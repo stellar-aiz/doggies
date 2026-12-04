@@ -63,8 +63,7 @@ log = logging.getLogger(__name__)
 # 犬の stage .md (``core/dogs/{dog}/{stage}.md``) は ``--- ... ---`` YAML
 # frontmatter + body 構造で書かれる。Stage 設定 (models / tools /
 # permission_policy / requires) は frontmatter に宣言され、body は LLM の
-# system_prompt として渡される。詳細は decision doc
-# ``docs/history/20260518_stage-recipe-and-agent-md.md`` を参照。
+# system_prompt として渡される。
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.DOTALL)
 
 
@@ -151,7 +150,6 @@ def own_asset_roots(*, runtime_root: Path) -> list[Path]:
       ``rhodopsin`` shim（``~/.doggies/office/shims/``）が exec する実体。frozen では runtime root の
       中なので、ここが効くのは editable install だけ。**exec 可能なものを増やす唯一の root**で、
       理由は「実体はランタイム、名前は office の注入」の形を保つため
-      （``docs/history/20261101_rhodopsin-office-injection.md``）
 
     **1 箇所に集約してあるのが本質である。** 2026-08-04、``core/`` の grant 漏れで confined な
     犬が 3 経路（``listen-worker`` / ``post-meeting-minutes`` / ``lead``）とも全滅した。構造的な
@@ -220,7 +218,6 @@ def resolve_project_type(start_dir: Path) -> str:
 
 # 案 Y: 1 file = 1 stage 規則のもと、agent_id (= core/dogs/{dog}/{stage}.md に
 # 対応する識別子) ごとに、注入する skill 親 dir (core/skills/{subdir}/) を宣言する。
-# 詳細は docs/history/20260518_stage-recipe-and-agent-md.md を参照。
 AGENT_SKILL_DIRS: dict[str, list[str]] = {
     # 1:N agents (案 Y で物理分割済み)
     "shepherd-pre-meeting": ["shepherd"],

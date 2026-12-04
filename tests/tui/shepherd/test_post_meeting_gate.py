@@ -1,6 +1,6 @@
 """post-meeting のチェックボックス gate（#2038）— Pilot でキーを送って結末を検証する。
 
-`docs/history/20260729_desktop-ui-uat-evidence.md` のとおり合成入力は実端末の WKWebView には届かないが、
+合成入力は実端末の WKWebView には届かないが、
 CLI の textual App は ``run_test()`` の Pilot が実キーイベントを流せる。ここでは「何を押すと
 何が返るか」を機械検証し、inline 描画（直前の console 出力を消さないこと）だけを人手に残す。
 """

@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 // CreateProjectDialog（#1863）の回帰テスト。実機（Tauri）では画面自動操作が使えないため、
-// 「親フォルダ選択 + 名前欄 → 結合パス → createProject」の配線はここが検証の正典
-// （docs/history/20260729_desktop-ui-uat-evidence.md）。
+// 「親フォルダ選択 + 名前欄 → 結合パス → createProject」の配線はここが検証の正典。
 // - AC-2: 親フォルダと名前が揃うと「作成されるフォルダ: <親>/<名前>」を表示する
 // - AC-3: 「作成」は結合済みパスで createProject を呼ぶ
 // - AC-4: 名前が空 / `/` / `\` を含む間は「作成」が無効

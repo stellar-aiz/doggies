@@ -3,7 +3,7 @@
 起動経路は **CLI（``doggies shepherd join <url>``）** と **desktop（``--json``。CLI を
 subprocess spawn する）** の 2 つで、どちらも ``cli.py`` の ``join`` コマンドから
 ``run_listen`` へ入る。かつて存在した第 3 の経路（Slack mention 経由の join。#785/#825/#826）は
-常駐デーモンの廃止（#1217、ADR ``20260713_serve-daemon-abolition.md``）で呼び出し元を失い、
+常駐デーモンの廃止（#1217）で呼び出し元を失い、
 #1440 で dispatch 入口・専用フラグ・停止 API・同時 join レジストリ・``leave.py`` ごと削除した。
 """
 

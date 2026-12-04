@@ -1,9 +1,7 @@
 """Stage .md frontmatter → ``StageSpec`` ローダ (案 Y / 2026-05-18 設計)。
 
 ``core/dogs/{dog}/{stage}.md`` の YAML frontmatter に Stage 設定を宣言し、
-本モジュールが ``StageSpec`` インスタンスに変換する。設計の詳細・他案
-との比較・選択理由は ``docs/history/20260518_stage-recipe-and-agent-md.md``
-を参照。
+本モジュールが ``StageSpec`` インスタンスに変換する。
 
 設計の核心：
 

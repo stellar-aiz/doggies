@@ -1,7 +1,7 @@
 import { PaneLayoutProvider } from "@/hooks/pane-layout-provider"
 // @vitest-environment jsdom
 // #1557 AC-10 の代替検証。desktop（Tauri）は WKWebView へ合成入力が届かず UI 遷移を自動化
-// できない（docs/history/20260729_desktop-ui-uat-evidence.md）ため、スクリーンショットの代わりに
+// できないため、スクリーンショットの代わりに
 // 取り込みビューを実レンダリングして「対応形式」の掲示を検証する。
 //
 // 掲示文字列を完全一致で見る（部分一致にすると、撤去したはずの但し書きが末尾に残っていても

@@ -3,8 +3,7 @@
 #2145 は confined 下 EPERM の 5 例目だった。#2114 の ``session_lock.pinned_directory`` が project
 パスを ``/`` から 1 段ずつ ``open(O_RDONLY|O_DIRECTORY)`` で辿り、祖先に ``file-read-metadata``
 しか渡さない profile（#1544 の ``path-ancestors``）に EPERM で拒まれた。祖先を開く操作は
-バグではなく**前提として** confinement と両立しない。そこで形そのものを AST で禁じる
-（``docs/history/20260924_confined-eperm-class.md``）。
+バグではなく**前提として** confinement と両立しない。そこで形そのものを AST で禁じる。
 
 禁じるのは 2 形だけ:
 

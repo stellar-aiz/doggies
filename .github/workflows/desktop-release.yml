@@ -277,7 +277,7 @@ jobs:
       # 【dev-* だけ別アイデンティティ + DEV アイコンにする】
       # dev ビルドは本番と同じ version で出るため、同一 productName/identifier だと
       # 本番アプリを上書きし、利用者が使用中の実アプリを未検証ビルドで潰す。加えて
-      # WebView storage が identifier 単位で共有される（docs/history/20260729_desktop-ui-uat-evidence.md 記載の既知の罠）。
+      # WebView storage が identifier 単位で共有される（既知の罠）。
       # そこで dev-* に限り productName / identifier / window title を分離し、事前生成した
       # DEV バッジ入りアイコン（icons-dev/）を icons/ へ被せる。本番 v* は一切不変。
       # bash は Windows ランナーにも git-bash 経由で存在する。sed は 3 行の固定置換のみ。

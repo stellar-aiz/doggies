@@ -40,7 +40,7 @@ class TestMacosDeveloperSetup:
         """``docs/macos_development_setup.md`` が ``kind: guide`` で在る。 # [LOGIC] AC-6
 
         ``docs/README.md`` の規約で、手順書は「今のコードで正しいことが求められる」側の
-        frontmatter を持つ（``docs/history/`` の記録とは寿命が違う）。
+        frontmatter を持つ。
         """
         assert MACOS_SETUP.exists()
         assert MACOS_SETUP.read_text(encoding="utf-8").startswith("---\nkind: guide\n---\n")

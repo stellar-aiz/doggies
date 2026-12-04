@@ -1,12 +1,11 @@
 """どの LLM 実行経路が confined でどれが未 confined かを、コードで固定する（#1494）。
 
-#1492 で「LLM を回す 25 stage のうち confined は 3 つだけ」と判明した。ADR
-（``20260702_agent-execution-os-native-sandbox.md``）は「呼び出し側（lead / correct /
-post_meeting / listen broker）は無改修」と書いており、**読むと全部 confined に見えるが実際は
-3 経路だけ**という乖離が生じていた（``shepherd correct`` は #1277 の書き直しで confinement を
-落とした regression）。この乖離が残る限り、新しい犬・新しい verb が無自覚に未 confined で
-増え続ける — 実際 schnauzer は #944 より後に生まれ、どこにも追跡されないまま未 confined
-で本番運用されている。
+#1492 で「LLM を回す 25 stage のうち confined は 3 つだけ」と判明した。設計の記録は
+「呼び出し側（lead / correct / post_meeting / listen broker）は無改修」と書いており、
+**読むと全部 confined に見えるが実際は 3 経路だけ**という乖離が生じていた
+（``shepherd correct`` は #1277 の書き直しで confinement を落とした regression）。
+この乖離が残る限り、新しい犬・新しい verb が無自覚に未 confined で増え続ける —
+実際 schnauzer は #944 より後に生まれ、どこにも追跡されないまま未 confined で本番運用されている。
 
 そこで ``resolve_backend``（= ``services.llm.factory.resolve``）を呼ぶモジュールを AST で列挙し、
 下のレジストリと**完全一致**を要求する。新しい経路を足すとここが落ち、レジストリへの追記
@@ -131,8 +130,8 @@ LLM_ENTRYPOINTS: dict[str, Entrypoint] = {
         "never",
         "未 confined（意図的）。``doggies doctor`` は犬ではなく、開発者が自分の権限で動かす CLI 専用の道具"
         "（desktop に実行する UI は無い）。project をまたいで RunLog を読むのが仕事なので、檻に通さない。"
-        "``doggies doctor shepherd`` は read_only stage だが、Codex ではその宣言が shell に適用されない"
-        "（``docs/history/20261119_codex-no-own-sandbox.md``）。2026-11-19 の決定",
+        "``doggies doctor shepherd`` は read_only stage だが、Codex ではその宣言が shell に適用されない。"
+        "2026-11-19 の決定",
     ),
     "doberman/chat.py": Entrypoint(
         "always", "Doberman-owned confined persistent conversation; project+dog+key identity"
@@ -281,7 +280,7 @@ CONFINEMENT_GATEWAYS: dict[str, str] = {
 # ``CONFINEMENT_GATEWAYS`` は confinement の**出入口**を固定するが、gateway の**内側**で何が走るかは
 # 見ない。#2145 は登録済みの ``husky/chat.py`` の内側に増えた file 操作が、profile と両立せずに
 # 本番で EPERM 落ちした（confined 下 EPERM の 5 例目）。そこで各 gateway に「verb の入口を実 sandbox
-# で LLM の直前まで走らせる canary」の check id を持たせる（``docs/history/20260924_confined-eperm-class.md``）。
+# で LLM の直前まで走らせる canary」の check id を持たせる。
 #
 # - ``int``: その gateway を smoke する canary の check id（``test_canary.RUNTIME_CHECKS`` に実在すること）
 # - ``(disposition, reason)``: まだ smoke が無い。``pending`` は追跡 issue を、``accepted`` は

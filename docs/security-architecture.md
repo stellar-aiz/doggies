@@ -93,16 +93,13 @@ macOS / Linux は OS sandbox、Windows は tool 層のゲートを既定とす�
 Codex 自身の sandbox と承認は使わず、Doggies の confinement だけで到達範囲を決める。
 Windows の Codex にはファイルアクセスを強制する檻がなく、利用者本人の権限で届く。
 `doggies doctor shepherd` は開発者用の CLI 道具として confinement を通さず動く。
-この診断経路には上記の project 隔離保証を適用しない
-（[判断の記録](history/20261119_codex-no-own-sandbox.md)）。
+この診断経路には上記の project 隔離保証を適用しない。
 
 | OS | 機構 | 保証 |
 |---|---|---|
 | macOS | Seatbelt（`sandbox-exec` profile）。kernel が権限チェック | ファイル読み書きを全子孫プロセス（Bash 含む）に強制 |
 | Linux | bubblewrap（mount namespace） | 許可外のパスは物理的に存在しない |
 | Windows | **windows-tool-gate**（Claude の Read / Write / Glob / Grep / Edit 等を hook でパス検査） | **シェルと任意コード実行は OS で隔離しない。** Codex には同じ hook 接続がなく、Provider 自身の制御と区別する。全経路の読み取り隔離を保証するものではない |
-
-判断の経緯は [Windows tool-gate 既定化 ADR](history/20261118_windows-tool-gate-default.md) を参照する。
 
 ### ファイルアクセス
 

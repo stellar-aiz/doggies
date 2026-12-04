@@ -6,7 +6,7 @@ import { PaneLayoutProvider } from "@/hooks/pane-layout-provider"
 // - AC-3: 「削除」→ 確認ダイアログ → 確定で removeProject(path) が 1 回だけ呼ばれる
 // - AC-4: 確認ダイアログのキャンセルでは removeProject を呼ばない
 // 実機（Tauri）では画面自動操作が使えないため、メニュー → 確認 → 呼び出しの配線は
-// このテストが検証の正典（docs/history/20260729_desktop-ui-uat-evidence.md）。
+// このテストが検証の正典。
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -141,7 +141,7 @@ async function openRemoveConfirm(projectName: string) {
 }
 
 // 実機（Tauri）では画面自動操作が使えないため、左ペインの登録導線が「作成とインポートの
-// 両方を同じ場所に持つ」ことはここが検証の正典（docs/history/20260729_desktop-ui-uat-evidence.md）。
+// 両方を同じ場所に持つ」ことはここが検証の正典。
 describe("AppSidebar の登録導線（#1740）", () => {
   it("上部メニューに「新規作成」と「インポート」が並ぶ", () => {
     renderSidebar()

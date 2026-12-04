@@ -313,6 +313,8 @@ make desktop-dev
 
 fresh checkoutでは`desktop/src-tauri/binaries/doggies`のonedir sidecarが未生成であることは正常で、先に`make desktop-prepare-windows`が必要である。prepareはDesktop用coreを構築・配置・検査し、devはsidecar確認後にnpm依存を準備してTauri devを起動する。
 
+Windows の `make desktop-dev` は録音ヘルパーも起動前に確認する。ヘルパーが古いか未配置ならビルドして `vendor/doggies-systap` に配置し、最新なら既存の exe を再利用する。更新に失敗した場合は Tauri の起動を中断する。
+
 Viteのdev watcherは`**/src-tauri/target/**`だけを監視対象外にし、WindowsでCargo生成DLLがlockedになっている場合の`EBUSY`を回避する。frontend TSX/CSSやTauri側のRust watcherは除外しない。Desktop起動成功とは別に、frontend HMRとRust source変更時のrebuildを確認する。
 
 ### E2Eとconfinementの受入
@@ -333,5 +335,3 @@ tool-gate は任意コードのファイルアクセスを OS で制限するも
 
 - Windowsの利用上の注意: [Desktop App](desktop-app.md)（Windows Credential Manager）。システムオーディオは WASAPI loopback で取る。Bluetooth ヘッドセットのマイクを開くと音質が落ちるので、内蔵マイクか有線を使う
 - 正式Windows buildに同梱するPortableGitの範囲とlicense: 配布物に同梱した生成物 `THIRD_PARTY_NOTICES.md`（アプリの設定 → 構成 → ライセンス。同梱集合の正本は [`scripts/portable-git-bundle.txt`](../scripts/portable-git-bundle.txt)、申告は [`scripts/portable-git-inventory.json`](../scripts/portable-git-inventory.json)）
-- Windows bootstrapの実機結果: [Windows bootstrap 実機Acceptance記録](history/20260820_windows-bootstrap-acceptance.md)
-- Windows confinementの設計判断と制約: [Windows tool-gate 既定化 ADR](history/20261118_windows-tool-gate-default.md)

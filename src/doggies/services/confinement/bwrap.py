@@ -148,7 +148,7 @@ def _own_asset_roots() -> list[Path]:
       （``_OPTIONAL_SYSTEM_BINDS`` と同じ流儀）
 
     この絞り込みを共有側（``assets.own_asset_roots``）へ持ち上げないのは **軸 B**（enforcement 固有の
-    性質。ADR ``20260702_agent-execution-os-native-sandbox.md`` §重複と集約の posture）による —
+    性質。``confinement`` の docstring の 3 軸）による —
     SBPL は存在しない path の allow を書いても害が無いので、seatbelt には要らない条件である。共有側に
     ``existing_only=`` のような knob を生やして吸収してはならない。
 

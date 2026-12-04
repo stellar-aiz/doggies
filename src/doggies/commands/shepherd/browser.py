@@ -1623,8 +1623,7 @@ class GoogleMeetSession:
     """Google Meet への signed-in ゲスト参加 (MeetingJoiner Strategy) (#630, #1066)。
 
     匿名ゲスト参加は Google の anti-bot に構造的に弾かれる（ホスト在室・クリーンな状態でも
-    「あなたはこのビデオハングアウトに参加できません」で即ブロック。実機確認済み
-    ＝ docs/history/20260707_google-meet-bot-join-signin-requirement.md）。そのため
+    「あなたはこのビデオハングアウトに参加できません」で即ブロック。実機確認済み）。そのため
     専用 Google アカウントの **storage_state**（Playwright 標準の cookie + origin storage の
     JSON）を注入して signed-in で参加する。storage_state は会議参加のセッションを提供する connector が持ち、
     本体が参加のたびに受け取って一時ファイルに置き、``GOOGLE_MEET_STORAGE_STATE_PATH`` で場所を伝える

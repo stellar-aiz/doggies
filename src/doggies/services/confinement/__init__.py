@@ -26,10 +26,9 @@ seam に加えて **confined 子へ渡す env の allowlist**（``PASSTHROUGH_EN
 ``IN_CONTAINER_ENV`` / ``PROJECT_PLACEHOLDER`` と同じ性質で、monkeypatch の二重束縛を避けたい
 理由も共通である。
 
-**「この重複は集約すべきか」を判断する前に、ADR
-``docs/history/20260702_agent-execution-os-native-sandbox.md`` の
-§重複と集約の posture（#1642）を読むこと。** confinement は 3 enforcement × plan / 実装 / canary の格子なので同じ値が
-至る所に現れ、毎回ゼロから判断すると結論が割れる（同じ PR の中で正反対の結論が出た実例がある）。
+**「この重複は集約すべきか」は、毎回ゼロから判断しないこと（#1642）。**
+confinement は 3 enforcement × plan / 実装 / canary の格子なので同じ値が至る所に現れ、
+毎回ゼロから判断すると結論が割れる（同じ PR の中で正反対の結論が出た実例がある）。
 判定は 3 軸 — A: 相互検証のための意図的な非共有 / B: enforcement 固有の性質 / C: 集合と使い方の
 分離 — をこの順に問う。本モジュール内の該当箇所には「軸 X」の印を付けてある。
 """

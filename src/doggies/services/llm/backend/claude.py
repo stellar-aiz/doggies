@@ -434,8 +434,7 @@ def _record_permission_decision(
     """Emit a ``permission_decision`` event to the current RunLog (if any).
 
     The event vocabulary (``decision`` / ``reason`` / ``policy_scope`` /
-    ``command_hint``) matches the RunLog ADR
-    (``docs/history/20260422_runlog-unified-logging.md``) so existing
+    ``command_hint``) matches the RunLog vocabulary so existing
     jq recipes and summary aggregation keep working. ``tool`` is the actual
     intercepted tool (``"Bash"`` or a file tool); ``hint`` is the command or
     path that drove the decision (truncated for the ``command_hint`` field).

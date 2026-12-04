@@ -35,7 +35,7 @@ MEETING_IMAGE := doggies-shepherd-meeting
 # reset.sh 等が参照する変数名。docker を使うのは meeting image のみ。
 CONTAINER_IMAGE := $(MEETING_IMAGE)
 
-.PHONY: install install-windows systap systap-windows shim-windows rhodopsin rhodopsin-windows windows-preflight speech doggies desktop-prepare-windows desktop-dev desktop-build release desktop-sidecar-check install-hooks lint update-deps container clean reset purge
+.PHONY: install install-windows systap systap-windows systap-windows-ensure shim-windows rhodopsin rhodopsin-windows windows-preflight speech doggies desktop-prepare-windows desktop-dev desktop-build release desktop-sidecar-check install-hooks lint update-deps container clean reset purge
 
 install: systap speech rhodopsin doggies install-hooks
 
@@ -74,7 +74,6 @@ windows-preflight:
 	pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $(WINDOWS_PREFLIGHT_SCRIPT)
 
 systap-windows:
-	pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $(WINDOWS_PREFLIGHT_SCRIPT) -Scope Systap
 	pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $(WINDOWS_SYSTAP_SCRIPT)
 
 # Windows の開発bootstrap。macOS向けinstallとは分離する。git hooks は両 OS 共通の install-hooks で入れる（#3046）。
@@ -126,7 +125,10 @@ ifeq ($(OS),Windows_NT)
 desktop-sidecar-check:
 	pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $(WINDOWS_DESKTOP_CHECK_SCRIPT)
 
-desktop-dev: desktop-sidecar-check
+systap-windows-ensure:
+	pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $(WINDOWS_SYSTAP_SCRIPT) -IfStale
+
+desktop-dev: desktop-sidecar-check systap-windows-ensure
 	pwsh -NoProfile -ExecutionPolicy Bypass -File $(WINDOWS_DESKTOP_SCRIPT) -Action Dev
 
 desktop-build: desktop-sidecar-check

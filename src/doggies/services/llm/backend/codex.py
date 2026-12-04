@@ -48,8 +48,7 @@ Configuration mapping (PoC-confirmed, refinement tracked under #447):
   （macOS の seatbelt。#2943）、Windows では管理者権限なしだと project 内の読み書きも通さない（#3334）。
   sandbox を残すと、起動できないコマンドや MCP の呼び出しが「承認が要る操作」になり、``never`` では拒否、
   審査 AI ではその判断が実行の可否を決める。``full_access`` では承認が要る操作が生じない。
-  「shell を使わない」「読むだけ」という stage の宣言は、Codex では shell の書き込みを止めない
-  （記録: ``docs/history/20261119_codex-no-own-sandbox.md``）。
+  「shell を使わない」「読むだけ」という stage の宣言は、Codex では shell の書き込みを止めない。
 - ``ctx.output_schema()`` → ``thread.turn(output_schema=...)``: the provider-
   neutral schema accessor on ``StageContext`` (Issue #452) returns a dict
   or None. Codex ``thread.turn`` consumes it directly.

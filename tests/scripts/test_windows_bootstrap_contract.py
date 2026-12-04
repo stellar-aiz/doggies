@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -42,10 +43,11 @@ def test_makefile_exposes_thin_windows_systap_target() -> None:
     text = MAKEFILE.read_text(encoding="utf-8")
 
     assert "windows-preflight:" in text
-    assert "systap-windows:" in text
-    assert "-File $(WINDOWS_PREFLIGHT_SCRIPT) -Scope Systap" in text
     assert "-File $(WINDOWS_PREFLIGHT_SCRIPT)" in text
+    assert "systap-windows:\n\tpwsh" in text
     assert "-File $(WINDOWS_SYSTAP_SCRIPT)" in text
+    assert "desktop-dev: desktop-sidecar-check systap-windows-ensure" in text
+    assert "-File $(WINDOWS_SYSTAP_SCRIPT) -IfStale" in text
 
 
 def test_makefile_exposes_windows_install_with_hooks() -> None:
@@ -91,9 +93,11 @@ def test_windows_shim_build_is_developer_install_only() -> None:
 def test_windows_systap_script_matches_ci_build_and_copy_contract() -> None:
     text = SYSTAP.read_text(encoding="utf-8")
 
-    assert '"rust\\doggies-systap\\Cargo.toml"' in text
+    assert '"rust\\doggies-systap"' in text
+    assert 'Join-Path $crateDir "Cargo.toml"' in text
+    assert '"windows-preflight.ps1") -Scope Systap' in text
     assert "cargo build --release --manifest-path" in text
-    assert '"rust\\doggies-systap\\target\\release\\doggies-systap.exe"' in text
+    assert 'Join-Path $crateDir "target\\release\\doggies-systap.exe"' in text
     assert '"vendor\\doggies-systap"' in text
     assert "Copy-Item -Force" in text
     assert "Get-FileHash -Algorithm SHA256" in text
@@ -293,3 +297,83 @@ def test_windows_powershell_scripts_parse(script: Path) -> None:
         check=True,
         cwd=REPO_ROOT,
     )
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is unavailable")
+def test_windows_systap_refreshes_only_when_needed(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copyfile(SYSTAP, scripts / SYSTAP.name)
+    (scripts / PREFLIGHT.name).write_text('param($Scope)\nWrite-Output "test preflight"\n')
+    crate = tmp_path / "rust" / "doggies-systap"
+    (crate / "src").mkdir(parents=True)
+    for name in ("Cargo.toml", "Cargo.lock"):
+        (crate / name).touch()
+    source = crate / "src" / "main.rs"
+    source.write_text("first", encoding="utf-8")
+    exe = tmp_path / "vendor" / "doggies-systap" / "doggies-systap.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"old build")
+
+    # Exercise the production script with a fake compiler and preflight. On macOS
+    # and Linux, override only the platform guard in the test process.
+    launch = r"""
+Set-Variable -Name IsWindows -Value $true -Scope Local -Force
+function cargo {
+    $crate = Join-Path $PWD "rust/doggies-systap"
+    $out = Join-Path $crate "target/release"
+    $built = Join-Path $out "doggies-systap.exe"
+    if ($args[0] -eq "clean") {
+        Write-Output "test cargo clean"
+        Remove-Item -LiteralPath $built
+        $global:LASTEXITCODE = 0
+        return
+    }
+    Write-Output "test cargo build"
+    if ($env:SYSTAP_TEST_FAIL -eq "yes") {
+        $global:LASTEXITCODE = 1
+        return
+    }
+    New-Item -ItemType Directory -Force -Path $out | Out-Null
+    if (-not (Test-Path -LiteralPath $built)) {
+        Copy-Item -LiteralPath (Join-Path $crate "src/main.rs") -Destination $built
+    }
+    $global:LASTEXITCODE = 0
+}
+& ./scripts/systap-windows.ps1 -IfStale
+exit $LASTEXITCODE
+"""
+
+    def run_helper(*, fail: bool = False) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["pwsh", "-NoProfile", "-NonInteractive", "-Command", launch],
+            check=not fail,
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            env={**os.environ, "SYSTAP_TEST_FAIL": "yes" if fail else "no"},
+        )
+
+    assert "test cargo build" in run_helper().stdout
+    assert exe.read_bytes() == b"first"
+    installed_at = exe.stat().st_mtime_ns
+    rerun = run_helper()
+    assert "up to date" in rerun.stdout
+    assert "test preflight" not in rerun.stdout
+    assert "test cargo build" not in rerun.stdout
+    assert exe.stat().st_mtime_ns == installed_at
+
+    source_times = source.stat()
+    source.write_text("other branch", encoding="utf-8")
+    os.utime(source, ns=(source_times.st_atime_ns, source_times.st_mtime_ns))
+    failure = run_helper(fail=True)
+    assert failure.returncode != 0
+    assert "test cargo clean" in failure.stdout
+    assert "cargo build failed" in failure.stderr
+    assert exe.read_bytes() == b"first"
+    assert "test cargo build" in run_helper().stdout
+    assert exe.read_bytes() == b"other branch"
+
+    exe.unlink()
+    assert "test cargo build" in run_helper().stdout
+    assert exe.read_bytes() == b"other branch"

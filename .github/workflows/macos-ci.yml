@@ -30,7 +30,7 @@ name: macOS CI
 #
 # **例外として confinement gateway の犬ディレクトリも含める**（#2145 A-1）。犬側の file 操作が
 # Seatbelt と両立しない故障は bwrap（ubuntu job）では再現せず、ここでしか観測できないため。
-# 起動が増える分の課金は docs/history/20260924_confined-eperm-class.md で受容した。
+# 起動が増える分の課金は受容した。
 #
 # push: main も回す。理由（意味的なマージ衝突を防止ではなく即時検出でカバーする）は
 # ci.yml 冒頭コメントを正本とする（#1489）。

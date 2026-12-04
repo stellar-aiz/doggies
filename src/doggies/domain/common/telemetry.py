@@ -1,7 +1,6 @@
 """Cross-dog cost/token telemetry helpers.
 
-Promoted from ``domain/shepherd/telemetry.py`` per the RunLog ADR
-(``docs/history/20260422_runlog-unified-logging.md``), which designates
+Promoted from ``domain/shepherd/telemetry.py`` per the RunLog decision, which designates
 cost as a **all-dog common primitive**, not a shepherd-local concern. shepherd's
 ``ShepherdTelemetry`` keeps its in-memory aggregation + ``summary.json`` flush;
 this module owns the canonical ``TurnMetrics`` → event-payload shaping and the

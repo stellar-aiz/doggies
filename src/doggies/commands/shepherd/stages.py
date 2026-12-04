@@ -6,8 +6,7 @@ Stage 設定の実態は ``core/dogs/shepherd/*.md``
 
 shepherd は同じ persona (世界最高峰の戦略コンサルタント) が複数の session
 lifecycle を担う 1:N 構造。案 Y では物理的にファイル分割し、persona body は
-各ファイルに重複させつつ、stage 固有の指示を局所化する。設計の詳細は
-``docs/history/20260518_stage-recipe-and-agent-md.md`` 参照。
+各ファイルに重複させつつ、stage 固有の指示を局所化する。
 
 ``shepherd-pre-meeting`` は one-shot、``shepherd-post-meeting`` は one-shot で動く。
 ``shepherd-backyard-chat``（#1353）は listen 中のバックヤード質問を受ける persistent

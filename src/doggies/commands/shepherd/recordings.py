@@ -430,7 +430,7 @@ def _derive_session_ts(sessions_root, src: Path) -> str:
     """取り込み元ファイルから ``YYYYMMDD-HHMMSS`` の session_ts を決める（#1294 / 名前優先は #1553）。
 
     ファイル名が ``YYYYMMDD-HHMMSS`` として読めればそれを、読めなければ mtime を起点に使う
-    （ADR ``20260803_mobile-recording-onedrive-handoff.md`` §4: クラウド同期を経た mtime は
+    （クラウド同期を経た mtime は
     録音時刻を保証しないので、名乗っている名前のほうが確か）。この起点は会議日時の近似として
     議事録ファイル名の日付になる（``_write_minutes_md`` が session_ts の先頭 8 桁を使う）。
     既存セッションと衝突したら 1 秒ずつ送って空きを取る（同じファイルの再取り込みは別セッションに
@@ -684,8 +684,7 @@ def run_ingest_scan(
     走査でそのまま再試行になる。移動は済んだが議事録生成で落ちたものはセッションに残り、
     通常の未議事録録音として ``list-recordings`` / 左レール（#1105）から再試行できる。
 
-    1 回走って終わる one-shot で、常駐監視はしない（ADR
-    ``20260803_mobile-recording-onedrive-handoff.md``: 「``watch`` という名の常駐監視 CLI コマンドは
+    1 回走って終わる one-shot で、常駐監視はしない（「``watch`` という名の常駐監視 CLI コマンドは
     作らない」）。同期途中のファイルは ``_settled_files`` で除き、次回の呼び出しに回す。
     """
     import sys

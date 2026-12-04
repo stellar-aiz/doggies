@@ -1,7 +1,7 @@
 import { PaneLayoutProvider } from "@/hooks/pane-layout-provider"
 // @vitest-environment jsdom
 // #1732 AC-1 の代替検証。desktop（Tauri）は WKWebView へ合成入力が届かず UI 遷移を自動化
-// できない（docs/history/20260729_desktop-ui-uat-evidence.md）ため、スクリーンショット証跡とは別に
+// できないため、スクリーンショット証跡とは別に
 // 開始前カードを実レンダリングし「言語コントロールが在り、既定が日本語」を機械で固定する。
 // あわせて UI → provider → runShepherdListen の配線（選んだ言語が listen へ届く）まで通す
 // （lib/shepherd.test.ts が見るのは runShepherdListen 以降の args だけなので、その手前を埋める）。

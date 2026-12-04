@@ -4,7 +4,7 @@
 // #1919: 走査結果は在り処だけを運び、プレビューの本文は useProjectFile が読む。
 // FS 走査（findRoutineCandidates）・ファイル I/O・activeProject を差し替え、描画を観測する。
 // Tauri アプリのため画面キャプチャ経路は使えないので、両 Issue の [UI] 項目は本 DOM テストで
-// 担保する（`docs/history/20260729_desktop-ui-uat-evidence.md` の screenshot 証跡はユーザー判断で不要とした）。
+// 担保する（screenshot 証跡はユーザー判断で不要とした）。
 import { useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"

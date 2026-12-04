@@ -31,8 +31,6 @@ sandbox 適用の要件に対する例外として運用する。
   未知・廃止済みの方式の指定を tool-gate に黙って読み替えず、起動前に拒否する。
 
 この例外は Windows の既定運用に限る。macOS / Linux の OS 隔離要件は維持する。
-判断の理由と経緯は
-[Windows tool-gate 既定化 ADR](docs/history/20261118_windows-tool-gate-default.md) に記録する。
 
 ### 2. provider 非依存 — LLM・音声・チャット・OS を特定サービスに依存させない
 
@@ -85,7 +83,7 @@ interface（port）で切り、実装は `services/{provider}` に閉じる。
 ## 個別契約
 
 - desktop の層責務は `desktop/src/architecture-contract.test.ts` が正本である。
-- desktop UI の UAT はスクリーンショットを証跡として残す。実機の制約は `docs/history/20260729_desktop-ui-uat-evidence.md`。
+- desktop UI の UAT はスクリーンショットを証跡として残す。
 
 ## ブランチ・レビュー・マージ
 

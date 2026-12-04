@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 // ImportProjectDialog の整理（--restructure・#1932）フローの回帰テスト。実機（Tauri）では
-// 画面自動操作が使えないため、二段 UI の配線はここが検証の正典
-// （docs/history/20260729_desktop-ui-uat-evidence.md）。
+// 画面自動操作が使えないため、二段 UI の配線はここが検証の正典。
 // - AC-2: opt-in OFF（既定）では planRestructure を呼ばず、従来どおり importProject で完結する
 // - AC-3: プラン確認が items（移動先 / 確信度 / 理由）と unclassified を描画し、
 //         チェックを外した項目は applyRestructure の引数に含まれない

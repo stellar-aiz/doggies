@@ -7,9 +7,6 @@ Stage 設定の実態は ``core/dogs/husky/chat.md`` の YAML frontmatter にあ
 7 phase 直列パイプライン（issue / issue-structuring / workplan / research /
 synthesis-{storyline, chart-design, chart-build}）は #1003 で廃止され、
 継続対話の実行を担う ``chat`` が残る。認識合わせも同じ会話で行う（#2402）。
-
-設計の詳細・選択理由は ``docs/history/20260518_stage-recipe-and-agent-md.md``
-を参照。
 """
 
 from __future__ import annotations
