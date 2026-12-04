@@ -100,8 +100,9 @@ class TestInstallSkills:
         ):
             assert (skills_dir / name / "SKILL.md").is_file(), f"missing skill: {name}"
 
-    # 廃止して配らなくなった skill。#3213 で data-list、#3371 で consulting-slides に寄せた 2 つ。
-    _RETIRED = ("data-list", "ppt-comment-review", "storyline")
+    # 廃止して配らなくなった skill。#3213 で data-list、#3371 で consulting-slides に寄せた 2 つ、
+    # #8 でプラグインへ移した as-is-flow と、それと一緒に廃止した as-is-system-map。
+    _RETIRED = ("data-list", "ppt-comment-review", "storyline", "as-is-flow", "as-is-system-map")
 
     @pytest.mark.parametrize("name", _RETIRED)
     def test_retired_skill_is_not_distributed(self, tmp_path, name):

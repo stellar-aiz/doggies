@@ -53,7 +53,7 @@ const mount = (suggestions: PluginSuggestionGroup[]) =>
 
 const openWork = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(screen.getByRole("tab", { name: /作業支援AI/ }))
-  await screen.findByRole("button", { name: "現状業務フローの作成" })
+  await screen.findByRole("button", { name: "案件の学びのまとめ" })
   return screen.getByRole("list", { name: "おすすめ操作一覧" })
 }
 
