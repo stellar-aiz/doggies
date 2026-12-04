@@ -4,13 +4,10 @@
 プロジェクトには置けない。ここは利用者が起動したときに、ファイルの無い対象にだけ同じ標準（``TEMPLATES``）を置く。
 LLM は使わない。
 
-- 対象ごとに ``maintenance.read`` で有無を確かめ、``absent`` の対象にだけ ``TEMPLATES[target]`` の全文を
-  ``.doggies/maintenance/{target}/MAINTENANCE.md`` へ置く。既にある（``loaded``）・拒否されている（``rejected``）
-  対象には触らず、上書きしない
-- 対象フォルダ（``1_Communication/Minutes/``・``2_Data/``・``3_Work/``）が無ければ置かない（``missing_target``）。
-  チャットの保存（``maintenance_files._save``）と同じ扱い
-- 書き方もチャットの保存と同じ。文脈のロックの下で、置き場を ``pinned_directory(create=True)`` で掴んで ``absent``
-  を確かめ直し、``records.replace_file``（一時ファイルから置き換える）で書く。途中で落ちても中身の欠けたファイルを残さない
+- 書くのはチャットの保存と同じ ``maintenance_files.write_rule``。版 ``"missing"``（ファイルが無い）のときだけ
+  ``TEMPLATES[target]`` の全文を ``.doggies/maintenance/{target}/MAINTENANCE.md`` へ置く。既にある（``exists``）・
+  決まりに合わない（``rejected``）対象には触らず、上書きしない。途中で落ちても中身の欠けたファイルを残さない
+- 対象フォルダ（``1_Communication/Minutes/``・``2_Data/``・``3_Work/``）が無ければ置かない（``missing_target``）
 - ``--dry-run`` は何も書かず、ロックも取らない（RunLog は残す）。置く予定の対象と標準の要約、飛ばす理由を返す
 - 結果の行は終了コードによらず必ず出す。``lock_busy``・``io_error``・``unsafe_entry`` が 1 つでもあれば終了コード 1
 
@@ -19,15 +16,14 @@ RunLog（実行の種類 ``maintenance-init``）には対象・理由の名前�
 
 from __future__ import annotations
 
-import errno
 import sys
 from hashlib import sha256
 from pathlib import Path
 
 from rich.console import Console
 
-from doggies.commands.doberman import event_handlers, maintenance, records
-from doggies.commands.doberman.chat_lock import SessionBusy, SessionLockError, acquire_context_lock, pinned_directory
+from doggies.commands.doberman import event_handlers, maintenance, maintenance_files, records
+from doggies.commands.doberman.chat_lock import SessionBusy, SessionLockError, acquire_context_lock
 from doggies.commands.project_maintenance import config_dir
 from doggies.domain.doberman import maintenance as rules
 from doggies.services.runlog import RunLog
@@ -57,49 +53,32 @@ def template_summary(target: str) -> dict:
     }
 
 
-def _os_reason(exc: OSError) -> str:
-    """フォルダを掴めなかった・書けなかった理由の名前（リンクなどは ``unsafe_entry``）。"""
-    if isinstance(exc, NotADirectoryError) or exc.errno in (errno.ELOOP, errno.ENOTDIR):
-        return "unsafe_entry"
-    return "io_error"
+#: ``maintenance_files`` の拒否のうち、そのまま理由の名前にするもの。
+_PASSED = frozenset(("missing_target", "unsafe_entry", "io_error"))
 
 
-def _skip_reason(project: Path, target: str) -> str | None:
-    """置けない理由の名前。置けるなら ``None``。書き込みはしない。"""
-    loaded = maintenance.read(project, target)
-    if loaded.outcome == "loaded":
+def _reason(project: Path, target: str, exc: maintenance_files.Refused) -> str:
+    """書けなかった理由を、置かなかった理由の名前にする。"""
+    if exc.rejection.reason in _PASSED:
+        return exc.rejection.reason
+    if exc.rejection.reason == "conflict" and maintenance.read(project, target).outcome == "loaded":
         return "exists"
-    if loaded.outcome == "rejected":
-        return "unsafe_entry" if loaded.rejection and loaded.rejection.reason == "unsafe_entry" else "rejected"
+    return "rejected"
+
+
+def _skip_reason(project: Path, target: str, *, write: bool) -> str | None:
+    """置けない理由の名前。置けるなら ``None``。``write`` なら置く（呼び出し側が文脈のロックを持つ）。"""
     try:
-        with pinned_directory(project, maintenance.TARGET_DIRS[target]):
-            pass
-    except FileNotFoundError:
-        return "missing_target"
-    except SessionLockError:
-        return "unsafe_entry"
-    except OSError as exc:
-        return _os_reason(exc)
+        if write:
+            with maintenance_files.target_folder(project, target):
+                maintenance_files.write_rule(project, target, "missing", _template(target))
+        else:
+            maintenance_files.check_rule(project, target, "missing")
+    except maintenance_files.Refused as exc:
+        return _reason(project, target, exc)
+    except (SessionLockError, records.JournalError, OSError) as exc:
+        return maintenance_files.refusal(exc).reason
     return None
-
-
-def _place(project: Path, target: str) -> str:
-    """ロックを持った呼び出し側で 1 対象を置く。結果の名前（``placed`` か置けなかった理由）を返す。"""
-    if (reason := _skip_reason(project, target)) is not None:
-        return reason
-    try:
-        with pinned_directory(project, config_dir(target), create=True) as (directory, dir_fd):
-            # 置き場を掴んだ後に、外部のエディタやチャットの保存が先に置いていないか確かめ直す。
-            if (reason := _skip_reason(project, target)) is not None:
-                return reason
-            records.replace_file(
-                directory, dir_fd, rules.FILE_NAME, _template(target), check=maintenance.check_filename
-            )
-    except SessionLockError:
-        return "unsafe_entry"
-    except OSError as exc:
-        return _os_reason(exc)
-    return "placed"
 
 
 def _report(*, dry_run: bool, planned=(), placed=(), skipped=(), reason: str | None = None) -> dict:
@@ -125,7 +104,7 @@ def plan(project: Path, targets: tuple[str, ...], log: RunLog) -> dict:
     """``--dry-run``。置く予定の対象と標準の要約、飛ばす対象と理由。何も書かない。"""
     planned, skipped = [], []
     for target in targets:
-        reason = _skip_reason(project, target)
+        reason = _skip_reason(project, target, write=False)
         path = _relative(target)
         log.event_sync("maintenance_seed_planned", stage=_STAGE, target=target, outcome=reason or "planned", path=path)
         if reason is None:
@@ -141,9 +120,8 @@ def apply(project: Path, targets: tuple[str, ...], log: RunLog) -> dict:
     try:
         with acquire_context_lock(project):
             for target in targets:
-                outcome = _place(project, target)
-                if outcome != "placed":
-                    skipped.append(_skipped(log, target, outcome))
+                if (reason := _skip_reason(project, target, write=True)) is not None:
+                    skipped.append(_skipped(log, target, reason))
                     continue
                 path = _relative(target)
                 digest = sha256(_template(target)).hexdigest()
