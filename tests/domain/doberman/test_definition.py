@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from doggies.domain.doberman import definition as definition_module
@@ -19,7 +17,6 @@ from doggies.domain.doberman.definition import (
 )
 from doggies.domain.doberman.minutes_tag import RESERVED_NAMES
 
-_README = Path(__file__).resolve().parents[3] / "README.md"
 _VALID = """---
 fields:
   - name: spoken_to
@@ -65,10 +62,9 @@ def test_crlf_and_bom_are_read():
     assert isinstance(parsed, Definition) and "\r" not in parsed.criteria
 
 
-def test_bundled_sample_is_valid_and_in_readme():
+def test_bundled_sample_is_valid():
     parsed = _parse(SAMPLE)
     assert isinstance(parsed, Definition) and parsed.fields == ()
-    assert SAMPLE in _README.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(

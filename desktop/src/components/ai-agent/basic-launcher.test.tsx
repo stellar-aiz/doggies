@@ -16,13 +16,13 @@ import { BasicLauncher, composeBasicPrompt } from "./basic-launcher"
 beforeEach(() => { selectedPaths = []; applyLanguage("ja") })
 afterEach(() => { cleanup(); vi.clearAllMocks(); applyLanguage("ja") })
 
-const props = { title: "現状業務フローの作成", prompt: "/as-is-flow" }
+const props = { title: "案件の学びのまとめ", prompt: "/project-knowledge" }
 
 describe("共通スキルランチャー", () => {
   it("既存の起動文を維持し、入力がある時だけ後続に加える", () => {
     expect(composeBasicPrompt("/dd:prep 既定の指示", "")).toBe("/dd:prep 既定の指示")
     expect(composeBasicPrompt("/dd:prep 既定の指示", "  追加の依頼  ")).toBe("/dd:prep 既定の指示 追加の依頼")
-    expect(composeBasicPrompt("/as-is-flow", "  ")).toBe("/as-is-flow")
+    expect(composeBasicPrompt("/project-knowledge", "  ")).toBe("/project-knowledge")
   })
 
   it("依頼も資料も空で開始でき、右ツリーを開いて入力欄へフォーカスする", () => {
@@ -32,7 +32,7 @@ describe("共通スキルランチャー", () => {
     expect(document.activeElement).toBe(screen.getByRole("textbox"))
     expect(screen.getByText(/📎 ボタンで追加/)).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "開始する" }))
-    expect(onSubmit).toHaveBeenCalledWith("/as-is-flow")
+    expect(onSubmit).toHaveBeenCalledWith("/project-knowledge")
   })
 
   it("選択パスをチップで示し、外すと右ツリー側を切り替える", () => {

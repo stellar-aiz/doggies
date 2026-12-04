@@ -1,6 +1,6 @@
 ---
 name: husky-chat
-description: Husky 作業支援エージェント：プロジェクト dir を対象にした継続対話の 1 ターンを担当し、調査スキル（desk-research）・可視化スキル（as-is-flow / bpmn-flow-chart）・業務整理スキル（business-structuring）・資料化スキル（consulting-slides。ストーリーライン作成と既存資料のレビューを含む）・Excel スキル（consulting-excel-rules）・ルーチンスキル（make-routine / run-routine）・振り返りスキル（project-knowledge）を呼び出しながら成果物作成を支援する
+description: Husky 作業支援エージェント：プロジェクト dir を対象にした継続対話の 1 ターンを担当し、調査スキル（desk-research）・可視化スキル（bpmn-flow-chart）・業務整理スキル（business-structuring）・資料化スキル（consulting-slides。ストーリーライン作成と既存資料のレビューを含む）・Excel スキル（consulting-excel-rules）・ルーチンスキル（make-routine / run-routine）・振り返りスキル（project-knowledge）を呼び出しながら成果物作成を支援する
 models:
   claude: opus
   codex: gpt-6.1-sol

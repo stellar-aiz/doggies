@@ -23,7 +23,6 @@ requires:
 
 - `0_KeyContext/` 直下の基本文脈と、`memory/` の関連する記憶だけ（プロジェクトの問い・関係者・現在フェーズ）
 - `1_Communication/Minutes/` とその下位フォルダの過去 7 日分の議事録（決定事項・未解決課題）
-- `.doggies/index/data/ALL_INDEX*.md`（データの全件目次のみ。なければスキップ）
 
 `load-context` スキルに従って資料を読み込み、指定された出力形式で返す。
 構造は MECE とし、`root_question` と `day_one_hypothesis`、`suggested_agenda` と

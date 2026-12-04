@@ -46,8 +46,8 @@ describe("共通ランチャーの英語表示", () => {
   it("内蔵の質問文と印に日本語が出ない", () => {
     applyLanguage("en")
     const noop = vi.fn()
-    const { container, rerender } = render(<BasicLauncher title="現状業務フローの作成" prompt="/as-is-flow"
-      question="どの業務の現状フローを描きますか？" localizeCopy onSubmit={noop} />)
+    const { container, rerender } = render(<BasicLauncher title="案件の学びのまとめ" prompt="/project-knowledge"
+      question="特に残したい学びや、共有で伏せたいことがあれば" localizeCopy onSubmit={noop} />)
     const ja = /[぀-ヿ一-鿿（）]/
     const questionTexts = () => Array.from(container.querySelectorAll("p.text-foreground")).map((p) => p.textContent ?? "")
     for (const t of questionTexts()) expect(t).not.toMatch(ja)

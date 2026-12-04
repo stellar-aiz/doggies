@@ -52,7 +52,7 @@ def test_versions_are_ordered_by_number_and_outputs_fall_back_to_the_version_roo
     entries = [("v9/a.md", 1), ("v10/業務構造.xlsx", 2), ("v10/業務フロー.html", 3), ("v10/src/flow.toml", 4)]
     machine = shape("20261103_1030_業務構造", entries)
     assert machine.versions == ("v9", "v10") and machine.latest == "v10"
-    # outputs/ の無い版は、版の直下のファイルを成果物にする（as-is-flow・business-structuring の形）
+    # outputs/ の無い版は、版の直下のファイルを成果物にする（business-structuring の形）
     assert machine.outputs == ("業務フロー.html", "業務構造.xlsx")
     assert machine.created_at == "2026-11-03T10:30:00" and machine.files == 4
 
