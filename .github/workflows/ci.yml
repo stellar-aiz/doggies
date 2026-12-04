@@ -198,18 +198,3 @@ jobs:
           sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: uv run --no-sync pytest tests/services/confinement/test_bwrap.py -q -rs
-
-  # 文面・失敗 job の抽出は .github/actions/notify-slack-failure に寄せてある（#1489）。
-  # 旧実装は job 名をハードコードしていて typecheck を失敗一覧から取り漏らしていたが、
-  # toJSON(needs) を渡す形にしたので job を増やしても通知側の改修は要らない。
-  notify:
-    runs-on: ubuntu-latest
-    needs: [lint, test, typecheck, bwrap-venv-test]
-    if: failure()
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/notify-slack-failure
-        with:
-          needs: ${{ toJSON(needs) }}
-          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
-          slack-channel: ${{ vars.SLACK_CHANNEL_CI }}

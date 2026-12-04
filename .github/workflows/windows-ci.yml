@@ -204,18 +204,3 @@ jobs:
           scripts/env-provision provision ci-husky-windows > husky-provision.json
           scripts/env-provision provision ci-husky-windows > husky-provision-repeat.json
           python -c 'import json; first = json.load(open("husky-provision.json", encoding="utf-8")); second = json.load(open("husky-provision-repeat.json", encoding="utf-8")); assert first["ready"], first["diagnostics"]; assert second["ready"], second["diagnostics"]; assert first["fixtures"] == second["fixtures"]'
-
-  # 分離前（ci.yml 同居時）と通知の挙動を変えないため、`if: failure()` のまま
-  # pull_request も対象に含める（desktop-ci.yml は main の赤だけを流す方針だが、
-  # ここは移設であって方針変更ではない）。
-  notify:
-    runs-on: ubuntu-latest
-    needs: [windows-test]
-    if: failure()
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/notify-slack-failure
-        with:
-          needs: ${{ toJSON(needs) }}
-          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
-          slack-channel: ${{ vars.SLACK_CHANNEL_CI }}

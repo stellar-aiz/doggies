@@ -56,17 +56,3 @@ jobs:
           touch binaries/doggies/doggies
           chmod +x binaries/doggies/doggies
       - run: cargo check
-
-  # PR の赤は起票者が PR 画面で気づくので、ここでは pull_request を除外して「main の赤」だけを
-  # Slack に流す（#1489）。文面・失敗 job の抽出は notify-slack-failure に寄せてある。
-  notify:
-    runs-on: ubuntu-latest
-    needs: [rust-check]
-    if: failure() && github.event_name != 'pull_request'
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/notify-slack-failure
-        with:
-          needs: ${{ toJSON(needs) }}
-          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
-          slack-channel: ${{ vars.SLACK_CHANNEL_CI }}
