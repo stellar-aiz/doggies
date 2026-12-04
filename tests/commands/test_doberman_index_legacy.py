@@ -78,19 +78,21 @@ def test_legacy_data_index_that_cannot_be_removed_is_kept_and_not_a_failure(proj
 
 def test_index_state_rules(tmp_path):
     reldir, legacy = Path(".doggies/index/x"), Path("dir/INDEX.md")
-    pages = [b"---\ngenerated_by: doggies doberman\npage: 1\n---\n"]
-    assert records.index_state(tmp_path, reldir, pages, legacy, empty_ok=True) == "current"
-    assert records.index_state(tmp_path, reldir, pages, legacy, empty_ok=False) == "stale"
+    data = b"---\ngenerated_by: doggies doberman\n---\n"
+    assert records.index_state(tmp_path, reldir, data, legacy, empty_ok=True) == "current"
+    assert records.index_state(tmp_path, reldir, data, legacy, empty_ok=False) == "stale"
     (tmp_path / reldir).mkdir(parents=True)
     (tmp_path / reldir / "ALL_INDEX.md").write_bytes(b"# hand written\n")
-    assert records.index_state(tmp_path, reldir, pages, legacy, empty_ok=True) == "unmarked"
-    (tmp_path / reldir / "ALL_INDEX.md").write_bytes(pages[0])
-    assert records.index_state(tmp_path, reldir, pages, legacy, empty_ok=False) == "current"
-    (tmp_path / reldir / "ALL_INDEX_2.md").write_bytes(pages[0])
-    assert records.index_state(tmp_path, reldir, pages, legacy, empty_ok=False) == "stale"
+    assert records.index_state(tmp_path, reldir, data, legacy, empty_ok=True) == "unmarked"
+    (tmp_path / reldir / "ALL_INDEX.md").write_bytes(data)
+    assert records.index_state(tmp_path, reldir, data, legacy, empty_ok=False) == "current"
+    (tmp_path / reldir / "ALL_INDEX_2.md").write_bytes(data)  # 以前の続きのページ（#11）
+    assert records.index_state(tmp_path, reldir, data, legacy, empty_ok=False) == "stale"
+    (tmp_path / reldir / "ALL_INDEX_2.md").write_text("# 人が書いた\n", encoding="utf-8")  # patrol も消さない
+    assert records.index_state(tmp_path, reldir, data, legacy, empty_ok=False) == "current"
     (tmp_path / reldir / "ALL_INDEX_2.md").unlink()
     (tmp_path / "dir").mkdir()
     (tmp_path / legacy).write_text("# 人が書いた\n", encoding="utf-8")
-    assert records.index_state(tmp_path, reldir, pages, legacy, empty_ok=False) == "current"
+    assert records.index_state(tmp_path, reldir, data, legacy, empty_ok=False) == "current"
     (tmp_path / legacy).write_text(f"---\ngenerated_by: {MARK}\n---\n", encoding="utf-8")
-    assert records.index_state(tmp_path, reldir, pages, legacy, empty_ok=False) == "stale"
+    assert records.index_state(tmp_path, reldir, data, legacy, empty_ok=False) == "stale"

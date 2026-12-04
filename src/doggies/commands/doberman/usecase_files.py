@@ -259,14 +259,14 @@ def _save(project: Path, log: RunLog, name: str, expected: str, description: obj
     )
     if entry["outcome"] == "skipped":
         hits = []
-    path = (usecase_index.INDEX_RELDIR / usecase.page_name(name, 1)).as_posix()
+    path = (usecase_index.INDEX_RELDIR / usecase.index_name(name)).as_posix()
     result = {
         "ok": True,
         "name": name,
         "version": parsed.sha256,
         "changed": changed,
         "definition": (usecase_index.USECASES_RELDIR / f"{name}.md").as_posix(),
-        "index": {"path": path, "outcome": entry["outcome"], "hits": entry["hits"], "pages": entry["pages"]},
+        "index": {"path": path, "outcome": entry["outcome"], "hits": entry["hits"]},
         "head": [found_line.line for found_line in hits[:_HEAD_LINES]],
     }
     if message := _INDEX_MESSAGES.get(entry["outcome"]):

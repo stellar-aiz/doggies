@@ -1,4 +1,4 @@
-"""``patrol --target work``: 各作業の ``TAG.md`` の欠けた項目を埋め、目次 ``.doggies/index/work/ALL_INDEX*.md`` を作る
+"""``patrol --target work``: 各作業の ``TAG.md`` の欠けた項目を埋め、目次 ``.doggies/index/work/ALL_INDEX.md`` を作る
 （#3210・#3569。書き込みは ``work_index.py``）。
 
 tag はドッグタグ（迷子札）。作業フォルダ 1 つごとに、これは何かを決まった項目で書いて付ける。

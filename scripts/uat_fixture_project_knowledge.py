@@ -30,8 +30,8 @@ from uat_fixture_paths import fixture_home, fresh_project
 from doggies.commands.doberman import records, work_index, work_tags
 from doggies.commands.doberman.minutes_index import INDEX_RELDIR
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
-from doggies.domain.doberman.index_page import PAGE, page_name
-from doggies.domain.doberman.minutes_index import parse_minutes, render_pages
+from doggies.domain.doberman.index_page import NAME, OLD_PAGE
+from doggies.domain.doberman.minutes_index import parse_minutes, render
 from doggies.paths import user_config_dir
 
 PROJECT = "20260101_project-knowledge"
@@ -183,8 +183,8 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _written(result: records.PagesWritten) -> None:
-    """目次を書けなかったら作り物を作らない（``write_pages`` は失敗を結果で返す）。"""
+def _written(result: records.IndexWritten) -> None:
+    """目次を書けなかったら作り物を作らない（``write_index`` は失敗を結果で返す）。"""
     if result.outcome not in ("written", "unchanged"):
         raise RuntimeError(f"fixture_index_not_written: {result.outcome} {result.reason}")
 
@@ -198,15 +198,15 @@ def _seed_project(home: Path, name: str, charter: str, minutes: dict, works: dic
     for file_name, text in minutes.items():
         _write(minutes_dir / file_name, text)
         entries.append(parse_minutes(file_name, file_name, text))
-    _written(records.write_pages(project, INDEX_RELDIR, render_pages(entries), page_name, PAGE, lambda _: None))
+    _written(records.write_index(project, INDEX_RELDIR, render(entries), NAME, OLD_PAGE, lambda _: None))
     for folder_name, (summary, continues, output, body) in works.items():
         folder = project / "3_Work" / folder_name
         _write(folder / output, body)
         tag = f"---\nsummary: {summary}\n" + (f"continues: {continues}\n" if continues else "") + "---\n"
         _write(folder / "TAG.md", tag)
     found = work_tags.scan(project)
-    pages = work_index.index_pages(found)
-    _written(records.write_pages(project, work_index.INDEX_RELDIR, pages, page_name, PAGE, lambda _: None))
+    data = work_index.index_bytes(found)
+    _written(records.write_index(project, work_index.INDEX_RELDIR, data, NAME, OLD_PAGE, lambda _: None))
     return project
 
 

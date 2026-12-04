@@ -1,4 +1,4 @@
-"""議事録の目次 ``.doggies/index/minutes/ALL_INDEX*.md`` を組み立てる（LLM 不使用、#3204・#3493）。
+"""議事録の目次 ``.doggies/index/minutes/ALL_INDEX.md`` を組み立てる（LLM 不使用、#3204・#3493）。
 
 ファイルを読み書きしない純関数だけを持つ。同じ議事録の集合からは同じバイト列を返す（生成日時を書かない、改行は LF）。
 frontmatter は ``BaseLoader`` で読み、値はすべて文字列か一覧として扱う（日付・真偽値への変換で表示が揺れないため）。
@@ -7,7 +7,8 @@ frontmatter は ``BaseLoader`` で読み、値はすべて文字列か一覧と�
 ``- 1_Communication/Minutes/<パス> | <日時> | <題名> | 種別: … | 参加者: … | <案件の項目>: … | 議題: …``。
 値の無い項目は列ごと書かない。値の改行・``|`` は ``data_tag.cell`` で 1 行・全角にし、Markdown の記号はエスケープ
 しない（検索する物で、バックスラッシュが入ると言葉が当たらなくなる）。場所は ``data_tag.name_cell``（#3534）。
-ページは ``index_page`` で分ける。1 行が 1 枚に収まらない議事録だけ、議題から順に列を切り、切った列に印
+行数に上限は無く、1 ファイルに全部載せる（#11）。1 行が上限（``index_page.MAX_LINE_BYTES``）を超える議事録だけ、
+議題から順に列を切り、切った列に印
 ``TRUNCATED`` を付ける（``index_line``。切り方は ``index_page.fit``）。
 """
 
@@ -50,9 +51,9 @@ SOURCE_TYPE_LABELS = {
 
 _INTRO = (
     "doggies が各議事録の先頭の項目から機械で作った一覧です。1 行が 1 件で、新しい順に並びます。"
-    "探す言葉で検索し、当たった行の場所の議事録を開いてください。"
+    "探す言葉で検索し、当たった行の場所の議事録を開いてください。" + index_page.READ_BY_SEARCH
 )
-#: 1 枚に収まらない行の列を切ったときに、その列の末尾に付ける印。
+#: 1 行の上限を超える行の列を切ったときに、その列の末尾に付ける印。
 TRUNCATED = "…（長いので以降を省きました。全文は議事録にあります）"
 #: ユースケースの目次が言葉を当てる範囲（``texts``、#3572）。
 TEXTS_SCOPE = (
@@ -204,8 +205,7 @@ def is_generated(text: str) -> bool:
     return frontmatter is not None and frontmatter.get("generated_by") in GENERATED_MARKS
 
 
-def _head(number: int) -> str:
-    return f"---\ngenerated_by: {MARK}\npage: {number}\n---\n\n# 議事録のタグの一覧（{number}）\n\n{_INTRO}\n\n"
+_HEAD = f"---\ngenerated_by: {MARK}\n---\n\n# 議事録のタグの一覧\n\n{_INTRO}\n\n"
 
 
 def _ordered(entries: list[MinutesEntry]) -> list[MinutesEntry]:
@@ -216,9 +216,9 @@ def _ordered(entries: list[MinutesEntry]) -> list[MinutesEntry]:
 def index_line(entry: MinutesEntry) -> tuple[str, tuple[str, ...]]:
     """1 件の行と、切った列の名前（切らなければ空）。
 
-    1 行は必ず 1 枚に収める。超えるときは、まず議題を切り、それでも超えれば残りの列（題名・種別・参加者・案件の
-    項目）を長い順に、列ごとに印を付けて切る。場所と日時は切らない（項目の数と表示名の長さは整備定義の上限で
-    決まり、場所と合わせても 1 枚に収まる）。
+    1 行は上限（``index_page.MAX_LINE_BYTES``）に収める。超えるときは、まず議題を切り、それでも超えれば残りの列
+    （題名・種別・参加者・案件の項目）を長い順に、列ごとに印を付けて切る。場所と日時は切らない（項目の数と表示名の長さは整備定義の上限で
+    決まり、場所と合わせても上限に収まる）。
     """
     when = f"{entry.date[:4]}-{entry.date[4:6]}-{entry.date[6:]}" if entry.date else "日付なし"
     if entry.time:
@@ -230,7 +230,7 @@ def index_line(entry: MinutesEntry) -> tuple[str, tuple[str, ...]]:
     columns += [(key, f"{cell(label)}: ", cell(value)) for key, (label, value) in zip(keys, entry.fields, strict=True)]
     if entry.agenda is not None:
         columns.append((AGENDA[0], f"{AGENDA[1]}: ", cell(entry.agenda)))
-    return index_page.fit(fixed, columns, index_page.line_limit(), TRUNCATED, first=(AGENDA[0],))
+    return index_page.fit(fixed, columns, index_page.MAX_LINE_BYTES, TRUNCATED, first=(AGENDA[0],))
 
 
 def index_lines(entries: list[MinutesEntry]) -> list[tuple[MinutesEntry, str, tuple[str, ...]]]:
@@ -238,6 +238,6 @@ def index_lines(entries: list[MinutesEntry]) -> list[tuple[MinutesEntry, str, tu
     return [(entry, *index_line(entry)) for entry in _ordered(entries)]
 
 
-def render_pages(entries: list[MinutesEntry]) -> list[bytes]:
-    """目次の各ページのバイト列（1 枚目から）。議事録が 1 件も無くても 1 枚目は作る。"""
-    return index_page.paginate(lambda number: _head(number).encode(), [line for _, line, _ in index_lines(entries)])
+def render(entries: list[MinutesEntry]) -> bytes:
+    """目次のバイト列。議事録が 1 件も無くても作る。"""
+    return index_page.assemble(_HEAD, (line for _, line, _ in index_lines(entries)))

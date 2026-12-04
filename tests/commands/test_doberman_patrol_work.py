@@ -133,8 +133,7 @@ def _tag(project: Path, work: str) -> dict:
 
 def _index(project: Path) -> str:
     """目次の全ページの本文（1 枚目から）。"""
-    pages = sorted((project / _INDEX_DIR).glob("ALL_INDEX*.md"), key=lambda p: (len(p.name), p.name))
-    return "".join(page.read_text(encoding="utf-8") for page in pages)
+    return (project / _INDEX_DIR / "ALL_INDEX.md").read_text(encoding="utf-8")
 
 
 def _rows(project: Path) -> list[str]:
@@ -165,7 +164,7 @@ def test_ac1_works_get_tag_md_and_the_index_lists_them_newest_first(project, mon
         # 前の作業が無いときは continues を項目ごと書かない。状態（status）は書かない（#3308）
         assert _tag(project, name) == {"summary": f"{name} の概要"}
     index = _index(project)
-    assert index.startswith("---\ngenerated_by: doggies doberman\npage: 1\n---\n\n# 作業のタグの一覧（1）\n")
+    assert index.startswith("---\ngenerated_by: doggies doberman\n---\n\n# 作業のタグの一覧\n")
     # 1 件 1 行で、作成日時の新しい順（#3569。月の見出しは無い）
     assert "\n## " not in index and not (project / _LEGACY_INDEX).exists()
     order = [_EMPTY, _ROUTINE, _DECK, _RESEARCH, _OLD]
@@ -184,7 +183,7 @@ def test_ac1_works_get_tag_md_and_the_index_lists_them_newest_first(project, mon
         "空",
         "中身がありません（TAG.md は、ファイルが入ってから作ります）",
     ]
-    assert payload["index"] | {"outcome": "written", "works": 5, "pages": 1, "legacy": None} == payload["index"]
+    assert payload["index"] | {"outcome": "written", "works": 5, "legacy": None} == payload["index"]
     assert payload["index"]["path"] == ".doggies/index/work/ALL_INDEX.md"
 
 
@@ -395,7 +394,7 @@ def test_index_with_the_old_mark_is_rewritten_with_the_new_mark(project, monkeyp
     code, payload = _patrol(project, _Fake(), monkeypatch)
     assert code == 0
     assert payload["index"]["outcome"] == "written"
-    assert _index(project).startswith("---\ngenerated_by: doggies doberman\npage: 1\n---\n")
+    assert _index(project).startswith("---\ngenerated_by: doggies doberman\n---\n")
 
 
 def test_ac9_only_index_and_tag_md_change_under_3_work(project, monkeypatch):
@@ -495,7 +494,6 @@ def test_folders_starting_with_underscore_or_dot_are_not_works_at_any_depth(proj
         "outcome",
         "reason",
         "works",
-        "pages",
         "legacy",
         "legacy_reason",
         "usecases",

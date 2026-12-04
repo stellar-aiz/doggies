@@ -4,7 +4,7 @@ name: project-knowledge
 ---
 # project-knowledge — 案件の学びを共有版にまとめる
 
-- Input: `0_KeyContext/`、`.doggies/index/minutes/ALL_INDEX*.md`、`.doggies/index/work/ALL_INDEX*.md` と、そこから辿る議事録・成果物。会話
+- Input: `0_KeyContext/`、`.doggies/index/minutes/ALL_INDEX.md`、`.doggies/index/work/ALL_INDEX.md` と、そこから辿る議事録・成果物。会話
 - 作業フォルダ: `3_Work/{YYYYMMDD}_{HHMM}_案件の学び/v{n}/` の `hypotheses.md`（仮説と根拠）・`lessons.md`（共有版の本文）・`redactions.toml`（サニタイズの台帳）・`figures/`（図の候補）・`figures.toml`（図の台帳）・`publish-result.json`（判定）
 - Output: 図なしは `9_FinalOutput/Sanitized/{YYYYMMDD_hhmm}_{共有用の呼称}.md`。図ありは `9_FinalOutput/Sanitized/{YYYYMMDD_hhmm}_{共有用の呼称}/` フォルダ（同名の `.md` と、掲載を認めた図の `figures/F-xxx.png` だけ）
 
@@ -15,7 +15,7 @@ name: project-knowledge
 ## Step 1: 学びの仮説を根拠とともに示す
 
 1. `0_KeyContext/` から案件の目的・期間・体制を押さえる
-2. 議事録の目次 `.doggies/index/minutes/ALL_INDEX.md`（続きは `ALL_INDEX_2.md`…。1 行が 1 件）を探す言葉で検索して方針が変わった会議を探し、作業の目次 `.doggies/index/work/ALL_INDEX.md`（続きは `ALL_INDEX_2.md`…。1 行が 1 作業）を探す言葉で検索して、やり直した作業・版が重なった作業・後継のある作業を探す。目次が無ければ各フォルダを列挙する。目次自体は根拠にしない
+2. 議事録の目次 `.doggies/index/minutes/ALL_INDEX.md`（1 行が 1 件）を探す言葉で検索して方針が変わった会議を探し、作業の目次 `.doggies/index/work/ALL_INDEX.md`（1 行が 1 作業）を探す言葉で検索して、やり直した作業・版が重なった作業・後継のある作業を探す。どちらの目次も、目次は長いので全文を読まない。探す言葉で Grep 検索して該当する行を特定し、当たった行（必要なら前後数行）だけを読む。当たらなければ言葉を変えて検索し直す。目次が無ければ各フォルダを列挙する。目次自体は根拠にしない
 3. 見当を付けた議事録・成果物を開き、**課題 → 取った対策 → 結果** の組を 3〜6 個、仮説として立てる
 4. 仮説ごとに根拠（ファイルのプロジェクト相対パスと、該当する記述の要約）を添えて担当者に示し、`hypotheses.md` に残す。根拠が 1 つしかない・推測を含む仮説はそう書く
 

@@ -28,7 +28,7 @@ from PIL import Image
 from uat_fixture_paths import fixture_home, fresh_project
 
 from doggies.commands.doberman import records, work_index, work_tags
-from doggies.domain.doberman.index_page import PAGE, page_name
+from doggies.domain.doberman.index_page import NAME, OLD_PAGE
 from doggies.commands.husky.journal import write_chat_record, write_turn
 from doggies.paths import user_config_dir
 
@@ -177,9 +177,9 @@ def _current_index(project: Path) -> None:
     """未整備が無いときの目次を、移動をせずに書く（``status`` の目次が ``current`` になる）。"""
     found = work_tags.scan(project)
     assert not found.incomplete, [work.place for work in found.incomplete]
-    pages = work_index.index_pages(found)
-    written = records.write_pages(project, work_index.INDEX_RELDIR, pages, page_name, PAGE, lambda _: None)
-    if written.outcome not in ("written", "unchanged"):  # write_pages は失敗を結果で返す
+    data = work_index.index_bytes(found)
+    written = records.write_index(project, work_index.INDEX_RELDIR, data, NAME, OLD_PAGE, lambda _: None)
+    if written.outcome not in ("written", "unchanged"):  # write_index は失敗を結果で返す
         raise RuntimeError(f"fixture_index_not_written: {written.outcome} {written.reason}")
 
 

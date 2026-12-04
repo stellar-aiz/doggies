@@ -14,7 +14,7 @@ from doggies.domain.doberman.minutes_index import (
     index_lines,
     is_generated,
     parse_minutes,
-    render_pages,
+    render,
 )
 
 _FRONTMATTER = """---
@@ -86,7 +86,7 @@ def _line(entry) -> str:
 
 
 def _page_text(entries) -> str:
-    return b"".join(render_pages(entries)).decode()
+    return render(entries).decode()
 
 
 def test_index_is_one_line_per_minutes_newest_first_and_deterministic():
@@ -96,19 +96,20 @@ def test_index_is_one_line_per_minutes_newest_first_and_deterministic():
         _entry("20261002_kickoff.md", "# キックオフ\n", "202610/20261002_kickoff.md"),
         _entry("20261014_1030_teirei.md", _FRONTMATTER, "202610/20261014_1030_teirei.md"),
     ]
-    pages = render_pages(entries)
-    assert pages == render_pages(list(reversed(entries)))
-    assert pages == [
+    text = render(entries)
+    assert text == render(list(reversed(entries)))
+    assert text == (
         (
             "---\n"
             f"generated_by: {MARK}\n"
-            "page: 1\n"
             "---\n"
             "\n"
-            "# 議事録のタグの一覧（1）\n"
+            "# 議事録のタグの一覧\n"
             "\n"
             "doggies が各議事録の先頭の項目から機械で作った一覧です。1 行が 1 件で、新しい順に並びます。"
-            "探す言葉で検索し、当たった行の場所の議事録を開いてください。\n"
+            "探す言葉で検索し、当たった行の場所の議事録を開いてください。"
+            "この一覧は長くなるので、全文を読まないでください。探す言葉で検索して当たった行（必要なら前後数行）だけを読み、"
+            "当たらなければ言葉を変えて検索し直してください。\n"
             "\n"
             "- 1_Communication/Minutes/202610/20261014_1030_teirei.md | 2026-10-14 10:30 | 定例会議（第3回）"
             " | 種別: 会議 | 参加者: 山田、佐藤 | 議題: 予算、スケジュール\n"
@@ -116,13 +117,13 @@ def test_index_is_one_line_per_minutes_newest_first_and_deterministic():
             "- 1_Communication/Minutes/2026/202609/20260930_0900_a.md | 2026-09-30 09:00 | 九月\n"
             "- 1_Communication/Minutes/memo.md | 日付なし | メモ\n"
         ).encode()
-    ]
-    assert is_generated(pages[0].decode())
+    )
+    assert is_generated(text.decode())
 
 
-def test_no_minutes_still_makes_the_first_page():
-    assert render_pages([]) == render_pages([]) and len(render_pages([])) == 1
-    assert b"\n- " not in render_pages([])[0]
+def test_no_minutes_still_makes_the_index():
+    assert render([]) == render([])
+    assert b"\n- " not in render([])
 
 
 def test_symbols_and_newlines_keep_one_line_and_the_columns():
@@ -151,7 +152,7 @@ def test_symbols_and_newlines_keep_one_line_and_the_columns():
 
 
 @pytest.mark.parametrize("count", [1_000, 3_000])
-def test_ac2_many_minutes_fit_every_page_once_each_and_are_deterministic(count):
+def test_ac2_many_minutes_go_into_one_file_once_each_and_are_deterministic(count):
     rng = random.Random(count)
     entries = [
         _entry(
@@ -161,24 +162,22 @@ def test_ac2_many_minutes_fit_every_page_once_each_and_are_deterministic(count):
         )
         for day in range(count)
     ]
-    pages = render_pages(entries)
-    assert len(pages) > 1 and all(len(page) <= index_page.MAX_PAGE_BYTES for page in pages)
-    rows = [line for page in pages for line in page.decode().splitlines() if line.startswith("- ")]
+    text = render(entries)
+    assert len(text) > 32_000  # 分けない（#11）
+    rows = [line for line in text.decode().splitlines() if line.startswith("- ")]
     assert sorted(rows) == sorted(_line(entry) for entry in entries) and len(set(rows)) == count
     shuffled = entries[:]
     rng.shuffle(shuffled)
-    assert render_pages(shuffled) == pages
-    assert [page.decode().split("\n", 3)[2] for page in pages] == [f"page: {n}" for n in range(1, len(pages) + 1)]
+    assert render(shuffled) == text
 
 
-def test_a_line_longer_than_a_page_cuts_only_the_agenda_and_marks_it():
+def test_a_line_longer_than_the_limit_cuts_only_the_agenda_and_marks_it():
     agenda = "議題" * 6_000  # 36 KB
     entry = parse_minutes("20261014_1030_x.md", "20261014_1030_x.md", f"---\ntitle: 長い\nagenda: {agenda}\n---\n")
     line, cut = index_line(entry)
     assert cut == ("agenda",) and line.endswith(TRUNCATED)
     assert line.startswith("- 1_Communication/Minutes/20261014_1030_x.md | 2026-10-14 10:30 | 長い | 議題: 議題議題")
-    pages = render_pages([entry, _entry("20261015_1000_y.md", "# 次の日\n")])
-    assert all(len(page) <= index_page.MAX_PAGE_BYTES for page in pages)
+    assert len(line.encode()) <= index_page.MAX_LINE_BYTES
     assert [cut for _, _, cut in index_lines([entry])] == [("agenda",)]
     short = parse_minutes("x.md", "20261014_1030_x.md", "---\nagenda: 短い\n---\n")
     assert index_line(short) == (
@@ -187,8 +186,8 @@ def test_a_line_longer_than_a_page_cuts_only_the_agenda_and_marks_it():
     )
 
 
-def test_columns_before_the_agenda_are_cut_too_so_every_page_stays_under_the_limit():
-    """題名 6,000 字・参加者 6,000 字でも 1 行は 1 枚に収まる。議題の次に長い列から、列ごとに印を付けて切る。"""
+def test_columns_before_the_agenda_are_cut_too_so_every_line_stays_under_the_limit():
+    """題名 6,000 字・参加者 6,000 字でも 1 行は上限に収まる。議題の次に長い列から、列ごとに印を付けて切る。"""
     text = (
         f"---\ntitle: {'題' * 6_000}\nparticipants: [{'参' * 6_000}]\nagenda: {'議' * 6_000}\n"
         f"project_fields:\n  phase: {'段' * 3_000}\n  owner: 山田\n---\n"
@@ -207,9 +206,8 @@ def test_columns_before_the_agenda_are_cut_too_so_every_page_stays_under_the_lim
     assert columns[4] == "段階: " + "段" * 3_000 and columns[5] == "担当: 山田" and columns[6] == f"議題: {TRUNCATED}"
     short = parse_minutes("x.md", "x.md", f"---\ntitle: {'題' * 12_000}\nagenda: 短い\n---\n")
     assert index_line(short)[1] == ("title",)  # 印より短い議題は切らない
-    pages = render_pages([entry, _entry("20261015_1000_y.md", "# 次の日\n")])
-    assert all(len(page) <= index_page.MAX_PAGE_BYTES for page in pages)
-    assert render_pages([entry]) == render_pages([entry])
+    assert len(line.encode()) <= index_page.MAX_LINE_BYTES
+    assert render([entry]) == render([entry])
 
 
 def test_generated_mark_requires_matching_frontmatter():

@@ -1,7 +1,7 @@
-"""ユースケースの目次 ``.doggies/index/{usecase}_INDEX*.md`` を書く（LLM 不使用、#3351）。
+"""ユースケースの目次 ``.doggies/index/{usecase}_INDEX.md`` を書く（LLM 不使用、#3351）。
 
-定義 ``.doggies/doberman/definitions/usecases/*.md`` を読み、``domain/doberman/usecase_index.py`` が組み立てたページを、
-データの目次と同じ規則（``records.write_pages``。印の無い同じ名前のファイルは置き換えも削除もしない）で書く。
+定義 ``.doggies/doberman/definitions/usecases/*.md`` を読み、``domain/doberman/usecase_index.py`` が組み立てた目次を、
+データの目次と同じ規則（``records.write_index``。印の無い同じ名前のファイルは置き換えも削除もしない）で書く。
 どの対象（データ・議事録・作業）の整備でも、その対象の目次を書いた後に ``patrol.patrol_target`` から呼ぶ（#3572）。
 
 - 当てる相手（``targets``）は、通った定義の条件に出てくる対象だけを走査して作る（データだけの定義なら議事録・作業は
@@ -24,7 +24,6 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass, field
-from functools import partial
 from hashlib import sha256
 from pathlib import Path
 
@@ -88,7 +87,7 @@ def _read_definitions(project: Path) -> tuple[str, list[tuple[str, bytes | Rejec
 
 def write_index(project: Path, log: RunLog, parsed: usecase.Usecase, hits: list[usecase.Candidate], stage: str) -> dict:
     """定義 1 つの目次を書く。整備（``regenerate``）と会話の道具（``usecase_files``、#3537）が同じ関数で書く。"""
-    pages = usecase.render_pages(parsed, hits)
+    data = usecase.render(parsed, hits)
 
     def removed(name: str) -> None:
         log.event_sync(
@@ -96,17 +95,16 @@ def write_index(project: Path, log: RunLog, parsed: usecase.Usecase, hits: list[
             file=(INDEX_RELDIR / name).as_posix(),
         )  # fmt: skip
 
-    entry = {"usecase": parsed.name, "outcome": None, "reason": None, "hits": len(hits), "pages": len(pages)}
-    name_of = partial(usecase.page_name, parsed.name)
-    pattern = usecase.page_pattern(parsed.name)
-    written = records.write_pages(project, INDEX_RELDIR, pages, name_of, pattern, removed)
+    entry = {"usecase": parsed.name, "outcome": None, "reason": None, "hits": len(hits)}
+    pattern = usecase.old_page_pattern(parsed.name)
+    written = records.write_index(project, INDEX_RELDIR, data, usecase.index_name(parsed.name), pattern, removed)
     entry |= {"outcome": written.outcome, "reason": written.reason}
     log.event_sync(
         "usecase_index_written",
         stage=stage,
         level="error" if entry["outcome"] in _FAILED else "info",
         **entry,
-        bytes=sum(len(page) for page in pages),
+        bytes=len(data),
         **written.failure,
     )
     return entry
@@ -130,12 +128,12 @@ def log_rejected(log: RunLog, name: str, found: bytes | Rejection, rejection: Re
 
 
 def remove_orphans(project: Path, log: RunLog, keep: set[str], stage: str) -> list[str]:
-    """定義の無い目次（生成の印と ``usecase`` の行があるものだけ）を消す。消したファイルのパス。"""
+    """定義の無い目次と以前の続きのページ（生成の印と ``usecase`` の行があるものだけ）を消す。消したファイルのパス。"""
     removed: list[str] = []
     try:
         with pinned_directory(project, INDEX_RELDIR) as (directory, dir_fd):
             for name in sorted(os.listdir(directory)):
-                match = usecase.PAGE.fullmatch(name)
+                match = usecase.INDEX.fullmatch(name) or usecase.OLD_PAGE.fullmatch(name)
                 if match is None or match[1].casefold() in keep:
                     continue
                 current = records._read_optional(directory, dir_fd, name)
@@ -228,7 +226,7 @@ def skip_entry(log: RunLog, parsed: usecase.Usecase, found: Targets, stage: str)
         return None
     entry = {"usecase": parsed.name, "outcome": "skipped", "reason": "target_unavailable", "target": target}
     log.event_sync("usecase_index_written", stage=stage, level="warning", **entry, detail=found.unavailable[target])
-    return entry | {"hits": None, "pages": None}
+    return entry | {"hits": None}
 
 
 def regenerate(project: Path, log: RunLog) -> dict:
@@ -297,7 +295,7 @@ def print_result(result: dict | None, console: Console, errors: Console) -> None
         errors.print(f"ユースケースの定義のフォルダ {USECASES_RELDIR.as_posix()} を読めません。目次は変えていません。")
     for entry in result["definitions"]:
         name = entry["usecase"]
-        index = (INDEX_RELDIR / usecase.page_name(name, 1)).as_posix()
+        index = (INDEX_RELDIR / usecase.index_name(name)).as_posix()
         if entry["outcome"] == "rejected":
             errors.print(
                 f"ユースケースの定義 {(USECASES_RELDIR / f'{name}.md').as_posix()} を使えません: {entry['message']}。"
@@ -311,7 +309,7 @@ def print_result(result: dict | None, console: Console, errors: Console) -> None
             errors.print(f"ユースケースの目次 {index} は、{unavailable_message(entry['target'])}変えていません。")
         else:
             state = "書き込みました" if entry["outcome"] == "written" else "変化なし"
-            console.print(f"ユースケースの目次 {index}: 当たった {entry['hits']} 件、{entry['pages']} 枚（{state}）")
+            console.print(f"ユースケースの目次 {index}: 当たった {entry['hits']} 件（{state}）")
     for path in result["removed"]:
         console.print(f"定義の無いユースケースの目次 {path} を消しました。")
     if result["outcome"] == "remove_failed":

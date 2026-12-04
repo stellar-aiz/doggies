@@ -1,9 +1,10 @@
-"""議事録の目次 ``.doggies/index/minutes/ALL_INDEX*.md`` を書く（#3493）。
+"""議事録の目次 ``.doggies/index/minutes/ALL_INDEX.md`` を書く（#3493）。
 
-``patrol`` が走査した議事録から ``domain/doberman/minutes_index.py`` が組み立てたページを書き、要らなくなった続きの
-ページ（生成の印のあるものだけ）を消す。印の無い同じ名前のファイルは置き換えも削除もしない（``refused_unmarked``）。
-目次を書けたら、生成の印のある以前の目次 ``1_Communication/Minutes/INDEX.md`` を消し、印の無いものは残す。開くときは
-リンク・ハードリンクを辿らない（``records`` の検査）。中身は読み直さず、LLM も使わない。
+``patrol`` が走査した議事録から ``domain/doberman/minutes_index.py`` が組み立てた目次を 1 ファイルで書き、以前の
+続きのページ ``ALL_INDEX_2.md``…（生成の印のあるものだけ）を消す（#11）。印の無い同じ名前のファイルは置き換えも
+削除もしない（``refused_unmarked``）。目次を書けたら、生成の印のある以前の目次 ``1_Communication/Minutes/INDEX.md``
+を消し、印の無いものは残す。開くときはリンク・ハードリンクを辿らない（``records`` の検査）。中身は読み直さず、LLM も
+使わない。
 
 以前の目次を消さなかった・消せなかったことは、新しい目次の失敗と分ける（``legacy`` が ``kept``、理由は
 ``legacy_reason``。名前は ``records.remove_legacy``）。実行は失敗にしない。
@@ -83,12 +84,11 @@ def index_state(project: Path, entries: list[MinutesEntry]) -> str:
 
     議事録が 1 件も無く目次も無いときは ``current``（#3208 からの規則）。判定は ``records.index_state``。
     """
-    pages = paging.render_pages(entries)
-    return records.index_state(project, INDEX_RELDIR, pages, LEGACY, empty_ok=not entries)
+    return records.index_state(project, INDEX_RELDIR, paging.render(entries), LEGACY, empty_ok=not entries)
 
 
 def regenerate_index(project: Path, entries: list[MinutesEntry], log: RunLog) -> dict:
-    """目次を書き、以前の目次を消す。``--json`` の ``index`` に足す値（outcome・reason・pages・legacy）。
+    """目次を書き、以前の目次を消す。``--json`` の ``index`` に足す値（outcome・reason・legacy）。
 
     切った行は場所・切った列の名前・行の大きさだけを残す（値は残さない）。以前の目次は、新しい目次を書けた後に
     消す（消さなかった・消せなかったことは失敗に数えない）。
@@ -103,14 +103,14 @@ def regenerate_index(project: Path, entries: list[MinutesEntry], log: RunLog) ->
                 columns=list(columns),
                 bytes=len(line.encode()),
             )
-    pages = paging.render_pages(entries)
+    data = paging.render(entries)
     result: dict = {"outcome": None, "reason": None}
     legacy: tuple[str | None, str | None] = (None, None)
 
     def removed(name: str) -> None:
         log.event_sync("minutes_index_page_removed", stage="patrol", file=(INDEX_RELDIR / name).as_posix())
 
-    written = records.write_pages(project, INDEX_RELDIR, pages, index_page.page_name, index_page.PAGE, removed)
+    written = records.write_index(project, INDEX_RELDIR, data, index_page.NAME, index_page.OLD_PAGE, removed)
     result |= {"outcome": written.outcome, "reason": written.reason}
     if result["outcome"] == "refused_unmarked":
         result["reason"] = "index_not_generated_by_doggies"
@@ -121,12 +121,11 @@ def regenerate_index(project: Path, entries: list[MinutesEntry], log: RunLog) ->
         outcome=result["outcome"],
         reason=result["reason"],
         listed=len(entries),
-        pages=len(pages),
-        bytes=sum(len(page) for page in pages),
+        bytes=len(data),
         **written.failure,
     )
     if result["outcome"] in FAILED:
         log.mark_failed(FAILED[result["outcome"]])
     else:
         legacy = records.remove_legacy(project, LEGACY, log, "minutes_index")
-    return result | {"pages": len(pages), "legacy": legacy[0], "legacy_reason": legacy[1]}
+    return result | {"legacy": legacy[0], "legacy_reason": legacy[1]}

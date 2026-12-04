@@ -1,4 +1,4 @@
-"""作業の目次 ``.doggies/index/work/ALL_INDEX*.md`` を組み立てる（LLM 不使用、#3210・#3569）。
+"""作業の目次 ``.doggies/index/work/ALL_INDEX.md`` を組み立てる（LLM 不使用、#3210・#3569）。
 
 ファイルを読み書きしない純関数だけを持つ。同じ作業と ``TAG.md`` の集合からは同じバイト列を返す（生成日時を書かない、
 改行は LF）。生成の印は議事録の目次と同じ（``minutes_index.MARK``）。
@@ -15,8 +15,8 @@
 複数の場所にあれば、場所ごとに 1 件ずつ載せる。前の作業（``continues``）はフォルダ名なので、その名前を持つ全ての
 場所を載せる。後継は全作業の ``continues`` を逆にたどって決め、前の作業と同じ名前の作業が複数の場所にあれば、
 どれにも同じ後継を載せる。``TAG.md`` の無い・欠けた・読めない作業も、機械で決まる列だけで載せ、最後の列に
-その旨を書く。ページは ``index_page`` で分け、1 行が 1 枚に収まらない作業だけ、場所と作成日時以外の列を長い順に
-切る（``index_page.fit``）。
+その旨を書く。行数に上限は無く、1 ファイルに全部載せる（#11）。1 行が上限（``index_page.MAX_LINE_BYTES``）を
+超える作業だけ、場所と作成日時以外の列を長い順に切る（``index_page.fit``）。
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ RELDIR = ".doggies/index/work"
 #: 行の先頭に書く場所の前置き（``WorkEntry.place`` は ``3_Work/`` からの相対）。
 WORK_PREFIX = "3_Work/"
 MAX_OUTPUTS = 10  # 1 作業に載せる成果物の数
-#: 1 枚に収まらない行の列を切ったときに、その列の末尾に付ける印。
+#: 1 行の上限を超える行の列を切ったときに、その列の末尾に付ける印。
 TRUNCATED = "…（長いので以降を省きました。全文は作業フォルダにあります）"
 _JOIN = " / "
 #: ユースケースの目次が言葉を当てる範囲（``texts``、#3572）。
@@ -44,7 +44,7 @@ TEXTS_SCOPE = (
 )
 _INTRO = (
     "doggies が 3_Work/ の各作業フォルダと TAG.md から機械で作った一覧です。1 行が 1 作業で、新しい順に並びます。"
-    "探す言葉で検索し、当たった行の作業フォルダの TAG.md と成果物を開いてください。"
+    "探す言葉で検索し、当たった行の作業フォルダの TAG.md と成果物を開いてください。" + index_page.READ_BY_SEARCH
 )
 _PREFIX = re.compile(r"\d{8}_(?:\d{4}_)?")
 _NOTES = {
@@ -98,8 +98,7 @@ def _notes(entry: WorkEntry) -> list[str]:
     return notes
 
 
-def _head(number: int) -> str:
-    return f"---\ngenerated_by: {MARK}\npage: {number}\n---\n\n# 作業のタグの一覧（{number}）\n\n{_INTRO}\n\n"
+_HEAD = f"---\ngenerated_by: {MARK}\n---\n\n# 作業のタグの一覧\n\n{_INTRO}\n\n"
 
 
 def index_line(
@@ -112,8 +111,8 @@ def index_line(
 
     ``places`` は作業名 → 場所の一覧、``successors`` はこの作業の後継の場所。``extra`` は案件の整備定義の項目
     （キー, 表示名）で、``TAG.md`` の ``project_fields`` の下から定義の順に載せる（#3255。キーの無い項目は載せず、
-    値が空の項目は「分からなかった」と載せる、#3295）。1 行は必ず 1 枚に収める。場所と作成日時は切らない（作業名は
-    255 字までなので、合わせても 1 枚に収まる）。
+    値が空の項目は「分からなかった」と載せる、#3295）。1 行は上限に収める。場所と作成日時は切らない（作業名は
+    255 字までなので、合わせても上限に収まる）。
     """
     fixed = [f"- {name_cell(f'{WORK_PREFIX}{entry.place}/')}", _when(entry.shape.created_at)]
     title = _PREFIX.sub("", entry.name, count=1) or entry.name
@@ -141,7 +140,7 @@ def index_line(
         columns.append(("outputs", f"成果物{count}: ", listed))
     if notes := _notes(entry):
         columns.append(("tag_state", "", cell(" ".join(notes))))
-    return index_page.fit(fixed, columns, index_page.line_limit(), TRUNCATED)
+    return index_page.fit(fixed, columns, index_page.MAX_LINE_BYTES, TRUNCATED)
 
 
 def texts(entry: WorkEntry, extra: tuple[tuple[str, str], ...] = ()) -> list[str]:
@@ -175,7 +174,6 @@ def index_lines(
     return [(entry, *index_line(entry, successors.get(entry.name, []), places, extra)) for entry in ordered]
 
 
-def render_pages(entries: list[WorkEntry], extra: tuple[tuple[str, str], ...] = ()) -> list[bytes]:
-    """目次の各ページのバイト列（1 枚目から）。作業が 1 件も無くても 1 枚目は作る。"""
-    lines = [line for _, line, _ in index_lines(entries, extra)]
-    return index_page.paginate(lambda number: _head(number).encode(), lines)
+def render(entries: list[WorkEntry], extra: tuple[tuple[str, str], ...] = ()) -> bytes:
+    """目次のバイト列。作業が 1 件も無くても作る。"""
+    return index_page.assemble(_HEAD, (line for _, line, _ in index_lines(entries, extra)))

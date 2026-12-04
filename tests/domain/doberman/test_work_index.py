@@ -7,7 +7,7 @@ import random
 import pytest
 
 from doggies.domain.doberman import index_page, work_tag
-from doggies.domain.doberman.work_index import MAX_OUTPUTS, TRUNCATED, WorkEntry, index_lines, render_pages
+from doggies.domain.doberman.work_index import MAX_OUTPUTS, TRUNCATED, WorkEntry, index_lines, render
 
 
 def _entry(place: str, files: list[str], tag: str | bytes | None = None) -> WorkEntry:
@@ -18,8 +18,8 @@ def _entry(place: str, files: list[str], tag: str | bytes | None = None) -> Work
     return WorkEntry(name, place, work_tag.shape(name, entries), parsed, not entries)
 
 
-def _rows(pages: list[bytes]) -> list[str]:
-    return [line for page in pages for line in page.decode().splitlines() if line.startswith("- 3_Work/")]
+def _rows(text: bytes) -> list[str]:
+    return [line for line in text.decode().splitlines() if line.startswith("- 3_Work/")]
 
 
 def test_one_line_per_work_newest_first_with_previous_and_successor():
@@ -30,7 +30,7 @@ def test_one_line_per_work_newest_first_with_previous_and_successor():
         _entry("20261106_日付だけ", ["a.md"], "---\nsummary: x\ncontinues: 無い作業\nroutine: weekly\n---\n"),
         _entry("名前に日付なし", ["a.md"]),
     ]
-    rows = _rows(render_pages(entries))
+    rows = _rows(render(entries))
     assert rows == [
         "- 3_Work/20261106_日付だけ/ | 2026-11-06 | 日付だけ | 概要: x | 前の作業（見つかりません）: 無い作業/"
         " | ルーチン: weekly",
@@ -50,14 +50,14 @@ def test_same_name_in_two_places_lists_both_and_both_get_the_successor():
         _entry("2025/202510/20261001_0900_a", ["x.md"], tag),
         _entry("20261101_0900_b", ["x.md"], "---\nsummary: t\ncontinues: 20261001_0900_a\n---\n"),
     ]
-    rows = _rows(render_pages(entries))
+    rows = _rows(render(entries))
     assert rows[0].endswith("前の作業: 3_Work/2025/202510/20261001_0900_a/ / 3_Work/20261001_0900_a/")
     assert all(row.endswith("後継: 3_Work/20261101_0900_b/") for row in rows[1:])
 
 
 def test_tag_states_are_the_last_column():
     rows = _rows(
-        render_pages(
+        render(
             [
                 _entry("20261101_0900_欠け", ["a.md"], "---\ncontinues: x\n---\n"),
                 _entry("20261102_0900_壊れ", ["a.md"], "---\n[\n---\n"),
@@ -79,7 +79,7 @@ def test_ac5_names_keep_spaces_and_symbols_and_columns_do_not_shift():
     outputs = ["提案  書 (最終).pptx", "# 見出し*[a](b)`c`.md", "a、b.xlsx", " 先頭と末尾 .md"]
     files = [f"v1/outputs/{name}" for name in outputs]
     tag = '---\nsummary: "一行目 | 表 [リンク](x) `コード` - 箇条"\n---\n'.encode()
-    (row,) = _rows(render_pages([_entry("20261101_0900_市場  調査 | 第2回", files, tag)]))
+    (row,) = _rows(render([_entry("20261101_0900_市場  調査 | 第2回", files, tag)]))
     columns = row.split(" | ")
     assert columns[0] == "- 3_Work/20261101_0900_市場  調査 � 第2回/"
     assert columns[3] == "概要: 一行目 ｜ 表 [リンク](x) `コード` - 箇条"
@@ -89,7 +89,7 @@ def test_ac5_names_keep_spaces_and_symbols_and_columns_do_not_shift():
 
 def test_more_than_max_outputs_puts_the_count_before_the_names():
     files = [f"v1/outputs/{n:02d}.md" for n in range(MAX_OUTPUTS + 2)]
-    (row,) = _rows(render_pages([_entry("20261101_0900_多い", files, "---\nsummary: s\n---\n")]))
+    (row,) = _rows(render([_entry("20261101_0900_多い", files, "---\nsummary: s\n---\n")]))
     column = row.split(" | ")[-1]
     assert column.startswith(f"成果物（{MAX_OUTPUTS + 2} 件中 {MAX_OUTPUTS} 件）: 00.md / 01.md")
     assert column.count(" / ") == MAX_OUTPUTS - 1
@@ -105,11 +105,11 @@ def test_project_fields_follow_the_definition_order():
         work_tag.read_tag(tag),
         False,
     )
-    (row,) = _rows(render_pages([entry], extra))
+    (row,) = _rows(render([entry], extra))
     assert " | 担当者: （分かりませんでした） | 関連する論点: 価格、品質 | 成果物: a.md" in row
 
 
-def test_ac6_a_line_longer_than_a_page_cuts_long_columns_but_not_the_place_or_date():
+def test_ac6_a_line_longer_than_the_limit_cuts_long_columns_but_not_the_place_or_date():
     many = [
         _entry(
             f"2026/2026{n % 12 + 1:02d}/2026{n % 12 + 1:02d}01_0900_後継{n:04d}",
@@ -123,16 +123,15 @@ def test_ac6_a_line_longer_than_a_page_cuts_long_columns_but_not_the_place_or_da
     extra = (("owner", "担当者"),)
     found = {entry.place: (line, cut) for entry, line, cut in index_lines([*many, origin], extra)}
     line, cut = found[origin.place]
-    assert len(line.encode()) <= index_page.MAX_PAGE_BYTES - 100
+    assert len(line.encode()) <= index_page.MAX_LINE_BYTES
     assert (
         set(cut) <= {"successors", "project_fields.owner"} and "successors" in cut and line.count(TRUNCATED) == len(cut)
     )
     assert line.startswith("- 3_Work/2025/202501/20250101_0900_元/ | 2025-01-01 09:00 | 元 | 概要: s")
-    assert all(len(page) <= index_page.MAX_PAGE_BYTES for page in render_pages([*many, origin], extra))
 
 
 @pytest.mark.parametrize("count", [1_000, 3_000])
-def test_ac2_many_works_fit_every_page_once_each_and_are_deterministic(count):
+def test_ac2_many_works_go_into_one_file_once_each_and_are_deterministic(count):
     rng = random.Random(count)
     entries = []
     for n in range(count):
@@ -143,17 +142,16 @@ def test_ac2_many_works_fit_every_page_once_each_and_are_deterministic(count):
         tag = f"---\nsummary: {summary}{continues}\n---\n"
         files = [f"v1/outputs/報告 書_{k}.pptx" for k in range(rng.randint(1, 4))]
         entries.append(_entry(f"{day[:4]}/{day[:6]}/{name}", files, tag))
-    pages = render_pages(entries)
-    assert len(pages) > 1 and all(len(page) <= index_page.MAX_PAGE_BYTES for page in pages)
-    rows = _rows(pages)
+    text = render(entries)
+    assert len(text) > 32_000  # 分けない（#11）
+    rows = _rows(text)
     assert len(rows) == count and len({row.split(" | ")[0] for row in rows}) == count
     shuffled = entries[:]
     rng.shuffle(shuffled)
-    assert render_pages(shuffled) == pages
-    assert [page.decode().split("\n", 3)[2] for page in pages] == [f"page: {n}" for n in range(1, len(pages) + 1)]
+    assert render(shuffled) == text
 
 
-def test_no_work_still_makes_the_first_page():
-    (page,) = render_pages([])
-    assert page.decode().startswith("---\ngenerated_by: doggies doberman\npage: 1\n---\n\n# 作業のタグの一覧（1）\n")
-    assert _rows([page]) == []
+def test_no_work_still_makes_the_index():
+    text = render([])
+    assert text.decode().startswith("---\ngenerated_by: doggies doberman\n---\n\n# 作業のタグの一覧\n")
+    assert _rows(text) == []

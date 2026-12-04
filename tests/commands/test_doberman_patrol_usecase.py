@@ -13,7 +13,6 @@ from click.testing import CliRunner
 from doggies.cli import cli
 from doggies.commands.doberman import data_tags, doctor, stages
 from doggies.domain.common.ports import TurnResult
-from doggies.domain.doberman import data_index
 from doggies.services import confinement
 
 _DATA = Path("2_Data")
@@ -105,7 +104,7 @@ def test_ac1_folders_with_either_word_are_listed_with_the_all_index_line(project
     assert len(expected) == 2 and _rows(text) == expected
     assert "\nhits: 2\n" in text
     (entry,) = _usecases(payload)["definitions"]
-    assert entry == {"usecase": "contract", "outcome": "written", "reason": None, "hits": 2, "pages": 1}
+    assert entry == {"usecase": "contract", "outcome": "written", "reason": None, "hits": 2}
 
 
 def test_ac5_ac6_rerun_keeps_bytes_and_an_added_folder_costs_only_its_own_calls(project, monkeypatch):
@@ -140,24 +139,26 @@ def test_dry_run_writes_no_usecase_index(project, monkeypatch):
     assert code == 0 and not (project / _INDEX / "contract_INDEX.md").exists()
 
 
-def _split_contract(project: Path, monkeypatch) -> int:
-    """contract の目次を 2 枚に分けて整備し直し、1 枚の上限を返す（2 行目が続きのページへ）。"""
-    _patrol(project, monkeypatch)
-    limit = len((project / _INDEX / "contract_INDEX.md").read_bytes()) - 10
-    monkeypatch.setattr(data_index, "MAX_PAGE_BYTES", limit)
-    _patrol(project, monkeypatch)
-    return limit
+def _old_page(project: Path) -> None:
+    """分けていたころに patrol が書いた contract の続きのページ（生成の印つき）。"""
+    (project / _INDEX / "contract_INDEX_2.md").write_text(
+        "---\ngenerated_by: doggies doberman\nusecase: contract\nhits: 2\npage: 2\n---\n\n- 2_Data/古い/\n",
+        encoding="utf-8",
+    )
 
 
-def test_ac7_pages_split_and_shrink(project, monkeypatch):
-    limit = _split_contract(project, monkeypatch)
-    pages = sorted((project / _INDEX).glob("contract_INDEX*.md"))
-    assert [p.name for p in pages] == ["contract_INDEX.md", "contract_INDEX_2.md"]
-    assert all(len(p.read_bytes()) <= limit and b"\nhits: 2\n" in p.read_bytes() for p in pages)
-    assert [len(_rows(p.read_text(encoding="utf-8"))) for p in pages] == [1, 1]
-    monkeypatch.setattr(data_index, "MAX_PAGE_BYTES", 32_000)
-    code, payload = _patrol(project, monkeypatch)
-    assert code == 0 and not (project / _INDEX / "contract_INDEX_2.md").exists()
+def test_ac3_many_hits_go_into_one_file_and_old_pages_are_removed(project, monkeypatch):
+    """#11 AC-3: ユースケースの目次も分けない。以前の続きのページは消え、usecase_index_removed に残る。"""
+    for n in range(300):
+        folder = project / "2_Data" / f"20260101_契約書の写し{n:03d}"
+        folder.mkdir()
+        (folder / "memo.md").write_text("x", encoding="utf-8")
+    _patrol(project, monkeypatch, "--limit", "1000")
+    _old_page(project)
+    code, _ = _patrol(project, monkeypatch)
+    assert code == 0 and sorted(p.name for p in (project / _INDEX).glob("contract_INDEX*.md")) == ["contract_INDEX.md"]
+    text = (project / _INDEX / "contract_INDEX.md").read_bytes()
+    assert len(text) > 32_000 and len(_rows(text.decode())) >= 300
     removed = [e for e in _events(project) if e["event"] == "usecase_index_removed"]
     assert [(e["usecase"], e["reason"], e["file"]) for e in removed] == [
         ("contract", "page_gone", ".doggies/index/contract_INDEX_2.md")
@@ -198,7 +199,7 @@ def test_rejections_are_shown_to_the_user(project, monkeypatch):
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "data"])
     assert result.exit_code == 0
     lines = result.output.splitlines()
-    assert "ユースケースの目次 .doggies/index/contract_INDEX.md: 当たった 2 件、1 枚（書き込みました）" in lines
+    assert "ユースケースの目次 .doggies/index/contract_INDEX.md: 当たった 2 件（書き込みました）" in lines
     assert (
         "ユースケースの定義 .doggies/doberman/definitions/usecases/bad.md を使えません: find.0（条件に any か all が"
         "要ります）。この目次は変えていません。"
@@ -271,12 +272,13 @@ def test_ac12_reframe_reads_the_usecase_index_first():
 
 
 def test_one_search_lists_the_title_of_every_usecase_index(project, monkeypatch):
-    """指示文の読み方（直下の ``*_INDEX.md`` を ``^# `` で検索）で、各目次の 1 枚目の名前と題がそろう（#3719）。
+    """指示文の読み方（直下の ``*_INDEX.md`` を ``^# `` で検索）で、各目次の名前と題がそろう（#3719）。
 
-    続きのページと配下の ``ALL_INDEX.md`` は入らない。
+    以前の続きのページと配下の ``ALL_INDEX.md`` は入らない。
     """
     _define(project, "memo", _DEFINITION.replace("契約の条件を確かめるときに見る物", "資料の写しを探す物"))
-    _split_contract(project, monkeypatch)
+    _patrol(project, monkeypatch)
+    _old_page(project)
     assert (project / _INDEX / "contract_INDEX_2.md").is_file() and (project / _INDEX / "data/ALL_INDEX.md").is_file()
     found = sorted(
         (page.name, line)

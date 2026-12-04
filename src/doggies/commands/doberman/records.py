@@ -242,8 +242,8 @@ def unlink(directory: Path, dir_fd: int, name: str) -> None:
 
 
 @dataclass(frozen=True)
-class PagesWritten:
-    """``write_pages`` の結果。``outcome`` は ``written``・``unchanged``・``refused_unmarked``・``write_failed``。
+class IndexWritten:
+    """``write_index`` の結果。``outcome`` は ``written``・``unchanged``・``refused_unmarked``・``write_failed``。
 
     ``write_failed`` の ``reason`` は、``OSError`` なら例外の型の名前（``errno``・``winerror`` も持つ）、フォルダを
     掴めない・安全でないファイルなら例外の文（``unsafe_file_entry`` など）。それ以外の ``reason`` は ``None``。
@@ -261,58 +261,67 @@ class PagesWritten:
         return {"errno": self.errno, "winerror": self.winerror} if self.os_error else {}
 
 
-def write_pages(
+def write_index(
     project: Path,
     reldir: Path,
-    pages: list[bytes],
-    name_of: Callable[[int], str],
+    data: bytes,
+    name: str,
     pattern: re.Pattern[str],
     removed: Callable[[str], None],
-) -> PagesWritten:
-    """各ページを書き、要らなくなった続きのページを消す。印の無い同じ名前のファイルは置き換えも削除もしない。
+) -> IndexWritten:
+    """目次 ``name`` を書き、以前の続きのページを消す。印の無い同じ名前のファイルは置き換えも削除もしない。
 
-    ``pattern`` は続きのページの名前（group 1 が番号、1 枚目は無し）。消したページの名前で ``removed`` を呼ぶ。
-    データ（#3501）・議事録（#3493）・作業（#3569）・ユースケース（#3351）の目次が使う。書けなかったことも例外では
-    なく結果（``write_failed``）で返すので、呼ぶ側は必ず結果を見る（捨てると失敗に気づけない）。
+    目次は対象ごとに 1 ファイル（#11）。``pattern`` は以前の続きのページの名前だけに当たり（目次そのものには
+    当たらない）、そのうち生成の印のある物を消して、消した名前で ``removed`` を呼ぶ。データ（#3501）・議事録（#3493）・
+    作業（#3569）・ユースケース（#3351）の目次が使う。書けなかったことも例外ではなく結果（``write_failed``）で返す
+    ので、呼ぶ側は必ず結果を見る（捨てると失敗に気づけない）。
     """
     try:
-        return PagesWritten(_write_pages(project, reldir, pages, name_of, pattern, removed))
+        return IndexWritten(_write_index(project, reldir, data, name, pattern, removed))
     except OSError as exc:
         winerror = getattr(exc, "winerror", None)
-        return PagesWritten("write_failed", type(exc).__name__, exc.errno, winerror, os_error=True)
+        return IndexWritten("write_failed", type(exc).__name__, exc.errno, winerror, os_error=True)
     except (SessionLockError, JournalError) as exc:
-        return PagesWritten("write_failed", str(exc))
+        return IndexWritten("write_failed", str(exc))
 
 
-def _write_pages(
+def _write_index(
     project: Path,
     reldir: Path,
-    pages: list[bytes],
-    name_of: Callable[[int], str],
+    data: bytes,
+    name: str,
     pattern: re.Pattern[str],
     removed: Callable[[str], None],
 ) -> str:
     outcome = "unchanged"
     with pinned_directory(project, reldir, create=True) as (directory, dir_fd):
-        for number, data in enumerate(pages, 1):
-            name = name_of(number)
-            current = _read_optional(directory, dir_fd, name)
-            if current == data:
-                continue
-            if current is not None and not is_generated(current.decode("utf-8", errors="replace")):
+        current = _read_optional(directory, dir_fd, name)
+        if current != data:
+            if current is not None and not _generated(current):
                 return "refused_unmarked"
             replace_file(directory, dir_fd, name, data)
             outcome = "written"
-        for name in sorted(os.listdir(directory)):
-            match = pattern.fullmatch(name)
-            if match is None or int(match[1] or 1) <= len(pages):
-                continue
-            current = _read_optional(directory, dir_fd, name)
-            if current is not None and is_generated(current.decode("utf-8", errors="replace")):
-                unlink(directory, dir_fd, name)
-                removed(name)
-                outcome = "written"
+        for page in _old_pages(directory, dir_fd, pattern):
+            unlink(directory, dir_fd, page)
+            removed(page)
+            outcome = "written"
     return outcome
+
+
+def _old_pages(directory: Path, dir_fd: int, pattern: re.Pattern[str]) -> list[str]:
+    """生成の印のある以前の続きのページ（名前が ``pattern`` に当たる物）。リンクを辿らずに読み、読めない・安全でない
+    物は数えない（``write_index`` が消し、``index_state`` が古さに数える物）。"""
+    pages = []
+    for name in sorted(os.listdir(directory)):
+        if not pattern.fullmatch(name):
+            continue
+        try:
+            found = _read_optional(directory, dir_fd, name)
+        except (OSError, JournalError):
+            continue
+        if found is not None and _generated(found):
+            pages.append(name)
+    return pages
 
 
 def list_pages(
@@ -322,7 +331,7 @@ def list_pages(
 
     フォルダはリンクを辿らずに掴み、ページは普通のファイル（リンク・ハードリンク・FIFO などでない）だけを返す。
     当たる名前でも普通のファイルでないものは、2 つ目の値に名前で返す（黙って落とさない）。フォルダが無ければ空。
-    並びはファイル名順で、番号順に並べるのは呼ぶ側。
+    並びはファイル名順。
     """
     found: list[tuple[re.Match[str], str]] = []
     refused: list[str] = []
@@ -356,29 +365,30 @@ def _generated(data: bytes) -> bool:
     return is_generated(data.decode("utf-8", errors="replace"))
 
 
-def index_state(project: Path, reldir: Path, pages: list[bytes], legacy: Path, *, empty_ok: bool) -> str:
-    """``.doggies/index/`` の目次が ``current``・``stale``（作り直せば変わる・以前の目次が残っている）・``unmarked``
-    （作り直すと変わるページに、人が書いた物がある）か（議事録・データ・作業の目次、#3569）。
+def index_state(project: Path, reldir: Path, data: bytes, legacy: Path, *, empty_ok: bool) -> str:
+    """``.doggies/index/`` の目次が ``current``・``stale``（作り直せば変わる・以前の続きのページや以前の目次が
+    残っている）・``unmarked``（作り直すと変わる目次が、人が書いた物）か（議事録・データ・作業の目次、#3569・#11）。
 
     ``legacy`` は以前の目次（project からの相対）。リンクを辿らずに読み、生成の印があれば ``stale``（リンクなど
-    ``remove_legacy`` が消さない物は古さに数えない）。``empty_ok`` なら、1 枚目が無いことを古さに数えない（行が
-    1 件も無いとき）。
+    ``remove_legacy`` が消さない物は古さに数えない）。以前の続きのページ（``ALL_INDEX_2.md``…）も、生成の印が
+    あれば ``stale``（印の無い物は patrol も消さないので、古さに数えない）。``empty_ok`` なら、目次が無いことを
+    古さに数えない（行が 1 件も無いとき）。
     """
     directory = project / reldir
-    state = "current"
-    for number, data in enumerate(pages, 1):
-        try:
-            current = (directory / index_page.page_name(number)).read_bytes()
-        except OSError:
-            if empty_ok and number == 1:
-                continue
-            return "stale"
-        if current != data:
-            if not _generated(current):
-                return "unmarked"
-            state = "stale"
-    if state == "stale" or (directory / index_page.page_name(len(pages) + 1)).exists():
+    try:
+        current = (directory / index_page.NAME).read_bytes()
+    except OSError:
+        current = None
+    if current is None and not empty_ok:
         return "stale"
+    if current is not None and current != data:
+        return "stale" if _generated(current) else "unmarked"
+    try:
+        with pinned_directory(project, reldir) as (folder, dir_fd):
+            if _old_pages(folder, dir_fd, index_page.OLD_PAGE):
+                return "stale"
+    except (OSError, SessionLockError, JournalError):
+        pass
     try:
         with pinned_directory(project, legacy.parent) as (folder, dir_fd):
             found = _read_optional(folder, dir_fd, legacy.name)

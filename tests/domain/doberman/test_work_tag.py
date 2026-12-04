@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from doggies.domain.doberman.definition import Field
-from doggies.domain.doberman.work_index import WorkEntry, render_pages
+from doggies.domain.doberman.work_index import WorkEntry, render
 from doggies.domain.doberman.work_tag import (
     EXCERPT_BYTES,
     FIELDS,
@@ -279,7 +279,7 @@ def _entry(
 
 def _rows(entries: list[WorkEntry], extra: tuple[tuple[str, str], ...] = ()) -> list[list[str]]:
     """作業の目次（#3569。1 件 1 行）の各行の列。"""
-    text = b"".join(render_pages(entries, extra)).decode()
+    text = render(entries, extra).decode()
     return [line.split(" | ") for line in text.splitlines() if line.startswith("- 3_Work/")]
 
 
@@ -301,7 +301,7 @@ def test_index_lists_works_newest_first_without_status_headings_and_derives_succ
     ]
     rows = _rows(entries)
     text = "\n".join(" | ".join(row) for row in rows)
-    assert "\n## " not in b"".join(render_pages(entries)).decode() and "進行中" not in text
+    assert "\n## " not in render(entries).decode() and "進行中" not in text
     places = [row[0].removeprefix("- 3_Work/").removesuffix("/") for row in rows]
     assert places == [
         "20261105_0900_空",
@@ -325,7 +325,7 @@ def test_index_lists_works_newest_first_without_status_headings_and_derives_succ
     assert "決まりに合いません" not in text and "status" not in text
     assert text.count("TAG.md: まだありません") == 1
     # 同じ入力からは同じバイト列（入力の順にもよらない）
-    assert render_pages(list(reversed(entries))) == render_pages(entries)
+    assert render(list(reversed(entries))) == render(entries)
 
 
 def test_index_survives_a_cycle_and_points_to_missing_works():
@@ -339,7 +339,7 @@ def test_index_survives_a_cycle_and_points_to_missing_works():
     assert "後継: 3_Work/20261102_0900_B/" in _row(rows, "20261101_0900_A")
     assert "後継: 3_Work/20261101_0900_A/" in _row(rows, "20261102_0900_B")
     assert "前の作業（見つかりません）: 消えた/" in _row(rows, "20261104_0900_D")
-    assert render_pages([]) == render_pages([])
+    assert render([]) == render([])
 
 
 def test_ac4b_index_lists_moved_works_at_their_place_newest_first():
@@ -374,7 +374,7 @@ def test_ac4b_index_lists_moved_works_at_their_place_newest_first():
     assert sum("後継: 3_Work/20261105_0900_次の調査/" in row for row in rows) == 2
     text = "\n".join(" | ".join(row) for row in rows)
     assert "退避済み" not in text and "archived_count" not in text
-    assert render_pages(list(reversed(entries))) == render_pages(entries)
+    assert render(list(reversed(entries))) == render(entries)
 
 
 def test_index_shows_the_routine_and_no_kind_or_latest_run():
