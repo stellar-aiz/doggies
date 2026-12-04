@@ -34,7 +34,6 @@ def test_desktop_is_opt_in_and_triggers_remain_narrow():
         assert "build_desktop" not in step.get("if", "")
     assert steps[upload]["if"] == "github.event_name == 'workflow_dispatch'"
     assert steps[upload]["with"]["path"] == "dist/doggies"
-    assert data["jobs"]["notify"]["if"] == "failure() && github.event_name != 'pull_request'"
 
 
 def test_compile_once_and_bundle_windows_nsis_only():

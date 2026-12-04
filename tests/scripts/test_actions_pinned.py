@@ -136,7 +136,7 @@ def test_ac5_tripwire_rejects_unpinned_secret_receivers(step, reason):
         "uses: openai/codex-action@bdf19a4a223ec2549a3e2274a0cf61556bc07675 # v1.13",
         "uses: actions/checkout@v7\n        with:\n          token: ${{ secrets.X }}",  # 公式は範囲外
         "uses: some/other-action@v3",  # secret を渡さない third-party は範囲外
-        "uses: ./.github/actions/notify-slack-failure\n        with:\n          slack-bot-token: ${{ secrets.X }}",
+        "uses: ./.github/actions/local-action\n        with:\n          token: ${{ secrets.X }}",  # 手元の action
     ],
 )
 def test_ac5_tripwire_accepts_pinned_or_out_of_scope(step):

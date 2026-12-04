@@ -1004,13 +1004,6 @@ def test_ac7_permissions_are_declared_narrowly(workflow):
     assert workflow["permissions"] == {"contents": "read"}
 
 
-def test_ac7_notify_job_follows_the_repo_pattern(workflow):
-    notify = workflow["jobs"]["notify"]
-    assert notify["needs"] == ["scan"]
-    assert notify["if"] == "failure() && github.event_name != 'pull_request'"
-    assert any(step.get("uses") == "./.github/actions/notify-slack-failure" for step in notify["steps"])
-
-
 def test_ac7_issues_are_filed_only_on_schedule_or_explicit_dispatch(workflow):
     step = next(s for s in workflow["jobs"]["scan"]["steps"] if s.get("name", "").startswith("Report"))
     condition = step["env"]["FILE_ISSUES"]
