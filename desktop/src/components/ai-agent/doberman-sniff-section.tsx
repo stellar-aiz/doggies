@@ -3,7 +3,7 @@ import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useDobermanChat, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
 import {
-  DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_SNIFF_TARGETS, DOBERMAN_PATROL_LIMITS, type DobermanPatrolLimit,
+  DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, type DobermanPatrolLimit,
   type DobermanDataSniffCounts, type DobermanDataPatrolResult, type DobermanMinutesSniffCounts, type DobermanMinutesPatrolResult,
   type DobermanMinutesStatus, type DobermanSniffBuryPlan, type DobermanSniffDefinition, type DobermanSniffMaintenance,
   type DobermanSniffMoveReport, type DobermanSniffTarget, type DobermanWorkSniffCounts, type DobermanWorkPatrolResult,
@@ -372,8 +372,8 @@ type SniffCounts = NonNullable<DobermanMinutesStatus["sniff"]>
  * 整理ルール（MAINTENANCE.md）の無い対象（#9）。数えられて、対象フォルダがあり、整備定義が拒否されておらず
  * （拒否されると sniff は MAINTENANCE.md を読まずに maintenance の欄を出さない）、maintenance の欄が無いもの。
  */
-function targetsWithoutMaintenance(counts: SniffCounts): DobermanSniffTarget[] {
-  return DOBERMAN_SNIFF_TARGETS.filter(target => {
+function rowsWithoutMaintenance(counts: SniffCounts) {
+  return TARGET_ROWS.filter(({ target }) => {
     const value = counts[target]
     if (!value || "error" in value) return false
     if (value.index.endsWith("_dir_missing")) return false
@@ -628,7 +628,7 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   }).filter(row => row.view?.needsWork || row.view?.rejected || row.error || row.job || row.pages.length > 0 || counting)
   const usecases = indexes.filter(index => "name" in index)
   // 整理ルールの無い対象（#9）。数えている途中は確定していないので出さない。
-  const withoutMaintenance = counting ? [] : targetsWithoutMaintenance(counts)
+  const withoutMaintenance = counting ? [] : rowsWithoutMaintenance(counts)
   if (rows.length === 0 && usecases.length === 0 && !failed && !autoPatrol && !proposal && withoutMaintenance.length === 0 && !maintenanceInitOpen) return null
   return (
     <section aria-label={uiT("整備")}>
@@ -656,7 +656,7 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
           <div>
             <p className="text-sm font-medium">{uiT("整理ルール")}</p>
             <p role="status" className="text-xs text-muted-foreground">{uiT("整理ルールがありません: {{targets}}", {
-              targets: TARGET_ROWS.filter(row => withoutMaintenance.includes(row.target)).map(row => row.label()).join(" / "),
+              targets: withoutMaintenance.map(row => row.label()).join(" / "),
             })}</p>
           </div>
           <Button size="sm" variant="outline" onClick={() => setMaintenanceInitOpen(true)}>{uiT("標準のルールを置く")}</Button>

@@ -579,15 +579,16 @@ export type DobermanMaintenanceInitReason = 'exists' | 'rejected' | 'missing_tar
 
 /**
  * `doberman maintenance-init --json` の結果（#9。`commands/doberman/maintenance_init.py` が正本）。
- * dry_run なら planned に置く予定の対象と標準の要約（整理の方式・フォルダの名前と説明）、そうでなければ placed に置いた対象。
+ * dry_run なら planned に置く予定の対象と標準の要約（整理の方式・フォルダの名前と説明）、そうでなければ placed に置いた対象
+ * （どちらでも同じ形で、使わない欄は空）。
  * reason が lock_busy なら、どの対象も書いていない。
  */
 export type DobermanMaintenanceInitReport = {
   dry_run: boolean
-  planned?: { target: DobermanSniffTarget; path: string; organize: string | null; folders: { name: string; description: string }[] }[]
-  placed?: { target: DobermanSniffTarget; path: string }[]
+  planned: { target: DobermanSniffTarget; path: string; organize: string | null; folders: { name: string; description: string }[] }[]
+  placed: { target: DobermanSniffTarget; path: string }[]
   skipped: { target: DobermanSniffTarget; reason: DobermanMaintenanceInitReason | string; path: string }[]
-  reason?: DobermanMaintenanceInitReason | null
+  reason: DobermanMaintenanceInitReason | null
 }
 
 /** 置く予定の対象と標準の内容を調べる（何も書かない。LLM 不使用。#9）。 */

@@ -30,10 +30,13 @@ beforeEach(() => {
       { target: "work", path: path("work"), organize: "month", folders: [] },
       { target: "data", path: path("data"), organize: "month", folders: [REFERENCE] },
     ],
+    placed: [],
     skipped: [{ target: "minutes", reason: "exists", path: path("minutes") }],
+    reason: null,
   }
   mock.apply = {
     dry_run: false,
+    planned: [],
     placed: [{ target: "work", path: path("work") }],
     skipped: [{ target: "data", reason: "io_error", path: path("data") }],
     reason: null,
@@ -84,7 +87,7 @@ describe("標準の整理ルールを置くダイアログ（#9）", () => {
   })
 
   it("ロックが取れなければ、その旨を出す", async () => {
-    mock.apply = { dry_run: false, placed: [], skipped: [], reason: "lock_busy" }
+    mock.apply = { dry_run: false, planned: [], placed: [], skipped: [], reason: "lock_busy" }
     mount()
     await screen.findByRole("list", { name: "置く対象" })
     fireEvent.click(screen.getByRole("button", { name: "置く" }))
@@ -92,7 +95,7 @@ describe("標準の整理ルールを置くダイアログ（#9）", () => {
   })
 
   it("置ける対象が無ければ、その旨だけを出して「置く」を出さない", async () => {
-    mock.plan = { dry_run: true, planned: [], skipped: [{ target: "data", reason: "exists", path: path("data") }] }
+    mock.plan = { dry_run: true, planned: [], placed: [], skipped: [{ target: "data", reason: "exists", path: path("data") }], reason: null }
     mount()
     expect(await screen.findByText("標準のルールを置ける対象はありません。")).toBeTruthy()
     expect(screen.queryByRole("button", { name: "置く" })).toBeNull()

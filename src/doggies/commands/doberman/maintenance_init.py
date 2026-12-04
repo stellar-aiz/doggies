@@ -32,24 +32,36 @@ from doggies.commands.project_maintenance import config_dir
 from doggies.domain.doberman import maintenance as rules
 from doggies.services.runlog import RunLog
 
-#: 対象の並び（CLI の ``--target`` の選択肢、``sniff`` と同じ）。
-TARGETS: tuple[str, ...] = ("minutes", "work", "data")
+#: 対象（``maintenance.TARGET_DIRS`` の順。CLI の ``--target`` の選択肢と同じ）。
+TARGETS: tuple[str, ...] = tuple(maintenance.TARGET_DIRS)
 #: 終了コードを 1 にする理由（置けなかったのが利用者の状態ではなく失敗であるもの）。
 FAILURES = frozenset(("lock_busy", "io_error", "unsafe_entry"))
+_STAGE = "maintenance-init"
 
 
 def _relative(target: str) -> str:
     return (config_dir(target) / rules.FILE_NAME).as_posix()
 
 
+def _template(target: str) -> bytes:
+    return rules.TEMPLATES[target].encode("utf-8")
+
+
 def template_summary(target: str) -> dict:
     """``TEMPLATES[target]`` の要約（整理の方式・フォルダの名前と説明）。画面の確認に使う。基準の本文は含めない。"""
-    parsed = rules.parse(rules.TEMPLATES[target].encode("utf-8"))
+    parsed = rules.parse(_template(target))
     assert isinstance(parsed, rules.Maintenance), target  # 同梱の標準は検証を通る（テストで固定）
     return {
         "organize": parsed.organize,
         "folders": [{"name": folder.name, "description": folder.description} for folder in parsed.folders],
     }
+
+
+def _os_reason(exc: OSError) -> str:
+    """フォルダを掴めなかった・書けなかった理由の名前（リンクなどは ``unsafe_entry``）。"""
+    if isinstance(exc, NotADirectoryError) or exc.errno in (errno.ELOOP, errno.ENOTDIR):
+        return "unsafe_entry"
+    return "io_error"
 
 
 def _skip_reason(project: Path, target: str) -> str | None:
@@ -64,10 +76,10 @@ def _skip_reason(project: Path, target: str) -> str | None:
             pass
     except FileNotFoundError:
         return "missing_target"
-    except (NotADirectoryError, SessionLockError):
+    except SessionLockError:
         return "unsafe_entry"
     except OSError as exc:
-        return "unsafe_entry" if exc.errno in (errno.ELOOP, errno.ENOTDIR) else "io_error"
+        return _os_reason(exc)
     return None
 
 
@@ -75,19 +87,38 @@ def _place(project: Path, target: str) -> str:
     """ロックを持った呼び出し側で 1 対象を置く。結果の名前（``placed`` か置けなかった理由）を返す。"""
     if (reason := _skip_reason(project, target)) is not None:
         return reason
-    relative = config_dir(target)
-    data = rules.TEMPLATES[target].encode("utf-8")
     try:
-        with pinned_directory(project, relative, create=True) as (directory, dir_fd):
+        with pinned_directory(project, config_dir(target), create=True) as (directory, dir_fd):
             # 置き場を掴んだ後に、外部のエディタやチャットの保存が先に置いていないか確かめ直す。
             if (reason := _skip_reason(project, target)) is not None:
                 return reason
-            records.replace_file(directory, dir_fd, rules.FILE_NAME, data, check=maintenance.check_filename)
+            records.replace_file(
+                directory, dir_fd, rules.FILE_NAME, _template(target), check=maintenance.check_filename
+            )
     except SessionLockError:
         return "unsafe_entry"
     except OSError as exc:
-        return "unsafe_entry" if exc.errno in (errno.ELOOP, errno.ENOTDIR) else "io_error"
+        return _os_reason(exc)
     return "placed"
+
+
+def _report(*, dry_run: bool, planned=(), placed=(), skipped=(), reason: str | None = None) -> dict:
+    """``--dry-run`` と実行で同じ形の結果。"""
+    return {
+        "dry_run": dry_run,
+        "planned": list(planned),
+        "placed": list(placed),
+        "skipped": list(skipped),
+        "reason": reason,
+    }
+
+
+def _skipped(log: RunLog, target: str, reason: str) -> dict:
+    level = "error" if reason in FAILURES else "info"
+    log.event_sync(
+        "maintenance_seed_skipped", stage=_STAGE, level=level, target=target, reason=reason, path=_relative(target)
+    )
+    return {"target": target, "reason": reason, "path": _relative(target)}
 
 
 def plan(project: Path, targets: tuple[str, ...], log: RunLog) -> dict:
@@ -95,18 +126,13 @@ def plan(project: Path, targets: tuple[str, ...], log: RunLog) -> dict:
     planned, skipped = [], []
     for target in targets:
         reason = _skip_reason(project, target)
-        log.event_sync(
-            "maintenance_seed_planned",
-            stage="maintenance-init",
-            target=target,
-            outcome=reason or "planned",
-            path=_relative(target),
-        )
+        path = _relative(target)
+        log.event_sync("maintenance_seed_planned", stage=_STAGE, target=target, outcome=reason or "planned", path=path)
         if reason is None:
-            planned.append({"target": target, "path": _relative(target), **template_summary(target)})
+            planned.append({"target": target, "path": path, **template_summary(target)})
         else:
-            skipped.append({"target": target, "reason": reason, "path": _relative(target)})
-    return {"dry_run": True, "planned": planned, "skipped": skipped}
+            skipped.append({"target": target, "reason": reason, "path": path})
+    return _report(dry_run=True, planned=planned, skipped=skipped)
 
 
 def apply(project: Path, targets: tuple[str, ...], log: RunLog) -> dict:
@@ -116,64 +142,45 @@ def apply(project: Path, targets: tuple[str, ...], log: RunLog) -> dict:
         with acquire_context_lock(project):
             for target in targets:
                 outcome = _place(project, target)
-                if outcome == "placed":
-                    digest = sha256(rules.TEMPLATES[target].encode("utf-8")).hexdigest()
-                    log.event_sync(
-                        "maintenance_seeded",
-                        stage="maintenance-init",
-                        target=target,
-                        path=_relative(target),
-                        sha256=digest,
-                    )
-                    placed.append({"target": target, "path": _relative(target)})
-                else:
-                    level = "error" if outcome in FAILURES else "info"
-                    log.event_sync(
-                        "maintenance_seed_skipped",
-                        stage="maintenance-init",
-                        level=level,
-                        target=target,
-                        reason=outcome,
-                        path=_relative(target),
-                    )
-                    skipped.append({"target": target, "reason": outcome, "path": _relative(target)})
+                if outcome != "placed":
+                    skipped.append(_skipped(log, target, outcome))
+                    continue
+                path = _relative(target)
+                digest = sha256(_template(target)).hexdigest()
+                log.event_sync("maintenance_seeded", stage=_STAGE, target=target, path=path, sha256=digest)
+                placed.append({"target": target, "path": path})
     except SessionBusy:
         for target in targets:
-            log.event_sync(
-                "maintenance_seed_skipped",
-                stage="maintenance-init",
-                level="error",
-                target=target,
-                reason="lock_busy",
-                path=_relative(target),
-            )
-        return {"dry_run": False, "placed": [], "skipped": [], "reason": "lock_busy"}
-    return {"dry_run": False, "placed": placed, "skipped": skipped, "reason": None}
+            _skipped(log, target, "lock_busy")
+        return _report(dry_run=False, reason="lock_busy")
+    return _report(dry_run=False, placed=placed, skipped=skipped)
 
 
 def failure(report: dict) -> str | None:
     """終了コードを 1 にする理由。無ければ ``None``。"""
-    if report.get("reason") in FAILURES:
+    if report["reason"] in FAILURES:
         return report["reason"]
     return next((item["reason"] for item in report["skipped"] if item["reason"] in FAILURES), None)
 
 
 _REASON_TEXT = {
     "exists": "既にあります",
-    "rejected": "今のファイルが拒否されています",
+    "rejected": "今の整理ルールが決まりに合っていません",
     "missing_target": "対象のフォルダがありません",
-    "unsafe_entry": "リンクなど普通のファイル・フォルダではありません",
+    "unsafe_entry": "リンクなど、普通のファイルやフォルダではありません",
     "io_error": "読み書きできませんでした",
+    "lock_busy": "別の書き込みが進行中です。少し待ってやり直してください。",
 }
 
 
 def _print(report: dict) -> None:
     console = Console(highlight=False)
-    if report.get("reason") == "lock_busy":
-        console.print("別の書き込みが進行中です。少し待ってやり直してください。")
-        return
-    for item in report["planned"] if report["dry_run"] else report["placed"]:
-        console.print(f"{'置く予定' if report['dry_run'] else '置きました'}: {item['path']}")
+    if report["reason"]:
+        console.print(_REASON_TEXT.get(report["reason"], report["reason"]))
+    for item in report["planned"]:
+        console.print(f"置く予定: {item['path']}")
+    for item in report["placed"]:
+        console.print(f"置きました: {item['path']}")
     for item in report["skipped"]:
         console.print(f"置きません: {item['target']}（{_REASON_TEXT.get(item['reason'], item['reason'])}）")
 
@@ -183,13 +190,13 @@ def run_maintenance_init(dir: str, *, targets: tuple[str, ...], dry_run: bool, j
     if not project.is_dir():
         raise ValueError("project_directory_missing")
     chosen = tuple(target for target in TARGETS if not targets or target in targets)
-    with RunLog(cwd=project, dog="doberman", run_kind="maintenance-init") as log:
+    with RunLog(cwd=project, dog="doberman", run_kind=_STAGE) as log:
         report = plan(project, chosen, log) if dry_run else apply(project, chosen, log)
         reason = failure(report)
         log.write_summary(
-            check_type="maintenance-init",
+            check_type=_STAGE,
             mode="dry_run" if dry_run else "apply",
-            placed=len(report.get("placed", [])) if not dry_run else 0,
+            placed=len(report["placed"]),
             skipped=len(report["skipped"]),
         )
         if reason is not None:

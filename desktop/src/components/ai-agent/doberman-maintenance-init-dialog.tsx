@@ -82,7 +82,7 @@ export function DobermanMaintenanceInitDialog({ projectDir, onClose, onApplied }
     return () => { current = false }
   }, [projectDir, reloads])
 
-  const planned = plan.status === "ready" ? plan.report.planned ?? [] : []
+  const planned = plan.status === "ready" ? plan.report.planned : []
   const handleOpenChange = (next: boolean) => {
     if (!next && !applying) onClose()
   }
@@ -94,7 +94,6 @@ export function DobermanMaintenanceInitDialog({ projectDir, onClose, onApplied }
   }
 
   const handleApply = async () => {
-    if (planned.length === 0) return
     setApplying(true)
     setApplyError(null)
     try {
@@ -153,11 +152,11 @@ export function DobermanMaintenanceInitDialog({ projectDir, onClose, onApplied }
         {report && (
           <div className="space-y-3">
             {report.reason === "lock_busy" && <Notice role="alert">{reasonText("lock_busy")}</Notice>}
-            {(report.placed?.length ?? 0) > 0 && (
+            {report.placed.length > 0 && (
               <div className="space-y-1">
                 <p className="text-sm font-medium">{uiT("置きました")}</p>
                 <ul className="list-disc pl-4 text-sm">
-                  {report.placed!.map((item) => <li key={item.target}>{TARGET_LABEL[item.target]()}: {item.path}</li>)}
+                  {report.placed.map((item) => <li key={item.target}>{TARGET_LABEL[item.target]()}: {item.path}</li>)}
                 </ul>
               </div>
             )}

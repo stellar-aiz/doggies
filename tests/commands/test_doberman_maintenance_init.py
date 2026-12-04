@@ -12,7 +12,7 @@ from doggies.commands.doberman import maintenance, maintenance_init, records
 from doggies.commands.project_maintenance import config_dir
 from doggies.domain.doberman import maintenance as rules
 
-TARGETS = ("minutes", "work", "data")
+TARGETS = maintenance_init.TARGETS
 
 
 def existing_project(root: Path, *, without: tuple[str, ...] = ()) -> Path:
