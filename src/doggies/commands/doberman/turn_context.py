@@ -23,10 +23,7 @@ def _join(files: dict[str, str]) -> str:
 
 
 def _size_section(measured: dict) -> str:
-    files = "・".join(f"{name} {chars:,} 字" for name, chars in measured["files"].items())
-    note = f"{files or 'なし'}、合計 {measured['total']:,} 字（整理を提案する線は {measured['line']:,} 字）"
-    if measured["unreadable"]:
-        note += f"。読めなかったファイル: {'・'.join(measured['unreadable'])}"
+    note = context_files.describe_size(measured)
     return "# 基本文脈の字数\n" + note + ("。線を超えています" if measured["over"] else "")
 
 

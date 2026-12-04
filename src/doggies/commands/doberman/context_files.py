@@ -27,6 +27,7 @@ import hashlib
 import os
 import re
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 
 from doggies.commands.doberman.records import JournalError, _open_file, replace_file
@@ -87,15 +88,24 @@ def size(files: dict[str, str], unreadable: list[str]) -> dict:
     return {"files": chars, "total": total, "line": SIZE_LINE, "over": total > SIZE_LINE, "unreadable": unreadable}
 
 
+def describe_size(measured: dict) -> str:
+    """字数の 1 文（会話の前置と更新案の表示で同じ書き方にする）。"""
+    files = "・".join(f"{name} {chars:,} 字" for name, chars in measured["files"].items())
+    note = f"{files or 'なし'}、合計 {measured['total']:,} 字（整理を提案する線は {measured['line']:,} 字）"
+    if measured["unreadable"]:
+        note += f"。読めなかったファイル: {'・'.join(measured['unreadable'])}"
+    return note
+
+
 def key_context_size(project: Path) -> dict:
     """会話の前置と ``sniff`` が同じ数を出すための唯一の数え方。"""
     return size(*read_own(project))
 
 
-def log_size(log: RunLog, stage: str, measured: dict, **names: str) -> None:
-    """RunLog の ``key_context_size``。doctor が名前と数だけで写せる形にする（語彙は ``doctor_data``）。"""
+def log_size(log: RunLog, stage: str, measured: dict, event: str = "key_context_size", **names: str) -> None:
+    """RunLog の ``key_context_size``（更新案の反映後は ``context_proposal_size``、#3732）。名前と数だけの形。"""
     log.event_sync(
-        "key_context_size",
+        event,
         stage=stage,
         files=list(measured["files"]),
         chars=list(measured["files"].values()),
@@ -156,25 +166,31 @@ def read_history(project: Path) -> dict:
     return _history_operation("read", read)
 
 
-def append_history(project: Path, text: str) -> dict:
+def append_history(project: Path, text: str, *, lock_held: bool = False) -> dict:
     """日付の見出しを付けた 1 件を ``history.md`` の先頭へ足す（#3731）。既存のバイト列は改行コードも含めて変えない。
 
     拒否の理由（RunLog の ``history_operation`` の ``reason``。``doctor doberman`` がそのまま写す）:
     ``empty_entry`` = 空の 1 件 / ``entry_too_long`` = 1 件が 2,000 字を超えた（短くして送り直す）/
     ``file_too_large`` = history.md が 8MiB を超えた。``changed`` が false なら、先頭の日付に同じ 1 件があったので
     足していない（やり直し）。read が 128KiB を超えると先頭だけを返し ``truncated`` が true になる（失敗ではない）。
+    ``lock_held`` は、更新案の承認（#3732）のように呼び出し側がロックを持っているとき。
     """
 
     def append() -> dict:
-        if not text.strip():
-            raise ValueError("empty_entry")
-        # 英数字の連なりは長さによらず 1 字なので、文字の数そのものにも天井を置く
-        if count_chars(text) > ENTRY_LIMIT or len(text) > 4 * ENTRY_LIMIT:
-            raise ValueError("entry_too_long")
-        with acquire_context_lock(project):
+        check_entry(text)
+        with nullcontext() if lock_held else acquire_context_lock(project):
             return _append(project, text)
 
     return _history_operation("append", append)
+
+
+def check_entry(text: str) -> None:
+    """``history.md`` の 1 件として受け付けるか。拒否は ``empty_entry``・``entry_too_long`` の ValueError。"""
+    if not text.strip():
+        raise ValueError("empty_entry")
+    # 英数字の連なりは長さによらず 1 字なので、文字の数そのものにも天井を置く
+    if count_chars(text) > ENTRY_LIMIT or len(text) > 4 * ENTRY_LIMIT:
+        raise ValueError("entry_too_long")
 
 
 def _history_operation(command: str, run: Callable[[], dict]) -> dict:

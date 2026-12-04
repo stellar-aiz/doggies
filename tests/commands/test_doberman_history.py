@@ -208,12 +208,15 @@ def test_ac9_runlog_keeps_append_and_rejection_and_doctor_reads_them(project, mo
     assert "経緯の本文QQQ" not in (log.dir / "events.jsonl").read_text(encoding="utf-8")
 
 
-def test_proposal_chat_cannot_target_history(project, monkeypatch):
-    """自動の更新案（#3732）の会話では history は読むだけ（経路は #3732 で決める）。"""
+def test_proposal_chat_does_not_write_history(project, monkeypatch):
+    """自動の更新案の会話では、append は書かずに案に預かる（#3732。test_doberman_proposal_history）。"""
     from doggies.commands.doberman import context_proposals
 
     monkeypatch.setattr(context_proposals, "managed", lambda project, chat_key: True)
+    monkeypatch.setattr(
+        context_proposals, "stage_history", lambda project, chat_key, text: {"ok": True, "staged": True}
+    )
     tools = DobermanTools(project, chat_key="k")
-    assert tools.call("history", {"command": "append", "text": "x"})["reason"] == "proposal_read_only"
+    assert tools.call("history", {"command": "append", "text": "x"})["staged"]
     assert tools.call("history", {"command": "read"})["ok"]
     assert not (project / _HISTORY).exists()

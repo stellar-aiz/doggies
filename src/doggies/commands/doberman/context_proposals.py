@@ -1,10 +1,16 @@
-"""Project-arrival proposals and the exact file versions presented for consent."""
+"""Project-arrival proposals and the exact file versions presented for consent.
+
+案には、反映した後の基本文脈の字数を載せ、``history.md`` への 1 件の追記を別の欄として持てる（#3732）。
+承認では、版を照合してから追記し、その後で元の文書を書き換える。やり直しは追記の「先頭の日付に同じ本文があれば
+足さない」と、文書の「版が案と同じなら書かない」で同じ結果になる。
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 from dataclasses import asdict, dataclass
 from difflib import unified_diff
 from pathlib import Path
@@ -28,7 +34,36 @@ PROPOSAL_DIAGNOSTICS = {
     "context_proposal_publish_failed": (("reason",), (), (), True),
     "context_proposal_write_denied": (("tool",), (), (), False),
     "context_proposal_unexpected_write": (("reason",), (), (), True),
+    # 反映した後の基本文脈の字数（#3732）。state は over・within。線を超えても案は出すので失敗に数えない。
+    "context_proposal_size": (("state", "chat_key"), ("chars", "total", "line"), ("files", "unreadable"), False),
+    # history の append を預かった（outcome: staged・replaced）か、拒んだ（outcome: rejected と reason）。
+    "context_proposal_history_staged": (("outcome", "reason", "chat_key"), ("chars",), (), False),
+    # 承認で、版がすでに案の全文だったので書かなかったファイル（中断後のやり直し）。追記の飛ばしは history_operation の
+    # changed: false で残る。
+    "context_proposal_write_skipped": (("reason",), (), ("path",), False),
+    # 以前の形（直下にファイル名と印が並ぶ）の作業中の案を捨てた（#3732）。案は作り直しになる。値は残さない。
+    "context_proposal_draft_discarded": (("reason", "chat_key", "fields"), (), (), False),
 }
+
+
+def _new_draft() -> dict:
+    """会話ごとの作業中の案。``changes`` は pending と同じ {path: {expected, text}}（#3732）。"""
+    return {"changes": {}, "history": None, "no_change": False, "stage_failed": False}
+
+
+_DRAFT_FIELDS = frozenset(_new_draft())
+
+
+def _draft(state: dict, chat_key: str) -> dict:
+    """``state`` の中の作業中の案。以前の形（直下にファイル名と印）は捨てて空にする（後方互換なし）。"""
+    draft = state["chats"][chat_key]
+    if draft.keys() != _DRAFT_FIELDS:
+        state["chats"][chat_key] = _new_draft()
+        if draft:  # 空の {} は以前の形でも捨てる中身が無い
+            event("context_proposal_draft_discarded", reason="legacy_shape", chat_key=chat_key, fields=sorted(draft))
+    return state["chats"][chat_key]
+
+
 TITLE = "キーコンテクストの更新案"
 PROMPT = "未考慮の議事録からキーコンテクストの更新案を作って"
 APPROVALS = frozenset(("反映して", "それで反映して", "この内容で反映して", "反映する", "apply"))
@@ -37,7 +72,10 @@ INSTRUCTIONS = """この会話ではファイルを直接書かない。更新�
 context_file の read で読み、提案するファイルの全文と読んだ版を propose に渡す。
 propose が成功した変更だけを、議事録の根拠・変更先・変更前後の文面と一緒に示す。
 議事録の原文を確認するには minutes_read を使う。
-修正版では、含めたい変更すべてについて propose を実行する。質問には既存の案の説明だけを返す。
+議事録で置き換わった・終わった記述は、charter.md・stakeholders.md から外し、経緯として history の append に
+1 件で渡す（案に含まれ、承認で追記される。1 案に 1 件で、後の append が前を置き換える）。
+propose の結果の size_after が線を超えるなら、案の中でそう伝え、会話で整理できることを案内する。
+修正版では、含めたい変更すべてについて propose（と history の append）を実行する。質問には既存の案の説明だけを返す。
 差分のある案を提示したら「反映して」または「見送る」とチャットで返信できることを案内する。
 自動確認で、新たに判断する議事録に基づく変更が不要だと確認できた場合は、
 context_file の no_change を呼び、その理由を説明する。以前の案が回答待ちならそのまま残す。
@@ -140,7 +178,7 @@ def start(project: Path) -> dict:
         if _attempt_count(state, signature) >= 2:
             return {**status, "status": "failed"}
         chat_key = f"sk1-{uuid4().hex}"
-        state["chats"][chat_key] = {}
+        state["chats"][chat_key] = _new_draft()
         _save(project, state)
         return {**status, "status": "checking", "chat_key": chat_key, "title": TITLE}
 
@@ -157,7 +195,7 @@ def begin_revision(project: Path, chat_key: str) -> None:
         state = _load(project)
         if state is None or chat_key not in state["chats"]:
             raise ValueError("context_proposal_chat_not_reserved")
-        state["chats"][chat_key] = {}
+        state["chats"][chat_key] = _new_draft()
         _save(project, state)
 
 
@@ -172,7 +210,7 @@ def begin_generation(project: Path, chat_key: str) -> tuple[list[minutes_ledger.
         if not signature or attempts >= 2:
             raise ValueError("context_proposal_not_due")
         state["attempts"] = {"signature": signature, "count": attempts + 1}
-        state["chats"][chat_key] = {}
+        state["chats"][chat_key] = _new_draft()
         _save(project, state)
         event("context_proposal_generation", count=len(selected), attempt=attempts + 1, chat_key=chat_key)
         return selected, _new_input(state, selected)
@@ -190,13 +228,50 @@ def stage(project: Path, chat_key: str, path: str, expected: str, text: str) -> 
             result = {"ok": False, "reason": "invalid_size_or_version"}
         else:
             result = {"ok": True, "path": path, "previous": current["text"], "proposed": text}
-        staged = state["chats"][chat_key]
+        draft = _draft(state, chat_key)
         if result["ok"]:
-            staged[path] = {"expected": expected, "text": text}
+            draft["changes"][path] = {"expected": expected, "text": text}
+            measured = _size_after(project, draft["changes"])
+            result["size_after"] = {key: measured[key] for key in ("total", "line", "over")}
         else:
-            staged["stage_failed"] = True
+            draft["stage_failed"] = True
         _save(project, state)
         return result
+
+
+def stage_history(project: Path, chat_key: str, text: str) -> dict:
+    """更新案の会話の ``history`` の append を書かずに預かる（#3732）。1 案に 1 件で、後の append が前を置き換える。"""
+    try:
+        context_files.check_entry(text)
+    except ValueError as exc:
+        event("context_proposal_history_staged", outcome="rejected", reason=str(exc), chat_key=chat_key)
+        return {"ok": False, "reason": str(exc)}
+    with acquire_context_lock(project):
+        state = _load(project)
+        if state is None or chat_key not in state["chats"]:
+            return {"ok": False, "reason": "not_a_proposal_chat"}
+        draft = _draft(state, chat_key)
+        replaced = draft["history"] is not None
+        draft["history"] = text
+        _save(project, state)
+    event(
+        "context_proposal_history_staged",
+        outcome="replaced" if replaced else "staged",
+        chat_key=chat_key,
+        chars=context_files.count_chars(text),
+    )
+    result = {"ok": True, "path": context_files.HISTORY, "staged": True, "replaced": replaced}
+    if replaced:
+        result["note"] = "前に預かった 1 件を、この 1 件で置き換えました。案に入る追記は 1 件だけです"
+    return result
+
+
+def _size_after(project: Path, changes: dict) -> dict:
+    """案を反映した後の基本文脈の字数。会話の前置と同じ数え方で、案の全文に置き換えて数える（作った時点の見込み）。"""
+    texts = {name: change["text"] for name, change in changes.items()}
+    files, unreadable = context_files.read_own(project)
+    files.update(texts)
+    return context_files.size(files, [name for name in unreadable if name not in texts])
 
 
 def stage_no_change(project: Path, chat_key: str) -> dict:
@@ -204,7 +279,7 @@ def stage_no_change(project: Path, chat_key: str) -> dict:
         state = _load(project)
         if state is None or chat_key not in state["chats"]:
             return {"ok": False, "reason": "not_a_proposal_chat"}
-        state["chats"][chat_key]["no_change"] = True
+        _draft(state, chat_key)["no_change"] = True
         _save(project, state)
         return {"ok": True}
 
@@ -215,17 +290,18 @@ class ProposalRevision:
     changes: dict[str, dict[str, str]]
     preview: str
     no_change: bool
+    history: str | None = None
 
 
 def revision(project: Path, chat_key: str, turn_key: str) -> ProposalRevision:
     state = _load(project)
-    staged = dict(state["chats"].get(chat_key, {})) if state else {}
-    if staged.pop("stage_failed", False):
+    draft = _draft(state, chat_key) if state and chat_key in state["chats"] else _new_draft()
+    if draft["stage_failed"]:
         raise ValueError("context_proposal_stage_failed")
-    no_change = staged.pop("no_change", False)
+    no_change, history = draft["no_change"], draft["history"]
     changes = {}
     sections = []
-    for name, change in staged.items():
+    for name, change in draft["changes"].items():
         before = context_files.operate(project, command="read", path=name)
         if not before["ok"] or before["version"] != change["expected"]:
             raise ValueError("context_proposal_base_changed")
@@ -249,15 +325,40 @@ def revision(project: Path, chat_key: str, turn_key: str) -> ProposalRevision:
             sections.append(f"`0_KeyContext/{name}` を新規作成します。")
         else:
             sections.append(f"`0_KeyContext/{name}` の改行形式を変更します。")
+    if history is not None and not changes:
+        # 追記は charter・stakeholders の変更に付随する欄。それだけ・no_change との併存は案にしない（#3732）
+        raise ValueError("context_proposal_history_without_change")
     if not sections:
         return ProposalRevision(turn_key, changes, "", no_change)
     preview = (
         "\n\n### 反映される差分\n\n"
-        + "\n\n".join(sections)
+        + "\n\n".join(sections + _history_section(history))
+        + f"\n\n{_size_note(project, chat_key, changes)}。"
         + ("\n\nこの内容を反映する場合は「反映して」、見送る場合は「見送る」と返信してください。")
     )
 
-    return ProposalRevision(turn_key, changes, preview, no_change)
+    return ProposalRevision(turn_key, changes, preview, no_change, history)
+
+
+def _history_section(history: str | None) -> list[str]:
+    """預かった追記を本文ごと見せる。承認で書くのはこの本文（``pending`` に同じものを保存する）。"""
+    if history is None:
+        return []
+    fence = "~" * max([3, *(len(run) + 1 for run in re.findall("~+", history))])
+    return [
+        f"`0_KeyContext/{context_files.HISTORY}` の先頭に、反映した日の見出しを付けて次の経緯を追記します。"
+        f"\n\n{fence}markdown\n{history.strip()}\n{fence}"
+    ]
+
+
+def _size_note(project: Path, chat_key: str, changes: dict) -> str:
+    measured = _size_after(project, changes)
+    if (log := current_runlog()) is not None:
+        context_files.log_size(log, "ledger", measured, "context_proposal_size", chat_key=chat_key)
+    note = "反映した後の基本文脈の字数: " + context_files.describe_size(measured)
+    if measured["over"]:
+        note += "。線を超えます。会話で整理できます（もう有効でない記述を history.md へ移すなど）"
+    return note
 
 
 def publish(
@@ -278,7 +379,7 @@ def publish(
                 for item in checked:
                     state["considered"][item.sha256] = {"path": item.path, "outcome": "no_change"}
                 state.pop("attempts", None)
-                state["chats"][chat_key] = {}
+                state["chats"][chat_key] = _new_draft()
                 _save(project, state)
                 event("context_proposal_no_change", count=len(checked), chat_key=chat_key)
                 return "no_change"
@@ -291,29 +392,35 @@ def publish(
                 "chat_key": chat_key,
                 "minutes": [asdict(item) for item in minutes],
                 "changes": changes,
+                "history": revision.history,
                 "turn_key": revision.turn_key,
             }
             state.pop("attempts", None)
         elif previous and previous["chat_key"] == chat_key and changes:
-            previous.update(changes=changes, turn_key=revision.turn_key)
+            previous.update(changes=changes, history=revision.history, turn_key=revision.turn_key)
         else:
             return
-        state["chats"][chat_key] = {}
+        state["chats"][chat_key] = _new_draft()
         _save(project, state)
         event("context_proposal_published", count=len(state["pending"]["minutes"]), chat_key=chat_key)
         return "published"
 
 
-def _apply_changes(project: Path, changes: dict) -> str | None:
+def _apply_changes(project: Path, changes: dict, history: str | None) -> str | None:
     pending_writes = []
     for path, change in changes.items():
         current = context_files.operate(project, command="read", path=path)
         proposed = _proposed_version(change)
         if current.get("version") == proposed:
-            continue  # A retry after an interrupted write.
+            # A retry after an interrupted write.
+            event("context_proposal_write_skipped", path=path, reason="already_applied")
+            continue
         if current.get("version") != change["expected"]:
             return "提案時からファイルが変わりました。会話で最新の内容に合わせた修正版を依頼してください。"
         pending_writes.append((path, change))
+    # 経緯を先に残す。追記に失敗したら元の文書に触らない。やり直しの追記は先頭の日付の照合で足さない（#3732）
+    if history is not None and not context_files.append_history(project, history, lock_held=True)["ok"]:
+        return "経緯（history.md）への追記に失敗しました。提案は回答待ちです。"
     for path, change in pending_writes:
         try:
             result = context_files.write_with_lock_held(project, path, **change)
@@ -347,7 +454,7 @@ def answer(project: Path, chat_key: str, reply: str, *, expected_revision: str |
             return "提案後に議事録の本文が変わりました。プロジェクトを開き直して最新の提案を確認してください。"
         if apply and not pending["changes"]:
             return "反映する変更がありません。「見送る」と返信すると考慮が完了します。"
-        if apply and (error := _apply_changes(project, pending["changes"])):
+        if apply and (error := _apply_changes(project, pending["changes"], pending.get("history"))):
             return error
         outcome = "applied" if apply else "dismissed"
         for minutes in pending["minutes"]:

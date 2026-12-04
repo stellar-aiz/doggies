@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -197,6 +198,24 @@ def _required(name: str, args: dict[str, Any]) -> list[str]:
     return ["command"] if command == "start" else ["command", "candidate" if command == "decline" else "name"]
 
 
+#: 更新案の会話で、書かずに案へ預ける（または読む）呼び出し → (引数の名前, 処理)。#3732 で history の append を足した。
+_PROPOSAL_CALLS: dict[tuple[str, Any], tuple[set[str], Callable[[Path, str, dict], dict]]] = {
+    ("minutes_read", None): ({"path"}, lambda project, _key, args: minutes_ledger.read_source(project, args["path"])),
+    ("context_file", "no_change"): (
+        {"command"},
+        lambda project, key, _args: context_proposals.stage_no_change(project, key),
+    ),
+    ("context_file", "propose"): (
+        {"command", "path", "expected", "text"},
+        lambda project, key, args: context_proposals.stage(project, key, args["path"], args["expected"], args["text"]),
+    ),
+    ("history", "append"): (
+        {"command", "text"},
+        lambda project, key, args: context_proposals.stage_history(project, key, args["text"]),
+    ),
+}
+
+
 class DobermanTools:
     def __init__(self, project: Path, chat_key: str | None = None) -> None:
         self.project = project
@@ -210,20 +229,11 @@ class DobermanTools:
         if not chat_key or not context_proposals.managed(self.project, chat_key):
             return None
         command = args.get("command")
-        if name == "minutes_read":
-            if set(args) != {"path"} or not isinstance(args["path"], str):
+        if (staging := _PROPOSAL_CALLS.get((name, command))) is not None:
+            fields, handler = staging
+            if set(args) != fields or not all(isinstance(v, str) for v in args.values()):
                 return _invalid_params(name)
-            return minutes_ledger.read_source(self.project, args["path"])
-        if name == "context_file" and command == "no_change":
-            if set(args) != {"command"}:
-                return _invalid_params(name)
-            return context_proposals.stage_no_change(self.project, chat_key)
-        if name == "context_file" and command == "propose":
-            if set(args) != {"command", "path", "expected", "text"} or not all(
-                isinstance(v, str) for v in args.values()
-            ):
-                return _invalid_params(name)
-            return context_proposals.stage(self.project, chat_key, args["path"], args["expected"], args["text"])
+            return handler(self.project, chat_key, args)
         if name != "work_find" and command not in _READ_ONLY_COMMANDS:
             context_proposals.event("context_proposal_write_denied", tool=name)
             return {"ok": False, "reason": "proposal_read_only"}
