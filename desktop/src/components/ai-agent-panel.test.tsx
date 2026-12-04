@@ -72,8 +72,8 @@ describe("Husky conversation client", () => {
   it("共通ランチャーから戻ると元の下書きとおすすめ操作へのフォーカスを復元する", async () => {
     const { user } = await open()
     await user.type(composer(), "相談したい内容")
-    await user.click(screen.getByRole("button", { name: "現状業務フローの作成" }))
-    expect(document.activeElement).toBe(screen.getByPlaceholderText(/法人営業の訪問準備/))
+    await user.click(screen.getByRole("button", { name: "案件の学びのまとめ" }))
+    expect(document.activeElement).toBe(screen.getByPlaceholderText(/需要予測モデルの精度改善/))
     expect(io.send).not.toHaveBeenCalled()
     await user.click(screen.getByRole("button", { name: "戻る" }))
     expect((composer() as HTMLTextAreaElement).value).toBe("相談したい内容")
@@ -83,17 +83,18 @@ describe("Husky conversation client", () => {
   it("共通ランチャーの選択パスを一度だけ送信し、未選択なら添付欄を送らない", async () => {
     io.paths = ["2_Data/report.md", "3_Work/notes"]
     const { user } = await open()
-    await user.click(screen.getByRole("button", { name: "現状業務フローの作成" }))
+    await user.click(screen.getByRole("button", { name: "案件の学びのまとめ" }))
     expect(screen.getByText("report.md")).toBeTruthy()
     expect(screen.getByText("notes")).toBeTruthy()
     await user.click(screen.getByRole("button", { name: "開始する" }))
     await waitFor(() => expect(io.send).toHaveBeenCalledTimes(1))
     const sent = io.send.mock.calls[0][0].text as string
-    expect(sent).toBe("/as-is-flow\n\n対象パス:\n- 2_Data/report.md\n- 3_Work/notes")
+    expect(sent).toBe("/project-knowledge\n\n対象パス:\n- 2_Data/report.md\n- 3_Work/notes")
     expect(sent.match(/対象パス:/g)).toHaveLength(1)
 
     await user.click(screen.getByRole("button", { name: "新しい会話" }))
-    await user.click(screen.getByRole("button", { name: "案件の学びのまとめ" }))
+    // 1 本目の会話の行もランチャーと同じ題名になるので、おすすめ操作の一覧から押す。
+    await user.click(within(screen.getByRole("list", { name: "おすすめ操作一覧" })).getByRole("button", { name: "案件の学びのまとめ" }))
     await user.click(screen.getByRole("button", { name: "開始する" }))
     await waitFor(() => expect(io.send).toHaveBeenCalledTimes(2))
     expect(io.send.mock.calls[1][0].text).toBe("/project-knowledge")

@@ -1,6 +1,6 @@
 import type { ResponseBlock } from "@/components/ai-agent/response-blocks"
 import type { LucideIcon } from "lucide-react"
-import { GraduationCap, Repeat2, Workflow } from "lucide-react"
+import { GraduationCap, Repeat2 } from "lucide-react"
 
 export type AgentKind = "meeting" | "work" | "dev" | "plan"
 export type WorkspaceAgentKind = AgentKind
@@ -70,21 +70,6 @@ export const AGENTS: AgentDescriptor[] = [
     suggestions: [
       { title: "ルーチン業務の実行", hint: "定型作業をまとめて片付けたいとき", prompt: "ルーチン業務を実行して", icon: Repeat2,
         block: { type: "files-launcher", title: "ルーチン業務の実行", prompt: "/run-routine", source: { kind: "routine" }, localizeCopy: true }, silent: true },
-      {
-        title: "現状業務フローの作成",
-        hint: "As-Is の業務プロセスを可視化したいとき",
-        prompt: "/as-is-flow",
-        icon: Workflow,
-        block: {
-          type: "basic-launcher",
-          title: "現状業務フローの作成",
-          prompt: "/as-is-flow",
-          localizeCopy: true,
-          question: "どの業務の現状フローを描きますか？",
-          placeholder: "例: 法人営業の訪問準備から稟議決裁までの流れ",
-        },
-        silent: true,
-      },
       {
         title: "案件の学びのまとめ",
         hint: "苦労した点と乗り越え方を次の案件に引き継ぎたいとき",
