@@ -10,14 +10,14 @@ from pathlib import Path
 import pytest
 
 from doggies.commands.doberman import records
-from doggies.domain.doberman.index_page import NAME, PAGE
+from doggies.domain.doberman.index_page import NAME, OLD_PAGE
 
 _RELDIR = Path(".doggies/index/x")
 _DATA = b"---\ngenerated_by: doggies doberman\n---\n- a\n"
 
 
 def _write(project: Path, data: bytes = _DATA, removed=lambda _name: None) -> records.IndexWritten:
-    return records.write_index(project, _RELDIR, data, NAME, PAGE, removed)
+    return records.write_index(project, _RELDIR, data, NAME, OLD_PAGE, removed)
 
 
 def test_written_then_unchanged(tmp_path):
@@ -54,7 +54,7 @@ def test_linked_folder_is_not_followed_and_returned_as_an_os_error(tmp_path, tmp
 
 
 def test_folder_that_cannot_be_pinned_is_returned_without_errno(tmp_path):
-    result = records.write_index(tmp_path, Path("a/../b"), _DATA, NAME, PAGE, lambda _name: None)
+    result = records.write_index(tmp_path, Path("a/../b"), _DATA, NAME, OLD_PAGE, lambda _name: None)
     assert result == records.IndexWritten("write_failed", "invalid_relative_root") and result.failure == {}
 
 

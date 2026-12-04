@@ -271,8 +271,8 @@ def write_index(
 ) -> IndexWritten:
     """目次 ``name`` を書き、以前の続きのページを消す。印の無い同じ名前のファイルは置き換えも削除もしない。
 
-    目次は対象ごとに 1 ファイル（#11）。``pattern`` は目次と以前の続きのページの名前（group 1 が続きの番号）で、
-    番号のある名前のうち生成の印のある物を消し、消した名前で ``removed`` を呼ぶ。データ（#3501）・議事録（#3493）・
+    目次は対象ごとに 1 ファイル（#11）。``pattern`` は以前の続きのページの名前だけに当たり（目次そのものには
+    当たらない）、そのうち生成の印のある物を消して、消した名前で ``removed`` を呼ぶ。データ（#3501）・議事録（#3493）・
     作業（#3569）・ユースケース（#3351）の目次が使う。書けなかったことも例外ではなく結果（``write_failed``）で返す
     ので、呼ぶ側は必ず結果を見る（捨てると失敗に気づけない）。
     """
@@ -309,11 +309,11 @@ def _write_index(
 
 
 def _old_pages(directory: Path, dir_fd: int, pattern: re.Pattern[str]) -> list[str]:
-    """生成の印のある以前の続きのページ（``pattern`` の group 1 の番号がある名前）。リンクを辿らずに読み、読めない・
-    安全でない物は数えない（``write_index`` が消し、``index_state`` が古さに数える物）。"""
+    """生成の印のある以前の続きのページ（名前が ``pattern`` に当たる物）。リンクを辿らずに読み、読めない・安全でない
+    物は数えない（``write_index`` が消し、``index_state`` が古さに数える物）。"""
     pages = []
     for name in sorted(os.listdir(directory)):
-        if not ((match := pattern.fullmatch(name)) and match[1]):
+        if not pattern.fullmatch(name):
             continue
         try:
             found = _read_optional(directory, dir_fd, name)
@@ -331,7 +331,7 @@ def list_pages(
 
     フォルダはリンクを辿らずに掴み、ページは普通のファイル（リンク・ハードリンク・FIFO などでない）だけを返す。
     当たる名前でも普通のファイルでないものは、2 つ目の値に名前で返す（黙って落とさない）。フォルダが無ければ空。
-    並びはファイル名順で、番号順に並べるのは呼ぶ側。
+    並びはファイル名順。
     """
     found: list[tuple[re.Match[str], str]] = []
     refused: list[str] = []
@@ -385,7 +385,7 @@ def index_state(project: Path, reldir: Path, data: bytes, legacy: Path, *, empty
         return "stale" if _generated(current) else "unmarked"
     try:
         with pinned_directory(project, reldir) as (folder, dir_fd):
-            if _old_pages(folder, dir_fd, index_page.PAGE):
+            if _old_pages(folder, dir_fd, index_page.OLD_PAGE):
                 return "stale"
     except (OSError, SessionLockError, JournalError):
         pass

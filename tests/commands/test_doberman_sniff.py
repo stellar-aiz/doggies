@@ -274,18 +274,15 @@ def _events(project: Path, target: str | None = None) -> dict[str, dict]:
     }
 
 
-def test_3608_sniff_returns_every_existing_page_of_each_target_in_page_order(project):
-    """#3608 AC-1・AC-3・AC-4: 対象ごとに実在する全ページを番号順に返す。目次の無い対象は空。"""
+def test_3608_sniff_returns_the_index_of_each_target_but_not_old_pages(project):
+    """#3608 AC-1・AC-3: 対象ごとに実在する目次を返す。目次の無い対象は空。目次は 1 ファイルなので、以前の続きの
+    ページ（人が書いた物も含む）は開ける目次として返さない（#11）。"""
     _write_pages(project, _INDEX / "minutes", "ALL_INDEX_10.md", "ALL_INDEX_2.md", "ALL_INDEX.md", "README.md")
     _write_pages(project, _INDEX / "data", "ALL_INDEX.md")
     indexes = _sniff(project)["indexes"]
     minutes = {
         "target": "minutes",
-        "pages": [
-            ".doggies/index/minutes/ALL_INDEX.md",
-            ".doggies/index/minutes/ALL_INDEX_2.md",
-            ".doggies/index/minutes/ALL_INDEX_10.md",
-        ],
+        "pages": [".doggies/index/minutes/ALL_INDEX.md"],
     }
     assert indexes == [minutes, {"target": "data", "pages": [".doggies/index/data/ALL_INDEX.md"]}]
     from doggies.commands.doberman import doctor
@@ -308,20 +305,20 @@ def test_3608_sniff_does_not_return_links_and_says_so(project, tmp_path_factory)
     """#3608: リンクのページは返さず、除外した名前と列挙失敗の理由をログに残す。"""
     outside = tmp_path_factory.mktemp("outside")
     (outside / "secret.md").write_text("外の物\n", encoding="utf-8")
-    _write_pages(project, _INDEX / "minutes", "ALL_INDEX.md")
-    (project / _INDEX / "minutes" / "ALL_INDEX_2.md").symlink_to(outside / "secret.md")
+    (project / _INDEX / "minutes").mkdir(parents=True)
+    (project / _INDEX / "minutes" / "ALL_INDEX.md").symlink_to(outside / "secret.md")
     (project / _INDEX / "data").symlink_to(outside, target_is_directory=True)
-    assert _sniff(project)["indexes"] == [{"target": "minutes", "pages": [".doggies/index/minutes/ALL_INDEX.md"]}]
+    assert _sniff(project)["indexes"] == []
     from doggies.commands.doberman import doctor
 
     listed = _events(project, "minutes")["target_index_listed"]
-    assert doctor._vocabulary_entry("target_index_listed", listed)["refused"] == ["ALL_INDEX_2.md"]
+    assert doctor._vocabulary_entry("target_index_listed", listed)["refused"] == ["ALL_INDEX.md"]
     failed = _events(project, "data")["target_index_list_failed"]
     assert doctor._vocabulary_entry("target_index_list_failed", failed)["reason"] in ("OSError", "NotADirectoryError")
 
 
-def test_3608_sniff_returns_each_usecase_index_with_all_its_pages(project):
-    """#3608 AC-5: 探し方ごとの目次を名前順に、それぞれの全ページを番号順に返す。無ければ空。"""
+def test_3608_sniff_returns_each_usecase_index(project):
+    """#3608 AC-5: 探し方ごとの目次を名前順に返す。無ければ空。以前の続きのページは返さない（#11）。"""
     assert _sniff(project)["indexes"] == []
     _write_pages(project, _INDEX, "sales_INDEX_2.md", "sales_INDEX.md", "cost_INDEX.md", "memo.md")
     _write_pages(project, _INDEX / "minutes", "ALL_INDEX.md")
@@ -331,7 +328,7 @@ def test_3608_sniff_returns_each_usecase_index_with_all_its_pages(project):
     assert payload["indexes"] == [
         {"target": "minutes", "pages": [".doggies/index/minutes/ALL_INDEX.md"]},
         {"name": "cost", "pages": [".doggies/index/cost_INDEX.md"]},
-        {"name": "sales", "pages": [".doggies/index/sales_INDEX.md", ".doggies/index/sales_INDEX_2.md"]},
+        {"name": "sales", "pages": [".doggies/index/sales_INDEX.md"]},
     ]
     from doggies.commands.doberman import doctor
 

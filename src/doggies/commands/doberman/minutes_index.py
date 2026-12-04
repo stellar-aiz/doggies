@@ -110,7 +110,7 @@ def regenerate_index(project: Path, entries: list[MinutesEntry], log: RunLog) ->
     def removed(name: str) -> None:
         log.event_sync("minutes_index_page_removed", stage="patrol", file=(INDEX_RELDIR / name).as_posix())
 
-    written = records.write_index(project, INDEX_RELDIR, data, index_page.NAME, index_page.PAGE, removed)
+    written = records.write_index(project, INDEX_RELDIR, data, index_page.NAME, index_page.OLD_PAGE, removed)
     result |= {"outcome": written.outcome, "reason": written.reason}
     if result["outcome"] == "refused_unmarked":
         result["reason"] = "index_not_generated_by_doggies"

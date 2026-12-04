@@ -1159,29 +1159,25 @@ describe("目次を開く（#3608）", () => {
     expect(screen.getByRole("dialog", { name: WORK_INDEX })).toBeTruthy()
   })
 
-  it("AC-4: 以前の続きのページが残っていれば（patrol 前、#11）、枚ごとに開ける", async () => {
-    const pages = [MINUTES_INDEX, ".doggies/index/minutes/ALL_INDEX_2.md", ".doggies/index/minutes/ALL_INDEX_3.md"]
-    mock.status = withPages(pages, [], [])
+  it("AC-4: 目次は対象ごとに 1 ファイル（#11）。ボタン 1 つで開ける", async () => {
+    mock.status = withPages([MINUTES_INDEX], [], [])
     mount()
     const row = await screen.findByRole("listitem", { name: "議事録" })
-    for (const [i, path] of pages.entries()) {
-      fireEvent.click(within(row).getByRole("button", { name: `目次を開く（${i + 1}/3）` }))
-      expect(screen.getByRole("dialog", { name: path })).toBeTruthy()
-    }
+    fireEvent.click(within(row).getByRole("button", { name: "目次を開く" }))
+    expect(screen.getByRole("dialog", { name: MINUTES_INDEX })).toBeTruthy()
   })
 
-  it("AC-5: 探し方ごとの目次があれば同じ欄から開ける（2 枚以上も枚ごとに）。無ければ何も出さない", async () => {
+  it("AC-5: 探し方ごとの目次があれば同じ欄から開ける（1 つにつき 1 ファイル、#11）", async () => {
     mock.status = { ...withPages([], [], []), indexes: [
       { name: "cost", pages: [".doggies/index/cost_INDEX.md"] },
-      { name: "sales", pages: [".doggies/index/sales_INDEX.md", ".doggies/index/sales_INDEX_2.md"] },
+      { name: "sales", pages: [".doggies/index/sales_INDEX.md"] },
     ] }
     mount()
     const row = await screen.findByRole("listitem", { name: "探し方ごとの目次" })
     fireEvent.click(within(row).getByRole("button", { name: "cost" }))
     expect(screen.getByRole("dialog", { name: ".doggies/index/cost_INDEX.md" })).toBeTruthy()
-    fireEvent.click(within(row).getByRole("button", { name: "sales（2/2）" }))
-    expect(screen.getByRole("dialog", { name: ".doggies/index/sales_INDEX_2.md" })).toBeTruthy()
-    expect(within(row).getByRole("button", { name: "sales（1/2）" })).toBeTruthy()
+    fireEvent.click(within(row).getByRole("button", { name: "sales" }))
+    expect(screen.getByRole("dialog", { name: ".doggies/index/sales_INDEX.md" })).toBeTruthy()
   })
 
   it("AC-5: 探し方ごとの目次が無い・読めなかったときは、欄ごと出さない", async () => {
@@ -1192,11 +1188,11 @@ describe("目次を開く（#3608）", () => {
     expect(screen.queryByRole("listitem", { name: "探し方ごとの目次" })).toBeNull()
   })
 
-  it("英語の表示: 枚ごとのボタンと探し方ごとの目次の見出しを英語で出す", async () => {
+  it("英語の表示: 目次を開くボタンと探し方ごとの目次の見出しを英語で出す", async () => {
     applyLanguage("en")
-    mock.status = { ...withPages([MINUTES_INDEX, ".doggies/index/minutes/ALL_INDEX_2.md"], [], []), indexes: [{ target: "minutes", pages: [MINUTES_INDEX, ".doggies/index/minutes/ALL_INDEX_2.md"] }, { name: "cost", pages: [".doggies/index/cost_INDEX.md"] }] }
+    mock.status = { ...withPages([MINUTES_INDEX], [], []), indexes: [{ target: "minutes", pages: [MINUTES_INDEX] }, { name: "cost", pages: [".doggies/index/cost_INDEX.md"] }] }
     mount()
-    expect(await screen.findByRole("button", { name: "Open index (2/2)" })).toBeTruthy()
+    expect(await screen.findByRole("button", { name: "Open index" })).toBeTruthy()
     expect(screen.getByText("Indexes by search pattern")).toBeTruthy()
   })
 })

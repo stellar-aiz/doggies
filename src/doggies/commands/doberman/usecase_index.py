@@ -96,7 +96,7 @@ def write_index(project: Path, log: RunLog, parsed: usecase.Usecase, hits: list[
         )  # fmt: skip
 
     entry = {"usecase": parsed.name, "outcome": None, "reason": None, "hits": len(hits)}
-    pattern = usecase.page_pattern(parsed.name)
+    pattern = usecase.old_page_pattern(parsed.name)
     written = records.write_index(project, INDEX_RELDIR, data, usecase.index_name(parsed.name), pattern, removed)
     entry |= {"outcome": written.outcome, "reason": written.reason}
     log.event_sync(
@@ -128,12 +128,12 @@ def log_rejected(log: RunLog, name: str, found: bytes | Rejection, rejection: Re
 
 
 def remove_orphans(project: Path, log: RunLog, keep: set[str], stage: str) -> list[str]:
-    """定義の無い目次（生成の印と ``usecase`` の行があるものだけ）を消す。消したファイルのパス。"""
+    """定義の無い目次と以前の続きのページ（生成の印と ``usecase`` の行があるものだけ）を消す。消したファイルのパス。"""
     removed: list[str] = []
     try:
         with pinned_directory(project, INDEX_RELDIR) as (directory, dir_fd):
             for name in sorted(os.listdir(directory)):
-                match = usecase.PAGE.fullmatch(name)
+                match = usecase.INDEX.fullmatch(name) or usecase.OLD_PAGE.fullmatch(name)
                 if match is None or match[1].casefold() in keep:
                     continue
                 current = records._read_optional(directory, dir_fd, name)

@@ -30,7 +30,7 @@ from uat_fixture_paths import fixture_home, fresh_project
 from doggies.commands.doberman import records, work_index, work_tags
 from doggies.commands.doberman.minutes_index import INDEX_RELDIR
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
-from doggies.domain.doberman.index_page import NAME, PAGE
+from doggies.domain.doberman.index_page import NAME, OLD_PAGE
 from doggies.domain.doberman.minutes_index import parse_minutes, render
 from doggies.paths import user_config_dir
 
@@ -198,7 +198,7 @@ def _seed_project(home: Path, name: str, charter: str, minutes: dict, works: dic
     for file_name, text in minutes.items():
         _write(minutes_dir / file_name, text)
         entries.append(parse_minutes(file_name, file_name, text))
-    _written(records.write_index(project, INDEX_RELDIR, render(entries), NAME, PAGE, lambda _: None))
+    _written(records.write_index(project, INDEX_RELDIR, render(entries), NAME, OLD_PAGE, lambda _: None))
     for folder_name, (summary, continues, output, body) in works.items():
         folder = project / "3_Work" / folder_name
         _write(folder / output, body)
@@ -206,7 +206,7 @@ def _seed_project(home: Path, name: str, charter: str, minutes: dict, works: dic
         _write(folder / "TAG.md", tag)
     found = work_tags.scan(project)
     data = work_index.index_bytes(found)
-    _written(records.write_index(project, work_index.INDEX_RELDIR, data, NAME, PAGE, lambda _: None))
+    _written(records.write_index(project, work_index.INDEX_RELDIR, data, NAME, OLD_PAGE, lambda _: None))
     return project
 
 

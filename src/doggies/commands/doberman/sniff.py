@@ -49,7 +49,8 @@ RunLog（``run_kind`` は ``sniff``）: 台帳を読んだ後に ``minutes_statu
 
 目次の一覧（#3608）: 件数を数える前に対象別・探し方別の目次を列挙し、途中経過と完了結果の
 ``indexes`` に載せる。各項目は ``target`` または ``name`` と、実在する通常ファイルの相対パス
-``pages``（番号順）を持つ。列挙の失敗と除外した名前は RunLog に残す。
+``pages``（目次は 1 ファイルなので 0〜1 件。以前の続きのページは並べない、#11）を持つ。列挙の失敗と除外した名前は
+RunLog に残す。
 
 基本文脈の字数（#3677）: ``key_context`` に、会話の前置と同じ関数（``context_files.key_context_size``）で数えた
 ファイル別の字数 ``files``・合計 ``total``・整理を提案する線 ``line``・線を超えたか ``over``・読めなかったファイルの
@@ -215,22 +216,22 @@ _INDEX_DIRS = {
 }
 
 
-def _page_number(match: re.Match[str]) -> int:
-    return int(match[match.re.groups] or 1)
+#: 対象ごとの目次の名前（1 ファイル、#11）。以前の続きのページは並べない（patrol が消し、残っていれば ``stale``）。
+_INDEX_NAME = re.compile(re.escape(index_page.NAME))
 
 
 def list_indexes(project: Path, targets: tuple[str, ...], log: RunLog) -> list[dict]:
-    """件数の集計と独立して、開ける対象別・探し方別の目次を列挙する。"""
+    """件数の集計と独立して、開ける対象別・探し方別の目次を列挙する。``pages`` は 0〜1 件（形は desktop と共有）。"""
     indexes = []
     for target in targets:
         try:
-            found, refused = records.list_pages(project, _INDEX_DIRS[target], index_page.PAGE)
+            found, refused = records.list_pages(project, _INDEX_DIRS[target], _INDEX_NAME)
         except (OSError, SessionLockError, records.JournalError) as exc:
             log.event_sync(
                 "target_index_list_failed", stage=_STAGE, level="error", target=target, reason=type(exc).__name__
             )
             continue
-        pages = [path for _, path in sorted(found, key=lambda item: (_page_number(item[0]), item[1]))]
+        pages = [path for _, path in found]
         log.event_sync("target_index_listed", stage=_STAGE, target=target, pages=pages, refused=refused)
         if pages:
             indexes.append({"target": target, "pages": pages})
@@ -238,17 +239,14 @@ def list_indexes(project: Path, targets: tuple[str, ...], log: RunLog) -> list[d
 
 
 def _usecases(project: Path, log: RunLog) -> list[dict]:
-    """探し方ごとの目次と、それぞれに実在する全ページ（名前順・番号順、#3608）。"""
+    """探し方ごとの目次（名前順、#3608）。1 つの探し方に目次は 1 ファイル（#11）。"""
     try:
-        found, refused = records.list_pages(project, usecase_index.INDEX_RELDIR, usecase_paging.PAGE)
+        found, refused = records.list_pages(project, usecase_index.INDEX_RELDIR, usecase_paging.INDEX)
     except (OSError, SessionLockError, records.JournalError) as exc:
         reason = type(exc).__name__
         log.event_sync("usecase_index_list_failed", stage=_STAGE, level="error", reason=reason)
         return []
-    grouped: dict[str, list[tuple[int, str]]] = {}
-    for match, path in found:
-        grouped.setdefault(match[1], []).append((_page_number(match), path))
-    listed = [{"name": name, "pages": [path for _, path in sorted(grouped[name])]} for name in sorted(grouped)]
+    listed = [{"name": match[1], "pages": [path]} for match, path in found]
     log.event_sync(
         "usecase_index_listed",
         stage=_STAGE,

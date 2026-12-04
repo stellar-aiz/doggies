@@ -70,7 +70,7 @@ def regenerate_index(project: Path, log: RunLog, fields: tuple[Field, ...] = ())
     def removed(name: str) -> None:
         log.event_sync("data_index_page_removed", stage="patrol", file=(INDEX_RELDIR / name).as_posix())
 
-    written = records.write_index(project, INDEX_RELDIR, data, paging.NAME, index_page.PAGE, removed)
+    written = records.write_index(project, INDEX_RELDIR, data, paging.NAME, index_page.OLD_PAGE, removed)
     result |= {"outcome": written.outcome, "reason": written.reason}
     failed = result["outcome"] in _FAILED or result["outcome"] == "refused_unmarked"
     log.event_sync(
