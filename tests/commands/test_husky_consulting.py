@@ -231,12 +231,12 @@ def test_rough_deck_is_rebuilt_every_time(tmp_path):
 
 def test_rough_render_twice_with_real_rhodopsin(tmp_path):
     """rhodopsin が手元にあるとき（make rhodopsin 済みの開発機）だけ、実際に 2 回描く。"""
-    from doggies.services import husky_office
-
-    shim_dirs = [str(d) for d in husky_office.office_tool_roots()]
-    path = os.pathsep.join([*shim_dirs, os.environ["PATH"]])
-    if shutil.which("rhodopsin", path=path) is None:
-        pytest.skip("rhodopsin が無い（make rhodopsin 前）")
+    # 手元で走るかは「このチェックアウトが実体を供給できるか」で決める。ホームに残った shim の有無や、
+    # shim の参照先（別のチェックアウトで作った実体）には左右されない。
+    binary = husky_rhodopsin.rhodopsin_binary_path()
+    if binary is None:
+        pytest.skip(f"rhodopsin が無い（make rhodopsin 前: {husky_rhodopsin.rhodopsin_missing_reason()}）")
+    path = os.pathsep.join([str(binary.parent), os.environ["PATH"]])
     project = _project(tmp_path)
     shutil.copytree(SKILL / "sample" / "rough", project / "rough", ignore=shutil.ignore_patterns("*.jpg", "*.pptx"))
     for _ in range(2):
