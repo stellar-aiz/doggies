@@ -1159,7 +1159,7 @@ describe("目次を開く（#3608）", () => {
     expect(screen.getByRole("dialog", { name: WORK_INDEX })).toBeTruthy()
   })
 
-  it("AC-4: 目次が 2 枚以上なら、枚ごとに開ける", async () => {
+  it("AC-4: 以前の続きのページが残っていれば（patrol 前、#11）、枚ごとに開ける", async () => {
     const pages = [MINUTES_INDEX, ".doggies/index/minutes/ALL_INDEX_2.md", ".doggies/index/minutes/ALL_INDEX_3.md"]
     mock.status = withPages(pages, [], [])
     mount()

@@ -14,6 +14,7 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[2]
 _CHAT = _ROOT / "core/dogs/husky/chat.md"
 _MAKE_ROUTINE = _ROOT / "core/skills/husky/basic/make-routine/SKILL.md"
+_PROJECT_KNOWLEDGE = _ROOT / "core/skills/husky/basic/project-knowledge/SKILL.md"
 
 
 def _text(path: Path) -> str:
@@ -35,6 +36,24 @@ def test_data_is_found_through_the_index_and_the_folder_tag(path):
     text = _text(path)
     assert "`.doggies/index/data/ALL_INDEX.md`" in text and "`TAG.md`" in text
     assert "2_Data/INDEX.md" not in text
+
+
+@pytest.mark.parametrize(
+    "path", [_CHAT, _MAKE_ROUTINE, _PROJECT_KNOWLEDGE], ids=["chat", "make-routine", "project-knowledge"]
+)
+def test_all_index_is_searched_not_read_whole(path):
+    """#11 AC-10: 目次の全文を読まず、Grep で当たった行だけを読む指示が、目次の案内の後にある。"""
+    text = _text(path)
+    index = text.index("ALL_INDEX.md`")
+    assert index < text.index("全文を読まない", index) < text.index("Grep", index) < text.index("当たった行", index)
+
+
+def test_husky_declarations_do_not_mention_the_old_continued_pages():
+    """#11 AC-9: 目次は 1 ファイルなので、分けていたころの続きのページ（``ALL_INDEX_2.md``…）を案内しない。"""
+    for root in (_ROOT / "core/dogs/husky", _ROOT / "core/skills/husky"):
+        for path in root.rglob("*.md"):
+            text = _text(path)
+            assert "ALL_INDEX_2" not in text and "続きは" not in text, path
 
 
 def test_chat_starts_work_with_work_start():

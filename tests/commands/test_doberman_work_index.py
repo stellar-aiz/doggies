@@ -75,7 +75,7 @@ def _sniff(project: Path) -> str:
 
 def test_ac1_five_works_are_five_lines_newest_first(project):
     code, payload = _patrol(project)
-    assert code == 0 and payload["index"] | {"outcome": "written", "works": 5, "pages": 1} == payload["index"]
+    assert code == 0 and payload["index"] | {"outcome": "written", "works": 5} == payload["index"]
     rows = _rows(project)
     assert [row.split(" | ")[2] for row in rows] == [f"作業{day}" for day in range(5, 0, -1)]
     assert "前の作業: 3_Work/20261101_0900_作業1/" in rows[2] and "後継: 3_Work/20261103_0900_作業3/" in rows[4]
@@ -141,14 +141,24 @@ def test_ac3_legacy_index_that_cannot_be_removed_is_kept(project, monkeypatch):
     assert kept | {"reason": "remove_failed", "errno": 13} == kept
 
 
-def test_ac2_pages_are_split_rewritten_only_when_changed_and_extra_pages_removed(project, monkeypatch):
-    monkeypatch.setattr(index_page, "MAX_PAGE_BYTES", 1_200)
-    for day in range(6, 29):
-        _work(project, f"202611{day:02d}_0900_追加{day}", summary="追加の作業の概要" * 3)
+def _old_page(project: Path, number: int) -> None:
+    """分けていたころに patrol が書いた続きのページ（生成の印つき）。"""
+    path = project / ".doggies/index/work" / f"ALL_INDEX_{number}.md"
+    path.write_text(f"---\ngenerated_by: {MARK}\npage: {number}\n---\n\n- 3_Work/古い/\n", encoding="utf-8")
+
+
+def test_ac2_ac4_many_works_go_into_one_file_rewritten_only_when_changed_and_old_pages_removed(project, monkeypatch):
+    """#11 AC-2・AC-4: 32,000 バイトを超えても 1 ファイル。以前の続きのページは消えてログに残る。"""
+    for day in range(200):
+        _work(project, f"2026{day // 28 + 1:02d}{day % 28 + 1:02d}_0900_追加{day}", summary="追加の作業の概要" * 10)
+    _patrol(project)
+    _old_page(project, 2), _old_page(project, 3)
     code, payload = _patrol(project)
-    pages = _pages(project)
-    assert code == 0 and len(pages) == payload["index"]["pages"] > 2
-    assert all(page.stat().st_size <= 1_200 for page in pages) and len(_rows(project)) == 28
+    assert code == 0 and payload["index"]["outcome"] == "written"
+    assert [page.name for page in _pages(project)] == ["ALL_INDEX.md"] and len(_rows(project)) == 205
+    assert (project / ".doggies/index/work/ALL_INDEX.md").stat().st_size > 32_000
+    removed = [e["payload"]["file"] for e in _events(project) if e["event"] == "work_index_page_removed"]
+    assert removed == [f".doggies/index/work/ALL_INDEX_{n}.md" for n in (2, 3)]
     written: list[str] = []
     real = records.replace_file
     monkeypatch.setattr(
@@ -156,14 +166,6 @@ def test_ac2_pages_are_split_rewritten_only_when_changed_and_extra_pages_removed
     )
     code, payload = _patrol(project)
     assert code == 0 and payload["index"]["outcome"] == "unchanged" and written == []
-    for day in range(6, 29):
-        for path in sorted((project / _WORK / f"202611{day:02d}_0900_追加{day}").rglob("*"), reverse=True):
-            path.unlink() if path.is_file() else path.rmdir()
-        (project / _WORK / f"202611{day:02d}_0900_追加{day}").rmdir()
-    code, payload = _patrol(project)
-    assert code == 0 and len(_pages(project)) == payload["index"]["pages"] < len(pages)
-    removed = [e["payload"]["file"] for e in _events(project) if e["event"] == "work_index_page_removed"]
-    assert len(removed) == len(pages) - len(_pages(project)) and removed[0].startswith(".doggies/index/work/")
 
 
 def test_ac5_output_names_on_the_line_open_as_written(project):
@@ -179,16 +181,16 @@ def test_ac5_output_names_on_the_line_open_as_written(project):
     assert all((outputs / name).is_file() for name in names if "�" not in name)
 
 
-def test_ac7_no_work_writes_a_header_only_page_and_sniff_is_current(tmp_path):
+def test_ac7_no_work_writes_a_header_only_index_and_sniff_is_current(tmp_path):
     (tmp_path / _WORK).mkdir()
     assert _sniff(tmp_path) == "current"
     code, payload = _patrol(tmp_path)
-    assert code == 0 and payload["index"] | {"outcome": "written", "works": 0, "pages": 1} == payload["index"]
+    assert code == 0 and payload["index"] | {"outcome": "written", "works": 0} == payload["index"]
     assert _rows(tmp_path) == [] and _sniff(tmp_path) == "current"
 
 
 def test_ac6_ac12_doctor_shows_the_new_vocabulary_by_name(project, monkeypatch):
-    monkeypatch.setattr(index_page, "MAX_PAGE_BYTES", 900)
+    monkeypatch.setattr(index_page, "MAX_LINE_BYTES", 300)
     _work(project, "20261110_0900_長い", summary="長い概要")
     tag = project / _WORK / "20261110_0900_長い" / "TAG.md"
     for day in range(11, 25):
@@ -199,6 +201,7 @@ def test_ac6_ac12_doctor_shows_the_new_vocabulary_by_name(project, monkeypatch):
             path.unlink() if path.is_file() else path.rmdir()
         (project / _WORK / f"202611{day:02d}_0900_続き{day}").rmdir()
     tag.write_text("---\nsummary: 短い\n---\n", encoding="utf-8")
+    _old_page(project, 2)
     (project / _LEGACY).write_text(f"---\ngenerated_by: {MARK}\n---\n", encoding="utf-8")
     _patrol(project)
     (project / _LEGACY).write_text("# 人が書いた目次\n", encoding="utf-8")
@@ -208,7 +211,7 @@ def test_ac6_ac12_doctor_shows_the_new_vocabulary_by_name(project, monkeypatch):
     cut = next(entry for entry in first["events"] if entry["event"] == "work_index_line_truncated")
     assert cut["file"] == "3_Work/20261110_0900_長い" and cut["bytes"] > 0 and cut["columns"] == ["successors"]
     written = next(entry for entry in first["events"] if entry["event"] == "work_index_written")
-    assert written["outcome"] == "written" and written["pages"] > 1
+    assert written["outcome"] == "written" and written["bytes"] > 0
     assert {"work_index_page_removed", "work_index_legacy_removed"} <= {entry["event"] for entry in second["events"]}
     kept = next(entry for entry in third["events"] if entry["event"] == "work_index_legacy_kept")
     assert kept | {"reason": "unmarked"} == kept

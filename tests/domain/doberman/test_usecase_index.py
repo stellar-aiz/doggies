@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from doggies.domain.doberman import data_index, data_tag, index_page, minutes_index, work_index, work_tag
+from doggies.domain.doberman import data_tag, index_page, minutes_index, work_index, work_tag
 from doggies.domain.doberman import usecase_index as usecase
 from doggies.domain.doberman.data_tag import Row
 
@@ -109,10 +109,9 @@ def test_any_condition_of_several_is_enough():
     assert _found(_parse(data), tags) == ["a/", "b/"]
 
 
-def test_ac4_first_page_has_title_how_guide_hits_and_all_index():
-    page = usecase.render_pages(_parse(_CONTRACT), [usecase.candidate("data", "x/", "- 2_Data/x/ | 行", [])])
-    text = page[0].decode()
-    assert text.startswith("---\ngenerated_by: doggies doberman\nusecase: contract-terms\nhits: 1\npage: 1\n---\n")
+def test_ac4_index_has_title_how_guide_hits_and_all_index():
+    text = usecase.render(_parse(_CONTRACT), [usecase.candidate("data", "x/", "- 2_Data/x/ | 行", [])]).decode()
+    assert text.startswith("---\ngenerated_by: doggies doberman\nusecase: contract-terms\nhits: 1\n---\n")
     assert "# 契約の条件を確かめるときに見る物\n" in text
     assert "探し方（データ）：「契約」「覚書」「約款」のどれかを含み、「雛形」を含まないタグ。\n" in text
     assert "> 契約書の本体は PDF が多い。\n> 金額は別紙の Excel にあることがある。\n" in text
@@ -126,7 +125,7 @@ def test_sentences_for_several_conditions():
         "description: d\nfind:\n  - target: data\n    all: [甲, 乙]\n    none: [丙, 丁]\n"
         "  - target: data\n    any: [戊]\n    all: [己]\n"
     )
-    text = usecase.render_pages(_parse(data), [])[0].decode()
+    text = usecase.render(_parse(data), []).decode()
     assert "探し方：次のどれかに当たるタグ。\n" in text
     assert "1. データ：「甲」「乙」を全部含み、「丙」「丁」のどれも含まないタグ。\n" in text
     assert "2. データ：「戊」を含み、「己」を含むタグ。\n" in text
@@ -134,29 +133,28 @@ def test_sentences_for_several_conditions():
 
 def test_guide_lines_cannot_pose_as_rows_or_headings():
     data = _definition("description: d\nfind:\n  - target: data\n    any: [甲]\n", "# 見出し\n\n- 2_Data/偽/ | 行\n")
-    text = usecase.render_pages(_parse(data), [])[0].decode()
+    text = usecase.render(_parse(data), []).decode()
     assert "> # 見出し\n>\n> - 2_Data/偽/ | 行\n" in text
     assert "\n- 2_Data/偽/" not in text
 
 
-def test_ac7_pages_stay_under_the_limit_and_carry_the_total():
+def test_ac7_many_hits_go_into_one_file_with_the_total():
+    """32,000 バイトを超えても分けない（#11）。"""
     lines = [f"- 2_Data/{n:05d}/ | " + "あ" * 100 for n in range(400)]
     found = [usecase.candidate("data", f"{n:05d}/", line, []) for n, line in enumerate(lines)]
-    pages = usecase.render_pages(_parse(_CONTRACT), found)
-    assert len(pages) > 1 and all(len(page) <= data_index.MAX_PAGE_BYTES for page in pages)
-    assert all(b"\nhits: 400\n" in page for page in pages)
-    assert pages[1].decode().split("\n")[7] == "# 契約の条件を確かめるときに見る物（2）"
-    assert sum(page.count(b"\n- 2_Data/") for page in pages) == 400
+    text = usecase.render(_parse(_CONTRACT), found)
+    assert len(text) > 32_000 and text.count(b"\nhits: 400\n") == 1
+    assert text.count(b"\n- 2_Data/") == 400
 
 
-def test_ac8_no_hits_still_has_a_page():
-    (page,) = usecase.render_pages(_parse(_CONTRACT), [])
+def test_ac8_no_hits_still_has_an_index():
+    page = usecase.render(_parse(_CONTRACT), [])
     assert b"\nhits: 0\n" in page and "探し方（データ）".encode() in page
 
 
 def test_ac6_same_input_same_bytes():
     found = [usecase.candidate("data", "x/", "- 2_Data/x/ | 行", [])]
-    assert usecase.render_pages(_parse(_CONTRACT), found) == usecase.render_pages(_parse(_CONTRACT), found)
+    assert usecase.render(_parse(_CONTRACT), found) == usecase.render(_parse(_CONTRACT), found)
 
 
 @pytest.mark.parametrize(
@@ -201,7 +199,7 @@ def test_ac11_screen_names():
 
 
 def test_is_index_of_needs_the_mark_and_the_name():
-    page = usecase.render_pages(_parse(_CONTRACT), [])[0].decode()
+    page = usecase.render(_parse(_CONTRACT), []).decode()
     assert usecase.is_index_of(page, "contract-terms")
     assert not usecase.is_index_of(page, "other")
     assert not usecase.is_index_of(page.replace("generated_by: doggies doberman", "generated_by: me"), "contract-terms")
@@ -355,10 +353,10 @@ def test_ac3_mixed_targets_are_grouped_in_order_with_a_head_for_each_target():
         usecase.candidate("minutes", "n.md", "- 1_Communication/Minutes/n.md | 行", ["契約"]),
         usecase.candidate("work", "w", "- 3_Work/w/ | 行", ["契約"]),
     ]
-    page = usecase.render_pages(_parse(_MIXED, "contract"), usecase.hits(_parse(_MIXED, "contract"), found))
-    assert page == [
+    page = usecase.render(_parse(_MIXED, "contract"), usecase.hits(_parse(_MIXED, "contract"), found))
+    assert page == (
         (
-            "---\ngenerated_by: doggies doberman\nusecase: contract\nhits: 4\npage: 1\n---\n\n# 契約を確かめる\n\n"
+            "---\ngenerated_by: doggies doberman\nusecase: contract\nhits: 4\n---\n\n# 契約を確かめる\n\n"
             "探し方：次のどれかに当たるタグ。\n1. データ：「契約」を含むタグ。\n2. 議事録：「契約」を含むタグ。\n"
             "3. 作業：「契約」を含むタグ。\n"
             f"{data_tag.TEXTS_SCOPE}\n{minutes_index.TEXTS_SCOPE}\n{work_index.TEXTS_SCOPE}\n\n"
@@ -372,25 +370,26 @@ def test_ac3_mixed_targets_are_grouped_in_order_with_a_head_for_each_target():
             "- 2_Data/a/ | 行\n- 1_Communication/Minutes/m.md | 行\n"
             "- 1_Communication/Minutes/n.md | 行\n- 3_Work/w/ | 行\n"
         ).encode()
-    ]
+    )
 
 
-def test_the_longest_continued_head_fits_the_room_every_index_leaves():
-    longest = usecase.Usecase("a" * 64, "", "𠀋" * usecase.MAX_DESCRIPTION_CHARS, (usecase.Condition("data"),), "")
-    assert len(usecase._continued(longest, 10**9, 99_999).encode()) <= index_page.HEAD_ROOM
+def test_index_name_and_the_old_continued_pages():
+    assert usecase.index_name("contract") == "contract_INDEX.md"
+    pattern = usecase.page_pattern("contract")
+    assert pattern.fullmatch("contract_INDEX.md")[1] is None and pattern.fullmatch("Contract_INDEX_2.md")[1] == "2"
 
 
-def test_minutes_lines_at_the_limit_stay_as_in_all_index_and_every_page_stays_under_the_limit():
-    """上限ぎりぎりの議事録の行も ALL_INDEX と同じ行で載り、頭の長い探し方の目次でも 1 枚の上限を超えない（#3572）。"""
+def test_minutes_lines_at_the_limit_stay_as_in_all_index():
+    """上限ぎりぎりの議事録の行も ALL_INDEX と同じ行で、1 行の上限のまま載る（#3572）。"""
     entries = [
         _minutes(f"202611{day:02d}_1000_定例.md", f"title: 定例\nagenda: {'議題' * (6000 if day % 2 else 10)}\n")
         for day in range(1, 9)
     ]
-    rows = [line for page in minutes_index.render_pages(entries) for line in page.decode().splitlines()]
+    rows = minutes_index.render(entries).decode().splitlines()
     all_rows = [line for line in rows if line.startswith("- ")]
     guide = "案内。" * 600
     long_head = _definition(f"description: {'題' * 100}\nfind:\n  - target: minutes\n    any: [定例]\n", guide)
     parsed = _parse(long_head, "a" * 64)
-    pages = usecase.render_pages(parsed, usecase.hits(parsed, _minutes_candidates(entries)))
-    assert all(len(page) <= index_page.MAX_PAGE_BYTES for page in pages)
-    assert [line for page in pages for line in page.decode().splitlines() if line.startswith("- ")] == all_rows
+    text = usecase.render(parsed, usecase.hits(parsed, _minutes_candidates(entries))).decode()
+    assert all(len(line.encode()) <= index_page.MAX_LINE_BYTES for line in all_rows)
+    assert [line for line in text.splitlines() if line.startswith("- ")] == all_rows

@@ -25,7 +25,7 @@ from reportlab.pdfgen import canvas
 from doggies.cli import cli
 from doggies.commands.doberman import data_scan, data_tags, doctor, excerpt, records, stages
 from doggies.domain.common.ports import TurnResult
-from doggies.domain.doberman import data_index, data_tag
+from doggies.domain.doberman import data_tag
 from doggies.services import confinement
 from tests.commands import doberman_msg
 
@@ -215,12 +215,9 @@ def test_every_folder_gets_a_tag_and_the_index_lists_one_line_per_folder(project
     assert rows[0].startswith(f"- 売上実績.xlsx | 数値データ | {_OLD}売上実績.xlsx の概要 | ")
     # 除いたもの（ロックファイル・ドットで始まるもの）は行にならない
     assert "~$" not in _tag_text(project, _OLD)
-    assert (
-        payload["index"] | {"path": _INDEX.as_posix(), "outcome": "written", "listed": 6, "pages": 1}
-        == payload["index"]
-    )
+    assert payload["index"] | {"path": _INDEX.as_posix(), "outcome": "written", "listed": 6} == payload["index"]
     index = _index(project)
-    assert index.startswith("---\ngenerated_by: doggies doberman\npage: 1\n---\n")
+    assert index.startswith("---\ngenerated_by: doggies doberman\n---\n")
     assert _index_lines(project) == [
         f"- 2_Data/{folder} | 話題: {_tag(project, folder)['topic']}（最新"
         + ("は 2_Data/20261201_社内資料/" if folder == _OLD else "")
@@ -616,11 +613,14 @@ def test_ac11_only_the_generated_old_index_is_removed(project, monkeypatch):
     assert kept | {"reason": "unmarked"} == kept
 
 
-def test_ac9_a_deleted_folder_leaves_the_index_and_unneeded_pages_are_removed(project, monkeypatch):
-    monkeypatch.setattr(data_index, "MAX_PAGE_BYTES", 600)
+def test_ac9_a_deleted_folder_leaves_the_index_and_old_pages_are_removed(project, monkeypatch):
+    """#11 AC-4: 生成の印のある以前の続きのページは消え、目次は 1 ファイルだけになる。"""
     _patrol(project, _Fake(), monkeypatch)
-    pages = sorted(p.name for p in (project / _INDEX_DIR).iterdir())
-    assert len(pages) > 2 and len(_index_lines(project)) == 6
+    assert len(_index_lines(project)) == 6
+    for number in (2, 3):
+        (project / _INDEX_DIR / f"ALL_INDEX_{number}.md").write_text(
+            f"---\ngenerated_by: doggies doberman\npage: {number}\n---\n\n- 2_Data/古い/\n", encoding="utf-8"
+        )
     for folder in (_OLD, _NEW, _HEARING, _OTHER):
         for path in (project / _DATA / folder).iterdir():
             path.unlink()
@@ -628,10 +628,21 @@ def test_ac9_a_deleted_folder_leaves_the_index_and_unneeded_pages_are_removed(pr
     code, payload = _patrol(project, _Fake(), monkeypatch)
     assert code == 0
     assert [line.split(" | ")[0] for line in _index_lines(project)] == [f"- 2_Data/{f}" for f in (_CHAT, _PHOTOS)]
-    after = sorted(p.name for p in (project / _INDEX_DIR).iterdir())
-    assert len(after) == payload["index"]["pages"] < len(pages)
+    assert sorted(p.name for p in (project / _INDEX_DIR).iterdir()) == ["ALL_INDEX.md"]
     removed = [e["payload"]["file"] for e in _events(project) if e["event"] == "data_index_page_removed"]
-    assert len(removed) == len(pages) - len(after)
+    assert removed == [f".doggies/index/data/ALL_INDEX_{n}.md" for n in (2, 3)]
+
+
+def test_ac1_many_folders_go_into_one_index(project, monkeypatch):
+    """#11 AC-1: 32,000 バイトを超える量のフォルダでも ``ALL_INDEX.md`` 1 ファイルに全部載る。"""
+    for n in range(450):
+        folder = project / _DATA / f"20260101_顧客から受け取った資料の束{n:03d}"
+        folder.mkdir()
+        (folder / "memo.md").write_text("x", encoding="utf-8")
+    code, _ = _patrol(project, _Fake(), monkeypatch)
+    assert code == 0
+    assert sorted(p.name for p in (project / _INDEX_DIR).iterdir()) == ["ALL_INDEX.md"]
+    assert len((project / _INDEX).read_bytes()) > 32_000 and len(_index_lines(project)) == 456
 
 
 def test_index_page_not_written_by_doggies_is_not_replaced(project, monkeypatch):
@@ -776,7 +787,7 @@ def test_doctor_reads_counts_and_reasons_without_values(project, monkeypatch):
     tagged = next(e for e in found if e["event"] == "data_folder_tagged" and e["folder"] == f"2_Data/{_OLD}")
     assert tagged | {"outcome": "written", "listing": "lines", "rows_new": 3} == tagged
     written = next(e for e in found if e["event"] == "data_index_written")
-    assert written | {"outcome": "written", "pages": 1} == written
+    assert written | {"outcome": "written"} == written and written["bytes"] > 0
     assert "data_tag_failed" in report["failures"]
 
 
@@ -822,6 +833,20 @@ def test_ac12_reframe_reads_the_index_then_the_tag():
     index = text.index("`.doggies/index/data/ALL_INDEX.md`")
     assert index < text.index("`TAG.md`", index) < text.index("機械の印", index)
     assert "2_Data/INDEX.md" not in text
+
+
+def test_reframe_searches_the_all_index_before_reading_it():
+    """#11 AC-9・AC-10: 目次の全文を読まず、検索で当たった行だけを読む。分けていたころの続きのページは案内しない。
+
+    Husky の宣言の同じ決まりは ``test_husky_chat_prompt_rules.py`` が確かめる。
+    """
+    root = Path(__file__).resolve().parents[2]
+    text = (root / "core/dogs/doberman/reframe.md").read_text(encoding="utf-8")
+    index = text.index("`.doggies/index/work/ALL_INDEX.md`")
+    assert index < text.index("全文を読まない", index) < text.index("Grep", index) < text.index("当たった行", index)
+    for path in (root / "core/dogs/doberman").rglob("*.md"):
+        body = path.read_text(encoding="utf-8")
+        assert "ALL_INDEX_2" not in body and "続きは" not in body, path
 
 
 def test_ac14_the_index_path_given_to_the_desktop_is_the_new_index(project, monkeypatch):

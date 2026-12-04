@@ -75,11 +75,12 @@ def _events(project: Path) -> list[dict]:
 
 
 def _pages(project: Path) -> list[Path]:
+    """目次と、残っていれば以前の続きのページ。"""
     return sorted((project / _INDEX_DIR).glob("ALL_INDEX*.md"), key=lambda p: (len(p.name), p.name))
 
 
 def _rows(project: Path) -> list[str]:
-    """全ページの行（議事録 1 件が 1 行）を 1 枚目から順に。"""
+    """目次の行（議事録 1 件が 1 行）を順に。"""
     return [
         line
         for page in _pages(project)
@@ -97,8 +98,8 @@ def test_ac1_index_lists_all_minutes_newest_first_with_relative_paths(project):
     assert code == 0
     assert envelope["event"] == "patrol_completed"
     index = envelope["payload"]["index"]
-    expected = {"outcome": "written", "listed": 4, "pages": 1, "legacy": None, "path": _INDEX.as_posix()}
-    assert index | expected == index
+    expected = {"outcome": "written", "listed": 4, "legacy": None, "path": _INDEX.as_posix()}
+    assert index | expected == index and "pages" not in index
     assert _locations(project) == [
         "20261101_0900_直下の会議.md",
         "202610/20261014_1030_定例会議.md",
@@ -106,7 +107,7 @@ def test_ac1_index_lists_all_minutes_newest_first_with_relative_paths(project):
         "メモ.md",
     ]
     data = (project / _INDEX).read_bytes()
-    assert b"\r" not in data and data.startswith(f"---\ngenerated_by: {MARK}\npage: 1\n---\n".encode())
+    assert b"\r" not in data and data.startswith(f"---\ngenerated_by: {MARK}\n---\n".encode())
 
 
 def test_ac2_frontmatter_items_show_participants_and_agenda(project):
@@ -159,30 +160,48 @@ def _many(project: Path, count: int) -> None:
         path.write_text(f"---\ntitle: 会議 {day}\nagenda: [{'議題' * 40}]\n---\n", encoding="utf-8")
 
 
-def test_ac2_pages_split_under_the_limit_and_extra_pages_are_removed(project, monkeypatch):
-    monkeypatch.setattr(index_page, "MAX_PAGE_BYTES", 1_500)
-    _many(project, 30)
+def _old_page(project: Path, number: int) -> Path:
+    """分けていたころに patrol が書いた続きのページ（生成の印つき）。"""
+    path = project / _INDEX_DIR / f"ALL_INDEX_{number}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\ngenerated_by: {MARK}\npage: {number}\n---\n\n- 1_Communication/Minutes/古い.md\n", "utf-8")
+    return path
+
+
+def test_ac2_ac4_many_minutes_go_into_one_file_and_old_pages_are_removed(project):
+    """#11 AC-2・AC-4: 32,000 バイトを超えても ALL_INDEX.md 1 ファイルで、以前の続きのページは消えてログに残る。"""
+    _many(project, 300)
+    _old_page(project, 2), _old_page(project, 3)
     code, envelope = _patrol(project, "--target", "minutes", "--json")
-    pages = envelope["payload"]["index"]["pages"]
-    assert code == 0 and pages > 2 and len(_pages(project)) == pages
-    assert all(len(page.read_bytes()) <= 1_500 for page in _pages(project))
-    assert sorted(_locations(project)) == sorted(set(_locations(project))) and len(_locations(project)) == 34
-    for path in (project / _MINUTES).rglob("*_会議*.md"):
-        path.unlink()
-    code, envelope = _patrol(project, "--target", "minutes", "--json")
-    assert code == 0 and envelope["payload"]["index"]["pages"] == 1 and len(_pages(project)) == 1
+    assert code == 0 and envelope["payload"]["index"]["outcome"] == "written"
+    assert [page.name for page in _pages(project)] == ["ALL_INDEX.md"]
+    assert len((project / _INDEX).read_bytes()) > 32_000
+    assert sorted(_locations(project)) == sorted(set(_locations(project))) and len(_locations(project)) == 304
     removed = [e["payload"]["file"] for e in _events(project) if e["event"] == "minutes_index_page_removed"]
-    assert sorted(removed) == sorted(f".doggies/index/minutes/ALL_INDEX_{n}.md" for n in range(2, pages + 1))
+    assert removed == [f".doggies/index/minutes/ALL_INDEX_{n}.md" for n in (2, 3)]
 
 
-def test_only_changed_pages_are_written(project, monkeypatch):
-    """内容が同じページはバイトで比べて書かない（#3493）。古いメモが変わっても、前のページは書き直さない。"""
-    monkeypatch.setattr(index_page, "MAX_PAGE_BYTES", 1_500)
-    _many(project, 30)
+def test_ac5_old_page_without_the_mark_is_kept(project):
+    """#11 AC-5: 人が書いた ``ALL_INDEX_2.md`` は置き換えも削除もしない。"""
+    (project / _INDEX_DIR).mkdir(parents=True, exist_ok=True)
+    (project / _INDEX_DIR / "ALL_INDEX_2.md").write_text("# 人が書いた\n", encoding="utf-8")
+    code, _ = _patrol(project, "--target", "minutes", "--json")
+    assert code == 0 and (project / _INDEX_DIR / "ALL_INDEX_2.md").read_text(encoding="utf-8") == "# 人が書いた\n"
+
+
+def test_ac6_old_page_makes_the_index_stale_until_patrol(project):
+    """#11 AC-6: 生成の印のある以前の続きのページが残っていれば ``stale``、patrol の後は ``current``。"""
     _patrol(project, "--target", "minutes")
-    pages = _pages(project)
-    stamps = {page.name: os.stat(page).st_mtime_ns for page in pages}
-    (project / _MINUTES / "メモ.md").write_text("# 日付の無いメモ（直した）\n", encoding="utf-8")
+    assert _sniff(project)["index"] == "current"
+    _old_page(project, 2)
+    assert _sniff(project)["index"] == "stale"
+    _patrol(project, "--target", "minutes")
+    assert _sniff(project)["index"] == "current"
+
+
+def test_unchanged_index_is_not_written(project, monkeypatch):
+    """内容が同じ目次はバイトで比べて書かない（#3493）。"""
+    _patrol(project, "--target", "minutes")
     written: list[str] = []
     real = records.replace_file
 
@@ -191,9 +210,8 @@ def test_only_changed_pages_are_written(project, monkeypatch):
         return real(directory, dir_fd, name, data, **kwargs)
 
     monkeypatch.setattr(records, "replace_file", counted)
-    assert _patrol(project, "--target", "minutes", "--json")[1]["payload"]["index"]["outcome"] == "written"
-    assert written == [pages[-1].name]  # 日付の無いメモは最後のページにだけ載る
-    assert all(os.stat(page).st_mtime_ns == stamps[page.name] for page in pages[:-1])
+    assert _patrol(project, "--target", "minutes", "--json")[1]["payload"]["index"]["outcome"] == "unchanged"
+    assert written == []
 
 
 @pytest.mark.parametrize(
@@ -304,7 +322,7 @@ def test_ac6_broken_frontmatter_is_listed_by_h1_and_logged(project):
     assert unreadable == [{"file": "2026/202609/20260930_0900_壊れた.md", "reason": "invalid_yaml", "field": None}]
 
 
-def test_ac6_no_minutes_writes_an_empty_first_page_and_sniff_says_current(tmp_path):
+def test_ac6_no_minutes_writes_an_empty_index_and_sniff_says_current(tmp_path):
     (tmp_path / _MINUTES).mkdir(parents=True)
     assert _sniff(tmp_path)["index"] == "current"
     code, envelope = _patrol(tmp_path, "--target", "minutes", "--json")
@@ -316,15 +334,15 @@ def test_ac6_no_minutes_writes_an_empty_first_page_and_sniff_says_current(tmp_pa
 
 
 def test_long_agenda_is_cut_only_in_the_agenda_column_and_logged(project):
-    """1 行が 1 枚に収まらない議事録だけ、議題の末尾を切って印を付ける。ログには場所・列の名前・大きさだけを残す。"""
+    """1 行が上限を超える議事録だけ、議題の末尾を切って印を付ける。ログには場所・列の名前・大きさだけを残す。"""
     agenda = "長い議題" * 3_000  # 36 KB
     (project / _MINUTES / "20261102_1000_長い.md").write_text(
         f"---\ntitle: 長い会議\nparticipants: [山田]\nagenda: {agenda}\n---\n", encoding="utf-8"
     )
     code, envelope = _patrol(project, "--target", "minutes", "--json")
     assert code == 0
-    assert all(len(page.read_bytes()) <= index_page.MAX_PAGE_BYTES for page in _pages(project))
     row = next(row for row in _rows(project) if "長い.md" in row)
+    assert len(row.encode()) <= index_page.MAX_LINE_BYTES
     assert row.startswith(
         "- 1_Communication/Minutes/20261102_1000_長い.md | 2026-11-02 10:00 | 長い会議 | 参加者: 山田 | 議題: 長い議題"
     )
@@ -334,16 +352,17 @@ def test_long_agenda_is_cut_only_in_the_agenda_column_and_logged(project):
     assert "長い議題" not in json.dumps(cut, ensure_ascii=False)
 
 
-def test_extreme_title_and_participants_still_fit_one_page(project):
-    """UAT の発見: 題名 6,000 字・参加者 6,000 字の議事録でも、どのページも上限以下（AC-2）。"""
+def test_extreme_title_and_participants_still_fit_one_line(project):
+    """UAT の発見: 題名 6,000 字・参加者 6,000 字の議事録でも、1 行は上限以下（#11 AC-7）。"""
     (project / _MINUTES / "20261102_1000_極端.md").write_text(
         f"---\ntitle: {'題' * 6_000}\nparticipants: [{'参' * 6_000}]\nagenda: {'議' * 6_000}\n---\n",
         encoding="utf-8",
     )
     code, _ = _patrol(project, "--target", "minutes", "--json")
     assert code == 0
-    assert all(len(page.read_bytes()) <= index_page.MAX_PAGE_BYTES for page in _pages(project))
     row = next(row for row in _rows(project) if "極端.md" in row)
+    assert len(row.encode()) <= index_page.MAX_LINE_BYTES
+    assert all(len(other.encode()) < 1_000 for other in _rows(project) if other != row)  # 他の行は切らない
     assert row.startswith("- 1_Communication/Minutes/20261102_1000_極端.md | 2026-11-02 10:00 | 題")
     cut = next(e["payload"] for e in _events(project) if e["event"] == "minutes_index_line_truncated")
     assert cut["columns"] == ["agenda", "title"]  # 列の内部の名前（doctor が表示できる ASCII、#3569）
@@ -439,7 +458,8 @@ def test_ac9_doctor_reads_counts_and_outcome(project):
         "listed": 4,
         "with_frontmatter": 1,  # 壊れた frontmatter は数えない
     }
-    assert events["minutes_index_written"] | {"outcome": "written", "pages": 1} == events["minutes_index_written"]
+    assert events["minutes_index_written"] | {"outcome": "written"} == events["minutes_index_written"]
+    assert events["minutes_index_written"]["bytes"] > 0
     assert events["minutes_frontmatter_unreadable"]["file"] == "20260930_0900_壊れた.md"
     assert written["failures"] == []
     assert "index_unmarked" in refused["failures"]
@@ -448,12 +468,10 @@ def test_ac9_doctor_reads_counts_and_outcome(project):
 
 def test_ac10_doctor_shows_the_new_index_vocabulary_by_name(project, monkeypatch):
     """#3493 AC-10: 以前の目次の削除・残置、続きのページの削除、議題を切った議事録を、doctor が名前で出す。"""
-    monkeypatch.setattr(index_page, "MAX_PAGE_BYTES", 2_000)
+    monkeypatch.setattr(index_page, "MAX_LINE_BYTES", 2_000)
     (project / _MINUTES / "20261102_1000_長い.md").write_text(f"---\nagenda: {'議題' * 1_000}\n---\n", "utf-8")
-    _many(project, 30)
     _patrol(project, "--target", "minutes")
-    for path in (project / _MINUTES).rglob("*_会議*.md"):
-        path.unlink()
+    _old_page(project, 2)
     (project / _LEGACY).write_text(f"---\ngenerated_by: {MARK}\n---\n", encoding="utf-8")
     _patrol(project, "--target", "minutes")
     (project / _LEGACY).write_text("# 人が書いた目次\n", encoding="utf-8")
@@ -465,7 +483,7 @@ def test_ac10_doctor_shows_the_new_index_vocabulary_by_name(project, monkeypatch
     assert cut["file"] == "1_Communication/Minutes/20261102_1000_長い.md" and cut["bytes"] > 0
     assert cut["columns"] == ["agenda"]  # 切った列を doctor が名前で出す（#3569）
     written = next(entry for entry in first["events"] if entry["event"] == "minutes_index_written")
-    assert written["outcome"] == "written" and written["pages"] > 1
+    assert written["outcome"] == "written" and written["bytes"] > 0
     assert {"minutes_index_page_removed", "minutes_index_legacy_removed"} <= names[1]
     kept = next(entry for entry in third["events"] if entry["event"] == "minutes_index_legacy_kept")
     assert kept | {"reason": "unmarked"} == kept
@@ -518,5 +536,5 @@ def test_human_output_without_json(project):
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "minutes", "--limit", "0"])
     assert result.exit_code == 0
     assert "--limit 0 のため、LLM を使ったメタデータの補完はしませんでした（未整備 2 件）。" in result.output
-    assert "目次を書き込みました: .doggies/index/minutes/ALL_INDEX.md（4 件、1 枚）" in result.output
+    assert "目次を書き込みました: .doggies/index/minutes/ALL_INDEX.md（4 件）" in result.output
     assert "frontmatter を読めなかった議事録: 2026/202609/20260930_0900_壊れた.md" in result.output

@@ -16,7 +16,7 @@ def test_same_name_in_index_and_unindexed_folder(tmp_path, monkeypatch):
         (path / "TAG.md").write_text("---\nroutine: daily\ncontinues: parent\n---\n", encoding="utf-8")
     index = tmp_path / ".doggies/index/work"
     index.mkdir(parents=True)
-    (index / "ALL_INDEX_2.md").write_text(
+    (index / "ALL_INDEX.md").write_text(
         f"- {places[0]}/ | 昨日 | 分析 | 概要: 定例報告\n- 3_Work/消失/ | 昨日 | 分析\n", encoding="utf-8"
     )
     for kind, query in [("name", "分析"), ("routine", "daily")]:
@@ -32,7 +32,7 @@ def test_same_name_in_index_and_unindexed_folder(tmp_path, monkeypatch):
         }
     result = DobermanTools(tmp_path).call("work_find", {"kind": "text", "query": "定例報告"})
     assert [item["path"] for item in result["candidates"]] == places[:1]
-    (index / "ALL_INDEX_2.md").unlink()
+    (index / "ALL_INDEX.md").unlink()
     assert len(DobermanTools(tmp_path).call("work_find", {"kind": "name", "query": "分析"})["candidates"]) == 2
 
 
@@ -82,3 +82,21 @@ def test_lookup_excludes_hardlinked_tag(tmp_path):
     private.write_text("---\nroutine: private\n---\n", encoding="utf-8")
     os.link(private, work / "TAG.md")
     assert DobermanTools(project).call("work_find", {"kind": "routine", "query": "private"})["candidates"] == []
+
+
+def test_ac8_a_work_far_down_one_large_index_is_found_and_old_pages_are_not_read(tmp_path):
+    """#11 AC-8: 分けていれば 2 枚目に載る位置の作業も ``ALL_INDEX.md`` から当たる。以前の続きのページは読まない。"""
+    index = tmp_path / ".doggies/index/work"
+    index.mkdir(parents=True)
+    rows = [f"- 3_Work/作業{n:04d}/ | 昨日 | 作業{n:04d} | 概要: {'埋め草' * 20}" for n in range(400)]
+    late = "3_Work/遠い/場所/20261001_1200_後ろの作業"
+    rows.append(f"- {late}/ | 昨日 | 後ろの作業 | 概要: 後ろにある目印")
+    (index / "ALL_INDEX.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    assert len((index / "ALL_INDEX.md").read_bytes()) > 32_000
+    (tmp_path / late).mkdir(parents=True)
+    (tmp_path / late / "TAG.md").write_text("---\nsummary: x\n---\n", encoding="utf-8")
+    found = DobermanTools(tmp_path).call("work_find", {"kind": "text", "query": "後ろにある目印"})
+    assert [item["path"] for item in found["candidates"]] == [late]
+    (index / "ALL_INDEX.md").write_text("", encoding="utf-8")
+    (index / "ALL_INDEX_2.md").write_text(f"- {late}/ | 昨日 | 後ろの作業 | 概要: 後ろにある目印\n", encoding="utf-8")
+    assert DobermanTools(tmp_path).call("work_find", {"kind": "text", "query": "後ろにある目印"})["candidates"] == []

@@ -1,4 +1,6 @@
-"""``records.write_pages`` は書けなかったことも例外ではなく結果（``PagesWritten``）で返す（#3569 の見直し）。"""
+"""``records.write_index`` は目次を 1 ファイルで書き、以前の続きのページを消す（#11）。書けなかったことも例外ではなく
+結果（``IndexWritten``）で返す（#3569 の見直し）。
+"""
 
 from __future__ import annotations
 
@@ -8,27 +10,27 @@ from pathlib import Path
 import pytest
 
 from doggies.commands.doberman import records
-from doggies.domain.doberman.index_page import PAGE, page_name
+from doggies.domain.doberman.index_page import NAME, PAGE
 
 _RELDIR = Path(".doggies/index/x")
-_PAGES = [b"---\ngenerated_by: doggies doberman\npage: 1\n---\n- a\n"]
+_DATA = b"---\ngenerated_by: doggies doberman\n---\n- a\n"
 
 
-def _write(project: Path, pages: list[bytes] = _PAGES) -> records.PagesWritten:
-    return records.write_pages(project, _RELDIR, pages, page_name, PAGE, lambda _name: None)
+def _write(project: Path, data: bytes = _DATA, removed=lambda _name: None) -> records.IndexWritten:
+    return records.write_index(project, _RELDIR, data, NAME, PAGE, removed)
 
 
 def test_written_then_unchanged(tmp_path):
-    assert _write(tmp_path) == records.PagesWritten("written")
-    assert (tmp_path / _RELDIR / "ALL_INDEX.md").read_bytes() == _PAGES[0]
+    assert _write(tmp_path) == records.IndexWritten("written")
+    assert (tmp_path / _RELDIR / "ALL_INDEX.md").read_bytes() == _DATA
     result = _write(tmp_path)
-    assert result == records.PagesWritten("unchanged") and result.failure == {}
+    assert result == records.IndexWritten("unchanged") and result.failure == {}
 
 
 def test_a_page_not_written_by_doggies_is_refused_and_kept(tmp_path):
     (tmp_path / _RELDIR).mkdir(parents=True)
     (tmp_path / _RELDIR / "ALL_INDEX.md").write_text("# 人が書いた\n", encoding="utf-8")
-    assert _write(tmp_path) == records.PagesWritten("refused_unmarked")
+    assert _write(tmp_path) == records.IndexWritten("refused_unmarked")
     assert (tmp_path / _RELDIR / "ALL_INDEX.md").read_text(encoding="utf-8") == "# 人が書いた\n"
 
 
@@ -52,8 +54,8 @@ def test_linked_folder_is_not_followed_and_returned_as_an_os_error(tmp_path, tmp
 
 
 def test_folder_that_cannot_be_pinned_is_returned_without_errno(tmp_path):
-    result = records.write_pages(tmp_path, Path("a/../b"), _PAGES, page_name, PAGE, lambda _name: None)
-    assert result == records.PagesWritten("write_failed", "invalid_relative_root") and result.failure == {}
+    result = records.write_index(tmp_path, Path("a/../b"), _DATA, NAME, PAGE, lambda _name: None)
+    assert result == records.IndexWritten("write_failed", "invalid_relative_root") and result.failure == {}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX のリンク")
@@ -63,4 +65,27 @@ def test_unsafe_page_is_returned_with_its_reason(tmp_path, tmp_path_factory):
     (tmp_path / _RELDIR).mkdir(parents=True)
     os.link(target, tmp_path / _RELDIR / "ALL_INDEX.md")
     result = _write(tmp_path)
-    assert result == records.PagesWritten("write_failed", "unsafe_file_entry")
+    assert result == records.IndexWritten("write_failed", "unsafe_file_entry")
+
+
+def test_old_continued_pages_with_the_mark_are_removed_and_reported(tmp_path):
+    """AC-4: 生成の印のある以前の続きのページは消え、消した名前が渡る。目次は 1 ファイルだけになる。"""
+    folder = tmp_path / _RELDIR
+    folder.mkdir(parents=True)
+    for number in (2, 3):
+        (folder / f"ALL_INDEX_{number}.md").write_bytes(b"---\ngenerated_by: doggies doberman\npage: 2\n---\n- b\n")
+    removed: list[str] = []
+    assert _write(tmp_path, removed=removed.append) == records.IndexWritten("written")
+    assert removed == ["ALL_INDEX_2.md", "ALL_INDEX_3.md"]
+    assert sorted(path.name for path in folder.iterdir()) == ["ALL_INDEX.md"]
+    assert _write(tmp_path, removed=removed.append) == records.IndexWritten("unchanged")
+
+
+def test_old_continued_page_without_the_mark_is_kept(tmp_path):
+    """AC-5: 人が書いた ``ALL_INDEX_2.md`` は置き換えも削除もしない。"""
+    folder = tmp_path / _RELDIR
+    folder.mkdir(parents=True)
+    (folder / "ALL_INDEX_2.md").write_text("# 人が書いた\n", encoding="utf-8")
+    removed: list[str] = []
+    assert _write(tmp_path, removed=removed.append) == records.IndexWritten("written")
+    assert removed == [] and (folder / "ALL_INDEX_2.md").read_text(encoding="utf-8") == "# 人が書いた\n"
