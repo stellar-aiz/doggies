@@ -379,7 +379,7 @@ describe("共通ランチャーの添付（#2842）", () => {
     await switchToWork(user)
     await user.click(screen.getByRole("button", { name: "案件の学びのまとめ" }))
     const input = screen.getByPlaceholderText(/需要予測モデルの精度改善/)
-    await user.type(input, "受注までを確認")
+    await user.type(input, "需要予測の経緯を中心に")
     const image = new File(["image"], "clip.png", { type: "image/png" })
     if (source === "貼り付け") expect(fireEvent.paste(input, { clipboardData: { files: [image], items: [] } })).toBe(false)
     else expect(fireEvent.drop(input, { dataTransfer: { types: ["Files"], files: [image], items: [] } })).toBe(false)
@@ -390,7 +390,7 @@ describe("共通ランチャーの添付（#2842）", () => {
     await waitFor(() => expect(runHuskyChatMock).toHaveBeenCalledTimes(1))
     const prompt = runHuskyChatMock.mock.calls[0][0].prompt as string
     expect(prompt).toContain("/project-knowledge")
-    expect(prompt).toContain("受注までを確認")
+    expect(prompt).toContain("需要予測の経緯を中心に")
     expect(prompt.match(/2_Data\/ChatAttachments\/x\/clip.png/g)).toHaveLength(1)
     expect(prompt.match(/2_Data\/context.md/g)).toHaveLength(1)
     expect(appLogMock).toHaveBeenCalledWith(expect.stringContaining("status=attached"))
@@ -580,7 +580,7 @@ describe("ハスキーの応答描画（#1953: 成果物カードの廃止）", 
 
   it("AC-5: 成果物を書くターンでもカード型ブロックは生成されず、FS も読みに行かない", async () => {
     // 旧経路ならここで成果物カードが出てファイルを読みに行っていた（#1188）。
-    mockTurn("業務フローを作成しました。保存先: 3_Work/20260904_受注業務/v1/outputs/lessons.md")
+    mockTurn("学びをまとめました。保存先: 3_Work/20260904_案件の学び/v1/outputs/lessons.md")
     listMinutesMock.mockResolvedValue([])
 
     const user = userEvent.setup()
@@ -588,10 +588,10 @@ describe("ハスキーの応答描画（#1953: 成果物カードの廃止）", 
     await switchToWork(user)
 
     await user.click(screen.getByRole("button", { name: "案件の学びのまとめ" }))
-    await user.type(await screen.findByPlaceholderText(/需要予測モデルの精度改善/), "受注業務")
+    await user.type(await screen.findByPlaceholderText(/需要予測モデルの精度改善/), "需要予測の改善")
     await user.click(screen.getByRole("button", { name: "開始する" }))
 
-    expect(await screen.findByText(/業務フローを作成しました/)).toBeTruthy()
+    expect(await screen.findByText(/学びをまとめました/)).toBeTruthy()
     // カードが読むファイルの中身は出ない。
     expect(readProjectFileMock).not.toHaveBeenCalled()
   })
@@ -715,16 +715,16 @@ describe("ターン境界と発火済みカード（#1416）", () => {
   })
 
   it("AC-6: ランチャーカードの送信も 1 度きりで、2 本目のターンを起動しない", async () => {
-    mockTurn("業務フローを作成しました")
+    mockTurn("学びをまとめました")
     listMinutesMock.mockResolvedValue([])
     const user = userEvent.setup()
     render(<AiAgentPanel />)
     await switchToWork(user)
 
     await user.click(screen.getByRole("button", { name: "案件の学びのまとめ" }))
-    await user.type(await screen.findByPlaceholderText(/需要予測モデルの精度改善/), "受注業務")
+    await user.type(await screen.findByPlaceholderText(/需要予測モデルの精度改善/), "需要予測の改善")
     await user.click(screen.getByRole("button", { name: "開始する" }))
-    expect(await screen.findByText("業務フローを作成しました")).toBeTruthy()
+    expect(await screen.findByText("学びをまとめました")).toBeTruthy()
 
     // 送信済みのランチャーは無効化される（バグ時は同じ入力で何本でも走る）。
     const sent = screen.getByRole("button", { name: "送信済み" })
