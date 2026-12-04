@@ -72,11 +72,14 @@ class TestPreMeetingPrompt:
         assert "load-context" in result
 
     def test_lists_pre_read_materials_explicitly(self):
-        """事前読み込み対象は prompt 自身に明示する（skill 任せにしない）。"""
+        """事前読み込み対象は prompt 自身に明示する（skill 任せにしない）。
+
+        目次は資料が増えるほど長くなるので、会議前準備では読ませない（#10）。
+        """
         result = pre_meeting_prompt()
         assert "0_KeyContext/" in result
         assert "1_Communication/Minutes/" in result
-        assert ".doggies/index/data/ALL_INDEX*.md" in result
+        assert "ALL_INDEX" not in result
 
     def test_instructs_schema_compliant_json(self):
         """出力は schema 準拠 JSON のみ（free text 禁止）。"""
@@ -161,8 +164,7 @@ _EXPECTED_PRE_MEETING = (
     "【読み込む資料】以下の資料を読み込んでください:\n"
     "1. `0_KeyContext/` 配下の全ファイル\n"
     "2. `1_Communication/Minutes/` とその下位フォルダの過去 7 日分の議事録（ファイル名 `YYYYMMDD_*.md` で判定。"
-    "該当ゼロなら直近 1 本）\n"
-    "3. `.doggies/index/data/ALL_INDEX*.md`（データの全件目次のみ。なければスキップ）\n\n"
+    "該当ゼロなら直近 1 本）\n\n"
     "読み込み手順は `load-context` スキルに従ってください。\n\n"
     "【出力形式】回答は shepherd_pre_meeting schema "
     "に準拠した JSON のみを出力してください。"
