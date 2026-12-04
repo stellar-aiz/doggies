@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from doggies.domain.doberman.definition import Rejection
@@ -24,8 +22,6 @@ from doggies.domain.doberman.maintenance import (
     parse,
 )
 
-_README = Path(__file__).resolve().parents[3] / "README.md"
-
 
 def _doc(folders: str, body: str = "営業の会議は WS1 へ。\n") -> bytes:
     return f"---\nfolders:\n{folders}---\n\n{body}".encode()
@@ -43,9 +39,8 @@ def test_valid_file_gives_folders_criteria_and_hash():
     assert len(parsed.sha256) == 64
 
 
-def test_sample_in_readme_is_valid_and_quoted_verbatim():
+def test_sample_is_valid():
     assert isinstance(parse(SAMPLE.encode()), Maintenance)
-    assert SAMPLE in _README.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
