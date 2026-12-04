@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- 生成物。直接編集しないこと。正本は同じ版のフォルダの 業務構造.xlsx（bpmn-flow-chart の build.py で作り直す） -->
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>%TITLE%</title>
+<style>
+%STYLES%
+</style>
+</head>
+<body>
+<header>
+  <h1>%TITLE%</h1>
+  <details><summary>L0 スコープ</summary><div class="scope">%SCOPE%</div></details>
+</header>%WARNINGS%
+<nav class="tabs"><a href="#L1" data-tab="l1">L1 業務全体</a><a href="#L2" data-tab="l2">L2 業務フロー</a>
+  <button id="gapbtn" type="button">確定していないこと・課題<b id="gapcount">0</b></button></nav>
+<main>
+  <section id="view-l1">
+    <div class="canvas" data-l1>%L1SVG%</div>
+    <div class="legend"><span><i></i>確認済みの関係</span><span><i class="d"></i>推定</span><span>L1 の箱をクリック：その業務のフロー図へ</span><span>コード付きの小さな箱：別の L1（クリックでその行へ）</span></div>
+  </section>
+  <section id="view-l2" hidden>
+    <aside class="side"><div class="sidehead"><span>業務一覧</span><button type="button" id="sidetoggle" aria-label="業務一覧を折り畳む">‹</button></div><div class="sidevert">業務一覧</div>%SIDE%</aside>
+    <div class="center">%L2SECTIONS%
+      <div class="legend"><span><i></i>順序</span><span><i class="d"></i>推定</span><span><i class="o"></i>課題</span><span>点線＋○：外部とのやり取り</span><span>線の根元の斜線：既定の分岐</span><span>ノードをクリック：右に詳細</span></div>
+    </div>
+  </section>
+  <aside id="drawer" aria-hidden="true"><div class="dwrap">
+    <div class="dh"><h3 id="drawer-title"></h3><button type="button" id="drawer-close" aria-label="閉じる">×</button></div>
+    <div class="db" id="drawer-body"></div>
+  </div></aside>
+</main>
+<script>
+const DATA = %DATA%;
+const FIRST = %FIRST%;
+const BOOK = %BOOKGAPS%;
+</script>
+<script>
+%APP%
+</script>
+</body>
+</html>

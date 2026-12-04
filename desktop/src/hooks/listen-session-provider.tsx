@@ -1,0 +1,298 @@
+import { UiError, errorUiMessage, uiMessage } from "@/lib/ui-message"
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react"
+import { runShepherdListen, type ListenRun } from "@/lib/shepherd"
+import type { DoggiesEnvelope, PostMeetingTranscriptionProgress } from "@/lib/doggies"
+import {
+  ListenSessionContext,
+  type ListenSession,
+  type ListenSessionContextType,
+  type StartListenOptions,
+} from "@/hooks/useListenSession"
+
+// 会議セッション（shepherd listen/join）を会議 1 本ごとに走らせ、状態をアプリ全体へ配る
+// provider（#1212）。セッションの寿命をシェパードペインのローカル state から切り離すことで、
+// listen 中に別プロジェクトへ切り替えても会議が生き続け、サイドバーが聞き取り中プロジェクトを
+// 示せる。
+//
+// 不変則: live（聞き取り中）は高々 1 本（マイク・システム音声はマシンに 1 系統しか無いため。
+// #1212 の設計判断）。stop 後の post（議事録生成）はバックグラウンドで走り続けるため、
+// 「A を停止して B で開始」の間は A=post / B=live が Record 上で並存する。同じプロジェクトでも
+// 並存しうるので（#3474）、状態・ハンドル・イベントの宛先はすべて会議 id をキーにする。
+export function ListenSessionProvider({ children }: { children: ReactNode }) {
+  const [sessions, setSessions] = useState<Record<string, ListenSession>>({})
+  // 実行ハンドル（会議 id → run）。表示に関与しないので再 render を起こさない ref で持つ。
+  const runsRef = useRef<Record<string, ListenRun>>({})
+  // 聞き取り中（live かつ未停止要求）の会議 id。start の二重起動 guard を同期的に判定する
+  // ための鏡。stop/kill/post 遷移/close で外す。
+  const liveIdRef = useRef<string | null>(null)
+  const seqRef = useRef(0)
+  const meetingSeqRef = useRef(0)
+
+  const patch = useCallback(
+    (id: string, next: Partial<ListenSession> | ((cur: ListenSession) => Partial<ListenSession>)) => {
+      setSessions((prev) => {
+        const cur = prev[id]
+        if (!cur) return prev // 既に clear 済みなら無視（kill 後の遅延イベント等）
+        return { ...prev, [id]: { ...cur, ...(typeof next === "function" ? next(cur) : next) } }
+      })
+    },
+    []
+  )
+
+  const handleEvent = useCallback(
+    (id: string, envelope: DoggiesEnvelope) => {
+      switch (envelope.event) {
+        case "chat_available":
+          patch(id, { chatAvailable: envelope.payload.available, chatError: envelope.payload.reason || null })
+          break
+        case "chat_message":
+        case "chat_reply":
+          patch(id, (cur) => ({
+            chatMessages: [...(cur.chatMessages ?? []), { id: seqRef.current++, role: envelope.event === "chat_message" ? "user" as const : "assistant" as const, text: envelope.payload.text }],
+            chatPending: envelope.event !== "chat_reply",
+            ...(envelope.event === "chat_reply" ? { liveStatus: "listening" as const } : {}),
+          }))
+          break
+        case "listen_started":
+          patch(id, { startedAt: Date.now(), sessionTs: envelope.payload.session_ts ?? null })
+          break
+        case "audio_capture_started":
+          patch(id, (cur) => ({
+            liveStatus: cur.liveStatus === "starting" ? "listening" : cur.liveStatus,
+            statusLine: uiMessage("音声キャプチャを開始しました"),
+            audioInputs: { ...cur.audioInputs, [cur.joinUrl ? 'meeting' : envelope.payload.source]: 'waiting' },
+          }))
+          break
+        case "audio_input_status":
+          patch(id, (cur) => ({
+            liveStatus: cur.liveStatus === 'starting' ? 'listening' : cur.liveStatus,
+            audioInputs: { ...cur.audioInputs, [envelope.payload.source]: envelope.payload.state },
+            audioInputAt: { ...cur.audioInputAt, [envelope.payload.source]: Date.now() },
+          }))
+          break
+        case "audio_capture_failed":
+          // statusLine は後続の info に上書きされるので使わない。専用の欄に会議終了まで残す（#2570）。
+          patch(id, (cur) => ({
+            audioInputs: { ...cur.audioInputs, [envelope.payload.source]: 'failed' as const },
+            audioFailures: { ...cur.audioFailures, [envelope.payload.source]: envelope.payload.reason },
+          }))
+          break
+        case "audio_live_failed":
+          patch(id, { liveRecognition: 'failed', liveRecognitionFailedSource: envelope.payload.source })
+          break
+        case "spine_failed":
+          if (envelope.payload.spine === 'capture' || envelope.payload.spine === 'transcription')
+            patch(id, { liveRecognition: 'failed', liveRecognitionFailedSource: envelope.payload.spine })
+          break
+        case "bot_joined":
+          patch(id, { statusLine: uiMessage("会議に参加しました（{{value0}}）", { value0: envelope.payload.provider }) })
+          break
+        case "transcript_appended": {
+          const { source, text } = envelope.payload
+          patch(id, (cur) => ({
+            liveStatus: cur.liveStatus === "starting" ? "listening" : cur.liveStatus,
+            // ティッカー用途なので直近 200 行だけ保持する（全文は transcript.txt が正）。
+            transcript: [...cur.transcript.slice(-199), { id: seqRef.current++, source, text }],
+            liveRecognition: 'receiving',
+          }))
+          break
+        }
+        case "status_changed":
+          patch(id, { liveStatus: envelope.payload.state })
+          break
+        case "pre_meeting_loaded":
+          if (envelope.payload.loaded && envelope.payload.root_question)
+            patch(id, { rootQuestion: envelope.payload.root_question })
+          break
+        case "info":
+        case "warning":
+          patch(id, { statusLine: envelope.payload.message })
+          break
+        case "error":
+          patch(id, { errorMsg: envelope.payload.message })
+          break
+        case "post_meeting_started":
+          if (liveIdRef.current === id) liveIdRef.current = null
+          patch(id, (cur) => ({ phase: "post", postStep: 'recording', chatAvailable: false, chatPending: false, sessionTs: envelope.payload.session_ts ?? cur.sessionTs ?? null }))
+          break
+        case "post_meeting_progress": {
+          const { step, ...detail } = envelope.payload
+          patch(id, typeof detail.done === 'number' && typeof detail.total === 'number'
+            ? { postStep: step, postProgress: detail as PostMeetingTranscriptionProgress }
+            : { postStep: step })
+          break
+        }
+        case "post_meeting_step_started":
+          if (envelope.payload.step === 'minutes') patch(id, { postStep: 'minutes' })
+          break
+        case "minutes_written":
+          patch(id, { postStep: 'done', minutes: { path: envelope.payload.minutes_path, text: envelope.payload.text } })
+          break
+        case "post_meeting_failed":
+          patch(id, { errorMsg: envelope.payload.error })
+          break
+        case "post_meeting_step_failed":
+          patch(id, (cur) => ({
+            warnings: [...cur.warnings, { step: envelope.payload.step, error: envelope.payload.error }],
+          }))
+          break
+        default:
+          break
+      }
+    },
+    [patch]
+  )
+
+  const handleClose = useCallback((id: string, result: { code: number | null; signal: number | null }) => {
+    delete runsRef.current[id]
+    if (liveIdRef.current === id) liveIdRef.current = null
+    setSessions((prev) => {
+      const cur = prev[id]
+      if (!cur) return prev
+      // post（議事録表示）到達済みなら従来どおり画面を維持する。ただし議事録もエラーも
+      // 受け取れないままプロセスが死んだ場合は「議事録生成中」が永久に消えないので失敗終端へ移す
+      // （#1728）。停止エスカレーションの kill が真因だが、クラッシュ等の別経路でも同じ固着に
+      // なるため、生成中の表示はプロセスの生存を条件にする。
+      if (cur.phase === "post") {
+        if (cur.minutes == null && cur.errorMsg == null) {
+          return {
+            ...prev,
+            [id]: {
+              ...cur,
+              phase: "failed",
+              processExited: true,
+              errorMsg: uiMessage("議事録の生成が完了する前にシェパードが終了しました。1_Communication/Minutes を確認してください。"),
+            },
+          }
+        }
+        return { ...prev, [id]: { ...cur, processExited: true } }
+      }
+      if (!cur.errorMsg && (result.signal != null || result.code !== 0)) {
+        return { ...prev, [id]: { ...cur, phase: "failed", processExited: true, errorMsg: uiMessage("聴取が途中で終了しました。保存された録音とアプリログを確認してください。") } }
+      }
+      // live のままエラーで終了したセッションは、議事録生成中と混同しない failed 終端状態へ移す。
+      // ElapsedClock と「終了」を消し、「スタンバイに戻る」で明示的に畳ませる（#1699）。
+      if (cur.errorMsg) return { ...prev, [id]: { ...cur, phase: "failed", processExited: true } }
+      // live のままエラー無しで終了した（transcript 空で post スキップ）ならセッションごと畳む。
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+  }, [])
+
+  const start = useCallback(
+    (options: StartListenOptions) => {
+      const { repoRoot, projectDir, projectName, joinUrl, language } = options
+      // 聞き取り中は 1 本のみ。UI 側もシングルトン案内で guard するが二重防御。
+      if (liveIdRef.current) return
+      const id = `listen-${++meetingSeqRef.current}`
+      liveIdRef.current = id
+      setSessions((prev) => ({
+        ...prev,
+        [id]: {
+          id,
+          projectDir,
+          projectName,
+          phase: "live",
+          liveStatus: "starting",
+          joinUrl: joinUrl ?? null,
+          audioInputs: (joinUrl ? { meeting: 'waiting' } : { onsite: 'waiting', remote: 'waiting' }) as Record<string, 'waiting'>,
+          audioInputAt: {},
+          liveRecognition: 'waiting',
+          liveRecognitionFailedSource: null,
+          postStep: 'recording',
+          statusLine: uiMessage("起動中…"),
+          errorMsg: null,
+          transcript: [],
+          chatMessages: [],
+          chatAvailable: false,
+          chatPending: false,
+          chatError: null,
+          rootQuestion: null,
+          startedAt: Date.now(),
+          stopRequested: false,
+          minutes: null,
+          processExited: false,
+          warnings: [],
+        },
+      }))
+      runsRef.current[id] = runShepherdListen({
+        repoRoot,
+        projectDir,
+        joinUrl,
+        language,
+        onBackendResolved: (backend) => patch(id, { backend }),
+        onEvent: (envelope) => handleEvent(id, envelope),
+        onClose: (result) => handleClose(id, result),
+        onError: (e: unknown) => patch(id, { errorMsg: errorUiMessage(e) }),
+      })
+    },
+    [handleEvent, handleClose, patch]
+  )
+
+  const stop = useCallback(
+    (id: string, reason: "end_button" | "stop_and_start" = "end_button") => {
+      // host 停止センチネルを送ると、listen は次の polling（最大 0.5 秒）で音声を畳む。
+      // UI 上は停止要求と同時に聞き取り中扱いを外し、別プロジェクトの start を許可する。
+      if (liveIdRef.current === id) liveIdRef.current = null
+      patch(id, { chatAvailable: false, chatPending: false, stopRequested: true, statusLine: uiMessage("終了処理中…（議事録を生成します）") })
+      runsRef.current[id]?.stop(reason)
+    },
+    [patch]
+  )
+
+  const kill = useCallback((id: string, reason: "force_button" = "force_button") => {
+    if (liveIdRef.current === id) liveIdRef.current = null
+    patch(id, { chatAvailable: false, chatPending: false })
+    runsRef.current[id]?.kill(reason)
+  }, [patch])
+
+  // 終了処理中の「戻る」（#3474）。プロセスもハンドルも残すので、後処理の進み具合・完了・失敗は
+  // この会議の状態に届き続け、札から開き直せば強制終了もできる（#1728 の出口を失わない）。
+  const background = useCallback((id: string) => patch(id, { backgrounded: true }), [patch])
+
+  const clear = useCallback((id: string) => {
+    setSessions((prev) => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+  }, [])
+
+  const chatSendingRef = useRef(new Set<string>())
+  const sendChat = useCallback(async (id: string, question: string) => {
+    const cur = sessions[id]
+    const run = runsRef.current[id]
+    if (!cur?.chatAvailable || cur.phase !== 'live' || cur.stopRequested || cur.processExited || cur.chatPending || !run?.chat || chatSendingRef.current.has(id)) {
+      throw new UiError('会議チャットは利用できません')
+    }
+    chatSendingRef.current.add(id)
+    patch(id, { chatPending: true, chatError: null })
+    try { await run.chat(question) }
+    catch (error) {
+      patch(id, { chatPending: false, chatError: error instanceof Error ? error.message : String(error) })
+      throw error
+    } finally { chatSendingRef.current.delete(id) }
+  }, [sessions, patch])
+
+  const liveSession = useMemo(
+    () => Object.values(sessions).find((s) => s.phase === "live" && !s.stopRequested) ?? null,
+    [sessions]
+  )
+
+  // 議事録生成中（post かつ未完了）のセッション（#1274）。live を停止して別プロジェクトで
+  // 開始すると停止側は post をバックグラウンド継続するため、live（高々 1 本）とは別に複数
+  // 並存しうる。サイドバーが live の聞き取り中ドットと区別して「議事録生成中」を示すために購読する。
+  const generatingSessions = useMemo(
+    () => Object.values(sessions).filter((s) => s.phase === "post" && s.minutes == null && s.errorMsg == null),
+    [sessions]
+  )
+
+  const value = useMemo<ListenSessionContextType>(
+    () => ({ sessions, liveSession, generatingSessions, start, stop, kill, background, clear, sendChat }),
+    [sessions, liveSession, generatingSessions, start, stop, kill, background, clear, sendChat]
+  )
+
+  return <ListenSessionContext.Provider value={value}>{children}</ListenSessionContext.Provider>
+}

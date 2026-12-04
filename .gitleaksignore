@@ -1,0 +1,5 @@
+# tests/scripts/fixtures/cyclonedx/spdx.schema.json は CycloneDX の原本の写しで、
+# 改変しないことを sha256 で照合している（同じディレクトリの SOURCES.md）。
+# generic-api-key が SPDX のライセンス ID「Hippocratic-2.1」を誤検出する（2 件。1 行の JSON なので指紋は同じ）。
+# キーではないので、この指紋だけを除外する。ファイルの範囲やルール単位の除外は置かない（#3580）。
+tests/scripts/fixtures/cyclonedx/spdx.schema.json:generic-api-key:1

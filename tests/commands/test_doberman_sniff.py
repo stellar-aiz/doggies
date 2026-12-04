@@ -1,0 +1,360 @@
+"""``doberman sniff``: 調べるだけ（何も書き換えず、LLM も呼ばない。#3399 5/6）。
+
+未整備のものと先月以前の議事録があるプロジェクトで、対象ごと・対象なしで、未整備の件数としまう予定を返す（AC-2）。
+実行の前後で RunLog を除く全ファイルの一覧とハッシュが一致し、LLM を呼ばない。しまう予定は、同じプロジェクトでの
+``patrol --dry-run`` の予定と一致する。``MAINTENANCE.md`` と判断の記録があるプロジェクト、Shepherd の会議 id を
+持つ議事録（ロックファイルもある）を含める。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from datetime import date
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from doggies.cli import cli
+from doggies.commands.doberman import bury, data_tags, minutes_bury, minutes_tags, work_tags
+from tests.commands.test_doberman_patrol_maintenance import _DATA, _MINUTES, _layout, _minutes_text, _write_store
+
+_WORK = Path("3_Work")
+_LOGS = ".doggies/logs/"
+_SESSION = "20251020-090000"
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch) -> Path:
+    """先月以前の議事録（メタデータの欠けたものを含む）と、直下のデータがあるプロジェクト。今日は 2025-11-15。"""
+    monkeypatch.setattr(minutes_bury, "_today", lambda: date(2025, 11, 15))
+    minutes = tmp_path / _MINUTES
+    for rel, text in {
+        "20251010_0900_営業会議.md": _minutes_text("営業の定例"),
+        "20251011_0900_効率化会議.md": _minutes_text("効率化の検討"),
+        "20251012_0900_メタデータなし.md": "# メタデータの無い会議\n本文\n",
+        "20251114_0900_今月の会議.md": _minutes_text("今月"),
+    }.items():
+        (minutes / rel).parent.mkdir(parents=True, exist_ok=True)
+        (minutes / rel).write_text(text, encoding="utf-8")
+    for rel, text in {"営業_売上.csv": "月,売上\n10,100\n", "雑多.txt": "その他\n"}.items():
+        (tmp_path / _DATA / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _DATA / rel).write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+def _forbid_llm(monkeypatch) -> None:
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("sniff must not call an LLM")
+
+    for module in (bury, data_tags, minutes_tags, work_tags):
+        monkeypatch.setattr(module, "resolve", forbidden)
+
+
+def _snapshot(root: Path) -> dict[str, str]:
+    """RunLog（``.doggies/logs/``）を除く、全ファイルとフォルダの一覧と中身のハッシュ。"""
+    found = {}
+    for path in root.rglob("*"):
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith(_LOGS) or rel in (".doggies/logs", ".doggies"):
+            continue
+        found[rel] = "dir" if path.is_dir() else sha256(path.read_bytes()).hexdigest()
+    return found
+
+
+def _sniff(project: Path, *args: str) -> dict:
+    result = CliRunner().invoke(cli, ["doberman", "sniff", str(project), "--json", *args])
+    assert result.exit_code == 0, result.output
+    (envelope,) = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
+    assert envelope["event"] == "sniff_completed"
+    return envelope["payload"]
+
+
+def _dry_run(project: Path, target: str) -> dict:
+    result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", target, "--dry-run", "--json"])
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output.splitlines()[-1])["payload"]
+
+
+def _sniff_runs(project: Path) -> list[Path]:
+    return sorted((project / ".doggies/logs/doberman").glob("*-sniff*"))
+
+
+def _with_works_and_meeting(project: Path) -> None:
+    """先月以前の作業と、Shepherd の会議 id を持つ議事録（会議のロックファイルつき）を足す。"""
+    for name in ("20251001_0900_調査", "20251110_0900_今月の作業"):
+        (project / _WORK / name / "v1").mkdir(parents=True)
+    meeting = project / _MINUTES / "20251020_0900_定例.md"
+    meeting.write_text(f"---\nsession_id: {_SESSION}\n---\n# 定例\n本文\n", encoding="utf-8")
+    lock = project / ".doggies/shepherd/session-locks" / f"{_SESSION}.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_bytes(b"")
+
+
+@pytest.mark.parametrize("layout", [False, True], ids=["by_date", "maintenance"])
+def test_ac2_sniff_reports_counts_and_plans_and_writes_nothing_but_the_runlog(project, monkeypatch, layout):
+    """AC-2: 対象ごと・対象なしで件数としまう予定を返し、RunLog のほかは何も変えず、LLM を呼ばない。"""
+    _with_works_and_meeting(project)
+    if layout:
+        _layout(project, _MINUTES)
+        _layout(project, _DATA)
+        _write_store(project, "minutes")  # 記録済みの判断（営業会議 → WS1_営業）
+    _forbid_llm(monkeypatch)
+    before = _snapshot(project)
+
+    everything = _sniff(project)
+    assert set(everything["sniff"]) == {"minutes", "work", "data"}
+    assert everything["unreviewed"]
+    minutes, work = everything["sniff"]["minutes"], everything["sniff"]["work"]
+    assert minutes["movable"] == len(minutes["bury"]["planned"]) > 0
+    assert minutes["bury"]["dry_run"] is True and minutes["incomplete"] >= 1  # メタデータの無い議事録
+    assert work["movable"] == 1
+    assert [move["from"] for move in work["bury"]["planned"]] == ["20251001_0900_調査"]
+    if layout:
+        assert minutes["maintenance"]["outcome"] == "loaded"
+        assert [move["to"] for move in minutes["bury"]["planned"]] == ["WS1_営業/20251010_0900_営業会議.md"]
+        assert "bury" in everything["sniff"]["data"]
+    else:
+        assert "20251020_0900_定例.md" in {move["from"] for move in minutes["bury"]["planned"]}
+        assert everything["sniff"]["data"]["bury"]["layout"] == "folder"  # 直置きは 1 件ずつのフォルダへ（#3501）
+
+    for target in ("minutes", "work", "data"):
+        only = _sniff(project, "--target", target)
+        assert set(only["sniff"]) == {target}
+        assert only["unreviewed"] == everything["unreviewed"]  # 未反映の議事録は対象によらず返す
+        assert only["sniff"][target] == everything["sniff"][target]
+
+    assert _snapshot(project) == before
+    for run in _sniff_runs(project):
+        events = [json.loads(line)["event"] for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert not any(name.endswith(("_tag_started", "_judge_started")) or name.startswith("turn_") for name in events)
+        assert "sniff_started" not in events and "patrol_started" not in events
+        assert "minutes_status" in events
+
+
+@pytest.mark.parametrize("layout", [False, True], ids=["by_date", "maintenance"])
+def test_sniff_plans_match_patrol_dry_run(project, monkeypatch, layout):
+    """sniff が返すしまう予定は、同じプロジェクトでの ``patrol --dry-run`` の予定と一致する。"""
+    _with_works_and_meeting(project)
+    if layout:
+        _layout(project, _MINUTES)
+        _layout(project, _DATA)
+        _write_store(project, "minutes")
+    _forbid_llm(monkeypatch)
+    found = _sniff(project)["sniff"]
+    for target in ("minutes", "work", "data"):
+        dry = _dry_run(project, target)
+        if "bury" not in dry:
+            assert "bury" not in found[target]
+            continue
+        assert found[target]["bury"]["planned"] == dry["bury"]["planned"]
+        assert found[target]["bury"]["kept"] == dry["bury"]["kept"]
+
+
+def test_sniff_events_name_each_target(project):
+    """RunLog: 対象ごとに ``{対象}_sniffed``、数えられなければ ``{対象}_sniff_failed``（stage は sniff）。"""
+    _sniff(project)
+    (run,) = _sniff_runs(project)
+    records = [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    sniffed = [record for record in records if record["event"].endswith("_sniffed")]
+    assert [record["event"] for record in sniffed] == ["minutes_sniffed", "work_sniffed", "data_sniffed"]
+    assert all(record["stage"] == "sniff" and "bury" not in record["payload"] for record in sniffed)
+
+
+def test_human_output_shows_the_planned_moves_briefly(project):
+    """人向けの表示: 今までの件数の行に、しまう予定の件数と最初の数件の行き先を足す。"""
+    _with_works_and_meeting(project)
+    output = CliRunner().invoke(cli, ["doberman", "sniff", str(project)]).output
+    assert "未反映の議事録:" in output
+    assert "月別フォルダへ移す予定の議事録: 4 件" in output
+    assert "- 20251020_0900_定例.md → 202510/20251020_0900_定例.md" in output
+    assert "しまう予定の作業: 1 件" in output
+    only = CliRunner().invoke(cli, ["doberman", "sniff", str(project), "--target", "work"]).output
+    assert "しまう予定の作業: 1 件" in only and "議事録:" not in only.replace("未反映の議事録:", "")
+
+
+def _sniff_progress(project: Path, *args: str) -> list[dict]:
+    result = CliRunner().invoke(cli, ["doberman", "sniff", str(project), "--json", "--progress", *args])
+    assert result.exit_code == 0, result.output
+    return [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
+
+
+def _accumulate(envelopes: list[dict]) -> dict:
+    """途中経過の行だけから組み立てた結果（desktop の段階表示と同じ組み立て）。"""
+    (listed,) = [e["payload"] for e in envelopes if e["event"] == "sniff_unreviewed"]
+    counted = {e["payload"]["target"]: e["payload"]["counts"] for e in envelopes if e["event"] == "sniff_counted"}
+    return {
+        "unreviewed": listed["unreviewed"],
+        "key_context": listed["key_context"],
+        "sniff": counted,
+        "track": listed["track"],
+        "indexes": listed["indexes"],
+    }
+
+
+def test_ac2_progress_lines_add_up_to_the_completed_json(project):
+    """#3434 AC-2: ``--progress`` は未反映の議事録、対象ごとの件数、完了の順に出す。
+
+    途中経過の最終値は完了 JSON と一致する。
+    """
+    _with_works_and_meeting(project)
+    envelopes = _sniff_progress(project)
+    assert [e["event"] for e in envelopes] == [
+        "sniff_unreviewed",
+        "sniff_counted",
+        "sniff_counted",
+        "sniff_counted",
+        "sniff_completed",
+    ]
+    assert envelopes[0]["payload"]["targets"] == ["minutes", "work", "data"]
+    assert [e["payload"]["target"] for e in envelopes[1:4]] == ["minutes", "work", "data"]
+    completed = envelopes[-1]["payload"]
+    assert _accumulate(envelopes) == completed
+    # 途中経過を付けなくても、完了の内容は同じ（既存の利用者の出力は 1 行のまま。_sniff が 1 行を確かめる）。
+    assert _sniff(project) == completed
+
+    only = _sniff_progress(project, "--target", "work")
+    assert only[0]["payload"]["targets"] == ["work"]
+    assert _accumulate(only) == only[-1]["payload"]
+
+
+def test_ac2_progress_keeps_counted_targets_when_one_target_fails(project, monkeypatch):
+    """#3434 AC-2: ある対象を数えられなくても、途中経過にその失敗が出て、ほかの対象の結果は残る。"""
+    from doggies.commands.doberman import sniff
+
+    def broken(*_args):
+        raise PermissionError("denied")
+
+    _write_pages(project, _INDEX / "work", "ALL_INDEX.md")
+    monkeypatch.setitem(sniff._TARGETS, "work", broken)
+    envelopes = _sniff_progress(project)
+    assert envelopes[0]["payload"]["indexes"] == [{"target": "work", "pages": [".doggies/index/work/ALL_INDEX.md"]}]
+    counted = _accumulate(envelopes)["sniff"]
+    assert counted["work"] == {"error": "PermissionError"}
+    assert "error" not in counted["minutes"] and "error" not in counted["data"]
+    assert _accumulate(envelopes) == envelopes[-1]["payload"]
+
+
+def test_progress_requires_json(project):
+    """``--progress`` は機械向けの行なので、人向けの表示と一緒には使えない。"""
+    result = CliRunner().invoke(cli, ["doberman", "sniff", str(project), "--progress"])
+    assert result.exit_code != 0
+    assert "--json" in result.output
+
+
+def test_doctor_knows_every_sniff_target():
+    """doctor は sniff を import しないので、対象の名前を持ち直している。ずれると見分けと語彙から漏れる。"""
+    from doggies.commands.doberman import doctor, sniff
+
+    assert tuple(sniff._TARGETS) == doctor._SNIFF_TARGETS
+    for target in sniff._TARGETS:
+        assert {f"{target}_sniffed", f"{target}_sniff_failed"} <= doctor._SNIFF_MARKERS & set(doctor._VOCABULARY)
+
+
+_INDEX = Path(".doggies/index")
+_GENERATED = "<!-- generated by doggies -->\n# 目次\n"
+
+
+def _write_pages(project: Path, reldir: Path, *names: str) -> None:
+    (project / reldir).mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (project / reldir / name).write_text(_GENERATED, encoding="utf-8")
+
+
+def _events(project: Path, target: str | None = None) -> dict[str, dict]:
+    (run,) = _sniff_runs(project)
+    lines = (run / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    return {
+        record["event"]: record["payload"]
+        for record in map(json.loads, lines)
+        if target is None or record["payload"].get("target") == target
+    }
+
+
+def test_3608_sniff_returns_every_existing_page_of_each_target_in_page_order(project):
+    """#3608 AC-1・AC-3・AC-4: 対象ごとに実在する全ページを番号順に返す。目次の無い対象は空。"""
+    _write_pages(project, _INDEX / "minutes", "ALL_INDEX_10.md", "ALL_INDEX_2.md", "ALL_INDEX.md", "README.md")
+    _write_pages(project, _INDEX / "data", "ALL_INDEX.md")
+    indexes = _sniff(project)["indexes"]
+    minutes = {
+        "target": "minutes",
+        "pages": [
+            ".doggies/index/minutes/ALL_INDEX.md",
+            ".doggies/index/minutes/ALL_INDEX_2.md",
+            ".doggies/index/minutes/ALL_INDEX_10.md",
+        ],
+    }
+    assert indexes == [minutes, {"target": "data", "pages": [".doggies/index/data/ALL_INDEX.md"]}]
+    from doggies.commands.doberman import doctor
+
+    logged = _events(project, "minutes")["target_index_listed"]
+    assert doctor._vocabulary_entry("target_index_listed", logged)["pages"] == minutes["pages"]
+    assert _sniff(project, "--target", "minutes")["indexes"] == [minutes]
+
+
+def test_3608_sniff_lists_pages_even_when_the_target_is_not_counted(project):
+    """#3608 AC-1: 整備の対象フォルダが無くても、残っている目次は開ける。"""
+    _write_pages(project, _INDEX / "work", "ALL_INDEX.md")
+    found = _sniff(project, "--target", "work")
+    assert found["sniff"]["work"]["index"] == "work_dir_missing"
+    assert found["indexes"] == [{"target": "work", "pages": [".doggies/index/work/ALL_INDEX.md"]}]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX のリンク")
+def test_3608_sniff_does_not_return_links_and_says_so(project, tmp_path_factory):
+    """#3608: リンクのページは返さず、除外した名前と列挙失敗の理由をログに残す。"""
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / "secret.md").write_text("外の物\n", encoding="utf-8")
+    _write_pages(project, _INDEX / "minutes", "ALL_INDEX.md")
+    (project / _INDEX / "minutes" / "ALL_INDEX_2.md").symlink_to(outside / "secret.md")
+    (project / _INDEX / "data").symlink_to(outside, target_is_directory=True)
+    assert _sniff(project)["indexes"] == [{"target": "minutes", "pages": [".doggies/index/minutes/ALL_INDEX.md"]}]
+    from doggies.commands.doberman import doctor
+
+    listed = _events(project, "minutes")["target_index_listed"]
+    assert doctor._vocabulary_entry("target_index_listed", listed)["refused"] == ["ALL_INDEX_2.md"]
+    failed = _events(project, "data")["target_index_list_failed"]
+    assert doctor._vocabulary_entry("target_index_list_failed", failed)["reason"] in ("OSError", "NotADirectoryError")
+
+
+def test_3608_sniff_returns_each_usecase_index_with_all_its_pages(project):
+    """#3608 AC-5: 探し方ごとの目次を名前順に、それぞれの全ページを番号順に返す。無ければ空。"""
+    assert _sniff(project)["indexes"] == []
+    _write_pages(project, _INDEX, "sales_INDEX_2.md", "sales_INDEX.md", "cost_INDEX.md", "memo.md")
+    _write_pages(project, _INDEX / "minutes", "ALL_INDEX.md")
+    for run in _sniff_runs(project):
+        shutil.rmtree(run)
+    payload = _sniff(project)
+    assert payload["indexes"] == [
+        {"target": "minutes", "pages": [".doggies/index/minutes/ALL_INDEX.md"]},
+        {"name": "cost", "pages": [".doggies/index/cost_INDEX.md"]},
+        {"name": "sales", "pages": [".doggies/index/sales_INDEX.md", ".doggies/index/sales_INDEX_2.md"]},
+    ]
+    from doggies.commands.doberman import doctor
+
+    entry = doctor._vocabulary_entry("usecase_index_listed", _events(project)["usecase_index_listed"])
+    progress = _sniff_progress(project)
+    assert progress[0]["payload"]["indexes"] == payload["indexes"] == progress[-1]["payload"]["indexes"]
+    assert entry["usecases"] == ["cost", "sales"]
+    assert entry["pages"] == [page for item in payload["indexes"] if "name" in item for page in item["pages"]]
+
+
+def test_3608_sniff_reports_an_unreadable_usecase_folder(project, monkeypatch):
+    """#3608: 探し方ごとの目次のフォルダを読めなければ一覧から外し、ログに理由を残す。"""
+    from doggies.commands.doberman import doctor, records
+
+    def broken(*_args):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(records, "list_pages", broken)
+    payload = _sniff(project)
+    assert payload["indexes"] == []
+    assert all(
+        _events(project, target)["target_index_list_failed"]["reason"] == "PermissionError"
+        for target in ("minutes", "work", "data")
+    )
+    logged = _events(project)["usecase_index_list_failed"]
+    assert doctor._vocabulary_entry("usecase_index_list_failed", logged)["reason"] == "PermissionError"

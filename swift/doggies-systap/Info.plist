@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.stellar-aiz.doggies-systap</string>
+    <key>CFBundleName</key>
+    <string>doggies-systap</string>
+    <key>CFBundleExecutable</key>
+    <string>doggies-systap</string>
+    <key>CFBundleVersion</key>
+    <string>1.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>doggies-systap はオンライン会議の音声をキャプチャして文字起こしに使用します。</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>doggies-systap はオンライン会議のシステム音声（スピーカー出力）をキャプチャして文字起こしに使用します。Bluetooth イヤホン・有線イヤホンを含むすべての出力デバイスに対応します。</string>
+</dict>
+</plist>

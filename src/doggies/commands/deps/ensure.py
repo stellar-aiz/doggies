@@ -1,0 +1,28 @@
+"""``doggies deps ensure`` — 依存を揃える（#2434）。
+
+アセットの宣言（``is_ready()`` / ``fetch()``）と駆動は ``commands/shepherd/setup.py`` が持ち、ここは
+``run_setup()`` を呼ぶだけで二重に持たない。そのため ``commands/deps`` は犬を import する
+（``commands/models/list.py`` と同じ束ね役。``tests/commands/test_dog_isolation.py`` が禁じるのは犬同士と
+``commands/`` 直下の共有モジュールからの import）。husky の取得物（Node・deck-tools・公式 plugin）は
+#2946 で無くなった（資料化の画像化に使う rhodopsin は配布物に同梱で、取得しない）。
+
+- flag 無し: shepherd の全アセット
+- ``--stt-models``: shepherd のアセットのうち STT モデル（``ggml:*``・``gguf:*`` と、runtime があれば
+  ``faster-whisper:*``）だけ
+- ``--model <key>``: 設定に関わらず、その whisper.cpp 用のモデル 1 本だけ（#2993）。desktop がモデルを選び直すとき、
+  取得できてから設定を書く（取得に失敗しても設定は変わらない）ために使う
+- ``--json``: ``run_setup`` の JSONL をそのまま流す。新しい envelope は作らない
+"""
+
+from __future__ import annotations
+
+from doggies.commands.shepherd import setup as shepherd_setup
+
+
+def run_ensure(*, stt_models: bool = False, json_output: bool = False, model: str | None = None) -> int:
+    """``doggies deps ensure`` のエントリ。``setup`` が非 0 なら非 0 を返す。"""
+    if model is not None:
+        return shepherd_setup.run_setup(json_output=json_output, assets=[shepherd_setup.model_asset(model)])
+    if stt_models:
+        return shepherd_setup.run_setup(json_output=json_output, only=shepherd_setup.is_stt_model_asset)
+    return shepherd_setup.run_setup(json_output=json_output)

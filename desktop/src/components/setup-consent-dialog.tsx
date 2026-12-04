@@ -1,0 +1,43 @@
+import { translate as uiT } from "@/lib/i18n"
+import { useUiTranslation } from "@/hooks/useUiTranslation"
+import { useState } from "react"
+import { useSetupState } from "@/hooks/useSetupState"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+
+// 初回起動時の同意プロンプト（#952 AC-1）。承諾されるまで shepherd 側の DL は開始しない。
+//
+// 「あとで」（#1009）: このダイアログは App ルート直下に無条件マウントされ、consentGiven が
+// false の間は Radix AlertDialog の仕様上 Esc/外側クリックでも閉じられず全画面をブロックする
+// （進捗支援AI・作業支援AI タブも含む）。dismissed はセッション内のみの component state で
+// 十分（次回起動時にまた聞かれる、で問題ない。#1009 意思決定#2: 永続化するとダウンロードを
+// 永久に回避できてしまう）。
+export function SetupConsentDialog() {
+  useUiTranslation()
+  const { consentGiven, giveConsent } = useSetupState()
+  const [dismissed, setDismissed] = useState(false)
+
+  return (
+    <AlertDialog open={!consentGiven && !dismissed}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{uiT("AI のセットアップ")}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {uiT("情報収集AI の利用には音声認識モデル・ブラウザコンポーネントのダウンロード（数百 MB 〜）が必要です。バックグラウンドで 実行しますが、初回のみ時間がかかります。各 AI との対話はこの完了を待たずに開始できます。")}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel onClick={() => setDismissed(true)}>{uiT("あとで")}</AlertDialogCancel>
+          <AlertDialogAction onClick={giveConsent}>{uiT("開始する")}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}

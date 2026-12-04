@@ -1,0 +1,72 @@
+# doggies-shepherd-meeting container (#556, image split in #913)
+#
+# shepherd join をLinux コンテナ内で実行し、Zoom / Teams の再生音を
+# PulseAudio null-sink 経由で取得する。STT は host の SpeechAnalyzer に
+# stdio bridge する（DOGGIES_STT_BRIDGE=stdio。host に doggies-speech が
+# 無い場合はコンテナ内 faster-whisper INT8 に degrade）。
+#
+# ビルド（リポジトリルートで）:
+#   docker build -t doggies-shepherd-meeting -f docker/Dockerfile.meeting .
+#
+# 起動は CLI から（手動 docker run は不要）:
+#   shepherd join <url> --container
+
+FROM node:26.13.1-bookworm-slim AS node-runtime
+
+FROM python:3.12-slim-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    # PulseAudio を session 起動せずに直接動かす
+    XDG_RUNTIME_DIR=/tmp/runtime
+
+# 1. システム deps
+#    - pulseaudio: 仮想 audio device (null-sink) 用
+#    - libportaudio2: sounddevice 依存（ALSA backend のみ。capture は ALSA "pulse" ブリッジ経由）
+#    - libstdc++6 / libatomic1: 修正済み Node.js バイナリの実行に必要
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        pulseaudio pulseaudio-utils \
+        libportaudio2 \
+        ffmpeg \
+        ca-certificates curl git \
+        libstdc++6 libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# 修正済み Node.js と npm を同じ Debian 系の公式イメージから取り込む。
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# 2. claude CLI
+RUN npm install -g @anthropic-ai/claude-code
+
+# 3. uv
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh && \
+    mv /root/.local/bin/uv /usr/local/bin/uv
+
+# 4. deps だけ先に sync して Docker layer cache を効かせる
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --extra browser --extra faster-whisper --no-install-project
+
+# 5. Playwright chromium（実行用 shared lib も --with-deps で入れる）。
+#    ソースに依存しないので COPY . より前に置き、コード変更で再 DL されないようにする。
+RUN uv run playwright install chromium --with-deps
+
+# 6. App 本体を入れて install
+COPY . /app/
+RUN uv sync --frozen --extra browser --extra faster-whisper
+
+# 6.5. FasterWhisper 既定モデルをビルド時に取得してイメージへ焼き込む (#602)。
+#      これをやらないと container 初回起動時に HF Hub から重みを runtime ダウンロードし、
+#      その数分間 consumer が drain できず audio queue が溢れ続ける（連続ドロップ）。
+#      モデル id は adapters.py の DEFAULT_FASTER_WHISPER_MODEL を import して drift を防ぐ。
+RUN uv run python -c "from doggies.commands.shepherd.adapters import DEFAULT_FASTER_WHISPER_MODEL; from faster_whisper import WhisperModel; WhisperModel(DEFAULT_FASTER_WHISPER_MODEL, device='cpu', compute_type='int8')"
+
+# 7. entrypoint
+RUN chmod +x /app/docker/entrypoint.sh
+
+ENV PATH="/app/.venv/bin:${PATH}"
+ENTRYPOINT ["/app/docker/entrypoint.sh"]

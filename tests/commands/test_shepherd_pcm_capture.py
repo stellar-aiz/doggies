@@ -1,0 +1,331 @@
+"""OS共通PCM protocolの末尾・順序・サンプル数を検証する。"""
+
+import asyncio
+import json
+import struct
+import sys
+
+import pytest
+
+from doggies.commands.shepherd.pcm_capture import SystemPCMCapture
+from doggies.services.runlog import RunLog
+
+
+def _packet(seq, count, rate=48000, amplitude=0.5):
+    header = b"PCM1" + struct.pack("<IIQd", rate, count, seq, 100.0 + seq)
+    return header + struct.pack(f"<{count}f", *([amplitude] * count))
+
+
+@pytest.mark.parametrize(
+    ("samples", "peak", "state"),
+    [
+        ([0.0] * 4800, 0.0, "silent"),  # デジタル無音
+        ([0.001] * 4800, 0.001, "silent"),  # 閾値未満の微小信号（全部 0 ではない）
+        ([0.0] * 4799 + [0.5], 0.5, "active"),  # 間引きでは見えない位置の 1 サンプル（#3104: 全サンプルを見る）
+        ([-0.25] * 4800, 0.25, "active"),
+        ([], 0.0, "silent"),
+    ],
+)
+def test_peak_level_sees_every_sample_and_shares_one_rule(samples, peak, state):
+    """最大振幅は全サンプルから取り、active / silent の閾値は domain の 1 か所（#3104）。 # [LOGIC]"""
+    from doggies.commands.shepherd.pcm_capture import peak_level
+    from doggies.domain.shepherd.events import input_state_of
+
+    pcm = struct.pack(f"<{len(samples)}f", *samples)
+    assert peak_level(pcm) == pytest.approx(peak)
+    assert input_state_of(peak_level(pcm)) == state
+    assert peak_level(pcm + b"\x7f") == pytest.approx(peak)  # 端数のバイトは観測から外し、経路を止めない
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("amplitude", "expected"), [(0.5, "active"), (0.0, "silent")])
+async def test_pcm_input_status_reports_signal_independently_of_recognition(amplitude, expected):
+    states: list[tuple[str, float]] = []
+
+    async def on_status(state, peak):
+        states.append((state, peak))
+
+    reader = asyncio.StreamReader()
+    reader.feed_data(_packet(0, 4800, amplitude=amplitude) + b"END1")
+    reader.feed_eof()
+    await SystemPCMCapture(on_status)._read(reader, asyncio.Queue())
+    assert states == [(expected, pytest.approx(amplitude))]  # listen の音源も最大振幅を一緒に報告する（#3104）
+
+
+@pytest.mark.asyncio
+async def test_pcm_tail_and_stop_acknowledgement():
+    reader = asyncio.StreamReader()
+    reader.feed_data(_packet(0, 4800) + _packet(1, 1) + b"END1")
+    reader.feed_eof()
+    out = asyncio.Queue()
+    capture = SystemPCMCapture()
+    await capture._read(reader, out)
+    assert capture.frames == 4801
+    assert capture.started_at == 99.9
+    assert len(out.get_nowait()) == 4800 * 4
+    assert len(out.get_nowait()) == 4
+
+
+@pytest.mark.asyncio
+async def test_missing_stop_acknowledgement_is_not_complete():
+    reader = asyncio.StreamReader()
+    reader.feed_data(_packet(0, 1))
+    reader.feed_eof()
+    with pytest.raises(asyncio.IncompleteReadError):
+        await SystemPCMCapture()._read(reader, asyncio.Queue())
+
+
+@pytest.mark.asyncio
+async def test_packet_loss_is_not_silence():
+    reader = asyncio.StreamReader()
+    reader.feed_data(_packet(1, 1))
+    reader.feed_eof()
+    with pytest.raises(ValueError, match="連番"):
+        await SystemPCMCapture()._read(reader, asyncio.Queue())
+
+
+@pytest.mark.asyncio
+async def test_resampling_keeps_cumulative_frame_count():
+    reader = asyncio.StreamReader()
+    for seq in range(100):
+        reader.feed_data(_packet(seq, 101, 44100))
+    reader.feed_data(b"END1")
+    reader.feed_eof()
+    capture = SystemPCMCapture()
+    await capture._read(reader, asyncio.Queue())
+    assert capture.frames == 10100 * 48000 // 44100
+
+
+# Windows の systap（rust/doggies-systap）が出す行（#2493）。Rust 側の
+# ``timeline::tests::golden_lines_shared_with_the_python_reader_test`` と同じ文字列で、変えるときは両方を変える。
+# 取り込みが読み続けていたのに届かなかった音（buffer の溢れなど）は欠落、待っていた間（何も再生していない）は
+# 欠落ではない（PR #2696 のレビュー）。
+_SYSTAP_GAP_LINE = (
+    "[systap] dropped: 0.018s of audio did not reach the capture loop before a packet, "
+    "filled with 864 silent frames, waited_ms=0.0 device_skip_frames=864 "
+    "(qpc_100ns=123456789 device_position=96000 frames=480 rate=48000 timestamp_flag=0 discontinuity=1)"
+)
+_SYSTAP_NO_AUDIO = (
+    "[systap:idle] no audio for 1.500s before a packet, filled with 72000 silent frames, "
+    "waited_ms=1500.0 device_skip_frames=480 "
+    "(qpc_100ns=123456789 device_position=96000 frames=480 rate=48000 timestamp_flag=0 discontinuity=0)"
+)
+# 時刻を推定して直前の続きに置いた packet。音の中身は書かれているので欠落にしない。
+_SYSTAP_TIMING_BEHIND = (
+    "[systap:timing] packet time 1.020s behind the track, placed after the previous one "
+    "(qpc_100ns=123456789 device_position=96000 frames=480 rate=48000 timestamp_flag=0 discontinuity=0)"
+)
+_SYSTAP_TIMELINE_STATS = (
+    "[systap:stats] timeline real_frames=1 filled_frames=2 gaps=4 no_audio_gaps=7 timing_anomalies=5 lead_ms=6.2"
+)
+_SYSTAP_CALIBRATION_STATS = "[systap:stats] calibration width_ms=0.012"
+# 書き出しは別スレッド（rust/doggies-systap/src/pcm_out.rs）。writer の行は Rust 側の
+# ``pcm_out::tests::stats_line_is_a_stats_line`` と同じ文字列で、変えるときは両方を変える。
+_SYSTAP_WRITE_STATS = "[systap:stats] write frames=5664000 bytes=22656000 write_ms=557.7 lag_ms=560.2"
+_SYSTAP_WRITER_STATS = (
+    "[systap:stats] writer finished=ended messages=4652 audio_frames=2263872 silence_frames=11181499 "
+    "replaced_frames=0 unsent_frames=0 max_write_ms=557.7 max_lag_ms=560.2 max_backlog_frames=27360 "
+    "backlog_at_stop_frames=0 max_queue_messages=57 stalls=0 max_deferred_frames=0 drain_ms=1.3"
+)
+# 書き出しの滞りの始まりと終わり（pcm_out.rs の stalled_line / resumed_lines）。無音だけの滞りは音を失っていない。
+_SYSTAP_WRITER_STALLED = (
+    "[systap:stats] writer stalled queued_messages=23999 backlog_frames=0 (limits 24000 messages, 5760000 frames); "
+    "nothing more is queued until captured audio fits"
+)
+_SYSTAP_WRITER_RESUMED = "[systap:stats] writer resumed after_ms=61234 deferred_frames=2937600 replaced_frames=0"
+_SYSTAP_CAPTURE_STATS = "[systap:stats] capture packets=4636 max_busy_ms=0.4"
+# 待ちと読み出しの計測（capture.rs の WaitStats）。
+_SYSTAP_RESUME_STATS = (
+    "[systap:stats] resume device_position=3851520 qpc_100ns=28179953752 read_unix=1792563444.249 discontinuity=0 "
+    "since_read_ms=18902.4 last_wait=timeout since_wait_ms=102.0 slept_ms=100.0"
+)
+_SYSTAP_WAITS_STATS = (
+    "[systap:stats] waits signaled=23810 timeouts=101 failed=0 slept_ms=10100 max_read_gap_ms=117674.2"
+)
+# discontinuity の印だけでは欠落としない（最初の packet や、再生の再開にも付く）。欠落かどうかは gap の行が決める。
+_SYSTAP_DISCONTINUITY = (
+    "[systap:stats] discontinuity device_position=3852480 qpc_100ns=28180153926 read_unix=1792563444.250 "
+    "since_read_ms=1.0 last_wait=none since_wait_ms=none slept_ms=none"
+)
+_SYSTAP_START_DISCONTINUITY = (
+    "[systap:stats] discontinuity device_position=0 qpc_100ns=635549136369 read_unix=1792660243.522 "
+    "since_read_ms=none last_wait=signaled since_wait_ms=0.1 slept_ms=0.0"
+)
+_SYSTAP_BACKLOG_OVER = (
+    "[systap] dropped: writer backlog over 5760000 frames or 24000 messages; "
+    "captured audio is sent as silence until it drains"
+)
+_SYSTAP_BACKLOG_DRAINED = "[systap] dropped: writer backlog drained; 9600 captured frames were sent as silence"
+_SYSTAP_DRAIN_TIMEOUT = (
+    "[systap] dropped: writer did not drain within 9s (backlog_frames=48000000 unsent_frames=40000000); END1 not sent"
+)
+_SYSTAP_READ_FAILURE = "[systap] dropped: capture read failed: 0x88890004"
+_SYSTAP_PACKET_SIZE_FAILURE = "[systap] dropped: could not read packet size: 0x88890004"
+_SYSTAP_BUFFER_STATS = (
+    "[systap:stats] buffer requested_ms=100.0 actual_frames=4800 (100.0 ms) default_period_ms=10.0 "
+    "min_period_ms=3.0 rate=48000 channels=2 encoding=F32"
+)
+# 100 ms の buffer を断られて 0 で開き直した（capture.rs の ``a_refused_buffer_is_a_stats_line`` と同じ文字列）。
+_SYSTAP_BUFFER_FALLBACK = (
+    "[systap:stats] buffer fallback requested_ms=100.0 retried_ms=0.0 reason=Windows error 0x88890019"
+)
+_SYSTAP_DEVICE_SELECTED = '[systap:device] selected role=Communications id="speaker-a" name="Speakers A"'
+# 収音先を移した・移せなかった（follow.rs の ``the_switch_line_says_what_was_missed`` /
+# ``a_failed_open_is_logged_once_and_retried_later`` と同じ文字列。#3509）。
+_SYSTAP_DEVICE_SWITCHED = (
+    '[systap:device] switched role=Communications old_id="speaker-a" new_id="headset-b" name="Jabra" '
+    "rate=16000 stream_rate=48000 changed_at_unix=100.000 opened_at_unix=100.250 missed_secs=0.250"
+)
+# 録っていた機器が無くなった（follow.rs の ``only_an_invalidated_device_is_a_move`` と同じ形。#3520）。
+_SYSTAP_DEVICE_INVALIDATED = (
+    '[systap:device] invalidated id="headset-b" reason="could not read packet size: '
+    'Windows returned an error: 0x88890004" at_unix=30.000'
+)
+_SYSTAP_DEVICE_SWITCH_FAILED = (
+    '[systap:device] switch_failed role=Communications current_id="speaker-a" target_id="headset-b" '
+    'reason="0x88890004" at_unix=10.000'
+)
+_SYSTAP_DEVICE_CHANGED = (
+    '[systap:device] default_changed role=Communications old_id="speaker-a" new_id="headset-b" at_unix=1793190000.000'
+)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        _SYSTAP_TIMELINE_STATS,
+        _SYSTAP_BUFFER_STATS,
+        _SYSTAP_BUFFER_FALLBACK,
+        _SYSTAP_CALIBRATION_STATS,
+        _SYSTAP_WRITE_STATS,
+        _SYSTAP_WRITER_STATS,
+        _SYSTAP_WRITER_STALLED,
+        _SYSTAP_WRITER_RESUMED,
+        _SYSTAP_CAPTURE_STATS,
+        _SYSTAP_RESUME_STATS,
+        _SYSTAP_WAITS_STATS,
+        _SYSTAP_NO_AUDIO,
+        _SYSTAP_TIMING_BEHIND,
+        _SYSTAP_DISCONTINUITY,
+        _SYSTAP_START_DISCONTINUITY,
+    ],
+)
+def test_systap_stats_lines_do_not_mark_the_capture_incomplete(line):
+    """統計の行は、項目名に何が含まれても不完全の印を立てず、失敗理由も書き換えない（#2493）。"""
+    capture = SystemPCMCapture()
+    capture._diagnostic(line, None)
+    assert capture.incomplete is False
+    assert capture.last_error is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        _SYSTAP_GAP_LINE,
+        _SYSTAP_READ_FAILURE,
+        _SYSTAP_PACKET_SIZE_FAILURE,
+        _SYSTAP_BACKLOG_OVER,
+        _SYSTAP_BACKLOG_DRAINED,
+        _SYSTAP_DRAIN_TIMEOUT,
+    ],
+)
+def test_systap_dropped_lines_mark_the_capture_incomplete_without_becoming_the_failure_reason(line):
+    """空白を無音で埋めた通知・取得失敗は不完全の印を立てるが、利用者に見せる失敗理由にはしない（#2493）。
+
+    取得失敗は、後ろに付く例外の文言に関係なく不完全になる（固定部分に ``dropped`` を含める）。
+    """
+    capture = SystemPCMCapture()
+    capture._diagnostic(line, None)
+    assert capture.incomplete is True
+    assert capture.last_error is None
+
+
+def _fake_systap(tmp_path, message="[systap] error: invalid --stt-backend: pcm (expected: whisper|native)"):
+    """起動直後に stderr へ 1 行出して終了する、古い systap 相当のスクリプト（#2570）。"""
+    if sys.platform == "win32":
+        script = tmp_path / "doggies-systap.cmd"
+        script.write_text(f"@echo off\necho {message.replace('|', '^|')} 1>&2\nexit /b 1\n")
+        return script
+    script = tmp_path / "doggies-systap"
+    script.write_text(f"#!/bin/sh\necho '{message}' >&2\nexit 1\n")
+    script.chmod(0o755)
+    return script
+
+
+@pytest.mark.asyncio
+async def test_systap_error_line_is_kept_as_failure_reason(tmp_path, monkeypatch):
+    from doggies.commands.shepherd import pcm_capture
+
+    monkeypatch.setattr(pcm_capture.systap, "binary_path", lambda: _fake_systap(tmp_path))
+    capture = SystemPCMCapture()
+    with pytest.raises((asyncio.IncompleteReadError, RuntimeError)):
+        await capture.stream(asyncio.Queue(), asyncio.Event())
+    assert capture.incomplete
+    assert capture.last_error == "[systap] error: invalid --stt-backend: pcm (expected: whisper|native)"
+
+
+# systap（Windows の Rust 版・Mac の Swift 版）が stderr に出す行の例。
+_OVERRAN = "[systap] the capture buffer overran; some audio was dropped by the engine"
+_DROPPED = "[systap] dropped: capture read failed: 0x88890004"
+_ERROR = "[systap] error: stopCapture timeout"
+_INFO = "[systap] waiting for audio event: Handle wait timed out"
+_STATS = "[systap:stats] capture packets=4636 max_busy_ms=0.4"
+
+
+@pytest.mark.parametrize(
+    ("line", "level"),
+    [(_ERROR, "error"), (_OVERRAN, "warn"), (_DROPPED, "warn"), (_INFO, "info"), (_STATS, "info")],
+)
+def test_systap_lines_get_the_level_of_other_loss_events(tmp_path, line, level):
+    """欠落・失敗の行は他の欠落イベントと同じく info にしない。それ以外の行は info のまま（#2493）。"""
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
+        SystemPCMCapture()._diagnostic(line, None)
+    (event,) = [json.loads(raw) for raw in runlog.events_path.read_text(encoding="utf-8").splitlines()]
+    assert event["event"] == "audio_capture_diagnostic"
+    assert event["level"] == level
+    assert event["payload"]["detail"] == line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        _SYSTAP_DEVICE_SELECTED,
+        _SYSTAP_DEVICE_CHANGED,
+        _SYSTAP_DEVICE_SWITCHED,
+        _SYSTAP_DEVICE_SWITCH_FAILED,
+        _SYSTAP_DEVICE_INVALIDATED,
+    ],
+)
+def test_device_diagnostics_use_existing_remote_runlog_event(tmp_path, line):
+    capture = SystemPCMCapture()
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
+        capture._diagnostic(line, None)
+    (event,) = [json.loads(raw) for raw in runlog.events_path.read_text(encoding="utf-8").splitlines()]
+    assert event["event"] == "audio_capture_diagnostic"
+    assert event["level"] == "info"
+    assert event["stage"] == "listen"
+    assert event["payload"] == {"source": "remote", "detail": line}
+    assert capture.incomplete is False
+    assert capture.last_error is None
+
+
+def test_remote_capture_ends_with_the_same_summary_as_the_microphone(tmp_path):
+    """PC 音声もマイクと同じ ``audio_capture_finished`` を残し、不完全にした行を語ごとに数える（#2493）。"""
+    capture = SystemPCMCapture()
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
+        for line in (_DROPPED, _DROPPED, _OVERRAN, _INFO):
+            capture._diagnostic(line, None)
+        capture.frames, capture.started_at, capture.ended_at = 4800, 99.9, 100.0
+        capture._finished()
+    events = [json.loads(raw) for raw in runlog.events_path.read_text(encoding="utf-8").splitlines()]
+    finished = events[-1]
+    assert finished["event"] == "audio_capture_finished"
+    assert finished["payload"] == {
+        "source": "remote",
+        "frames": 4800,
+        "started_at": 99.9,
+        "ended_at": 100.0,
+        "problems": ["dropped", "overran"],
+        "problem_lines": {"dropped": 2, "overran": 1},
+        "incomplete": True,
+    }

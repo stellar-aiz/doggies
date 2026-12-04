@@ -1,0 +1,33 @@
+## 診断対象
+
+- `summary.json` — 開始/終了時刻・最終 `status`・集計値（`turn_count` / `total_cost_usd` 等）。費用を返さない provider の turn は `cost_unreported_turns` に数え、全 turn 不明なら `total_cost_usd` を出さない。混在時の金額は判明分のみ。
+- `events.jsonl` — 時系列イベント（1 行 1 JSON。`event` 名・`level`・`stage`・`payload`）
+- `claude-debug.log` — LLM SDK の生ログ（認証エラー等を確かめる最終手段。大きいので末尾だけ見る）
+- `confined-stderr.log` — confined 子プロセスの生 stderr（檻の中で落ちた本当の理由。大きいので末尾だけ見る）
+
+- `turn_process_error`（level `error`）は CLI の非 0 終了に伴う SDK の
+  `ResultError` を捕捉した記録。`subtype` は結果の分類、`terminal_reason` は
+  終端理由、`api_error_status` は API の HTTP 状態、`errors` は CLI の説明、
+  `exit_code` は終了コード。フィールドの欠落だけから原因を断定しない。
+  エラーの結果メッセージを受信した `turn_error_result` とは別の経路で、
+  すべての失敗に両方が出るわけではない。例外本文には stderr の末尾と
+  `full log` の場所が載る。全文は同じ RunLog の `claude-stderr.log` で確認する。
+- `backend_failure`（level `error`）は backend が接続・応答に失敗した記録。`reason`・`phase`
+  （`connect` / `query` / `turn`）・`error_type`（SDK の例外の型）。Claude の接続の失敗では、
+  元になった例外の型を `cause_type`、OS のエラー番号を `cause_errno`・`cause_winerror`
+  （Windows だけ）に残し、例外本文にも `cause:` の行が載る（#3358）。
+  `error_type=CLINotFoundError` は「Claude Code が無い」とは限らない。SDK は起動時の
+  `FileNotFoundError` をすべてこの型に包む。`cause_winerror=206` はコマンドラインが長すぎて
+  Windows が起動を拒んだこと、`2` は実行ファイルが無いこと。CLI が起動していないので
+  `claude-stderr.log` は作られない（例外本文の `full log` が指すファイルが無くても異常ではない）。
+- `turn_execution_stopped`（level `error`）の `reason=provider_spend_limit` は、provider 側の利用上限でターンが止まった記録。
+  Claude は `subtype`・`result`、Codex は `provider_cause`（`usageLimitExceeded`）と CLI の文 `result` を残す（#3496）。
+  再試行しても直らないので、上限が戻るのを待つか、プランや残高を確認する。
+- `system_prompt_file`（level `info`）は、Windows で指示文が `limit_chars` を超えたため、
+  引数ではなく一時ファイルで Claude に渡した記録（#3358）。`chars` は指示文の文字数、`file` は
+  一時フォルダ（檻の子では session tmp）に作ったファイルの名前。この行が無い run は従来どおり
+  引数で渡している。ファイルは終了時に消す。消せなければ `system_prompt_file_cleanup_failed`
+  （level `warning`。`file`・`error_type`・`errno`・`winerror`）が出る。中身は `core/` の宣言の
+  写しで秘密は含まない。残っていれば一時フォルダから消してよい。
+
+**`.doggies/logs/tool/{YYYYMMDD-HHmmss}-{plugin}-{name}/` も対象**（plugin の host 道具の呼び出し。`doggies tool <plugin>:<name>` が利用者の権限で動かしたスクリプトの run で、中身は `summary.json` / `events.jsonl` に加えて `request.json`（渡した封筒）/ `result.json`（道具の答え、無ければ core が補った物）/ `tool_stdout.log`）。語彙と `tool_refused.reason` の読み方は`shared/build.md` の「plugin の host 道具の呼び出し（#2441）」の項。shepherd の run と混ぜず、置き場ごとに新しい順に選ぶ。

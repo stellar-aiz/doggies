@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.stellar-aiz.doggies-speech</string>
+    <key>CFBundleName</key>
+    <string>doggies-speech</string>
+    <key>CFBundleExecutable</key>
+    <string>doggies-speech</string>
+    <key>CFBundleVersion</key>
+    <string>1.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>doggies-speech はオンライン会議の音声をリアルタイムで文字起こしするために Apple SpeechAnalyzer を使用します。</string>
+</dict>
+</plist>

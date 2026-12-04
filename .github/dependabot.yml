@@ -1,0 +1,11 @@
+# secret を渡す third-party action を commit SHA に固定したので、更新は Dependabot の PR で受ける
+# （#2917）。SHA とタグのコメントを揃えて書き換えてくれる。allow が固定対象の正本で、
+# tests/scripts/test_actions_pinned.py がここに挙げた action の全出現を SHA 参照に固定する。
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: tauri-apps/tauri-action

@@ -1,0 +1,149 @@
+name: dep scan
+
+# 依存の既知脆弱性を週次で走査し、発見を Issue で受け取る（#2132）。設計の正本は
+# scripts/dep_scan.py の docstring。この yaml が持つのは**ツールの install と起動だけ**で、
+# 判断（正規化・重複判定・本文生成・起票）は全部スクリプト側にあり pytest で押さえてある。
+#
+# 【PR ゲートにしない】
+# 検査対象は doggies の commit ではなく**外部 advisory DB の現在の中身**である。新しい
+# advisory が公開された瞬間に無関係な PR が全部赤くなるので、canary（#1574）/ sidecar
+# （#1491 Phase 3）と同じ判断で PR ゲートには載せない。pull_request は「このワークフロー
+# 自身を書き換えたとき」の自己検査だけ残す（desktop-sidecar-ci.yml と同形）。定義が壊れて
+# いても週次まで見えない、という穴を塞ぐため。自己検査は常に dry-run（起票しない）。
+#
+# 【push: main も回さない】
+# ci.yml 冒頭の「新しいワークフローを足すときは push: main を入れるか検討すること」に従って
+# 検討した結論として残す。push: main の目的は「意味的なマージ衝突の即時検出」（#1489）だが、
+# 本ジョブの結果を動かす主変数は advisory DB の現在の中身で、main の commit と相関しない。
+# 回しても同じ結果を課金分だけ重ねるだけになる（canary と同じ理由）。
+#
+# 【発見は失敗ではない】
+# finding があっても scan は緑で終わる（#2132 意思決定 2）。赤くなるのはツール・ネットワーク・
+# GitHub API の失敗だけで、その赤だけが Slack へ流れる。受け取り口を Issue に一本化しないと
+# 毎週 Slack が鳴って「無視する習慣」を作るため。audit 系ツールはどれも finding があると非 0
+# で終了するので、**各ツールの exit code は握りつぶし**、成否の判定は dep_scan.py の
+# 「JSON を読めたか」に一本化してある（だから `|| true` が付いている）。
+#
+# 【license の検査はここに持ってこない】
+# copyleft のゲートは PR ゲート（#2128、ci.yml の pytest）のままにする。入る瞬間に止めるのが
+# あの設計意図で、週 1 の検知に落とすと後退する。
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/dep-scan.yml"
+  schedule:
+    # 21:23 UTC 日曜 = 月曜 06:23 JST。週 1。GitHub の schedule は正時に混雑して遅延するので
+    # 分をずらす（既存 2 本と同じ理由）。業務開始前に走らせて、朝いちで Issue を見れば済む形にする。
+    - cron: "23 21 * * 0"
+  workflow_dispatch:
+    inputs:
+      file_issues:
+        description: "発見を Issue として起票する（既定は走査と集計だけの dry-run）"
+        type: boolean
+        default: false
+
+# 古い run の cancel は pull_request のときだけ。理由は ci.yml 冒頭コメントを正本とする（#1491）。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# 既定を読み取りだけに絞る。本 repo で `permissions:` を宣言するワークフローはこれが初出で、
+# repo の既定は write だが、**Issue を書くワークフローだからこそ**必要な権限だけを明示する。
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+
+      # doggies を install しない（dep_scan.py / gen_sbom.py は標準ライブラリだけで動く）。
+      # 依存解決の失敗を「脆弱性が出た」と区別できない偽アラームにしないため。tomllib を使うので
+      # python 3.11+ が要るが、ubuntu-latest 同梱の python3 が 3.12 系なので setup-python は置かない
+      # （canary と同じ判断）。
+      - name: Install pip-audit
+        run: pipx install pip-audit
+
+      # Python の走査対象は uv.lock 全体ではなく **SBOM の出荷集合**（root dependencies の推移閉包、
+      # extra なし）。その定義は gen_sbom._shipped_python_packages() にしかないので、
+      # emit-requirements に書き出させて pip-audit へ渡す（同じ関数を呼ぶので SBOM とずれない）。
+      #
+      # --disable-pip + --no-deps: pip-audit の requirements source は既定で venv を作って
+      # 実際に install してから走査する。それをやると openai-codex（git source、rust ビルド）を
+      # 毎週ビルドすることになるうえ、install の失敗が「脆弱性が出た」と区別できなくなる。
+      # この 2 つのフラグで「渡した pin をそのまま当てる」経路に入る。
+      # --vulnerability-service osv: registry に無い名前（git source の openai-codex）でも
+      # 落ちずに「該当なし」を返させるため。
+      #
+      # 出荷集合は uv.lock の resolution fork で同名の版違いを持ちうる（onnxruntime の win32 / 他）。
+      # pip-audit は 1 ファイルに同名が 2 行あると走査せずに終了するので、emit-requirements が
+      # 同名が 1 行だけの requirements-<i>.txt に分け、ここはファイルごとに回す（#2297）。
+      # 対の .json が欠ければ report が赤にする。
+      - name: Audit pypi (uv.lock の出荷集合)
+        run: |
+          python3 scripts/dep_scan.py emit-requirements --out-dir "$RUNNER_TEMP/pypi"
+          for req in "$RUNNER_TEMP"/pypi/requirements-*.txt; do
+            pip-audit --no-deps --disable-pip \
+              -r "$req" \
+              --vulnerability-service osv \
+              -f json > "${req%.txt}.json" || true
+          done
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26.13.1"
+
+      # desktop は dev 除外（vite が dist/ へ載せるのは prod のみ）。この正本は
+      # dep_scan.py の SOURCES（`Source.audit_flags`）で、ここの引数がそれと一致することは
+      # tests/scripts/test_dep_scan.py が検査する（yaml と Python が別々に持って片方だけ
+      # 直る、を防ぐため）。
+      # node_modules は install しない（npm audit は package-lock.json だけで走る。実測済み）。
+      - name: Audit npm (desktop, dev 除外)
+        working-directory: desktop
+        run: npm audit --omit=dev --json > "$RUNNER_TEMP/npm-desktop.json" || true
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # cargo-audit はビルドして調達する（週 1 なので数分は許容できる）。3rd-party action を
+      # 増やさないほうが憲章 3 に合う。速度が問題になったら install action の導入を検討する。
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit cargo (desktop/src-tauri)
+        run: cargo audit --json --file desktop/src-tauri/Cargo.lock > "$RUNNER_TEMP/cargo-audit.json" || true
+
+      # 起票するのは schedule のときと、workflow_dispatch で明示的に指示されたときだけ。
+      # pull_request（自己検査）は常に dry-run で、UAT や動作確認が本番 Issue を汚さないようにする。
+      - name: Report (and file issues on schedule)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FILE_ISSUES: ${{ github.event_name == 'schedule' || github.event.inputs.file_issues == 'true' }}
+        run: |
+          args=(
+            --pip-audit-dir "$RUNNER_TEMP/pypi"
+            --npm-audit "desktop=$RUNNER_TEMP/npm-desktop.json"
+            --cargo-audit "$RUNNER_TEMP/cargo-audit.json"
+          )
+          if [ "$FILE_ISSUES" = "true" ]; then
+            args+=(--file-issues)
+          fi
+          python3 scripts/dep_scan.py report "${args[@]}"
+
+  # 誰も見ない定期実行は無いのと同じ。通知の正本は .github/actions/notify-slack-failure（#1489）。
+  # PR の赤は起票者が PR 画面で気づくので除外する。ここに流れるのは「発見」ではなく
+  # 「走査そのものが壊れた」だけである（意思決定 2）。
+  notify:
+    runs-on: ubuntu-latest
+    needs: [scan]
+    if: failure() && github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/notify-slack-failure
+        with:
+          needs: ${{ toJSON(needs) }}
+          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          slack-channel: ${{ vars.SLACK_CHANNEL_CI }}

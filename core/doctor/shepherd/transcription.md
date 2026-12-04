@@ -1,0 +1,34 @@
+### 会議後の全文認識（#2484）
+
+- `file_transcription_resumed`: 音声と認識条件が一致する処理済み区間を再利用した。
+  `identity` と `start_frame` / `end_frame` で再開位置を追う。
+- `file_transcription_interval_failed`: 認識できなかった区間。原音は残り、次回に再試行する。
+- `file_transcription_finalized`: `complete=false` は途中稿であり、最終稿を更新しない。
+  途中稿はセッションの `transcription/<identity>/partial.txt` に残る。
+- `file_transcription_unfinished{identity, interval, file, recognizer, decision, run_id, pid, started_at}`（level warn、#3170）:
+  doggies の処理の中に読み込む手段（transcribe.cpp）は、区間を処理する前に「始めた印」を
+  `transcription/<identity>/<区間>.<手段>.started` に置き、試し終われば消す。この記録は、印が残っていた区間で、
+  前回その手段が終わらなかった（doggies ごと落ちたか、中断・スリープ後の再起動・desktop の終了で
+  外から止められた）ことを示す。飛ばす手段は印のファイル名（`file`）で決め、中身は `run_id`・`pid`・`started_at` の
+  表示にだけ使う（中身が読めなくても判断は変わらない。読めなかったことは `file_transcription_mark_failed` に残り、
+  候補に無い手段の印で中身も読めなければ `recognizer: null`）。
+  `decision` がこの run での扱い: `skipped` = その区間だけその手段を飛ばして次の手段で処理した（区間の記録の
+  `skipped` に並ぶ）/ `retried` = 印のある手段を除くと、そろっている手段（`file_transcription_recognizers` の
+  `unready` に無いもの）が残らないので、飛ばさずにその手段をもう一度試した（区間の記録の `skipped` は空。
+  代わりが無く、その区間で必ず落ちるなら、実行のたびに同じ区間で落ちる。そのときは同じ区間・同じ手段の
+  `retried` が run ごとに並ぶ）/ `not_candidate` = いまの候補に無い手段の印（古い印など）で、判断に使わなかった /
+  `result_saved` = 区間の結果は保存済みで、使い回して印を消した。
+  `retry_enabled`（#3292）= 飛ばした後に代替手段も失敗したため、その区間で飛ばした手段の印を解除した。
+  次の実行で通常の順位で試す。同一実行内で試し直さない。本当にクラッシュする区間では、クラッシュと
+  代替失敗・印解除が交互になることを許容する。解除に失敗した場合は `retry_enabled` は出ず、
+  `file_transcription_mark_failed(action=clear)` が残る。正常な空の成功区間は従来どおり結果保存として扱う。
+  `decision` が無い記録は古い版（飛ばした）。
+  `run_id` の run に `post_meeting_aborted` があれば利用者の中断（その手段で固まっていた可能性）、
+  無ければ落ちた可能性が高い。落ちた run の debug ログ（`claude-debug.log`）の末尾に、`[transcribe-cpp]` の行と
+  faulthandler の Python のスタックが残る。印はその区間の結果保存時か、代替も失敗した後の次回再試行準備で消える。
+- `file_transcription_mark_failed{action, file, error_type, error}`（level warn）: 印の書き込み（`write`）・削除（`clear`）・
+  読み取り（`read`）に失敗した。処理は止めない。
+- `post_meeting_transcription_failed` / `post_meeting_partial_input`: 全文認識が未完了。
+  議事録を停止せず、取得済み区間またはライブ転写を使用する。`origin` が入力由来。
+  過去の確定稿は `transcripts/` に保持される。
+- WebRTC の `audio_recording_incomplete`（`source=webrtc`、#2693）は payload で読む。`reason=flush_failed` は退出時に未送信を送り切れなかった（`error` に理由の文面、`unsent_seconds` が欠けた末尾の長さ）。`error_type` があれば flush 自体が返らず Python 側で打ち切った（`TimeoutError` 等）ことを示し、そのときの `unsent_seconds` / `dropped_seconds` は送信口に依存しない `__shepherdAudioStatus` で回収した値（回収もできなければ無い）。`reason=chunks_dropped` は送り切れたが会議中に上限超過で捨てた分がある（`dropped_seconds`。区間は `audio_chunk_dropped` 側）。どちらも `audio-capture.json` の `incomplete` が true になる。

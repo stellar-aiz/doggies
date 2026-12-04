@@ -1,0 +1,393 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		D0661E5A2E00000000000116 /* DoggiesBroadcast.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D0661E5A2E00000000000101 /* DoggiesBroadcast.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		D0661E5A2E00000000000118 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D0661E5A2E00000000000030 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D0661E5A2E00000000000110;
+			remoteInfo = DoggiesBroadcast;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		D0661E5A2E00000000000115 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				D0661E5A2E00000000000116 /* DoggiesBroadcast.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		D0661E5A2E00000000000001 /* Doggies.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Doggies.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		D0661E5A2E00000000000101 /* DoggiesBroadcast.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DoggiesBroadcast.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		D0661E5A2E00000000000002 /* Exceptions for "Doggies" folder in "Doggies" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Doggies.entitlements,
+				Info.plist,
+			);
+			target = D0661E5A2E00000000000010 /* Doggies */;
+		};
+		D0661E5A2E00000000000102 /* Exceptions for "DoggiesBroadcast" folder in "DoggiesBroadcast" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				DoggiesBroadcast.entitlements,
+				Info.plist,
+			);
+			target = D0661E5A2E00000000000110 /* DoggiesBroadcast */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		D0661E5A2E00000000000003 /* Doggies */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				D0661E5A2E00000000000002 /* Exceptions for "Doggies" folder in "Doggies" target */,
+			);
+			path = Doggies;
+			sourceTree = "<group>";
+		};
+		D0661E5A2E00000000000103 /* DoggiesBroadcast */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				D0661E5A2E00000000000102 /* Exceptions for "DoggiesBroadcast" folder in "DoggiesBroadcast" target */,
+			);
+			path = DoggiesBroadcast;
+			sourceTree = "<group>";
+		};
+		D0661E5A2E00000000000104 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		D0661E5A2E00000000000004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D0661E5A2E00000000000114 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		D0661E5A2E00000000000005 = {
+			isa = PBXGroup;
+			children = (
+				D0661E5A2E00000000000003 /* Doggies */,
+				D0661E5A2E00000000000103 /* DoggiesBroadcast */,
+				D0661E5A2E00000000000104 /* Shared */,
+				D0661E5A2E00000000000006 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		D0661E5A2E00000000000006 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				D0661E5A2E00000000000001 /* Doggies.app */,
+				D0661E5A2E00000000000101 /* DoggiesBroadcast.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		D0661E5A2E00000000000010 /* Doggies */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D0661E5A2E00000000000020 /* Build configuration list for PBXNativeTarget "Doggies" */;
+			buildPhases = (
+				D0661E5A2E00000000000011 /* Sources */,
+				D0661E5A2E00000000000004 /* Frameworks */,
+				D0661E5A2E00000000000012 /* Resources */,
+				D0661E5A2E00000000000115 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D0661E5A2E00000000000117 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				D0661E5A2E00000000000003 /* Doggies */,
+				D0661E5A2E00000000000104 /* Shared */,
+			);
+			name = Doggies;
+			packageProductDependencies = (
+			);
+			productName = Doggies;
+			productReference = D0661E5A2E00000000000001 /* Doggies.app */;
+			productType = "com.apple.product-type.application";
+		};
+		D0661E5A2E00000000000110 /* DoggiesBroadcast */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D0661E5A2E00000000000120 /* Build configuration list for PBXNativeTarget "DoggiesBroadcast" */;
+			buildPhases = (
+				D0661E5A2E00000000000111 /* Sources */,
+				D0661E5A2E00000000000114 /* Frameworks */,
+				D0661E5A2E00000000000112 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				D0661E5A2E00000000000103 /* DoggiesBroadcast */,
+				D0661E5A2E00000000000104 /* Shared */,
+			);
+			name = DoggiesBroadcast;
+			packageProductDependencies = (
+			);
+			productName = DoggiesBroadcast;
+			productReference = D0661E5A2E00000000000101 /* DoggiesBroadcast.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		D0661E5A2E00000000000030 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+			};
+			buildConfigurationList = D0661E5A2E00000000000031 /* Build configuration list for PBXProject "Doggies" */;
+			developmentRegion = ja;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				ja,
+				Base,
+			);
+			mainGroup = D0661E5A2E00000000000005;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = D0661E5A2E00000000000006 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				D0661E5A2E00000000000010 /* Doggies */,
+				D0661E5A2E00000000000110 /* DoggiesBroadcast */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		D0661E5A2E00000000000012 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D0661E5A2E00000000000112 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		D0661E5A2E00000000000011 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D0661E5A2E00000000000111 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D0661E5A2E00000000000117 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D0661E5A2E00000000000110 /* DoggiesBroadcast */;
+			targetProxy = D0661E5A2E00000000000118 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		D0661E5A2E00000000000032 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		D0661E5A2E00000000000033 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		D0661E5A2E00000000000021 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Doggies/Doggies.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Doggies/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Doggies;
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "録音した会議を端末の中で文字起こしします。音声は端末の外へ送りません。";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.stellar-aiz.doggies.ios";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		D0661E5A2E00000000000022 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Doggies/Doggies.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Doggies/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Doggies;
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "録音した会議を端末の中で文字起こしします。音声は端末の外へ送りません。";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.stellar-aiz.doggies.ios";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		D0661E5A2E00000000000121 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = DoggiesBroadcast/DoggiesBroadcast.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = DoggiesBroadcast/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Doggies;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.stellar-aiz.doggies.ios.broadcast";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		D0661E5A2E00000000000122 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = DoggiesBroadcast/DoggiesBroadcast.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = DoggiesBroadcast/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Doggies;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.stellar-aiz.doggies.ios.broadcast";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		D0661E5A2E00000000000020 /* Build configuration list for PBXNativeTarget "Doggies" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D0661E5A2E00000000000021 /* Debug */,
+				D0661E5A2E00000000000022 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D0661E5A2E00000000000031 /* Build configuration list for PBXProject "Doggies" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D0661E5A2E00000000000032 /* Debug */,
+				D0661E5A2E00000000000033 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D0661E5A2E00000000000120 /* Build configuration list for PBXNativeTarget "DoggiesBroadcast" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D0661E5A2E00000000000121 /* Debug */,
+				D0661E5A2E00000000000122 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = D0661E5A2E00000000000030 /* Project object */;
+}

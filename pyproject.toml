@@ -1,0 +1,160 @@
+[project]
+name = "doggies"
+version = "0.23.2"
+description = "AI multi-agent consulting framework by Stellar AIZ"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "claude-agent-sdk>=0.2.139",
+    "click>=8.1",
+    "rich>=13.0",
+    "textual>=8.0",
+    "httpx>=0.27",
+    "openpyxl>=3.1",
+    "python-pptx>=1.0.2",
+    "markitdown[pptx]>=0.1.6",  # PPTX テンプレート構造の確認に使う（複数 husky pptx skill）。#877
+    "pandas>=2.2",   # husky run-routine の作業スクリプトが provision 済み前提で import する（SKILL.md の手順）。#1146
+    "numpy>=2.0",    # 同上。#1146
+    "scipy>=1.13",   # 同上。#1146
+    "matplotlib>=3.9",  # 同上。#1146
+    "reportlab>=4.0",
+    "markdown-it-py>=3.0",  # Husky の議事録 PDF が CommonMark 構文木を描画する（自作の行正規表現を廃止）。#2446
+    # Husky の markdown-to-pdf が PDF を検証・画像化する（self-contained wheel。pdfium 同梱）。
+    "pypdfium2>=5.9",
+    # Doberman が Outlook のメール（.msg、OLE の複合ファイル）の項目を読む（#3526）。BSD・純 Python・依存なし。
+    "olefile>=0.47",
+    # Doberman がスキャンした PDF のページと画像のファイルを縮めて JPEG にする（#3560）。python-pptx・reportlab・
+    # matplotlib の依存として既に同梱されている物を、直接使うので明示する（入る部品は変わらない）。
+    "pillow>=10.0",
+    "lxml>=6.1.0",
+    "pyyaml>=6.0",
+    "jsonschema>=4.18",
+    "jpholiday>=0.7",
+    # certifi は httpx 等の transitive 依存だったが、Seatbelt confined の codex へ渡す root CA
+    # bundle の実体として **doggies 自身が import する**ようになったため direct へ昇格する（#1745。
+    # 消費点は services/confinement/seatbelt.py の _codex_ca_bundle_env）。
+    "certifi>=2024.2.2",
+    # shepherd listen のマイク録音（pcm_capture.MicrophoneCapture）。extra に置くと配布物から
+    # 欠ける（#2638）。Windows / macOS の wheel は PortAudio（MIT）を同梱する。
+    "sounddevice>=0.5",
+    # connector 向けの同梱ライブラリ（#2495 D1・#2494）。connector は doggies 同梱の Python で動き、
+    # 自分の依存を持ち込めない（vendoring しない・手製の暗号を書かない）。LINE WORKS connector が
+    # Service Account の JWT を RS256 で署名するのに使う。mcp → pyjwt[crypto] の transitive として
+    # 既に同梱されていたが、偶然に頼らないよう direct に昇格する（SBOM の出荷集合は変わらない）。
+    # 同梱の宣言は scripts/doggies-desktop.spec の CONNECTOR_RUNTIME_MODULES。
+    "cryptography>=46",
+    # 会議後の文字起こしの実行基盤（#3170）。doggies の処理の中に読み込む。extra に置くと配布物から
+    # 欠ける（#2638 と同じ）。native の部品（ggml / miniz / silero_vad）はすべて MIT。pre-1.0 で
+    # native 側と版が一致しないと読み込めないので完全に固定する。wheel が無い環境（Windows ARM 等）で
+    # sdist のビルドに落ちて install 全体が壊れないよう、wheel のある組み合わせに限る。
+    "transcribe-cpp==0.4.2; sys_platform == 'darwin' or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64'))",
+    # openai-codex は core dependency。pin 当時の cli-bin 0.131.0a4 は manylinux(glibc)
+    # wheel を持たず glibc Linux に install できなかったため marker で除外していたが、
+    # upstream は cli-bin 0.133.0 以降 manylinux_2_17 (x86_64/aarch64) wheel を提供する（#857）。
+    # SDK は PyPI 版が cli-bin を完全 pin する（0.160.0 → cli-bin==0.160.0）。ChatGPT backend は
+    # model ごとに必要な CLI 版を持つので、SDK の版と stage の `models.codex` は同じ PR で更新する
+    # （#2379）。git source は Windows で codex repo の長いパスを checkout できないため使わない。
+    # doggies の Docker は Debian(glibc) なので marker 無しで全プラットフォーム (macOS /
+    # Windows / glibc Linux) に install され、--backend codex が Zoom のコンテナ実行を含め
+    # ``make install`` だけで first-class backend として使える。
+    "openai-codex==0.160.0",
+]
+
+[project.scripts]
+doggies = "doggies.cli:cli"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/doggies"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+    "pytest-cov>=6.0",
+    "pytest-xdist>=3.6",
+    "pylint>=3.0",
+    "ruff>=0.10",
+    "pyright>=1.1.390",
+    "pytest-bdd>=9.0",
+]
+browser = [
+    "playwright>=1.40",
+    "websockets>=12.0",
+]
+faster-whisper = [
+    "faster-whisper>=1.0",
+]
+# desktop app（./desktop/、epic #937 S3）向け単一実行物ビルド専用。browser /
+# faster-whisper を含めない環境でビルドすることで、資料作成系のコア
+# だけの self-contained バイナリを作る（#947）。
+build = [
+    "pyinstaller>=6.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+# #2117: 全スイートを既定で並列化する。10 コア実測で直列 84.8 秒 → 並列 24.0 秒、coverage 込みの
+# pre-push は 88.6 秒 → 27.8 秒。pre-push.sh は push のたびに全体スイートを回すので、この差は
+# コミット単位で繰り返し効く。
+#
+# `--dist loadfile` が保証するのは「**同一ファイル内の**テストは必ず同一 worker に載る」ことだけ
+# である。ファイルをまたぐ直列化はしない（`tests/services/confinement/` を対象に回せば
+# test_canary.py と test_seatbelt.py は別 worker で同時に走る）。したがって、プロセス単位でしか
+# 存在できない外部資源（単一インスタンスの GUI ツール・固定パスの IPC・OS のグローバル状態）を
+# 実際に掴むテストを書くときは、**それらを 1 ファイルに収めるか、資源そのものにプロセス間ロックを
+# 張る**こと。分散方式だけに頼ると、ファイルを分割した瞬間に黙って壊れる。
+#
+# 既定の `--dist load` ではなく loadfile を選ぶのは、この file 単位のまとまりが上の「1 ファイルに
+# 収める」を効かせる前提だからで、実測では load より速くもある（26.3 秒 → 24.0 秒）。
+#
+# 直列に戻したいときは `-n0`（`uv run pytest tests/foo.py -n0 -s` 等）。xdist 配下では
+# `-s` も pdb も効かないので、対話デバッグのときは必ず付けること。単一ファイルだけを回すときは
+# worker 起動ぶん `-n0` の方が速い（実測 0.84 秒 → 0.19 秒）。
+addopts = "-n auto --dist loadfile"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+# core/skills/ の scripts は LLM が読んで実行する skill 資産であり Python パッケージではないので、
+# 整形・lint の対象外に置く。Consulting Slides（#2890）は提供版を差し替えで更新する資産なので、
+# 提供版との差分を小さく保つため同じく対象外にする。
+exclude = ["core/skills/**/scripts/*.py", "core/skills/husky/basic/consulting-slides/**"]
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "C90"]
+
+[tool.ruff.lint.mccabe]
+# ruff default は 10。コミュニティ標準も 10〜15。
+# 旧設定の 5 は突出して厳しく、`# noqa: C901` の蓄積（27 箇所）を生む主因だった。
+# 10 に揃えたうえで、それを超える本当に高複雑度な関数は個別に noqa + 理由コメントで明示する。
+max-complexity = 10
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.pylint.format]
+max-module-lines = 1100
+
+[tool.pyright]
+# #636: property を () で呼ぶ等の型エラー（#635 の 'str' object is not callable）を
+# 静的に検出するゲート。pylint の not-callable は property の戻り型を推論できず
+# すり抜けたため、推論能力のある pyright を basic モードで全面採用する。
+# pythonPlatform は macOS 固定（開発の主環境）。openai-codex を含む全 wheel が揃う
+# macOS で型解決する（#857 で codex は glibc Linux でも install されるようになった）。
+# tests/ はここに含めない（0 errors を要求すると壊れる）が、#1666 で放置されていたわけ
+# ではなくなった: scripts/check_pyright_baseline.py が `pyright tests` を別途 CLI 起動し
+# （include= を明示ターゲットでバイパスする）、tests/pyright_baseline.json のファイル単位
+# ベースラインと突き合わせる。この include はあくまで「pyright を素で叩いたときの既定
+# スコープ」であって、CI の型検査対象の全体像ではない。
+include = ["src/doggies"]
+pythonVersion = "3.12"
+pythonPlatform = "Darwin"
+typeCheckingMode = "basic"

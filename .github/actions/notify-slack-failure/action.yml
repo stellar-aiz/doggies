@@ -1,0 +1,51 @@
+name: Notify Slack on failure
+description: 失敗した job を Slack へ通知する。main への push では「main is RED」として PR の赤と区別する（#1489）。
+
+# 通知を 1 箇所へ寄せるための composite action（#1489）。ci.yml / desktop-ci.yml /
+# schnauzer-vendor.yml が同じ文面ロジックを使う。各ワークフローへ curl ブロックを複製すると、
+# イベント分岐という自明でないロジックが 3 箇所に散って必ず drift する。
+#
+# 呼び出し側は「自分の job 集合（toJSON(needs)）」を渡すだけでよい。失敗 job の抽出は
+# build-payload.sh が行うので、job を増やしても通知側の改修は要らない。
+inputs:
+  needs:
+    description: 呼び出し側の toJSON(needs)。result == "failure" の job 名を抽出して通知に載せる
+    required: true
+  slack-bot-token:
+    description: Slack bot token。composite action は secrets を直接読めないため呼び出し側から渡す
+    required: true
+  slack-channel:
+    description: 通知先の Slack チャンネル ID。リポジトリの変数（vars）から呼び出し側が渡す
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Post failure to Slack
+      shell: bash
+      env:
+        WORKFLOW: ${{ github.workflow }}
+        NEEDS_JSON: ${{ inputs.needs }}
+        # 通知先はリポジトリの変数で決める（呼び出し側が inputs.slack-channel で渡す）。
+        SLACK_CHANNEL: ${{ inputs.slack-channel }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        RUN_NUMBER: ${{ github.run_number }}
+        ACTOR: ${{ github.actor }}
+        PR_URL: ${{ github.event.pull_request.html_url }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_TITLE: ${{ github.event.pull_request.title }}
+        COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+        SHA: ${{ github.sha }}
+        REF_NAME: ${{ github.ref_name }}
+      run: |
+        payload=$("${{ github.action_path }}/build-payload.sh")
+        # DNS / TLS / 接続の失敗も応答に畳み、set -e で止めず warning へ流す。
+        response=$(curl -sS -X POST https://slack.com/api/chat.postMessage \
+          -H "Authorization: Bearer ${{ inputs.slack-bot-token }}" \
+          -H 'Content-Type: application/json; charset=utf-8' \
+          --data-binary @- <<<"$payload") \
+          || response="{\"ok\":false,\"error\":\"curl exit $?\"}"
+        # 通知の失敗で job を落とすと失敗 job 一覧が濁るため warning に留める。ただし
+        # 黙って消えるのが最悪なので、token 失効・channel 変更は必ず可視化する。
+        jq -e '.ok' >/dev/null <<<"$response" \
+          || echo "::warning::Slack notification failed: $(jq -r '.error // "unknown"' <<<"$response")"

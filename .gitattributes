@@ -1,0 +1,11 @@
+# The manifest pins license bytes; Windows checkout must preserve the LF hash.
+src/doggies/fonts/husky/OFL.txt text eol=lf
+# Consulting Slides（#2890）の manifest も license 本文のバイト列を固定する。
+core/skills/husky/basic/consulting-slides/fonts/OFL_*.txt text eol=lf
+core/skills/husky/basic/consulting-slides/icons/LICENSE_lucide.txt text eol=lf
+# 業務フローの作例（#2977）は作り直した HTML とバイト単位で比べるので、Windows でも LF のまま取り出す。
+core/skills/husky/basic/bpmn-flow-chart/assets/examples/** text eol=lf
+# SBOM の第三者ライセンス本文（SOURCES.md が sha256 を固定する）。
+scripts/licenses/*.txt text eol=lf
+# シェルスクリプト（git hook の本体を含む、#3046）。core.autocrlf=true の Windows でも CR で落ちないよう LF で取り出す。
+scripts/*.sh text eol=lf

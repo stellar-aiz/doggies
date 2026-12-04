@@ -1,0 +1,80 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "enables the default permissions",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-start-doberman-chat",
+    "allow-send-doberman-prompt",
+    "allow-list-doberman-jobs",
+    "allow-get-doberman-job",
+    "allow-stop-doberman-turn",
+    "allow-close-doberman-chat",
+    "allow-forget-doberman-chat",
+    "allow-start-husky-chat",
+    "allow-send-husky-prompt",
+    "allow-list-husky-jobs",
+    "allow-get-husky-job",
+    "allow-stop-husky-turn",
+    "allow-close-husky-chat",
+    "allow-open-settings-window",
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:webview:allow-set-webview-zoom",
+    {
+      "identifier": "shell:allow-execute",
+      "allow": [
+        {
+          "name": "exec-doggies",
+          "cmd": "uv",
+          "args": true,
+          "sidecar": false
+        }
+      ]
+    },
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [
+        {
+          "name": "exec-doggies",
+          "cmd": "uv",
+          "args": true,
+          "sidecar": false
+        }
+      ]
+    },
+    "dialog:allow-open",
+    "allow-notification-status",
+    "allow-notification-send",
+    "allow-notification-withdraw",
+    "opener:allow-reveal-item-in-dir",
+    "allow-secret-exists",
+    "allow-save-secret",
+    "allow-delete-secret",
+    "allow-resolve-secret-env",
+    "allow-resolve-fixture-home-env",
+    "allow-register-listen-session",
+    "allow-unregister-listen-session",
+    "allow-kill-process-tree",
+    "allow-terminate-process",
+    "allow-read-project-file",
+    "allow-project-entry-exists",
+    "allow-show-project-entry",
+    "allow-read-project-file-for-edit",
+    "allow-read-project-image",
+    "allow-read-project-preview",
+    "allow-open-project-file",
+    "allow-read-project-pdf",
+    "allow-list-project-dir",
+    "allow-write-project-file",
+    "allow-import-chat-attachment",
+    "allow-canonicalize-project-dir",
+    "allow-open-project-folder",
+    "allow-check-url-reachable",
+    "allow-app-log-dir",
+    "allow-app-log-write",
+    "shell:allow-stdin-write"
+  ]
+}

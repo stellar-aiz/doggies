@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Tauri が tauri.conf.json5 と同じディレクトリの Info.plist を生成 .app の Info.plist へ merge する。
+
+  NSMicrophoneUsageDescription（#2190）: shepherd listen の whisper-stream / 録音は desktop の子
+  プロセスとして動き、macOS TCC はマイク要求の責任主体を doggies-desktop.app に帰属させる。
+  このキーが無いと TCC は許可ダイアログを出さずに拒否し、listen は無音のまま走り続ける。
+  配布物に残っていることは scripts/verify-macos-signature.sh が Draft Release 前に検査する。
+-->
+<plist version="1.0">
+<dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Shepherd が会議の音声を文字起こしし、議事録を作成するためにマイクを使用します。</string>
+</dict>
+</plist>

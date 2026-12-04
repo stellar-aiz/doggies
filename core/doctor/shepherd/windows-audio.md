@@ -1,0 +1,88 @@
+### Windows の PC 音声（Rust の systap、#2493）
+
+Windows の `remote.wav` は、packet を QPC 時刻で壁時計上に置き、何も届かなかった間を無音で埋めて保存する。
+「音が無かった」と「音を失った」は別の行で残り、`remote` の `incomplete=true` は後者だけで立つ。
+
+- `audio_capture_diagnostic`（`source=remote`）の `[systap:device] selected role=Communications id=… name=…` は、
+  この収音で最初に開いた再生先。PC 音声の保存は Windows の通話用の既定先を録る（#3509。それより前の run は
+  `role=Console` で通常用の既定先を録っていた）。`id_error` / `name_error` は取得失敗で、録音の失敗を意味しない。
+  起動時の `default role=Console|Communications id=…` は Windows の通常用・通話用の既定先。
+  `default_query_failed` と `monitor_error` は既定先の監視に失敗したことを示す。
+  起動時に ID を取得できず、その後取得できた場合は `default_observed` に現在の ID が載る。
+- `default_changed role=… old_id=… new_id=… at_unix=…` は収音中に Windows の既定先が変わった
+  記録。`at_unix` は変更を観測した時刻（照会間隔は約1秒）。同じ役割・同じ ID のままなら繰り返し記録しない。
+  `role=Communications` の変更なら、収音先はその機器へ移る（次の `switched`）。`role=Console` だけの変更では移らない。
+- `[systap:device] switched role=Communications old_id=… new_id=… name=… rate=R stream_rate=S changed_at_unix=… opened_at_unix=… missed_secs=…`
+  → 収音先を通話用の新しい既定先へ移した（#3509）。新しい機器を開いてから古い機器を止め、古い機器に溜まっていた
+  音を読み切ってから閉じる（#3520）。古い機器は約 100 ms ぶん溜められるので、開くのがそれ以内なら古い機器の音は
+  失わない。超えた分は古い機器の行（`[systap] dropped` や discontinuity）に出る。`rate` は新しい機器の
+  サンプルレートで、`stream_rate`（録り始めのレート）と違えば変換して同じ `remote.wav` に続ける
+  （隙間の行の `device_position` / `device_skip_frames` も録り始めのレートで数える）。
+  `missed_secs` は変更を観測してから新しい機器を開くまでの秒数で、その間に新しい機器から出た音は録れていない
+  （実際の変更は観測より最大約1秒前なので、その分長いことがある）。移った直後の隙間は
+  `[systap:idle]`（音が無かった）として無音で埋まり、録音を不完全にしない。
+  `buffer fallback` の行は、移った先の機器が大きい buffer を断ったときに `switched` の後に 1 回だけ出る。
+- `[systap:device] invalidated id=… reason=… at_unix=…`
+  → 録っていた機器が無くなった（ヘッドセットを外した等。`AUDCLNT_E_DEVICE_INVALIDATED`、#3520）。音を失ったのではない
+  ので録音を不完全にしない。その場で通話用の既定先を問い直し（約 0.2 秒おき）、別の機器になっていれば `switched`
+  で移る。このときの `changed_at_unix` は機器が無くなった時刻で、`missed_secs` は無くなってから移るまでの秒数。
+- `[systap:device] switch_failed role=Communications current_id=… target_id=… reason=… at_unix=…`
+  → 通話用の新しい既定先を開けず、元の機器を録り続けている。同じ機器への失敗は 1 回だけ記録し、開き直す間隔は
+  2 秒から失敗のたびに倍になり最大 60 秒（#3520。開く処理は録音の読み取りと同じスレッドで動くため）。
+  後に `switched` が出れば移れた。出ないまま終わった run では、その機器から出た音は録れていない。
+- 収音先が移らないまま `remote` の `audio_input_status` が来ない（画面の「入力待ち」）なら、会議アプリが
+  通話用の既定先と別の機器へ出している可能性がある。Teams 側のスピーカー設定はログに残らないので、
+  その経路と原因は未確定として報告する。
+
+- 音が無かった（不完全にしない）:
+  - `[systap:idle] no audio for Xs before a packet, filled with N silent frames, waited_ms=W device_skip_frames=M (…)`
+    → 取り込みが gap の半分以上を engine の合図待ちで過ごした（engine が何も渡さなかった）。何も再生していない間
+    （ループバックは packet を渡さない）と、再生を始めた瞬間に engine がループバックを約 0.2 s 止めた間がこれ。
+    集計は `timeline … no_audio_gaps=…`。
+  - `[systap:stats] discontinuity device_position=… …` → engine の discontinuity の印。録音開始の最初の packet
+    （`device_position=0`）と、ループバックが再び動き出すときに毎回付く。印だけでは失ったとは言えないので、
+    失ったかどうかは下の `dropped` の行で決まる。
+- 音を失った（不完全にする）:
+  - `[systap] dropped: Xs of audio did not reach the capture loop before a packet, filled with N silent frames,
+    waited_ms=W device_skip_frames=M (…)` → 取り込みが読み続けていたのに、engine が数えた音が届かなかった。
+    中身が無音だったかは分からない。集計は `timeline … gaps=…`。
+    - 0.2 s 未満で `discontinuity=1`、かつ (device_skip_frames + 1056) ÷ 480 が整数 → engine のまとめ書きが
+      22 ms の buffer に入りきらなかった。`[systap:stats] buffer` 行が `actual_frames=4800 (100.0 ms)` なら
+      通常は出ない。出ていれば buffer 行と `buffer fallback` 行を見る。
+    - 式に合わない短いもの（288・672 frames など）→ engine 側の欠落。buffer の大きさでは防げない。
+  - `dropped: capture read failed` / `could not read packet size` → WASAPI の読み出し失敗。
+  - `dropped: writer backlog over …` / `writer backlog drained; N captured frames were sent as silence`
+    → 読み手（Python）が止まって書き出しが滞り（下の `writer stalled`）、その間の実音を無音に置き換えた。
+    置き換えの始まりと終わりに 1 行ずつ。止まったまま停止したときは終わりの行は出ず、`writer resumed at stop` が出る。
+  - `dropped: writer did not drain within 9s (…); END1 not sent` / `could not write PCM to stdout`
+    → 末尾を書き切れなかった。
+- 時刻を推定して置いた（不完全にしない。音の中身は書かれているが、位置が確かでない）:
+  - `[systap:timing] packet without a usable time` / `packet time Xs behind the track` /
+    `packet time Xs ahead of the track, too far to fill` → 使える時刻が無い・トラックより前の時刻・
+    3 時間を超える先の時刻の packet を、直前の続きに置いた。集計は `timeline … timing_anomalies=…`。
+    QPC は戻らないので通常は出ない（これまでの録音では 0 件）。続けて出ていれば時計の対応
+    （`calibration`）か engine の時刻を疑う。
+- 古い systap（この区別が入る前）は、無再生の区間の埋めも `dropped: gap of …`、印も
+  `the capture buffer overran …` と書き、どちらも不完全にしていた。その録音の `incomplete` は当てにしない。
+- 統計の行（`[systap:stats] …`。不完全にしない）:
+  - `buffer requested_ms=… actual_frames=…`: 取り込みの buffer。`buffer fallback requested_ms=100.0 retried_ms=0.0 reason=…`
+    は 100 ms を断られて engine の最小（22 ms）で開き直した記録で、上の短い欠落が戻りうる。
+  - `calibration width_ms=…`: QPC と壁時計の対応の幅。
+  - `timeline real_frames=… filled_frames=… gaps=… no_audio_gaps=… timing_anomalies=… lead_ms=…`:
+    停止時の配置の集計。`gaps` が音を失った gap、`no_audio_gaps` が音が無かった gap の数。
+  - `capture packets=… max_busy_ms=…`: 取り込みスレッドが WASAPI から離れた最長。
+  - `waits signaled=… timeouts=… failed=… slept_ms=… max_read_gap_ms=…` と `resume …`: 待ちと読み出しの間隔。
+    `failed` が多い・`slept_ms` が大きいときは待ちそのものの失敗を疑う。
+  - `writer stalled queued_messages=… backlog_frames=… (limits … messages, … frames); …` と
+    `writer resumed [at stop] after_ms=… deferred_frames=… replaced_frames=…`: 書き出しの滞り（#2744）の始まりと終わり。
+    読み手が止まり、書き出し待ちが上限（実音 120 s 分か、その 10 ms packet の 2 倍の 24,000 メッセージ）に達すると
+    `stalled` になり、次に実音が収まるまで何も行列に積まない。その間の無音（実音を置き換えた分と埋め）は
+    1 本にまとめて持ち（`deferred_frames`）、終わりに 1 メッセージで積む。無音だけでは終わらない。
+    `replaced_frames=0` なら音は失われていない（無音だけが遅れた）。0 でなければ上の `dropped` の行も出ている。
+  - `write frames=… write_ms=… lag_ms=…`（10 ms 以上かかった書き出しだけ）と
+    `writer finished=ended|writer_failed|timed_out … replaced_frames=… unsent_frames=… max_queue_messages=…
+    stalls=… max_deferred_frames=…`: 書き出しの集計。`replaced_frames` / `unsent_frames` が 0 でなければ実音が失われている。
+    `max_queue_messages` は書き出し待ちの行列の最大メッセージ数（上限 24,000。停止時に 1 だけ超えうる）。
+    `stalls` は滞った回数、`max_deferred_frames` は滞った間にまとめて持った無音の最大の長さ。
+- #3185 より前の run で会議中の文字起こしが ON のとき、文字起こし用 systap の stderr は RunLog に残らない（起動失敗時の末尾だけ）。
+  `buffer fallback` などはこの経路では見えないので、保存用（`systap-pcm`）の行で判断する。

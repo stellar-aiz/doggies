@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 題材の一言タイトル -->
+<title>タイトル</title>
+<style>
+  /* ==== 共通（parts.html に同じ写しがある。変えるときは両方） ==== */
+  /* デザイントークン。--accent は「正・推奨」、--danger は「問題・消失」、
+     --warn は「注意・仮説」、--blue は「中立の区別」。役割の対は崩さない。 */
+  :root {
+    --paper: #FBFAF6; --ink: #22282C; --muted: #626C71; --line: #D9DCD5;
+    --surface: #F1F1EA; --code-bg: #EDEEE7;
+    --accent: #0E6E56; --accent-soft: #E1EFE9;
+    --danger: #BE3E3A; --danger-soft: #F6E5E3;
+    --warn: #A86A12; --warn-soft: #F5ECDA;
+    --blue: #2C5F8A; --blue-soft: #E2EBF3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #191D1F; --ink: #E8E8E2; --muted: #9BA5A8; --line: #3A4144;
+      --surface: #22282B; --code-bg: #262C2F;
+      --accent: #4DB795; --accent-soft: #1E3730;
+      --danger: #E0736F; --danger-soft: #3D2624;
+      --warn: #D9A04A; --warn-soft: #3A2E1C;
+      --blue: #7FAED6; --blue-soft: #1F2E3B;
+    }
+  }
+  :root[data-theme="dark"] {
+    --paper: #191D1F; --ink: #E8E8E2; --muted: #9BA5A8; --line: #3A4144;
+    --surface: #22282B; --code-bg: #262C2F;
+    --accent: #4DB795; --accent-soft: #1E3730;
+    --danger: #E0736F; --danger-soft: #3D2624;
+    --warn: #D9A04A; --warn-soft: #3A2E1C;
+    --blue: #7FAED6; --blue-soft: #1F2E3B;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    background: var(--paper); color: var(--ink);
+    font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif;
+    font-size: 15px; line-height: 1.8;
+    padding: 48px 16px 72px;
+  }
+  code, .mono {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 0.86em; background: var(--code-bg); padding: 1px 5px;
+  }
+
+  /* 図 1 枚 = figure.fig。問い（.q）と見出し（.h）を図の中に持ち、切り出しても
+     単独で意味が通る。PNG はこの要素ごとに書き出す。 */
+  figure.fig {
+    background: var(--paper); border: 1px solid var(--line);
+    padding: 22px 22px 16px; min-width: 0;
+  }
+  .fig .q { font-size: 12px; letter-spacing: .12em; color: var(--accent); font-weight: 700; }
+  .fig .h { font-size: 18px; font-weight: 700; line-height: 1.5; margin: 2px 0 16px; text-wrap: balance; }
+  .fig .src { margin-top: 12px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+  /* 広い SVG はこの枠の中だけで横スクロールする（ページ全体は動かさない） */
+  .fig .scroll { overflow-x: auto; }
+  .fig .scroll > svg { display: block; width: 100%; min-width: 520px; height: auto; }
+  svg text { font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  svg text:where(:not([fill])) { fill: var(--ink); }  /* fill 属性の色を CSS で潰さない */
+  svg .mut { fill: var(--muted); }
+  svg .box { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
+  svg .box-acc { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
+  svg .box-dng { fill: var(--danger-soft); stroke: var(--danger); stroke-width: 1.5; }
+  svg .edge { stroke: var(--muted); stroke-width: 2; fill: none; }
+  svg .edge-acc { stroke: var(--accent); stroke-width: 2.5; fill: none; }
+  svg .edge-dng { stroke: var(--danger); stroke-width: 2; fill: none; }
+  /* ==== 共通ここまで ==== */
+
+  main { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 48px; }
+
+  /* ---- 頭 ---- */
+  header { border-bottom: 2px solid var(--ink); padding-bottom: 24px; }
+  .purpose {
+    display: inline-block; background: var(--accent); color: var(--paper);
+    font-weight: 700; font-size: 13px; padding: 3px 10px; margin-bottom: 14px;
+  }
+  .eyebrow { font-size: 12px; letter-spacing: .12em; color: var(--muted); font-weight: 600; margin-bottom: 8px; }
+  h1 { font-size: clamp(22px, 5vw, 32px); line-height: 1.4; font-weight: 700; text-wrap: balance; margin-bottom: 12px; }
+  .lede { color: var(--muted); max-width: 42em; }
+  .meta { font-size: 13px; color: var(--muted); margin-top: 8px; }
+
+  /* ---- 胴・締めの節 ---- */
+  section > .sec-head {
+    display: flex; align-items: baseline; gap: 12px;
+    border-bottom: 1px solid var(--line); padding-bottom: 8px; margin-bottom: 18px;
+  }
+  .sec-no { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; color: var(--accent); font-weight: 700; }
+  h2 { font-size: 19px; font-weight: 700; line-height: 1.5; }
+
+  /* ---- 締めのリスト（判断してほしいこと・意見がほしい問い） ---- */
+  ol.asks { padding-left: 0; list-style: none; counter-reset: ask; display: flex; flex-direction: column; gap: 12px; }
+  ol.asks li {
+    counter-increment: ask; position: relative;
+    border: 1px solid var(--line); background: var(--paper);
+    padding: 12px 16px 12px 50px;
+  }
+  ol.asks li::before {
+    content: counter(ask); position: absolute; left: 16px; top: 13px;
+    width: 22px; height: 22px; background: var(--accent); color: var(--paper);
+    font: 700 12px/22px ui-monospace, "SF Mono", Menlo, monospace; text-align: center;
+  }
+  ol.asks b { display: block; margin-bottom: 2px; }
+  ol.asks .detail { font-size: 13px; color: var(--muted); display: block; }
+  /* 成立条件・未確認のこと（決めてもらうの締めに必須） */
+  ol.asks li.cond { background: var(--warn-soft); border-color: var(--warn); }
+  ol.asks li.cond::before { content: "!"; background: var(--warn); }
+
+  /* ---- 参照フッタ（締めの後に置けるのはこれだけ。図は置かない） ---- */
+  footer { border-top: 1px solid var(--line); padding-top: 16px; font-size: 12px; color: var(--muted); line-height: 2; }
+</style>
+</head>
+<body>
+<main>
+
+<!-- ============ 頭 ============
+     目的バッジは 3 型のどれか 1 つ。中身は SKILL.md の頭・締めの表に従う
+     （下は「決めてもらう」の例。.meta は判断の期限で、他の目的では外す）。 -->
+<header>
+  <div class="purpose">この図解の目的：決めてもらう</div>
+  <div class="eyebrow">題材の出どころ（議論・Issue 名など）</div>
+  <h1>推奨：結論を一文で書く</h1>
+  <p class="lede">何をどう判断してほしいかを 1〜2 文で。下の図が答える問いの並びを一言添える。</p>
+  <p class="meta">判断の期限：いつまでか（無ければ「特になし」）</p>
+</header>
+
+<!-- ============ 胴（図 2〜4 枚） ============
+     1 節 = 1 問い = figure.fig 1 枚。h2 はその問い。前の図で生まれた疑問に次の図が答える順。
+     部品は parts.html から写し、id を f<n>-<スラッグ> に、marker の id もそれに合わせて付け替える。 -->
+<section>
+  <div class="sec-head"><span class="sec-no">1</span><h2>この図が答える問い</h2></div>
+  <figure class="fig" id="f1-slug">
+    <div class="q">部品名 ─ 部品が答える問い</div>
+    <div class="h">この図の答えを一文で</div>
+    <!-- parts.html の部品の中身をここに貼る -->
+    <div class="src">出典・事実と仮説の区別（必要なときだけ）</div>
+  </figure>
+</section>
+
+<!-- ============ 締め ============
+     「決めてもらう」の例。li.cond（成立条件・未確認のこと）はこの目的で必須。
+     「一緒に考える」は見出しを「意見がほしいこと」にして li.cond を外す。
+     「分かってもらう」はこの節ごと置かない。 -->
+<section>
+  <div class="sec-head"><span class="sec-no">→</span><h2>判断してほしいこと</h2></div>
+  <ol class="asks">
+    <li><b>判断 1 を問いの形で</b><span class="detail">選択肢と推奨を一行で</span></li>
+    <li><b>判断 2 を問いの形で</b><span class="detail">選択肢と推奨を一行で</span></li>
+    <li class="cond"><b>成立条件・未確認のこと</b><span class="detail">推奨が成り立つ前提 ／ まだ裏取りしていないこと</span></li>
+  </ol>
+</section>
+
+<footer>
+  参照: <span class="mono">path/to/file:123</span> ／ 関連 Issue・PR
+</footer>
+
+</main>
+</body>
+</html>

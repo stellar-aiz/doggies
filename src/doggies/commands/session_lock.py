@@ -1,0 +1,347 @@
+"""Shared session exclusion using persistent OS-owned locks (#1928).
+
+Acquisition is nonblocking and fail-closed. Lock files are never removed or
+replaced; neither PID nor RunLog identity grants ownership. Keep the returned
+handle alive through the last session mutation. Different conversation keys
+never exclude each other. No project or file lock exists.
+
+Windows pins every directory from the project root down with handles denying
+delete sharing, then opens the actual lock entry with OPEN_REPARSE_POINT and
+verifies its attributes. POSIX opens the project root, walks the relative
+chain with openat/O_NOFOLLOW and opens the entry relative to the held
+directory. Nothing above the project root is ever opened: under confinement
+the ancestors are metadata-only (#1544 / #2145). No new dependency or shared
+lock service is involved.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import os
+import re
+import stat
+from collections.abc import Iterator
+from pathlib import Path
+
+from doggies.services.runlog import current_runlog
+
+SESSION_KEY_RE = re.compile(r"sk1-[0-9a-f]{32}\Z")
+
+
+class SessionLockError(RuntimeError):
+    """The requested authority could not be acquired safely."""
+
+
+class SessionBusy(SessionLockError):
+    """Another OS handle owns this session lock."""
+
+
+def _diagnostic(reason: str, name: str, exc: BaseException | None = None) -> None:
+    log = current_runlog()
+    if log is not None:
+        log.event_sync(
+            "resource",
+            stage="session",
+            component="session_lock",
+            reason=reason,
+            lock_name=name,
+            error_type=type(exc).__name__ if exc else None,
+            errno=getattr(exc, "errno", None),
+            winerror=getattr(exc, "winerror", None),
+        )
+
+
+def validate_session_key(value: object) -> str:
+    if not isinstance(value, str) or not SESSION_KEY_RE.fullmatch(value):
+        raise SessionLockError("invalid_session_key")
+    return value
+
+
+def _component(value: str) -> None:
+    if value in ("", ".", "..") or value.endswith((".", " ")) or ":" in value:
+        raise SessionLockError("path_alias")
+
+
+def _windows_open(path: Path, *, directory: bool, create: bool = True) -> int:
+    """Return a CRT fd owning a verified native, non-reparse handle."""
+    if os.name != "nt":
+        raise SessionLockError("unsupported_windows_handle")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    allow_create = create
+    create_file = kernel.CreateFileW
+    create_file.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create_file.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    close.restype = wintypes.BOOL
+    # FILE_SHARE_READ | FILE_SHARE_WRITE, deliberately no FILE_SHARE_DELETE.
+    handle = create_file(
+        str(path),
+        0x80000000 if directory else 0xC0000000,
+        3,
+        None,
+        3 if directory or not allow_create else 4,
+        0x00200000 | (0x02000000 if directory else 0),
+        None,
+    )
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY if directory else os.O_RDWR)
+    except BaseException:
+        close(handle)
+        raise
+    try:
+        info = os.fstat(fd)
+        if getattr(info, "st_file_attributes", 0) & 0x400:
+            raise SessionLockError("reparse_entry")
+        if directory != stat.S_ISDIR(info.st_mode):
+            raise SessionLockError("unexpected_entry_type")
+        if not directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
+            raise SessionLockError("aliased_lock_entry")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _pin_refused(operation: str, root: Path, target: Path, exc: OSError) -> None:
+    """Name the refused directory operation before the OSError propagates (#2145).
+
+    ``FileNotFoundError`` is an expected absence for non-creating callers
+    (``read_document`` → ``None``), not a
+    refusal, so it is not recorded. Everything else (EPERM from a sandbox
+    profile, ELOOP from an alias, EACCES) is what ``doctor`` needs to see by
+    name: which path, which operation, which errno. The path is project
+    relative, so no tenant path leaks into the RunLog.
+    """
+    if isinstance(exc, FileNotFoundError):
+        return
+    log = current_runlog()
+    if log is not None:
+        try:
+            shown = str(target.relative_to(root)) if target != root else "."
+        except ValueError:  # pragma: no cover - target is always root or below
+            shown = "?"
+        log.event_sync(
+            "resource",
+            stage="session",
+            component="session_lock",
+            reason="directory_pin_refused",
+            operation=operation,
+            path=shown,
+            error_type=type(exc).__name__,
+            errno=exc.errno,
+            winerror=getattr(exc, "winerror", None),
+        )
+
+
+@contextlib.contextmanager
+def pinned_directory(project_dir: Path, relative: Path, *, create: bool = False) -> Iterator[tuple[Path, int]]:
+    """Hold the verified directory chain for a Doberman file operation.
+
+    The caller uses the returned dir_fd for POSIX operations; Windows must use
+    the path while this context holds the project root and every directory
+    below it against rename/replacement. Reject aliases rather than silently
+    following a linked project or subroot.
+
+    The chain starts **at the project root**, never above it (#2145). A confined
+    ``doberman chat`` runs under a profile that grants ancestors of the project
+    ``file-read-metadata`` only (#1544: siblings must not even see names), so
+    ``open(O_DIRECTORY)`` on ``/Users`` is EPERM there while ``stat`` succeeds.
+    Pinning ancestors bought nothing under confinement anyway: the root itself
+    is what the grant fixes. The root is opened with ``O_NOFOLLOW`` (POSIX) /
+    ``OPEN_REPARSE_POINT`` (Windows) so a linked project root is still refused.
+    """
+    if relative.is_absolute() or any(p in (".", "..") for p in relative.parts):
+        raise SessionLockError("invalid_relative_root")
+    root = Path(os.path.abspath(project_dir))
+    handles: list[int] = []
+    try:
+        if os.name not in ("nt", "posix"):
+            raise SessionLockError("unsupported_lock_platform")
+        current = root
+        fd = _open_pinned(root, current, None, None)
+        handles.append(fd)
+        for part in relative.parts:
+            _component(part)
+            current /= part
+            if create:
+                _mkdir_pinned(root, current, part, fd)
+            fd = _open_pinned(root, current, part, fd)
+            handles.append(fd)
+        yield current, fd
+    finally:
+        for fd in reversed(handles):
+            os.close(fd)
+
+
+def _open_pinned(root: Path, current: Path, part: str | None, dir_fd: int | None) -> int:
+    """Open one directory of the chain; ``part is None`` opens the project root itself."""
+    try:
+        if os.name == "nt":
+            return _windows_open(current, directory=True)
+        if part is None:
+            return os.open(current, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        return os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except OSError as exc:
+        _pin_refused("open_directory", root, current, exc)
+        raise
+
+
+def _mkdir_pinned(root: Path, current: Path, part: str, dir_fd: int) -> None:
+    try:
+        if os.name == "nt":
+            current.mkdir()
+        else:
+            os.mkdir(part, mode=0o700, dir_fd=dir_fd)
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        _pin_refused("mkdir", root, current, exc)
+        raise
+
+
+class SessionLock:
+    """Opaque lock owner. Releasing an already released handle is harmless."""
+
+    def __init__(self, fd: int, directories: contextlib.ExitStack, name: str) -> None:
+        self._fd: int | None = fd
+        self._directories = directories
+        self._name = name
+
+    def release(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            # Closing the unique owner fd unlocks on both supported platforms.
+            os.close(fd)
+        finally:
+            self._directories.close()
+            _diagnostic("lock_released", self._name)
+
+    def __enter__(self) -> SessionLock:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
+def _acquire(project_dir: Path, name: str, lock_reldir: Path) -> SessionLock:
+    stack = contextlib.ExitStack()
+    fd: int | None = None
+    try:
+        directory, dir_fd = stack.enter_context(pinned_directory(project_dir, lock_reldir, create=True))
+        if os.name == "nt":
+            import msvcrt
+
+            fd = _windows_open(directory / name, directory=False, create=True)
+            # Windows byte-range locks may cover bytes beyond EOF; no write is
+            # needed, even for a newly created empty persistent lock file.
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                if exc.errno in (errno.EAGAIN, errno.EACCES):
+                    raise SessionBusy("lock_busy_or_access_denied") from exc
+                raise
+        else:
+            import fcntl
+
+            flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CREAT
+            try:
+                fd = os.open(name, flags, 0o600, dir_fd=dir_fd)
+            except FileNotFoundError:
+                # macOS: two processes creating the same entry with openat(O_CREAT | O_NOFOLLOW)
+                # at once can make the loser's lookup fail with ENOENT instead of opening the
+                # file the winner just created (measured 2026-11-01, #2893). The entry exists
+                # now, so one more open suffices; a second ENOENT is a real failure.
+                fd = os.open(name, flags, 0o600, dir_fd=dir_fd)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise SessionLockError("aliased_lock_entry")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise SessionBusy("lock_busy") from exc
+        _diagnostic("lock_acquired", name)
+        return SessionLock(fd, stack, name)
+    except BaseException as exc:
+        if fd is not None:
+            os.close(fd)
+        stack.close()
+        _diagnostic("lock_refused", name, exc.__cause__ or exc)
+        if isinstance(exc, OSError):
+            raise SessionLockError(f"lock_io_failure:{type(exc).__name__}") from exc
+        raise
+
+
+# dog -> (key pattern, lock directory). The module owns this mapping so a caller
+# names only its dog and its key; a key that does not match its pattern is refused
+# before any directory is opened. Conversations (husky / doberman) are keyed by
+# ``sk1-…``; shepherd keys a recording session by its ``session_ts`` (#2893).
+# 会話のロックの置き場 ``session-locks/`` は、会話の名前を chat にした後も変えない（#3461。保存先と同じ扱い）。
+_SESSION_KINDS: dict[str, tuple[re.Pattern[str], Path]] = {
+    "husky": (SESSION_KEY_RE, Path(".doggies/chat/husky/session-locks")),
+    "doberman": (SESSION_KEY_RE, Path(".doggies/chat/doberman/session-locks")),
+    "shepherd": (re.compile(r"[0-9]{8}-[0-9]{6}\Z"), Path(".doggies/shepherd/session-locks")),
+}
+
+
+def acquire_session_lock(project_dir: Path, session_key: str, *, dog: str) -> SessionLock:
+    kind = _SESSION_KINDS.get(dog)
+    if kind is None:
+        raise SessionLockError("invalid_session_dog")
+    pattern, lock_reldir = kind
+    if not isinstance(session_key, str) or not pattern.fullmatch(session_key):
+        raise SessionLockError("invalid_session_key")
+    return _acquire(project_dir, f"{session_key}.lock", lock_reldir)
+
+
+# The _SESSION_KINDS row for a meeting (a recording session keyed by its session_ts).
+_MEETING = "shepherd"
+
+
+def acquire_meeting_lock(project_dir: Path, session_ts: str) -> SessionLock:
+    """Hold the lock of one meeting (``YYYYMMDD-HHMMSS``), nonblocking like ``acquire_session_lock``.
+
+    The dog that processes the meeting and a dog that must not touch it meanwhile take the
+    same lock without naming whose location it is (#3336). Raises SessionBusy / SessionLockError.
+    """
+    return acquire_session_lock(project_dir, session_ts, dog=_MEETING)
+
+
+def meeting_lock_exists(project_dir: Path, session_ts: str) -> bool:
+    """Whether the meeting's lock file exists, without creating it.
+
+    A meeting with no lock file has never been held, so a caller that only needs "is anyone
+    processing it" may skip acquiring (acquiring would create a persistent file; #3205).
+    Existence is not ownership: on True, ``acquire_meeting_lock`` decides busy or not.
+    """
+    pattern, lock_reldir = _SESSION_KINDS[_MEETING]
+    if not isinstance(session_ts, str) or not pattern.fullmatch(session_ts):
+        raise SessionLockError("invalid_session_key")
+    return (Path(project_dir) / lock_reldir / f"{session_ts}.lock").exists()
+
+
+def acquire_context_lock(project_dir: Path) -> SessionLock:
+    """Serialize Doberman context-file compare-and-replace operations."""
+    return _acquire(project_dir, "context-files.lock", Path(".doggies/chat/doberman/session-locks"))
+
+
+def acquire_patrol_lock(project_dir: Path) -> SessionLock:
+    """Hold one project's patrol for the lifetime of the host process."""
+    return _acquire(project_dir, "patrol.lock", Path(".doggies/doberman"))

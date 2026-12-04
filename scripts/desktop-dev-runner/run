@@ -1,0 +1,12 @@
+"""Tauri's Windows runner invokes Python with `run` as its first argument."""
+
+import os
+import runpy
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[2]
+script = root / "scripts" / "desktop-dev-observe.py"
+os.chdir(root / "desktop" / "src-tauri")
+sys.argv = [str(script), *sys.argv]
+runpy.run_path(str(script), run_name="__main__")

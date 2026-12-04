@@ -1,0 +1,771 @@
+{
+  "$comment": "Windows sidecar へ同梱する PortableGit（実体は Git for Windows 由来の MSYS2 ユーザーランド）の正本（#2129）。scripts/gen_sbom.py の生成経路はこのファイルだけを読み、ホストもネットワークも7z も見ない。鍵は PortableGit@<version> なので、同梱の版を上げたら鍵が外れて unresolved に落ちる（黙って古い一覧を出さない）。同梱集合は scripts/portable-git-bundle.txt が正本で、CI の 7z 展開とこのファイルの refresh が同じリストを読む。更新は `python3 scripts/gen_sbom.py --refresh-portable-git`。",
+  "PortableGit@2.55.0.3": {
+    "asset_url": "https://github.com/git-for-windows/git/releases/download/v2.55.0.windows.3/PortableGit-2.55.0.3-64-bit.7z.exe",
+    "archive_sha256": "ab00566336b5472120f9a52d34f2e79c5406535792acb0548001ffd0bd090e5d",
+    "bundle_list": "scripts/portable-git-bundle.txt",
+    "msys_db": {
+      "url": "https://repo.msys2.org/msys/x86_64/msys.db",
+      "fetched": "2026-09-17"
+    },
+    "shipped_files": 576,
+    "shipped_bytes": 26275293,
+    "packages": [
+      {
+        "name": "bash",
+        "version": "5.3.015-1",
+        "licenses": [
+          "GPL-3.0-or-later"
+        ],
+        "license_names": [],
+        "license_source": "msys.db bash-5.3.015-1 %LICENSE%",
+        "files": 3,
+        "size_bytes": 4920518,
+        "source_package": "bash",
+        "source_url": "https://repo.msys2.org/msys/sources/bash-5.3.015-1.src.tar.zst",
+        "source_sha256": "513f485881c94d0bab3ebcb2d1d3b98c19078d4abe26796bc52220db3e65b7af",
+        "has_license_text": false
+      },
+      {
+        "name": "coreutils",
+        "version": "8.32-5",
+        "licenses": [
+          "GPL-3.0-or-later"
+        ],
+        "license_names": [],
+        "license_source": "msys.db coreutils-8.32-5 %LICENSE%",
+        "files": 109,
+        "size_bytes": 6497723,
+        "source_package": "coreutils",
+        "source_url": "https://repo.msys2.org/msys/sources/coreutils-8.32-5.src.tar.zst",
+        "source_sha256": "2b8689413bc50367a9995adf50ea84cd3caaff0ec68a8f32d8328842c3f83835",
+        "has_license_text": false
+      },
+      {
+        "name": "filesystem",
+        "version": "2026.03.06-1",
+        "licenses": [
+          "BSD-3-Clause"
+        ],
+        "license_names": [],
+        "license_source": "msys.db filesystem-2026.03.06-1 %LICENSE%",
+        "files": 16,
+        "size_bytes": 14291,
+        "source_package": "filesystem",
+        "source_url": "https://repo.msys2.org/msys/sources/filesystem-2026.03.06-1.src.tar.zst",
+        "source_sha256": "aa2444fdd7eb8456ed46b9ab014229638dabaf01f828f05bc22fe415d4cf0a2c",
+        "has_license_text": false
+      },
+      {
+        "name": "findutils",
+        "version": "4.10.0-3",
+        "licenses": [
+          "GPL-3.0-or-later"
+        ],
+        "license_names": [],
+        "license_source": "msys.db findutils-4.11.0-2 %LICENSE%（同梱は 4.10.0-3。版ズレ）",
+        "files": 5,
+        "size_bytes": 706697,
+        "source_package": "findutils",
+        "source_url": "https://repo.msys2.org/msys/sources/findutils-4.10.0-3.src.tar.zst",
+        "source_sha256": "e9cfc03f387283e8861084c47dce39962d989dd0b43b034304f12a53d3cc5437",
+        "has_license_text": false
+      },
+      {
+        "name": "gawk",
+        "version": "5.4.0-1",
+        "licenses": [
+          "GPL-3.0-or-later"
+        ],
+        "license_names": [],
+        "license_source": "msys.db gawk-5.4.1-1 %LICENSE%（同梱は 5.4.0-1。版ズレ）",
+        "files": 48,
+        "size_bytes": 2650328,
+        "source_package": "gawk",
+        "source_url": "https://repo.msys2.org/msys/sources/gawk-5.4.0-1.src.tar.zst",
+        "source_sha256": "77537012eab6b7074413221cff57ebea3d632785ead2f259dfefb1c027ef86c7",
+        "has_license_text": false
+      },
+      {
+        "name": "gcc-libs",
+        "version": "15.3.0-1",
+        "licenses": [
+          "GPL-3.0-or-later AND GPL-2.0-or-later AND LGPL-2.1-or-later AND LGPL-3.0-or-later AND GCC-exception-3.1 AND GFDL-1.3-or-later"
+        ],
+        "license_names": [],
+        "license_source": "msys.db gcc-libs-15.3.0-1 %LICENSE%",
+        "files": 2,
+        "size_bytes": 144861,
+        "source_package": "gcc",
+        "source_url": "https://repo.msys2.org/msys/sources/gcc-15.3.0-1.src.tar.zst",
+        "source_sha256": "110eaa240aaced2ec2d05b1ce1c7d7273b9549c60ac17cb571bd28781766522d",
+        "has_license_text": true
+      },
+      {
+        "name": "gmp",
+        "version": "6.3.0-2",
+        "licenses": [
+          "LGPL-3.0-or-later"
+        ],
+        "license_names": [],
+        "license_source": "msys.db gmp-6.3.0-2 %LICENSE%",
+        "files": 1,
+        "size_bytes": 605220,
+        "source_package": "gmp",
+        "source_url": "https://repo.msys2.org/msys/sources/gmp-6.3.0-2.src.tar.zst",
+        "source_sha256": "02356ca25ce362edb883ce7c060050de2cec5f2b1227a1c56ef7c0a0f99ff667",
+        "has_license_text": false
+      },
+      {
+        "name": "grep",
+        "version": "1~3.0-7",
+        "licenses": [
+          "GPL-3.0-or-later"
+        ],
+        "license_names": [],
+        "license_source": "msys.db grep-1~3.0-7 %LICENSE%",
+        "files": 3,
+        "size_bytes": 213766,
+        "source_package": "grep",
+        "source_url": "https://repo.msys2.org/msys/sources/grep-1~3.0-7.src.tar.zst",
+        "source_sha256": "acba43b9b2c3eb393f9a75d02a1eca34fa23d959541150a7ac4ffbafce3cae4e",
+        "has_license_text": false
+      },
+      {
+        "name": "libiconv",
+        "version": "1.19-1",
+        "licenses": [],
+        "license_names": [
+          "LGPL"
+        ],
+        "license_source": "msys.db libiconv-1.19-1 %LICENSE%",
+        "files": 1,
+        "size_bytes": 1103690,
+        "source_package": "libiconv",
+        "source_url": "https://repo.msys2.org/msys/sources/libiconv-1.19-1.src.tar.zst",
+        "source_sha256": "5a8bcd3242e2be94fffd9f03fadcda8d9fd64047430050c5cbd214cd3bf7f0a7",
+        "has_license_text": false
+      },
+      {
+        "name": "libintl",
+        "version": "0.22.5-1",
+        "licenses": [],
+        "license_names": [
+          "GPL"
+        ],
+        "license_source": "msys.db libintl-0.22.5-1 %LICENSE%",
+        "files": 1,
+        "size_bytes": 111181,
+        "source_package": "gettext",
+        "source_url": "https://repo.msys2.org/msys/sources/gettext-0.22.5-1.src.tar.zst",
+        "source_sha256": "e07a0b3e6716aae86dc0edd2dcdc8864731d56051345592b53659a3840ccfbd8",
+        "has_license_text": false
+      },
+      {
+        "name": "libpcre",
+        "version": "8.45-5",
+        "licenses": [],
+        "license_names": [
+          "BSD"
+        ],
+        "license_source": "msys.db libpcre-8.45-5 %LICENSE%",
+        "files": 1,
+        "size_bytes": 289270,
+        "source_package": "pcre",
+        "source_url": "https://repo.msys2.org/msys/sources/pcre-8.45-5.src.tar.zst",
+        "source_sha256": "f7104aa31f29655689b404ead9923332e2fa6aadfe97c060d0dfc02f4661d6b5",
+        "has_license_text": false
+      },
+      {
+        "name": "libreadline",
+        "version": "8.3.003-1",
+        "licenses": [],
+        "license_names": [
+          "GPL"
+        ],
+        "license_source": "msys.db libreadline-8.3.003-1 %LICENSE%",
+        "files": 2,
+        "size_bytes": 289967,
+        "source_package": "readline",
+        "source_url": "https://repo.msys2.org/msys/sources/readline-8.3.003-1.src.tar.zst",
+        "source_sha256": "8b9e2370bf80d30cdb1bfeb00be1e2be2c9ec8b92838ffcb5ddc4805ac0a899e",
+        "has_license_text": false
+      },
+      {
+        "name": "mpfr",
+        "version": "4.2.2-1",
+        "licenses": [
+          "LGPL-3.0-or-later"
+        ],
+        "license_names": [],
+        "license_source": "msys.db mpfr-4.2.2-1 %LICENSE%",
+        "files": 1,
+        "size_bytes": 652490,
+        "source_package": "mpfr",
+        "source_url": "https://repo.msys2.org/msys/sources/mpfr-4.2.2-1.src.tar.zst",
+        "source_sha256": "e0c56e3af3819471e74dd37e32660e4eb8f58761c4d214dabd2d62f57c548869",
+        "has_license_text": false
+      },
+      {
+        "name": "msys2-runtime",
+        "version": "3.6.9-2",
+        "licenses": [
+          "GPL-3.0-or-later"
+        ],
+        "license_names": [],
+        "license_source": "msys.db msys2-runtime-3.6.10-4 %LICENSE%（同梱は 3.6.9-2。版ズレ）",
+        "files": 33,
+        "size_bytes": 6386014,
+        "source_package": "msys2-runtime",
+        "source_url": "https://repo.msys2.org/msys/sources/msys2-runtime-3.6.9-2.src.tar.zst",
+        "source_sha256": "e4d8871643e0218a895ba4929ba7edad10cba824de9fa31dd43eb121c032567d",
+        "has_license_text": false
+      },
+      {
+        "name": "ncurses",
+        "version": "6.6-2",
+        "licenses": [
+          "MIT"
+        ],
+        "license_names": [],
+        "license_source": "msys.db ncurses-6.6-2 %LICENSE%",
+        "files": 347,
+        "size_bytes": 1461373,
+        "source_package": "ncurses",
+        "source_url": "https://repo.msys2.org/msys/sources/ncurses-6.6-2.src.tar.zst",
+        "source_sha256": "f5df12bd297e6b6930e2aa68e8014347b2193592645d93acce6774e05cbf15e6",
+        "has_license_text": true
+      },
+      {
+        "name": "sed",
+        "version": "4.9-1",
+        "licenses": [
+          "GPL-3.0-or-later"
+        ],
+        "license_names": [],
+        "license_source": "msys.db sed-4.9-1 %LICENSE%",
+        "files": 1,
+        "size_bytes": 178140,
+        "source_package": "sed",
+        "source_url": "https://repo.msys2.org/msys/sources/sed-4.9-1.src.tar.zst",
+        "source_sha256": "a9686da7c1f3cb2ba7ae5f20f30d9ef38f7bba993f9c777b43bd13c7fbd7cc58",
+        "has_license_text": false
+      },
+      {
+        "name": "which",
+        "version": "2.25-1",
+        "licenses": [
+          "GPL-3.0-or-later"
+        ],
+        "license_names": [],
+        "license_source": "msys.db which-2.25-1 %LICENSE%",
+        "files": 1,
+        "size_bytes": 30999,
+        "source_package": "which",
+        "source_url": "https://repo.msys2.org/msys/sources/which-2.25-1.src.tar.zst",
+        "source_sha256": "374eb8f909ee69c57bdf9b4f4baf696459eb6e47e96e3e7f396661614d8628b0",
+        "has_license_text": false
+      }
+    ],
+    "dropped": [
+      {
+        "name": "apr",
+        "version": "1.7.6-2",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "apr-util",
+        "version": "1.6.3-2",
+        "reason": "出荷ファイル 0（msys.files は apr-util-1.6.5-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "bzip2",
+        "version": "1.0.8-4",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "ca-certificates",
+        "version": "20250419-1",
+        "reason": "出荷ファイル 0（msys.files は ca-certificates-20260816-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "dash",
+        "version": "0.5.13.4-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "diffutils",
+        "version": "3.12-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "docx2txt",
+        "version": "1.4-2",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "dos2unix",
+        "version": "7.5.6-1",
+        "reason": "出荷ファイル 0（msys.files は dos2unix-7.5.7-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "expat",
+        "version": "2.8.2-1",
+        "reason": "出荷ファイル 0（msys.files は expat-2.8.4-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "file",
+        "version": "5.48-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "gdbm",
+        "version": "1.26-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "gnupg",
+        "version": "2.4.9-1",
+        "reason": "出荷ファイル 0（msys.files は gnupg-2.4.9-3 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "gzip",
+        "version": "1.14-2",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "heimdal-libs",
+        "version": "7.8.0-5",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "iconv",
+        "version": "1.19-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "less",
+        "version": "704-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libassuan",
+        "version": "3.0.2-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libbz2",
+        "version": "1.0.8-4",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libcbor",
+        "version": "0.11.0-1",
+        "reason": "出荷ファイル 0（msys.files は libcbor-0.14.0-2 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "libcurl",
+        "version": "8.21.0-1",
+        "reason": "出荷ファイル 0（msys.files は libcurl-8.22.0-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "libdb",
+        "version": "6.2.32-6",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libedit",
+        "version": "20240808_3.1-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libexpat",
+        "version": "2.8.2-1",
+        "reason": "出荷ファイル 0（msys.files は libexpat-2.8.4-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "libffi",
+        "version": "3.6.0-1",
+        "reason": "出荷ファイル 0（msys.files は libffi-3.8.0-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "libfido2",
+        "version": "1.15.0-1",
+        "reason": "出荷ファイル 0（msys.files は libfido2-1.17.0-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "libgcrypt",
+        "version": "1.12.2-1",
+        "reason": "出荷ファイル 0（msys.files は libgcrypt-1.12.4-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "libgdbm",
+        "version": "1.26-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libgnutls",
+        "version": "3.8.13-2",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libgpg-error",
+        "version": "1.61-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libhogweed",
+        "version": "4.0-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libidn2",
+        "version": "2.3.8-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libksba",
+        "version": "1.8.0-1",
+        "reason": "出荷ファイル 0（msys.files は libksba-1.8.1-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "liblz4",
+        "version": "1.10.0-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "liblzma",
+        "version": "5.8.3-1",
+        "reason": "出荷ファイル 0（msys.files は liblzma-5.8.4-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "libnettle",
+        "version": "4.0-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libnghttp2",
+        "version": "1.69.0-1",
+        "reason": "出荷ファイル 0（msys.files は libnghttp2-1.70.0-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "libnpth",
+        "version": "1.8-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libopenssl",
+        "version": "3.5.7-1",
+        "reason": "出荷ファイル 0（msys.files は libopenssl-3.6.4-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "libp11-kit",
+        "version": "0.26.2-1",
+        "reason": "出荷ファイル 0（msys.files は libp11-kit-0.26.5-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "libpcre2_8",
+        "version": "10.47-1",
+        "reason": "出荷ファイル 0（msys.files は libpcre2_8-10.48-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "libpsl",
+        "version": "0.21.5-2",
+        "reason": "出荷ファイル 0（msys.files は libpsl-0.23.2-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "libsasl",
+        "version": "2.1.28-5",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libserf",
+        "version": "1.3.10-2",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libsqlite",
+        "version": "3.53.3-1",
+        "reason": "出荷ファイル 0（msys.files は libsqlite-3.53.4-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "libssh2",
+        "version": "1.11.1-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libtasn1",
+        "version": "4.21.0-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libunistring",
+        "version": "1.4.2-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libutil-linux",
+        "version": "2.40.2-2",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libxcrypt",
+        "version": "4.5.2-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "libzstd",
+        "version": "1.5.7-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "mintty",
+        "version": "1~3.8.3-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "nano",
+        "version": "9.1-1",
+        "reason": "出荷ファイル 0（msys.files は nano-9.2-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "nettle",
+        "version": "4.0-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "openssh",
+        "version": "10.3p1-1",
+        "reason": "出荷ファイル 0（msys.files は openssh-10.5p1-2 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "openssl",
+        "version": "3.5.7-1",
+        "reason": "出荷ファイル 0（msys.files は openssl-3.6.4-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "p11-kit",
+        "version": "0.26.2-1",
+        "reason": "出荷ファイル 0（msys.files は p11-kit-0.26.5-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "patch",
+        "version": "2.7.6-3",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl",
+        "version": "5.42.2-1",
+        "reason": "出荷ファイル 0（msys.files は perl-5.42.3-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "perl-Authen-SASL",
+        "version": "2.2000-1",
+        "reason": "出荷ファイル 0（msys.files は perl-Authen-SASL-2.2100-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "perl-Clone",
+        "version": "0.50-2",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-Convert-BinHex",
+        "version": "1.125-2",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-Encode-Locale",
+        "version": "1.05-2",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-Error",
+        "version": "0.17030-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-File-Listing",
+        "version": "6.16-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-HTML-Parser",
+        "version": "3.85-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-HTML-Tagset",
+        "version": "3.24-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-HTTP-Cookies",
+        "version": "6.11-1",
+        "reason": "出荷ファイル 0（msys.files は perl-HTTP-Cookies-6.12-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "perl-HTTP-Daemon",
+        "version": "6.17-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-HTTP-Date",
+        "version": "6.07-1",
+        "reason": "出荷ファイル 0（msys.files は perl-HTTP-Date-6.08-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "perl-HTTP-Message",
+        "version": "7.02-1",
+        "reason": "出荷ファイル 0（msys.files は perl-HTTP-Message-7.04-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "perl-HTTP-Negotiate",
+        "version": "6.01-3",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-IO-HTML",
+        "version": "1.004-2",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-IO-Socket-SSL",
+        "version": "2.099-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-IO-Stringy",
+        "version": "2.113-3",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-JSON",
+        "version": "4.11-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-LWP-MediaTypes",
+        "version": "6.04-2",
+        "reason": "出荷ファイル 0（msys.files は perl-LWP-MediaTypes-6.05-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "perl-MIME-tools",
+        "version": "5.517-1",
+        "reason": "出荷ファイル 0（msys.files は perl-MIME-tools-5.518-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "perl-MailTools",
+        "version": "2.22-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-Net-HTTP",
+        "version": "6.24-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-Net-SMTP-SSL",
+        "version": "1.04-2",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-Net-SSLeay",
+        "version": "1.96-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-TermReadKey",
+        "version": "2.38-8",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-TimeDate",
+        "version": "2.35-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-Try-Tiny",
+        "version": "0.32-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-URI",
+        "version": "5.35-1",
+        "reason": "出荷ファイル 0（msys.files は perl-URI-5.37-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "perl-WWW-RobotRules",
+        "version": "6.03-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-http-cookiejar",
+        "version": "0.014-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "perl-libwww",
+        "version": "6.83-2",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "pinentry",
+        "version": "1.3.2-1",
+        "reason": "出荷ファイル 0（msys.files は pinentry-1.3.3-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "rebase",
+        "version": "4.5.0-5",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "ssh-pageant",
+        "version": "1.4.r15.gc804ba4-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "subversion",
+        "version": "1.14.5-3",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "tar",
+        "version": "1.35-3",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "tig",
+        "version": "2.6.1-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "unzip",
+        "version": "6.0-3",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "util-linux",
+        "version": "2.40.2-2",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "vim",
+        "version": "9.2.0725-1",
+        "reason": "出荷ファイル 0（msys.files は vim-9.2.1054-1 で版がズレており file→package を引けない。実体を同梱していれば unresolved_files に名前で出る）"
+      },
+      {
+        "name": "winpty",
+        "version": "0.4.3-3",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      },
+      {
+        "name": "zlib",
+        "version": "1.3.2-1",
+        "reason": "出荷ファイル 0（package-versions.txt に在るが実体が無い）"
+      }
+    ],
+    "unresolved_files": [
+      "LICENSE.txt"
+    ]
+  }
+}

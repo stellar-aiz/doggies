@@ -1,0 +1,538 @@
+name: desktop sidecar CI
+
+# doggies core（PyInstaller が作る desktop 同梱用の実行物。#1657 で onefile → onedir）をビルドする。ci.yml とは
+# 別ファイルに分けてある（#947/#949: GitHub Actions は同一ワークフロー内でジョブ単位の path
+# filter を持たないため）。この分離が、下記のとおりトリガごと右に寄せる単位にもなっている。
+#
+# 【PR ゲートから降ろした判断（#1491 Phase 3）】
+# このワークフローは配布用実行ファイルの組み立て（PyInstaller）であり、リリースの関心事であって
+# PR の関心事ではない。にもかかわらずトリガが src/doggies/** という最もよく触られるツリーだった
+# ため、実質すべての Python PR が 1 run 約 57 課金分（macOS 4 分 ×10 + Windows 7 分 ×2）を払い、
+# 単独で本 repo の CI 費用の約 4 割を占めていた（直近 30 日で 180 run・月 10,260 課金分）。
+# そこで nightly（+ 必要時の手動実行）へ移した。安全側の担保は 3 つ:
+#   - main の赤は毎晩の nightly が検出し、notify ジョブが Slack へ流す（#1489 の仕組み）
+#   - リリース物そのものは desktop-release.yml が v* タグで実ビルドして検証する（そのため
+#     ここにタグトリガは足さない。足すと 1 タグごとに同じビルドを二重払いになる）
+#   - spec / 依存を触った人は workflow_dispatch で自分のブランチに対し随時回せる
+#     （`gh workflow run desktop-sidecar-ci.yml --ref <branch>`）。これが旧 PR ゲートの代替
+# pull_request は「このワークフロー自身を書き換えたとき」だけ残す（自己検査。実測で月 1 commit
+# 程度）。パッケージング CI の変更をその PR 内で検証できないと、壊れた定義が nightly まで
+# 見えなくなるため。
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/desktop-sidecar-ci.yml"
+      # #2129: 同梱集合の正本。#2161 が「リストを書き換えるだけ」の PR を出したときも
+      # Windows レッグが回り、展開が成功して SBOM 台帳と件数が一致することを確かめる。
+      - "scripts/portable-git-bundle.txt"
+      - "rust/doggies-shim/**"
+  # 毎日 03:40 JST（18:40 UTC）。GitHub の schedule は正時に混雑して遅延するので 40 分にずらす。
+  # 業務時間外に走らせて、朝いちで Slack の通知を見れば前日の main の状態が分かる形にする。
+  schedule:
+    - cron: "40 18 * * *"
+  workflow_dispatch:
+    inputs:
+      build_desktop:
+        description: "Tauri desktop のパッケージングまで検証する"
+        type: boolean
+        default: false
+
+# 古い run の cancel は pull_request のときだけ。理由は ci.yml 冒頭コメントを正本とする（#1491）。
+# ここでは schedule / workflow_dispatch が同じ ref（main）を共有するので、この条件が
+# 「nightly の途中で誰かが手動実行しても互いを殺さない」という意味も兼ねる。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # #947: doggies core（browser/faster-whisper extras 抜き）のビルド。desktop app
+  # （./desktop/、epic #937 S3）が `resources` として同梱する onedir ツリー（#1657）。
+  #
+  # macOS / Windows を使う理由: PyInstaller はクロスコンパイルできず、配布対象 OS のランナー上で
+  #   しか成果物を組み立てられない。検査対象は「その OS 向けの frozen バイナリが実際に起動し、
+  #   hiddenimports が揃っているか」なので、ubuntu で代替すると検査そのものが消える。
+  # 解消条件: PR ゲートに戻す提案が出たとき（= このワークフローが 1 run 57 課金分であることを
+  #   忘れたとき）は #1491 Phase 3 の判断へ差し戻す。ランナーを下げる方向の解消条件は無く、
+  #   下げられるのは頻度だけ: nightly が「タグ打ち時に初めて壊れて困る」を防ぐ保険として
+  #   不要になれば（desktop-release.yml の実ビルドまで待てるなら）schedule ごと落とせる。
+  #   併記の規約は ci.yml 冒頭が正本（#1491）。
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            bin: dist/doggies/doggies
+          - os: windows-latest
+            bin: dist/doggies/doggies.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Report validation mode
+        shell: bash
+        env:
+          BUILD_DESKTOP: ${{ github.event_name == 'workflow_dispatch' && inputs.build_desktop || false }}
+        run: |
+          mode=sidecar
+          if [ "$BUILD_DESKTOP" = true ]; then mode=desktop; fi
+          echo "Validation mode: $mode (event=$GITHUB_EVENT_NAME, ref=$GITHUB_REF)"
+          echo "### Validation mode: $mode ($RUNNER_OS)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.1
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # browser/faster-whisper を含まないコア専用 venv でビルドする
+      # （静的解析がこれらの extras を巻き込まないようにするため）。dev extra
+      # （pytest/pylint/pyright 等）はビルドに不要なので入れない。
+      - run: uv sync --locked --extra build
+      - run: uv run --no-sync python scripts/report_python_environment.py --extras build
+      # #1275: Windows sidecar に git-bash（PortableGit の usr/ サブセットのうち Bash tool が
+      # 触る閉包、17 パッケージ・約26MB。#2161）を同梱し、Bash tool 利用に git-bash の別途
+      # インストールを不要にする。バージョンは
+      # 動作確認済みの release に固定する（更新時は git-for-windows/git の Releases から
+      # 対応する tag / asset 名を確認して差し替える）。同梱しないもの: mingw64/（Git
+      # Credential Manager 等の GUI ヘルパー、bash 実行には不要。bash.exe が参照しない
+      # ことを strings で確認済み）、git.exe（同梱せず host の PATH 解決に委ねる）、
+      # gitconfig/gitattributes/ssh/pki/pkcs11（credential/TLS 関連の設定。bash 起動には
+      # 不要で、意図しない credential.helper 設定の同梱を避けるため明示的に除外する）。
+      #
+      # このステップは意図的にキャッシュしていない（#1491 Phase 4 で検討して見送り）: 実体は
+      # 26MB（#2161 で閉包へ絞り済み）まで縮んでおり、choco install 7zip + DL + 7z 展開の
+      # 合計は実測 15 秒（run 30698513078）と変わらず速い。
+      # nightly 化後は月 ~31 run なので浮くのは月 1 課金分未満で、その対価に $tag / $asset と
+      # cache key の二重管理（=「解消条件が書かれていない高コスト選択」と同じ drift 源）を
+      # 抱えることになる。速度が問題になったら actions/cache を key = $asset で入れること。
+      - name: Fetch bundled git-bash (PortableGit, Windows only, #1275)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          choco install 7zip -y --no-progress
+          $tag = "v2.55.0.windows.3"
+          $asset = "PortableGit-2.55.0.3-64-bit.7z.exe"
+          Invoke-WebRequest -Uri "https://github.com/git-for-windows/git/releases/download/$tag/$asset" -OutFile portablegit.7z.exe
+          # #2129: 同梱集合は scripts/portable-git-bundle.txt が正本（SBOM 台帳の refresh も同じ
+          # ファイルを読む）。行頭 ! が exclude。7z の -i@ / -x@ はリストファイルを受けるので、
+          # 集合が閉包（#2161）まで細かくなってもコマンドライン長に当たらない。
+          $list = Get-Content scripts\portable-git-bundle.txt | Where-Object { $_.Trim() -and -not $_.StartsWith("#") }
+          $list | Where-Object { -not $_.StartsWith("!") } | ForEach-Object { $_ -replace "/", "\" } | Set-Content pg-include.txt
+          $list | Where-Object { $_.StartsWith("!") } | ForEach-Object { $_.Substring(1) -replace "/", "\" } | Set-Content pg-exclude.txt
+          & "C:\Program Files\7-Zip\7z.exe" x -y -o"vendor\portable-git" portablegit.7z.exe "-i@pg-include.txt" "-x@pg-exclude.txt"
+          Remove-Item portablegit.7z.exe, pg-include.txt, pg-exclude.txt
+      # #2129: 展開した実体と SBOM の申告を突き合わせる。台帳（scripts/portable-git-inventory.json）は
+      # macOS で refresh するので、**Windows で実際に展開した結果と一致すること**を確かめるのは
+      # ここだけ。ズレたら「配っているもの」と「申告しているもの」が食い違っている状態なので落とす。
+      - name: Verify bundled git-bash matches the SBOM inventory (Windows only, #2129)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          # pin の正本は desktop-release.yml（gen_sbom.py が読むのと同じ場所）。
+          $pin = Select-String -Path .github\workflows\desktop-release.yml -Pattern 'PortableGit-([0-9.]+)-64-bit'
+          $version = $pin.Matches[0].Groups[1].Value
+          $entry = (Get-Content scripts\portable-git-inventory.json -Raw | ConvertFrom-Json)."PortableGit@$version"
+          if (-not $entry) {
+            throw "portable-git-inventory.json に PortableGit@$version が無い（gen_sbom.py --refresh-portable-git が要る）"
+          }
+          $files = Get-ChildItem vendor\portable-git -Recurse -File
+          $bytes = ($files | Measure-Object -Property Length -Sum).Sum
+          Write-Host "extracted: $($files.Count) files / $bytes bytes"
+          Write-Host "inventory: $($entry.shipped_files) files / $($entry.shipped_bytes) bytes"
+          if ($files.Count -ne $entry.shipped_files) {
+            throw "展開したファイル数が台帳と一致しない（同梱リストか台帳のどちらかが古い）"
+          }
+      # #1478: システム音声キャプチャ（WASAPI loopback）の Rust CLI も vendor/ へ用意する。
+      # desktop-release.yml と同じ手順を置いているのは、同じ spec を走らせる 2 本のうち
+      # 片方だけが同梱すると、nightly が通っている sidecar とリリース物の中身が食い違い、
+      # spec の同梱分岐がタグを切るまで一度も実行されないため。
+      - name: Build doggies-systap (WASAPI loopback CLI, Windows only, #1478)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path rust/doggies-systap/Cargo.toml
+          New-Item -ItemType Directory -Force -Path vendor\doggies-systap | Out-Null
+          Copy-Item rust\doggies-systap\target\release\doggies-systap.exe vendor\doggies-systap\
+      # #2119: Windows の office shim（rhodopsin）の起動口（拡張子なしの名前に .exe しか補わない
+      # CreateProcess から見えるのは exe だけ）。PyInstaller が vendor/ から同梱する。
+      - name: Build doggies-shim (office shim launcher, Windows only, #2119)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path rust/doggies-shim/Cargo.toml
+          New-Item -ItemType Directory -Force -Path vendor\doggies-shim | Out-Null
+          Copy-Item rust\doggies-shim\target\release\doggies-shim.exe vendor\doggies-shim\
+      # #2900: 同梱 rhodopsin（PPTX → PNG）。rust/doggies-rhodopsin が上流を固定 rev で依存する wrapper で、
+      # systap / shim と同じ 3 点セット（CI が vendor/ へ → spec が同梱 → ランタイムが frozen 解決）。
+      # macOS / Windows の両方で走る初めての crate。Rust toolchain は上の step で両 OS に入っている。
+      # systap / shim は runner image の cargo に頼っているが、rhodopsin は macOS でも作るので明示する。
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build rhodopsin (PPTX renderer, both OS, #2900)
+        shell: bash
+        run: |
+          cargo build --release --locked --manifest-path rust/doggies-rhodopsin/Cargo.toml
+          ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
+          mkdir -p vendor/rhodopsin
+          cp "rust/doggies-rhodopsin/target/release/rhodopsin$ext" vendor/rhodopsin/
+          "vendor/rhodopsin/rhodopsin$ext" --version
+      - run: uv run --no-sync pyinstaller --distpath dist --workpath build scripts/doggies-desktop.spec
+      - run: uv run --no-sync python scripts/report_python_environment.py --extras build --sbom build/sbom.cdx.json
+      # #2159: SBOM の Python 出荷集合は uv.lock から**論理的に導いている**（#2158）。実際に
+      # PyInstaller が詰めたものと突き合わせられる場所はここしか無い（desktop-release.yml には
+      # 足さない —— タグごとに同じ検査を二重払いすることになるため）。macOS / Windows の両レッグで
+      # 走らせる: pywin32 のような platform 専用の差は片方にしか出ない。
+      # 「同梱だが SBOM に無い」は申告漏れなので落とす（allowlist は置かない）。「SBOM にあるが
+      # 非同梱」は到達解析の性質上ゼロにならず、過大申告は安全側なので報告だけで落とさない。
+      # workpath は直前の step の `--workpath build` と spec 名から決まる。
+      - name: Diff bundled Python distributions against the SBOM (#2159)
+        shell: bash
+        run: uv run --no-sync python scripts/gen_sbom.py --diff-bundle build/doggies-desktop
+      - name: Smoke test (--help)
+        shell: bash
+        run: ${{ matrix.bin }} --help
+      # #2096: 第三者ライセンスの告知と license 本文が配布物に入っていることを、
+      # frozen バイナリ側から確認する。spec の datas は書き忘れてもビルドが緑になるので、
+      # **ランタイムが実際に引くパス**（resolve_notices_path）で assert して穴を塞ぐ
+      # （doggies-systap の smoke test と同じ形）。告知が本文リンクを持つ以上、本文が
+      # 同梱されていないのは「リンク切れの告知を配っている」ことであり、緑にしてはいけない。
+      # 両レッグで走らせる: 同梱は OS ごとに別々の spec 実行が行う。
+      - name: Smoke test (bundled third-party notices, #2096)
+        shell: bash
+        run: |
+          cat > smoke_notices.py <<'EOF'
+          import re
+
+          from doggies.commands.deps.notices import read_notices
+
+          result = read_notices()
+          assert result["status"] == "ok", result.get("reason")
+
+          linked = set(re.findall(r"\(licenses/([^)]+)\.txt\)", result["notices"]))
+          bundled = set(result["license_texts"])
+          assert linked, "告知が license 本文を 1 つも参照していない（生成が壊れた疑い）"
+          assert linked <= bundled, f"本文が同梱されていない（リンク切れ）: {sorted(linked - bundled)}"
+          print(f"bundled notices: {result['source']}")
+          print(f"license texts: {len(bundled)} 件 / 参照 {len(linked)} 件")
+          EOF
+          ${{ matrix.bin }} tool exec --python smoke_notices.py
+      # #2441: plugin の host 道具の口（doggies tool <plugin>:<name>）が frozen バイナリでも解決まで
+      # 通ることを確認する。CI には TTY が無いので承認は取れず、通るのは approval_unavailable の拒否経路
+      # （口 → project → RunLog → plugin と道具の解決 → 承認の手前）。承認して動かす経路は pytest 側。
+      # plugin の宣言は .doggies-plugin/manifest.json（plugin_api 3。#3274）。古い plugin.json は installed と判定されず、
+      # plugin_not_installed で拒否される（#3340）。
+      # Windows は Path.home() が USERPROFILE なので HOME で置き場を差し替えられず、macOS だけで走らせる。
+      - name: Smoke test (plugin host tool refuses without a TTY, macOS only, #2441)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOME_DIR="$(mktemp -d)"; PROJECT_DIR="$(mktemp -d)"
+          mkdir -p "$HOME_DIR/.doggies/plugins/fx/tools" "$HOME_DIR/.doggies/plugins/fx/.doggies-plugin" "$PROJECT_DIR/0_KeyContext"
+          cat > "$HOME_DIR/.doggies/plugins/fx/.doggies-plugin/manifest.json" <<'EOF'
+          {"name": "fx", "version": "0.0.1", "requires": {"doggies": ">=0.1", "plugin_api": 3},
+           "tools": {"echo": {"run": "tools/echo.py"}}}
+          EOF
+          echo 'import sys; sys.exit(9)' > "$HOME_DIR/.doggies/plugins/fx/tools/echo.py"
+          set +e
+          OUT="$(cd "$PROJECT_DIR" && HOME="$HOME_DIR" "$GITHUB_WORKSPACE/${{ matrix.bin }}" tool fx:echo a b </dev/null)"
+          CODE=$?
+          set -e
+          echo "$OUT"
+          test "$CODE" -eq 2
+          echo "$OUT" | grep -q '"reason": "approval_unavailable"'
+          test -d "$PROJECT_DIR/.doggies/logs/tool"
+      # #1478: 同梱物の存在を frozen バイナリ側から確認する。spec の同梱分岐は
+      # vendor/ が無ければ静かにスキップする設計なので、ビルドが緑でも中身が欠けうる。
+      # ランタイムが実際に引くパス（systap_binary_path）で assert して、その穴を塞ぐ。
+      - name: Smoke test (bundled doggies-systap, Windows only, #1478)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          cat > smoke_systap.py <<'EOF'
+          from doggies.models.whisper import systap_binary_path
+
+          path = systap_binary_path()
+          assert path.is_file(), f"bundled doggies-systap missing: {path}"
+          print("bundled doggies-systap:", path)
+          EOF
+          ${{ matrix.bin }} tool exec --python smoke_systap.py
+      # #2900: 同梱 rhodopsin を frozen バイナリ側から確認し、office の shim 経由で**実際に日本語を描かせる**。
+      # spec の同梱分岐は vendor/ が無ければ静かにスキップするので、存在だけでなく描画まで見る
+      # （同梱の漏れは build を赤にしないため）。フォントは同梱の Noto Sans JP だけ（--no-system-fonts）。
+      - name: Smoke test (rhodopsin shim renders a Japanese slide, #2900)
+        shell: bash
+        run: |
+          cat > smoke_rhodopsin.py <<'EOF'
+          from doggies.services import husky_office as office
+          from doggies.services import husky_rhodopsin as rhodopsin
+
+          assert rhodopsin.rhodopsin_supplied(), f"rhodopsin を供給できない: {rhodopsin.rhodopsin_missing_reason()}"
+          shims = office.ensure_office_shims()
+          shim = office.find_office_tool(office.RHODOPSIN)
+          assert shim is not None and shim in shims, f"shim が置かれていない: {shims}"
+          # 描画プローブが shim 経由で同梱 Noto Sans JP だけの日本語 1 枚を実際に描く。
+          probe = rhodopsin.probe_rhodopsin_render(use_cache=False)
+          assert probe["state"] == office.PROBE_OK, probe
+          print("rhodopsin shim:", shim, "->", rhodopsin.rhodopsin_version_text())
+          EOF
+          ${{ matrix.bin }} tool exec --python smoke_rhodopsin.py
+      # #2890: 内蔵の Consulting Slides を frozen バイナリの tool exec で動かし、作例の資料を全ページ画像にする。
+      # 同梱の core/（スキル・同梱フォント）、chart_preview の matplotlib、PATH の rhodopsin shim がそろって
+      # 初めて通る（スキルが LLM の Bash から叩くのと同じ経路）。
+      - name: Smoke test (Consulting Slides renders its sample deck, #2890)
+        shell: bash
+        run: |
+          cat > smoke_consulting_slides.py <<'EOF'
+          import os
+          import runpy
+          import sys
+          from pathlib import Path
+
+          from doggies import assets
+          from doggies.services import husky_office as office
+
+          office.ensure_office_shims()
+          os.environ["PATH"] = os.pathsep.join([*(str(d) for d in office.office_tool_roots()), os.environ["PATH"]])
+          skill = assets.SKILLS_DIR / "husky" / "basic" / "consulting-slides"
+          out = Path("smoke_consulting_render")
+          sys.path.insert(0, str(skill))
+          sys.argv = ["deck_tools.py", "render", str(skill / "sample" / "deck_v2.pptx"), str(out)]
+          runpy.run_path(str(skill / "deck_tools.py"), run_name="__main__")
+          images = sorted(out.glob("slide-*.jpg"))
+          assert len(images) >= 5, images
+          print("consulting-slides:", len(images), "slides rendered")
+          EOF
+          ${{ matrix.bin }} tool exec --python smoke_consulting_slides.py
+      # #1148: husky スキルの分析・描画スクリプトは `tool exec --python` 経由で
+      # 同梱インタプリタ上で実行される。hiddenimports の drift（同梱漏れ）を
+      # frozen バイナリ実機の import + pandas 集計 + matplotlib(Agg) 出力で検知する。
+      - name: Smoke test (tool exec --python, analysis runtime)
+        shell: bash
+        run: |
+          cat > smoke_analysis_runtime.py <<'EOF'
+          import importlib
+
+          for mod in [
+              "pandas", "numpy", "scipy", "scipy.stats", "matplotlib",
+              "openpyxl", "pptx", "lxml", "yaml", "markitdown",
+          ]:
+              importlib.import_module(mod)
+
+          import matplotlib.pyplot as plt
+          import pandas as pd
+
+          df = pd.DataFrame({"x": [1, 2, 3], "y": [2.0, 4.0, 8.0]})
+          fig, ax = plt.subplots()
+          ax.plot(df["x"], df["y"])
+          fig.savefig("smoke_plot.png")
+
+          # import 成功だけでは data ファイル欠落（magika model 等）を検知できない。
+          # MarkItDown() 初期化が magika のモデルデータ読込まで踏む。
+          from markitdown import MarkItDown
+
+          MarkItDown()
+          print("analysis runtime ok:", float(df["y"].sum()))
+          EOF
+          ${{ matrix.bin }} tool exec --python smoke_analysis_runtime.py
+          test -s smoke_plot.png
+      # #2638: shepherd listen のマイク録音は sounddevice（PortAudio）で行う。extra に居た間は
+      # 同梱されず、マイク音声だけが黙って欠けていた。import だけでなく PortAudio の読込まで踏み、
+      # spec が ASIO 版の DLL を外せていることも確かめる。
+      - name: Smoke test (tool exec --python, microphone runtime, #2638)
+        shell: bash
+        run: |
+          cat > smoke_microphone_runtime.py <<'EOF'
+          from pathlib import Path
+
+          import sounddevice as sd
+
+          binaries = Path(sd.__file__).parent / "_sounddevice_data" / "portaudio-binaries"
+          assert binaries.is_dir(), f"PortAudio の置き場が無い: {binaries}"
+          asio = sorted(p.name for p in binaries.glob("*-asio.dll"))
+          assert not asio, f"ASIO 版 PortAudio が同梱されている: {asio}"
+          print("microphone runtime ok:", sd.get_portaudio_version()[1])
+          EOF
+          ${{ matrix.bin }} tool exec --python smoke_microphone_runtime.py
+      # #3170: 会議後の文字起こしの実行基盤 transcribe.cpp を doggies の処理の中に読み込む。frozen では
+      # entry point（dist-info）と native の部品の配置が揃わないと読み込めず、開発の venv では確かめられない。
+      # CPU だけで初期化できること、GPU の部品（Windows の ggml-vulkan.dll）を同梱していないこと、
+      # native まで呼べること（無いモデルが ModelFileNotFound になる）を確かめる。
+      - name: Smoke test (tool exec --python, transcribe.cpp runtime, #3170)
+        shell: bash
+        run: |
+          cat > smoke_transcribe_cpp.py <<'EOF'
+          from pathlib import Path
+
+          from doggies.services import transcribe_cpp
+
+          assert transcribe_cpp.installed(), "transcribe-cpp が同梱されていない"
+          module, import_s = transcribe_cpp._import_module()
+          native = Path(module.library_path()).parent
+          gpu = sorted(p.name for p in native.iterdir() if "vulkan" in p.name)
+          assert not gpu, f"GPU の部品が同梱されている: {gpu}"
+          backends = [device.name for device in module.backends()]
+          assert backends == ["CPU"], backends
+          try:
+              transcribe_cpp.Loaded(Path("missing-model.bin"), threads=1)
+          except Exception as exc:
+              assert type(exc).__name__ == "ModelFileNotFound", repr(exc)
+          else:
+              raise AssertionError("存在しないモデルを読み込めてしまった")
+          print("transcribe.cpp runtime ok:", module.native_version(), module.native_provider(), backends, import_s)
+          EOF
+          ${{ matrix.bin }} tool exec --python smoke_transcribe_cpp.py
+      # #2494: connector 向けの同梱ライブラリ（#2495 D1）。connector は `tool exec --python` で
+      # 同梱インタプリタ上で動くので、spec の CONNECTOR_RUNTIME_MODULES の同梱漏れを、
+      # 鍵の生成 → RS256 署名 → 検証で検知する（import だけでは OpenSSL の binding 欠落を見逃す）。
+      - name: Smoke test (tool exec --python, connector runtime)
+        shell: bash
+        run: |
+          cat > smoke_connector_runtime.py <<'EOF'
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+          key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+          pem = key.private_bytes(
+              serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+          )
+          loaded = serialization.load_pem_private_key(pem, password=None)
+          signature = loaded.sign(b"header.claims", padding.PKCS1v15(), hashes.SHA256())
+          key.public_key().verify(signature, b"header.claims", padding.PKCS1v15(), hashes.SHA256())
+          print("connector runtime ok:", len(signature), "bytes")
+          EOF
+          ${{ matrix.bin }} tool exec --python smoke_connector_runtime.py
+      # #3637: 同梱 Codex CLI（codex_cli_bin）を frozen バイナリから SDK と同じ入口で解決し、--version を
+      # metadata の版と照合する。配布物のコピーから metadata / CLI / 付随資源を外して落ちることも確かめる。
+      # 資格情報は使わない。CI と release で同じスクリプトを呼ぶ（scripts/smoke-codex-runtime.sh）。
+      - name: Smoke test (bundled Codex CLI runtime, #3637)
+        shell: bash
+        run: bash scripts/smoke-codex-runtime.sh ${{ matrix.bin }}
+      # #2602: 同梱 Python は既定の証明書の置き場を持たない（#2581 で connector が slack.com につながらなかった）。
+      # 利用者が SSL_CERT_FILE を設定していない状態で、tool exec --python の子が HTTPS の証明書を確かめられること。
+      - name: Smoke test (tool exec --python reaches HTTPS without SSL_CERT_FILE, #2602)
+        shell: bash
+        run: |
+          cat > smoke_https.py <<'EOF'
+          import os
+          import urllib.request
+
+          print("SSL_CERT_FILE:", os.environ.get("SSL_CERT_FILE"))
+          with urllib.request.urlopen("https://slack.com/api/api.test", timeout=30) as response:
+              print("https ok:", response.status)
+          EOF
+          env -u SSL_CERT_FILE -u SSL_CERT_DIR ${{ matrix.bin }} tool exec --python smoke_https.py
+      # 【パッケージング検証（手動実行のときだけ）— #1657】
+      # onedir 化で「Tauri へどう載せるか」が externalBin（単一ファイル）から resources
+      # （ディレクトリツリー）へ変わった。この経路を実際に検証するのは今まで
+      # desktop-release.yml だけで、そちらは v* タグでしか走らない = **パッケージングの変更を
+      # merge 前に検証する手段が無かった**。ここへ足すことでそれを埋める。
+      #
+      # nightly（schedule）と PR では走らせない: tauri build は macOS/Windows で数分 ×
+      # 係数 10/2 の実ビルドで、毎晩払う理由が無い（nightly の役目は PyInstaller の
+      # 同梱漏れ検知で、それは上の smoke が担う）。spec / tauri.conf.json / capabilities /
+      # lib/doggies.ts の同梱経路を触った人が `gh workflow run desktop-sidecar-ci.yml
+      # --ref <branch> -f build_desktop=true` で回す。署名・リリース作成はしない（成果物の中身だけ見る）。
+      #
+      # **別ジョブに切らず同一ジョブのステップとして足しているのは意図的である**（各ステップに
+      # 同じ if が並ぶ冗長さは承知の上）。別ジョブにすると onedir を artifact 経由で受け渡す
+      # ことになるが、upload/download-artifact は**実行ビットを保存しない**ため、受け側で
+      # どのファイルに chmod +x が要るか（exe・同梱 claude CLI・ネストした .app の実体…）を
+      # 手で列挙する羽目になる。同一ジョブなら PyInstaller が付けた権限のまま使える。
+      - name: Place bundled doggies core (onedir tree) for Tauri resources
+        if: github.event_name == 'workflow_dispatch' && inputs.build_desktop
+        shell: bash
+        run: |
+          mkdir -p desktop/src-tauri/binaries
+          cp -R dist/doggies desktop/src-tauri/binaries/doggies
+      - uses: actions/setup-node@v7
+        if: github.event_name == 'workflow_dispatch' && inputs.build_desktop
+        with:
+          node-version: "26.13.1"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        if: github.event_name == 'workflow_dispatch' && inputs.build_desktop
+      - name: Restore desktop Rust cache
+        id: desktop-rust-cache
+        uses: Swatinem/rust-cache@v2
+        if: github.event_name == 'workflow_dispatch' && inputs.build_desktop
+        with:
+          workspaces: desktop/src-tauri
+      - name: Report desktop Rust cache
+        if: github.event_name == 'workflow_dispatch' && inputs.build_desktop
+        shell: bash
+        env:
+          CACHE_HIT: ${{ steps.desktop-rust-cache.outputs.cache-hit }}
+        run: |
+          echo "Desktop Rust cache: exact hit=$CACHE_HIT (key and restore details in cache step)"
+          echo "Desktop Rust cache: exact hit=$CACHE_HIT; see Restore desktop Rust cache for key/ref." >> "$GITHUB_STEP_SUMMARY"
+      - name: Install desktop dependencies
+        if: github.event_name == 'workflow_dispatch' && inputs.build_desktop
+        working-directory: desktop
+        run: npm ci
+      - name: Build desktop app (tauri build --no-bundle)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_desktop
+        working-directory: desktop
+        run: npm run tauri -- build --no-bundle
+      - name: Bundle desktop app (tauri bundle)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_desktop
+        working-directory: desktop
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            npm run tauri -- bundle --bundles nsis
+          else
+            npm run tauri -- bundle
+          fi
+      # resources の同梱は「ビルドが緑」だけでは確認できない（tauri が配置に失敗しても
+      # bundle 自体は成功しうる）。バンドル後の実体を叩いて、展開なしで動くことまで見る。
+      - name: Smoke test (bundled app runs doggies core, macOS only)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_desktop && matrix.os == 'macos-latest'
+        run: |
+          app="desktop/src-tauri/target/release/bundle/macos/doggies-desktop.app"
+          core="$app/Contents/Resources/doggies-core/doggies"
+          test -x "$core"
+          "$core" --version
+          # onefile 時代の実行時展開が本当に消えたことの確認（#1657 AC-5 と同じ観点）。
+          ! ls "${TMPDIR:-/tmp}" | grep -q '^_MEI'
+      # Windows の配布物は NSIS インストーラ（単一 exe）なので、展開後のレイアウトは
+      # 実際にインストールしないと見えない。ここで見るのは (a) インストーラが出来たこと、
+      # (b) resources の収集が成功し onedir が exe の隣に置かれて動くこと の 2 点
+      # （(b) の置き場は tauri-build の copy_resources が cargo の profile dir へ作る側）。
+      - name: Smoke test (bundled app runs doggies core, Windows only)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_desktop && matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          ls desktop/src-tauri/target/release/bundle/nsis/*.exe
+          if compgen -G "desktop/src-tauri/target/release/bundle/msi/*.msi"; then
+            echo "::error::Unexpected MSI in NSIS-only validation"
+            exit 1
+          fi
+          core="desktop/src-tauri/target/release/doggies-core/doggies.exe"
+          test -f "$core"
+          "$core" --version
+
+      # onedir（#1657）では exe 1 ファイルを持ち出しても動かない（`_internal/` が要る）ので、
+      # 拾えるのはツリー全体（約 480MB・1400 ファイル）になる。nightly で毎晩上げると
+      # upload 時間とストレージがそのぶん増えるだけで、ビルド破損の検知は同ジョブの
+      # smoke が既に担っているため、**手動実行のときだけ**上げる（欲しい人が回す）。
+      # 配布物そのものは desktop-release.yml が v* タグで作る。
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: doggies-${{ matrix.os }}
+          path: dist/doggies
+          retention-days: 7
+
+  # PR ゲートから降ろした代わりに、失敗を Slack へ流す経路をここで用意する（#1491 Phase 3）。
+  # nightly は誰も見ていない時間に走るので、通知が無いと「赤いまま気づかれない」に直結する
+  # （#1489 が desktop-ci.yml で塞いだのと同じ穴）。PR の赤は起票者が PR 画面で気づくため除外。
+  notify:
+    runs-on: ubuntu-latest
+    needs: [build]
+    if: failure() && github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/notify-slack-failure
+        with:
+          needs: ${{ toJSON(needs) }}
+          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          slack-channel: ${{ vars.SLACK_CHANNEL_CI }}

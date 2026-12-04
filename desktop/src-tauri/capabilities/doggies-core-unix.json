@@ -1,0 +1,37 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "doggies-core-unix",
+  "description": "同梱 doggies core（PyInstaller onedir、#1657）の実行を許可する。cmd の $RESOURCE は Tauri が resource_dir() へ展開する（tauri-plugin-shell の ScopeAllowedCommand::deserialize が app.path().parse() を通すため）ので、JS 側は名前で Command.create するだけでよい。exe 名が OS で異なるため windows 版は doggies-core-windows.json に分けてある（scope の cmd は静的文字列で分岐を書けない）。",
+  "platforms": [
+    "macOS",
+    "linux"
+  ],
+  "windows": [
+    "main",
+    "settings"
+  ],
+  "permissions": [
+    {
+      "identifier": "shell:allow-execute",
+      "allow": [
+        {
+          "name": "doggies-core",
+          "cmd": "$RESOURCE/doggies-core/doggies",
+          "args": true,
+          "sidecar": false
+        }
+      ]
+    },
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [
+        {
+          "name": "doggies-core",
+          "cmd": "$RESOURCE/doggies-core/doggies",
+          "args": true,
+          "sidecar": false
+        }
+      ]
+    }
+  ]
+}

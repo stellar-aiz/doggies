@@ -1,0 +1,348 @@
+import { ScrollViewport } from "@/components/ui/pane"
+import { translate as uiT } from "@/lib/i18n"
+import { useUiTranslation } from "@/hooks/useUiTranslation"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
+import { ChevronLeft, FolderTree, Footprints, HardDrive } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { usePaneLayout } from "@/hooks/pane-layout-provider"
+import { Badge } from "@/components/ui/badge"
+import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
+import { ChatList, ChatRow } from "@/components/ai-agent/chat-list"
+import { ChatComposer } from "@/components/ai-agent/chat-composer"
+import { ChatAttachmentChips, ChatAttachmentPicker, SentAttachmentChips, pasteAttachments } from "@/components/ai-agent/chat-attachment-controls"
+import { ChatAttachmentDropZone } from "@/components/ai-agent/chat-attachment-drop-zone"
+import { SelectedPathChips } from "@/components/ai-agent/selected-path-chips"
+import { ReplyFrame, UserBubble, UserTurnRow } from "@/components/ai-agent/chat-turn"
+import { ChangeNote, PreflightNote, StatusNote } from "@/components/ai-agent/status-note"
+import { ChatDeleteAction } from "@/components/ai-agent/chat-delete-action"
+import { ChatDeleteDialog } from "@/components/ai-agent/chat-delete-dialog"
+import { ProjectFileDoc } from "@/components/ai-agent/project-file-doc"
+import { DobermanFreeUpDialog } from "@/components/ai-agent/doberman-free-up-dialog"
+import { DobermanSniffSection } from "@/components/ai-agent/doberman-sniff-section"
+import { DobermanTrackProposals } from "@/components/ai-agent/doberman-track-proposals"
+import { ProjectMemorySection } from "@/components/ai-agent/project-memory-section"
+import { ThinkingIndicator } from "@/components/ai-agent/thinking-indicator"
+import { SkillLaunchButton } from "@/components/ai-agent/skill-launch-button"
+import { TurnReply } from "@/components/ai-agent/turn-error-notice"
+import { useActiveProject, useSelectedPaths } from "@/components/layout"
+import { useChatSurface } from "@/hooks/use-chat-surface"
+import { useChatAttachmentDrafts } from "@/hooks/use-chat-attachment-drafts"
+import { useDobermanChat } from "@/hooks/useDobermanChat"
+import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
+import { useRegisterViewedWork } from "@/hooks/useCompletionNotifications"
+import { useStopOnEscape } from "@/hooks/use-stop-on-escape"
+import { jobRunning, type DobermanTurn } from "@/lib/doberman-jobs"
+import type { DobermanKeyContextSize } from "@/lib/doberman"
+import { importedPrompt, promptWithAttachments, splitAttachmentPrompt } from "@/lib/chat-attachments"
+
+// Doberman displays conversation snapshots; Rust owns process lifetime.
+
+// Safari/WKWebView の IME 変換確定 Enter 誤送信対策のガード時間（ms）。他ペインと同値。
+
+/** 常時表示する文脈ファイル（0_KeyContext/ 配下。#1109 で確定）。stage 定義の対象ファイル表と対にする。 */
+export const CONTEXT_FILES = ["0_KeyContext/charter.md", "0_KeyContext/stakeholders.md"] as const
+
+// 探し方（ユースケース）を決める会話の依頼文（#3550）。CLI の doberman marking と同じ文。候補の件数は #3551。
+const MARKING_PROMPT = "繰り返し探す物の探し方を残したい。何を探したいかを聞いて、一緒に決めて"
+
+const COMPOSER_PLACEHOLDER = "ドーベルマンに文脈の更新を依頼… (Enter で送信)"
+const historyDate = (at: string) => new Date(at).toLocaleString("ja-JP")
+
+// Snapshots replace turn objects on every delta. Keep unchanged historical
+// Markdown out of the streaming render cost by comparing its scalar props.
+const DobermanReply = memo(TurnReply)
+
+/** 基本文脈・共有メモリのどちらを書き換えたか（#2583 で 2 行に分けた）。表示の形は共通の ChangeNote。 */
+function ContextChangeNote({ label, changed }: { label: string; changed: boolean | null }) {
+  useUiTranslation()
+  return (
+    <ChangeNote
+      changed={changed}
+      changedText={uiT("{{label}}: ファイルの変更を確認しました", { label: uiT(label) })}
+      unchangedText={uiT("{{label}}: ファイルの変更はありません", { label: uiT(label) })}
+      unknownText={uiT("{{label}}: 更新の有無を確認できませんでした", { label: uiT(label) })}
+    />
+  )
+}
+
+/**
+ * 2 ファイルの合計の字数と、整理を提案する線（#3677）。会話の最初に犬が受け取る量を見せ、AI の挙動を理解できるようにする。
+ * 数えるのは CLI（sniff）。線を超えたら、次の文脈メンテでドーベルマンが整理を提案する。
+ */
+function KeyContextSize({ size }: { size: DobermanKeyContextSize }) {
+  useUiTranslation()
+  const text = uiT("2 ファイルの合計 {{total}} 字（整理を提案する線 {{line}} 字）", { total: size.total.toLocaleString("ja-JP"), line: size.line.toLocaleString("ja-JP") })
+  return (
+    <div className="-mt-2 space-y-0.5">
+      <StatusNote tone="muted" role="status">{text}</StatusNote>
+      {size.over && <StatusNote tone="caution" role="status">{uiT("線を超えています。文脈メンテを始めると、ドーベルマンが整理を提案します。")}</StatusNote>}
+      {size.unreadable.length > 0 && <StatusNote tone="caution" role="status">{uiT("読めなかったファイル: {{files}}", { files: size.unreadable.join("・") })}</StatusNote>}
+    </div>
+  )
+}
+
+/** タブに出す未反映の議事録の件数（#2583）。数えるのは DobermanChatProvider。0 件なら出さない。 */
+export function DobermanTabBadge({ projectDir }: { projectDir: string }) {
+  useUiTranslation()
+  const count = useDobermanChat().minutes[projectDir]?.unreviewed.length ?? 0
+  if (count === 0) return null
+  return (
+    <Badge
+      aria-label={uiT("未反映の議事録 {{count}} 件", { count })}
+      className="absolute top-1/2 left-full ml-1.5 h-4 min-w-4 -translate-y-1/2 px-1 text-[10px]"
+    >
+      {count}
+    </Badge>
+  )
+}
+
+/** Conversation identity is independent of the selected project and provider ID. */
+export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }) {
+  useUiTranslation()
+  const projectDir = useActiveProject()?.path
+  const state = useDobermanChat()
+  const { jobs, selected, histories, drafts, pending, errors, minutes, proposalStatus, refreshHistory, refreshMinutes, newChat, select } = state
+  const key = projectDir ? selected[projectDir] : undefined
+  const proposal = projectDir ? proposalStatus[projectDir] : undefined
+  const proposalChatKey = proposal?.status === 'reply_pending' ? proposal.chatKey : undefined
+  const trackStatus = projectDir ? minutes[projectDir]?.track : undefined
+  const track = trackStatus && "count" in trackStatus ? trackStatus : undefined
+  const candidates = track?.count ?? 0
+  const keyContext = projectDir ? minutes[projectDir]?.key_context : undefined
+  const job = key ? jobs[key] : undefined
+  const history = projectDir ? histories[projectDir] : undefined
+  const focusRequest = useOptionalWorkspaceFocus()?.focusRequest
+  const appliedFocus = useRef(0)
+  const saved = history?.data?.conversations.find(c => c.id === key)
+  const legacy = !!saved && !saved.chat_key
+  const thinking = !!job && jobRunning(job)
+  const turn = job?.turns.at(-1)
+  const working = !!key && !!pending[key]
+  const closed = job?.connection === 'closed' || (!!saved && !job)
+  const paneLayout = usePaneLayout()
+  const [deleteTarget, setDeleteTarget] = useState<{ key: string; title: string } | null>(null)
+  const [freeUpOpen, setFreeUpOpen] = useState(false)
+  // 整備が走っているか（対象を問わない。到着時の自動整備も含む #3636）。終わったときのツリーの読み直しに使う（#3258）。
+  const patrolRunning = Object.values(projectDir ? state.patrols[projectDir] ?? {} : {}).some(j => j?.status === 'running' || j?.status === 'stopping') ||
+    (!!projectDir && !!state.autoPatrols?.[projectDir])
+  const { paths: selectedPaths, toggle: togglePath, clear: clearPaths, refreshTree } = useSelectedPaths()
+  const wasPatrolling = useRef(false)
+  // 整備はファイルを動かし・書くので、終わったら右のツリーを読み直させる（#3258）。
+  useEffect(() => {
+    if (wasPatrolling.current && !patrolRunning) refreshTree()
+    wasPatrolling.current = patrolRunning
+  }, [patrolRunning, refreshTree])
+  // 退避・削除の後は、ツリーと整備の件数を取り直す（#3258）。
+  const afterApply = () => { refreshTree(); if (projectDir) refreshMinutes(projectDir) }
+  const stop = () => { if (working && key) state.cancelPending(key); if (job) void state.cancel(job) }
+  useStopOnEscape(
+    avatarActive && (thinking || (working && !closed)) && !turn?.stopRequested && !deleteTarget,
+    stop,
+    `${projectDir ?? ""}:${key ?? ""}:${turn?.turnKey ?? ""}`,
+  )
+  const conversationKey = `${projectDir ?? ''}:${key ?? ''}`
+  const { scrollRef, anchorRef, turnRef, turnMinHeight, beginTurn } = useChatSurface({ anchor: 'turn-start', conversationKey })
+  const previousConversation = useRef<string | undefined>(undefined)
+  const previousTurn = useRef<string | undefined>(undefined)
+  const submittedConversation = useRef<string | undefined>(undefined)
+  const turns = useMemo(() => {
+    const result = new Map<string, DobermanTurn>()
+    for (const item of saved?.turns ?? []) result.set(item.run_id, {
+      turnKey: item.run_id, prompt: item.prompt, text: item.reply,
+      startedAt: Date.parse(item.at), receivedAt: 0, sent: true, stopRequested: false,
+      status: (item.outcome ?? 'completed') as DobermanTurn['status'],
+      result: { history_persisted: true, key_context_changed: item.key_context_changed, memory_changed: item.memory_changed, proposal_revision: item.proposal_revision },
+    })
+    for (const item of job?.turns ?? []) result.set(item.turnKey, item)
+    // An unjournaled interrupted turn may exist only in the supervisor.
+    // Order by time after merging, so it cannot appear after a resumed reply.
+    return [...result.values()].filter(t => t.status !== 'not_sent').sort((a, b) => a.startedAt - b.startedAt)
+  }, [saved, job?.turns])
+  const latestTurnKey = turns.at(-1)?.turnKey
+  // 会話を始めたら会話だけを出し、文書・記憶・依頼・整備はホームに置く（#3114, #3384）。
+  // 送信準備中も含めるので、送った瞬間に切り替わる。準備が失敗してターンが無ければ戻る。
+  const conversing = turns.length > 0 || thinking || working
+  // ホームを開いているか。会話中と保存済みの会話には「戻る」を出し、それ以外がホーム（#3384, #3435）。
+  const atHome = !conversing && !saved
+  // 見ている作業はホームか会話か。整備の通知はホームを見ているときだけ取り下げる（#3435）。
+  useRegisterViewedWork(projectDir && avatarActive && key ? {
+    projectPath: projectDir, agent: 'plan', target: atHome ? { kind: 'home' } : { kind: 'thread', chatId: key },
+  } : null)
+  useEffect(() => {
+    if (previousConversation.current !== conversationKey) {
+      previousConversation.current = conversationKey
+      previousTurn.current = latestTurnKey
+      submittedConversation.current = undefined
+    } else if (latestTurnKey && previousTurn.current !== latestTurnKey) {
+      previousTurn.current = latestTurnKey
+      if (submittedConversation.current === conversationKey) beginTurn()
+      submittedConversation.current = undefined
+    }
+  }, [conversationKey, latestTurnKey, beginTurn])
+  useEffect(() => {
+    if (!projectDir || !avatarActive) return
+    refreshHistory(projectDir)
+    refreshMinutes(projectDir)
+  }, [projectDir, avatarActive, refreshHistory, refreshMinutes])
+  useEffect(() => {
+    if (projectDir && !selected[projectDir]) newChat(projectDir)
+  }, [projectDir, selected, newChat])
+  // Apply navigation after the initial empty conversation is created for a new project.
+  useEffect(() => {
+    if (!projectDir || !avatarActive || !focusRequest || focusRequest.agent !== 'plan' ||
+        focusRequest.projectPath !== projectDir || focusRequest.nonce === appliedFocus.current) return
+    // ホームへの要求はその場で 1 回だけ適用する。保留すると、後で選んだ会話からホームへ引き戻してしまう。
+    // すでにホームなら何も変えず、入力中の下書きを残す（#3435）。
+    if (focusRequest.target.kind === 'home') {
+      appliedFocus.current = focusRequest.nonce
+      if (!atHome) newChat(projectDir)
+      return
+    }
+    if (focusRequest.target.kind !== 'thread') return
+    const chatKey = focusRequest.target.chatId
+    const exists = jobs[chatKey]?.projectDir === projectDir || history?.data?.conversations.some(c => c.id === chatKey)
+    if (exists) {
+      appliedFocus.current = focusRequest.nonce
+      select(projectDir, chatKey)
+    } else if (history?.data) {
+      appliedFocus.current = focusRequest.nonce
+    }
+  }, [projectDir, avatarActive, focusRequest, jobs, history, select, atHome, newChat])
+  // Renderer latency is measured against the supervisor receipt timestamp.
+  useEffect(() => {
+    if (!turn?.receivedAt) return
+    const frame = requestAnimationFrame(() => {
+      performance.measure('doberman-receive-to-paint', { start: Math.max(0, turn.receivedAt - performance.timeOrigin), end: performance.now(), detail: { turnKey: turn.turnKey } })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [turn?.receivedAt, turn?.turnKey])
+  const input = key ? drafts[key] ?? '' : ''
+  // 添付の下書きは project と会話ごとに分ける（#3357）。
+  const attachmentKey = `${projectDir ?? ''}::${key ?? ''}`
+  const attachmentDrafts = useChatAttachmentDrafts(projectDir, !!projectDir && !!key && !legacy)
+  const attachments = attachmentDrafts.controls(attachmentKey)
+  const savedAttachments = attachments.entries.flatMap(entry => entry.saved ? [entry.saved] : [])
+  // 定型の依頼（更新案・再検討）はここから送る。右ツリーの選択も添付も混ぜない（#3357）。
+  const submit = (text: string, reviewMinutes = false, preserveDraft = false, onSent?: () => void) => {
+    if (projectDir && key && text.trim() && !thinking && !working && !closed && !legacy) {
+      submittedConversation.current = conversationKey
+      const revision = [...turns].reverse().find(turn => turn.result?.proposal_revision)?.result?.proposal_revision
+      const visibleRevision = revision ?? (proposalChatKey === key ? "" : undefined)
+      void state.send(projectDir, key, text.trim(), reviewMinutes, preserveDraft, onSent, visibleRevision)
+    }
+  }
+  // 入力欄からの送信だけが右ツリーの選択と取り込んだ添付を依頼文に組み込む。消すのは実際に送れたとき。
+  const submitComposer = () => {
+    if (attachments.unready || (!input.trim() && savedAttachments.length === 0)) return
+    const prompt = savedAttachments.length > 0 ? importedPrompt(input, selectedPaths, savedAttachments) : promptWithAttachments(input.trim(), selectedPaths)
+    submit(prompt, false, false, () => {
+      if (selectedPaths.length > 0) clearPaths()
+      attachmentDrafts.release(attachmentKey, { attached: savedAttachments })
+    })
+  }
+  // Only a recorded or connected conversation can be deleted; read-only legacy history never.
+  const rows = new Map((history?.data?.conversations ?? []).map(c => [c.id, { key: c.id, title: c.title, running: false, deletable: !!c.chat_key }]))
+  for (const current of Object.values(jobs).filter(j => j.projectDir === projectDir && j.turns[0]?.result?.proposal_outcome !== 'no_change')) rows.set(current.chatKey, { key: current.chatKey, title: current.title || history?.data?.conversations.find(c => c.id === current.chatKey)?.title || (current.turns[0] && splitAttachmentPrompt(current.turns[0].prompt).text) || uiT('新しい会話'), running: jobRunning(current), deletable: true })
+  // 送信準備中で job がまだ無い会話も一覧に残し、戻った後でも開き直せるようにする（#3384）。
+  for (const [pendingKey, dir] of Object.entries(pending)) if (dir === projectDir && !rows.has(pendingKey)) rows.set(pendingKey, { key: pendingKey, title: uiT('会話を準備中…'), running: true, deletable: false })
+  if (key && !rows.has(key)) rows.set(key, { key, title: uiT('新しい会話'), running: false, deletable: false })
+  const deleteDisabledReason = (row: { key: string; running: boolean }) => {
+    const connection = jobs[row.key]?.connection
+    return row.running || pending[row.key] || connection === 'starting' || connection === 'closing' ? '実行中の会話は削除できません' : null
+  }
+  return <div className="flex h-full min-h-0 w-full">
+    {deleteTarget && projectDir && <ChatDeleteDialog targetId={`${projectDir}::doberman::${deleteTarget.key}`} targetTitle={deleteTarget.title}
+      onClose={() => setDeleteTarget(null)}
+      onConfirm={async () => {
+        if (!await state.remove(projectDir, deleteTarget.key)) throw new Error('delete failed')
+        attachmentDrafts.discard(k => k === `${projectDir}::${deleteTarget.key}`)
+      }} />}
+    {freeUpOpen && projectDir && <DobermanFreeUpDialog key={projectDir} projectDir={projectDir} onClose={() => setFreeUpOpen(false)} onApplied={afterApply} />}
+    {paneLayout.opened['session-list'] && <ChatList createLabel={uiT('新しい会話')} createDisabled={!projectDir} onCreate={() => projectDir && newChat(projectDir)}
+      toggleTitle={uiT('会話一覧を閉じる')} navLabel={uiT('会話履歴')}>
+      {history?.loading && <p>{uiT('履歴を読み込み中…')}</p>}
+      {history?.error && <p role="alert">{history.error}<Button onClick={() => projectDir && refreshHistory(projectDir)}>{uiT('再試行')}</Button></p>}
+      {!!history?.data?.invalid.length && <p role="status">{uiT('一部の記録を読み込めませんでした')} ({history.data.invalid.length})</p>}
+      {[...rows.values()].map(row => {
+        const deleteAction = { disabledReason: deleteDisabledReason(row), onSelect: () => setDeleteTarget({ key: row.key, title: row.title }) }
+        return <ChatRow key={row.key} title={row.title} selected={row.key === key} running={row.running}
+          statusLabel={row.key === proposalChatKey ? uiT("返事待ち") : undefined}
+          onSelect={() => projectDir && select(projectDir, row.key)}
+          menu={row.deletable ? { items: Item => <ChatDeleteAction Item={Item} {...deleteAction} /> } : undefined} />
+      })}
+    </ChatList>}
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {/* 会話からホームへ戻る。実行中の会話は止めず、一覧から開き直せる（#3384）。 */}
+      {projectDir && !atHome && <div className="shrink-0 px-4 pt-3">
+        <Button variant="ghost" size="sm" onClick={() => newChat(projectDir)} className="gap-1 px-2 text-xs text-muted-foreground">
+          <ChevronLeft className="h-4 w-4" />
+          {uiT("戻る")}</Button>
+      </div>}
+      <ScrollViewport ref={scrollRef} className="min-h-0 flex-1 px-4 py-4"><div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+        {/* 予告は会話の先頭に置き、会話と一緒に流す。入力欄の上を占め続けない（#3124）。 */}
+        {!!job?.warnings?.length && <div className="space-y-1">
+          {job.warnings.map((warning, index) => <PreflightNote key={`${warning.key}-${index}`} warning={warning} />)}
+        </div>}
+        <div hidden={conversing}><AgentHeading agent="plan" /></div>
+        {!projectDir && <p>{uiT('左のサイドバーからプロジェクトを選択すると開始できます。')}</p>}
+        {legacy && <p role="status">{uiT('保存済みの会話（閲覧のみ）')}</p>}
+        {saved && <p className="text-xs text-muted-foreground">{historyDate(saved.at)} · {saved.author ?? uiT('記録者不明')}</p>}
+        {/* ホームは hidden で隠すだけにする。外すと開いている文書・記憶のダイアログが閉じて未保存の編集が消える。 */}
+        {!legacy && projectDir && <div hidden={conversing} className="flex flex-col gap-4">
+          {/* 最も重要な前提の文書を最上部に置く（#3487）。おすすめ操作の表示条件の外なので返答待ちでも出る。 */}
+          {CONTEXT_FILES.map(rel => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty onSaved={() => refreshMinutes(projectDir)} />)}
+          {keyContext && <KeyContextSize size={keyContext} />}
+          {!thinking && !closed && <SuggestionSection>
+            <li>
+              <SkillLaunchButton icon={Footprints} title={uiT("情報の探し方の目次を作る")} hint={uiT("繰り返し探す物の探し方を会話で決めて、目次に残します")} badge={{ count: candidates, label: uiT("探し方の候補と見直し {{count}} 件", { count: candidates }) }} onClick={() => submit(MARKING_PROMPT, false, true)} />
+              {!!track?.proposals?.length &&
+                <DobermanTrackProposals key={projectDir} proposals={track.proposals} />}
+            </li>
+            <li><SkillLaunchButton icon={FolderTree} title={uiT("フォルダの整理のしかたを決める")} hint={uiT("議事録・データ・作業をどこにしまうか、ドーベルマンと相談します")} onClick={() => submit(uiT("フォルダの整理のしかたを相談したい。まず、どのフォルダを変えたいか聞いて。"), false, true)} /></li>
+            {/* 容量を減らす（#3209、LLM 不使用）。「整備」の欄は未整備が無いと隠れる（#3208）ので、いつでも押せるここに置く。 */}
+            <li><SkillLaunchButton icon={HardDrive} title={uiT("容量を減らす")} hint={uiT("消してよい録音や古い実行ログを選んで削除します")} onClick={() => setFreeUpOpen(true)} /></li>
+          </SuggestionSection>}
+          <DobermanSniffSection projectDir={projectDir} />
+          <ProjectMemorySection key={projectDir} projectDir={projectDir} reloadKey={thinking} />
+        </div>}
+        {turns.map(item => { const sent = splitAttachmentPrompt(item.prompt); return <div ref={item.turnKey === latestTurnKey ? turnRef : undefined}
+          style={item.turnKey === latestTurnKey && turnMinHeight !== undefined ? { minHeight: turnMinHeight } : undefined}
+          key={item.turnKey} data-turn-key={item.turnKey} className="space-y-3">
+          <UserTurnRow anchorRef={item.turnKey === latestTurnKey ? anchorRef : undefined}><UserBubble above={sent.paths.length > 0 && <SentAttachmentChips paths={sent.paths} />}>{sent.text}</UserBubble></UserTurnRow>
+          <ReplyFrame className="space-y-2" aria-live="off">
+            {item.text && <DobermanReply text={item.text} isError={false} projectDir={projectDir!} />}
+            {item.status === 'stopped' && <StatusNote tone="muted" role="status">{uiT('停止しました。途中の回答を保持しています。')}</StatusNote>}
+            {(item.status === 'failed' || item.status === 'unconfirmed') && <StatusNote tone="error">{uiT('完了を確認できません。依頼は自動再送されません。')} {item.result?.reason}</StatusNote>}
+            {item.result?.history_persisted === false && <StatusNote tone="error">{uiT('この回答の履歴を保存できませんでした。')}</StatusNote>}
+            {item.result?.history_persisted === true && <StatusNote tone="muted">{uiT('履歴に保存済み')}</StatusNote>}
+            {item.result && <><ContextChangeNote label="基本文脈" changed={item.result.key_context_changed ?? null} /><ContextChangeNote label="共有メモリ" changed={item.result.memory_changed ?? null} /></>}
+          </ReplyFrame>
+          {thinking && item.turnKey === latestTurnKey && <ThinkingIndicator activity={turn?.stopRequested ? uiT('停止中…') : turn?.activity?.input_hint || turn?.activity?.tool} startedAt={turn?.startedAt} />}
+        </div> })}
+        {thinking && turns.length === 0 && <ThinkingIndicator activity={turn?.stopRequested ? uiT('停止中…') : turn?.activity?.input_hint || turn?.activity?.tool} startedAt={turn?.startedAt} />}
+        {(job?.connection === 'starting' || (working && !job)) && <StatusNote tone="muted" role="status">{uiT('会話を準備中…')}</StatusNote>}
+        {job?.connection === 'closing' && <StatusNote tone="muted" role="status">{uiT('会話の終了を確認中…')}</StatusNote>}
+        {(job?.error || (key && errors[key]) || errors.transport) && <StatusNote tone="error">{job?.error || (key && errors[key]) || errors.transport}</StatusNote>}
+        {closed && !legacy && <div>
+          <Button disabled={working || saved?.resumable === false} onClick={() => projectDir && key && void state.resume(projectDir, key)}>{uiT('この会話を再開')}</Button>
+          {saved?.resumable === false && <p role="alert">{uiT('この会話を再開できません')}: {saved.resume_reason}</p>}
+        </div>}
+      </div></ScrollViewport>
+      {!legacy && <div className="shrink-0 border-t px-4 py-3">
+        <div className="mx-auto max-w-3xl">
+        <ChatAttachmentDropZone key={attachmentKey} controls={projectDir && key ? attachments : undefined}>
+        <ChatComposer value={input} onValueChange={v => key && state.setDraft(key, v)} onSubmit={submitComposer} placeholder={uiT(COMPOSER_PLACEHOLDER)} disabled={!projectDir}
+          busy={thinking || (working && !closed)} stopDisabled={turn?.stopRequested}
+          onStop={stop}
+          onPaste={event => pasteAttachments(event, attachments.addFiles)}
+          header={<>
+            {selectedPaths.length > 0 && <SelectedPathChips paths={selectedPaths} onRemove={togglePath} removeLabel="添付から外す" className="px-3 pt-1 pb-2" />}
+            <ChatAttachmentChips controls={attachments} />
+          </>}
+          leading={<ChatAttachmentPicker controls={attachments} />}
+          sendDisabled={(!input.trim() && savedAttachments.length === 0) || attachments.unready || !projectDir || working || closed || job?.canSend === false || job?.connection === 'closing'} />
+        </ChatAttachmentDropZone>
+      </div></div>}
+    </div>
+  </div>
+}

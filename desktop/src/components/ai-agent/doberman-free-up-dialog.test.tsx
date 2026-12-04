@@ -1,0 +1,536 @@
+// @vitest-environment jsdom
+// 容量を減らすダイアログ（#3209）の 3 段の配線。CLI（groom）は lib/doberman の helper を mock する。
+import { StrictMode } from "react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { act, cleanup, render, screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { applyLanguage } from "@/lib/i18n"
+import type { DobermanGroomCandidate, DobermanGroomPlan, DobermanGroomProgress, DobermanGroomReport } from "@/lib/doberman"
+
+const { planMock, applyMock } = vi.hoisted(() => ({ planMock: vi.fn(), applyMock: vi.fn() }))
+vi.mock("@/lib/doberman", () => ({ runDobermanGroomPlan: planMock, runDobermanGroomApply: applyMock }))
+
+import { DobermanFreeUpDialog } from "./doberman-free-up-dialog"
+
+const DIR = "/project"
+const candidate = (rule: number, path: string, size: number): DobermanGroomCandidate => {
+  const parts = path.split("/")
+  return {
+    id: `r${rule}:${parts.at(-2)}:${parts.at(-1)}`, rule, path, kind: rule === 2 || rule === 4 ? "directory" : "file",
+    size_bytes: size, reason: "x", reason_text: "CLI の理由", loses: "CLI の失うもの",
+  }
+}
+const ONSITE = candidate(1, ".doggies/sessions/20261109-100000/onsite.wav", 320_000)
+const REMOTE = candidate(1, ".doggies/sessions/20261109-100000/remote.wav", 320_000)
+const AUDIO = candidate(3, ".doggies/sessions/20261005-100000/audio.wav", 1_900_000)
+const LOG = candidate(4, ".doggies/logs/husky/20260920-090000-status", 2_000)
+const PLAN: DobermanGroomPlan = {
+  candidates: [ONSITE, REMOTE, AUDIO, LOG], excluded: [], total_bytes: 2_542_000,
+  plan_path: ".doggies/doberman/groom/plan.json", notice: "CLI の注意",
+}
+const REPORT: DobermanGroomReport = { deleted: [], kept: [], failed: [], freed_bytes: 0 }
+
+beforeEach(() => {
+  planMock.mockReset().mockResolvedValue(PLAN)
+  applyMock.mockReset().mockResolvedValue(REPORT)
+})
+afterEach(() => {
+  applyLanguage("ja")
+  cleanup()
+})
+
+const user = () => userEvent.setup({ pointerEventsCheck: 0 })
+type User = ReturnType<typeof user>
+
+/** 閉じている規則のアコーディオン（調査中で開けないものを除く）をすべて開く（#3607 で既定は閉じている）。 */
+async function expandAll(u: User) {
+  const closed = screen.getAllByRole("button").filter((b) => b.getAttribute("aria-expanded") === "false" && !(b as HTMLButtonElement).disabled)
+  for (const trigger of closed) await u.click(trigger)
+}
+
+async function mount(onClose = vi.fn()) {
+  const u = user()
+  render(<DobermanFreeUpDialog projectDir={DIR} onClose={onClose} />)
+  await screen.findByRole("group", { name: "合成済みの録音（audio.wav）があります" })
+  await expandAll(u)
+  return u
+}
+const next = () => screen.getByRole("button", { name: "削除の確認へ進む" }) as HTMLButtonElement
+const pick = (item: DobermanGroomCandidate) => screen.getByLabelText(`${item.path} を削除の対象にする`)
+
+describe("候補の段（#3209 AC-1 / AC-2 / AC-6）", () => {
+  it("規則ごとに、理由・消すと失うもの・件数とサイズをまとめ、どれも選ばない", async () => {
+    await mount()
+    expect(planMock).toHaveBeenCalledWith({ repoRoot: expect.any(String), projectDir: DIR, onProgress: expect.any(Function) })
+    const mixed = screen.getByRole("group", { name: "合成済みの録音（audio.wav）があります" })
+    expect(within(mixed).getByText("2 件・640.0 KB")).toBeTruthy()
+    expect(within(mixed).getByText("消すと失うもの: なし")).toBeTruthy()
+    expect(within(mixed).getByText("会議 2026-11-09 10:00 · onsite.wav")).toBeTruthy()
+    const audio = screen.getByRole("group", { name: "議事録ができて30日以上経っています" })
+    expect(within(audio).getByText("消すと失うもの: 録音からの議事録の作り直し（文字起こしからの作り直しは残ります）")).toBeTruthy()
+    expect(within(audio).getByText("1.9 MB")).toBeTruthy()
+    expect(screen.getByText("実行ログ husky · 2026-09-20 09:00")).toBeTruthy()
+    // CLI の日本語（reason_text / loses / notice）は出さない。
+    expect(document.body.textContent).not.toMatch(/CLI の/)
+    for (const box of screen.getAllByRole("checkbox")) expect(box.getAttribute("aria-checked")).toBe("false")
+    expect(screen.getByText("選択: 0 件・0 B")).toBeTruthy()
+    expect(next().disabled).toBe(true)
+  })
+
+  it("選んで外すと、また進めなくなる。規則ごとの「すべて選ぶ」は規則の中だけを選ぶ", async () => {
+    const u = await mount()
+    await u.click(pick(AUDIO))
+    expect(next().disabled).toBe(false)
+    await u.click(pick(AUDIO))
+    expect(next().disabled).toBe(true)
+    await u.click(screen.getByLabelText("合成済みの録音（audio.wav）があります: すべて選ぶ"))
+    expect(screen.getByText("選択: 2 件・640.0 KB")).toBeTruthy()
+    expect(pick(AUDIO).getAttribute("aria-checked")).toBe("false")
+  })
+
+  it("候補が無ければその旨だけを出し、削除の操作を出さない", async () => {
+    planMock.mockResolvedValue({ ...PLAN, candidates: [], total_bytes: 0 })
+    render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
+    expect(await screen.findByText("消してよい候補は見つかりませんでした。")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "削除の確認へ進む" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "削除する" })).toBeNull()
+    // 候補がある前提の説明文は出さない（#3258 AC-3）。
+    expect(screen.queryByText(/最初は何も選ばれていません/)).toBeNull()
+    expect(screen.getByRole("dialog").getAttribute("aria-describedby")).toBeNull()
+  })
+
+  it("削除が終われば onApplied を呼ぶ（#3258 AC-1）", async () => {
+    const onApplied = vi.fn()
+    const u = user()
+    render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} onApplied={onApplied} />)
+    await screen.findByRole("group", { name: "合成済みの録音（audio.wav）があります" })
+    await expandAll(u)
+    expect(screen.getByText(/最初は何も選ばれていません/)).toBeTruthy()
+    await u.click(pick(AUDIO))
+    await u.click(next())
+    expect(onApplied).not.toHaveBeenCalled()
+    await u.click(screen.getByRole("button", { name: "削除する" }))
+    await screen.findByText("削除の結果")
+    expect(onApplied).toHaveBeenCalledTimes(1)
+  })
+
+  it("StrictMode でも開いたときに CLI を 1 回だけ起動し、候補を出す。再試行も 1 回ずつ（#3455）", async () => {
+    planMock.mockRejectedValueOnce(new Error("壊れた"))
+    const u = user()
+    render(<StrictMode><DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} /></StrictMode>)
+    expect(await screen.findByText("候補を調べられませんでした: 壊れた")).toBeTruthy()
+    expect(planMock).toHaveBeenCalledTimes(1)
+    await u.click(screen.getByRole("button", { name: "再試行" }))
+    await screen.findByRole("group", { name: "合成済みの録音（audio.wav）があります" })
+    expect(planMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("確認と実行（#3209 AC-3 / AC-4 / AC-5）", () => {
+  it("2 件選ぶと件数とサイズ、元に戻せないことと同期フォルダの注意を出し、その 2 件だけを消す", async () => {
+    applyMock.mockResolvedValue({
+      deleted: [{ id: ONSITE.id, rule: 1, path: ONSITE.path, size_bytes: ONSITE.size_bytes }, { id: AUDIO.id, rule: 3, path: AUDIO.path, size_bytes: AUDIO.size_bytes }],
+      kept: [{ id: REMOTE.id, rule: 1, reason: "not_selected" }, { id: LOG.id, rule: 4, reason: "not_selected" }],
+      failed: [], freed_bytes: 2_220_000,
+    })
+    const u = await mount()
+    await u.click(pick(ONSITE))
+    await u.click(pick(AUDIO))
+    expect(screen.getByText("選択: 2 件・2.2 MB")).toBeTruthy()
+    await u.click(next())
+
+    expect(screen.getByText("2 件（2.2 MB）を削除します。")).toBeTruthy()
+    expect(screen.getByText("削除は元に戻せません。")).toBeTruthy()
+    expect(screen.getByText("OneDrive などの同期フォルダでは、共有している全員の手元から消えます。")).toBeTruthy()
+    expect(screen.getByText(/手元に実体が無いファイルは、消しても手元の空きは増えません/)).toBeTruthy()
+    expect(applyMock).not.toHaveBeenCalled()
+
+    await u.click(screen.getByRole("button", { name: "削除する" }))
+    await screen.findByText("削除の結果")
+    expect(applyMock).toHaveBeenCalledWith({ repoRoot: expect.any(String), projectDir: DIR, ids: [ONSITE.id, AUDIO.id] })
+    expect(screen.getByText("削除しました: 2 件（2.2 MB）")).toBeTruthy()
+    // 選ばなかったものは「削除しなかったもの」に並べない。
+    expect(screen.queryByText(/^削除しなかったもの（/)).toBeNull()
+  })
+
+  it("「戻る」で選択を変えると、確認の件数とサイズが追随する", async () => {
+    const u = await mount()
+    await u.click(pick(AUDIO))
+    await u.click(next())
+    expect(screen.getByText("1 件（1.9 MB）を削除します。")).toBeTruthy()
+    await u.click(screen.getByRole("button", { name: "戻る" }))
+    await u.click(pick(LOG))
+    await u.click(next())
+    expect(screen.getByText("2 件（1.9 MB）を削除します。")).toBeTruthy()
+  })
+
+  it("条件が崩れて消さなかったものは理由つきで、消せなかったものはエラーとして出す", async () => {
+    applyMock.mockResolvedValue({
+      deleted: [], kept: [{ id: AUDIO.id, rule: 3, reason: "minutes_missing" }],
+      failed: [{ id: ONSITE.id, rule: 1, path: ONSITE.path, reason: "PermissionError" }], freed_bytes: 0,
+    })
+    const u = await mount()
+    await u.click(pick(AUDIO))
+    await u.click(pick(ONSITE))
+    await u.click(next())
+    await u.click(screen.getByRole("button", { name: "削除する" }))
+
+    await screen.findByText("削除の結果")
+    expect(screen.getByText("削除したものはありません。")).toBeTruthy()
+    expect(screen.getByText("削除しなかったもの（1 件）")).toBeTruthy()
+    expect(screen.getByText("議事録が見つからなくなったため")).toBeTruthy()
+    const failed = screen.getByRole("alert")
+    expect(within(failed).getByText("削除できなかったもの（1 件）")).toBeTruthy()
+    expect(within(failed).getByText("PermissionError")).toBeTruthy()
+  })
+
+  it("一部が消えなかった（CLI の終了コード 1）ときも、消したものと消さなかったものを理由つきで出す（#3256）", async () => {
+    applyMock.mockResolvedValue({
+      deleted: [{ id: AUDIO.id, rule: 3, path: AUDIO.path, size_bytes: AUDIO.size_bytes }],
+      kept: [
+        { id: ONSITE.id, rule: 1, reason: "mixed_audio_missing" },
+        { id: REMOTE.id, rule: 1, reason: "not_selected" },
+        { id: "r3:20000101-000000:audio.wav", reason: "not_in_plan" },
+      ],
+      failed: [], freed_bytes: AUDIO.size_bytes,
+    })
+    const u = await mount()
+    await u.click(pick(AUDIO))
+    await u.click(pick(ONSITE))
+    await u.click(next())
+    await u.click(screen.getByRole("button", { name: "削除する" }))
+
+    await screen.findByText("削除の結果")
+    expect(screen.getByText("削除しました: 1 件（1.9 MB）")).toBeTruthy()
+    expect(screen.getByText("会議 2026-10-05 10:00 · audio.wav")).toBeTruthy()
+    expect(screen.getByText("削除しなかったもの（2 件）")).toBeTruthy()
+    expect(screen.getByText("合成済みの録音が見つからなかったため")).toBeTruthy()
+    expect(screen.getByText("r3:20000101-000000:audio.wav")).toBeTruthy()
+    expect(screen.getByText("候補の一覧が新しくなっていたため")).toBeTruthy()
+    expect(screen.queryByText(/削除できませんでした/)).toBeNull()
+  })
+
+  it("実行中は閉じられず、終わるまで操作できない", async () => {
+    let finish: (report: DobermanGroomReport) => void = () => {}
+    applyMock.mockReturnValue(new Promise<DobermanGroomReport>((resolve) => { finish = resolve }))
+    const onClose = vi.fn()
+    const u = await mount(onClose)
+    await u.click(pick(AUDIO))
+    await u.click(next())
+    await u.click(screen.getByRole("button", { name: "削除する" }))
+
+    expect(await screen.findByText(/削除が終わるまで、この画面は閉じられません。/)).toBeTruthy()
+    expect((screen.getByRole("button", { name: "削除しています…" }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole("button", { name: "戻る" }) as HTMLButtonElement).disabled).toBe(true)
+    await u.keyboard("{Escape}")
+    expect(onClose).not.toHaveBeenCalled()
+
+    finish({ ...REPORT, deleted: [{ id: AUDIO.id, rule: 3, path: AUDIO.path, size_bytes: AUDIO.size_bytes }], freed_bytes: AUDIO.size_bytes })
+    await screen.findByText("削除しました: 1 件（1.9 MB）")
+    await u.click(screen.getAllByRole("button", { name: "閉じる" }).at(-1)!)
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it("プランが読めず失敗したら確認の段に留まり、調べ直すと選択を空に戻す", async () => {
+    applyMock.mockRejectedValue(new Error("保存済みのプランを読めません（plan_missing）"))
+    const u = await mount()
+    await u.click(pick(AUDIO))
+    await u.click(next())
+    await u.click(screen.getByRole("button", { name: "削除する" }))
+
+    expect(await screen.findByText("削除できませんでした: 保存済みのプランを読めません（plan_missing）")).toBeTruthy()
+    expect((screen.getByRole("button", { name: "削除する" }) as HTMLButtonElement).disabled).toBe(true)
+    await u.click(screen.getByRole("button", { name: "候補を調べ直す" }))
+    await screen.findByRole("group", { name: "合成済みの録音（audio.wav）があります" })
+    expect(planMock).toHaveBeenCalledTimes(2)
+    expect(screen.getByText("選択: 0 件・0 B")).toBeTruthy()
+  })
+})
+
+describe("会話用フォルダ（規則 5、#3364）", () => {
+  const KEY = "sk1-" + "a".repeat(32)
+  const conversation = (dog: string, key: string, continuation: "restored" | "lost", size: number): DobermanGroomCandidate => ({
+    id: `r5:${dog}:${key}:plain`, rule: 5, path: `doggies-toolgate-conv-${key.slice(4, 20)}`, kind: "directory",
+    size_bytes: size, reason: "conversation_unused_30_days", reason_text: "CLI の理由", loses: "CLI の失うもの",
+    continuation, last_used: "2026-10-01T09:30:00",
+  })
+  const RESTORED = conversation("husky", KEY, "restored", 14_000_000)
+  const LOST = conversation("doberman", "sk1-" + "b".repeat(32), "lost", 3_000_000)
+
+  async function mountConversations(candidates: DobermanGroomCandidate[]) {
+    planMock.mockResolvedValue({ ...PLAN, candidates, total_bytes: sizeOf(candidates) })
+    const u = user()
+    render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
+    const group = await screen.findByRole("group", { name: "30日以上使っていない会話の会話用フォルダです" })
+    await expandAll(u)
+    return { u, group }
+  }
+  const sizeOf = (items: DobermanGroomCandidate[]) => items.reduce((sum, item) => sum + item.size_bytes, 0)
+
+  it("会話の種別と最後に使った日時で並べ、「消すと失うもの」は 1 件ずつ出す（取り返せないものを「なし」と見せない）", async () => {
+    const { group } = await mountConversations([RESTORED, LOST])
+    expect(within(group).getByText("会話 husky · 最後に使った日時 2026-10-01 09:30")).toBeTruthy()
+    expect(within(group).getByText("会話 doberman · 最後に使った日時 2026-10-01 09:30")).toBeTruthy()
+    expect(within(group).getByText("消すと失うもの: なし（次に開くと会話の記録から書き戻します）")).toBeTruthy()
+    expect(within(group).getByText("消すと失うもの: この会話の続きができなくなります")).toBeTruthy()
+    // 規則の見出しには「消すと失うもの」を出さない（会話ごとに違うため）。
+    expect(within(group).getAllByText(/^消すと失うもの:/)).toHaveLength(2)
+    expect(document.body.textContent).not.toMatch(/undefined|CLI の/)
+  })
+
+  it("continuation が無い・分からない候補は「続きができなくなる」として出す", async () => {
+    const { group } = await mountConversations([{ ...RESTORED, continuation: undefined }])
+    expect(within(group).getByText("消すと失うもの: この会話の続きができなくなります")).toBeTruthy()
+    expect(within(group).queryByText(/なし/)).toBeNull()
+  })
+
+  it("確認の段でも 1 件ずつ「消すと失うもの」を出し、消さなかった理由を会話の言葉で出す", async () => {
+    applyMock.mockResolvedValue({ deleted: [], kept: [{ id: LOST.id, rule: 5, reason: "conversation_busy" }], failed: [], freed_bytes: 0 })
+    const { u } = await mountConversations([RESTORED, LOST])
+    await u.click(pick(LOST))
+    await u.click(next())
+    await expandAll(u)
+    expect(screen.getByText("消すと失うもの: この会話の続きができなくなります")).toBeTruthy()
+    await u.click(screen.getByRole("button", { name: "削除する" }))
+    await screen.findByText("削除の結果")
+    expect(screen.getByText("会話 doberman · 最後に使った日時 2026-10-01 09:30")).toBeTruthy()
+    expect(screen.getByText("その会話を使っているため")).toBeTruthy()
+  })
+
+  it("削除の結果の行にも、最後に使った日時の値を出す（結果の行は id・パス・サイズしか持たない）", async () => {
+    applyMock.mockResolvedValue({
+      deleted: [{ id: RESTORED.id, rule: 5, path: RESTORED.path, size_bytes: RESTORED.size_bytes }],
+      kept: [], failed: [], freed_bytes: RESTORED.size_bytes,
+    })
+    const { u } = await mountConversations([RESTORED, LOST])
+    await u.click(pick(RESTORED))
+    await u.click(next())
+    await u.click(screen.getByRole("button", { name: "削除する" }))
+    await screen.findByText("削除しました: 1 件（14.0 MB）")
+    const label = screen.getByText("会話 husky · 最後に使った日時 2026-10-01 09:30")
+    // 狭い幅でも日時を切らない（省略せず折り返す）。
+    expect(label.className).not.toMatch(/truncate/)
+  })
+
+  it("英語表示", async () => {
+    applyLanguage("en")
+    planMock.mockResolvedValue({ ...PLAN, candidates: [RESTORED, LOST] })
+    render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
+    const group = await screen.findByRole("group", { name: "A conversation folder unused for 30 days or more" })
+    await expandAll(user())
+    expect(within(group).getByText("Conversation husky · last used 2026-10-01 09:30")).toBeTruthy()
+    expect(within(group).getByText("Lost if deleted: You can no longer continue this conversation")).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/[぀-ヿ]/)
+  })
+})
+
+describe("英語表示（#3209 AC-7）", () => {
+  it("3 段の文言が英語になる", async () => {
+    applyLanguage("en")
+    applyMock.mockResolvedValue({ ...REPORT, kept: [{ id: AUDIO.id, rule: 3, reason: "minutes_missing" }] })
+    const u = user()
+    render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
+    await screen.findByRole("group", { name: "A mixed recording (audio.wav) exists" })
+    await expandAll(u)
+    expect(screen.getByText("Free up space")).toBeTruthy()
+    expect(screen.getAllByText(/^Lost if deleted:/)).toHaveLength(3)
+    await u.click(screen.getByLabelText(`Select ${AUDIO.path} for deletion`))
+    await u.click(screen.getByRole("button", { name: "Continue to confirm" }))
+    expect(screen.getByText("Deletion cannot be undone.")).toBeTruthy()
+    await u.click(screen.getByRole("button", { name: "Delete" }))
+    await screen.findByText("Deletion result")
+    expect(screen.getByText("The minutes could no longer be found")).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/[぀-ヿ]/)
+  })
+})
+
+describe("英語表示の単数・複数（#3235）", () => {
+  const reportOf = (...items: DobermanGroomCandidate[]) => ({
+    deleted: items.map((c) => ({ id: c.id, rule: c.rule, path: c.path, size_bytes: c.size_bytes })),
+    kept: items.map((c) => ({ id: c.id, rule: c.rule, reason: "minutes_missing" })),
+    failed: items.map((c) => ({ id: c.id, rule: c.rule, reason: "missing" })),
+    freed_bytes: items.reduce((sum, c) => sum + c.size_bytes, 0),
+  }) as DobermanGroomReport
+
+  async function run(items: DobermanGroomCandidate[]) {
+    applyLanguage("en")
+    planMock.mockResolvedValue({ ...PLAN, candidates: items })
+    applyMock.mockResolvedValue(reportOf(...items))
+    const u = user()
+    render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
+    await screen.findByRole("group")
+    await expandAll(u)
+    return u
+  }
+
+  it("1 件のときは単数: 規則の見出し・選択・確認・結果の段", async () => {
+    const u = await run([AUDIO])
+    expect(screen.getByText("1 item · 1.9 MB")).toBeTruthy()
+    await u.click(screen.getByLabelText(`Select ${AUDIO.path} for deletion`))
+    expect(screen.getByText("Selected: 1 item · 1.9 MB")).toBeTruthy()
+    await u.click(screen.getByRole("button", { name: "Continue to confirm" }))
+    expect(screen.getByText("1 item (1.9 MB) will be deleted.")).toBeTruthy()
+    await u.click(screen.getByRole("button", { name: "Delete" }))
+    await screen.findByText("Deleted: 1 item (1.9 MB)")
+    expect(screen.getByText("Not deleted (1 item)")).toBeTruthy()
+    expect(screen.getByText("Could not delete (1 item)")).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/1 items/)
+  })
+
+  it("2 件のときは複数", async () => {
+    const u = await run([ONSITE, REMOTE])
+    expect(screen.getByText("2 items · 640.0 KB")).toBeTruthy()
+    await u.click(screen.getByLabelText("A mixed recording (audio.wav) exists: select all"))
+    expect(screen.getByText("Selected: 2 items · 640.0 KB")).toBeTruthy()
+    await u.click(screen.getByRole("button", { name: "Continue to confirm" }))
+    expect(screen.getByText("2 items (640.0 KB) will be deleted.")).toBeTruthy()
+    await u.click(screen.getByRole("button", { name: "Delete" }))
+    await screen.findByText("Deleted: 2 items (640.0 KB)")
+    expect(screen.getByText("Not deleted (2 items)")).toBeTruthy()
+    expect(screen.getByText("Could not delete (2 items)")).toBeTruthy()
+  })
+
+  it("日本語表示は件数によらず同じ文言", async () => {
+    const u = user()
+    planMock.mockResolvedValue({ ...PLAN, candidates: [AUDIO] })
+    render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
+    await screen.findByRole("group")
+    await expandAll(u)
+    expect(screen.getByText("1 件・1.9 MB")).toBeTruthy()
+    await u.click(screen.getByLabelText(`${AUDIO.path} を削除の対象にする`))
+    expect(screen.getByText("選択: 1 件・1.9 MB")).toBeTruthy()
+  })
+})
+
+describe("調べ終えた種類から出す・規則ごとのアコーディオン（#3607）", () => {
+  type Run = { progress: (next: DobermanGroomProgress) => void; resolve: (plan: DobermanGroomPlan) => void; reject: (e: Error) => void }
+  /** CLI の 1 回の実行を手で進める。呼ばれた順に runs へ積む。 */
+  function deferredRuns() {
+    const runs: Run[] = []
+    planMock.mockImplementation(({ onProgress }: { onProgress: (next: DobermanGroomProgress) => void }) =>
+      new Promise<DobermanGroomPlan>((resolve, reject) => { runs.push({ progress: onProgress, resolve, reject }) }))
+    return runs
+  }
+  const group = (name: string) => screen.getByRole("group", { name })
+  const trigger = (name: string) => within(group(name)).getByRole("button") as HTMLButtonElement
+  const MIXED = "合成済みの録音（audio.wav）があります"
+  const LOGS = "30日以上前の実行で、新しい20件に入りません"
+  const OLD_AUDIO = "議事録ができて30日以上経っています"
+  const CONVERSATIONS = "30日以上使っていない会話の会話用フォルダです"
+
+  it("AC-1: 実行ログが先に届けばすぐ開いて選べ、未完了の種類は「調査中」。プランが届くまで確認へは進めない", async () => {
+    const runs = deferredRuns()
+    const u = user()
+    render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
+    await vi.waitFor(() => expect(runs).toHaveLength(1))
+    await act(async () => runs[0].progress({ scannedRules: [4], candidates: [LOG] }))
+
+    expect(within(group(LOGS)).getByText("1 件・2.0 KB")).toBeTruthy()
+    for (const name of [MIXED, OLD_AUDIO, CONVERSATIONS]) {
+      expect(within(group(name)).getByText("調査中")).toBeTruthy()
+      expect(trigger(name).disabled).toBe(true)
+    }
+    await u.click(trigger(LOGS))
+    await u.click(pick(LOG))
+    expect(screen.getByText("選択: 1 件・2.0 KB")).toBeTruthy()
+    expect(next().disabled).toBe(true)
+    expect(screen.getByText("すべての種類を調べ終えると、削除の確認へ進めます。")).toBeTruthy()
+
+    await act(async () => runs[0].progress({ scannedRules: [1, 2, 3, 4, 5], candidates: [LOG] }))
+    expect(screen.queryByText("調査中")).toBeNull()
+    expect(next().disabled).toBe(true)
+
+    await act(async () => runs[0].resolve({ ...PLAN, candidates: [LOG], total_bytes: LOG.size_bytes }))
+    expect(screen.queryByText("調査中")).toBeNull()
+    expect(next().disabled).toBe(false)
+  })
+
+  it("AC-3: 先に届いた種類の開閉と選択は、残りが届いても・プランが届いても保たれ、確認の内訳は選んだものと一致する", async () => {
+    const runs = deferredRuns()
+    const u = user()
+    render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
+    await vi.waitFor(() => expect(runs).toHaveLength(1))
+    await act(async () => runs[0].progress({ scannedRules: [4], candidates: [LOG] }))
+    await u.click(trigger(LOGS))
+    await u.click(pick(LOG))
+
+    await act(async () => runs[0].progress({ scannedRules: [1, 2, 3, 4], candidates: [ONSITE, REMOTE, AUDIO, LOG] }))
+    expect(trigger(LOGS).getAttribute("aria-expanded")).toBe("true")
+    expect(pick(LOG).getAttribute("aria-checked")).toBe("true")
+    // 後から届いた種類は閉じたまま、閉じていても件数とサイズが分かる。
+    expect(trigger(MIXED).getAttribute("aria-expanded")).toBe("false")
+    expect(within(group(MIXED)).getByText("2 件・640.0 KB")).toBeTruthy()
+    await u.click(trigger(MIXED))
+    await u.click(pick(ONSITE))
+
+    await act(async () => runs[0].resolve(PLAN))
+    expect(trigger(LOGS).getAttribute("aria-expanded")).toBe("true")
+    expect(trigger(MIXED).getAttribute("aria-expanded")).toBe("true")
+    expect(pick(LOG).getAttribute("aria-checked")).toBe("true")
+    expect(pick(ONSITE).getAttribute("aria-checked")).toBe("true")
+    expect(screen.getByText("選択: 2 件・322.0 KB")).toBeTruthy()
+
+    await u.click(next())
+    expect(screen.getByText("2 件（322.0 KB）を削除します。")).toBeTruthy()
+    expect(within(group(MIXED)).getByText("1 件・320.0 KB")).toBeTruthy()
+    expect(within(group(LOGS)).getByText("1 件・2.0 KB")).toBeTruthy()
+    expect(screen.queryByRole("group", { name: OLD_AUDIO })).toBeNull()
+    await u.click(screen.getByRole("button", { name: "削除する" }))
+    await screen.findByText("削除の結果")
+    expect(applyMock).toHaveBeenCalledWith({ repoRoot: expect.any(String), projectDir: DIR, ids: [ONSITE.id, LOG.id] })
+  })
+
+  it("AC-2: 確認の段でも種類ごとに開閉でき、閉じていても種類名・件数・サイズが分かる", async () => {
+    const u = await mount()
+    await u.click(pick(ONSITE))
+    await u.click(pick(AUDIO))
+    await u.click(next())
+    expect(trigger(MIXED).getAttribute("aria-expanded")).toBe("false")
+    expect(trigger(OLD_AUDIO).getAttribute("aria-expanded")).toBe("false")
+    expect(within(group(MIXED)).getByText("1 件・320.0 KB")).toBeTruthy()
+    expect(screen.queryByText("会議 2026-11-09 10:00 · onsite.wav")).toBeNull()
+    await u.click(trigger(MIXED))
+    expect(screen.getByText("会議 2026-11-09 10:00 · onsite.wav")).toBeTruthy()
+    expect(trigger(OLD_AUDIO).getAttribute("aria-expanded")).toBe("false")
+    expect(screen.queryByText("会議 2026-10-05 10:00 · audio.wav")).toBeNull()
+  })
+
+  it.each([
+    { stage: "一部の調査が完了", scannedRules: [4] },
+    { stage: "全種類の調査が完了", scannedRules: [1, 2, 3, 4, 5] },
+  ])("$stage した後に失敗すれば候補を取り下げ、再試行後に届いた古い途中経過を捨てる", async ({ scannedRules }) => {
+    const runs = deferredRuns()
+    const u = user()
+    render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
+    await vi.waitFor(() => expect(runs).toHaveLength(1))
+    await act(async () => runs[0].progress({ scannedRules, candidates: [LOG] }))
+    await u.click(trigger(LOGS))
+    await u.click(pick(LOG))
+    expect(next().disabled).toBe(true)
+    await act(async () => runs[0].reject(new Error("RuntimeError")))
+    expect(screen.getByText("候補を調べられませんでした: RuntimeError")).toBeTruthy()
+    expect(screen.queryByRole("group")).toBeNull()
+    expect(screen.queryByRole("button", { name: "削除の確認へ進む" })).toBeNull()
+
+    await u.click(screen.getByRole("button", { name: "再試行" }))
+    await vi.waitFor(() => expect(runs).toHaveLength(2))
+    await act(async () => runs[0].progress({ scannedRules: [1, 2, 3, 4], candidates: [AUDIO, LOG] }))
+    expect(screen.queryByText("1 件・2.0 KB")).toBeNull()
+    expect(within(group(LOGS)).getByText("調査中")).toBeTruthy()
+    await act(async () => runs[1].resolve({ ...PLAN, candidates: [ONSITE], total_bytes: ONSITE.size_bytes }))
+    expect(screen.queryByRole("group", { name: LOGS })).toBeNull()
+    expect(within(group(MIXED)).getByText("1 件・320.0 KB")).toBeTruthy()
+  })
+
+  it("英語表示: 調査中と、確認へ進める条件", async () => {
+    applyLanguage("en")
+    const runs = deferredRuns()
+    render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
+    await vi.waitFor(() => expect(runs).toHaveLength(1))
+    await act(async () => runs[0].progress({ scannedRules: [4], candidates: [LOG] }))
+    expect(screen.getAllByText("Scanning")).toHaveLength(4)
+    expect(screen.getByText("1 item · 2.0 KB")).toBeTruthy()
+    expect(screen.getByText("You can continue to confirm once every type has been checked.")).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/[぀-ヿ]/)
+  })
+})

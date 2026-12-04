@@ -1,0 +1,7 @@
+/* 検査の警告があるときだけページに入る（render._warnings）。 */
+.checkwarn{flex:none;margin:8px 28px 0;padding:6px 14px;border:1px solid #f0c6ad;background:var(--issuebg);border-radius:6px;font-size:12.5px}
+.checkwarn summary{cursor:pointer;color:var(--issue);font-weight:700}
+.checkwarn summary span{margin-left:12px;color:var(--muted);font-weight:400}
+.checkwarn ul{margin:6px 0 2px;padding-left:20px;max-height:30vh;overflow:auto;line-height:1.7}
+/* 課題の線（--issue の赤）と見分けるため、別の色で太く描く */
+.crossing{stroke:#d946ef !important;stroke-width:3 !important}

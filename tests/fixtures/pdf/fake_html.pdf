@@ -1,0 +1,1 @@
+<!doctype html><html><body><h1>fake pdf (html)</h1><script>document.title='FAKE HTML RAN';alert('fake html ran: tauri=' + (typeof window.__TAURI_INTERNALS__));</script></body></html>

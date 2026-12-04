@@ -1,0 +1,250 @@
+import { PaneLayoutProvider } from "@/hooks/pane-layout-provider"
+// @vitest-environment jsdom
+// 左ペインの作業一覧（#1395 → #1926）。主表示（detail、無ければ `{犬の名前}_{プロジェクト名}`）・
+// 補助行・点滅・空状態・行クリックの通知を検証する。稼働の供給元（導出 / 登録）は provider の
+// 責務なので、ここでは useAgentRuns をモックして表示に集中する。
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import { act, cleanup, render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import type { ReactNode } from "react"
+import { AgentRail, secondaryLabel } from "./agent-rail"
+import { primaryLabel } from "./agent-run-label"
+import { SidebarProvider as PaneTestSidebarProvider } from "@/components/ui/sidebar"
+import { applyLanguage } from "@/lib/i18n"
+import type { AgentRun } from "@/hooks/useAgentRuns"
+
+vi.mock("@/lib/app-log", () => ({ recordAppDiagnostic: vi.fn(), appendAppLog: vi.fn().mockResolvedValue(undefined) }))
+
+const runsMock = { current: [] as AgentRun[] }
+const dismissMock = vi.fn()
+vi.mock("@/hooks/useAgentRuns", () => ({
+  useAgentRuns: () => ({ runs: runsMock.current, publish: vi.fn(), retract: vi.fn(), dismiss: dismissMock }),
+}))
+
+// SidebarProvider は useIsMobile 経由で matchMedia を触る（jsdom は未実装）。
+beforeAll(() => {
+  window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+})
+
+afterEach(() => {
+  cleanup()
+  applyLanguage("ja")
+  vi.clearAllMocks()
+})
+
+const wrap = (node: ReactNode) => render(<SidebarProvider>{node}</SidebarProvider>)
+
+// 期待値の "HH:MM" は実装と同じローカル時刻から作る（タイムゾーン非依存にするため）。
+const hhmm = (at: number) => new Date(at).toTimeString().slice(0, 5)
+const STARTED_AT = 1_700_000_000_000
+const FINISHED_AT = 1_700_000_600_000
+
+const run = (overrides: Partial<AgentRun> = {}): AgentRun => ({
+  id: "/proj/a::work::s1",
+  projectPath: "/proj/a",
+  projectName: "ProjA",
+  agent: "work",
+  startedAt: 0,
+  status: "running",
+  ...overrides,
+})
+
+/** 終了（未確認）の run（#1400）。 */
+const finishedRun = (overrides: Partial<AgentRun> = {}): AgentRun =>
+  run({ status: "finished", finishedAt: FINISHED_AT, ...overrides })
+
+describe("AgentRail（#1395）", () => {
+  it("稼働 0 件なら空状態を出す", () => {
+    runsMock.current = []
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    expect(screen.getByText("作業")).toBeTruthy()
+    expect(screen.getByText("稼働中のエージェントはありません")).toBeTruthy()
+  })
+
+  it("detail 無しは `{犬の名前}_{プロジェクト名}`、detail 有りは作業内容を点滅つきで一覧する", () => {
+    runsMock.current = [run(), run({ id: "/proj/b::meeting::listen", projectName: "ProjB", agent: "meeting", detail: "聞き取り中" })]
+    const { container } = wrap(<AgentRail onSelect={vi.fn()} />)
+
+    expect(screen.getByText("ハスキー_ProjA")).toBeTruthy()
+    expect(screen.getByText("聞き取り中")).toBeTruthy()
+    expect(container.querySelectorAll(".animate-pulse").length).toBe(2)
+  })
+
+  it("行をクリックすると該当 run を通知する（遷移先の解決は呼び出し側）", async () => {
+    const onSelect = vi.fn()
+    runsMock.current = [run()]
+    wrap(<AgentRail onSelect={onSelect} />)
+
+    await userEvent.click(screen.getByText("ハスキー_ProjA"))
+
+    expect(onSelect).toHaveBeenCalledWith(runsMock.current[0])
+    // 稼働中行のクリックは遷移だけ（一覧から消さない）。
+    expect(dismissMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("AgentRail 作業内容の主表示（#1926）", () => {
+  it("detail を持つ稼働中 run は作業内容が主表示、補助行は `{プロジェクト名} · {犬名} · {HH:MM} 開始`", () => {
+    runsMock.current = [run({ detail: "競合3社の粗利比較", startedAt: STARTED_AT })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    expect(screen.getByText("競合3社の粗利比較")).toBeTruthy()
+    expect(screen.getByText(`ProjA · ハスキー · ${hhmm(STARTED_AT)} 開始`)).toBeTruthy()
+    expect(screen.queryByText("ハスキー_ProjA")).toBeNull()
+    // 見出しは件数つき（#1926 でセクション名を「作業」へ変更）。
+    expect(screen.getByText("作業 (1)")).toBeTruthy()
+  })
+
+  it("detail 無しの稼働中 run は `{犬名}_{プロジェクト名}` に degrade し、補助行は時刻のみ", () => {
+    runsMock.current = [run({ startedAt: STARTED_AT })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    expect(screen.getByText("ハスキー_ProjA")).toBeTruthy()
+    // 犬名・プロジェクト名は主表示に含まれるので補助行では繰り返さない。
+    expect(screen.getByText(`${hhmm(STARTED_AT)} 開始`)).toBeTruthy()
+    expect(screen.queryByText(/ProjA ·/)).toBeNull()
+  })
+
+  it("detail 無しかつ開始時刻不明（0）なら補助行そのものを出さない", () => {
+    runsMock.current = [run()]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    expect(screen.getByText("ハスキー_ProjA")).toBeTruthy()
+    expect(screen.queryByText(/開始/)).toBeNull()
+  })
+
+  it("終了行の補助行は `{HH:MM}〜{HH:MM}`", () => {
+    runsMock.current = [finishedRun({ detail: "議事録を生成中", startedAt: STARTED_AT })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    expect(screen.getByText(`ProjA · ハスキー · ${hhmm(STARTED_AT)}〜${hhmm(FINISHED_AT)}`)).toBeTruthy()
+  })
+
+  it("tooltip には detail 全文・プロジェクト名・犬名・開始/終了時刻が入る（truncate の救済）", () => {
+    runsMock.current = [finishedRun({ detail: "競合3社の粗利比較", startedAt: STARTED_AT })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    const row = screen.getByText("競合3社の粗利比較").closest("button")
+    expect(row?.getAttribute("title")).toBe(
+      `競合3社の粗利比較 / ハスキー_ProjA / ${hhmm(STARTED_AT)}〜${hhmm(FINISHED_AT)}`
+    )
+  })
+})
+
+describe("primaryLabel / secondaryLabel（#1926）", () => {
+  it("detail 有り: 主表示 = detail、補助 = プロジェクト名 · 犬名 · 時刻", () => {
+    const r = run({ detail: "経営会議の論点整理", startedAt: STARTED_AT })
+    expect(primaryLabel(r)).toBe("経営会議の論点整理")
+    expect(secondaryLabel(r)).toBe(`ProjA · ハスキー · ${hhmm(STARTED_AT)} 開始`)
+  })
+
+  it("detail 有り・時刻不明: 補助は プロジェクト名 · 犬名 だけ", () => {
+    const r = run({ detail: "経営会議の論点整理" })
+    expect(secondaryLabel(r)).toBe("ProjA · ハスキー")
+  })
+
+  it("detail 無し: 主表示は従来ラベルへ degrade、補助は時刻のみ（時刻も無ければ null）", () => {
+    expect(primaryLabel(run({ startedAt: STARTED_AT }))).toBe("ハスキー_ProjA")
+    expect(secondaryLabel(run({ startedAt: STARTED_AT }))).toBe(`${hhmm(STARTED_AT)} 開始`)
+    expect(secondaryLabel(run())).toBeNull()
+  })
+
+  it("終了 run の時刻は `{HH:MM}〜{HH:MM}`（開始不明なら `〜{HH:MM}`）", () => {
+    expect(secondaryLabel(finishedRun({ startedAt: STARTED_AT }))).toBe(`${hhmm(STARTED_AT)}〜${hhmm(FINISHED_AT)}`)
+    expect(secondaryLabel(finishedRun())).toBe(`〜${hhmm(FINISHED_AT)}`)
+  })
+})
+
+describe("AgentRail 終了行（#1400）", () => {
+  it("終了行は点滅せず「終了」バッジを持つ（稼働中は点滅する）", () => {
+    runsMock.current = [
+      run({ id: "/proj/a::work::s1", detail: "分析中" }),
+      finishedRun({ id: "/proj/b::work::s2", projectName: "ProjB" }),
+    ]
+    const { container } = wrap(<AgentRail onSelect={vi.fn()} />)
+
+    // 点滅は稼働中の 1 件だけ。終了は静的ドット + 「終了」バッジ。
+    expect(container.querySelectorAll(".animate-pulse").length).toBe(1)
+    expect(screen.getByText("終了")).toBeTruthy()
+    expect(screen.getByLabelText("ハスキー 終了")).toBeTruthy()
+    // 成功を断定する語は使わない（登録側は成功 / 失敗を持たない）。
+    expect(screen.queryByText("完了")).toBeNull()
+  })
+
+  it("終了行のクリックは遷移だけを通知し、一覧から消さない（#1634）", async () => {
+    const onSelect = vi.fn()
+    const target = finishedRun()
+    runsMock.current = [target]
+    wrap(<AgentRail onSelect={onSelect} />)
+
+    await userEvent.click(screen.getByText("ハスキー_ProjA"))
+
+    // 結果を見に行っても行は残る（他のエージェントを見た後に戻ってこられる）。
+    expect(onSelect).toHaveBeenCalledWith(target)
+    expect(dismissMock).not.toHaveBeenCalled()
+  })
+
+  it("「終了」ボタンのクリックは dismiss だけを呼ぶ（遷移しない・遷移できない run でも消える）", async () => {
+    const onSelect = vi.fn()
+    const target = finishedRun({ projectName: "消えたプロジェクト" })
+    runsMock.current = [target]
+    wrap(<AgentRail onSelect={onSelect} />)
+
+    await userEvent.click(screen.getByText("終了"))
+
+    expect(dismissMock).toHaveBeenCalledWith(target.id)
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it("稼働中行には「終了」ボタンが無い（停止と誤解させない）", () => {
+    runsMock.current = [run(), finishedRun({ id: "/proj/b::work::s2", projectName: "ProjB" })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    // 「終了」ボタンは終了行の 1 件だけ。
+    expect(screen.getAllByRole("button", { name: /一覧から消す$/ }).length).toBe(1)
+    expect(screen.getByRole("button", { name: "ハスキー_ProjB を確認済みにして一覧から消す" })).toBeTruthy()
+  })
+
+  it("「終了」ボタンの aria-label は主表示（detail）に追従する", () => {
+    runsMock.current = [finishedRun({ detail: "競合3社の粗利比較" })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    expect(screen.getByRole("button", { name: "競合3社の粗利比較 を確認済みにして一覧から消す" })).toBeTruthy()
+  })
+})
+
+describe("稼働事実と表示文言の分離", () => {
+  it.each([
+    ["listening", "聞き取り中", "Recording"],
+    ["stopping", "停止中", "Stopping"],
+    ["generating-minutes", "議事録を生成中", "Generating minutes"],
+    ["importing-minutes", "外部の記録を議事録化中", "Generating minutes from external recordings"],
+    ["regenerating-minutes", "議事録を再生成中", "Regenerating minutes"],
+    ["maintaining-context", "文脈をメンテ中", "Maintaining context"],
+    ["correcting-minutes", "議事録を修正中", "Revising minutes"],
+    ["preparing-meeting", "次回会議の準備中", "Preparing the next meeting"],
+    ["tidying-minutes", "議事録を整備中", "Tidying up minutes"],
+    ["tidying-work", "作業を整備中", "Tidying up work"],
+    ["tidying-data", "データを整備中", "Tidying up data"],
+  ] as const)("%s の事実を保持したまま表示だけ切り替える", (activity, ja, en) => {
+    const state = run({ activity })
+    runsMock.current = [state]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+    expect(screen.getByText(ja)).toBeTruthy()
+    act(() => applyLanguage("en"))
+    expect(screen.getByText(en)).toBeTruthy()
+    expect(runsMock.current[0]).toBe(state)
+    expect(state.activity).toBe(activity)
+  })
+
+  it("固定文言と同じ外部タイトルも原文のまま表示する", () => {
+    runsMock.current = [run({ detail: "聞き取り中", activity: "listening" })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+    act(() => applyLanguage("en"))
+    expect(screen.getByText("聞き取り中")).toBeTruthy()
+    expect(screen.queryByText("Listening")).toBeNull()
+  })
+})
+
+const SidebarProvider = (props: import("react").ComponentProps<typeof PaneTestSidebarProvider>) => <PaneLayoutProvider><PaneTestSidebarProvider {...props} /></PaneLayoutProvider>

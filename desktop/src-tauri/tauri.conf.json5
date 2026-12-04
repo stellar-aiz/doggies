@@ -1,0 +1,81 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "doggies-desktop",
+  "version": "0.23.2",
+  "identifier": "com.stellar-aiz.doggies",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "doggies",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true,
+        "fullscreen": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        // zoomHotkeysEnabled（#2182）: Cmd/Ctrl + `+` / `-` / `0` で表示を拡大・縮小する。
+        // macOS / Linux は Tauri の polyfill が set_webview_zoom を invoke するため、
+        // capabilities/default.json の `core:webview:allow-set-webview-zoom` と対で効く
+        // （片方だけだと macOS が無反応になる）。倍率は永続化されない。
+        // OS のファイルを HTML5 drop で既存の添付へ渡す（Windows は無効化が必須）。
+        "dragDropEnabled": false,
+        "zoomHotkeysEnabled": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "android": {
+      "debugApplicationIdSuffix": ".debug"
+    },
+    "resources": {
+      "binaries/doggies": "doggies-core"
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "hardenedRuntime": false
+    },
+    "windows": {
+      "wix": {
+        "language": [
+          "ja-JP"
+        ]
+      },
+      "nsis": {
+        "installerHooks": "installer-hooks.nsh"
+      },
+      // webviewInstallMode（#1744 意思決定 #3）: downloadBootstrapper（Tauri 既定）を
+      // 維持する。社内ネットワークが Microsoft からの WebView2 取得を実際に塞いでいるという
+      // 実測報告はまだ無く（#1744 の `## 現象` はコード上の可能性の指摘）、現時点で
+      // offlineInstaller（インストーラサイズ約150MB増）のコストを払う根拠が薄い。
+      // #1744 で release ビルドのログプラグインを有効化したことで、取得失敗時は
+      // OS 標準のログディレクトリに痕跡が残る前提が満たされている。実際に社内配布で
+      // 問題が観測されたら offlineInstaller / embedBootstrapper へ切り替える。
+      // ここで明示指定するのは既定値を無自覚に引き継いだ状態を終わらせるため（値は
+      // Tauri 既定と同じで、動作は変わらない）。
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      }
+    }
+  }
+}

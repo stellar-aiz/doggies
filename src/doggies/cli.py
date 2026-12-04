@@ -1,0 +1,2337 @@
+# pylint: disable=too-many-lines
+"""CLI entry point using click."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, cast
+
+import click
+
+from doggies import __version__, build_info
+from doggies.commands.approval import yes_option
+from doggies.commands.console_encoding import MARK_WARN, harden_console_streams
+from doggies.commands.shepherd.recordings import (
+    ingest_cmd,
+    list_recordings_cmd,
+    post_meeting_diagram_cmd,
+    post_meeting_extras_cmd,
+    post_meeting_minutes_cmd,
+    regenerate_minutes_cmd,
+)
+from doggies.commands.wire_errors import WireErrorCommand
+from doggies.domain.common.ports import EffortLevel, set_effort_hint
+from doggies.domain.shepherd.types import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES
+from doggies.models.settings import ProjectType as _ProjectType
+from doggies.models.whisper import MODEL_KEYS as _MODEL_KEYS
+
+
+def _print_version(ctx: click.Context, _param: click.Parameter, value: bool) -> None:
+    """``--version``: semantic version に加えて frozen ビルドの git sha / commit 日時を出す。
+
+    dev ビルドは ``__version__`` が全て同一で判別できないため、どのビルドかを sha で名乗る
+    （設定画面はこの ``--version`` 出力をそのまま表示する。desktop 側は無改修）。``build_info()``
+    は git subprocess を伴いうるので、``--version`` が渡されたときだけ eager callback で引く。
+    """
+    if not value or ctx.resilient_parsing:
+        return
+    sha, commit_date = build_info()
+    detail = sha if sha != "unknown" else "unknown build"
+    if commit_date:
+        detail = f"{detail}, {commit_date}"
+    click.echo(f"doggies {__version__} ({detail})")
+    ctx.exit()
+
+
+class _RootGroup(click.Group):
+    """旧 secret 受け渡し口を eager option や子の起動より前に取り除く入口。
+
+    v1 の plugin の犬の secrets を desktop から渡していた env（#2313。設定するコードは撤去済み）。
+    git や doctor の外部コマンドは allowlist を通らず親の env を継承するので、残っていても渡さない（#2944）。
+    """
+
+    def main(self, *args: Any, **kwargs: Any) -> Any:
+        os.environ.pop("DOGGIES_PLUGIN_SECRETS", None)
+        return super().main(*args, **kwargs)
+
+
+@click.group(cls=_RootGroup)
+@click.option(
+    "--version",
+    is_flag=True,
+    is_eager=True,
+    expose_value=False,
+    callback=_print_version,
+    help="Show the version (with build sha) and exit.",
+)
+@click.pass_context
+def cli(ctx: click.Context) -> None:
+    """Doggies - AI multi-agent consulting framework by Stellar AIZ."""
+    # 全サブコマンドが必ず通る唯一の入口。ja-JP Windows（cp932）で装飾グリフ 1 文字が
+    # プロセスを殺すのを構造的に消す（#1996）。encoding は変えない = 日本語は化けない。
+    harden_console_streams()
+    from doggies.services import store_migration
+    from doggies.services.confinement import is_confined
+
+    # 旧配置の置き場を移す（#2502 / #3519）。檻の中は書けず、doctor は読むだけなので移さない。
+    if ctx.invoked_subcommand != "doctor" and not is_confined():
+        records = store_migration.migrate()
+        for record in records:
+            click.echo(store_migration.describe(record), err=True)
+        # 設定と台帳を移せなければ止める（続けると空の台帳ができ、旧の台帳が置き去りになる。#3519）
+        if stopping := store_migration.stopping(records):
+            raise click.ClickException(store_migration.stop_message(stopping))
+
+
+class BackendUnavailable(click.ClickException):
+    """解決された backend では回せない stage を verb が含んでいた（#2037）。
+
+    ``exit_code = 2`` は factory の failure semantics（capability mismatch は LLM セッションを
+    開く前に exit 2）に合わせる。``ClickException`` の派生にしてあるので、
+    ``cls=WireErrorCommand`` の verb では stdout の ``error`` イベントにも流れる（#1763）——
+    desktop から見て「何も emit せず閉じた」にならない。
+    """
+
+    exit_code = 2
+
+
+#: 全 verb 共通の ``--backend``（#2037）。``default=None`` が要点で、「フラグ未指定」と
+#: 「明示的に claude」を判別できないと設定カスケードが実装できない。
+_BACKEND_OPTION = click.option(
+    "--backend",
+    "backend_name",
+    type=click.Choice(["claude", "codex"]),
+    default=None,
+    help="LLM backend。省略時は設定カスケード（project > org > user > claude）で決める。",
+)
+
+
+def _set_effort(_ctx: click.Context, _param: click.Parameter, value: str | None) -> None:
+    set_effort_hint(cast(EffortLevel | None, value))
+
+
+_EFFORT_OPTION = click.option(
+    "--effort",
+    type=click.Choice(["low", "medium", "high"]),
+    default=None,
+    expose_value=False,
+    callback=_set_effort,
+    help="この実行のLLM推論量。省略時はstage宣言、さらに未指定ならprovider既定へ委譲。",
+)
+
+
+def _resolve_backend(
+    backend_name: str | None,
+    start_dir: str | Path = ".",
+    *,
+    stages: tuple[str, ...] = (),
+) -> str:
+    """``--backend`` 未指定なら設定カスケードから解決し、由来層を記録して名前を返す（#2037）。
+
+    **解決は必ずここ（CLI 境界）で行う。** confined 子は ``~/.doggies/config/`` を読めない
+    （#1598/#1646）ため、子の中で解決すると親と食い違う。子には解決済みの名前を
+    ``--backend`` で明示的に渡す。詳細は ``services/llm/factory.resolve_backend_name``。
+
+    ``stages`` を渡すと、その verb が**確実に回す** stage が解決後の backend で動くかを
+    ここで検査し、動かないなら 1 工程も走らせずに落とす（決定 D-3）。既定値由来で backend が
+    決まる世界では「打っていないのに途中で落ちる」が起きうるので、入口で断つ。
+
+    **回す stage が実行時に決まる verb（listen / join 等、会議の進行で pre/in/post が
+    分岐する）には渡さない。** 確実でない stage を宣言すると、実際には走らない stage の
+    非対応を理由に動く verb を止めてしまう。それらは従来どおり ``factory.resolve`` 時点の
+    検証に委ねる（どのみち codex 対応済みの stage しか持たない）。
+    """
+    from doggies.services.llm import factory
+
+    if backend_name is not None:
+        source = "flag"
+    else:
+        backend_name, source = factory.resolve_backend_name(Path(start_dir))
+    factory.set_backend_source(source)
+    if stages:
+        from doggies.services.llm.manifest import load_stage_manifest
+
+        try:
+            factory.ensure_backend_supports(
+                [load_stage_manifest(name) for name in stages],
+                backend_name=backend_name,
+                source=source,
+            )
+        except factory.IncompatibleBackendError as exc:
+            raise BackendUnavailable(str(exc)) from exc
+    return backend_name
+
+
+@cli.group("project")
+def project_group() -> None:
+    """管理対象プロジェクトのレジストリ操作（~/.doggies/config/projects.json・#1214/#1215）。
+
+    手で使う porcelain は init（対話セットアップ）/ import（既存フォルダを登録）。create / list / remove /
+    favorite / relink は desktop（Tauri）が subprocess から叩く plumbing で、各コマンドの説明にも
+    [plumbing] と明記してある。
+    """
+
+
+@project_group.command("list")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def project_list_cmd(json_output: bool) -> None:
+    """[plumbing/desktop] 登録済みプロジェクトを列挙する（レジストリを読むだけ・os.walk しない）。"""
+    import sys as _sys
+
+    from doggies.commands.project import run_list
+
+    _sys.exit(run_list(json_output=json_output))
+
+
+def _coerce_project_type(ctx: click.Context, param: click.Parameter, value: str | None) -> str:
+    """click の型変換後（省略時は ``None``）に ``""``（＝書かない）へ正規化する。
+
+    ``click.Choice`` は default 値も検証対象にするため ``default=""`` は素通りできない
+    （#1303）。``default=None`` にして検証を回避し、後段のこの callback で
+    ``run_import``/``run_create`` が期待する「空文字＝書かない」sentinel に畳む。
+    import/create 双方が ``_PROJECT_TYPE_OPTION`` を共有するため、ここに 1 箇所だけ書けば
+    両コマンドの呼び出し側は常に ``str`` を受け取れる。
+    """
+    return value or ""
+
+
+# プロジェクト種別（project.type）。settings.json が正本のため、レジストリ登録と同時に
+# 設定できるオプションとして add / create の双方に提供する。省略時は書かない
+# （既存プロジェクトの import で設定済みの type を黙って上書きしないため既定値を持たない）。
+_PROJECT_TYPE_OPTION = click.option(
+    "--project-type",
+    "project_type",
+    type=click.Choice([t.value for t in _ProjectType]),
+    default=None,
+    callback=_coerce_project_type,
+    help="プロジェクト種別を .doggies/settings.json の project.type に書く（省略時は書かない）。",
+)
+
+
+@project_group.command("import")
+@click.argument("path")
+@click.option(
+    "--org-id",
+    "org_id",
+    default=None,
+    help="所属（org）の id（#1216）。省略時は新規なら既定の所属、登録済みなら今の所属を保つ。"
+    "既定の所属へ戻すなら _default（#3147）。",
+)
+@_PROJECT_TYPE_OPTION
+@click.option(
+    "--ensure",
+    "ensure",
+    is_flag=True,
+    default=False,
+    help="登録前に不足している標準フォルダ（0_KeyContext 等）を作る（既存ファイルには触れない・#1905）。",
+)
+@click.option(
+    "--restructure",
+    "restructure",
+    is_flag=True,
+    default=False,
+    help="標準フォルダ外の既存コンテンツを標準フォルダへ整理するプランを立てる（--ensure を含意・#1906）。",
+)
+@click.option(
+    "--dry-run",
+    "dry_run",
+    is_flag=True,
+    default=False,
+    help="--restructure 専用: プランを立てるだけで何も動かさない（--restructure 単独時の既定挙動の明示指定）。",
+)
+@click.option(
+    "--only",
+    "only",
+    multiple=True,
+    metavar="NAME",
+    help="--restructure 専用: 保存済みプランのうち、この名前のエントリだけを移動する（繰り返し可）。",
+)
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def project_import_cmd(
+    path: str,
+    org_id: str | None,
+    project_type: str,
+    ensure: bool,
+    restructure: bool,
+    dry_run: bool,
+    only: tuple[str, ...],
+    backend_name: str,
+    json_output: bool,
+) -> None:
+    """PATH（既存プロジェクトフォルダ）を管理対象として登録する（#1317）。
+
+    既定では標準フォルダを既に持つフォルダのみ受け付ける。doggies と無関係に作られた
+    フォルダを取り込むには ``--ensure`` を付ける（#1905）。
+
+    ``--restructure`` は標準フォルダの外に取り残された既存コンテンツを LLM に分類させ、
+    標準フォルダへ整理する（#1906。``--ensure`` を含意）。**プランを立てるだけで何も
+    動かさない**ので、適用したい項目を ``--only`` に並べて再実行する（全件適用の
+    ショートカットは無い。全件動かしたい場合も ``--only`` に全件を列挙する）。
+    """
+    import sys as _sys
+
+    from doggies.commands.project import run_import
+
+    if not restructure and (dry_run or only):
+        raise click.UsageError("--dry-run / --only は --restructure と併せて指定してください。")
+    if dry_run and only:
+        raise click.UsageError("--dry-run は何も動かさないモードなので --only とは同時に指定できません。")
+
+    _sys.exit(
+        run_import(
+            path,
+            org_id=org_id,
+            project_type=project_type,
+            ensure=ensure,
+            restructure=restructure,
+            only=only,
+            backend_name=_resolve_backend(backend_name, path),
+            json_output=json_output,
+        )
+    )
+
+
+@project_group.command("restructure-plan")
+@click.argument("dir", default=".")
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+def project_restructure_plan_cmd(dir: str, backend_name: str) -> None:
+    """[内部] confined 子の ENTRYPOINT: 整理プランを作って sidecar に書く（#1906）。
+
+    ``project import --restructure`` が ``reexec_confined`` 経由で自分自身をこの形で
+    再実行する。LLM を回すのはここだけで、レジストリ操作を含む ``import`` 本体は
+    confined 化できない（confined 子は ``~/.doggies/config/`` へ書けない）ため、
+    プラン生成だけを切り出してある。直接叩く用途は無い。
+    """
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    from doggies.commands.project_restructure import run_plan
+
+    _sys.exit(run_plan(_Path(dir).expanduser().resolve(), backend_name=_resolve_backend(backend_name, dir)))
+
+
+@project_group.command("remove")
+@click.argument("path")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def project_remove_cmd(path: str, json_output: bool) -> None:
+    """[plumbing/desktop] PATH を管理対象から外す（フォルダ自体は削除しない）。"""
+    import sys as _sys
+
+    from doggies.commands.project import run_remove
+
+    _sys.exit(run_remove(path, json_output=json_output))
+
+
+@project_group.command("relink")
+@click.argument("old_path")
+@click.argument("new_path")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def project_relink_cmd(old_path: str, new_path: str, json_output: bool) -> None:
+    """[plumbing/desktop] リネーム / 移動したプロジェクトの登録を OLD_PATH から NEW_PATH へ付け替える（#1315）。"""
+    import sys as _sys
+
+    from doggies.commands.project import run_relink
+
+    _sys.exit(run_relink(old_path, new_path, json_output=json_output))
+
+
+@project_group.command("create")
+@click.argument("path")
+@click.option("--name", default=None, help="登録名（省略時は PATH のフォルダ名をそのまま使う）。")
+@click.option(
+    "--org-id",
+    "org_id",
+    default=None,
+    help="所属（org）の id（#1216）。省略時は新規なら既定の所属、登録済みなら今の所属を保つ。"
+    "既定の所属へ戻すなら _default（#3147）。",
+)
+@_PROJECT_TYPE_OPTION
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def project_create_cmd(path: str, name: str | None, org_id: str | None, project_type: str, json_output: bool) -> None:
+    """[plumbing/desktop] PATH に標準フォルダ構造の新規プロジェクトを作成し、登録する（#1215）。"""
+    import sys as _sys
+
+    from doggies.commands.project import run_create
+
+    _sys.exit(run_create(path, name=name, org_id=org_id, project_type=project_type, json_output=json_output))
+
+
+@project_group.command("favorite")
+@click.argument("path")
+@click.option("--on/--off", "favorite", default=True, help="お気に入りを付ける (--on) / 外す (--off)。")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def project_favorite_cmd(path: str, favorite: bool, json_output: bool) -> None:
+    """[plumbing/desktop] PATH（登録済みプロジェクト）のお気に入りを設定する（#1239）。"""
+    import sys as _sys
+
+    from doggies.commands.project import run_set_favorite
+
+    _sys.exit(run_set_favorite(path, favorite=favorite, json_output=json_output))
+
+
+@project_group.command("init")
+@click.argument("dir", default=".")
+def project_init_cmd(dir: str) -> None:
+    """DIR（既定: cwd）の既存フォルダに doggies をインジェクトし、プロジェクトとして登録する（対話式）。"""
+    import sys as _sys
+
+    from doggies.commands.project import run_init
+
+    _sys.exit(run_init(dir))
+
+
+@project_group.group("bind")
+def project_bind_group() -> None:
+    """project 設定の plugins.*.bind（plugin の道具が置いた作業ツリー）の承認（#2442）。
+
+    承認は turn の外で取る。``list`` が「開いている / 未承認 / 拒否」を出し、``approve`` が台帳
+    （``~/.doggies/config/binds.json``）に書く。desktop と対話 TUI はこの口を使う。
+    """
+
+
+@project_bind_group.command("list")
+@click.argument("dir")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def project_bind_list_cmd(dir: str, json_output: bool) -> None:
+    """DIR の bind の判定（opened / pending / refused / warnings）を出す。"""
+    import sys as _sys
+
+    from doggies.commands.project_bind import run_list
+
+    _sys.exit(run_list(dir, json_output=json_output))
+
+
+@project_bind_group.command("approve")
+@click.argument("dir")
+@click.argument("path")
+@yes_option
+def project_bind_approve_cmd(dir: str, path: str, yes: bool) -> None:
+    """DIR の bind PATH を承認する（--yes か TTY の y/N。どちらも無ければ書かない）。結果は stdout に envelope 1 行。"""
+    import sys as _sys
+
+    from doggies.commands.project_bind import run_approve
+
+    _sys.exit(run_approve(dir, path, yes=yes))
+
+
+@project_bind_group.command("revoke")
+@click.argument("dir")
+@click.argument("path")
+def project_bind_revoke_cmd(dir: str, path: str) -> None:
+    """DIR の bind PATH の承認を取り消す。結果は stdout に envelope 1 行。"""
+    import sys as _sys
+
+    from doggies.commands.project_bind import run_revoke
+
+    _sys.exit(run_revoke(dir, path))
+
+
+@project_group.group("tool")
+def project_tool_group() -> None:
+    """turn の途中で犬が host の道具を動かしてよい、事前の許可（#2451）。
+
+    turn の途中では承認を聞けないので、犬の依頼は ``allow`` で出した許可（道具と引数の先頭の組。
+    ``~/.doggies/config/tool_grants.json``）だけで判定する。
+    """
+
+
+@project_tool_group.command("list")
+@click.argument("dir")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def project_tool_list_cmd(dir: str, json_output: bool) -> None:
+    """DIR の許可の一覧。"""
+    import sys as _sys
+
+    from doggies.commands.project_tool import run_list
+
+    _sys.exit(run_list(dir, json_output=json_output))
+
+
+#: 道具の引数をそのまま通す command の設定（最初の引数より後ろは click が解釈しない）。
+_PASSTHROUGH_ARGS = {"ignore_unknown_options": True, "allow_interspersed_args": False}
+
+
+@project_tool_group.command("allow", context_settings=_PASSTHROUGH_ARGS)
+@yes_option
+@click.argument("dir")
+@click.argument("spec")
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+def project_tool_allow_cmd(yes: bool, dir: str, spec: str, args: tuple[str, ...]) -> None:
+    """DIR の犬が turn の途中で SPEC（<plugin>:<name>）を ARGS で始まる引数で動かすことを許可する。
+
+    承認は --yes か TTY の y/N（どちらも無ければ書かない）。--yes は DIR より前に置く（SPEC より後ろは
+    道具の引数として扱う）。ARGS を省くときは、引数を問わない許可であることを ARGS の位置に
+    ``--any-args`` と書いて明示する。
+    """
+    import sys as _sys
+
+    from doggies.commands.project_tool import run_allow
+
+    _sys.exit(run_allow(dir, spec, args, yes=yes))
+
+
+@project_tool_group.command("revoke", context_settings=_PASSTHROUGH_ARGS)
+@click.argument("dir")
+@click.argument("spec")
+@click.option("--all", "all_prefixes", is_flag=True, default=False, help="SPEC の許可を全部消す。")
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+def project_tool_revoke_cmd(dir: str, spec: str, all_prefixes: bool, args: tuple[str, ...]) -> None:
+    """DIR の SPEC の許可（ARGS で始まるもの、--all なら全部）を取り消す。"""
+    import sys as _sys
+
+    from doggies.commands.project_tool import run_revoke
+
+    _sys.exit(run_revoke(dir, spec, args, all_prefixes=all_prefixes))
+
+
+@project_group.group("settings")
+def project_settings_group() -> None:
+    """プロジェクト設定（.doggies/settings.json 等）の dotted-key 読み書き（#1233）。"""
+
+
+_SETTINGS_LAYER_OPTION = click.option(
+    "--layer",
+    "layer",
+    type=click.Choice(["project", "org", "user"]),
+    default=None,
+    help="対象の設定層（省略時: get/list は実効値、set は project）。",
+)
+
+
+@project_settings_group.command("set")
+@click.argument("dir")
+@click.argument("key")
+@click.argument("value", required=False)
+@click.option(
+    "--value-stdin",
+    is_flag=True,
+    default=False,
+    help="VALUE を引数でなく標準入力の 1 行から読む（secret をプロセスの引数に載せない。desktop が使う）。",
+)
+@click.option(
+    "--layer",
+    "layer",
+    type=click.Choice(["project", "org", "user"]),
+    default=None,
+    help="書き込み先の設定層。省略時は key の自然な層へ自動ルーティングする（secret は user / org）。",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    default=False,
+    help="secret を project 層（OneDrive 同期層）へ書くことを許可する（`--layer project` と併用）。",
+)
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def project_settings_set_cmd(
+    dir: str, key: str, value: str | None, value_stdin: bool, layer: str | None, force: bool, json_output: bool
+) -> None:
+    """DIR の設定 KEY に VALUE を書き込む（--layer 省略時は key の自然な層へ自動ルーティング）。"""
+    import sys as _sys
+
+    from doggies.commands.project_settings import run_set
+
+    if value_stdin == (value is not None):
+        raise click.UsageError("VALUE か --value-stdin のどちらか一方を指定してください")
+    if value_stdin:
+        value = _sys.stdin.readline().removesuffix("\n").removesuffix("\r")
+    assert value is not None
+    _sys.exit(run_set(Path(dir), key, value, layer=layer, force=force, json_output=json_output))
+
+
+@project_settings_group.command("get")
+@click.argument("dir")
+@click.argument("key")
+@_SETTINGS_LAYER_OPTION
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def project_settings_get_cmd(dir: str, key: str, layer: str | None, json_output: bool) -> None:
+    """DIR の実効設定（--layer 省略時は 3 層（project / org / user）マージ後の値）から KEY を取得する。
+
+    connector の設定（``connectors.<name>.<key>`` / ``project.connectors.<name>.<key>``）は、--layer 省略時も
+    connector が宣言した層だけを読む（通知が使う値と同じ）。
+    """
+    import sys as _sys
+
+    from doggies.commands.project_settings import run_get
+
+    _sys.exit(run_get(Path(dir), key, layer=layer, json_output=json_output))
+
+
+@project_settings_group.command("list")
+@click.argument("dir")
+@_SETTINGS_LAYER_OPTION
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def project_settings_list_cmd(dir: str, layer: str | None, json_output: bool) -> None:
+    """DIR の設定一覧を表示する（--layer 省略時は 3 層（project / org / user）マージ後の実効値）。
+
+    導入済み connector が宣言した設定も並べる（値は宣言した層から読む。secret は伏せる）。
+    """
+    import sys as _sys
+
+    from doggies.commands.project_settings import run_list
+
+    _sys.exit(run_list(Path(dir), layer=layer, json_output=json_output))
+
+
+@cli.group("settings")
+def settings_group() -> None:
+    """ユーザ既定の設定（``~/.doggies/config/settings.json``）の dotted-key 読み書き（#2037）。
+
+    **user 層だけを対象にする**。「プロジェクトに依らない自分の既定」を宣言するための入口で、
+    ``doggies project settings``（``DIR`` 必須・project / org / user の 3 層）とは対象が違う。
+    user 層専用なので ``--global`` のようなフラグは持たない。
+
+    key の登録簿・バリデーション・secret マスクは ``doggies project settings`` と**同一**
+    （``commands/project_settings.FIELDS``）。実装もそちらを呼ぶだけで二重化しない。
+    """
+
+
+@settings_group.command("set")
+@click.argument("key")
+@click.argument("value")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def settings_set_cmd(key: str, value: str, json_output: bool) -> None:
+    """ユーザ既定の KEY に VALUE を書き込む（~/.doggies/config/settings.json）。"""
+    import sys as _sys
+
+    from doggies.commands.project_settings import run_set
+
+    # user 層の書き込み先は dir_path に依存しない（``_layer_path`` が ``Settings.user_path()``
+    # を返す）ので、cwd をそのまま渡してよい。
+    _sys.exit(run_set(Path.cwd(), key, value, layer="user", json_output=json_output))
+
+
+@settings_group.command("get")
+@click.argument("key")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def settings_get_cmd(key: str, json_output: bool) -> None:
+    """ユーザ既定から KEY を取得する（他層とマージしない）。"""
+    import sys as _sys
+
+    from doggies.commands.project_settings import run_get
+
+    _sys.exit(run_get(Path.cwd(), key, layer="user", json_output=json_output))
+
+
+@settings_group.command("list")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def settings_list_cmd(json_output: bool) -> None:
+    """ユーザ既定の一覧を表示する（他層とマージしない）。"""
+    import sys as _sys
+
+    from doggies.commands.project_settings import run_list
+
+    _sys.exit(run_list(Path.cwd(), layer="user", json_output=json_output))
+
+
+@cli.group("plugin")
+def plugin_group() -> None:
+    """plugin の導入・更新・一覧・削除と、宣言の仕様・検査（``~/.doggies/plugins/``。#2311、#2502、#3282）。
+
+    plugin は既存の犬（当面 husky）のおすすめ操作（skill）を足す。plugin の指示とスクリプトは husky の
+    turn の中（LLM の隔離の中）でだけ動き、本体は plugin のコードを読み込まない（#2310 v2・#2383）。
+    """
+
+
+@plugin_group.command("add")
+@click.argument("repo", required=False)
+@click.option(
+    "--link",
+    "link",
+    default=None,
+    help="手元の checkout をリンクで登録する（Windows はジャンクション、他は symlink。plugin 開発者向け）。",
+)
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def plugin_add_cmd(repo: str | None, link: str | None, json_output: bool) -> None:
+    """REPO（owner/repo・URL・パス。@ref で版を指定）を git clone して導入する。すでにあれば何もしない。"""
+    import sys as _sys
+
+    from doggies.commands.plugin import run_add
+
+    _sys.exit(run_add(repo, link=link, json_output=json_output))
+
+
+@plugin_group.command("update")
+@click.argument("name")
+@click.argument("ref", required=False)
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def plugin_update_cmd(name: str, ref: str | None, json_output: bool) -> None:
+    """NAME を fetch して REF（@ref。省略時は remote の既定 branch）の commit に移す。"""
+    import sys as _sys
+
+    from doggies.commands.plugin import run_update
+
+    _sys.exit(run_update(name, ref, json_output=json_output))
+
+
+@plugin_group.command("list")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def plugin_list_cmd(json_output: bool) -> None:
+    """導入済み plugin の状態・おすすめ操作・理由を出す。"""
+    import sys as _sys
+
+    from doggies.commands.plugin import run_list
+
+    _sys.exit(run_list(json_output=json_output))
+
+
+@plugin_group.command("remove")
+@click.argument("name")
+@click.option(
+    "--purge",
+    is_flag=True,
+    default=False,
+    help="doggies が NAME のために作った写し（~/.doggies/injections/husky/NAME）も消す。"
+    "登録が既に無くても写しだけ消せる。",
+)
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def plugin_remove_cmd(name: str, purge: bool, json_output: bool) -> None:
+    """NAME の置き場を削除する（--link で登録したものはリンクだけを消し、link 先は残す）。"""
+    import sys as _sys
+
+    from doggies.commands.plugin import run_remove
+
+    _sys.exit(run_remove(name, json_output=json_output, purge=purge))
+
+
+@plugin_group.command("schema")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def plugin_schema_cmd(json_output: bool) -> None:
+    """この doggies が受け付ける plugin の宣言の置き場・版・各キーの意味を出す（同梱の schema から作る）。"""
+    import sys as _sys
+
+    from doggies.commands.plugin import run_schema
+
+    _sys.exit(run_schema(json_output=json_output))
+
+
+@plugin_group.command("validate")
+@click.argument("path")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def plugin_validate_cmd(path: str, json_output: bool) -> None:
+    """手元の checkout PATH を、導入せずに plugin add と同じ判定で検査する（通れば exit 0）。
+
+    通るときは family ごとのカード・配送する skill・写さない skill と理由を出す。置き場には何も書かない。
+    見るのは写し元だけで、写し先の状態で決まる理由（unmanaged_leaf_exists）は分からない。
+    """
+    import sys as _sys
+
+    from doggies.commands.plugin import run_validate
+
+    _sys.exit(run_validate(path, json_output=json_output))
+
+
+@plugin_group.command("scaffold")
+@click.argument("path")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def plugin_scaffold_cmd(path: str, json_output: bool) -> None:
+    """PATH に、この doggies で plugin validate を通る最小の plugin（宣言と skill 1 つ）を作る。
+
+    plugin 名は PATH の末尾のディレクトリ名（``.`` なら今いるディレクトリの名前）。PATH が無ければ作る。
+    宣言（.doggies-plugin/manifest.json）か skills/hello/ が既にあれば何も書かずに断る。ほかのファイル
+    （.git や README）には触らない。git の操作はしない。
+    """
+    import sys as _sys
+
+    from doggies.commands.plugin import run_scaffold
+
+    _sys.exit(run_scaffold(path, json_output=json_output))
+
+
+@cli.group("connector")
+def connector_group() -> None:
+    """connector の導入・一覧・設定・疎通確認（``~/.doggies/connectors/``。#2495）。
+
+    connector は通知の送信などを担う外部の部品で、利用者が URL を指定して導入する。host で利用者の権限で
+    動き、LLM の隔離の中では動かない。add と list は connector のコードを実行しない。
+    """
+
+
+@connector_group.command("add")
+@click.argument("repo")
+@click.option("--ref", "ref", default=None, help="導入する版（branch・tag・commit）。省略時は remote の既定 branch。")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def connector_add_cmd(repo: str, ref: str | None, json_output: bool) -> None:
+    """REPO（URL・owner/repo・パス。@ref でも版を指定できる）を git clone して導入する。すでにあれば何もしない。"""
+    import sys as _sys
+
+    from doggies.commands.connector import run_add
+
+    _sys.exit(run_add(repo, ref, json_output=json_output))
+
+
+@connector_group.command("list")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def connector_list_cmd(json_output: bool) -> None:
+    """導入済み connector の状態・取得元・commit・理由を出す。"""
+    import sys as _sys
+
+    from doggies.commands.connector import run_list
+
+    _sys.exit(run_list(json_output=json_output))
+
+
+@connector_group.command("test")
+@click.argument("name")
+@click.option(
+    "--dir", "project_dir", default=".", type=click.Path(file_okay=False), help="対象の project（既定はカレント）。"
+)
+@click.option("--no-post", "no_post", is_flag=True, default=False, help="テスト投稿をしない（認証と宛先の確認だけ）。")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def connector_test_cmd(name: str, project_dir: str, no_post: bool, json_output: bool) -> None:
+    """NAME の connector に、通知と同じ設定で疎通を確認させる（中身は connector が実装する）。"""
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    from doggies.commands.connector import run_test
+
+    _sys.exit(run_test(name, _Path(project_dir).resolve(), post=not no_post, json_output=json_output))
+
+
+@connector_group.command("setup")
+@click.argument("name")
+@click.option(
+    "--dir", "project_dir", default=".", type=click.Path(file_okay=False), help="対象の project（既定はカレント）。"
+)
+@click.option(
+    "--org", "to_org", is_flag=True, default=False, help="秘密の項目を user 層ではなく project の org 層に保存する。"
+)
+@click.option(
+    "--all", "ask_all", is_flag=True, default=False, help="設定済みの項目も含めて、宣言した全項目を聞き直す。"
+)
+def connector_setup_cmd(name: str, project_dir: str, to_org: bool, ask_all: bool) -> None:
+    """NAME の connector に足りない設定を対話で聞いて保存し、最後に疎通を確認する（投稿はしない）。
+
+    token などの秘密の項目は既定でこの端末の既定（user 層。すべての project に効く）に保存する。org に置いた値が
+    あればそちらが優先される。端末から打っていないときは何も保存せずに止まる。
+    """
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    from doggies.commands.connector import run_setup
+
+    _sys.exit(run_setup(name, _Path(project_dir).resolve(), to_org=to_org, ask_all=ask_all))
+
+
+@cli.command("list-tree")
+@click.argument("project_dir")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def list_tree_cmd(project_dir: str, json_output: bool) -> None:
+    """project_dir 配下のフォルダ/ファイル構成を列挙する（desktop 右ペイン用）。"""
+    from doggies.commands.list_tree import run_list_tree
+
+    run_list_tree(project_dir, json_output=json_output)
+
+
+@cli.group("work")
+def work_group() -> None:
+    """案件の作業を探す。"""
+
+
+@work_group.command("find")
+@click.argument("kind", type=click.Choice(["name", "routine", "text"]))
+@click.argument("query")
+def work_find_cmd(kind: str, query: str) -> None:
+    """現在の案件で作業名・ルーチン名・言葉に合う候補を JSON で返す。
+
+    作業名・ルーチン名では、候補から選んだ前の作業（``previous``）と、選べないか（``needs_confirmation``）も返す。
+    選び方は ``work start`` と同じ（#3679）。
+    """
+    import json
+
+    from doggies.commands.work.find import find_work_candidates, previous_work
+
+    try:
+        candidates = find_work_candidates(Path.cwd(), kind, query)
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    payload: dict[str, object] = {"candidates": candidates}
+    if kind != "text":
+        previous, ambiguous = previous_work(kind, candidates)
+        payload |= {"previous": previous, "needs_confirmation": ambiguous}
+    click.echo(json.dumps(payload, ensure_ascii=False))
+
+
+@work_group.command("start")
+@click.argument("kind", type=click.Choice(["name", "routine"]))
+@click.argument("name")
+@click.option("--summary", required=True, help="作業の概要（1 行・200 字まで）。TAG.md に無ければ書く。")
+@click.option("--place", default=None, help="ユーザーが明示した作業フォルダ（3_Work/ からの相対パス）。")
+@click.option("--now", default=None, help="刻印 YYYYMMDD_HHMM（既定は今の時刻）。")
+def work_start_cmd(kind: str, name: str, summary: str, place: str | None, now: str | None) -> None:
+    """作業を始める作業フォルダ・版・納品先を決めて作り、JSON で返す（#3679）。"""
+    import json
+
+    from doggies.commands.work.start import WorkStartError, run_work_start
+
+    try:
+        payload = run_work_start(kind, name, summary, now=now, place=place)
+    except WorkStartError as exc:
+        raise click.ClickException(exc.reason) from exc
+    click.echo(json.dumps(payload, ensure_ascii=False))
+
+
+# desktop がファイルを見せる前に使う、犬に属さない道具（#3140 / #3337）。
+@cli.group("file")
+def file_group() -> None:
+    """desktop の共通の画面で使うファイルの道具。"""
+
+
+@file_group.command("sanitize-pdf")
+@click.argument("project_dir")
+@click.argument("input_path")
+@click.option("--output", "output_path", required=True, help="作り直した PDF の書き先（まだ無いパス。上書きしない）。")
+def file_sanitize_pdf(project_dir: str, input_path: str, output_path: str) -> None:
+    """PDF の中の JavaScript などを取り除き、作り直した PDF を書く（RunLog は project に残す）。"""
+    from doggies.commands.pdf_sanitize import run_sanitize_pdf
+
+    raise SystemExit(run_sanitize_pdf(project_dir, input_path, output_path))
+
+
+def _check_org_id_param(ctx: click.Context, param: click.Parameter, value: str) -> str:
+    """org id を指す引数を検査する（予約域・パス区切り・`.`・`..` を弾く。既定の所属 `_default` は通す・#3147）。"""
+    from doggies.services.project_registry import ProjectRegistryError, check_org_id
+
+    try:
+        return check_org_id(value)
+    except ProjectRegistryError as exc:
+        raise click.BadParameter(str(exc)) from exc
+
+
+# project と同じ「設定オブジェクトの管理面」なのでトップレベルに置く（犬非依存の
+# ユーティリティを集める `doggies tool` 配下ではない・#1148/#1364）。org_id を第一級に受け
+# project dir を取らない。設計の詳細は commands/org.py。
+@cli.group("org")
+def org_group() -> None:
+    """org（org_id）の一覧・点検と表示名（~/.doggies/config/orgs/・#1364 / #3148）。"""
+
+
+@org_group.command("list")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def org_list_cmd(json_output: bool) -> None:
+    """org を一覧する（projects.json の org_id と ~/.doggies/config/orgs/ の和集合）。"""
+    import sys as _sys
+
+    from doggies.commands.org import run_list
+
+    _sys.exit(run_list(json_output=json_output))
+
+
+@org_group.command("set-name")
+@click.argument("org_id", callback=_check_org_id_param)
+@click.argument("name")
+def org_set_name_cmd(org_id: str, name: str) -> None:
+    """ORG_ID の表示名を NAME にする（空文字で消す）。id・projects.json・フォルダ名は変えない（#3148）。"""
+    import sys as _sys
+
+    from doggies.commands.org import run_set_name
+
+    _sys.exit(run_set_name(org_id, name))
+
+
+@org_group.command("show")
+@click.argument("org_id", callback=_check_org_id_param)
+def org_show_cmd(org_id: str) -> None:
+    """ORG_ID の所属プロジェクト・ストレージ実在・設定 key（secret はマスク）を表示する。"""
+    import sys as _sys
+
+    from doggies.commands.org import run_show
+
+    _sys.exit(run_show(org_id))
+
+
+# 名簿の取り込み（#3621）。名簿のフォルダは案件の外（同期フォルダ）にあり、所属（org）とは結び付かないので
+# `org` の配下には置かない。犬が檻の中から呼ぶ道具でもないので `tool` の配下でもない。
+@cli.group("roster")
+def roster_group() -> None:
+    """名簿（自社とパートナーの人物の Markdown）を、案件へ取り込む。"""
+
+
+@roster_group.command("import")
+@click.argument("roster_dir", type=click.Path(file_okay=False, path_type=Path))
+@click.option(
+    "--only",
+    "only",
+    multiple=True,
+    metavar="UNIT",
+    help="取り込む束（members / partners/<名前>）か、束の中の 1 人（<束>:<見出し>）。繰り返し可。"
+    "束だけを書けばその時点の全員。付けなければ、team.md があれば前回と同じ人、無ければ全員。",
+)
+@click.option(
+    "--dry-run",
+    "dry_run",
+    is_flag=True,
+    default=False,
+    help="書かずに、束と人の一覧と、今の team.md と同じか違うかを返す。",
+)
+@click.option(
+    "--yes",
+    "yes",
+    is_flag=True,
+    default=False,
+    help="今の team.md と内容が違うときに置き換える（案件側で直した内容は消える）。",
+)
+@click.option(
+    "--dir",
+    "project_dir",
+    default=".",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="対象の project（既定はカレント）。",
+)
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def roster_import_cmd(
+    roster_dir: Path, only: tuple[str, ...], dry_run: bool, yes: bool, project_dir: Path, json_output: bool
+) -> None:
+    """名簿のフォルダ（ROSTER_DIR。members.md と partners/ を持つ）から、案件の 0_KeyContext/team.md を作る。
+
+    1 人は名簿の `##` 見出し 1 つ。名簿のフォルダへは何も書かない。名簿を直しただけでは案件は変わらない。
+    """
+    import sys as _sys
+
+    from doggies.commands.roster import run_import
+
+    _sys.exit(run_import(project_dir, roster_dir, list(only), dry_run=dry_run, yes=yes, json_output=json_output))
+
+
+def _conversation_turn_options(f=None, *, prompt_required: bool = True):
+    """継続対話 verb（husky chat / shepherd correct）で使う CLI 表面。
+
+    DIR 引数と --prompt / --resume / --backend / --json を同一の意味論で提供する
+    turn_completed で session_id を返し、次ターンは --resume で継続する。
+
+    ``prompt_required=False`` は ``-p`` を click の必須から外すだけ（#2193。``husky chat`` が
+    ``-p`` なしで対話 TUI を開けるようにするため）。外した verb は、対話モード以外で ``-p`` が無いときに
+    従来と同じ「``-p`` がない」エラーを自分で出す責務を負う。
+    """
+    if f is None:
+        return lambda g: _conversation_turn_options(g, prompt_required=prompt_required)
+    decorators = (
+        click.argument("dir", default="."),
+        click.option("-p", "--prompt", required=prompt_required, help="This turn's instruction to the assistant."),
+        click.option(
+            "--resume",
+            "resume_session_id",
+            default=None,
+            help="Session id from a previous turn's `turn_completed` event; continues that conversation.",
+        ),
+        _BACKEND_OPTION,
+        _EFFORT_OPTION,
+        click.option(
+            "--json",
+            "json_output",
+            is_flag=True,
+            default=False,
+            help="Emit machine-readable JSON Lines progress on stdout (human-readable output moves to stderr).",
+        ),
+    )
+    for decorator in reversed(decorators):
+        f = decorator(f)
+    return f
+
+
+@cli.group()
+def shepherd() -> None:
+    """Run shepherd operations."""
+    pass
+
+
+@shepherd.command("lead")
+@click.argument("dir", default=".")
+@click.option(
+    "--last-client-meeting-minutes",
+    "-l",
+    "last_client_meeting",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False),
+    help="Explicit path to the last client meeting minutes (skips skill-side detection)",
+)
+@click.option("--verbose", is_flag=True, default=False, help="Enable verbose logging for Claude subprocess")
+@click.option("--quiet", is_flag=True, default=False, help="Skip Slack post; only write 1_Communication/LEADER.md")
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+def shepherd_lead(dir: str, last_client_meeting: str | None, verbose: bool, quiet: bool, backend_name: str) -> None:
+    """Prepare next client meeting: read past minutes, write LEADER.md, and post to Slack.
+
+    対象 client は 0_KeyContext/ から特定するため引数では受け取らない（#769）。
+    LEADER は schema 準拠 JSON から .md と Slack 投稿に決定論的に描画される。
+    Slack 投稿は channel 設定時のみ・--quiet で抑止（#770）。
+    """
+    from doggies.commands.shepherd.lead import run_lead
+
+    try:
+        run_lead(
+            dir,
+            verbose,
+            last_client_meeting=last_client_meeting,
+            backend_name=_resolve_backend(backend_name, dir),
+            quiet=quiet,
+        )
+    except click.ClickException:
+        raise
+    except Exception as exc:  # noqa: BLE001 — 生 traceback を抑止し意味あるメッセージで失敗させる（#1332）
+        # 接続時クラッシュ等の in-process 失敗は backend が実 stderr を含む actionable な
+        # メッセージへ再構築済み（ClaudeBackend.__aenter__ / _augment_process_error）。それを
+        # click の綺麗な 1 行失敗（traceback なし・非ゼロ exit）に載せ替え、次アクション
+        # （doctor）を案内する。container 内 ENTRYPOINT（doggies shepherd lead /work）も同じ
+        # 経路を通るため、host 端末にも生 traceback ではなくこのメッセージが流れる。
+        raise click.ClickException(f"{exc}\n\n詳しくは `doggies doctor shepherd` で原因を診断できます。") from exc
+
+
+@shepherd.command("_delayed-transcription", hidden=True)
+@click.option("--session-dir", required=True, type=click.Path(exists=True, file_okay=False))
+@click.option("--run-id", required=True)
+@click.option("--minutes", required=True, type=click.IntRange(1, 60))
+@click.option("--parent-run-id", required=True)
+def shepherd_delayed_transcription(session_dir: str, run_id: str, minutes: int, parent_run_id: str) -> None:
+    """listenに従属する先行処理。通常の利用者向け入口ではない。"""
+    from pathlib import Path
+    from doggies.commands.shepherd.delayed_transcription import run_child
+
+    run_child(Path(session_dir), run_id, minutes, parent_run_id)
+
+
+@shepherd.command("correct", cls=WireErrorCommand)
+@_conversation_turn_options
+@click.option(
+    "--minutes-path",
+    "minutes_path",
+    required=True,
+    help="Project-relative path of the minutes to edit (under 1_Communication/Minutes/).",
+)
+@click.option(
+    "--conversation-key",
+    "conversation_key",
+    default=None,
+    help=(
+        "Stable identity of this conversation across turns, so --resume survives a rename (#1998). "
+        "Defaults to --minutes-path."
+    ),
+)
+def shepherd_correct(
+    dir: str,
+    prompt: str,
+    resume_session_id: str | None,
+    backend_name: str,
+    json_output: bool,
+    minutes_path: str,
+    conversation_key: str | None,
+) -> None:
+    """Run one conversational turn to update an existing meeting minutes file (#1277).
+
+    ``--minutes-path`` で指定した議事録 1 本を対話で最新化する継続対話の 1 ターン。
+    対象のパスは毎ターン前置され、本文は対話開始ターンだけ前置される。Edit / Write は
+    その 1 本へ機構で閉じられる（#1998）。
+    """
+    from doggies.commands.shepherd.correct import run_correct
+
+    run_correct(
+        dir,
+        prompt,
+        resume_session_id,
+        minutes_path=minutes_path,
+        conversation_key=conversation_key,
+        backend_name=_resolve_backend(backend_name, dir, stages=("shepherd-correct",)),
+        json_output=json_output,
+    )
+
+
+@shepherd.command("setup")
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    default=False,
+    help="Emit machine-readable JSON Lines progress on stdout (human-readable output moves to stderr).",
+)
+def shepherd_setup(json_output: bool) -> None:
+    """shepherd の重量依存（ggml/faster-whisper/chromium）を進捗観測可能な形でセットアップする。
+
+    未取得アセットのみ取得する冪等コマンド（epic #937 S4, #948）。プロジェクト dir を
+    取らない: whisper モデル・chromium はいずれも user/system スコープの保存先に入る。
+    """
+    import sys as _sys
+
+    from doggies.commands.shepherd.setup import run_setup
+
+    _sys.exit(run_setup(json_output=json_output))
+
+
+@shepherd.command()
+@click.argument("dir", default=".", required=False)
+@click.option("--agent", default="shepherd", help="Agent to use (default: shepherd)")
+@click.option("--verbose", is_flag=True, default=False, help="Enable verbose logging for Claude subprocess")
+@click.option(
+    "--system-audio/--no-system-audio",
+    default=None,
+    help="listen はマイクとPC音声を保存します。旧設定でPC音声を無効にしている場合は --system-audio で許可します。",
+)
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+@click.option(
+    "--stt",
+    "stt_backend",
+    type=click.Choice(["whisper", "native"]),
+    default="whisper",
+    show_default=True,
+    help="STT backend. 'native' uses macOS 26+ SpeechAnalyzer (macOS only).",
+)
+@click.option(
+    "--lang",
+    "language",
+    type=click.Choice(SUPPORTED_LANGUAGES),
+    default=DEFAULT_LANGUAGE,
+    show_default=True,
+    help="Transcription language (ISO 639-1).",
+)
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    default=False,
+    help="Emit machine-readable JSON Lines events on stdout instead of the TUI "
+    "(human-readable output moves to stderr).",
+)
+@click.option("--backyard-chat", is_flag=True, help="Enable private chat control for Desktop")
+def listen(
+    dir: str,
+    agent: str,
+    verbose: bool,
+    system_audio: bool | None,
+    backend_name: str,
+    stt_backend: str,
+    language: str,
+    json_output: bool,
+    backyard_chat: bool,
+) -> None:
+    """Listen to local audio (mic / system) and invoke shepherd periodically.
+
+    To join a meeting as a bot, use 'shepherd join' instead.
+    """
+    from doggies.services import systap
+
+    # native STT が無い platform では subprocess を起こす前に断る（#1478）。
+    # 何が使えるかの判断は systap 側に閉じている。
+    if stt_backend == "native":
+        reason = systap.native_stt_unsupported_reason()
+        if reason:
+            raise click.UsageError(reason)
+
+    from doggies.commands.shepherd.event_handlers import claim_jsonl_stdout
+    from doggies.commands.shepherd.listen import run_listen
+
+    # --json: 何かを print する前に stdout を wire 専用に確保する（rich / print は stderr へ）。
+    wire_out = claim_jsonl_stdout() if json_output else None
+
+    run_listen(
+        dir,
+        agent,
+        verbose,
+        system_audio=system_audio,
+        backend_name=_resolve_backend(backend_name, dir),
+        stt_backend=stt_backend,
+        language=language,
+        wire_out=wire_out,
+        backyard_chat=backyard_chat,
+    )
+
+
+@shepherd.command("stop")
+@click.argument("dir", default=".", required=False)
+@click.option(
+    "--session-ts",
+    "session_ts",
+    required=True,
+    help="停止する listen セッション ID（listen_started wire の session_ts）",
+)
+def shepherd_stop(dir: str, session_ts: str) -> None:
+    """Request a graceful stop of a running `shepherd listen` session (#1699).
+
+    Windows では SIGTERM 相当が listen プロセスに届かないため、desktop の「終了」は
+    このコマンドで host 停止センチネルを書く。listen 側は検知して会議を畳み、
+    post-meeting（議事録生成）まで走ってから自然終了する。
+    """
+    from doggies.commands.shepherd.listen_ipc import request_listen_stop
+
+    sentinel = request_listen_stop(dir, session_ts)
+    click.echo(f"停止を要求しました: {sentinel}", err=True)
+
+
+@shepherd.command("abort")
+@click.argument("dir", default=".", required=False)
+@click.option("--session-ts", "session_ts", required=True, help="中断する会議後処理のセッション ID")
+def shepherd_abort(dir: str, session_ts: str) -> None:
+    """Abort a running post-meeting (minutes generation) and record where it was stuck (#2892).
+
+    会議を畳む ``shepherd stop`` とは別の操作。会議後処理中の host と議事録・図解の子は、止まっていた
+    箇所（スタック）を RunLog に残し、理由つきの失敗として終わる。議事録の作り直し（regenerate）にも効く。
+    """
+    from doggies.commands.shepherd.listen_ipc import request_post_meeting_abort
+
+    sentinel = request_post_meeting_abort(dir, session_ts)
+    click.echo(f"会議後処理の中断を要求しました: {sentinel}", err=True)
+
+
+@shepherd.command("chat")
+@click.argument("dir", default=".")
+@click.option("--session-ts", required=True, help="Active meeting session ID")
+@click.option("--question", default=None, help="Private question (Desktop uses JSONL stdin)")
+def shepherd_chat(dir: str, session_ts: str, question: str | None) -> None:
+    """実行中の会議セッションへ private な質問を送る。"""
+    from doggies.commands.shepherd.chat import run_chat
+
+    run_chat(dir, session_ts, question)
+
+
+@shepherd.command()
+@click.argument("url", default="")
+@click.option("--dir", "dir", default=".", show_default=True, help="Project directory (default: current dir)")
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+@click.option(
+    "--headed",
+    is_flag=True,
+    default=False,
+    help="Show the browser UI (default: headless). Useful for debugging.",
+)
+@click.option(
+    "-C/-H",
+    "--container/--no-container",
+    "container",
+    default=None,
+    help="Run the bot in a Docker container (default: ON for Zoom, OFF for Teams). "
+    "Use --no-container/-H to force the host browser.",
+)
+@click.option(
+    "--stt",
+    "stt_backend",
+    type=click.Choice(["native", "faster-whisper"]),
+    default=None,
+    help="STT backend override for join. Unspecified: prefer native SpeechAnalyzer "
+    "when available (doggies-speech binary present), else faster-whisper. "
+    "'faster-whisper' forces faster-whisper even when SpeechAnalyzer is available.",
+)
+@click.option(
+    "--lang",
+    "language",
+    type=click.Choice(SUPPORTED_LANGUAGES),
+    default=DEFAULT_LANGUAGE,
+    show_default=True,
+    help="Transcription language (ISO 639-1).",
+)
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    default=False,
+    help="Emit machine-readable JSON Lines events on stdout instead of the TUI "
+    "(human-readable output moves to stderr). Host (non-container) join only.",
+)
+@click.option("--backyard-chat", is_flag=True, help="Enable private chat control for Desktop")
+def join(
+    url: str,
+    dir: str,
+    backend_name: str,
+    headed: bool,
+    container: bool | None,
+    stt_backend: str | None,
+    language: str,
+    json_output: bool,
+    backyard_chat: bool,
+) -> None:
+    """Join a Teams / Zoom meeting as a bot and run shepherd.
+
+    URL を省略すると対話プロンプトで入力できます（クォート不要）。
+
+    Zoom はデフォルトでコンテナ実行（host の WebRTC hook では音声を取得できないため）。
+    Teams はデフォルトで host 実行。``--no-container`` / ``-H`` で明示的に host 実行に
+    切り替えられます。
+
+    Examples:
+
+        shepherd join
+
+        shepherd join 'https://teams.microsoft.com/meet/...'
+
+        shepherd join 'https://zoom.us/j/...'              # 自動でコンテナ
+
+        shepherd join 'https://zoom.us/j/...' --no-container  # host を強制
+    """
+    import click as _click
+    from doggies.commands.shepherd.adapters import (
+        capture_only_requested,
+        claim_stdio_bridge,
+        stdio_bridge_requested,
+    )
+    from doggies.commands.shepherd.event_handlers import claim_jsonl_stdout, envelope, wire_emit, write_jsonl_line
+
+    # コンテナ内実行時 (DOGGIES_STT_BRIDGE=stdio): stdout を PCM 専用に確保する。
+    # 以降の出力が stderr に流れるよう、何かを print する前に呼ぶ (#556)。
+    if stdio_bridge_requested():
+        claim_stdio_bridge()
+
+    # --json: 何かを print する前に stdout を wire 専用に確保する（rich / print は stderr へ）。
+    wire_out = claim_jsonl_stdout() if json_output else None
+
+    if not url:
+        if wire_out is not None:
+            # 非対話（desktop spawn）では prompt がハングするため URL 必須。
+            write_jsonl_line(wire_out, envelope("error", {"message": "--json では URL 引数が必須です"}, level="error"))
+            raise SystemExit(2)
+        url = _click.prompt("Meeting URL")
+
+    # 貼り付け時に末尾へ紛れ込む改行・端末エスケープシーケンス（Shift+Enter 等）で passcode が
+    # 壊れて join に失敗するのを防ぐ（#871）。
+    from doggies.commands.shepherd.join import sanitize_meeting_url
+
+    url = sanitize_meeting_url(url)
+
+    # 指定がなければ URL で決める: Zoom はコンテナ、Teams は host。
+    # コンテナ内（PULSE_SINK あり）では既にコンテナの中なので host 実行に固定する。
+    import os as _os
+
+    in_container = bool(_os.environ.get("PULSE_SINK"))
+    if container is None:
+        container = ("zoom.us" in url) and not in_container
+
+    if container:
+        if backyard_chat:
+            wire_emit(
+                wire_out, "chat_available", {"available": False, "reason": "コンテナ参加の会議チャットは未対応です"}
+            )
+        # コンテナ join も ``--json`` を受ける（#2203）。host が受ける event は Teams host join と
+        # 同じ envelope 名で wire へ出る（転写だけはコンテナ内にしか無いので流れない）。
+        from doggies.commands.shepherd.container import run_container_join
+
+        run_container_join(
+            dir,
+            join_url=url,
+            backend_name=_resolve_backend(backend_name, dir),
+            language=language,
+            wire_out=wire_out,
+        )
+        return
+
+    if "zoom.us" in url and not in_container:
+        # Zoom Web Client は音声を WASM 内部でデコードし RTCPeerConnection を
+        # 通らないため、host モードの WebRTC hook では音声を取得できない (#556)。
+        # join 自体は成功するが 60 秒の無音タイムアウトで終了してしまう。
+        _click.secho(
+            f"{MARK_WARN} Zoom を --no-container（host モード）で実行しています。"
+            "host では音声を取得できず 60 秒で終了します。コンテナ実行を推奨します。",
+            fg="yellow",
+            err=True,
+        )
+
+    from doggies.commands.shepherd.listen import run_listen
+
+    run_listen(
+        dir,
+        join_url=url,
+        headless=not headed,
+        backend_name=_resolve_backend(backend_name, dir),
+        stt_backend=stt_backend,
+        language=language,
+        # コンテナ内では capture-only: post-meeting は host が container exit 後に実行する。
+        # host (--no-container) join では従来どおり自プロセスで post-meeting を回す (#590)。
+        post_meeting=not in_container,
+        session_ts=_os.environ.get("DOGGIES_SESSION_TS"),
+        capture_only=capture_only_requested(),
+        wire_out=wire_out,
+        backyard_chat=backyard_chat,
+    )
+
+    if in_container:
+        # コンテナは 1 会議使い捨て。退出処理は run_listen の session teardown 内で
+        # 完了済みなので、ここで確実にプロセスを落とす。sounddevice(PortAudio) 等の
+        # 非デーモンスレッドがインタプリタ終了の join を妨げてハングするのを防ぐ
+        # （ハングすると docker stop の猶予を超えて SIGKILL=137 になり、ブラウザの
+        # 切断が遅れる）(#556)。
+        import os as _os
+        import sys as _sys
+
+        _sys.stdout.flush()
+        _sys.stderr.flush()
+        _os._exit(0)
+
+
+# transcript→議事録 系の shepherd サブコマンドは recordings.py に集約（cli.py 行数肥大回避 / #913, #1105）。
+shepherd.add_command(post_meeting_minutes_cmd)
+shepherd.add_command(post_meeting_diagram_cmd)
+shepherd.add_command(post_meeting_extras_cmd)
+shepherd.add_command(list_recordings_cmd)
+shepherd.add_command(regenerate_minutes_cmd)
+shepherd.add_command(ingest_cmd)
+
+
+@shepherd.command("listen-worker")
+@click.argument("dir", default=".")
+@click.option(
+    "--session-ts", required=True, help="セッション ID（/work/.doggies/sessions/{ts}/transcript.txt を tail）"
+)
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+@click.option("--agent", default="shepherd", show_default=True, help="Agent to use (host の --agent を伝播)")
+@click.option(
+    "--lang",
+    "language",
+    type=click.Choice(SUPPORTED_LANGUAGES),
+    default=DEFAULT_LANGUAGE,
+    show_default=True,
+    help="会議の言語 (ISO 639-1)。host の --lang を伝播する。",
+)
+@click.option(
+    "--chat-only",
+    "chat_only",
+    is_flag=True,
+    default=False,
+    help="[内部] 必須。pre-meeting 1 回 + backyard chat だけを処理する（#1357/#1441。会議中の助言は #3185 で撤去）。",
+)
+def listen_worker(
+    dir: str,
+    session_ts: str,
+    backend_name: str,
+    agent: str,
+    language: str,
+    chat_only: bool,
+) -> None:
+    """[内部] confined な ENTRYPOINT: バックヤードチャットに答える persistent worker（#913 S1e / #1357）。
+
+    ``shepherd listen`` / ``shepherd join`` を host audio broker + confined LLM worker に分割した worker 側。host broker
+    が confinement 越しに spawn する compute 入口で、agent は project だけ見える中で走り（sibling フォルダは
+    見えない = #869 不可能）、pre-meeting を 1 回回してから質問に答える。観測 event は
+    ``{DIR}/.doggies/sessions/{ts}/worker-events.jsonl`` に 1 行 JSON で追記し、host が tail する（worker は Slack を
+    持たない）。SIGTERM / 停止センチネルで graceful 停止する。直接叩く用途は無い。
+
+    ``--chat-only`` は必須。会議中の助言（#3185 で撤去）を回していた頃の呼び方（``--chat-only`` 無し）は断る。
+    """
+    import sys as _sys
+
+    from doggies.commands.shepherd.listen import run_listen_worker
+
+    if not chat_only:
+        raise click.UsageError("listen-worker は --chat-only が必須です（会議中の助言は #3185 で無くなりました）。")
+
+    _sys.exit(
+        run_listen_worker(
+            dir,
+            session_ts=session_ts,
+            backend_name=_resolve_backend(backend_name, dir),
+            agent=agent,
+            language=language,
+        )
+    )
+
+
+@cli.group()
+def doberman() -> None:
+    """Run doberman (plan & progress management) operations."""
+    pass
+
+
+def _doberman_chat_options(command):
+    """``chat`` と ``marking``（#3550）が受ける同じ引数。"""
+    for option in reversed(
+        (
+            _EFFORT_OPTION,
+            click.option("--owner-pid", type=int, default=None, hidden=True),
+            click.option("--close-on-eof", is_flag=True, help="Close when the Desktop driver disconnects."),
+            click.argument("dir", default="."),
+            click.option(
+                "--chat-key", "chat_key", default=None, help="Stable conversation key (sk1- plus 32 hex digits)."
+            ),
+            click.option(
+                "--require-existing", is_flag=True, help="Refuse a missing conversation instead of creating one."
+            ),
+            click.option("--backend", "backend_name", default=None),
+            click.option("--json", "json_output", is_flag=True, help="Emit JSONL conversation events."),
+        )
+    ):
+        command = option(command)
+    return command
+
+
+def _doberman_chat(
+    dir: str,
+    chat_key: str | None,
+    require_existing: bool,
+    backend_name: str | None,
+    json_output: bool,
+    owner_pid: int | None,
+    close_on_eof: bool,
+    opening: str | None,
+) -> None:
+    from doggies.commands.doberman.chat import run_interactive, run_chat
+
+    resolved_backend = _resolve_backend(backend_name, dir, stages=("doberman-reframe", "doberman-digest"))
+    if not json_output and owner_pid is None and _stdio_is_tty():
+        run_interactive(
+            dir, backend_name=resolved_backend, chat_key=chat_key, require_existing=require_existing, opening=opening
+        )
+        return
+    run_chat(
+        dir,
+        chat_key=chat_key,
+        require_existing=require_existing,
+        backend_name=resolved_backend,
+        json_output=json_output,
+        owner_pid=owner_pid,
+        close_on_eof=close_on_eof,
+        opening=opening,
+    )
+
+
+@doberman.command("chat", cls=WireErrorCommand)
+@_doberman_chat_options
+@click.option("--opening", type=click.Choice(["marking"]), default=None, hidden=True)
+def doberman_chat(
+    dir: str,
+    chat_key: str | None,
+    require_existing: bool,
+    backend_name: str | None,
+    json_output: bool,
+    owner_pid: int | None,
+    close_on_eof: bool,
+    opening: str | None,
+) -> None:
+    """Dobermanと会話する。端末では会話の画面を開き、--jsonではJSON Linesでやり取りする。
+
+    画面を閉じると、同じ会話を続けるコマンド（--chat-key 付き）を表示する。
+
+    \f
+    標準入力と標準出力がどちらも端末で ``--json`` が無いときは、Husky と同じ会話の画面を開き、
+    自分自身を ``--json`` で子として起動する（#3424）。それ以外は、confined な会話のプロセスとして
+    stdin の prompt/stop/close の JSON の行を読む（desktop が起動する口）。host が confined 子へ渡す
+    ``--owner-pid`` が付いた呼び出しは画面を開かない。``--opening`` は ``marking`` が子へ渡す内部の印（#3550）。
+    """
+    _doberman_chat(dir, chat_key, require_existing, backend_name, json_output, owner_pid, close_on_eof, opening)
+
+
+@doberman.command("marking", cls=WireErrorCommand)
+@_doberman_chat_options
+def doberman_marking(
+    dir: str,
+    chat_key: str | None,
+    require_existing: bool,
+    backend_name: str | None,
+    json_output: bool,
+    owner_pid: int | None,
+    close_on_eof: bool,
+) -> None:
+    """探し方（ユースケース）を決める会話を始める。chatと同じ会話で、最初の依頼を決まった文で送る。
+
+    \f
+    引数は ``chat`` と同じ。最初のターンは会話のプロセスが入力を待たずに始める（#3550）。
+    続きは ``chat --chat-key`` でできる。
+    """
+    _doberman_chat(dir, chat_key, require_existing, backend_name, json_output, owner_pid, close_on_eof, "marking")
+
+
+@doberman.command("sniff", cls=WireErrorCommand)
+@click.argument("dir", default=".")
+@click.option(
+    "--target",
+    type=click.Choice(["minutes", "work", "data"]),
+    default=None,
+    help="調べる対象。付けなければ全対象。",
+)
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+@click.option(
+    "--progress",
+    is_flag=True,
+    default=False,
+    help="--json と併せて、確定した分から途中経過の行を出す（最後の sniff_completed は同じ）。",
+)
+def doberman_sniff(dir: str, target: str | None, json_output: bool, progress: bool) -> None:
+    """調べるだけ（何も書き換えず、LLM も呼ばない。#3399）。
+
+    未反映の議事録と、対象ごとの未整備の件数、しまう予定（patrol --dry-run と同じ）を出す。
+    整備するのは patrol。
+    """
+    if progress and not json_output:
+        raise click.UsageError("--progress は --json と併せて使います。")
+    from doggies.commands.doberman.sniff import run_sniff
+
+    run_sniff(dir, target=target, json_output=json_output, progress=progress)
+
+
+@doberman.command("context-proposal", cls=WireErrorCommand, hidden=True)
+@click.argument("dir", default=".")
+def doberman_context_proposal(dir: str) -> None:
+    """Reserve a new proposal conversation when its project needs one."""
+    from doggies.commands.doberman.context_proposals import run_start
+
+    run_start(dir)
+
+
+@doberman.command("list-chats", cls=WireErrorCommand)
+@click.argument("dir", default=".")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def doberman_list_chats(dir: str, json_output: bool) -> None:
+    """List saved Doberman conversations without running an LLM (#2633)."""
+    from doggies.commands.doberman.journal import run_list_chats
+
+    run_list_chats(dir, json_output=json_output)
+
+
+@doberman.command("delete-chat", cls=WireErrorCommand)
+@click.argument("dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--chat-key", "chat_key", required=True)
+@click.option("--json", "json_output", is_flag=True)
+def doberman_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
+    """Delete a closed Doberman conversation, preserving business files and logs."""
+    from doggies.commands.doberman.conversations import run_delete
+
+    run_delete(dir, chat_key, json_output=json_output)
+
+
+@doberman.command("patrol", cls=WireErrorCommand)
+@click.argument("dir", default=".")
+@click.option(
+    "--target",
+    type=click.Choice(["minutes", "work", "data"]),
+    default=None,
+    help="What to tidy up. --all・--due・--stopped のときは付けない。",
+)
+@click.option(
+    "--limit",
+    type=click.IntRange(min=0),
+    default=20,
+    show_default=True,
+    help=(
+        "1 回の実行で LLM に読ませる議事録・作業・データの上限。0 なら LLM を使わず、"
+        "移動（議事録と作業）と目次の作り直しだけをする。"
+    ),
+)
+@click.option(
+    "--judge-limit",
+    "judge_limit",
+    type=click.IntRange(min=0),
+    default=None,
+    help=(
+        "MAINTENANCE.md でしまう先を LLM に判断させる上限。省略すると --limit と同じ。日付の整理には効かない（#3433）。"
+    ),
+)
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="何も変更しない。動かす予定の一覧だけを出す（移動も LLM の呼び出しも目次の書き込みもしない）。",
+)
+@click.option(
+    "--all",
+    "all_targets",
+    is_flag=True,
+    default=False,
+    help="議事録・作業・データの未整備を、無くなるまで 200 件ずつ整備し、台帳に残す（自動整備、#3489）。",
+)
+@click.option("--auto", is_flag=True, help="プロジェクトで変更のある対象だけを自動整備する。")
+@click.option("--due", is_flag=True, default=False, help="資料の差分と会話分析の要否を確認する。")
+@click.option("--stopped", is_flag=True, default=False, help="実行中の自動整備を、利用者が止めたと台帳に残す。")
+# host が移動を済ませてから confined の子を起こすときに付ける（利用者は使わない、#3205）。
+@click.option("--bury-run", "bury_run", default=None, hidden=True)
+# --all の host が対象ごとに confined の子を起こすときに付ける（利用者は使わない、#3489）。
+# 段 track（#3551）も、--all の host が最後に同じ口で子を起こす。
+@click.option(
+    "--all-target", "all_target", type=click.Choice(["minutes", "work", "data", "track"]), default=None, hidden=True
+)
+@click.pass_context
+def doberman_patrol(
+    ctx: click.Context,
+    dir: str,
+    target: str | None,
+    limit: int,
+    judge_limit: int | None,
+    backend_name: str | None,
+    json_output: bool,
+    dry_run: bool,
+    all_targets: bool,
+    auto: bool,
+    due: bool,
+    stopped: bool,
+    bury_run: str | None,
+    all_target: str | None,
+) -> None:
+    """議事録を月別・年別のフォルダへ移し、メタデータを補い、目次 .doggies/index/minutes/ALL_INDEX.md を作り直す
+    （#3204、#3205、#3206、#3493）。
+
+    移動は LLM を使わない。先月までの議事録を Minutes/YYYYMM/ へ、去年までの分を Minutes/YYYY/YYYYMM/ へ移す。
+    メタデータの補完は既定で LLM を使う。メタデータ（frontmatter）の欠けた議事録を古い順に --limit 件まで 1 件ずつ
+    LLM に読ませ、参加者と議題を frontmatter に書き足す（本文は変えない）。残りは同じコマンドをもう一度実行すると
+    続きから進む。--limit 0 なら LLM を使わず、移動と目次の作り直しだけをする。
+
+    --target work は、先月以前の作業フォルダを同じ名前のまま 3_Work/YYYYMM/（今年）・3_Work/YYYY/YYYYMM/
+    （去年以前）へ移し（LLM なし、#3308）、作業フォルダごとに直下の TAG.md（概要・前の作業）の欠けた項目を
+    埋め、目次 .doggies/index/work/ALL_INDEX.md を作り直す（#3210、#3569）。TAG.md が無い・欠けている・
+    読めない作業だけを新しい順に --limit 件まで LLM に読ませる。値のある項目は書き換えない。--dry-run なら
+    移す予定と未整備の件数だけを出す。
+
+    --target data は、2_Data/ 直下のファイルをフォルダへ移し、ファイルを直接持つフォルダごとにタグ TAG.md（概要・
+    話題・受領元と、中のファイルの 1 件 1 行）を作り、目次 .doggies/index/data/ALL_INDEX.md を作り直す（#3501）。
+    まだ調べていないデータを 1 件ずつ調べ（中身を読む）、行の無いファイルとフォルダを、合わせて --limit 回まで LLM に
+    聞く。--dry-run と --limit 0 は中身を読まない。
+
+    --all は議事録・作業・データの未整備を、無くなるまで 200 件ずつ整備し、前回の結果を .doggies/doberman/patrol.json
+    に残す（#3489）。--due は資料の差分と会話分析の要否を返す。--auto は必要な対象だけを処理する。
+    --stopped は実行中の自動整備を利用者が止めたと残す。
+    プロジェクト設定 doberman.auto_patrol を false にすると、--due は時期ではないと答える。
+    --all・--auto・--due・--stopped は 1 つだけ、--target・--limit・--judge-limit・--dry-run と併せずに使う。
+    """
+    from doggies.commands.doberman import patrol_all
+    from doggies.commands.doberman.patrol import run_patrol
+
+    modes = [
+        name for name, on in (("--all", all_targets), ("--auto", auto), ("--due", due), ("--stopped", stopped)) if on
+    ]
+    if len(modes) > 1:
+        raise click.UsageError(f"{' と '.join(modes)} は同時に使えません。")
+    if modes:
+        explicit = ctx.get_parameter_source("limit") is not click.core.ParameterSource.DEFAULT
+        given = [
+            name
+            for name, on in (
+                ("--target", target is not None),
+                ("--limit", explicit),
+                ("--judge-limit", judge_limit is not None),
+                ("--dry-run", dry_run),
+            )
+            if on
+        ]
+        if given:
+            raise click.UsageError(f"{modes[0]} と {'・'.join(given)} は併せて使えません。")
+    if due:
+        raise SystemExit(patrol_all.run_due(dir, json_output=json_output))
+    if stopped:
+        raise SystemExit(patrol_all.run_stopped(dir, json_output=json_output))
+    if all_target is not None:
+        resolved = _resolve_backend(backend_name, dir)
+        raise SystemExit(patrol_all.run_child(dir, target=all_target, backend_name=resolved, bury_run=bury_run))
+    if all_targets or auto:
+        raise SystemExit(
+            patrol_all.run_all(
+                dir, backend_name=_resolve_backend(backend_name, dir), json_output=json_output, auto=auto
+            )
+        )
+    if target is None:
+        raise click.UsageError("--target を指定してください（全対象を整備するときは --all）。")
+    raise SystemExit(
+        run_patrol(
+            dir,
+            target=target,
+            limit=limit,
+            judge_limit=judge_limit,
+            backend_name=_resolve_backend(backend_name, dir),
+            json_output=json_output,
+            dry_run=dry_run,
+            bury_run=bury_run,
+        )
+    )
+
+
+@doberman.command("tag", cls=WireErrorCommand)
+@click.argument("dir", default=".")
+@click.option("--target", type=click.Choice(["minutes", "work", "data"]), required=True, help="What to tag.")
+@click.option(
+    "--limit",
+    type=click.IntRange(min=0),
+    default=20,
+    show_default=True,
+    help="1 回の実行で LLM に読ませる議事録・作業・データの上限。0 なら LLM を使わず、目次の作り直しだけをする。",
+)
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="何も変更しない。未整備の件数だけを出す（LLM の呼び出しも目次の書き込みもしない）。",
+)
+def doberman_tag(dir: str, target: str, limit: int, backend_name: str | None, json_output: bool, dry_run: bool) -> None:
+    """メタデータの欠けたものを 1 件ずつ LLM に読ませて補い、目次を作り直す（#3399）。ファイルは移動しない。
+
+    patrol の tag の段だけを行う。値のある項目は書き換えない。議事録は frontmatter、作業は TAG.md、データは
+    フォルダごとの TAG.md を補う（直置きのファイルは移さない）。
+    """
+    from doggies.commands.doberman.patrol import run_patrol
+
+    raise SystemExit(
+        run_patrol(
+            dir,
+            target=target,
+            limit=limit,
+            backend_name=_resolve_backend(backend_name, dir),
+            json_output=json_output,
+            dry_run=dry_run,
+            verb="tag",
+        )
+    )
+
+
+@doberman.command("bury", cls=WireErrorCommand)
+@click.argument("dir", default=".")
+@click.option("--target", type=click.Choice(["minutes", "work", "data"]), required=True, help="What to put away.")
+@click.option(
+    "--limit",
+    type=click.IntRange(min=0),
+    default=20,
+    show_default=True,
+    help=(
+        "MAINTENANCE.md でしまう先を選ぶ件数（LLM に判断させる上限）。日付の整理には効かない。"
+        "0 なら判断せず、記録済みの判断だけで移す。"
+    ),
+)
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="何も変更しない。しまう予定の一覧だけを出す（移動も LLM の呼び出しも目次の書き込みもしない）。",
+)
+def doberman_bury(
+    dir: str, target: str, limit: int, backend_name: str | None, json_output: bool, dry_run: bool
+) -> None:
+    """フォルダへしまい、目次を作り直す（#3399）。メタデータは書かない。上書きも削除もしない。
+
+    patrol の bury の段だけを行う。対象フォルダの直下に MAINTENANCE.md があれば、その一覧のどのフォルダへしまうかを
+    LLM が選び、機械が移す。無ければ議事録と作業は日付で月・年のフォルダへ移す（LLM なし）。データには日付の整理が
+    無いので、MAINTENANCE.md が無ければ何も動かさない。メタデータの無いデータは判断の資料が無いので見送る
+    （先に tag を実行する。patrol はこの順で行う）。
+    """
+    from doggies.commands.doberman.patrol import run_patrol
+
+    raise SystemExit(
+        run_patrol(
+            dir,
+            target=target,
+            limit=limit,
+            backend_name=_resolve_backend(backend_name, dir),
+            json_output=json_output,
+            dry_run=dry_run,
+            verb="bury",
+        )
+    )
+
+
+@doberman.command("groom", cls=WireErrorCommand)
+@click.argument("dir", type=click.Path(exists=True, file_okay=False))
+@click.option(
+    "--only",
+    "only",
+    multiple=True,
+    metavar="ID",
+    help="保存済みプランのうち、この id の候補だけを削除する（繰り返し可）。付けなければ何も消さない。",
+)
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+@click.option(
+    "--progress",
+    is_flag=True,
+    default=False,
+    help="--json と併せて、調べ終えた種類から途中経過の行を出す（最後の groom_planned は同じ）。",
+)
+def doberman_groom(dir: str, only: tuple[str, ...], json_output: bool, progress: bool) -> None:
+    """容量を減らせる候補を一覧にし、--only で選んだものだけを削除する（LLM 不使用、#3203）。
+
+    削除は元に戻せません。OneDrive などの同期フォルダでは、共有している全員から消えます。
+    サイズは論理サイズで、手元に実体が無いファイルは消しても手元の空きは増えません。
+    選んだものが 1 件でも消えなかったら、終了コードは 1（消せた分は消したまま）。
+    """
+    if progress and not json_output:
+        raise click.UsageError("--progress は --json と併せて使います。")
+    if progress and only:
+        raise click.UsageError("--progress は候補を調べるとき（--only なし）だけ使います。")
+    from doggies.commands.doberman.groom import run_groom
+
+    raise SystemExit(run_groom(dir, only=only, json_output=json_output, progress=progress))
+
+
+@cli.group()
+def doctor() -> None:
+    """実行環境と犬の挙動を診断する（``env`` は事前検査、``shepherd`` / ``husky`` / ``doberman`` は事後診断）。"""
+    pass
+
+
+@doctor.command("env")
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    default=False,
+    help="機械可読な JSON を stdout へ出す（人間向けの表の代わり）。",
+)
+@click.option("--lang", "language", default=DEFAULT_LANGUAGE, show_default=True, help="STT 資産を確認する言語。")
+def doctor_env(json_output: bool, language: str) -> None:
+    """この端末で犬がどこまで動くかを、何も起こす前に検査する（LLM 不使用・read-only）。
+
+    confinement が persistent worker（listen の pre-meeting / chat）を持つか、wire が
+    UTF-8 で書けるか、whisper / systap / 認証が揃っているかを 1 度に出す。到達不能な
+    spine があれば exit code 1（検証スクリプトの前段ゲートに使える）。
+    """
+    import sys as _sys
+
+    from doggies.commands.doctor_env import run_doctor_env
+
+    _sys.exit(run_doctor_env(json_output=json_output, language=language))
+
+
+@doctor.command("shepherd")
+@click.argument("dir", default=".")
+@click.option("-n", "--limit", default=5, show_default=True, type=int, help="診断する直近 run の最大件数")
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+def doctor_shepherd(dir: str, limit: int, backend_name: str) -> None:
+    """直近の RunLog を LLM に読ませ、shepherd listen / join の挙動を診断する。
+
+    `.doggies/logs/shepherd/` の直近 run（summary.json / events.jsonl）を読み、
+    黙った失敗・音声が取れない・会議に入れない等の問題と原因・対処を報告する。
+    `.doggies/logs/tool/`（plugin の host 道具の呼び出し。#2441 / #2451）の直近 run も同じ診断に含める。
+    read-only（何も変更・実行しない）。
+    """
+    import sys as _sys
+
+    from doggies.commands.shepherd.doctor import run_doctor
+
+    _sys.exit(run_doctor(dir, backend_name=_resolve_backend(backend_name, dir), limit=limit))
+
+
+@doctor.command("husky")
+@click.argument("dir", default=".")
+@click.option("-n", "--limit", default=5, show_default=True, type=click.IntRange(min=1))
+@click.option("--json", "json_output", is_flag=True, help="認識合わせと実行の遷移をJSONで出す。")
+def doctor_husky(dir: str, limit: int, json_output: bool) -> None:
+    """直近のHuskyの認識合わせ・実行を既存ログから診断する（LLM不使用）。"""
+    from doggies.commands.husky.doctor import run_doctor
+
+    raise SystemExit(run_doctor(dir, limit=limit, json_output=json_output))
+
+
+@doctor.command("doberman")
+@click.argument("dir", default=".")
+@click.option("-n", "--limit", default=5, show_default=True, type=click.IntRange(min=1))
+@click.option("--json", "json_output", is_flag=True, help="実行ごとの結果と失敗理由をJSONで出す。")
+def doctor_doberman(dir: str, limit: int, json_output: bool) -> None:
+    """直近のドーベルマンの文脈メンテ・確認台帳・容量の整理を既存ログから診断する（LLM不使用、#2590）。"""
+    from doggies.commands.doberman.doctor import run_doctor
+
+    raise SystemExit(run_doctor(dir, limit=limit, json_output=json_output))
+
+
+@cli.group()
+def husky() -> None:
+    """Run husky operations."""
+    pass
+
+
+def _stdio_is_tty() -> bool:
+    import sys as _sys
+
+    return _sys.stdin.isatty() and _sys.stdout.isatty()
+
+
+@husky.command("chat", cls=WireErrorCommand)
+@click.argument("dir", default=".")
+@click.option(
+    "--chat-key",
+    "chat_key",
+    default=None,
+    help="続ける会話の鍵（省略時は新しい会話を払い出し、chat_started に載せる）。",
+)
+@click.option("--require-existing", is_flag=True, help="既存の会話記録が無ければ起動しない。")
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    default=False,
+    help="Emit machine-readable JSON Lines progress on stdout (human-readable output moves to stderr).",
+)
+# host が confined 子へ渡す口（#2373 / #2442）。利用者が渡すものではない。
+@click.option("--plugin-delivery", default=None, hidden=True)
+@click.option("--bind-resolution", default=None, hidden=True)
+@click.option("--owner-pid", type=int, default=None, hidden=True)
+def husky_chat(
+    dir: str,
+    chat_key: str | None,
+    require_existing: bool,
+    backend_name: str,
+    json_output: bool,
+    plugin_delivery: str | None,
+    bind_resolution: str | None,
+    owner_pid: int | None,
+) -> None:
+    """Huskyと会話する。端末では会話の画面を開き、--jsonではJSON Linesでやり取りする。
+
+    画面を閉じると、同じ会話を続けるコマンド（--chat-key 付き）を表示する。
+
+    \f
+    標準入力と標準出力がどちらも端末で ``--json`` が無いときは、Husky と同じ会話の画面を開き、
+    自分自身を ``--json`` で子として起動する（#3420。名前は #3461 で chat に改めた）。それ以外は、
+    会話ごとに 1 本の confined プロセスとして会話を回す（#2684）。stdin の
+    ``{"type": "prompt" | "stop" | "close"}`` の JSON の行を読み、LLM backend をターンを
+    またいで開いたままにする。stdout の wire は ``turn_key`` / ``ready`` / ``prompt_sent`` /
+    ``turn_stopped`` を含む。host が confined 子へ渡す隠しの指定が付いた呼び出しは画面を開かない。
+    """
+    resolved_backend = _resolve_backend(backend_name, dir, stages=("husky-chat",))
+    host_handoff = plugin_delivery is not None or bind_resolution is not None or owner_pid is not None
+    if not json_output and not host_handoff and _stdio_is_tty():
+        from doggies.commands.husky.interactive import run_interactive
+
+        run_interactive(dir, backend_name=resolved_backend, chat_key=chat_key, require_existing=require_existing)
+        return
+    from doggies.commands.husky.chat import run_chat
+
+    run_chat(
+        dir,
+        chat_key=chat_key,
+        require_existing=require_existing,
+        backend_name=resolved_backend,
+        json_output=json_output,
+        plugin_delivery=plugin_delivery,
+        bind_resolution=bind_resolution,
+        owner_pid=owner_pid,
+    )
+
+
+@husky.command("delete-chat", cls=WireErrorCommand)
+@click.argument("dir", default=".")
+@click.option("--chat-key", "chat_key", required=True)
+@click.option("--json", "json_output", is_flag=True)
+def husky_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
+    """Delete exactly one canonical Husky chat through its durable receipt."""
+    from doggies.commands.husky.chat_delete import run_delete_chat
+
+    run_delete_chat(dir, chat_key=chat_key, json_output=json_output)
+
+
+@husky.command("list-chats")
+@click.argument("dir", default=".")
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    default=False,
+    help="Emit a single chats_listed JSON Lines envelope on stdout instead of a human list.",
+)
+def husky_list_chats(dir: str, json_output: bool) -> None:
+    """List past chats bundled from the per-turn journal files (#1954).
+
+    desktop がプロジェクトを開いた時に読み、過去のチャットをスレッド一覧へ復元する経路。
+    """
+    from doggies.commands.husky.journal import run_list_chats
+
+    run_list_chats(dir, json_output=json_output)
+
+
+class _ToolGroup(click.Group):
+    """``<plugin>:<name>`` を plugin の host 道具として解決する（#2441）。固定の道具（``exec``）はそのまま。"""
+
+    def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
+        command = super().get_command(ctx, cmd_name)
+        if command is None and ":" in cmd_name:
+            from doggies.commands.tool.plugin_tool import plugin_tool_command
+
+            return plugin_tool_command(cmd_name)
+        return command
+
+
+@cli.group(cls=_ToolGroup)
+def tool() -> None:
+    """Tools a dog calls from inside confinement, and plugin tools that run on the host.
+
+    core 自身の道具（``exec --python``）は、犬が confinement の中から呼ぶ専用の口（#2432）。
+    人や desktop が叩くコマンドは置かない（CI の smoke test が ``exec --python`` を叩くのは、
+    檻の中と同じ実行経路を検証するため）。
+
+    plugin の host 道具（``doggies tool <plugin>:<name> [args...]``。#2421 意思決定 13、#2441）は
+    檻の外で利用者の権限で動くもので、利用者が host で直接叩く経路（TTY で呼び出しごとに承認）と、
+    犬が檻の中から turn の途中で頼む中継（#2451。利用者が ``doggies project tool allow`` で事前に
+    出した許可だけで判定）の 2 つを持つ。どちらも封筒（request.json / result.json）で受け渡し、
+    RunLog に残す。
+    """
+    pass
+
+
+@tool.command("exec", context_settings=_PASSTHROUGH_ARGS)
+@click.option("--python", "python_", is_flag=True, required=True, help="Python モードで実行する")
+@click.option("-m", "module", default=None, help="スクリプトの代わりにモジュールを実行する（python -m 相当）")
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+def tool_exec(python_: bool, module: str | None, args: tuple[str, ...]) -> None:
+    """Run a Python script with doggies' own interpreter.
+
+    desktop 配布版（frozen sidecar）は python を外部に露出しないため、husky スキルの
+    分析・描画スクリプトは本コマンドを唯一の実行経路にする（#1148）。dev（venv）でも
+    同じコマンドが venv の python で動き、両 world の経路が分岐しない。
+    """
+    import sys as _sys
+
+    from doggies.commands.tool.exec_python import run_exec_python
+
+    _sys.exit(run_exec_python(module, args))
+
+
+@tool.command("migrate-memory")
+@click.option("--dir", "project", type=click.Path(exists=True, file_okay=False, path_type=Path), required=True)
+def tool_migrate_memory(project: Path) -> None:
+    """Move legacy memory once. Stop all dogs and editors for this project first."""
+    from doggies.commands.tool.memory import run_migrate_memory
+
+    raise SystemExit(run_migrate_memory(project))
+
+
+@tool.command("memory")
+@click.option(
+    "--origin",
+    type=click.Choice(["desktop"]),
+    default=None,
+    help="Host-only caller that is not a dog (desktop's memory view, #3079). Rejected inside the sandbox.",
+)
+def tool_memory(origin: str | None) -> None:
+    """Operate on shared project memory using a JSON request on stdin."""
+    from doggies.commands.tool.memory import run_memory
+
+    raise SystemExit(run_memory(origin))
+
+
+@tool.command("husky-research-mcp", hidden=True)
+def tool_husky_research_mcp() -> None:
+    """Serve Husky's public source retrieval tool inside the Codex confinement."""
+    from doggies.commands.husky.research_fetch import main
+
+    main()
+
+
+@tool.command("memory-mcp", hidden=True)
+@click.option("--write", "writable", is_flag=True, help="Allow write/delete (host-bound, #3682).")
+def tool_memory_mcp(writable: bool) -> None:
+    """Shared project memory MCP transport for a confined Codex thread."""
+    from doggies.commands.tool.memory_mcp import main
+
+    main(writable=writable)
+
+
+@tool.command("doberman-context-mcp", hidden=True)
+@click.argument("chat_key", required=False)
+def tool_doberman_context_mcp(chat_key: str | None) -> None:
+    """Serve Doberman's project-bound context operations to Codex."""
+    from doggies.commands.doberman.context_mcp import main
+
+    main(chat_key)
+
+
+@tool.command("shepherd-doctor-guides-mcp", hidden=True)
+@click.argument("guide_ids", nargs=-1)
+def tool_shepherd_doctor_guides_mcp(guide_ids: tuple[str, ...]) -> None:
+    """Serve the indexed diagnostic guides to Shepherd's read-only stage."""
+    from doggies.commands.shepherd.doctor_guides import main
+
+    main(guide_ids)
+
+
+@tool.command("shepherd-minutes-mcp", hidden=True)
+@click.argument("target_rel")
+@click.argument("state_file")
+def tool_shepherd_minutes_mcp(target_rel: str, state_file: str) -> None:
+    """Serve Shepherd's one-minutes writer to a confined Codex thread."""
+    from doggies.commands.shepherd.minutes_mcp import main
+
+    main(target_rel, state_file)
+
+
+@cli.group()
+def models() -> None:
+    """List the LLM models each dog/stage uses."""
+    pass
+
+
+@models.command("list")
+@click.argument("project_dir", default=".")
+@click.option(
+    "--backend",
+    type=click.Choice(["claude", "codex"]),
+    default=None,
+    help="列挙に使う LLM backend。省略時は設定カスケードで決める（#2037）。",
+)
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def models_list(project_dir: str, backend: str | None, json_output: bool) -> None:
+    """List each dog/stage's effective AI model (desktop 用・read-only)。"""
+    import sys as _sys
+
+    from doggies.commands.models.list import run_models
+
+    from doggies.services.llm import factory
+
+    if backend is None:
+        backend, source = factory.resolve_backend_name(Path(project_dir))
+    else:
+        source = "flag"
+    _sys.exit(run_models(project_dir, backend=backend, backend_source=source, json_output=json_output))
+
+
+@cli.group()
+def deps() -> None:
+    """Ensure and inspect doggies' dependencies (models, tools, SBOM, third-party notices)."""
+    pass
+
+
+@deps.command("ensure")
+@click.option(
+    "--stt-models",
+    is_flag=True,
+    default=False,
+    help="STT（文字起こし）モデルだけを揃える。省略時は shepherd の全依存を揃える。",
+)
+@click.option(
+    "--model",
+    type=click.Choice(_MODEL_KEYS),
+    default=None,
+    help="設定に関わらず、この文字起こしモデル 1 本だけを揃える（#2993）。",
+)
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    default=False,
+    help="Emit machine-readable JSON Lines progress on stdout.",
+)
+def deps_ensure(stt_models: bool, model: str | None, json_output: bool) -> None:
+    """依存を揃える（未取得のものだけ取る冪等コマンド・#2434）。
+
+    実体は ``shepherd setup`` のアセット宣言で、ここは呼ぶだけ（husky の取得物は #2946 で無くなった）。
+    """
+    import sys as _sys
+
+    from doggies.commands.deps.ensure import run_ensure
+
+    if model is not None:
+        _sys.exit(run_ensure(model=model, json_output=json_output))
+    _sys.exit(run_ensure(stt_models=stt_models, json_output=json_output))
+
+
+@deps.command("sbom")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def deps_sbom(json_output: bool) -> None:
+    """同梱 SBOM（CycloneDX）を読み出す（desktop の「構成」タブ用・read-only）。"""
+    import sys as _sys
+
+    from doggies.commands.deps.sbom import run_sbom
+
+    _sys.exit(run_sbom(json_output=json_output))
+
+
+@deps.command("notices")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def deps_notices(json_output: bool) -> None:
+    """同梱の第三者ライセンス告知を読み出す（desktop の「構成」タブ用・read-only）。"""
+    import sys as _sys
+
+    from doggies.commands.deps.notices import run_notices
+
+    _sys.exit(run_notices(json_output=json_output))

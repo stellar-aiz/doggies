@@ -1,0 +1,63 @@
+name: desktop CI
+
+# GitHub Actions は同一ワークフロー内でのジョブ単位 path filter をサポートしないため、
+# 別ワークフローファイルとして分離する（#949 意思決定 #2）。既存 ci.yml（Python 側）は
+# 無改修のまま、desktop/ を含まない PR ではこのワークフロー自体が起動しない。
+#
+# 同じ理由で、Rust ビルド確認（macOS・係数 10）は desktop-rust-ci.yml へ分離した（#1491 Phase 2）。
+# こちらは ubuntu の npm 検査（係数 1・約 4 分）だけなので、paths は src-tauri を除外せず
+# desktop/** の superset のままにしておく（安い側を絞る利益より、絞り漏れの死角のほうが高い）。
+#
+# push: main も回す（#1485）。理由（意味的なマージ衝突を防止ではなく即時検出でカバーする）は
+# ci.yml 冒頭コメントを正本とする。同じ段落を各ワークフローへ複製すると drift するため、
+# ここでは参照だけ置く（#1489）。
+on:
+  pull_request:
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop-ci.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop-ci.yml"
+
+# 古い run の cancel は pull_request のときだけ。理由は ci.yml 冒頭コメントを正本とする（#1491）。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # npm の lint/build/test はネイティブビルドを伴わないため、安価な ubuntu-latest で走らせる。
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26.13.1"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm run test
+
+  # #1486 で push: main は入ったが通知が無く、main が赤くなっても誰の視界にも入らなかった
+  # （#1489）。PR の赤は起票者が PR 画面で気づくので、ここでは pull_request を除外して
+  # 「main の赤」だけを Slack に流す（新たなノイズを増やさない）。
+  notify:
+    runs-on: ubuntu-latest
+    needs: [frontend]
+    if: failure() && github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/notify-slack-failure
+        with:
+          needs: ${{ toJSON(needs) }}
+          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          slack-channel: ${{ vars.SLACK_CHANNEL_CI }}

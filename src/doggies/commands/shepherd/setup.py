@@ -1,0 +1,338 @@
+"""``doggies shepherd setup`` — shepherd の重量依存（whisper/chromium）を進捗観測可能な形で
+セットアップする（epic #937 S4, #948）。
+
+対象は3種のアセット: 文字起こしのモデル（手段の表の口の候補から解決。既存
+``commands/install.py`` の DL 実装を再利用）・faster-whisper 用モデル（``engines.py`` の
+``DEFAULT_FASTER_WHISPER_MODEL``）・playwright chromium。各アセットは ``queued`` →
+（済んでいなければ）``downloading`` → ``completed``/``failed`` の離散状態で報告する
+（バイト単位の % ではない。chromium の DL が Node CLI 経由で進捗フックを持たないため、
+3種で粒度を揃える。#948 grill 決定 #1）。
+
+JSONL envelope は husky（#945）と同型の ``{ts, level, stage, event, payload}`` 契約を
+踏襲するが、shepherd 用に独立実装する（husky の ``to_envelope`` 等は import しない。
+犬ごとのスコープ分離を保つ、#948 grill 決定 #4）。イベント語彙自体は
+``domain.shepherd.events.SetupEvent`` に定義がある（会議セッション用の ``ShepherdEvent``
+Union とは別。setup は listen/join のイベントパイプラインと無関係な独立コマンドのため）。
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import TextIO
+
+from rich.console import Console
+
+from doggies import __version__
+from doggies.commands.install import _download_file
+from doggies.services.whisper import find_whisper_binary
+from doggies.commands.shepherd.engines import DEFAULT_FASTER_WHISPER_MODEL
+from doggies.domain.shepherd.events import (
+    AssetDownloadCompleted,
+    AssetDownloadFailed,
+    AssetDownloadStarted,
+    AssetQueued,
+    SetupCompleted,
+    SetupEvent,
+)
+from doggies.models import transcription
+from doggies.models.transcription import MODELS, ModelState, Purpose, model_dir, model_state
+from doggies.models.whisper import (
+    WHISPER_CPP_WINDOWS_ASSET,
+    WHISPER_CPP_WINDOWS_SHA256,
+    WHISPER_CPP_WINDOWS_URL,
+    whisper_bin_dir,
+)
+
+# JSONL envelope の wire 契約バージョン（#948）。envelope 形状を変える際に上げる。
+PROTOCOL_VERSION = 1
+
+_EVENT_NAMES: dict[type, str] = {
+    AssetQueued: "asset_queued",
+    AssetDownloadStarted: "asset_download_started",
+    AssetDownloadCompleted: "asset_download_completed",
+    AssetDownloadFailed: "asset_download_failed",
+    SetupCompleted: "setup_completed",
+}
+
+_LEVELS: dict[type, str] = {
+    AssetQueued: "info",
+    AssetDownloadStarted: "info",
+    AssetDownloadCompleted: "info",
+    AssetDownloadFailed: "error",
+    SetupCompleted: "info",
+}
+
+
+def to_envelope(event: SetupEvent) -> dict:
+    """setup イベントを wire envelope ``{ts, level, stage, event, payload}`` に変換する。
+
+    ``stage`` は常に ``None``（setup に phase 概念は無い）。``payload`` はソース
+    dataclass の全フィールドをそのまま含む（#945 と同じ lossless 方針）。
+    """
+    event_type = type(event)
+    return {
+        "ts": datetime.now().isoformat(timespec="milliseconds"),
+        "level": _LEVELS[event_type],
+        "stage": None,
+        "event": _EVENT_NAMES[event_type],
+        "payload": dataclasses.asdict(event),
+    }
+
+
+def write_jsonl_line(out: TextIO, record: dict) -> None:
+    """1 レコードを JSON 1 行として書き、即 flush する（パイプ越しの逐次読取のため）。"""
+    out.write(json.dumps(record, ensure_ascii=False))
+    out.write("\n")
+    out.flush()
+
+
+def stream_started_envelope() -> dict:
+    """JSONL ストリーム先頭のメタイベント。受信側のバージョン判定に使う。"""
+    return {
+        "ts": datetime.now().isoformat(timespec="milliseconds"),
+        "level": "info",
+        "stage": None,
+        "event": "stream_started",
+        "payload": {"doggies_version": __version__, "protocol_version": PROTOCOL_VERSION},
+    }
+
+
+def _configure_json_stdio_utf8() -> None:
+    """``--json`` の stdout/stderr wireをOS locale非依存のUTF-8へ固定する。
+
+    pytestの``StringIO``など``reconfigure``を持たないstreamはそのまま使う。通常CLIは
+    このhelperを呼ばないため、端末向けencodingの既存挙動には影響しない。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8")
+
+
+def _echo(event: SetupEvent, console: Console) -> None:
+    """人間向け rich 出力（``--json`` 未指定時は stdout、指定時は stderr）。"""
+    if isinstance(event, AssetQueued):
+        return  # 開始前の内部状態。人間向け表示では冗長なので出さない。
+    if isinstance(event, AssetDownloadStarted):
+        console.print(f"  {event.asset} をダウンロード中...")
+    elif isinstance(event, AssetDownloadCompleted):
+        console.print(rf"  [green]\[ok][/] {event.asset}")
+    elif isinstance(event, AssetDownloadFailed):
+        console.print(rf"  [red]\[x][/] {event.asset}: {event.error}")
+    elif isinstance(event, SetupCompleted):
+        if event.failed:
+            console.print(f"[red]セットアップ失敗: {', '.join(event.failed)}[/]")
+        else:
+            console.print("[green]セットアップ完了[/]")
+
+
+# ---------------------------------------------------------------------------
+# アセット定義（文字起こしのモデル / faster-whisper / chromium）
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class _Asset:
+    name: str
+    is_ready: Callable[[], bool]
+    fetch: Callable[[], None]
+
+
+def _resolve_model_keys() -> list[str]:
+    """取得する文字起こしのモデルのキー。
+
+    会議後の文字起こしの表（``models/transcription.RECOGNIZERS``）の行のモデルをすべて取る（Qwen3-ASR だけ。
+    #3176）。会議中の文字起こしは無くなった（#3185）ので、whisper.cpp 用のモデルは既定では取らない。
+    """
+    keys = {
+        rec.model for rec in transcription.RECOGNIZERS if Purpose.POST_MEETING in rec.purposes and rec.model is not None
+    }
+    return sorted(keys)
+
+
+def _faster_whisper_ready() -> bool:
+    from huggingface_hub import snapshot_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    try:
+        snapshot_download(DEFAULT_FASTER_WHISPER_MODEL, local_files_only=True)
+        return True
+    except LocalEntryNotFoundError:
+        return False
+
+
+def _faster_whisper_fetch() -> None:
+    from faster_whisper import WhisperModel
+
+    WhisperModel(DEFAULT_FASTER_WHISPER_MODEL, device="cpu", compute_type="int8")
+
+
+def _chromium_ready() -> bool:
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        return Path(p.chromium.executable_path).exists()
+
+
+def _chromium_fetch() -> None:
+    subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"], check=True)
+
+
+# Windows で listen の両経路が要求する実行ファイル。マイク側が whisper-stream（+ SDL2.dll）、
+# システム音声側が whisper-cli を使う（#1478）。
+_WHISPER_CPP_BINARIES = ("whisper-cli", "whisper-stream")
+
+
+def _whisper_cpp_ready() -> bool:
+    """listen が whisper.cpp を「使える」かで判定する（置き場に落ちているか、ではなく）。
+
+    実行時の探索と同じ ``find_whisper_binary`` を通すので、ユーザーが自分で入れて PATH に
+    載せている場合は取得をスキップする。ここだけ展開先だけを見ると、``listen`` は動くのに
+    ``shepherd setup`` が「無い」と言って数百 MB を取り直すことになる。
+    """
+    return all(find_whisper_binary(name) is not None for name in _WHISPER_CPP_BINARIES)
+
+
+def _whisper_cpp_fetch() -> None:
+    """whisper.cpp 公式リリース zip を取得し、実行ファイル一式を展開する（#1478）。
+
+    macOS の brew に相当する導線が Windows に無いので、ggml モデルと同じ runtime DL に
+    揃える。zip は 1 階層（``Release/``）にすべてを収めているので basename へ平坦化して
+    置く。展開先が basename 固定なので zip 内の相対パスによる脱出（zip-slip）は構造的に
+    起こらない。同梱物を選別せず全部置くのは、実行ファイルが必要とする DLL 群
+    （``ggml-cpu-*.dll`` の実行時ディスパッチ含む）の依存関係を推測しないため。
+    """
+    dest_dir = whisper_bin_dir()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = Path(tmp) / WHISPER_CPP_WINDOWS_ASSET
+        _download_file(WHISPER_CPP_WINDOWS_URL, archive, sha256=WHISPER_CPP_WINDOWS_SHA256)
+        with zipfile.ZipFile(archive) as zf:
+            for member in zf.infolist():
+                if member.is_dir():
+                    continue
+                with zf.open(member) as src, open(dest_dir / Path(member.filename).name, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+
+
+def _runtime_available(module: str) -> bool:
+    """アセットを消費する runtime（optional extras）が import 可能かを判定する（#1636）。"""
+    return importlib.util.find_spec(module) is not None
+
+
+STT_MODEL_ASSET_PREFIXES = ("ggml:", "gguf:", "faster-whisper:")
+"""STT（文字起こし）モデルのアセット名の接頭辞。``_build_assets`` の命名と同じ場所で持つ。
+
+モデルのファイルは ``{形式}:{キー}``（``Model.format``。whisper.cpp 用は ``ggml``、Qwen3-ASR は ``gguf``。#3172）。
+"""
+
+
+def is_stt_model_asset(name: str) -> bool:
+    """STT モデルのアセットか（``doggies deps ensure --stt-models`` が ``run_setup(only=...)`` に渡す。#2434）。"""
+    return name.startswith(STT_MODEL_ASSET_PREFIXES)
+
+
+def model_asset(key: str) -> _Asset:
+    """文字起こしのモデル 1 本のアセット。名前は ``{形式}:{キー}``（#3172）。
+
+    ``deps ensure --model`` が設定を書く前に取得するのにも使う（#2993）。
+    """
+    model = MODELS[key]
+    path = model_dir() / model.file
+    return _Asset(
+        name=f"{model.format}:{key}",
+        # 存在だけでなくサイズ一致を要求する（中断した DL の残骸を取得済みと
+        # 誤判定して取り直さない穴を塞ぐ。#1755）。
+        is_ready=lambda: model_state(model, path) is ModelState.READY,
+        fetch=lambda: _download_file(model.url, path, sha256=model.sha256),
+    )
+
+
+def _build_assets() -> list[_Asset]:
+    assets: list[_Asset] = [model_asset(key) for key in _resolve_model_keys()]
+    if sys.platform == "win32":
+        assets.append(_Asset(name="whisper.cpp:bin", is_ready=_whisper_cpp_ready, fetch=_whisper_cpp_fetch))
+    # 配布 sidecar は faster-whisper / browser extras を同梱しない（#947）。runtime が
+    # 無い環境ではモデル/ブラウザを取得しても使えないため、候補にも載せない（#1636）。
+    if _runtime_available("faster_whisper"):
+        assets.append(
+            _Asset(name="faster-whisper:kotoba-v2", is_ready=_faster_whisper_ready, fetch=_faster_whisper_fetch)
+        )
+    if _runtime_available("playwright"):
+        assets.append(_Asset(name="chromium", is_ready=_chromium_ready, fetch=_chromium_fetch))
+    return assets
+
+
+# ---------------------------------------------------------------------------
+# 駆動ロジック
+# ---------------------------------------------------------------------------
+
+
+def _run_assets(assets: list[_Asset], emit: Callable[[SetupEvent], None]) -> tuple[list[str], list[str]]:
+    """各アセットを順に処理し、成功/失敗を振り分ける。1 アセットの失敗は残りを止めない。
+
+    ``is_ready()`` の例外も失敗として畳む。try の外に置くと、配布ビルドに同梱されない
+    モジュールの import 等でプロセスごと死に、``setup_completed`` が失われて desktop の
+    進捗表示が永遠に終端へ達しない（#1633）。
+    """
+    succeeded: list[str] = []
+    failed: list[str] = []
+    for asset in assets:
+        emit(AssetQueued(asset=asset.name))
+        try:
+            if asset.is_ready():
+                succeeded.append(asset.name)
+                continue
+            emit(AssetDownloadStarted(asset=asset.name))
+            asset.fetch()
+        except Exception as exc:  # noqa: BLE001  1アセットの失敗で他のアセット取得を止めない
+            emit(AssetDownloadFailed(asset=asset.name, error=str(exc)))
+            failed.append(asset.name)
+            continue
+        emit(AssetDownloadCompleted(asset=asset.name))
+        succeeded.append(asset.name)
+    return succeeded, failed
+
+
+def run_setup(
+    *, json_output: bool = False, only: Callable[[str], bool] | None = None, assets: list[_Asset] | None = None
+) -> int:
+    """``doggies shepherd setup`` のエントリ。失敗アセットが1つでもあれば非0を返す。
+
+    ``json_output=True``（CLI ``--json``）では進捗を機械可読 JSONL として stdout に
+    流す。人間向け rich 出力は抑止せず stderr へ退避する（#945 と同じ方針）。
+
+    ``only`` はアセット名で対象を絞る述語（``doggies deps ensure --stt-models``、#2434）。
+    ``None`` なら全アセット（``shepherd setup`` の挙動）。``assets`` を渡すと、宣言から組み立てずに
+    それだけを扱う（``doggies deps ensure --model``、#2993）。
+    """
+    if json_output:
+        _configure_json_stdio_utf8()
+
+    out = sys.stdout
+    console = Console(file=sys.stderr, highlight=False) if json_output else Console(highlight=False)
+
+    def emit(event: SetupEvent) -> None:
+        if json_output:
+            write_jsonl_line(out, to_envelope(event))
+        _echo(event, console)
+
+    if json_output:
+        write_jsonl_line(out, stream_started_envelope())
+
+    if assets is None:
+        assets = [asset for asset in _build_assets() if only is None or only(asset.name)]
+    succeeded, failed = _run_assets(assets, emit)
+    emit(SetupCompleted(succeeded=succeeded, failed=failed))
+
+    return 1 if failed else 0

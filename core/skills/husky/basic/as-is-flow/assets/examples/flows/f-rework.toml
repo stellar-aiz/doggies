@@ -1,0 +1,35 @@
+# 差し戻し（後退辺）。2 つの Lane のあいだで承認と修正が往復する形。
+#
+# 後退辺（t5 → t2）は Lane を跨ぐが Pool は跨がない。同じ参加者の中で担当が
+# 移ることを Sequence Flow が Lane 境界を越える形で表す。
+# 差し戻しの合流は Task（t2）で起きるので、合流用の Gateway は置かない。
+
+name = "業務フロー：稟議の起案から決裁まで"
+
+pools = [
+  {id="own", label="営業部", lanes=["起案者", "一次承認者"]},
+]
+
+nodes = [
+  {id="s",  kind="start", event="conditional", lane="起案者", label="稟議の起案が\n必要になった"},
+  {id="t1", kind="task", task="user", lane="起案者", label=["必要な資料を", "集める"]},
+  {id="t2", kind="task", task="user", lane="起案者", label=["稟議書を", "作成する"]},
+  {id="t3", kind="task", task="user", lane="起案者", label=["一次承認者へ", "回付する"]},
+  {id="t4", kind="task", task="user", lane="一次承認者", label=["稟議書の内容を", "点検する"]},
+  {id="g1", kind="xor", lane="一次承認者"},
+  {id="t5", kind="task", task="manual", lane="一次承認者", label=["修正点を", "起案者へ返す"]},
+  {id="t6", kind="task", task="service", lane="一次承認者", label=["決裁記録を", "登録する"]},
+  {id="e1", kind="end", lane="一次承認者", label="稟議が決裁された"},
+]
+
+flows = [
+  {from="s",  to="t1"},
+  {from="t1", to="t2"},
+  {from="t2", to="t3"},
+  {from="t3", to="t4"},
+  {from="t4", to="g1"},
+  {from="g1", to="t6", label="内容に不備がない"},
+  {from="g1", to="t5", label="修正が必要", default=true},
+  {from="t5", to="t2"},
+  {from="t6", to="e1"},
+]

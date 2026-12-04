@@ -1,0 +1,37 @@
+# ②連携図。複数の Black Box Pool を持つ形。
+#
+# 箱は Call Activity（中身は③の各図で定義される）。参照先は実在する L2 に限る。
+# 自組織の外の参加者は Black Box Pool として出す。中身を描かないのは未取材だから
+# ではなく、他の参加者の内部だからであり、記法として正しい。
+# 異なる時間スパンを 1 枚に混ぜない（BPMN のプロセスは 1 インスタンスの寿命を持つ）。
+
+name = "連携図：案件が発生したとき"
+
+pools = [
+  {id="cust", label="顧客", blackbox=true, side="above", full=true},
+  {id="own",  label="営業部", lanes=["担当者"]},
+  {id="dept", label="関連部署", blackbox=true, full=true},
+]
+
+nodes = [
+  {id="s",   kind="start", event="message", lane="担当者", label="顧客から相談を\n受けた"},
+  {id="ca1", kind="call", l2="A1", lane="担当者", label=["相談内容の受付"]},
+  {id="ca2", kind="call", l2="A2", lane="担当者", label=["提案内容の検討"]},
+  {id="ca3", kind="call", l2="B1", lane="担当者", label=["稟議の起案から決裁まで"]},
+  {id="e1",  kind="end", lane="担当者", label="案件の結論が出た"},
+]
+
+flows = [
+  {from="s",   to="ca1"},
+  {from="ca1", to="ca2"},
+  {from="ca2", to="ca3"},
+  {from="ca3", to="e1"},
+  {from="ca1", to="cust", kind="msg", label="受付の連絡"},
+  {from="cust", to="ca2", kind="msg", label="要望の提示"},
+  {from="ca2", to="dept", kind="msg", label="条件の照会"},
+  {from="dept", to="ca2", kind="msg", label="条件の回答"},
+]
+
+notes = [
+  {id="n1", tone="norm", text=["この図は連携だけを示すため、各 L2 の内部の分岐は描かない（3 章の各図を参照）。"]},
+]

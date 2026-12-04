@@ -1,0 +1,42 @@
+# <src>/flows/f-example.toml — ③業務フロー図（L2 = A1）
+#
+# 座標は 1 つも書かない。位置・寸法・経路は lib/layout.py が決める。
+# array-of-tables（[[nodes]]）は使わず、ルート直下のインラインテーブル配列で書く。
+# 1 キー 1 行（セミコロンで並べると TOML エラーになる）。
+
+name = "業務フロー：〈対象〉の〈行為〉"
+
+pools = [
+  {id="own",  label="〈自組織の部門名〉", lanes=["〈役割 1〉", "〈役割 2〉"]},
+  {id="cust", label="〈外部の参加者〉", blackbox=true, side="above", full=true},
+]
+
+nodes = [
+  {id="s",   kind="start", event="message", lane="〈役割 1〉", label="〈依頼を受け付けた〉"},
+  {id="t1",  kind="task", task="user", lane="〈役割 1〉", label=["〈内容を〉", "〈確認する〉"]},
+  {id="t2",  kind="task", task="user", lane="〈役割 1〉", label=["〈必要な情報を〉", "〈照会する〉"]},
+  {id="g1",  kind="xor", lane="〈役割 1〉"},
+  {id="t3",  kind="task", task="user", lane="〈役割 2〉", label=["〈成果物を〉", "〈作成する〉"]},
+  {id="t4",  kind="task", task="manual", lane="〈役割 2〉", label=["〈内容を〉", "〈点検する〉"], tone="est", gap="G-09"},
+  {id="t5",  kind="task", task="service", lane="〈役割 2〉", label=["〈システムに〉", "〈登録する〉"]},
+  {id="e1",  kind="end", lane="〈役割 2〉", label="〈成果物が確定した〉"},
+  {id="e2",  kind="end", lane="〈役割 1〉", label="〈取り下げになった〉"},
+  {id="st1", kind="store", label=["〈システム／台帳〉", "〈共有フォルダ〉"]},
+]
+
+flows = [
+  {from="s",  to="t1"},
+  {from="t1", to="t2"},
+  {from="t2", to="g1"},
+  {from="g1", to="t3", label="〈進める条件〉"},
+  {from="g1", to="e2", label="〈それ以外〉", default=true},
+  {from="t3", to="t4"},
+  {from="t4", to="t5"},
+  {from="t5", to="e1"},
+  {from="t2", to="cust", kind="msg", label="〈照会〉"},
+  {from="st1", to="t1", kind="data", label="参照"},
+]
+
+notes = [
+  {id="n1", attach="t4", tone="est", text=["〈推定で置いた工程。何を確認すれば確定するか〉"]},
+]

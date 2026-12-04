@@ -1,0 +1,40 @@
+{
+  "clean_pages5.pdf": {
+    "active": {},
+    "encrypted": false
+  },
+  "fake_html.pdf": {
+    "active": {},
+    "encrypted": false
+  },
+  "hex_name_js.pdf": {
+    "active": {
+      "JS": 1,
+      "JavaScript": 1
+    },
+    "encrypted": false
+  },
+  "js_launch_uri.pdf": {
+    "active": {
+      "JS": 2,
+      "JavaScript": 3,
+      "Launch": 1
+    },
+    "encrypted": false
+  },
+  "objstm_js.pdf": {
+    "active": {
+      "JS": 1,
+      "JavaScript": 1
+    },
+    "encrypted": false
+  },
+  "widget_aa_js.pdf": {
+    "active": {
+      "AA": 1,
+      "JS": 2,
+      "JavaScript": 2
+    },
+    "encrypted": false
+  }
+}

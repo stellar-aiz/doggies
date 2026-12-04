@@ -1,0 +1,1100 @@
+"""ドーベルマンの文脈メンテ・確認台帳の実行を既存 RunLog から診断する（LLM 不使用、#2590）。
+
+会話（``chat``）は終端記録と会話ロックから稼働中・終了・中断を区別する。読めない状態は未確認。
+旧one-shot runはsummary.jsonで判定する。本文・provider tokenは出力へ複製しない。
+
+``status`` で決める（完了イベントは RunLog に無い）。``running`` の
+まま、または ``summary.json`` が無い run は ``interrupted`` とする。診断中に実行中の run も
+``interrupted`` に見える。RunLog を作る前に終わった実行（ディレクトリや空の依頼の検査）は対象外。
+``interrupted`` の run には、最後に残ったイベントの名前（``last_event``）を添える。desktop の「停止」でプロセスごと
+止めた実行は、``summary.json`` が ``running`` のまま（``summary_status_running``）か、無い（``summary_missing``）
+ので、どちらも ``interrupted`` として出る（#3257）。``patrol`` は ``patrol_started`` で対象を読める。段を 1 つだけ
+行う ``tag``・``bury``（#3399）も実行の種類として読み、``tag_started``・``bury_started`` で対象を読める（段の
+イベントは ``patrol`` と同じ名前で、``stage`` も ``patrol`` のまま。何を行ったかは実行の種類で分かる）。
+データの直置きのファイルを 1 件ずつのフォルダへ移したこと（``layout`` が ``folder``）と、移さなかった理由も
+同じ形で出る（#3501）。
+
+``sniff``（#2583 の ``status``、#3399）はタブ表示のたびに走るので、失敗を含む run と、時間を計測した直近の 1 件を
+対象にする。改名前の ``status`` の RunLog も ``sniff`` として読む。
+
+依頼本文・LLM の応答・メモリ本文・再開 token は出力へ複製しない。失敗理由は名前の形をした値だけを出す。
+議事録のファイル名はメモリ操作のパスと同じく長さ制限つきで出す。
+容量の整理（``groom``、#3203）は、消した・消さなかった候補の id と理由、合計サイズを出す。
+規則 5 の会話用フォルダ（#3364）は、会話の種別（``dog``）と鍵（``conversation``）、消すと失うもの（``continuation``:
+``restored`` は次に開くと書き戻す、``lost`` は続きができなくなる）、最後に使った日時（``last_used``）、フォルダの名前
+（``path``）を出す。30 日経っていない・日時が取れない・フォルダが無い会話は ``groom_conversations_scanned`` の
+種別ごとの件数で出す。
+候補の走査は単位（``sessions`` は規則 1〜3、``logs`` は規則 4、``conversations`` は規則 5）ごとに並行に進み
+（#3607）、単位ごとの件数とかかった時間（``groom_scanned`` の ``elapsed_ms``）を出す。失敗した単位は
+``groom_scan_failed`` の ``unit`` と例外の型の名前（``reason``）で出し、そのときプランは作らない。
+プランを保存できなかった実行（``groom_plan_save_failed``、#3455）は、理由（``plan_in_use`` はほかのプロセスが
+``plan.json`` を開いていた）と OS の番号（``errno``・``winerror``）を出す。待ってから実行し直せば通る。
+作業の月・年フォルダへの移動（``patrol --target work``、#3308）は、議事録の移動と同じ形で、動かした・動かさなかった
+作業の元と先（project からの相対パス）と理由、移動先の年月を出す。理由 ``routine_definitions`` は、
+``3_Work/Routine/``（ルーチンの定義の置き場、#3380）を移動・``TAG.md`` の補完・目次の対象から外したこと。
+議事録の移動（``patrol``、#3205）は、動かした・動かさなかった議事録の元と先（project からの相対パス、#3257）と
+理由、移動先の年月を出す。
+議事録のメタデータの補完（``patrol``、#3206）は、件数と議事録ごとの結果・理由・足したキーの名前を出す（値は出さない）。
+``sniff`` が数える対象ごとの未整備の件数（#3208）は、``{対象}_sniffed`` の件数と目次の状態、数えられなかった
+``{対象}_sniff_failed`` の理由の名前を出す。しまう予定は ``patrol --dry-run`` と同じ ``*_bury_planned`` で出る。
+対象別・探し方別の目次は *_index_listed にページと除外名、*_index_list_failed に失敗理由が残る（#3608）。
+案件の整備定義（#3207）は、読んだ結果・ハッシュ・項目の名前・拒否の理由と場所を出す（本文は出さない）。
+作業の ``TAG.md`` の補完（``patrol --target work``、#3210）は、件数と作業ごとの結果・理由・聞いた項目と
+すでにあった項目の名前・読めなかった ``TAG.md`` の退避先を出す（値は出さない）。
+Outlook メールの抜粋は本文の出どころ ``body`` と失敗の内訳 ``error`` を出す。
+画像を渡せなかった理由は ``image_unsupported``・``image_rejected``。束は ``data_tag_bundled``・
+``data_tag_headers_read``・``data_bundle_tag_started``・``data_bundle_tag_failed`` で追う。詳細は ``doctor_data``。
+ユースケースの目次（#3351）は、目次ごとの結果と当たった件数、拒んだ定義の理由と場所、消した目次を出す（言葉は出さない）。
+データ・議事録・作業のどの整備の後にも作り直し（#3572）、``usecase_index_settled`` に走査した対象（``targets``）と
+対象ごとの相手の数・要した時間（``elapsed_ms``）が出る。議事録・作業の整備定義が拒まれていると、その対象を条件に
+持つ目次は変えず、``usecase_index_written`` の ``outcome`` が ``skipped``（``reason`` は ``target_unavailable``、
+``target`` が対象、``detail`` が ``definition_rejected``）、``usecase_index_settled`` の ``unavailable`` に対象が出る。
+作業・データの整備定義（#3255）は、議事録と同じ ``definition_*`` に ``target`` が ``work``・``data`` で残る。
+案件の項目の欠けた数（``fields_missing``）と、聞いた項目の名前（``asked`` の ``project_fields.<名前>``）、データでは
+書き足した（``mode`` が ``fill``）ことを出す（値は出さない）。
+1 件ずつの呼び出しの時間切れ（#3260）は、理由 ``timeout``（要点の書き出しは ``digest_timeout``）と、対象の名前、
+待った秒数（``waited_seconds``）と上限（``limit_seconds``）を出す。
+案件のフォルダ構成 ``MAINTENANCE.md``（#3393）は、対象ごとに読んだ結果（``maintenance_loaded`` の ``outcome`` が
+``absent`` なら日付の整理、``loaded`` なら ``MAINTENANCE.md`` の整理）・見つけた場所（``file``。#3613 の
+``.doggies/maintenance/{target}/`` か対象フォルダの直下）・整理の方式（``organize``。``month`` でフォルダが無ければ
+日付の整理）・フォルダの名前・ハッシュ、拒否の理由と場所を出す。新旧 2 か所の両方にあれば理由
+``duplicate_location`` で、``file`` が新しい置き場、``location`` が対象フォルダの直下のものである。
+会話で合意した整理ルールの保存は ``maintenance_rule_saved`` に対象・結果・プロジェクトからの相対パス、拒否は
+``maintenance_rule_rejected`` に対象・理由・場所が出る。
+MAINTENANCE.md のフォルダへしまう bury（利用者向けの言葉は「振り分け」）は、日付の移動と同じイベントに
+``layout`` が ``maintenance`` で付く。判断（選んだフォルダ）・移した・動かさなかった議事録とデータと作業の元と先と
+理由・件数を出す（説明と基準の本文、判断の資料は出さない）。作業（``3_Work/MAINTENANCE.md``、#3574）は
+``target`` が ``work`` で、今日の作業を動かさなかったこと（``current_day``）も理由として出す。
+Codex を起動するときに切った機能（``codex_features_disabled``、#3325）は、機能の名前（``features``）を出す。
+改名（#3399）の前の版が作った RunLog も、今の名前で読む。
+端末の会話の画面（``doberman chat`` を端末で開いたとき、#3424）は、実行の種類 ``chat-interactive`` として読む。
+子の起動・入力・終了・kill の出来事（``chat_spawned``・``chat_exited`` など）の名前と数、子の RunLog の
+フォルダの名前を出す。子を起動できない・入力を送れない・子を kill した・wire を読めないときは失敗に数える。
+会話の中身は子の ``chat`` の実行に残る。
+``doberman marking``（#3550）で始めた会話は、``chat_started`` の ``opening`` が ``marking`` になる。最初のターンは
+探し方を決める決まった依頼文で、会話のプロセスが入力を待たずに始める（依頼文は出さない）。
+会話で LLM が無い名前の道具を呼んだこと（#3556）は ``tool_not_found`` として出し、失敗に数える。Claude CLI が
+``tool_result`` に返す ``No such tool available: <名前>`` の文言に依り、呼ばれた名前（``tool``）だけを出す（引数・本文は
+出さない）。道具が見つかって中で失敗したエラーは数えない。Codex の呼び損ねはこの文言で残らないので数えない。
+リンクかどうかを調べられず、リンクとして扱ったこと（``link_check_failed``、#3302。共有の ``paths`` が書く語で、読み方は
+``core/doctor/common.md``）は、パス（``path``）・例外の型（``error``）・``errno``・``winerror`` を出す。同じ実行で
+``link``・``linked_entry`` として外した物の原因がこれ。
+
+- 実行の種類（``_LEGACY_RUN_KINDS``）: ``list-turns``・``delete-conversation``・``free-up``・``status`` を
+  ``list-chats``・``delete-chat``・``groom``・``sniff`` として出す
+- 実行フォルダ ``{時刻}-sniff`` は版で 2 通りある。#3403 より前の版では整備（今の ``patrol``）、この後の版では
+  調べるだけの ``sniff``。名前では区別できないので中身で見分ける（``_sniff_kind``）。改名前の整備は必ず
+  ``sniff_started`` を残し、今の ``sniff`` は決して残さないので、あれば ``patrol``。今の ``sniff`` だけが残す
+  ``minutes_status``・``{対象}_sniffed``・``{対象}_sniff_failed`` があれば ``sniff``。どちらも無い・events が無い・
+  読めないときは ``patrol`` に倒す（整備の実行を診断から落とさないため）。
+  見分けた根拠を ``run_kind_evidence``（``sniff_started``・``sniff_events``・``no_sniff_marker``・
+  ``events_missing``・``events_unreadable``）に残す
+- イベント（``_LEGACY_EVENTS``、完全一致）: ``free_up_*``・``sniff_started`` を
+  ``groom_*``・``patrol_started`` に読み替えて語彙と突き合わせる（元と先のパスの
+  扱い ``_RELATIVE_PATHS`` も新名の行が効く）。``status`` の件数のイベント ``sniff_status``・``sniff_status_failed``
+  は、payload の ``target`` で ``{対象}_sniffed``・``{対象}_sniff_failed`` に読み替える。``target`` が対象の名前で
+  ない古い行は、旧名のまま読む（語彙に旧名の行を残す）
+- summary の失敗理由（``failed_reasons``）にも同じ表を当てる（理由にだけ出る ``free_up_not_deleted`` を足した
+  ``_LEGACY_REASONS``）。イベントから数えた失敗と同じ 1 件が 2 つの名前で並ばない。表に無い名前は書かれたまま出す
+自動整備（``patrol --auto``・``--due``・``--stopped``）は、実行の種類 ``patrol-all``（host と子）・``patrol-due``
+（時期の判定。失敗か ``patrol_source_skipped`` を含む run と、時間を計測した直近の 1 件）・
+``patrol-stop``（利用者の停止の記録）として読む。対象ごと・まとまりごとの件数、止めた理由
+（``consecutive_failures``・``provider_limit``・子が台帳を書かずに終わった
+``child_exit``・呼び出しの失敗が残った ``failures_left``。最後のものだけは後の対象を続ける、#3531）、子の終了コード、
+台帳の読み書きの結果、時期の判定の理由を出す。対象が ``left``（``tried_this_run``）なら残りがあり実行は ``done``。
+入力の印から外したもの（#3667）は ``patrol_source_skipped`` の対象・project からの相対パス・理由（``link``・
+列挙かファイル情報の取得に失敗した ``unreadable``）・例外の型・``errno``・``winerror`` で出す。
+``unreadable`` は印に残して続けるので失敗に数えない。260 文字を超える場所は拡張長の綴りで読むので、
+``winerror`` 3 なら長さ以外を疑う。
+``patrol_sources_scanned``（#3672）の ``entries`` は印の件数、``skipped`` はリンクと読めなかった項目の件数。
+``elapsed_ms`` は印を作った時間をミリ秒で表す。``{対象}_sniffed``・``{対象}_sniff_failed`` では対象の確認全体を計る。
+止めた後に始めなかった 1 件は ``*_failed`` の理由 ``halted``、利用上限で落ちた 1 件は理由 ``provider_limit`` で出る。
+Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する（doctor は読まない）。
+``arrived``（到達）・``skipped=busy``（整備中）・``due due=… reason=…``（CLI の答え）・``due skipped=busy``・
+``due_failed detail=…``・``started``・``stop_requested``・``finished outcome=…``（``done``・``unfinished``・
+``stopped``・``closed_without_result``・``failed detail=…``）・``stop_recorded recorded=…``・
+``stop_record_failed detail=…``。各行の末尾に ``project=`` が付く。
+自動整備の段 ``track``（#3551）は、``patrol --all`` の host が会話の記録から探し方の候補を探す。段の失敗で整備の結果は
+変わらない。自動実行では INDEX の台帳と別の ``track.json`` を使い、前回の分析成功から 7 日以上で未判定の発言があるとき
+だけ実行する。未完了なら次の自動整備で再判定する。``track_collected`` が読んだ会話の数と、期間（``window_days``）の中・
+載せた・上限で外した（``trimmed``）・字数で切った発言・同じ文でまとめた発言・読めずに飛ばした記録とターンの数を出す。
+``track_skipped`` の理由は ``not_yet``（前回の成功から 7 日未満）・``too_few_conversations``（期間の中の会話が 3
+未満）・``unchanged``（未判定の発言が無い）。LLM は子（``patrol-all`` の run で ``patrol_all_started`` の ``target`` が
+``track``）で 1 回だけ呼ぶ。子の失敗は ``track_failed``（``call_failed``・``timeout``（上限 300 秒）・
+``provider_limit``・``invalid_output``・``candidates_unreadable``（``track.json`` が読めない・形が違う。上書き
+しない）・``write_failed``）で、子の run が失敗になる。host の ``track_failed``（``candidates_unreadable``・
+``conversations_unreadable``・照合の印を書けなかった ``check_save_failed``）は子を起こしていない。根拠（実在する
+別々の会話が 3 つ以上、断った鍵の組とその部分集合を除く）を満たさない候補は ``track_candidate_dropped`` に残す（理由は
+``too_few_conversations``・``declined``・``duplicate``・形の違う ``invalid_item``・3 件を超えた
+``over_limit``）、書いた候補は ``track_written`` の id で出る。会話の道具で候補を断った・定義にしたことは
+``usecase_candidate_declined``・``usecase_candidate_adopted``（id と outcome）で出る。候補の件数を
+``sniff`` が読めなかったら ``track_sniff_failed``。読めたが詳細が欠けた提案を表示した場合は
+``track_sniff_partial``（``proposal_ids`` はその提案の ID）。
+見直し（#3559）は整備時に動き、LLM も子も使わない。``track_reviewed`` が数えた定義の数・当たり 0 件（``no_hits``）と
+載っている物（データ・議事録・作業の当たり、#3572）が同じ組（``same_hits``）の数・議事録・作業の整備定義を使えないので数えなかった定義の数
+（``skipped_unavailable``）・断ってあるので載せなかった数・定義が変わって掃除した断った見直しの数・書いたか
+（``written``）・載せた見直しの id・要した時間（``elapsed_ms``）を出す。失敗は ``track_failed`` の理由
+``review_failed``（``detail`` は ``definitions_unreadable``・``invalid_shape`` か例外の名前。上書きしない）。
+定義の保存・削除で外した見直しは ``usecase_review_dropped``（名前と id）、道具で断った見直しは
+``usecase_candidate_declined`` の id の頭が ``r`` で出る。
+
+語彙を足したら ``_VOCABULARY`` に行を足す（憲章 5）。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from pathlib import Path
+
+from rich.console import Console
+
+from doggies.commands.doberman.context_proposals import PROPOSAL_DIAGNOSTICS
+from doggies.commands.doberman.doctor_data import TAG_FAILED_NUMBERS as _TAG_FAILED_NUMBERS
+from doggies.commands.doberman.doctor_data import VOCABULARY as DATA_VOCABULARY
+from doggies.paths import WORK_DIR
+from doggies.services.runlog import RunLog
+
+# 改名前の版が作った RunLog の run_kind → 今の名前（#3399）。ディレクトリ名は昔のまま残るので、読み替えて出す。
+# 後続の改名の PR は、ここへ行を足す。足し忘れると、その実行が診断から黙って消える（``_RUN`` はここから組み立てる）。
+# 例外: #3461 の改名（session → chat）の前の run（``{時刻}-session`` など）は読み替えず、診断の対象から
+# 外す（Issue で受け入れ済み）。
+_LEGACY_RUN_KINDS: dict[str, str] = {
+    "list-turns": "list-chats",
+    "delete-conversation": "delete-chat",
+    "free-up": "groom",
+    "status": "sniff",
+}
+# ``{時刻}-sniff`` は、改名前の整備（今の ``patrol``）か今の ``sniff`` かを中身で見分ける（``_sniff_kind``）。
+# 改名前の版が作った RunLog のイベント名 → 今の名前（#3399）。``_inspect_events`` の入口で 1 回だけ読み替える。
+_LEGACY_EVENTS: dict[str, str] = {
+    "free_up_candidate": "groom_candidate",
+    "free_up_excluded": "groom_excluded",
+    "free_up_logs_scanned": "groom_logs_scanned",
+    "free_up_conversations_scanned": "groom_conversations_scanned",
+    "free_up_planned": "groom_planned",
+    "free_up_deleted": "groom_deleted",
+    "free_up_kept": "groom_kept",
+    "free_up_delete_failed": "groom_delete_failed",
+    "free_up_applied": "groom_applied",
+    "free_up_refused": "groom_refused",
+    # 改名前の整備の始まり。今の ``sniff`` はこの名前を決して出さない（``_sniff_kind`` の手がかり）。
+    "sniff_started": "patrol_started",
+}
+# 改名前の版の summary の失敗理由（``failed_reasons``）→ 今の名前。イベントの表に、理由にだけ出る名前を足したもの。
+_LEGACY_REASONS: dict[str, str] = _LEGACY_EVENTS | {"free_up_not_deleted": "groom_not_deleted"}
+#: ``sniff`` が調べる対象（``sniff._TARGETS``。sniff は LLM の部品まで読み込むので import しない）。
+_SNIFF_TARGETS = ("minutes", "work", "data")
+# 改名前の ``status`` の件数のイベント → 今の名前の末尾。payload の ``target`` を前に付ける（``_current_event``）。
+_LEGACY_SNIFF_EVENTS = {"sniff_status": "_sniffed", "sniff_status_failed": "_sniff_failed"}
+# 今の ``sniff`` だけが残すイベント（``_sniff_kind`` の手がかり）。
+_SNIFF_MARKERS = frozenset(
+    {"minutes_status", *(f"{target}_{name}" for target in _SNIFF_TARGETS for name in ("sniffed", "sniff_failed"))}
+)
+_RUN_KINDS = (
+    "chat",
+    "chat-interactive",
+    "reframe",
+    "sniff",
+    "list-chats",
+    "delete-chat",
+    "context-operation",
+    "patrol",
+    "tag",
+    "bury",
+    "groom",
+    "patrol-all",
+    "patrol-due",
+    "context-proposal-check",
+    "patrol-stop",
+)
+_RUN = re.compile(r"(\d{8}-\d{6})-(" + "|".join((*_RUN_KINDS, *_LEGACY_RUN_KINDS)) + r")(?:-(\d+))?\Z")
+_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,100}\Z")
+# 例外 message は ``snake_case`` の理由名のときだけ写す（``SystemExit(1)`` の "1" や本文を除く）。
+_REASON = re.compile(r"[a-z]+(?:_[a-z]+)+\Z")
+# Claude CLI が無い名前の道具の呼び出しに返す文言（#3556）。
+_TOOL_NOT_FOUND = re.compile(r"Error: No such tool available: ([^\s<]+)")
+
+# event → (写す名前のフィールド, 写す数値のフィールド, 写すファイル名のフィールド, 失敗に数えるか)。
+# ``turn_error_result.result`` / ``turn_process_error.errors`` は本文や任意の文字列になりうるので写さない。
+_VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool]] = {
+    "context_file_operation": (("command", "reason"), (), ("path",), False),
+    "codex_mcp_scope": ((), (), (), False),
+    # Codex を起動するときに切った機能の名前（#3325）。切ったのは設計どおりなので失敗に数えない。
+    "codex_features_disabled": (("features",), (), (), False),
+    "codex_context_mcp_status": (("state", "reason"), (), (), False),
+    "context_tool_rejected": (("tool", "reason"), (), (), True),
+    # 無い名前の道具の呼び出し（#3556）。``tool_result`` の文言から作る（``_tool_not_found``）。
+    "tool_not_found": (("tool",), (), (), True),
+    # CLI の「許可しますか」を檻と stage の宣言だけで畳んだ記録（#3141）。deny は元々の挙動なので失敗に数えない。
+    "cli_ask_resolved": (("tool", "decision", "reason", "isolation_class"), (), (), False),
+    # 檻の子をどの実行ファイルで起動したか（#3244）。パスは写さない。``source`` が ``path`` のときだけ
+    # 「子が親と別の実行環境の doggies で動いた（版が違いうる）」として失敗に数える（``_failures``）。
+    "confined_entrypoint": (("enforcement", "source"), (), (), False),
+    "response_started": (("response_id",), ("seq",), (), False),
+    "response_text_delta": (("response_id", "message_id"), ("seq", "block_index"), (), False),
+    "response_text_done": (("response_id", "message_id"), ("seq", "block_index", "chars"), (), False),
+    "response_finished": (("response_id", "outcome", "reason", "final_message_id"), ("seq",), (), False),
+    "turn_error_result": (("subtype",), (), (), True),
+    "turn_process_error": (("subtype", "terminal_reason"), ("api_error_status", "exit_code"), (), True),
+    # resume 先の会話記録が CLI 側に無かった（#2610）。session id と探したパスは写さない。
+    "resume_state_missing": (("backend", "next_action"), (), (), True),
+    # 失敗は summary.json の error_type で数える（run_failed は同じ例外の行）。
+    "run_failed": (("kind", "message"), (), (), False),
+    # 議事録の確認台帳（#2583）。
+    "minutes_status": ((), ("new", "revised"), (), False),
+    "minutes_review_targets": ((), ("count",), ("files",), False),
+    "minutes_reviewed": ((), ("count",), ("files", "changed_during_turn"), False),
+    "minutes_unreadable": ((), (), ("files",), True),
+    # 未確認議事録の要点の書き出し（#2669）。要点の本文は写さない。
+    "minutes_digest_settled": ((), ("bundles",), (), False),
+    "minutes_digest_bundles": ((), ("count", "files_per_bundle", "bytes_per_bundle"), (), False),
+    "minutes_digest_started": ((), ("bundle", "input_bytes"), (), False),
+    "minutes_digest_completed": ((), ("bundle", "output_bytes", "elapsed_ms"), (), False),
+    "minutes_digest_failed": (("reason",), ("bundle", "waited_seconds", "limit_seconds"), ("files",), True),
+    "minutes_review_prompt": ((), ("input_bytes", "reviewed", "failed"), (), False),
+    "ledger_unreadable": ((), (), ("files",), True),
+    "ledger_write_failed": (("reason",), (), ("file",), True),
+    # 会話記録（#2591）。
+    "journal_written": ((), (), ("file",), False),
+    "journal_write_failed": (("reason",), (), (), True),
+    "journal_listed": ((), ("turns", "conversations", "invalid"), (), False),
+    "journal_unreadable": (("reason",), (), ("file",), True),
+    "conversation_deleted": ((), ("turns",), (), False),
+    "conversation_delete_failed": (("reason",), (), (), True),
+    "journal_read_failed": (("reason",), (), (), True),
+    # 容量の整理（#3203）。パスはファイル名だけを写し、会議は session、犬の実行は dog と run で読む（#3227）。
+    # 規則 5（#3364）の会話は dog と conversation で読み、path は会話用フォルダの名前（excluded は会話の記録の名前）。
+    "groom_candidate": (
+        ("id", "reason", "session", "dog", "run", "conversation", "continuation", "last_used"),
+        ("rule", "size_bytes"),
+        ("path",),
+        False,
+    ),
+    "groom_excluded": (("id", "reason", "session", "dog", "run", "conversation"), ("rule",), ("path",), False),
+    "groom_logs_scanned": (("dog",), ("runs", "kept_newest", "kept_recent", "candidates"), (), False),
+    "groom_conversations_scanned": (
+        ("dog",),
+        ("conversations", "kept_recent", "last_used_unknown", "no_folder", "candidates"),
+        (),
+        False,
+    ),
+    # 走査の単位（sessions / logs / conversations、#3607）ごとの件数とかかった時間。どれかが失敗したらプランを作らない。
+    "groom_scanned": (("unit",), ("candidates", "excluded", "elapsed_ms"), (), False),
+    "groom_scan_failed": (("unit", "reason"), ("elapsed_ms",), (), True),
+    "groom_planned": ((), ("candidates", "total_bytes"), (), False),
+    "groom_deleted": (("id", "session", "dog", "run", "conversation"), ("rule", "size_bytes"), ("path",), False),
+    "groom_kept": (("id", "reason", "dog", "conversation"), ("rule",), (), False),
+    "groom_delete_failed": (
+        ("id", "reason", "session", "dog", "run", "conversation"),
+        ("rule",),
+        ("path",),
+        True,
+    ),
+    # not_deleted は選んだのに消さなかった件数。1 件以上なら summary の groom_not_deleted で失敗に数える（#3256）。
+    "groom_applied": ((), ("deleted", "kept", "failed", "not_deleted", "freed_bytes"), (), False),
+    "groom_refused": (("reason",), (), (), True),
+    # プランを保存できなかった（#3455）。reason は plan_in_use（Windows の共有違反）で、OS の番号を写す。
+    "groom_plan_save_failed": (("reason",), ("errno", "winerror", "candidates"), ("file",), True),
+}
+
+
+# Chat vocabulary deliberately excludes prompt/response bodies and provider tokens.
+for _event in (
+    "chat_started",
+    "ready",
+    "provider_session_identified",
+    "turn_queued",
+    "turn_started",
+    "prompt_sent",
+    "turn_stop_requested",
+    "turn_stopped",
+    "turn_completed",
+    "turn_failed",
+    "turn_failed_cause",
+    "provider_session_mismatch",
+    "command_rejected",
+    "turn_rejected",
+    "stop_ignored",
+    "changes_observed",
+    "metadata_write_failed",
+    "chat_titled",
+    "shutdown_escalated",
+    "chat_error",
+    "chat_ended",
+    "turn_stop_failed",
+    "shutdown_forced",
+    "context_compacted",
+):
+    _VOCABULARY[_event] = (
+        ("turn_key", "outcome", "stop_result", "reason"),
+        ("elapsed_ms",),
+        (),
+        _event
+        in {
+            "turn_failed",
+            "turn_failed_cause",
+            "provider_session_mismatch",
+            "metadata_write_failed",
+            "shutdown_escalated",
+            "shutdown_forced",
+            "chat_error",
+        },
+    )
+
+# ``doberman marking`` で始めた会話は ``opening``（#3550）を写す。
+_VOCABULARY["chat_started"] = (("opening", "turn_key", "outcome", "stop_result", "reason"), ("elapsed_ms",), (), False)
+
+# wire に書けなくなった。``kind`` / ``errno`` で POSIX の EPIPE と Windows の errno 22 を見分ける（#3464）。
+_VOCABULARY["wire_closed"] = (("last_event", "kind"), ("errno",), (), False)
+# 長命トークン未設定の予告（#3107）。文言は wire にあり、ここは何の予告か（key）だけを写す。
+_VOCABULARY["preflight_warning"] = (("key",), (), (), False)
+# リンクかどうかを調べられず、リンクとして扱った（#3302）。共有の paths が書くので Doberman の run にも出る。
+_VOCABULARY["link_check_failed"] = (("error",), ("errno", "winerror"), ("path",), False)
+_VOCABULARY["context_compacted"] = (("trigger",), ("pre_tokens", "post_tokens", "duration_ms"), (), False)
+_VOCABULARY["context_usage"] = ((), ("total_tokens", "max_tokens", "percentage", "auto_compact_threshold"), (), False)
+# provider の再試行の知らせ（#3103）。共通の backend が書くので Doberman の run にも出る。
+_VOCABULARY["turn_retrying"] = (
+    ("cause", "provider_cause"),
+    ("attempt", "max_attempts", "retry_delay_ms", "waited_ms", "http_status"),
+    (),
+    False,
+)
+# patrol の始まり（#3257）。対象・host か子か（role）・dry_run か（mode）・件数・backend・host の run_id。
+# 段を 1 つだけ行う tag・bury（#3399）も、同じ項目の {動詞}_started を残す。judge_limit は MAINTENANCE.md の
+# 判断の上限（#3433。省略時は limit と同じ値。host が日付で移す実行の始まりには無い）。
+for _event in ("patrol_started", "tag_started", "bury_started"):
+    _VOCABULARY[_event] = (("target", "role", "mode", "backend", "bury_run"), ("limit", "judge_limit"), (), False)
+# 自動整備（patrol --all、#3489）。始まり（host か子か・対象・まとまりの件数）、まとまりごとと対象ごとの件数、止めた理由
+# （consecutive_failures・provider_limit・failures_left、#3531）、子の終了、台帳の読み書き、時期の判定と利用者の
+# 停止の記録。
+# 止めた後に始めなかった 1 件は、各対象の *_failed の理由 halted で出る。
+_PATROL_ALL_COUNTS = ("batch", "batches", "processed", "written", "failed", "remaining", "worked")
+_VOCABULARY["patrol_all_started"] = (("role", "target", "backend", "bury_run"), ("batch",), (), False)
+_VOCABULARY["patrol_all_batch_settled"] = (("target",), _PATROL_ALL_COUNTS, (), False)
+_VOCABULARY["patrol_all_target_settled"] = (("target", "state", "reason"), _PATROL_ALL_COUNTS, (), False)
+_VOCABULARY["patrol_all_halted"] = (("target", "reason"), (), (), True)
+_VOCABULARY["patrol_all_child_exited"] = (("target", "error"), ("rc",), (), False)
+_VOCABULARY["patrol_all_settled"] = (("outcome", "reason"), (), (), False)
+# 自動整備の段 track（#3551）。会話の数（read・期間の中・載せた・
+# 上限で外した・字数で切った・同じ文をまとめた・飛ばした記録とターン）、LLM も子も起こさなかった理由、子の終了、
+# 根拠が足りずに落とした候補、失敗、書いた候補の id。発言・題・候補の文面は写さない。
+_VOCABULARY["track_collected"] = (
+    (),
+    (
+        "conversations",
+        "in_window",
+        "kept",
+        "trimmed",
+        "truncated",
+        "shared",
+        "request_bytes",
+        "skipped_records",
+        "skipped_turns",
+        "window_days",
+    ),
+    (),
+    False,
+)
+_VOCABULARY["track_skipped"] = (("reason",), (), (), False)
+_VOCABULARY["track_child_exited"] = (("error",), ("rc",), (), False)
+_VOCABULARY["track_candidate_dropped"] = (("reason",), ("conversations", "unknown"), (), False)
+_VOCABULARY["track_failed"] = (("reason", "detail"), ("waited_seconds", "limit_seconds"), (), True)
+_VOCABULARY["track_written"] = (("candidate_ids",), ("candidates", "dropped", "declined"), (), False)
+_VOCABULARY["track_sniff_failed"] = (("reason",), (), (), True)
+_VOCABULARY["track_sniff_partial"] = (("proposal_ids",), (), (), True)
+# 見直し（#3559）。数と id だけで、定義の名前・題は写さない。
+_VOCABULARY["track_reviewed"] = (
+    ("written", "review_ids"),
+    ("definitions", "no_hits", "same_hits", "skipped_unavailable", "skipped_declined", "pruned_declined", "elapsed_ms"),
+    (),
+    False,
+)
+_VOCABULARY["patrol_ledger_written"] = (("outcome", "reason"), (), (), False)
+_VOCABULARY["patrol_ledger_unreadable"] = (("reason",), (), (), False)
+_VOCABULARY["patrol_ledger_write_failed"] = (("reason",), (), (), True)
+_VOCABULARY.update(PROPOSAL_DIAGNOSTICS)
+_VOCABULARY["patrol_due_checked"] = (("reason", "last_outcome"), (), (), False)
+_VOCABULARY["patrol_source_skipped"] = (("target", "reason", "error"), ("errno", "winerror"), (), False)
+_VOCABULARY["patrol_sources_scanned"] = (("target",), ("entries", "skipped", "elapsed_ms"), (), False)
+_VOCABULARY["patrol_stop_recorded"] = (("outcome",), (), (), False)
+# 議事録の目次 .doggies/index/minutes/ALL_INDEX*.md（#3204、#3493）。件数と書き込みの結果（pages 枚、bytes は全ページ
+# の合計）だけを写す。上書きしなかった・書けなかった run は summary で失敗に数える。要らなくなった続きのページは
+# minutes_index_page_removed。目次を書けた後、生成の印のある以前の目次 1_Communication/Minutes/INDEX.md は消し
+# （minutes_index_legacy_removed）、消さなかった・消せなかったものは minutes_index_legacy_kept（失敗に数えない）。
+# reason は unmarked（印が無い）・unsafe_entry（リンク・ハードリンク・普通のファイルでない。辿らない）・
+# unsafe_folder（Minutes/ をリンクを辿らずに開けない）・unreadable・remove_failed（どちらも errno・winerror つき）。
+# 1 行が 1 枚に収まらず列を切った議事録は minutes_index_line_truncated（場所・切った列の名前 columns・行の大きさ）。
+# columns は列の内部の名前（title・source_type・participants・project_fields.<キー>・agenda、#3569）。
+_VOCABULARY["minutes_index_scanned"] = ((), ("scanned", "listed", "with_frontmatter"), (), False)
+_VOCABULARY["minutes_frontmatter_unreadable"] = (("reason", "field"), (), ("file",), False)
+_VOCABULARY["minutes_index_written"] = (
+    ("outcome", "reason"),
+    ("listed", "pages", "bytes", "errno", "winerror"),
+    (),
+    False,
+)
+_VOCABULARY["minutes_index_page_removed"] = ((), (), ("file",), False)
+_VOCABULARY["minutes_index_legacy_removed"] = ((), ("bytes",), (), False)
+_VOCABULARY["minutes_index_legacy_kept"] = (("reason",), ("bytes", "errno", "winerror"), (), False)
+_VOCABULARY["minutes_index_line_truncated"] = (("columns",), ("bytes",), ("file",), False)
+# 議事録の月・年フォルダへの移動（bury、#3205）。移動先のフォルダは to_year / to_month。元と先のパスは project からの
+# 相対で写す（_RELATIVE_PATHS、#3257）。一緒に動いた PDF（with）は名前だけ。
+# LLM を呼ぶ実行では、移動は host の RunLog に残る。confined の子の RunLog は minutes_bury_carried で
+# host の run を指す。
+# MAINTENANCE.md のフォルダへしまったとき（#3393）は layout: maintenance と移動先のフォルダ（to_folder）が付く。
+_VOCABULARY["minutes_buried"] = (
+    ("kind", "to_year", "to_month", "layout"),
+    (),
+    ("from", "to", "with", "to_folder"),
+    False,
+)
+_VOCABULARY["minutes_bury_planned"] = (
+    ("kind", "to_year", "to_month", "layout"),
+    (),
+    ("from", "to", "with", "to_folder"),
+    False,
+)
+_VOCABULARY["minutes_bury_kept"] = (("reason", "layout"), (), ("path",), False)
+_VOCABULARY["minutes_bury_failed"] = (
+    ("kind", "reason", "rollback", "layout"),
+    ("errno", "winerror"),
+    ("from", "to"),
+    True,
+)
+_VOCABULARY["minutes_bury_markers"] = ((), ("with_target", "without_target", "unreadable"), (), False)
+_VOCABULARY["minutes_bury_completed"] = (
+    ("today", "mode", "layout"),
+    ("moved", "planned", "kept", "failed", "stayed", "judged", "undecided", "judge_failed", "remaining"),
+    (),
+    False,
+)
+# handoff は受け渡しのファイルを読み終えて消せたか（removed か、消せなかった例外の型、#3257）。
+_VOCABULARY["minutes_bury_carried"] = (("host_run_id", "outcome", "handoff"), (), (), False)
+# 作業を月・年フォルダへしまう（bury。#3308、``work_bury.py``）。議事録と同じ形で、kind は work（作業 1 つ）か
+# folder（去年以前の月のフォルダごと）。元と先・動かさなかったもののパスは 3_Work/ からの相対で写す（_RELATIVE_PATHS）。
+# work_bury_kept の reason の名前と意味は work_bury.py の docstring の表が正本（routine_definitions は #3380）。
+# 3_Work/MAINTENANCE.md のフォルダへ振り分けたとき（#3574）は、議事録と同じく layout: maintenance と移動先の
+# フォルダ（to_folder）が付き、まとめに判断の件数が加わる。振り分けだけの理由（current_day など）は bury.py の表が正本。
+_VOCABULARY["work_buried"] = (("kind", "to_year", "to_month", "layout"), (), ("to_folder",), False)
+_VOCABULARY["work_bury_planned"] = (("kind", "to_year", "to_month", "layout"), (), ("to_folder",), False)
+_VOCABULARY["work_bury_kept"] = (("reason", "layout"), (), (), False)
+_VOCABULARY["work_bury_failed"] = (("kind", "reason", "rollback", "layout"), ("errno", "winerror"), (), True)
+_VOCABULARY["work_bury_completed"] = (
+    ("today", "mode", "layout"),
+    ("moved", "planned", "kept", "failed", "stayed", "judged", "undecided", "judge_failed", "remaining"),
+    (),
+    False,
+)
+_VOCABULARY["work_bury_carried"] = (("host_run_id", "outcome", "handoff"), (), (), False)
+# 議事録のメタデータの補完（#3206）。参加者・議題の値は RunLog に無い。足したキー・空にしたキーは名前の一覧。
+_VOCABULARY["minutes_tag_scanned"] = ((), ("incomplete", "complete", "unsupported", "selected", "limit"), (), False)
+_VOCABULARY["minutes_tag_unsupported"] = (("reason",), (), ("file",), False)
+_VOCABULARY["minutes_tag_started"] = ((), ("input_bytes",), ("file",), False)
+_VOCABULARY["minutes_tagged"] = (("reason", "ledger", "added", "empty"), ("elapsed_ms",), ("file",), False)
+_VOCABULARY["minutes_tag_changed"] = ((), (), ("file",), False)
+_VOCABULARY["minutes_tag_failed"] = (("reason", "detail"), _TAG_FAILED_NUMBERS, ("file",), True)
+_VOCABULARY["minutes_tag_settled"] = (
+    (),
+    ("processed", "written", "changed", "failed", "remaining", "carried_over"),
+    (),
+    False,
+)
+# sniff が数える対象ごとの未整備の件数（#3208、#3399）。数えられなかった対象は理由の名前だけを写す。
+# 旧名 sniff_status・sniff_status_failed は、target が対象の名前でない改名前の行を読むためだけに残す。
+_SNIFF_COUNTED: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool] = (
+    ("target", "index", "pages_error"),
+    (
+        "incomplete",
+        "complete",
+        "unsupported",
+        "movable",
+        "broken",
+        "empty",
+        "invalid",
+        "unexamined",
+        "gone",
+        "fields_missing",
+        "elapsed_ms",
+    ),
+    ("pages_refused",),
+    False,
+)
+for _event in (*(f"{target}_sniffed" for target in _SNIFF_TARGETS), "sniff_status"):
+    _VOCABULARY[_event] = _SNIFF_COUNTED
+_VOCABULARY["target_index_listed"] = (("target",), (), ("refused",), False)
+_VOCABULARY["target_index_list_failed"] = (("target", "reason"), (), (), True)
+_VOCABULARY["usecase_index_listed"] = (("usecases",), (), ("refused",), False)
+_VOCABULARY["usecase_index_list_failed"] = (("reason",), (), (), True)
+for _event in (*(f"{target}_sniff_failed" for target in _SNIFF_TARGETS), "sniff_status_failed"):
+    _VOCABULARY[_event] = (("target", "reason"), ("elapsed_ms",), (), True)
+# 作業の TAG.md の補完と目次（#3210）。概要・前の作業の値は RunLog に無い。項目は名前の一覧、
+# file は作業名、backup は読めなかった TAG.md の退避先（ファイル名だけを写す）。
+# work_scan_truncated は上限で走査を止めた作業の場所と採用件数。
+_VOCABULARY["work_scan_truncated"] = ((), ("listed",), ("file",), False)
+_VOCABULARY["work_tag_scanned"] = (
+    (),
+    (
+        "works",
+        "incomplete",
+        "broken",
+        "fields_missing",
+        "complete",
+        "empty",
+        "unsupported",
+        "selected",
+        "limit",
+    ),
+    (),
+    False,
+)
+_VOCABULARY["work_tag_unsupported"] = (("reason",), (), ("file",), False)
+_VOCABULARY["work_tag_value_invalid"] = (("fields",), (), ("file",), False)
+_VOCABULARY["work_tag_started"] = (
+    (),
+    ("input_bytes", "definition_bytes", "listed_files", "excerpts", "candidates"),
+    ("file", "skipped"),
+    False,
+)
+_VOCABULARY["work_tag_skipped"] = (("reason",), (), ("file",), False)
+_VOCABULARY["work_tag_backed_up"] = (("reason",), (), ("file", "backup"), False)
+# 書いた TAG.md のうち、既存のものに欠けた項目を書き足したのは work_tagged の mode が fill（作った・作り直したのは
+# new）、件数は work_tag_settled の filled（#3295。データの mode・filled と同じ名前）。
+_VOCABULARY["work_tagged"] = (("mode", "asked", "present", "broken"), ("elapsed_ms",), ("file",), False)
+_VOCABULARY["work_tag_changed"] = (("reason",), (), ("file",), False)
+_VOCABULARY["work_tag_failed"] = (("reason", "detail"), _TAG_FAILED_NUMBERS, ("file",), True)
+_VOCABULARY["work_tag_settled"] = (
+    (),
+    ("processed", "written", "filled", "changed", "skipped", "failed", "remaining", "backed_up"),
+    (),
+    False,
+)
+# 作業の目次 .doggies/index/work/ALL_INDEX*.md（#3210、#3569）。件数と書き込みの結果（pages 枚、bytes は全ページの
+# 合計）だけを写す。上書きしなかった・書けなかった run は summary で失敗に数える。要らなくなった続きのページは
+# work_index_page_removed。目次を書けた後、生成の印のある以前の目次 3_Work/INDEX.md は消し
+# （work_index_legacy_removed）、消さなかった・消せなかったものは work_index_legacy_kept（失敗に数えない）。
+# reason は unmarked（印が無い）・unsafe_entry（リンク・ハードリンク・普通のファイルでない。辿らない）・
+# unsafe_folder（3_Work/ をリンクを辿らずに開けない）・unreadable・remove_failed（どちらも errno・winerror つき）。
+# 1 行が 1 枚に収まらず列を切った作業は work_index_line_truncated（場所・切った列の名前 columns・行の大きさ）。
+# columns は列の内部の名前（title・summary・latest・continues・successors・routine・project_fields.<キー>・
+# outputs・tag_state、#3569）。
+_VOCABULARY["work_index_scanned"] = ((), ("works", "complete", "incomplete"), (), False)
+_VOCABULARY["work_index_written"] = (
+    ("outcome", "reason"),
+    ("listed", "pages", "bytes", "errno", "winerror"),
+    (),
+    False,
+)
+_VOCABULARY["work_index_page_removed"] = ((), (), ("file",), False)
+_VOCABULARY["work_index_legacy_removed"] = ((), ("bytes",), (), False)
+_VOCABULARY["work_index_legacy_kept"] = (("reason",), ("bytes", "errno", "winerror"), (), False)
+_VOCABULARY["work_index_line_truncated"] = (("columns",), ("bytes",), ("file",), False)
+_VOCABULARY.update(DATA_VOCABULARY)  # データのタグと目次（doctor_data.py）
+# 案件の整備定義（#3207）。対象・ハッシュ・項目の名前・拒否の理由と場所だけ。本文・表示名・説明は RunLog に無い。
+_VOCABULARY["definition_loaded"] = (
+    ("target", "outcome", "sha256", "fields"),
+    ("field_count", "criteria_bytes", "bytes"),
+    (),
+    False,
+)
+_VOCABULARY["definition_rejected"] = (("target", "reason", "keyword", "location", "sha256"), ("bytes",), (), True)
+# 案件のフォルダ構成 MAINTENANCE.md（#3393、#3613）。語彙の意味は上の docstring。フォルダの名前（folders）と
+# 見つけたファイル（file）は名前だけ写す。説明・基準は RunLog に無い。
+# 会話で合意した整理ルールの保存・拒否。保存先は相対パスで残す（_RELATIVE_PATHS）。
+_VOCABULARY["maintenance_rule_saved"] = (("target", "outcome"), (), (), False)
+_VOCABULARY["maintenance_rule_rejected"] = (("target", "reason", "location"), (), (), True)
+_VOCABULARY["maintenance_loaded"] = (
+    ("target", "outcome", "organize", "sha256"),
+    ("folder_count", "criteria_bytes", "bytes"),
+    ("file", "folders"),
+    False,
+)
+_VOCABULARY["maintenance_rejected"] = (
+    ("target", "reason", "keyword", "location", "sha256"),
+    ("bytes",),
+    ("file",),
+    True,
+)
+# MAINTENANCE.md のフォルダへしまう判断の記録 .doggies/doberman/bury/{target}.json（#3393。受け渡しの
+# .doggies/doberman/patrol/bury.json とは別）。読めない・形が違う・MAINTENANCE.md が変わった（reset）記録は使わず、
+# 判断し直す。書けなかったときも、その実行の判断で移す。
+for _event in ("bury_store_unreadable", "bury_store_invalid", "bury_store_reset", "bury_store_write_failed"):
+    _VOCABULARY[_event] = (("target", "reason"), ("judged", "dropped"), (), False)
+# MAINTENANCE.md による bury（#3393、``bury.py``）。移動・予定・動かさなかったもの・失敗・まとめは日付の移動と同じ
+# イベントに layout: maintenance が付く（layout が無ければ日付の整理）。データは data_ で始まる同じ形のイベント。
+# 判断は {target}_bury_judge_started / _judged（folder は選んだフォルダの名前か _undecided）/ _judge_failed。
+for _target in ("minutes", "data", "work"):
+    _VOCABULARY[f"{_target}_bury_judge_started"] = ((), ("input_bytes",), (), False)
+    _VOCABULARY[f"{_target}_bury_judged"] = ((), ("elapsed_ms",), ("folder",), False)
+    _VOCABULARY[f"{_target}_bury_judge_failed"] = (("reason", "detail"), _TAG_FAILED_NUMBERS, (), True)
+# 共通の backend が書く接続・応答の失敗（#3259。Husky の doctor と同じ語）。理由・段階・例外の型と、起動から失敗までの
+# 時間・子の終了コード・同時の接続数を写す。子の stderr の末尾（``stderr_tail``）は本文になりうるので RunLog に留める。
+_VOCABULARY["backend_failure"] = (
+    ("provider", "reason", "phase", "error_type"),
+    ("elapsed_ms", "exit_code", "concurrent_connects"),
+    (),
+    True,
+)
+# 端末の会話の画面（#3424、run_kind ``chat-interactive``）が、子の ``doberman chat --json`` の寿命を残す語。
+# 画面は Husky と共通の部品（``commands/conversation_screen``）で、Husky の doctor の ``_INTERACTIVE_EVENTS`` と同じ語。
+# 本文・argv・stderr・project のパスは写さない。子の RunLog（``child_runlog_dir``）はフォルダの名前だけを写す。
+# 子を起動できない・入力を送れない・子を kill した・wire を読めないときは失敗に数える。
+_VOCABULARY["interactive_started"] = (("backend",), (), (), False)
+_VOCABULARY["chat_spawned"] = ((), ("pid",), (), False)
+_VOCABULARY["chat_spawn_failed"] = (("error_type",), (), (), True)
+_VOCABULARY["chat_ready"] = ((), ("seconds",), ("child_runlog_dir",), False)
+_VOCABULARY["chat_exited"] = (
+    ("ended_reason",),
+    ("pid", "exit_code", "unparsed_lines"),
+    ("child_runlog_dir",),
+    False,
+)
+_VOCABULARY["stdin_written"] = (("message_type",), ("prompt_chars",), (), False)
+_VOCABULARY["stdin_write_failed"] = (("message_type", "error_type"), (), (), True)
+_VOCABULARY["close_requested"] = (("via", "reason"), ("queued",), (), False)
+_VOCABULARY["close_waited"] = ((), ("seconds",), (), False)
+_VOCABULARY["chat_killed"] = (("reason", "method", "result", "error_type"), ("pid", "returncode"), (), True)
+_VOCABULARY["interactive_exit"] = (("via",), (), (), False)
+_VOCABULARY["wire_line_unparsed"] = ((), ("length",), (), True)
+_VOCABULARY["wire_line_too_long"] = ((), (), (), True)
+
+
+def _read_log(project: Path, path: Path) -> str:
+    if not path.resolve().is_relative_to(project.resolve()):
+        raise ValueError("log_outside_project")
+    return path.read_text(encoding="utf-8")
+
+
+def _read_events(project: Path, run: Path) -> list[dict]:
+    records = [json.loads(line) for line in _read_log(project, run / "events.jsonl").splitlines() if line.strip()]
+    if any(not isinstance(record, dict) or not isinstance(record.get("payload", {}), dict) for record in records):
+        raise ValueError("doberman_log_invalid_record")
+    return records
+
+
+def _name(value: object) -> str | None:
+    return value if isinstance(value, str) and _NAME.fullmatch(value) else None
+
+
+def _names(value: object) -> str | list[str] | None:
+    """名前か、名前の一覧（足したキーなど）。"""
+    if isinstance(value, list):
+        return [name for item in value[:100] if (name := _name(item))]
+    return _name(value)
+
+
+def _file(value: object) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    name = value.replace("\\", "/").rsplit("/", 1)[-1]
+    return name if len(name) <= 300 else None
+
+
+def _files(value: object) -> str | list[str] | None:
+    if isinstance(value, list):
+        return [name for item in value if (name := _file(item))]
+    return _file(value)
+
+
+# RunLog の議事録・データのパスの起点（``minutes_ledger.MINUTES_RELDIR``・``data_scan.DATA_RELDIR``）。
+# data_scan・data_tags は LLM の部品まで読み込むので import しない。
+_MINUTES = "1_Communication/Minutes/"
+_DATA = "2_Data/"
+_WORK = f"{WORK_DIR.as_posix()}/"
+_BURY_MOVE = ("from", "to")
+_DATA_FILE = ("file",)
+
+#: 名前だけでは場所が分からないので、相対パスのまま写すフィールド（#3211）。event → (起点, フィールド)。
+#: RunLog の値は起点からの相対で、doctor は起点を前に付けて project からの相対パスにする（#3257）。
+_RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
+    **{f"{target}_sniffed": ("", ("pages",)) for target in _SNIFF_TARGETS},
+    "target_index_listed": ("", ("pages",)),
+    "usecase_index_listed": ("", ("pages",)),
+    "maintenance_rule_saved": ("", ("path",)),
+    "patrol_source_skipped": ("", ("path",)),
+    "maintenance_rule_rejected": ("", ("path", "location")),
+    "minutes_buried": (_MINUTES, _BURY_MOVE),
+    "minutes_bury_planned": (_MINUTES, _BURY_MOVE),
+    "minutes_bury_failed": (_MINUTES, _BURY_MOVE),
+    "minutes_bury_kept": (_MINUTES, ("path",)),
+    "minutes_index_line_truncated": (_MINUTES, ("file",)),
+    "work_buried": (_WORK, _BURY_MOVE),
+    "work_bury_planned": (_WORK, _BURY_MOVE),
+    "work_bury_failed": (_WORK, _BURY_MOVE),
+    "work_bury_kept": (_WORK, ("path",)),
+    **{
+        event: (_WORK, ("file",))
+        for event in (
+            "work_tag_unsupported",
+            "work_tag_value_invalid",
+            "work_tag_started",
+            "work_tag_skipped",
+            "work_tag_backed_up",
+            "work_tagged",
+            "work_tag_changed",
+            "work_tag_failed",
+            "work_index_line_truncated",
+        )
+    },
+    "data_tag_unsupported": (_DATA, _DATA_FILE),
+    "data_tag_gone": (_DATA, ("files",)),
+    **dict.fromkeys(("data_tag_examined", "data_tag_examine_capped"), (_DATA, _DATA_FILE)),
+    "data_tag_reused": (_DATA, _DATA_FILE),
+    **{
+        event: (_DATA, ("folder",))
+        for event in (
+            "data_folder_tag_started",
+            "data_folder_tag_failed",
+            "data_folder_tagged",
+            "data_tag_grouped",
+            "data_tag_headers_read",
+            "data_tag_bundled",
+            "data_tag_bundles_capped",
+            "data_bundle_tag_started",
+        )
+    },
+    "data_bundle_tag_failed": (_DATA, ("folder", "file")),
+    "data_tag_backed_up": (_DATA, ("folder",)),
+    "data_tag_excerpted": (_DATA, _DATA_FILE),
+    "data_tag_started": (_DATA, _DATA_FILE),
+    "data_tagged": (_DATA, _DATA_FILE),
+    "data_tag_changed": (_DATA, _DATA_FILE),
+    "data_tag_failed": (_DATA, _DATA_FILE),
+    "data_buried": (_DATA, _BURY_MOVE),
+    "data_bury_planned": (_DATA, _BURY_MOVE),
+    "data_bury_failed": (_DATA, _BURY_MOVE),
+    "data_bury_kept": (_DATA, ("path",)),
+    **{
+        f"{target}_{event}": (base, ("path",))
+        for target, base in (("minutes", _MINUTES), ("data", _DATA), ("work", _WORK))
+        for event in ("bury_judge_started", "bury_judged", "bury_judge_failed")
+    },
+}
+
+
+def _relative(value: object, base: str = "") -> str | list[str] | None:
+    """相対パス（``/`` 区切り。絶対パス・``..``・``\\`` を含むものは写さない）。一覧なら写せるものだけ。"""
+    if isinstance(value, list):
+        return [path for item in value[:100] if isinstance(path := _relative(item, base), str)]
+    if not isinstance(value, str) or not value or len(value) > 300 or "\\" in value or value.startswith("/"):
+        return None
+    if value == ".":  # 起点そのもの（議事録のフォルダがリンクだったとき）
+        return base or None
+    return None if ".." in value.split("/") or ":" in value else base + value
+
+
+def _number(value: object) -> int | float | list[int | float] | None:
+    """数値か、数値の配列（束ごとの件数・バイト数）。"""
+    if isinstance(value, list):
+        return [number for item in value[:100] if isinstance(number := _number(item), (int, float))]
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        return value
+    return None
+
+
+def _inspect_summary(run: Path, project: Path) -> dict:
+    try:
+        summary = json.loads(_read_log(project, run / "summary.json"))
+    except FileNotFoundError:
+        return {"result": "interrupted", "evidence": "summary_missing"}
+    if not isinstance(summary, dict):
+        raise ValueError("doberman_log_invalid_summary")
+    report: dict = {}
+    if started_at := _name(summary.get("started_at")):
+        report["started_at"] = started_at
+    status = summary.get("status")
+    if status == "completed":
+        report["result"] = "completed"
+    elif status == "failed":
+        report["result"] = "error"
+        if error_type := _name(summary.get("error_type")):
+            report["error_type"] = error_type
+        reasons = summary.get("failed_reasons")
+        if isinstance(reasons, list):
+            names = [_name(item.get("reason")) for item in reasons if isinstance(item, dict)]
+            # イベントと同じ表で今の名前にする（同じ 1 件が旧名と新名で 2 つ並ばないように、#3399）。
+            report["failed_reasons"] = [_LEGACY_REASONS.get(name, name) for name in names if name]
+    elif status == "running":
+        report |= {"result": "interrupted", "evidence": "summary_status_running"}
+    else:
+        raise ValueError("doberman_log_invalid_status")
+    return report
+
+
+def _memory_operation(payload: dict) -> dict:
+    """許可した探索量と成否だけ。検索語・説明・本文は写さない。"""
+    operation: dict = {}
+    if command := _name(payload.get("command")):
+        operation["command"] = command
+    if isinstance(path := payload.get("path"), str) and len(path) <= 300:
+        operation["path"] = path
+    if type(payload.get("ok")) is bool:
+        operation["ok"] = payload["ok"]
+    if reason := _name(payload.get("reason")):
+        operation["reason"] = reason
+    # 利用者が desktop で直した記憶（#3079）。無ければ犬の操作。
+    if payload.get("origin") == "desktop":
+        operation["origin"] = "desktop"
+    for key in (
+        "scanned_count",
+        "scanned_bytes",
+        "matched_count",
+        "returned_count",
+        "returned_bytes",
+        "invalid_metadata_count",
+        "omitted_count",
+        "elapsed_ms",
+    ):
+        value = payload.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+            operation[key] = value
+    if type(payload.get("scan_complete")) is bool:
+        operation["scan_complete"] = payload["scan_complete"]
+    metadata_reasons = payload.get("invalid_metadata_reasons")
+    if isinstance(metadata_reasons, dict):
+        allowed = {
+            "unterminated_frontmatter",
+            "header_too_large",
+            "invalid_mapping",
+            "invalid_description_type",
+            "description_too_long",
+            "invalid_yaml",
+        }
+        operation["invalid_metadata_reasons"] = {
+            key: value
+            for key, value in metadata_reasons.items()
+            if key in allowed and type(value) is int and value >= 0
+        }
+    return operation
+
+
+def _vocabulary_entry(event: str, payload: dict) -> dict:
+    names, numbers, files, _ = _VOCABULARY[event]
+    entry: dict = {"event": event}
+    if event == "context_file_operation" and type(payload.get("ok")) is bool:
+        entry["ok"] = payload["ok"]
+    if event == "codex_mcp_scope" and type(payload.get("inherited_user_mcp")) is bool:
+        entry["inherited_user_mcp"] = payload["inherited_user_mcp"]
+    if event == "cli_ask_resolved" and type(payload.get("confined")) is bool:
+        entry["confined"] = payload["confined"]
+    for flag in ("due", "recorded"):  # 自動整備の時期の判定と停止の記録（#3489）
+        if event in ("patrol_due_checked", "patrol_stop_recorded") and type(payload.get(flag)) is bool:
+            entry[flag] = payload[flag]
+    if event == "backend_failure" and isinstance(payload.get("stderr_tail"), str):
+        entry["stderr_tail_recorded"] = True  # 中身は RunLog の events.jsonl で読む（#3259）
+    if key := _name(payload.get("turn_key")):
+        entry["turn_key"] = key
+    entry |= {field: value for field in names if (value := _names(payload.get(field)))}
+    if "message" in entry and not (isinstance(entry["message"], str) and _REASON.fullmatch(entry["message"])):
+        del entry["message"]
+    entry |= {field: value for field in numbers if (value := _number(payload.get(field))) is not None}
+    entry |= {field: value for field in files if (value := _files(payload.get(field))) is not None}
+    base, relative = _RELATIVE_PATHS.get(event, ("", ()))
+    entry |= {field: value for field in relative if (value := _relative(payload.get(field), base))}
+    return entry
+
+
+def _tool_not_found(payload: dict) -> dict | None:
+    preview = payload.get("content_preview")
+    if payload.get("is_error") is not True or not isinstance(preview, str):
+        return None
+    if not (found := _TOOL_NOT_FOUND.search(preview)):
+        return None
+    return _vocabulary_entry("tool_not_found", {"turn_key": payload.get("turn_key"), "tool": found.group(1)})
+
+
+def _current_event(event: str, payload: dict) -> str:
+    """改名前のイベント名を今の名前にする。``sniff_status*`` は payload の ``target`` で対象ごとの名前へ。"""
+    if event in _LEGACY_SNIFF_EVENTS and (target := payload.get("target")) in _SNIFF_TARGETS:
+        return f"{target}{_LEGACY_SNIFF_EVENTS[event]}"
+    return _LEGACY_EVENTS.get(event, event)
+
+
+def _inspect_events(records: list[dict]) -> dict:
+    report: dict = {}
+    events = []
+    memory = []
+    for record in records:
+        event, payload = record.get("event"), record.get("payload", {})
+        event = _current_event(event, payload) if isinstance(event, str) else event
+        if event in ("key_context_changed", "memory_changed"):
+            # true=変わった / false=変わらない / null=判定不能。基本文脈と共有メモリは別々（#2583）。
+            changed = payload.get("changed")
+            report[event] = changed if type(changed) is bool else None
+        elif event == "memory_operation":
+            memory.append(_memory_operation(payload))
+        elif event == "tool_result" and (entry := _tool_not_found(payload)) is not None:
+            events.append(entry)
+        elif event in _VOCABULARY:
+            events.append(_vocabulary_entry(event, payload))
+    if events:
+        report["events"] = events
+    if memory:
+        report["memory_operations"] = memory
+    return report
+
+
+def _failures(report: dict) -> list[str]:
+    failures = []
+    if report.get("result") == "interrupted":
+        failures.append(report["evidence"])
+    elif report.get("result") == "error":
+        # mark_failed で理由を積んだ run は、その理由が失敗の名前になる（status_failed を重ねない）。
+        reasons = report.get("failed_reasons") or []
+        if "error_type" in report or not reasons:
+            failures.append(report.get("error_type", "status_failed"))
+        failures.extend(reasons)
+    failures.extend(entry["event"] for entry in report.get("events", ()) if _VOCABULARY[entry["event"]][3])
+    failures.extend(
+        "context_file_operation_failed:" + entry.get("reason", "missing_reason")
+        for entry in report.get("events", ())
+        if entry["event"] == "context_file_operation" and entry.get("ok") is False
+    )
+    failures.extend(
+        "response_failed:" + entry.get("reason", "missing_reason")
+        for entry in report.get("events", ())
+        if entry["event"] == "response_finished" and entry.get("outcome") == "failed"
+    )
+    failures.extend(
+        "child_runtime_differs"
+        for entry in report.get("events", ())
+        if entry["event"] == "confined_entrypoint" and entry.get("source") == "path"
+    )
+    failures.extend(
+        ":".join(filter(None, ("memory_operation_failed", operation.get("reason"))))
+        for operation in report.get("memory_operations", ())
+        if operation.get("ok") is False
+    )
+    if "log_error" in report:
+        failures.append(report["log_error"])
+    # 同じ理由の名前は 1 回だけ（summary の理由と同名の事象が重なる。件数は events で読む）。
+    return list(dict.fromkeys(failures))
+
+
+def _log_error(exc: Exception) -> str:
+    if isinstance(exc, json.JSONDecodeError):
+        return "doberman_log_invalid_json"
+    return str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+
+
+def _load_events(project: Path, run: Path) -> tuple[list[dict] | None, str | None]:
+    """``events.jsonl`` の記録。無ければ ``(None, None)``、読めなければ ``(None, 理由の名前)``。"""
+    if not (run / "events.jsonl").exists():
+        return None, None
+    try:
+        return _read_events(project, run), None
+    except (OSError, ValueError) as exc:
+        return None, _log_error(exc)
+
+
+def _sniff_kind(entries: list[dict] | None, error: str | None) -> tuple[str, str]:
+    """``{時刻}-sniff`` の実行の種類と根拠。改名前の整備なら ``patrol``、今の調べるだけなら ``sniff``（#3399）。
+
+    見分けられなければ ``patrol`` に倒す（整備の実行を診断から落とさないため）。
+    """
+    if entries is None:
+        return "patrol", "events_unreadable" if error else "events_missing"
+    names = {entry.get("event") for entry in entries}
+    if "sniff_started" in names:
+        return "patrol", "sniff_started"
+    if names & _SNIFF_MARKERS:
+        return "sniff", "sniff_events"
+    return "patrol", "no_sniff_marker"
+
+
+def inspect_run(project: Path, run: Path) -> dict:
+    """1 run の結果・失敗理由・文脈の変更・メモリ操作を、本文を読まずに返す。"""
+    match = _RUN.fullmatch(run.name)
+    kind = match[2] if match else None
+    report: dict = {"run": run.name, "run_kind": _LEGACY_RUN_KINDS.get(kind, kind) if kind else None}
+    entries, events_error = _load_events(project, run)
+    if kind == "sniff":
+        report["run_kind"], report["run_kind_evidence"] = _sniff_kind(entries, events_error)
+    try:
+        report |= _inspect_summary(run, project)
+        if events_error is not None:
+            report["log_error"] = events_error
+        elif entries is not None:
+            report |= _inspect_events(entries)
+            started = [e["payload"].get("turn_key") for e in entries if e.get("event") == "turn_started"]
+            if started:
+                observed = any(
+                    e.get("event") == "changes_observed" and e["payload"].get("turn_key") == started[-1]
+                    for e in entries
+                )
+                report["last_turn_changes"] = "observed" if observed else "unconfirmed"
+            if report.get("result") == "interrupted" and entries and (last := _name(entries[-1].get("event"))):
+                report["last_event"] = last  # 途中で止められた実行が、どこまで進んでいたか（#3257）
+            if report.get("run_kind") == "chat" and report.get("result") == "interrupted":
+                report |= _chat_liveness(project, run, entries)
+    except (OSError, ValueError) as exc:
+        report["log_error"] = _log_error(exc)
+    report["failures"] = _failures(report)
+    return report
+
+
+def _recent_reports(project: Path, limit: int) -> list[dict]:
+    candidates = []
+    for run in (project / ".doggies/logs/doberman").glob("*"):
+        match = _RUN.fullmatch(run.name)
+        if match is not None and run.is_dir():
+            candidates.append(((match[1], int(match[3] or 1)), run))
+    report = []
+    timed_kinds: set[str] = set()
+    for _, run in sorted(candidates, reverse=True):
+        if len(report) == limit:
+            break
+        result = inspect_run(project, run)
+        kind = result["run_kind"]
+        events = result.get("events", ())
+        timed = any("elapsed_ms" in entry for entry in events)
+        skipped = any(entry["event"] == "patrol_source_skipped" for entry in events)
+        if kind not in ("sniff", "patrol-due") or result["failures"] or skipped or (timed and kind not in timed_kinds):
+            report.append(result)
+        if timed:
+            timed_kinds.add(kind)
+    return report
+
+
+def run_doctor(dir: str, *, limit: int = 5, json_output: bool = False) -> int:
+    """直近の実行と履歴読取を診断し、診断自体も 1 つの RunLog に残す。"""
+    project = Path(dir).resolve()
+    if not project.is_dir():
+        raise ValueError("project_directory_missing")
+    report = _recent_reports(project, limit)
+    with RunLog(cwd=project, dog="doberman", run_kind="doctor") as log:
+        log.write_summary(
+            check_type="doberman_run",
+            run_count=len(report),
+            error_count=sum(bool(result["failures"]) for result in report),
+        )
+    console = Console(highlight=False)
+    if json_output:
+        console.print_json(data={"runs": report})
+    else:
+        for result in report:
+            console.print(json.dumps(result, ensure_ascii=False))
+        if not report:
+            console.print("ドーベルマンの実行記録がありません。")
+    return int(not report or any(result["failures"] for result in report))
+
+
+def _chat_liveness(project: Path, run: Path, entries: list[dict]) -> dict:
+    from doggies.commands.doberman import records
+    from doggies.commands.doberman.chat_lock import acquire_chat_lock, SessionBusy, SessionLockError
+
+    opened = next((e["payload"] for e in entries if e.get("event") == "chat_started"), {})
+    key = opened.get("chat_key")
+    if not key:
+        return {"result": "unconfirmed", "evidence": "chat_identity_unavailable"}
+    try:
+        record = records.read_document(project, records.SESSIONS_RELDIR, f"{key}.json")
+        if record and record.get("run_id") != run.name:
+            return {"result": "interrupted", "evidence": "newer_chat_run"}
+        with acquire_chat_lock(project, key):
+            return {"result": "interrupted", "evidence": "chat_lock_released_without_terminal"}
+    except SessionBusy:
+        return {"result": "running", "evidence": "chat_lock_held"}
+    except (OSError, ValueError, SessionLockError, records.JournalError):
+        return {"result": "unconfirmed", "evidence": "chat_liveness_unreadable"}

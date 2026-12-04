@@ -1,0 +1,47 @@
+name: Notify Slack on PR comment or review
+description: PR へのコメント投稿とレビュー提出を Slack へ通知する。文面の組み立ては build-payload.sh が担う。
+
+# 隣の notify-slack-failure / notify-slack-release と同じ形（action.yml は env の配線と POST
+# だけ、文面はシェルスクリプト）。文面ロジックは他の 2 つと共有しない（載せる情報が別物で、
+# 共通化すると「どちらの通知にも要らない引数」が増えるだけになる）。
+#
+# issue_comment と pull_request_review では PR と投稿の置き場が違う（issue / pull_request、
+# comment / review）。その差はここで `||` で吸収し、スクリプトは事象名と平らな env だけを見る。
+# コメント本文は利用者の入力なので `run:` に直接補間せず、env 経由でだけ渡す。
+inputs:
+  slack-bot-token:
+    description: Slack bot token。composite action は secrets を直接読めないため呼び出し側から渡す
+    required: true
+  slack-channel:
+    description: 通知先の Slack チャンネル ID。リポジトリの変数（vars）から呼び出し側が渡す
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Post PR activity to Slack
+      shell: bash
+      env:
+        # 通知先はリポジトリの変数で決める（呼び出し側が inputs.slack-channel で渡す）。
+        SLACK_CHANNEL: ${{ inputs.slack-channel }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        PR_TITLE: ${{ github.event.issue.title || github.event.pull_request.title }}
+        PR_URL: ${{ github.event.issue.html_url || github.event.pull_request.html_url }}
+        ACTOR: ${{ github.event.comment.user.login || github.event.review.user.login }}
+        BODY: ${{ github.event.comment.body || github.event.review.body }}
+        TARGET_URL: ${{ github.event.comment.html_url || github.event.review.html_url }}
+        REVIEW_STATE: ${{ github.event.review.state }}
+      run: |
+        payload=$("${{ github.action_path }}/build-payload.sh")
+        # DNS / TLS / 接続の失敗で curl が非 0 で終わると `set -e` でここで step が落ち、下の
+        # warning に届かない。curl の失敗も同じ形の応答に畳んで、1 本の warning 経路へ流す。
+        response=$(curl -sS -X POST https://slack.com/api/chat.postMessage \
+          -H "Authorization: Bearer ${{ inputs.slack-bot-token }}" \
+          -H 'Content-Type: application/json; charset=utf-8' \
+          --data-binary @- <<<"$payload") \
+          || response="{\"ok\":false,\"error\":\"curl exit $?\"}"
+        # 通知の失敗で job を落としても PR のコメントは既に付いているので warning に留める。
+        # ただし黙って消えるのが最悪なので、token 失効・channel 変更・未招待は必ず可視化する。
+        jq -e '.ok' >/dev/null <<<"$response" \
+          || echo "::warning::Slack notification failed: $(jq -r '.error // "unknown"' <<<"$response")"

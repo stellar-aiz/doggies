@@ -1,0 +1,59 @@
+[package]
+name = "doggies-desktop"
+version = "0.23.2"
+description = "doggies desktop app"
+authors = ["stellar-aiz"]
+license = "Apache-2.0"
+repository = "https://github.com/stellar-aiz/doggies"
+edition = "2021"
+rust-version = "1.77.2"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+name = "doggies_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+# config-json5: tauri.conf.json5 の読み込みに要る（#1744 意思決定 #3。webview2InstallMode の
+# 判断理由をコメントとして残すため、コメント非対応の .json から .json5 へ移行した）。
+tauri-build = { version = "2.6.3", features = ["config-json5"] }
+
+[dependencies]
+serde_json = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+log = "0.4"
+tauri = { version = "2.11.3", features = ["config-json5"] }
+tauri-plugin-log = "2"
+tauri-plugin-shell = "2"
+tauri-plugin-dialog = "2"
+keyring = "4"
+tauri-plugin-opener = "2"
+cap-std = "3.4.4"
+base64 = "0.22"
+# PDF の中の圧縮されたストリームを展開して「動くもの」を探す（#3140 / #3337。pdf_guard.rs）。
+# Cargo.lock には tauri のビルド時の依存として既にあり、SBOM（Cargo.lock 全部を数える）も変わらない。
+flate2 = "1.1"
+# 振る舞いの試験（behavior/）が desktop の画面を操作するための、埋め込みの WebDriver の窓口（#3454）。
+# 試験のときだけ `--features webdriver` で入れる。feature の無いビルド（配布版）には crate も permission も入らない。
+tauri-plugin-wdio-webdriver = { version = "1.5.1", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# OS 通知は UN framework を直接呼ぶ（#2546）。`exception` は ObjC 例外を Rust の値へ変える
+# 障害境界（notifications::with_native）に要る。補助 crate は tauri 経由で既に依存木にある。
+block2 = "=0.6.2"
+objc2 = { version = "=0.6.4", features = ["exception"] }
+objc2-foundation = "=0.3.2"
+objc2-user-notifications = { version = "=0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationSettings", "UNNotificationRequest", "UNNotificationContent", "UNNotificationTrigger", "UNNotification", "UNNotificationResponse"] }
+
+[target.'cfg(windows)'.dependencies]
+# WinRT toast の設定・送信・個別取り下げを同じ入口で扱う（#3134）。
+windows = { version = "=0.62.2", features = ["UI_Notifications", "Data_Xml_Dom", "Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dependencies]
+# stop ボタン（#1005）の kill_process_tree で SIGKILL を送るため。
+libc = "0.2"
+
+[features]
+# 振る舞いの試験だけが使う（#3454。behavior/macos/support/desktop_app.py が `npm run tauri -- dev --features webdriver` で起動する）。
+webdriver = ["dep:tauri-plugin-wdio-webdriver"]

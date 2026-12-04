@@ -1,0 +1,22 @@
+{
+  "ts": "",
+  "level": "info",
+  "stage": null,
+  "event": "settings_value",
+  "payload": {
+    "key": "whisper.model",
+    "value": "kotoba-v2",
+    "in_use": [
+      {
+        "language": "ja",
+        "recognizer": "transcribe-cpp:qwen3-asr-0.6b",
+        "model_name": "Qwen3-ASR 0.6B Q5_K_M"
+      },
+      {
+        "language": "en",
+        "recognizer": "transcribe-cpp:qwen3-asr-0.6b",
+        "model_name": "Qwen3-ASR 0.6B Q5_K_M"
+      }
+    ]
+  }
+}

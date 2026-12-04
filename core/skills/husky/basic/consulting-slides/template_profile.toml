@@ -1,0 +1,74 @@
+# template_profile.toml — deck_tools.py adopt で作ったテンプレート用（枠・レイアウトの名前はスキルの骨組みのまま）
+# 色は意味の名前のカスタム色を参照する。値はテンプレートが持つ（色を変えるときはテンプレートのカスタム色を変える）
+
+[meta]
+template = "01_template.pptx"
+
+[colors]
+base    = "cust:Base"                # 基本色：見出し・主要な図形・1番目の系列・行見出しの箱
+emph    = "cust:Emphasis"            # 強調色：明らかな強調（1枚1か所が目安）
+emph2   = "cust:2nd emphasis"        # 第2強調色：2番目の系列・第2の強調
+equal   = "cust:Equal weight"        # 同等色：並列の系列・淡い塗り
+bg_hi   = "cust:Pale (background)"   # 背景ハイライト：注目する行・ゾーンの淡い背景
+bg_soft = "cust:Soft (background 2)" # ごく淡い背景
+other   = "cust:Others"              # その他色：「その他」・比較対象・過去
+rule    = "cust:Line"                # 罫線色：表の罫線・区切り
+note    = "cust:Dark gray (notes)"   # 注記色：注記・単位・既定の線
+text    = "cust:Text"                # 本文色
+neg     = "cust:Negative"            # ネガティブ色：減少・リスク・未達
+good    = "cust:Traffic green"       # 信号の「良い」（凡例付きの判定だけに使う）
+warn    = "cust:Traffic amber"       # 信号の「注意」（凡例付きの判定だけに使う）
+white   = "lt1"                      # 白
+sticky  = "cust:Sticky (review note)" # レビュー用ステッカー（@doggies）。資料の中身には使わない
+answer  = "#D9ECFF"                  # Doggies からの質問ステッカー。資料の中身には使わない
+
+[sets]
+series = ["base", "emph2", "equal", "other", "emph"]
+heat = ["base", "emph2", "bg_hi"]
+signal = { good = "good", warn = "warn", bad = "neg" }
+mark = { pos = "emph", neu = "white", neg = "neg" }
+
+[lines]
+default = "note"
+
+[layouts]
+cover         = "01_表紙"
+section       = "02_中扉"
+toc           = "03_目次"
+summary       = "04_エグゼクティブサマリー"
+chart_insight = "06_本文_チャート＋示唆"
+two_col       = "07_本文_2カラム"
+three_col     = "08_本文_3カラム"
+message_only  = "09_本文_メッセージのみ"
+ghost         = "10_ゴースト（骨子）"
+blank         = "11_白紙"
+body          = "05_本文_標準"
+back_cover    = "12_裏表紙"
+photo_right   = "13_本文_写真右"
+
+[placeholders]
+tracker          = "tracker"
+message          = "message"
+title            = "title"
+subtitle         = "subtitle"
+classification   = "date"
+section_no       = "section_no"
+lead             = "lead"
+body             = "body"
+chart_title      = "chart_title"
+unit             = "unit"
+content          = "content"
+implication_head = "implication_head"
+implication_body = "implication_body"
+left_head        = "left_head"
+left_body        = "left_body"
+center_head      = "center_head"
+center_body      = "center_body"
+right_head       = "right_head"
+right_body       = "right_body"
+pattern          = "pattern"
+memo             = "memo"
+footnote         = "footnote"
+source           = "source"
+
+[geometry]

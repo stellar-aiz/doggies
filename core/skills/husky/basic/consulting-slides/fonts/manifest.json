@@ -1,0 +1,31 @@
+{
+  "description": "Consulting Slides が同梱する第三者の素材。scripts/gen_sbom.py がこの表と実物のハッシュを突き合わせて SBOM に載せる（#2890）",
+  "assets": [
+    {
+      "name": "NotoSansCJKjp",
+      "version": "2.004",
+      "license": "OFL-1.1",
+      "license_file": "OFL_NotoSansCJK.txt",
+      "copyright": "© 2014-2021 Adobe (http://www.adobe.com/)",
+      "url": "https://github.com/notofonts/noto-cjk",
+      "files": {
+        "NotoSansCJKjp-Regular-subset.otf": "6d34bad307e0a0481eed24dffe96ff8c591e31dbf382d3f5c03502ea28686836",
+        "NotoSansCJKjp-Bold-subset.otf": "0e48163fccdd9e30127ac08bedb41eb132566cdca5584830c0244bc7dd41e8dc"
+      },
+      "license_sha256": "09fc9fd2219c9bfc0acced9c2aa285afb7dc554ad5fb41a30519c9f33ae03913"
+    },
+    {
+      "name": "Gelasio",
+      "version": "1.008",
+      "license": "OFL-1.1",
+      "license_file": "OFL_Gelasio.txt",
+      "copyright": "Copyright 2022 The Gelasio Project Authors (https://github.com/SorkinType/Gelasio)",
+      "url": "https://github.com/SorkinType/Gelasio",
+      "files": {
+        "Gelasio-Regular.ttf": "95c9886d324f5d9ced7132de78d3656ceca0ef23b569f9a3cba0720194a67032",
+        "Gelasio-Bold.ttf": "f640e9550ca84ca0b62ffad748b389a180d781015128b0887dbbbe27c3fc5f15"
+      },
+      "license_sha256": "92a43077648051e82bab440620283dfb16de5520f8b96c7db890cb69d79f6bb8"
+    }
+  ]
+}

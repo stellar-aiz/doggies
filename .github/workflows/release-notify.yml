@@ -1,0 +1,22 @@
+name: release notify
+
+# publish された GitHub Release を Slack へ通知する。
+#
+# トリガーは `published` だけにする。desktop-release.yml が v* タグの push で作るのは
+# **Draft** で、公開の判断は人が下す（README「配布と更新」）。`created` や `prereleased` を
+# 足すと Draft ができた時点で「リリースしました」が流れ、まだ誰も落とせない配布物を
+# 案内することになる。
+on:
+  release:
+    types: [published]
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      # 通知の実装（文面・アセット選別）は composite action 側に置いてある。
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/notify-slack-release
+        with:
+          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          slack-channel: ${{ vars.SLACK_CHANNEL_RELEASE }}

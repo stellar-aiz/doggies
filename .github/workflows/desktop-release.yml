@@ -1,0 +1,537 @@
+name: desktop release
+
+# v*タグの push でトリガーする（#953 grill 決定 #3）。macOS/Windows それぞれの
+# ランナー上で doggies core（#947, PyInstaller）をビルドし、Tauri の `resources` として
+# 組み込んだ上で tauri-action がバンドル・（secrets 設定時のみ）署名を行う。GitHub
+# Release 下書きの作成とアセットのアップロードは tauri-action には任せず、macOS 配布物の
+# 署名検証（#1726）を挟んでから gh CLI で行う。理由は後段の該当ステップのコメントを参照。
+#
+# macOS 署名用 secrets（APPLE_CERTIFICATE 等）は Developer ID 証明書取得まで env に
+# 配線しない（#994）。未設定の secrets は空文字列に解決されるが、GitHub Actions は
+# それでも env var を「空文字列として定義される」形でジョブに渡してしまい、
+# tauri-bundler の macOS 側 codesign 経路がこれを「証明書が指定された」と誤認して
+# `security import` を試み、空データの import が `SecKeychainItemImport` の
+# パラメータ検証で失敗する（実 v0.1.0 タグでの実機失敗で発覚。Windows 側の証明書
+# 処理は同じ空文字列ケースを正しく無視するため macOS 固有）。証明書取得後、
+# signingIdentity / hardenedRuntime の扱いとあわせて改めて配線する（#953）。
+#
+# tauri.conf.json の bundle.macOS.hardenedRuntime は false 固定にしている。
+# 元の理由は「PyInstaller onefile が実行時に一時展開する libpython*.dylib と、Tauri が
+# 事後再署名する sidecar 本体の Team ID 不一致で hardened runtime 下では起動に失敗する」
+# （PyInstaller 公式 feature-notes: macOS Binary Code Signing の既知問題）だった。
+# **#1657 の onedir 化でこの実行時展開そのものが消えた**ので、この理由は成立しなくなった
+# — dylib は .app 内の固定ツリーに実体として置かれ、bundle 全体の署名対象になる。
+# それでも false のままにしているのは、Developer ID 証明書が未取得で実署名の検証ができず、
+# hardened runtime を立てた状態が動くかを**確かめられない**ため（未検証。#1657 では
+# hardenedRuntime を触らず、ad-hoc 署名での動作確認だけを行った）。
+# signingIdentity と異なり hardenedRuntime には secrets 経由の env var オーバーライドが
+# 無いため、証明書取得後もこの値は自動では実署名向けに戻らない。Apple notarization は
+# hardened runtime の有効化を要求するので、証明書取得時に必ずここへ戻る必要がある。
+# stellar:debt(scope) hardenedRuntime: false は ad-hoc 署名専用の暫定値。upgrade: 証明書取得後、notarization 前に true へ倒して実機で起動確認する（onedir 化は #1657 で完了済み）。
+#
+# tauri.conf.json5 の bundle.windows.wix.language は ja-JP にしてある。**これはインストーラの
+# 表示言語をどうしたいかという好みの問題で、MSI が作れるかどうかの問題ではない**（#1727 で
+# そう決め直した）。利用者は社内の日本語話者なので、MSI の UI を日本語のままにしている。
+# en-US へ戻しても壊れないので、表示言語の方針が変われば自由に変えてよい。
+#
+# 【かつては制約だった（#1657）／もう制約ではない（#1725・#1727）】
+# MSI データベースの code page は WiX の locale 定義（`!(loc.TauriCodepage)`）から決まり、
+# 既定の en-US は 1252（西欧）になる。#1657 で sidecar を onedir 化した当時は同梱物に
+# 非 ASCII のファイル名（schnauzer の棚 21 件）があり、1252 に格納できず light.exe が
+# `error LGHT0311` で落ちたため、ja-JP（code page 932）が**唯一作れる選択**だった。
+# その 21 件は #1725 で ASCII 名へ改名され、#1727 で en-US ビルドを実機で通して確認済み
+# （2026-08-13 実測: https://github.com/stellar-aiz/doggies/actions/runs/31677264829 が
+# success。同 run はビルド直前に MSI ペイロードの非 ASCII 名を数えて 0 件だった —— 棚だけで
+# なく PortableGit の usr/ サブセット・Windows 向け wheel の data files も含めて 0）。
+#
+# 副作用: asset 名は `..._x64_ja-JP.msi` になる。Tauri の MSI 命名は
+# `{product}_{version}_{arch}_{language}.msi` で**言語トークンは常に入る**ため、en-US へ
+# 戻しても素の名前にはならず `..._x64_en-US.msi`（v0.6.1 以前と同じ）になるだけ。
+# NSIS 側（`..._x64-setup.exe`）は language の影響を受けない。
+# 値そのものの回帰は desktop/src/lib/doggies-bundled-core.test.ts が検知する。
+on:
+  push:
+    tags:
+      - "v*"
+      # dev-* は検証用ビルド（Windows 等の実機検証）。v* と同じ
+      # ビルド経路を通すが、Release は draft のまま昇格させない（本番 latest と混ぜない）。
+      # タグを打った ref のワークフロー定義で走るため、検証したいブランチ側にこの
+      # トリガが載っている必要がある。
+      - "dev-*"
+
+# 【concurrency を置かない（#1491 Phase 4）】
+# 他 5 ワークフローには concurrency + cancel-in-progress を入れたが、ここには入れない。
+# リリースビルドは途中で中断させない（半端に消えた run はドラフトも成果物も残さないため、
+# タグを打ち直す作業が発生する）。規約と cancel 条件の正本は ci.yml 冒頭コメント。
+jobs:
+  # macOS / Windows を使う理由: このジョブが作るものが配布物そのもので、ランナー OS = 配布対象 OS
+  #   である（PyInstaller も Tauri バンドラもクロスコンパイルできない）。ubuntu へ移すと成果物が
+  #   無くなるので、これは「高い選択」ではなく唯一の選択。
+  # 解消条件: doggies desktop の配布対象から当該 OS を外したとき（matrix から行を削る）。
+  #   Linux 版を出すことになったら行を足す側の変更になる。併記の規約は ci.yml 冒頭が正本（#1491）。
+  release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            bin: dist/doggies/doggies
+          - os: windows-latest
+            bin: dist/doggies/doggies.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # doggies core（browser/faster-whisper extras 抜き）をビルドする。
+      # desktop-sidecar-ci.yml（#947）の build ジョブと同じ手順。
+      - uses: astral-sh/setup-uv@v10.3.1
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --extra build
+      - run: uv run --no-sync python scripts/report_python_environment.py --extras build
+      # #1275: Windows sidecar に git-bash（PortableGit の usr/ サブセットのうち Bash tool が
+      # 触る閉包、17 パッケージ・約26MB。#2161）を同梱し、Bash tool 利用に git-bash の別途
+      # インストールを不要にする。詳細は
+      # desktop-sidecar-ci.yml の同名ステップのコメントを参照（同じ手順）。
+      - name: Fetch bundled git-bash (PortableGit, Windows only, #1275)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          choco install 7zip -y --no-progress
+          $tag = "v2.55.0.windows.3"
+          $asset = "PortableGit-2.55.0.3-64-bit.7z.exe"
+          Invoke-WebRequest -Uri "https://github.com/git-for-windows/git/releases/download/$tag/$asset" -OutFile portablegit.7z.exe
+          # #2129: 同梱集合は scripts/portable-git-bundle.txt が正本（SBOM 台帳の refresh も同じ
+          # ファイルを読む）。行頭 ! が exclude。7z の -i@ / -x@ はリストファイルを受けるので、
+          # 集合が閉包（#2161）まで細かくなってもコマンドライン長に当たらない。
+          $list = Get-Content scripts\portable-git-bundle.txt | Where-Object { $_.Trim() -and -not $_.StartsWith("#") }
+          $list | Where-Object { -not $_.StartsWith("!") } | ForEach-Object { $_ -replace "/", "\" } | Set-Content pg-include.txt
+          $list | Where-Object { $_.StartsWith("!") } | ForEach-Object { $_.Substring(1) -replace "/", "\" } | Set-Content pg-exclude.txt
+          & "C:\Program Files\7-Zip\7z.exe" x -y -o"vendor\portable-git" portablegit.7z.exe "-i@pg-include.txt" "-x@pg-exclude.txt"
+          Remove-Item portablegit.7z.exe, pg-include.txt, pg-exclude.txt
+      # Rust toolchain は Tauri ビルド（後段）と doggies-systap（次のステップ、Windows のみ）で
+      # 共用する。PyInstaller より前に systap を作る必要があるので、ここでまとめて用意する。
+      - uses: dtolnay/rust-toolchain@stable
+      # systap の workspace はここには足さない。このワークフローは v* タグでしか走らず、
+      # タグ ref のキャッシュは他のタグから読めない（= 保存しても当たらない）。
+      # systap のキャッシュが効くのは PR / main で回る rust-ci.yml の側。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      # #1478: システム音声キャプチャ（WASAPI loopback）の Rust CLI。macOS の
+      # swift/doggies-systap と同じ役割の Windows 実体で、PyInstaller が vendor/ から
+      # 同梱する（scripts/doggies-desktop.spec）。
+      - name: Build doggies-systap (WASAPI loopback CLI, Windows only, #1478)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path rust/doggies-systap/Cargo.toml
+          New-Item -ItemType Directory -Force -Path vendor\doggies-systap | Out-Null
+          Copy-Item rust\doggies-systap\target\release\doggies-systap.exe vendor\doggies-systap\
+      # #2119: Windows の office shim（rhodopsin）の起動口（拡張子なしの名前に .exe しか補わない
+      # CreateProcess から見えるのは exe だけ）。PyInstaller が vendor/ から同梱する。
+      - name: Build doggies-shim (office shim launcher, Windows only, #2119)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path rust/doggies-shim/Cargo.toml
+          New-Item -ItemType Directory -Force -Path vendor\doggies-shim | Out-Null
+          Copy-Item rust\doggies-shim\target\release\doggies-shim.exe vendor\doggies-shim\
+      # #2900: 同梱 rhodopsin（PPTX → PNG）。rust/doggies-rhodopsin が上流を固定 rev で依存する wrapper で、
+      # systap / shim と同じ 3 点セット（CI が vendor/ へ → spec が同梱 → ランタイムが frozen 解決）。
+      # macOS / Windows の両方で走る初めての crate。Rust toolchain は上の step で両 OS に入っている。
+      - name: Build rhodopsin (PPTX renderer, both OS, #2900)
+        shell: bash
+        run: |
+          cargo build --release --locked --manifest-path rust/doggies-rhodopsin/Cargo.toml
+          ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
+          mkdir -p vendor/rhodopsin
+          cp "rust/doggies-rhodopsin/target/release/rhodopsin$ext" vendor/rhodopsin/
+          "vendor/rhodopsin/rhodopsin$ext" --version
+      # #1557: 保存済み音声のファイル転写（shepherd ingest）が使う SpeechAnalyzer CLI。
+      # macOS 26+ が必要で、macos-latest は macOS 26（Arm64）。PyInstaller が vendor/ から
+      # 同梱する（scripts/doggies-desktop.spec）。`make speech` は macOS 26 未満だと何も
+      # 作らずに成功するので、続く cp が「無いものをコピーできない」で落ちる＝ランナー
+      # イメージが古くなったら静かに欠落せずここで気づける。
+      - name: Build doggies-speech (SpeechAnalyzer CLI, macOS only, #1557)
+        if: matrix.os == 'macos-latest'
+        run: |
+          sw_vers
+          make speech
+          mkdir -p vendor/doggies-speech
+          cp -R swift/doggies-speech/.build/release/doggies-speech.app vendor/doggies-speech/
+      - run: uv run --no-sync pyinstaller --distpath dist --workpath build scripts/doggies-desktop.spec
+      - run: uv run --no-sync python scripts/report_python_environment.py --extras build --sbom build/sbom.cdx.json
+      - name: Smoke test (--help)
+        shell: bash
+        run: ${{ matrix.bin }} --help
+
+      # #2076: `src/doggies` 自身の同梱データ（`_prompts/**.md`）を frozen バイナリ側から確認する。
+      # PyInstaller は Python 以外のパッケージ同梱物を自動収集せず、`src/` を直接読む dev 経路では
+      # 露見しないため、宣言を落とすと**配布ビルドでだけ**議事録生成が `FileNotFoundError` で死ぬ
+      # （2026-09-11 に ja-JP Windows 実機で観測）。spec の宣言が実ファイルを網羅しているかは
+      # tests/test_bundle_package_data.py が見る。ここは「宣言どおりに成果物へ入ったか」を見る
+      # （hook や excludes の相互作用で collect が効かない場合を捕まえる。#2076 意思決定 #3）。
+      # ランタイムと同じ loader（prompts._load）を通すので、パス解決の差異ごと検査できる。
+      - name: Smoke test (bundled prompt templates, #2076)
+        shell: bash
+        run: |
+          cat > smoke_prompts.py <<'EOF'
+          from importlib import resources
+
+          from doggies.domain.shepherd import prompts
+
+
+          def walk(node, prefix=""):
+              for child in node.iterdir():
+                  name = f"{prefix}{child.name}"
+                  if child.is_dir():
+                      yield from walk(child, f"{name}/")
+                  elif child.name.endswith(".md") and child.name != "README.md":
+                      yield name
+
+
+          names = sorted(walk(resources.files("doggies.domain.shepherd").joinpath("_prompts")))
+          assert names, "no bundled prompt templates (spec datas dropped them)"
+          for name in names:
+              assert prompts._load(name).strip(), f"empty bundled template: {name}"
+          print("bundled prompt templates:", len(names), names)
+          EOF
+          ${{ matrix.bin }} tool exec --python smoke_prompts.py
+
+      # #1478: 同梱物の存在を frozen バイナリ側から確認する。spec の同梱分岐は
+      # vendor/ が無ければ静かにスキップする設計なので、ビルドが緑でも中身が欠けうる。
+      # ランタイムが実際に引くパス（systap_binary_path）で assert して、その穴を塞ぐ。
+      - name: Smoke test (bundled doggies-systap, Windows only, #1478)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          cat > smoke_systap.py <<'EOF'
+          from doggies.models.whisper import systap_binary_path
+
+          path = systap_binary_path()
+          assert path.is_file(), f"bundled doggies-systap missing: {path}"
+          print("bundled doggies-systap:", path)
+          EOF
+          ${{ matrix.bin }} tool exec --python smoke_systap.py
+      # #2900: 同梱 rhodopsin を frozen バイナリ側から確認し、office の shim 経由で**実際に日本語を描かせる**。
+      # spec の同梱分岐は vendor/ が無ければ静かにスキップするので、存在だけでなく描画まで見る
+      # （同梱の漏れは build を赤にしないため）。フォントは同梱の Noto Sans JP だけ（--no-system-fonts）。
+      - name: Smoke test (rhodopsin shim renders a Japanese slide, #2900)
+        shell: bash
+        run: |
+          cat > smoke_rhodopsin.py <<'EOF'
+          from doggies.services import husky_office as office
+          from doggies.services import husky_rhodopsin as rhodopsin
+
+          assert rhodopsin.rhodopsin_supplied(), f"rhodopsin を供給できない: {rhodopsin.rhodopsin_missing_reason()}"
+          shims = office.ensure_office_shims()
+          shim = office.find_office_tool(office.RHODOPSIN)
+          assert shim is not None and shim in shims, f"shim が置かれていない: {shims}"
+          # 描画プローブが shim 経由で同梱 Noto Sans JP だけの日本語 1 枚を実際に描く。
+          probe = rhodopsin.probe_rhodopsin_render(use_cache=False)
+          assert probe["state"] == office.PROBE_OK, probe
+          print("rhodopsin shim:", shim, "->", rhodopsin.rhodopsin_version_text())
+          EOF
+          ${{ matrix.bin }} tool exec --python smoke_rhodopsin.py
+      # #3637: 同梱 Codex CLI（codex_cli_bin）を frozen バイナリから SDK と同じ入口で解決し、--version を
+      # metadata の版と照合する。配布物のコピーから metadata / CLI / 付随資源を外して落ちることも確かめる。
+      # 資格情報は使わない。CI と release で同じスクリプトを呼ぶ（scripts/smoke-codex-runtime.sh）。
+      - name: Smoke test (bundled Codex CLI runtime, #3637)
+        shell: bash
+        run: bash scripts/smoke-codex-runtime.sh ${{ matrix.bin }}
+      # #1557: 同梱物の存在を frozen バイナリ側から確認する（systap と同じ理由: spec の
+      # 同梱分岐は vendor/ が無ければ静かにスキップするので、ビルドが緑でも中身が欠けうる）。
+      - name: Smoke test (bundled doggies-speech, macOS only, #1557)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          cat > smoke_speech.py <<'EOF'
+          from doggies.services.speech_analyzer import find_binary
+
+          path = find_binary()
+          assert path is not None, "bundled doggies-speech missing"
+          print("bundled doggies-speech:", path)
+          EOF
+          ${{ matrix.bin }} tool exec --python smoke_speech.py
+      # tauri.conf.json の resources が要求する置き場（#1657 で onefile → onedir）。
+      # externalBin 時代の target triple 付き命名は resources には無いので、ツリーごと置く。
+      - name: Place bundled doggies core (onedir tree) for Tauri resources
+        shell: bash
+        run: |
+          mkdir -p desktop/src-tauri/binaries
+          cp -R dist/doggies desktop/src-tauri/binaries/doggies
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26.13.1"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+        working-directory: desktop
+
+      # 【dev-* だけ別アイデンティティ + DEV アイコンにする】
+      # dev ビルドは本番と同じ version で出るため、同一 productName/identifier だと
+      # 本番アプリを上書きし、利用者が使用中の実アプリを未検証ビルドで潰す。加えて
+      # WebView storage が identifier 単位で共有される（docs/history/20260729_desktop-ui-uat-evidence.md 記載の既知の罠）。
+      # そこで dev-* に限り productName / identifier / window title を分離し、事前生成した
+      # DEV バッジ入りアイコン（icons-dev/）を icons/ へ被せる。本番 v* は一切不変。
+      # bash は Windows ランナーにも git-bash 経由で存在する。sed は 3 行の固定置換のみ。
+      - name: Apply dev identity and icon (dev-* only)
+        if: startsWith(github.ref_name, 'dev-')
+        shell: bash
+        working-directory: desktop/src-tauri
+        run: |
+          echo "DOGGIES_BUILD_CHANNEL=development" >> "$GITHUB_ENV"
+          # tauri.conf.json5 の icon list に載る desktop 用アセットだけ被せる（mobile は不要）
+          cp -f icons-dev/32x32.png icons-dev/128x128.png icons-dev/128x128@2x.png \
+                icons-dev/icon.icns icons-dev/icon.ico icons/
+          # macOS 26+ の Assets.car も同じ DEV artwork から生成する（#1078）。
+          cp -f icons-dev/artwork.png icons/Icon.icon/Assets/artwork.png
+          sed -i.bak 's/"productName": "doggies-desktop"/"productName": "doggies-desktop-dev"/' tauri.conf.json5
+          sed -i.bak 's#"identifier": "com.stellar-aiz.doggies"#"identifier": "com.stellar-aiz.doggies.dev"#' tauri.conf.json5
+          sed -i.bak 's/"title": "doggies"/"title": "doggies (DEV)"/' tauri.conf.json5
+          rm -f tauri.conf.json5.bak
+          echo "dev identity applied:"; grep -E '"productName"|"identifier"|"title"' tauri.conf.json5
+
+      # 【ビルドと Release 作成を分けている理由（#1726）】
+      # tauri-action に release 系入力（tagName / releaseName / releaseDraft / prerelease）を
+      # 渡すと、同一ステップ内で「ビルド → 署名 → Draft Release 作成 → アセット
+      # アップロード」まで一気に走る。そこへ署名検証を後付けすると Draft Release は
+      # 既に作られた後になり、「壊れた配布物を Release に載せない」ゲートにならない。
+      # そこで tauri-action にはビルドだけさせ（release 系入力を渡さなければ
+      # `No releaseId or tagName provided, skipping all uploads...` で作成・アップロードを
+      # 完全にスキップし、artifactPaths 出力だけを残す）、検証を挟んでから gh CLI で
+      # Release を作る。検証したバイナリと配布するバイナリが同一実体であることが要点で、
+      # 「検証用に再ビルドする」案は dmg 化が bit-for-bit 再現しないため採れない。
+      # commit SHA に固定する（#2917）。Windows 署名の証明書とパスワードを env で渡すので、上流が
+      # タグを動かしても別のコードに渡らないようにする。固定先は固定時点の v0 と同じ commit。
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
+        id: build
+        env:
+          # Windows 署名（未設定ならビルドは未署名のまま成功する。#994 の macOS 側の
+          # ような空文字列誤認は Windows 側の証明書処理では発生しないため維持する）。
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        with:
+          projectPath: desktop
+
+      # 成果物を Release の asset 名で staging ディレクトリへ集める。3 つの役割がある。
+      #
+      # 1. **空成果物を落とす**: release 系入力を渡さない tauri-action は成果物 0 個でも
+      #    エラーにせず成功で返る（渡していた頃は `No artifacts were found.` で落ちた）。
+      #    ここで assert しないと、ビルドが何も作らないまま後続の検証もゲートを素通りする。
+      # 2. **`.app` → `.app.tar.gz` の読み替え**: artifactPaths の出力は tauri-action 内部の
+      #    `.app` → `.app.tar.gz` 変換より前に確定するため、出力に載る `.app` パスの実体は
+      #    末尾に `.tar.gz` が付いたものになる（この変換は release 系入力の有無に
+      #    関係なく常に走る）。
+      # 3. **asset 名の維持**: `gh release upload` は asset 名をファイル名から取るが、
+      #    tauri-action の命名は `.app.tar.gz` / `.app.tar.gz.sig` だけ basename ではなく
+      #    `<name>_<arch><ext>` を使う（実績: `doggies-desktop_aarch64.app.tar.gz`）。
+      #    素朴に上げると arch が落ちて将来 x86_64 レグを足したとき衝突するので、
+      #    upstream と同じ名前へ改名してから上げる。
+      #
+      # JSON 解析に node を使うのは、Windows 側の artifactPaths がバックスラッシュ escape を
+      # 含み bash の文字列操作では壊しやすいため（jq の両ランナー常在も前提にしたくない）。
+      # 直前の setup-node で node は両 OS にある。staging 先を workspace 相対の
+      # `release-assets/` にするのは、(a) rename が同一ボリューム内で完結し、(b) 後続の
+      # bash glob が Windows でも壊れないため（`$GITHUB_WORKSPACE` は Windows では
+      # `D:\a\...` なので、絶対パスで組むと glob のバックスラッシュが escape 扱いになる）。
+      - name: Stage release assets (#1726)
+        id: stage
+        shell: bash
+        env:
+          ARTIFACT_PATHS: ${{ steps.build.outputs.artifactPaths }}
+          STAGE: release-assets
+        run: |
+          cat > stage_release_assets.mjs <<'EOF'
+          import fs from 'node:fs';
+          import path from 'node:path';
+
+          const paths = JSON.parse(process.env.ARTIFACT_PATHS || '[]');
+          if (paths.length === 0) {
+            throw new Error('tauri-action produced no artifacts');
+          }
+          const stage = process.env.STAGE;
+          fs.mkdirSync(stage, { recursive: true });
+          // tauri-action の getAssetName / build.ts と同じ arch 表記に合わせる。
+          // upstream の parseAsset はパス中の target triple を優先し、無いときだけ
+          // process.arch に落ちる。ここが等価なのは tauri-action へ `--target` を
+          // 渡していないからで、将来渡すなら triple 判定も移植すること。
+          const arch = process.arch === 'arm64' ? 'aarch64' : 'x64';
+          for (let src of paths) {
+            if (src.endsWith('.app')) src += '.tar.gz';
+            let name = path.basename(src);
+            for (const ext of ['.app.tar.gz.sig', '.app.tar.gz']) {
+              if (src.endsWith(ext)) {
+                name = `${path.basename(src, ext)}_${arch}${ext}`;
+                break;
+              }
+            }
+            // dev-* は全ビルドが同一 version で名前衝突するため、commit 時刻を焼いて一意化する
+            // （DEV_STAMP は下の bash が commit 時刻 UTC から与える。本番 v* では未設定）。
+            // productName+version プレフィックスだけ差し替え、arch/type サフィックスは保持する。
+            const devStamp = process.env.DEV_STAMP;
+            if (devStamp) {
+              name = name.replace(/^doggies-desktop-dev_(\d+\.\d+\.\d+_)?/, `doggies-dev-${devStamp}-`);
+            }
+            if (!fs.existsSync(src)) throw new Error(`missing artifact: ${src}`);
+            fs.renameSync(src, path.join(stage, name));
+            console.log(`${name} <- ${src}`);
+          }
+          EOF
+          # dev-* のみ: commit 時刻(JST)を asset 名に焼く用のスタンプを渡す。両 OS レグで
+          # 同一 commit を指すため値が一致する（build 時刻だとレグ間でズレる）。日本の利用者が
+          # 見るので TZ は Asia/Tokyo（UTC だと直感に反する）。
+          if [[ "$GITHUB_REF_NAME" == dev-* ]]; then
+            export DEV_STAMP="$(TZ=Asia/Tokyo git show -s --date=format-local:%Y%m%d-%H%M%S --format=%cd HEAD)"
+            echo "dev asset stamp (JST): $DEV_STAMP"
+          fi
+          node stage_release_assets.mjs
+          rm stage_release_assets.mjs
+          echo "dir=$STAGE" >> "$GITHUB_OUTPUT"
+
+      # 【GPL / LGPL の Corresponding Source を同じ Release に置く（#2096）】
+      # GPL v3 §6(d) は「object code と同じ場所から、同じ条件でソースを提供する」ことを許す。
+      # 同梱している MSYS2 ユーザーランド（Windows 版の bash tool 実行基盤）は GPL / LGPL
+      # なので、**配っている版そのもの**の source tarball を資産として並べる。
+      #
+      # 取得元と sha256 は scripts/portable-git-inventory.json が正本で、ここは台帳を読んで
+      # 取り、照合し、tar に詰めるだけ（どれを配るかをこの step が決めない）。**sha256 が
+      # 1 つでも合わなければ落とす** —— 配っている版と違うソースを配るのは提供したことに
+      # ならないし、黙って続けると NOTICE の記載と資産が食い違う。
+      #
+      # macOS レッグだけで作る。中身は OS に依らないので 2 レッグで作ると同じものを 2 回
+      # 上げることになる（約 292MB）。同梱物が Windows 専用であることとは無関係で、
+      # 「誰がその Release に置くか」の話である。
+      - name: Stage GPL corresponding sources (#2096)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        env:
+          STAGE: ${{ steps.stage.outputs.dir }}
+        run: |
+          set -euo pipefail
+          # **何を配るかはここでは決めない。** 告知を書いたのと同じコードに訊く（資産名も
+          # 対象も版も 1 か所から出る）。ここで台帳を読み直したり tag から版を剥がしたりすると、
+          # NOTICE の記載と資産が静かに食い違う。
+          uv run --no-sync python scripts/gen_sbom.py --corresponding-sources > sources.tsv
+          asset="$(awk -F'\t' '$1 == "asset" { print $2 }' sources.tsv)"
+          work="corresponding-sources/${asset%.tar}"
+          mkdir -p "$work"
+
+          count=0
+          while IFS=$'\t' read -r kind url sha; do
+            [ "$kind" = "source" ] || continue
+            name="$(basename "$url")"
+            echo "取得: $url"
+            curl -fsSL --retry 3 -o "$work/$name" "$url"
+            actual="$(shasum -a 256 "$work/$name" | cut -d' ' -f1)"
+            if [ "$actual" != "$sha" ]; then
+              echo "::error::$name の sha256 が台帳と一致しない（台帳 $sha / 実物 $actual）。配っている版と違うソースを配るのは提供にならない" >&2
+              exit 1
+            fi
+            count=$((count + 1))
+          done < sources.tsv
+          if [ "$count" -eq 0 ]; then
+            echo "::error::GPL / LGPL のソースが 1 件も無い（告知は提供を約束している。台帳が壊れた疑い）" >&2
+            exit 1
+          fi
+
+          tar -cf "$STAGE/$asset" -C corresponding-sources "${asset%.tar}"
+          rm -rf corresponding-sources sources.tsv
+          echo "corresponding sources: ${count} 件"
+          ls -l "$STAGE/$asset"
+
+      # 【SBOM を単体資産として Draft Release に載せる（#2188）】
+      # PyInstaller ビルド時に spec が焼き込んだ SBOM（build/sbom.cdx.json、#2052）は
+      # インストーラの中（Contents/Resources/doggies-core/_internal/sbom.cdx.json 等）
+      # にしか入っておらず、情シスは配布物を展開せずに SBOM だけを取れなかった
+      # （v0.12.1 では人手で埋め込みの実物を資産に追加していた）。埋め込みと提出物が
+      # 同一実体であることを機械で保証するため、焼き込んだ実物をそのままコピーする
+      # （作り直さない）。
+      #
+      # macOS レッグだけで作る。SBOM は platform 非依存で、fat / slim も Python 集合は
+      # 同一（直前の Stage GPL corresponding sources と同じ理由）。
+      #
+      # 資産名の version は tauri.conf.json5 から直接読む——他の資産（dmg / msi / setup.exe）
+      # の版もここから来ている（tauri-action が productName+version で命名する）ため、
+      # 同じ出所に揃える。#2096 の corresponding-sources 資産は gen_sbom.py
+      # --corresponding-sources 経由で src/doggies/__init__.py の __version__ から取っており
+      # 出所が異なる（通常同値だが独立して管理された値）。
+      - name: Stage SBOM asset (#2188)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        env:
+          STAGE: ${{ steps.stage.outputs.dir }}
+        run: |
+          set -euo pipefail
+          version="$(grep -m1 '"version"' desktop/src-tauri/tauri.conf.json5 | sed -E 's/.*"version": *"([^"]+)".*/\1/')"
+          if [ -z "$version" ]; then
+            echo "::error::desktop/src-tauri/tauri.conf.json5 から version を取れなかった" >&2
+            exit 1
+          fi
+          asset="doggies-desktop-${version}-sbom.cdx.json"
+          cp build/sbom.cdx.json "$STAGE/$asset"
+          ls -l "$STAGE/$asset"
+
+      # 【Draft Release を作る前に封印を検証する（#1726）】
+      # v0.7.0 の実機失敗（2026-08-12）は、DMG 化で日本語ファイル名が NFD へ正規化され
+      # NFC で封印された CodeResources と食い違い「アプリが壊れています」になったもので、
+      # ビルドと署名は緑のまま CI を素通りして Draft Release まで届いた。ここが落ちれば
+      # 後続ステップは走らないので Draft Release も asset も作られない。検証の対象は
+      # ビルド中間物ではなく staging 済みの配布実体そのもの（機構は同スクリプト冒頭）。
+      - name: Verify macOS code signature and privacy keys before release (#1726, #2190)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          scripts/verify-macos-signature.sh \
+            "${{ steps.stage.outputs.dir }}"/*.dmg \
+            "${{ steps.stage.outputs.dir }}"/*.app.tar.gz
+
+      # tauri-action が内部でやっていた Draft Release 作成とアップロードを gh CLI で
+      # 明示的に再現する。macOS / Windows の 2 レグが同じタグに対して並行で来るので、
+      # 作成は get-or-create にし、競合（先に相手が作った）は view で吸収する。
+      # タグ名は env 経由で渡す（`run:` へ直接展開すると script injection の経路になる。
+      # タグを打てるのは push 権限者だけなので実リスクは低いが、actionlint はこの型を
+      # 検出しないので構造で塞ぐ）。
+      - name: Create draft release and upload assets (#1726)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          STAGE_DIR: ${{ steps.stage.outputs.dir }}
+        run: |
+          # dev-* は検証用。タイトルで本番と区別し、notes に検証ビルドである旨を残す。
+          # draft は v*/dev-* とも共通（本番 latest への昇格は publish 操作で人が行う）。
+          case "$TAG" in
+            dev-*) TITLE="doggies desktop $TAG（検証ビルド / not for distribution）"
+                   NOTES="実機検証用の dev ビルド。本番配布物ではない。" ;;
+            *)     TITLE="doggies desktop $TAG"
+                   NOTES="" ;;
+          esac
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --draft \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              || gh release view "$TAG" >/dev/null
+          fi
+          # GitHub は draft release の tag_name 一意性を強制しない（tauri-action の
+          # create-release.ts が「draft はタグで引けないので全 release を列挙して探す」
+          # と書いているのと同じ理由。同ファイルの dev 版には「updateRelease は draft の
+          # タグを変えて duplicate releases を作る」というコメントもある）。そのため
+          # 2 レグが同時に view を空振りすると create が両方成功し、Draft が 2 つに割れて
+          # macOS 資産だけの draft と Windows 資産だけの draft になる。create の失敗では
+          # 検出できないので、作成後に実数を数えて落とす。単一 publish job へ集約して
+          # 競合を構造的に消す案は #1741。
+          drafts=$(gh release list --limit 100 --json tagName,isDraft \
+            --jq '[.[] | select(.tagName == env.TAG and .isDraft)] | length')
+          if [ "$drafts" -gt 1 ]; then
+            echo "::error::tag $TAG の draft release が ${drafts} 件ある。matrix 競合で分裂した可能性が高い（#1741）" >&2
+            exit 1
+          fi
+          gh release upload "$TAG" "$STAGE_DIR"/* --clobber

@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "doggies plugin manifest",
+  "description": "doggies plugin の宣言（repo の .doggies-plugin/manifest.json。#3274）。Claude Code 向けの .claude-plugin/ と同じ repo に並べて置ける。#2310 v2-2 の形で、plugin は既存の犬（当面 husky）のおすすめ操作（skills）を family ごとに足す。未知のキーはどの階層でも拒否する。plugin_api の版の構成要素で、キーの削除・意味の変更で requires.plugin_api を上げる。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "version", "requires"],
+  "properties": {
+    "name": {
+      "description": "plugin の名前。置き場のディレクトリ名（~/.doggies/plugins/<name>/）と、LLM に見える skill の名前空間（<name>:<leaf>）になる。Claude Code の plugin 名と同じく - を使える（#3274）。",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*$"
+    },
+    "version": {
+      "description": "plugin 自身の版。",
+      "type": "string",
+      "minLength": 1
+    },
+    "requires": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["doggies", "plugin_api"],
+      "properties": {
+        "doggies": {
+          "description": "要求する doggies 本体の版（PEP 440 の specifier。例: \">=0.16\"）。",
+          "type": "string",
+          "minLength": 1
+        },
+        "plugin_api": {
+          "description": "宣言の版。この本体は 3 だけを読む（2 は repo root の plugin.json の形、1 は plugin = 追加の犬の v1 で、どちらも受け付けない）。",
+          "const": 3
+        }
+      }
+    },
+    "families": {
+      "description": "skill のまとまり（#3274）。family ごとに skill のディレクトリ（直下 1 段の葉）を宣言し、desktop の husky のおすすめ操作では family が 1 つの折りたたみグループになる。family は skill の呼び名に入らない（LLM には <name>:<leaf> で見える）。family をまたいで同じ名前の葉は置けない（本体が checkout で検査する）。",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/family" }
+    },
+    "tools": {
+      "description": "host で動かす道具（#2310 v2-6 D16、#2440）。plugin が実体（run の .py）を持ち、LLM には doggies tool <name>:<tool> で見える。core は道具を実装しない。動かす側は #2441。名前は skill の葉と同じ字種。",
+      "type": "object",
+      "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" },
+      "additionalProperties": { "$ref": "#/$defs/tool" }
+    },
+    "actions": {
+      "description": "人が desktop から host 道具を動かす入口（#2716）。面ごとの配列で、当面 project_settings（プロジェクト設定）だけ。desktop は宣言どおりにフォームを組み、plugin 名・道具名・引数の意味を知らない。suggestions（犬に頼む）・tools（犬が呼ぶ）と並ぶ 3 つ目の語で、人が押す。",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "project_settings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/action" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "relative_path": {
+      "description": "plugin root からの相対パス。絶対パスと .. を含むものは受け付けない。",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!.*\\.\\.)"
+    },
+    "tool": {
+      "description": "道具 1 つ。run は plugin root からの相対パスで、.py で終わる実在のファイル（実在は本体が checkout で検査する）。run 以外のキーは今は無い（将来「どこで動かすか」を足す余地のため object）。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run"],
+      "properties": {
+        "run": { "$ref": "#/$defs/relative_path", "pattern": "\\.py$" }
+      }
+    },
+    "action": {
+      "description": "人が押す入口 1 つ。run は tools の名前（実在は本体が照合する）。input は利用者が打つ文字列 1 つで、run の引数として渡る。grant は「同じ入力を引数の先頭にした事前許可」の提案で、prefix は input.name を指す。許可は desktop がダイアログで承認してから書く（自動では書かない）。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "run", "input"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "hint": { "type": "string" },
+        "run": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" },
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "label"],
+          "properties": {
+            "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+            "label": { "type": "string", "minLength": 1 },
+            "placeholder": { "type": "string" }
+          }
+        },
+        "grant": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tools", "prefix"],
+          "properties": {
+            "tools": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" }
+            },
+            "prefix": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+          }
+        }
+      }
+    },
+    "family": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "skills"],
+      "properties": {
+        "name": {
+          "description": "family の名前（plugin の中で一意。本体が照合する）。",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$"
+        },
+        "title": { "description": "desktop のグループの見出し。省けば name。", "type": "string", "minLength": 1 },
+        "skills": {
+          "description": "skill の葉を並べたディレクトリ（plugin root からの相対パス）。葉は <skills>/<leaf>/SKILL.md の 1 段。",
+          "$ref": "#/$defs/relative_path"
+        },
+        "cards": {
+          "description": "おすすめ操作に並べる skill。省けば、この family の葉がすべて、葉の名前を題・SKILL.md の description を説明にしたカードになる。書けば、書いた skill だけが書いた順に並ぶ。",
+          "type": "array",
+          "items": { "$ref": "#/$defs/card" }
+        }
+      }
+    },
+    "card": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skill"],
+      "properties": {
+        "skill": {
+          "description": "この family の葉の名前（実在は本体が checkout で照合する）。husky の turn を始める発話 /<plugin の name>:<skill> は本体が組み立てる。",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+        },
+        "title": { "description": "カードの題。省けば skill の名前。", "type": "string", "minLength": 1 },
+        "hint": { "description": "カードの説明。省けば SKILL.md の description。", "type": "string" },
+        "launcher": {
+          "description": "desktop の起動カード。type 無指定は basic。files は project 相対の指定フォルダから完全一致の Markdown を探す。question と placeholder は独立に省略できる。新契約を利用する Plugin は requires.doggies の下限に対応版を指定する。",
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "allOf": [
+            { "if": { "properties": { "type": { "const": "files" } }, "required": ["type"] }, "then": { "required": ["files"] } },
+            { "if": { "properties": { "type": { "const": "basic" } }, "required": ["type"] }, "then": { "not": { "required": ["files"] } } },
+            { "if": { "required": ["files"] }, "then": { "properties": { "type": { "const": "files" } }, "required": ["type"] } }
+          ],
+          "properties": {
+            "question": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "placeholder": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "type": { "enum": ["basic", "files"] },
+            "files": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["folder", "filename", "scope", "selectionRequired"],
+              "properties": {
+                "folder": { "type": "string", "pattern": "^[^./\\\\][^/\\\\]*(/[^./\\\\][^/\\\\]*)*$" },
+                "filename": { "type": "string", "pattern": "^[^./\\\\][^/\\\\]*\\.md$" },
+                "scope": { "enum": ["direct", "children"] },
+                "selectionRequired": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+### 議事録が檻の中で落ちる（confined post-meeting）
+- `post_meeting_minutes_failed` の `error` が `confined プロセスを起動できませんでした:` で始まる → **檻を起動できず、議事録の子を起動していない**（方式の指定ミス・ログインを子に渡す準備の失敗など。続く文が理由）。OS を問わず通常プロセスへ降格しない（#3352）。#3352 より前の Windows の run は、ここで「confined 実行が使えないため通常プロセスで議事録を生成します」の警告を出して降格していた。
+- `post_meeting_minutes_failed` の `error` が `confined プロセスでの議事録生成が失敗しました（exit N）` で始まる → **子が失敗理由を sidecar に書けずに死んだ**（未捕捉例外・子の起動失敗等）。同じメッセージの `--- confined 子の stderr（末尾）---` 以降が真因（#2078）。
+- `confined_stderr`（`level="error"`）→ confined 子が非 0 終了した run に立つ。`payload.stderr_tail` が stderr 末尾、`payload.returncode` が exit code、`payload.log` が全行の置き場（`confined-stderr.log`）。`stderr_tail` が `(stderr は空でした)` なら**子は何も言わずに死んだ**＝起動自体の失敗を疑う（檻の設定・バンドル同梱物の欠落）。
+- `confined-stderr.log` / `stderr_tail` に `[doggies] stdio_missing: stdout`（または `stderr`）→ **子に標準出力（または標準エラー）が渡っていなかった**（Windows の配布ビルド。#2348）。entrypoint では落ちなくなったが、その stream への出力は失われ、**後続の処理は失敗し得る**（議事録ができていなければ、同じ run の別のイベントに真因がある）。one-shot の confined 子は #2348 で直したので、今これが出るのは別の起動経路（常駐 worker の #2099）を疑う。`File "_doggies_entrypoint.py"` の `AttributeError: 'NoneType' object has no attribute 'reconfigure'` は同じ原因の**修正前の**出方。この 1 行は stderr に書くので、**stderr まで渡っていなかった子では残らない**（その場合 `stderr_tail` は `(stderr は空でした)`）。
+- 子の RunLog（`run_kind: post-meeting-minutes`）は**親とは別ディレクトリ**で、そもそも生成されないこともある。親の run にこの 2 つが無いか先に確かめる。

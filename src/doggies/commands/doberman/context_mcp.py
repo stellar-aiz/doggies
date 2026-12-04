@@ -1,0 +1,382 @@
+"""One Doberman-owned MCP tool set for Claude in-process and Codex stdio.
+
+``usecase`` reads, saves and deletes usecase definitions (#3537, ``usecase_files``) and declines the candidates
+and reviews that ``patrol --all`` found (#3551, #3559).
+
+The first result of ``maintenance`` and ``usecase`` in one tool set carries the procedure for that work
+(``procedures``, #3714); the event ``context_procedure_sent`` names which one.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from jsonschema import Draft202012Validator
+
+from doggies.commands.doberman import (
+    context_files,
+    context_proposals,
+    maintenance_files,
+    minutes_ledger,
+    procedures,
+    usecase_files,
+)
+from doggies.commands.doberman.maintenance import TARGET_DIRS
+from doggies.commands.work.find import KINDS, find_work_candidates
+from doggies.domain.doberman import usecase_index as usecase
+from doggies.domain.doberman.track import CANDIDATE_ID
+from doggies.services.project_memory import ProjectMemory, tool_schema, usage
+from doggies.services.llm.ports import InProcessTool
+from doggies.services.runlog import RunLog, current_runlog
+
+CONTEXT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "command": {"type": "string", "enum": ["read", "write", "propose", "no_change"]},
+        "path": {"type": "string", "enum": ["charter.md", "stakeholders.md"]},
+        "expected": {"type": "string"},
+        "text": {"type": "string"},
+    },
+    "required": ["command"],
+    "if": {"properties": {"command": {"const": "no_change"}}},
+    "then": {"maxProperties": 1},
+    "else": {"required": ["path"]},
+    "additionalProperties": False,
+}
+MEMORY_SCHEMA = tool_schema(writable=True)
+USECASE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "command": {"type": "string", "enum": list(usecase_files.COMMANDS)},
+        "name": {"type": "string", "pattern": f"^{usecase.NAME.pattern}$"},
+        "expected": {"type": "string"},
+        "description": usecase.SCHEMA["properties"]["description"],
+        "find": usecase.SCHEMA["properties"]["find"],
+        "guide": {"type": "string", "maxLength": usecase.MAX_GUIDE_CHARS},
+        "candidate": {"type": "string", "pattern": f"^{CANDIDATE_ID.pattern}$"},
+    },
+    # decline は name を取らない。命令ごとの必須は ``_required`` が見る（#3551）
+    "required": ["command"],
+    "additionalProperties": False,
+}
+MAINTENANCE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "command": {"type": "string", "enum": ["read", "save"]},
+        "target": {"type": "string", "enum": list(TARGET_DIRS)},
+        "expected": {"type": "string"},
+        "organize": {"enum": [None, "month"]},
+        "folders": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}, "description": {"type": "string"}},
+                "required": ["name", "description"],
+                "additionalProperties": False,
+            },
+        },
+        "criteria": {"type": "string"},
+    },
+    "required": ["command", "target"],
+    "additionalProperties": False,
+    "if": {"properties": {"command": {"const": "save"}}},
+    "then": {"required": ["expected", "organize", "folders", "criteria"]},
+    "else": {"maxProperties": 2},
+}
+_MAINTENANCE_INPUT = Draft202012Validator(MAINTENANCE_SCHEMA)
+_MAINTENANCE_DESCRIPTION = (
+    "議事録（minutes）・データ（data）・作業（work）の整理ルールを read で確認し、利用者の合意後に save する。"
+    "save の expected は利用者に提示した案を作ったときの version（新規は missing）。承認後の read の版に差し替えない。"
+)
+WORK_FIND_SCHEMA = {
+    "type": "object",
+    "properties": {"kind": {"type": "string", "enum": list(KINDS)}, "query": {"type": "string", "minLength": 1}},
+    "required": ["kind", "query"],
+    "additionalProperties": False,
+}
+_WORK_FIND_DESCRIPTION = "案件の実在する作業を作業名・ルーチン名・言葉で検索する（読み取り専用）。"
+_USECASE_DESCRIPTION = (
+    "探し方（ユースケース）を決めるときは最初に start を呼ぶ（候補と見直しを返す）。"
+    "定義を read / save / delete し、断られた候補・残す見直しは decline に candidate（id）を渡す。"
+    "書けるのは定義だけで、値（description・find・guide）を渡す。"
+    "save・delete の expected は read の version（新規は missing）。"
+)
+
+
+_CONTEXT_FILE_DESCRIPTION = (
+    "プロジェクト基本文脈の charter.md・stakeholders.md の 2 ファイルだけを read / write する。"
+    "write は、合意した部分だけを改めた全文を text に、直前の read の version を expected に渡す。"
+    "conflict が返ったら読み直し、今の内容に合わせて提案し直す。"
+    "propose と no_change は、依頼に添えた指示で使うよう求められた自動の更新案の会話でだけ使う"
+    "（ほかの会話では受け付けない）。"
+    "その会話では write せず、propose に expected と提案する全文を渡し、更新不要と確認できた場合だけ no_change を使う。"
+)
+
+
+@dataclass(frozen=True)
+class _ToolDefinition:
+    schema: dict
+    description: str
+
+
+_TOOLS = {
+    "context_file": _ToolDefinition(
+        CONTEXT_SCHEMA,
+        _CONTEXT_FILE_DESCRIPTION,
+    ),
+    "minutes_read": _ToolDefinition(
+        {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+        "更新案の根拠となる議事録を、プロジェクト相対パスで読む。",
+    ),
+    # 更新案の会話では書き込みを断る決まりがあるので、共有メモリの道具を自分で持つ（#3682）。説明と入力の形は共有のもの
+    "memory": _ToolDefinition(MEMORY_SCHEMA, usage(writable=True)),
+    "work_find": _ToolDefinition(WORK_FIND_SCHEMA, _WORK_FIND_DESCRIPTION),
+    "usecase": _ToolDefinition(USECASE_SCHEMA, _USECASE_DESCRIPTION),
+    "maintenance": _ToolDefinition(MAINTENANCE_SCHEMA, _MAINTENANCE_DESCRIPTION),
+}
+#: 更新案の会話でも使える読むだけの命令（``usecase`` の ``start`` は候補と見直しを読む、#3714）。
+_READ_ONLY_COMMANDS = ("read", "list", "search", "start")
+#: 会話に出す道具の名前（Claude の許可ツールと Codex の enabled_tools の正）。
+TOOL_NAMES: tuple[str, ...] = tuple(_TOOLS)
+_TYPES: dict[str, type] = {"limit": int, "find": list}
+_TYPE_NAMES = {str: "文字列", int: "整数", list: "配列"}
+
+
+def codex_config(project: Path, chat_key: str | None = None) -> dict:
+    args = (
+        ["tool", "doberman-context-mcp"]
+        if getattr(sys, "frozen", False)
+        else ["-m", "doggies.commands.doberman.context_mcp"]
+    )
+    if chat_key:
+        args.append(chat_key)
+    return {
+        "mcp_servers": {
+            "doberman_context": {
+                "command": sys.executable,
+                "args": args,
+                "cwd": str(project.resolve()),
+                "enabled_tools": list(TOOL_NAMES),
+            }
+        }
+    }
+
+
+def _required(name: str, args: dict[str, Any]) -> list[str]:
+    """命令ごとの必須の引数。``usecase`` の decline は candidate、ほかは name（#3551 の前と同じ）。"""
+    if name == "context_file":
+        return ["command", "path"]
+    if name != "usecase":
+        return list(_TOOLS[name].schema["required"])
+    command = args.get("command")
+    return ["command"] if command == "start" else ["command", "candidate" if command == "decline" else "name"]
+
+
+class DobermanTools:
+    def __init__(self, project: Path, chat_key: str | None = None) -> None:
+        self.project = project
+        self.chat_key = chat_key
+        self.memory = ProjectMemory(project, writable=True)
+        # 手順を添えた道具の名前。この道具の集まり（会話のプロセス）で 1 回だけ添える（#3714）
+        self.procedures_sent: set[str] = set()
+
+    def _proposal_operation(self, name: str, args: dict[str, Any]) -> dict | None:
+        chat_key = self.chat_key
+        if not chat_key or not context_proposals.managed(self.project, chat_key):
+            return None
+        command = args.get("command")
+        if name == "minutes_read":
+            if set(args) != {"path"} or not isinstance(args["path"], str):
+                return _invalid_params(name)
+            return minutes_ledger.read_source(self.project, args["path"])
+        if name == "context_file" and command == "no_change":
+            if set(args) != {"command"}:
+                return _invalid_params(name)
+            return context_proposals.stage_no_change(self.project, chat_key)
+        if name == "context_file" and command == "propose":
+            if set(args) != {"command", "path", "expected", "text"} or not all(
+                isinstance(v, str) for v in args.values()
+            ):
+                return _invalid_params(name)
+            return context_proposals.stage(self.project, chat_key, args["path"], args["expected"], args["text"])
+        if name != "work_find" and command not in _READ_ONLY_COMMANDS:
+            context_proposals.event("context_proposal_write_denied", tool=name)
+            return {"ok": False, "reason": "proposal_read_only"}
+        return None
+
+    def call(self, name: str, args: dict[str, Any]) -> dict:
+        result = self._call(name, args)
+        procedure = procedures.BY_TOOL.get(name)
+        # 断られた結果には添えない（更新案の会話の拒否・引数の誤りで 1 回きりを使わない）
+        if procedure is None or name in self.procedures_sent or not result["ok"]:
+            return result
+        self.procedures_sent.add(name)
+        if (log := current_runlog()) is not None:
+            log.event_sync("context_procedure_sent", stage="reframe", procedure=name)
+        return result | {"procedure": procedure}
+
+    def _call(self, name: str, args: dict[str, Any]) -> dict:
+        if (result := self._proposal_operation(name, args)) is not None:
+            return result
+        if name == "maintenance":
+            return _maintenance(self.project, args)
+        definition = _TOOLS.get(name)
+        if (
+            definition is None
+            or set(args) - set(definition.schema["properties"])
+            or set(_required(name, args)) - set(args)
+            or not all(type(value) is _TYPES.get(key, str) for key, value in args.items())
+        ):
+            # 説明は usecase だけに付ける（context_file・memory の返しは変えない）
+            return _invalid_params(name, _problem(USECASE_SCHEMA, args) if name == "usecase" else None)
+        if name == "usecase" and args["command"] == "start" and set(args) != {"command"}:
+            return _invalid_params(name, "start には command だけを渡してください")
+        if name in ("work_find", "minutes_read"):
+            return _search(self.project, name, args)
+        if name == "context_file":
+            return context_files.operate(self.project, **args)
+        if name == "usecase":
+            return usecase_files.operate(self.project, **args)
+        try:
+            return self.memory.operate(**args)
+        except TypeError:
+            return _invalid_params(name)
+
+
+def _search(project: Path, name: str, args: dict) -> dict:
+    if name == "minutes_read":
+        return minutes_ledger.read_source(project, args["path"])
+    try:
+        return {"ok": True, "candidates": find_work_candidates(project, args["kind"], args["query"])}
+    except ValueError:
+        return _invalid_params(name)
+    except OSError as exc:
+        return {"ok": False, "reason": type(exc).__name__}
+
+
+def _maintenance(project: Path, args: dict[str, Any]) -> dict:
+    if _MAINTENANCE_INPUT.is_valid(args):
+        return maintenance_files.operate(project, **args)
+    target = args.get("target")
+    if (log := current_runlog()) is not None:
+        log.event_sync(
+            "maintenance_rule_rejected",
+            stage="reframe",
+            target=target if isinstance(target, str) and target in TARGET_DIRS else "unknown",
+            reason="invalid_params",
+            location="arguments",
+        )
+    return {
+        "ok": False,
+        "reason": "invalid_params",
+        "location": "arguments",
+        "message": "read は command・target のみ、save は expected・organize・folders・criteria も指定します。",
+    }
+
+
+def _invalid_params(name: str, message: str | None = None) -> dict:
+    if (log := current_runlog()) is not None:
+        log.event_sync("context_tool_rejected", stage="reframe", tool=name, reason="invalid_params")
+    return {"ok": False, "reason": "invalid_params"} | ({"message": message} if message else {})
+
+
+def _problem(schema: dict, args: dict[str, Any]) -> str:
+    """引数のどこが違うかの説明（引数の名前と型だけ。値は含めない）。"""
+    allowed = list(schema["properties"])
+    if set(args) - set(allowed):
+        return f"知らない引数があります。使えるのは {'・'.join(allowed)} だけです"
+    if missing := [key for key in _required("usecase", args) if key not in args]:
+        return f"{'・'.join(missing)} が要ります"
+    wrong = [key for key, value in args.items() if type(value) is not _TYPES.get(key, str)]
+    return "・".join(f"{key} は{_TYPE_NAMES[_TYPES.get(key, str)]}" for key in wrong) + "で渡してください"
+
+
+def build_tools(project: Path, chat_key: str | None = None) -> list[InProcessTool]:
+    operations = DobermanTools(project, chat_key)
+
+    def handler(name: str):
+        async def run(args: dict[str, Any]) -> dict[str, Any]:
+            return _claude_result(operations.call(name, args))
+
+        return run
+
+    return [
+        InProcessTool("doberman_context", name, tool.description, tool.schema, handler(name))
+        for name, tool in _TOOLS.items()
+    ]
+
+
+def _claude_result(result: dict) -> dict:
+    return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}], "is_error": not result["ok"]}
+
+
+def _dispatch(message: dict, tools: DobermanTools) -> dict | None:
+    request_id = message.get("id")
+    if request_id is None:
+        return None
+    method = message.get("method")
+    if method == "initialize":
+        result = {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "doggies-doberman-context", "version": "1.0"},
+        }
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {
+            "tools": [
+                {"name": name, "description": tool.description, "inputSchema": tool.schema}
+                for name, tool in _TOOLS.items()
+            ]
+        }
+    elif method == "tools/call":
+        params = message.get("params")
+        args = params.get("arguments") if isinstance(params, dict) else None
+        name = params.get("name") if isinstance(params, dict) else None
+        if not isinstance(args, dict) or name not in _TOOLS:
+            _invalid_params(name if isinstance(name, str) and name in _TOOLS else "unknown")
+            return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32602, "message": "invalid_params"}}
+        result = _claude_result(tools.call(name, args))
+        result["isError"] = result.pop("is_error")
+    else:
+        return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "method_not_found"}}
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+def main(chat_key: str | None = None) -> None:
+    # MCP stdio is UTF-8 regardless of the host's Windows code page.
+    for stream in (sys.stdin, sys.stdout):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8")
+    project = Path.cwd()
+    tools = DobermanTools(project, chat_key)
+    for line in sys.stdin:
+        try:
+            message = json.loads(line)
+            if isinstance(message, dict):
+                # Codex terminates stdio servers without a graceful EOF. A
+                # short RunLog per tool call has a truthful terminal status.
+                if message.get("method") == "tools/call":
+                    with RunLog(cwd=project, dog="doberman", run_kind="context-operation"):
+                        response = _dispatch(message, tools)
+                else:
+                    response = _dispatch(message, tools)
+                if response is not None:
+                    print(json.dumps(response, ensure_ascii=False), flush=True)
+        except (ValueError, TypeError):
+            continue
+
+
+if __name__ == "__main__":
+    main(sys.argv[1] if len(sys.argv) > 1 else None)

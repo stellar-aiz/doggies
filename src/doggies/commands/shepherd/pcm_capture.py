@@ -1,0 +1,257 @@
+"""認識器を持たないマイク・OS音声収音。出力はFloat32/48kHz/mono。"""
+
+from __future__ import annotations
+
+import asyncio
+import queue as threadqueue
+import struct
+import time
+from collections.abc import Awaitable, Callable
+
+import numpy as np
+
+from doggies.domain.shepherd.events import AudioInputState, input_state_of
+from doggies.services import systap
+from doggies.services.runlog import current_runlog
+from doggies.services.subprocess_stderr import StderrTap
+
+
+def peak_level(pcm: bytes) -> float:
+    """Float32 PCM のフレームの最大振幅（絶対値）。全サンプルを見る（間引かない、#3104）。空なら 0.0。
+    ``active`` / ``silent`` の判定は domain の ``input_state_of``（閾値は 1 か所）。"""
+    usable = len(pcm) - len(pcm) % 4  # 端数のバイトは観測から外す（観測が音声の経路を止めない）
+    if not usable:
+        return 0.0
+    return float(np.abs(np.frombuffer(pcm, dtype=np.float32, count=usable // 4)).max())
+
+
+class MicrophoneCapture:
+    """PortAudio callback は小さな有界キューだけに書き、モデルの処理を待たない。"""
+
+    def __init__(self, on_status: Callable[[AudioInputState, float], Awaitable[None]] | None = None) -> None:
+        self._on_status = on_status
+        self._last_status_at = 0.0
+        self._last_status: AudioInputState | None = None
+        self.started_at: float | None = None
+        self.ended_at: float | None = None
+        self.frames = 0
+        self.incomplete = False
+        self.last_error: str | None = None  # 例外の文言で足りるため、マイクでは使わない（SystemPCMCapture と同じ形）
+
+    async def stream(self, queue, stop, ready_event=None):
+        import sounddevice as sd
+
+        pending: threadqueue.Queue[tuple[bytes, float]] = threadqueue.Queue(maxsize=50)
+        problems: set[str] = set()
+
+        def callback(data, frames, timing, status):
+            if status:
+                problems.add(str(status))
+            try:
+                pending.put_nowait(
+                    (bytes(data), time.time() + timing.inputBufferAdcTime - timing.currentTime + frames / 48000)
+                )
+            except threadqueue.Full:
+                problems.add("保存待ちが5秒を超過")
+
+        with sd.RawInputStream(samplerate=48000, channels=1, dtype="float32", blocksize=4800, callback=callback):
+            if ready_event is not None:
+                ready_event.set()
+            while not stop.is_set():
+                await self._drain(pending, queue)
+                await asyncio.sleep(0.01)
+        await self._drain(pending, queue)
+        self.incomplete = bool(problems)
+        runlog = current_runlog()
+        if runlog is not None:
+            runlog.event_sync(
+                "audio_capture_finished",
+                stage="listen",
+                source="onsite",
+                frames=self.frames,
+                started_at=self.started_at,
+                ended_at=self.ended_at,
+                problems=sorted(problems),
+            )
+
+    async def _drain(self, pending, output):
+        while True:
+            try:
+                pcm, ended_at = pending.get_nowait()
+            except threadqueue.Empty:
+                return
+            count = len(pcm) // 4
+            if self.started_at is None:
+                self.started_at = ended_at - count / 48000
+            self.ended_at = ended_at
+            runlog = current_runlog()
+            if runlog is not None:
+                runlog.event_sync(
+                    "audio_captured",
+                    stage="listen",
+                    source="onsite",
+                    start_frame=self.frames,
+                    frames=count,
+                    captured_at=ended_at,
+                )
+            self.frames += count
+            await self._report_signal(pcm)
+            await output.put(pcm)
+
+    async def _report_signal(self, pcm: bytes) -> None:
+        now = time.monotonic()
+        if self._on_status is None or (self._last_status is not None and now - self._last_status_at < 1):
+            return
+        peak = peak_level(pcm)
+        state = input_state_of(peak)
+        self._last_status_at = now
+        self._last_status = state
+        await self._on_status(state, peak)
+
+
+# ``[systap]`` の行のうち録音を不完全にする語と、その行の RunLog の level。欠落・失敗を表す他の
+# イベント（``audio_chunk_dropped`` / ``audio_recording_incomplete`` 等）と同じく info にしない（#2493）。
+# 先に一致した語で分類する（overran の行は "dropped" も含むので overran を先に置く）。
+_INCOMPLETE_WORDS = (("error", "error"), ("overran", "warn"), ("dropped", "warn"))
+
+
+class SystemPCMCapture:
+    """Swift/Rust共通のPCM1 packetを読み、停止完了END1まで排出する。"""
+
+    def __init__(self, on_status: Callable[[AudioInputState, float], Awaitable[None]] | None = None) -> None:
+        self._on_status = on_status
+        self._last_status_at = 0.0
+        self._last_status: AudioInputState | None = None
+        self.started_at: float | None = None
+        self.ended_at: float | None = None
+        self.frames = 0
+        self.incomplete = False
+        # 最後の ``[systap] error`` 行。stdout が先に EOF になると例外は IncompleteReadError で
+        # 中身を持たないため、利用者へ見せる失敗理由はこちらを使う（#2570）。
+        self.last_error: str | None = None
+        # 不完全にした行の語ごとの数。停止時の ``audio_capture_finished`` に載せる。
+        self._problems: dict[str, int] = {}
+
+    async def stream(self, queue, stop, ready_event=None):
+        process = await asyncio.create_subprocess_exec(
+            str(systap.binary_path()),
+            "--stt-backend",
+            "pcm",
+            "--source",
+            "system",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        reader = asyncio.create_task(self._read(process.stdout, queue))
+        tap = StderrTap(process, name="systap-pcm", on_line=lambda line: self._diagnostic(line, ready_event))
+        tap.start()
+        stopping = asyncio.create_task(stop.wait())
+        try:
+            await asyncio.wait([reader, stopping], return_when=asyncio.FIRST_COMPLETED)
+            if process.stdin is not None:
+                process.stdin.close()
+            await asyncio.wait_for(asyncio.shield(reader), timeout=10)
+            await asyncio.wait_for(process.wait(), timeout=10)
+            if process.returncode:
+                raise RuntimeError(f"システム音声取得が終了しました: {process.returncode}")
+        except BaseException:
+            self.incomplete = True
+            raise
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+            for task in (reader, stopping):
+                task.cancel()
+            await asyncio.gather(reader, stopping, return_exceptions=True)
+            await tap.settle()
+            await tap.aclose()
+            self._finished()
+
+    def _finished(self) -> None:
+        """マイク（``MicrophoneCapture``）と同じ形の終わりの要約。stderr を読み切った後に 1 回出す。"""
+        runlog = current_runlog()
+        if runlog is not None:
+            runlog.event_sync(
+                "audio_capture_finished",
+                stage="listen",
+                source="remote",
+                frames=self.frames,
+                started_at=self.started_at,
+                ended_at=self.ended_at,
+                problems=sorted(self._problems),
+                problem_lines=dict(sorted(self._problems.items())),
+                incomplete=self.incomplete,
+            )
+
+    def _diagnostic(self, detail, ready):
+        if detail == "[systap:ready]" and ready is not None:
+            ready.set()
+        elif detail:
+            level = "info"
+            if detail.startswith("[systap]"):
+                word, level = next(((w, lv) for w, lv in _INCOMPLETE_WORDS if w in detail), (None, "info"))
+                if word is not None:
+                    self.incomplete = True
+                    self._problems[word] = self._problems.get(word, 0) + 1
+                    if word == "error":
+                        self.last_error = detail
+            runlog = current_runlog()
+            if runlog is not None:
+                runlog.event_sync(
+                    "audio_capture_diagnostic", stage="listen", level=level, source="remote", detail=detail
+                )
+
+    async def _read(self, reader, output):
+        sequence = 0
+        input_frames = 0
+        output_frames = 0
+        while True:
+            magic = await reader.readexactly(4)
+            if magic == b"END1":
+                return
+            if magic != b"PCM1":
+                raise ValueError("音声packetの形式が不正です")
+            rate, count, seq, timestamp = struct.unpack("<IIQd", await reader.readexactly(24))
+            if seq != sequence or not 8000 <= rate <= 192000 or not 0 < count <= rate:
+                raise ValueError("音声packetの連番・sample rate・長さが不正です")
+            sequence += 1
+            data = await reader.readexactly(count * 4)
+            if self.started_at is None:
+                self.started_at = timestamp - count / rate
+            runlog = current_runlog()
+            if runlog is not None:
+                runlog.event_sync(
+                    "audio_captured",
+                    stage="listen",
+                    source="remote",
+                    sequence=seq,
+                    start_frame=self.frames,
+                    frames=count,
+                    sample_rate=rate,
+                    captured_at=timestamp,
+                )
+            self.ended_at = timestamp
+            await self._report_signal(data)
+            if rate != 48000:
+                samples = struct.unpack(f"<{count}f", data)
+                end = (input_frames + count) * 48000 // rate
+                converted = [
+                    samples[min(count - 1, max(0, i * rate // 48000 - input_frames))] for i in range(output_frames, end)
+                ]
+                data = struct.pack(f"<{len(converted)}f", *converted)
+                output_frames = end
+            input_frames += count
+            self.frames += len(data) // 4
+            await output.put(data)
+
+    async def _report_signal(self, pcm: bytes) -> None:
+        now = time.monotonic()
+        if self._on_status is None or (self._last_status is not None and now - self._last_status_at < 1):
+            return
+        peak = peak_level(pcm)
+        state = input_state_of(peak)
+        self._last_status_at = now
+        self._last_status = state
+        await self._on_status(state, peak)

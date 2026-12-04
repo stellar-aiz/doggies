@@ -1,0 +1,215 @@
+name: CI
+
+# desktop-sidecar-ci.yml（#947/#949）と同じ理由で paths filter を持たせる: このワークフロー
+# のジョブ（lint/test/typecheck/bwrap-venv-test）はすべて
+# src/doggies + core/（persona/skill/schema、assets.py が実行時に読む） + tests/ +
+# scripts/oneshot/（xlsx importer テストが参照） + pyproject.toml/uv.lock にのみ依存し、
+# desktop/・swift/・knowledge/・docs/ 等には依存しない（#1253）。例外は画像の置き場所で、
+# tests/test_brand_assets.py が未使用・参照切れを照合するので paths に含める（#2282）。
+# desktop/src は含めない（desktop を触るたびに全スイートが走る）ので、コード側で参照だけを
+# 消した場合は次に上の paths を触る run で検出される。
+#
+# Windows confinement の検証（旧 windows-test ジョブ）は windows-ci.yml へ分離した（#1586）。
+# windows-latest は係数 2 で、ci.yml が自身の paths に含まれるせいで**コメント 1 行の編集でも
+# 起動して 6.6 分ぶん課金されていた**ため。検査価値は失われず、windows-ci.yml へ移っている。
+#
+# 【push: main を回す理由 — 本コメントがリポジトリ全体の正本（#1489）】
+# PR 単位の検査だけでは、個別に緑な 2 つの PR が合流した瞬間に壊れる「意味的なマージ衝突」を
+# 検出できない（#1470 と #1465 で実際に起き、発覚は 2 PR あと）。正攻法は branch protection の
+# 「Require branches to be up to date before merging」だが、本 repo のプランでは API ごと
+# 閉じている（403: Upgrade to GitHub Pro）。したがって防止ではなく即時検出でカバーする。
+# push 側の paths は pull_request 側と必ず一致させる（片方だけ広い/狭いと「PR では検査された
+# のに main では検査されない」死角ができる）。
+# 同趣旨の push: main は他のワークフローにもある（列挙は
+# `grep -l 'branches:' .github/workflows/*.yml` で得る）。**新しいワークフローを足すときは
+# push: main を入れるか検討すること** — 要るのはこの判断であって、一覧そのものではない。
+# かつてここに一覧を手で維持していたが、2 つの理由で廃した（#1586）。手書きゆえに陳腐化し、
+# 追記漏れが #1491 原因 C を生んだこと。そして一覧更新のためだけに ci.yml を触ると、この
+# ファイルが自身の paths に含まれるせいで Python 全スイートが起動し、コードを 1 行も変えて
+# いない PR に課金が出ること（実測 約 10.5 分）。
+#
+# 【高コストな選択には「解消条件」を併記する — 本コメントがリポジトリ全体の正本（#1491）】
+# ubuntu 以外のランナー（macOS 係数 10 / Windows 係数 2）・matrix・重量ジョブを選ぶときは、
+# 「なぜそれが要るか」だけでなく「何が満たされたら安いほうへ移せるか」を必ず併記する。
+#     # <OS> を使う理由: <理由>
+#     # 解消条件: <この条件が満たされたら ubuntu-latest へ移す>
+# 理由だけ書くコメントは、前提が消えても誰も戻ってこない: #857 で openai-codex の manylinux
+# wheel 問題が解消したのに、それに依拠した macOS ジョブ 2 つ（codex-test / typecheck）が
+# 月 6,160 課金分を払い続けたまま #1491 まで残った。
+#
+# 【uv cache を明示で書く理由 — 本コメントがリポジトリ全体の正本（#1491 Phase 4）】
+# astral-sh/setup-uv@v10.3.1 の enable-cache 既定値は "auto" で、GitHub-hosted ランナーでは既に
+# true に解決されている（実測でも 141MB の cache が hit していた）。したがって全 setup-uv に
+# 書いてある `enable-cache: true` は課金分の削減ではなく、既定値の変更や self-hosted 導入で
+# 暗黙に無効化されたときに diff として気づけるようにするための明示である。
+# 逆に「キャッシュしない」と決めたものにも理由を残す（desktop-sidecar-ci.yml の PortableGit）。
+on:
+  pull_request:
+    paths:
+      - "src/doggies/**"
+      - "core/**"
+      - "tests/**"
+      - "scripts/oneshot/**"
+      - "scripts/check_provider_boundaries.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/ci.yml"
+      # tests/test_brand_assets.py が照合する画像の置き場所（#2282）
+      - "assets/**"
+      - "desktop/public/**"
+      - "desktop/src-tauri/icons/**"
+      - "desktop/src-tauri/icons-dev/**"
+      - "desktop/src-tauri/icons-local/**"
+      - "mobile/ios/Doggies/Assets.xcassets/**"
+  push:
+    branches:
+      - main
+    paths:
+      - "src/doggies/**"
+      - "core/**"
+      - "tests/**"
+      - "scripts/oneshot/**"
+      - "scripts/check_provider_boundaries.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/ci.yml"
+      # tests/test_brand_assets.py が照合する画像の置き場所（#2282）
+      - "assets/**"
+      - "desktop/public/**"
+      - "desktop/src-tauri/icons/**"
+      - "desktop/src-tauri/icons-dev/**"
+      - "desktop/src-tauri/icons-local/**"
+      - "mobile/ios/Doggies/Assets.xcassets/**"
+
+# 【concurrency — 本コメントがリポジトリ全体の正本（#1491 Phase 4）】
+# 同一 ref で走っている古い run を止め、重複分の課金を捨てる。ただし cancel するのは
+# pull_request のときだけ: push: main の run を cancel すると、main へ短時間に 2 commit 入った
+# ときに先行 commit の検査が消え、#1489 が狙った「どの commit が main を壊したか」の帰属が
+# 失われる。削減余地はもともと PR 側にしか無い（実測 1.3 run/ブランチ・main への push は
+# merge ごとに 1 本）ので、帰属を捨てる取引をする理由が無い。
+# 他ワークフローは同じ 3 行を置くだけにして、この段落を複製しない（#1489 と同じ参照方式）。
+# desktop-release.yml にだけ置かない — リリースビルドは途中で中断させない。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.1
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --extra dev
+      - run: uv run --no-sync python scripts/report_python_environment.py --extras dev
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync ruff format --check .
+      - run: uv run --no-sync python scripts/check_provider_boundaries.py
+      - name: Check module length (pylint too-many-lines)
+        run: uv run --no-sync pylint --disable=all --enable=too-many-lines src/doggies
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.1
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install locked dependencies (system Python)
+        shell: bash
+        run: |
+          uv export --locked --extra dev --no-emit-project --output-file "$RUNNER_TEMP/doggies-requirements.txt"
+          uv pip install --system --no-deps --require-hashes -r "$RUNNER_TEMP/doggies-requirements.txt"
+          uv pip install --system --no-deps -e .
+          python scripts/report_python_environment.py --extras dev --requirements "$RUNNER_TEMP/doggies-requirements.txt"
+      # #941: bwrap（bubblewrap）は unprivileged user namespace を要求する。Ubuntu 24.04+ は
+      # AppArmor が既定でこれを制限するため（kernel.apparmor_restrict_unprivileged_userns=1）、
+      # bubblewrap 自身の CI・openai/codex-action で確立済みの sysctl workaround を適用する。
+      - name: Enable bubblewrap on Ubuntu (unprivileged userns)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: pytest tests/ --cov=doggies --cov-fail-under=60 -q -rs
+
+  # #636: pyright 型チェック。property を () で呼ぶ等の型エラーを静的に落とすゲート。
+  # browser / faster-whisper extra も入れて reportMissingImports を防ぐ。
+  #
+  # pyproject.toml が `pythonPlatform = "Darwin"` を宣言しているが、ランナーは ubuntu でよい
+  # （#1491 Phase 1 で macos-latest から移設）。pythonPlatform はランナー OS と独立で、Linux 上
+  # でも「macOS として」型解決する。import 解決に macOS が要る状況も #857 で解消した
+  # （openai-codex の `sys_platform != 'linux'` マーカーが外れ glibc Linux にも install される）。
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.1
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install locked dependencies (system Python)
+        shell: bash
+        run: |
+          uv export --locked --extra dev --extra browser --extra faster-whisper --no-emit-project --output-file "$RUNNER_TEMP/doggies-requirements.txt"
+          uv pip install --system --no-deps --require-hashes -r "$RUNNER_TEMP/doggies-requirements.txt"
+          uv pip install --system --no-deps -e .
+          python scripts/report_python_environment.py --extras dev,browser,faster-whisper --requirements "$RUNNER_TEMP/doggies-requirements.txt"
+      - run: pyright src/doggies
+      # #3409: UAT の fixture スクリプト（scripts/uat_fixture_*.py）も 0 errors を要求する。
+      - run: pyright scripts/uat_fixture_*.py
+      # #1666: tests/ は #636 のスコープに一度も入らず 267 件の型エラーが CI の視野外に
+      # 溜まっていた。全解消は fake/stub の型設計判断を伴い費用が見合わないため、
+      # ファイル単位のベースライン（tests/pyright_baseline.json、#1543 の KNOWN_GAPS と同型）
+      # で「増えたら落ちる・減ったのに古いままでも落ちる」を固定する。新規ファイルは
+      # ベースライン対象外＝0 errors 必須なので、他 PR が tests/ にファイルを足しても
+      # 合計件数の変動では壊れない（詳細は scripts/check_pyright_baseline.py の docstring）。
+      - run: python scripts/check_pyright_baseline.py
+
+  # #972: uv 管理下の venv（sys.executable がシンボリックリンク）で bwrap が正しく動くことを
+  # 検証する。既存の test job は system Python（--system install）を使うため symlink シナリオを
+  # 検証できない（#972 自体がこの穴から生まれた不具合）。uv sync で venv を作ることで、
+  # sys.executable が uv の共有 Python 本体へのシンボリックリンクになる状況を再現する。
+  bwrap-venv-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.1
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --extra dev
+      - run: uv run --no-sync python scripts/report_python_environment.py --extras dev
+      - name: Enable bubblewrap on Ubuntu (unprivileged userns)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: uv run --no-sync pytest tests/services/confinement/test_bwrap.py -q -rs
+
+  # 文面・失敗 job の抽出は .github/actions/notify-slack-failure に寄せてある（#1489）。
+  # 旧実装は job 名をハードコードしていて typecheck を失敗一覧から取り漏らしていたが、
+  # toJSON(needs) を渡す形にしたので job を増やしても通知側の改修は要らない。
+  notify:
+    runs-on: ubuntu-latest
+    needs: [lint, test, typecheck, bwrap-venv-test]
+    if: failure()
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/notify-slack-failure
+        with:
+          needs: ${{ toJSON(needs) }}
+          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          slack-channel: ${{ vars.SLACK_CHANNEL_CI }}

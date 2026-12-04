@@ -1,0 +1,273 @@
+"""プロジェクトのパスが長くても Husky の会話の記録が書け、隔離とリンクの検査は変わらない（#3296）。
+
+記録のファイルは、doggies 自身が開く・置き換える・消すその場でだけ拡張長の綴り（``paths.long_path``）を使う。
+ここでは、(1) 拡張長の綴りが通常の綴りと同じファイルを指すこと、(2) 深い場所でも記録が書けること、
+(3) 外を指す綴り・ジャンクション・ハードリンクでは書かないこと、(4) 子に見える値（隔離の許可の一覧）と
+tool-gate の判定が変わらないこと、(5) 拡張長の綴りを使う場所が増えていないこと、を固定する。
+
+Windows の 260 文字の上限と拡張長の綴りに関わるものは Windows だけで動く（他の OS では skip）。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import uuid
+from pathlib import Path
+
+import pytest
+
+from doggies import paths
+from doggies.commands.husky import journal, resume_journal, chat_delete
+from doggies.commands.husky import chat as chat_module
+from doggies.commands.husky.chat_lock import SessionLockError
+from doggies.paths import long_path
+from doggies.services.confinement import tool_gate, windows_tool_gate
+
+from tests.link_fixtures import make_dir_link
+
+windows = pytest.mark.skipif(os.name != "nt", reason="Windows の 260 文字の上限と拡張長の綴り")
+
+
+def deep_project(base: Path, length: int) -> Path:
+    """絶対パスがちょうど ``length`` 文字のフォルダを作って返す。"""
+    path = os.path.abspath(base)
+    remaining = length - len(path)
+    if remaining < 2:
+        pytest.skip(f"一時フォルダが長すぎて {length} 文字の project を作れない")
+    while remaining > 0:
+        take = min(remaining - 1, 100)
+        if remaining - 1 - take == 1:
+            take -= 1  # 残りを 1 文字にしない（区切りだけになる）
+        path += os.sep + "p" * take
+        remaining -= take + 1
+    assert len(path) == length
+    os.makedirs(long_path(path), exist_ok=True)
+    return Path(path)
+
+
+def _resume_name(key: str) -> str:
+    return f"{key}-tk1-{uuid.uuid4().hex}.json"
+
+
+# --- (1) 拡張長の綴りは、通常の綴りと同じファイルを指す ------------------------------------------------
+
+
+@windows
+def test_long_path_names_the_same_object_as_the_normal_spelling(tmp_path):
+    """末尾のドット・空白、``..``、``/`` の綴りでも、``abspath`` してから付けるので同じファイルを指す。"""
+    project = tmp_path / "project"
+    project.mkdir()
+    spellings = [str(project), str(project) + ".", str(project) + " ", str(project) + r"\x\..", project.as_posix()]
+    for spelling in spellings:
+        normal, extended = os.stat(spelling), os.stat(long_path(spelling))
+        assert long_path(spelling).startswith("\\\\?\\"), spelling
+        assert (normal.st_ino, normal.st_dev) == (extended.st_ino, extended.st_dev), spelling
+
+
+@windows
+def test_long_path_forms():
+    assert long_path(r"\\server\share\dir\a.json") == r"\\?\UNC\server\share\dir\a.json"
+    assert long_path(r"\\?\C:\already\a.json") == r"\\?\C:\already\a.json"
+    assert long_path(r"C:\x\..\y\a.json") == r"\\?\C:\y\a.json"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows 以外では何もしない")
+def test_long_path_is_the_plain_string_off_windows():
+    assert long_path(Path("a") / ".." / "b") == str(Path("a") / ".." / "b")
+
+
+# --- (2) 深い場所でも、会話の記録と再開の記録が書ける ------------------------------------------------
+
+
+@pytest.mark.parametrize("length", [152, 182])
+def test_records_are_written_and_read_back_in_a_deep_project(tmp_path, length):
+    project = deep_project(tmp_path, length)
+    key = journal.new_chat_key()
+
+    journal.write_chat_record(project, chat_key=key, session_id=None, title=None, backend="claude")
+    journal.write_chat_record(project, chat_key=key, session_id="sess-1", title="題", backend="claude")
+    journal.write_turn(
+        project, run_id=journal.new_turn_key(), prompt="q", reply="a", session_id="sess-1",
+        resume_session_id=None, chat_key=key,
+    )  # fmt: skip
+    resume = _resume_name(key)
+    journal.publish_document(project, resume_journal.RELDIR, resume, {"key": key}, exclusive=True)
+
+    assert (journal.read_chat_record(project, key) or {}).get("session_id") == "sess-1"
+    assert journal.read_document(project, resume_journal.RELDIR, resume) == {"key": key}
+    (row,) = journal.list_chats(project)
+    assert row["chat_key"] == key and row["title"] == "題" and len(row["turns"]) == 1
+    if os.name == "nt":
+        # 置き換えの一時ファイルと再開の記録は、通常の綴りでは開けない長さになっている（直す前は失敗した）。
+        chats = project / journal.SESSIONS_RELDIR
+        assert len(str(chats / f"{key}.json.{'0' * 32}.tmp")) > 259
+        assert length < 154 or len(str(project / resume_journal.RELDIR / resume)) > 259
+
+
+def test_delete_removes_a_long_resume_snapshot(tmp_path, monkeypatch):
+    project = deep_project(tmp_path, 182)
+    key = journal.new_chat_key()
+    journal.write_chat_record(project, chat_key=key, session_id=None, title=None)
+    resume = _resume_name(key)
+    journal.publish_document(project, resume_journal.RELDIR, resume, {"key": key}, exclusive=True)
+    monkeypatch.setattr(chat_delete.confinement, "conversation_session_tmp", lambda _cid: None)
+
+    chat_delete.delete_chat(project, key)
+
+    assert not os.path.exists(long_path(project / resume_journal.RELDIR / resume))
+    assert journal.list_chats(project) == []
+
+
+def test_old_temporary_files_do_not_break_the_list(tmp_path):
+    """AC-6: 中断で残った置き換えの一時ファイルは、一覧に出ず、一覧を壊さない。"""
+    project = deep_project(tmp_path, 160)
+    key = journal.new_chat_key()
+    journal.write_chat_record(project, chat_key=key, session_id=None, title=None)
+    leftover = project / journal.SESSIONS_RELDIR / f"{key}.json.{uuid.uuid4().hex}.tmp"
+    with open(long_path(leftover), "w", encoding="utf-8") as stream:
+        stream.write("{")
+
+    assert [row["chat_key"] for row in journal.list_chats(project)] == [key]
+
+
+# --- (3) 外を指す綴り・リンクでは書かない ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["..\\sk1-x.json", "../sk1-x.json", "/sk1-x.json", "\\\\?\\C:\\outside.json", "C:outside.json", "a\\b.json"],
+)
+def test_names_pointing_elsewhere_are_refused_before_opening(tmp_path, name):
+    with pytest.raises(journal.JournalError, match="invalid_filename"):
+        journal.publish_document(tmp_path, journal.SESSIONS_RELDIR, name, {"x": 1})
+
+
+@pytest.mark.parametrize("relative", [Path(".."), Path("..") / "outside", Path(".doggies") / ".." / ".."])
+def test_relative_folders_pointing_elsewhere_are_refused(tmp_path, relative):
+    with pytest.raises(SessionLockError, match="invalid_relative_root"):
+        journal.publish_document(tmp_path, relative, "sk1-x.json", {"x": 1})
+
+
+@windows
+@pytest.mark.parametrize("folder", [journal.SESSIONS_RELDIR, resume_journal.RELDIR])
+def test_junction_in_a_deep_record_folder_is_refused(tmp_path, folder):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    project = deep_project(tmp_path, 182)
+    (project / folder).parent.mkdir(parents=True)
+    make_dir_link(project / folder, outside)
+
+    with pytest.raises(SessionLockError, match="reparse_entry"):
+        journal.publish_document(project, folder, f"{journal.new_chat_key()}.json", {"x": 1})
+    assert list(outside.iterdir()) == []
+
+
+@windows
+def test_hard_link_to_an_outside_file_is_neither_read_nor_replaced(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "victim.json"
+    victim.write_text('{"secret": true}', encoding="utf-8")
+    project = deep_project(tmp_path, 182)
+    key = journal.new_chat_key()
+    chats = project / journal.SESSIONS_RELDIR
+    chats.mkdir(parents=True)
+    os.link(long_path(victim), long_path(chats / f"{key}.json"))
+
+    with pytest.raises(journal.JournalError, match="unsafe_file_entry"):
+        journal.read_chat_record(project, key)
+    with pytest.raises(journal.JournalError, match="unsafe_file_entry"):
+        journal.write_chat_record(project, chat_key=key, session_id=None, title=None)
+    assert victim.read_text(encoding="utf-8") == '{"secret": true}'
+
+
+@windows
+@pytest.mark.parametrize("spelling", [str, long_path])
+def test_linked_deep_project_root_is_refused(tmp_path, spelling):
+    project = deep_project(tmp_path, 182)
+    link = tmp_path / "linked"
+    make_dir_link(link, project)
+
+    with pytest.raises(SessionLockError, match="reparse_entry"):
+        journal.write_chat_record(Path(spelling(link)), chat_key=journal.new_chat_key(), session_id=None, title=None)
+    assert not (project / ".doggies").exists()
+
+
+# --- (4) 子に見える値と tool-gate の判定は変わらない -----------------------------------------------------
+
+
+def test_confinement_plan_of_a_deep_project_keeps_the_normal_spelling(tmp_path):
+    project = deep_project(tmp_path, 182)
+    session_tmp = tmp_path / "session-tmp"
+    session_tmp.mkdir()
+
+    plan = windows_tool_gate.plan(project=project, session_tmp=session_tmp)
+
+    assert plan.project == project.resolve()
+    assert plan.write_roots[:2] == (project.resolve(), session_tmp.resolve())
+    assert not any(str(root).startswith("\\\\?\\") for root in (*plan.read_roots, *plan.write_roots))
+
+
+@windows
+def test_tool_gate_judges_a_deep_project_the_same_way(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret", encoding="utf-8")
+    project = deep_project(tmp_path, 182)
+    (project / "inside.txt").write_text("inside", encoding="utf-8")
+    make_dir_link(project / "esc", outside)
+    roots = (project.resolve(),)
+    allowed = {
+        "inside.txt": True,
+        str(project / "inside.txt"): True,
+        long_path(project / "inside.txt"): True,
+        "..\\outside\\secret.txt": False,
+        str(outside / "secret.txt"): False,
+        long_path(outside / "secret.txt"): False,
+        "\\\\?\\" + str(project) + "\\..\\outside\\secret.txt": False,
+        "esc\\secret.txt": False,
+        long_path(project) + "\\esc\\secret.txt": False,
+        "\\??\\" + str(outside / "secret.txt"): False,
+        "Z:\\elsewhere\\secret.txt": False,
+    }
+    for raw, expected in allowed.items():
+        assert tool_gate.path_within_roots(raw, project, roots) is expected, raw
+
+
+def test_extended_spelling_is_used_only_where_files_are_opened():
+    """拡張長の綴りを使う場所を固定する。増やすときは、子に渡す値・記録・比べる値に混ざらないことを確かめて足す。"""
+    source = Path(paths.__file__).parent
+    users = sorted(
+        path.relative_to(source).as_posix()
+        for path in source.rglob("*.py")
+        if re.search(r"\blong_path\b", path.read_text(encoding="utf-8"))
+    )
+    # 会話用フォルダ（#3364）: conversation_folders は記録を開くときだけ、groom は会話用フォルダを数える・固定して
+    # 消すときだけ使う（プラン・RunLog にはフォルダの名前だけを残し、識別子の拡張長の形は綴りを自分で組む）。
+    # 自動整備の入力の印と作業の一覧（#3667）: patrol_sources と work_sources はフォルダの列挙・stat にだけ使う。
+    # 印のキー・RunLog・一覧には起点からの相対パスを出す（拡張長の接頭辞を出さない）。
+    assert users == [
+        "commands/conversation_folders.py",
+        "commands/doberman/groom.py",
+        "commands/doberman/patrol_sources.py",
+        "commands/doberman/work_sources.py",
+        "commands/husky/chat_delete.py",
+        "commands/husky/journal.py",
+        "paths.py",
+    ]
+
+
+# --- 会話を始める前に止める深さ ---------------------------------------------------------------------------
+
+
+@windows
+def test_too_long_path_boundary_is_the_session_lock(tmp_path):
+    key = journal.new_chat_key()
+    assert chat_module._too_long_path(deep_project(tmp_path / "a", 183), key) is None
+    assert chat_module._too_long_path(deep_project(tmp_path / "b", 184), key) == ("session_lock", 260, 259)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows 以外では上限を見ない")
+def test_too_long_path_is_not_checked_off_windows(tmp_path):
+    assert chat_module._too_long_path(deep_project(tmp_path, 300), journal.new_chat_key()) is None

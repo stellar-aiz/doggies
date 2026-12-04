@@ -1,0 +1,380 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import {
+  DOBERMAN_SNIFF_TARGETS, deleteDobermanChat, runDobermanAutoPatrol, runDobermanContextProposalStart,
+  runDobermanListChats, runDobermanPatrol, runDobermanPatrolDue, runDobermanPatrolStopped, runDobermanSniff,
+  type DobermanHistory, type DobermanMinutesStatus, type DobermanPatrolLimit, type DobermanPatrolResult,
+  type DobermanProposalCheck, type DobermanProposalLedger, type DobermanSniffTarget,
+} from "@/lib/doberman"
+import { closeDobermanChat, forgetDobermanChat, jobRunning, listDobermanJobs, mergeSnapshot, newKey, sendDobermanContextProposal, sendDobermanPrompt, startDobermanChat, stopDobermanTurn, type DobermanJob } from "@/lib/doberman-jobs"
+import { useListenSession } from "@/hooks/useListenSession"
+import { useMinutesJob } from "@/hooks/useMinutesJob"
+import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
+import { appendAppLog } from "@/lib/app-log"
+import { REPO_ROOT } from "@/lib/repoRoot"
+import { DobermanChatContext, type DobermanChatContextType, type DobermanPatrolJob, type DobermanProposalStatus } from "@/hooks/useDobermanChat"
+
+type ProposalState = { check?: DobermanProposalCheck; ledger?: DobermanProposalLedger }
+
+function proposalStatusOf({ check, ledger }: ProposalState): DobermanProposalStatus | undefined {
+  if (ledger?.chatKey) return { status: 'reply_pending', chatKey: ledger.chatKey }
+  if (check) return { status: check }
+  if (ledger) return { status: ledger.checkFailed ? 'failed' : 'no_proposal' }
+}
+
+/** Distributes application-owned snapshots. Unmount never closes a process. */
+export function DobermanChatProvider({ children }: { children: ReactNode }) {
+  const [jobs, setJobs] = useState<Record<string, DobermanJob>>({})
+  const jobsRef = useRef(jobs)
+  const [selected, setSelected] = useState<Record<string, string>>({})
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [pending, setPending] = useState<Record<string, string>>({})
+  const requests = useRef(new Set<string>())
+  const cancelled = useRef(new Set<string>())
+  const restored = useRef(new Set<string>())
+  const deleted = useRef(new Set<string>())
+  const [minutes, setMinutes] = useState<Record<string, DobermanMinutesStatus>>({})
+  const [proposals, setProposals] = useState<Record<string, ProposalState>>({})
+  const proposalRuns = useRef(new Map<string, string | null>())
+  const updateProposal = useCallback((dir: string, patch: ProposalState) => {
+    setProposals(prev => ({ ...prev, [dir]: { ...prev[dir], ...patch } }))
+  }, [])
+  const proposalStatus = useMemo<DobermanChatContextType["proposalStatus"]>(() =>
+    Object.fromEntries(Object.entries(proposals).map(([dir, proposal]) => [dir, proposalStatusOf(proposal)])), [proposals])
+  const [histories, setHistories] = useState<Record<string, { loading: boolean; data?: DobermanHistory; error?: string }>>({})
+  const historySeqRef = useRef<Record<string, number>>({})
+  const statusSeqRef = useRef<Record<string, number>>({})
+  // 整備（`patrol`、#3208）。議事録化（MinutesJobProvider）と同じく実行の寿命をここで持ち、止めるのは停止の操作だけ。
+  // seq は止めた・次の実行に替わった後に届く旧プロセスの知らせで、今の実行を壊さないために使う。
+  const [patrols, setPatrols] = useState<DobermanChatContextType["patrols"]>({})
+  // 件数は確定した分から出す（#3434）。途中経過も結果も失敗も、同じプロジェクトで次の実行が始まった後に届いた旧実行の
+  // ものは捨てる（seq）。プロジェクトごとに持つので、ほかのプロジェクトの結果とも混ざらない。
+  const refreshMinutes = useCallback((projectDir: string) => {
+    const seq = (statusSeqRef.current[projectDir] ?? 0) + 1
+    statusSeqRef.current[projectDir] = seq
+    const current = () => statusSeqRef.current[projectDir] === seq
+    const startedAt = performance.now()
+    let latest: DobermanMinutesStatus | undefined
+    // 計測（#3434 AC-4）: 操作から最初の結果・全件の描画まで。performance の entry だけで、どこにも送らない。
+    const measure = (name: string) =>
+      requestAnimationFrame(() => performance.measure(name, { start: startedAt, end: performance.now(), detail: { seq } }))
+    const show = (status: DobermanMinutesStatus) => {
+      if (latest === undefined) measure("doberman-sniff-first-result")
+      latest = status
+      setMinutes(prev => ({ ...prev, [projectDir]: status }))
+    }
+    runDobermanSniff({
+      repoRoot: REPO_ROOT, projectDir,
+      onProgress: status => { if (current()) show(status) },
+      onProposalLedger: ledger => { if (current()) updateProposal(projectDir, { ledger }) },
+    }).then(status => {
+      if (!current()) return
+      show(status)
+      measure("doberman-sniff-complete")
+      // 終わった整備の後で件数を取り直した。その結果は今の件数と合わないことがあるので「前回の結果」にする（#3258）。
+      setPatrols(prev => {
+        const jobs = prev[projectDir]
+        if (!jobs) return prev
+        const aged = Object.entries(jobs).filter(([, job]) => job && !job.previous && job.countSeq !== undefined && job.countSeq < seq)
+        return aged.length === 0 ? prev
+          : { ...prev, [projectDir]: { ...jobs, ...Object.fromEntries(aged.map(([target, job]) => [target, { ...job!, previous: true }])) } }
+      })
+    }).catch((error: unknown) => {
+      if (!current()) return
+      // 完了しなかったことを画面に残す。この実行の途中経過があればそれに、無ければ前回の結果に添える（前回の件数は消さない）。
+      const reason = error instanceof Error ? error.message : String(error)
+      setMinutes(prev => {
+        const previous = latest === undefined ? prev[projectDir] : undefined
+        const base = latest ?? previous ?? { unreviewed: [], pending: [...DOBERMAN_SNIFF_TARGETS] }
+        return { ...prev, [projectDir]: { ...base, failed: { reason, previous: previous !== undefined } } }
+      })
+    })
+  }, [updateProposal])
+  const patrolRuns = useRef<Record<string, { seq: number; cancel: () => void; stopRequested: boolean }>>({})
+  // 自動整備（#3489）の実行。同じプロジェクトの手動の整備と重ねない。
+  const autoPatrolRuns = useRef<Record<string, { cancel: () => void; stopRequested: boolean }>>({})
+  const patrolSeq = useRef(0)
+  /** 1 実行の表示を差し替える。update が undefined を返したら変えない。 */
+  const updatePatrol = useCallback((projectDir: string, target: DobermanSniffTarget,
+    update: (current: DobermanPatrolJob | undefined) => DobermanPatrolJob | undefined) => {
+    setPatrols(prev => {
+      const next = update(prev[projectDir]?.[target])
+      return next ? { ...prev, [projectDir]: { ...prev[projectDir], [target]: next } } : prev
+    })
+  }, [])
+  const refreshHistory = useCallback((projectDir: string) => {
+    const seq = (historySeqRef.current[projectDir] ?? 0) + 1
+    historySeqRef.current[projectDir] = seq
+    setHistories(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], loading: true } }))
+    runDobermanListChats({ repoRoot: REPO_ROOT, projectDir }).then(data => {
+      if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { loading: false, data } }))
+    }).catch(error => {
+      if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], loading: false, error: String(error) } }))
+    })
+  }, [])
+  /** 実行を終える。結果・停止・失敗のどれでも件数を取り直す（書き終えた議事録は止めても残るため）。 */
+  const settlePatrol = useCallback((projectDir: string, target: DobermanSniffTarget, seq: number,
+    outcome: { result: DobermanPatrolResult } | { error: string }) => {
+    const key = `${projectDir}::${target}`
+    const run = patrolRuns.current[key]
+    if (run?.seq !== seq) return
+    delete patrolRuns.current[key]
+    refreshMinutes(projectDir)
+    const finished = { finishedAt: Date.now(), countSeq: statusSeqRef.current[projectDir] }
+    updatePatrol(projectDir, target, current => current && (
+      "result" in outcome ? { ...current, ...finished, status: "completed", result: outcome.result }
+        : run.stopRequested ? { ...current, ...finished, status: "stopped" } : { ...current, ...finished, status: "failed", error: outcome.error }))
+  }, [refreshMinutes, updatePatrol])
+  const startPatrol = useCallback((projectDir: string, target: DobermanSniffTarget, limit?: DobermanPatrolLimit) => {
+    const key = `${projectDir}::${target}`
+    if (patrolRuns.current[key] || autoPatrolRuns.current[projectDir]) return
+    const seq = ++patrolSeq.current
+    patrolRuns.current[key] = { seq, cancel: () => {}, stopRequested: false }
+    updatePatrol(projectDir, target, () => ({ status: "running", startedAt: Date.now() }))
+    const run = runDobermanPatrol({
+      repoRoot: REPO_ROOT, projectDir, target, limit,
+      onResult: result => settlePatrol(projectDir, target, seq, { result }),
+      onClose: () => settlePatrol(projectDir, target, seq, { error: "closed_without_result" }),
+      onError: error => settlePatrol(projectDir, target, seq, { error: error instanceof Error ? error.message : String(error) }),
+    })
+    if (patrolRuns.current[key]?.seq === seq) patrolRuns.current[key].cancel = run.cancel
+  }, [updatePatrol, settlePatrol])
+  const stopPatrol = useCallback((projectDir: string, target: DobermanSniffTarget) => {
+    const run = patrolRuns.current[`${projectDir}::${target}`]
+    if (!run || run.stopRequested) return
+    run.stopRequested = true
+    updatePatrol(projectDir, target, current => current && { ...current, status: "stopping" })
+    run.cancel()
+  }, [updatePatrol])
+  // 自動整備（`patrol --auto`、#3489）。時期・繰り返し・止める条件は CLI が持つ。ここは尋ねて、起動して、止めたら記録を頼むだけ。
+  const [autoPatrols, setAutoPatrols] = useState<DobermanChatContextType["autoPatrols"]>({})
+  const asking = useRef(new Set<string>())
+  const busy = useCallback((projectDir: string) => Boolean(autoPatrolRuns.current[projectDir]) ||
+    Object.keys(patrolRuns.current).some(key => key.startsWith(`${projectDir}::`)), [])
+  const startAutoPatrol = useCallback((projectDir: string) => {
+    const log = autoPatrolLog(projectDir)
+    const run = { cancel: () => {}, stopRequested: false }
+    autoPatrolRuns.current[projectDir] = run
+    setAutoPatrols(prev => ({ ...prev, [projectDir]: { status: "running", startedAt: Date.now() } }))
+    log("started")
+    let outcome = "closed_without_result"
+    // プロセスが終わってから片付ける（利用者の停止は、落とした後に記録する）。
+    let finishing = false
+    const finish = async () => {
+      if (finishing || autoPatrolRuns.current[projectDir] !== run) return
+      finishing = true
+      if (run.stopRequested) {
+        try {
+          const recorded = await runDobermanPatrolStopped({ repoRoot: REPO_ROOT, projectDir })
+          log(`stop_recorded recorded=${recorded}`)
+        } catch (error) {
+          log(`stop_record_failed detail=${errorText(error)}`)
+        }
+      }
+      delete autoPatrolRuns.current[projectDir]
+      setAutoPatrols(prev => { const next = { ...prev }; delete next[projectDir]; return next })
+      log(`finished outcome=${run.stopRequested ? "stopped" : outcome}`)
+      refreshMinutes(projectDir)
+    }
+    run.cancel = runDobermanAutoPatrol({
+      repoRoot: REPO_ROOT, projectDir,
+      onResult: result => { outcome = result },
+      onClose: finish,
+      onError: error => { outcome = `failed detail=${errorText(error)}`; finish() },
+    }).cancel
+  }, [refreshMinutes])
+  const stopAutoPatrol = useCallback((projectDir: string) => {
+    const run = autoPatrolRuns.current[projectDir]
+    if (!run || run.stopRequested) return
+    run.stopRequested = true
+    setAutoPatrols(prev => prev[projectDir] ? { ...prev, [projectDir]: { ...prev[projectDir], status: "stopping" } } : prev)
+    autoPatrolLog(projectDir)("stop_requested")
+    run.cancel()
+  }, [])
+  /** プロジェクトに到達した。動いている整備が無ければ時期を尋ね、時期なら 1 つ起動する。 */
+  const arrive = useCallback((projectDir: string) => {
+    const log = autoPatrolLog(projectDir)
+    if (busy(projectDir)) { log("arrived skipped=busy"); return }
+    if (asking.current.has(projectDir)) return
+    asking.current.add(projectDir)
+    log("arrived")
+    runDobermanPatrolDue({ repoRoot: REPO_ROOT, projectDir }).then(({ due, reason }) => {
+      log(`due due=${due} reason=${reason}`)
+      if (!due) return
+      if (busy(projectDir)) { log("due skipped=busy"); return }
+      startAutoPatrol(projectDir)
+    }).catch((error: unknown) => log(`due_failed detail=${errorText(error)}`))
+      .finally(() => asking.current.delete(projectDir))
+  }, [busy, startAutoPatrol])
+  // きっかけは選択中のプロジェクトが変わったときだけ（起動時に開くプロジェクトを含む）。タブの切り替え・同じ案件の
+  // 選び直しでは projectPath が変わらないので尋ねない（#2584・#2623 の再発を避ける）。
+  const projectPath = useOptionalWorkspaceFocus()?.projectPath ?? null
+  useEffect(() => {
+    if (projectPath) arrive(projectPath)
+  }, [projectPath, arrive])
+  const accept = useCallback((snapshots: DobermanJob[]) => {
+    if (snapshots.length === 0) return
+    const next = { ...jobsRef.current }
+    for (const snapshot of snapshots) {
+      if (deleted.current.has(snapshot.chatKey)) continue
+      const old = next[snapshot.chatKey]
+      const job = mergeSnapshot(old, snapshot)
+      next[job.chatKey] = job
+      const turn = job.turns.at(-1)
+      if (proposalRuns.current.get(job.projectDir) === job.chatKey && turn && !jobRunning(job)) {
+        proposalRuns.current.delete(job.projectDir)
+        const outcome = turn.result?.proposal_outcome
+        updateProposal(job.projectDir, {
+          check: outcome === 'published' || outcome === 'no_change' ? 'no_proposal' : 'failed',
+          ...(outcome === 'published' && { ledger: { chatKey: job.chatKey, checkFailed: false } }),
+        })
+        if (outcome === 'no_change') void closeDobermanChat(job).catch(error => {
+          autoPatrolLog(job.projectDir)(`context_proposal_close_failed detail=${errorText(error)}`)
+        })
+      }
+      if (old !== job && turn && !jobRunning(job) &&
+          (old?.turns.at(-1)?.turnKey !== turn.turnKey || (old && jobRunning(old)))) {
+        refreshHistory(job.projectDir)
+        refreshMinutes(job.projectDir)
+      }
+      for (const turn of job.turns) {
+        if (turn.status === 'not_sent' && !restored.current.has(turn.turnKey)) {
+          restored.current.add(turn.turnKey)
+          setDrafts(prev => ({ ...prev, [job.chatKey]: [prev[job.chatKey], turn.prompt].filter(Boolean).join('\n') }))
+        }
+      }
+    }
+    jobsRef.current = next
+    setJobs(next)
+  }, [refreshHistory, refreshMinutes, updateProposal])
+  useEffect(() => {
+    let disposed = false
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      try { const snapshots = await listDobermanJobs(jobsRef.current); if (!disposed) { accept(snapshots); setErrors(prev => prev.transport ? { ...prev, transport: "" } : prev) } }
+      catch (error) { if (!disposed) setErrors(prev => ({ ...prev, transport: String(error) })) }
+      if (!disposed) timer = setTimeout(poll, 100)
+    }
+    void poll()
+    return () => { disposed = true; clearTimeout(timer) }
+  }, [accept])
+  const select = useCallback((projectDir: string, key: string) => setSelected(prev => ({ ...prev, [projectDir]: key })), [])
+  const newChat = useCallback((projectDir: string) => select(projectDir, newKey('sk1')), [select])
+  const setDraft = useCallback((key: string, text: string) => setDrafts(prev => ({ ...prev, [key]: text })), [])
+  // Resolves whether the action completed, so a confirming dialog can report failure.
+  const perform = useCallback(async (projectDir: string, key: string, action: () => Promise<void>) => {
+    if (requests.current.has(key)) return false
+    requests.current.add(key)
+    cancelled.current.delete(key)
+    setPending(prev => ({ ...prev, [key]: projectDir }))
+    setErrors(prev => ({ ...prev, [key]: '' }))
+    try { await action(); return true } catch (error) { setErrors(prev => ({ ...prev, [key]: String(error) })); return false }
+    finally { requests.current.delete(key); setPending(prev => { const next = { ...prev }; delete next[key]; return next }) }
+  }, [])
+  const resume = useCallback((projectDir: string, key: string) => perform(projectDir, key, async () => {
+    const backend = histories[projectDir]?.data?.conversations.find(c => c.id === key)?.backend
+    accept([await startDobermanChat(projectDir, key, true, REPO_ROOT, backend)])
+  }), [perform, accept, histories])
+  const send = useCallback((projectDir: string, key: string, text: string, reviewMinutes = false, preserveDraft = false, onSent?: () => void, proposalRevision?: string) => perform(projectDir, key, async () => {
+    let job = jobsRef.current[key]
+    if (!job && histories[projectDir]?.data?.conversations.some(c => c.id === key)) throw new Error("履歴から同じ会話を再開してください。")
+    if (!job) { job = await startDobermanChat(projectDir, key, false, REPO_ROOT); accept([job]) }
+    if (cancelled.current.has(key)) return
+    if (job.connection === 'closed') throw new Error('同じ会話を再開してから送信してください。')
+    const sent = await sendDobermanPrompt(job, text, reviewMinutes, proposalRevision)
+    if (!reviewMinutes && !preserveDraft) { setDraft(key, ''); onSent?.() }
+    accept([sent])
+    if (cancelled.current.has(key)) await stopDobermanTurn(sent)
+  }), [perform, accept, setDraft, histories])
+  const projectArrival = useRef<string | null>(null)
+  useEffect(() => {
+    if (projectArrival.current === projectPath) return
+    projectArrival.current = projectPath
+    if (!projectPath || proposalRuns.current.has(projectPath)) return
+    proposalRuns.current.set(projectPath, null)
+    updateProposal(projectPath, { check: 'checking' })
+    const startSeq = statusSeqRef.current[projectPath]
+    const fail = (error: unknown) => {
+      proposalRuns.current.delete(projectPath)
+      updateProposal(projectPath, { check: 'failed' })
+      autoPatrolLog(projectPath)(`context_proposal_start_failed detail=${errorText(error)}`)
+      refreshMinutes(projectPath)
+    }
+    void runDobermanContextProposalStart({ repoRoot: REPO_ROOT, projectDir: projectPath }).then(async proposal => {
+      // If another read started while start was in flight, only the next sniff may update the ledger.
+      const ledger = { chatKey: proposal.proposal_chat_key ?? null, checkFailed: proposal.status === 'failed' }
+      updateProposal(projectPath, {
+        check: proposal.status,
+        ...(statusSeqRef.current[projectPath] === startSeq && { ledger }),
+      })
+      refreshMinutes(projectPath)
+      if (proposal.status !== 'checking') {
+        proposalRuns.current.delete(projectPath)
+        return
+      }
+      const { chat_key: chatKey, title } = proposal
+      proposalRuns.current.set(projectPath, chatKey)
+      const launched = await perform(projectPath, chatKey, async () => {
+        const job = await startDobermanChat(projectPath, chatKey, false, REPO_ROOT)
+        accept([job])
+        if (cancelled.current.has(chatKey)) throw new Error('cancelled before sending')
+        const sent = await sendDobermanContextProposal(job, title)
+        accept([sent])
+        if (cancelled.current.has(chatKey)) await stopDobermanTurn(sent)
+      })
+      if (!launched && proposalRuns.current.get(projectPath) === chatKey) fail('proposal turn did not start')
+    }).catch(fail)
+  }, [projectPath, refreshMinutes, perform, accept, updateProposal])
+
+  const cancelPending = useCallback((key: string) => { cancelled.current.add(key) }, [])
+  const cancel = useCallback(async (job: DobermanJob) => {
+    try { await stopDobermanTurn(job) } catch (error) { setErrors(prev => ({ ...prev, [job.chatKey]: String(error) })) }
+  }, [])
+  const remove = useCallback((projectDir: string, key: string) => perform(projectDir, key, async () => {
+    const job = jobsRef.current[key]
+    if (job) await closeDobermanChat(job)
+    await deleteDobermanChat({ repoRoot: REPO_ROOT, projectDir, chatKey: key })
+    deleted.current.add(key)
+    if (job) await forgetDobermanChat(job)
+    delete jobsRef.current[key]
+    setJobs({ ...jobsRef.current })
+    // Deleting from the list must not move away from the conversation on screen.
+    setSelected(prev => prev[projectDir] === key ? { ...prev, [projectDir]: newKey('sk1') } : prev)
+    refreshHistory(projectDir)
+    const proposal = proposalStatus[projectDir]
+    if (proposal?.status === 'reply_pending' && proposal.chatKey === key) refreshMinutes(projectDir)
+  }), [perform, refreshHistory, proposalStatus, refreshMinutes])
+  // 議事録ができたことを、他の provider の状態を読むだけで検知する。
+  const { sessions } = useListenSession()
+  const { results } = useMinutesJob()
+  const minutesMarks = useMemo(() => {
+    const marks: Record<string, string[]> = {}
+    const add = (projectDir: string, mark: string) => (marks[projectDir] ??= []).push(mark)
+    for (const s of Object.values(sessions)) if (s.minutes?.path) add(s.projectDir, s.minutes.path)
+    for (const [projectDir, r] of Object.entries(results)) add(projectDir, `job:${r.version}`)
+    return Object.fromEntries(Object.entries(marks).map(([dir, list]) => [dir, list.sort().join("|")]))
+  }, [sessions, results])
+  const seenMarksRef = useRef<Record<string, string>>({})
+  useEffect(() => {
+    for (const [projectDir, mark] of Object.entries(minutesMarks)) {
+      const seen = seenMarksRef.current[projectDir]
+      seenMarksRef.current[projectDir] = mark
+      if (seen !== undefined && seen !== mark) refreshMinutes(projectDir)
+      // 初めて見る議事録の処理も、まだ数えていないプロジェクトでなければ数え直す。
+      else if (seen === undefined && statusSeqRef.current[projectDir]) refreshMinutes(projectDir)
+    }
+  }, [minutesMarks, refreshMinutes])
+
+
+  const value = { jobs, selected, drafts, errors, pending, histories, minutes, proposalStatus, refreshHistory, refreshMinutes, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
+  return <DobermanChatContext.Provider value={value}>{children}</DobermanChatContext.Provider>
+}
+
+/** 自動整備の applog（#3489）。語彙は `doggies doctor doberman` の docstring が正本。 */
+function autoPatrolLog(projectDir: string) {
+  return (line: string) => void appendAppLog(`[doberman-auto-patrol] ${line} project=${projectDir}`).catch(() => {})
+}
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}

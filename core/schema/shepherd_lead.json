@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Shepherd Lead Output",
+  "description": "shepherd lead が次回 client meeting 準備として返す構造化出力。LLM はこの schema 準拠の JSON を最終メッセージとして返し、Python が決定論的に 1_Communication/LEADER.md と Slack 投稿へ描画する。更新日時など system 合成値は schema に含めず Python が付与する（#770）。",
+  "type": "object",
+  "required": [
+    "client",
+    "last_client_meeting",
+    "internal_meetings",
+    "previous_discussion",
+    "next_topics"
+  ],
+  "properties": {
+    "client": {
+      "type": "string",
+      "description": "0_KeyContext から特定した対象クライアント名（企業名、空文字不可）。人名は含めない"
+    },
+    "last_client_meeting": {
+      "type": "string",
+      "description": "直近の client meeting 議事録のプロジェクトルート相対パス（空文字不可。例: 1_Communication/Minutes/20260601_xxx.md）"
+    },
+    "internal_meetings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "last_client_meeting より新しい internal meeting 議事録のパス（時系列・0 件可。空文字の要素は入れない）"
+    },
+    "previous_discussion": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "description": "前回打ち合わせの内容。各要素は 1 文・過去形・Markdown 装飾なし・空文字不可（合意事項 / 宿題 / 未解決論点）"
+    },
+    "next_topics": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "description": "今回打ち合わせで議論したいこと（3〜5 件を目安に、最大 5 件）。各要素は 1 文・現在形要望・Markdown 装飾なし・空文字不可"
+    }
+  },
+  "additionalProperties": false
+}

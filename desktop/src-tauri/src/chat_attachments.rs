@@ -1,0 +1,324 @@
+//! Host-owned import of clipboard/file-picker bytes into a project. The opened
+//! project directory is the sole filesystem authority used by this command.
+use base64::Engine;
+use cap_std::ambient_authority;
+use cap_std::fs::{Dir, OpenOptions};
+use serde::Serialize;
+use std::io::Write;
+use std::path::Path;
+
+const MAX_BYTES: usize = 20 * 1024 * 1024;
+const MAX_DRAFT_BYTES: usize = 50 * 1024 * 1024;
+const MAX_DRAFT_FILES: usize = 10;
+const ROOT: &str = "2_Data/ChatAttachments";
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedAttachment {
+    pub rel_path: String,
+    pub name: String,
+    pub bytes: usize,
+}
+
+fn safe_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.len() > 200
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+        })
+    {
+        return Err("invalid_file_name".into());
+    }
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ![
+        "png", "jpg", "jpeg", "pdf", "txt", "md", "csv", "xlsx", "docx", "pptx",
+    ]
+    .contains(&ext.as_str())
+    {
+        return Err("unsupported_file_type".into());
+    }
+    Ok(name.to_string())
+}
+
+fn ensure_plain_dir(parent: &Dir, name: &str) -> Result<Dir, String> {
+    match parent.symlink_metadata(name) {
+        Ok(meta) if !meta.file_type().is_dir() || meta.file_type().is_symlink() => {
+            return Err("unsafe_destination".into());
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            parent
+                .create_dir(name)
+                .map_err(|e| format!("create_directory: {e}"))?;
+        }
+        Err(err) => return Err(format!("inspect_directory: {err}")),
+    }
+    parent
+        .open_dir(name)
+        .map_err(|e| format!("open_directory: {e}"))
+}
+
+fn import_bytes(
+    project_dir: &str,
+    import_id: &str,
+    raw_name: &str,
+    data: &[u8],
+) -> Result<ImportedAttachment, String> {
+    if import_id.len() != 36
+        || !import_id.chars().enumerate().all(|(i, c)| {
+            if [8, 13, 18, 23].contains(&i) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+    {
+        return Err("invalid_import_id".into());
+    }
+    if data.is_empty() || data.len() > MAX_BYTES {
+        return Err("attachment_size_out_of_range".into());
+    }
+    let name = safe_name(raw_name)?;
+    let project = Dir::open_ambient_dir(project_dir, ambient_authority())
+        .map_err(|e| format!("open_project: {e}"))?;
+    let data_dir = ensure_plain_dir(&project, "2_Data")?;
+    let attachments = ensure_plain_dir(&data_dir, "ChatAttachments")?;
+    // ID is the stable retry key; each accepted import occupies one immutable directory.
+    let folder = match attachments.create_dir(import_id) {
+        Ok(()) => ensure_plain_dir(&attachments, import_id)?,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let dir = ensure_plain_dir(&attachments, import_id)?;
+            match dir.symlink_metadata(&name) {
+                Ok(meta) if !meta.file_type().is_file() || meta.file_type().is_symlink() => {
+                    return Err("unsafe_destination".into());
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(format!("inspect_import: {err}")),
+            }
+            match dir.read(&name) {
+                Ok(existing) => {
+                    if existing != data {
+                        return Err("import_id_conflict".into());
+                    }
+                    return Ok(ImportedAttachment {
+                        rel_path: format!("{ROOT}/{import_id}/{name}"),
+                        name,
+                        bytes: data.len(),
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    if dir
+                        .entries()
+                        .map_err(|e| format!("inspect_import: {e}"))?
+                        .any(|entry| {
+                            entry
+                                .map(|item| item.file_name().to_string_lossy() != ".partial")
+                                .unwrap_or(true)
+                        })
+                    {
+                        return Err("import_id_conflict".into());
+                    }
+                    if dir
+                        .try_exists(".partial")
+                        .map_err(|e| format!("inspect_temp: {e}"))?
+                    {
+                        return Err("import_in_progress".into());
+                    }
+                    dir
+                }
+                Err(err) => return Err(format!("inspect_import: {err}")),
+            }
+        }
+        Err(err) => return Err(format!("create_import: {err}")),
+    };
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    let mut file = folder
+        .open_with(".partial", &options)
+        .map_err(|e| format!("create_temp: {e}"))?;
+    let written = file.write_all(data).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(err) = written {
+        let _ = folder.remove_file(".partial");
+        return Err(format!("write_attachment: {err}"));
+    }
+    // Hard-link publication fails if another writer created the final name;
+    // rename would replace it on Unix. The temp name is removed afterwards.
+    if let Err(err) = folder.hard_link(".partial", &folder, &name) {
+        let _ = folder.remove_file(".partial");
+        return Err(format!("publish_attachment: {err}"));
+    }
+    if let Err(err) = folder.remove_file(".partial") {
+        log::warn!("chat_attachment status=cleanup_failed import_id={import_id} error={err}");
+    }
+    log::info!(
+        "chat_attachment status=saved import_id={import_id} bytes={}",
+        data.len()
+    );
+    Ok(ImportedAttachment {
+        rel_path: format!("{ROOT}/{import_id}/{name}"),
+        name,
+        bytes: data.len(),
+    })
+}
+
+#[tauri::command]
+pub fn import_chat_attachment(
+    project_dir: String,
+    import_id: String,
+    name: String,
+    data_base64: String,
+    draft_count: usize,
+    draft_bytes: usize,
+) -> Result<ImportedAttachment, String> {
+    if draft_count == 0 || draft_count > MAX_DRAFT_FILES || draft_bytes > MAX_DRAFT_BYTES {
+        return Err("attachment_draft_limit_exceeded".into());
+    }
+    if data_base64.len() > ((MAX_BYTES + 2) / 3) * 4 + 4 {
+        return Err("attachment_size_out_of_range".into());
+    }
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(data_base64)
+        .map_err(|_| "invalid_attachment_data".to_string())?;
+    if data.len() > draft_bytes {
+        return Err("attachment_draft_limit_exceeded".into());
+    }
+    let result = import_bytes(&project_dir, &import_id, &name, &data);
+    if let Err(reason) = &result {
+        let safe_id = if import_id.len() == 36
+            && import_id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+        {
+            import_id.as_str()
+        } else {
+            "invalid"
+        };
+        let code = reason.split(':').next().unwrap_or("import_failed");
+        log::warn!("chat_attachment status=refused import_id={safe_id} reason={code}");
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn immutable_import_and_retry() {
+        let root = std::env::temp_dir().join(format!("doggies-attachment-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let id = "11111111-2222-3333-4444-555555555555";
+        let path = root.to_str().unwrap();
+        let first = import_bytes(path, id, "売上.csv", b"a,b\n1,2\n").unwrap();
+        assert_eq!(first.rel_path, format!("{ROOT}/{id}/売上.csv"));
+        assert_eq!(
+            import_bytes(path, id, "売上.csv", b"a,b\n1,2\n")
+                .unwrap()
+                .rel_path,
+            first.rel_path
+        );
+        assert_eq!(
+            import_bytes(path, id, "売上.csv", b"changed")
+                .err()
+                .unwrap(),
+            "import_id_conflict"
+        );
+        assert_eq!(
+            import_bytes(path, id, "別名.csv", b"x").unwrap_err(),
+            "import_id_conflict"
+        );
+        let second_id = "22222222-3333-4444-5555-666666666666";
+        let second = import_bytes(path, second_id, "売上.csv", b"other").unwrap();
+        assert_ne!(first.rel_path, second.rel_path);
+        assert_eq!(
+            std::fs::read(root.join(first.rel_path)).unwrap(),
+            b"a,b\n1,2\n"
+        );
+        assert!(import_bytes(path, id, "../evil.csv", b"x").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn incomplete_import_is_never_published() {
+        let root =
+            std::env::temp_dir().join(format!("doggies-attachment-partial-{}", std::process::id()));
+        let id = "11111111-2222-3333-4444-555555555555";
+        let folder = root.join(ROOT).join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(".partial"), b"half").unwrap();
+        assert_eq!(
+            import_bytes(root.to_str().unwrap(), id, "x.txt", b"complete").unwrap_err(),
+            "import_in_progress"
+        );
+        assert!(!folder.join("x.txt").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn rejects_oversize_draft_before_copy() {
+        let data = base64::engine::general_purpose::STANDARD.encode(b"x");
+        let result = import_chat_attachment(
+            std::env::temp_dir().to_string_lossy().into_owned(),
+            "11111111-2222-3333-4444-555555555555".into(),
+            "x.txt".into(),
+            data,
+            11,
+            1,
+        );
+        assert_eq!(result.unwrap_err(), "attachment_draft_limit_exceeded");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn rejects_destination_symlink() {
+        let root =
+            std::env::temp_dir().join(format!("doggies-attachment-link-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink(std::env::temp_dir(), root.join("2_Data")).unwrap();
+        assert_eq!(
+            import_bytes(
+                root.to_str().unwrap(),
+                "11111111-2222-3333-4444-555555555555",
+                "x.txt",
+                b"x"
+            )
+            .err()
+            .unwrap(),
+            "unsafe_destination"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_import_and_final_file_symlinks() {
+        let root = std::env::temp_dir().join(format!(
+            "doggies-attachment-deep-link-{}",
+            std::process::id()
+        ));
+        let base = root.join(ROOT);
+        std::fs::create_dir_all(&base).unwrap();
+        let id = "11111111-2222-3333-4444-555555555555";
+        std::os::unix::fs::symlink(std::env::temp_dir(), base.join(id)).unwrap();
+        assert_eq!(
+            import_bytes(root.to_str().unwrap(), id, "x.txt", b"x").unwrap_err(),
+            "unsafe_destination"
+        );
+        std::fs::remove_file(base.join(id)).unwrap();
+        std::fs::create_dir(base.join(id)).unwrap();
+        let outside = root.join("outside.txt");
+        std::fs::write(&outside, b"x").unwrap();
+        std::os::unix::fs::symlink(&outside, base.join(id).join("x.txt")).unwrap();
+        assert_eq!(
+            import_bytes(root.to_str().unwrap(), id, "x.txt", b"x").unwrap_err(),
+            "unsafe_destination"
+        );
+        assert_eq!(std::fs::read(&outside).unwrap(), b"x");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

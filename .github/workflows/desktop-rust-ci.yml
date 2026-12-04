@@ -1,0 +1,72 @@
+name: desktop rust CI
+
+# desktop-ci.yml（frontend）から分離した理由（#1491 Phase 2）: GitHub Actions は同一ワークフロー
+# 内でジョブ単位の paths filter を持たないため（#949 意思決定 #2）、「安い frontend は desktop/**
+# で回し、高い rust-check は desktop/src-tauri/** だけで回す」を 1 ファイルでは表現できない。
+# 実測で desktop を触った 180 commit のうち src-tauri/ を含むのは 26（14%）しかなく、残り 86% は
+# Rust に無関係なまま macOS の cargo check に 20 課金分を払っていた（月 3,540 → 600 程度）。
+#
+# push: main も回す。理由（意味的なマージ衝突を防止ではなく即時検出でカバーする）は ci.yml 冒頭
+# コメントを正本とする（#1489）。push 側の paths は pull_request 側と必ず一致させる。
+on:
+  pull_request:
+    paths:
+      - "desktop/src-tauri/**"
+      - ".github/workflows/desktop-rust-ci.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "desktop/src-tauri/**"
+      - ".github/workflows/desktop-rust-ci.yml"
+
+# 古い run の cancel は pull_request のときだけ。理由は ci.yml 冒頭コメントを正本とする（#1491）。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # macOS を使う理由: 配布対象は macOS / Windows だけで Linux 版は出さない（desktop-release.yml）。
+  #   ubuntu で cargo check すると tauri が Linux backend（webkit2gtk）で依存解決されるため、実際に
+  #   配布する platform のコンパイルを検査しないことになる（加えて libwebkit2gtk-4.1-dev 等の apt
+  #   install が必要になる）。src-tauri 自身のコードは cfg(unix) / cfg(windows) 分岐なので、macOS
+  #   ランナーが unix 側の検査を兼ねる。
+  # 解消条件: macOS / Windows の実ビルド（desktop-release.yml 相当）が PR 前に回る構成になったとき。
+  #   cargo check の役目が「配布 platform の早期検査」から粗い文法・型検査へ落ちるので、ubuntu +
+  #   apt へ移して係数 10 を払う理由が消える（併記の規約は ci.yml 冒頭が正本。#1491）。
+  rust-check:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: desktop/src-tauri
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      # tauri.conf.json の resources（#953 → #1657 で onefile → onedir）は cargo check 時にも
+      # 実体の存在を要求する（無いと ResourcePathNotFound で build.rs が panic する）。
+      # 実物の中身は desktop-release.yml と desktop-sidecar-ci.yml の bundle 検証が見るため、
+      # ここでは cargo check を通すためだけの空プレースホルダで足りる。ツリーが**空だと**
+      # resources の walk が何も拾わず検査にならないので、ファイルを 1 つ置く。
+      - name: Place placeholder doggies core tree for cargo check
+        run: |
+          mkdir -p binaries/doggies
+          touch binaries/doggies/doggies
+          chmod +x binaries/doggies/doggies
+      - run: cargo check
+
+  # PR の赤は起票者が PR 画面で気づくので、ここでは pull_request を除外して「main の赤」だけを
+  # Slack に流す（#1489）。文面・失敗 job の抽出は notify-slack-failure に寄せてある。
+  notify:
+    runs-on: ubuntu-latest
+    needs: [rust-check]
+    if: failure() && github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/notify-slack-failure
+        with:
+          needs: ${{ toJSON(needs) }}
+          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN }}
+          slack-channel: ${{ vars.SLACK_CHANNEL_CI }}

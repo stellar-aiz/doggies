@@ -1,0 +1,25 @@
+# doggies が同梱する `rhodopsin`（PPTX → PNG の描画 CLI。stellar-aiz/rhodopsin）の wrapper crate（#2900）。
+#
+# 上流を git の固定 rev で依存し、上流が公開する CLI 入口（`rhodopsin::cli::run`）をそのまま呼ぶ。
+# 引数・出力・終了コード・manifest.json は上流の `rhodopsin` バイナリと同じ。版の正本はこの
+# Cargo.toml / Cargo.lock だけで、Python 側は版を持たず `--version` を読む。CI が macOS arm64 /
+# Windows x64 でビルドして vendor/rhodopsin/ に置き、PyInstaller が同梱する（doggies-systap /
+# doggies-shim と同じ 3 点セット）。檻には office の shim で名前を注入する（services/husky_office）。
+[package]
+name = "doggies-rhodopsin"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# 上流の rev を上げるときはここを変えて `cargo update -p rhodopsin` で Cargo.lock を揃え、
+# `scripts/gen_sbom.py --refresh-licenses` で台帳を更新する。
+[dependencies]
+rhodopsin = { git = "https://github.com/stellar-aiz/rhodopsin", rev = "8dd8b0ed69d3ef0af3171fc6a9c1a85061952d99" }  # v0.3.0
+
+[[bin]]
+name = "rhodopsin"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3

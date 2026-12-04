@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "doggies connector.json",
+  "description": "doggies connector の宣言（repo root の connector.json。#2495）。connector は利用者が host に導入する外部の部品で、doggies 同梱のインタプリタ上の別プロセスとして host で動く。未知のキーはどの階層でも拒否する。connector_api 1 の範囲は #2495 の PR3（Slack connector の公開）のマージで確定し、それまでは connector_api を上げずに形を変えてよい（確定前の形を指す connector は公開しない）。確定後は、キーの削除・意味の変更で requires.connector_api を上げる。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "version", "requires", "entrypoint", "provides"],
+  "properties": {
+    "name": {
+      "description": "connector の名前。置き場のディレクトリ名（~/.doggies/connectors/<name>/）と設定キーの名前空間（connectors.<name>.<key>）になる。plugin の名前とは別の名前空間。",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "version": {
+      "description": "connector 自身の版。",
+      "type": "string",
+      "minLength": 1
+    },
+    "requires": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["doggies", "connector_api"],
+      "properties": {
+        "doggies": {
+          "description": "要求する doggies 本体の版（PEP 440 の specifier の release 番号だけの部分集合。例: \">=0.17\"）。",
+          "type": "string",
+          "minLength": 1
+        },
+        "connector_api": {
+          "description": "connector.json と connector プロセスの契約の版。この本体は 1 だけを読む。",
+          "const": 1
+        }
+      }
+    },
+    "entrypoint": {
+      "description": "doggies が起動する .py（connector root からの相対パス）。実在と、実体が connector root の中にあることは本体が checkout で検査する。add と list はこれを実行しない。",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!.*\\.\\.).*\\.py$"
+    },
+    "provides": {
+      "description": "connector が提供する能力の名前。本体は名前ではなく能力で connector を選ぶ。今の本体が使うのは notification（通知の送信）と meeting_session（ブラウザで入る会議用の、ログイン済みのブラウザ状態を返す。今は Google Meet の参加だけが使う）。本体が知らない名前は拒否せず、呼ばないだけにする（#3506）。",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+    },
+    "login": {
+      "description": "true なら、この connector は人のログインで準備する。`doggies connector setup <name>` が、設定を聞いた後に connector の login 操作を起動する（待ち時間の上限なし。#3506）。",
+      "type": "boolean"
+    },
+    "settings": {
+      "description": "connector が使う設定項目。キーは 1 つのパス要素で、保存先は layer で決まる（org: connectors.<name>.<key>、project: project.connectors.<name>.<key>）。宣言と違う層への保存は拒否する。",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+      "additionalProperties": { "$ref": "#/$defs/setting" }
+    }
+  },
+  "$defs": {
+    "setting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "layer", "required", "secret"],
+      "if": { "properties": { "secret": { "const": true } } },
+      "then": { "properties": { "layer": { "const": "org", "description": "secret は org 層にだけ置ける。" } } },
+      "properties": {
+        "type": { "enum": ["string", "boolean"] },
+        "layer": { "enum": ["org", "project"] },
+        "required": {
+          "description": "true なら、この項目が解決できない project では connector を有効にしない。",
+          "type": "boolean"
+        },
+        "secret": {
+          "description": "true なら表示をマスクし、project 層への保存を拒否する。",
+          "type": "boolean"
+        },
+        "description": { "type": "string" },
+        "legacy": {
+          "description": "この connector より前から使われていた設定キー（settings.json の中の dotted path。例: project.slack.channel.id）。宣言した層にこのキーが無いときだけ、ここに挙げたパスを project > org > user の順に項目ごとに探し、最初に見つかった空でない値を使う（旧設定を入れ直さずに使うための互換。宣言した層だけを読む原則の例外で、使った由来を記録に残す）。宣言した層にキーがあれば、空文字・null・型違いでも探さない（止めたつもりの旧値を復活させない）。",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$" }
+        }
+      }
+    }
+  }
+}

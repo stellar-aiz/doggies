@@ -1,0 +1,266 @@
+"""Windows tool-gate の起動準備・資産配送・環境変数の契約。"""
+
+from __future__ import annotations
+import os
+import sys
+from pathlib import Path
+import pytest
+from doggies import assets
+from doggies.services import confinement
+from doggies.services.confinement import windows_tool_gate as wtg
+
+
+def test_confinement_plan_shape(fx):
+    plan = wtg.plan(project=fx.project, session_tmp=fx.session_tmp)
+    assert plan.settings_scrubbed is True
+    assert plan.grants_egress_credential is False  # 出荷 allowlist は egress 資格情報を含まない
+    assert plan.project in plan.read_roots
+    assert plan.project in plan.write_roots
+
+
+def test_confinement_plan_session_tmp_is_read_and_write(fx):
+    """session tmp は read/write 両方できる（「書けるが読めない」宣言を残さない。#1552/#1625）。"""
+    plan = wtg.plan(project=fx.project, session_tmp=fx.session_tmp)
+    assert plan.can_read(fx.session_tmp / "state.txt") is True
+    assert plan.can_write(fx.session_tmp / "state.txt") is True
+
+
+def test_confinement_plan_declares_own_declarative_assets(fx):
+    """doggies 自身の宣言的資産（core/dogs・core/schema）を read grant する。
+
+    canary #18 を gap 無しで通す（windows の #1602/#1621 gap を継がない）。
+    """
+    plan = wtg.plan(project=fx.project, session_tmp=fx.session_tmp)
+    assert plan.can_read(assets.DOGS_DIR) is True
+    assert plan.can_read(assets.SCHEMA_DIR) is True
+
+
+def test_confinement_plan_requires_an_explicit_session_tmp():
+    """``session_tmp`` に既定値を持たない（#1653。bwrap/#1641・windows/#1653 と同じ形）。"""
+    with pytest.raises(TypeError):
+        wtg.plan(project="/tmp/proj")  # type: ignore[call-arg]
+
+
+def test_confinement_plan_does_not_grant_siblings(fx):
+    """兄弟テナントを grant しない（#869 の直接の再発防止。契約スイートと二重で固定）。"""
+    plan = wtg.plan(project=fx.project, session_tmp=fx.session_tmp)
+    assert plan.can_read(fx.sibling_secret) is False
+    assert plan.can_read(fx.tenant) is False
+
+
+def test_child_env_redirects_claude_config_home_into_session_tmp(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    env = wtg._child_env(tmp_path, "claude")
+    # config home が session_tmp 配下へ逃げている（host プロファイルへ書かないため）。
+    assert env["CLAUDE_CONFIG_DIR"].startswith(str(tmp_path))
+    assert (tmp_path / "doggies-claude-home").is_dir()
+    # 一時領域も session_tmp へ向く（#1552/#1674）。
+    assert env["TEMP"] == str(tmp_path)
+    assert env["TMP"] == str(tmp_path)
+    # nested-confine の sentinel が立つ（child_env 経由）。
+    assert env[confinement.IN_CONTAINER_ENV] == "1"
+    # LLM 認証は allowlist で通る（意図的 grant）。
+    assert env["ANTHROPIC_API_KEY"] == "sk-test"
+
+
+def test_child_env_redirects_codex_home_for_codex_backend(tmp_path):
+    env = wtg._child_env(tmp_path, "codex")
+    assert env["CODEX_HOME"].startswith(str(tmp_path))
+    assert (tmp_path / "doggies-codex-home").is_dir()
+
+
+def test_child_env_drops_egress_credentials(tmp_path, monkeypatch):
+    """host に居合わせた egress 資格情報は allowlist で落ちる（#1598）。"""
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "should-not-pass")
+    env = wtg._child_env(tmp_path, "claude")
+    assert "AWS_SECRET_ACCESS_KEY" not in env
+
+
+def test_child_env_includes_windows_system_and_profile_vars(tmp_path, monkeypatch):
+    """Windows の system/profile 環境変数を host から補う（実機 #1768）。
+
+    CLI の互換に必要な環境変数を引き継ぐ。
+    """
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\u\AppData\Local")
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\u")
+    env = wtg._child_env(tmp_path, "claude")
+    assert env["SystemRoot"] == r"C:\Windows"
+    assert env["LOCALAPPDATA"] == r"C:\Users\u\AppData\Local"
+    assert env["USERPROFILE"] == r"C:\Users\u"
+
+
+def test_bridge_child_skills_copies_host_skills_into_config_home(tmp_path):
+    fake_home = tmp_path / "fake-home"
+    source = confinement.user_skills_dir("claude", home=fake_home)
+    skill_dir = source / "some-skill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("hello")
+
+    config_home = tmp_path / "config-home"
+    wtg._bridge_child_skills(config_home, "claude", home=fake_home)
+
+    copied = config_home / "skills" / "some-skill" / "SKILL.md"
+    assert copied.is_file()
+    assert copied.read_text() == "hello"
+
+
+def test_bridge_child_skills_noops_when_host_has_no_skills(tmp_path):
+    fake_home = tmp_path / "empty-home"
+    config_home = tmp_path / "config-home"
+
+    wtg._bridge_child_skills(config_home, "claude", home=fake_home)
+
+    assert not (config_home / "skills").exists()
+
+
+def test_bridge_child_skills_handles_codex_backend(tmp_path):
+    fake_home = tmp_path / "fake-home"
+    source = confinement.user_skills_dir("codex", home=fake_home)
+    skill_dir = source / "some-skill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("hello codex")
+
+    config_home = tmp_path / "config-home"
+    wtg._bridge_child_skills(config_home, "codex", home=fake_home)
+
+    copied = config_home / "skills" / "some-skill" / "SKILL.md"
+    assert copied.is_file()
+    assert copied.read_text() == "hello codex"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended paths")
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (r"C:\skills\..\skills", "\\\\?\\C:\\skills"),
+        (r"\\server\share\skills", "\\\\?\\UNC\\server\\share\\skills"),
+        (r"\\?\C:\skills", "\\\\?\\C:\\skills"),
+        (r"\\?\UNC\server\share\skills", "\\\\?\\UNC\\server\\share\\skills"),
+    ],
+)
+def test_extended_path_forms(path, expected):
+    assert wtg._extended_path(Path(path)) == expected
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows long path regression")
+def test_bridge_child_skills_copies_and_removes_long_paths(tmp_path):
+    home = tmp_path / "home"
+    source = confinement.user_skills_dir("claude", home=home)
+    relative = Path("skill") / ("a" * 100) / ("b" * 100) / "data.txt"
+    source_file = Path(wtg._extended_path(source / relative))
+    source_file.parent.mkdir(parents=True)
+    source_file.write_text("long", encoding="utf-8")
+    (source / "short.txt").write_text("short", encoding="utf-8")
+    session = tmp_path / "session"
+    config = session / "doggies-claude-home"
+
+    wtg._bridge_child_skills(config, home=home)
+
+    copied = config / "skills" / relative
+    assert len(str(copied)) >= 265
+    assert Path(wtg._extended_path(copied)).read_text(encoding="utf-8") == "long"
+    assert (config / "skills" / "short.txt").read_text(encoding="utf-8") == "short"
+    wtg._remove_session_tmp(session)
+    assert not session.exists()
+    wtg._remove_session_tmp(home)
+
+
+def test_bridge_child_skills_logs_and_propagates_copy_failure(tmp_path, monkeypatch, caplog):
+    home = tmp_path / "home"
+    confinement.user_skills_dir("claude", home=home).mkdir(parents=True)
+
+    def fail(*args, **kwargs):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(wtg.shutil, "copytree", fail)
+    with pytest.raises(PermissionError, match="access denied"):
+        wtg._bridge_child_skills(tmp_path / "config", home=home)
+    assert "Failed to copy user skills while preparing Windows session" in caplog.text
+    assert "access denied" in caplog.text
+
+
+def test_translate_argv_replaces_placeholder(tmp_path):
+    argv = ["shepherd", "lead", confinement.PROJECT_PLACEHOLDER]
+    assert wtg._translate_argv(argv, tmp_path) == ["shepherd", "lead", str(tmp_path)]
+
+
+def _fake_runtime(monkeypatch, tmp_path, *, console_script: bool, on_path: str | None) -> Path:
+    """``sys.executable`` を tmp の ``Scripts\\python.exe`` にし、PATH の ``doggies`` を差し替える（#3244）。"""
+    scripts = tmp_path / "venv" / "Scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "python.exe").touch()
+    if console_script:
+        (scripts / "doggies.exe").touch()
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setattr(sys, "executable", str(scripts / "python.exe"))
+    monkeypatch.setattr(wtg.shutil, "which", lambda name, *a, **k: on_path)
+    return scripts
+
+
+def test_entrypoint_prefers_the_console_script_of_its_own_runtime_over_path(monkeypatch, tmp_path):
+    """#3244 AC-1: PATH に別の ``doggies`` があっても、``sys.executable`` と同じフォルダの方を選ぶ。"""
+    scripts = _fake_runtime(monkeypatch, tmp_path, console_script=True, on_path=r"C:\other\doggies.EXE")
+
+    assert wtg._doggies_entrypoint() == ([str(scripts / "doggies.exe")], "runtime")
+
+
+def test_entrypoint_falls_back_to_path_without_its_own_console_script(monkeypatch, tmp_path):
+    """#3244 AC-2: 同じフォルダに無ければ、今までどおり PATH の方を選ぶ。"""
+    _fake_runtime(monkeypatch, tmp_path, console_script=False, on_path=r"C:\other\doggies.EXE")
+
+    assert wtg._doggies_entrypoint() == ([r"C:\other\doggies.EXE"], "path")
+
+
+def test_entrypoint_falls_back_to_the_module_form_last(monkeypatch, tmp_path):
+    _fake_runtime(monkeypatch, tmp_path, console_script=False, on_path=None)
+
+    assert wtg._doggies_entrypoint() == ([sys.executable, "-m", "doggies"], "module")
+
+
+def test_frozen_entrypoint_is_still_the_distributed_binary_itself(monkeypatch, tmp_path):
+    """#3244 AC-3: 凍結では今までどおり ``sys.executable`` 自身（隣の console script も PATH も見ない）。"""
+    _fake_runtime(monkeypatch, tmp_path, console_script=True, on_path=r"C:\other\doggies.EXE")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+
+    assert wtg._doggies_entrypoint() == ([sys.executable], "frozen")
+
+
+def test_foreign_entrypoint_warns_on_the_host_stderr(caplog):
+    """#3244: PATH の doggies を使うときだけ、host の stderr（logging の warning）に残す。"""
+    with caplog.at_level("WARNING", logger=wtg.log.name):
+        wtg._warn_foreign_entrypoint([r"C:\Users\example\repos\doggies\.venv\Scripts\doggies.exe"], "runtime")
+        assert caplog.records == []
+        wtg._warn_foreign_entrypoint([r"C:\other\doggies.EXE"], "path")
+
+    (record,) = caplog.records
+    assert record.levelname == "WARNING"
+    assert r"C:\other\doggies.EXE" in record.getMessage()
+
+
+def test_confinement_plan_grants_only_the_declared_dogs_injections(fx, monkeypatch):
+    """注入物は verb が ``tool_roots`` で申告した犬の分だけが read rootに入る（#2502 AC-5）。
+
+    置き場全体・他の犬の分・plugin の本体は入らない。申告した置き場が無ければ入らない（軸 B）。
+    """
+    from doggies import paths
+
+    monkeypatch.setattr(paths.Path, "home", staticmethod(lambda: fx.home))
+    place = paths.injections_root()
+    husky = paths.injections_dir("husky")
+
+    absent = wtg.plan(project=fx.project, session_tmp=fx.session_tmp, tool_roots=(husky,))
+    assert husky not in absent.read_roots
+
+    (husky / "document-skills" / "skills" / "pptx").mkdir(parents=True)
+    (paths.injections_dir("shepherd") / "x" / "skills" / "y").mkdir(parents=True)
+    (paths.plugins_dir() / "duediligence").mkdir(parents=True)
+    present = wtg.plan(project=fx.project, session_tmp=fx.session_tmp, tool_roots=(husky,))
+    assert husky in present.read_roots
+    assert place not in present.read_roots
+    assert husky not in present.write_roots
+    assert present.can_read(place / "shepherd" / "x" / "skills" / "y" / "SKILL.md") is False
+    assert present.can_read(paths.plugins_dir().resolve() / "duediligence" / "plugin.json") is False
+
+    undeclared = wtg.plan(project=fx.project, session_tmp=fx.session_tmp)
+    assert undeclared.can_read(husky / "document-skills" / "skills" / "pptx" / "SKILL.md") is False

@@ -1,0 +1,60 @@
+"""Husky の指示文が、他の犬が作る目次・作業の読み方を伝えていること（#3681）。
+
+言い回しではなく、決まりの要になる道具の名前・パスと、読む順序だけを照合する。決まりを変えずに言い換えても
+落ちず、道具やパスを消したり順序を入れ替えたりすると落ちる。タグの形式の正本との照合は Doberman のテスト
+（``tests/domain/doberman/test_work_tag.py``）が持つ。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+_CHAT = _ROOT / "core/dogs/husky/chat.md"
+_MAKE_ROUTINE = _ROOT / "core/skills/husky/basic/make-routine/SKILL.md"
+
+
+def _text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def test_chat_reads_the_usecase_indexes_before_each_all_index():
+    """#3210・#3572: 探し方ごとの目次を先に見て、足りなければデータ・議事録・作業の一覧を検索する。"""
+    text = _text(_CHAT)
+    first = text.index("`*_INDEX.md`")
+    for target in ("data", "minutes", "work"):
+        assert first < text.index(f"`.doggies/index/{target}/ALL_INDEX.md`"), target
+    assert "definitions/usecases" not in text
+
+
+@pytest.mark.parametrize("path", [_CHAT, _MAKE_ROUTINE], ids=["chat", "make-routine"])
+def test_data_is_found_through_the_index_and_the_folder_tag(path):
+    """#3210・#3381: データは一覧を検索し、当たったフォルダの TAG.md を読んでから開く。古い一覧は案内しない。"""
+    text = _text(path)
+    assert "`.doggies/index/data/ALL_INDEX.md`" in text and "`TAG.md`" in text
+    assert "2_Data/INDEX.md" not in text
+
+
+def test_chat_starts_work_with_work_start():
+    """#3679: 作業フォルダ・版・納品先は ``work start`` で決め、ルーチン・置き場所の明示・確認が要る場合を渡す。"""
+    text = _text(_CHAT)
+    for word in (
+        "work start name",
+        "work start routine",
+        "--summary",
+        "--place",
+        "needs_confirmation",
+        "work find name",
+    ):
+        assert word in text, word
+
+
+def test_chat_leaves_the_tag_to_the_command_and_keeps_other_lines():
+    """#3308・#3255・#3679: TAG.md はコマンドが書き、自分では summary の行だけを直す。status・project_fields は
+    書き換えない。"""
+    text = _text(_CHAT)
+    for word in ("`TAG.md`", "`summary`", "`status`", "`project_fields:`"):
+        assert word in text, word
+    assert "```markdown" not in text  # 形式の例は持たない（書くのはコマンド）

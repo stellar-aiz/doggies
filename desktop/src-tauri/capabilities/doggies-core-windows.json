@@ -1,0 +1,36 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "doggies-core-windows",
+  "description": "doggies-core-unix.json の Windows 版（scope 名は同じ doggies-core。platforms でビルド時に振り分かれるので衝突しない）。cmd に .exe を明記するのは、Rust std の resolve_exe が拡張子補完の判定に path 全体のドット有無を使うため、install 先の綴り次第で補完されない可能性があるのを避けるため。",
+  "platforms": [
+    "windows"
+  ],
+  "windows": [
+    "main",
+    "settings"
+  ],
+  "permissions": [
+    {
+      "identifier": "shell:allow-execute",
+      "allow": [
+        {
+          "name": "doggies-core",
+          "cmd": "$RESOURCE/doggies-core/doggies.exe",
+          "args": true,
+          "sidecar": false
+        }
+      ]
+    },
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [
+        {
+          "name": "doggies-core",
+          "cmd": "$RESOURCE/doggies-core/doggies.exe",
+          "args": true,
+          "sidecar": false
+        }
+      ]
+    }
+  ]
+}

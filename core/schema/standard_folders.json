@@ -1,0 +1,32 @@
+{
+  "version": "1.0",
+  "description": "Stellar プロジェクトの標準フォルダ構造定義。このファイルが Single Source of Truth です。変更はここのみに行い、doggies の CLI・desktop・犬（agents）・skills はこのファイルを参照します。subfolders を持つフォルダは、プロジェクトを用意する時点（create / import --ensure / init）で下位フォルダも作られます。",
+  "folders": [
+    {
+      "name": "0_KeyContext",
+      "description": "プロジェクト憲章・ステークホルダーリスト・スケジュール"
+    },
+    {
+      "name": "1_Communication",
+      "description": "会議や関係者とのやり取りの記録と資料。議事録は Minutes/、会議の資料と図解は Materials/ に置く",
+      "subfolders": ["Materials", "Minutes"]
+    },
+    {
+      "name": "2_Data",
+      "description": "生データファイル（YYYYMMDD プレフィックス命名）"
+    },
+    {
+      "name": "3_Work",
+      "description": "作業ごとのフォルダ。{YYYYMMDD}_{HHMM}_{作業名}/ の下に版 v{n}/ を持ち、成果物は v{n}/outputs/ に置く。Routine/ は作業フォルダではなく、ルーチンの定義（定型作業の手順書）を {routine_name}/SKILL.md として置く",
+      "subfolders": ["Routine"]
+    },
+    {
+      "name": "8_SubProjects",
+      "description": "サブプロジェクト（配下のプロジェクト）の格納先"
+    },
+    {
+      "name": "9_FinalOutput",
+      "description": "最終成果物（スライド・レポート・提案書等）"
+    }
+  ]
+}

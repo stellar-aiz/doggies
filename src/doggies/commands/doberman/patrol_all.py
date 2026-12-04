@@ -1,0 +1,423 @@
+"""Plan project-open maintenance from the last indexed sources and pending conversations.
+
+A project lock covers the host and its confined children. Completed targets checkpoint
+the sources observed while rendering the INDEX, allowing the next open to resume.
+Manual --all still sweeps every target.
+"""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+
+from doggies.commands.doberman import event_handlers, patrol, patrol_sources, records, tagging, track
+from doggies.commands.doberman.chat_lock import SessionLockError
+from doggies.commands.doberman.minutes_ledger import _project
+from doggies.commands.session_lock import SessionBusy, acquire_patrol_lock
+from doggies.services import confinement
+from doggies.services.config import find_org_settings
+from doggies.services.runlog import RunLog
+
+BATCH = 200
+TARGETS = ("minutes", "work", "data")
+#: プロジェクト設定の鍵。``false`` なら自動整備を止める（無ければ有効）。
+SETTING = "doberman.auto_patrol"
+LEDGER_RELDIR = Path(".doggies") / "doberman"
+LEDGER_NAME = "patrol.json"
+DUE_REASONS = frozenset(("first", "changed", "track", "resume"))
+_STAGE = "patrol"
+#: 子が止まったときの終了コード（台帳に理由がある）。
+_HALTED = 3
+#: 呼び出しの失敗が残った対象の止まった理由。ほかの理由と違い、後の対象は続ける（#3531）。
+FAILURES_LEFT = "failures_left"
+#: 聞くものが無くなっても残りがある対象の状態と理由（#3609）。実行は完了として扱う。
+LEFT = "left"
+TRIED_THIS_RUN = "tried_this_run"
+SETTLED = ("done", "rejected", LEFT)
+
+
+def _now() -> datetime:
+    return datetime.now().astimezone()
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.isoformat(timespec="seconds")
+
+
+def _read(project: Path, log: RunLog) -> dict | None:
+    """台帳の ``last``。無い・読めないときは ``None``（読めない理由は RunLog に残す）。"""
+    try:
+        document = records.read_document(project, LEDGER_RELDIR, LEDGER_NAME)
+    except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
+        log.event_sync("patrol_ledger_unreadable", stage=_STAGE, level="warning", reason=type(exc).__name__)
+        return None
+    last = document.get("last") if document else None
+    if document is not None and not (isinstance(last, dict) and isinstance(last.get("targets"), dict)):
+        log.event_sync("patrol_ledger_unreadable", stage=_STAGE, level="warning", reason="invalid_shape")
+        return None
+    return last
+
+
+def _write(project: Path, log: RunLog, last: dict) -> None:
+    try:
+        records.publish_document(project, LEDGER_RELDIR, LEDGER_NAME, {"format": 1, "last": last})
+    except (OSError, SessionLockError, records.JournalError) as exc:
+        log.event_sync("patrol_ledger_write_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
+        log.mark_failed("patrol_ledger_write_failed")
+        raise
+    log.event_sync("patrol_ledger_written", stage=_STAGE, outcome=last.get("outcome"), reason=last.get("reason"))
+
+
+def _enabled(project: Path) -> bool:
+    settings = find_org_settings(project)
+    return settings is None or settings.extra_value(tuple(SETTING.split("."))) is not False
+
+
+def _changed(project: Path, log: RunLog, target: str) -> bool:
+    current = patrol_sources.snapshot(project, target)
+    try:
+        previous = records.read_document(project, LEDGER_RELDIR / "patrol-sources", target + ".json")
+    except (ValueError, records.JournalError) as exc:
+        log.event_sync(
+            "patrol_ledger_unreadable", stage=_STAGE, level="warning", target=target, reason=type(exc).__name__
+        )
+        return True
+    if previous is None:
+        return bool(current) or (project / ".doggies/index" / target / "ALL_INDEX.md").is_file()
+    return current != previous
+
+
+def _plan(project: Path, log: RunLog, last: dict | None) -> tuple[str, list[str], bool]:
+    now = _now()
+    if not _enabled(project):
+        return "disabled", [], False
+    last = last or {}
+    outcome = last.get("outcome")
+    if outcome == "stopped_by_user":
+        try:
+            stopped = datetime.fromisoformat(last["stopped_at"]).astimezone(now.tzinfo)
+        except (KeyError, ValueError, TypeError):
+            pass
+        else:
+            if stopped.date() == now.date():
+                return "stopped_today", [], False
+    pending = last.get("targets", {}) if outcome in ("running", "unfinished", "stopped_by_user") else {}
+    changed = [
+        target
+        for target in TARGETS
+        if pending.get(target, {}).get("state") in ("pending", "running", "halted") or _changed(project, log, target)
+    ]
+    analyze = track.is_due(project, log, now=now)
+    if not changed and not analyze:
+        return "not_yet", [], False
+    if outcome in ("running", "unfinished", "stopped_by_user"):
+        return "resume", changed, analyze
+    if changed:
+        return "first" if not last else "changed", changed, analyze
+    return "track", [], True
+
+
+def run_due(dir: str, *, json_output: bool) -> int:
+    """Check for maintenance without opening source documents."""
+    project = _project(dir, json_output)
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-due") as log:
+        try:
+            with acquire_patrol_lock(project):
+                last = _read(project, log)
+                reason, _, _ = _plan(project, log, last)
+        except SessionBusy:
+            last = _read(project, log)
+            reason = "running"
+        due = reason in DUE_REASONS
+        log.event_sync(
+            "patrol_due_checked", stage=_STAGE, due=due, reason=reason, last_outcome=(last or {}).get("outcome")
+        )
+    payload = {"due": due, "reason": reason, "last": last}
+    if json_output:
+        event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope("patrol_due", payload))
+    else:
+        print(f"{'時期です' if due else '時期ではありません'}（{reason}）")
+    return 0
+
+
+def run_stopped(dir: str, *, json_output: bool) -> int:
+    """``patrol --stopped``: 実行中の台帳を利用者の停止にする（Desktop が停止の後に呼ぶ）。"""
+    project = _project(dir, json_output)
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-stop") as log:
+        last = _read(project, log)
+        recorded = last is not None and last.get("outcome") == "running"
+        if recorded:
+            assert last is not None
+            now = _stamp(_now())
+            last |= {"outcome": "stopped_by_user", "reason": "user_stop", "stopped_at": now, "finished_at": now}
+            _write(project, log, last)
+        previous = None if last is None else last.get("outcome")
+        log.event_sync("patrol_stop_recorded", stage=_STAGE, recorded=recorded, outcome=previous)
+    if json_output:
+        event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope("patrol_stopped", {"recorded": recorded}))
+    else:
+        print("停止を記録しました。" if recorded else "実行中の自動整備はありません。")
+    return 0
+
+
+def _fresh() -> dict:
+    return {"state": "pending", "batches": 0, "processed": 0, "written": 0, "failed": 0, "remaining": None}
+
+
+def _batch(result: dict) -> dict:
+    """1 まとまりの結果の件数。``worked`` は LLM に聞いた・データを調べた件数（0 ならもう聞くものが無い）。"""
+    tag = result.get("tag") or {}
+    judge = (result.get("bury") or {}).get("judge") or {}
+    items = [*tag.get("results", []), *judge.get("results", [])]
+    failed = [item for item in items if item.get("outcome") == "failed" and item.get("reason") != "halted"]
+    rejected = next(
+        (key for key in ("definition", "maintenance") if (result.get(key) or {}).get("outcome") == "rejected"), None
+    )
+    return {
+        "processed": tag.get("processed", 0) + len(judge.get("results", [])),
+        "written": tag.get("written", 0) + judge.get("judged", 0),
+        "failed": len(failed),
+        "remaining": tag.get("remaining"),
+        "worked": tag.get("processed", 0) + tag.get("examined", 0) + len(judge.get("results", [])),
+        "rejected": rejected,
+        # データの概要の根拠ごとの件数（全 TAG.md の合計、#3502）。足し上げず最新の値を持つ
+        "basis": {key: value for key, value in tag.items() if key.startswith("basis_")},
+    }
+
+
+def _index_failed(index: dict) -> bool:
+    if index["outcome"] in patrol.minutes_index.FAILED:
+        return True
+    usecases = index.get("usecases") or {}
+    return usecases.get("outcome") in ("remove_failed", "unreadable") or any(
+        entry["outcome"] in patrol.minutes_index.FAILED for entry in usecases.get("definitions", [])
+    )
+
+
+def _fold(entry: dict, batch: dict) -> None:
+    entry["batches"] += 1
+    for key in ("processed", "written", "failed"):
+        entry[key] += batch[key]
+    entry["remaining"] = batch["remaining"]
+    entry.update(batch["basis"])
+
+
+def _finish(entry: dict, state: str) -> None:
+    """止まらずに終えた対象の状態（``done``・``rejected``）。``done`` でも残りがあれば ``left`` と理由（#3609）。"""
+    if state == "done" and entry["remaining"]:
+        entry.update(state=LEFT, reason=TRIED_THIS_RUN)
+    else:
+        entry["state"] = state
+
+
+def _settled(log: RunLog, target: str, entry: dict) -> None:
+    log.event_sync(
+        "patrol_all_target_settled",
+        stage=_STAGE,
+        target=target,
+        state=entry["state"],
+        reason=entry.get("reason"),
+        **{key: entry[key] for key in ("batches", "processed", "written", "failed", "remaining")},
+    )
+
+
+def _sweep(
+    project: Path, log: RunLog, target: str, entry: dict, save: Callable[[], object], *, backend_name: str,
+    bury_run: str | None,
+) -> str:  # fmt: skip
+    """まとまりを聞くものが無くなるまで繰り返し、対象の状態（``done``・``rejected``・止めた理由）を返す。
+
+    まとまりごとに ``save`` で台帳を書く。日付の移動は host が最初に 1 回だけ済ませるので、日付で移す対象の
+    2 まとまり目からは補完の段だけを行う。
+    """
+    sweep = tagging.Sweep()
+    token = tagging.SWEEP.set(sweep)
+    steps = patrol.STEPS["patrol"]
+    later = patrol.STEPS["tag"] if patrol.dates_on_host(project, target) else steps
+    try:
+        while True:
+            result = patrol.patrol_target(
+                project, log, target, limit=BATCH, judge_limit=BATCH, backend_name=backend_name,
+                bury_run=bury_run, steps=steps,
+            )  # fmt: skip
+            batch = _batch(result)
+            _fold(entry, batch)
+            log.event_sync(
+                "patrol_all_batch_settled",
+                stage=_STAGE,
+                target=target,
+                batch=entry["batches"],
+                **{key: batch[key] for key in ("processed", "written", "failed", "remaining", "worked")},
+            )
+            if _index_failed(result["index"]):
+                return "index_failed"
+            if batch["rejected"]:
+                return "rejected"
+            # 失敗した 1 件は同じ実行で聞き直さないので、聞くものが無くなっても残っていれば止まったとする（#3531）
+            left = not batch["worked"] and sweep.failures and entry["remaining"]
+            if halted := sweep.halted or (FAILURES_LEFT if left else None):
+                log.event_sync("patrol_all_halted", stage=_STAGE, level="error", target=target, reason=halted)
+                return halted
+            if not batch["worked"]:
+                return "done"
+            save()
+            steps, bury_run = later, None
+    finally:
+        tagging.SWEEP.reset(token)
+
+
+def run_child(dir: str, *, target: str, backend_name: str, bury_run: str | None) -> int:
+    """confined の子: 1 対象のまとまりを繰り返し、台帳のその対象の欄を書く。段 ``track`` は台帳に触れない（#3551）。"""
+    if target == track.TARGET:
+        return track.run_child(dir, backend_name=backend_name)
+    project = Path(dir).resolve()
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
+        log.event_sync(
+            "patrol_all_started", stage=_STAGE, role="child", target=target, backend=backend_name, bury_run=bury_run,
+            batch=BATCH,
+        )  # fmt: skip
+        last = _read(project, log)
+        if last is None:
+            log.mark_failed("patrol_ledger_missing")
+            return 1
+        entry = last["targets"].setdefault(target, _fresh()) | {"state": "running"}
+        last["targets"][target] = entry
+        with patrol_sources.observing() as observed:
+            state = _sweep(
+                project, log, target, entry, lambda: _write(project, log, last), backend_name=backend_name,
+                bury_run=bury_run,
+            )  # fmt: skip
+        _settle_target(project, log, last, target, state, observed)
+    return _HALTED if entry["state"] == "halted" else 0
+
+
+def _settle_target(
+    project: Path, log: RunLog, last: dict, target: str, state: str, observed: dict[str, patrol_sources.Snapshot]
+) -> None:
+    """入力の印と台帳を保存できてから、対象の終了を記録する。"""
+    entry = last["targets"][target]
+    if state in ("done", "rejected"):
+        _finish(entry, state)
+        if target in observed:
+            records.publish_document(project, LEDGER_RELDIR / "patrol-sources", target + ".json", observed[target])
+    else:
+        entry["state"], last["reason"] = "halted", state
+    _write(project, log, last)
+    _settled(log, target, entry)
+
+
+def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = False) -> int:
+    project = _project(dir, json_output)
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
+        try:
+            lock = acquire_patrol_lock(project)
+        except SessionBusy:
+            return _skip("running", json_output)
+        with lock:
+            targets: list[str] = list(TARGETS)
+            analyze = True
+            if auto:
+                reason, targets, analyze = _plan(project, log, _read(project, log))
+                if reason not in DUE_REASONS:
+                    return _skip(reason, json_output)
+            return _run(project, log, targets, analyze, backend_name, json_output, auto=auto)
+
+
+def _skip(reason: str, json_output: bool) -> int:
+    if json_output:
+        event_handlers.write_jsonl_line(
+            sys.stdout, event_handlers.envelope("patrol_all_completed", {"outcome": "done", "reason": reason})
+        )
+    return 0
+
+
+def _run(
+    project: Path, log: RunLog, targets: list[str], analyze: bool, backend_name: str, json_output: bool, *, auto: bool
+) -> int:
+    log.event_sync("patrol_all_started", stage=_STAGE, role="host", backend=backend_name, batch=BATCH)
+    last: dict = {
+        "run_id": log.run_id,
+        "started_at": _stamp(_now()),
+        "finished_at": None,
+        "outcome": "running",
+        "reason": None,
+        "stopped_at": None,
+        "targets": {target: _fresh() for target in targets},
+    }
+    _write(project, log, last)
+    for target in targets:
+        if not patrol.needs_llm(project, target, BATCH, BATCH):
+            _run_host_target(project, log, last, target, backend_name)
+        else:
+            last = _run_child(project, log, last, target, backend_name)
+        if last["targets"][target]["state"] == "halted" and last["reason"] != FAILURES_LEFT:
+            break
+    # Keep automatic work stoppable while its conversation child is still running.
+    if auto:
+        if analyze:
+            track.run_on_host(project, log, backend_name, due_checked=True, review_needed=bool(targets))
+        else:
+            track.review(project, log)
+    finished = all(entry["state"] in SETTLED for entry in last["targets"].values())
+    last |= {"outcome": "done" if finished else "unfinished", "finished_at": _stamp(_now())}
+    if finished:
+        last["reason"] = None
+    log.event_sync("patrol_all_settled", stage=_STAGE, outcome=last["outcome"], reason=last["reason"])
+    if not finished:
+        log.mark_failed("patrol_all_unfinished", cause=last["reason"])
+    _write(project, log, last)
+    if json_output:
+        level = "info" if finished else "error"
+        envelope = event_handlers.envelope("patrol_all_completed", last, level=level)
+        event_handlers.write_jsonl_line(sys.stdout, envelope)
+    else:
+        print(f"自動整備: {last['outcome']}" + (f"（{last['reason']}）" if last["reason"] else ""), flush=True)
+    # 結果を書いて出した後に、探し方の候補を探す（#3551）。結果・終了コードは変えない。
+    if not auto:
+        track.run_on_host(project, log, backend_name)
+    return int(not finished)
+
+
+def _run_host_target(project: Path, log: RunLog, last: dict, target: str, backend_name: str) -> None:
+    entry = last["targets"][target]
+    with patrol_sources.observing() as observed:
+        result = patrol.patrol_target(project, log, target, limit=BATCH, judge_limit=BATCH, backend_name=backend_name)
+    batch = _batch(result)
+    _fold(entry, batch)
+    if _index_failed(result["index"]):
+        state = "index_failed"
+    else:
+        state = "rejected" if batch["rejected"] else "done"
+    _settle_target(project, log, last, target, state, observed)
+
+
+def _run_child(project: Path, log: RunLog, last: dict, target: str, backend_name: str) -> dict:
+    """host で日付の移動を済ませてから子を起こし、子が書いた台帳を読み直す。"""
+    bury_run = patrol.bury_on_host(project, target) if patrol.dates_on_host(project, target) else None
+    argv = ["doberman", "patrol", confinement.PROJECT_PLACEHOLDER, "--all-target", target, "--backend", backend_name]
+    try:
+        rc = confinement.reexec_confined(
+            [*argv, *(["--bury-run", bury_run] if bury_run else [])],
+            project_dir=project,
+            backend_name=backend_name,
+            hydrate_globs=patrol.HYDRATE[target],
+        )
+    except Exception as exc:  # 檻を起こせない。台帳を未了にして残りの対象を止める
+        rc, error = None, type(exc).__name__
+    else:
+        error = None
+    log.event_sync("patrol_all_child_exited", stage=_STAGE, target=target, rc=rc, error=error)
+    written = _read(project, log)
+    entry = (written or {}).get("targets", {}).get(target)
+    if (
+        written is not None
+        and written.get("run_id") == last["run_id"]
+        and entry
+        and entry["state"] in (*SETTLED, "halted")
+    ):
+        return written
+    # 子が台帳を書かずに終わった（起動の失敗・強制終了）。
+    _settle_target(project, log, last, target, "child_exit", {})
+    return last
