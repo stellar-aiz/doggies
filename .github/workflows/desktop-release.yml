@@ -310,7 +310,7 @@ jobs:
       # 「検証用に再ビルドする」案は dmg 化が bit-for-bit 再現しないため採れない。
       # commit SHA に固定する（#2917）。Windows 署名の証明書とパスワードを env で渡すので、上流が
       # タグを動かしても別のコードに渡らないようにする。固定先は固定時点の v0 と同じ commit。
-      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
+      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
         id: build
         env:
           # Windows 署名（未設定ならビルドは未署名のまま成功する。#994 の macOS 側の
