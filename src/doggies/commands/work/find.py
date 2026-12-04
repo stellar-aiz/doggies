@@ -8,34 +8,26 @@ from pathlib import Path, PurePosixPath
 from doggies.commands.doberman import records
 from doggies.commands.work.folders import is_work_folder, read_tag
 from doggies.commands.session_lock import SessionLockError, pinned_directory
-from doggies.domain.doberman import work_index, work_tag
+from doggies.domain.doberman import index_page, work_index, work_tag
 from doggies.domain.doberman.data_tag import name_cell
 from doggies.paths import is_link
 
 KINDS = ("name", "routine", "text")
 _DATE_PREFIX = re.compile(r"^\d{8}_(?:\d{4}_)?")
-_PAGE = re.compile(r"ALL_INDEX(?:_[0-9]+)?\.md")
 
 
 def _index_rows(project: Path) -> dict[str, str]:
-    directory = project
-    for part in Path(work_index.RELDIR).parts:
-        directory = directory / part
-        if is_link(directory) or not directory.is_dir():
-            return {}
+    """作業の目次 ``ALL_INDEX.md`` の行（機械が全部読む）。以前の続きのページは patrol が消すので読まない（#11）。"""
+    try:
+        with pinned_directory(project, Path(work_index.RELDIR)) as (parent, fd):
+            raw = records.read_optional(parent, fd, index_page.NAME)
+    except (OSError, records.JournalError, SessionLockError):
+        return {}
     rows = {}
-    for page in directory.iterdir():
-        if not _PAGE.fullmatch(page.name) or is_link(page) or not page.is_file():
-            continue
-        try:
-            with pinned_directory(project, Path(work_index.RELDIR)) as (parent, fd):
-                raw = records._read_optional(parent, fd, page.name)
-        except (records.JournalError, SessionLockError):
-            continue
-        for line in (raw or b"").decode("utf-8", errors="replace").splitlines():
-            place, sep, columns = line.partition(" | ")
-            if sep and place.startswith("- 3_Work/") and place.endswith("/"):
-                rows[place[2:-1]] = columns
+    for line in (raw or b"").decode("utf-8", errors="replace").splitlines():
+        place, sep, columns = line.partition(" | ")
+        if sep and place.startswith("- 3_Work/") and place.endswith("/"):
+            rows[place[2:-1]] = columns
     return rows
 
 

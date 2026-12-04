@@ -1,9 +1,10 @@
-"""データの目次 ``.doggies/index/data/ALL_INDEX*.md`` を書く（#3501）。
+"""データの目次 ``.doggies/index/data/ALL_INDEX.md`` を書く（#3501）。
 
-各フォルダの ``TAG.md``（``data_scan.scan``）から ``domain/doberman/data_index.py`` が組み立てたページを書き、要らなく
-なった続きのページ（生成の印のあるものだけ）を消す。印の無い同じ名前のファイルは置き換えも削除もしない
-（``refused_unmarked``）。目次を書けたら、生成の印のある以前の目次 ``2_Data/INDEX.md`` を消し、印の無いものは残す。
-中身は読まず、LLM も使わない。ユースケースの目次は、この段の後に ``patrol.patrol_target`` が書く（#3572）。
+各フォルダの ``TAG.md``（``data_scan.scan``）から ``domain/doberman/data_index.py`` が組み立てた目次を 1 ファイルで
+書き、以前の続きのページ ``ALL_INDEX_2.md``…（生成の印のあるものだけ）を消す（#11）。印の無い同じ名前のファイルは
+置き換えも削除もしない（``refused_unmarked``）。目次を書けたら、生成の印のある以前の目次 ``2_Data/INDEX.md`` を消し、
+印の無いものは残す。中身は読まず、LLM も使わない。ユースケースの目次は、この段の後に ``patrol.patrol_target`` が
+書く（#3572）。
 """
 
 from __future__ import annotations
@@ -37,18 +38,18 @@ def folder_entries(found: Scan) -> list[paging.FolderEntry]:
     return entries
 
 
-def index_pages(found: Scan) -> list[bytes]:
-    """走査の結果から作る目次の各ページ（中身は読まない。``doberman sniff`` も今の目次と比べるのに使う）。"""
-    return paging.render_pages(folder_entries(found))
+def index_bytes(found: Scan) -> bytes:
+    """走査の結果から作る目次（中身は読まない。``doberman sniff`` も今の目次と比べるのに使う）。"""
+    return paging.render(folder_entries(found))
 
 
 def index_state(project: Path, found: Scan) -> str:
     """今の目次が ``current`` か ``stale``（作り直せば変わる・以前の目次が残っている）か。
 
-    判定は ``records.index_state``。タグが 1 つも無くても目次が無ければ ``stale``。人が書いたページも ``stale``
+    判定は ``records.index_state``。タグが 1 つも無くても目次が無ければ ``stale``。人が書いた目次も ``stale``
     （データの目次は ``unmarked`` を返さない）。
     """
-    state = records.index_state(project, INDEX_RELDIR, index_pages(found), LEGACY, empty_ok=False)
+    state = records.index_state(project, INDEX_RELDIR, index_bytes(found), LEGACY, empty_ok=False)
     return "stale" if state == "unmarked" else state
 
 
@@ -56,7 +57,7 @@ def regenerate_index(project: Path, log: RunLog, fields: tuple[Field, ...] = ())
     patrol_sources.observe(project, "data")
     found = scan(project, fields=fields)
     entries = folder_entries(found)
-    pages = paging.render_pages(entries)
+    data = paging.render(entries)
     log.event_sync(
         "data_index_scanned",
         stage="patrol",
@@ -69,7 +70,7 @@ def regenerate_index(project: Path, log: RunLog, fields: tuple[Field, ...] = ())
     def removed(name: str) -> None:
         log.event_sync("data_index_page_removed", stage="patrol", file=(INDEX_RELDIR / name).as_posix())
 
-    written = records.write_pages(project, INDEX_RELDIR, pages, paging.page_name, index_page.PAGE, removed)
+    written = records.write_index(project, INDEX_RELDIR, data, paging.NAME, index_page.PAGE, removed)
     result |= {"outcome": written.outcome, "reason": written.reason}
     failed = result["outcome"] in _FAILED or result["outcome"] == "refused_unmarked"
     log.event_sync(
@@ -79,8 +80,7 @@ def regenerate_index(project: Path, log: RunLog, fields: tuple[Field, ...] = ())
         outcome=result["outcome"],
         reason=result["reason"],
         listed=len(entries),
-        pages=len(pages),
-        bytes=sum(len(page) for page in pages),
+        bytes=len(data),
         **written.failure,
     )
     if result["outcome"] in _FAILED:
@@ -88,4 +88,4 @@ def regenerate_index(project: Path, log: RunLog, fields: tuple[Field, ...] = ())
     elif result["outcome"] != "refused_unmarked":
         # 以前の目次は、書けた後に消す。消さなかった・消せなかったことは失敗に数えない（#3569）
         result["legacy"], result["legacy_reason"] = records.remove_legacy(project, LEGACY, log, "data_index")
-    return result | {"listed": len(entries), "pages": len(pages)}
+    return result | {"listed": len(entries)}

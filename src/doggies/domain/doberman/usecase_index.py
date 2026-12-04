@@ -1,4 +1,4 @@
-"""ユースケースの目次 ``.doggies/index/{usecase}_INDEX*.md`` の定義・当て方・組み立て（LLM 不使用、#3351）。
+"""ユースケースの目次 ``.doggies/index/{usecase}_INDEX.md`` の定義・当て方・組み立て（LLM 不使用、#3351）。
 
 ユースケースは、繰り返し出てくる探し物の探し方である。定義 ``.doggies/doberman/definitions/usecases/{usecase}.md`` に、
 何のための目次か（``description``）、探し方（``find``）、犬への案内（本文）を書く。定義は整備定義と同じく **信用しない
@@ -16,7 +16,7 @@
   機械の項目・根拠・印・案内文には当てない
 - 一覧の行は、その対象の ``ALL_INDEX`` と同じ行。対象ごとにまとめ、``TARGETS`` の順（データ・議事録・作業）に並べ、
   対象の中はその ``ALL_INDEX`` と同じ順（呼ぶ側が候補をこの順で渡す）。頭に対象ごとの当たった件数と読み方を出す。
-  ページは ``data_index.paginate`` で同じ大きさに分ける
+  行数に上限は無く、1 ファイルに全部載せる（#11）
 - 案内は各行の頭に ``> `` を付けて引用にする（一覧の行や見出しに化けない）。文言は変えない
 
 会話の道具（#3537）は、値から ``render_definition`` で定義のバイト列を作り、同じ ``parse`` に通してから書く。
@@ -36,7 +36,7 @@ from typing import NamedTuple
 import jsonschema
 import yaml
 
-from doggies.domain.doberman import data_index, data_tag, definition, minutes_index, work_index
+from doggies.domain.doberman import data_index, data_tag, definition, index_page, minutes_index, work_index
 from doggies.domain.doberman.definition import Rejection, breaks_line
 from doggies.domain.doberman.minutes_index import MARK, is_generated
 from doggies.domain.doberman.work_tag import ROUTINE_NAME
@@ -77,11 +77,11 @@ MAX_TERMS = 20
 MAX_TERM_CHARS = 40
 MAX_DESCRIPTION_CHARS = 100
 MAX_GUIDE_CHARS = 2000
-#: 1 枚目の先頭（frontmatter・題・探し方・案内）の上限。一覧の行が載る余地を残す。
+#: 先頭（frontmatter・題・探し方・案内）の上限。定義の大きさの歯止め。
 MAX_HEAD_BYTES = 16_000
 #: 名前の決まり（ルーチンの名前と同じ）。
 NAME = ROUTINE_NAME
-#: 目次のページの名前（group 1 が名前、group 2 が 2 枚目からの番号）。
+#: 目次と、以前の続きのページの名前（group 1 が名前、group 2 が続きの番号）。目次を数え、続きのページを消すのに使う。
 PAGE = re.compile(rf"({NAME.pattern})_INDEX(?:_(\d+))?\.md")
 #: ``ALL_INDEX`` と紛れる名前（大小文字を問わない）。
 _RESERVED = frozenset({"all"})
@@ -299,13 +299,13 @@ def render_definition(description: object, find: object, guide: str) -> bytes | 
     return (f"---\n{head}---\n" + (f"{body}\n" if body else "")).encode()
 
 
-def page_name(name: str, number: int) -> str:
-    """``number`` 枚目のファイル名（1 枚目は ``{name}_INDEX.md``）。"""
-    return f"{name}_INDEX.md" if number == 1 else f"{name}_INDEX_{number}.md"
+def index_name(name: str) -> str:
+    """``name`` の目次のファイル名。"""
+    return f"{name}_INDEX.md"
 
 
 def page_pattern(name: str) -> re.Pattern[str]:
-    """``name`` の目次のページの名前（group 1 が 2 枚目からの番号）。大小文字は問わない。"""
+    """``name`` の目次と以前の続きのページの名前（group 1 が続きの番号）。大小文字は問わない。"""
     return re.compile(re.escape(name) + r"_INDEX(?:_(\d+))?\.md", re.IGNORECASE)
 
 
@@ -345,8 +345,8 @@ def _how(usecase: Usecase) -> list[str]:
     ]
 
 
-def _frontmatter(usecase: Usecase, hits: int, page: int) -> list[str]:
-    return ["---", f"generated_by: {MARK}", f"usecase: {usecase.name}", f"hits: {hits}", f"page: {page}", "---", ""]
+def _frontmatter(usecase: Usecase, hits: int) -> list[str]:
+    return ["---", f"generated_by: {MARK}", f"usecase: {usecase.name}", f"hits: {hits}", "---", ""]
 
 
 def label(target: str) -> str:
@@ -365,7 +365,7 @@ def _head(usecase: Usecase, counts: dict[str, int]) -> str:
     )
     targets = targets_of(usecase)
     lines = [
-        *_frontmatter(usecase, sum(counts.values()), 1),
+        *_frontmatter(usecase, sum(counts.values())),
         f"# {usecase.description}",
         "",
         *_how(usecase),
@@ -379,26 +379,10 @@ def _head(usecase: Usecase, counts: dict[str, int]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _continued(usecase: Usecase, hits: int, page: int) -> str:
-    lines = [
-        *_frontmatter(usecase, hits, page),
-        f"# {usecase.description}（{page}）",
-        "",
-        f"{page_name(usecase.name, 1)} の続き。探し方と案内は 1 枚目にある。",
-        "",
-    ]
-    return "\n".join(lines) + "\n"
-
-
-def render_pages(usecase: Usecase, found: list[Candidate]) -> list[bytes]:
-    """目次の各ページのバイト列（1 枚目から）。当たりが 0 件でも 1 枚目は作る。同じ入力から同じバイト列。
+def render(usecase: Usecase, found: list[Candidate]) -> bytes:
+    """目次のバイト列。当たりが 0 件でも作る。同じ入力から同じバイト列。
 
     行は ``found`` の順のまま（呼ぶ側が対象ごとに ``TARGETS`` の順で渡す）。
     """
-    count = len(found)
     counts = {target: sum(item.target == target for item in found) for target in TARGETS}
-
-    def head(page: int) -> bytes:
-        return (_head(usecase, counts) if page == 1 else _continued(usecase, count, page)).encode()
-
-    return data_index.paginate(head, [item.line for item in found])
+    return index_page.assemble(_head(usecase, counts), (item.line for item in found))

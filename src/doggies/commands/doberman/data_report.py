@@ -45,8 +45,7 @@ def print_result(result: dict, console: Console, errors: Console) -> None:
     if tag is not None:
         _print_tag(tag, console, errors)
     messages = {
-        "written": f"目次を書き込みました: {index['path']}（{index.get('listed', 0)} フォルダ、"
-        f"{index.get('pages', 1)} 枚）",
+        "written": f"目次を書き込みました: {index['path']}（{index.get('listed', 0)} フォルダ）",
         "unchanged": f"目次は最新です（変化なし、{index.get('listed', 0)} フォルダ）: {index['path']}",
         "data_dir_missing": f"{DATA_RELDIR.as_posix()} がありません。目次は作りませんでした。",
         "refused_unmarked": (

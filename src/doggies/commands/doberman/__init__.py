@@ -22,7 +22,7 @@
 
 - ``minutes_tags.py``   — ``patrol`` のメタデータの補完。frontmatter の欠けた議事録を 1 件ずつ LLM で埋める（#3206）
 - ``work_tags.py``      — ``patrol --target work``: 各作業の ``TAG.md`` を補い、目次を作る（#3210）
-- ``work_index.py``     — 作業の目次 ``.doggies/index/work/ALL_INDEX*.md`` の書き込みと状態（#3569）
+- ``work_index.py``     — 作業の目次 ``.doggies/index/work/ALL_INDEX.md`` の書き込みと状態（#3569）
 - ``work_bury.py``      — ``patrol --target work`` の移動: 先月以前の作業を月・年のフォルダへ（LLM 不使用。#3308）。
   ``3_Work/MAINTENANCE.md`` があれば一覧のフォルダへ振り分ける（#3574）
 - ``tagging.py``        — メタデータの段で対象によらず同じ部品（1 回きりの呼び出し・応答の取り出し・並行の後始末）
