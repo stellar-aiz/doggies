@@ -18,6 +18,11 @@ name: desktop sidecar CI
 # pull_request は「このワークフロー自身を書き換えたとき」だけ残す（自己検査。実測で月 1 commit
 # 程度）。パッケージング CI の変更をその PR 内で検証できないと、壊れた定義が nightly まで
 # 見えなくなるため。
+#
+# 【手動実行】
+#   gh workflow run desktop-sidecar-ci.yml --ref <branch>                         # core のビルドと smoke だけ
+#   gh workflow run desktop-sidecar-ci.yml --ref <branch> -f build_desktop=true   # Tauri desktop のパッケージングまで
+#   gh workflow run desktop-sidecar-ci.yml --ref main -f build_desktop=true       # main の配布物を merge 後に確かめる
 on:
   pull_request:
     paths:
@@ -428,8 +433,8 @@ jobs:
       # nightly（schedule）と PR では走らせない: tauri build は macOS/Windows で数分 ×
       # 係数 10/2 の実ビルドで、毎晩払う理由が無い（nightly の役目は PyInstaller の
       # 同梱漏れ検知で、それは上の smoke が担う）。spec / tauri.conf.json / capabilities /
-      # lib/doggies.ts の同梱経路を触った人が `gh workflow run desktop-sidecar-ci.yml
-      # --ref <branch> -f build_desktop=true` で回す。署名・リリース作成はしない（成果物の中身だけ見る）。
+      # lib/doggies.ts の同梱経路を触った人が、冒頭の【手動実行】の build_desktop=true で回す。
+      # 署名・リリース作成はしない（成果物の中身だけ見る）。
       #
       # **別ジョブに切らず同一ジョブのステップとして足しているのは意図的である**（各ステップに
       # 同じ if が並ぶ冗長さは承知の上）。別ジョブにすると onedir を artifact 経由で受け渡す
