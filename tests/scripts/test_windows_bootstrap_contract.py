@@ -217,18 +217,20 @@ def test_windows_desktop_targets_use_powershell_without_changing_posix_branch() 
 
 
 def test_readme_documents_platform_specific_developer_paths() -> None:
-    """README が macOS / Windows の開発経路を分けて案内し、desktop の手順書が Windows の 3 段を持つ。"""
+    """README が macOS / Windows の開発経路を分けて案内し、desktop の手順書が Windows の 3 段を持つ。
+
+    README は入口だけを持つ。技術の説明（Swift + ScreenCaptureKit / Rust + WASAPI）は各手順書が持ち、
+    README はそこへのリンクと install の 2 行だけを持つ。
+    """
     readme = README.read_text(encoding="utf-8")
     desktop = DESKTOP_APP.read_text(encoding="utf-8")
 
     assert "make install            # macOS" in readme
     assert "make install-windows    # Windows" in readme
-    assert "[Windows 向け環境構築手順](docs/windows_development_setup.md)" in readme
-    # macOS 版の手順書（#2117）。README の OS 分岐は片側だけ在ると案内として壊れるので、
-    # 両方をこの 1 つのテストが持つ。手順書の中身は test_macos_bootstrap_contract が見る。
-    assert "[macOS 向け環境構築手順](docs/macos_development_setup.md)" in readme
-    assert "Swift + ScreenCaptureKit" in readme
-    assert "Rust + WASAPI" in readme
+    # README の OS 分岐は片側だけ在ると案内として壊れるので、両方の手順書へのリンクを
+    # この 1 つのテストが持つ（#2117）。手順書の中身は test_macos_bootstrap_contract などが見る。
+    assert "(docs/windows_development_setup.md)" in readme
+    assert "(docs/macos_development_setup.md)" in readme
     assert "make install-windows\nmake desktop-prepare-windows\nmake desktop-dev" in desktop
     assert "配布利用者は開発用の `make` target を実行する必要はない" in desktop
 

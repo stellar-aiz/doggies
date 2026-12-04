@@ -68,10 +68,11 @@ def test_mode_and_cache_observability_and_documented_commands():
     report = next(s for s in steps if s.get("name") == "Report desktop Rust cache")
     assert report["env"]["CACHE_HIT"] == "${{ steps." + cache["id"] + ".outputs.cache-hit }}"
     assert "GITHUB_STEP_SUMMARY" in report["run"]
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    # 手動実行の案内はワークフロー冒頭のコメントが正本。YAML として読むとコメントが消えるので生テキストを見る。
+    text = WORKFLOW.read_text(encoding="utf-8")
     for command in (
         "gh workflow run desktop-sidecar-ci.yml --ref <branch>",
         "gh workflow run desktop-sidecar-ci.yml --ref <branch> -f build_desktop=true",
         "gh workflow run desktop-sidecar-ci.yml --ref main -f build_desktop=true",
     ):
-        assert command in readme
+        assert command in text
