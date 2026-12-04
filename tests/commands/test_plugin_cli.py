@@ -459,7 +459,7 @@ class TestList:
 class TestPortedClaudeCodeRepo:
     """Claude Code / Codex 向けの repo に宣言を 1 つ足しただけで入る（#3274）。
 
-    ``stellar-aiz/skills`` と同じ並べ方: ``.claude-plugin/marketplace.json`` と ``skills/<family>/<skill>/``。
+    marketplace repo によくある並べ方: ``.claude-plugin/marketplace.json`` と ``skills/<family>/<skill>/``。
     """
 
     @staticmethod
@@ -660,8 +660,8 @@ class TestObservability:
         from doggies.commands.plugin import parse_repo_spec
 
         # owner/repo と <host>/<owner>/<repo> は正規の形にする（clone が ssh → https に展開する。#2561）。
-        assert parse_repo_spec("stellar-aiz/doggies-duediligence-plugin@v1") == (
-            "github.com/stellar-aiz/doggies-duediligence-plugin",
+        assert parse_repo_spec("example-org/example-plugin@v1") == (
+            "github.com/example-org/example-plugin",
             "v1",
         )
         assert parse_repo_spec("github.com/org/repo@v0.1.0") == ("github.com/org/repo", "v0.1.0")

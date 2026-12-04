@@ -1,5 +1,5 @@
 ### Slack（通知先）に投稿されない（致命ではない・集音は動く）
-- **Slack は本体から外れ、Slack connector（`doggies connector add github.com/stellar-aiz/doggies-slack-connector@v0.1.1`）で送る**（#2495）。connector を入れるまで Slack には送らない（自動導入しない）。旧設定（`env.SLACK_BOT_USER_OAUTH_TOKEN` / `project.slack.channel.id`）が残っているのに connector が入っていなければ、`notification_resolved` に `status=connector_missing`（level warn、`detail` に導入コマンド）が出て、lead / listen の表示にも同じ案内が出る。入れた後は旧設定をそのまま読む（下の connector の節の `sources`）。
+- **Slack は本体から外れ、Slack connector（`doggies connector add <Slack connector の repo>`）で送る**（#2495）。connector を入れるまで Slack には送らない（自動導入しない）。旧設定（`env.SLACK_BOT_USER_OAUTH_TOKEN` / `project.slack.channel.id`）が残っているのに connector が入っていなければ、`notification_resolved` に `status=connector_missing`（level warn、`detail` に導入コマンド）が出て、lead / listen の表示にも同じ案内が出る。入れた後は旧設定をそのまま読む（下の connector の節の `sources`）。
 - `notification_resolved`（`status` が `connector_missing` 以外）は宛先ごとの解決の記録。読み方は`shared/connector.md`。2026-10 より前のログの `destination=default`・`status=unconfigured` / `missing_credentials`・`credentials_source` / `destination_source` は本体に Slack があった頃の語彙（`unconfigured` = channel 未設定、`missing_credentials` = token 不足）。
 - `notification_delivery` は宛先別の `operation` / `status` / `reason`。
   `status=failed` の `reason` は connector が秘密を除いた原因。

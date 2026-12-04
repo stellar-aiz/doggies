@@ -61,10 +61,10 @@ doggies project import /path/to/folder --restructure --only 決算書.pdf
 ## 通知（connector）
 
 Slack 等への投稿は利用者が導入する connector が担い、本体には組み込まない。
-Slack connector は private repo を読める host の git 認証が必要で、自動導入しない。
+Slack connector は本体とは別に配布され、このリポジトリには含まれない。自動導入しない。connector の repo が private なら、それを読める host の git 認証が要る。
 
 ```sh
-doggies connector add github.com/stellar-aiz/doggies-slack-connector@v0.1.1
+doggies connector add github.com/<owner>/<connector の repo>@<版>
 # project のフォルダで実行する
 doggies connector setup slack
 ```

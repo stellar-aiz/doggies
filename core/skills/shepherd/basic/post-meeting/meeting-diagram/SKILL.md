@@ -3,11 +3,6 @@ name: meeting-diagram
 description: |
   書き終えた議事録から、その会議で何が論点になり、何が決まり、何が決まらなかったかを、ペライチの自己完結 HTML 図解にする。
   会議の図解・会議の構造化・決定事項と論点の見える化を求められたときに使う。
-metadata:
-  upstream-repo: https://github.com/stellar-aiz/product-skills
-  upstream-path: skills/engineering/diagram
-  upstream-ref: refs/tags/v0.20.0
-  upstream-tree-sha: 45b0bd87a78c1a3cab585b182902893f8e33fcca
 ---
 
 # meeting-diagram — 議事録から会議の図解

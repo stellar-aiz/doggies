@@ -1,6 +1,6 @@
-"""公開 Slack connector との結合試験（#2495 PR3。AC-6・AC-7・AC-10）。
+"""Slack connector との結合試験（#2495 PR3。AC-6・AC-7・AC-10）。
 
-``DOGGIES_SLACK_CONNECTOR_DIR`` に stellar-aiz/doggies-slack-connector の checkout（git repo）を指したときだけ走る
+``DOGGIES_SLACK_CONNECTOR_DIR`` に Slack connector の checkout（git repo）を指したときだけ走る
 （本体の CI は外部 repo を取りに行かない）。``doggies connector add`` で本物の導入経路を通し、Slack Web API の
 代わりに loopback の偽サーバを立て、旧設定（入れ直していない Slack の設定）のまま shepherd の通知の操作を流す。
 実サービスへは接続しない。
@@ -27,7 +27,9 @@ from doggies.services.project_registry import add_project, org_storage_dir
 from doggies.services.runlog import RunLog
 
 CHECKOUT = os.environ.get("DOGGIES_SLACK_CONNECTOR_DIR", "")
-pytestmark = pytest.mark.skipif(not CHECKOUT, reason="DOGGIES_SLACK_CONNECTOR_DIR が無い（公開 connector の checkout）")
+pytestmark = pytest.mark.skipif(
+    not CHECKOUT, reason="DOGGIES_SLACK_CONNECTOR_DIR が無い（Slack connector の checkout）"
+)
 
 
 class _FakeSlack(BaseHTTPRequestHandler):

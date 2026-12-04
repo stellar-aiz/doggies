@@ -186,7 +186,7 @@ def test_old_settings_without_connector_explain_how_to_install(tmp_path, home):
         plan = resolve_notification_plan(project)
     assert plan.notifications is None
     (notice,) = plan.notices
-    assert "doggies connector add github.com/stellar-aiz/doggies-slack-connector@v0.1.1" in notice
+    assert "doggies connector add <Slack connector の repo>" in notice
     assert "project.slack.channel.id" in notice
     events = [json.loads(line) for line in runlog.events_path.read_text(encoding="utf-8").splitlines()]
     (missing,) = [e for e in events if e["payload"].get("status") == "connector_missing"]
