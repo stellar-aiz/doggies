@@ -47,6 +47,13 @@ CONTEXT_SCHEMA = {
     "else": {"required": ["path"]},
     "additionalProperties": False,
 }
+# 経緯の置き場（#3731）。追記だけで、path も版も取らない
+HISTORY_SCHEMA = {
+    "type": "object",
+    "properties": {"command": {"type": "string", "enum": ["read", "append"]}, "text": {"type": "string"}},
+    "required": ["command"],
+    "additionalProperties": False,
+}
 MEMORY_SCHEMA = tool_schema(writable=True)
 USECASE_SCHEMA = {
     "type": "object",
@@ -117,6 +124,14 @@ _CONTEXT_FILE_DESCRIPTION = (
 )
 
 
+_HISTORY_DESCRIPTION = (
+    "0_KeyContext/history.md（もう有効でない経緯の置き場）を read し、1 件（2,000 字まで）を text で append する。"
+    "1 件は、何が（旧 → 新。新が無ければ完了・失効）、いつ・なぜ（変わった日と根拠。議事録の名前か利用者の判断）、"
+    "元の場所（charter.md・stakeholders.md の何の節か）に答える。見出し名・書式は自由だが見出しは ### 以下。"
+    "## の日付の見出しは道具が付ける移した日。"
+)
+
+
 @dataclass(frozen=True)
 class _ToolDefinition:
     schema: dict
@@ -128,6 +143,7 @@ _TOOLS = {
         CONTEXT_SCHEMA,
         _CONTEXT_FILE_DESCRIPTION,
     ),
+    "history": _ToolDefinition(HISTORY_SCHEMA, _HISTORY_DESCRIPTION),
     "minutes_read": _ToolDefinition(
         {
             "type": "object",
@@ -244,6 +260,8 @@ class DobermanTools:
             return _search(self.project, name, args)
         if name == "context_file":
             return context_files.operate(self.project, **args)
+        if name == "history":
+            return _history(self.project, args)
         if name == "usecase":
             return usecase_files.operate(self.project, **args)
         try:
@@ -261,6 +279,14 @@ def _search(project: Path, name: str, args: dict) -> dict:
         return _invalid_params(name)
     except OSError as exc:
         return {"ok": False, "reason": type(exc).__name__}
+
+
+def _history(project: Path, args: dict[str, Any]) -> dict:
+    if args["command"] == "read" and set(args) == {"command"}:
+        return context_files.read_history(project)
+    if args["command"] == "append":
+        return context_files.append_history(project, args.get("text", ""))
+    return _invalid_params("history")
 
 
 def _maintenance(project: Path, args: dict[str, Any]) -> dict:

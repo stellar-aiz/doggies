@@ -65,6 +65,7 @@ def test_stdio_mcp_and_inprocess_operations_share_scope(tmp_path: Path) -> None:
     assert listed is not None
     assert {tool["name"] for tool in listed["result"]["tools"]} == {
         "context_file",
+        "history",
         "minutes_read",
         "memory",
         "work_find",
@@ -91,6 +92,7 @@ def test_stdio_mcp_and_inprocess_operations_share_scope(tmp_path: Path) -> None:
     config = codex_config(tmp_path)
     assert config["mcp_servers"]["doberman_context"]["enabled_tools"] == [
         "context_file",
+        "history",
         "minutes_read",
         "memory",
         "work_find",
@@ -99,6 +101,7 @@ def test_stdio_mcp_and_inprocess_operations_share_scope(tmp_path: Path) -> None:
     ]
     assert [tool.name for tool in build_tools(tmp_path)] == [
         "context_file",
+        "history",
         "minutes_read",
         "memory",
         "work_find",

@@ -41,6 +41,8 @@ import { importedPrompt, promptWithAttachments, splitAttachmentPrompt } from "@/
 
 /** 常時表示する文脈ファイル（0_KeyContext/ 配下。#1109 で確定）。stage 定義の対象ファイル表と対にする。 */
 export const CONTEXT_FILES = ["0_KeyContext/charter.md", "0_KeyContext/stakeholders.md"] as const
+/** もう有効でない経緯の置き場（#3731）。犬は追記だけで、利用者は手で直せる。字数の合計には含めないので、字数の注記の下に置く。 */
+export const HISTORY_FILE = "0_KeyContext/history.md"
 
 // 探し方（ユースケース）を決める会話の依頼文（#3550）。CLI の doberman marking と同じ文。候補の件数は #3551。
 const MARKING_PROMPT = "繰り返し探す物の探し方を残したい。何を探したいかを聞いて、一緒に決めて"
@@ -292,6 +294,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           {/* 最も重要な前提の文書を最上部に置く（#3487）。おすすめ操作の表示条件の外なので返答待ちでも出る。 */}
           {CONTEXT_FILES.map(rel => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty onSaved={() => refreshMinutes(projectDir)} />)}
           {keyContext && <KeyContextSize size={keyContext} />}
+          <ProjectFileDoc key={`${projectDir}::${HISTORY_FILE}`} projectDir={projectDir} relPath={HISTORY_FILE} filename={HISTORY_FILE.split('/').pop()!} reloadKey={thinking} missingAsEmpty />
           {!thinking && !closed && <SuggestionSection>
             <li>
               <SkillLaunchButton icon={Footprints} title={uiT("情報の探し方の目次を作る")} hint={uiT("繰り返し探す物の探し方を会話で決めて、目次に残します")} badge={{ count: candidates, label: uiT("探し方の候補と見直し {{count}} 件", { count: candidates }) }} onClick={() => submit(MARKING_PROMPT, false, true)} />

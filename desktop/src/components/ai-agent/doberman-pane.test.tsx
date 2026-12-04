@@ -472,13 +472,17 @@ it('ホームに文書カード・記憶・おすすめ操作を出し、「戻�
   expect(screen.getByRole('heading', { name: /ドーベルマン/ })).toBeTruthy()
   expect(screen.queryByRole('button', { name: '戻る' })).toBeNull()
 })
-it('ホームは charter.md・stakeholders.md の順に文書カードを最上部へ置き、その下におすすめ操作を出す（#3487）', async () => {
+it('ホームは charter.md・stakeholders.md・history.md の順に文書カードを最上部へ置き、その下におすすめ操作を出す（#3487、#3731）', async () => {
   mount()
   const charter = await screen.findByRole('button', { name: 'カード 0_KeyContext/charter.md' })
   const stakeholders = screen.getByRole('button', { name: 'カード 0_KeyContext/stakeholders.md' })
   const suggestions = screen.getByRole('heading', { name: 'おすすめ操作' })
   expect(charter.compareDocumentPosition(stakeholders) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(stakeholders.compareDocumentPosition(suggestions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  // 経緯の置き場（#3731）も同じ部品で並べ、おすすめ操作より上に置く
+  const history = screen.getByRole('button', { name: 'カード 0_KeyContext/history.md' })
+  expect(stakeholders.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(history.compareDocumentPosition(suggestions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 })
 it('会話中は固定の段を出さず、「戻る」でホームへ戻っても実行中の会話は止めず一覧から開き直せる（#3384）', async () => {
   mount(); await send()
