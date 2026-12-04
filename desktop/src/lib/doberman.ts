@@ -574,6 +574,39 @@ export function runDobermanGroomApply(options: { repoRoot: string; projectDir: s
   )
 }
 
+/** 標準の MAINTENANCE.md を置けなかった理由（`maintenance_init.py` の結果の名前）。 */
+export type DobermanMaintenanceInitReason = 'exists' | 'rejected' | 'missing_target' | 'unsafe_entry' | 'io_error' | 'lock_busy'
+
+/**
+ * `doberman maintenance-init --json` の結果（#9。`commands/doberman/maintenance_init.py` が正本）。
+ * dry_run なら planned に置く予定の対象と標準の要約（整理の方式・フォルダの名前と説明）、そうでなければ placed に置いた対象
+ * （どちらでも同じ形で、使わない欄は空）。
+ * reason が lock_busy なら、どの対象も書いていない。
+ */
+export type DobermanMaintenanceInitReport = {
+  dry_run: boolean
+  planned: { target: DobermanSniffTarget; path: string; organize: string | null; folders: { name: string; description: string }[] }[]
+  placed: { target: DobermanSniffTarget; path: string }[]
+  skipped: { target: DobermanSniffTarget; reason: DobermanMaintenanceInitReason | string; path: string }[]
+  reason: DobermanMaintenanceInitReason | null
+}
+
+/** 置く予定の対象と標準の内容を調べる（何も書かない。LLM 不使用。#9）。 */
+export function runDobermanMaintenanceInitPlan(options: { repoRoot: string; projectDir: string }): Promise<DobermanMaintenanceInitReport> {
+  return runOneShot(options.repoRoot, ['doberman', 'maintenance-init', '--dry-run', '--json', '--', options.projectDir], (envelope) =>
+    envelope.event === 'maintenance_initialized' ? envelope.payload : undefined
+  )
+}
+
+/** 選んだ対象のうち、ファイルの無いものにだけ標準を置く（#9）。失敗があれば終了コードは 1 だが、結果は同じく出る。 */
+export function runDobermanMaintenanceInitApply(options: { repoRoot: string; projectDir: string; targets: DobermanSniffTarget[] }): Promise<DobermanMaintenanceInitReport> {
+  if (options.targets.length === 0) return Promise.reject(new Error('maintenance-init: no target selected'))
+  const targets = options.targets.flatMap((target) => ['--target', target])
+  return runOneShot(options.repoRoot, ['doberman', 'maintenance-init', '--json', ...targets, '--', options.projectDir], (envelope) =>
+    envelope.event === 'maintenance_initialized' ? envelope.payload : undefined
+  )
+}
+
 function runOneShot<T>(repoRoot: string, args: string[], pick: (envelope: DoggiesEnvelope) => T | undefined): Promise<T> {
   return new Promise((resolve, reject) => {
     const fail = (error: unknown) => reject(error instanceof Error ? error : new Error(String(error)))

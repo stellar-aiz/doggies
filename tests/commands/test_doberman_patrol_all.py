@@ -588,7 +588,7 @@ def test_3609_ac2_content_changed_after_asked_is_left_with_reason(tmp_path, monk
     events = [event for run in runs for event in run.get("events", []) if event["event"] == "patrol_all_target_settled"]
     assert any((e["target"], e["state"], e.get("reason")) == ("data", "left", "tried_this_run") for e in events)
     assert all(f"``{word}``" in (doctor.__doc__ or "") for word in ("left", "tried_this_run"))
-    assert "data_tag_examine_capped" in doctor.DATA_VOCABULARY
+    assert "data_tag_examine_capped" in doctor._VOCABULARY
 
 
 def test_3609_mtime_changing_every_batch_reads_at_most_twice(tmp_path, monkeypatch, children):

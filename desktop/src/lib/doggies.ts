@@ -358,6 +358,14 @@ export type DoggiesEnvelope =
       payload: import('./doberman').DobermanGroomReport
     }
   | {
+      // doberman maintenance-init の結果（LLM 不使用、#9）。lock_busy・io_error・unsafe_entry があれば level は error・終了コードは 1。
+      event: 'maintenance_initialized'
+      ts: string
+      level: 'info' | 'error'
+      stage: null
+      payload: import('./doberman').DobermanMaintenanceInitReport
+    }
+  | {
       event: 'turns_listed'
       ts: string
       level: 'info'

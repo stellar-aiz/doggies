@@ -35,6 +35,13 @@ Outlook のメール（``.msg``）は ``outlook`` で、本文の出どころが
 （``unreadable``。合計に含めず、名前だけ残す）を出す。会話では毎ターン残り、最初のターンか（``turn``: ``first``・
 ``continued``）と、整理の手順を前置したか（``procedure``: ``tidy``・``none``。自動の更新案では常に ``none``）も出す。
 ``sniff`` でも同じ名前で残る（``turn``・``procedure`` は無い）。線を超えても書き込みは拒まないので、失敗に数えない。
+
+標準の MAINTENANCE.md を置く ``maintenance-init``（#9、実行の種類も同じ名前）は、置いた対象を ``maintenance_seeded``
+（対象・相対パス・内容のハッシュ）、置かなかった対象を ``maintenance_seed_skipped``（対象・理由・相対パス）に出す。
+理由は ``exists``（既にある）・``rejected``（今のファイルが拒否されている）・``missing_target``（対象フォルダが
+無い）なら利用者の状態で、``lock_busy``（別の書き込みが文脈のロックを持っていた。どの対象も書いていない）・``io_error``・
+``unsafe_entry``（リンクなど）なら失敗で level が error になる。``--dry-run`` は ``maintenance_seed_planned`` に
+対象と、置く予定（``planned``）か飛ばす理由を出す。
 """
 
 from __future__ import annotations
@@ -322,3 +329,19 @@ VOCABULARY["data_bury_failed"] = (
 )
 _BURY_COUNTS = ("moved", "planned", "kept", "failed", "stayed", "judged", "undecided", "judge_failed", "remaining")
 VOCABULARY["data_bury_completed"] = (("today", "mode", "layout"), _BURY_COUNTS, (), False)
+
+# 標準の MAINTENANCE.md を置く maintenance-init（#9）。飛ばした理由のうち lock_busy・io_error・unsafe_entry は run を
+# mark_failed（理由が失敗の名前になる）、exists・rejected・missing_target は利用者の状態。
+VOCABULARY["maintenance_seed_planned"] = (("target", "outcome"), (), (), False)
+VOCABULARY["maintenance_seeded"] = (("target", "sha256"), (), (), False)
+VOCABULARY["maintenance_seed_skipped"] = (("target", "reason"), (), (), False)
+#: 整理ルールの置き場は project からの相対パスのまま写す（``doctor._RELATIVE_PATHS`` に足す）。
+RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
+    event: ("", ("path",))
+    for event in (
+        "maintenance_rule_saved",
+        "maintenance_seed_planned",
+        "maintenance_seeded",
+        "maintenance_seed_skipped",
+    )
+}

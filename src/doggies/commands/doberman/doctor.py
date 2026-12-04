@@ -151,8 +151,7 @@ from pathlib import Path
 from rich.console import Console
 
 from doggies.commands.doberman.context_proposals import PROPOSAL_DIAGNOSTICS
-from doggies.commands.doberman.doctor_data import TAG_FAILED_NUMBERS as _TAG_FAILED_NUMBERS
-from doggies.commands.doberman.doctor_data import VOCABULARY as DATA_VOCABULARY
+from doggies.commands.doberman import doctor_data
 from doggies.paths import WORK_DIR
 from doggies.services.runlog import RunLog
 
@@ -208,6 +207,7 @@ _RUN_KINDS = (
     "patrol-due",
     "context-proposal-check",
     "patrol-stop",
+    "maintenance-init",
 )
 _RUN = re.compile(r"(\d{8}-\d{6})-(" + "|".join((*_RUN_KINDS, *_LEGACY_RUN_KINDS)) + r")(?:-(\d+))?\Z")
 _NAME = re.compile(r"[A-Za-z0-9_.:-]{1,100}\Z")
@@ -494,7 +494,7 @@ _VOCABULARY["minutes_tag_unsupported"] = (("reason",), (), ("file",), False)
 _VOCABULARY["minutes_tag_started"] = ((), ("input_bytes",), ("file",), False)
 _VOCABULARY["minutes_tagged"] = (("reason", "ledger", "added", "empty"), ("elapsed_ms",), ("file",), False)
 _VOCABULARY["minutes_tag_changed"] = ((), (), ("file",), False)
-_VOCABULARY["minutes_tag_failed"] = (("reason", "detail"), _TAG_FAILED_NUMBERS, ("file",), True)
+_VOCABULARY["minutes_tag_failed"] = (("reason", "detail"), doctor_data.TAG_FAILED_NUMBERS, ("file",), True)
 _VOCABULARY["minutes_tag_settled"] = (
     (),
     ("processed", "written", "changed", "failed", "remaining", "carried_over"),
@@ -563,7 +563,7 @@ _VOCABULARY["work_tag_backed_up"] = (("reason",), (), ("file", "backup"), False)
 # new）、件数は work_tag_settled の filled（#3295。データの mode・filled と同じ名前）。
 _VOCABULARY["work_tagged"] = (("mode", "asked", "present", "broken"), ("elapsed_ms",), ("file",), False)
 _VOCABULARY["work_tag_changed"] = (("reason",), (), ("file",), False)
-_VOCABULARY["work_tag_failed"] = (("reason", "detail"), _TAG_FAILED_NUMBERS, ("file",), True)
+_VOCABULARY["work_tag_failed"] = (("reason", "detail"), doctor_data.TAG_FAILED_NUMBERS, ("file",), True)
 _VOCABULARY["work_tag_settled"] = (
     (),
     ("processed", "written", "filled", "changed", "skipped", "failed", "remaining", "backed_up"),
@@ -590,7 +590,7 @@ _VOCABULARY["work_index_page_removed"] = ((), (), ("file",), False)
 _VOCABULARY["work_index_legacy_removed"] = ((), ("bytes",), (), False)
 _VOCABULARY["work_index_legacy_kept"] = (("reason",), ("bytes", "errno", "winerror"), (), False)
 _VOCABULARY["work_index_line_truncated"] = (("columns",), ("bytes",), ("file",), False)
-_VOCABULARY.update(DATA_VOCABULARY)  # データのタグと目次（doctor_data.py）
+_VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doctor_data.py）
 # 案件の整備定義（#3207）。対象・ハッシュ・項目の名前・拒否の理由と場所だけ。本文・表示名・説明は RunLog に無い。
 _VOCABULARY["definition_loaded"] = (
     ("target", "outcome", "sha256", "fields"),
@@ -627,7 +627,7 @@ for _event in ("bury_store_unreadable", "bury_store_invalid", "bury_store_reset"
 for _target in ("minutes", "data", "work"):
     _VOCABULARY[f"{_target}_bury_judge_started"] = ((), ("input_bytes",), (), False)
     _VOCABULARY[f"{_target}_bury_judged"] = ((), ("elapsed_ms",), ("folder",), False)
-    _VOCABULARY[f"{_target}_bury_judge_failed"] = (("reason", "detail"), _TAG_FAILED_NUMBERS, (), True)
+    _VOCABULARY[f"{_target}_bury_judge_failed"] = (("reason", "detail"), doctor_data.TAG_FAILED_NUMBERS, (), True)
 # 共通の backend が書く接続・応答の失敗（#3259。Husky の doctor と同じ語）。理由・段階・例外の型と、起動から失敗までの
 # 時間・子の終了コード・同時の接続数を写す。子の stderr の末尾（``stderr_tail``）は本文になりうるので RunLog に留める。
 _VOCABULARY["backend_failure"] = (
@@ -711,7 +711,7 @@ _RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
     **{f"{target}_sniffed": ("", ("pages",)) for target in _SNIFF_TARGETS},
     "target_index_listed": ("", ("pages",)),
     "usecase_index_listed": ("", ("pages",)),
-    "maintenance_rule_saved": ("", ("path",)),
+    **doctor_data.RELATIVE_PATHS,  # 整理ルールの保存と、標準の MAINTENANCE.md を置く maintenance-init（#9）
     "patrol_source_skipped": ("", ("path",)),
     "maintenance_rule_rejected": ("", ("path", "location")),
     "minutes_buried": (_MINUTES, _BURY_MOVE),
