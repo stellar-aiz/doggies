@@ -3,7 +3,6 @@
 【読み込む資料】以下の資料を読み込んでください:
 1. `0_KeyContext/` 配下の全ファイル
 2. `1_Communication/Minutes/` とその下位フォルダの過去 7 日分の議事録（ファイル名 `YYYYMMDD_*.md` で判定。該当ゼロなら直近 1 本）
-3. `.doggies/index/data/ALL_INDEX*.md`（データの全件目次のみ。なければスキップ）
 
 読み込み手順は `load-context` スキルに従ってください。
 
