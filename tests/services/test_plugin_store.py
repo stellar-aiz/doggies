@@ -18,7 +18,7 @@ from doggies.services import plugin_store
 from tests.link_fixtures import make_dir_link, make_symlink
 from tests.plugin_fixtures import MANIFEST_PATH, write_manifest, write_plugin_v2, write_skill
 
-#: 実 plugin（stellar-aiz/doggies-duediligence-plugin の v2）の中身を、plugin_api 3（#3274）の宣言にしたもの。
+#: 実在する plugin（デューデリジェンスの plugin の v2）の中身を、plugin_api 3（#3274）の宣言にしたもの。
 REAL_MANIFEST: dict = {
     "name": "duediligence",
     "version": "0.2.0",
@@ -39,7 +39,7 @@ REAL_MANIFEST: dict = {
     ],
 }
 
-#: 実 plugin（stellar-aiz/doggies-softwaredev-plugin main @ 311419f）の中身を plugin_api 3 の宣言にしたもの。host で
+#: 実在する plugin（ソフトウェア開発の plugin）の中身を plugin_api 3 の宣言にしたもの。host で
 #: 動かす道具を ``tools`` に宣言する（#2310 v2-6 D16、#2440）。
 SOFTWAREDEV_MANIFEST: dict = {
     "name": "softwaredev",

@@ -25,7 +25,7 @@ REMOVED_PROVIDERS: tuple[RemovedProvider, ...] = (
     RemovedProvider(
         name="slack",
         keys=(("env", "SLACK_BOT_USER_OAUTH_TOKEN"), ("project", "slack", "channel", "id")),
-        install="doggies connector add github.com/stellar-aiz/doggies-slack-connector@v0.1.1",
+        install="doggies connector add <Slack connector の repo>",
     ),
 )
 
