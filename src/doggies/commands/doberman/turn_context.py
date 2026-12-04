@@ -24,7 +24,7 @@ def _join(files: dict[str, str]) -> str:
 
 def _size_section(measured: dict) -> str:
     note = context_files.describe_size(measured)
-    return "# 基本文脈の字数\n" + note + ("。線を超えています" if measured["over"] else "")
+    return "# 基本文脈の字数\n" + note + ("。文字数上限を超えています" if measured["over"] else "")
 
 
 def _review_section(digests: digest.Digests) -> str:
@@ -47,7 +47,7 @@ def _build_turn_prompt(
     """基本文脈は初回のみ、メモリの入口と未確認議事録の要点は継続会話でも前置する。
 
     メモリ本文は必要時にモデルが読む。未作成の基本文脈は従来どおり省略する。
-    基本文脈の字数と線は毎ターン前置し、最初のターンで線を超えていて ``tidy`` なら整理の手順も前置する（#3677）。
+    字数と文字数上限は毎ターン前置し、最初のターンで上限を超えていて ``tidy`` なら整理の手順も前置する（#3677）。
     自動の更新案は ``tidy=False`` で、字数だけを受け取る（#3732）。
     """
     memory = discovery(project_dir)

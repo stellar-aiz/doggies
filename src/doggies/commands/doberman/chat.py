@@ -134,6 +134,7 @@ class Chat(ConversationHost):
         self._proposal_turn = False
         self._proposal_answer: str | None = None
         self._proposal_lock = None
+        self._tidy_role: str | None = None
 
     def observe(self, record: dict) -> None:
         if record.get("stage") == "reframe" and record.get("event") == "tool_use":
@@ -175,6 +176,9 @@ class Chat(ConversationHost):
         if self._proposal_turn:
             self._proposal_lock = acquire_chat_lock(self.project, "sk1-00000000000000000000000000000000")
             return await self.prepare_proposal(turn, resume)
+        self._tidy_role = context_proposals.tidy_turn(self.project, self.key)
+        if self._tidy_role == "opening" and self.record.get("title") is None:
+            self.record["title"] = context_proposals.TIDY_TITLE
         digests = None
         if turn.review_minutes:
             targets = _select_review_targets(self.project)
@@ -223,6 +227,8 @@ class Chat(ConversationHost):
         return self.save()
 
     def after_result(self, turn: Turn, outcome: str) -> None:
+        if outcome == "completed" and self._tidy_role == "opening":
+            context_proposals.tidy_proposed(self.project, self.key)
         if outcome == "completed" and self._reviewed:
             minutes_ledger.record_reviewed(self.project, self._reviewed, self.log)
         if (
@@ -255,6 +261,9 @@ class Chat(ConversationHost):
             self._proposal_lock = None
         if turn.context_proposal:
             changes["proposal_outcome"] = proposal_outcome or "failed"
+        elif resolved := context_proposals.RESOLVED.get(self._proposal_answer or ""):
+            # 返事で更新案が終わった。desktop はすぐ整理を判定し直す（#3735）
+            changes["proposal_outcome"] = resolved
         if settled_text != text:
             changes["text"] = settled_text
         return persisted, changes
@@ -426,7 +435,8 @@ async def run(
                 "chat_started", project_dir=str(project), resume_session_id=record.get("session_id"), opening=opening
             )
             _warn_missing_long_lived_token(chat, backend_name)
-            managed = context_proposals.managed(project, key)
+            # 更新案の会話と、利用者が返事をする前の整理の会話（#3735）には実行環境を渡さない
+            managed = context_proposals.restriction(project, key) is not None
             ctx = StageContext(
                 cwd=project,
                 spec=stages.DOBERMAN_REFRAME,

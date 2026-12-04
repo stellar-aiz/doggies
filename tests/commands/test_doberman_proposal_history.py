@@ -11,6 +11,7 @@ from doggies.commands.doberman.context_mcp import DobermanTools
 from doggies.commands.doberman.doctor import inspect_run
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.services.runlog import RunLog
+from tests.commands.doberman_helpers import waiting_key
 
 _CHARTER = Path("0_KeyContext/charter.md")
 _HISTORY = Path("0_KeyContext/history.md")
@@ -50,22 +51,22 @@ def _chars(n: int) -> str:
 
 
 def test_preview_and_propose_result_carry_the_size_after_applying(chat) -> None:
-    """AC-1: 線（5,000 字）を超えるかを、反映した後の合計で判定し、案の表示と propose の結果に載せる。"""
+    """AC-1: 文字数上限（5,000 字）を超えるかを、反映した後の合計で判定し、案の表示と propose の結果に載せる。"""
     project, key, _, tools = chat
     (project / "0_KeyContext/stakeholders.md").write_text(_chars(4800 - context_files.count_chars(_OLD)))
     assert context_files.key_context_size(project)["total"] == 4800
 
     over = _propose(tools, _chars(5001 - 4800 + context_files.count_chars(_OLD)))
-    assert over["size_after"] == {"total": 5001, "line": 5000, "over": True}
+    assert over["size_after"] == {"total": 5001, "limit": 5000, "over": True}
     preview = context_proposals.revision(project, key, "over").preview
     assert "合計 5,001 字" in preview
-    assert "線を超えます" in preview
+    assert "文字数上限を超えます" in preview
 
     within = _propose(tools, _chars(5000 - 4800 + context_files.count_chars(_OLD)))
-    assert within["size_after"] == {"total": 5000, "line": 5000, "over": False}
+    assert within["size_after"] == {"total": 5000, "limit": 5000, "over": False}
     preview = context_proposals.revision(project, key, "within").preview
     assert "合計 5,000 字" in preview
-    assert "線を超え" not in preview
+    assert "文字数上限を超え" not in preview
 
 
 def test_approval_appends_history_first_then_rewrites_charter(chat) -> None:
@@ -149,7 +150,7 @@ def test_failed_history_append_leaves_charter_untouched(chat, monkeypatch: pytes
         == "経緯（history.md）への追記に失敗しました。提案は回答待ちです。"
     )
     assert (project / _CHARTER).read_text() == _OLD
-    assert context_proposals.sniff_status(project)["proposal_chat_key"] == key
+    assert waiting_key(context_proposals.sniff_status(project), "proposal") == key
 
 
 def test_second_append_replaces_the_first_and_says_so(chat) -> None:
@@ -196,7 +197,7 @@ def test_memory_writes_are_still_refused_in_the_proposal_chat(chat) -> None:
 
 
 def test_no_proposal_without_new_minutes_even_when_over_the_line(tmp_path: Path) -> None:
-    """AC-7: 未確認の議事録がなければ、合計が線を超えていても更新案は起動しない。"""
+    """AC-7: 未確認の議事録がなければ、合計が文字数上限を超えていても更新案は起動しない。"""
     (tmp_path / "0_KeyContext").mkdir()
     (tmp_path / _CHARTER).write_text(_chars(6000), encoding="utf-8")
     assert context_files.key_context_size(tmp_path)["over"]
@@ -215,7 +216,7 @@ def test_doctor_reads_size_and_staging_from_the_runlog(chat) -> None:
     report = inspect_run(project, next((project / ".doggies/logs/doberman").glob("*-chat")))
     events = [e for e in report["events"] if e["event"].startswith("context_proposal_")]
     size = next(e for e in events if e["event"] == "context_proposal_size")
-    assert size["state"] == "over" and size["total"] == 6000 and size["line"] == 5000
+    assert size["state"] == "over" and size["total"] == 6000 and size["limit"] == 5000
     assert size["files"] == ["charter.md"]
     staged = [e for e in events if e["event"] == "context_proposal_history_staged"]
     assert [e["outcome"] for e in staged] == ["rejected", "staged"]

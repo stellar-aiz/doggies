@@ -86,3 +86,8 @@ def run_one(project, prompt, *, json_output=True, review_minutes=False):
             Path(project), "sk1-" + uuid4().hex, backend_name="claude", commands=commands(), json_output=json_output
         )
     )
+
+
+def waiting_key(status: dict, kind: str) -> str | None:
+    """起動の結果や sniff の ``waiting`` から、``kind``（proposal・tidy）の返事待ちの会話の鍵を取る（#3735）。"""
+    return next((row["chat_key"] for row in status.get("waiting", []) if row["kind"] == kind), None)

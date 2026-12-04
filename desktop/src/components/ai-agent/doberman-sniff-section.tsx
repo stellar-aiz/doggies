@@ -595,9 +595,14 @@ function SniffRow({ projectDir, label, stopped, view, pages, error, checking, se
  * 数えている途中（#3434）は全対象の行を出し、確定していない行は「確認中」、確定して未整備の無い行は「未整備はありません」。
  * 実行が完了しなかったら、数えていない対象を数えられなかったとし、欄の頭にそのことを出す。
  */
+/** 開いたときの会話の合意の仕方（#3735）。何をすると基本文脈が書き換わるかを、提案ごとに見せる。 */
+function ConsentNote({ consent }: { consent: 'apply' | 'reply' }) {
+  return <p className="text-xs text-muted-foreground">{consent === 'apply' ? uiT("「反映して」と返すと、この案のとおりに書き換えます") : uiT("返事をすると、ドーベルマンが合意した分だけ書き換えます")}</p>
+}
+
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, select, proposalStatus, refreshMinutes } = useDobermanChat()
+  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, select, proposalStatus, refreshMinutes, tidyStatus = {} } = useDobermanChat()
   // 「標準のルールを置く」を押したときの行の対象。開いている間は、件数が数え直されても入れ替えない。
   const [maintenanceTargets, setMaintenanceTargets] = useState<DobermanSniffTarget[] | null>(null)
   // 自動整備（#3489）の間は手動の整備を押せない。止めるのは「作業」の一覧の行から来るこの欄で。
@@ -611,6 +616,9 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
     : proposal?.status === 'baseline' ? uiT("次回から、追加・変更された議事録を確認します")
     : proposal?.status === 'failed' ? uiT("議事録を確認できませんでした")
     : uiT("更新提案はありません")
+  // 文字数上限を超えた版の整理の提案（#3735）。あるときは「更新提案はありません」を出さない（警告と食い違って見えるため）
+  const tidy = tidyStatus[projectDir]
+  const quiet = !proposal || proposal.status === 'no_proposal'
   const counts = status?.sniff ?? {}
   const failed = status?.failed
   const pending = new Set(status?.pending ?? [])
@@ -630,7 +638,7 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   const usecases = indexes.filter(index => "name" in index)
   // 整理ルールの無い対象（#9）。数えている途中は確定していないので出さない。
   const withoutMaintenance = counting ? [] : rowsWithoutMaintenance(counts)
-  if (rows.length === 0 && usecases.length === 0 && !failed && !autoPatrol && !proposal && withoutMaintenance.length === 0 && !maintenanceTargets) return null
+  if (rows.length === 0 && usecases.length === 0 && !failed && !autoPatrol && !proposal && !tidy && withoutMaintenance.length === 0 && !maintenanceTargets) return null
   return (
     <section aria-label={uiT("整備")}>
       <h3 className="px-2 pb-2 text-sm font-medium">{uiT("整備")}</h3>
@@ -646,12 +654,19 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
           {autoPatrol.status === "stopping" ? uiT("停止中…") : uiT("停止")}</Button>
       </div>}
       <ul className="space-y-2">
-        {proposal && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5">
+        {(proposal || tidy) && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5">
           <div>
             <p className="text-sm font-medium">{uiT("キーコンテクスト")}</p>
-            <p role="status" className="text-xs text-muted-foreground">{proposalMessage}</p>
+            {!(tidy && quiet) && <p role="status" className="text-xs text-muted-foreground">{proposalMessage}</p>}
+            {proposal?.status === 'reply_pending' && <ConsentNote consent={proposal.consent} />}
+            {tidy && <p role="status" className="text-xs text-muted-foreground">
+              {tidy.status === 'checking' ? uiT("整理の案を作成中…") : uiT("整理の提案があります")}</p>}
+            {tidy?.status === 'proposed' && <ConsentNote consent={tidy.consent} />}
           </div>
-          {proposal.status === 'reply_pending' && <Button size="sm" onClick={() => select(projectDir, proposal.chatKey)}>{uiT("提案を見る")}</Button>}
+          <div className="flex shrink-0 flex-col items-end gap-1">
+            {proposal?.status === 'reply_pending' && <Button size="sm" onClick={() => select(projectDir, proposal.chatKey)}>{uiT("提案を見る")}</Button>}
+            {tidy?.status === 'proposed' && <Button size="sm" onClick={() => select(projectDir, tidy.chatKey)}>{uiT("整理の提案を見る")}</Button>}
+          </div>
         </li>}
         {withoutMaintenance.length > 0 && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5" aria-label={uiT("整理ルール")}>
           <div>

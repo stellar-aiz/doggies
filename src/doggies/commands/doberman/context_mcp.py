@@ -224,19 +224,27 @@ class DobermanTools:
         # 手順を添えた道具の名前。この道具の集まり（会話のプロセス）で 1 回だけ添える（#3714）
         self.procedures_sent: set[str] = set()
 
-    def _proposal_operation(self, name: str, args: dict[str, Any]) -> dict | None:
-        chat_key = self.chat_key
-        if not chat_key or not context_proposals.managed(self.project, chat_key):
+    def _restricted_operation(self, name: str, args: dict[str, Any]) -> dict | None:
+        """更新案の会話と、返事の前の整理の会話（#3735）は書く命令を拒む。台帳は 1 回だけ読む。"""
+        mode = context_proposals.restriction(self.project, self.chat_key)
+        if mode is None:
             return None
+        if mode == "proposal" and (result := self._proposal_operation(name, args)) is not None:
+            return result
+        if name != "work_find" and args.get("command") not in _READ_ONLY_COMMANDS:
+            context_proposals.event(f"context_{mode}_write_denied", tool=name)
+            return {"ok": False, "reason": f"{mode}_read_only"}
+        return None
+
+    def _proposal_operation(self, name: str, args: dict[str, Any]) -> dict | None:
+        """更新案の会話だけの命令（議事録を読む・案を置く・変更なし）。"""
+        chat_key = str(self.chat_key)
         command = args.get("command")
         if (staging := _PROPOSAL_CALLS.get((name, command))) is not None:
             fields, handler = staging
             if set(args) != fields or not all(isinstance(v, str) for v in args.values()):
                 return _invalid_params(name)
             return handler(self.project, chat_key, args)
-        if name != "work_find" and command not in _READ_ONLY_COMMANDS:
-            context_proposals.event("context_proposal_write_denied", tool=name)
-            return {"ok": False, "reason": "proposal_read_only"}
         return None
 
     def call(self, name: str, args: dict[str, Any]) -> dict:
@@ -251,7 +259,7 @@ class DobermanTools:
         return result | {"procedure": procedure}
 
     def _call(self, name: str, args: dict[str, Any]) -> dict:
-        if (result := self._proposal_operation(name, args)) is not None:
+        if (result := self._restricted_operation(name, args)) is not None:
             return result
         if name == "maintenance":
             return _maintenance(self.project, args)

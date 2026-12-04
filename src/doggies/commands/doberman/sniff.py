@@ -53,8 +53,12 @@ RunLog（``run_kind`` は ``sniff``）: 台帳を読んだ後に ``minutes_statu
 RunLog に残す。
 
 基本文脈の字数（#3677）: ``key_context`` に、会話の前置と同じ関数（``context_files.key_context_size``）で数えた
-ファイル別の字数 ``files``・合計 ``total``・整理を提案する線 ``line``・線を超えたか ``over``・読めなかったファイルの
+ファイル別の字数 ``files``・合計 ``total``・文字数上限 ``limit``・文字数上限を超えたか ``over``・読めなかったファイルの
 名前 ``unreadable`` を載せる。途中経過と完了結果の両方に載せ、RunLog には ``key_context_size`` を残す。
+
+開いたときの会話（#3735）: ``waiting`` に、返事を待っている会話を種類 ``kind``（``proposal``・``tidy``）・会話の鍵
+``chat_key``・合意の仕方 ``consent``（``apply``・``reply``）で並べ、``proposal_check_failed`` に
+更新案の確認の失敗を載せる。
 
 途中経過（``--json --progress``、#3434）: desktop が確定した分から表示できるよう、``sniff_completed`` の前に
 ``sniff_unreviewed`` と対象ごとの ``sniff_counted`` を出す（``run_sniff``）。付けなければ出力は変わらない。
@@ -355,8 +359,8 @@ def run_sniff(dir: str, *, target: str | None = None, json_output: bool = False,
     # 議事録の名前の ``[...]`` を rich の書式として解釈させない。
     console = Console(highlight=False, markup=False)
     console.print(
-        f"基本文脈の字数: 合計 {key_context['total']:,} 字（整理を提案する線は {key_context['line']:,} 字）"
-        + ("。線を超えています" if key_context["over"] else "")
+        f"基本文脈の字数: 合計 {key_context['total']:,} 字（文字数上限は {key_context['limit']:,} 字）"
+        + ("。文字数上限を超えています" if key_context["over"] else "")
     )
     console.print(f"未反映の議事録: {len(found)} 件")
     for minutes in found:

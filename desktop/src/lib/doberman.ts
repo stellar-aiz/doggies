@@ -150,7 +150,7 @@ export type DobermanSniffTrack = { candidates: number; reviews?: number; proposa
 export type DobermanKeyContextSize = {
   files: Record<string, number>
   total: number
-  line: number
+  limit: number
   over: boolean
   unreadable: string[]
 }
@@ -344,10 +344,17 @@ export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: st
   )
 }
 
-export type DobermanProposalLedger = { chatKey: string | null; checkFailed: boolean }
+/**
+ * 開いたときに Doberman が無人で始め、返事を待っている会話（#3735）。consent は合意の仕方で、apply は「反映して」で
+ * 機械が案の全文を書き、reply は返事のあと Doberman が合意した分を書く。
+ */
+export type DobermanWaiting = { kind: 'proposal' | 'tidy'; chat_key: string; consent: 'apply' | 'reply' }
+export type DobermanProposalLedger = { waiting: DobermanWaiting[]; checkFailed: boolean }
 
 export type DobermanProposalCheck = 'checking' | 'baseline' | 'no_proposal' | 'failed'
-export type DobermanProposalStart = { proposal_chat_key?: string | null } & (
+/** tidy_start は、開いたときに割り当てた整理の会話。裏で起動して text を送る（#3735）。 */
+export type DobermanTidyStart = { chat_key: string; text: string }
+export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: DobermanTidyStart } & (
   | { status: 'checking'; chat_key: string; title: string }
   | { status: Exclude<DobermanProposalCheck, 'checking'> }
 )
@@ -457,9 +464,8 @@ export function runDobermanSniff(options: {
   let partial: DobermanMinutesStatus | undefined
   return runOneShot(options.repoRoot, args, (envelope) => {
     if (envelope.event === 'sniff_completed' || envelope.event === 'sniff_unreviewed') {
-      const { proposal_chat_key, proposal_check_failed } = envelope.payload
-      onProposalLedger?.(proposal_chat_key === undefined ? undefined
-        : { chatKey: proposal_chat_key, checkFailed: proposal_check_failed === true })
+      const { waiting, proposal_check_failed } = envelope.payload
+      onProposalLedger?.(waiting === undefined ? undefined : { waiting, checkFailed: proposal_check_failed === true })
     }
     if (envelope.event === 'sniff_completed') {
       const { unreviewed, sniff, indexes, key_context } = envelope.payload

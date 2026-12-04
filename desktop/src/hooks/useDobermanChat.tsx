@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { DobermanHistory, DobermanMinutesStatus, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanSniffTarget } from '@/lib/doberman'
+import type { DobermanHistory, DobermanMinutesStatus, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
  * 整備（`patrol`、#3208）の 1 実行。結果は次の実行を始めるまで残す。
@@ -20,7 +20,9 @@ export type DobermanPatrolJob = {
 export type DobermanAutoPatrolJob = { status: 'running' | 'stopping'; startedAt: number }
 export type DobermanProposalStatus =
   | { status: DobermanProposalCheck }
-  | { status: 'reply_pending'; chatKey: string }
+  | { status: 'reply_pending'; chatKey: string; consent: DobermanWaiting['consent'] }
+/** 開いたときの整理の提案（#3735）。checking は裏で作成中、proposed は出し終えて返事を待っている。 */
+export type DobermanTidyStatus = { status: 'checking' } | { status: 'proposed'; chatKey: string; consent: DobermanWaiting['consent'] }
 
 export type DobermanChatContextType = {
   jobs: Record<string, DobermanJob>
@@ -32,6 +34,7 @@ export type DobermanChatContextType = {
   histories: Record<string, { loading: boolean; data?: DobermanHistory; error?: string }>
   minutes: Record<string, DobermanMinutesStatus>
   proposalStatus: Partial<Record<string, DobermanProposalStatus>>
+  tidyStatus: Partial<Record<string, DobermanTidyStatus>>
   refreshHistory: (projectDir: string) => void
   refreshMinutes: (projectDir: string) => void
   select: (projectDir: string, key: string) => void

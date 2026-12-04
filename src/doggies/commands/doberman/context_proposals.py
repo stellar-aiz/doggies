@@ -14,7 +14,7 @@ import re
 from dataclasses import asdict, dataclass
 from difflib import unified_diff
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from doggies.commands.doberman import context_files, minutes_ledger, records
@@ -34,8 +34,13 @@ PROPOSAL_DIAGNOSTICS = {
     "context_proposal_publish_failed": (("reason",), (), (), True),
     "context_proposal_write_denied": (("tool",), (), (), False),
     "context_proposal_unexpected_write": (("reason",), (), (), True),
-    # 反映した後の基本文脈の字数（#3732）。state は over・within。線を超えても案は出すので失敗に数えない。
-    "context_proposal_size": (("state", "chat_key"), ("chars", "total", "line"), ("files", "unreadable"), False),
+    # 反映した後の基本文脈の字数（#3732）。state は over・within。文字数上限を超えても案は出すので失敗に数えない。
+    "context_proposal_size": (
+        ("state", "chat_key"),
+        ("chars", "total", "limit", "line"),
+        ("files", "unreadable"),
+        False,
+    ),
     # history の append を預かった（outcome: staged・replaced）か、拒んだ（outcome: rejected と reason）。
     "context_proposal_history_staged": (("outcome", "reason", "chat_key"), ("chars",), (), False),
     # 承認で、版がすでに案の全文だったので書かなかったファイル（中断後のやり直し）。追記の飛ばしは history_operation の
@@ -43,6 +48,13 @@ PROPOSAL_DIAGNOSTICS = {
     "context_proposal_write_skipped": (("reason",), (), ("path",), False),
     # 以前の形（直下にファイル名と印が並ぶ）の作業中の案を捨てた（#3732）。案は作り直しになる。値は残さない。
     "context_proposal_draft_discarded": (("reason", "chat_key", "fields"), (), (), False),
+    # 開いたときの整理の提案（#3735）。outcome は assigned（会話を割り当てた）・within（文字数上限以下）・
+    # proposal_started（更新案を起動したので作らない）・already_proposed（同じ版に出し終えた）・attempts_exhausted。
+    # role は opening（無人の最初のターン）・answer（利用者の返事）。返事の前の書く命令は context_tidy_write_denied。
+    "context_tidy_check": (("outcome", "chat_key"), ("attempt", "total", "limit"), (), False),
+    "context_tidy_turn": (("role", "chat_key"), (), (), False),
+    "context_tidy_proposed": (("chat_key",), (), (), False),
+    "context_tidy_write_denied": (("tool",), (), (), False),
 }
 
 
@@ -65,7 +77,16 @@ def _draft(state: dict, chat_key: str) -> dict:
 
 
 TITLE = "キーコンテクストの更新案"
+TIDY_TITLE = "キーコンテクストの整理"
+TIDY_PROMPT = "キーコンテクストが文字数上限を超えています。整理の案を示してください"
 PROMPT = "未考慮の議事録からキーコンテクストの更新案を作って"
+APPLIED = "合意した変更を反映しました。"
+DISMISSED = "更新案を見送りました。"
+#: 返事で終わった更新案の結果（ターンの proposal_outcome）。desktop はこれを受けて、すぐ整理を判定し直す（#3735）。
+RESOLVED = {APPLIED: "applied", DISMISSED: "dismissed"}
+#: 開いたときに Doberman が無人で始める会話の種類と、利用者の合意の仕方（#3735）。
+#: apply は「反映して」で機械が案の全文を書く。reply は利用者の返事のあと Doberman が合意した分を書く。
+CONSENT = {"proposal": "apply", "tidy": "reply"}
 APPROVALS = frozenset(("反映して", "それで反映して", "この内容で反映して", "反映する", "apply"))
 DISMISSALS = frozenset(("見送る", "見送って", "今回は見送る", "skip", "dismiss"))
 INSTRUCTIONS = """この会話ではファイルを直接書かない。更新案を出すときは、対象ファイルを
@@ -74,7 +95,7 @@ propose が成功した変更だけを、議事録の根拠・変更先・変更
 議事録の原文を確認するには minutes_read を使う。
 議事録で置き換わった・終わった記述は、charter.md・stakeholders.md から外し、経緯として history の append に
 1 件で渡す（案に含まれ、承認で追記される。1 案に 1 件で、後の append が前を置き換える）。
-propose の結果の size_after が線を超えるなら、案の中でそう伝え、会話で整理できることを案内する。
+propose の結果の size_after が文字数上限を超えるなら、案の中でそう伝え、反映すると続けて整理を提案することを案内する。
 修正版では、含めたい変更すべてについて propose（と history の append）を実行する。質問には既存の案の説明だけを返す。
 差分のある案を提示したら「反映して」または「見送る」とチャットで返信できることを案内する。
 自動確認で、新たに判断する議事録に基づく変更が不要だと確認できた場合は、
@@ -132,11 +153,10 @@ def sniff_status(project: Path, found: list[minutes_ledger.Minutes] | None = Non
     state = _load(project)
     if state is None:
         return {}
-    pending = _pending(state)
     signature = _new_input_signature(state, _unconsidered(project, state) if found is None else found)
     return {
-        "proposal_chat_key": pending["chat_key"] if pending else None,
-        "proposal_check_failed": bool(signature and _attempt_count(state, signature)),
+        "waiting": _waiting(state, _key_context(project)[1]),
+        "proposal_check_failed": bool(signature and _attempts(state, "proposal", signature)),
     }
 
 
@@ -150,44 +170,165 @@ def _new_input_signature(state: dict, minutes: list[minutes_ledger.Minutes]) -> 
     return ",".join(sorted({item.sha256 for item in _new_input(state, minutes)}))
 
 
-def _attempt_count(state: dict, signature: str) -> int:
-    attempts = state.get("attempts", {})
-    return attempts.get("count", 0) if attempts.get("signature") == signature else 0
+def _arrival(state: dict, kind: str) -> dict | None:
+    """開いたときの会話の記録 ``state["arrivals"][kind]``（#3735）。一度だけ作る鍵 ``key`` と試みた回数 ``attempts``。
+
+    更新案の鍵は新しい議事録の署名、整理の鍵は基本文脈の版。以前の形（直下の ``attempts``）は読み替える。
+    """
+    arrivals = state.setdefault("arrivals", {})
+    if "attempts" in state:
+        old = state.pop("attempts")
+        arrivals["proposal"] = {"key": old.get("signature", ""), "attempts": old.get("count", 0)}
+    return arrivals.get(kind)
+
+
+def _attempts(state: dict, kind: str, key: str) -> int:
+    record = _arrival(state, kind)
+    return record["attempts"] if record and record["key"] == key else 0
+
+
+def _count_attempt(state: dict, kind: str, key: str, **fields: Any) -> int:
+    attempt = _attempts(state, kind, key) + 1
+    state["arrivals"][kind] = {"key": key, "attempts": attempt, **fields}
+    return attempt
+
+
+def _waiting(state: dict, version: str) -> list[dict]:
+    """返事を待っている、開いたときの会話（種類・会話の鍵・合意の仕方）。ホームの「キーコンテクスト」の行に出す。"""
+    rows = []
+    if pending := _pending(state):
+        rows.append({"kind": "proposal", "chat_key": pending["chat_key"], "consent": CONSENT["proposal"]})
+    if chat_key := _tidy_waiting(state, version):
+        rows.append({"kind": "tidy", "chat_key": chat_key, "consent": CONSENT["tidy"]})
+    return rows
 
 
 def start(project: Path) -> dict:
-    """Establish the baseline or assign a restricted chat to new input."""
+    """Establish the baseline or assign a restricted chat to new input, then decide on a tidy chat (#3735)."""
     with acquire_context_lock(project):
         state = _load(project)
+        saved = json.dumps(state)
         if state is None:
             baseline = {
                 item.sha256: {"path": item.path, "outcome": "baseline"}
                 for item in minutes_ledger.current_bodies(project)
             }
-            _save(project, {"considered": baseline, "pending": None, "chats": {}})
+            state = {"considered": baseline, "pending": None, "chats": {}}
             event("context_proposal_baseline", count=len(baseline))
-            return {"status": "baseline"}
-        if state["pending"] and not _pending(state):
-            state["pending"] = None
+            result: dict = {"status": "baseline"}
+        else:
+            if state["pending"] and not _pending(state):
+                state["pending"] = None
+            result = {}
+            signature = _new_input_signature(state, _unconsidered(project, state))
+            if not signature:
+                result["status"] = "no_proposal"
+            elif _attempts(state, "proposal", signature) >= 2:
+                result["status"] = "failed"
+            else:
+                chat_key = f"sk1-{uuid4().hex}"
+                state["chats"][chat_key] = _new_draft()
+                result |= {"status": "checking", "chat_key": chat_key, "title": TITLE}
+        tidy, version = _tidy_start(project, state, proposal_started=result["status"] == "checking")
+        result |= tidy | {"waiting": _waiting(state, version)}
+        if json.dumps(state) != saved:
             _save(project, state)
-        pending = _pending(state)
-        status = {"proposal_chat_key": pending["chat_key"] if pending else None}
-        signature = _new_input_signature(state, _unconsidered(project, state))
-        if not signature:
-            return {**status, "status": "no_proposal"}
-        if _attempt_count(state, signature) >= 2:
-            return {**status, "status": "failed"}
+        return result
+
+
+def _key_context(project: Path) -> tuple[dict, str]:
+    """字数（警告と同じ範囲）と、その範囲のファイル名と本文から作る版。"""
+    own, unreadable = context_files.read_own(project)
+    version = hashlib.sha256()
+    for name, text in sorted(own.items()):
+        version.update(name.encode("utf-8") + b"\0" + text.encode("utf-8") + b"\0")
+    return context_files.size(own, unreadable), version.hexdigest()
+
+
+def _tidy_waiting(state: dict, version: str) -> str | None:
+    """いまの版に出し終えて、まだ返事のない整理の会話（ホームの「整理の提案があります」）。"""
+    tidy = _arrival(state, "tidy")
+    if tidy and tidy["key"] == version and tidy["proposed"] and tidy["turns"] < 2:
+        return tidy["chat_key"]
+    return None
+
+
+def _tidy_start(project: Path, state: dict, *, proposal_started: bool) -> tuple[dict, str]:
+    """文字数上限を超えた版ごとに 1 回、整理の会話を割り当てる（#3735）。更新案を起動する開き方では作らない。
+
+    記録は ``state["arrivals"]["tidy"]`` で、最新の版だけを覚える: 版（``key``）・割り当てた回数・会話の鍵（会話を
+    消したら None）・始まったターンの数（``turns``。1 つ目は無人、2 つ目からは利用者の返事）・最初のターンを
+    終えたか（``proposed``）。返すのは起動の結果に足す値と、いまの版。
+    """
+    measured, version = _key_context(project)
+    tidy = _arrival(state, "tidy")
+    current = tidy if tidy and tidy["key"] == version else None
+    sizes = {"total": measured["total"], "limit": measured["limit"]}
+    if not measured["over"]:
+        outcome = "within"
+    elif proposal_started:
+        outcome = "proposal_started"
+    elif current and (current["proposed"] or current["chat_key"] is None):
+        outcome = "already_proposed"
+    elif current and current["attempts"] >= 2:
+        outcome = "attempts_exhausted"
+    else:
         chat_key = f"sk1-{uuid4().hex}"
-        state["chats"][chat_key] = _new_draft()
+        attempt = _count_attempt(state, "tidy", version, chat_key=chat_key, turns=0, proposed=False)
+        event("context_tidy_check", outcome="assigned", chat_key=chat_key, attempt=attempt, **sizes)
+        return {"tidy_start": {"chat_key": chat_key, "text": TIDY_PROMPT}}, version
+    event("context_tidy_check", outcome=outcome, **sizes)
+    return {}, version
+
+
+def _tidy_chat(state: dict | None, chat_key: str | None) -> dict | None:
+    tidy = _arrival(state, "tidy") if state is not None else None
+    return tidy if tidy and chat_key is not None and tidy["chat_key"] == chat_key else None
+
+
+def _update_tidy(project: Path, chat_key: str, change: Callable[[dict], None]) -> dict | None:
+    """整理の会話の記録を、台帳の鍵を取って書き換える。整理の会話でなければ何もしない。"""
+    with acquire_context_lock(project):
+        state = _load(project)
+        tidy = _tidy_chat(state, chat_key)
+        if state is None or tidy is None:
+            return None
+        change(tidy)
         _save(project, state)
-        return {**status, "status": "checking", "chat_key": chat_key, "title": TITLE}
+        return tidy
+
+
+def restriction(project: Path, chat_key: str | None) -> str | None:
+    """会話の制限。``proposal`` は更新案の会話、``tidy`` は利用者がまだ返事をしていない整理の会話（#3735）。
+
+    どちらも書く命令を拒み、実行環境を渡さない。台帳は 1 回だけ読む。
+    """
+    if chat_key is None or (state := _load(project)) is None:
+        return None
+    if chat_key in state["chats"]:
+        return "proposal"
+    tidy = _tidy_chat(state, chat_key)
+    return "tidy" if tidy is not None and tidy["turns"] < 2 else None
+
+
+def tidy_turn(project: Path, chat_key: str) -> str | None:
+    """整理の会話のターンを数える。最初に始まったターンは ``opening``、以降は利用者の返事 ``answer``。"""
+    tidy = _update_tidy(project, chat_key, lambda tidy: tidy.update(turns=tidy["turns"] + 1))
+    if tidy is None:
+        return None
+    role = "opening" if tidy["turns"] == 1 else "answer"
+    event("context_tidy_turn", role=role, chat_key=chat_key)
+    return role
+
+
+def tidy_proposed(project: Path, chat_key: str) -> None:
+    """整理の会話の最初のターンを終えた。ホームに「整理の提案があります」を出す。"""
+    if _update_tidy(project, chat_key, lambda tidy: tidy.update(proposed=True)) is not None:
+        event("context_tidy_proposed", chat_key=chat_key)
 
 
 def managed(project: Path, chat_key: str | None) -> bool:
-    if chat_key is None:
-        return False
-    state = _load(project)
-    return state is not None and chat_key in state["chats"]
+    return restriction(project, chat_key) == "proposal"
 
 
 def begin_revision(project: Path, chat_key: str) -> None:
@@ -206,13 +347,12 @@ def begin_generation(project: Path, chat_key: str) -> tuple[list[minutes_ledger.
             raise ValueError("context_proposal_chat_not_reserved")
         selected = _unconsidered(project, state)
         signature = _new_input_signature(state, selected)
-        attempts = _attempt_count(state, signature)
-        if not signature or attempts >= 2:
+        if not signature or _attempts(state, "proposal", signature) >= 2:
             raise ValueError("context_proposal_not_due")
-        state["attempts"] = {"signature": signature, "count": attempts + 1}
+        attempt = _count_attempt(state, "proposal", signature)
         state["chats"][chat_key] = _new_draft()
         _save(project, state)
-        event("context_proposal_generation", count=len(selected), attempt=attempts + 1, chat_key=chat_key)
+        event("context_proposal_generation", count=len(selected), attempt=attempt, chat_key=chat_key)
         return selected, _new_input(state, selected)
 
 
@@ -232,7 +372,7 @@ def stage(project: Path, chat_key: str, path: str, expected: str, text: str) -> 
         if result["ok"]:
             draft["changes"][path] = {"expected": expected, "text": text}
             measured = _size_after(project, draft["changes"])
-            result["size_after"] = {key: measured[key] for key in ("total", "line", "over")}
+            result["size_after"] = {key: measured[key] for key in ("total", "limit", "over")}
         else:
             draft["stage_failed"] = True
         _save(project, state)
@@ -357,7 +497,7 @@ def _size_note(project: Path, chat_key: str, changes: dict) -> str:
         context_files.log_size(log, "ledger", measured, "context_proposal_size", chat_key=chat_key)
     note = "反映した後の基本文脈の字数: " + context_files.describe_size(measured)
     if measured["over"]:
-        note += "。線を超えます。会話で整理できます（もう有効でない記述を history.md へ移すなど）"
+        note += "。文字数上限を超えます。反映すると、続けてドーベルマンが整理を提案します"
     return note
 
 
@@ -462,20 +602,22 @@ def answer(project: Path, chat_key: str, reply: str, *, expected_revision: str |
         state["pending"] = None
         _save(project, state)
         event("context_proposal_finished", outcome=outcome, chat_key=chat_key, turn_key=pending.get("turn_key"))
-        return "合意した変更を反映しました。" if apply else "更新案を見送りました。"
+        return APPLIED if apply else DISMISSED
 
 
 def forget_chat(project: Path, chat_key: str) -> None:
-    if not managed(project, chat_key):
-        return
+    """消した会話を台帳から外す。整理の会話は鍵だけ外し、版は残す（同じ版では作り直さない、#3735）。"""
     with acquire_context_lock(project):
         state = _load(project)
-        if state is None:
+        tidy = _tidy_chat(state, chat_key)
+        if state is None or (chat_key not in state["chats"] and tidy is None):
             return
         pending = state["pending"]
         if pending and pending["chat_key"] == chat_key:
             state["pending"] = None
         state["chats"].pop(chat_key, None)
+        if tidy is not None:
+            tidy["chat_key"] = None
         _save(project, state)
 
 

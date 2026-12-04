@@ -11,12 +11,22 @@ import { useMinutesJob } from "@/hooks/useMinutesJob"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { appendAppLog } from "@/lib/app-log"
 import { REPO_ROOT } from "@/lib/repoRoot"
-import { DobermanChatContext, type DobermanChatContextType, type DobermanPatrolJob, type DobermanProposalStatus } from "@/hooks/useDobermanChat"
+import { DobermanChatContext, type DobermanChatContextType, type DobermanPatrolJob, type DobermanProposalStatus, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
 
-type ProposalState = { check?: DobermanProposalCheck; ledger?: DobermanProposalLedger }
+/** tidyRunning は、開いたときに裏で起動した整理の会話で、最初のターンが終わるまでの鍵（#3735）。 */
+type ProposalState = { check?: DobermanProposalCheck; ledger?: DobermanProposalLedger; tidyRunning?: string | null }
+
+function tidyStatusOf({ ledger, tidyRunning }: ProposalState): DobermanTidyStatus | undefined {
+  if (tidyRunning) return { status: 'checking' }
+  const waiting = waitingOf(ledger, 'tidy')
+  if (waiting) return { status: 'proposed', chatKey: waiting.chat_key, consent: waiting.consent }
+}
+
+const waitingOf = (ledger: DobermanProposalLedger | undefined, kind: 'proposal' | 'tidy') => ledger?.waiting.find(row => row.kind === kind)
 
 function proposalStatusOf({ check, ledger }: ProposalState): DobermanProposalStatus | undefined {
-  if (ledger?.chatKey) return { status: 'reply_pending', chatKey: ledger.chatKey }
+  const waiting = waitingOf(ledger, 'proposal')
+  if (waiting) return { status: 'reply_pending', chatKey: waiting.chat_key, consent: waiting.consent }
   if (check) return { status: check }
   if (ledger) return { status: ledger.checkFailed ? 'failed' : 'no_proposal' }
 }
@@ -41,6 +51,18 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   }, [])
   const proposalStatus = useMemo<DobermanChatContextType["proposalStatus"]>(() =>
     Object.fromEntries(Object.entries(proposals).map(([dir, proposal]) => [dir, proposalStatusOf(proposal)])), [proposals])
+  const tidyStatus = useMemo<DobermanChatContextType["tidyStatus"]>(() =>
+    Object.fromEntries(Object.entries(proposals).map(([dir, proposal]) => [dir, tidyStatusOf(proposal)])), [proposals])
+  const tidyRuns = useRef(new Map<string, string>())
+  // 更新案に返事が届いたら、開いたときと同じ判定をすぐ走らせる（#3735 B）。判定の関数は下で決まるので ref で渡す。
+  const arrivalCheck = useRef<(projectDir: string) => void>(() => {})
+  const resolvedTurns = useRef(new Set<string>())
+  const markProposalWaiting = useCallback((dir: string, chatKey: string) => {
+    setProposals(prev => {
+      const waiting = (prev[dir]?.ledger?.waiting ?? []).filter(row => row.kind !== 'proposal')
+      return { ...prev, [dir]: { ...prev[dir], ledger: { waiting: [...waiting, { kind: 'proposal', chat_key: chatKey, consent: 'apply' }], checkFailed: false } } }
+    })
+  }, [])
   const [histories, setHistories] = useState<Record<string, { loading: boolean; data?: DobermanHistory; error?: string }>>({})
   const historySeqRef = useRef<Record<string, number>>({})
   const statusSeqRef = useRef<Record<string, number>>({})
@@ -224,13 +246,22 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (proposalRuns.current.get(job.projectDir) === job.chatKey && turn && !jobRunning(job)) {
         proposalRuns.current.delete(job.projectDir)
         const outcome = turn.result?.proposal_outcome
-        updateProposal(job.projectDir, {
-          check: outcome === 'published' || outcome === 'no_change' ? 'no_proposal' : 'failed',
-          ...(outcome === 'published' && { ledger: { chatKey: job.chatKey, checkFailed: false } }),
-        })
+        updateProposal(job.projectDir, { check: outcome === 'published' || outcome === 'no_change' ? 'no_proposal' : 'failed' })
+        if (outcome === 'published') markProposalWaiting(job.projectDir, job.chatKey)
         if (outcome === 'no_change') void closeDobermanChat(job).catch(error => {
           autoPatrolLog(job.projectDir)(`context_proposal_close_failed detail=${errorText(error)}`)
         })
+      }
+      if (tidyRuns.current.get(job.projectDir) === job.chatKey && turn && !jobRunning(job)) {
+        // 最初のターンが終わった。出し終えたかは CLI の台帳が正で、下の数え直し（sniff）で行に載る
+        tidyRuns.current.delete(job.projectDir)
+        updateProposal(job.projectDir, { tidyRunning: null })
+      }
+      const resolved = turn?.result?.proposal_outcome
+      if (turn && !jobRunning(job) && (resolved === 'applied' || resolved === 'dismissed') && !resolvedTurns.current.has(turn.turnKey)) {
+        // 返事で更新案が終わった。反映で基本文脈が変わり、まだ上限を超えていれば、開き直しを待たずに整理の提案を作る
+        resolvedTurns.current.add(turn.turnKey)
+        arrivalCheck.current(job.projectDir)
       }
       if (old !== job && turn && !jobRunning(job) &&
           (old?.turns.at(-1)?.turnKey !== turn.turnKey || (old && jobRunning(old)))) {
@@ -246,7 +277,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     }
     jobsRef.current = next
     setJobs(next)
-  }, [refreshHistory, refreshMinutes, updateProposal])
+  }, [refreshHistory, refreshMinutes, updateProposal, markProposalWaiting])
   useEffect(() => {
     let disposed = false
     let timer: ReturnType<typeof setTimeout>
@@ -286,11 +317,19 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     accept([sent])
     if (cancelled.current.has(key)) await stopDobermanTurn(sent)
   }), [perform, accept, setDraft, histories])
-  const projectArrival = useRef<string | null>(null)
-  useEffect(() => {
-    if (projectArrival.current === projectPath) return
-    projectArrival.current = projectPath
-    if (!projectPath || proposalRuns.current.has(projectPath)) return
+  // 開いたときに裏で起動する会話（更新案・整理）。最初のターンを送り、送った後に止められていたら止める。
+  const launchBackground = useCallback((projectDir: string, chatKey: string, sendFirst: (job: DobermanJob) => Promise<DobermanJob>) =>
+    perform(projectDir, chatKey, async () => {
+      const job = await startDobermanChat(projectDir, chatKey, false, REPO_ROOT)
+      accept([job])
+      if (cancelled.current.has(chatKey)) throw new Error('cancelled before sending')
+      const sent = await sendFirst(job)
+      accept([sent])
+      if (cancelled.current.has(chatKey)) await stopDobermanTurn(sent)
+    }), [perform, accept])
+  // 開いたときの判定（`doberman context-proposal`）。新しい議事録の更新案と、文字数上限を超えた版の整理の会話を起動する。
+  const checkArrival = useCallback((projectPath: string) => {
+    if (proposalRuns.current.has(projectPath)) return
     proposalRuns.current.set(projectPath, null)
     updateProposal(projectPath, { check: 'checking' })
     const startSeq = statusSeqRef.current[projectPath]
@@ -302,29 +341,41 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     }
     void runDobermanContextProposalStart({ repoRoot: REPO_ROOT, projectDir: projectPath }).then(async proposal => {
       // If another read started while start was in flight, only the next sniff may update the ledger.
-      const ledger = { chatKey: proposal.proposal_chat_key ?? null, checkFailed: proposal.status === 'failed' }
+      const ledger = { waiting: proposal.waiting ?? [], checkFailed: proposal.status === 'failed' }
+      const tidy = proposal.tidy_start
       updateProposal(projectPath, {
         check: proposal.status,
         ...(statusSeqRef.current[projectPath] === startSeq && { ledger }),
+        ...(tidy && { tidyRunning: tidy.chat_key }),
       })
       refreshMinutes(projectPath)
+      // 文字数上限を超えた版の整理の提案（#3735）。更新案と同じく裏で起動し、最初のターンは CLI が読むだけにする
+      if (tidy) {
+        tidyRuns.current.set(projectPath, tidy.chat_key)
+        void launchBackground(projectPath, tidy.chat_key, job => sendDobermanPrompt(job, tidy.text)).then(launched => {
+          if (launched || tidyRuns.current.get(projectPath) !== tidy.chat_key) return
+          tidyRuns.current.delete(projectPath)
+          updateProposal(projectPath, { tidyRunning: null })
+          autoPatrolLog(projectPath)(`context_tidy_start_failed chat=${tidy.chat_key}`)
+        })
+      }
       if (proposal.status !== 'checking') {
         proposalRuns.current.delete(projectPath)
         return
       }
       const { chat_key: chatKey, title } = proposal
       proposalRuns.current.set(projectPath, chatKey)
-      const launched = await perform(projectPath, chatKey, async () => {
-        const job = await startDobermanChat(projectPath, chatKey, false, REPO_ROOT)
-        accept([job])
-        if (cancelled.current.has(chatKey)) throw new Error('cancelled before sending')
-        const sent = await sendDobermanContextProposal(job, title)
-        accept([sent])
-        if (cancelled.current.has(chatKey)) await stopDobermanTurn(sent)
-      })
+      const launched = await launchBackground(projectPath, chatKey, job => sendDobermanContextProposal(job, title))
       if (!launched && proposalRuns.current.get(projectPath) === chatKey) fail('proposal turn did not start')
     }).catch(fail)
-  }, [projectPath, refreshMinutes, perform, accept, updateProposal])
+  }, [refreshMinutes, launchBackground, updateProposal])
+  arrivalCheck.current = checkArrival
+  const projectArrival = useRef<string | null>(null)
+  useEffect(() => {
+    if (projectArrival.current === projectPath) return
+    projectArrival.current = projectPath
+    if (projectPath) checkArrival(projectPath)
+  }, [projectPath, checkArrival])
 
   const cancelPending = useCallback((key: string) => { cancelled.current.add(key) }, [])
   const cancel = useCallback(async (job: DobermanJob) => {
@@ -366,7 +417,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   }, [minutesMarks, refreshMinutes])
 
 
-  const value = { jobs, selected, drafts, errors, pending, histories, minutes, proposalStatus, refreshHistory, refreshMinutes, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
+  const value = { jobs, selected, drafts, errors, pending, histories, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
   return <DobermanChatContext.Provider value={value}>{children}</DobermanChatContext.Provider>
 }
 

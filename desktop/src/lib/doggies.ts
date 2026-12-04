@@ -280,7 +280,7 @@ export type DoggiesEnvelope =
       level: 'info'
       stage: null
       // sniff は対象ごとの未整備の件数（#3208）。
-      payload: Omit<import('./doberman').DobermanMinutesStatus, 'track'> & { track?: import('./doberman').DobermanSniffTrack; proposal_chat_key?: string | null; proposal_check_failed?: boolean }
+      payload: Omit<import('./doberman').DobermanMinutesStatus, 'track'> & { track?: import('./doberman').DobermanSniffTrack; waiting?: import('./doberman').DobermanWaiting[]; proposal_check_failed?: boolean }
     }
   | {
       // doberman sniff --json --progress の途中経過（#3434）。未反映の議事録と、これから数える対象。
@@ -290,7 +290,7 @@ export type DoggiesEnvelope =
       stage: null
       // track は sniff_completed と同じ値（#3551）。
       payload: {
-        proposal_chat_key?: string | null
+        waiting?: import('./doberman').DobermanWaiting[]
         proposal_check_failed?: boolean
         unreviewed: import('./doberman').DobermanMinutesStatus['unreviewed']
         targets: import('./doberman').DobermanSniffTarget[]

@@ -212,7 +212,7 @@ def test_proposal_chat_does_not_write_history(project, monkeypatch):
     """自動の更新案の会話では、append は書かずに案に預かる（#3732。test_doberman_proposal_history）。"""
     from doggies.commands.doberman import context_proposals
 
-    monkeypatch.setattr(context_proposals, "managed", lambda project, chat_key: True)
+    monkeypatch.setattr(context_proposals, "restriction", lambda project, chat_key: "proposal")
     monkeypatch.setattr(
         context_proposals, "stage_history", lambda project, chat_key, text: {"ok": True, "staged": True}
     )

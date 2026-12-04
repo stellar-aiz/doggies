@@ -48,8 +48,8 @@ _ERRORS = (OSError, UnicodeError, ValueError, SessionLockError, JournalError)
 _HEADING = re.compile(rb"^## (\d{4}-\d{2}-\d{2})\r?$", re.MULTILINE)
 # 読んで前置し、字数を数える範囲。書き込み先（WRITABLE）より広く、大文字小文字と別名の揺れを含む。
 _OWN_GLOBS = ("[Cc]harter.md", "[Ss]takeholder*")
-#: 2 ファイルの合計の字数で、超えたら整理を提案する線（#3677）。書き込みは拒まない。
-SIZE_LINE = 5000
+#: 2 ファイルの合計の字数の文字数上限（#3677）。超えたら整理を提案する。書き込みは拒まない。
+SIZE_LIMIT = 5000
 # 数え方は指示文の字数と同じ（tests/prompt_length.py）。
 _UNIT = re.compile(r"[A-Za-z0-9_]+|\S")
 
@@ -82,16 +82,16 @@ def read_own(project: Path) -> tuple[dict[str, str], list[str]]:
 
 
 def size(files: dict[str, str], unreadable: list[str]) -> dict:
-    """ファイル別の字数・合計・線・線を超えたか（#3677）。読めなかったファイルは合計に含めず、名前だけ残す。"""
+    """ファイル別の字数・合計・文字数上限・文字数上限を超えたか（#3677）。読めなかったファイルは合計に含めず、名前だけ残す。"""
     chars = {name: count_chars(text) for name, text in files.items()}
     total = sum(chars.values())
-    return {"files": chars, "total": total, "line": SIZE_LINE, "over": total > SIZE_LINE, "unreadable": unreadable}
+    return {"files": chars, "total": total, "limit": SIZE_LIMIT, "over": total > SIZE_LIMIT, "unreadable": unreadable}
 
 
 def describe_size(measured: dict) -> str:
     """字数の 1 文（会話の前置と更新案の表示で同じ書き方にする）。"""
     files = "・".join(f"{name} {chars:,} 字" for name, chars in measured["files"].items())
-    note = f"{files or 'なし'}、合計 {measured['total']:,} 字（整理を提案する線は {measured['line']:,} 字）"
+    note = f"{files or 'なし'}、合計 {measured['total']:,} 字（文字数上限は {measured['limit']:,} 字）"
     if measured["unreadable"]:
         note += f"。読めなかったファイル: {'・'.join(measured['unreadable'])}"
     return note
@@ -110,7 +110,7 @@ def log_size(log: RunLog, stage: str, measured: dict, event: str = "key_context_
         files=list(measured["files"]),
         chars=list(measured["files"].values()),
         total=measured["total"],
-        line=measured["line"],
+        limit=measured["limit"],
         state="over" if measured["over"] else "within",
         unreadable=measured["unreadable"],
         **names,

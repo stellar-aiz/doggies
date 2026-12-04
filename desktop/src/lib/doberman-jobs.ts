@@ -6,7 +6,7 @@ export type DobermanTurn = {
   status: 'submitted' | 'streaming' | 'completed' | 'stopped' | 'failed' | 'not_sent' | 'unconfirmed'
   stopRequested: boolean
   activity?: { tool?: string; input_hint?: string } | null
-  result?: { history_persisted?: boolean; key_context_changed?: boolean | null; memory_changed?: boolean | null; proposal_revision?: string; proposal_outcome?: 'published' | 'no_change' | 'failed'; reason?: string } | null
+  result?: { history_persisted?: boolean; key_context_changed?: boolean | null; memory_changed?: boolean | null; proposal_revision?: string; proposal_outcome?: 'published' | 'no_change' | 'failed' | 'applied' | 'dismissed'; reason?: string } | null
 }
 export type DobermanJob = {
   jobId: string; projectDir: string; chatKey: string; generation: number; revision: number

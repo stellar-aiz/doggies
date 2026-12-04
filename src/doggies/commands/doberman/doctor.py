@@ -113,7 +113,7 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する
 ``arrived``（到達）・``skipped=busy``（整備中）・``due due=… reason=…``（CLI の答え）・``due skipped=busy``・
 ``due_failed detail=…``・``started``・``stop_requested``・``finished outcome=…``（``done``・``unfinished``・
 ``stopped``・``closed_without_result``・``failed detail=…``）・``stop_recorded recorded=…``・
-``stop_record_failed detail=…``。各行の末尾に ``project=`` が付く。
+``stop_record_failed detail=…``・``context_tidy_start_failed chat=…``（#3735）。各行の末尾に ``project=`` が付く。
 自動整備の段 ``track``（#3551）は、``patrol --all`` の host が会話の記録から探し方の候補を探す。段の失敗で整備の結果は
 変わらない。自動実行では INDEX の台帳と別の ``track.json`` を使い、前回の分析成功から 7 日以上で未判定の発言があるとき
 だけ実行する。未完了なら次の自動整備で再判定する。``track_collected`` が読んだ会話の数と、期間（``window_days``）の中・
