@@ -3,7 +3,7 @@ import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useDobermanChat, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
 import {
-  DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, type DobermanPatrolLimit,
+  DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_SNIFF_TARGETS, DOBERMAN_PATROL_LIMITS, type DobermanPatrolLimit,
   type DobermanDataSniffCounts, type DobermanDataPatrolResult, type DobermanMinutesSniffCounts, type DobermanMinutesPatrolResult,
   type DobermanMinutesStatus, type DobermanSniffBuryPlan, type DobermanSniffDefinition, type DobermanSniffMaintenance,
   type DobermanSniffMoveReport, type DobermanSniffTarget, type DobermanWorkSniffCounts, type DobermanWorkPatrolResult,
@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button"
 import { StatusNote } from "@/components/ai-agent/status-note"
 import { ThinkingIndicator } from "@/components/ai-agent/thinking-indicator"
 import { MarkdownPreviewDialog } from "@/components/markdown-preview-dialog"
+import { DobermanMaintenanceInitDialog } from "@/components/ai-agent/doberman-maintenance-init-dialog"
 
 // 「整備」の欄（#3208・#3250）。status が数えた対象（議事録・作業・データ）ごとの未整備の件数と、
 // 整備（`doberman patrol`）の入口・実行中・結果を出す。実行の寿命は DobermanChatProvider が持ち、この欄は表示と
@@ -368,6 +369,20 @@ type CountsView = Omit<RowView, "rejected">
 type SniffCounts = NonNullable<DobermanMinutesStatus["sniff"]>
 
 /**
+ * 整理ルール（MAINTENANCE.md）の無い対象（#9）。数えられて、対象フォルダがあり、整備定義が拒否されておらず
+ * （拒否されると sniff は MAINTENANCE.md を読まずに maintenance の欄を出さない）、maintenance の欄が無いもの。
+ */
+function targetsWithoutMaintenance(counts: SniffCounts): DobermanSniffTarget[] {
+  return DOBERMAN_SNIFF_TARGETS.filter(target => {
+    const value = counts[target]
+    if (!value || "error" in value) return false
+    if (value.index.endsWith("_dir_missing")) return false
+    if (value.definition?.outcome === "rejected") return false
+    return value.maintenance === undefined
+  })
+}
+
+/**
  * しまう予定。sorting は MAINTENANCE.md のフォルダへの振り分けか（CLI の bury.layout が maintenance、#3393）で、
  * そのときだけ振り分け先をまだ判断していない件数（waiting）を数える。一覧の無い organize: month は日付の整理のまま。
  */
@@ -582,7 +597,8 @@ function SniffRow({ projectDir, label, stopped, view, pages, error, checking, se
  */
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, select, proposalStatus } = useDobermanChat()
+  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, select, proposalStatus, refreshMinutes } = useDobermanChat()
+  const [maintenanceInitOpen, setMaintenanceInitOpen] = useState(false)
   // 自動整備（#3489）の間は手動の整備を押せない。止めるのは「作業」の一覧の行から来るこの欄で。
   const autoPatrol = autoPatrols[projectDir]
   // 選んだ件数は欄を開いている間だけ覚える。開き直すと既定の 20 件に戻る（#3433）。
@@ -611,7 +627,9 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
     return { ...row, limit, view: viewOf(row.target, counts, limit), pages, error, checking: unsettled && counting, job: jobs[row.target] }
   }).filter(row => row.view?.needsWork || row.view?.rejected || row.error || row.job || row.pages.length > 0 || counting)
   const usecases = indexes.filter(index => "name" in index)
-  if (rows.length === 0 && usecases.length === 0 && !failed && !autoPatrol && !proposal) return null
+  // 整理ルールの無い対象（#9）。数えている途中は確定していないので出さない。
+  const withoutMaintenance = counting ? [] : targetsWithoutMaintenance(counts)
+  if (rows.length === 0 && usecases.length === 0 && !failed && !autoPatrol && !proposal && withoutMaintenance.length === 0 && !maintenanceInitOpen) return null
   return (
     <section aria-label={uiT("整備")}>
       <h3 className="px-2 pb-2 text-sm font-medium">{uiT("整備")}</h3>
@@ -634,6 +652,15 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
           </div>
           {proposal.status === 'reply_pending' && <Button size="sm" onClick={() => select(projectDir, proposal.chatKey)}>{uiT("提案を見る")}</Button>}
         </li>}
+        {withoutMaintenance.length > 0 && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5" aria-label={uiT("整理ルール")}>
+          <div>
+            <p className="text-sm font-medium">{uiT("整理ルール")}</p>
+            <p role="status" className="text-xs text-muted-foreground">{uiT("整理ルールがありません: {{targets}}", {
+              targets: TARGET_ROWS.filter(row => withoutMaintenance.includes(row.target)).map(row => row.label()).join(" / "),
+            })}</p>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => setMaintenanceInitOpen(true)}>{uiT("標準のルールを置く")}</Button>
+        </li>}
         {rows.map(({ target, label, stopped, limit, view, pages, error, checking, job }) => <SniffRow key={target} projectDir={projectDir} label={label()} stopped={stopped()}
           view={view} pages={pages} error={error} checking={checking} settledEarly={counting} job={job} otherRunning={autoPatrol !== undefined || (runningTarget !== undefined && runningTarget !== target)}
           limit={limit} onLimit={next => setLimits(prev => ({ ...prev, [target]: next }))}
@@ -643,6 +670,8 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
           {usecases.map(usecase => <IndexPages key={usecase.name} projectDir={projectDir} label={usecase.name} pages={usecase.pages} />)}
         </li>}
       </ul>
+      {maintenanceInitOpen && <DobermanMaintenanceInitDialog projectDir={projectDir} onClose={() => setMaintenanceInitOpen(false)}
+        onApplied={() => refreshMinutes(projectDir)} />}
     </section>
   )
 }
