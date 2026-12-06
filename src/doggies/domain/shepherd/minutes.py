@@ -61,28 +61,7 @@ def iter_minutes(project: Path) -> Iterator[Path]:
         for name in files:
             path = directory / name
             if name.endswith(".md") and not name.startswith(".") and path.resolve().is_relative_to(root.resolve()):
-                if not is_generated_file(path):
-                    yield path
-
-
-#: 生成の印を調べるときに読む先頭のバイト数。印は先頭の短い frontmatter にある。
-GENERATED_HEAD_BYTES = 4096
-_GENERATED_KEY = re.compile(r"generated_by:")
-
-
-def is_generated_file(path: Path) -> bool:
-    """先頭の frontmatter に ``generated_by`` を持つ ``.md``（機械が書いた目次など）か（#24）。
-
-    議事録は ``FRONTMATTER_KEYS`` の 8 つだけを持ち ``generated_by`` は持たないので、持つものは議事録ではない。
-    名前（``INDEX.md``）では判定せず、場所によらない。他の犬の印の値は知らない。読めないものは偽（議事録として扱う）。
-    """
-    try:
-        with path.open("rb") as stream:
-            head = stream.read(GENERATED_HEAD_BYTES).decode("utf-8", errors="replace")
-    except OSError:
-        return False
-    end = frontmatter_end(head.removeprefix("\ufeff"))
-    return any(_GENERATED_KEY.match(line) for line in head.removeprefix("\ufeff")[:end].splitlines())
+                yield path
 
 
 def frontmatter_end(text: str) -> int:
