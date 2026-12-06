@@ -63,6 +63,7 @@ RunLog の summary も failed にする。消せた分は消したまま（#3256
 from __future__ import annotations
 
 import contextvars
+import errno as errno_module
 import json
 import os
 import re
@@ -146,6 +147,38 @@ _UNITS: tuple[tuple[str, tuple[int, ...]], ...] = (("sessions", (1, 2, 3)), ("lo
 
 class GroomError(RuntimeError):
     """削除の途中で安全則に触れた（理由名を持つ）。"""
+
+
+#: OS の番号 → 理由名。winerror 5 はアクセス拒否、32・33 はほかのプロセスが開いている・ロックしている。
+_ACCESS_DENIED = ({5}, {errno_module.EACCES, errno_module.EPERM})
+_IN_USE = {32, 33}
+
+
+class GroomDeleteFailed(GroomError):
+    """OS が削除を拒んだ。理由名（``access_denied`` / ``in_use`` / ``os_error``）と、落ちた段階・パス・番号を持つ。"""
+
+    def __init__(self, stage: str, path: Path, cause: OSError) -> None:
+        winerror = getattr(cause, "winerror", None)
+        if winerror in _IN_USE:
+            reason = "in_use"
+        elif winerror in _ACCESS_DENIED[0] or cause.errno in _ACCESS_DENIED[1]:
+            reason = "access_denied"
+        else:
+            reason = "os_error"
+        super().__init__(reason)
+        self.stage, self.path, self.cause = stage, path, cause
+
+    def fields(self, root: Path) -> dict:
+        """失敗の記録に足す欄。パスは ``root`` からの相対（外なら名前だけ）。"""
+        try:
+            entry = self.path.relative_to(root).as_posix()
+        except ValueError:
+            entry = self.path.name
+        found = {"stage": self.stage, "entry": entry, "error": type(self.cause).__name__}
+        for name in ("errno", "winerror"):
+            if getattr(self.cause, name, None) is not None:
+                found[name] = getattr(self.cause, name)
+        return found
 
 
 class _SessionTmpUnavailable(GroomError):
@@ -648,26 +681,45 @@ def scan(
 # ---------------------------------------------------------------------------
 
 
-def _remove_windows_tree(project: Path, relative: Path, *, writable: bool = False) -> None:
+def _clear_read_only(path: Path, info: os.stat_result) -> None:
+    """読み取り専用の属性を外す（同期クライアントが run フォルダなどに付ける。付いたままだと消せない）。"""
+    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
+        os.chmod(path, stat.S_IWRITE)
+
+
+def _staged(stage: str, path: Path, action: Callable[[], None]) -> None:
+    """``action`` の OSError を、どの段階のどのパスで落ちたかを持つ ``GroomDeleteFailed`` にして投げる。"""
+    try:
+        action()
+    except OSError as exc:
+        raise GroomDeleteFailed(stage, path, exc) from exc
+
+
+def _remove_windows_tree(project: Path, relative: Path) -> None:
     """Windows: 子のフォルダごとに固定しながら消す。reparse point を見つけたら止める。
 
-    ``writable`` は読み取り専用の属性を外してから消す（会話用フォルダの Codex のプラグイン取得の git オブジェクト）。
+    消す対象の属性は、リンクではないと ``lstat`` で確かめた後にだけ外す（読み取り専用のファイルは
+    Codex のプラグイン取得の git オブジェクト、フォルダは OneDrive / SharePoint の同期クライアントが付ける）。
     """
     with pinned_directory(project, relative) as (folder, _fd):
         for entry in folder.iterdir():
             info = entry.lstat()
             if is_reparse_stat(info):
                 raise GroomError("linked_entry")
-            if writable and getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
-                os.chmod(entry, stat.S_IWRITE)
+            _staged("chmod", entry, lambda entry=entry, info=info: _clear_read_only(entry, info))
             if stat.S_ISDIR(info.st_mode):
-                _remove_windows_tree(project, relative / entry.name, writable=writable)
+                _remove_windows_tree(project, relative / entry.name)
             else:
-                entry.unlink()
-    (project / relative).rmdir()
+                _staged("unlink", entry, entry.unlink)
+    target = project / relative
+    info = target.lstat()
+    if is_reparse_stat(info):
+        raise GroomError("linked_entry")
+    _staged("chmod", target, lambda: _clear_read_only(target, info))
+    _staged("rmdir", target, target.rmdir)
 
 
-def _delete(project: Path, parent: Path, name: str, *, directory: bool, writable: bool = False) -> int:
+def _delete(project: Path, parent: Path, name: str, *, directory: bool) -> int:
     """固定した親フォルダの中の ``name`` を消し、消した論理サイズを返す。"""
     with pinned_directory(project, parent) as (folder, fd):
         target = folder / name
@@ -683,7 +735,7 @@ def _delete(project: Path, parent: Path, name: str, *, directory: bool, writable
             else:
                 os.unlink(name, dir_fd=fd)
         elif os.name == "nt":
-            _remove_windows_tree(project, parent / name, writable=writable)
+            _remove_windows_tree(project, parent / name)
         else:
             shutil.rmtree(name, dir_fd=fd)
     return size
@@ -713,13 +765,13 @@ def _apply_conversation(project: Path, item: dict, now: datetime) -> tuple[str, 
             path = folder.name
             if folder.name != item["path"] or folder.parent != parent:
                 return "kept", {**entry, "reason": "plan_entry_mismatch"}
-            size = _delete(Path(long_path(parent)), Path(), folder.name, directory=True, writable=True)
+            size = _delete(Path(long_path(parent)), Path(), folder.name, directory=True)
     except session_lock.SessionBusy:
         return "kept", {**entry, "reason": "conversation_busy"}
     except (_SessionTmpUnavailable, click.ClickException):
         return "kept", {**entry, "reason": "session_tmp_unavailable"}
     except (OSError, ValueError, RuntimeError) as exc:
-        return "failed", {**entry, "path": path, "reason": _failure_reason(exc)}
+        return _failed(entry, path, exc, Path(long_path(parent)))
     return "deleted", {**entry, "path": path, "size_bytes": size}
 
 
@@ -728,6 +780,12 @@ def _failure_reason(exc: BaseException) -> str:
     if isinstance(exc, (GroomError, session_lock.SessionLockError)) and _REASON_NAME.fullmatch(text):
         return text
     return type(exc).__name__
+
+
+def _failed(entry: dict, path: str, exc: BaseException, root: Path) -> tuple[str, dict]:
+    """失敗の記録。OS が拒んだときは、段階・パス・OS の番号・元の型名を足す。"""
+    extra = exc.fields(root) if isinstance(exc, GroomDeleteFailed) else {}
+    return "failed", {**entry, "path": path, "reason": _failure_reason(exc), **extra}
 
 
 def _apply_one(project: Path, item: dict, now: datetime, current: tuple[str, str]) -> tuple[str, dict]:
@@ -760,7 +818,7 @@ def _apply_one(project: Path, item: dict, now: datetime, current: tuple[str, str
     except session_lock.SessionBusy:
         return "kept", {**entry, "reason": "session_busy"}
     except (OSError, ValueError, RuntimeError) as exc:
-        return "failed", {**entry, "path": path, "reason": _failure_reason(exc)}
+        return _failed(entry, path, exc, project)
     return "deleted", {**entry, "path": path, "size_bytes": size}
 
 

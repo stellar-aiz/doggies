@@ -167,7 +167,7 @@ describe("確認と実行（#3209 AC-3 / AC-4 / AC-5）", () => {
   it("条件が崩れて消さなかったものは理由つきで、消せなかったものはエラーとして出す", async () => {
     applyMock.mockResolvedValue({
       deleted: [], kept: [{ id: AUDIO.id, rule: 3, reason: "minutes_missing" }],
-      failed: [{ id: ONSITE.id, rule: 1, path: ONSITE.path, reason: "PermissionError" }], freed_bytes: 0,
+      failed: [{ id: ONSITE.id, rule: 1, path: ONSITE.path, reason: "access_denied" }], freed_bytes: 0,
     })
     const u = await mount()
     await u.click(pick(AUDIO))
@@ -181,7 +181,8 @@ describe("確認と実行（#3209 AC-3 / AC-4 / AC-5）", () => {
     expect(screen.getByText("議事録が見つからなくなったため")).toBeTruthy()
     const failed = screen.getByRole("alert")
     expect(within(failed).getByText("削除できなかったもの（1 件）")).toBeTruthy()
-    expect(within(failed).getByText("PermissionError")).toBeTruthy()
+    expect(within(failed).queryByText("PermissionError")).toBeNull()
+    expect(within(failed).getByText("アクセスが拒否されたため（同期中、またはほかのアプリで使用中の可能性があります）")).toBeTruthy()
   })
 
   it("一部が消えなかった（CLI の終了コード 1）ときも、消したものと消さなかったものを理由つきで出す（#3256）", async () => {

@@ -80,6 +80,10 @@ const REASON_LABELS: Record<string, string> = {
   conversation_deleting: "会話を削除している途中のため",
   last_used_unknown: "最後に使った日時が分からないため",
   session_tmp_unavailable: "会話用フォルダの置き場を確かめられなかったため",
+  // OS が削除を拒んだ理由（同期フォルダでは、同期中やほかのアプリの使用中に出る）。
+  access_denied: "アクセスが拒否されたため（同期中、またはほかのアプリで使用中の可能性があります）",
+  in_use: "ほかのアプリが使用中のため",
+  os_error: "OS のエラーで消せなかったため",
 }
 
 const reasonLabel = (reason: string) => (REASON_LABELS[reason] ? uiT(REASON_LABELS[reason]) : reason)

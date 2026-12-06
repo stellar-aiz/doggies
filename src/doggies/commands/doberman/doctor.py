@@ -290,10 +290,11 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     "groom_planned": ((), ("candidates", "total_bytes"), (), False),
     "groom_deleted": (("id", "session", "dog", "run", "conversation"), ("rule", "size_bytes"), ("path",), False),
     "groom_kept": (("id", "reason", "dog", "conversation"), ("rule",), (), False),
+    # 失敗の段階・パス（entry）・OS の番号・元の型名（error）。reason は access_denied / in_use / os_error（#39）。
     "groom_delete_failed": (
-        ("id", "reason", "session", "dog", "run", "conversation"),
-        ("rule",),
-        ("path",),
+        ("id", "reason", "session", "dog", "run", "conversation", "stage", "error"),
+        ("rule", "errno", "winerror"),
+        ("path", "entry"),
         True,
     ),
     # not_deleted は選んだのに消さなかった件数。1 件以上なら summary の groom_not_deleted で失敗に数える（#3256）。
