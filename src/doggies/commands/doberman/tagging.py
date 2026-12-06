@@ -44,10 +44,10 @@ REASON_TEXT = {
     "provider_limit": "LLM の利用上限に達しました。上限が戻ってから、もう一度実行してください",
     "provider_rate_limited": "LLM の提供元が混み合っています（HTTP 429）。少し待ってから、もう一度実行してください",
 }
-#: 1 件でも当たったら ``Sweep`` をすぐ止める失敗の理由。続けても通らず、利用者の会話と枠を取り合う（#3489・#32）。
-HALT_AT_ONCE = frozenset({"provider_limit", "provider_rate_limited"})
 #: backend の失敗の分類（例外の ``reason``）から、1 件の失敗の理由へ。ほかは ``call_failed``。
 _PROVIDER_REASONS = {"provider_spend_limit": "provider_limit", "provider_rate_limited": "provider_rate_limited"}
+#: 1 件でも当たったら ``Sweep`` をすぐ止める失敗の理由。続けても通らず、利用者の会話と枠を取り合う（#3489・#32）。
+HALT_AT_ONCE = frozenset(_PROVIDER_REASONS.values())
 #: 続けてこの件数の呼び出しが失敗したら、``Sweep`` を止める（#3489）。
 STREAK_LIMIT = 10
 _T = TypeVar("_T")

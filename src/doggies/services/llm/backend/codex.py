@@ -186,6 +186,11 @@ _RETRY_CAUSES: dict[str, str] = {
 _RETRY_COUNT = re.compile(r"Reconnecting\.\.\. (\d+)/(\d+)\b")
 
 
+def _http_status(detail: Any) -> Any:
+    """``codex_error_info`` の詳細にある provider の HTTP ステータス。無ければ ``None``。"""
+    return detail.get("httpStatusCode") if isinstance(detail, dict) else None
+
+
 def _error_info(error: Any) -> tuple[str | None, Any]:
     """``TurnError.codex_error_info`` の名前と詳細。RootModel なので ``.value`` では読めない（#3496）。"""
     dump = getattr(getattr(error, "codex_error_info", None), "model_dump", None)
@@ -208,7 +213,7 @@ def _turn_failure(message: str, info: str | None, detail: Any) -> BackendFailure
     provider 自身の再試行が HTTP 429 で尽きた（``responseTooManyFailedAttempts``）ものだけを
     ``provider_rate_limited`` にする。待てば通りうるので、利用者と自動整備が ``provider_error`` と分けて扱う。
     """
-    status = detail.get("httpStatusCode") if isinstance(detail, dict) else None
+    status = _http_status(detail)
     limited = info == "responseTooManyFailedAttempts" and status == 429
     return BackendFailure(
         message,
@@ -229,7 +234,7 @@ def _record_codex_retry(runlog: Any, stage: str, error: Any) -> None:
         provider_cause=name if name in _RETRY_CAUSES or name == "other" else None,
         attempt=int(count[1]) if count else None,
         max_attempts=int(count[2]) if count else None,
-        http_status=detail.get("httpStatusCode") if isinstance(detail, dict) else None,
+        http_status=_http_status(detail),
     )
 
 
