@@ -62,6 +62,12 @@ on:
       # 同じ検査の残りの呼び出し元。is_symlink() だけではジャンクションを見ない（#3563）。
       - "tests/test_link_check_callers.py"
       - "tests/link_fixtures.py"
+      # フォルダを中身ごと消す共有の手順。読み取り専用の属性は Windows でしか付かない（#39・#42）。
+      - "src/doggies/commands/session_lock.py"
+      - "src/doggies/commands/husky/chat_delete.py"
+      - "tests/commands/test_session_lock_tree.py"
+      - "tests/commands/test_husky_chat_records.py"
+      - "tests/commands/test_doberman_groom.py"
       - "src/doggies/commands/connector.py"
       - "src/doggies/services/connector_store.py"
       - "src/doggies/services/llm/backend/resume_files.py"
@@ -115,6 +121,12 @@ on:
       # 同じ検査の残りの呼び出し元。is_symlink() だけではジャンクションを見ない（#3563）。
       - "tests/test_link_check_callers.py"
       - "tests/link_fixtures.py"
+      # フォルダを中身ごと消す共有の手順。読み取り専用の属性は Windows でしか付かない（#39・#42）。
+      - "src/doggies/commands/session_lock.py"
+      - "src/doggies/commands/husky/chat_delete.py"
+      - "tests/commands/test_session_lock_tree.py"
+      - "tests/commands/test_husky_chat_records.py"
+      - "tests/commands/test_doberman_groom.py"
       - "src/doggies/commands/connector.py"
       - "src/doggies/services/connector_store.py"
       - "src/doggies/services/llm/backend/resume_files.py"
@@ -195,6 +207,11 @@ jobs:
       # 呼び出し元のテスト（#3563）も同じステップで回す（connector・provider の記録・tool relay の実ジャンクション）。
       - name: Link check on long junctions (#3302)
         run: uv run --no-sync pytest tests/test_paths_link_check.py tests/commands/test_doberman_link_check.py tests/test_link_check_callers.py -q -rs -rP
+      # Windows を使う理由: 読み取り専用の属性・ジャンクション・開いたままのファイルの拒否は Windows のもの（#39・#42）。
+      # 共有の手順（session_lock.remove_pinned_tree）と、それを呼ぶ Husky・Doberman の削除を回す。
+      # 解消条件: Windows をサポート対象から外したとき。
+      - name: Remove read-only folders (#39, #42)
+        run: uv run --no-sync pytest tests/commands/test_session_lock_tree.py tests/commands/test_husky_chat_records.py tests/commands/test_doberman_groom.py -k "read_only or session_lock_tree" -q -rs
       - name: Windows fixture provision (#2805)
         shell: bash
         env:

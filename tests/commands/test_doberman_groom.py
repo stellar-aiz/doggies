@@ -977,9 +977,8 @@ def test_os_refusal_becomes_a_named_reason_with_stage_entry_and_numbers(tmp_path
     exc = PermissionError(number["errno"], "denied")
     if "winerror" in number:
         exc.winerror = number["winerror"]  # type: ignore[attr-defined]
-    with pytest.raises(groom.GroomDeleteFailed) as raised:
-        groom._staged("rmdir", tmp_path / "a" / "b", lambda: (_ for _ in ()).throw(exc))
-    outcome, record = groom._failed({"id": "i", "rule": 4}, "p", raised.value, tmp_path)
+    failed = groom.GroomDeleteFailed("rmdir", tmp_path / "a" / "b", exc)
+    outcome, record = groom._failed({"id": "i", "rule": 4}, "p", failed, tmp_path)
     assert (outcome, record["reason"], record["stage"], record["entry"], record["error"]) == (
         "failed",
         reason,

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import stat
 import sys
 from pathlib import Path
 
@@ -30,6 +29,7 @@ from doggies.commands.husky.chat_lock import (
     pinned_directory,
     validate_chat_key,
 )
+from doggies.commands.session_lock import PinnedTreeLinked, PinnedTreeRemoveFailed, remove_pinned_tree
 from doggies.paths import long_path
 from doggies.services import confinement
 from doggies.services.runlog import RunLog
@@ -45,30 +45,6 @@ def _unlink(project: Path, relative: Path, name: str) -> None:
                 os.unlink(name, dir_fd=fd)
             except FileNotFoundError:
                 pass
-
-
-def _clear_read_only(path: Path, info: os.stat_result) -> None:
-    # Codex の plugin 取得（git の object、#3325）のファイルや、読み取り専用のフォルダ（#42）は、
-    # 属性を外さないと消せない。呼ぶ前に lstat でリンクではないことを確かめておく。
-    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
-        os.chmod(path, stat.S_IWRITE)
-
-
-def _remove_windows_tree(root: Path, relative: Path) -> None:
-    with pinned_directory(root, relative) as (directory, _fd):
-        for entry in directory.iterdir():
-            info = entry.lstat()
-            if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                raise ValueError("linked_conversation_directory")
-            if entry.is_dir():
-                _remove_windows_tree(root, relative / entry.name)
-            else:
-                _clear_read_only(entry, info)
-                entry.unlink()
-    # Parent remains pinned by the caller; remove only the now-empty directory.
-    target = root / relative
-    _clear_read_only(target, target.lstat())
-    target.rmdir()
 
 
 def conversation_id(project: Path, key: str) -> str:
@@ -94,7 +70,12 @@ def _remove_tree(temporary: Path) -> None:
             if temporary.exists():
                 # Pin every descendant directory against rename and reject
                 # reparse points before removal; do not traverse junctions.
-                _remove_windows_tree(parent, Path(temporary.name))
+                try:
+                    remove_pinned_tree(parent, Path(temporary.name))
+                except PinnedTreeLinked as exc:
+                    raise ValueError("linked_conversation_directory") from exc
+                except PinnedTreeRemoveFailed as exc:
+                    raise exc.cause from exc
         else:
             try:
                 shutil.rmtree(temporary.name, dir_fd=fd)

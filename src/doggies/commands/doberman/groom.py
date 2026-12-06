@@ -681,44 +681,6 @@ def scan(
 # ---------------------------------------------------------------------------
 
 
-def _clear_read_only(path: Path, info: os.stat_result) -> None:
-    """読み取り専用の属性を外す（同期クライアントが run フォルダなどに付ける。付いたままだと消せない）。"""
-    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
-        os.chmod(path, stat.S_IWRITE)
-
-
-def _staged(stage: str, path: Path, action: Callable[[], None]) -> None:
-    """``action`` の OSError を、どの段階のどのパスで落ちたかを持つ ``GroomDeleteFailed`` にして投げる。"""
-    try:
-        action()
-    except OSError as exc:
-        raise GroomDeleteFailed(stage, path, exc) from exc
-
-
-def _remove_windows_tree(project: Path, relative: Path) -> None:
-    """Windows: 子のフォルダごとに固定しながら消す。reparse point を見つけたら止める。
-
-    消す対象の属性は、リンクではないと ``lstat`` で確かめた後にだけ外す（読み取り専用のファイルは
-    Codex のプラグイン取得の git オブジェクト、フォルダは OneDrive / SharePoint の同期クライアントが付ける）。
-    """
-    with pinned_directory(project, relative) as (folder, _fd):
-        for entry in folder.iterdir():
-            info = entry.lstat()
-            if is_reparse_stat(info):
-                raise GroomError("linked_entry")
-            _staged("chmod", entry, lambda entry=entry, info=info: _clear_read_only(entry, info))
-            if stat.S_ISDIR(info.st_mode):
-                _remove_windows_tree(project, relative / entry.name)
-            else:
-                _staged("unlink", entry, entry.unlink)
-    target = project / relative
-    info = target.lstat()
-    if is_reparse_stat(info):
-        raise GroomError("linked_entry")
-    _staged("chmod", target, lambda: _clear_read_only(target, info))
-    _staged("rmdir", target, target.rmdir)
-
-
 def _delete(project: Path, parent: Path, name: str, *, directory: bool) -> int:
     """固定した親フォルダの中の ``name`` を消し、消した論理サイズを返す。"""
     with pinned_directory(project, parent) as (folder, fd):
@@ -735,7 +697,12 @@ def _delete(project: Path, parent: Path, name: str, *, directory: bool) -> int:
             else:
                 os.unlink(name, dir_fd=fd)
         elif os.name == "nt":
-            _remove_windows_tree(project, parent / name)
+            try:
+                session_lock.remove_pinned_tree(project, parent / name)
+            except session_lock.PinnedTreeLinked as exc:
+                raise GroomError("linked_entry") from exc
+            except session_lock.PinnedTreeRemoveFailed as exc:
+                raise GroomDeleteFailed(exc.stage, exc.path, exc.cause) from exc.cause
         else:
             shutil.rmtree(name, dir_fd=fd)
     return size
