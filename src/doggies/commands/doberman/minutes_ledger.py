@@ -187,7 +187,7 @@ def read_source(project: Path, relative: str) -> dict:
                 data = stream.read(128 * 1024 + 1)
         if len(data) > 128 * 1024:
             return {"ok": False, "reason": "minutes_too_large"}
-        if records._generated(data[: records.GENERATED_HEAD_BYTES]):
+        if records.has_generated_mark(data[: records.GENERATED_HEAD_BYTES]):
             return {"ok": False, "reason": "generated"}  # 以前の Doberman が書いた目次など（#29）
         return {"ok": True, "path": relative, "text": data.decode("utf-8-sig")}
     except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
