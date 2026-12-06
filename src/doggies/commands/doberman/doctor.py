@@ -251,9 +251,6 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     "minutes_review_targets": ((), ("count",), ("files",), False),
     "minutes_reviewed": ((), ("count",), ("files", "changed_during_turn"), False),
     "minutes_unreadable": ((), (), ("files",), True),
-    # 生成の印（generated_by）を先頭に持つので議事録に数えなかった .md（以前の Doberman が書いた目次 INDEX.md など、
-    # #29）。files は Minutes/ からの相対。失敗には数えない。移動の段では *_bury_kept の reason が generated。
-    "minutes_generated_skipped": ((), (), ("files",), False),
     # 未確認議事録の要点の書き出し（#2669）。要点の本文は写さない。
     "minutes_digest_settled": ((), ("bundles",), (), False),
     "minutes_digest_bundles": ((), ("count", "files_per_bundle", "bytes_per_bundle"), (), False),
@@ -716,7 +713,6 @@ _RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
     "minutes_bury_planned": (_MINUTES, _BURY_MOVE),
     "minutes_bury_failed": (_MINUTES, _BURY_MOVE),
     "minutes_bury_kept": (_MINUTES, ("path",)),
-    "minutes_generated_skipped": (_MINUTES, ("files",)),
     "minutes_index_line_truncated": (_MINUTES, ("file",)),
     "work_buried": (_WORK, _BURY_MOVE),
     "work_bury_planned": (_WORK, _BURY_MOVE),
@@ -738,7 +734,6 @@ _RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
     },
     "data_tag_unsupported": (_DATA, _DATA_FILE),
     "data_tag_gone": (_DATA, ("files",)),
-    "data_tag_generated_skipped": (_DATA, ("files",)),
     **dict.fromkeys(("data_tag_examined", "data_tag_examine_capped"), (_DATA, _DATA_FILE)),
     "data_tag_reused": (_DATA, _DATA_FILE),
     **{

@@ -75,9 +75,6 @@ VOCABULARY["data_tag_scanned"] = (
 )
 VOCABULARY["data_tag_unsupported"] = (("reason",), (), ("file",), False)
 VOCABULARY["data_tag_gone"] = ((), (), ("files",), False)
-# 生成の印（generated_by）を先頭に持つのでデータにしなかった .md（以前の Doberman が書いた目次 2_Data/INDEX.md など、
-# #29）。files は 2_Data/ からの相対。失敗には数えない。直置きのものは data_bury_kept の reason が generated。
-VOCABULARY["data_tag_generated_skipped"] = ((), (), ("files",), False)
 VOCABULARY["data_hash_cache_unreadable"] = (("reason",), (), (), False)
 VOCABULARY["data_hash_cache_write_failed"] = (("reason",), (), (), False)
 # outcome が unreadable のファイルは TAG.md に「開けなかった」の行として載り、フォルダは落ち着く。落ち着いたフォルダの

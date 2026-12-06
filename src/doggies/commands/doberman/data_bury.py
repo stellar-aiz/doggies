@@ -75,7 +75,7 @@ def _keep_others(root: Path, found: Scan, maintenance: Maintenance | None, kept:
     loose = {file.path for file in found.loose}
     for entry in sorted(root.iterdir(), key=lambda p: p.name):
         name, relative = entry.name, Path(entry.name)
-        if reason := data_exclusion(entry, top=True):
+        if reason := data_exclusion(name, top=True):
             kept(relative, reason)
         elif is_link(entry):
             kept(relative, "linked_entry")
