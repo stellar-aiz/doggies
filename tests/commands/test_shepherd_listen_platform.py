@@ -2,7 +2,7 @@
 
 `--stt native` は macOS 26+ の SpeechAnalyzer 実装しか無い。Windows で受理してしまうと
 systap binary が引数を蹴って「起動したのに [remote] が一生出ない」になり、原因が
-transcript からは読み取れない。CLI の入口で断って、後継 Issue（#1542）へ誘導する。
+transcript からは読み取れない。CLI の入口で断って、`--stt whisper` へ誘導する。
 """
 
 from __future__ import annotations
@@ -31,11 +31,12 @@ def _invoke(stt: str, system: str):
 
 class TestNativeSttGuardOnWindows:
     def test_windows_native_is_rejected_before_the_run(self):
-        """#1478-AC8: subprocess を起こす前に落とし、後継 Issue を案内する。 # [LOGIC]"""
+        """#1478-AC8: subprocess を起こす前に落とし、`--stt whisper` を案内する。 # [LOGIC]"""
         result, run_listen = _invoke("native", "Windows")
         assert result.exit_code != 0
         assert "not supported on Windows" in result.output
-        assert "1542" in result.output
+        assert "Use --stt whisper." in result.output
+        assert "github.com" not in result.output
         run_listen.assert_not_called()
 
     def test_windows_whisper_is_accepted(self):
