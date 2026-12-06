@@ -78,9 +78,8 @@ from rich.console import Console
 
 from doggies.commands import session_lock
 from doggies.commands.doberman import records
-from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files
+from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files, minutes_exclusion
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
-from doggies.domain.doberman.maintenance import is_file_name as is_maintenance_file
 from doggies.domain.doberman.minutes_index import split_frontmatter
 from doggies.paths import CORRECTION_INFLIGHT_DIR, is_reparse_point
 from doggies.services.runlog import RunLog
@@ -219,10 +218,8 @@ def _folder_entries(root: Path, folder: str, month: str):
             yield name, "user_folder"
         elif name.endswith(".pdf") and entry.with_suffix(".md").is_file():
             continue  # 議事録と一緒に扱う
-        elif not name.endswith(".md"):
-            yield name, "not_minutes"
-        elif records.is_generated_file(entry):
-            yield name, "generated"
+        elif reason := minutes_exclusion(entry, top=False):
+            yield name, reason
         elif (found := _file_month(name)) is None:
             yield name, "undated"
         else:
@@ -262,14 +259,11 @@ def _plan_file(root: Path, entry: Path, today: date, report: _Report) -> _Move |
     """直下のファイル 1 つ。動かすなら移動、動かさないなら理由を報告に残して ``None``。"""
     name = entry.name
     current = f"{today:%Y%m}"
-    if is_maintenance_file(name):
-        reason = "maintenance_file"  # 一覧の無い organize: month の MAINTENANCE.md（#3613）は動かさない
-    elif name.endswith(".pdf") and entry.with_suffix(".md").is_file():
+    if name.endswith(".pdf") and entry.with_suffix(".md").is_file():
         return None  # 議事録と一緒に扱う
-    elif not name.endswith(".md"):
-        reason = "not_minutes"
-    elif records.is_generated_file(entry):
-        reason = "generated"  # 以前の Doberman が書いた目次 INDEX.md など（#29）
+    # maintenance_file は一覧の無い organize: month の MAINTENANCE.md（#3613）、generated は以前の目次など（#29）
+    elif found := minutes_exclusion(entry, top=True):
+        reason = found
     elif (month := _file_month(name)) is None:
         reason = "undated"
     elif month == current:

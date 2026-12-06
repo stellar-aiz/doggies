@@ -9,7 +9,8 @@ frontmatter の値は JSON で書き、機械が読み書きする。本文は�
 目次は ``.doggies/index/minutes/`` にだけ置くので、``Minutes/`` の中の ``.md`` はどの名前でも議事録として数える
 （#3493・#20）。ただし直下の ``MAINTENANCE.md``（大文字と小文字を区別しない）はフォルダ構成で、これも数えない（#3393）。
 Doberman の生成の印（``generated_by``）を先頭に持つ ``.md`` も、場所と名前によらず数えない（以前の Doberman が書いた
-目次 ``Minutes/INDEX.md`` を、消し忘れても議事録と取り違えないため、#29。判定は ``records.is_generated_file``）。
+目次 ``Minutes/INDEX.md`` を、消し忘れても議事録と取り違えないため、#29）。議事録にしない理由は ``minutes_exclusion`` が
+1 か所で決め、移動の側（``minutes_bury``・``bury``）も同じ理由を使う。
 外したものは ``minutes_generated_skipped`` に名前で残す。
 ``outcome`` が ``skipped`` の記録（#2669 で撤去した起点選択が残したもの）も確認済みとして読む。
 ``patrol`` が確認済みの議事録に frontmatter を足したときは、新しい内容の記録を ``outcome: carried_over`` で
@@ -137,6 +138,22 @@ def unreviewed(project: Path) -> list[Minutes]:
     return found
 
 
+def minutes_exclusion(path: Path, *, top: bool) -> str | None:
+    """議事録の候補にしないファイルの理由の名前（``Minutes/`` を歩く側と移動の側が共有する、#29）。候補なら ``None``。
+
+    ``maintenance_file``（直下の ``MAINTENANCE.md``、#3393）・``not_minutes``（``.md`` でない）・``generated``
+    （Doberman の生成の印を先頭に持つ。以前の目次 ``INDEX.md`` など）。ドットで始まるもの・リンク・フォルダと、
+    議事録の隣の PDF は、扱いが呼び出し側で違うので先に扱ってから呼ぶ。
+    """
+    if top and is_maintenance_file(path.name):
+        return "maintenance_file"
+    if not path.name.endswith(".md"):
+        return "not_minutes"
+    if records.is_generated_file(path):
+        return "generated"
+    return None
+
+
 def _minutes_files(root: Path, project: Path, generated: list[str] | None = None):
     """Discover archived minutes, pruning hidden directories, directory links, MAINTENANCE.md and Doberman's own
     generated files (#29). ``generated`` collects the skipped ones (relative to ``root``, posix)."""
@@ -146,14 +163,12 @@ def _minutes_files(root: Path, project: Path, generated: list[str] | None = None
         folders[:] = [name for name in folders if not name.startswith(".") and not is_link(directory / name)]
         for name in names:
             path = directory / name
-            if directory == root and is_maintenance_file(name):
-                continue  # フォルダ構成 MAINTENANCE.md（#3393）は議事録ではない
-            if name.endswith(".md") and not name.startswith(".") and path.resolve().is_relative_to(root.resolve()):
-                if records.is_generated_file(path):
-                    if generated is not None:
-                        generated.append(path.relative_to(root).as_posix())
-                    continue  # 以前の Doberman が書いた目次など（#29）は議事録ではない
+            if name.startswith(".") or not path.resolve().is_relative_to(root.resolve()):
+                continue
+            if (reason := minutes_exclusion(path, top=directory == root)) is None:
                 yield path
+            elif reason == "generated" and generated is not None:
+                generated.append(path.relative_to(root).as_posix())
 
 
 def current_bodies(project: Path) -> list[Minutes]:

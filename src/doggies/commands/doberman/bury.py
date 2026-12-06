@@ -101,7 +101,7 @@ from pathlib import Path
 from rich.console import Console
 
 from doggies.commands.doberman import minutes_bury, records, stages, tagging
-from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files
+from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files, minutes_exclusion
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.domain.doberman import data_tag
 from doggies.domain.doberman import maintenance as rules
@@ -382,7 +382,7 @@ def complete(log: RunLog, target: str, report: Report, judged: dict) -> dict:
 
 
 def _minutes_entry(root: Path, relative: Path, kept: Kept) -> Path | None:
-    """月・年のフォルダの中のファイル 1 つ。候補の議事録ならその相対パス。"""
+    """直下か、月・年のフォルダの中のファイル 1 つ。候補の議事録ならその相対パス。"""
     entry = root / relative
     if entry.name.startswith("."):
         return None
@@ -392,10 +392,8 @@ def _minutes_entry(root: Path, relative: Path, kept: Kept) -> Path | None:
         kept(relative, "user_folder")
     elif entry.name.endswith(".pdf") and entry.with_suffix(".md").is_file():
         return None  # 議事録と一緒に扱う
-    elif not entry.name.endswith(".md"):
-        kept(relative, "not_minutes")
-    elif records.is_generated_file(entry):
-        kept(relative, "generated")  # 以前の Doberman が書いた目次など（#29）
+    elif reason := minutes_exclusion(entry, top=len(relative.parts) == 1):
+        kept(relative, reason)
     else:
         return relative
     return None
@@ -438,8 +436,6 @@ def _minutes_sources(root: Path, maintenance: Maintenance, kept: Kept) -> list[P
             kept(name, "linked_entry")
         elif entry.is_dir():
             found += _minutes_folder(root, entry, maintenance, kept)
-        elif rules.is_file_name(entry.name):
-            kept(name, "maintenance_file")
         elif path := _minutes_entry(root, name, kept):
             found.append(path)
     return found

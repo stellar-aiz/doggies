@@ -4,7 +4,8 @@
 ``MAINTENANCE.md``、ドットで始まるもの、Office のロックファイル（``~$``）、``Thumbs.db``・``desktop.ini``
 はデータにしない。Doberman の生成の印（``generated_by``）を先頭に持つ ``.md`` も、場所と名前によらずデータにしない
 （以前の Doberman が書いた目次 ``2_Data/INDEX.md`` を、消し忘れても資料と取り違えないため、#29。判定は
-``records.is_generated_file``）。外したものは ``Scan.generated`` に持ち、``data_tag_generated_skipped`` に名前で残す。
+``records.is_generated_file``）。データにしない理由は ``data_exclusion`` が 1 か所で決め、直置きの移動
+（``data_bury``）も同じ理由を使う。生成の印で外したものは ``data_tag_generated_skipped`` に名前で残す。
 リンク・ジャンクションは辿らず名前を残す。
 
 **概要の根拠**（#3502）は抜粋の結果から機械が決める（``data_tag.basis_of``）。開けなかったファイル（``stat`` の失敗・
@@ -147,7 +148,6 @@ class Scan:
     unsupported: list[dict]  # {"path", "reason"}
     gone: list[str]  # 前に調べたが今は無いパス
     cache: dict[str, dict]  # 相対パス → {"stamp", "sha256"}（読んだときのまま）
-    generated: list[str] = field(default_factory=list)  # 生成の印があるのでデータにしなかったパス（#29）
 
     def count(self, state: str) -> int:
         return sum(folder.state == state for folder in self.folders)
@@ -165,10 +165,27 @@ class Scan:
         return inside + len(self.loose)
 
 
-def _skipped(name: str, top: bool) -> bool:
-    """データにしない名前（置き換えの一時ファイル・``TAG.md``・直下の ``MAINTENANCE.md`` を含む）。"""
+def _skip_reason(name: str, top: bool) -> str | None:
+    """名前だけで決まる、データにしない理由。直下の ``MAINTENANCE.md`` は ``maintenance_file``、ドット・``~$`` で
+    始まるもの・``Thumbs.db`` など・置き換えの一時ファイル・``TAG.md`` は ``hidden``。"""
+    if top and rules.is_file_name(name):
+        return "maintenance_file"
     hidden = name.startswith((".", "~$")) or name.lower() in _SKIP_NAMES or records.is_temporary(name)
-    return hidden or name == TAG_NAME or (top and rules.is_file_name(name))
+    return "hidden" if hidden or name == TAG_NAME else None
+
+
+def _skipped(name: str, top: bool) -> bool:
+    """データにしない名前か（中身を開かない入力の印 ``patrol_sources`` も使う）。"""
+    return _skip_reason(name, top) is not None
+
+
+def data_exclusion(path: Path, *, top: bool) -> str | None:
+    """データにしない理由の名前（``2_Data/`` を歩く側と直置きの移動の側が共有する、#29）。データなら ``None``。
+
+    名前で決まる ``maintenance_file``・``hidden`` に、Doberman の生成の印を先頭に持つ ``.md`` の ``generated``
+    （以前の目次 ``INDEX.md`` など）を足す。リンク・フォルダ・開けないものは呼び出し側が扱う。
+    """
+    return _skip_reason(path.name, top) or ("generated" if records.is_generated_file(path) else None)
 
 
 def _refused(path: Path) -> str | None:
@@ -189,16 +206,18 @@ def _stat(path: Path) -> os.stat_result | str:
 def _files(
     directory: Path, relative: str, names: list[str], unsupported: list[dict], generated: list[str]
 ) -> list[File]:
-    """1 つのフォルダの直下のファイル。開けなかったもの・生成の印があるものは ``unsupported``・``generated`` に足す。"""
+    """1 つのフォルダの直下のファイル（``data_exclusion`` で外すものを除く）。開けなかったもの・生成の印があるものは
+    ``unsupported``・``generated`` に足す。"""
     files: list[File] = []
     for name in names:
+        if reason := data_exclusion(directory / name, top=not relative):
+            if reason == "generated":
+                generated.append(relative + name)  # 以前の Doberman が書いた目次など（#29）
+            continue
         if isinstance(info := _stat(directory / name), str):
             unsupported.append({"path": relative + name, "reason": info})
             if relative:
                 files.append(File(relative + name, 0, 0, problem=info))
-            continue
-        if records.is_generated_file(directory / name):
-            generated.append(relative + name)  # 以前の Doberman が書いた目次など（#29）
             continue
         files.append(File(relative + name, info.st_size, info.st_mtime_ns))
     return files
@@ -227,9 +246,7 @@ def _walk(root: Path) -> tuple[list[tuple[str, list[File]]], list[File], list[di
             else:
                 kept.append(name)
         subfolders[:] = kept
-        files = _files(
-            directory, relative, sorted(n for n in names if not _skipped(n, not relative)), unsupported, generated
-        )
+        files = _files(directory, relative, sorted(names), unsupported, generated)
         if not relative:
             loose = files
         elif files:
@@ -335,7 +352,7 @@ def scan(project: Path, log: RunLog | None = None, fields: tuple[Field, ...] = (
             log.event_sync("data_tag_gone", stage="patrol", files=gone)
         if generated:
             log.event_sync("data_tag_generated_skipped", stage="patrol", files=generated)
-    return Scan(_ordered(folders), loose, unsupported, gone, cache, generated)
+    return Scan(_ordered(folders), loose, unsupported, gone, cache)
 
 
 def counts(found: Scan) -> dict:
