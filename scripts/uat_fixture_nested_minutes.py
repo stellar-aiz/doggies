@@ -2,6 +2,7 @@
 
 #3223 adds the root minutes index and a minuted meeting whose minutes were moved to a month folder.
 #3493: the machine index lives in .doggies/index/minutes/, so the root INDEX.md is a hand-written one.
+Issue #35: outside .doggies/ an INDEX.md is just a Markdown file, so the root INDEX.md is listed as minutes.
 """
 
 import argparse
@@ -24,7 +25,7 @@ def _minutes_body(name: str) -> str:
     return f"# {Path(name).stem}\n\nArchived minutes fixture: {name}\n"
 
 
-# A hand-written index without the generated mark: patrol keeps it, and it is still not minutes (#3223, #3493).
+# A hand-written index without the generated mark: patrol keeps it, and it is listed as minutes (#3493, Issue #35).
 INDEX_BODY = "# 議事録の一覧\n\n人が書いた目次です。\n"
 
 
@@ -39,7 +40,7 @@ def seed(home: Path) -> Path:
             "---\nname: review\ndescription: 議事録の決定事項を整理する\n---\n# Review\n議事録の決定事項を整理する。\n",
         ),
         *((f"1_Communication/Minutes/{name}", _minutes_body(name)) for name in MINUTES),
-        # #3223: the root INDEX.md must not be listed as minutes.
+        # Issue #35: the root INDEX.md is listed as minutes like any other Markdown file.
         ("1_Communication/Minutes/INDEX.md", INDEX_BODY),
         # #3223: a minuted meeting whose record still points at the pre-move location.
         (f".doggies/sessions/{MOVED_SESSION}/transcript.txt", "[onsite] Monthly review fixture.\n"),

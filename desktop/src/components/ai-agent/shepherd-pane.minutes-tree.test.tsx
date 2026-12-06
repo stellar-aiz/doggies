@@ -143,13 +143,17 @@ function sendCorrect(prompt: string) {
   fireEvent.click(screen.getByLabelText("送信"))
 }
 
-it("AC-7/AC-8: 初期表示は Minutes 直下だけを読み、議事録と月を新しい順に並べ、目次は出さない", async () => {
+it("AC-7/AC-8: 初期表示は Minutes 直下だけを読み、議事録と月を新しい順に並べる。直下の INDEX.md もただの議事録として並ぶ（Issue #35）", async () => {
   render(tree())
   await rail().findByRole("button", { name: F })
   const buttons = rail().getAllByRole("button").map((b) => b.textContent)
-  expect(buttons).toEqual([F, "202610", "202609"])
-  expect(rail().queryByRole("button", { name: "INDEX.md" })).toBeNull()
+  expect(buttons).toEqual(["INDEX.md", F, "202610", "202609"])
   expect(listedDirs()).toEqual([ROOT])
+
+  // INDEX.md も押すと開ける。
+  fireEvent.click(rail().getByRole("button", { name: "INDEX.md" }))
+  expect(await screen.findByText("目次")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Close" }))
 
   // 月を開くとその直下だけを読み、実際の配下の議事録を開ける。
   fireEvent.click(rail().getByRole("button", { name: "202610" }))
@@ -249,7 +253,7 @@ it("AC-9: 整備完了の合図とウィンドウ復帰で、表示中の階層�
   fireEvent.click(await rail().findByRole("button", { name: "202610" }))
   await rail().findByRole("button", { name: "20261020_十月.md" })
 
-  // 整備が直下と十月の議事録を月別に移した。
+  // 整備が直下と十月の議事録を月別に移した。直下に残るのは INDEX.md だけ（Issue #35）。
   move(`${ROOT}/${F}`, `${ROOT}/202611/${F}`)
   move(`${ROOT}/202610/20261020_十月.md`, `${ROOT}/202610/x/20261020_十月.md`)
   layout.refreshSignal = 1
@@ -257,7 +261,7 @@ it("AC-9: 整備完了の合図とウィンドウ復帰で、表示中の階層�
   expect(await rail().findByRole("button", { name: "202611" })).toBeTruthy()
   await waitFor(() => expect(rail().queryByRole("button", { name: F })).toBeNull())
   expect(await rail().findByRole("button", { name: "x" })).toBeTruthy()
-  expect(railLines()).toContain("[shepherd-minutes] listed outcome=ready depth=0 folders=3 minutes=0 reason=files")
+  expect(railLines()).toContain("[shepherd-minutes] listed outcome=ready depth=0 folders=3 minutes=1 reason=files")
 
   disk[A][`${ROOT}/20261201_新しい.md`] = "新しい"
   await act(async () => { focus.handler?.({ payload: true }) })
