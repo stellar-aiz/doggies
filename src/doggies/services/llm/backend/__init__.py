@@ -28,12 +28,15 @@ REASON_STREAM_INVALID = "stream_invalid"
 REASON_AUTH_REQUIRED = "auth_required"
 REASON_BUDGET_EXHAUSTED = "budget_exhausted"
 REASON_PROVIDER_SPEND_LIMIT = "provider_spend_limit"
+#: provider の一時的な混雑（HTTP 429）で、provider 自身の再試行も尽きた。待てば通りうる（#32）。
+REASON_PROVIDER_RATE_LIMITED = "provider_rate_limited"
 REASON_RESUME_STATE_MISSING = "resume_state_missing"
 REASON_SLEEP_INTERRUPTED = "sleep_interrupted"
 REASON_CONNECTION_INTERRUPTED = "connection_interrupted"
 BACKEND_FAILURE_REASONS = frozenset(
     (
         REASON_PROVIDER_ERROR,
+        REASON_PROVIDER_RATE_LIMITED,
         REASON_TRANSPORT_DISCONNECTED,
         REASON_CONNECT_FAILED,
         REASON_RUNTIME_UNSUPPORTED,
@@ -79,15 +82,28 @@ class EntrySkillGate:
 
 
 class BackendFailure(RuntimeError):
-    """A classified failure whose original exception remains chained by the adapter."""
+    """A classified failure whose original exception remains chained by the adapter.
 
-    def __init__(self, message: str, *, reason: str, phase: str, original_type: str | None = None) -> None:
+    ``facts`` は backend が観測できた原因の手がかり（provider の分類名・HTTP ステータスなど）。``backend_failure`` の
+    行にそのまま書く（#32）。
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str,
+        phase: str,
+        original_type: str | None = None,
+        facts: dict[str, object] | None = None,
+    ) -> None:
         if reason not in BACKEND_FAILURE_REASONS:
             raise ValueError(f"invalid backend failure reason: {reason}")
         super().__init__(message)
         self.reason = reason
         self.phase = phase
         self.original_type = original_type
+        self.facts = dict(facts or {})
 
 
 class TurnTransportError(RuntimeError):
