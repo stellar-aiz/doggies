@@ -589,17 +589,17 @@ function SniffRow({ projectDir, label, stopped, view, pages, error, checking, se
   )
 }
 
+/** 開いたときの会話の合意の仕方（#3735）。何をすると基本文脈が書き換わるかを、提案ごとに見せる。 */
+function ConsentNote({ consent }: { consent: 'apply' | 'reply' }) {
+  return <p className="text-xs text-muted-foreground">{consent === 'apply' ? uiT("「反映して」と返すと、この案のとおりに書き換えます") : uiT("返事をすると、ドーベルマンが合意した分だけ書き換えます")}</p>
+}
+
 /**
  * 未整備が無く、整備定義・MAINTENANCE.md の問題も実行も結果も目次も無い対象の行は出さない。目次がある対象の行には、
  * 整備の結果の有無に依らず「目次を開く」を出し、探し方ごとの目次は最後の行にまとめる（#3608）。行が 1 つも無ければ欄ごと出さない。
  * 数えている途中（#3434）は全対象の行を出し、確定していない行は「確認中」、確定して未整備の無い行は「未整備はありません」。
  * 実行が完了しなかったら、数えていない対象を数えられなかったとし、欄の頭にそのことを出す。
  */
-/** 開いたときの会話の合意の仕方（#3735）。何をすると基本文脈が書き換わるかを、提案ごとに見せる。 */
-function ConsentNote({ consent }: { consent: 'apply' | 'reply' }) {
-  return <p className="text-xs text-muted-foreground">{consent === 'apply' ? uiT("「反映して」と返すと、この案のとおりに書き換えます") : uiT("返事をすると、ドーベルマンが合意した分だけ書き換えます")}</p>
-}
-
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
   const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, select, proposalStatus, refreshMinutes, tidyStatus = {} } = useDobermanChat()

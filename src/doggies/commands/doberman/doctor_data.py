@@ -37,7 +37,6 @@ Outlook のメール（``.msg``）は ``outlook`` で、本文の出どころが
 （``procedure``: ``tidy``・``none``。自動の更新案では常に ``none``）も出す。
 ``sniff`` でも同じ名前で残る（``turn``・``procedure`` は無い）。上限を超えても書き込みは拒まないので、失敗に数えない。
 
-
 標準の MAINTENANCE.md を置く ``maintenance-init``（#9、実行の種類も同じ名前）は、置いた対象を ``maintenance_seeded``
 （対象・相対パス・内容のハッシュ）、置かなかった対象を ``maintenance_seed_skipped``（対象・理由・相対パス）に出す。
 理由は ``exists``（既にある）・``rejected``（今のファイルが拒否されている）・``missing_target``（対象フォルダが
