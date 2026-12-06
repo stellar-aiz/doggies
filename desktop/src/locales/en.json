@@ -1078,7 +1078,7 @@
   "フォルダの名前に使えない文字があります。区切り文字・Windows で使えない文字・改行、「.」「..」、末尾のドットと空白は使えません": "A folder name has characters that are not allowed. Path separators, characters Windows does not allow, line breaks, \".\" and \"..\", and trailing dots and spaces are not allowed",
   "「{{name}}」は予約された名前なので、保存先に指定できません。": "“{{name}}” is reserved and cannot be used as a destination folder.",
   "別のフォルダ名は、おすすめ操作の「フォルダの整理のしかたを決める」からドーベルマンに相談できます。": "Under Suggested actions, select “Set folder organization rules” to ask Doberman about another folder name.",
-  "本体が使う名前です。ドット・_ で始まる名前、4 桁・6 桁の数字、Routine・ChatAttachments・INDEX.md・MAINTENANCE.md・TAG.md、Windows の装置名は使えません": "This name is reserved by Doggies. Names starting with a dot or _, 4- or 6-digit numbers, Routine, ChatAttachments, INDEX.md, MAINTENANCE.md, TAG.md and Windows device names are not allowed",
+  "本体が使う名前です。ドット・_ で始まる名前、4 桁・6 桁の数字、Routine・ChatAttachments・MAINTENANCE.md・TAG.md、Windows の装置名は使えません": "This name is reserved by Doggies. Names starting with a dot or _, 4- or 6-digit numbers, Routine, ChatAttachments, MAINTENANCE.md, TAG.md and Windows device names are not allowed",
   "大文字と小文字だけが違う名前を含め、同じ名前のフォルダが 2 つあります": "Two folders have the same name (including names that differ only in case)",
   "大文字と小文字だけが違う名前の MAINTENANCE.md が 2 つあります。1 つにしてください": "There are two MAINTENANCE.md files whose names differ only in case. Keep only one",
   "同じ対象の MAINTENANCE.md が .doggies/maintenance/ の下と対象フォルダの直下の 2 か所にあります。どちらか 1 つにしてください": "There are two MAINTENANCE.md files for this target, one under .doggies/maintenance/ and one directly in the target folder. Keep only one",

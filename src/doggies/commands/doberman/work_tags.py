@@ -697,8 +697,6 @@ def print_result(result: dict, console: Console, errors: Console) -> None:
         "write_failed": f"{index['path']} を書き込めませんでした（{index['reason']}）。元の内容は残っています。",
     }
     (errors if index["outcome"] in work_index.FAILED else console).print(messages[index["outcome"]])
-    if message := records.legacy_message(index, work_index.LEGACY):
-        console.print(message)
 
 
 def _print_tag(tag: dict, console: Console, errors: Console) -> None:

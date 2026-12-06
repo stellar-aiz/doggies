@@ -51,7 +51,7 @@ MAX_DESCRIPTION_CHARS = 200
 #: LLM が「どのフォルダにも当てはまらない」と返す値。``_`` で始まる名前は一覧に書けないので衝突しない。
 UNDECIDED = "_undecided"
 #: 本体が意味を与える名前（大文字と小文字を区別しない）。
-RESERVED_FOLDERS = frozenset(("routine", "chatattachments", "index.md", "maintenance.md", "tag.md"))
+RESERVED_FOLDERS = frozenset(("routine", "chatattachments", "maintenance.md", "tag.md"))
 _DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", re.IGNORECASE)
 _PERIOD = re.compile(r"\d{4}|\d{6}")
 _FORBIDDEN = frozenset('/\\:*?"<>|')
@@ -148,8 +148,8 @@ _DESCRIPTIONS = {
         "「.」「..」、末尾のドットと空白は使えません"
     ),
     "reserved_folder": (
-        "本体が使う名前です。ドット・_ で始まる名前、4 桁・6 桁の数字、Routine・ChatAttachments・INDEX.md・"
-        "MAINTENANCE.md・TAG.md、Windows の装置名は使えません"
+        "本体が使う名前です。ドット・_ で始まる名前、4 桁・6 桁の数字、Routine・ChatAttachments・MAINTENANCE.md・"
+        "TAG.md、Windows の装置名は使えません"
     ),
     "duplicate_folder": "大文字と小文字だけが違う名前を含め、同じ名前のフォルダが 2 つあります",
     "ambiguous_name": "大文字と小文字だけが違う名前の MAINTENANCE.md が 2 つあります。1 つにしてください",

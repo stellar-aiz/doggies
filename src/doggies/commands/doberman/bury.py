@@ -32,7 +32,7 @@ bury（しまう）は日付の移動（``minutes_bury.py``）と同じ犬の動
 
 ## しまう対象（候補）
 
-- 議事録: ``Minutes/`` 直下の議事録（``.md``。``INDEX.md``・``MAINTENANCE.md``・ドットで始まるものを除く）と、
+- 議事録: ``Minutes/`` 直下の議事録（``.md``。``MAINTENANCE.md``・ドットで始まるものを除く）と、
   月・年のフォルダ（``YYYYMM/``・``YYYY/``・``YYYY/YYYYMM/``）の中の議事録。同じ stem の ``.pdf`` は一緒に移す。
   移動先は ``Minutes/<フォルダ>/<同じ名前>``（月・年のフォルダの中にあったものも 1 段にそろえる。空になった
   月・年のフォルダは消さない）
@@ -100,7 +100,7 @@ from pathlib import Path
 from rich.console import Console
 
 from doggies.commands.doberman import minutes_bury, records, stages, tagging
-from doggies.commands.doberman.minutes_ledger import INDEX_NAME, MINUTES_RELDIR, _minutes_files
+from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.domain.doberman import data_tag
 from doggies.domain.doberman import maintenance as rules
@@ -437,8 +437,6 @@ def _minutes_sources(root: Path, maintenance: Maintenance, kept: Kept) -> list[P
             found += _minutes_folder(root, entry, maintenance, kept)
         elif rules.is_file_name(entry.name):
             kept(name, "maintenance_file")
-        elif entry.name == INDEX_NAME:
-            kept(name, "index")
         elif path := _minutes_entry(root, name, kept):
             found.append(path)
     return found

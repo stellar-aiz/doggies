@@ -87,7 +87,7 @@ function reasonText(reason: string): string {
 // 動かさないのが当たり前のもの（目次・隠しファイル・ルーチンの定義の置き場 3_Work/Routine/、#3380。
 // MAINTENANCE.md そのもの・一覧にあるフォルダ・チャットの添付の置き場、#3393）。
 // CLI の人向けの表示（`minutes_bury._QUIET`）と同じく 1 件ずつは出さない。
-const QUIET_KEPT = new Set(["index", "hidden", "routine_definitions", "maintenance_file", "listed_folder", "chat_attachments"])
+const QUIET_KEPT = new Set(["hidden", "routine_definitions", "maintenance_file", "listed_folder", "chat_attachments"])
 
 type IndexOutcome = (DobermanMinutesPatrolResult | DobermanWorkPatrolResult | DobermanDataPatrolResult)["index"]["outcome"]
 const INDEX_FAILED = new Set<IndexOutcome>(["write_failed", "refused_unmarked"])
@@ -203,7 +203,7 @@ function maintenanceReasonText({ reason, keyword, reserved_folder_name }: Doberm
     case "invalid_folder_name": return uiT("フォルダの名前に使えない文字があります。区切り文字・Windows で使えない文字・改行、「.」「..」、末尾のドットと空白は使えません")
     case "reserved_folder": return reserved_folder_name
       ? uiT("「{{name}}」は予約された名前なので、保存先に指定できません。", { name: reserved_folder_name })
-      : uiT("本体が使う名前です。ドット・_ で始まる名前、4 桁・6 桁の数字、Routine・ChatAttachments・INDEX.md・MAINTENANCE.md・TAG.md、Windows の装置名は使えません")
+      : uiT("本体が使う名前です。ドット・_ で始まる名前、4 桁・6 桁の数字、Routine・ChatAttachments・MAINTENANCE.md・TAG.md、Windows の装置名は使えません")
     case "duplicate_folder": return uiT("大文字と小文字だけが違う名前を含め、同じ名前のフォルダが 2 つあります")
     case "ambiguous_name": return uiT("大文字と小文字だけが違う名前の MAINTENANCE.md が 2 つあります。1 つにしてください")
     case "duplicate_location": return uiT("同じ対象の MAINTENANCE.md が .doggies/maintenance/ の下と対象フォルダの直下の 2 か所にあります。どちらか 1 つにしてください")

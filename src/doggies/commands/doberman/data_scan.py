@@ -1,7 +1,7 @@
 """``patrol --target data`` の走査と中身の印（#3501、#3503 で ``data_tags.py`` から分けた）。
 
 ``2_Data/`` の、ファイルを直接持つフォルダ 1 つごとに ``TAG.md`` の状態を決める（``scan``）。``TAG.md`` 自身、直下の
-``INDEX.md``・``MAINTENANCE.md``、ドットで始まるもの、Office のロックファイル（``~$``）、``Thumbs.db``・``desktop.ini``
+``MAINTENANCE.md``、ドットで始まるもの、Office のロックファイル（``~$``）、``Thumbs.db``・``desktop.ini``
 はデータにしない。リンク・ジャンクションは辿らず名前を残す。
 
 **概要の根拠**（#3502）は抜粋の結果から機械が決める（``data_tag.basis_of``）。開けなかったファイル（``stat`` の失敗・
@@ -39,7 +39,6 @@ DATA_RELDIR = Path("2_Data")
 DOBERMAN_RELDIR = Path(".doggies") / "doberman"
 LEGACY_RELDIR = DOBERMAN_RELDIR / "data-tags"
 CACHE_NAME = "data-hashes.json"
-LEGACY_INDEX = "INDEX.md"
 MAX_EXAMINE_FILES = 500  # 1 回の実行で中身を読むファイルの数
 MAX_EXAMINE_BYTES = 2 * 1024**3  # 1 回の実行で中身を読む合計バイト数
 HYDRATE_GLOBS = (f"{DATA_RELDIR.as_posix()}/**/*",)
@@ -162,9 +161,9 @@ class Scan:
 
 
 def _skipped(name: str, top: bool) -> bool:
-    """データにしない名前（置き換えの一時ファイル・``TAG.md``・直下の ``INDEX.md`` と ``MAINTENANCE.md`` を含む）。"""
+    """データにしない名前（置き換えの一時ファイル・``TAG.md``・直下の ``MAINTENANCE.md`` を含む）。"""
     hidden = name.startswith((".", "~$")) or name.lower() in _SKIP_NAMES or records.is_temporary(name)
-    return hidden or name == TAG_NAME or (top and (name == LEGACY_INDEX or rules.is_file_name(name)))
+    return hidden or name == TAG_NAME or (top and rules.is_file_name(name))
 
 
 def _refused(path: Path) -> str | None:

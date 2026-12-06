@@ -31,7 +31,6 @@ from doggies.commands.doberman import bury, minutes_bury, records, tagging
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.commands.doberman.data_scan import (
     DATA_RELDIR,
-    LEGACY_INDEX,
     Examiner,
     File,
     Scan,
@@ -77,10 +76,7 @@ def _keep_others(root: Path, found: Scan, maintenance: Maintenance | None, kept:
     for entry in sorted(root.iterdir(), key=lambda p: p.name):
         name, relative = entry.name, Path(entry.name)
         if _skipped(name, True):
-            kept(
-                relative,
-                "maintenance_file" if rules.is_file_name(name) else "index" if name == LEGACY_INDEX else "hidden",
-            )
+            kept(relative, "maintenance_file" if rules.is_file_name(name) else "hidden")
         elif is_link(entry):
             kept(relative, "linked_entry")
         elif entry.is_dir():

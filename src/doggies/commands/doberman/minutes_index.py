@@ -1,13 +1,9 @@
 """議事録の目次 ``.doggies/index/minutes/ALL_INDEX.md`` を書く（#3493）。
 
-``patrol`` が走査した議事録から ``domain/doberman/minutes_index.py`` が組み立てた目次を 1 ファイルで書き、以前の
-続きのページ ``ALL_INDEX_2.md``…（生成の印のあるものだけ）を消す（#11）。印の無い同じ名前のファイルは置き換えも
-削除もしない（``refused_unmarked``）。目次を書けたら、生成の印のある以前の目次 ``1_Communication/Minutes/INDEX.md``
-を消し、印の無いものは残す。開くときはリンク・ハードリンクを辿らない（``records`` の検査）。中身は読み直さず、LLM も
-使わない。
-
-以前の目次を消さなかった・消せなかったことは、新しい目次の失敗と分ける（``legacy`` が ``kept``、理由は
-``legacy_reason``。名前は ``records.remove_legacy``）。実行は失敗にしない。
+``patrol`` が走査した議事録から ``domain/doberman/minutes_index.py`` が組み立てた目次を 1 ファイルで書く（#11）。
+印の無い同じ名前のファイルは置き換えない（``refused_unmarked``）。開くときはリンク・ハードリンクを辿らない
+（``records`` の検査）。目次は ``.doggies/index/`` の下のものだけで、以前の形の目次が残っていても消さず、
+目次とも扱わない（#20）。中身は読み直さず、LLM も使わない。
 
 議事録の走査（``scan_entries``）は、目次を書く段と、ユースケースの目次（#3572）が同じ関数で行う。
 """
@@ -17,7 +13,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from doggies.commands.doberman import records
-from doggies.commands.doberman.minutes_ledger import INDEX_NAME as LEGACY_INDEX
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files
 from doggies.domain.doberman import index_page
 from doggies.domain.doberman import minutes_index as paging
@@ -27,8 +22,6 @@ from doggies.services.runlog import RunLog
 
 INDEX_RELDIR = Path(paging.RELDIR)
 INDEX_PATH = (INDEX_RELDIR / index_page.NAME).as_posix()
-#: 以前の目次（生成の印がある物だけ消す）。
-LEGACY = MINUTES_RELDIR / LEGACY_INDEX
 #: 失敗に数える outcome → summary の失敗理由（#3204 から変えていない）。
 FAILED = {"refused_unmarked": "index_unmarked", "write_failed": "index_write_failed"}
 
@@ -80,18 +73,17 @@ def scan_entries(
 
 
 def index_state(project: Path, entries: list[MinutesEntry]) -> str:
-    """今の目次が ``current``・``stale``（作り直せば変わる・以前の目次が残っている）・``unmarked``（人が書いた物）か。
+    """今の目次が ``current``・``stale``（作り直せば変わる）・``unmarked``（人が書いた物）か。
 
     議事録が 1 件も無く目次も無いときは ``current``（#3208 からの規則）。判定は ``records.index_state``。
     """
-    return records.index_state(project, INDEX_RELDIR, paging.render(entries), LEGACY, empty_ok=not entries)
+    return records.index_state(project, INDEX_RELDIR, paging.render(entries), empty_ok=not entries)
 
 
 def regenerate_index(project: Path, entries: list[MinutesEntry], log: RunLog) -> dict:
-    """目次を書き、以前の目次を消す。``--json`` の ``index`` に足す値（outcome・reason・legacy）。
+    """目次を書く。``--json`` の ``index`` に足す値（outcome・reason）。
 
-    切った行は場所・切った列の名前・行の大きさだけを残す（値は残さない）。以前の目次は、新しい目次を書けた後に
-    消す（消さなかった・消せなかったことは失敗に数えない）。
+    切った行は場所・切った列の名前・行の大きさだけを残す（値は残さない）。
     """
     for entry, line, columns in paging.index_lines(entries):
         if columns:
@@ -104,14 +96,8 @@ def regenerate_index(project: Path, entries: list[MinutesEntry], log: RunLog) ->
                 bytes=len(line.encode()),
             )
     data = paging.render(entries)
-    result: dict = {"outcome": None, "reason": None}
-    legacy: tuple[str | None, str | None] = (None, None)
-
-    def removed(name: str) -> None:
-        log.event_sync("minutes_index_page_removed", stage="patrol", file=(INDEX_RELDIR / name).as_posix())
-
-    written = records.write_index(project, INDEX_RELDIR, data, index_page.NAME, index_page.OLD_PAGE, removed)
-    result |= {"outcome": written.outcome, "reason": written.reason}
+    written = records.write_index(project, INDEX_RELDIR, data, index_page.NAME)
+    result: dict = {"outcome": written.outcome, "reason": written.reason}
     if result["outcome"] == "refused_unmarked":
         result["reason"] = "index_not_generated_by_doggies"
     log.event_sync(
@@ -126,6 +112,4 @@ def regenerate_index(project: Path, entries: list[MinutesEntry], log: RunLog) ->
     )
     if result["outcome"] in FAILED:
         log.mark_failed(FAILED[result["outcome"]])
-    else:
-        legacy = records.remove_legacy(project, LEGACY, log, "minutes_index")
-    return result | {"legacy": legacy[0], "legacy_reason": legacy[1]}
+    return result

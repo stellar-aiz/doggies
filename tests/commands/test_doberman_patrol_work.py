@@ -27,7 +27,6 @@ from doggies.services import confinement
 _WORK = Path("3_Work")
 _INDEX_DIR = Path(".doggies/index/work")
 _INDEX = _INDEX_DIR / "ALL_INDEX.md"
-_LEGACY_INDEX = _WORK / "INDEX.md"  # 以前の目次（#3569 で作らなくなった）
 _BACKUPS = Path(".doggies/doberman/work-tag-backups")
 _RESEARCH = "20261101_0900_市場調査"
 _DECK = "20261105_1000_提案書"
@@ -166,7 +165,7 @@ def test_ac1_works_get_tag_md_and_the_index_lists_them_newest_first(project, mon
     index = _index(project)
     assert index.startswith("---\ngenerated_by: doggies doberman\n---\n\n# 作業のタグの一覧\n")
     # 1 件 1 行で、作成日時の新しい順（#3569。月の見出しは無い）
-    assert "\n## " not in index and not (project / _LEGACY_INDEX).exists()
+    assert "\n## " not in index
     order = [_EMPTY, _ROUTINE, _DECK, _RESEARCH, _OLD]
     assert [row.split(" | ")[0] for row in _rows(project)] == [f"- 3_Work/{_PLACES.get(n, n)}/" for n in order]
     assert _row(project, _RESEARCH)[:4] == [
@@ -183,7 +182,7 @@ def test_ac1_works_get_tag_md_and_the_index_lists_them_newest_first(project, mon
         "空",
         "中身がありません（TAG.md は、ファイルが入ってから作ります）",
     ]
-    assert payload["index"] | {"outcome": "written", "works": 5, "legacy": None} == payload["index"]
+    assert payload["index"] | {"outcome": "written", "works": 5} == payload["index"]
     assert payload["index"]["path"] == ".doggies/index/work/ALL_INDEX.md"
 
 
@@ -494,8 +493,6 @@ def test_folders_starting_with_underscore_or_dot_are_not_works_at_any_depth(proj
         "outcome",
         "reason",
         "works",
-        "legacy",
-        "legacy_reason",
         "usecases",
     }
 

@@ -10,7 +10,6 @@ initial creation is exclusive. Only genuine absence means a new conversation.
 """
 
 from __future__ import annotations
-import errno
 import re
 import json
 import os
@@ -22,7 +21,6 @@ from uuid import uuid4
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory, validate_chat_key
 from doggies.domain.doberman import index_page
 from doggies.domain.doberman.minutes_index import is_generated
-from doggies.services.runlog import RunLog
 
 # 保存先の ``sessions/`` と記録の項目 ``session_key`` は変えない（#3461。過去の会話をそのまま開くため）。
 SESSIONS_RELDIR = Path(".doggies/chat/doberman/sessions")
@@ -261,23 +259,16 @@ class IndexWritten:
         return {"errno": self.errno, "winerror": self.winerror} if self.os_error else {}
 
 
-def write_index(
-    project: Path,
-    reldir: Path,
-    data: bytes,
-    name: str,
-    pattern: re.Pattern[str],
-    removed: Callable[[str], None],
-) -> IndexWritten:
-    """目次 ``name`` を書き、以前の続きのページを消す。印の無い同じ名前のファイルは置き換えも削除もしない。
+def write_index(project: Path, reldir: Path, data: bytes, name: str) -> IndexWritten:
+    """目次 ``name`` を書く。印の無い同じ名前のファイルは置き換えない（``refused_unmarked``）。
 
-    目次は対象ごとに 1 ファイル（#11）。``pattern`` は以前の続きのページの名前だけに当たり（目次そのものには
-    当たらない）、そのうち生成の印のある物を消して、消した名前で ``removed`` を呼ぶ。データ（#3501）・議事録（#3493）・
-    作業（#3569）・ユースケース（#3351）の目次が使う。書けなかったことも例外ではなく結果（``write_failed``）で返す
-    ので、呼ぶ側は必ず結果を見る（捨てると失敗に気づけない）。
+    目次は対象ごとに ``.doggies/index/`` の下の 1 ファイル（#11）。ほかの名前のファイルには触らない（以前の形の目次を
+    消す処理は持たない、#20）。データ（#3501）・議事録（#3493）・作業（#3569）・ユースケース（#3351）の目次が使う。
+    書けなかったことも例外ではなく結果（``write_failed``）で返すので、呼ぶ側は必ず結果を見る（捨てると失敗に
+    気づけない）。
     """
     try:
-        return IndexWritten(_write_index(project, reldir, data, name, pattern, removed))
+        return IndexWritten(_write_index(project, reldir, data, name))
     except OSError as exc:
         winerror = getattr(exc, "winerror", None)
         return IndexWritten("write_failed", type(exc).__name__, exc.errno, winerror, os_error=True)
@@ -285,43 +276,15 @@ def write_index(
         return IndexWritten("write_failed", str(exc))
 
 
-def _write_index(
-    project: Path,
-    reldir: Path,
-    data: bytes,
-    name: str,
-    pattern: re.Pattern[str],
-    removed: Callable[[str], None],
-) -> str:
-    outcome = "unchanged"
+def _write_index(project: Path, reldir: Path, data: bytes, name: str) -> str:
     with pinned_directory(project, reldir, create=True) as (directory, dir_fd):
         current = _read_optional(directory, dir_fd, name)
-        if current != data:
-            if current is not None and not _generated(current):
-                return "refused_unmarked"
-            replace_file(directory, dir_fd, name, data)
-            outcome = "written"
-        for page in _old_pages(directory, dir_fd, pattern):
-            unlink(directory, dir_fd, page)
-            removed(page)
-            outcome = "written"
-    return outcome
-
-
-def _old_pages(directory: Path, dir_fd: int, pattern: re.Pattern[str]) -> list[str]:
-    """生成の印のある以前の続きのページ（名前が ``pattern`` に当たる物）。リンクを辿らずに読み、読めない・安全でない
-    物は数えない（``write_index`` が消し、``index_state`` が古さに数える物）。"""
-    pages = []
-    for name in sorted(os.listdir(directory)):
-        if not pattern.fullmatch(name):
-            continue
-        try:
-            found = _read_optional(directory, dir_fd, name)
-        except (OSError, JournalError):
-            continue
-        if found is not None and _generated(found):
-            pages.append(name)
-    return pages
+        if current == data:
+            return "unchanged"
+        if current is not None and not _generated(current):
+            return "refused_unmarked"
+        replace_file(directory, dir_fd, name, data)
+    return "written"
 
 
 def list_pages(
@@ -365,14 +328,12 @@ def _generated(data: bytes) -> bool:
     return is_generated(data.decode("utf-8", errors="replace"))
 
 
-def index_state(project: Path, reldir: Path, data: bytes, legacy: Path, *, empty_ok: bool) -> str:
-    """``.doggies/index/`` の目次が ``current``・``stale``（作り直せば変わる・以前の続きのページや以前の目次が
-    残っている）・``unmarked``（作り直すと変わる目次が、人が書いた物）か（議事録・データ・作業の目次、#3569・#11）。
+def index_state(project: Path, reldir: Path, data: bytes, *, empty_ok: bool) -> str:
+    """``.doggies/index/`` の目次が ``current``・``stale``（作り直せば変わる）・``unmarked``（作り直すと変わる目次が、
+    人が書いた物）か（議事録・データ・作業の目次、#3569・#11）。
 
-    ``legacy`` は以前の目次（project からの相対）。リンクを辿らずに読み、生成の印があれば ``stale``（リンクなど
-    ``remove_legacy`` が消さない物は古さに数えない）。以前の続きのページ（``ALL_INDEX_2.md``…）も、生成の印が
-    あれば ``stale``（印の無い物は patrol も消さないので、古さに数えない）。``empty_ok`` なら、目次が無いことを
-    古さに数えない（行が 1 件も無いとき）。
+    見るのは ``reldir`` の目次 1 ファイルだけ（以前の形の目次が残っていても古さに数えない、#20）。``empty_ok`` なら、
+    目次が無いことを古さに数えない（行が 1 件も無いとき）。
     """
     directory = project / reldir
     try:
@@ -383,77 +344,7 @@ def index_state(project: Path, reldir: Path, data: bytes, legacy: Path, *, empty
         return "stale"
     if current is not None and current != data:
         return "stale" if _generated(current) else "unmarked"
-    try:
-        with pinned_directory(project, reldir) as (folder, dir_fd):
-            if _old_pages(folder, dir_fd, index_page.OLD_PAGE):
-                return "stale"
-    except (OSError, SessionLockError, JournalError):
-        pass
-    try:
-        with pinned_directory(project, legacy.parent) as (folder, dir_fd):
-            found = _read_optional(folder, dir_fd, legacy.name)
-    except (OSError, SessionLockError, JournalError):
-        found = None
-    return "stale" if found is not None and _generated(found) else "current"
-
-
-#: 以前の目次を消さなかった理由の説明（印の無い物は人が書いた物なので、表示では何も言わない）。理由の名前は
-#: ``remove_legacy`` の docstring。
-LEGACY_KEPT = {
-    "unsafe_entry": "リンクか、普通のファイルではない",
-    "unsafe_folder": "フォルダをリンクを辿らずに開けなかった",
-    "unreadable": "読めなかった",
-    "remove_failed": "消せなかった",
-}
-
-
-def legacy_message(index: dict, legacy: Path) -> str | None:
-    """以前の目次を消した・残したことの、人向けの 1 行（言うことが無ければ ``None``）。"""
-    if index.get("legacy") == "removed":
-        return f"以前の目次 {legacy.as_posix()} を消しました。"
-    if (reason := index.get("legacy_reason")) in LEGACY_KEPT:
-        return f"以前の目次 {legacy.as_posix()} は{LEGACY_KEPT[reason]}ため、消さずに残しました。"
-    return None
-
-
-def remove_legacy(project: Path, legacy: Path, log: RunLog, event: str) -> tuple[str | None, str | None]:
-    """生成の印のある以前の目次 ``legacy``（project からの相対）を消す（#3493・#3569）。
-
-    ``(removed / kept / None（無い）, 残した理由)``。ログは ``{event}_legacy_removed``（``bytes``）と
-    ``{event}_legacy_kept``（``reason``）。残した・消せなかったことは、呼ぶ側で失敗に数えない。理由の名前：
-    ``unmarked``（生成の印が無い。人が書いた物）・``unsafe_entry``（リンク・ハードリンク・普通のファイルでない物。
-    辿らない）・``unsafe_folder``（フォルダをリンクを辿らずに開けなかった）・``unreadable``・``remove_failed``
-    （どちらも ``errno``・``winerror`` を残す）。
-    """
-
-    def kept(reason: str, **values: object) -> tuple[str, str]:
-        log.event_sync(f"{event}_legacy_kept", stage="patrol", level="warning", reason=reason, **values)
-        return "kept", reason
-
-    try:
-        with pinned_directory(project, legacy.parent) as (directory, dir_fd):
-            try:
-                current = _read_optional(directory, dir_fd, legacy.name)
-            except JournalError:
-                return kept("unsafe_entry")
-            except OSError as exc:
-                reason = "unsafe_entry" if exc.errno == errno.ELOOP else "unreadable"
-                return kept(reason, errno=exc.errno, winerror=getattr(exc, "winerror", None))
-            if current is None:
-                return None, None
-            if not _generated(current):
-                log.event_sync(f"{event}_legacy_kept", stage="patrol", reason="unmarked", bytes=len(current))
-                return "kept", "unmarked"
-            try:
-                unlink(directory, dir_fd, legacy.name)
-            except OSError as exc:
-                return kept("remove_failed", errno=exc.errno, winerror=getattr(exc, "winerror", None))
-    except FileNotFoundError:
-        return None, None
-    except SessionLockError:
-        return kept("unsafe_folder")
-    log.event_sync(f"{event}_legacy_removed", stage="patrol", bytes=len(current))
-    return "removed", None
+    return "current"
 
 
 def _keep(project: Path, relative: Path, name: str, data: bytes) -> None:

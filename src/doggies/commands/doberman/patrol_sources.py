@@ -102,7 +102,7 @@ def _input(target: str, name: str, top: bool, *, folder: bool) -> bool:
     if top and rules.is_file_name(name):
         return True
     if target == "minutes":
-        return name.endswith(".md") and not (top and name == "INDEX.md")
+        return name.endswith(".md")
     if target == "work":
         return not top
     return (not top and name == data_scan.TAG_NAME) or not data_scan._skipped(name, top)

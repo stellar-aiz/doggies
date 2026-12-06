@@ -233,11 +233,7 @@ VOCABULARY["data_tag_settled"] = (
     False,
 )
 # 目次 .doggies/index/data/ALL_INDEX.md（1 ファイル、bytes はその大きさ。pages は分けていたころの run だけ、#11）。
-# 以前の続きのページ ALL_INDEX_2.md…（生成の印のある物）を消したら data_index_page_removed（file に消した名前）。
-# 目次を書けた後、生成の印のある以前の目次 2_Data/INDEX.md は消し（data_index_legacy_removed）、消さなかった・
-# 消せなかったものは data_index_legacy_kept（失敗に数えない、#3569）。reason は unmarked（印が無い）・
-# unsafe_entry（リンク・ハードリンク・普通のファイルでない。辿らない）・unsafe_folder・unreadable・remove_failed
-# （どちらも errno・winerror つき）。
+# 以前の形の目次は消さず、目次とも扱わない（#20。2_Data の中にあれば普通のデータ）。
 VOCABULARY["data_index_scanned"] = ((), ("listed", "with_summary", "topics"), (), False)
 VOCABULARY["data_index_written"] = (
     ("outcome", "reason"),
@@ -245,9 +241,6 @@ VOCABULARY["data_index_written"] = (
     (),
     False,
 )
-VOCABULARY["data_index_page_removed"] = ((), (), ("file",), False)
-VOCABULARY["data_index_legacy_removed"] = ((), ("bytes",), (), False)
-VOCABULARY["data_index_legacy_kept"] = (("reason",), ("bytes", "errno", "winerror"), (), False)
 # ユースケースの目次 .doggies/index/{usecase}_INDEX.md（#3351。1 ファイル、pages は分けていたころの run だけ、#11）。
 # 名前・件数・理由だけ（説明・言葉・案内は無い）。
 # どの対象（data・minutes・work）の整備でも、その対象の目次の後に作り直す（#3572）。
@@ -255,8 +248,7 @@ VOCABULARY["data_index_legacy_kept"] = (("reason",), ("bytes", "errno", "winerro
 # （refused_unmarked・write_failed）、定義のフォルダを読めなかったのは usecase_index_settled の outcome（unreadable）。
 # 議事録・作業の整備定義が拒まれていると、その対象（target）を条件に持つ目次は変えない（outcome skipped・reason
 # target_unavailable・detail definition_rejected。失敗には数えない）。
-# 定義の消えた目次と、以前の続きのページ {usecase}_INDEX_2.md… は usecase_index_removed（reason が definition_gone・
-# page_gone）。
+# 定義の消えた目次は usecase_index_removed（reason は definition_gone）。
 VOCABULARY["usecase_definition_rejected"] = (
     ("usecase", "reason", "keyword", "location", "sha256"),
     ("bytes",),

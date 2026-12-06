@@ -7,9 +7,8 @@
   （``continues: [前]``）の作業 1 件。目次は無い。``status`` の ``sniff.work`` は未整備 9 件（うち読めない 1 件）・
   決まりに合わない値 1 件・目次が古い、を返す。作業は先月の日付なので、月のフォルダへ移せる件数（``movable``、
   #3308）も 10 件になる。議事録とデータは無い（作業の行だけが出る）
-- ``20260101_sniff-data``: ``2_Data/`` にデータ 4 件と、以前の形式（表）の ``INDEX.md``（生成の印が無いので
-  ``patrol`` は消さない、#3501）。``sniff.data`` は、まだ調べていない 4 件・目次が古い（``stale``）を返す。議事録と
-  作業は無い（データの行だけが出る）
+- ``20260101_sniff-data``: ``2_Data/`` にデータ 4 件。``sniff.data`` は、まだ調べていない 4 件・目次が古い
+  （``stale``）を返す。議事録と作業は無い（データの行だけが出る）
 - ``20260101_sniff-tidy``: 議事録・作業・データの 3 つとも整備済み（目次は ``patrol --limit 0`` で書いた最新のもの）。
   欄は出ない
 - ``20260101_sniff-one``: 先月の議事録 1 件・``TAG.md`` の無い作業 1 件・まだ調べていないデータ 1 件。3 行とも出て、
@@ -61,12 +60,6 @@ WORK_REJECTED = "20260101_sniff-work-rejected"
 WORK_FIELDS = "20260101_sniff-work-fields"
 EMPTY_FIELDS = "20260101_sniff-empty-fields"
 
-LEGACY_INDEX = """# 2_Data インデックス
-
-| ファイル | 種類 | 概要 | 受領元 | 受領日 | 備考 |
-|---|---|---|---|---|---|
-| 20261101_社内資料/売上実績.csv | 数値データ | 月次売上 | X 社 | 2026-11-01 | |
-"""
 DATA_FILES = {
     "20261101_社内資料/売上実績.csv": "事業部,月,売上高\n法人,2026-09,120\n個人,2026-09,80\n",
     "20261101_社内資料/顧客一覧.csv": "顧客,業種\nA 社,製造\nB 社,小売\n",
@@ -199,7 +192,6 @@ def seed(home: Path) -> Path:
     data = _project(home, DATA, "Sniff rows: data")
     for path, body in DATA_FILES.items():
         _write(data / "2_Data" / path, body)
-    _write(data / "2_Data/INDEX.md", LEGACY_INDEX)
 
     tidy = _project(home, TIDY, "Sniff rows: all tidy")
     _tagged_minutes(tidy, now)

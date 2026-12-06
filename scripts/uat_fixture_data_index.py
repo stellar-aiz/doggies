@@ -6,10 +6,10 @@ The data row of Doberman's "整備" section builds the tags (``2_Data/<folder>/T
 (numeric .xlsx, document .pdf, interview .md):
 
 - ``new``: no tags and no index yet.
-- ``blocks``: a block-format ``2_Data/INDEX.md`` written by the removed data-list skill. It has no generation
-  mark, so ``doberman patrol --target data`` leaves it in place (#3501 AC-11).
-- ``legacy``: the old six-column table index and the ``.data-list.log`` the removed skill left behind (both are
-  left alone and never listed).
+- ``blocks``: a block-format ``2_Data/INDEX.md`` written by the removed data-list skill. Since #20 Doberman treats
+  it as an ordinary data file (``patrol --target data`` files it like any loose file and lists its folder).
+- ``legacy``: the old six-column table index (an ordinary data file too, #20) and the ``.data-list.log`` the
+  removed skill left behind (a dot file, so never listed).
 - ``doberman``: tags with fixed values (no LLM) for a newer month of the sales sheet (same topic), a binary, a
   folder of images and a chat attachment besides the shared files, and the index ``patrol --limit 0`` writes.
   ``patrol --target data`` on it reads nothing and calls no LLM. Copying the staged file into a folder of its

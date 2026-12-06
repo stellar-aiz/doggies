@@ -31,9 +31,9 @@ def _put(path: Path, text: str) -> None:
 @pytest.mark.parametrize(
     ("target", "files", "folders"),
     [
-        ("minutes", ("meeting.md", "2026/another.md"), ()),
+        ("minutes", ("meeting.md", "2026/another.md", "INDEX.md"), ()),  # INDEX.md も議事録（#20）
         ("work", ("work/v1/output.exe", "work/_input/reference.md"), ("work", "work/v1", "work/_input")),
-        ("data", ("monthly/report.tsv", "monthly/TAG.md"), ()),
+        ("data", ("monthly/report.tsv", "monthly/TAG.md", "INDEX.md"), ()),  # INDEX.md もデータ（#20）
     ],
 )
 def test_scandir_snapshot_preserves_lstat_fingerprints(tmp_path, target, files, folders):
@@ -41,7 +41,7 @@ def test_scandir_snapshot_preserves_lstat_fingerprints(tmp_path, target, files, 
     root = project / maintenance.TARGET_DIRS[target]
     outside = tmp_path / "outside"
     _put(outside / "excluded.md", "outside")
-    for relative in (*files, ".hidden/excluded.md", ".hidden.md", "INDEX.md"):
+    for relative in (*files, ".hidden/excluded.md", ".hidden.md"):
         _put(root / relative, relative)
     if target == "work":
         for relative in ("Routine/excluded.md", "_archive/excluded.md", "work/v1/.hidden.md"):
@@ -131,6 +131,7 @@ def test_canonical_rules_and_nested_sources_are_inputs(tmp_path):
         "2_Data",
         "2_Data/folder/TAG.md",
         "2_Data/folder/wiki/INDEX.md",
+        "2_Data/INDEX.md",  # 直下の INDEX.md も普通のデータ（#20）
         rules.relative_to(tmp_path).as_posix(),
     }
 

@@ -599,28 +599,33 @@ def test_old_tags_get_the_basis_without_llm_across_runs_and_keep_the_user_edits(
     assert code == 0 and fake.prompts == [] and payload["tag"]["outcome"] == "nothing_to_do"
 
 
-def test_ac11_only_the_generated_old_index_is_removed(project, monkeypatch):
+def test_issue20_old_index_files_are_left_alone_and_index_md_is_data(project, monkeypatch):
+    """#20 AC-2・AC-3・AC-5: 生成の印のある以前の目次 ``2_Data/INDEX.md`` と続きのページは消さず、古さにも数えない。
+
+    ``INDEX.md`` は直下のほかのファイルと同じデータとして扱い、以前の目次を消すログは出ない。
+    """
     legacy = project / _DATA / "INDEX.md"
-    legacy.write_text("---\ngenerated_by: doggies doberman\nfile_count: 9\n---\n# 2_Data の目次\n", "utf-8")
+    text = "---\ngenerated_by: doggies doberman\nfile_count: 9\n---\n# 2_Data の目次\n"
+    legacy.write_text(text, "utf-8")
+    page = project / _INDEX_DIR / "ALL_INDEX_2.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("---\ngenerated_by: doggies doberman\npage: 2\n---\n\n- 2_Data/古い/\n", encoding="utf-8")
     code, payload = _patrol(project, _Fake(), monkeypatch)
-    assert code == 0 and not legacy.exists() and payload["index"]["legacy"] == "removed"
-    assert any(e["event"] == "data_index_legacy_removed" for e in _events(project))
-    legacy.write_text("# 人が書いた一覧\n", encoding="utf-8")
-    code, payload = _patrol(project, _Fake(), monkeypatch)
-    assert code == 0 and legacy.read_text(encoding="utf-8") == "# 人が書いた一覧\n"
-    assert payload["index"]["legacy"] == "kept"
-    kept = next(e["payload"] for e in _events(project) if e["event"] == "data_index_legacy_kept")
-    assert kept | {"reason": "unmarked"} == kept
+    assert code == 0 and payload["index"]["outcome"] == "written" and "legacy" not in payload["index"]
+    assert page.read_text(encoding="utf-8").endswith("- 2_Data/古い/\n")
+    assert not [e for e in _events(project) if "legacy" in e["event"] or e["event"].endswith("_page_removed")]
+    # 直置きのファイルと同じく、その日の資料のフォルダへしまわれ（消えない）、そのフォルダが目次に載る
+    (moved,) = [item for item in payload["bury"]["moved"] if item["from"] == "INDEX.md"]
+    assert (project / _DATA / moved["to"]).read_text(encoding="utf-8") == text
+    folder = moved["to"].rsplit("/", 1)[0] + "/"
+    assert f"- 2_Data/{folder}" in [line.split(" | ")[0] for line in _index_lines(project)]
+    assert _sniff(project)[0]["index"] == "current"
 
 
-def test_ac9_a_deleted_folder_leaves_the_index_and_old_pages_are_removed(project, monkeypatch):
-    """#11 AC-4: 生成の印のある以前の続きのページは消え、目次は 1 ファイルだけになる。"""
+def test_ac9_a_deleted_folder_leaves_the_index(project, monkeypatch):
+    """#11 AC-4: 消えたフォルダは目次から外れ、目次は 1 ファイルのまま。"""
     _patrol(project, _Fake(), monkeypatch)
     assert len(_index_lines(project)) == 6
-    for number in (2, 3):
-        (project / _INDEX_DIR / f"ALL_INDEX_{number}.md").write_text(
-            f"---\ngenerated_by: doggies doberman\npage: {number}\n---\n\n- 2_Data/古い/\n", encoding="utf-8"
-        )
     for folder in (_OLD, _NEW, _HEARING, _OTHER):
         for path in (project / _DATA / folder).iterdir():
             path.unlink()
@@ -629,8 +634,6 @@ def test_ac9_a_deleted_folder_leaves_the_index_and_old_pages_are_removed(project
     assert code == 0
     assert [line.split(" | ")[0] for line in _index_lines(project)] == [f"- 2_Data/{f}" for f in (_CHAT, _PHOTOS)]
     assert sorted(p.name for p in (project / _INDEX_DIR).iterdir()) == ["ALL_INDEX.md"]
-    removed = [e["payload"]["file"] for e in _events(project) if e["event"] == "data_index_page_removed"]
-    assert removed == [f".doggies/index/data/ALL_INDEX_{n}.md" for n in (2, 3)]
 
 
 def test_ac1_many_folders_go_into_one_index(project, monkeypatch):

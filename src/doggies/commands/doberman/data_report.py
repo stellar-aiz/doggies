@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from rich.console import Console
 
-from doggies.commands.doberman import bury, data_scan, records
-from doggies.commands.doberman.data_scan import DATA_RELDIR, LEGACY_INDEX
+from doggies.commands.doberman import bury, data_scan
+from doggies.commands.doberman.data_scan import DATA_RELDIR
 from doggies.commands.doberman.data_tags import _why
 from doggies.domain.doberman import data_tag
 
@@ -55,8 +55,6 @@ def print_result(result: dict, console: Console, errors: Console) -> None:
     }
     failed = index["outcome"] in ("write_failed", "refused_unmarked")
     (errors if failed else console).print(messages[index["outcome"]])
-    if message := records.legacy_message(index, DATA_RELDIR / LEGACY_INDEX):
-        console.print(message)
 
 
 def _print_tag(tag: dict, console: Console, errors: Console) -> None:

@@ -130,13 +130,13 @@ describe("整備の欄（#3208）", () => {
       ],
     }, {}, {
       moved: [{ kind: "file", from: "20261005_1000_a.md", to: "202610/20261005_1000_a.md" }],
-      kept: [{ path: "INDEX.md", reason: "index" }, { path: "メモ.md", reason: "undated" }],
+      kept: [{ path: ".隠し.md", reason: "hidden" }, { path: "メモ.md", reason: "undated" }],
       failed: [{ kind: "file", from: "20261012_1000_b.md", to: "202610/20261012_1000_b.md", reason: "PermissionError" }],
     })))
     expect(screen.getByText("月別フォルダへ移動: 1 件")).toBeTruthy()
     expect(screen.getByText("動かさなかった議事録: 1 件")).toBeTruthy()
     expect(screen.getByText("メモ.md（ファイル名に日付がありません）")).toBeTruthy()
-    expect(screen.queryByText(/^INDEX\.md（/)).toBeNull()
+    expect(screen.queryByText(/^\.隠し\.md（/)).toBeNull()
     expect(screen.getByText("移動できなかった議事録: 1 件（元の場所に残っています）")).toBeTruthy()
     expect(screen.getByText("20261012_1000_b.md（PermissionError）")).toBeTruthy()
     expect(screen.getByText("メタデータを補完: 1 件（処理 3 件）")).toBeTruthy()
@@ -675,17 +675,17 @@ describe("作業の移動（#3308）", () => {
         { path: "Routine", reason: "routine_definitions" },
         { path: "雑多な資料", reason: "undated" },
         { path: "_下書き", reason: "reserved_name" },
-        { path: "INDEX.md", reason: "index" },
+        { path: "MAINTENANCE.md", reason: "maintenance_file" },
       ],
       failed: [{ kind: "work", from: "20261005_0900_同期", to: "202610/20261005_0900_同期", reason: "PermissionError" }],
     })))
     expect(screen.getByText("月・年のフォルダへ移動: 2 件")).toBeTruthy()
-    // ルーチンの定義の置き場（3_Work/Routine/、#3380）は、目次と同じく 1 件ずつは出さない
+    // ルーチンの定義の置き場（3_Work/Routine/、#3380）は、MAINTENANCE.md と同じく 1 件ずつは出さない
     expect(screen.getByText("動かさなかった作業: 2 件")).toBeTruthy()
     expect(screen.getByText("雑多な資料（ファイル名に日付がありません）")).toBeTruthy()
     expect(screen.queryByText(/^Routine（/)).toBeNull()
     expect(screen.getByText("_下書き（_ で始まる名前です）")).toBeTruthy()
-    expect(screen.queryByText(/INDEX.md（/)).toBeNull()
+    expect(screen.queryByText(/MAINTENANCE.md（/)).toBeNull()
     expect(screen.getByText("移動できなかった作業: 1 件（元の場所に残っています）")).toBeTruthy()
     expect(screen.getByText("目次を更新しました")).toBeTruthy()
   })

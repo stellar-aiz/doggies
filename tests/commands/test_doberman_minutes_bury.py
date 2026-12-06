@@ -182,7 +182,7 @@ def test_pdf_failure_puts_the_minutes_back(tmp_path, monkeypatch):
     assert failed | {"reason": "PermissionError", "rollback": "ok", "errno": 13} == failed
 
 
-def test_ac5_undated_index_and_user_folders_stay(tmp_path, monkeypatch):
+def test_ac5_undated_files_and_user_folders_stay(tmp_path, monkeypatch):
     _today(monkeypatch, date(2026, 11, 14))
     _write(tmp_path, "メモ.md")
     _write(tmp_path, "INDEX.md", f"---\ngenerated_by: {MARK}\n---\n")
@@ -191,10 +191,10 @@ def test_ac5_undated_index_and_user_folders_stay(tmp_path, monkeypatch):
     before = _tree(tmp_path)
     code, payload = _patrol(tmp_path)
     assert code == 0
-    # 移動の段は以前の目次を動かさず（index）、目次の段が生成の印を見て消す（#3493）
-    assert _tree(tmp_path) == [path for path in before if path != "INDEX.md"]
-    assert payload["index"]["legacy"] == "removed"
-    assert _kept(payload) == {"メモ.md": "undated", "INDEX.md": "index", "メモ": "user_folder", ".隠し.md": "hidden"}
+    # 以前の目次 INDEX.md も、日付の無いほかの議事録と同じに扱う。消しもしない（#20）
+    assert _tree(tmp_path) == before
+    assert "legacy" not in payload["index"]
+    assert _kept(payload) == {"メモ.md": "undated", "INDEX.md": "undated", "メモ": "user_folder", ".隠し.md": "hidden"}
 
 
 def test_ac6_existing_destination_is_not_overwritten_and_logged(tmp_path, monkeypatch):
@@ -417,7 +417,6 @@ def test_human_output_explains_reasons_and_summarizes(tmp_path, monkeypatch):
     _write(tmp_path, "メモ.md")
     _write(tmp_path, "メモ/20261001_0900_置いた.md")
     _write(tmp_path, "20270301_0900_来月.md")
-    _write(tmp_path, "INDEX.md", f"---\ngenerated_by: {MARK}\n---\n")
     long_name = "20261120_1000_" + "とても長い会議の名前" * 4 + ".md"  # 1 行が 80 桁を超える（Windows のパス長の内側）
     _write(tmp_path, long_name)
     output = _human(tmp_path)
@@ -429,8 +428,8 @@ def test_human_output_explains_reasons_and_summarizes(tmp_path, monkeypatch):
     assert "動かしませんでした: メモ.md（ファイル名に日付がありません）" in lines
     assert "動かしませんでした: メモ（月別フォルダではありません）" in lines
     assert "動かしませんでした: 20270301_0900_来月.md（日付が今月より後です）" in lines
-    # 目次と当月分は 1 件ずつ出さない（--json と RunLog には残る）
-    assert "動かしませんでした: INDEX.md" not in output and "20270110_0900_今月.md" not in output
+    # 当月分は 1 件ずつ出さない（--json と RunLog には残る）
+    assert "20270110_0900_今月.md" not in output
     assert "移動 3 件、動かさなかったもの 3 件（今月分 1 件はそのまま）。" in lines
 
 

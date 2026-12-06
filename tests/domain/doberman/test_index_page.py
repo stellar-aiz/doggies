@@ -1,21 +1,11 @@
-"""``.doggies/index/`` の目次の名前と以前の続きのページ（#11）、1 行を上限に収める列の切り方（``fit``、#3569）。"""
+"""``.doggies/index/`` の目次の名前（#11）と、1 行を上限に収める列の切り方（``fit``、#3569）。"""
 
 from __future__ import annotations
 
 from doggies.domain.doberman import data_index, minutes_index, work_index
-from doggies.domain.doberman.index_page import MAX_LINE_BYTES, NAME, OLD_PAGE, READ_BY_SEARCH, fit
+from doggies.domain.doberman.index_page import MAX_LINE_BYTES, READ_BY_SEARCH, fit
 
 _MARK = "…（略）"
-
-
-def test_old_page_matches_only_the_old_continued_pages_not_the_index():
-    """目次そのもの（``NAME``）と、消すための以前の続きのページ（``OLD_PAGE``）を分ける（#11）。"""
-    assert OLD_PAGE.fullmatch(NAME) is None
-    for number in (2, 10):
-        match = OLD_PAGE.fullmatch(f"ALL_INDEX_{number}.md")
-        assert match is not None and int(match[1]) == number
-    for name in ("ALL_INDEX_.md", "ALL_INDEX_x.md", "all_index.md", "ALL_INDEX.md.bak", "data_INDEX.md", "INDEX.md"):
-        assert OLD_PAGE.fullmatch(name) is None
 
 
 def test_fit_keeps_a_short_line_as_it_is():
