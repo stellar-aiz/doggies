@@ -5,7 +5,7 @@
 
 1. PC に登録されたフルネーム（macOS / Linux は ``pw_gecos``、Windows は ``GetUserNameExW`` の表示名）
 2. ログイン ID（``getpass.getuser()``）
-3. どちらも使えなければ既定名（``Shepherd - Stellar AIz``。#3665 より前と同じ）
+3. どちらも使えなければ既定名（``Shepherd``）
 
 会議ごとの名前の規則は参加処理のクラス（``browser.py`` の ``*Session.name_part``）が持つ。たとえば Teams は
 参加者名に英数字と一部の記号しか許さない（#1965）ので、名前の部分だけを先にその規則で削り、何も残らなければ

@@ -532,7 +532,7 @@ class TestTeamsDisplayName:
         """既定の表示名は Teams の規則をそのまま満たす（正規化で変わらない）。 # [LOGIC]"""
         from doggies.commands.shepherd.browser import _DEFAULT_DISPLAY_NAME, teams_display_name
 
-        assert _DEFAULT_DISPLAY_NAME == "Shepherd - Stellar AIz"
+        assert _DEFAULT_DISPLAY_NAME == "Shepherd"
         assert teams_display_name(_DEFAULT_DISPLAY_NAME) == _DEFAULT_DISPLAY_NAME
 
     def test_legacy_default_is_sanitized(self):

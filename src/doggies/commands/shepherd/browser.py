@@ -91,7 +91,7 @@ _CONSENT_MESSAGE = "Shepherd (ステラアイズ) が入室しました。会議
 # 課し、違反すると prejoin の参加ボタンが disabled のまま enable されない（#1965 で旧既定
 # ``Shepherd (ステラアイズ)`` が括弧と日本語で拒否され 4 run 全滅）。既定値は全プロバイダで
 # この規則を満たす ASCII に揃える。
-_DEFAULT_DISPLAY_NAME = "Shepherd - Stellar AIz"
+_DEFAULT_DISPLAY_NAME = "Shepherd"
 _TEAMS_DISPLAY_NAME_DISALLOWED = re.compile(r"[^A-Za-z0-9 \-'._@]")
 # 参加ボタンが enable になるまでの上限。表示名検証エラー等で永久に enable されないケースを
 # Playwright 既定の 30s click timeout（bare TimeoutError）に飲ませず、理由付きで打ち切る (#1965)。
