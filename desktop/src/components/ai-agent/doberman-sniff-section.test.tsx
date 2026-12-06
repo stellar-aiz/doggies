@@ -1108,7 +1108,7 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
 })
 
 // 目次を開く（#3608）。場所と枚数は sniff --json の indexes（CLI が正本）をそのまま使う。
-const MINUTES_INDEX = ".doggies/index/minutes/ALL_INDEX.md"
+const MINUTES_ALL_INDEX = ".doggies/index/minutes/ALL_INDEX.md"
 const WORK_INDEX = ".doggies/index/work/ALL_INDEX.md"
 const DATA_INDEX = ".doggies/index/data/ALL_INDEX.md"
 const tidyWork = workCounts({ incomplete: 0, broken: 0, invalid: 0, index: "current" })
@@ -1121,9 +1121,9 @@ const withPages = (minutes: string[], work: string[], data: string[]): DobermanM
 
 describe("目次を開く（#3608）", () => {
   it("AC-1: 目次があれば、整備をしていなくても 3 つの対象の行に「目次を開く」があり、押すと目次を表示専用で開く", async () => {
-    mock.status = withPages([MINUTES_INDEX], [WORK_INDEX], [DATA_INDEX])
+    mock.status = withPages([MINUTES_ALL_INDEX], [WORK_INDEX], [DATA_INDEX])
     mount()
-    for (const [label, path] of [["議事録", MINUTES_INDEX], ["作業", WORK_INDEX], ["データ", DATA_INDEX]]) {
+    for (const [label, path] of [["議事録", MINUTES_ALL_INDEX], ["作業", WORK_INDEX], ["データ", DATA_INDEX]]) {
       const row = await screen.findByRole("listitem", { name: label })
       expect(within(row).queryByRole("button", { name: "整備する" })).toBeNull()
       fireEvent.click(within(row).getByRole("button", { name: "目次を開く" }))
@@ -1137,14 +1137,14 @@ describe("目次を開く（#3608）", () => {
     render(<WorkspaceFocusProvider><DobermanChatProvider><Arrive /><Harness /></DobermanChatProvider></WorkspaceFocusProvider>)
     expect(await screen.findByText("自動で整備しています")).toBeTruthy()
     expect(screen.queryByRole("button", { name: "目次を開く" })).toBeNull()
-    mock.status = withPages([MINUTES_INDEX], [WORK_INDEX], [DATA_INDEX])
+    mock.status = withPages([MINUTES_ALL_INDEX], [WORK_INDEX], [DATA_INDEX])
     await act(async () => { mock.autoPatrols[0].onClose() })
     await waitFor(() => expect(screen.getAllByRole("button", { name: "目次を開く" })).toHaveLength(3))
     expect(mock.runs).toEqual([])
   })
 
   it("AC-3: 目次が無い対象には「目次を開く」を出さない（未整備で行があっても）", async () => {
-    mock.status = { ...withPages([MINUTES_INDEX], [], []), sniff: { minutes: tidyMinutes, work: workCounts(), data: tidyData } }
+    mock.status = { ...withPages([MINUTES_ALL_INDEX], [], []), sniff: { minutes: tidyMinutes, work: workCounts(), data: tidyData } }
     mount()
     const work = await screen.findByRole("listitem", { name: "作業" })
     expect(within(work).queryByRole("button", { name: "目次を開く" })).toBeNull()
@@ -1169,11 +1169,11 @@ describe("目次を開く（#3608）", () => {
   })
 
   it("AC-4: 目次は対象ごとに 1 ファイル（#11）。ボタン 1 つで開ける", async () => {
-    mock.status = withPages([MINUTES_INDEX], [], [])
+    mock.status = withPages([MINUTES_ALL_INDEX], [], [])
     mount()
     const row = await screen.findByRole("listitem", { name: "議事録" })
     fireEvent.click(within(row).getByRole("button", { name: "目次を開く" }))
-    expect(screen.getByRole("dialog", { name: MINUTES_INDEX })).toBeTruthy()
+    expect(screen.getByRole("dialog", { name: MINUTES_ALL_INDEX })).toBeTruthy()
   })
 
   it("AC-5: 探し方ごとの目次があれば同じ欄から開ける（1 つにつき 1 ファイル、#11）", async () => {
@@ -1199,7 +1199,7 @@ describe("目次を開く（#3608）", () => {
 
   it("英語の表示: 目次を開くボタンと探し方ごとの目次の見出しを英語で出す", async () => {
     applyLanguage("en")
-    mock.status = { ...withPages([MINUTES_INDEX], [], []), indexes: [{ target: "minutes", pages: [MINUTES_INDEX] }, { name: "cost", pages: [".doggies/index/cost_INDEX.md"] }] }
+    mock.status = { ...withPages([MINUTES_ALL_INDEX], [], []), indexes: [{ target: "minutes", pages: [MINUTES_ALL_INDEX] }, { name: "cost", pages: [".doggies/index/cost_INDEX.md"] }] }
     mount()
     expect(await screen.findByRole("button", { name: "Open index" })).toBeTruthy()
     expect(screen.getByText("Indexes by search pattern")).toBeTruthy()
