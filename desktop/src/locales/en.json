@@ -816,6 +816,7 @@
   "最後に使った日時が分からないため": "When it was last used is unknown",
   "会話用フォルダの置き場を確かめられなかったため": "Could not check where conversation folders are kept",
   "アクセスが拒否されたため（同期中、またはほかのアプリで使用中の可能性があります）": "Access was denied (the folder may be syncing or in use by another app)",
+  "ほかのアプリが使用中のため": "In use by another app",
   "OS のエラーで消せなかったため": "Could not be deleted because of an OS error",
   "会話 {{dog}} · 最後に使った日時 {{date}}": "Conversation {{dog}} · last used {{date}}",
   "実行ログ {{dog}} · {{date}}": "Run log {{dog}} · {{date}}",

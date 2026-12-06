@@ -63,6 +63,7 @@ RunLog の summary も failed にする。消せた分は消したまま（#3256
 from __future__ import annotations
 
 import contextvars
+import errno as errno_module
 import json
 import os
 import re
@@ -146,6 +147,38 @@ _UNITS: tuple[tuple[str, tuple[int, ...]], ...] = (("sessions", (1, 2, 3)), ("lo
 
 class GroomError(RuntimeError):
     """削除の途中で安全則に触れた（理由名を持つ）。"""
+
+
+#: OS の番号 → 理由名。winerror 5 はアクセス拒否、32・33 はほかのプロセスが開いている・ロックしている。
+_ACCESS_DENIED = ({5}, {errno_module.EACCES, errno_module.EPERM})
+_IN_USE = {32, 33}
+
+
+class GroomDeleteFailed(GroomError):
+    """OS が削除を拒んだ。理由名（``access_denied`` / ``in_use`` / ``os_error``）と、落ちた段階・パス・番号を持つ。"""
+
+    def __init__(self, stage: str, path: Path, cause: OSError) -> None:
+        winerror = getattr(cause, "winerror", None)
+        if winerror in _IN_USE:
+            reason = "in_use"
+        elif winerror in _ACCESS_DENIED[0] or cause.errno in _ACCESS_DENIED[1]:
+            reason = "access_denied"
+        else:
+            reason = "os_error"
+        super().__init__(reason)
+        self.stage, self.path, self.cause = stage, path, cause
+
+    def fields(self, root: Path) -> dict:
+        """失敗の記録に足す欄。パスは ``root`` からの相対（外なら名前だけ）。"""
+        try:
+            entry = self.path.relative_to(root).as_posix()
+        except ValueError:
+            entry = self.path.name
+        found = {"stage": self.stage, "entry": entry, "error": type(self.cause).__name__}
+        for name in ("errno", "winerror"):
+            if getattr(self.cause, name, None) is not None:
+                found[name] = getattr(self.cause, name)
+        return found
 
 
 class _SessionTmpUnavailable(GroomError):
@@ -655,12 +688,11 @@ def _clear_read_only(path: Path, info: os.stat_result) -> None:
 
 
 def _staged(stage: str, path: Path, action: Callable[[], None]) -> None:
-    """``action`` の OSError に、どの段階のどのパスで落ちたかを添えて投げ直す（記録は ``_failure_fields`` が読む）。"""
+    """``action`` の OSError を、どの段階のどのパスで落ちたかを持つ ``GroomDeleteFailed`` にして投げる。"""
     try:
         action()
     except OSError as exc:
-        exc.groom_stage, exc.groom_path = stage, path  # type: ignore[attr-defined]
-        raise
+        raise GroomDeleteFailed(stage, path, exc) from exc
 
 
 def _remove_windows_tree(project: Path, relative: Path) -> None:
@@ -739,8 +771,7 @@ def _apply_conversation(project: Path, item: dict, now: datetime) -> tuple[str, 
     except (_SessionTmpUnavailable, click.ClickException):
         return "kept", {**entry, "reason": "session_tmp_unavailable"}
     except (OSError, ValueError, RuntimeError) as exc:
-        fields = _failure_fields(exc, Path(long_path(parent)))
-        return "failed", {**entry, "path": path, "reason": _failure_reason(exc), **fields}
+        return _failed(entry, path, exc, Path(long_path(parent)))
     return "deleted", {**entry, "path": path, "size_bytes": size}
 
 
@@ -751,21 +782,10 @@ def _failure_reason(exc: BaseException) -> str:
     return type(exc).__name__
 
 
-def _failure_fields(exc: BaseException, project: Path) -> dict:
-    """失敗の記録に足す、OS の番号（``errno`` / ``winerror``）と、どの段階のどのパスで落ちたか。"""
-    fields: dict = {}
-    for name in ("errno", "winerror"):
-        if getattr(exc, name, None) is not None:
-            fields[name] = getattr(exc, name)
-    stage, failed_at = getattr(exc, "groom_stage", None), getattr(exc, "groom_path", None)
-    if stage is not None and failed_at is not None:
-        fields["stage"] = stage
-        failed_at = Path(failed_at)
-        try:
-            fields["entry"] = failed_at.relative_to(project).as_posix()
-        except ValueError:
-            fields["entry"] = failed_at.name
-    return fields
+def _failed(entry: dict, path: str, exc: BaseException, root: Path) -> tuple[str, dict]:
+    """失敗の記録。OS が拒んだときは、段階・パス・OS の番号・元の型名を足す。"""
+    extra = exc.fields(root) if isinstance(exc, GroomDeleteFailed) else {}
+    return "failed", {**entry, "path": path, "reason": _failure_reason(exc), **extra}
 
 
 def _apply_one(project: Path, item: dict, now: datetime, current: tuple[str, str]) -> tuple[str, dict]:
@@ -798,7 +818,7 @@ def _apply_one(project: Path, item: dict, now: datetime, current: tuple[str, str
     except session_lock.SessionBusy:
         return "kept", {**entry, "reason": "session_busy"}
     except (OSError, ValueError, RuntimeError) as exc:
-        return "failed", {**entry, "path": path, "reason": _failure_reason(exc), **_failure_fields(exc, project)}
+        return _failed(entry, path, exc, project)
     return "deleted", {**entry, "path": path, "size_bytes": size}
 
 

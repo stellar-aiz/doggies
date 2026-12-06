@@ -167,7 +167,7 @@ describe("確認と実行（#3209 AC-3 / AC-4 / AC-5）", () => {
   it("条件が崩れて消さなかったものは理由つきで、消せなかったものはエラーとして出す", async () => {
     applyMock.mockResolvedValue({
       deleted: [], kept: [{ id: AUDIO.id, rule: 3, reason: "minutes_missing" }],
-      failed: [{ id: ONSITE.id, rule: 1, path: ONSITE.path, reason: "PermissionError" }], freed_bytes: 0,
+      failed: [{ id: ONSITE.id, rule: 1, path: ONSITE.path, reason: "access_denied" }], freed_bytes: 0,
     })
     const u = await mount()
     await u.click(pick(AUDIO))

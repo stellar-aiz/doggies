@@ -964,17 +964,27 @@ def test_read_only_transcription_folder_is_removed(tmp_path):
     assert not report["failed"] and not folder.exists()
 
 
-def test_failure_fields_carry_stage_entry_and_os_numbers(tmp_path):
-    """#39 AC-4: 失敗の記録に、OS の番号と、どの段階のどのパスで落ちたかが残る（OS を問わない部分）。"""
-    target = tmp_path / "a" / "b"
-    exc = PermissionError(13, "denied")
-    exc.winerror = 5  # type: ignore[attr-defined]
-    with pytest.raises(PermissionError) as raised:
-        groom._staged("rmdir", target, lambda: (_ for _ in ()).throw(exc))
-    assert groom._failure_fields(raised.value, tmp_path) == {
-        "errno": 13,
-        "winerror": 5,
-        "stage": "rmdir",
-        "entry": "a/b",
-    }
-    assert groom._failure_fields(ValueError("x"), tmp_path) == {}
+@pytest.mark.parametrize(
+    ("number", "reason"),
+    [
+        ({"errno": 13, "winerror": 5}, "access_denied"),
+        ({"errno": 13, "winerror": 32}, "in_use"),
+        ({"errno": 5}, "os_error"),
+    ],
+)
+def test_os_refusal_becomes_a_named_reason_with_stage_entry_and_numbers(tmp_path, number, reason):
+    """#39 AC-4 / AC-6: OS の拒否は理由名になり、段階・パス・OS の番号・元の型名が記録に残る（OS を問わない部分）。"""
+    exc = PermissionError(number["errno"], "denied")
+    if "winerror" in number:
+        exc.winerror = number["winerror"]  # type: ignore[attr-defined]
+    with pytest.raises(groom.GroomDeleteFailed) as raised:
+        groom._staged("rmdir", tmp_path / "a" / "b", lambda: (_ for _ in ()).throw(exc))
+    outcome, record = groom._failed({"id": "i", "rule": 4}, "p", raised.value, tmp_path)
+    assert (outcome, record["reason"], record["stage"], record["entry"], record["error"]) == (
+        "failed",
+        reason,
+        "rmdir",
+        "a/b",
+        "PermissionError",
+    )
+    assert {k: record[k] for k in ("errno", "winerror") if k in record} == number

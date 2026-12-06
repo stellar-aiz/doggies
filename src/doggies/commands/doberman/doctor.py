@@ -293,10 +293,9 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     "groom_planned": ((), ("candidates", "total_bytes"), (), False),
     "groom_deleted": (("id", "session", "dog", "run", "conversation"), ("rule", "size_bytes"), ("path",), False),
     "groom_kept": (("id", "reason", "dog", "conversation"), ("rule",), (), False),
-    # 失敗の段階（stage: chmod / unlink / rmdir）と、落ちたパス（entry）、OS の番号（errno / winerror）。
-    # OneDrive / SharePoint の同期フォルダでは winerror 5（アクセス拒否）・32（ほかが使用中）が多い（#39）。
+    # 失敗の段階・パス（entry）・OS の番号・元の型名（error）。reason は access_denied / in_use / os_error（#39）。
     "groom_delete_failed": (
-        ("id", "reason", "session", "dog", "run", "conversation", "stage"),
+        ("id", "reason", "session", "dog", "run", "conversation", "stage", "error"),
         ("rule", "errno", "winerror"),
         ("path", "entry"),
         True,
