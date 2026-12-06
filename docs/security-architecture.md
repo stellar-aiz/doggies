@@ -11,8 +11,8 @@ kind: guide
 1. **doggies は利用者の PC 上だけで動く。ステラアイズが運用するサーバは経路上に存在しない。** バックエンドサーバ・テレメトリ・自動更新の問い合わせは実装されていない。
 2. **成果物は OneDrive / Box 等のローカル同期フォルダに置かれる。** doggies は通常のローカルファイルとして読み書きするだけで、同期・権限管理・監査は貴社が既に審査済みの同期クライアントとテナントが担う。
 3. **外部通信は LLM プロバイダ（Anthropic / OpenAI）が中心で、認証は利用者自身の資格情報を使う。** ステラアイズが API を仲介・代理することはない。OpenAI 経路は `OPENAI_BASE_URL` で社内プロキシへ向けられる。
-4. **エージェントのファイルアクセスは OS ネイティブの sandbox で作業プロジェクトに閉じ込められる（macOS / Linux）。** 同じ同期フォルダに並ぶ他クライアントのフォルダ、`~/` 全体、資格情報ディレクトリは読み取り不可。**Windows は tool 層のゲートによる制限**で、OS レベルの隔離ではない（§4）。
-5. **子へ渡す資格情報は、選択した接続先の LLM 認証に限る。** 子プロセスの環境変数は allowlist で構成し、Slack / GitHub / AWS 等のトークンは構造的に届かない（§4）。
+4. **エージェントのファイルアクセスは OS ネイティブの sandbox で作業プロジェクトに閉じ込められる（macOS / Linux）。** 同じ同期フォルダに並ぶ他クライアントのフォルダ、`~/` 全体、資格情報ディレクトリは読み取り不可。**Windows は tool 層のゲートによる制限**で、OS レベルの隔離ではない。Windows の Codex は自前の sandbox を使わず、利用者本人の権限で動く（§4）。
+5. **子へ渡す資格情報は、選択した接続先の LLM 認証に限る。** 子プロセスの環境変数は allowlist で構成し、Slack / GitHub / AWS 等のトークンは環境変数としては構造的に届かない。macOS / Linux では資格情報のディレクトリも読めない。Windows ではシェルや任意コードからファイル経由で読みうる（§4）。
 
 ## 1. 実行構成
 
@@ -80,7 +80,7 @@ doggies はプロジェクトを「ローカルのディレクトリパス」と
 | doggies plugin の本体 | `~/.doggies/plugins/`（host だけ。どの犬の隔離にも開けない。#2502） |
 | LLM CLI のセッション状態 | 実行ごとのセッション用一時ディレクトリ（`$CLAUDE_CONFIG_DIR` を差し替える。#987） |
 
-**機密値は同期フォルダへ書き出さない。** 設定はプロジェクト / 組織 / 利用者の 3 層で解決される。秘密の項目（通知の connector の token 等）は connector の宣言で組織層に固定され、同期されるプロジェクト層へは `--force` でも書けない（`src/doggies/commands/project_settings.py` の secret ガード、#1318・#2495）。API キーの正本は利用者層（`~/.config/`）か OS のセキュアストレージに置かれる。
+**機密値は同期フォルダへ書き出さない。** 設定はプロジェクト / 組織 / 利用者の 3 層で解決される。秘密の項目（通知の connector の token 等）は connector の宣言で組織層に固定され、同期されるプロジェクト層へは `--force` でも書けない（`src/doggies/commands/project_settings.py` の secret ガード、#1318・#2495）。API キーの正本は利用者層（`~/.doggies/config/`）か OS のセキュアストレージに置かれる。
 
 Desktopは資格情報の読取とprocess cacheをRust hostに集約する。rendererは値をReact state、localStorage、ファイルへ保持せず、犬の起動時に型付きcapabilityを宣言するだけである。資格情報なしが既定で、Claude認証は型付きcapabilityとして必要な子プロセスにだけ渡す。applogにはkey名・要求元・native read/cache hit・結果だけを残し、値・長さ・prefixは記録しない（#2181）。
 
@@ -113,7 +113,7 @@ Windows の Codex にはファイルアクセスを強制する檻がなく、�
 
 plugin の host 道具（`doggies tool <plugin>:<name>`）を檻の中の犬が turn の途中で呼べるのは、利用者が `doggies project tool allow` で事前に許可した `(project, 道具, 引数の先頭)` の組だけである（`~/.doggies/config/tool_grants.json`。LLM は書けない）。turn の途中では承認を聞く相手が無いため、名前だけの許可は作らず、引数の先頭で縛る（#2451、#2421 意思決定 15）。台帳に書く口（`project tool allow` / `project bind approve`）と host で道具を直接動かす口（`doggies tool <plugin>:<name>`）の承認は、端末の y か、呼び手が確認済みを宣言する `--yes` のどちらかだけで、どちらも無ければ書かない・動かさない（#2659。desktop はダイアログの後に `--yes` を付けて spawn する）。檻の中からは `--yes` でも `host_only` で拒み、台帳そのものも檻に開けない。 依頼と答えのやり取りに使う session tmp は LLM が書ける場所なので、host はそこで symlink を辿らず（`O_NOFOLLOW` / `dir_fd`）・既存の名前に上書きせず、道具そのものは host 自身の一時 dir で動かす（判定に使った引数と道具に渡す引数が同じ物であることを、LLM が書ける file に依存させない）。
 
-bind の実体（plugin の道具が置く開発 repo の clone）は `~/.doggies/repos/{provider}/{org}/{repo}` に限り、**OneDrive / SharePoint / Box 等の同期フォルダの外に置く**（#2421 意思決定 2・8）。project の資料は同期フォルダにあってよいが、git の repo を同期フォルダに置くと同名ファイルの大量発生や `.git` の破損が起きるので、clone を project の中や同期対象の場所に作る形は採らない（旧方式 `{project}/.doggies/repos/` は廃止済み）。git の管理ファイル（bare の `.git`）はさらに外の `~/.config/doggies/softwaredev/gitdirs/` にあり、檻のどの read root にも入らない（#2421 意思決定 16）。
+bind の実体（plugin の道具が置く開発 repo の clone）は `~/.doggies/repos/{provider}/{org}/{repo}` に限り、**OneDrive / SharePoint / Box 等の同期フォルダの外に置く**（#2421 意思決定 2・8）。project の資料は同期フォルダにあってよいが、git の repo を同期フォルダに置くと同名ファイルの大量発生や `.git` の破損が起きるので、clone を project の中や同期対象の場所に作る形は採らない（旧方式 `{project}/.doggies/repos/` は廃止済み）。
 
 bind は **設定ファイルに書いてあるだけでは開かない**。project の `settings.json` は LLM が書けるので、そこにあるのは提案で、承認は LLM が書けない `~/.doggies/config/binds.json` に project ごとに記録される（`services/bind_consent`）。開くのは「提案にあり、かつ承認があり、かつ縛り（`~/.doggies/repos/` 配下で root そのものでない・他の bind と親子で重ならない・symlink で外へ抜けない・実在する）を毎 turn 通った」フォルダだけで、settings から消えれば閉じる。bind の中の秘密ファイル（`.env` や鍵）は名前では隠さない。承認画面が「配下の秘密も含めて読み書きできる」と明記するので、**bind の中に秘密を置かない**ことが利用者の約束になる（#2442 意思決定 1）。
 
@@ -126,7 +126,7 @@ macOS / Linux の confined な犬では、「A 社の作業中に B 社のフォ
 
 ### 環境変数と資格情報
 
-sandbox 内の子プロセスは host の環境変数を継承しない。渡すのは allowlist（`PASSTHROUGH_ENV`）にある名前だけで、①プロセス起動の前提（`PATH` / `HOME` 等）②LLM 認証（`ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` / `OPENAI_API_KEY` / `OPENAI_BASE_URL`）③locale ④プロキシと TLS 証明書（`HTTPS_PROXY` / `SSL_CERT_FILE` 等）に限る。**Slack / GitHub / AWS のトークンは構造的に子へ届かない**（`EGRESS_CREDENTIAL_ENV` との積が空であることをテストが固定する。#1598）。Slack 投稿（Slack connector。#2495）や GitHub Issue 起票は sandbox の外の host 側が行う。落とした環境変数の名前は実行ログに残す（値は残さない）。
+sandbox 内の子プロセスは host の環境変数を継承しない。渡すのは allowlist（`PASSTHROUGH_ENV`）にある名前だけで、①プロセス起動の前提（`PATH` / `HOME` 等）②LLM 認証（`ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` / `OPENAI_API_KEY` / `OPENAI_BASE_URL`）③locale ④プロキシと TLS 証明書（`HTTPS_PROXY` / `SSL_CERT_FILE` 等）に限る。**Slack / GitHub / AWS のトークンは環境変数としては構造的に子へ届かない**（`EGRESS_CREDENTIAL_ENV` との積が空であることをテストが固定する。#1598）。ファイルに置かれた資格情報（`~/.aws` 等）は、macOS / Linux では sandbox が読ませない。Windows の tool-gate はシェルと任意コードのファイルアクセスを止めないので、そこからは読みうる。Slack 投稿（Slack connector。#2495）や GitHub Issue 起票は sandbox の外の host 側が行う。落とした環境変数の名前は実行ログに残す（値は残さない）。
 
 Claude の長命トークンは、利用者が `claude setup-token` で発行し OS のセキュアストレージに保存したものを doggies が読み出して子へ渡す。ステラアイズが鍵を保持・仲介することはない。
 

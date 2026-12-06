@@ -10,7 +10,7 @@
 
 1 台に複数クライアントの機密を置くコンサルタントの道具であり、読みの隔離が製品価値。
 
-- 子に与えるのは project(rw) + 承認した bind(rw) + skills(ro) + doggies 自身のランタイム(ro+exec) + session tmp(rw) だけ。read は deny-default の allowlist、env も allowlist（LLM 認証だけを接続先に応じて渡し、Slack / GitHub / AWS 等の業務資格情報は渡さない）。sandbox の適用に失敗したら実行しない
+- 子に与えるのは project(rw) + 承認した bind(rw) + skills(ro) + doggies 自身のランタイム(ro+exec) + session tmp(rw) だけ。read は deny-default の allowlist、env も allowlist（LLM 認証だけを接続先に応じて渡し、Slack / GitHub / AWS 等の業務資格情報は環境変数では渡さない）。macOS / Linux では sandbox の適用に失敗したら実行しない。Windows の保証範囲は下の「Windows で受容する保証範囲」に限る
 - bind は project 設定（`plugins.<name>.bind`）の提案を利用者が host で承認したものだけ（`~/.doggies/config/binds.json`、`~/.doggies/repos/` 配下に限る）。LLM が設定を書いても増えるのは提案だけで、檻は広がらない。複数 project で共有されうる
 - 子が読むファイルを増やしたら、同じ PR で `assets.own_asset_roots()` に足す。宣言は「子が実際に読むもの」から出発する
 - project を対象に起動した犬は自 project しか読み書きしない（メモリも同じ）
