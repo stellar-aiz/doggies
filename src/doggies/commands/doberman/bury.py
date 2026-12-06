@@ -392,7 +392,7 @@ def _minutes_entry(root: Path, relative: Path, kept: Kept) -> Path | None:
         kept(relative, "user_folder")
     elif entry.name.endswith(".pdf") and entry.with_suffix(".md").is_file():
         return None  # 議事録と一緒に扱う
-    elif reason := minutes_exclusion(entry, top=len(relative.parts) == 1):
+    elif reason := minutes_exclusion(entry.name, top=len(relative.parts) == 1):
         kept(relative, reason)
     else:
         return relative

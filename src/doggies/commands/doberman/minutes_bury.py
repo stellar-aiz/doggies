@@ -217,7 +217,7 @@ def _folder_entries(root: Path, folder: str, month: str):
             yield name, "user_folder"
         elif name.endswith(".pdf") and entry.with_suffix(".md").is_file():
             continue  # 議事録と一緒に扱う
-        elif reason := minutes_exclusion(entry, top=False):
+        elif reason := minutes_exclusion(name, top=False):
             yield name, reason
         elif (found := _file_month(name)) is None:
             yield name, "undated"
@@ -261,7 +261,7 @@ def _plan_file(root: Path, entry: Path, today: date, report: _Report) -> _Move |
     if name.endswith(".pdf") and entry.with_suffix(".md").is_file():
         return None  # 議事録と一緒に扱う
     # maintenance_file は一覧の無い organize: month の MAINTENANCE.md（#3613）
-    elif found := minutes_exclusion(entry, top=True):
+    elif found := minutes_exclusion(name, top=True):
         reason = found
     elif (month := _file_month(name)) is None:
         reason = "undated"

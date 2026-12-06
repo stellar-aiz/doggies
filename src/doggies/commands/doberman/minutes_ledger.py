@@ -134,16 +134,16 @@ def unreviewed(project: Path) -> list[Minutes]:
     return found
 
 
-def minutes_exclusion(path: Path, *, top: bool) -> str | None:
+def minutes_exclusion(name: str, *, top: bool) -> str | None:
     """議事録の候補にしないファイルの理由の名前（``Minutes/`` を歩く側と移動の側が共有する、#29）。候補なら ``None``。
 
     ``maintenance_file``（直下の ``MAINTENANCE.md``、#3393）・``not_minutes``（``.md`` でない）。名前と中身では
     外さない（#35）。ドットで始まるもの・リンク・フォルダと、議事録の隣の PDF は、扱いが呼び出し側で違うので
     先に扱ってから呼ぶ。
     """
-    if top and is_maintenance_file(path.name):
+    if top and is_maintenance_file(name):
         return "maintenance_file"
-    return None if path.name.endswith(".md") else "not_minutes"
+    return None if name.endswith(".md") else "not_minutes"
 
 
 def _minutes_files(root: Path, project: Path):
@@ -156,7 +156,7 @@ def _minutes_files(root: Path, project: Path):
             path = directory / name
             if name.startswith(".") or not path.resolve().is_relative_to(root.resolve()):
                 continue
-            if minutes_exclusion(path, top=directory == root) is None:
+            if minutes_exclusion(name, top=directory == root) is None:
                 yield path
 
 
