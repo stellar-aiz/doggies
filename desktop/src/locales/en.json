@@ -708,6 +708,7 @@
   "この回答と作成途中の成果物は未完了です。確認し、続ける場合は新しい依頼を入力してください。": "This response and any work in progress are incomplete. Review them, then enter a new request to continue.",
   "生成中": "Generating",
   "完了を確認できません。依頼は自動再送されません。": "Completion could not be confirmed. Your request will not be sent again automatically.",
+  "提供元が混み合っています。少し待ってから、同じ返事をもう一度送ってください。": "The provider is busy. Wait a moment, then send the same reply again.",
   "この回答の履歴を保存できませんでした。": "This response could not be saved to history.",
   "履歴に保存済み": "Saved to history",
   "停止中…": "Stopping…",
