@@ -111,16 +111,13 @@ def native_stt_unsupported_reason() -> str | None:
 
     ``is_available`` / ``unavailable_hint`` と同じく **対応 OS を列挙する側**で書く。
     「Windows だけ除外」にすると、Linux が素通りして subprocess の奥で無言に失敗する。
-    Windows 版 native STT は #1542 が扱う。
     """
     system = platform.system()
     if system == "Darwin":
         return None
     if system == "Windows":
         return (
-            "--stt native is not supported on Windows yet (it uses the macOS 26+ SpeechAnalyzer).\n"
-            "Use --stt whisper. Windows native STT is tracked in "
-            "https://github.com/stellar-aiz/doggies/issues/1542"
+            "--stt native is not supported on Windows yet (it uses the macOS 26+ SpeechAnalyzer).\nUse --stt whisper."
         )
     return f"--stt native requires macOS 26+ (SpeechAnalyzer); {system} is not supported. Use --stt whisper."
 
