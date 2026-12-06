@@ -1,4 +1,4 @@
-"""Doberman の議事録の目次 ``Minutes/INDEX.md`` を Shepherd が議事録と取り違えない（#3223）。"""
+"""``Minutes/INDEX.md`` は目次ではなく普通の ``.md`` として扱う（目次の正本は ``.doggies/index/``、Issue #24）。"""
 
 from pathlib import Path
 
@@ -16,19 +16,23 @@ def _project(tmp_path: Path) -> tuple[Path, Path]:
     return tmp_path, root
 
 
-def test_root_index_is_not_minutes(tmp_path):
-    """AC-1: 直下の INDEX.md は列挙・題名の一覧・修正時の見張りのどれにも入らない。"""
+def test_root_index_is_listed(tmp_path):
+    """AC-1: 直下の INDEX.md もほかの .md と同じに列挙される。"""
+    project, _ = _project(tmp_path)
+    assert sorted(p.name for p in iter_minutes(project)) == [
+        "20261020_1000_month.md",
+        "20261101_1000_current.md",
+        "INDEX.md",
+    ]
+
+
+def test_root_index_treated_like_other_md(tmp_path):
+    """AC-2: 題名の一覧と修正時の見張りも INDEX.md をほかの .md と同じに扱う。"""
     project, root = _project(tmp_path)
-    assert sorted(p.name for p in iter_minutes(project)) == ["20261020_1000_month.md", "20261101_1000_current.md"]
-    assert recent_minutes_titles(project) == ["current", "month"]
+    assert sorted(recent_minutes_titles(project)) == ["INDEX", "current", "month"]
     watched = _snapshot_other_minutes(project, root / "20261101_1000_current.md")
-    assert watched is not None and set(watched) == {"1_Communication/Minutes/202610/20261020_1000_month.md"}
-
-
-def test_nested_index_stays_minutes(tmp_path):
-    """AC-2: 下位フォルダの INDEX.md は議事録として返る（除くのは直下の 1 つだけ）。"""
-    project, root = _project(tmp_path)
-    (root / "202610/INDEX.md").write_text("# nested\n", encoding="utf-8")
-    found = {p.relative_to(project).as_posix() for p in iter_minutes(project)}
-    assert "1_Communication/Minutes/202610/INDEX.md" in found
-    assert "1_Communication/Minutes/INDEX.md" not in found
+    assert watched is not None
+    assert set(watched) == {
+        "1_Communication/Minutes/202610/20261020_1000_month.md",
+        "1_Communication/Minutes/INDEX.md",
+    }

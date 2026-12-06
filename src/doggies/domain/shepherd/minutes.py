@@ -60,8 +60,6 @@ def iter_minutes(project: Path) -> Iterator[Path]:
         folders[:] = [name for name in folders if not name.startswith(".") and not is_link(directory / name)]
         for name in files:
             path = directory / name
-            if directory == root and name == "INDEX.md":
-                continue  # the minutes index made by Doberman (#3223)
             if name.endswith(".md") and not name.startswith(".") and path.resolve().is_relative_to(root.resolve()):
                 yield path
 
