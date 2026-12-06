@@ -30,7 +30,6 @@ host で、走査と目次の再生成より前に走る。移動先はファイ
 | ``undated`` | 名前が日付で始まらない（日付として正しくないものを含む） |
 | ``not_minutes`` | ``.md`` ではない（議事録の隣にない PDF を含む） |
 | ``hidden`` | ドットで始まる |
-| ``index`` | 目次 ``INDEX.md`` |
 | ``user_folder`` | 月・年の名前ではないフォルダ |
 | ``linked_entry`` | リンク・junction（その議事録の PDF がリンクのときも） |
 | ``future_date`` | 日付が当月より後 |
@@ -78,7 +77,7 @@ from rich.console import Console
 
 from doggies.commands import session_lock
 from doggies.commands.doberman import records
-from doggies.commands.doberman.minutes_ledger import INDEX_NAME, MINUTES_RELDIR, _minutes_files
+from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.domain.doberman.maintenance import is_file_name as is_maintenance_file
 from doggies.domain.doberman.minutes_index import split_frontmatter
@@ -260,9 +259,7 @@ def _plan_file(root: Path, entry: Path, today: date, report: _Report) -> _Move |
     """直下のファイル 1 つ。動かすなら移動、動かさないなら理由を報告に残して ``None``。"""
     name = entry.name
     current = f"{today:%Y%m}"
-    if name == INDEX_NAME:
-        reason = "index"
-    elif is_maintenance_file(name):
+    if is_maintenance_file(name):
         reason = "maintenance_file"  # 一覧の無い organize: month の MAINTENANCE.md（#3613）は動かさない
     elif name.endswith(".pdf") and entry.with_suffix(".md").is_file():
         return None  # 議事録と一緒に扱う
@@ -583,7 +580,7 @@ _REASON_TEXT = {
 # routine_definitions は作業の移動だけ（#3380）。listed_folder・chat_attachments は MAINTENANCE.md のフォルダへ
 # しまうとき（``bury.py``、#3393）だけ。maintenance_file は対象フォルダの直下の MAINTENANCE.md
 # （日付の整理でも出会う、#3613）。
-_QUIET = frozenset({"index", "hidden", "routine_definitions", "maintenance_file", "listed_folder", "chat_attachments"})
+_QUIET = frozenset({"hidden", "routine_definitions", "maintenance_file", "listed_folder", "chat_attachments"})
 
 
 def _line(verb: str, item: dict) -> str:

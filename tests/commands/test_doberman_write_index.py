@@ -1,5 +1,5 @@
-"""``records.write_index`` は目次を 1 ファイルで書き、以前の続きのページを消す（#11）。書けなかったことも例外ではなく
-結果（``IndexWritten``）で返す（#3569 の見直し）。
+"""``records.write_index`` は目次を 1 ファイルで書く（#11）。ほかのファイルには触らない（#20）。書けなかったことも
+例外ではなく結果（``IndexWritten``）で返す（#3569 の見直し）。
 """
 
 from __future__ import annotations
@@ -10,14 +10,14 @@ from pathlib import Path
 import pytest
 
 from doggies.commands.doberman import records
-from doggies.domain.doberman.index_page import NAME, OLD_PAGE
+from doggies.domain.doberman.index_page import NAME
 
 _RELDIR = Path(".doggies/index/x")
 _DATA = b"---\ngenerated_by: doggies doberman\n---\n- a\n"
 
 
-def _write(project: Path, data: bytes = _DATA, removed=lambda _name: None) -> records.IndexWritten:
-    return records.write_index(project, _RELDIR, data, NAME, OLD_PAGE, removed)
+def _write(project: Path, data: bytes = _DATA) -> records.IndexWritten:
+    return records.write_index(project, _RELDIR, data, NAME)
 
 
 def test_written_then_unchanged(tmp_path):
@@ -54,7 +54,7 @@ def test_linked_folder_is_not_followed_and_returned_as_an_os_error(tmp_path, tmp
 
 
 def test_folder_that_cannot_be_pinned_is_returned_without_errno(tmp_path):
-    result = records.write_index(tmp_path, Path("a/../b"), _DATA, NAME, OLD_PAGE, lambda _name: None)
+    result = records.write_index(tmp_path, Path("a/../b"), _DATA, NAME)
     assert result == records.IndexWritten("write_failed", "invalid_relative_root") and result.failure == {}
 
 
@@ -68,24 +68,12 @@ def test_unsafe_page_is_returned_with_its_reason(tmp_path, tmp_path_factory):
     assert result == records.IndexWritten("write_failed", "unsafe_file_entry")
 
 
-def test_old_continued_pages_with_the_mark_are_removed_and_reported(tmp_path):
-    """AC-4: 生成の印のある以前の続きのページは消え、消した名前が渡る。目次は 1 ファイルだけになる。"""
+def test_other_files_in_the_folder_are_left_alone(tmp_path):
+    """#20: 以前の続きのページ（生成の印つきでも）など、同じフォルダのほかのファイルには触らない。"""
     folder = tmp_path / _RELDIR
     folder.mkdir(parents=True)
-    for number in (2, 3):
-        (folder / f"ALL_INDEX_{number}.md").write_bytes(b"---\ngenerated_by: doggies doberman\npage: 2\n---\n- b\n")
-    removed: list[str] = []
-    assert _write(tmp_path, removed=removed.append) == records.IndexWritten("written")
-    assert removed == ["ALL_INDEX_2.md", "ALL_INDEX_3.md"]
-    assert sorted(path.name for path in folder.iterdir()) == ["ALL_INDEX.md"]
-    assert _write(tmp_path, removed=removed.append) == records.IndexWritten("unchanged")
-
-
-def test_old_continued_page_without_the_mark_is_kept(tmp_path):
-    """AC-5: 人が書いた ``ALL_INDEX_2.md`` は置き換えも削除もしない。"""
-    folder = tmp_path / _RELDIR
-    folder.mkdir(parents=True)
-    (folder / "ALL_INDEX_2.md").write_text("# 人が書いた\n", encoding="utf-8")
-    removed: list[str] = []
-    assert _write(tmp_path, removed=removed.append) == records.IndexWritten("written")
-    assert removed == [] and (folder / "ALL_INDEX_2.md").read_text(encoding="utf-8") == "# 人が書いた\n"
+    page = b"---\ngenerated_by: doggies doberman\npage: 2\n---\n- b\n"
+    (folder / "ALL_INDEX_2.md").write_bytes(page)
+    assert _write(tmp_path) == records.IndexWritten("written")
+    assert (folder / "ALL_INDEX_2.md").read_bytes() == page
+    assert _write(tmp_path) == records.IndexWritten("unchanged")

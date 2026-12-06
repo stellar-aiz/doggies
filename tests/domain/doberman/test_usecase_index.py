@@ -373,16 +373,10 @@ def test_ac3_mixed_targets_are_grouped_in_order_with_a_head_for_each_target():
     )
 
 
-def test_index_name_and_the_old_continued_pages():
+def test_index_name_and_pattern():
     assert usecase.index_name("contract") == "contract_INDEX.md"
-    pattern = usecase.old_page_pattern("contract")
-    old = pattern.fullmatch("Contract_INDEX_2.md")
-    assert pattern.fullmatch("contract_INDEX.md") is None and old is not None and old[1] == "2"
     index = usecase.INDEX.fullmatch("contract_INDEX.md")
     assert index is not None and index[1] == "contract" and usecase.INDEX.fullmatch("contract_INDEX_2.md") is None
-    old = usecase.OLD_PAGE.fullmatch("contract_INDEX_2.md")
-    assert old is not None and (old[1], old[2]) == ("contract", "2")
-    assert usecase.OLD_PAGE.fullmatch("ALL_INDEX.md") is None
 
 
 def test_minutes_lines_at_the_limit_stay_as_in_all_index():

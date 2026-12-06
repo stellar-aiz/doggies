@@ -1,6 +1,6 @@
 """``doberman patrol --target minutes``: 議事録の目次を機械で作り直す（#3204、#3493）。
 
-目次は ``.doggies/index/minutes/ALL_INDEX*.md``（1 件 1 行、ページ分け）。目次だけを見るので ``--limit 0``（LLM を
+目次は ``.doggies/index/minutes/ALL_INDEX.md``（1 件 1 行、1 ファイル）。目次だけを見るので ``--limit 0``（LLM を
 使わない）で走らせる。メタデータの補完は ``test_doberman_patrol_tag.py``。
 """
 
@@ -19,7 +19,6 @@ from doggies.domain.doberman import index_page
 from doggies.domain.doberman.minutes_index import MARK
 
 _MINUTES = Path("1_Communication/Minutes")
-_LEGACY = _MINUTES / "INDEX.md"
 _INDEX_DIR = Path(".doggies/index/minutes")
 _INDEX = _INDEX_DIR / "ALL_INDEX.md"
 
@@ -75,7 +74,7 @@ def _events(project: Path) -> list[dict]:
 
 
 def _pages(project: Path) -> list[Path]:
-    """目次と、残っていれば以前の続きのページ。"""
+    """``.doggies/index/minutes/`` の ``ALL_INDEX*.md``（以前の続きのページが残っていればそれも）。"""
     return sorted((project / _INDEX_DIR).glob("ALL_INDEX*.md"), key=lambda p: (len(p.name), p.name))
 
 
@@ -98,7 +97,7 @@ def test_ac1_index_lists_all_minutes_newest_first_with_relative_paths(project):
     assert code == 0
     assert envelope["event"] == "patrol_completed"
     index = envelope["payload"]["index"]
-    expected = {"outcome": "written", "listed": 4, "legacy": None, "path": _INDEX.as_posix()}
+    expected = {"outcome": "written", "listed": 4, "path": _INDEX.as_posix()}
     assert index | expected == index and "pages" not in index
     assert _locations(project) == [
         "20261101_0900_直下の会議.md",
@@ -168,17 +167,14 @@ def _old_page(project: Path, number: int) -> Path:
     return path
 
 
-def test_ac2_ac4_many_minutes_go_into_one_file_and_old_pages_are_removed(project):
-    """#11 AC-2・AC-4: 32,000 バイトを超えても ALL_INDEX.md 1 ファイルで、以前の続きのページは消えてログに残る。"""
+def test_ac2_many_minutes_go_into_one_file(project):
+    """#11 AC-2: 32,000 バイトを超えても ALL_INDEX.md 1 ファイルに全件が載る。"""
     _many(project, 300)
-    _old_page(project, 2), _old_page(project, 3)
     code, envelope = _patrol(project, "--target", "minutes", "--json")
     assert code == 0 and envelope["payload"]["index"]["outcome"] == "written"
     assert [page.name for page in _pages(project)] == ["ALL_INDEX.md"]
     assert len((project / _INDEX).read_bytes()) > 32_000
-    assert sorted(_locations(project)) == sorted(set(_locations(project))) and len(_locations(project)) == 304
-    removed = [e["payload"]["file"] for e in _events(project) if e["event"] == "minutes_index_page_removed"]
-    assert removed == [f".doggies/index/minutes/ALL_INDEX_{n}.md" for n in (2, 3)]
+    assert sorted(_locations(project)) == sorted(set(_locations(project))) and len(_locations(project)) == 300 + 4
 
 
 def test_ac5_old_page_without_the_mark_is_kept(project):
@@ -187,16 +183,6 @@ def test_ac5_old_page_without_the_mark_is_kept(project):
     (project / _INDEX_DIR / "ALL_INDEX_2.md").write_text("# 人が書いた\n", encoding="utf-8")
     code, _ = _patrol(project, "--target", "minutes", "--json")
     assert code == 0 and (project / _INDEX_DIR / "ALL_INDEX_2.md").read_text(encoding="utf-8") == "# 人が書いた\n"
-
-
-def test_ac6_old_page_makes_the_index_stale_until_patrol(project):
-    """#11 AC-6: 生成の印のある以前の続きのページが残っていれば ``stale``、patrol の後は ``current``。"""
-    _patrol(project, "--target", "minutes")
-    assert _sniff(project)["index"] == "current"
-    _old_page(project, 2)
-    assert _sniff(project)["index"] == "stale"
-    _patrol(project, "--target", "minutes")
-    assert _sniff(project)["index"] == "current"
 
 
 def test_unchanged_index_is_not_written(project, monkeypatch):
@@ -242,75 +228,23 @@ def test_marked_index_edited_by_hand_is_regenerated(project):
     assert "手で直した" not in (project / _INDEX).read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("mark", [MARK, "doggies doberman sniff"])
-def test_ac3_legacy_index_with_the_mark_is_removed(project, mark):
-    """#3493 AC-3: 生成の印（#3407 の改名前の印も）がある ``Minutes/INDEX.md`` は消え、消したことが残る。"""
-    legacy = f"---\ngenerated_by: {mark}\nminutes_count: 0\n---\n# 議事録の目次\n".encode()
-    (project / _LEGACY).write_bytes(legacy)
-    code, envelope = _patrol(project, "--target", "minutes", "--json")
-    assert code == 0
-    assert envelope["payload"]["index"] | {"outcome": "written", "legacy": "removed"} == envelope["payload"]["index"]
-    assert not (project / _LEGACY).exists()
-    removed = [e["payload"] for e in _events(project) if e["event"] == "minutes_index_legacy_removed"]
-    assert removed == [{"bytes": len(legacy)}]
-
-
-def test_ac3_legacy_index_without_the_mark_is_kept_byte_for_byte(project):
-    legacy = (
-        b"# \xe8\xad\xb0\xe4\xba\x8b\xe9\x8c\xb2\r\n\xe4\xba\xba\xe3\x81\x8c\xe6\x9b\xb8\xe3\x81\x84\xe3\x81\x9f\r\n"
-    )
-    (project / _LEGACY).write_bytes(legacy)
-    stamp = os.stat(project / _LEGACY).st_mtime_ns
-    code, envelope = _patrol(project, "--target", "minutes", "--json")
-    assert code == 0 and envelope["payload"]["index"]["legacy"] == "kept"
-    assert (project / _LEGACY).read_bytes() == legacy and os.stat(project / _LEGACY).st_mtime_ns == stamp
-    kept = [e["payload"] for e in _events(project) if e["event"] == "minutes_index_legacy_kept"]
-    assert kept == [{"reason": "unmarked", "bytes": len(legacy)}]
-    assert "1_Communication/Minutes/INDEX.md" not in json.dumps(_sniff_unreviewed(project), ensure_ascii=False)
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX のリンク")
-@pytest.mark.parametrize("link", ["symlink", "hardlink"])
-def test_linked_legacy_index_is_not_followed_or_removed_and_not_a_failure(project, tmp_path_factory, link):
-    """リンク・ハードリンクの ``Minutes/INDEX.md`` は辿らず、消さずに「残した」とする。新しい目次の失敗にしない。"""
-    target = tmp_path_factory.mktemp("outside") / "INDEX.md"
-    target.write_text(f"---\ngenerated_by: {MARK}\n---\n", encoding="utf-8")
-    (os.symlink if link == "symlink" else os.link)(target, project / _LEGACY)
+def test_issue20_old_index_files_are_left_alone_and_index_md_is_minutes(project):
+    """#20 AC-2・AC-3・AC-5: 以前の目次 ``Minutes/INDEX.md`` と続きのページ（どちらも生成の印つき）は消さず、
+    古さにも数えない。``INDEX.md`` は普通の議事録として目次に載り、以前の目次を消すログは出ない。"""
+    legacy = f"---\ngenerated_by: {MARK}\nminutes_count: 0\n---\n# 議事録の目次\n".encode()
+    (project / _MINUTES / "INDEX.md").write_bytes(legacy)
+    page = _old_page(project, 2)
+    before = page.read_bytes()
     code, envelope = _patrol(project, "--target", "minutes", "--json")
     index = envelope["payload"]["index"]
-    assert code == 0 and envelope["level"] == "info"
-    assert index | {"outcome": "written", "legacy": "kept", "legacy_reason": "unsafe_entry"} == index
-    assert (project / _LEGACY).exists() and target.read_text(encoding="utf-8").startswith("---\ngenerated_by:")
-    assert (project / _INDEX).is_file()
-    events = _events(project)
-    assert not any(e["event"] == "minutes_index_legacy_removed" for e in events)
-    kept = next(e for e in events if e["event"] == "minutes_index_legacy_kept")
-    assert kept["payload"]["reason"] == "unsafe_entry" and kept["level"] == "warning"
-    written = next(e["payload"] for e in events if e["event"] == "minutes_index_written")
-    assert written["outcome"] == "written"
-    run = sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))[-1]
-    assert json.loads((run / "summary.json").read_text(encoding="utf-8"))["status"] != "failed"
-    result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "minutes", "--limit", "0"])
-    assert result.exit_code == 0
-    assert "目次は最新です" in result.output and "書き込めませんでした" not in result.output
-    assert (
-        "以前の目次 1_Communication/Minutes/INDEX.md はリンクか、普通のファイルではないため、消さずに残しました。"
-        in (result.output)
-    )
-
-
-def test_legacy_index_that_cannot_be_removed_is_kept_and_not_a_failure(project, monkeypatch):
-    (project / _LEGACY).write_text(f"---\ngenerated_by: {MARK}\n---\n", encoding="utf-8")
-
-    def denied(*_args, **_kwargs):
-        raise PermissionError(13, "Access is denied")
-
-    monkeypatch.setattr(records, "unlink", denied)
-    code, envelope = _patrol(project, "--target", "minutes", "--json")
-    index = envelope["payload"]["index"]
-    assert code == 0 and index | {"outcome": "written", "legacy": "kept", "legacy_reason": "remove_failed"} == index
-    kept = next(e["payload"] for e in _events(project) if e["event"] == "minutes_index_legacy_kept")
-    assert kept | {"reason": "remove_failed", "errno": 13} == kept
+    assert code == 0 and index["outcome"] == "written" and "legacy" not in index
+    assert (project / _MINUTES / "INDEX.md").read_bytes() == legacy and page.read_bytes() == before
+    assert "INDEX.md" in _locations(project)
+    rows = (project / _INDEX).read_text(encoding="utf-8")
+    assert "ALL_INDEX_2" not in rows
+    assert not [e for e in _events(project) if "legacy" in e["event"] or e["event"].endswith("_page_removed")]
+    assert _sniff(project)["index"] == "current"
+    assert "1_Communication/Minutes/INDEX.md" in [m["path"] for m in _sniff_unreviewed(project)]
 
 
 def test_ac6_broken_frontmatter_is_listed_by_h1_and_logged(project):
@@ -385,17 +319,15 @@ def test_old_task_target_is_a_usage_error(project, verb):
     assert not (project / ".doggies").exists()
 
 
-def test_ac8_index_is_not_counted_as_unreviewed_minutes(project):
+def test_ac8_index_md_is_counted_as_minutes_like_any_other_file(project):
+    """#20: 目次は ``.doggies/index/`` の下だけなので、``Minutes/`` の ``INDEX.md`` も議事録として数える。"""
     _patrol(project, "--target", "minutes")
-    result = CliRunner().invoke(cli, ["doberman", "sniff", "--json", str(project)])
-    assert result.exit_code == 0
-    paths = [m["path"] for m in json.loads(result.output.splitlines()[-1])["payload"]["unreviewed"]]
-    assert len(paths) == 4
-    assert "1_Communication/Minutes/INDEX.md" not in paths
-    nested = project / _MINUTES / "202610/INDEX.md"
-    nested.write_text("# 下位フォルダの INDEX は議事録として数える\n", encoding="utf-8")
-    result = CliRunner().invoke(cli, ["doberman", "sniff", "--json", str(project)])
-    assert "1_Communication/Minutes/202610/INDEX.md" in result.output
+    paths = [m["path"] for m in _sniff_unreviewed(project)]
+    assert len(paths) == 4 and not any(path.startswith(".doggies") for path in paths)
+    (project / _MINUTES / "INDEX.md").write_text("# 直下の INDEX も議事録として数える\n", encoding="utf-8")
+    (project / _MINUTES / "202610/INDEX.md").write_text("# 下位フォルダの INDEX も数える\n", encoding="utf-8")
+    paths = [m["path"] for m in _sniff_unreviewed(project)]
+    assert {"1_Communication/Minutes/INDEX.md", "1_Communication/Minutes/202610/INDEX.md"} <= set(paths)
 
 
 def _sniff_payload(project: Path) -> dict:
@@ -412,13 +344,11 @@ def _sniff_unreviewed(project: Path) -> list[dict]:
     return _sniff_payload(project)["unreviewed"]
 
 
-def test_sniff_says_stale_while_a_marked_legacy_index_is_left(project):
+def test_sniff_compares_only_the_index_under_doggies_index(project):
     _patrol(project, "--target", "minutes")
     assert _sniff(project)["index"] == "current"
-    (project / _LEGACY).write_text(f"---\ngenerated_by: {MARK}\n---\n", encoding="utf-8")
-    assert _sniff(project)["index"] == "stale"
-    (project / _LEGACY).write_text("# 人が書いた目次\n", encoding="utf-8")
-    assert _sniff(project)["index"] == "current"
+    _old_page(project, 2)
+    assert _sniff(project)["index"] == "current"  # 以前の続きのページは目次ではない（#20）
     (project / _INDEX).write_text("# 人が書いた\n", encoding="utf-8")
     assert _sniff(project)["index"] == "unmarked"
 
@@ -466,28 +396,19 @@ def test_ac9_doctor_reads_counts_and_outcome(project):
     assert result.exit_code == 1
 
 
-def test_ac10_doctor_shows_the_new_index_vocabulary_by_name(project, monkeypatch):
-    """#3493 AC-10: 以前の目次の削除・残置、続きのページの削除、議題を切った議事録を、doctor が名前で出す。"""
+def test_ac10_doctor_shows_the_index_vocabulary_by_name(project, monkeypatch):
+    """#3493 AC-10: 議題を切った議事録と目次の書き込みを、doctor が名前で出す。"""
     monkeypatch.setattr(index_page, "MAX_LINE_BYTES", 2_000)
     (project / _MINUTES / "20261102_1000_長い.md").write_text(f"---\nagenda: {'議題' * 1_000}\n---\n", "utf-8")
     _patrol(project, "--target", "minutes")
-    _old_page(project, 2)
-    (project / _LEGACY).write_text(f"---\ngenerated_by: {MARK}\n---\n", encoding="utf-8")
-    _patrol(project, "--target", "minutes")
-    (project / _LEGACY).write_text("# 人が書いた目次\n", encoding="utf-8")
-    _patrol(project, "--target", "minutes")
     result = CliRunner().invoke(cli, ["doctor", "doberman", str(project), "--json"])
-    third, second, first = json.loads(result.output)["runs"]  # 新しい順
-    names = [{entry["event"] for entry in run["events"]} for run in (first, second, third)]
+    (first,) = json.loads(result.output)["runs"]
     cut = next(entry for entry in first["events"] if entry["event"] == "minutes_index_line_truncated")
     assert cut["file"] == "1_Communication/Minutes/20261102_1000_長い.md" and cut["bytes"] > 0
     assert cut["columns"] == ["agenda"]  # 切った列を doctor が名前で出す（#3569）
     written = next(entry for entry in first["events"] if entry["event"] == "minutes_index_written")
     assert written["outcome"] == "written" and written["bytes"] > 0
-    assert {"minutes_index_page_removed", "minutes_index_legacy_removed"} <= names[1]
-    kept = next(entry for entry in third["events"] if entry["event"] == "minutes_index_legacy_kept")
-    assert kept | {"reason": "unmarked"} == kept
-    assert all(run["failures"] == [] for run in (first, second, third))
+    assert first["failures"] == []
 
 
 def test_failed_replace_keeps_previous_index_and_logs_os_error(project, monkeypatch):
@@ -523,13 +444,6 @@ def test_missing_minutes_folder_creates_nothing(tmp_path):
     assert code == 0
     assert envelope["payload"]["index"]["outcome"] == "minutes_dir_missing"
     assert not (tmp_path / "1_Communication").exists() and not (tmp_path / _INDEX_DIR).exists()
-
-
-def test_human_output_says_the_legacy_index_was_removed(project):
-    (project / _LEGACY).write_text(f"---\ngenerated_by: {MARK}\n---\n", encoding="utf-8")
-    result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "minutes", "--limit", "0"])
-    assert result.exit_code == 0
-    assert "以前の目次 1_Communication/Minutes/INDEX.md を消しました。" in result.output
 
 
 def test_human_output_without_json(project):

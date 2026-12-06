@@ -48,7 +48,6 @@ host で動き、子を起こさない）。host が子の前に移して ``--bu
 
 議事録の目次 ``.doggies/index/minutes/ALL_INDEX.md``（#3493、``minutes_index.py``）は派生物で、生成の印がある既存の
 目次だけを置き換える（1 ファイル、#11）。内容が同じなら書かない。置き換えに失敗しても元の目次は残る（#3019）。
-目次を書けたら、生成の印のある以前の目次 ``1_Communication/Minutes/INDEX.md`` を消す（印の無いものは残す）。
 1 実行 = 1 RunLog（``run_kind`` はコマンドの動詞 ``patrol``・``tag``・``bury``）。RunLog の最初に ``{動詞}_started``
 （対象・host か子か・``--dry-run`` か・件数・backend・host の run_id）を残し、途中で止められた実行も ``doctor`` で
 何だったかを読めるようにする（#3257）。完了の envelope は ``{動詞}_completed``。
@@ -509,8 +508,6 @@ def _print_minutes(result: dict, console: Console, errors: Console) -> None:
         "write_failed": f"{index['path']} を書き込めませんでした（{index['reason']}）。元の内容は残っています。",
     }
     (errors if index["outcome"] in _FAILED else console).print(messages[index["outcome"]])
-    if message := records.legacy_message(index, minutes_index.LEGACY):
-        console.print(message)
     for path in index.get("frontmatter_unreadable", []):
         console.print(f"- frontmatter を読めなかった議事録: {path}")
     for path in index.get("unreadable", []):

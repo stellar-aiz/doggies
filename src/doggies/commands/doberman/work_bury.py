@@ -36,7 +36,6 @@
 | ``future_date`` | 日付が当月より後 |
 | ``hidden`` | ドットで始まる |
 | ``reserved_name`` | ``_`` で始まる |
-| ``index`` | 目次 ``INDEX.md`` |
 | ``not_work`` | フォルダではない（直下・月のフォルダの中のファイル） |
 | ``linked_entry`` | リンク・junction |
 | ``linked_destination`` | 移動先のフォルダがリンク・junction |
@@ -93,7 +92,6 @@ from doggies.paths import WORK_DIR, is_reparse_point
 from doggies.services.runlog import RunLog
 
 WORK_RELDIR = WORK_DIR
-INDEX_NAME = "INDEX.md"
 #: ``3_Work/`` 直下のルーチンの定義の置き場（``Routine/<名前>/SKILL.md``、#3380）。作業として扱わない。
 ROUTINE_DIRNAME = "Routine"
 HANDOFF_NAME = "work-bury.json"
@@ -148,7 +146,7 @@ def _not_candidate(entry: Path) -> str | None:
     if is_reparse_point(entry):
         return "linked_entry"
     if not entry.is_dir():
-        return "maintenance_file" if rules.is_file_name(name) else "index" if name == INDEX_NAME else "not_work"
+        return "maintenance_file" if rules.is_file_name(name) else "not_work"
     return "reserved_name" if name.startswith("_") else None
 
 

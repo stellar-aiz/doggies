@@ -421,11 +421,8 @@ _VOCABULARY["patrol_source_skipped"] = (("target", "reason", "error"), ("errno",
 _VOCABULARY["patrol_sources_scanned"] = (("target",), ("entries", "skipped", "elapsed_ms"), (), False)
 _VOCABULARY["patrol_stop_recorded"] = (("outcome",), (), (), False)
 # 議事録の目次 .doggies/index/minutes/ALL_INDEX.md（#3204、#3493。1 ファイル、#11）。書き込みの結果（bytes は大きさ、
-# pages は分けていたころの run だけ）を写す。上書きしなかった・書けなかった run は summary で失敗に数える。印のある
-# 以前の続きのページ ALL_INDEX_2.md… を消したら minutes_index_page_removed。書けた後、印のある以前の目次
-# 1_Communication/Minutes/INDEX.md は消し（minutes_index_legacy_removed）、残せば minutes_index_legacy_kept。
-# reason は unmarked（印が無い）・unsafe_entry（リンク・ハードリンク・普通のファイルでない。辿らない）・
-# unsafe_folder（Minutes/ をリンクを辿らずに開けない）・unreadable・remove_failed（どちらも errno・winerror つき）。
+# pages は分けていたころの run だけ）を写す。上書きしなかった・書けなかった run は summary で失敗に数える。以前の形の
+# 目次は消さず、目次とも扱わない（#20）。
 # 1 行が上限を超えて列を切った議事録は minutes_index_line_truncated（場所・切った列の名前 columns・行の大きさ）。
 # columns は列の内部の名前（title・source_type・participants・project_fields.<キー>・agenda、#3569）。
 _VOCABULARY["minutes_index_scanned"] = ((), ("scanned", "listed", "with_frontmatter"), (), False)
@@ -436,9 +433,6 @@ _VOCABULARY["minutes_index_written"] = (
     (),
     False,
 )
-_VOCABULARY["minutes_index_page_removed"] = ((), (), ("file",), False)
-_VOCABULARY["minutes_index_legacy_removed"] = ((), ("bytes",), (), False)
-_VOCABULARY["minutes_index_legacy_kept"] = (("reason",), ("bytes", "errno", "winerror"), (), False)
 _VOCABULARY["minutes_index_line_truncated"] = (("columns",), ("bytes",), ("file",), False)
 # 議事録の月・年フォルダへの移動（bury、#3205）。移動先のフォルダは to_year / to_month。元と先のパスは project からの
 # 相対で写す（_RELATIVE_PATHS、#3257）。一緒に動いた PDF（with）は名前だけ。
@@ -572,11 +566,8 @@ _VOCABULARY["work_tag_settled"] = (
     False,
 )
 # 作業の目次 .doggies/index/work/ALL_INDEX.md（#3210、#3569。1 ファイル、#11）。書き込みの結果（bytes は目次の大きさ、
-# pages は分けていたころの run だけ）を写す。上書きしなかった・書けなかった run は summary で失敗に数える。印のある
-# 以前の続きのページ ALL_INDEX_2.md… を消したら work_index_page_removed。書けた後、印のある以前の目次
-# 3_Work/INDEX.md は消し（work_index_legacy_removed）、残したものは work_index_legacy_kept（失敗に数えない）。
-# reason は unmarked（印が無い）・unsafe_entry（リンク・ハードリンク・普通のファイルでない。辿らない）・
-# unsafe_folder（3_Work/ をリンクを辿らずに開けない）・unreadable・remove_failed（どちらも errno・winerror つき）。
+# pages は分けていたころの run だけ）を写す。上書きしなかった・書けなかった run は summary で失敗に数える。以前の形の
+# 目次は消さず、目次とも扱わない（#20）。
 # 1 行が上限を超えて列を切った作業は work_index_line_truncated（場所・切った列の名前 columns・行の大きさ）。
 # columns は列の内部の名前（title・summary・latest・continues・successors・routine・project_fields.<キー>・
 # outputs・tag_state、#3569）。
@@ -587,9 +578,6 @@ _VOCABULARY["work_index_written"] = (
     (),
     False,
 )
-_VOCABULARY["work_index_page_removed"] = ((), (), ("file",), False)
-_VOCABULARY["work_index_legacy_removed"] = ((), ("bytes",), (), False)
-_VOCABULARY["work_index_legacy_kept"] = (("reason",), ("bytes", "errno", "winerror"), (), False)
 _VOCABULARY["work_index_line_truncated"] = (("columns",), ("bytes",), ("file",), False)
 _VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doctor_data.py）
 # 案件の整備定義（#3207）。対象・ハッシュ・項目の名前・拒否の理由と場所だけ。本文・表示名・説明は RunLog に無い。

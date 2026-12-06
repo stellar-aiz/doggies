@@ -136,7 +136,7 @@ def test_ac6_folders_that_must_not_move_stay_with_a_named_reason(tmp_path, monke
         "20261004_0900_同名": "destination_exists",
         "20261005_0900_長いパス": "path_too_long",
         "20261006_0900_書き込み中": "still_changing",
-        "INDEX.md": "index",
+        "INDEX.md": "not_work",
         "メモ.txt": "not_work",
     }
     assert data["moved"] == [] and data["failed"] == []

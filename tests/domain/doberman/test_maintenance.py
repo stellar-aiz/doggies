@@ -58,7 +58,6 @@ def test_sample_is_valid():
         ("Routine", "reserved_folder"),
         ("routine", "reserved_folder"),
         ("ChatAttachments", "reserved_folder"),
-        ("INDEX.md", "reserved_folder"),
         ("maintenance.md", "reserved_folder"),
         (".hidden", "reserved_folder"),
         ("_undecided", "reserved_folder"),
@@ -73,6 +72,13 @@ def test_bad_folder_names_are_rejected_with_location(name, reason):
     if reason == "reserved_folder":
         assert isinstance(parsed, ReservedFolder) and parsed.folder_name == name.strip("'")
     assert "folders.0.name" in describe(parsed)
+
+
+@pytest.mark.parametrize("name", ["INDEX.md", "index.md"])
+def test_index_md_is_an_ordinary_folder_name(name):
+    """#20 AC-4: 目次は ``.doggies/index/`` の下だけなので、``INDEX.md`` は予約された名前ではない。"""
+    parsed = parse(_doc(f"  - name: {name}\n    description: 説明\n"))
+    assert isinstance(parsed, Maintenance) and parsed.names == (name,)
 
 
 @pytest.mark.parametrize(

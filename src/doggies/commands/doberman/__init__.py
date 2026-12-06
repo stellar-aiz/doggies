@@ -18,7 +18,7 @@
 - ``usecase_files.py`` — 会話の道具 ``usecase`` で、ユースケースの定義を版照合して保存・削除し、目次を作る（#3537）
 - ``patrol.py``          — ``doberman patrol``・``tag``・``bury``: しまう（bury）・メタデータを補う（tag）の段を
   ``patrol`` は両方、``tag``・``bury`` は片方だけ行い、目次を作り直す（#3204、#3399）
-- ``minutes_index.py``  — 議事録の目次 ``.doggies/index/minutes/`` を書き、以前の ``Minutes/INDEX.md`` を消す（#3493）
+- ``minutes_index.py``  — 議事録の目次 ``.doggies/index/minutes/`` を書く（#3493）
 
 - ``minutes_tags.py``   — ``patrol`` のメタデータの補完。frontmatter の欠けた議事録を 1 件ずつ LLM で埋める（#3206）
 - ``work_tags.py``      — ``patrol --target work``: 各作業の ``TAG.md`` を補い、目次を作る（#3210）

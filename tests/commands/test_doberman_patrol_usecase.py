@@ -147,8 +147,8 @@ def _old_page(project: Path) -> None:
     )
 
 
-def test_ac3_many_hits_go_into_one_file_and_old_pages_are_removed(project, monkeypatch):
-    """#11 AC-3: ユースケースの目次も分けない。以前の続きのページは消え、usecase_index_removed に残る。"""
+def test_ac3_many_hits_go_into_one_file_and_old_pages_are_left_alone(project, monkeypatch):
+    """#11 AC-3: ユースケースの目次も分けない。以前の続きのページは消さない（#20）。"""
     for n in range(300):
         folder = project / "2_Data" / f"20260101_契約書の写し{n:03d}"
         folder.mkdir()
@@ -156,13 +156,11 @@ def test_ac3_many_hits_go_into_one_file_and_old_pages_are_removed(project, monke
     _patrol(project, monkeypatch, "--limit", "1000")
     _old_page(project)
     code, _ = _patrol(project, monkeypatch)
-    assert code == 0 and sorted(p.name for p in (project / _INDEX).glob("contract_INDEX*.md")) == ["contract_INDEX.md"]
+    names = sorted(p.name for p in (project / _INDEX).glob("contract_INDEX*.md"))
+    assert code == 0 and names == ["contract_INDEX.md", "contract_INDEX_2.md"]
     text = (project / _INDEX / "contract_INDEX.md").read_bytes()
     assert len(text) > 32_000 and len(_rows(text.decode())) >= 300
-    removed = [e for e in _events(project) if e["event"] == "usecase_index_removed"]
-    assert [(e["usecase"], e["reason"], e["file"]) for e in removed] == [
-        ("contract", "page_gone", ".doggies/index/contract_INDEX_2.md")
-    ]
+    assert not [e for e in _events(project) if e["event"] == "usecase_index_removed"]
 
 
 def test_ac8_no_hits_still_writes_the_index(project, monkeypatch):
@@ -274,7 +272,7 @@ def test_ac12_reframe_reads_the_usecase_index_first():
 def test_one_search_lists_the_title_of_every_usecase_index(project, monkeypatch):
     """指示文の読み方（直下の ``*_INDEX.md`` を ``^# `` で検索）で、各目次の名前と題がそろう（#3719）。
 
-    以前の続きのページと配下の ``ALL_INDEX.md`` は入らない。
+    以前の続きのページ（残っていても）と配下の ``ALL_INDEX.md`` は入らない。
     """
     _define(project, "memo", _DEFINITION.replace("契約の条件を確かめるときに見る物", "資料の写しを探す物"))
     _patrol(project, monkeypatch)

@@ -6,9 +6,8 @@ frontmatter の値は JSON で書き、機械が読み書きする。本文は�
 
 未反映 = ``1_Communication/Minutes/**/*.md`` のうち現在の内容のハッシュが台帳に無いもの。改名だけなら
 ハッシュが同じなので数えない。同じパスに別ハッシュの記録があれば ``revised``、無ければ ``new``。
-``Minutes/`` 直下の ``INDEX.md`` は目次（以前 ``patrol`` が作っていた物と、人が置いた物）で、議事録として数えない
-（#3204。目次は今は ``.doggies/index/minutes/`` にある、#3493）。直下の
-``MAINTENANCE.md``（大文字と小文字を区別しない）はフォルダ構成で、これも数えない（#3393）。
+目次は ``.doggies/index/minutes/`` にだけ置くので、``Minutes/`` の中の ``.md`` はどの名前でも議事録として数える
+（#3493・#20）。ただし直下の ``MAINTENANCE.md``（大文字と小文字を区別しない）はフォルダ構成で、これも数えない（#3393）。
 ``outcome`` が ``skipped`` の記録（#2669 で撤去した起点選択が残したもの）も確認済みとして読む。
 ``patrol`` が確認済みの議事録に frontmatter を足したときは、新しい内容の記録を ``outcome: carried_over`` で
 書き足す（#3206。読み手は ``outcome`` を見ない）。
@@ -39,7 +38,6 @@ from doggies.services.runlog import RunLog, current_runlog
 
 MINUTES_RELDIR = Path("1_Communication") / "Minutes"
 LEDGER_RELDIR = Path(".doggies") / "doberman" / "minutes-reviewed"
-INDEX_NAME = "INDEX.md"
 
 _DATED = re.compile(r"(\d{8})_(?:(\d{4})_)?")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -141,8 +139,8 @@ def _minutes_files(root: Path, project: Path):
         folders[:] = [name for name in folders if not name.startswith(".") and not is_link(directory / name)]
         for name in names:
             path = directory / name
-            if directory == root and (name == INDEX_NAME or is_maintenance_file(name)):
-                continue  # 目次と、フォルダ構成 MAINTENANCE.md（#3393）は議事録ではない
+            if directory == root and is_maintenance_file(name):
+                continue  # フォルダ構成 MAINTENANCE.md（#3393）は議事録ではない
             if name.endswith(".md") and not name.startswith(".") and path.resolve().is_relative_to(root.resolve()):
                 yield path
 
@@ -166,7 +164,7 @@ def read_source(project: Path, relative: str) -> dict:
     path = Path(relative)
     if not path.is_relative_to(MINUTES_RELDIR) or ".." in path.parts:
         return {"ok": False, "reason": "path_outside_minutes"}
-    if path.suffix != ".md" or path.name == INDEX_NAME or is_maintenance_file(path.name):
+    if path.suffix != ".md" or is_maintenance_file(path.name):
         return {"ok": False, "reason": "not_minutes"}
     try:
         with pinned_directory(project, path.parent) as (directory, fd):

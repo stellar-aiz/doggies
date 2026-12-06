@@ -83,8 +83,6 @@ MAX_HEAD_BYTES = 16_000
 NAME = ROUTINE_NAME
 #: 目次の名前（group 1 が名前）。``sniff`` が目次を並べ、``remove_orphans`` が定義の消えた目次を見分ける。
 INDEX = re.compile(rf"({NAME.pattern})_INDEX\.md")
-#: 以前の続きのページの名前（group 1 が名前、group 2 が番号）。定義の消えた目次の続きのページも消すのに使う。
-OLD_PAGE = re.compile(rf"({NAME.pattern})_INDEX_(\d+)\.md")
 #: ``ALL_INDEX`` と紛れる名前（大小文字を問わない）。
 _RESERVED = frozenset({"all"})
 _SPACES = re.compile(r"\s+")
@@ -304,11 +302,6 @@ def render_definition(description: object, find: object, guide: str) -> bytes | 
 def index_name(name: str) -> str:
     """``name`` の目次のファイル名。"""
     return f"{name}_INDEX.md"
-
-
-def old_page_pattern(name: str) -> re.Pattern[str]:
-    """``name`` の目次の以前の続きのページの名前（group 1 が番号）。大小文字は問わない。目次そのものには当たらない。"""
-    return re.compile(re.escape(name) + r"_INDEX_(\d+)\.md", re.IGNORECASE)
 
 
 def is_index_of(text: str, name: str) -> bool:

@@ -23,8 +23,7 @@ LLM に聞くのは、ツールを持たない stage だけ。ファイル 1 件
 ``--limit`` は 3 種を合わせた呼び出しの数。
 値は RunLog に残さない。LLM を呼ぶのは confined の子の中だけ（``patrol.run_patrol``）。
 
-読めない ``TAG.md`` は ``.doggies/doberman/data-tag-backups/`` へ退避してから作り直す。目次を書けたら、生成の印の
-ある以前の目次 ``2_Data/INDEX.md`` を消す（印の無いものは残す）。
+読めない ``TAG.md`` は ``.doggies/doberman/data-tag-backups/`` へ退避してから作り直す。
 """
 
 from __future__ import annotations

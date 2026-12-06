@@ -13,8 +13,7 @@
   ``movable`` はその ``planned`` の件数
 - 未整備: ``minutes_tags.scan``（``tag.incomplete`` と同じ。整備定義の項目も数える）
 - 目次: ``minutes_index.scan_entries``（整備定義の項目つき）から作り直した目次を、今の ``.doggies/index/minutes/``
-  の目次と比べる（``minutes_index.index_state``。生成の印のある以前の目次 ``Minutes/INDEX.md`` が残っていれば
-  ``stale``、#3493）
+  の目次と比べる（``minutes_index.index_state``、#3493）
 
 目次の状態は ``current``（同じ）・``stale``（作り直せば変わる）・``unmarked``（人が書いた目次。``patrol`` は
 上書きしない）・``minutes_dir_missing``・``skipped``（整備定義が拒否された）。議事録が 1 件も無く目次も
@@ -24,8 +23,8 @@
 空の数、扱えない数 ``unsupported``・決まりに合わない値の数 ``invalid``、整備定義の項目が欠けている数
 ``fields_missing``（#3255。``incomplete`` の内数）と整備定義の要約 ``definition``、月・年のフォルダへしまう予定
 ``bury``（#3308。``work_bury.bury_works(dry_run=True)``）と件数 ``movable``。目次は ``work_index.index_state``
-（``.doggies/index/work/`` の目次と比べ、生成の印のある以前の目次 ``3_Work/INDEX.md`` が残っていれば ``stale``、
-#3569）で、``3_Work`` が無ければ ``work_dir_missing``、整備定義が拒否されたら ``skipped``）と ``data``（#3501。
+（``.doggies/index/work/`` の目次と比べる、#3569）で、``3_Work`` が無ければ ``work_dir_missing``、整備定義が
+拒否されたら ``skipped``）と ``data``（#3501。
 ファイルの中身を読まない。タグを作る・直すフォルダの数 ``incomplete``、まだ調べていないファイル（直置きを含む）の数
 ``unexamined``、``TAG.md`` に整備定義の項目が欠けているフォルダの数 ``fields_missing`` を分けて返す。目次は
 ``data_index.index_state``（``current``・``stale``）で、``2_Data`` が無ければ ``data_dir_missing``、整備定義が
