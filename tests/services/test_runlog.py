@@ -656,3 +656,56 @@ def test_broken_handoff_is_dropped_with_a_warning_and_never_stops_the_run(
     assert HANDOFF_ENV not in os.environ
     assert not runlog.events_path.exists() or _read_jsonl(runlog.events_path) == []
     assert json.loads(runlog.summary_path.read_text(encoding="utf-8"))["status"] == "completed"
+
+
+def _winerr(code: int) -> PermissionError:
+    exc = PermissionError(13, "locked")
+    exc.winerror = code  # type: ignore[attr-defined]
+    return exc
+
+
+def _flaky_replace(failures: list[OSError]):
+    real = RunLog._replace
+    calls: list[int] = []
+
+    def fake(self: RunLog, src: Path, dst: Path) -> None:
+        calls.append(1)
+        if len(calls) <= len(failures):
+            raise failures[len(calls) - 1]
+        real(self, src, dst)
+
+    return fake, calls
+
+
+def test_write_summary_retries_sharing_violation_then_succeeds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#41 AC-1: winerror 32 が 2 回続いても 3 回目で置き換わり、tmp が残らない。"""
+    monkeypatch.setattr(runlog_module.time, "sleep", lambda _s: None)
+    runlog = RunLog(cwd=tmp_path, dog="doberman", run_kind="status")
+    fake, calls = _flaky_replace([_winerr(32), _winerr(32)])
+    with patch.object(RunLog, "_replace", fake):
+        runlog.write_summary(status="failed")
+    assert len(calls) == 3
+    assert json.loads(runlog.summary_path.read_text())["status"] == "failed"
+    assert not runlog.summary_path.with_suffix(".json.tmp").exists()
+
+
+@pytest.mark.parametrize(("exc", "attempts"), [(_winerr(5), 5), (OSError(28, "disk full"), 1)])
+def test_write_summary_failure_is_recorded_as_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: OSError, attempts: int
+) -> None:
+    """#41 AC-2/3: 通らないときは例外を上げず summary_write_failed を残す。winerror 32/5 以外はやり直さない。"""
+    monkeypatch.setattr(runlog_module.time, "sleep", lambda _s: None)
+    runlog = RunLog(cwd=tmp_path, dog="doberman", run_kind="status")
+    calls: list[int] = []
+
+    def always_fail(self: RunLog, src: Path, dst: Path) -> None:
+        calls.append(1)
+        raise exc
+
+    with patch.object(RunLog, "_replace", always_fail), pytest.warns(UserWarning):
+        runlog.write_summary(status="failed")
+    assert len(calls) == attempts
+    events = [e for e in _read_jsonl(runlog.events_path) if e["event"] == "summary_write_failed"]
+    assert len(events) == 1
+    assert events[0]["payload"]["attempts"] == attempts
+    assert events[0]["payload"]["winerror"] == getattr(exc, "winerror", None)
