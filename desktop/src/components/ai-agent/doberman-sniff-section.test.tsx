@@ -11,7 +11,7 @@ import { useDobermanChat } from "@/hooks/useDobermanChat"
 import { applyLanguage } from "@/lib/i18n"
 import type {
   DobermanDataSniffCounts, DobermanDataPatrolResult, DobermanMinutesPatrolResult, DobermanMinutesStatus, DobermanPatrolResult,
-  DobermanSniffMaintenance, DobermanWorkSniffCounts, DobermanWorkPatrolResult,
+  DobermanSniffMaintenance, DobermanSniffTarget, DobermanWorkSniffCounts, DobermanWorkPatrolResult,
 } from "@/lib/doberman"
 import { DobermanSniffSection } from "./doberman-sniff-section"
 
@@ -25,6 +25,7 @@ type SniffRun = {
 const mock = vi.hoisted(() => ({
   status: { unreviewed: [] } as DobermanMinutesStatus,
   statusCalls: 0,
+  maintenanceInitTargets: [] as DobermanSniffTarget[][],
   runs: [] as { options: PatrolHandlers; cancel: ReturnType<typeof vi.fn> }[],
   /** true なら sniff はすぐ返さず、sniffRuns に積む。 */
   manual: false,
@@ -50,7 +51,10 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
     return { cancel }
   },
   runDobermanPatrolStopped: async () => true,
-  runDobermanMaintenanceInitPlan: () => new Promise(() => {}),
+  runDobermanMaintenanceInitPlan: (options: { targets: DobermanSniffTarget[] }) => {
+    mock.maintenanceInitTargets.push(options.targets)
+    return new Promise(() => {})
+  },
   runDobermanPatrol: (options: PatrolHandlers) => {
     const cancel = vi.fn()
     mock.runs.push({ options, cancel })
@@ -85,6 +89,7 @@ const result = (tag: Partial<DobermanMinutesPatrolResult["tag"]>, index: Partial
 beforeEach(() => {
   mock.status = counts(3, "stale", 3)
   mock.statusCalls = 0
+  mock.maintenanceInitTargets = []
   mock.runs = []
   mock.manual = false
   mock.sniffRuns = []
@@ -1248,6 +1253,20 @@ describe("整理ルールの無い対象と「標準のルールを置く」（#
     mount()
     fireEvent.click(within(await screen.findByRole("listitem", ROW)).getByRole("button", { name: "標準のルールを置く" }))
     expect(await screen.findByRole("dialog", { name: "標準の整理ルールを置く" })).toBeTruthy()
+  })
+
+  it("AC-9: ダイアログが調べる対象は行に出た対象と同じ（整備定義が拒否されている対象は足さない）", async () => {
+    mock.status = { unreviewed: [], sniff: {
+      minutes: tidyMinutes,
+      work: { ...tidyWork(), maintenance: standardRules("work") },
+      data: { ...tidyData(), definition: rejectedDefinition },
+    } }
+    mount()
+    const row = await screen.findByRole("listitem", ROW)
+    expect(within(row).getByText("整理ルールがありません: 議事録")).toBeTruthy()
+    fireEvent.click(within(row).getByRole("button", { name: "標準のルールを置く" }))
+    await screen.findByRole("dialog", { name: "標準の整理ルールを置く" })
+    await waitFor(() => expect(mock.maintenanceInitTargets).toEqual([["minutes"]]))
   })
 
   it("英語表示", async () => {

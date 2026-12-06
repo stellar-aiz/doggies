@@ -10,10 +10,14 @@ const mock = vi.hoisted(() => ({
   plan: null as unknown as DobermanMaintenanceInitReport,
   apply: null as unknown as DobermanMaintenanceInitReport,
   applied: [] as DobermanSniffTarget[][],
+  checked: [] as DobermanSniffTarget[][],
 }))
 vi.mock("@/lib/doberman", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/doberman")>(),
-  runDobermanMaintenanceInitPlan: async () => structuredClone(mock.plan),
+  runDobermanMaintenanceInitPlan: async ({ targets }: { targets: DobermanSniffTarget[] }) => {
+    mock.checked.push(targets)
+    return structuredClone(mock.plan)
+  },
   runDobermanMaintenanceInitApply: async ({ targets }: { targets: DobermanSniffTarget[] }) => {
     mock.applied.push(targets)
     return structuredClone(mock.apply)
@@ -42,6 +46,7 @@ beforeEach(() => {
     reason: null,
   }
   mock.applied = []
+  mock.checked = []
   applyLanguage("ja")
 })
 afterEach(() => {
@@ -49,8 +54,10 @@ afterEach(() => {
   applyLanguage("ja")
 })
 
-const mount = (onClose = vi.fn(), onApplied = vi.fn()) => {
-  render(<DobermanMaintenanceInitDialog projectDir="/project" onClose={onClose} onApplied={onApplied} />)
+const ROW_TARGETS: DobermanSniffTarget[] = ["minutes", "work", "data"]
+
+const mount = (onClose = vi.fn(), onApplied = vi.fn(), targets = ROW_TARGETS) => {
+  render(<DobermanMaintenanceInitDialog projectDir="/project" targets={targets} onClose={onClose} onApplied={onApplied} />)
   return { onClose, onApplied }
 }
 
@@ -64,6 +71,12 @@ describe("標準の整理ルールを置くダイアログ（#9）", () => {
     expect(within(items[1]).getByText("これから直置きされるファイルを年月のフォルダの下にしまい、参考資料は Reference に分けます。今ある資料フォルダは動かしません。")).toBeTruthy()
     expect(within(items[1]).getByText("Reference")).toBeTruthy()
     expect(within(items[1]).getByText(path("data"))).toBeTruthy()
+  })
+
+  it("AC-9: 下見は行が渡した対象だけを調べる", async () => {
+    mount(vi.fn(), vi.fn(), ["minutes"])
+    await screen.findByRole("list", { name: "置く対象" })
+    expect(mock.checked).toEqual([["minutes"]])
   })
 
   it("AC-9: キャンセルすると何も置かずに閉じる", async () => {

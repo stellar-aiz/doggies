@@ -591,18 +591,21 @@ export type DobermanMaintenanceInitReport = {
   reason: DobermanMaintenanceInitReason | null
 }
 
-/** 置く予定の対象と標準の内容を調べる（何も書かない。LLM 不使用。#9）。 */
-export function runDobermanMaintenanceInitPlan(options: { repoRoot: string; projectDir: string }): Promise<DobermanMaintenanceInitReport> {
-  return runOneShot(options.repoRoot, ['doberman', 'maintenance-init', '--dry-run', '--json', '--', options.projectDir], (envelope) =>
-    envelope.event === 'maintenance_initialized' ? envelope.payload : undefined
-  )
+/** 選んだ対象について、置く予定の対象と標準の内容を調べる（何も書かない。LLM 不使用。#9）。 */
+export function runDobermanMaintenanceInitPlan(options: { repoRoot: string; projectDir: string; targets: DobermanSniffTarget[] }): Promise<DobermanMaintenanceInitReport> {
+  return runMaintenanceInit(options, ['--dry-run'])
 }
 
 /** 選んだ対象のうち、ファイルの無いものにだけ標準を置く（#9）。失敗があれば終了コードは 1 だが、結果は同じく出る。 */
 export function runDobermanMaintenanceInitApply(options: { repoRoot: string; projectDir: string; targets: DobermanSniffTarget[] }): Promise<DobermanMaintenanceInitReport> {
+  return runMaintenanceInit(options, [])
+}
+
+/** `--target` を付けずに呼ぶと CLI は全対象を扱うので、画面からは対象を必ず渡す。 */
+function runMaintenanceInit(options: { repoRoot: string; projectDir: string; targets: DobermanSniffTarget[] }, mode: string[]): Promise<DobermanMaintenanceInitReport> {
   if (options.targets.length === 0) return Promise.reject(new Error('maintenance-init: no target selected'))
   const targets = options.targets.flatMap((target) => ['--target', target])
-  return runOneShot(options.repoRoot, ['doberman', 'maintenance-init', '--json', ...targets, '--', options.projectDir], (envelope) =>
+  return runOneShot(options.repoRoot, ['doberman', 'maintenance-init', ...mode, '--json', ...targets, '--', options.projectDir], (envelope) =>
     envelope.event === 'maintenance_initialized' ? envelope.payload : undefined
   )
 }

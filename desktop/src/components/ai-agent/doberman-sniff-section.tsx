@@ -598,7 +598,8 @@ function SniffRow({ projectDir, label, stopped, view, pages, error, checking, se
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
   const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, select, proposalStatus, refreshMinutes } = useDobermanChat()
-  const [maintenanceInitOpen, setMaintenanceInitOpen] = useState(false)
+  // 「標準のルールを置く」を押したときの行の対象。開いている間は、件数が数え直されても入れ替えない。
+  const [maintenanceTargets, setMaintenanceTargets] = useState<DobermanSniffTarget[] | null>(null)
   // 自動整備（#3489）の間は手動の整備を押せない。止めるのは「作業」の一覧の行から来るこの欄で。
   const autoPatrol = autoPatrols[projectDir]
   // 選んだ件数は欄を開いている間だけ覚える。開き直すと既定の 20 件に戻る（#3433）。
@@ -629,7 +630,7 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   const usecases = indexes.filter(index => "name" in index)
   // 整理ルールの無い対象（#9）。数えている途中は確定していないので出さない。
   const withoutMaintenance = counting ? [] : rowsWithoutMaintenance(counts)
-  if (rows.length === 0 && usecases.length === 0 && !failed && !autoPatrol && !proposal && withoutMaintenance.length === 0 && !maintenanceInitOpen) return null
+  if (rows.length === 0 && usecases.length === 0 && !failed && !autoPatrol && !proposal && withoutMaintenance.length === 0 && !maintenanceTargets) return null
   return (
     <section aria-label={uiT("整備")}>
       <h3 className="px-2 pb-2 text-sm font-medium">{uiT("整備")}</h3>
@@ -659,7 +660,7 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
               targets: withoutMaintenance.map(row => row.label()).join(" / "),
             })}</p>
           </div>
-          <Button size="sm" variant="outline" onClick={() => setMaintenanceInitOpen(true)}>{uiT("標準のルールを置く")}</Button>
+          <Button size="sm" variant="outline" onClick={() => setMaintenanceTargets(withoutMaintenance.map(row => row.target))}>{uiT("標準のルールを置く")}</Button>
         </li>}
         {rows.map(({ target, label, stopped, limit, view, pages, error, checking, job }) => <SniffRow key={target} projectDir={projectDir} label={label()} stopped={stopped()}
           view={view} pages={pages} error={error} checking={checking} settledEarly={counting} job={job} otherRunning={autoPatrol !== undefined || (runningTarget !== undefined && runningTarget !== target)}
@@ -670,7 +671,7 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
           {usecases.map(usecase => <IndexPages key={usecase.name} projectDir={projectDir} label={usecase.name} pages={usecase.pages} />)}
         </li>}
       </ul>
-      {maintenanceInitOpen && <DobermanMaintenanceInitDialog projectDir={projectDir} onClose={() => setMaintenanceInitOpen(false)}
+      {maintenanceTargets && <DobermanMaintenanceInitDialog projectDir={projectDir} targets={maintenanceTargets} onClose={() => setMaintenanceTargets(null)}
         onApplied={() => refreshMinutes(projectDir)} />}
     </section>
   )

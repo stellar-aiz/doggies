@@ -1,6 +1,9 @@
 // 標準の整理ルール（MAINTENANCE.md）を置くダイアログ（#9）。`doggies doberman maintenance-init`（LLM 不使用）を 2 段で使う:
 //
 //   confirm … `--dry-run` で置く予定の対象と標準の内容を出し、確かめてから置く。キャンセルすれば何も書かない
+//
+// 調べて置く対象は、呼び出し側（整備欄の「整理ルール」の行）が決めた targets だけにする。行に出ていない対象
+// （整備定義が拒否されている対象など）を、ここで足さない。
 //   result  … 置いた対象・置かなかった対象（理由つき）
 //
 // 形は doberman-free-up-dialog に揃える。置いている間は閉じさせない。成功・失敗は CLI の対象ごとの結果で判断し、
@@ -59,9 +62,10 @@ type Plan =
 
 /**
  * 開いている間だけ描く（呼び出し側が `open && <DobermanMaintenanceInitDialog …/>` で置く）。
+ * targets は行に出た対象。下見はこの対象だけを調べ、「置く」は下見で置けると分かった対象だけを渡す。
  * onApplied は置き終えたら呼ぶ（1 つも置けなくても。整備の件数を数え直させる）。
  */
-export function DobermanMaintenanceInitDialog({ projectDir, onClose, onApplied }: { projectDir: string; onClose: () => void; onApplied?: () => void }) {
+export function DobermanMaintenanceInitDialog({ projectDir, targets, onClose, onApplied }: { projectDir: string; targets: DobermanSniffTarget[]; onClose: () => void; onApplied?: () => void }) {
   useUiTranslation()
   const [plan, setPlan] = useState<Plan>({ status: "loading" })
   const [reloads, setReloads] = useState(0)
@@ -74,13 +78,13 @@ export function DobermanMaintenanceInitDialog({ projectDir, onClose, onApplied }
     let current = true
     queueMicrotask(() => {
       if (!current) return
-      runDobermanMaintenanceInitPlan({ repoRoot: REPO_ROOT, projectDir }).then(
+      runDobermanMaintenanceInitPlan({ repoRoot: REPO_ROOT, projectDir, targets }).then(
         (next) => { if (current) setPlan({ status: "ready", report: next }) },
         (e: unknown) => { if (current) setPlan({ status: "failed", error: messageOf(e) }) },
       )
     })
     return () => { current = false }
-  }, [projectDir, reloads])
+  }, [projectDir, targets, reloads])
 
   const planned = plan.status === "ready" ? plan.report.planned : []
   const handleOpenChange = (next: boolean) => {
