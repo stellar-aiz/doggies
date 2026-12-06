@@ -8,6 +8,7 @@ one accepted turn. changes_observed is not exclusive attribution. Save failures
 are separate events. chat_ended follows owned backend/context cleanup.
 Existing sniff/list-chats envelopes remain independent of conversation.
 groom emits one groom_planned or groom_applied envelope (#3203).
+maintenance-init emits one maintenance_initialized envelope (#9).
 patrol --due, --all and --stopped emit one patrol_due, patrol_all_completed or patrol_stopped envelope (#3489).
 """
 

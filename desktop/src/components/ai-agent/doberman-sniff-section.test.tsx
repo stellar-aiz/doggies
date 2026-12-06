@@ -11,7 +11,7 @@ import { useDobermanChat } from "@/hooks/useDobermanChat"
 import { applyLanguage } from "@/lib/i18n"
 import type {
   DobermanDataSniffCounts, DobermanDataPatrolResult, DobermanMinutesPatrolResult, DobermanMinutesStatus, DobermanPatrolResult,
-  DobermanSniffMaintenance, DobermanWorkSniffCounts, DobermanWorkPatrolResult,
+  DobermanSniffMaintenance, DobermanSniffTarget, DobermanWorkSniffCounts, DobermanWorkPatrolResult,
 } from "@/lib/doberman"
 import { DobermanSniffSection } from "./doberman-sniff-section"
 
@@ -25,6 +25,7 @@ type SniffRun = {
 const mock = vi.hoisted(() => ({
   status: { unreviewed: [] } as DobermanMinutesStatus,
   statusCalls: 0,
+  maintenanceInitTargets: [] as DobermanSniffTarget[][],
   runs: [] as { options: PatrolHandlers; cancel: ReturnType<typeof vi.fn> }[],
   /** true なら sniff はすぐ返さず、sniffRuns に積む。 */
   manual: false,
@@ -50,6 +51,10 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
     return { cancel }
   },
   runDobermanPatrolStopped: async () => true,
+  runDobermanMaintenanceInitPlan: (options: { targets: DobermanSniffTarget[] }) => {
+    mock.maintenanceInitTargets.push(options.targets)
+    return new Promise(() => {})
+  },
   runDobermanPatrol: (options: PatrolHandlers) => {
     const cancel = vi.fn()
     mock.runs.push({ options, cancel })
@@ -61,6 +66,9 @@ const counts = (incomplete: number, index: "current" | "stale" = "stale", movabl
   ({ unreviewed: [], sniff: { minutes: { incomplete, complete: 1, unsupported: 0, index, movable } } }) satisfies DobermanMinutesStatus
 
 const DEFINITION = ".doggies/doberman/definitions/minutes.md"
+/** 標準の整理ルールが置かれている対象の要約（#9。無ければ「整理ルール」の行が出る）。 */
+const standardRules = (target: string): DobermanSniffMaintenance =>
+  ({ path: `.doggies/maintenance/${target}/MAINTENANCE.md`, outcome: "loaded", organize: "month", folders: [], reason: null, keyword: null, location: null })
 const rejectedDefinition = { path: DEFINITION, outcome: "rejected" as const, fields: [], reason: "schema", keyword: "additionalProperties", location: "fields.0.secret" }
 
 function Harness() {
@@ -81,6 +89,7 @@ const result = (tag: Partial<DobermanMinutesPatrolResult["tag"]>, index: Partial
 beforeEach(() => {
   mock.status = counts(3, "stale", 3)
   mock.statusCalls = 0
+  mock.maintenanceInitTargets = []
   mock.runs = []
   mock.manual = false
   mock.sniffRuns = []
@@ -183,8 +192,8 @@ describe("整備の欄（#3208）", () => {
     expect(screen.getByRole("button", { name: "整備する" })).toBeTruthy()
   })
 
-  it("AC-6: 未整備が無く目次も最新なら、欄ごと出さない", async () => {
-    mock.status = counts(0, "current")
+  it("AC-6: 未整備が無く目次も最新で、整理ルールもあれば、欄ごと出さない", async () => {
+    mock.status = { unreviewed: [], sniff: { minutes: { ...counts(0, "current").sniff.minutes, maintenance: standardRules("minutes") } } }
     const { container } = mount()
     await waitFor(() => expect(mock.statusCalls).toBe(1))
     expect(container.textContent).toBe("")
@@ -430,9 +439,9 @@ describe("整備の欄の作業とデータの行（#3250）", () => {
 
   it("AC-7: 決まりに合わない値だけ・人が書いた目次だけの作業、目次が最新で未整備の無いデータでは、行を出さない", async () => {
     mock.status = { unreviewed: [], sniff: {
-      minutes: tidyMinutes,
-      work: workCounts({ incomplete: 0, broken: 0, invalid: 2, index: "unmarked" }),
-      data: dataCounts({ incomplete: 0, unexamined: 0, index: "current" }),
+      minutes: { ...tidyMinutes, maintenance: standardRules("minutes") },
+      work: { ...workCounts({ incomplete: 0, broken: 0, invalid: 2, index: "unmarked" }), maintenance: standardRules("work") },
+      data: { ...dataCounts({ incomplete: 0, unexamined: 0, index: "current" }), maintenance: standardRules("data") },
     } }
     const { container } = mount()
     await waitFor(() => expect(mock.statusCalls).toBe(1))
@@ -1194,5 +1203,74 @@ describe("目次を開く（#3608）", () => {
     mount()
     expect(await screen.findByRole("button", { name: "Open index" })).toBeTruthy()
     expect(screen.getByText("Indexes by search pattern")).toBeTruthy()
+  })
+})
+
+describe("整理ルールの無い対象と「標準のルールを置く」（#9）", () => {
+  const tidyWork = () => workCounts({ incomplete: 0, broken: 0, invalid: 0, index: "current", movable: 0 })
+  const tidyData = () => dataCounts({ incomplete: 0, unexamined: 0, index: "current" })
+  const ROW = { name: "整理ルール" }
+
+  it("AC-8: 整理ルールの無い対象があれば、行と「標準のルールを置く」を出す", async () => {
+    mock.status = { unreviewed: [], sniff: {
+      minutes: { ...tidyMinutes, maintenance: standardRules("minutes") }, work: tidyWork(), data: tidyData(),
+    } }
+    mount()
+    const row = await screen.findByRole("listitem", ROW)
+    expect(within(row).getByText("整理ルールがありません: 作業 / データ")).toBeTruthy()
+    expect(within(row).getByRole("button", { name: "標準のルールを置く" })).toBeTruthy()
+  })
+
+  it("AC-8: 対象フォルダの無い対象・整備定義が拒否されている対象・数えられなかった対象は数えない", async () => {
+    mock.status = { unreviewed: [], sniff: {
+      minutes: { ...tidyMinutes, index: "skipped", definition: rejectedDefinition },
+      work: { ...workCounts({ incomplete: 0, broken: 0, invalid: 0, index: "work_dir_missing" }) },
+      data: { error: "boom" } as never,
+    } }
+    mount()
+    await waitFor(() => expect(mock.statusCalls).toBe(1))
+    await screen.findByText("整備定義を使えないため、整備できません。")
+    expect(screen.queryByRole("listitem", ROW)).toBeNull()
+  })
+
+  it("AC-8: 3 対象とも整理ルールがあれば行を出さない", async () => {
+    mock.status = { unreviewed: [], sniff: {
+      minutes: { ...counts(2).sniff.minutes, maintenance: standardRules("minutes") },
+      work: { ...tidyWork(), maintenance: standardRules("work") },
+      data: { ...tidyData(), maintenance: standardRules("data") },
+    } }
+    mount()
+    await screen.findByRole("listitem", { name: "議事録" })
+    expect(screen.queryByRole("listitem", ROW)).toBeNull()
+  })
+
+  it("AC-9: ボタンで確認のダイアログを開く", async () => {
+    mock.status = { unreviewed: [], sniff: { minutes: tidyMinutes, work: { ...tidyWork(), maintenance: standardRules("work") }, data: { ...tidyData(), maintenance: standardRules("data") } } }
+    mount()
+    fireEvent.click(within(await screen.findByRole("listitem", ROW)).getByRole("button", { name: "標準のルールを置く" }))
+    expect(await screen.findByRole("dialog", { name: "標準の整理ルールを置く" })).toBeTruthy()
+  })
+
+  it("AC-9: ダイアログが調べる対象は行に出た対象と同じ（整備定義が拒否されている対象は足さない）", async () => {
+    mock.status = { unreviewed: [], sniff: {
+      minutes: tidyMinutes,
+      work: { ...tidyWork(), maintenance: standardRules("work") },
+      data: { ...tidyData(), definition: rejectedDefinition },
+    } }
+    mount()
+    const row = await screen.findByRole("listitem", ROW)
+    expect(within(row).getByText("整理ルールがありません: 議事録")).toBeTruthy()
+    fireEvent.click(within(row).getByRole("button", { name: "標準のルールを置く" }))
+    await screen.findByRole("dialog", { name: "標準の整理ルールを置く" })
+    await waitFor(() => expect(mock.maintenanceInitTargets).toEqual([["minutes"]]))
+  })
+
+  it("英語表示", async () => {
+    applyLanguage("en")
+    mock.status = { unreviewed: [], sniff: { minutes: tidyMinutes } }
+    mount()
+    const row = await screen.findByRole("listitem", { name: "Organizing rules" })
+    expect(within(row).getByText("No organizing rules: Minutes")).toBeTruthy()
+    expect(within(row).getByRole("button", { name: "Add the standard rules" })).toBeTruthy()
   })
 })

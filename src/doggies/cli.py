@@ -1952,6 +1952,28 @@ def doberman_groom(dir: str, only: tuple[str, ...], json_output: bool, progress:
     raise SystemExit(run_groom(dir, only=only, json_output=json_output, progress=progress))
 
 
+@doberman.command("maintenance-init", cls=WireErrorCommand)
+@click.argument("dir", type=click.Path(exists=True, file_okay=False))
+@click.option(
+    "--target",
+    "targets",
+    multiple=True,
+    type=click.Choice(["minutes", "work", "data"]),
+    help="置く対象（繰り返し可）。付けなければ全対象。",
+)
+@click.option("--dry-run", is_flag=True, default=False, help="何も書かず、置く予定の対象と標準の内容を出す。")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def doberman_maintenance_init(dir: str, targets: tuple[str, ...], dry_run: bool, json_output: bool) -> None:
+    """整理ルール（MAINTENANCE.md）の無い対象にだけ、標準のルールを置く（LLM 不使用、#9）。
+
+    既にある・拒否されている対象には触らず、上書きしない。対象のフォルダが無ければ置かない。
+    置いても資料は動かさず、次の巡回から使われる。
+    """
+    from doggies.commands.doberman.maintenance_init import run_maintenance_init
+
+    raise SystemExit(run_maintenance_init(dir, targets=targets, dry_run=dry_run, json_output=json_output))
+
+
 @cli.group()
 def doctor() -> None:
     """実行環境と犬の挙動を診断する（``env`` は事前検査、``shepherd`` / ``husky`` / ``doberman`` は事後診断）。"""
