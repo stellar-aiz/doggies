@@ -15,7 +15,6 @@ export type MinutesEntry = {
 }
 
 const MINUTES_DIR = ['1_Communication', 'Minutes'] as const
-const MINUTES_INDEX = `${MINUTES_DIR.join('/')}/INDEX.md`
 
 /**
  * `1_Communication/Minutes/` とその下位フォルダの議事録を新しい順に返す。
@@ -34,8 +33,7 @@ export async function listMinutes(options: { repoRoot: string; projectDir: strin
       if (node.name.startsWith('.')) continue
       const relPath = `${parent}/${node.name}`
       if (node.type === 'folder') collect(node.children ?? [], relPath)
-      // `Minutes/` 直下の目次（doberman patrol が作る）は議事録ではない（#3223）。
-      else if (node.name.endsWith('.md') && relPath !== MINUTES_INDEX) minutes.push({ name: node.name, relPath })
+      else if (node.name.endsWith('.md')) minutes.push({ name: node.name, relPath })
     }
   }
   collect(nodes, MINUTES_DIR.join('/'))
@@ -46,8 +44,9 @@ export async function listMinutes(options: { repoRoot: string; projectDir: strin
 export type MinutesDirView = { folders: string[]; minutes: MinutesEntry[] }
 
 /**
- * `listProjectDir` の 1 フォルダ分を、議事録の一覧の形に絞る（#3636）。隠しファイル・.md 以外・
- * `Minutes/` 直下の目次は落とす。名前が `YYYYMMDD_…`・`YYYYMM`・`YYYY` なので降順 = 新しい順。
+ * `listProjectDir` の 1 フォルダ分を、議事録の一覧の形に絞る（#3636）。隠しファイルと .md 以外は落とす。
+ * doggies の目次は `.doggies/index/` の下だけなので、`INDEX.md` という名前でも議事録として並べる（Issue #35）。
+ * 名前が `YYYYMMDD_…`・`YYYYMM`・`YYYY` なので降順 = 新しい順。
  */
 export function minutesDirView(relPath: string, entries: DirEntry[]): MinutesDirView {
   const folders: string[] = []
@@ -56,7 +55,7 @@ export function minutesDirView(relPath: string, entries: DirEntry[]): MinutesDir
     if (entry.name.startsWith('.')) continue
     const childPath = `${relPath}/${entry.name}`
     if (entry.type === 'folder') folders.push(childPath)
-    else if (entry.name.endsWith('.md') && childPath !== MINUTES_INDEX) minutes.push({ name: entry.name, relPath: childPath })
+    else if (entry.name.endsWith('.md')) minutes.push({ name: entry.name, relPath: childPath })
   }
   folders.sort((a, b) => b.localeCompare(a))
   minutes.sort((a, b) => b.name.localeCompare(a.name))

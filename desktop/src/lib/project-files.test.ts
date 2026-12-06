@@ -45,7 +45,7 @@ it('lists visible archives by filename while keeping their real paths', async ()
   ])
 })
 
-it('skips the minutes index at the root but keeps INDEX.md in archive folders (#3223)', async () => {
+it('lists INDEX.md as minutes at the root and in archive folders (Issue #35)', async () => {
   vi.mocked(listTree).mockResolvedValue([{ name: '1_Communication', type: 'folder', children: [
     { name: 'Minutes', type: 'folder', children: [
       { name: 'INDEX.md', type: 'file' },
@@ -55,11 +55,12 @@ it('skips the minutes index at the root but keeps INDEX.md in archive folders (#
   ] }])
   expect(await listMinutes({ repoRoot: '/repo', projectDir: '/project' })).toEqual([
     { name: 'INDEX.md', relPath: '1_Communication/Minutes/202610/INDEX.md' },
+    { name: 'INDEX.md', relPath: '1_Communication/Minutes/INDEX.md' },
     { name: '20261101_current.md', relPath: '1_Communication/Minutes/20261101_current.md' },
   ])
 })
 
-it('shows one folder level newest first and hides the root index and other files (#3636)', () => {
+it('shows one folder level newest first, keeps INDEX.md and hides other files (#3636, Issue #35)', () => {
   const view = minutesDirView(ROOT, [
     { name: '202610', type: 'folder' },
     { name: '2025', type: 'folder' },
@@ -73,11 +74,12 @@ it('shows one folder level newest first and hides the root index and other files
   expect(view).toEqual({
     folders: [`${ROOT}/202611`, `${ROOT}/202610`, `${ROOT}/2025`],
     minutes: [
+      { name: 'INDEX.md', relPath: `${ROOT}/INDEX.md` },
       { name: '20261201_a.md', relPath: `${ROOT}/20261201_a.md` },
       { name: '20261130_b.md', relPath: `${ROOT}/20261130_b.md` },
     ],
   })
-  // 下位フォルダの INDEX.md は目次ではないので残す（#3223 と同じ扱い）。
+  // doggies の目次は `.doggies/index/` の下だけ。どの階層の INDEX.md もただの議事録として並べる。
   expect(minutesDirView(`${ROOT}/202610`, [{ name: 'INDEX.md', type: 'file' }]).minutes).toEqual([
     { name: 'INDEX.md', relPath: `${ROOT}/202610/INDEX.md` },
   ])
