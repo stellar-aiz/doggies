@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,13 @@ CONTEXT_SCHEMA = {
     "if": {"properties": {"command": {"const": "no_change"}}},
     "then": {"maxProperties": 1},
     "else": {"required": ["path"]},
+    "additionalProperties": False,
+}
+# 経緯の置き場（#3731）。追記だけで、path も版も取らない
+HISTORY_SCHEMA = {
+    "type": "object",
+    "properties": {"command": {"type": "string", "enum": ["read", "append"]}, "text": {"type": "string"}},
+    "required": ["command"],
     "additionalProperties": False,
 }
 MEMORY_SCHEMA = tool_schema(writable=True)
@@ -118,6 +126,14 @@ _CONTEXT_FILE_DESCRIPTION = (
 )
 
 
+_HISTORY_DESCRIPTION = (
+    "0_KeyContext/history.md（もう有効でない経緯の置き場）を read し、1 件（2,000 字まで）を text で append する。"
+    "1 件は、何が（旧 → 新。新が無ければ完了・失効）、いつ・なぜ（変わった日と根拠。議事録の名前か利用者の判断）、"
+    "元の場所（charter.md・stakeholders.md の何の節か）に答える。見出し名・書式は自由だが見出しは ### 以下。"
+    "## の日付の見出しは道具が付ける移した日。"
+)
+
+
 @dataclass(frozen=True)
 class _ToolDefinition:
     schema: dict
@@ -129,6 +145,7 @@ _TOOLS = {
         CONTEXT_SCHEMA,
         _CONTEXT_FILE_DESCRIPTION,
     ),
+    "history": _ToolDefinition(HISTORY_SCHEMA, _HISTORY_DESCRIPTION),
     "minutes_read": _ToolDefinition(
         {
             "type": "object",
@@ -182,6 +199,24 @@ def _required(name: str, args: dict[str, Any]) -> list[str]:
     return ["command"] if command == "start" else ["command", "candidate" if command == "decline" else "name"]
 
 
+#: 更新案の会話で、書かずに案へ預ける（または読む）呼び出し → (引数の名前, 処理)。#3732 で history の append を足した。
+_PROPOSAL_CALLS: dict[tuple[str, Any], tuple[set[str], Callable[[Path, str, dict], dict]]] = {
+    ("minutes_read", None): ({"path"}, lambda project, _key, args: minutes_ledger.read_source(project, args["path"])),
+    ("context_file", "no_change"): (
+        {"command"},
+        lambda project, key, _args: context_proposals.stage_no_change(project, key),
+    ),
+    ("context_file", "propose"): (
+        {"command", "path", "expected", "text"},
+        lambda project, key, args: context_proposals.stage(project, key, args["path"], args["expected"], args["text"]),
+    ),
+    ("history", "append"): (
+        {"command", "text"},
+        lambda project, key, args: context_proposals.stage_history(project, key, args["text"]),
+    ),
+}
+
+
 class DobermanTools:
     def __init__(self, project: Path, chat_key: str | None = None) -> None:
         self.project = project
@@ -190,28 +225,27 @@ class DobermanTools:
         # 手順を添えた道具の名前。この道具の集まり（会話のプロセス）で 1 回だけ添える（#3714）
         self.procedures_sent: set[str] = set()
 
-    def _proposal_operation(self, name: str, args: dict[str, Any]) -> dict | None:
-        chat_key = self.chat_key
-        if not chat_key or not context_proposals.managed(self.project, chat_key):
+    def _restricted_operation(self, name: str, args: dict[str, Any]) -> dict | None:
+        """更新案の会話と、返事の前の整理の会話（#3735）は書く命令を拒む。台帳は 1 回だけ読む。"""
+        mode = context_proposals.restriction(self.project, self.chat_key)
+        if mode is None:
             return None
+        if mode == "proposal" and (result := self._proposal_operation(name, args)) is not None:
+            return result
+        if name != "work_find" and args.get("command") not in _READ_ONLY_COMMANDS:
+            context_proposals.event(f"context_{mode}_write_denied", tool=name)
+            return {"ok": False, "reason": f"{mode}_read_only"}
+        return None
+
+    def _proposal_operation(self, name: str, args: dict[str, Any]) -> dict | None:
+        """更新案の会話だけの命令（議事録を読む・案を置く・変更なし）。"""
+        chat_key = str(self.chat_key)
         command = args.get("command")
-        if name == "minutes_read":
-            if set(args) != {"path"} or not isinstance(args["path"], str):
+        if (staging := _PROPOSAL_CALLS.get((name, command))) is not None:
+            fields, handler = staging
+            if set(args) != fields or not all(isinstance(v, str) for v in args.values()):
                 return _invalid_params(name)
-            return minutes_ledger.read_source(self.project, args["path"])
-        if name == "context_file" and command == "no_change":
-            if set(args) != {"command"}:
-                return _invalid_params(name)
-            return context_proposals.stage_no_change(self.project, chat_key)
-        if name == "context_file" and command == "propose":
-            if set(args) != {"command", "path", "expected", "text"} or not all(
-                isinstance(v, str) for v in args.values()
-            ):
-                return _invalid_params(name)
-            return context_proposals.stage(self.project, chat_key, args["path"], args["expected"], args["text"])
-        if name != "work_find" and command not in _READ_ONLY_COMMANDS:
-            context_proposals.event("context_proposal_write_denied", tool=name)
-            return {"ok": False, "reason": "proposal_read_only"}
+            return handler(self.project, chat_key, args)
         return None
 
     def call(self, name: str, args: dict[str, Any]) -> dict:
@@ -226,7 +260,7 @@ class DobermanTools:
         return result | {"procedure": procedure}
 
     def _call(self, name: str, args: dict[str, Any]) -> dict:
-        if (result := self._proposal_operation(name, args)) is not None:
+        if (result := self._restricted_operation(name, args)) is not None:
             return result
         if name == "maintenance":
             return _maintenance(self.project, args)
@@ -245,6 +279,8 @@ class DobermanTools:
             return _search(self.project, name, args)
         if name == "context_file":
             return context_files.operate(self.project, **args)
+        if name == "history":
+            return _history(self.project, args)
         if name == "usecase":
             return usecase_files.operate(self.project, **args)
         try:
@@ -262,6 +298,14 @@ def _search(project: Path, name: str, args: dict) -> dict:
         return _invalid_params(name)
     except OSError as exc:
         return {"ok": False, "reason": type(exc).__name__}
+
+
+def _history(project: Path, args: dict[str, Any]) -> dict:
+    if args["command"] == "read" and set(args) == {"command"}:
+        return context_files.read_history(project)
+    if args["command"] == "append":
+        return context_files.append_history(project, args.get("text", ""))
+    return _invalid_params("history")
 
 
 def _maintenance(project: Path, args: dict[str, Any]) -> dict:

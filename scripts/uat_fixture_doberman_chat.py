@@ -34,7 +34,7 @@ def _seed_context_corpus(project: Path, suffix: str) -> None:
 
 def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
     scenarios = {}
-    for scenario in ("first", "due", "pending", "exhausted"):
+    for scenario in ("first", "due", "pending", "exhausted", "tidy"):
         name = f"key-context-{scenario}"
         project = home / "projects" / name
         folder = project / MINUTES_RELDIR
@@ -44,11 +44,26 @@ def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
         if folder.exists():
             continue
         folder.mkdir(parents=True)
-        (folder / "20261024_0900_existing.md").write_text("# 既存の定例会\n現行方針を確認した。\n")
+        (folder / "20261024_0900_existing.md").write_text("# 既存の定例会\n現行方針を確認した。\n", encoding="utf-8")
+        if scenario == "tidy":
+            # 線（5,000 字）を超える基本文脈で、新しい議事録はない。開くと整理の提案が作られる（#3735）
+            context = project / "0_KeyContext"
+            context.mkdir()
+            progress = "\n".join(
+                f"- 第 {week} 週の検証の進捗を記録した。対象の画面と結果を確認した。" for week in range(1, 201)
+            )
+            (context / "charter.md").write_text(
+                f"# 相談受付の改善\n目的は相談受付の待ち時間を減らすこと。\n\n## 検証の進捗\n{progress}\n",
+                encoding="utf-8",
+            )
+            (context / "stakeholders.md").write_text("# 関係者\n- 窓口: 架空の担当者\n", encoding="utf-8")
+            continue
         if scenario == "first":
             continue
         context_proposals.start(project)
-        (folder / "20261109_1000_new.md").write_text("# 新着の議事録\n相談受付を改善する方針を決めた。\n")
+        (folder / "20261109_1000_new.md").write_text(
+            "# 新着の議事録\n相談受付を改善する方針を決めた。\n", encoding="utf-8"
+        )
         if scenario == "exhausted":
             for _ in range(2):
                 context_proposals.begin_generation(project, context_proposals.start(project)["chat_key"])
@@ -91,7 +106,7 @@ def seed(home: Path) -> Path:
     if not home.is_relative_to(Path("/tmp/doggies-uat").resolve()):
         raise ValueError("fixture_home_required")
     registry = user_config_dir(home) / "projects.json"
-    data = json.loads(registry.read_text())
+    data = json.loads(registry.read_text(encoding="utf-8"))
     projects = []
     for suffix in ("a", "b"):
         project = home / "projects" / f"20261024_doberman-chat-{suffix}"
@@ -113,7 +128,7 @@ def seed(home: Path) -> Path:
             path = project / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():
-                path.write_text(text)
+                path.write_text(text, encoding="utf-8")
         if not any(row["path"] == str(project) for row in data["projects"]):
             data["projects"].append({"path": str(project), "name": f"doberman-chat-{suffix}"})
         old = "20261024-090000-reframe"
@@ -169,7 +184,7 @@ def seed(home: Path) -> Path:
                 },
             )
     context_checks = _seed_context_checks(home, data["projects"])
-    registry.write_text(json.dumps(data, ensure_ascii=False) + "\n")
+    registry.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
     manifest = home / "doberman-chat.json"
     manifest.write_text(
         json.dumps(

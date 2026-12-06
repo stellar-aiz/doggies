@@ -27,7 +27,7 @@ import { TurnReply } from "@/components/ai-agent/turn-error-notice"
 import { useActiveProject, useSelectedPaths } from "@/components/layout"
 import { useChatSurface } from "@/hooks/use-chat-surface"
 import { useChatAttachmentDrafts } from "@/hooks/use-chat-attachment-drafts"
-import { useDobermanChat } from "@/hooks/useDobermanChat"
+import { useDobermanChat, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { useRegisterViewedWork } from "@/hooks/useCompletionNotifications"
 import { useStopOnEscape } from "@/hooks/use-stop-on-escape"
@@ -41,6 +41,8 @@ import { importedPrompt, promptWithAttachments, splitAttachmentPrompt } from "@/
 
 /** 常時表示する文脈ファイル（0_KeyContext/ 配下。#1109 で確定）。stage 定義の対象ファイル表と対にする。 */
 export const CONTEXT_FILES = ["0_KeyContext/charter.md", "0_KeyContext/stakeholders.md"] as const
+/** もう有効でない経緯の置き場（#3731）。犬は追記だけで、利用者は手で直せる。字数の合計には含めないので、字数の注記の下に置く。 */
+export const HISTORY_FILE = "0_KeyContext/history.md"
 
 // 探し方（ユースケース）を決める会話の依頼文（#3550）。CLI の doberman marking と同じ文。候補の件数は #3551。
 const MARKING_PROMPT = "繰り返し探す物の探し方を残したい。何を探したいかを聞いて、一緒に決めて"
@@ -66,16 +68,19 @@ function ContextChangeNote({ label, changed }: { label: string; changed: boolean
 }
 
 /**
- * 2 ファイルの合計の字数と、整理を提案する線（#3677）。会話の最初に犬が受け取る量を見せ、AI の挙動を理解できるようにする。
- * 数えるのは CLI（sniff）。線を超えたら、次の文脈メンテでドーベルマンが整理を提案する。
+ * 2 ファイルの合計の字数と、文字数上限（#3677）。会話の最初に犬が受け取る量を見せ、AI の挙動を理解できるようにする。
+ * 数えるのは CLI（sniff）。文字数上限を超えたら、開いたときにドーベルマンが整理の案を作り、整備の「キーコンテクスト」に出す（#3735）。
+ * 作らなかったとき（返事済み・更新案を先に作った等）は、新しい会話の最初の返事で整理を提案する。
  */
-function KeyContextSize({ size }: { size: DobermanKeyContextSize }) {
+function KeyContextSize({ size, tidy }: { size: DobermanKeyContextSize; tidy?: DobermanTidyStatus }) {
   useUiTranslation()
-  const text = uiT("2 ファイルの合計 {{total}} 字（整理を提案する線 {{line}} 字）", { total: size.total.toLocaleString("ja-JP"), line: size.line.toLocaleString("ja-JP") })
+  const text = uiT("2 ファイルの合計 {{total}} 字（文字数上限 {{limit}} 字）", { total: size.total.toLocaleString("ja-JP"), limit: size.limit.toLocaleString("ja-JP") })
   return (
     <div className="-mt-2 space-y-0.5">
       <StatusNote tone="muted" role="status">{text}</StatusNote>
-      {size.over && <StatusNote tone="caution" role="status">{uiT("線を超えています。文脈メンテを始めると、ドーベルマンが整理を提案します。")}</StatusNote>}
+      {size.over && <StatusNote tone="caution" role="status">{tidy
+        ? uiT("文字数上限を超えています（保存はできます）。ドーベルマンの整理の提案は、下の整備の「キーコンテクスト」から見られます。")
+        : uiT("文字数上限を超えています（保存はできます）。新しい会話で依頼すると、ドーベルマンが最初の返事で整理を提案します。")}</StatusNote>}
       {size.unreadable.length > 0 && <StatusNote tone="caution" role="status">{uiT("読めなかったファイル: {{files}}", { files: size.unreadable.join("・") })}</StatusNote>}
     </div>
   )
@@ -101,7 +106,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   useUiTranslation()
   const projectDir = useActiveProject()?.path
   const state = useDobermanChat()
-  const { jobs, selected, histories, drafts, pending, errors, minutes, proposalStatus, refreshHistory, refreshMinutes, newChat, select } = state
+  const { jobs, selected, histories, drafts, pending, errors, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, newChat, select } = state
   const key = projectDir ? selected[projectDir] : undefined
   const proposal = projectDir ? proposalStatus[projectDir] : undefined
   const proposalChatKey = proposal?.status === 'reply_pending' ? proposal.chatKey : undefined
@@ -291,7 +296,8 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         {!legacy && projectDir && <div hidden={conversing} className="flex flex-col gap-4">
           {/* 最も重要な前提の文書を最上部に置く（#3487）。おすすめ操作の表示条件の外なので返答待ちでも出る。 */}
           {CONTEXT_FILES.map(rel => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty onSaved={() => refreshMinutes(projectDir)} />)}
-          {keyContext && <KeyContextSize size={keyContext} />}
+          {keyContext && <KeyContextSize size={keyContext} tidy={projectDir ? tidyStatus?.[projectDir] : undefined} />}
+          <ProjectFileDoc key={`${projectDir}::${HISTORY_FILE}`} projectDir={projectDir} relPath={HISTORY_FILE} filename={HISTORY_FILE.split('/').pop()!} reloadKey={thinking} missingAsEmpty />
           {!thinking && !closed && <SuggestionSection>
             <li>
               <SkillLaunchButton icon={Footprints} title={uiT("情報の探し方の目次を作る")} hint={uiT("繰り返し探す物の探し方を会話で決めて、目次に残します")} badge={{ count: candidates, label: uiT("探し方の候補と見直し {{count}} 件", { count: candidates }) }} onClick={() => submit(MARKING_PROMPT, false, true)} />

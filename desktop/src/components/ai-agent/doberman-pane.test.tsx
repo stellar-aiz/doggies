@@ -236,7 +236,7 @@ it.each(['no_change', 'failed'] as const)('shows the outcome of an automatic che
 })
 
 it('opens the saved key-context proposal from maintenance without sending a prompt', async () => {
-  mock.ledger = { chatKey: 'sk1-proposal', checkFailed: false }
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply' }], checkFailed: false }
   mock.history.conversations.push({
     id: 'sk1-proposal', chat_key: 'sk1-proposal', at: '2026-10-24', author: null, title: '更新案',
     turns: [{ run_id: 'r', at: '2026-10-24', author: null, session_id: null, resume_session_id: null, prompt: '議事録を確認', reply: '提案の内容', key_context_changed: false, memory_changed: false }],
@@ -255,14 +255,14 @@ it('keeps the proposal row, conversation badge and reply revision consistent acr
   }
   let releaseBeforePublish = () => {}
   mock.sniffGate = new Promise<void>(resolve => { releaseBeforePublish = resolve })
-  mock.ledger = { chatKey: null, checkFailed: false }
+  mock.ledger = { waiting: [], checkFailed: false }
   focus.projectPath = '/project'
   focus.startProposal.mockResolvedValue({ status: 'checking', chat_key: 'automatic', title: 'キーコンテクストの更新案' })
   render(<DobermanChatProvider><RefreshStatus /><DobermanPane /></DobermanChatProvider>)
   await waitFor(() => expect(mock.jobs[0]?.turns[0]?.status).toBe('submitted'))
   const job = mock.jobs[0]
   const published = job.turns[0]
-  mock.ledger = { chatKey: job.chatKey, checkFailed: false }
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: job.chatKey, consent: 'apply' }], checkFailed: false }
   job.turns[0] = { ...published, text: '提案の内容', status: 'completed', result: {
     history_persisted: true, proposal_outcome: 'published', proposal_revision: published.turnKey,
   } }
@@ -281,7 +281,7 @@ it('keeps the proposal row, conversation badge and reply revision consistent acr
     const snapshot = await invoke(command, args)
     if (command !== 'send_doberman_prompt' || args.request.text !== '見送る') return snapshot
     // A local reply can finish before the renderer receives a running snapshot.
-    mock.ledger = { chatKey: null, checkFailed: false }
+    mock.ledger = { waiting: [], checkFailed: false }
     job.turns[1] = { ...job.turns[1], text: '更新案を見送りました。', status: 'completed', result: { history_persisted: true } }
     job.revision++
     return structuredClone(job)
@@ -472,13 +472,17 @@ it('ホームに文書カード・記憶・おすすめ操作を出し、「戻�
   expect(screen.getByRole('heading', { name: /ドーベルマン/ })).toBeTruthy()
   expect(screen.queryByRole('button', { name: '戻る' })).toBeNull()
 })
-it('ホームは charter.md・stakeholders.md の順に文書カードを最上部へ置き、その下におすすめ操作を出す（#3487）', async () => {
+it('ホームは charter.md・stakeholders.md・history.md の順に文書カードを最上部へ置き、その下におすすめ操作を出す（#3487、#3731）', async () => {
   mount()
   const charter = await screen.findByRole('button', { name: 'カード 0_KeyContext/charter.md' })
   const stakeholders = screen.getByRole('button', { name: 'カード 0_KeyContext/stakeholders.md' })
   const suggestions = screen.getByRole('heading', { name: 'おすすめ操作' })
   expect(charter.compareDocumentPosition(stakeholders) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(stakeholders.compareDocumentPosition(suggestions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  // 経緯の置き場（#3731）も同じ部品で並べ、おすすめ操作より上に置く
+  const history = screen.getByRole('button', { name: 'カード 0_KeyContext/history.md' })
+  expect(stakeholders.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(history.compareDocumentPosition(suggestions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 })
 it('会話中は固定の段を出さず、「戻る」でホームへ戻っても実行中の会話は止めず一覧から開き直せる（#3384）', async () => {
   mount(); await send()
@@ -813,23 +817,77 @@ it('記録された依頼文の「対象パス:」は添付チップとして出
   expect(screen.getByTitle('2_Data/memo.md')).toBeTruthy()
   expect(screen.queryByText(/対象パス:/)).toBeNull()
 })
-it('ホームに 2 ファイルの合計の字数と線を出し、線を超えた方だけ超過と分かる（#3677 AC-19）', async () => {
-  const size = (total: number) => ({ files: { 'charter.md': total - 1000, 'stakeholders.md': 1000 }, total, line: 5000, over: total > 5000, unreadable: [] })
+it('ホームに 2 ファイルの合計の字数と文字数上限を出し、文字数上限を超えた方だけ超過と分かる（#3677 AC-19）', async () => {
+  const size = (total: number) => ({ files: { 'charter.md': total - 1000, 'stakeholders.md': 1000 }, total, limit: 5000, over: total > 5000, unreadable: [] })
   mock.status = { unreviewed: [], key_context: size(5000) }
   mount()
-  expect(await screen.findByText('2 ファイルの合計 5,000 字（整理を提案する線 5,000 字）')).toBeTruthy()
-  expect(screen.queryByText(/線を超えています/)).toBeNull()
+  expect(await screen.findByText('2 ファイルの合計 5,000 字（文字数上限 5,000 字）')).toBeTruthy()
+  expect(screen.queryByText(/文字数上限を超えています/)).toBeNull()
   cleanup()
   mock.status = { unreviewed: [], key_context: size(5001) }
   mount()
-  expect(await screen.findByText('2 ファイルの合計 5,001 字（整理を提案する線 5,000 字）')).toBeTruthy()
-  expect(screen.getByText(/線を超えています/)).toBeTruthy()
+  expect(await screen.findByText('2 ファイルの合計 5,001 字（文字数上限 5,000 字）')).toBeTruthy()
+  expect(screen.getByText(/文字数上限を超えています/)).toBeTruthy()
 })
 it('ホームで charter.md を保存したら、開き直さずに合計の字数を取り直す（#3677 AC-20）', async () => {
-  mock.status = { unreviewed: [], key_context: { files: { 'charter.md': 100 }, total: 100, line: 5000, over: false, unreadable: [] } }
+  mock.status = { unreviewed: [], key_context: { files: { 'charter.md': 100 }, total: 100, limit: 5000, over: false, unreadable: [] } }
   mount()
-  expect(await screen.findByText('2 ファイルの合計 100 字（整理を提案する線 5,000 字）')).toBeTruthy()
-  mock.status = { unreviewed: [], key_context: { files: { 'charter.md': 250 }, total: 250, line: 5000, over: false, unreadable: [] } }
+  expect(await screen.findByText('2 ファイルの合計 100 字（文字数上限 5,000 字）')).toBeTruthy()
+  mock.status = { unreviewed: [], key_context: { files: { 'charter.md': 250 }, total: 250, limit: 5000, over: false, unreadable: [] } }
   fireEvent.click(screen.getByRole('button', { name: '保存 0_KeyContext/charter.md' }))
-  expect(await screen.findByText('2 ファイルの合計 250 字（整理を提案する線 5,000 字）')).toBeTruthy()
+  expect(await screen.findByText('2 ファイルの合計 250 字（文字数上限 5,000 字）')).toBeTruthy()
+})
+it('文字数上限を超えた版の整理の提案を、開いたときに裏で作り、整備の「キーコンテクスト」から開ける（#3735 AC-5・AC-8）', async () => {
+  const over = { files: { 'charter.md': 6000 }, total: 6000, limit: 5000, over: true, unreadable: [] }
+  mock.status = { unreviewed: [], key_context: over }
+  mock.ledger = { waiting: [], checkFailed: false }
+  focus.projectPath = '/project'
+  focus.startProposal.mockResolvedValue({
+    status: 'no_proposal', waiting: [],
+    tidy_start: { chat_key: 'sk1-tidy', text: 'キーコンテクストが文字数上限を超えています。整理の案を示してください' },
+  })
+  mount()
+  expect(await screen.findByText('整理の案を作成中…')).toBeTruthy()
+  await waitFor(() => expect(sentTexts()).toEqual(['キーコンテクストが文字数上限を超えています。整理の案を示してください']))
+  const sent = mock.invoke.mock.calls.find(c => c[0] === 'send_doberman_prompt')![1] as { request: { contextProposal?: boolean } }
+  expect(sent.request.contextProposal).toBeUndefined()  // 更新案ではなく、ふつうの会話のターン
+  expect(screen.queryByText('更新提案はありません')).toBeNull()
+  expect(screen.getByText(/ドーベルマンの整理の提案は、下の整備の「キーコンテクスト」から見られます/)).toBeTruthy()
+
+  mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }], checkFailed: false }
+  const job = mock.jobs[0]
+  job.turns[0] = { ...job.turns[0], text: '整理の案です', status: 'completed', sent: true, result: { history_persisted: true } }
+  job.revision++
+  expect(await screen.findByText('整理の提案があります')).toBeTruthy()
+  expect(screen.queryByText('整理の案を作成中…')).toBeNull()
+  expect(screen.queryByText('更新提案はありません')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '整理の提案を見る' }))
+  expect(await screen.findByText('整理の案です')).toBeTruthy()
+})
+it('整理の提案が無いとき、文字数上限を超えた警告は新しい会話で提案されると案内する（#3735）', async () => {
+  mock.status = { unreviewed: [], key_context: { files: { 'charter.md': 6000 }, total: 6000, limit: 5000, over: true, unreadable: [] } }
+  mount()
+  expect(await screen.findByText(/新しい会話で依頼すると、ドーベルマンが最初の返事で整理を提案します/)).toBeTruthy()
+})
+it('更新案に「反映して」と返したら、開き直さずに整理を判定し直し、整理の会話を始める（#3735 B）', async () => {
+  focus.projectPath = '/project'
+  focus.startProposal
+    .mockResolvedValueOnce({ status: 'no_proposal', waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply' }] })
+    .mockResolvedValueOnce({ status: 'no_proposal', waiting: [], tidy_start: { chat_key: 'sk1-tidy', text: '整理の案を示してください' } })
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply' }], checkFailed: false }
+  mount()
+  expect(await screen.findByText('「反映して」と返すと、この案のとおりに書き換えます')).toBeTruthy()
+  await waitFor(() => expect(focus.startProposal).toHaveBeenCalledTimes(1))
+  const answered = makeJob('sk1-proposal')
+  answered.turns = [{ turnKey: 'tk1-answer', prompt: '反映して', text: '合意した変更を反映しました。', status: 'completed', startedAt: 1, receivedAt: 1, sent: true, stopRequested: false, result: { proposal_outcome: 'applied' } }]
+  mock.jobs.push(answered)
+  mock.ledger = { waiting: [], checkFailed: false }
+  await waitFor(() => expect(focus.startProposal).toHaveBeenCalledTimes(2))
+  await waitFor(() => expect(sentTexts()).toContain('整理の案を示してください'))
+})
+it('整理の提案には、返事をすると Doberman が書き換えると添える（#3735）', async () => {
+  mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }], checkFailed: false }
+  mount()
+  expect(await screen.findByText('整理の提案があります')).toBeTruthy()
+  expect(screen.getByText('返事をすると、ドーベルマンが合意した分だけ書き換えます')).toBeTruthy()
 })

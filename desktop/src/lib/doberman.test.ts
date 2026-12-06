@@ -121,7 +121,7 @@ describe("調べるだけの helper（doberman sniff、#3399）", () => {
 
   it("#3677: 基本文脈の字数 key_context を途中経過と完了結果の両方で渡す", async () => {
     const unreviewed: [] = []
-    const key_context = { files: { "charter.md": 4001, "stakeholders.md": 1000 }, total: 5001, line: 5000, over: true, unreadable: [] }
+    const key_context = { files: { "charter.md": 4001, "stakeholders.md": 1000 }, total: 5001, limit: 5000, over: true, unreadable: [] }
     const completed = { unreviewed, key_context, sniff: {} }
     emits(
       envelope("sniff_unreviewed", { unreviewed, key_context, targets: [] }),
@@ -134,7 +134,7 @@ describe("調べるだけの helper（doberman sniff、#3399）", () => {
 
   it("提案台帳の状態を整備件数とは別に渡す", async () => {
     const unreviewed: [] = []
-    const ledger = { proposal_chat_key: "sk1-pending", proposal_check_failed: true }
+    const ledger = { waiting: [{ kind: "proposal", chat_key: "sk1-pending", consent: "apply" }], proposal_check_failed: true }
     const completed = { unreviewed, sniff: {} }
     emits(
       envelope("sniff_unreviewed", { unreviewed, targets: [], ...ledger }),
@@ -146,8 +146,8 @@ describe("調べるだけの helper（doberman sniff、#3399）", () => {
       .resolves.toEqual(completed)
     expect(onProgress).toHaveBeenCalledWith({ ...completed, pending: [] })
     expect(onProposalLedger.mock.calls).toEqual([
-      [{ chatKey: "sk1-pending", checkFailed: true }],
-      [{ chatKey: "sk1-pending", checkFailed: true }],
+      [{ waiting: [{ kind: "proposal", chat_key: "sk1-pending", consent: "apply" }], checkFailed: true }],
+      [{ waiting: [{ kind: "proposal", chat_key: "sk1-pending", consent: "apply" }], checkFailed: true }],
     ])
   })
 

@@ -1,7 +1,7 @@
 """基本文脈の字数と整理の手順（#3677）。
 
 charter.md・stakeholders.md の合計を指示文と同じ数え方で数え、会話の前置と ``sniff`` に同じ数を出す。
-合計が線を超えた会話の最初のターンにだけ整理の手順を前置し、自動の更新案には字数だけを出す。書き込みは拒まない。
+合計が文字数上限を超えた会話の最初のターンにだけ整理の手順を前置し、自動の更新案には字数だけを出す。書き込みは拒まない。
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from doggies.services.runlog import RunLog
 from tests.prompt_length import count
 
 _TIDY = procedures.TIDY_KEY_CONTEXT.splitlines()[0]
-_OVER = "線を超えています"
+_OVER = "文字数上限を超えています"
 
 
 def _project(tmp_path: Path, charter: int | str, stakeholders: int | str = 0, *, team: str | None = None) -> Path:
@@ -36,9 +36,9 @@ def _project(tmp_path: Path, charter: int | str, stakeholders: int | str = 0, *,
 
 
 def test_first_turn_shows_sizes_without_tidy_under_the_line(tmp_path: Path):
-    """AC-1: 3,000 字と 1,000 字なら、ファイル別の字数・合計・線が載り、超過の表示と整理の手順は無い。"""
+    """AC-1: 3,000 字と 1,000 字なら、ファイル別の字数・合計・文字数上限が載り、超過の表示と整理の手順は無い。"""
     prompt = _build_turn_prompt("依頼", _project(tmp_path, 3000, 1000), None)
-    assert "charter.md 3,000 字・stakeholders.md 1,000 字、合計 4,000 字（整理を提案する線は 5,000 字）" in prompt
+    assert "charter.md 3,000 字・stakeholders.md 1,000 字、合計 4,000 字（文字数上限は 5,000 字）" in prompt
     assert _OVER not in prompt and _TIDY not in prompt
     assert prompt.index("# 基本文脈の字数") < prompt.index("# 依頼")
 
@@ -83,7 +83,7 @@ def test_runlog_and_doctor_know_the_sizes(tmp_path: Path):
         "files": ["charter.md", "stakeholders.md"],
         "chars": [4001, 1000],
         "total": 5001,
-        "line": 5000,
+        "limit": 5000,
         "state": "over",
         "turn": "first",
         "procedure": "tidy",
@@ -127,7 +127,7 @@ def test_unreadable_file_is_named_not_counted(tmp_path: Path):
 
 @pytest.mark.parametrize(("charter", "over"), [(4000, False), (4001, True)], ids=["5000", "5001"])
 def test_sniff_reports_the_same_sizes(tmp_path: Path, charter: int, over: bool):
-    """AC-18: sniff --json にファイル別の字数・合計・線が載り、超過は 5,000 字で偽・5,001 字で真。前置と同じ数。"""
+    """AC-18: sniff --json にファイル別の字数・合計・文字数上限が載り、超過は 5,000 字で偽・5,001 字で真。"""
     project = _project(tmp_path, charter, 1000, team="い" * 300)
     result = CliRunner().invoke(cli, ["doberman", "sniff", str(project), "--json"])
     assert result.exit_code == 0, result.output
@@ -136,7 +136,7 @@ def test_sniff_reports_the_same_sizes(tmp_path: Path, charter: int, over: bool):
     assert sized == {
         "files": {"charter.md": charter, "stakeholders.md": 1000},
         "total": charter + 1000,
-        "line": 5000,
+        "limit": 5000,
         "over": over,
         "unreadable": [],
     }

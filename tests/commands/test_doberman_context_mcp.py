@@ -22,6 +22,7 @@ from doggies.services.project_memory import usage
 from doggies.services.runlog import RunLog
 
 from tests.link_fixtures import make_symlink
+from tests.commands.doberman_helpers import waiting_key
 
 
 def test_context_write_is_versioned_and_limited_to_two_files(tmp_path: Path) -> None:
@@ -65,6 +66,7 @@ def test_stdio_mcp_and_inprocess_operations_share_scope(tmp_path: Path) -> None:
     assert listed is not None
     assert {tool["name"] for tool in listed["result"]["tools"]} == {
         "context_file",
+        "history",
         "minutes_read",
         "memory",
         "work_find",
@@ -91,6 +93,7 @@ def test_stdio_mcp_and_inprocess_operations_share_scope(tmp_path: Path) -> None:
     config = codex_config(tmp_path)
     assert config["mcp_servers"]["doberman_context"]["enabled_tools"] == [
         "context_file",
+        "history",
         "minutes_read",
         "memory",
         "work_find",
@@ -99,6 +102,7 @@ def test_stdio_mcp_and_inprocess_operations_share_scope(tmp_path: Path) -> None:
     ]
     assert [tool.name for tool in build_tools(tmp_path)] == [
         "context_file",
+        "history",
         "minutes_read",
         "memory",
         "work_find",
@@ -424,7 +428,7 @@ def test_proposal_writes_exact_reviewed_text_only_after_consent(tmp_path: Path) 
     assert tools.call("context_file", {"command": "propose", **(change | {"text": "different"})})["ok"]
     context_proposals.publish(tmp_path, key, targets, version)
     assert context_proposals.start(tmp_path)["status"] == "no_proposal"
-    assert context_proposals.sniff_status(tmp_path)["proposal_chat_key"] == key
+    assert waiting_key(context_proposals.sniff_status(tmp_path), "proposal") == key
     assert context_proposals.answer(tmp_path, key, "なぜですか？") is None
     assert charter.read_text() == "before"
     assert context_proposals.unconsidered(tmp_path) == targets
@@ -468,7 +472,9 @@ def test_key_context_retains_real_changes_and_preserves_pending_on_no_change(tmp
     (folder / "20261202_second.md").write_text("second")
     failed_key = context_proposals.start(tmp_path)["chat_key"]
     context_proposals.begin_generation(tmp_path, failed_key)
-    assert context_proposals.sniff_status(tmp_path) == {"proposal_chat_key": key, "proposal_check_failed": True}
+    status = context_proposals.sniff_status(tmp_path)
+    assert waiting_key(status, "proposal") == key and status["proposal_check_failed"]
+    assert waiting_key(status, "tidy") is None
 
     new_key = context_proposals.start(tmp_path)["chat_key"]
     targets, new_targets = context_proposals.begin_generation(tmp_path, new_key)
@@ -476,7 +482,11 @@ def test_key_context_retains_real_changes_and_preserves_pending_on_no_change(tmp
     assert DobermanTools(tmp_path, new_key).call("context_file", {"command": "no_change"})["ok"]
     no_change = context_proposals.revision(tmp_path, new_key, "no-change")
     assert context_proposals.publish(tmp_path, new_key, targets, no_change) == "no_change"
-    assert context_proposals.start(tmp_path) == {"proposal_chat_key": key, "status": "no_proposal"}
+    started = context_proposals.start(tmp_path)
+    assert started["status"] == "no_proposal" and "tidy_start" not in started
+    assert [(row["kind"], row["chat_key"], row["consent"]) for row in started["waiting"]] == [
+        ("proposal", key, "apply")
+    ]
     assert [item.name for item in context_proposals.unconsidered(tmp_path)] == ["20261201_first.md"]
     assert context_proposals.answer(tmp_path, key, "反映して") == "合意した変更を反映しました。"
     assert charter.read_bytes() == after.encode()
@@ -505,7 +515,7 @@ def test_legacy_empty_proposal_rechecks_instead_of_marking_the_minutes_considere
         },
     )
 
-    assert context_proposals.sniff_status(tmp_path)["proposal_chat_key"] is None
+    assert waiting_key(context_proposals.sniff_status(tmp_path), "proposal") is None
     assert context_proposals.start(tmp_path)["status"] == "checking"
     assert context_proposals.unconsidered(tmp_path) == targets
 

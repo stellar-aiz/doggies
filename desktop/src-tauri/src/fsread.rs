@@ -498,6 +498,7 @@ pub(crate) fn target_label(path: &str) -> &'static str {
     match path {
         "0_KeyContext/charter.md" => "charter",
         "0_KeyContext/stakeholders.md" => "stakeholders",
+        "0_KeyContext/history.md" => "history",
         _ => "other",
     }
 }

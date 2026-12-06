@@ -19,7 +19,7 @@ from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
 from doggies.services.llm import auth
 from doggies.services.runlog import current_runlog
-from tests.commands.doberman_helpers import _install_fakes
+from tests.commands.doberman_helpers import waiting_key, _install_fakes
 from tests.commands.test_doberman_minutes_ledger import _minutes, _ledger_files
 from tests.commands.test_husky_chat import drive_real_chat
 from tests.link_fixtures import make_dir_link, make_symlink
@@ -906,7 +906,7 @@ async def test_key_context_proposal_can_be_reopened_and_applied(tmp_path, monkey
         backend_name=provider,
         commands=commands(prompt("表示文言は起動条件ではない", context_proposal=True)),
     )
-    assert context_proposals.sniff_status(tmp_path)["proposal_chat_key"] == key
+    assert waiting_key(context_proposals.sniff_status(tmp_path), "proposal") == key
     assert not (tmp_path / "0_KeyContext/charter.md").exists()
     turns = journal.list_turns(tmp_path)["conversations"][0]["turns"]
     assert "+approved" in turns[0]["reply"]
@@ -944,7 +944,7 @@ async def test_key_context_proposal_can_be_reopened_and_applied(tmp_path, monkey
         rejected = next(row["payload"] for row in events(capsys) if row["event"] == "turn_completed")
         assert rejected["text"] == "ファイルへの反映に失敗しました。提案は回答待ちです。"
         assert rejected["history_persisted"]
-        assert context_proposals.sniff_status(tmp_path)["proposal_chat_key"] == key
+        assert waiting_key(context_proposals.sniff_status(tmp_path), "proposal") == key
 
     await chat.run(
         tmp_path,
@@ -954,10 +954,11 @@ async def test_key_context_proposal_can_be_reopened_and_applied(tmp_path, monkey
         require_existing=True,
     )
     assert (tmp_path / "0_KeyContext/charter.md").read_text() == "approved\n"
-    assert context_proposals.sniff_status(tmp_path)["proposal_chat_key"] is None
+    assert waiting_key(context_proposals.sniff_status(tmp_path), "proposal") is None
     assert context_proposals.unconsidered(tmp_path) == []
     result = next(row["payload"] for row in events(capsys) if row["event"] == "turn_completed")
     assert result["text"] == "合意した変更を反映しました。"
+    assert result["proposal_outcome"] == "applied"  # desktop はこれを受けて、すぐ整理を判定し直す（#3735 B）
     assert result["history_persisted"]
     assert result["key_context_changed"]
     assert context_proposals.start(tmp_path)["status"] == "no_proposal"
@@ -1018,7 +1019,7 @@ async def test_automatic_check_completes_only_with_a_valid_result(tmp_path, monk
         row["payload"] for row in events(capsys) if row["event"] in {"turn_completed", "turn_stopped", "turn_failed"}
     )
     status = context_proposals.sniff_status(tmp_path)
-    assert status["proposal_chat_key"] is None
+    assert waiting_key(status, "proposal") is None
     assert not (tmp_path / "0_KeyContext").exists()
     if outcome == "no_change":
         assert result["proposal_outcome"] == "no_change"

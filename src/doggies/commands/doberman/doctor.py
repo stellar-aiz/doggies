@@ -113,7 +113,7 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する
 ``arrived``（到達）・``skipped=busy``（整備中）・``due due=… reason=…``（CLI の答え）・``due skipped=busy``・
 ``due_failed detail=…``・``started``・``stop_requested``・``finished outcome=…``（``done``・``unfinished``・
 ``stopped``・``closed_without_result``・``failed detail=…``）・``stop_recorded recorded=…``・
-``stop_record_failed detail=…``。各行の末尾に ``project=`` が付く。
+``stop_record_failed detail=…``・``context_tidy_start_failed chat=…``（#3735）。各行の末尾に ``project=`` が付く。
 自動整備の段 ``track``（#3551）は、``patrol --all`` の host が会話の記録から探し方の候補を探す。段の失敗で整備の結果は
 変わらない。自動実行では INDEX の台帳と別の ``track.json`` を使い、前回の分析成功から 7 日以上で未判定の発言があるとき
 だけ実行する。未完了なら次の自動整備で再判定する。``track_collected`` が読んだ会話の数と、期間（``window_days``）の中・
@@ -220,6 +220,7 @@ _TOOL_NOT_FOUND = re.compile(r"Error: No such tool available: ([^\s<]+)")
 # ``turn_error_result.result`` / ``turn_process_error.errors`` は本文や任意の文字列になりうるので写さない。
 _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool]] = {
     "context_file_operation": (("command", "reason"), (), ("path",), False),
+    "history_operation": (("command", "reason"), (), (), False),
     "codex_mcp_scope": ((), (), (), False),
     # Codex を起動するときに切った機能の名前（#3325）。切ったのは設計どおりなので失敗に数えない。
     "codex_features_disabled": (("features",), (), (), False),
@@ -872,12 +873,10 @@ def _memory_operation(payload: dict) -> dict:
 def _vocabulary_entry(event: str, payload: dict) -> dict:
     names, numbers, files, _ = _VOCABULARY[event]
     entry: dict = {"event": event}
-    if event == "context_file_operation" and type(payload.get("ok")) is bool:
-        entry["ok"] = payload["ok"]
-    if event == "codex_mcp_scope" and type(payload.get("inherited_user_mcp")) is bool:
-        entry["inherited_user_mcp"] = payload["inherited_user_mcp"]
-    if event == "cli_ask_resolved" and type(payload.get("confined")) is bool:
-        entry["confined"] = payload["confined"]
+    # 真偽を写すフィールド。history の理由と changed・truncated の読み方は context_files.append_history（#3731）
+    flags = ("ok", "changed", "truncated") if event in ("context_file_operation", "history_operation") else ()
+    flags += {"codex_mcp_scope": ("inherited_user_mcp",), "cli_ask_resolved": ("confined",)}.get(event, ())
+    entry |= {flag: payload[flag] for flag in flags if type(payload.get(flag)) is bool}
     for flag in ("due", "recorded"):  # 自動整備の時期の判定と停止の記録（#3489）
         if event in ("patrol_due_checked", "patrol_stop_recorded") and type(payload.get(flag)) is bool:
             entry[flag] = payload[flag]
@@ -947,9 +946,9 @@ def _failures(report: dict) -> list[str]:
         failures.extend(reasons)
     failures.extend(entry["event"] for entry in report.get("events", ()) if _VOCABULARY[entry["event"]][3])
     failures.extend(
-        "context_file_operation_failed:" + entry.get("reason", "missing_reason")
+        f"{entry['event']}_failed:" + entry.get("reason", "missing_reason")
         for entry in report.get("events", ())
-        if entry["event"] == "context_file_operation" and entry.get("ok") is False
+        if entry["event"] in ("context_file_operation", "history_operation") and entry.get("ok") is False
     )
     failures.extend(
         "response_failed:" + entry.get("reason", "missing_reason")

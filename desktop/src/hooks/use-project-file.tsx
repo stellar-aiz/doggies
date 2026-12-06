@@ -42,6 +42,13 @@ type State = {
   saveState: DocSaveState
 }
 
+// applog の target 名。Rust の fsread::target_label と同じ表（#3731）。
+const CONTEXT_TARGETS: Record<string, string> = {
+  "0_KeyContext/charter.md": "charter",
+  "0_KeyContext/stakeholders.md": "stakeholders",
+  "0_KeyContext/history.md": "history",
+}
+
 const initialState = (key: string | null): State => ({
   key,
   status: "loading",
@@ -96,7 +103,7 @@ export function useProjectFile(
         // Rust に届いた失敗は command 側が記録する。IPC 自体の拒否だけをここで補う。
         if (failure.kind === "unknown") {
           const kind = failure.message.includes("not allowed. Command not found") ? "command_unavailable" : "invoke"
-          const target = relPath === "0_KeyContext/charter.md" ? "charter" : relPath === "0_KeyContext/stakeholders.md" ? "stakeholders" : "other"
+          const target = CONTEXT_TARGETS[relPath] ?? "other"
           void appendAppLog(`project_file action=read outcome=failed kind=${kind} target=${target} entry=desktop_editor`).catch(() => {})
         }
         if (!cancelled) setSt((prev) => (prev.key !== key ? prev : { ...prev, status: "error" }))
