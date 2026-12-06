@@ -30,6 +30,7 @@ host で、走査と目次の再生成より前に走る。移動先はファイ
 | ``undated`` | 名前が日付で始まらない（日付として正しくないものを含む） |
 | ``not_minutes`` | ``.md`` ではない（議事録の隣にない PDF を含む） |
 | ``hidden`` | ドットで始まる |
+| ``generated`` | Doberman の生成の印（``generated_by``）を先頭に持つ ``.md``（以前の目次 ``INDEX.md`` など、#29） |
 | ``user_folder`` | 月・年の名前ではないフォルダ |
 | ``linked_entry`` | リンク・junction（その議事録の PDF がリンクのときも） |
 | ``future_date`` | 日付が当月より後 |
@@ -220,6 +221,8 @@ def _folder_entries(root: Path, folder: str, month: str):
             continue  # 議事録と一緒に扱う
         elif not name.endswith(".md"):
             yield name, "not_minutes"
+        elif records.is_generated_file(entry):
+            yield name, "generated"
         elif (found := _file_month(name)) is None:
             yield name, "undated"
         else:
@@ -265,6 +268,8 @@ def _plan_file(root: Path, entry: Path, today: date, report: _Report) -> _Move |
         return None  # 議事録と一緒に扱う
     elif not name.endswith(".md"):
         reason = "not_minutes"
+    elif records.is_generated_file(entry):
+        reason = "generated"  # 以前の Doberman が書いた目次 INDEX.md など（#29）
     elif (month := _file_month(name)) is None:
         reason = "undated"
     elif month == current:
@@ -563,6 +568,7 @@ def carried(
 _REASON_TEXT = {
     "undated": "ファイル名に日付がありません",
     "not_minutes": "議事録ではありません",
+    "generated": "Doberman が以前に作った目次です。要らなければ消してください",
     "future_date": "日付が今月より後です",
     "user_folder": "月別フォルダではありません",
     "linked_entry": "リンクです（たどりません）",

@@ -73,6 +73,7 @@ def _keep_others(root: Path, found: Scan, maintenance: Maintenance | None, kept:
     """直下のファイル以外（フォルダ・隠しファイル・リンク・扱えないもの）を、動かさない理由とともに残す。"""
     unsupported = {item["path"]: item["reason"] for item in found.unsupported}
     loose = {file.path for file in found.loose}
+    generated = set(found.generated)
     for entry in sorted(root.iterdir(), key=lambda p: p.name):
         name, relative = entry.name, Path(entry.name)
         if _skipped(name, True):
@@ -86,6 +87,8 @@ def _keep_others(root: Path, found: Scan, maintenance: Maintenance | None, kept:
                 kept(relative, "listed_folder")
             else:
                 kept(relative, "user_folder")
+        elif name in generated:
+            kept(relative, "generated")  # 以前の Doberman が書いた目次など（#29）
         elif name in unsupported:
             kept(relative, unsupported[name])
         elif name not in loose:

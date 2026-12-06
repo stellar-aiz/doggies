@@ -191,10 +191,15 @@ def test_ac5_undated_files_and_user_folders_stay(tmp_path, monkeypatch):
     before = _tree(tmp_path)
     code, payload = _patrol(tmp_path)
     assert code == 0
-    # 以前の目次 INDEX.md も、日付の無いほかの議事録と同じに扱う。消しもしない（#20）
+    # 以前の目次 INDEX.md は消さず（#20）、生成の印があるので議事録として扱わない（#29）
     assert _tree(tmp_path) == before
     assert "legacy" not in payload["index"]
-    assert _kept(payload) == {"メモ.md": "undated", "INDEX.md": "undated", "メモ": "user_folder", ".隠し.md": "hidden"}
+    assert _kept(payload) == {
+        "メモ.md": "undated",
+        "INDEX.md": "generated",
+        "メモ": "user_folder",
+        ".隠し.md": "hidden",
+    }
 
 
 def test_ac6_existing_destination_is_not_overwritten_and_logged(tmp_path, monkeypatch):

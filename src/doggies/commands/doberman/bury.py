@@ -32,7 +32,8 @@ bury（しまう）は日付の移動（``minutes_bury.py``）と同じ犬の動
 
 ## しまう対象（候補）
 
-- 議事録: ``Minutes/`` 直下の議事録（``.md``。``MAINTENANCE.md``・ドットで始まるものを除く）と、
+- 議事録: ``Minutes/`` 直下の議事録（``.md``。``MAINTENANCE.md``・ドットで始まるもの・Doberman の生成の印を先頭に
+  持つもの〈以前の目次 ``INDEX.md`` など、#29〉を除く）と、
   月・年のフォルダ（``YYYYMM/``・``YYYY/``・``YYYY/YYYYMM/``）の中の議事録。同じ stem の ``.pdf`` は一緒に移す。
   移動先は ``Minutes/<フォルダ>/<同じ名前>``（月・年のフォルダの中にあったものも 1 段にそろえる。空になった
   月・年のフォルダは消さない）
@@ -64,7 +65,7 @@ bury（しまう）は日付の移動（``minutes_bury.py``）と同じ犬の動
 
 日付の移動と同じ理由（``linked_entry``・``linked_destination``・``destination_exists``・``duplicate_name``・
 ``correction_in_flight``・``session_busy``・``session_lock_unavailable``・``still_changing``・``not_minutes``・
-``hidden``・``index``）に、次を足す。
+``hidden``・``generated``）に、次を足す。
 
 | 理由 | 意味 |
 |---|---|
@@ -393,6 +394,8 @@ def _minutes_entry(root: Path, relative: Path, kept: Kept) -> Path | None:
         return None  # 議事録と一緒に扱う
     elif not entry.name.endswith(".md"):
         kept(relative, "not_minutes")
+    elif records.is_generated_file(entry):
+        kept(relative, "generated")  # 以前の Doberman が書いた目次など（#29）
     else:
         return relative
     return None

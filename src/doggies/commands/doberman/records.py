@@ -328,6 +328,30 @@ def _generated(data: bytes) -> bool:
     return is_generated(data.decode("utf-8", errors="replace"))
 
 
+#: 生成の印を調べるときに読む先頭のバイト数。印は先頭の短い frontmatter にあり、これより長いものは印として
+#: 読まない（#29）。
+GENERATED_HEAD_BYTES = 4096
+
+
+def is_generated_file(path: Path) -> bool:
+    """Doberman の生成の印（``minutes_index.is_generated``）を先頭に持つ ``.md`` か（#29）。
+
+    以前の Doberman が ``Minutes/``・``2_Data/`` の直下に書いた目次 ``INDEX.md`` を、名前ではなく印で見分け、
+    議事録・資料の候補から外すのに使う。読むのは先頭 ``GENERATED_HEAD_BYTES`` だけ。``.md`` でない・リンク・
+    普通のファイルでない・読めないものは偽（候補から外さず、今のまま扱う）。
+    """
+    if not path.name.endswith(".md"):
+        return False
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):  # リンク・FIFO などは開かない
+            return False
+        with path.open("rb") as stream:
+            head = stream.read(GENERATED_HEAD_BYTES)
+    except OSError:
+        return False
+    return _generated(head)
+
+
 def index_state(project: Path, reldir: Path, data: bytes, *, empty_ok: bool) -> str:
     """``.doggies/index/`` の目次が ``current``・``stale``（作り直せば変わる）・``unmarked``（作り直すと変わる目次が、
     人が書いた物）か（議事録・データ・作業の目次、#3569・#11）。

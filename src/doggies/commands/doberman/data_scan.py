@@ -2,7 +2,10 @@
 
 ``2_Data/`` の、ファイルを直接持つフォルダ 1 つごとに ``TAG.md`` の状態を決める（``scan``）。``TAG.md`` 自身、直下の
 ``MAINTENANCE.md``、ドットで始まるもの、Office のロックファイル（``~$``）、``Thumbs.db``・``desktop.ini``
-はデータにしない。リンク・ジャンクションは辿らず名前を残す。
+はデータにしない。Doberman の生成の印（``generated_by``）を先頭に持つ ``.md`` も、場所と名前によらずデータにしない
+（以前の Doberman が書いた目次 ``2_Data/INDEX.md`` を、消し忘れても資料と取り違えないため、#29。判定は
+``records.is_generated_file``）。外したものは ``Scan.generated`` に持ち、``data_tag_generated_skipped`` に名前で残す。
+リンク・ジャンクションは辿らず名前を残す。
 
 **概要の根拠**（#3502）は抜粋の結果から機械が決める（``data_tag.basis_of``）。開けなかったファイル（``stat`` の失敗・
 リンク・制御文字の名前、中身を読めなかったもの）は ``File.problem`` に理由を持つ 1 件として ``Folder.files`` に入れ、
@@ -10,7 +13,8 @@
 扱えないものとして出すだけ）。
 
 **中身を読む量を 1 回の実行で抑える。** ``scan``（``sniff``・``--dry-run``・``--limit 0`` と、host が子を起こすかの
-判定が使う）は中身を 1 バイトも読まない。``.doggies/doberman/data-hashes.json`` に ``相対パス → (バイト数と更新日時の
+判定が使う）は中身を読まない（例外は ``.md`` の先頭 ``records.GENERATED_HEAD_BYTES`` だけで、生成の印を
+調べる、#29）。``.doggies/doberman/data-hashes.json`` に ``相対パス → (バイト数と更新日時の
 印, sha256)`` を持ち、印が一致すればその sha256 を使う。1 回に中身を読む量には件数と合計バイト数の上限を置く
 （``MAX_EXAMINE_FILES``・``MAX_EXAMINE_BYTES``、``Examiner``）。
 """
@@ -143,6 +147,7 @@ class Scan:
     unsupported: list[dict]  # {"path", "reason"}
     gone: list[str]  # 前に調べたが今は無いパス
     cache: dict[str, dict]  # 相対パス → {"stamp", "sha256"}（読んだときのまま）
+    generated: list[str] = field(default_factory=list)  # 生成の印があるのでデータにしなかったパス（#29）
 
     def count(self, state: str) -> int:
         return sum(folder.state == state for folder in self.folders)
@@ -181,12 +186,32 @@ def _stat(path: Path) -> os.stat_result | str:
         return "unreadable"
 
 
-def _walk(root: Path) -> tuple[list[tuple[str, list[File]]], list[File], list[dict]]:
-    """``(フォルダと直下のファイル, 直置きのファイル, 扱えないもの)``。中身は読まない（バイト数と更新日時だけ）。
+def _files(
+    directory: Path, relative: str, names: list[str], unsupported: list[dict], generated: list[str]
+) -> list[File]:
+    """1 つのフォルダの直下のファイル。開けなかったもの・生成の印があるものは ``unsupported``・``generated`` に足す。"""
+    files: list[File] = []
+    for name in names:
+        if isinstance(info := _stat(directory / name), str):
+            unsupported.append({"path": relative + name, "reason": info})
+            if relative:
+                files.append(File(relative + name, 0, 0, problem=info))
+            continue
+        if records.is_generated_file(directory / name):
+            generated.append(relative + name)  # 以前の Doberman が書いた目次など（#29）
+            continue
+        files.append(File(relative + name, info.st_size, info.st_mtime_ns))
+    return files
+
+
+def _walk(root: Path) -> tuple[list[tuple[str, list[File]]], list[File], list[dict], list[str]]:
+    """``(フォルダと直下のファイル, 直置きのファイル, 扱えないもの, 生成の印があるもの)``。中身は読まない（バイト数と
+    更新日時だけ。``.md`` は生成の印を調べるために先頭だけ読む、#29）。
     開けなかったファイルは、フォルダの中なら理由を持つ ``File`` として入れ、直下なら扱えないものにだけ入れる。"""
     folders: list[tuple[str, list[File]]] = []
     loose: list[File] = []
     unsupported: list[dict] = []
+    generated: list[str] = []
 
     def failed(error: OSError) -> None:
         path = Path(str(error.filename or root))
@@ -202,19 +227,14 @@ def _walk(root: Path) -> tuple[list[tuple[str, list[File]]], list[File], list[di
             else:
                 kept.append(name)
         subfolders[:] = kept
-        files: list[File] = []
-        for name in sorted(name for name in names if not _skipped(name, directory == root)):
-            if isinstance(info := _stat(directory / name), str):
-                unsupported.append({"path": relative + name, "reason": info})
-                if relative:
-                    files.append(File(relative + name, 0, 0, problem=info))
-                continue
-            files.append(File(relative + name, info.st_size, info.st_mtime_ns))
+        files = _files(
+            directory, relative, sorted(n for n in names if not _skipped(n, not relative)), unsupported, generated
+        )
         if not relative:
             loose = files
         elif files:
             folders.append((relative, files))
-    return folders, loose, unsupported
+    return folders, loose, unsupported, generated
 
 
 def read_cache(project: Path, log: RunLog | None) -> dict[str, dict]:
@@ -293,7 +313,7 @@ def scan(project: Path, log: RunLog | None = None, fields: tuple[Field, ...] = (
     ``log`` があれば扱えないもの・消えたものを残す。``fields`` は案件の整備定義の項目。
     """
     root = project / DATA_RELDIR
-    walked, loose, unsupported = _walk(root) if root.is_dir() else ([], [], [])
+    walked, loose, unsupported, generated = _walk(root) if root.is_dir() else ([], [], [], [])
     cache = read_cache(project, log)
     folders = []
     for path, files in walked:
@@ -313,7 +333,9 @@ def scan(project: Path, log: RunLog | None = None, fields: tuple[Field, ...] = (
             )
         if gone:
             log.event_sync("data_tag_gone", stage="patrol", files=gone)
-    return Scan(_ordered(folders), loose, unsupported, gone, cache)
+        if generated:
+            log.event_sync("data_tag_generated_skipped", stage="patrol", files=generated)
+    return Scan(_ordered(folders), loose, unsupported, gone, cache, generated)
 
 
 def counts(found: Scan) -> dict:
