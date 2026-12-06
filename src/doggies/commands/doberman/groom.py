@@ -648,26 +648,46 @@ def scan(
 # ---------------------------------------------------------------------------
 
 
-def _remove_windows_tree(project: Path, relative: Path, *, writable: bool = False) -> None:
+def _clear_read_only(path: Path, info: os.stat_result) -> None:
+    """読み取り専用の属性を外す（同期クライアントが run フォルダなどに付ける。付いたままだと消せない）。"""
+    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
+        os.chmod(path, stat.S_IWRITE)
+
+
+def _staged(stage: str, path: Path, action: Callable[[], None]) -> None:
+    """``action`` の OSError に、どの段階のどのパスで落ちたかを添えて投げ直す（記録は ``_failure_fields`` が読む）。"""
+    try:
+        action()
+    except OSError as exc:
+        exc.groom_stage, exc.groom_path = stage, path  # type: ignore[attr-defined]
+        raise
+
+
+def _remove_windows_tree(project: Path, relative: Path) -> None:
     """Windows: 子のフォルダごとに固定しながら消す。reparse point を見つけたら止める。
 
-    ``writable`` は読み取り専用の属性を外してから消す（会話用フォルダの Codex のプラグイン取得の git オブジェクト）。
+    消す対象の属性は、リンクではないと ``lstat`` で確かめた後にだけ外す（読み取り専用のファイルは
+    Codex のプラグイン取得の git オブジェクト、フォルダは OneDrive / SharePoint の同期クライアントが付ける）。
     """
     with pinned_directory(project, relative) as (folder, _fd):
         for entry in folder.iterdir():
             info = entry.lstat()
             if is_reparse_stat(info):
                 raise GroomError("linked_entry")
-            if writable and getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
-                os.chmod(entry, stat.S_IWRITE)
+            _staged("chmod", entry, lambda entry=entry, info=info: _clear_read_only(entry, info))
             if stat.S_ISDIR(info.st_mode):
-                _remove_windows_tree(project, relative / entry.name, writable=writable)
+                _remove_windows_tree(project, relative / entry.name)
             else:
-                entry.unlink()
-    (project / relative).rmdir()
+                _staged("unlink", entry, entry.unlink)
+    target = project / relative
+    info = target.lstat()
+    if is_reparse_stat(info):
+        raise GroomError("linked_entry")
+    _staged("chmod", target, lambda: _clear_read_only(target, info))
+    _staged("rmdir", target, target.rmdir)
 
 
-def _delete(project: Path, parent: Path, name: str, *, directory: bool, writable: bool = False) -> int:
+def _delete(project: Path, parent: Path, name: str, *, directory: bool) -> int:
     """固定した親フォルダの中の ``name`` を消し、消した論理サイズを返す。"""
     with pinned_directory(project, parent) as (folder, fd):
         target = folder / name
@@ -683,7 +703,7 @@ def _delete(project: Path, parent: Path, name: str, *, directory: bool, writable
             else:
                 os.unlink(name, dir_fd=fd)
         elif os.name == "nt":
-            _remove_windows_tree(project, parent / name, writable=writable)
+            _remove_windows_tree(project, parent / name)
         else:
             shutil.rmtree(name, dir_fd=fd)
     return size
@@ -713,13 +733,14 @@ def _apply_conversation(project: Path, item: dict, now: datetime) -> tuple[str, 
             path = folder.name
             if folder.name != item["path"] or folder.parent != parent:
                 return "kept", {**entry, "reason": "plan_entry_mismatch"}
-            size = _delete(Path(long_path(parent)), Path(), folder.name, directory=True, writable=True)
+            size = _delete(Path(long_path(parent)), Path(), folder.name, directory=True)
     except session_lock.SessionBusy:
         return "kept", {**entry, "reason": "conversation_busy"}
     except (_SessionTmpUnavailable, click.ClickException):
         return "kept", {**entry, "reason": "session_tmp_unavailable"}
     except (OSError, ValueError, RuntimeError) as exc:
-        return "failed", {**entry, "path": path, "reason": _failure_reason(exc)}
+        fields = _failure_fields(exc, Path(long_path(parent)))
+        return "failed", {**entry, "path": path, "reason": _failure_reason(exc), **fields}
     return "deleted", {**entry, "path": path, "size_bytes": size}
 
 
@@ -728,6 +749,23 @@ def _failure_reason(exc: BaseException) -> str:
     if isinstance(exc, (GroomError, session_lock.SessionLockError)) and _REASON_NAME.fullmatch(text):
         return text
     return type(exc).__name__
+
+
+def _failure_fields(exc: BaseException, project: Path) -> dict:
+    """失敗の記録に足す、OS の番号（``errno`` / ``winerror``）と、どの段階のどのパスで落ちたか。"""
+    fields: dict = {}
+    for name in ("errno", "winerror"):
+        if getattr(exc, name, None) is not None:
+            fields[name] = getattr(exc, name)
+    stage, failed_at = getattr(exc, "groom_stage", None), getattr(exc, "groom_path", None)
+    if stage is not None and failed_at is not None:
+        fields["stage"] = stage
+        failed_at = Path(failed_at)
+        try:
+            fields["entry"] = failed_at.relative_to(project).as_posix()
+        except ValueError:
+            fields["entry"] = failed_at.name
+    return fields
 
 
 def _apply_one(project: Path, item: dict, now: datetime, current: tuple[str, str]) -> tuple[str, dict]:
@@ -760,7 +798,7 @@ def _apply_one(project: Path, item: dict, now: datetime, current: tuple[str, str
     except session_lock.SessionBusy:
         return "kept", {**entry, "reason": "session_busy"}
     except (OSError, ValueError, RuntimeError) as exc:
-        return "failed", {**entry, "path": path, "reason": _failure_reason(exc)}
+        return "failed", {**entry, "path": path, "reason": _failure_reason(exc), **_failure_fields(exc, project)}
     return "deleted", {**entry, "path": path, "size_bytes": size}
 
 

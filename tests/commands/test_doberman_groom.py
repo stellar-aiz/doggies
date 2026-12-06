@@ -16,7 +16,7 @@ from doggies.cli import cli
 from doggies.commands import conversation_folders, session_lock
 from doggies.commands.doberman import groom
 from doggies.commands.husky import journal as husky_journal
-from doggies.paths import long_path
+from doggies.paths import LOGS_DIR, long_path
 from doggies.services.runlog import RunLog
 
 from tests.commands.conversation_folder_fixtures import (
@@ -922,3 +922,59 @@ def test_a_failed_unit_saves_no_plan_and_names_the_unit(tmp_path, monkeypatch):
     event = next(e for e in run["events"] if e["event"] == "groom_scan_failed")
     assert (event["unit"], event["reason"]) == ("conversations", "RuntimeError")
     assert "groom_scan_failed" in run["failures"]
+
+
+def _read_only(path: Path) -> None:
+    os.chmod(path, stat.S_IREAD)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="フォルダの読み取り専用属性は Windows のもの（#39）")
+def test_read_only_run_folder_and_subfolder_are_removed(tmp_path):
+    """#39 AC-1: 読み取り専用の属性が付いた規則 4 の run フォルダとその下のフォルダも消え、サイズは中身の論理サイズ。"""
+    project = _project(tmp_path)
+    run = project / LOGS_DIR / "doberman" / _ts(datetime.now(), 40)
+    sub = run / "sub"
+    sub.mkdir(parents=True)
+    (sub / "a.txt").write_bytes(b"x" * 7)
+    (run / "events.jsonl").write_bytes(b"y" * 3)
+    for folder in (sub, run):
+        _read_only(folder)
+    _, payload = _groom(project)
+    item = next(i for i in payload["candidates"] if i["rule"] == 4 and i["path"].endswith(run.name))
+    code, report = _groom(project, item["id"])
+    assert code == 0 and not report["failed"]
+    assert [d["size_bytes"] for d in report["deleted"]] == [10]
+    assert not run.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="フォルダの読み取り専用属性は Windows のもの（#39）")
+def test_read_only_transcription_folder_is_removed(tmp_path):
+    """#39 AC-2: 規則 2 の ``transcription/`` 自身が読み取り専用でも消える。"""
+    project = tmp_path / "project"
+    meeting = _ts(datetime.now(), 40)
+    session = _session(project, meeting, minutes=True)
+    folder = session / "transcription"
+    if not folder.exists():
+        pytest.skip("fixture に transcription が無い")
+    _read_only(folder)
+    _, payload = _groom(project)
+    ids = [i["id"] for i in payload["candidates"] if i["rule"] == 2]
+    assert ids
+    _, report = _groom(project, *ids)
+    assert not report["failed"] and not folder.exists()
+
+
+def test_failure_fields_carry_stage_entry_and_os_numbers(tmp_path):
+    """#39 AC-4: 失敗の記録に、OS の番号と、どの段階のどのパスで落ちたかが残る（OS を問わない部分）。"""
+    target = tmp_path / "a" / "b"
+    exc = PermissionError(13, "denied")
+    exc.winerror = 5  # type: ignore[attr-defined]
+    with pytest.raises(PermissionError) as raised:
+        groom._staged("rmdir", target, lambda: (_ for _ in ()).throw(exc))
+    assert groom._failure_fields(raised.value, tmp_path) == {
+        "errno": 13,
+        "winerror": 5,
+        "stage": "rmdir",
+        "entry": "a/b",
+    }
+    assert groom._failure_fields(ValueError("x"), tmp_path) == {}

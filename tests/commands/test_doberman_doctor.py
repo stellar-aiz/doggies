@@ -575,6 +575,29 @@ def test_legacy_events_map_onto_the_vocabulary_and_failures_use_the_new_name():
     assert doctor._failures(report) == ["groom_delete_failed"]
 
 
+def test_groom_delete_failed_keeps_the_stage_entry_and_os_numbers():
+    """#39 AC-4: 消せなかった段階（stage）・落ちたパス（entry）・OS の番号が doctor の出力に残る。"""
+    payload = {
+        "id": "r4:doberman:x",
+        "rule": 4,
+        "reason": "PermissionError",
+        "path": ".doggies/logs/doberman/x",
+        "stage": "rmdir",
+        "entry": ".doggies/logs/doberman/x",
+        "errno": 13,
+        "winerror": 5,
+    }
+    report = doctor._inspect_events([{"event": "groom_delete_failed", "payload": payload}])
+    (event,) = report["events"]
+    assert {k: event[k] for k in ("stage", "entry", "errno", "winerror")} == {
+        "stage": "rmdir",
+        "entry": "x",
+        "errno": 13,
+        "winerror": 5,  # パスは doctor では名前だけ
+    }
+    assert doctor._failures(report) == ["groom_delete_failed"]
+
+
 def test_old_failed_reasons_are_read_under_the_new_name_without_duplicates(tmp_path):
     """#3399 AC-12: 改名前の summary の失敗理由を新名で読み、イベントから数えた失敗と 1 件 1 つの名前で並ぶ。"""
     cases = [
