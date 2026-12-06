@@ -123,9 +123,10 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する
 ``track_skipped`` の理由は ``not_yet``（前回の成功から 7 日未満）・``too_few_conversations``（期間の中の会話が 3
 未満）・``unchanged``（未判定の発言が無い）。LLM は子（``patrol-all`` の run で ``patrol_all_started`` の ``target`` が
 ``track``）で 1 回だけ呼ぶ。子の失敗は ``track_failed``（``call_failed``・``timeout``（上限 300 秒）・
-``provider_limit``・``invalid_output``・``candidates_unreadable``（``track.json`` が読めない・形が違う。上書き
-しない）・``write_failed``）で、子の run が失敗になる。host の ``track_failed``（``candidates_unreadable``・
-``conversations_unreadable``・照合の印を書けなかった ``check_save_failed``）は子を起こしていない。根拠（実在する
+``provider_limit``・``provider_rate_limited``（#32）・``invalid_output``・``candidates_unreadable``（``track.json``
+が読めない・形が違う。上書きしない）・``write_failed``）で、子の run が失敗になる。host の ``track_failed``
+（``candidates_unreadable``・``conversations_unreadable``・照合の印を書けなかった ``check_save_failed``）は子を
+起こしていない。根拠（実在する
 別々の会話が 3 つ以上、断った鍵の組とその部分集合を除く）を満たさない候補は ``track_candidate_dropped`` に残す（理由は
 ``too_few_conversations``・``declined``・``duplicate``・形の違う ``invalid_item``・3 件を超えた
 ``over_limit``）、書いた候補は ``track_written`` の id で出る。会話の道具で候補を断った・定義にしたことは

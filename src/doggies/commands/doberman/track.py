@@ -345,9 +345,7 @@ def _call(project: Path, backend_name: str, prompt: str, log: RunLog) -> TurnRes
     except CallTimeout as exc:
         raise _Failed("timeout", waited_seconds=exc.waited_seconds, limit_seconds=exc.limit_seconds) from exc
     except Exception as exc:
-        # backend の分類（``ProviderSpendLimit.reason``）を名前で読む（``tagging.call`` と同じ）。
-        limit = getattr(exc, "reason", None) == "provider_spend_limit"
-        raise _Failed("provider_limit" if limit else "call_failed", detail=type(exc).__name__) from exc
+        raise _Failed(tagging.failure_reason(exc), detail=type(exc).__name__) from exc
     return result
 
 
