@@ -37,3 +37,10 @@
   写しで秘密は含まない。残っていれば一時フォルダから消してよい。
 
 **`.doggies/logs/tool/{YYYYMMDD-HHmmss}-{plugin}-{name}/` も対象**（plugin の host 道具の呼び出し。`doggies tool <plugin>:<name>` が利用者の権限で動かしたスクリプトの run で、中身は `summary.json` / `events.jsonl` に加えて `request.json`（渡した封筒）/ `result.json`（道具の答え、無ければ core が補った物）/ `tool_stdout.log`）。語彙と `tool_refused.reason` の読み方は`shared/build.md` の「plugin の host 道具の呼び出し（#2441）」の項。shepherd の run と混ぜず、置き場ごとに新しい順に選ぶ。
+
+- `summary_write_failed`（level `warning`）は、`summary.json` を最後まで書き換えられなかった記録（#41）。
+  OneDrive などの同期クライアントが一時ファイルを掴むと、Windows の置き換えが共有違反
+  （`winerror=32`）かアクセス拒否（`5`）で失敗する。この 2 つは短く待って最大 5 回まで試し、
+  それでも通らなかったときと、ほかのエラーのときに出る（`error_type`・`errno`・`winerror`・`attempts`）。
+  この行がある run、または `summary.json.tmp` が残っている run は、**`summary.json` を信用しない**
+  （`status` が `running` のままでも実行が続いているとは限らない）。最後の状態は `summary.json.tmp` を読む。

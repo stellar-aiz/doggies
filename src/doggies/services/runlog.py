@@ -45,6 +45,7 @@ import json
 import os
 import re
 import stat
+import time
 import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -67,6 +68,9 @@ _HAS_DIR_FD = os.open in os.supports_dir_fd and os.mkdir in os.supports_dir_fd
 
 
 _WINDOWS = os.name == "nt"
+# summary.json の置き換えを待ってやり直す条件と間隔（合計約 1.5 秒。#41）。
+_REPLACE_RETRY_WINERRORS = (32, 5)
+_REPLACE_RETRY_DELAYS = (0.1, 0.2, 0.4, 0.8)
 #: ``dog`` / ``run_kind`` として受け付ける形。RunLog の dir 名に入るので、path の区切りや ``..`` を含む名前は作らせない
 #: （呼び手は全部 core の定数か、検査済みの名前。#2461）。
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -516,9 +520,18 @@ class RunLog:
             # UnicodeEncodeError で書き込み自体が失敗する。明示後は任意の Unicode 文字列を符号化できる。
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(json.dumps(payload, ensure_ascii=False, indent=2))
-            self._replace(tmp, self.summary_path)
+            self._replace_retrying(tmp, self.summary_path)
         except OSError as exc:
             warnings.warn(f"RunLog.write_summary failed: {exc}", stacklevel=2)
+            # 失敗したこと自体を残す（#41）。最後の状態は残った summary.json.tmp にある。
+            self.event_sync(
+                "summary_write_failed",
+                level="warning",
+                error_type=type(exc).__name__,
+                errno=exc.errno,
+                winerror=getattr(exc, "winerror", None),
+                attempts=getattr(exc, "_doggies_attempts", 1),
+            )
 
     def increment_summary(self, **increments: int | float) -> None:
         """Merge numeric increments into the in-memory summary.
@@ -674,6 +687,23 @@ class RunLog:
                 os.unlink(path)
         except FileNotFoundError:
             pass
+
+    def _replace_retrying(self, src: Path, dst: Path) -> int:
+        """同期クライアントが掴んでいる間（共有違反 32 / アクセス拒否 5）だけ、短く待ってやり直す（#41）。
+
+        試した回数を返す。やり直しても通らない・ほかの ``OSError`` のときは、試した回数を
+        ``_doggies_attempts`` に載せてそのまま上げる。
+        """
+        for attempt, delay in enumerate((*_REPLACE_RETRY_DELAYS, None), start=1):
+            try:
+                self._replace(src, dst)
+                return attempt
+            except OSError as exc:
+                if delay is None or getattr(exc, "winerror", None) not in _REPLACE_RETRY_WINERRORS:
+                    exc._doggies_attempts = attempt  # type: ignore[attr-defined]
+                    raise
+                time.sleep(delay)
+        raise AssertionError("unreachable")
 
     def _replace(self, src: Path, dst: Path) -> None:
         """同じ run の dir の中で置き換える（rename は symlink そのものを置き換えるので dst 側は安全）。"""
