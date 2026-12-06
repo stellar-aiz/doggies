@@ -117,6 +117,7 @@ from doggies.services.llm.backend import (
     REASON_CONNECT_FAILED,
     REASON_INVALID_LIFECYCLE,
     REASON_PROVIDER_ERROR,
+    REASON_PROVIDER_RATE_LIMITED,
     REASON_PROVIDER_SPEND_LIMIT,
     REASON_STREAM_INVALID,
     REASON_RUNTIME_UNSUPPORTED,
@@ -185,6 +186,11 @@ _RETRY_CAUSES: dict[str, str] = {
 _RETRY_COUNT = re.compile(r"Reconnecting\.\.\. (\d+)/(\d+)\b")
 
 
+def _http_status(detail: Any) -> Any:
+    """``codex_error_info`` の詳細にある provider の HTTP ステータス。無ければ ``None``。"""
+    return detail.get("httpStatusCode") if isinstance(detail, dict) else None
+
+
 def _error_info(error: Any) -> tuple[str | None, Any]:
     """``TurnError.codex_error_info`` の名前と詳細。RootModel なので ``.value`` では読めない（#3496）。"""
     dump = getattr(getattr(error, "codex_error_info", None), "model_dump", None)
@@ -195,6 +201,26 @@ def _error_info(error: Any) -> tuple[str | None, Any]:
     if isinstance(dumped, dict) and dumped:
         return next(iter(dumped.items()))
     return None, None
+
+
+#: ``backend_failure`` に残す provider のメッセージの上限（字）。原因の手がかりで、本文は渡らない（#32）。
+_FAILURE_MESSAGE_LIMIT = 500
+
+
+def _turn_failure(message: str, info: str | None, detail: Any) -> BackendFailure:
+    """失敗で終わったターンを分類し、provider の分類名・HTTP ステータス・メッセージを ``facts`` に載せる（#32）。
+
+    provider 自身の再試行が HTTP 429 で尽きた（``responseTooManyFailedAttempts``）ものだけを
+    ``provider_rate_limited`` にする。待てば通りうるので、利用者と自動整備が ``provider_error`` と分けて扱う。
+    """
+    status = _http_status(detail)
+    limited = info == "responseTooManyFailedAttempts" and status == 429
+    return BackendFailure(
+        message,
+        reason=REASON_PROVIDER_RATE_LIMITED if limited else REASON_PROVIDER_ERROR,
+        phase="turn",
+        facts={"provider_cause": info, "http_status": status, "message": message[:_FAILURE_MESSAGE_LIMIT]},
+    )
 
 
 def _record_codex_retry(runlog: Any, stage: str, error: Any) -> None:
@@ -208,7 +234,7 @@ def _record_codex_retry(runlog: Any, stage: str, error: Any) -> None:
         provider_cause=name if name in _RETRY_CAUSES or name == "other" else None,
         attempt=int(count[1]) if count else None,
         max_attempts=int(count[2]) if count else None,
-        http_status=detail.get("httpStatusCode") if isinstance(detail, dict) else None,
+        http_status=_http_status(detail),
     )
 
 
@@ -1943,6 +1969,7 @@ class CodexBackend:
                 reason=getattr(translated, "reason", REASON_PROVIDER_ERROR),
                 phase=getattr(translated, "phase", "turn"),
                 original_type=type(original_exc).__name__,
+                **getattr(translated, "facts", {}),
             )
             if isinstance(translated, TurnAuthenticationRequired) and os.environ.get("OPENAI_API_KEY"):
                 raise translated from None
@@ -2046,7 +2073,7 @@ class CodexBackend:
             raise BackendFailure("turn completed event not received", reason=REASON_PROVIDER_ERROR, phase="turn")
         if completed.status == TurnStatus.failed:
             message = completed.error.message if completed.error and completed.error.message else "turn failed"
-            info, _detail = _error_info(completed.error)
+            info, detail = _error_info(completed.error)
             if info == "unauthorized":  # CLI 自身の読み直し・更新でも認証できなかった（#2876）
                 raise self._unauthorized(message)
             if info == "usageLimitExceeded":  # 利用上限。CLI は再試行しない（#3496）
@@ -2062,7 +2089,7 @@ class CodexBackend:
                 raise ProviderSpendLimit(
                     f"Codex の利用上限に達したため停止しました（{dog}/{stage}）: {message}", raw_message=message
                 )
-            raise BackendFailure(message, reason=REASON_PROVIDER_ERROR, phase="turn")
+            raise _turn_failure(message, info, detail)
         final_text = None
         for item in reversed(items):
             inner = getattr(item, "root", item)

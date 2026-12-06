@@ -769,3 +769,42 @@ def test_tool_not_found_is_absent_when_every_tool_call_resolves(tmp_path):
     [report] = [item for item in runs if item["run"] == run.name]
     assert "tool_not_found" not in report["failures"]
     assert all(entry["event"] != "tool_not_found" for entry in report.get("events", ()))
+
+
+def test_backend_turn_failure_shows_provider_rate_limit(tmp_path):
+    """#32 AC-3: Codex のターンの失敗を、提供元の混雑（429）と分かる理由・分類名・HTTP ステータスで読む。
+
+    provider のメッセージは RunLog に留める。失敗に数える。
+    """
+    run = _run(
+        tmp_path,
+        "chat",
+        events=[
+            (
+                "backend_failure",
+                {
+                    "provider": "codex",
+                    "reason": "provider_rate_limited",
+                    "phase": "turn",
+                    "error_type": "BackendFailure",
+                    "provider_cause": "responseTooManyFailedAttempts",
+                    "http_status": 429,
+                    "message": "exceeded retry limit, last status: 429 Too Many Requests",
+                },
+            )
+        ],
+    )
+
+    report = doctor.inspect_run(tmp_path, run)
+
+    assert {
+        "event": "backend_failure",
+        "provider": "codex",
+        "reason": "provider_rate_limited",
+        "phase": "turn",
+        "error_type": "BackendFailure",
+        "provider_cause": "responseTooManyFailedAttempts",
+        "http_status": 429,
+    } in report["events"]
+    assert "backend_failure" in report["failures"]
+    assert "exceeded retry limit" not in json.dumps(report)

@@ -318,7 +318,10 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           <ReplyFrame className="space-y-2" aria-live="off">
             {item.text && <DobermanReply text={item.text} isError={false} projectDir={projectDir!} />}
             {item.status === 'stopped' && <StatusNote tone="muted" role="status">{uiT('停止しました。途中の回答を保持しています。')}</StatusNote>}
-            {(item.status === 'failed' || item.status === 'unconfirmed') && <StatusNote tone="error">{uiT('完了を確認できません。依頼は自動再送されません。')} {item.result?.reason}</StatusNote>}
+            {(item.status === 'failed' || item.status === 'unconfirmed') && <StatusNote tone="error">{item.result?.reason === 'provider_rate_limited'
+              // 提供元の再試行が HTTP 429 で尽きた（#32）。待てば通りうるので、次にすることを示す。
+              ? uiT('提供元が混み合っています。少し待ってから、同じ返事をもう一度送ってください。')
+              : <>{uiT('完了を確認できません。依頼は自動再送されません。')} {item.result?.reason}</>}</StatusNote>}
             {item.result?.history_persisted === false && <StatusNote tone="error">{uiT('この回答の履歴を保存できませんでした。')}</StatusNote>}
             {item.result?.history_persisted === true && <StatusNote tone="muted">{uiT('履歴に保存済み')}</StatusNote>}
             {item.result && <><ContextChangeNote label="基本文脈" changed={item.result.key_context_changed ?? null} /><ContextChangeNote label="共有メモリ" changed={item.result.memory_changed ?? null} /></>}

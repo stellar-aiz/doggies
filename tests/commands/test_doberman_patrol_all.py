@@ -378,6 +378,33 @@ def test_codex_usage_limit_halts_at_the_first_failure(tmp_path, monkeypatch, chi
     assert children == ["minutes"]
 
 
+def _codex_rate_limited() -> Exception:
+    """Codex の backend が、提供元の再試行の 429 で尽きた turn から作る失敗（#32）。"""
+    from doggies.services.llm.backend import BackendFailure
+    from doggies.services.llm.backend.codex import CodexBackend
+    from tests.services.llm.backend.test_codex import _StubContext, _failed_turn_handle, _spec
+
+    backend = CodexBackend(spec=_spec(), ctx=_StubContext())
+    backend._thread = SimpleNamespace(id="root")
+    info = {"responseTooManyFailedAttempts": {"httpStatusCode": 429}}
+    with pytest.raises(BackendFailure) as caught:
+        asyncio.run(backend._collect_turn_stream(_failed_turn_handle(info)))
+    return caught.value
+
+
+def test_codex_rate_limit_halts_at_the_first_failure(tmp_path, monkeypatch, children):
+    """#32 AC-4: 提供元の混雑（429）の 1 件目で、連続失敗を待たずに止まり、止めた理由が残る。"""
+    _seed(tmp_path, minutes=20, works=2)
+    _use(fake := _Fake(ok=0, error=_codex_rate_limited()), monkeypatch)
+    assert _invoke(tmp_path)[0] == 1
+    last = _ledger(tmp_path)
+    assert (last["outcome"], last["reason"]) == ("unfinished", "provider_rate_limited")
+    assert last["targets"]["minutes"]["state"] == "halted"
+    assert len(fake.asked) <= minutes_tags.CONCURRENCY
+    assert children == ["minutes"]
+    assert [e["reason"] for e in _events_named(tmp_path, "patrol_all_halted")] == ["provider_rate_limited"]
+
+
 def test_a_child_that_writes_no_ledger_stops_the_run(tmp_path, monkeypatch):
     _seed(tmp_path, minutes=3, works=2)
     started: list[list[str]] = []

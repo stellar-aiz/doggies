@@ -99,8 +99,9 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 自動整備（``patrol --auto``・``--due``・``--stopped``）は、実行の種類 ``patrol-all``（host と子）・``patrol-due``
 （時期の判定。失敗か ``patrol_source_skipped`` を含む run と、時間を計測した直近の 1 件）・
 ``patrol-stop``（利用者の停止の記録）として読む。対象ごと・まとまりごとの件数、止めた理由
-（``consecutive_failures``・``provider_limit``・子が台帳を書かずに終わった
-``child_exit``・呼び出しの失敗が残った ``failures_left``。最後のものだけは後の対象を続ける、#3531）、子の終了コード、
+（``consecutive_failures``・``provider_limit``・提供元の混雑（HTTP 429）の ``provider_rate_limited``（#32）・
+子が台帳を書かずに終わった ``child_exit``・呼び出しの失敗が残った ``failures_left``。最後のものだけは後の対象を
+続ける、#3531）、子の終了コード、
 台帳の読み書きの結果、時期の判定の理由を出す。対象が ``left``（``tried_this_run``）なら残りがあり実行は ``done``。
 入力の印から外したもの（#3667）は ``patrol_source_skipped`` の対象・project からの相対パス・理由（``link``・
 列挙かファイル情報の取得に失敗した ``unreadable``）・例外の型・``errno``・``winerror`` で出す。
@@ -108,7 +109,8 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 ``winerror`` 3 なら長さ以外を疑う。
 ``patrol_sources_scanned``（#3672）の ``entries`` は印の件数、``skipped`` はリンクと読めなかった項目の件数。
 ``elapsed_ms`` は印を作った時間をミリ秒で表す。``{対象}_sniffed``・``{対象}_sniff_failed`` では対象の確認全体を計る。
-止めた後に始めなかった 1 件は ``*_failed`` の理由 ``halted``、利用上限で落ちた 1 件は理由 ``provider_limit`` で出る。
+止めた後に始めなかった 1 件は ``*_failed`` の理由 ``halted``、利用上限で落ちた 1 件は理由 ``provider_limit``、
+提供元の混雑で落ちた 1 件は理由 ``provider_rate_limited`` で出る。
 Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する（doctor は読まない）。
 ``arrived``（到達）・``skipped=busy``（整備中）・``due due=… reason=…``（CLI の答え）・``due skipped=busy``・
 ``due_failed detail=…``・``started``・``stop_requested``・``finished outcome=…``（``done``・``unfinished``・
@@ -121,9 +123,10 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する
 ``track_skipped`` の理由は ``not_yet``（前回の成功から 7 日未満）・``too_few_conversations``（期間の中の会話が 3
 未満）・``unchanged``（未判定の発言が無い）。LLM は子（``patrol-all`` の run で ``patrol_all_started`` の ``target`` が
 ``track``）で 1 回だけ呼ぶ。子の失敗は ``track_failed``（``call_failed``・``timeout``（上限 300 秒）・
-``provider_limit``・``invalid_output``・``candidates_unreadable``（``track.json`` が読めない・形が違う。上書き
-しない）・``write_failed``）で、子の run が失敗になる。host の ``track_failed``（``candidates_unreadable``・
-``conversations_unreadable``・照合の印を書けなかった ``check_save_failed``）は子を起こしていない。根拠（実在する
+``provider_limit``・``provider_rate_limited``（#32）・``invalid_output``・``candidates_unreadable``（``track.json``
+が読めない・形が違う。上書きしない）・``write_failed``）で、子の run が失敗になる。host の ``track_failed``
+（``candidates_unreadable``・``conversations_unreadable``・照合の印を書けなかった ``check_save_failed``）は子を
+起こしていない。根拠（実在する
 別々の会話が 3 つ以上、断った鍵の組とその部分集合を除く）を満たさない候補は ``track_candidate_dropped`` に残す（理由は
 ``too_few_conversations``・``declined``・``duplicate``・形の違う ``invalid_item``・3 件を超えた
 ``over_limit``）、書いた候補は ``track_written`` の id で出る。会話の道具で候補を断った・定義にしたことは
@@ -371,8 +374,8 @@ _VOCABULARY["turn_retrying"] = (
 for _event in ("patrol_started", "tag_started", "bury_started"):
     _VOCABULARY[_event] = (("target", "role", "mode", "backend", "bury_run"), ("limit", "judge_limit"), (), False)
 # 自動整備（patrol --all、#3489）。始まり（host か子か・対象・まとまりの件数）、まとまりごとと対象ごとの件数、止めた理由
-# （consecutive_failures・provider_limit・failures_left、#3531）、子の終了、台帳の読み書き、時期の判定と利用者の
-# 停止の記録。
+# （consecutive_failures・provider_limit・provider_rate_limited（#32）・failures_left、#3531）、子の終了、
+# 台帳の読み書き、時期の判定と利用者の停止の記録。
 # 止めた後に始めなかった 1 件は、各対象の *_failed の理由 halted で出る。
 _PATROL_ALL_COUNTS = ("batch", "batches", "processed", "written", "failed", "remaining", "worked")
 _VOCABULARY["patrol_all_started"] = (("role", "target", "backend", "bury_run"), ("batch",), (), False)
@@ -622,9 +625,12 @@ for _target in ("minutes", "data", "work"):
     _VOCABULARY[f"{_target}_bury_judge_failed"] = (("reason", "detail"), doctor_data.TAG_FAILED_NUMBERS, (), True)
 # 共通の backend が書く接続・応答の失敗（#3259。Husky の doctor と同じ語）。理由・段階・例外の型と、起動から失敗までの
 # 時間・子の終了コード・同時の接続数を写す。子の stderr の末尾（``stderr_tail``）は本文になりうるので RunLog に留める。
+# Codex のターンの失敗は provider の分類名（``provider_cause``）と HTTP ステータス（``http_status``）も写す（#32）。
+# 理由 ``provider_rate_limited`` は provider の再試行が HTTP 429 で尽きたもの（待てば通りうる）。provider の
+# メッセージ（``message``）は RunLog に留める。
 _VOCABULARY["backend_failure"] = (
-    ("provider", "reason", "phase", "error_type"),
-    ("elapsed_ms", "exit_code", "concurrent_connects"),
+    ("provider", "reason", "phase", "error_type", "provider_cause"),
+    ("elapsed_ms", "exit_code", "concurrent_connects", "http_status"),
     (),
     True,
 )

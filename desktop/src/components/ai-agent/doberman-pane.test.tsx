@@ -405,6 +405,21 @@ it('keeps an unjournaled interrupted turn before the resumed saved reply', async
   expect(screen.getAllByText('再開後の回答')).toHaveLength(1)
 })
 
+it.each([
+  ['provider_rate_limited', '提供元が混み合っています。少し待ってから、同じ返事をもう一度送ってください。'],
+  ['provider_error', '完了を確認できません。依頼は自動再送されません。 provider_error'],
+] as const)('tells what to do next when a turn fails with %s (#32)', async (reason, note) => {
+  const job = makeJob()
+  job.turns = [
+    { turnKey: 'failed', prompt: 'ok', text: '', status: 'failed', startedAt: 1000, receivedAt: 0, sent: true, stopRequested: false, result: { reason } },
+  ]
+  mock.jobs = [job]
+  mock.history.conversations.push({ id: job.chatKey, chat_key: job.chatKey, at: new Date(2000).toISOString(), author: null, title: '会話A', turns: [] })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: '会話A' }))
+  expect(await screen.findByText(note)).toBeTruthy()
+})
+
 const saved = (id: string, title: string) => ({ id, chat_key: id, at: '2026-10-24', author: null, title, turns: [] })
 const openDelete = async (user: ReturnType<typeof userEvent.setup>, title: string) => {
   await user.click(await screen.findByRole('button', { name: `${title}のメニュー` }))

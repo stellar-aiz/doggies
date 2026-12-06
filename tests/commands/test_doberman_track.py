@@ -487,15 +487,23 @@ def test_ac7_a_failing_stage_keeps_the_patrol_result(tmp_path, monkeypatch, chil
     assert "track_failed" not in host["failures"] and child is not host
 
 
-def test_ac7_provider_limit_is_named(project, monkeypatch, children):
-    class Limit(Exception):
-        reason = "provider_spend_limit"
+@pytest.mark.parametrize(
+    ("backend_reason", "reason"),
+    [("provider_spend_limit", "provider_limit"), ("provider_rate_limited", "provider_rate_limited")],
+)
+def test_ac7_provider_limit_is_named(project, monkeypatch, children, backend_reason, reason):
+    """利用上限（#3489）と提供元の混雑（429、#32）は、整備のタグ付けと同じ名前で残す。"""
 
+    class Limit(Exception):
+        pass
+
+    error = Limit()
+    error.reason = backend_reason  # type: ignore[attr-defined]
     _seed(project)
-    _use(monkeypatch, _Fake(error=Limit()))
+    _use(monkeypatch, _Fake(error=error))
     code, payload = _run_all(project)
     assert (code, payload["outcome"]) == (0, "done")
-    assert [e["reason"] for e in _named(project, "track_failed")] == ["provider_limit"]
+    assert [e["reason"] for e in _named(project, "track_failed")] == [reason]
 
 
 def test_ac7_an_unreadable_candidates_file_is_left_alone(project, monkeypatch, children):

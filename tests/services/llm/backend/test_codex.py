@@ -351,7 +351,7 @@ def _failed_turn_handle(info):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "info",
-    [None, "internalServerError", "rateLimitExceeded", {"responseTooManyFailedAttempts": {"httpStatusCode": 429}}],
+    [None, "internalServerError", "rateLimitExceeded", {"responseTooManyFailedAttempts": {"httpStatusCode": 503}}],
 )
 async def test_stream_failed_turn_keeps_provider_reason(monkeypatch, info):
     """利用上限でない失敗は ``provider_error`` のまま（#3496 AC-3）。"""
@@ -369,6 +369,57 @@ async def test_stream_failed_turn_keeps_provider_reason(monkeypatch, info):
         await backend._collect_turn_stream(_failed_turn_handle(info))
     assert caught.value.reason == REASON_PROVIDER_ERROR
     assert not [row for row in log.events if row["name"] == "turn_execution_stopped"]
+
+
+_TOO_MANY = "responseTooManyFailedAttempts"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "info,reason,cause,status",
+    [
+        ({_TOO_MANY: {"httpStatusCode": 429}}, "provider_rate_limited", _TOO_MANY, 429),
+        ({_TOO_MANY: {"httpStatusCode": 503}}, "provider_error", _TOO_MANY, 503),
+        ("internalServerError", "provider_error", "internalServerError", None),
+        (None, "provider_error", None, None),
+    ],
+)
+async def test_failed_turn_records_provider_cause(monkeypatch, info, reason, cause, status):
+    """ターンの失敗は provider の分類名・HTTP ステータス・メッセージを ``backend_failure`` に残し、再試行が 429 で
+    尽きたものだけ ``provider_rate_limited`` にする（#32 AC-1）。``turn()`` の実経路で確かめる。"""
+    from types import SimpleNamespace
+
+    import doggies.services.runlog as runlog_mod
+
+    from doggies.services.llm.backend import BackendFailure
+
+    log = _FakeRunLog()
+    monkeypatch.setattr(runlog_mod, "current_runlog", lambda: log)
+    backend = CodexBackend(spec=_spec(), ctx=_StubContext())
+    backend._thread = SimpleNamespace(id="root")
+
+    async def run_once(prompt, run_kwargs, *, on_prompt_sent):
+        return await backend._collect_turn_stream(_failed_turn_handle(info))
+
+    monkeypatch.setattr(backend, "_run_turn_once", run_once)
+    with pytest.raises(BackendFailure, match="provider rejected") as caught:
+        await backend.turn("ok")
+    assert caught.value.reason == reason
+    failures = [row for row in log.events if row["name"] == "backend_failure"]
+    assert len(failures) == 1
+    assert failures[0]["reason"] == reason
+    assert failures[0].get("provider_cause") == cause
+    assert failures[0].get("http_status") == status
+    assert failures[0]["message"] == "provider rejected"
+
+
+def test_failure_message_is_capped():
+    """provider のメッセージは上限の字数で切って残す（#32）。"""
+    from doggies.services.llm.backend.codex import _FAILURE_MESSAGE_LIMIT, _turn_failure
+
+    failure = _turn_failure("x" * (_FAILURE_MESSAGE_LIMIT + 10), None, None)
+    assert failure.facts["message"] == "x" * _FAILURE_MESSAGE_LIMIT
+    assert str(failure) == "x" * (_FAILURE_MESSAGE_LIMIT + 10)
 
 
 @pytest.mark.asyncio

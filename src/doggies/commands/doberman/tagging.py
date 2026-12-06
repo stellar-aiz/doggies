@@ -9,7 +9,8 @@ tag はドッグタグ（迷子札）。1 件ごとに、これは何かを決�
 ``ask`` に渡す（テストが対象ごとに差し替えるため）。
 
 ``patrol --all``（#3489）は ``SWEEP`` に ``Sweep`` を置いて段を繰り返す。置いたときだけ、呼び出しの失敗
-（``call_failed``・``timeout``）が ``STREAK_LIMIT`` 件続くか利用上限（``provider_limit``）に当たると以後の呼び出しを
+（``call_failed``・``timeout``）が ``STREAK_LIMIT`` 件続くか、利用上限（``provider_limit``）か提供元の混雑
+（``provider_rate_limited``、#32）に当たると以後の呼び出しを
 ``halted`` で返し、同じ実行で LLM に聞いたものは結果によらず選び直さない（``untried``。繰り返しが必ず終わる）。
 同じ実行で中身を読めた回数はパスごとに ``reads`` で数える（``read_count``・``mark_read``、#3609）。
 置かなければ何も変わらない（手動の ``patrol``）。
@@ -41,10 +42,24 @@ TIMEOUT_TEXT = "LLM の応答が決まった時間内に無かったので打ち
 REASON_TEXT = {
     "timeout": TIMEOUT_TEXT,
     "provider_limit": "LLM の利用上限に達しました。上限が戻ってから、もう一度実行してください",
+    "provider_rate_limited": "LLM の提供元が混み合っています（HTTP 429）。少し待ってから、もう一度実行してください",
 }
+#: backend の失敗の分類（例外の ``reason``）から、1 件の失敗の理由へ。ほかは ``call_failed``（``failure_reason``）。
+_PROVIDER_REASONS = {"provider_spend_limit": "provider_limit", "provider_rate_limited": "provider_rate_limited"}
+#: 1 件でも当たったら ``Sweep`` をすぐ止める失敗の理由。続けても通らず、利用者の会話と枠を取り合う（#3489・#32）。
+HALT_AT_ONCE = frozenset(_PROVIDER_REASONS.values())
 #: 続けてこの件数の呼び出しが失敗したら、``Sweep`` を止める（#3489）。
 STREAK_LIMIT = 10
 _T = TypeVar("_T")
+
+
+def failure_reason(exc: BaseException) -> str:
+    """LLM の呼び出しの失敗の理由（``provider_limit``・``provider_rate_limited``・``call_failed``）。
+
+    backend の分類（例外の ``reason``）を名前で読む。commands は backend を import しない。整備の 1 件（``call``）と
+    探し方の候補（``track``）が同じ表を使う（#32）。
+    """
+    return _PROVIDER_REASONS.get(str(getattr(exc, "reason", "")), "call_failed")
 
 
 @dataclass
@@ -53,12 +68,12 @@ class Sweep:
 
     streak: int = 0
     failures: int = 0  # 呼び出しの失敗（call_failed・timeout）の数。残れば patrol --all は完了にしない（#3531）
-    halted: str | None = None  # consecutive_failures / provider_limit
+    halted: str | None = None  # consecutive_failures / provider_limit / provider_rate_limited
     tried: set[tuple[str, str]] = field(default_factory=set)
     reads: Counter[str] = field(default_factory=Counter)  # パスごとに中身を読めた回数（#3609）
 
     def failed(self, reason: str) -> None:
-        if reason == "provider_limit":
+        if reason in HALT_AT_ONCE:
             self.halted = self.halted or reason
             return
         self.failures += 1
@@ -135,7 +150,8 @@ class Failed(Exception):
 
 async def call(ask: Awaitable[_T]) -> _T:
     """1 件の呼び出しを待つ。時間切れは ``timeout``（待った秒数と上限つき、#3260）、provider の利用上限は
-    ``provider_limit``（#3489）、ほかの失敗は ``call_failed``。``Sweep`` が止まっていれば呼ばずに ``halted``。"""
+    ``provider_limit``（#3489）、提供元の混雑は ``provider_rate_limited``（#32）、ほかの失敗は ``call_failed``。
+    ``Sweep`` が止まっていれば呼ばずに ``halted``。"""
     sweep = SWEEP.get()
     if sweep is not None and sweep.halted:
         if close := getattr(ask, "close", None):
@@ -149,9 +165,7 @@ async def call(ask: Awaitable[_T]) -> _T:
             sweep.failed(failure.reason)
         raise failure from exc
     except Exception as exc:
-        # backend の分類（``ProviderSpendLimit.reason``）を名前で読む。commands は backend を import しない。
-        limit = getattr(exc, "reason", None) == "provider_spend_limit"
-        failure = Failed("provider_limit" if limit else "call_failed", detail=type(exc).__name__)
+        failure = Failed(failure_reason(exc), detail=type(exc).__name__)
         if sweep is not None:
             sweep.failed(failure.reason)
         raise failure from exc

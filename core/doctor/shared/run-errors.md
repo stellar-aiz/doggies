@@ -20,6 +20,12 @@
   `FileNotFoundError` をすべてこの型に包む。`cause_winerror=206` はコマンドラインが長すぎて
   Windows が起動を拒んだこと、`2` は実行ファイルが無いこと。CLI が起動していないので
   `claude-stderr.log` は作られない（例外本文の `full log` が指すファイルが無くても異常ではない）。
+  Codex のターンが失敗で終わったときは、provider の分類名を `provider_cause`（`codexErrorInfo` の名前）、
+  HTTP ステータスを `http_status`、provider のメッセージ（500 字まで）を `message` に残す（#32）。
+  `reason=provider_rate_limited` は、Codex 自身の再試行が HTTP 429（`responseTooManyFailedAttempts`）で尽きた
+  記録。提供元の一時的な混雑で、待ってから同じ依頼を送り直せば通りうる。利用上限（`provider_spend_limit`）とは
+  違い、プランや残高の問題ではない。同じ時刻に自動整備などが同じ接続先を並行して呼んでいないかを見る。
+  それ以外の分類名は `reason=provider_error` のまま `provider_cause` で区別する。
 - `turn_execution_stopped`（level `error`）の `reason=provider_spend_limit` は、provider 側の利用上限でターンが止まった記録。
   Claude は `subtype`・`result`、Codex は `provider_cause`（`usageLimitExceeded`）と CLI の文 `result` を残す（#3496）。
   再試行しても直らないので、上限が戻るのを待つか、プランや残高を確認する。
