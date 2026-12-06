@@ -121,3 +121,28 @@ def test_stdio_and_config(project):
     assert [response["id"] for response in responses] == [1, 2, 3]
     assert responses[2]["result"]["isError"] is False
     assert target.read_text(encoding="utf-8") == "# Meeting\nupdated\n"
+
+
+def test_japanese_old_text_matches_even_when_the_windows_code_page_is_cp932(project):
+    """#22 AC-2: cp932 の既定でも、日本語の置換元が議事録と一致して置換される。"""
+    root, target, state, _operations = project
+    target.write_text("# 会議\n売上の定義を確認\n", encoding="utf-8")
+    tool = launch_tool(root, target, state)
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "edit_minutes", "arguments": {"old_text": "売上の定義", "new_text": "粗利の定義"}},
+    }
+    process = subprocess.run(
+        [sys.executable, *tool.args],
+        cwd=root,
+        env={**os.environ, "PYTHONIOENCODING": "cp932", "PYTHONUTF8": "0"},
+        input=json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n",
+        capture_output=True,
+        timeout=30,
+        check=True,
+    )
+    response = json.loads(process.stdout.decode("utf-8"))
+    assert response["result"]["isError"] is False
+    assert target.read_text(encoding="utf-8") == "# 会議\n粗利の定義を確認\n"

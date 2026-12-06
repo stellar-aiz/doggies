@@ -4,6 +4,8 @@
 
 Codexでは、共有メモリを宣言した stage に `doggies_memory` のMCPを渡す（#3682）。書く stage だけ起動引数に `--write` が付き、MCP側のRunLogの `memory_mcp_started` の `writable` に残る。書く stage は thread を開いた後に呼出元RunLogへ `codex_memory_mcp_status`（stage・state・reason、失敗時は `tools_error`）を残し、`reason` が `ready` 以外なら起動前に止める（シェルに戻さない）。`reason` は `server_missing` / `program_not_found` / `tools_list_timeout` / `tools_missing` / `connection_failed` / `status_request_failed`。共有メモリの道具を渡す元は、宣言（`memory_access`）による共有の道具か、書き込みに犬独自の決まりがある stage（Doberman の文脈メンテ。更新案の会話では書き込みを断る）の専用MCPの `memory` のどちらか 1 つ。読むだけの stage は確かめない。
 
+`memory_mcp_started` があるのに `tools_list_timeout` なら、道具との受け渡し（標準入出力の文字コードなど）を疑う。Windows（CP932 既定）の子プロセスは標準入力を `pin_utf8_streams` で UTF-8 に固定してから読む（#22）。
+
 `origin=desktop` は利用者が desktop のドーベルマンタブで記憶を確かめ・直した操作（#3079）。以前の版の RunLog に残る `origin=org_roster` は、利用者が所属の名簿から選んで共有メモリへ写した操作（#3165。この経路は #3621 で取り除いた）。`origin` が無い操作は犬によるもの。desktop の操作は `doggies tool memory --origin desktop` を host で実行し、`.doggies/logs/memory/` のoperation RunLogに残る。記憶が想定外に変わった・消えたときは、まず `origin=desktop` の `command=write/delete` と時刻を確かめ、利用者の変更か犬の変更かを分けて報告する。`list` の `returned_count` は一覧に出した件数。sandbox 内からの `--origin desktop` は `reason=host_only` で拒否し、ファイルを変えない（犬が利用者の操作を装えない）。desktop が出す拒否理由は `conflict`（編集中に別の書き込みがあった）、`busy`（ロック競合）、`metadata_preservation_required`（frontmatter の既存項目の削除・変更）。
 
 `list`/`search` は `scanned_count`・`matched_count`・`returned_count`・`returned_bytes`・`omitted_count`・`elapsed_ms`・`scan_complete`・`invalid_metadata_count` と理由別件数を記録し、`search` は `scanned_bytes` も記録する。正常なページ省略は `omitted_count` と継続カーソルで判別し、`ok=false` の読取失敗を0件と解釈しない。診断イベントには検索語・description・抜粋を記録しない。

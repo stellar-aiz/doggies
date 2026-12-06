@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 
@@ -118,3 +119,42 @@ async def test_bundled_codex_connects_to_the_memory_writer(tmp_path):
                 await _check_memory_mcp(client, broken.id, "husky-chat", config)
     run = next((project / ".doggies/logs/husky").glob("*-chat"))
     assert inspect_run(project, run)["memory_mcp"] == {"state": "failed", "reason": "program_not_found"}
+
+
+def test_memory_mcp_speaks_utf8_even_when_the_windows_code_page_is_cp932(tmp_path):
+    """#22 AC-1: cp932 の既定でも initialize・tools/list・日本語の write が UTF-8 のまま通る。"""
+    from doggies.services.project_memory import MISSING
+
+    env = {**os.environ, "PYTHONIOENCODING": "cp932", "PYTHONUTF8": "0"}
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "memory",
+                "arguments": {
+                    "command": "write",
+                    "path": "売上.md",
+                    "expected": MISSING,
+                    "text": "売上は返品控除後",
+                    "intent": "user_update",
+                },
+            },
+        },
+    ]
+    result = subprocess.run(
+        [sys.executable, "-m", "doggies.commands.tool.memory_mcp", "--write"],
+        cwd=tmp_path,
+        env=env,
+        input="\n".join(json.dumps(r, ensure_ascii=False) for r in requests).encode("utf-8") + b"\n",
+        capture_output=True,
+        timeout=30,
+        check=True,
+    )
+    replies = [json.loads(line) for line in result.stdout.decode("utf-8").splitlines()]
+    assert [reply["id"] for reply in replies] == [1, 2, 3]
+    assert json.loads(replies[2]["result"]["content"][0]["text"])["ok"]
+    assert (tmp_path / MEMORY_DIR / "売上.md").read_text(encoding="utf-8").endswith("売上は返品控除後")

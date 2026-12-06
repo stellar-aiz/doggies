@@ -532,11 +532,13 @@ def project_settings_set_cmd(
     """DIR の設定 KEY に VALUE を書き込む（--layer 省略時は key の自然な層へ自動ルーティング）。"""
     import sys as _sys
 
+    from doggies.commands.console_encoding import pin_utf8_streams
     from doggies.commands.project_settings import run_set
 
     if value_stdin == (value is not None):
         raise click.UsageError("VALUE か --value-stdin のどちらか一方を指定してください")
     if value_stdin:
+        pin_utf8_streams(_sys.stdin)
         value = _sys.stdin.readline().removesuffix("\n").removesuffix("\r")
     assert value is not None
     _sys.exit(run_set(Path(dir), key, value, layer=layer, force=force, json_output=json_output))
