@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Iterator
 from uuid import uuid4
 
+from doggies.commands.console_encoding import pin_utf8_streams
 from doggies.commands.shepherd.minutes_rename import MINUTES_RELDIR, MinutesRenameError, rename_minutes
 from doggies.commands.session_lock import SessionLockError, pinned_directory
 from doggies.services.runlog import RunLog, current_runlog
@@ -240,6 +241,7 @@ def main(target_rel: str | None = None, state_file: str | None = None) -> None:
     ):
         raise SystemExit("invalid target")
     operations = MinutesOperations(project, relative, Path(state_file))
+    pin_utf8_streams(sys.stdin, sys.stdout)
     for line in sys.stdin:
         try:
             message = json.loads(line)

@@ -17,6 +17,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from doggies.commands.console_encoding import pin_utf8_streams
 from doggies.commands.doberman import (
     context_files,
     context_proposals,
@@ -355,10 +356,7 @@ def _dispatch(message: dict, tools: DobermanTools) -> dict | None:
 
 def main(chat_key: str | None = None) -> None:
     # MCP stdio is UTF-8 regardless of the host's Windows code page.
-    for stream in (sys.stdin, sys.stdout):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
-            reconfigure(encoding="utf-8")
+    pin_utf8_streams(sys.stdin, sys.stdout)
     project = Path.cwd()
     tools = DobermanTools(project, chat_key)
     for line in sys.stdin:

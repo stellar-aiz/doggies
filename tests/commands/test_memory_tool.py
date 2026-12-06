@@ -180,3 +180,15 @@ def test_desktop_utf8_pipe_roundtrip_and_invalid_input(tmp_path):
     events = [json.loads(line) for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
     assert {"invalid_encoding", "invalid_request"} <= {e.get("payload", {}).get("reason") for e in events}
     assert all("日本語の本文" not in log.read_text(encoding="utf-8") for log in logs)
+
+
+def test_cli_reads_japanese_from_a_cp932_stdin(tmp_path, monkeypatch, capsys):
+    """[LOGIC] #22 AC-4: desktop 以外の経路でも、cp932 の既定の標準入力から日本語の依頼を受け取れる。"""
+    monkeypatch.chdir(tmp_path)
+    request = json.dumps(
+        {"command": "write", "path": "x.md", "expected": MISSING, "text": "日本語の本文"}, ensure_ascii=False
+    )
+    monkeypatch.setattr("sys.stdin", TextIOWrapper(BytesIO(request.encode("utf-8")), encoding="cp932"))
+    assert run_memory() == 0
+    assert json.loads(capsys.readouterr().out).get("reason") != "invalid_encoding"
+    assert (tmp_path / ".doggies/memories" / "x.md").read_text(encoding="utf-8").endswith("日本語の本文")

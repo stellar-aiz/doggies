@@ -6,6 +6,7 @@ import json
 import sys
 from pathlib import Path
 
+from doggies.commands.console_encoding import pin_utf8_streams
 from doggies.services.jsonl_envelope import envelope
 from doggies.services.project_memory import MAX_BYTES, ProjectMemory
 from doggies.services.runlog import RunLog
@@ -35,6 +36,7 @@ def run_memory(origin: str | None = None) -> int:
     """
     from doggies.services.confinement import is_confined
 
+    pin_utf8_streams(sys.stdin)
     project = Path.cwd()
     caller = {"origin": origin} if origin else {}
     with RunLog(cwd=project, dog="memory", run_kind="operation") as log:

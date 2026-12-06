@@ -531,3 +531,15 @@ def test_setup_reports_login_failures_by_class(project, home, answers, capsys, m
     assert (got["outcome"], got["login"], got["test"]) == ("login_failed", code, None)
     assert shown in capsys.readouterr().out
     assert not (data_dir / "session.json").exists()
+
+
+def test_set_reads_a_japanese_value_from_a_cp932_stdin(project):
+    """[LOGIC][MUTATING] #22 AC-3: 標準入力の既定が cp932 でも、UTF-8 で渡した日本語の値が化けずに保存される。"""
+    value = "日本語の値"
+    result = CliRunner(charset="cp932").invoke(
+        cli,
+        ["project", "settings", "set", str(project), "connectors.beta.token", "--value-stdin", "--json"],
+        input=(value + "\n").encode("utf-8"),
+    )
+    assert result.exit_code == 0, result.output
+    assert _read(_org_file())["connectors"]["beta"]["token"] == value

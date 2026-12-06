@@ -11,6 +11,7 @@ import json
 import sys
 from pathlib import Path
 
+from doggies.commands.console_encoding import pin_utf8_streams
 from doggies.services.project_memory import ProjectMemory, tool_schema, usage
 from doggies.services.runlog import RunLog
 
@@ -59,6 +60,8 @@ def _dispatch(message: dict, memory: ProjectMemory) -> dict | None:
 
 
 def main(*, writable: bool = False) -> None:
+    # MCP stdio is UTF-8 regardless of the host's Windows code page.
+    pin_utf8_streams(sys.stdin, sys.stdout)
     project = Path.cwd()
     with RunLog(cwd=project, dog="memory", run_kind="operation") as log:
         log.event_sync("memory_mcp_started", writable=writable)

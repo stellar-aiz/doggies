@@ -163,6 +163,21 @@ def harden_console_streams() -> None:
             reconfigure(encoding="utf-8", errors="replace")
 
 
+def pin_utf8_streams(*streams: TextIO | None) -> None:
+    """渡された stream を UTF-8 に固定する（標準入力を文字として読む道具・経路が読む前に呼ぶ）。
+
+    **なぜ要るか**: ja-JP Windows では、パイプの ``sys.stdin`` の既定 encoding が cp932 になる。
+    Codex / desktop は UTF-8 で送るので、そのまま読むと日本語が別の文字列に化ける
+    （MCP の ``tools_list_timeout``、議事録修正の置換元の不一致、``--value-stdin`` の化け、#22）。
+    ``errors`` は触らない（入力は壊れたバイトを黙って置換せず、``invalid_encoding`` 等で拒否できる
+    ようにしておく）。``reconfigure`` を持たない stream（テストの ``StringIO`` 等）は素通りする。
+    """
+    for stream in streams:
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8")
+
+
 def stream_encoding_state(stream: TextIO | None) -> dict[str, Any]:
     """``stream`` に cp932 外グリフを書いたら何が起きるかを**実際に encode して**返す。
 
