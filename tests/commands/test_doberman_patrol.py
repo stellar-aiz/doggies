@@ -244,34 +244,24 @@ def test_issue20_old_index_files_are_left_alone(project):
     assert _sniff(project)["index"] == "current"
 
 
-@pytest.mark.parametrize("mark", [MARK, "doggies doberman sniff"])
-def test_issue29_generated_files_are_not_minutes(project, mark):
-    """#29 AC-1・AC-2・AC-7: 生成の印のある ``.md``（以前の目次 ``INDEX.md``。改名前の印も）は、場所と名前によらず
-    未確認の議事録に数えず、目次に載せず、動かさず、消さない。外したことは RunLog に名前で残る。"""
+@pytest.mark.parametrize("mark", [MARK, "doggies doberman sniff", "other-tool"])
+def test_issue35_generated_files_are_minutes(project, mark):
+    """#35 AC-1: 先頭に ``generated_by`` を持つ ``.md``（以前の目次 ``INDEX.md``。Doberman の印・改名前の印・
+    ほかの道具の印）も、名前によらず普通の議事録として未確認に数え、目次に載せる。消さず、外した理由 ``generated`` は
+    RunLog に出ない。"""
     legacy = f"---\ngenerated_by: {mark}\nminutes_count: 0\n---\n# 議事録の目次\n".encode()
     (project / _MINUTES / "INDEX.md").write_bytes(legacy)
     (project / _MINUTES / "202610/20261001_目次.md").write_bytes(legacy)  # 日付の名前・月フォルダの中でも
+    paths = [m["path"] for m in _sniff_unreviewed(project)]
+    assert {"1_Communication/Minutes/INDEX.md", "1_Communication/Minutes/202610/20261001_目次.md"} <= set(paths)
     code, envelope = _patrol(project, "--target", "minutes", "--json")
     assert code == 0 and envelope["payload"]["index"]["outcome"] == "written"
-    assert (project / _MINUTES / "INDEX.md").read_bytes() == legacy
-    assert (project / _MINUTES / "202610/20261001_目次.md").read_bytes() == legacy
-    assert "INDEX.md" not in _locations(project) and "202610/20261001_目次.md" not in _locations(project)
+    assert (project / _MINUTES / "INDEX.md").is_file()
+    assert "INDEX.md" in _locations(project) and "202610/20261001_目次.md" in _locations(project)
     kept = [e["payload"] for e in _events(project) if e["event"] == "minutes_bury_kept"]
-    assert {"path": "INDEX.md", "reason": "generated"} in [{k: p[k] for k in ("path", "reason")} for p in kept]
-    paths = [m["path"] for m in _sniff_unreviewed(project)]
-    assert not any(path.endswith(("INDEX.md", "目次.md")) for path in paths) and len(paths) == 4
-    run = sorted((project / ".doggies/logs/doberman").glob("*-sniff*"))[-1]
-    events = [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
-    skipped = [e["payload"]["files"] for e in events if e["event"] == "minutes_generated_skipped"]
-    assert skipped and sorted(skipped[0]) == ["202610/20261001_目次.md", "INDEX.md"]
-
-
-def test_issue29_unmarked_or_other_mark_index_is_still_minutes(project):
-    """#29 AC-4: 生成の印の無い ``INDEX.md``（ほかの道具の ``generated_by`` を含む）は、PR #28 のとおり議事録。"""
-    (project / _MINUTES / "INDEX.md").write_text("---\ngenerated_by: someone else\n---\n# 人の目次\n", "utf-8")
-    _patrol(project, "--target", "minutes")
-    assert "INDEX.md" in _locations(project)
-    assert "1_Communication/Minutes/INDEX.md" in [m["path"] for m in _sniff_unreviewed(project)]
+    assert {"path": "INDEX.md", "reason": "undated"} in [{k: p[k] for k in ("path", "reason")} for p in kept]
+    logs = "".join(p.read_text(encoding="utf-8") for p in (project / ".doggies/logs").rglob("events.jsonl"))
+    assert '"generated"' not in logs and "generated_skipped" not in logs
 
 
 def test_ac6_broken_frontmatter_is_listed_by_h1_and_logged(project):
