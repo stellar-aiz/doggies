@@ -932,7 +932,11 @@ def _read_only(path: Path) -> None:
 def test_read_only_run_folder_and_subfolder_are_removed(tmp_path):
     """#39 AC-1: 読み取り専用の属性が付いた規則 4 の run フォルダとその下のフォルダも消え、サイズは中身の論理サイズ。"""
     project = _project(tmp_path)
-    run = project / LOGS_DIR / "doberman" / _ts(datetime.now(), 40)
+    now = datetime.now()
+    logs = project / LOGS_DIR / "doberman"
+    for days in range(31, 31 + groom.KEEP_NEWEST_RUNS):  # 新しい 20 件は残るので、その外に置く
+        (logs / f"{_ts(now, days)}-status").mkdir(parents=True)
+    run = logs / f"{_ts(now, 55)}-status"
     sub = run / "sub"
     sub.mkdir(parents=True)
     (sub / "a.txt").write_bytes(b"x" * 7)
@@ -954,8 +958,8 @@ def test_read_only_transcription_folder_is_removed(tmp_path):
     meeting = _ts(datetime.now(), 40)
     session = _session(project, meeting, minutes=True)
     folder = session / "transcription"
-    if not folder.exists():
-        pytest.skip("fixture に transcription が無い")
+    (folder / "abc").mkdir(parents=True)
+    (folder / "abc/part-0.json").write_text("{}", encoding="utf-8")
     _read_only(folder)
     _, payload = _groom(project)
     ids = [i["id"] for i in payload["candidates"] if i["rule"] == 2]
