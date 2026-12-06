@@ -47,6 +47,13 @@ def _unlink(project: Path, relative: Path, name: str) -> None:
                 pass
 
 
+def _clear_read_only(path: Path, info: os.stat_result) -> None:
+    # Codex の plugin 取得（git の object、#3325）のファイルや、読み取り専用のフォルダ（#42）は、
+    # 属性を外さないと消せない。呼ぶ前に lstat でリンクではないことを確かめておく。
+    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
+        os.chmod(path, stat.S_IWRITE)
+
+
 def _remove_windows_tree(root: Path, relative: Path) -> None:
     with pinned_directory(root, relative) as (directory, _fd):
         for entry in directory.iterdir():
@@ -56,12 +63,12 @@ def _remove_windows_tree(root: Path, relative: Path) -> None:
             if entry.is_dir():
                 _remove_windows_tree(root, relative / entry.name)
             else:
-                if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
-                    # Codex の plugin 取得（git の object、#3325）は読み取り専用で、そのままでは消せない。
-                    entry.chmod(stat.S_IWRITE)
+                _clear_read_only(entry, info)
                 entry.unlink()
     # Parent remains pinned by the caller; remove only the now-empty directory.
-    (root / relative).rmdir()
+    target = root / relative
+    _clear_read_only(target, target.lstat())
+    target.rmdir()
 
 
 def conversation_id(project: Path, key: str) -> str:
