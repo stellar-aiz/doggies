@@ -8,6 +8,10 @@ frontmatter の値は JSON で書き、機械が読み書きする。本文は�
 ハッシュが同じなので数えない。同じパスに別ハッシュの記録があれば ``revised``、無ければ ``new``。
 目次は ``.doggies/index/minutes/`` にだけ置くので、``Minutes/`` の中の ``.md`` はどの名前でも議事録として数える
 （#3493・#20）。ただし直下の ``MAINTENANCE.md``（大文字と小文字を区別しない）はフォルダ構成で、これも数えない（#3393）。
+Doberman の生成の印（``generated_by``）を先頭に持つ ``.md`` も、場所と名前によらず数えない（以前の Doberman が書いた
+目次 ``Minutes/INDEX.md`` を、消し忘れても議事録と取り違えないため、#29）。議事録にしない理由は ``minutes_exclusion`` が
+1 か所で決め、移動の側（``minutes_bury``・``bury``）も同じ理由を使う。
+外したものは ``minutes_generated_skipped`` に名前で残す。
 ``outcome`` が ``skipped`` の記録（#2669 で撤去した起点選択が残したもの）も確認済みとして読む。
 ``patrol`` が確認済みの議事録に frontmatter を足したときは、新しい内容の記録を ``outcome: carried_over`` で
 書き足す（#3206。読み手は ``outcome`` を見ない）。
@@ -113,7 +117,8 @@ def unreviewed(project: Path) -> list[Minutes]:
     found = []
     skipped: list[str] = []
     minutes_dir = project / MINUTES_RELDIR
-    files = sorted(_minutes_files(minutes_dir, project), key=lambda p: (order_key(p.name), p.as_posix()))
+    generated: list[str] = []
+    files = sorted(_minutes_files(minutes_dir, project, generated), key=lambda p: (order_key(p.name), p.as_posix()))
     for path in files:
         if not path.is_file():
             continue
@@ -128,21 +133,42 @@ def unreviewed(project: Path) -> list[Minutes]:
         found.append(Minutes(rel, digest, "revised" if rel in reviewed_paths else "new"))
     if skipped and (log := current_runlog()) is not None:
         log.event_sync("minutes_unreadable", stage="ledger", level="warning", files=skipped)
+    if generated and (log := current_runlog()) is not None:
+        log.event_sync("minutes_generated_skipped", stage="ledger", files=generated)
     return found
 
 
-def _minutes_files(root: Path, project: Path):
-    """Discover archived minutes, pruning hidden directories, directory links, the index and MAINTENANCE.md."""
+def minutes_exclusion(path: Path, *, top: bool) -> str | None:
+    """議事録の候補にしないファイルの理由の名前（``Minutes/`` を歩く側と移動の側が共有する、#29）。候補なら ``None``。
+
+    ``maintenance_file``（直下の ``MAINTENANCE.md``、#3393）・``not_minutes``（``.md`` でない）・``generated``
+    （Doberman の生成の印を先頭に持つ。以前の目次 ``INDEX.md`` など）。ドットで始まるもの・リンク・フォルダと、
+    議事録の隣の PDF は、扱いが呼び出し側で違うので先に扱ってから呼ぶ。
+    """
+    if top and is_maintenance_file(path.name):
+        return "maintenance_file"
+    if not path.name.endswith(".md"):
+        return "not_minutes"
+    if records.is_generated_file(path):
+        return "generated"
+    return None
+
+
+def _minutes_files(root: Path, project: Path, generated: list[str] | None = None):
+    """Discover archived minutes, pruning hidden directories, directory links, MAINTENANCE.md and Doberman's own
+    generated files (#29). ``generated`` collects the skipped ones (relative to ``root``, posix)."""
     if not root.resolve().is_relative_to(project.resolve()):
         return
     for directory, folders, names in root.walk():
         folders[:] = [name for name in folders if not name.startswith(".") and not is_link(directory / name)]
         for name in names:
             path = directory / name
-            if directory == root and is_maintenance_file(name):
-                continue  # フォルダ構成 MAINTENANCE.md（#3393）は議事録ではない
-            if name.endswith(".md") and not name.startswith(".") and path.resolve().is_relative_to(root.resolve()):
+            if name.startswith(".") or not path.resolve().is_relative_to(root.resolve()):
+                continue
+            if (reason := minutes_exclusion(path, top=directory == root)) is None:
                 yield path
+            elif reason == "generated" and generated is not None:
+                generated.append(path.relative_to(root).as_posix())
 
 
 def current_bodies(project: Path) -> list[Minutes]:
@@ -176,6 +202,8 @@ def read_source(project: Path, relative: str) -> dict:
                 data = stream.read(128 * 1024 + 1)
         if len(data) > 128 * 1024:
             return {"ok": False, "reason": "minutes_too_large"}
+        if records.has_generated_mark(data[: records.GENERATED_HEAD_BYTES]):
+            return {"ok": False, "reason": "generated"}  # 以前の Doberman が書いた目次など（#29）
         return {"ok": True, "path": relative, "text": data.decode("utf-8-sig")}
     except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
         return {"ok": False, "reason": type(exc).__name__}

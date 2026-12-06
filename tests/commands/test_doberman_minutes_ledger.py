@@ -400,3 +400,19 @@ def test_sniff_counts_definition_fields_like_sniff(tmp_path, today_20261114):
     argv = ["doberman", "patrol", str(tmp_path), "--target", "minutes", "--dry-run", "--json"]
     result = CliRunner().invoke(cli, argv)
     assert json.loads(result.output.splitlines()[-1])["payload"]["tag"]["incomplete"] == 1
+
+
+def test_issue29_read_source_refuses_generated_files(tmp_path):
+    """#29 AC-8: 生成の印のある議事録は、LLM が読もうとしても理由 ``generated`` で断る。
+
+    印の無い ``INDEX.md`` は読める。"""
+    root = tmp_path / _MINUTES
+    root.mkdir(parents=True)
+    (root / "INDEX.md").write_text("﻿---\r\ngenerated_by: doggies doberman\r\n---\r\n# 目次\r\n", encoding="utf-8")
+    (root / "202610").mkdir()
+    (root / "202610" / "INDEX.md").write_text("# 人が置いた議事録\n", encoding="utf-8")
+    refused = minutes_ledger.read_source(tmp_path, "1_Communication/Minutes/INDEX.md")
+    assert refused == {"ok": False, "reason": "generated"}
+    read = minutes_ledger.read_source(tmp_path, "1_Communication/Minutes/202610/INDEX.md")
+    assert read["ok"] and read["text"] == "# 人が置いた議事録\n"
+    assert [m.path for m in minutes_ledger.unreviewed(tmp_path)] == ["1_Communication/Minutes/202610/INDEX.md"]

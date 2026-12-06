@@ -599,11 +599,9 @@ def test_old_tags_get_the_basis_without_llm_across_runs_and_keep_the_user_edits(
     assert code == 0 and fake.prompts == [] and payload["tag"]["outcome"] == "nothing_to_do"
 
 
-def test_issue20_old_index_files_are_left_alone_and_index_md_is_data(project, monkeypatch):
+def test_issue20_old_index_files_are_left_alone(project, monkeypatch):
     """#20 AC-2・AC-3・AC-5: 生成の印のある以前の目次 ``2_Data/INDEX.md`` と続きのページは消さず、古さにも数えない。
-
-    ``INDEX.md`` は直下のほかのファイルと同じデータとして扱い、以前の目次を消すログは出ない。
-    """
+    以前の目次を消すログは出ない。"""
     legacy = project / _DATA / "INDEX.md"
     text = "---\ngenerated_by: doggies doberman\nfile_count: 9\n---\n# 2_Data の目次\n"
     legacy.write_text(text, "utf-8")
@@ -613,13 +611,40 @@ def test_issue20_old_index_files_are_left_alone_and_index_md_is_data(project, mo
     code, payload = _patrol(project, _Fake(), monkeypatch)
     assert code == 0 and payload["index"]["outcome"] == "written" and "legacy" not in payload["index"]
     assert page.read_text(encoding="utf-8").endswith("- 2_Data/古い/\n")
+    assert legacy.read_text(encoding="utf-8") == text
     assert not [e for e in _events(project) if "legacy" in e["event"] or e["event"].endswith("_page_removed")]
-    # 直置きのファイルと同じく、その日の資料のフォルダへしまわれ（消えない）、そのフォルダが目次に載る
-    (moved,) = [item for item in payload["bury"]["moved"] if item["from"] == "INDEX.md"]
-    assert (project / _DATA / moved["to"]).read_text(encoding="utf-8") == text
-    folder = moved["to"].rsplit("/", 1)[0] + "/"
-    assert f"- 2_Data/{folder}" in [line.split(" | ")[0] for line in _index_lines(project)]
     assert _sniff(project)[0]["index"] == "current"
+
+
+def test_issue29_generated_files_are_not_data(project, monkeypatch):
+    """#29 AC-3・AC-7: 生成の印のある ``.md`` は、直下でもフォルダの中でも（PR #28 版が日付のフォルダへ移した目次）
+    データにしない。移さず、目次とタグに載せず、消さない。外したことは RunLog に名前で残る。"""
+    text = "---\ngenerated_by: doggies doberman sniff\nfile_count: 9\n---\n# 2_Data の目次\n"
+    legacy = project / _DATA / "INDEX.md"
+    legacy.write_text(text, "utf-8")
+    moved = project / _DATA / "20261201_以前の目次" / "INDEX.md"
+    moved.parent.mkdir()
+    moved.write_text(text, "utf-8")
+    code, payload = _patrol(project, _Fake(), monkeypatch)
+    assert code == 0 and payload["index"]["outcome"] == "written"
+    assert legacy.read_text(encoding="utf-8") == text and moved.read_text(encoding="utf-8") == text
+    assert not [item for item in payload["bury"]["moved"] if item["from"] == "INDEX.md"]
+    assert {"path": "INDEX.md", "reason": "generated"} in [
+        {k: item[k] for k in ("path", "reason")} for item in payload["bury"]["kept"]
+    ]
+    locations = [line.split(" | ")[0] for line in _index_lines(project)]
+    assert not any("INDEX.md" in line or "以前の目次" in line for line in locations)
+    assert not (moved.parent / "TAG.md").exists()
+    skipped = [e["payload"]["files"] for e in _events(project) if e["event"] == "data_tag_generated_skipped"]
+    assert skipped and sorted(skipped[0]) == ["20261201_以前の目次/INDEX.md", "INDEX.md"]
+
+
+def test_issue29_unmarked_index_md_is_data(project, monkeypatch):
+    """#29 AC-4: 生成の印の無い ``2_Data/INDEX.md`` は、PR #28 のとおり直置きのデータとしてしまわれる。"""
+    (project / _DATA / "INDEX.md").write_text("# 人が置いた資料\n", "utf-8")
+    code, payload = _patrol(project, _Fake(), monkeypatch)
+    assert code == 0
+    assert [item for item in payload["bury"]["moved"] if item["from"] == "INDEX.md"]
 
 
 def test_ac9_a_deleted_folder_leaves_the_index(project, monkeypatch):

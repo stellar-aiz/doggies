@@ -2,7 +2,11 @@
 
 ``2_Data/`` の、ファイルを直接持つフォルダ 1 つごとに ``TAG.md`` の状態を決める（``scan``）。``TAG.md`` 自身、直下の
 ``MAINTENANCE.md``、ドットで始まるもの、Office のロックファイル（``~$``）、``Thumbs.db``・``desktop.ini``
-はデータにしない。リンク・ジャンクションは辿らず名前を残す。
+はデータにしない。Doberman の生成の印（``generated_by``）を先頭に持つ ``.md`` も、場所と名前によらずデータにしない
+（以前の Doberman が書いた目次 ``2_Data/INDEX.md`` を、消し忘れても資料と取り違えないため、#29。判定は
+``records.is_generated_file``）。データにしない理由は ``data_exclusion`` が 1 か所で決め、直置きの移動
+（``data_bury``）も同じ理由を使う。生成の印で外したものは ``data_tag_generated_skipped`` に名前で残す。
+リンク・ジャンクションは辿らず名前を残す。
 
 **概要の根拠**（#3502）は抜粋の結果から機械が決める（``data_tag.basis_of``）。開けなかったファイル（``stat`` の失敗・
 リンク・制御文字の名前、中身を読めなかったもの）は ``File.problem`` に理由を持つ 1 件として ``Folder.files`` に入れ、
@@ -10,7 +14,8 @@
 扱えないものとして出すだけ）。
 
 **中身を読む量を 1 回の実行で抑える。** ``scan``（``sniff``・``--dry-run``・``--limit 0`` と、host が子を起こすかの
-判定が使う）は中身を 1 バイトも読まない。``.doggies/doberman/data-hashes.json`` に ``相対パス → (バイト数と更新日時の
+判定が使う）は中身を読まない（例外は ``.md`` の先頭 ``records.GENERATED_HEAD_BYTES`` だけで、生成の印を
+調べる、#29）。``.doggies/doberman/data-hashes.json`` に ``相対パス → (バイト数と更新日時の
 印, sha256)`` を持ち、印が一致すればその sha256 を使う。1 回に中身を読む量には件数と合計バイト数の上限を置く
 （``MAX_EXAMINE_FILES``・``MAX_EXAMINE_BYTES``、``Examiner``）。
 """
@@ -160,10 +165,27 @@ class Scan:
         return inside + len(self.loose)
 
 
-def _skipped(name: str, top: bool) -> bool:
-    """データにしない名前（置き換えの一時ファイル・``TAG.md``・直下の ``MAINTENANCE.md`` を含む）。"""
+def _skip_reason(name: str, top: bool) -> str | None:
+    """名前だけで決まる、データにしない理由。直下の ``MAINTENANCE.md`` は ``maintenance_file``、ドット・``~$`` で
+    始まるもの・``Thumbs.db`` など・置き換えの一時ファイル・``TAG.md`` は ``hidden``。"""
+    if top and rules.is_file_name(name):
+        return "maintenance_file"
     hidden = name.startswith((".", "~$")) or name.lower() in _SKIP_NAMES or records.is_temporary(name)
-    return hidden or name == TAG_NAME or (top and rules.is_file_name(name))
+    return "hidden" if hidden or name == TAG_NAME else None
+
+
+def _skipped(name: str, top: bool) -> bool:
+    """データにしない名前か（中身を開かない入力の印 ``patrol_sources`` も使う）。"""
+    return _skip_reason(name, top) is not None
+
+
+def data_exclusion(path: Path, *, top: bool) -> str | None:
+    """データにしない理由の名前（``2_Data/`` を歩く側と直置きの移動の側が共有する、#29）。データなら ``None``。
+
+    名前で決まる ``maintenance_file``・``hidden`` に、Doberman の生成の印を先頭に持つ ``.md`` の ``generated``
+    （以前の目次 ``INDEX.md`` など）を足す。リンク・フォルダ・開けないものは呼び出し側が扱う。
+    """
+    return _skip_reason(path.name, top) or ("generated" if records.is_generated_file(path) else None)
 
 
 def _refused(path: Path) -> str | None:
@@ -181,12 +203,34 @@ def _stat(path: Path) -> os.stat_result | str:
         return "unreadable"
 
 
-def _walk(root: Path) -> tuple[list[tuple[str, list[File]]], list[File], list[dict]]:
-    """``(フォルダと直下のファイル, 直置きのファイル, 扱えないもの)``。中身は読まない（バイト数と更新日時だけ）。
+def _files(
+    directory: Path, relative: str, names: list[str], unsupported: list[dict], generated: list[str]
+) -> list[File]:
+    """1 つのフォルダの直下のファイル（``data_exclusion`` で外すものを除く）。開けなかったもの・生成の印があるものは
+    ``unsupported``・``generated`` に足す。"""
+    files: list[File] = []
+    for name in names:
+        if reason := data_exclusion(directory / name, top=not relative):
+            if reason == "generated":
+                generated.append(relative + name)  # 以前の Doberman が書いた目次など（#29）
+            continue
+        if isinstance(info := _stat(directory / name), str):
+            unsupported.append({"path": relative + name, "reason": info})
+            if relative:
+                files.append(File(relative + name, 0, 0, problem=info))
+            continue
+        files.append(File(relative + name, info.st_size, info.st_mtime_ns))
+    return files
+
+
+def _walk(root: Path) -> tuple[list[tuple[str, list[File]]], list[File], list[dict], list[str]]:
+    """``(フォルダと直下のファイル, 直置きのファイル, 扱えないもの, 生成の印があるもの)``。中身は読まない（バイト数と
+    更新日時だけ。``.md`` は生成の印を調べるために先頭だけ読む、#29）。
     開けなかったファイルは、フォルダの中なら理由を持つ ``File`` として入れ、直下なら扱えないものにだけ入れる。"""
     folders: list[tuple[str, list[File]]] = []
     loose: list[File] = []
     unsupported: list[dict] = []
+    generated: list[str] = []
 
     def failed(error: OSError) -> None:
         path = Path(str(error.filename or root))
@@ -202,19 +246,12 @@ def _walk(root: Path) -> tuple[list[tuple[str, list[File]]], list[File], list[di
             else:
                 kept.append(name)
         subfolders[:] = kept
-        files: list[File] = []
-        for name in sorted(name for name in names if not _skipped(name, directory == root)):
-            if isinstance(info := _stat(directory / name), str):
-                unsupported.append({"path": relative + name, "reason": info})
-                if relative:
-                    files.append(File(relative + name, 0, 0, problem=info))
-                continue
-            files.append(File(relative + name, info.st_size, info.st_mtime_ns))
+        files = _files(directory, relative, sorted(names), unsupported, generated)
         if not relative:
             loose = files
         elif files:
             folders.append((relative, files))
-    return folders, loose, unsupported
+    return folders, loose, unsupported, generated
 
 
 def read_cache(project: Path, log: RunLog | None) -> dict[str, dict]:
@@ -293,7 +330,7 @@ def scan(project: Path, log: RunLog | None = None, fields: tuple[Field, ...] = (
     ``log`` があれば扱えないもの・消えたものを残す。``fields`` は案件の整備定義の項目。
     """
     root = project / DATA_RELDIR
-    walked, loose, unsupported = _walk(root) if root.is_dir() else ([], [], [])
+    walked, loose, unsupported, generated = _walk(root) if root.is_dir() else ([], [], [], [])
     cache = read_cache(project, log)
     folders = []
     for path, files in walked:
@@ -313,6 +350,8 @@ def scan(project: Path, log: RunLog | None = None, fields: tuple[Field, ...] = (
             )
         if gone:
             log.event_sync("data_tag_gone", stage="patrol", files=gone)
+        if generated:
+            log.event_sync("data_tag_generated_skipped", stage="patrol", files=generated)
     return Scan(_ordered(folders), loose, unsupported, gone, cache)
 
 

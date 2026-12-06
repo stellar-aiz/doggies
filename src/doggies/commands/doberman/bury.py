@@ -32,7 +32,8 @@ bury（しまう）は日付の移動（``minutes_bury.py``）と同じ犬の動
 
 ## しまう対象（候補）
 
-- 議事録: ``Minutes/`` 直下の議事録（``.md``。``MAINTENANCE.md``・ドットで始まるものを除く）と、
+- 議事録: ``Minutes/`` 直下の議事録（``.md``。``MAINTENANCE.md``・ドットで始まるもの・Doberman の生成の印を先頭に
+  持つもの〈以前の目次 ``INDEX.md`` など、#29〉を除く）と、
   月・年のフォルダ（``YYYYMM/``・``YYYY/``・``YYYY/YYYYMM/``）の中の議事録。同じ stem の ``.pdf`` は一緒に移す。
   移動先は ``Minutes/<フォルダ>/<同じ名前>``（月・年のフォルダの中にあったものも 1 段にそろえる。空になった
   月・年のフォルダは消さない）
@@ -64,7 +65,7 @@ bury（しまう）は日付の移動（``minutes_bury.py``）と同じ犬の動
 
 日付の移動と同じ理由（``linked_entry``・``linked_destination``・``destination_exists``・``duplicate_name``・
 ``correction_in_flight``・``session_busy``・``session_lock_unavailable``・``still_changing``・``not_minutes``・
-``hidden``・``index``）に、次を足す。
+``hidden``・``generated``）に、次を足す。
 
 | 理由 | 意味 |
 |---|---|
@@ -100,7 +101,7 @@ from pathlib import Path
 from rich.console import Console
 
 from doggies.commands.doberman import minutes_bury, records, stages, tagging
-from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files
+from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files, minutes_exclusion
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.domain.doberman import data_tag
 from doggies.domain.doberman import maintenance as rules
@@ -381,7 +382,7 @@ def complete(log: RunLog, target: str, report: Report, judged: dict) -> dict:
 
 
 def _minutes_entry(root: Path, relative: Path, kept: Kept) -> Path | None:
-    """月・年のフォルダの中のファイル 1 つ。候補の議事録ならその相対パス。"""
+    """直下か、月・年のフォルダの中のファイル 1 つ。候補の議事録ならその相対パス。"""
     entry = root / relative
     if entry.name.startswith("."):
         return None
@@ -391,8 +392,8 @@ def _minutes_entry(root: Path, relative: Path, kept: Kept) -> Path | None:
         kept(relative, "user_folder")
     elif entry.name.endswith(".pdf") and entry.with_suffix(".md").is_file():
         return None  # 議事録と一緒に扱う
-    elif not entry.name.endswith(".md"):
-        kept(relative, "not_minutes")
+    elif reason := minutes_exclusion(entry, top=len(relative.parts) == 1):
+        kept(relative, reason)
     else:
         return relative
     return None
@@ -435,8 +436,6 @@ def _minutes_sources(root: Path, maintenance: Maintenance, kept: Kept) -> list[P
             kept(name, "linked_entry")
         elif entry.is_dir():
             found += _minutes_folder(root, entry, maintenance, kept)
-        elif rules.is_file_name(entry.name):
-            kept(name, "maintenance_file")
         elif path := _minutes_entry(root, name, kept):
             found.append(path)
     return found

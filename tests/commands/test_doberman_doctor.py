@@ -363,6 +363,28 @@ def test_minutes_bury_and_data_events_show_paths_from_the_project(tmp_path):
     assert next(e for e in events if e["event"] == "data_tag_gone")["files"] == ["2_Data/旧/売上.xlsx"]  # .. は写さない
 
 
+def test_issue29_generated_files_skipped_show_reason_and_paths(tmp_path):
+    """#29 AC-5: 生成の印で議事録・データにしなかったものが、理由と project からの相対パスで読め、失敗に数えない。"""
+    run = _run(
+        tmp_path,
+        "patrol",
+        events=[
+            ("minutes_generated_skipped", {"files": ["INDEX.md"]}),
+            ("minutes_bury_kept", {"path": "INDEX.md", "reason": "generated"}),
+            ("data_tag_generated_skipped", {"files": ["INDEX.md", "20261201_資料/INDEX.md"]}),
+            ("data_bury_kept", {"path": "INDEX.md", "reason": "generated"}),
+        ],
+    )
+    report = doctor.inspect_run(tmp_path, run)
+    events = report["events"]
+    assert {"event": "minutes_generated_skipped", "files": ["1_Communication/Minutes/INDEX.md"]} in events
+    assert {"event": "minutes_bury_kept", "reason": "generated", "path": "1_Communication/Minutes/INDEX.md"} in events
+    skipped = next(e for e in events if e["event"] == "data_tag_generated_skipped")
+    assert skipped["files"] == ["2_Data/INDEX.md", "2_Data/20261201_資料/INDEX.md"]
+    assert {"event": "data_bury_kept", "reason": "generated", "path": "2_Data/INDEX.md"} in events
+    assert not report["failures"]
+
+
 def test_stopped_patrol_is_interrupted_with_target_and_last_event(tmp_path):
     """#3257 AC-9: プロセスごと止めた patrol は、途中で止められたと分かり、何の実行かも読める。"""
     started = {"target": "work", "role": "child", "mode": "apply", "limit": 20, "backend": "claude", "bury_run": None}

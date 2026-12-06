@@ -228,9 +228,9 @@ def test_marked_index_edited_by_hand_is_regenerated(project):
     assert "手で直した" not in (project / _INDEX).read_text(encoding="utf-8")
 
 
-def test_issue20_old_index_files_are_left_alone_and_index_md_is_minutes(project):
+def test_issue20_old_index_files_are_left_alone(project):
     """#20 AC-2・AC-3・AC-5: 以前の目次 ``Minutes/INDEX.md`` と続きのページ（どちらも生成の印つき）は消さず、
-    古さにも数えない。``INDEX.md`` は普通の議事録として目次に載り、以前の目次を消すログは出ない。"""
+    古さにも数えない。以前の目次を消すログは出ない。"""
     legacy = f"---\ngenerated_by: {MARK}\nminutes_count: 0\n---\n# 議事録の目次\n".encode()
     (project / _MINUTES / "INDEX.md").write_bytes(legacy)
     page = _old_page(project, 2)
@@ -239,11 +239,38 @@ def test_issue20_old_index_files_are_left_alone_and_index_md_is_minutes(project)
     index = envelope["payload"]["index"]
     assert code == 0 and index["outcome"] == "written" and "legacy" not in index
     assert (project / _MINUTES / "INDEX.md").read_bytes() == legacy and page.read_bytes() == before
-    assert "INDEX.md" in _locations(project)
-    rows = (project / _INDEX).read_text(encoding="utf-8")
-    assert "ALL_INDEX_2" not in rows
+    assert "ALL_INDEX_2" not in (project / _INDEX).read_text(encoding="utf-8")
     assert not [e for e in _events(project) if "legacy" in e["event"] or e["event"].endswith("_page_removed")]
     assert _sniff(project)["index"] == "current"
+
+
+@pytest.mark.parametrize("mark", [MARK, "doggies doberman sniff"])
+def test_issue29_generated_files_are_not_minutes(project, mark):
+    """#29 AC-1・AC-2・AC-7: 生成の印のある ``.md``（以前の目次 ``INDEX.md``。改名前の印も）は、場所と名前によらず
+    未確認の議事録に数えず、目次に載せず、動かさず、消さない。外したことは RunLog に名前で残る。"""
+    legacy = f"---\ngenerated_by: {mark}\nminutes_count: 0\n---\n# 議事録の目次\n".encode()
+    (project / _MINUTES / "INDEX.md").write_bytes(legacy)
+    (project / _MINUTES / "202610/20261001_目次.md").write_bytes(legacy)  # 日付の名前・月フォルダの中でも
+    code, envelope = _patrol(project, "--target", "minutes", "--json")
+    assert code == 0 and envelope["payload"]["index"]["outcome"] == "written"
+    assert (project / _MINUTES / "INDEX.md").read_bytes() == legacy
+    assert (project / _MINUTES / "202610/20261001_目次.md").read_bytes() == legacy
+    assert "INDEX.md" not in _locations(project) and "202610/20261001_目次.md" not in _locations(project)
+    kept = [e["payload"] for e in _events(project) if e["event"] == "minutes_bury_kept"]
+    assert {"path": "INDEX.md", "reason": "generated"} in [{k: p[k] for k in ("path", "reason")} for p in kept]
+    paths = [m["path"] for m in _sniff_unreviewed(project)]
+    assert not any(path.endswith(("INDEX.md", "目次.md")) for path in paths) and len(paths) == 4
+    run = sorted((project / ".doggies/logs/doberman").glob("*-sniff*"))[-1]
+    events = [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    skipped = [e["payload"]["files"] for e in events if e["event"] == "minutes_generated_skipped"]
+    assert skipped and sorted(skipped[0]) == ["202610/20261001_目次.md", "INDEX.md"]
+
+
+def test_issue29_unmarked_or_other_mark_index_is_still_minutes(project):
+    """#29 AC-4: 生成の印の無い ``INDEX.md``（ほかの道具の ``generated_by`` を含む）は、PR #28 のとおり議事録。"""
+    (project / _MINUTES / "INDEX.md").write_text("---\ngenerated_by: someone else\n---\n# 人の目次\n", "utf-8")
+    _patrol(project, "--target", "minutes")
+    assert "INDEX.md" in _locations(project)
     assert "1_Communication/Minutes/INDEX.md" in [m["path"] for m in _sniff_unreviewed(project)]
 
 

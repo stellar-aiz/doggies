@@ -281,7 +281,7 @@ def _write_index(project: Path, reldir: Path, data: bytes, name: str) -> str:
         current = _read_optional(directory, dir_fd, name)
         if current == data:
             return "unchanged"
-        if current is not None and not _generated(current):
+        if current is not None and not has_generated_mark(current):
             return "refused_unmarked"
         replace_file(directory, dir_fd, name, data)
     return "written"
@@ -324,8 +324,33 @@ def _read_optional(directory: Path, dir_fd: int, name: str) -> bytes | None:
         return None
 
 
-def _generated(data: bytes) -> bool:
+def has_generated_mark(data: bytes) -> bool:
+    """バイト列の先頭に Doberman の生成の印があるか（目次の上書き判定と、議事録・資料の候補の判定、#29）。"""
     return is_generated(data.decode("utf-8", errors="replace"))
+
+
+#: 生成の印を調べるときに読む先頭のバイト数。印は先頭の短い frontmatter にあり、これより長いものは印として
+#: 読まない（#29）。
+GENERATED_HEAD_BYTES = 4096
+
+
+def is_generated_file(path: Path) -> bool:
+    """Doberman の生成の印（``minutes_index.is_generated``）を先頭に持つ ``.md`` か（#29）。
+
+    以前の Doberman が ``Minutes/``・``2_Data/`` の直下に書いた目次 ``INDEX.md`` を、名前ではなく印で見分け、
+    議事録・資料の候補から外すのに使う。読むのは先頭 ``GENERATED_HEAD_BYTES`` だけ。``.md`` でない・リンク・
+    普通のファイルでない・読めないものは偽（候補から外さず、今のまま扱う）。
+    """
+    if not path.name.endswith(".md"):
+        return False
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):  # リンク・FIFO などは開かない
+            return False
+        with path.open("rb") as stream:
+            head = stream.read(GENERATED_HEAD_BYTES)
+    except OSError:
+        return False
+    return has_generated_mark(head)
 
 
 def index_state(project: Path, reldir: Path, data: bytes, *, empty_ok: bool) -> str:
@@ -343,7 +368,7 @@ def index_state(project: Path, reldir: Path, data: bytes, *, empty_ok: bool) -> 
     if current is None and not empty_ok:
         return "stale"
     if current is not None and current != data:
-        return "stale" if _generated(current) else "unmarked"
+        return "stale" if has_generated_mark(current) else "unmarked"
     return "current"
 
 
