@@ -8,6 +8,7 @@ import re
 import struct
 import time
 from collections.abc import Awaitable, Callable
+from typing import cast
 
 import numpy as np
 
@@ -137,7 +138,7 @@ def parse_target_line(detail: str) -> tuple[AudioCaptureMode, str | None] | None
     value = None
     if name is not None:
         value = re.sub(r"\\(.)", lambda m: _DEBUG_ESCAPES.get(m.group(1), m.group(1)), name.group(1))
-    return ("process" if mode.group(1) == "process" else "device"), value
+    return cast(AudioCaptureMode, mode.group(1)), value
 
 
 class SystemPCMCapture:
@@ -203,6 +204,15 @@ class SystemPCMCapture:
             await tap.settle()
             await tap.aclose()
             self._finished()
+
+    def silent_since(self) -> float | None:
+        """PC 音声が届かなくなった時刻（``time.monotonic()``）。対象を名乗らない収音は ``None``（#45）。
+
+        対象を名乗った時刻と最後の packet の遅い方。
+        """
+        if self.target_at is None:
+            return None
+        return max(self.target_at, self.last_packet_at or self.target_at)
 
     def _finished(self) -> None:
         """マイク（``MicrophoneCapture``）と同じ形の終わりの要約。stderr を読み切った後に 1 回出す。"""

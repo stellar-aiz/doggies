@@ -257,22 +257,18 @@ async def test_recording_closes_while_child_reaps_and_unreaped_child_prevents_mi
 
 
 @pytest.mark.parametrize(
-    ("now", "target_at", "last_packet_at", "mic_active_at", "expected"),
+    ("now", "silent_since", "mic_active_at", "expected"),
     [
-        (130.0, 100.0, None, 125.0, 30.0),  # 名乗ってから 30 秒届かず、マイクは 5 秒前に音あり
-        (129.0, 100.0, None, 125.0, None),  # まだ 30 秒たっていない
-        (140.0, 100.0, 120.0, 135.0, None),  # 最後の packet から 20 秒
-        (150.0, 100.0, 120.0, 145.0, 30.0),  # 最後の packet から 30 秒
-        (130.0, 100.0, None, 99.0, None),  # マイクも 30 秒以上静か（会議が始まっていない）
-        (130.0, 100.0, None, None, None),  # マイクに音があったことが無い
-        (130.0, None, None, 125.0, None),  # 対象を名乗らない収音（macOS の systap）は見張らない
+        (130.0, 100.0, 125.0, 30.0),  # 30 秒届かず、マイクは 5 秒前に音あり
+        (129.0, 100.0, 125.0, None),  # まだ 30 秒たっていない
+        (130.0, 100.0, 99.0, None),  # マイクも 30 秒以上静か（会議が始まっていない）
+        (130.0, 100.0, None, None),  # マイクに音があったことが無い
+        (130.0, None, 125.0, None),  # 対象を名乗らない収音（macOS の systap）は見張らない
     ],
 )
-def test_remote_missing_needs_mic_audio_and_thirty_seconds_without_packets(
-    now, target_at, last_packet_at, mic_active_at, expected
-):
+def test_remote_missing_needs_mic_audio_and_thirty_seconds_without_packets(now, silent_since, mic_active_at, expected):
     """#45 AC-5: マイクに音があり、PC 音声の packet が 30 秒以上来ないときだけ案内に当たる。 # [LOGIC]"""
-    assert la.remote_missing_for(now, target_at, last_packet_at, mic_active_at) == expected
+    assert la.remote_missing_for(now, silent_since, mic_active_at) == expected
 
 
 @pytest.mark.asyncio

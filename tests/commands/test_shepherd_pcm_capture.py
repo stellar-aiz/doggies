@@ -389,3 +389,13 @@ async def test_packet_arrival_time_is_kept_for_the_missing_audio_watch():
     reader.feed_eof()
     await capture._read(reader, asyncio.Queue())
     assert capture.last_packet_at is not None
+
+
+def test_silence_is_counted_from_the_target_line_or_the_last_packet():
+    """#45 AC-5: 届かない間の始まりは、対象を名乗った時刻と最後の packet の遅い方。名乗らなければ数えない。 # [LOGIC]"""
+    capture = SystemPCMCapture()
+    assert capture.silent_since() is None
+    capture.target_at = 100.0
+    assert capture.silent_since() == 100.0
+    capture.last_packet_at = 120.0
+    assert capture.silent_since() == 120.0

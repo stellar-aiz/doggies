@@ -32,22 +32,20 @@ REMOTE_MISSING_AFTER_S = 30.0
 
 def remote_missing_for(
     now: float,
-    target_at: float | None,
-    last_packet_at: float | None,
+    silent_since: float | None,
     mic_active_at: float | None,
     *,
     after_s: float = REMOTE_MISSING_AFTER_S,
 ) -> float | None:
     """PC 音声が届いていない秒数。案内に当たらなければ ``None``（#45）。
 
-    ``target_at`` は systap が録っている対象を名乗った時刻で、名乗らない収音（macOS の systap）は
-    監視しない。数え始めは名乗った時刻か最後の packet の遅い方。マイクに直近 ``after_s`` 秒の
-    音が無ければ、会議がまだ始まっていない・誰も話していないだけとみなして案内しない。
-    時刻はすべて ``time.monotonic()``。
+    ``silent_since`` は ``SystemPCMCapture.silent_since()``。対象を名乗らない収音（macOS の systap）は
+    ``None`` で、監視しない。マイクに直近 ``after_s`` 秒の音が無ければ、会議がまだ始まっていない・
+    誰も話していないだけとみなして案内しない。時刻はすべて ``time.monotonic()``。
     """
-    if target_at is None or mic_active_at is None or now - mic_active_at > after_s:
+    if silent_since is None or mic_active_at is None or now - mic_active_at > after_s:
         return None
-    silent_for = now - max(target_at, last_packet_at if last_packet_at is not None else target_at)
+    silent_for = now - silent_since
     return silent_for if silent_for >= after_s else None
 
 
@@ -88,11 +86,12 @@ class ListenAudioSource:
                 runlog.event_sync("audio_input_status", stage="listen", source=source, state=state, peak=peak)
 
         self._report = report
+        self._remote = SystemPCMCapture(
+            lambda state, peak=None: report("remote", state, peak), on_target=self._target_changed
+        )
         self._captures = {
             "onsite": MicrophoneCapture(lambda state, peak=None: report("onsite", state, peak)),
-            "remote": SystemPCMCapture(
-                lambda state, peak=None: report("remote", state, peak), on_target=self._target_changed
-            ),
+            "remote": self._remote,
         }
         self._pipelines = {}
         for name, capture in self._captures.items():
@@ -116,17 +115,15 @@ class ListenAudioSource:
 
         同じ「届かない間」には 1 回だけ出し、packet が届いたら次の間に備える。
         """
-        remote = self._captures["remote"]
+        remote = self._remote
         reported_since: float | None = None
         while True:
             await asyncio.sleep(interval_s)
-            if not isinstance(remote, SystemPCMCapture) or remote.target is None:
-                continue
-            since = remote.last_packet_at if remote.last_packet_at is not None else remote.target_at
-            if since == reported_since:
+            since = remote.silent_since()
+            if since is None or remote.target is None or since == reported_since:
                 continue
             now = time.monotonic()
-            silent_for = remote_missing_for(now, remote.target_at, remote.last_packet_at, self._mic_active_at)
+            silent_for = remote_missing_for(now, since, self._mic_active_at)
             if silent_for is None:
                 continue
             reported_since = since

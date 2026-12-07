@@ -123,7 +123,7 @@ describe("ShepherdPane の PC音声の録音対象と案内（#45）", () => {
 
   it("機器 1 台を録っていて届かないとき、機器名と出力先をそろえる案内を出す", () => {
     const target = { mode: "device" as const, name: "LG ULTRAWIDE (HD Audio Driver for Display Audio)" }
-    sessionMock.current = liveSession({ audioTargets: { remote: target }, audioMissing: { remote: target } })
+    sessionMock.current = liveSession({ audioTargets: { remote: target }, audioMissing: { remote: true } })
     renderPane()
     expect(screen.getByTestId("audio-target-remote").textContent).toBe("· LG ULTRAWIDE (HD Audio Driver for Display Audio)")
     const alert = screen.getByRole("alert")
@@ -135,7 +135,7 @@ describe("ShepherdPane の PC音声の録音対象と案内（#45）", () => {
 
   it("すべてのアプリを録っていて届かないとき、音が出ているかを確かめる案内を出す", () => {
     const target = { mode: "process" as const, name: null }
-    sessionMock.current = liveSession({ audioTargets: { remote: target }, audioMissing: { remote: target } })
+    sessionMock.current = liveSession({ audioTargets: { remote: target }, audioMissing: { remote: true } })
     renderPane()
     expect(screen.getByRole("alert").textContent).toBe("PC音声が届いていません。会議アプリの音が出ているか（ミュート・音量）を確認してください")
   })

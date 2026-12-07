@@ -136,9 +136,9 @@ it("#45 録っている対象を音源ごとに持ち、届いていない案内
   act(() => event('remote_audio_missing', { source: 'remote', mode: 'device', name: 'LG ULTRAWIDE', silent_for_s: 31 }, 'warning'))
   let session = result.current.sessions['listen-1']
   expect(session.audioTargets).toEqual({ remote: { mode: 'device', name: 'LG ULTRAWIDE' } })
-  expect(session.audioMissing).toEqual({ remote: { mode: 'device', name: 'LG ULTRAWIDE' } })
+  expect(session.audioMissing).toEqual({ remote: true })
   act(() => event('audio_input_status', { source: 'onsite', state: 'active' }))
-  expect(result.current.sessions['listen-1'].audioMissing).toEqual({ remote: { mode: 'device', name: 'LG ULTRAWIDE' } })
+  expect(result.current.sessions['listen-1'].audioMissing).toEqual({ remote: true })
   act(() => event('audio_input_status', { source: 'remote', state: 'silent' }))
   session = result.current.sessions['listen-1']
   expect(session.audioMissing).toEqual({})

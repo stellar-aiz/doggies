@@ -374,6 +374,13 @@ class RemoteAudioMissing:
     silent_for_s: float
 
 
+def audio_capture_target_label(mode: AudioCaptureMode, name: str | None) -> str:
+    """録っている対象の表示名（TUI 用。desktop の ``audioTargetLabel`` と同じ語）。"""
+    if mode == "process":
+        return "すべてのアプリ"
+    return name or "Windows の既定の出力先"
+
+
 def remote_audio_missing_message(mode: AudioCaptureMode, name: str | None) -> str:
     """``RemoteAudioMissing`` の案内文（TUI 用。desktop は同じ内容を翻訳つきで組み立てる）。
 
@@ -381,7 +388,7 @@ def remote_audio_missing_message(mode: AudioCaptureMode, name: str | None) -> st
     アプリを録っているなら出力先の違いは原因にならないので、音が出ているかを確かめてもらう。
     """
     if mode == "device":
-        device = name or "Windows の既定の出力先"
+        device = audio_capture_target_label(mode, name)
         return (
             f"PC音声が届いていません。会議アプリのスピーカーと Windows の出力先（{device}）が違う可能性があります。"
             f"Teams の設定 → デバイス → スピーカーを {device} にそろえてください"

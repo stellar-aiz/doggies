@@ -66,8 +66,8 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
         case "audio_input_status":
           patch(id, (cur) => {
             // 入力が届いたら、その音源の「届いていない」案内は役目を終える（#45）。
-            const audioMissing = { ...cur.audioMissing }
-            delete audioMissing[envelope.payload.source]
+            const audioMissing = Object.fromEntries(
+              Object.entries(cur.audioMissing ?? {}).filter(([source]) => source !== envelope.payload.source))
             return {
               liveStatus: cur.liveStatus === 'starting' ? 'listening' : cur.liveStatus,
               audioInputs: { ...cur.audioInputs, [envelope.payload.source]: envelope.payload.state },
@@ -82,8 +82,12 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
           break
         }
         case "remote_audio_missing": {
+          // 案内に使う対象は audioTargets にある（直前の audio_capture_target）。payload の対象は RunLog と同じ記録用。
           const { source, mode, name } = envelope.payload
-          patch(id, (cur) => ({ audioMissing: { ...cur.audioMissing, [source]: { mode, name } } }))
+          patch(id, (cur) => ({
+            audioMissing: { ...cur.audioMissing, [source]: true },
+            audioTargets: cur.audioTargets?.[source] ? cur.audioTargets : { ...cur.audioTargets, [source]: { mode, name } },
+          }))
           break
         }
         case "audio_capture_failed":

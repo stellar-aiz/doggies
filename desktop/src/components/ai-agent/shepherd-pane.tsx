@@ -1530,10 +1530,11 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             const Icon = source === 'onsite' ? Mic : MonitorSpeaker
             const target = session.audioTargets?.[source]
             const targetLabel = target ? audioTargetLabel(target) : null
+            const targetText = targetLabel ? `${uiT('録音対象')}: ${targetLabel}` : undefined
             return (
               <Badge key={source} variant="outline" role="img" data-state={state}
-                aria-label={targetLabel ? `${name}: ${label} (${uiT('録音対象')}: ${targetLabel})` : `${name}: ${label}`}
-                title={targetLabel ? `${uiT('録音対象')}: ${targetLabel}` : undefined}
+                aria-label={targetText ? `${name}: ${label} (${targetText})` : `${name}: ${label}`}
+                title={targetText}
                 className={cn("h-6 gap-1.5 font-normal [&>svg]:size-3.5", AUDIO_INDICATOR[state].tone)}>
                 <Icon />
                 <span className="font-medium">{name}</span>
@@ -1556,9 +1557,9 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
               {renderUiMessage(uiMessage("{{value0}}を取得できていません: {{value1}}", { value0: uiT(audioSourceLabel(source)), value1: reason }))}
             </Notice>
           ))}
-          {Object.entries(session.audioMissing ?? {}).map(([source, target]) => (
+          {Object.keys(session.audioMissing ?? {}).map((source) => (
             <div key={`missing-${source}`} data-testid={`audio-missing-${source}`}>
-              <Notice role="alert">{renderUiMessage(audioMissingMessage(target))}</Notice>
+              <Notice role="alert">{renderUiMessage(audioMissingMessage(session.audioTargets?.[source] ?? { mode: 'process', name: null }))}</Notice>
             </div>
           ))}
         </div>

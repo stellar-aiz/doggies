@@ -326,7 +326,7 @@ _HANDLERS: dict = {
     ev.AudioLiveFailed: lambda e, tui: tui.set_live_failed(e.source),
     ev.AudioCaptureFailed: lambda e, tui: tui.set_audio_failure(e.source, e.reason),
     ev.AudioCaptureTarget: lambda e, tui: tui.append_status(
-        f"PC音声の収音: {'すべてのアプリ' if e.mode == 'process' else (e.name or '既定の出力先')}"
+        f"PC音声の収音: {ev.audio_capture_target_label(e.mode, e.name)}"
     ),
     ev.RemoteAudioMissing: lambda e, tui: tui.append_status(
         ev.remote_audio_missing_message(e.mode, e.name), style="yellow"
