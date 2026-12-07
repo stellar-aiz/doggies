@@ -36,7 +36,7 @@ def test_desktop_is_opt_in_and_triggers_remain_narrow():
     assert steps[upload]["with"]["path"] == "dist/doggies"
 
 
-def test_compile_once_and_bundle_windows_nsis_only():
+def test_compile_once_and_bundle_windows_nsis_and_msi():
     steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
     installs = [s for s in steps if s.get("run") == "npm ci"]
     builds = [s for s in steps if "npm run tauri -- build" in s.get("run", "")]
@@ -47,11 +47,11 @@ def test_compile_once_and_bundle_windows_nsis_only():
     assert bundles[0]["shell"] == "bash"
     assert (
         'if [ "$RUNNER_OS" = Windows ]; then\n'
-        "  npm run tauri -- bundle --bundles nsis\nelse\n"
+        "  npm run tauri -- bundle --bundles nsis,msi\nelse\n"
         "  npm run tauri -- bundle\nfi" in bundles[0]["run"]
     )
     windows = next(s for s in steps if s.get("name", "").endswith("Windows only)"))
-    assert 'if compgen -G "desktop/src-tauri/target/release/bundle/msi/*.msi"; then' in windows["run"]
+    assert "ls desktop/src-tauri/target/release/bundle/msi/*.msi" in windows["run"]
     mac = next(s for s in steps if s.get("name", "").endswith("macOS only)"))
     assert "doggies-desktop.app" in mac["run"]
     assert '"$core" --version' in mac["run"]
@@ -76,3 +76,18 @@ def test_mode_and_cache_observability_and_documented_commands():
         "gh workflow run desktop-sidecar-ci.yml --ref main -f build_desktop=true",
     ):
         assert command in text
+
+
+def test_manual_run_uploads_windows_installers():
+    """実機での確認用に、手動実行のときだけ Windows の exe と MSI を成果物に残す（#59）。"""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
+    upload = next(s for s in steps if s.get("with", {}).get("name") == "doggies-desktop-setup-windows")
+    assert upload["if"] == (
+        "${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.build_desktop"
+        " && matrix.os == 'windows-latest' }}"
+    )
+    assert upload["with"]["path"].split() == [
+        "desktop/src-tauri/target/release/bundle/nsis/*.exe",
+        "desktop/src-tauri/target/release/bundle/msi/*.msi",
+    ]
+    assert upload["with"]["if-no-files-found"] == "error"
