@@ -28,6 +28,31 @@ export function runSetupFromPack(pack: string, options: RunSetupOptions) {
   return spawnDoggies({ ...options, args: ['deps', 'ensure', '--pack', pack, '--json'], secretCapabilities: [] })
 }
 
+/** 依存パックから入れる plugin のアセット名（`plugin:<name>@<version>`、版が読めなければ `plugin:<name>`。#59）。 */
+export type PackPlugin = { name: string; version: string | null }
+
+export function parsePluginAsset(asset: string): PackPlugin | null {
+  if (!asset.startsWith('plugin:')) return null
+  const rest = asset.slice('plugin:'.length)
+  const at = rest.indexOf('@')
+  return at < 0 ? { name: rest, version: null } : { name: rest.slice(0, at), version: rest.slice(at + 1) || null }
+}
+
+/** アセットの表示名。plugin は `name version`、それ以外は Core の名前のまま。 */
+export function assetLabel(asset: string): string {
+  const plugin = parsePluginAsset(asset)
+  if (plugin === null) return asset
+  return plugin.version ? `${plugin.name} ${plugin.version}` : plugin.name
+}
+
+/** 入れ終えた（completed の）plugin。表示順は Core の到着順。 */
+export function installedPlugins(assets: Record<string, AssetState>): PackPlugin[] {
+  return Object.entries(assets).flatMap(([asset, { status }]) => {
+    const plugin = status === 'completed' ? parsePluginAsset(asset) : null
+    return plugin ? [plugin] : []
+  })
+}
+
 export type AssetStatus = 'queued' | 'downloading' | 'completed' | 'failed'
 export type SetupPhase = 'idle' | 'running' | 'completed' | 'failed'
 export type SetupErrorSource = 'spawn' | 'process'

@@ -144,7 +144,8 @@ describe("global settings composition", () => {
     expect(list.textContent).toContain("日本語の会議Qwen3-ASR 0.6B Q5_K_M")
     expect(list.textContent).toContain("英語の会議Qwen3-ASR 0.6B Q5_K_M")
     const card = list.closest("[data-slot=card]") as HTMLElement
-    expect(within(card).queryAllByRole("button")).toHaveLength(0)
+    // モデルを選ばせない。ボタンはパックの入れ直し（#59）の「ファイルから入れる」だけ。
+    expect(within(card).queryAllByRole("button").map((b) => b.textContent)).toEqual(["ファイルから入れる"])
     // 「作業終了の通知」の下に置く。
     const notifications = screen.getByRole("group", { name: "作業終了の通知" }).closest("[data-slot=card]") as HTMLElement
     expect(notifications.nextElementSibling).toBe(card)

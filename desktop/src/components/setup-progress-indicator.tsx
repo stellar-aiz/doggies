@@ -3,7 +3,7 @@ import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useState } from "react"
 import { Loader2, AlertTriangle, CheckCircle2, ChevronRight, Circle, Copy, FolderOpen } from "lucide-react"
 import { useSetupState } from "@/hooks/useSetupState"
-import { combineSetupStates, serializeSetupDiagnostics, type AssetState, type AssetStatus } from "@/lib/setup"
+import { assetLabel, combineSetupStates, serializeSetupDiagnostics, type AssetState, type AssetStatus } from "@/lib/setup"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Button } from "@/components/ui/button"
 import {
@@ -136,7 +136,7 @@ export function SetupProgressIndicator() {
                 <TooltipTrigger asChild>
                   <li className="flex cursor-default items-center gap-2 text-muted-foreground">
                     <AssetStatusIcon status={status} />
-                    <span className="truncate underline decoration-dotted">{asset}</span>
+                    <span className="truncate underline decoration-dotted">{assetLabel(asset)}</span>
                   </li>
                 </TooltipTrigger>
                 <TooltipContent side="left" className="max-w-64 text-wrap">
@@ -146,7 +146,7 @@ export function SetupProgressIndicator() {
             ) : (
               <li key={asset} className="flex items-center gap-2 text-muted-foreground">
                 <AssetStatusIcon status={status} />
-                <span className="truncate">{asset}</span>
+                <span className="truncate">{assetLabel(asset)}</span>
               </li>
             )
           )}

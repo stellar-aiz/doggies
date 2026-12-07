@@ -40,8 +40,6 @@ export function TranscriptionInUseCard() {
   const pack = useInstallFromPack(reload)
 
   if (inUse === null) return null
-  // 使える手段が無い（モデルが未取得）ときと、入れている途中・入れた直後だけ出す。モデルを選ばせる場所ではない。
-  const showInstall = inUse.some((entry) => entry.recognizer === null) || pack.phase !== "idle"
   return (
     <Card className="gap-4 py-4">
       <CardHeader className="gap-1 px-4">
@@ -57,9 +55,11 @@ export function TranscriptionInUseCard() {
             </div>
           ))}
         </dl>
-        {showInstall && <div className="mt-3 space-y-2">
+        {/* モデルが揃っていても出す。配り直したパックを入れ直すと plugin が新しい版に替わる（#59）。
+            モデルを選ばせる場所ではない（モデルが揃っていれば写さない）。 */}
+        <div className="mt-3 space-y-2">
           <p className="text-xs text-muted-foreground">
-            {uiT("回線が細いときは、配られたフォルダ（models フォルダを含むもの）から音声認識モデルを入れられます。")}</p>
+            {uiT("回線が細いときは、配られたフォルダ（models フォルダを含むもの）から音声認識モデルを入れられます。フォルダに plugins フォルダがあれば plugin も入り、新しいフォルダで入れ直すと新しい版に替わります。")}</p>
           <Button type="button" variant="outline" size="sm" disabled={pack.phase === "running"}
             onClick={() => void pack.install()}>
             {uiT("ファイルから入れる")}</Button>
@@ -71,11 +71,20 @@ export function TranscriptionInUseCard() {
           {pack.phase === "completed" && (
             <p role="status" className="text-sm text-muted-foreground">{uiT("音声認識モデルを入れました。")}</p>
           )}
+          {pack.phase !== "running" && pack.plugins.length > 0 && (
+            <ul aria-label={uiT("入れた plugin")} className="text-sm text-muted-foreground">
+              {pack.plugins.map((plugin) => (
+                <li key={plugin.name}>
+                  {renderUiMessage(uiMessage("plugin {{name}} {{version}} を入れました。",
+                    { name: plugin.name, version: plugin.version ?? "-" }))}</li>
+              ))}
+            </ul>
+          )}
           {pack.phase === "failed" && (
             <p role="alert" className="text-sm text-destructive">
               {renderUiMessage(uiMessage("ファイルから入れられませんでした: {{value0}}", { value0: pack.failure }))}</p>
           )}
-        </div>}
+        </div>
       </CardContent>
     </Card>
   )

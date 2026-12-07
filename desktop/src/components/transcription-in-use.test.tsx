@@ -39,7 +39,8 @@ describe("TranscriptionInUseCard（#3172）", () => {
     expect(screen.getAllByText("Qwen3-ASR 0.6B Q5_K_M")).toHaveLength(2)
     expect(screen.getByText("日本語の会議")).toBeTruthy()
     expect(screen.getByText("英語の会議")).toBeTruthy()
-    expect(screen.queryAllByRole("button")).toHaveLength(0)
+    // 選ばせるボタンは無い。モデルが揃っていても「ファイルから入れる」だけは出す（#59: plugin を入れ直せる）
+    expect(screen.queryAllByRole("button").map((b) => b.textContent)).toEqual(["ファイルから入れる"])
   })
 
   it("モデルを持たない手段は OS 内蔵の認識と出す", async () => {
@@ -77,6 +78,34 @@ describe("TranscriptionInUseCard（#3172）", () => {
     expect(core.fromPack).toHaveBeenCalledWith("C:/deps-pack", expect.objectContaining({ repoRoot: "/repo" }))
     expect(screen.getByText("音声認識モデルを入れました。")).toBeTruthy()
     expect(screen.getAllByText("Qwen3-ASR 0.6B Q5_K_M")).toHaveLength(2)
+  })
+
+  it("#59 AC-7: モデルが揃っていても入れ直せ、入れた plugin の名前と版を出す", async () => {
+    core.get.mockResolvedValue(both("transcribe-cpp:qwen3-asr-0.6b", "Qwen3-ASR 0.6B Q5_K_M"))
+    core.choose.mockResolvedValue("C:/deps-pack-v2")
+    core.fromPack.mockImplementation(async (_pack: string, options: {
+      onEvent: (e: unknown) => void
+      onClose: (exit: { code: number | null; signal: number | null }) => void
+    }) => {
+      options.onEvent({ event: "stream_started", payload: {} })
+      options.onEvent({ event: "asset_queued", payload: { asset: "gguf:qwen3-asr-0.6b" } })
+      options.onEvent({ event: "asset_queued", payload: { asset: "plugin:duediligence@0.3.0" } })
+      options.onEvent({ event: "asset_download_started", payload: { asset: "plugin:duediligence@0.3.0" } })
+      options.onEvent({ event: "asset_download_completed", payload: { asset: "plugin:duediligence@0.3.0" } })
+      options.onEvent({
+        event: "setup_completed",
+        payload: { succeeded: ["gguf:qwen3-asr-0.6b", "plugin:duediligence@0.3.0"], failed: [] },
+      })
+      options.onClose({ code: 0, signal: null })
+    })
+    render(<TranscriptionInUseCard />)
+    await act(async () => {})
+
+    await act(async () => { fireEvent.click(screen.getByText("ファイルから入れる")) })
+
+    expect(core.fromPack).toHaveBeenCalledWith("C:/deps-pack-v2", expect.objectContaining({ repoRoot: "/repo" }))
+    const list = screen.getByRole("list", { name: "入れた plugin" })
+    expect(list.textContent).toBe("plugin duediligence 0.3.0 を入れました。")
   })
 
   it("#55: 入れられなかったら理由を出す", async () => {

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  assetLabel,
+  installedPlugins,
+  parsePluginAsset,
   applySetupEvent,
   applySetupExit,
   applySetupFailure,
@@ -203,5 +206,28 @@ describe('setup diagnostics', () => {
     expect(text).toContain('exit.code: 1\nexit.signal: null')
     expect(text).toContain('- chromium: failed\n  error: network down')
     expect(text).not.toContain('[husky]')
+  })
+})
+
+describe('依存パックの plugin のアセット（#59）', () => {
+  it('plugin:<name>@<version> を名前と版に分ける', () => {
+    expect(parsePluginAsset('plugin:duediligence@0.3.0')).toEqual({ name: 'duediligence', version: '0.3.0' })
+    expect(parsePluginAsset('plugin:duediligence')).toEqual({ name: 'duediligence', version: null })
+    expect(parsePluginAsset('gguf:qwen3-asr-0.6b')).toBeNull()
+  })
+
+  it('表示名は plugin だけ読みやすくする', () => {
+    expect(assetLabel('plugin:duediligence@0.3.0')).toBe('duediligence 0.3.0')
+    expect(assetLabel('gguf:qwen3-asr-0.6b')).toBe('gguf:qwen3-asr-0.6b')
+  })
+
+  it('入れ終えた plugin だけを拾う', () => {
+    expect(
+      installedPlugins({
+        'gguf:qwen3-asr-0.6b': { status: 'completed' },
+        'plugin:a@1.0.0': { status: 'completed' },
+        'plugin:b@2.0.0': { status: 'failed', error: 'x' },
+      }),
+    ).toEqual([{ name: 'a', version: '1.0.0' }])
   })
 })
