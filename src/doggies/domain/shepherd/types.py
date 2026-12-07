@@ -145,11 +145,6 @@ class ListenSessionConfig:
     backend_name: str = "claude"
     """``--backend`` で選んだ LLM backend 名 ("claude" / "codex")。Slack 起動投稿の
     options 行および session の observability に使う。"""
-    stt_backend: str | None = "whisper"
-    """``--stt`` で選んだ STT backend 名 ("whisper" / "native")。
-    "native" は macOS 26+ の SpeechAnalyzer を使う。マイク・システム音声ともに
-    Swift binary (doggies-systap) 内で完結する。``--join`` 経路は会議中に文字起こしをしないので
-    ``None``（指定なし）になる。"""
     join_url: str | None = None
     """``--join <url>`` で指定した会議 URL。None の場合はローカルマイク/systap モード。
     URL ドメインから Teams / Google Meet を判定し、参加処理を選択する。"""

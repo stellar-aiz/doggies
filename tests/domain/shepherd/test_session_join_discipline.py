@@ -24,7 +24,7 @@ from doggies.domain.shepherd.session import (
     _start_audio_capture,
 )
 from doggies.domain.shepherd.events import ShepherdEvent, Info
-from doggies.domain.shepherd.ports import JoinFailed, SttEngineDied
+from doggies.domain.shepherd.ports import JoinFailed
 from doggies.domain.shepherd.types import ListenSessionConfig
 
 
@@ -152,84 +152,6 @@ class TestRetryDiscipline:
         assert fail is not None, "post_click 失敗はエラーメッセージを返す"
         assert call_count == 1, "post_click 失敗は retry しない（_stream_audio 呼び出しは 1 回）"
 
-    async def test_stt_engine_died_no_retry(self, tmp_path, monkeypatch):
-        """SttEngineDied は retry しない＝2 匹目が入室しない (#1097 AC-1)。 # [LOGIC] #2241 AC-1/AC-4
-
-        抑止経路は ``phase == "post_click"`` から ``_TERMINAL_JOIN_FAILURES``
-        （``reason == "stt_engine_died"``）へ移した (#2241)。不変則は同じ。
-        """
-        from doggies.services.runlog import RunLog
-
-        call_count = 0
-
-        async def _stream_audio_impl(queue, ready_event, on_audio):
-            nonlocal call_count
-            call_count += 1
-            # AudioPipeline が engine 由来の bare 例外を stderr_summary 付きで包んだ結果として
-            # 届く型（実際は adapters._run_engine が getattr で lift する。#1267）。
-            raise SttEngineDied(
-                ConnectionResetError("Connection lost"),
-                stderr_summary="No GeneralASR asset for language ja",
-                join_reached=True,
-            )
-
-        mock = AsyncMock(side_effect=_stream_audio_impl)
-        rt = _rt(tmp_path, stream_audio_mock=mock)
-        q: asyncio.Queue[str] = asyncio.Queue(maxsize=8)
-        events: asyncio.Queue[ShepherdEvent] = asyncio.Queue()
-
-        monkeypatch.setattr(session_mod, "_JOIN_CONFIRM_TIMEOUT_S", 1.0)
-
-        with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
-            task, fail = await _start_audio_capture(rt, q, events)
-            events_text = runlog.events_path.read_text()
-
-        assert task is None, "STT 死は None を返す"
-        assert call_count == 1, "STT 死は non-retryable ＝ _join_page 再実行（2 匹目の click）が起きない"
-        # audio_source_not_ready の detail に死因（元例外型 + stderr 由来の真因）が載る。
-        assert "audio_source_not_ready" in events_text
-        assert "ConnectionResetError" in events_text
-        assert "No GeneralASR asset for language ja" in events_text
-        # #2241 AC-1/AC-2: phase ではなく reason で STT 死と分かり、到達段は join_reached が持つ。
-        assert '"reason": "stt_engine_died"' in events_text
-        assert '"phase": null' in events_text
-        assert '"join_reached": true' in events_text
-        # #1267 AC-1/AC-2: _start_audio_capture の戻り値（呼び出し元が summary.json の
-        # error にそのまま使う文字列）にも stderr 由来の真因が乗る。
-        assert fail is not None and "No GeneralASR asset for language ja" in fail, (
-            "真因（stderr 由来）が最終エラーメッセージまで届く"
-        )
-
-    async def test_stt_engine_died_before_join_records_join_reached_false(self, tmp_path, monkeypatch):
-        """join 確定前に死んだ STT は ``join_reached=false`` で記録される。 # [LOGIC] #2241 AC-2
-
-        RunLog に ``join_failed`` / ``join_phase`` が 1 行も無いまま失敗する実例（#2240 の 2 run）が
-        「click 後の失敗」と読まれないことを固定する。
-        """
-        from doggies.services.runlog import RunLog
-
-        async def _stream_audio_impl(queue, ready_event, on_audio):
-            raise SttEngineDied(ValueError("bad value(s) in fds_to_keep"), join_reached=False)
-
-        mock = AsyncMock(side_effect=_stream_audio_impl)
-        rt = _rt(tmp_path, stream_audio_mock=mock)
-        q: asyncio.Queue[str] = asyncio.Queue(maxsize=8)
-        events: asyncio.Queue[ShepherdEvent] = asyncio.Queue()
-
-        monkeypatch.setattr(session_mod, "_JOIN_CONFIRM_TIMEOUT_S", 1.0)
-
-        with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
-            task, fail = await _start_audio_capture(rt, q, events)
-            events_text = runlog.events_path.read_text()
-
-        assert task is None
-        assert '"reason": "stt_engine_died"' in events_text
-        assert '"join_reached": false' in events_text
-        # #2241 AC-3: 4 秒で死んだ run が「タイムアウト」と表示され続けない。
-        assert fail is not None and "タイムアウト" not in fail
-        assert "音声認識エンジンが停止しました" in fail
-        assert "fds_to_keep" in fail, "真因（detail）は利用者向け文言にも届く（#1267 非退行）"
-
     async def test_pre_click_transient_retries_up_to_max_attempts(self, tmp_path, monkeypatch):
         """JoinFailed(phase='pre_click') の非終端失敗は _JOIN_MAX_ATTEMPTS 回 retry される。 # [LOGIC]"""
         from doggies.services.runlog import RunLog
@@ -304,20 +226,6 @@ class TestClassifyCaptureFailure:
         reason, detail, phase = _classify_capture_failure(task, timed_out=False)
         assert reason == "unknown"
         assert phase == "post_click"
-
-    async def test_stt_engine_died_classified_as_own_reason_without_phase(self):
-        """SttEngineDied → ('stt_engine_died', <死因>, None)。 # [LOGIC] #2241 AC-1
-
-        ``phase`` は「join click を通過したか」だけを表す軸なので、click 前にも起こる STT 死には
-        値を持たせない。retry 抑止は ``_TERMINAL_JOIN_FAILURES`` が引き受ける（#1097 の不変則は維持）。
-        """
-        exc = SttEngineDied(ConnectionResetError("Connection lost"))
-        task = await self._make_done_task(exc)
-        reason, detail, phase = _classify_capture_failure(task, timed_out=False)
-        assert reason == "stt_engine_died"
-        assert phase is None, "click 通過を意味しない失敗に post_click を付けない"
-        assert reason in session_mod._TERMINAL_JOIN_FAILURES, "retry 抑止は terminal 集合で等価に保つ"
-        assert "ConnectionResetError" in detail and "Connection lost" in detail
 
     async def test_bare_exception_returns_phase_none(self):
         """JoinFailed 以外の例外 → phase=None（click 前とみなせる）。 # [LOGIC]"""

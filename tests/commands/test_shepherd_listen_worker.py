@@ -1562,13 +1562,14 @@ def test_run_listen_failure_shows_message_on_console_and_wire(tmp_path, monkeypa
 # 理由つきで「途中中断」に書き換える。音声取得失敗は post-meeting の「入力なし」より先に刻む。
 # --------------------------------------------------------------------------- #
 class _FakeMic:
-    post_chat = None
+    """音源の代役。broker を差し替えるので、中身は使われない。"""
 
 
 def _patch_listen_host(monkeypatch, *, broker, post_meeting_calls: list, marked: list):
     monkeypatch.setattr(listen, "resolve_notification_plan", lambda *_a, **_k: listen.NotificationPlan(None))
     monkeypatch.setattr(listen, "sweep_project_skills", lambda *_a, **_k: None)
     monkeypatch.setattr(listen, "_install_stop_signal_handlers", lambda _stop: None)
+    # 戻り値は (mic, system_src, transcript_store, post_chat)。listen モードなので会議チャットの口は None。
     monkeypatch.setattr(listen, "_build_listen_ports", lambda *_a, **_k: (_FakeMic(), None, object(), None))
     monkeypatch.setattr(listen, "_use_broker", lambda **_k: True)
     monkeypatch.setattr(listen, "_run_listen_broker", broker)
@@ -1602,18 +1603,14 @@ async def test_sleep_request_released_after_recording_before_minutes(tmp_path, m
 
     _patch_listen_host(monkeypatch, broker=broker, post_meeting_calls=[], marked=[])
 
-    async def finish(_task):
-        order.append("recording finalized")
-
     async def minutes(*_a, **_k):
         order.append("minutes")
 
     inhibitor = Mock()
     inhibitor.close.side_effect = lambda: order.append("released")
-    monkeypatch.setattr(listen, "_finish_local_recording", finish)
     monkeypatch.setattr(listen, "_run_post_meeting_confined", minutes)
     await listen._listen(tmp_path, project_type="strategy", wire_out=io.StringIO(), sleep_inhibitor=inhibitor)
-    assert order == ["capture", "recording finalized", "released", "minutes"]
+    assert order == ["capture", "released", "minutes"]
 
 
 @pytest.mark.asyncio

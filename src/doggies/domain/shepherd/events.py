@@ -345,13 +345,6 @@ class AudioInputStatus:
 
 
 @dataclass
-class AudioLiveFailed:
-    """速報認識の失敗。原音の保存は続く。"""
-
-    source: str
-
-
-@dataclass
 class AudioCaptureFailed:
     """listen の音源 1 つの原音取得が止まった。もう片方が生きていれば録音は続く（#2570）。
 
@@ -448,7 +441,6 @@ ShepherdEvent = Union[
     BotJoinFailed,
     AudioCaptureStarted,
     AudioInputStatus,
-    AudioLiveFailed,
     AudioCaptureFailed,
 ]
 

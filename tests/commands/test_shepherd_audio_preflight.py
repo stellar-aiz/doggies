@@ -1,9 +1,6 @@
-"""``shepherd listen`` のローカル録音（``audio.wav``）が sounddevice 未導入で無言スキップ
-される件の予告（#1937）。
+"""``shepherd listen`` のローカル録音が sounddevice 未導入のときの予告（#1937）。
 
-従来は ``_record_local_audio``（adapters.py）が ``log.debug`` 1 行で無言 return し、
-録音が残っていないことに誰も気づけなかった（再議事録化 = ``shepherd ingest`` / regenerate が
-成立しない）。セッションは止めず、開始時に TUI / wire へ 1 回だけ知らせる。
+マイクの録音は sounddevice を使う。セッションは止めず、開始時に TUI / wire へ 1 回だけ知らせる。
 """
 
 from __future__ import annotations
@@ -62,7 +59,7 @@ def test_available_sounddevice_is_silent(tmp_path, monkeypatch):
 
 
 def test_join_mode_is_silent_regardless_of_sounddevice(tmp_path, monkeypatch):
-    """--join は AudioPipeline の tee で保存し sounddevice を使わないため、未導入でも対象外。"""
+    """--join はブラウザの音声を保存し sounddevice を使わないため、未導入でも対象外。"""
     envelopes = _run(tmp_path, monkeypatch, sounddevice=False, join_url="https://teams.microsoft.com/meet/xxx")
 
     assert [m for m in _warnings(envelopes) if "sounddevice" in m] == []

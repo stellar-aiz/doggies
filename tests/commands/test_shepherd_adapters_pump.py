@@ -25,42 +25,78 @@ def test_pump_audio_pulses_peak_per_chunk_and_forwards_eos():
     assert [dst.get_nowait() for _ in range(3)] == [silent, loud, adapters._AUDIO_EOS]
 
 
-async def test_audiopipeline_cancel_awaits_joiner_leave():
-    """AudioPipeline.stream のキャンセルが joiner の退出(finally)完了まで待つ (#556)。
+async def test_stopping_the_join_capture_leaves_once_and_closes_the_wav(tmp_path, monkeypatch):
+    """#50 AC-14: 参加の経路（``WebRTCBrowserCapture.stream``）を途中で止めると、退出が 1 回だけ走り、
+    退出が終わってから ``stream`` が返り、退出の前に送り切った末尾まで録音の WAV に書かれて閉じられている
+    （#556 / #688 の回帰防止。止められても末尾の保存を打ち切らない）。 # [LOGIC]
 
-    退出が gather キャンセルで打ち切られる回帰を防ぐ。joiner の finally が完了する前に
-    stream() が返ってしまうと、プロセスの終了で退出が途中で殺される。
+    ブラウザ（playwright）と会議のページは偽物に差し替える。参加と退出の対（``_joined_session``）と
+    録音の部品（``AudioPipeline``）は本物を通す。
     """
-    left = asyncio.Event()
+    import base64
+    import contextlib
+    import wave
 
-    class FakeJoiner:
-        async def join(self, stop, on_joined=None):  # on_joined は #651 で追加
+    from doggies.commands.shepherd import browser
+    from doggies.services.runlog import RunLog
+
+    exposed: dict = {}
+    chunk = base64.b64encode(struct.pack("<4800f", *([0.25] * 4800))).decode()
+    joined = asyncio.Event()
+    leaves: list[str] = []
+    order: list[str] = []
+
+    class _Context:
+        async def expose_function(self, name, fn):
+            exposed[name] = fn
+
+        async def add_init_script(self, _script):
+            return None
+
+    @contextlib.asynccontextmanager
+    async def fake_browser_context(**_kwargs):
+        yield _Context(), object()
+
+    class _Joiner:
+        _page = None
+
+        async def _join_page(self, page, on_joined=None):
+            await exposed["__shepherdAudioChunk"](chunk)
+            await exposed["__shepherdAudioChunk"](chunk)
             if on_joined is not None:
                 on_joined()
-            try:
-                await stop.wait()
-            finally:
-                await asyncio.sleep(0.2)  # 退出操作（ボタンクリック等）を模す
-                left.set()
+            joined.set()
 
-        async def post_chat(self, *a, **k):
-            pass
+        async def _leave_meeting(self, page):
+            await asyncio.sleep(0.05)  # 退出操作（ボタンクリック等）を模す
+            leaves.append("left")
+            order.append("left")
 
-    class FakeCapture:
-        async def stream(self, queue, stop, ready_event=None):
-            if ready_event:
-                ready_event.set()
-            await stop.wait()
+    async def fake_flush(_page):
+        await exposed["__shepherdAudioChunk"](chunk)  # 退出の前に送り切った末尾
+        return True
 
-    class FakeEngine:
-        async def transcribe(self, audio, text, stop):
-            await stop.wait()
+    monkeypatch.setattr(browser, "_browser_context", fake_browser_context)
+    monkeypatch.setattr(browser, "resolve_meeting_joiner", lambda _url, **_kw: _Joiner())
+    monkeypatch.setattr(browser, "_flush_webrtc_audio", fake_flush)
 
-    ap = adapters.AudioPipeline(FakeCapture(), FakeEngine(), joiner=FakeJoiner())
-    task = asyncio.create_task(ap.stream(asyncio.Queue()))
-    await asyncio.sleep(0.1)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    # stream() が返った時点で退出は完了していること（途中で打ち切られていない）
-    assert left.is_set()
+    record = tmp_path / "audio.wav"
+    pipeline = adapters.AudioPipeline(browser.WebRTCBrowserCapture("https://teams.microsoft.com/meet/1"), record)
+    ready = asyncio.Event()
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
+        task = asyncio.create_task(pipeline.stream(asyncio.Queue(), ready_event=ready))
+        async with asyncio.timeout(2):
+            await joined.wait()
+            while not record.exists():  # 会議中の 2 チャンクを書き終え、次の音声を待つところまで進める
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        order.append("returned")
+
+    assert ready.is_set()
+    assert leaves == ["left"]
+    assert order == ["left", "returned"]
+    with wave.open(str(record)) as recording:
+        assert recording.getnframes() == 3 * 4800 // 3

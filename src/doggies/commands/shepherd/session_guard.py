@@ -9,7 +9,7 @@ listen の会議後処理と ``regenerate-minutes`` は同じ音声の同じ区�
   実行中だけ持つ。別セッションは互いに制限しない
 - **後から来た方は待たずに断る**（``SessionBusy``）。意図しない処理が後から走るのを避ける
 - **ロックを取れないときも処理を始めない**（``SessionLockUnavailable``）。処理中とは区別して残す
-- **host が取る**。``post_meeting=False`` の run は取らない
+- **host が取る**
 
 機構は husky / doberman の会話セッションと同じ ``commands/session_lock``（OS が持つ flock / byte-range
 lock。置き場と鍵の形式もそこが持つ）。持ち主はプロセスが開いている handle（返り値の ``SessionLock``）

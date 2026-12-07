@@ -99,21 +99,39 @@ def test_join_rejects_removed_options(extra):
     assert "No such option" in result.output
 
 
-def test_listen_still_accepts_stt_native():
-    """[LOGIC] AC-4: shepherd listen の --stt はそのまま受け付ける。"""
-    result = CliRunner().invoke(cli, ["shepherd", "listen", "--stt", "native", "--help"])
+def test_listen_rejects_the_stt_option():
+    """[LOGIC] #50 AC-4: shepherd listen の --stt は効かなかったので外した。未知のオプションとして断る。"""
+    result = CliRunner().invoke(cli, ["shepherd", "listen", "--stt", "native", "."])
+    assert result.exit_code == 2
+    assert "No such option: --stt" in result.output
+
+
+def test_listen_help_lists_only_the_options_that_work():
+    """[LOGIC] #50 AC-4: listen の --help に --stt が出ない（オプション名の一覧が、効くものだけ）。"""
+    import click
+
+    from doggies.cli import shepherd
+
+    listen = shepherd.commands["listen"]
+    names = sorted(opt for param in listen.params if isinstance(param, click.Option) for opt in param.opts)
+    assert names == sorted(
+        ["--agent", "--verbose", "--system-audio", "--backend", "--effort", "--lang", "--json", "--backyard-chat"]
+    )
+    result = CliRunner().invoke(cli, ["shepherd", "listen", "--help"])
     assert result.exit_code == 0, result.output
 
 
 @pytest.mark.parametrize("url", ["https://teams.microsoft.com/meet/123", "https://meet.google.com/abc-defg-hij"])
 def test_join_runs_listen_on_the_host_without_stt(url):
-    """[LOGIC] 参加は常にこのプロセスで run_listen を呼ぶ。会議中の文字起こしの指定は「指定なし」で渡す。"""
+    """[LOGIC] 参加は常にこのプロセスで run_listen を呼ぶ。会議中の文字起こしの指定は渡さない。"""
     with patch("doggies.commands.shepherd.listen.run_listen") as run_listen:
         result = CliRunner().invoke(cli, ["shepherd", "join", url], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     run_listen.assert_called_once()
     assert run_listen.call_args.kwargs["join_url"] == url
-    assert run_listen.call_args.kwargs["stt_backend"] is None
+    assert sorted(run_listen.call_args.kwargs) == sorted(
+        ["join_url", "headless", "backend_name", "language", "wire_out", "backyard_chat"]
+    )
 
 
 # ---------------------------------------------------------------------------

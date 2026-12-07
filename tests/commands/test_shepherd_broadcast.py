@@ -106,10 +106,14 @@ def _cfg(**kw) -> ListenSessionConfig:
     return ListenSessionConfig(**base)  # type: ignore[arg-type]
 
 
-def _broadcast(channel=None, *, post_chat=None, verbose=False, parent="", abs_dir=None) -> ShepherdBroadcast:
+def _broadcast(
+    channel=None, *, post_chat=None, verbose=False, parent="", abs_dir=None, join_url=None
+) -> ShepherdBroadcast:
     cfg_kw = {"verbose": verbose}
     if abs_dir is not None:
         cfg_kw["abs_dir"] = abs_dir
+    if join_url is not None:
+        cfg_kw["join_url"] = join_url
     return ShepherdBroadcast(
         channel=channel,
         config=_cfg(**cfg_kw),
@@ -152,12 +156,12 @@ class TestOpen:
             "- *mode*",
             "- *$USER*",
             "- *backend*",
-            "- *stt*",
             "- *lang*",
         ]
         assert "- *mode*: listen" in lines
         assert "- *backend*: claude" in lines
-        # 第 1 報で落とした 2 項目が復活していないこと
+        # 第 1 報で落とした 2 項目と、効かなくなった stt（#50）が復活していないこと
+        assert "stt" not in context.text
         assert "system_audio" not in context.text
         assert "agent" not in context.text
 

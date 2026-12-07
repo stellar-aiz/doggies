@@ -28,12 +28,3 @@ def test_listen_unknown_still_reports_a_timeout():
 def test_join_messages_are_unchanged():
     for reason, expected in _JOIN_FAILURE_MESSAGES.items():
         assert _capture_failure_message(reason, is_join=True) == expected
-
-
-def test_stt_engine_died_never_claims_a_timeout():
-    """STT 死は両経路とも専用文言で、既定の「タイムアウト」に落ちない (#2241 AC-3)。"""
-    for is_join in (True, False):
-        message = _capture_failure_message("stt_engine_died", is_join=is_join)
-        assert "タイムアウト" not in message
-        assert message != _LISTEN_DEFAULT_FAILURE_MESSAGE
-        assert "音声認識エンジン" in message

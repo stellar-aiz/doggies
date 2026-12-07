@@ -1,23 +1,16 @@
 # pylint: disable=too-many-lines
 """ブラウザBot: Playwright で会議参加 + 音声キャプチャ。
 
-## Strategy の分離
+## 参加処理と収音
 
-3つの独立した Strategy が揃うことで全組み合わせが成立する:
-
-    MeetingJoiner     ×  AudioCapture        ×  STTEngine
-    (--join)             (音源)                 (--stt)
-    TeamsSession         WebRTCBrowserCapture   RecordingOnlyEngine（会議中は録音だけ）
+    参加処理（URL から選ぶ）     ブラウザの収音
+    TeamsSession                 WebRTCBrowserCapture（会議中は録音だけ）
     GoogleMeetSession
 
-MeetingJoiner は「参加して止まるまで待つ」だけで音声を知らない。
-AudioCapture は「音声バイト列を流す」だけで会議参加を知らない。
-
-## 例外: WebRTCBrowserCapture
-
-WebRTC JS hook は page.goto より前に init_script を注入しなければならず、
-MeetingJoiner と AudioCapture でブラウザ context を共有する必要がある。
-この結合は技術的必然であり、join の音声取得はこの経路だけで行う。
+参加処理（``TeamsSession`` / ``GoogleMeetSession``）は、ページ上の参加（``_join_page``）・退出
+（``_leave_meeting``）・会議チャット（``post_chat``）を持ち、音声を知らない。ブラウザ context を開くのは
+``WebRTCBrowserCapture`` だけで、WebRTC JS hook を page.goto より前に注入したうえで、参加処理に
+参加と退出をさせる（``_joined_session``）。join の音声取得はこの経路だけで行う。
 
 ## 音声フォーマット
 
@@ -798,8 +791,8 @@ async def _browser_context(*, headless: bool = True, avatar_png: Path | None = N
 
 
 # ---------------------------------------------------------------------------
-# MeetingJoiner Strategy 実装
-# 「参加して stop まで待つ」だけ。音声は一切知らない。
+# 参加処理（Teams / Google Meet）
+# ページ上の参加・退出・会議チャットだけを持つ。音声は一切知らない。
 # ---------------------------------------------------------------------------
 
 # graceful leave の上限。停止は task cancel 経由で届くため、退出操作はこの時間で
@@ -847,8 +840,7 @@ async def _joined_session(
 ) -> AsyncIterator[None]:
     """会議への参加と退出を対で所有する単一の不変則 (#688)。
 
-    全 capture 経路（``TeamsSession.join`` / ``GoogleMeetSession.join`` /
-    ``WebRTCBrowserCapture.stream``）はこの context manager を通る。退出が join
+    参加の経路（``WebRTCBrowserCapture.stream``）はこの context manager を通る。退出が join
     経路ごとに重複・欠落していたために host(WebRTC) 経路が ``_join_page`` 直呼びで
     退出を踏み外し、幽霊参加者を残していた (#688)。所有権を 1 箇所へ集約して
     「ブラウザを閉じる前に必ず明示退出する」を構造的に保証する。
@@ -864,10 +856,10 @@ async def _joined_session(
 
 
 class TeamsSession:
-    """Teams Web Client への匿名ゲスト参加 (MeetingJoiner Strategy)。
+    """Teams Web Client への匿名ゲスト参加の参加処理。
 
-    自前でブラウザ context を管理し、join(stop) で参加 → stop まで待機 → 退出する。
-    音声キャプチャには一切関知しない。
+    ブラウザ context は ``WebRTCBrowserCapture`` が開き、その page で参加（``_join_page``）・
+    退出（``_leave_meeting``）・会議チャット（``post_chat``）を行う。音声キャプチャには一切関知しない。
     """
 
     def __init__(
@@ -948,15 +940,6 @@ class TeamsSession:
             }
         )
         return f"https://{parsed.hostname}/light-meetings/launch?{query}"
-
-    async def join(
-        self,
-        stop: asyncio.Event,
-        on_joined: Callable[[], None] | None = None,
-    ) -> None:
-        async with _browser_context(headless=self._headless, avatar_png=self._avatar_png) as (_, page):
-            async with _joined_session(self, page, on_joined=on_joined):
-                await stop.wait()
 
     async def _leave_meeting(self, page) -> None:
         """Teams 会議から明示退出する（ツールバー自動非表示に備え force クリック）。"""
@@ -1307,7 +1290,7 @@ class TeamsSession:
 
 
 class GoogleMeetSession:
-    """Google Meet への signed-in ゲスト参加 (MeetingJoiner Strategy) (#630, #1066)。
+    """Google Meet への signed-in ゲスト参加の参加処理 (#630, #1066)。
 
     匿名ゲスト参加は Google の anti-bot に構造的に弾かれる（ホスト在室・クリーンな状態でも
     「あなたはこのビデオハングアウトに参加できません」で即ブロック。実機確認済み）。そのため
@@ -1335,7 +1318,7 @@ class GoogleMeetSession:
         storage_state: Path | None = None,
     ) -> None:
         self._url = url
-        # display_name は MeetingJoiner インターフェースの対称性のため受け取るが、signed-in
+        # display_name は TeamsSession との対称性のため受け取るが、signed-in
         # では表示名を上書きできない（Google プロフィール名が支配）ため join では使わない (#1066 D5)。
         self._display_name = display_name
         self._consent_message = consent_message
@@ -1374,18 +1357,6 @@ class GoogleMeetSession:
                 "（会議参加のセッションを受け取れませんでした）。\n"
                 f"→ {SETUP_HINT}"
             )
-
-    async def join(
-        self,
-        stop: asyncio.Event,
-        on_joined: Callable[[], None] | None = None,
-    ) -> None:
-        self._require_signed_in()
-        async with _browser_context(
-            headless=self._headless, avatar_png=self._avatar_png, storage_state=self._storage_state
-        ) as (_, page):
-            async with _joined_session(self, page, on_joined=on_joined):
-                await stop.wait()
 
     async def _leave_meeting(self, page) -> None:
         """Google Meet から明示退出する（ツールバー自動非表示に備え force クリック）。"""
@@ -1518,7 +1489,7 @@ MEETING_JOINERS: tuple[type[TeamsSession] | type[GoogleMeetSession], ...] = (Tea
 
 
 def meeting_joiner_class(url: str) -> type[TeamsSession] | type[GoogleMeetSession] | None:
-    """URL から MeetingJoiner Strategy のクラスを選ぶ。対応外の URL なら None。
+    """URL から参加処理のクラスを選ぶ。対応外の URL なら None。
 
     参加処理を作る ``resolve_meeting_joiner`` と、参加者名を決める ``bot_name``、``shepherd join`` の入口の検査
     （``listen.run_listen``）が同じ判定を使う (#3665)。
@@ -1538,7 +1509,7 @@ def unsupported_meeting_url_message() -> str:
 def resolve_meeting_joiner(
     url: str, *, headless: bool = True, display_name: str = _DEFAULT_DISPLAY_NAME
 ) -> TeamsSession | GoogleMeetSession:
-    """URL から MeetingJoiner Strategy を選択する。
+    """URL から参加処理を選んで作る。
 
     ``display_name`` は参加者一覧に出す名前（#3665。呼び元が ``bot_name`` で決めたもの）。Google Meet は
     ログインしたアカウントの名前が出て変えられないので渡さない（#1066）。
@@ -1552,15 +1523,15 @@ def resolve_meeting_joiner(
 
 
 # ---------------------------------------------------------------------------
-# AudioCapture Strategy 実装
+# ブラウザの収音（AudioCapture の実装）
 # ---------------------------------------------------------------------------
 
 
 class WebRTCBrowserCapture:
-    """ブラウザBot参加 + WebRTC JS hook での音声キャプチャ (AudioCapture Strategy)。
+    """ブラウザBot参加 + WebRTC JS hook での音声キャプチャ（``AudioCapture`` の実装）。
 
-    macOS dev 環境向け。WebRTC init_script をブラウザ context と共有する必要があるため、
-    MeetingJoiner と AudioCapture を分離できない技術的な例外。
+    WebRTC init_script をブラウザ context と共有する必要があるため、参加処理を内に持って
+    参加・退出させる。会議チャットの口（``post_chat``）もここから受け取る。
     """
 
     def __init__(

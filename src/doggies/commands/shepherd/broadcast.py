@@ -247,7 +247,6 @@ class ShepherdBroadcast:
                 ("mode", mode),
                 ("$USER", getpass.getuser()),
                 ("backend", config.backend_name),
-                ("stt", config.stt_backend or "-"),
                 ("lang", config.language),
             )
         )

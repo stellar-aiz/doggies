@@ -70,7 +70,6 @@ from doggies.domain.shepherd.ports import (
     JoinFailureReason,
     JoinPhase,
     ShepherdRuntime,
-    SttEngineDied,
 )
 from doggies.domain.shepherd.types import PreMeetingResult, session_stamp
 from doggies.paths import SESSIONS_DIR, session_audio_path
@@ -771,11 +770,8 @@ def run_pdf_step(
 
 # 終端の join 失敗理由。これらは retry しても無駄なので即終了する（admit 再請求
 # ループを断ち切る）。``lobby_waiting`` / ``unknown`` は非終端で retry する (#651)。
-# ``stt_engine_died`` は「無駄」ではなく**危険**だから終端: 再試行すると join click を
-# 再発行して 2 匹目が入室する (#1097)。分類を ``phase="post_click"`` から外した (#2241)
-# 後も retry 抑止を等価に保つのはこの集合の責務。
 _TERMINAL_JOIN_FAILURES: frozenset[JoinFailureReason] = frozenset(
-    {"declined", "removed", "ended", "anti_bot", "meeting_not_found", "stt_engine_died"}
+    {"declined", "removed", "ended", "anti_bot", "meeting_not_found"}
 )
 
 _JOIN_FAILURE_MESSAGES: dict[JoinFailureReason, str] = {
@@ -789,7 +785,6 @@ _JOIN_FAILURE_MESSAGES: dict[JoinFailureReason, str] = {
         "Teams の参加ボタンが有効になりませんでした"
         "（prejoin 画面の検証エラー等。詳細は RunLog の join_failed をご確認ください）"
     ),
-    "stt_engine_died": "音声認識エンジンが停止しました",
     "unknown": "ブラウザ会議への参加（参加確定）がタイムアウトしました",
 }
 
@@ -798,7 +793,6 @@ _JOIN_FAILURE_MESSAGES: dict[JoinFailureReason, str] = {
 # ここに無い reason（``unknown`` = 本当に timeout した場合）は既定文言に落ちる。
 _LISTEN_FAILURE_MESSAGES: dict[JoinFailureReason, str] = {
     "ended": "音声ソースが準備完了前に終了しました（マイク・録音デバイスの接続と OS の録音許可をご確認ください）",
-    "stt_engine_died": "音声認識エンジンが停止しました",
 }
 
 _LISTEN_DEFAULT_FAILURE_MESSAGE = "音声ソースの準備がタイムアウトしました"
@@ -822,11 +816,7 @@ def _classify_capture_failure(
     再 click が幽霊 Bot を生むため retry してはならない (#689 ②)。``None`` は phase 不明。
 
     - timeout (session net 発火): phase 不明 → ``("unknown", ..., None)``。click 後を排除できず非 retry。
-    - ``JoinFailed`` 送出: joiner が分類した reason + phase をそのまま採用。
-    - ``SttEngineDied`` 送出: STT engine の死は browser/join と独立した障害で、engine と
-      capture が同時に走り出す以上 click の前後どちらでも起こる。``phase`` に「click を
-      通過した」以外の意味を持たせないため ``("stt_engine_died", ..., None)`` とし、retry 抑止
-      （#1097）は ``_TERMINAL_JOIN_FAILURES`` が引き受ける (#2241)。
+    - ``JoinFailed`` 送出: 参加処理が分類した reason + phase をそのまま採用。
     - その他 bare 例外: click 通過経路 ``confirm_join`` が必ず ``JoinFailed(post_click)`` を投げる
       以上 click 前 → ``("unknown", "<type>: <msg>", None)``（retry 可）。detail の型名は診断手掛かり。
     - 例外なく終了: ready 前に音源が尽きた → ``("ended", ..., None)``（終端）。
@@ -836,8 +826,6 @@ def _classify_capture_failure(
     exc = task.exception()
     if isinstance(exc, JoinFailed):
         return exc.reason, exc.detail, exc.phase
-    if isinstance(exc, SttEngineDied):
-        return "stt_engine_died", str(exc), None
     if exc is not None:
         return "unknown", f"{type(exc).__name__}: {exc}", None
     return "ended", "audio source ended before ready", None
@@ -910,10 +898,6 @@ async def _start_audio_capture(
             return None, capture_exc.message
 
         reason, detail, phase = _classify_capture_failure(mic_task, timed_out=timed_out)
-        # STT 死のとき「会議参加が確定していたか」を adapter が例外に載せて運んでくる (#2241)。
-        # domain は bool を運ぶだけで、RunLog の join_phase を読み返さない（依存方向が逆になる）。
-        # 他経路は同じ問いに ``phase`` が答えるため null。
-        join_reached = capture_exc.join_reached if isinstance(capture_exc, SttEngineDied) else None
         await _cancel(mic_task)
         _record_runlog(
             "audio_source_not_ready",
@@ -926,7 +910,6 @@ async def _start_audio_capture(
             reason=reason,
             detail=detail,
             phase=phase,
-            join_reached=join_reached,
         )
 
         # 非 retry 条件 (#689 ②): net 発火（phase 不明＝再 click が click 後の恐れ）/
@@ -941,9 +924,8 @@ async def _start_audio_capture(
 
         if non_retryable or attempt >= max_attempts:
             error = _capture_failure_message(reason, is_join=is_join)
-            # 真因（stderr 由来）を追記 (#1267)。STT 死は phase を持たなくなった (#2241) ため
-            # reason でも拾う。
-            if detail and (phase == "post_click" or reason == "stt_engine_died"):
+            # 真因を追記 (#1267)。
+            if detail and phase == "post_click":
                 error = f"{error}（詳細: {detail}）"
             await _emit(events, AudioSourceFailed(error))
             return None, error

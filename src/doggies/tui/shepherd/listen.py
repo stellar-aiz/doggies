@@ -222,10 +222,6 @@ class ListenTUI:
             self._audio_sources.append(source)
         self._audio_inputs[source] = (state, self._clock())
 
-    def set_live_failed(self, source: str) -> None:
-        """速報認識の停止（``AudioLiveFailed``）。録音は続くので入力状態ヘッダは変えず、status 行に残す。"""
-        self.append_status(f"live STT: {audio_source_label(source)} の速報認識が停止（録音は継続）", style="yellow")
-
     def pin_warning(self, key: str, message: str) -> None:
         """開始時の注意を meta の固定領域に黄色で常設する。同じ ``key`` は上書き（#1751）。"""
         self._pinned_warnings[key] = " ".join(message.split())

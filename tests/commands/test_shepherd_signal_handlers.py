@@ -125,11 +125,11 @@ class _FakeWorker:
         self.killed = True
 
 
-async def _drive_kill_waiter_teardown() -> None:
+async def _drive_kill_waiter_teardown(stop: asyncio.Event) -> None:
     """``_kill_worker_on_second_signal`` を「signal 無しで cancel」＝ worker が猶予内に
     graceful exit した通常経路（``_teardown_confined_worker``）と同じ形で走らせる。
     """
-    task = asyncio.create_task(listen._kill_worker_on_second_signal(_FakeWorker()))  # type: ignore[arg-type]
+    task = asyncio.create_task(listen._kill_worker_on_second_signal(_FakeWorker(), stop))  # type: ignore[arg-type]
     await asyncio.sleep(0)  # handler 設置まで進める
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
@@ -143,7 +143,7 @@ _POSIX_SIGNAL_HANDLERS = pytest.mark.skipif(
 
 
 @_POSIX_SIGNAL_HANDLERS
-async def test_kill_waiter_teardown_restores_host_stop_handler(monkeypatch):
+async def test_kill_waiter_teardown_restores_host_stop_handler():
     """broker teardown 後も SIGINT/SIGTERM が SIG_DFL に戻らず、host の ``stop`` に合流する（#1728 AC-6）。
 
     ここが SIG_DFL に戻ると、post-meeting（議事録生成）中に着弾した SIGTERM が host を即死させ、
@@ -151,10 +151,9 @@ async def test_kill_waiter_teardown_restores_host_stop_handler(monkeypatch):
     """
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
-    monkeypatch.setattr(listen, "_host_stop_event", None)
     try:
         listen._install_stop_signal_handlers(stop)
-        await _drive_kill_waiter_teardown()
+        await _drive_kill_waiter_teardown(stop)
 
         for sig in (signal.SIGINT, signal.SIGTERM):
             assert signal.getsignal(sig) is not _default_handler(sig), f"{sig.name} の handler が消えている"
@@ -167,16 +166,6 @@ async def test_kill_waiter_teardown_restores_host_stop_handler(monkeypatch):
         for sig in (signal.SIGINT, signal.SIGTERM):
             with contextlib.suppress(NotImplementedError, ValueError, RuntimeError):
                 loop.remove_signal_handler(sig)
-
-
-@_POSIX_SIGNAL_HANDLERS
-async def test_kill_waiter_teardown_removes_handler_without_host_stop(monkeypatch):
-    """host handler を貼っていないプロセスは従来どおり remove する（#1728）。"""
-    monkeypatch.setattr(listen, "_host_stop_event", None)
-    await _drive_kill_waiter_teardown()
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        assert signal.getsignal(sig) is _default_handler(sig)
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])

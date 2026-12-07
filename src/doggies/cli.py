@@ -1173,14 +1173,6 @@ def shepherd_setup(json_output: bool) -> None:
 @_BACKEND_OPTION
 @_EFFORT_OPTION
 @click.option(
-    "--stt",
-    "stt_backend",
-    type=click.Choice(["whisper", "native"]),
-    default="whisper",
-    show_default=True,
-    help="STT backend. 'native' uses macOS 26+ SpeechAnalyzer (macOS only).",
-)
-@click.option(
     "--lang",
     "language",
     type=click.Choice(SUPPORTED_LANGUAGES),
@@ -1203,7 +1195,6 @@ def listen(
     verbose: bool,
     system_audio: bool | None,
     backend_name: str,
-    stt_backend: str,
     language: str,
     json_output: bool,
     backyard_chat: bool,
@@ -1212,15 +1203,6 @@ def listen(
 
     To join a meeting as a bot, use 'shepherd join' instead.
     """
-    from doggies.services import systap
-
-    # native STT が無い platform では subprocess を起こす前に断る（#1478）。
-    # 何が使えるかの判断は systap 側に閉じている。
-    if stt_backend == "native":
-        reason = systap.native_stt_unsupported_reason()
-        if reason:
-            raise click.UsageError(reason)
-
     from doggies.commands.shepherd.event_handlers import claim_jsonl_stdout
     from doggies.commands.shepherd.listen import run_listen
 
@@ -1233,7 +1215,6 @@ def listen(
         verbose,
         system_audio=system_audio,
         backend_name=_resolve_backend(backend_name, dir),
-        stt_backend=stt_backend,
         language=language,
         wire_out=wire_out,
         backyard_chat=backyard_chat,
@@ -1363,8 +1344,6 @@ def join(
         join_url=url,
         headless=not headed,
         backend_name=_resolve_backend(backend_name, dir),
-        # 参加の経路は会議中に文字起こしをしない（録音だけ）。開始の記録には「指定なし」を残す。
-        stt_backend=None,
         language=language,
         wire_out=wire_out,
         backyard_chat=backyard_chat,

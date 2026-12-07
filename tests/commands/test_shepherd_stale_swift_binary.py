@@ -9,7 +9,6 @@ import io
 import json
 from pathlib import Path
 
-import pytest
 from rich.console import Console
 
 from doggies.commands.shepherd import listen
@@ -78,12 +77,9 @@ def test_pinned_warning_survives_status_flood(tmp_path, monkeypatch):
     assert "make systap" in console.export_text()
 
 
-@pytest.mark.parametrize("stt_backend", ["whisper", "native"])
-def test_speech_is_never_checked(tmp_path, monkeypatch, stt_backend):
-    """#3185: 会議中は録音だけなので speech は使わず、判定もしない（``--stt native`` でも）。 # [LOGIC]"""
-    asked, _, envelopes, _ = _run(
-        tmp_path, monkeypatch, {"doggies-systap": "fresh", "doggies-speech": "stale"}, stt_backend=stt_backend
-    )
+def test_speech_is_never_checked(tmp_path, monkeypatch):
+    """#3185: 会議中は録音だけなので speech は使わず、判定もしない。 # [LOGIC]"""
+    asked, _, envelopes, _ = _run(tmp_path, monkeypatch, {"doggies-systap": "fresh", "doggies-speech": "stale"})
     assert asked == [("doggies-systap",)]
     assert [e for e in envelopes if e["event"] == "warning"] == []
 

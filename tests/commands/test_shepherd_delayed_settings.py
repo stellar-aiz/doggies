@@ -49,10 +49,10 @@ def test_invalid_direct_edit_disables_with_reason(value):
 def test_missing_is_off_and_changes_apply_only_to_next_recording(isolated):
     assert Settings.load_user().delayed_transcription_minutes == 0
     settings_command.set_value(isolated, KEY, "8")
-    source = ListenAudioSource(isolated / "session", language="ja")
+    source = ListenAudioSource(isolated / "session")
     settings_command.set_value(isolated, KEY, "0")
     assert source._delayed_minutes == 8
-    assert ListenAudioSource(isolated / "next", language="ja")._delayed_minutes == 0
+    assert ListenAudioSource(isolated / "next")._delayed_minutes == 0
     facts = settings_command.FIELDS[KEY].facts
     assert facts is not None
     assert facts() == {"default_on_minutes": 8, "max_minutes": 60}
