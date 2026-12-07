@@ -360,7 +360,7 @@ class TestItDoesNotOverstateWhatShips:
         """
         _, stats = gen_sbom._python_components()
         assert stats["shipped"] < stats["locked_total"]
-        for extra in ("browser", "build", "dev", "faster-whisper"):
+        for extra in ("browser", "build", "dev"):
             assert extra in stats["excluded_extras"], extra
 
     def test_extras_required_by_a_dependency_are_followed(self, gen_sbom, monkeypatch, tmp_path):

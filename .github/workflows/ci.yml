@@ -141,7 +141,7 @@ jobs:
       - run: pytest tests/ --cov=doggies --cov-fail-under=60 -q -rs
 
   # #636: pyright 型チェック。property を () で呼ぶ等の型エラーを静的に落とすゲート。
-  # browser / faster-whisper extra も入れて reportMissingImports を防ぐ。
+  # browser extra も入れて reportMissingImports を防ぐ。
   #
   # pyproject.toml が `pythonPlatform = "Darwin"` を宣言しているが、ランナーは ubuntu でよい
   # （#1491 Phase 1 で macos-latest から移設）。pythonPlatform はランナー OS と独立で、Linux 上
@@ -160,10 +160,10 @@ jobs:
       - name: Install locked dependencies (system Python)
         shell: bash
         run: |
-          uv export --locked --extra dev --extra browser --extra faster-whisper --no-emit-project --output-file "$RUNNER_TEMP/doggies-requirements.txt"
+          uv export --locked --extra dev --extra browser --no-emit-project --output-file "$RUNNER_TEMP/doggies-requirements.txt"
           uv pip install --system --no-deps --require-hashes -r "$RUNNER_TEMP/doggies-requirements.txt"
           uv pip install --system --no-deps -e .
-          python scripts/report_python_environment.py --extras dev,browser,faster-whisper --requirements "$RUNNER_TEMP/doggies-requirements.txt"
+          python scripts/report_python_environment.py --extras dev,browser --requirements "$RUNNER_TEMP/doggies-requirements.txt"
       - run: pyright src/doggies
       # #3409: UAT の fixture スクリプト（scripts/uat_fixture_*.py）も 0 errors を要求する。
       - run: pyright scripts/uat_fixture_*.py

@@ -125,8 +125,8 @@ def test_windows_preflight_is_diagnostic_only() -> None:
 def test_windows_install_matches_existing_python_contracts() -> None:
     text = INSTALL.read_text(encoding="utf-8")
 
-    assert '"sync", "--locked", "--extra", "browser", "--extra", "faster-whisper", "--extra", "dev"' in text
-    assert '"export", "--locked", "--extra", "browser", "--extra", "faster-whisper"' in text
+    assert '"sync", "--locked", "--extra", "browser", "--extra", "dev"' in text
+    assert '"export", "--locked", "--extra", "browser"' in text
     assert '"tool", "install", ".", "-e", "--force"' in text
     assert '"--with-requirements", $lockedRequirements, "--constraints", $lockedRequirements' in text
     # #2946: husky の取得物は無くなったので、husky setup を呼ばない。
