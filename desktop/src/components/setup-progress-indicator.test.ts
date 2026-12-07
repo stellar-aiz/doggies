@@ -54,14 +54,14 @@ describe('toAssetRows', () => {
     const rows = toAssetRows({
       'ggml:kotoba-v2': { status: 'completed' },
       'ggml:large-v3-turbo': { status: 'downloading' },
-      'faster-whisper:kotoba-v2': { status: 'queued' },
+      'gguf:qwen3-asr-0.6b': { status: 'queued' },
       chromium: { status: 'failed', error: 'network down' },
     })
 
     expect(rows).toEqual([
       { asset: 'ggml:kotoba-v2', status: 'completed', error: undefined },
       { asset: 'ggml:large-v3-turbo', status: 'downloading', error: undefined },
-      { asset: 'faster-whisper:kotoba-v2', status: 'queued', error: undefined },
+      { asset: 'gguf:qwen3-asr-0.6b', status: 'queued', error: undefined },
       { asset: 'chromium', status: 'failed', error: 'network down' },
     ])
   })

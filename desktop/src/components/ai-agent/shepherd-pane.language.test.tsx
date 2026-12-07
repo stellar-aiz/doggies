@@ -142,14 +142,14 @@ describe("ShepherdPane 開始前カードの構成（#3159）", () => {
     renderPane()
     const join = screen.getByRole("button", { name: "オンラインで参加" })
     const url = screen.getByRole("textbox", { name: "会議URL" })
-    expect(join.parentElement).toBe(url.parentElement)
-    expect(join.parentElement?.className).toContain("border")
+    expect(url.parentElement?.contains(join)).toBe(true)
+    expect(url.parentElement?.className).toContain("border")
     await waitFor(() => expect(screen.getByRole("button", { name: "この場の会議を聴く" }).hasAttribute("disabled")).toBe(false))
     expect(join.hasAttribute("disabled")).toBe(true)
     expect(join.className.split(" ")).toContain("bg-muted")
     expect(join.className.split(" ")).not.toContain("bg-primary")
 
-    fireEvent.change(url, { target: { value: "https://example.com/meet/abc" } })
+    fireEvent.change(url, { target: { value: "https://teams.microsoft.com/l/meetup-join/abc" } })
     expect(join.hasAttribute("disabled")).toBe(false)
     expect(join.className.split(" ")).toContain("bg-primary")
     expect(join.className.split(" ")).not.toContain("bg-muted")
@@ -158,13 +158,32 @@ describe("ShepherdPane 開始前カードの構成（#3159）", () => {
     expect(screen.getByText("/proj/a")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "キャンセル" }))
     expect(runShepherdListenMock).not.toHaveBeenCalled()
-    expect((url as HTMLInputElement).value).toBe("https://example.com/meet/abc")
+    expect((url as HTMLInputElement).value).toBe("https://teams.microsoft.com/l/meetup-join/abc")
     fireEvent.click(join)
     fireEvent.click(screen.getByRole("button", { name: "聞き取りを開始" }))
     expect(runShepherdListenMock).toHaveBeenCalledTimes(1)
     expect(runShepherdListenMock).toHaveBeenCalledWith(expect.objectContaining({
-      projectDir: "/proj/a", language: "en", joinUrl: "https://example.com/meet/abc",
+      projectDir: "/proj/a", language: "en", joinUrl: "https://teams.microsoft.com/l/meetup-join/abc",
     }))
+  })
+
+  it("対応していない URL（Zoom など）では参加ボタンを押せず、理由が出る条件になる", async () => {
+    renderPane()
+    const join = screen.getByRole("button", { name: "オンラインで参加" })
+    const url = screen.getByRole("textbox", { name: "会議URL" })
+    await waitFor(() => expect(screen.getByRole("button", { name: "この場の会議を聴く" }).hasAttribute("disabled")).toBe(false))
+
+    fireEvent.change(url, { target: { value: "https://zoom.us/j/123456789" } })
+    expect(join.hasAttribute("disabled")).toBe(true)
+    expect(join.className.split(" ")).toContain("bg-muted")
+    expect(join.className.split(" ")).not.toContain("bg-primary")
+    expect(join.parentElement?.getAttribute("tabindex")).toBe("0")
+    fireEvent.click(join)
+    expect(screen.queryByRole("button", { name: "聞き取りを開始" })).toBeNull()
+
+    fireEvent.change(url, { target: { value: "https://meet.google.com/abc-defg-hij" } })
+    expect(join.hasAttribute("disabled")).toBe(false)
+    expect(join.parentElement?.getAttribute("tabindex")).toBe("-1")
   })
 })
 

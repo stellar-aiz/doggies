@@ -76,10 +76,10 @@ describe('applySetupEvent', () => {
   it('setup_completed（failed 有り）で phase が failed になり失敗アセットとエラーメッセージを保持する', () => {
     let state: SetupState = initialSetupState
     state = applySetupEvent(state, stream())
-    state = applySetupEvent(state, failed('faster-whisper:kotoba-v2', 'network down'))
-    state = applySetupEvent(state, setupCompleted(['chromium'], ['faster-whisper:kotoba-v2']))
+    state = applySetupEvent(state, failed('gguf:qwen3-asr-0.6b', 'network down'))
+    state = applySetupEvent(state, setupCompleted(['chromium'], ['gguf:qwen3-asr-0.6b']))
     expect(state.phase).toBe('failed')
-    expect(state.assets['faster-whisper:kotoba-v2']).toEqual({ status: 'failed', error: 'network down' })
+    expect(state.assets['gguf:qwen3-asr-0.6b']).toEqual({ status: 'failed', error: 'network down' })
     expect(state.assets.chromium).toEqual({ status: 'completed' })
   })
 
