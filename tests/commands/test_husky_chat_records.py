@@ -1,6 +1,8 @@
 """Desktop's new record listing/deletion contract; no provider or legacy authority."""
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -166,3 +168,44 @@ def test_doctor_explains_delete_and_filters_desktop_content(tmp_path):
         {"event": "exited", "status": "signal: 9 (SIGKILL)"},
         {"event": "state", "runlog": "20261023-224119-chat"},
     ]
+
+
+def _conversation_with_read_only_folders(tmp_path, monkeypatch):
+    """会話用フォルダ自身と中のフォルダに、読み取り専用の属性を付ける（#42）。"""
+    conversation = tmp_path / "conversation"
+    sub = conversation / "sub"
+    sub.mkdir(parents=True)
+    (sub / "a.txt").write_text("x", encoding="utf-8")
+    for folder in (sub, conversation):
+        os.chmod(folder, stat.S_IREAD)
+    monkeypatch.setattr(chat_delete.confinement, "conversation_session_tmp", lambda _cid: conversation)
+    return conversation
+
+
+@pytest.mark.skipif(os.name != "nt", reason="フォルダの読み取り専用属性は Windows のもの（#42）")
+def test_delete_removes_read_only_conversation_folders(tmp_path, monkeypatch):
+    """#42 AC-1: 読み取り専用のフォルダを含んでいても、会話の削除で会話用フォルダが無くなる。"""
+    project = tmp_path / "project"
+    project.mkdir()
+    conversation = _conversation_with_read_only_folders(tmp_path, monkeypatch)
+    key = record(project)
+
+    chat_delete.delete_chat(project, key)
+
+    assert not conversation.exists()
+    assert journal.list_chats(project) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="フォルダの読み取り専用属性は Windows のもの（#42）")
+def test_release_removes_read_only_conversation_folders(tmp_path, monkeypatch):
+    """#42 AC-2: 会話の後の片付けでも消え、RunLog ``chat-cleanup`` に消したことが残る。"""
+    project = tmp_path / "project"
+    project.mkdir()
+    conversation = _conversation_with_read_only_folders(tmp_path, monkeypatch)
+
+    chat_delete.release_conversation_tmp(project, files.new_chat_key(), "claude")  # 依頼を送っていない会話
+
+    assert not conversation.exists()
+    (run,) = (project / ".doggies" / "logs" / "husky").glob("*-chat-cleanup")
+    events = (run / "events.jsonl").read_text(encoding="utf-8")
+    assert "conversation_tmp_removed" in events and "conversation_tmp_remove_failed" not in events

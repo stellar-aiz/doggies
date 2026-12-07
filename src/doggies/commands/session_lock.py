@@ -21,9 +21,10 @@ import errno
 import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from doggies.paths import is_reparse_stat
 from doggies.services.runlog import current_runlog
 
 SESSION_KEY_RE = re.compile(r"sk1-[0-9a-f]{32}\Z")
@@ -213,6 +214,60 @@ def _mkdir_pinned(root: Path, current: Path, part: str, dir_fd: int) -> None:
     except OSError as exc:
         _pin_refused("mkdir", root, current, exc)
         raise
+
+
+class PinnedTreeLinked(SessionLockError):
+    """消すフォルダの中に reparse point（リンク・ジャンクション）があった。たどらず、そこで止めた。"""
+
+    def __init__(self) -> None:
+        super().__init__("linked_entry")
+
+
+class PinnedTreeRemoveFailed(SessionLockError):
+    """OS が削除を拒んだ。落ちた段階（``chmod`` / ``unlink`` / ``rmdir``）・パス・元の ``OSError`` を持つ。"""
+
+    def __init__(self, stage: str, path: Path, cause: OSError) -> None:
+        super().__init__(stage)
+        self.stage, self.path, self.cause = stage, path, cause
+
+
+def _clear_read_only(path: Path, info: os.stat_result) -> None:
+    # Codex の plugin 取得の git の object（#3325）や、同期クライアントが付けたフォルダ（#39・#42）は、
+    # 読み取り専用の属性を外さないと消せない。呼ぶ前に lstat でリンクではないことを確かめておく。
+    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
+        os.chmod(path, stat.S_IWRITE)
+
+
+def _staged(stage: str, path: Path, action: Callable[[], None]) -> None:
+    try:
+        action()
+    except OSError as exc:
+        raise PinnedTreeRemoveFailed(stage, path, exc) from exc
+
+
+def remove_pinned_tree(root: Path, relative: Path) -> None:
+    """Windows: ``root / relative`` を、フォルダごとに固定しながら中身ごと消す（Husky と Doberman が共有）。
+
+    reparse point を見つけたら ``PinnedTreeLinked`` で止め、たどらない。読み取り専用の属性は、リンクでは
+    ないと ``lstat`` で確かめた後にだけ外す。OS の拒否は ``PinnedTreeRemoveFailed`` にして投げる。
+    失敗の名前の付け方は呼び手（各犬）が決める。
+    """
+    with pinned_directory(root, relative) as (folder, _fd):
+        for entry in folder.iterdir():
+            info = entry.lstat()
+            if is_reparse_stat(info):
+                raise PinnedTreeLinked()
+            _staged("chmod", entry, lambda entry=entry, info=info: _clear_read_only(entry, info))
+            if stat.S_ISDIR(info.st_mode):
+                remove_pinned_tree(root, relative / entry.name)
+            else:
+                _staged("unlink", entry, entry.unlink)
+    target = root / relative
+    info = target.lstat()
+    if is_reparse_stat(info):
+        raise PinnedTreeLinked()
+    _staged("chmod", target, lambda: _clear_read_only(target, info))
+    _staged("rmdir", target, target.rmdir)
 
 
 class SessionLock:
