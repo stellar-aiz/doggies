@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import json
 import re
+import shutil
 import sys
 import sysconfig
 from contextlib import asynccontextmanager
@@ -100,17 +101,25 @@ if __name__ == "__main__":
     manifest = home / f"{FIXTURE}.json"
     if args.enable_mock or args.disable_mock:
         worktree = Path(__file__).resolve().parents[1]
-        if Path(sys.prefix).resolve() != worktree / ".venv" or not manifest.is_file():
+        project = home / "projects" / NAME
+        mock = project / ".doggies" / "uat_codex_429.py"
+        if (
+            Path(sys.prefix).resolve() != worktree / ".venv"
+            or not manifest.is_file()
+            or not mock.resolve().is_relative_to(project)
+        ):
             parser.error("use the provisioned worktree venv and fixture HOME")
         hook = Path(sysconfig.get_path("purelib")) / HOOK
         if args.enable_mock:
+            shutil.copyfile(__file__, mock)
             hook.write_text(
-                f"import runpy, pathlib; runpy.run_path({str(Path(__file__).resolve())!r})"
-                f"['install_double'](pathlib.Path({str(home)!r}))\n",
+                f"import runpy, pathlib; pathlib.Path.cwd().resolve() == pathlib.Path({str(project)!r}) "
+                f"and runpy.run_path({str(mock)!r})['install_double'](pathlib.Path({str(home)!r}))\n",
                 encoding="utf-8",
             )
         else:
             hook.unlink(missing_ok=True)
+            mock.unlink(missing_ok=True)
     else:
         manifest = seed(home)
     print(json.dumps({"fixture": FIXTURE, "path": str(manifest)}))
