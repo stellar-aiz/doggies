@@ -247,8 +247,8 @@ def _preflight(model_path: Path, model: Model, *, language: str, model_key: str)
 def preflight_file(language: str = "ja", *, model_key: str | None = None) -> tuple[Path, Path]:
     """``whisper-cli`` 実行ファイルと ggml モデルの存在を確認し ``(binary, model_path)`` を返す (#1557)。
 
-    ``_preflight``（whisper-stream）のファイル転写版で、会議中の 5 秒ごとの転写（``FileSTTEngine``）と
-    ``scripts/win_probe.py`` が使う。``shepherd ingest`` と会議後の文字起こしは使わない（#3176。取り込み前の判定は
+    ``_preflight``（whisper-stream）のファイル転写版で、``scripts/win_probe.py`` が使う。
+    ``shepherd ingest`` と会議後の文字起こしは使わない（#3176。取り込み前の判定は
     ``services/file_transcription``）。欠落時は導線つきの :class:`AudioSourceUnavailable` を送出する。
 
     ``model_key`` は呼び出し側が始めた時点で決めたモデル（#2993）。1 つの録音を区間に分けて
