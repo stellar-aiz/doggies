@@ -31,12 +31,12 @@ function Invoke-Checked {
 
 Push-Location $repoRoot
 try {
-    Invoke-Checked "uv" @("sync", "--locked", "--extra", "browser", "--extra", "faster-whisper", "--extra", "dev")
-    Invoke-Checked "uv" @("run", "--no-sync", "python", "scripts/report_python_environment.py", "--extras", "dev,browser,faster-whisper")
+    Invoke-Checked "uv" @("sync", "--locked", "--extra", "browser", "--extra", "dev")
+    Invoke-Checked "uv" @("run", "--no-sync", "python", "scripts/report_python_environment.py", "--extras", "dev,browser")
 
     $lockedRequirements = [System.IO.Path]::GetTempFileName()
     Invoke-Checked "uv" @(
-        "export", "--locked", "--extra", "browser", "--extra", "faster-whisper",
+        "export", "--locked", "--extra", "browser",
         "--no-emit-project", "--no-hashes", "--output-file", $lockedRequirements
     )
     Invoke-Checked "uv" @(
@@ -116,7 +116,7 @@ print(json.dumps({
     if ([System.IO.Path]::GetFullPath($toolPrefix) -eq [System.IO.Path]::GetFullPath($projectPrefix)) {
         throw "project runtimeとuv tool runtimeが同じ環境を指しています: $toolPrefix"
     }
-    Invoke-Checked (Join-Path $toolPrefix "Scripts\python.exe") @("scripts/report_python_environment.py", "--extras", "browser,faster-whisper", "--requirements", $lockedRequirements)
+    Invoke-Checked (Join-Path $toolPrefix "Scripts\python.exe") @("scripts/report_python_environment.py", "--extras", "browser", "--requirements", $lockedRequirements)
     Invoke-Checked $toolDoggies @("tool", "exec", "--python", $smokeScript, $repoRoot, $toolPrefix, "tool")
 } finally {
     try {

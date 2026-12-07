@@ -50,7 +50,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # #947: doggies core（browser/faster-whisper extras 抜き）のビルド。desktop app
+  # #947: doggies core（browser extra 抜き）のビルド。desktop app
   # （./desktop/、epic #937 S3）が `resources` として同梱する onedir ツリー（#1657）。
   #
   # macOS / Windows を使う理由: PyInstaller はクロスコンパイルできず、配布対象 OS のランナー上で
@@ -87,7 +87,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      # browser/faster-whisper を含まないコア専用 venv でビルドする
+      # browser を含まないコア専用 venv でビルドする
       # （静的解析がこれらの extras を巻き込まないようにするため）。dev extra
       # （pytest/pylint/pyright 等）はビルドに不要なので入れない。
       - run: uv sync --locked --extra build

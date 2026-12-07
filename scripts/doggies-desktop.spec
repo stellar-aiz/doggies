@@ -1,8 +1,8 @@
-# PyInstaller spec — doggies core（browser/faster-whisper extras 抜き）の
+# PyInstaller spec — doggies core（browser extra 抜き）の
 # **onedir** ビルド（epic #937 S3, #947 → #1657）。
 #
-# ビルドは repo root で `browser`/`faster-whisper` extras を入れない
-# 環境（`uv sync --locked --extra build` のみ）から行う。これらの extras が
+# ビルドは repo root で `browser` extra を入れない
+# 環境（`uv sync --locked --extra build` のみ）から行う。この extra が
 # 入った状態でビルドすると、静的解析（modulegraph）が到達可能なコードとして
 # 巻き込んでしまう可能性があるため、コア専用の venv でビルドすることが必須。
 #
@@ -259,7 +259,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # browser/faster-whisper extras の非混入は、ビルド環境（`uv sync --extra
+    # browser extra の非混入は、ビルド環境（`uv sync --extra
     # build`）が構造的にこれらを install しないことと、tests/test_core_import_boundary.py
     # の回帰テストで担保する。ここに excludes を書いても modulegraph 上到達不能な
     # パッケージには効果が無いため、非混入の担保にはこれを使わない。

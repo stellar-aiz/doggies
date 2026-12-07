@@ -82,7 +82,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # doggies core（browser/faster-whisper extras 抜き）をビルドする。
+      # doggies core（browser extra 抜き）をビルドする。
       # desktop-sidecar-ci.yml（#947）の build ジョブと同じ手順。
       - uses: astral-sh/setup-uv@v10.3.1
         with:

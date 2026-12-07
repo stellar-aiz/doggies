@@ -54,9 +54,8 @@ dependencies = [
     # SDK は PyPI 版が cli-bin を完全 pin する（0.160.0 → cli-bin==0.160.0）。ChatGPT backend は
     # model ごとに必要な CLI 版を持つので、SDK の版と stage の `models.codex` は同じ PR で更新する
     # （#2379）。git source は Windows で codex repo の長いパスを checkout できないため使わない。
-    # doggies の Docker は Debian(glibc) なので marker 無しで全プラットフォーム (macOS /
-    # Windows / glibc Linux) に install され、--backend codex が Zoom のコンテナ実行を含め
-    # ``make install`` だけで first-class backend として使える。
+    # marker 無しで全プラットフォーム (macOS / Windows / glibc Linux) に install され、
+    # --backend codex が ``make install`` だけで first-class backend として使える。
     "openai-codex==0.160.0",
 ]
 
@@ -88,12 +87,9 @@ browser = [
     "playwright>=1.40",
     "websockets>=12.0",
 ]
-faster-whisper = [
-    "faster-whisper>=1.0",
-]
-# desktop app（./desktop/、epic #937 S3）向け単一実行物ビルド専用。browser /
-# faster-whisper を含めない環境でビルドすることで、資料作成系のコア
-# だけの self-contained バイナリを作る（#947）。
+# desktop app（./desktop/、epic #937 S3）向け単一実行物ビルド専用。browser を
+# 含めない環境でビルドすることで、資料作成系のコアだけの self-contained
+# バイナリを作る（#947）。
 build = [
     "pyinstaller>=6.0",
 ]

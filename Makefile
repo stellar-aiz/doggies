@@ -28,14 +28,7 @@ SPEECH_DIR := swift/doggies-speech
 SPEECH_BIN := $(SPEECH_DIR)/.build/release/doggies-speech
 SPEECH_APP := $(SPEECH_DIR)/.build/release/doggies-speech.app
 
-# meeting（join）用の重量イメージ（PulseAudio / chromium / whisper。docker/Dockerfile.meeting）。
-# whole-dog-in-container の compute image（旧 doggies-shepherd, docker/Dockerfile）は #981 S5b で
-# confinement が OS ネイティブへ完全移行し退役済み（join のみ引き続き docker を使う）。
-MEETING_IMAGE := doggies-shepherd-meeting
-# reset.sh 等が参照する変数名。docker を使うのは meeting image のみ。
-CONTAINER_IMAGE := $(MEETING_IMAGE)
-
-.PHONY: install install-windows systap systap-windows systap-windows-ensure shim-windows rhodopsin rhodopsin-windows windows-preflight speech doggies desktop-prepare-windows desktop-dev desktop-build release desktop-sidecar-check install-hooks lint update-deps container clean reset purge
+.PHONY: install install-windows systap systap-windows systap-windows-ensure shim-windows rhodopsin rhodopsin-windows windows-preflight speech doggies desktop-prepare-windows desktop-dev desktop-build release desktop-sidecar-check install-hooks lint update-deps clean reset purge
 
 install: systap speech rhodopsin doggies install-hooks
 
@@ -92,13 +85,13 @@ install-windows: windows-preflight systap-windows shim-windows rhodopsin-windows
 doggies:
 	# --extra dev はテスト/lint依存（pytest/ruff/pyright等）。本ターゲットは開発者向けの
 	# ため、CLI-onlyな利用者向けに削ぎ落とす必要はない（#1233）。
-	uv sync --locked --extra browser --extra faster-whisper --extra dev
-	uv run --no-sync python scripts/report_python_environment.py --extras dev,browser,faster-whisper
+	uv sync --locked --extra browser --extra dev
+	uv run --no-sync python scripts/report_python_environment.py --extras dev,browser
 	# 独立した CLI 環境も、追加 extras と推移依存を含む同じ lock の固定集合を使う。
 	@requirements=$$(mktemp); trap 'rm -f "$$requirements"' EXIT; \
-	uv export --locked --extra browser --extra faster-whisper --no-emit-project --no-hashes --output-file "$$requirements" && \
+	uv export --locked --extra browser --no-emit-project --no-hashes --output-file "$$requirements" && \
 	uv tool install . -e --force --with-requirements "$$requirements" --constraints "$$requirements" && \
-	tool_dir=$$(uv tool dir) && "$$tool_dir/doggies/bin/python" scripts/report_python_environment.py --extras browser,faster-whisper --requirements "$$requirements"
+	tool_dir=$$(uv tool dir) && "$$tool_dir/doggies/bin/python" scripts/report_python_environment.py --extras browser --requirements "$$requirements"
 	# whisper モデル・playwright chromium 等の重量アセット取得は `doggies shepherd setup`
 	# に一本化した（#1233。旧来はここで whisper モデル取得 / playwright install chromium /
 	# chromium smoke test を直接実行していた）。初回 `shepherd listen`/`join` 実行時、
@@ -198,14 +191,6 @@ endif
 release:
 	python3 scripts/release.py $(VERSION)
 
-# join（shepherd join --container）用の meeting image をビルドする（#913 S1a、#981 S5b で
-# compute image ビルドは削除済み）。コード変更後の再ビルドはこれを使う
-# （docker layer cache が効くので 2 回目以降は速い）。
-container:
-	@command -v docker >/dev/null 2>&1 || { echo "container: docker が見つかりません。Docker Desktop を入れてください"; exit 1; }
-	docker build -t $(MEETING_IMAGE) -f docker/Dockerfile.meeting .
-	@echo "built: $(MEETING_IMAGE)（shepherd join --container で利用）"
-
 # Git hooks: scripts/pre-{commit,push}.sh を呼ぶ転送スクリプトを hook の置き場に書く（#3046）。
 # symlink にしない理由と、利用者の hook を上書きしない規則は scripts/install-hooks.sh が正本。
 # - pre-commit: ruff check --fix + ruff format（CI lint と同じ）
@@ -224,7 +209,7 @@ install-hooks:
 # 従来どおり pre-commit.sh（ruff check --fix / ruff format）が持つ。
 #
 # pytest は含めない（target 名の責務に収める）。全量テストは CI で実行する。
-# 検査前に dev/browser/faster-whisper を lock から同期する。--inexact は provision の build extra を保持する。
+# 検査前に dev/browser を lock から同期する。--inexact は provision の build extra を保持する。
 #
 # 個々の検査の由来:
 # - pyright src/doggies … #636: property の () 呼び出し等の型エラー（#635）を push 前に検出する。
@@ -233,8 +218,8 @@ install-hooks:
 # - check_pyright_baseline.py … #1666: tests/ のファイル単位ベースライン
 #   （増えたら落ちる・減ったのに古いままでも落ちる）。
 lint:
-	uv sync --locked --inexact --extra dev --extra browser --extra faster-whisper
-	uv run --no-sync python scripts/report_python_environment.py --extras dev,browser,faster-whisper
+	uv sync --locked --inexact --extra dev --extra browser
+	uv run --no-sync python scripts/report_python_environment.py --extras dev,browser
 	uv run --no-sync ruff check .
 	uv run --no-sync ruff format --check .
 	uv run --no-sync pylint --disable=all --enable=too-many-lines src/doggies
@@ -260,15 +245,15 @@ clean:
 	find src tests -type d -name __pycache__ -exec rm -rf {} +
 	@echo "cleaned: build artifacts"
 
-# 検証補助: doggies が provision した state（home の GGML / faster-whisper / chromium、
-# docker image、uv tool）を消し、`make install` を「素の環境」から検証できるようにする。
+# 検証補助: doggies が provision した state（home の GGML / chromium、
+# uv tool）を消し、`make install` を「素の環境」から検証できるようにする。
 # 何度もテストした手元では provisioning がスキップされ fresh env の穴を見逃すため。
 # リポジトリ内は触らない（それは clean）。破壊的なので必ず y/N 確認する。
-# 粒度: WHAT=all|models|hf|chromium|docker|tool（既定 all、空白区切りで複数可）。
-# 確認せず対象だけ見るには DRY=1。再取得は make install（docker image は make container）。
+# 粒度: WHAT=all|models|chromium|tool（既定 all、空白区切りで複数可）。
+# 確認せず対象だけ見るには DRY=1。再取得は make install。
 WHAT ?= all
 reset:
-	@WHAT="$(WHAT)" DRY="$(DRY)" CONTAINER_IMAGE="$(CONTAINER_IMAGE)" bash scripts/reset.sh
+	@WHAT="$(WHAT)" DRY="$(DRY)" bash scripts/reset.sh
 
 # doggies が過去に外部へ残した stale な注入物を掃除する。
 # 現状は ~/.claude/agents/ の旧アーキ agent 残骸（#467 で agent 注入は全廃したが、
