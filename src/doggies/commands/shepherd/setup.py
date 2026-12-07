@@ -1,12 +1,11 @@
 """``doggies shepherd setup`` — shepherd の重量依存（whisper/chromium）を進捗観測可能な形で
 セットアップする（epic #937 S4, #948）。
 
-対象は3種のアセット: 文字起こしのモデル（手段の表の口の候補から解決。既存
-``commands/install.py`` の DL 実装を再利用）・faster-whisper 用モデル（``engines.py`` の
-``DEFAULT_FASTER_WHISPER_MODEL``）・playwright chromium。各アセットは ``queued`` →
-（済んでいなければ）``downloading`` → ``completed``/``failed`` の離散状態で報告する
+対象のアセット: 文字起こしのモデル（手段の表の口の候補から解決。既存
+``commands/install.py`` の DL 実装を再利用）・Windows の whisper.cpp 実行ファイル・playwright chromium。
+各アセットは ``queued`` → （済んでいなければ）``downloading`` → ``completed``/``failed`` の離散状態で報告する
 （バイト単位の % ではない。chromium の DL が Node CLI 経由で進捗フックを持たないため、
-3種で粒度を揃える。#948 grill 決定 #1）。
+粒度を揃える。#948 grill 決定 #1）。
 
 JSONL envelope は husky（#945）と同型の ``{ts, level, stage, event, payload}`` 契約を
 踏襲するが、shepherd 用に独立実装する（husky の ``to_envelope`` 等は import しない。
@@ -35,7 +34,6 @@ from rich.console import Console
 from doggies import __version__
 from doggies.commands.install import _download_file
 from doggies.services.whisper import find_whisper_binary
-from doggies.commands.shepherd.engines import DEFAULT_FASTER_WHISPER_MODEL
 from doggies.domain.shepherd.events import (
     AssetDownloadCompleted,
     AssetDownloadFailed,
@@ -137,7 +135,7 @@ def _echo(event: SetupEvent, console: Console) -> None:
 
 
 # ---------------------------------------------------------------------------
-# アセット定義（文字起こしのモデル / faster-whisper / chromium）
+# アセット定義（文字起こしのモデル / whisper.cpp / chromium）
 # ---------------------------------------------------------------------------
 
 
@@ -158,23 +156,6 @@ def _resolve_model_keys() -> list[str]:
         rec.model for rec in transcription.RECOGNIZERS if Purpose.POST_MEETING in rec.purposes and rec.model is not None
     }
     return sorted(keys)
-
-
-def _faster_whisper_ready() -> bool:
-    from huggingface_hub import snapshot_download
-    from huggingface_hub.errors import LocalEntryNotFoundError
-
-    try:
-        snapshot_download(DEFAULT_FASTER_WHISPER_MODEL, local_files_only=True)
-        return True
-    except LocalEntryNotFoundError:
-        return False
-
-
-def _faster_whisper_fetch() -> None:
-    from faster_whisper import WhisperModel
-
-    WhisperModel(DEFAULT_FASTER_WHISPER_MODEL, device="cpu", compute_type="int8")
 
 
 def _chromium_ready() -> bool:
@@ -230,7 +211,7 @@ def _runtime_available(module: str) -> bool:
     return importlib.util.find_spec(module) is not None
 
 
-STT_MODEL_ASSET_PREFIXES = ("ggml:", "gguf:", "faster-whisper:")
+STT_MODEL_ASSET_PREFIXES = ("ggml:", "gguf:")
 """STT（文字起こし）モデルのアセット名の接頭辞。``_build_assets`` の命名と同じ場所で持つ。
 
 モデルのファイルは ``{形式}:{キー}``（``Model.format``。whisper.cpp 用は ``ggml``、Qwen3-ASR は ``gguf``。#3172）。
@@ -262,12 +243,8 @@ def _build_assets() -> list[_Asset]:
     assets: list[_Asset] = [model_asset(key) for key in _resolve_model_keys()]
     if sys.platform == "win32":
         assets.append(_Asset(name="whisper.cpp:bin", is_ready=_whisper_cpp_ready, fetch=_whisper_cpp_fetch))
-    # 配布 sidecar は faster-whisper / browser extras を同梱しない（#947）。runtime が
-    # 無い環境ではモデル/ブラウザを取得しても使えないため、候補にも載せない（#1636）。
-    if _runtime_available("faster_whisper"):
-        assets.append(
-            _Asset(name="faster-whisper:kotoba-v2", is_ready=_faster_whisper_ready, fetch=_faster_whisper_fetch)
-        )
+    # 配布 sidecar は browser extra を同梱しない（#947）。runtime が
+    # 無い環境ではブラウザを取得しても使えないため、候補にも載せない（#1636）。
     if _runtime_available("playwright"):
         assets.append(_Asset(name="chromium", is_ready=_chromium_ready, fetch=_chromium_fetch))
     return assets

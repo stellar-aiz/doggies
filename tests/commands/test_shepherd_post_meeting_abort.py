@@ -205,36 +205,6 @@ def _fast_host_watch(monkeypatch) -> list[int]:
     return exits
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="テストの偽コンテナ（sh -c）が Windows で動かないため")
-def test_container_join_post_meeting_watches_for_abort(tmp_path: Path, monkeypatch) -> None:
-    """#3368 AC-5: コンテナ参加の後の会議後処理も、中断要求で子を止めて記録して終わる（listen と同じ）。"""
-    from unittest.mock import patch
-
-    from doggies.commands.shepherd import container
-    from doggies.commands.shepherd import listen
-    from doggies.commands.shepherd import post_meeting as pm
-
-    from .conftest import patch_fake_container_join
-
-    session = patch_fake_container_join(monkeypatch, tmp_path, session_ts="20261101-100000")
-    (session / "transcript.txt").write_text("[remote] hi\n", encoding="utf-8")
-    exits = _fast_host_watch(monkeypatch)
-
-    async def stuck_child(*_a, **_k):
-        _abort(session)
-        await asyncio.to_thread(_wait_for, lambda: exits)
-        return 1, pm.PostMeetingResult()
-
-    monkeypatch.setattr(pm, "generate_minutes_confined", stuck_child)
-    monkeypatch.setattr(listen, "resolve_notification_plan", lambda _d: listen.NotificationPlan(None))
-    with patch.object(pm, "console"):
-        container.run_container_join(str(tmp_path), join_url="https://zoom.us/j/1")
-
-    (run_dir,) = (tmp_path / ".doggies" / "logs" / "shepherd").glob("*-join")
-    assert exits == [pma.EXIT_CODE]
-    assert _named(run_dir, pma.STACK_DUMPED_EVENT)[0]["payload"]["role"] == "host"
-
-
 async def test_regenerate_path_watches_for_abort(tmp_path: Path, monkeypatch) -> None:
     """AC-5: 作り直しの会議後処理（confined 子を待つ host）も中断要求で記録して終わる（#3352）。"""
     from unittest.mock import patch

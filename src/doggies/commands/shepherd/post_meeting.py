@@ -4,7 +4,7 @@
 しまうため、post-meeting は ``console.status`` スピナー付きで通常コンソー
 ルに出す。
 
-議事録生成の LLM は、会議直後・作り直し・取り込み・Zoom 参加後のどれでも confined 子
+議事録生成の LLM は、会議直後・作り直し・取り込みのどれでも confined 子
 （``shepherd post-meeting-minutes``）で回す（#1438 / #3352）。host のプロセスの中で LLM を
 回す経路は持たない。子の中で ``_CliAgentGateway.post_meeting_minutes`` が stage 用 backend を
 ``async with`` で開閉する。本モジュールは backend のライフサイクルを所有しない。
@@ -685,10 +685,8 @@ async def _run_post_meeting_confined(
     """会議後の post-meeting を **confined プロセス**で実行する、全入口共通の host 側の処理
     （#1438 / #3352 / #3368）。
 
-    入口は会議直後（listen / Teams join）、作り直し・取り込み、コンテナ参加の exit 後
-    （``container.run_container_join``。参加中の送り手をそのまま渡す。#3452）。開始の通知・ステップ選択・
-    失敗の伝え方・中断・Slack 投稿をここ 1 箇所が持つので、入口によって結末の伝わり方がずれない
-    （#3368 以前はコンテナ参加だけ別に持っていて、session_ts・再実行の手順・中断が届いていなかった）。
+    入口は会議直後（listen / join）、作り直し・取り込み。開始の通知・ステップ選択・
+    失敗の伝え方・中断・Slack 投稿をここ 1 箇所が持つので、入口によって結末の伝わり方がずれない。
 
     議事録生成（``shepherd post-meeting-minutes``）を ``confinement.run_confined`` へ出し、host は
     生成結果（sidecar 経由の議事録パス + 要約）を読んで Slack へ egress する。議事録生成 LLM は project に
@@ -765,8 +763,8 @@ def confined_failure_message(abs_dir: Path, *, session_ts: str, rc: int, result:
     （``_prompts/post-meeting/base.md`` の ``FileNotFoundError``）が読めなかった。
 
     録音と文字起こしは残っているのに「議事録なし」で終わるのが本件の losses なので、**どこに残って
-    いて何を叩けば再実行できるか**を必ず添える。confined 経路は複数（会議直後・作り直し / Zoom コンテナ
-    exit 後）あり、confined プロセスを起動できなかった場合も同じ文面にするので、導線の文面はここ 1 つに置く。
+    いて何を叩けば再実行できるか**を必ず添える。confined 経路は複数（会議直後・作り直し）あり、
+    confined プロセスを起動できなかった場合も同じ文面にするので、導線の文面はここ 1 つに置く。
     """
     if result.error_message:
         cause = result.error_message

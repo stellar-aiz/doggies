@@ -1,6 +1,6 @@
 """``doggies.cli`` の import がコア起動経路で重量 extras を引き込まないことの回帰テスト（#947 AC-4）。
 
-単一バイナリ化（PyInstaller）では ``browser``/``faster-whisper`` extras を
+単一バイナリ化（PyInstaller）では ``browser`` extra を
 インストールしない環境でビルドするため、``doggies.cli`` の import 時点でこれらへの
 import が発生すると起動自体が ``ImportError`` で落ちる。
 
@@ -14,11 +14,11 @@ from __future__ import annotations
 import subprocess
 import sys
 
-# browser / faster-whisper extras に属するトップレベルパッケージ名
+# browser extra に属するトップレベルパッケージ名
 # （pyproject.toml の optional-dependencies と対応）。sounddevice は core 依存だが（#2638）、
 # import すると PortAudio を読み込むので、起動経路に載せない対象として同じ検査に残す。transcribe_cpp も core 依存だが
 # （#3170）、import した時点で native を読み込んで初期化するので同じ扱いにする。
-_EXTRAS_PACKAGES = ("playwright", "websockets", "faster_whisper", "sounddevice", "transcribe_cpp")
+_EXTRAS_PACKAGES = ("playwright", "websockets", "sounddevice", "transcribe_cpp")
 
 
 def test_importing_cli_does_not_load_extras_packages():

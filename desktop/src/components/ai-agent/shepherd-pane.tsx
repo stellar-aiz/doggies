@@ -40,6 +40,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { ProjectFileDoc, ReadOnlyMarkdownCard } from "@/components/ai-agent/project-file-doc"
@@ -62,6 +63,7 @@ import {
   type ShepherdLanguage,
 } from "@/lib/shepherd"
 import { listMinutes, type MinutesEntry } from "@/lib/project-files"
+import { isSupportedMeetingUrl } from "@/lib/meeting-url"
 import { MINUTES_ROOT } from "@/lib/project-paths"
 import { useMinutesTree, type MinutesDirState } from "@/hooks/use-minutes-tree"
 import { recordingHasMinutes } from "@/lib/recording-result"
@@ -955,6 +957,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   const canStart = setupReady && !!activeProject?.path && !delayedSettingBusy
   const languageOption = LANGUAGE_OPTIONS.find((o) => o.value === language)
   const joinTarget = joinUrl.trim()
+  const joinUnsupported = joinTarget !== "" && !isSupportedMeetingUrl(joinTarget)
 
   // 取り込みビュー（#1294）の対象ファイル。実行中 / 失敗のジョブが持つファイルを優先し、
   // 無ければ右ツリーの 📎 選択（ちょうど 1 件の対応形式ファイル）を使う。
@@ -1240,15 +1243,23 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                     className="h-9 flex-1 rounded-none border-0 text-sm shadow-none focus-visible:ring-0"
                     aria-label={uiT("会議URL")}
                 />
-                  <SkillLaunchButton
-                    density="compact"
-                    tone={joinTarget ? "primary" : "default"}
-                    icon={Link2}
-                    title={uiT("オンラインで参加")}
-                    onClick={(event) => requestStart(event.currentTarget, joinTarget)}
-                    disabled={!canStart || !joinTarget}
-                    className={cn("w-auto shrink-0 rounded-none", !joinTarget && "bg-muted")}
-                />
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      {/* 押せないボタンはマウスを受け取らない（disabled:pointer-events-none）ので、理由の表示は外側の span が受ける */}
+                      <span className="flex shrink-0" tabIndex={joinUnsupported ? 0 : -1}>
+                        <SkillLaunchButton
+                          density="compact"
+                          tone={joinTarget && !joinUnsupported ? "primary" : "default"}
+                          icon={Link2}
+                          title={uiT("オンラインで参加")}
+                          onClick={(event) => requestStart(event.currentTarget, joinTarget)}
+                          disabled={!canStart || !joinTarget || joinUnsupported}
+                          className={cn("w-auto shrink-0 rounded-none", (!joinTarget || joinUnsupported) && "bg-muted")}
+                        />
+                      </span>
+                    </TooltipTrigger>
+                    {joinUnsupported && <TooltipContent>{uiT("この URL には対応していません。対応: Teams / Google Meet")}</TooltipContent>}
+                  </Tooltip>
                 </div>
                 {/* 聴取言語の選択（#1732）。選んだ値が `--lang` として listen / join へ渡る。
                     既定は日本語＝従来挙動で、英語会議のときだけ English に切り替える。

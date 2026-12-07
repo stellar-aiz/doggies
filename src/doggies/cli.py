@@ -11,7 +11,7 @@ import click
 
 from doggies import __version__, build_info
 from doggies.commands.approval import yes_option
-from doggies.commands.console_encoding import MARK_WARN, harden_console_streams
+from doggies.commands.console_encoding import harden_console_streams
 from doggies.commands.shepherd.recordings import (
     ingest_cmd,
     list_recordings_cmd,
@@ -1149,7 +1149,7 @@ def shepherd_correct(
     help="Emit machine-readable JSON Lines progress on stdout (human-readable output moves to stderr).",
 )
 def shepherd_setup(json_output: bool) -> None:
-    """shepherd の重量依存（ggml/faster-whisper/chromium）を進捗観測可能な形でセットアップする。
+    """shepherd の重量依存（文字起こしのモデル/chromium）を進捗観測可能な形でセットアップする。
 
     未取得アセットのみ取得する冪等コマンド（epic #937 S4, #948）。プロジェクト dir を
     取らない: whisper モデル・chromium はいずれも user/system スコープの保存先に入る。
@@ -1299,23 +1299,6 @@ def shepherd_chat(dir: str, session_ts: str, question: str | None) -> None:
     help="Show the browser UI (default: headless). Useful for debugging.",
 )
 @click.option(
-    "-C/-H",
-    "--container/--no-container",
-    "container",
-    default=None,
-    help="Run the bot in a Docker container (default: ON for Zoom, OFF for Teams). "
-    "Use --no-container/-H to force the host browser.",
-)
-@click.option(
-    "--stt",
-    "stt_backend",
-    type=click.Choice(["native", "faster-whisper"]),
-    default=None,
-    help="STT backend override for join. Unspecified: prefer native SpeechAnalyzer "
-    "when available (doggies-speech binary present), else faster-whisper. "
-    "'faster-whisper' forces faster-whisper even when SpeechAnalyzer is available.",
-)
-@click.option(
     "--lang",
     "language",
     type=click.Choice(SUPPORTED_LANGUAGES),
@@ -1329,7 +1312,7 @@ def shepherd_chat(dir: str, session_ts: str, question: str | None) -> None:
     is_flag=True,
     default=False,
     help="Emit machine-readable JSON Lines events on stdout instead of the TUI "
-    "(human-readable output moves to stderr). Host (non-container) join only.",
+    "(human-readable output moves to stderr).",
 )
 @click.option("--backyard-chat", is_flag=True, help="Enable private chat control for Desktop")
 def join(
@@ -1337,19 +1320,14 @@ def join(
     dir: str,
     backend_name: str,
     headed: bool,
-    container: bool | None,
-    stt_backend: str | None,
     language: str,
     json_output: bool,
     backyard_chat: bool,
 ) -> None:
-    """Join a Teams / Zoom meeting as a bot and run shepherd.
+    """Join a Teams / Google Meet meeting as a bot and run shepherd.
 
     URL を省略すると対話プロンプトで入力できます（クォート不要）。
-
-    Zoom はデフォルトでコンテナ実行（host の WebRTC hook では音声を取得できないため）。
-    Teams はデフォルトで host 実行。``--no-container`` / ``-H`` で明示的に host 実行に
-    切り替えられます。
+    対応していない URL は、セッションを作る前に断ります。
 
     Examples:
 
@@ -1357,22 +1335,10 @@ def join(
 
         shepherd join 'https://teams.microsoft.com/meet/...'
 
-        shepherd join 'https://zoom.us/j/...'              # 自動でコンテナ
-
-        shepherd join 'https://zoom.us/j/...' --no-container  # host を強制
+        shepherd join 'https://meet.google.com/...'
     """
     import click as _click
-    from doggies.commands.shepherd.adapters import (
-        capture_only_requested,
-        claim_stdio_bridge,
-        stdio_bridge_requested,
-    )
-    from doggies.commands.shepherd.event_handlers import claim_jsonl_stdout, envelope, wire_emit, write_jsonl_line
-
-    # コンテナ内実行時 (DOGGIES_STT_BRIDGE=stdio): stdout を PCM 専用に確保する。
-    # 以降の出力が stderr に流れるよう、何かを print する前に呼ぶ (#556)。
-    if stdio_bridge_requested():
-        claim_stdio_bridge()
+    from doggies.commands.shepherd.event_handlers import claim_jsonl_stdout, envelope, write_jsonl_line
 
     # --json: 何かを print する前に stdout を wire 専用に確保する（rich / print は stderr へ）。
     wire_out = claim_jsonl_stdout() if json_output else None
@@ -1390,43 +1356,6 @@ def join(
 
     url = sanitize_meeting_url(url)
 
-    # 指定がなければ URL で決める: Zoom はコンテナ、Teams は host。
-    # コンテナ内（PULSE_SINK あり）では既にコンテナの中なので host 実行に固定する。
-    import os as _os
-
-    in_container = bool(_os.environ.get("PULSE_SINK"))
-    if container is None:
-        container = ("zoom.us" in url) and not in_container
-
-    if container:
-        if backyard_chat:
-            wire_emit(
-                wire_out, "chat_available", {"available": False, "reason": "コンテナ参加の会議チャットは未対応です"}
-            )
-        # コンテナ join も ``--json`` を受ける（#2203）。host が受ける event は Teams host join と
-        # 同じ envelope 名で wire へ出る（転写だけはコンテナ内にしか無いので流れない）。
-        from doggies.commands.shepherd.container import run_container_join
-
-        run_container_join(
-            dir,
-            join_url=url,
-            backend_name=_resolve_backend(backend_name, dir),
-            language=language,
-            wire_out=wire_out,
-        )
-        return
-
-    if "zoom.us" in url and not in_container:
-        # Zoom Web Client は音声を WASM 内部でデコードし RTCPeerConnection を
-        # 通らないため、host モードの WebRTC hook では音声を取得できない (#556)。
-        # join 自体は成功するが 60 秒の無音タイムアウトで終了してしまう。
-        _click.secho(
-            f"{MARK_WARN} Zoom を --no-container（host モード）で実行しています。"
-            "host では音声を取得できず 60 秒で終了します。コンテナ実行を推奨します。",
-            fg="yellow",
-            err=True,
-        )
-
     from doggies.commands.shepherd.listen import run_listen
 
     run_listen(
@@ -1434,29 +1363,12 @@ def join(
         join_url=url,
         headless=not headed,
         backend_name=_resolve_backend(backend_name, dir),
-        stt_backend=stt_backend,
+        # 参加の経路は会議中に文字起こしをしない（録音だけ）。開始の記録には「指定なし」を残す。
+        stt_backend=None,
         language=language,
-        # コンテナ内では capture-only: post-meeting は host が container exit 後に実行する。
-        # host (--no-container) join では従来どおり自プロセスで post-meeting を回す (#590)。
-        post_meeting=not in_container,
-        session_ts=_os.environ.get("DOGGIES_SESSION_TS"),
-        capture_only=capture_only_requested(),
         wire_out=wire_out,
         backyard_chat=backyard_chat,
     )
-
-    if in_container:
-        # コンテナは 1 会議使い捨て。退出処理は run_listen の session teardown 内で
-        # 完了済みなので、ここで確実にプロセスを落とす。sounddevice(PortAudio) 等の
-        # 非デーモンスレッドがインタプリタ終了の join を妨げてハングするのを防ぐ
-        # （ハングすると docker stop の猶予を超えて SIGKILL=137 になり、ブラウザの
-        # 切断が遅れる）(#556)。
-        import os as _os
-        import sys as _sys
-
-        _sys.stdout.flush()
-        _sys.stderr.flush()
-        _os._exit(0)
 
 
 # transcript→議事録 系の shepherd サブコマンドは recordings.py に集約（cli.py 行数肥大回避 / #913, #1105）。

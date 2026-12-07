@@ -292,7 +292,7 @@ class BotJoining:
 class BotJoined:
     """ブラウザBot が会議への参加に成功した。"""
 
-    provider: str  # "teams" / "zoom"
+    provider: str  # "teams"
 
 
 @dataclass
@@ -306,7 +306,7 @@ class BotJoinFailed:
 class AudioCaptureStarted:
     """音声キャプチャが開始した（最初のチャンク到着）。"""
 
-    source: str  # "systap-native" / "systap-whisper" / "pulseaudio" / "webrtc"
+    source: str  # "systap-native" / "systap-whisper" / "webrtc"
 
 
 AudioInputState = Literal["active", "silent", "failed"]

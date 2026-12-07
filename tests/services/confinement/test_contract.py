@@ -132,13 +132,9 @@ def test_session_tmp_is_readable_and_writable(plan_fx):
 def test_confined_child_receives_the_llm_auth_env():
     """confined 子へ渡す allowlist が LLM 認証 env を**丸ごと**含む（#1625）。
 
-    ``LLM_AUTH_ENV`` は docker join（``commands/shepherd/container.py``）と OS ネイティブ
-    confinement の ``PASSTHROUGH_ENV`` が共有する唯一の定義。以前は両者が同じ 4 名を独立に
-    列挙し、「同一集合」というコメントだけがそれを宣言していて**機械は何も強制していなかった**
-    ——「宣言」と「実態」の乖離が #1612 の本番障害を生んだのと同じクラスである。
-
-    docker 側の対（``-e`` で全名を渡すこと）は
-    ``tests/commands/test_shepherd_container.py`` が実 ``_docker_command`` で見る。
+    ``LLM_AUTH_ENV`` は OS ネイティブ confinement の ``PASSTHROUGH_ENV`` が参照する唯一の定義。以前は
+    2 つの経路が同じ 4 名を独立に列挙し、「同一集合」というコメントだけがそれを宣言していて**機械は何も
+    強制していなかった**——「宣言」と「実態」の乖離が #1612 の本番障害を生んだのと同じクラスである。
     """
     assert set(confinement.LLM_AUTH_ENV) <= set(confinement.PASSTHROUGH_ENV), (
         "confined 子が LLM 認証を受け取れない（PASSTHROUGH_ENV に LLM_AUTH_ENV が含まれていない）"

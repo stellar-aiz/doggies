@@ -10,8 +10,10 @@ import time
 from collections.abc import Awaitable
 from typing import Any
 
-from doggies.commands.shepherd import runner
 from doggies.services.runlog import current_runlog
+
+# 補助 task と IPC tail の終了を待つ猶予秒数。超えたら cancel する。
+_LEAVE_GRACE = 12
 
 
 class WorkerStopLog:
@@ -42,7 +44,7 @@ class WorkerStopLog:
         outcome = "ok"
         error_kind: str | None = None
         try:
-            await asyncio.wait_for(task, timeout=runner._LEAVE_GRACE)
+            await asyncio.wait_for(task, timeout=_LEAVE_GRACE)
         except asyncio.TimeoutError:
             outcome = "timeout"
         except asyncio.CancelledError:

@@ -6,7 +6,7 @@ event → TUI のディスパッチなど CLI アダプタ固有
 
 ## 音声パイプラインテスト
 
-AudioPipeline / build_audio_source / FasterWhisperEngine の単体テストを含む。
+AudioPipeline / build_audio_source の単体テストを含む。
 - AudioCapture / STTEngine を mock 実装で差し替えて AudioPipeline の合成を検証する。
 - build_audio_source が join_url / stt_backend の組み合わせごとに正しい型を返すことを検証する。
 """
@@ -452,16 +452,7 @@ class TestBuildAudioSource:
 
         src = build_audio_source(
             join_url="https://teams.microsoft.com/meet/xxx",
-            stt_backend="faster-whisper",
-        )
-        assert isinstance(src, AudioPipeline)
-
-    def test_join_url_zoom_returns_audio_pipeline(self) -> None:
-        from doggies.commands.shepherd.adapters import AudioPipeline, build_audio_source
-
-        src = build_audio_source(
-            join_url="https://zoom.us/j/1234567890",
-            stt_backend="faster-whisper",
+            stt_backend=None,
         )
         assert isinstance(src, AudioPipeline)
 
@@ -471,18 +462,17 @@ class TestBuildAudioSource:
 
         src = build_audio_source(
             join_url="https://teams.microsoft.com/meet/xxx",
-            stt_backend="faster-whisper",
+            stt_backend=None,
         )
         assert isinstance(src, AudioPipeline)
         assert isinstance(src._capture, WebRTCBrowserCapture)
 
-    @pytest.mark.parametrize("stt", [None, "native", "faster-whisper", "whisper"])
+    @pytest.mark.parametrize("stt", [None, "native", "whisper"])
     def test_join_records_only_regardless_of_stt(self, stt, monkeypatch) -> None:
         """#3185: 会議中は録音だけ。``--stt`` の値や OS 内蔵の認識の有無に関わらずエンジンを選ばない。"""
         from doggies.commands.shepherd.adapters import AudioPipeline, build_audio_source
         from doggies.commands.shepherd.listen_audio import RecordingOnlyEngine
 
-        monkeypatch.delenv("PULSE_SINK", raising=False)
         src = build_audio_source(join_url="https://teams.microsoft.com/meet/xxx", stt_backend=stt)
         assert isinstance(src, AudioPipeline)
         assert isinstance(src._engine, RecordingOnlyEngine)
@@ -493,7 +483,7 @@ class TestBuildAudioSource:
         from doggies.commands.shepherd.adapters import AudioPipeline, build_audio_source
         from doggies.commands.shepherd.browser import WebRTCBrowserCapture
 
-        for stt in ("whisper", "native", "faster-whisper"):
+        for stt in ("whisper", "native", None):
             src = build_audio_source(
                 join_url="https://teams.microsoft.com/meet/xxx",
                 stt_backend=stt,
@@ -1065,41 +1055,16 @@ class TestResolveChatChannel:
 class TestUseBroker:
     """#1439 / #1438: advice の LLM をどこで回すかの判定（``_use_broker``）。"""
 
-    def test_capture_only_short_circuits_before_broker(self, monkeypatch):
-        """capture 専用（``DOGGIES_MEETING_CAPTURE_ONLY``）は broker 判定より手前で短絡する。
-
-        コンテナ前段は LLM を一切持たない。meeting image は bwrap を持たないため、
-        ``launch_confined`` へ到達すると即座に失敗する。``DOGGIES_IN_CONTAINER`` が
-        立っていない（実際の join コンテナはこれを立てない）状況でも False であること。
-        """
-        from doggies.commands.shepherd.listen import _use_broker
-
-        monkeypatch.delenv("DOGGIES_IN_CONTAINER", raising=False)
-        assert _use_broker(capture_only=True) is False
-
     def test_in_container_uses_in_process(self, monkeypatch):
         """既コンテナ内（nested 起動）は従来の in-process 経路に残る。"""
         from doggies.commands.shepherd.listen import _use_broker
 
         monkeypatch.setenv("DOGGIES_IN_CONTAINER", "1")
-        assert _use_broker(capture_only=False) is False
+        assert _use_broker() is False
 
     def test_listen_and_join_both_use_broker(self, monkeypatch):
         """#1438: join も listen と同じ broker 経路に乗る（join 特例は #869 クラスの穴だった）。"""
         from doggies.commands.shepherd.listen import _use_broker
 
         monkeypatch.delenv("DOGGIES_IN_CONTAINER", raising=False)
-        assert _use_broker(capture_only=False) is True
-
-
-class TestCaptureOnlyIsolation:
-    """capture 専用では通知接続を解決しない。"""
-
-    def test_capture_only_never_resolves_slack_credentials(self, tmp_path, monkeypatch):
-        from doggies.services.notifications.resolve import resolve_notifications
-
-        def forbidden(*a, **k):
-            raise AssertionError("資格情報を読んではいけない")
-
-        monkeypatch.setattr("doggies.services.connector_store.discover", forbidden)
-        assert resolve_notifications(tmp_path, capture_only=True) is None
+        assert _use_broker() is True

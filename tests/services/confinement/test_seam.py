@@ -9,8 +9,7 @@
 docker 専用の設定 mount（``_mount_settings``/``_docker_args``）・OneDrive hydration
 （``_pre_hydrate``）・persistent container（``PersistentContainer``/``launch_persistent_container``）は
 S5b/#981 で docker compute 経路が完全退役したため削除済み（テストも削除）。各 enforcement 固有の
-起動テストは test_bwrap.py / test_seatbelt.py / test_windows_tool_gate.py 側にある。shepherd
-固有の join docker helper（auth 検出等）は ``tests/commands/test_shepherd_runner.py`` に残る。
+起動テストは test_bwrap.py / test_seatbelt.py / test_windows_tool_gate.py 側にある。
 """
 
 from __future__ import annotations

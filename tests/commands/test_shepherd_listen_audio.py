@@ -40,7 +40,7 @@ def _forbid_live_engines(monkeypatch):
         raise AssertionError("会議中に文字起こしのエンジンを起動した")
 
     for module in (engines, adapters, la):
-        for name in ("FasterWhisperEngine", "SpeechAnalyzerEngine", "FileSTTEngine", "StdioBridgeEngine"):
+        for name in ("SpeechAnalyzerEngine", "FileSTTEngine"):
             if hasattr(module, name):
                 monkeypatch.setattr(module, name, forbidden)
 
@@ -81,7 +81,6 @@ async def test_join_records_meeting_audio_without_starting_a_recognizer(tmp_path
 
     _forbid_live_engines(monkeypatch)
     _FiniteCapture.produced = []
-    monkeypatch.delenv("PULSE_SINK", raising=False)
     monkeypatch.setattr(adapters, "WebRTCBrowserCapture", _FiniteCapture)
     record = tmp_path / "audio.wav"
     source = adapters.build_audio_source("https://teams.microsoft.com/meet/1", None, record_path=record)

@@ -16,7 +16,6 @@ import pytest
 from click.testing import CliRunner
 
 from doggies.cli import cli
-from doggies.commands.shepherd import container
 from doggies.commands.shepherd.meeting_session import (
     SESSION_PATH_ENV,
     meeting_session_env,
@@ -28,7 +27,6 @@ from tests.services import fake_connector
 from doggies.paths import user_config_dir
 
 MEET = "https://meet.google.com/abc-defg-hij"
-ZOOM = "https://zoom.us/j/1"
 
 
 @pytest.fixture(autouse=True)
@@ -128,10 +126,10 @@ def test_session_that_is_not_a_json_object_is_rejected(home, project):
     assert caught.value.code == "invalid_session"
 
 
-def test_teams_and_zoom_never_call_a_connector(home, project):
+def test_teams_and_other_urls_never_call_a_connector(home, project):
     _install(home)
     with RunLog(cwd=project, dog="shepherd", run_kind="test") as runlog:
-        for url in (ZOOM, "https://teams.microsoft.com/l/meetup-join/x"):
+        for url in ("https://example.com/meeting/1", "https://teams.microsoft.com/l/meetup-join/x"):
             with meeting_session_file(project, url, runlog=runlog, wire_out=None) as path:
                 assert path is None
     assert _events(runlog, "meeting_session") == [] and _events(runlog, "connector_call") == []
@@ -160,24 +158,6 @@ def test_legacy_leftovers_are_warned_and_left_alone(home, project, capsys):
     assert _events(runlog, "meeting_session_legacy") == [{"found": ["setting", "default_file"]}]
     assert legacy.read_text() == "{}"  # 読まないし、消さない
     assert "削除してください" in capsys.readouterr().err
-
-
-def test_container_join_mounts_the_session_read_only_and_removes_it(home, project, monkeypatch):
-    _install(home)
-    seen: dict[str, Any] = {}
-
-    async def _fake_broker(docker_cmd, speech_bin, container_name, **kwargs):
-        mount = next(part for part in docker_cmd if part.endswith(":/tmp/google-meet-storage-state.json:ro"))
-        host_path = Path(mount.split(":")[0])
-        seen.update(cmd=docker_cmd, host_path=host_path, existed=host_path.is_file())
-        return 1, None  # 会議後の処理には進まない
-
-    monkeypatch.setattr(container, "_ensure_docker", lambda image: None)
-    monkeypatch.setattr(container, "_run_join_with_broker", _fake_broker)
-    with pytest.raises(Exception, match="container exited"):
-        container.run_container_join(str(project), join_url=MEET)
-    assert seen["existed"] and not seen["host_path"].exists()
-    assert f"{SESSION_PATH_ENV}=/tmp/google-meet-storage-state.json" in seen["cmd"]
 
 
 def test_login_google_command_and_setting_key_are_gone(project):

@@ -775,7 +775,7 @@ def run_pdf_step(
 # 再発行して 2 匹目が入室する (#1097)。分類を ``phase="post_click"`` から外した (#2241)
 # 後も retry 抑止を等価に保つのはこの集合の責務。
 _TERMINAL_JOIN_FAILURES: frozenset[JoinFailureReason] = frozenset(
-    {"declined", "removed", "ended", "anti_bot", "meeting_not_found", "requires_signin", "stt_engine_died"}
+    {"declined", "removed", "ended", "anti_bot", "meeting_not_found", "stt_engine_died"}
 )
 
 _JOIN_FAILURE_MESSAGES: dict[JoinFailureReason, str] = {
@@ -785,7 +785,6 @@ _JOIN_FAILURE_MESSAGES: dict[JoinFailureReason, str] = {
     "ended": "会議が終了している、またはまだ開始されていません",
     "anti_bot": "会議システムにブラウザ参加を拒否されました（anti-bot）",
     "meeting_not_found": "IDとパスコードに一致する会議が見つかりませんでした（URL・パスコードをご確認ください）",
-    "requires_signin": "Zoomアカウントへのサインインが必要なため参加できませんでした（ホストの設定をご確認ください）",
     "join_button_disabled": (
         "Teams の参加ボタンが有効になりませんでした"
         "（prejoin 画面の検証エラー等。詳細は RunLog の join_failed をご確認ください）"

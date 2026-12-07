@@ -12,7 +12,7 @@
   `doggies-notification-v2:` 参照（宛先ごとの接続の識別と参照の封筒。v1 は 2026-10 より前）であり、Slack の ts として API に渡してはいけない。
 - `notification_ref_rejected`（level warn）→ 返信・更新・削除・添付の親として渡された参照を捨てた（#2495 AC-7）。`payload.reason`: `connection_mismatch`（その宛先の設定や org が参照を作ったときと違う。古い参照を別の接続へ渡さない）/ `malformed`（封筒の中のその宛先の項目が壊れている）/ `legacy_format`（v1 や生の ts など旧形式）。捨てた宛先は「親なし」として扱い、返信・更新は `skipped(missing_parent)`、議事録は独立投稿になる。参照の中身は記録しない。
 - `slack_thread_open_failed` で `channel_not_found` → channel の ID が誤り、Bot が channel 未招待、または **別ワークスペースの token が使われている**（#1363）。対処: `doggies connector test slack --dir <project>` が切り分ける（auth → channel → テスト投稿）。
-- `slack_thread_skipped` で `reason="no_channel"` → そもそも Slack 未設定（情報。問題ではない）。`reason="join_not_confirmed"` は #2201 より前の古いログ（当時は入室が確定するまでスレッドを開かなかった）。現在は初投稿を必ず出し、入室に失敗したら書き換える（上記「会議に入れない」節）。
+- `slack_thread_skipped` で `reason="no_channel"` → そもそも Slack 未設定（情報。問題ではない）。現在は初投稿を必ず出し、入室に失敗したら書き換える（上記「会議に入れない」節）。
 - `slack_minutes_post_failed`（`level="warn"`）→ 議事録はできたが、**議事録の投稿そのもの**が Slack に拒まれた（#1365 / #2072）。`payload.error_kind` / `payload.message` が真因、`payload.file` が議事録。run は `completed` のまま＝**成功に見える失敗**。利用者の申告が「議事録が Slack に来ない」ならここを見る。`channel_not_found` / `not_in_channel` / `invalid_auth` 等の設定起因なら `doggies connector test slack --dir <project>` が切り分ける。
 - `slack_minutes_upload_failed`（`level="warn"`）→ 議事録の投稿は出たが、**スレッドへのファイル添付だけ**が落ちた。`payload.file` が添付しようとしたファイル（トライアル運用なら PDF）。`payload.error_kind` / `payload.message` が真因。
 - 上の 2 つは wire（desktop）にも `post_meeting_step_failed`（`payload.step="slack"`、`level="warn"`）として出る（#2072）。desktop 側の申告で wire しか手元に無いときの突き合わせ先。

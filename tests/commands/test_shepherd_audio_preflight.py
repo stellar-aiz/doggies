@@ -146,24 +146,6 @@ def test_no_stale_setting_records_nothing(tmp_path, monkeypatch):
     assert not [r for r in _runlog_records(tmp_path) if r["event"] == "settings_ignored"]
 
 
-def test_capture_only_pre_stage_does_not_read_the_setting(tmp_path, monkeypatch):
-    """コンテナ内の前段はコンテナの HOME を読むことになるので記録しない（host の join が記録する）。 # [LOGIC]"""
-    from doggies.models.settings import Settings
-
-    def fail():
-        raise AssertionError("capture_only で user 層の設定を読んだ")
-
-    monkeypatch.setattr(Settings, "load_user", staticmethod(fail))
-
-    async def noop(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(listen, "_listen", noop)
-    monkeypatch.setattr(listen, "sounddevice_available", lambda: True)
-    listen.run_listen(str(tmp_path), join_url="https://zoom.us/j/1", capture_only=True, post_meeting=False)
-    assert not [r for r in _runlog_records(tmp_path) if r["event"] == "settings_ignored"]
-
-
 # ---------------------------------------------------------------------------
 # listen_start.join_url は passcode を redact 済みで残る（RunLog は project 配下 = OneDrive
 # 同期先になりうる #2237）

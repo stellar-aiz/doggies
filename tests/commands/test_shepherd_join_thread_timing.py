@@ -208,28 +208,18 @@ async def test_join_without_channel_records_no_channel_skip(tmp_path):
     assert [(e["event"], e["payload"].get("reason")) for e in records] == [("slack_thread_skipped", "no_channel")]
 
 
-async def test_container_join_open_then_failure_still_announces(tmp_path):
-    """コンテナ join の AudioSourceFailed 告知はスレッドへの reply として残る。 # [LOGIC]"""
-    channel = _FakeChannel()
-    broadcast = ShepherdBroadcast(channel=channel, config=_cfg(tmp_path, "https://zoom.us/j/1"))  # type: ignore[arg-type]
-    await broadcast.open()
-    await broadcast.handle(ev.AudioSourceFailed(error="コンテナが入室を確定しないまま終了しました"))
-    assert len(channel.cards) == 1
-    assert [parent for parent, _ in channel.announces] == ["1234.5678"]
-
-
 async def test_initial_post_is_rewritten_only_once_per_run(tmp_path):
     """[AC-3] 入室失敗で書き換えた後に中断の書き換えが来ても、初投稿は 1 回しか書き換わらない。 # [LOGIC]"""
     channel = _FakeChannel()
     broadcast = ShepherdBroadcast(channel=channel, config=_cfg(tmp_path, _TEAMS_URL))  # type: ignore[arg-type]
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
         await broadcast.handle(ev.SessionStarted(project_name="p", session_ts="20260906-130549"))
-        await broadcast.mark_join_failed("join_not_confirmed", detail="コンテナが入室を確定しないまま終了しました")
-        await broadcast.mark_abandoned("container_exit")
+        await broadcast.mark_join_failed("audio_never_ready", detail="音声を一度も取得できませんでした")
+        await broadcast.mark_abandoned("error")
         records = read_runlog_events(runlog.dir)
 
     assert len(channel.updates) == 1
     assert channel.updates[0][1].fallback.startswith(JOIN_FAILED_TEXT)
     names = [(e["event"], e["payload"].get("reason"), e["payload"].get("requested")) for e in records]
-    assert ("slack_thread_marked_join_failed", "join_not_confirmed", None) in names
-    assert ("slack_thread_mark_abandoned_skipped", "already_marked", "container_exit") in names
+    assert ("slack_thread_marked_join_failed", "audio_never_ready", None) in names
+    assert ("slack_thread_mark_abandoned_skipped", "already_marked", "error") in names

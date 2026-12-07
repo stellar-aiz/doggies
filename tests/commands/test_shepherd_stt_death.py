@@ -1,8 +1,8 @@
-"""STT engine 死の観測性・retry 規律・フォールバックの回帰テスト (#1097, #1267, #1271)。
+"""STT engine 死の観測性・retry 規律の回帰テスト (#1097, #1267, #47)。
 
 検証する不変則:
 
-#1097（no changes: fallback を実装しても non-retryable 分類ロジック自体は無変更）
+#1097（non-retryable 分類ロジック）
 - AC-2: SpeechAnalyzerEngine の subprocess が死ぬと returncode + stderr 末尾が
   ``stt_engine_died`` イベントとして RunLog に記録される（即 exit する fake バイナリで再現）。
 - AC-1(pipeline): AudioPipeline が engine 由来の例外を ``SttEngineDied`` に包んで送出する
@@ -16,19 +16,14 @@
 真因そのもの）を使い、[MANUAL] AC-2（実機の日本語アセット未DL環境での確認）の代替として
 機械検証する（伝播経路自体は環境非依存で、環境依存なのは Swift バイナリが吐く文言だけ）。
 
-#1271（新規: 1 回だけの FasterWhisperEngine ホットスワップ）
-- AC-1: 初回の ``SttEngineDied`` は browser/join を維持したまま FasterWhisperEngine へ
-  ホットスワップし、``pipeline.stream()`` は例外を送出せず転写を継続する。
-- AC-2: フォールバック発生が ``stt_engine_fallback`` イベントとして RunLog に記録され、
-  ``summary.json`` からも追跡できる。
-- AC-3: 2 回目の死亡（フォールバック後の engine も死ぬ）は従来通りセッションを終了する
-  （無限フォールバックループが起きない）。
+#47: engine の死で別の engine へ差し替えない（死は ``SttEngineDied`` のまま送出し、録音は閉じる）。
+- AC-14: 録音しない経路は ``SttEngineDied`` を送出し、engine は差し替わらない。録音する経路は
+  ``audio_live_failed(error_type="SttEngineDied")`` を残して原音の WAV を閉じ、engine は差し替わらない。
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import struct
 import sys
@@ -36,7 +31,7 @@ import sys
 import pytest
 
 from doggies.commands.shepherd.adapters import AudioPipeline
-from doggies.commands.shepherd.engines import FasterWhisperEngine, SpeechAnalyzerEngine
+from doggies.commands.shepherd.engines import SpeechAnalyzerEngine
 from doggies.domain.shepherd.ports import SttEngineDied
 from doggies.services.runlog import RunLog
 
@@ -101,25 +96,16 @@ class _FakeCapture:
 
     WebRTC 経路の ``WebRTCBrowserCapture`` を模す: ready を set（参加確定）してから
     stop まで生存し、finally で ``bot_left`` 相当の明示退出を 1 回記録する。
-
-    ``end_after`` を指定すると、その秒数経過 or ``stop`` set のいずれか早い方で終了する
-    （#1271: フォールバック後に engine 側の EOS 検知で自然終了するケースの再現用。
-    省略時は従来通り ``stop`` が立つまで生存する＝#1097 の既存テストと同じ挙動）。
     """
 
-    def __init__(self, end_after: float | None = None) -> None:
+    def __init__(self) -> None:
         self.leave_count = 0
-        self._end_after = end_after
 
     async def stream(self, queue, stop, ready_event=None):
         if ready_event is not None:
             ready_event.set()  # 会議参加確定
         try:
-            if self._end_after is not None:
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(stop.wait(), timeout=self._end_after)
-            else:
-                await stop.wait()
+            await stop.wait()
         finally:
             self.leave_count += 1  # 明示退出（bot_left 相当）
 
@@ -132,49 +118,12 @@ class _DyingEngine:
         raise ConnectionResetError("Connection lost")
 
 
-class _FakeFallbackEngine:
-    """フォールバック先として差し込む fake（実 FasterWhisperEngine の代わり。モデル読込を避ける）。
-
-    ``build_audio_source`` 経路と同じシグネチャ（``language=`` キーワード）で構築される。
-    """
-
-    def __init__(self, language: str = "ja") -> None:
-        self.language = language
-        self.received: list[bytes] = []
-
-    async def transcribe(self, audio, text, stop):
-        from doggies.commands.shepherd.adapters import _AUDIO_EOS
-
-        await text.put("fallback ok")
-        while True:
-            chunk = await audio.get()
-            if chunk == _AUDIO_EOS:
-                break
-            self.received.append(chunk)
-
-
-class _DyingFallbackEngine:
-    """フォールバック先も死ぬ（2 回目の死亡）ケースを模す fake。"""
-
-    def __init__(self, language: str = "ja") -> None:
-        self.language = language
-
-    async def transcribe(self, audio, text, stop):
-        await asyncio.sleep(0.02)
-        raise ConnectionResetError("fallback also died")
-
-
-class _DyingEngineWithStderr(FasterWhisperEngine):
+class _DyingEngineWithStderr:
     """engines.py の ``_record_death`` が付与する動的属性 ``stderr_summary`` を持つ bare 例外で死ぬ fake。
 
     実際の SpeechAnalyzerEngine.transcribe は ``_record_death`` の戻り値をこの属性として
     元例外に付与してから re-raise する（engines.py）。ここでは adapter 層
     （AudioPipeline._run_engine）の lift だけを単体で検証するため、その状態を直接構築する。
-
-    ``FasterWhisperEngine`` を継承するのは、#1271 のホットスワップ（既に
-    ``FasterWhisperEngine`` 自身が死んだ場合は救済先が無い）を横取りさせず、
-    ``pipeline.stream()`` が即座に ``SttEngineDied`` を送出する #1267 本来の検証を保つため
-    （``__init__`` は継承元の既定値のまま＝モデル読込は ``transcribe`` を呼ぶまで発生しない）。
     """
 
     async def transcribe(self, audio, text, stop):
@@ -185,26 +134,23 @@ class _DyingEngineWithStderr(FasterWhisperEngine):
 
 
 # ---------------------------------------------------------------------------
-# AC-1(pipeline) + AC-3 (#1097): AudioPipeline の engine 死ハンドリング（フォールバック不可経路）
+# AC-1(pipeline) + AC-3 (#1097): AudioPipeline の engine 死ハンドリング
 # ---------------------------------------------------------------------------
 
 
 class TestPipelineEngineDeath:
-    """フォールバック先が無い（既に FasterWhisperEngine 自身が死んだ）場合は #1097 と同じ
-    即時終端になることを確認する。フォールバックが効くケースは TestPipelineSttFallback。
-    """
+    """engine が死ぬと ``SttEngineDied`` を即時送出する（#1097）。"""
 
-    async def test_dying_fasterwhisper_has_no_further_fallback(self, tmp_path, monkeypatch):
-        """死んだ engine が既に FasterWhisperEngine なら救済先が無く、即 SttEngineDied を送出する。 # [LOGIC] AC-1"""
+    async def test_engine_death_raises_stt_engine_died(self, tmp_path):
+        """engine が死ぬと即 SttEngineDied を送出する。 # [LOGIC] AC-1"""
 
-        class _DyingFW:
+        class _DeadEngine:
             async def transcribe(self, audio, text, stop):
                 await asyncio.sleep(0.02)
                 raise ConnectionResetError("Connection lost")
 
-        monkeypatch.setattr("doggies.commands.shepherd.adapters.FasterWhisperEngine", _DyingFW)
         capture = _FakeCapture()
-        pipeline = AudioPipeline(capture, _DyingFW())  # record_path=None
+        pipeline = AudioPipeline(capture, _DeadEngine())  # record_path=None
         q: asyncio.Queue[str] = asyncio.Queue()
         ready = asyncio.Event()
 
@@ -232,17 +178,16 @@ class TestPipelineEngineDeath:
         # domain 層を無改造のまま真因が伝播する前提）。
         assert "No GeneralASR asset for language ja" in str(ei.value)
 
-    async def test_dying_fasterwhisper_leaves_meeting_exactly_once(self, tmp_path, monkeypatch):
-        """救済先が無い engine 死でも capture teardown（bot_left 相当）は 1 回だけ走る。 # [LOGIC] AC-3"""
+    async def test_engine_death_leaves_meeting_exactly_once(self, tmp_path):
+        """engine 死でも capture teardown（bot_left 相当）は 1 回だけ走る。 # [LOGIC] AC-3"""
 
-        class _DyingFW:
+        class _DeadEngine:
             async def transcribe(self, audio, text, stop):
                 await asyncio.sleep(0.02)
                 raise ConnectionResetError("Connection lost")
 
-        monkeypatch.setattr("doggies.commands.shepherd.adapters.FasterWhisperEngine", _DyingFW)
         capture = _FakeCapture()
-        pipeline = AudioPipeline(capture, _DyingFW())
+        pipeline = AudioPipeline(capture, _DeadEngine())
         q: asyncio.Queue[str] = asyncio.Queue()
         ready = asyncio.Event()
 
@@ -252,12 +197,12 @@ class TestPipelineEngineDeath:
 
         assert capture.leave_count == 1, "明示退出は 1 回だけ（#688 の退出保証・非退行）"
 
-    async def test_recording_survives_terminal_engine_death(self, tmp_path, monkeypatch):
+    async def test_recording_survives_terminal_engine_death(self, tmp_path):
         """ライブ STT が全滅しても capture を会議終了まで継続する（#2484）。"""
         died = asyncio.Event()
         captured_after_death = asyncio.Event()
 
-        class _DyingFW:
+        class _DeadEngine:
             async def transcribe(self, audio, text, stop):
                 died.set()
                 raise ConnectionResetError("Connection lost")
@@ -271,10 +216,9 @@ class TestPipelineEngineDeath:
                 # 停止後の最後のサンプルも保存される。
                 await queue.put(bytes(4800 * 4))
 
-        monkeypatch.setattr("doggies.commands.shepherd.adapters.FasterWhisperEngine", _DyingFW)
         capture = _Capture()
         wav = tmp_path / "audio.wav"
-        pipeline = AudioPipeline(capture, _DyingFW(), record_path=wav)
+        pipeline = AudioPipeline(capture, _DeadEngine(), record_path=wav)
         with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
             task = asyncio.create_task(pipeline.stream(asyncio.Queue()))
             await asyncio.wait_for(captured_after_death.wait(), timeout=2)
@@ -290,86 +234,65 @@ class TestPipelineEngineDeath:
 
 
 # ---------------------------------------------------------------------------
-# #1271: FasterWhisperEngine への 1 回だけのホットスワップ
+# #47 AC-14: engine の死で別の engine へ差し替えない
 # ---------------------------------------------------------------------------
 
 
-class TestPipelineSttFallback:
-    async def test_first_death_falls_back_and_continues(self, tmp_path, monkeypatch):
-        """初回の SttEngineDied は browser/join を維持したまま FasterWhisperEngine へ
-        スワップし、``stream()`` は例外を送出せず転写を継続する。 # [LOGIC] AC-1
-        """
-        monkeypatch.setattr("doggies.commands.shepherd.adapters.FasterWhisperEngine", _FakeFallbackEngine)
-        capture = _FakeCapture(end_after=0.15)  # フォールバック後の自然終了を再現
-        pipeline = AudioPipeline(capture, _DyingEngine())
-        q: asyncio.Queue[str] = asyncio.Queue()
-        ready = asyncio.Event()
+class TestEngineDeathKeepsTheSameEngine:
+    """engine が死んでも ``AudioPipeline`` は engine を差し替えない（#47 AC-14）。
+
+    死の記録は既存のまま: 録音しない経路は ``SttEngineDied`` を送出し、domain が ``stt_engine_died`` に分類する
+    （``test_session_join_discipline.py``）。録音する経路は ``audio_live_failed(error_type="SttEngineDied")`` を
+    残して原音の WAV を閉じる。
+    """
+
+    async def test_without_recording_raises_and_keeps_the_engine(self, tmp_path):
+        """録音しない経路: SttEngineDied を送出し、engine は死んだものと同じオブジェクトのまま。 # [LOGIC] AC-14"""
+        engine = _DyingEngine()
+        pipeline = AudioPipeline(_FakeCapture(), engine)
 
         with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
-            await asyncio.wait_for(pipeline.stream(q, ready_event=ready), timeout=5)
-            events_text = runlog.events_path.read_text()
-            summary = json.loads(runlog.summary_path.read_text())
-
-        assert capture.leave_count == 1, "join の re-click は起きず、明示退出は 1 回だけ"
-        assert isinstance(pipeline._engine, _FakeFallbackEngine), "engine が FasterWhisperEngine 相当へ差し替わる"
-        assert "stt_engine_fallback" in events_text, "フォールバック発生が RunLog イベントに残る"
-        assert '"from_engine": "_DyingEngine"' in events_text
-        assert '"to_engine": "FasterWhisperEngine"' in events_text
-        assert summary.get("stt_engine_fallback") is True, "summary.json からも追跡できる"
-        # フォールバック後の engine が実際に転写を継続したこと（救済が名目だけでない）を確認する。
-        results = []
-        while not q.empty():
-            results.append(q.get_nowait())
-        assert "fallback ok" in results
-
-    async def test_second_death_after_fallback_still_terminates(self, tmp_path, monkeypatch):
-        """フォールバック後の engine も死ねば、従来通りセッションを終了する
-        （無限フォールバックループの防止）。 # [LOGIC] AC-3
-        """
-        monkeypatch.setattr("doggies.commands.shepherd.adapters.FasterWhisperEngine", _DyingFallbackEngine)
-        capture = _FakeCapture()
-        pipeline = AudioPipeline(capture, _DyingEngine())
-        q: asyncio.Queue[str] = asyncio.Queue()
-        ready = asyncio.Event()
-
-        with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
-            with pytest.raises(SttEngineDied) as ei:
-                await asyncio.wait_for(pipeline.stream(q, ready_event=ready), timeout=5)
-            events_text = runlog.events_path.read_text()
-
-        assert isinstance(ei.value.cause, ConnectionResetError)
-        assert str(ei.value.cause) == "fallback also died", "2 回目（フォールバック先）の死因が最終例外になる"
-        assert capture.leave_count == 1, "2 回死んでも join の re-click は起きず明示退出は 1 回だけ"
-        assert events_text.count("stt_engine_fallback") == 1, "フォールバックは 1 回だけ（クラッシュループ防止）"
-
-    async def test_recording_path_also_falls_back_and_continues(self, tmp_path, monkeypatch):
-        """録音経路（tee + WavWriter）でもフォールバックが機能し、WAV writer は再生成されず継続する。 # [LOGIC] AC-1"""
-        monkeypatch.setattr("doggies.commands.shepherd.adapters.FasterWhisperEngine", _FakeFallbackEngine)
-        capture = _FakeCapture(end_after=0.15)
-        wav = tmp_path / "audio.wav"
-        pipeline = AudioPipeline(capture, _DyingEngine(), record_path=wav)
-        q: asyncio.Queue[str] = asyncio.Queue()
-        ready = asyncio.Event()
-
-        with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
-            await asyncio.wait_for(pipeline.stream(q, ready_event=ready), timeout=5)
-
-        assert capture.leave_count == 1
-        assert isinstance(pipeline._engine, _FakeFallbackEngine)
-
-    async def test_teardown_in_progress_death_skips_fallback(self, tmp_path):
-        """``stop`` が既に set 済み（teardown 中）の死亡はフォールバックを試みず即座に送出する。 # [LOGIC]"""
-        pipeline = AudioPipeline(_FakeCapture(), _DyingEngine())
-        audio: asyncio.Queue[bytes] = asyncio.Queue()
-        text: asyncio.Queue[str] = asyncio.Queue()
-        stop = asyncio.Event()
-        stop.set()  # teardown 開始済みを模す
-
-        with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
             with pytest.raises(SttEngineDied):
-                await asyncio.wait_for(pipeline._run_engine_with_fallback(audio, text, stop), timeout=2)
+                await asyncio.wait_for(pipeline.stream(asyncio.Queue(), ready_event=asyncio.Event()), timeout=5)
+            # pipeline 自身は何も記録しない（死の記録は domain が SttEngineDied から作る）。
+            recorded_nothing = not runlog.events_path.exists()
 
-        assert pipeline._stt_fallback_used is False, "teardown 中の死亡ではフォールバックを使い切らない"
+        assert pipeline._engine is engine
+        assert recorded_nothing
+
+    async def test_with_recording_closes_the_wav_and_keeps_the_engine(self, tmp_path):
+        """録音する経路: audio_live_failed を残し、WAV を閉じ、engine は差し替わらない。 # [LOGIC] AC-14"""
+        import wave
+
+        died = asyncio.Event()
+
+        class _Engine:
+            async def transcribe(self, audio, text, stop):
+                died.set()
+                raise ConnectionResetError("Connection lost")
+
+        class _Capture(_FakeCapture):
+            async def stream(self, queue, stop, ready_event=None):
+                await died.wait()
+                await queue.put(bytes(4800 * 4))
+
+        engine = _Engine()
+        wav = tmp_path / "audio.wav"
+        pipeline = AudioPipeline(_Capture(), engine, record_path=wav)
+        with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
+            await asyncio.wait_for(pipeline.stream(asyncio.Queue()), timeout=5)
+            records = [json.loads(line) for line in runlog.events_path.read_text().splitlines() if line]
+
+        assert pipeline._engine is engine
+        assert [r["event"] for r in records] == [
+            "audio_live_failed",
+            "audio_wav_saved",
+            "audio_live_skipped",
+            "audio_capture_finished",
+        ]
+        assert records[0]["payload"]["error_type"] == "SttEngineDied"
+        with wave.open(str(wav)) as recording:
+            assert recording.getnframes() == 1600
 
 
 # ---------------------------------------------------------------------------
@@ -404,13 +327,12 @@ class TestSttDeathCarriesJoinReached:
     async def test_death_before_join_marks_join_reached_false(self, tmp_path, monkeypatch):
         """参加確定前に死んだ engine の例外は ``join_reached=False``。 # [LOGIC] AC-2"""
 
-        class _DyingFW:
+        class _DeadEngine:
             async def transcribe(self, audio, text, stop):
                 await asyncio.sleep(0.02)
                 raise ValueError("bad value(s) in fds_to_keep")
 
-        monkeypatch.setattr("doggies.commands.shepherd.adapters.FasterWhisperEngine", _DyingFW)
-        pipeline = AudioPipeline(_NeverJoiningCapture(), _DyingFW())
+        pipeline = AudioPipeline(_NeverJoiningCapture(), _DeadEngine())
         q: asyncio.Queue[str] = asyncio.Queue()
         ready = asyncio.Event()
 
@@ -424,13 +346,12 @@ class TestSttDeathCarriesJoinReached:
     async def test_death_after_join_marks_join_reached_true(self, tmp_path, monkeypatch):
         """参加確定後に死んだ engine の例外は ``join_reached=True``。 # [LOGIC] AC-2"""
 
-        class _DyingFW:
+        class _DeadEngine:
             async def transcribe(self, audio, text, stop):
                 await asyncio.sleep(0.02)
                 raise ConnectionResetError("Connection lost")
 
-        monkeypatch.setattr("doggies.commands.shepherd.adapters.FasterWhisperEngine", _DyingFW)
-        pipeline = AudioPipeline(_FakeCapture(), _DyingFW())  # ready を即 set（参加確定）
+        pipeline = AudioPipeline(_FakeCapture(), _DeadEngine())  # ready を即 set（参加確定）
         q: asyncio.Queue[str] = asyncio.Queue()
         ready = asyncio.Event()
 
@@ -486,13 +407,12 @@ class TestSttDeathCarriesTracebackTail:
     async def test_pipeline_detail_keeps_type_and_message_and_adds_traceback(self, tmp_path, monkeypatch):
         """detail は「型名 + メッセージ」を保ったまま traceback 末尾を足す。 # [LOGIC] AC-1"""
 
-        class _DyingFW:
+        class _DeadEngine:
             async def transcribe(self, audio, text, stop):
                 await asyncio.sleep(0.02)
                 raise ValueError("bad value(s) in fds_to_keep")
 
-        monkeypatch.setattr("doggies.commands.shepherd.adapters.FasterWhisperEngine", _DyingFW)
-        pipeline = AudioPipeline(_FakeCapture(), _DyingFW())
+        pipeline = AudioPipeline(_FakeCapture(), _DeadEngine())
         q: asyncio.Queue[str] = asyncio.Queue()
         ready = asyncio.Event()
 

@@ -50,7 +50,6 @@ flowchart LR
 - **desktop に常駐 API サーバーはない。** 単発コマンドは renderer の `desktop/src/lib/doggies.ts` が doggies CLI を子プロセスとして起動し、標準出力を受け取る。Husky・Doberman の会話は `desktop/src-tauri/src/conversation_jobs.rs` の Rust host が CLI 子プロセスを所有し、停止・接続数・終了を監督する。renderer は会話状態の snapshot を取得し、画面の再表示時にも既存の会話状態を再取得できる（登録は `desktop/src-tauri/src/lib.rs`）。inbound のイベントを待ち受ける常駐プロセス（かつての Slack Socket Mode デーモン）は #1217 で廃止済みで、外から doggies を起動する経路は存在しない。
 - **文字起こしは常にローカル完結。** 会議の録音も保存済み音声の取り込みも、会議後に macOS の SpeechAnalyzer（`swift/doggies-speech`）またはローカルのモデルファイルを使う Qwen3-ASR（transcribe.cpp を処理の中に読み込む）で処理する。会議中の逐次文字起こしは廃止した（#3185）。既定では録音だけを行い、利用者が遅延文字起こしを設定した場合は、蓄積した録音を別プロセスでローカル認識する。会議音声がクラウドへ送信される経路は存在しない（#1557 で Gemini 経由の再文字起こしを機能ごと撤去した）。
 - **自動更新機構を持たない。** `desktop/src-tauri/tauri.conf.json5` に updater の設定はなく、更新チェックの通信は発生しない。配布物は GitHub Releases から手動で取得する。
-- **Zoom への自動参加だけは Docker コンテナ（`docker/Dockerfile.meeting`）でブラウザを動かす。** これは会議参加用の実行環境であって LLM の隔離機構ではない。Teams は host のブラウザで参加する。
 
 ## 2. ステラアイズのサーバと通信しないことの根拠
 
@@ -201,7 +200,7 @@ sequenceDiagram
 | OpenAI API | 上と同じ | Codex backend を選択した場合。実行時 | Anthropic 経路を使う |
 | Slack API | 投稿する議事録・メッセージ | Slack connector を導入し token を設定した場合のみ。実行時、sandbox の外の connector プロセス | 導入しない |
 | GitHub API | Issue 本文 | リポジトリを登録した場合のみ。sandbox の外 | 登録しない |
-| Zoom / Teams / Google Meet | 会議参加のためのブラウザ通信 | 会議に自動参加させる場合のみ | 手動参加で運用 |
+| Teams / Google Meet | 会議参加のためのブラウザ通信 | 会議に自動参加させる場合のみ | 手動参加で運用 |
 | Hugging Face | なし（文字起こしモデルの受信のみ） | 導入時 | 事前配布したモデルを配置 |
 | GitHub Releases | なし（whisper.cpp バイナリ、doggies 配布物の受信のみ） | 導入時 | 事前配布 |
 

@@ -671,7 +671,6 @@ class TestRemovedInMeetingAdviceVocabulary:
         for needle in (
             "会議中の助言（#3185 で撤去",
             "`listen_start` の payload `advice`",
-            "`container_join_start` の `advice`",
             "#3185 より前の run にだけある",
             "`advice_produced`",
             "`advice_suppressed`",
@@ -816,12 +815,12 @@ def test_delayed_transcription_facts_distinguish_rules_actual_threads_and_reuse(
     assert "file_transcription_delayed_reused" in _doctor_knowledge()
 
 
-def test_doctor_persona_reads_container_post_meeting_on_the_join_run():
-    """#3368 AC-6: コンテナ参加の会議後の処理は ``join`` の run に載り、別の ``post-meeting`` run は今は作られない。"""
+def test_doctor_persona_reads_unsupported_meeting_url_on_join():
+    """対応していない会議 URL を入口で断った run（unsupported_meeting_url）の読み方を doctor が読める。"""
     prompt = _doctor_knowledge()
-    assert "コンテナ exit 後の会議後の処理もこの run に載る" in prompt
-    assert "#3368 より前のコンテナ join" in prompt
-    assert "/ `post-meeting` /" not in prompt
+    assert '`reason="unsupported_meeting_url"`' in prompt
+    assert "session のフォルダは作られず" in prompt
+    assert "`listen_start` の `join_url`" in prompt
 
 
 def test_doctor_persona_declares_the_bot_display_name_vocabulary():

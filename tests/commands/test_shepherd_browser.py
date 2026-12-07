@@ -1,4 +1,4 @@
-"""TeamsSession / ZoomSession の Meeting Chat 送信ロジックのテスト (#597)。
+"""TeamsSession / GoogleMeetSession の Meeting Chat 送信ロジックと参加処理のテスト (#597)。
 
 検証する不変則:
 - パネルが既に開いている状態で送信するとき、トグル（chat-button）を**押さない**
@@ -21,7 +21,7 @@ import pytest
 PWTimeout = pytest.importorskip("playwright.async_api").TimeoutError
 
 from doggies.commands.shepherd import chat_diagnostics  # noqa: E402
-from doggies.commands.shepherd.browser import GoogleMeetSession, TeamsSession, ZoomSession  # noqa: E402
+from doggies.commands.shepherd.browser import GoogleMeetSession, TeamsSession  # noqa: E402
 
 
 class _FakeLocator:
@@ -47,7 +47,7 @@ class _FakeSurface:
         self.keyboard = MagicMock()
         self.keyboard.press = AsyncMock()
         # 診断ダンプ (_dump_chat_diagnostics) 用の最小サーフェス (#601)。
-        self.url = "https://app.zoom.us/wc/1/join"
+        self.url = "https://teams.microsoft.com/meet/1"
         self.evaluate = AsyncMock(return_value={"inputs": [], "buttons": []})
         self.screenshot = AsyncMock()
 
@@ -234,93 +234,11 @@ async def test_teams_send_unconfirmed_dumps_send_diagnostics(monkeypatch, tmp_pa
 
 
 # ---------------------------------------------------------------------------
-# ZoomSession（同一の堅牢化を適用 #597）
-# ---------------------------------------------------------------------------
-
-
-async def test_zoom_send_does_not_click_toggle_when_panel_open():
-    """Zoom もパネル開状態ではトグルを押さない (#597)。
-
-    かつ Enter は composer locator に直接送る（``page.keyboard`` ではない）。
-    パネルが既に開いていてトグルを押さない 2 件目以降でも、フォーカス状態に依存せず
-    composer 上で Enter が発火するようにするため (#672)。
-    """
-    chat_input, chat_btn = _FakeLocator(), _FakeLocator()
-    frame = _FakeSurface(chat_input, chat_btn)
-    page = _FakeSurface(_FakeLocator(), _FakeLocator())  # keyboard 提供用
-
-    await ZoomSession("https://zoom.us/wc/1/join")._send_chat(page, frame, "hello")
-
-    chat_btn.click.assert_not_called()
-    chat_input.fill.assert_awaited_once_with("hello")
-    chat_input.press.assert_awaited_once_with("Enter")  # composer に直接送る (#672)
-    page.keyboard.press.assert_not_called()  # フォーカス依存の keyboard.press は使わない
-
-
-async def test_zoom_send_retries_then_raises_on_persistent_failure():
-    chat_input, chat_btn = _FakeLocator(), _FakeLocator()
-    chat_input.fill.side_effect = PWTimeout("fill timed out")
-    frame = _FakeSurface(chat_input, chat_btn)
-    page = _FakeSurface(_FakeLocator(), _FakeLocator())
-
-    with pytest.raises(PWTimeout):
-        await ZoomSession("https://zoom.us/wc/1/join")._send_chat(page, frame, "hello")
-
-    assert chat_input.fill.await_count == 2
-
-
-async def test_zoom_dumps_diagnostics_when_composer_never_found(monkeypatch, tmp_path):
-    """composer を掴めず timeout したら実 DOM 候補を RunLog に残す (#601)。
-
-    次の実機 run で正しい composer selector を確定できるよう、frame 内の入力候補要素と
-    toolbar ボタンの aria-label を ``meeting_chat_composer_not_found`` として記録する。
-    診断採取は best-effort で、元の PWTimeout は必ず伝播する。
-    """
-    candidates = {
-        "inputs": [{"tag": "textarea", "id": "chatInput", "ariaLabel": "Type message here"}],
-        "buttons": ["open the chat panel", "mute my microphone"],
-    }
-    chat_input, chat_btn = _FakeLocator(), _FakeLocator()
-    # panel-open 判定も click 後の待ちも不可視のまま（= composer selector 不一致を再現）。
-    chat_input.wait_for.side_effect = PWTimeout("composer never visible")
-    frame = _FakeSurface(chat_input, chat_btn)
-    frame.url = "https://zoom.us/wc/82612345678/join?pwd=SECRETPW"
-    frame.evaluate = AsyncMock(return_value=candidates)
-    page = _FakeSurface(_FakeLocator(), _FakeLocator())
-
-    events: list[tuple[str, dict]] = []
-
-    class _FakeRunLog:
-        dir = tmp_path
-
-        def ensure_dir(self) -> None:
-            pass
-
-        def event_sync(self, event: str, **payload) -> None:
-            events.append((event, payload))
-
-    monkeypatch.setattr(chat_diagnostics, "current_runlog", lambda: _FakeRunLog())
-
-    with pytest.raises(PWTimeout):
-        await ZoomSession("https://zoom.us/wc/1/join")._send_chat(page, frame, "hello")
-
-    recorded = [(e, p) for e, p in events if e == "meeting_chat_composer_not_found"]
-    assert len(recorded) == 1, "composer 未検出イベントが 1 回記録される"
-    _, payload = recorded[0]
-    assert payload["input_candidates"] == candidates["inputs"]
-    assert payload["toolbar_buttons"] == candidates["buttons"]
-    # frame.url は Zoom の web client URL（`/wc/<id>/join?pwd=<passcode>`）なので、
-    # RunLog には passcode を伏せた形で載る (#2237 AC-2/AC-6)。
-    assert payload["frame_url"] == "https://zoom.us/wc/82612345678/join?pwd=<redacted>"
-    assert "SECRETPW" not in payload["frame_url"]
-
-
-# ---------------------------------------------------------------------------
 # _joined_session: join/leave 所有権の不変則 (#688)
 #
 # host(WebRTC) 経路が _join_page 直呼びで明示退出を踏み外し幽霊参加者を残していた
 # のを、参加と退出を 1 つの context manager に集約して構造的に防ぐ。全 capture 経路
-# （Teams/Zoom .join / WebRTCBrowserCapture.stream）がこれを通る。
+# （Teams/Google Meet .join / WebRTCBrowserCapture.stream）がこれを通る。
 # ---------------------------------------------------------------------------
 
 
@@ -400,25 +318,6 @@ async def test_teams_send_diagnostics_saves_dom_html(tmp_path):
     html_files = list(runlog.dir.glob("teams-chat-failure-*.html"))
     assert len(html_files) == 1
     assert html_files[0].read_text() == "<html>teams chat dom</html>"
-
-
-async def test_zoom_send_diagnostics_saves_dom_html(tmp_path):
-    """``dump_zoom_chat_diagnostics`` が zoom-chat-failure-*.html を保存すること。 # [LOGIC]"""
-    from doggies.services.runlog import RunLog
-
-    page = MagicMock()
-    page.screenshot = AsyncMock()
-    page.content = AsyncMock(return_value="<html>zoom chat dom</html>")
-    frame = MagicMock()
-    frame.url = "https://zoom.us/wc/x"
-    frame.evaluate = AsyncMock(return_value={"inputs": [], "buttons": []})
-
-    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
-        await chat_diagnostics.dump_zoom_chat_diagnostics(page, frame)
-
-    html_files = list(runlog.dir.glob("zoom-chat-failure-*.html"))
-    assert len(html_files) == 1
-    assert html_files[0].read_text() == "<html>zoom chat dom</html>"
 
 
 # --------------------------------------------------------------------------- #
@@ -554,12 +453,12 @@ class TestTeamsDisplayName:
         assert teams_display_name("ステラアイズ（）") == _DEFAULT_DISPLAY_NAME
 
     def test_all_joiners_share_ascii_default(self):
-        """Teams / Zoom / Google Meet の既定表示名がすべて規則を満たす ASCII 既定に揃う。 # [LOGIC]"""
+        """Teams / Google Meet の既定表示名がすべて規則を満たす ASCII 既定に揃う。 # [LOGIC]"""
         import inspect
 
         from doggies.commands.shepherd import browser as b
 
-        for cls in (b.TeamsSession, b.ZoomSession, b.GoogleMeetSession):
+        for cls in b.MEETING_JOINERS:
             assert inspect.signature(cls.__init__).parameters["display_name"].default == b._DEFAULT_DISPLAY_NAME, cls
 
 
@@ -964,33 +863,12 @@ def test_join_budget_covers_direct_plus_launcher_prejoin():
 
 
 # ---------------------------------------------------------------------------
-# #2236 — ZoomSession / GoogleMeetSession の click 前区間にも #2231/#2233（Teams）と
+# #2236 — GoogleMeetSession の click 前区間にも #2231/#2233（Teams）と
 # 同じ evidence / phase / race 観測点を展開する
 # ---------------------------------------------------------------------------
 
 
-_ZOOM_URL = "https://zoom.us/j/123456789?pwd=SECRET"
 _GOOGLE_MEET_URL = "https://meet.google.com/abc-defg-hij"
-
-
-def _zoom_page(*, join_btn_visible: bool, url: str) -> _FakeTeamsPage:
-    """Zoom の prejoin race を fake page で再現する（``_FakeTeamsPage`` を再利用。#2236）。
-
-    race は常に ``name_input`` を勝たせる（``join_browser`` 勝ちの経路はこの PR が対象と
-    する click 前の bare 例外 / race 観測点のテストでは使わないため、winner は固定値にして
-    ダミー分岐を作らない）。
-    """
-    from doggies.commands.shepherd.join_lifecycle import _ZOOM_JOINED_MARKERS, _ZOOM_PREJOIN_MARKERS
-
-    waits: dict[str, AsyncMock] = {
-        _ZOOM_PREJOIN_MARKERS["join_browser"]: AsyncMock(side_effect=_slow_timeout),
-        _ZOOM_PREJOIN_MARKERS["name_input"]: AsyncMock(side_effect=_immediate),
-    }
-    join_btn_sel = 'button#joinBtn, button:has-text("参加"), button:has-text("Join")'
-    if join_btn_visible:
-        waits[join_btn_sel] = AsyncMock(side_effect=_immediate)
-        waits[_ZOOM_JOINED_MARKERS["mic"]] = AsyncMock(side_effect=_immediate)
-    return _FakeTeamsPage(waits, url=url)
 
 
 def _google_meet_page(*, url: str) -> _FakeTeamsPage:
@@ -1006,22 +884,6 @@ def _google_meet_page(*, url: str) -> _FakeTeamsPage:
         _GOOGLE_MEET_JOINED_MARKERS["toolbar"]: AsyncMock(side_effect=_immediate),
     }
     return _FakeTeamsPage(waits, url=url)
-
-
-async def test_zoom_join_page_splits_pre_click_and_post_click(monkeypatch):
-    """_join_page は _prejoin_and_click（try で包む）と _post_click（try の外）に分かれる。 # [LOGIC] AC-1"""
-    prejoin = AsyncMock()
-    post_click = AsyncMock(side_effect=RuntimeError("post-click boom"))
-    monkeypatch.setattr(ZoomSession, "_prejoin_and_click", prejoin)
-    monkeypatch.setattr(ZoomSession, "_post_click", post_click)
-    page = MagicMock()
-    cb = lambda: None  # noqa: E731
-
-    with pytest.raises(RuntimeError, match="post-click boom"):
-        await ZoomSession(_ZOOM_URL)._join_page(page, on_joined=cb)
-
-    prejoin.assert_awaited_once_with(page)
-    post_click.assert_awaited_once_with(page, cb)
 
 
 async def test_google_meet_join_page_splits_pre_click_and_post_click(monkeypatch):
@@ -1052,66 +914,6 @@ async def test_teams_join_page_propagates_audio_source_unavailable(monkeypatch):
 
     with pytest.raises(AudioSourceUnavailable):
         await TeamsSession("https://teams.microsoft.com/meet/1?p=x")._join_page(MagicMock())
-
-
-async def test_zoom_join_page_pre_click_timeout_leaves_evidence_and_phase(tmp_path):
-    """race 後に Join click ボタンが出ない → JoinFailed(pre_click) + evidence + url + race が残る。
-
-    # [LOGIC] AC-2
-    """
-    from doggies.domain.shepherd.ports import JoinFailed
-    from doggies.services.runlog import RunLog
-
-    url = "https://app.zoom.us/wc/123456789/join?pwd=SECRET"
-    page = _zoom_page(join_btn_visible=False, url=url)
-
-    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
-        with pytest.raises(JoinFailed) as exc_info:
-            await ZoomSession(_ZOOM_URL)._join_page(page)
-        failed = _event(runlog, "join_failed")
-        race = _event(runlog, "prejoin_race_resolved")
-        evidence_dir = runlog.dir
-
-    exc = exc_info.value
-    assert exc.phase == "pre_click", "click 前の失敗は冪等 ＝ retry 可のまま分類される"
-    assert exc.reason == "unknown"
-    assert exc.detail.startswith("TimeoutError:")
-
-    payload = failed["payload"]
-    assert payload["phase"] == "pre_click"
-    assert payload["platform"] == "zoom"
-    # RunLog に載る url は pwd= を redact 済み (#2237)。
-    assert payload["url"] == "https://app.zoom.us/wc/123456789/join?pwd=<redacted>"
-    assert payload["evidence"].endswith(".png") and "zoom-pre-click-failure" in payload["evidence"]
-    assert len(list(evidence_dir.glob("zoom-pre-click-failure-*.html"))) == 1
-
-    assert race["payload"]["winner"] == "name_input"
-    assert race["payload"]["platform"] == "zoom"
-    assert isinstance(race["payload"]["elapsed_ms"], int)
-
-
-async def test_zoom_join_page_success_path_calls_post_click_and_emits_race(tmp_path, monkeypatch):
-    """成功経路（race 決着 → post_click 呼び出し）は回帰しない。prejoin_race_resolved も残る。
-
-    # [LOGIC] AC-4
-    """
-    from doggies.services.runlog import RunLog
-
-    url = "https://app.zoom.us/wc/123456789/join?pwd=SECRET"
-    page = _zoom_page(join_btn_visible=True, url=url)
-    post_click = AsyncMock()
-    monkeypatch.setattr(ZoomSession, "_post_click", post_click)
-    cb = lambda: None  # noqa: E731
-
-    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
-        await ZoomSession(_ZOOM_URL)._join_page(page, on_joined=cb)
-        race = _event(runlog, "prejoin_race_resolved")
-        names = [e.get("event") for e in _events(runlog)]
-
-    post_click.assert_awaited_once_with(page, cb)
-    assert "join_failed" not in names
-    assert race["payload"]["winner"] == "name_input"
-    assert race["payload"]["platform"] == "zoom"
 
 
 async def test_google_meet_join_page_pre_click_bare_exception_leaves_evidence_and_phase(tmp_path):
@@ -1224,23 +1026,6 @@ async def test_teams_join_posts_consent_message_to_meeting_chat(monkeypatch):
     send.assert_awaited_once_with(page, _CONSENT_MESSAGE)
 
 
-async def test_zoom_post_click_posts_consent_message(monkeypatch):
-    """Zoom: 参加確定とミュートの後に、同意の文を会議チャットへ 1 回投稿する。 # [LOGIC]"""
-    from doggies.commands.shepherd.browser import _CONSENT_MESSAGE
-
-    _patch_confirm_join(monkeypatch)
-    frame = object()
-    monkeypatch.setattr(ZoomSession, "_controls_frame", AsyncMock(return_value=frame))
-    monkeypatch.setattr(ZoomSession, "_mute_mic", AsyncMock())
-    send = AsyncMock()
-    monkeypatch.setattr(ZoomSession, "_send_chat", send)
-    page = MagicMock()
-
-    await ZoomSession(_ZOOM_URL)._post_click(page, None)
-
-    send.assert_awaited_once_with(page, frame, _CONSENT_MESSAGE)
-
-
 async def test_google_meet_post_click_posts_consent_message(monkeypatch, tmp_path):
     """Google Meet: 参加が確定したら、同意の文を会議チャットへ 1 回投稿する。 # [LOGIC]"""
     from doggies.commands.shepherd.browser import _CONSENT_MESSAGE
@@ -1257,7 +1042,7 @@ async def test_google_meet_post_click_posts_consent_message(monkeypatch, tmp_pat
     send.assert_awaited_once_with(page, _CONSENT_MESSAGE)
 
 
-@pytest.mark.parametrize("provider", ["teams", "zoom", "google_meet"])
+@pytest.mark.parametrize("provider", ["teams", "google_meet"])
 async def test_consent_post_failure_does_not_fail_the_join(monkeypatch, tmp_path, provider):
     """同意の投稿はベストエフォート: 送れなくても参加は続く（例外を外へ出さない）。 # [LOGIC]"""
     _patch_confirm_join(monkeypatch)
@@ -1265,11 +1050,6 @@ async def test_consent_post_failure_does_not_fail_the_join(monkeypatch, tmp_path
     if provider == "teams":
         monkeypatch.setattr(TeamsSession, "_send_chat", boom)
         joiner, page = TeamsSession(_MEET_URL), _FakeTeamsPage({}, url=_MEET_URL)
-    elif provider == "zoom":
-        monkeypatch.setattr(ZoomSession, "_controls_frame", AsyncMock(return_value=object()))
-        monkeypatch.setattr(ZoomSession, "_mute_mic", AsyncMock())
-        monkeypatch.setattr(ZoomSession, "_send_chat", boom)
-        joiner, page = ZoomSession(_ZOOM_URL), MagicMock()
     else:
         state = tmp_path / "state.json"
         state.write_text("{}")

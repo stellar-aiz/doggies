@@ -78,3 +78,64 @@ def test_silence_is_idempotent() -> None:
         assert loop.get_exception_handler() is first
     finally:
         loop.close()
+
+
+# ---------------------------------------------------------------------------
+# graceful leave（#556）: _safe_leave は bounded・best-effort
+# ---------------------------------------------------------------------------
+
+
+async def test_safe_leave_calls_leave_fn():
+    from doggies.commands.shepherd import browser
+
+    called = {}
+
+    async def fake_leave(page):
+        called["page"] = page
+
+    await browser._safe_leave(fake_leave, "PAGE")
+    assert called["page"] == "PAGE"
+
+
+async def test_safe_leave_swallows_errors():
+    """退出が失敗してもブラウザ teardown を止めない（例外を伝播しない）。"""
+    from doggies.commands.shepherd import browser
+
+    async def boom(page):
+        raise RuntimeError("leave button not found")
+
+    await browser._safe_leave(boom, "PAGE")  # 例外が出ないこと
+
+
+async def test_safe_leave_is_bounded(monkeypatch):
+    """退出がハングしても _LEAVE_TIMEOUT で打ち切る。"""
+    from doggies.commands.shepherd import browser
+
+    monkeypatch.setattr(browser, "_LEAVE_TIMEOUT", 0.05)
+
+    async def hang(page):
+        await asyncio.sleep(10)
+
+    await asyncio.wait_for(browser._safe_leave(hang, "PAGE"), timeout=2)
+
+
+async def test_safe_leave_completes_despite_cancellation():
+    """_safe_leave 自身がキャンセルされても、退出操作は完走する（shield）。
+
+    停止が task cancel として届くという実際の teardown 経路を再現する。
+    """
+    from doggies.commands.shepherd import browser
+
+    left = asyncio.Event()
+
+    async def slow_leave(page):
+        await asyncio.sleep(0.2)
+        left.set()
+
+    task = asyncio.ensure_future(browser._safe_leave(slow_leave, "PAGE"))
+    await asyncio.sleep(0.05)  # 退出着手後にキャンセル
+    task.cancel()
+    # _safe_leave は退出を完走させてから正常 return する（自身のキャンセルは握る。
+    # キャンセル伝播は呼び出し側 join() の finally 機構が担う）。
+    await task
+    assert left.is_set()

@@ -7,9 +7,8 @@
 
     MeetingJoiner     ×  AudioCapture        ×  STTEngine
     (--join)             (音源)                 (--stt)
-    TeamsSession         PulseAudioCapture      FasterWhisperEngine
-    ZoomSession          WebRTCBrowserCapture   NativeEngine (via systap)
-    GoogleMeetSession                          WhisperEngine (via systap)
+    TeamsSession         WebRTCBrowserCapture   RecordingOnlyEngine（会議中は録音だけ）
+    GoogleMeetSession
 
 MeetingJoiner は「参加して止まるまで待つ」だけで音声を知らない。
 AudioCapture は「音声バイト列を流す」だけで会議参加を知らない。
@@ -18,13 +17,11 @@ AudioCapture は「音声バイト列を流す」だけで会議参加を知ら�
 
 WebRTC JS hook は page.goto より前に init_script を注入しなければならず、
 MeetingJoiner と AudioCapture でブラウザ context を共有する必要がある。
-この結合は技術的必然であり、PulseAudioCapture + MeetingJoiner の分離モデルと
-対比して build_audio_source() が環境を判断して使い分ける。
+この結合は技術的必然であり、join の音声取得はこの経路だけで行う。
 
 ## 音声フォーマット
 
-AudioCapture 実装が流すバイト列: Float32 LE, 48kHz, mono
-（FasterWhisperEngine が直接消費できる形式）。
+AudioCapture 実装が流すバイト列: Float32 LE, 48kHz, mono。
 """
 
 from __future__ import annotations
@@ -49,7 +46,6 @@ from doggies.commands.shepherd.meeting_session import SESSION_PATH_ENV
 from doggies.services.connector_meeting_session import SETUP_HINT
 from doggies.commands.shepherd.chat_diagnostics import (
     dump_teams_send_diagnostics,
-    dump_zoom_chat_diagnostics,
     emit_teams_send_degraded,
 )
 from doggies.commands.shepherd.join_lifecycle import (
@@ -64,9 +60,6 @@ from doggies.commands.shepherd.join_lifecycle import (
     _TEAMS_LOBBY_MARKERS,
     _TEAMS_PREJOIN_MARKERS,
     _TEAMS_TERMINAL_MARKERS,
-    _ZOOM_JOINED_MARKERS,
-    _ZOOM_PREJOIN_MARKERS,
-    _ZOOM_PREJOIN_TERMINAL_MARKERS,
     confirm_join,
     emit_direct_url_outcome,
     emit_join_phase,
@@ -141,7 +134,7 @@ _STEALTH_SCRIPT = """
     // msteams:// 等の外部プロトコル起動を抑制。
     // launcher.html は <iframe src="msteams:..."> を HTML 直書きするため
     // パース時点で起動が走る。以下の 4 箇所すべてを塞がないと抜け道になる。
-    const blocked = ['msteams:', 'ms-teams:', 'zoommtg:', 'zoomus:'];
+    const blocked = ['msteams:', 'ms-teams:'];
 
     // 1. iframe.src setter
     const srcDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
@@ -662,8 +655,6 @@ def _make_chrome_user_data_dir() -> str:
             "excluded_schemes": {
                 "msteams": True,
                 "ms-teams": True,
-                "zoommtg": True,
-                "zoomus": True,
             }
         }
     }
@@ -681,11 +672,8 @@ def _chromium_args(avatar_video: Path | None, user_data_dir: str | None = None) 
         "--use-fake-device-for-media-stream",
         "--autoplay-policy=no-user-gesture-required",
     ]
-    if not os.environ.get("PULSE_SINK"):
-        # host: Audio interface を使わない（hijack 防止・並列対応）。
-        # コンテナ内（PULSE_SINK あり）は再生音を PulseAudio null-sink に流して
-        # monitor から取得するため付けない (#556)。
-        args.append("--use-null-audio-device")
+    # Audio interface を使わない（hijack 防止・並列対応）。
+    args.append("--use-null-audio-device")
     if user_data_dir:
         args.append(f"--user-data-dir={user_data_dir}")
     if avatar_video is not None:
@@ -757,12 +745,6 @@ async def _browser_context(*, headless: bool = True, avatar_png: Path | None = N
     _silence_playwright_teardown_noise(asyncio.get_running_loop())
 
     async with _avatar_video(avatar_png) as avatar_video, async_playwright() as pw:
-        launch_kwargs: dict = {}
-        if os.environ.get("PULSE_SINK"):
-            # コンテナ内: Playwright デフォルトの --mute-audio を外し、再生音を
-            # PulseAudio null-sink に流す (#556)。null-sink は実デバイスに繋がらない
-            # ため、外したことで host に音が漏れることはない。
-            launch_kwargs["ignore_default_args"] = ["--mute-audio"]
         try:
             browser = await pw.chromium.launch(
                 headless=headless,
@@ -772,7 +754,6 @@ async def _browser_context(*, headless: bool = True, avatar_png: Path | None = N
                 # host モード: --mute-audio はデフォルトで有効（Playwright のデフォルト引数）。
                 # WebRTC の音声受信・処理は --mute-audio があっても動作する。
                 # ignore_default_args に含めないことでホストのスピーカーに音が出ない。
-                **launch_kwargs,
             )
         except Exception as e:
             # ブラウザ本体（Playwright chromium）未インストール。Playwright 更新で browser revision が変わると
@@ -788,7 +769,7 @@ async def _browser_context(*, headless: bool = True, avatar_png: Path | None = N
             raise
         # storage_state（Playwright 標準の cookie + origin storage の JSON）を渡すと
         # signed-in セッションを注入できる。Google Meet の signed-in join で使う (#1066)。
-        # None（既定）なら従来どおりまっさらな context（Teams/Zoom は無変更）。
+        # None（既定）なら従来どおりまっさらな context（Teams は無変更）。
         context = await browser.new_context(
             user_agent=(
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -802,8 +783,6 @@ async def _browser_context(*, headless: bool = True, avatar_png: Path | None = N
         )
         await context.add_init_script(_STEALTH_SCRIPT)
         for origin in (
-            "https://zoom.us",
-            "https://app.zoom.us",
             "https://teams.microsoft.com",
             "https://teams.live.com",
             "https://meet.google.com",
@@ -861,14 +840,14 @@ async def _safe_leave(leave_fn: Callable[..., Awaitable[None]], page) -> None:
 
 @contextlib.asynccontextmanager
 async def _joined_session(
-    joiner: TeamsSession | ZoomSession | GoogleMeetSession,
+    joiner: TeamsSession | GoogleMeetSession,
     page,
     *,
     on_joined: Callable[[], None] | None = None,
 ) -> AsyncIterator[None]:
     """会議への参加と退出を対で所有する単一の不変則 (#688)。
 
-    全 capture 経路（``TeamsSession.join`` / ``ZoomSession.join`` /
+    全 capture 経路（``TeamsSession.join`` / ``GoogleMeetSession.join`` /
     ``WebRTCBrowserCapture.stream``）はこの context manager を通る。退出が join
     経路ごとに重複・欠落していたために host(WebRTC) 経路が ``_join_page`` 直呼びで
     退出を踏み外し、幽霊参加者を残していた (#688)。所有権を 1 箇所へ集約して
@@ -909,11 +888,13 @@ class TeamsSession:
         self._chat_lock = asyncio.Lock()
 
     PLATFORM = "teams"
+    # 対応するホスト名。desktop の写し（``desktop/src/lib/meeting-url.ts``）と一致させる。
+    HOSTS = ("teams.microsoft.com", "teams.live.com")
 
     @staticmethod
     def matches(url: str) -> bool:
         host = (urlparse(url).hostname or "").lower()
-        return "teams.microsoft.com" in host or "teams.live.com" in host
+        return any(name in host for name in TeamsSession.HOSTS)
 
     @staticmethod
     def name_part(name: str) -> str:
@@ -931,8 +912,7 @@ class TeamsSession:
         light-meetings の 3 段 redirect を経て prejoin に着く。redirect 判断は Teams 側
         （ExperienceLoader と ECS の feature flag）が持つため doggies から制御も観測もできず、
         2026-08 以降 2 段目か v2 で 30 秒 navigation が止まる間欠障害を 5 attempt 踏んでいる。
-        最終到達点の URL を自分で組み立てて直行すれば、その判断ごと飛ばせる。Zoom の
-        ``_to_web_client_url`` が launcher を飛ばしているのと同じ形。
+        最終到達点の URL を自分で組み立てて直行すれば、その判断ごと飛ばせる。
 
         ``coords`` が prejoin 描画の要で、``base64(JSON{meetingUrl, meetingCode, passcode})``。
         ``correlationId`` / ``deeplinkId`` は Teams 側のログ相関用で値の妥当性は要求されない
@@ -1326,299 +1306,6 @@ class TeamsSession:
             return False
 
 
-# Zoom Web Client (app.zoom.us/wc) のチャット入力欄 selector。
-# 現行 Zoom Web のチャット composer は TipTap/ProseMirror の contenteditable div で、
-# aria-label も placeholder も role も持たない（実機 #601 の `_dump_chat_diagnostics`
-# 出力で確認: `div.tiptap.ProseMirror[contenteditable="true"]`）。これを先頭に置き、
-# 旧 Zoom Web 向けの textarea / aria-label 版を fallback として残す（`.first` が DOM 順で
-# 拾う）。Zoom 側の更新で再び外れたときは `_dump_chat_diagnostics` が実 DOM 候補を RunLog
-# に残すので、ログを見て本 selector を更新する。
-_ZOOM_CHAT_COMPOSER_SELECTOR = (
-    'div.ProseMirror[contenteditable="true"], div.tiptap[contenteditable="true"], '
-    'textarea[placeholder*="メッセージ"], textarea[placeholder*="message" i], '
-    'div[contenteditable="true"][aria-label*="chat" i], '
-    'div[contenteditable="true"][aria-label*="メッセージ"]'
-)
-
-
-class ZoomSession:
-    """Zoom Web Client への匿名ゲスト参加 (MeetingJoiner Strategy)。"""
-
-    def __init__(
-        self,
-        url: str,
-        *,
-        display_name: str = _DEFAULT_DISPLAY_NAME,
-        consent_message: str = _CONSENT_MESSAGE,
-        headless: bool = True,
-        avatar_png: Path | None = _DEFAULT_AVATAR,
-    ) -> None:
-        self._url = url
-        self._display_name = display_name
-        self._consent_message = consent_message
-        self._headless = headless
-        self._avatar_png = avatar_png
-        self._page = None  # _join_page() 完了後〜退出までの間だけ有効
-        self._chat_lock = asyncio.Lock()
-
-    PLATFORM = "zoom"
-
-    @staticmethod
-    def matches(url: str) -> bool:
-        host = (urlparse(url).hostname or "").lower()
-        return "zoom.us" in host
-
-    @staticmethod
-    def name_part(name: str) -> str:
-        """参加者名に添える人名。Zoom には Teams のような文字の規則が無いので、そのまま使う (#3665)。"""
-        return name
-
-    @staticmethod
-    async def _controls_frame(page, timeout: float = 15.0):
-        """会議 UI（ミュート/退出/チャット）を含むフレームを返す (#556)。
-
-        新しい Zoom Web Client は会議 UI を ``iframe#webclient`` ではなく
-        ``app.zoom.us/wc/...`` フレーム（多くは main frame）に描画する。URL に
-        ``/wc/`` を含むフレームを探し、見つからなければ main frame を返す。
-        """
-        for _ in range(int(timeout * 2)):
-            for fr in page.frames:
-                if "/wc/" in fr.url:
-                    return fr
-            await asyncio.sleep(0.5)
-        return page.main_frame
-
-    @staticmethod
-    def _to_web_client_url(invite_url: str) -> str:
-        parsed = urlparse(invite_url)
-        m = re.search(r"/(?:j|wc)/(\d+)(?:/join)?", parsed.path)
-        if not m:
-            # 招待 URL を本文に載せない。この例外は run_pre_click → fail_pre_click_exception 経由で
-            # join_failed.detail にそのまま入るため、載せると url= を伏せても detail= に passcode が
-            # 残る（#2237 意思決定 8）。どの URL かは同じ run の listen_start で読める。
-            raise ValueError("Zoom の meeting ID を招待 URL から取得できません（/j/<id> か /wc/<id> の形式が要ります）")
-        meeting_id = m.group(1)
-        pwd = parse_qs(parsed.query).get("pwd", [""])[0]
-        new_query = f"pwd={pwd}" if pwd else ""
-        return f"https://{parsed.hostname}/wc/{meeting_id}/join?{new_query}"
-
-    async def join(
-        self,
-        stop: asyncio.Event,
-        on_joined: Callable[[], None] | None = None,
-    ) -> None:
-        async with _browser_context(headless=self._headless, avatar_png=self._avatar_png) as (_, page):
-            async with _joined_session(self, page, on_joined=on_joined):
-                await stop.wait()
-
-    async def _leave_meeting(self, page) -> None:
-        """Zoom 会議から明示退出する（退出ボタン → 確認ダイアログ）。
-
-        ツールバーは自動で隠れるため可視待ちはせず force クリックする。
-        """
-        log.info("Zoom: leaving meeting…")
-        frame = await self._controls_frame(page)
-        leave_btn = frame.locator('button[aria-label="退出"], button[aria-label="Leave"]').first
-        await leave_btn.click(timeout=3_000, force=True)
-        # 確認ダイアログ（"ミーティングを退出" / "Leave Meeting"）。aria-label が無いことが
-        # 多いので text マッチで拾う。
-        confirm = frame.locator('button:has-text("ミーティングを退出"), button:has-text("Leave Meeting")').last
-        with contextlib.suppress(Exception):
-            await confirm.click(timeout=3_000, force=True)
-        log.info("Zoom: left meeting")
-        runlog = current_runlog()
-        assert runlog is not None  # listen は常に with RunLog(...) 内で動く
-        runlog.event_sync("bot_left", stage="listen", platform="zoom")
-
-    async def _join_page(self, page, on_joined: Callable[[], None] | None = None) -> None:
-        # click 前区間（goto〜Join click）の bare 例外変換は Teams と共通の run_pre_click に
-        # 集約している (#2236, #2231)。click 後の窓（confirm_join 以降）は #894 の担当。
-        await run_pre_click(page, provider="zoom", prejoin_and_click=lambda: self._prejoin_and_click(page))
-        await self._post_click(page, on_joined)
-
-    async def _prejoin_and_click(self, page) -> None:
-        """goto 〜 名前欄 fill 〜 Join click までの click 前区間 (#2236)。
-
-        この区間の失敗はすべて冪等（``_join_page`` の再実行が幽霊 Bot を生まない）。呼び元が
-        例外を ``JoinFailed(phase="pre_click")`` へ正規化する。
-        """
-        web_url = self._to_web_client_url(self._url)
-        log.info("Zoom: navigating to %s", redact_meeting_url(web_url))
-        # goto 失敗は click 前 ＝ pre_click（冪等）。例外はそのまま送出され retry 対象。
-        await page.goto(web_url, wait_until="domcontentloaded", timeout=30_000)
-
-        # prejoin race: ランディング（アプリ/ブラウザ選択）の join_browser と name_input を
-        # 同時に待つ。join_browser が勝てば click してから name_input を待つ。どちらも出
-        # なければ pre_click 失敗（retry 可）。旧コードの 5s 不在ペナルティ（現象#2）が消える。
-        prejoin_started = time.monotonic()
-        won = await _race_markers(page, _ZOOM_PREJOIN_MARKERS, timeout_ms=_PREJOIN_RACE_CEILING_MS)
-        # 勝者・経過時間・決着時点の URL を残す（Teams #2231 と同じ観測点 #2236）。
-        emit_prejoin_race(
-            "zoom",
-            winner=won,
-            elapsed_ms=int((time.monotonic() - prejoin_started) * 1_000),
-            url=page_url(page),
-        )
-        if won is None:
-            raise await fail_prejoin(page, provider="zoom", terminal_markers=_ZOOM_PREJOIN_TERMINAL_MARKERS)
-        if won == "join_browser":
-            await page.locator(_ZOOM_PREJOIN_MARKERS["join_browser"]).first.click()
-            log.info("Zoom: clicked 'Join from browser'")
-
-        # 名前入力フォームを待つ。
-        # app.zoom.us にリダイレクト後も同じ構造のため、visible な text input を広めに取る。
-        name_input = page.locator(_ZOOM_PREJOIN_MARKERS["name_input"]).first
-        await name_input.wait_for(state="visible", timeout=_PREJOIN_RACE_CEILING_MS)
-        await name_input.fill(self._display_name)
-        emit_join_phase("zoom", "prejoin", int((time.monotonic() - prejoin_started) * 1_000))
-
-        join_btn = page.locator('button#joinBtn, button:has-text("参加"), button:has-text("Join")').first
-        await join_btn.wait_for(state="visible", timeout=10_000)
-        await join_btn.click()
-
-    async def _post_click(self, page, on_joined: Callable[[], None] | None) -> None:
-        """Join click 後の区間（会議 UI 確認〜mute〜consent 送信）(#2236)。
-
-        非冪等・try の外に置く理由は ``TeamsSession._post_click`` と同じ（#688 ②, #894）。
-        """
-        # post-click race（現象#1 是正）: 会議 UI フレーム（app.zoom.us/wc）を掴み、mic
-        # marker が勝ったときだけ bot_joined + on_joined を発火する ground truth ゲート。
-        # lobby/terminal は実機確認後に追加 (#664/#630)。
-        frame = await self._controls_frame(page)
-        await confirm_join(
-            frame,
-            provider="zoom",
-            joined_markers=_ZOOM_JOINED_MARKERS,
-            on_joined=on_joined,
-        )
-        log.info("Zoom: joined (marker confirmed)")
-        self._page = page
-        await self._mute_mic(frame)
-        # consent はベストエフォート: 送信できなくても join は継続する。
-        with contextlib.suppress(Exception):
-            await self._send_chat(page, frame, self._consent_message)
-
-    # マイクボタン: 未ミュート時 aria-label="mute my microphone"、ミュート済みは
-    # "unmute my microphone"（UI 言語に関わらず英語 aria-label・実 DOM で確認 #556）。
-    # marker 表 _ZOOM_JOINED_MARKERS["mic"] と同一値（join_lifecycle.py、重複回避のため参照）。
-    _MIC_SELECTOR = _ZOOM_JOINED_MARKERS["mic"]
-
-    async def _mute_mic(self, frame) -> None:
-        """参加後すぐマイクをミュートする (#556)。失敗しても join は続行。
-
-        未ミュート状態（aria-label="mute my microphone"）のときだけ押す。ツールバーは
-        自動で隠れるため force クリックする。
-        """
-        try:
-            runlog = current_runlog()
-            assert runlog is not None  # listen は常に with RunLog(...) 内で動く
-            mic_btn = frame.locator(self._MIC_SELECTOR).first
-            label = (await mic_btn.get_attribute("aria-label", timeout=5_000)) or ""
-            if "unmute" in label.lower():
-                log.info("Zoom: mic already muted")
-                runlog.event_sync("bot_muted", stage="listen", platform="zoom")
-                return
-            await mic_btn.click(timeout=3_000, force=True)
-            log.info("Zoom: muted mic")
-            runlog.event_sync("bot_muted", stage="listen", platform="zoom")
-        except Exception as e:
-            log.warning("Zoom: could not mute mic: %s", e)
-
-    async def post_chat(self, text: str, html: str | None = None) -> None:
-        """Meeting Chat へ任意テキストを投稿する。会議参加中のみ有効。
-
-        Zoom のチャット入力は textarea（plain text 専用）のため ``html`` は使わない。
-        送信に失敗した場合は例外を送出し、呼び出し側（domain の
-        ``_safe_meeting_chat_post``）が soft-fail として ``meeting_chat_post_failed``
-        を RunLog に記録する。
-        """
-        page = self._page
-        if page is None:
-            log.warning("Zoom: post_chat skipped (not in meeting)")
-            return
-        async with self._chat_lock:
-            frame = await self._controls_frame(page)
-            await self._send_chat(page, frame, text)
-
-    async def _send_chat(self, page, frame, text: str) -> None:
-        """Meeting Chat へ 1 メッセージ送信する。
-
-        パネルが既に開いていればトグルは押さない（押すと閉じて送信が落ちるため #597）。
-        Enter は ``page.keyboard`` ではなく composer locator に直接送る。前者は
-        フォーカス中の要素に送るため、パネルが既に開いていてトグルを押さない
-        2 件目以降は composer にフォーカスが当たらず送信が落ちていた (#672, #669)。
-        送信後に composer が空に戻ったかで成否を判定し、未送信なら 1 回リトライする。
-        2 回試みても送れなければ例外を送出する（呼び出し側が soft-fail 処理する）。
-        """
-        from playwright.async_api import TimeoutError as PWTimeout
-
-        last_error: Exception = RuntimeError("Zoom: could not send chat message")
-        for attempt in range(2):
-            try:
-                chat_input = await self._ensure_chat_panel_open(frame)
-                with contextlib.suppress(Exception):
-                    await chat_input.scroll_into_view_if_needed(timeout=2_000)
-                await chat_input.fill(text)
-                # composer を focus してから Enter を送る（#672）。Locator.press は
-                # 対象要素を focus してからキーを発火するため、フォーカス状態に依存しない。
-                await chat_input.press("Enter")
-                if await self._composer_cleared(chat_input):
-                    log.info("Zoom: chat message sent")
-                    return
-                last_error = RuntimeError("composer not cleared after Enter")
-                log.warning("Zoom: send not confirmed (attempt %d/2)", attempt + 1)
-            except PWTimeout as e:
-                last_error = e
-                log.warning("Zoom: send attempt %d/2 failed: %s", attempt + 1, e)
-        # composer を掴めず timeout した場合は、次の実機 run で正しい selector を確定できる
-        # よう実 DOM の手掛かりを残す（診断は best-effort で、元エラーは必ず伝播させる）(#601)。
-        # composer は掴めたが送信確定しなかった（not cleared）ケースは別事象なので採取しない。
-        if isinstance(last_error, PWTimeout):
-            await dump_zoom_chat_diagnostics(page, frame)
-        raise last_error
-
-    @staticmethod
-    async def _ensure_chat_panel_open(frame):
-        """チャット入力欄を可視にして Locator を返す（冪等）。
-
-        ``is_visible()`` の単発判定ではなく ``wait_for`` で再クエリして可視を確認する。
-        既に開いていればトグルを押さない（押すとパネルを閉じて送信が落ちるため #597）。
-        可視にならないときだけチャットボタンを押して開く。
-        """
-        from playwright.async_api import TimeoutError as PWTimeout
-
-        chat_input = frame.locator(_ZOOM_CHAT_COMPOSER_SELECTOR).first
-        try:
-            await chat_input.wait_for(state="visible", timeout=2_000)
-            return chat_input
-        except PWTimeout:
-            pass
-        chat_btn = frame.locator(
-            'button[aria-label="open the chat panel"], button[aria-label*="chat" i], button[aria-label*="チャット"]'
-        ).first
-        await chat_btn.wait_for(state="visible", timeout=5_000)
-        await chat_btn.click()
-        await chat_input.wait_for(state="visible", timeout=5_000)
-        return chat_input
-
-    @staticmethod
-    async def _composer_cleared(chat_input) -> bool:
-        """Enter 後に composer が空に戻ったか（= 送信されたか）を確認する。
-
-        textarea / input は ``value``、contenteditable は ``innerText`` を見る。
-        最大 ~2 秒ポーリングし、空になれば送信成功とみなす。
-        """
-        for _ in range(10):
-            try:
-                content = await chat_input.evaluate("el => (el.value !== undefined ? el.value : el.innerText) || ''")
-            except Exception:
-                return False
-            if not str(content).strip():
-                return True
-            await asyncio.sleep(0.2)
-        return False
-
-
 class GoogleMeetSession:
     """Google Meet への signed-in ゲスト参加 (MeetingJoiner Strategy) (#630, #1066)。
 
@@ -1627,7 +1314,7 @@ class GoogleMeetSession:
     専用 Google アカウントの **storage_state**（Playwright 標準の cookie + origin storage の
     JSON）を注入して signed-in で参加する。storage_state は会議参加のセッションを提供する connector が持ち、
     本体が参加のたびに受け取って一時ファイルに置き、``GOOGLE_MEET_STORAGE_STATE_PATH`` で場所を伝える
-    （host の参加は同じプロセスの環境変数、コンテナは固定パスへの mount。``meeting_session.py``。#3506）。
+    （同じプロセスの環境変数。``meeting_session.py``。#3506）。
     未設定・不在なら**匿名 fallback せず** ``AudioSourceUnavailable``（取得導線付き）で terminal に落とす
     （config ゲート #1066）。
 
@@ -1666,10 +1353,13 @@ class GoogleMeetSession:
     # signed-in ではログインしたアカウントの名前が出て変えられないので、人名を受け付けない (#1066, #3665)。
     name_part = None
 
+    # 対応するホスト名。desktop の写し（``desktop/src/lib/meeting-url.ts``）と一致させる。
+    HOSTS = ("meet.google.com",)
+
     @staticmethod
     def matches(url: str) -> bool:
         host = (urlparse(url).hostname or "").lower()
-        return "meet.google.com" in host
+        return any(name in host for name in GoogleMeetSession.HOSTS)
 
     def _require_signed_in(self) -> None:
         """signed-in セッションの前提（storage_state 実在）を検証する config ゲート (#1066)。
@@ -1708,7 +1398,7 @@ class GoogleMeetSession:
         runlog.event_sync("bot_left", stage="listen", platform="google_meet")
 
     async def _join_page(self, page, on_joined: Callable[[], None] | None = None) -> None:
-        # click 前区間（signed-in 確認〜goto〜Join click）の bare 例外変換は Teams/Zoom と
+        # click 前区間（signed-in 確認〜goto〜Join click）の bare 例外変換は Teams と
         # 共通の run_pre_click に集約している (#2236, #2231)。``_require_signed_in()`` が
         # 投げる ``AudioSourceUnavailable`` は config ゲート由来の terminal（導線付き・retry
         # なし）なので、run_pre_click は他の bare 例外と違いこれを変換せず素通しする
@@ -1767,7 +1457,7 @@ class GoogleMeetSession:
         非冪等・try の外に置く理由は ``TeamsSession._post_click`` と同じ（#688 ②, #894）。
         """
         # post-click race: joined/lobby/terminal を同時 race する ground truth ゲート
-        # （Teams/Zoom と同じ設計 #689/#664）。signed-in でも block されうるため anti_bot 等の
+        # （Teams と同じ設計 #689/#664）。signed-in でも block されうるため anti_bot 等の
         # terminal_markers を用意している。
         await confirm_join(
             page,
@@ -1823,20 +1513,31 @@ class GoogleMeetSession:
         return chat_input
 
 
-def meeting_joiner_class(url: str) -> type[TeamsSession] | type[ZoomSession] | type[GoogleMeetSession] | None:
+#: 対応する会議の参加処理。この組と各クラスの ``HOSTS`` が、対応する会議 URL の唯一の正本。
+MEETING_JOINERS: tuple[type[TeamsSession] | type[GoogleMeetSession], ...] = (TeamsSession, GoogleMeetSession)
+
+
+def meeting_joiner_class(url: str) -> type[TeamsSession] | type[GoogleMeetSession] | None:
     """URL から MeetingJoiner Strategy のクラスを選ぶ。対応外の URL なら None。
 
-    参加処理を作る ``resolve_meeting_joiner`` と、参加者名を決める ``bot_name`` が同じ判定を使う (#3665)。
+    参加処理を作る ``resolve_meeting_joiner`` と、参加者名を決める ``bot_name``、``shepherd join`` の入口の検査
+    （``listen.run_listen``）が同じ判定を使う (#3665)。
     """
-    for cls in (TeamsSession, ZoomSession, GoogleMeetSession):
+    for cls in MEETING_JOINERS:
         if cls.matches(url):
             return cls
     return None
 
 
+def unsupported_meeting_url_message() -> str:
+    """対応していない会議 URL を断る文言。URL は含めない（パスコードを出さないため）。"""
+    hosts = " / ".join(host for cls in MEETING_JOINERS for host in cls.HOSTS)
+    return f"サポートされていない会議 URL です（対応: {hosts}）"
+
+
 def resolve_meeting_joiner(
     url: str, *, headless: bool = True, display_name: str = _DEFAULT_DISPLAY_NAME
-) -> TeamsSession | ZoomSession | GoogleMeetSession:
+) -> TeamsSession | GoogleMeetSession:
     """URL から MeetingJoiner Strategy を選択する。
 
     ``display_name`` は参加者一覧に出す名前（#3665。呼び元が ``bot_name`` で決めたもの）。Google Meet は
@@ -1847,10 +1548,7 @@ def resolve_meeting_joiner(
         return GoogleMeetSession(url, headless=headless)
     if cls is not None:
         return cls(url, headless=headless, display_name=display_name)
-    raise ValueError(
-        f"サポートされていない会議 URL です: {url}\n"
-        "対応: teams.microsoft.com / teams.live.com / zoom.us / meet.google.com"
-    )
+    raise ValueError(unsupported_meeting_url_message())
 
 
 # ---------------------------------------------------------------------------
@@ -1863,7 +1561,6 @@ class WebRTCBrowserCapture:
 
     macOS dev 環境向け。WebRTC init_script をブラウザ context と共有する必要があるため、
     MeetingJoiner と AudioCapture を分離できない技術的な例外。
-    PulseAudioCapture + MeetingJoiner の分離モデルと使い分ける。
     """
 
     def __init__(
@@ -1878,7 +1575,7 @@ class WebRTCBrowserCapture:
         self._headless = headless
         self._avatar_png = avatar_png
         self._display_name = display_name  # 参加処理へそのまま渡す（#3665）
-        self._joiner: TeamsSession | ZoomSession | GoogleMeetSession | None = None  # stream() 実行中のみ有効
+        self._joiner: TeamsSession | GoogleMeetSession | None = None  # stream() 実行中のみ有効
 
     async def post_chat(self, text: str, html: str | None = None) -> None:
         """Meeting Chat へ任意テキストを投稿する。stream() で参加中のみ有効、それ以外は no-op。"""
@@ -1901,7 +1598,7 @@ class WebRTCBrowserCapture:
         joiner = resolve_meeting_joiner(self._url, display_name=self._display_name)
         # Google Meet の signed-in join は storage_state を context へ注入する必要がある (#1066)。
         # WebRTC hook を積む本経路が全 provider の context を開くため、joiner が持つ
-        # storage_state をここで拾って渡す（Teams/Zoom は属性を持たず None ＝ 従来どおり）。
+        # storage_state をここで拾って渡す（Teams は属性を持たず None ＝ 従来どおり）。
         storage_state = getattr(joiner, "_storage_state", None)
 
         def _on_started(started_at: float) -> None:

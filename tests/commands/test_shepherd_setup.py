@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -81,13 +82,13 @@ class TestRunAssetsPartialFailure:
     def test_one_failure_does_not_stop_remaining_assets(self):
         """AC-4: 1 アセットの失敗が残りのアセット取得を止めない。"""
         events: list = []
-        failing = _fake_asset("faster-whisper:kotoba-v2", ready=False, fetch_raises=RuntimeError("network down"))
+        failing = _fake_asset("gguf:qwen3-asr-0.6b", ready=False, fetch_raises=RuntimeError("network down"))
         healthy = _fake_asset("chromium", ready=False)
 
         succeeded, failed = _run_assets([failing, healthy], events.append)
 
         assert succeeded == ["chromium"]
-        assert failed == ["faster-whisper:kotoba-v2"]
+        assert failed == ["gguf:qwen3-asr-0.6b"]
         failed_events = [e for e in events if isinstance(e, AssetDownloadFailed)]
         assert len(failed_events) == 1
         assert failed_events[0].error == "network down"
@@ -102,8 +103,8 @@ class TestRunAssetsPartialFailure:
         """#1633-AC-2: is_ready() の例外がプロセスを殺さず、当該アセットの失敗として畳まれる。"""
         events: list = []
         broken = _Asset(
-            name="faster-whisper:kotoba-v2",
-            is_ready=Mock(side_effect=ModuleNotFoundError("No module named 'huggingface_hub'")),
+            name="gguf:qwen3-asr-0.6b",
+            is_ready=Mock(side_effect=ModuleNotFoundError("No module named 'playwright'")),
             fetch=Mock(),
         )
         healthy = _fake_asset("chromium", ready=False)
@@ -111,15 +112,15 @@ class TestRunAssetsPartialFailure:
         succeeded, failed = _run_assets([broken, healthy], events.append)
 
         assert succeeded == ["chromium"]
-        assert failed == ["faster-whisper:kotoba-v2"]
+        assert failed == ["gguf:qwen3-asr-0.6b"]
         broken.fetch.assert_not_called()
         # is_ready 例外は downloading を経ず queued → failed に落ちる
-        assert [type(e) for e in events if e.asset == "faster-whisper:kotoba-v2"] == [
+        assert [type(e) for e in events if e.asset == "gguf:qwen3-asr-0.6b"] == [
             AssetQueued,
             AssetDownloadFailed,
         ]
         failed_event = next(e for e in events if isinstance(e, AssetDownloadFailed))
-        assert failed_event.error == "No module named 'huggingface_hub'"
+        assert failed_event.error == "No module named 'playwright'"
 
 
 class TestRunSetupJsonOutput:
@@ -195,8 +196,8 @@ class TestRunSetupJsonOutput:
         """#1633-AC-2: is_ready() の例外でも setup_completed が出て進捗が終端に達する。"""
         out = io.StringIO()
         broken = _Asset(
-            name="faster-whisper:kotoba-v2",
-            is_ready=Mock(side_effect=ModuleNotFoundError("No module named 'huggingface_hub'")),
+            name="gguf:qwen3-asr-0.6b",
+            is_ready=Mock(side_effect=ModuleNotFoundError("No module named 'playwright'")),
             fetch=Mock(),
         )
         monkeypatch.setattr(shepherd_setup_mod.sys, "stdout", out)
@@ -212,7 +213,7 @@ class TestRunSetupJsonOutput:
             "asset_download_failed",
             "setup_completed",
         ]
-        assert lines[-1]["payload"] == {"succeeded": [], "failed": ["faster-whisper:kotoba-v2"]}
+        assert lines[-1]["payload"] == {"succeeded": [], "failed": ["gguf:qwen3-asr-0.6b"]}
 
 
 class TestEnvelopeShape:
@@ -244,21 +245,27 @@ class TestEnvelopeShape:
 class TestRuntimeGatedAssets:
     """#1636: 配布 sidecar に同梱されない runtime のアセットは候補に載せない。"""
 
+    @staticmethod
+    def _platform_assets() -> list[str]:
+        return ["whisper.cpp:bin"] if sys.platform == "win32" else []
+
     def test_assets_absent_without_runtime(self):
-        """#1636-AC-1: faster-whisper / playwright 非導入環境では候補にすら出さない。 # [LOGIC]"""
+        """#1636-AC-1: playwright 非導入環境では chromium を候補にすら出さない。 # [LOGIC]
+
+        文字起こしのモデル（既定は gguf の Qwen3-ASR）は runtime 非依存（httpx は core 同梱）なので残る。
+        """
         with patch.object(shepherd_setup_mod, "_runtime_available", return_value=False):
             names = [a.name for a in shepherd_setup_mod._build_assets()]
-        assert "faster-whisper:kotoba-v2" not in names
-        assert "chromium" not in names
-        # 文字起こしのモデル（既定は gguf の Qwen3-ASR）は runtime 非依存（httpx は core 同梱）なので残る
-        assert "gguf:qwen3-asr-0.6b" in names
+        assert names == ["gguf:qwen3-asr-0.6b", *self._platform_assets()]
 
     def test_assets_present_with_runtime(self):
-        """#1636-AC-2: extras 導入済み環境では従来どおり候補に含まれる。 # [LOGIC]"""
+        """#1636-AC-2 / #47 AC-5: extras 導入済み環境の候補は、文字起こしのモデルと chromium だけ。 # [LOGIC]
+
+        Windows は whisper.cpp の実行ファイルも加わる。
+        """
         with patch.object(shepherd_setup_mod, "_runtime_available", return_value=True):
             names = [a.name for a in shepherd_setup_mod._build_assets()]
-        assert "faster-whisper:kotoba-v2" in names
-        assert "chromium" in names
+        assert names == ["gguf:qwen3-asr-0.6b", *self._platform_assets(), "chromium"]
 
     def test_runtime_available_reflects_find_spec(self):
         assert shepherd_setup_mod._runtime_available("json") is True

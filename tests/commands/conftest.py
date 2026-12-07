@@ -51,38 +51,6 @@ def read_runlog_events(runlog_dir: Path) -> list[dict]:
     ]
 
 
-FAKE_JOIN_SESSION_TS = "20260101-120000"
-
-
-def patch_fake_container_join(
-    monkeypatch, project: Path, script: str = "true", *, session_ts: str = FAKE_JOIN_SESSION_TS
-) -> Path:
-    """``container.run_container_join`` の docker を ``sh -c script`` の偽コンテナに差し替え、session_ts を固定する。
-
-    host の broker・送り手・会議後の処理は本物のまま通る（#3452）。戻り値は会議の session ディレクトリで、
-    会議の前に文字起こしや録音の種を置ける（空でない文字起こしは host が入室の観測に数える。host は
-    コンテナの終了後にも 1 度だけ入室を見るので、偽コンテナはすぐ終わってよい）。
-    """
-    from datetime import datetime
-
-    from doggies.commands.shepherd import container
-
-    fixed = datetime.strptime(session_ts, "%Y%m%d-%H%M%S")
-
-    class _FixedNow(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return fixed
-
-    monkeypatch.setattr(container, "datetime", _FixedNow)
-    monkeypatch.setattr(container, "_ensure_docker", lambda image: None)
-    monkeypatch.setattr("doggies.services.speech_analyzer.find_binary", lambda: None)
-    monkeypatch.setattr(container, "_docker_command", lambda *_a, **_k: ["sh", "-c", script])
-    session_dir = project / ".doggies" / "sessions" / session_ts
-    session_dir.mkdir(parents=True, exist_ok=True)
-    return session_dir
-
-
 @pytest.fixture
 def confined_home_with_orphan(tmp_path, monkeypatch):
     """confined 子プロセスの再現環境（#1565）。
@@ -162,8 +130,7 @@ def squash(text: str) -> str:
 def write_worker_runlog(project: Path, session_ts: str, costs: list[float | None]) -> str:
     """confined worker が自分の RunLog に書く形（``listen_worker_start`` + ``turn_metrics``）を再現する。
 
-    listen broker（``test_shepherd_listen_worker.py``）と Zoom join broker
-    （``test_shepherd_container.py``）が同じ費用集計（#1966 / #2202）を検証するため共有する。
+    listen broker（``test_shepherd_listen_worker.py``）などが同じ費用集計（#1966 / #2202）を検証するため共有する。
     """
     from doggies.services.runlog import RunLog
 
@@ -180,9 +147,8 @@ def write_worker_runlog(project: Path, session_ts: str, costs: list[float | None
 class FakeConfinedWorker:
     """``confinement.ConfinedWorker`` のテストダブル（astop / kill / wait の呼び出し順を記録）。
 
-    listen broker（``test_shepherd_listen_worker.py``）と join broker
-    （``test_shepherd_container.py``）が同じ停止規律（``astop`` → ``wait``、2 回目シグナルでのみ
-    ``kill``）を検証するため共有する（#1438/#1439）。
+    listen broker（``test_shepherd_listen_worker.py``）などが同じ停止規律（``astop`` → ``wait``、2 回目シグナルで
+    のみ ``kill``）を検証するため共有する（#1438/#1439）。
 
     ``exit_code`` は ``wait()`` が返す値（既定 0 = graceful stop）。非 0 を返させると、親が
     worker の失敗を観測できているかを検証できる（#1565）。
@@ -222,7 +188,7 @@ class ScriptedBackend:
     """``resolve_backend`` スタブ（async context manager + turn）。turn ごとに scripted 応答を返す。
 
     post-meeting の one-shot stage を回す 2 モジュール（``test_shepherd.py`` の retry / repair 単体と
-    ``test_shepherd_container.py`` の子プロセス end-to-end）が同じ形を必要とするため、ここへ集約する
+    ``test_shepherd_post_meeting_minutes.py`` の子プロセス end-to-end）が同じ形を必要とするため、ここへ集約する
     （#1700。sibling の test モジュールから import すると collection 順の副作用を持ち込む）。
     """
 
