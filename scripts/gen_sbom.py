@@ -66,15 +66,6 @@ SUPPLIER: dict[str, Any] = {"name": "Stellar AIz", "url": ["https://www.stellar-
 #: ``kind`` は読み取り方（``py-const`` = Python の定数、``regex`` = 任意テキスト）。
 NON_LOCKFILE_PINS: tuple[dict[str, Any], ...] = (
     {
-        "name": "whisper.cpp",
-        "kind": "py-const",
-        "file": "src/doggies/models/whisper.py",
-        "const": "WHISPER_CPP_TAG",
-        "purl": "pkg:github/ggml-org/whisper.cpp@{version}",
-        "licenses": ["MIT"],
-        "note": "Windows の STT 実行系。shepherd setup が公式リリース zip を展開する（#1478）",
-    },
-    {
         "name": "PortableGit",
         "kind": "regex",
         "file": ".github/workflows/desktop-release.yml",

@@ -327,8 +327,8 @@ _POST = frozenset({Purpose.POST_MEETING})
 _JA_EN = frozenset({"ja", "en"})
 
 #: 並びが順位。OS 内蔵の認識（doggies-speech）を先に試し、空・失敗なら Qwen3-ASR（#1557、#3172）。
-#: whisper-cli × Whisper 系のモデルの行は #3176 で外した（whisper.cpp の取得と ``MODELS`` の宣言は、
-#: 依存の整理で外すまで残る。#3185）。
+#: whisper-cli × Whisper 系のモデルの行は #3176 で外した（Windows の whisper.cpp の取得も外した。
+#: ``MODELS`` の ggml の宣言は、依存の整理で外すまで残る。#3185）。
 #: ``scripts/gen_sbom.py`` が行の先頭 2 つの位置引数（実行基盤・モデル）を定数として ast で読むので、
 #: 位置引数のまま書く。
 RECOGNIZERS: tuple[Recognizer, ...] = (

@@ -106,15 +106,14 @@ def test_project_file_diagnostics_reads_desktop_image_outcomes(tmp_path: Path) -
 
 
 class TestSttProbe:
-    def test_default_reports_japanese_model_key_without_requiring_large(self):
-        from doggies.models.settings import Settings
-
-        with patch.object(Settings, "load_user", return_value=Settings()):
-            result = doctor_env._probe_stt("ja")
+    def test_reports_post_meeting_models_without_whisper_cpp(self):
+        """会議後の文字起こしのモデルだけを出し、whisper.cpp の実行ファイルと ggml モデルは見ない。 # [LOGIC]"""
+        result = doctor_env._probe_stt("ja")
         assert result["language"] == "ja"
-        assert result["model"]["key"] == "kotoba-v2"
-        assert result["model"]["name"] == "ggml-kotoba-whisper-v2.0-q5_0.bin"
-        assert "large-v3-turbo" not in json.dumps(result)
+        assert list(result["models"]) == ["qwen3-asr-0.6b"]
+        assert result["models"]["qwen3-asr-0.6b"]["name"] == "Qwen3-ASR-0.6B-Q5_K_M.gguf"
+        dumped = json.dumps(result)
+        assert "whisper-cli" not in dumped and "kotoba" not in dumped
 
 
 class TestOfficeProbe:
@@ -343,10 +342,7 @@ class TestSpinePrediction:
                 "persistent_launch": launch,
                 "one_shot_run": one_shot,
             },
-            "stt": {
-                "binaries": {"whisper-stream": {"found": mic}},
-                "model": {"state": "ready" if mic else "missing"},
-            },
+            "stt": {"models": {"qwen3-asr-0.6b": {"state": "ready" if mic else "missing"}}},
             "audio": {"local_recording": True},
             "llm": {"auth_ok": auth},
         }

@@ -35,22 +35,10 @@ def whisper_bin_dir() -> Path:
     """doggies が展開する whisper.cpp 実行ファイルの置き場（``model_dir`` と同じ親の下）。
 
     macOS / Linux では whisper.cpp はパッケージマネージャ（brew）で入るため、ここは
-    通常空のままで PATH 側が使われる。Windows には同等の導線が無いので
-    ``doggies shepherd setup`` が公式リリース zip をここへ展開する（#1478）。
+    通常空のままで PATH 側が使われる。以前は Windows で ``doggies shepherd setup`` が公式リリース zip を
+    ここへ展開していた（#1478）。文字起こしが whisper.cpp を使わなくなったので、いまは取らない。
     """
     return model_dir().parent / "bin"
-
-
-# Windows 用 whisper.cpp 実行ファイルの取得元（#1478）。ggml モデルと同じく runtime DL
-# なので、リリース版を pin して SHA256 で検証する（配布物の差し替えを黙って受け入れない）。
-# 1 つの zip に whisper-cli.exe（システム音声経路）と whisper-stream.exe + SDL2.dll
-# （マイク経路）の両方が入るため、Windows の STT 実行系はこれ 1 本で揃う。
-WHISPER_CPP_TAG = "v1.9.1"
-WHISPER_CPP_WINDOWS_ASSET = "whisper-bin-x64.zip"
-WHISPER_CPP_WINDOWS_URL = (
-    f"https://github.com/ggml-org/whisper.cpp/releases/download/{WHISPER_CPP_TAG}/{WHISPER_CPP_WINDOWS_ASSET}"
-)
-WHISPER_CPP_WINDOWS_SHA256 = "7d8be46ecd31828e1eb7a2ecdd0d6b314feafd82163038ab6092594b0a063539"
 
 
 @dataclass

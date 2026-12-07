@@ -13,11 +13,9 @@ from doggies.services.transcription_rules import clean_line
 from doggies.services.whisper import (
     _require_model,
     dedup_within_line,
-    find_whisper_binary,
     is_noise,
     require_whisper_binary,
     terminate_stream_process,
-    whisper_setup_hint,
 )
 
 
@@ -59,8 +57,8 @@ def is_available() -> bool:
 
     バイナリの実体は platform ごとに別（macOS: ScreenCaptureKit の Swift ビルド /
     Windows: WASAPI loopback の Rust ビルド）だが、``systap_binary_path`` が吸収するので
-    ここでは「実体があるか」と「OS が下限を満たすか」だけを見る。Windows は whisper-cli を
-    PATH から自力で探さず Python 側が渡す設計なので、その実体の有無もここで確認する（#1478）。
+    ここでは「実体があるか」と「OS が下限を満たすか」だけを見る。録音は whisper-cli を使わないので、
+    Windows でも whisper-cli の有無は見ない（以前は見ていた。#1478）。
     """
     if not binary_path().exists():
         return False
@@ -68,7 +66,7 @@ def is_available() -> bool:
     if system == "Darwin":
         return _macos_supported()
     if system == "Windows":
-        return find_whisper_binary("whisper-cli") is not None and _windows_supported()
+        return _windows_supported()
     return False
 
 
@@ -76,16 +74,11 @@ def unavailable_hint() -> str:
     """``is_available()`` が False のときに表示する、この platform での前提条件。
 
     ユーザーが次に何をすればよいかは platform で全く違う（macOS: ``make systap`` /
-    Windows: バイナリ欠落なら配布ビルド利用等、whisper-cli 欠落なら ``doggies shepherd
-    setup``）ので、呼び出し側で分岐させず文言をここに閉じる。
+    Windows: バイナリ欠落なら配布ビルド利用等）ので、呼び出し側で分岐させず文言をここに閉じる。
 
-    Windows は ``is_available()`` と同じ判定順序（バイナリ → whisper-cli → OS ビルド）で
-    最初に失敗した条件だけを案内する。そうしないと、systap バイナリが欠落しているだけなのに
-    「whisper.cpp を取得してください」という**既に満たされていて効かない**導線を返し、
-    真因の特定を遠回りさせてしまう（#1936。#1807 の brew 誤誘導と同クラス）。whisper.cpp 側の
-    導線（``doggies shepherd setup``）とは原因の在処が別で setup の管轄外なので、systap
-    バイナリ自体は README.md 既存の導線（配布ビルド同梱 / vendor 配置 / 開発機は
-    ``make systap-windows``）を案内する。
+    Windows は ``is_available()`` と同じ判定順序（バイナリ → OS ビルド）で最初に失敗した条件だけを
+    案内する（#1936）。systap バイナリは README.md 既存の導線（配布ビルド同梱 / vendor 配置 /
+    開発機は ``make systap-windows``）を案内する。
     """
     system = platform.system()
     if system == "Darwin":
@@ -96,9 +89,7 @@ def unavailable_hint() -> str:
                 "doggies-systap.exe not found — "
                 "配布ビルドを使うか vendor/ に配置するか、開発機では make systap-windows でビルドしてください"
             )
-        if find_whisper_binary("whisper-cli") is None:
-            return f"Windows 10 1703+ x64 and whisper.cpp required — {whisper_setup_hint()}"
-        return "Windows 10 1703+ x64 required (systap binary and STT runtime are already present)"
+        return "Windows 10 1703+ x64 required (systap binary is already present)"
     return f"{system} is not supported"
 
 
