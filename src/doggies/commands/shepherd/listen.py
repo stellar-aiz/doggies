@@ -272,7 +272,7 @@ def run_listen(
             else:
                 # 音声を一度も取得できず terminal 失敗（#929）。events に audio_source_unavailable(error) 等が既出。
                 # summary.status を "completed" に化けさせず "failed" にし、exit も非0 で失敗を外形化する。
-                # error には STT engine 死等の stderr 由来の具体的な真因が乗り得る（#1267。events.jsonl を
+                # error には参加の失敗の詳細など具体的な真因が乗り得る（#1267。events.jsonl を
                 # 遡らなくても summary.json だけで真因が分かるようにする）。
                 runlog.event_sync(
                     "listen_failed", stage="listen", level="error", reason="audio_never_ready", error=audio_failure
