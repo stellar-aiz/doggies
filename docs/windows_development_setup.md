@@ -285,7 +285,7 @@ make install-windows
 - preflightと、既存scriptによるsystapの構築・`vendor/doggies-systap`への配置・hash照合。
 - `doggies-shim.exe`のRust release build。出力は`rust/doggies-shim/target/release/doggies-shim.exe`で、`vendor/doggies-shim`へのcopyは行わない。
 - Git hooks（pre-commit / pre-push）の導入（`make install-hooks`、#3046）。
-- `uv sync --extra browser --extra faster-whisper --extra dev`によるproject環境の同期と、editableなuv tool環境へのdoggies導入。
+- `uv sync --extra browser --extra dev`によるproject環境の同期と、editableなuv tool環境へのdoggies導入。
 - doggiesのversionとsystap解決の確認。project／uv tool両runtimeでdoggies origin、repo root、Python runtime prefix、pypdfium2 import/version、今回のcloneのshim launcher解決を確認する。
 
 `rhodopsin.exe`と`.target`（office shim）はinstall scriptでは生成しない。launcherを利用可能なHuskyのhost起動処理が既存の生成経路で用意する。

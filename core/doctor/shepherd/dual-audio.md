@@ -3,7 +3,7 @@
 - 会議中は録音だけで、文字起こしは会議後に録音全体から行う（#3185）。会議中に転写・助言が出ないのは故障ではない。
   会議中の文字起こしの設定 `whisper.realtime_transcription` と、Google Meet のセッションの置き場 `env.GOOGLE_MEET_STORAGE_STATE_PATH`（#3506。`shepherd/join.md`）は撤去した。利用者の設定ファイルに値が残っていると、
   効かせずに RunLog `settings_ignored{keys}`（`keys` は無視した設定の名前の一覧。値は残さない）を run ごとに 1 回残す。
-  listen と host の join は `stage="listen"`、コンテナの join は host の join の RunLog に `stage="join"`。
+  `stage="listen"` で残る。
   設定ファイルは書き換えない（利用者が別の設定を保存したときに消える）。`settings_ignored` があっても録音には影響しない。
 - listen は `onsite.wav` / `remote.wav` を残し、session の `manifest.json` の `sources`（音源名ごとの
   `started_at` / `ended_at` / `frames` / `incomplete`）とともに確認する。manifest より前の録音は、同じ中身を
@@ -35,9 +35,6 @@
   で、チャンクが来ない idle（`audio_input_status` が途絶える）とは別。listen の音源は 1 秒ごとに 1 フレームを
   見るのに対し、meeting は 1 秒の窓の全チャンクを見る。窓は**到着時刻**で切るので、`audio_hook_error` /
   `audio_hook_recovered` の直後（溜まった分をまとめて届けた直後）は元の音声の時刻とずれる。
-  コンテナ参加では録音側の JSONL `audio_input_status` だけを host が転送し、host の RunLog に
-  `stage=join` で残す（#3287）。元の計測はコンテナ側の `stage=listen`。両者の欠落を比べて
-  計測と転送を切り分ける。JSONL でない行や不正な音声状態は警告して破棄する。
   実際に録音に音が入ったかは `audio.wav` の振幅と突き合わせる（`audio_input_status` は保存より前の観測）。
 - listen の音源 1 つが取れなくなると、RunLog `audio_recording_incomplete` に `reason`
   （systap の `[systap] error: …` 行、無ければ例外の型と文言）と `at_startup`
