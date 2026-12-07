@@ -238,7 +238,10 @@ export type DobermanDataPatrolResult = {
   /** MAINTENANCE.md が拒否されたら、移動もタグも目次もしていない（tag.outcome は maintenance_rejected、#3393）。 */
   maintenance?: DobermanSniffMaintenance
   /** 直置きのファイルをしまう段（#3501）。画面は layout が maintenance のときだけ出す。 */
-  bury?: DobermanSniffMoveReport
+  bury?: DobermanSniffMoveReport & {
+    cached_explanations?: number
+    judge?: { failed: number; unprocessed?: number }
+  }
   tag: {
     outcome: 'processed' | 'limit_zero' | 'nothing_to_do' | 'data_dir_missing' | 'definition_rejected' | 'maintenance_rejected'
     /** LLM に聞いた回数（ファイル 1 件ごとと、フォルダごと）。 */
@@ -246,6 +249,8 @@ export type DobermanDataPatrolResult = {
     /** 書いた TAG.md の数。 */
     written: number
     failed: number
+    halted?: 'provider_rate_limited'
+    unprocessed?: number
     /** タグを作る・直すフォルダ、案件の項目が欠けているフォルダ、まだ調べていないデータの合計。 */
     remaining: number
     /** 以前のメタデータから行を作った（LLM なし）データの数。 */
