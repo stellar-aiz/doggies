@@ -20,7 +20,7 @@
   収音が例外なく終わり欠けも無いときだけ `ended_at`（最後に音声が届いた時刻。議事録の所要時間になる）を残す（#3237）。
   停止時に `audio_capture_finished{source=join, started_at, ended_at, incomplete, failed, ended_at_omitted, saved, error}`
   が 1 回出る。`ended_at` は manifest に書いた値。`ended_at_omitted` は書かなかった理由で、`failed`（収音が例外で
-  終わった）/ `incomplete`（欠けがある。WebRTC は `audio_recording_incomplete`、PulseAudio は `audio_chunk_dropped`
+  終わった）/ `incomplete`（欠けがある。WebRTC の `audio_recording_incomplete` と `audio_chunk_dropped`
   を見る）/ `no_audio`（音声が 1 度も届かなかった）、書いたときは null。`saved: false` は manifest を書けなかった
   （`error` に理由）。level は書いて保存できたときだけ `info`、それ以外は `warn`。プロセスごと落ちた録音ではこの
   イベントも `sources` も残らない（所要時間の理由は `no_sources`）。

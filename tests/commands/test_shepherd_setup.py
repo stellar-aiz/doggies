@@ -104,7 +104,7 @@ class TestRunAssetsPartialFailure:
         events: list = []
         broken = _Asset(
             name="gguf:qwen3-asr-0.6b",
-            is_ready=Mock(side_effect=ModuleNotFoundError("No module named 'huggingface_hub'")),
+            is_ready=Mock(side_effect=ModuleNotFoundError("No module named 'playwright'")),
             fetch=Mock(),
         )
         healthy = _fake_asset("chromium", ready=False)
@@ -120,7 +120,7 @@ class TestRunAssetsPartialFailure:
             AssetDownloadFailed,
         ]
         failed_event = next(e for e in events if isinstance(e, AssetDownloadFailed))
-        assert failed_event.error == "No module named 'huggingface_hub'"
+        assert failed_event.error == "No module named 'playwright'"
 
 
 class TestRunSetupJsonOutput:
@@ -197,7 +197,7 @@ class TestRunSetupJsonOutput:
         out = io.StringIO()
         broken = _Asset(
             name="gguf:qwen3-asr-0.6b",
-            is_ready=Mock(side_effect=ModuleNotFoundError("No module named 'huggingface_hub'")),
+            is_ready=Mock(side_effect=ModuleNotFoundError("No module named 'playwright'")),
             fetch=Mock(),
         )
         monkeypatch.setattr(shepherd_setup_mod.sys, "stdout", out)

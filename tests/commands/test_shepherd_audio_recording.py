@@ -138,7 +138,7 @@ _SECOND = 48_000 * 4  # Float32 48 kHz mono の 1 秒
 
 
 class _JoinCapture:
-    """join の収音（WebRTC / PulseAudio）を模す。音声を 3 秒流し、開始・終了の時刻と欠けの有無を持つ。"""
+    """join の収音（WebRTC）を模す。音声を 3 秒流し、開始・終了の時刻と欠けの有無を持つ。"""
 
     def __init__(self, *, incomplete: bool = False, fail: bool = False, audio: bool = True) -> None:
         self._incomplete, self._fail, self._audio = incomplete, fail, audio

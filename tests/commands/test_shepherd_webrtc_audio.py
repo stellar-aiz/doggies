@@ -727,7 +727,7 @@ def test_flush_reports_error_text_and_seconds(tmp_path):
 
 
 def test_flush_marks_dropped_audio_incomplete(tmp_path):
-    """送り切れても会議中に捨てた分があれば不完全（PulseAudio の _DropTracker と同じ扱い）。 # [LOGIC]"""
+    """送り切れても会議中に捨てた分があれば不完全。 # [LOGIC]"""
     page = _Page(_Frame({"last_error": None, "unsent_seconds": 0, "dropped_seconds": 10}))
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
         assert asyncio.run(b._flush_webrtc_audio(page)) is False

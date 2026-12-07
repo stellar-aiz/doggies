@@ -129,7 +129,7 @@ def claim_jsonl_stdout() -> TextIO:
 
     fd 1 を複製して wire 用に退避し、fd 1 自体は stderr に付け替える。以降の print /
     rich console / logging はすべて stderr へ流れ、desktop が読む JSONL ストリームを
-    汚染しない（``claim_stdio_bridge`` の PCM チャンネルと同じ手口、#556）。
+    汚染しない（#1045）。
     """
     wire_fd = os.dup(1)
     os.dup2(2, 1)

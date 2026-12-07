@@ -306,7 +306,7 @@ class BotJoinFailed:
 class AudioCaptureStarted:
     """音声キャプチャが開始した（最初のチャンク到着）。"""
 
-    source: str  # "systap-native" / "systap-whisper" / "pulseaudio" / "webrtc"
+    source: str  # "systap-native" / "systap-whisper" / "webrtc"
 
 
 AudioInputState = Literal["active", "silent", "failed"]
