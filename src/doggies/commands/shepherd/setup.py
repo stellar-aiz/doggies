@@ -18,14 +18,16 @@ Union とは別。setup は listen/join のイベントパイプラインと無�
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
 
 from rich.console import Console
 
@@ -40,7 +42,10 @@ from doggies.domain.shepherd.events import (
     SetupEvent,
 )
 from doggies.models import transcription
-from doggies.models.transcription import MODELS, ModelState, Purpose, model_dir, model_state
+from doggies.models.transcription import MODELS, Model, ModelState, Purpose, model_dir, model_state
+
+if TYPE_CHECKING:
+    from doggies.services.runlog import RunLog
 
 # JSONL envelope の wire 契約バージョン（#948）。envelope 形状を変える際に上げる。
 PROTOCOL_VERSION = 1
@@ -108,12 +113,13 @@ def _configure_json_stdio_utf8() -> None:
             reconfigure(encoding="utf-8")
 
 
-def _echo(event: SetupEvent, console: Console) -> None:
+def _echo(event: SetupEvent, console: Console, *, from_pack: bool = False) -> None:
     """人間向け rich 出力（``--json`` 未指定時は stdout、指定時は stderr）。"""
     if isinstance(event, AssetQueued):
         return  # 開始前の内部状態。人間向け表示では冗長なので出さない。
     if isinstance(event, AssetDownloadStarted):
-        console.print(f"  {event.asset} をダウンロード中...")
+        verb = "ファイルから写しています" if from_pack else "ダウンロード中"
+        console.print(f"  {event.asset} を{verb}...")
     elif isinstance(event, AssetDownloadCompleted):
         console.print(rf"  [green]\[ok][/] {event.asset}")
     elif isinstance(event, AssetDownloadFailed):
@@ -177,20 +183,67 @@ def is_stt_model_asset(name: str) -> bool:
     return name.startswith(STT_MODEL_ASSET_PREFIXES)
 
 
-def model_asset(key: str) -> _Asset:
+def model_asset(key: str, pack: Path | None = None) -> _Asset:
     """文字起こしのモデル 1 本のアセット。名前は ``{形式}:{キー}``（#3172）。
 
-    ``deps ensure --model`` が設定を書く前に取得するのにも使う（#2993）。
+    ``deps ensure --model`` が設定を書く前に取得するのにも使う（#2993）。``pack`` を渡すと、取得元だけが
+    ダウンロードから依存パックのファイル（:func:`_copy_from_pack`）に替わる。名前・置き場・判定は同じ（#55）。
     """
     model = MODELS[key]
     path = model_dir() / model.file
+
+    def fetch() -> None:
+        if pack is None:
+            _download_file(model.url, path, sha256=model.sha256)
+        else:
+            _copy_from_pack(pack_model_path(pack, key), path, model)
+
     return _Asset(
         name=f"{model.format}:{key}",
         # 存在だけでなくサイズ一致を要求する（中断した DL の残骸を取得済みと
         # 誤判定して取り直さない穴を塞ぐ。#1755）。
         is_ready=lambda: model_state(model, path) is ModelState.READY,
-        fetch=lambda: _download_file(model.url, path, sha256=model.sha256),
+        fetch=fetch,
     )
+
+
+#: 依存パック（利用者が選ぶフォルダ）の中で、モデルのファイルを置くサブフォルダの名前。
+#: ``<フォルダ>/models/<Model.file>`` の形で置く。照合はコードに固定した SHA256 で行うので、目録は持たない。
+PACK_MODELS_DIR = "models"
+
+_COPY_CHUNK = 1024 * 1024
+
+
+def pack_model_path(pack: Path, key: str) -> Path:
+    """依存パックの中で、モデル ``key`` のファイルがあるべき場所。"""
+    return pack / PACK_MODELS_DIR / MODELS[key].file
+
+
+def _copy_from_pack(src: Path, dest: Path, model: Model) -> None:
+    """依存パックのモデルを照合しながら置き場へ写す。通信はしない。
+
+    ``_download_file`` と同じく ``.part`` へ書き、サイズと SHA256 が合ったときだけ ``os.replace`` する。
+    置き場に現れるのは常に完全なファイルだけで、照合に落ちた中身は残さない。ファイルが無いときに
+    ダウンロードへ切り替えないのは、利用者が「ファイルから入れる」を選んでいるため（黙って通信しない）。
+    """
+    if not src.is_file():
+        raise FileNotFoundError(f"依存パックにモデルのファイルがありません: {src}")
+    size = src.stat().st_size
+    if size != model.size:
+        raise ValueError(f"依存パックのモデルのサイズが合いません: {src}（{size} バイト、期待 {model.size} バイト）")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    digest = hashlib.sha256()
+    try:
+        with open(src, "rb") as reader, open(tmp, "wb") as writer:
+            while chunk := reader.read(_COPY_CHUNK):
+                digest.update(chunk)
+                writer.write(chunk)
+        if model.sha256 is not None and digest.hexdigest() != model.sha256:
+            raise ValueError(f"依存パックのモデルの SHA256 が合いません: {src}")
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _build_assets() -> list[_Asset]:
@@ -234,7 +287,11 @@ def _run_assets(assets: list[_Asset], emit: Callable[[SetupEvent], None]) -> tup
 
 
 def run_setup(
-    *, json_output: bool = False, only: Callable[[str], bool] | None = None, assets: list[_Asset] | None = None
+    *,
+    json_output: bool = False,
+    only: Callable[[str], bool] | None = None,
+    assets: list[_Asset] | None = None,
+    pack: Path | None = None,
 ) -> int:
     """``doggies shepherd setup`` のエントリ。失敗アセットが1つでもあれば非0を返す。
 
@@ -243,8 +300,43 @@ def run_setup(
 
     ``only`` はアセット名で対象を絞る述語（``doggies deps ensure --stt-models``、#2434）。
     ``None`` なら全アセット（``shepherd setup`` の挙動）。``assets`` を渡すと、宣言から組み立てずに
-    それだけを扱う（``doggies deps ensure --model``、#2993）。
+    それだけを扱う（``doggies deps ensure --model``、#2993）。``pack`` を渡すと、文字起こしのモデルを
+    ダウンロードせずにそのフォルダ（依存パック）から入れ、経過を RunLog に残す（``doggies deps ensure --pack``）。
     """
+    if pack is None:
+        return _run_setup(_build_assets() if assets is None else assets, only=only, json_output=json_output)
+    # 利用者が場所を選ぶ操作なので、どのフォルダの、どのファイルを、照合した結果どうなったかを RunLog に残す。
+    # project に属さない操作なので置き場は home の下（``~/.doggies/logs/shepherd/<run_id>/``）。#55
+    from doggies.services.runlog import RunLog
+
+    pack = Path(os.path.abspath(pack))
+    keys = _resolve_model_keys()
+    with RunLog(cwd=Path.home(), dog="shepherd", run_kind="setup-pack") as runlog:
+        runlog.event_sync(
+            "setup_pack_started",
+            stage="setup",
+            pack=str(pack),
+            pack_exists=pack.is_dir(),
+            files=[
+                {"key": key, "path": str(pack_model_path(pack, key)), "exists": pack_model_path(pack, key).is_file()}
+                for key in keys
+            ],
+        )
+        runlog.write_summary(pack=str(pack))
+        code = _run_setup([model_asset(key, pack) for key in keys], json_output=json_output, runlog=runlog)
+        if code:
+            runlog.mark_failed("setup_pack_failed")
+    return code
+
+
+def _run_setup(
+    assets: list[_Asset],
+    *,
+    json_output: bool,
+    only: Callable[[str], bool] | None = None,
+    runlog: RunLog | None = None,
+) -> int:
+    """アセットを順に揃え、進捗を JSONL（``--json``）と人間向け表示に流す。``runlog`` があれば同じ事実を残す。"""
     if json_output:
         _configure_json_stdio_utf8()
 
@@ -252,16 +344,21 @@ def run_setup(
     console = Console(file=sys.stderr, highlight=False) if json_output else Console(highlight=False)
 
     def emit(event: SetupEvent) -> None:
+        envelope = to_envelope(event)
+        if runlog is not None:
+            runlog.event_sync(
+                f"setup_pack_{envelope['event']}", stage="setup", level=envelope["level"], **envelope["payload"]
+            )
         if json_output:
-            write_jsonl_line(out, to_envelope(event))
-        _echo(event, console)
+            write_jsonl_line(out, envelope)
+        _echo(event, console, from_pack=runlog is not None)
 
     if json_output:
         write_jsonl_line(out, stream_started_envelope())
 
-    if assets is None:
-        assets = [asset for asset in _build_assets() if only is None or only(asset.name)]
-    succeeded, failed = _run_assets(assets, emit)
+    targets = [asset for asset in assets if only is None or only(asset.name)]
+    succeeded, failed = _run_assets(targets, emit)
     emit(SetupCompleted(succeeded=succeeded, failed=failed))
-
+    if runlog is not None:
+        runlog.write_summary(succeeded_assets=succeeded, failed_assets=failed)
     return 1 if failed else 0

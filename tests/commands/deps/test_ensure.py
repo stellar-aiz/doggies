@@ -50,6 +50,24 @@ class TestRunEnsureDispatch:
         assert ensure_mod.run_ensure(json_output=True) == 1
         shepherd_run.assert_called_once_with(json_output=True)
 
+    def test_pack_runs_shepherd_from_the_folder(self, monkeypatch, tmp_path):
+        """#55: ``--pack`` はフォルダを shepherd の取得に渡す。 # [LOGIC]"""
+        shepherd_run = Mock(return_value=0)
+        monkeypatch.setattr(shepherd_setup, "run_setup", shepherd_run)
+
+        assert ensure_mod.run_ensure(pack=tmp_path, json_output=True) == 0
+        shepherd_run.assert_called_once_with(json_output=True, pack=tmp_path)
+
+    def test_cli_passes_pack(self, monkeypatch, tmp_path):
+        """#55: ``doggies deps ensure --pack <フォルダ> --json`` が run_ensure に届く。 # [LOGIC]"""
+        from click.testing import CliRunner
+
+        run = Mock(return_value=0)
+        monkeypatch.setattr(ensure_mod, "run_ensure", run)
+        result = CliRunner().invoke(cli, ["deps", "ensure", "--pack", str(tmp_path), "--json"])
+        assert result.exit_code == 0, result.output
+        run.assert_called_once_with(pack=tmp_path, json_output=True)
+
 
 class TestShepherdOnlyFilter:
     def test_only_limits_assets_and_none_keeps_all(self, monkeypatch):

@@ -10,16 +10,24 @@
 - ``--stt-models``: shepherd のアセットのうち STT モデル（``ggml:*``・``gguf:*``）だけ
 - ``--model <key>``: 設定に関わらず、その whisper.cpp 用のモデル 1 本だけ（#2993）。desktop がモデルを選び直すとき、
   取得できてから設定を書く（取得に失敗しても設定は変わらない）ために使う
+- ``--pack <フォルダ>``: 文字起こしのモデルを、ダウンロードせずにそのフォルダ（依存パック。``models/<ファイル名>``）から
+  入れる。照合はコードに固定したサイズと SHA256 で行い、ファイルが無くてもダウンロードへ切り替えない
 - ``--json``: ``run_setup`` の JSONL をそのまま流す。新しい envelope は作らない
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from doggies.commands.shepherd import setup as shepherd_setup
 
 
-def run_ensure(*, stt_models: bool = False, json_output: bool = False, model: str | None = None) -> int:
+def run_ensure(
+    *, stt_models: bool = False, json_output: bool = False, model: str | None = None, pack: Path | None = None
+) -> int:
     """``doggies deps ensure`` のエントリ。``setup`` が非 0 なら非 0 を返す。"""
+    if pack is not None:
+        return shepherd_setup.run_setup(json_output=json_output, pack=pack)
     if model is not None:
         return shepherd_setup.run_setup(json_output=json_output, assets=[shepherd_setup.model_asset(model)])
     if stt_models:

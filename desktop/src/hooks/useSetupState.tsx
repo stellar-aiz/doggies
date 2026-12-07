@@ -8,6 +8,8 @@ export type SetupContextType = {
   states: Record<SetupRunKey, SetupState>
   consentGiven: boolean
   giveConsent: () => void
+  // ダウンロードの代わりに、選んだフォルダ（依存パック）から音声認識モデルを入れる（#55）。同意も兼ねる。
+  installFromPack: (pack: string) => void
 }
 
 // SetupProvider は setup-provider.tsx に分離（コンポーネントと非コンポーネントの混在 export を避ける）。

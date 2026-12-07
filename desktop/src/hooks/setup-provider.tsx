@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef, type ReactNode } from "react"
 import {
+  runSetupFromPack,
   runShepherdSetup,
   applySetupEvent,
   applySetupExit,
@@ -39,31 +40,45 @@ export function SetupProvider({ children }: { children: ReactNode }) {
   // 引き継いだ再起動時の自動再開。#948 の冪等性により再ダウンロードは起きない）。
   const started = useRef(false)
 
+  const startRun = useCallback((key: SetupRunKey, start: (options: RunSetupOptions) => Promise<unknown>) => {
+    const markFailed = (source: SetupErrorSource, error?: unknown) => {
+      // 握りつぶすと診断できない（#997 で実際に原因特定に手間取った）ため、
+      // devtools console に残す。UI へは allowlist 正規化した診断情報だけを渡す。
+      console.error(`[doggies] ${key} setup failed:`, error)
+      setStates((prev) => ({ ...prev, [key]: applySetupFailure(prev[key], source, error) }))
+    }
+    // spawn() 自体の失敗（バイナリ不在等）は返り値の Promise が reject する。
+    // onError は spawn 成功後のプロセスライフサイクル中のエラー用で、この失敗経路は拾わない。
+    start({
+      repoRoot: REPO_ROOT,
+      onEvent: (envelope) => setStates((prev) => ({ ...prev, [key]: applySetupEvent(prev[key], envelope) })),
+      onError: (error) => markFailed("process", error),
+      onClose: (exit) => setStates((prev) => ({ ...prev, [key]: applySetupExit(prev[key], exit) })),
+    }).catch((error) => markFailed("spawn", error))
+  }, [])
+
   useEffect(() => {
     if (!consentGiven || started.current) return
     started.current = true
-    for (const { key, start } of SETUP_RUNS) {
-      const markFailed = (source: SetupErrorSource, error?: unknown) => {
-        // 握りつぶすと診断できない（#997 で実際に原因特定に手間取った）ため、
-        // devtools console に残す。UI へは allowlist 正規化した診断情報だけを渡す。
-        console.error(`[doggies] ${key} setup failed:`, error)
-        setStates((prev) => ({ ...prev, [key]: applySetupFailure(prev[key], source, error) }))
-      }
-      // spawn() 自体の失敗（バイナリ不在等）は返り値の Promise が reject する。
-      // onError は spawn 成功後のプロセスライフサイクル中のエラー用で、この失敗経路は拾わない。
-      start({
-        repoRoot: REPO_ROOT,
-        onEvent: (envelope) => setStates((prev) => ({ ...prev, [key]: applySetupEvent(prev[key], envelope) })),
-        onError: (error) => markFailed("process", error),
-        onClose: (exit) => setStates((prev) => ({ ...prev, [key]: applySetupExit(prev[key], exit) })),
-      }).catch((error) => markFailed("spawn", error))
-    }
-  }, [consentGiven])
+    for (const { key, start } of SETUP_RUNS) startRun(key, start)
+  }, [consentGiven, startRun])
 
   const giveConsent = useCallback(() => {
     localStorage.setItem(CONSENT_STORAGE_KEY, "true")
     setConsentGiven(true)
   }, [])
 
-  return <SetupContext.Provider value={{ states, consentGiven, giveConsent }}>{children}</SetupContext.Provider>
+  // 「ファイルから入れる」（#55）。同意として記録し、この起動ではダウンロードの実行を始めない（started を先に立てる）。
+  // 次回起動からは通常のセットアップが走るが、モデルが揃っていれば取得済みとして何も取らない。
+  const installFromPack = useCallback((pack: string) => {
+    started.current = true
+    localStorage.setItem(CONSENT_STORAGE_KEY, "true")
+    setConsentGiven(true)
+    setStates((prev) => ({ ...prev, shepherd: initialSetupState }))
+    startRun("shepherd", (options) => runSetupFromPack(pack, options))
+  }, [startRun])
+
+  return (
+    <SetupContext.Provider value={{ states, consentGiven, giveConsent, installFromPack }}>{children}</SetupContext.Provider>
+  )
 }

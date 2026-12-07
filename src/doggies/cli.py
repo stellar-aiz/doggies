@@ -2210,13 +2210,19 @@ def deps() -> None:
     help="設定に関わらず、この文字起こしモデル 1 本だけを揃える（#2993）。",
 )
 @click.option(
+    "--pack",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="文字起こしのモデルを、ダウンロードせずにこのフォルダ（models/<ファイル名> を置いたもの）から入れる。",
+)
+@click.option(
     "--json",
     "json_output",
     is_flag=True,
     default=False,
     help="Emit machine-readable JSON Lines progress on stdout.",
 )
-def deps_ensure(stt_models: bool, model: str | None, json_output: bool) -> None:
+def deps_ensure(stt_models: bool, model: str | None, pack: Path | None, json_output: bool) -> None:
     """依存を揃える（未取得のものだけ取る冪等コマンド・#2434）。
 
     実体は ``shepherd setup`` のアセット宣言で、ここは呼ぶだけ（husky の取得物は #2946 で無くなった）。
@@ -2225,6 +2231,8 @@ def deps_ensure(stt_models: bool, model: str | None, json_output: bool) -> None:
 
     from doggies.commands.deps.ensure import run_ensure
 
+    if pack is not None:
+        _sys.exit(run_ensure(pack=pack, json_output=json_output))
     if model is not None:
         _sys.exit(run_ensure(model=model, json_output=json_output))
     _sys.exit(run_ensure(stt_models=stt_models, json_output=json_output))
