@@ -150,8 +150,9 @@ desktop-sidecar-check:
 	fi
 
 # macOS / Linux で同梱 core を用意する入口（Windows の desktop-prepare-windows の対、#51）。
-# desktop-prepare は常に作り直す。desktop-core-ensure は無いときだけ用意し（worktree なら
-# main checkout から copy、無ければビルド）、desktop-dev の前に走る。中身は scripts/desktop-prepare.sh。
+# desktop-prepare は常に作り直す。desktop-core-ensure は無いときだけビルドする。中身は
+# scripts/desktop-prepare.sh。worktree で main checkout から copy する高速パスは
+# scripts/env-provision（_provision_sidecar）だけが持ち、desktop-dev は provision の後に ensure を呼ぶ。
 desktop-prepare:
 	./scripts/desktop-prepare.sh
 	$(MAKE) desktop-sidecar-check
@@ -174,13 +175,17 @@ desktop-core-ensure:
 # 差し替えるとそれらのツールチェイン解決が壊れるため（#1225 実装時に asdf 環境で実測）。
 # main checkout（worktree 外）では provision を呼ばず、従来通り固定 5173・fixture 注入なし
 # （ユーザの実レジストリ）で起動する。
-desktop-dev: desktop-core-ensure
+# 同梱 core（#51）: worktree では provision が main checkout から copy を試み、その後の
+# desktop-core-ensure が、まだ無ければビルドする。main checkout では ensure だけを呼ぶ。
+desktop-dev:
 	@common_git_dir=$$(git rev-parse --git-common-dir); \
 	if [ "$$common_git_dir" = ".git" ]; then \
+	  $(MAKE) desktop-core-ensure || exit 1; \
 	  cd desktop && npm install && python3 ../scripts/desktop-dev-observe.py launch; \
 	else \
 	  id=$$(basename "$$(git rev-parse --show-toplevel)"); \
-	  provision_json=$$(./scripts/env-provision provision "$$id"); \
+	  provision_json=$$(./scripts/env-provision provision "$$id") || exit 1; \
+	  $(MAKE) desktop-core-ensure || exit 1; \
 	  endpoint=$$(printf '%s' "$$provision_json" | python3 -c "import json,sys; print(json.load(sys.stdin)['endpoints']['desktop_dev'])"); \
 	  fixture_home=$$(printf '%s' "$$provision_json" | python3 -c "import json,sys; print(json.load(sys.stdin)['fixtures']['desktop_home']['path'])"); \
 	  port=$${endpoint##*:}; \

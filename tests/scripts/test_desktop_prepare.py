@@ -1,5 +1,8 @@
 """macOS / Linux で desktop の同梱 core を用意する入口の挙動（#51）。
 
+worktree で main checkout から copy する高速パスは scripts/env-provision が持つ。ここでは
+script のビルド分岐と、desktop-dev が provision の後に ensure を呼ぶ順序を確かめる。
+
 一時 git repo（main checkout と worktree）に ``scripts/desktop-prepare.sh`` を置いて実行する。
 PyInstaller のビルドは PATH 先頭の偽の ``uv`` に差し替え、呼ばれたかどうかを記録する。
 ``desktop-sidecar-check`` の案内は本物の Makefile を一時 repo で実行して確かめる。
@@ -105,14 +108,21 @@ def test_if_missing_is_noop_when_present(main: Path, env: dict[str, str]) -> Non
     assert _builds(env) == 1
 
 
-def test_if_missing_copies_from_main_checkout_in_worktree(main: Path, env: dict[str, str]) -> None:
-    assert _prepare(main, env, "--if-missing").returncode == 0
-    wt = _worktree(main, env)
-    r = _prepare(wt, env, "--if-missing")
-    assert r.returncode == 0, r.stderr
-    assert "main checkout から copy" in r.stdout
-    assert (wt / TREE / "doggies").is_file()
-    assert _builds(env) == 1
+def test_desktop_dev_runs_provision_copy_before_ensure() -> None:
+    """worktree の main からの copy は env-provision だけが持ち、ensure はその後に走る。
+
+    順序が逆だと ensure が先にビルドしてしまい、provision の copy（約 2 秒）が使われない。
+    """
+    makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+    posix = makefile[makefile.index("else\ndesktop-sidecar-check:") :]
+    recipe = posix[posix.index("\ndesktop-dev:") : posix.index("\ndesktop-build:")]
+    main_branch, worktree_branch = recipe.split("\telse \\\n", 1)
+    assert "$(MAKE) desktop-core-ensure" in main_branch
+    assert worktree_branch.index("./scripts/env-provision provision") < worktree_branch.index(
+        "$(MAKE) desktop-core-ensure"
+    )
+    copy = "main checkout から copy"
+    assert copy not in (REPO_ROOT / "scripts" / "desktop-prepare.sh").read_text(encoding="utf-8")
 
 
 def test_if_missing_builds_in_worktree_when_main_has_none(main: Path, env: dict[str, str]) -> None:
