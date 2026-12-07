@@ -228,7 +228,7 @@ def run_listen(
             console.print(f"[yellow]{MARK_WARN} {impact}{remedy}[/]")
             wire_emit(wire_out, "warning", {"message": f"{impact}{remedy}"}, level="warning")
             runlog.event_sync("preflight_warning", stage="listen", level="warning", key=LONG_LIVED_TOKEN_KEY)
-        # ローカル録音の sounddevice 未導入予告（#1937）。--join はブラウザの音声を保存するため
+        # ローカル録音の sounddevice 未導入予告。--join はブラウザの音声を保存するため
         # sounddevice を使わず対象外。セッションは止めず、開始時に TUI / wire へ 1 回だけ知らせる
         # （`doctor env` の audio セクションと同じ語彙）。
         if join_url is None and not sounddevice_available():

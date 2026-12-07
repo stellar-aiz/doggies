@@ -1,4 +1,4 @@
-"""``shepherd listen`` のローカル録音が sounddevice 未導入のときの予告（#1937）。
+"""``shepherd listen`` のローカル録音が sounddevice 未導入のときの予告。
 
 マイクの録音は sounddevice を使う。セッションは止めず、開始時に TUI / wire へ 1 回だけ知らせる。
 """

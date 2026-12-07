@@ -114,8 +114,8 @@ class AudioPipeline:
     """収音（``AudioCapture``）を ``record_path`` の WAV に書く AudioSource。
 
     会議中は録音だけなので、``stream`` の ``queue``（会議中のテキスト）には何も書かない。
-    ``ready_event`` は収音側が立てる（join は会議参加の確定、#651）。``on_audio`` を渡すと、
-    チャンクごとに最大振幅を添えて呼ぶ（idle の activity pulse、#651 / #3104）。
+    ``ready_event`` は収音側が立てる（join は会議参加の確定）。``on_audio`` を渡すと、
+    チャンクごとに最大振幅を添えて呼ぶ（idle の activity pulse）。
     止められても（キャンセル）、収音の末尾と WAV の確定まで待ってから戻る。
     """
 

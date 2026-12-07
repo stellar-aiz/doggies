@@ -28,7 +28,7 @@ def test_pump_audio_pulses_peak_per_chunk_and_forwards_eos():
 async def test_stopping_the_join_capture_leaves_once_and_closes_the_wav(tmp_path, monkeypatch):
     """#50 AC-14: 参加の経路（``WebRTCBrowserCapture.stream``）を途中で止めると、退出が 1 回だけ走り、
     退出が終わってから ``stream`` が返り、退出の前に送り切った末尾まで録音の WAV に書かれて閉じられている
-    （#556 / #688 の回帰防止。止められても末尾の保存を打ち切らない）。 # [LOGIC]
+    （止められても退出と末尾の保存を打ち切らない）。 # [LOGIC]
 
     ブラウザ（playwright）と会議のページは偽物に差し替える。参加と退出の対（``_joined_session``）と
     録音の部品（``AudioPipeline``）は本物を通す。
