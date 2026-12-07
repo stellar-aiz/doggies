@@ -13,7 +13,8 @@ tag はドッグタグ（迷子札）。1 件ごとに、これは何かを決�
 （``provider_rate_limited``、#32）に当たると以後の呼び出しを
 ``halted`` で返し、同じ実行で LLM に聞いたものは結果によらず選び直さない（``untried``。繰り返しが必ず終わる）。
 同じ実行で中身を読めた回数はパスごとに ``reads`` で数える（``read_count``・``mark_read``、#3609）。
-置かなければ何も変わらない（手動の ``patrol``）。
+送信の停止理由は実行ごとの ``CallGate`` が持つ。手動のデータ整備では提供元の混雑でだけ停止し、
+接続を準備中だった依頼も送信直前に見送りを判定する（#57）。
 """
 
 from __future__ import annotations
@@ -63,23 +64,56 @@ def failure_reason(exc: BaseException) -> str:
 
 
 @dataclass
+class CallGate:
+    """実行中の新規呼び出しを止め、最初の停止理由を残す。"""
+
+    stop_on: frozenset[str]
+    defer_unsent: bool = False  # 送信直前にも判定し、見送りを失敗から分ける（#57）。
+    halted: str | None = field(default=None, init=False)
+
+    def stop(self, reason: str) -> None:
+        self.halted = self.halted or reason
+
+    def failed(self, reason: str) -> None:
+        if reason in self.stop_on:
+            self.stop(reason)
+
+    def check(self, pending: Awaitable) -> None:
+        if self.halted is None:
+            return
+        if close := getattr(pending, "close", None):
+            close()
+        if self.defer_unsent:
+            raise Deferred(self.halted)
+        raise Failed("halted", detail=self.halted)
+
+
+CALL_GATE: ContextVar[CallGate | None] = ContextVar("doberman_call_gate", default=None)
+
+
+def deferred_by() -> str | None:
+    """未送信を見送りとして扱う実行の停止理由。"""
+    gate = CALL_GATE.get()
+    return gate.halted if gate is not None and gate.defer_unsent else None
+
+
+@dataclass
 class Sweep:
     """段を繰り返す実行の、呼び出しの失敗の連続と、聞き終えたもの（#3489）。"""
 
+    gate: CallGate = field(default_factory=lambda: CallGate(HALT_AT_ONCE))
     streak: int = 0
     failures: int = 0  # 呼び出しの失敗（call_failed・timeout）の数。残れば patrol --all は完了にしない（#3531）
-    halted: str | None = None  # consecutive_failures / provider_limit / provider_rate_limited
     tried: set[tuple[str, str]] = field(default_factory=set)
     reads: Counter[str] = field(default_factory=Counter)  # パスごとに中身を読めた回数（#3609）
 
     def failed(self, reason: str) -> None:
         if reason in HALT_AT_ONCE:
-            self.halted = self.halted or reason
             return
         self.failures += 1
         self.streak += 1
         if self.streak >= STREAK_LIMIT:
-            self.halted = self.halted or "consecutive_failures"
+            self.gate.stop("consecutive_failures")
 
 
 SWEEP: ContextVar[Sweep | None] = ContextVar("doberman_sweep", default=None)
@@ -127,7 +161,7 @@ async def ask(
     """1 回きりで聞き、応答の費用とトークンを ``turn_metrics`` に残す。応答が無ければ（失敗・時間切れ）残さない。"""
     ctx = TagContext(schema=schema, cwd=project, spec=spec, backend_name=backend_name, resume_session_id=None)
     async with resolve(spec, ctx=ctx, backend_name=backend_name) as be:
-        turn = await be.turn(prompt)
+        turn = await dispatch(be.turn(prompt))
     record_turn_metrics(log, stage=stage, metrics=turn.metrics)
     return turn
 
@@ -148,15 +182,36 @@ class Failed(Exception):
         self.fields = fields
 
 
+class Deferred(Failed):
+    """送信前に止めた依頼。送信済みの失敗とは別に集計する。"""
+
+    def __init__(self, stop_reason: str) -> None:
+        super().__init__("halted", detail=stop_reason)
+        self.stop_reason = stop_reason
+
+
+async def dispatch(turn: Awaitable[_T]) -> _T:
+    """送信直前の見送りを判定し、その停止理由を接続を閉じる前に記録する。"""
+    gate = CALL_GATE.get()
+    # 繰り返す整備では従来どおり、call で受け付けた呼び出しを最後まで待つ。
+    if gate is None or not gate.defer_unsent:
+        return await turn
+    gate.check(turn)
+    try:
+        return await turn
+    except Exception as exc:
+        gate.failed(failure_reason(exc))
+        raise
+
+
 async def call(ask: Awaitable[_T]) -> _T:
     """1 件の呼び出しを待つ。時間切れは ``timeout``（待った秒数と上限つき、#3260）、provider の利用上限は
     ``provider_limit``（#3489）、提供元の混雑は ``provider_rate_limited``（#32）、ほかの失敗は ``call_failed``。
-    ``Sweep`` が止まっていれば呼ばずに ``halted``。"""
+    停止済みなら接続の準備を始めずに ``halted``。"""
     sweep = SWEEP.get()
-    if sweep is not None and sweep.halted:
-        if close := getattr(ask, "close", None):
-            close()
-        raise Failed("halted", detail=sweep.halted)
+    gate = CALL_GATE.get()
+    if gate is not None:
+        gate.check(ask)
     try:
         result = await bounded(ask, CALL_TIMEOUT_SECONDS)
     except CallTimeout as exc:
@@ -164,8 +219,12 @@ async def call(ask: Awaitable[_T]) -> _T:
         if sweep is not None:
             sweep.failed(failure.reason)
         raise failure from exc
+    except Failed:
+        raise
     except Exception as exc:
         failure = Failed(failure_reason(exc), detail=type(exc).__name__)
+        if gate is not None:
+            gate.failed(failure.reason)
         if sweep is not None:
             sweep.failed(failure.reason)
         raise failure from exc
@@ -198,6 +257,10 @@ async def settle(calls: list[asyncio.Task], paths: list[str], log: RunLog, *, fa
             item = {"path": path, "outcome": "failed", "reason": "unexpected_error", "detail": detail}
         elif isinstance(item, BaseException):
             raise item
-        mark_tried(failed_event.removesuffix("_failed"), path)
+        kind = failed_event.removesuffix("_failed")
+        if item["outcome"] == "deferred":
+            await log.event("data_llm_deferred", stage="patrol", file=path, kind=kind, reason=item["detail"])
+        else:
+            mark_tried(kind, path)
         results.append(item)
     return results

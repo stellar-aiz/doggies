@@ -129,10 +129,10 @@ async def _ask_with_images(
     turn, dropped, detail = None, None, None
     async with resolve(spec, ctx=ctx, backend_name=backend_name) as be:
         if not getattr(be, "accepts_images", False):
-            turn, dropped = await be.turn(plain("image_unsupported")), "image_unsupported"
+            turn, dropped = await tagging.dispatch(be.turn(plain("image_unsupported"))), "image_unsupported"
         else:
             try:
-                turn = await cast(ImageStageBackend, be).turn(prompt, images)
+                turn = await tagging.dispatch(cast(ImageStageBackend, be).turn(prompt, images))
             except Exception as exc:  # noqa: BLE001 -- 画像を受け付けない失敗の型は provider ごとに違う
                 if not _may_refuse_images(exc):
                     raise
@@ -198,6 +198,8 @@ async def ask_file(
             if values is None:
                 raise Failed("invalid_output", detail=keyword)
     except Failed as failure:
+        if isinstance(failure, tagging.Deferred):
+            return result | {"outcome": "deferred", "reason": failure.reason, "detail": failure.stop_reason}
         await log.event(
             "data_tag_failed", stage="patrol", level="error", file=file.path, reason=failure.reason, **failure.fields
         )
@@ -247,6 +249,8 @@ async def _ask_folder(
             if values is None:
                 raise Failed("invalid_output", detail=keyword)
     except Failed as failure:
+        if isinstance(failure, tagging.Deferred):
+            return result | {"outcome": "deferred", "reason": failure.reason, "detail": failure.stop_reason}
         await log.event(
             "data_folder_tag_failed",
             stage="patrol",
@@ -288,6 +292,8 @@ async def _ask_bundle(
             if values is None:
                 raise Failed("invalid_output", detail=keyword)
     except Failed as failure:
+        if isinstance(failure, tagging.Deferred):
+            return result | {"outcome": "deferred", "reason": failure.reason, "detail": failure.stop_reason}
         await log.event(
             "data_bundle_tag_failed", stage="patrol", level="error", folder=folder, bundle=bundle.mark,
             reason=failure.reason, **failure.fields,
@@ -764,7 +770,7 @@ def run_tags(
     pending = tagging.untried(
         [folder for folder in folders if folder.state in PENDING], "data_folder_tag", lambda f: f.path
     )
-    if (limit == 0 or not pending) and not asked:
+    if (limit == 0 or not pending) and not asked and tagging.deferred_by() is None:
         write_cache(project, examiner.cache, found.cache, log)
         outcome = "limit_zero" if _pending_count(base) and limit == 0 else "nothing_to_do"
         return _idle(outcome, limit, replace(found, folders=folders))  # 読み直した後の件数（#3609）
@@ -793,10 +799,11 @@ def run_tags(
     rescanned = scan(project, fields=fields)
     after = counts(rescanned)
     retried = {path for plan in plans if isinstance(plan.entries, _Lines) for path in plan.entries.retried}
+    unprocessed = sum(item["outcome"] == "deferred" for item in calls)
     numbers: dict[str, Any] = {
         "examined": examiner.examined,
         "examined_bytes": examiner.examined_bytes,
-        "processed": len(calls),
+        "processed": len(calls) - unprocessed,
         "written": written,
         "reused": sum(plan.entries.stats()["rows_reused"] for plan in plans),
         "changed": changed,
@@ -805,6 +812,8 @@ def run_tags(
         **basis_counts(rescanned),
         **_image_counts([*asked, *files], retried),
     }
+    if halted := tagging.deferred_by():
+        numbers.update(halted=halted, unprocessed=unprocessed)
     log.event_sync("data_tag_settled", stage="patrol", **numbers, budget=examiner.budget)
     if failed:
         log.mark_failed("data_tag_failed", count=failed)

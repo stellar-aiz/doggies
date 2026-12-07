@@ -392,6 +392,19 @@ def _codex_rate_limited() -> Exception:
     return caught.value
 
 
+@pytest.mark.parametrize("reason", ["provider_rate_limited", "provider_limit"])
+def test_data_stops_the_sweep_after_the_first_provider_limit(tmp_path, monkeypatch, children, reason):
+    monkeypatch.setattr(patrol_all, "BATCH", 5)
+    _seed(tmp_path, data=12)
+    error = _codex_rate_limited() if reason == "provider_rate_limited" else _codex_usage_limit()
+    _use(fake := _Fake(ok=0, error=error), monkeypatch)
+    assert _invoke(tmp_path)[0] == 1
+    last = _ledger(tmp_path)
+    assert (last["outcome"], last["reason"]) == ("unfinished", reason)
+    assert (last["targets"]["data"]["state"], last["targets"]["data"]["batches"]) == ("halted", 1)
+    assert 1 <= len(fake.asked) <= 5 and children == ["data"]
+
+
 def test_codex_rate_limit_halts_at_the_first_failure(tmp_path, monkeypatch, children):
     """#32 AC-4: 提供元の混雑（429）の 1 件目で、連続失敗を待たずに止まり、止めた理由が残る。"""
     _seed(tmp_path, minutes=20, works=2)
