@@ -68,7 +68,8 @@ async def test_stopping_the_join_capture_leaves_once_and_closes_the_wav(tmp_path
             joined.set()
 
         async def _leave_meeting(self, page):
-            await asyncio.sleep(0.05)  # 退出操作（ボタンクリック等）を模す
+            for _ in range(5):  # 退出操作（ボタンクリック等）の途中で何度か制御を手放す
+                await asyncio.sleep(0)
             leaves.append("left")
             order.append("left")
 
@@ -82,14 +83,16 @@ async def test_stopping_the_join_capture_leaves_once_and_closes_the_wav(tmp_path
 
     record = tmp_path / "audio.wav"
     pipeline = adapters.AudioPipeline(browser.WebRTCBrowserCapture("https://teams.microsoft.com/meet/1"), record)
+    # 書き出し済みのフレーム数を公開させ、会議中の 2 チャンクを書き終えたことを実時間に頼らず観測する。
+    # 録音の部品は、数を更新したあと制御を手放さずに次の音声を待つので、この数が見えた時点で受け取り待ちにいる。
+    pipeline.readable_recording = True
     ready = asyncio.Event()
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
         task = asyncio.create_task(pipeline.stream(asyncio.Queue(), ready_event=ready))
         async with asyncio.timeout(2):
             await joined.wait()
-            while not record.exists():  # 会議中の 2 チャンクを書き終え、次の音声を待つところまで進める
-                await asyncio.sleep(0.01)
-        await asyncio.sleep(0.05)
+            while pipeline.committed_frames < 2 * 4800 // 3:
+                await asyncio.sleep(0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task

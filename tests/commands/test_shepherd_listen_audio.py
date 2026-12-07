@@ -59,6 +59,11 @@ async def test_listen_records_both_sources_without_starting_a_recognizer(tmp_pat
     peaks: list[float] = []
     text: asyncio.Queue = asyncio.Queue()
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
+        # 本番の listen は録音の前に開始の記録（listen_start など）を書くので、events.jsonl は既にある。
+        # 空の RunLog のまま 2 本の WAV の確定の記録が別々のスレッドから同時に最初の 1 行を作ろうとすると、
+        # macOS では dir fd に相対の O_CREAT が片方 ENOENT で失敗し、記録が 1 行欠ける（RunLog 側の既存の競合）。
+        # 本番と同じく、記録の置き場を先に用意してから録音を始める。
+        runlog.events_path.touch()
         task = asyncio.create_task(source.stream(text, on_audio=peaks.append))
         async with asyncio.timeout(2):
             while len(_FiniteCapture.produced) != 2:
