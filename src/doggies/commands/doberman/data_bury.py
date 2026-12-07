@@ -228,15 +228,21 @@ def _pending_tags(files: list[File], cache: dict[str, dict], log: RunLog) -> dic
     return values
 
 
-def _save_pending_tags(project: Path, asked: list[dict], values: dict[str, dict], log: RunLog) -> None:
-    """振り分け前に停止しても、取得済みの説明を次の実行に残す。"""
+def _save_pending_tags(project: Path, asked: list[dict], values: dict[str, dict], log: RunLog) -> int:
+    """振り分け前に停止したファイルの説明を残し、保存を確認できた件数を返す。"""
     cache = read_cache(project, log)
     before = dict(cache)
+    pending = {}
     for item in asked:
         path = item["path"]
         if item.get("values") and (entry := cache.get(path)) and entry["sha256"] == item["digest"]:
-            cache[path] = entry | {_PENDING_TAG: values[path]}
+            pending[path] = entry | {_PENDING_TAG: values[path]}
+    if not pending:
+        return 0
+    cache.update(pending)
     write_cache(project, cache, before, log)
+    saved = read_cache(project, log)
+    return sum(saved.get(path) == entry for path, entry in pending.items())
 
 
 def bury_data(
@@ -294,10 +300,14 @@ def bury_data(
                 moves.append(_folder_move(root, file, values[file.path], monthly))
             else:
                 report.kept(Path(file.path), "awaiting_metadata")
-    if tagging.deferred_by() is not None:
-        _save_pending_tags(project, asked, values, log)
     if moved := _apply(project, moves, {file.path: file for file in files}, report):
         _carry_cache(project, moved, log)
+    if tagging.deferred_by() is not None:
+        moved_paths = {move.source.as_posix() for move in moved}
+        cached = _save_pending_tags(project, [item for item in asked if item["path"] not in moved_paths], values, log)
+        judged["unprocessed"] = sum(item["outcome"] == "deferred" for item in judged["results"])
+        report.data["cached_explanations"] = cached
+        report.fields.update(cached_explanations=cached, judge_unprocessed=judged["unprocessed"])
     known = {file.digest: values[file.path] for file in files if file.digest and file.path in values}
     return bury.complete(log, "data", report, judged), {"known": known, "asked": asked}
 

@@ -330,11 +330,13 @@ function WorkResult({ result }: { result: DobermanWorkPatrolResult }) {
 }
 
 function DataResult({ result }: { result: DobermanDataPatrolResult }) {
-  const { tag, index } = result
+  const { tag, index, bury } = result
   const rateLimited = tag.halted === "provider_rate_limited"
   return <>
     {rateLimited && <p role="status">{uiT("Codex の利用制限（HTTP 429）で整備を停止しました。時間をおいて「整備する」を押すと、残りから進みます。")}</p>}
-    {rateLimited && <p>{uiT("未送信: {{count}} 件", { count: tag.unprocessed ?? 0 })}</p>}
+    {rateLimited && <p>{uiT("説明の生成　失敗: {{failed}} 件、未送信: {{unprocessed}} 件", { failed: tag.failed, unprocessed: tag.unprocessed ?? 0 })}</p>}
+    {rateLimited && bury?.layout === "maintenance" && <p>{uiT("保存先の振り分け　失敗: {{failed}} 件、未送信: {{unprocessed}} 件", { failed: bury.judge?.failed ?? 0, unprocessed: bury.judge?.unprocessed ?? 0 })}</p>}
+    {rateLimited && !!bury?.cached_explanations && <p>{uiT("次回の整備用に保存した説明: {{count}} 件", { count: bury.cached_explanations })}</p>}
     {/* 押した後に定義・MAINTENANCE.md が壊れた（数えた時点では使えた）ときも、黙って何もしないで終わらせない（#3255）。 */}
     {rejectionOf(result)}
     {/* MAINTENANCE.md のフォルダへの振り分け（#3393）。1 件ずつのフォルダへの移動（layout が folder）は今までどおり出さない。 */}
@@ -347,7 +349,7 @@ function DataResult({ result }: { result: DobermanDataPatrolResult }) {
     {tag.reused > 0 && <p>{uiT("以前のメタデータを使ったデータ {{count}} 件は、LLM に聞いていません", { count: tag.reused })}</p>}
     {tag.budget && <p>{uiT("1 回に調べる量の上限に達したので、ここで止めました。")}</p>}
     {tag.remaining > 0 && !rateLimited && <p>{uiT("残り {{count}} 件。もう一度押すと続きから進みます。", { count: tag.remaining })}</p>}
-    {tag.failed > 0 && <p className="text-destructive">{uiT("失敗: {{count}} 件", { count: tag.failed })}</p>}
+    {!rateLimited && tag.failed > 0 && <p className="text-destructive">{uiT("失敗: {{count}} 件", { count: tag.failed })}</p>}
     <PathList items={problemsOf(tag.results)} />
     <IndexNote index={index} />
   </>

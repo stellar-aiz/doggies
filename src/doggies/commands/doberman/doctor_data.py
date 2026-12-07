@@ -329,7 +329,12 @@ VOCABULARY["data_bury_failed"] = (
     True,
 )
 _BURY_COUNTS = ("moved", "planned", "kept", "failed", "stayed", "judged", "undecided", "judge_failed", "remaining")
-VOCABULARY["data_bury_completed"] = (("today", "mode", "layout"), _BURY_COUNTS, (), False)
+VOCABULARY["data_bury_completed"] = (
+    ("today", "mode", "layout"),
+    (*_BURY_COUNTS, "cached_explanations", "judge_unprocessed"),
+    (),
+    False,
+)
 
 # 標準の MAINTENANCE.md を置く maintenance-init（#9）。飛ばした理由のうち lock_busy・io_error・unsafe_entry は run を
 # mark_failed（理由が失敗の名前になる）、exists・rejected・missing_target は利用者の状態。

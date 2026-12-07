@@ -281,12 +281,42 @@ def test_manual_data_429_preserves_loose_metadata_before_classification(tmp_path
     assert code == 1 and limited.calls == 2
     assert interrupted["payload"]["tag"]["halted"] == "provider_rate_limited"
     assert interrupted["payload"]["bury"]["judge"]["failed"] == 0
+    assert interrupted["payload"]["bury"]["cached_explanations"] == 1
     assert (project / _DATA / limited.saved).exists()
 
     code, resumed = _run(project, "patrol", "data", monkeypatch, healthy := _Fake())
     assert code == 0 and healthy.specs.count(stages.DOBERMAN_TAG_DATA) == 1
     assert len(resumed["payload"]["bury"]["moved"]) == 2
     assert not (project / _DATA / limited.saved).exists()
+
+
+def test_manual_data_429_reports_folder_assignment_and_saved_explanations(tmp_path, monkeypatch):
+    project = _build(tmp_path, layout=True)
+    monkeypatch.setattr(bury, "CONCURRENCY", 1)
+
+    class RateLimited(Exception):
+        reason = "provider_rate_limited"
+
+    class Turn(_Turn):
+        async def turn(self, prompt):
+            if self.spec is stages.DOBERMAN_BURY:
+                raise RateLimited()
+            return await super().turn(prompt)
+
+    class Limited(_Fake):
+        def resolve(self, spec, *, ctx, backend_name):
+            return Turn(spec)
+
+    code, result = _run(project, "patrol", "data", monkeypatch, Limited())
+    assert code == 1
+    tag = result["payload"]["tag"]
+    move = result["payload"]["bury"]
+    assert (tag["halted"], tag["failed"], tag["unprocessed"], tag["written"]) == ("provider_rate_limited", 0, 0, 0)
+    assert (move["judge"]["failed"], move["judge"]["unprocessed"], move["cached_explanations"]) == (1, 1, 2)
+    settled = next(event["payload"] for event in _events(project, "patrol") if event["event"] == "data_bury_completed")
+    assert (settled["judge_failed"], settled["judge_unprocessed"], settled["cached_explanations"]) == (1, 1, 2)
+    code, _ = _run(project, "patrol", "data", monkeypatch, healthy := _Fake())
+    assert code == 0 and stages.DOBERMAN_TAG_DATA not in healthy.specs
 
 
 def test_ac4_bury_data_moves_by_judgement_on_old_metadata_without_writing_tags(tmp_path, monkeypatch):

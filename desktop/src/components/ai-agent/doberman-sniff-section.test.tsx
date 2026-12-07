@@ -381,13 +381,18 @@ describe("整備の欄の作業とデータの行（#3250）", () => {
     mock.status = { unreviewed: [], sniff: { data: dataCounts() } }
     mount()
     fireEvent.click(within(await screen.findByRole("listitem", { name: "データ" })).getByRole("button", { name: "整備する" }))
-    act(() => mock.runs[0].options.onResult(dataResult({
-      halted: "provider_rate_limited", processed: 2, written: 1, unprocessed: 3, failed: 1,
-    })))
+    act(() => mock.runs[0].options.onResult({
+      ...dataResult({ halted: "provider_rate_limited", processed: 2, written: 1, unprocessed: 3, failed: 1 }),
+      bury: {
+        layout: "maintenance", moved: [], kept: [], failed: [], stayed_current_month: null,
+        cached_explanations: 2, judge: { failed: 1, unprocessed: 4 },
+      },
+    }))
     expect(screen.getByText(/HTTP 429.*時間をおいて「整備する」/)).toBeTruthy()
     expect(screen.getByText("タグを書いたフォルダ: 1 件（LLM に聞いた回数 2 回）")).toBeTruthy()
-    expect(screen.getByText("未送信: 3 件")).toBeTruthy()
-    expect(screen.getByText("失敗: 1 件")).toBeTruthy()
+    expect(screen.getByText(/説明の生成\s+失敗: 1 件、未送信: 3 件/)).toBeTruthy()
+    expect(screen.getByText(/保存先の振り分け\s+失敗: 1 件、未送信: 4 件/)).toBeTruthy()
+    expect(screen.getByText("次回の整備用に保存した説明: 2 件")).toBeTruthy()
   })
 
   it("AC-4: データの行で整備すると data を対象に始め、結果（タグ・引き継ぎ・上限・残り）を出し、.doggies/index/data/ の目次を開ける", async () => {

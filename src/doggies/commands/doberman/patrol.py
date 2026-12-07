@@ -369,15 +369,9 @@ def _patrol_one(
     steps: frozenset[str],
 ) -> dict:
     if target == "data":
-        gate = tagging.CallGate(frozenset({"provider_rate_limited"}), defer_unsent=True)
-        token = tagging.CALL_GATE.set(gate)
-        try:
-            return data_tags.patrol_data(
-                project, log, limit=limit, judge_limit=judge_limit, backend_name=backend_name,
-                dry_run=dry_run, steps=steps,
-            )  # fmt: skip
-        finally:
-            tagging.CALL_GATE.reset(token)
+        return data_tags.patrol_data(
+            project, log, limit=limit, judge_limit=judge_limit, backend_name=backend_name, dry_run=dry_run, steps=steps
+        )
     if target == "work":
         # 判断（judge_limit）は 3_Work/MAINTENANCE.md の振り分けだけが使う（#3574）。
         return work_tags.patrol_work(
@@ -455,17 +449,26 @@ def run_patrol(
             backend=backend_name,
             bury_run=bury_run,
         )
-        result = patrol_target(
-            project,
-            log,
-            target,
-            limit=limit,
-            judge_limit=judge,
-            backend_name=backend_name,
-            dry_run=dry_run,
-            bury_run=bury_run,
-            steps=steps,
+        gate_token = (
+            tagging.CALL_GATE.set(tagging.CallGate(frozenset({"provider_rate_limited"}), defer_unsent=True))
+            if target == "data"
+            else None
         )
+        try:
+            result = patrol_target(
+                project,
+                log,
+                target,
+                limit=limit,
+                judge_limit=judge,
+                backend_name=backend_name,
+                dry_run=dry_run,
+                bury_run=bury_run,
+                steps=steps,
+            )
+        finally:
+            if gate_token is not None:
+                tagging.CALL_GATE.reset(gate_token)
     result = _only(result, steps)
     failed = _failed(result)
     if json_output:
