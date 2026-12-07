@@ -25,7 +25,7 @@ Windows で ``shepherd listen`` が動かない原因を静的解析したとき
 ``connectors`` も ``connector list`` と同じ判定（``services/connector_store``）を行う（#2495）。
 
 本コマンドはそれらを**同じ 1 回の実行で、同じ形式で**出す。判定の実装は各 service の
-既存 API（``systap.is_available()`` / ``whisper.find_whisper_binary`` / ``model_state`` /
+既存 API（``systap.is_available()`` / ``model_state`` /
 ``confinement.enforcements()``）をそのまま呼ぶ — ここに判定ロジックを再実装しない。
 二重実装すると「doctor は OK と言うのに listen は落ちる」という最悪の観測性になる。
 ## 出力
@@ -333,53 +333,28 @@ def _probe_recent_degrade() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _binary_origin(resolved: Path | None) -> str | None:
-    """実行ファイルが PATH 由来か doggies 管理下由来かを返す（解決先が同じでも意味が違う）。"""
-    if resolved is None:
-        return None
-    from doggies.models.whisper import whisper_bin_dir
-
-    try:
-        if resolved.parent.resolve() == whisper_bin_dir().resolve():
-            return "doggies-managed"
-    except OSError:
-        pass
-    return "PATH"
-
-
 def _probe_stt(language: str) -> dict[str, Any]:
-    from doggies.models.settings import Settings
-    from doggies.models.transcription import model_state
-    from doggies.models.whisper import whisper_bin_dir
-    from doggies.services.whisper import find_whisper_binary
+    """会議後の文字起こしのモデル（手段の表の行が読むもの）が揃っているか。
 
-    binaries: dict[str, Any] = {}
-    for name in ("whisper-cli", "whisper-stream"):
-        found = find_whisper_binary(name)
-        binaries[name] = {
-            "path": str(found) if found else None,
-            "origin": _binary_origin(found),
-            "found": found is not None,
+    判定は ``shepherd setup`` の取得と同じ ``model_state``（サイズ一致）を通す。whisper.cpp の実行ファイルは
+    文字起こしが使わなくなったので見ない（Windows での取得も外した）。
+    """
+    from doggies.models import transcription
+    from doggies.models.transcription import MODELS, Purpose, model_dir, model_state
+
+    keys = sorted(
+        {
+            rec.model
+            for rec in transcription.RECOGNIZERS
+            if Purpose.POST_MEETING in rec.purposes and rec.model is not None
         }
-    # SDL2.dll は whisper-stream（マイク経路）の実行時依存で、zip に同梱されている。
-    # 実行ファイルだけ手で置いた環境を「揃っている」と誤判定しないため個別に見る。
-    sdl2 = whisper_bin_dir() / "SDL2.dll"
-    cfg = Settings.load_user().whisper
-    model_key = cfg.resolve_model_key(language)
-    model = cfg.model_for_language(language)
-    model_path = cfg.model_path(language)
-    return {
-        "language": language,
-        "binaries": binaries,
-        "bin_dir": str(whisper_bin_dir()),
-        "sdl2_dll": {"path": str(sdl2), "found": sdl2.is_file()},
-        "model": {
-            "key": model_key,
-            "path": str(model_path),
-            "name": model.file,
-            "state": str(model_state(model, model_path)),
-        },
-    }
+    )
+    models: dict[str, Any] = {}
+    for key in keys:
+        model = MODELS[key]
+        path = model_dir() / model.file
+        models[key] = {"path": str(path), "name": model.file, "state": str(model_state(model, path))}
+    return {"language": language, "models": models}
 
 
 def _probe_systap(freshness: bool = False) -> dict[str, Any]:
@@ -743,9 +718,8 @@ def _predict_spines(sections: dict[str, Any]) -> dict[str, Any]:
     launch = conf.get("persistent_launch")
     one_shot = conf.get("one_shot_run")
     has_auth = llm.get("auth_ok")
-    mic_ready = bool(stt.get("binaries", {}).get("whisper-stream", {}).get("found")) and str(
-        stt.get("model", {}).get("state", "")
-    ).endswith("ready")
+    stt_models = stt.get("models") or {}
+    stt_ready = bool(stt_models) and all(m.get("state") == "ready" for m in stt_models.values())
 
     def verdict(ok: bool | None, reason: str) -> dict[str, Any]:
         return {"reachable": ok, "reason": reason}
@@ -763,7 +737,8 @@ def _predict_spines(sections: dict[str, Any]) -> dict[str, Any]:
         spines["chat"] = verdict(True, "worker を起動できる")
 
     spines["transcription"] = verdict(
-        mic_ready, "whisper-stream と ggml モデルが揃っている" if mic_ready else "whisper-stream / ggml モデルが未取得"
+        stt_ready,
+        "会議後の文字起こしのモデルが揃っている" if stt_ready else "会議後の文字起こしのモデルが未取得",
     )
     if not one_shot:
         spines["post_meeting"] = verdict(False, "one-shot run を持たない enforcement")
@@ -1090,19 +1065,8 @@ def _render_human(report: dict[str, Any]) -> None:
     section("直近セッションの degrade（実行時イベント、#2023）", _recent_degrade_rows(report.get("recent_degrade", {})))
 
     stt = report.get("stt", {})
-    rows = [
-        (name, f"{mark(info.get('found'))} {info.get('path') or '-'} [{info.get('origin') or '-'}]")
-        for name, info in stt.get("binaries", {}).items()
-    ]
-    rows.append(("SDL2.dll", mark(stt.get("sdl2_dll", {}).get("found"))))
-    rows.append(
-        (
-            "ggml model",
-            f"{stt.get('model', {}).get('state')} - {stt.get('model', {}).get('key')} "
-            f"({stt.get('model', {}).get('name')})",
-        )
-    )
-    section("stt（whisper.cpp）", rows)
+    rows = [(key, f"{info.get('state')} ({info.get('name')})") for key, info in stt.get("models", {}).items()]
+    section("stt（会議後の文字起こしのモデル）", rows)
 
     sysinfo = report.get("systap", {})
     section(

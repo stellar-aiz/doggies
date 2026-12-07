@@ -202,7 +202,7 @@ sequenceDiagram
 | GitHub API | Issue 本文 | リポジトリを登録した場合のみ。sandbox の外 | 登録しない |
 | Teams / Google Meet | 会議参加のためのブラウザ通信 | 会議に自動参加させる場合のみ | 手動参加で運用 |
 | Hugging Face | なし（文字起こしモデルの受信のみ） | 導入時 | 事前配布したモデルを配置 |
-| GitHub Releases | なし（whisper.cpp バイナリ、doggies 配布物の受信のみ） | 導入時 | 事前配布 |
+| GitHub Releases | なし（doggies 配布物の受信のみ） | 導入時 | 事前配布 |
 
 **認証はすべて利用者自身の資格情報で行う。** LLM の認証には利用者の `ANTHROPIC_API_KEY`（従量）または `CLAUDE_CODE_OAUTH_TOKEN`（サブスクリプション）、OpenAI 経路では Codex のログイン状態または `OPENAI_API_KEY` を用いる。`OPENAI_BASE_URL` を指定すれば、社内プロキシや Azure OpenAI 等の審査済みエンドポイントへ向けられる。
 

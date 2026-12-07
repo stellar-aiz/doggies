@@ -282,23 +282,12 @@ class TestPinsComeFromTheSourceOfTruth:
         for spec in gen_sbom.NON_LOCKFILE_PINS:
             assert (REPO_ROOT / spec["file"]).is_file(), spec["file"]
 
-    def test_whisper_pin_matches_settings(self, gen_sbom):
-        """``whisper.cpp`` の版が ``whisper.py`` の ``WHISPER_CPP_TAG`` と一致する。 # [LOGIC]
-
-        ここが固定値だと、pin を上げたとき SBOM が黙って古い版を出し続ける。
-        """
-        expected = gen_sbom._py_const(REPO_ROOT / "src/doggies/models/whisper.py", "WHISPER_CPP_TAG")
-        assert expected
-        bundled = _by_eco(gen_sbom.build_sbom(build_kind="slim"), "bundled")
-        component = next(c for c in bundled if c["name"] == "whisper.cpp")
-        assert component["version"] == expected.lstrip("v")
-
     def test_unresolved_pin_is_reported_not_dropped(self, gen_sbom, monkeypatch):
         """読めない pin は**黙って消えず** ``unresolved`` に出る。 # [LOGIC]
 
         「SBOM に載っていない」と「SBOM が読めなかった」を区別できることが、監査の器の条件。
         """
-        broken = ({**gen_sbom.NON_LOCKFILE_PINS[0], "const": "NO_SUCH_CONSTANT"},)
+        broken = ({**gen_sbom.NON_LOCKFILE_PINS[0], "pattern": r"NO_SUCH_PIN_(\d+)"},)
         monkeypatch.setattr(gen_sbom, "NON_LOCKFILE_PINS", broken)
         components, unresolved = gen_sbom._pinned_components()
         assert unresolved, "読めなかった pin が unresolved に出ていない"

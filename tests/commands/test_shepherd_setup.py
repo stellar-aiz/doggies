@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import io
 import json
-import sys
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -245,10 +244,6 @@ class TestEnvelopeShape:
 class TestRuntimeGatedAssets:
     """#1636: 配布 sidecar に同梱されない runtime のアセットは候補に載せない。"""
 
-    @staticmethod
-    def _platform_assets() -> list[str]:
-        return ["whisper.cpp:bin"] if sys.platform == "win32" else []
-
     def test_assets_absent_without_runtime(self):
         """#1636-AC-1: playwright 非導入環境では chromium を候補にすら出さない。 # [LOGIC]
 
@@ -256,16 +251,13 @@ class TestRuntimeGatedAssets:
         """
         with patch.object(shepherd_setup_mod, "_runtime_available", return_value=False):
             names = [a.name for a in shepherd_setup_mod._build_assets()]
-        assert names == ["gguf:qwen3-asr-0.6b", *self._platform_assets()]
+        assert names == ["gguf:qwen3-asr-0.6b"]
 
     def test_assets_present_with_runtime(self):
-        """#1636-AC-2 / #47 AC-5: extras 導入済み環境の候補は、文字起こしのモデルと chromium だけ。 # [LOGIC]
-
-        Windows は whisper.cpp の実行ファイルも加わる。
-        """
+        """#1636-AC-2 / #47 AC-5: extras 導入済み環境の候補は、文字起こしのモデルと chromium だけ。 # [LOGIC]"""
         with patch.object(shepherd_setup_mod, "_runtime_available", return_value=True):
             names = [a.name for a in shepherd_setup_mod._build_assets()]
-        assert names == ["gguf:qwen3-asr-0.6b", *self._platform_assets(), "chromium"]
+        assert names == ["gguf:qwen3-asr-0.6b", "chromium"]
 
     def test_runtime_available_reflects_find_spec(self):
         assert shepherd_setup_mod._runtime_available("json") is True
@@ -352,69 +344,14 @@ class TestGgmlAssetReadiness:
         assert self._ggml_ready("large-v3-turbo", tmp_path) is False
 
 
-class TestWhisperCppAsset:
-    """#1478: Windows だけ whisper.cpp 実行ファイルをアセットとして取得する。"""
+class TestNoWhisperCppAsset:
+    """文字起こしが whisper.cpp を使わなくなったので、Windows でも実行ファイルを取らない。"""
 
-    def test_asset_absent_on_macos(self):
-        """macOS は brew 管理なので候補に出さない（回帰ガード）。 # [LOGIC]"""
-        with patch.object(shepherd_setup_mod.sys, "platform", "darwin"):
-            names = [a.name for a in shepherd_setup_mod._build_assets()]
-        assert "whisper.cpp:bin" not in names
-
-    def test_asset_present_on_windows(self):
-        """#1478-AC6: Windows では setup が実行ファイルを揃える。 # [LOGIC]"""
+    def test_asset_absent_on_windows(self):
+        """Windows でも whisper.cpp の実行ファイルを候補に出さない。 # [LOGIC]"""
         with patch.object(shepherd_setup_mod.sys, "platform", "win32"):
             names = [a.name for a in shepherd_setup_mod._build_assets()]
-        assert "whisper.cpp:bin" in names
-
-    def test_ready_requires_both_binaries(self):
-        """マイク経路（whisper-stream）とシステム音声経路（whisper-cli）の両方が要る。 # [LOGIC]"""
-        found: set[str] = set()
-        with patch.object(
-            shepherd_setup_mod,
-            "find_whisper_binary",
-            side_effect=lambda name: Path(f"/w/{name}") if name in found else None,
-        ):
-            assert shepherd_setup_mod._whisper_cpp_ready() is False
-            found.add("whisper-cli")
-            assert shepherd_setup_mod._whisper_cpp_ready() is False
-            found.add("whisper-stream")
-            assert shepherd_setup_mod._whisper_cpp_ready() is True
-
-    def test_ready_accepts_a_user_installed_whisper_on_path(self):
-        """#1478: 自分で入れて PATH に載せてある人には再取得させない。 # [LOGIC]"""
-        with patch.object(shepherd_setup_mod, "find_whisper_binary", return_value=Path("C:/scoop/whisper-cli.exe")):
-            assert shepherd_setup_mod._whisper_cpp_ready() is True
-
-    def test_fetch_flattens_the_release_zip(self, tmp_path):
-        """#1478-AC9: pin+SHA256 で取得し、Release/ を剥がして bin ディレクトリへ展開する。 # [LOGIC]"""
-        import zipfile
-
-        from doggies.models.whisper import WHISPER_CPP_WINDOWS_SHA256, WHISPER_CPP_WINDOWS_URL
-
-        archive = tmp_path / "src.zip"
-        with zipfile.ZipFile(archive, "w") as zf:
-            zf.writestr("Release/whisper-cli.exe", b"cli")
-            zf.writestr("Release/whisper-stream.exe", b"stream")
-            zf.writestr("Release/SDL2.dll", b"sdl")
-        dest = tmp_path / "bin"
-
-        def fake_download(url, path, sha256=None):
-            assert url == WHISPER_CPP_WINDOWS_URL
-            assert sha256 == WHISPER_CPP_WINDOWS_SHA256
-            path.write_bytes(archive.read_bytes())
-
-        with (
-            patch.object(shepherd_setup_mod, "whisper_bin_dir", return_value=dest),
-            patch.object(shepherd_setup_mod, "_download_file", side_effect=fake_download),
-        ):
-            shepherd_setup_mod._whisper_cpp_fetch()
-
-        assert (dest / "whisper-cli.exe").read_bytes() == b"cli"
-        assert (dest / "whisper-stream.exe").read_bytes() == b"stream"
-        # DLL も選別せず置く（実行ファイルの依存を推測しない）。
-        assert (dest / "SDL2.dll").read_bytes() == b"sdl"
-        assert not (dest / "Release").exists()
+        assert not [name for name in names if name.startswith("whisper.cpp")]
 
 
 class TestModelAssetDigest:

@@ -485,7 +485,7 @@ class TestStartSystapProcessPreflight:
 
 
 @contextlib.contextmanager
-def _windows_host(*, binary_exists: bool, whisper_cli, version: str = "10.0.19045"):
+def _windows_host(*, binary_exists: bool, version: str = "10.0.19045"):
     """Windows 実機を装う。``platform`` だけを差し替え、``sys.platform`` には触らない
     （グローバルに差し替えると遅延 import される stdlib まで巻き込む）。"""
     from doggies.services import systap as systap_mod
@@ -493,7 +493,6 @@ def _windows_host(*, binary_exists: bool, whisper_cli, version: str = "10.0.1904
     with (
         patch.object(systap_mod, "binary_path") as bp,
         patch.object(systap_mod, "platform") as plat,
-        patch.object(systap_mod, "find_whisper_binary", return_value=whisper_cli),
     ):
         bp.return_value.exists.return_value = binary_exists
         plat.system.return_value = "Windows"
@@ -502,35 +501,28 @@ def _windows_host(*, binary_exists: bool, whisper_cli, version: str = "10.0.1904
 
 
 class TestIsAvailableWindows:
-    """AC-1: Windows では「systap バイナリ + whisper-cli.exe + OS 下限」で可否が決まる。"""
+    """AC-1: Windows では「systap バイナリ + OS 下限」で可否が決まる（録音は whisper-cli を使わない）。"""
 
-    _CLI = Path("C:/w/whisper-cli.exe")
-
-    def test_true_when_binary_and_whisper_cli_present(self):
-        """#1478-AC1: 両方揃っていれば True。 # [LOGIC]"""
-        with _windows_host(binary_exists=True, whisper_cli=self._CLI):
+    def test_true_when_binary_present(self):
+        """#1478-AC1: systap バイナリがあれば True（whisper-cli の有無は見ない）。 # [LOGIC]"""
+        with _windows_host(binary_exists=True):
             assert is_available() is True
 
     def test_false_when_binary_missing(self):
         """#1478-AC1: systap バイナリが無ければ False。 # [LOGIC]"""
-        with _windows_host(binary_exists=False, whisper_cli=self._CLI):
-            assert is_available() is False
-
-    def test_false_when_whisper_cli_missing(self):
-        """#1478-AC1: whisper-cli.exe が無ければ False（起動しても無言失敗するため）。 # [LOGIC]"""
-        with _windows_host(binary_exists=True, whisper_cli=None):
+        with _windows_host(binary_exists=False):
             assert is_available() is False
 
     def test_false_before_windows_10_1703(self):
         """#1478: build 15063 未満は event-driven loopback が無音で止まるので対象外。 # [LOGIC]"""
-        with _windows_host(binary_exists=True, whisper_cli=self._CLI, version="10.0.14393"):
+        with _windows_host(binary_exists=True, version="10.0.14393"):
             assert is_available() is False
 
 
 class TestUnavailableHint:
     """system audio が使えないときの案内は platform ごとに別の導線を出す（#1478 / #1936）。
 
-    Windows は真因（systap バイナリ欠落 / whisper-cli 欠落 / OS ビルド未対応）ごとに
+    Windows は真因（systap バイナリ欠落 / OS ビルド未対応）ごとに
     ``is_available()`` と同じ判定順序で別の導線を返す（#1936: 効かない導線を案内しない）。
     """
 
@@ -539,21 +531,6 @@ class TestUnavailableHint:
 
         with patch.object(systap_mod.platform, "system", return_value="Darwin"):
             assert "doggies-systap" in systap_mod.unavailable_hint()
-
-    def test_windows_hint_points_at_shepherd_setup_when_binary_present(self):
-        """#1936-AC: systap バイナリはあるが whisper-cli が無いケース。 # [LOGIC]"""
-        from doggies.services import systap as systap_mod
-
-        with (
-            patch.object(systap_mod, "binary_path") as mock_bp,
-            patch.object(systap_mod.platform, "system", return_value="Windows"),
-            patch.object(systap_mod, "find_whisper_binary", return_value=None),
-            patch("doggies.services.whisper.sys.platform", "win32"),
-        ):
-            mock_bp.return_value.exists.return_value = True
-            hint = systap_mod.unavailable_hint()
-        assert "doggies shepherd setup" in hint
-        assert "brew" not in hint
 
     def test_windows_hint_points_at_systap_setup_when_binary_missing(self):
         """#1936-AC: systap バイナリ自体が無いケースでは whisper.cpp/shepherd setup を
@@ -571,14 +548,12 @@ class TestUnavailableHint:
         assert "shepherd setup" not in hint
 
     def test_windows_hint_no_whisper_cpp_mention_when_only_os_build_too_old(self):
-        """#1936-AC: バイナリ・whisper-cli とも揃っているのに OS ビルドだけ古いケースでも
-        whisper.cpp 導線は出さない（既に満たされているため）。 # [LOGIC]"""
+        """#1936-AC: バイナリがあり OS ビルドだけ古いケースでは whisper.cpp 導線を出さない。 # [LOGIC]"""
         from doggies.services import systap as systap_mod
 
         with (
             patch.object(systap_mod, "binary_path") as mock_bp,
             patch.object(systap_mod.platform, "system", return_value="Windows"),
-            patch.object(systap_mod, "find_whisper_binary", return_value=Path("C:/w/whisper-cli.exe")),
         ):
             mock_bp.return_value.exists.return_value = True
             hint = systap_mod.unavailable_hint()

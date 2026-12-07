@@ -2,7 +2,8 @@
 セットアップする（epic #937 S4, #948）。
 
 対象のアセット: 文字起こしのモデル（手段の表の口の候補から解決。既存
-``commands/install.py`` の DL 実装を再利用）・Windows の whisper.cpp 実行ファイル・playwright chromium。
+``commands/install.py`` の DL 実装を再利用）・playwright chromium。Windows の whisper.cpp 実行ファイルは
+会議中・会議後の文字起こしがどちらも使わなくなったので取らない。
 各アセットは ``queued`` → （済んでいなければ）``downloading`` → ``completed``/``failed`` の離散状態で報告する
 （バイト単位の % ではない。chromium の DL が Node CLI 経由で進捗フックを持たないため、
 粒度を揃える。#948 grill 決定 #1）。
@@ -19,11 +20,8 @@ from __future__ import annotations
 import dataclasses
 import importlib.util
 import json
-import shutil
 import subprocess
 import sys
-import tempfile
-import zipfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -33,7 +31,6 @@ from rich.console import Console
 
 from doggies import __version__
 from doggies.commands.install import _download_file
-from doggies.services.whisper import find_whisper_binary
 from doggies.domain.shepherd.events import (
     AssetDownloadCompleted,
     AssetDownloadFailed,
@@ -44,12 +41,6 @@ from doggies.domain.shepherd.events import (
 )
 from doggies.models import transcription
 from doggies.models.transcription import MODELS, ModelState, Purpose, model_dir, model_state
-from doggies.models.whisper import (
-    WHISPER_CPP_WINDOWS_ASSET,
-    WHISPER_CPP_WINDOWS_SHA256,
-    WHISPER_CPP_WINDOWS_URL,
-    whisper_bin_dir,
-)
 
 # JSONL envelope の wire 契約バージョン（#948）。envelope 形状を変える際に上げる。
 PROTOCOL_VERSION = 1
@@ -135,7 +126,7 @@ def _echo(event: SetupEvent, console: Console) -> None:
 
 
 # ---------------------------------------------------------------------------
-# アセット定義（文字起こしのモデル / whisper.cpp / chromium）
+# アセット定義（文字起こしのモデル / chromium）
 # ---------------------------------------------------------------------------
 
 
@@ -167,43 +158,6 @@ def _chromium_ready() -> bool:
 
 def _chromium_fetch() -> None:
     subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"], check=True)
-
-
-# Windows で listen の両経路が要求する実行ファイル。マイク側が whisper-stream（+ SDL2.dll）、
-# システム音声側が whisper-cli を使う（#1478）。
-_WHISPER_CPP_BINARIES = ("whisper-cli", "whisper-stream")
-
-
-def _whisper_cpp_ready() -> bool:
-    """listen が whisper.cpp を「使える」かで判定する（置き場に落ちているか、ではなく）。
-
-    実行時の探索と同じ ``find_whisper_binary`` を通すので、ユーザーが自分で入れて PATH に
-    載せている場合は取得をスキップする。ここだけ展開先だけを見ると、``listen`` は動くのに
-    ``shepherd setup`` が「無い」と言って数百 MB を取り直すことになる。
-    """
-    return all(find_whisper_binary(name) is not None for name in _WHISPER_CPP_BINARIES)
-
-
-def _whisper_cpp_fetch() -> None:
-    """whisper.cpp 公式リリース zip を取得し、実行ファイル一式を展開する（#1478）。
-
-    macOS の brew に相当する導線が Windows に無いので、ggml モデルと同じ runtime DL に
-    揃える。zip は 1 階層（``Release/``）にすべてを収めているので basename へ平坦化して
-    置く。展開先が basename 固定なので zip 内の相対パスによる脱出（zip-slip）は構造的に
-    起こらない。同梱物を選別せず全部置くのは、実行ファイルが必要とする DLL 群
-    （``ggml-cpu-*.dll`` の実行時ディスパッチ含む）の依存関係を推測しないため。
-    """
-    dest_dir = whisper_bin_dir()
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
-        archive = Path(tmp) / WHISPER_CPP_WINDOWS_ASSET
-        _download_file(WHISPER_CPP_WINDOWS_URL, archive, sha256=WHISPER_CPP_WINDOWS_SHA256)
-        with zipfile.ZipFile(archive) as zf:
-            for member in zf.infolist():
-                if member.is_dir():
-                    continue
-                with zf.open(member) as src, open(dest_dir / Path(member.filename).name, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
 
 
 def _runtime_available(module: str) -> bool:
@@ -241,8 +195,6 @@ def model_asset(key: str) -> _Asset:
 
 def _build_assets() -> list[_Asset]:
     assets: list[_Asset] = [model_asset(key) for key in _resolve_model_keys()]
-    if sys.platform == "win32":
-        assets.append(_Asset(name="whisper.cpp:bin", is_ready=_whisper_cpp_ready, fetch=_whisper_cpp_fetch))
     # 配布 sidecar は browser extra を同梱しない（#947）。runtime が
     # 無い環境ではブラウザを取得しても使えないため、候補にも載せない（#1636）。
     if _runtime_available("playwright"):
