@@ -2,6 +2,7 @@ import { usePaneLayout, usePaneAvailability } from "@/hooks/pane-layout-provider
 import { PaneFrame, PaneViewport, PaneToggle, ScrollViewport } from "@/components/ui/pane"
 import { renderUiMessage, translate as uiT } from "@/lib/i18n"
 import { errorUiMessage, uiMessage, type UiMessage } from "@/lib/ui-message"
+import type { AudioCaptureTarget } from "@/lib/doggies"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
@@ -188,6 +189,19 @@ const AUDIO_INDICATOR: Record<AudioIndicatorState, { label: string; tone: string
   waiting: { label: '入力待ち', tone: WARNING_TONE },
   stalled: { label: '入力が途切れています', tone: WARNING_TONE },
   failed: { label: '取得失敗', tone: 'border-destructive/40 bg-destructive/5 text-destructive' },
+}
+
+// PC 音声で録っている対象の表示名（#45）。process は出力先によらずすべてのアプリの音を録る。
+function audioTargetLabel(target: AudioCaptureTarget): string {
+  return target.mode === 'process' ? uiT('すべてのアプリ') : (target.name ?? uiT('Windows の既定の出力先'))
+}
+
+// 音が届いていないときの案内（#45）。機器 1 台を録っているなら出力先の食い違いが第一の疑い。
+// 文言は Core の remote_audio_missing_message（domain/shepherd/events.py）と同じ内容に揃える。
+function audioMissingMessage(target: AudioCaptureTarget): UiMessage {
+  return target.mode === 'device'
+    ? uiMessage("PC音声が届いていません。会議アプリのスピーカーと Windows の出力先（{{value0}}）が違う可能性があります。Teams の設定 → デバイス → スピーカーを {{value0}} にそろえてください", { value0: audioTargetLabel(target) })
+    : uiMessage("PC音声が届いていません。会議アプリの音が出ているか（ミュート・音量）を確認してください")
 }
 
 function audioIndicatorState(state: string, lastInput: number | undefined, now: number): AudioIndicatorState {
@@ -1514,8 +1528,12 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             const name = uiT(audioSourceLabel(source))
             const label = uiT(AUDIO_INDICATOR[state].label)
             const Icon = source === 'onsite' ? Mic : MonitorSpeaker
+            const target = session.audioTargets?.[source]
+            const targetLabel = target ? audioTargetLabel(target) : null
             return (
-              <Badge key={source} variant="outline" role="img" data-state={state} aria-label={`${name}: ${label}`}
+              <Badge key={source} variant="outline" role="img" data-state={state}
+                aria-label={targetLabel ? `${name}: ${label} (${uiT('録音対象')}: ${targetLabel})` : `${name}: ${label}`}
+                title={targetLabel ? `${uiT('録音対象')}: ${targetLabel}` : undefined}
                 className={cn("h-6 gap-1.5 font-normal [&>svg]:size-3.5", AUDIO_INDICATOR[state].tone)}>
                 <Icon />
                 <span className="font-medium">{name}</span>
@@ -1527,6 +1545,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                   ))}
                 </span>
                 <span>{label}</span>
+                {targetLabel && <span data-testid={`audio-target-${source}`} className="max-w-48 truncate opacity-80">· {targetLabel}</span>}
               </Badge>
             )
           })}
@@ -1536,6 +1555,11 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             <Notice key={source} role="alert">
               {renderUiMessage(uiMessage("{{value0}}を取得できていません: {{value1}}", { value0: uiT(audioSourceLabel(source)), value1: reason }))}
             </Notice>
+          ))}
+          {Object.entries(session.audioMissing ?? {}).map(([source, target]) => (
+            <div key={`missing-${source}`} data-testid={`audio-missing-${source}`}>
+              <Notice role="alert">{renderUiMessage(audioMissingMessage(target))}</Notice>
+            </div>
           ))}
         </div>
       </div>

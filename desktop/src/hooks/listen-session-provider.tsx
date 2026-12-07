@@ -64,12 +64,28 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
           }))
           break
         case "audio_input_status":
-          patch(id, (cur) => ({
-            liveStatus: cur.liveStatus === 'starting' ? 'listening' : cur.liveStatus,
-            audioInputs: { ...cur.audioInputs, [envelope.payload.source]: envelope.payload.state },
-            audioInputAt: { ...cur.audioInputAt, [envelope.payload.source]: Date.now() },
-          }))
+          patch(id, (cur) => {
+            // 入力が届いたら、その音源の「届いていない」案内は役目を終える（#45）。
+            const audioMissing = { ...cur.audioMissing }
+            delete audioMissing[envelope.payload.source]
+            return {
+              liveStatus: cur.liveStatus === 'starting' ? 'listening' : cur.liveStatus,
+              audioInputs: { ...cur.audioInputs, [envelope.payload.source]: envelope.payload.state },
+              audioInputAt: { ...cur.audioInputAt, [envelope.payload.source]: Date.now() },
+              audioMissing,
+            }
+          })
           break
+        case "audio_capture_target": {
+          const { source, mode, name } = envelope.payload
+          patch(id, (cur) => ({ audioTargets: { ...cur.audioTargets, [source]: { mode, name } } }))
+          break
+        }
+        case "remote_audio_missing": {
+          const { source, mode, name } = envelope.payload
+          patch(id, (cur) => ({ audioMissing: { ...cur.audioMissing, [source]: { mode, name } } }))
+          break
+        }
         case "audio_capture_failed":
           // statusLine は後続の info に上書きされるので使わない。専用の欄に会議終了まで残す（#2570）。
           patch(id, (cur) => ({
