@@ -7,6 +7,9 @@
 抜粋を作れなかった理由、退避した目次の名前を出す（値は出さない）。データは project からの相対パスで出す（#3257）。
 ``data_folder_tagged`` の ``outcome`` が ``unchanged`` のフォルダは、``tagged_run_id`` のほかは前と同じなので書き直して
 いない（#3531）。
+手動整備で提供元が HTTP 429 を返したとき（#57）、``data_tag_settled`` の ``halted`` に停止理由、
+``unprocessed`` に送信を見送った説明の件数を出す。見送った説明・振り分けごとの対象は ``data_llm_deferred``。
+停止前に得た直置きのデータの説明を再利用したときは ``data_tag_reused`` の ``source`` が ``pending_loose_tag``。
 概要の根拠（#3502）は、抜粋ごとの ``basis``（``read``・``partial``・``name_only``・``unopened``）と、整備後の全
 TAG.md の根拠ごとの件数（``data_tag_settled`` の ``basis_*``）、フォルダごとの読めていない件数
 （``data_folder_tagged`` の ``unread``）で出る。文字の層が無い PDF は抜粋の理由 ``no_text_layer``
@@ -171,6 +174,7 @@ VOCABULARY["data_tag_failed"] = (("reason", "detail"), (*TAG_FAILED_NUMBERS, "in
 # 行の種類・概要は引き継ぐ（詰めた行は名前の列だけを直し、LLM は呼ばない。rows_kept に数える）。
 VOCABULARY["data_folder_tag_started"] = ((), ("input_bytes", "definition_bytes"), ("folder",), False)
 VOCABULARY["data_folder_tag_failed"] = (("reason", "detail"), TAG_FAILED_NUMBERS, ("folder",), True)
+VOCABULARY["data_llm_deferred"] = (("kind", "reason"), (), ("file",), False)
 VOCABULARY["data_folder_tagged"] = (
     ("outcome", "listing", "asked"),
     (
@@ -212,7 +216,7 @@ VOCABULARY["data_tag_changed"] = (("reason",), (), ("file",), False)
 # images_retried は画像を渡す前に名前だけで書いた行（理由が no_text_layer の PDF・unsupported_format の画像）を
 # 1 回だけ聞き直した件数（#3560。そのフォルダは整備の要るものに数える）。
 VOCABULARY["data_tag_settled"] = (
-    ("budget",),
+    ("budget", "halted"),
     (
         "examined",
         "examined_bytes",
@@ -221,6 +225,7 @@ VOCABULARY["data_tag_settled"] = (
         "reused",
         "changed",
         "failed",
+        "unprocessed",
         "remaining",
         "basis_read",
         "basis_partial",

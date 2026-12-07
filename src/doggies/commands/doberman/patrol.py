@@ -369,9 +369,14 @@ def _patrol_one(
     steps: frozenset[str],
 ) -> dict:
     if target == "data":
-        return data_tags.patrol_data(
-            project, log, limit=limit, judge_limit=judge_limit, backend_name=backend_name, dry_run=dry_run, steps=steps
-        )
+        token = tagging.MANUAL_DATA_SWEEP.set(tagging.Sweep())
+        try:
+            return data_tags.patrol_data(
+                project, log, limit=limit, judge_limit=judge_limit, backend_name=backend_name,
+                dry_run=dry_run, steps=steps,
+            )  # fmt: skip
+        finally:
+            tagging.MANUAL_DATA_SWEEP.reset(token)
     if target == "work":
         # 判断（judge_limit）は 3_Work/MAINTENANCE.md の振り分けだけが使う（#3574）。
         return work_tags.patrol_work(

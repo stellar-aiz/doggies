@@ -55,6 +55,7 @@ _MONTH = 7
 #: 置き換えの一時ファイルの名前の長さ（``records._TEMPORARY_CHARS``）。
 _TEMPORARY_CHARS = 13
 _KEYS: tuple[str, ...] = ("kind", "summary", "short_name")
+_PENDING_TAG = "pending_loose_tag"
 #: 以前のメタデータの ``first_seen`` の先頭（ASCII の数字だけ）。
 _ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?![0-9])")
 
@@ -172,6 +173,7 @@ def _carry_cache(project: Path, moved: list[minutes_bury._Move], log: RunLog) ->
     before = dict(cache)
     for move in moved:
         if (entry := cache.pop(move.source.as_posix(), None)) is not None:
+            entry.pop(_PENDING_TAG, None)
             cache[move.destination.as_posix()] = entry
     write_cache(project, cache, before, log)
 
@@ -211,6 +213,32 @@ def _legacy_values(file: File, meta: data_tag.Meta) -> dict:
     return {"kind": values.get("kind"), "summary": values.get("summary"), "short_name": short, "date": day}
 
 
+def _pending_tags(files: list[File], cache: dict[str, dict], log: RunLog) -> dict[str, dict]:
+    """停止前に取得した説明を、同じ版の直置きファイルに引き継ぐ。"""
+    values = {}
+    for file in files:
+        entry = cache.get(file.path, {})
+        saved = entry.get(_PENDING_TAG)
+        if not isinstance(saved, dict) or entry["stamp"] != file.stamp or entry["sha256"] != file.digest:
+            continue
+        checked, _ = data_tag.check_file_output({key: saved.get(key) for key in _KEYS}, _KEYS)
+        if checked is not None:
+            values[file.path] = saved
+            log.event_sync("data_tag_reused", stage="patrol", file=file.path, source=_PENDING_TAG)
+    return values
+
+
+def _save_pending_tags(project: Path, asked: list[dict], values: dict[str, dict], log: RunLog) -> None:
+    """振り分け前に停止しても、取得済みの説明を次の実行に残す。"""
+    cache = read_cache(project, log)
+    before = dict(cache)
+    for item in asked:
+        path = item["path"]
+        if item.get("values") and (entry := cache.get(path)) and entry["sha256"] == item["digest"]:
+            cache[path] = entry | {_PENDING_TAG: values[path]}
+    write_cache(project, cache, before, log)
+
+
 def bury_data(
     project: Path,
     log: RunLog,
@@ -238,6 +266,8 @@ def bury_data(
     values = {file.path: _legacy_values(file, legacy[file.digest]) for file in files if file.digest in legacy}
     for path in values:
         log.event_sync("data_tag_reused", stage="patrol", file=path, source="legacy")
+    if limit > 0:
+        values.update(_pending_tags(files, found.cache, log))
     store = bury.read_store(project, "data", maintenance, log) if maintenance else {}
     unjudged = [file for file in files if file.digest not in store]
     undecided = [file for file in files if store.get(file.digest or "") == UNDECIDED]
@@ -264,6 +294,8 @@ def bury_data(
                 moves.append(_folder_move(root, file, values[file.path], monthly))
             else:
                 report.kept(Path(file.path), "awaiting_metadata")
+    if (manual := tagging.MANUAL_DATA_SWEEP.get()) is not None and manual.halted:
+        _save_pending_tags(project, asked, values, log)
     if moved := _apply(project, moves, {file.path: file for file in files}, report):
         _carry_cache(project, moved, log)
     known = {file.digest: values[file.path] for file in files if file.digest and file.path in values}

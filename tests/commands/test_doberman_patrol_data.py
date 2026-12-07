@@ -7,6 +7,7 @@ Markdown・中身の読めないバイナリ・画像・``ChatAttachments/<uuid>
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -170,6 +171,46 @@ def _patrol(project: Path, fake: _Fake, monkeypatch, *args: str) -> tuple[int, d
 def _events(project: Path) -> list[dict]:
     run = sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))[-1]
     return [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+def test_manual_429_drains_in_flight_calls_and_resumes(tmp_path, monkeypatch):
+    monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
+    monkeypatch.setattr(data_tags, "CONCURRENCY", 2)
+    folder = tmp_path / _DATA / "fixtures"
+    folder.mkdir(parents=True)
+    for index in range(4):
+        (folder / f"{index}.md").write_text(f"Fixture {index}", encoding="utf-8")
+
+    class RateLimited(Exception):
+        reason = "provider_rate_limited"
+
+    class Limited(_Fake):
+        async def turn(self, prompt: str) -> TurnResult:
+            self.prompts.append(prompt)
+            if len(self.prompts) == 1:
+                self.first = _file_of(prompt)
+                self.in_flight = asyncio.Event()
+                await self.in_flight.wait()
+                raise RateLimited()
+            self.in_flight.set()
+            await asyncio.sleep(0)
+            return TurnResult(text="", session_id="sess", structured_output=_reply(prompt))
+
+    _, interrupted = _patrol(tmp_path, limited := Limited(), monkeypatch)
+    assert len(limited.files) == 2 and not limited.folders
+    expected = {"halted": "provider_rate_limited", "processed": 2, "written": 1, "failed": 1, "unprocessed": 2}
+    assert interrupted["tag"] | expected == interrupted["tag"]
+    settled = next(event["payload"] for event in _events(tmp_path) if event["event"] == "data_tag_settled")
+    assert settled | expected == settled
+    report = json.loads(CliRunner().invoke(cli, ["doctor", "doberman", str(tmp_path), "--json"]).output)
+    assert any(event | expected == event for run in report["runs"] for event in run["events"])
+
+    [saved] = set(limited.files) - {limited.first}
+    assert f"{saved} の概要" in _tag_text(tmp_path, "fixtures")
+    code, resumed = _patrol(tmp_path, healthy := _Fake(), monkeypatch)
+    assert code == 0 and resumed["tag"]["remaining"] == 0
+    assert len(healthy.files) == 3 and saved not in healthy.files
+    assert len(healthy.folders) == 1
 
 
 def _tag_text(project: Path, folder: str) -> str:

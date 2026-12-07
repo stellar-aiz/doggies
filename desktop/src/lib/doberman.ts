@@ -246,6 +246,8 @@ export type DobermanDataPatrolResult = {
     /** 書いた TAG.md の数。 */
     written: number
     failed: number
+    halted?: 'provider_rate_limited'
+    unprocessed?: number
     /** タグを作る・直すフォルダ、案件の項目が欠けているフォルダ、まだ調べていないデータの合計。 */
     remaining: number
     /** 以前のメタデータから行を作った（LLM なし）データの数。 */

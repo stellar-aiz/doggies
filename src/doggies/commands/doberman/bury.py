@@ -258,6 +258,8 @@ async def _judge_one(
         failure = (
             exc if isinstance(exc, tagging.Failed) else tagging.Failed("unexpected_error", detail=type(exc).__name__)
         )
+        if tagging.manual_data_deferred(failure):
+            return {"path": path, "outcome": "deferred", "reason": failure.reason}
         await log.event(
             f"{target}_bury_judge_failed",
             stage=_STAGE,
@@ -329,7 +331,7 @@ def judge(
     summary = {
         "judged": len(judged),
         "undecided": sum(item["folder"] == UNDECIDED for item in judged),
-        "failed": len(results) - len(judged),
+        "failed": sum(item["outcome"] == "failed" for item in results),
         "remaining": len(pending) - len(judged),
         "limit": limit,
         "results": [{key: item.get(key) for key in ("path", "outcome", "folder", "reason")} for item in results],
