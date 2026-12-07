@@ -7,10 +7,10 @@
 # このツリーは .gitignore 対象の生成物で、新しい clone / worktree には無い。
 #
 #   desktop-prepare.sh              常に作り直す（make desktop-prepare / desktop-build）
-#   desktop-prepare.sh --if-missing 無いときだけ用意する（make desktop-dev）
-#                                   worktree で main checkout にツリーがあれば copy する。
-#                                   dev ビルドは同梱 core を実行しない（core_command.rs が
-#                                   `uv run` を起動する）ので、copy 元が古くても動作に響かない。
+#   desktop-prepare.sh --if-missing 無いときだけビルドする（make desktop-dev）
+#
+# worktree で main checkout のツリーを copy する高速パスは scripts/env-provision の
+# _provision_sidecar が持つ。make desktop-dev は provision の後にこの script を呼ぶ。
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,16 +23,6 @@ case "${1:-}" in
   --if-missing)
     if [ -x "$dest/doggies" ]; then
       echo "desktop-prepare: 既にあるので作り直さない: $tree_rel"
-      exit 0
-    fi
-    # main checkout の解決は scripts/env-provision の _provision_sidecar と同じ。
-    common="$(git rev-parse --git-common-dir)"
-    case "$common" in /*) : ;; *) common="$repo_root/$common" ;; esac
-    src="$(cd "$common/.." && pwd)/$tree_rel"
-    if [ "$src" != "$dest" ] && [ -x "$src/doggies" ]; then
-      mkdir -p "$(dirname "$dest")"
-      cp -Rp "$src" "$dest"
-      echo "desktop-prepare: main checkout から copy した: $src -> $tree_rel"
       exit 0
     fi
     echo "desktop-prepare: $tree_rel が無いので PyInstaller でビルドする（初回だけ。約 1 分）"
