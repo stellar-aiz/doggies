@@ -4,6 +4,9 @@ desktop の「AI のセットアップ」や設定画面の「ファイルから
 音声認識モデルをダウンロードせずに、利用者が選んだフォルダ（依存パック）から入れる。パックに `plugins/<name>/` があれば、
 モデルに続けて plugin も入れる（#59）。project に属さない操作なので、RunLog は `~/.doggies/logs/shepherd/<日時>-setup-pack/` に残る。
 パックは配布者が `scripts/build_deps_pack.py` で作る（`models/<モデルのファイル名>` と `plugins/<name>/`）。
+この RunLog は project の外にあるので、`doggies doctor shepherd` の LLM は直接読まない。host が直近の `*-setup-pack` の run
+（`-n` の件数まで）を読み、「ファイルから入れた依存パック」の集計（フォルダ、成功・失敗のアセット、失敗の理由、plugin ごとの
+`installed` / `replaced` / 入れなかった理由）として渡す。project に shepherd の run が 1 つも無くても、この run があれば診断は走る。
 
 - `setup_pack_started` → 選んだフォルダ（`pack`）、フォルダがあったか（`pack_exists`）、探したファイル
   （`files[].path`、`files[].exists`）。フォルダの直下の `models/<モデルのファイル名>` を探す。`exists=false` なら、

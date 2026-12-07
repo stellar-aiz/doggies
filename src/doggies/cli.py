@@ -1907,6 +1907,7 @@ def doctor_shepherd(dir: str, limit: int, backend_name: str) -> None:
     `.doggies/logs/shepherd/` の直近 run（summary.json / events.jsonl）を読み、
     黙った失敗・音声が取れない・会議に入れない等の問題と原因・対処を報告する。
     `.doggies/logs/tool/`（plugin の host 道具の呼び出し。#2441 / #2451）の直近 run も同じ診断に含める。
+    `~/.doggies/logs/shepherd/` の依存パックから入れた run（`deps ensure --pack`。#59）は host が集計して渡す。
     read-only（何も変更・実行しない）。
     """
     import sys as _sys
