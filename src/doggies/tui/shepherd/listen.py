@@ -227,7 +227,10 @@ class ListenTUI:
 
     def set_audio_missing(self, source: str, message: str) -> None:
         """PC 音声が届いていない（``RemoteAudioMissing``、#45）。status 行は後続に押し出されるので、
-        入力状態ヘッダも「届いていません」にする。次の ``set_audio_input`` が上書きするまで残る。"""
+        入力状態ヘッダも「届いていません」にする。次の ``set_audio_input`` が上書きするまで残る。
+        取得失敗は終端状態なので、その後に届いても書き換えず、案内も出さない（理由は常設済み）。"""
+        if self._audio_inputs.get(source, ("", 0.0))[0] == "failed":
+            return
         if source not in self._audio_sources:
             self._audio_sources.append(source)
         self._audio_inputs[source] = ("missing", self._clock())

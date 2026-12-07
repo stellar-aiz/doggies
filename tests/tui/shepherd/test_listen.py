@@ -738,6 +738,12 @@ def test_missing_audio_stays_in_the_header_until_input_arrives():
     assert "PC音声: 届いていません" in _rendered_lines(tui.render_transcript(5))[0]
     _dispatch(ev.AudioInputStatus("remote", "active"), tui)
     assert "PC音声: 入力あり" in _rendered_lines(tui.render_transcript(5))[0]
+    # 取得失敗は終端状態。その後に「届いていない」が来ても書き換えず、案内も足さない。
+    _dispatch(ev.AudioCaptureFailed("remote", "boom", at_startup=False), tui)
+    before = _rendered_lines(tui.render_meta())
+    _dispatch(ev.RemoteAudioMissing("remote", "device", "LG ULTRAWIDE", 31.0), tui)
+    assert "PC音声: 取得失敗" in _rendered_lines(tui.render_transcript(5))[0]
+    assert _rendered_lines(tui.render_meta()) == before
 
 
 def test_missing_audio_message_depends_on_what_is_recorded():

@@ -143,6 +143,10 @@ it("#45 録っている対象を音源ごとに持ち、届いていないこと
   session = result.current.sessions['listen-1']
   expect(session.audioInputs?.remote).toBe('silent')
   expect(session.audioTargets).toEqual({ remote: { mode: 'device', name: 'LG ULTRAWIDE' } })
+  // 取得失敗は終端状態。その後に「届いていない」が来ても書き換えない。
+  act(() => event('audio_capture_failed', { source: 'remote', reason: 'boom', at_startup: false }, 'error'))
+  act(() => event('remote_audio_missing', { source: 'remote', mode: 'device', name: 'LG ULTRAWIDE', silent_for_s: 31 }, 'warning'))
+  expect(result.current.sessions['listen-1'].audioInputs?.remote).toBe('failed')
 })
 
 describe("ListenSessionProvider handleClose", () => {

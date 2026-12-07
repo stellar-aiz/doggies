@@ -78,10 +78,11 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
         }
         case "remote_audio_missing": {
           // 取得失敗と同じく、その音源の入力状態にする（次の audio_input_status が上書きするまで）。
+          // 取得失敗は終端状態なので、その後に届いても書き換えない（収音が止まった後も Core の見張りは続く）。
           // 案内に使う対象は audioTargets にある（直前の audio_capture_target）。payload の対象は RunLog と同じ記録用。
           const { source, mode, name } = envelope.payload
           patch(id, (cur) => ({
-            audioInputs: { ...cur.audioInputs, [source]: 'missing' as const },
+            audioInputs: cur.audioInputs?.[source] === 'failed' ? cur.audioInputs : { ...cur.audioInputs, [source]: 'missing' as const },
             audioTargets: cur.audioTargets?.[source] ? cur.audioTargets : { ...cur.audioTargets, [source]: { mode, name } },
           }))
           break
