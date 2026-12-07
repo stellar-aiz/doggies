@@ -27,7 +27,7 @@ import sys
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
 
 from rich.console import Console
 
@@ -43,6 +43,9 @@ from doggies.domain.shepherd.events import (
 )
 from doggies.models import transcription
 from doggies.models.transcription import MODELS, Model, ModelState, Purpose, model_dir, model_state
+
+if TYPE_CHECKING:
+    from doggies.services.runlog import RunLog
 
 # JSONL envelope の wire 契約バージョン（#948）。envelope 形状を変える際に上げる。
 PROTOCOL_VERSION = 1
@@ -180,19 +183,27 @@ def is_stt_model_asset(name: str) -> bool:
     return name.startswith(STT_MODEL_ASSET_PREFIXES)
 
 
-def model_asset(key: str) -> _Asset:
+def model_asset(key: str, pack: Path | None = None) -> _Asset:
     """文字起こしのモデル 1 本のアセット。名前は ``{形式}:{キー}``（#3172）。
 
-    ``deps ensure --model`` が設定を書く前に取得するのにも使う（#2993）。
+    ``deps ensure --model`` が設定を書く前に取得するのにも使う（#2993）。``pack`` を渡すと、取得元だけが
+    ダウンロードから依存パックのファイル（:func:`_copy_from_pack`）に替わる。名前・置き場・判定は同じ（#55）。
     """
     model = MODELS[key]
     path = model_dir() / model.file
+
+    def fetch() -> None:
+        if pack is None:
+            _download_file(model.url, path, sha256=model.sha256)
+        else:
+            _copy_from_pack(pack_model_path(pack, key), path, model)
+
     return _Asset(
         name=f"{model.format}:{key}",
         # 存在だけでなくサイズ一致を要求する（中断した DL の残骸を取得済みと
         # 誤判定して取り直さない穴を塞ぐ。#1755）。
         is_ready=lambda: model_state(model, path) is ModelState.READY,
-        fetch=lambda: _download_file(model.url, path, sha256=model.sha256),
+        fetch=fetch,
     )
 
 
@@ -233,22 +244,6 @@ def _copy_from_pack(src: Path, dest: Path, model: Model) -> None:
         os.replace(tmp, dest)
     finally:
         tmp.unlink(missing_ok=True)
-
-
-def pack_model_asset(key: str, pack: Path) -> _Asset:
-    """モデル 1 本を、ダウンロードの代わりに依存パックから入れるアセット。名前と判定は :func:`model_asset` と同じ。"""
-    model = MODELS[key]
-    path = model_dir() / model.file
-    return _Asset(
-        name=f"{model.format}:{key}",
-        is_ready=lambda: model_state(model, path) is ModelState.READY,
-        fetch=lambda: _copy_from_pack(pack_model_path(pack, key), path, model),
-    )
-
-
-def pack_assets(pack: Path) -> list[_Asset]:
-    """依存パックから入れるアセット。会議後の文字起こしのモデル（既定の取得と同じ集合）だけ。"""
-    return [pack_model_asset(key, pack) for key in _resolve_model_keys()]
 
 
 def _build_assets() -> list[_Asset]:
@@ -308,46 +303,14 @@ def run_setup(
     それだけを扱う（``doggies deps ensure --model``、#2993）。``pack`` を渡すと、文字起こしのモデルを
     ダウンロードせずにそのフォルダ（依存パック）から入れ、経過を RunLog に残す（``doggies deps ensure --pack``）。
     """
-    if pack is not None:
-        return _run_setup_from_pack(pack, json_output=json_output)
-    if json_output:
-        _configure_json_stdio_utf8()
-
-    out = sys.stdout
-    console = Console(file=sys.stderr, highlight=False) if json_output else Console(highlight=False)
-
-    def emit(event: SetupEvent) -> None:
-        if json_output:
-            write_jsonl_line(out, to_envelope(event))
-        _echo(event, console)
-
-    if json_output:
-        write_jsonl_line(out, stream_started_envelope())
-
-    if assets is None:
-        assets = [asset for asset in _build_assets() if only is None or only(asset.name)]
-    succeeded, failed = _run_assets(assets, emit)
-    emit(SetupCompleted(succeeded=succeeded, failed=failed))
-
-    return 1 if failed else 0
-
-
-def _run_setup_from_pack(pack: Path, *, json_output: bool) -> int:
-    """依存パックから文字起こしのモデルを入れる。進捗の JSONL は通常の取得と同じ形で流す。
-
-    取得とちがって利用者が場所を選ぶ操作なので、どのフォルダの、どのファイルを、照合した結果どうなったかを
-    RunLog（``~/.doggies/logs/shepherd/<run_id>/``）に残す。project に属さない操作なので置き場は home の下。
-    """
+    if pack is None:
+        return _run_setup(_build_assets() if assets is None else assets, only=only, json_output=json_output)
+    # 利用者が場所を選ぶ操作なので、どのフォルダの、どのファイルを、照合した結果どうなったかを RunLog に残す。
+    # project に属さない操作なので置き場は home の下（``~/.doggies/logs/shepherd/<run_id>/``）。#55
     from doggies.services.runlog import RunLog
 
-    if json_output:
-        _configure_json_stdio_utf8()
-    out = sys.stdout
-    console = Console(file=sys.stderr, highlight=False) if json_output else Console(highlight=False)
     pack = Path(os.path.abspath(pack))
-    assets = pack_assets(pack)
     keys = _resolve_model_keys()
-
     with RunLog(cwd=Path.home(), dog="shepherd", run_kind="setup-pack") as runlog:
         runlog.event_sync(
             "setup_pack_started",
@@ -359,21 +322,43 @@ def _run_setup_from_pack(pack: Path, *, json_output: bool) -> int:
                 for key in keys
             ],
         )
+        runlog.write_summary(pack=str(pack))
+        code = _run_setup([model_asset(key, pack) for key in keys], json_output=json_output, runlog=runlog)
+        if code:
+            runlog.mark_failed("setup_pack_failed")
+    return code
 
-        def emit(event: SetupEvent) -> None:
-            envelope = to_envelope(event)
+
+def _run_setup(
+    assets: list[_Asset],
+    *,
+    json_output: bool,
+    only: Callable[[str], bool] | None = None,
+    runlog: RunLog | None = None,
+) -> int:
+    """アセットを順に揃え、進捗を JSONL（``--json``）と人間向け表示に流す。``runlog`` があれば同じ事実を残す。"""
+    if json_output:
+        _configure_json_stdio_utf8()
+
+    out = sys.stdout
+    console = Console(file=sys.stderr, highlight=False) if json_output else Console(highlight=False)
+
+    def emit(event: SetupEvent) -> None:
+        envelope = to_envelope(event)
+        if runlog is not None:
             runlog.event_sync(
                 f"setup_pack_{envelope['event']}", stage="setup", level=envelope["level"], **envelope["payload"]
             )
-            if json_output:
-                write_jsonl_line(out, envelope)
-            _echo(event, console, from_pack=True)
-
         if json_output:
-            write_jsonl_line(out, stream_started_envelope())
-        succeeded, failed = _run_assets(assets, emit)
-        emit(SetupCompleted(succeeded=succeeded, failed=failed))
-        runlog.write_summary(pack=str(pack), succeeded_assets=succeeded, failed_assets=failed)
-        if failed:
-            runlog.mark_failed("setup_pack_failed", assets=failed)
+            write_jsonl_line(out, envelope)
+        _echo(event, console, from_pack=runlog is not None)
+
+    if json_output:
+        write_jsonl_line(out, stream_started_envelope())
+
+    targets = [asset for asset in assets if only is None or only(asset.name)]
+    succeeded, failed = _run_assets(targets, emit)
+    emit(SetupCompleted(succeeded=succeeded, failed=failed))
+    if runlog is not None:
+        runlog.write_summary(succeeded_assets=succeeded, failed_assets=failed)
     return 1 if failed else 0

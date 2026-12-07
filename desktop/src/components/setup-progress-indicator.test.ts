@@ -30,7 +30,7 @@ function renderIndicator() {
   return render(
     createElement(
       SetupContext.Provider,
-      { value: { states: FAILED_STATES, consentGiven: true, giveConsent: vi.fn() } },
+      { value: { states: FAILED_STATES, consentGiven: true, giveConsent: vi.fn(), installFromPack: vi.fn() } },
       createElement(SetupProgressIndicator),
     ),
   )

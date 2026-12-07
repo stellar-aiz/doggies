@@ -414,7 +414,7 @@ class TestInstallFromPack:
         code = run_setup(json_output=True, pack=self._pack(tmp_path, self.CONTENT))
         assert code == 0
         assert (dest_dir / model.file).read_bytes() == self.CONTENT
-        assert shepherd_setup_mod.pack_assets(tmp_path / "pack")[0].is_ready()
+        assert shepherd_setup_mod.model_asset("qwen3-asr-0.6b", tmp_path / "pack").is_ready()
         names = [e["event"] for e in self._events(capsys)]
         assert names[0] == "stream_started" and names[-1] == "setup_completed"
         assert "asset_download_completed" in names
