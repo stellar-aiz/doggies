@@ -38,7 +38,7 @@ STEALTH_SCRIPT = """
     Object.defineProperty(navigator, 'languages', { get: () => ['ja-JP', 'ja', 'en-US', 'en'] });
     window.chrome = window.chrome || { runtime: {} };
 
-    const blocked = ['msteams:', 'ms-teams:', 'zoommtg:', 'zoomus:'];
+    const blocked = ['msteams:', 'ms-teams:'];
     const srcDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
     if (srcDesc?.set) {
         Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
@@ -370,7 +370,7 @@ async def run(url: str, duration: int, headless: bool, output_dir: Path) -> None
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="WebRTC 音声キャプチャ診断")
-    parser.add_argument("url", help="Teams / Zoom 会議 URL")
+    parser.add_argument("url", help="Teams / Google Meet 会議 URL")
     parser.add_argument("--duration", type=int, default=30, help="録音秒数 (default: 30)")
     parser.add_argument("--headed", action="store_true", help="ブラウザ UI を表示")
     parser.add_argument("--output", type=Path, default=Path("/tmp/shepherd-audio-test"), help="保存先ディレクトリ")
