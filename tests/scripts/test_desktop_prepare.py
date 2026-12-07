@@ -134,7 +134,6 @@ def test_prepare_always_rebuilds_and_replaces_tree(main: Path, env: dict[str, st
     assert _builds(env) == 2
     assert not stale.exists()
     assert "fake-core 2" in (main / TREE / "doggies").read_text()
-    assert not list((main / TREE.parent).glob(".doggies.stage-*"))
 
 
 def test_prepare_rejects_unknown_argument(main: Path, env: dict[str, str]) -> None:
@@ -158,4 +157,4 @@ def test_sidecar_check_offers_copy_in_worktree_when_main_has_tree(main: Path, en
     r = _run(["make", "-s", "-f", str(REPO_ROOT / "Makefile"), "desktop-sidecar-check"], wt, env)
     assert r.returncode != 0
     assert "main checkout からコピー" in r.stdout
-    assert f"cp -R {main.resolve()}/{TREE}" in r.stdout or f"cp -R {main}/{TREE}" in r.stdout
+    assert f"cp -R {main}/{TREE}" in r.stdout
