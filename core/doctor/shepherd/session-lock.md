@@ -9,4 +9,3 @@
 - listen の `listen_failed` に同じ `reason` があれば、録音を始める前に断った（同じ `session_ts` を別の処理が持っていた。通常は起きない）。
 - 相手の run が終わっているのに `session_busy` が続くなら、その run のプロセスが handle を持ったまま残っている（ゾンビ）。`shepherd abort`（#2892）か強制終了で止める。
 - `shepherd list-recordings --json` の各録音の `busy`（#2931）は、その時点で別の処理がロックを持っていたか（未議事録の録音だけ、ロックを一瞬取って返して確かめる。RunLog は開かない）。desktop はこれで「議事録化を実行」を無効にし「会議後処理中」と見せる。`busy: true` なのに同じ `session_ts` の `running` な run が無ければ上のゾンビ。`busy: null` は確かめられなかったで、`busy_error` が理由名（`session_lock_unavailable` の `cause` と同じ語彙）。同じ理由は stderr に `doggies: shepherd list-recordings: セッション <ts> の処理中を確かめられません（<理由名>）` と 1 行出る（desktop 経由なら applog に残る。画面は「確かめられませんでした」とだけ出す）。未議事録の録音は一覧のたびに確かめるので、初回の一覧で `<session_ts>.lock` ができる（空のまま残ってよい）。Windows は権限で開けない（`EACCES`）も「持たれている」側に倒すので、`busy: true` が続くときは置き場の権限も疑う。一覧の確認が本物の処理と同じ瞬間に重なると、本物の側が `session_busy` で断られることがある（再実行で通る。desktop は自分の作り直しジョブ中は一覧を取り直さない）。
-- Zoom のコンテナ前段（コンテナ内の listen）はロックを取らない。host の `join` run が持つ。

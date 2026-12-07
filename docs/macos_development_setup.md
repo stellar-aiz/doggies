@@ -94,7 +94,7 @@ uv run pytest tests/services/test_husky_office.py -n0 -s
 
 push 時には `scripts/pre-push.sh` が `make lint` を回す。全体スイート（coverage 閾値 60%）は CI で実行する。手元で先に確かめたいときは `make lint` を直接叩く。
 
-## 9. 任意: desktop アプリと Zoom 自動参加
+## 9. 任意: desktop アプリ
 
 desktop（`./desktop/`、Tauri v2）を開発する場合は Node.js と Rust を追加で入れる。desktop 開発に関わらない場合は不要である。
 
@@ -106,8 +106,6 @@ make desktop-dev
 `make desktop-dev` は開発バイナリを `desktop/src-tauri/target/debug/doggies-dev.app` という薄い .app 殻（Info.plist と、バイナリ・アイコンのコピーに ad-hoc 署名を当てたもの）の中から起動する（#2547）。cargo のリンカが付ける署名の識別子は `doggies_desktop-<hash>` で bundle の識別子と食い違い、その状態では OS が通知の許可要求をダイアログなしで未決定のまま返すため、殻の識別子で署名し直す。macOS はこの殻を bundle identifier `com.stellar-aiz.doggies.dev.<checkout のフォルダ名>`（英数字とハイフン以外は `-` に置き換える）、表示名 `doggies (DEV)` のアプリとして扱うので、OS の通知・マイクの許可と WebView の保存領域（`~/Library/WebKit/`）は配布版 `com.stellar-aiz.doggies` とも、他の checkout（worktree）の殻とも別に持つ。本体 checkout も同じで、そのため殻からの初回の通知許可・listen のマイク許可ダイアログは、配布版とは別に checkout ごとにもう一度出る。殻は起動のたびに作り直され、`cargo clean` で消える。配布物には含まれない。
 
 通知のクリックは bundle identifier で宛先が決まるので、identifier を checkout ごとに分けることで、別 worktree の殻が起動して真っ白な画面が出る事象（#2863）を防ぐ。この変更より前に作られた殻は旧 identifier `com.stellar-aiz.doggies.dev` のまま `target/debug/doggies-dev.app` に残り、`dev-*` の配布ビルドも同じ旧 identifier を使う。旧殻が原因の白画面は `cargo clean` で消せる。どの殻で起動したかは `doctor` の `boot` 行の `bundle_id` で読める（旧殻は出さない）。
-
-`shepherd join`（Zoom への自動参加）には Docker Desktop と `make container` でビルドした meeting image が要る。Teams は不要である。
 
 ## 10. 関連資料
 
