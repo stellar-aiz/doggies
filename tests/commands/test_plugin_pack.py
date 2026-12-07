@@ -273,3 +273,22 @@ def test_remove_deletes_pack_entry(tmp_path: Path, home: Path) -> None:
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout.splitlines()[-1])["payload"]["kind"] == "pack"
     assert not (plugins_root(home) / "duediligence").exists()
+
+
+def test_add_over_pack_entry_points_to_reimporting_the_pack(tmp_path: Path, home: Path) -> None:
+    """``plugin add`` で同名の ``pack`` があれば何も変えず、update ではなくパックの入れ直しを案内する。 # [LOGIC]"""
+    _ensure(_pack(tmp_path))
+    marker = plugins_root(home) / "duediligence" / plugin_store.PACK_MARKER
+    before = marker.read_text(encoding="utf-8")
+    checkout = write_plugin_v2(tmp_path / "checkout")
+
+    result = CliRunner().invoke(cli, ["plugin", "add", "--link", str(checkout), "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout.splitlines()[-1])["payload"]
+    assert payload["outcome"] == "already_installed"
+    assert payload["plugin"]["kind"] == "pack"
+    assert "deps ensure --pack" in payload["hint"] and "plugin update" not in payload["hint"]
+    assert marker.read_text(encoding="utf-8") == before
+
+    human = CliRunner().invoke(cli, ["plugin", "add", "--link", str(checkout)])
+    assert "依存パック" in human.stdout and "plugin update" not in human.stdout

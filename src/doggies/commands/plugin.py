@@ -172,6 +172,18 @@ def _occupied(path: Path) -> bool:
     return paths.is_link(path) or path.exists()
 
 
+def _how_to_change(entry: PluginEntry) -> str:
+    """同名の entry が既にあるとき、版を変える方法の案内。依存パックから入れた物は update できない（#59）。"""
+    if entry.kind == "pack":
+        return (
+            f"{entry.name} は依存パック（{(entry.pack or {}).get('path') or '-'}）から入れた plugin です。"
+            "版を変えるときは新しい版のパックを `doggies deps ensure --pack <フォルダ>`"
+            "（desktop の「ファイルから入れる」）で"
+            f"入れ直すか、doggies plugin remove {entry.name} の後に追加し直します"
+        )
+    return f"版を変えるときは doggies plugin update {entry.name} を使います"
+
+
 def _already(entry: PluginEntry, *, json_output: bool, requested: Any) -> int:
     emit_lifecycle(
         [
@@ -188,11 +200,16 @@ def _already(entry: PluginEntry, *, json_output: bool, requested: Any) -> int:
     )
     _emit(
         "plugin_added",
-        {"outcome": "already_installed", "plugin": entry.to_dict(), "trust_model": TRUST_MODEL},
+        {
+            "outcome": "already_installed",
+            "plugin": entry.to_dict(),
+            "trust_model": TRUST_MODEL,
+            "hint": _how_to_change(entry),
+        },
         json_output=json_output,
         human=(
-            f"[yellow]{entry.name} はすでに導入されています（{entry.path}）。何も変更していません。"
-            f"版を変えるときは doggies plugin update {entry.name} を使います[/]"
+            f"[yellow]{escape(entry.name)} はすでに導入されています（{entry.path}）。何も変更していません。"
+            f"{escape(_how_to_change(entry))}[/]"
         ),
     )
     return 0
