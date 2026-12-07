@@ -112,18 +112,15 @@ ad-hoc 署名のまま手動配布（Slack / SharePoint 等）。自動更新（
 
 ## ローカル開発（`make desktop-dev`）
 
-[前提条件](../README.md#前提条件)に加えて Node.js 20+ / npm と Rust ツールチェーン（[rustup](https://rustup.rs/)）が要る。初回は同梱する doggies core を用意しないと `resource path binaries/doggies doesn't exist` で止まる。
+[前提条件](../README.md#前提条件)に加えて Node.js 20+ / npm と Rust ツールチェーン（[rustup](https://rustup.rs/)）が要る。tauri は同梱する doggies core（`desktop/src-tauri/binaries/doggies`、git に入らない生成物）の実在を前提にする。
 
 ### macOS
 
 ```sh
-# 同梱する doggies core を PyInstaller で onedir ビルドし、resources の参照先へ置く（数分。core を変えたときだけ再実行）
-uv run --extra build pyinstaller --distpath dist --workpath build scripts/doggies-desktop.spec
-mkdir -p desktop/src-tauri/binaries
-cp -R dist/doggies desktop/src-tauri/binaries/
-
 make desktop-dev
 ```
+
+同梱 core が無ければ `make desktop-dev` が先に用意する（worktree では main checkout にあれば copy、無ければ PyInstaller でビルド。初回だけ約 1 分）。開発ビルドは同梱 core を実行せず、repo のコードを `uv run` で動かすので、core を作り直す必要は無い。作り直すときは `make desktop-prepare`。`make desktop-build` は release と同じ中身にするため毎回作り直す。
 
 フロントエンド（`desktop/src/`）の変更は Vite のホットリロードで反映される。
 
