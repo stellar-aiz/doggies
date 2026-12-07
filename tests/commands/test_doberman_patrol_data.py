@@ -175,7 +175,7 @@ def _events(project: Path) -> list[dict]:
 
 def test_manual_429_drains_in_flight_calls_and_resumes(tmp_path, monkeypatch):
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
-    monkeypatch.setattr(data_tags, "CONCURRENCY", 2)
+    monkeypatch.setattr(data_tags, "CONCURRENCY", 3)
     folder = tmp_path / _DATA / "fixtures"
     folder.mkdir(parents=True)
     for index in range(4):
@@ -185,18 +185,37 @@ def test_manual_429_drains_in_flight_calls_and_resumes(tmp_path, monkeypatch):
         reason = "provider_rate_limited"
 
     class Limited(_Fake):
+        def __init__(self):
+            super().__init__()
+            self.connecting = asyncio.Event()
+            self.rate_limited = asyncio.Event()
+            self.prepared = []
+
+        async def __aenter__(self):
+            if len(self.contexts) == 3:
+                self.connecting.set()
+                await self.rate_limited.wait()
+                self.prepared.append(len(self.contexts))
+            return self
+
+        async def __aexit__(self, exc_type, *_args):
+            if exc_type is RateLimited:
+                self.rate_limited.set()
+                # 429 を返した接続が閉じる前に、別の接続の準備が終わる。
+                await asyncio.sleep(0)
+            return False
+
         async def turn(self, prompt: str) -> TurnResult:
             self.prompts.append(prompt)
             if len(self.prompts) == 1:
                 self.first = _file_of(prompt)
-                self.in_flight = asyncio.Event()
-                await self.in_flight.wait()
+                await self.connecting.wait()
                 raise RateLimited()
-            self.in_flight.set()
-            await asyncio.sleep(0)
+            await self.rate_limited.wait()
             return TurnResult(text="", session_id="sess", structured_output=_reply(prompt))
 
     _, interrupted = _patrol(tmp_path, limited := Limited(), monkeypatch)
+    assert len(limited.contexts) == 3 and limited.prepared == [3]
     assert len(limited.files) == 2 and not limited.folders
     expected = {"halted": "provider_rate_limited", "processed": 2, "written": 1, "failed": 1, "unprocessed": 2}
     assert interrupted["tag"] | expected == interrupted["tag"]

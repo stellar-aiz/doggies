@@ -258,8 +258,8 @@ async def _judge_one(
         failure = (
             exc if isinstance(exc, tagging.Failed) else tagging.Failed("unexpected_error", detail=type(exc).__name__)
         )
-        if tagging.manual_data_deferred(failure):
-            return {"path": path, "outcome": "deferred", "reason": failure.reason}
+        if isinstance(failure, tagging.Deferred):
+            return {"path": path, "outcome": "deferred", "reason": failure.reason, "detail": failure.stop_reason}
         await log.event(
             f"{target}_bury_judge_failed",
             stage=_STAGE,

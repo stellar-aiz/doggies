@@ -294,7 +294,7 @@ def bury_data(
                 moves.append(_folder_move(root, file, values[file.path], monthly))
             else:
                 report.kept(Path(file.path), "awaiting_metadata")
-    if (manual := tagging.MANUAL_DATA_SWEEP.get()) is not None and manual.halted:
+    if tagging.deferred_by() is not None:
         _save_pending_tags(project, asked, values, log)
     if moved := _apply(project, moves, {file.path: file for file in files}, report):
         _carry_cache(project, moved, log)

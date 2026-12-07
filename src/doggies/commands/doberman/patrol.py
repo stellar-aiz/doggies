@@ -369,14 +369,15 @@ def _patrol_one(
     steps: frozenset[str],
 ) -> dict:
     if target == "data":
-        token = tagging.MANUAL_DATA_SWEEP.set(tagging.Sweep())
+        gate = tagging.CallGate(frozenset({"provider_rate_limited"}), defer_unsent=True)
+        token = tagging.CALL_GATE.set(gate)
         try:
             return data_tags.patrol_data(
                 project, log, limit=limit, judge_limit=judge_limit, backend_name=backend_name,
                 dry_run=dry_run, steps=steps,
             )  # fmt: skip
         finally:
-            tagging.MANUAL_DATA_SWEEP.reset(token)
+            tagging.CALL_GATE.reset(token)
     if target == "work":
         # 判断（judge_limit）は 3_Work/MAINTENANCE.md の振り分けだけが使う（#3574）。
         return work_tags.patrol_work(

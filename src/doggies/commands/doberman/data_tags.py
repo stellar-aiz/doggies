@@ -198,8 +198,8 @@ async def ask_file(
             if values is None:
                 raise Failed("invalid_output", detail=keyword)
     except Failed as failure:
-        if tagging.manual_data_deferred(failure):
-            return result | {"outcome": "deferred", "reason": failure.reason}
+        if isinstance(failure, tagging.Deferred):
+            return result | {"outcome": "deferred", "reason": failure.reason, "detail": failure.stop_reason}
         await log.event(
             "data_tag_failed", stage="patrol", level="error", file=file.path, reason=failure.reason, **failure.fields
         )
@@ -249,8 +249,8 @@ async def _ask_folder(
             if values is None:
                 raise Failed("invalid_output", detail=keyword)
     except Failed as failure:
-        if tagging.manual_data_deferred(failure):
-            return result | {"outcome": "deferred", "reason": failure.reason}
+        if isinstance(failure, tagging.Deferred):
+            return result | {"outcome": "deferred", "reason": failure.reason, "detail": failure.stop_reason}
         await log.event(
             "data_folder_tag_failed",
             stage="patrol",
@@ -292,8 +292,8 @@ async def _ask_bundle(
             if values is None:
                 raise Failed("invalid_output", detail=keyword)
     except Failed as failure:
-        if tagging.manual_data_deferred(failure):
-            return result | {"outcome": "deferred", "reason": failure.reason}
+        if isinstance(failure, tagging.Deferred):
+            return result | {"outcome": "deferred", "reason": failure.reason, "detail": failure.stop_reason}
         await log.event(
             "data_bundle_tag_failed", stage="patrol", level="error", folder=folder, bundle=bundle.mark,
             reason=failure.reason, **failure.fields,
@@ -770,9 +770,7 @@ def run_tags(
     pending = tagging.untried(
         [folder for folder in folders if folder.state in PENDING], "data_folder_tag", lambda f: f.path
     )
-    manual = tagging.MANUAL_DATA_SWEEP.get()
-    halted = manual.halted if manual is not None else None
-    if (limit == 0 or not pending) and not asked and not halted:
+    if (limit == 0 or not pending) and not asked and tagging.deferred_by() is None:
         write_cache(project, examiner.cache, found.cache, log)
         outcome = "limit_zero" if _pending_count(base) and limit == 0 else "nothing_to_do"
         return _idle(outcome, limit, replace(found, folders=folders))  # 読み直した後の件数（#3609）
@@ -814,8 +812,8 @@ def run_tags(
         **basis_counts(rescanned),
         **_image_counts([*asked, *files], retried),
     }
-    if manual is not None and manual.halted:
-        numbers.update(halted=manual.halted, unprocessed=unprocessed)
+    if halted := tagging.deferred_by():
+        numbers.update(halted=halted, unprocessed=unprocessed)
     log.event_sync("data_tag_settled", stage="patrol", **numbers, budget=examiner.budget)
     if failed:
         log.mark_failed("data_tag_failed", count=failed)
