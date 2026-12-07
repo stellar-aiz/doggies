@@ -38,14 +38,12 @@ export type ListenSession = {
   joinUrl?: string | null
   phase: ListenPhase
   liveStatus: "starting" | "listening" | "thinking"
-  audioInputs?: Record<string, 'waiting' | 'active' | 'silent' | 'failed'>
+  audioInputs?: Record<string, 'waiting' | 'active' | 'silent' | 'missing' | 'failed'>
   audioInputAt?: Record<string, number>
   /** 取得が止まった音源と理由（#2570）。会議が終わるまで消さない。 */
   audioFailures?: Record<string, string>
   /** 音源ごとに録っている対象（#45。Windows の PC 音声だけが届く）。 */
   audioTargets?: Record<string, AudioCaptureTarget>
-  /** 音が届いていない案内を出している音源（#45）。その音源の入力が届いたら消す。 */
-  audioMissing?: Record<string, true>
   liveRecognition?: 'waiting' | 'receiving' | 'failed'
   liveRecognitionFailedSource?: string | null
   postStep?: 'recording' | 'transcription' | 'minutes' | 'done'

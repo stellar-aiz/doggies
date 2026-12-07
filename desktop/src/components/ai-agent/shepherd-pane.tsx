@@ -181,13 +181,15 @@ const audioSourceLabel = (source: string) => AUDIO_SOURCE_LABELS[source] ?? '会
 // active は最新報告から 2 秒以内だけ光らせ、5 秒超の無報告は途切れとして扱う。
 const AUDIO_ACTIVE_MS = 2000
 const AUDIO_STALL_MS = 5000
-type AudioIndicatorState = 'active' | 'silent' | 'waiting' | 'stalled' | 'failed'
+type AudioIndicatorState = 'active' | 'silent' | 'waiting' | 'stalled' | 'missing' | 'failed'
 const WARNING_TONE = 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400'
 const AUDIO_INDICATOR: Record<AudioIndicatorState, { label: string; tone: string }> = {
   active: { label: '入力あり', tone: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' },
   silent: { label: '静か', tone: 'bg-muted text-muted-foreground' },
   waiting: { label: '入力待ち', tone: WARNING_TONE },
   stalled: { label: '入力が途切れています', tone: WARNING_TONE },
+  // マイクに音があるのに PC 音声が届かない（remote_audio_missing、#45）。下に直し方の案内を出す。
+  missing: { label: '届いていません', tone: WARNING_TONE },
   failed: { label: '取得失敗', tone: 'border-destructive/40 bg-destructive/5 text-destructive' },
 }
 
@@ -206,6 +208,8 @@ function audioMissingMessage(target: AudioCaptureTarget): UiMessage {
 
 function audioIndicatorState(state: string, lastInput: number | undefined, now: number): AudioIndicatorState {
   if (state === 'failed') return 'failed'
+  // 届いていない間は報告も来ないので、「途切れ」に変えない（#45）。入力が届けば状態ごと上書きされる。
+  if (state === 'missing') return 'missing'
   if (lastInput !== undefined && now - lastInput > AUDIO_STALL_MS) return 'stalled'
   if (state === 'active') return lastInput !== undefined && now - lastInput <= AUDIO_ACTIVE_MS ? 'active' : 'silent'
   return state === 'silent' ? 'silent' : 'waiting'
@@ -1557,7 +1561,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
               {renderUiMessage(uiMessage("{{value0}}を取得できていません: {{value1}}", { value0: uiT(audioSourceLabel(source)), value1: reason }))}
             </Notice>
           ))}
-          {Object.keys(session.audioMissing ?? {}).map((source) => (
+          {audioIndicators.filter(({ state }) => state === 'missing').map(({ source }) => (
             <div key={`missing-${source}`} data-testid={`audio-missing-${source}`}>
               <Notice role="alert">{renderUiMessage(audioMissingMessage(session.audioTargets?.[source] ?? { mode: 'process', name: null }))}</Notice>
             </div>

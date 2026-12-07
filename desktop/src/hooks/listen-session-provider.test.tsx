@@ -126,7 +126,7 @@ it('#2570 収音失敗は理由を保持し、後続の info で消えない', (
   expect(session.phase).toBe('live')
 })
 
-it("#45 録っている対象を音源ごとに持ち、届いていない案内はその音源の入力が届いたら消す", () => {
+it("#45 録っている対象を音源ごとに持ち、届いていないことはその音源の入力状態にして、入力が届いたら上書きする", () => {
   const { result } = renderHook(() => useListenSession(), { wrapper })
   act(() => result.current.start(startOptions))
   const event = (kind: string, payload: object, level = 'info') => captured.options!.onEvent({
@@ -136,12 +136,12 @@ it("#45 録っている対象を音源ごとに持ち、届いていない案内
   act(() => event('remote_audio_missing', { source: 'remote', mode: 'device', name: 'LG ULTRAWIDE', silent_for_s: 31 }, 'warning'))
   let session = result.current.sessions['listen-1']
   expect(session.audioTargets).toEqual({ remote: { mode: 'device', name: 'LG ULTRAWIDE' } })
-  expect(session.audioMissing).toEqual({ remote: true })
+  expect(session.audioInputs?.remote).toBe('missing')
   act(() => event('audio_input_status', { source: 'onsite', state: 'active' }))
-  expect(result.current.sessions['listen-1'].audioMissing).toEqual({ remote: true })
+  expect(result.current.sessions['listen-1'].audioInputs?.remote).toBe('missing')
   act(() => event('audio_input_status', { source: 'remote', state: 'silent' }))
   session = result.current.sessions['listen-1']
-  expect(session.audioMissing).toEqual({})
+  expect(session.audioInputs?.remote).toBe('silent')
   expect(session.audioTargets).toEqual({ remote: { mode: 'device', name: 'LG ULTRAWIDE' } })
 })
 

@@ -123,9 +123,10 @@ describe("ShepherdPane の PC音声の録音対象と案内（#45）", () => {
 
   it("機器 1 台を録っていて届かないとき、機器名と出力先をそろえる案内を出す", () => {
     const target = { mode: "device" as const, name: "LG ULTRAWIDE (HD Audio Driver for Display Audio)" }
-    sessionMock.current = liveSession({ audioTargets: { remote: target }, audioMissing: { remote: true } })
+    sessionMock.current = liveSession({ audioTargets: { remote: target }, audioInputs: { onsite: "active", remote: "missing" } })
     renderPane()
     expect(screen.getByTestId("audio-target-remote").textContent).toBe("· LG ULTRAWIDE (HD Audio Driver for Display Audio)")
+    expect(screen.getByLabelText("PC音声: 届いていません (録音対象: LG ULTRAWIDE (HD Audio Driver for Display Audio))")).toBeTruthy()
     const alert = screen.getByRole("alert")
     expect(alert.textContent).toBe(
       "PC音声が届いていません。会議アプリのスピーカーと Windows の出力先（LG ULTRAWIDE (HD Audio Driver for Display Audio)）が違う可能性があります。" +
@@ -135,9 +136,21 @@ describe("ShepherdPane の PC音声の録音対象と案内（#45）", () => {
 
   it("すべてのアプリを録っていて届かないとき、音が出ているかを確かめる案内を出す", () => {
     const target = { mode: "process" as const, name: null }
-    sessionMock.current = liveSession({ audioTargets: { remote: target }, audioMissing: { remote: true } })
+    sessionMock.current = liveSession({ audioTargets: { remote: target }, audioInputs: { onsite: "active", remote: "missing" } })
     renderPane()
     expect(screen.getByRole("alert").textContent).toBe("PC音声が届いていません。会議アプリの音が出ているか（ミュート・音量）を確認してください")
+  })
+
+  it("届いていない間は、最後の入力から時間が経っても「途切れ」に変えない", () => {
+    const target = { mode: "device" as const, name: "LG ULTRAWIDE" }
+    sessionMock.current = liveSession({
+      audioTargets: { remote: target },
+      audioInputs: { onsite: "active", remote: "missing" },
+      audioInputAt: { onsite: Date.now(), remote: Date.now() - 60_000 },
+    })
+    renderPane()
+    expect(screen.getByLabelText("PC音声: 届いていません (録音対象: LG ULTRAWIDE)")).toBeTruthy()
+    expect(screen.getByRole("alert")).toBeTruthy()
   })
 
   it("対象が届かない収音（macOS）では何も足さない", () => {
