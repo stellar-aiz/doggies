@@ -328,8 +328,8 @@ _HANDLERS: dict = {
     ev.AudioCaptureTarget: lambda e, tui: tui.append_status(
         f"PC音声の収音: {ev.audio_capture_target_label(e.mode, e.name)}"
     ),
-    ev.RemoteAudioMissing: lambda e, tui: tui.append_status(
-        ev.remote_audio_missing_message(e.mode, e.name), style="yellow"
+    ev.RemoteAudioMissing: lambda e, tui: tui.set_audio_missing(
+        e.source, ev.remote_audio_missing_message(e.mode, e.name)
     ),
 }
 
