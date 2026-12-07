@@ -1,7 +1,8 @@
-"""macOS / Linux で desktop の同梱 core を用意する入口の挙動（#51）。
+"""macOS / Linux で desktop の同梱 core を扱う入口の挙動（#51）。
 
-worktree で main checkout から copy する高速パスは scripts/env-provision が持つ。ここでは
-script のビルド分岐と、desktop-dev が provision の後に ensure を呼ぶ順序を確かめる。
+開発の起動（``make desktop-dev``）は同梱 core を前提にしない。開発専用の設定
+``tauri.local-dev.conf.json`` が tauri の ``bundle.resources`` を外し、release の設定は
+要求したままにする。この対応と、``make desktop-prepare`` が常に作り直すことを確かめる。
 
 一時 git repo（main checkout と worktree）に ``scripts/desktop-prepare.sh`` を置いて実行する。
 PyInstaller のビルドは PATH 先頭の偽の ``uv`` に差し替え、呼ばれたかどうかを記録する。
@@ -10,6 +11,7 @@ PyInstaller のビルドは PATH 先頭の偽の ``uv`` に差し替え、呼ば
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -20,11 +22,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TREE = Path("desktop/src-tauri/binaries/doggies")
-
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32" or shutil.which("git") is None or shutil.which("bash") is None,
-    reason="POSIX の bash と git が要る（Windows は desktop-prepare-windows.ps1）",
-)
+TAURI_DIR = REPO_ROOT / "desktop" / "src-tauri"
 
 FAKE_UV = """#!/bin/sh
 echo "$@" >> "$UV_LOG"
@@ -32,6 +30,47 @@ mkdir -p dist/doggies/_internal
 printf '#!/bin/sh\\necho fake-core %s\\n' "$FAKE_BUILD_ID" > dist/doggies/doggies
 chmod +x dist/doggies/doggies
 """
+
+needs_posix = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("git") is None or shutil.which("bash") is None,
+    reason="POSIX の bash と git が要る（Windows は desktop-prepare-windows.ps1）",
+)
+needs_make = pytest.mark.skipif(shutil.which("make") is None, reason="make が要る")
+
+
+def _posix_makefile() -> str:
+    makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+    return makefile[makefile.index("else\ndesktop-sidecar-check:") :]
+
+
+def test_local_dev_config_drops_the_bundled_core_and_release_keeps_it() -> None:
+    """開発専用の設定だけが resources を外す。null は tauri が JSON Merge Patch でキーの削除として扱う。"""
+    local = json.loads((TAURI_DIR / "tauri.local-dev.conf.json").read_text(encoding="utf-8"))
+    assert "resources" in local["bundle"]
+    assert local["bundle"]["resources"] is None
+    release = (TAURI_DIR / "tauri.conf.json5").read_text(encoding="utf-8")
+    assert '"binaries/doggies": "doggies-core"' in release
+
+
+def test_desktop_dev_passes_the_local_dev_config_and_skips_the_bundled_core() -> None:
+    """desktop-dev は開発専用の設定を渡す起動だけを通り、同梱 core の検査も用意も呼ばない。"""
+    posix = _posix_makefile()
+    recipe = posix[posix.index("\ndesktop-dev:") : posix.index("\n# release と同じ中身")]
+    assert recipe.startswith("\ndesktop-dev:\n")
+    assert recipe.count("desktop-dev-observe.py launch") == 2
+    for name in ("desktop-sidecar-check", "desktop-prepare", "binaries"):
+        assert name not in recipe
+    observe = (REPO_ROOT / "scripts" / "desktop-dev-observe.py").read_text(encoding="utf-8")
+    assert '"src-tauri/tauri.local-dev.conf.json"' in observe
+
+
+def test_desktop_build_rebuilds_the_bundled_core_without_the_local_dev_config() -> None:
+    """release と同じ中身にするため、desktop-build は毎回作り直し、開発専用の設定を渡さない。"""
+    posix = _posix_makefile()
+    recipe = posix[posix.index("\ndesktop-build:") : posix.index("\nendif")]
+    assert recipe.startswith("\ndesktop-build: desktop-prepare\n")
+    assert "npm run tauri build" in recipe
+    assert "local-dev" not in recipe
 
 
 def _run(args: list[str], cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -88,8 +127,9 @@ def _builds(env: dict[str, str]) -> int:
     return len(log.read_text().splitlines()) if log.exists() else 0
 
 
-def test_if_missing_builds_when_absent_in_main_checkout(main: Path, env: dict[str, str]) -> None:
-    r = _prepare(main, env, "--if-missing")
+@needs_posix
+def test_prepare_builds_when_absent(main: Path, env: dict[str, str]) -> None:
+    r = _prepare(main, env)
     assert r.returncode == 0, r.stderr
     assert (main / TREE / "doggies").is_file()
     assert (main / TREE / "_internal").is_dir()
@@ -100,40 +140,7 @@ def test_if_missing_builds_when_absent_in_main_checkout(main: Path, env: dict[st
     )
 
 
-def test_if_missing_is_noop_when_present(main: Path, env: dict[str, str]) -> None:
-    assert _prepare(main, env, "--if-missing").returncode == 0
-    r = _prepare(main, env, "--if-missing")
-    assert r.returncode == 0, r.stderr
-    assert "作り直さない" in r.stdout
-    assert _builds(env) == 1
-
-
-def test_desktop_dev_runs_provision_copy_before_ensure() -> None:
-    """worktree の main からの copy は env-provision だけが持ち、ensure はその後に走る。
-
-    順序が逆だと ensure が先にビルドしてしまい、provision の copy（約 2 秒）が使われない。
-    """
-    makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
-    posix = makefile[makefile.index("else\ndesktop-sidecar-check:") :]
-    recipe = posix[posix.index("\ndesktop-dev:") : posix.index("\ndesktop-build:")]
-    main_branch, worktree_branch = recipe.split("\telse \\\n", 1)
-    assert "$(MAKE) desktop-core-ensure" in main_branch
-    assert worktree_branch.index("./scripts/env-provision provision") < worktree_branch.index(
-        "$(MAKE) desktop-core-ensure"
-    )
-    copy = "main checkout から copy"
-    assert copy not in (REPO_ROOT / "scripts" / "desktop-prepare.sh").read_text(encoding="utf-8")
-
-
-def test_if_missing_builds_in_worktree_when_main_has_none(main: Path, env: dict[str, str]) -> None:
-    wt = _worktree(main, env)
-    r = _prepare(wt, env, "--if-missing")
-    assert r.returncode == 0, r.stderr
-    assert (wt / TREE / "doggies").is_file()
-    assert not (main / TREE).exists()
-    assert _builds(env) == 1
-
-
+@needs_posix
 def test_prepare_always_rebuilds_and_replaces_tree(main: Path, env: dict[str, str]) -> None:
     assert _prepare(main, env).returncode == 0
     stale = main / TREE / "stale-file"
@@ -146,13 +153,17 @@ def test_prepare_always_rebuilds_and_replaces_tree(main: Path, env: dict[str, st
     assert "fake-core 2" in (main / TREE / "doggies").read_text()
 
 
-def test_prepare_rejects_unknown_argument(main: Path, env: dict[str, str]) -> None:
-    r = _prepare(main, env, "--bogus")
+@needs_posix
+@pytest.mark.parametrize("argument", ["--if-missing", "--bogus"])
+def test_prepare_takes_no_argument(main: Path, env: dict[str, str], argument: str) -> None:
+    r = _prepare(main, env, argument)
     assert r.returncode == 2
     assert _builds(env) == 0
+    assert not (main / TREE).exists()
 
 
-@pytest.mark.skipif(shutil.which("make") is None, reason="make が要る")
+@needs_posix
+@needs_make
 def test_sidecar_check_hides_copy_from_self_in_main_checkout(main: Path, env: dict[str, str]) -> None:
     r = _run(["make", "-s", "-f", str(REPO_ROOT / "Makefile"), "desktop-sidecar-check"], main, env)
     assert r.returncode != 0
@@ -160,7 +171,8 @@ def test_sidecar_check_hides_copy_from_self_in_main_checkout(main: Path, env: di
     assert "main checkout からコピー" not in r.stdout
 
 
-@pytest.mark.skipif(shutil.which("make") is None, reason="make が要る")
+@needs_posix
+@needs_make
 def test_sidecar_check_offers_copy_in_worktree_when_main_has_tree(main: Path, env: dict[str, str]) -> None:
     assert _prepare(main, env).returncode == 0
     wt = _worktree(main, env)

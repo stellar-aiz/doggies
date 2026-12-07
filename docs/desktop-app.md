@@ -112,7 +112,7 @@ ad-hoc 署名のまま手動配布（Slack / SharePoint 等）。自動更新（
 
 ## ローカル開発（`make desktop-dev`）
 
-[前提条件](../README.md#前提条件)に加えて Node.js 20+ / npm と Rust ツールチェーン（[rustup](https://rustup.rs/)）が要る。tauri は同梱する doggies core（`desktop/src-tauri/binaries/doggies`、git に入らない生成物）の実在を前提にする。
+[前提条件](../README.md#前提条件)に加えて Node.js 20+ / npm と Rust ツールチェーン（[rustup](https://rustup.rs/)）が要る。
 
 ### macOS
 
@@ -120,7 +120,9 @@ ad-hoc 署名のまま手動配布（Slack / SharePoint 等）。自動更新（
 make desktop-dev
 ```
 
-同梱 core が無ければ `make desktop-dev` が先に用意する（worktree では main checkout にあれば copy、無ければ PyInstaller でビルド。初回だけ約 1 分）。開発ビルドは同梱 core を実行せず、repo のコードを `uv run` で動かすので、core を作り直す必要は無い。作り直すときは `make desktop-prepare`。`make desktop-build` は release と同じ中身にするため毎回作り直す。
+開発の起動に、同梱する doggies core（`desktop/src-tauri/binaries/doggies`、git に入らない生成物）は要らない。開発ビルドは同梱 core を実行せず、repo のコードを `uv run` で動かす。そのため、`make desktop-dev` が渡す開発専用の設定（`desktop/src-tauri/tauri.local-dev.conf.json`）が、tauri の `bundle.resources` を外している。
+
+同梱 core が要るのは `make desktop-build` で、release と同じ中身にするため毎回 PyInstaller で作り直す。同梱 core だけを作り直すときは `make desktop-prepare`。
 
 フロントエンド（`desktop/src/`）の変更は Vite のホットリロードで反映される。
 
