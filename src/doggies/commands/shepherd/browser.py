@@ -1384,9 +1384,9 @@ class GoogleMeetSession:
         例外を ``JoinFailed(phase="pre_click")`` へ正規化する（``AudioSourceUnavailable`` は
         例外）。
         """
-        # signed-in の前提（storage_state 実在）を最初に確認する。両 join 経路
-        # （GoogleMeetSession.join / WebRTCBrowserCapture.stream）はこの _join_page を通る
-        # ため、ここが唯一の config ゲートになる。未整備なら匿名を試さず terminal に落とす。
+        # signed-in の前提（storage_state 実在）を最初に確認する。参加の経路
+        # （WebRTCBrowserCapture.stream）はこの _join_page を通るため、ここが唯一の config ゲートになる。
+        # 未整備なら匿名を試さず terminal に落とす。
         self._require_signed_in()
 
         log.info("Google Meet: navigating to %s", self._url)
