@@ -475,6 +475,7 @@
   "ファイルから入れる": "Install from files",
   "回線が細いときは、配られたフォルダ（models フォルダを含むもの）から音声認識モデルを入れられます。フォルダに plugins フォルダがあれば plugin も入り、新しいフォルダで入れ直すと新しい版に替わります。": "On a slow connection, you can install the speech recognition model from a provided folder (one that contains a models folder). If the folder also contains a plugins folder, those plugins are installed too, and installing from a newer folder replaces them with the newer version.",
   "入れた plugin": "Installed plugins",
+  "ファイルから入れました": "Installed from files",
   "plugin {{name}} {{version}} を入れました。": "Installed plugin {{name}} {{version}}.",
   "ダウンロードする": "Download",
   "音声認識モデルをファイルから入れています…": "Installing the speech recognition model from files…",

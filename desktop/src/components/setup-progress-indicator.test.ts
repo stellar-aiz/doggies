@@ -173,3 +173,34 @@ describe('SetupProgressIndicator diagnostics dialog', () => {
     expect((await screen.findByRole('tooltip')).textContent).toContain('network down')
   })
 })
+
+describe('依存パックから入れた plugin の完了表示（#59）', () => {
+  function renderWith(state: SetupState) {
+    return render(
+      createElement(
+        SetupContext.Provider,
+        { value: { states: { shepherd: state }, consentGiven: true, giveConsent: vi.fn(), installFromPack: vi.fn() } },
+        createElement(SetupProgressIndicator),
+      ),
+    )
+  }
+
+  it('完了後も入れた plugin の名前と版を出し、閉じると消える', () => {
+    renderWith({
+      phase: 'completed',
+      assets: {
+        'gguf:qwen3-asr-0.6b': { status: 'completed' },
+        'plugin:duediligence@0.3.0': { status: 'completed' },
+      },
+    })
+    const list = screen.getByRole('list', { name: '入れた plugin' })
+    expect(list.textContent).toBe('plugin duediligence 0.3.0 を入れました。')
+    fireEvent.click(screen.getByRole('button', { name: '閉じる' }))
+    expect(screen.queryByRole('list', { name: '入れた plugin' })).toBeNull()
+  })
+
+  it('plugin を入れていない完了（通常のセットアップ）では何も出さない', () => {
+    const { container } = renderWith({ phase: 'completed', assets: { 'gguf:qwen3-asr-0.6b': { status: 'completed' } } })
+    expect(container.innerHTML).toBe('')
+  })
+})
