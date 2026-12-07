@@ -657,17 +657,6 @@ class TestTranscriptInputHeader:
         self._started(tui)
         assert _rendered_lines(tui.render_transcript(5))[1] == "録音中。会議後に全文を文字起こしします"
 
-    def test_live_failed_goes_to_meta_status_only(self):
-        """AC-5"""
-        tui, _ = self._tui()
-        self._started(tui)
-        _dispatch(ev.AudioInputStatus("onsite", "active"), tui)
-        before = _rendered_lines(tui.render_transcript(5))
-        _dispatch(ev.AudioLiveFailed("onsite"), tui)
-        meta = "\n".join(_rendered_lines(tui.render_meta()))
-        assert "live STT: マイク の速報認識が停止" in meta and "録音は継続" in meta
-        assert _rendered_lines(tui.render_transcript(5)) == before
-
     def test_join_shows_meeting_source_only(self):
         tui, _ = self._tui()
         tui.set_audio_sources(("meeting",))

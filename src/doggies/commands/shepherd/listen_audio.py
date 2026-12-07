@@ -1,4 +1,4 @@
-"""listen の2原音と、その寿命に従属する任意の先行文字起こし（#3092）。"""
+"""listen の2原音と、その寿命に従属する任意の先行文字起こし（#3092）。会議中は録音だけを行う。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from doggies.domain.shepherd.events import (
     AudioCaptureTarget,
     AudioInputState,
     AudioInputStatus,
-    AudioLiveFailed,
     RemoteAudioMissing,
     ShepherdEvent,
     Warning,
@@ -49,20 +48,11 @@ def remote_missing_for(
     return silent_for if silent_for >= after_s else None
 
 
-class RecordingOnlyEngine:
-    """文字起こしのモデルを起動せず、録音の経路が渡す音声のコピーを読み捨てる（会議中は録音だけ。#3185）。"""
-
-    async def transcribe(self, audio, text, stop):
-        while await audio.get() != b"":
-            pass
-
-
 class ListenAudioSource:
     def __init__(
         self,
         directory: Path,
         *,
-        language: str,
         events: asyncio.Queue[ShepherdEvent] | None = None,
     ):
         self._directory = directory
@@ -95,13 +85,7 @@ class ListenAudioSource:
         }
         self._pipelines = {}
         for name, capture in self._captures.items():
-            self._pipelines[name] = AudioPipeline(
-                capture,
-                RecordingOnlyEngine(),
-                record_path=directory / f"{name}.wav",
-                language=language,
-                on_live_failure=(lambda source=name: events.put_nowait(AudioLiveFailed(source))) if events else None,
-            )
+            self._pipelines[name] = AudioPipeline(capture, directory / f"{name}.wav")
             self._pipelines[name].readable_recording = self._delayed_minutes > 0
 
     def _target_changed(self, mode: AudioCaptureMode, name: str | None) -> None:
@@ -185,16 +169,9 @@ class ListenAudioSource:
         failures = []
         delayed = self._delayed()
 
-        class SourceTextQueue:
-            def __init__(self, name):
-                self.name = name
-
-            async def put(self, line):
-                await queue.put(f"[{self.name}] {line}")
-
         async def run(name, pipeline):
             try:
-                await pipeline.stream(SourceTextQueue(name), ready_event=ready_event, on_audio=on_audio)
+                await pipeline.stream(queue, ready_event=ready_event, on_audio=on_audio)
             except Exception as exc:
                 capture = self._captures[name]
                 capture.incomplete = True

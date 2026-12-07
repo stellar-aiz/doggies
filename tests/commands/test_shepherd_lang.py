@@ -150,29 +150,6 @@ class TestSubprocessLanguageArgs:
 
 
 # ---------------------------------------------------------------------------
-# AC-2 / AC-4 / AC-5 / AC-7: build_audio_source が language を各エンジンへ伝搬
-# ---------------------------------------------------------------------------
-
-
-class TestBuildAudioSourceLanguage:
-    def test_local_mic_source_carries_language(self):
-        # listen 経路 (join_url=None)
-        src = adapters.build_audio_source(join_url=None, stt_backend="whisper", language="en")
-        assert isinstance(src, adapters.LocalMicSource)
-        assert src._language == "en"
-
-    def test_local_mic_source_default_ja(self):
-        src = adapters.build_audio_source(join_url=None, stt_backend="whisper")
-        assert src._language == "ja"
-
-    def test_join_pipeline_carries_language(self, monkeypatch):
-        # 会議中は録音だけ（#3185）。言語は録音の経路に渡るだけで、エンジンは選ばない。
-        src = adapters.build_audio_source("https://teams.microsoft.com/meet/1", None, language="en")
-        assert isinstance(src, adapters.AudioPipeline)
-        assert src._language == "en"
-
-
-# ---------------------------------------------------------------------------
 # #1943: --lang を confined worker まで届ける（会議中の助言の stage は #3185 で無くなった）
 # ---------------------------------------------------------------------------
 

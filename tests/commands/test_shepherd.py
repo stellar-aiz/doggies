@@ -7,8 +7,8 @@ event → TUI のディスパッチなど CLI アダプタ固有
 ## 音声パイプラインテスト
 
 AudioPipeline / build_audio_source の単体テストを含む。
-- AudioCapture / STTEngine を mock 実装で差し替えて AudioPipeline の合成を検証する。
-- build_audio_source が join_url / stt_backend の組み合わせごとに正しい型を返すことを検証する。
+- AudioCapture を mock 実装で差し替えて、AudioPipeline が収音を WAV に書くことを検証する。
+- build_audio_source が join_url の有無ごとに正しい型と会議チャットの口を返すことを検証する。
 """
 
 from __future__ import annotations
@@ -355,141 +355,69 @@ class _MockCapture:
             await queue.put(chunk)
 
 
-class _MockEngine:
-    """テスト用 STTEngine: バイト列を UTF-8 文字列として text_queue に流す。"""
+def _float_chunk(n: int = 480, value: float = 0.25) -> bytes:
+    """Float32 LE / 48 kHz / mono の音声チャンク。"""
+    import struct
 
-    def __init__(self) -> None:
-        self.received: list[bytes] = []
-
-    async def transcribe(
-        self,
-        audio: asyncio.Queue[bytes],
-        text: asyncio.Queue[str],
-        stop: asyncio.Event,
-    ) -> None:
-        from doggies.commands.shepherd.adapters import _AUDIO_EOS
-
-        while True:
-            chunk = await audio.get()
-            if chunk == _AUDIO_EOS:
-                break
-            self.received.append(chunk)
-            await text.put(chunk.decode("utf-8", errors="replace"))
+    return struct.pack(f"<{n}f", *([value] * n))
 
 
 class TestAudioPipeline:
-    """AudioPipeline が AudioCapture × STTEngine を正しく合成することを検証する。"""
+    """AudioPipeline が収音を WAV に書くことを検証する（会議中は録音だけ）。"""
 
-    def test_text_flows_from_capture_through_engine(self) -> None:
-        """capture → engine → text_queue の一気通しが機能する。"""
+    def _run(self, tmp_path: Path, chunks: list[bytes], **stream_kwargs) -> asyncio.Queue[str]:
         from doggies.commands.shepherd.adapters import AudioPipeline
+        from doggies.services.runlog import RunLog
 
-        payloads = [b"hello", b"world"]
-        capture = _MockCapture(payloads)
-        engine = _MockEngine()
-        pipeline = AudioPipeline(capture, engine)
-
+        pipeline = AudioPipeline(_MockCapture(chunks), tmp_path / "audio.wav")
         text_queue: asyncio.Queue[str] = asyncio.Queue()
+        with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
+            asyncio.run(pipeline.stream(text_queue, **stream_kwargs))
+        return text_queue
 
-        async def run() -> list[str]:
-            await pipeline.stream(text_queue)
-            results = []
-            while not text_queue.empty():
-                results.append(text_queue.get_nowait())
-            return results
+    def test_capture_is_written_to_the_wav(self, tmp_path: Path) -> None:
+        """capture のチャンクが 16 kHz の WAV に書かれ、閉じられる。会議中のテキストは出ない。"""
+        import wave
 
-        results = asyncio.run(run())
-        assert results == ["hello", "world"]
-        assert engine.received == payloads
+        text_queue = self._run(tmp_path, [_float_chunk(), _float_chunk()])
+        with wave.open(str(tmp_path / "audio.wav")) as recording:
+            assert recording.getframerate() == 16_000
+            assert recording.getnframes() == 2 * 480 // 3
+        assert text_queue.empty()
 
-    def test_ready_event_is_set_by_capture(self) -> None:
+    def test_ready_event_is_set_by_capture(self, tmp_path: Path) -> None:
         """capture が ready_event を set することを AudioPipeline が伝搬する。"""
-        from doggies.commands.shepherd.adapters import AudioPipeline
-
-        capture = _MockCapture([b"x"])
-        engine = _MockEngine()
-        pipeline = AudioPipeline(capture, engine)
-
-        text_queue: asyncio.Queue[str] = asyncio.Queue()
         ready = asyncio.Event()
-
-        async def run() -> None:
-            await pipeline.stream(text_queue, ready_event=ready)
-
-        asyncio.run(run())
+        self._run(tmp_path, [_float_chunk()], ready_event=ready)
         assert ready.is_set()
 
-    def test_empty_capture_produces_no_text(self) -> None:
-        """音声チャンクが空なら text_queue に何も push しない。"""
-        from doggies.commands.shepherd.adapters import AudioPipeline
-
-        capture = _MockCapture([])
-        engine = _MockEngine()
-        pipeline = AudioPipeline(capture, engine)
-
-        text_queue: asyncio.Queue[str] = asyncio.Queue()
-        asyncio.run(pipeline.stream(text_queue))
-        assert text_queue.empty()
+    def test_empty_capture_writes_no_wav(self, tmp_path: Path) -> None:
+        """音声チャンクが無ければ WAV を作らない。"""
+        self._run(tmp_path, [])
+        assert not (tmp_path / "audio.wav").exists()
 
 
 class TestBuildAudioSource:
-    """build_audio_source が正しい AudioSource 実装を返すことを検証する。"""
+    """build_audio_source が正しい AudioSource 実装と会議チャットの口を返すことを検証する。"""
 
-    def test_no_join_url_returns_local_mic_source(self) -> None:
-        from doggies.commands.shepherd.adapters import LocalMicSource, build_audio_source
+    def test_no_join_url_returns_listen_audio_source_without_chat(self, tmp_path: Path) -> None:
+        from doggies.commands.shepherd.adapters import build_audio_source
+        from doggies.commands.shepherd.listen_audio import ListenAudioSource
 
-        src = build_audio_source(join_url=None, stt_backend="whisper")
-        assert isinstance(src, LocalMicSource)
+        src, post_chat = build_audio_source(None, record_path=tmp_path / "audio.wav")
+        assert isinstance(src, ListenAudioSource)
+        assert post_chat is None
 
-    def test_no_join_url_native_returns_local_mic_source(self) -> None:
-        from doggies.commands.shepherd.adapters import LocalMicSource, build_audio_source
-
-        src = build_audio_source(join_url=None, stt_backend="native")
-        assert isinstance(src, LocalMicSource)
-
-    def test_join_url_returns_audio_pipeline(self) -> None:
-        from doggies.commands.shepherd.adapters import AudioPipeline, build_audio_source
-
-        src = build_audio_source(
-            join_url="https://teams.microsoft.com/meet/xxx",
-            stt_backend=None,
-        )
-        assert isinstance(src, AudioPipeline)
-
-    def test_audio_pipeline_has_browser_capture(self) -> None:
+    def test_join_url_returns_pipeline_and_chat_from_the_browser_capture(self, tmp_path: Path) -> None:
+        """--join は AudioPipeline(WebRTCBrowserCapture) で、会議チャットはブラウザの収音から受け取る。"""
         from doggies.commands.shepherd.adapters import AudioPipeline, build_audio_source
         from doggies.commands.shepherd.browser import WebRTCBrowserCapture
 
-        src = build_audio_source(
-            join_url="https://teams.microsoft.com/meet/xxx",
-            stt_backend=None,
-        )
+        src, post_chat = build_audio_source("https://teams.microsoft.com/meet/xxx", record_path=tmp_path / "audio.wav")
         assert isinstance(src, AudioPipeline)
-        assert isinstance(src._capture, WebRTCBrowserCapture)
-
-    @pytest.mark.parametrize("stt", [None, "native", "whisper"])
-    def test_join_records_only_regardless_of_stt(self, stt, monkeypatch) -> None:
-        """#3185: 会議中は録音だけ。``--stt`` の値や OS 内蔵の認識の有無に関わらずエンジンを選ばない。"""
-        from doggies.commands.shepherd.adapters import AudioPipeline, build_audio_source
-        from doggies.commands.shepherd.listen_audio import RecordingOnlyEngine
-
-        src = build_audio_source(join_url="https://teams.microsoft.com/meet/xxx", stt_backend=stt)
-        assert isinstance(src, AudioPipeline)
-        assert isinstance(src._engine, RecordingOnlyEngine)
-
-    def test_join_always_returns_audio_pipeline(self) -> None:
-        """--join は --stt に関わらず常に AudioPipeline(WebRTCBrowserCapture) を返す。
-        --use-null-audio-device により host Audio interface 不使用・並列対応。"""
-        from doggies.commands.shepherd.adapters import AudioPipeline, build_audio_source
-        from doggies.commands.shepherd.browser import WebRTCBrowserCapture
-
-        for stt in ("whisper", "native", None):
-            src = build_audio_source(
-                join_url="https://teams.microsoft.com/meet/xxx",
-                stt_backend=stt,
-            )
-            assert isinstance(src, AudioPipeline), f"--stt={stt} with --join should return AudioPipeline"
-            assert isinstance(src._capture, WebRTCBrowserCapture)
+        capture = src._capture
+        assert isinstance(capture, WebRTCBrowserCapture)
+        assert post_chat == capture.post_chat
 
 
 class TestListenSessionConfigJoinUrl:

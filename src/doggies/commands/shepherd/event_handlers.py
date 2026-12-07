@@ -52,7 +52,7 @@ if TYPE_CHECKING:
 #     ランナーが、listen は run_listen が既存の warning で、長命トークン未設定を予告する。
 # v6: #2570 で audio_capture_failed（source / reason / at_startup、level=error）を追加（additive）。
 #     listen の音源 1 つの取得失敗を理由つきで知らせる。セッションを終わらせる error envelope とは別。
-#     #2557 / PR #2565 で版を上げずに足した audio_input_status / audio_live_failed もこの版で記録する。
+#     #2557 / PR #2565 で版を上げずに足した audio_input_status もこの版で記録する。
 # v7: #2893 で post_meeting_failed / error の payload に reason（session_busy / session_lock_unavailable）と、
 #     session_lock_unavailable のときだけ cause を足した（additive。同じセッションの会議後処理が既に走っていて
 #     断ったとき）。
@@ -61,6 +61,8 @@ if TYPE_CHECKING:
 # v8: #45 で audio_capture_target（source / mode=process|device / name）と、remote_audio_missing
 #     （source / mode / name / silent_for_s、level=warning）を追加（additive）。PC 音声で録っている対象と、
 #     マイクに音があるのに PC 音声が届かないときの案内。
+#     #50 で会議中の文字起こしの失敗を知らせる語彙を外した（会議中は録音だけで、文字起こしの段が無い）。
+#     語彙の削除だが、消費者の desktop を同じ変更で直したので、バージョンは据え置く。
 PROTOCOL_VERSION = 8
 
 
@@ -218,7 +220,6 @@ _WIRE_HANDLERS: dict[type, Callable[..., dict | None]] = {
     ev.AudioInputStatus: lambda e: envelope(
         "audio_input_status", {"source": e.source, "state": e.state, "peak": e.peak}
     ),
-    ev.AudioLiveFailed: lambda e: envelope("audio_live_failed", {"source": e.source}, level="warning"),
     ev.AudioCaptureFailed: lambda e: envelope(
         "audio_capture_failed", {"source": e.source, "reason": e.reason, "at_startup": e.at_startup}, level="error"
     ),
@@ -321,9 +322,8 @@ _HANDLERS: dict = {
     ev.BotJoined: lambda e, tui: tui.append_status(f"bot: joined ({e.provider})", style="green"),
     ev.BotJoinFailed: lambda e, tui: tui.append_status(f"bot: join failed — {e.error}", style="red"),
     ev.AudioCaptureStarted: lambda e, tui: tui.append_status(f"audio capture: active ({e.source})"),
-    # 音源ごとの入力状態は Transcript ヘッダに常設する（#2569）。速報認識の停止は録音の失敗ではない。
+    # 音源ごとの入力状態は Transcript ヘッダに常設する（#2569）。
     ev.AudioInputStatus: lambda e, tui: tui.set_audio_input(e.source, e.state),
-    ev.AudioLiveFailed: lambda e, tui: tui.set_live_failed(e.source),
     ev.AudioCaptureFailed: lambda e, tui: tui.set_audio_failure(e.source, e.reason),
     ev.AudioCaptureTarget: lambda e, tui: tui.append_status(
         f"PC音声の収音: {ev.audio_capture_target_label(e.mode, e.name)}"
@@ -346,14 +346,12 @@ async def _consume_events_to_tui(
     done: asyncio.Event,
     broadcast: "ShepherdBroadcast | None" = None,
     wire_out: TextIO | None = None,
-    observer: Callable[[ShepherdEvent], None] | None = None,
 ) -> None:
     """``events`` を TUI に振り分けつつ、``broadcast`` driver にも同じ event を渡す。
 
     TUI（観測）と Slack / Meeting Chat 配信（broadcast）と JSONL wire（desktop、``--json``）
     は同じ event ストリームの consumer。配信は provider 中立な driver に閉じ、ここでは
-    「TUI に出す」「wire に書く」「driver に渡す」の 3 系統に流すだけ。``observer`` は
-    capture 専用コンテナが入室確定を host へ知らせる口（#2201）で、それ以外の経路は渡さない。
+    「TUI に出す」「wire に書く」「driver に渡す」の 3 系統に流すだけ。
     """
     while not done.is_set() or not events.empty():
         try:
@@ -362,7 +360,5 @@ async def _consume_events_to_tui(
             continue
         _dispatch(event, tui)
         emit_wire_event(event, wire_out)
-        if observer is not None:
-            observer(event)
         if broadcast is not None:
             await broadcast.handle(event)

@@ -10,6 +10,8 @@ import pytest
 from doggies.commands.shepherd import listen_audio as la
 from doggies.services.runlog import RunLog
 
+from .conftest import read_runlog_events
+
 
 class _FiniteCapture:
     """20 チャンクを渡したあと停止を待つ取り込み口（停止時に端数 3 フレームを足す）。"""
@@ -31,42 +33,46 @@ class _FiniteCapture:
         await stop.wait()
         await queue.put(struct.pack("<3f", 0.1, 0.2, 0.3))
 
+    async def post_chat(self, text, html=None):  # 参加の経路では会議チャットの口として受け取られる
+        pass
 
-def _forbid_live_engines(monkeypatch):
-    """会議中に文字起こしのエンジンを作ったら落とす（#3185: 会議中は録音だけ）。"""
-    from doggies.commands.shepherd import adapters, engines
 
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("会議中に文字起こしのエンジンを起動した")
-
-    for module in (engines, adapters, la):
-        for name in ("SpeechAnalyzerEngine", "FileSTTEngine"):
-            if hasattr(module, name):
-                monkeypatch.setattr(module, name, forbidden)
+def _event_names(run_dir) -> list[str]:
+    return [e["event"] for e in read_runlog_events(run_dir)]
 
 
 @pytest.mark.asyncio
 async def test_listen_records_both_sources_without_starting_a_recognizer(tmp_path, monkeypatch):
-    """#3185 AC-3: listen は 2 原音を保存して統合し、音の活動を届け、文字起こしのエンジンを起動しない。 # [LOGIC]"""
+    """#3185 AC-3 / #50 AC-6: listen は 2 原音を保存して統合し、音の活動を届ける。会議中のテキストは出ない。 # [LOGIC]
+
+    記録の並びは、会議中の文字起こしの段を外す前と同じ（外した段が終了時に残していた記録だけが無い）。
+    収音は偽物なので、収音側の記録はこの並びに含まれない。
+    """
     from doggies.commands.shepherd import adapters
 
-    _forbid_live_engines(monkeypatch)
     _FiniteCapture.produced = []
     monkeypatch.setattr(la, "MicrophoneCapture", _FiniteCapture)
     monkeypatch.setattr(la, "SystemPCMCapture", _FiniteCapture)
-    source = adapters.build_audio_source(None, "whisper", language="ja", record_path=tmp_path / "audio.wav")
+    source, post_chat = adapters.build_audio_source(None, record_path=tmp_path / "audio.wav")
     assert isinstance(source, la.ListenAudioSource)
+    assert post_chat is None
     peaks: list[float] = []
-    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
-        task = asyncio.create_task(source.stream(asyncio.Queue(), on_audio=peaks.append))
+    text: asyncio.Queue = asyncio.Queue()
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
+        # 本番の listen は録音の前に開始の記録（listen_start など）を書くので、events.jsonl は既にある。
+        # 空の RunLog のまま 2 本の WAV の確定の記録が別々のスレッドから同時に最初の 1 行を作ろうとすると、
+        # macOS では dir fd に相対の O_CREAT が片方 ENOENT で失敗し、記録が 1 行欠ける（RunLog 側の既存の競合）。
+        # 本番と同じく、記録の置き場を先に用意してから録音を始める。
+        runlog.events_path.touch()
+        task = asyncio.create_task(source.stream(text, on_audio=peaks.append))
         async with asyncio.timeout(2):
             while len(_FiniteCapture.produced) != 2:
                 await asyncio.sleep(0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-    for pipeline in source._pipelines.values():
-        assert isinstance(pipeline._engine, la.RecordingOnlyEngine)
+    assert _event_names(runlog.dir) == ["audio_wav_saved", "audio_wav_saved"]
+    assert text.empty()
     for name in ("onsite.wav", "remote.wav"):
         with wave.open(str(tmp_path / name)) as recording:
             assert recording.getnframes() == 3201
@@ -76,20 +82,22 @@ async def test_listen_records_both_sources_without_starting_a_recognizer(tmp_pat
 
 @pytest.mark.asyncio
 async def test_join_records_meeting_audio_without_starting_a_recognizer(tmp_path, monkeypatch):
-    """#3185 AC-3: Bot 参加は会議音声を保存し、音の活動（無音の自動退出の元）を届け、エンジンを起動しない。 # [LOGIC]"""
+    """#3185 AC-3 / #50 AC-6: Bot 参加は会議音声を保存し、音の活動（無音の自動退出の元）を届ける。 # [LOGIC]
+
+    記録の並びは、会議中の文字起こしの段を外す前と同じ（外した段が終了時に残していた記録だけが無い）。
+    収音は偽物なので、収音側の記録はこの並びに含まれない。
+    """
     from doggies.commands.shepherd import adapters
 
-    _forbid_live_engines(monkeypatch)
     _FiniteCapture.produced = []
     monkeypatch.setattr(adapters, "WebRTCBrowserCapture", _FiniteCapture)
     record = tmp_path / "audio.wav"
-    source = adapters.build_audio_source("https://teams.microsoft.com/meet/1", None, record_path=record)
+    source, _post_chat = adapters.build_audio_source("https://teams.microsoft.com/meet/1", record_path=record)
     assert isinstance(source, adapters.AudioPipeline)
-    assert isinstance(source._engine, la.RecordingOnlyEngine)
     peaks: list[float] = []
     ready = asyncio.Event()
     text: asyncio.Queue = asyncio.Queue()
-    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
         task = asyncio.create_task(source.stream(text, ready_event=ready, on_audio=peaks.append))
         async with asyncio.timeout(2):
             while not _FiniteCapture.produced:
@@ -97,6 +105,7 @@ async def test_join_records_meeting_audio_without_starting_a_recognizer(tmp_path
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+    assert _event_names(runlog.dir) == ["audio_wav_saved", "audio_capture_finished"]
     assert ready.is_set()
     assert pytest.approx(0.25) in peaks
     assert text.empty()  # 会議中の文字起こしの行は出ない
@@ -165,7 +174,7 @@ async def test_remote_startup_failure_is_reported_once_with_reason_and_recording
     events: asyncio.Queue = asyncio.Queue()
     session = tmp_path / "session"
     session.mkdir()
-    source = la.ListenAudioSource(session, language="ja", events=events)
+    source = la.ListenAudioSource(session, events=events)
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
         task = asyncio.create_task(source.stream(asyncio.Queue()))
         seen = await _collect_until(events, lambda e: isinstance(e, ev.AudioCaptureFailed))
@@ -196,7 +205,7 @@ async def test_healthy_sources_emit_no_capture_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(la, "MicrophoneCapture", _HealthyMic)
     monkeypatch.setattr(la, "SystemPCMCapture", _HealthyMic)
     events: asyncio.Queue = asyncio.Queue()
-    source = la.ListenAudioSource(tmp_path, language="ja", events=events)
+    source = la.ListenAudioSource(tmp_path, events=events)
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
         task = asyncio.create_task(source.stream(asyncio.Queue()))
         await asyncio.sleep(0.3)
@@ -236,7 +245,7 @@ async def test_recording_closes_while_child_reaps_and_unreaped_child_prevents_mi
     monkeypatch.setattr(la, "MicrophoneCapture", _HealthyMic)
     monkeypatch.setattr(la, "SystemPCMCapture", _HealthyMic)
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
-        source = la.ListenAudioSource(tmp_path, language="ja")
+        source = la.ListenAudioSource(tmp_path)
         task = asyncio.create_task(source.stream(asyncio.Queue()))
         await asyncio.sleep(0.1)
         task.cancel()
@@ -278,7 +287,7 @@ async def test_remote_missing_is_reported_once_per_silent_stretch_and_logged(tmp
     from doggies.domain.shepherd import events as ev
 
     events: asyncio.Queue = asyncio.Queue()
-    source = la.ListenAudioSource(tmp_path, language="ja", events=events)
+    source = la.ListenAudioSource(tmp_path, events=events)
     remote = source._captures["remote"]
     clock = {"now": 1000.0}
     monkeypatch.setattr(la.time, "monotonic", lambda: clock["now"])

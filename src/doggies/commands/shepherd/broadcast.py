@@ -126,11 +126,16 @@ def _minutes_summary_card(summary: MinutesSummary | str, stamp: str, stem: str) 
 
 
 def meeting_platform(join_url: str) -> str:
-    """join URL から会議 platform 名を引く。URL 自体は表に出さない（#409）。
+    """join URL から会議 platform 名（参加処理の ``PLATFORM``）を引く。URL 自体は表に出さない（#409）。
 
-    いまは対応するどの会議でも ``teams`` を返す（Google Meet も同じ表示）。
+    ``teams`` / ``google_meet``。対応していない URL は ``other``（``bot_name`` と同じ）。
+    参加処理の対応表（``browser.MEETING_JOINERS``）を唯一の正本にする。会議後の子プロセスもこの
+    モジュールを読むので、ブラウザまわりの import は呼ばれたときだけ行う。
     """
-    return "teams"
+    from doggies.commands.shepherd.browser import meeting_joiner_class
+
+    joiner = meeting_joiner_class(join_url)
+    return joiner.PLATFORM if joiner is not None else "other"
 
 
 def mode_value(config: ListenSessionConfig) -> str:
@@ -247,7 +252,6 @@ class ShepherdBroadcast:
                 ("mode", mode),
                 ("$USER", getpass.getuser()),
                 ("backend", config.backend_name),
-                ("stt", config.stt_backend or "-"),
                 ("lang", config.language),
             )
         )

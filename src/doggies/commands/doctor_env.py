@@ -456,8 +456,8 @@ def sounddevice_available() -> bool:
 def _probe_audio_recording() -> dict[str, Any]:
     """ローカル録音（``audio.wav``）の可否。
 
-    ``_record_local_audio`` は ``sounddevice`` が無いと ``log.debug`` を 1 行出して
-    黙って return する。core 依存（#2638）なので、欠けるのは同梱漏れの配布物だけ。
+    ``sounddevice`` はマイクの録音（``pcm_capture.MicrophoneCapture``）に使う。core 依存（#2638）なので、
+    欠けるのは同梱漏れの配布物だけ。
     ``shepherd listen``（``--join`` 無し）は起動時にも同じ判定で TUI / wire へ warning を
     1 行出す（#1937、``listen.py`` の ``run_listen`` preflight）が、こちらは事後診断用に
     「その run の環境」を ``env_snapshot`` として RunLog へ残す別経路。

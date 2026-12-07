@@ -114,13 +114,13 @@ def test_runlog_records_default_with_error_reasons(monkeypatch, tmp_path: Path):
     assert event["payload"]["skipped"] == {"full_name": "empty", "login": "error:KeyError"}
 
 
-def test_host_audio_source_gives_name_to_joiner(monkeypatch):
+def test_host_audio_source_gives_name_to_joiner(monkeypatch, tmp_path):
     """AC-1: host の参加経路で、決めた名前が参加処理（TeamsSession）まで届く。 # [LOGIC]"""
     from doggies.commands.shepherd import browser
     from doggies.commands.shepherd.adapters import AudioPipeline, build_audio_source
 
     _names(monkeypatch, "Taro YAMADA", "example-user")
-    src = build_audio_source(join_url=TEAMS, stt_backend=None)
+    src, _post_chat = build_audio_source(TEAMS, record_path=tmp_path / "audio.wav")
     assert isinstance(src, AudioPipeline)
     capture = src._capture
     assert isinstance(capture, browser.WebRTCBrowserCapture)

@@ -437,7 +437,6 @@ export type DoggiesEnvelope =
     }
   | { event: 'audio_capture_started'; ts: string; level: 'info'; stage: null; payload: { source: string } }
   | { event: 'audio_input_status'; ts: string; level: 'info'; stage: null; payload: { source: string; state: 'active' | 'silent' | 'failed' } }
-  | { event: 'audio_live_failed'; ts: string; level: 'warning'; stage: null; payload: { source: string } }
   // #2570（PROTOCOL_VERSION 6）: listen の音源 1 つが取れなくなった。録音は残りの音源で続く。
   | { event: 'audio_capture_failed'; ts: string; level: 'error'; stage: null; payload: { source: string; reason: string; at_startup: boolean } }
   // #45（PROTOCOL_VERSION 8）: PC 音声で録っている対象（すべてのアプリ／再生先 1 台）と、

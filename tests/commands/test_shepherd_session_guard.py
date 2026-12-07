@@ -249,20 +249,23 @@ def test_killed_holder_releases_the_session_and_checkpoints_survive(tmp_path: Pa
 
 
 # ---------------------------------------------------------------------------
-# AC-5: listen の host は録音開始時に取り、終わりに返す。コンテナ前段は取らない。取れなければ録音を始めない
+# AC-5: listen の host は録音開始時に取り、終わりに返す。取れなければ録音を始めない
 # ---------------------------------------------------------------------------
 
 
 def _stub_listen(monkeypatch, fake_listen) -> None:
     from doggies.commands.shepherd import listen
 
+    create_session_dir = listen._create_session_dir
+    # セッション名を TS に固定する（run_listen は名前を外から受け取らない）。
+    monkeypatch.setattr(listen, "_create_session_dir", lambda abs_dir, ts=None: create_session_dir(abs_dir, ts or TS))
     monkeypatch.setattr(listen, "_listen", fake_listen)
     monkeypatch.setattr(listen, "doctor_env_snapshot", lambda **k: {})
     monkeypatch.setattr(listen, "long_lived_token_warning", lambda **k: None)
     monkeypatch.setattr(listen, "sounddevice_available", lambda: True)
 
 
-def _run_listen_with_stub(tmp_path: Path, monkeypatch, *, post_meeting: bool, seen: dict) -> None:
+def _run_listen_with_stub(tmp_path: Path, monkeypatch, *, seen: dict) -> None:
     from doggies.commands.shepherd import listen
 
     async def fake_listen(abs_dir, agent, verbose, **kwargs):
@@ -271,20 +274,14 @@ def _run_listen_with_stub(tmp_path: Path, monkeypatch, *, post_meeting: bool, se
         return None
 
     _stub_listen(monkeypatch, fake_listen)
-    listen.run_listen(str(tmp_path), session_ts=TS, post_meeting=post_meeting, wire_out=io.StringIO())
+    listen.run_listen(str(tmp_path), wire_out=io.StringIO())
 
 
 def test_listen_host_holds_the_session_and_releases_at_exit(tmp_path: Path, monkeypatch) -> None:
     seen: dict = {}
-    _run_listen_with_stub(tmp_path, monkeypatch, post_meeting=True, seen=seen)
+    _run_listen_with_stub(tmp_path, monkeypatch, seen=seen)
     assert seen["locked_during_run"] is True
     assert _free_in_process(tmp_path)
-
-
-def test_container_pre_stage_does_not_take_the_session(tmp_path: Path, monkeypatch) -> None:
-    seen: dict = {}
-    _run_listen_with_stub(tmp_path, monkeypatch, post_meeting=False, seen=seen)
-    assert seen["locked_during_run"] is False
 
 
 def test_listen_refuses_when_the_session_is_held(tmp_path: Path, monkeypatch, live_holder) -> None:
@@ -296,7 +293,7 @@ def test_listen_refuses_when_the_session_is_held(tmp_path: Path, monkeypatch, li
     _stub_listen(monkeypatch, fake_listen)
     wire = io.StringIO()
     with pytest.raises(SystemExit) as exc:
-        listen.run_listen(str(tmp_path), session_ts=TS, wire_out=wire)
+        listen.run_listen(str(tmp_path), wire_out=wire)
 
     assert exc.value.code == 1
     events = _wire(wire)

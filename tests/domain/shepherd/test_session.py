@@ -136,9 +136,9 @@ class _DepMissingMic:
 class _DepMissingSystemAudio:
     """systap whisper モデル未DLを ``AudioSourceUnavailable`` で送出する system_audio ダブル (#901)。
 
-    SystapSource.stream は ``on_audio`` を取らない（system 音声は idle pulse 源ではない）。
-    起動前 preflight 失敗を模し、session が ready ゲートでない system 音声として graceful に
-    畳む（``SystapUnavailable`` で取得導線を可視化し、session は殺さない）ことを検証する。
+    system 音声は ``on_audio`` を取らない（idle pulse 源ではない）。起動前 preflight 失敗を模し、
+    session が ready ゲートでない system 音声として graceful に畳む
+    （``SystapUnavailable`` で取得導線を可視化し、session は殺さない）ことを検証する。
     """
 
     def __init__(self, message: str) -> None:

@@ -405,8 +405,7 @@ async def run_file(
 
     本文は転写できなければ ``None``。
 
-    ``recognizers`` の順に試し、本文が得られたところで止める（空 / 失敗なら次の手段へ。ライブ経路が
-    ``SpeechAnalyzerEngine.is_available()`` を優先しつつ fallback するのと同じ形）。呼び出し側が始めた
+    ``recognizers`` の順に試し、本文が得られたところで止める（空 / 失敗なら次の手段へ）。呼び出し側が始めた
     時点で決めた手段（:func:`plan` の ``candidates``）を渡す（途中で設定を変えてもモデルを混ぜない。#2993）。
     ここは adapter 境界なので例外を外へ出さず、理由を RunLog に残して本文 ``None`` を返す。
 

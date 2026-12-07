@@ -3,19 +3,20 @@
 `typing.Protocol` で structural に定義する。アダプタ（CLI / server）が
 具体実装を注入する。domain/shepherd/ は具体実装を知らない。
 
-## 音声パイプラインの 4 Strategy
+## 会議中の音声
 
-    MeetingJoiner  ×  AudioCapture  →  (bytes)  →  STTEngine  →  (str)  →  AudioSource
-    (--join)          (音源)                        (--stt)               domain が消費
+    AudioCapture  →  (bytes)  →  録音（WAV）  =  AudioSource（domain が消費）
+    (音源)
 
-MeetingJoiner は音声を知らない。AudioCapture は会議参加を知らない。完全に直交する。
+会議中は録音だけを行い、文字起こしは会議後に録音全体から行う。``AudioSource`` が
+文字列のキューを受け取る形は、会議中のテキストを運ぶ口として残している。
 
 ## ShepherdRuntime: 実行コンテキストの集約
 
 domain の session コードが直接消費する最終インターフェース。
 内部の Strategy 組み合わせを完全に隠蔽し、accessor のみを公開する。
 
-    adapter 層が  MeetingJoiner × AudioCapture × STTEngine × LLM × Transcript
+    adapter 層が  AudioSource × LLM × Transcript
                   を組み合わせて ShepherdRuntime を構築し、domain に注入する。
     domain 層は   ShepherdRuntime を通じてのみ外部と対話する。
 
@@ -36,7 +37,7 @@ from typing import Literal, Protocol
 
 from doggies.domain.common.ports import TurnResult
 
-# 会議参加の失敗理由。joiner が分類し、session が「retry するか即終了するか」を
+# 会議参加の失敗理由。参加処理が分類し、session が「retry するか即終了するか」を
 # reason 駆動で決める (#651)。``lobby_waiting`` は「ホストの許可待ち」で終端では
 # ない（admit されれば joined に遷移しうる）。それ以外は終端で retry しない。
 # 実 DOM でのセレクタは join_lifecycle.py の marker 表に実装する (#664)。
@@ -48,9 +49,6 @@ JoinFailureReason = Literal[
     "anti_bot",
     "meeting_not_found",  # ID / passcode 不一致で該当会議なし (#664/#876)
     "join_button_disabled",  # Teams: prejoin の参加ボタンが disabled のまま enable されない (#1965)
-    # STT engine の死。join 非固有で、join click の前後どちらでも起こる (#2241)。
-    # 「click を通過した」を意味しない ``phase`` と混ぜないための独立値。
-    "stt_engine_died",
     "unknown",
 ]
 
@@ -64,11 +62,11 @@ JoinPhase = Literal["pre_click", "post_click"]
 class JoinFailed(Exception):
     """会議参加が失敗したことを reason + phase 付きで伝える (#651, #689)。
 
-    joiner が送出し、AudioSource を介して session まで伝播する。session は
+    参加処理が送出し、AudioSource を介して session まで伝播する。session は
     ``reason`` を見て terminal なら retry せず即終了、非 terminal なら待機/retry する。
 
     ``phase`` は失敗が join click の前後どちらで起きたかを示す (#689)。
-    ``post_click`` の失敗は**非冪等**（joiner が既に「参加」を click 済み）で、
+    ``post_click`` の失敗は**非冪等**（参加処理が既に「参加」を click 済み）で、
     ``_join_page`` を再実行すると 2 匹目が入室しうるため retry してはならない。
     ``pre_click``（既定）は冪等で従来通り retry してよい。
     """
@@ -101,78 +99,10 @@ class AudioSourceUnavailable(Exception):
         super().__init__(message)
 
 
-class SttEngineDied(Exception):
-    """STT engine（音声→テキスト変換の consumer）が異常終了したことを型で標す (#1097)。
-
-    engine の死は browser/join（capture）とは独立した障害。``AudioPipeline`` が engine
-    由来の例外だけをこの型に包み、``_classify_capture_failure`` が capture/join 由来の
-    bare 例外（phase 不明で retry 可）と区別して **non-retryable** に分類できるようにする。
-    ``JoinFailed`` / ``AudioSourceUnavailable`` と同じ port-as-typed-exception 構図。
-
-    入室（join click）成功後に起きる STT 死を join click を再発行する retry (#689) に
-    載せると 2 匹目が入室するため、これを型で断ち切るのが目的。``cause`` に元例外
-    （``ConnectionResetError`` 等）を保持し、同期ログだけで死因層を辿れるようにする。
-
-    ``stderr_summary`` は engine の stderr 末尾から取れた具体的な死因（例:
-    ``"No GeneralASR asset for language ja"``）。``cause`` だけでは
-    "ConnectionResetError: Connection lost" のような汎用文言にしかならず、真因が
-    summary.json まで届かない問題があった (#1267)。keyword-only・既定 ``None`` は
-    stderr を持たない呼び出し元（既存呼び出し・他 engine）との後方互換のため。
-
-    ``traceback_tail`` は元例外の traceback 末尾を 1 行に畳んだもの（#2240）。型名とメッセージ
-    だけでは、``ValueError: bad value(s) in fds_to_keep`` のように「どの ``Popen`` 呼び出しが
-    投げたのか」が 2 回の実機再現でも分からなかった。起動元のファイル名と行番号を ``detail``
-    まで届け、1 回の再現で起動元を確定できるようにする。組み立てるのは traceback を持つ
-    adapter 層で、domain は文字列を不透明に運ぶだけ。
-
-    ``join_reached`` は「死んだ時点で会議参加が確定していたか」(#2241)。engine と capture
-    （join）は同時に走り始めるため、engine は click 前にも死ぬ。domain は RunLog を読み返さず
-    この bool を運ぶだけで「join 未着手の死」と「入室後の死」を分けて記録できる。値を立てるのは
-    参加確定を観測できる ``AudioPipeline``（adapter 層）で、既定 ``False`` は観測点を持たない
-    呼び出し元（テスト・他経路）との後方互換のため。
-    """
-
-    def __init__(
-        self,
-        cause: BaseException,
-        *,
-        stderr_summary: str | None = None,
-        join_reached: bool = False,
-        traceback_tail: str | None = None,
-    ) -> None:
-        self.cause = cause
-        self.stderr_summary = stderr_summary
-        self.join_reached = join_reached
-        self.traceback_tail = traceback_tail
-        message = f"STT engine died: {type(cause).__name__}: {cause}"
-        if stderr_summary:
-            message += f" (stderr: {stderr_summary})"
-        if traceback_tail:
-            message += f" (traceback: {traceback_tail})"
-        super().__init__(message)
-
-
-class MeetingJoiner(Protocol):
-    """会議参加の戦略。ブラウザを操作して参加し、stop まで維持する。
-
-    音声キャプチャには一切関知しない。AudioCapture / STTEngine と完全に直交する。
-
-    ``on_joined`` は参加が確定した瞬間（toolbar 検出等）に呼ぶ。session の liveness
-    ゲートはこの確定をもって「生存」と判定する。参加に失敗した場合は ``JoinFailed``
-    を送出する (#651)。
-    """
-
-    async def join(
-        self,
-        stop: asyncio.Event,
-        on_joined: Callable[[], None] | None = None,
-    ) -> None: ...
-
-
 class AudioCapture(Protocol):
-    """生音声バイト列のストリーミングソース。STTEngine と組み合わせて AudioSource を構成する。
+    """生音声バイト列のストリーミングソース。録音の部品が WAV に書いて AudioSource を構成する。
 
-    フォーマット: Float32 LE, 48 kHz, mono（STTEngine が直接消費する形式）。
+    フォーマット: Float32 LE, 48 kHz, mono。
     stop が set されるか内部音源が終了したら return する。
     ready_event は最初の音声チャンクが流れ始めたときに set する。
     """
@@ -185,21 +115,6 @@ class AudioCapture(Protocol):
     ) -> None: ...
 
 
-class STTEngine(Protocol):
-    """音声バイト列 → テキスト変換エンジン。AudioCapture と組み合わせて AudioSource を構成する。
-
-    audio から bytes を取り出し、転写結果を text に 1 行ずつ push する。
-    audio に終端番兵 (b"") が入るか stop が set されたら return する。
-    """
-
-    async def transcribe(
-        self,
-        audio: asyncio.Queue[bytes],
-        text: asyncio.Queue[str],
-        stop: asyncio.Event,
-    ) -> None: ...
-
-
 class AudioSource(Protocol):
     """音声→テキストのストリーミングソース。domain が直接消費する最終 port。
 
@@ -207,11 +122,10 @@ class AudioSource(Protocol):
     ``[onsite]`` / ``[remote]`` のプレフィクスを付けて同じキューに流し込む
     運用とする（shepherd ドメインが dual-mic 合成ルールを決める）。
 
-    AudioCapture × STTEngine → AudioPipeline → AudioSource という合成で実装するか、
-    モノリシックな subprocess（whisper-stream 等）で直接実装するかは adapter の選択。
+    会議中は録音だけなので、いまの実装は ``queue`` に何も書かない（会議中のテキストを運ぶ口として残す）。
 
     ``ready_event`` は「session が生存とみなしてよい」瞬間に set する。listen は
-    ローカル STT のモデルロード完了、join は**会議参加の確定**（最初の音声チャンク
+    収音の開始、join は**会議参加の確定**（最初の音声チャンク
     ではない、#651）。``on_audio`` は音声チャンク到来ごとに呼ぶ activity pulse で、
     session の idle 自動退出タイマーのリセット源になる（join モードのみ消費）。引数は
     そのチャンクの最大振幅（Float32 の絶対値）で、「届いているが信号が無い」を idle とは

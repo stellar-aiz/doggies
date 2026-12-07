@@ -189,7 +189,7 @@ class StderrTap:
     async def raise_if_startup_failed(self, *, ready: bool) -> None:
         """ready 到達前に非 0 で終了していたら :class:`AudioSourceUnavailable` を送出する。
 
-        ready 到達後の死は ``SttEngineDied`` 経路（#1097 / #1267）の担当なので送出しないが、
+        ready 到達後の死は起動失敗として送出しないが、
         非 0 終了なら RunLog へは必ず残す。
         """
         returncode = await self.settle()

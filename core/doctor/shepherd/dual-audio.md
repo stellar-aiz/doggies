@@ -26,7 +26,7 @@
   イベントも `sources` も残らない（所要時間の理由は `no_sources`）。
 - `listen_started.payload.realtime_transcription`（wire）と `listen_start.payload.realtime_transcription`（RunLog、#2693）は
   #3185 より前の run だけにあり、開始時に確定した会議中の文字起こしの ON/OFF（同じ値）。`true` の run は会議中にエンジンが
-  動いていた（`audio_live_*`・`stt_engine_*` が出うる）。#3185 からはこの欄は無く、会議中は常に録音だけ。`audio_input_status`（RunLog と wire）の
+  動いていた。#3185 からはこの欄は無く、会議中は常に録音だけ。`audio_input_status`（RunLog と wire）の
   `source=onsite|remote` と `state=active|silent|failed` はフレームの信号・取得失敗を表す。
   `active` は内容が正しく認識された証明ではない。join の `source=meeting` も `state` と `peak` を持つ（#3104）:
   `peak` は直近 1 秒に届いたチャンクの最大振幅（Float32 の絶対値、有効数字 3 桁）で、閾値 0.002 以上なら `active`、
@@ -52,15 +52,10 @@
   rebuild_cmd}` と wire `warning` を 1 回出し、TUI の Meta ペインに黄色の固定行を出す。録音は止めない。
   時刻比較なので互換性までは分からない。食い違っていれば上の `audio_recording_incomplete` が続く（#1751）。
   `doggies doctor env` の systap 欄と speech 欄の `freshness` も同じ判定。
-- `audio_live_failed` wire は速報認識の停止を示し、原音録音は継続する。終了後は
-  `post_meeting_started` → `post_meeting_progress(step=transcription|minutes)` を追う。
-  `transcription` は録音全体の認識、`minutes` は議事録生成であり、どちらもライブ結果とは別工程。
+- 終了後は `post_meeting_started` → `post_meeting_progress(step=transcription|minutes)` を追う。
+  `transcription` は録音全体の認識、`minutes` は議事録生成。
 - Native PCM ヘルパーは停止要求後に残りを排出し、`END1` を返す。
   EOFだけ・強制終了・10秒以内に完了応答が無い場合は不完全として扱う。
-- Swift SpeechAnalyzer のライブ入力も最新5秒の有界キュー。
-  `[speech:live_skipped]` は原音の欠損ではなく速報のスキップであり、RunLogに残る。
-- `audio_live_processing` は推論時間と入力窓を分けて記録する。
-  **推論時間だけを発話→テキストの総遅延と読まない**。5秒目標の実測には収音時刻との照合が必要。
 - `advice_suppressed` の `expired` / `conversation_advanced` / `already_presented`
   は古い自発助言を提示しなかった理由（#3185 より前の run だけに出る）。direct_answer は時間切れで抑止せず、
   `trigger_transcript` に回答対象の会話を保持していた。

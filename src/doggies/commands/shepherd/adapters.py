@@ -4,11 +4,11 @@
 外向きの単一インターフェース。domain の session コードはこれだけを受け取る。内部の
 Strategy 組み合わせ（AudioSource / LLM / Slack / Transcript）を隠蔽し accessor のみ公開。
 
-## 音声パイプライン（build_audio_source）
+## 会議中の音声（build_audio_source）
 
-4 Strategy が直交する: MeetingJoiner(--join) × AudioCapture(音源) × STTEngine(--stt)
-→ AudioSource。--join なしは LocalMicSource、--join ありは AudioPipeline（WebRTCBrowserCapture）。
-AudioPipeline は engine の死を ``SttEngineDied`` として送出する（``AudioPipeline._run_engine``、#1097）。
+会議中は録音だけを行い、文字起こしは会議後に録音全体から行う。組み立ては 2 通り:
+--join なしは ``ListenAudioSource``（マイクと PC 音声の 2 原音）、--join ありは
+``AudioPipeline(WebRTCBrowserCapture)``（会議音声を ``audio.wav`` へ）。
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import traceback
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -35,22 +34,9 @@ from doggies.commands.shepherd.stop_log import timed_close
 from doggies.services.project_memory import discovery
 from doggies.commands.shepherd.prompt_context import read_charter_context, recent_minutes_titles
 from doggies.domain.common.ports import TurnResult
-from doggies.domain.shepherd.events import (
-    AudioLiveFailed,
-    AudioCaptureStarted,
-    BotJoinFailed,
-    BotJoined,
-    BotJoining,
-    ShepherdEvent,
-)
-from doggies.domain.shepherd.ports import (  # noqa: F401
-    AudioCapture,
-    AudioSource,
-    MeetingJoiner,
-    SttEngineDied,
-    STTEngine,
-)
-from doggies.domain.shepherd.types import DEFAULT_LANGUAGE, ListenSessionConfig
+from doggies.domain.shepherd.events import ShepherdEvent
+from doggies.domain.shepherd.ports import AudioCapture, AudioSource
+from doggies.domain.shepherd.types import ListenSessionConfig
 from doggies.domain.shepherd.prompts import (
     chat_prompt,
     meeting_diagram_prompt,
@@ -59,14 +45,13 @@ from doggies.domain.shepherd.prompts import (
     pre_meeting_prompt,
     pre_meeting_repair_prompt,
 )
-from doggies.commands.shepherd.engines import _AUDIO_EOS
-from doggies.services import systap, whisper
 from doggies.services.runlog import current_runlog
 from doggies.commands.shepherd.audio_recording import FloatWavWriter as _WavWriter, finish_capture_metadata
 from doggies.domain.common.ports import StageBackend
 from doggies.services.llm import TurnTransportError
 
 if TYPE_CHECKING:
+    from doggies.commands.shepherd.broadcast import MeetingChatPoster
     from doggies.domain.shepherd.telemetry import ShepherdTelemetry
 
 log = logging.getLogger(__name__)
@@ -89,11 +74,8 @@ async def _wait_task_shielded(task: asyncio.Future) -> None:
                 return
 
 
-async def _drain_on_stop(completion: asyncio.Future, stop: asyncio.Event, *, recording: bool) -> None:
-    """キャンセルを producer の停止要求に変え、末尾の保存まで待つ。"""
-    if not recording:
-        await completion
-        return
+async def _drain_on_stop(completion: asyncio.Future, stop: asyncio.Event) -> None:
+    """キャンセルを producer の停止要求に変え、末尾の保存（と会議からの退出）まで待つ。"""
     try:
         await asyncio.shield(completion)
     except asyncio.CancelledError:
@@ -103,10 +85,8 @@ async def _drain_on_stop(completion: asyncio.Future, stop: asyncio.Event, *, rec
         raise
 
 
-def _set_event(ev: asyncio.Event | None) -> None:
-    """``ev`` が未 set なら set する（None 安全）。"""
-    if ev is not None and not ev.is_set():
-        ev.set()
+# 音声キューの終端番兵。収音が終わったら put し、受け手はこれでループを終える。
+_AUDIO_EOS = b""
 
 
 async def _pump_audio(
@@ -125,75 +105,26 @@ async def _pump_audio(
             return
 
 
-# engine 死の traceback を ``detail`` へ畳むときに残すフレーム数 (#2240)。深い方から数える。
-# 4 では ``subprocess.py`` の内部フレームだけで埋まり「どこから呼ばれたか」が落ちるため 6。
-_TRACEBACK_TAIL_FRAMES = 6
-
-
-def _format_traceback_tail(exc: BaseException) -> str | None:
-    """元例外の traceback 末尾を 1 行に畳む (#2240)。
-
-    `ValueError: bad value(s) in fds_to_keep` のように**どの ``Popen`` が投げたのかでしか
-    切り分けられない** 例外があり、型名とメッセージ（#887）だけでは 2 回の実機再現でも起動元が
-    分からなかった。深い方（raise 地点）から呼び出し元へ向かって ``pkg/file.py:lineno 関数名``
-    を並べ、RunLog の 1 行から起動元を確定できるようにする。
-
-    ファイル名は末尾 2 要素だけにする（``playwright/_impl.py`` のようにどの依存かは残しつつ、
-    site-packages の絶対パスで 1 行を埋めない）。traceback を持たない例外は ``None``。
-    """
-    tail = traceback.extract_tb(exc.__traceback__)[-_TRACEBACK_TAIL_FRAMES:]
-    if not tail:
-        return None
-    return " <- ".join(f"{'/'.join(Path(f.filename).parts[-2:])}:{f.lineno} {f.name}" for f in reversed(tail))
-
-
 # ---------------------------------------------------------------------------
-# AudioPipeline: AudioCapture × STTEngine → AudioSource
+# AudioPipeline: AudioCapture → WAV
 # ---------------------------------------------------------------------------
 
 
 class AudioPipeline:
-    """MeetingJoiner(optional) × AudioCapture × STTEngine → AudioSource。
+    """収音（``AudioCapture``）を ``record_path`` の WAV に書く AudioSource。
 
-    3 Strategy を合成して AudioSource protocol を満たす。joiner は参加維持のみ、
-    capture が bytes を流し、engine が str に変換する。
-
-    ``engine`` が実行中に死んだ場合は ``SttEngineDied`` として送出する（``_run_engine`` 参照、#1097）。
-    録音する経路では engine の死で原音の保存を止めない（``_stream_with_recording``）。
+    会議中は録音だけなので、``stream`` の ``queue``（会議中のテキスト）には何も書かない。
+    ``ready_event`` は収音側が立てる（join は会議参加の確定）。``on_audio`` を渡すと、
+    チャンクごとに最大振幅を添えて呼ぶ（idle の activity pulse）。
+    止められても（キャンセル）、収音の末尾と WAV の確定まで待ってから戻る。
     """
 
-    def __init__(
-        self,
-        capture: AudioCapture,
-        engine: STTEngine,
-        joiner: MeetingJoiner | None = None,
-        record_path: Path | None = None,
-        language: str = DEFAULT_LANGUAGE,
-        on_live_failure: Callable[[], None] | None = None,
-    ) -> None:
+    def __init__(self, capture: AudioCapture, record_path: Path) -> None:
         self._capture = capture
-        self._engine = engine
-        self._joiner = joiner
         self._record_path = record_path
-        self._language = language
-        self._on_live_failure = on_live_failure
-        self._joined = False  # joiner の on_joined 到達 (#2241)
-        self._ready_event: asyncio.Event | None = None  # WebRTC 経路の参加確定 (#2241)
+        # 先行文字起こし（``ListenAudioSource``）が、書き出し済みの範囲を読むための口。
         self.readable_recording = False
         self.committed_frames = 0
-
-    async def post_chat(self, text: str, html: str | None = None) -> None:
-        """Meeting Chat へテキストを投稿する。page を持つ Strategy に委譲する。
-
-        - joiner あり: joiner（TeamsSession 等）の post_chat へ
-        - joiner なし (WebRTC 経路): WebRTCBrowserCapture の post_chat へ
-        """
-        target = self._joiner if self._joiner is not None else self._capture
-        post = getattr(target, "post_chat", None)
-        if post is None:
-            log.warning("AudioPipeline: post_chat skipped (%s does not support it)", type(target).__name__)
-            return
-        await post(text, html)
 
     async def stream(
         self,
@@ -203,370 +134,49 @@ class AudioPipeline:
     ) -> None:
         audio: asyncio.Queue[bytes] = asyncio.Queue(maxsize=256)
         stop = asyncio.Event()
-
-        # liveness の ready は「会議参加確定」。joiner ありの経路は joiner の
-        # on_joined で、joiner なしの経路（WebRTC）は capture が _join_page 後に set する。
-        # いずれも「最初の音声チャンク」では set しない (#651)。
-        # 参加確定の到達有無は engine 死の分類に要る (#2241)。_run_engine から読めるよう
-        # インスタンスに置く（AudioPipeline は 1 セッション 1 インスタンス）。
-        self._ready_event = ready_event
-
-        def _mark_ready() -> None:
-            self._joined = True
-            _set_event(ready_event)
-
-        capture_ready = None if self._joiner is not None else ready_event
-
         # on_audio（idle の activity pulse）は capture 出力を pump で中継しチャンクごとに呼ぶ。leaf capture は触らない。
         capture_out: asyncio.Queue[bytes] = asyncio.Queue(maxsize=256) if on_audio is not None else audio
 
         async def run_capture() -> None:
             try:
-                await self._capture.stream(capture_out, stop, ready_event=capture_ready)
+                await self._capture.stream(capture_out, stop, ready_event=ready_event)
             finally:
                 await capture_out.put(_AUDIO_EOS)
 
-        # joiner 失敗（JoinFailed 等）は capture/consumer を解いて呼び元へ伝播させる。
-        # WebRTC 経路では capture（_join_page）が直接送出するため本ラッパは不要。
-        joiner_exc: list[BaseException] = []
-
-        async def run_joiner() -> None:
-            try:
-                await self._joiner.join(stop, on_joined=_mark_ready)  # type: ignore[union-attr]
-            except BaseException as e:  # noqa: BLE001 — reason を握って stop で解放し finally で再送出
-                joiner_exc.append(e)
-                stop.set()
-
-        rec = self._record_path
-        consumer = self._stream_with_recording(audio, queue, stop) if rec else self._run_engine(audio, queue, stop)
-        # joiner は gather の子にしない。gather はキャンセル時に子の finally（会議退出）
-        # 完了を待たず即 done になり退出が打ち切られるため (#556)。独立タスクにして
-        # finally で stop を立て「正常終了」を促し、退出完了まで待ち切る。
-        joiner_task = asyncio.create_task(run_joiner()) if self._joiner else None
-        children = [asyncio.create_task(run_capture()), asyncio.create_task(consumer)]
+        children = [asyncio.create_task(run_capture()), asyncio.create_task(self._record(audio))]
         if on_audio is not None:
             children.append(asyncio.create_task(_pump_audio(capture_out, audio, on_audio)))
         completion = asyncio.gather(*children)
         try:
-            await _drain_on_stop(completion, stop, recording=bool(rec))
+            await _drain_on_stop(completion, stop)
         finally:
-            stop.set()  # 正常 / キャンセルどちらでも joiner に会議退出を促す
-            if joiner_task is not None:
-                await _wait_task_shielded(joiner_task)  # 退出（join の finally）を完走させる
+            stop.set()
             for t in children:
                 if not t.done():
                     t.cancel()
             await asyncio.gather(*children, return_exceptions=True)
             finish_capture_metadata(self._record_path, self._capture, completion)
-            # join 失敗を握っていれば teardown 後に再送出し、session の liveness ゲートへ届ける。
-            if joiner_exc:
-                raise joiner_exc[0]
 
-    def _join_reached(self) -> bool:
-        """会議参加が確定済みか (#2241)。
-
-        engine と capture（join の Playwright 起動を含む）は同じ ``gather`` の子として同時に
-        走り出すため、engine は join click の**前**にも死ぬ。この bool を ``SttEngineDied`` に
-        載せることで、domain は RunLog（``join_phase``）を読み返さずに「join 未着手の死」と
-        「入室後の死」を分けて記録できる（依存方向を保つ）。
-
-        joiner あり経路は joiner の ``on_joined`` が ``_joined`` を立て、joiner
-        なし経路（WebRTC）は capture 自身が ``ready_event`` を set するため、両方を見る。
-        """
-        return self._joined or (self._ready_event is not None and self._ready_event.is_set())
-
-    async def _run_engine(
-        self,
-        audio: asyncio.Queue[bytes],
-        text: asyncio.Queue[str],
-        stop: asyncio.Event,
-    ) -> None:
-        """``engine.transcribe`` を包み、STT 由来の失敗を ``SttEngineDied`` として印付ける (#1097)。
-
-        STT engine の死は browser/join と独立の障害で、入室（join click）成功後にも起こる。
-        capture（browser/join）例外と型で区別できないと、domain の ``_classify_capture_failure``
-        が phase 不明の transient と誤認して join click を再発行する retry (#689) に載せ、
-        2 匹目が入室してしまう。engine 由来の例外だけをここで ``SttEngineDied`` に包む
-        （``CancelledError`` は ``Exception`` 非派生なので teardown のキャンセルはそのまま通す）。
-        """
-        try:
-            await self._engine.transcribe(audio, text, stop)
-        except Exception as e:  # noqa: BLE001 — engine 死を型で標し retry 規律へ渡す
-            # engine（例: SpeechAnalyzerEngine._record_death）が stderr 要約を動的属性
-            # （e.stderr_summary）で運んでいれば lift する。持たない engine / 例外型は
-            # None のまま透過する (#1267)。
-            raise SttEngineDied(
-                e,
-                stderr_summary=getattr(e, "stderr_summary", None),
-                join_reached=self._join_reached(),
-                traceback_tail=_format_traceback_tail(e),
-            ) from e
-
-    async def _stream_with_recording(
-        self,
-        audio: asyncio.Queue[bytes],
-        text: asyncio.Queue[str],
-        stop: asyncio.Event,
-    ) -> None:
-        """音声保存と STT を独立に並行動作させる。チャンク到着ごとに即ディスク書き込み、
-        STT は別キューで並行、どちらが失敗しても finally で WAV を確実に close する。
-        """
-        from doggies.commands.shepherd.live_audio import LatestAudioQueue
-
-        engine_queue = LatestAudioQueue()
-        assert self._record_path is not None
+    async def _record(self, audio: asyncio.Queue[bytes]) -> None:
+        """チャンク到着ごとにディスクへ書き、失敗しても finally で WAV を確実に close する。"""
         wav_writer = (
             _WavWriter(self._record_path, readable=True) if self.readable_recording else _WavWriter(self._record_path)
         )
-
-        async def recognize() -> None:
-            try:
-                await self._run_engine(engine_queue, text, stop)
-            except Exception as exc:
-                # ライブ STT の死で原音の producer / writer をキャンセルしない。
-                if self._on_live_failure is not None:
-                    self._on_live_failure()
-                runlog = current_runlog()
-                if runlog is not None:
-                    runlog.event_sync(
-                        "audio_live_failed",
-                        stage="listen",
-                        level="error",
-                        error_type=type(exc).__name__,
-                    )
-
-        engine_task = asyncio.create_task(recognize())
         try:
             while True:
                 chunk = await audio.get()
                 if chunk == _AUDIO_EOS:
-                    engine_queue.put_nowait(chunk)
                     break
-                # ディスク処理で event loop を止めない。ライブ STT の空きは待たない。
+                # ディスク処理で event loop を止めない。
                 write_task = asyncio.create_task(asyncio.to_thread(wav_writer.write, chunk))
                 await _wait_task_shielded(write_task)
                 write_task.result()
                 if self.readable_recording:
                     self.committed_frames = wav_writer.committed_frames
-                engine_queue.put_nowait(chunk)
         finally:
-            try:
-                close_task = asyncio.create_task(asyncio.to_thread(wav_writer.close))
-                await _wait_task_shielded(close_task)
-                close_task.result()
-            finally:
-                # 原音の確定後、速報の未処理を待たずに畳む。
-                engine_task.cancel()
-                await asyncio.gather(engine_task, return_exceptions=True)
-            runlog = current_runlog()
-            if runlog is not None:
-                runlog.event_sync(
-                    "audio_live_skipped",
-                    stage="listen",
-                    skipped_seconds=engine_queue.skipped_bytes / (48_000 * 4),
-                    pending_seconds=engine_queue.buffered_bytes / (48_000 * 4),
-                )
-
-
-# ---------------------------------------------------------------------------
-# 音声ファイル保存ヘルパ
-# ---------------------------------------------------------------------------
-
-
-async def _record_local_audio(wav_path: Path, stop: asyncio.Event) -> None:
-    """sounddevice でマイクを 16kHz/mono/int16 で録音し WAV に保存する。
-
-    listen モード（--join なし）専用。
-    join モードは AudioPipeline の tee で録音するためこの関数は使わない。
-    """
-    try:
-        import sounddevice as sd  # type: ignore[import-not-found]
-    except ImportError:
-        log.debug("sounddevice not available, skipping local audio recording")
-        return
-
-    from doggies.commands.shepherd.audio_recording import PCMRecorder
-
-    recorder = PCMRecorder(wav_path)
-    statuses: set[str] = set()
-
-    def callback(indata, frames, time_info, status) -> None:
-        if status:
-            statuses.add(str(status))
-        recorder.submit(bytes(indata))
-
-    try:
-        with sd.RawInputStream(
-            samplerate=16_000,
-            channels=1,
-            dtype="int16",
-            blocksize=1600,
-            callback=callback,
-        ):
-            await stop.wait()
-    finally:
-        # RawInputStream の退出で producer を止めてから、受理済みの末尾を保存。
-        # キャンセル時も worker がファイルを閉じるまで待つ。
-        close_task = asyncio.create_task(asyncio.to_thread(recorder.close))
-        try:
+            close_task = asyncio.create_task(asyncio.to_thread(wav_writer.close))
             await _wait_task_shielded(close_task)
             close_task.result()
-        finally:
-            runlog = current_runlog()
-            if runlog is not None:
-                complete = not close_task.cancelled() and close_task.exception() is None and not statuses
-                runlog.event_sync(
-                    "audio_wav_saved" if complete else "audio_recording_incomplete",
-                    stage="listen",
-                    level="info" if complete else "error",
-                    path=str(wav_path),
-                    duration_sec=recorder.frames_written / 16_000,
-                    frames_received=recorder.frames_received,
-                    frames_written=recorder.frames_written,
-                    capture_statuses=sorted(statuses),
-                    error_type=(type(close_task.exception()).__name__ if close_task.exception() else None),
-                )
-
-
-# ---------------------------------------------------------------------------
-# LocalMicSource / SystapSource: モノリシック AudioSource 実装
-# (whisper-stream / doggies-systap subprocess が capture + STT を内包する)
-# ---------------------------------------------------------------------------
-
-
-class LocalMicSource:
-    """AudioSource 実装: ローカルマイク。
-
-    stt_backend に応じて whisper-stream subprocess または doggies-systap
-    (--stt=native) を起動する。subprocess が capture + STT を内包するため
-    AudioPipeline を介さず AudioSource を直接実装する。
-    """
-
-    def __init__(self, stt_backend: str = "whisper", language: str = DEFAULT_LANGUAGE) -> None:
-        self._stt_backend = stt_backend
-        self._language = language
-
-    async def stream(
-        self,
-        queue: asyncio.Queue[str],
-        ready_event: asyncio.Event | None = None,
-        on_audio: Callable[[float], None] | None = None,
-    ) -> None:
-        # listen モードは idle 自動退出の対象外なので on_audio は消費しない (#651)。
-        if self._stt_backend == "native":
-            await systap.stream(
-                queue, ready_event=ready_event, stt_backend="native", source="mic", language=self._language
-            )
-        else:
-            await whisper.stream(queue, ready_event=ready_event, language=self._language)
-
-
-class SystapSource:
-    """AudioSource 実装: doggies-systap subprocess（システム音声キャプチャ）。
-
-    macOS ScreenCaptureKit 経由でスピーカー出力を取得する。
-    stt_backend を Swift binary にそのまま pass-through する。
-    """
-
-    def __init__(self, stt_backend: str = "whisper", language: str = DEFAULT_LANGUAGE) -> None:
-        self._stt_backend = stt_backend
-        self._language = language
-
-    async def stream(
-        self,
-        queue: asyncio.Queue[str],
-        ready_event: asyncio.Event | None = None,
-    ) -> None:
-        await systap.stream(
-            queue,
-            ready_event=ready_event,
-            stt_backend=self._stt_backend,
-            source="system",
-            language=self._language,
-        )
-
-
-# ---------------------------------------------------------------------------
-# JoinWithSystapSource: MeetingJoiner × SystapSource の合成
-# ---------------------------------------------------------------------------
-
-
-class JoinWithSystapSource:
-    """ブラウザBot参加 + doggies-systap によるシステム音声キャプチャ。
-
-    --join + --stt=native/whisper 用。AudioPipeline を介さず AudioSource を直接実装する。
-
-    macOS ScreenCaptureKit はプロセス単位で音声をキャプチャできる。
-    ブラウザが会議音声をシステムに出力すると、doggies-systap が拾う。
-    MeetingJoiner と SystapSource は完全に独立して並行動作する。
-
-        TeamsSession.join(stop) ─────┐
-                                     ├── stream(text)
-        SystapSource.stream(text) ───┘
-
-    events が渡されたとき発火するイベント:
-        BotJoining         → ブラウザが参加を開始
-        BotJoined          → 参加成功
-        BotJoinFailed      → 参加失敗（エラー内容付き）
-        AudioCaptureStarted → systap が最初のチャンクを受信
-    """
-
-    def __init__(
-        self,
-        joiner: MeetingJoiner,
-        stt_backend: str,
-        *,
-        join_url: str = "",
-        events: asyncio.Queue[ShepherdEvent] | None = None,
-    ) -> None:
-        self._joiner = joiner
-        self._systap = SystapSource(stt_backend=stt_backend)
-        self._stt_backend = stt_backend
-        self._join_url = join_url
-        self._events = events
-
-    async def _emit(self, event: ShepherdEvent) -> None:
-        if self._events is not None:
-            await self._events.put(event)
-
-    async def stream(
-        self,
-        text: asyncio.Queue[str],
-        ready_event: asyncio.Event | None = None,
-        on_audio: Callable[[float], None] | None = None,
-    ) -> None:
-        # NOTE: 本クラスは現状未使用。Protocol 準拠で on_audio を受けるが消費しない。利用
-        # 復活時は AudioPipeline 同様 on_joined ゲート / idle activity を配線すること (#651)。
-        stop = asyncio.Event()
-        provider = "teams"
-
-        async def run_joiner() -> None:
-            await self._emit(BotJoining(url=self._join_url))
-            try:
-                await self._joiner.join(stop)
-                await self._emit(BotJoined(provider=provider))
-            except Exception as e:
-                await self._emit(BotJoinFailed(error=str(e)))
-                stop.set()
-
-        async def run_systap() -> None:
-            internal_ready = asyncio.Event()
-
-            async def _on_ready() -> None:
-                await internal_ready.wait()
-                await self._emit(AudioCaptureStarted(source=f"systap-{self._stt_backend}"))
-                if ready_event is not None:
-                    ready_event.set()
-
-            asyncio.create_task(_on_ready())
-            try:
-                await self._systap.stream(text, ready_event=internal_ready)
-            finally:
-                stop.set()
-                if ready_event is not None and not ready_event.is_set():
-                    ready_event.set()
-
-        await asyncio.gather(run_joiner(), run_systap())
 
 
 # ---------------------------------------------------------------------------
@@ -576,43 +186,28 @@ class JoinWithSystapSource:
 
 def build_audio_source(
     join_url: str | None,
-    stt_backend: str | None,
     *,
-    language: str = DEFAULT_LANGUAGE,
+    record_path: Path,
     events: asyncio.Queue[ShepherdEvent] | None = None,
     headless: bool = True,
-    record_path: Path | None = None,
-) -> AudioSource:
-    """CLI フラグから AudioSource を組み立てて返す。
+) -> tuple[AudioSource, MeetingChatPoster | None]:
+    """会議中の音声の組み立てと、会議チャットへの投稿の口を返す。
 
-    会議中は録音だけを行い、文字起こしのエンジンを起動しない（#3185。文字起こしは会議後に録音全体から行う）。
+    会議中は録音だけを行い、文字起こしのエンジンを起動しない（文字起こしは会議後に録音全体から行う）。
 
-    --join なし（``record_path`` あり）:
-        ListenAudioSource — マイクと PC 音声の 2 原音を保存する
-    --join なし（``record_path`` なし）:
-        LocalMicSource(stt_backend)
-
-    --join あり:
-        AudioPipeline(WebRTCBrowserCapture, RecordingOnlyEngine)
-        — WebRTC hook (CDP) で音声取得し、``record_path`` へ保存する
-        — --use-null-audio-device により host の Audio interface を使わない
+    --join なし: ``ListenAudioSource`` — ``record_path`` と同じフォルダへマイクと PC 音声の 2 原音を保存する。
+        会議チャットは無い（``None``）。
+    --join あり: ``AudioPipeline(WebRTCBrowserCapture)`` — WebRTC hook (CDP) で会議音声を取り、
+        ``record_path`` へ保存する。会議チャットはブラウザの収音（参加処理を持つ）から直接受け取る。
     """
-    from doggies.commands.shepherd.listen_audio import ListenAudioSource, RecordingOnlyEngine
+    from doggies.commands.shepherd.listen_audio import ListenAudioSource
 
-    if not join_url and record_path is not None:
-        return ListenAudioSource(record_path.parent, language=language, events=events)
     if not join_url:
-        return LocalMicSource(stt_backend or "whisper", language=language)
-
-    engine = RecordingOnlyEngine()
-    on_live_failure = (lambda: events.put_nowait(AudioLiveFailed("meeting"))) if events else None
-    return AudioPipeline(
-        WebRTCBrowserCapture(join_url, headless=headless, display_name=host_display_name(join_url, stage="listen")),
-        engine,
-        record_path=record_path,
-        language=language,
-        on_live_failure=on_live_failure,
+        return ListenAudioSource(record_path.parent, events=events), None
+    capture = WebRTCBrowserCapture(
+        join_url, headless=headless, display_name=host_display_name(join_url, stage="listen")
     )
+    return AudioPipeline(capture, record_path), capture.post_chat
 
 
 class _FileTranscriptStore:

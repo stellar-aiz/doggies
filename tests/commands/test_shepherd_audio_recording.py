@@ -162,13 +162,12 @@ def _record_join(project, capture):
     import asyncio
 
     from doggies.commands.shepherd.adapters import AudioPipeline
-    from doggies.commands.shepherd.listen_audio import RecordingOnlyEngine
     from doggies.paths import SESSIONS_DIR
     from doggies.services.runlog import RunLog
 
     session = project / SESSIONS_DIR / _SESSION
     session.mkdir(parents=True)
-    pipeline = AudioPipeline(capture, RecordingOnlyEngine(), record_path=session / "audio.wav")
+    pipeline = AudioPipeline(capture, session / "audio.wav")
     with RunLog(cwd=project, dog="shepherd", run_kind="listen") as runlog:
         try:
             asyncio.run(pipeline.stream(asyncio.Queue()))

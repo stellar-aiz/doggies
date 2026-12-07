@@ -33,8 +33,6 @@ from doggies.commands.shepherd.adapters import (
     CliShepherdRuntime,
     _CliAgentGateway,
     _FileTranscriptStore,
-    LocalMicSource,
-    _record_local_audio,
     build_audio_source,
 )
 from doggies.commands.shepherd.browser import meeting_joiner_class, unsupported_meeting_url_message
@@ -175,11 +173,8 @@ def run_listen(
     verbose: bool = False,
     system_audio: bool | None = None,
     backend_name: str = "claude",
-    stt_backend: str | None = "whisper",
     join_url: str | None = None,
     headless: bool = True,
-    post_meeting: bool = True,
-    session_ts: str | None = None,
     language: str = DEFAULT_LANGUAGE,
     wire_out: "TextIO | None" = None,
     backyard_chat: bool = False,
@@ -214,7 +209,6 @@ def run_listen(
             agent=agent,
             system_audio=bool(system_audio) if system_audio is not None else None,
             backend=backend_name,
-            stt=stt_backend,
             join_url=redact_meeting_url(join_url),
             language=language,
         )
@@ -234,11 +228,9 @@ def run_listen(
             console.print(f"[yellow]{MARK_WARN} {impact}{remedy}[/]")
             wire_emit(wire_out, "warning", {"message": f"{impact}{remedy}"}, level="warning")
             runlog.event_sync("preflight_warning", stage="listen", level="warning", key=LONG_LIVED_TOKEN_KEY)
-        # ローカル録音（audio.wav）の sounddevice 未導入予告（#1937）。--join は AudioPipeline の
-        # tee で保存するため sounddevice を使わず対象外。従来は `_record_local_audio` が
-        # `log.debug` 1 行で無言スキップしており、録音が無いことに誰も気づけなかった
-        # （再議事録化 = `shepherd ingest` / regenerate が成立しない）。セッションは止めず、
-        # 開始時に TUI / wire へ 1 回だけ知らせる（`doctor env` の audio セクションと同じ語彙）。
+        # ローカル録音の sounddevice 未導入予告。--join はブラウザの音声を保存するため
+        # sounddevice を使わず対象外。セッションは止めず、開始時に TUI / wire へ 1 回だけ知らせる
+        # （`doctor env` の audio セクションと同じ語彙）。
         if join_url is None and not sounddevice_available():
             audio_msg = f"{SOUNDDEVICE_MISSING_NOTE}（再議事録化ができません）"
             console.print(f"[yellow]{MARK_WARN} {audio_msg}[/]")
@@ -248,10 +240,9 @@ def run_listen(
         sleep_inhibitor = SleepInhibitor(runlog)
         try:
             _hold_meeting_session(held, abs_dir, join_url, runlog=runlog, wire_out=wire_out)
-            _transcript_path, session_ts = _create_session_dir(abs_dir, session_ts)
-            if post_meeting:
-                # 録音開始から会議後処理の終了までこのセッションを持つ（#2893）。取れなければ SessionRefused。
-                held.enter_context(acquire_session(abs_dir, session_ts))
+            _transcript_path, session_ts = _create_session_dir(abs_dir)
+            # 録音開始から会議後処理の終了までこのセッションを持つ（#2893）。取れなければ SessionRefused。
+            held.enter_context(acquire_session(abs_dir, session_ts))
             # 会議の言語は録音の属性として session に残す。会議後の処理はここから読む（#3098）。
             shepherd_session_manifest.record_language(abs_dir / SESSIONS_DIR / session_ts, language)
             # 会議の種別は議事録の frontmatter の source_type になる（#3202）。
@@ -266,10 +257,8 @@ def run_listen(
                     project_type=project_type,
                     telemetry=telemetry,
                     backend_name=backend_name,
-                    stt_backend=stt_backend,
                     join_url=join_url,
                     headless=headless,
-                    post_meeting=post_meeting,
                     session_ts=session_ts,
                     language=language,
                     wire_out=wire_out,
@@ -283,7 +272,7 @@ def run_listen(
             else:
                 # 音声を一度も取得できず terminal 失敗（#929）。events に audio_source_unavailable(error) 等が既出。
                 # summary.status を "completed" に化けさせず "failed" にし、exit も非0 で失敗を外形化する。
-                # error には STT engine 死等の stderr 由来の具体的な真因が乗り得る（#1267。events.jsonl を
+                # error には参加の失敗の詳細など具体的な真因が乗り得る（#1267。events.jsonl を
                 # 遡らなくても summary.json だけで真因が分かるようにする）。
                 runlog.event_sync(
                     "listen_failed", stage="listen", level="error", reason="audio_never_ready", error=audio_failure
@@ -831,20 +820,19 @@ def _build_listen_ports(
 ) -> tuple:
     """listen 用の port 具体実装と付随ヘルパをまとめて生成する。
 
-    --join あり:  AudioPipeline(BrowserCapture, 録音だけのエンジン) を mic として渡す。
+    戻り値は ``(mic, system_src, transcript_store, post_chat)``。
+
+    --join あり:  AudioPipeline(WebRTCBrowserCapture) を mic として渡す。
                   system_audio は None（ブラウザが全音声を一本化）。
-    --join なし:  ListenAudioSource（マイクと PC 音声の 2 原音を保存）を mic として渡す。
+                  post_chat は会議チャットへの投稿（ブラウザの収音から直接受け取る）。
+    --join なし:  ListenAudioSource（マイクと PC 音声の 2 原音を保存）を mic として渡す。post_chat は None。
     """
-    # セッションディレクトリに audio.wav を常に保存する
-    # join: AudioPipeline の tee で保存 / listen: 別タスクで sounddevice 録音
-    record_path = transcript_path.parent / "audio.wav"
-    mic = build_audio_source(
+    # セッションディレクトリに録音を常に保存する（join は audio.wav、listen は 2 原音と統合版）。
+    mic, post_chat = build_audio_source(
         config.join_url,
-        config.stt_backend,
-        language=config.language,
         events=events,
         headless=headless,
-        record_path=record_path,
+        record_path=transcript_path.parent / "audio.wav",
     )
     if config.join_url:
         system_src = None
@@ -858,7 +846,7 @@ def _build_listen_ports(
         tui.set_audio_sources(("onsite", "remote"))
         tui.append_status("audio: マイク + PC音声 の録音を開始します")
     transcript_store = _FileTranscriptStore(transcript_path)
-    return mic, system_src, transcript_store, record_path
+    return mic, system_src, transcript_store, post_chat
 
 
 def _swift_binaries_in_use(config: ListenSessionConfig) -> tuple[str, ...]:
@@ -953,17 +941,7 @@ async def _run_tui_app(app: ListenApp | None):
                 await task
 
 
-_host_stop_event: asyncio.Event | None = None
-"""``_install_stop_signal_handlers`` が貼った host の停止 Event（1 プロセス 1 つ）。
-
-broker teardown が SIGINT/SIGTERM handler を一時的に上書きするため、その復帰先として覚えておく
-（``_restore_stop_signal_handlers``）。#1728。
-"""
-
-
 def _install_stop_signal_handlers(stop: asyncio.Event) -> None:
-    global _host_stop_event
-    _host_stop_event = stop
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         # Windows は add_signal_handler 自体が NotImplementedError（listen_ipc.watch_stop_sentinel
@@ -972,23 +950,19 @@ def _install_stop_signal_handlers(stop: asyncio.Event) -> None:
             loop.add_signal_handler(sig, stop.set)
 
 
-def _restore_stop_signal_handlers(signals: list[signal.Signals]) -> None:
+def _restore_stop_signal_handlers(signals: list[signal.Signals], stop: asyncio.Event) -> None:
     """一時的に上書きした SIGINT/SIGTERM handler を host の ``stop.set`` へ**貼り直す**（#1728）。
 
     ``remove_signal_handler`` で「消す」と SIG_DFL に戻る＝以降の SIGTERM が host を即死させる。
     listen は停止要求のあと post-meeting（議事録生成、実測 90〜185 秒）まで走ってから自然終了する
     設計なので、その区間に外から SIGTERM が着弾すると議事録の Slack 投稿・``summary.json`` の
     確定・confined 一時領域の掃除がまとめて失われる。``add_signal_handler`` は上書きなので remove は不要。
-
-    host handler を一度も貼っていないプロセスだけは従来どおり remove する。
+    ``stop`` は ``_listen`` が ``_install_stop_signal_handlers`` に渡したものと同じ Event。
     """
     loop = asyncio.get_running_loop()
     for sig in signals:
         with contextlib.suppress(NotImplementedError, ValueError, RuntimeError):
-            if _host_stop_event is None:
-                loop.remove_signal_handler(sig)
-            else:
-                loop.add_signal_handler(sig, _host_stop_event.set)
+            loop.add_signal_handler(sig, stop.set)
 
 
 async def _stop_tui_consumer(consumer_done: asyncio.Event, consumer_task: asyncio.Task) -> None:
@@ -1170,7 +1144,9 @@ def with_worker_cost_note(message: str, cost: "WorkerCost | None") -> str:
     return f"{message}（worker の LLM 費用 ${cost.cost_usd:.2f} / {cost.turn_count} turn が発生済み）"
 
 
-async def _teardown_confined_worker(container: "confinement.ConfinedWorker", tasks: tuple[asyncio.Task, ...]) -> None:
+async def _teardown_confined_worker(
+    container: "confinement.ConfinedWorker", tasks: tuple[asyncio.Task, ...], stop: asyncio.Event
+) -> None:
     """worker を graceful に畳み（``astop`` → ``wait``、2 回目シグナルで ``kill`` 昇格）、tail タスクの末尾を
     拾い切ってから畳む（#913 S1e / #1356 / #1357）。呼び元が ``stop.set()`` 済みであることを前提とする。
 
@@ -1184,7 +1160,7 @@ async def _teardown_confined_worker(container: "confinement.ConfinedWorker", tas
     2 回押した正常系）でも負の exit code になるため。代わりに summary へ ``worker_exit_code`` を
     立て、``completed`` だけを名乗る状態を解消する。
     """
-    kill_waiter = asyncio.create_task(_kill_worker_on_second_signal(container))
+    kill_waiter = asyncio.create_task(_kill_worker_on_second_signal(container, stop))
     started = time.monotonic()
     runlog = current_runlog()
     if runlog is not None:
@@ -1415,7 +1391,7 @@ async def _run_listen_broker(
         stop.set()
         (session_dir / CHAT_READY_FILENAME).unlink(missing_ok=True)
         if container is not None:
-            await _teardown_confined_worker(container, tuple(tasks))
+            await _teardown_confined_worker(container, tuple(tasks), stop)
         else:
             await _drain_tail_tasks(tuple(tasks))
         # チャットの IPC ファイルはセッション終了時に丸ごと削除する（#1356 意思決定 #1）。
@@ -1427,7 +1403,7 @@ async def _run_listen_broker(
     return audio_failure  # 音源が terminal 失敗ならエラーメッセージ、正常なら None（#929/#1267）。
 
 
-async def _kill_worker_on_second_signal(container: "confinement.ConfinedWorker") -> None:
+async def _kill_worker_on_second_signal(container: "confinement.ConfinedWorker", stop: asyncio.Event) -> None:
     """``stop`` 後に 2 回目の停止要求が来たら worker を ``kill`` する escape hatch（#913 S1e）。
 
     broker teardown（``astop`` → ``wait`` の猶予待ち）だけ生きる短命タスク。worker が猶予内で graceful
@@ -1449,7 +1425,7 @@ async def _kill_worker_on_second_signal(container: "confinement.ConfinedWorker")
         log.warning("2 回目の停止要求。worker を強制終了します。")
         await container.kill()
     finally:
-        _restore_stop_signal_handlers(installed)
+        _restore_stop_signal_handlers(installed, stop)
 
 
 async def _run_listen_inprocess(
@@ -1522,24 +1498,6 @@ async def _mark_abandoned_bounded(broadcast: ShepherdBroadcast, reason: str) -> 
     await bounded_rewrite(broadcast.mark_abandoned(reason))
 
 
-async def _finish_local_recording(task: asyncio.Task | None) -> None:
-    """収音停止後の原音確定を待ち、保存失敗でも残る情報を後処理へ渡す。"""
-    if task is None:
-        return
-    try:
-        await task
-    except Exception as exc:
-        runlog = current_runlog()
-        if runlog is not None:
-            runlog.event_sync(
-                "audio_recording_incomplete",
-                stage="listen",
-                level="error",
-                error_type=type(exc).__name__,
-            )
-        console.print("[yellow]録音が不完全です。保存できた情報から会議後処理を続けます。[/]")
-
-
 def _show_notification_status(tui: ListenTUI, plan: NotificationPlan) -> None:
     """TUI の状態欄に通知の状態と、旧設定を引き継ぐ connector が無い等の案内を出す（#2495）。"""
     tui.append_status(f"通知: {'ON' if plan.notifications is not None else 'OFF'}")
@@ -1574,10 +1532,8 @@ async def _listen(
     project_type: str,
     telemetry: "ShepherdTelemetry | None" = None,
     backend_name: str = "claude",
-    stt_backend: str | None = "whisper",
     join_url: str | None = None,
     headless: bool = True,
-    post_meeting: bool = True,
     session_ts: str | None = None,
     language: str = DEFAULT_LANGUAGE,
     wire_out: TextIO | None = None,
@@ -1597,7 +1553,6 @@ async def _listen(
         dual_mode=dual_mode,
         slack_enabled=slack_enabled,
         backend_name=backend_name,
-        stt_backend=stt_backend,
         join_url=join_url,
         language=language,
     )
@@ -1631,23 +1586,18 @@ async def _listen(
                 )
             ),
             "system_audio": "on" if dual_mode else "off",
-            "stt": stt_backend or "-",
             "lang": language,
         }
     )
     _show_notification_status(tui, plan)
     events: asyncio.Queue[ShepherdEvent] = asyncio.Queue()
-    mic, system_src, transcript_store, record_path = _build_listen_ports(
+    mic, system_src, transcript_store, post_chat = _build_listen_ports(
         config, transcript_path, tui, events, headless=headless
     )
     _warn_stale_swift_binaries(config, tui, wire_out)
     # Slack / Meeting Chat 配信（初投稿・無音退出の予告・議事録など）は driver に閉じる（#624 設計哲学）。
-    # join モード時のみ AudioPipeline が post_chat を持つ（listen モードは None → Meeting Chat なし）。
-    broadcast = ShepherdBroadcast(
-        channel=channel,
-        config=config,
-        post_chat=getattr(mic, "post_chat", None),
-    )
+    # join モード時だけブラウザの収音が会議チャットの口を持つ（listen モードは None → Meeting Chat なし）。
+    broadcast = ShepherdBroadcast(channel=channel, config=config, post_chat=post_chat)
     consumer_done = asyncio.Event()
     consumer_task = asyncio.create_task(
         _consume_events_to_tui(
@@ -1658,11 +1608,6 @@ async def _listen(
             wire_out,
         )
     )
-
-    # listen モード（join なし）は sounddevice で並行録音する
-    local_record_task = None
-    if isinstance(mic, LocalMicSource) and record_path:
-        local_record_task = asyncio.create_task(_record_local_audio(record_path, stop))
 
     # 会議中の LLM（バックヤードチャット）は confined worker に委ね、host はこのプロセスで
     # 音声 → transcript.txt と egress に徹する（#913 S1e / #1438 で join も同経路へ）。
@@ -1726,29 +1671,25 @@ async def _listen(
         # 議事録を出しても終了時に消えてしまう）。
         await _stop_tui_consumer(consumer_done, consumer_task)
         await _report_listen_end(broadcast, audio_failure, join=config.join_url is not None)
-        # マイク録音は session の stop を受けて終わるが、WAV の確定は別タスク。
-        # 認識側の終了だけで post-meeting を始めると最後の区間を読み落とす。
-        await _finish_local_recording(local_record_task)
         _release_sleep_inhibitor(sleep_inhibitor)
-        if post_meeting:
-            # 議事録生成の LLM も confined プロセスへ出す（#1438）。host は生成結果を読んで
-            # Slack へ egress するだけ（egress = host invariant）。
-            # 檻を起動できなければ、OS を問わずエラーで止める（#3352。檻の外で生成し直さない）。
-            await _run_post_meeting_confined(
-                config,
-                broadcast=broadcast,
-                transcript=transcript_store,
-                backend_name=config.backend_name,
-                interactive=wire_out is None,
-                wire_out=wire_out,
-            )
+        # 議事録生成の LLM も confined プロセスへ出す（#1438）。host は生成結果を読んで
+        # Slack へ egress するだけ（egress = host invariant）。
+        # 檻を起動できなければ、OS を問わずエラーで止める（#3352。檻の外で生成し直さない）。
+        await _run_post_meeting_confined(
+            config,
+            broadcast=broadcast,
+            transcript=transcript_store,
+            backend_name=config.backend_name,
+            interactive=wire_out is None,
+            wire_out=wire_out,
+        )
     except BaseException as exc:
         # 中断・異常終了で初投稿を「起動した」表示のまま残さない（#2196）。例外はそのまま上へ返す。
         await _mark_abandoned_bounded(broadcast, abandon_reason_for(exc))
         raise
     finally:
         await _stop_tui_consumer(consumer_done, consumer_task)
-        for task in (chat_input_task, local_record_task, host_sentinel_task):
+        for task in (chat_input_task, host_sentinel_task):
             if task is not None and not task.done():
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
