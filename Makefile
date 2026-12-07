@@ -28,7 +28,7 @@ SPEECH_DIR := swift/doggies-speech
 SPEECH_BIN := $(SPEECH_DIR)/.build/release/doggies-speech
 SPEECH_APP := $(SPEECH_DIR)/.build/release/doggies-speech.app
 
-.PHONY: install install-windows systap systap-windows systap-windows-ensure shim-windows rhodopsin rhodopsin-windows windows-preflight speech doggies desktop-prepare-windows desktop-dev desktop-build release desktop-sidecar-check install-hooks lint update-deps clean reset purge
+.PHONY: install install-windows systap systap-windows systap-windows-ensure shim-windows rhodopsin rhodopsin-windows windows-preflight speech doggies desktop-prepare-windows desktop-prepare desktop-dev desktop-build release desktop-sidecar-check install-hooks lint update-deps clean reset purge
 
 install: systap speech rhodopsin doggies install-hooks
 
@@ -139,17 +139,23 @@ desktop-sidecar-check:
 	  case "$$common_git_dir" in /*) : ;; *) common_git_dir="$$PWD/$$common_git_dir" ;; esac; \
 	  main_root=$$(cd "$$common_git_dir/.." && pwd); \
 	  echo "desktop-sidecar-check: 同梱 doggies core（onedir ツリー）が見つかりません: $$tree/doggies$$ext"; \
-	  echo "  tauri の resources はこのツリーの実在を前提にします。.gitignore 対象（CI 生成物）のため新規 worktree では常に欠落します。"; \
-	  echo "  対処方法（いずれか）:"; \
-	  echo "    1) main checkout からコピー（main checkout で一度ビルド済みなら）:"; \
-	  echo "         mkdir -p desktop/src-tauri/binaries"; \
-	  echo "         cp -R $$main_root/$$tree desktop/src-tauri/binaries/"; \
-	  echo "    2) PyInstaller でローカルビルド:"; \
-	  echo "         uv run --locked --extra build pyinstaller --distpath dist --workpath build scripts/doggies-desktop.spec"; \
-	  echo "         mkdir -p desktop/src-tauri/binaries"; \
-	  echo "         cp -R dist/doggies desktop/src-tauri/binaries/"; \
+	  echo "  tauri の resources は、release ビルドでこのツリーの実在を前提にします。.gitignore 対象（生成物）のため新しい clone / worktree には無く、make desktop-build は先に作り直します。"; \
+	  echo "  開発の起動（make desktop-dev）は、このツリーを要求しません。"; \
+	  echo "  対処: make desktop-prepare（PyInstaller でビルドして置く）"; \
+	  if [ "$$main_root" != "$$PWD" ] && [ -x "$$main_root/$$tree/doggies$$ext" ]; then \
+	    echo "  または main checkout からコピー:"; \
+	    echo "    mkdir -p desktop/src-tauri/binaries"; \
+	    echo "    cp -R $$main_root/$$tree desktop/src-tauri/binaries/"; \
+	  fi; \
 	  exit 1; \
 	fi
+
+# macOS / Linux で同梱 core を作り直す入口（Windows の desktop-prepare-windows の対、#51）。
+# 中身は scripts/desktop-prepare.sh。同梱 core が要るのは release と同じ中身を作る
+# desktop-build だけで、desktop-dev は呼ばない（下の desktop-dev のコメント）。
+desktop-prepare:
+	./scripts/desktop-prepare.sh
+	$(MAKE) desktop-sidecar-check
 
 # worktree（隔離開発）では desktop dev server の port を env_provisioner
 # （scripts/env-provision）が <id>（worktree dir basename）単位で予約した port に
@@ -165,7 +171,12 @@ desktop-sidecar-check:
 # 差し替えるとそれらのツールチェイン解決が壊れるため（#1225 実装時に asdf 環境で実測）。
 # main checkout（worktree 外）では provision を呼ばず、従来通り固定 5173・fixture 注入なし
 # （ユーザの実レジストリ）で起動する。
-desktop-dev: desktop-sidecar-check
+# 同梱 core（#51）: 開発の起動は同梱 core を前提にしない。開発ビルドは repo のコードを
+# `uv run` で動かし、同梱 core を実行しない（desktop/src-tauri/src/core_command.rs）ので、
+# 起動のたびに scripts/desktop-dev-observe.py が渡す開発専用の設定
+# （desktop/src-tauri/tauri.local-dev.conf.json）が `bundle.resources` を null で外す。
+# そのため desktop-sidecar-check も desktop-prepare も、ここでは呼ばない。
+desktop-dev:
 	@common_git_dir=$$(git rev-parse --git-common-dir); \
 	if [ "$$common_git_dir" = ".git" ]; then \
 	  cd desktop && npm install && python3 ../scripts/desktop-dev-observe.py launch; \
@@ -180,7 +191,8 @@ desktop-dev: desktop-sidecar-check
 	  cd desktop && npm install && VITE_DOGGIES_FIXTURE_HOME="$$fixture_home" python3 ../scripts/desktop-dev-observe.py launch --config "$$config"; \
 	fi
 
-desktop-build: desktop-sidecar-check
+# release と同じ中身を同梱するため、毎回 core を作り直してから tauri build する（#51）。
+desktop-build: desktop-prepare
 	cd desktop && npm install && npm run tauri build
 endif
 
