@@ -214,6 +214,9 @@ export type RosterImport = {
   missing?: { unit: string; name: string | null }[]
 }
 
+/** PC 音声の収音が録っている対象（#45）。process はすべてのアプリ、device は再生先 1 台（name は機器名）。 */
+export type AudioCaptureTarget = { mode: 'process' | 'device'; name: string | null }
+
 export type DoggiesEnvelope =
   | { event: 'conversation_deleted'; ts: string; level: 'info'; stage: null; payload: { chat_key: string } }
   | {
@@ -436,6 +439,10 @@ export type DoggiesEnvelope =
   | { event: 'audio_input_status'; ts: string; level: 'info'; stage: null; payload: { source: string; state: 'active' | 'silent' | 'failed' } }
   // #2570（PROTOCOL_VERSION 6）: listen の音源 1 つが取れなくなった。録音は残りの音源で続く。
   | { event: 'audio_capture_failed'; ts: string; level: 'error'; stage: null; payload: { source: string; reason: string; at_startup: boolean } }
+  // #45（PROTOCOL_VERSION 8）: PC 音声で録っている対象（すべてのアプリ／再生先 1 台）と、
+  // マイクに音があるのに PC 音声が届かないときの案内。
+  | { event: 'audio_capture_target'; ts: string; level: 'info'; stage: null; payload: AudioCaptureTarget & { source: string } }
+  | { event: 'remote_audio_missing'; ts: string; level: 'warning'; stage: null; payload: AudioCaptureTarget & { source: string; silent_for_s: number } }
   | { event: 'spine_failed'; ts: string; level: 'warning'; stage: null; payload: { spine: string; error: string } }
   | { event: 'bot_joined'; ts: string; level: 'info'; stage: null; payload: { provider: string } }
   // session_ts は議事録のあとに post-meeting-extras を起動するときの鍵（#2544）。

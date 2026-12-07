@@ -311,6 +311,9 @@ class AudioCaptureStarted:
 
 AudioInputState = Literal["active", "silent", "failed"]
 
+#: PC 音声の収音が録っている対象の種類（#45）。``process`` はすべてのアプリ、``device`` は再生先 1 台。
+AudioCaptureMode = Literal["process", "device"]
+
 #: 「信号あり」の閾値（Float32 の絶対値）。listen の onsite / remote と join の meeting で同じ規則（#3104）。
 _SIGNAL_THRESHOLD = 0.002
 
@@ -342,6 +345,55 @@ class AudioInputStatus:
     source: str  # onsite / remote / meeting
     state: AudioInputState
     peak: float | None = None
+
+
+@dataclass
+class AudioCaptureTarget:
+    """PC 音声の収音が録っている対象（#45）。Windows の systap が開始時と機器を移ったときに出す。
+
+    ``mode`` は ``process``（doggies 以外のすべてのアプリの音。出力先の機器に依らない）か
+    ``device``（再生先 1 台。``name`` はその機器名で、取れなければ ``None``）。
+    """
+
+    source: str  # remote
+    mode: AudioCaptureMode
+    name: str | None = None
+
+
+@dataclass
+class RemoteAudioMissing:
+    """マイクには音があるのに、PC 音声の packet が ``silent_for_s`` 秒届いていない（#45）。
+
+    会議アプリの音が録れていない疑いを会議中に知らせる。packet が届くまで 1 回だけ出す。
+    ``mode`` / ``name`` はその時点で録っている対象（``AudioCaptureTarget``）。
+    """
+
+    source: str  # remote
+    mode: AudioCaptureMode
+    name: str | None
+    silent_for_s: float
+
+
+def audio_capture_target_label(mode: AudioCaptureMode, name: str | None) -> str:
+    """録っている対象の表示名（TUI 用。desktop の ``audioTargetLabel`` と同じ語）。"""
+    if mode == "process":
+        return "すべてのアプリ"
+    return name or "Windows の既定の出力先"
+
+
+def remote_audio_missing_message(mode: AudioCaptureMode, name: str | None) -> str:
+    """``RemoteAudioMissing`` の案内文（TUI 用。desktop は同じ内容を翻訳つきで組み立てる）。
+
+    機器 1 台を録っているなら、会議アプリのスピーカーがその機器と違うのが第一の疑い。すべての
+    アプリを録っているなら出力先の違いは原因にならないので、音が出ているかを確かめてもらう。
+    """
+    if mode == "device":
+        device = audio_capture_target_label(mode, name)
+        return (
+            f"PC音声が届いていません。会議アプリのスピーカーと Windows の出力先（{device}）が違う可能性があります。"
+            f"Teams の設定 → デバイス → スピーカーを {device} にそろえてください"
+        )
+    return "PC音声が届いていません。会議アプリの音が出ているか（ミュート・音量）を確認してください"
 
 
 @dataclass
@@ -442,6 +494,8 @@ ShepherdEvent = Union[
     AudioCaptureStarted,
     AudioInputStatus,
     AudioCaptureFailed,
+    AudioCaptureTarget,
+    RemoteAudioMissing,
 ]
 
 

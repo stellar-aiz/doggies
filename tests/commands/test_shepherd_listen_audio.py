@@ -121,7 +121,7 @@ def test_old_opt_out_is_not_silently_ignored():
 
 
 class _HealthyMic:
-    def __init__(self, on_status=None):
+    def __init__(self, on_status=None, **_kwargs):
         self._on_status = on_status
         self.started_at = None
         self.ended_at = None
@@ -229,7 +229,7 @@ async def test_recording_closes_while_child_reaps_and_unreaped_child_prevents_mi
     gate, stopping = asyncio.Event(), asyncio.Event()
 
     class Child:
-        def __init__(self, *_args):
+        def __init__(self, *_args, **_kwargs):
             pass
 
         async def start(self):
@@ -262,3 +262,80 @@ async def test_recording_closes_while_child_reaps_and_unreaped_child_prevents_mi
         with pytest.raises(asyncio.CancelledError if reaped else RuntimeError):
             await task
     assert (tmp_path / "audio.wav").exists() is reaped
+
+
+@pytest.mark.parametrize(
+    ("now", "silent_since", "mic_active_at", "expected"),
+    [
+        (130.0, 100.0, 125.0, 30.0),  # 30 秒届かず、マイクは 5 秒前に音あり
+        (129.0, 100.0, 125.0, None),  # まだ 30 秒たっていない
+        (130.0, 100.0, 99.0, None),  # マイクも 30 秒以上静か（会議が始まっていない）
+        (130.0, 100.0, None, None),  # マイクに音があったことが無い
+        (130.0, None, 125.0, None),  # 対象を名乗らない収音（macOS の systap）は見張らない
+    ],
+)
+def test_remote_missing_needs_mic_audio_and_thirty_seconds_without_packets(now, silent_since, mic_active_at, expected):
+    """#45 AC-5: マイクに音があり、PC 音声の packet が 30 秒以上来ないときだけ案内に当たる。 # [LOGIC]"""
+    assert la.remote_missing_for(now, silent_since, mic_active_at) == expected
+
+
+@pytest.mark.asyncio
+async def test_remote_missing_is_reported_once_per_silent_stretch_and_logged(tmp_path, monkeypatch):
+    """#45 AC-5: 案内は届かない間ごとに 1 回出て RunLog に 1 件残る。packet が届くと次に備える。 # [LOGIC]"""
+    import json
+
+    from doggies.domain.shepherd import events as ev
+
+    events: asyncio.Queue = asyncio.Queue()
+    source = la.ListenAudioSource(tmp_path, events=events)
+    remote = source._captures["remote"]
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(la.time, "monotonic", lambda: clock["now"])
+    remote._diagnostic('[systap:target] mode=device role=Communications name="LG ULTRAWIDE"', None)
+    target = events.get_nowait()
+    assert target == ev.AudioCaptureTarget(source="remote", mode="device", name="LG ULTRAWIDE")
+    remote.target_at = 1000.0
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
+        watcher = asyncio.create_task(source._watch_remote(interval_s=0))
+        try:
+            clock["now"] = 1029.0
+            await source._report("onsite", "active", 0.5)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            clock["now"] = 1031.0
+            await source._report("onsite", "active", 0.5)
+            for _ in range(20):
+                await asyncio.sleep(0)
+            clock["now"] = 1040.0
+            for _ in range(20):
+                await asyncio.sleep(0)
+            remote.last_packet_at = 1041.0  # packet が届き、また途絶えた
+            clock["now"] = 1071.0
+            await source._report("onsite", "active", 0.5)
+            for _ in range(20):
+                await asyncio.sleep(0)
+        finally:
+            watcher.cancel()
+    seen = []
+    while not events.empty():
+        seen.append(events.get_nowait())
+    missing = [e for e in seen if isinstance(e, ev.RemoteAudioMissing)]
+    assert missing == [
+        ev.RemoteAudioMissing(source="remote", mode="device", name="LG ULTRAWIDE", silent_for_s=31.0),
+        ev.RemoteAudioMissing(source="remote", mode="device", name="LG ULTRAWIDE", silent_for_s=30.0),
+    ]
+    logged = [
+        json.loads(raw)
+        for raw in runlog.events_path.read_text(encoding="utf-8").splitlines()
+        if json.loads(raw)["event"] == "remote_audio_missing"
+    ]
+    assert len(logged) == 2
+    assert logged[0]["level"] == "warn"
+    assert logged[0]["payload"] == {
+        "source": "remote",
+        "mode": "device",
+        "name": "LG ULTRAWIDE",
+        "silent_for_s": 31.0,
+        "mic_active_ago_s": 0.0,
+        "threshold_s": 30.0,
+    }

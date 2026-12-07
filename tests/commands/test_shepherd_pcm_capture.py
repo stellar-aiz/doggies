@@ -329,3 +329,73 @@ def test_remote_capture_ends_with_the_same_summary_as_the_microphone(tmp_path):
         "problem_lines": {"dropped": 2, "overran": 1},
         "incomplete": True,
     }
+
+
+# #45: Windows の systap が録っている対象を名乗る行（rust/doggies-systap/src/follow.rs の target_line と同じ文字列）。
+_TARGET_PROCESS = "[systap:target] mode=process scope=all_apps exclude_pid=4242"
+_TARGET_FALLBACK = (
+    '[systap:target] mode=device role=Communications name="LG ULTRAWIDE" '
+    'fallback_reason="process loopback activation failed: 0x80004001"'
+)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (_TARGET_PROCESS, ("process", None)),
+        (_TARGET_FALLBACK, ("device", "LG ULTRAWIDE")),
+        (
+            '[systap:target] mode=device role=Communications name="スピーカー (2- \\"Cirrus\\")"',
+            ("device", 'スピーカー (2- "Cirrus")'),
+        ),
+        ('[systap:target] mode=device role=Communications name_error="not found"', ("device", None)),
+        ("[systap:target] mode=unknown", None),
+        ('[systap:device] selected role=Communications name="LG"', None),
+    ],
+)
+def test_target_line_is_read_for_mode_and_name(line, expected):
+    """#45 AC-3/AC-4: 対象の行から収音方式と機器名を読む。ほかの行は読まない。 # [LOGIC]"""
+    from doggies.commands.shepherd.pcm_capture import parse_target_line
+
+    assert parse_target_line(line) == expected
+
+
+@pytest.mark.parametrize("line", [_TARGET_PROCESS, _TARGET_FALLBACK])
+def test_target_line_is_logged_and_handed_on_without_marking_a_loss(tmp_path, line):
+    """#45 AC-3: 対象の行（戻した理由つき）は RunLog に 1 行残り、録音を不完全にしない。 # [LOGIC]"""
+    from doggies.commands.shepherd.pcm_capture import parse_target_line
+
+    seen = []
+    capture = SystemPCMCapture(on_target=lambda mode, name: seen.append((mode, name)))
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
+        capture._diagnostic(line, None)
+    (event,) = [json.loads(raw) for raw in runlog.events_path.read_text(encoding="utf-8").splitlines()]
+    assert event["event"] == "audio_capture_diagnostic"
+    assert event["level"] == "info"
+    assert event["payload"] == {"source": "remote", "detail": line}
+    assert seen == [parse_target_line(line)]
+    assert capture.target == parse_target_line(line)
+    assert capture.target_at is not None
+    assert capture.incomplete is False
+
+
+@pytest.mark.asyncio
+async def test_packet_arrival_time_is_kept_for_the_missing_audio_watch():
+    """#45 AC-5: packet が届いた時刻を持つ（届かない間の長さを測る元）。 # [LOGIC]"""
+    capture = SystemPCMCapture()
+    assert capture.last_packet_at is None
+    reader = asyncio.StreamReader()
+    reader.feed_data(_packet(0, 480) + b"END1")
+    reader.feed_eof()
+    await capture._read(reader, asyncio.Queue())
+    assert capture.last_packet_at is not None
+
+
+def test_silence_is_counted_from_the_target_line_or_the_last_packet():
+    """#45 AC-5: 届かない間の始まりは、対象を名乗った時刻と最後の packet の遅い方。名乗らなければ数えない。 # [LOGIC]"""
+    capture = SystemPCMCapture()
+    assert capture.silent_since() is None
+    capture.target_at = 100.0
+    assert capture.silent_since() == 100.0
+    capture.last_packet_at = 120.0
+    assert capture.silent_since() == 120.0

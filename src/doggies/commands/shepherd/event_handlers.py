@@ -58,9 +58,12 @@ if TYPE_CHECKING:
 #     断ったとき）。
 #     #3185 で会議中の助言を外し、advice_produced と status_changed の state=standby を出さなくなった。
 #     語彙の削除だが、消費者の desktop を同じ変更で直したので、v4 の reframe と同じくバージョンは据え置く。
+# v8: #45 で audio_capture_target（source / mode=process|device / name）と、remote_audio_missing
+#     （source / mode / name / silent_for_s、level=warning）を追加（additive）。PC 音声で録っている対象と、
+#     マイクに音があるのに PC 音声が届かないときの案内。
 #     #50 で会議中の文字起こしの失敗を知らせる語彙を外した（会議中は録音だけで、文字起こしの段が無い）。
-#     これも消費者の desktop を同じ変更で直したので、バージョンは据え置く。
-PROTOCOL_VERSION = 7
+#     語彙の削除だが、消費者の desktop を同じ変更で直したので、バージョンは据え置く。
+PROTOCOL_VERSION = 8
 
 
 def envelope(event: str, payload: dict, *, level: str = "info") -> dict:
@@ -220,6 +223,14 @@ _WIRE_HANDLERS: dict[type, Callable[..., dict | None]] = {
     ev.AudioCaptureFailed: lambda e: envelope(
         "audio_capture_failed", {"source": e.source, "reason": e.reason, "at_startup": e.at_startup}, level="error"
     ),
+    ev.AudioCaptureTarget: lambda e: envelope(
+        "audio_capture_target", {"source": e.source, "mode": e.mode, "name": e.name}
+    ),
+    ev.RemoteAudioMissing: lambda e: envelope(
+        "remote_audio_missing",
+        {"source": e.source, "mode": e.mode, "name": e.name, "silent_for_s": round(e.silent_for_s, 1)},
+        level="warning",
+    ),
     ev.IdleExitWarning: lambda e: _warning(f"無音が続いています。あと {int(e.remaining_s)}s で自動退出します"),
     ev.AutoExitIdle: lambda e: _warning(f"会議に音声が {int(e.idle_s)}s 来ないため自動退出します"),
     ev.AutoExitMaxDuration: lambda e: _warning(f"会議時間が上限に達したため自動退出します ({int(e.elapsed_s)}s)"),
@@ -314,6 +325,12 @@ _HANDLERS: dict = {
     # 音源ごとの入力状態は Transcript ヘッダに常設する（#2569）。
     ev.AudioInputStatus: lambda e, tui: tui.set_audio_input(e.source, e.state),
     ev.AudioCaptureFailed: lambda e, tui: tui.set_audio_failure(e.source, e.reason),
+    ev.AudioCaptureTarget: lambda e, tui: tui.append_status(
+        f"PC音声の収音: {ev.audio_capture_target_label(e.mode, e.name)}"
+    ),
+    ev.RemoteAudioMissing: lambda e, tui: tui.set_audio_missing(
+        e.source, ev.remote_audio_missing_message(e.mode, e.name)
+    ),
 }
 
 

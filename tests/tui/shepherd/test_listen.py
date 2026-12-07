@@ -698,3 +698,47 @@ def test_capture_failure_wire_envelope():
     assert record["event"] == "audio_capture_failed"
     assert record["level"] == "error"
     assert record["payload"] == {"source": "remote", "reason": "boom", "at_startup": True}
+
+
+def test_capture_target_and_missing_audio_wire_envelopes():
+    """#45 AC-4/AC-5: 録っている対象と、PC 音声が届かない案内を Desktop へ渡す。 # [LOGIC]"""
+    from doggies.commands.shepherd.event_handlers import _WIRE_HANDLERS
+
+    target = _WIRE_HANDLERS[ev.AudioCaptureTarget](ev.AudioCaptureTarget("remote", "process"))
+    assert target is not None
+    assert target["event"] == "audio_capture_target"
+    assert target["payload"] == {"source": "remote", "mode": "process", "name": None}
+    missing = _WIRE_HANDLERS[ev.RemoteAudioMissing](ev.RemoteAudioMissing("remote", "device", "LG", 31.04))
+    assert missing is not None
+    assert missing["event"] == "remote_audio_missing"
+    assert missing["level"] == "warning"
+    assert missing["payload"] == {"source": "remote", "mode": "device", "name": "LG", "silent_for_s": 31.0}
+
+
+def test_missing_audio_stays_in_the_header_until_input_arrives():
+    """#45 AC-5: 届いていないことは入力状態ヘッダに残り（案内の行が押し出されても、時間が経っても）、
+    入力が届いたら消える。 # [LOGIC]"""
+    clock = _Clock()
+    tui = ListenTUI(project_name="doggies", session_ts="20261019_1200", clock=clock)
+    _dispatch(ev.SessionStarted("doggies", "20261019_1200"), tui)
+    _dispatch(ev.RemoteAudioMissing("remote", "device", "LG ULTRAWIDE", 31.0), tui)
+    assert "PC音声が届いていません" in "\n".join(_rendered_lines(tui.render_meta()))
+    clock.now += 60
+    assert "PC音声: 届いていません" in _rendered_lines(tui.render_transcript(5))[0]
+    _dispatch(ev.AudioInputStatus("remote", "active"), tui)
+    assert "PC音声: 入力あり" in _rendered_lines(tui.render_transcript(5))[0]
+    # 取得失敗は終端状態。その後に「届いていない」が来ても書き換えず、案内も足さない。
+    _dispatch(ev.AudioCaptureFailed("remote", "boom", at_startup=False), tui)
+    before = _rendered_lines(tui.render_meta())
+    _dispatch(ev.RemoteAudioMissing("remote", "device", "LG ULTRAWIDE", 31.0), tui)
+    assert "PC音声: 取得失敗" in _rendered_lines(tui.render_transcript(5))[0]
+    assert _rendered_lines(tui.render_meta()) == before
+
+
+def test_missing_audio_message_depends_on_what_is_recorded():
+    """#45 AC-5: 機器 1 台ならスピーカーをそろえる案内、すべてのアプリなら音が出ているかの案内。 # [LOGIC]"""
+    device = ev.remote_audio_missing_message("device", "LG ULTRAWIDE")
+    assert "Teams の設定 → デバイス → スピーカーを LG ULTRAWIDE にそろえてください" in device
+    process = ev.remote_audio_missing_message("process", None)
+    assert "ミュート・音量" in process
+    assert "スピーカー" not in process

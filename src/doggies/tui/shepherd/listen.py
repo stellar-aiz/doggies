@@ -33,7 +33,7 @@ import signal
 import time
 from collections.abc import Callable, Iterable
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from rich.console import Group, RenderableType
 from rich.table import Table
@@ -57,6 +57,8 @@ _AUDIO_STATE_LABELS = {
     "active": ("入力あり", "green"),
     "silent": ("無信号", "yellow"),
     "failed": ("取得失敗", "bold red"),
+    # マイクに音があるのに PC 音声が届かない（``RemoteAudioMissing``、#45）。
+    "missing": ("届いていません", "bold yellow"),
 }
 _AUDIO_WAITING = ("入力待ち", "dim")
 _AUDIO_STALLED = ("入力が途切れています", "bold yellow")
@@ -96,7 +98,7 @@ class ListenTUI:
         self._clock = clock
         self._started = False
         self._audio_sources: list[str] = ["onsite", "remote"]
-        self._audio_inputs: dict[str, tuple[AudioInputState, float]] = {}
+        self._audio_inputs: dict[str, tuple[AudioInputState | Literal["missing"], float]] = {}
         # 音源の取得失敗（#2570）。status 行は後続に押し出されるため、meta の固定領域に会議終了まで残す。
         self._audio_failures: dict[str, str] = {}
         # 開始時の注意（#1751: 古い Swift バイナリ等）。失敗と同じく固定領域に会議終了まで残す。
@@ -162,8 +164,9 @@ class ListenTUI:
             if source in self._audio_inputs:
                 state, at = self._audio_inputs[source]
                 label, style = _AUDIO_STATE_LABELS[state]
-                # 取得失敗は終端状態なので「途切れ」に変えない（Desktop と同じ）。
-                if state != "failed" and now - at > AUDIO_STALL_AFTER_S:
+                # 取得失敗は終端状態なので「途切れ」に変えない（Desktop と同じ）。届いていない間は報告も
+                # 来ないので、同じく変えない（#45）。
+                if state not in ("failed", "missing") and now - at > AUDIO_STALL_AFTER_S:
                     label, style = _AUDIO_STALLED
             header.append(f"{'   ' if i else ''}{audio_source_label(source)}: ", style="dim")
             header.append(label, style=style)
@@ -221,6 +224,17 @@ class ListenTUI:
         if source not in self._audio_sources:
             self._audio_sources.append(source)
         self._audio_inputs[source] = (state, self._clock())
+
+    def set_audio_missing(self, source: str, message: str) -> None:
+        """PC 音声が届いていない（``RemoteAudioMissing``、#45）。status 行は後続に押し出されるので、
+        入力状態ヘッダも「届いていません」にする。次の ``set_audio_input`` が上書きするまで残る。
+        取得失敗は終端状態なので、その後に届いても書き換えず、案内も出さない（理由は常設済み）。"""
+        if self._audio_inputs.get(source, ("", 0.0))[0] == "failed":
+            return
+        if source not in self._audio_sources:
+            self._audio_sources.append(source)
+        self._audio_inputs[source] = ("missing", self._clock())
+        self.append_status(message, style="yellow")
 
     def pin_warning(self, key: str, message: str) -> None:
         """開始時の注意を meta の固定領域に黄色で常設する。同じ ``key`` は上書き（#1751）。"""

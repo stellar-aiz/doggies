@@ -3,8 +3,27 @@
 Windows の `remote.wav` は、packet を QPC 時刻で壁時計上に置き、何も届かなかった間を無音で埋めて保存する。
 「音が無かった」と「音を失った」は別の行で残り、`remote` の `incomplete=true` は後者だけで立つ。
 
+- `audio_capture_diagnostic`（`source=remote`）の `[systap:target] …` は、PC 音声の保存が何を録っているか（#45）。
+  収音の開始時に 1 行、機器を移ったとき（下の `switched`）にもう 1 行出る。同じ内容が wire `audio_capture_target`
+  （`mode` / `name`）で会議中画面の「PC音声」の横に出る。
+  - `mode=process scope=all_apps exclude_pid=N` → プロセス単位のループバック。systap 自身（PID N）以外の
+    すべてのアプリの音を、どの再生先に出ていても録る。機器を録らないので、下の `selected` / `switched` /
+    `invalidated` / `switch_failed` は出ず、既定先が変わっても `default_changed` が記録として残るだけ。
+    `[systap:stats] buffer` の `actual_frames=unknown` と `default_period_ms=0.0` はこの方式では取れない値で、異常ではない。
+  - `mode=device role=Communications name=… fallback_reason=…` → プロセス単位を開けず（Windows 10 build 20348 より
+    前など）、通話用の既定先 1 台を録る方式に戻した。`fallback_reason` が開けなかった理由。この方式では会議アプリが
+    既定と別の機器へ出した音は録れない。`fallback_reason` の無い `mode=device` 行は、機器を移ったときの行。
+  - この行が無い run は #45 より前の systap で、通話用の既定先だけを録っている。
+- RunLog `remote_audio_missing`（`level=warn`、`source=remote`）→ マイクに直近 `threshold_s`（30）秒以内の音があるのに、
+  PC 音声の packet が `silent_for_s` 秒届かなかった（#45）。会議中画面に案内を出した記録で、届かない間ごとに 1 回。
+  `mic_active_ago_s` はマイクに最後に音があってからの秒数、`mode` / `name` はその時に録っていた対象。
+  - `mode=device` → 会議アプリのスピーカーが Windows の通話用の既定先（`name`）と違う可能性が高い。案内は Teams の
+    スピーカーを `name` にそろえるよう促す。直ったかは、この後に `remote` の `audio_input_status` が来たかで判断する。
+  - `mode=process` → 出力先の違いは原因にならない。会議アプリが音を出していない（ミュート・音量 0・通話が無い）か、
+    録れないアプリ（systap と同じプロセスツリー）から出ている。
+  - `[systap:target]` を出さない systap（macOS や #45 より前）では見張らないので出ない。
 - `audio_capture_diagnostic`（`source=remote`）の `[systap:device] selected role=Communications id=… name=…` は、
-  この収音で最初に開いた再生先。PC 音声の保存は Windows の通話用の既定先を録る（#3509。それより前の run は
+  この収音で最初に開いた再生先（`mode=device` のときだけ出る）。機器を録る方式では Windows の通話用の既定先を録る（#3509。それより前の run は
   `role=Console` で通常用の既定先を録っていた）。`id_error` / `name_error` は取得失敗で、録音の失敗を意味しない。
   起動時の `default role=Console|Communications id=…` は Windows の通常用・通話用の既定先。
   `default_query_failed` と `monitor_error` は既定先の監視に失敗したことを示す。
@@ -30,9 +49,9 @@ Windows の `remote.wav` は、packet を QPC 時刻で壁時計上に置き、�
   → 通話用の新しい既定先を開けず、元の機器を録り続けている。同じ機器への失敗は 1 回だけ記録し、開き直す間隔は
   2 秒から失敗のたびに倍になり最大 60 秒（#3520。開く処理は録音の読み取りと同じスレッドで動くため）。
   後に `switched` が出れば移れた。出ないまま終わった run では、その機器から出た音は録れていない。
-- 収音先が移らないまま `remote` の `audio_input_status` が来ない（画面の「入力待ち」）なら、会議アプリが
-  通話用の既定先と別の機器へ出している可能性がある。Teams 側のスピーカー設定はログに残らないので、
-  その経路と原因は未確定として報告する。
+- `mode=device` で収音先が移らないまま `remote` の `audio_input_status` が来ない（画面の「入力待ち」）なら、会議アプリが
+  通話用の既定先と別の機器へ出している可能性がある。マイクに音があれば `remote_audio_missing` が残り、画面は「届いていません」に変わる。Teams 側の
+  スピーカー設定はログに残らないので、それが無い run では経路と原因は未確定として報告する。
 
 - 音が無かった（不完全にしない）:
   - `[systap:idle] no audio for Xs before a packet, filled with N silent frames, waited_ms=W device_skip_frames=M (…)`

@@ -96,6 +96,42 @@ impl Follow {
     }
 }
 
+/// What the saving capture records (#45).
+pub enum Target<'a> {
+    /// Every app's audio except systap's own process tree (process loopback),
+    /// whichever device each app plays to.
+    Process { exclude_pid: u32 },
+    /// One playback device: the communications default, followed when it
+    /// changes. `fallback_reason` is why process loopback could not be opened
+    /// (only on the line at start).
+    Device {
+        /// `name=…` or `name_error=…`.
+        name_field: &'a str,
+        fallback_reason: Option<&'a str>,
+    },
+}
+
+/// The line naming what the saving capture records: at start, and again when
+/// it moves to another device. The reader shows it next to the PC audio
+/// indicator and logs it (#45).
+pub fn target_line(target: &Target) -> String {
+    match target {
+        Target::Process { exclude_pid } => {
+            format!("[systap:target] mode=process scope=all_apps exclude_pid={exclude_pid}")
+        }
+        Target::Device {
+            name_field,
+            fallback_reason,
+        } => {
+            let mut line = format!("[systap:target] mode=device role=Communications {name_field}");
+            if let Some(reason) = fallback_reason {
+                line.push_str(&format!(" fallback_reason={reason:?}"));
+            }
+            line
+        }
+    }
+}
+
 /// The line for the recorded device going away. Its own prefix: the reader
 /// does not count it as a loss (#3520).
 pub fn invalidated_line(id: &str, reason: &str, at_unix: f64) -> String {
@@ -293,5 +329,35 @@ mod tests {
         // Neither line is read as a loss by the Python reader: it only counts
         // lines that start with `[systap]`.
         assert!(!line.starts_with("[systap]"));
+    }
+
+    // #45: the reader reads `mode` and `name` from this line; it is not a loss.
+    #[test]
+    fn the_target_line_names_what_is_recorded() {
+        let process = target_line(&Target::Process { exclude_pid: 4242 });
+        assert_eq!(
+            process,
+            "[systap:target] mode=process scope=all_apps exclude_pid=4242"
+        );
+        let fallback = target_line(&Target::Device {
+            name_field: "name=\"LG ULTRAWIDE\"",
+            fallback_reason: Some("process loopback activation failed: 0x80004001"),
+        });
+        assert_eq!(
+            fallback,
+            "[systap:target] mode=device role=Communications name=\"LG ULTRAWIDE\" \
+             fallback_reason=\"process loopback activation failed: 0x80004001\""
+        );
+        let switched = target_line(&Target::Device {
+            name_field: "name_error=\"not found\"",
+            fallback_reason: None,
+        });
+        assert_eq!(
+            switched,
+            "[systap:target] mode=device role=Communications name_error=\"not found\""
+        );
+        for line in [process, fallback, switched] {
+            assert!(!line.starts_with("[systap]"));
+        }
     }
 }

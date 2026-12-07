@@ -64,12 +64,29 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
           }))
           break
         case "audio_input_status":
+          // 入力が届けば、その音源の「届いていない」（missing、#45）もこの上書きで終わる。
           patch(id, (cur) => ({
             liveStatus: cur.liveStatus === 'starting' ? 'listening' : cur.liveStatus,
             audioInputs: { ...cur.audioInputs, [envelope.payload.source]: envelope.payload.state },
             audioInputAt: { ...cur.audioInputAt, [envelope.payload.source]: Date.now() },
           }))
           break
+        case "audio_capture_target": {
+          const { source, mode, name } = envelope.payload
+          patch(id, (cur) => ({ audioTargets: { ...cur.audioTargets, [source]: { mode, name } } }))
+          break
+        }
+        case "remote_audio_missing": {
+          // 取得失敗と同じく、その音源の入力状態にする（次の audio_input_status が上書きするまで）。
+          // 取得失敗は終端状態なので、その後に届いても書き換えない（収音が止まった後も Core の見張りは続く）。
+          // 案内に使う対象は audioTargets にある（直前の audio_capture_target）。payload の対象は RunLog と同じ記録用。
+          const { source, mode, name } = envelope.payload
+          patch(id, (cur) => ({
+            audioInputs: cur.audioInputs?.[source] === 'failed' ? cur.audioInputs : { ...cur.audioInputs, [source]: 'missing' as const },
+            audioTargets: cur.audioTargets?.[source] ? cur.audioTargets : { ...cur.audioTargets, [source]: { mode, name } },
+          }))
+          break
+        }
         case "audio_capture_failed":
           // statusLine は後続の info に上書きされるので使わない。専用の欄に会議終了まで残す（#2570）。
           patch(id, (cur) => ({
