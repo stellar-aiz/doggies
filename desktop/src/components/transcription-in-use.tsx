@@ -1,9 +1,13 @@
 // 会議後の文字起こしに、この PC でいま使われる手段を表示する（#3172）。選択はさせない（何もしなければ既定が動く）。
 // どの手段を使うかは Core の文字起こしの手段の表が決め、ここは `settings get --json whisper.model` の `in_use` を読むだけ。
 // 会議ごとに変わるものではないので、シェパードの開始画面ではなくアプリの設定画面に置く（#3159）。
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
+import { Loader2 } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { translate as uiT } from "@/lib/i18n"
+import { renderUiMessage, translate as uiT } from "@/lib/i18n"
+import { uiMessage } from "@/lib/ui-message"
+import { useInstallFromPack } from "@/hooks/useInstallFromPack"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { REPO_ROOT } from "@/lib/repoRoot"
 import { getTranscriptionInUse, type TranscriptionInUse } from "@/lib/user-settings"
@@ -23,17 +27,21 @@ export function TranscriptionInUseCard() {
   useUiTranslation()
   // null = 読み込み中、または読めなかった（出さない。文字起こしは Core の決まりどおりに動く）
   const [inUse, setInUse] = useState<TranscriptionInUse[] | null>(null)
-
   // user 層は全 project 共通。モデルの取得や CLI からの変更も拾えるよう、表示のたびに読み直す。
-  useEffect(() => {
+  const reload = useCallback(() => {
     let cancelled = false
     getTranscriptionInUse(REPO_ROOT)
       .then((found) => { if (!cancelled) setInUse(found) })
       .catch(() => {})
     return () => { cancelled = true }
   }, [])
+  useEffect(reload, [reload])
+
+  const pack = useInstallFromPack(reload)
 
   if (inUse === null) return null
+  // 使える手段が無い（モデルが未取得）ときと、入れている途中・入れた直後だけ出す。モデルを選ばせる場所ではない。
+  const showInstall = inUse.some((entry) => entry.recognizer === null) || pack.phase !== "idle"
   return (
     <Card className="gap-4 py-4">
       <CardHeader className="gap-1 px-4">
@@ -49,6 +57,25 @@ export function TranscriptionInUseCard() {
             </div>
           ))}
         </dl>
+        {showInstall && <div className="mt-3 space-y-2">
+          <p className="text-xs text-muted-foreground">
+            {uiT("回線が細いときは、配られたフォルダ（models フォルダを含むもの）から音声認識モデルを入れられます。")}</p>
+          <Button type="button" variant="outline" size="sm" disabled={pack.phase === "running"}
+            onClick={() => void pack.install()}>
+            {uiT("ファイルから入れる")}</Button>
+          {pack.phase === "running" && (
+            <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              {uiT("音声認識モデルをファイルから入れています…")}</p>
+          )}
+          {pack.phase === "completed" && (
+            <p role="status" className="text-sm text-muted-foreground">{uiT("音声認識モデルを入れました。")}</p>
+          )}
+          {pack.phase === "failed" && (
+            <p role="alert" className="text-sm text-destructive">
+              {renderUiMessage(uiMessage("ファイルから入れられませんでした: {{value0}}", { value0: pack.failure }))}</p>
+          )}
+        </div>}
       </CardContent>
     </Card>
   )

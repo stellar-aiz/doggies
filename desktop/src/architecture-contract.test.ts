@@ -101,6 +101,7 @@ const SPAWN_HELPERS = [
   "runShepherdLead",
   "runShepherdListen",
   "runShepherdSetup",
+  "runSetupFromPack",
 ]
 
 const ONE_SHOT_HELPERS = [

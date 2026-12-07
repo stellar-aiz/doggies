@@ -20,6 +20,14 @@ export function runShepherdSetup(options: RunSetupOptions) {
   return spawnDoggies({ ...options, args: ['shepherd', 'setup', '--json'], secretCapabilities: [] })
 }
 
+/**
+ * 音声認識モデルを、ダウンロードせずに利用者が選んだフォルダ（依存パック）から入れる（#55）。
+ * 照合・配置・RunLog は Core（`doggies deps ensure --pack`）が行い、JSONL は `shepherd setup` と同じ語彙で返る。
+ */
+export function runSetupFromPack(pack: string, options: RunSetupOptions) {
+  return spawnDoggies({ ...options, args: ['deps', 'ensure', '--pack', pack, '--json'], secretCapabilities: [] })
+}
+
 export type AssetStatus = 'queued' | 'downloading' | 'completed' | 'failed'
 export type SetupPhase = 'idle' | 'running' | 'completed' | 'failed'
 export type SetupErrorSource = 'spawn' | 'process'

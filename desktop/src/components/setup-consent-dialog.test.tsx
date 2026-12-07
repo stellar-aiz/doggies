@@ -3,15 +3,17 @@
 // - 「あとで」を押すとダイアログが閉じ、giveConsent は呼ばれない
 // - 一度「あとで」した後は consentGiven のまま変わらず、再表示されない（同一マウント中）
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 
-const { useSetupStateMock } = vi.hoisted(() => ({
+const { useSetupStateMock, chooseDirectoryMock } = vi.hoisted(() => ({
   useSetupStateMock: vi.fn(),
+  chooseDirectoryMock: vi.fn(),
 }))
 
 vi.mock("@/hooks/useSetupState", () => ({
   useSetupState: useSetupStateMock,
 }))
+vi.mock("@/lib/dialog", () => ({ chooseDirectory: chooseDirectoryMock }))
 
 import { SetupConsentDialog } from "./setup-consent-dialog"
 
@@ -53,13 +55,48 @@ describe("SetupConsentDialog", () => {
     expect(screen.queryByText(/PPTX/)).toBeNull()
   })
 
-  it("「開始する」を押すと giveConsent が呼ばれる", () => {
+  it("「ダウンロードする」を押すと giveConsent が呼ばれる", () => {
     const giveConsent = vi.fn()
     useSetupStateMock.mockReturnValue({ consentGiven: false, giveConsent })
     render(<SetupConsentDialog />)
 
-    fireEvent.click(screen.getByText("開始する"))
+    fireEvent.click(screen.getByText("ダウンロードする"))
 
     expect(giveConsent).toHaveBeenCalledTimes(1)
+  })
+
+  it("#55 AC-5: 3 つの操作を出し、説明文にブラウザの記述が無い", () => {
+    useSetupStateMock.mockReturnValue({ consentGiven: false, giveConsent: vi.fn(), installFromPack: vi.fn() })
+    render(<SetupConsentDialog />)
+
+    for (const label of ["あとで", "ファイルから入れる", "ダウンロードする"]) expect(screen.getByText(label)).toBeTruthy()
+    expect(screen.queryByText(/ブラウザ/)).toBeNull()
+  })
+
+  it("#55 AC-6: 「ファイルから入れる」で選んだフォルダを installFromPack に渡す", async () => {
+    const installFromPack = vi.fn()
+    const giveConsent = vi.fn()
+    chooseDirectoryMock.mockResolvedValue("C:/deps-pack")
+    useSetupStateMock.mockReturnValue({ consentGiven: false, giveConsent, installFromPack })
+    render(<SetupConsentDialog />)
+
+    await act(async () => { fireEvent.click(screen.getByText("ファイルから入れる")) })
+
+    expect(installFromPack).toHaveBeenCalledWith("C:/deps-pack")
+    expect(giveConsent).not.toHaveBeenCalled()
+  })
+
+  it("#55 AC-7: フォルダ選択を取り消すとダイアログに戻り、何も始めない", async () => {
+    const installFromPack = vi.fn()
+    const giveConsent = vi.fn()
+    chooseDirectoryMock.mockResolvedValue(null)
+    useSetupStateMock.mockReturnValue({ consentGiven: false, giveConsent, installFromPack })
+    render(<SetupConsentDialog />)
+
+    await act(async () => { fireEvent.click(screen.getByText("ファイルから入れる")) })
+
+    expect(installFromPack).not.toHaveBeenCalled()
+    expect(giveConsent).not.toHaveBeenCalled()
+    expect(screen.getByText("AI のセットアップ")).toBeTruthy()
   })
 })
