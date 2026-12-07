@@ -72,7 +72,7 @@ def seed(home: Path) -> Path:
     project = fresh_project(home, NAME)
     settings = project / ".doggies" / "settings.json"
     settings.parent.mkdir()
-    settings.write_text('{"llm": {"backend": "codex"}}\n', encoding="utf-8")
+    settings.write_text('{"llm": {"backend": "codex"}, "doberman": {"auto_patrol": false}}\n', encoding="utf-8")
     folder = project / "2_Data" / "資料"
     folder.mkdir(parents=True)
     for index in range(CONCURRENCY + 2):
