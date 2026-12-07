@@ -77,9 +77,6 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
             audioFailures: { ...cur.audioFailures, [envelope.payload.source]: envelope.payload.reason },
           }))
           break
-        case "audio_live_failed":
-          patch(id, { liveRecognition: 'failed', liveRecognitionFailedSource: envelope.payload.source })
-          break
         case "spine_failed":
           if (envelope.payload.spine === 'capture' || envelope.payload.spine === 'transcription')
             patch(id, { liveRecognition: 'failed', liveRecognitionFailedSource: envelope.payload.spine })
