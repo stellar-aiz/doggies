@@ -6,7 +6,3 @@
 `audio_wav_saved` は WAV 確定後に出る。STT の失敗と録音失敗を区別する。
 不完全でも残った音声・転写から議事録を生成するため、議事録の存在だけで
 録音の完全性を判断しない。
-
-`audio_live_failed` は速報STTのみの失敗。録音を継続するため、原音の失敗と混同しない。
-`audio_live_skipped` の skipped_seconds は最新優先で飛ばした未処理音声、
-pending_seconds は終了時点の速報キュー残量。原音の欠落量ではない。

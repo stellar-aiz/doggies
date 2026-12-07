@@ -117,7 +117,7 @@ async def test_whisper_clean_exit_does_not_raise():
 
 @pytest.mark.asyncio
 async def test_whisper_death_after_ready_is_not_reported_as_startup_failure():
-    """ready 到達後の死は ``SttEngineDied`` 経路（#1097 / #1267）の担当なので送出しない。"""
+    """ready 到達後の死は起動失敗として送出しない。"""
     queue: asyncio.Queue[str] = asyncio.Queue()
     ready = asyncio.Event()
     launcher = _stub_launcher(

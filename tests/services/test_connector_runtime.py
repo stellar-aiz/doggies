@@ -257,13 +257,12 @@ def test_unconfigured_project_gets_no_destinations(two_orgs, tmp_path):
     assert statuses["connector:beta"]["missing"] == ["project.connectors.beta.channel"]
 
 
-@pytest.mark.parametrize("capture_only,confined", [(True, False), (False, True)])
-def test_workers_never_resolve_or_launch_connectors(two_orgs, monkeypatch, capture_only, confined):
-    """AC-9: 集音専用の worker と檻の中では connector の設定を読まず、起動もしない。"""
-    monkeypatch.setattr("doggies.services.notifications.resolve.confinement.is_confined", lambda: confined)
+def test_workers_never_resolve_or_launch_connectors(two_orgs, monkeypatch):
+    """AC-9: 檻の中では connector の設定を読まず、起動もしない。"""
+    monkeypatch.setattr("doggies.services.notifications.resolve.confinement.is_confined", lambda: True)
     monkeypatch.setattr(connector_settings, "resolve", lambda *_: pytest.fail("設定へ到達"))
     monkeypatch.setattr(connector_runtime, "_launch", lambda *_: pytest.fail("connector を起動"))
-    assert resolve_notifications(two_orgs["A1"], capture_only=capture_only) is None
+    assert resolve_notifications(two_orgs["A1"]) is None
 
 
 # ---------------------------------------------------------------------------

@@ -134,12 +134,11 @@ def test_duplicate_destination_rejected():
         Notifications((Destination("a", "fake", channel), Destination("a", "fake", channel)))
 
 
-@pytest.mark.parametrize("capture_only,confined", [(True, False), (False, True)])
-def test_workers_never_resolve_credentials(tmp_path, monkeypatch, capture_only, confined):
+def test_workers_never_resolve_credentials(tmp_path, monkeypatch):
     discover = Mock(side_effect=AssertionError("資格情報へ到達"))
     monkeypatch.setattr("doggies.services.connector_store.discover", discover)
-    monkeypatch.setattr("doggies.services.notifications.resolve.confinement.is_confined", lambda: confined)
-    assert resolve_notifications(tmp_path, capture_only=capture_only) is None
+    monkeypatch.setattr("doggies.services.notifications.resolve.confinement.is_confined", lambda: True)
+    assert resolve_notifications(tmp_path) is None
     discover.assert_not_called()
 
 
