@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import queue as threadqueue
+import re
 import struct
 import time
 from collections.abc import Awaitable, Callable
 
 import numpy as np
 
-from doggies.domain.shepherd.events import AudioInputState, input_state_of
+from doggies.domain.shepherd.events import AudioCaptureMode, AudioInputState, input_state_of
 from doggies.services import systap
 from doggies.services.runlog import current_runlog
 from doggies.services.subprocess_stderr import StderrTap
@@ -115,17 +116,51 @@ class MicrophoneCapture:
 _INCOMPLETE_WORDS = (("error", "error"), ("overran", "warn"), ("dropped", "warn"))
 
 
+# Windows の systap が録っている対象を名乗る行（#45、``rust/doggies-systap/src/follow.rs`` の ``target_line``）。
+# 例: ``[systap:target] mode=process scope=all_apps exclude_pid=1234`` /
+# ``[systap:target] mode=device role=Communications name="LG ULTRAWIDE" fallback_reason="..."``。
+# ``name`` は Rust の Debug 表記（``"`` と ``\`` と制御文字だけがエスケープされる）。
+_TARGET_PREFIX = "[systap:target] "
+_TARGET_MODE = re.compile(r"\bmode=(process|device)\b")
+_TARGET_NAME = re.compile(r'\bname="((?:[^"\\]|\\.)*)"')
+_DEBUG_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", '"': '"', "'": "'", "\\": "\\"}
+
+
+def parse_target_line(detail: str) -> tuple[AudioCaptureMode, str | None] | None:
+    """``[systap:target]`` 行から ``(mode, name)`` を取り出す。その行でなければ ``None``。"""
+    if not detail.startswith(_TARGET_PREFIX):
+        return None
+    mode = _TARGET_MODE.search(detail)
+    if mode is None:
+        return None
+    name = _TARGET_NAME.search(detail)
+    value = None
+    if name is not None:
+        value = re.sub(r"\\(.)", lambda m: _DEBUG_ESCAPES.get(m.group(1), m.group(1)), name.group(1))
+    return ("process" if mode.group(1) == "process" else "device"), value
+
+
 class SystemPCMCapture:
     """Swift/Rust共通のPCM1 packetを読み、停止完了END1まで排出する。"""
 
-    def __init__(self, on_status: Callable[[AudioInputState, float], Awaitable[None]] | None = None) -> None:
+    def __init__(
+        self,
+        on_status: Callable[[AudioInputState, float], Awaitable[None]] | None = None,
+        on_target: Callable[[AudioCaptureMode, str | None], None] | None = None,
+    ) -> None:
         self._on_status = on_status
+        self._on_target = on_target
         self._last_status_at = 0.0
         self._last_status: AudioInputState | None = None
         self.started_at: float | None = None
         self.ended_at: float | None = None
         self.frames = 0
         self.incomplete = False
+        # 録っている対象（``[systap:target]`` 行。Windows の systap だけが出す、#45）と、それを受けた時刻、
+        # 最後に packet が届いた時刻（どちらも ``time.monotonic()``）。PC 音声が届かない案内の判定に使う。
+        self.target: tuple[AudioCaptureMode, str | None] | None = None
+        self.target_at: float | None = None
+        self.last_packet_at: float | None = None
         # 最後の ``[systap] error`` 行。stdout が先に EOF になると例外は IncompleteReadError で
         # 中身を持たないため、利用者へ見せる失敗理由はこちらを使う（#2570）。
         self.last_error: str | None = None
@@ -189,6 +224,13 @@ class SystemPCMCapture:
         if detail == "[systap:ready]" and ready is not None:
             ready.set()
         elif detail:
+            target = parse_target_line(detail)
+            if target is not None:
+                self.target = target
+                if self.target_at is None:
+                    self.target_at = time.monotonic()
+                if self._on_target is not None:
+                    self._on_target(*target)
             level = "info"
             if detail.startswith("[systap]"):
                 word, level = next(((w, lv) for w, lv in _INCOMPLETE_WORDS if w in detail), (None, "info"))
@@ -218,6 +260,7 @@ class SystemPCMCapture:
                 raise ValueError("音声packetの連番・sample rate・長さが不正です")
             sequence += 1
             data = await reader.readexactly(count * 4)
+            self.last_packet_at = time.monotonic()
             if self.started_at is None:
                 self.started_at = timestamp - count / rate
             runlog = current_runlog()
