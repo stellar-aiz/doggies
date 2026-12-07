@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
-from doggies.commands.shepherd.broadcast import ShepherdBroadcast, mode_value
+from doggies.commands.shepherd.broadcast import ShepherdBroadcast, meeting_platform, mode_value
 from doggies.domain.shepherd import events as ev
 from doggies.domain.shepherd.types import (
     AgendaPosition,
@@ -782,9 +782,25 @@ class TestModeValue:
         assert mode_value(_cfg()) == "listen"
 
     async def test_join_teams_and_google_meet(self):
+        """#50 AC-5: 会議サービスの名前は参加処理の名前（teams / google_meet）。 # [LOGIC]"""
         assert mode_value(_cfg(join_url="https://teams.microsoft.com/l/meetup/x")) == "join | teams"
-        # 表示はいまと同じ（Google Meet も teams と出る）。
-        assert mode_value(_cfg(join_url="https://meet.google.com/abc-defg-hij")) == "join | teams"
+        assert mode_value(_cfg(join_url="https://meet.google.com/abc-defg-hij")) == "join | google_meet"
+
+    async def test_meeting_platform_names_the_joiner(self):
+        """#50 AC-5: Teams は teams、Google Meet は google_meet、対応していない URL は other。 # [LOGIC]"""
+        assert meeting_platform("https://teams.microsoft.com/meet/1?p=x") == "teams"
+        assert meeting_platform("https://teams.live.com/meet/1") == "teams"
+        assert meeting_platform("https://meet.google.com/abc-defg-hij") == "google_meet"
+        assert meeting_platform("https://example.com/x") == "other"
+
+    async def test_google_meet_start_post_shows_google_meet(self):
+        """#50 AC-5: Slack の初投稿の mode 行と見出しの本文も google_meet になる。 # [LOGIC]"""
+        ch = _FakeChannel()
+        b = _broadcast(ch, join_url="https://meet.google.com/abc-defg-hij")
+        await b.open()
+        container = ch.cards[0].blocks[0]
+        assert container.text == "join | google_meet"
+        assert "- *mode*: join | google_meet" in container.blocks[1].text.splitlines()
 
     async def test_join_url_never_leaks_into_mode(self):
         url = "https://teams.microsoft.com/meet/secret-123?p=abc"
