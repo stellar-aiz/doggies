@@ -52,7 +52,7 @@ doggies 側の不具合や観測性の穴が疑われるときだけ、報告の
 - [会議後処理の遅延・停止・版・file_transcription_started / minutes_written](shepherd/postmeeting.md)
 - [2原音・速報設定・audio_captured / audio_input_status](shepherd/dual-audio.md)
 - [Windows の PC 音声・systap / audio_capture_diagnostic / remote_audio_missing](shepherd/windows-audio.md)
-- [ファイルから入れた音声認識モデル・setup_pack_started / setup_pack_asset_download_failed](shepherd/setup-pack.md)
+- [ファイルから入れた音声認識モデルと plugin・setup_pack_started / setup_pack_asset_download_failed / setup_pack_plugin_refused](shepherd/setup-pack.md)
 - [旧の置き場から移した音声認識モデル・model_moved / model_move_skipped](shepherd/setup-model-move.md)
 - [音声のみの会議後処理・flush_failed](shepherd/audio-only.md)
 - [遅延文字起こし・delayed_started / delayed_interval_failed](shepherd/delayed-transcription.md)

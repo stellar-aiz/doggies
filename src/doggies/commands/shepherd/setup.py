@@ -312,6 +312,53 @@ def _legacy_models_present(keys: list[str]) -> bool:
     return any((legacy_model_dir() / MODELS[key].file).is_file() for key in keys)
 
 
+def plugin_asset(src: Path, pack: Path, runlog: RunLog) -> _Asset:
+    """依存パックの ``plugins/<name>/`` 1 つのアセット（#59）。名前は ``plugin:<name>@<version>``（版が読めなければ
+    ``plugin:<name>``）。desktop は ``plugin:`` の名前から、入れた plugin の名前と版を出す。
+
+    判定・写し・入れ替えは ``commands/plugin.install_from_pack``（``plugin add`` と同じ判定）が持ち、ここは
+    結果を RunLog の ``setup_pack_plugin_installed`` / ``setup_pack_plugin_refused`` に残すだけ。同じ中身の ``pack`` が
+    既に入っていれば写さない（``is_ready``）。
+    """
+    from doggies.commands import plugin as plugin_cmd
+    from doggies.services.plugin_store import PluginError
+
+    version = plugin_cmd.pack_plugin_version(src)
+    name = f"plugin:{src.name}" + (f"@{version}" if version else "")
+
+    def fetch() -> None:
+        try:
+            entry, previous = plugin_cmd.install_from_pack(src, pack)
+        except PluginError as exc:
+            runlog.event_sync(
+                "setup_pack_plugin_refused",
+                stage="setup",
+                level="error",
+                name=src.name,
+                path=str(src),
+                version=version,
+                detail_code=exc.detail_code,
+                phase=exc.phase,
+                message=exc.message,
+                errors=exc.errors,
+            )
+            raise RuntimeError(f"{exc.message}（{exc.detail_code}）") from exc
+        runlog.event_sync(
+            "setup_pack_plugin_installed",
+            stage="setup",
+            name=entry.name,
+            path=str(src),
+            version=entry.version,
+            outcome="replaced" if previous is not None else "installed",
+            previous_version=previous.version if previous is not None else None,
+            dest=str(entry.path),
+            kind=entry.kind,
+            files=(entry.pack or {}).get("files"),
+        )
+
+    return _Asset(name=name, is_ready=lambda: plugin_cmd.pack_plugin_ready(src), fetch=fetch)
+
+
 def _build_assets() -> list[_Asset]:
     assets: list[_Asset] = [model_asset(key) for key in _resolve_model_keys()]
     # 配布 sidecar は browser extra を同梱しない（#947）。runtime が
@@ -368,6 +415,7 @@ def run_setup(
     ``None`` なら全アセット（``shepherd setup`` の挙動）。``assets`` を渡すと、宣言から組み立てずに
     それだけを扱う（``doggies deps ensure --model``、#2993）。``pack`` を渡すと、文字起こしのモデルを
     ダウンロードせずにそのフォルダ（依存パック）から入れ、経過を RunLog に残す（``doggies deps ensure --pack``）。
+    パックに ``plugins/<name>/`` があれば、モデルに続けて plugin も入れる（:func:`plugin_asset`。#59）。
     """
     if assets is not None:
         return _run_setup(assets, only=only, json_output=json_output)
@@ -385,9 +433,13 @@ def run_setup(
     with RunLog(
         cwd=Path.home(), dog="shepherd", run_kind="setup-model-move" if pack is None else "setup-pack"
     ) as runlog:
+        plugin_dirs: list[Path] = []
         if pack is None:
             runlog.write_summary(legacy_dir=str(legacy_model_dir()), model_dir=str(model_dir()))
         else:
+            from doggies.commands.plugin import pack_plugin_dirs
+
+            plugin_dirs = pack_plugin_dirs(pack)
             runlog.event_sync(
                 "setup_pack_started",
                 stage="setup",
@@ -401,15 +453,15 @@ def run_setup(
                     }
                     for key in keys
                 ],
+                plugins=[{"name": src.name, "path": str(src), "is_dir": src.is_dir()} for src in plugin_dirs],
             )
             runlog.write_summary(pack=str(pack))
         _move_legacy_models(keys, _runlog_recorder(runlog))
         if pack is None:
             code = _run_setup(_build_assets(), only=only, json_output=json_output, runlog=runlog)
         else:
-            code = _run_setup(
-                [model_asset(key, pack) for key in keys], json_output=json_output, runlog=runlog, from_pack=True
-            )
+            assets = [model_asset(key, pack) for key in keys] + [plugin_asset(src, pack, runlog) for src in plugin_dirs]
+            code = _run_setup(assets, json_output=json_output, runlog=runlog, from_pack=True)
         if code:
             runlog.mark_failed("setup_failed" if pack is None else "setup_pack_failed")
     return code
