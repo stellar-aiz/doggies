@@ -2,7 +2,7 @@
 // 実 ShepherdPane と実 provider を描画し、外部 I/O だけを置き換える（LLM・CLI は起動しない）。
 //
 // 起動: npm run dev -- --config uat/shepherd-start-card.config.mjs --port <endpoints.desktop_dev の port>
-// 画面: /uat/shepherd-start-card.html?scenario=ready|no-project|preparing|setup-failed|loading|settings-error|saving&lang=ja|en&theme=light|dark
+// 画面: /uat/shepherd-start-card.html?scenario=ready|no-project|preparing|setup-failed|meeting-recording|loading|settings-error|saving&lang=ja|en&theme=light|dark
 import path from 'node:path'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -14,7 +14,7 @@ const scenario=params.get('scenario')||'ready';
 export const DEFAULT_SHEPHERD_LANGUAGE='ja';
 const never=()=>new Promise(()=>{});
 export function runShepherdListen({onEvent}){
-  if(scenario==='container-recording'){
+  if(scenario==='meeting-recording'){
     const status=()=>onEvent({event:'audio_input_status',payload:{source:'meeting',state:'active',peak:0.5}});
     setTimeout(status,50);
     const timer=setInterval(status,1000);

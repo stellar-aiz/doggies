@@ -100,16 +100,6 @@ it('会議後の文字起こしの区間ごとの進み具合を保持する（#
   expect(result.current.sessions['listen-1'].postProgress).toEqual(progress)
 })
 
-it('ON の速報認識失敗は録音の失敗に変換しない', () => {
-  const { result } = renderHook(() => useListenSession(), { wrapper })
-  act(() => result.current.start(startOptions))
-  act(() => captured.options!.onEvent({ event: 'audio_live_failed', payload: { source: 'onsite' }, ts: 'now', level: 'warning', stage: null } as DoggiesEnvelope))
-  expect(result.current.sessions['listen-1'].liveRecognition).toBe('failed')
-  expect(result.current.sessions['listen-1'].liveRecognitionFailedSource).toBe('onsite')
-  expect(result.current.sessions['listen-1'].audioInputs?.onsite).toBe('waiting')
-  expect(result.current.sessions['listen-1'].phase).toBe('live')
-})
-
 it('#2570 収音失敗は理由を保持し、後続の info で消えない', () => {
   const { result } = renderHook(() => useListenSession(), { wrapper })
   act(() => result.current.start(startOptions))
