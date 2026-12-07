@@ -292,7 +292,7 @@ class BotJoining:
 class BotJoined:
     """ブラウザBot が会議への参加に成功した。"""
 
-    provider: str  # "teams" / "zoom"
+    provider: str  # "teams"
 
 
 @dataclass

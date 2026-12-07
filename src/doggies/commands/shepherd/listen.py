@@ -37,9 +37,9 @@ from doggies.commands.shepherd.adapters import (
     _record_local_audio,
     build_audio_source,
 )
+from doggies.commands.shepherd.browser import meeting_joiner_class, unsupported_meeting_url_message
 from doggies.commands.shepherd.join_lifecycle import redact_meeting_url
-from doggies.commands.shepherd.runner import _LEAVE_GRACE
-from doggies.commands.shepherd.stop_log import WorkerStopLog
+from doggies.commands.shepherd.stop_log import _LEAVE_GRACE, WorkerStopLog
 from doggies.commands.shepherd.broadcast import (
     ShepherdBroadcast,
     mode_value,
@@ -60,7 +60,6 @@ from doggies.commands.shepherd.listen_ipc import (
     chat_reply_to_json_line,
     event_from_json_line,
     event_to_json_line,
-    mark_join_confirmed,
     watch_stop_sentinel,
 )
 from doggies.commands.shepherd.stages import SHEPHERD_POST_MEETING, SHEPHERD_PRE_MEETING
@@ -80,7 +79,6 @@ from doggies.commands.shepherd.post_meeting import (
     _write_minutes_sidecar,
 )
 from doggies.domain.shepherd.events import (
-    AudioSourceReady,
     ChatReply,
     ChatMessage,
     ShepherdEvent,
@@ -127,9 +125,7 @@ def _listen_capture_setting(join_url: str | None, system_audio: bool | None) -> 
 def _create_session_dir(abs_dir: Path, session_ts: str | None = None) -> tuple[Path, str]:
     """Create session dir and return (transcript_path, session_ts).
 
-    ``session_ts`` を渡すと新規生成せずそれを流用する。container join では host が
-    先に session_ts を決め、``DOGGIES_SESSION_TS`` 経由でコンテナへ渡すことで、host /
-    コンテナ双方が同じ ``.doggies/sessions/{session_ts}/`` を指せるようにする (#590)。
+    ``session_ts`` を渡すと新規生成せずそれを流用する。
     """
     session_ts = session_ts or datetime.now().strftime("%Y%m%d-%H%M%S")
     session_dir = abs_dir / SESSIONS_DIR / session_ts
@@ -142,16 +138,35 @@ def _hold_meeting_session(
     abs_dir: Path,
     join_url: str | None,
     *,
-    capture_only: bool,
     runlog: RunLog,
     wire_out: "TextIO | None",
 ) -> None:
-    """Google Meet のログイン済みセッションを connector から受け取り、参加の間だけ一時ファイルに置く（#3506）。
-
-    コンテナ内の前段（``capture_only``）は host が渡したものを使うので、ここでは受け取らない。
-    """
-    if join_url and not capture_only:
+    """Google Meet のログイン済みセッションを connector から受け取り、参加の間だけ一時ファイルに置く（#3506）。"""
+    if join_url:
         held.enter_context(meeting_session_env(abs_dir, join_url, runlog=runlog, wire_out=wire_out))
+
+
+def _refuse_unsupported_meeting_url(
+    runlog: RunLog,
+    telemetry: ShepherdTelemetry,
+    *,
+    agent: str,
+    backend_name: str,
+    wire_out: "TextIO | None",
+) -> None:
+    """対応していない会議 URL を、セッションもブラウザも作る前に断る。
+
+    文言に URL を入れない（パスコードを画面・wire・RunLog に出さない）。どの URL だったかは
+    ``listen_start`` の ``join_url``（伏せ字済み）で読める。
+    """
+    message = unsupported_meeting_url_message()
+    reason = "unsupported_meeting_url"
+    runlog.event_sync("listen_failed", stage="listen", level="error", reason=reason, error=message)
+    telemetry.flush(agent=agent, backend=backend_name, status="failed", error=message)
+    console.print(f"[yellow]{MARK_WARN} {message}[/]")
+    wire_emit(wire_out, "error", {"message": message, "reason": reason}, level="error")
+    wire_emit(wire_out, "session_ended", {"reason": "error"}, level="error")
+    raise SystemExit(1)
 
 
 def run_listen(
@@ -166,7 +181,6 @@ def run_listen(
     post_meeting: bool = True,
     session_ts: str | None = None,
     language: str = DEFAULT_LANGUAGE,
-    capture_only: bool = False,
     wire_out: "TextIO | None" = None,
     backyard_chat: bool = False,
 ) -> None:
@@ -174,8 +188,6 @@ def run_listen(
 
     ``wire_out`` は ``--json``（#1045）で確保した JSONL wire。設定時は Live TUI を起動せず、
     event ストリームを envelope として書き出す（desktop がこれを購読する）。
-    ``capture_only`` は ``DOGGIES_MEETING_CAPTURE_ONLY``（#1439 / #2073）。コンテナ前段を
-    capture 専用に純化する。
     """
     abs_dir = Path(dir).resolve()
     # ルート拒否は **アンカーとの比較**で書く（#848 / #2088）。``Path("/")`` リテラルと比べると
@@ -206,9 +218,11 @@ def run_listen(
             join_url=redact_meeting_url(join_url),
             language=language,
         )
-        # コンテナ内の前段（capture_only）はコンテナの HOME を読むことになるので見ない。host の join が記録する。
-        if not capture_only:
-            record_ignored_settings(runlog, stage="listen")
+        if join_url is not None and meeting_joiner_class(join_url) is None:
+            _refuse_unsupported_meeting_url(
+                runlog, telemetry, agent=agent, backend_name=backend_name, wire_out=wire_out
+            )
+        record_ignored_settings(runlog, stage="listen")
         # 長命トークン未設定の予告（#1976）。listen は数時間走り続け、その間ずっと
         # ``listen-worker`` が LLM ターンを回すため、回転レースに最も当たりやすい。
         # **セッションは止めない**（大半のターンは成功する）ので warning として 1 回だけ出す。
@@ -233,11 +247,10 @@ def run_listen(
         held = contextlib.ExitStack()
         sleep_inhibitor = SleepInhibitor(runlog)
         try:
-            _hold_meeting_session(held, abs_dir, join_url, capture_only=capture_only, runlog=runlog, wire_out=wire_out)
+            _hold_meeting_session(held, abs_dir, join_url, runlog=runlog, wire_out=wire_out)
             _transcript_path, session_ts = _create_session_dir(abs_dir, session_ts)
             if post_meeting:
                 # 録音開始から会議後処理の終了までこのセッションを持つ（#2893）。取れなければ SessionRefused。
-                # Zoom コンテナの前段（post_meeting=False）は取らず、host の join run が持つ。
                 held.enter_context(acquire_session(abs_dir, session_ts))
             # 会議の言語は録音の属性として session に残す。会議後の処理はここから読む（#3098）。
             shepherd_session_manifest.record_language(abs_dir / SESSIONS_DIR / session_ts, language)
@@ -259,7 +272,6 @@ def run_listen(
                     post_meeting=post_meeting,
                     session_ts=session_ts,
                     language=language,
-                    capture_only=capture_only,
                     wire_out=wire_out,
                     backyard_chat=backyard_chat,
                     sleep_inhibitor=sleep_inhibitor,
@@ -313,7 +325,7 @@ def run_listen(
             raise
         finally:
             sleep_inhibitor.close()
-            # セッションの排他を返す（#2893）。取っていない run（コンテナ前段・取得前に落ちた run）では何もしない。
+            # セッションの排他を返す（#2893）。取っていない run（取得前に落ちた run）では何もしない。
             held.close()
 
 
@@ -798,22 +810,15 @@ def run_post_meeting_minutes(
             raise
 
 
-def _use_broker(*, capture_only: bool) -> bool:
+def _use_broker() -> bool:
     """会議中の LLM（バックヤードチャット）を confined worker（broker 経路）へ出すか。
 
-    ``capture_only``（``DOGGIES_MEETING_CAPTURE_ONLY``、#1439 / #2073）は **broker 判定より手前で
-    短絡する**。コンテナ前段は
-    capture 専用で LLM を一切持たないため、``launch_confined`` へ到達してはならない（meeting image は
-    bwrap を持たず、到達すれば即座に失敗する）。
-
-    それ以外は **listen / join を区別せず broker に乗せる**（#1438）。join だけ in-process に
+    **listen / join を区別せず broker に乗せる**（#1438）。join だけ in-process に
     残していた特例は #869 クラスの漏洩経路そのものだった（会議中の LLM turn が Read/Glob/Bash を
     持ったまま host FS 全権で走り、``03_Project/`` の兄弟クライアントを読めた）。``--json``（desktop、
-    #1045）も区別しない。残る in-process 経路は既コンテナ内（``DOGGIES_IN_CONTAINER``: 万一の
+    #1045）も区別しない。残る in-process 経路は既に confined の中（``DOGGIES_IN_CONTAINER``: 万一の
     nested 起動）だけで、confined 実行の入れ子を踏まないための安全弁として維持する。
     """
-    if capture_only:
-        return False
     return not confinement.is_confined()
 
 
@@ -975,7 +980,7 @@ def _restore_stop_signal_handlers(signals: list[signal.Signals]) -> None:
     設計なので、その区間に外から SIGTERM が着弾すると議事録の Slack 投稿・``summary.json`` の
     確定・confined 一時領域の掃除がまとめて失われる。``add_signal_handler`` は上書きなので remove は不要。
 
-    host handler を一度も貼っていないプロセス（``run_container_join``）だけは従来どおり remove する。
+    host handler を一度も貼っていないプロセスだけは従来どおり remove する。
     """
     loop = asyncio.get_running_loop()
     for sig in signals:
@@ -1172,9 +1177,8 @@ async def _teardown_confined_worker(container: "confinement.ConfinedWorker", tas
     worker の exit code は親の RunLog に ``worker_exited`` として残す（#1565）。これが無かった頃は
     worker が起動 1 秒で死んでも親は ``completed`` を名乗り、「成功したのに成果物が無い」という最も
     検知しにくい失敗になっていた。イベント名を ``listen_worker_exited`` にしないのは、この関数が
-    listen broker（listen / chat worker）と Zoom join broker（``container.py``）の双方から呼ばれ、
-    種別を知らないため — 種別は ``container.name`` に載っている。Zoom join の host
-    （``run_container_join``）は ``run_kind="join"`` の RunLog に残る（#2201）。
+    listen broker（listen / chat worker）から呼ばれ、種別を知らないため — 種別は ``container.name`` に
+    載っている。
 
     非 0 でも ``status`` は failed にしない: 2 回目シグナルの ``kill`` 昇格（ユーザーが Ctrl+C を
     2 回押した正常系）でも負の exit code になるため。代わりに summary へ ``worker_exit_code`` を
@@ -1462,12 +1466,10 @@ async def _run_listen_inprocess(
     stop: asyncio.Event,
     chat_inbound: asyncio.Queue[str] | None,
 ) -> str | None:
-    """in-process listen（in-container / capture 専用の前段）の経路（#913 / #1357）。
+    """in-process listen の経路（#913 / #1357）。
 
     join host は #1438 で broker（confined worker）へ移ったため、ここへ来るのは
-    ``_use_broker`` が False を返す 2 経路だけになった: 既コンテナ内の nested 起動と、
-    LLM を持たない capture 専用の前段（``DOGGIES_MEETING_CAPTURE_ONLY``、#1439 / #2073。呼び出し元
-    ``_listen`` は capture_only 時にチャットの入口を作らない）。
+    ``_use_broker`` が False を返す既に confined の中の nested 起動だけになった。
 
     - チャットの入口あり（#1357 / #1441）: chat-only spine を回す。spine 冒頭の pre-meeting で
       backend が開くので、質問を打たなくても Context ペインが埋まる。
@@ -1520,25 +1522,6 @@ async def _mark_abandoned_bounded(broadcast: ShepherdBroadcast, reason: str) -> 
     await bounded_rewrite(broadcast.mark_abandoned(reason))
 
 
-def _join_confirmed_marker(session_dir: Path):
-    """capture 専用コンテナで、入室確定（``AudioSourceReady``）を host へ知らせる observer を作る（#2201）。
-
-    host の broker はコンテナ内の event を受け取れないので、入室確定ファイルを session ディレクトリへ
-    置いて渡す（``listen_ipc.JOIN_CONFIRMED_FILENAME``）。置けなくても会議は止めない（host は
-    transcript の出現でも入室を観測する）。
-    """
-
-    def _observe(event: ShepherdEvent) -> None:
-        if not isinstance(event, AudioSourceReady):
-            return
-        try:
-            mark_join_confirmed(session_dir)
-        except OSError as exc:
-            log.warning("入室確定ファイルを置けませんでした（host は transcript の出現で入室を観測します）: %s", exc)
-
-    return _observe
-
-
 async def _finish_local_recording(task: asyncio.Task | None) -> None:
     """収音停止後の原音確定を待ち、保存失敗でも残る情報を後処理へ渡す。"""
     if task is None:
@@ -1573,7 +1556,7 @@ def record_ignored_settings(runlog: RunLog, *, stage: str) -> None:
     """撤去した設定に値が残っていれば、無視したことを名前だけ RunLog に 1 回残す（#3185）。
 
     会議中の文字起こし（``whisper.realtime_transcription``）は無くなった。値は読み捨てて効かせず、
-    設定ファイルも書き換えない。``listen`` と ``join``（コンテナ経由も）の開始時に、それぞれの run で 1 回呼ぶ。
+    設定ファイルも書き換えない。``listen`` と ``join`` の開始時に、それぞれの run で 1 回呼ぶ。
     """
     from doggies.models.settings import Settings
 
@@ -1597,13 +1580,12 @@ async def _listen(
     post_meeting: bool = True,
     session_ts: str | None = None,
     language: str = DEFAULT_LANGUAGE,
-    capture_only: bool = False,
     wire_out: TextIO | None = None,
     backyard_chat: bool = False,
     sleep_inhibitor: SleepInhibitor | None = None,
 ) -> str | None:
     dual_mode = _listen_capture_setting(join_url, system_audio)
-    plan = resolve_notification_plan(abs_dir, capture_only=capture_only)
+    plan = resolve_notification_plan(abs_dir)
     channel = plan.notifications
     slack_enabled = channel is not None
     transcript_path, session_ts = _create_session_dir(abs_dir, session_ts)
@@ -1674,7 +1656,6 @@ async def _listen(
             consumer_done,
             broadcast,
             wire_out,
-            observer=_join_confirmed_marker(transcript_path.parent) if capture_only else None,
         )
     )
 
@@ -1685,16 +1666,16 @@ async def _listen(
 
     # 会議中の LLM（バックヤードチャット）は confined worker に委ね、host はこのプロセスで
     # 音声 → transcript.txt と egress に徹する（#913 S1e / #1438 で join も同経路へ）。
-    use_broker = _use_broker(capture_only=capture_only)
+    use_broker = _use_broker()
 
     # --json（wire_out, #1045）は表示を desktop 側が担うため、画面を奪う textual App を
     # 起動しない。event consumer は変わらず broadcast を駆動するので Slack / meeting chat
     # 配信は維持される。capture 専用はチャットの入力サーフェスも持たない（#1439）。
     headless = wire_out is not None
-    chat_inbound, chat_disabled_hint = _resolve_chat_channel(headless=capture_only or (headless and not backyard_chat))
+    chat_inbound, chat_disabled_hint = _resolve_chat_channel(headless=headless and not backyard_chat)
     app = None if headless else ListenApp(tui, chat_inbound=chat_inbound, chat_disabled_hint=chat_disabled_hint)
     chat_input_task = None
-    if backyard_chat and wire_out is not None and not use_broker and not capture_only and chat_inbound is not None:
+    if backyard_chat and wire_out is not None and not use_broker and chat_inbound is not None:
         _open_desktop_chat_channel(transcript_path.parent, True, wire_out)
         chat_input_task = asyncio.create_task(
             _tail_chat_questions_into_queue(
@@ -1724,9 +1705,8 @@ async def _listen(
                     chat_inbound=chat_inbound,
                 )
             else:
-                # in-process 経路（in-container / capture 専用）。チャットの入口があれば chat-only spine、
-                # 無ければ deliverable のみ。capture 専用（#1439）は chat_inbound が None なので
-                # deliverable spine だけを回し LLM を開かない（#913 / #1357）。
+                # in-process 経路（既に confined の中）。チャットの入口があれば chat-only spine、
+                # 無ければ deliverable のみ（#913 / #1357）。
                 audio_failure = await _run_listen_inprocess(
                     config,
                     abs_dir=abs_dir,
@@ -1762,9 +1742,6 @@ async def _listen(
                 interactive=wire_out is None,
                 wire_out=wire_out,
             )
-        # post_meeting=False は container join の前段（capture 専用）。post-meeting は host が
-        # container exit 後に実行し、Slack スレッドも host が持つ（#1439。#590 で session dir へ
-        # thread_ts を書き残していた受け渡しは host 一本化で不要になった）。
     except BaseException as exc:
         # 中断・異常終了で初投稿を「起動した」表示のまま残さない（#2196）。例外はそのまま上へ返す。
         await _mark_abandoned_bounded(broadcast, abandon_reason_for(exc))

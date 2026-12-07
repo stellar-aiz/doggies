@@ -21,7 +21,6 @@ import asyncio
 import getpass
 import logging
 from pathlib import Path
-from urllib.parse import urlparse
 from typing import Awaitable, Callable
 
 from doggies.commands.console_encoding import MARK_WARN
@@ -129,20 +128,13 @@ def _minutes_summary_card(summary: MinutesSummary | str, stamp: str, stem: str) 
 def meeting_platform(join_url: str) -> str:
     """join URL から会議 platform 名を引く。URL 自体は表に出さない（#409）。
 
-    公開ヘルパなのは、``container.py`` が wire の ``bot_joined`` に載せる provider 名を同じ判定で
-    引くため（#2203）。表記が 2 か所で割れないようにする。
-
-    判定粒度は ``ZoomJoiner.matches``（``browser.py``）に合わせて **hostname だけ**を見る。
-    URL 全体の部分一致だと、クエリに他サービスのドメインが混ざったときに誤判定する。
-    表示のためだけに browser モジュール（playwright 側）へ依存させたくないので、
-    実装は共有せず判定粒度だけ揃える。
+    いまは対応するどの会議でも ``teams`` を返す（Google Meet も同じ表示）。
     """
-    host = (urlparse(join_url).hostname or "").lower()
-    return "zoom" if "zoom.us" in host else "teams"
+    return "teams"
 
 
 def mode_value(config: ListenSessionConfig) -> str:
-    """セッションの駆動モードを 1 行で表す（``listen`` / ``join | zoom``）。
+    """セッションの駆動モードを 1 行で表す（``listen`` / ``join | teams``）。
 
     TUI meta ペインと Slack 初投稿の両方がこれを使い、表記が drift しないようにする（#409）。
     """
@@ -339,7 +331,7 @@ class ShepherdBroadcast:
         """途中で終わった run の初投稿を「⛔️ 途中中断…」の薄い context 1 行に書き換える（#2196）。soft-fail。
 
         ``reason`` は終わり方の機械語彙（``gate_<GateOutcome.reason>`` / ``no_transcript_and_no_audio`` /
-        ``interrupted`` / ``error`` / ``audio_never_ready`` / ``post_meeting_cancelled`` / ``container_exit``）。
+        ``interrupted`` / ``error`` / ``audio_never_ready`` / ``post_meeting_cancelled``）。
         doctor が読む。
         """
         await self._rewrite_initial_post(ABANDONED_TEXT, event="slack_thread_marked_abandoned", reason=reason)
@@ -350,7 +342,7 @@ class ShepherdBroadcast:
         初投稿は「誰かが shepherd を起動した」という周知なので、コマンド実行直後に必ず出す。入室に失敗
         したらその初投稿自体を**入室できなかったことのフィードバック**へ変える（中断と同じ文言にすると、
         読者が「入れなかった」のか「入ってから落ちた」のかを区別できない）。``detail`` があれば理由を
-        短く添える。``reason`` は機械語彙（``audio_never_ready`` / ``join_not_confirmed``）で doctor が読む。
+        短く添える。``reason`` は機械語彙（``audio_never_ready``）で doctor が読む。
         """
         summary = _truncate(" ".join(detail.split()), _JOIN_FAILED_DETAIL_LIMIT)
         text = f"{JOIN_FAILED_TEXT}（{summary}）" if summary else JOIN_FAILED_TEXT

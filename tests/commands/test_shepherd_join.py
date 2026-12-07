@@ -7,7 +7,19 @@ serve の mention dispatch（``handle_event`` / 二重 join ガード / 同時 j
 
 from __future__ import annotations
 
+import io
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from click.testing import CliRunner
+
+from doggies.cli import cli
 from doggies.commands.shepherd import join as J
+from doggies.commands.shepherd import listen
+
+from .conftest import read_runlog_events
 
 
 # ---------------------------------------------------------------------------
@@ -46,3 +58,148 @@ def test_serve_dispatch_surface_is_gone():
     for removed in ("handle_event", "stop_join", "stop_all_joins", "_active_joins", "extract_meeting_url"):
         assert not hasattr(J, removed), f"{removed} は #1440 で削除済み"
     assert J.__all__ == ["sanitize_meeting_url"]
+
+
+# ---------------------------------------------------------------------------
+# [LOGIC] CLI のオプション
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", ["listen", "join", "listen-worker"])
+@pytest.mark.parametrize("flag", ["-i", "--interval"])
+def test_interval_option_is_rejected(command, flag):
+    """[LOGIC] 助言の間隔（``-i/--interval``）は #3185 で無くなった。未知のオプションとして断る。"""
+    args = ["shepherd", command, flag, "30"]
+    args += {
+        "join": ["https://teams.microsoft.com/meet/1"],
+        "listen": ["."],
+        "listen-worker": [".", "--session-ts", "x", "--chat-only"],
+    }[command]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 2
+    assert f"No such option: {flag}" in result.output
+
+
+@pytest.mark.parametrize("command", ["listen", "join"])
+@pytest.mark.parametrize("mode", ["off", "backyard", "pushy"])
+def test_advice_option_is_rejected(command, mode):
+    """[LOGIC] 会議中の助言は #3185 で無くなった。``--advice`` は未知のオプションとして断る。"""
+    args = ["shepherd", command, "--advice", mode]
+    args.append("https://teams.microsoft.com/meet/1" if command == "join" else ".")
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 2
+    assert "No such option: --advice" in result.output
+
+
+@pytest.mark.parametrize("extra", [["--container"], ["--no-container"], ["-C"], ["-H"], ["--stt", "native"]])
+def test_join_rejects_removed_options(extra):
+    """[LOGIC] AC-4: 参加の経路は会議用コンテナと会議中の文字起こしの指定を持たない。未知のオプションとして断る。"""
+    result = CliRunner().invoke(cli, ["shepherd", "join", *extra, "https://teams.microsoft.com/meet/1"])
+    assert result.exit_code == 2
+    assert "No such option" in result.output
+
+
+def test_listen_still_accepts_stt_native():
+    """[LOGIC] AC-4: shepherd listen の --stt はそのまま受け付ける。"""
+    result = CliRunner().invoke(cli, ["shepherd", "listen", "--stt", "native", "--help"])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("url", ["https://teams.microsoft.com/meet/123", "https://meet.google.com/abc-defg-hij"])
+def test_join_runs_listen_on_the_host_without_stt(url):
+    """[LOGIC] 参加は常にこのプロセスで run_listen を呼ぶ。会議中の文字起こしの指定は「指定なし」で渡す。"""
+    with patch("doggies.commands.shepherd.listen.run_listen") as run_listen:
+        result = CliRunner().invoke(cli, ["shepherd", "join", url], catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    run_listen.assert_called_once()
+    assert run_listen.call_args.kwargs["join_url"] == url
+    assert run_listen.call_args.kwargs["stt_backend"] is None
+
+
+# ---------------------------------------------------------------------------
+# [LOGIC] 入口の検査: 対応していない会議 URL はセッションもブラウザも作る前に断る（#47）
+# ---------------------------------------------------------------------------
+
+
+def _forbid_meeting_start(monkeypatch) -> None:
+    """断るべき URL で会議の準備（Google Meet のセッション・session フォルダ・ブラウザ）に進んだら落とす。"""
+
+    def forbidden(*_a, **_k):
+        raise AssertionError("対応していない URL で会議の準備に進んだ")
+
+    monkeypatch.setattr(listen, "meeting_session_env", forbidden)
+    monkeypatch.setattr(listen, "_create_session_dir", forbidden)
+    monkeypatch.setattr(listen, "build_audio_source", forbidden)
+
+
+def _join_json(project: Path, url: str):
+    wire = io.StringIO()
+    with patch("doggies.commands.shepherd.event_handlers.claim_jsonl_stdout", return_value=wire):
+        result = CliRunner().invoke(cli, ["shepherd", "join", "--json", "--dir", str(project), "--", url])
+    return result, [json.loads(line) for line in wire.getvalue().splitlines()]
+
+
+_UNSUPPORTED = ["https://zoom.us/j/1234567890?pwd=SECRET", "https://example.com/meeting"]
+
+
+@pytest.mark.parametrize("url", _UNSUPPORTED)
+def test_unsupported_meeting_url_is_refused_before_the_session(tmp_path, monkeypatch, url):
+    """[LOGIC] AC-1 / AC-13: error → session_ended、非 0 終了。対応の一覧は Teams と Google Meet だけ。"""
+    _forbid_meeting_start(monkeypatch)
+    result, envelopes = _join_json(tmp_path, url)
+
+    assert result.exit_code == 1
+    events = [e["event"] for e in envelopes]
+    assert events[-2:] == ["error", "session_ended"]
+    error = envelopes[-2]["payload"]
+    assert error == {
+        "message": "サポートされていない会議 URL です（対応: teams.microsoft.com / teams.live.com / meet.google.com）",
+        "reason": "unsupported_meeting_url",
+    }
+    assert envelopes[-1]["payload"] == {"reason": "error"}
+    assert not (tmp_path / ".doggies" / "sessions").exists()
+
+
+@pytest.mark.parametrize("url", _UNSUPPORTED)
+def test_unsupported_meeting_url_is_recorded_without_the_passcode(tmp_path, monkeypatch, capsys, url):
+    """[LOGIC] AC-2 / AC-12: RunLog に listen_failed(reason=unsupported_meeting_url)。
+
+    出力にも記録にもパスコードが出ない。
+    """
+    _forbid_meeting_start(monkeypatch)
+    result, envelopes = _join_json(tmp_path, url)
+
+    runlog_dirs = list((tmp_path / ".doggies" / "logs" / "shepherd").iterdir())
+    assert len(runlog_dirs) == 1
+    failed = [e for e in read_runlog_events(runlog_dirs[0]) if e["event"] == "listen_failed"]
+    assert [e["payload"]["reason"] for e in failed] == ["unsupported_meeting_url"]
+    texts = [result.output, json.dumps(envelopes, ensure_ascii=False), capsys.readouterr().err]
+    texts += [f.read_text(encoding="utf-8") for f in runlog_dirs[0].rglob("*") if f.is_file()]
+    assert all("SECRET" not in text for text in texts)
+
+
+@pytest.mark.parametrize("url", ["https://teams.microsoft.com/meet/123?p=x", "https://meet.google.com/abc-defg-hij"])
+def test_supported_meeting_urls_pass_the_entry_check(tmp_path, monkeypatch, url):
+    """[LOGIC] AC-3: Teams と Google Meet の URL は入口で断られず、会議の準備に進む。"""
+    reached: list[str] = []
+
+    def stop_here(*_a, **_k):
+        reached.append("meeting_session_env")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(listen, "meeting_session_env", stop_here)
+    result, envelopes = _join_json(tmp_path, url)
+
+    assert reached == ["meeting_session_env"]
+    assert "unsupported_meeting_url" not in json.dumps(envelopes)
+    assert result.exit_code == 0
+
+
+def test_meeting_joiner_class_keeps_teams_and_google_meet():
+    """[LOGIC] AC-3: 参加処理の選び方は Teams と Google Meet で変わらない。対応外は None。"""
+    from doggies.commands.shepherd.browser import GoogleMeetSession, TeamsSession, meeting_joiner_class
+
+    assert meeting_joiner_class("https://teams.microsoft.com/meet/1?p=x") is TeamsSession
+    assert meeting_joiner_class("https://teams.live.com/meet/1") is TeamsSession
+    assert meeting_joiner_class("https://meet.google.com/abc-defg-hij") is GoogleMeetSession
+    assert meeting_joiner_class("https://example.com/meeting") is None

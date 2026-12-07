@@ -12,9 +12,6 @@
 次の候補へ進む（``Shepherd for`` だけの名前にしない）。Google Meet はログインしたアカウントの名前が出て
 変えられない（``name_part`` が無い）ので、名前を探さない（#1066）。
 
-コンテナ（Zoom の既定経路）の中は利用者を知らない（OS ユーザーは利用者ではない）ので OS を見ず、host が決めた
-名前を ``DISPLAY_NAME_ENV`` で受け取るだけにする。
-
 どの名前を使ったかは RunLog の ``bot_display_name`` に残す。名前そのものは個人情報なのでこの行には値を出さず、
 出どころと分岐（加工したか・飛ばした候補と理由）だけを出す。ただし Teams の参加ボタンが押せないときの診断
 （``join_failed`` の ``detail`` に入る ``display_name_value``）と prejoin 失敗時の画面・DOM には、
@@ -34,8 +31,6 @@ from doggies.services.runlog import current_runlog
 
 log = logging.getLogger(__name__)
 
-# host が決めた参加者名をコンテナへ渡す環境変数（container.py の ``_docker_command``）。
-DISPLAY_NAME_ENV = "DOGGIES_SHEPHERD_DISPLAY_NAME"
 _PREFIX = "Shepherd for "
 
 
@@ -109,11 +104,4 @@ def host_display_name(url: str, *, stage: str) -> str:
     return _DEFAULT_DISPLAY_NAME
 
 
-def container_display_name(*, stage: str) -> str:
-    """コンテナ内で、host が渡した参加者名を返す。渡されていなければ既定名。OS は見ない。"""
-    name = os.environ.get(DISPLAY_NAME_ENV, "").strip()
-    _record(stage, platform="container", source="host" if name else "default", sanitized=False, skipped={})
-    return name or _DEFAULT_DISPLAY_NAME
-
-
-__all__ = ["DISPLAY_NAME_ENV", "container_display_name", "host_display_name"]
+__all__ = ["host_display_name"]

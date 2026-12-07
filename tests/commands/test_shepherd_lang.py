@@ -3,17 +3,16 @@
 #1943 で confined worker（バックヤードチャット）への配線も本ファイルで見る。
 
 言語が CLI から各 STT エンジンへ届くこと（whisper-stream / doggies-systap whisper・
-native / faster-whisper / SpeechAnalyzer / container bridge）と、ISO 639-1 → BCP-47
+native / SpeechAnalyzer）と、ISO 639-1 → BCP-47
 正規化を検証する。未指定時は従来どおり ``ja`` / ``ja-JP`` に保たれること（後方互換）も含む。
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
-from doggies.commands.shepherd import adapters, container, listen
+from doggies.commands.shepherd import adapters, listen
 from doggies.domain.shepherd.types import (
     DEFAULT_LANGUAGE,
     SUPPORTED_LANGUAGES,
@@ -168,61 +167,9 @@ class TestBuildAudioSourceLanguage:
 
     def test_join_pipeline_carries_language(self, monkeypatch):
         # 会議中は録音だけ（#3185）。言語は録音の経路に渡るだけで、エンジンは選ばない。
-        monkeypatch.delenv("PULSE_SINK", raising=False)
-        src = adapters.build_audio_source("https://zoom.us/j/1", None, language="en")
+        src = adapters.build_audio_source("https://teams.microsoft.com/meet/1", None, language="en")
         assert isinstance(src, adapters.AudioPipeline)
         assert src._language == "en"
-
-
-# ---------------------------------------------------------------------------
-# AC-6: container join — docker へ --lang、host bridge へ正規化済み --locale
-# ---------------------------------------------------------------------------
-
-
-class TestContainerLanguage:
-    def test_docker_command_includes_lang(self):
-        cmd = container._docker_command(
-            "doggies-shepherd:latest",
-            Path("/proj"),
-            "https://zoom.us/j/123",
-            backend_name="claude",
-            bridge=True,
-            name="doggies-shepherd-test",
-            session_ts="20260101-120000",
-            language="en",
-        )
-        assert _arg_after(tuple(cmd), "--lang") == "en"
-
-    def test_docker_command_default_lang_ja(self):
-        cmd = container._docker_command(
-            "doggies-shepherd:latest",
-            Path("/proj"),
-            "https://zoom.us/j/123",
-            backend_name="claude",
-            bridge=False,
-            name="doggies-shepherd-test",
-            session_ts="20260101-120000",
-        )
-        assert _arg_after(tuple(cmd), "--lang") == "ja"
-
-    def test_run_container_join_bridges_with_normalized_locale(self, monkeypatch, tmp_path):
-        """run_container_join(language="en") は host doggies-speech を en-US で bridge する。"""
-        monkeypatch.setattr(container, "_ensure_docker", lambda image: None)
-        monkeypatch.setattr("doggies.services.speech_analyzer.find_binary", lambda: Path("/x/doggies-speech"))
-        seen: dict = {}
-
-        async def fake_bridged(docker_cmd, speech_bin, container_name, **kwargs):
-            # host の doggies-speech へは _run_join_with_broker が to_bcp47 で locale 化して渡す。
-            seen["locale"] = to_bcp47(kwargs["language"])
-            seen["docker_cmd"] = docker_cmd
-            return 0, SimpleNamespace(config=object())
-
-        monkeypatch.setattr(container, "_run_join_with_broker", fake_bridged)
-        with patch("doggies.commands.shepherd.post_meeting._run_post_meeting_confined", new_callable=AsyncMock):
-            container.run_container_join(str(tmp_path), join_url="https://zoom.us/j/1", language="en")
-        assert seen["locale"] == "en-US"
-        # コンテナ内 join にも --lang en が渡る（faster-whisper フォールバック用）
-        assert _arg_after(tuple(seen["docker_cmd"]), "--lang") == "en"
 
 
 # ---------------------------------------------------------------------------

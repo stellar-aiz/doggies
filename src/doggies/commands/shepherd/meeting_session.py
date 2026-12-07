@@ -5,13 +5,12 @@
 受け取った値は、LLM の作業領域（案件フォルダと会話の session tmp）の外の一時ファイルに本人だけが読める権限で
 書き、参加が終わったら（異常終了でも）消す。値は記録・表示しない。
 
-- host で入る参加（``shepherd join``）は、一時ファイルの場所を同じプロセスの ``GOOGLE_MEET_STORAGE_STATE_PATH``
-  に入れて ``GoogleMeetSession`` に伝える（:func:`meeting_session_env`）。
-- コンテナで入る参加は、一時ファイルをコンテナの固定パスへ読み取り専用で渡す（:func:`meeting_session_file` を
-  ``container.py`` が使う）。
+参加（``shepherd join``）は、一時ファイルの場所を同じプロセスの ``GOOGLE_MEET_STORAGE_STATE_PATH``
+に入れて ``GoogleMeetSession`` に伝える（:func:`meeting_session_env`。一時ファイルの作成と削除は
+:func:`meeting_session_file`）。
 
 候補が 0 件なら何も渡さない（``GoogleMeetSession`` の前提の検査が、導入と setup を案内して止める）。2 件以上・
-connector の失敗は :class:`MeetingSessionError` で止める。Teams と Zoom では connector を呼ばない。
+connector の失敗は :class:`MeetingSessionError` で止める。Teams では connector を呼ばない。
 
 以前の仕組み（``doggies login google``・設定 ``env.GOOGLE_MEET_STORAGE_STATE_PATH``・host の環境変数・案件フォルダの
 既定のファイル）は撤去した。残っていれば参加のたびに警告し、削除を案内する（読まないし、消さない）。

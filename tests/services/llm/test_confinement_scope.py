@@ -108,7 +108,7 @@ LLM_ENTRYPOINTS: dict[str, Entrypoint] = {
     "shepherd/backends.py": Entrypoint(
         "partial",
         "shepherd の stage→backend 変換（#1347。post-meeting も #2254 でここへ寄せた）。利用者が使う経路"
-        "（listen worker の launch_confined、会議直後・作り直し・取り込み・Zoom 参加後の "
+        "（listen worker の launch_confined、会議直後・作り直し・取り込みの "
         "generate_minutes_confined）はすべて confined（#3352）。内部用コマンド（``shepherd "
         "post-meeting-minutes``、``shepherd listen-worker --chat-only``）を開発者が手で直接実行した場合"
         "だけ未 confined で、これは意図的な受容（利用者の経路ではない。``doggies doctor`` と同じ線引き。"
@@ -470,12 +470,12 @@ class TestUnconfinedEntriesAreTracked:
 class TestSeamLivesOutsideCommands:
     """confinement 継ぎ目は ``services/confinement`` にあり、犬から見て共有レイヤであること（AC-1）。
 
-    移設前は ``commands/shepherd/runner.py`` にあったため、他犬が使うには
+    移設前は shepherd の中にあったため、他犬が使うには
     ``commands/shepherd/`` を跨いだ import が必要で、CLAUDE.md の「``commands/{dog}/`` は
     それぞれの犬に閉じて編集する」に反していた。逆流の再発をここで止める。
     """
 
-    # 移設した seam のシンボル（shepherd に残る join docker helper は含まない）。
+    # 移設した seam のシンボル。
     SEAM_SYMBOLS = frozenset(
         {
             "ConfinedWorker",
@@ -500,35 +500,6 @@ class TestSeamLivesOutsideCommands:
 
         missing = sorted(s for s in self.SEAM_SYMBOLS if not hasattr(confinement, s))
         assert not missing, f"services/confinement が公開していない seam シンボル: {missing}"
-
-    def test_shepherd_runner_no_longer_defines_seam_symbols(self):
-        from doggies.commands.shepherd import runner
-
-        # ``codex_home`` は runner が confinement から import して join docker mount に使うため
-        # module 属性としては見える（定義ではない）。それ以外の seam シンボルは 1 つも残らない。
-        leaked = sorted(s for s in self.SEAM_SYMBOLS - {"codex_home"} if s in vars(runner))
-        assert not leaked, (
-            f"commands/shepherd/runner.py に confinement seam のシンボルが残っている: {leaked}。"
-            f"seam は services/confinement が単一の正本。"
-        )
-
-    def test_no_command_imports_seam_from_shepherd_runner(self):
-        """``commands/`` のどのモジュールも seam シンボルを shepherd 経由で取らないこと。"""
-        offenders: list[str] = []
-        for path in _command_modules():
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.ImportFrom):
-                    continue
-                if node.module != "doggies.commands.shepherd.runner":
-                    continue
-                borrowed = sorted({a.name for a in node.names} & self.SEAM_SYMBOLS)
-                if borrowed:
-                    offenders.append(f"{_module_key(path)}: {borrowed}")
-        assert not offenders, (
-            f"shepherd/runner.py から confinement seam を import している: {offenders}。"
-            f"``from doggies.services import confinement`` を使うこと。"
-        )
 
 
 class TestGatewaysHaveSandboxSmoke:

@@ -402,22 +402,12 @@ class TestMeetingNotFoundVocabulary:
         assert msg, "空文字ではいけない"
         assert "パスコード" in msg or "URL" in msg or "見つかりません" in msg
 
-    def test_requires_signin_is_terminal(self):
-        """requires_signin が _TERMINAL_JOIN_FAILURES に含まれ retry しない。 # [LOGIC]"""
-        assert "requires_signin" in session_mod._TERMINAL_JOIN_FAILURES
-
-    def test_requires_signin_has_human_readable_message(self):
-        """requires_signin に Zoom サインイン壁固有の人間可読文言がある。 # [LOGIC]"""
-        msg = session_mod._JOIN_FAILURE_MESSAGES.get("requires_signin", "")
-        assert msg, "空文字ではいけない"
-        assert "Zoom" in msg or "サインイン" in msg
-
     @pytest.mark.parametrize(
         "reason,phase",
         [
             ("meeting_not_found", "post_click"),
             ("declined", "pre_click"),
-            ("requires_signin", "pre_click"),
+            ("anti_bot", "pre_click"),
         ],
     )
     async def test_terminal_reason_no_retry(self, tmp_path, monkeypatch, reason, phase):

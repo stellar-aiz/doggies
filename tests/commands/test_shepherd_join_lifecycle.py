@@ -52,12 +52,9 @@ class TestRedactMeetingUrl:
             == "https://teams.microsoft.com/light-meetings/launch?p=<redacted>&coords=<redacted>"
         )
 
-    def test_zoom_web_client_url_redacts_pwd(self):
-        """Zoom の web client URL は ``pwd=`` の値だけ落ちる。 # [LOGIC] AC-1"""
-        assert (
-            redact_meeting_url("https://app.zoom.us/wc/123/join?pwd=SECRET")
-            == "https://app.zoom.us/wc/123/join?pwd=<redacted>"
-        )
+    def test_pwd_query_is_redacted(self):
+        """``pwd=`` でパスコードを運ぶ URL（対応外の URL を断るときにも記録に載る）は値だけ落ちる。 # [LOGIC] AC-1"""
+        assert redact_meeting_url("https://example.com/j/123?pwd=SECRET") == "https://example.com/j/123?pwd=<redacted>"
 
     def test_google_meet_url_is_unchanged(self):
         """passcode 相当のクエリを持たない URL（Google Meet 等）は不変で返す。 # [LOGIC] AC-1"""
@@ -67,25 +64,6 @@ class TestRedactMeetingUrl:
     def test_none_stays_none(self):
         """``None`` は ``None`` のまま返す（呼び元の分岐を増やさない）。 # [LOGIC] AC-1"""
         assert redact_meeting_url(None) is None
-
-    def test_zoom_url_builder_error_does_not_carry_the_invite_url(self):
-        """meeting ID を取れない Zoom URL の例外に招待 URL を載せない。 # [LOGIC] AC-3
-
-        この例外は ``run_pre_click`` → ``fail_pre_click_exception`` を経て
-        ``join_failed.detail`` にそのまま入る。載せると ``url=`` を伏せても
-        隣の ``detail=`` に同じ passcode が残る（#2237 意思決定 8）。
-        """
-        import pytest
-
-        from doggies.commands.shepherd.browser import ZoomSession
-
-        bad = "https://us02web.zoom.us/my/roomname?pwd=SECRETPW"
-        with pytest.raises(ValueError) as excinfo:
-            ZoomSession._to_web_client_url(bad)
-        message = str(excinfo.value)
-        assert "SECRETPW" not in message
-        assert bad not in message
-        assert "meeting ID" in message
 
     def test_every_url_truncation_redacts_first(self):
         """会議 URL を切り詰めて表示する箇所は必ず redact を通す。 # [LOGIC] AC-5
@@ -364,10 +342,10 @@ async def test_save_dom_evidence_suppresses_screenshot_error(tmp_path):
     page.content = AsyncMock(return_value="<html>ok</html>")
 
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
-        shot = await save_dom_evidence(page, prefix="zoom-chat-failure")  # 例外を投げない
+        shot = await save_dom_evidence(page, prefix="teams-chat-failure")  # 例外を投げない
 
     assert shot.endswith(".png")
-    html_files = list(runlog.dir.glob("zoom-chat-failure-*.html"))
+    html_files = list(runlog.dir.glob("teams-chat-failure-*.html"))
     assert len(html_files) == 1 and html_files[0].read_text() == "<html>ok</html>"
 
 
@@ -396,12 +374,12 @@ async def test_fail_prejoin_saves_evidence_and_returns_joinfailed(tmp_path):
     page.content = AsyncMock(return_value="<html/>")
 
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
-        exc = await fail_prejoin(page, provider="zoom")
+        exc = await fail_prejoin(page, provider="teams")
 
     assert isinstance(exc, JoinFailed)
     assert exc.phase == "pre_click" and exc.reason == "unknown"
     assert page.screenshot.await_count == 1
-    assert len(list(runlog.dir.glob("zoom-prejoin-failure-*.html"))) == 1
+    assert len(list(runlog.dir.glob("teams-prejoin-failure-*.html"))) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -567,27 +545,27 @@ async def test_confirm_join_unknown_when_no_terminal_match(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-async def test_fail_prejoin_classifies_zoom_signin_wall(tmp_path):
-    """fail_prejoin + terminal_markers → Zoom サインイン壁を requires_signin として分類する。 # [LOGIC] AC#1(Zoom)"""
+async def test_fail_prejoin_classifies_blocking_page(tmp_path):
+    """fail_prejoin + terminal_markers → blocking page を marker の key で分類する。 # [LOGIC] AC#1"""
     from doggies.domain.shepherd.ports import JoinFailed
     from doggies.services.runlog import RunLog
 
     async def _found(**kwargs):
         pass
 
-    page = _FakePage({"sel_signin": AsyncMock(side_effect=_found)})
+    page = _FakePage({"sel_not_found": AsyncMock(side_effect=_found)})
     page.screenshot = AsyncMock()
-    page.content = AsyncMock(return_value="<html>sign in</html>")
+    page.content = AsyncMock(return_value="<html>not found</html>")
 
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
         exc = await fail_prejoin(
             page,
-            provider="zoom",
-            terminal_markers={"requires_signin": "sel_signin"},
+            provider="google_meet",
+            terminal_markers={"meeting_not_found": "sel_not_found"},
         )
 
     assert isinstance(exc, JoinFailed)
-    assert exc.reason == "requires_signin"
+    assert exc.reason == "meeting_not_found"
     assert exc.phase == "pre_click"
     assert "blocking page" in exc.detail
 
@@ -606,7 +584,7 @@ async def test_fail_prejoin_unknown_when_no_terminal_match(tmp_path):
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
         exc = await fail_prejoin(
             page,
-            provider="zoom",
+            provider="teams",
             terminal_markers={"declined": "sel_signin"},
         )
 

@@ -12,7 +12,7 @@ from doggies.commands.shepherd import bot_name
 from doggies.commands.shepherd.browser import _DEFAULT_DISPLAY_NAME
 
 TEAMS = "https://teams.microsoft.com/meet/123?p=abc"
-ZOOM = "https://zoom.us/j/123"
+OTHER = "https://example.com/meeting/123"
 MEET = "https://meet.google.com/abc-defg-hij"
 
 
@@ -34,9 +34,9 @@ def _events(runlog) -> list[dict]:
     return [e for e in map(json.loads, lines) if e.get("event") == "bot_display_name"]
 
 
-@pytest.mark.parametrize("url", [TEAMS, ZOOM])
+@pytest.mark.parametrize("url", [TEAMS, OTHER])
 def test_full_name_is_used(monkeypatch, url):
-    """AC-1: フルネームが取れれば ``Shepherd for {フルネーム}``（Teams / Zoom）。 # [LOGIC]"""
+    """AC-1: フルネームが取れれば ``Shepherd for {フルネーム}``（Teams / 文字の規則を持たない URL）。 # [LOGIC]"""
     _names(monkeypatch, "Taro YAMADA", "example-user")
     assert bot_name.host_display_name(url, stage="listen") == "Shepherd for Taro YAMADA"
 
@@ -60,13 +60,13 @@ def test_teams_partially_disallowed_name_is_trimmed(monkeypatch):
     assert bot_name.host_display_name(TEAMS, stage="listen") == "Shepherd for Taro YAMADA"
 
 
-def test_zoom_keeps_japanese_full_name(monkeypatch):
-    """Zoom には Teams の文字規則が無いので、日本語のフルネームをそのまま使う。 # [LOGIC]"""
+def test_url_without_name_rule_keeps_japanese_full_name(monkeypatch):
+    """参加処理が文字の規則を持たない URL では、日本語のフルネームをそのまま使う。 # [LOGIC]"""
     _names(monkeypatch, "山田 太郎", "yamada-t")
-    assert bot_name.host_display_name(ZOOM, stage="join") == "Shepherd for 山田 太郎"
+    assert bot_name.host_display_name(OTHER, stage="join") == "Shepherd for 山田 太郎"
 
 
-@pytest.mark.parametrize("url", [TEAMS, ZOOM])
+@pytest.mark.parametrize("url", [TEAMS, OTHER])
 def test_default_when_nothing_usable(monkeypatch, url):
     """AC-4: フルネームもログイン ID も使えなければ、いまと同じ既定名。 # [LOGIC]"""
     _names(monkeypatch, "", KeyError("getuser"))
@@ -108,58 +108,10 @@ def test_runlog_records_default_with_error_reasons(monkeypatch, tmp_path: Path):
 
     _names(monkeypatch, "", KeyError("getuser"))
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
-        bot_name.host_display_name(ZOOM, stage="join")
+        bot_name.host_display_name(OTHER, stage="join")
     (event,) = _events(runlog)
     assert event["payload"]["source"] == "default"
     assert event["payload"]["skipped"] == {"full_name": "empty", "login": "error:KeyError"}
-
-
-def test_container_uses_only_the_name_from_host(monkeypatch):
-    """AC-6: コンテナの中は host が渡した名前だけを使い、OS を見ない。 # [LOGIC]"""
-    _names(monkeypatch, AssertionError("must not look up"), AssertionError("must not look up"))
-    monkeypatch.setenv(bot_name.DISPLAY_NAME_ENV, "Shepherd for Taro YAMADA")
-    assert bot_name.container_display_name(stage="listen") == "Shepherd for Taro YAMADA"
-    monkeypatch.delenv(bot_name.DISPLAY_NAME_ENV)
-    assert bot_name.container_display_name(stage="listen") == _DEFAULT_DISPLAY_NAME
-
-
-def test_docker_command_passes_display_name(monkeypatch):
-    """AC-6: host が決めた名前を ``docker run -e`` で渡す。決められなかったら渡さない。 # [LOGIC]"""
-    from doggies.commands.shepherd import container
-
-    def build(display_name):
-        return container._docker_command(
-            "doggies-shepherd:latest",
-            Path("/proj"),
-            ZOOM,
-            backend_name="claude",
-            bridge=False,
-            name="n",
-            session_ts="20260101-120000",
-            display_name=display_name,
-        )
-
-    cmd = build("Shepherd for Taro YAMADA")
-    i = cmd.index(f"{bot_name.DISPLAY_NAME_ENV}=Shepherd for Taro YAMADA")
-    assert cmd[i - 1] == "-e"
-    assert cmd.index("doggies-shepherd:latest") > i  # image より前（docker の option）
-    assert not any(part.startswith(f"{bot_name.DISPLAY_NAME_ENV}=") for part in build(None))
-    # log に出すときは人名を伏せる
-    assert container._redact_docker_arg(cmd[i]) == f"{bot_name.DISPLAY_NAME_ENV}=<redacted>"
-
-
-def test_container_audio_source_gives_host_name_to_zoom_joiner(monkeypatch):
-    """AC-6: コンテナ内（PULSE_SINK あり）で、host が渡した名前が ZoomSession の参加者名になる。 # [LOGIC]"""
-    from doggies.commands.shepherd.adapters import AudioPipeline, build_audio_source
-    from doggies.commands.shepherd.browser import ZoomSession
-
-    monkeypatch.setenv("PULSE_SINK", "doggies")
-    monkeypatch.setenv(bot_name.DISPLAY_NAME_ENV, "Shepherd for Taro YAMADA")
-    src = build_audio_source(join_url=ZOOM, stt_backend=None)
-    assert isinstance(src, AudioPipeline)
-    joiner = src._joiner
-    assert isinstance(joiner, ZoomSession)
-    assert joiner._display_name == "Shepherd for Taro YAMADA"
 
 
 def test_host_audio_source_gives_name_to_joiner(monkeypatch):
@@ -167,7 +119,6 @@ def test_host_audio_source_gives_name_to_joiner(monkeypatch):
     from doggies.commands.shepherd import browser
     from doggies.commands.shepherd.adapters import AudioPipeline, build_audio_source
 
-    monkeypatch.delenv("PULSE_SINK", raising=False)
     _names(monkeypatch, "Taro YAMADA", "example-user")
     src = build_audio_source(join_url=TEAMS, stt_backend=None)
     assert isinstance(src, AudioPipeline)

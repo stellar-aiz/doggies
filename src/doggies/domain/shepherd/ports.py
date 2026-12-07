@@ -47,7 +47,6 @@ JoinFailureReason = Literal[
     "ended",
     "anti_bot",
     "meeting_not_found",  # ID / passcode 不一致で該当会議なし (#664/#876)
-    "requires_signin",  # Zoom: ホストがサインイン必須設定 (#664)
     "join_button_disabled",  # Teams: prejoin の参加ボタンが disabled のまま enable されない (#1965)
     # STT engine の死。join 非固有で、join click の前後どちらでも起こる (#2241)。
     # 「click を通過した」を意味しない ``phase`` と混ぜないための独立値。
@@ -173,7 +172,7 @@ class MeetingJoiner(Protocol):
 class AudioCapture(Protocol):
     """生音声バイト列のストリーミングソース。STTEngine と組み合わせて AudioSource を構成する。
 
-    フォーマット: Float32 LE, 48 kHz, mono（FasterWhisperEngine が直接消費する形式）。
+    フォーマット: Float32 LE, 48 kHz, mono（STTEngine が直接消費する形式）。
     stop が set されるか内部音源が終了したら return する。
     ready_event は最初の音声チャンクが流れ始めたときに set する。
     """

@@ -7,10 +7,8 @@ Strategy 組み合わせ（AudioSource / LLM / Slack / Transcript）を隠蔽し
 ## 音声パイプライン（build_audio_source）
 
 4 Strategy が直交する: MeetingJoiner(--join) × AudioCapture(音源) × STTEngine(--stt)
-→ AudioSource。--join なしは LocalMicSource、--join ありは AudioPipeline（macOS は
-WebRTCBrowserCapture、Linux は PulseAudioCapture + joiner）。AudioPipeline は稼働中の
-engine が ``SttEngineDied`` で死んでも browser/join は維持したまま ``FasterWhisperEngine``
-へ 1 回だけホットスワップして継続する（``AudioPipeline._run_engine_with_fallback``、#1271）。
+→ AudioSource。--join なしは LocalMicSource、--join ありは AudioPipeline（WebRTCBrowserCapture）。
+AudioPipeline は engine の死を ``SttEngineDied`` として送出する（``AudioPipeline._run_engine``、#1097）。
 """
 
 from __future__ import annotations
@@ -18,16 +16,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import traceback
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from doggies.commands.shepherd.browser import (
-    WebRTCBrowserCapture,
-    resolve_meeting_joiner,
-)
+from doggies.commands.shepherd.browser import WebRTCBrowserCapture
 from doggies.commands.shepherd.backends import (  # noqa: F401  re-export: listen.py / tests が adapters 経由で参照
     _ShepherdStageContext,
     build_chat_backend,
@@ -35,8 +29,7 @@ from doggies.commands.shepherd.backends import (  # noqa: F401  re-export: liste
     build_post_meeting_backend,
     build_pre_meeting_backend,
 )
-from doggies.commands.shepherd.bot_name import container_display_name, host_display_name
-from doggies.commands.shepherd.capture import PulseAudioCapture
+from doggies.commands.shepherd.bot_name import host_display_name
 from doggies.commands.shepherd.pcm_capture import peak_level
 from doggies.commands.shepherd.stop_log import timed_close
 from doggies.services.project_memory import discovery
@@ -66,16 +59,7 @@ from doggies.domain.shepherd.prompts import (
     pre_meeting_prompt,
     pre_meeting_repair_prompt,
 )
-from doggies.commands.shepherd.engines import (
-    CAPTURE_ONLY_ENV,  # noqa: F401  re-export: container.py / tests が adapters 経由で参照（#2073）
-    DEFAULT_FASTER_WHISPER_MODEL,  # noqa: F401  re-export: docker/Dockerfile が adapters 経由で参照
-    STT_BRIDGE_ENV,  # noqa: F401  re-export: tests が adapters 経由で参照
-    FasterWhisperEngine,
-    _AUDIO_EOS,
-    claim_stdio_bridge,  # noqa: F401  re-export: cli.py が adapters 経由で参照
-    capture_only_requested,  # noqa: F401  re-export: cli.py が adapters 経由で参照（#2073）
-    stdio_bridge_requested,  # noqa: F401  re-export: cli.py が adapters 経由で参照
-)
+from doggies.commands.shepherd.engines import _AUDIO_EOS
 from doggies.services import systap, whisper
 from doggies.services.runlog import current_runlog
 from doggies.commands.shepherd.audio_recording import FloatWavWriter as _WavWriter, finish_capture_metadata
@@ -154,7 +138,7 @@ def _format_traceback_tail(exc: BaseException) -> str | None:
     分からなかった。深い方（raise 地点）から呼び出し元へ向かって ``pkg/file.py:lineno 関数名``
     を並べ、RunLog の 1 行から起動元を確定できるようにする。
 
-    ファイル名は末尾 2 要素だけにする（``faster_whisper/vad.py`` のようにどの依存かは残しつつ、
+    ファイル名は末尾 2 要素だけにする（``playwright/_impl.py`` のようにどの依存かは残しつつ、
     site-packages の絶対パスで 1 行を埋めない）。traceback を持たない例外は ``None``。
     """
     tail = traceback.extract_tb(exc.__traceback__)[-_TRACEBACK_TAIL_FRAMES:]
@@ -174,9 +158,8 @@ class AudioPipeline:
     3 Strategy を合成して AudioSource protocol を満たす。joiner は参加維持のみ、
     capture が bytes を流し、engine が str に変換する。
 
-    ``engine`` が実行中に ``SttEngineDied`` で死んだ場合、browser/join（capture/joiner）
-    は維持したまま ``FasterWhisperEngine`` へ 1 回だけホットスワップして継続する
-    （``_run_engine_with_fallback`` 参照、#1271）。
+    ``engine`` が実行中に死んだ場合は ``SttEngineDied`` として送出する（``_run_engine`` 参照、#1097）。
+    録音する経路では engine の死で原音の保存を止めない（``_stream_with_recording``）。
     """
 
     def __init__(
@@ -194,7 +177,6 @@ class AudioPipeline:
         self._record_path = record_path
         self._language = language
         self._on_live_failure = on_live_failure
-        self._stt_fallback_used = False  # 1 セッション 1 回までのクラッシュループ防止 (#1271)
         self._joined = False  # joiner の on_joined 到達 (#2241)
         self._ready_event: asyncio.Event | None = None  # WebRTC 経路の参加確定 (#2241)
         self.readable_recording = False
@@ -203,7 +185,7 @@ class AudioPipeline:
     async def post_chat(self, text: str, html: str | None = None) -> None:
         """Meeting Chat へテキストを投稿する。page を持つ Strategy に委譲する。
 
-        - joiner あり (PULSE_SINK 経路): TeamsSession / ZoomSession の post_chat へ
+        - joiner あり: joiner（TeamsSession 等）の post_chat へ
         - joiner なし (WebRTC 経路): WebRTCBrowserCapture の post_chat へ
         """
         target = self._joiner if self._joiner is not None else self._capture
@@ -222,7 +204,7 @@ class AudioPipeline:
         audio: asyncio.Queue[bytes] = asyncio.Queue(maxsize=256)
         stop = asyncio.Event()
 
-        # liveness の ready は「会議参加確定」。joiner ありの経路（PulseAudio）は joiner の
+        # liveness の ready は「会議参加確定」。joiner ありの経路は joiner の
         # on_joined で、joiner なしの経路（WebRTC）は capture が _join_page 後に set する。
         # いずれも「最初の音声チャンク」では set しない (#651)。
         # 参加確定の到達有無は engine 死の分類に要る (#2241)。_run_engine から読めるよう
@@ -256,11 +238,7 @@ class AudioPipeline:
                 stop.set()
 
         rec = self._record_path
-        consumer = (
-            self._stream_with_recording(audio, queue, stop)
-            if rec
-            else self._run_engine_with_fallback(audio, queue, stop)
-        )
+        consumer = self._stream_with_recording(audio, queue, stop) if rec else self._run_engine(audio, queue, stop)
         # joiner は gather の子にしない。gather はキャンセル時に子の finally（会議退出）
         # 完了を待たず即 done になり退出が打ち切られるため (#556)。独立タスクにして
         # finally で stop を立て「正常終了」を促し、退出完了まで待ち切る。
@@ -292,7 +270,7 @@ class AudioPipeline:
         載せることで、domain は RunLog（``join_phase``）を読み返さずに「join 未着手の死」と
         「入室後の死」を分けて記録できる（依存方向を保つ）。
 
-        joiner あり経路（PulseAudio）は joiner の ``on_joined`` が ``_joined`` を立て、joiner
+        joiner あり経路は joiner の ``on_joined`` が ``_joined`` を立て、joiner
         なし経路（WebRTC）は capture 自身が ``ready_event`` を set するため、両方を見る。
         """
         return self._joined or (self._ready_event is not None and self._ready_event.is_set())
@@ -324,49 +302,6 @@ class AudioPipeline:
                 traceback_tail=_format_traceback_tail(e),
             ) from e
 
-    async def _run_engine_with_fallback(
-        self,
-        audio: asyncio.Queue[bytes],
-        text: asyncio.Queue[str],
-        stop: asyncio.Event,
-    ) -> None:
-        """``_run_engine`` を実行し、``SttEngineDied`` を 1 セッション 1 回だけ
-        ``FasterWhisperEngine`` へのホットスワップで救済して継続する (#1271)。
-
-        browser/join（capture/joiner）は ``stream()`` 側の独立タスクとして生き続けており、
-        ここで差し替えるのは engine だけ。同じ ``audio`` キュー（録音経路では ``tee()`` が
-        供給し続ける ``engine_queue``）へ新しい engine を繋ぎ直すだけなので、join の
-        re-click（幽霊 Bot 二重入室）は起きない。
-
-        フォールバックを行わない場合（teardown 中に死んだ / 既に 1 回使い切った /
-        死んだ engine が既に ``FasterWhisperEngine`` 自身でこれ以上の救済先が無い）は、
-        従来通り ``SttEngineDied`` をそのまま送出し、``_classify_capture_failure`` の
-        non-retryable 終端（#1097）へ委ねる。#1097 の分類ロジック自体は無変更。
-        """
-        try:
-            await self._run_engine(audio, text, stop)
-        except SttEngineDied as e:
-            if stop.is_set() or self._stt_fallback_used or isinstance(self._engine, FasterWhisperEngine):
-                raise
-            self._stt_fallback_used = True
-            dead_engine = type(self._engine).__name__
-            self._engine = FasterWhisperEngine(language=self._language)
-            log.warning("STT engine died (%s); falling back to FasterWhisperEngine (#1271)", dead_engine)
-            runlog = current_runlog()
-            if runlog is not None:
-                runlog.event_sync(
-                    "stt_engine_fallback",
-                    stage="listen",
-                    level="warn",
-                    from_engine=dead_engine,
-                    to_engine="FasterWhisperEngine",
-                    cause=str(e),
-                )
-                # summary.json は累積マージ (RunLog.write_summary) なので、ここで立てておけば
-                # セッション終了時の telemetry.flush() 上書き後も残り続け、追跡可能になる。
-                runlog.write_summary(stt_engine_fallback=True)
-            await self._run_engine(audio, text, stop)
-
     async def _stream_with_recording(
         self,
         audio: asyncio.Queue[bytes],
@@ -386,7 +321,7 @@ class AudioPipeline:
 
         async def recognize() -> None:
             try:
-                await self._run_engine_with_fallback(engine_queue, text, stop)
+                await self._run_engine(engine_queue, text, stop)
             except Exception as exc:
                 # ライブ STT の死で原音の producer / writer をキャンセルしない。
                 if self._on_live_failure is not None:
@@ -603,7 +538,7 @@ class JoinWithSystapSource:
         # NOTE: 本クラスは現状未使用。Protocol 準拠で on_audio を受けるが消費しない。利用
         # 復活時は AudioPipeline 同様 on_joined ゲート / idle activity を配線すること (#651)。
         stop = asyncio.Event()
-        provider = "zoom" if "zoom.us" in self._join_url else "teams"
+        provider = "teams"
 
         async def run_joiner() -> None:
             await self._emit(BotJoining(url=self._join_url))
@@ -661,7 +596,6 @@ def build_audio_source(
         AudioPipeline(WebRTCBrowserCapture, RecordingOnlyEngine)
         — WebRTC hook (CDP) で音声取得し、``record_path`` へ保存する
         — --use-null-audio-device により host の Audio interface を使わない
-        — Linux (PULSE_SINK あり) は PulseAudioCapture を使う
     """
     from doggies.commands.shepherd.listen_audio import ListenAudioSource, RecordingOnlyEngine
 
@@ -672,19 +606,6 @@ def build_audio_source(
 
     engine = RecordingOnlyEngine()
     on_live_failure = (lambda: events.put_nowait(AudioLiveFailed("meeting"))) if events else None
-    if os.environ.get("PULSE_SINK"):
-        # コンテナの中は利用者を知らないので、host が渡した参加者名だけを使う（#3665）。
-        joiner = resolve_meeting_joiner(
-            join_url, headless=headless, display_name=container_display_name(stage="listen")
-        )
-        return AudioPipeline(
-            PulseAudioCapture(),
-            engine,
-            joiner=joiner,
-            record_path=record_path,
-            language=language,
-            on_live_failure=on_live_failure,
-        )
     return AudioPipeline(
         WebRTCBrowserCapture(join_url, headless=headless, display_name=host_display_name(join_url, stage="listen")),
         engine,

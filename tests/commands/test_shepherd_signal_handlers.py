@@ -171,7 +171,7 @@ async def test_kill_waiter_teardown_restores_host_stop_handler(monkeypatch):
 
 @_POSIX_SIGNAL_HANDLERS
 async def test_kill_waiter_teardown_removes_handler_without_host_stop(monkeypatch):
-    """host handler を貼っていないプロセス（``run_container_join``）は従来どおり remove する（#1728）。"""
+    """host handler を貼っていないプロセスは従来どおり remove する（#1728）。"""
     monkeypatch.setattr(listen, "_host_stop_event", None)
     await _drive_kill_waiter_teardown()
 

@@ -240,17 +240,6 @@ async def watch_stop_sentinel(
             pass
 
 
-# capture 専用コンテナ（Zoom join 前段）が入室確定を host へ知らせるファイル名（#2201）。
-# host はコンテナ内の event を受け取れず、stdout は bridge 実行時に PCM 専用なので行を混ぜられない。
-# 停止センチネルと同じ「mount 越しのファイル存在」でブール値だけを運ぶ（向きはコンテナ → host）。
-JOIN_CONFIRMED_FILENAME = "join-confirmed"
-
-
-def mark_join_confirmed(session_dir: Path) -> None:
-    """capture 専用コンテナが入室確定（``AudioSourceReady``）で入室確定ファイルを置く（#2201）。"""
-    (session_dir / JOIN_CONFIRMED_FILENAME).touch()
-
-
 class LineAppender:
     """追記専用テキストファイルへ「1 単位 = ``"...\\n"`` の 1 回 append」で書く writer。
 

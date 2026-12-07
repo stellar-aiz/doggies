@@ -262,11 +262,11 @@ class TestMarkAbandoned:
         fake: Any = ch
         sender, parent = single_destination(fake, "1.1")
         with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
-            await _broadcast(sender, parent=parent).mark_join_failed("join_not_confirmed")
+            await _broadcast(sender, parent=parent).mark_join_failed("audio_never_ready")
             events = self._events(runlog)
         assert len(ch.updates) == 1
         assert [e["payload"]["reason"] for e in events if e["event"] == "slack_thread_marked_join_failed"] == [
-            "join_not_confirmed"
+            "audio_never_ready"
         ]
         assert not [e for e in events if e["event"] == "slack_thread_mark_abandoned_skipped"]
 
@@ -777,15 +777,11 @@ class TestModeValue:
     async def test_listen(self):
         assert mode_value(_cfg()) == "listen"
 
-    async def test_join_zoom_and_teams(self):
-        assert mode_value(_cfg(join_url="https://zoom.us/j/123")) == "join | zoom"
+    async def test_join_teams_and_google_meet(self):
         assert mode_value(_cfg(join_url="https://teams.microsoft.com/l/meetup/x")) == "join | teams"
-
-    async def test_platform_matches_on_hostname_not_whole_url(self):
-        # クエリに他サービスのドメインが混ざっても誤判定しない（ZoomJoiner.matches と同じ粒度）。
-        url = "https://teams.microsoft.com/l/meetup-join?redirect=https%3A%2F%2Fzoom.us%2Fj%2F1"
-        assert mode_value(_cfg(join_url=url)) == "join | teams"
+        # 表示はいまと同じ（Google Meet も teams と出る）。
+        assert mode_value(_cfg(join_url="https://meet.google.com/abc-defg-hij")) == "join | teams"
 
     async def test_join_url_never_leaks_into_mode(self):
-        url = "https://zoom.us/j/secret-123?pwd=abc"
+        url = "https://teams.microsoft.com/meet/secret-123?p=abc"
         assert "secret-123" not in mode_value(_cfg(join_url=url))

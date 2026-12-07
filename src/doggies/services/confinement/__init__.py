@@ -5,17 +5,14 @@
 ``launch_confined`` / ``reexec_confined`` がその唯一の入口で、``ConfinementPlan`` /
 ``ConfinedWorker`` / ``Enforcement`` / ``register_enforcement`` がその機械部。
 
-#939 以来この seam は ``commands/shepherd/runner.py`` に住んでいたが、引数は argv と project_dir
+#939 以来この seam は shepherd の中に住んでいたが、引数は argv と project_dir
 だけで実体は犬非依存であり、他犬から使うには ``commands/shepherd/`` を跨いで import する必要が
 あった（CLAUDE.md「``commands/{dog}/`` はそれぞれの犬に閉じて編集する」に反する）。#1494 で
 ``services/confinement/`` へ移設した — OS の sandbox primitive を叩く処理は「外部 I/O の adapter」
 である ``services/`` が層責務上の自然な置き場所。
 
-shepherd 固有の Zoom join 用 docker helper（``_ensure_docker`` 等）は ADR のスコープ外
-（実行環境 bundle であって confinement 強化ではない）なので ``commands/shepherd/runner.py`` に
-残る。ただし**渡す LLM 認証 env の集合だけ**は confined 子と同じでなければならないので、
-``LLM_AUTH_ENV`` をここに置き、``PASSTHROUGH_ENV`` と ``commands/shepherd/container.py`` の
-双方がここを参照する（#1625）。
+confined 子へ渡す LLM 認証 env の集合は ``LLM_AUTH_ENV`` としてここに置き、``PASSTHROUGH_ENV`` が
+参照する（#1625）。
 
 seam の要素を 1 モジュールに直書きしているのは意図的: ``seam.py`` + ``__init__`` の re-export に
 すると ``confinement.run_confined`` と ``confinement.seam.run_confined`` の 2 束縛ができ、
@@ -62,9 +59,9 @@ from doggies.services.runlog import current_runlog
 log = logging.getLogger(__name__)
 
 # confined プロセスの sentinel。各 enforcement の run_*/launch_*（bwrap.py/seatbelt.py/
-# windows_tool_gate.py）と shepherd の join docker（container.py の docker run 引数）がそれぞれ立て、
-# is_confined() が読む。万一この経路をすり抜けて nested confine が走っても fail fast する
-# （二重の安全弁）。名前は docker 時代の由来（#913）だが、値の意味は「confined の中か」。
+# windows_tool_gate.py）がそれぞれ立て、is_confined() が読む。万一この経路をすり抜けて
+# nested confine が走っても fail fast する（二重の安全弁）。
+# 名前は以前の由来（#913）だが、値の意味は「confined の中か」。
 IN_CONTAINER_ENV = "DOGGIES_IN_CONTAINER"
 
 # enforcement を選ぶ env。未設定なら active_enforcement_name() が sys.platform から既定を選ぶ（S5a/#980）。
@@ -112,7 +109,7 @@ STOP_SENTINEL_FILENAME = "listen-worker.stop"
 
 #: LLM 認証の env（**意図的な grant**）。#886 / #862 → #1598 → #1625。
 #:
-#: 犬は LLM 認証が無ければ立たないので、confined 子にも docker join のコンテナにも渡す。
+#: 犬は LLM 認証が無ければ立たないので、confined 子に渡す。
 #: claude は ``ANTHROPIC_API_KEY``（従量）/ ``CLAUDE_CODE_OAUTH_TOKEN``（サブスク。
 #: ``claude setup-token`` 発行の長命 OAuth token を Agent SDK が認証ソースとして honor する）、
 #: codex(OpenAI) は ``OPENAI_API_KEY``（+ proxy / enterprise 用 ``OPENAI_BASE_URL``）。
@@ -121,13 +118,10 @@ STOP_SENTINEL_FILENAME = "listen-worker.stop"
 #:
 #: **passthrough する集合としてはここが唯一の定義である**（#1625。presence probe（host env に
 #: 実在するか）は別物として名前を持つ: ``grants_claude_auth_env()``。かつて名指ししていた
-#: ``runner._has_claude_auth`` / ``_has_codex_auth`` は #1803 で消滅済み。#1976 の「発見」）。以前は
-#: ``PASSTHROUGH_ENV``（OS ネイティブ confinement）と ``commands/shepherd/runner.py`` の
-#: ``_PASSTHROUGH_ENV``（docker join）が同じ 4 名を独立に列挙し、
-#: 「同一集合」とコメントで宣言するだけで**何も強制していなかった**。片方に足してもう片方を
-#: 忘れると、2 つの実行経路で認証の扱いが静かにずれる。層が違う（前者は ``os.environ`` から
-#: 値を引く名前、後者は ``docker -e`` へ渡す名前）ことは意図的なので、**集合だけを共有**して
-#: 使い方は各層に残す（消費側は ``PASSTHROUGH_ENV`` と ``commands/shepherd/container.py``）。
+#: ``_has_claude_auth`` / ``_has_codex_auth`` は #1803 で消滅済み。#1976 の「発見」）。以前は
+#: 2 つの実行経路が同じ 4 名を独立に列挙し、「同一集合」とコメントで宣言するだけで**何も強制して
+#: いなかった**。片方に足してもう片方を忘れると、認証の扱いが静かにずれる。そのため**集合だけを共有**
+#: して使い方は各層に残す（消費側は ``PASSTHROUGH_ENV``）。
 #: **軸 C**（集合と使い方の分離。ADR §重複と集約の posture）の適用例。
 LLM_AUTH_ENV: tuple[str, ...] = (
     "ANTHROPIC_API_KEY",
@@ -187,7 +181,7 @@ PASSTHROUGH_ENV: tuple[str, ...] = (
     "COLORTERM",
     "TZ",
     # --- LLM 認証（意図的な grant） ---
-    # docker join（``commands/shepherd/container.py``）と**同じ ``LLM_AUTH_ENV`` を参照する**（#1625）。
+    # 集合の定義は ``LLM_AUTH_ENV`` だけ（#1625）。
     # **codex 側の 2 つは #1598 以前 ``_confined_env`` に一度も現れず ``{**os.environ}`` の副産物として
     # 渡っていた**ので、allowlist 化で落とすと codex backend が静かに壊れる（#1598 AC-4）。
     *LLM_AUTH_ENV,
@@ -628,8 +622,7 @@ def start_auth_relay(env: Mapping[str, str], backend_name: str, *, backends: tup
 def codex_home() -> Path:
     """host 側の codex 設定ディレクトリ（既定 ``~/.codex``）。
 
-    seatbelt の profile 生成（資格情報 dir の扱い）と shepherd の join docker mount の双方が
-    参照するため、confinement 側を正本とする。
+    seatbelt の profile 生成（資格情報 dir の扱い）が参照するため、confinement 側を正本とする。
     """
     return Path.home() / ".codex"
 

@@ -1,7 +1,7 @@
 """Meeting Chat 送信失敗時の observability（#601 / #772）。
 
-browser.py から切り出した診断ヘルパ。会議チャットの composer / 送信ボタンは Teams /
-Zoom Web の DOM 変更で繰り返し壊れ（#597 → #669 → #713 → #768）、その都度 live 実機
+browser.py から切り出した診断ヘルパ。会議チャットの composer / 送信ボタンは会議サービスの
+Web の DOM 変更で繰り返し壊れ（#597 → #669 → #713 → #768）、その都度 live 実機
 調査で selector を確定し直していた。失敗時に現行 DOM の手掛かりと送信ボタン候補の実
 属性を RunLog + スクショに残すことで、次の再発時は RunLog だけから新 selector を確定
 できるようにする（自己改善のための観測点）。
@@ -98,59 +98,3 @@ async def dump_teams_send_diagnostics(page, reason: str) -> None:
     shot = await save_dom_evidence(page, prefix="teams-chat-failure")
     if shot:
         log.warning("Teams: saved chat-failure evidence (png+html): %s", shot)
-
-
-async def dump_zoom_chat_diagnostics(page, frame) -> None:
-    """チャット composer 検出失敗時の実 DOM 手掛かりを RunLog に残す (#601)。
-
-    frame 内の入力候補要素（textarea / input / contenteditable / role=textbox）と
-    toolbar ボタンの aria-label を採取し、``meeting_chat_composer_not_found`` として
-    RunLog に記録する。スクショも RunLog ディレクトリに保存する。次回の実機 run の
-    ログから正しい composer selector を確定する材料になる。全体を suppress で囲み、
-    診断採取の失敗が本来のエラー伝播を妨げないようにする。
-
-    DOM ダンプとスクショは独立した suppress に分け、evaluate が落ちてもスクショは
-    撮れるようにする。``runlog`` の解決は両者で共通なので 1 度だけ行う。
-    """
-    runlog = current_runlog()
-    with contextlib.suppress(Exception):
-        candidates = await frame.evaluate(
-            """() => {
-                const pick = el => ({
-                    tag: el.tagName.toLowerCase(),
-                    id: el.id || null,
-                    role: el.getAttribute('role'),
-                    ariaLabel: el.getAttribute('aria-label'),
-                    placeholder: el.getAttribute('placeholder'),
-                    contenteditable: el.getAttribute('contenteditable'),
-                    cls: el.className || null,
-                });
-                const inputs = Array.from(
-                    document.querySelectorAll('textarea, input, [contenteditable="true"], [role="textbox"]')
-                ).map(pick);
-                const buttons = Array.from(
-                    document.querySelectorAll('button[aria-label]')
-                ).map(b => b.getAttribute('aria-label'));
-                return { inputs, buttons };
-            }"""
-        )
-        log.warning(
-            "Zoom: chat composer not found. input candidates=%s toolbar buttons=%s",
-            candidates.get("inputs"),
-            candidates.get("buttons"),
-        )
-        if runlog is not None:
-            runlog.event_sync(
-                "meeting_chat_composer_not_found",
-                stage="listen",
-                level="warning",
-                platform="zoom",
-                frame_url=redact_meeting_url(frame.url),
-                input_candidates=candidates.get("inputs"),
-                toolbar_buttons=candidates.get("buttons"),
-            )
-    # screenshot + DOM HTML（page 最上位）を残す（#882）。frame 内 composer の selector 候補は
-    # 上の meeting_chat_composer_not_found イベントに採取済み。
-    shot = await save_dom_evidence(page, prefix="zoom-chat-failure")
-    if shot:
-        log.warning("Zoom: saved chat-failure evidence (png+html): %s", shot)

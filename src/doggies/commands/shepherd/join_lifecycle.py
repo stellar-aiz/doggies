@@ -16,11 +16,10 @@ marker 表（ただの dict）だけ。新 Protocol/factory/registry は作ら�
 - ``_*_JOINED_MARKERS``: 参加確定マーカー（toolbar / mic 等）。confirm_join の成功判定
 - ``_*_LOBBY_MARKERS``: lobby 検出用。confirm_join が joined と同時 race する（#664）
 - ``_*_TERMINAL_MARKERS``: post-click probe 用（declined/removed/ended/meeting_not_found）
-- ``_*_PREJOIN_TERMINAL_MARKERS``: pre_click blocking page 用（Zoom sign-in 壁等）
+- ``_*_PREJOIN_TERMINAL_MARKERS``: pre_click blocking page 用（無効な会議コード等）
 
 Teams の selector は 2026-06 のライブ join 検証で確認した暫定値。実機 [UI][MANUAL] 後に
 安定属性（aria-label/role/text）に更新する（#664 受け入れ条件）。
-Zoom post-click lobby/terminal は #630（Google Meet）マージ後に追加。
 """
 
 from __future__ import annotations
@@ -78,33 +77,6 @@ _TEAMS_TERMINAL_MARKERS: dict[str, str] = {
         'text="couldn\'t find your meeting", '
         'text="no meeting found"'
     ),
-}
-
-_ZOOM_PREJOIN_MARKERS = {
-    "name_input": (
-        'input#inputname, input[name="name"], input[data-testid="name-input"], '
-        'input[placeholder*="名前"], input[placeholder*="Name"], '
-        'input[aria-label*="名前"], input[aria-label*="Name"], input[type="text"]'
-    ),
-    "join_browser": (
-        'button:has-text("ブラウザで参加"), button:has-text("Join from browser"), '
-        'a:has-text("ブラウザで参加"), a:has-text("Join from browser")'
-    ),
-}
-
-# Zoom pre_click blocking page 分類（sign-in 壁等）。
-# 2026-06-30 の実機ログで「The host requires participants to be signed in」が確認済み。
-_ZOOM_PREJOIN_TERMINAL_MARKERS: dict[str, str] = {
-    "requires_signin": (
-        'text="The host requires participants to be signed in with a Zoom account", '
-        'text="ホストはZoomアカウントでのサインインを参加者に求めています"'
-    ),
-    # NOTE(#664/#630): Zoom の他の blocking page（invalid meeting ID 等）は実機確認後に追加。
-}
-
-_ZOOM_JOINED_MARKERS = {
-    # ZoomSession._MIC_SELECTOR と同一。重複を避けるため class 側はこの定数を参照する。
-    "mic": 'button[aria-label="mute my microphone"], button[aria-label="unmute my microphone"]',
 }
 
 # Google Meet の class 名はランダム生成（例 `.NWpY1d`）のため selector に使えず、aria-label/text
@@ -261,9 +233,9 @@ def page_url(page) -> str:
     return ""
 
 
-# 会議 URL に載る passcode 相当のクエリ値。Teams の招待 URL (`p=`)、Zoom の web client URL
-# (`pwd=`)、Teams 直行 URL (`coords=`。base64(JSON) で招待 URL と passcode をそのまま持つ
-# #2230) の 3 キー。値だけを ``<redacted>`` へ完全置換する（部分残しはしない）。
+# 会議 URL に載る passcode 相当のクエリ値。Teams の招待 URL (`p=`)、パスコードを `pwd=` で運ぶ
+# 会議 URL（対応外の URL を断るときの記録にも載りうる）、Teams 直行 URL (`coords=`。base64(JSON) で
+# 招待 URL と passcode をそのまま持つ #2230) の 3 キー。値だけを ``<redacted>`` へ完全置換する（部分残しはしない）。
 _MEETING_URL_SECRET_PARAM_RE = re.compile(r"(?<=[?&])(p|pwd|coords)=[^&]*")
 _REDACTED = "<redacted>"
 
@@ -372,14 +344,14 @@ async def run_pre_click(
     prejoin_and_click: Callable[[], Awaitable[None]],
 ) -> None:
     """click 前区間を実行し、bare 例外を evidence + ``phase="pre_click"`` 付きの
-    ``JoinFailed`` に変換する 3 provider 共通の制御 (#2231, #2236)。
+    ``JoinFailed`` に変換する provider 共通の制御 (#2231, #2236)。
 
-    Teams / Zoom / Google Meet の ``_join_page`` は同じ形の try を必要とする:
+    Teams / Google Meet の ``_join_page`` は同じ形の try を必要とする:
     ``JoinFailed`` / ``AudioSourceUnavailable`` は既に分類済み（evidence 付き、または
     config ゲート由来の terminal）なのでそのまま素通しし、それ以外だけ
     ``fail_pre_click_exception`` で変換する。呼び元は::
 
-        await run_pre_click(page, provider="zoom", prejoin_and_click=lambda: self._prejoin_and_click(page))
+        await run_pre_click(page, provider="teams", prejoin_and_click=lambda: self._prejoin_and_click(page))
         await self._post_click(page, on_joined)
 
     の 2 行に落ちる。``_post_click`` を try の外に置く（post_click は非冪等 ＝ retry 禁止

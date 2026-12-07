@@ -374,7 +374,7 @@ async def test_worker_aux_task_outcomes_are_distinguished(tmp_path, monkeypatch)
     async def _cancelled():
         raise asyncio.CancelledError
 
-    monkeypatch.setattr("doggies.commands.shepherd.runner._LEAVE_GRACE", 0.05)
+    monkeypatch.setattr("doggies.commands.shepherd.stop_log._LEAVE_GRACE", 0.05)
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen-worker") as runlog:
         stage_log = WorkerStopLog([])
         for name, coro in (("hang", _hang()), ("boom", _boom()), ("cancel", _cancelled())):
