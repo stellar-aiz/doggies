@@ -43,7 +43,7 @@ class NotificationPlan:
     notices: tuple[str, ...] = ()
 
 
-def resolve_notification_plan(project: Path, *, dog: str = "shepherd", capture_only: bool = False) -> NotificationPlan:
+def resolve_notification_plan(project: Path, *, dog: str = "shepherd") -> NotificationPlan:
     """資格情報は host だけが読む。有効な connector（宛先 ``connector:<name>``）だけを宛先にする。
 
     connector は「導入済み」かつ「``provides`` に ``notification`` を宣言」かつ「宣言した必須の設定が解決できた」
@@ -51,7 +51,7 @@ def resolve_notification_plan(project: Path, *, dog: str = "shepherd", capture_o
     設定の値は記録しない（状態と欠けたキーの名前・由来だけ）。旧設定だけが残っていて引き継ぐ connector が
     無ければ、``status=connector_missing`` を warn で記録し、``notices`` に導入の案内を入れる。
     """
-    if capture_only or confinement.is_confined():
+    if confinement.is_confined():
         return NotificationPlan(None)
     from doggies.services.connector_runtime import ConnectorChannel
     from doggies.services.connector_settings import declared_settings, resolve
@@ -104,6 +104,6 @@ def resolve_notification_plan(project: Path, *, dog: str = "shepherd", capture_o
     return NotificationPlan(Notifications(tuple(destinations)) if destinations else None, notices)
 
 
-def resolve_notifications(project: Path, *, dog: str = "shepherd", capture_only: bool = False) -> Notifications | None:
+def resolve_notifications(project: Path, *, dog: str = "shepherd") -> Notifications | None:
     """:func:`resolve_notification_plan` の通知先だけ（案内を表示しない経路用）。"""
-    return resolve_notification_plan(project, dog=dog, capture_only=capture_only).notifications
+    return resolve_notification_plan(project, dog=dog).notifications
