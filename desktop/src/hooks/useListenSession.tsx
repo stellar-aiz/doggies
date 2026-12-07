@@ -2,7 +2,7 @@ import type { UiText } from "@/lib/ui-message"
 import { createContext, useContext } from "react"
 
 import type { ShepherdBackend, ShepherdLanguage } from "@/lib/shepherd"
-import type { PostMeetingTranscriptionProgress } from "@/lib/doggies"
+import type { AudioCaptureTarget, PostMeetingTranscriptionProgress } from "@/lib/doggies"
 
 // 会議セッション（shepherd listen/join）の共有 state 型（#1212）。人間向けの描画は
 // シェパードペイン側が行い、ここでは wire イベントから積んだ raw な状態だけを運ぶ
@@ -38,10 +38,12 @@ export type ListenSession = {
   joinUrl?: string | null
   phase: ListenPhase
   liveStatus: "starting" | "listening" | "thinking"
-  audioInputs?: Record<string, 'waiting' | 'active' | 'silent' | 'failed'>
+  audioInputs?: Record<string, 'waiting' | 'active' | 'silent' | 'missing' | 'failed'>
   audioInputAt?: Record<string, number>
   /** 取得が止まった音源と理由（#2570）。会議が終わるまで消さない。 */
   audioFailures?: Record<string, string>
+  /** 音源ごとに録っている対象（#45。Windows の PC 音声だけが届く）。 */
+  audioTargets?: Record<string, AudioCaptureTarget>
   liveRecognition?: 'waiting' | 'receiving' | 'failed'
   liveRecognitionFailedSource?: string | null
   postStep?: 'recording' | 'transcription' | 'minutes' | 'done'

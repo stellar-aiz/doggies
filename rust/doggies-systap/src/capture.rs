@@ -1,10 +1,14 @@
-//! WASAPI loopback capture of a render endpoint. The saving path records the
-//! communications default and moves with it when it changes mid-recording
-//! (#3509); the STT path records the console default.
+//! WASAPI loopback capture. The saving path records every app's audio but its
+//! own through process loopback, whichever device each app plays to (#45);
+//! where that cannot be opened it records the communications default and moves
+//! with it when it changes mid-recording (#3509). The STT path records the
+//! console default.
 //!
-//! The render endpoint's own mix format is requested verbatim (no
+//! A render endpoint's own mix format is requested verbatim (no
 //! `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`), which is guaranteed to be accepted in
 //! shared mode; downmix and resampling are done in [`crate::audio`] instead.
+//! Process loopback has no mix format, so a fixed format is requested with
+//! conversion ([`PROCESS_RATE`]).
 //! Event-driven capture keeps firing during silence on Windows 10 1703+, so no
 //! silent-render-stream workaround is needed (see PortAudio issue #935).
 
@@ -16,11 +20,12 @@ use std::thread;
 use std::time::Duration;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use wasapi::{DeviceEnumerator, Direction, Role, SampleType, StreamMode};
+use wasapi::{DeviceEnumerator, Direction, Role, SampleType, StreamMode, WaveFormat};
 
 use crate::audio::{decode_to_mono, Encoding, RateConverter};
 use crate::follow::{
-    invalidated_line, is_device_invalidated, position_at_rate, switched_line, Follow, Switch,
+    invalidated_line, is_device_invalidated, position_at_rate, switched_line, target_line, Follow,
+    Switch, Target,
 };
 use crate::pcm_out::{self, placement_outs, Finished, OutLimits, Outbox};
 use crate::timeline::{stats_line, verdict_line, Calibration, Limits, Packet, Timeline};
@@ -59,6 +64,7 @@ fn capture_packets(
         mut loopback,
         current_id,
         defaults,
+        follows_device,
     } = match setup(saving) {
         Ok(c) => c,
         Err(e) => {
@@ -71,7 +77,10 @@ fn capture_packets(
     let stream_rate = loopback.client.sample_rate;
     let _ = ready.send(Ok(stream_rate));
 
-    let endpoint_monitor = saving.then(|| EndpointMonitor::start(defaults)).flatten();
+    // Process loopback has no device to follow (#45).
+    let endpoint_monitor = follows_device
+        .then(|| EndpointMonitor::start(defaults))
+        .flatten();
     let mut follow = Follow::new(current_id);
     // The next packet placed is the first from a device moved to mid-recording.
     let mut new_device = false;
@@ -133,6 +142,13 @@ fn capture_packets(
                                     opened_at_unix: wall_now(),
                                 })
                             );
+                            eprintln!(
+                                "{}",
+                                target_line(&Target::Device {
+                                    name_field: &name_field,
+                                    fallback_reason: None,
+                                })
+                            );
                             eprintln!("{}", next.client.buffer_stats());
                             if let Some(line) = &next.client.buffer_fallback {
                                 eprintln!("{line}");
@@ -172,7 +188,13 @@ fn capture_packets(
                     Ok(Some(0)) | Ok(None) => break,
                     Ok(Some(_)) => {}
                     Err(e) => {
-                        read_failed(saving, source, source_id, "could not read packet size", &e);
+                        read_failed(
+                            follows_device,
+                            source,
+                            source_id,
+                            "could not read packet size",
+                            &e,
+                        );
                         break;
                     }
                 }
@@ -180,7 +202,7 @@ fn capture_packets(
                 let info = match source.client.capture.read_from_device_to_deque(&mut queue) {
                     Ok(info) => info,
                     Err(e) => {
-                        read_failed(saving, source, source_id, "capture read failed", &e);
+                        read_failed(follows_device, source, source_id, "capture read failed", &e);
                         break;
                     }
                 };
@@ -763,11 +785,15 @@ struct Started {
     current_id: Option<String>,
     /// The default ids for the monitor (console, communications).
     defaults: [Option<String>; 2],
+    /// The saving path records one device and follows the communications
+    /// default; false for process loopback (#45) and for the STT path.
+    follows_device: bool,
 }
 
-/// COM, the device enumerator, and the first device's loopback. The saving path
-/// records the communications default (#3509); the STT path keeps the console
-/// default.
+/// COM, the device enumerator, and what is recorded first. The saving path
+/// records every app but systap through process loopback (#45), or the
+/// communications default when that cannot be opened (#3509); the STT path
+/// keeps the console default.
 fn setup(saving: bool) -> Result<Started, String> {
     wasapi::initialize_mta()
         .ok()
@@ -775,6 +801,31 @@ fn setup(saving: bool) -> Result<Started, String> {
 
     let enumerator =
         DeviceEnumerator::new().map_err(|e| format!("device enumeration failed: {e}"))?;
+    let console_id = default_id(&enumerator, &Role::Console);
+    let communications_id = default_id(&enumerator, &Role::Communications);
+    let mut fallback_reason = None;
+    if saving {
+        // Only systap's own tree is left out: nothing else of doggies plays
+        // audio while listening (#45 D2).
+        let exclude_pid = std::process::id();
+        match Loopback::open_process(exclude_pid) {
+            Ok(loopback) => {
+                eprintln!("{}", target_line(&Target::Process { exclude_pid }));
+                log_defaults(&console_id, &communications_id);
+                if let Some(line) = &loopback.client.buffer_fallback {
+                    eprintln!("{line}");
+                }
+                return Ok(Started {
+                    enumerator,
+                    loopback,
+                    current_id: None,
+                    defaults: [console_id.ok(), communications_id.ok()],
+                    follows_device: false,
+                });
+            }
+            Err(reason) => fallback_reason = Some(reason),
+        }
+    }
     let role = if saving {
         Role::Communications
     } else {
@@ -785,22 +836,21 @@ fn setup(saving: bool) -> Result<Started, String> {
         .map_err(|e| format!("no default {role} playback device: {e}"))?;
     let selected_id = device.get_id().map_err(|e| e.to_string());
     let selected_name = device.get_friendlyname().map_err(|e| e.to_string());
+    let name_field = diagnostic_field("name", &selected_name);
     eprintln!(
-        "[systap:device] selected role={role} {} {}",
+        "[systap:device] selected role={role} {} {name_field}",
         diagnostic_field("id", &selected_id),
-        diagnostic_field("name", &selected_name)
     );
-    let console_id = default_id(&enumerator, &Role::Console);
-    let communications_id = default_id(&enumerator, &Role::Communications);
-    for (role, id) in [
-        (Role::Console, &console_id),
-        (Role::Communications, &communications_id),
-    ] {
+    if saving {
         eprintln!(
-            "[systap:device] default role={role} {}",
-            diagnostic_field("id", id)
+            "{}",
+            target_line(&Target::Device {
+                name_field: &name_field,
+                fallback_reason: fallback_reason.as_deref(),
+            })
         );
     }
+    log_defaults(&console_id, &communications_id);
     let loopback = Loopback::open(&device, None)?;
     if let Some(line) = &loopback.client.buffer_fallback {
         eprintln!("{line}");
@@ -815,7 +865,21 @@ fn setup(saving: bool) -> Result<Started, String> {
         loopback,
         current_id,
         defaults: [console_id.ok(), communications_id.ok()],
+        follows_device: saving,
     })
+}
+
+/// Windows' console and communications defaults at start, for the log.
+fn log_defaults(console_id: &Result<String, String>, communications_id: &Result<String, String>) {
+    for (role, id) in [
+        (Role::Console, console_id),
+        (Role::Communications, communications_id),
+    ] {
+        eprintln!(
+            "[systap:device] default role={role} {}",
+            diagnostic_field("id", id)
+        );
+    }
 }
 
 /// One device's loopback stream, for as long as the capture listens to it
@@ -843,6 +907,17 @@ impl Loopback {
         })
     }
 
+    /// Every app's audio except `exclude_pid`'s process tree (#45). Its rate is
+    /// the one asked for, so the recording takes it as is.
+    fn open_process(exclude_pid: u32) -> Result<Loopback, String> {
+        let client = open_process_client(exclude_pid)?;
+        Ok(Loopback {
+            converter: RateConverter::new(client.sample_rate, client.sample_rate),
+            client,
+            invalidated: None,
+        })
+    }
+
     /// Open the device with this id mid-recording. Returns its name field for
     /// the log.
     fn open_id(
@@ -863,10 +938,12 @@ impl Loopback {
 fn open_client(device: &wasapi::Device) -> Result<Client, String> {
     // Loopback = capture *from* the render endpoint. The direction mismatch
     // below is what makes wasapi set AUDCLNT_STREAMFLAGS_LOOPBACK.
-    let mut audio_client = device
-        .get_iaudioclient()
-        .map_err(|e| format!("could not open audio client: {e}"))?;
-
+    let new_client = || {
+        device
+            .get_iaudioclient()
+            .map_err(|e| format!("could not open audio client: {e}"))
+    };
+    let audio_client = new_client()?;
     let format = audio_client
         .get_mixformat()
         .map_err(|e| format!("could not read mix format: {e}"))?;
@@ -885,17 +962,94 @@ fn open_client(device: &wasapi::Device) -> Result<Client, String> {
             ))
         }
     };
-
     let (default_period, min_period) = audio_client
         .get_device_period()
         .map_err(|e| format!("could not read device period: {e}"))?;
+    start_client(
+        audio_client,
+        new_client,
+        Opening {
+            format,
+            autoconvert: false,
+            encoding,
+            channels,
+            sample_rate,
+            default_period_hns: default_period,
+            min_period_hns: min_period,
+            reports_buffer_size: true,
+        },
+    )
+}
+
+/// Rate asked of process loopback (#45). It has no mix format of its own
+/// (`GetMixFormat` is not implemented), so a format is requested with
+/// conversion: 48 kHz float stereo, which the downmix handles like any device.
+const PROCESS_RATE: u32 = 48_000;
+const PROCESS_CHANNELS: u16 = 2;
+
+/// Open process loopback of every app except `exclude_pid`'s process tree
+/// (`PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE`, Windows 10 build
+/// 20348 and later) and start it (#45). An error means it is not available
+/// here and the caller records a device instead.
+fn open_process_client(exclude_pid: u32) -> Result<Client, String> {
+    let new_client = || {
+        wasapi::AudioClient::new_application_loopback_client(exclude_pid, false)
+            .map_err(|e| format!("process loopback activation failed: {e}"))
+    };
+    let audio_client = new_client()?;
+    start_client(
+        audio_client,
+        new_client,
+        Opening {
+            format: WaveFormat::new(
+                32,
+                32,
+                &SampleType::Float,
+                PROCESS_RATE as usize,
+                PROCESS_CHANNELS as usize,
+                None,
+            ),
+            autoconvert: true,
+            encoding: Encoding::F32,
+            channels: PROCESS_CHANNELS,
+            sample_rate: PROCESS_RATE,
+            // GetDevicePeriod is not implemented for process loopback, and
+            // GetBufferSize returns nonsense (wasapi docs).
+            default_period_hns: 0,
+            min_period_hns: 0,
+            reports_buffer_size: false,
+        },
+    )
+}
+
+/// How [`start_client`] initializes a loopback client.
+struct Opening {
+    format: WaveFormat,
+    autoconvert: bool,
+    encoding: Encoding,
+    channels: u16,
+    sample_rate: u32,
+    default_period_hns: i64,
+    min_period_hns: i64,
+    /// Whether GetBufferSize means anything for this client.
+    reports_buffer_size: bool,
+}
+
+/// Initialize `audio_client` for event-driven shared loopback capture and
+/// start it. `new_client` makes a fresh one for the retry with the engine's
+/// default buffer.
+fn start_client(
+    mut audio_client: wasapi::AudioClient,
+    new_client: impl Fn() -> Result<wasapi::AudioClient, String>,
+    opening: Opening,
+) -> Result<Client, String> {
     let initialize = |client: &mut wasapi::AudioClient, buffer_duration_hns: i64| {
         client
             .initialize_client(
-                &format,
+                &opening.format,
                 &Direction::Capture,
                 &StreamMode::EventsShared {
-                    autoconvert: false,
+                    autoconvert: opening.autoconvert,
                     buffer_duration_hns,
                 },
             )
@@ -908,9 +1062,7 @@ fn open_client(device: &wasapi::Device) -> Result<Client, String> {
             // A client whose Initialize failed is not reused; a fresh one
             // gets the documented 0 (the engine's minimum, 22 ms measured).
             buffer_fallback = Some(buffer_fallback_line(REQUESTED_BUFFER_HNS, &first));
-            audio_client = device
-                .get_iaudioclient()
-                .map_err(|e| format!("could not open audio client: {e}"))?;
+            audio_client = new_client()?;
             initialize(&mut audio_client, 0).map_err(|e| {
                 format!(
                     "loopback initialization failed: {e} (after {first} with the larger buffer)"
@@ -926,7 +1078,10 @@ fn open_client(device: &wasapi::Device) -> Result<Client, String> {
     let capture = audio_client
         .get_audiocaptureclient()
         .map_err(|e| format!("could not open capture client: {e}"))?;
-    let buffer_frames = audio_client.get_buffer_size().ok();
+    let buffer_frames = opening
+        .reports_buffer_size
+        .then(|| audio_client.get_buffer_size().ok())
+        .flatten();
     audio_client
         .start_stream()
         .map_err(|e| format!("could not start loopback stream: {e}"))?;
@@ -934,24 +1089,25 @@ fn open_client(device: &wasapi::Device) -> Result<Client, String> {
     Ok(Client {
         capture,
         event,
-        encoding,
-        channels,
-        sample_rate,
+        encoding: opening.encoding,
+        channels: opening.channels,
+        sample_rate: opening.sample_rate,
         requested_buffer_hns,
-        default_period_hns: default_period,
-        min_period_hns: min_period,
+        default_period_hns: opening.default_period_hns,
+        min_period_hns: opening.min_period_hns,
         buffer_frames,
         buffer_fallback,
         _audio_client: audio_client,
     })
 }
 
-/// A read from `source` failed. On the saving path, the endpoint going away is
-/// recorded once under the device prefix and the capture moves on (#3520);
+/// A read from `source` failed. When the capture follows a device (the saving
+/// path recording one, #45), the endpoint going away is recorded once under the
+/// device prefix and the capture moves on (#3520);
 /// anything else is a loss: "dropped" is what the reader counts as incomplete
 /// capture (SystemPCMCapture._diagnostic), whatever the error says.
 fn read_failed(
-    saving: bool,
+    follows_device: bool,
     source: &mut Loopback,
     id: &str,
     what: &str,
@@ -961,7 +1117,7 @@ fn read_failed(
         wasapi::WasapiError::Windows(e) => Some(e.code().0),
         _ => None,
     };
-    if saving && is_device_invalidated(code) {
+    if follows_device && is_device_invalidated(code) {
         let at = wall_now();
         source.invalidated = Some(at);
         eprintln!("{}", invalidated_line(id, &format!("{what}: {error}"), at));

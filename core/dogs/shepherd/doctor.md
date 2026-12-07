@@ -51,6 +51,6 @@ doggies 側の不具合や観測性の穴が疑われるときだけ、報告の
 - [会議後の全文認識・transcription / diarization](shepherd/transcription.md)
 - [会議後処理の遅延・停止・版・file_transcription_started / minutes_written](shepherd/postmeeting.md)
 - [2原音・速報設定・audio_captured / audio_input_status](shepherd/dual-audio.md)
-- [Windows の PC 音声・systap / audio_capture_diagnostic](shepherd/windows-audio.md)
+- [Windows の PC 音声・systap / audio_capture_diagnostic / remote_audio_missing](shepherd/windows-audio.md)
 - [音声のみの会議後処理・flush_failed](shepherd/audio-only.md)
 - [遅延文字起こし・delayed_started / delayed_interval_failed](shepherd/delayed-transcription.md)
