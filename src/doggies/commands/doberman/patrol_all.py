@@ -232,10 +232,11 @@ def _sweep(
     まとまりごとに ``save`` で台帳を書く。日付の移動は host が最初に 1 回だけ済ませるので、日付で移す対象の
     2 まとまり目からは補完の段だけを行う。
     """
-    sweep = tagging.Sweep()
-    token = tagging.SWEEP.set(sweep)
     steps = patrol.STEPS["patrol"]
     later = patrol.STEPS["tag"] if patrol.dates_on_host(project, target) else steps
+    sweep = tagging.Sweep()
+    sweep_token = tagging.SWEEP.set(sweep)
+    gate_token = tagging.CALL_GATE.set(sweep.gate)
     try:
         while True:
             result = patrol.patrol_target(
@@ -257,7 +258,7 @@ def _sweep(
                 return "rejected"
             # 失敗した 1 件は同じ実行で聞き直さないので、聞くものが無くなっても残っていれば止まったとする（#3531）
             left = not batch["worked"] and sweep.failures and entry["remaining"]
-            if halted := sweep.halted or (FAILURES_LEFT if left else None):
+            if halted := sweep.gate.halted or (FAILURES_LEFT if left else None):
                 log.event_sync("patrol_all_halted", stage=_STAGE, level="error", target=target, reason=halted)
                 return halted
             if not batch["worked"]:
@@ -265,7 +266,8 @@ def _sweep(
             save()
             steps, bury_run = later, None
     finally:
-        tagging.SWEEP.reset(token)
+        tagging.CALL_GATE.reset(gate_token)
+        tagging.SWEEP.reset(sweep_token)
 
 
 def run_child(dir: str, *, target: str, backend_name: str, bury_run: str | None) -> int:

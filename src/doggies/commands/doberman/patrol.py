@@ -449,17 +449,26 @@ def run_patrol(
             backend=backend_name,
             bury_run=bury_run,
         )
-        result = patrol_target(
-            project,
-            log,
-            target,
-            limit=limit,
-            judge_limit=judge,
-            backend_name=backend_name,
-            dry_run=dry_run,
-            bury_run=bury_run,
-            steps=steps,
+        gate_token = (
+            tagging.CALL_GATE.set(tagging.CallGate(frozenset({"provider_rate_limited"}), defer_unsent=True))
+            if target == "data"
+            else None
         )
+        try:
+            result = patrol_target(
+                project,
+                log,
+                target,
+                limit=limit,
+                judge_limit=judge,
+                backend_name=backend_name,
+                dry_run=dry_run,
+                bury_run=bury_run,
+                steps=steps,
+            )
+        finally:
+            if gate_token is not None:
+                tagging.CALL_GATE.reset(gate_token)
     result = _only(result, steps)
     failed = _failed(result)
     if json_output:
