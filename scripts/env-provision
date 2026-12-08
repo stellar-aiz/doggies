@@ -103,7 +103,7 @@ _fixture_home() {
     project_path="$home"
   fi
   local project="$project_path/projects/20260101_uat-dummy"
-  mkdir -p "$project/0_KeyContext" "$project/1_Communication/Materials" "$project/1_Communication/Minutes" "$project/2_Data" "$project/3_Work" "$project/8_SubProjects" "$project/9_FinalOutput" "$project/.doggies" "$project_path/.doggies/config"
+  mkdir -p "$project/0_KeyContext" "$project/1_Communication/Materials" "$project/1_Communication/Minutes" "$project/2_Data" "$project/3_Work" "$project/8_SubProject" "$project/9_FinalOutput" "$project/.doggies" "$project_path/.doggies/config"
   printf '{}\n' > "$project/.doggies/settings.json"
   cat > "$project/0_KeyContext/charter.md" <<'CHARTER'
 # プロジェクト憲章（UAT ダミー）

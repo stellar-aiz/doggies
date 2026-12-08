@@ -46,13 +46,13 @@ def test_schema_has_the_standard_folders_with_their_descriptions():
         "1_Communication",
         "2_Data",
         "3_Work",
-        "8_SubProjects",
+        "8_SubProject",
         "9_FinalOutput",
     ]
     assert folders["1_Communication"]["description"] == (
         "会議や関係者とのやり取りの記録と資料。議事録は Minutes/、会議の資料と図解は Materials/ に置く"
     )
-    assert folders["8_SubProjects"]["description"] == "サブプロジェクト（配下のプロジェクト）の格納先"
+    assert folders["8_SubProject"]["description"] == "サブプロジェクト（配下のプロジェクト）の格納先"
     # #3210・#3381: Husky の作業フォルダの実際の規約（v{n}/outputs/）。目次は 3_Work の外にある（#3569）。
     assert folders["3_Work"]["description"].startswith("作業ごとのフォルダ。{YYYYMMDD}_{HHMM}_{作業名}/")
 
