@@ -48,3 +48,13 @@ desktop の「AI のセットアップ」や設定画面の「ファイルから
 - パックから入れた plugin は `plugin list --json` と `doctor env` で `kind: pack`。どのパックから・いつ入れたかは
   `pack{path, installed_at, files}`、`source` はパックの中の plugin のパス。置き場の直下の `.doggies-pack.json` が目印で、
   写したファイルの SHA256 を持つ。`doggies plugin update <name>` は `pack_plugin` で断る（git を持たないので、新しい版のパックを入れ直す）。
+- 入れた plugin がハスキーのおすすめ操作に出ないとき（#74）。desktop は取り込みが終わると（成否にかかわらず）、plugin の
+  一覧を読み直すよう全ウィンドウに知らせる。再起動しなくても、次に開く新しい会話に出る。desktop の applog（`[plugins]`）を読む。
+  - `[plugins] announced plugins changed` → 取り込みを走らせたウィンドウが知らせた。
+    `[plugins] announce plugins changed failed detail=…` なら知らせられなかった（main のおすすめ操作は古いまま。再起動で出る）。
+  - `[plugins] plugins changed, reloading husky suggestions` → main が受けて読み直し始めた。続く
+    `[plugins] listed husky suggestions=<plugin>.<family>=<prompt>,…` が読み直した結果（無ければ `-`）。ここに plugin が無ければ、
+    入っていない（上の `setup_pack_plugin_refused`）か、読める状態でない（`doctor env` の plugins 節）。
+    `[plugins] plugin suggestions failed detail=…` は `plugin list` が失敗した。
+  - `[plugins] plugins changed listener failed detail=…` → main が合図を受け取る登録に失敗した。起動からやり直すまで読み直さない。
+  - CLI の `plugin add` / `remove` / `update` は desktop に知らせない。desktop を再起動すると出る。

@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
+  runSetupFromPack,
+  runShepherdSetup,
   assetLabel,
   installedPlugins,
   parsePluginAsset,
@@ -13,6 +15,35 @@ import {
   type SetupState,
 } from './setup'
 import type { DoggiesEnvelope } from './doggies'
+import * as doggies from './doggies'
+import { announcePluginsChanged } from './plugins'
+
+vi.mock('./plugins', () => ({ announcePluginsChanged: vi.fn(async () => {}) }))
+
+describe('依存パックからの取り込みの後の合図（#74）', () => {
+  it.each([0, 1])('AC-3: runSetupFromPack が終わったら（code=%s）呼び手の onClose の後に plugin の入れ替えを知らせる', async (code) => {
+    vi.mocked(announcePluginsChanged).mockClear()
+    const spawn = vi.spyOn(doggies, 'spawnDoggies').mockResolvedValue({} as never)
+    const order: string[] = []
+    vi.mocked(announcePluginsChanged).mockImplementation(async () => { order.push('announce') })
+    await runSetupFromPack('C:/deps-pack', { repoRoot: '/repo', onEvent: () => {}, onClose: () => { order.push('close') } })
+    const options = spawn.mock.calls[0][0]
+    expect(options.args).toEqual(['deps', 'ensure', '--pack', 'C:/deps-pack', '--json'])
+    expect(announcePluginsChanged).not.toHaveBeenCalled()
+    options.onClose?.({ code, signal: null })
+    expect(order).toEqual(['close', 'announce'])
+    spawn.mockRestore()
+  })
+
+  it('ダウンロードでの取得（runShepherdSetup）は plugin を入れないので知らせない', async () => {
+    vi.mocked(announcePluginsChanged).mockClear()
+    const spawn = vi.spyOn(doggies, 'spawnDoggies').mockResolvedValue({} as never)
+    await runShepherdSetup({ repoRoot: '/repo', onEvent: () => {}, onClose: () => {} })
+    spawn.mock.calls[0][0].onClose?.({ code: 0, signal: null })
+    expect(announcePluginsChanged).not.toHaveBeenCalled()
+    spawn.mockRestore()
+  })
+})
 
 const BASE = { ts: '2026-01-01T00:00:00.000', stage: null } as const
 
