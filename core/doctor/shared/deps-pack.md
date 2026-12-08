@@ -1,13 +1,21 @@
-### ファイルから入れた音声認識モデルと plugin（setup_pack_*）
+## 依存パックから入れたモデルと plugin（setup_pack_*）
 
 desktop の「AI のセットアップ」や設定画面の「ファイルから入れる」、CLI の `doggies deps ensure --pack <フォルダ>` は、
 音声認識モデルをダウンロードせずに、利用者が選んだフォルダ（依存パック）から入れる。パックに `plugins/<name>/` があれば、
-モデルに続けて plugin も入れる（#59）。project に属さない操作なので、RunLog は `~/.doggies/logs/shepherd/<日時>-setup-pack/` に残る。
-パックは配布者が `scripts/build_deps_pack.py` で作る（`models/<モデルのファイル名>` と `plugins/<name>/`）。
-この RunLog は project の外にあるので、`doggies doctor shepherd` の LLM は直接読まない。host が直近の `*-setup-pack` の run
-（`-n` の件数まで）を読み、「ファイルから入れた依存パック」の集計（フォルダ、成功・失敗のアセット、失敗の理由、plugin ごとの
-`installed` / `replaced` / 入れなかった理由）として渡す。project に shepherd の run が 1 つも無くても、この run があれば診断は走る。
+モデルに続けて plugin も入れる（#59）。パックは配布者が `scripts/build_deps_pack.py` で作る（`models/<モデルのファイル名>` と
+`plugins/<name>/`）。導入の持ち主は `commands/deps`（どの犬のものでもない）。
 
+- RunLog の置き場: project に属さない操作なので `~/.doggies/logs/deps/<日時>-pack/`（`dog=deps`、`run_kind=pack`）。
+  #59 より前の版は `~/.doggies/logs/shepherd/<日時>-setup-pack/` に残していた。中の語彙は同じだが、新しい診断は読まない。
+- 読む口: `doggies doctor env` の「依存パック」の節（`--json` の `recent_pack`）。LLM を使わず、project も要らない。直近 1 件の
+  run の `run_id`・`ok`（`summary.json` の `failed_assets` が空か）・`pack`・`pack_exists`・`missing_files`（パックに無かった
+  モデルのファイル）・`succeeded_assets` / `failed_assets`・`failed_reasons`・`asset_errors[{asset, error}]`・
+  `plugins[{name, outcome, version, previous_version, detail_code, message}]` を出す。`outcome` は下の `installed` / `replaced`
+  か、入れなかったときの `refused`。run が無ければ `checked: false`（未検査）で、成功と取り違えない。
+  `summary.json` に `succeeded_assets` が無ければ途中で終わった（`ok: null`）。
+- 旧の置き場（`~/.local/share/whisper-cpp/models`）にモデルが残っていれば、同じ RunLog に `model_moved` /
+  `model_move_skipped` / `model_move_failed` が `setup_pack_started` の後・写す前に出る（語彙は `doggies doctor shepherd` の手引きの
+  「旧の置き場から移した音声認識モデル」）。移せたモデルは写さずに成功で終わる。
 - `setup_pack_started` → 選んだフォルダ（`pack`）、フォルダがあったか（`pack_exists`）、探したファイル
   （`files[].path`、`files[].exists`）。フォルダの直下の `models/<モデルのファイル名>` を探す。`exists=false` なら、
   選んだフォルダが違うか、パックの形が違う（`models/` の 1 段下に置いていない）。`plugins[{name, path, is_dir}]` は

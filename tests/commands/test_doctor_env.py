@@ -48,6 +48,7 @@ class TestCollect:
             "desktop_chat_attachments",
             "desktop_project_files",
             "recent_degrade",
+            "recent_pack",
             "plugins",
             "connectors",
             "store_migration",
@@ -552,6 +553,103 @@ class TestRecentDegrade:
         # 既存セクションは無傷
         assert "confinement" in report
         assert "spines" in report
+
+
+class TestRecentPack:
+    """#59: 依存パックからの導入（``deps ensure --pack``）の直近の run を、LLM も project も使わずに読む。"""
+
+    @pytest.fixture(autouse=True)
+    def _own_home(self, tmp_path, monkeypatch):
+        """``~/.doggies/logs/deps/`` を、ほかのテストが残した run と混ぜない。"""
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+
+    @staticmethod
+    def _write_run(home: Path, run_id: str, events: list[tuple[str, dict]], summary: dict | None) -> None:
+        run = home / ".doggies" / "logs" / "deps" / run_id
+        run.mkdir(parents=True)
+        lines = [json.dumps({"event": name, "payload": payload}, ensure_ascii=False) for name, payload in events]
+        (run / "events.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if summary is not None:
+            (run / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+
+    def _refused(self, home: Path, run_id: str = "20261207-101010-pack") -> None:
+        self._write_run(
+            home,
+            run_id,
+            [
+                (
+                    "setup_pack_started",
+                    {
+                        "pack": "/media/pack",
+                        "pack_exists": True,
+                        "files": [{"key": "qwen3-asr-0.6b", "path": "/media/pack/models/q.gguf", "exists": False}],
+                        "plugins": [],
+                    },
+                ),
+                (
+                    "setup_pack_plugin_installed",
+                    {"name": "alpha", "version": "0.3.0", "outcome": "replaced", "previous_version": "0.2.0"},
+                ),
+                (
+                    "setup_pack_plugin_refused",
+                    {"name": "beta", "detail_code": "not_pack_plugin", "message": "beta は clone で入っている"},
+                ),
+                ("setup_pack_asset_download_failed", {"asset": "plugin:beta@1.0.0", "error": "上書きしません"}),
+            ],
+            {
+                "pack": "/media/pack",
+                "succeeded_assets": ["plugin:alpha@0.3.0"],
+                "failed_assets": ["gguf:qwen3-asr-0.6b", "plugin:beta@1.0.0"],
+                "failed_reasons": [{"reason": "setup_pack_failed"}],
+            },
+        )
+
+    def test_reads_latest_run_with_plugin_outcomes(self):
+        """直近の run の成否・無かったモデル・失敗の理由・plugin ごとの結果を出す。 # [LOGIC]"""
+        home = Path.home()
+        self._write_run(home, "20261201-000000-pack", [], {"succeeded_assets": [], "failed_assets": []})
+        self._refused(home)
+        result = doctor_env._probe_recent_pack()
+        assert result["checked"] is True and result["run_id"] == "20261207-101010-pack"
+        assert result["ok"] is False
+        assert result["pack"] == "/media/pack" and result["pack_exists"] is True
+        assert result["missing_files"] == ["/media/pack/models/q.gguf"]
+        assert result["failed_reasons"] == ["setup_pack_failed"]
+        assert result["asset_errors"] == [{"asset": "plugin:beta@1.0.0", "error": "上書きしません"}]
+        assert [(p["name"], p["outcome"]) for p in result["plugins"]] == [("alpha", "replaced"), ("beta", "refused")]
+        assert result["plugins"][1]["detail_code"] == "not_pack_plugin"
+
+        text = squash(str(dict(doctor_env._recent_pack_rows(result))))
+        assert "失敗あり" in text and "not_pack_plugin" in text and "（前の版0.2.0）" in text
+
+    def test_success_and_unfinished_runs(self):
+        """失敗が無ければ成功、``succeeded_assets`` が無ければ途中で終わった（判定しない）。 # [LOGIC]"""
+        home = Path.home()
+        self._write_run(home, "20261207-000000-pack", [], {"succeeded_assets": ["gguf:x"], "failed_assets": []})
+        assert doctor_env._probe_recent_pack()["ok"] is True
+        self._write_run(home, "20261207-000001-pack", [], {"pack": "/p"})
+        result = doctor_env._probe_recent_pack()
+        assert result["run_id"] == "20261207-000001-pack" and result["ok"] is None
+
+    def test_no_runs_is_unchecked_not_success(self):
+        """run が無ければ未検査（成功と取り違えない）。ほかの名前の dir は数えない。 # [LOGIC]"""
+        (Path.home() / ".doggies" / "logs" / "deps" / "20261207-000000-other").mkdir(parents=True)
+        result = doctor_env._probe_recent_pack()
+        assert result["checked"] is False and result["ok"] is None
+        assert "未検査" in str(doctor_env._recent_pack_rows(result))
+
+    def test_missing_summary_is_folded_into_error(self):
+        """``summary.json`` が無くても落ちず ``error`` に畳む。 # [LOGIC]"""
+        self._write_run(Path.home(), "20261207-000000-pack", [], None)
+        result = doctor_env._probe_recent_pack()
+        assert result["checked"] is True and result["ok"] is None and "error" in result
+
+    def test_collect_has_recent_pack(self):
+        """``--json`` に ``recent_pack`` が出る。 # [BUILD]"""
+        assert doctor_env.collect()["recent_pack"]["checked"] is False
 
 
 class TestDesktopSecretAccess:

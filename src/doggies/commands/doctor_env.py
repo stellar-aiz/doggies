@@ -19,8 +19,9 @@ Windows で ``shepherd listen`` が動かない原因を静的解析したとき
 - whisper 実行系・ggml モデル・systap バイナリの解決は 3 箇所に散っており、
   「どれがどこで解決されたか」を 1 か所で見る手段が無かった。
 
-``recent_degrade`` は直近RunLogを、``desktop_secret_access`` は最新desktop applogを読む
-軽量な実行時診断である。どちらもLLMを使わず、既存ログをread-onlyで集計する。``plugins`` は
+``recent_degrade`` は直近RunLogを、``recent_pack`` は ``~/.doggies/logs/deps/`` の直近の依存パックの RunLog（#59）を、
+``desktop_secret_access`` は最新desktop applogを読む
+軽量な実行時診断である。いずれもLLMを使わず、既存ログをread-onlyで集計する。``plugins`` は
 ``plugin list`` と同じ判定（discover / manifest。``services/plugin_store``）をその場で行う（#2311）。
 ``connectors`` も ``connector list`` と同じ判定（``services/connector_store``）を行う（#2495）。
 
@@ -45,6 +46,7 @@ import json
 import locale
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -326,6 +328,112 @@ def _probe_recent_degrade() -> dict[str, Any]:
         "session": session.name,
         "degraded": bool(summary.get("worker_launch_degraded")),
     }
+
+
+# ---------------------------------------------------------------------------
+# recent deps pack（#59）
+# ---------------------------------------------------------------------------
+
+#: ``doggies deps ensure --pack`` の RunLog の名前（``commands/deps/pack.py`` の ``RUNLOG_DOG`` / ``RUNLOG_KIND``）。
+#: 共有モジュールは ``commands/deps`` を import しない（その先が犬を import する）ので、名前だけ同じ物を持つ。
+_PACK_LOGS = "deps"
+_PACK_RUN_ID = re.compile(r"\d{8}-\d{6}-pack(-\d+)?")
+
+
+def _read_events(path: Path) -> list[dict[str, Any]]:
+    """``events.jsonl`` の行（読めない行は飛ばす）。"""
+    events: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        with suppress(json.JSONDecodeError):
+            record = json.loads(line)
+            if isinstance(record, dict):
+                events.append(record)
+    return events
+
+
+def _pack_plugin_rows(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """plugin ごとの結果。入れた（``installed`` / ``replaced``）と入れなかった（``refused``）を、出た順に。"""
+    plugins: list[dict[str, Any]] = []
+    for record in events:
+        payload = record.get("payload") or {}
+        if record.get("event") == "setup_pack_plugin_installed":
+            plugins.append(
+                {
+                    "name": payload.get("name"),
+                    "outcome": payload.get("outcome"),
+                    "version": payload.get("version"),
+                    "previous_version": payload.get("previous_version"),
+                }
+            )
+        elif record.get("event") == "setup_pack_plugin_refused":
+            plugins.append(
+                {
+                    "name": payload.get("name"),
+                    "outcome": "refused",
+                    "version": payload.get("version"),
+                    "detail_code": payload.get("detail_code"),
+                    "message": payload.get("message"),
+                }
+            )
+    return plugins
+
+
+def _probe_recent_pack() -> dict[str, Any]:
+    """直近 1 件の依存パックからの導入（``doggies deps ensure --pack``。#59）の成否と、plugin ごとの結果。
+
+    ``_probe_recent_degrade`` と同じく既存の RunLog（``~/.doggies/logs/deps/<日時>-pack/``）を read-only で読むだけで、
+    LLM も project も要らない（導入直後の PC で失敗の理由を読むため）。run が無い・``summary.json`` が読めない、
+    いずれもクラッシュせず ``checked: False`` / ``ok: None`` を返す。語彙は ``core/doctor/shared/deps-pack.md``。
+    """
+    from doggies.paths import LOGS_DIR
+
+    logs_dir = Path.home() / LOGS_DIR / _PACK_LOGS
+    runs = (
+        sorted((d for d in logs_dir.iterdir() if d.is_dir() and _PACK_RUN_ID.fullmatch(d.name)), reverse=True)
+        if logs_dir.is_dir()
+        else []
+    )
+    if not runs:
+        return {
+            "checked": False,
+            "run_id": None,
+            "ok": None,
+            "logs_dir": str(logs_dir),
+            "note": "依存パックの run が無い",
+        }
+    run = runs[0]
+    result: dict[str, Any] = {"checked": True, "run_id": run.name, "ok": None, "logs_dir": str(logs_dir)}
+    try:
+        summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+        events = _read_events(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
+    except (OSError, json.JSONDecodeError) as exc:
+        return {**result, "error": f"{type(exc).__name__}: {exc}"}
+    started = next((e.get("payload") or {} for e in events if e.get("event") == "setup_pack_started"), {})
+    succeeded = summary.get("succeeded_assets")
+    failed = summary.get("failed_assets")
+    result.update(
+        {
+            # ``succeeded_assets`` が無い = 揃える前に終わった（判定できない）。
+            "ok": None if succeeded is None else not failed,
+            "pack": started.get("pack") or summary.get("pack"),
+            "pack_exists": started.get("pack_exists"),
+            "missing_files": [
+                f.get("path") for f in started.get("files") or [] if isinstance(f, dict) and not f.get("exists")
+            ],
+            "succeeded_assets": succeeded,
+            "failed_assets": failed,
+            "failed_reasons": [
+                r.get("reason") if isinstance(r, dict) else r for r in summary.get("failed_reasons") or []
+            ],
+            "asset_errors": [
+                {"asset": (e.get("payload") or {}).get("asset"), "error": (e.get("payload") or {}).get("error")}
+                for e in events
+                if e.get("event") == "setup_pack_asset_download_failed"
+            ],
+            "plugins": _pack_plugin_rows(events),
+        }
+    )
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -830,6 +938,7 @@ def collect(language: str = "ja") -> dict[str, Any]:
         "desktop_chat_attachments": _safe(probe_chat_attachments),
         "desktop_project_files": _safe(probe_project_files),
         "recent_degrade": _safe(_probe_recent_degrade),
+        "recent_pack": _safe(_probe_recent_pack),
         "plugins": _safe(probe_plugins),
         "connectors": _safe(probe_connectors),
         "store_migration": _safe(store_migration.probe),
@@ -888,6 +997,34 @@ def _recent_degrade_rows(degrade: dict[str, Any]) -> list[tuple[str, str]]:
     rows = [("直近セッション", str(degrade.get("session") or "-")), ("worker_launch_degraded", mark)]
     if degrade.get("error"):
         rows.append(("error", str(degrade.get("error"))))
+    return rows
+
+
+def _recent_pack_rows(probe: dict[str, Any]) -> list[tuple[str, str]]:
+    """直近の依存パックからの導入の行（#59）。run が無い「未検査」を成功と混同しない。"""
+    from rich.markup import escape
+
+    if not probe.get("checked"):
+        return [("直近の run", f"[dim]未検査[/]（{escape(str(probe.get('note') or probe.get('error') or '-'))}）")]
+    ok = probe.get("ok")
+    mark = "[green]成功[/]" if ok else ("[red]失敗あり[/]" if ok is False else "[yellow]不明[/]（途中で終わった）")
+    rows = [("直近の run", f"{probe.get('run_id')} → {mark}")]
+    if probe.get("error"):
+        rows.append(("error", f"[yellow]{escape(str(probe['error']))}[/]"))
+        return rows
+    rows.append(("フォルダ", f"{escape(str(probe.get('pack') or '-'))}（あった: {probe.get('pack_exists')}）"))
+    for path in probe.get("missing_files") or []:
+        rows.append(("無いモデル", escape(str(path))))
+    for item in probe.get("asset_errors") or []:
+        rows.append((f"失敗 {escape(str(item.get('asset')))}", escape(str(item.get("error")))))
+    for item in probe.get("plugins") or []:
+        name = f"plugin {escape(str(item.get('name')))}"
+        if item.get("outcome") == "refused":
+            detail = f"[red]入れなかった[/] `{item.get('detail_code')}` {escape(str(item.get('message') or ''))}"
+        else:
+            previous = f"（前の版 {item.get('previous_version')}）" if item.get("outcome") == "replaced" else ""
+            detail = f"{item.get('outcome')} {item.get('version') or '-'}{previous}"
+        rows.append((name, detail))
     return rows
 
 
@@ -1063,6 +1200,8 @@ def _render_human(report: dict[str, Any]) -> None:
     )
 
     section("直近セッションの degrade（実行時イベント、#2023）", _recent_degrade_rows(report.get("recent_degrade", {})))
+
+    section("依存パック（deps ensure --pack の直近の run、#59）", _recent_pack_rows(report.get("recent_pack", {})))
 
     stt = report.get("stt", {})
     rows = [(key, f"{info.get('state')} ({info.get('name')})") for key, info in stt.get("models", {}).items()]

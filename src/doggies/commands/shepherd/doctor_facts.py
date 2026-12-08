@@ -61,9 +61,6 @@ _RELATED_PATHS = (
     "scripts/desktop-windows.ps1",
 )
 REPORT_HINT = "報告するときは、この「会議後の処理の観測」の節をそのまま貼ってください。"
-#: 依存パックから入れた run（``doggies deps ensure --pack``。#55・#59）の名前。project に属さない操作なので
-#: ``~/.doggies/logs/shepherd/`` に残り、project の RunLog を読む診断の檻からは見えない。host がここで集計して渡す。
-_SETUP_PACK_RUN_ID = re.compile(r"\d{8}-\d{6}-setup-pack(-\d+)?")
 
 
 @dataclass
@@ -892,67 +889,3 @@ def render(project: Path, *, limit: int, applog: dict[str, Any] | None, repo: Pa
         lines.append("")
     lines.append(REPORT_HINT)
     return "\n".join(lines)
-
-
-# ---------------------------------------------------------------------------
-# 依存パックから入れた run（#55・#59）
-# ---------------------------------------------------------------------------
-
-
-def setup_pack_runs(home: Path, *, limit: int) -> list[RunFacts]:
-    """``home`` の下の setup-pack の RunLog を新しい順に最大 ``limit`` 件。"""
-    logs = home / LOGS_DIR / "shepherd"
-    if not logs.is_dir():
-        return []
-    dirs = sorted(
-        (p for p in logs.iterdir() if p.is_dir() and _SETUP_PACK_RUN_ID.fullmatch(p.name)),
-        key=lambda p: p.name,
-        reverse=True,
-    )
-    return [_read_run(d) for d in dirs[:limit]]
-
-
-def setup_pack_lines(run: RunFacts) -> list[str]:
-    """1 run の、選んだフォルダ・成否・失敗の理由・plugin ごとの結果。"""
-    started = run.payload("setup_pack_started")
-    pack = started.get("pack") or run.summary.get("pack") or NA
-    lines = [f"- フォルダ: {pack}（{'あった' if started.get('pack_exists') else 'なかった'}）"]
-    for item in started.get("files") or []:
-        if isinstance(item, dict) and not item.get("exists"):
-            lines.append(f"- モデルのファイルが無い: {item.get('path')}")
-    succeeded = run.summary.get("succeeded_assets")
-    failed = run.summary.get("failed_assets")
-    if succeeded is None and failed is None:
-        lines.append(f"- 結果: {NA}（`summary.json` に `succeeded_assets` が無い。途中で終わった可能性）")
-    else:
-        lines.append(f"- 成功: {', '.join(succeeded or []) or 'なし'} / 失敗: {', '.join(failed or []) or 'なし'}")
-    for event in run.named("setup_pack_asset_download_failed"):
-        payload = event.get("payload") or {}
-        lines.append(f"- 失敗の理由: {payload.get('asset')}: {payload.get('error')}")
-    for event in run.named("setup_pack_plugin_installed"):
-        payload = event.get("payload") or {}
-        previous = (
-            f"（前の版 {payload.get('previous_version') or '-'}）" if payload.get("outcome") == "replaced" else ""
-        )
-        lines.append(
-            f"- plugin {payload.get('name')} {payload.get('version') or '-'}: {payload.get('outcome')}{previous}"
-        )
-    for event in run.named("setup_pack_plugin_refused"):
-        payload = event.get("payload") or {}
-        lines.append(
-            f"- plugin {payload.get('name')} を入れなかった: `{payload.get('detail_code')}` {payload.get('message')}"
-        )
-    return lines
-
-
-def render_setup_pack(home: Path, *, limit: int) -> str:
-    """依存パックから入れた run の集計（markdown）。run が無ければ空文字。"""
-    runs = setup_pack_runs(home, limit=limit)
-    if not runs:
-        return ""
-    lines = [f"## ファイルから入れた依存パック（LLM を使わない集計。`{home / LOGS_DIR / 'shepherd'}`）", ""]
-    for run in runs:
-        lines.append(f"### {run.run_id}")
-        lines.extend(setup_pack_lines(run))
-        lines.append("")
-    return "\n".join(lines).rstrip("\n")

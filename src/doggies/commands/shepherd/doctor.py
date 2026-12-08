@@ -308,14 +308,6 @@ def _warn_stale_swift_binaries() -> None:
     console.print()
 
 
-def _setup_pack_facts(limit: int) -> str:
-    """依存パックから入れた run の集計（#59）。``~/.doggies/logs/shepherd/`` は project の外で、診断の檻から
-    読めないので、会議後の集計と同じく host が読んで渡す。"""
-    from doggies.commands.shepherd import doctor_facts
-
-    return doctor_facts.render_setup_pack(Path.home(), limit=limit)
-
-
 def _count_runs(dir_path: Path) -> int:
     """``LOG_TARGETS`` 配下の run ディレクトリの合計。``limit`` 件の選択は置き場ごとに LLM が行う。"""
     total = 0
@@ -341,8 +333,7 @@ def run_doctor(dir: str, *, backend_name: str = "claude", limit: int = 5) -> int
 
     # 件数だけ分かれば十分（newest-first の並べ替え + N 件選択は LLM 側が行う）。
     run_count = _count_runs(dir_path)
-    pack_facts = _setup_pack_facts(limit)
-    if run_count == 0 and not pack_facts:
+    if run_count == 0:
         # LLM を起動する前に安価に短絡する（ログが無ければ診断対象が無い）。
         console.print(f"[yellow]{LOGS_REL}/ にも {TOOL_LOGS_REL}/ にも実行ログがありません。[/]")
         console.print(
@@ -353,11 +344,9 @@ def run_doctor(dir: str, *, backend_name: str = "claude", limit: int = 5) -> int
 
     console.print(
         f"[dim]shepherd doctor {DASH} dir={dir_path} / "
-        f"直近 {min(limit, run_count)} 件を診断（backend={backend_name}）"
-        + ("。依存パックから入れた run の集計も渡します" if pack_facts else "")
-        + "[/]"
+        f"直近 {min(limit, run_count)} 件を診断（backend={backend_name}）[/]"
     )
-    facts = "\n\n".join(part for part in (_post_meeting_facts(dir_path, limit), pack_facts) if part)
+    facts = _post_meeting_facts(dir_path, limit)
     if facts:
         console.print(Markdown(facts))
         console.print()
