@@ -813,7 +813,7 @@ def _default_model_keys() -> set[str]:
     **成果物の中身を過大に申告する**ので、既定集合だけを ``required``、残りは ``optional``
     （カタログに在るが出荷されない）にする。
 
-    既定集合は、取得の処理（``commands/shepherd/setup._resolve_model_keys``）が既定の設定で取るものと同じで、
+    既定集合は、取得の処理（``commands/shepherd/setup.resolve_model_keys``）が既定の設定で取るものと同じで、
     会議後の文字起こしの表（``models/transcription.py`` の ``RECOGNIZERS``）の行のモデル（#3176。Qwen3-ASR だけ）。
     whisper.cpp 用のモデルは既定では取らない（会議中の文字起こしは #3185 で外した）ので既定集合に入らない。
 

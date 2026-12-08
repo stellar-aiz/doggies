@@ -414,7 +414,7 @@ class TestGgufRowFromTheTable:
         from doggies.commands.shepherd import setup
 
         row, model, path = gguf
-        assert row.model in setup._resolve_model_keys()
+        assert row.model in setup.resolve_model_keys()
         asset = setup.model_asset(row.model or "")
         # 名前は宣言の形式から（#3172）。gguf: でも --stt-models の対象になる。
         assert asset.name == f"gguf:{row.model}" and not asset.is_ready()

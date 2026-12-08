@@ -63,7 +63,7 @@ def _ensure(pack: Path) -> tuple[int, list[dict]]:
 
 
 def _runlog_events() -> list[dict]:
-    runs = sorted((Path.home() / ".doggies" / "logs" / "shepherd").glob("*-setup-pack*"))
+    runs = sorted((Path.home() / ".doggies" / "logs" / "deps").glob("*-pack*"))
     assert runs, "RunLog が無い"
     return [json.loads(line) for line in (runs[-1] / "events.jsonl").read_text(encoding="utf-8").splitlines()]
 
@@ -213,9 +213,7 @@ def test_invalid_manifest_writes_nothing(tmp_path: Path, home: Path) -> None:
     assert refused["payload"]["detail_code"] == "manifest_invalid"
     assert refused["payload"]["errors"]
     summary = json.loads(
-        (sorted((home / ".doggies" / "logs" / "shepherd").glob("*-setup-pack*"))[-1] / "summary.json").read_text(
-            encoding="utf-8"
-        )
+        (sorted((home / ".doggies" / "logs" / "deps").glob("*-pack*"))[-1] / "summary.json").read_text(encoding="utf-8")
     )
     assert summary["succeeded_assets"] == [f"gguf:{KEY}"]
     assert summary["failed_assets"] == ["plugin:duediligence@0.2.0"]

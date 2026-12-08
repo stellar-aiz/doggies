@@ -1,6 +1,6 @@
 """``commands/shepherd/setup.py`` の unit test（#948）。
 
-実ダウンロード（DL）は行わず、``_Asset`` の ``is_ready``/``fetch`` を fake で
+実ダウンロード（DL）は行わず、``Asset`` の ``is_ready``/``fetch`` を fake で
 差し替えて、冪等性・イベント順序・中断再開の安全性・部分失敗時の継続を検証する。
 """
 
@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 import pytest
 from rich.console import Console
 
+from doggies.commands.deps.pack import run_pack
 from doggies.commands.shepherd import setup as shepherd_setup_mod
 from doggies.commands.shepherd.setup import (
     PROTOCOL_VERSION,
@@ -21,7 +22,7 @@ from doggies.commands.shepherd.setup import (
     AssetDownloadFailed,
     AssetDownloadStarted,
     AssetQueued,
-    _Asset,
+    Asset,
     _echo,
     _run_assets,
     run_setup,
@@ -31,8 +32,8 @@ from doggies.commands.shepherd.setup import (
 )
 
 
-def _fake_asset(name: str, *, ready: bool, fetch_raises: Exception | None = None) -> _Asset:
-    return _Asset(name=name, is_ready=lambda: ready, fetch=Mock(side_effect=fetch_raises))
+def _fake_asset(name: str, *, ready: bool, fetch_raises: Exception | None = None) -> Asset:
+    return Asset(name=name, is_ready=lambda: ready, fetch=Mock(side_effect=fetch_raises))
 
 
 @pytest.mark.parametrize(
@@ -101,7 +102,7 @@ class TestRunAssetsPartialFailure:
     def test_is_ready_exception_is_folded_into_failure(self):
         """#1633-AC-2: is_ready() の例外がプロセスを殺さず、当該アセットの失敗として畳まれる。"""
         events: list = []
-        broken = _Asset(
+        broken = Asset(
             name="gguf:qwen3-asr-0.6b",
             is_ready=Mock(side_effect=ModuleNotFoundError("No module named 'playwright'")),
             fetch=Mock(),
@@ -194,7 +195,7 @@ class TestRunSetupJsonOutput:
     def test_setup_completed_is_emitted_even_when_is_ready_crashes(self, monkeypatch):
         """#1633-AC-2: is_ready() の例外でも setup_completed が出て進捗が終端に達する。"""
         out = io.StringIO()
-        broken = _Asset(
+        broken = Asset(
             name="gguf:qwen3-asr-0.6b",
             is_ready=Mock(side_effect=ModuleNotFoundError("No module named 'playwright'")),
             fetch=Mock(),
@@ -270,7 +271,7 @@ class TestGgmlModelResolution:
         from doggies.models.settings import Settings
 
         with patch.object(Settings, "load_user", return_value=Settings()):
-            assert shepherd_setup_mod._resolve_model_keys() == ["qwen3-asr-0.6b"]
+            assert shepherd_setup_mod.resolve_model_keys() == ["qwen3-asr-0.6b"]
 
     @pytest.mark.parametrize(
         "model", [{"ja": "medium-q5_0"}, {"ja": "kotoba-v2"}, {"__default__": "small"}, {"en": "large-v3-turbo"}]
@@ -285,7 +286,7 @@ class TestGgmlModelResolution:
 
         settings = Settings(whisper=WhisperConfig(model=model))
         with patch.object(Settings, "load_user", return_value=settings):
-            keys = shepherd_setup_mod._resolve_model_keys()
+            keys = shepherd_setup_mod.resolve_model_keys()
             names = [a.name for a in shepherd_setup_mod._build_assets()]
         assert keys == ["qwen3-asr-0.6b"]
         assert "gguf:qwen3-asr-0.6b" in names and shepherd_setup_mod.is_stt_model_asset("gguf:qwen3-asr-0.6b")
@@ -404,14 +405,14 @@ class TestInstallFromPack:
         return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
 
     def _runlog_events(self) -> list[dict]:
-        runs = sorted((Path.home() / ".doggies" / "logs" / "shepherd").glob("*-setup-pack*"))
+        runs = sorted((Path.home() / ".doggies" / "logs" / "deps").glob("*-pack*"))
         assert runs, "RunLog が無い"
         return [json.loads(line) for line in (runs[-1] / "events.jsonl").read_text(encoding="utf-8").splitlines()]
 
     def test_copies_without_network(self, tmp_path, fake_model, capsys):
         """#55 AC-1: 正しいモデルを置いたフォルダから、通信せずに置き場へ写る。 # [LOGIC][MUTATING]"""
         model, dest_dir = fake_model
-        code = run_setup(json_output=True, pack=self._pack(tmp_path, self.CONTENT))
+        code = run_pack(json_output=True, pack=self._pack(tmp_path, self.CONTENT))
         assert code == 0
         assert (dest_dir / model.file).read_bytes() == self.CONTENT
         assert shepherd_setup_mod.model_asset("qwen3-asr-0.6b", tmp_path / "pack").is_ready()
@@ -421,7 +422,7 @@ class TestInstallFromPack:
 
     def test_missing_file_fails_without_download(self, tmp_path, fake_model, capsys):
         """#55 AC-2: ファイルが無ければ理由つきで失敗し、ダウンロードしない。 # [LOGIC]"""
-        code = run_setup(json_output=True, pack=self._pack(tmp_path, None))
+        code = run_pack(json_output=True, pack=self._pack(tmp_path, None))
         assert code == 1
         failed = [e for e in self._events(capsys) if e["event"] == "asset_download_failed"]
         assert failed and "ありません" in failed[0]["payload"]["error"]
@@ -430,7 +431,7 @@ class TestInstallFromPack:
         """#55 AC-3: SHA256 が合わなければ失敗し、置き場に .part も最終のファイルも残らない。 # [LOGIC]"""
         model, dest_dir = fake_model
         broken = bytes([self.CONTENT[0] ^ 1]) + self.CONTENT[1:]
-        code = run_setup(json_output=True, pack=self._pack(tmp_path, broken))
+        code = run_pack(json_output=True, pack=self._pack(tmp_path, broken))
         assert code == 1
         assert not (dest_dir / model.file).exists()
         assert not (dest_dir / (model.file + ".part")).exists()
@@ -442,14 +443,14 @@ class TestInstallFromPack:
         model, dest_dir = fake_model
         dest_dir.mkdir(parents=True)
         (dest_dir / model.file).write_bytes(self.CONTENT)
-        code = run_setup(json_output=True, pack=self._pack(tmp_path, None))
+        code = run_pack(json_output=True, pack=self._pack(tmp_path, None))
         assert code == 0
         assert "asset_download_started" not in [e["event"] for e in self._events(capsys)]
 
     def test_runlog_records_pack_and_outcome(self, tmp_path, fake_model, capsys):
         """#55 AC-9: どのフォルダの、どのファイルを、照合の結果どうなったかを RunLog に残す。 # [LOGIC]"""
         pack = self._pack(tmp_path, b"x")
-        run_setup(json_output=True, pack=pack)
+        run_pack(json_output=True, pack=pack)
         events = self._runlog_events()
         started = next(e for e in events if e["event"] == "setup_pack_started")
         assert started["payload"]["pack"] == str(pack.resolve()) or started["payload"]["pack"] == str(pack)
@@ -550,7 +551,7 @@ class TestMoveFromLegacyModelDir:
         (pack / "models").mkdir(parents=True)
         (pack / "models" / model.file).write_bytes(self.CONTENT)
 
-        assert run_setup(json_output=True, pack=pack) == 0
+        assert run_pack(json_output=True, pack=pack) == 0
 
         assert (dest_dir / model.file).read_bytes() == self.CONTENT
         assert not legacy.exists()

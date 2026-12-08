@@ -36,7 +36,7 @@ from doggies.services.plugin_store import PluginError
 def _fetch_models(models_dir: Path, models_from: Path | None) -> list[str]:
     """既定のモデルを ``models_dir`` に置き、置いたファイル名を返す。"""
     placed: list[str] = []
-    for key in shepherd_setup._resolve_model_keys():
+    for key in shepherd_setup.resolve_model_keys():
         model = MODELS[key]
         dest = models_dir / model.file
         if models_from is not None:
