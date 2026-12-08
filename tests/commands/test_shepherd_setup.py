@@ -456,3 +456,111 @@ class TestInstallFromPack:
         assert started["payload"]["files"][0]["exists"] is True
         failed = next(e for e in events if e["event"] == "setup_pack_asset_download_failed")
         assert "サイズ" in failed["payload"]["error"]
+
+
+class TestMoveFromLegacyModelDir:
+    """#68: 旧の置き場（whisper-cpp）のモデルを、照合してから ``~/.doggies/models`` へ移す。"""
+
+    CONTENT = b"fake-qwen3-asr-model-legacy"
+
+    @pytest.fixture
+    def env(self, tmp_path, monkeypatch):
+        import dataclasses as _dc
+        import hashlib
+
+        from doggies.models.transcription import MODELS
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        key = "qwen3-asr-0.6b"
+        model = _dc.replace(MODELS[key], size=len(self.CONTENT), sha256=hashlib.sha256(self.CONTENT).hexdigest())
+        monkeypatch.setitem(MODELS, key, model)
+        monkeypatch.setattr(shepherd_setup_mod, "_runtime_available", lambda _m: False)
+        download = Mock(side_effect=AssertionError("通信した"))
+        monkeypatch.setattr(shepherd_setup_mod, "_download_file", download)
+        legacy = tmp_path / ".local" / "share" / "whisper-cpp" / "models"
+        return model, legacy, tmp_path / ".doggies" / "models", download
+
+    def _runlog_events(self, kind: str) -> list[dict]:
+        runs = sorted((Path.home() / ".doggies" / "logs" / "shepherd").glob(f"*-{kind}*"))
+        assert runs, "RunLog が無い"
+        return [json.loads(line) for line in (runs[-1] / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    def test_model_dir_is_under_doggies_home(self, env):
+        """#68: 置き場は ``~/.doggies/models``。 # [LOGIC]"""
+        from doggies.models.transcription import legacy_model_dir, model_dir
+
+        assert model_dir() == Path.home() / ".doggies" / "models"
+        assert legacy_model_dir() == Path.home() / ".local" / "share" / "whisper-cpp" / "models"
+
+    def test_moves_without_network_and_removes_empty_dirs(self, env):
+        """#68 AC-1 / AC-2 / AC-5: 通信せずに移り、空の旧フォルダは消え、経過が RunLog に残る。 # [LOGIC][MUTATING]"""
+        model, legacy, dest_dir, download = env
+        legacy.mkdir(parents=True)
+        (legacy / model.file).write_bytes(self.CONTENT)
+
+        assert run_setup(json_output=True) == 0
+
+        assert (dest_dir / model.file).read_bytes() == self.CONTENT
+        assert not legacy.exists() and not legacy.parent.exists()
+        download.assert_not_called()
+        events = self._runlog_events("setup-model-move")
+        moved = next(e for e in events if e["event"] == "model_moved")
+        assert moved["payload"]["src"] == str(legacy / model.file)
+        assert moved["payload"]["dest"] == str(dest_dir / model.file)
+        removed = [e["payload"]["path"] for e in events if e["event"] == "model_move_removed_empty_dir"]
+        assert removed == [str(legacy), str(legacy.parent)]
+
+    def test_keeps_legacy_dir_with_other_files(self, env):
+        """#68 AC-2: 旧フォルダにほかのファイルがあれば残す。 # [LOGIC][MUTATING]"""
+        model, legacy, dest_dir, _ = env
+        legacy.mkdir(parents=True)
+        (legacy / model.file).write_bytes(self.CONTENT)
+        (legacy / "ggml-other.bin").write_bytes(b"x")
+
+        assert run_setup(json_output=True) == 0
+
+        assert (dest_dir / model.file).is_file()
+        assert (legacy / "ggml-other.bin").is_file()
+
+    def test_digest_mismatch_is_not_moved(self, env):
+        """#68 AC-3: SHA256 が合わなければ移さず、旧のファイルを残して取得へ進む。 # [LOGIC][MUTATING]"""
+        model, legacy, dest_dir, download = env
+        legacy.mkdir(parents=True)
+        broken = b"X" * len(self.CONTENT)
+        (legacy / model.file).write_bytes(broken)
+        download.side_effect = None
+
+        run_setup(json_output=True)
+
+        assert (legacy / model.file).read_bytes() == broken
+        download.assert_called_once_with(model.url, dest_dir / model.file, sha256=model.sha256)
+        events = self._runlog_events("setup-model-move")
+        skipped = next(e for e in events if e["event"] == "model_move_skipped")
+        assert skipped["payload"]["reason"] == "sha256_mismatch"
+        # 移さなかったあとの取り直しの結果も、同じ RunLog に残る
+        names = [e["event"] for e in events]
+        assert names.index("model_move_skipped") < names.index("asset_download_completed")
+        assert "setup_completed" in names
+
+    def test_pack_installs_into_doggies_models(self, env):
+        """#68 AC-4: 旧の置き場が無いとき、依存パックからは ``~/.doggies/models`` に写る。 # [LOGIC][MUTATING]"""
+        model, legacy, dest_dir, _ = env
+        pack = Path.home() / "pack"
+        (pack / "models").mkdir(parents=True)
+        (pack / "models" / model.file).write_bytes(self.CONTENT)
+
+        assert run_setup(json_output=True, pack=pack) == 0
+
+        assert (dest_dir / model.file).read_bytes() == self.CONTENT
+        assert not legacy.exists()
+
+    def test_no_runlog_without_legacy_models(self, env):
+        """旧の置き場が無いふつうの起動では、移すための RunLog を作らない。 # [LOGIC]"""
+        model, _, dest_dir, _ = env
+        dest_dir.mkdir(parents=True)
+        (dest_dir / model.file).write_bytes(self.CONTENT)
+
+        assert run_setup(json_output=True) == 0
+
+        assert not list((Path.home() / ".doggies" / "logs").glob("**/*-setup-model-move*"))
