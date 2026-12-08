@@ -352,7 +352,8 @@ def _read_events(path: Path) -> list[dict[str, Any]]:
 
 
 def _pack_plugin_rows(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """plugin ごとの結果。入れた（``installed`` / ``replaced``）と入れなかった（``refused``）を、出た順に。"""
+    """plugin ごとの結果。入れた（``installed`` / ``replaced``）、同じ中身が入っていて写さなかった（``unchanged``）、
+    入れなかった（``refused``）を、出た順に。"""
     plugins: list[dict[str, Any]] = []
     for record in events:
         payload = record.get("payload") or {}

@@ -126,6 +126,9 @@ def test_rerun_with_same_pack_does_not_copy_again(tmp_path: Path, home: Path) ->
     assert code == 0
     assert "asset_download_started" not in [e["event"] for e in events]
     assert marker.read_text(encoding="utf-8") == before
+    # 写さなかったことも RunLog に残す（doctor env が入れ直しの結果を出せるように）
+    [unchanged] = [e for e in _runlog_events() if e["event"] == "setup_pack_plugin_installed"]
+    assert (unchanged["payload"]["outcome"], unchanged["payload"]["version"]) == ("unchanged", "0.2.0")
 
 
 def test_newer_pack_replaces_the_plugin(tmp_path: Path, home: Path) -> None:
