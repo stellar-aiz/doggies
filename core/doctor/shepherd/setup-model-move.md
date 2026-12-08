@@ -5,9 +5,13 @@
 `doggies deps ensure --pack` は、取得の前に旧の置き場のモデルを照合してから移す。取り直しを避けるため。
 
 - RunLog の置き場:
-  - `shepherd setup` は、旧の置き場にモデルがあるときだけ `~/.doggies/logs/shepherd/<日時>-setup-model-move/` を作る。
-    `summary.json` に `legacy_dir`（旧）と `model_dir`（今）が出る。旧の置き場が無いふつうの起動では作らない。
-  - `deps ensure --pack` では、同じイベントが `<日時>-setup-pack/` の RunLog に出る。
+  - `shepherd setup` / `deps ensure --stt-models` は、旧の置き場にモデルがあるときだけ
+    `~/.doggies/logs/shepherd/<日時>-setup-model-move/` を作る。`summary.json` に `legacy_dir`（旧）と `model_dir`（今）が
+    出る。旧の置き場が無いふつうの起動では作らない。
+  - 同じ RunLog に、移したあとの取得の経過が `asset_queued` / `asset_download_started` /
+    `asset_download_completed` / `asset_download_failed`（`error` が理由）/ `setup_completed` で続く。
+    `summary.json` の `succeeded_assets` / `failed_assets` が結果で、失敗があると `failed_reasons` に `setup_failed`。
+  - `deps ensure --pack` では、同じ `model_move_*` が `<日時>-setup-pack/` の RunLog に、`setup_pack_*` の前に出る。
 - `model_moved` → 移した。`src`（旧）、`dest`（今）、`how`（`rename` は同じドライブの付け替え、`copy` は写してから旧を消した）。
 - `model_move_removed_empty_dir` → 移したあと空になった旧のフォルダを消した（`path`）。ほかのファイルが残る
   フォルダは消さないので、このイベントが出ない。

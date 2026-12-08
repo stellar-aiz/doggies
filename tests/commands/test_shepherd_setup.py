@@ -538,6 +538,10 @@ class TestMoveFromLegacyModelDir:
         events = self._runlog_events("setup-model-move")
         skipped = next(e for e in events if e["event"] == "model_move_skipped")
         assert skipped["payload"]["reason"] == "sha256_mismatch"
+        # 移さなかったあとの取り直しの結果も、同じ RunLog に残る
+        names = [e["event"] for e in events]
+        assert names.index("model_move_skipped") < names.index("asset_download_completed")
+        assert "setup_completed" in names
 
     def test_pack_installs_into_doggies_models(self, env):
         """#68 AC-4: 旧の置き場が無いとき、依存パックからは ``~/.doggies/models`` に写る。 # [LOGIC][MUTATING]"""

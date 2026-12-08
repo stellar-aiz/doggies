@@ -369,32 +369,49 @@ def run_setup(
     それだけを扱う（``doggies deps ensure --model``、#2993）。``pack`` を渡すと、文字起こしのモデルを
     ダウンロードせずにそのフォルダ（依存パック）から入れ、経過を RunLog に残す（``doggies deps ensure --pack``）。
     """
-    if pack is None:
-        if assets is None:
-            _move_legacy_models_with_runlog(_resolve_model_keys())
-        return _run_setup(_build_assets() if assets is None else assets, only=only, json_output=json_output)
-    # 利用者が場所を選ぶ操作なので、どのフォルダの、どのファイルを、照合した結果どうなったかを RunLog に残す。
-    # project に属さない操作なので置き場は home の下（``~/.doggies/logs/shepherd/<run_id>/``）。#55
+    if assets is not None:
+        return _run_setup(assets, only=only, json_output=json_output)
+    keys = _resolve_model_keys()
+    if pack is None and not _legacy_models_present(keys):
+        # desktop は起動のたびに流すので、移す物も依存パックも無いふつうの起動では RunLog を作らない。
+        return _run_setup(_build_assets(), only=only, json_output=json_output)
+    # 依存パックは利用者が場所を選ぶ操作、旧の置き場から移すのは利用者の知らない一度きりの操作なので、どちらも
+    # 移す・取得の経過を 1 つの RunLog に残す。project に属さない操作なので置き場は home の下
+    # （``~/.doggies/logs/shepherd/<run_id>/``）。#55 #68
     from doggies.services.runlog import RunLog
 
-    pack = Path(os.path.abspath(pack))
-    keys = _resolve_model_keys()
-    with RunLog(cwd=Path.home(), dog="shepherd", run_kind="setup-pack") as runlog:
-        runlog.event_sync(
-            "setup_pack_started",
-            stage="setup",
-            pack=str(pack),
-            pack_exists=pack.is_dir(),
-            files=[
-                {"key": key, "path": str(pack_model_path(pack, key)), "exists": pack_model_path(pack, key).is_file()}
-                for key in keys
-            ],
-        )
-        runlog.write_summary(pack=str(pack))
+    if pack is not None:
+        pack = Path(os.path.abspath(pack))
+    with RunLog(
+        cwd=Path.home(), dog="shepherd", run_kind="setup-model-move" if pack is None else "setup-pack"
+    ) as runlog:
+        if pack is None:
+            runlog.write_summary(legacy_dir=str(legacy_model_dir()), model_dir=str(model_dir()))
+        else:
+            runlog.event_sync(
+                "setup_pack_started",
+                stage="setup",
+                pack=str(pack),
+                pack_exists=pack.is_dir(),
+                files=[
+                    {
+                        "key": key,
+                        "path": str(pack_model_path(pack, key)),
+                        "exists": pack_model_path(pack, key).is_file(),
+                    }
+                    for key in keys
+                ],
+            )
+            runlog.write_summary(pack=str(pack))
         _move_legacy_models(keys, _runlog_recorder(runlog))
-        code = _run_setup([model_asset(key, pack) for key in keys], json_output=json_output, runlog=runlog)
+        if pack is None:
+            code = _run_setup(_build_assets(), only=only, json_output=json_output, runlog=runlog)
+        else:
+            code = _run_setup(
+                [model_asset(key, pack) for key in keys], json_output=json_output, runlog=runlog, from_pack=True
+            )
         if code:
-            runlog.mark_failed("setup_pack_failed")
+            runlog.mark_failed("setup_failed" if pack is None else "setup_pack_failed")
     return code
 
 
@@ -405,45 +422,36 @@ def _runlog_recorder(runlog: RunLog) -> Callable[..., None]:
     return record
 
 
-def _move_legacy_models_with_runlog(keys: list[str]) -> None:
-    """旧の置き場にモデルがあるときだけ、移す経過を RunLog に残す。
-
-    置き場は ``~/.doggies/logs/shepherd/<日時>-setup-model-move/``。
-
-    ``shepherd setup`` は desktop が起動のたびに流すので、旧の置き場が無い（ふつうの）起動では RunLog を作らない。
-    """
-    if not _legacy_models_present(keys):
-        return
-    from doggies.services.runlog import RunLog
-
-    with RunLog(cwd=Path.home(), dog="shepherd", run_kind="setup-model-move") as runlog:
-        runlog.write_summary(legacy_dir=str(legacy_model_dir()), model_dir=str(model_dir()))
-        _move_legacy_models(keys, _runlog_recorder(runlog))
-
-
 def _run_setup(
     assets: list[_Asset],
     *,
     json_output: bool,
     only: Callable[[str], bool] | None = None,
     runlog: RunLog | None = None,
+    from_pack: bool = False,
 ) -> int:
-    """アセットを順に揃え、進捗を JSONL（``--json``）と人間向け表示に流す。``runlog`` があれば同じ事実を残す。"""
+    """アセットを順に揃え、進捗を JSONL（``--json``）と人間向け表示に流す。``runlog`` があれば同じ事実を残す。
+
+    ``from_pack`` は取得元が依存パックか。RunLog のイベント名（依存パックだけ ``setup_pack_*``、ほかは envelope の
+    名前のまま）と表示の言い方を決める。
+    """
     if json_output:
         _configure_json_stdio_utf8()
 
     out = sys.stdout
     console = Console(file=sys.stderr, highlight=False) if json_output else Console(highlight=False)
 
+    prefix = "setup_pack_" if from_pack else ""
+
     def emit(event: SetupEvent) -> None:
         envelope = to_envelope(event)
         if runlog is not None:
             runlog.event_sync(
-                f"setup_pack_{envelope['event']}", stage="setup", level=envelope["level"], **envelope["payload"]
+                f"{prefix}{envelope['event']}", stage="setup", level=envelope["level"], **envelope["payload"]
             )
         if json_output:
             write_jsonl_line(out, envelope)
-        _echo(event, console, from_pack=runlog is not None)
+        _echo(event, console, from_pack=from_pack)
 
     if json_output:
         write_jsonl_line(out, stream_started_envelope())
