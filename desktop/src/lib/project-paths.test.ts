@@ -18,7 +18,7 @@ describe("splitProjectPaths", () => {
       "1_Communication",
       "2_Data",
       "3_Work",
-      "8_SubProjects",
+      "8_SubProject",
       "9_FinalOutput",
     ]
     for (const dir of dirs) {
@@ -28,10 +28,10 @@ describe("splitProjectPaths", () => {
 
   it("新しい標準フォルダ配下のパスを拾い、旧名 1_Meeting はリンクにしない（#3162）", () => {
     const text =
-      "1_Communication/Minutes/x.md と 3_Knowledge/index.md と 8_SubProjects/a/0_KeyContext/charter.md と 1_Meeting/Minutes/x.md"
+      "1_Communication/Minutes/x.md と 3_Knowledge/index.md と 8_SubProject/a/0_KeyContext/charter.md と 1_Meeting/Minutes/x.md"
     expect(paths(text)).toEqual([
       "1_Communication/Minutes/x.md",
-      "8_SubProjects/a/0_KeyContext/charter.md",
+      "8_SubProject/a/0_KeyContext/charter.md",
     ])
     expect(splitProjectPaths(text).at(-1)).toEqual({ text: " と 1_Meeting/Minutes/x.md" })
   })
