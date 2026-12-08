@@ -367,7 +367,8 @@ class TestStartSystapProcessModelResolution:
 
     async def test_model_arg_language_resolved(self):
         from doggies.models.settings import Settings
-        from doggies.models.whisper import MODELS, WhisperConfig, model_dir
+        from doggies.models.transcription import model_dir
+        from doggies.models.whisper import MODELS, WhisperConfig
         from doggies.services.systap import _start_systap_process
 
         cfg = Settings(whisper=WhisperConfig(model={"ja": "kotoba-v2", "en": "large-v3-turbo"}))

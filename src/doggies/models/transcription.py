@@ -20,6 +20,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
+from doggies import paths
+
 
 ModelFormat = Literal["ggml", "gguf"]
 
@@ -154,7 +156,16 @@ MODELS: dict[str, Model] = {
 
 
 def model_dir() -> Path:
-    """モデルのファイルの置き場。利用者の PC にすでにあるので、場所（名前の ``whisper-cpp`` を含む）は変えない。"""
+    """モデルのファイルの置き場 ``~/.doggies/models``（#68）。doggies が置く物は ``~/.doggies`` の下にそろえる。"""
+    return paths.models_dir()
+
+
+def legacy_model_dir() -> Path:
+    """#68 より前の置き場 ``~/.local/share/whisper-cpp/models``（whisper.cpp 時代の名前）。
+
+    読むのは、ここにあるモデルを :func:`model_dir` へ移す処理（``shepherd setup``）だけ。取り直しを避けるため、
+    照合してから移す。新しく置くことはない。
+    """
     return Path.home() / ".local" / "share" / "whisper-cpp" / "models"
 
 

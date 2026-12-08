@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from doggies import paths
-from doggies.models.transcription import MODELS, Model, model_dir, model_path_for_key
+from doggies.models.transcription import MODELS, Model, legacy_model_dir, model_path_for_key
 
 
 REPO_ROOT = paths.resolve_repo_root()
@@ -32,13 +32,13 @@ FALLBACK_MODEL = "large-v3-turbo"
 
 
 def whisper_bin_dir() -> Path:
-    """doggies が展開する whisper.cpp 実行ファイルの置き場（``model_dir`` と同じ親の下）。
+    """doggies が展開していた whisper.cpp 実行ファイルの置き場（旧のモデルの置き場と同じ親の下。#68 で動かさない）。
 
     macOS / Linux では whisper.cpp はパッケージマネージャ（brew）で入るため、ここは
     通常空のままで PATH 側が使われる。以前は Windows で ``doggies shepherd setup`` が公式リリース zip を
     ここへ展開していた（#1478）。文字起こしが whisper.cpp を使わなくなったので、いまは取らない。
     """
-    return model_dir().parent / "bin"
+    return legacy_model_dir().parent / "bin"
 
 
 @dataclass

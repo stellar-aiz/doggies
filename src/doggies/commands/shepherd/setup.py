@@ -42,7 +42,15 @@ from doggies.domain.shepherd.events import (
     SetupEvent,
 )
 from doggies.models import transcription
-from doggies.models.transcription import MODELS, Model, ModelState, Purpose, model_dir, model_state
+from doggies.models.transcription import (
+    MODELS,
+    Model,
+    ModelState,
+    Purpose,
+    legacy_model_dir,
+    model_dir,
+    model_state,
+)
 
 if TYPE_CHECKING:
     from doggies.services.runlog import RunLog
@@ -246,6 +254,64 @@ def _copy_from_pack(src: Path, dest: Path, model: Model) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as reader:
+        while chunk := reader.read(_COPY_CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _move_legacy_model(key: str, record: Callable[..., None]) -> None:
+    """旧の置き場（:func:`legacy_model_dir`）にあるモデル ``key`` を、照合してから今の置き場へ移す（#68）。
+
+    取り直し（約 645 MB）を避けるための一度きりの移動。今の置き場に準備済みのモデルがあれば何もしない。旧の
+    ファイルのサイズか SHA256 が合わなければ移さず、旧のファイルも消さない（この後の取得が今の置き場へ取り直す）。
+    同じドライブなら ``os.replace``、違えば ``.part`` に写して照合してから置き換え、旧のファイルを消す。移したら、
+    空になった旧のフォルダ（``models``、その親の ``whisper-cpp``）だけを消す。経過は ``record`` で残す。
+    """
+    model = MODELS[key]
+    src = legacy_model_dir() / model.file
+    dest = model_dir() / model.file
+    if not src.is_file() or model_state(model, dest) is ModelState.READY:
+        return
+    size = src.stat().st_size
+    if size != model.size:
+        record("model_move_skipped", level="warning", key=key, src=str(src), reason="size_mismatch", size=size)
+        return
+    if model.sha256 is not None and _file_sha256(src) != model.sha256:
+        record("model_move_skipped", level="warning", key=key, src=str(src), reason="sha256_mismatch")
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(src, dest)
+        how = "rename"
+    except OSError:
+        _copy_from_pack(src, dest, model)
+        src.unlink()
+        how = "copy"
+    record("model_moved", key=key, src=str(src), dest=str(dest), how=how)
+    for folder in (src.parent, src.parent.parent):
+        try:
+            folder.rmdir()  # 空のときだけ消える。中身があれば OSError で残す
+        except OSError:
+            break
+        record("model_move_removed_empty_dir", path=str(folder))
+
+
+def _move_legacy_models(keys: list[str], record: Callable[..., None]) -> None:
+    """:func:`_move_legacy_model` を各キーに。1 本の失敗は取得を止めない（取得が取り直す）。"""
+    for key in keys:
+        try:
+            _move_legacy_model(key, record)
+        except Exception as exc:  # noqa: BLE001  移せなくても取得へ進める
+            record("model_move_failed", level="error", key=key, error=str(exc))
+
+
+def _legacy_models_present(keys: list[str]) -> bool:
+    return any((legacy_model_dir() / MODELS[key].file).is_file() for key in keys)
+
+
 def _build_assets() -> list[_Asset]:
     assets: list[_Asset] = [model_asset(key) for key in _resolve_model_keys()]
     # 配布 sidecar は browser extra を同梱しない（#947）。runtime が
@@ -304,6 +370,8 @@ def run_setup(
     ダウンロードせずにそのフォルダ（依存パック）から入れ、経過を RunLog に残す（``doggies deps ensure --pack``）。
     """
     if pack is None:
+        if assets is None:
+            _move_legacy_models_with_runlog(_resolve_model_keys())
         return _run_setup(_build_assets() if assets is None else assets, only=only, json_output=json_output)
     # 利用者が場所を選ぶ操作なので、どのフォルダの、どのファイルを、照合した結果どうなったかを RunLog に残す。
     # project に属さない操作なので置き場は home の下（``~/.doggies/logs/shepherd/<run_id>/``）。#55
@@ -323,10 +391,34 @@ def run_setup(
             ],
         )
         runlog.write_summary(pack=str(pack))
+        _move_legacy_models(keys, _runlog_recorder(runlog))
         code = _run_setup([model_asset(key, pack) for key in keys], json_output=json_output, runlog=runlog)
         if code:
             runlog.mark_failed("setup_pack_failed")
     return code
+
+
+def _runlog_recorder(runlog: RunLog) -> Callable[..., None]:
+    def record(event: str, *, level: str = "info", **fields: object) -> None:
+        runlog.event_sync(event, stage="setup", level=level, **fields)
+
+    return record
+
+
+def _move_legacy_models_with_runlog(keys: list[str]) -> None:
+    """旧の置き場にモデルがあるときだけ、移す経過を RunLog に残す。
+
+    置き場は ``~/.doggies/logs/shepherd/<日時>-setup-model-move/``。
+
+    ``shepherd setup`` は desktop が起動のたびに流すので、旧の置き場が無い（ふつうの）起動では RunLog を作らない。
+    """
+    if not _legacy_models_present(keys):
+        return
+    from doggies.services.runlog import RunLog
+
+    with RunLog(cwd=Path.home(), dog="shepherd", run_kind="setup-model-move") as runlog:
+        runlog.write_summary(legacy_dir=str(legacy_model_dir()), model_dir=str(model_dir()))
+        _move_legacy_models(keys, _runlog_recorder(runlog))
 
 
 def _run_setup(

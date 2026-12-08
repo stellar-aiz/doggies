@@ -277,7 +277,8 @@ class TestStartWhisperProcessModelResolution:
         from unittest.mock import AsyncMock, patch
 
         from doggies.models.settings import Settings
-        from doggies.models.whisper import MODELS, WhisperConfig, model_dir
+        from doggies.models.transcription import model_dir
+        from doggies.models.whisper import MODELS, WhisperConfig
         from doggies.services import whisper as whisper_svc
 
         cfg = Settings(whisper=WhisperConfig(model={"ja": "kotoba-v2", "en": "large-v3-turbo"}))

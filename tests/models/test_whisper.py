@@ -296,10 +296,10 @@ class TestSystapBinaryPath:
 
 
 class TestWhisperBinDir:
-    def test_sits_next_to_the_model_dir(self):
-        """実行ファイルとモデルは同じ whisper-cpp の下に並べる（#1478）。 # [LOGIC]"""
-        from doggies.models.transcription import model_dir
+    def test_sits_next_to_the_legacy_model_dir(self):
+        """実行ファイルの置き場は旧の whisper-cpp の下のまま（#1478）。モデルを移しても動かさない（#68）。 # [LOGIC]"""
+        from doggies.models.transcription import legacy_model_dir
         from doggies.models.whisper import whisper_bin_dir
 
-        assert whisper_bin_dir().parent == model_dir().parent
+        assert whisper_bin_dir().parent == legacy_model_dir().parent
         assert whisper_bin_dir().name == "bin"

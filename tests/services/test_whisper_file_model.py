@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from doggies.models.settings import Settings
-from doggies.models.whisper import model_dir
+from doggies.models.transcription import model_dir
 from doggies.services import whisper
 
 

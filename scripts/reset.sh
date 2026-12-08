@@ -11,7 +11,7 @@
 #
 # 使い方（make 経由を推奨）:
 #   make reset                      # 全 provisioned state（確認あり）
-#   make reset WHAT=models          # GGML モデルだけ
+#   make reset WHAT=models          # 音声認識モデルだけ
 #   make reset WHAT="models chromium" # 複数指定
 #   make reset DRY=1               # 削除せず対象だけ表示
 #
@@ -23,7 +23,8 @@ DRY="${DRY:-}"
 WHAT="${WHAT:-all}"
 case " $WHAT " in *" all "*) WHAT="models chromium tool" ;; esac
 
-MODELS_DIR="$HOME/.local/share/whisper-cpp/models"
+# 音声認識モデルの置き場。旧の置き場（#68 より前）も、残っていれば消す。
+MODELS_DIRS=("$HOME/.doggies/models" "$HOME/.local/share/whisper-cpp/models")
 PLAYWRIGHT_DIR="$HOME/Library/Caches/ms-playwright"
 
 do_models=0 do_chromium=0 do_tool=0
@@ -41,9 +42,12 @@ human_size() { du -sh "$1" 2>/dev/null | cut -f1; }
 count=0
 echo "reset: 以下の doggies provisioned state を削除します（再取得は make install）。"
 echo
-if [ "$do_models" = 1 ] && [ -e "$MODELS_DIR" ]; then
-  count=$((count + 1))
-  echo "  [models]   $MODELS_DIR  ($(human_size "$MODELS_DIR"))  — doggies 固有（GGML / listen・systap whisper）"
+if [ "$do_models" = 1 ]; then
+  for dir in "${MODELS_DIRS[@]}"; do
+    [ -e "$dir" ] || continue
+    count=$((count + 1))
+    echo "  [models]   $dir  ($(human_size "$dir"))  — doggies 固有（音声認識モデル）"
+  done
 fi
 if [ "$do_chromium" = 1 ] && [ -e "$PLAYWRIGHT_DIR" ]; then
   count=$((count + 1))
@@ -73,8 +77,10 @@ case "$ans" in
 esac
 echo
 
-if [ "$do_models" = 1 ] && [ -e "$MODELS_DIR" ]; then
-  rm -rf "$MODELS_DIR" && echo "removed: $MODELS_DIR"
+if [ "$do_models" = 1 ]; then
+  for dir in "${MODELS_DIRS[@]}"; do
+    [ -e "$dir" ] && rm -rf "$dir" && echo "removed: $dir"
+  done
 fi
 if [ "$do_chromium" = 1 ] && [ -e "$PLAYWRIGHT_DIR" ]; then
   rm -rf "$PLAYWRIGHT_DIR" && echo "removed: $PLAYWRIGHT_DIR"

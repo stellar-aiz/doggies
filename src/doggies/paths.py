@@ -12,7 +12,8 @@ would otherwise form a cycle around :func:`resolve_repo_root`.
     から移した。旧の置き場を知るのは ``services/store_migration`` だけ）、``plugins/<name>/``（``doggies plugin add``
     の clone か ``--link`` のリンク〈POSIX は symlink、Windows はジャンクション〉。:func:`plugins_dir`）、
     ``connectors/<name>/``（#2495。:func:`connectors_dir`）、``connector-data/<name>/``（connector が自分で持つ
-    資格情報などの置き場。#3506。:func:`connector_data_dir`）。
+    資格情報などの置き場。#3506。:func:`connector_data_dir`）、``models/``（音声認識モデルのファイル。
+    :func:`models_dir`。#68 で旧 ``~/.local/share/whisper-cpp/models`` から移した）。
   - 檻へ渡す物: ``injections/{dog}/<部品名>/skills/<leaf>/``（その犬の檻へ ro で注入する skill。
     Claude Code の ``--plugin-dir`` の形のまま。:func:`injections_dir`）、``repos/``（承認した bind だけ rw。
     :func:`managed_repos_dir`）、``office/``（verb が申告した分だけ）。
@@ -48,6 +49,11 @@ def plugins_dir(home: Path | None = None) -> Path:
 def connectors_dir(home: Path | None = None) -> Path:
     """connector の本体の置き場 ``~/.doggies/connectors``（host だけ。どの檻にも開けない。#2495）。"""
     return doggies_home(home) / "connectors"
+
+
+def models_dir(home: Path | None = None) -> Path:
+    """音声認識モデルのファイルの置き場 ``~/.doggies/models``（host だけ。どの檻にも開けない。#68）。"""
+    return doggies_home(home) / "models"
 
 
 def connector_data_dir(name: str, home: Path | None = None) -> Path:
