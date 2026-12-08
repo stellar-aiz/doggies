@@ -10,7 +10,7 @@ desktop の「AI のセットアップ」や設定画面の「ファイルから
 - 読む口: `doggies doctor env` の「依存パック」の節（`--json` の `recent_pack`）。LLM を使わず、project も要らない。直近 1 件の
   run の `run_id`・`ok`（`summary.json` の `failed_assets` が空か）・`pack`・`pack_exists`・`missing_files`（パックに無かった
   モデルのファイル）・`succeeded_assets` / `failed_assets`・`failed_reasons`・`asset_errors[{asset, error}]`・
-  `plugins[{name, outcome, version, previous_version, detail_code, message}]` を出す。`outcome` は下の `installed` / `replaced`
+  `plugins[{name, outcome, version, previous_version, detail_code, message}]` を出す。`outcome` は下の `installed` / `replaced` / `unchanged`
   か、入れなかったときの `refused`。run が無ければ `checked: false`（未検査）で、成功と取り違えない。
   `summary.json` に `succeeded_assets` が無ければ途中で終わった（`ok: null`）。
 - 旧の置き場（`~/.local/share/whisper-cpp/models`）にモデルが残っていれば、同じ RunLog に `model_moved` /
@@ -32,7 +32,8 @@ desktop の「AI のセットアップ」や設定画面の「ファイルから
 - plugin のアセットは `plugin:<name>@<version>`（宣言の `version` が読めなければ `plugin:<name>`）の名前で、モデルと同じ
   `setup_pack_asset_*` の語彙に乗る。desktop はこの名前から入れた plugin の名前と版を出す。
   - `setup_pack_plugin_installed` → 置き場 `~/.doggies/plugins/<name>/`（`dest`）へ入れた。`outcome` は `installed`（新規）/
-    `replaced`（前に `pack` で入れた版を入れ替えた。前の版は `previous_version`）。`version`・`files`（写したファイル数）・
+    `replaced`（前に `pack` で入れた版を入れ替えた。前の版は `previous_version`）/ `unchanged`（同じ中身の `pack` が
+    既に入っていたので写さなかった。`files` は 0。desktop の結果の表示は「入れました」のまま）。`version`・`files`（写したファイル数）・
     `kind`（常に `pack`）・`path`（パックの中の plugin）。
   - `setup_pack_plugin_refused`（`level=error`）→ 入れなかった。置き場は変えていない（入れ替えの途中で落ちても前の版が残る）。
     `detail_code` が理由で、`errors[{key, message}]` と `phase` は `doggies plugin validate` と同じ形。
