@@ -37,6 +37,11 @@ const backendSync = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: backendSync.listen }))
 vi.mock("@/lib/app-log", () => ({ recordAppDiagnostic: vi.fn(), appendAppLog: backendSync.appLog }))
 vi.mock("@/lib/models", () => ({ invalidateModels: backendSync.invalidate }))
+// plugin の入れ替えの合図（#74）は lib/plugins が自分で listen する。ここでは LLM の接続先の listener だけを数える。
+vi.mock("@/lib/plugins", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/plugins")>()),
+  onPluginsChanged: vi.fn(async () => () => {}),
+}))
 
 vi.mock("@/hooks/useProjects", () => ({
   useProjects: vi.fn(),

@@ -5,6 +5,7 @@
 // 受け取った DoggiesEnvelope から進捗状態を組み立てる純粋な reducer だけを持つ。
 
 import { spawnDoggies, type DoggiesEnvelope, type SpawnDoggiesOptions } from './doggies'
+import { announcePluginsChanged } from './plugins'
 
 export interface RunSetupOptions extends Pick<SpawnDoggiesOptions, 'repoRoot' | 'onClose' | 'onError'> {
   onEvent: (envelope: DoggiesEnvelope) => void
@@ -23,9 +24,19 @@ export function runShepherdSetup(options: RunSetupOptions) {
 /**
  * 音声認識モデルを、ダウンロードせずに利用者が選んだフォルダ（依存パック）から入れる（#55）。
  * 照合・配置・RunLog は Core（`doggies deps ensure --pack`）が行い、JSONL は `shepherd setup` と同じ語彙で返る。
+ * パックの plugins/ から plugin も入りうるので、終わったら成否にかかわらず plugin の入れ替えを知らせる（#74。
+ * ほかのアセットが失敗しても plugin は入っていることがある）。設定画面と初回セットアップのどちらから走らせても同じ。
  */
 export function runSetupFromPack(pack: string, options: RunSetupOptions) {
-  return spawnDoggies({ ...options, args: ['deps', 'ensure', '--pack', pack, '--json'], secretCapabilities: [] })
+  return spawnDoggies({
+    ...options,
+    args: ['deps', 'ensure', '--pack', pack, '--json'],
+    secretCapabilities: [],
+    onClose: (exit) => {
+      options.onClose?.(exit)
+      void announcePluginsChanged()
+    },
+  })
 }
 
 /** 依存パックから入れる plugin のアセット名（`plugin:<name>@<version>`、版が読めなければ `plugin:<name>`。#59）。 */

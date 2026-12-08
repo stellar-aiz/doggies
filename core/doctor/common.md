@@ -12,7 +12,7 @@
 - [backend・認証の解決・llm_backend_resolved / claude_auth_relay / codex_auth_preflight](shared/backend.md)
 - [設定・保存形式・schema_version / org_name_set](shared/settings.md)
 - [版・plugin・道具・bind・env_snapshot / tool_refused](shared/build.md)
-- [依存パックから入れたモデルと plugin・setup_pack_started / setup_pack_asset_download_failed / setup_pack_plugin_refused](shared/deps-pack.md)
+- [依存パックから入れたモデルと plugin・setup_pack_started / setup_pack_asset_download_failed / setup_pack_plugin_refused・おすすめ操作に出ない（[plugins]）](shared/deps-pack.md)
 - [Claude 一斉ログアウト・invalid_grant](shared/claude-login.md)
 - [Codex API キー・codex_auth_resolved](shared/codex-key.md)
 - [外部通知部品・connector_call / notification_delivery](shared/connector.md)

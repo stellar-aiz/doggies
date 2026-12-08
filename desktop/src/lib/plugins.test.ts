@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getPluginActions, getPluginSuggestions, parsePluginActions, parsePluginSuggestions, __testing } from './plugins'
+import {
+  announcePluginsChanged, getPluginActions, getPluginSuggestions, onPluginsChanged, parsePluginActions, parsePluginSuggestions, __testing,
+} from './plugins'
 import * as doggies from './doggies'
 import type { DoggiesEnvelope } from './doggies'
+
+const tauri = vi.hoisted(() => ({ emit: vi.fn(), listen: vi.fn(), appLog: vi.fn() }))
+vi.mock('@tauri-apps/api/event', () => ({ emit: tauri.emit, listen: tauri.listen }))
+vi.mock('./app-log', () => ({ appendAppLog: tauri.appLog }))
 
 const listed = (plugins: unknown[]): DoggiesEnvelope => ({
   event: 'plugins_listed',
@@ -211,3 +217,77 @@ describe('getPluginActions', () => {
   })
 })
 
+
+describe('plugin の入れ替えの合図（#74）', () => {
+  const plugin = (name: string) => ({ name, status: 'installed', dogs: [], suggestions: { husky: [{ name: 'f', title: 'F', cards: [{ title: 't', hint: '', prompt: `/${name}:t` }] }] } })
+  let lists: unknown[][]
+
+  beforeEach(() => {
+    __testing.resetPluginSuggestionsCache()
+    vi.restoreAllMocks()
+    tauri.emit.mockReset().mockResolvedValue(undefined)
+    tauri.listen.mockReset()
+    tauri.appLog.mockReset().mockResolvedValue(undefined)
+    lists = [[plugin('dd')], [plugin('dd'), plugin('acme')]]
+    vi.spyOn(doggies, 'spawnDoggies').mockImplementation(async (options) => {
+      options.onEvent(listed(lists.shift() ?? []))
+      return {} as never
+    })
+  })
+
+  const names = async () => (await getPluginSuggestions('/repo')).map((g) => g.plugin)
+
+  it('AC-1: announcePluginsChanged は一覧を捨てて全ウィンドウに送り、次の読み出しは plugin list を呼び直す', async () => {
+    expect(await names()).toEqual(['dd'])
+    await announcePluginsChanged()
+    expect(tauri.emit).toHaveBeenCalledWith('plugins-changed')
+    expect(await names()).toEqual(['dd', 'acme'])
+    expect(doggies.spawnDoggies).toHaveBeenCalledTimes(2)
+    expect(tauri.appLog).toHaveBeenCalledWith('[plugins] announced plugins changed')
+  })
+
+  it('AC-1: 合図を受けたら一覧を捨ててから呼び返す。actions も新しい一覧を読む', async () => {
+    let fire: () => void = () => {}
+    const unlisten = vi.fn()
+    tauri.listen.mockImplementation(async (name: string, handler: () => void) => {
+      expect(name).toBe('plugins-changed')
+      fire = handler
+      return unlisten
+    })
+    expect(await names()).toEqual(['dd'])
+    const seen: string[][] = []
+    const stop = await onPluginsChanged(() => { void names().then((n) => seen.push(n)) })
+    fire()
+    await vi.waitFor(() => expect(seen).toEqual([['dd', 'acme']]))
+    expect((await getPluginActions('/repo'))).toEqual([])
+    expect(doggies.spawnDoggies).toHaveBeenCalledTimes(2)
+    stop()
+    expect(unlisten).toHaveBeenCalled()
+  })
+
+  it('合図の前に走り出した読み出しの結果は、捨てた後のキャッシュに戻らない', async () => {
+    const pending: ((plugins: unknown[]) => void)[] = []
+    vi.mocked(doggies.spawnDoggies).mockImplementation(async (options) => {
+      pending.push((plugins) => options.onEvent(listed(plugins)))
+      return {} as never
+    })
+    const stale = getPluginSuggestions('/repo')
+    await announcePluginsChanged()
+    const fresh = getPluginSuggestions('/repo')
+    await vi.waitFor(() => expect(pending).toHaveLength(2))
+    pending[0]([plugin('dd')])
+    pending[1]([plugin('dd'), plugin('acme')])
+    expect((await stale).map((g) => g.plugin)).toEqual(['dd'])
+    expect((await fresh).map((g) => g.plugin)).toEqual(['dd', 'acme'])
+    expect((await getPluginSuggestions('/repo')).map((g) => g.plugin)).toEqual(['dd', 'acme'])
+    expect(doggies.spawnDoggies).toHaveBeenCalledTimes(2)
+  })
+
+  it('送れなくても投げず、失敗を applog に残す。このウィンドウの一覧は捨ててある', async () => {
+    expect(await names()).toEqual(['dd'])
+    tauri.emit.mockRejectedValue(new Error('no ipc'))
+    await expect(announcePluginsChanged()).resolves.toBeUndefined()
+    expect(tauri.appLog).toHaveBeenCalledWith('[plugins] announce plugins changed failed detail=no ipc')
+    expect(await names()).toEqual(['dd', 'acme'])
+  })
+})
