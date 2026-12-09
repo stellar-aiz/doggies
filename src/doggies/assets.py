@@ -117,7 +117,7 @@ SKILLS_DIR = CORE_DIR / "skills"
 SCHEMA_DIR = CORE_DIR / "schema"
 # 診断の手引き（持ち主別の節と共有の索引、#3725）。stage ではないので ``dogs/`` の外に置く。
 DOCTOR_DIR = CORE_DIR / "doctor"
-# 同梱の型の定義（Object の型ごとの表示名と Property、Issue #89）。読むのは ``domain/common/ontology.py``。
+# 同梱の型の定義（Object の型ごとの表示名と Property、Issue #89）。読むのは ``domain/common/object_types.py``。
 OBJECT_TYPES_PATH = CORE_DIR / "object_types.yaml"
 
 

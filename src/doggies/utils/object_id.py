@@ -12,7 +12,7 @@
 - 型の名前のほかに意味を読み取らない。時刻も読み出さない
 
 発行は機械だけが行い、LLM には発行させない。ID の前の部分が知っている型かどうかは型の定義
-（``domain/common/ontology.py`` の ``ObjectTypes.type_for_id``）が決める。ここは字の形しか知らない。
+（``domain/common/object_types.py`` の ``ObjectTypes.type_for_id``）が決める。ここは字の形しか知らない。
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ import time
 
 ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 BODY_CHARS = 26
-#: ID の前の部分（型の名前）の字の形。型の定義の型の名前（``domain/common/ontology.py``）も同じ規則で検査する。
+#: ID の前の部分（型の名前）の字の形。型の定義の型の名前（``domain/common/object_types.py``）も同じ規則で検査する。
 PREFIX_PATTERN = r"[a-z]{1,20}"
 _PREFIX = re.compile(PREFIX_PATTERN)
 _ID = re.compile(rf"({PREFIX_PATTERN})_([0-7][{ALPHABET}]{{{BODY_CHARS - 1}}})")

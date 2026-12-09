@@ -5,7 +5,7 @@ import uuid
 
 import pytest
 
-from doggies.domain.common.ontology import bundled_object_types
+from doggies.domain.common.object_types import bundled_object_types
 from doggies.utils.object_id import ALPHABET, new_id, prefix_of
 
 
