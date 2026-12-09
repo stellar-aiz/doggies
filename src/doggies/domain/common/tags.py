@@ -29,7 +29,7 @@ from doggies.domain.common.ontology import (
     key_location,
     load_mapping,
 )
-from doggies.utils.object_id import prefix_of
+from doggies.utils.object_id import PREFIX_PATTERN, prefix_of
 
 __all__ = [
     "ONTOLOGY_FILE",
@@ -61,7 +61,7 @@ _FM_LINE = re.compile(
 #: JSON の 1 行のまま残すと、YAML の読み手が改行と見なすか読めない文字。``\uXXXX`` に書き換える。
 _YAML_UNSAFE = re.compile(r"[\x7f-\x9f\u2028\u2029\ud800-\udfff\ufeff\ufffe\uffff]")
 _OBJECT_LINE = "  - "
-_TYPE_LINE = re.compile(r"([a-z]{1,20}):(?: \[\])?")
+_TYPE_LINE = re.compile(rf"({PREFIX_PATTERN}):(?: \[\])?")
 
 
 @dataclass(frozen=True)
