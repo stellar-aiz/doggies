@@ -1,4 +1,5 @@
-"""作業フォルダの規則: 版の列挙、最初のファイル（納品済みの判定）、作業フォルダの判定、``TAG.md`` の読み取り（#3699）。
+"""作業フォルダの規則: 版の列挙、最初のファイル（納品済みの判定）、続きの土台の版、作業フォルダの判定、
+``TAG.md`` の読み取り（#3699）。
 
 ``work find``・``work start`` と、Doberman の整備（目次・振り分け・タグの補完）が同じこの規則を使う。
 リンク（reparse point）は辿らない。
@@ -82,6 +83,27 @@ def first_file(root: Path, parent: str, skipped: Skipped | None) -> Entry | None
             else:
                 return path, info
     return None
+
+
+def delivered(root: Path, version: str) -> bool:
+    """版の ``outputs/`` にファイルがある（納品済み）。``outputs/`` が無い・フォルダでない版（旧来の置き場・作りかけ）は
+    納品していない。"""
+    try:
+        return first_file(root, f"{version}/outputs", None) is not None
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def seed(project: Path, folder: str | None) -> str | None:
+    """続きの土台の版（project 相対）。作業フォルダの、``outputs/`` にファイルがある最も新しい版。無ければ ``None``。
+
+    ``work start`` と ``work find`` が同じこの選び方を使う（#81）。旧来の置き場（``outputs/`` が無く版の直下に
+    成果物がある版）は土台にしない。
+    """
+    if folder is None:
+        return None
+    root = project / folder
+    return next((f"{folder}/{v}" for v in reversed(versions(root, None)) if delivered(root, v)), None)
 
 
 def is_work_folder(folder: Path) -> bool:

@@ -839,21 +839,22 @@ def work_group() -> None:
 def work_find_cmd(kind: str, query: str) -> None:
     """現在の案件で作業名・ルーチン名・言葉に合う候補を JSON で返す。
 
-    作業名・ルーチン名では、候補から選んだ前の作業（``previous``）と、選べないか（``needs_confirmation``）も返す。
-    選び方は ``work start`` と同じ（#3679）。
+    作業名・ルーチン名では、候補から選んだ前の作業（``previous``）と、選べないか（``needs_confirmation``）、
+    前の作業の続きの土台の版（``seed``）も返す。選び方は ``work start`` と同じ（#3679・#81）。
     """
     import json
 
     from doggies.commands.work.find import find_work_candidates, previous_work
+    from doggies.commands.work.folders import seed
 
     try:
         candidates = find_work_candidates(Path.cwd(), kind, query)
+        payload: dict[str, object] = {"candidates": candidates}
+        if kind != "text":
+            previous, ambiguous = previous_work(kind, candidates)
+            payload |= {"previous": previous, "needs_confirmation": ambiguous, "seed": seed(Path.cwd(), previous)}
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
-    payload: dict[str, object] = {"candidates": candidates}
-    if kind != "text":
-        previous, ambiguous = previous_work(kind, candidates)
-        payload |= {"previous": previous, "needs_confirmation": ambiguous}
     click.echo(json.dumps(payload, ensure_ascii=False))
 
 
