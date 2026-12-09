@@ -202,9 +202,13 @@ def write_version(
     findings: str = FINDINGS_OK,
     name: str = "v1",
 ) -> Path:
-    version = tmp_path / "3_Work" / "20261021_1000_調査" / name
+    return fill_version(tmp_path / "3_Work" / "20261021_1000_調査" / name, plan, sources, claims, findings)
+
+
+def fill_version(version: Path, plan: str, sources: list[dict], claims: list[dict], findings: str) -> Path:
+    """版に計画・台帳・報告書を書く（``work start`` が作った空の ``outputs/`` があってもよい）。"""
     outputs = version / SPEC.OUTPUTS_DIR
-    outputs.mkdir(parents=True)
+    outputs.mkdir(parents=True, exist_ok=True)
     (version / SPEC.PLAN_FILE).write_text(plan, encoding="utf-8")
     for file, columns, rows in (
         (SPEC.SOURCES_FILE, SPEC.SOURCE_COLUMNS, sources),
@@ -572,10 +576,9 @@ def test_unknown_plan_keys_and_missing_required_paths_are_format_errors(project:
 
 
 def test_init_writes_headers_from_the_shared_definition(tmp_path: Path) -> None:
-    version = tmp_path / "3_Work" / "20261021_1000_調査" / "v1"
-    r = run_init("--version-dir", str(version))
+    v1 = tmp_path / "3_Work" / "20261021_1000_調査" / "v1"
+    r = run_init("--version-dir", str(v1))
     assert r.returncode == 0, r.stderr
-    v1 = version
     with open(v1 / "outputs" / "sources.csv", encoding="utf-8", newline="") as fp:
         assert tuple(next(csv.reader(fp))) == SPEC.SOURCE_COLUMNS
     with open(v1 / "outputs" / "claims.csv", encoding="utf-8", newline="") as fp:
@@ -626,19 +629,7 @@ def version_of(project: Path, decided: dict) -> Path:
 
 def research(version: Path, questions: list[str], sources: list[dict], claims: list[dict]) -> None:
     """版に計画と台帳・報告書を書く（調査を終えて納品した状態）。"""
-    plan = plan_toml([{"id": q} for q in questions])
-    outputs = version / SPEC.OUTPUTS_DIR
-    outputs.mkdir(parents=True, exist_ok=True)
-    (version / SPEC.PLAN_FILE).write_text(plan, encoding="utf-8")
-    for file, columns, rows in (
-        (SPEC.SOURCES_FILE, SPEC.SOURCE_COLUMNS, sources),
-        (SPEC.CLAIMS_FILE, SPEC.CLAIM_COLUMNS, claims),
-    ):
-        with open(outputs / file, "w", encoding="utf-8", newline="") as fp:
-            w = csv.DictWriter(fp, fieldnames=list(columns))
-            w.writeheader()
-            w.writerows(rows)
-    (outputs / SPEC.FINDINGS_FILE).write_text(FINDINGS_OK, encoding="utf-8")
+    fill_version(version, plan_toml([{"id": q} for q in questions]), sources, claims, FINDINGS_OK)
     (version / "check-result.json").write_text("{}", encoding="utf-8")
 
 
