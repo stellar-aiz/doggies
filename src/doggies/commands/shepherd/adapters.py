@@ -32,7 +32,7 @@ from doggies.commands.shepherd.bot_name import host_display_name
 from doggies.commands.shepherd.pcm_capture import peak_level
 from doggies.commands.shepherd.stop_log import timed_close
 from doggies.services.project_memory import discovery
-from doggies.commands.shepherd.prompt_context import read_charter_context, recent_minutes_titles
+from doggies.commands.shepherd.prompt_context import existing_topics, read_charter_context, recent_minutes_titles
 from doggies.domain.common.ports import TurnResult
 from doggies.domain.shepherd.events import ShepherdEvent
 from doggies.domain.shepherd.ports import AudioCapture, AudioSource
@@ -394,10 +394,16 @@ class _CliAgentGateway:
         前に ``_run_oneshot_stage`` 内で行う）。metrics は backend session 累積のため、repair
         込みの総コストが 1 stage 分として記録される。
         """
+        topics, topics_report = existing_topics(self._cwd)
+        runlog = current_runlog()
+        if runlog is not None:
+            # 依頼に入れた既存の話題の件数と、目次ごとの読めたか（値は残さない。Issue #92）。
+            runlog.event_sync("post_meeting_existing_topics", stage="post_meeting", **topics_report)
         prompt = post_meeting_minutes_prompt(
             full_transcript,
             read_charter_context(self._cwd),
             recent_minutes_titles(self._cwd),
+            topics,
         )
         result = await self._run_oneshot_stage(
             lambda: build_post_meeting_backend(self._cwd, backend_name=self._backend_name),

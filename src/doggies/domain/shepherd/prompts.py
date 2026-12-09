@@ -15,6 +15,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from importlib import resources
 
+from doggies.domain.shepherd.minutes import minutes_type
+
 
 def _load(name: str) -> str:
     """``_prompts/{name}`` を読み、末尾改行を剥がして返す。"""
@@ -44,12 +46,22 @@ def pre_meeting_repair_prompt(invalid_response: str) -> str:
 
 _CHARTER_ABSENT_MARKER = "(背景資料なし — トランスクリプトのみで作成)"
 _MINUTES_ABSENT_MARKER = "(既存議事録なし — スキルのデフォルト規則で命名する)"
+_TOPICS_ABSENT_MARKER = "(既存の話題なし — 新しい名前を付ける)"
+
+
+def _topic_limits() -> dict[str, int | None]:
+    """話題の件数と字数の上限（共有の宣言の値。Issue #92）。"""
+    topics = minutes_type().field("topics")
+    if topics is None:
+        raise ValueError("共有の札の宣言の議事録の型に topics がありません")
+    return {"topics_max": topics.max_items, "topics_max_chars": topics.max_chars}
 
 
 def post_meeting_minutes_prompt(
     full_transcript: str,
     charter_context: str = "",
     existing_minutes_filenames: Sequence[str] = (),
+    existing_topics: Sequence[str] = (),
 ) -> str:
     """会議終了後に議事録 Markdown を生成させるプロンプト（minutes ステージ）。
 
@@ -62,6 +74,9 @@ def post_meeting_minutes_prompt(
     ファイル名（日付降順）。agent が自発的にディレクトリを列挙しないため（#1383 の実測: minutes
     turn の tool 呼び出しは skill 読み込みのみ）、命名規則の手本を host が決定論的に注入する。
 
+    ``existing_topics`` は host が議事録・作業・データの目次から集めた、案件ですでに使われている話題（Issue #92）。
+    当たる話題は同じ名前で返させ、目次の話題の名前をそろえる。件数と字数の上限は共有の宣言から埋める。
+
     agent は議事録 Markdown 全文を**応答本文として返す**（ファイルには書かない）。保存先の
     解決と書き込みは呼び出し側（``session._write_minutes_md``）が決定論的に行うため、応答は
     Slack 装飾を含まないクリーンな Markdown でなければならない（#805）。
@@ -71,6 +86,8 @@ def post_meeting_minutes_prompt(
         full_transcript=full_transcript,
         charter_context=charter_context or _CHARTER_ABSENT_MARKER,
         existing_minutes=listed or _MINUTES_ABSENT_MARKER,
+        existing_topics="\n".join(f"- {topic}" for topic in existing_topics) or _TOPICS_ABSENT_MARKER,
+        **_topic_limits(),
     )
 
 
@@ -91,4 +108,4 @@ def post_meeting_minutes_repair_prompt() -> str:
     transcript も meeting-minutes skill の文脈も session に残っている（再送しない）。#1218 の
     実障害（thinking のみで応答本文ゼロ）を「応答本文として出力し切る」ことだけ強制して回収する。
     """
-    return _load("post-meeting/repair.md")
+    return _load("post-meeting/repair.md").format(**_topic_limits())

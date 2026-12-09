@@ -2,7 +2,8 @@
 
 ``.doggies/sessions/{session_ts}/manifest.json`` は「この録音は何か」を残す置き場で、目的ごとに
 ファイルを足す代わりに節を足す。節は会議の言語（``language``）、音源ごとの収音の状態（``sources``）、
-会議の種別（``source_type``。#3202）。
+会議の種別（``source_type``。#3202）、議事録の ID（``minutes_id``。Issue #92）。議事録の先頭の札には
+言語・種別・セッション番号を書かないので、議事録からこれらを引くときは ``minutes_id`` で session を探す。
 
 manifest ができる前の録音は、節ごとの旧ファイルを持つ（``LEGACY_FILES``）。:func:`read_section` は
 manifest に節が無ければ旧ファイルを読む。旧ファイルは書き換えない（#3100）。
@@ -58,8 +59,22 @@ def record_language(session_dir: Path, language: str) -> None:
 
 
 def record_source_type(session_dir: Path, source_type: str) -> None:
-    """会議の種別（``types.SOURCE_*``）を残す。議事録の frontmatter の ``source_type`` になる（#3202）。"""
+    """会議の種別（``types.SOURCE_*``）を残す（#3202）。議事録には書かない（Issue #92）。"""
     update(session_dir, source_type=source_type)
+
+
+def record_minutes_id(session_dir: Path, minutes_id: str) -> str | None:
+    """この会議の議事録の ID を残す（Issue #92）。残せなかった理由を返す（残せたら ``None``）。
+
+    議事録と session の対応はここだけに持つ。manifest が読めない形で壊れていたら上書きしない（``unreadable``）。
+    ほかの節（言語・音源の記録）を消さないため。書き込みの ``OSError`` はそのまま上げる。
+    """
+    data, reason = _load(session_dir)
+    if reason == "unreadable":
+        return "unreadable"
+    if data.get("minutes_id") != minutes_id:
+        write_json_atomic(session_dir / MANIFEST_NAME, {**data, "schema": _SCHEMA, "minutes_id": minutes_id})
+    return None
 
 
 def session_language(session_dir: Path) -> tuple[str, str | None]:

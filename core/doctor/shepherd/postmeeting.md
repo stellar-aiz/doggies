@@ -126,18 +126,33 @@ RunLog・desktop の applog・git から決まった計算で出した値）。�
   止まった段階。`awake_clock_s`（スリープを除く時計の読み）と `clock` は、`listen_teardown_started` の同じ項目との差で、
   停止確定から会議後処理の最初の段階までの区間（worker の片付けと録音の確定を含む）のスリープを出すためのもの（#2986）。
   集計の「停止の確定のあと」がこの区間と片付け（`listen_teardown_done`）を、実時間・スリープを除く・スリープに分けて出す。run の `status`・`failed_reasons`・`post_meeting_aborted`・`post_meeting_no_input` と合わせて結末を書く。
-- `post_meeting_minutes_frontmatter{keys, empty, fields_block, field_errors, dropped_items, ignored_keys, agent_frontmatter_stripped, duration_reason, language_source}`
-  （#3202）: 新しく作った議事録の先頭に付けた共通項目（frontmatter）。値（人名・議題）は残さない。`keys` は書いた 8 つの
-  キー、`empty` は空（null か `[]`）になったキーの名前。`fields_block` は LLM が `<!-- MINUTES:FIELDS -->` の後ろに返した
-  参加者・議題の JSON の結末で、`ok` / `missing`（区切りが無い）/ `invalid_json` / `not_object`（level warn。どれも議事録は
-  保存し、参加者・議題は空の一覧）。`field_errors` はキーごとの問題（`missing_key` / `not_list`）、`dropped_items` は
-  キーごとに捨てた要素の数（文字列でない・空・200 字超・重複・100 件超）、`ignored_keys` は知らないキーの名前。
-  `agent_frontmatter_stripped: true` は LLM が本文の先頭に書いた frontmatter を取り除いた。`duration_reason` は所要時間が空の
-  理由で、`no_sources`（manifest に音源の記録が無い。取り込み・古い録音）/ `no_end`（終了時刻が無い。join の会議は
-  録音が不完全・失敗したとき（`audio_capture_finished{source=join}` の `ended_at_omitted` で理由を読む）と、#3237 より前の
-  録音（開始時刻しか残していない））/ `negative`。`language_source` は `manifest` か `default`（`session_language` を参照）。
-  `source_type` が空なら、session の manifest に種別の記録が無い（#3202 より前の録音）。「議事録の参加者・議題が空」という
-  申告はまずここを見る。
+- `post_meeting_minutes_frontmatter{keys, empty, rejected, id_source, id_issued_reason, id_recorded, id_unrecorded_reason, fields_block, field_errors, dropped_items, ignored_keys, agent_frontmatter_stripped}`
+  （#3202、Issue #92）: 新しく作った議事録の先頭に付けた札（frontmatter）。値（人名・話題・ID）は残さない。`keys` は書いた
+  項目の名前で、共有の宣言（`core/tags/generic.md` の `minutes`）の順の `id`・`title`・`date`・`participants`・`topics`。
+  `empty` は空（`''` か `[]`）になった項目の名前。`rejected` は宣言の検査に通らず空にした項目と理由の名前
+  （`too_many`＝話題 6 つ以上・参加者 101 人以上、`too_long`＝話題 51 字以上・参加者 101 字以上・題名 201 字以上、ほか
+  `domain/common/tags.py` の `check_values` の理由。level warn。議事録は保存する）。`date` が空なのは会議の時刻（session 番号）が
+  読めなかったとき。`id_source` は `existing_file`（保存先にあった議事録の ID を引き継いだ＝作り直し）か `issued`（発行した）。
+  `id_issued_reason` は `no_file`（保存先に議事録が無い。初回・題名が変わった・月別のフォルダへ移した後の作り直し）/
+  `no_id`（保存先の議事録に ID が無い・読めない。旧い 8 項目の札など）/ `bad_id`（議事録の ID の形でない）。
+  `id_recorded` は session の記録（`.doggies/sessions/{session}/manifest.json` の `minutes_id`）に ID を残せたか。`false` なら
+  `id_unrecorded_reason` が `unreadable`（manifest が壊れていて上書きしなかった）か書き込みの例外名（level warn）。
+  このとき議事録から会議（session）を引けない。`fields_block` は LLM が `<!-- MINUTES:FIELDS -->` の後ろに返した
+  参加者・話題の JSON の結末で、`ok` / `missing`（区切りが無い）/ `invalid_json` / `not_object`（level warn。どれも議事録は
+  保存し、参加者・話題は空の一覧）。`field_errors` はキーごとの問題（`missing_key` / `not_list`。その項目は空。
+  文字列でない要素は `rejected` に `not_text` で出る）、`dropped_items` はキーごとに捨てた要素（空・重複）の数、`ignored_keys` は知らない
+  キーの名前（以前の `agenda` を返したらここに出る）。`agent_frontmatter_stripped: true` は LLM が本文の先頭に書いた
+  frontmatter を取り除いた。所要時間・取り込み方・言語・セッション番号は Issue #92 から議事録に書かない（manifest にある）。
+  Issue #92 より前の run のこの記録は `keys` が 8 つ（`started_at`・`agenda` など）で、`duration_reason`（所要時間が空の理由。
+  `no_sources`＝manifest に音源の記録が無い / `no_end`＝終了時刻が無い / `negative`）と `language_source`（`manifest` か
+  `default`）を持つ。
+  「議事録の参加者・話題が空」という申告はまずここを見る。
+- `post_meeting_existing_topics{count, truncated, sources}`（Issue #92）: 議事録の依頼に入れた「案件ですでに使われている話題」。
+  議事録・作業・データの目次（`.doggies/index/{minutes,work,data}/ALL_INDEX.md`）の行の `話題: a、b` の列から集める。
+  `count` は依頼に入れた件数（上限 100。目次の並びの先頭から）、`truncated: true` は上限に達して集めるのを止めた（後の目次は
+  `sources` に載らない）。`sources` は目次ごとに `read` /
+  `absent`（目次が無い。他の犬が目次をまだ作っていない）/ `linked`（リンクなので読まなかった）/ `unreadable`。値（話題の名前）は
+  残さない。「既存の話題と違う名前が付いた」という申告は、まず `count` が 0 でないか、`sources` が `read` かを見る。
 - `post_meeting_minutes_saved`（`path` は project 相対）: 議事録の保存先。利用者が「作られない」と言うのにこれがあれば、
   見ている場所が違う。confined の子で議事録を作った run では、この記録は子の RunLog（`run_kind: post-meeting-minutes`）に残る。
 - `post_meeting_minutes_child`（親の run）: 議事録の子の RunLog の `child_run_id` と子の `exit_code`（子の起動自体が例外なら `null`）。

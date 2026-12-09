@@ -611,8 +611,9 @@ class TestSlackSkipReasonVocabulary:
 
 
 class TestMinutesFrontmatterVocabulary:
-    """#3202: 議事録の共通 frontmatter の記録 ``post_meeting_minutes_frontmatter`` の項目と結末の語彙、
-    言語の理由 ``imported`` が doctor.md に載っている（語彙を足したら doctor も更新する）。"""
+    """#3202・Issue #92: 議事録の札の記録 ``post_meeting_minutes_frontmatter`` の項目と結末の語彙、既存の話題の記録
+    ``post_meeting_existing_topics``、訂正で ID を戻した記録 ``minutes_id_restored``、言語の理由 ``imported`` が
+    doctor.md に載っている（語彙を足したら doctor も更新する）。"""
 
     def test_event_and_outcomes_are_documented(self):
         from doggies.commands.shepherd.doctor_facts import _LANGUAGE_REASONS
@@ -631,8 +632,27 @@ class TestMinutesFrontmatterVocabulary:
             "`not_object`",
             "`missing_key`",
             "`not_list`",
+            "`not_text`",
             "`no_sources`",
             "`no_end`",
+            # Issue #92: 札の検査・ID の得方・既存の話題
+            "rejected",
+            "`too_many`",
+            "`too_long`",
+            "id_source",
+            "`existing_file`",
+            "`issued`",
+            "id_issued_reason",
+            "`no_file`",
+            "`no_id`",
+            "`bad_id`",
+            "id_recorded",
+            "id_unrecorded_reason",
+            "`unreadable`",
+            "post_meeting_existing_topics",
+            "`absent`",
+            "`linked`",
+            "minutes_id_restored",
             *(f"`{reason}`" for reason in _LANGUAGE_REASONS),
         )
         for needle in needles:

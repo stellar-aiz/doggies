@@ -501,9 +501,10 @@ def _write_minutes_md(markdown: str, cwd: Path, session_ts: str, fields: Minutes
     ``markdown`` が空 / 非文字列 / H1 を持たない（議事録の体裁を成していない）場合は書き込まず
     ``None`` を返す。書き込み自体の I/O 失敗は呼び出し側が soft-fail で握る。
 
-    本文の前に共通の frontmatter（``minutes.build_frontmatter``）を付ける（#3202）。``fields`` は LLM が
-    返した参加者・議題で、無ければ空の一覧。agent が本文の先頭に frontmatter らしきブロックを書いていたら
-    取り除いてから付ける（二重にしない）。付けた項目と空になった項目の名前を RunLog に残す。
+    本文の前に札（``minutes.build_frontmatter``）を付ける（#3202、Issue #92）。``fields`` は LLM が
+    返した参加者・話題で、無ければ空の一覧。agent が本文の先頭に frontmatter らしきブロックを書いていたら
+    取り除いてから付ける（二重にしない）。保存先にすでに議事録があれば、その ID を引き継ぐ。付けた項目と
+    空になった項目の名前を RunLog に残す。
     """
     if not isinstance(markdown, str) or not markdown.strip():
         return None
@@ -517,7 +518,6 @@ def _write_minutes_md(markdown: str, cwd: Path, session_ts: str, fields: Minutes
     if match is None or slug is None:
         return None
     fields = fields or parse_minutes_fields(None)
-    frontmatter, report = build_frontmatter(match.group(1), cwd / SESSIONS_DIR / session_ts, session_ts, fields.values)
     # 想定外の session_ts でも議事録は必ず書けるよう、時刻が読めなければ日付だけに落とす。
     stamp = session_stamp(session_ts) or session_ts.split("-", 1)[0]
     minutes_dir = cwd / "1_Communication" / "Minutes"
@@ -526,11 +526,20 @@ def _write_minutes_md(markdown: str, cwd: Path, session_ts: str, fields: Minutes
     # ``YYYYMMDD_*.md`` で glob する。変更時はそれらと揃えること。同一 session の再実行は
     # session_ts が不変なので同じパスへ冪等に上書きし、同日の別会議は HHMM で分かれる（#1873）。
     path = (minutes_dir / f"{stamp}_{slug}.md").resolve()
+    try:
+        existing = path.read_text(encoding="utf-8") if path.is_file() else None
+    except (OSError, UnicodeDecodeError):
+        existing = ""  # 読めない既存は「ID が無い」扱い（新しい ID を発行する）
+    frontmatter, report = build_frontmatter(
+        match.group(1), cwd / SESSIONS_DIR / session_ts, session_ts, fields.values, existing
+    )
     path.write_text(frontmatter + markdown.rstrip("\n") + "\n", encoding="utf-8")
     _record_runlog(
         "post_meeting_minutes_frontmatter",
         stage="post_meeting",
-        level="info" if fields.block == "ok" and not fields.errors else "warn",
+        level="info"
+        if fields.block == "ok" and not fields.errors and not report["rejected"] and report["id_recorded"]
+        else "warn",
         **report,
         fields_block=fields.block,
         field_errors=fields.errors,

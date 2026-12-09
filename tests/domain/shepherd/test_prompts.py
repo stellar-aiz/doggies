@@ -11,6 +11,7 @@ from doggies.domain.shepherd import prompts as prompts_module
 from doggies.domain.shepherd.prompts import (
     chat_prompt,
     post_meeting_minutes_prompt,
+    post_meeting_minutes_repair_prompt,
     pre_meeting_prompt,
 )
 
@@ -189,6 +190,8 @@ _EXPECTED_POST_MEETING_BASE = (
     "(背景資料なし — トランスクリプトのみで作成)\n\n"
     "【既存議事録の H1 タイトル（日付降順・最大 10 件）】\n"
     "(既存議事録なし — スキルのデフォルト規則で命名する)\n\n"
+    "【案件ですでに使われている話題（議事録・作業・データの目次から）】\n"
+    "(既存の話題なし — 新しい名前を付ける)\n\n"
     "`meeting-minutes` スキルのフォーマット・ルールに厳密に従って"
     "議事録 Markdown を生成してください。\n\n"
     "議事録の H1 見出しは保存時にそのままファイル名へ転写されます。"
@@ -205,8 +208,10 @@ _EXPECTED_POST_MEETING_BASE = (
     "ラベルの表記は変えず、行を増やしたり減らしたりしない。**各欄は 100 文字以内**で書く。"
     "要約は議事録ファイルには含めない（区切りより前だけがファイルになる）。\n"
     "- 要約の後ろに、区切り行 `<!-- MINUTES:FIELDS -->` を単独行で出力し、続けて 1 行の JSON "
-    '`{"participants": ["…"], "agenda": ["…"]}` を出力すること。`participants` は会議の参加者の名前、'
-    "`agenda` は話し合った議題（短い名詞句）を、それぞれ文字列の配列で書く。"
+    '`{"participants": ["…"], "topics": ["…"]}` を出力すること。`participants` は会議の参加者の名前、'
+    "`topics` はこの会議で話し合った話題（短い名詞。**5 個まで、1 つ 50 字まで**）を、それぞれ文字列の配列で書く。"
+    "話題が上の「案件ですでに使われている話題」のどれかに当たるなら、その名前を一字も変えずにそのまま使い、"
+    "当たらないときだけ新しい名前を付ける。上限を超えた話題は保存されない（空になる）。"
     "トランスクリプトから特定できないものは推測で埋めず空の配列 `[]` にする。"
     "この JSON は議事録ファイルには含めない（保存時に機械が議事録の先頭へ共通の項目として付ける）。"
     "議事録本文の先頭に `---` で囲んだ項目（frontmatter）は書かない。\n"
@@ -254,19 +259,18 @@ class TestMinutesSummaryRule:
             assert "番号付き箇条書き" not in text, name
 
     def test_three_sources_share_fields_block(self):
-        """#3202: 参加者・議題の区切りとキーが 3 か所で同じで、機械の区切り・キーと一致する。"""
+        """#3202・Issue #92: 参加者・話題の区切りとキーが 3 か所で同じで、機械の区切り・キー（宣言）と一致する。"""
         from doggies.assets import CORE_DIR
-        from doggies.domain.shepherd.parsers import MINUTES_FIELD_KEYS
+        from doggies.domain.shepherd.parsers import minutes_field_keys
         from doggies.domain.shepherd.session import _FIELDS_DELIM
 
-        prompts_dir = Path(__file__).resolve().parents[3] / "src" / "doggies" / "domain" / "shepherd" / "_prompts"
         sources = {
             "stage": (CORE_DIR / "dogs" / "shepherd" / "post-meeting.md").read_text(encoding="utf-8"),
             "base": post_meeting_minutes_prompt("DUMMY_FULL"),
-            "repair": (prompts_dir / "post-meeting" / "repair.md").read_text(encoding="utf-8"),
+            "repair": post_meeting_minutes_repair_prompt(),
         }
         for name, text in sources.items():
             assert f"`{_FIELDS_DELIM}`" in text, name
-            assert '{"participants": ["…"], "agenda": ["…"]}' in text, name
-            for key in MINUTES_FIELD_KEYS:
+            assert '{"participants": ["…"], "topics": ["…"]}' in text, name
+            for key in minutes_field_keys():
                 assert f"`{key}`" in text, (name, key)
