@@ -8,8 +8,12 @@
 
 - 置き場所の明示（``place``）があれば、日付によらずそのフォルダ
 - 前の作業が無ければ ``3_Work/{時刻}_{作業名}/`` の ``v1``
-- 前の作業が今日の日付ならそのフォルダ。最新の版の ``outputs/`` に物があれば（納品済み）次の版、無ければその版
+- 前の作業が今日の日付ならそのフォルダ。最新の版の ``outputs/`` に物があれば（納品済み）次の版、無ければ
+  （``outputs/`` 自体が無い版も）その版
 - 前の作業が今日でなければ新しい作業フォルダの ``v1`` で、``TAG.md`` の ``continues`` に前のフォルダ名
+- 続きの土台（``seed``）は、同じフォルダの続きならそのフォルダの、日をまたいだ続きなら前のフォルダの、
+  ``outputs/`` にファイルがある最も新しい版。納品済みの版が無ければ ``continues`` の道を遡る
+  （``find.seed_of``）。新しい作業では無い（#81）
 - 作業名の候補が複数あり、最も新しいものからの ``continues`` の道に全部が載らなければ、決めずに候補を返す
   （ルーチンは名前の順で最も新しいものを前回にし、道は確かめない）
 
@@ -28,8 +32,8 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from doggies.commands.doberman import records
-from doggies.commands.work.find import find_work_candidates, previous_work
-from doggies.commands.work.folders import first_file, versions
+from doggies.commands.work.find import find_work_candidates, previous_work, seed_of
+from doggies.commands.work.folders import delivered, seed, versions
 from doggies.commands.session_lock import SessionLockError, pinned_directory
 from doggies.domain.doberman import work_tag
 from doggies.domain.doberman.maintenance import name_problem
@@ -60,6 +64,7 @@ class Decision:
     candidates: list[dict[str, str | None]] = field(default_factory=list)
     created: list[str] = field(default_factory=list)
     tag: str | None = None  # created / added / kept / unreadable
+    seed: str | None = None  # 続きの土台の版（project 相対）。無ければ None
 
     @property
     def continues(self) -> str | None:
@@ -76,6 +81,7 @@ class Decision:
             "version_rule": self.version_rule,
             "previous": self.previous,
             "continues": self.continues,
+            "seed": self.seed,
             "candidates": self.candidates,
             "created": self.created,
             "tag": self.tag,
@@ -123,13 +129,16 @@ def _date(path: str) -> str | None:
 
 
 def _version(project: Path, folder: str) -> tuple[str, str]:
-    """使う版。``outputs/`` にファイルがある最新の版は納品済みとみなし、数値で最大の次にする。"""
+    """使う版。``outputs/`` にファイルがある最新の版は納品済みとみなし、数値で最大の次にする。
+
+    ``outputs/`` の無い最新の版（旧来の置き場など）は作業中とみなし、その版を返す（#81）。
+    """
     root = project / folder
     found = versions(root, None)
     if not found:
         return "v1", "first"
     latest = found[-1]
-    if first_file(root, f"{latest}/outputs", None) is not None:
+    if delivered(root, latest):
         return f"v{int(latest[1:]) + 1}", "next_after_delivered"
     return latest, "in_progress"
 
@@ -141,18 +150,20 @@ def decide(project: Path, kind: str, name: str, now: str, place: str | None = No
     if place is not None:
         folder = _check_place(project, place)
         version, version_rule = _version(project, folder)
-        return Decision("explicit_place", folder, version, version_rule)
+        return Decision("explicit_place", folder, version, version_rule, seed=seed(project, folder))
     candidates = find_work_candidates(project, kind, name)
     previous, ambiguous = previous_work(kind, candidates)
     if ambiguous:
         return Decision("needs_confirmation", candidates=candidates)
     if previous and _date(previous) == now[:8]:
         version, version_rule = _version(project, previous)
-        return Decision("same_day", previous, version, version_rule, previous, candidates)
+        found = seed_of(project, previous, candidates)  # 未納品なら continues を遡る
+        return Decision("same_day", previous, version, version_rule, previous, candidates, seed=found)
     folder = f"{_WORK}/{now}_{name}"
     if (project / folder).exists():  # 同じ時刻・同じ名前の物が候補に載らない形で既にある（読めないタグなど）
         raise WorkStartError("folder_exists")
-    return Decision("new_day" if previous else "new", folder, "v1", "first", previous, candidates)
+    rule = "new_day" if previous else "new"
+    return Decision(rule, folder, "v1", "first", previous, candidates, seed=seed_of(project, previous, candidates))
 
 
 def _write_tag(project: Path, decision: Decision, kind: str, name: str, summary: str) -> str:
@@ -229,6 +240,7 @@ def run_work_start(kind: str, name: str, summary: str, *, now: str | None = None
             version=decision.version,
             version_rule=decision.version_rule,
             previous=decision.previous,
+            seed=decision.seed,
             tag=decision.tag,
             created_count=len(decision.created),
         )

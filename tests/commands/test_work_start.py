@@ -278,3 +278,101 @@ def test_summary_is_required_and_checked(project):
     assert code != 0 and "invalid_summary" in out
     code, out = _start("name", "売上分析", summary="あ" * 201)
     assert code != 0 and "invalid_summary" in out
+
+
+# ---- #81: 続きの土台の版（seed）と、outputs/ の無い版 -------------------------------------------
+
+
+def test_81_ac1_new_work_has_no_seed(project):
+    code, out = _start("name", "売上分析")
+    assert code == 0 and out["rule"] == "new" and out["seed"] is None
+
+
+def test_81_ac2_same_day_after_delivery_seeds_from_the_delivered_version(project):
+    _work(project, "20261203_0900_売上分析", "---\nsummary: s\n---\n", delivered=(1,))
+    code, out = _start("name", "売上分析")
+    assert code == 0 and out["version"] == "v2" and out["seed"] == "3_Work/20261203_0900_売上分析/v1"
+
+
+def test_81_ac3_same_day_in_progress_seeds_from_the_version_before_it(project):
+    folder = _work(project, "20261203_0900_売上分析", "---\nsummary: s\n---\n", delivered=(1,))
+    (folder / "v2" / "outputs").mkdir(parents=True)
+    code, out = _start("name", "売上分析")
+    assert code == 0 and (out["version"], out["version_rule"]) == ("v2", "in_progress")
+    assert out["seed"] == "3_Work/20261203_0900_売上分析/v1"
+
+
+def test_81_ac4_new_day_seeds_from_the_newest_delivered_version_of_the_previous_folder(project):
+    folder = _work(project, "20261202_1500_売上分析", "---\nsummary: s\n---\n", delivered=(1, 2))
+    (folder / "v3" / "outputs").mkdir(parents=True)
+    code, out = _start("name", "売上分析")
+    assert code == 0 and out["rule"] == "new_day" and out["version"] == "v1"
+    assert out["folder"] == "3_Work/20261203_1030_売上分析"
+    assert out["seed"] == "3_Work/20261202_1500_売上分析/v2"
+
+
+def test_81_ac4_explicit_place_seeds_from_that_folder(project):
+    _work(project, "20261101_0900_別件", "---\nsummary: s\n---\n", delivered=(1,))
+    code, out = _start("name", "--place", "3_Work/20261101_0900_別件", "売上分析")
+    assert code == 0 and out["version"] == "v2" and out["seed"] == "3_Work/20261101_0900_別件/v1"
+
+
+def test_81_ac5_seed_is_logged(project):
+    _work(project, "20261202_1500_売上分析", "---\nsummary: s\n---\n", delivered=(1,))
+    _start("name", "売上分析")
+    decided = [e for e in _events(project) if e["event"] == "work_start_decided"]
+    assert decided[0]["payload"]["seed"] == "3_Work/20261202_1500_売上分析/v1"
+
+
+def test_81_ac6_latest_version_without_outputs_is_in_progress(project):
+    """旧来の置き場（版の直下に成果物、``outputs/`` なし）でも止まらず、その版を作業中で返す。土台にはしない。"""
+    folder = project / "3_Work" / "20261203_0900_業務構造"
+    (folder / "v1").mkdir(parents=True)
+    (folder / "TAG.md").write_text("---\nsummary: s\n---\n", encoding="utf-8")
+    (folder / "v1" / "業務構造.xlsx").write_bytes(b"x")
+    code, out = _start("name", "業務構造")
+    assert code == 0, out
+    assert (out["version"], out["version_rule"], out["seed"]) == ("v1", "in_progress", None)
+    assert (folder / "v1" / "outputs").is_dir() and (folder / "v1" / "業務構造.xlsx").read_bytes() == b"x"
+
+
+def test_81_ac6_new_day_after_a_legacy_folder_has_no_seed(project):
+    folder = project / "3_Work" / "20261202_0900_業務構造"
+    (folder / "v1").mkdir(parents=True)
+    (folder / "v1" / "業務構造.xlsx").write_bytes(b"x")
+    code, out = _start("name", "業務構造")
+    assert code == 0 and out["rule"] == "new_day" and out["seed"] is None
+
+
+def test_81_ac5_seed_is_in_the_shared_doctor_guide():
+    guide = (Path(__file__).resolve().parents[2] / "core/doctor/shared/work-start.md").read_text(encoding="utf-8")
+    assert "`seed`" in guide and "outputs/` が無い" in guide
+
+
+def test_81_new_day_started_twice_keeps_the_seed(project):
+    """日をまたいだ続きを同じ日にもう一度始めても（今日のフォルダは未納品）、土台は前のフォルダの版のまま。"""
+    _work(project, "20261202_1500_売上分析", "---\nsummary: s\n---\n", delivered=(1,))
+    first = _start("name", "売上分析")[1]
+    second = _start("name", "売上分析")[1]
+    assert (first["rule"], second["rule"]) == ("new_day", "same_day")
+    assert first["seed"] == second["seed"] == "3_Work/20261202_1500_売上分析/v1"
+
+
+def test_81_outputs_that_is_a_file_is_not_a_delivery(project):
+    folder = project / "3_Work" / "20261203_0900_売上分析"
+    (folder / "v1").mkdir(parents=True)
+    (folder / "v1" / "outputs").write_text("x", encoding="utf-8")
+    (folder / "TAG.md").write_text("---\nsummary: s\n---\n", encoding="utf-8")
+    run = CliRunner().invoke(cli, ["work", "find", "name", "--", "売上分析"])
+    assert run.exit_code == 0 and json.loads(run.output)["seed"] is None
+
+
+def test_81_seed_walks_back_the_continues_chain_past_an_undelivered_folder(project):
+    """前のフォルダが未納品（途中でやめた）なら、continues の道を遡って納品済みの版を土台にする。work find も同じ。"""
+    _work(project, "20261201_0900_売上分析", "---\nsummary: s\n---\n", delivered=(1,))
+    _work(project, "20261202_0900_売上分析", "---\nsummary: s\ncontinues: 20261201_0900_売上分析\n---\n")
+    code, out = _start("name", "売上分析")
+    assert code == 0 and out["previous"] == "3_Work/20261202_0900_売上分析"
+    assert out["seed"] == "3_Work/20261201_0900_売上分析/v1"
+    found = json.loads(CliRunner().invoke(cli, ["work", "find", "name", "--", "売上分析"]).output)
+    assert found["seed"] == out["seed"]
