@@ -22,8 +22,9 @@ from doggies.commands import project_maintenance
 from doggies.commands.doberman import maintenance as layouts
 from doggies.domain.common.ports import TurnResult
 from doggies.domain.doberman.maintenance import UNDECIDED
-from doggies.domain.doberman.minutes_tag import FRONTMATTER_KEYS
 from doggies.services import confinement
+from doggies.utils.object_id import new_id
+from tests import doberman_index
 
 _MINUTES = Path("1_Communication/Minutes")
 _DATA = Path("2_Data")
@@ -38,11 +39,12 @@ folders:
 
 営業の話は WS1_営業、効率化の話は WS2_効率化 へ。
 """
-_HEAD = "---\n" + "".join(f"{key}: \n" for key in FRONTMATTER_KEYS) + "---\n"
 
 
 def _minutes_text(title: str) -> str:
-    return f"{_HEAD}# {title}\n本文\n"
+    """型の定義に合うタグ（Issue #90）を持つ議事録。タグを書き足す LLM を呼ばない（日時は機械が名前から書く）。"""
+    head = f"---\nid: {new_id('minutes')}\ntitle: {title}\nparticipants: []\ntopics: [会議]\n---\n"
+    return f"{head}# {title}\n本文\n"
 
 
 def _choose(prompt: str) -> dict:
@@ -60,7 +62,7 @@ def _tag_data(prompt: str) -> dict:
     path = re.search(r"(?:データ|フォルダ): (.+)\n", prompt)[1]  # type: ignore[index]
     keys = re.search(r"返す項目: (.+)\n", prompt)[1].split(", ")  # type: ignore[index]
     stem = path.rstrip("/").rsplit("/", 1)[-1].split(".")[0]
-    values = {"kind": "文書・報告書", "summary": f"{path} の資料", "topic": path[:40], "short_name": stem}
+    values = {"kind": "文書・報告書", "summary": f"{path} の資料", "topics": [stem[:50]], "short_name": stem}
     return {key: values[key] for key in keys}
 
 
@@ -183,7 +185,7 @@ def _tree(root: Path) -> set[str]:
 def test_ac1_without_maintenance_keys_and_moves_are_as_before(project, monkeypatch):
     code, payload = _patrol(project, _Forbidden(), monkeypatch, "minutes", "--dry-run")
     assert code == 0
-    assert set(payload) == {"target", "definition", "bury", "tag", "index"}
+    assert set(payload) == {"target", "bury", "tag", "index"}
     assert {"layout", "judge"}.isdisjoint(payload["bury"])
     assert {item["to"] for item in payload["bury"]["planned"]} == {
         "202510/20251010_0900_営業会議.md",
@@ -200,7 +202,7 @@ def test_ac1_without_maintenance_keys_and_moves_are_as_before(project, monkeypat
     # データは MAINTENANCE.md が無くても直置きを 1 件ずつのフォルダへ移す（#3501）。値の無いものは移さない
     code, payload = _patrol(project, _Forbidden(), monkeypatch, "data", "--limit", "0")
     assert code == 0
-    assert set(payload) == {"target", "definition", "bury", "tag", "index"} and payload["bury"]["layout"] == "folder"
+    assert set(payload) == {"target", "bury", "tag", "index"} and payload["bury"]["layout"] == "folder"
     assert {item["path"]: item["reason"] for item in payload["bury"]["kept"]}["営業_売上.csv"] == "awaiting_metadata"
     assert (project / _DATA / "営業_売上.csv").is_file()
     assert not (project / _STORE).exists()
@@ -330,12 +332,12 @@ def test_ac2_root_data_files_go_to_listed_folders_and_keep_their_metadata(projec
     assert len(fake.judge_prompts) == 3
     assert all("月,売上" not in prompt for prompt in fake.judge_prompts)
     assert any("概要: 営業_売上.csv の資料" in prompt for prompt in fake.judge_prompts)
-    # 移した先のフォルダのタグに、聞いた値の行が載る（聞き直さない）。MAINTENANCE.md はタグにも目次にも無い。
-    tag = (data / "WS1_営業/TAG.md").read_text(encoding="utf-8")
-    assert "- 営業_売上.csv | 文書・報告書 | 営業_売上.csv の資料 | " in tag
+    # 移した先のフォルダにタグが付く（Issue #90 からフォルダのタグはファイルの行を持たない）。ファイル 1 件は 1 回だけ
+    # 聞く。MAINTENANCE.md はタグにも目次にも無い。
+    assert (data / "WS1_営業/TAG.md").read_text(encoding="utf-8").startswith('---\nid: "data_')
     assert sum("データ: 営業_売上.csv" in p or "データ: WS1_営業/営業_売上.csv" in p for p in fake.tag_prompts) == 1
     index = (project / ".doggies/index/data/ALL_INDEX.md").read_text(encoding="utf-8")
-    assert "- 2_Data/WS1_営業/ | " in index and "MAINTENANCE" not in index
+    assert '"path": "2_Data/WS1_営業"' in index and "MAINTENANCE" not in index
     assert not any("MAINTENANCE" in prompt for prompt in fake.tag_prompts)
     code, _ = _patrol(project, _Forbidden(), monkeypatch, "data")
     assert code == 0
@@ -452,7 +454,8 @@ def test_ac10_destination_exists_and_still_changing_are_kept_then_retried(projec
     _layout(project, _MINUTES)
     clash = project / _MINUTES / "WS2_効率化/20251011_0900_効率化会議.md"
     clash.parent.mkdir()
-    clash.write_text(_minutes_text("先に置いたもの"), encoding="utf-8")
+    placed = _minutes_text("先に置いたもの")
+    clash.write_text(placed, encoding="utf-8")
     growing = project / _MINUTES / "20251010_0900_営業会議.md"
     monkeypatch.setattr(minutes_bury, "_sleep", lambda _s: growing.write_bytes(growing.read_bytes() + b"\n"))
     code, payload = _patrol(project, _Fake(), monkeypatch, "minutes")
@@ -460,7 +463,7 @@ def test_ac10_destination_exists_and_still_changing_are_kept_then_retried(projec
     kept = {item["path"]: item["reason"] for item in payload["bury"]["kept"]}
     assert kept["20251011_0900_効率化会議.md"] == "destination_exists"
     assert kept["20251010_0900_営業会議.md"] == "still_changing"
-    assert clash.read_text(encoding="utf-8") == _minutes_text("先に置いたもの")
+    assert clash.read_text(encoding="utf-8") == placed
     assert (project / _MINUTES / "20251011_0900_効率化会議.md").is_file()
     # 次の実行は記録どおりにやり直す（中身が変わったものは判断し直す）
     clash.unlink()
@@ -796,9 +799,8 @@ def test_3613_ac6_ac7_data_goes_to_reference_or_month_folders_and_the_index_find
     code, payload = _patrol(project, _Fake(_reference_only), monkeypatch, "data")
     assert code == 0 and payload["bury"]["moved"] == []
     assert _files(project / _DATA) == before
-    # AC-7: 目次の各行は実在するフォルダを指し、一般資料 2 件はそれぞれのタグで特定できる
-    index = "".join(p.read_text(encoding="utf-8") for p in sorted((project / ".doggies/index/data").glob("*.md")))
-    listed = {line.split(" | ")[0].removeprefix("- ") for line in index.splitlines() if line.startswith("- 2_Data/")}
+    # AC-7: 目次の各行は実在するフォルダを指し、一般資料 2 件はそれぞれのフォルダのタグ（場所）で特定できる
+    listed = {f"{path}/" for path in doberman_index.paths(project, "data")}
     assert all((project / path).is_dir() for path in listed)
     assert {
         "2_Data/Reference/",
@@ -810,4 +812,4 @@ def test_3613_ac6_ac7_data_goes_to_reference_or_month_folders_and_the_index_find
     assert not any(path in listed for path in ("2_Data/202511/", "2_Data/202412/"))  # 年月のフォルダは資料ではない
     for name in ("20251105_売上明細.csv", "20251120_工数集計.csv"):
         (found,) = data.glob(f"202511/*/{name}")
-        assert name in (found.parent / "TAG.md").read_text(encoding="utf-8")
+        assert (found.parent / "TAG.md").read_text(encoding="utf-8").startswith('---\nid: "data_')

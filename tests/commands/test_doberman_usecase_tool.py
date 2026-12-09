@@ -38,7 +38,7 @@ class _Fake:
 
     async def turn(self, prompt: str) -> TurnResult:
         keys = re.search(r"返す項目: (.+)\n", prompt)[1].split(", ")  # type: ignore[index]
-        values = {"kind": "文書・報告書", "summary": "資料の概要", "short_name": "資料", "topic": "話題"}
+        values = {"kind": "文書・報告書", "summary": "資料の概要", "short_name": "資料", "topics": ["話題"]}
         return TurnResult(text="", session_id="s", structured_output={key: values[key] for key in keys})
 
 
@@ -46,7 +46,7 @@ def _patrol(project: Path, monkeypatch) -> dict:
     monkeypatch.setattr(data_tags, "resolve", _Fake().resolve)
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "data", "--json"])
     lines = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
-    assert result.exit_code == 0
+    assert result.exit_code == 0, result.output
     return lines[-1]["payload"]["index"]["usecases"]
 
 
@@ -56,7 +56,7 @@ def project(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
     for folder, name in (
         ("20261101_契約/", "本体.md"),
-        ("20261102_資料/", "覚書の写し.md"),
+        ("20261102_覚書の写し/", "覚書の写し.md"),
         ("20261103_写真/", "風景.md"),
     ):
         (tmp_path / _DATA / folder).mkdir(parents=True)
@@ -93,7 +93,10 @@ def test_ac1_save_writes_definition_and_index_with_hits_and_head(project):
     assert result["ok"] and result["changed"] and result["name"] == "contract"
     assert result["definition"] == ".doggies/doberman/definitions/usecases/contract.md"
     assert result["index"] == {"path": ".doggies/index/contract_INDEX.md", "outcome": "written", "hits": 2}
-    assert [line.split(" ", 2)[1] for line in result["head"]] == ["2_Data/20261101_契約/", "2_Data/20261102_資料/"]
+    assert [json.loads(line.removeprefix("- "))["path"] for line in result["head"]] == [
+        "2_Data/20261102_覚書の写し",
+        "2_Data/20261101_契約",
+    ]
     text = (project / _INDEX / "contract_INDEX.md").read_text(encoding="utf-8")
     assert f"# {_DESCRIPTION}" in text and f"> {_GUIDE}" in text and result["head"][0] in text
     assert _call(project, command="read", name="contract")["version"] == result["version"]

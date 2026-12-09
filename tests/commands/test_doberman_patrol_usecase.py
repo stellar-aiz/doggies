@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
 
 import pytest
@@ -27,16 +26,12 @@ _DEFINITION = (
 )
 
 
-def _keys(prompt: str) -> list[str]:
-    return re.search(r"返す項目: (.+)\n", prompt)[1].split(", ")  # type: ignore[index]
-
-
 class _Fake:
     def __init__(self) -> None:
         self.prompts: list[str] = []
 
     def resolve(self, spec, *, ctx, backend_name):
-        assert spec in (stages.DOBERMAN_TAG_DATA, stages.DOBERMAN_TAG_DATA_FOLDER)
+        assert spec is stages.DOBERMAN_TAG_DATA_FOLDER
         return self
 
     async def __aenter__(self):
@@ -47,8 +42,9 @@ class _Fake:
 
     async def turn(self, prompt: str) -> TurnResult:
         self.prompts.append(prompt)
-        values = {"kind": "文書・報告書", "summary": "資料の概要", "short_name": "資料", "topic": "話題"}
-        return TurnResult(text="", session_id="s", structured_output={key: values[key] for key in _keys(prompt)})
+        # 話題はフォルダの中の名前から（覚書の写しのフォルダは、場所ではなくタグの値で当たる、Issue #90 D5）
+        topics = [word for word in ("覚書", "風景") if word in prompt] or ["資料"]
+        return TurnResult(text="", session_id="s", structured_output={"topics": topics})
 
 
 @pytest.fixture
@@ -83,7 +79,12 @@ def _events(project: Path) -> list[dict]:
 
 
 def _rows(text: str) -> list[str]:
-    return [line for line in text.splitlines() if line.startswith("- 2_Data/")]
+    return [line for line in text.splitlines() if line.startswith('- {"id": "data_')]
+
+
+def _at(line: str, *folders: str) -> bool:
+    """目次の行の場所が ``2_Data/{folder}``（末尾の ``/`` を除く）のどれかか。"""
+    return json.loads(line.removeprefix("- "))["path"] in {f"2_Data/{folder.rstrip('/')}" for folder in folders}
 
 
 def _all_index(project: Path) -> list[str]:
@@ -98,9 +99,7 @@ def test_ac1_folders_with_either_word_are_listed_with_the_all_index_line(project
     code, payload = _patrol(project, monkeypatch)
     assert code == 0
     text = (project / _INDEX / "contract_INDEX.md").read_text(encoding="utf-8")
-    expected = [
-        line for line in _all_index(project) if line.startswith((f"- 2_Data/{_CONTRACT} ", f"- 2_Data/{_MEMO} "))
-    ]
+    expected = [line for line in _all_index(project) if _at(line, _CONTRACT, _MEMO)]
     assert len(expected) == 2 and _rows(text) == expected
     assert "\nhits: 2\n" in text
     (entry,) = _usecases(payload)["definitions"]
@@ -119,8 +118,8 @@ def test_ac5_ac6_rerun_keeps_bytes_and_an_added_folder_costs_only_its_own_calls(
     (project / _DATA / added).mkdir()
     (project / _DATA / added / "契約の別紙.md").write_text("# 別紙\n", encoding="utf-8")
     code, payload = _patrol(project, monkeypatch, fake=(fake := _Fake()))
-    assert code == 0 and len(fake.prompts) == 2  # 足したフォルダのファイル 1 件とフォルダ 1 件だけ
-    assert all(added in prompt for prompt in fake.prompts)
+    assert code == 0 and len(fake.prompts) == 1  # 足したフォルダ 1 件だけ
+    assert all(added.rstrip("/") in prompt for prompt in fake.prompts)
     assert len(_rows((project / _INDEX / "contract_INDEX.md").read_text(encoding="utf-8"))) == 3
 
 
@@ -130,7 +129,7 @@ def test_limit_zero_writes_the_index_without_calling_the_llm(project, monkeypatc
     code, _ = _patrol(project, monkeypatch, "--limit", "0", fake=(fake := _Fake()))
     assert code == 0 and fake.prompts == []
     assert _rows((project / _INDEX / "photos_INDEX.md").read_text(encoding="utf-8")) == [
-        line for line in _all_index(project) if line.startswith(f"- 2_Data/{_OTHER} ")
+        line for line in _all_index(project) if _at(line, _OTHER)
     ]
 
 

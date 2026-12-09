@@ -35,7 +35,8 @@ from rich.console import Console
 from doggies.commands.doberman import event_handlers, records
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.domain.doberman.maintenance import is_file_name as is_maintenance_file
-from doggies.domain.doberman.minutes_tag import frontmatter_end
+from doggies.domain.common.object_types import bundled_object_types
+from doggies.domain.common.tags import read_tag
 from doggies.paths import is_link
 from doggies.services.runlog import RunLog, current_runlog
 
@@ -197,8 +198,10 @@ def read_source(project: Path, relative: str) -> dict:
 
 
 def body_digest(path: Path) -> str:
-    text = path.read_text(encoding="utf-8-sig")
-    body = text[frontmatter_end(text) :]
+    """議事録の本文（先頭のタグの塊を除く。塊の境は共有の ``read_tag``）のハッシュ。タグを書いても変わらない。"""
+    data = path.read_bytes()
+    head_end = read_tag(data, bundled_object_types(), "minutes").head_end
+    body = data[head_end:].decode("utf-8").removeprefix("\ufeff")
     return sha256(body.encode("utf-8")).hexdigest()
 
 

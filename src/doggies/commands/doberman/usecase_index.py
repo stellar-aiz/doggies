@@ -6,8 +6,8 @@
 
 - 当てる相手（``targets``）は、通った定義の条件に出てくる対象だけを走査して作る（データだけの定義なら議事録・作業は
   読まない）。並びはデータ・議事録・作業の順で、各対象の中はその ``ALL_INDEX`` の行の順
-- 議事録・作業の行は整備定義の項目で変わるので、その整備定義が拒まれている対象は使えないとし、その対象を条件に持つ
-  目次は変えない（``skipped``・``target_unavailable``）。データの行と当てる値は整備定義に依らない
+- 行と当てる値は、各対象のタグから作る（``index_page.lines``・``usecase.texts``。Issue #90）。ID を持つ型の定義に
+  合うタグだけが相手になる
 
 - 定義のフォルダが無ければ、定義が全部消えたとみなす。フォルダを掴めない・読めないときは何も書かず、何も消さない
 - 拒んだ定義の目次は変えない。ほかの定義は続ける。終了コードは変えない（失敗は RunLog と表示に出す）
@@ -29,26 +29,16 @@ from pathlib import Path
 
 from rich.console import Console
 
-from doggies.commands.doberman import (
-    data_index,
-    data_scan,
-    definitions,
-    minutes_index,
-    records,
-    work_index,
-    work_tags,
-)
+from doggies.commands.doberman import data_scan, data_tags, minutes_tags, records, tags, work_tags
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
-from doggies.commands.doberman.definitions import DEFINITIONS_RELDIR
 from doggies.domain.doberman import data_index as data_paging
-from doggies.domain.doberman import definition, minutes_tag, work_tag
-from doggies.domain.doberman import minutes_index as minutes_paging
+from doggies.domain.doberman import definition, index_page
 from doggies.domain.doberman import usecase_index as usecase
-from doggies.domain.doberman import work_index as work_paging
 from doggies.domain.doberman.definition import Rejection
 from doggies.services.runlog import RunLog
 
-USECASES_RELDIR = DEFINITIONS_RELDIR / "usecases"
+#: ユースケースの定義の置き場（#3351。整備定義の置き場だった ``definitions/`` の下のまま）。
+USECASES_RELDIR = Path(".doggies") / "doberman" / "definitions" / "usecases"
 INDEX_RELDIR = Path(data_paging.RELDIR).parent
 _FAILED = ("refused_unmarked", "write_failed")
 
@@ -143,81 +133,38 @@ def remove_orphans(project: Path, log: RunLog, keep: set[str], stage: str) -> li
 
 @dataclass
 class Targets:
-    """当てる相手（データ・議事録・作業の順）と、走査した・使えなかった対象。"""
+    """当てる相手（データ・議事録・作業の順）と、走査した対象。"""
 
     candidates: list[usecase.Candidate] = field(default_factory=list)
     counts: dict[str, int] = field(default_factory=dict)  # 走査した対象 → 相手の数
-    unavailable: dict[str, str] = field(default_factory=dict)  # 使えなかった対象 → 理由の名前
     untagged: int | None = None  # タグの無い・読めないデータのフォルダの数（データを走査したときだけ）
 
 
-def _data(project: Path, found: Targets) -> list[usecase.Candidate]:
-    scanned = data_scan.scan(project)
-    tags = {folder.path: folder.tag for folder in scanned.folders}
-    entries = data_index.folder_entries(scanned)
-    listed = [
-        usecase.candidate("data", path, line, [path, *tag.texts()])
-        for path, line in data_paging.index_lines(entries)
-        if (tag := tags.get(path)) is not None and tag.problem is None
-    ]
-    found.untagged = len(entries) - len(listed)
-    return listed
-
-
-def _extra(fields: tuple[definition.Field, ...]) -> tuple[tuple[str, str], ...]:
-    return tuple((item.name, item.label) for item in fields)
-
-
-def _minutes(project: Path, loaded: definitions.Loaded) -> list[usecase.Candidate]:
-    entries, _unreadable = minutes_index.scan_entries(project, loaded.fields)
+def _candidates(target: str, kind: tags.Kind, found: tags.Found) -> list[usecase.Candidate]:
+    rows = tags.rows_of(found)
     return [
-        usecase.candidate("minutes", entry.path, line, minutes_paging.texts(entry))
-        for entry, line, _cut in minutes_paging.index_lines(entries)
+        usecase.candidate(target, row.location, line, usecase.texts(row))
+        for row, line in index_page.lines(kind.type, rows)
     ]
-
-
-def _work(project: Path, loaded: definitions.Loaded) -> list[usecase.Candidate]:
-    extra = _extra(loaded.fields)
-    entries = work_index.work_entries(work_tags.scan(project, fields=loaded.fields))
-    return [
-        usecase.candidate("work", entry.place, line, work_paging.texts(entry, extra))
-        for entry, line, _cut in work_paging.index_lines(entries, extra)
-    ]
-
-
-_RESERVED = {"minutes": minutes_tag.RESERVED_NAMES, "work": work_tag.RESERVED_NAMES}
 
 
 def targets(project: Path, needed: set[str] | list[str]) -> Targets:
-    """``needed`` の対象だけを走査し、当てる相手を ``TARGETS`` の順に並べる（会話の保存と整備が同じ関数で作る）。
-
-    議事録・作業の整備定義が拒まれていれば、その対象は走査せず ``unavailable`` に理由の名前を入れる。
-    """
+    """``needed`` の対象だけを走査し、当てる相手を ``TARGETS`` の順に並べる（会話の保存と整備が同じ関数で作る）。"""
     found = Targets()
     for target in usecase.TARGETS:
         if target not in needed:
             continue
         if target == "data":
-            listed = _data(project, found)
+            scanned = data_tags.units(project, data_scan.scan(project))
+            listed = _candidates(target, data_tags.KIND, scanned)
+            found.untagged = len(scanned.units) + len(scanned.unreadable) - len(listed)
+        elif target == "minutes":
+            listed = _candidates(target, minutes_tags.KIND, minutes_tags.scan(project))
         else:
-            loaded = definitions.read(project, target, reserved=_RESERVED[target])
-            if loaded.rejection is not None:
-                found.unavailable[target] = "definition_rejected"
-                continue
-            listed = _minutes(project, loaded) if target == "minutes" else _work(project, loaded)
+            listed = _candidates(target, work_tags.KIND, work_tags.scan(project))
         found.candidates += listed
         found.counts[target] = len(listed)
     return found
-
-
-def skip_entry(log: RunLog, parsed: usecase.Usecase, found: Targets, stage: str) -> dict | None:
-    """使えない対象を条件に持つ定義なら、目次を変えずにその旨を残した結果を返す。使えれば ``None``。"""
-    target = next((t for t in usecase.targets_of(parsed) if t in found.unavailable), None)
-    if target is None:
-        return None
-    entry = {"usecase": parsed.name, "outcome": "skipped", "reason": "target_unavailable", "target": target}
-    log.event_sync("usecase_index_written", stage=stage, level="warning", **entry, detail=found.unavailable[target])
-    return entry | {"hits": None}
 
 
 def regenerate(project: Path, log: RunLog) -> dict:
@@ -236,8 +183,6 @@ def regenerate(project: Path, log: RunLog) -> dict:
         for name, item, parsed in parsed_all:
             if isinstance(parsed, Rejection):
                 result["definitions"].append(log_rejected(log, name, item, parsed, "patrol"))
-            elif (skipped := skip_entry(log, parsed, found, "patrol")) is not None:
-                result["definitions"].append(skipped)
             else:
                 hits = usecase.hits(parsed, found.candidates)
                 result["definitions"].append(write_index(project, log, parsed, hits, "patrol"))
@@ -257,25 +202,17 @@ def regenerate(project: Path, log: RunLog) -> dict:
         written=counts.count("written"),
         unchanged=counts.count("unchanged"),
         rejected=counts.count("rejected"),
-        skipped=counts.count("skipped"),
         failed=sum(count in _FAILED for count in counts),
         removed=len(result["removed"]),
         ignored=ignored,
         untagged=found.untagged,
         targets=list(found.counts),
-        unavailable=list(found.unavailable),
         data=found.counts.get("data"),
         minutes=found.counts.get("minutes"),
         work=found.counts.get("work"),
         elapsed_ms=round((time.monotonic() - started) * 1000),
     )
     return result
-
-
-def unavailable_message(target: str) -> str:
-    """使えない対象の説明（「〜ので、」まで）。"""
-    path = (DEFINITIONS_RELDIR / f"{target}.md").as_posix()
-    return f"{usecase.label(target)}の整備定義 {path} を使えないので、"
 
 
 def print_result(result: dict | None, console: Console, errors: Console) -> None:
@@ -296,8 +233,6 @@ def print_result(result: dict | None, console: Console, errors: Console) -> None
             errors.print(f"{index} は doggies が作ったものではないので、ユースケースの目次を書きませんでした。")
         elif entry["outcome"] == "write_failed":
             errors.print(f"ユースケースの目次 {index} を書き込めませんでした（{entry['reason']}）。")
-        elif entry["outcome"] == "skipped":
-            errors.print(f"ユースケースの目次 {index} は、{unavailable_message(entry['target'])}変えていません。")
         else:
             state = "書き込みました" if entry["outcome"] == "written" else "変化なし"
             console.print(f"ユースケースの目次 {index}: 当たった {entry['hits']} 件（{state}）")

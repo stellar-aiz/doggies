@@ -3,6 +3,13 @@
 形は ``doctor._VOCABULARY`` と同じ: event → (写す名前のフィールド, 写す数値のフィールド, 写すファイル名のフィールド,
 失敗に数えるか)。``doctor.py`` が ``_VOCABULARY`` に足す。
 
+Issue #90 からデータのタグはフォルダごとに型の定義の 4 つのキー（id・name・date・topics）だけを書き、ファイルの行・束・
+根拠・案件の項目を持たない。タグの整備のイベントは ``doctor.py`` の ``data_folders_*``（議事録・作業と同じ手順）で、
+下の ``data_folder_tagged`` の行の数・束（``data_tag_bundled`` など）・``data_tag_grouped``・``data_tag_backed_up`` と
+``basis_*`` は Issue #90 より前の実行にだけ残る（古い RunLog を読むために語彙を残す）。ファイル 1 件を聞く
+``data_tag_started``・``data_tagged``・``data_tag_failed`` は、しまう段（bury）が散らばったファイルを聞くときに
+今も出る。
+
 データのタグ（``patrol --target data``、#3212）は、調べた・動いた・消えた件数、データごとの結果と理由、
 抜粋を作れなかった理由、退避した目次の名前を出す（値は出さない）。データは project からの相対パスで出す（#3257）。
 ``data_folder_tagged`` の ``outcome`` が ``unchanged`` のフォルダは、``tagged_run_id`` のほかは前と同じなので書き直して
@@ -259,8 +266,8 @@ VOCABULARY["data_index_written"] = (
 # どの対象（data・minutes・work）の整備でも、その対象の目次の後に作り直す（#3572）。
 # 拒んだ定義は失敗に数える（usecase は使えない名前なら null）。書けなかった目次は usecase_index_written の outcome
 # （refused_unmarked・write_failed）、定義のフォルダを読めなかったのは usecase_index_settled の outcome（unreadable）。
-# 議事録・作業の整備定義が拒まれていると、その対象（target）を条件に持つ目次は変えない（outcome skipped・reason
-# target_unavailable・detail definition_rejected。失敗には数えない）。
+# 古い実行では、議事録・作業の整備定義が拒まれていると、その対象（target）を条件に持つ目次は変えなかった（outcome
+# skipped・reason target_unavailable・detail definition_rejected。失敗には数えない）。Issue #90 から整備定義は読まない。
 # 定義の消えた目次は usecase_index_removed（reason は definition_gone）。
 VOCABULARY["usecase_definition_rejected"] = (
     ("usecase", "reason", "keyword", "location", "sha256"),

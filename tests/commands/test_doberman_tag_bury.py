@@ -20,18 +20,17 @@ from click.testing import CliRunner
 from doggies.cli import cli
 from doggies.commands.doberman import bury, data_tags, minutes_bury, minutes_tags, stages, work_tags
 from doggies.domain.common.ports import TurnResult
-from doggies.domain.doberman.minutes_tag import frontmatter_end
+from doggies.domain.common.object_types import bundled_object_types
+from doggies.domain.common.tags import read_tag
 from doggies.services import confinement
-from tests.commands.test_doberman_patrol_data import _legacy
 from tests.commands.test_doberman_patrol_maintenance import _LAYOUT, _choose, _tag_data
-from tests.commands.test_doberman_patrol_work import _reply as _work_reply
 
 _MINUTES = Path("1_Communication/Minutes")
 _WORK = Path("3_Work")
 _DATA = Path("2_Data")
 _TAGS = Path(".doggies/doberman/data-tags")
 _HANDOFF = Path(".doggies/doberman/patrol")
-_MINUTES_REPLY = {"participants": ["山田 太郎"], "agenda": ["予算の見直し"]}
+_MINUTES_REPLY = {"participants": ["山田 太郎"], "topics": ["予算の見直し"]}
 _SALES, _EFFICIENCY, _THIS_MONTH = "20260105_0900_営業会議.md", "20260110_0900_効率化会議.md", "20260201_0900_今月.md"
 _LAST_WORK, _THIS_WORK = "20260120_0900_先月の調査", "20260205_1000_提案書"
 _STEP_KEYS = {"bury", "tag"}
@@ -62,7 +61,7 @@ class _Turn:
         if self.spec is stages.DOBERMAN_TAG_MINUTES:
             reply = dict(_MINUTES_REPLY)
         elif self.spec is stages.DOBERMAN_TAG_WORK:
-            reply = _work_reply(prompt)
+            reply = {"topics": ["調査"]}
         elif self.spec in (stages.DOBERMAN_TAG_DATA, stages.DOBERMAN_TAG_DATA_FOLDER):
             reply = _tag_data(prompt)
         else:
@@ -130,17 +129,17 @@ def _work(root: Path) -> dict[str, bytes]:
     """利用者のファイル（``.doggies`` の外）とデータのメタデータ。``patrol`` との比べ合わせに使う。
 
     確認台帳・時刻を含む印・判断の記録などの ``.doggies`` の中の記録は、実行ごとの値を含むので比べない。
-    メタデータの ``tagged_run_id``（書いた実行の run_id）も実行ごとに違うので外す。
+    メタデータの ``tagged_run_id``（書いた実行の run_id）とタグの ID（Issue #90）も実行ごとに違うので外す。
     """
     return {
-        path: re.sub(rb"tagged_run_id: [^\n]*\n", b"", data)
+        path: re.sub(rb"(tagged_run_id|id): [^\n]*\n", b"", data)
         for path, data in _files(root).items()
         if not path.startswith(".doggies/") or path.startswith(_TAGS.as_posix())
     }
 
 
 def _has_frontmatter(path: Path) -> bool:
-    return bool(frontmatter_end(path.read_text(encoding="utf-8")))
+    return read_tag(path.read_bytes(), bundled_object_types(), "minutes").state in ("ok", "rejected")
 
 
 # ---------------------------------------------------------------------------
@@ -154,7 +153,7 @@ def test_ac4_bury_minutes_moves_and_rebuilds_the_index_without_metadata(tmp_path
     assert code == 0 and fake.specs == []
     assert envelope["event"] == "bury_completed"
     payload = envelope["payload"]
-    assert set(payload) == {"target", "definition", "bury", "index"}
+    assert set(payload) == {"target", "bury", "index"}
     assert {item["to"] for item in payload["bury"]["moved"]} == {f"202601/{_SALES}", f"202601/{_EFFICIENCY}"}
     for name in (_SALES, _EFFICIENCY):
         assert not _has_frontmatter(project / _MINUTES / "202601" / name)  # メタデータは書かない
@@ -171,7 +170,7 @@ def test_ac5_tag_minutes_fills_metadata_and_rebuilds_the_index_without_moving(tm
     code, envelope = _run(project, "tag", "minutes", monkeypatch, fake := _Fake())
     assert code == 0 and envelope["event"] == "tag_completed"
     payload = envelope["payload"]
-    assert set(payload) == {"target", "definition", "tag", "index"}
+    assert set(payload) == {"target", "tag", "index"}
     assert payload["tag"]["written"] == 3 and set(fake.specs) == {stages.DOBERMAN_TAG_MINUTES}
     for name in (_SALES, _EFFICIENCY, _THIS_MONTH):
         assert _has_frontmatter(project / _MINUTES / name)  # 移動しない
@@ -187,7 +186,7 @@ def test_ac4_bury_work_moves_and_rebuilds_the_index_without_tag_md(tmp_path, mon
     code, envelope = _run(project, "bury", "work", monkeypatch, fake := _Fake())
     assert code == 0 and fake.specs == []
     payload = envelope["payload"]
-    assert set(payload) == {"target", "definition", "bury", "index"}
+    assert set(payload) == {"target", "bury", "index"}
     assert (project / _WORK / "202601" / _LAST_WORK).is_dir() and (project / _WORK / _THIS_WORK).is_dir()
     assert not list((project / _WORK).rglob("TAG.md"))
     assert payload["index"]["outcome"] == "written"
@@ -199,7 +198,7 @@ def test_ac5_tag_work_writes_tag_md_without_moving(tmp_path, monkeypatch):
     code, envelope = _run(project, "tag", "work", monkeypatch, fake := _Fake())
     assert code == 0 and set(fake.specs) == {stages.DOBERMAN_TAG_WORK}
     payload = envelope["payload"]
-    assert set(payload) == {"target", "definition", "tag", "index"}
+    assert set(payload) == {"target", "tag", "index"}
     for work in (_LAST_WORK, _THIS_WORK):
         assert (project / _WORK / work / "TAG.md").is_file()
     assert not (project / _WORK / "202601").exists()
@@ -216,7 +215,7 @@ def test_ac4_bury_minutes_by_layout_uses_only_the_bury_stage(tmp_path, monkeypat
     code, envelope = _run(project, "bury", "minutes", monkeypatch, fake := _Fake())
     assert code == 0 and set(fake.specs) == {stages.DOBERMAN_BURY}
     payload = envelope["payload"]
-    assert set(payload) == {"target", "definition", "maintenance", "bury", "index"}
+    assert set(payload) == {"target", "maintenance", "bury", "index"}
     assert payload["bury"]["layout"] == "maintenance" and payload["bury"]["judge"]["judged"] == 3
     assert not _has_frontmatter(project / _MINUTES / "WS1_営業" / _SALES)
     assert not _has_frontmatter(project / _MINUTES / "WS2_効率化" / _EFFICIENCY)
@@ -228,7 +227,7 @@ def test_ac5_tag_minutes_with_layout_does_not_judge_or_move(tmp_path, monkeypatc
     project = _build(tmp_path, layout=True)
     code, envelope = _run(project, "tag", "minutes", monkeypatch, fake := _Fake())
     assert code == 0 and set(fake.specs) == {stages.DOBERMAN_TAG_MINUTES}
-    assert set(envelope["payload"]) == {"target", "definition", "maintenance", "tag", "index"}
+    assert set(envelope["payload"]) == {"target", "maintenance", "tag", "index"}
     for name in (_SALES, _EFFICIENCY, _THIS_MONTH):
         assert _has_frontmatter(project / _MINUTES / name)
     assert not (project / _MINUTES / "WS1_営業").exists()
@@ -240,7 +239,7 @@ def test_ac5_tag_data_tags_folders_without_moving_loose_files(tmp_path, monkeypa
     code, envelope = _run(project, "tag", "data", monkeypatch, fake := _Fake())
     assert code == 0 and fake.specs == []
     payload = envelope["payload"]
-    assert set(payload) == {"target", "definition", "maintenance", "tag", "index"}
+    assert set(payload) == {"target", "maintenance", "tag", "index"}
     assert payload["tag"]["outcome"] == "nothing_to_do"
     assert (project / _DATA / "営業_売上.csv").is_file() and (project / _DATA / "効率化_工数.txt").is_file()
     assert payload["index"]["outcome"] == "written"
@@ -319,19 +318,6 @@ def test_manual_data_429_reports_folder_assignment_and_saved_explanations(tmp_pa
     assert code == 0 and stages.DOBERMAN_TAG_DATA not in healthy.specs
 
 
-def test_bury_data_does_not_use_old_per_file_tags(tmp_path, monkeypatch):
-    """#78 AC-2・AC-6: 以前のファイルごとのタグがあっても、``bury`` だけの実行はその値で移さない。"""
-    project = _build(tmp_path, layout=True)
-    for name in ("営業_売上.csv", "効率化_工数.txt"):
-        _legacy(project, name, summary=name)
-    code, envelope = _run(project, "bury", "data", monkeypatch, fake := _Fake())
-    assert code == 0 and fake.specs == []
-    payload = envelope["payload"]
-    kept = {item["path"]: item["reason"] for item in payload["bury"]["kept"]}
-    assert kept["営業_売上.csv"] == kept["効率化_工数.txt"] == "awaiting_metadata"
-    assert not (project / _DATA / "WS1_営業").exists() and not list((project / _DATA).rglob("TAG.md"))
-
-
 def test_bury_without_values_leaves_loose_data_with_the_reason(tmp_path, monkeypatch):
     """#3501: ファイル 1 件の値を LLM に聞くのは ``tag`` も行う実行だけ。``bury`` だけでは理由を残して動かさない。"""
     project = _build(tmp_path, layout=True)
@@ -347,11 +333,10 @@ def test_bury_without_values_leaves_loose_data_with_the_reason(tmp_path, monkeyp
 
 def test_bury_data_without_layout_leaves_files_without_values_in_place(tmp_path, monkeypatch):
     project = _build(tmp_path)
-    _legacy(project, "営業_売上.csv", topic="売上")  # 以前のタグは読まない（#78）
     code, envelope = _run(project, "bury", "data", monkeypatch, fake := _Fake())
     assert code == 0 and fake.specs == []
     payload = envelope["payload"]
-    assert set(payload) == {"target", "definition", "bury", "index"} and payload["bury"]["layout"] == "folder"
+    assert set(payload) == {"target", "bury", "index"} and payload["bury"]["layout"] == "folder"
     kept = {item["path"]: item["reason"] for item in payload["bury"]["kept"]}
     assert kept["営業_売上.csv"] == kept["効率化_工数.txt"] == "awaiting_metadata"
     result = CliRunner().invoke(cli, ["doberman", "bury", str(project), "--target", "data"])
@@ -461,15 +446,14 @@ def test_dry_run_writes_nothing(tmp_path, monkeypatch, verb, target, layout):
 
 @pytest.mark.parametrize("verb", ["patrol", "tag", "bury"])
 @pytest.mark.parametrize("target", ["minutes", "work", "data"])
-def test_rejected_definition_writes_nothing_and_fails(tmp_path, monkeypatch, verb, target):
+def test_a_project_definition_is_not_read(tmp_path, monkeypatch, verb, target):
+    """Issue #90: 案件の整備定義は読まない。壊れた定義があっても止めず、結果にも出さない。"""
     project = _build(tmp_path, layout=True)
     definition = project / f".doggies/doberman/definitions/{target}.md"
     definition.parent.mkdir(parents=True)
     definition.write_text("---\nfields: []\nwrite_to: x\n---\n", encoding="utf-8")
-    before = _files(project)
-    code, envelope = _run(project, verb, target, monkeypatch, fake := _Fake())
-    assert code == 1 and fake.specs == [] and _files(project) == before
-    assert envelope["payload"]["definition"]["outcome"] == "rejected"
+    code, envelope = _run(project, verb, target, monkeypatch, _Fake())
+    assert code == 0 and "definition" not in envelope["payload"]
 
 
 @pytest.mark.parametrize("verb", ["patrol", "tag", "bury"])

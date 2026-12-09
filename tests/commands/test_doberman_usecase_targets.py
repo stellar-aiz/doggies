@@ -1,4 +1,7 @@
-"""探し方ごとの目次の対象を、データに加えて議事録・作業にも広げる（#3572）。"""
+"""探し方ごとの目次の対象を、データに加えて議事録・作業にも広げる（#3572）。
+
+Issue #90 から目次に載るのは ID のあるタグだけで、当てるのは場所とタグの値（議事録は題・参加者・話題、作業は話題）。
+"""
 
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ from doggies.cli import cli
 from doggies.commands.doberman import context_mcp, data_tags, doctor, minutes_bury, stages
 from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
+from doggies.utils.object_id import new_id
 
 _INDEX = Path(".doggies/index")
 _USECASES = Path(".doggies/doberman/definitions/usecases")
@@ -34,20 +38,22 @@ class _Fake:
 
     async def turn(self, prompt: str) -> TurnResult:
         keys = re.search(r"返す項目: (.+)\n", prompt)[1].split(", ")  # type: ignore[index]
-        values = {"kind": "文書・報告書", "summary": "資料の概要", "short_name": "資料", "topic": "話題"}
+        values = {"kind": "文書・報告書", "summary": "資料の概要", "short_name": "資料", "topics": ["話題"]}
         return TurnResult(text="", session_id="s", structured_output={key: values[key] for key in keys})
 
 
-def _minutes(project: Path, name: str, title: str, agenda: str) -> None:
+def _minutes(project: Path, name: str, title: str, topic: str) -> None:
     path = project / _MINUTES / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"---\ntitle: {title}\nparticipants: [甲, 乙]\nagenda: {agenda}\n---\n本文\n", encoding="utf-8")
+    day = f"{name[:4]}-{name[4:6]}-{name[6:8]}"
+    head = f"id: {new_id('minutes')}\ntitle: {title}\ndate: {day}\nparticipants: [甲, 乙]\ntopics: [{topic}]"
+    path.write_text(f"---\n{head}\n---\n本文\n", encoding="utf-8")
 
 
-def _work(project: Path, name: str, summary: str, output: str) -> None:
+def _work(project: Path, name: str, topic: str, output: str) -> None:
     folder = project / _WORK / name
     (folder / "v1" / "outputs").mkdir(parents=True)
-    (folder / "TAG.md").write_text(f"---\nsummary: {summary}\n---\n", encoding="utf-8")
+    (folder / "TAG.md").write_text(f"---\nid: {new_id('work')}\ntopics: [{topic}]\n---\n", encoding="utf-8")
     (folder / "v1" / "outputs" / output).write_text("x", encoding="utf-8")
 
 
@@ -110,7 +116,7 @@ def test_ac1_minutes_hits_are_listed_with_the_all_index_lines(project, monkeypat
 
 
 def test_ac2_work_hits_are_listed_with_the_all_index_lines(project, monkeypatch):
-    _define(project, "market", "  - target: work\n    any: [市場規模, 契約]\n")
+    _define(project, "market", "  - target: work\n    any: [市場の整理, 契約]\n")
     code, _payload = _patrol(project, monkeypatch, "work")
     assert code == 0
     rows = [row for row in _all_rows(project, "work") if "市場調査" in row or "契約確認" in row]
@@ -129,7 +135,11 @@ def test_ac3_mixed_targets_are_grouped_data_minutes_work(project, monkeypatch):
     code, payload = _patrol(project, monkeypatch, "data")
     assert code == 0 and payload["index"]["usecases"]["definitions"][0]["hits"] == 3
     rows = _rows([project / _INDEX / "contract_INDEX.md"])
-    assert [row.split("/", 1)[0] for row in rows] == ["- 2_Data", "- 1_Communication", "- 3_Work"]
+    assert [json.loads(row.removeprefix("- "))["path"].split("/", 1)[0] for row in rows] == [
+        "2_Data",
+        "1_Communication",
+        "3_Work",
+    ]
     text = _index(project, "contract")
     found = [line for line in text.splitlines() if line.startswith("当たった")]
     assert [line.split("：")[0] for line in found] == ["当たったデータ", "当たった議事録", "当たった作業"]
@@ -158,34 +168,8 @@ def test_ac5_data_only_definitions_do_not_scan_minutes_or_work(project, monkeypa
     assert settled["targets"] == ["data"] and settled["minutes"] is None and settled["work"] is None
 
 
-def test_a_rejected_minutes_definition_keeps_the_usecase_index_and_says_so(project, monkeypatch):
-    _define(project, "weekly", "  - target: minutes\n    any: [定例]\n")
-    _define(project, "work-only", "  - target: work\n    any: [調査]\n")
-    _patrol(project, monkeypatch, "minutes")
-    before = _index(project, "weekly")
-    (project / ".doggies/doberman/definitions/minutes.md").write_text("---\nunknown: 1\n---\n", encoding="utf-8")
-    _minutes(project, "20261104_1000_定例.md", "週次の定例", "日程")
-    code, payload = _patrol(project, monkeypatch, "work")
-    entries = {entry["usecase"]: entry for entry in payload["index"]["usecases"]["definitions"]}
-    assert (
-        entries["weekly"] | {"outcome": "skipped", "reason": "target_unavailable", "target": "minutes"}
-        == (entries["weekly"])
-    )
-    assert entries["work-only"]["outcome"] == "unchanged" and _index(project, "weekly") == before
-    skipped = next(e for e in _events(project) if e["event"] == "usecase_index_written" and e["usecase"] == "weekly")
-    assert (skipped["outcome"], skipped["target"], skipped["detail"]) == ("skipped", "minutes", "definition_rejected")
-    settled = next(e for e in _events(project) if e["event"] == "usecase_index_settled")
-    assert settled["unavailable"] == ["minutes"] and settled["skipped"] == 1
-    # 人向けの表示も、変えなかったことと理由を出す
-    monkeypatch.setattr(data_tags, "resolve", _Fake().resolve)
-    shown = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "work", "--limit", "0"])
-    assert "議事録の整備定義 .doggies/doberman/definitions/minutes.md を使えないので、変えていません。" in shown.output
-
-
 def test_new_events_and_fields_are_in_the_doctor_vocabulary(project, monkeypatch):
     _define(project, "weekly", "  - target: minutes\n    any: [定例]\n")
-    (project / ".doggies/doberman/definitions").mkdir(parents=True, exist_ok=True)
-    (project / ".doggies/doberman/definitions/work.md").write_text("---\nunknown: 1\n---\n", encoding="utf-8")
     _define(project, "work-only", "  - target: work\n    any: [調査]\n")
     _patrol(project, monkeypatch, "minutes")
     for entry in _events(project):
@@ -212,10 +196,10 @@ def _save(project: Path, name: str, via: str) -> dict:
 def test_ac6_saving_minutes_and_work_conditions_writes_the_index_the_same_for_both_providers(project):
     claude, codex = _save(project, "via_claude", "claude"), _save(project, "via_codex", "codex")
     assert claude["ok"] and claude["index"]["hits"] == 3 and claude["index"]["outcome"] == "written"
-    assert [row.split(" | ")[0] for row in claude["head"]] == [
-        "- 1_Communication/Minutes/20261103_1000_定例.md",
-        "- 1_Communication/Minutes/20261101_1000_定例.md",
-        "- 3_Work/20261102_0900_契約確認/",
+    assert [json.loads(row.removeprefix("- "))["path"] for row in claude["head"]] == [
+        "1_Communication/Minutes/20261103_1000_定例.md",
+        "1_Communication/Minutes/20261101_1000_定例.md",
+        "3_Work/20261102_0900_契約確認",
     ]
 
     def same(result: dict) -> dict:
@@ -237,15 +221,6 @@ def test_ac6_unknown_targets_are_rejected_by_the_tool(project):
     assert (result["ok"], result["reason"], result["keyword"]) == (False, "schema", "enum")
     assert "data・minutes・work" in result["message"]
     assert not (project / _USECASES / "k.md").exists()
-
-
-def test_saving_with_a_rejected_target_definition_saves_and_says_the_index_was_not_written(project):
-    (project / ".doggies/doberman/definitions").mkdir(parents=True, exist_ok=True)
-    (project / ".doggies/doberman/definitions/work.md").write_text("---\nunknown: 1\n---\n", encoding="utf-8")
-    result = _save(project, "both", "claude")
-    assert result["ok"] and result["index"]["outcome"] == "skipped" and result["head"] == []
-    assert "作業の整備定義 .doggies/doberman/definitions/work.md を使えないので、" in result["message"]
-    assert (project / _USECASES / "both.md").is_file() and not (project / _INDEX / "both_INDEX.md").exists()
 
 
 def test_ac8_track_looks_for_minutes_and_work_requests_too():

@@ -1,20 +1,15 @@
-"""``patrol --target data`` の走査と中身の印（#3501、#3503 で ``data_tags.py`` から分けた）。
+"""``patrol --target data`` の走査と、直置きのファイルの中身の印（#3501、#3503 で ``data_tags.py`` から分けた）。
 
-``2_Data/`` の、ファイルを直接持つフォルダ 1 つごとに ``TAG.md`` の状態を決める（``scan``）。``TAG.md`` 自身、直下の
-``MAINTENANCE.md``、ドットで始まるもの、Office のロックファイル（``~$``）、``Thumbs.db``・``desktop.ini``
-はデータにしない。先頭の frontmatter（``generated_by`` を含む）では外さず、消し忘れた以前の目次 ``2_Data/INDEX.md``
-もデータとして扱う（#35）。データにしない理由は ``data_exclusion`` が 1 か所で決め、直置きの移動（``data_bury``）も
-同じ理由を使う。
-リンク・ジャンクションは辿らず名前を残す。
+``2_Data/`` の、ファイルを直接持つフォルダ 1 つごとに ``TAG.md`` のバイト列を集める（``scan``。タグの状態は
+``tags.py``・``data_tags.py`` が決める）。``TAG.md`` 自身、直下の ``MAINTENANCE.md``、ドットで始まるもの、Office の
+ロックファイル（``~$``）、``Thumbs.db``・``desktop.ini`` はデータにしない。先頭の frontmatter（``generated_by`` を含む）
+では外さず、消し忘れた以前の目次 ``2_Data/INDEX.md`` もデータとして扱う（#35）。データにしない理由は
+``data_exclusion`` が 1 か所で決め、直置きの移動（``data_bury``）も同じ理由を使う。リンク・ジャンクションは辿らず
+名前を残す。
 
-**概要の根拠**（#3502）は抜粋の結果から機械が決める（``data_tag.basis_of``）。開けなかったファイル（``stat`` の失敗・
-リンク・制御文字の名前、中身を読めなかったもの）は ``File.problem`` に理由を持つ 1 件として ``Folder.files`` に入れ、
-``TAG.md`` に「開けなかった」の行として載せ、指紋には名前だけで入れる（``2_Data/`` 直下のものは載せる先が無いので、
-扱えないものとして出すだけ）。
-
-**中身を読む量を 1 回の実行で抑える。** ``scan``（``sniff``・``--dry-run``・``--limit 0`` と、host が子を起こすかの
-判定が使う）は中身を 1 バイトも読まない。``.doggies/doberman/data-hashes.json`` に ``相対パス → (バイト数と更新日時の
-印, sha256)`` を持ち、印が一致すればその sha256 を使う。1 回に中身を読む量には件数と合計バイト数の上限を置く
+``scan`` は中身を 1 バイトも読まない（名前・バイト数・更新日時だけ）。直置きのファイルをしまう段（``data_bury``）が
+中身を読むときは、``.doggies/doberman/data-hashes.json`` に ``相対パス → (バイト数と更新日時の印, sha256)`` を持ち、
+印が一致すればその sha256 を使う。1 回に中身を読む量には件数と合計バイト数の上限を置く
 （``MAX_EXAMINE_FILES``・``MAX_EXAMINE_BYTES``、``Examiner``）。
 """
 
@@ -25,16 +20,14 @@ import os
 import re
 import time
 from dataclasses import dataclass, field, replace
-from functools import cached_property
 from hashlib import sha256
 from pathlib import Path
 
 from doggies.commands.doberman import excerpt, records, tagging
 from doggies.commands.doberman.chat_lock import SessionLockError
-from doggies.domain.doberman import data_tag, project_fields
+from doggies.domain.doberman import data_tag
 from doggies.domain.doberman import maintenance as rules
-from doggies.domain.doberman.data_tag import TAG_NAME, Tag
-from doggies.domain.doberman.definition import Field
+from doggies.domain.doberman.tag import TAG_NAME
 from doggies.paths import is_link
 from doggies.services.runlog import RunLog
 
@@ -45,7 +38,6 @@ MAX_EXAMINE_FILES = 500  # 1 回の実行で中身を読むファイルの数
 MAX_EXAMINE_BYTES = 2 * 1024**3  # 1 回の実行で中身を読む合計バイト数
 HYDRATE_GLOBS = (f"{DATA_RELDIR.as_posix()}/**/*",)
 #: 整備の要るフォルダの状態。
-PENDING = ("incomplete", "unexamined", "fields_missing")
 _SKIP_NAMES = frozenset(("thumbs.db", "desktop.ini"))
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _CHUNK = 1 << 20
@@ -70,94 +62,22 @@ class File:
         return sha256(encoded.encode("utf-8")).hexdigest()[:32]
 
 
-#: 画像として渡せるようになる前に「名前だけ」で書いた行の、形式ごとの理由（#3560）。1 回だけ聞き直す。聞き直した
-#: 行は画像を渡せた根拠か、渡せなかった理由（``image_unsupported`` など）に変わるので、繰り返さない。
-BEFORE_IMAGES = {"pdf": "no_text_layer", "image": "unsupported_format"}
-
-
-def image_retry(name: str, line: str) -> bool:
-    """画像を渡す前に「名前だけ」で書いた行か（``BEFORE_IMAGES``）。"""
-    reason = BEFORE_IMAGES.get(excerpt.format_of(name))
-    return reason is not None and data_tag.row_basis(line) == "name_only" and data_tag.row_reason(line) == reason
-
-
 @dataclass(frozen=True)
 class Folder:
     path: str  # 2_Data/ からの相対パス（末尾が /）
     files: tuple[File, ...]
-    tag: Tag | None  # TAG.md が無ければ None
-    problem: str | None = None  # タグを書けない理由（パスが長すぎる ``path_too_long``）
-    missing_fields: tuple[str, ...] = ()  # TAG.md に欠けている案件の項目（定義の順）
-
-    @property
-    def listing(self) -> str:
-        return "grouped" if len(self.files) > data_tag.MAX_LISTED_FILES else "lines"
-
-    def names_mark(self) -> str:
-        return data_tag.contents_mark([(file.name, "") for file in self.files])
-
-    def lines_mark(self, settled: bool = False) -> str | None:
-        """1 件 1 行の指紋。開けなかったファイルは名前だけで入れる。まだ印の無いファイルがあれば None。
-
-        ``settled`` は、印の無いファイルを開けなかったものとして数えた指紋（前の実行で開けなかったまま落ち着いたか）。
-        """
-        if not settled and any(file.digest is None and file.problem is None for file in self.files):
-            return None
-        marks = [(file.name, "" if file.problem else (file.digest or "")[: data_tag.MARK_CHARS]) for file in self.files]
-        return data_tag.contents_mark(marks)
-
-    @cached_property  # files と tag は変わらない（変えるときは replace で作り直す）
-    def state(self) -> str:
-        """``complete`` / ``incomplete``（タグが無い・古い）/ ``fields_missing`` / ``unexamined``（中身をまだ調べて
-        いないファイルがある）/ ``unsupported``。"""
-        if self.problem:
-            return "unsupported"
-        tag = self.tag if self.tag is not None and not self.tag.problem else None
-        if tag is not None and data_tag.squeezed(tag, [file.name for file in self.files]):  # 名前を詰めた行（#3534）
-            return "incomplete"
-        if tag is not None and self.listing == "grouped" and not tag.values.get("groups"):  # 束を決める前（#3503）
-            return "incomplete"
-        if (
-            tag is not None
-            and self.listing == "lines"
-            and any(image_retry(n, line) for (n, _), line in tag.rows.items())
-        ):
-            return "incomplete"  # 画像を渡す前に名前だけで書いた行（#3560）
-        current = tag.values.get("contents") if tag is not None else None
-        # 本文が大きすぎて grouped に落としたフォルダは、名前の指紋を持つ（data_tag_grouped）。
-        if current and current == self.names_mark():
-            return "fields_missing" if self.missing_fields else "complete"
-        if self.listing == "lines" and self.lines_mark() is None:
-            if current and current == self.lines_mark(settled=True):  # 開けないまま落ち着いた（_retry が読み直す）
-                return "fields_missing" if self.missing_fields else "complete"
-            return "unexamined"
-        if not current or current != (self.names_mark() if self.listing == "grouped" else self.lines_mark()):
-            return "incomplete"
-        return "fields_missing" if self.missing_fields else "complete"
+    data: bytes | None  # TAG.md のバイト列。無ければ None
+    problem: str | None = None  # TAG.md を読めない・書けない理由（リンク・パスが長すぎる ``path_too_long`` など）
 
 
 @dataclass(frozen=True)
 class Scan:
-    folders: list[Folder]  # 整備する順（名前の日付の新しい順、同じならパス順）
+    folders: list[Folder]  # パス順
     loose: list[File]  # 2_Data/ 直下のファイル
     unsupported: list[dict]  # {"path", "reason"}
     gone: list[str]  # 前に調べたが今は無いパス
     cache: dict[str, dict]  # 相対パス → {"stamp", "sha256"}（読んだときのまま）
-
-    def count(self, state: str) -> int:
-        return sum(folder.state == state for folder in self.folders)
-
-    @property
-    def unexamined(self) -> int:
-        """中身をまだ調べていないファイルの数（整備の要る 1 件 1 行のフォルダの中と、直置き）。"""
-        inside = sum(
-            1
-            for folder in self.folders
-            if folder.listing == "lines" and folder.state in PENDING
-            for file in folder.files
-            if file.digest is None and file.problem is None
-        )
-        return inside + len(self.loose)
+    complete: bool = True  # 2_Data/ の下を読み切れたか（読めないフォルダが無い）
 
 
 def data_exclusion(name: str, *, top: bool) -> str | None:
@@ -266,40 +186,27 @@ def write_cache(project: Path, cache: dict, before: dict, log: RunLog) -> None:
         log.event_sync("data_hash_cache_write_failed", stage="patrol", level="warning", reason=type(exc).__name__)
 
 
-def _read_tag(directory: Path) -> Tag | None:
-    try:
-        data = (directory / TAG_NAME).read_bytes()
-    except FileNotFoundError:
-        return None
-    except OSError:
-        return Tag("tag_unreadable", {}, {})
-    return data_tag.read_tag(data)
-
-
-def _ordered(folders: list[Folder]) -> list[Folder]:
-    return sorted(sorted(folders, key=lambda f: f.path), key=lambda f: data_tag.name_date(f.path), reverse=True)
-
-
 def _cached(file: File, cache: dict[str, dict]) -> File:
     entry = cache.get(file.path)
     return replace(file, digest=entry["sha256"]) if entry and entry["stamp"] == file.stamp else file
 
 
-def scan(project: Path, log: RunLog | None = None, fields: tuple[Field, ...] = ()) -> Scan:
-    """フォルダとタグの状態を決める。**中身を読まない**（LLM も使わない）。``doberman sniff`` からも呼べる。
+def scan(project: Path, log: RunLog | None = None) -> Scan:
+    """フォルダと ``TAG.md`` のバイト列を集める。**データの中身を読まない**（LLM も使わない）。``sniff`` からも呼べる。
 
-    ``log`` があれば扱えないもの・消えたものを残す。``fields`` は案件の整備定義の項目。
+    ``log`` があれば扱えないもの・消えたものを残す。
     """
+    from doggies.commands.doberman.tags import read_file
+
     root = project / DATA_RELDIR
     walked, loose, unsupported = _walk(root) if root.is_dir() else ([], [], [])
+    complete = not any(item["path"].endswith("/") for item in unsupported)
     cache = read_cache(project, log)
     folders = []
     for path, files in walked:
-        tag = _read_tag(root / path)
-        missing = project_fields.missing(tag.values, fields) if tag is not None and not tag.problem else ()
-        problem = None if records.fits(root / path, TAG_NAME) else records.PATH_TOO_LONG
+        data, problem = read_file(root / path / TAG_NAME)
         cached = tuple(_cached(file, cache) for file in files)
-        folders.append(Folder(path, cached, tag, problem, missing if fields else ()))
+        folders.append(Folder(path, cached, data, problem))
     loose = [_cached(file, cache) for file in loose]
     unsupported += [{"path": folder.path, "reason": folder.problem} for folder in folders if folder.problem]
     present = {file.path for folder in folders for file in folder.files} | {file.path for file in loose}
@@ -311,47 +218,7 @@ def scan(project: Path, log: RunLog | None = None, fields: tuple[Field, ...] = (
             )
         if gone:
             log.event_sync("data_tag_gone", stage="patrol", files=gone)
-    return Scan(_ordered(folders), loose, unsupported, gone, cache)
-
-
-def counts(found: Scan) -> dict:
-    """未整備の件数。``incomplete``・``fields_missing``・``complete`` はフォルダ、``unexamined`` はファイルの数。"""
-    return {
-        "folders": len(found.folders),
-        "complete": found.count("complete"),
-        "incomplete": found.count("incomplete"),
-        "fields_missing": found.count("fields_missing"),
-        "unexamined": found.unexamined,
-        "gone": len(found.gone),
-        "unsupported": len(found.unsupported),
-    }
-
-
-def basis_counts(found: Scan) -> dict[str, int]:
-    """全 ``TAG.md`` の概要の根拠ごとの件数（``basis_<根拠の名前>``、#3502）。"""
-    totals = dict.fromkeys(data_tag.BASIS, 0)
-    for folder in found.folders:
-        tag = folder.tag
-        if folder.problem or tag is None or tag.problem:
-            continue
-        for key, count in tag.values["basis"].items():
-            totals[key] += count
-    return {f"basis_{key}": count for key, count in totals.items()}
-
-
-def _pending_count(numbers: dict) -> int:
-    return numbers["incomplete"] + numbers["fields_missing"] + numbers["unexamined"]
-
-
-def needs_llm(project: Path, limit: int, fields: tuple[Field, ...] = (), *, loose: bool = True) -> bool:
-    """LLM を呼ぶ（= confined で再実行する）か。中身は読まない。``loose`` は直置きのファイルも数えるか。"""
-    if limit <= 0 or not (project / DATA_RELDIR).is_dir():
-        return False
-    found = scan(project, fields=fields)
-    # stellar:debt(perf) 移せない（パスが長すぎる）直置きだけでも子を起こす。upgrade: data_bury の判定をここで使う
-    if loose and found.loose:
-        return True
-    return any(folder.state in PENDING for folder in found.folders)
+    return Scan(sorted(folders, key=lambda f: f.path), loose, unsupported, gone, cache, complete)
 
 
 def hash_file(path: Path) -> str:

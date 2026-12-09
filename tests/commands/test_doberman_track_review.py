@@ -18,6 +18,7 @@ from doggies.commands.doberman import context_mcp, data_tags, doctor, stages, tr
 from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
 from doggies.services.runlog import RunLog
+from doggies.utils.object_id import new_id
 
 _DATA = Path("2_Data")
 _TRACK = Path(".doggies/doberman/track.json")
@@ -38,7 +39,7 @@ class _Fake:
 
     async def turn(self, prompt: str) -> TurnResult:
         keys = re.search(r"返す項目: (.+)\n", prompt)[1].split(", ")  # type: ignore[index]
-        values = {"kind": "文書・報告書", "summary": "資料の概要", "short_name": "資料", "topic": "話題"}
+        values = {"kind": "文書・報告書", "summary": "資料の概要", "short_name": "資料", "topics": ["話題"]}
         return TurnResult(text="", session_id="s", structured_output={key: values[key] for key in keys})
 
 
@@ -55,12 +56,15 @@ def _folder(project: Path, folder: str, name: str) -> None:
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch) -> Path:
-    """タグの付いた 3 フォルダ（契約の本体・覚書の写し・風景）。定義はまだ無い。"""
+    """タグの付いた 3 フォルダ（契約の本体・覚書の写し・風景）。定義はまだ無い。
+
+    Issue #90 から目次はフォルダのタグ（場所と値）だけを載せるので、当てる言葉はフォルダの名前に入れる。
+    """
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
     for folder, name in (
-        ("20261101_契約/", "本体.md"),
-        ("20261102_資料/", "覚書の写し.md"),
-        ("20261103_写真/", "風景.md"),
+        ("20261101_契約の本体/", "本体.md"),
+        ("20261102_覚書の写し/", "覚書の写し.md"),
+        ("20261103_風景/", "風景.md"),
     ):
         _folder(tmp_path, folder, name)
     _tag(tmp_path, monkeypatch)
@@ -359,7 +363,8 @@ def _define_targets(project: Path, name: str, find: str) -> None:
 def _minutes(project: Path, name: str, title: str) -> None:
     path = project / "1_Communication/Minutes" / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"---\ntitle: {title}\n---\n本文\n", encoding="utf-8")
+    # 目次に載るのは ID のあるタグだけ（Issue #90）
+    path.write_text(f"---\nid: {new_id('minutes')}\ntitle: {title}\n---\n本文\n", encoding="utf-8")
 
 
 def test_minutes_and_work_hits_count_and_the_same_things_form_a_group_across_targets(project):
@@ -371,17 +376,3 @@ def test_minutes_and_work_hits_count_and_the_same_things_form_a_group_across_tar
     _review(project)
     assert _kinds(project) == [("no_hits", ["work-none"]), ("same_hits", ["weekly", "weekly-too"])]
     assert _document(project)["reviews"][1]["hits"] == 1
-
-
-def test_definitions_on_a_target_whose_definition_is_rejected_are_not_reviewed_and_their_declines_stay(project):
-    _define_targets(project, "weekly", "  - target: minutes\n    any: [無い語]\n")
-    _review(project)
-    [review] = _document(project)["reviews"]
-    _call(project, command="decline", candidate=review["id"])
-    definitions = project / ".doggies/doberman/definitions"
-    (definitions / "minutes.md").write_text("---\nunknown: 1\n---\n", encoding="utf-8")
-    _review(project)
-    document = _document(project)
-    assert document["reviews"] == [] and [r["id"] for r in document["reviews_declined"]] == [review["id"]]
-    event = _events(project, "track_reviewed")[-1]
-    assert (event["definitions"], event["skipped_unavailable"]) == (0, 1)

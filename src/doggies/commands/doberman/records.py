@@ -20,7 +20,7 @@ from pathlib import Path
 from uuid import uuid4
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory, validate_chat_key
 from doggies.domain.doberman import index_page
-from doggies.domain.doberman.minutes_index import is_generated
+from doggies.domain.doberman.index_page import is_generated
 
 # 保存先の ``sessions/`` と記録の項目 ``session_key`` は変えない（#3461。過去の会話をそのまま開くため）。
 SESSIONS_RELDIR = Path(".doggies/chat/doberman/sessions")

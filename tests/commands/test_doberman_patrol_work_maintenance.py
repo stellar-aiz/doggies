@@ -20,6 +20,8 @@ from doggies.commands.doberman import maintenance as layouts
 from doggies.domain.common.ports import TurnResult
 from doggies.domain.doberman.maintenance import UNDECIDED
 from doggies.services import confinement
+from doggies.utils.object_id import new_id
+from tests import doberman_index
 
 _WORK = Path("3_Work")
 _LAYOUT = """---
@@ -198,21 +200,27 @@ def test_ac2_ac3_index_lists_works_where_they_are(project, monkeypatch):
     _layout(project)
     code, payload = _patrol(project, _Fake(), monkeypatch, *_JUDGE)
     assert code == 0
-    index = (project / ".doggies/index/work/ALL_INDEX.md").read_text(encoding="utf-8")
-    for place in (
+    places = (
         "WS1_営業/20251110_0900_売上分析",
         "WS2_効率化/20251111_1000_工数調査",
         "WS1_営業/20251005_0900_計画",
         "WS1_営業/20250901_0900_既存",
-    ):
-        assert f"3_Work/{place}/" in index
-    assert "3_Work/WS1_営業/ " not in index and "3_Work/WS1_営業/ |" not in index  # 一覧のフォルダは作業ではない
+    )
+    # 目次に載るのは ID のあるタグだけ（Issue #90）。移った先のタグに ID を書けば、移った先の場所で載る
+    for place in places:
+        (project / _WORK / place / "TAG.md").write_text(f"---\nid: {new_id('work')}\n---\n", encoding="utf-8")
+    code, payload = _patrol(project, _Fake(), monkeypatch, *_JUDGE)
+    assert code == 0
+    listed = doberman_index.paths(project, "work")
+    for place in places:
+        assert f"3_Work/{place}" in listed
+    assert "3_Work/WS1_営業" not in listed  # 一覧のフォルダは作業ではない
     # 一覧のフォルダに既に入っている作業は動かず、走査（補完の対象）に入る
     assert _kept(payload)["WS1_営業"] == "listed_folder"
     assert (project / _WORK / "WS1_営業/20250901_0900_既存/v1/outputs/old.md").is_file()
     layout = layouts.read(project, "work").maintenance
-    places = {work.place for work in work_tags.scan(project, layout=layout).works}
-    assert "WS1_営業/20250901_0900_既存" in places and "WS1_営業" not in places
+    places = {unit.location for unit in work_tags.scan(project, layout=layout).units}
+    assert "3_Work/WS1_営業/20250901_0900_既存/" in places and "3_Work/WS1_営業/" not in places
 
 
 # ---------------------------------------------------------------------------
@@ -227,8 +235,9 @@ def test_ac4_user_folder_stays_and_is_one_work(project, monkeypatch):
     # TAG.md だけを持つフォルダは振り分けの単位にしない（概要に「営業」があっても動かさない）
     assert _kept(payload)["参考資料"] == "user_folder"
     assert (project / _WORK / "参考資料/x.md").is_file()
-    places = {work.place for work in work_tags.scan(project, layout=layouts.read(project, "work").maintenance).works}
-    assert "参考資料" in places
+    layout = layouts.read(project, "work").maintenance
+    places = {unit.location for unit in work_tags.scan(project, layout=layout).units}
+    assert "3_Work/参考資料/" in places
 
 
 def test_folder_with_versions_is_a_unit_even_without_date(project, monkeypatch):
@@ -314,7 +323,7 @@ def test_ac7_host_does_not_start_child_when_rejected(project, monkeypatch):
 def test_ac8_without_layout_dates_rule_is_used(project, monkeypatch):
     code, payload = _patrol(project, _Forbidden(), monkeypatch, "--limit", "0")
     assert code == 0
-    assert set(payload) == {"target", "definition", "bury", "tag", "index"}
+    assert set(payload) == {"target", "bury", "tag", "index"}
     assert {"layout", "judge"}.isdisjoint(payload["bury"])
     assert (project / _WORK / "202511/20251110_0900_売上分析").is_dir() is False  # 当月は動かさない
     assert (project / _WORK / "202510/20251005_0900_計画").is_dir()
@@ -385,8 +394,9 @@ def test_ac11_routine_is_not_work(project, monkeypatch):
     assert code == 0
     assert _kept(payload)["Routine"] == "routine_definitions"
     assert (project / _WORK / "Routine/weekly/SKILL.md").is_file()
-    places = {work.place for work in work_tags.scan(project, layout=layouts.read(project, "work").maintenance).works}
-    assert not any(place.startswith("Routine") for place in places)
+    layout = layouts.read(project, "work").maintenance
+    places = {unit.location for unit in work_tags.scan(project, layout=layout).units}
+    assert not any(place.startswith("3_Work/Routine") for place in places)
 
 
 def test_today_work_stays(project, monkeypatch):
