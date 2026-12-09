@@ -388,3 +388,11 @@ def test_every_event_of_the_tag_steps_is_in_the_doctor_vocabulary(tmp_path: Path
         assert expected in names, expected
     # turn_metrics は共通の計測（domain/common/telemetry.py）で、Doberman の語彙ではない
     assert names - set(doctor._VOCABULARY) == {"turn_metrics"}
+
+
+def test_a_cp932_file_in_a_folder_reaches_the_llm_as_text(tmp_path: Path, monkeypatch) -> None:
+    """日本語の Windows が作った CSV（cp932）も、抜粋と同じ読み方で文字にして渡す。"""
+    (tmp_path / _DATA / "資料").mkdir(parents=True)
+    (tmp_path / _DATA / "資料" / "売上.csv").write_bytes("顧客,売上高\nA 社,1200\n".encode("cp932"))
+    _patrol(tmp_path, monkeypatch, "data", fake := _Fake())
+    assert "顧客,売上高" in fake.prompts[0]

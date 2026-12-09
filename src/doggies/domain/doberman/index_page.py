@@ -31,6 +31,7 @@ from dataclasses import dataclass
 
 from doggies.domain.common.tags import TagType, index_columns
 from doggies.domain.doberman.data_tag import cell, name_cell
+from doggies.utils.tag_id import ALPHABET, BODY_CHARS, PREFIX_PATTERN
 
 NAME = "ALL_INDEX.md"
 #: 生成の印（目次に書く値）。コマンド名を含めないので、コマンドを改名しても変えずに済む（#3407）。
@@ -52,7 +53,7 @@ READ_BY_SEARCH = (
     "この一覧は長くなるので、全文を読まないでください。探す言葉で検索して当たった行（必要なら前後数行）だけを読み、"
     "当たらなければ言葉を変えて検索し直してください。"
 )
-_ROW = re.compile(r"- (.+?) \| id: ([a-z]{1,20}_[0-9a-z]{26})(?: \| (.*))?")
+_ROW = re.compile(rf"- (.+?) \| id: ({PREFIX_PATTERN}_[{ALPHABET}]{{{BODY_CHARS}}})(?: \| (.*))?")
 
 
 @dataclass(frozen=True)

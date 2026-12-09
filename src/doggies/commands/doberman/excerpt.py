@@ -177,7 +177,7 @@ def format_of(name: str) -> str:
     return kinds.get(suffix, "other")
 
 
-def _decode(data: bytes, truncated: bool) -> str | None:
+def decode(data: bytes, truncated: bool) -> str | None:
     """文字にする。切った位置で割れた文字だけは捨てる。UTF-8・cp932 のどちらでもなければ ``None``。"""
     if b"\x00" in data:
         return None
@@ -200,7 +200,7 @@ def _text(path: Path, limits: _Limits = _HEAD) -> Excerpt:
     with path.open("rb") as stream:
         data = stream.read(limits.text_bytes + 1)
     truncated = len(data) > limits.text_bytes
-    if (text := _decode(data[: limits.text_bytes], truncated)) is None:
+    if (text := decode(data[: limits.text_bytes], truncated)) is None:
         return Excerpt("text", "", False, problem="not_text")
     return Excerpt("text", *_clip(text, truncated, limits.chars))
 

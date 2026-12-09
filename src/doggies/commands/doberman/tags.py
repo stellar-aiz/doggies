@@ -23,14 +23,13 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from doggies.commands.doberman import records, tagging
+from doggies.commands.doberman import excerpt, records, tagging
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.commands.doberman.tagging import Failed
-from doggies.domain.common.tags import Declaration, generic_declaration, llm_fields
+from doggies.domain.common.tags import Declaration, TagType, generic_declaration, llm_fields
 from doggies.domain.doberman import index_page
 from doggies.domain.doberman import tag as rules
 from doggies.domain.doberman.index_page import Row
@@ -107,6 +106,13 @@ class Kind:
     @property
     def prefix(self) -> str:
         return self.event or self.kind
+
+    @property
+    def type(self) -> TagType:
+        """宣言の型（同梱の宣言に無ければ起動の誤りなので止める）。"""
+        found = declaration().type(self.kind)
+        assert found is not None, self.kind
+        return found
 
     def logged(self, location: str) -> str:
         """RunLog に書く場所（``log_root`` からの相対。以前の版のイベントと同じ起点）。"""
@@ -229,8 +235,7 @@ def safe_write(project: Path, kind: Kind, unit: Unit, new: bytes) -> str | None:
 
 
 def _asked_keys(unit: Unit, kind: Kind) -> tuple[str, ...]:
-    tag_type = declaration().type(kind.kind)
-    assert tag_type is not None
+    tag_type = kind.type
     names = tuple(item.name for item in llm_fields(tag_type))
     return names if unit.tag.state == "absent" else tuple(key for key in names if key in unit.tag.missing)
 
@@ -238,8 +243,7 @@ def _asked_keys(unit: Unit, kind: Kind) -> tuple[str, ...]:
 async def _ask(
     project: Path, kind: Kind, unit: Unit, keys: tuple[str, ...], known: list[str], backend_name: str, log: RunLog
 ) -> dict[str, object]:
-    tag_type = declaration().type(kind.kind)
-    assert tag_type is not None
+    tag_type = kind.type
     material = unit.material() if unit.material else ""
     material = material.encode("utf-8")[:MAX_MATERIAL_BYTES].decode("utf-8", "ignore")
     prompt = rules.build_prompt(kind.label, material, known, tag_type, keys)
@@ -266,8 +270,8 @@ async def _tag_one(
     project: Path, kind: Kind, unit: Unit, known: list[str], backend_name: str, gate: asyncio.Semaphore, log: RunLog
 ) -> dict:
     """1 件に札を書いて結果を返す。失敗は ``failed`` として返し、例外にしない（中断だけは伝える）。"""
-    tag_type = declaration().type(kind.kind)
-    assert tag_type is not None and tag_type.prefix is not None
+    tag_type = kind.type
+    assert tag_type.prefix is not None
     started = time.monotonic()
     result: dict = {"path": unit.location, "outcome": "written", "reason": None}
     values: dict[str, object] = dict(unit.machine) if unit.tag.state == "absent" else {}
@@ -329,17 +333,16 @@ async def _tag_all(
 
 def idle(outcome: str, limit: int, found: Found | None) -> dict:
     """札を書かなかった実行の ``tag``（``dry_run``・``limit_zero``・``nothing_to_do``・対象のフォルダが無い）。"""
-    base = found.counts() if found else dict.fromkeys(Found([]).counts(), 0)
+    found = found or Found([])
     zero = dict.fromkeys(("processed", "written", "changed", "failed"), 0)
-    pending = len(found.pending) if found else 0
     return {
         "outcome": outcome,
         "limit": limit,
-        **base,
+        **found.counts(),
         **zero,
-        "remaining": pending,
-        "mismatched_items": found.mismatched if found else [],
-        "unreadable_items": found.unreadable if found else [],
+        "remaining": len(found.pending),
+        "mismatched_items": found.mismatched,
+        "unreadable_items": found.unreadable,
         "results": [],
     }
 
@@ -405,8 +408,8 @@ def rows_of(found: Found) -> list[Row]:
 
 def _reissue(project: Path, kind: Kind, unit: Unit, log: RunLog) -> str | None:
     """``unit`` の ID を付け直す。付け直したら新しい ID、できなければ ``None``（理由は RunLog）。"""
-    tag_type = declaration().type(kind.kind)
-    assert tag_type is not None and tag_type.prefix is not None and unit.data is not None
+    tag_type = kind.type
+    assert tag_type.prefix is not None and unit.data is not None
     old, fresh = unit.tag.id, new_id(tag_type.prefix)
     new = rules.reissue(unit.data, unit.tag, fresh)
     try:
@@ -444,8 +447,7 @@ def settle_ids(project: Path, kind: Kind, found: Found, log: RunLog, *, reissue:
 
     ``reissue`` が偽（``sniff``・``--dry-run``・``bury`` だけの実行）なら書き換えず、数えるだけ。
     """
-    tag_type = declaration().type(kind.kind)
-    assert tag_type is not None
+    tag_type = kind.type
     rows = rows_of(found)
     to_reissue, undecided = index_page.duplicates(rows, previous_places(project, kind))
     by_place = {unit.location: unit for unit in found.units}
@@ -487,16 +489,13 @@ def settle_ids(project: Path, kind: Kind, found: Found, log: RunLog, *, reissue:
 
 
 def index_bytes(kind: Kind, rows: list[Row]) -> bytes:
-    tag_type = declaration().type(kind.kind)
-    assert tag_type is not None
-    return index_page.render(tag_type, rows, kind.title, kind.intro)
+    return index_page.render(kind.type, rows, kind.title, kind.intro)
 
 
-def _log_cut_lines(kind: Kind, rows: list[Row], log: RunLog) -> None:
-    """1 行の上限に収めるために列を切った行を、場所・切った列の名前・行の大きさで残す（値は残さない）。"""
-    tag_type = declaration().type(kind.kind)
-    assert tag_type is not None
-    for row, line, cut in index_page.index_lines(tag_type, rows):
+def _rendered(kind: Kind, rows: list[Row], log: RunLog) -> bytes:
+    """目次のバイト列。列を切った行は、場所・切った列の名前・行の大きさで残す（値は残さない）。"""
+    lines = index_page.index_lines(kind.type, rows)
+    for row, line, cut in lines:
         if cut:
             log.event_sync(
                 f"{kind.kind}_index_row_truncated",
@@ -506,6 +505,7 @@ def _log_cut_lines(kind: Kind, rows: list[Row], log: RunLog) -> None:
                 columns=list(cut),
                 bytes=len(line.encode()),
             )
+    return index_page.assemble(index_page.head(kind.type, kind.title, kind.intro), (line for _, line, _ in lines))
 
 
 #: 目次を書けなかった outcome → ``mark_failed`` の名前。
@@ -515,8 +515,7 @@ FAILED = {"refused_unmarked": "index_unmarked", "write_failed": "index_write_fai
 def write_index(project: Path, kind: Kind, found: Found, log: RunLog, *, reissue: bool = True) -> dict:
     """目次を作り直し、``--json`` の ``index`` を返す（``{kind}_index_written``）。"""
     rows, extra = settle_ids(project, kind, found, log, reissue=reissue)
-    _log_cut_lines(kind, rows, log)
-    data = index_bytes(kind, rows)
+    data = _rendered(kind, rows, log)
     written = records.write_index(project, Path(kind.index_reldir), data, index_page.NAME)
     numbers = {
         "listed": len(rows),
@@ -556,10 +555,6 @@ def index_state(project: Path, kind: Kind, found: Found) -> str:
     return records.index_state(project, Path(kind.index_reldir), data, empty_ok=not found.units)
 
 
-def digest(data: bytes | None) -> str:
-    return sha256(data or b"").hexdigest()
-
-
 def read_file(path: Path) -> tuple[bytes | None, str | None]:
     """札のファイルのバイト列か、読めない理由（リンク・ハードリンク・パスが長すぎる・開けない）。無ければ両方 None。"""
     from doggies.paths import is_link
@@ -594,8 +589,11 @@ def folder_material(root: Path, names: list[str], *, excerpts: int = 3, excerpt_
             if os.path.islink(path) or not path.is_file():
                 continue
             with path.open("rb") as stream:
-                text = stream.read(excerpt_bytes).decode("utf-8", "ignore")
+                data = stream.read(excerpt_bytes + 1)
+            text = excerpt.decode(data[:excerpt_bytes], len(data) > excerpt_bytes)
         except OSError:
+            continue
+        if text is None:  # バイナリ・UTF-8 でも cp932 でもない
             continue
         lines += ["", f"## {name} の先頭", text]
         shown += 1

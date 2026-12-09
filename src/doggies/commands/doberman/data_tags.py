@@ -81,11 +81,6 @@ def _may_refuse_images(exc: BaseException) -> bool:
     return True
 
 
-CONCURRENCY = 6  # digest にならう
-#: ``TAG.md`` の frontmatter と前書きのために、本文の上限から差し引く大きさ。
-HEAD_ROOM = 4_000
-
-
 # ---------------------------------------------------------------------------
 # LLM
 # ---------------------------------------------------------------------------
@@ -203,7 +198,7 @@ async def ask_file(
 
 
 async def ask_files(project: Path, jobs: list[tuple[File, tuple[str, ...]]], backend_name: str, log: RunLog):
-    gate = asyncio.Semaphore(CONCURRENCY)
+    gate = asyncio.Semaphore(tags.CONCURRENCY)
     calls = [asyncio.create_task(ask_file(project, file, keys, backend_name, gate, log)) for file, keys in jobs]
     return await tagging.settle(calls, [file.path for file, _ in jobs], log, failed_event="data_tag_failed")
 
@@ -380,7 +375,3 @@ def patrol_data(
         tag["failed"] += failed
         result["tag"] = tag
     return result | {"index": index | regenerate_index(project, log, reissue="tag" in steps)}
-
-
-def _why(reason: str | None) -> str:
-    return data_tag.UNREAD_REASONS.get(reason or "") or tags.why(reason)

@@ -52,7 +52,6 @@ KIND = tags.Kind(
     resolve=lambda: resolve,  # 呼ぶときに引く（テストが差し替える）
 )
 INDEX_PATH = tags.index_path(KIND)
-FAILED = tags.FAILED
 
 
 def _places(root: Path, unsupported: list[dict], layout: Maintenance | None = None) -> list[str]:

@@ -94,10 +94,10 @@ def scan(project: Path) -> tags.Found:
             continue
         tag = rules.read(data, tags.declaration(), KIND.kind, bare_is_absent=True)
         machine = _machine(path, data, tag) if tag.state == "absent" else {}
-        body = data.removeprefix(b"\xef\xbb\xbf")[tag.end :]
 
-        def material(name: str = path.name, text: bytes = body) -> str:
-            return f"ファイル名: {name}\n\n{text.decode('utf-8', 'replace')}"
+        def material(name: str = path.name, text: bytes = data, end: int = tag.end) -> str:
+            body = text.removeprefix(b"\xef\xbb\xbf")[end:].decode("utf-8", "replace")
+            return f"ファイル名: {name}\n\n{body}"
 
         parent = PurePosixPath(rel).parent.as_posix()
         units.append(tags.Unit(rel, parent, path.name, data, tag, machine, material))
