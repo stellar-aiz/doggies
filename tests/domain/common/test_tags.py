@@ -5,6 +5,7 @@ import pytest
 
 from doggies.domain.common.tags import (
     Rejection,
+    TagType,
     check_values,
     generic_declaration,
     index_columns,
@@ -42,6 +43,12 @@ EXPECTED = {
         ("name", "name", "maker", None, 200, None),
     ],
 }
+
+
+def _type(name: str) -> TagType:
+    tag_type = generic_declaration().type(name)
+    assert tag_type is not None
+    return tag_type
 
 
 def _doc(body: str) -> bytes:
@@ -129,7 +136,7 @@ def test_unsafe_unknown_key_is_not_echoed():
 
 
 def test_llm_fields_for_work_are_topics_only():
-    work = generic_declaration().type("work")
+    work = _type("work")
     assert [f.name for f in llm_fields(work)] == ["topics"]
     schema = llm_output_schema(work)
     assert schema["required"] == ["topics"]
@@ -142,13 +149,12 @@ def test_llm_fields_for_work_are_topics_only():
 
 
 def test_llm_fields_for_minutes_and_routine():
-    declaration = generic_declaration()
-    assert [f.name for f in llm_fields(declaration.type("minutes"))] == ["participants", "topics"]
-    assert llm_fields(declaration.type("routine")) == ()
+    assert [f.name for f in llm_fields(_type("minutes"))] == ["participants", "topics"]
+    assert llm_fields(_type("routine")) == ()
 
 
 def test_index_columns_follow_the_declaration():
-    work = generic_declaration().type("work")
+    work = _type("work")
     assert [f.name for f in index_columns(work)] == [
         "id",
         "date",

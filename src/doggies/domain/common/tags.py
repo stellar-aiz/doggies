@@ -33,7 +33,7 @@ import jsonschema
 import yaml
 
 from doggies.assets import TAGS_DIR
-from doggies.utils.tag_id import parse_id
+from doggies.utils.tag_id import PREFIX_PATTERN, prefix_of
 
 #: 値の形。``id`` は ID、``name`` は 1 行の名前、``names`` は名前の一覧、``datetime`` は ISO 8601 の日付か
 #: 日時、``link`` は ``target`` の型の ID。
@@ -56,6 +56,14 @@ _LOCATION_KEY = re.compile(r"[A-Za-z0-9_-]{1,40}")
 #: 日時の書き方。日付だけ（``2026-12-09``）か、秒と時差は任意の日時
 #: （``2026-12-09T10:30``・``2026-12-09T10:30:00+09:00``）。
 _DATETIME = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?)?")
+#: 値の形ごとに書く（書かないと拒む）キーと、欠けたときの理由。ほかの値の形に書いたら ``unexpected_key``。
+_TYPE_KEYS = {
+    "max_items": (("names",), "limit_missing"),
+    "max_chars": (("name", "names"), "limit_missing"),
+    "target": (("link",), "target_missing"),
+}
+#: ID・Link・日時は機械だけが書く。人と LLM に任せるのは名前と名前の一覧だけ。
+_MACHINE_ONLY = ("id", "link", "datetime")
 _LIMIT = {"type": "string", "pattern": r"^[1-9][0-9]{0,3}$"}
 _LABEL = {"type": "string", "minLength": 1, "maxLength": 40}
 _SCHEMA = {
@@ -74,7 +82,7 @@ _SCHEMA = {
                 "properties": {
                     "name": {"type": "string", "pattern": _NAME},
                     "label": _LABEL,
-                    "prefix": {"type": "string", "pattern": r"^[a-z]{1,20}$"},
+                    "prefix": {"type": "string", "pattern": f"^{PREFIX_PATTERN}$"},
                     "fields": {
                         "type": "array",
                         "minItems": 1,
@@ -134,10 +142,8 @@ class Declaration:
 
     def type_for_id(self, text: str) -> TagType | None:
         """ID の接頭辞から型を得る。形が違う・知らない接頭辞なら ``None``。接頭辞のほかに意味を読まない。"""
-        parsed = parse_id(text)
-        if parsed is None:
-            return None
-        return next((tag_type for tag_type in self.types if tag_type.prefix == parsed[0]), None)
+        prefix = prefix_of(text)
+        return next((tag_type for tag_type in self.types if prefix and tag_type.prefix == prefix), None)
 
 
 @dataclass(frozen=True)
@@ -201,39 +207,43 @@ def _read_head(data: bytes) -> dict | Rejection:
     return meta
 
 
-def _build_field(item: dict, where: str) -> Field | Rejection:
-    if _breaks_line(item["label"]) or not item["label"].strip():
+def _label(raw: dict, where: str) -> str | Rejection:
+    label = raw["label"]
+    if _breaks_line(label) or not label.strip():
         return Rejection("bad_label", location=f"{where}.label")
+    return label.strip()
+
+
+def _build_field(item: dict, where: str) -> Field | Rejection:
+    label = _label(item, where)
+    if isinstance(label, Rejection):
+        return label
     if item["name"] in YAML_WORDS:
         return Rejection("reserved_name", location=f"{where}.name")
     value_type, writer = item["type"], item["writer"]
-    expected = {
-        "max_items": value_type == "names",
-        "max_chars": value_type in ("name", "names"),
-        "target": value_type == "link",
-    }
-    for key, wanted in expected.items():
-        if wanted and key not in item:
-            return Rejection("limit_missing" if key != "target" else "target_missing", location=f"{where}.{key}")
-        if not wanted and key in item:
+    for key, (types, missing) in _TYPE_KEYS.items():
+        if value_type in types and key not in item:
+            return Rejection(missing, location=f"{where}.{key}")
+        if value_type not in types and key in item:
             return Rejection("unexpected_key", location=f"{where}.{key}")
-    # ID・Link・日時は機械だけが書く。人と LLM に任せるのは名前と名前の一覧だけ。
-    if value_type in ("id", "link", "datetime") and writer != "machine":
+    if value_type in _MACHINE_ONLY and writer != "machine":
         return Rejection("machine_only", location=f"{where}.writer")
+    max_items, max_chars = item.get("max_items"), item.get("max_chars")
     return Field(
         name=item["name"],
-        label=item["label"].strip(),
+        label=label,
         type=value_type,
         writer=writer,
-        max_items=int(item["max_items"]) if "max_items" in item else None,
-        max_chars=int(item["max_chars"]) if "max_chars" in item else None,
+        max_items=int(max_items) if max_items else None,
+        max_chars=int(max_chars) if max_chars else None,
         target=item.get("target"),
     )
 
 
 def _build_type(raw: dict, where: str, earlier: list[TagType]) -> TagType | Rejection:
-    if _breaks_line(raw["label"]) or not raw["label"].strip():
-        return Rejection("bad_label", location=f"{where}.label")
+    label = _label(raw, where)
+    if isinstance(label, Rejection):
+        return label
     if any(tag_type.name == raw["name"] for tag_type in earlier):
         return Rejection("duplicate_name", location=f"{where}.name")
     prefix = raw.get("prefix")
@@ -250,7 +260,7 @@ def _build_type(raw: dict, where: str, earlier: list[TagType]) -> TagType | Reje
     # ID を持つ型（接頭辞あり）は ID の項目をちょうど 1 つ、持たない型は 0 個。
     if sum(field.type == "id" for field in fields) != (1 if prefix else 0):
         return Rejection("id_field", location=where)
-    return TagType(raw["name"], raw["label"].strip(), prefix, tuple(fields))
+    return TagType(raw["name"], label, prefix, tuple(fields))
 
 
 def parse_declaration(data: bytes) -> Declaration | Rejection:
@@ -282,10 +292,6 @@ def generic_declaration() -> Declaration:
     return declaration
 
 
-def _empty(value: object) -> bool:
-    return value is None or value == "" or value == []
-
-
 def _check_text(field: Field, item: object, at: str) -> Rejection | None:
     if not isinstance(item, str):
         return Rejection("not_text", location=at)
@@ -301,12 +307,12 @@ def _check_text(field: Field, item: object, at: str) -> Rejection | None:
 def _check_value(field: Field, value: object, tag_type: TagType, declaration: Declaration) -> Rejection | None:
     where = field.name
     if field.type in ("id", "link"):
-        if not isinstance(value, str) or parse_id(value) is None:
+        if not isinstance(value, str) or prefix_of(value) is None:
             return Rejection("bad_id", location=where)
         owner = declaration.type_for_id(value)
         expected = tag_type.name if field.type == "id" else field.target
         if owner is None or owner.name != expected:
-            return Rejection("id_type_mismatch" if field.type == "id" else "link_type_mismatch", location=where)
+            return Rejection(f"{field.type}_type_mismatch", location=where)
         return None
     if field.type == "datetime":
         if not isinstance(value, str) or not _DATETIME.fullmatch(value):
@@ -345,7 +351,7 @@ def check_values(declaration: Declaration, type_name: str, values: Mapping[str, 
             problems.append(Rejection("unknown_field", location=location))
     for field in tag_type.fields:
         value = values.get(field.name)
-        if _empty(value):
+        if not value:  # None・空文字・空の一覧は「不明」
             if field.type == "id":
                 problems.append(Rejection("missing_id", location=field.name))
             continue

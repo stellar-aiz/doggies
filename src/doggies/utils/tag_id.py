@@ -19,12 +19,13 @@ from __future__ import annotations
 import re
 import secrets
 import time
-import uuid
 
 ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 BODY_CHARS = 26
-_PREFIX = re.compile(r"[a-z]{1,20}")
-_ID = re.compile(rf"([a-z]{{1,20}})_([0-7][{ALPHABET}]{{{BODY_CHARS - 1}}})")
+#: 接頭辞の字の形。宣言の ``prefix``（``domain/common/tags.py``）も同じ規則で検査する。
+PREFIX_PATTERN = r"[a-z]{1,20}"
+_PREFIX = re.compile(PREFIX_PATTERN)
+_ID = re.compile(rf"({PREFIX_PATTERN})_([0-7][{ALPHABET}]{{{BODY_CHARS - 1}}})")
 _INDEX = {char: index for index, char in enumerate(ALPHABET)}
 
 
@@ -45,15 +46,14 @@ def new_id(prefix: str, *, now_ms: int | None = None) -> str:
     return f"{prefix}_{''.join(reversed(chars))}"
 
 
-def parse_id(text: str) -> tuple[str, uuid.UUID] | None:
-    """形が合えば（接頭辞, UUID）。字の形・版 7・変種 RFC 9562 のどれかが違えば ``None``。"""
+def prefix_of(text: str) -> str | None:
+    """形が合えば接頭辞。字の形・版 7・変種 RFC 9562（``0b10``）のどれかが違えば ``None``。"""
     match = _ID.fullmatch(text)
     if match is None:
         return None
     value = 0
     for char in match.group(2):
         value = value * 32 + _INDEX[char]
-    parsed = uuid.UUID(int=value)
-    if parsed.version != 7 or parsed.variant != uuid.RFC_4122:
+    if (value >> 76) & 0xF != 7 or (value >> 62) & 0b11 != 0b10:
         return None
-    return match.group(1), parsed
+    return match.group(1)

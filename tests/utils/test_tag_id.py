@@ -6,7 +6,19 @@ import uuid
 import pytest
 
 from doggies.domain.common.tags import generic_declaration
-from doggies.utils.tag_id import new_id, parse_id
+from doggies.utils.tag_id import ALPHABET, new_id, prefix_of
+
+
+def _decode(text: str) -> uuid.UUID:
+    value = 0
+    for char in text.split("_", 1)[1]:
+        value = value * 32 + ALPHABET.index(char)
+    return uuid.UUID(int=value)
+
+
+def _encode(value: int) -> str:
+    return "".join(ALPHABET[(value >> (5 * i)) & 31] for i in reversed(range(26)))
+
 
 _SHAPE = re.compile(r"^(minutes|work|data|routine)_[0-9a-hjkmnp-tv-z]{26}$")
 
@@ -17,11 +29,10 @@ def test_issued_ids_have_the_shape_and_are_unique_uuidv7(prefix):
     assert len(set(ids)) == len(ids)
     for text in ids:
         assert _SHAPE.fullmatch(text)
-        parsed = parse_id(text)
-        assert parsed is not None
-        assert parsed[0] == prefix
-        assert parsed[1].version == 7
-        assert parsed[1].variant == uuid.RFC_4122
+        assert prefix_of(text) == prefix
+        decoded = _decode(text)
+        assert decoded.version == 7
+        assert decoded.variant == uuid.RFC_4122
 
 
 def test_order_follows_the_millisecond():
@@ -33,9 +44,7 @@ def test_order_follows_the_millisecond():
 
 
 def test_time_is_the_leading_48_bits():
-    parsed = parse_id(new_id("data", now_ms=1_765_238_400_123))
-    assert parsed is not None
-    assert parsed[1].int >> 80 == 1_765_238_400_123
+    assert _decode(new_id("data", now_ms=1_765_238_400_123)).int >> 80 == 1_765_238_400_123
 
 
 @pytest.mark.parametrize(
@@ -53,22 +62,21 @@ def test_time_is_the_leading_48_bits():
     ],
 )
 def test_malformed_ids_are_rejected(text):
-    assert parse_id(text) is None
+    assert prefix_of(text) is None
 
 
 def test_unknown_prefix_has_no_type():
     body = new_id("work").removeprefix("work_")
-    assert parse_id(f"memo_{body}") is not None  # 字の形は合う
+    assert prefix_of(f"memo_{body}") == "memo"  # 字の形は合う
     assert generic_declaration().type_for_id(f"memo_{body}") is None
-    assert generic_declaration().type_for_id(f"work_{body}").name == "work"
+    assert generic_declaration().type_for_id(f"work_{body}") == generic_declaration().type("work")
 
 
 def test_version_and_variant_are_checked():
-    good = parse_id(new_id("work"))
-    assert good is not None
-    v4 = uuid.uuid4().int
-    body = "".join("0123456789abcdefghjkmnpqrstvwxyz"[(v4 >> (5 * i)) & 31] for i in reversed(range(26)))
-    assert parse_id(f"work_{body}") is None
+    v7 = _decode(new_id("work")).int
+    assert prefix_of(f"work_{_encode(v7)}") == "work"
+    assert prefix_of(f"work_{_encode(uuid.uuid4().int)}") is None  # 版 4
+    assert prefix_of(f"work_{_encode(v7 ^ (1 << 63))}") is None  # 変種が 0b10 でない
 
 
 @pytest.mark.parametrize("prefix", ["", "Work", "work_", "a" * 21])
