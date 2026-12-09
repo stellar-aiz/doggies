@@ -56,6 +56,7 @@ import { ModelBadge } from "@/components/ai-agent/model-badge"
 import { SkillLaunchButton } from "@/components/ai-agent/skill-launch-button"
 import { useActiveProject, useSelectedPaths } from "@/components/layout"
 import { useSetupState } from "@/hooks/useSetupState"
+import { shepherdSetupPhase } from "@/lib/setup"
 import {
   runShepherdLead,
   listRecordings,
@@ -601,8 +602,9 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   const activeProject = useActiveProject()
   // 見るのは shepherd 自身の状態だけ。畳んだ全体状態を使うと、Node.js が無い端末で
   // husky の資料化ツール取得が失敗したときに listen/join まで開始不可になる（#1573）。
-  const setupState = useSetupState().states.shepherd
-  const setupReady = setupState.phase === "completed"
+  // 依存パックの plugin が断られただけなら会議は始められる（#59。断られたことは進捗表示と RunLog に残る）。
+  const setupPhase = shepherdSetupPhase(useSetupState().states.shepherd)
+  const setupReady = setupPhase === "completed"
   // 会議セッション本体は App 直下の ListenSessionProvider が会議 1 本ごとに保持する（#1212・#3474）。
   // ペインはアクティブプロジェクト分のセッションを描画するだけで、プロセスの寿命を持たない。
   const {
@@ -1222,7 +1224,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
               )}
 
               {/* setup 未完了はタブごと殺さず、ここに inline で進捗を出す（#1009 の構造的解） */}
-              {!setupReady && (setupState.phase === "failed" ? (
+              {!setupReady && (setupPhase === "failed" ? (
                 <Notice>{uiT("音声認識アセットのセットアップに失敗しました。再起動して再試行してください。")}</Notice>
               ) : (
                 <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">

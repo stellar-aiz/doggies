@@ -45,6 +45,33 @@ export function assetLabel(asset: string): string {
   return plugin.version ? `${plugin.name} ${plugin.version}` : plugin.name
 }
 
+/**
+ * 依存パックの plugin のアセットか（#59）。`plugin:<name>…` と、`plugins/` を読めなかったことを表す `plugins`
+ * （Core の `commands/deps/pack.py` の `_unreadable_plugins_asset`）。
+ */
+export function isPackPluginAsset(asset: string): boolean {
+  return asset.startsWith('plugin:') || asset === 'plugins'
+}
+
+/** 文字起こしのモデルのアセットか（`{形式}:{キー}`。Core の `shepherd/setup.STT_MODEL_ASSET_PREFIXES`）。 */
+export function isModelAsset(asset: string): boolean {
+  return asset.startsWith('ggml:') || asset.startsWith('gguf:')
+}
+
+/**
+ * Shepherd が会議を始められるかを決める phase（#59）。依存パックの plugin の失敗は数えない。
+ *
+ * 依存パックは同じ run でモデルと plugin を入れるので、plugin が 1 つ断られただけで run は failed になる。
+ * それで会議を始められなくすると、モデルが揃っているのに再起動まで何もできない。plugin の失敗は
+ * 進捗表示（`SetupProgressIndicator` の failed の行と診断情報）と RunLog に残り、ここでだけ外す。
+ * run 自体の失敗（spawn・プロセスのエラー）と、plugin 以外のアセット（モデル・chromium）の失敗は従来どおり failed。
+ */
+export function shepherdSetupPhase(state: SetupState): SetupPhase {
+  if (state.phase !== 'failed' || state.diagnostics?.error) return state.phase
+  const failed = Object.entries(state.assets).filter(([, { status }]) => status === 'failed').map(([asset]) => asset)
+  return failed.length > 0 && failed.every(isPackPluginAsset) ? 'completed' : 'failed'
+}
+
 /** 入れ終えた（completed の）plugin。表示順は Core の到着順。 */
 export function installedPlugins(assets: Record<string, AssetState>): PackPlugin[] {
   return Object.entries(assets).flatMap(([asset, { status }]) => {
