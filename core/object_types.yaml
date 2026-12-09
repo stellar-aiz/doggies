@@ -1,0 +1,44 @@
+# 同梱の型の定義（Issue #89）。読み方と検査は src/doggies/domain/common/object_types.py。
+# タグ（Object の値の正本）の読み書きは domain/common/tags.py、目次（型ごとの ALL_INDEX.md）の 1 行の形は
+# domain/common/index.py が持ち、どちらもこの定義を使う。
+#
+# 案件にある Object（議事録・作業・データ・ルーチンの 1 件ずつ）の型ごとに、表示名と Property を書く。
+# Object の値の正本はタグ（議事録はファイルの先頭、作業・データ・ルーチンは TAG.md）で、ここは型だけを持つ。
+#
+# - 型の名前は英小文字 1〜20 字で、ID の前の部分になる（{型の名前}_{26 字}）。名前は変えない
+# - すべての Object が ID を持ち、タグのキーは id。id はここに書かない
+# - Property は name・label・type と、type ごとの上限を書く
+#     type: name（1 行の名前。max_chars）/ names（名前の一覧。max_items・max_chars）
+#           / datetime（ISO 8601 の日付か日時）/ id（ほかの Object の ID。target に指す先の型）
+# - 誰が値を書くか（機械・作った者・整備の LLM・利用者）は、各犬のコードが持つ
+# - YAML のアンカー・エイリアス・重なったキー・知らないキーは使えない（全体を拒む）
+# - 話題（topics）は議事録・作業・データで同じ定義にする（テストで確かめる）
+
+minutes:
+  label: 議事録
+  properties:
+    - {name: title, label: 題名, type: name, max_chars: 200}
+    - {name: date, label: 日時, type: datetime}
+    - {name: participants, label: 参加者, type: names, max_items: 100, max_chars: 100}
+    - {name: topics, label: 話題, type: names, max_items: 5, max_chars: 50}
+
+work:
+  label: 作業
+  properties:
+    - {name: date, label: 日時, type: datetime}
+    - {name: report_to, label: 報告対象, type: name, max_chars: 200}
+    - {name: previous_work, label: 前の作業, type: id, target: work}
+    - {name: routine, label: 使ったルーチン, type: id, target: routine}
+    - {name: topics, label: 話題, type: names, max_items: 5, max_chars: 50}
+
+data:
+  label: データ
+  properties:
+    - {name: name, label: 名前, type: name, max_chars: 200}
+    - {name: date, label: 日時, type: datetime}
+    - {name: topics, label: 話題, type: names, max_items: 5, max_chars: 50}
+
+routine:
+  label: ルーチン
+  properties:
+    - {name: name, label: 名前, type: name, max_chars: 200}
