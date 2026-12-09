@@ -148,12 +148,12 @@ def previous_work(kind: str, candidates: list[dict[str, str | None]]) -> tuple[s
     if len(set(names)) != len(names):
         return None, True  # 同じ名前が別の場所にある。どちらの続きかは決められない
     continues = {PurePosixPath(item["path"] or "").name: item["continues"] for item in by_name}
-    chain, current = set(), names[-1]
-    while current in continues and current not in chain:
-        chain.add(current)
-        current = continues[current] or ""
     # 最も新しいものが新しい形の札（ID あり）なら、道に載るべきは新しい形の札の候補だけ。古い形の札は ID で
     # 指せず、読み替えもしない（Issue #87 決定 7）ので、古い作業から続けた直後に毎回確かめに回らないようにする
     if by_name[-1].get("id"):
         names = [PurePosixPath(item["path"] or "").name for item in by_name if item.get("id")]
-    return (newest, False) if set(names) <= chain else (None, True)
+    chain, current = set(), names[-1]
+    while current in continues and current not in chain:
+        chain.add(current)
+        current = continues[current] or ""
+    return (newest, False) if chain == set(names) else (None, True)
