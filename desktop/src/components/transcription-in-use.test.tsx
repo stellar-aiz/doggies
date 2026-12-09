@@ -67,6 +67,9 @@ describe("TranscriptionInUseCard（#3172）", () => {
       onClose: (exit: { code: number | null; signal: number | null }) => void
     }) => {
       options.onEvent({ event: "stream_started", payload: {} })
+      options.onEvent({ event: "asset_queued", payload: { asset: "gguf:qwen3-asr-0.6b" } })
+      options.onEvent({ event: "asset_download_started", payload: { asset: "gguf:qwen3-asr-0.6b" } })
+      options.onEvent({ event: "asset_download_completed", payload: { asset: "gguf:qwen3-asr-0.6b" } })
       options.onEvent({ event: "setup_completed", payload: { succeeded: ["gguf:qwen3-asr-0.6b"], failed: [] } })
       options.onClose({ code: 0, signal: null })
     })
@@ -106,6 +109,32 @@ describe("TranscriptionInUseCard（#3172）", () => {
     expect(core.fromPack).toHaveBeenCalledWith("C:/deps-pack-v2", expect.objectContaining({ repoRoot: "/repo" }))
     const list = screen.getByRole("list", { name: "入れた plugin" })
     expect(list.textContent).toBe("plugin duediligence 0.3.0 を入れました。")
+    // モデルは揃っていて写していないので「入れました」とは言わない（#59 レビュー）
+    expect(screen.queryByText("音声認識モデルを入れました。")).toBeNull()
+  })
+
+  it("#59: モデルを写し、plugin だけ断られたら、モデルを入れたことと断られた理由の両方を出す", async () => {
+    core.get.mockResolvedValue(both(null, null))
+    core.choose.mockResolvedValue("C:/deps-pack")
+    core.fromPack.mockImplementation(async (_pack: string, options: {
+      onEvent: (e: unknown) => void
+      onClose: (exit: { code: number | null; signal: number | null }) => void
+    }) => {
+      options.onEvent({ event: "stream_started", payload: {} })
+      options.onEvent({ event: "asset_queued", payload: { asset: "gguf:qwen3-asr-0.6b" } })
+      options.onEvent({ event: "asset_download_started", payload: { asset: "gguf:qwen3-asr-0.6b" } })
+      options.onEvent({ event: "asset_download_completed", payload: { asset: "gguf:qwen3-asr-0.6b" } })
+      options.onEvent({ event: "asset_download_failed", payload: { asset: "plugin:foo@1.0", error: "名前が違います（pack_name_mismatch）" } })
+      options.onEvent({ event: "setup_completed", payload: { succeeded: ["gguf:qwen3-asr-0.6b"], failed: ["plugin:foo@1.0"] } })
+      options.onClose({ code: 1, signal: null })
+    })
+    render(<TranscriptionInUseCard />)
+    await act(async () => {})
+
+    await act(async () => { fireEvent.click(screen.getByText("ファイルから入れる")) })
+
+    expect(screen.getByText("音声認識モデルを入れました。")).toBeTruthy()
+    expect(screen.getByRole("alert").textContent).toContain("pack_name_mismatch")
   })
 
   it("#55: 入れられなかったら理由を出す", async () => {

@@ -29,9 +29,10 @@ def plugin_asset(src: Path, pack: Path, runlog: RunLog) -> shepherd_setup.Asset:
     ``plugin:<name>``）。desktop は ``plugin:`` の名前から、入れた plugin の名前と版を出す。
 
     判定・写し・入れ替えは ``commands/plugin.install_from_pack``（``plugin add`` と同じ判定）が持ち、ここは
-    結果を RunLog の ``setup_pack_plugin_installed`` / ``setup_pack_plugin_refused`` に残すだけ。同じ中身の ``pack`` が
-    既に入っていれば写さない（``is_ready``）。写さなかったことも ``outcome="unchanged"`` で残す（``_run_assets`` は
-    揃っているアセットにイベントを出さないので、残さないと ``doctor env`` から入れ直しの結果が見えない）。
+    結果を RunLog の ``setup_pack_plugin_installed`` / ``setup_pack_plugin_refused`` に残すだけ。同じ中身の
+    ``pack`` が既に入っていて、``fetch`` なら断らない物（``plugin_cmd.pack_plugin_ready``）は写さない
+    （``is_ready``）。写さなかったことも ``outcome="unchanged"`` で残す（``_run_assets`` は揃っているアセットに
+    イベントを出さないので、残さないと ``doctor env`` から入れ直しの結果が見えない）。
     結果は 1 つの plugin に 1 度だけ残す（``is_ready`` を何度呼ばれても、入れた後に呼ばれても重ねない）。
     """
     from doggies.services.plugin_store import PluginError

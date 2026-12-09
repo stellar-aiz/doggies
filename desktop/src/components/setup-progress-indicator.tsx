@@ -51,6 +51,8 @@ export function SetupProgressIndicator() {
   const [pluginsDismissed, setPluginsDismissed] = useState(false)
   // 全実行を 1 つの箱に畳んで見せるのはここだけ（能力ゲートには使わない。#1573）。
   const state = combineSetupStates(Object.values(states))
+  // 閉じたのはその run の結果だけ。新しい run が始まったら（完了でなくなったら）戻し、次の完了で出す（#59）。
+  if (pluginsDismissed && state.phase !== "completed") setPluginsDismissed(false)
 
   if (!consentGiven) return null
   if (state.phase === "completed") {

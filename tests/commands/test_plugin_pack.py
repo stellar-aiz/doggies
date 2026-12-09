@@ -572,3 +572,74 @@ def test_rerun_replaces_an_install_with_a_link_inside(tmp_path: Path, home: Path
     assert skill.is_file()
     assert not any(plugin_cmd.paths.is_link(p) for p in (dest / "skills", dest / "skills" / "prep", skill))
     assert outside.exists()  # リンクの先は消さない
+
+
+def test_clone_with_a_committed_marker_stays_a_clone(tmp_path: Path, home: Path) -> None:
+    """目印をコミットしてある repo の clone（``.git`` がある）は ``clone`` のまま。パックが入れ替えない。 # [LOGIC]"""
+    existing = write_plugin_v2(plugins_root(home))
+    (existing / ".git").mkdir()
+    (existing / plugin_store.PACK_MARKER).write_text(json.dumps({"v": 1, "files": {}}), encoding="utf-8")
+    assert plugin_store.entry_kind(existing) == "clone"
+    [item] = _plugin_list()
+    assert item["kind"] == "clone"
+    plugins, _ = plugin_store.build_plugins()
+    assert plugins is not None and plugins[0]["kind"] == "clone"
+
+    code, _ = _ensure(_pack(tmp_path, version="0.3.0"))
+    assert code == 1
+    assert _refused()["detail_code"] == "not_pack_plugin"
+    assert (existing / ".git").is_dir()
+    [item] = _plugin_list()
+    assert (item["kind"], item["version"]) == ("clone", "0.2.0")
+
+
+def test_git_folder_in_the_pack_plugin_is_not_copied(tmp_path: Path, home: Path) -> None:
+    """パックの plugin の直下の ``.git`` は写さない（写すと ``clone`` と取り違える）。入れ直しは写さない。 # [LOGIC]"""
+    pack = _pack(tmp_path)
+    (pack / "plugins" / "duediligence" / ".git").mkdir()
+    (pack / "plugins" / "duediligence" / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    code, events = _ensure(pack)
+    assert code == 0, events
+    dest = plugins_root(home) / "duediligence"
+    assert not (dest / ".git").exists()
+    assert plugin_store.entry_kind(dest) == "pack"
+    code, _ = _ensure(pack)
+    assert code == 0
+    installed = [e for e in _runlog_events() if e["event"] == "setup_pack_plugin_installed"]
+    assert installed[-1]["payload"]["outcome"] == "unchanged"
+
+
+def test_same_content_behind_a_link_is_refused_not_unchanged(tmp_path: Path, home: Path) -> None:
+    """入れた後、新しいパックの ``plugins/<name>`` が同じ中身へのリンクなら、揃っているとせず断る。 # [LOGIC]"""
+    first = _pack(tmp_path)
+    assert _ensure(first)[0] == 0
+    second = _pack(tmp_path, version=None, folder="pack-linked")
+    (second / "plugins").mkdir()
+    make_dir_link(second / "plugins" / "duediligence", first / "plugins" / "duediligence")
+
+    code, _ = _ensure(second)
+    assert code == 1
+    assert _refused()["detail_code"] == "not_a_directory"
+    outcomes = [e["payload"].get("outcome") for e in _runlog_events() if e["event"] == "setup_pack_plugin_installed"]
+    assert "unchanged" not in outcomes
+
+
+def test_same_content_that_no_longer_passes_validation_is_refused(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """入れた後に本体を上げて ``requires.doggies`` を満たさなくなった plugin は、同じ中身でも断る。 # [LOGIC]"""
+    import functools
+
+    from doggies.services import plugin_loader
+
+    pack = _pack(tmp_path)
+    write_manifest(pack / "plugins" / "duediligence", {**V2_MANIFEST, "requires": {"doggies": "<99", "plugin_api": 3}})
+    assert _ensure(pack)[0] == 0
+    # 本体を 99.0 に上げたことにする（validated は呼ばれるたびに plugin_loader.assess を読む）
+    monkeypatch.setattr(plugin_loader, "assess", functools.partial(plugin_loader.assess, doggies_version="99.0"))
+
+    code, _ = _ensure(pack)
+    assert code == 1
+    assert _refused()["detail_code"] == "doggies_version_mismatch"
+    outcomes = [e["payload"].get("outcome") for e in _runlog_events() if e["event"] == "setup_pack_plugin_installed"]
+    assert "unchanged" not in outcomes

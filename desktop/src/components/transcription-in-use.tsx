@@ -68,7 +68,9 @@ export function TranscriptionInUseCard() {
               <Loader2 className="h-4 w-4 animate-spin" />
               {uiT("音声認識モデルをファイルから入れています…")}</p>
           )}
-          {pack.phase === "completed" && (
+          {/* モデルを実際に写したときだけ（揃っていた・plugin だけの入れ直しでは出さない。#59）。plugin が断られて
+              run が失敗でも、写したモデルは入っているので出す。 */}
+          {pack.phase !== "running" && pack.modelsInstalled && (
             <p role="status" className="text-sm text-muted-foreground">{uiT("音声認識モデルを入れました。")}</p>
           )}
           {pack.phase !== "running" && pack.plugins.length > 0 && (

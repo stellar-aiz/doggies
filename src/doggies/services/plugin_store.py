@@ -5,7 +5,8 @@
 または ``--link`` で登録した手元の checkout へのリンク（POSIX は symlink、Windows はジャンクション。#2999）、
 または ``doggies deps ensure --pack`` が依存パックの ``plugins/<name>/`` から写したフォルダ（``pack``。#59）が
 1 entry になる。リンクかどうかは必ず ``paths.is_link`` で見る（``is_symlink()`` はジャンクションを見落とす）。
-種類の判定は :func:`entry_kind` の 1 か所（link → 目印 ``PACK_MARKER`` のある ``pack`` → それ以外の ``clone``）。
+種類の判定は :func:`entry_kind` の 1 か所（link → 目印 ``PACK_MARKER`` があり ``.git`` の無い ``pack`` →
+それ以外の ``clone``）。
 
 このモジュールは **plugin を import しない**。discover（置き場の entry を見つける）と manifest
 （宣言を schema で検査する）の 2 つの phase だけを扱い、dependency は
@@ -622,11 +623,16 @@ def read_pack_marker(path: Path) -> dict[str, Any] | None:
 def entry_kind(path: Path) -> str:
     """置き場の entry の種類（``link`` / ``pack`` / ``clone``）。``inspect_entry`` と ``build_plugins`` が共有する。
 
-    目印は中身を読まずに在るかだけで見る（``build_plugins`` は全 run の開始で通る）。
+    ``pack`` は目印があり、かつ ``.git`` が無い entry。目印をコミットしてある repo を ``plugin add <url>`` で
+    clone しても ``clone`` のまま扱う（``pack`` と取り違えると ``plugin update`` が断られ、同じ名前のパックが
+    clone を入れ替えてしまう）。依存パックから写すときは ``.git`` を写さない（``commands/plugin._pack_files``）。
+    目印の中身は読まない（``build_plugins`` は全 run の開始で通るので、在るかを見るだけにする）。
     """
     if paths.is_link(path):
         return "link"
-    return "pack" if (path / PACK_MARKER).is_file() else "clone"
+    if (path / ".git").exists() or not (path / PACK_MARKER).is_file():
+        return "clone"
+    return "pack"
 
 
 def inspect_entry(path: Path, *, name: str | None = None) -> PluginEntry:

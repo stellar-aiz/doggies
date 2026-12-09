@@ -18,7 +18,7 @@ import { PluginSuggestionsProvider } from "@/hooks/plugin-suggestions-provider"
  * PostMeetingExtras reads ListenSession and MinutesJob, so it sits below both (#2544).
  * DobermanChat reads them too, to recount unreviewed minutes (#2583).
  * WorkspaceFocus sits above DobermanChat, which starts the weekly tidy-up on reaching a project (#3489).
- * ProjectType/Suggestions are shared by dialogs and the central pane.
+ * ProjectType/Suggestions are shared by dialogs and the central pane; PluginSuggestions is the only owner of the plugin list (#74).
  * Settings owns its smaller graph in SettingsApp, without execution providers.
  */
 export function AppProviders({ children }: { children: ReactNode }) {

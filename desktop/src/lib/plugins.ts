@@ -129,7 +129,11 @@ export function parsePluginActions(plugins: unknown): PluginAction[] {
   return out
 }
 
-function runPluginList(repoRoot: string): Promise<unknown[]> {
+/**
+ * `plugin list --json` を 1 回 spawn し、`plugins_listed` の payload.plugins（生の一覧）を返す。覚えない（一覧を持つのは
+ * hooks/plugin-suggestions-provider.tsx だけ。#74）。結果を出さずに閉じたら reject する。
+ */
+export function listPlugins(repoRoot: string): Promise<unknown[]> {
   return spawnOneShot(
     repoRoot,
     ['plugin', 'list', '--json'],
@@ -138,35 +142,14 @@ function runPluginList(repoRoot: string): Promise<unknown[]> {
   )
 }
 
-// `plugin list --json` は 1 回だけ spawn して suggestions と actions で共用する。plugin が入れ替わったら
-// （#74。依存パックからの取り込み）捨てて、次の呼び出しで読み直す。捨てる前に走り出した spawn が失敗しても、
-// 捨てた後のキャッシュは消さない（失敗時に消すのは自分が入れた promise のときだけ）。
-let cachedPlugins: Promise<unknown[]> | null = null
-
-function getListedPlugins(repoRoot: string): Promise<unknown[]> {
-  if (!cachedPlugins) {
-    const promise: Promise<unknown[]> = runPluginList(repoRoot).catch((e: unknown) => {
-      if (cachedPlugins === promise) cachedPlugins = null
-      throw e
-    })
-    cachedPlugins = promise
-  }
-  return cachedPlugins
-}
-
-function dropListedPlugins(): void {
-  cachedPlugins = null
-}
-
 /** plugin が入れ替わった合図（#74）。送り手も受け手もこのファイルの 2 つの関数だけを使い、名前を知らない。 */
 const PLUGINS_CHANGED = 'plugins-changed'
 
 /**
- * plugin を入れ替えた側が呼ぶ（#74）。このウィンドウの一覧を捨て、全ウィンドウ（自分を含む）に知らせる。
- * 送れなくても失敗を applog に残すだけで投げない（このウィンドウの次の読み出しは新しい一覧になる）。
+ * plugin を入れ替えた側が呼ぶ（#74）。全ウィンドウ（自分を含む）に知らせる。
+ * 送れなくても失敗を applog に残すだけで投げない（受け手は読み直さず、再起動までは前の一覧のまま）。
  */
 export async function announcePluginsChanged(): Promise<void> {
-  dropListedPlugins()
   try {
     await emit(PLUGINS_CHANGED)
     void appendAppLog('[plugins] announced plugins changed').catch(() => {})
@@ -175,26 +158,7 @@ export async function announcePluginsChanged(): Promise<void> {
   }
 }
 
-/**
- * plugin の入れ替えを受けたら、一覧を捨ててから `onChanged` を呼ぶ（#74）。登録をやめる関数を返す。
- * 一覧を捨てるのはここなので、受けたウィンドウの `getPluginSuggestions` / `getPluginActions` は次から読み直す。
- */
+/** plugin の入れ替えを受けたら `onChanged` を呼ぶ（#74）。登録をやめる関数を返す。読み直すのは受け手（provider）。 */
 export function onPluginsChanged(onChanged: () => void): Promise<() => void> {
-  return listen(PLUGINS_CHANGED, () => {
-    dropListedPlugins()
-    onChanged()
-  })
+  return listen(PLUGINS_CHANGED, () => onChanged())
 }
-
-/** 読み込める plugin の husky おすすめ操作を取得する（メモ化。失敗時は再試行可能）。 */
-export async function getPluginSuggestions(repoRoot: string): Promise<PluginSuggestionGroup[]> {
-  return parsePluginSuggestions(await getListedPlugins(repoRoot))
-}
-
-/** 読み込める plugin の、プロジェクト設定に出す入口を取得する（suggestions と同じ 1 回の spawn を共用）。 */
-export async function getPluginActions(repoRoot: string): Promise<PluginAction[]> {
-  return parsePluginActions(await getListedPlugins(repoRoot))
-}
-
-/** テスト専用: メモ化キャッシュをリセットする。 */
-export const __testing = { resetPluginSuggestionsCache: () => { cachedPlugins = null } }
