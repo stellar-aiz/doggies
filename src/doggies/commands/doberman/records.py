@@ -30,6 +30,13 @@ class JournalError(RuntimeError):
     """Invalid or unsafe persisted conversation."""
 
 
+class Mismatch(JournalError):
+    """書いた・退避したファイルを読み直したら、書いたつもりの中身と違った。
+
+    メッセージは理由の名前（``backup_mismatch``・``verify_mismatch``）で、タグの ``_safe`` がそのまま失敗の理由にする。
+    """
+
+
 #: Windows の通常のパス（``\\?\`` を付けない）で、ファイルを開けるフルパスの長さの上限（MAX_PATH の 260 から終端の 1）。
 WINDOWS_MAX_PATH = 259
 #: 書き込み先のパスが長すぎて書けないときの理由の名前（#3255）。
@@ -348,11 +355,14 @@ def index_state(project: Path, reldir: Path, data: bytes, *, empty_ok: bool) -> 
     return "current"
 
 
-def _keep(project: Path, relative: Path, name: str, data: bytes) -> None:
-    """``data`` を新しいファイルとして書き、読み直して確かめる。同じ内容が既にあれば何もしない。"""
+def _keep(project: Path, relative: Path, name: str, data: bytes, *, check: Callable[[str], None] = _filename) -> None:
+    """``data`` を新しいファイルとして書き、読み直して確かめる（タグの退避）。同じ内容が既にあれば何もしない。
+
+    同じ名前で中身の違うファイルがある・書いた後に読み直して違えば ``Mismatch("backup_mismatch")``。
+    """
     with pinned_directory(project, relative, create=True) as (directory, dir_fd):
         try:
-            fd = _open_file(directory, dir_fd, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+            fd = _open_file(directory, dir_fd, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, check=check)
         except FileExistsError:
             pass
         else:
@@ -360,8 +370,34 @@ def _keep(project: Path, relative: Path, name: str, data: bytes) -> None:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-        if _read_optional(directory, dir_fd, name) != data:
-            raise JournalError("backup_mismatch")
+        if read_optional(directory, dir_fd, name, check=check) != data:
+            raise Mismatch("backup_mismatch")
+
+
+def replace_if_unchanged(
+    directory: Path,
+    dir_fd: int,
+    name: str,
+    before: bytes | None,
+    data: bytes,
+    *,
+    check: Callable[[str], None] = _filename,
+) -> str | None:
+    """今の中身が読んだときのまま（``before``。無かったなら ``None``）のときだけ ``data`` に置き換える。
+
+    タグの書き込みに使う。書いたら ``None``、書かなかったら理由の名前: ``unchanged``（もう ``data`` と同じ）・
+    ``tag_changed``（読んだ後に誰かが書き換えた。利用者が直した中身を上書きしない）。置き換えた後に読み直して
+    違えば ``Mismatch("verify_mismatch")``。
+    """
+    current = read_optional(directory, dir_fd, name, check=check)
+    if current == data:
+        return "unchanged"
+    if current != before:
+        return "tag_changed"
+    replace_file(directory, dir_fd, name, data, check=check)
+    if read_optional(directory, dir_fd, name, check=check) != data:
+        raise Mismatch("verify_mismatch")
+    return None
 
 
 def read(project: Path, key: str) -> dict | None:

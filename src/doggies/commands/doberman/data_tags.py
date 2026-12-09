@@ -25,7 +25,8 @@ LLM に聞くのは、ツールを持たない stage だけ。ファイル 1 件
 
 読めない ``TAG.md``（format 1 の版と、根拠の列が無い行があるものを含む、#78）は、走査のときのバイト列を
 ``.doggies/doberman/data-tag-backups/`` へ退避してから作り直す。書く直前に、走査のときのバイト列と照合する
-（違えば ``tag_changed`` で書かない。作業の ``TAG.md`` と同じ）。
+（違えば ``tag_changed`` で書かない）。照合して置き換える処理と退避は作業の ``TAG.md`` と共通
+（``records.replace_if_unchanged``・``records._keep``）。
 """
 
 from __future__ import annotations
@@ -667,20 +668,13 @@ def _compose(plan: _Plan, run_id: str) -> bytes:
 def _write_tag(project: Path, plan: _Plan, data: bytes) -> str | None:
     """``TAG.md`` を書く。書けたら ``None``、書かなかったら理由の名前（``unchanged``・``tag_changed``）。
 
-    走査のときのバイト列（読めなかった ``TAG.md`` も、#78）と今のバイト列が違えば書かない。
+    走査のときのバイト列（読めなかった ``TAG.md`` も、#78）と今のバイト列が違えば書かない
+    （``records.replace_if_unchanged``）。
     """
     folder = plan.folder
     before = folder.tag.raw if folder.tag is not None else None
     with pinned_directory(project, DATA_RELDIR / folder.path) as (directory, dir_fd):
-        current = records._read_optional(directory, dir_fd, TAG_NAME)
-        if current == data:
-            return "unchanged"
-        if current != before:
-            return "tag_changed"
-        records.replace_file(directory, dir_fd, TAG_NAME, data)
-        if records._read_optional(directory, dir_fd, TAG_NAME) != data:
-            raise Failed("verify_mismatch")
-    return None
+        return records.replace_if_unchanged(directory, dir_fd, TAG_NAME, before, data)
 
 
 def _topics(found: Scan) -> list[str]:
@@ -923,6 +917,8 @@ def _safe(action, *args):  # noqa: ANN001, ANN202 - 書き込みの OSError を 
     except OSError as exc:
         winerror = getattr(exc, "winerror", None)
         raise Failed("write_failed", detail=type(exc).__name__, errno=exc.errno, winerror=winerror) from exc
+    except records.Mismatch as exc:  # 読み直して違った（backup_mismatch・verify_mismatch）
+        raise Failed(str(exc), detail=str(exc)) from exc
     except (SessionLockError, records.JournalError) as exc:
         raise Failed("write_failed", detail=str(exc)) from exc
 

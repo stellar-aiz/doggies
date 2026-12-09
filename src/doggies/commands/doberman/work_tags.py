@@ -38,7 +38,6 @@ LLM を呼ぶのは confined の子の中だけ（``patrol.run_patrol`` が再�
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import time
 from dataclasses import dataclass, replace
@@ -341,18 +340,7 @@ def _back_up(project: Path, work: Work) -> str:
     """読めない ``TAG.md`` の元のバイト列を退避し、退避先のファイル名を返す。同じ中身がすでにあれば重ねない。"""
     assert work.raw is not None
     name = f"{work.name}-{sha256(work.raw).hexdigest()[:16]}.md"
-    with pinned_directory(project, BACKUP_RELDIR, create=True) as (directory, dir_fd):
-        if (kept := records.read_optional(directory, dir_fd, name, check=_md_name)) is not None:
-            if kept != work.raw:
-                raise Failed("backup_mismatch")
-            return name
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        with os.fdopen(records._open_file(directory, dir_fd, name, flags, check=_md_name), "wb") as stream:
-            stream.write(work.raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if records.read_optional(directory, dir_fd, name, check=_md_name) != work.raw:
-            raise Failed("backup_mismatch")
+    records._keep(project, BACKUP_RELDIR, name, work.raw, check=_md_name)
     return name
 
 
@@ -363,12 +351,8 @@ def _write(project: Path, work: Work, target: WorkTag, values: dict, fields: tup
     if problem := work_tag.check_composed(base, target, data, fields):
         raise Failed("compose_failed", detail=problem)
     with pinned_directory(project, WORK_RELDIR / work.place) as (directory, dir_fd):
-        if records.read_optional(directory, dir_fd, TAG_NAME) != work.raw:
-            return "tag_changed"
-        records.replace_file(directory, dir_fd, TAG_NAME, data)
-        if records.read_optional(directory, dir_fd, TAG_NAME) != data:
-            raise Failed("verify_mismatch")
-    return None
+        skipped = records.replace_if_unchanged(directory, dir_fd, TAG_NAME, work.raw, data)
+    return None if skipped == "unchanged" else skipped  # もう同じ中身なら、書いたのと同じ
 
 
 def _safe(action, *args):  # noqa: ANN001, ANN202 - 書き込みの OSError を 1 件の失敗にする
@@ -377,6 +361,8 @@ def _safe(action, *args):  # noqa: ANN001, ANN202 - 書き込みの OSError を 
     except OSError as exc:
         winerror = getattr(exc, "winerror", None)
         raise Failed("write_failed", detail=type(exc).__name__, errno=exc.errno, winerror=winerror) from exc
+    except records.Mismatch as exc:  # 読み直して違った（backup_mismatch・verify_mismatch）
+        raise Failed(str(exc), detail=str(exc)) from exc
     except (SessionLockError, records.JournalError) as exc:
         raise Failed("write_failed", detail=str(exc)) from exc
 

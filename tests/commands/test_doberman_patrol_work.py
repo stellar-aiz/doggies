@@ -457,6 +457,19 @@ def test_ac14_failed_backup_leaves_the_broken_tag_md(project, monkeypatch):
     assert item | {"outcome": "failed", "reason": "write_failed"} == item
 
 
+def test_a_different_backup_under_the_same_name_keeps_the_reason_backup_mismatch(project, monkeypatch):
+    """退避を ``records._keep`` にまとめても、失敗の理由の名前は ``backup_mismatch`` のまま（RunLog の語彙）。"""
+    broken = "---\nsummary: [書きかけ\n---\n".encode()
+    _tag_path(project, _RESEARCH).write_bytes(broken)
+    backup = project / _BACKUPS / f"{_RESEARCH}-{sha256(broken).hexdigest()[:16]}.md"
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(b"other")
+    code, payload = _patrol(project, _Fake(), monkeypatch)
+    assert code == 1 and _tag_path(project, _RESEARCH).read_bytes() == broken
+    item = next(item for item in payload["tag"]["results"] if item["path"] == _RESEARCH)
+    assert item | {"outcome": "failed", "reason": "backup_mismatch"} == item
+
+
 def test_ac17_tag_md_changed_during_the_call_is_not_overwritten(project, monkeypatch):
     def edit(prompt: str) -> dict:
         if _work_of(prompt) == _RESEARCH:
