@@ -462,27 +462,22 @@ def _legacy(project: Path, path: str, **values: object) -> str:
     return digest
 
 
-def test_ac10_lines_and_received_from_come_from_the_old_metadata_without_llm(project, monkeypatch):
+def test_issue78_old_per_file_tags_are_not_read(project, monkeypatch):
+    """#78 AC-2・AC-7: 以前のファイルごとのタグがあっても読まず、LLM に聞く。``reused`` の件数も出さない。"""
     _legacy(project, f"{_OLD}売上実績.xlsx", summary="10 月の売上", received_from="X 社")
-    _legacy(project, f"{_OLD}提案.pptx", summary="提案の骨子")
     (project / _DATA / "見積.md").write_text("# 見積\n", encoding="utf-8")
     _legacy(project, "見積.md", topic="保守の見積", summary="保守の見積", received_from="Y 社")
     code, payload = _patrol(project, fake := _Fake(), monkeypatch)
     assert code == 0
-    assert f"{_OLD}売上実績.xlsx" not in fake.files and f"{_OLD}提案.pptx" not in fake.files
-    assert "見積.md" not in fake.files
-    rows = _rows(project, _OLD)
-    assert rows[0].startswith("- 売上実績.xlsx | 文書・報告書 | 10 月の売上 | ")
-    assert rows[2].startswith("- 提案.pptx | 文書・報告書 | 提案の骨子 | ")
-    assert _tag(project, _OLD)["received_from"] == "X 社"
-    # 直置きのファイルは、以前のメタデータの初めて見つけた日と話題から名前を作って移す
-    assert (project / _DATA / "20260915_保守の見積" / "見積.md").is_file()
-    assert _rows(project, "20260915_保守の見積/")[0].startswith("- 見積.md | 文書・報告書 | 保守の見積 | ")
-    assert _tag(project, "20260915_保守の見積/")["received_from"] == "Y 社"  # 直置きでも引き継ぐ（#3512）
-    assert payload["tag"]["reused"] == 3
-    reused = sorted(e["payload"]["file"] for e in _events(project) if e["event"] == "data_tag_reused")
-    assert reused == sorted([f"{_OLD}売上実績.xlsx", f"{_OLD}提案.pptx", "見積.md"])
-    assert (project / _LEGACY).is_dir()  # 以前のメタデータは消さない
+    assert f"{_OLD}売上実績.xlsx" in fake.files and "見積.md" in fake.files
+    assert "10 月の売上" not in "\n".join(_rows(project, _OLD)) and _tag(project, _OLD)["received_from"] == "不明"
+    assert not (project / _DATA / "20260915_保守の見積").exists()  # 以前のタグの初めて見つけた日も使わない
+    assert not [e for e in _events(project) if e["event"] == "data_tag_reused"]
+    assert "reused" not in payload["tag"]
+    settled = next(e["payload"] for e in _events(project) if e["event"] == "data_tag_settled")
+    tagged = [e["payload"] for e in _events(project) if e["event"] == "data_folder_tagged"]
+    assert "reused" not in settled and tagged and all("rows_reused" not in item for item in tagged)
+    assert (project / _LEGACY).is_dir()  # 以前のタグは消さない
 
 
 def _basis(row: str) -> str:
@@ -641,22 +636,55 @@ def _to_format_1(project: Path, folder: str, edit: tuple[str, str]) -> None:
     path.write_text("\n".join(lines).replace("format: 2", "format: 1") + "\n", encoding="utf-8")
 
 
-def test_old_tags_get_the_basis_without_llm_across_runs_and_keep_the_user_edits(project, monkeypatch):
+def test_issue78_a_format_1_tag_is_backed_up_and_rebuilt(project, monkeypatch):
+    """#78 AC-3: format 1 の TAG.md は読めない（unknown_format）。元のバイト列を退避し、行も LLM に聞き直す。"""
     _patrol(project, _Fake(), monkeypatch)
     _to_format_1(project, _OLD, (f"{_OLD}提案.pptx の概要", "手で直した提案の概要"))
-    monkeypatch.setattr(data_scan, "MAX_EXAMINE_FILES", 1)
-    for run in range(3):  # 読む量の上限で 1 件ずつ。途中の状態でも壊れず、次の実行が続きを足す
-        code, payload = _patrol(project, fake := _Fake(), monkeypatch)
-        assert code == 0 and fake.prompts == []
-        rows = _rows(project, _OLD)
-        assert len(rows) == 3 and sum(_basis(row) in ("本文を読んだ", "一部だけ読んだ") for row in rows) == run + 1
-        assert _tag(project, _OLD)["format"] == 2 and _tag(project, _OLD)["contents"]
-    assert "- 提案.pptx | 数値データ | 手で直した提案の概要 | 本文を読んだ | " in "\n".join(rows)
-    assert _tag(project, _OLD) | {"unread": 0, "basis": {"read": 3}} == _tag(project, _OLD)
-    excerpted = [e["payload"] for e in _events(project) if e["event"] == "data_tag_excerpted"]
-    assert [item["purpose"] for item in excerpted] == ["basis"]
-    code, payload = _patrol(project, fake := _Fake(), monkeypatch)
-    assert code == 0 and fake.prompts == [] and payload["tag"]["outcome"] == "nothing_to_do"
+    old = (project / _DATA / _OLD / "TAG.md").read_bytes()
+    code, _ = _patrol(project, fake := _Fake(), monkeypatch)
+    assert code == 0 and len([f for f in fake.files if f.startswith(_OLD)]) == 3
+    [backup] = (project / ".doggies/doberman/data-tag-backups").iterdir()
+    assert backup.read_bytes() == old
+    event = next(e["payload"] for e in _events(project) if e["event"] == "data_tag_backed_up")
+    assert event | {"folder": _OLD, "reason": "unknown_format"} == event
+    assert _tag(project, _OLD)["format"] == 2 and "手で直した" not in "\n".join(_rows(project, _OLD))
+    assert data_tag.read_tag((project / _DATA / _OLD / "TAG.md").read_bytes()).problem is None
+
+
+def test_issue78_a_row_without_the_basis_column_makes_the_tag_unreadable(project, monkeypatch):
+    """#78 AC-4: format 2 でも、印のある行に根拠の列が無ければ invalid_field として退避して作り直す。"""
+    _patrol(project, _Fake(), monkeypatch)
+    path = project / _DATA / _OLD / "TAG.md"
+    text = path.read_text(encoding="utf-8")
+    bare = re.sub(r" \| 本文を読んだ( \| [0-9a-f]{16})$", r"\1", text, count=1, flags=re.M)
+    assert bare != text
+    path.write_text(bare, encoding="utf-8")
+    code, _ = _patrol(project, _Fake(), monkeypatch)
+    assert code == 0
+    [backup] = (project / ".doggies/doberman/data-tag-backups").iterdir()
+    assert backup.read_text(encoding="utf-8") == bare
+    event = next(e["payload"] for e in _events(project) if e["event"] == "data_tag_backed_up")
+    assert event | {"folder": _OLD, "reason": "invalid_field"} == event
+    assert data_tag.read_tag((project / _DATA / _OLD / "TAG.md").read_bytes()).problem is None
+
+
+def test_issue78_an_unreadable_tag_edited_after_the_scan_is_not_overwritten(project, monkeypatch):
+    """#78 AC-5: 退避は走査のときのバイト列。書く前に利用者が直した TAG.md は上書きしない（tag_changed）。"""
+    broken = b"---\nsummary: [\n---\n"
+    path = project / _DATA / _OLD / "TAG.md"
+    path.write_bytes(broken)
+    edited = "---\nsummary: 直した\n---\n".encode()
+
+    def edit(prompt: str) -> dict:
+        path.write_bytes(edited)
+        return _reply(prompt)
+
+    code, payload = _patrol(project, _Fake(edit), monkeypatch)
+    assert code == 0 and path.read_bytes() == edited
+    [backup] = (project / ".doggies/doberman/data-tag-backups").iterdir()
+    assert backup.read_bytes() == broken
+    item = next(item for item in payload["tag"]["results"] if item["path"] == _OLD)
+    assert item | {"outcome": "changed", "reason": "tag_changed"} == item
 
 
 def test_issue20_old_index_files_are_left_alone_and_index_md_is_data(project, monkeypatch):

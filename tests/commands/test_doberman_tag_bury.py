@@ -319,18 +319,17 @@ def test_manual_data_429_reports_folder_assignment_and_saved_explanations(tmp_pa
     assert code == 0 and stages.DOBERMAN_TAG_DATA not in healthy.specs
 
 
-def test_ac4_bury_data_moves_by_judgement_on_old_metadata_without_writing_tags(tmp_path, monkeypatch):
+def test_bury_data_does_not_use_old_per_file_tags(tmp_path, monkeypatch):
+    """#78 AC-2・AC-6: 以前のファイルごとのタグがあっても、``bury`` だけの実行はその値で移さない。"""
     project = _build(tmp_path, layout=True)
     for name in ("営業_売上.csv", "効率化_工数.txt"):
         _legacy(project, name, summary=name)
     code, envelope = _run(project, "bury", "data", monkeypatch, fake := _Fake())
-    assert code == 0 and set(fake.specs) == {stages.DOBERMAN_BURY}
+    assert code == 0 and fake.specs == []
     payload = envelope["payload"]
-    assert set(payload) == {"target", "definition", "maintenance", "bury", "index"}
-    assert (project / _DATA / "WS1_営業/営業_売上.csv").is_file()
-    assert (project / _DATA / "WS2_効率化/効率化_工数.txt").is_file()
-    assert not list((project / _DATA).rglob("TAG.md"))  # タグは書かない
-    assert payload["index"]["outcome"] == "written"
+    kept = {item["path"]: item["reason"] for item in payload["bury"]["kept"]}
+    assert kept["営業_売上.csv"] == kept["効率化_工数.txt"] == "awaiting_metadata"
+    assert not (project / _DATA / "WS1_営業").exists() and not list((project / _DATA).rglob("TAG.md"))
 
 
 def test_bury_without_values_leaves_loose_data_with_the_reason(tmp_path, monkeypatch):
@@ -346,16 +345,15 @@ def test_bury_without_values_leaves_loose_data_with_the_reason(tmp_path, monkeyp
     assert (project / _DATA / "営業_売上.csv").is_file() and not (project / _DATA / "WS1_営業").exists()
 
 
-def test_bury_data_without_layout_moves_files_with_old_metadata_into_their_own_folders(tmp_path, monkeypatch):
+def test_bury_data_without_layout_leaves_files_without_values_in_place(tmp_path, monkeypatch):
     project = _build(tmp_path)
-    _legacy(project, "営業_売上.csv", topic="売上")
+    _legacy(project, "営業_売上.csv", topic="売上")  # 以前のタグは読まない（#78）
     code, envelope = _run(project, "bury", "data", monkeypatch, fake := _Fake())
     assert code == 0 and fake.specs == []
     payload = envelope["payload"]
     assert set(payload) == {"target", "definition", "bury", "index"} and payload["bury"]["layout"] == "folder"
-    assert (project / _DATA / "20260915_売上/営業_売上.csv").is_file()
     kept = {item["path"]: item["reason"] for item in payload["bury"]["kept"]}
-    assert kept["効率化_工数.txt"] == "awaiting_metadata"
+    assert kept["営業_売上.csv"] == kept["効率化_工数.txt"] == "awaiting_metadata"
     result = CliRunner().invoke(cli, ["doberman", "bury", str(project), "--target", "data"])
     assert result.exit_code == 0 and "直置きのデータを、1 件ずつ日付と短い名前のフォルダへ移しました" in result.output
 

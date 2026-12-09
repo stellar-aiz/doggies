@@ -5,11 +5,11 @@
 
 - データの ``MAINTENANCE.md`` に ``folders`` があれば、LLM が選んだ一覧のフォルダへ移す。どこにも当てはまらない
   （``undecided``）ものと、一覧の無いときの全部は、1 件ずつ ``{YYYYMMDD}_{短い名前}/`` を作って移す
-  （``layout: "folder"``）。日付は名前の日付、以前のメタデータの初めて見つけた日、実行の日の順
+  （``layout: "folder"``）。日付は名前の日付、実行の日の順
 - ``organize: month``（#3613）なら、その資料フォルダを日付の年月 ``{YYYYMM}/`` の下に作る（年をまたいでも
   ``2_Data/{YYYYMM}/``）。年月は Python が決め、LLM には聞かない。``organize`` の無いときは今までどおり直下に作る
-- 判断と短い名前の資料は、ファイル 1 件の値（種類・概要・短い名前）。以前のメタデータにあれば LLM に聞かず、
-  短い名前はその話題から作る。値はどこにも書かず、同じ実行のタグの行に使う
+- 判断と短い名前の資料は、ファイル 1 件の値（種類・概要・短い名前）。値はどこにも書かず、同じ実行のタグの行に使う
+  （振り分け前に停止したときだけ、同じ版のファイルに引き継ぐために残す。``_pending_tags``）
 - LLM に聞くのは ``tag`` も行う実行だけ（``limit``）。聞くのは、この実行で移せるもの（判断の上限の中か、判断済み）
 - 移した後のフルパスが 260 文字以上になるものは移さない（``path_too_long``）。最短の名前でも収まらなければ LLM に
   聞く前に見送り、短い名前が長すぎるときは収まる長さで切る
@@ -22,8 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +35,6 @@ from doggies.commands.doberman.data_scan import (
     Scan,
     data_exclusion,
     read_cache,
-    read_legacy,
     scan,
     write_cache,
 )
@@ -56,8 +54,6 @@ _MONTH = 7
 _TEMPORARY_CHARS = 13
 _KEYS: tuple[str, ...] = ("kind", "summary", "short_name")
 _PENDING_TAG = "pending_loose_tag"
-#: 以前のメタデータの ``first_seen`` の先頭（ASCII の数字だけ）。
-_ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?![0-9])")
 
 
 def _room(root: Path, name: str, monthly: bool = False) -> int:
@@ -186,31 +182,9 @@ def _own_folder(root: Path, file: File, values: dict, today: str, monthly: bool 
     room = min(_room(root, file.name, monthly), data_tag.MAX_NAME_CHARS)
     name = data_tag.short_name(values.get("short_name") or "", room)
     name = name or data_tag.short_name(Path(file.name).stem, room) or data_tag.short_name("データ", room)
-    day = data_tag.name_date(file.name) or values.get("date") or today
+    day = data_tag.name_date(file.name) or today
     folder = Path(f"{day}_{name}") / file.name
     return Path(day[:6]) / folder if monthly else folder
-
-
-def _first_seen_day(value: object) -> str | None:
-    """以前のメタデータの ``first_seen``（``YYYY-MM-DD`` で始まる文字列）を ``YYYYMMDD`` に。
-
-    型しか確かめていない信用しない値なので、形と暦（月・日）を確かめてからパスに使う。合わなければ ``None``
-    （実行の日へ回す）。
-    """
-    if not isinstance(value, str) or not _ISO_DAY.match(value):
-        return None
-    try:
-        datetime.strptime(value[:10], "%Y-%m-%d")
-    except ValueError:
-        return None
-    return value[:10].replace("-", "")
-
-
-def _legacy_values(file: File, meta: data_tag.Meta) -> dict:
-    values = meta.values
-    short = values.get("topic") or Path(file.name).stem
-    day = _first_seen_day(values.get("first_seen"))
-    return {"kind": values.get("kind"), "summary": values.get("summary"), "short_name": short, "date": day}
 
 
 def _pending_tags(files: list[File], cache: dict[str, dict], log: RunLog) -> dict[str, dict]:
@@ -268,12 +242,7 @@ def bury_data(
     report = bury.Report(log, "data", dry_run, layout="maintenance" if maintenance else "folder")
     _keep_others(root, found, maintenance, report.kept)
     files = _examined(project, log, found, report, dry_run, monthly)
-    legacy = read_legacy(project, {file.digest for file in files if file.digest})
-    values = {file.path: _legacy_values(file, legacy[file.digest]) for file in files if file.digest in legacy}
-    for path in values:
-        log.event_sync("data_tag_reused", stage="patrol", file=path, source="legacy")
-    if limit > 0:
-        values.update(_pending_tags(files, found.cache, log))
+    values = _pending_tags(files, found.cache, log) if limit > 0 else {}
     store = bury.read_store(project, "data", maintenance, log) if maintenance else {}
     unjudged = [file for file in files if file.digest not in store]
     undecided = [file for file in files if store.get(file.digest or "") == UNDECIDED]

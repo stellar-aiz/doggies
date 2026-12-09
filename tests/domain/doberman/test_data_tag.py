@@ -50,14 +50,18 @@ def test_tag_round_trips_rows_by_name_and_mark():
     assert bases == ["name_only", "partial", "read", "read"]
 
 
-def test_rows_without_the_basis_column_keep_their_kind_and_summary():
-    """format 1 の行（#3501）。根拠は無く、種類・概要は読み取れる。"""
+def test_format_1_and_rows_without_the_basis_column_are_unreadable_and_keep_their_bytes():
+    """#78: format 1 の版と、印のある行に根拠の列が無いタグは読めない（退避して作り直す）。バイト列は持つ。"""
     line = f"- 20251001_売上実績.xlsx | 数値データ | 2025 年 10 月の店舗別売上 | {_MARK}"
     assert data_tag.row_basis(line) is None
-    assert data_tag.row_values(line) == ("数値データ", "2025 年 10 月の店舗別売上")
-    assert data_tag.row_values(f"- a.bin | 不明 |  | {_MARK}") == (None, None)
+    # 4 列の行の概要が根拠の言葉と同じでも、根拠の列とは読まない
+    assert data_tag.row_basis(f"- a.md | 文書・報告書 | 本文を読んだ | {_MARK}") is None
     old = _sample().replace(b"format: 2", b"format: 1")
-    assert data_tag.read_tag(old).problem is None
+    assert (data_tag.read_tag(old).problem, data_tag.read_tag(old).raw) == ("unknown_format", old)
+    bare = _sample().replace(f" | 本文を読んだ | {_MARK}".encode(), f" | {_MARK}".encode(), 1)
+    assert bare != _sample()
+    assert (data_tag.read_tag(bare).problem, data_tag.read_tag(bare).raw) == ("invalid_field", bare)
+    assert data_tag.read_tag(b"\xff").raw == b"\xff"
 
 
 def test_basis_comes_from_the_excerpt_outcome():
@@ -80,7 +84,7 @@ def test_broken_tags_are_named():
     assert data_tag.read_tag(b"---\nformat: 3\n---\n").problem == "unknown_format"
     assert data_tag.read_tag(b"---\n: [\n---\n").problem == "invalid_yaml"
     assert data_tag.read_tag(b"\xff").problem == "not_utf8"
-    assert data_tag.read_tag(b"---\nformat: 1\nlisting: x\ncontents: ''\n---\n").problem == "invalid_field"
+    assert data_tag.read_tag(b"---\nformat: 1\nlisting: x\ncontents: ''\n---\n").problem == "unknown_format"
     no_basis = b"---\nformat: 2\nlisting: lines\ncontents: ''\n---\n"
     assert data_tag.read_tag(no_basis).problem == "invalid_field"
 
@@ -149,18 +153,6 @@ def test_project_fields_are_written_only_when_given():
     data = data_tag.compose(values, {"phase": None}, 1, "lines", "", {}, "run", [])
     assert yaml.safe_load(data.decode().split("---\n")[1])["project_fields"] == {"phase": None}
     assert b"project_fields" not in data_tag.compose(values, None, 1, "lines", "", {}, "run", [])
-
-
-def test_old_metadata_is_read_for_material_only():
-    digest = "a" * 64
-    text = (
-        f"---\nformat: 1\nsha256: {digest}\nfirst_seen: '2026-01-01T00:00:00+09:00'\nkind: その他\n"
-        f"summary: 以前\ntopic: 話題\nreceived_from: X 社\nuser_edited: []\n"
-        f"tag_digests: {{received_from: {data_tag.value_digest('不明')}}}\n---\n"
-    )
-    meta = data_tag.read_meta(text.encode(), digest)
-    assert meta.problem is None and "received_from" in data_tag.kept_fields(meta)
-    assert data_tag.read_meta(text.encode(), "b" * 64).problem == "unknown_format"
 
 
 # --- 束（#3503）。名前・送信元はすべて作り物 ---
@@ -254,7 +246,7 @@ def test_bundle_lines_stay_in_one_line_and_are_read_back_by_their_mark():
     digests = {key: data_tag.value_digest(None) for key in data_tag.FOLDER_FIELDS}
     raw = data_tag.compose({}, None, 11, "grouped", "c" * 16, digests, "run", body, {"name_only": 11}, "g" * 16)
     tag = data_tag.read_tag(raw)
-    assert tag.problem is None and tag.bundles == {bundle.mark: line} and tag.rows == {} and not tag.bare
+    assert tag.problem is None and tag.bundles == {bundle.mark: line} and tag.rows == {}
     assert tag.values["groups"] == "g" * 16
     assert "groups" not in data_tag.read_tag(data_tag.compose({}, None, 0, "lines", "", digests, "run", [])).values
 
@@ -301,7 +293,7 @@ def test_names_keep_their_spaces_and_only_line_breakers_are_replaced():
         line = row.render()
         assert "\n" not in line and "\x85" not in line and "\u2028" not in line and line.count(" | ") == 4
         assert tag.rows[data_tag.row_key(row.name, row.mark)] == line
-        assert data_tag.row_values(line) == ("文書・報告書", "概要") and data_tag.row_basis(line) == "read"
+        assert data_tag.row_basis(line) == "read"
     assert [data_tag.name_cell(name) for name in _NAMES[:4]] == list(_NAMES[:4])
     assert (
         data_tag.name_cell("a|b.md") == "a\ufffdb.md"

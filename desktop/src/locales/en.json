@@ -991,8 +991,6 @@
   "タグを作る・直すフォルダ {{count}} 件_one": "{{count}} folder whose tag needs creating or updating",
   "まだ調べていないデータ {{count}} 件": "{{count}} files not examined yet",
   "まだ調べていないデータ {{count}} 件_one": "{{count}} file not examined yet",
-  "以前のメタデータを使ったデータ {{count}} 件は、LLM に聞いていません": "Used the earlier metadata for {{count}} data files without asking the LLM",
-  "以前のメタデータを使ったデータ {{count}} 件は、LLM に聞いていません_one": "Used the earlier metadata for {{count}} data file without asking the LLM",
   "1 回に調べる量の上限に達したので、ここで止めました。": "Stopped here because this run reached the limit on how much it examines.",
   "前回の結果": "Previous result",
   "前回の結果（{{time}}）": "Previous result ({{time}})",

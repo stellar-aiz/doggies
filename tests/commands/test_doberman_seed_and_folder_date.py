@@ -1,4 +1,4 @@
-"""#3613: 初期設定を 3 つ揃えて置くこと（途中の失敗・再実行・同時実行）と、以前のメタデータの日付の検証。"""
+"""#3613: 初期設定を 3 つ揃えて置くこと（途中の失敗・再実行・同時実行）と、直置きのファイルを移すフォルダの日付。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from doggies.commands import project as cmd
 from doggies.commands.doberman import data_bury
 from doggies.commands import project_maintenance as layouts
 from doggies.commands.doberman.data_scan import File
-from doggies.domain.doberman import data_tag
 from doggies.services import project_registry as pr
 
 _FILES = tuple(f".doggies/maintenance/{target}/MAINTENANCE.md" for target in ("minutes", "data", "work"))
@@ -138,45 +137,15 @@ def test_existing_doggies_folder_counts_as_existing_project(tmp_path):
     assert not (project / ".doggies" / "maintenance").exists()
 
 
-# --- 以前のメタデータの first_seen（型しか確かめていない文字列）---
+# --- 直置きのファイルを移すフォルダの日付（#78 で以前のタグの first_seen を使わなくなった）---
 
 
-def _meta(first_seen: object) -> data_tag.Meta:
-    return data_tag.Meta(None, {"kind": "その他", "summary": "s", "topic": "話題", "first_seen": first_seen})
-
-
-@pytest.mark.parametrize(
-    "first_seen",
-    [
-        "2026-13-01T00:00:00+09:00",  # 13 月
-        "2026-00-10",
-        "2026-02-30",
-        "../../../x",  # 10 字の区切り文字入り
-        "2026/09/15",
-        "２０２６-０９-１５",  # ASCII でない数字
-        "2026-09-150",
-        "2026-9-15xx",
-        "",
-        12345,
-        None,
-    ],
-)
-def test_malformed_first_seen_falls_back_to_the_run_date(first_seen, tmp_path):
-    file = File("見積.md", 1, 0, "d" * 64)
-    values = data_bury._legacy_values(file, _meta(first_seen))
-    assert values["date"] is None
+def test_own_folder_dates_by_the_name_date_then_the_run_date(tmp_path):
+    values = {"kind": "その他", "summary": "s", "short_name": "話題"}
     for monthly in (False, True):
-        destination = data_bury._own_folder(tmp_path, file, values, "20261130", monthly)
+        destination = data_bury._own_folder(tmp_path, File("見積.md", 1, 0), values, "20261130", monthly)
         expected = Path("20261130_話題") / "見積.md"
         assert destination == (Path("202611") / expected if monthly else expected)
-
-
-def test_valid_first_seen_is_used_and_a_name_date_still_wins(tmp_path):
-    values = data_bury._legacy_values(File("見積.md", 1, 0), _meta("2026-09-15T10:00:00+09:00"))
-    assert values["date"] == "20260915"
-    assert data_bury._own_folder(tmp_path, File("見積.md", 1, 0), values, "20261130", True) == Path(
-        "202609/20260915_話題/見積.md"
-    )
     dated = File("20250102_見積.md", 1, 0)
     assert data_bury._own_folder(tmp_path, dated, values, "20261130", True) == Path(
         "202501/20250102_話題/20250102_見積.md"

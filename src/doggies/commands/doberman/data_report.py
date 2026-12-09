@@ -65,8 +65,6 @@ def _print_tag(tag: dict, console: Console, errors: Console) -> None:
         console.print(f"--limit 0 のため、ファイルの中身を読まず、LLM も呼びませんでした（{_pending(tag)}）。")
     elif tag["outcome"] == "processed":
         console.print(_headline(tag))
-        if tag["reused"]:
-            console.print(f"- 以前のメタデータを使ったデータ {tag['reused']} 件は、LLM に聞いていません。")
         if tag["budget"]:
             gigabytes = data_scan.MAX_EXAMINE_BYTES // 1024**3
             console.print(

@@ -300,7 +300,7 @@ const workResult = (tag: Partial<DobermanWorkPatrolResult["tag"]> = {}, index: P
 })
 const dataResult = (tag: Partial<DobermanDataPatrolResult["tag"]> = {}, index: Partial<DobermanDataPatrolResult["index"]> = {}): DobermanDataPatrolResult => ({
   target: "data",
-  tag: { outcome: "processed", processed: 4, written: 2, failed: 0, remaining: 3, reused: 0, budget: null, results: [], ...tag },
+  tag: { outcome: "processed", processed: 4, written: 2, failed: 0, remaining: 3, budget: null, results: [], ...tag },
   index: { path: ".doggies/index/data/ALL_INDEX.md", outcome: "written", reason: null, listed: 8, ...index },
 })
 
@@ -377,15 +377,14 @@ describe("整備の欄の作業とデータの行（#3250）", () => {
     expect(screen.getByRole("dialog", { name: ".doggies/index/work/ALL_INDEX.md" })).toBeTruthy()
   })
 
-  it("AC-4: データの行で整備すると data を対象に始め、結果（タグ・引き継ぎ・上限・残り）を出し、.doggies/index/data/ の目次を開ける", async () => {
+  it("AC-4: データの行で整備すると data を対象に始め、結果（タグ・上限・残り）を出し、.doggies/index/data/ の目次を開ける", async () => {
     mock.status = { unreviewed: [], sniff: { data: dataCounts() } }
     mount()
     fireEvent.click(within(await screen.findByRole("listitem", { name: "データ" })).getByRole("button", { name: "整備する" }))
     expect(mock.runs.map(run => run.options.target)).toEqual(["data"])
     mock.status = { unreviewed: [], sniff: { data: dataCounts() }, indexes: [{ target: "data", pages: [".doggies/index/data/ALL_INDEX.md"] }] }
-    act(() => mock.runs[0].options.onResult(dataResult({ reused: 2, budget: "files", results: [{ path: "a.xlsx", outcome: "changed", reason: "data_changed" }] })))
+    act(() => mock.runs[0].options.onResult(dataResult({ budget: "files", results: [{ path: "a.xlsx", outcome: "changed", reason: "data_changed" }] })))
     expect(screen.getByText("タグを書いたフォルダ: 2 件（LLM に聞いた回数 4 回）")).toBeTruthy()
-    expect(screen.getByText("以前のメタデータを使ったデータ 2 件は、LLM に聞いていません")).toBeTruthy()
     expect(screen.getByText("1 回に調べる量の上限に達したので、ここで止めました。")).toBeTruthy()
     expect(screen.getByText("残り 3 件。もう一度押すと続きから進みます。")).toBeTruthy()
     expect(screen.getByText("a.xlsx（実行中にデータが変わったため、今回は見送りました）")).toBeTruthy()
@@ -616,9 +615,8 @@ it("データのタグの結果を英語でも出す（#3501）", async () => {
   expect(await screen.findByText("1 folder whose tag needs creating or updating")).toBeTruthy()
   expect(screen.getByText("1 folder missing project fields")).toBeTruthy()
   fireEvent.click(screen.getByRole("button", { name: "Tidy up" }))
-  act(() => mock.runs[0].options.onResult(dataResult({ written: 1, processed: 1, remaining: 0, reused: 1 })))
+  act(() => mock.runs[0].options.onResult(dataResult({ written: 1, processed: 1, remaining: 0 })))
   expect(screen.getByText("Folders tagged: 1 (LLM calls: 1)")).toBeTruthy()
-  expect(screen.getByText("Used the earlier metadata for 1 data file without asking the LLM")).toBeTruthy()
 })
 
 describe("作業の整備の結果で、作った件数と書き足した件数を分ける（#3295）", () => {

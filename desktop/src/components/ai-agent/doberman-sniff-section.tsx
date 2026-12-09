@@ -341,7 +341,6 @@ function DataResult({ result }: { result: DobermanDataPatrolResult }) {
     {/* タグはフォルダごとの TAG.md（#3501）。書いた数とLLM に聞いた回数を出す。 */}
     {tag.outcome === "processed" && <p>{uiT("タグを書いたフォルダ: {{count}} 件（LLM に聞いた回数 {{processed}} 回）", { count: tag.written, processed: tag.processed })}</p>}
     {tag.outcome === "nothing_to_do" && <p>{uiT("新しく調べるデータはありませんでした")}</p>}
-    {tag.reused > 0 && <p>{uiT("以前のメタデータを使ったデータ {{count}} 件は、LLM に聞いていません", { count: tag.reused })}</p>}
     {tag.budget && <p>{uiT("1 回に調べる量の上限に達したので、ここで止めました。")}</p>}
     {tag.remaining > 0 && <p>{uiT("残り {{count}} 件。もう一度押すと続きから進みます。", { count: tag.remaining })}</p>}
     {tag.failed > 0 && <p className="text-destructive">{uiT("失敗: {{count}} 件", { count: tag.failed })}</p>}
