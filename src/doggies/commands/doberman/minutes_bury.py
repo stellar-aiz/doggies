@@ -82,6 +82,7 @@ from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directo
 from doggies.domain.common.object_types import bundled_object_types
 from doggies.domain.common.tags import read_tag
 from doggies.paths import CORRECTION_INFLIGHT_DIR, is_reparse_point
+from doggies.services import shepherd_session_manifest as session_manifest
 from doggies.services.runlog import RunLog
 
 SETTLE_INTERVAL_S = 1.0
@@ -332,9 +333,8 @@ def _in_correction(move: _Move, targets: set[str]) -> bool:
     return any(target == path or target.startswith(path + "/") for target in targets)
 
 
-#: 会議の記録の置き場と、議事録との対応を書いた manifest（Shepherd が書く。犬同士はファイルだけで結合する）。
+#: 会議の記録の置き場。各会議の manifest の ``minutes_id``（その会議で最後に作った議事録の ID）を共有の読み口で読む。
 SESSIONS_RELDIR = Path(".doggies") / "sessions"
-MANIFEST_NAME = "manifest.json"
 
 
 def _sessions_by_minutes(project: Path) -> dict[str, str]:
@@ -348,11 +348,7 @@ def _sessions_by_minutes(project: Path) -> dict[str, str]:
     for name in names:
         if not _SESSION.fullmatch(name) or os.path.islink(root / name):
             continue
-        try:
-            manifest = json.loads((root / name / MANIFEST_NAME).read_bytes())
-        except (OSError, ValueError):
-            continue
-        minutes_id = manifest.get("minutes_id") if isinstance(manifest, dict) else None
+        minutes_id = session_manifest.read(root / name).get("minutes_id")  # 無い・読めない manifest は空
         if isinstance(minutes_id, str) and minutes_id:
             found.setdefault(minutes_id, name)
     return found

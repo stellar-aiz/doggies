@@ -280,6 +280,39 @@ def test_an_old_tag_is_left_alone_and_reported_and_retagged_once_deleted(tmp_pat
     assert _id(folder / "TAG.md").startswith("data_")
 
 
+def test_old_eight_key_minutes_stay_byte_for_byte_and_are_reported(tmp_path: Path, monkeypatch) -> None:
+    """以前の Shepherd が書いた 8 項目の議事録は整備で 1 バイトも変わらず、形の合わないタグになる（Issue #92 AC-5）。"""
+    old = (
+        "---\ntitle: 定例\nstarted_at: 2026-12-01T10:30:00+09:00\nduration_minutes: 30\nsource_type: mic\n"
+        "participants: [田中]\nagenda: [価格]\nlanguage: ja\nsession_id: 20261201_103000\n---\n# 定例\n本文\n"
+    )
+    (tmp_path / _MINUTES).mkdir(parents=True)
+    path = tmp_path / _MINUTES / "20261201_1030_定例.md"
+    path.write_text(old, encoding="utf-8")
+    fake = _Fake()
+    payload = _patrol(tmp_path, monkeypatch, "minutes", fake)
+    assert path.read_text(encoding="utf-8") == old and fake.prompts == []
+    [item] = payload["tag"]["mismatched_items"]
+    assert "unknown_key" in item["reasons"]
+    assert _index(tmp_path, "minutes") == []
+
+
+@pytest.mark.parametrize(
+    ("data", "reason"),
+    [(b"# head-less note\n", "no_tag"), (b"---\nid: x\n---\n" + b"a" * (256 * 1024), "too_large")],
+)
+def test_a_tag_md_without_a_head_or_too_large_is_left_alone(
+    tmp_path: Path, monkeypatch, data: bytes, reason: str
+) -> None:
+    """先頭の塊の無い TAG.md（``work start`` もタグではない物として触らない）と、256 KiB を超える TAG.md は書かない。"""
+    tag = _work(tmp_path, "20261201_1000_作業") / "TAG.md"
+    tag.write_bytes(data)
+    fake = _Fake()
+    payload = _patrol(tmp_path, monkeypatch, "work", fake)
+    assert tag.read_bytes() == data and fake.prompts == []
+    assert payload["tag"]["mismatched_items"][0]["reasons"] == [reason]
+
+
 # ---------------------------------------------------------------------------
 # AC-10: 報告対象は聞かない
 # ---------------------------------------------------------------------------

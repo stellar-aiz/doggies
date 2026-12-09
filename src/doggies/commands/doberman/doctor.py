@@ -516,10 +516,10 @@ _VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doct
 # （_RELATIVE_PATHS が project からの相対に直す）。値（題名・人名・話題）は残さず、ID・Property・理由の名前だけ。
 # - {頭}_tag_scanned: 件数（incomplete は書く物＝タグの無い物と欠けたタグ、absent はそのうちタグの無い物、complete、
 #   mismatched は形の合わないタグ、unreadable は読めない物）と、選んだ件数・上限
-# - {頭}_tag_mismatched: 形の合わないタグ。書き換えない（利用者が消せば次の整備で付け直す）。reasons は理由の名前:
-#   unknown_key は型の定義に無いキー（古い形のタグ）、no_tag は先頭の塊の無い TAG.md、invalid_frontmatter・
-#   invalid_yaml・not_mapping・yaml_alias・duplicate_key は読めない塊、bad_id・id_type_mismatch は ID の形・型、
-#   target_type_mismatch は指す先の型、not_text・not_list・not_one_line・blank・too_long・too_many・not_datetime は値
+# - {頭}_tag_mismatched: 形の合わないタグ。書き換えない（消せば次の整備で付け直す）。reasons: unknown_key は型の定義
+#   に無いキー（古い形）、no_tag は先頭の塊の無い TAG.md、too_large は 256 KiB 超の TAG.md、invalid_frontmatter・
+#   invalid_yaml・not_mapping・yaml_alias・duplicate_key は読めない塊、bad_id・id_type_mismatch・target_type_mismatch
+#   は ID の形と型、not_text・not_list・not_one_line・blank・too_long・too_many・not_datetime は値
 # - {頭}_tag_unreadable: タグのファイルを開けない（link・hardlink・path_too_long・unreadable・invalid_name）
 # - {頭}_tag_started / _tagged / _tag_changed / _tag_failed / _tag_settled: 聞いた Property（asked。タグの無い議事録は
 #   participants・topics、ほかは空の topics だけ）、書いたキー（added）・答えが空で書かなかったキー（empty）、mode

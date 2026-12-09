@@ -68,6 +68,7 @@ REASON_TEXT = {
     # replace_id、domain/doberman/tag.py の read）
     "not_utf8": "UTF-8 で読めません",
     "no_tag": "先頭に --- で囲んだタグがありません",
+    "too_large": "TAG.md が大きすぎます（256 KiB まで）",
     "invalid_frontmatter": "先頭の --- が閉じていないか、「名前: 値」の行の形ではありません",
     "invalid_yaml": "タグを YAML として読めません",
     "not_mapping": "タグが「名前: 値」の形ではありません",
