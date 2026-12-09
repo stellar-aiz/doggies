@@ -39,7 +39,9 @@ class _Fake:
 
     async def turn(self, prompt: str) -> TurnResult:
         keys = re.search(r"返す項目: (.+)\n", prompt)[1].split(", ")  # type: ignore[index]
-        values = {"kind": "文書・報告書", "summary": "資料の概要", "short_name": "資料", "topics": ["話題"]}
+        # 話題は資料の名前の語から（Issue #93 から、目次は話題の完全一致で集める）
+        topics = [word for word in ("契約", "本体", "覚書", "風景", "新規") if word in prompt] or ["話題"]
+        values = {"kind": "文書・報告書", "summary": "資料の概要", "short_name": "資料", "topics": topics}
         return TurnResult(text="", session_id="s", structured_output={key: values[key] for key in keys})
 
 
@@ -58,7 +60,7 @@ def _folder(project: Path, folder: str, name: str) -> None:
 def project(tmp_path: Path, monkeypatch) -> Path:
     """タグの付いた 3 フォルダ（契約の本体・覚書の写し・風景）。定義はまだ無い。
 
-    Issue #90 から目次はフォルダのタグ（場所と値）だけを載せるので、当てる言葉はフォルダの名前に入れる。
+    Issue #93 から目次は話題の完全一致で集めるので、話題はフォルダの名前の語にする（``_Fake``）。
     """
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
     for folder, name in (
@@ -71,10 +73,11 @@ def project(tmp_path: Path, monkeypatch) -> Path:
     return tmp_path
 
 
-def _define(project: Path, name: str, terms: list[str], *, key: str = "any", title: str = _SECRET) -> None:
+def _define(project: Path, name: str, terms: list[str], *, title: str = _SECRET) -> None:
+    """物 1 つ（名前が先頭の言葉、当てる言葉が残り）の定義。"""
     (project / _USECASES).mkdir(parents=True, exist_ok=True)
-    listed = ", ".join(terms)
-    text = f"---\ndescription: {title} {name}\nfind:\n  - target: data\n    {key}: [{listed}]\n---\n"
+    match = f", match: [{', '.join(terms[1:])}]" if terms[1:] else ""
+    text = f"---\ndescription: {title} {name}\ntype: 論点\nthings:\n  - {{name: {terms[0]}{match}}}\n---\n"
     (project / _USECASES / f"{name}.md").write_text(text, encoding="utf-8")
 
 
@@ -157,7 +160,7 @@ def test_nothing_to_review_writes_no_file(project):
 def test_ac2_same_hits_form_one_group_and_zero_hits_stay_separate(project):
     _define(project, "a", ["契約"])
     _define(project, "b", ["本体"])
-    _define(project, "c", ["契約", "本体"], key="all")
+    _define(project, "c", ["本体", "契約"])
     _define(project, "wide", ["契約", "覚書"])
     _define(project, "z1", ["存在しない言葉"])
     _define(project, "z2", ["無い言葉"])
@@ -224,7 +227,7 @@ def test_deleted_definition_prunes_its_declined_review(project):
 
 
 def test_save_with_changes_and_delete_drop_reviews_naming_the_definition(project):
-    zero = {"description": "d", "find": [{"target": "data", "any": ["存在しない言葉"]}], "guide": ""}
+    zero = {"description": "d", "type": "論点", "things": [{"name": "存在しない言葉"}], "guide": ""}
     assert _call(project, command="save", name="zero", expected="missing", **zero)["ok"]
     _define(project, "a", ["契約"])
     _define(project, "b", ["本体"])
@@ -233,7 +236,7 @@ def test_save_with_changes_and_delete_drop_reviews_naming_the_definition(project
     read = _call(project, command="read", name="zero")
     same = _call(project, command="save", name="zero", expected=read["version"], **read["values"])
     assert same["ok"] and not same["changed"] and len(_document(project)["reviews"]) == 2
-    changed = read["values"] | {"find": [{"target": "data", "any": ["風景"]}]}
+    changed = read["values"] | {"things": [{"name": "風景"}]}
     assert _call(project, command="save", name="zero", expected=read["version"], **changed)["changed"]
     assert _kinds(project) == [("same_hits", ["a", "b"])]
     version = _call(project, command="read", name="a")["version"]
@@ -248,7 +251,7 @@ def test_save_refuses_a_review_id_as_candidate(project):
     (review,) = _document(project)["reviews"]
     result = _call(
         project, command="save", name="other", expected="missing", description="d",
-        find=[{"target": "data", "any": ["契約"]}], guide="", candidate=review["id"],
+        type="論点", things=[{"name": "契約"}], guide="", candidate=review["id"],
     )  # fmt: skip
     assert result["reason"] == "invalid_candidate" and not (project / _USECASES / "other.md").exists()
     assert _call(project, command="decline", candidate="r" + "0" * 12)["reason"] == "candidate_not_found"
@@ -265,7 +268,7 @@ def test_ac4_too_many_names_the_reviews(project):
     _review(project)
     result = _call(
         project, command="save", name="u20", expected="missing", description="d",
-        find=[{"target": "data", "any": ["契約"]}], guide="",
+        type="論点", things=[{"name": "契約"}], guide="",
     )  # fmt: skip
     assert result["reason"] == "too_many" and "消してから保存してください" in result["message"]
     assert "見直しの候補：" in result["message"] and "u00（当たりが 0 件）" in result["message"]
@@ -279,7 +282,7 @@ def test_ac4_too_many_without_reviews_keeps_the_message(project):
     (project / _TRACK).write_text("{", encoding="utf-8")
     result = _call(
         project, command="save", name="u20", expected="missing", description="d",
-        find=[{"target": "data", "any": ["契約"]}], guide="",
+        type="論点", things=[{"name": "契約"}], guide="",
     )  # fmt: skip
     assert result["message"] == "定義は 20 個までです。使わない定義を消してから保存してください"
 
@@ -289,10 +292,10 @@ def test_ac4_too_many_without_reviews_keeps_the_message(project):
 
 def _candidates_file(project: Path, **extra: object) -> str:
     ident = "t" + "a" * 12
-    candidate = {"id": ident, "title": "t", "request": "r", "terms": [],
+    candidate = {"id": ident, "title": "t", "request": "r", "type": "論点", "things": [],
                  "evidence": {"conversations": [{"kind": "k", "key": "sk1-x"}], "count": 3}}  # fmt: skip
     (project / _TRACK).parent.mkdir(parents=True, exist_ok=True)
-    document = {"format": 1, "read": None, "candidates": [candidate], "declined": []} | extra
+    document = {"format": 2, "read": None, "candidates": [candidate], "declined": []} | extra
     (project / _TRACK).write_text(json.dumps(document), encoding="utf-8")
     return ident
 
@@ -316,7 +319,7 @@ def test_candidate_readers_work_with_and_without_reviews(project, with_reviews):
     ident = _candidates_file(project, **extra)
     saved = _call(
         project, command="save", name="contract", expected="missing", description="d",
-        find=[{"target": "data", "any": ["契約"]}], guide="", candidate=ident,
+        type="論点", things=[{"name": "契約"}], guide="", candidate=ident,
     )  # fmt: skip
     assert saved["candidate"]["outcome"] == "adopted"
     assert _document(project).get("reviews", []) == extra.get("reviews", [])
@@ -355,24 +358,28 @@ def test_ac5_events_are_in_the_vocabulary_and_carry_no_titles(project):
 # 議事録・作業の探し方（#3572）: 当たりは 3 つの対象で数える
 
 
-def _define_targets(project: Path, name: str, find: str) -> None:
+def _define_things(project: Path, name: str, things: str) -> None:
     (project / _USECASES).mkdir(parents=True, exist_ok=True)
-    (project / _USECASES / f"{name}.md").write_text(f"---\ndescription: {name}\nfind:\n{find}---\n", encoding="utf-8")
+    text = f"---\ndescription: {name}\ntype: 論点\nthings:\n{things}---\n"
+    (project / _USECASES / f"{name}.md").write_text(text, encoding="utf-8")
 
 
 def _minutes(project: Path, name: str, title: str) -> None:
     path = project / "1_Communication/Minutes" / name
     path.parent.mkdir(parents=True, exist_ok=True)
     # 目次に載るのは ID のあるタグだけ（Issue #90）
-    path.write_text(f"---\nid: {new_id('minutes')}\ntitle: {title}\n---\n本文\n", encoding="utf-8")
+    path.write_text(f"---\nid: {new_id('minutes')}\ntitle: {title}\ntopics: [{title}]\n---\n本文\n", encoding="utf-8")
 
 
 def test_minutes_and_work_hits_count_and_the_same_things_form_a_group_across_targets(project):
     _minutes(project, "20261101_1000_定例.md", "週次の定例")
-    _define_targets(project, "weekly", "  - target: minutes\n    any: [定例]\n")
-    _define_targets(project, "weekly-too", "  - target: minutes\n    any: [週次]\n")
-    _define_targets(project, "contract", "  - target: data\n    any: [契約]\n  - target: minutes\n    any: [無い語]\n")
-    _define_targets(project, "work-none", "  - target: work\n    any: [無い語]\n")
+    # 見直しは 3 つの ALL_INDEX.md を読む（Issue #93）。議事録の目次を先に作る
+    result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "minutes", "--limit", "0"])
+    assert result.exit_code == 0, result.output
+    _define_things(project, "weekly", "  - {name: 週次の定例}\n")
+    _define_things(project, "weekly-too", "  - {name: 定例, match: [週次の定例]}\n")
+    _define_things(project, "contract", "  - {name: 契約}\n  - {name: 無い語}\n")
+    _define_things(project, "work-none", "  - {name: 無い語}\n")
     _review(project)
     assert _kinds(project) == [("no_hits", ["work-none"]), ("same_hits", ["weekly", "weekly-too"])]
     assert _document(project)["reviews"][1]["hits"] == 1

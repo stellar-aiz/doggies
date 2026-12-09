@@ -14,8 +14,9 @@
   出し、当たり 0 件と載っている物が同じ組を ``reviews`` に置く（``review``。LLM も子も使わない。定義と目次は
   書かない）。道具の ``decline`` が断り、定義の保存・削除がその名前の見直しを外す（``drop_reviews``）
 
-RunLog（stage ``track``）: ``track_collected``・``track_skipped``・``track_child_exited``・``track_candidate_dropped``・
-``track_failed``・``track_written``・``track_reviewed``、子の LLM の 1 回分の ``turn_metrics``、道具の
+RunLog（stage ``track``）: ``track_collected``・``track_topics``（目次の行と話題の数）・``track_skipped``・
+``track_child_exited``・``track_candidate_dropped``・``track_failed``・``track_written``・``track_reviewed``、
+子の LLM の 1 回分の ``turn_metrics``、道具の
 ``usecase_candidate_declined``・``usecase_candidate_adopted``・``usecase_review_dropped``、``sniff`` の
 ``track_sniff_failed``。数・理由・候補と見直しの id だけを残し、発言・題・候補の文面は残さない。
 """
@@ -86,7 +87,7 @@ def read(project: Path) -> dict:
 
 
 def _unreadable(exc: Exception) -> str:
-    known = ("invalid_shape", "definitions_unreadable")
+    known = ("invalid_shape", "definitions_unreadable", "index_unreadable")
     return str(exc) if isinstance(exc, ValueError) and str(exc) in known else type(exc).__name__
 
 
@@ -105,9 +106,12 @@ def _candidate_proposal(item: dict) -> dict:
         "request": request,
         "count": count,
         **{key: evidence[key] for key in ("first", "last") if isinstance(evidence.get(key), str)},
-        "terms": [term for term in terms if isinstance(term, str)]
-        if isinstance(terms := item.get("terms"), list)
-        else [],
+        "type": item["type"] if isinstance(item.get("type"), str) else "",
+        "things": [
+            {"name": thing["name"], "match": [term for term in thing.get("match") or [] if isinstance(term, str)]}
+            for thing in item.get("things") or []
+            if isinstance(thing, dict) and isinstance(thing.get("name"), str)
+        ],
     }
 
 
@@ -126,7 +130,8 @@ def _review_proposal(item: dict) -> dict:
 def proposals(document: dict) -> tuple[list[dict], list[dict]]:
     """候補のファイルの中身を、``sniff``（Desktop）と ``start``（会話）が見せる候補と見直しの一覧に写す（#3714）。
 
-    中身が欠けた物は ``kind`` が ``unavailable``。候補は題・頼み・根拠・試す言葉（``terms``）、見直しは題・定義の名前
+    中身が欠けた物は ``kind`` が ``unavailable``。候補は題・頼み・根拠・型（``type``）と物（``things``。名前と当てる
+    言葉、Issue #93）、見直しは題・定義の名前
     （``names``）・載る物の数（``hits``）を持つ。
     """
     return [_candidate_proposal(item) for item in document["candidates"]], [
@@ -266,18 +271,25 @@ def run_on_host(
     log.event_sync("track_child_exited", stage=_STAGE, level="info" if rc == 0 else "error", rc=rc, error=error)
 
 
+def _sources(project: Path) -> usecase_index.Sources:
+    """3 つの ``ALL_INDEX.md`` の行。読めない型があれば ``ValueError("index_unreadable")``。"""
+    found = usecase_index.sources(project)
+    if found.unreadable:
+        raise ValueError("index_unreadable")
+    return found
+
+
 def _defined(project: Path) -> list[track.Defined]:
-    """数える定義（検査を通った物。21 個目からは数えない）と当たった相手の集合。"""
+    """数える定義（検査を通った物。21 個目からは数えない）と、目次に載った行（欄を問わない）の集合。"""
     state, found, _skipped = usecase_index._read_definitions(project)
     if state == "unreadable":
         raise ValueError("definitions_unreadable")
     parsed_all = [(name, usecase.parse(name, data) if isinstance(data, bytes) else data) for name, data in found]
     valid = [(name, parsed) for name, parsed in parsed_all if isinstance(parsed, usecase.Usecase)]
-    # 定義の条件に出てくる対象だけを走査する（#3572）
-    targets = usecase_index.targets(project, {t for _, parsed in valid for t in usecase.targets_of(parsed)})
+    rows = _sources(project).candidates if valid else []
     defined = []
     for name, parsed in valid:
-        hits = frozenset((hit.target, hit.path) for hit in usecase.hits(parsed, targets.candidates))
+        hits = frozenset((hit.target, hit.path) for hit in usecase.distinct(usecase.hits(parsed, rows)))
         defined.append(track.Defined(name, parsed.description, parsed.sha256, hits))
     return defined
 
@@ -353,11 +365,18 @@ def _acquire(project: Path):
     raise AssertionError("unreachable")
 
 
-def _settle(project: Path, log: RunLog, collected: track.Collected, output: object, fingerprint: str | None) -> None:
-    """根拠を確かめ、ロックの下で読み直した候補のファイルに書く。"""
+def _settle(
+    project: Path,
+    log: RunLog,
+    collected: track.Collected,
+    output: object,
+    fingerprint: str | None,
+    topics: frozenset[str],
+) -> None:
+    """根拠を確かめ、ロックの下で読み直した候補のファイルに書く。``topics`` は目次の話題（``normalize`` した形）。"""
     with _acquire(project):
         document = read(project)
-        kept, dropped = track.check(output, collected, document["declined"])
+        kept, dropped = track.check(output, collected, document["declined"], topics)
         for item in dropped:
             log.event_sync(
                 "track_candidate_dropped",
@@ -403,10 +422,19 @@ def run_child(dir: str, *, backend_name: str) -> int:
                 raise _Failed("candidates_unreadable", detail=_unreadable(exc)) from exc
             if not _has_pending(log, document, collected):
                 return 0
-            prompt = track.build_prompt(collected, _definition_titles(project), document["declined"])
-            output = tagging.structured(_call(project, backend_name, prompt, log))
             try:
-                _settle(project, log, collected, output, fingerprint if complete else None)
+                rows = _sources(project).candidates
+            except ValueError as exc:
+                raise _Failed("index_unreadable") from exc
+            topics = track.topic_counts([row.topics for row in rows])
+            log.event_sync(
+                "track_topics", stage=_STAGE, rows=len(rows), topics=len(topics), max_topics=track.MAX_TOPICS
+            )
+            prompt = track.build_prompt(collected, _definition_titles(project), document["declined"], topics)
+            output = tagging.structured(_call(project, backend_name, prompt, log))
+            known = frozenset(usecase.normalize(topic) for row in rows for topic in row.topics)
+            try:
+                _settle(project, log, collected, output, fingerprint if complete else None, known)
             except ValueError as exc:
                 if str(exc) == "invalid_output":  # LLM の出力の形が違う（``track.check``）
                     raise _Failed("invalid_output") from exc

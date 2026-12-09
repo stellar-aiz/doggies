@@ -1,8 +1,14 @@
 """段 ``track``（足跡をたどる）: 会話の記録から、繰り返し頼まれているのに目次が無い探し物の候補を見つける（#3551）。
 
 ここは入出力を持たない部分: 会話を選んで切り詰める・依頼文を組む・LLM の出力の schema・根拠を確かめる・
-候補のファイル（``track.json``）をまとめ直す。LLM は候補の題・頼み・根拠の会話の別名・試す言葉だけを返し、
-根拠の件数と期間は機械が数える。上限の値は Issue の推定値（使ってから見直す）。
+候補のファイル（``track.json``）をまとめ直す。LLM は候補の題・頼み・根拠の会話の別名・型・物（名前と当てる言葉）だけを
+返し、根拠の件数と期間は機械が数える。上限の値は Issue の推定値（使ってから見直す）。
+
+- 物の名前と当てる言葉は、目次で実際に使われている話題から選ばせる（Issue #93）。依頼文に話題を件数の多い順に
+  ``MAX_TOPICS`` まで載せ、機械は話題に（``normalize`` 後に）完全一致しない当てる言葉を落とし、名前も当てる言葉も話題に
+  当たらない物を落とし、物の残らない候補を落とす（``no_topics``）。名前は話題でなくてよい
+- 形の版 ``FORMAT`` が前の版（``terms`` の候補）のファイルは、候補と分析済みの印を捨て、断った候補と見直しを残して
+  読み替える（``validate``）。次の週次の自動整備で候補を作り直す
 
 - 会話は最後の発言が直近 ``WINDOW_DAYS`` 日のものを新しい順に ``MAX_CONVERSATIONS`` まで。1 会話は先頭の
   ``MAX_REQUESTS_PER_CONVERSATION`` 発言、1 発言は先頭 ``MAX_REQUEST_CHARS`` 字。発言の部分が
@@ -21,8 +27,11 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+
+from doggies.domain.doberman import usecase_index as usecase
 
 WINDOW_DAYS = 90
 MAX_CONVERSATIONS = 200
@@ -31,10 +40,15 @@ MAX_REQUEST_CHARS = 300
 REQUESTS_BUDGET_BYTES = 200_000
 MAX_CANDIDATES = 3
 MIN_CONVERSATIONS = 3
-MAX_TITLE_CHARS = 100  # 定義の description の上限と同じ（そのまま題に使える）
+MAX_TITLE_CHARS = usecase.MAX_DESCRIPTION_CHARS  # そのまま題に使える
+MAX_THINGS = 10
 MAX_TERMS = 10
-MAX_TERM_CHARS = 40  # 定義の言葉の上限と同じ
-FORMAT = 1
+MAX_TERM_CHARS = usecase.MAX_TERM_CHARS  # 定義の物の名前・言葉・型の上限と同じ
+#: 依頼文に載せる話題の数の上限（件数の多い順）。推定値。
+MAX_TOPICS = 300
+FORMAT = 2
+#: 読み替える前の版（Issue #93 の前。候補が ``terms`` を持つ）。
+_LEGACY_FORMATS = frozenset({1})
 #: 候補の id（鍵の組の sha256 の先頭 12 桁）と見直しの id（``r``、#3559）。会話の道具が候補と見直しを指す。
 CANDIDATE_ID = re.compile(r"[tr][0-9a-f]{12}")
 #: 見直しの id の頭。
@@ -51,15 +65,28 @@ SCHEMA = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["title", "request", "conversations", "terms"],
+                "required": ["title", "request", "conversations", "type", "things"],
                 "properties": {
                     "title": {"type": "string", "maxLength": MAX_TITLE_CHARS},
                     "request": {"type": "string", "maxLength": MAX_REQUEST_CHARS},
                     "conversations": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_CONVERSATIONS},
-                    "terms": {
+                    "type": {"type": "string", "maxLength": MAX_TERM_CHARS},
+                    "things": {
                         "type": "array",
-                        "items": {"type": "string", "maxLength": MAX_TERM_CHARS},
-                        "maxItems": MAX_TERMS,
+                        "maxItems": MAX_THINGS,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["name", "match"],
+                            "properties": {
+                                "name": {"type": "string", "maxLength": MAX_TERM_CHARS},
+                                "match": {
+                                    "type": "array",
+                                    "items": {"type": "string", "maxLength": MAX_TERM_CHARS},
+                                    "maxItems": MAX_TERMS,
+                                },
+                            },
+                        },
                     },
                 },
             },
@@ -157,8 +184,28 @@ def collect(conversations: list[Conversation], now: datetime) -> Collected:
     )
 
 
-def build_prompt(collected: Collected, definitions: list[str], declined: list[dict]) -> str:
-    """LLM への依頼文。会話の題と発言、既にある定義の題、断った候補の題と頼みだけを載せる（日時・応答は載せない）。"""
+def topic_counts(topics: list[tuple[str, ...]]) -> list[tuple[str, int]]:
+    """目次の行の話題（行ごと）を ``normalize`` でまとめ、使われた行の数の多い順に ``MAX_TOPICS`` まで。
+
+    表示は最初に出た書き方。同じ数なら ``normalize`` した形の順。
+    """
+    counts: Counter[str] = Counter()
+    shown: dict[str, str] = {}
+    for row in topics:
+        for key, topic in {usecase.normalize(topic): topic for topic in row}.items():
+            shown.setdefault(key, topic)
+            counts[key] += 1
+    ordered = sorted(counts, key=lambda key: (-counts[key], key))
+    return [(shown[key], counts[key]) for key in ordered[:MAX_TOPICS]]
+
+
+def build_prompt(
+    collected: Collected, definitions: list[str], declined: list[dict], topics: list[tuple[str, int]]
+) -> str:
+    """LLM への依頼文。会話の題と発言、既にある定義の題、断った候補の題と頼み、目次の話題と件数だけを載せる。
+
+    日時・応答は載せない。
+    """
     parts = [f"# 会話（{collected.kept} 件、新しい順）", ""]
     for alias, conversation in collected.aliases.items():
         title = " ".join((conversation.title or "").split())[:MAX_TITLE_CHARS] or "（題なし）"
@@ -176,6 +223,8 @@ def build_prompt(collected: Collected, definitions: list[str], declined: list[di
     parts.extend(f"- {title}" for title in definitions)
     parts += ["", f"# 利用者が断った候補（{len(declined)} 件）", ""]
     parts.extend(f"- {item['title']}: {item['request']}" for item in declined)
+    parts += ["", f"# 目次で使われている話題（{len(topics)} 件、使われた数の多い順）", ""]
+    parts.extend(f"- {topic}（{count}）" for topic, count in topics)
     return "\n".join(parts) + "\n"
 
 
@@ -192,7 +241,7 @@ def _valid_item(item: object) -> bool:
     if not isinstance(item, dict):
         return False
     title, request = item.get("title"), item.get("request")
-    conversations, terms = item.get("conversations"), item.get("terms")
+    conversations, things = item.get("conversations"), item.get("things")
     return (
         isinstance(title, str)
         and bool(title.strip())
@@ -201,21 +250,62 @@ def _valid_item(item: object) -> bool:
         and len(request) <= MAX_REQUEST_CHARS
         and isinstance(conversations, list)
         and all(isinstance(alias, str) for alias in conversations)
-        and isinstance(terms, list)
-        and len(terms) <= MAX_TERMS
-        and all(isinstance(term, str) and len(term) <= MAX_TERM_CHARS for term in terms)
+        and isinstance(item.get("type"), str)
+        and bool(item["type"].strip())
+        and len(item["type"]) <= MAX_TERM_CHARS
+        and isinstance(things, list)
+        and len(things) <= MAX_THINGS
+        and all(_valid_thing(thing) for thing in things)
     )
+
+
+def _valid_thing(thing: object) -> bool:
+    if (
+        not isinstance(thing, dict)
+        or not isinstance(thing.get("name"), str)
+        or not isinstance(thing.get("match"), list)
+    ):
+        return False
+    words = [thing["name"], *thing["match"]]
+    return len(thing["match"]) <= MAX_TERMS and all(isinstance(w, str) and len(w) <= MAX_TERM_CHARS for w in words)
+
+
+def _things(items: list[dict], topics: frozenset[str]) -> list[dict]:
+    """話題に当たる物だけ（当てる言葉は話題に完全一致する物だけ残す）。名前の重なる物・言葉は 1 つにする。"""
+    kept: list[dict] = []
+    names: set[str] = set()
+    for item in items:
+        name = " ".join(item["name"].split())
+        key = usecase.normalize(name)
+        if not key or key in names:
+            continue
+        words = {key}
+        match = []
+        for term in item["match"]:
+            term = " ".join(term.split())
+            if usecase.normalize(term) in topics and usecase.normalize(term) not in words:
+                words.add(usecase.normalize(term))
+                match.append(term)
+        if key in topics or match:
+            names.add(key)
+            kept.append({"name": name, "match": match})
+    return kept
 
 
 @dataclass(frozen=True)
 class Dropped:
-    reason: str  # invalid_item・too_few_conversations・declined・duplicate・over_limit
+    reason: str  # invalid_item・too_few_conversations・declined・duplicate・no_topics・over_limit
     conversations: int  # 実在した別々の会話の数
     unknown: int  # 実在しない別名の数
 
 
-def check(output: object, collected: Collected, declined: list[dict]) -> tuple[list[dict], list[Dropped]]:
-    """LLM の出力から、根拠の確かめを通った候補（機械が数えた根拠つき）と、落とした物。形が違えば ``ValueError``。"""
+def check(
+    output: object, collected: Collected, declined: list[dict], topics: frozenset[str]
+) -> tuple[list[dict], list[Dropped]]:
+    """LLM の出力から、根拠の確かめを通った候補（機械が数えた根拠つき）と、落とした物。形が違えば ``ValueError``。
+
+    ``topics`` は目次で使われている話題（``normalize`` した形）。物はこれで絞る（``_things``）。
+    """
     items = output.get("candidates") if isinstance(output, dict) else None
     if not isinstance(items, list):
         raise ValueError("invalid_output")
@@ -241,6 +331,9 @@ def check(output: object, collected: Collected, declined: list[dict]) -> tuple[l
             reason = "declined"
         elif keys in taken:
             reason = "duplicate"
+        things = _things(item["things"], topics)
+        if not reason and not things:
+            reason = "no_topics"
         if reason:
             dropped.append(Dropped(reason, len(keys), unknown))
             continue
@@ -251,7 +344,8 @@ def check(output: object, collected: Collected, declined: list[dict]) -> tuple[l
                 "id": candidate_id(keys),
                 "title": item["title"].strip(),
                 "request": item["request"].strip(),
-                "terms": [term.strip() for term in item["terms"] if term.strip()],
+                "type": item["type"].strip(),
+                "things": things,
                 "evidence": {
                     "conversations": [{"kind": kind, "key": key} for kind, key in sorted(keys)],
                     "count": len(keys),
@@ -282,10 +376,14 @@ def validate(document: dict | None) -> dict:
     """候補のファイルの中身を確かめて返す（無ければ空の形）。形が違えば ``ValueError("invalid_shape")``。
 
     見直しの ``reviews``・``reviews_declined``（#3559）は、無ければ空として補う（前のファイルもそのまま読める）。
+    前の版（``_LEGACY_FORMATS``）は、候補と分析済みの印（``read``・``checked_request_files``）を捨てて今の版として返す。
     """
     if document is None:
         return {"format": FORMAT, "read": None, "candidates": [], "declined": [], "reviews": [], "reviews_declined": []}
     document = {"reviews": [], "reviews_declined": [], **document}
+    if document.get("format") in _LEGACY_FORMATS:
+        document.pop("checked_request_files", None)
+        document |= {"format": FORMAT, "read": None, "candidates": []}
     read, candidates, declined = document.get("read"), document.get("candidates"), document.get("declined")
     ok = (
         document.get("format") == FORMAT

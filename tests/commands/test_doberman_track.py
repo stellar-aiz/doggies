@@ -18,10 +18,13 @@ from click.testing import CliRunner
 from doggies.cli import cli
 from doggies.commands import conversation_folders
 from doggies.commands.doberman import context_mcp, doctor, patrol_all, stages, track
+from doggies.domain.common.index import index_line
+from doggies.domain.common.object_types import bundled_object_types
 from doggies.domain.common.ports import TurnMetrics, TurnResult
 from doggies.domain.doberman import track as rules
 from doggies.services import confinement
 from doggies.services.runlog import RunLog
+from doggies.utils.object_id import new_id
 from tests.commands.conversation_folder_fixtures import doberman_conversation, husky_requests
 
 _NOW = datetime(2026, 11, 29, 12, 0)
@@ -89,7 +92,8 @@ def _aliases(prompt: str, word: str) -> list[str]:
 
 
 def _candidate(aliases: list[str], **fields: object) -> dict:
-    return {"title": _TITLE, "request": _REQUEST, "conversations": aliases, "terms": [_TERM]} | fields
+    things = [{"name": _TERM, "match": []}]
+    return {"title": _TITLE, "request": _REQUEST, "conversations": aliases, "type": "論点", "things": things} | fields
 
 
 def _contract_answer(prompt: str) -> dict:
@@ -102,10 +106,33 @@ def _clock(monkeypatch):
     monkeypatch.setattr(patrol_all, "_now", lambda: _NOW.replace(tzinfo=_JST))
 
 
+def _topics(project: Path, *rows: list[str]) -> None:
+    """話題 ``rows``（1 件ごと）の付いた議事録を置く。整備が議事録の目次 ``ALL_INDEX.md`` に載せる（Issue #93）。"""
+    folder = project / "1_Communication/Minutes"
+    folder.mkdir(parents=True, exist_ok=True)
+    for n, topics in enumerate(rows, 1):
+        head = f"id: {new_id('minutes')}\ntitle: 定例\ndate: 2026-11-0{n}\ntopics: [{', '.join(topics)}]"
+        (folder / f"2026110{n}_1000_定例.md").write_text(f"---\n{head}\n---\n本文\n", encoding="utf-8")
+
+
+def _index_topics(project: Path) -> None:
+    """整備を走らせないテストのために、議事録の目次 ``ALL_INDEX.md`` を直接置く（話題は ``project`` と同じ）。"""
+    minutes = bundled_object_types().get("minutes")
+    assert minutes is not None
+    lines = [
+        index_line(minutes, f"1_Communication/Minutes/2026110{n}_1000_定例.md", {"id": new_id("minutes"), "topics": t})
+        for n, t in enumerate(([_TERM, "値上げ"], [_TERM]), 1)
+    ]
+    folder = project / ".doggies/index/minutes"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "ALL_INDEX.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
     project = tmp_path / "project"
     project.mkdir()
+    _topics(project, [_TERM, "値上げ"], [_TERM])
     return project.resolve()
 
 
@@ -193,7 +220,8 @@ def test_ac1_repeated_requests_become_a_candidate_with_machine_counted_evidence(
     assert evidence["first"] == (_NOW - timedelta(days=40)).date().isoformat()
     assert evidence["last"] == (_NOW - timedelta(days=10) + timedelta(hours=1)).date().isoformat()
     assert candidate["id"] == rules.candidate_id(frozenset(("husky", key) for key in keys))
-    assert (candidate["title"], candidate["request"], candidate["terms"]) == (_TITLE, _REQUEST, [_TERM])
+    assert (candidate["title"], candidate["request"]) == (_TITLE, _REQUEST)
+    assert (candidate["type"], candidate["things"]) == ("論点", [{"name": _TERM, "match": []}])
     assert "count" not in {k for k in candidate if k != "evidence"}
     assert not (project / _USECASES).exists()  # 定義は書かない
 
@@ -242,8 +270,9 @@ def test_ac3_definitions_and_indexes_are_untouched(project, monkeypatch, childre
     _seed(project)
     (project / _USECASES).mkdir(parents=True)
     (project / _USECASES / "other.md").write_text(
-        "---\ndescription: 別の探し物\nfind:\n  - target: data\n    any: [甲]\n---\n", encoding="utf-8"
+        "---\ndescription: 別の探し物\ntype: 論点\nthings:\n  - {name: 甲}\n---\n", encoding="utf-8"
     )
+    _index_topics(project)
     (project / ".doggies/index/data").mkdir(parents=True)
     (project / ".doggies/index/other_INDEX.md").write_text("# 目次\n", encoding="utf-8")
     (project / ".doggies/index/data/ALL_INDEX.md").write_text("# 全部\n", encoding="utf-8")
@@ -376,12 +405,12 @@ def test_ac5_prompt_holds_only_requests_titles_definitions_and_declined(project,
     doberman_conversation(project, _NOW, 1, prompt="自分の会話の印")
     (project / _USECASES).mkdir(parents=True)
     (project / _USECASES / "kept.md").write_text(
-        "---\ndescription: 既にある定義の題の印\nfind:\n  - target: data\n    any: [甲]\n---\n", encoding="utf-8"
+        "---\ndescription: 既にある定義の題の印\ntype: 論点\nthings:\n  - {name: 甲}\n---\n", encoding="utf-8"
     )
     declined = {"id": "t" + "0" * 12, "title": "断った候補の題の印", "request": "断った頼み", "conversations": []}
     (project / _FILE).parent.mkdir(parents=True, exist_ok=True)
     (project / _FILE).write_text(
-        json.dumps({"format": 1, "read": None, "candidates": [], "declined": [declined]}), encoding="utf-8"
+        json.dumps({"format": 2, "read": None, "candidates": [], "declined": [declined]}), encoding="utf-8"
     )
     fake = _use(monkeypatch, _Fake())
     _run_all(project)
@@ -531,6 +560,7 @@ def test_patrol_unfinished_still_runs_the_stage(project, monkeypatch, children):
         last["reason"] = "child_exit"
         return last
 
+    _index_topics(project)  # 議事録の整備は止まるので、目次は先に置く
     monkeypatch.setattr(patrol_all, "TARGETS", ("minutes",))
     monkeypatch.setattr(patrol_all.patrol, "needs_llm", lambda *a, **k: True)
     monkeypatch.setattr(patrol_all, "_run_child", halted)
@@ -653,9 +683,9 @@ def _sniff(project: Path, *args: str) -> list[dict]:
 def test_sniff_reports_the_candidate_count(project):
     assert _sniff(project)[-1]["payload"]["track"] == {"candidates": 0, "reviews": 0, "proposals": []}
     (project / _FILE).parent.mkdir(parents=True)
-    candidates = [{"id": f"t{i:012x}", "title": "t", "request": "r", "terms": [], "evidence": {}} for i in range(2)]
+    candidates = [{"id": f"t{i:012x}", "title": "t", "request": "r", "things": [], "evidence": {}} for i in range(2)]
     (project / _FILE).write_text(
-        json.dumps({"format": 1, "read": None, "candidates": candidates, "declined": []}), encoding="utf-8"
+        json.dumps({"format": 2, "read": None, "candidates": candidates, "declined": []}), encoding="utf-8"
     )
     lines = _sniff(project, "--progress")
     expected = {
@@ -675,7 +705,7 @@ def test_sniff_lists_saved_proposals_without_starting_chat(project, monkeypatch)
     source = project / _FILE
     source.parent.mkdir(parents=True)
     document = {
-        "format": 1,
+        "format": 2,
         "read": None,
         "declined": [],
         "candidates": [
@@ -683,7 +713,8 @@ def test_sniff_lists_saved_proposals_without_starting_chat(project, monkeypatch)
                 "id": "t1",
                 "title": "Decisions",
                 "request": "Find decisions",
-                "terms": ["private term"],
+                "type": "論点",
+                "things": [{"name": "private term", "match": ["other"]}],
                 "evidence": {"count": 3, "first": "2026-11-01", "last": "2026-11-20", "conversations": ["private key"]},
             }
         ],
@@ -720,7 +751,8 @@ def test_sniff_lists_saved_proposals_without_starting_chat(project, monkeypatch)
                 "count": 3,
                 "first": "2026-11-01",
                 "last": "2026-11-20",
-                "terms": ["private term"],
+                "type": "論点",
+                "things": [{"name": "private term", "match": ["other"]}],
             },
             # 会話の start と同じ写し（#3714）。Desktop は使わない names・hits も載る
             {"id": "r1", "kind": "no_hits", "titles": ["Old reports"], "names": ["old"], "hits": None},
@@ -747,3 +779,61 @@ def test_ac2_candidates_over_the_limit_are_dropped_and_logged(project, monkeypat
     assert reasons == ["over_limit", "over_limit", *["too_few_conversations"] * 3]
     (written,) = _named(project, "track_written")
     assert written["dropped"] == 5
+
+
+# ---------------------------------------------------------------------------
+# Issue #93: 物の名前と当てる言葉は目次で使われている話題から選ばせ、機械が絞る
+# ---------------------------------------------------------------------------
+
+
+def test_ac14_things_are_narrowed_to_topics_in_use_and_candidates_without_them_are_dropped(
+    project, monkeypatch, children
+):
+    _seed(project)
+
+    def answer(prompt: str) -> dict:
+        found = _aliases(prompt, "契約")
+        things = [
+            {"name": "抽象の名前", "match": ["値上げ", "使われていない言葉", "ＩＮＤＥＸに無い"]},
+            {"name": _TERM, "match": []},
+            {"name": "どこにも無い物", "match": ["使われていない言葉"]},
+            {"name": f" {_TERM} ", "match": []},  # 名前が重なる物は 1 つにする
+        ]
+        empty = [{"name": "どこにも無い物", "match": ["無い言葉"]}]
+        return {
+            "candidates": [
+                _candidate(found, things=things),
+                _candidate(found[:3], title="物が残らない候補", things=empty),
+            ]
+        }
+
+    fake = _use(monkeypatch, _Fake(answer))
+    _run_all(project)
+    (prompt,) = fake.prompts
+    assert f"# 目次で使われている話題（2 件、使われた数の多い順）\n\n- {_TERM}（2）\n- 値上げ（1）\n" in prompt
+    (candidate,) = _document(project)["candidates"]
+    assert candidate["things"] == [{"name": "抽象の名前", "match": ["値上げ"]}, {"name": _TERM, "match": []}]
+    assert [d["reason"] for d in _named(project, "track_candidate_dropped")] == ["no_topics"]
+    (topics,) = _named(project, "track_topics")
+    assert (topics["rows"], topics["topics"], topics["max_topics"]) == (2, 2, rules.MAX_TOPICS)
+    assert "track_topics" in doctor._VOCABULARY
+
+
+def test_topics_are_capped_and_ordered_by_use():
+    rows = [("甲", "乙"), ("乙", "ｂ"), ("Ｂ", "乙", "乙")] + [(f"語{n}",) for n in range(rules.MAX_TOPICS + 5)]
+    counts = rules.topic_counts(rows)
+    assert counts[:2] == [("乙", 3), ("ｂ", 2)] and len(counts) == rules.MAX_TOPICS
+
+
+def test_an_unreadable_index_fails_the_child_without_calling_the_llm(project, monkeypatch, children, tmp_path):
+    _seed(project)
+    outside = tmp_path / "outside.md"
+    outside.write_text("", encoding="utf-8")
+    index = project / ".doggies/index/minutes/ALL_INDEX.md"
+    index.parent.mkdir(parents=True)
+    index.symlink_to(outside)
+    fake = _use(monkeypatch, _Fake(_contract_answer))
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
+        track.run_on_host(project, log, "claude")
+    assert fake.prompts == []
+    assert "index_unreadable" in [e["reason"] for e in _named(project, "track_failed")]

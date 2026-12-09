@@ -72,7 +72,7 @@ def test_drop_reviews_removes_every_review_naming_the_definition():
 
 
 def test_validate_reads_files_with_and_without_reviews():
-    old = {"format": 1, "read": None, "candidates": [], "declined": []}
+    old = {"format": track.FORMAT, "read": None, "candidates": [], "declined": []}
     assert track.validate(old) == old | {"reviews": [], "reviews_declined": []}
     with_reviews = old | {"reviews": [{"id": "r" + "0" * 12, "usecases": [{"name": "a", "sha256": "s"}]}]}
     assert track.validate(with_reviews)["reviews"] == with_reviews["reviews"]
@@ -94,3 +94,24 @@ def test_candidate_operations_keep_reviews():
     assert track.replace_candidates(document, [], {"newest_at": None})["reviews"] == [review]
     assert track.decline(document, candidate["id"], "x")[0]["reviews"] == [review]
     assert track.adopt(document, candidate["id"])[0]["reviews"] == [review]
+
+
+def test_ac15_previous_format_drops_candidates_and_marks_but_keeps_declined_and_reviews():
+    """前の版（候補が terms を持つ、Issue #93 の前）は、候補と分析済みの印を捨てて読む。"""
+    declined = [{"id": "t" + "1" * 12, "title": "t", "request": "r", "conversations": [{"kind": "k", "key": "a"}]}]
+    reviews = [{"id": "r" + "0" * 12, "kind": "no_hits", "usecases": [{"name": "a", "sha256": "s"}]}]
+    old = {
+        "format": 1,
+        "read": {"newest_at": "2026-12-01T00:00:00", "request_files": "x"},
+        "checked_request_files": "y",
+        "candidates": [{"id": "t" + "2" * 12, "title": "t", "request": "r", "terms": ["契約"]}],
+        "declined": declined,
+        "reviews": reviews,
+        "reviews_declined": [],
+    }
+    document = track.validate(old)
+    assert document["format"] == track.FORMAT == 2
+    assert document["read"] is None and document["candidates"] == [] and "checked_request_files" not in document
+    assert document["declined"] == declined and document["reviews"] == reviews
+    with pytest.raises(ValueError, match="invalid_shape"):
+        track.validate({**old, "format": 99})
