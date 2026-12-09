@@ -206,7 +206,7 @@ release:
 # Git hooks: scripts/pre-{commit,push}.sh を呼ぶ転送スクリプトを hook の置き場に書く（#3046）。
 # symlink にしない理由と、利用者の hook を上書きしない規則は scripts/install-hooks.sh が正本。
 # - pre-commit: ruff check --fix + ruff format（CI lint と同じ）
-# - pre-push:   make lint（型検査含む）。全量テストは CI で実行
+# - pre-push:   push する範囲の秘密情報・顧客名の検査（gitleaks、#110）+ make lint（型検査含む）。全量テストは CI で実行
 install-hooks:
 	chmod +x scripts/pre-commit.sh scripts/pre-push.sh
 	sh scripts/install-hooks.sh

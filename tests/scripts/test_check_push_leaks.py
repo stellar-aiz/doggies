@@ -1,0 +1,313 @@
+"""``scripts/check_push_leaks.py`` の契約（#110）。
+
+前半は純粋な関数、中ほどは偽の ``gitleaks`` で ``main`` の分岐を押さえる（常に走る）。後半は
+本物の gitleaks を入れた hook で、一時 repo から bare のリモートへ実際に ``git push`` し、
+止まる・通るを確かめる。
+
+偽の鍵はソースに書かず実行時に組み立てる。書くと、このリポジトリ自身の push の検査と
+GitHub の push protection がこのファイルに反応する。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import secrets
+import shutil
+import string
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = REPO_ROOT / "scripts" / "check_push_leaks.py"
+ZERO = "0" * 40
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+TERM = "ZZTESTCLIENT"
+RULES_TOML = f"""
+[extend]
+useDefault = true
+
+[[rules]]
+id = "test-client-name"
+description = "試験用の架空の顧客名"
+regex = '''{TERM}'''
+keywords = ["{TERM.lower()}"]
+"""
+
+_spec = importlib.util.spec_from_file_location("check_push_leaks", SCRIPT)
+assert _spec and _spec.loader
+cpl = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = cpl  # dataclass が自分のモジュールを sys.modules から引く
+_spec.loader.exec_module(cpl)
+
+
+def _skip_without_posix_git() -> None:
+    if sys.platform == "win32" or shutil.which("git") is None:
+        pytest.skip("POSIX の git が要る（Windows 実機の確認は別 Issue）")
+
+
+# --- 範囲の組み立て -----------------------------------------------------------------
+
+
+def test_log_opts_excludes_everything_on_any_remote() -> None:
+    stdin = f"refs/heads/x {A} refs/heads/x {C}\nrefs/heads/y {B} refs/heads/y {ZERO}\n"
+    assert cpl.push_log_opts(stdin, commit_exists=lambda _s: True) == f"{A} {B} --not {C} --remotes"
+
+
+def test_log_opts_skips_unknown_remote_tip() -> None:
+    stdin = f"refs/heads/x {A} refs/heads/x {C}\n"
+    assert cpl.push_log_opts(stdin, commit_exists=lambda _s: False) == f"{A} --not --remotes"
+
+
+def test_log_opts_branch_deletion_needs_no_scan() -> None:
+    stdin = f"(delete) {ZERO} refs/heads/x {C}\n"
+    assert cpl.push_log_opts(stdin, commit_exists=lambda _s: True) is None
+
+
+# --- 追加ルールの解決と表示 -----------------------------------------------------------
+
+
+def test_rules_unset_means_defaults_only() -> None:
+    assert cpl.resolve_rules(None) is None
+
+
+def test_rules_missing_file_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(cpl.LeakCheckError, match="読めません"):
+        cpl.resolve_rules(str(tmp_path / "nope.toml"))
+
+
+def test_rules_without_use_default_is_an_error(tmp_path: Path) -> None:
+    rules = tmp_path / "rules.toml"
+    rules.write_text(RULES_TOML.replace("useDefault = true", "useDefault = false"))
+    with pytest.raises(cpl.LeakCheckError, match="useDefault"):
+        cpl.resolve_rules(str(rules))
+
+
+def test_format_findings_shows_location_not_value() -> None:
+    text = cpl.format_findings([cpl.Finding("abc1234567", "a.txt", 3, "rule-x", "fp:1")])
+    assert "abc1234567 a.txt:3" in text and "rule-x" in text and "fp:1" in text
+
+
+# --- 偽の gitleaks で main を通す ------------------------------------------------------
+
+FAKE_GITLEAKS = """#!{python}
+import json, os, sys
+argv = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps(argv) + "\\n")
+mode = os.environ.get("FAKE_MODE", "clean")
+report = argv[argv.index("--report-path") + 1]
+if mode == "crash":
+    sys.stderr.write("boom\\n"); sys.exit(2)
+if mode == "garbage":
+    open(report, "w").write("not json"); sys.exit(1)
+if mode == "found":
+    open(report, "w").write(json.dumps([{{
+        "Commit": "abcdef1234567890", "File": "a.txt", "StartLine": 2,
+        "RuleID": "rule-x", "Fingerprint": "abcdef:a.txt:rule-x:2",
+        "Secret": "REDACTED", "Match": "REDACTED"}}]))
+    sys.exit(1)
+open(report, "w").write("[]")
+"""
+
+
+def _git_env() -> dict[str, str]:
+    # GIT_* は tests/conftest.py の isolate_git_env が剥がしてある。利用者の global config を拾わせない。
+    env = dict(os.environ)
+    env.update(
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_AUTHOR_NAME="t",
+        GIT_AUTHOR_EMAIL="t@example.invalid",
+        GIT_COMMITTER_NAME="t",
+        GIT_COMMITTER_EMAIL="t@example.invalid",
+    )
+    return env
+
+
+def _run(args: list[str], cwd: Path, env: dict[str, str], stdin: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, cwd=cwd, env=env, input=stdin, capture_output=True, text=True, check=False)
+
+
+def _commit(work: Path, env: dict[str, str], name: str, text: str) -> str:
+    (work / name).write_text(text)
+    assert _run(["git", "add", name], work, env).returncode == 0
+    assert _run(["git", "commit", "-q", "-m", f"edit {name}"], work, env).returncode == 0
+    return _run(["git", "rev-parse", "HEAD"], work, env).stdout.strip()
+
+
+@pytest.fixture
+def fake(tmp_path: Path) -> tuple[Path, dict[str, str], Path, str]:
+    _skip_without_posix_git()
+    env = _git_env()
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    gl = bindir / "gitleaks"
+    gl.write_text(FAKE_GITLEAKS.format(python=sys.executable))
+    gl.chmod(0o755)
+    log = tmp_path / "gitleaks.log"
+    env["PATH"] = f"{bindir}{os.pathsep}/usr/bin{os.pathsep}/bin"
+    env["FAKE_LOG"] = str(log)
+    work = tmp_path / "repo"
+    assert _run(["git", "init", "-q", "-b", "main", str(work)], tmp_path, env).returncode == 0
+    sha = _commit(work, env, "a.txt", "hello\n")
+    return work, env, log, f"refs/heads/main {sha} refs/heads/main {ZERO}\n"
+
+
+def _check(work: Path, env: dict[str, str], stdin: str) -> subprocess.CompletedProcess[str]:
+    return _run([sys.executable, str(SCRIPT), "origin", "url"], work, env, stdin)
+
+
+def test_main_clean_passes_and_warns_without_rules(fake) -> None:
+    work, env, log, stdin = fake
+    proc = _check(work, env, stdin)
+    assert proc.returncode == 0, proc.stderr
+    assert "顧客名は検査していません" in proc.stderr
+    calls = log.read_text().splitlines()
+    assert len(calls) == 1
+    argv = json.loads(calls[0])
+    assert argv[:3] == ["git", "--log-opts", f"{stdin.split()[1]} --not --remotes"]
+    assert "--redact" in argv and "--config" not in argv
+
+
+def test_main_passes_rules_when_configured(fake, tmp_path: Path) -> None:
+    work, env, log, stdin = fake
+    rules = tmp_path / "rules.toml"
+    rules.write_text(RULES_TOML)
+    _run(["git", "config", "doggies.leakRules", str(rules)], work, env)
+    proc = _check(work, env, stdin)
+    assert proc.returncode == 0, proc.stderr
+    assert "顧客名は検査していません" not in proc.stderr
+    argv = json.loads(log.read_text().splitlines()[0])
+    assert argv[argv.index("--config") + 1] == str(rules)
+
+
+def test_main_unusable_rules_blocks(fake, tmp_path: Path) -> None:
+    work, env, log, stdin = fake
+    _run(["git", "config", "doggies.leakRules", str(tmp_path / "gone.toml")], work, env)
+    proc = _check(work, env, stdin)
+    assert proc.returncode == 1
+    assert "検査できなかったため push を止めました" in proc.stderr
+    assert not log.exists()
+
+
+def test_main_finding_blocks_with_location(fake) -> None:
+    work, env, _log, stdin = fake
+    env["FAKE_MODE"] = "found"
+    proc = _check(work, env, stdin)
+    assert proc.returncode == 1
+    assert "a.txt:2" in proc.stderr and "rule-x" in proc.stderr
+    assert "abcdef:a.txt:rule-x:2" in proc.stderr
+
+
+@pytest.mark.parametrize("mode", ["crash", "garbage"])
+def test_main_gitleaks_failure_blocks(fake, mode: str) -> None:
+    work, env, _log, stdin = fake
+    env["FAKE_MODE"] = mode
+    proc = _check(work, env, stdin)
+    assert proc.returncode == 1
+    assert "検査できなかったため push を止めました" in proc.stderr
+
+
+def test_main_without_gitleaks_blocks_with_hint(fake) -> None:
+    work, env, _log, stdin = fake
+    env["PATH"] = f"/usr/bin{os.pathsep}/bin"
+    if shutil.which("gitleaks", path=env["PATH"]):
+        pytest.skip("gitleaks がシステムの PATH にあるため、無い状態を作れない")
+    proc = _check(work, env, stdin)
+    assert proc.returncode == 1
+    assert "brew install gitleaks" in proc.stderr
+
+
+# --- 本物の gitleaks で実際に push する -----------------------------------------------
+
+REAL_GITLEAKS = shutil.which("gitleaks")
+
+
+def _fake_token() -> str:
+    alphabet = string.ascii_letters + string.digits
+    return "ghp" + "_" + "".join(secrets.choice(alphabet) for _ in range(36))
+
+
+@pytest.fixture
+def pushrepo(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    _skip_without_posix_git()
+    if REAL_GITLEAKS is None:
+        # stellar:debt(test) CI に gitleaks が無く、本物での push の試験は手元でしか走らない。
+        # upgrade: CI に gitleaks を入れる
+        pytest.skip("gitleaks が PATH に無い")
+    env = _git_env()
+    env["PATH"] = f"{Path(REAL_GITLEAKS).parent}{os.pathsep}/usr/bin{os.pathsep}/bin"
+    remote = tmp_path / "remote.git"
+    work = tmp_path / "repo"
+    assert _run(["git", "init", "-q", "--bare", str(remote)], tmp_path, env).returncode == 0
+    assert _run(["git", "init", "-q", "-b", "main", str(work)], tmp_path, env).returncode == 0
+    assert _run(["git", "remote", "add", "origin", str(remote)], work, env).returncode == 0
+    hook = work / ".git" / "hooks" / "pre-push"
+    hook.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{SCRIPT}" "$@"\n')
+    hook.chmod(0o755)
+    rules = tmp_path / "rules.toml"
+    rules.write_text(RULES_TOML)
+    assert _run(["git", "config", "doggies.leakRules", str(rules)], work, env).returncode == 0
+    _commit(work, env, "readme.txt", "start\n")
+    assert _push(work, env, "--no-verify", "main").returncode == 0
+    return work, env
+
+
+def _push(work: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+    return _run(["git", "push", "origin", *args], work, env)
+
+
+def test_push_with_client_name_is_blocked_without_showing_it(pushrepo) -> None:
+    work, env = pushrepo
+    _commit(work, env, "notes.md", f"meeting with {TERM} tomorrow\n")
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "notes.md:1" in proc.stderr and "test-client-name" in proc.stderr
+    assert TERM not in proc.stderr
+
+
+def test_push_that_only_removes_client_name_passes(pushrepo) -> None:
+    work, env = pushrepo
+    _commit(work, env, "notes.md", f"{TERM}\n")
+    assert _push(work, env, "--no-verify", "main").returncode == 0
+    (work / "notes.md").write_text("cleaned\n")
+    _run(["git", "commit", "-q", "-am", "remove"], work, env)
+    proc = _push(work, env, "main")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_push_checks_only_commits_not_on_remote(pushrepo) -> None:
+    work, env = pushrepo
+    _commit(work, env, "old.md", f"{TERM}\n")
+    assert _push(work, env, "--no-verify", "main").returncode == 0
+    _commit(work, env, "new.md", "unrelated\n")
+    proc = _push(work, env, "main")
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_new_branch_and_deletion(pushrepo) -> None:
+    work, env = pushrepo
+    _run(["git", "checkout", "-q", "-b", "topic"], work, env)
+    _commit(work, env, "topic.md", "fine\n")
+    proc = _push(work, env, "topic")
+    assert proc.returncode == 0, proc.stderr
+    assert "問題は見つかりませんでした" in proc.stderr
+    proc = _push(work, env, "--delete", "topic")
+    assert proc.returncode == 0, proc.stderr
+    assert "check_push_leaks" not in proc.stderr
+
+
+def test_push_with_secret_is_blocked_by_default_rules(pushrepo) -> None:
+    work, env = pushrepo
+    _run(["git", "config", "--unset", "doggies.leakRules"], work, env)
+    token = _fake_token()
+    _commit(work, env, "config.txt", f"token = {token}\n")
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "config.txt:1" in proc.stderr
+    assert token not in proc.stderr

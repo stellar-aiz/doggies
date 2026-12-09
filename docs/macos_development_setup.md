@@ -92,7 +92,7 @@ uv run pytest tests/
 uv run pytest tests/services/test_husky_office.py -n0 -s
 ```
 
-push 時には `scripts/pre-push.sh` が `make lint` を回す。全体スイート（coverage 閾値 60%）は CI で実行する。手元で先に確かめたいときは `make lint` を直接叩く。
+push 時には `scripts/pre-push.sh` が、push する範囲の秘密情報と顧客名の検査（gitleaks。入れ方と顧客名のルールの指し方は [CONTRIBUTING.md](../CONTRIBUTING.md) の「push の前の検査」）と `make lint` を回す。全体スイート（coverage 閾値 60%）は CI で実行する。手元で先に確かめたいときは `make lint` を直接叩く。
 
 ## 9. 任意: desktop アプリ
 
