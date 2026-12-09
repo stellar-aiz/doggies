@@ -27,7 +27,7 @@ def folder_entries(found: Scan) -> list[paging.FolderEntry]:
         if folder.problem:
             continue
         values = folder.tag.values if folder.tag is not None and not folder.tag.problem else {}
-        unread = values.get("unread", 0)  # format 1 のタグには無い（#3502）
+        unread = values.get("unread", 0)  # 手で消された項目は 0 と読む
         entries.append(
             paging.FolderEntry(folder.path, len(folder.files), values.get("summary"), values.get("topic"), unread)
         )

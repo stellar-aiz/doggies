@@ -363,6 +363,23 @@ def test_minutes_bury_and_data_events_show_paths_from_the_project(tmp_path):
     assert next(e for e in events if e["event"] == "data_tag_gone")["files"] == ["2_Data/旧/売上.xlsx"]  # .. は写さない
 
 
+def test_runs_before_issue78_with_old_per_file_tags_are_still_read(tmp_path):
+    """#78 AC-8: 以前のファイルごとのタグを使った版のログ（source が legacy・rows_reused・reused）も読める。"""
+    run = _run(
+        tmp_path,
+        "patrol",
+        events=[
+            ("data_tag_reused", {"file": "A社/売上.xlsx", "source": "legacy"}),
+            ("data_folder_tagged", {"folder": "A社/", "outcome": "written", "listing": "lines", "rows_reused": 2}),
+            ("data_tag_settled", {"budget": None, "halted": None, "written": 1, "reused": 2}),
+        ],
+    )
+    events = doctor.inspect_run(tmp_path, run)["events"]
+    assert {"event": "data_tag_reused", "source": "legacy", "file": "2_Data/A社/売上.xlsx"} in events
+    assert next(e for e in events if e["event"] == "data_folder_tagged")["rows_reused"] == 2
+    assert next(e for e in events if e["event"] == "data_tag_settled")["reused"] == 2
+
+
 def test_stopped_patrol_is_interrupted_with_target_and_last_event(tmp_path):
     """#3257 AC-9: プロセスごと止めた patrol は、途中で止められたと分かり、何の実行かも読める。"""
     started = {"target": "work", "role": "child", "mode": "apply", "limit": 20, "backend": "claude", "bury_run": None}

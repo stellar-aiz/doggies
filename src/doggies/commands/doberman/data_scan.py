@@ -30,17 +30,16 @@ from hashlib import sha256
 from pathlib import Path
 
 from doggies.commands.doberman import excerpt, records, tagging
-from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
+from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.domain.doberman import data_tag, project_fields
 from doggies.domain.doberman import maintenance as rules
-from doggies.domain.doberman.data_tag import TAG_NAME, Meta, Tag
+from doggies.domain.doberman.data_tag import TAG_NAME, Tag
 from doggies.domain.doberman.definition import Field
 from doggies.paths import is_link
 from doggies.services.runlog import RunLog
 
 DATA_RELDIR = Path("2_Data")
 DOBERMAN_RELDIR = Path(".doggies") / "doberman"
-LEGACY_RELDIR = DOBERMAN_RELDIR / "data-tags"
 CACHE_NAME = "data-hashes.json"
 MAX_EXAMINE_FILES = 500  # 1 回の実行で中身を読むファイルの数
 MAX_EXAMINE_BYTES = 2 * 1024**3  # 1 回の実行で中身を読む合計バイト数
@@ -114,8 +113,6 @@ class Folder:
         if self.problem:
             return "unsupported"
         tag = self.tag if self.tag is not None and not self.tag.problem else None
-        if tag is not None and tag.bare:  # 根拠の列が無い版・行（#3502）
-            return "incomplete"
         if tag is not None and data_tag.squeezed(tag, [file.name for file in self.files]):  # 名前を詰めた行（#3534）
             return "incomplete"
         if tag is not None and self.listing == "grouped" and not tag.values.get("groups"):  # 束を決める前（#3503）
@@ -279,29 +276,6 @@ def _read_tag(directory: Path) -> Tag | None:
     return data_tag.read_tag(data)
 
 
-def read_legacy(project: Path, digests: set[str]) -> dict[str, Meta]:
-    """以前のメタデータ（内容の sha256 → 読めたもの）。無い・読めないものは載せない（材料に使うだけ）。"""
-    found: dict[str, Meta] = {}
-    if not digests or not (project / LEGACY_RELDIR).is_dir():
-        return found
-    try:
-        with pinned_directory(project, LEGACY_RELDIR) as (directory, dir_fd):
-            present = set(os.listdir(directory))
-            for digest in sorted(digests):
-                if f"{digest}.md" not in present:
-                    continue
-                try:
-                    with os.fdopen(records._open_file(directory, dir_fd, f"{digest}.md", os.O_RDONLY), "rb") as s:
-                        meta = data_tag.read_meta(s.read(), digest)
-                except (OSError, records.JournalError):
-                    continue
-                if meta.problem is None:
-                    found[digest] = meta
-    except (OSError, SessionLockError, records.JournalError):
-        return {}
-    return found
-
-
 def _ordered(folders: list[Folder]) -> list[Folder]:
     return sorted(sorted(folders, key=lambda f: f.path), key=lambda f: data_tag.name_date(f.path), reverse=True)
 
@@ -354,11 +328,11 @@ def counts(found: Scan) -> dict:
 
 
 def basis_counts(found: Scan) -> dict[str, int]:
-    """全 ``TAG.md`` の概要の根拠ごとの件数（``basis_<根拠の名前>``、#3502）。format 1 のタグは数えない。"""
+    """全 ``TAG.md`` の概要の根拠ごとの件数（``basis_<根拠の名前>``、#3502）。"""
     totals = dict.fromkeys(data_tag.BASIS, 0)
     for folder in found.folders:
         tag = folder.tag
-        if folder.problem or tag is None or tag.problem or tag.values["format"] != data_tag.FORMAT:
+        if folder.problem or tag is None or tag.problem:
             continue
         for key, count in tag.values["basis"].items():
             totals[key] += count

@@ -96,9 +96,9 @@ VOCABULARY["data_tag_budget_reached"] = (
     (),
     False,
 )
-# ファイル 1 件の呼び出し（種類・概要、直置きなら短い名前）。以前のメタデータ（.doggies/doberman/data-tags/）から行を
-# 作ったファイルは data_tag_reused（source が legacy）で、LLM に聞いていない。
-# 抜粋（#3502）: purpose が ask は LLM に渡す資料、basis は以前の値（format 1 の TAG.md の行・以前のメタデータ）に
+# ファイル 1 件の呼び出し（種類・概要、直置きなら短い名前）。data_tag_reused の source が legacy は #78 より前の版
+# だけで、以前のファイルごとのタグ（.doggies/doberman/data-tags/）から行を作り、LLM に聞いていない（今は読まない）。
+# 抜粋（#3502）: purpose が ask は LLM に渡す資料、basis はこの実行で知った根拠の無い値（bury が判断に使った値）に
 # 概要の根拠を足すためだけ（LLM は呼ばない。読む量の上限に数える）。basis は概要の根拠の名前（read・partial は抜粋を
 # 途中で切った・name_only は中身を読めず名前と大きさだけ・unopened は開けなかった）。outcome の no_text_layer は、
 # 読んだページの文字（text_chars、空白を除く）が 1 ページ平均 50 字未満の PDF（スキャンした画像など）。
@@ -167,11 +167,17 @@ VOCABULARY["data_tag_reused"] = (("source",), (), ("file",), False)
 VOCABULARY["data_tag_failed"] = (("reason", "detail"), (*TAG_FAILED_NUMBERS, "input_bytes"), ("file",), True)
 # フォルダの呼び出し（概要・話題と案件の項目。ファイルは読まず TAG.md の本文の行だけを資料にする）と TAG.md の書き込み。
 # 件数が多い・本文が大きすぎるフォルダは種類ごとのまとめ（data_tag_grouped の reason が count・too_large）。
-# 読めない TAG.md は .doggies/doberman/data-tag-backups/ へ退避して作り直す（data_tag_backed_up）。
+# 読めない TAG.md は、走査のときのバイト列を .doggies/doberman/data-tag-backups/ へ退避して作り直す
+# （data_tag_backed_up。#78 より前の版は退避のときに読み直していた）。format 1 の TAG.md は reason が unknown_format、
+# 印のある行に根拠の列が無いものは invalid_field（#78 より前の版は読めるタグとして行の種類・概要を引き継いでいた）。
+# 開けなかった TAG.md（tag_unreadable）は退避できないので作り直さない（data_folder_tag_failed の reason が
+# backup_failed、detail が tag_unreadable）。書く直前に今の TAG.md が走査のときと違えば data_tag_changed
+# （tag_changed）。
 # unread はフォルダの読めていない件数（件数から read・partial を引いたもの。開けなかったファイルも TAG.md の行に
 # 載り、LLM が答えられず行の無いファイルも数える、#3502）。
-# format 1 の TAG.md（根拠の列が無い版）と、名前の空白を詰めて書いた行・例（#3534）は作り直しの対象（incomplete）で、
-# 行の種類・概要は引き継ぐ（詰めた行は名前の列だけを直し、LLM は呼ばない。rows_kept に数える）。
+# 名前の空白を詰めて書いた行・例（#3534）は作り直しの対象（incomplete）で、行の種類・概要は引き継ぐ（詰めた行は
+# 名前の列だけを直し、LLM は呼ばない。rows_kept に数える）。rows_reused は #78 より前の版のログだけに出る
+# （以前のファイルごとのタグから作った行の数）。
 VOCABULARY["data_folder_tag_started"] = ((), ("input_bytes", "definition_bytes"), ("folder",), False)
 VOCABULARY["data_folder_tag_failed"] = (("reason", "detail"), TAG_FAILED_NUMBERS, ("folder",), True)
 VOCABULARY["data_llm_deferred"] = (("kind", "reason"), (), ("file",), False)
@@ -211,7 +217,8 @@ VOCABULARY["data_bundle_tag_failed"] = (
 )
 VOCABULARY["data_tag_backed_up"] = (("reason",), (), ("folder", "file"), False)
 VOCABULARY["data_tag_changed"] = (("reason",), (), ("file",), False)
-# basis_* は整備後の全 TAG.md の概要の根拠ごとの件数（format 1 のタグは数えない、#3502）。images_sent は画像を載せて
+# basis_* は整備後の全 TAG.md の概要の根拠ごとの件数（#3502）。reused は #78 より前の版のログだけに出る（以前の
+# ファイルごとのタグから作った行の数）。images_sent は画像を載せて
 # 答えを得た件数、images_dropped は画像を作ったが載せられず名前だけで聞いた件数（image_unsupported・image_rejected）、
 # images_retried は画像を渡す前に名前だけで書いた行（理由が no_text_layer の PDF・unsupported_format の画像）を
 # 1 回だけ聞き直した件数（#3560。そのフォルダは整備の要るものに数える）。

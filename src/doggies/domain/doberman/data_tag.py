@@ -32,15 +32,13 @@ frontmatter はフォルダの説明で、機械が読む。
 概要の根拠（``BASIS``、#3502）は抜粋の結果から機械が決め、LLM には書かせない。``read``（本文を読んだ）・``partial``
 （抜粋を途中で切った）・``name_only``（中身を読めず名前と大きさだけ。まとめのフォルダは全部）・``unopened``（開けな
 かった。印の無い行になる）。読めていない件数は、件数から ``read`` と ``partial`` を引いたもの（LLM が答えられず、まだ
-行の無いファイルも読めていないと数える）。format 1 の ``TAG.md`` は根拠の
-列が無い版で、読めるが作り直す対象になる。
+行の無いファイルも読めていないと数える）。印のある行は必ず根拠の列を持つ。持たない行がある ``TAG.md`` と、
+``format`` が ``FORMAT`` でない ``TAG.md`` は読めない（退避して作り直す、#78）。
 
 「最新」は、同じ話題のフォルダのうち、名前の日付（いちばん近い ``YYYYMMDD``）、相対パスの順に最も大きいもの
 （``latest_of``）。
 
-以前のファイル単位のメタデータ（``.doggies/doberman/data-tags/<内容の sha256>.md``、#3212）は、行を作る材料と
-して読むだけ（``read_meta``・``kept_fields``）。判断基準は stage ``core/dogs/doberman/tag-data.md`` と
-``tag-data-folder.md``。
+判断基準は stage ``core/dogs/doberman/tag-data.md`` と ``tag-data-folder.md``。
 """
 
 from __future__ import annotations
@@ -61,10 +59,6 @@ from doggies.domain.doberman.definition import Definition, Field, breaks_line
 from doggies.domain.doberman.project_fields import KEY as PROJECT_FIELDS_KEY
 
 FORMAT = 2
-#: 読める ``TAG.md`` の版（1 は根拠の列が無い版。作り直す、#3502）。
-TAG_FORMATS = (1, FORMAT)
-#: 以前のファイル単位のメタデータの版。
-LEGACY_FORMAT = 1
 TAG_NAME = "TAG.md"
 #: 短い名前（直置きのファイルを移すフォルダの名前の後半）の上限の字数（AC-1 の実測で決める）。
 MAX_NAME_CHARS = 20
@@ -127,6 +121,8 @@ MAX_TOPIC_CHARS = 40
 MAX_TOPICS = 200  # LLM に渡す既存の話題の数
 MAX_INPUT_BYTES = 32_000
 MARK_CHARS = 16
+#: 印のある 1 件 1 行の列の数（名前・種類・概要・根拠・印）。
+ROW_COLUMNS = 5
 #: まとめの行に載せる名前の例の数、フォルダの呼び出しに渡す名前の数。
 EXAMPLES = 3
 MAX_FOLDER_NAMES = 100
@@ -243,7 +239,7 @@ def _frontmatter(text: str) -> tuple[object, str, str | None]:
 class Tag:
     """読んだ ``TAG.md``。``problem`` があれば読めなかった。``rows`` は ``(名前, 印)`` → 行の文字列。
 
-    ``bare`` は根拠の列が無い版（format 1）か、根拠の無い行があるか（作り直す、#3502）。``names`` は書かれた名前
+    ``raw`` は読んだバイト列（読めなかったときも。退避と、書く直前の照合に使う、#78）。``names`` は書かれた名前
     （1 件 1 行は各行の先頭の列、まとめは例を「、」で分けたもの。``squeezed`` が読む、#3534）。
     """
 
@@ -251,7 +247,6 @@ class Tag:
     values: dict
     rows: dict[tuple[str, str], str]
     raw: bytes = b""
-    bare: bool = False
     bundles: dict[str, str] = field(default_factory=dict)  # 束の印 → 行（grouped のとき、#3503）
     names: tuple[str, ...] = ()
 
@@ -295,31 +290,36 @@ class Tag:
 
 
 def read_tag(data: bytes) -> Tag:
-    """``TAG.md`` を読む。書式・型が合わなければ ``problem`` に理由の名前を入れる。"""
+    """``TAG.md`` を読む。書式・型が合わなければ ``problem`` に理由の名前を入れる（``raw`` は読んだバイト列のまま）。
+
+    ``format`` が ``FORMAT`` でないもの（根拠の列が無い format 1 を含む）は ``unknown_format``、印のある行に根拠の
+    列が無いものは ``invalid_field``（どちらも退避して作り直す、#78）。
+    """
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        return Tag("not_utf8", {}, {})
+        return Tag("not_utf8", {}, {}, data)
     values, body, problem = _frontmatter(text)
     if problem:
-        return Tag(problem, {}, {})
+        return Tag(problem, {}, {}, data)
     if not isinstance(values, dict):
-        return Tag("not_mapping", {}, {})
-    if values.get("format") not in TAG_FORMATS:
-        return Tag("unknown_format", {}, {})
+        return Tag("not_mapping", {}, {}, data)
+    if values.get("format") != FORMAT:
+        return Tag("unknown_format", {}, {}, data)
     if any(values.get(key) is not None and not isinstance(values[key], str) for key in EDITABLE):
-        return Tag("invalid_field", {}, {})
+        return Tag("invalid_field", {}, {}, data)
     digests = values.get("tag_digests", {})
     if not isinstance(digests, dict) or not all(isinstance(item, str) for item in digests.values()):
-        return Tag("invalid_field", {}, {})
+        return Tag("invalid_field", {}, {}, data)
     listed = values.get("listing") in LISTINGS and isinstance(values.get("contents"), str)
-    if not listed or (values["format"] == FORMAT and not _counts(values.get("basis"))):
-        return Tag("invalid_field", {}, {})
+    if not listed or not _counts(values.get("basis")):
+        return Tag("invalid_field", {}, {}, data)
     if values.get("groups") is not None and not isinstance(values["groups"], str):
-        return Tag("invalid_field", {}, {})
+        return Tag("invalid_field", {}, {}, data)
     rows, bundles, names = _body_rows(body, values["listing"] == "grouped")
-    bare = values["format"] != FORMAT or any(row_basis(line) is None for line in rows.values())
-    return Tag(None, values, rows, data, bare, bundles, names)
+    if any(row_basis(line) is None for line in rows.values()):
+        return Tag("invalid_field", {}, {}, data)
+    return Tag(None, values, rows, data, bundles, names)
 
 
 def _body_rows(body: str, grouped: bool) -> tuple[dict[tuple[str, str], str], dict[str, str], tuple[str, ...]]:
@@ -383,8 +383,11 @@ class Row:
 
 
 def row_basis(line: str) -> str | None:
-    """印のある行の概要の根拠の名前。根拠の列が無い（format 1 の）行は ``None``。"""
-    if (match := _ROW_BASIS.fullmatch(line)) is None:
+    """印のある行の概要の根拠の名前。根拠の列が無い行（名前・種類・概要・印の 4 列）は ``None``。
+
+    列の数も見る。4 列の行の概要が根拠の言葉と同じでも、根拠の列とは読まない（#78）。
+    """
+    if len(line.split(" | ")) < ROW_COLUMNS or (match := _ROW_BASIS.fullmatch(line)) is None:
         return None
     return next(name for name, label in BASIS.items() if label == match[1])
 
@@ -394,14 +397,6 @@ def row_reason(line: str) -> str | None:
     if (match := _ROW_WHY.fullmatch(line)) is None:
         return None
     return next((name for name, text in UNREAD_REASONS.items() if cell(text) == match[1]), None)
-
-
-def row_values(line: str) -> tuple[str | None, str | None]:
-    """根拠の列が無い（format 1 の）行の ``(種類, 概要)``。列は ``cell`` が ``|`` を全角にしているので分けられる。"""
-    parts = line.removeprefix("- ").split(" | ")
-    if len(parts) < 4:
-        return None, None
-    return (parts[1] if parts[1] != UNKNOWN else None), (parts[2] or None)
 
 
 def row_key(name: str, digest: str) -> tuple[str, str]:
@@ -619,58 +614,6 @@ def bundle_relined(bundle: Bundle, line: str) -> str:
 def groups_mark(found: list[Bundle], rest: list[str]) -> str:
     """束と拡張子の行の顔ぶれの印（束の規則と鍵、残りの拡張子）。件数は入れない。"""
     return contents_mark([(b.rule, b.key) for b in found] + [("", kind) for kind in {_kind(name) for name in rest}])
-
-
-# ---------------------------------------------------------------------------
-# 以前のファイル単位のメタデータ（材料として読むだけ、#3212）
-# ---------------------------------------------------------------------------
-
-#: 以前のメタデータで利用者が直してよかった項目。
-LEGACY_EDITABLE: tuple[str, ...] = ("kind", "summary", "topic", "received_from")
-
-
-@dataclass(frozen=True)
-class Meta:
-    """読んだ以前のメタデータ。``problem`` があれば読めなかった。"""
-
-    problem: str | None
-    values: dict
-
-
-def read_meta(data: bytes, digest: str) -> Meta:
-    """以前のメタデータを読む。書式・型が合わなければ ``problem`` に理由の名前を入れる。"""
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return Meta("not_utf8", {})
-    values, _, problem = _frontmatter(text)
-    if problem:
-        return Meta(problem, {})
-    if not isinstance(values, dict):
-        return Meta("not_mapping", {})
-    if values.get("format") != LEGACY_FORMAT or values.get("sha256") != digest:
-        return Meta("unknown_format", {})
-    if any(values.get(key) is not None and not isinstance(values[key], str) for key in LEGACY_EDITABLE):
-        return Meta("invalid_field", {})
-    if not isinstance(values.get("first_seen"), str):
-        return Meta("invalid_field", {})
-    edited, digests = values.get("user_edited", []), values.get("tag_digests", {})
-    if not isinstance(edited, list) or not isinstance(digests, dict):
-        return Meta("invalid_field", {})
-    return Meta(None, values)
-
-
-def kept_fields(meta: Meta | None) -> list[str]:
-    """以前のメタデータで利用者が直した項目（``LEGACY_EDITABLE`` の順）。"""
-    if meta is None or meta.problem:
-        return []
-    edited = set(meta.values.get("user_edited", []))
-    digests = meta.values.get("tag_digests", {})
-    return [
-        key
-        for key in LEGACY_EDITABLE
-        if key in edited or (key in meta.values and digests.get(key) != value_digest(meta.values[key]))
-    ]
 
 
 # ---------------------------------------------------------------------------

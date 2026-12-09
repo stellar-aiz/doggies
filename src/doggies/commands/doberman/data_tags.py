@@ -4,13 +4,13 @@ tag はドッグタグ（迷子札）。``2_Data/`` の、ファイルを直接�
 ``domain/doberman/data_tag.py``、走査と中身の印は ``data_scan.py``、目次は ``data_index.py``）。直置きのファイルは
 ``data_bury.py`` が先にフォルダへ移す。
 
-開けないまま落ち着いたフォルダは、実行のたびに読み直してみて、読めたら作り直す。以前の値（format 1 の ``TAG.md`` の
-行・以前のメタデータ）から作る行は、LLM に聞かず抜粋だけを作り直して根拠を決める（読む量の上限に数える）。
+開けないまま落ち着いたフォルダは、実行のたびに読み直してみて、読めたら作り直す。この実行で値を知ったが根拠の無い
+ファイル（``bury`` が判断に使った値）は、LLM に聞かず抜粋だけを作り直して根拠を決める（読む量の上限に数える）。
 種類ごとのまとめにするフォルダ（``grouped``）は中身を読まない。
 
 LLM に聞くのは、ツールを持たない stage だけ。ファイル 1 件につき 1 回（``doberman-tag-data``。種類・概要）は、
-``TAG.md`` に名前と印の合う行が無く、以前のメタデータ（``.doggies/doberman/data-tags/<sha256>.md``）にも当たらない
-ファイルだけ。フォルダにつき 1 回（``doberman-tag-data-folder``。概要・話題と案件の項目）は、中身の指紋が変わった・
+``TAG.md`` に名前と印の合う行が無く、この実行で値を知ってもいないファイルだけ。フォルダにつき 1 回
+（``doberman-tag-data-folder``。概要・話題と案件の項目）は、中身の指紋が変わった・
 ``TAG.md`` が無い・案件の項目が欠けたフォルダで、ファイルを読まず、本文の行だけを資料にする。``--limit`` は両方を
 合わせた呼び出しの数。上限に当たったフォルダは揃った行までを書き（``contents`` は空）、次の実行が続きを聞く。
 スキャンした PDF と画像は、作った画像を依頼に載せる（``_ask_with_images``、#3560）。画像を渡す前に名前だけで書いた
@@ -23,7 +23,9 @@ LLM に聞くのは、ツールを持たない stage だけ。ファイル 1 件
 ``--limit`` は 3 種を合わせた呼び出しの数。
 値は RunLog に残さない。LLM を呼ぶのは confined の子の中だけ（``patrol.run_patrol``）。
 
-読めない ``TAG.md`` は ``.doggies/doberman/data-tag-backups/`` へ退避してから作り直す。
+読めない ``TAG.md``（format 1 の版と、根拠の列が無い行があるものを含む、#78）は、走査のときのバイト列を
+``.doggies/doberman/data-tag-backups/`` へ退避してから作り直す。書く直前に、走査のときのバイト列と照合する
+（違えば ``tag_changed`` で書かない。作業の ``TAG.md`` と同じ）。
 """
 
 from __future__ import annotations
@@ -52,7 +54,6 @@ from doggies.commands.doberman.data_scan import (
     counts,
     basis_counts,
     image_retry,
-    read_legacy,
     scan,
     write_cache,
 )
@@ -60,7 +61,7 @@ from doggies.commands.doberman.tagging import Failed
 from doggies.domain.common.ports import ImageStageBackend, TurnImage, TurnResult
 from doggies.domain.common.telemetry import record_turn_metrics
 from doggies.domain.doberman import data_tag, project_fields
-from doggies.domain.doberman.data_tag import TAG_NAME, Meta, Row, Tag
+from doggies.domain.doberman.data_tag import TAG_NAME, Row, Tag
 from doggies.domain.doberman.definition import Definition, Field
 from doggies.services import confinement
 from doggies.services.llm.factory import resolve
@@ -359,7 +360,6 @@ class _Lines:
     kept: dict[str, str] = field(default_factory=dict)  # 名前 → 引き継ぐ行
     rows: dict[str, Row] = field(default_factory=dict)  # 名前 → 新しい行
     queue: _Queue[File] = field(default_factory=_Queue)  # LLM に聞くファイル
-    reused: list[str] = field(default_factory=list)  # 以前のメタデータから行を作ったファイル
     retried: list[str] = field(default_factory=list)  # 画像を渡す前に名前だけで書いた行を聞き直すファイル（#3560）
     listing: ClassVar[str] = "lines"
 
@@ -373,7 +373,7 @@ class _Lines:
             self.rows[file.name] = _row(file, item["values"], item["basis"], item["excerpt"])
 
     def derive(self, file: File, values: dict, examiner: Examiner) -> bool:
-        """以前の値（種類・概要）に、抜粋だけを作り直して決めた根拠を付けて行にする。上限に当たったら False。"""
+        """知っている値（種類・概要）に、抜粋だけを作り直して決めた根拠を付けて行にする。上限に当たったら False。"""
         if (found := examiner.basis_excerpt(file)) is None:
             return False
         self.rows[file.name] = _row(file, values, data_tag.basis_of(found.problem, found.truncated), found.problem)
@@ -386,39 +386,18 @@ class _Lines:
             self.queue.jobs.append(file)
             self.retried.append(file.path)
 
-    def place(
-        self, file: File, tag: Tag | None, legacy: dict[str, Meta], known: dict[str, dict], examiner: Examiner,
-        log: RunLog,
-    ) -> Meta | None:  # fmt: skip
-        """1 件の行を決める（引き継ぐ・以前の値に根拠を足す・LLM に聞く）。以前のメタデータを使ったら、その値。"""
+    def place(self, file: File, tag: Tag | None, known: dict[str, dict], examiner: Examiner) -> None:
+        """1 件の行を決める（引き継ぐ・この実行で知った値を使う・LLM に聞く）。"""
         digest = file.digest or ""
-        line = tag.row(file.name, digest) if tag is not None else None  # 名前を詰めた行は名前だけを直す（#3534）
-        if (
-            line is not None
-            and tag is not None
-            and tag.values["format"] == data_tag.FORMAT
-            and data_tag.row_basis(line)
-        ):
+        # 名前を詰めた行は名前だけを直す（#3534）。読めたタグの印のある行は必ず根拠を持つ（data_tag.read_tag、#78）
+        if (line := tag.row(file.name, digest) if tag is not None else None) is not None:
             self.keep(file, line)
-        elif line is not None:  # 根拠の列が無い行: 種類・概要（利用者が直した値も）を引き継ぎ、根拠だけを足す
-            kind, summary = data_tag.row_values(line)
-            if not self.derive(file, {"kind": kind, "summary": summary}, examiner):
-                self.kept[file.name] = line  # 根拠の無いまま残し、次の実行で足す（Tag.bare）
-        elif (meta := legacy.get(digest)) is not None:
-            if not self.derive(file, meta.values, examiner):
-                self.queue.waiting += 1
-                return None
-            self.reused.append(file.path)
-            if digest not in known:  # この実行で移した直置きのファイルは、data_bury が残している（#3512）
-                log.event_sync("data_tag_reused", stage="patrol", file=file.path, source="legacy")
-            return meta
         elif (values := known.get(digest)) is None:
             self.queue.jobs.append(file)
         elif "basis" in values:
             self.rows[file.name] = _row(file, values, values["basis"], values.get("excerpt"))
         elif not self.derive(file, values, examiner):
             self.queue.waiting += 1
-        return None
 
     def body(self) -> list[str]:
         files = self.folder.files
@@ -442,8 +421,7 @@ class _Lines:
 
     def stats(self) -> dict[str, int]:
         """``data_folder_tagged`` の件数。"""
-        rows = {"rows_kept": len(self.kept), "rows_new": len(self.rows) - len(self.reused)}
-        rows |= {"rows_reused": len(self.reused), "waiting": self.queue.waiting}
+        rows = {"rows_kept": len(self.kept), "rows_new": len(self.rows), "waiting": self.queue.waiting}
         return rows | {"bundles": 0, "bundles_asked": 0, "bundles_waiting": 0}
 
 
@@ -498,7 +476,7 @@ class _Grouped:
 
     def stats(self) -> dict[str, int]:
         lines = self.replaced.stats() if self.replaced is not None else {}
-        rows = {key: lines.get(key, 0) for key in ("rows_kept", "rows_new", "rows_reused", "waiting")}
+        rows = {key: lines.get(key, 0) for key in ("rows_kept", "rows_new", "waiting")}
         return rows | {"bundles": len(self.bundles), "bundles_asked": len(self.explained),
                        "bundles_waiting": self.queue.waiting}  # fmt: skip
 
@@ -508,7 +486,6 @@ class _Plan:
     """1 フォルダの書き直しの段取り。本文は ``entries``（1 件 1 行か、束とまとめ）、ここはフォルダの呼び出しのこと。"""
 
     entries: _Lines | _Grouped
-    received: str | None = None  # 以前のメタデータから引き継ぐ受領元
     keys: tuple[str, ...] = ()  # フォルダについて聞く項目（空なら聞かない）
     deferred: bool = False  # フォルダの呼び出しを今回はしない・できなかった
     answers: dict = field(default_factory=dict)
@@ -549,26 +526,20 @@ def _row(file: File, values: dict, basis: str, reason: str | None) -> Row:
     return Row(file.name, values.get("kind"), values.get("summary"), mark, basis, reason)
 
 
-def _legacy_received(metas: list[Meta]) -> str | None:
-    """以前のメタデータで利用者が直した受領元（重複を除き、名前順に「、」でつなぐ）。"""
-    values = sorted({m.values["received_from"] for m in metas if "received_from" in data_tag.kept_fields(m)})
-    return "、".join(values) or None
-
-
 def _plan(
     project: Path, folder: Folder, examiner: Examiner, known: dict[str, dict], fields: tuple[Field, ...], log: RunLog
 ) -> _Plan:
-    """行を引き継ぎ・以前のメタデータ・この実行で聞いた値から作り、LLM に聞くファイルを決める（まだ聞かない）。"""
+    """行を引き継ぎ・この実行で聞いた値から作り、LLM に聞くファイルを決める（まだ聞かない）。"""
     tag = folder.tag if folder.tag is not None and not folder.tag.problem else None
     if folder.listing == "lines":
         files = [examiner.digest(file) for file in folder.files]
         folder = replace(folder, files=tuple(new or old for new, old in zip(files, folder.files, strict=True)))
         lines = _Lines(folder, queue=_Queue(waiting=files.count(None)))
         ready = [file for file in files if file is not None and file.problem is None]
-        legacy = read_legacy(project, {file.digest for file in ready if file.digest})
-        metas = [meta for file in ready if (meta := lines.place(file, tag, legacy, known, examiner, log))]
+        for file in ready:
+            lines.place(file, tag, known, examiner)
         lines.queue.untried("data_tag", lines.key)
-        plan = _Plan(lines, received=_legacy_received(metas))
+        plan = _Plan(lines)
         if len("\n".join(lines.body()).encode("utf-8")) > data_tag.MAX_TAG_BYTES - HEAD_ROOM:
             lines.queue = _Queue()  # まとめにするので、聞かず、待ちにも数えない
             plan.fall_back()
@@ -642,11 +613,14 @@ def _bundle(project: Path, folder: Folder, tag: Tag | None, log: RunLog) -> _Gro
 
 
 def _backup(project: Path, folder: Folder, log: RunLog) -> None:
-    """読めない ``TAG.md`` を同じバイト列で退避する（作り直す前に）。"""
-    try:
-        data = (project / DATA_RELDIR / folder.path / TAG_NAME).read_bytes()
-    except OSError:
-        return
+    """読めない ``TAG.md`` を、走査のときに読んだバイト列のまま退避する（作り直す前に。読み直さない、#78）。
+
+    開けなかった ``TAG.md``（``tag_unreadable``）はバイト列が無いので退避できず、作り直さない。
+    """
+    assert folder.tag is not None and folder.tag.problem
+    if folder.tag.problem == "tag_unreadable":
+        raise Failed("backup_failed", detail="tag_unreadable")
+    data = folder.tag.raw
     name = f"TAG-{sha256(data).hexdigest()[:16]}.md"
     records._keep(project, TAG_BACKUP_RELDIR, name, data)
     log.event_sync(
@@ -655,7 +629,7 @@ def _backup(project: Path, folder: Folder, log: RunLog) -> None:
         level="warning",
         folder=folder.path,
         file=(TAG_BACKUP_RELDIR / name).as_posix(),
-        reason=folder.tag.problem if folder.tag else None,
+        reason=folder.tag.problem,
     )
 
 
@@ -668,7 +642,7 @@ def _compose(plan: _Plan, run_id: str) -> bytes:
     values["received_from"] = (
         previous["received_from"]
         if isinstance(previous.get("received_from"), str)
-        else plan.received or data_tag.received_default(folder.path)
+        else data_tag.received_default(folder.path)
     )
     old = previous.get("tag_digests") or {}
     digests = {
@@ -691,16 +665,17 @@ def _compose(plan: _Plan, run_id: str) -> bytes:
 
 
 def _write_tag(project: Path, plan: _Plan, data: bytes) -> str | None:
-    """``TAG.md`` を書く。書けたら ``None``、書かなかったら理由の名前（``unchanged``・``tag_changed``）。"""
+    """``TAG.md`` を書く。書けたら ``None``、書かなかったら理由の名前（``unchanged``・``tag_changed``）。
+
+    走査のときのバイト列（読めなかった ``TAG.md`` も、#78）と今のバイト列が違えば書かない。
+    """
     folder = plan.folder
-    before = folder.tag.raw if folder.tag is not None and not folder.tag.problem else None
+    before = folder.tag.raw if folder.tag is not None else None
     with pinned_directory(project, DATA_RELDIR / folder.path) as (directory, dir_fd):
         current = records._read_optional(directory, dir_fd, TAG_NAME)
         if current == data:
             return "unchanged"
-        if folder.tag is not None and not folder.tag.problem and current != before:
-            return "tag_changed"
-        if folder.tag is None and current is not None:
+        if current != before:
             return "tag_changed"
         records.replace_file(directory, dir_fd, TAG_NAME, data)
         if records._read_optional(directory, dir_fd, TAG_NAME) != data:
@@ -730,7 +705,7 @@ def _idle(outcome: str, limit: int, found: Scan | None) -> dict:
     """LLM を呼ばなかった実行の ``tag``（``dry_run``・``limit_zero``・``nothing_to_do`` など）。"""
     empty = Scan([], [], [], [], {})
     base = counts(found) if found else dict.fromkeys(counts(empty), 0)
-    zero = dict.fromkeys(("examined", "examined_bytes", "processed", "written", "reused", "changed", "failed"), 0)
+    zero = dict.fromkeys(("examined", "examined_bytes", "processed", "written", "changed", "failed"), 0)
     return {
         "outcome": outcome,
         "limit": limit,
@@ -805,7 +780,6 @@ def run_tags(
         "examined_bytes": examiner.examined_bytes,
         "processed": len(calls) - unprocessed,
         "written": written,
-        "reused": sum(plan.entries.stats()["rows_reused"] for plan in plans),
         "changed": changed,
         "failed": failed,
         "remaining": _pending_count(after),
@@ -932,7 +906,6 @@ def _write_one(project: Path, plan: _Plan, reply: dict | None, log: RunLog) -> d
         listing=plan.listing,
         rows_kept=stats["rows_kept"],
         rows_new=stats["rows_new"],
-        rows_reused=stats["rows_reused"],
         waiting=stats["waiting"],
         unread=data_tag.unread_of(plan.basis(), len(plan.folder.files)),
         bundles=stats["bundles"],
@@ -974,7 +947,7 @@ def patrol_data(
 
     ``steps`` は行う段（#3399）。``bury``（``data_bury.bury_data``）は直置きのファイルを ``MAINTENANCE.md`` のフォルダ、
     残りを ``{YYYYMMDD}_{短い名前}/`` へ移す。直置きのファイルについて LLM に聞くのは ``tag`` も行う実行だけで、
-    ``bury`` だけの実行は、記録済みの判断と以前のメタデータで決まるものだけを移す。
+    ``bury`` だけの実行は、記録済みの判断で決まるものだけを移す。
     """
     from doggies.commands.doberman import data_bury, data_index  # どちらも data_tags を読み込むので、ここで読み込む
 

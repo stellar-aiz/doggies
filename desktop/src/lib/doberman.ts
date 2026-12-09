@@ -248,8 +248,6 @@ export type DobermanDataPatrolResult = {
     failed: number
     /** タグを作る・直すフォルダ、案件の項目が欠けているフォルダ、まだ調べていないデータの合計。 */
     remaining: number
-    /** 以前のメタデータから行を作った（LLM なし）データの数。 */
-    reused: number
     /** 1 回に調べる量の上限（件数 files・合計バイト数 bytes）に達して止めたか（達しなければ null）。 */
     budget: 'files' | 'bytes' | null
     results: { path: string; outcome: 'written' | 'unchanged' | 'changed' | 'failed'; reason: string | null }[]
