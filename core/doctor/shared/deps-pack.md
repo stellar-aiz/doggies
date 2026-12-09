@@ -50,9 +50,12 @@ desktop の「AI のセットアップ」や設定画面の「ファイルから
   写したファイルの SHA256 を持つ。`doggies plugin update <name>` は `pack_plugin` で断る（git を持たないので、新しい版のパックを入れ直す）。
 - 入れた plugin がハスキーのおすすめ操作に出ないとき（#74）。desktop は取り込みが終わると（成否にかかわらず）、plugin の
   一覧を読み直すよう全ウィンドウに知らせる。再起動しなくても、次に開く新しい会話に出る。desktop の applog（`[plugins]`）を読む。
-  - `[plugins] announced plugins changed` → 取り込みを走らせたウィンドウが知らせた。
+  取り込みの直後（1〜2 秒のうち）に、次の 3 行が出る。初めの 2 行はふつう `reloading` → `announced` の順になる（`announced` は
+  送り終えてから書くので、その間に受け手が先に書く）。この 2 行の前後は、読み直しの成否に関係しない。
+  - `[plugins] plugins changed, reloading husky suggestions` → main が受けて読み直し始めた。
+  - `[plugins] announced plugins changed` → 取り込みを走らせたウィンドウが知らせ終えた。
     `[plugins] announce plugins changed failed detail=…` なら知らせられなかった（main のおすすめ操作は古いまま。再起動で出る）。
-  - `[plugins] plugins changed, reloading husky suggestions` → main が受けて読み直し始めた。続く
+  - 続く
     `[plugins] listed husky suggestions=<plugin>.<family>=<prompt>,…` が読み直した結果（無ければ `-`）。ここに plugin が無ければ、
     入っていない（上の `setup_pack_plugin_refused`）か、読める状態でない（`doctor env` の plugins 節）。
     `[plugins] plugin suggestions failed detail=…` は `plugin list` が失敗した。
