@@ -4,6 +4,7 @@
 共有の ``domain/common/index.py`` が持つ。行は Object 1 件が 1 行の JSON（``- {"id": …, "path": …, Property…}``）で、
 タグに合う物（ID を持つもの）だけを載せる。ここは目次を作る側（Doberman）が持つことだけを持つ:
 
+- 目次ごとの頭の文（``PAGES``。題・案内・ユースケースの目次が言葉を当てる範囲）。4 つの目次の違いはこの表だけ
 - 頭（``head``）: 生成の印（``generated_by: doggies doberman``）・題・案内・行の読み方（型の定義の Property の名前と
   表示名から）。生成の印のある目次だけを機械の物として置き換える（``is_generated``。人が書いた目次は上書きしない、#11）
 - 並び（``ordered``）: 日時の新しい順（日時の無い行は最後、同じなら場所の順）。最新の印は持たない（並びで表す）
@@ -36,11 +37,51 @@ READ_BY_SEARCH = (
 )
 
 
-def index_reldir(type_name: str) -> str:
-    """同梱の型の定義の型の目次のフォルダ（案件からの相対）。置き場の正本は共有の ``index_path``。"""
+@dataclass(frozen=True)
+class Page:
+    """目次ごとの頭の文。``scope`` はユースケースの目次が言葉を当てる範囲の文（#3572。ルーチンは対象外で空）。"""
+
+    title: str
+    intro: str
+    scope: str = ""
+
+
+#: 型の名前 → 目次の頭の文。4 つの目次の違いはここだけにある（置き場は共有の ``index_path``）。
+PAGES: dict[str, Page] = {
+    "minutes": Page(
+        "議事録のタグの一覧",
+        "doggies が各議事録の先頭のタグから機械で作った一覧です。1 行が 1 件で、新しい順に並びます。"
+        "探す言葉で検索し、当たった行の場所の議事録を開いてください。",
+        "言葉は、各議事録の場所と、先頭のタグの値（題名・参加者・話題など）に当てている"
+        "（全角と半角、大文字と小文字は区別しない）。",
+    ),
+    "work": Page(
+        "作業のタグの一覧",
+        "doggies が 3_Work/ の各作業フォルダの TAG.md から機械で作った一覧です。1 行が 1 作業で、新しい順に並びます。"
+        "探す言葉で検索し、当たった行の作業フォルダの TAG.md と成果物を開いてください。",
+        "言葉は、各作業フォルダの場所と、TAG.md の値（報告対象・話題など）に当てている"
+        "（全角と半角、大文字と小文字は区別しない）。",
+    ),
+    "data": Page(
+        "2_Data のタグの一覧",
+        "doggies が 2_Data/ の各フォルダの TAG.md から機械で作った一覧です。1 行が 1 フォルダで、新しい順に並びます。"
+        "探す言葉で検索し、当たったフォルダを開いてください。",
+        "言葉は、各フォルダの場所と、TAG.md の値（名前・話題など）に当てている"
+        "（全角と半角、大文字と小文字は区別しない）。",
+    ),
+    "routine": Page(
+        "ルーチンのタグの一覧",
+        "doggies が 3_Work/Routine/ の各ルーチンのフォルダの TAG.md から機械で作った一覧です。1 行が 1 ルーチンです。"
+        "探す言葉や ID で検索し、当たった行のフォルダの SKILL.md を開いてください。",
+    ),
+}
+
+
+def page_path(type_name: str) -> str:
+    """同梱の型の定義の型の目次の場所（案件からの相対。共有の ``index_path``）。"""
     object_type = bundled_object_types().get(type_name)
     assert object_type is not None, type_name
-    return index_path(object_type).rsplit("/", 1)[0]
+    return index_path(object_type)
 
 
 @dataclass(frozen=True)

@@ -27,15 +27,13 @@ import os
 import re
 from pathlib import Path
 
-from rich.console import Console
 
-from doggies.commands.doberman import bury, minutes_bury, patrol_sources, routine_tags, stages, tags, work_bury
+from doggies.commands.doberman import minutes_bury, patrol_sources, routine_tags, stages, tags, work_bury
 from doggies.commands.doberman import maintenance as layouts
 from doggies.commands.doberman.work_bury import WORK_RELDIR, period_like
 from doggies.commands.work.folders import is_work_folder
 from doggies.domain.doberman import maintenance as rules
 from doggies.domain.doberman import tag as tag_rules
-from doggies.domain.doberman import work_index as paging
 from doggies.domain.doberman.maintenance import Maintenance
 from doggies.domain.doberman.tag import TAG_NAME
 from doggies.paths import is_link
@@ -46,12 +44,10 @@ HYDRATE_GLOBS = tuple(f"{WORK_RELDIR.as_posix()}/**/*{suffix}" for suffix in (".
 #: 資料に載せるファイルの数の上限（走査はここで止める）。
 MAX_LISTED_FILES = 500
 KIND = tags.Kind(
-    kind=paging.TYPE,
+    kind="work",
     label="作業フォルダ",
     spec=stages.DOBERMAN_TAG_WORK,
-    log_root=paging.WORK_PREFIX,
-    title=paging.TITLE,
-    intro=paging.INTRO,
+    log_root=f"{WORK_RELDIR.as_posix()}/",
     resolve=lambda: resolve,  # 呼ぶときに引く（テストが差し替える）
 )
 INDEX_PATH = tags.index_path(KIND)
@@ -256,12 +252,3 @@ def patrol_work(
     if "tag" in steps:
         result["tag"] = run_tags(project, log, limit=limit, backend_name=backend_name, layout=layout)
     return result | {"index": index | regenerate_index(project, log, layout)}
-
-
-def print_result(result: dict, console: Console, errors: Console) -> None:
-    """人向けの表示（``--json`` なし）。行わなかった段（``tag``・``bury`` だけの実行で無いキー）は表示しない。"""
-    if bury.print_rejected(result, "作業", errors):
-        return
-    if "bury" in result and not bury.print_result(result, console, errors, reasons=work_bury._REASON_TEXT):
-        work_bury.print_report(result["bury"], console, errors)
-    tags.print_tag(result.get("tag"), result["index"], "作業", console, errors)

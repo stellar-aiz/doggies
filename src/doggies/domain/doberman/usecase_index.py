@@ -34,7 +34,7 @@ from typing import NamedTuple
 import jsonschema
 import yaml
 
-from doggies.domain.doberman import data_index, definition, index_page, minutes_index, work_index
+from doggies.domain.doberman import definition, index_page
 from doggies.domain.doberman.definition import Rejection, breaks_line
 from doggies.domain.doberman.index_page import MARK, is_generated
 from doggies.domain.doberman.work_tag import ROUTINE_NAME
@@ -50,20 +50,20 @@ class Target(NamedTuple):
 _TARGETS = {
     "data": Target(
         "データ",
-        f"{data_index.RELDIR}/{data_index.NAME}",
-        data_index.TEXTS_SCOPE,
+        index_page.page_path("data"),
+        index_page.PAGES["data"].scope,
         "当たったデータ：{n} 件（1 行が 1 フォルダ）。当たったフォルダの TAG.md を読んでから、目的のファイルを開く。",
     ),
     "minutes": Target(
         "議事録",
-        f"{minutes_index.RELDIR}/{data_index.NAME}",
-        minutes_index.TEXTS_SCOPE,
+        index_page.page_path("minutes"),
+        index_page.PAGES["minutes"].scope,
         "当たった議事録：{n} 件（1 行が 1 件）。当たった行の場所の議事録を開く。",
     ),
     "work": Target(
         "作業",
-        f"{work_index.RELDIR}/{data_index.NAME}",
-        work_index.TEXTS_SCOPE,
+        index_page.page_path("work"),
+        index_page.PAGES["work"].scope,
         "当たった作業：{n} 件（1 行が 1 作業）。当たった行の作業フォルダの TAG.md と成果物を開く。",
     ),
 }

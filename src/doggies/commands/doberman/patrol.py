@@ -55,6 +55,7 @@ host で動き、子を起こさない）。host が子の前に移して ``--bu
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from rich.console import Console
@@ -62,7 +63,6 @@ from rich.console import Console
 from doggies.commands.doberman import (
     bury,
     data_bury,
-    data_report,
     data_scan,
     data_tags,
     event_handlers,
@@ -436,21 +436,29 @@ def run_patrol(
     # 議事録の名前の ``[...]`` を rich の書式として解釈させない。長い行やパスは折り返さない。
     console = Console(highlight=False, markup=False, soft_wrap=True)
     errors = Console(stderr=True, highlight=False, markup=False, soft_wrap=True)
-    if target in ("work", "data"):
-        (work_tags if target == "work" else data_report).print_result(result, console, errors)
-    else:
-        _print_minutes(result, console, errors)
+    _print_target(target, result, console, errors)
     usecase_index.print_result((result.get("index") or {}).get("usecases"), console, errors)
     return int(failed)
 
 
-def _print_minutes(result: dict, console: Console, errors: Console) -> None:
-    """議事録の段の人向けの表示（``--json`` なし）。拒否は ``_failed`` が終了コード 1 にする。
+#: 対象 → 人向けの表示の違い: 整備の呼び名（拒否の文）、タグの段の呼び名、日付の整理の報告（データは日付で整理しない）、
+#: 振り分けの理由の、対象に固有の説明。
+_PRINTS: dict[str, tuple[str, str, Callable[[dict, Console, Console], None] | None, dict[str, str] | None]] = {
+    "minutes": ("議事録", "議事録", minutes_bury.print_report, None),
+    "work": ("作業", "作業", work_bury.print_report, work_bury._REASON_TEXT),
+    "data": ("データ", "データのフォルダ", None, None),
+}
 
-    行わなかった段（``tag``・``bury`` だけの実行で無いキー）は表示しない。
+
+def _print_target(target: str, result: dict, console: Console, errors: Console) -> None:
+    """対象の段の人向けの表示（``--json`` なし）。拒否は ``_failed`` が終了コード 1 にする。
+
+    行わなかった段（``tag``・``bury`` だけの実行で無いキー）は表示しない。移動は ``MAINTENANCE.md`` による振り分けの
+    結果（``bury.print_result``）、無ければ日付の整理の報告を出す。
     """
-    if bury.print_rejected(result, "議事録", errors):
+    name, label, dated, reasons = _PRINTS[target]
+    if bury.print_rejected(result, name, errors):
         return
-    if "bury" in result and not bury.print_result(result, console, errors):
-        minutes_bury.print_report(result["bury"], console, errors)
-    tags.print_tag(result.get("tag"), result["index"], "議事録", console, errors)
+    if "bury" in result and not bury.print_result(result, console, errors, reasons=reasons) and dated is not None:
+        dated(result["bury"], console, errors)
+    tags.print_tag(result.get("tag"), result["index"], label, console, errors)

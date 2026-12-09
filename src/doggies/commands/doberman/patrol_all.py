@@ -16,6 +16,7 @@ from doggies.commands.doberman import event_handlers, patrol, patrol_sources, re
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.commands.doberman.minutes_ledger import _project
 from doggies.commands.session_lock import SessionBusy, acquire_patrol_lock
+from doggies.domain.doberman import index_page
 from doggies.services import confinement
 from doggies.services.config import find_org_settings
 from doggies.services.runlog import RunLog
@@ -85,7 +86,7 @@ def _changed(project: Path, log: RunLog, target: str) -> bool:
         )
         return True
     if previous is None:
-        return bool(current) or (project / ".doggies/index" / target / "ALL_INDEX.md").is_file()
+        return bool(current) or (project / index_page.page_path(target)).is_file()
     return current != previous
 
 

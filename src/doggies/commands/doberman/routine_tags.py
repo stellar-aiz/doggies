@@ -16,27 +16,27 @@ from __future__ import annotations
 from pathlib import Path
 
 from doggies.commands.doberman import tags
-from doggies.domain.doberman import routine_index as paging
+from doggies.commands.doberman.work_bury import ROUTINE_DIRNAME, WORK_RELDIR
 from doggies.domain.doberman.tag import TAG_NAME
 from doggies.paths import is_link
 from doggies.services.runlog import RunLog
 
 #: ルーチンの定義のファイル（``run-routine`` が読む）。
 DEFINITION_NAME = "SKILL.md"
+#: ルーチンのフォルダの置き場（案件からの相対）。中のフォルダ 1 つが 1 ルーチン。
+ROUTINES_PREFIX = f"{WORK_RELDIR.as_posix()}/{ROUTINE_DIRNAME}/"
 KIND = tags.Kind(
-    kind=paging.TYPE,
+    kind="routine",
     label="ルーチン",
     spec=None,
-    title=paging.TITLE,
-    intro=paging.INTRO,
-    log_root=paging.ROUTINES_PREFIX,
+    log_root=ROUTINES_PREFIX,
 )
 INDEX_PATH = tags.index_path(KIND)
 
 
 def scan(project: Path) -> tags.Found:
     """ルーチンのタグの状態（名前の順）。何も書かない。"""
-    root = project / paging.ROUTINES_PREFIX
+    root = project / ROUTINES_PREFIX
     units: list[tags.Unit] = []
     unreadable: list[dict] = []
     if is_link(root) or not root.is_dir():
@@ -44,9 +44,9 @@ def scan(project: Path) -> tags.Found:
     try:
         children = sorted(root.iterdir(), key=lambda path: path.name)
     except OSError:
-        return tags.Found(units, [{"path": paging.ROUTINES_PREFIX, "reason": "unreadable"}])
+        return tags.Found(units, [{"path": ROUTINES_PREFIX, "reason": "unreadable"}])
     for folder in children:
-        location = f"{paging.ROUTINES_PREFIX}{folder.name}/"
+        location = f"{ROUTINES_PREFIX}{folder.name}/"
         if folder.name.startswith((".", "_")):
             continue
         if is_link(folder):

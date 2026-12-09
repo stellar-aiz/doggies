@@ -6,7 +6,7 @@ import json
 
 from doggies.domain.common.index import index_path, index_rows
 from doggies.domain.common.object_types import bundled_object_types
-from doggies.domain.doberman import data_index, index_page, minutes_index, routine_index, work_index
+from doggies.domain.doberman import index_page
 from doggies.domain.doberman.index_page import (
     READ_BY_SEARCH,
     Row,
@@ -46,7 +46,7 @@ def test_rows_are_json_lines_newest_first_with_undated_last_and_no_latest_mark()
 
 def test_a_rendered_index_reads_back_with_the_shared_reader_and_only_generated_ones_count():
     rows = [Row("3_Work/a/", {"id": _IDS[0], "date": "2026-12-01", "topics": ["x", "y"]})]
-    text = render(_WORK, rows, work_index.TITLE, work_index.INTRO).decode()
+    text = render(_WORK, rows, index_page.PAGES["work"].title, index_page.PAGES["work"].intro).decode()
     assert is_generated(text)
     assert index_rows(text, _TYPES, "work") == ([("3_Work/a", rows[0].values)], 0)
     assert previous_places(text, _TYPES, "work") == {_IDS[0]: ["3_Work/a"]}
@@ -83,11 +83,12 @@ def test_every_index_is_one_file_in_the_shared_place_and_says_to_search_first():
 
     頭で検索を先に指示し、キーを型の定義から書く。
     """
-    for module in (data_index, minutes_index, work_index, routine_index):
-        object_type = _TYPES.get(module.TYPE)
+    assert set(index_page.PAGES) == {"minutes", "work", "data", "routine"}
+    for name, head in index_page.PAGES.items():
+        object_type = _TYPES.get(name)
         assert object_type is not None
-        assert f"{module.RELDIR}/{index_page.NAME}" == index_path(object_type)
-        page = render(object_type, [], module.TITLE, module.INTRO).decode()
+        assert index_page.page_path(name) == index_path(object_type) == f".doggies/index/{name}/{index_page.NAME}"
+        page = render(object_type, [], head.title, head.intro).decode()
         assert "page:" not in page and READ_BY_SEARCH in page and "全文を読まない" in page
         assert "id（ID）・path（場所）" in page and "latest" not in page
         assert all(f"{item.name}（{item.label}）" in page for item in object_type.properties)

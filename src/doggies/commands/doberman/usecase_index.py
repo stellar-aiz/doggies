@@ -31,7 +31,6 @@ from rich.console import Console
 
 from doggies.commands.doberman import data_scan, data_tags, minutes_tags, records, tags, work_tags
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
-from doggies.domain.doberman import data_index as data_paging
 from doggies.domain.doberman import definition, index_page
 from doggies.domain.doberman import usecase_index as usecase
 from doggies.domain.doberman.definition import Rejection
@@ -39,7 +38,8 @@ from doggies.services.runlog import RunLog
 
 #: ユースケースの定義の置き場（#3351。整備定義の置き場だった ``definitions/`` の下のまま）。
 USECASES_RELDIR = Path(".doggies") / "doberman" / "definitions" / "usecases"
-INDEX_RELDIR = Path(data_paging.RELDIR).parent
+#: ユースケースの目次の置き場（型ごとの目次のフォルダの親 ``.doggies/index/``）。
+INDEX_RELDIR = Path(data_tags.KIND.index_reldir).parent
 _FAILED = ("refused_unmarked", "write_failed")
 
 
