@@ -5,7 +5,7 @@ import uuid
 
 import pytest
 
-from doggies.domain.common.ontology import bundled_ontology
+from doggies.domain.common.ontology import bundled_object_types
 from doggies.utils.object_id import ALPHABET, new_id, prefix_of
 
 
@@ -68,8 +68,8 @@ def test_malformed_ids_are_rejected(text):
 def test_unknown_prefix_has_no_type():
     body = new_id("work").removeprefix("work_")
     assert prefix_of(f"memo_{body}") == "memo"  # 字の形は合う
-    assert bundled_ontology().type_for_id(f"memo_{body}") is None
-    assert bundled_ontology().type_for_id(f"work_{body}") == bundled_ontology().object_type("work")
+    assert bundled_object_types().type_for_id(f"memo_{body}") is None
+    assert bundled_object_types().type_for_id(f"work_{body}") == bundled_object_types().get("work")
 
 
 def test_version_and_variant_are_checked():
