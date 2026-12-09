@@ -117,8 +117,8 @@ SKILLS_DIR = CORE_DIR / "skills"
 SCHEMA_DIR = CORE_DIR / "schema"
 # 診断の手引き（持ち主別の節と共有の索引、#3725）。stage ではないので ``dogs/`` の外に置く。
 DOCTOR_DIR = CORE_DIR / "doctor"
-# 札（タグ）の型と項目の宣言（Issue #89）。読むのは ``domain/common/tags.py``。
-TAGS_DIR = CORE_DIR / "tags"
+# 同梱の型の定義（Object の型ごとの表示名と Property、Issue #89）。読むのは ``domain/common/object_types.py``。
+OBJECT_TYPES_PATH = CORE_DIR / "object_types.yaml"
 
 
 def husky_pdf_fonts_dir() -> Path:
@@ -142,7 +142,8 @@ def own_asset_roots(*, runtime_root: Path) -> list[Path]:
       共有メモリの保存service・Claude tool adapter（#2527）もこの既存root配下。
       Husky PDF の ``husky_pdf_fonts_dir()``（``src/doggies/fonts/husky``）もこの既存
       read-only root 配下で宣言する（#2413）。font のために OS や user data の read を増やさない。
-    - ``core/``: persona（``core/dogs/{dog}/{stage}.md``）・schema・診断が読む手引き（``core/doctor/``）。
+    - ``core/``: persona（``core/dogs/{dog}/{stage}.md``）・schema・診断が読む手引き（``core/doctor/``）・
+      同梱の型の定義（``core/object_types.yaml``。いまは本体のプロセスだけが読む）。
       ``src/`` の**兄弟**なので上の 1 つでは届かない。``commands/{dog}/stages.py`` の module import 時に
       ``load_stage_manifest`` が読むため、**grant しないと confined 子が起動時に必ず落ちる**。
       しかも症状が原因を指さない: ``agent_file_source_path`` は ``core/dogs/`` を rglob するので、
