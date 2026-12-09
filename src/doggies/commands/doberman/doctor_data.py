@@ -34,11 +34,10 @@ Outlook のメール（``.msg``）は ``outlook`` で、本文の出どころが
 件数・読めなかった件数・バイト数は ``data_tag_headers_read``、上限で載せなかった束の数は ``data_tag_bundles_capped``、
 束の説明の呼び出しは ``data_bundle_tag_started``・``data_bundle_tag_failed`` で出る。
 
-文脈メンテの道具の手順（#3714）: めったに使わない手順（フォルダの整理のしかた・探し方を決める手順）を
-``maintenance``・``usecase`` の最初の結果に添えたことは ``context_procedure_sent`` の ``procedure`` で出る。
+文脈メンテの道具の手順（#3714）: めったに使わない手順（フォルダの整理のしかたを決める手順）を
+``maintenance`` の最初の結果に添えたことは ``context_procedure_sent`` の ``procedure`` で出る。
 会話のプロセスごとに道具ごと 1 回だけで、2 回目以降は添えない。Codex では道具の呼び出しごとの ``context-operation`` に
-残る。探し方を決め始めた ``usecase_started``（``usecase`` の ``start``）は、候補と見直しの数、中身が欠けた物の id
-（``unavailable``）、``track.json`` を読めなかった理由（``track_error``）を出す。
+残る。
 
 基本文脈の字数（#3677）: ``key_context_size`` に、数えたファイルの名前（``files``）と同じ順の字数（``chars``）、合計
 （``total``）、文字数上限（``limit``。以前の RunLog は ``line``）、上限との関係（``state``: ``over``・``within``）、
@@ -261,40 +260,7 @@ VOCABULARY["data_index_written"] = (
     (),
     False,
 )
-# ユースケースの目次 .doggies/index/{usecase}_INDEX.md（#3351。1 ファイル、pages は分けていたころの run だけ、#11）。
-# 名前・件数・理由だけ（説明・言葉・案内は無い）。
-# どの対象（data・minutes・work）の整備でも、その対象の目次の後に作り直す（#3572）。
-# 拒んだ定義は失敗に数える（usecase は使えない名前なら null）。書けなかった目次は usecase_index_written の outcome
-# （refused_unmarked・write_failed）、定義のフォルダを読めなかったのは usecase_index_settled の outcome（unreadable）。
-# 古い実行では、議事録・作業の整備定義が拒まれていると、その対象（target）を条件に持つ目次は変えなかった（outcome
-# skipped・reason target_unavailable・detail definition_rejected。失敗には数えない）。Issue #90 から整備定義は読まない。
-# 定義の消えた目次は usecase_index_removed（reason は definition_gone）。
-VOCABULARY["usecase_definition_rejected"] = (
-    ("usecase", "reason", "keyword", "location", "sha256"),
-    ("bytes",),
-    (),
-    True,
-)
-VOCABULARY["usecase_index_written"] = (
-    ("usecase", "outcome", "reason", "target", "detail"),
-    ("hits", "pages", "bytes", "errno", "winerror"),
-    (),
-    False,
-)
-VOCABULARY["usecase_index_removed"] = (("usecase", "reason"), (), ("file",), False)
-# 会話の道具 usecase（#3537、stage は reframe）。保存は usecase_definition_saved（outcome は written・
-# unchanged、sha256 は保存した定義の版）、削除は usecase_definition_deleted（sha256 は消した定義の版）。目次は上と
-# 同じ usecase_index_written・usecase_index_removed を stage reframe で残す。拒否は usecase_definition_rejected を
-# stage reframe で残し、理由には定義の理由に加えて conflict（版が違う）・not_found・invalid_command・
-# invalid_params・lock_busy・unsafe_entry・OSError の名前がある。read は残さない。
-# 値（説明・言葉・案内・当たった行）は無い。
-VOCABULARY["usecase_definition_saved"] = (("usecase", "outcome", "sha256"), ("bytes",), (), False)
-VOCABULARY["usecase_definition_deleted"] = (("usecase", "sha256"), (), (), False)
-# 探し方の候補（#3551）。decline で断った・save の candidate で定義にした候補の id と outcome（declined・
-# already_declined・adopted・not_found・読めない理由）、残りの候補の数。
-VOCABULARY["usecase_candidate_declined"] = (("candidate", "outcome"), ("remaining",), (), False)
-VOCABULARY["usecase_candidate_adopted"] = (("candidate", "outcome", "usecase"), ("remaining",), (), False)
-# 文脈メンテの道具に添えた手順の名前と、探し方を決め始めたとき（#3714）。意味は上の docstring。
+# 文脈メンテの道具に添えた手順の名前（#3714）。意味は上の docstring。
 VOCABULARY["context_procedure_sent"] = (("procedure",), (), (), False)
 VOCABULARY["key_context_size"] = (
     ("state", "turn", "procedure"),
@@ -302,33 +268,7 @@ VOCABULARY["key_context_size"] = (
     ("files", "unreadable"),
     False,
 )
-VOCABULARY["usecase_started"] = (("unavailable", "track_error"), ("candidates", "reviews"), (), False)
-# 見直し（#3559）。定義の保存（中身が変わった）・削除で、その名前を含む見直しを外した id と outcome（dropped・
-# 読めない理由）。
-VOCABULARY["usecase_review_dropped"] = (("usecase", "outcome", "review_ids"), (), (), False)
-# usecase_index_settled: targets は走査した対象、unavailable は整備定義が拒まれて使えなかった対象の名前。data・
-# minutes・work は対象ごとの当てる相手の数（走査しなかった対象は null）、untagged はタグの無い・読めないデータの
-# フォルダの数（データを走査しなかったら null）、elapsed_ms は走査と書き込みに要した時間。
-VOCABULARY["usecase_index_settled"] = (
-    ("outcome", "reason", "targets", "unavailable"),
-    (
-        "definitions",
-        "written",
-        "unchanged",
-        "rejected",
-        "skipped",
-        "failed",
-        "removed",
-        "ignored",
-        "untagged",
-        "data",
-        "minutes",
-        "work",
-        "elapsed_ms",
-    ),  # fmt: skip
-    (),
-    False,
-)
+
 
 # データの直置きのファイルを 1 件ずつ {YYYYMMDD}_{短い名前}/ へ移したものは layout が folder（#3501）。移した後の
 # フルパスが 260 文字以上になるものは移さない（data_bury_kept の reason が path_too_long）。

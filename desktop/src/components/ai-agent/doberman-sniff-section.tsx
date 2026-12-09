@@ -659,7 +659,7 @@ function ConsentNote({ consent }: { consent: 'apply' | 'reply' }) {
 /**
  * 未整備が無く、整備では直らない物（Issue #94）も MAINTENANCE.md の問題も実行も結果も目次も無い対象の行は出さない。
  * 目次がある対象の行には、整備の結果の有無に依らず「目次を開く」を出す。ルーチンの目次（Issue #94。整備の対象では
- * ない）はルーチンの行に、探し方ごとの目次は最後の行にまとめる（#3608）。行が 1 つも無ければ欄ごと出さない。
+ * ない）はルーチンの行にまとめる（#3608）。行が 1 つも無ければ欄ごと出さない。
  * 数えている途中（#3434）は全対象の行を出し、確定していない行は「確認中」、確定して未整備の無い行は「未整備はありません」。
  * 実行が完了しなかったら、数えていない対象を数えられなかったとし、欄の頭にそのことを出す。
  */
@@ -698,11 +698,10 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
     const pages = indexes.find(index => "target" in index && index.target === row.target)?.pages ?? []
     return { ...row, limit, view: viewOf(row.target, counts, limit), pages, error, checking: unsettled && counting, job: jobs[row.target] }
   }).filter(row => row.view?.needsWork || row.view?.attention || row.view?.rejected || row.error || row.job || row.pages.length > 0 || counting)
-  const usecases = indexes.filter(index => "name" in index)
   const routinePages = indexes.find(index => "target" in index && index.target === "routine")?.pages ?? []
   // 整理ルールの無い対象（#9）。数えている途中は確定していないので出さない。
   const withoutMaintenance = counting ? [] : rowsWithoutMaintenance(counts)
-  if (rows.length === 0 && usecases.length === 0 && routinePages.length === 0 && !failed && !autoPatrol && !proposal && !tidy && withoutMaintenance.length === 0 && !maintenanceTargets) return null
+  if (rows.length === 0 && routinePages.length === 0 && !failed && !autoPatrol && !proposal && !tidy && withoutMaintenance.length === 0 && !maintenanceTargets) return null
   return (
     <section aria-label={uiT("整備")}>
       <h3 className="px-2 pb-2 text-sm font-medium">{uiT("整備")}</h3>
@@ -748,10 +747,6 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
         {routinePages.length > 0 && <li className="space-y-1 rounded-xl border px-3 py-2.5" aria-label={uiT("ルーチン")}>
           <p className="text-sm font-medium">{uiT("ルーチン")}</p>
           <IndexPages projectDir={projectDir} label={uiT("目次を開く")} pages={routinePages} />
-        </li>}
-        {usecases.length > 0 && <li className="space-y-1 rounded-xl border px-3 py-2.5" aria-label={uiT("探し方ごとの目次")}>
-          <p className="text-sm font-medium">{uiT("探し方ごとの目次")}</p>
-          {usecases.map(usecase => <IndexPages key={usecase.name} projectDir={projectDir} label={usecase.name} pages={usecase.pages} />)}
         </li>}
       </ul>
       {maintenanceTargets && <DobermanMaintenanceInitDialog projectDir={projectDir} targets={maintenanceTargets} onClose={() => setMaintenanceTargets(null)}

@@ -43,9 +43,9 @@ class TestCollect:
         #           + tag-minutes（#3206 の議事録のメタデータの補完）
         #           + tag-work（#3210 の作業のメタデータ）
         #           + tag-data（#3212 のデータのメタデータ）+ tag-data-folder（#3501 のデータのフォルダのタグ）
-        #           + bury（#3393 の MAINTENANCE.md のフォルダへしまう判断）
-        #           + track（#3551 の会話の記録から探し方の候補を探す段）。
-        assert len(out) == 17
+        #           + bury（#3393 の MAINTENANCE.md のフォルダへしまう判断）。
+        #           track（#3551）は Issue #113 で撤去。
+        assert len(out) == 16
 
     def test_husky_stage_names_present(self):
         out = collect(*ALL_STAGE_MODULES)
@@ -72,7 +72,7 @@ class TestCollect:
         assert "doberman-tag-data-folder" in out
         assert "doberman-tag-data-bundle" not in out  # 束の説明は Issue #90 で撤去
         assert "doberman-bury" in out
-        assert "doberman-track" in out
+        assert "doberman-track" not in out  # 探し方の候補の段は Issue #113 で撤去
 
     def test_duplicate_name_raises(self):
         """Two modules contributing the same ``StageSpec.name`` is a code-level

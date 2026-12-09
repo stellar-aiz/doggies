@@ -20,7 +20,6 @@
 - ``stages.py``         — ``core/dogs/doberman/*.md`` 由来の ``StageSpec`` カタログ
 - ``event_handlers.py`` — JSONL wire 契約（envelope 形状・``PROTOCOL_VERSION``）
 - ``context_files.py`` / ``context_mcp.py`` — Claude/Codex 共通の対象限定・版照合済み文脈更新
-- ``usecase_files.py`` — 会話の道具 ``usecase`` で、ユースケースの定義を版照合して保存・削除し、目次を作る（#3537）
 - ``patrol.py``          — ``doberman patrol``・``tag``・``bury``: しまう（bury）・タグを補う（tag）の段を
   ``patrol`` は両方、``tag``・``bury`` は片方だけ行い、目次を作り直す（#3204、#3399）
 - ``tags.py``           — タグの段の共通の手順（Issue #90）: 走査の結果から欠けたタグを書き、同じ ID を決め、目次
@@ -42,7 +41,6 @@
 - ``bury.py``           — ``MAINTENANCE.md`` のフォルダへしまう bury（振り分け）。LLM が選び、機械が移す（#3393）
 - ``data_bury.py``      — データに固有の bury（直下のファイルを ``{YYYYMMDD}_{短い名前}/`` などへ、#3393・#3501）
 - ``patrol_all.py``     — ``patrol --all``・``--due``・``--stopped``: 未整備が無くなるまで繰り返し、台帳に残す（#3489）
-- ``track.py``          — ``patrol --all`` の最後の段: 会話の記録から探し方の候補を ``track.json`` に残す（#3551）
 - 作業フォルダの規則（版・作業フォルダの判定・``TAG.md`` の読み取り）と ``doggies work find``・``work start`` は、
   犬の名前を持たない ``commands/work/`` にある。Doberman はそこを使う側（#3699）
 

@@ -243,7 +243,6 @@ _PERMISSION_MODES = {
     "doberman-tag-data": "default",
     "doberman-tag-data-folder": "default",
     "doberman-bury": "default",
-    "doberman-track": "default",
     "project-restructure": "default",
     "chat-title": "default",
     "shepherd-backyard-chat": "default",

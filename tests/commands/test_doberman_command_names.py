@@ -40,14 +40,6 @@ def test_doberman_help_lists_chat_with_a_one_line_description():
     assert "Dobermanと会話する" in rows["chat"]
 
 
-def test_doberman_help_lists_marking_with_a_one_line_description():
-    """#3550: ``doggies doberman --help`` の一覧に、探し方を決める会話の入口 ``marking`` が出る。"""
-    result = CliRunner().invoke(cli, ["doberman", "--help"])
-    assert result.exit_code == 0, result.output
-    rows = {line.split()[0]: line for line in result.output.split("Commands:", 1)[1].splitlines() if line.strip()}
-    assert "探し方" in rows["marking"]
-
-
 def test_doberman_help_lists_groom_and_not_free_up():
     """AC-1（一部）"""
     names = _listed_commands("doberman")

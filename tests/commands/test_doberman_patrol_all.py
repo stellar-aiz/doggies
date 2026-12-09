@@ -634,7 +634,7 @@ def test_3609_ac3_unchanged_run_keeps_ledger_index_json(tmp_path, monkeypatch, c
 
 
 def test_open_fast_path_after_indexing(tmp_path, monkeypatch, children):
-    """Both immediately and after the track interval: no document opened or index written."""
+    """Both immediately and a week later: no document opened or index written."""
     _seed(tmp_path, minutes=2, works=2, data=2)
     _use(fake := _Fake(), monkeypatch)
     assert _invoke(tmp_path, "--auto")[0] == 0
@@ -689,23 +689,51 @@ def test_auto_retries_only_unfinished_targets(tmp_path, monkeypatch, children):
     assert children == ["work"] and healthy.asked == ["20261110_0000_作業000"]
 
 
-@pytest.mark.parametrize("target_failure", [True, False])
-def test_write_failure_retries_index_without_retagging(tmp_path, monkeypatch, children, target_failure):
+def test_write_failure_retries_index_without_retagging(tmp_path, monkeypatch, children):
     _seed(tmp_path, minutes=1)
     _use(fake := _Fake(), monkeypatch)
     with monkeypatch.context() as fault:
-        if target_failure:
-            fault.setattr(patrol.minutes_tags, "regenerate_index", lambda *args, **kwargs: {"outcome": "write_failed"})
-        else:
-            fault.setattr(
-                patrol.usecase_index, "regenerate", lambda *args: {"definitions": [{"outcome": "write_failed"}]}
-            )
+        fault.setattr(patrol.minutes_tags, "regenerate_index", lambda *args, **kwargs: {"outcome": "write_failed"})
         code, last = _invoke(tmp_path, "--auto")
         assert code == 1 and last["reason"] == "index_failed"
     assert _invoke(tmp_path, "--due")[1]["reason"] == "resume"
     assert _invoke(tmp_path, "--auto")[0] == 0
     assert fake.asked == ["0"]
     assert _invoke(tmp_path, "--due")[1]["due"] is False
+
+
+#: Issue #113 で消した探し方の機能が案件に残したファイル。
+_REMOVED_USECASE_FILES = {
+    ".doggies/doberman/definitions/usecases/sales.md": (
+        "---\ndescription: 売上\nfind:\n  - target: minutes\n    any: [0]\n---\n"
+    ),
+    ".doggies/index/sales_INDEX.md": "# 売上\n",
+    ".doggies/doberman/track.json": '{"format": 1, "read": null, "declined": [], "candidates": [], "reviews": []}\n',
+}
+
+
+@pytest.mark.parametrize("mode", ["--all", "--auto"])
+def test_113_patrol_leaves_the_removed_usecase_files_alone(tmp_path, monkeypatch, children, mode):
+    """Issue #113 AC-2・AC-3: 残った定義・目次・候補を 1 バイトも変えず、探し方の目次も候補の段も無い。"""
+    _seed(tmp_path, minutes=1, works=1, data=1)
+    for rel, text in _REMOVED_USECASE_FILES.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(text.encode("utf-8"))
+    _use(fake := _Fake(), monkeypatch)
+    assert _invoke(tmp_path, mode)[0] == 0
+    assert set(children) <= set(patrol_all.TARGETS)
+    for rel, text in _REMOVED_USECASE_FILES.items():
+        assert (tmp_path / rel).read_bytes() == text.encode("utf-8")
+    index = tmp_path / ".doggies/index"
+    assert sorted(p.name for p in index.glob("*_INDEX.md")) == ["sales_INDEX.md"]
+    assert all((index / target / "ALL_INDEX.md").is_file() for target in patrol_all.TARGETS)
+    assert fake.asked
+
+
+def test_113_all_target_track_is_refused():
+    """Issue #113 AC-3: 候補を探す段 ``track`` は無いので、``--all-target track`` は知らない値として拒む。"""
+    result = CliRunner().invoke(cli, ["doberman", "patrol", ".", "--all-target", "track"])
+    assert result.exit_code == 2 and "track" in result.output
 
 
 def test_abrupt_exit_resumes_only_unfinished_work_on_same_day(tmp_path, monkeypatch, children):
@@ -727,22 +755,6 @@ def test_abrupt_exit_resumes_only_unfinished_work_on_same_day(tmp_path, monkeypa
     assert _invoke(tmp_path, "--due")[1]["reason"] == "resume"
     assert _invoke(tmp_path, "--auto")[0] == 0
     assert fake.asked == ["0", "20261110_0000_作業000"]
-
-
-def test_stopping_track_only_patrol_suppresses_new_sources_today(tmp_path, monkeypatch):
-    monkeypatch.setattr(patrol_all.track, "is_due", lambda *args, **kwargs: True)
-
-    def interrupt(*args, **kwargs):
-        assert _ledger(tmp_path)["outcome"] == "running"
-        assert _ledger(tmp_path)["targets"] == {}
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(patrol_all.track, "run_on_host", interrupt)
-    stopped = CliRunner().invoke(cli, ["doberman", "patrol", "--auto", str(tmp_path), "--backend", "claude"])
-    assert stopped.exit_code != 0
-    assert _invoke(tmp_path, "--stopped")[1]["recorded"]
-    _seed(tmp_path, minutes=1)
-    assert _invoke(tmp_path, "--due")[1]["reason"] == "stopped_today"
 
 
 @pytest.mark.parametrize("needs_child", [False, True], ids=["host", "child"])

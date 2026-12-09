@@ -5,9 +5,30 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from doggies.commands.doberman import context_files, context_proposals, journal, records, track
+from doggies.commands.doberman import context_files, context_proposals, journal, records
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.paths import user_config_dir
+
+
+#: Issue #113 で消した探し方の機能が案件に残したファイル。今の doggies は読まず、書き換えず、消さない。
+_REMOVED_FEATURE_FILES = {
+    ".doggies/doberman/definitions/usecases/decisions.md": (
+        "---\ndescription: 定例会の決定事項\nfind:\n  - target: minutes\n    any: [決定]\n---\n"
+    ),
+    ".doggies/index/decisions_INDEX.md": "# 定例会の決定事項\n\n（削除前の版が作った目次）\n",
+    ".doggies/doberman/track.json": json.dumps(
+        {"format": 1, "read": None, "declined": [], "candidates": [], "reviews": []}, ensure_ascii=False
+    )
+    + "\n",
+}
+
+
+def _seed_removed_feature_files(project: Path) -> None:
+    for rel, text in _REMOVED_FEATURE_FILES.items():
+        path = project / rel
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
 
 
 def _seed_context_corpus(project: Path, suffix: str) -> None:
@@ -155,34 +176,7 @@ def seed(home: Path) -> Path:
                 )
         _seed_context_corpus(project, suffix)
         if suffix == "a":
-            records.publish_document(
-                project,
-                track.RELDIR,
-                track.NAME,
-                {
-                    "format": 1,
-                    "read": None,
-                    "declined": [],
-                    "candidates": [
-                        {
-                            "id": "t000000000001",
-                            "title": "定例会の決定事項",
-                            "request": "過去の定例会で決まったことを探したい",
-                            "terms": ["決定事項"],
-                            "evidence": {"count": 3, "first": "2026-11-01", "last": "2026-11-20"},
-                        }
-                    ],
-                    "reviews": [
-                        {
-                            "id": "r000000000001",
-                            "kind": "no_hits",
-                            "usecases": [
-                                {"name": "old-reports", "title": "旧フォーマットの報告書", "sha256": "fixture"}
-                            ],
-                        }
-                    ],
-                },
-            )
+            _seed_removed_feature_files(project)
     context_checks = _seed_context_checks(home, data["projects"])
     registry.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
     manifest = home / "doberman-chat.json"

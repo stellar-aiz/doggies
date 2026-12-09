@@ -4,8 +4,7 @@
 なり、ここに残るのは、同じ規則で読むほかの入力のための部品だけ:
 
 - ``read_document``: 大きさ・UTF-8・frontmatter の形・YAML（``BaseLoader``、エイリアスの拒否）・schema・本文の長さを
-  この順に確かめる。``MAINTENANCE.md``（``maintenance.py``、#3393）とユースケースの定義（``usecase_index.py``、#3351）
-  が使う
+  この順に確かめる。``MAINTENANCE.md``（``maintenance.py``、#3393）が使う
 - 拒否の理由（``Rejection``）は名前（``reason``・jsonschema の ``keyword``・場所）だけで返し、値や本文は含めない。
   名前ごとの日本語の説明は ``describe`` が持つ
 
