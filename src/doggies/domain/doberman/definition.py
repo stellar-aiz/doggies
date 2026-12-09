@@ -8,8 +8,6 @@
   が使う
 - 拒否の理由（``Rejection``）は名前（``reason``・jsonschema の ``keyword``・場所）だけで返し、値や本文は含めない。
   名前ごとの日本語の説明は ``describe`` が持つ
-- ``Field``・``Definition`` は、作業の古い形の ``TAG.md``（``work_tag.py``。``work start`` が使う）と
-  ``project_fields.py`` が使う形として残す
 
 ファイルを読み書きしない純関数だけを持つ。
 """
@@ -23,12 +21,8 @@ from dataclasses import dataclass
 import jsonschema
 import yaml
 
-FIELD_TYPES: tuple[str, ...] = ("text", "list", "choice")
 MAX_FILE_BYTES = 32 * 1024
-MAX_FIELDS = 20
 MAX_CRITERIA_CHARS = 8000
-#: YAML の読み手によっては真偽値・null に化ける語。項目名に使わせない。
-YAML_WORDS = frozenset(("true", "false", "null", "yes", "no", "on", "off", "y", "n"))
 
 _BOM = b"\xef\xbb\xbf"
 _OPEN = re.compile(r"---[ \t]*")
@@ -66,24 +60,6 @@ _KEYWORDS = {
     "maxLength": "長すぎます",
     "minLength": "空です",
 }
-
-
-@dataclass(frozen=True)
-class Field:
-    """足す項目 1 つ。値は frontmatter の ``project_fields`` の下に ``name`` で書く。"""
-
-    name: str
-    label: str
-    type: str  # FIELD_TYPES のどれか
-    description: str
-    choices: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class Definition:
-    sha256: str  # ファイル全体の sha256
-    fields: tuple[Field, ...]
-    criteria: str  # 本文（判断基準）
 
 
 @dataclass(frozen=True)

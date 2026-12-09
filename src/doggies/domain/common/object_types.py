@@ -50,6 +50,10 @@ from doggies.utils.object_id import PREFIX_PATTERN, prefix_of
 #: Property の値の形。``name`` は 1 行の名前、``names`` は名前の一覧、``datetime`` は ISO 8601 の日付か日時、
 #: ``id`` はほかの Object の ID（``target`` の型）。
 VALUE_TYPES: tuple[str, ...] = ("name", "names", "datetime", "id")
+#: タグをフォルダの中に置くファイルの名前。型の定義の ``tag`` がこれなら、タグはそのファイルにある。
+TAG_NAME = "TAG.md"
+#: 型の定義の ``tag``（タグの置き場）。``head`` は Object のファイルの先頭の塊（議事録）。
+TAG_PLACES: tuple[str, ...] = ("head", TAG_NAME)
 #: タグの中で Object の ID を書くキー。型の定義には書かない。
 ID_KEY = "id"
 #: 目次の行で Object の今の場所を書くキー。Property の名前に使わせない。
@@ -82,9 +86,10 @@ _SCHEMA = {
     "additionalProperties": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["label", "properties"],
+        "required": ["label", "tag", "properties"],
         "properties": {
             "label": _LABEL,
+            "tag": {"enum": list(TAG_PLACES)},
             "properties": {
                 "type": "array",
                 "minItems": 1,
@@ -127,6 +132,7 @@ class ObjectType:
     name: str
     label: str
     properties: tuple[Property, ...]
+    in_tag_file: bool = False  # タグを ``TAG.md`` に置くか（型の定義の ``tag``）。偽ならファイルの先頭の塊
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -259,7 +265,7 @@ def _build_type(name: str, raw: dict) -> ObjectType | Rejection:
         if any(other.name == prop.name for other in properties):
             return Rejection("duplicate_name", location=f"{name}.properties.{index}.name")
         properties.append(prop)
-    return ObjectType(name, label.strip(), tuple(properties))
+    return ObjectType(name, label.strip(), tuple(properties), in_tag_file=raw["tag"] == TAG_NAME)
 
 
 def parse_object_types(data: bytes) -> ObjectTypes | Rejection:

@@ -184,7 +184,28 @@ def test_ac10_existing_tag_keeps_status_project_fields_and_summary(project):
     assert code == 0 and (folder / "TAG.md").read_text(encoding="utf-8") == original
     code, out = _start("name", "--place", "3_Work/20261203_0900_weekly", "weekly", summary="新しい概要")
     assert code == 0 and (out["tag"], out["tag_problem"]) == ("mismatched", "unknown_key")
-    assert (folder / "TAG.md").read_text(encoding="utf-8") == original
+    assert (folder / "TAG.md").read_bytes() == original.encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("data", "problem"),
+    [
+        (_new_tag().encode("utf-8") + b"a" * (256 * 1024), "too_large"),
+        ("# 先頭の塊の無いメモ\n".encode(), "no_head"),
+    ],
+)
+def test_issue106_large_or_headless_tag_is_reported_and_left_alone(project, data, problem):
+    """Issue #106 AC-5・AC-6: 大きすぎる・先頭の塊の無い ``TAG.md`` は理由を返し、1 バイトも変えない。
+
+    ``work find`` もそのまま候補を探せる（値は使わない）。
+    """
+    folder = _work(project, "20261203_0900_weekly")
+    (folder / "TAG.md").write_bytes(data)
+    code, out = _start("name", "--place", "3_Work/20261203_0900_weekly", "--report-to", "部長", "weekly")
+    assert code == 0 and (out["tag"], out["tag_problem"]) == ("mismatched", problem)
+    run = CliRunner().invoke(cli, ["work", "find", "name", "--", "weekly"])
+    assert run.exit_code == 0
+    assert (folder / "TAG.md").read_bytes() == data
 
 
 def _routine_tag(project: Path, name: str) -> None:

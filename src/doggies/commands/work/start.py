@@ -40,8 +40,7 @@ from doggies.commands.work.find import find_work_candidates, previous_work, seed
 from doggies.commands.work.folders import delivered, seed, versions
 from doggies.commands.session_lock import SessionLockError, pinned_directory
 from doggies.commands.work import tag as work_tag
-from doggies.domain.doberman.maintenance import name_problem
-from doggies.paths import WORK_DIR, is_link
+from doggies.paths import WORK_DIR, folder_name_problem, is_link
 from doggies.assets import SKILL_LEAF_RE
 from doggies.domain.common.object_types import Rejection, bundled_object_types, check_object
 from doggies.domain.common.tags import write_tag
@@ -107,7 +106,7 @@ def _check_name(kind: str, name: str) -> str:
             raise WorkStartError("invalid_routine_name")
         return name
     # フォルダ名の決まりは整備の設定と同じ（区切り・予約名・改行を弾く）。刻印を足しても長さの上限に収める
-    if not name or name_problem(name) or len(name) + 14 > _MAX_NAME_CHARS:
+    if not name or folder_name_problem(name) or len(name) + 14 > _MAX_NAME_CHARS:
         raise WorkStartError("invalid_work_name")
     return name
 
