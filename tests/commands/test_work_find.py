@@ -4,6 +4,16 @@ from click.testing import CliRunner
 
 from doggies.cli import cli
 from doggies.commands.doberman.context_mcp import DobermanTools
+from doggies.domain.common.index import index_line
+from doggies.domain.common.object_types import bundled_object_types
+from doggies.utils.object_id import new_id
+
+
+def _row(place: str, **values) -> str:
+    """作業の目次の 1 行（共有の ``index_line`` の JSON の 1 行。Issue #91）。"""
+    work = bundled_object_types().get("work")
+    assert work is not None
+    return index_line(work, place, {"id": new_id("work"), **values})
 
 
 def test_same_name_in_index_and_unindexed_folder(tmp_path, monkeypatch):
@@ -17,7 +27,7 @@ def test_same_name_in_index_and_unindexed_folder(tmp_path, monkeypatch):
     index = tmp_path / ".doggies/index/work"
     index.mkdir(parents=True)
     (index / "ALL_INDEX.md").write_text(
-        f"- {places[0]}/ | 昨日 | 分析 | 概要: 定例報告\n- 3_Work/消失/ | 昨日 | 分析\n", encoding="utf-8"
+        f"{_row(places[0], topics=['定例報告'])}\n{_row('3_Work/消失')}\n", encoding="utf-8"
     )
     for kind, query in [("name", "分析"), ("routine", "daily")]:
         run = CliRunner().invoke(cli, ["work", "find", kind, "--", query])
@@ -88,9 +98,9 @@ def test_ac8_a_work_far_down_one_large_index_is_found_and_old_pages_are_not_read
     """#11 AC-8: 分けていれば 2 枚目に載る位置の作業も ``ALL_INDEX.md`` から当たる。以前の続きのページは読まない。"""
     index = tmp_path / ".doggies/index/work"
     index.mkdir(parents=True)
-    rows = [f"- 3_Work/作業{n:04d}/ | 昨日 | 作業{n:04d} | 概要: {'埋め草' * 20}" for n in range(400)]
+    rows = [_row(f"3_Work/作業{n:04d}", report_to="埋め草" * 20) for n in range(400)]
     late = "3_Work/遠い/場所/20261001_1200_後ろの作業"
-    rows.append(f"- {late}/ | 昨日 | 後ろの作業 | 概要: 後ろにある目印")
+    rows.append(_row(late, topics=["後ろにある目印"]))
     (index / "ALL_INDEX.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
     assert len((index / "ALL_INDEX.md").read_bytes()) > 32_000
     (tmp_path / late).mkdir(parents=True)
@@ -98,7 +108,7 @@ def test_ac8_a_work_far_down_one_large_index_is_found_and_old_pages_are_not_read
     found = DobermanTools(tmp_path).call("work_find", {"kind": "text", "query": "後ろにある目印"})
     assert [item["path"] for item in found["candidates"]] == [late]
     (index / "ALL_INDEX.md").write_text("", encoding="utf-8")
-    (index / "ALL_INDEX_2.md").write_text(f"- {late}/ | 昨日 | 後ろの作業 | 概要: 後ろにある目印\n", encoding="utf-8")
+    (index / "ALL_INDEX_2.md").write_text(_row(late, topics=["後ろにある目印"]) + "\n", encoding="utf-8")
     assert DobermanTools(tmp_path).call("work_find", {"kind": "text", "query": "後ろにある目印"})["candidates"] == []
 
 

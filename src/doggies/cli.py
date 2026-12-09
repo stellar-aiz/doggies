@@ -861,19 +861,52 @@ def work_find_cmd(kind: str, query: str) -> None:
 @work_group.command("start")
 @click.argument("kind", type=click.Choice(["name", "routine"]))
 @click.argument("name")
-@click.option("--summary", required=True, help="作業の概要（1 行・200 字まで）。TAG.md に無ければ書く。")
+@click.option(
+    "--summary", default=None, help="互換のため受ける（1 行・200 字まで）。TAG.md には書かない（Issue #91）。"
+)
+@click.option("--report-to", "report_to", default=None, help="誰向けの作業か（1 行・200 字まで）。空なら不明。")
+@click.option("--topic", "topics", multiple=True, help="作業の話題（5 つまで繰り返し。1 つ 50 字まで）。")
 @click.option("--place", default=None, help="ユーザーが明示した作業フォルダ（3_Work/ からの相対パス）。")
 @click.option("--now", default=None, help="刻印 YYYYMMDD_HHMM（既定は今の時刻）。")
-def work_start_cmd(kind: str, name: str, summary: str, place: str | None, now: str | None) -> None:
-    """作業を始める作業フォルダ・版・納品先を決めて作り、JSON で返す（#3679）。"""
+def work_start_cmd(
+    kind: str,
+    name: str,
+    summary: str | None,
+    report_to: str | None,
+    topics: tuple[str, ...],
+    place: str | None,
+    now: str | None,
+) -> None:
+    """作業を始める作業フォルダ・版・納品先を決めて作り、JSON で返す（#3679）。
+
+    新しい作業の ``TAG.md`` には、ID・日時と、値のある報告対象・話題・前の作業の ID・使ったルーチンの ID を書く
+    （Issue #91）。
+    """
     import json
 
     from doggies.commands.work.start import WorkStartError, run_work_start
 
     try:
-        payload = run_work_start(kind, name, summary, now=now, place=place)
+        payload = run_work_start(kind, name, summary, now=now, place=place, report_to=report_to, topics=topics)
     except WorkStartError as exc:
         raise click.ClickException(exc.reason) from exc
+    click.echo(json.dumps(payload, ensure_ascii=False))
+
+
+@work_group.command("routine-id")
+@click.argument("name")
+def work_routine_id_cmd(name: str) -> None:
+    """ルーチンのタグ ``3_Work/Routine/NAME/TAG.md`` が無ければ ID を発行して書き、JSON で返す（Issue #91）。
+
+    ID があれば変えない。定義 ``SKILL.md`` には触らない。LLM は ID を書かず、このコマンドを呼ぶ。
+    """
+    import json
+
+    from doggies.commands.work.tag import run_routine_id
+
+    payload = run_routine_id(name)
+    if payload["id"] is None:
+        raise click.ClickException(payload["result"])
     click.echo(json.dumps(payload, ensure_ascii=False))
 
 

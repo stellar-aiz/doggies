@@ -701,7 +701,11 @@ def test_ac3_next_day_continues_into_a_new_folder(tmp_path: Path) -> None:
     before = snapshot(old)
     nextday = work_start(tmp_path, "20261116_0900")
     assert nextday["rule"] == "new_day" and nextday["continues"] == old.name
-    assert f"continues: {old.name}" in (tmp_path / nextday["folder"] / "TAG.md").read_text(encoding="utf-8")
+    # Issue #91: 札には前の作業のフォルダ名ではなく、その札の ID を書く
+    old_id = first["tag_id"]
+    assert old_id and f'previous_work: "{old_id}"' in (tmp_path / nextday["folder"] / "TAG.md").read_text(
+        encoding="utf-8"
+    )
     new_v1 = version_of(tmp_path, nextday)
     r = run_init("--version-dir", str(new_v1), "--from", str(v2))
     assert r.returncode == 0, r.stderr

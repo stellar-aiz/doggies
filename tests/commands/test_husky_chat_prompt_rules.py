@@ -62,7 +62,7 @@ def test_chat_starts_work_with_work_start():
     for word in (
         "work start name",
         "work start routine",
-        "--summary",
+        "--report-to",
         "--place",
         "needs_confirmation",
         "work find name",
@@ -71,9 +71,10 @@ def test_chat_starts_work_with_work_start():
 
 
 def test_chat_leaves_the_tag_to_the_command_and_keeps_other_lines():
-    """#3308・#3255・#3679: TAG.md はコマンドが書き、自分では summary の行だけを直す。status・project_fields は
-    書き換えない。"""
+    """#3308・#3255・#3679・Issue #91: TAG.md はコマンドが書き、自分では書き換えない。報告対象・話題は work start に
+    渡す。"""
     text = _text(_CHAT)
-    for word in ("`TAG.md`", "`summary`", "`status`", "`project_fields:`"):
+    assert "`TAG.md` はコマンドが書き、自分では書き換えない" in text
+    for word in ("--report-to", "--topic"):
         assert word in text, word
     assert "```markdown" not in text  # 形式の例は持たない（書くのはコマンド）
