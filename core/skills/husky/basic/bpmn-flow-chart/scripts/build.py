@@ -7,7 +7,7 @@
   形の検査    シート・列・選択肢・ID の実在（lib/validate.py）
   配置        図形の位置と線の経路を決める（lib/layout.py）
   描画の検査  線の端が図形に乗っているか、箱が重ならないか、線が他の箱を通らないか（lib/drawcheck.py）
-  書き出し    <dir>/業務フロー.html（生成物。改行は LF、読み取り専用。同じ版の前の HTML は置き換える）
+  書き出し    <dir>/業務フロー.html（生成物。改行は LF、読み取り専用。同じフォルダの前の HTML は置き換える）
 
 検査の違反には、止めるものと警告にとどめるものがある（どれがどちらかは validate・drawcheck の docstring）。
 止める違反があれば HTML を書かず、前の HTML もそのまま残す。
@@ -15,7 +15,9 @@
 終了コード: 0 書いた（警告があっても）/ 1 ブックの検査で止めた / 2 ブックを開けない / 3 描画の検査で止めた
 
 使い方:
-    doggies tool exec --python build.py --dir <3_Work/…_業務構造/v{n}>
+    doggies tool exec --python build.py --dir <3_Work/…_業務構造/v{n}/outputs>
+
+作業フォルダと版は ``doggies work start`` が決め、``--dir`` にはその版の ``outputs/`` を渡す（#76）。
 """
 
 import argparse
@@ -109,7 +111,9 @@ def main(argv=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--dir", required=True, type=Path, help="業務構造.xlsx のある版のフォルダ（v{n}）")
+    ap.add_argument(
+        "--dir", required=True, type=Path, help="業務構造.xlsx のあるフォルダ（work start が返した版の outputs）"
+    )
     return build(ap.parse_args(argv).dir)
 
 
