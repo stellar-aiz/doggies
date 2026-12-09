@@ -254,9 +254,10 @@ def regenerate(project: Path, log: RunLog) -> dict:
         failed=sum(count in _FAILED for count in counts),
         removed=len(result["removed"]),
         ignored=ignored,
-        sources=found.states,
-        rows=found.counts,
-        skipped_rows=found.skipped,
+        # 型ごとの値は doctor が読める平らな一覧にする（並びは usecase.TARGETS、読まなかった型は absent・0）
+        sources=[found.states.get(t, "absent") for t in usecase.TARGETS],
+        rows=[found.counts.get(t, 0) for t in usecase.TARGETS],
+        skipped_rows=[found.skipped.get(t, 0) for t in usecase.TARGETS],
         elapsed_ms=round((time.monotonic() - started) * 1000),
     )
     return result

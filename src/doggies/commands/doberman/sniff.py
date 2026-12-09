@@ -247,9 +247,10 @@ def _usecase_definitions(project: Path, log: RunLog) -> dict:
         stage=_STAGE,
         level="warning" if found["rejected"] or found["outcome"] == "unreadable" else "info",
         outcome=found["outcome"],
-        rejected=[
-            {"usecase": usecase_index.shown_name(item["name"]), "reason": item["reason"]} for item in found["rejected"]
-        ],
+        # doctor が読める名前の一覧にする。reasons は拒んだ定義の並びの理由、usecases は記録してよい名前だけ
+        reason=found.get("reason"),
+        reasons=[item["reason"] for item in found["rejected"]],
+        usecases=[name for item in found["rejected"] if (name := usecase_index.shown_name(item["name"]))],
     )
     return found
 

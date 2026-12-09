@@ -464,7 +464,8 @@ def test_sniff_lists_rejected_usecase_definitions_without_writing(project):
     events = [json.loads(line) for run in (project / ".doggies/logs/doberman").glob("*-sniff*")
               for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]  # fmt: skip
     checked = [e["payload"] for e in events if e["event"] == "usecase_definitions_checked"]
-    assert checked[0]["rejected"] == [
-        {"usecase": "legacy", "reason": "legacy_find"}, {"usecase": "unknown", "reason": "schema"},
-    ]  # fmt: skip
+    assert (checked[0]["reasons"], checked[0]["usecases"]) == (["legacy_find", "schema"], ["legacy", "unknown"])
+    run = sorted((project / ".doggies/logs/doberman").glob("*-sniff*"))[-1]
+    (shown,) = [e for e in doctor.inspect_run(project, run)["events"] if e["event"] == "usecase_definitions_checked"]
+    assert shown["reasons"] == ["legacy_find", "schema"] and shown["usecases"] == ["legacy", "unknown"]
     assert "usecase_definitions_checked" in doctor._VOCABULARY

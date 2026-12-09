@@ -142,8 +142,8 @@ def test_ac1_ac3_rows_whose_topic_is_the_name_or_a_match_word_are_listed_per_thi
     written = next(e for e in _events(project) if e["event"] == "usecase_index_written")
     assert written["thing_hits"] == [5, 0] and written["empty_things"] == [1]
     settled = next(e for e in _events(project) if e["event"] == "usecase_index_settled")
-    assert settled["sources"] == {"minutes": "loaded", "work": "loaded", "data": "loaded"}
-    assert settled["rows"]["minutes"] == 5 and settled["rows"]["work"] == 2
+    assert settled["sources"] == ["loaded", "loaded", "loaded"]  # 議事録・作業・データの順
+    assert settled["rows"][:2] == [5, 2]
 
 
 def test_ac2_exact_match_only_width_case_and_spaces_do_not_matter(project):
@@ -217,7 +217,7 @@ def test_missing_all_index_counts_as_zero_rows(project):
     _define(project, "pricing", _PRICING)
     _patrol(project, "minutes")
     settled = next(e for e in _events(project) if e["event"] == "usecase_index_settled")
-    assert settled["sources"]["data"] == "absent" and settled["rows"]["data"] == 0
+    assert settled["sources"][2] == "absent" and settled["rows"][2] == 0
 
 
 def test_an_unreadable_all_index_writes_and_removes_nothing(project, tmp_path_factory):
@@ -244,6 +244,14 @@ def test_ac12_new_events_and_fields_are_in_the_doctor_vocabulary(project):
         if entry["event"].startswith("usecase_"):
             names, counts, files, _failure = doctor._VOCABULARY[entry["event"]]
             assert set(entry) - {"event", "stage", "level"} <= set(names) | set(counts) | set(files), entry
+    # 語彙にあるだけでなく、doctor の出力に値が残る（一覧・数の形が doctor の読める形である）
+    run = sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))[-1]
+    shown = {e["event"]: e for e in doctor.inspect_run(project, run)["events"]}
+    assert shown["usecase_index_written"]["thing_hits"] == [3, 0] and shown["usecase_index_written"][
+        "empty_things"
+    ] == [1]
+    assert shown["usecase_index_settled"]["sources"] == ["loaded", "absent", "absent"]
+    assert shown["usecase_index_settled"]["rows"][1:] == [0, 0]
     text = doctor.__doc__ or ""
     assert "usecase_definitions_checked" in text and "no_topics" in text and "track_topics" in text
 

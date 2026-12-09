@@ -281,8 +281,8 @@ VOCABULARY["usecase_definition_rejected"] = (
     True,
 )
 VOCABULARY["usecase_index_written"] = (
-    ("usecase", "outcome", "reason", "target", "detail", "thing_hits", "empty_things"),
-    ("hits", "pages", "bytes", "errno", "winerror"),
+    ("usecase", "outcome", "reason", "target", "detail"),
+    ("hits", "thing_hits", "empty_things", "pages", "bytes", "errno", "winerror"),
     (),
     False,
 )
@@ -311,22 +311,25 @@ VOCABULARY["usecase_started"] = (("unavailable", "track_error"), ("candidates", 
 # 見直し（#3559）。定義の保存（中身が変わった）・削除で、その名前を含む見直しを外した id と outcome（dropped・
 # 読めない理由）。
 VOCABULARY["usecase_review_dropped"] = (("usecase", "outcome", "review_ids"), (), (), False)
-# sniff が読んだユースケースの定義（Issue #93）。outcome は定義のフォルダの状態、rejected は整備で拒まれる定義の
-# 名前（使えない名前なら null）と理由の名前。
-VOCABULARY["usecase_definitions_checked"] = (("outcome", "rejected"), (), (), False)
+# sniff が読んだユースケースの定義（Issue #93）。outcome は定義のフォルダの状態（unreadable なら reason が例外の名前）、
+# reasons は整備で拒まれる定義の理由の名前（定義の並び）、usecases はその名前（使えない名前は載せない）。
+VOCABULARY["usecase_definitions_checked"] = (("outcome", "reason", "reasons", "usecases"), (), (), False)
 # track の子が依頼文に載せた目次の話題（Issue #93）: 3 つの ALL_INDEX.md の行の数、載せた話題の数とその上限。
 # 候補の物は話題で絞り、物の残らない候補は track_candidate_dropped の理由 no_topics。ALL_INDEX.md を読めなければ
 # track_failed の理由 index_unreadable（見直しでは review_failed の detail）。track.json の前の版（候補が terms を
 # 持つ）は、候補と分析済みの印を捨てて読む（断った候補と見直しは残る）。
 VOCABULARY["track_topics"] = ((), ("rows", "topics", "max_topics"), (), False)
 # usecase_index_settled（Issue #93 から）: sources は型ごとの ALL_INDEX.md の状態（loaded・absent・例外の名前）、
-# rows は型ごとの行の数、skipped_rows は形の合わない行の数。outcome source_unreadable は読めない型があったので、
-# どの目次も書かず消さなかった（reason は最初の型の名前）。古い実行の targets は走査した対象、unavailable は整備定義が
-# 拒まれて使えなかった対象の名前、data・minutes・work は対象ごとの当てる相手の数、untagged はタグの無いデータの
-# フォルダの数。elapsed_ms は読みと書き込みに要した時間。
+# rows は型ごとの行の数、skipped_rows は形の合わない行の数（どれも議事録・作業・データの順の一覧）。outcome
+# source_unreadable は読めない型があったので、どの目次も書かず消さなかった（reason は最初の型の名前）。
+# 古い実行の targets は走査した対象、unavailable は整備定義が拒まれて使えなかった対象の名前、
+# data・minutes・work は対象ごとの当てる相手の数、untagged はタグの無いデータのフォルダの数。
+# elapsed_ms は読みと書き込みに要した時間。
 VOCABULARY["usecase_index_settled"] = (
-    ("outcome", "reason", "targets", "unavailable", "sources", "rows", "skipped_rows"),
+    ("outcome", "reason", "targets", "unavailable", "sources"),
     (
+        "rows",
+        "skipped_rows",
         "definitions",
         "written",
         "unchanged",
