@@ -3,8 +3,8 @@
 形は ``doctor._VOCABULARY`` と同じ: event → (写す名前のフィールド, 写す数値のフィールド, 写すファイル名のフィールド,
 失敗に数えるか)。``doctor.py`` が ``_VOCABULARY`` に足す。
 
-Issue #90 からデータの札はフォルダごとに汎用の宣言の 4 項目（id・name・date・topics）だけを書き、ファイルの行・束・
-根拠・案件の項目を持たない。札の整備のイベントは ``doctor.py`` の ``data_folder_*``（議事録・作業と同じ手順）で、
+Issue #90 からデータのタグはフォルダごとに型の定義の 4 つのキー（id・name・date・topics）だけを書き、ファイルの行・束・
+根拠・案件の項目を持たない。タグの整備のイベントは ``doctor.py`` の ``data_folders_*``（議事録・作業と同じ手順）で、
 下の ``data_folder_tagged`` の行の数・束（``data_tag_bundled`` など）・``data_tag_grouped``・``data_tag_backed_up`` と
 ``basis_*`` は Issue #90 より前の実行にだけ残る（古い RunLog を読むために語彙を残す）。ファイル 1 件を聞く
 ``data_tag_started``・``data_tagged``・``data_tag_failed`` は、しまう段（bury）が散らばったファイルを聞くときに

@@ -1,6 +1,6 @@
 """``patrol --target data`` の走査と、直置きのファイルの中身の印（#3501、#3503 で ``data_tags.py`` から分けた）。
 
-``2_Data/`` の、ファイルを直接持つフォルダ 1 つごとに ``TAG.md`` のバイト列を集める（``scan``。札の状態は
+``2_Data/`` の、ファイルを直接持つフォルダ 1 つごとに ``TAG.md`` のバイト列を集める（``scan``。タグの状態は
 ``tags.py``・``data_tags.py`` が決める）。``TAG.md`` 自身、直下の ``MAINTENANCE.md``、ドットで始まるもの、Office の
 ロックファイル（``~$``）、``Thumbs.db``・``desktop.ini`` はデータにしない。先頭の frontmatter（``generated_by`` を含む）
 では外さず、消し忘れた以前の目次 ``2_Data/INDEX.md`` もデータとして扱う（#35）。データにしない理由は

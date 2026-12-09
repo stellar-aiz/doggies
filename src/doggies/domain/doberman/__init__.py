@@ -17,22 +17,28 @@ exclusive authorship. Context writes use a fixed two-file, versioned Doberman
 operation exposed to Claude and Codex through MCP; shared memory uses the
 existing ProjectMemory operation. No imports from another dog.
 
-Tags (Issue #90): a tag is a dog tag, a fixed set of fields saying what each
-minutes file, work folder or data folder is. Its fields come only from the bundled
-generic declaration (core/tags/generic.md, domain/common/tags.py); project
-definitions are not read. tag.py holds the target-independent rules: which
-fields the LLM is asked, the answer schema and its check, and the byte-preserving
-composition that only adds missing keys and never rewrites a value. Every tag has
-an id (utils/tag_id.py) that survives moves and copies of its file.
-index_page.py renders the three indexes .doggies/index/{minutes,work,data}/ALL_INDEX.md
-with one row format: "- {location} | id: {ID} | {key}: {value} | ... | latest: ...",
-columns in declaration order, lists joined with " / ", empty columns omitted, newest
-first, and the per-row byte limit (#3493). Only tags valid against the declaration
-and carrying an id are listed. Each index is one file with no line count limit;
-dogs must not read it whole but grep for the lines they need (#11).
-minutes_index.py, work_index.py and data_index.py only hold each index's place,
-title and intro. work_tag.py is the format of 3_Work/<work folder>/TAG.md before
-Issue #90 (summary, continues), kept for commands/work/ until Issue #91; with
+Tags (Issue #90): a tag is a dog tag, the id and values of one object (a minutes
+file, a work folder, a data folder or a routine), kept with the object (the head
+of the minutes file, or TAG.md in the folder). Types and properties come only from
+the bundled object types (core/object_types.yaml, domain/common/object_types.py);
+project definitions are not read. Reading and writing a tag (read_tag, write_tag,
+replace_id) and the index line format (index_path, index_line, index_rows) are
+shared in domain/common/. tag.py holds only what is Doberman's own: the state of a
+tag seen by maintenance, which properties the LLM is asked (participants only for
+a new minutes tag, topics whenever empty), dates from names, the H1 title, topic
+normalisation, the answer check and the prompt. Every tag has an id
+(utils/object_id.py) that survives moves and copies of its file. index_page.py
+holds the head of the four indexes .doggies/index/{minutes,work,data,routine}/ALL_INDEX.md
+(generated mark and reading guide), the order (newest date first, undated last,
+then by path; no latest mark), the duplicate-id decision against the previous
+index and the broken-reference check of id properties (previous work against the
+work index, used routine against the routine index). Only tags valid against the
+object types and carrying an id are listed. Each index is one file with no line
+count limit; dogs must not read it whole but grep for the lines they need (#11).
+minutes_index.py, work_index.py, data_index.py and routine_index.py only hold each
+index's title and intro. Doberman never writes routine tags (work routine-id
+does); it only collects them. work_tag.py is the format of 3_Work/<work folder>/TAG.md
+before Issue #90 (summary, continues), kept for commands/work/ until Issue #91; with
 project_fields.py it is not used by the tags Doberman writes. data_tag.py keeps
 the parts of the former data tag that bury still uses (the per-file questions for
 naming a loose file and the mail headers).

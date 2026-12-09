@@ -1,18 +1,22 @@
-"""``patrol`` の札の段と 3 つの目次を、議事録・作業・データで同じ手順で行う（Issue #90）。
+"""``patrol`` のタグの段と 4 つの目次を、議事録・作業・データ・ルーチンで同じ手順で行う（Issue #90）。
 
-tag はドッグタグ（迷子札）。札の規則（読み・書き足し・LLM に聞く項目と応答の検査）は ``domain/doberman/tag.py``、
-目次の行の形は ``domain/doberman/index_page.py``。ここは、対象ごとのモジュール（``minutes_tags``・``work_tags``・
-``data_tags``）が走査で作った ``Unit``（札 1 枚）を受け取り、次を行う:
+タグ（ドッグタグ）の読み書きは共有の ``domain/common/tags.py``（``read_tag``・``write_tag``・``replace_id``）、整備から
+見た状態と LLM に聞く Property と答えの検査は ``domain/doberman/tag.py``、目次の頭・並び・照合は
+``domain/doberman/index_page.py``（1 行の形と置き場は共有の ``domain/common/index.py``）。ここは、対象ごとのモジュール
+（``minutes_tags``・``work_tags``・``data_tags``・``routine_tags``）が走査で作った ``Unit``（タグ 1 つ）を受け取り、
+次を行う:
 
-- **札を書く**（``tag_units``）: 札の無い物・欠けた札を ``limit`` 件まで。機械の値（ID・日時・題名や名前）を決め、
-  LLM には欠けた ``maker_or_maintenance`` の項目だけを 1 件 1 回聞く（ツールを持たない stage）。書く直前に読み直し、
-  走査のときのバイト列と違えば書かない（``records.replace_if_unchanged``）。形の合わない札は書き換えず、理由の名前と
-  場所を ``{kind}_tag_mismatched`` に残す
-- **目次を作る**（``write_index``）: ID を持つ宣言に合う札だけを 1 行ずつ載せる。同じ ID が 2 か所にあれば、書き換える
-  前の目次と照らして元を決め、ほかに新しい ID を付け直す（``{kind}_tag_id_reissued``。決められなければ
-  ``{kind}_tag_id_duplicate``）。前の作業の ID が作業の目次に無ければ ``{kind}_index_link_broken``
+- **タグを書く**（``tag_units``）: タグの無い物・欠けたタグを ``limit`` 件まで。機械の値（ID・日時・題名や名前）を
+  決め、LLM には聞く Property（``Tag.asked``）だけを 1 件 1 回聞く（ツールを持たない stage）。``write_tag`` は空の
+  キーだけを埋め、先頭の塊を型の定義の順に書き直す。書く直前に読み直し、走査のときのバイト列と違えば書かない
+  （``records.replace_if_unchanged``）。形の合わないタグは書き換えず、理由の名前と場所を ``{kind}_tag_mismatched`` に
+  残す。ルーチンのタグは書かない（``Kind.writes`` が偽。書くのは ``work routine-id``）
+- **目次を作る**（``write_index``）: ID を持つ型の定義に合うタグだけを 1 行ずつ載せる。同じ ID が 2 か所にあれば、
+  書き換える前の目次（``index_rows`` で読んだ ID と場所）と照らして元を決め、ほかに新しい ID を付け直す
+  （``replace_id``。``{kind}_tag_id_reissued``。決められなければ ``{kind}_tag_id_duplicate``）。値の形 ``id`` の
+  Property（前の作業・使ったルーチン）の指す先がその型の目次に無ければ ``{kind}_index_link_broken``
 
-値（題名・人名・話題）は RunLog に残さない。残すのは場所・ID・項目の名前・理由の名前だけ。
+値（題名・人名・話題）は RunLog に残さない。残すのは場所・ID・Property の名前・理由の名前だけ。
 """
 
 from __future__ import annotations
@@ -29,29 +33,30 @@ from typing import Any
 from doggies.commands.doberman import excerpt, records, tagging
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.commands.doberman.tagging import Failed
-from doggies.domain.common.tags import Declaration, TagType, generic_declaration, llm_fields
+from doggies.domain.common.index import index_path as common_index_path
+from doggies.domain.common.object_types import ObjectType, ObjectTypes, Rejection, bundled_object_types
+from doggies.domain.common.tags import read_tag, replace_id, write_tag
 from doggies.domain.doberman import index_page
 from doggies.domain.doberman import tag as rules
 from doggies.domain.doberman.index_page import Row
 from doggies.domain.doberman.tag import Tag
 from doggies.services.llm.factory import resolve
 from doggies.services.runlog import RunLog
-from doggies.utils.tag_id import new_id
+from doggies.utils.object_id import new_id
 
 CONCURRENCY = 6  # digest にならう
 #: LLM に渡す資料の上限（境界の行・既存の話題を除く）。超える分は資料を作る側が切る。
 MAX_MATERIAL_BYTES = 24_000
-#: 札を書く・付け直す・読めないの理由の、人向けの説明（``--json`` と RunLog は名前のまま）。
+#: タグを書く・付け直す・読めないの理由の、人向けの説明（``--json`` と RunLog は名前のまま）。
 REASON_TEXT = {
     "call_failed": "LLM を呼び出せませんでした",
     **tagging.REASON_TEXT,
     "invalid_output": "LLM の応答が決まった形ではありませんでした",
-    "write_failed": "札を書き込めませんでした",
-    "verify_mismatch": "書いた札を読み直すと内容が違いました",
+    "write_failed": "タグを書き込めませんでした",
+    "verify_mismatch": "書いたタグを読み直すと内容が違いました",
     "unexpected_error": "想定外のエラーが起きました",
-    "tag_changed": "実行中に札が書き換えられました",
-    "compose_failed": "組み立てた札が規則に合わないので、書いていません",
-    "id_line_not_simple": "ID の行が 1 行の形ではないので、付け直していません",
+    "tag_changed": "実行中にタグが書き換えられました",
+    "tag_refused": "書こうとしたタグが型の定義に合わないので、書いていません",
     "link": "リンク・ジャンクションなので辿りません",
     "hardlink": "ハードリンクなので書き換えません",
     "unreadable": "開けませんでした",
@@ -59,25 +64,28 @@ REASON_TEXT = {
     records.PATH_TOO_LONG: (
         "パスが長すぎます。Windows の 260 文字の上限を超えています。プロジェクトを浅い場所へ移してください"
     ),
-    # 形の合わない札の理由（domain/common/tags.py の check_values と domain/doberman/tag.py の read）
+    # 形の合わないタグの理由（domain/common/object_types.py の check_object、domain/common/tags.py の read_tag と
+    # replace_id、domain/doberman/tag.py の read）
     "not_utf8": "UTF-8 で読めません",
-    "no_frontmatter": "先頭に --- で囲んだ項目がありません",
-    "invalid_frontmatter": "先頭の --- が閉じていないか、項目の形ではありません",
-    "invalid_yaml": "項目を YAML として読めません",
-    "not_mapping": "項目が「名前: 値」の形ではありません",
+    "no_tag": "先頭に --- で囲んだタグがありません",
+    "invalid_frontmatter": "先頭の --- が閉じていないか、「名前: 値」の行の形ではありません",
+    "invalid_yaml": "タグを YAML として読めません",
+    "not_mapping": "タグが「名前: 値」の形ではありません",
     "yaml_alias": "YAML のアンカー・エイリアスは使えません",
-    "duplicate_key": "同じ項目名が 2 回あります",
-    "unknown_field": "宣言に無い項目があります（古い形の札かもしれません）",
-    "missing_id": "ID の項目が空です",
+    "duplicate_key": "同じキーが 2 回あります",
+    "unknown_key": "型の定義に無いキーがあります（古い形のタグかもしれません）",
+    "unknown_type": "型の定義に無い型です",
+    "missing_id": "ID がありません",
     "bad_id": "ID の形が違います",
-    "wrong_prefix": "ID の接頭辞が型と合いません",
+    "id_type_mismatch": "ID の前の部分がこの型と合いません",
+    "target_type_mismatch": "指す先の ID の型が合いません",
     "not_text": "1 行の文字ではありません",
     "not_list": "一覧ではありません",
+    "not_one_line": "改行や制御文字を含みます",
+    "blank": "空白だけの値です",
     "too_long": "長すぎます",
     "too_many": "件数が多すぎます",
-    "breaks_line": "改行や制御文字を含みます",
-    "bad_datetime": "日時の形が違います",
-    "bad_link": "指す先の ID の形が違います",
+    "not_datetime": "日時の形が違います",
 }
 
 
@@ -88,18 +96,18 @@ def why(reason: str | None) -> str:
 
 @dataclass(frozen=True)
 class Kind:
-    """対象ごとの違い。``kind`` は宣言の型の名前で、イベントの名前の頭（``minutes_tagged`` など）にもなる。"""
+    """対象ごとの違い。``kind`` は型の定義の型の名前で、イベントの名前の頭（``minutes_tagged`` など）にもなる。"""
 
     kind: str
-    label: str  # LLM に渡す資料の呼び名（議事録・作業フォルダ・データのフォルダ）
-    spec: object  # stage（``stages.DOBERMAN_TAG_*``）
-    index_reldir: str
+    label: str  # LLM に渡す資料の呼び名（議事録・作業フォルダ・データのフォルダ・ルーチン）
+    spec: object  # stage（``stages.DOBERMAN_TAG_*``）。タグを書かない対象は ``None``
     title: str
     intro: str
-    bare_is_absent: bool = False  # frontmatter の無いファイルを札の無い物とみなす（議事録）
-    check_name: Callable[[str], None] | None = None  # 札のファイルの名前の検査（議事録のファイル名）
+    bare_is_absent: bool = False  # 先頭の塊の無いファイルをタグの無い物とみなす（議事録）
+    writes: bool = True  # Doberman がタグを書く・付け直すか（ルーチンは偽。集めて目次にするだけ）
+    check_name: Callable[[str], None] | None = None  # タグのファイルの名前の検査（議事録のファイル名）
     after_write: Callable[[Path, Unit, bytes, bytes, RunLog], str | None] | None = None  # 書いた後（台帳の引き継ぎ）
-    event: str = ""  # 札のイベントの名前の頭（空なら ``kind``）。データはファイル 1 件の ``data_tag*`` と分ける
+    event: str = ""  # タグのイベントの名前の頭（空なら ``kind``）。データはファイル 1 件の ``data_tag*`` と分ける
     resolve: Callable[[], Callable] | None = None  # backend を起こす関数を返す（テストが対象ごとに差し替える）
     log_root: str = ""  # RunLog の場所の起点（議事録・作業のフォルダ。doctor の ``_RELATIVE_PATHS`` と揃える）
 
@@ -108,11 +116,20 @@ class Kind:
         return self.event or self.kind
 
     @property
-    def type(self) -> TagType:
-        """宣言の型（同梱の宣言に無ければ起動の誤りなので止める）。"""
-        found = declaration().type(self.kind)
+    def type(self) -> ObjectType:
+        """型の定義の型（同梱の型の定義に無ければ起動の誤りなので止める）。"""
+        found = object_types().get(self.kind)
         assert found is not None, self.kind
         return found
+
+    @property
+    def index_path(self) -> str:
+        """目次の場所（案件からの相対。共有の ``index_path``）。"""
+        return common_index_path(self.type)
+
+    @property
+    def index_reldir(self) -> str:
+        return self.index_path.rsplit("/", 1)[0]
 
     def logged(self, location: str) -> str:
         """RunLog に書く場所（``log_root`` からの相対。以前の版のイベントと同じ起点）。"""
@@ -121,14 +138,14 @@ class Kind:
 
 @dataclass(frozen=True)
 class Unit:
-    """札 1 枚。``location`` はプロジェクトからの相対の場所（フォルダは ``/`` で終わる）。"""
+    """タグ 1 つ。``location`` はプロジェクトからの相対の場所（フォルダは ``/`` で終わる）。"""
 
     location: str
-    reldir: str  # 札のファイルのあるフォルダ（プロジェクトからの相対）
-    name: str  # 札のファイルの名前（議事録はそのファイル、ほかは TAG.md）
+    reldir: str  # タグのファイルのあるフォルダ（プロジェクトからの相対）
+    name: str  # タグのファイルの名前（議事録はそのファイル、ほかは TAG.md）
     data: bytes | None  # 走査のときのバイト列（無ければ None）
     tag: Tag
-    machine: dict = field(default_factory=dict)  # 新しい札に書く機械の値（ID 以外）
+    machine: dict = field(default_factory=dict)  # 新しいタグに書く機械の値（ID 以外）
     material: Callable[[], str] | None = None  # LLM に渡す資料を作る（呼ぶときだけ読む）
 
     @property
@@ -138,7 +155,7 @@ class Unit:
 
 @dataclass(frozen=True)
 class Found:
-    """走査の結果。``unreadable`` は札を読めなかった物（``{"path", "reason"}``）。"""
+    """走査の結果。``unreadable`` はタグを読めなかった物（``{"path", "reason"}``）。"""
 
     units: list[Unit]
     unreadable: list[dict] = field(default_factory=list)
@@ -159,8 +176,8 @@ class Found:
         ]
 
     def counts(self) -> dict[str, int]:
-        """``patrol`` と ``sniff`` が同じに数える件数。``incomplete`` は札を書く物（札の無い物と欠けた札）で、
-        ``absent`` はそのうち札の無い物。"""
+        """``patrol`` と ``sniff`` が同じに数える件数。``incomplete`` はタグを書く物（タグの無い物と欠けたタグ）で、
+        ``absent`` はそのうちタグの無い物。"""
         return {
             "incomplete": len(self.pending),
             "absent": self.count("absent"),
@@ -170,19 +187,19 @@ class Found:
         }
 
 
-def declaration() -> Declaration:
-    return generic_declaration()
+def object_types() -> ObjectTypes:
+    return bundled_object_types()
 
 
 def read_unit(
     kind: Kind, location: str, reldir: str, name: str, data: bytes | None, machine: dict, material=None
 ) -> Unit:  # noqa: ANN001
-    tag = rules.read(data, declaration(), kind.kind, bare_is_absent=kind.bare_is_absent)
+    tag = rules.read(data, object_types(), kind.kind, bare_is_absent=kind.bare_is_absent)
     return Unit(location, reldir, name, data, tag, machine, material)
 
 
 def known_topics(units: list[Unit]) -> list[str]:
-    """札に書かれた話題（多く使われている順）。"""
+    """タグに書かれた話題（多く使われている順）。"""
     counts: Counter[str] = Counter()
     for unit in units:
         if unit.tag.state in ("complete", "incomplete"):
@@ -191,7 +208,7 @@ def known_topics(units: list[Unit]) -> list[str]:
 
 
 def log_found(kind: Kind, found: Found, log: RunLog) -> None:
-    """読めなかった物と形の合わない札を 1 件ずつ残す（値ではなく理由の名前）。"""
+    """読めなかった物と形の合わないタグを 1 件ずつ残す（値ではなく理由の名前）。"""
     for item in found.unreadable:
         log.event_sync(
             f"{kind.prefix}_tag_unreadable",
@@ -211,7 +228,7 @@ def log_found(kind: Kind, found: Found, log: RunLog) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 札を書く
+# タグを書く
 # ---------------------------------------------------------------------------
 
 
@@ -234,19 +251,13 @@ def safe_write(project: Path, kind: Kind, unit: Unit, new: bytes) -> str | None:
         raise Failed("write_failed", detail=str(exc)) from exc
 
 
-def _asked_keys(unit: Unit, kind: Kind) -> tuple[str, ...]:
-    tag_type = kind.type
-    names = tuple(item.name for item in llm_fields(tag_type))
-    return names if unit.tag.state == "absent" else tuple(key for key in names if key in unit.tag.missing)
-
-
 async def _ask(
     project: Path, kind: Kind, unit: Unit, keys: tuple[str, ...], known: list[str], backend_name: str, log: RunLog
 ) -> dict[str, object]:
-    tag_type = kind.type
+    object_type = kind.type
     material = unit.material() if unit.material else ""
     material = material.encode("utf-8")[:MAX_MATERIAL_BYTES].decode("utf-8", "ignore")
-    prompt = rules.build_prompt(kind.label, material, known, tag_type, keys)
+    prompt = rules.build_prompt(kind.label, material, known, object_type, keys)
     await log.event(
         f"{kind.prefix}_tag_started",
         stage="patrol",
@@ -254,39 +265,48 @@ async def _ask(
         input_bytes=len(prompt.encode()),
         asked=keys,
     )
-    schema = rules.answer_schema(tag_type, keys)
+    schema = rules.answer_schema(object_type, keys)
     backend = kind.resolve() if kind.resolve else resolve
     pending = tagging.ask(
         backend, kind.spec, schema, prompt, project=project, backend_name=backend_name, log=log, stage="patrol"
     )
     turn = await tagging.call(pending)
-    answers, keyword = rules.check_answers(tagging.structured(turn), declaration(), kind.kind, keys, known)
+    answers, keyword = rules.check_answers(tagging.structured(turn), object_types(), kind.kind, keys, known)
     if answers is None:
         raise Failed("invalid_output", detail=keyword)
     return answers
 
 
+def compose(kind: Kind, unit: Unit, values: dict[str, object]) -> bytes:
+    """``values`` で空のキーを埋めたタグのバイト列（共有の ``write_tag``）。書いた後に読み直して確かめる。
+
+    書けなければ ``tag_refused``（理由の名前は ``detail``）、読み直して型の定義に合わない・ID が違えば
+    ``verify_mismatch``。
+    """
+    new = write_tag(unit.data, object_types(), kind.kind, values)
+    if isinstance(new, Rejection):
+        raise Failed("tag_refused", detail=new.reason)
+    after = read_tag(new, object_types(), kind.kind)
+    if after.state != "ok" or after.id != (unit.tag.id or values.get("id")):
+        raise Failed("verify_mismatch", detail=after.state)
+    return new
+
+
 async def _tag_one(
     project: Path, kind: Kind, unit: Unit, known: list[str], backend_name: str, gate: asyncio.Semaphore, log: RunLog
 ) -> dict:
-    """1 件に札を書いて結果を返す。失敗は ``failed`` として返し、例外にしない（中断だけは伝える）。"""
-    tag_type = kind.type
-    assert tag_type.prefix is not None
+    """1 件にタグを書いて結果を返す。失敗は ``failed`` として返し、例外にしない（中断だけは伝える）。"""
     started = time.monotonic()
     result: dict = {"path": unit.location, "outcome": "written", "reason": None}
     values: dict[str, object] = dict(unit.machine) if unit.tag.state == "absent" else {}
-    if unit.tag.state == "absent" or "id" in unit.tag.missing:
-        values["id"] = new_id(tag_type.prefix)
-    keys = _asked_keys(unit, kind)
+    if unit.tag.needs_id:
+        values["id"] = new_id(kind.kind)
+    keys = unit.tag.asked
     try:
         if keys:
             async with gate:
                 values |= await _ask(project, kind, unit, keys, known, backend_name, log)
-        new = rules.compose(unit.data, unit.tag, tag_type, values)
-        if problem := rules.check_composed(
-            unit.data, unit.tag, new, declaration(), kind.kind, bare_is_absent=kind.bare_is_absent
-        ):
-            raise Failed("compose_failed", detail=problem)
+        new = compose(kind, unit, values)
         skipped = safe_write(project, kind, unit, new)
     except Failed as failure:
         if isinstance(failure, tagging.Deferred):
@@ -304,7 +324,7 @@ async def _tag_one(
         await log.event(f"{kind.prefix}_tag_changed", stage="patrol", level="warning", file=kind.logged(unit.location))
         return result | {"outcome": "changed", "reason": skipped}
     after = kind.after_write(project, unit, unit.data or b"", new, log) if kind.after_write else None
-    added = [item.name for item in tag_type.fields if item.name in values]
+    added = [key for key in kind.type.keys if key in values]
     empty = [key for key in added if values[key] in ("", [])]
     await log.event(
         f"{kind.prefix}_tagged",
@@ -332,7 +352,7 @@ async def _tag_all(
 
 
 def idle(outcome: str, limit: int, found: Found | None) -> dict:
-    """札を書かなかった実行の ``tag``（``dry_run``・``limit_zero``・``nothing_to_do``・対象のフォルダが無い）。"""
+    """タグを書かなかった実行の ``tag``（``dry_run``・``limit_zero``・``nothing_to_do``・対象のフォルダが無い）。"""
     found = found or Found([])
     zero = dict.fromkeys(("processed", "written", "changed", "failed"), 0)
     return {
@@ -348,14 +368,14 @@ def idle(outcome: str, limit: int, found: Found | None) -> dict:
 
 
 def tag_units(project: Path, kind: Kind, found: Found, log: RunLog, *, limit: int, backend_name: str) -> dict:
-    """札の無い物・欠けた札を ``limit`` 件まで書き、``--json`` の ``tag`` を返す。"""
+    """タグの無い物・欠けたタグを ``limit`` 件まで書き、``--json`` の ``tag`` を返す。"""
     pending = found.pending
     selected = tagging.untried(pending, f"{kind.prefix}_tag", lambda unit: unit.location)[: max(limit, 0)]
     counts: dict[str, Any] = found.counts()
     log.event_sync(f"{kind.prefix}_tag_scanned", stage="patrol", **counts, selected=len(selected), limit=limit)
     if not selected:
         result = idle("limit_zero" if pending and limit <= 0 else "nothing_to_do", limit, found)
-        # 同じ実行の前の段（しまう先の判断）で提供元が止めたなら、そのことを札の段の結果にも残す
+        # 同じ実行の前の段（しまう先の判断）で提供元が止めたなら、そのことをタグの段の結果にも残す
         return result | ({"halted": halted, "unprocessed": 0} if (halted := tagging.deferred_by()) else {})
     known = known_topics(found.units)
     results = asyncio.run(_tag_all(project, kind, selected, known, backend_name, log))
@@ -381,7 +401,7 @@ def tag_units(project: Path, kind: Kind, found: Found, log: RunLog, *, limit: in
 
 
 def index_path(kind: Kind) -> str:
-    return f"{kind.index_reldir}/{index_page.NAME}"
+    return kind.index_path
 
 
 def previous_places(project: Path, kind: Kind) -> dict[str, list[str]]:
@@ -391,14 +411,11 @@ def previous_places(project: Path, kind: Kind) -> dict[str, list[str]]:
             data = records.read_optional(directory, dir_fd, index_page.NAME)
     except (OSError, SessionLockError, records.JournalError):
         return {}
-    places: dict[str, list[str]] = {}
-    for location, tag_id, _ in index_page.parse((data or b"").decode("utf-8", "replace")):
-        places.setdefault(tag_id, []).append(location)
-    return places
+    return index_page.previous_places((data or b"").decode("utf-8", "replace"), object_types(), kind.kind)
 
 
 def rows_of(found: Found) -> list[Row]:
-    """目次に載せる札（宣言に合い、ID を持つもの）。"""
+    """目次に載せるタグ（型の定義に合い、ID を持つもの）。"""
     return [
         Row(unit.location, unit.tag.values)
         for unit in found.units
@@ -407,16 +424,16 @@ def rows_of(found: Found) -> list[Row]:
 
 
 def _reissue(project: Path, kind: Kind, unit: Unit, log: RunLog) -> str | None:
-    """``unit`` の ID を付け直す。付け直したら新しい ID、できなければ ``None``（理由は RunLog）。"""
-    tag_type = kind.type
-    assert tag_type.prefix is not None and unit.data is not None
-    old, fresh = unit.tag.id, new_id(tag_type.prefix)
-    new = rules.reissue(unit.data, unit.tag, fresh)
+    """``unit`` の ID を付け直す（共有の ``replace_id``）。付け直したら新しい ID、
+    できなければ ``None``（理由は RunLog）。"""
+    assert unit.data is not None
+    old, fresh = unit.tag.id, new_id(kind.kind)
     try:
-        if new is None:
-            raise Failed("id_line_not_simple")
-        if rules.read(new, declaration(), kind.kind, bare_is_absent=kind.bare_is_absent).id != fresh:
-            raise Failed("compose_failed")
+        new = replace_id(unit.data, object_types(), kind.kind, fresh)
+        if isinstance(new, Rejection):
+            raise Failed(new.reason)
+        if read_tag(new, object_types(), kind.kind).id != fresh:
+            raise Failed("verify_mismatch")
         if (skipped := safe_write(project, kind, unit, new)) == "tag_changed":
             raise Failed("tag_changed")
     except Failed as failure:
@@ -442,34 +459,37 @@ def _reissue(project: Path, kind: Kind, unit: Unit, log: RunLog) -> str | None:
     return fresh
 
 
-def settle_ids(project: Path, kind: Kind, found: Found, log: RunLog, *, reissue: bool) -> tuple[list[Row], dict]:
-    """同じ ID の札を決め、目次に載せる行と、``index`` に足す値（付け直し・決められない重複・切れた参照）を返す。
+def settle_ids(
+    project: Path, kind: Kind, found: Found, log: RunLog, *, reissue: bool, known: dict[str, set[str]] | None = None
+) -> tuple[list[Row], dict]:
+    """同じ ID のタグを決め、目次に載せる行と、``index`` に足す値（付け直し・決められない重複・切れた参照）を返す。
 
-    ``reissue`` が偽（``sniff``・``--dry-run``・``bury`` だけの実行）なら書き換えず、数えるだけ。
+    ``reissue`` が偽（``sniff``・``--dry-run``・``bury`` だけの実行・タグを書かない対象）なら書き換えず、数えるだけ。
+    ``known`` はほかの型の目次に載る ID（作業の使ったルーチンを照らすルーチンの ID）。自分の型の ID は行から足す。
     """
-    tag_type = kind.type
     rows = rows_of(found)
     to_reissue, undecided = index_page.duplicates(rows, previous_places(project, kind))
     by_place = {unit.location: unit for unit in found.units}
     reissued: list[dict] = []
     for place, old in sorted(to_reissue.items()):
-        fresh = _reissue(project, kind, by_place[place], log) if reissue else None
+        fresh = _reissue(project, kind, by_place[place], log) if reissue and kind.writes else None
         if fresh is not None:
             reissued.append({"path": place, "old_id": old, "new_id": fresh})
     if reissued:
         renamed = {item["path"]: item["new_id"] for item in reissued}
         rows = [replace(row, values=row.values | {"id": renamed[row.location]}) if row.location in renamed else row
                 for row in rows]  # fmt: skip
-    for tag_id, places in undecided:
+    for object_id, places in undecided:
         log.event_sync(
             f"{kind.prefix}_tag_id_duplicate",
             stage="patrol",
             level="warning",
-            id=tag_id,
+            id=object_id,
             files=[kind.logged(place) for place in places],
             decided=False,
         )
-    broken = index_page.broken_links(tag_type, rows, {row.id for row in rows})
+    targets = (known or {}) | {kind.kind: {row.id for row in rows}}
+    broken = index_page.broken_links(kind.type, rows, targets)
     for place, name, target in broken:
         log.event_sync(
             f"{kind.kind}_index_link_broken",
@@ -482,7 +502,7 @@ def settle_ids(project: Path, kind: Kind, found: Found, log: RunLog, *, reissue:
     extra = {
         "reissued": reissued,
         "pending_reissue": len(to_reissue) - len(reissued),
-        "duplicates": [{"id": tag_id, "paths": places} for tag_id, places in undecided],
+        "duplicates": [{"id": object_id, "paths": places} for object_id, places in undecided],
         "broken_links": [{"path": place, "field": name, "target": target} for place, name, target in broken],
     }
     return rows, extra
@@ -492,30 +512,22 @@ def index_bytes(kind: Kind, rows: list[Row]) -> bytes:
     return index_page.render(kind.type, rows, kind.title, kind.intro)
 
 
-def _rendered(kind: Kind, rows: list[Row], log: RunLog) -> bytes:
-    """目次のバイト列。列を切った行は、場所・切った列の名前・行の大きさで残す（値は残さない）。"""
-    lines = index_page.index_lines(kind.type, rows)
-    for row, line, cut in lines:
-        if cut:
-            log.event_sync(
-                f"{kind.kind}_index_row_truncated",
-                stage="patrol",
-                level="warning",
-                file=kind.logged(row.location),
-                columns=list(cut),
-                bytes=len(line.encode()),
-            )
-    return index_page.assemble(index_page.head(kind.type, kind.title, kind.intro), (line for _, line, _ in lines))
-
-
 #: 目次を書けなかった outcome → ``mark_failed`` の名前。
 FAILED = {"refused_unmarked": "index_unmarked", "write_failed": "index_write_failed"}
 
 
-def write_index(project: Path, kind: Kind, found: Found, log: RunLog, *, reissue: bool = True) -> dict:
+def write_index(
+    project: Path,
+    kind: Kind,
+    found: Found,
+    log: RunLog,
+    *,
+    reissue: bool = True,
+    known: dict[str, set[str]] | None = None,
+) -> dict:
     """目次を作り直し、``--json`` の ``index`` を返す（``{kind}_index_written``）。"""
-    rows, extra = settle_ids(project, kind, found, log, reissue=reissue)
-    data = _rendered(kind, rows, log)
+    rows, extra = settle_ids(project, kind, found, log, reissue=reissue, known=known)
+    data = index_bytes(kind, rows)
     written = records.write_index(project, Path(kind.index_reldir), data, index_page.NAME)
     numbers = {
         "listed": len(rows),
@@ -556,7 +568,10 @@ def index_state(project: Path, kind: Kind, found: Found) -> str:
 
 
 def read_file(path: Path) -> tuple[bytes | None, str | None]:
-    """札のファイルのバイト列か、読めない理由（リンク・ハードリンク・パスが長すぎる・開けない）。無ければ両方 None。"""
+    """タグのファイルのバイト列か、読めない理由（リンク・ハードリンク・パスが長すぎる・開けない）。
+
+    無ければ両方 None。
+    """
     from doggies.paths import is_link
 
     try:
@@ -606,21 +621,21 @@ def folder_material(root: Path, names: list[str], *, excerpts: int = 3, excerpt_
 
 
 def print_tag(tag: dict | None, index: dict, label: str, console, errors) -> None:  # noqa: ANN001
-    """札の段と目次の結果。``label`` は対象の呼び名（議事録・作業・データのフォルダ）。"""
+    """タグの段と目次の結果。``label`` は対象の呼び名（議事録・作業・データのフォルダ）。"""
     if tag is not None:
         _print_outcome(tag, label, console)
         for item in tag["results"]:
             if item["outcome"] == "failed":
-                errors.print(f"- 札を書けなかった{label}: {item['path']}（{why(item['reason'])}）")
+                errors.print(f"- タグを書けなかった{label}: {item['path']}（{why(item['reason'])}）")
             elif item["outcome"] == "changed":
                 console.print(f"- 書かなかった{label}: {item['path']}（{why(item['reason'])}）")
         for item in tag.get("mismatched_items", []):
             reasons = "、".join(why(reason) for reason in item["reasons"])
             console.print(
-                f"- 形の合わない札（書き換えていません。消せば次の実行で付け直します）: {item['path']}（{reasons}）"
+                f"- 形の合わないタグ（書き換えていません。消せば次の実行で付け直します）: {item['path']}（{reasons}）"
             )
         for item in tag.get("unreadable_items", []):
-            console.print(f"- 札を読めない{label}: {item['path']}（{why(item['reason'])}）")
+            console.print(f"- タグを読めない{label}: {item['path']}（{why(item['reason'])}）")
     _print_index(index, console, errors)
 
 
@@ -628,17 +643,17 @@ def _print_outcome(tag: dict, label: str, console) -> None:  # noqa: ANN001
     outcome, pending = tag["outcome"], tag["incomplete"]
     if outcome == "dry_run":
         console.print(
-            f"何も変更していません（--dry-run）。LLM も呼んでいません（札を書く{label} {pending} 件"
-            f"（うち札の無いもの {tag['absent']} 件）、整った札 {tag['complete']} 件、"
-            f"形の合わない札 {tag['mismatched']} 件）。"
+            f"何も変更していません（--dry-run）。LLM も呼んでいません（タグを書く{label} {pending} 件"
+            f"（うちタグの無いもの {tag['absent']} 件）、整ったタグ {tag['complete']} 件、"
+            f"形の合わないタグ {tag['mismatched']} 件）。"
         )
     elif outcome == "nothing_to_do":
-        console.print(f"札を書く必要のある{label}はありません。")
+        console.print(f"タグを書く必要のある{label}はありません。")
     elif outcome == "limit_zero":
-        console.print(f"--limit 0 のため、札を書きませんでした（札の無い・欠けた{label} {pending} 件）。")
+        console.print(f"--limit 0 のため、タグを書きませんでした（タグの無い・欠けた{label} {pending} 件）。")
     elif outcome == "processed":
         console.print(
-            f"{label}の札を書きました: {tag['processed']} 件を処理し、{tag['written']} 件を書きました"
+            f"{label}のタグを書きました: {tag['processed']} 件を処理し、{tag['written']} 件を書きました"
             f"（残り {tag['remaining']} 件）。"
         )
         if tag["remaining"]:
@@ -663,10 +678,12 @@ def _print_index(index: dict, console, errors) -> None:  # noqa: ANN001
     }
     (errors if outcome in FAILED else console).print(messages[outcome])
     for item in index.get("reissued", []):
-        console.print(f"- 複製された札に新しい ID を付けました: {item['path']}（{item['old_id']} → {item['new_id']}）")
+        console.print(
+            f"- 複製されたタグに新しい ID を付けました: {item['path']}（{item['old_id']} → {item['new_id']}）"
+        )
     for item in index.get("duplicates", []):
         console.print(
-            f"- 同じ ID の札が複数あります（どれが元か決められないので、どれも書き換えていません）: {item['id']}"
+            f"- 同じ ID のタグが複数あります（どれが元か決められないので、どれも書き換えていません）: {item['id']}"
             f"（{'、'.join(item['paths'])}）"
         )
     for item in index.get("broken_links", []):

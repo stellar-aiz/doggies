@@ -7,9 +7,9 @@ UAT が ``3_Work/`` と ``9_FinalOutput/Sanitized/`` に書き込むので、pro
 
 - ``0_KeyContext/charter.md``: 目的・期間・体制。架空の企業名（サンプル精機）と識別できる属性
   （本社の所在地・社長名）
-- ``1_Communication/Minutes/``: 方針が変わった会議を含む議事録 3 件（先頭に札）と、本番の描画で作った議事録の目次
+- ``1_Communication/Minutes/``: 方針が変わった会議を含む議事録 3 件（先頭にタグ）と、本番の描画で作った議事録の目次
 - ``3_Work/``: やり直した作業（前の作業の ID ``previous_work`` 付き）を含む 4 件と ``TAG.md``、本番の描画で作った
-  作業の目次（``.doggies/index/work/``、#3569）。札の形は Issue #90 の汎用の宣言
+  作業の目次（``.doggies/index/work/``、#3569）。タグの形は Issue #90 の型の定義
 - 機密に当たる数値（売上・予算・欠品率）と社内システムの固有名を、チャーターと成果物に分けて置く
 
 学びの仮説の材料は、チャーター（目的・期間）、議事録（月次から週次への切り替えの決定）、作業（予測モデルの
@@ -27,13 +27,14 @@ from pathlib import Path
 
 from uat_fixture_paths import fixture_home, fresh_project
 
-import yaml
 
 from doggies.commands.doberman import minutes_tags, work_tags
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.paths import user_config_dir
 from doggies.services.runlog import RunLog
-from doggies.utils.tag_id import new_id
+from doggies.domain.common.object_types import bundled_object_types
+from doggies.domain.common.tags import write_tag
+from doggies.utils.object_id import new_id
 
 PROJECT = "20260101_project-knowledge"
 COMPANY = "サンプル精機"
@@ -184,9 +185,11 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _tag(values: dict) -> str:
-    """札（frontmatter）。値は patrol が書くのと同じ YAML（Issue #90 の汎用の宣言）。"""
-    return "---\n" + yaml.safe_dump(values, allow_unicode=True, sort_keys=False) + "---\n"
+def _tag(type_name: str, values: dict) -> str:
+    """タグ（先頭の塊）。patrol と同じ共有の ``write_tag`` で書く（Issue #90 の型の定義）。"""
+    tag = write_tag(None, bundled_object_types(), type_name, values)
+    assert isinstance(tag, bytes), tag
+    return tag.decode()
 
 
 def _when(name: str) -> str:
@@ -209,14 +212,14 @@ def _seed_project(home: Path, name: str, charter: str, minutes: dict, works: dic
         title = text.split("\n", 1)[0].removeprefix("# ")
         topics = [line[2:].strip()[:50] for line in text.split("## 議題", 1)[-1].splitlines() if line.startswith("- ")]
         values = {"id": new_id("minutes"), "title": title, "date": _when(file_name), "topics": topics[:5]}
-        _write(minutes_dir / file_name, _tag(values) + "\n" + text)
+        _write(minutes_dir / file_name, _tag("minutes", values) + "\n" + text)
     ids = {folder_name: new_id("work") for folder_name in works}
     for folder_name, (summary, continues, output, body) in works.items():
         folder = project / "3_Work" / folder_name
         _write(folder / output, body)
         values = {"id": ids[folder_name], "date": _when(folder_name)}
         values |= {"previous_work": ids[continues]} if continues else {}
-        _write(folder / "TAG.md", _tag(values | {"topics": [summary[:50]]}))
+        _write(folder / "TAG.md", _tag("work", values | {"topics": [summary[:50]]}))
     with RunLog(cwd=project, dog="doberman", run_kind="uat-fixture") as log:
         _written(minutes_tags.regenerate_index(project, log, reissue=False))
         _written(work_tags.regenerate_index(project, log, reissue=False))

@@ -1,18 +1,18 @@
-"""``patrol --target data``: フォルダごとの札 ``2_Data/<フォルダ>/TAG.md`` と目次（#3501・Issue #90）。
+"""``patrol --target data``: フォルダごとのタグ ``2_Data/<フォルダ>/TAG.md`` と目次（#3501・Issue #90）。
 
-tag はドッグタグ（迷子札）。``2_Data/`` の、ファイルを直接持つフォルダ 1 つごとに、宣言（``core/tags/generic.md`` の
-``data``）の項目を書く（ファイル 1 件ごとの行・種類・まとめ・受領元・概要は持たない）。手順は 3 つの対象で共通
-（``tags.py``）で、ここはデータに固有のことだけを持つ:
+タグ（ドッグタグ）は ``2_Data/`` の、ファイルを直接持つフォルダ 1 つごとの ID と値で、型と Property は型の定義
+（``core/object_types.yaml`` の ``data``）が決める（ファイル 1 件ごとの行・種類・まとめ・受領元・概要は持たない）。
+手順は 4 つの対象で共通（``tags.py``）で、ここはデータに固有のことだけを持つ:
 
-- 新しい札の機械の値: 名前はフォルダの名前、日付は名前の先頭の ``YYYYMMDD[_HHMM]``（無ければフォルダの更新時刻）。
+- 新しいタグの機械の値: 名前はフォルダの名前、日付は名前の先頭の ``YYYYMMDD[_HHMM]``（無ければフォルダの更新時刻）。
   話題だけを LLM（stage ``doberman-tag-data-folder``）に聞く。資料はファイルの名前の一覧と、文字のファイル数件の先頭
-- **管理用の値**は札に書かず ``.doggies/doberman/tag-state/{ID}.json`` に置く（``{"format", "type", "fingerprint",
+- **管理用の値**はタグに書かず ``.doggies/doberman/tag-state/{ID}.json`` に置く（``{"format", "type", "fingerprint",
   "files", "run_id"}``）。指紋は直下のファイルの名前とバイト数から作り（中身は読まない）、変わったときだけ書き直す
-  （``run_id`` は書き直した実行）。中身が変わっても話題は聞き直さない（値のある項目は書き換えない）。どの ``TAG.md``
-  にも無い ID のファイルは、``2_Data/`` を読み切れた実行でだけ消す
+  （``run_id`` は書き直した実行）。中身が変わっても話題は聞き直さない（値のある Property は書き換えない）。
+  どの ``TAG.md`` にも無い ID のファイルは、``2_Data/`` を読み切れた実行でだけ消す
 - 直置きのファイルは ``data_bury.py`` が先にフォルダへしまう。そのときファイル 1 件ずつに聞く値（種類・概要・短い
   名前、stage ``doberman-tag-data``）の呼び出し（``ask_file``）は、しまう先と名前を決めるためだけに使う
-  （札には書かない）。スキャンした PDF と画像は、作った画像を依頼に載せる（``_ask_with_images``、#3560）
+  （タグには書かない）。スキャンした PDF と画像は、作った画像を依頼に載せる（``_ask_with_images``、#3560）
 
 値は RunLog に残さない。LLM を呼ぶのは confined の子の中だけ（``patrol.run_patrol``）。
 """
@@ -45,7 +45,6 @@ KIND = tags.Kind(
     kind=paging.TYPE,
     label="データのフォルダ",
     spec=stages.DOBERMAN_TAG_DATA_FOLDER,
-    index_reldir=paging.RELDIR,
     title=paging.TITLE,
     intro=paging.INTRO,
     resolve=lambda: resolve,  # 呼ぶときに引く（テストが差し替える）
@@ -204,12 +203,12 @@ async def ask_files(project: Path, jobs: list[tuple[File, tuple[str, ...]]], bac
 
 
 # ---------------------------------------------------------------------------
-# フォルダの札
+# フォルダのタグ
 # ---------------------------------------------------------------------------
 
 
 def units(project: Path, found: Scan) -> tags.Found:
-    """フォルダの札の状態（パス順）。読めない ``TAG.md`` は ``unreadable``。"""
+    """フォルダのタグの状態（パス順）。読めない ``TAG.md`` は ``unreadable``。"""
     root = project / DATA_RELDIR
     out: list[tags.Unit] = []
     unreadable: list[dict] = []
@@ -265,7 +264,7 @@ def _state_failed(log: RunLog, action: str, exc: BaseException, tag_id: str | No
 
 
 def write_states(project: Path, found: Scan, settled: tags.Found, log: RunLog) -> dict[str, int]:
-    """目次に載るフォルダの管理用の値を書き、どの札にも無い ID のファイルを消す（読み切れた実行だけ）。"""
+    """目次に載るフォルダの管理用の値を書き、どのタグにも無い ID のファイルを消す（読み切れた実行だけ）。"""
     by_location = {f"{DATA_RELDIR.as_posix()}/{folder.path}": folder for folder in found.folders}
     live: set[str] = set()
     written = 0
@@ -324,9 +323,9 @@ def patrol_data(
     dry_run: bool = False,
     steps: frozenset[str] = frozenset({"bury", "tag"}),
 ) -> dict:
-    """``patrol --target data`` の段: フォルダ構成 → 直置きのファイルをしまう → 札 → 目次（#3501）。
+    """``patrol --target data`` の段: フォルダ構成 → 直置きのファイルをしまう → タグ → 目次（#3501）。
 
-    ``dry_run`` なら中身も読まず何も書かない。札は ``limit`` 件まで（直置きのファイルに聞いた回数を差し引く）、
+    ``dry_run`` なら中身も読まず何も書かない。タグは ``limit`` 件まで（直置きのファイルに聞いた回数を差し引く）、
     しまう先の判断は ``judge_limit`` 件まで（#3433）。``2_Data/MAINTENANCE.md``（#3393）は段の最初に読み、拒否されたら
     何もしない（``tag.outcome`` は ``maintenance_rejected``、終了コード 1）。
 

@@ -6,8 +6,8 @@
 
 - 当てる相手（``targets``）は、通った定義の条件に出てくる対象だけを走査して作る（データだけの定義なら議事録・作業は
   読まない）。並びはデータ・議事録・作業の順で、各対象の中はその ``ALL_INDEX`` の行の順
-- 行と当てる値は、各対象の札から作る（``index_page.index_lines``・``usecase.texts``。Issue #90）。ID を持つ宣言に
-  合う札だけが相手になる
+- 行と当てる値は、各対象のタグから作る（``index_page.lines``・``usecase.texts``。Issue #90）。ID を持つ型の定義に
+  合うタグだけが相手になる
 
 - 定義のフォルダが無ければ、定義が全部消えたとみなす。フォルダを掴めない・読めないときは何も書かず、何も消さない
 - 拒んだ定義の目次は変えない。ほかの定義は続ける。終了コードは変えない（失敗は RunLog と表示に出す）
@@ -141,12 +141,10 @@ class Targets:
 
 
 def _candidates(target: str, kind: tags.Kind, found: tags.Found) -> list[usecase.Candidate]:
-    tag_type = tags.declaration().type(kind.kind)
-    assert tag_type is not None
     rows = tags.rows_of(found)
     return [
         usecase.candidate(target, row.location, line, usecase.texts(row))
-        for row, line, _cut in index_page.index_lines(tag_type, rows)
+        for row, line in index_page.lines(kind.type, rows)
     ]
 
 

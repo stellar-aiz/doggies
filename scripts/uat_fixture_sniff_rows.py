@@ -159,7 +159,7 @@ def _quiet_sniff(project: Path, target: str) -> None:
 
 
 def _tidy_data(project: Path, tidy: dict[str, tuple[str, str, str]] = TIDY_DATA) -> None:
-    """データとフォルダの札を、patrol と同じ形で置く（#3501・Issue #90）。"""
+    """データとフォルダのタグを、patrol と同じ形で置く（#3501・Issue #90）。"""
     data = project / "2_Data"
     for path in tidy:
         _write(data / path, DATA_FILES[path])

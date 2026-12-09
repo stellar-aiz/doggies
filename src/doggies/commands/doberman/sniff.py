@@ -9,12 +9,13 @@
 - しまう予定 ``bury``: ``patrol --target … --dry-run`` の ``bury`` と同じ関数・同じ形（議事録は
   ``minutes_bury.bury_minutes(dry_run=True)``、フォルダ構成があれば ``bury.bury_minutes(dry_run=True)``）。
   ``movable`` はその ``planned`` の件数
-- 札の件数: 対象ごとの走査（``minutes_tags.scan``・``work_tags.scan``・``data_tags.units``）の ``Found.counts``
-  （``patrol`` の ``tag`` と同じ）。``incomplete`` は札を書く物（札の無い物と欠けた札）、``absent`` はそのうち札の無い
-  物、``complete``・``mismatched``（形の合わない札。書き換えない）・``unreadable``（札を読めない物）。Issue #90 より
+- タグの件数: 対象ごとの走査（``minutes_tags.scan``・``work_tags.scan``・``data_tags.units``）の ``Found.counts``
+  （``patrol`` の ``tag`` と同じ）。``incomplete`` はタグを書く物（タグの無い物と欠けたタグ）、``absent`` は
+  そのうちタグの無い物、``complete``・``mismatched``（形の合わないタグ。書き換えない）
+  ・``unreadable``（タグを読めない物）。Issue #90 より
   前の desktop が読む ``unsupported``（= ``unreadable``）、作業の ``broken``・データの ``unexamined``（どちらも
   もう無い概念で常に 0）も残す
-- 目次: 札から作り直した目次と今の ``.doggies/index/<対象>/ALL_INDEX.md`` を比べる（``tags.index_state``。ID の付け
+- 目次: タグから作り直した目次と今の ``.doggies/index/<対象>/ALL_INDEX.md`` を比べる（``tags.index_state``。ID の付け
   直しはしない）
 
 目次の状態は ``current``（同じ）・``stale``（作り直せば変わる）・``unmarked``（人が書いた目次。``patrol`` は
@@ -142,7 +143,7 @@ def _work(project: Path, log: RunLog) -> dict:
 
 
 def _data(project: Path, log: RunLog) -> dict:
-    """データの札（#3501）。``patrol --target data --dry-run`` と同じ走査と数え方で、中身は読まない。"""
+    """データのタグ（#3501）。``patrol --target data --dry-run`` と同じ走査と数え方で、中身は読まない。"""
     zero = _ZERO | {"unexamined": 0}
     layout, extra = _layout(project, "data", log)
     if layout.rejection is not None:
@@ -328,11 +329,11 @@ def _print_moves(console: Console, label: str, counts: dict) -> None:
 
 
 def _print_counts(console: Console, label: str, counts: dict, target: str) -> None:
-    console.print(f"札を書く{label}: {counts['incomplete']} 件（うち札の無いもの {counts['absent']} 件）")
+    console.print(f"タグを書く{label}: {counts['incomplete']} 件（うちタグの無いもの {counts['absent']} 件）")
     if counts["mismatched"]:
-        console.print(f"形の合わない札: {counts['mismatched']} 件（書き換えません。消せば次の整備で付け直します）")
+        console.print(f"形の合わないタグ: {counts['mismatched']} 件（書き換えません。消せば次の整備で付け直します）")
     if counts["unreadable"]:
-        console.print(f"札を読めない{label}: {counts['unreadable']} 件")
+        console.print(f"タグを読めない{label}: {counts['unreadable']} 件")
     if counts["index"] == "stale":
         console.print(f"目次は古くなっています（doggies doberman patrol --target {target} で作り直せます）")
 

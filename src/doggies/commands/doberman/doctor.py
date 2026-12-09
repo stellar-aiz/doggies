@@ -34,15 +34,16 @@
 ``3_Work/Routine/``（ルーチンの定義の置き場、#3380）を移動・``TAG.md`` の補完・目次の対象から外したこと。
 議事録の移動（``patrol``、#3205）は、動かした・動かさなかった議事録の元と先（project からの相対パス、#3257）と
 理由、移動先の年月を出す。
-札（タグ）の整備（Issue #90）は、議事録・作業・データ（フォルダ）で同じ手順のイベントを出す。頭は議事録が
+タグの整備（Issue #90）は、議事録・作業・データ（フォルダ）で同じ手順のイベントを出す。頭は議事録が
 ``minutes``、作業が ``work``、データのフォルダが ``data_folders``（ファイル 1 件を聞く bury の ``data_tag*`` と、
-Issue #90 より前の形の ``data_folder_*`` と分ける）。``{頭}_tagged`` は ID・新しく書いたか書き足したか（``mode``）・
-足したキーと聞いたキーの名前、``{頭}_tag_failed`` は理由、``{頭}_tag_mismatched`` は形の合わない札（古い形を含む。
-書き換えない）の場所と規則の名前、``{頭}_tag_unreadable`` は読めなかった札、``{頭}_tag_id_reissued`` は写した札に
-付け直した新旧の ID、``{頭}_tag_id_duplicate`` は決められない同じ ID の場所の一覧を出す（値は出さない）。目次
-（``{対象}_index_written``）は載せた数・載せなかった数と、切れた参照（``{対象}_index_link_broken``）を出す。データの
-管理用の値は ``data_folders_state_written``・``_removed``・``_failed``。案件の整備定義（#3207）は Issue #90 から
-読まないので、``definition_*`` は古い実行にだけ残る。
+Issue #90 より前の形の ``data_folder_*`` と分ける）、ルーチンが ``routine``（Doberman は集めるだけで書かない）。
+``{頭}_tagged`` は ID・新しく書いたか書き足したか（``mode``）・足したキーと聞いた Property の名前、``{頭}_tag_failed``
+は理由、``{頭}_tag_mismatched`` は形の合わないタグ（古い形は ``unknown_key``。書き換えない）の場所と理由の名前、
+``{頭}_tag_unreadable`` は読めなかったタグ、``{頭}_tag_id_reissued`` は写したタグに付け直した新旧の ID、
+``{頭}_tag_id_duplicate`` は決められない同じ ID の場所の一覧を出す（値は出さない）。目次（``{対象}_index_written``。
+議事録・作業・データ・ルーチン）は載せた数・載せなかった数と、切れた参照（``{対象}_index_link_broken``。前の作業と
+使ったルーチン）を出す。データの管理用の値は ``data_folders_state_written``・``_removed``・``_failed``。案件の整備定義
+（#3207）は Issue #90 から読まないので、``definition_*`` は古い実行にだけ残る。
 ``sniff`` が数える対象ごとの未整備の件数（#3208）は、``{対象}_sniffed`` の件数と目次の状態、数えられなかった
 ``{対象}_sniff_failed`` の理由の名前を出す。しまう予定は ``patrol --dry-run`` と同じ ``*_bury_planned`` で出る。
 対象別・探し方別の目次は *_index_listed にページと除外名、*_index_list_failed に失敗理由が残る（#3608）。
@@ -508,34 +509,35 @@ for _event in (*(f"{target}_sniff_failed" for target in _SNIFF_TARGETS), "sniff_
 # work_scan_truncated は上限で走査を止めた作業の場所と採用件数（作業の古い形の TAG.md の走査、patrol_sources）。
 _VOCABULARY["work_scan_truncated"] = ((), ("listed",), ("file",), False)
 _VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doctor_data.py）
-# 札（タグ）と 3 つの目次（Issue #90、commands/doberman/tags.py）。{頭} は minutes・work・data_folders（データの
-# フォルダの札。ファイル 1 件ずつの data_tag* と、Issue #90 より前の形の data_folder_* と分ける）、目次の {対象} は
-# minutes・work・data。file は議事録・作業ではそのフォルダから、データのフォルダでは project からの相対の場所で、
-# 以前の版のイベントと同じ起点（_RELATIVE_PATHS が project からの相対に直す）。値（題名・人名・話題）は RunLog に
-# 無く、ID・項目の名前・理由の名前だけ。
-# - {頭}_tag_scanned: 件数（incomplete は札を書く物＝札の無い物と欠けた札、absent はそのうち札の無い物、complete、
-#   mismatched は形の合わない札、unreadable は札を読めない物）と、選んだ件数・上限
-# - {頭}_tag_mismatched: 形の合わない札（古い形の TAG.md・壊れた frontmatter を含む）。reasons は理由の名前の一覧
-#   （unknown_field は宣言に無い項目＝古い形の札、yaml_alias・duplicate_key・bad_id など）。書き換えない。利用者が
-#   札を消せば、次の整備で札の無い物として付け直す
-# - {頭}_tag_unreadable: 札のファイルを開けない（link・hardlink・path_too_long・unreadable・invalid_name）
-# - {頭}_tag_started / {頭}_tagged / {頭}_tag_changed / {頭}_tag_failed / {頭}_tag_settled: LLM に聞いた項目の名前
-#   （asked）、書いた項目（added）・空で書いた項目（empty）、mode（new は新しい札、fill は欠けたキーの書き足し）、
-#   書いた ID、議事録の確認台帳の引き継ぎ（ledger）。失敗の理由は compose_failed（組み立てた札が規則に合わない）・
+# タグと 4 つの目次（Issue #90、commands/doberman/tags.py。読み書きは共有の domain/common/tags.py、検査は型の定義
+# core/object_types.yaml）。{頭} は minutes・work・data_folders（データのフォルダのタグ。data_tag*・data_folder_* と
+# 分ける）・routine（集めるだけで書かないので mismatched・unreadable・id_duplicate だけが出る）、{対象} は minutes・
+# work・data・routine。file は 1_Communication/Minutes/・3_Work/・3_Work/Routine/ から、データは project からの相対
+# （_RELATIVE_PATHS が project からの相対に直す）。値（題名・人名・話題）は残さず、ID・Property・理由の名前だけ。
+# - {頭}_tag_scanned: 件数（incomplete は書く物＝タグの無い物と欠けたタグ、absent はそのうちタグの無い物、complete、
+#   mismatched は形の合わないタグ、unreadable は読めない物）と、選んだ件数・上限
+# - {頭}_tag_mismatched: 形の合わないタグ。書き換えない（利用者が消せば次の整備で付け直す）。reasons は理由の名前:
+#   unknown_key は型の定義に無いキー（古い形のタグ）、no_tag は先頭の塊の無い TAG.md、invalid_frontmatter・
+#   invalid_yaml・not_mapping・yaml_alias・duplicate_key は読めない塊、bad_id・id_type_mismatch は ID の形・型、
+#   target_type_mismatch は指す先の型、not_text・not_list・not_one_line・blank・too_long・too_many・not_datetime は値
+# - {頭}_tag_unreadable: タグのファイルを開けない（link・hardlink・path_too_long・unreadable・invalid_name）
+# - {頭}_tag_started / _tagged / _tag_changed / _tag_failed / _tag_settled: 聞いた Property（asked。タグの無い議事録は
+#   participants・topics、ほかは空の topics だけ）、書いたキー（added）・答えが空で書かなかったキー（empty）、mode
+#   （new は新しいタグ、fill は空のキーの書き足し）、ID、確認台帳の引き継ぎ（ledger）。失敗の理由は tag_refused
+#   （共有の write_tag が書かなかった。detail は理由の名前）・verify_mismatch（読み直すと型に合わない・ID が違う）・
 #   invalid_output（LLM の応答が形に合わない。detail は規則の名前）・tag_changed・write_failed など
-# - {頭}_tag_id_reissued: 同じ ID が 2 か所にあり、前回の目次と同じ場所の側を元として、ほかの場所（file）に新しい ID を
-#   付け直した（old_id → new_id）。{頭}_tag_id_reissue_failed は付け直せなかった（理由の名前）
-# - {頭}_tag_id_duplicate: 同じ ID が 2 か所以上にあり、どれが元か決められない（前回の目次に無い・前回も重なっていた・
-#   どれも動いた）。どれも書き換えず、目次には両方載る
-# - {対象}_index_link_broken: 前の作業（field）の ID（target）が作業の目次に無い
-# - {対象}_index_row_truncated: 1 行の上限（index_page.MAX_LINE_BYTES）に収めるために列を切った行の場所・切った列の
-#   名前（columns）・切った後の行の大きさ（bytes）。Issue #90 より前の版は {対象}_index_line_truncated（同じ形）
-# - {対象}_index_written: 目次の書き込み。listed は載せた行、not_listed は ID の無い札・形の合わない札などで載らない物、
-#   reissued・duplicates・broken_links はその件数
-# - data_folders_state_written / data_folders_state_removed / data_folders_state_failed: データのフォルダの管理用の値
-#   .doggies/doberman/tag-state/{ID}.json（指紋・件数・実行番号）を書いた・どの札にも無い ID の物を消した・失敗した
+# - {頭}_tag_id_reissued: 同じ ID が 2 か所にあり、前回の目次（書き換える前の ALL_INDEX.md）と同じ場所の側を元として、
+#   ほかの場所（file）に新しい ID を付け直した（old_id → new_id。共有の replace_id）。_reissue_failed は理由の名前
+# - {頭}_tag_id_duplicate: 同じ ID が 2 か所以上にあり、元を決められない（前回の目次に無い・前回も重なっていた・
+#   どれも動いた。ルーチンは常にこれ）。どれも書き換えず、目次には両方載る
+# - {対象}_index_link_broken: id の Property（field。previous_work・routine）の指す ID（target）が指す先の目次に無い
+# - {対象}_index_written: listed は載せた行、not_listed は ID の無いタグ・形の合わないタグなど、reissued・duplicates・
+#   broken_links は件数。ルーチンの outcome no_routines はルーチンも目次も無いので作らなかった。行は JSON の 1 行
+#   （- {"id": …, "path": …}）で日時の新しい順、最新の印・切り詰めは無い。_index_line_truncated は以前の版だけ
+# - data_folders_state_written / _removed / _failed: データのフォルダの管理用の値
+#   .doggies/doberman/tag-state/{ID}.json（指紋・件数・実行番号）を書いた・どのタグにも無い ID の物を消した・失敗した
 _TAG_COUNTS = ("incomplete", "absent", "complete", "mismatched", "unreadable")
-for _prefix in ("minutes", "work", "data_folders"):
+for _prefix in ("minutes", "work", "data_folders", "routine"):
     _VOCABULARY[f"{_prefix}_tag_scanned"] = ((), (*_TAG_COUNTS, "selected", "limit"), (), False)
     _VOCABULARY[f"{_prefix}_tag_mismatched"] = (("reasons",), (), ("file",), False)
     _VOCABULARY[f"{_prefix}_tag_unreadable"] = (("reason",), (), ("file",), False)
@@ -557,9 +559,8 @@ for _prefix in ("minutes", "work", "data_folders"):
     _VOCABULARY[f"{_prefix}_tag_id_reissued"] = (("old_id", "new_id", "ledger"), (), ("file",), False)
     _VOCABULARY[f"{_prefix}_tag_id_reissue_failed"] = (("id", "reason"), (), ("file",), True)
     _VOCABULARY[f"{_prefix}_tag_id_duplicate"] = (("id", "decided"), (), ("files",), False)
-for _target in ("minutes", "work", "data"):
+for _target in ("minutes", "work", "data", "routine"):
     _VOCABULARY[f"{_target}_index_link_broken"] = (("field", "target"), (), ("file",), False)
-    _VOCABULARY[f"{_target}_index_row_truncated"] = (("columns",), ("bytes",), ("file",), False)
     _VOCABULARY[f"{_target}_index_line_truncated"] = (("columns",), ("bytes",), ("file",), False)
     _VOCABULARY[f"{_target}_index_written"] = (
         ("outcome", "reason"),
@@ -696,6 +697,7 @@ def _files(value: object) -> str | list[str] | None:
 _MINUTES = "1_Communication/Minutes/"
 _DATA = "2_Data/"
 _WORK = f"{WORK_DIR.as_posix()}/"
+_ROUTINE = f"{_WORK}Routine/"
 _BURY_MOVE = ("from", "to")
 _DATA_FILE = ("file",)
 
@@ -707,7 +709,7 @@ _RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
     "usecase_index_listed": ("", ("pages",)),
     **{
         f"{prefix}_{event}": (base, ("file", "files"))
-        for prefix, base in (("minutes", _MINUTES), ("work", _WORK), ("data_folders", ""))
+        for prefix, base in (("minutes", _MINUTES), ("work", _WORK), ("data_folders", ""), ("routine", _ROUTINE))
         for event in (
             "tag_mismatched",
             "tag_unreadable",
@@ -722,8 +724,8 @@ _RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
     },
     **{
         f"{target}_{event}": (base, ("file",))
-        for target, base in (("minutes", _MINUTES), ("work", _WORK), ("data", ""))
-        for event in ("index_link_broken", "index_row_truncated", "index_line_truncated")
+        for target, base in (("minutes", _MINUTES), ("work", _WORK), ("data", ""), ("routine", _ROUTINE))
+        for event in ("index_link_broken", "index_line_truncated")
     },
     "data_folders_state_written": ("", ("file",)),
     **doctor_data.RELATIVE_PATHS,  # 整理ルールの保存と、標準の MAINTENANCE.md を置く maintenance-init（#9）

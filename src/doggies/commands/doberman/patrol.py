@@ -11,11 +11,13 @@ host で動き、子を起こさない）。host が子の前に移して ``--bu
 利用者が実行したときと、``--all``（#3489）が繰り返すときだけ動く。対象（``--target``）は本体で固定し、``minutes``
 と ``work``（#3210、``work_tags.py``）と
 ``data``（#3212、``data_tags.py``）。``minutes`` の段は「bury（月・年のフォルダへの移動、``minutes_bury.py``、
-#3205）→ 走査 → タグの補完 → 目次の再生成」。``work`` も同じ形で、移動は ``work_bury.py``（#3308）。
+#3205）→ 走査 → タグの補完 → 目次の再生成」。``work`` も同じ形で、移動は ``work_bury.py``（#3308）。``work`` の
+目次の段は、ルーチンの目次 ``.doggies/index/routine/`` も作り直す（``routine_tags.py``。ルーチンのタグは書かない）。
 ``data`` は「直置きのファイルをフォルダへしまう → フォルダのタグ ``TAG.md`` → 目次 ``.doggies/index/data/``」（#3501）。
 
-札の段（``minutes_tags.py``、手順は ``tags.py``）は既定で LLM を使い、札の無い・欠けた議事録を古い順に ``--limit`` 件
-（既定 20）まで埋める。``--limit 0`` なら LLM を使わず、移動と目次の作り直しだけをする。``MAINTENANCE.md`` で
+タグの段（``minutes_tags.py``、手順は ``tags.py``）は既定で LLM を使い、タグの無い・欠けた議事録を古い順に
+``--limit`` 件（既定 20）まで埋める。``--limit 0`` なら LLM を使わず、移動と目次の作り直しだけをする。
+``MAINTENANCE.md`` で
 しまう先を LLM に判断させる件数は ``--judge-limit``（省略すると ``--limit`` と同じ）で別に決められる。Desktop は
 補完を 20 件か 50 件にし、判断は 20 件までにする（#3433）。LLM を呼ぶときだけ
 自分を confined で再実行し、未整備が無い・``--limit 0`` なら檻も LLM も起こさない
@@ -28,7 +30,7 @@ host で動き、子を起こさない）。host が子の前に移して ``--bu
 ``--json`` の ``bury`` に載せる。子を起こさないときは、1 つの RunLog の中で移動から目次まで行う。
 ``--dry-run`` は何も変更しない（移動・LLM の呼び出し・子の起動・目次の書き込みをしない）。予定の一覧だけを返す。
 
-札の項目は同梱の汎用の宣言（``core/tags/generic.md``）だけで決まる。案件ごとの整備定義
+タグの Property は同梱の型の定義（``core/object_types.yaml``）だけで決まる。案件ごとの整備定義
 （``.doggies/doberman/definitions/``）は読まない（Issue #87・#90。置いてあっても無視する）。
 
 案件のフォルダ構成 ``MAINTENANCE.md``（#3393、``maintenance.py``）が ``Minutes/`` の直下にあれば、段の最初に読む。
@@ -83,7 +85,7 @@ _FAILED = tags.FAILED
 
 
 def _write_index(project: Path, log: RunLog, *, reissue: bool) -> dict:
-    """移動・札の後の場所で議事録を走査し、目次を作り直す。``--json`` の ``index`` に足す値。"""
+    """移動・タグの後の場所で議事録を走査し、目次を作り直す。``--json`` の ``index`` に足す値。"""
     patrol_sources.observe(project, "minutes")
     return minutes_tags.regenerate_index(project, log, reissue=reissue)
 
@@ -136,7 +138,7 @@ def _patrol_minutes(
             "tag": tags.idle("minutes_dir_missing", limit, None),
             "index": index | missing,
         }
-    # 移動は走査より前（目次と札は移動後の場所で動く）。host が済ませていれば、その結果を載せる。
+    # 移動は走査より前（目次とタグは移動後の場所で動く）。host が済ませていれば、その結果を載せる。
     # 一覧の無い organize: month（#3613）も日付の整理で、読んだフォルダ構成の要約は載せる。
     result: dict = dict(summary)
     if "bury" in steps:
@@ -172,9 +174,9 @@ def _bury_by_layout(
     dry_run: bool,
     steps: frozenset[str] = _BOTH,
 ) -> dict:
-    """``MAINTENANCE.md`` のある議事録の段: 札 → bury（判断と移動）→ 目次。日付の規則では移さない（#3393）。
+    """``MAINTENANCE.md`` のある議事録の段: タグ → bury（判断と移動）→ 目次。日付の規則では移さない（#3393）。
 
-    札は ``limit`` 件まで、しまう先の判断は ``judge_limit`` 件まで（#3433）。
+    タグは ``limit`` 件まで、しまう先の判断は ``judge_limit`` 件まで（#3433）。
     """
     index: dict = {"path": minutes_tags.INDEX_PATH}
     result = dict(summary)
@@ -186,7 +188,7 @@ def _bury_by_layout(
         if "tag" in steps:
             result["tag"] = _dry_tag(project, log, limit)
         return result | {"index": index | {"outcome": "dry_run", "reason": None}}
-    # 札を判断より前に書く（判断の資料は札を書いた後の議事録）。``--json`` のキーの並びは日付の整理とそろえる。
+    # タグを判断より前に書く（判断の資料はタグを書いた後の議事録）。``--json`` のキーの並びは日付の整理とそろえる。
     tag = minutes_tags.run_tags(project, log, limit=limit, backend_name=backend_name) if "tag" in steps else None
     if "bury" in steps:
         result["bury"] = bury.bury_minutes(
@@ -266,7 +268,7 @@ def bury_on_host(project: Path, target: str) -> str:
 
 
 def _failed(result: dict) -> bool:
-    """動かせなかった・札や判断に失敗した・目次を書けなかった・フォルダ構成を拒否した。
+    """動かせなかった・タグや判断に失敗した・目次を書けなかった・フォルダ構成を拒否した。
 
     拒否は ``maintenance`` の要約から読む（``tag`` の無い ``bury`` だけの実行でも同じに効く）。
     """

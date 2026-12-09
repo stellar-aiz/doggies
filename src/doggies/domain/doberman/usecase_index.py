@@ -10,8 +10,8 @@
   ``all``（全部を含む）・``none``（どれも含まない）。``any`` か ``all`` のどちらかは要る。1 条件の中の欄はすべて満たす
 - 言葉は NFKC・casefold・空白の並びを 1 つにまとめた形で、タグの各値に部分一致で当てる（``normalize``）。値は改行で
   つなぐので、言葉が 2 つの値にまたがって当たることはない。``all`` の言葉は、同じタグの別の値にあってよい
-- 当てるのは、3 つの対象とも、札の場所（プロジェクトからの相対）と、札（宣言の項目）の値（Issue #90。``texts``）。
-  一覧の値は 1 件ずつ当てる。目次の列名・最新の印 ``latest``・案内文には当てない
+- 当てるのは、3 つの対象とも、タグの場所（プロジェクトからの相対）と、タグの値（ID と Property。Issue #90。
+  ``texts``）。一覧の値は 1 件ずつ当てる。目次の行のキーの名前（``id``・``path`` など）・案内文には当てない
 - 一覧の行は、その対象の ``ALL_INDEX`` と同じ行。対象ごとにまとめ、``TARGETS`` の順（データ・議事録・作業）に並べ、
   対象の中はその ``ALL_INDEX`` と同じ順（呼ぶ側が候補をこの順で渡す）。頭に対象ごとの当たった件数と読み方を出す。
   行数に上限は無く、1 ファイルに全部載せる（#11）
@@ -179,7 +179,7 @@ def candidate(target: str, path: str, line: str, texts: list[str]) -> Candidate:
 
 
 def texts(row: index_page.Row) -> list[str]:
-    """当てる値: 札の場所と、札の各項目の値（一覧は 1 件ずつ）。"""
+    """当てる値: タグの場所と、タグの各キーの値（一覧は 1 件ずつ）。"""
     found = [row.location]
     for value in row.values.values():
         items = value if isinstance(value, list) else [value]

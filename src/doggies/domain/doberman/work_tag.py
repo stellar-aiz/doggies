@@ -54,10 +54,40 @@ import yaml
 
 from doggies.domain.doberman import project_fields
 from doggies.domain.doberman.definition import Definition, Field, breaks_line
-from doggies.domain.doberman.tag import frontmatter_end
 from doggies.domain.doberman.project_fields import KEY as PROJECT_FIELDS_KEY
 
 TAG_NAME = "TAG.md"
+# 先頭の塊の認識規則の写し（正本は domain/shepherd/minutes.py、共有は domain/common/tags.py）。この旧い形式は
+# commands/work/ のためだけに残り（Issue #91 で置き換わる）、Doberman の整備は共有のタグの読み書きを使う。
+_FM_OPEN = re.compile(r"---[ \t]*")
+_FM_CLOSE = re.compile(r"(?:---|\.\.\.)[ \t]*")
+_FM_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*:(?:[ \t][^\n]*)?")
+_FM_LINE = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_-]*:(?:[ \t][^\n]*)?|[ \t]*-(?:[ \t][^\n]*)?|[ \t]+[^ \t\n][^\n]*|[ \t]*#[^\n]*|[ \t]*"
+)
+
+
+def frontmatter_end(text: str) -> int:
+    """先頭の frontmatter の終わり（閉じの行の改行の直後）の位置。frontmatter が無ければ 0。"""
+    lines: list[str] = []
+    pos = 0
+    while pos < len(text):
+        newline = text.find("\n", pos)
+        end = len(text) if newline == -1 else newline + 1
+        line = text[pos:end].removesuffix("\n").removesuffix("\r")
+        if not lines:
+            if not _FM_OPEN.fullmatch(line):
+                return 0
+        elif _FM_CLOSE.fullmatch(line):
+            block = lines[1:]
+            if block and _FM_KEY.fullmatch(block[0]) and all(_FM_LINE.fullmatch(item) for item in block):
+                return end
+            return 0
+        lines.append(line)
+        pos = end
+    return 0
+
+
 FIELDS: tuple[str, ...] = ("summary", "continues", "routine")
 REQUIRED: tuple[str, ...] = ("summary",)  # 揃っていれば整備済み
 #: 案件の整備定義（#3255）の項目名に使わせない名前。

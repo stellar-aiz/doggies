@@ -4,9 +4,10 @@
 旧 ToDo 管理（#1870 で器ごと削除）は復活させず、「計画・実績管理」の第一歩として文脈メンテだけを
 持つ。
 
-タグは、議事録・作業・データがそれぞれ何かを示す決まった項目の組（dog tag）。置き場所は、議事録が先頭
-（frontmatter）、作業とデータが ``TAG.md``。利用者向けの文言はどの対象でも「タグ」と呼ぶ（#79）。項目は同梱の汎用の
-宣言（``core/tags/generic.md``）だけで決まり、どの札にも ID がある（Issue #89・#90）。
+タグは、議事録・作業・データ・ルーチンの 1 件ずつが何かを示す ID と値の組（dog tag）。置き場所は、議事録が先頭
+（frontmatter）、作業・データ・ルーチンが ``TAG.md``。利用者向けの文言はどの対象でも「タグ」と呼ぶ（#79）。Property は
+同梱の型の定義（``core/object_types.yaml``）だけで決まり、読み書きは共有の ``domain/common/tags.py``、どのタグにも ID が
+ある（Issue #89・#90）。
 
 - ``chat.py``           — ``doberman chat`` の継続会話（confined・逐次表示・停止）
   端末で ``--json`` 無しに呼ぶと、Husky と共通の会話の画面（``commands/conversation_screen.py``）を開く（#3424）
@@ -22,9 +23,12 @@
 - ``usecase_files.py`` — 会話の道具 ``usecase`` で、ユースケースの定義を版照合して保存・削除し、目次を作る（#3537）
 - ``patrol.py``          — ``doberman patrol``・``tag``・``bury``: しまう（bury）・タグを補う（tag）の段を
   ``patrol`` は両方、``tag``・``bury`` は片方だけ行い、目次を作り直す（#3204、#3399）
-- ``tags.py``           — 札の段の共通の手順（Issue #90）: 走査の結果から欠けた札を書き、同じ ID を決め、目次
-  ``.doggies/index/{minutes,work,data}/ALL_INDEX.md`` を作る。対象ごとのモジュールは場所の見つけ方と資料だけを持つ
-- ``minutes_tags.py``   — 議事録の札（先頭の frontmatter）の走査と資料（#3206）
+- ``tags.py``           — タグの段の共通の手順（Issue #90）: 走査の結果から欠けたタグを書き、同じ ID を決め、目次
+  ``.doggies/index/{minutes,work,data,routine}/ALL_INDEX.md`` を作る。対象ごとのモジュールは場所の見つけ方と
+  資料だけを持つ
+- ``routine_tags.py``   — ルーチンのタグ ``3_Work/Routine/<名前>/TAG.md`` を集めてルーチンの目次を作る
+  （書かない、Issue #90）
+- ``minutes_tags.py``   — 議事録のタグ（先頭の frontmatter）の走査と資料（#3206）
 - ``work_tags.py``      — ``patrol --target work``: 各作業の ``TAG.md`` の走査と資料（#3210）
 - ``work_bury.py``      — ``patrol --target work`` の移動: 先月以前の作業を月・年のフォルダへ（LLM 不使用。#3308）。
   ``3_Work/MAINTENANCE.md`` があれば一覧のフォルダへ振り分ける（#3574）

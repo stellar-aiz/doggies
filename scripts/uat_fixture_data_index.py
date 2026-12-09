@@ -35,12 +35,13 @@ from reportlab.pdfgen import canvas
 
 from uat_fixture_paths import fixture_home
 
-import yaml
 
 from doggies.commands.doberman import data_scan
 from doggies.commands.doberman.patrol import run_patrol
 from doggies.domain.doberman import tag as tag_rules
-from doggies.utils.tag_id import new_id
+from doggies.domain.common.object_types import bundled_object_types
+from doggies.domain.common.tags import write_tag
+from doggies.utils.object_id import new_id
 from doggies.paths import user_config_dir
 
 SALES = "20261101_社内資料/売上実績.xlsx"
@@ -185,7 +186,7 @@ def _seed_project(home: Path, suffix: str) -> Path:
     return project
 
 
-# LLM の値の代わり。フォルダの (概要, 話題, 受領元)。札には話題だけを書く（Issue #90）。
+# LLM の値の代わり。フォルダの (概要, 話題, 受領元)。タグには話題だけを書く（Issue #90）。
 DOBERMAN_FOLDERS = {
     "20261101_社内資料/": ("2026 年 10 月までの売上実績と市場調査", "月次売上実績", "X 社 経営企画部"),
     "20261201_社内資料/": ("2026 年 11 月までの売上実績", "月次売上実績", "X 社 経営企画部"),
@@ -197,9 +198,9 @@ DOBERMAN_FOLDERS = {
 
 
 def write_tags(project: Path, folders: dict[str, tuple[str, str, str]] | None = None) -> None:
-    """各フォルダの ``TAG.md`` を、patrol が書くのと同じ形で置く（LLM なし、Issue #90 の汎用の宣言）。
+    """各フォルダの ``TAG.md`` を、patrol が書くのと同じ形で置く（LLM なし、Issue #90 の型の定義）。
 
-    ``folders`` はフォルダの (概要, 話題, 受領元) で、札には話題だけを書く（概要・受領元は Issue #90 で札から外した）。
+    ``folders`` はフォルダの (概要, 話題, 受領元) で、タグには話題だけを書く（概要・受領元は Issue #90 でタグから外した）。
     """
     data = project / "2_Data"
     for folder in data_scan.scan(project).folders:
@@ -211,8 +212,9 @@ def write_tags(project: Path, folders: dict[str, tuple[str, str, str]] | None = 
             "date": tag_rules.date_from_name(name) or "2026-11-10",
             "topics": [topic] if topic else [],
         }
-        text = "---\n" + yaml.safe_dump(values, allow_unicode=True, sort_keys=False) + "---\n"
-        (data / folder.path / data_scan.TAG_NAME).write_text(text, encoding="utf-8", newline="\n")
+        tag = write_tag(None, bundled_object_types(), "data", values)
+        assert isinstance(tag, bytes), tag
+        (data / folder.path / data_scan.TAG_NAME).write_bytes(tag)
 
 
 def _seed_doberman(project: Path) -> None:

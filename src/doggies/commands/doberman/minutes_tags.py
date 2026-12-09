@@ -1,11 +1,12 @@
-"""``patrol --target minutes`` の札: 議事録の先頭の frontmatter に汎用の札を書く（#3206・Issue #90）。
+"""``patrol --target minutes`` のタグ: 議事録の先頭の塊にタグを書く（#3206・Issue #90）。
 
-tag はドッグタグ（迷子札）。議事録 1 件ごとに、宣言（``core/tags/generic.md`` の ``minutes``）の項目を書く。
-手順は 3 つの対象で共通（``tags.py``）で、ここは議事録に固有のことだけを持つ:
+タグ（ドッグタグ）は議事録 1 件ごとの ID と値で、型と Property は型の定義（``core/object_types.yaml`` の ``minutes``）
+が決める。手順は 4 つの対象で共通（``tags.py``）で、ここは議事録に固有のことだけを持つ:
 
-- 走査（``scan``）: ``1_Communication/Minutes/`` の下の ``.md``（古い順）。frontmatter の無い議事録は札の無い物
-- 新しい札の機械の値: 題名は本文の最初の H1（無ければファイル名）、日時はファイル名の先頭の ``YYYYMMDD[_HHMM]``
-  （無ければ更新時刻）。参加者・話題は LLM（stage ``doberman-tag-minutes``）。資料は本文
+- 走査（``scan``）: ``1_Communication/Minutes/`` の下の ``.md``（古い順）。先頭の塊の無い議事録はタグの無い物
+- 新しいタグの機械の値: 題名は本文の最初の H1（無ければファイル名）、日時はファイル名の先頭の ``YYYYMMDD[_HHMM]``
+  （無ければ更新時刻）。参加者・話題は LLM（stage ``doberman-tag-minutes``）。資料は本文。既にタグのある議事録
+  （Shepherd が書いたものなど）は、ID が無ければ足し、話題が空なら話題だけを聞く（参加者は空でも聞き直さない）
 - 書いた・ID を付け直した議事録が確認台帳に記録済みの内容だったら、新しい内容へ確認を引き継ぐ（``carry_over``）
 
 書き込みは議事録のフォルダを掴んだ上で、リパースポイント・リンクを辿らずに開き、読んだときと同じバイト列のときだけ
@@ -52,7 +53,6 @@ KIND = tags.Kind(
     kind=paging.TYPE,
     label="議事録",
     spec=stages.DOBERMAN_TAG_MINUTES,
-    index_reldir=paging.RELDIR,
     log_root=paging.MINUTES_PREFIX,
     title=paging.TITLE,
     intro=paging.INTRO,
@@ -66,14 +66,13 @@ INDEX_PATH = tags.index_path(KIND)
 
 def _machine(path: Path, data: bytes, tag: rules.Tag) -> dict:
     name = path.name
-    body = data.removeprefix(b"\xef\xbb\xbf")[tag.end :].decode("utf-8", "replace")
-    title = rules.heading(body) or rules.one_line(name.removesuffix(".md"), 200)
+    title = rules.heading(rules.body(data, tag)) or rules.one_line(name.removesuffix(".md"), 200)
     date = rules.date_from_name(name) or rules.date_from_mtime(path.stat().st_mtime_ns)
     return {"title": title[:200], "date": date}
 
 
 def scan(project: Path) -> tags.Found:
-    """議事録の札の状態（古い順）。LLM を使わない。"""
+    """議事録のタグの状態（古い順）。LLM を使わない。"""
     root = project / MINUTES_RELDIR
     units: list[tags.Unit] = []
     unreadable: list[dict] = []
@@ -92,12 +91,11 @@ def scan(project: Path) -> tags.Found:
         if reason is not None or data is None:
             unreadable.append({"path": rel, "reason": reason})
             continue
-        tag = rules.read(data, tags.declaration(), KIND.kind, bare_is_absent=True)
+        tag = rules.read(data, tags.object_types(), KIND.kind, bare_is_absent=True)
         machine = _machine(path, data, tag) if tag.state == "absent" else {}
 
-        def material(name: str = path.name, text: bytes = data, end: int = tag.end) -> str:
-            body = text.removeprefix(b"\xef\xbb\xbf")[end:].decode("utf-8", "replace")
-            return f"ファイル名: {name}\n\n{body}"
+        def material(name: str = path.name, text: bytes = data, found: rules.Tag = tag) -> str:
+            return f"ファイル名: {name}\n\n{rules.body(text, found)}"
 
         parent = PurePosixPath(rel).parent.as_posix()
         units.append(tags.Unit(rel, parent, path.name, data, tag, machine, material))
@@ -105,7 +103,7 @@ def scan(project: Path) -> tags.Found:
 
 
 def run_tags(project: Path, log: RunLog, *, limit: int, backend_name: str) -> dict:
-    """札の無い・欠けた議事録を ``limit`` 件まで書き、``--json`` の ``tag`` を返す。"""
+    """タグの無い・欠けた議事録を ``limit`` 件まで書き、``--json`` の ``tag`` を返す。"""
     found = scan(project)
     tags.log_found(KIND, found, log)
     return tags.tag_units(project, KIND, found, log, limit=limit, backend_name=backend_name)

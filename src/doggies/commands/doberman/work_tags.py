@@ -1,20 +1,24 @@
-"""``patrol --target work``: 各作業フォルダの ``TAG.md`` に汎用の札を書き、目次を作る（#3210・#3569・Issue #90）。
+"""``patrol --target work``: 各作業フォルダの ``TAG.md`` にタグを書き、作業とルーチンの目次を作る。
 
-tag はドッグタグ（迷子札）。作業フォルダ 1 つごとに、宣言（``core/tags/generic.md`` の ``work``）の項目を書く。
-手順は 3 つの対象で共通（``tags.py``）で、ここは作業に固有のことだけを持つ:
+#3210・#3569・Issue #90。タグ（ドッグタグ）は作業フォルダ 1 つごとの ID と値で、型と Property は型の定義
+（``core/object_types.yaml`` の ``work``）が決める。手順は 4 つの対象で共通（``tags.py``）で、
+ここは作業に固有のことだけを持つ:
 
 - 単位は作業フォルダ 1 つ。``3_Work/`` の直下と、日付で移した先（``YYYYMM/``・``YYYY/YYYYMM/`` の下。
   ``work_bury.py``、#3308）のフォルダを作業にする。直下の ``Routine/``（ルーチンの定義、#3380）は作業にしない。
   ドット・``_`` で始まるものは、どの深さでも単位にしない。リンク・ジャンクションは辿らない。``TAG.md`` も他の
   ファイルも無い空のフォルダには書かない
-- 新しい札の機械の値は日時だけ（フォルダ名の先頭の ``YYYYMMDD[_HHMM]``、無ければ更新時刻）。報告対象は利用者、
-  前の作業・使ったルーチンは作った犬（Husky）が書く項目で、Doberman は書かず、LLM にも聞かない。話題だけを LLM
+- 新しいタグの機械の値は日時だけ（フォルダ名の先頭の ``YYYYMMDD[_HHMM]``、無ければ更新時刻）。報告対象は利用者、
+  前の作業・使ったルーチンは作った犬（Husky）が書く Property で、Doberman は書かず、LLM にも聞かない。話題だけを LLM
   （stage ``doberman-tag-work``）に聞く。資料はファイルの名前の一覧と、文字のファイル数件の先頭
-- 古い形の ``TAG.md``（``summary``・``continues`` など）は形の合わない札として報告し、書き換えも退避もしない
+- 古い形の ``TAG.md``（``summary``・``continues`` など）は形の合わないタグ（``unknown_key``）として報告し、書き換えも
+  退避もしない
+- 目次を作るときに、ルーチンの目次（``routine_tags``。``3_Work/Routine/`` のタグを集めるだけ）も作り、前の作業は作業の
+  目次、使ったルーチンはルーチンの目次の ID と照らして切れた参照を報告する
 
 段の順は、フォルダ構成 → 移動（``work_bury``。host で 1 回だけ。confined の子は host の結果を受け取る）→ 走査 →
-札 → 目次。``3_Work/MAINTENANCE.md``（#3574）が読めたら、移動は振り分けになり、走査は一覧のフォルダの中の 1 段も
-作業として読む。拒否されたら移動・札・目次のどれもしない。``scan`` は LLM を使わない（``sniff`` からも呼べる）。
+タグ → 目次。``3_Work/MAINTENANCE.md``（#3574）が読めたら、移動は振り分けになり、走査は一覧のフォルダの中の 1 段も
+作業として読む。拒否されたら移動・タグ・目次のどれもしない。``scan`` は LLM を使わない（``sniff`` からも呼べる）。
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from doggies.commands.doberman import bury, minutes_bury, patrol_sources, stages, tags, work_bury
+from doggies.commands.doberman import bury, minutes_bury, patrol_sources, routine_tags, stages, tags, work_bury
 from doggies.commands.doberman import maintenance as layouts
 from doggies.commands.doberman.work_bury import WORK_RELDIR, period_like
 from doggies.commands.work.folders import is_work_folder
@@ -45,7 +49,6 @@ KIND = tags.Kind(
     kind=paging.TYPE,
     label="作業フォルダ",
     spec=stages.DOBERMAN_TAG_WORK,
-    index_reldir=paging.RELDIR,
     log_root=paging.WORK_PREFIX,
     title=paging.TITLE,
     intro=paging.INTRO,
@@ -128,7 +131,7 @@ def _listing(folder: Path) -> list[str]:
 
 
 def scan(project: Path, log: RunLog | None = None, layout: Maintenance | None = None) -> tags.Found:
-    """作業の札の状態（LLM 不使用）。``layout`` は ``3_Work/MAINTENANCE.md``（#3574、``_places``）。"""
+    """作業のタグの状態（LLM 不使用）。``layout`` は ``3_Work/MAINTENANCE.md``（#3574、``_places``）。"""
     root = project / WORK_RELDIR
     units: list[tags.Unit] = []
     unreadable: list[dict] = []
@@ -180,14 +183,21 @@ def needs_llm(project: Path, limit: int, layout: Maintenance | None = None) -> b
 
 
 def run_tags(project: Path, log: RunLog, *, limit: int, backend_name: str, layout: Maintenance | None = None) -> dict:
-    """札の無い・欠けた作業を新しい順に ``limit`` 件まで書き、``--json`` の ``tag`` を返す。"""
+    """タグの無い・欠けた作業を新しい順に ``limit`` 件まで書き、``--json`` の ``tag`` を返す。"""
     found = scan(project, log, layout)
     return tags.tag_units(project, KIND, found, log, limit=limit, backend_name=backend_name)
 
 
 def regenerate_index(project: Path, log: RunLog, layout: Maintenance | None = None, *, reissue: bool = True) -> dict:
+    """ルーチンの目次を作り直し、その ID と照らして作業の目次を作り直す。
+
+    ``index.routines`` にルーチンの目次の結果を載せる。
+    """
     patrol_sources.observe(project, "work")
-    return tags.write_index(project, KIND, scan(project, layout=layout), log, reissue=reissue)
+    routines, routine_ids = routine_tags.regenerate_index(project, log)
+    found = scan(project, layout=layout)
+    index = tags.write_index(project, KIND, found, log, reissue=reissue, known={routine_tags.KIND.kind: routine_ids})
+    return index | {"routines": routines}
 
 
 def patrol_work(
@@ -201,12 +211,12 @@ def patrol_work(
     steps: frozenset[str] = frozenset({"bury", "tag"}),
     judge_limit: int | None = None,
 ) -> dict:
-    """``patrol --target work`` の段: フォルダ構成 → 移動 → 札 → 目次。``dry_run`` なら何も変えない。
+    """``patrol --target work`` の段: フォルダ構成 → 移動 → タグ → 目次。``dry_run`` なら何も変えない。
 
     ``bury_run`` は host が移動を済ませた実行の run_id（confined の子だけ）。``steps`` は行う段（#3399）。
-    フォルダ構成 ``3_Work/MAINTENANCE.md``（#3574）が拒否されたら移動・札・目次のどれもしない
+    フォルダ構成 ``3_Work/MAINTENANCE.md``（#3574）が拒否されたら移動・タグ・目次のどれもしない
     （``maintenance_rejected``）。読めたら日付の移動の代わりに振り分け（判断は ``judge_limit`` 件まで。``None`` なら
-    ``limit``）、走査は一覧のフォルダの中も読む。目次で同じ ID の札を付け直すのは ``tag`` を行う実行だけ。
+    ``limit``）、走査は一覧のフォルダの中も読む。目次で同じ ID のタグを付け直すのは ``tag`` を行う実行だけ。
     """
     index: dict = {"path": INDEX_PATH}
     summary: dict = {}
