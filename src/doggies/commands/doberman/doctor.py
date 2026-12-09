@@ -415,14 +415,11 @@ _VOCABULARY["work_bury_carried"] = (("host_run_id", "outcome", "handoff"), (), (
 # sniff が数える対象ごとの未整備の件数（#3208、#3399）。数えられなかった対象は理由の名前だけを写す。
 # 旧名 sniff_status・sniff_status_failed と、Issue #94 より前の sniff だけが出した件数は、古い行を読むためだけに残す。
 _LEGACY_SNIFF_COUNTS = ("unsupported", "broken", "empty", "invalid", "unexamined", "gone", "fields_missing")
+_TAG_COUNTS = ("incomplete", "absent", "complete", "tagged", "mismatched", "unreadable")
 _SNIFF_COUNTED: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool] = (
     ("target", "index", "pages_error"),
     (
-        "incomplete",
-        "absent",
-        "complete",
-        "mismatched",
-        "unreadable",
+        *_TAG_COUNTS,
         "movable",
         *_LEGACY_SNIFF_COUNTS,
         "duplicates_total",
@@ -447,7 +444,8 @@ _VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doct
 # work・data・routine。file は 1_Communication/Minutes/・3_Work/・3_Work/Routine/ から、データは project からの相対
 # （_RELATIVE_PATHS が project からの相対に直す）。値（題名・人名・話題）は残さず、ID・Property・理由の名前だけ。
 # - {頭}_tag_scanned: 件数（incomplete は書く物＝タグの無い物と欠けたタグ、absent はそのうちタグの無い物、complete、
-#   mismatched は形の合わないタグ、unreadable は読めない物）と、選んだ件数・上限
+#   tagged は型の定義に合うタグの付いた物＝complete と欠けたタグ（Issue #115）、mismatched は形の合わないタグ、
+#   unreadable は読めない物）と、選んだ件数・上限
 # - {頭}_tag_mismatched: 形の合わないタグ。書き換えない（消せば次の整備で付け直す）。reasons: unknown_key は型の定義
 #   に無いキー（古い形）、no_tag は先頭の塊の無い TAG.md、too_large は 256 KiB 超の TAG.md、invalid_frontmatter・
 #   invalid_yaml・not_mapping・yaml_alias・duplicate_key は読めない塊、bad_id・id_type_mismatch・target_type_mismatch
@@ -468,7 +466,6 @@ _VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doct
 #   （- {"id": …, "path": …}）で日時の新しい順、最新の印・切り詰めは無い。_index_line_truncated・reissued は以前の版だけ
 # - data_folders_state_written / _removed / _failed: データのフォルダの管理用の値
 #   .doggies/doberman/tag-state/{ID}.json（指紋・件数・実行番号）を書いた・どのタグにも無い ID の物を消した・失敗した
-_TAG_COUNTS = ("incomplete", "absent", "complete", "mismatched", "unreadable")
 for _prefix in ("minutes", "work", "data_folders", "routine"):
     _VOCABULARY[f"{_prefix}_tag_scanned"] = ((), (*_TAG_COUNTS, "selected", "limit"), (), False)
     _VOCABULARY[f"{_prefix}_tag_mismatched"] = (("reasons",), (), ("file",), False)

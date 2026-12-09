@@ -3,7 +3,7 @@ import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useDobermanChat, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
 import {
-  DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, type DobermanPatrolLimit,
+  DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, isCounted, type DobermanPatrolLimit,
   type DobermanDataSniffCounts, type DobermanDataPatrolResult, type DobermanMinutesSniffCounts, type DobermanMinutesPatrolResult,
   type DobermanMinutesStatus, type DobermanSniffBuryPlan, type DobermanSniffMaintenance, type DobermanBrokenLink,
   type DobermanDuplicateId, type DobermanMismatchedTag,
@@ -160,7 +160,7 @@ function documentReasonText(reason: string | null, keyword: string | null): stri
 }
 
 /**
- * 形の合わないタグの理由（CLI の `tags.REASON_TEXT` の後半が正本。`domain/common/object_types.py` の check_object、
+ * 形式の違うタグの理由（CLI の `tags.REASON_TEXT` の後半が正本。`domain/common/object_types.py` の check_object、
  * `domain/common/tags.py` の read_tag、`domain/doberman/tag.py` の read）。移動・補完の理由の `reasonText` とは
  * 同じ名前でも意味が違う（too_large は TAG.md の大きさ）ので分ける。対応の無い名前は、名前を出さずに汎用の文にする。
  */
@@ -174,7 +174,7 @@ function mismatchReasonText(reason: string): string {
     case "not_mapping": return uiT("タグが「名前: 値」の形ではありません")
     case "yaml_alias": return uiT("YAML のアンカー・エイリアスは使えません")
     case "duplicate_key": return uiT("同じキーが 2 回あります")
-    case "unknown_key": return uiT("今のタグに無い項目があります（古い形のタグかもしれません）")
+    case "unknown_key": return uiT("今のタグに無い項目があります")
     case "unknown_type": return uiT("型の定義に無い型です")
     case "missing_id": return uiT("ID がありません")
     case "bad_id": return uiT("ID の形が違います")
@@ -390,9 +390,39 @@ function ProblemList({ items, total }: { items: { key: string; text: string }[];
 }
 
 /**
- * 整備では直らない物（Issue #94）。形の合わないタグは書き換えないので、どこを消せば付け直すか（retag、対象ごと）を
- * 添える。決められない重複・切れた参照は場所だけを出す（直す操作は画面に置かない）。理由と Property は名前を出さず
- * 説明に直す。
+ * 機械では直せない問題の 1 種類（Issue #115）。件数の見出し、直し方（あれば）、場所の一覧（あれば）の順に出す。
+ * 一覧は長いパスが並ぶので、閉じた状態を既定にして、見たいときだけ開く。
+ */
+function Problem({ title, fix, children }: { title: string; fix?: string; children?: ReactNode }) {
+  return (
+    <div className="mt-1">
+      <p>{title}</p>
+      {fix && <p>{fix}</p>}
+      {children && <details>
+        <summary className="cursor-pointer">{uiT("場所を見る")}</summary>
+        {children}
+      </details>}
+    </div>
+  )
+}
+
+/**
+ * 形式の違うタグの場所と理由。届いた一覧の全件が同じ理由なら、理由は一覧の上に 1 回だけ書き、行は場所だけにする。
+ * 違うときは行ごとに理由を添える（理由の文が括弧を持つので、括弧では包まない）。
+ */
+function MismatchedList({ items, total }: { items: DobermanMismatchedTag[]; total: number }) {
+  const rows = items.map(item => ({ path: item.path, reason: item.reasons.map(mismatchReasonText).join(uiT("、")) }))
+  const shared = rows.every(row => row.reason === rows[0].reason) ? rows[0].reason : null
+  return <>
+    {shared !== null && <p>{uiT("理由: {{reason}}", { reason: shared })}</p>}
+    <ProblemList total={total} items={rows.map(row => ({ key: row.path, text: shared !== null ? row.path : `${row.path}: ${row.reason}` }))} />
+  </>
+}
+
+/**
+ * 対象ごとの欄の 3 段目。整備では直らない物（Issue #94・#115）。形式の違うタグは書き換えないので、どこを直すか消せば
+ * 付け直すか（retag、対象ごと）を見出しのすぐ下に添える。決められない重複・切れた参照は場所だけを出す（直す操作は
+ * 画面に置かない）。タグを読めない物は、CLI が場所を返さないので件数だけ。理由と Property は名前を出さず説明に直す。
  */
 function TagProblems({ counts, retag }: { counts: TagProblemCounts; retag: string }) {
   const mismatched: DobermanMismatchedTag[] = counts.mismatched_items ?? []
@@ -401,27 +431,24 @@ function TagProblems({ counts, retag }: { counts: TagProblemCounts; retag: strin
   const duplicateTotal = counts.duplicates_total ?? 0
   const brokenTotal = counts.broken_links_total ?? 0
   return <>
-    {counts.mismatched > 0 && <>
-      <p>{uiT("形の合わないタグ {{count}} 件（整備では書き換えません）", { count: counts.mismatched })}</p>
-      <ProblemList total={counts.mismatched} items={mismatched.map(item => ({ key: item.path,
-        text: uiT("{{path}}（{{reason}}）", { path: item.path, reason: item.reasons.map(mismatchReasonText).join(uiT("、")) }) }))} />
-      <p>{retag}</p>
-    </>}
-    {counts.unreadable > 0 && <p>{uiT("タグを読めないもの {{count}} 件", { count: counts.unreadable })}</p>}
-    {duplicateTotal > 0 && <>
-      <p>{uiT("同じ ID のタグが複数あり、どれが元か決められないもの {{count}} 組（どれも書き換えません）", { count: duplicateTotal })}</p>
-      <ProblemList total={duplicateTotal} items={duplicates.map(item => ({ key: item.id, text: item.paths.join(uiT("、")) }))} />
-    </>}
-    {brokenTotal > 0 && <>
-      <p>{uiT("指す先が見つからない参照 {{count}} 件", { count: brokenTotal })}</p>
-      <ProblemList total={brokenTotal} items={broken.map(item => ({ key: `${item.path}:${item.field}`,
-        text: uiT("{{path}} の{{field}}", { path: item.path, field: linkFieldText(item.field) }) }))} />
-    </>}
+    {counts.mismatched > 0 && <Problem title={uiT("形式の違うタグ {{count}} 件（目次に載っていません）", { count: counts.mismatched })} fix={retag}>
+      {mismatched.length > 0 && <MismatchedList items={mismatched} total={counts.mismatched} />}
+    </Problem>}
+    {counts.unreadable > 0 && <Problem title={uiT("タグを読めないもの {{count}} 件", { count: counts.unreadable })} />}
+    {duplicateTotal > 0 && <Problem title={uiT("同じ ID のタグが複数あり、どれが元か決められないもの {{count}} 組（どれも書き換えません）", { count: duplicateTotal })}>
+      {duplicates.length > 0 && <ProblemList total={duplicateTotal} items={duplicates.map(item => ({ key: item.id, text: item.paths.join(uiT("、")) }))} />}
+    </Problem>}
+    {brokenTotal > 0 && <Problem title={uiT("指す先が見つからない参照 {{count}} 件", { count: brokenTotal })}>
+      {broken.length > 0 && <ProblemList total={brokenTotal} items={broken.map(item => ({ key: `${item.path}:${item.field}`,
+        text: uiT("{{path}} の{{field}}", { path: item.path, field: linkFieldText(item.field) }) }))} />}
+    </Problem>}
   </>
 }
 
 /**
  * 1 行の描き方。件数（counts）と押す前の案内（plan）を、数えた件数と選んだ件数（limit）から対象ごとに決める。
+ * counts は、状態（タグの付いた件数 `tagged`。数えた対象なら 0 件でも出す）→ これからやること（移す・タグを付ける）→ 整備では直らない物の
+ * 順に並べる（Issue #115）。
  * tagging は LLM でタグを補う段があるか（あるときだけ件数を選べる、#3433）。attention は整備では直らない物が
  * あるか（行は出すが「整備する」は出さない、Issue #94）。
  */
@@ -445,7 +472,7 @@ function rowsWithoutMaintenance(counts: SniffCounts) {
   return TARGET_ROWS.filter(({ target }) => {
     const value = counts[target]
     if (!value || "error" in value) return false
-    if (value.index.endsWith("_dir_missing")) return false
+    if (!isCounted(value)) return false
     return value.maintenance === undefined
   })
 }
@@ -461,16 +488,18 @@ function burial(counts: { movable?: number; bury?: DobermanSniffBuryPlan }) {
 
 function minutesView(counts: DobermanMinutesSniffCounts, limit: DobermanPatrolLimit): CountsView {
   const { sorting, movable, waiting } = burial(counts)
+  const tagged = isCounted(counts) ? counts.tagged : null
   return {
     needsWork: counts.incomplete > 0 || counts.index === "stale" || movable > 0 || waiting > 0,
     tagging: counts.incomplete > 0,
     counts: <>
+      {tagged !== null && <p>{uiT("タグの付いた議事録 {{count}} 件", { count: tagged })}</p>}
       {movable > 0 && <p>{sorting
         ? uiT("MAINTENANCE.md のフォルダへ移せる議事録 {{count}} 件", { count: movable })
         : uiT("月別フォルダへ移せる議事録 {{count}} 件", { count: movable })}</p>}
       {waiting > 0 && <p>{uiT("保存先のフォルダがまだ決まっていない議事録が {{count}} 件あります。", { count: waiting })}</p>}
-      {counts.incomplete > 0 && <p>{uiT("タグが未整備 {{count}} 件", { count: counts.incomplete })}</p>}
-      <TagProblems counts={counts} retag={uiT("議事録の先頭のタグ（--- で囲んだ部分）を消すと、次の整備で付け直します。")} />
+      {counts.incomplete > 0 && <p>{uiT("タグの無い・欠けている議事録 {{count}} 件。整備するとタグを付けます", { count: counts.incomplete })}</p>}
+      <TagProblems counts={counts} retag={uiT("議事録の先頭のタグ（--- で囲んだ部分）を直すか消すと、次の整備で付け直します。")} />
       {counts.index === "stale" && <p>{uiT("目次が古くなっています")}</p>}
     </>,
     plan: <Plan llm={counts.incomplete > 0 || waiting > 0}>
@@ -488,16 +517,18 @@ function minutesView(counts: DobermanMinutesSniffCounts, limit: DobermanPatrolLi
 // 目次の状態では分からない）。
 function workView(counts: DobermanWorkSniffCounts, limit: DobermanPatrolLimit): CountsView {
   const { sorting, movable, waiting } = burial(counts)
+  const tagged = isCounted(counts) ? counts.tagged : null
   return {
     needsWork: counts.incomplete > 0 || counts.index === "stale" || movable > 0 || waiting > 0,
     tagging: counts.incomplete > 0,
     counts: <>
+      {tagged !== null && <p>{uiT("タグの付いた作業 {{count}} 件", { count: tagged })}</p>}
       {movable > 0 && <p>{sorting
         ? uiT("MAINTENANCE.md のフォルダへ移せる作業 {{count}} 件", { count: movable })
         : uiT("月・年のフォルダへ移せる作業 {{count}} 件", { count: movable })}</p>}
       {waiting > 0 && <p>{uiT("保存先のフォルダがまだ決まっていない作業が {{count}} 件あります。", { count: waiting })}</p>}
-      {counts.incomplete > 0 && <p>{uiT("タグが無い・欠けている作業 {{count}} 件", { count: counts.incomplete })}</p>}
-      <TagProblems counts={counts} retag={uiT("作業フォルダの TAG.md を消すと、次の整備で付け直します。")} />
+      {counts.incomplete > 0 && <p>{uiT("タグの無い・欠けている作業 {{count}} 件。整備するとタグを付けます", { count: counts.incomplete })}</p>}
+      <TagProblems counts={counts} retag={uiT("作業フォルダの TAG.md を直すか消すと、次の整備で付け直します。")} />
       {counts.index === "stale" && <p>{uiT("目次が古くなっています")}</p>}
     </>,
     plan: <Plan llm={counts.incomplete > 0 || waiting > 0}>
@@ -516,14 +547,16 @@ function dataView(counts: DobermanDataSniffCounts, limit: DobermanPatrolLimit): 
   const llm = counts.incomplete > 0
   const { sorting, waiting } = burial(counts)
   const movable = sorting ? counts.movable ?? 0 : 0
+  const tagged = isCounted(counts) ? counts.tagged : null
   return {
     needsWork: llm || counts.index === "stale" || movable > 0 || waiting > 0,
     tagging: llm,
     counts: <>
+      {tagged !== null && <p>{uiT("タグの付いたデータ {{count}} 件", { count: tagged })}</p>}
       {movable > 0 && <p>{uiT("フォルダへ移せるデータ {{count}} 件", { count: movable })}</p>}
       {waiting > 0 && <p>{uiT("保存先のフォルダがまだ決まっていないデータが {{count}} 件あります。", { count: waiting })}</p>}
-      {counts.incomplete > 0 && <p>{uiT("タグを作る・直すフォルダ {{count}} 件", { count: counts.incomplete })}</p>}
-      <TagProblems counts={counts} retag={uiT("データのフォルダの TAG.md を消すと、次の整備で付け直します。")} />
+      {counts.incomplete > 0 && <p>{uiT("タグの無い・欠けているデータ {{count}} 件。整備するとタグを付けます", { count: counts.incomplete })}</p>}
+      <TagProblems counts={counts} retag={uiT("データのフォルダの TAG.md を直すか消すと、次の整備で付け直します。")} />
       {counts.index === "stale" && <p>{uiT("目次が古くなっています")}</p>}
     </>,
     plan: <Plan llm={llm || waiting > 0}>

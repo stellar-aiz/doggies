@@ -76,7 +76,7 @@ REASON_TEXT = {
     "not_mapping": "タグが「名前: 値」の形ではありません",
     "yaml_alias": "YAML のアンカー・エイリアスは使えません",
     "duplicate_key": "同じキーが 2 回あります",
-    "unknown_key": "型の定義に無いキーがあります（古い形のタグかもしれません）",
+    "unknown_key": "型の定義に無いキーがあります",
     "unknown_type": "型の定義に無い型です",
     "missing_id": "ID がありません",
     "bad_id": "ID の形が違います",
@@ -181,11 +181,13 @@ class Found:
 
     def counts(self) -> dict[str, int]:
         """``patrol`` と ``sniff`` が同じに数える件数。``incomplete`` はタグを書く物（タグの無い物と欠けたタグ）で、
-        ``absent`` はそのうちタグの無い物。"""
+        ``absent`` はそのうちタグの無い物。``tagged`` は型の定義に合うタグの付いた物（揃ったタグと欠けたタグ。
+        Issue #115 の画面の状態）。"""
         return {
             "incomplete": len(self.pending),
             "absent": self.count("absent"),
             "complete": self.count("complete"),
+            "tagged": self.count("complete") + self.count("incomplete"),
             "mismatched": self.count("mismatched"),
             "unreadable": len(self.unreadable),
         }

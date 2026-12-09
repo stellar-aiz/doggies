@@ -63,7 +63,7 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
 }))
 
 const counts = (incomplete: number, index: "current" | "stale" = "stale", movable = 0) =>
-  ({ unreviewed: [], sniff: { minutes: { incomplete, absent: incomplete, complete: 1, mismatched: 0, unreadable: 0, index, movable } } }) satisfies DobermanMinutesStatus
+  ({ unreviewed: [], sniff: { minutes: { incomplete, absent: incomplete, complete: 1, tagged: 1, mismatched: 0, unreadable: 0, index, movable } } }) satisfies DobermanMinutesStatus
 
 /** 標準の整理ルールが置かれている対象の要約（#9。無ければ「整理ルール」の行が出る）。 */
 const standardRules = (target: string): DobermanSniffMaintenance =>
@@ -101,7 +101,7 @@ afterEach(() => {
 describe("整備の欄（#3208）", () => {
   it("AC-3: 未整備の件数と、LLM を使うことを押す前に示し、押すと議事録を対象に整備を始める", async () => {
     mount()
-    expect(await screen.findByText("タグが未整備 3 件")).toBeTruthy()
+    expect(await screen.findByText("タグの無い・欠けている議事録 3 件。整備するとタグを付けます")).toBeTruthy()
     expect(screen.getByText("目次が古くなっています")).toBeTruthy()
     expect(screen.getByText("月別フォルダへ移せる議事録 3 件")).toBeTruthy()
     expect(screen.getByText("先月までの議事録 3 件を月別フォルダへ移します。")).toBeTruthy()
@@ -145,7 +145,7 @@ describe("整備の欄（#3208）", () => {
     expect(screen.queryByText(/^a\.md/)).toBeNull()
     expect(screen.getByText("目次を更新しました")).toBeTruthy()
     await waitFor(() => expect(mock.statusCalls).toBe(2))
-    expect(await screen.findByText("タグが未整備 1 件")).toBeTruthy()
+    expect(await screen.findByText("タグの無い・欠けている議事録 1 件。整備するとタグを付けます")).toBeTruthy()
     // 開くのは取り直した件数の目次のページ（#3608）。結果の表示には開く操作を重ねない。
     fireEvent.click(screen.getByRole("button", { name: "目次を開く" }))
     expect(screen.getByRole("dialog", { name: ".doggies/index/minutes/ALL_INDEX.md" })).toBeTruthy()
@@ -176,7 +176,7 @@ describe("整備の欄（#3208）", () => {
     mock.status = counts(0)
     mount()
     expect(await screen.findByText("目次を作り直します（LLM は使いません）。")).toBeTruthy()
-    expect(screen.queryByText(/タグが未整備/)).toBeNull()
+    expect(screen.queryByText(/タグの無い・欠けている議事録/)).toBeNull()
     expect(screen.queryByText(/LLM で古い順/)).toBeNull()
     expect(screen.queryByText(/月別フォルダへ移/)).toBeNull()
   })
@@ -207,7 +207,7 @@ describe("整備の欄（#3208）", () => {
     applyLanguage("en")
     mock.status = counts(1, "current", 1)
     mount()
-    expect(await screen.findByText("1 file missing tags")).toBeTruthy()
+    expect(await screen.findByText("1 minutes file with missing or incomplete tags. Tidying up adds the tags.")).toBeTruthy()
     expect(screen.getByText("1 file to move into a monthly folder")).toBeTruthy()
     expect(screen.getByText("Moves 1 file from an earlier month into its monthly folder.")).toBeTruthy()
   })
@@ -215,7 +215,7 @@ describe("整備の欄（#3208）", () => {
   it("AC-8: 英語表示では欄の文言が英語になる", async () => {
     applyLanguage("en")
     mount()
-    expect(await screen.findByText("3 files missing tags")).toBeTruthy()
+    expect(await screen.findByText("3 minutes files with missing or incomplete tags. Tidying up adds the tags.")).toBeTruthy()
     expect(screen.getByText("3 files to move into monthly folders")).toBeTruthy()
     expect(screen.getByText("Maintenance")).toBeTruthy()
     expect(screen.getByText("Minutes")).toBeTruthy()
@@ -252,11 +252,11 @@ describe("整備の欄（#3208）", () => {
 })
 
 // 作業とデータの行（#3250）。件数の形と結果の形は対象ごとに違う（CLI の work_tags.py・data_tags.py が正本）。
-const tidyMinutes = { incomplete: 0, absent: 0, complete: 1, mismatched: 0, unreadable: 0, index: "current" as const, movable: 0 }
+const tidyMinutes = { incomplete: 0, absent: 0, complete: 1, tagged: 1, mismatched: 0, unreadable: 0, index: "current" as const, movable: 0 }
 const workCounts = (over: Partial<DobermanWorkSniffCounts> = {}): DobermanWorkSniffCounts =>
-  ({ incomplete: 3, absent: 3, complete: 2, mismatched: 0, unreadable: 0, index: "stale", ...over })
+  ({ incomplete: 3, absent: 3, complete: 2, tagged: 2, mismatched: 0, unreadable: 0, index: "stale", ...over })
 const dataCounts = (over: Partial<DobermanDataSniffCounts> = {}): DobermanDataSniffCounts =>
-  ({ incomplete: 2, absent: 2, complete: 1, mismatched: 0, unreadable: 0, index: "stale", ...over })
+  ({ incomplete: 2, absent: 2, complete: 1, tagged: 1, mismatched: 0, unreadable: 0, index: "stale", ...over })
 const workResult = (tag: Partial<DobermanWorkPatrolResult["tag"]> = {}, index: Partial<DobermanWorkPatrolResult["index"]> = {},
   bury: Partial<DobermanWorkPatrolResult["bury"]> = {}): DobermanWorkPatrolResult => ({
   target: "work",
@@ -297,18 +297,18 @@ describe("整備の欄の作業とデータの行（#3250）", () => {
     mock.status = { unreviewed: [], sniff: { minutes: tidyMinutes, work: workCounts() } }
     mount()
     const row = await screen.findByRole("listitem", { name: "作業" })
-    expect(within(row).getByText("タグが無い・欠けている作業 3 件")).toBeTruthy()
+    expect(within(row).getByText("タグの無い・欠けている作業 3 件。整備するとタグを付けます")).toBeTruthy()
     expect(within(row).getByText("目次が古くなっています")).toBeTruthy()
     expect(within(row).getByText(/LLM で新しい順に最大 20 件、タグの空の項目を補います。値のある項目は書き換えません。/)).toBeTruthy()
     expect(within(row).queryByText(/退避/)).toBeNull()
     expect(screen.queryByRole("listitem", { name: "議事録" })).toBeNull()
   })
 
-  it("AC-2: データの行に、タグを作る・直すフォルダの件数・目次の状態と、中身を読む旨の案内を出す", async () => {
+  it("AC-2: データの行に、タグの無い・欠けているデータの件数・目次の状態と、中身を読む旨の案内を出す", async () => {
     mock.status = { unreviewed: [], sniff: { minutes: tidyMinutes, data: dataCounts() } }
     mount()
     const row = await screen.findByRole("listitem", { name: "データ" })
-    expect(within(row).getByText("タグを作る・直すフォルダ 2 件")).toBeTruthy()
+    expect(within(row).getByText("タグの無い・欠けているデータ 2 件。整備するとタグを付けます")).toBeTruthy()
     expect(within(row).getByText("目次が古くなっています")).toBeTruthy()
     expect(within(row).getByText(/ファイルの中身を読みます（同期フォルダでは、そのときにダウンロードされます）/)).toBeTruthy()
     expect(within(row).getByText("目次を作り直します。")).toBeTruthy()
@@ -432,9 +432,9 @@ describe("整備の欄の作業とデータの行（#3250）", () => {
     mock.status = { unreviewed: [], sniff: { work: workCounts({ incomplete: 1 }), data: dataCounts({ incomplete: 1 }) } }
     mount()
     const workRow = await screen.findByRole("listitem", { name: "Work" })
-    expect(within(workRow).getByText("1 work folder with missing or incomplete tags")).toBeTruthy()
+    expect(within(workRow).getByText("1 work folder with missing or incomplete tags. Tidying up adds the tags.")).toBeTruthy()
     const dataRow = screen.getByRole("listitem", { name: "Data" })
-    expect(within(dataRow).getByText("1 folder whose tag needs creating or updating")).toBeTruthy()
+    expect(within(dataRow).getByText("1 data folder with missing or incomplete tags. Tidying up adds the tags.")).toBeTruthy()
     fireEvent.click(within(workRow).getByRole("button", { name: "Tidy up" }))
     const dataButton = within(dataRow).getByRole("button", { name: "Tidy up" }) as HTMLButtonElement
     expect(dataButton.title).toBe("Available when the other tidy-up finishes")
@@ -449,7 +449,7 @@ it("データのタグの結果を英語でも出す（#3501）", async () => {
   applyLanguage("en")
   mock.status = { unreviewed: [], sniff: { data: dataCounts({ incomplete: 1, index: "current" }) } }
   mount()
-  expect(await screen.findByText("1 folder whose tag needs creating or updating")).toBeTruthy()
+  expect(await screen.findByText("1 data folder with missing or incomplete tags. Tidying up adds the tags.")).toBeTruthy()
   fireEvent.click(screen.getByRole("button", { name: "Tidy up" }))
   act(() => mock.runs[0].options.onResult(dataResult({ written: 1, processed: 1, remaining: 0 })))
   expect(screen.getByText("Folders tagged: 1 (LLM calls: 1)")).toBeTruthy()
@@ -515,7 +515,7 @@ describe("作業の移動（#3308）", () => {
 })
 
 describe("件数を確定した分から出す（#3434）", () => {
-  const tidyMinutes = { incomplete: 0, absent: 0, complete: 1, mismatched: 0, unreadable: 0, index: "current" as const, movable: 0 }
+  const tidyMinutes = { incomplete: 0, absent: 0, complete: 1, tagged: 1, mismatched: 0, unreadable: 0, index: "current" as const, movable: 0 }
   const unreviewed = [{ path: "1_Communication/Minutes/a.md", kind: "new" as const }]
   /** 未反映の議事録の件数（タブの数字と同じ値）を読む。 */
   function Unreviewed() {
@@ -550,7 +550,7 @@ describe("件数を確定した分から出す（#3434）", () => {
     act(() => run.onProgress!({ unreviewed, sniff: { minutes: tidyMinutes, work: workCounts() }, pending: ["data"] }))
     expect(within(row("議事録")).getByText("未整備はありません")).toBeTruthy()
     expect(within(row("議事録")).queryByText("確認中…")).toBeNull()
-    expect(within(row("作業")).getByText("タグが無い・欠けている作業 3 件")).toBeTruthy()
+    expect(within(row("作業")).getByText("タグの無い・欠けている作業 3 件。整備するとタグを付けます")).toBeTruthy()
     expect(within(row("データ")).getByText("確認中…")).toBeTruthy()
 
     // 完了したら完了の結果で置き換え、未整備の無い行は今までどおり出さない。
@@ -566,7 +566,7 @@ describe("件数を確定した分から出す（#3434）", () => {
   it("AC-2: ある対象を数えられなくても、確定したほかの対象の件数は残る", async () => {
     const run = await mountManual()
     act(() => run.onProgress!({ unreviewed, sniff: { minutes: counts(2).sniff.minutes, work: { error: "PermissionError" } }, pending: ["data"] }))
-    expect(within(row("議事録")).getByText("タグが未整備 2 件")).toBeTruthy()
+    expect(within(row("議事録")).getByText("タグの無い・欠けている議事録 2 件。整備するとタグを付けます")).toBeTruthy()
     expect(within(row("作業")).getByText("未整備の件数を数えられませんでした（PermissionError）")).toBeTruthy()
     expect(within(row("データ")).getByText("確認中…")).toBeTruthy()
   })
@@ -578,11 +578,11 @@ describe("件数を確定した分から出す（#3434）", () => {
     act(() => old.onProgress!({ unreviewed, sniff: { minutes: counts(9).sniff.minutes }, pending: ["work", "data"] }))
     await act(async () => old.resolve({ unreviewed, sniff: { minutes: counts(9).sniff.minutes } }))
     expect(screen.getByTestId("unreviewed").textContent).toBe("0")
-    expect(screen.queryByText("タグが未整備 9 件")).toBeNull()
+    expect(screen.queryByText("タグの無い・欠けている議事録 9 件。整備するとタグを付けます")).toBeNull()
     expect(within(row("議事録")).getByText("確認中…")).toBeTruthy()
 
     await act(async () => now.resolve(counts(1)))
-    expect(screen.getByText("タグが未整備 1 件")).toBeTruthy()
+    expect(screen.getByText("タグの無い・欠けている議事録 1 件。整備するとタグを付けます")).toBeTruthy()
   })
 
   it("AC-3: 旧実行の失敗が後から届いても、今の結果に失敗を付けない", async () => {
@@ -590,7 +590,7 @@ describe("件数を確定した分から出す（#3434）", () => {
     const now = await refresh()
     await act(async () => now.resolve(counts(1)))
     await act(async () => old.reject(new Error("late failure")))
-    expect(screen.getByText("タグが未整備 1 件")).toBeTruthy()
+    expect(screen.getByText("タグの無い・欠けている議事録 1 件。整備するとタグを付けます")).toBeTruthy()
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
@@ -599,7 +599,7 @@ describe("件数を確定した分から出す（#3434）", () => {
     act(() => run.onProgress!({ unreviewed, sniff: { minutes: counts(2).sniff.minutes }, pending: ["work", "data"] }))
     await act(async () => run.reject(new Error("doggies doberman sniff closed without emitting a result")))
     expect(screen.getByRole("alert").textContent).toBe("件数を数え終えられませんでした（doggies doberman sniff closed without emitting a result）。")
-    expect(within(row("議事録")).getByText("タグが未整備 2 件")).toBeTruthy()
+    expect(within(row("議事録")).getByText("タグの無い・欠けている議事録 2 件。整備するとタグを付けます")).toBeTruthy()
     expect(within(row("作業")).getByText(/未整備の件数を数えられませんでした/)).toBeTruthy()
     expect(within(row("データ")).getByText(/未整備の件数を数えられませんでした/)).toBeTruthy()
     expect(screen.queryByText("確認中…")).toBeNull()
@@ -612,7 +612,7 @@ describe("件数を確定した分から出す（#3434）", () => {
     const again = await refresh()
     await act(async () => again.reject(new Error("spawn failed")))
     expect(screen.getByRole("alert").textContent).toBe("件数を数え直せませんでした（spawn failed）。前回数えた件数を表示しています。")
-    expect(screen.getByText("タグが未整備 4 件")).toBeTruthy()
+    expect(screen.getByText("タグの無い・欠けている議事録 4 件。整備するとタグを付けます")).toBeTruthy()
   })
 
   it("最初の実行が何も返さずに失敗しても、黙らずに対象ごとに数えられなかったと出す", async () => {
@@ -708,7 +708,7 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
 
   it("AC-1: 議事録とデータでも、拒否されたら行を出して「整備する」を出さない", async () => {
     mock.status = { unreviewed: [], sniff: {
-      minutes: { ...tidyMinutes, complete: 0, index: "skipped", maintenance: rejected({ path: "1_Communication/Minutes/MAINTENANCE.md" }) },
+      minutes: { ...tidyMinutes, complete: 0, tagged: 0, index: "skipped", maintenance: rejected({ path: "1_Communication/Minutes/MAINTENANCE.md" }) },
       data: tidyData({ index: "skipped", movable: 0, maintenance: rejected({ path: ".doggies/maintenance/data/MAINTENANCE.md", reason: "duplicate_location", location: null }) }),
     } }
     mount()
@@ -1073,6 +1073,45 @@ describe("整理ルールの無い対象と「標準のルールを置く」（#
   })
 })
 
+// Issue #115: 対象ごとの欄の 1 段目（タグの付いた物の件数）。
+describe("タグの付いた件数（Issue #115）", () => {
+  const INDEX = [{ target: "work" as const, pages: [".doggies/index/work/ALL_INDEX.md"] }]
+  const rules = { maintenance: standardRules("work") }
+
+  // 数え方（揃ったタグと欠けたタグを足し、形式の違うタグは数えない）は CLI の tags.Found.counts が正本で、
+  // tests/commands/test_doberman_tags.py が確かめる。画面は CLI の tagged をそのまま出す（0 件も出す）。
+  it.each([12, 4, 0])("AC-8: CLI の tagged %i を「タグの付いた作業」の件数として、欄の最初に出す", async (tagged) => {
+    mock.status = { unreviewed: [], sniff: { work: workCounts({ index: "current", ...rules, tagged, mismatched: 2 }) }, indexes: INDEX }
+    mount()
+    const row = await screen.findByRole("listitem", { name: "作業" })
+    const status = within(row).getByText(`タグの付いた作業 ${tagged} 件`)
+    // 対象の名前のすぐ下（件数・問題・目次の状態より前）。
+    expect(status.previousElementSibling?.textContent).toBe("作業")
+  })
+
+  it("AC-1: 問題が無ければ、状態だけを出して問題の見出しは出さない。議事録・データも同じ形", async () => {
+    mock.status = { unreviewed: [], sniff: {
+      minutes: { ...tidyMinutes, complete: 7, tagged: 7 }, work: workCounts({ complete: 1, tagged: 1, incomplete: 0, absent: 0, index: "current", ...rules }),
+      data: dataCounts({ complete: 3, tagged: 4, incomplete: 1, absent: 0 }),
+    }, indexes: [...INDEX, { target: "minutes", pages: [".doggies/index/minutes/ALL_INDEX.md"] }] }
+    mount()
+    expect(within(await screen.findByRole("listitem", { name: "議事録" })).getByText("タグの付いた議事録 7 件")).toBeTruthy()
+    expect(within(screen.getByRole("listitem", { name: "作業" })).getByText("タグの付いた作業 1 件")).toBeTruthy()
+    const data = screen.getByRole("listitem", { name: "データ" })
+    expect(within(data).getByText("タグの付いたデータ 4 件")).toBeTruthy()
+    expect(within(data).getByText("タグの無い・欠けているデータ 1 件。整備するとタグを付けます")).toBeTruthy()
+    expect(screen.queryByText(/形式の違うタグ|タグを読めないもの|決められないもの|見つからない参照|場所を見る/)).toBeNull()
+  })
+
+  it("数えていない対象（整理ルールが拒否された）には、0 件と出さない", async () => {
+    mock.status = { unreviewed: [], sniff: { work: workCounts({ complete: 0, tagged: 0, incomplete: 0, absent: 0, index: "skipped",
+      maintenance: { ...standardRules("work"), outcome: "rejected", reason: "invalid_yaml" } }) } }
+    mount()
+    const row = await screen.findByRole("listitem", { name: "作業" })
+    expect(within(row).queryByText(/タグの付いた作業/)).toBeNull()
+  })
+})
+
 // Issue #94: 整備では直らない物（形の合わないタグ・決められない重複・切れた参照）と、ルーチンの目次。
 describe("整備では直らない物とルーチンの目次（Issue #94）", () => {
   const ROUTINE_INDEX = ".doggies/index/routine/ALL_INDEX.md"
@@ -1085,31 +1124,43 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
   })
   const tidy = { minutes: { ...tidyMinutes, maintenance: standardRules("minutes") } }
 
-  it("AC-2〜AC-4: 直らない物しか無くても作業の行を出し、件数と場所と付け直し方を出す。「整備する」は出さない", async () => {
+  /** 見出しのすぐ下の畳んだ一覧（見出しと同じ塊の中の details）。 */
+  const listOf = (row: HTMLElement, title: string) => within(row).getByText(title).parentElement!.querySelector("details")
+
+  it("AC-2〜AC-4: 直らない物しか無くても作業の行を出し、件数と付け直し方を出して、場所は畳む。「整備する」は出さない", async () => {
     mock.status = { unreviewed: [], sniff: { ...tidy, work: problems() } }
     mount()
     const row = await screen.findByRole("listitem", { name: "作業" })
-    expect(within(row).getByText("形の合わないタグ 1 件（整備では書き換えません）")).toBeTruthy()
-    expect(within(row).getByText("3_Work/20261102_古い形/（今のタグに無い項目があります（古い形のタグかもしれません））")).toBeTruthy()
-    expect(within(row).getByText("作業フォルダの TAG.md を消すと、次の整備で付け直します。")).toBeTruthy()
-    expect(within(row).getByText("同じ ID のタグが複数あり、どれが元か決められないもの 1 組（どれも書き換えません）")).toBeTruthy()
-    expect(within(row).getByText("3_Work/20261202_元/、3_Work/20261202_写し/")).toBeTruthy()
-    expect(within(row).getByText("指す先が見つからない参照 1 件")).toBeTruthy()
-    expect(within(row).getByText("3_Work/20261203_結果/ の使ったルーチン")).toBeTruthy()
+    const title = within(row).getByText("形式の違うタグ 1 件（目次に載っていません）")
+    // 見出しのすぐ下が直し方で、場所の一覧はその後に閉じて置く（Issue #115）。
+    expect(title.nextElementSibling?.textContent).toBe("作業フォルダの TAG.md を直すか消すと、次の整備で付け直します。")
+    const list = listOf(row, "形式の違うタグ 1 件（目次に載っていません）")!
+    expect(list.open).toBe(false)
+    fireEvent.click(within(list).getByText("場所を見る"))
+    expect(list.open).toBe(true)
+    // 全件が同じ理由なら、理由は一覧の上に 1 回だけで、行は場所だけ。
+    expect(within(list).getByText("理由: 今のタグに無い項目があります")).toBeTruthy()
+    expect(within(list).getByText("3_Work/20261102_古い形/")).toBeTruthy()
+    const duplicates = listOf(row, "同じ ID のタグが複数あり、どれが元か決められないもの 1 組（どれも書き換えません）")!
+    expect(duplicates.open).toBe(false)
+    expect(within(duplicates).getByText("3_Work/20261202_元/、3_Work/20261202_写し/")).toBeTruthy()
+    const broken = listOf(row, "指す先が見つからない参照 1 件")!
+    expect(broken.open).toBe(false)
+    expect(within(broken).getByText("3_Work/20261203_結果/ の使ったルーチン")).toBeTruthy()
     expect(within(row).queryByRole("button", { name: "整備する" })).toBeNull()
-    expect(screen.queryByText(/整備定義|項目の欠け|退避|議題/)).toBeNull()
+    expect(screen.queryByText(/整備定義|項目の欠け|退避|議題|古い形のタグ|整備では書き換えません/)).toBeNull()
   })
 
-  it("AC-3: 議事録とデータでは、消す場所の案内が対象ごとに変わる", async () => {
+  it("AC-3: 議事録とデータでは、直す場所の案内が対象ごとに変わる", async () => {
     const mismatched = { mismatched: 1, mismatched_items: [{ path: "x", reasons: ["no_tag"] }] }
     mock.status = { unreviewed: [], sniff: {
       minutes: { ...tidyMinutes, ...mismatched }, data: dataCounts({ incomplete: 0, index: "current", ...mismatched }),
     } }
     mount()
     expect(await within(await screen.findByRole("listitem", { name: "議事録" }))
-      .findByText("議事録の先頭のタグ（--- で囲んだ部分）を消すと、次の整備で付け直します。")).toBeTruthy()
+      .findByText("議事録の先頭のタグ（--- で囲んだ部分）を直すか消すと、次の整備で付け直します。")).toBeTruthy()
     expect(within(screen.getByRole("listitem", { name: "データ" }))
-      .getByText("データのフォルダの TAG.md を消すと、次の整備で付け直します。")).toBeTruthy()
+      .getByText("データのフォルダの TAG.md を直すか消すと、次の整備で付け直します。")).toBeTruthy()
   })
 
   it("一覧に出しきれなかった件数を添え、未知の理由・Property は名前を出さずに汎用の文にする", async () => {
@@ -1119,11 +1170,35 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
     }) } }
     mount()
     const row = await screen.findByRole("listitem", { name: "作業" })
-    expect(within(row).getByText("a/（タグの形が今の決まりに合いません）")).toBeTruthy()
+    expect(within(row).getByText("理由: タグの形が今の決まりに合いません")).toBeTruthy()
+    expect(within(row).getByText("a/")).toBeTruthy()
     expect(within(row).getByText("ほか 24 件")).toBeTruthy()
     expect(within(row).getByText("b/ の参照")).toBeTruthy()
     expect(within(row).getByText("ほか 2 件")).toBeTruthy()
     expect(row.textContent).not.toMatch(/brand_new_reason|new_field/)
+  })
+
+  it("Issue #115 AC-3: 理由の違う物が混じるときは行ごとに理由を添え、括弧を二重にしない", async () => {
+    mock.status = { unreviewed: [], sniff: { ...tidy, work: problems({ mismatched: 2, mismatched_items: [
+      { path: "a/", reasons: ["too_large"] }, { path: "b/", reasons: ["duplicate_key", "unknown_key"] },
+    ] }) } }
+    mount()
+    const row = await screen.findByRole("listitem", { name: "作業" })
+    expect(within(row).getByText("a/: TAG.md が大きすぎます（256 KiB まで）")).toBeTruthy()
+    expect(within(row).getByText("b/: 同じキーが 2 回あります、今のタグに無い項目があります")).toBeTruthy()
+    expect(within(row).queryByText(/^理由: /)).toBeNull()
+    expect(row.textContent).not.toMatch(/））|（[^）]*（/)
+  })
+
+  it("Issue #115: 読めないタグは件数だけを出し、一覧の届かない問題には「場所を見る」を出さない", async () => {
+    mock.status = { unreviewed: [], sniff: { ...tidy, work: problems({
+      unreadable: 2, mismatched_items: undefined, duplicates: undefined, duplicates_total: 0, broken_links: undefined, broken_links_total: 0,
+    }) } }
+    mount()
+    const row = await screen.findByRole("listitem", { name: "作業" })
+    expect(within(row).getByText("タグを読めないもの 2 件")).toBeTruthy()
+    expect(within(row).getByText("形式の違うタグ 1 件（目次に載っていません）")).toBeTruthy()
+    expect(within(row).queryByText("場所を見る")).toBeNull()
   })
 
   it("AC-6: ルーチンの目次があればルーチンの行から開け、無ければ行を出さない", async () => {
@@ -1145,14 +1220,16 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
     mock.status = { unreviewed: [], sniff: { ...tidy, work: problems() }, indexes: [{ target: "routine", pages: [ROUTINE_INDEX] }] }
     mount()
     const row = await screen.findByRole("listitem", { name: "Work" })
-    expect(within(row).getByText("1 tag that does not fit (tidying up does not rewrite it)")).toBeTruthy()
-    expect(within(row).getByText("3_Work/20261102_古い形/ (It has a field the current tag does not have (it may be an old-format tag))")).toBeTruthy()
-    expect(within(row).getByText("Delete the TAG.md in the work folder and the next tidy-up adds it again.")).toBeTruthy()
+    expect(within(row).getByText("2 work folders with a tag")).toBeTruthy()
+    expect(within(row).getByText("1 tag in a different format (not listed in the index)")).toBeTruthy()
+    expect(within(row).getAllByText("Show locations")).toHaveLength(3)
+    expect(within(row).getByText("Reason: It has a field the current tag does not have")).toBeTruthy()
+    expect(within(row).getByText("Fix or delete the TAG.md in the work folder and the next tidy-up adds it again.")).toBeTruthy()
     expect(within(row).getByText("1 set of tags that share an ID, where the original cannot be determined (none are rewritten)")).toBeTruthy()
     expect(within(row).getByText("3_Work/20261202_元/, 3_Work/20261202_写し/")).toBeTruthy()
     expect(within(row).getByText("1 reference whose target cannot be found")).toBeTruthy()
     expect(within(row).getByText("routine used in 3_Work/20261203_結果/")).toBeTruthy()
-    expect(row.textContent).not.toMatch(/unknown_key|routine_01|件|形の合わない/)
+    expect(row.textContent).not.toMatch(/unknown_key|routine_01|件|形式の違う|old-format/)
     expect(screen.getByRole("listitem", { name: "Routines" })).toBeTruthy()
   })
 })
