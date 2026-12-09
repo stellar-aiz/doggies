@@ -89,6 +89,19 @@ async def _drain_on_stop(completion: asyncio.Future, stop: asyncio.Event) -> Non
 _AUDIO_EOS = b""
 
 
+class _CountingQueue(asyncio.Queue[bytes]):
+    """入ったかたまり（終端番兵を除く）を数えるキュー。書けずに捨てた数を出すのに使う（#86）。"""
+
+    def __init__(self, maxsize: int = 0) -> None:
+        super().__init__(maxsize)
+        self.received = 0
+
+    def _put(self, item: bytes) -> None:
+        if item:
+            self.received += 1
+        super()._put(item)
+
+
 async def _pump_audio(
     src: asyncio.Queue[bytes],
     dst: asyncio.Queue[bytes],
@@ -117,6 +130,8 @@ class AudioPipeline:
     ``ready_event`` は収音側が立てる（join は会議参加の確定）。``on_audio`` を渡すと、
     チャンクごとに最大振幅を添えて呼ぶ（idle の activity pulse）。
     止められても（キャンセル）、収音の末尾と WAV の確定まで待ってから戻る。
+    収音がエラーで終わったときは、書きかけの 1 個を書き終えて WAV を閉じ、キューに残ったかたまりは
+    書かずに捨てる。捨てた数は RunLog ``audio_queue_dropped`` に残す（#86）。
     """
 
     def __init__(self, capture: AudioCapture, record_path: Path) -> None:
@@ -125,6 +140,7 @@ class AudioPipeline:
         # 先行文字起こし（``ListenAudioSource``）が、書き出し済みの範囲を読むための口。
         self.readable_recording = False
         self.committed_frames = 0
+        self.chunks_written = 0
 
     async def stream(
         self,
@@ -132,10 +148,11 @@ class AudioPipeline:
         ready_event: asyncio.Event | None = None,
         on_audio: Callable[[float], None] | None = None,
     ) -> None:
-        audio: asyncio.Queue[bytes] = asyncio.Queue(maxsize=256)
+        self.chunks_written = 0
+        audio = _CountingQueue(maxsize=256)
         stop = asyncio.Event()
         # on_audio（idle の activity pulse）は capture 出力を pump で中継しチャンクごとに呼ぶ。leaf capture は触らない。
-        capture_out: asyncio.Queue[bytes] = asyncio.Queue(maxsize=256) if on_audio is not None else audio
+        capture_out = _CountingQueue(maxsize=256) if on_audio is not None else audio
 
         async def run_capture() -> None:
             try:
@@ -154,8 +171,27 @@ class AudioPipeline:
             for t in children:
                 if not t.done():
                     t.cancel()
-            await asyncio.gather(*children, return_exceptions=True)
+            try:
+                await asyncio.gather(*children, return_exceptions=True)
+            finally:
+                # 二度目の取消がこの待ちに届いても、gather は子が終わってから返る。捨てた数は必ず残す。
+                self._log_dropped(capture_out.received)
             finish_capture_metadata(self._record_path, self._capture, completion)
+
+    def _log_dropped(self, received: int) -> None:
+        """受け取ったのに書けなかったかたまり（キューの残りと中継が持っていた分）の数を残す（#86）。"""
+        dropped = received - self.chunks_written
+        runlog = current_runlog()
+        if dropped > 0 and runlog is not None:
+            runlog.event_sync(
+                "audio_queue_dropped",
+                stage="listen",
+                level="warn",
+                path=str(self._record_path),
+                received=received,
+                written=self.chunks_written,
+                dropped=dropped,
+            )
 
     async def _record(self, audio: asyncio.Queue[bytes]) -> None:
         """チャンク到着ごとにディスクへ書き、失敗しても finally で WAV を確実に close する。"""
@@ -171,8 +207,14 @@ class AudioPipeline:
                 write_task = asyncio.create_task(asyncio.to_thread(wav_writer.write, chunk))
                 await _wait_task_shielded(write_task)
                 write_task.result()
+                self.chunks_written += 1
                 if self.readable_recording:
                     self.committed_frames = wav_writer.committed_frames
+                # 書き込みを待つ間に届いた取消は _wait_task_shielded が飲み込む。書き終えたここで従う。
+                # 従わないと、中継が止まって終端番兵が来ないキューを待ち続ける（#86）。
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    raise asyncio.CancelledError
         finally:
             close_task = asyncio.create_task(asyncio.to_thread(wav_writer.close))
             await _wait_task_shielded(close_task)

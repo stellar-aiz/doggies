@@ -56,6 +56,15 @@
   `transcription` は録音全体の認識、`minutes` は議事録生成。
 - Native PCM ヘルパーは停止要求後に残りを排出し、`END1` を返す。
   EOFだけ・強制終了・10秒以内に完了応答が無い場合は不完全として扱う。
+- 収音がエラーで終わる（上の 10 秒の時間切れなど）と、その音源の書き出しは書きかけの 1 個を書き終えて
+  WAV を閉じ（`audio_wav_saved`）、キューに残ったかたまりは書かずに捨てる（#86）。捨てた数は
+  RunLog `audio_queue_dropped{path, received, written, dropped}`（level=warn）に残る。`path` は WAV、
+  `received` は収音から受け取ったかたまりの数、`written` は WAV に書けた数、`dropped` はその差
+  （キューに残っていた分と中継が持っていた分。かたまりは listen で 10 ms 分）。収音がエラーで終わっているので、
+  manifest の `sources` のその音源は `incomplete: true` になり、統合はそのまま進む。並びは
+  `audio_capture_finished{incomplete: true}` → `audio_wav_saved` → `audio_queue_dropped`。
+  #86 より前の run で、PC 音声の `audio_capture_finished` の後に `remote.wav` の `audio_wav_saved` も
+  `listen_teardown_done` も無ければ、書き出しが止まったまま後始末が終わらなかった（会議後の処理へ進まない）。
 - `advice_suppressed` の `expired` / `conversation_advanced` / `already_presented`
   は古い自発助言を提示しなかった理由（#3185 より前の run だけに出る）。direct_answer は時間切れで抑止せず、
   `trigger_transcript` に回答対象の会話を保持していた。
