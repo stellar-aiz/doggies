@@ -3,5 +3,6 @@
 - `minutes_offtarget_write` が `level="error"` → **対象外の議事録が実際に書き換わった**（gate の穴。run は `failed`）。`payload.paths` が書き換わった相対パス、`payload.target` が本来の対象。起票候補。
 - `minutes_offtarget_write` が `level="warn"` / `measured=false` → 対象外書き込みの有無を測れなかった（議事録の読み取り失敗）。「変わらなかった」とは言えない。
 - `minutes_changed` が `changed=false` なのに応答が「更新しました」と言っている → 提案止まり・Edit 失敗・実行不能依頼のいずれか（#1382）。同じ run の `tool_use` を見て `Edit` / `Write` が一度も出ていなければ提案止まり。
+- `minutes_id_restored`（level `warn`、Issue #92）→ モデルが議事録の先頭の札の `id` を消した・変えたので、ターンの後に機械が元の ID に戻した（`restored=true`。`reason` は `removed` / `changed`、`minutes_path` は戻した議事録。ID の値は残さない）。ほかの項目と本文の編集はそのまま。`restored=false` は戻す前に議事録を読めなかった（`reason` は例外名。しまわれた等）。ターンが例外で終わったときは戻さない（記録も無い）ので、「ID が変わった」という申告で記録が無ければ、その議事録の最後の `correct` run が `error` で終わっていないかを見る。
 - `tool_use` の `input_hint` が `…` で始まる → 値が長かったので**先頭を落として末尾を残した**印（#1998）。パス・URL は末尾が固有なのでファイル名の特定には使える。
 - `resume_state_missing`（level `error`）→ `--resume` 先の会話記録（Claude CLI の transcript）が無く、会話を続けられなかった（#2610）。CLI が `No conversation found with session ID` を返した（`payload.cli_message`）。記録の置き場は macOS の confined run なら `~/.doggies/conversations/conv-*/doggies-claude-home`。利用者には新しい会話を始めるよう案内している。記録が消える原因は置き場の削除・PC 移行・別 PC から同じ project を開いた等。加えて、会話 ID がターン間で変わると置き場の hash も変わる。#1998 以降は `--conversation-key` が会話の identity を持つので、desktop が古い（キーを渡していない）か、`--conversation-key` がターン間で揺れていないかも確かめる。

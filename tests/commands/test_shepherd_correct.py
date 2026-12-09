@@ -343,6 +343,56 @@ class TestMinutesContextInjection:
         assert _build_turn_prompt("直して", target, tmp_path, "sess-1").startswith(f"# 対象の議事録（{_MINUTES_REL}）")
 
 
+_ID = "minutes_0kmnp0000000000000000000"
+_TAGGED = (
+    f"---\nid: {_ID}\ntitle: テスト会議\ndate: 2026-07-23T10:15:00\nparticipants: []\ntopics: []\n---\n"
+    + _ORIGINAL_BODY
+)
+
+
+class TestMinutesIdIsKept:
+    """Issue #92 AC-4: ID のある議事録を訂正の段で作り直しても、ID は変わらない（機械が戻す）。"""
+
+    @pytest.mark.parametrize(
+        ("rewritten", "reason"),
+        [
+            # LLM が全文を書き直して ID を変えた
+            (
+                _TAGGED.replace(_ID, "minutes_zzzzzzzzzzzzzzzzzzzzzzzzzz").replace(
+                    "participants: []", "participants:\n- 星野"
+                ),
+                "changed",
+            ),
+            # LLM が札から ID を消した
+            (_TAGGED.replace(f"id: {_ID}\n", "").replace("participants: []", "participants:\n- 星野"), "removed"),
+        ],
+    )
+    def test_id_is_restored_and_other_edits_are_kept(self, tmp_path, monkeypatch, rewritten, reason):
+        target = _write_minutes(tmp_path, _TAGGED)
+        events, _ = _run(tmp_path, monkeypatch, backend=_FakeBackend(target=target, writes=rewritten))
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith(f"---\nid: {_ID}\n")
+        assert "participants:\n- 星野" in text and text.endswith(_ORIGINAL_BODY)
+        assert _turn_completed(events)["minutes_changed"] is True
+        restored = [r for r in _runlog_records(tmp_path) if r["event"] == "minutes_id_restored"]
+        assert len(restored) == 1 and restored[0]["level"] == "warn"
+        assert restored[0]["payload"] == {"restored": True, "reason": reason, "minutes_path": _MINUTES_REL}
+        assert _ID not in json.dumps(restored[0], ensure_ascii=False)
+
+    def test_editing_only_other_fields_records_nothing(self, tmp_path, monkeypatch):
+        target = _write_minutes(tmp_path, _TAGGED)
+        edited = _TAGGED.replace("topics: []", "topics:\n- 予算")
+        _run(tmp_path, monkeypatch, backend=_FakeBackend(target=target, writes=edited))
+        assert target.read_text(encoding="utf-8") == edited
+        assert not [r for r in _runlog_records(tmp_path) if r["event"] == "minutes_id_restored"]
+
+    def test_minutes_without_id_are_left_alone(self, tmp_path, monkeypatch):
+        """ID の無い議事録（旧い札・札なし）には ID を足さない（付けるのは Doberman の整備）。"""
+        target = _write_minutes(tmp_path)
+        _run(tmp_path, monkeypatch, backend=_FakeBackend(target=target, writes="# テスト会議\n\n**参加者**: 星野\n"))
+        assert target.read_text(encoding="utf-8") == "# テスト会議\n\n**参加者**: 星野\n"
+
+
 class TestMinutesChangeDetection:
     """``minutes_changed`` は応答本文ではなくターン前後の FS 差分を表す（#1382 / AC-1・AC-2）。"""
 

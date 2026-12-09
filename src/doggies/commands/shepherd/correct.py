@@ -49,7 +49,7 @@ from doggies.commands.shepherd.minutes_tools import (
     build_minutes_tools,
 )
 from doggies.domain.common.ports import WriteDenial
-from doggies.domain.shepherd.minutes import iter_minutes
+from doggies.domain.shepherd.minutes import iter_minutes, read_id, restore_id
 from doggies.paths import CORRECTION_INFLIGHT_DIR
 from doggies.services import confinement
 from doggies.services.project_memory import discovery
@@ -347,10 +347,13 @@ async def _correct(
         cwd=abs_dir, backend_name=backend_name, resume_session_id=resume_session_id, target=holder
     )
     before = edit_turn.fingerprint(target)
+    before_id = _minutes_id_of(target)
     others_before = _snapshot_other_minutes(abs_dir, target)
 
     def settle(runlog: RunLog) -> dict[str, object]:
         ctx.sync_target()
+        if before_id is not None:
+            _keep_minutes_id(runlog, abs_dir=abs_dir, path=holder.path, minutes_id=before_id)
         minutes_rel, changed = _settle_target(runlog, abs_dir=abs_dir, original=target, holder=holder, before=before)
         # RunLog にも同じ事実を残す。「モデルは更新したと言ったがファイルは変わっていない」を
         # 後から events.jsonl だけで追えるようにする（#1382 の調査で欠けていた足跡）。
@@ -391,6 +394,45 @@ async def _correct(
         )
     finally:
         ctx.cleanup()
+
+
+def _minutes_id_of(path: Path) -> str | None:
+    try:
+        return read_id(path.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _keep_minutes_id(runlog: RunLog, *, abs_dir: Path, path: Path, minutes_id: str) -> None:
+    """ターンの前にあった札の ID が消えた・変わったら、機械が元の ID に戻す（Issue #92）。
+
+    ID の書き手は機械だけ（共有の宣言の ``writer: machine``）。段の宣言でも変えないと指示しているが、
+    LLM の編集は指示だけでは縛れないので、ターンの後に確かめる。戻したことは ``minutes_id_restored`` に残す
+    （ID の値は残さない）。ほかの項目と本文には触れない。
+    stellar:debt(scope) ターンが例外で終わったとき（settle が呼ばれない）は戻さない。
+    upgrade: 例外の経路でも対象を確かめる
+    """
+    try:
+        text = path.read_bytes().decode("utf-8")  # 改行を変えずに読み書きする
+    except (OSError, UnicodeDecodeError) as exc:
+        # 対象がしまわれた等で読めない。新しいファイルを作らない。
+        runlog.event_sync(
+            "minutes_id_restored", stage="correct", level="warn", restored=False, reason=type(exc).__name__
+        )
+        return
+    restored = restore_id(text, minutes_id)
+    if restored is None:
+        return
+    restored_text, reason = restored
+    path.write_bytes(restored_text.encode("utf-8"))
+    runlog.event_sync(
+        "minutes_id_restored",
+        stage="correct",
+        level="warn",
+        restored=True,
+        reason=reason,
+        minutes_path=path.relative_to(abs_dir).as_posix(),
+    )
 
 
 def _snapshot_other_minutes(abs_dir: Path, target: Path) -> dict[str, str] | None:
