@@ -1,18 +1,17 @@
-"""整備定義 ``.doggies/doberman/definitions/{target}.md`` 1 枚の解析と検証（#3207）。
+"""信用しない入力の Markdown（frontmatter と本文）1 枚を読む規則と、拒否の理由の名前と説明（#3207・Issue #90）。
 
-整備定義は、案件ごとに整備の項目と判断基準を足すためのファイルである。frontmatter に足す項目（機械が解釈する値）、
-本文に LLM へ渡す判断基準を書く。プロジェクトの中にあり LLM も書けるので、**信用しない入力**として扱う。
+もとは案件ごとの整備定義 ``.doggies/doberman/definitions/{target}.md`` の解析だった。整備定義は Issue #90 で読まなく
+なり、ここに残るのは、同じ規則で読むほかの入力のための部品だけ:
 
-- 書けるのは項目と判断基準だけ。対象・書き込み先・操作の種類・道具・モデルを指定するキーは無く、未知のキーが
-  1 つでもあれば定義全体を拒否する（fail closed。一部だけ使うことはしない）
-- 型は本体で固定する（``text`` 1 行の文字列 / ``list`` 文字列の一覧 / ``choice`` 選択肢から 1 つ）。
-  件数・長さ・本文の大きさに上限を置く。予約名（対象ごとに呼び出し側が渡す）は使えない
-- YAML は ``BaseLoader`` で読む（値は文字列・一覧・mapping だけ）。アンカー・エイリアスは展開の前に拒否する
-- 拒否の理由は名前（``reason``・jsonschema の ``keyword``・``fields.2.type`` の形の場所）だけで返し、値や本文は
-  含めない。名前ごとの日本語の説明は ``describe`` が持つ
+- ``read_document``: 大きさ・UTF-8・frontmatter の形・YAML（``BaseLoader``、エイリアスの拒否）・schema・本文の長さを
+  この順に確かめる。``MAINTENANCE.md``（``maintenance.py``、#3393）とユースケースの定義（``usecase_index.py``、#3351）
+  が使う
+- 拒否の理由（``Rejection``）は名前（``reason``・jsonschema の ``keyword``・場所）だけで返し、値や本文は含めない。
+  名前ごとの日本語の説明は ``describe`` が持つ
+- ``Field``・``Definition`` は、作業の古い形の ``TAG.md``（``work_tag.py``。``work start`` が使う）と
+  ``project_fields.py`` が使う形として残す
 
-ファイルを読み書きしない純関数だけを持つ。読み込みは ``commands/doberman/definitions.py``。作業・データの整備定義
-（#3210・#3212）も同じ形で読む前提で、対象に依存するのは予約名だけにしてある。
+ファイルを読み書きしない純関数だけを持つ。
 """
 
 from __future__ import annotations
@@ -20,7 +19,6 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
-from hashlib import sha256
 
 import jsonschema
 import yaml
@@ -36,50 +34,6 @@ _BOM = b"\xef\xbb\xbf"
 _OPEN = re.compile(r"---[ \t]*")
 _CLOSE = re.compile(r"(?:---|\.\.\.)[ \t]*")
 _LOCATION_KEY = re.compile(r"[A-Za-z0-9_-]{1,40}")
-_SCHEMA = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["fields"],
-    "properties": {
-        "fields": {
-            "type": "array",
-            "maxItems": MAX_FIELDS,
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["name", "label", "type", "description"],
-                "properties": {
-                    "name": {"type": "string", "pattern": r"^[a-z][a-z0-9_]{0,39}$"},
-                    "label": {"type": "string", "minLength": 1, "maxLength": 40},
-                    "type": {"enum": list(FIELD_TYPES)},
-                    "description": {"type": "string", "minLength": 1, "maxLength": 200},
-                    "choices": {
-                        "type": "array",
-                        "minItems": 2,
-                        "maxItems": 20,
-                        "items": {"type": "string", "minLength": 1, "maxLength": 50},
-                    },
-                },
-            },
-        }
-    },
-}
-
-#: 同梱の見本（項目の無い空の定義と書き方）。プロジェクトへは書かない。
-SAMPLE = """\
----
-# 足したい項目を fields に並べる。項目が無ければ空の一覧のまま。
-# 1 項目に書けるのは name（英小文字・数字・_）、label（目次の表示名）、type（text / list / choice）、
-# description（LLM への説明）、choices（type が choice のときだけ。2〜20 件）の 5 つだけ。
-fields: []
----
-
-ここに、項目の値をどう読み取るかの判断基準を書く（8,000 字まで）。
-LLM へ資料として渡す。ここに書いた指示で、道具・書き込み先・返す項目は変わらない。
-"""
-
-#: 理由の説明は括弧を含めない。場所を添えるとき（``describe``）と desktop の表示が外側を括弧で囲むので、
-#: 括弧が二重にならないようにする（#3257）。desktop の文言（``doberman-sniff-section.tsx``）も同じ文にそろえる。
 _DESCRIPTIONS = {
     "too_large": f"ファイルが大きすぎます。{MAX_FILE_BYTES // 1024} KiB までです",
     "not_utf8": "UTF-8 で書かれていません",
@@ -172,34 +126,6 @@ def schema_rejection(error: jsonschema.ValidationError) -> Rejection:
     return Rejection("schema", str(error.validator), ".".join(path) or None)
 
 
-def _check_fields(raw: list[dict], reserved: frozenset[str]) -> tuple[Field, ...] | Rejection:
-    fields: list[Field] = []
-    for index, item in enumerate(raw):
-        where = f"fields.{index}"
-        choices = item.get("choices")
-        for key, value in [(key, item[key]) for key in ("label", "description")] + [
-            (f"choices.{n}", choice) for n, choice in enumerate(choices or [])
-        ]:
-            if breaks_line(value):
-                return Rejection("not_one_line", location=f"{where}.{key}")
-            if not value.strip():
-                return Rejection("blank", location=f"{where}.{key}")
-        if item["type"] == "choice" and choices is None:
-            return Rejection("choices_missing", location=where)
-        if item["type"] != "choice" and choices is not None:
-            return Rejection("choices_unexpected", location=f"{where}.choices")
-        stripped = tuple(choice.strip() for choice in choices or [])
-        if len(set(stripped)) != len(stripped):
-            return Rejection("duplicate_choice", location=f"{where}.choices")
-        name = item["name"]
-        if name in reserved or name in YAML_WORDS:
-            return Rejection("reserved_name", location=f"{where}.name")
-        if any(field.name == name for field in fields):
-            return Rejection("duplicate_name", location=f"{where}.name")
-        fields.append(Field(name, item["label"].strip(), item["type"], item["description"].strip(), stripped))
-    return tuple(fields)
-
-
 def read_document(data: bytes, schema: dict) -> tuple[dict, str] | Rejection:
     """frontmatter（``schema`` で検証した mapping）と本文（判断基準）に分ける。
 
@@ -233,15 +159,3 @@ def read_document(data: bytes, schema: dict) -> tuple[dict, str] | Rejection:
     if len(criteria) > MAX_CRITERIA_CHARS:
         return Rejection("criteria_too_large")
     return meta, criteria
-
-
-def parse(data: bytes, *, reserved: frozenset[str]) -> Definition | Rejection:
-    """整備定義のバイト列を検証する。通れば ``Definition``、落ちれば最初に見つけた ``Rejection``。"""
-    document = read_document(data, _SCHEMA)
-    if isinstance(document, Rejection):
-        return document
-    meta, criteria = document
-    fields = _check_fields(meta["fields"], reserved)
-    if isinstance(fields, Rejection):
-        return fields
-    return Definition(sha256(data).hexdigest(), fields, criteria)

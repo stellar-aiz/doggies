@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from hashlib import sha256
 
 import jsonschema
@@ -53,7 +54,7 @@ import yaml
 
 from doggies.domain.doberman import project_fields
 from doggies.domain.doberman.definition import Definition, Field, breaks_line
-from doggies.domain.doberman.minutes_tag import frontmatter_end, started_at
+from doggies.domain.doberman.tag import frontmatter_end
 from doggies.domain.doberman.project_fields import KEY as PROJECT_FIELDS_KEY
 
 TAG_NAME = "TAG.md"
@@ -440,3 +441,22 @@ def build_prompt(
         f"<<<作業 {tag}>>>\n{material}\n<<</作業 {tag}>>>\n\n"
         f"返す項目: {', '.join(keys)}\n"
     )
+
+
+_DATED = re.compile(r"(\d{8})_(?:(\d{4})_)?")
+
+
+def started_at(name: str) -> str | None:
+    """名前の ``YYYYMMDD_HHMM_`` から作成日時。時刻が無い・読めなければ日付だけ、日付も無ければ ``None``。"""
+    if not (match := _DATED.match(name)):
+        return None
+    try:
+        date = datetime.strptime(match[1], "%Y%m%d")
+    except ValueError:
+        return None
+    if match[2]:
+        try:
+            return datetime.strptime(match[1] + match[2], "%Y%m%d%H%M").isoformat()
+        except ValueError:
+            pass
+    return date.date().isoformat()

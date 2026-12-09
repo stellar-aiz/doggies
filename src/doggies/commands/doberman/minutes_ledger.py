@@ -35,7 +35,7 @@ from rich.console import Console
 from doggies.commands.doberman import event_handlers, records
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.domain.doberman.maintenance import is_file_name as is_maintenance_file
-from doggies.domain.doberman.minutes_tag import frontmatter_end
+from doggies.domain.doberman.tag import frontmatter_end
 from doggies.paths import is_link
 from doggies.services.runlog import RunLog, current_runlog
 

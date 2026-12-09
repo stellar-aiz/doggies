@@ -172,27 +172,23 @@ def _batch(result: dict) -> dict:
     judge = (result.get("bury") or {}).get("judge") or {}
     items = [*tag.get("results", []), *judge.get("results", [])]
     failed = [item for item in items if item.get("outcome") == "failed" and item.get("reason") != "halted"]
-    rejected = next(
-        (key for key in ("definition", "maintenance") if (result.get(key) or {}).get("outcome") == "rejected"), None
-    )
+    rejected = next((key for key in ("maintenance",) if (result.get(key) or {}).get("outcome") == "rejected"), None)
     return {
         "processed": tag.get("processed", 0) + len(judge.get("results", [])),
         "written": tag.get("written", 0) + judge.get("judged", 0),
         "failed": len(failed),
         "remaining": tag.get("remaining"),
-        "worked": tag.get("processed", 0) + tag.get("examined", 0) + len(judge.get("results", [])),
+        "worked": tag.get("processed", 0) + tag.get("files_asked", 0) + len(judge.get("results", [])),
         "rejected": rejected,
-        # データの概要の根拠ごとの件数（全 TAG.md の合計、#3502）。足し上げず最新の値を持つ
-        "basis": {key: value for key, value in tag.items() if key.startswith("basis_")},
     }
 
 
 def _index_failed(index: dict) -> bool:
-    if index["outcome"] in patrol.minutes_index.FAILED:
+    if index["outcome"] in patrol.tags.FAILED:
         return True
     usecases = index.get("usecases") or {}
     return usecases.get("outcome") in ("remove_failed", "unreadable") or any(
-        entry["outcome"] in patrol.minutes_index.FAILED for entry in usecases.get("definitions", [])
+        entry["outcome"] in patrol.tags.FAILED for entry in usecases.get("definitions", [])
     )
 
 
@@ -201,7 +197,6 @@ def _fold(entry: dict, batch: dict) -> None:
     for key in ("processed", "written", "failed"):
         entry[key] += batch[key]
     entry["remaining"] = batch["remaining"]
-    entry.update(batch["basis"])
 
 
 def _finish(entry: dict, state: str) -> None:

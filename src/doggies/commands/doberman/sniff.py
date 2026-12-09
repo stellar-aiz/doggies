@@ -6,29 +6,20 @@
 ``--target`` を付ければその対象だけを調べる。未反映の
 議事録はチャットの入力で整備の対象ではないので、``--target`` によらず常に返す。
 
-- 整備定義: ``definitions.load``（``patrol`` と同じ）。拒否されたら ``patrol`` は議事録の処理全体を止めるので、件数は
-  数えず 0 にし、``index`` を ``skipped`` にする。``definition`` は ``patrol --json`` と同じ要約（名前・理由・場所だけ）
 - しまう予定 ``bury``: ``patrol --target … --dry-run`` の ``bury`` と同じ関数・同じ形（議事録は
   ``minutes_bury.bury_minutes(dry_run=True)``、フォルダ構成があれば ``bury.bury_minutes(dry_run=True)``）。
   ``movable`` はその ``planned`` の件数
-- 未整備: ``minutes_tags.scan``（``tag.incomplete`` と同じ。整備定義の項目も数える）
-- 目次: ``minutes_index.scan_entries``（整備定義の項目つき）から作り直した目次を、今の ``.doggies/index/minutes/``
-  の目次と比べる（``minutes_index.index_state``、#3493）
+- 札の件数: 対象ごとの走査（``minutes_tags.scan``・``work_tags.scan``・``data_tags.units``）の ``Found.counts``
+  （``patrol`` の ``tag`` と同じ）。``incomplete`` は札を書く物（札の無い物と欠けた札）、``absent`` はそのうち札の無い
+  物、``complete``・``mismatched``（形の合わない札。書き換えない）・``unreadable``（札を読めない物）。Issue #90 より
+  前の desktop が読む ``unsupported``（= ``unreadable``）、作業の ``broken``・データの ``unexamined``（どちらも
+  もう無い概念で常に 0）も残す
+- 目次: 札から作り直した目次と今の ``.doggies/index/<対象>/ALL_INDEX.md`` を比べる（``tags.index_state``。ID の付け
+  直しはしない）
 
 目次の状態は ``current``（同じ）・``stale``（作り直せば変わる）・``unmarked``（人が書いた目次。``patrol`` は
-上書きしない）・``minutes_dir_missing``・``skipped``（整備定義が拒否された）。議事録が 1 件も無く目次も
-無いときは ``current`` とする。
+上書きしない）・``missing``・``{対象}_dir_missing``・``skipped``（フォルダ構成が拒否された）。
 
-対象は ``patrol`` と同じく本体で固定し、``minutes`` と ``work``（#3210。``TAG.md`` の未整備・読めない・整備済み・
-空の数、扱えない数 ``unsupported``・決まりに合わない値の数 ``invalid``、整備定義の項目が欠けている数
-``fields_missing``（#3255。``incomplete`` の内数）と整備定義の要約 ``definition``、月・年のフォルダへしまう予定
-``bury``（#3308。``work_bury.bury_works(dry_run=True)``）と件数 ``movable``。目次は ``work_index.index_state``
-（``.doggies/index/work/`` の目次と比べる、#3569）で、``3_Work`` が無ければ ``work_dir_missing``、整備定義が
-拒否されたら ``skipped``）と ``data``（#3501。
-ファイルの中身を読まない。タグを作る・直すフォルダの数 ``incomplete``、まだ調べていないファイル（直置きを含む）の数
-``unexamined``、``TAG.md`` に整備定義の項目が欠けているフォルダの数 ``fields_missing`` を分けて返す。目次は
-``data_index.index_state``（``current``・``stale``）で、``2_Data`` が無ければ ``data_dir_missing``、整備定義が
-拒否されたら ``skipped``。整備定義の要約 ``definition``、直置きのファイルを移す予定 ``bury`` と ``movable`` も返す）。
 フォルダ構成 ``MAINTENANCE.md``（#3393、作業は #3574）が議事録・データ・作業の対象フォルダにあれば、
 ``patrol --json`` と同じ要約 ``maintenance`` を足し、``bury`` を記録済みの判断による振り分けの予定にする（振り分けを
 待つ件数は ``bury.judge.remaining``）。拒否されたら件数を数えず 0 にし、``index`` を ``skipped`` にする。無ければ
@@ -75,17 +66,15 @@ from rich.console import Console
 from doggies.commands.doberman import (
     bury,
     data_bury,
-    data_index,
     data_scan,
-    definitions,
+    data_tags,
     minutes_bury,
-    minutes_index,
     minutes_tags,
     records,
+    tags,
     track,
     usecase_index,
     work_bury,
-    work_index,
     work_tags,
 )
 from doggies.commands.doberman import maintenance as layouts
@@ -93,10 +82,8 @@ from doggies.commands.doberman.context_proposals import sniff_status, unconsider
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _emit, _project
 from doggies.commands.doberman.context_files import key_context_size, log_size
 from doggies.commands.doberman.chat_lock import SessionLockError
-from doggies.domain.doberman import data_tag, index_page, work_tag
+from doggies.domain.doberman import index_page
 from doggies.domain.doberman import usecase_index as usecase_paging
-from doggies.domain.doberman.definition import Field
-from doggies.domain.doberman.minutes_tag import RESERVED_NAMES
 from doggies.services.runlog import RunLog
 
 _STAGE = "sniff"
@@ -104,9 +91,13 @@ _STAGE = "sniff"
 _SHOWN_MOVES = 5
 
 
-def _index_state(project: Path, log: RunLog, fields: tuple[Field, ...]) -> str:
-    entries, _ = minutes_index.scan_entries(project, fields, log)
-    return minutes_index.index_state(project, entries)
+def _counted(kind: tags.Kind, project: Path, found: tags.Found, log: RunLog) -> dict:
+    tags.log_found(kind, found, log)
+    counts = found.counts()
+    return counts | {"unsupported": counts["unreadable"], "index": tags.index_state(project, kind, found)}
+
+
+_ZERO = dict.fromkeys(("incomplete", "absent", "complete", "mismatched", "unreadable", "unsupported", "movable"), 0)
 
 
 def _layout(project: Path, target: str, log: RunLog) -> tuple[layouts.Loaded, dict]:
@@ -121,28 +112,13 @@ def _buried(report: dict) -> dict:
 
 
 def _minutes(project: Path, log: RunLog) -> dict:
-    loaded = definitions.load(project, "minutes", log, reserved=RESERVED_NAMES)
-    nothing = {"incomplete": 0, "complete": 0, "unsupported": 0, "movable": 0, "definition": loaded.summary()}
-    if loaded.rejection is not None:
-        return nothing | {"index": "skipped"}
     layout, extra = _layout(project, "minutes", log)
     if layout.rejection is not None:
-        return nothing | extra | {"index": "skipped"}
+        return _ZERO | extra | {"index": "skipped"}
     if not (project / MINUTES_RELDIR).is_dir():
-        return nothing | {"index": "minutes_dir_missing"}
-    # stellar:debt(perf) sniff は全件を 3 回読む（台帳のハッシュ・タグ・目次）。upgrade: 読み取りを共有する
-    targets, complete, unsupported = minutes_tags.scan(project, loaded.definition)
-    return (
-        {
-            "incomplete": len(targets),
-            "complete": complete,
-            "unsupported": len(unsupported),
-            "index": _index_state(project, log, loaded.fields),
-            "definition": loaded.summary(),
-        }
-        | _buried(_planned(project, log, layout))
-        | extra
-    )
+        return _ZERO | {"index": "minutes_dir_missing"}
+    counted = _counted(minutes_tags.KIND, project, minutes_tags.scan(project), log)
+    return counted | _buried(_planned(project, log, layout)) | extra
 
 
 def _planned(project: Path, log: RunLog, layout: layouts.Loaded) -> dict:
@@ -153,69 +129,39 @@ def _planned(project: Path, log: RunLog, layout: layouts.Loaded) -> dict:
 
 
 def _work(project: Path, log: RunLog) -> dict:
-    """作業の ``TAG.md``（#3210）。``patrol --target work --dry-run`` と同じ走査と数え方。
-
-    整備定義（#3255）は ``patrol`` と同じく読み、拒否されたら件数を数えず 0 にし、``index`` を ``skipped`` にする。
-    """
-    loaded = definitions.load(project, "work", log, reserved=work_tag.RESERVED_NAMES)
-    counted = ("incomplete", "broken", "fields_missing", "complete", "empty", "unsupported", "invalid", "movable")
-    zero = dict.fromkeys(counted, 0)
-    zero |= {"definition": loaded.summary()}
-    if loaded.rejection is not None:
-        return zero | {"index": "skipped"}
+    """作業の ``TAG.md``（#3210）。``patrol --target work --dry-run`` と同じ走査と数え方。"""
+    zero = _ZERO | {"broken": 0}
     layout, extra = _layout(project, "work", log)
     if layout.rejection is not None:
         return zero | extra | {"index": "skipped"}
-    root = project / work_tags.WORK_RELDIR
-    if not root.is_dir():
+    if not (project / work_bury.WORK_RELDIR).is_dir():
         return zero | {"index": "work_dir_missing"}
-    found = work_tags.scan(project, log, loaded.fields, layout.classifier)
-    index = work_index.index_state(project, found, loaded.fields)
+    counted = _counted(work_tags.KIND, project, work_tags.scan(project, layout=layout.classifier), log)
     planned = work_bury.run(project, log, layout.classifier, judge_limit=0, backend_name="", dry_run=True)
-    return (
-        work_tags.counts(found)
-        | {
-            "unsupported": len(found.unsupported),
-            "invalid": len(found.invalid),
-            "index": index,
-            "definition": loaded.summary(),
-        }
-        | _buried(planned)
-        | extra
-    )
+    return counted | {"broken": 0} | _buried(planned) | extra
 
 
 def _data(project: Path, log: RunLog) -> dict:
-    """データのタグ（#3501）。``patrol --target data --dry-run`` と同じ走査と数え方で、中身は読まない。
-
-    整備定義（#3255）は ``patrol`` と同じく読み、拒否されたら件数を数えず 0 にし、``index`` を ``skipped`` にする。
-    ``incomplete``・``fields_missing``・``complete`` はフォルダ、``unexamined`` はファイル（直置きを含む）の数。
-    """
-    loaded = definitions.load(project, "data", log, reserved=data_tag.RESERVED_NAMES)
-    zero = dict.fromkeys(("incomplete", "fields_missing", "unexamined", "complete", "gone", "unsupported"), 0)
-    zero |= {"definition": loaded.summary()}
-    if loaded.rejection is not None:
-        return zero | {"index": "skipped"}
+    """データの札（#3501）。``patrol --target data --dry-run`` と同じ走査と数え方で、中身は読まない。"""
+    zero = _ZERO | {"unexamined": 0}
     layout, extra = _layout(project, "data", log)
     if layout.rejection is not None:
-        return zero | extra | {"index": "skipped", "movable": 0}
+        return zero | extra | {"index": "skipped"}
     if not (project / data_scan.DATA_RELDIR).is_dir():
         return zero | {"index": "data_dir_missing"}
-    found = data_scan.scan(project, log, loaded.fields)
+    found = data_tags.units(project, data_scan.scan(project, log))
     report, _ = data_bury.bury_data(
         project, log, layout.maintenance, limit=0, judge_limit=0, backend_name="", dry_run=True
     )
-    extra |= _buried(report)
-    numbers = {key: value for key, value in data_scan.counts(found).items() if key != "folders"}
-    return numbers | {"index": data_index.index_state(project, found), "definition": loaded.summary()} | extra
+    return _counted(data_tags.KIND, project, found, log) | {"unexamined": 0} | _buried(report) | extra
 
 
 _TARGETS = {"minutes": _minutes, "work": _work, "data": _data}
 #: 対象ごとの目次のフォルダ（#3608）。
 _INDEX_DIRS = {
-    "minutes": minutes_index.INDEX_RELDIR,
-    "work": work_index.INDEX_RELDIR,
-    "data": data_index.INDEX_RELDIR,
+    "minutes": Path(minutes_tags.KIND.index_reldir),
+    "work": Path(work_tags.KIND.index_reldir),
+    "data": Path(data_tags.KIND.index_reldir),
 }
 
 
@@ -260,8 +206,8 @@ def _usecases(project: Path, log: RunLog) -> list[dict]:
     return listed
 
 
-#: 要約・予定は、読み込みと bury の段が自分のイベント（definition_* / maintenance_* / *_bury_*）で残している。
-_NOT_COUNTS = ("definition", "maintenance", "bury")
+#: 要約・予定は、読み込みと bury の段が自分のイベント（maintenance_* / *_bury_*）で残している。
+_NOT_COUNTS = ("maintenance", "bury")
 
 
 def collect(
@@ -381,47 +327,36 @@ def _print_moves(console: Console, label: str, counts: dict) -> None:
         console.print(f"- ほか {len(planned) - _SHOWN_MOVES} 件")
 
 
+def _print_counts(console: Console, label: str, counts: dict, target: str) -> None:
+    console.print(f"札を書く{label}: {counts['incomplete']} 件（うち札の無いもの {counts['absent']} 件）")
+    if counts["mismatched"]:
+        console.print(f"形の合わない札: {counts['mismatched']} 件（書き換えません。消せば次の整備で付け直します）")
+    if counts["unreadable"]:
+        console.print(f"札を読めない{label}: {counts['unreadable']} 件")
+    if counts["index"] == "stale":
+        console.print(f"目次は古くなっています（doggies doberman patrol --target {target} で作り直せます）")
+
+
 def _print_minutes(console: Console, minutes: dict) -> None:
     if "error" in minutes:
         console.print(f"議事録の未整備の件数を数えられませんでした（{minutes['error']}）")
-    elif (definition := minutes["definition"])["outcome"] == "rejected":
-        console.print(f"整備定義 {definition['path']} を使えないため、議事録を整備できません: {definition['message']}")
-    else:
+    elif minutes["index"] not in ("skipped", "minutes_dir_missing"):
         _print_moves(console, "月別フォルダへ移す予定の議事録", minutes)
-        console.print(f"タグが未整備の議事録: {minutes['incomplete']} 件")
-        if minutes["index"] == "stale":
-            console.print("目次は古くなっています（doggies doberman patrol --target minutes で作り直せます）")
+        _print_counts(console, "議事録", minutes, "minutes")
 
 
 def _print_work(console: Console, work: dict) -> None:
-    """作業の ``TAG.md``（#3210）。整備定義が拒否されていれば、件数の代わりに理由を出す（#3255）。"""
     if "error" in work:
         console.print(f"作業の未整備の件数を数えられませんでした（{work['error']}）")
-    elif (definition := work["definition"])["outcome"] == "rejected":
-        console.print(f"整備定義 {definition['path']} を使えないため、作業を整備できません: {definition['message']}")
-    elif work["index"] != "work_dir_missing":
+    elif work["index"] not in ("skipped", "work_dir_missing"):
         _print_moves(console, "しまう予定の作業", work)
-        console.print(f"タグが未整備の作業: {work['incomplete']} 件（うち TAG.md を読めないもの {work['broken']} 件）")
-        if work["fields_missing"]:
-            console.print(f"うち、案件の項目が欠けている作業: {work['fields_missing']} 件")
-        if work["invalid"]:
-            console.print(f"タグの値が決まりに合わない作業: {work['invalid']} 件（書き換えません）")
-        if work["index"] == "stale":
-            console.print("作業の目次は古くなっています（doggies doberman patrol --target work で作り直せます）")
+        _print_counts(console, "作業", work, "work")
 
 
 def _print_data(console: Console, data: dict) -> None:
-    """データのタグ（#3501）。タグを作る・直すフォルダの数と、まだ調べていないファイルの数を分けて出す。"""
     if "error" in data:
         console.print(f"データの未整備の件数を数えられませんでした（{data['error']}）")
-    elif (definition := data["definition"])["outcome"] == "rejected":
-        console.print(f"整備定義 {definition['path']} を使えないため、データを整備できません: {definition['message']}")
-    elif data["index"] != "data_dir_missing":
+    elif data["index"] not in ("skipped", "data_dir_missing"):
         if "bury" in data:
             _print_moves(console, "しまう予定のデータ", data)
-        console.print(f"タグを作る・直すフォルダ: {data['incomplete']} 件")
-        if data["fields_missing"]:
-            console.print(f"案件の項目が欠けているフォルダ: {data['fields_missing']} 件")
-        console.print(f"まだ調べていないデータ: {data['unexamined']} 件（調べるときにファイルの中身を読みます）")
-        if data["index"] == "stale":
-            console.print("データの目次は古くなっています（doggies doberman patrol --target data で作り直せます）")
+        _print_counts(console, "データのフォルダ", data, "data")

@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from time import perf_counter
 
-from doggies.commands.doberman import data_scan, definitions, maintenance, records, work_sources
+from doggies.commands.doberman import data_scan, maintenance, records, work_sources
 from doggies.commands.project_maintenance import config_dir
 from doggies.domain.doberman import maintenance as rules
 from doggies.domain.doberman import work_tag
@@ -222,9 +222,6 @@ def snapshot(project: Path, target: str) -> Snapshot:
     def safe(path: Path) -> bool:
         return all(not is_link(part) for part in path.parents if part.is_relative_to(base)) and not is_link(path)
 
-    definition = base / definitions.DEFINITIONS_RELDIR / f"{target}.md"
-    if safe(definition):
-        skipped += _record(base, target, definition, found)
     config = base / config_dir(target)
     if safe(config) and config.is_dir():
         for path in config.iterdir():

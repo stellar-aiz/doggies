@@ -86,7 +86,7 @@ from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.domain.doberman import maintenance as rules
 from doggies.domain.doberman import work_tag
 from doggies.domain.doberman.maintenance import Maintenance
-from doggies.domain.doberman.work_index import MAX_OUTPUTS
+
 from doggies.domain.doberman.work_tag import TAG_NAME
 from doggies.paths import WORK_DIR, is_reparse_point
 from doggies.services.runlog import RunLog
@@ -103,6 +103,9 @@ EVENTS = {
 }
 
 _STAGE = "patrol"
+
+#: 振り分けの資料に載せる成果物の数。
+MAX_OUTPUTS = 10
 
 
 def period_like(name: str) -> bool:
