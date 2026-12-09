@@ -80,9 +80,12 @@ def missing_files(version):
 
 def in_use(version):
     """`draft/` と `outputs/` に既にある物（版からの相対パス）。雛形や複製で上書きしないために見る。"""
-    return sorted(
-        f"{d}/{p.name}" for d in (spec.DRAFT_DIR, spec.OUTPUTS_DIR) if (version / d).is_dir() for p in (version / d).iterdir()
-    )
+    used = []
+    for name in (spec.DRAFT_DIR, spec.OUTPUTS_DIR):
+        d = version / name
+        if d.is_dir():
+            used += [f"{name}/{p.name}" for p in d.iterdir()]
+    return sorted(used)
 
 
 def create_skeleton(version):
@@ -95,11 +98,10 @@ def create_skeleton(version):
 
 
 def ledger_dir(source):
-    """前の版で台帳・報告書を写す元。納品物（`outputs/`）があればそれ、無ければ書きかけ（`draft/`）。"""
+    """前の版で台帳・報告書を写す元。3 つ揃った納品物（`outputs/`）があればそれ、無ければ書きかけ（`draft/`）。"""
     for name in (spec.OUTPUTS_DIR, spec.DRAFT_DIR):
-        d = source / name
-        if d.is_dir() and any((d / f).is_file() for f in spec.DELIVERABLES):
-            return d
+        if all((source / name / f).is_file() for f in spec.DELIVERABLES):
+            return source / name
     return None
 
 
@@ -112,7 +114,7 @@ def check_source(source, version):
     ledgers = ledger_dir(source)
     if not (source / spec.PLAN_FILE).is_file() or ledgers is None:
         raise SystemExit(
-            f"--from の版に {spec.PLAN_FILE} か、{spec.OUTPUTS_DIR}/ か {spec.DRAFT_DIR}/ の台帳・報告書が無いので"
+            f"--from の版に {spec.PLAN_FILE} か、{spec.OUTPUTS_DIR}/ か {spec.DRAFT_DIR}/ に揃った台帳・報告書が無いので"
             f"複製できない（計画のある版を渡す）: {source}"
         )
     return ledgers

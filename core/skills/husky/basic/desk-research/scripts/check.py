@@ -400,9 +400,17 @@ def publish(version_dir, ok):
             conflicts.append(name)
     if conflicts:
         return {"status": "refused", "conflicts": conflicts}
+    # 途中で失敗して 1 つだけ揃った outputs/ を残さない（work start は 1 つでもあれば納品済みと見る）。
+    # 版の中の一時フォルダに複製し終えてから、同じファイルシステム内の改名で outputs/ へ移す
+    staging = version_dir / f".{spec.OUTPUTS_DIR}-staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir()
+    for name in pending:
+        shutil.copy2(draft / name, staging / name)
     outputs.mkdir(exist_ok=True)
     for name in pending:
-        shutil.copy2(draft / name, outputs / name)
+        os.replace(staging / name, outputs / name)
+    staging.rmdir()
     return {"status": "copied" if pending else "already", "files": pending}
 
 

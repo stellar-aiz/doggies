@@ -631,17 +631,24 @@ def version_of(project: Path, decided: dict) -> Path:
 def research(version: Path, questions: list[str], sources: list[dict], claims: list[dict]) -> None:
     """版に計画と台帳・報告書を書き、``outputs/`` へ揃える（検査を通って納品した状態）。"""
     fill_version(version, plan_toml([{"id": q} for q in questions]), sources, claims, FINDINGS_OK)
-    shutil.copytree(version / SPEC.DRAFT_DIR, version / SPEC.OUTPUTS_DIR, dirs_exist_ok=True)
+    (version / SPEC.OUTPUTS_DIR).mkdir(exist_ok=True)
+    for name in SPEC.DELIVERABLES:
+        shutil.copy2(version / SPEC.DRAFT_DIR / name, version / SPEC.OUTPUTS_DIR / name)
     (version / "check-result.json").write_text("{}", encoding="utf-8")
 
 
-def delivered(version: Path) -> dict[str, str]:
-    """版の ``outputs/`` の中身を、続きの版の ``draft/`` に複製されたときのパスで返す。"""
-    return {
-        k.replace(f"{SPEC.OUTPUTS_DIR}/", f"{SPEC.DRAFT_DIR}/", 1) if k.startswith(f"{SPEC.OUTPUTS_DIR}/") else k: v
-        for k, v in snapshot(version).items()
-        if k == SPEC.PLAN_FILE or k.startswith(f"{SPEC.OUTPUTS_DIR}/")
-    } | {SPEC.DRAFT_DIR: "<dir>"}
+def continues_from(new: Path, old: Path, where: str = SPEC.OUTPUTS_DIR) -> bool:
+    """新しい版の計画と ``draft/`` が、前の版の計画と ``where`` の中身と同じで、``outputs/`` は空。"""
+    return (
+        snapshot(new / SPEC.DRAFT_DIR) == snapshot(old / where)
+        and (new / SPEC.PLAN_FILE).read_bytes() == (old / SPEC.PLAN_FILE).read_bytes()
+        and ledgers(new, SPEC.OUTPUTS_DIR) == []
+    )
+
+
+def ledgers(version: Path, where: str) -> list[str]:
+    d = version / where
+    return sorted(p.name for p in d.iterdir()) if d.is_dir() else []
 
 
 def test_ac1_new_research_uses_the_version_work_start_made(tmp_path: Path) -> None:
@@ -675,8 +682,7 @@ def test_ac2_same_day_after_delivery_copies_the_previous_version(tmp_path: Path)
     r = run_init("--version-dir", str(v2), "--from", str(v1))
     assert r.returncode == 0, r.stderr
     assert snapshot(v1) == before
-    assert {k: v for k, v in snapshot(v2).items() if k != SPEC.OUTPUTS_DIR} == delivered(v1)
-    assert list((v2 / SPEC.OUTPUTS_DIR).iterdir()) == []
+    assert continues_from(v2, v1)
     assert sorted(p.name for p in v1.parent.iterdir()) == ["TAG.md", "v1", "v2"]
 
 
@@ -700,7 +706,7 @@ def test_ac3_next_day_continues_into_a_new_folder(tmp_path: Path) -> None:
     r = run_init("--version-dir", str(new_v1), "--from", str(v2))
     assert r.returncode == 0, r.stderr
     assert snapshot(old) == before
-    assert {k: v for k, v in snapshot(new_v1).items() if k != SPEC.OUTPUTS_DIR} == delivered(v2)
+    assert continues_from(new_v1, v2)
 
 
 def test_ac10a_version_in_progress_is_left_as_it_is(tmp_path: Path) -> None:
@@ -781,11 +787,6 @@ def test_chat_md_drops_the_self_verification_rule_and_keeps_limits() -> None:
 # ---- #80: 書きかけは draft/、検査を通った物だけを check.py が outputs/ へ揃える ------------------------
 
 
-def ledgers(version: Path, where: str) -> list[str]:
-    d = version / where
-    return sorted(p.name for p in d.iterdir()) if d.is_dir() else []
-
-
 def test_ac2_passing_check_publishes_and_work_start_moves_on(project: Path) -> None:
     """#80 AC-2: 検査が通ると draft/ の 3 つが outputs/ に揃い、次の work start は v2（next_after_delivered）。"""
     decided = work_start(project, "20261021_1000")
@@ -832,9 +833,20 @@ def test_ac4_from_an_unfinished_version_copies_its_draft(tmp_path: Path) -> None
     r = run_init("--version-dir", str(new), "--from", str(old))
     assert r.returncode == 0, r.stderr
     assert snapshot(old) == before
-    assert {k: v for k, v in snapshot(new).items() if k != SPEC.OUTPUTS_DIR} == {
-        k: v for k, v in before.items() if k != SPEC.OUTPUTS_DIR
-    }
+    assert continues_from(new, old, SPEC.DRAFT_DIR)
+
+
+def test_ac4_from_a_version_missing_a_ledger_is_refused(tmp_path: Path) -> None:
+    """#80 AC-4 補足: 前の版の outputs/ にも draft/ にも 3 つが揃っていなければ、何も書かずに止まる。"""
+    old = version_of(tmp_path, work_start(tmp_path, "20261021_1000"))
+    research(old, ["Q-001"], [source("S-001", URL_A)], [claim("C-001", "Q-001", "S-001")])
+    for where in (SPEC.OUTPUTS_DIR, SPEC.DRAFT_DIR):
+        (old / where / SPEC.CLAIMS_FILE).unlink()
+    new = version_of(tmp_path, work_start(tmp_path, "20261116_0900"))
+    before = snapshot(tmp_path / "3_Work")
+    r = run_init("--version-dir", str(new), "--from", str(old))
+    assert r.returncode != 0 and "揃った台帳・報告書が無い" in r.stderr
+    assert snapshot(tmp_path / "3_Work") == before
 
 
 def test_ac5_differing_outputs_are_not_overwritten_and_same_ones_are_left(project: Path) -> None:
