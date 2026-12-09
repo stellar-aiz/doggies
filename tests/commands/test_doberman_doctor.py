@@ -826,3 +826,25 @@ def test_backend_turn_failure_shows_provider_rate_limit(tmp_path):
     } in report["events"]
     assert "backend_failure" in report["failures"]
     assert "exceeded retry limit" not in json.dumps(report)
+
+
+def test_113_old_runs_with_removed_usecase_events_are_read_without_failing(tmp_path):
+    """Issue #113 AC-8: 消した探し方の語彙（``usecase_*``・``track_*``）が残る古い実行を渡しても doctor は落ちず、
+    それらの語を説明（events）に出さない。"""
+    run = _run(
+        tmp_path,
+        "patrol-all",
+        events=[
+            ("usecase_index_written", {"usecase": "sales", "outcome": "written", "hits": 3}),
+            ("usecase_index_settled", {"outcome": "done", "definitions": 1}),
+            ("track_collected", {"conversations": 4, "kept": 3}),
+            ("track_failed", {"reason": "timeout"}),
+            ("chat_started", {"opening": "marking"}),
+        ],
+    )
+    code, runs = _doctor(tmp_path)
+    [report] = [item for item in runs if item["run"] == run.name]
+    names = [entry["event"] for entry in report.get("events", ())]
+    assert not [name for name in names if name.startswith(("usecase_", "track_"))]
+    assert all("opening" not in entry for entry in report.get("events", ()))
+    assert report["result"] == "completed" and code == 0
