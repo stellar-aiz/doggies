@@ -79,6 +79,21 @@ def _read_definitions(project: Path) -> tuple[str, list[tuple[str, bytes | Rejec
     return "loaded", found, len(names) - len(stems)
 
 
+Parsed = tuple[str, bytes | Rejection, usecase.Usecase | Rejection]
+
+
+def read_definitions(project: Path) -> tuple[str, list[Parsed], int]:
+    """``_read_definitions`` に、検査した結果（``Usecase`` か拒否）を添える。``(名前, 読んだ物, 検査の結果)``。"""
+    outcome, found, ignored = _read_definitions(project)
+    parsed = [(name, item, item if isinstance(item, Rejection) else usecase.parse(name, item)) for name, item in found]
+    return outcome, parsed, ignored
+
+
+def shown_name(name: str) -> str | None:
+    """ログに残してよい名前（決まりに合う名前だけ。合わない名前は利用者の文字列なので残さない）。"""
+    return name if usecase.NAME.fullmatch(name) else None
+
+
 def write_index(
     project: Path, log: RunLog, parsed: usecase.Usecase, found: list[list[usecase.Candidate]], stage: str
 ) -> dict:
@@ -104,7 +119,7 @@ def write_index(
 
 
 def log_rejected(log: RunLog, name: str, found: bytes | Rejection, rejection: Rejection, stage: str) -> dict:
-    shown = name if usecase.NAME.fullmatch(name) else None
+    shown = shown_name(name)
     data = found if isinstance(found, bytes) else b""
     log.event_sync(
         "usecase_definition_rejected",
@@ -126,14 +141,12 @@ def rejected_definitions(project: Path) -> dict:
     ``{"outcome": loaded・absent・unreadable, "rejected": [{name, reason, keyword, location}]}``。
     並びは ``screen`` の順。
     """
-    outcome, found, _ignored = _read_definitions(project)
-    rejected = []
-    for name, item in found:
-        parsed = item if isinstance(item, Rejection) else usecase.parse(name, item)
-        if isinstance(parsed, Rejection):
-            rejected.append(
-                {"name": name, "reason": parsed.reason, "keyword": parsed.keyword, "location": parsed.location}
-            )
+    outcome, found, _ignored = read_definitions(project)
+    rejected = [
+        {"name": name, "reason": parsed.reason, "keyword": parsed.keyword, "location": parsed.location}
+        for name, _item, parsed in found
+        if isinstance(parsed, Rejection)
+    ]
     return {"outcome": outcome, "rejected": rejected}
 
 
@@ -207,7 +220,7 @@ def sources(project: Path) -> Sources:
 def regenerate(project: Path, log: RunLog) -> dict:
     """ユースケースの目次を書き、定義の無い目次を消す。``--json`` の ``index.usecases``。"""
     started = time.monotonic()
-    outcome, found_definitions, ignored = _read_definitions(project)
+    outcome, found_definitions, ignored = read_definitions(project)
     result: dict = {"outcome": outcome, "reason": None, "definitions": [], "removed": []}
     found = Sources()
     if outcome == "loaded" and found_definitions:
@@ -215,8 +228,7 @@ def regenerate(project: Path, log: RunLog) -> dict:
         if found.unreadable:
             result |= {"outcome": "source_unreadable", "reason": found.unreadable[0]}
     if result["outcome"] == "loaded":
-        for name, item in found_definitions:
-            parsed = item if isinstance(item, Rejection) else usecase.parse(name, item)
+        for name, item, parsed in found_definitions:
             if isinstance(parsed, Rejection):
                 result["definitions"].append(log_rejected(log, name, item, parsed, "patrol"))
             else:
@@ -224,7 +236,7 @@ def regenerate(project: Path, log: RunLog) -> dict:
                 result["definitions"].append(write_index(project, log, parsed, hits, "patrol"))
     if result["outcome"] in ("loaded", "absent"):
         try:
-            keep = {name.casefold() for name, _ in found_definitions}
+            keep = {name.casefold() for name, _item, _parsed in found_definitions}
             result["removed"] = remove_orphans(project, log, keep, "patrol")
         except (OSError, SessionLockError, records.JournalError) as exc:
             result |= {"outcome": "remove_failed", "reason": type(exc).__name__}

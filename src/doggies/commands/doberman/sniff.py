@@ -248,8 +248,7 @@ def _usecase_definitions(project: Path, log: RunLog) -> dict:
         level="warning" if found["rejected"] or found["outcome"] == "unreadable" else "info",
         outcome=found["outcome"],
         rejected=[
-            {"usecase": item["name"] if usecase_paging.NAME.fullmatch(item["name"]) else None, "reason": item["reason"]}
-            for item in found["rejected"]
+            {"usecase": usecase_index.shown_name(item["name"]), "reason": item["reason"]} for item in found["rejected"]
         ],
     )
     return found

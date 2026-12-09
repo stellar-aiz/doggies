@@ -23,7 +23,6 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import NamedTuple
 
 import jsonschema
 import yaml
@@ -34,17 +33,8 @@ from doggies.domain.doberman.index_page import MARK, is_generated
 from doggies.domain.doberman.work_tag import ROUTINE_NAME
 
 
-class Target(NamedTuple):
-    label: str  # ページに書く型の名前
-    index: str  # その型の ALL_INDEX の場所
-
-
-#: 欄の中の型の並び（議事録・作業・データ。Issue #93）。
-_TARGETS = {
-    "minutes": Target("議事録", index_page.page_path("minutes")),
-    "work": Target("作業", index_page.page_path("work")),
-    "data": Target("データ", index_page.page_path("data")),
-}
+#: 欄の中の型の並びと、ページに書く型の名前（議事録・作業・データ。Issue #93）。
+_TARGETS = {"minutes": "議事録", "work": "作業", "data": "データ"}
 TARGETS: tuple[str, ...] = tuple(_TARGETS)
 MAX_USECASES = 20
 MAX_THINGS = 20
@@ -167,8 +157,8 @@ def hits(usecase: Usecase, candidates: list[Candidate]) -> list[list[Candidate]]
     """物ごとに、話題が物の名前か当てる言葉に完全一致する行（``candidates`` の順のまま）。並びは物の順。"""
     topics = [frozenset(normalize(topic) for topic in found.topics) for found in candidates]
     return [
-        [found for found, own in zip(candidates, topics, strict=True) if own & thing.words()]
-        for thing in usecase.things
+        [found for found, own in zip(candidates, topics, strict=True) if own & words]
+        for words in (thing.words() for thing in usecase.things)
     ]
 
 
@@ -315,7 +305,7 @@ def is_index_of(text: str, name: str) -> bool:
 
 def label(target: str) -> str:
     """型の名前（議事録・作業・データ）。"""
-    return _TARGETS[target].label
+    return _TARGETS[target]
 
 
 def _counts(found: list[Candidate]) -> str:
@@ -344,7 +334,7 @@ def render(usecase: Usecase, found_by_thing: list[list[Candidate]]) -> bytes:
     ``found_by_thing`` は ``hits`` の結果（物の順、各物の中は ``ALL_INDEX`` の順）。
     """
     kind = usecase.type
-    indexes = "・".join(_TARGETS[t].index for t in TARGETS)
+    indexes = "・".join(index_page.page_path(t) for t in TARGETS)
     lines = [
         "---",
         f"generated_by: {MARK}",

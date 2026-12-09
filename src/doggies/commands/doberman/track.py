@@ -281,11 +281,10 @@ def _sources(project: Path) -> usecase_index.Sources:
 
 def _defined(project: Path) -> list[track.Defined]:
     """数える定義（検査を通った物。21 個目からは数えない）と、目次に載った行（欄を問わない）の集合。"""
-    state, found, _skipped = usecase_index._read_definitions(project)
+    state, found, _skipped = usecase_index.read_definitions(project)
     if state == "unreadable":
         raise ValueError("definitions_unreadable")
-    parsed_all = [(name, usecase.parse(name, data) if isinstance(data, bytes) else data) for name, data in found]
-    valid = [(name, parsed) for name, parsed in parsed_all if isinstance(parsed, usecase.Usecase)]
+    valid = [(name, parsed) for name, _data, parsed in found if isinstance(parsed, usecase.Usecase)]
     rows = _sources(project).candidates if valid else []
     defined = []
     for name, parsed in valid:
@@ -326,12 +325,8 @@ def review(project: Path, log: RunLog) -> None:
 
 def _definition_titles(project: Path) -> list[str]:
     """既にある定義の題。検査を通らない定義は名前で代える。"""
-    _state, found, _skipped = usecase_index._read_definitions(project)
-    titles = []
-    for name, data in found:
-        parsed = usecase.parse(name, data) if isinstance(data, bytes) else data
-        titles.append(parsed.description if isinstance(parsed, usecase.Usecase) else name)
-    return titles
+    _state, found, _skipped = usecase_index.read_definitions(project)
+    return [parsed.description if isinstance(parsed, usecase.Usecase) else name for name, _data, parsed in found]
 
 
 class _Failed(Exception):
