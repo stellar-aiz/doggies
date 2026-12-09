@@ -394,7 +394,7 @@ def test_81_ac5_seed_is_in_the_shared_doctor_guide():
 
 def test_81_new_day_started_twice_keeps_the_seed(project):
     """日をまたいだ続きを同じ日にもう一度始めても（今日のフォルダは未納品）、土台は前のフォルダの版のまま。"""
-    _work(project, "20261202_1500_売上分析", "---\nsummary: s\n---\n", delivered=(1,))
+    _work(project, "20261202_1500_売上分析", _new_tag(), delivered=(1,))
     first = _start("name", "売上分析")[1]
     second = _start("name", "売上分析")[1]
     assert (first["rule"], second["rule"]) == ("new_day", "same_day")
@@ -411,9 +411,10 @@ def test_81_outputs_that_is_a_file_is_not_a_delivery(project):
 
 
 def test_81_seed_walks_back_the_continues_chain_past_an_undelivered_folder(project):
-    """前のフォルダが未納品（途中でやめた）なら、continues の道を遡って納品済みの版を土台にする。work find も同じ。"""
-    _work(project, "20261201_0900_売上分析", "---\nsummary: s\n---\n", delivered=(1,))
-    _work(project, "20261202_0900_売上分析", "---\nsummary: s\ncontinues: 20261201_0900_売上分析\n---\n")
+    """前のフォルダが未納品（途中でやめた）なら、前の作業の道を遡って納品済みの版を土台にする。work find も同じ。"""
+    _work(project, "20261201_0900_売上分析", _new_tag(), delivered=(1,))
+    second = _new_tag(f'previous_work: "{_WORK_ID}"\n').replace(_WORK_ID, _WORK_ID[:-1] + "h", 1)
+    _work(project, "20261202_0900_売上分析", second)
     code, out = _start("name", "売上分析")
     assert code == 0 and out["previous"] == "3_Work/20261202_0900_売上分析"
     assert out["seed"] == "3_Work/20261201_0900_売上分析/v1"
