@@ -662,6 +662,7 @@ def index_row(
     - 一覧は ``LIST_JOIN`` でつなぐ。Link は指す先の ID
     - ``extra`` は型ごとのコードが付ける列（最新の印など）。宣言の項目の後ろに、渡した順で置く。値は文字列か一覧
     - 行が ``limit`` バイトを超えるときだけ、場所と ID 以外の列を値の長い順に切り、切った列の末尾に ``TRUNCATED``
+      （印より短い列は切らない。短い列しか無ければ ``limit`` を超えたまま返る。宣言の上限の中では起きない大きさ）
     """
     tag_id = values.get("id")
     if not isinstance(tag_id, str) or prefix_of(tag_id) is None:
