@@ -46,9 +46,9 @@ from doggies.domain.common.object_types import (
     check_object,
     llm_output_schema,
 )
+from doggies.domain.common.tags import TAG_NAME as TAG_NAME
 from doggies.domain.common.tags import TagFile, read_tag
 
-TAG_NAME = "TAG.md"
 #: LLM に渡す「すでに使われている話題」の数の上限（多く使われている順）。
 MAX_KNOWN_TOPICS = 300
 #: タグの無い Object に初めて付けるときに、整備の LLM に聞く Property（型ごと。ルーチンは聞かない）。
@@ -90,16 +90,17 @@ class Tag:
         return self.state == "absent" or ID_KEY in self.file.empty
 
 
-def read(data: bytes | None, types: ObjectTypes, type_name: str, *, bare_is_absent: bool) -> Tag:
+def read(data: bytes | None, types: ObjectTypes, type_name: str) -> Tag:
     """タグのバイト列（無ければ ``None``）を読み、整備から見た状態にする。
 
-    ``bare_is_absent`` は先頭の塊の無いファイルをタグの無い物とみなすか（議事録は真。本文の前にタグを足す）。
-    ``TAG.md`` は偽で、先頭の塊の無い ``TAG.md`` は形の合わないタグ（``no_tag``）。``work start`` がタグではない物と
-    して触らないのと同じく、中身を消さないため書かない（報告だけする）。大きすぎる ``TAG.md`` も読まずに形の合わない
-    タグ（``too_large``。上限は共有の ``read_tag`` の ``limited``）。議事録は本文ごとのファイルなので大きさで分けない。
+    先頭の塊の無いファイルの扱いは、型の定義のタグの置き場（``ObjectType.in_tag_file``）で決まる。ファイルの先頭に
+    置く型（議事録）はタグの無い物とみなし、本文の前にタグを足す。``TAG.md`` に置く型では形の合わないタグ（``no_tag``）
+    で、``work start`` がタグではない物として触らないのと同じく、中身を消さないため書かない（報告だけする）。
+    大きすぎる ``TAG.md`` も読まずに形の合わないタグ（``too_large``。上限は共有の ``read_tag`` が型から決める）。
     """
-    file = read_tag(data, types, type_name, limited=not bare_is_absent)
+    file = read_tag(data, types, type_name)
     object_type = types.get(type_name)
+    bare_is_absent = object_type is not None and not object_type.in_tag_file
     new = tuple(key for key in ASKED_NEW.get(type_name, ()) if object_type and object_type.property(key))
     if file.state == "missing" or (file.state == "no_head" and bare_is_absent):
         return Tag("absent", file, asked=new)

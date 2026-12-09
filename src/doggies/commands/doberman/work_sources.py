@@ -123,7 +123,7 @@ def _index_shape(root: Path, name: str, entries: list[tuple[str, int]]) -> work_
 
 def _read_tag(raw: bytes | None) -> tag_rules.Tag:
     """作業の ``TAG.md`` を、Doberman の整備と同じ読み方（上限・型の定義・状態の分け方）で読む。"""
-    return tag_rules.read(raw, bundled_object_types(), "work", bare_is_absent=False)
+    return tag_rules.read(raw, bundled_object_types(), "work")
 
 
 def log_limit(place: str, listed: int, log: RunLog | None) -> None:

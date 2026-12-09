@@ -53,6 +53,7 @@ def _type(name: str) -> ObjectType:
 _ONE_TYPE = """\
 memo:
   label: メモ
+  tag: TAG.md
   properties:
     - {name: title, label: 題名, type: name, max_chars: 80}
 """
@@ -173,6 +174,8 @@ def test_llm_output_schema_refuses_machine_values_and_unknown_names(name):
     ("body", "reason", "location"),
     [
         (_ONE_TYPE.replace("label: メモ", "label: メモ\n  color: red"), "schema", "memo.color"),
+        (_ONE_TYPE.replace("tag: TAG.md", "tag: folder"), "schema", "memo.tag"),
+        (_ONE_TYPE.replace("  tag: TAG.md\n", ""), "schema", None),
         (
             _ONE_TYPE.replace("max_chars: 80}", "max_chars: 80, size: 3}"),
             "schema",
@@ -195,7 +198,7 @@ def test_llm_output_schema_refuses_machine_values_and_unknown_names(name):
         (_ONE_TYPE + "    - {name: id, label: x, type: datetime}\n", "reserved_name", None),
         (_ONE_TYPE + "    - {name: path, label: x, type: datetime}\n", "reserved_name", None),
         (_ONE_TYPE + "    - {name: title, label: x, type: datetime}\n", "duplicate_name", None),
-        ("memo:\n  label: メモ\n  properties: []\n", "schema", "memo.properties"),
+        ("memo:\n  label: メモ\n  tag: head\n  properties: []\n", "schema", "memo.properties"),
         ("[]\n", "not_mapping", None),
     ],
 )
@@ -215,8 +218,10 @@ def test_definition_framing_errors():
 
 def test_id_property_may_point_to_a_type_written_later():
     body = (
-        "memo:\n  label: メモ\n  properties:\n    - {name: about, label: 論点, type: id, target: issue}\n"
-        "issue:\n  label: 論点\n  properties:\n    - {name: name, label: 名前, type: name, max_chars: 80}\n"
+        "memo:\n  label: メモ\n  tag: TAG.md\n  properties:\n"
+        "    - {name: about, label: 論点, type: id, target: issue}\n"
+        "issue:\n  label: 論点\n  tag: head\n  properties:\n"
+        "    - {name: name, label: 名前, type: name, max_chars: 80}\n"
     )
     result = parse_object_types(body.encode())
     assert not isinstance(result, Rejection)
@@ -242,3 +247,14 @@ def test_tags_and_index_depend_only_on_object_types():
         assert {name for name in imported if name and name.startswith("doggies.domain")} == {
             "doggies.domain.common.object_types"
         }
+
+
+def test_the_tag_place_is_declared_per_type():
+    """Issue #106: タグの置き場は型の定義の ``tag``。議事録はファイルの先頭、ほかは ``TAG.md``。"""
+    places = {item.name: item.in_tag_file for item in bundled_object_types().types}
+    assert places == {
+        "minutes": False,
+        "work": True,
+        "data": True,
+        "routine": True,
+    }

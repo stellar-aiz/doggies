@@ -214,11 +214,12 @@ def _sample(type_name: str) -> dict:
 
 
 def test_a_tag_md_over_the_limit_is_not_parsed_and_minutes_are_not_limited():
-    """Issue #106 AC-5: ``TAG.md`` として読む（``limited``）ときだけ、上限を超えた入力を解析せず ``too_large``。"""
+    """Issue #106 AC-5: タグを ``TAG.md`` に置く型だけ、上限を超えた入力を解析せず ``too_large``。"""
     head = f'---\nid: "{WORK_ID}"\n---\n'.encode()
     at_limit = head + b"a" * (MAX_TAG_BYTES - len(head))
     over = at_limit + b"a"
-    assert read_tag(at_limit, T, "work", limited=True).state == "ok"
-    tag = read_tag(over, T, "work", limited=True)
+    assert read_tag(at_limit, T, "work").state == "ok"
+    tag = read_tag(over, T, "work")
     assert (tag.state, tag.problems, tag.values) == ("rejected", (Rejection("too_large"),), {})
-    assert read_tag(over, T, "work").state == "ok"  # 議事録の読み方（既定）は大きさで分けない
+    minutes = f'---\nid: "{new_id("minutes")}"\n---\n'.encode() + b"a" * MAX_TAG_BYTES
+    assert read_tag(minutes, T, "minutes").state == "ok"  # 議事録（ファイルの先頭に置く型）は大きさで分けない

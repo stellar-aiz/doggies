@@ -104,7 +104,6 @@ class Kind:
     kind: str
     label: str  # LLM に渡す資料の呼び名（議事録・作業フォルダ・データのフォルダ・ルーチン）
     spec: object  # stage（``stages.DOBERMAN_TAG_*``）。タグを書かない対象は ``None``
-    bare_is_absent: bool = False  # 先頭の塊の無いファイルをタグの無い物とみなす（議事録）
     check_name: Callable[[str], None] | None = None  # タグのファイルの名前の検査（議事録のファイル名）
     after_write: Callable[[Path, Unit, bytes, bytes, RunLog], str | None] | None = None  # 書いた後（台帳の引き継ぎ）
     event: str = ""  # タグのイベントの名前の頭（空なら ``kind``）。データはファイル 1 件の ``data_tag*`` と分ける
@@ -199,7 +198,7 @@ def object_types() -> ObjectTypes:
 def read_unit(
     kind: Kind, location: str, reldir: str, name: str, data: bytes | None, machine: dict, material=None
 ) -> Unit:  # noqa: ANN001
-    tag = rules.read(data, object_types(), kind.kind, bare_is_absent=kind.bare_is_absent)
+    tag = rules.read(data, object_types(), kind.kind)
     return Unit(location, reldir, name, data, tag, machine, material)
 
 

@@ -21,18 +21,17 @@ from doggies.assets import SKILL_LEAF_RE
 from doggies.commands.doberman import records
 from doggies.commands.session_lock import SessionLockError, pinned_directory
 from doggies.domain.common.object_types import Rejection, bundled_object_types
-from doggies.domain.common.tags import TagFile, read_tag, write_tag
+from doggies.domain.common.tags import TAG_NAME, TagFile, read_tag, write_tag
 from doggies.paths import WORK_DIR
 from doggies.utils.object_id import new_id
 
-TAG_NAME = "TAG.md"
 ROUTINE_FILE = "SKILL.md"
 ROUTINE_DIR = WORK_DIR / "Routine"
 
 
 def read(data: bytes | None, type_name: str) -> TagFile:
     """タグのファイル（無ければ ``None``）を同梱の型の定義で読む。大きすぎれば ``rejected``（``too_large``）。"""
-    return read_tag(data, bundled_object_types(), type_name, limited=True)
+    return read_tag(data, bundled_object_types(), type_name)
 
 
 def started_at(stamp: str) -> str:

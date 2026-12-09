@@ -54,7 +54,6 @@ KIND = tags.Kind(
     spec=stages.DOBERMAN_TAG_MINUTES,
     log_root=f"{MINUTES_RELDIR.as_posix()}/",
     resolve=lambda: resolve,  # 呼ぶときに引く（テストが差し替える）
-    bare_is_absent=True,
     check_name=_minutes_name,
     after_write=_carry_over,
 )
@@ -88,7 +87,7 @@ def scan(project: Path) -> tags.Found:
         if reason is not None or data is None:
             unreadable.append({"path": rel, "reason": reason})
             continue
-        tag = rules.read(data, tags.object_types(), KIND.kind, bare_is_absent=True)
+        tag = rules.read(data, tags.object_types(), KIND.kind)
         machine = _machine(path, data, tag) if tag.state == "absent" else {}
 
         def material(name: str = path.name, text: bytes = data, found: rules.Tag = tag) -> str:

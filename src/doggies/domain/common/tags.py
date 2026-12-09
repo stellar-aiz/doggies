@@ -18,6 +18,7 @@ from dataclasses import field as dataclass_field
 from doggies.domain.common.object_types import (
     BOM,
     ID_KEY,
+    TAG_NAME,
     ObjectTypes,
     Rejection,
     check_object,
@@ -27,7 +28,9 @@ from doggies.domain.common.object_types import (
     load_mapping,
 )
 
-#: ``TAG.md`` の大きさの上限。これより大きい ``TAG.md`` は読まない（``read_tag`` の ``limited``）。議事録は本文ごとの
+__all__ = ["MAX_TAG_BYTES", "TAG_NAME", "TOO_LARGE", "TagFile", "read_tag", "replace_id", "tag_line", "write_tag"]
+
+#: ``TAG.md`` の大きさの上限。タグを ``TAG.md`` に置く型（型の定義の ``tag``）だけに当てる。議事録は本文ごとの
 #: ファイルなので当てない。
 MAX_TAG_BYTES = 256 * 1024
 #: 上限を超えたときの理由の名前。
@@ -94,11 +97,11 @@ def _frontmatter(text: str) -> tuple[str, int] | None:
     return None
 
 
-def read_tag(data: bytes | None, types: ObjectTypes, type_name: str, *, limited: bool = False) -> TagFile:
+def read_tag(data: bytes | None, types: ObjectTypes, type_name: str) -> TagFile:
     """タグのファイル（無ければ ``None``）を読む。
 
-    ``limited`` は ``TAG.md`` として読むか。真なら ``MAX_TAG_BYTES`` より大きい入力を解析せず ``rejected``
-    （``too_large``）にする。
+    タグを ``TAG.md`` に置く型（``ObjectType.in_tag_file``）は、``MAX_TAG_BYTES`` より大きい入力を解析せず
+    ``rejected``（``too_large``）にする。
 
     先頭の塊の YAML の読み方は型の定義と同じ（``BaseLoader``、アンカー・重複キーを拒む）。値は ``check_object`` で
     型の定義に当て、ID が無いか空なことだけは合わない理由にしない（埋める対象として ``empty`` に入れる）。
@@ -108,7 +111,7 @@ def read_tag(data: bytes | None, types: ObjectTypes, type_name: str, *, limited:
         return TagFile("rejected", problems=(Rejection("unknown_type"),))
     if data is None:
         return TagFile("missing", empty=object_type.keys)
-    if limited and len(data) > MAX_TAG_BYTES:
+    if object_type.in_tag_file and len(data) > MAX_TAG_BYTES:
         return TagFile("rejected", problems=(Rejection(TOO_LARGE),))
     bom = data.startswith(BOM)
     offset = len(BOM) if bom else 0
