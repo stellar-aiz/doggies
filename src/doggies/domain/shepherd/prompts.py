@@ -50,10 +50,10 @@ _TOPICS_ABSENT_MARKER = "(既存の話題なし — 新しい名前を付ける)
 
 
 def _topic_limits() -> dict[str, int | None]:
-    """話題の件数と字数の上限（共有の宣言の値。Issue #92）。"""
-    topics = minutes_type().field("topics")
+    """話題の件数と字数の上限（型の定義の値。Issue #92）。"""
+    topics = minutes_type().property("topics")
     if topics is None:
-        raise ValueError("共有の札の宣言の議事録の型に topics がありません")
+        raise ValueError("型の定義の議事録の型に topics がありません")
     return {"topics_max": topics.max_items, "topics_max_chars": topics.max_chars}
 
 
@@ -75,7 +75,7 @@ def post_meeting_minutes_prompt(
     turn の tool 呼び出しは skill 読み込みのみ）、命名規則の手本を host が決定論的に注入する。
 
     ``existing_topics`` は host が議事録・作業・データの目次から集めた、案件ですでに使われている話題（Issue #92）。
-    当たる話題は同じ名前で返させ、目次の話題の名前をそろえる。件数と字数の上限は共有の宣言から埋める。
+    当たる話題は同じ名前で返させ、目次の話題の名前をそろえる。件数と字数の上限は型の定義から埋める。
 
     agent は議事録 Markdown 全文を**応答本文として返す**（ファイルには書かない）。保存先の
     解決と書き込みは呼び出し側（``session._write_minutes_md``）が決定論的に行うため、応答は

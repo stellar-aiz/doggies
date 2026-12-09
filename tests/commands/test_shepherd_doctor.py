@@ -611,7 +611,7 @@ class TestSlackSkipReasonVocabulary:
 
 
 class TestMinutesFrontmatterVocabulary:
-    """#3202・Issue #92: 議事録の札の記録 ``post_meeting_minutes_frontmatter`` の項目と結末の語彙、既存の話題の記録
+    """#3202・Issue #92: 議事録のタグの記録 ``post_meeting_minutes_frontmatter`` の項目と結末の語彙、既存の話題の記録
     ``post_meeting_existing_topics``、訂正で ID を戻した記録 ``minutes_id_restored``、言語の理由 ``imported`` が
     doctor.md に載っている（語彙を足したら doctor も更新する）。"""
 
@@ -635,7 +635,7 @@ class TestMinutesFrontmatterVocabulary:
             "`not_text`",
             "`no_sources`",
             "`no_end`",
-            # Issue #92: 札の検査・ID の得方・既存の話題
+            # Issue #92: タグの検査・ID の得方・既存の話題・ID を戻せなかった理由
             "rejected",
             "`too_many`",
             "`too_long`",
@@ -652,7 +652,13 @@ class TestMinutesFrontmatterVocabulary:
             "post_meeting_existing_topics",
             "`absent`",
             "`linked`",
+            "`no_topics_property`",
+            "skipped_rows",
             "minutes_id_restored",
+            "`change`",
+            "`removed`",
+            "`changed`",
+            "`no_tag`",
             *(f"`{reason}`" for reason in _LANGUAGE_REASONS),
         )
         for needle in needles:

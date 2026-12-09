@@ -49,7 +49,9 @@ from doggies.commands.shepherd.minutes_tools import (
     build_minutes_tools,
 )
 from doggies.domain.common.ports import WriteDenial
-from doggies.domain.shepherd.minutes import iter_minutes, read_id, restore_id
+from doggies.domain.common.object_types import Rejection
+from doggies.domain.common.tags import replace_id
+from doggies.domain.shepherd.minutes import MINUTES_TYPE, iter_minutes, object_types, read_minutes_id
 from doggies.paths import CORRECTION_INFLIGHT_DIR
 from doggies.services import confinement
 from doggies.services.project_memory import discovery
@@ -397,41 +399,60 @@ async def _correct(
 
 
 def _minutes_id_of(path: Path) -> str | None:
+    """ターンの前の議事録の先頭のタグの ID。議事録の ID の形でなければ守る対象にしない（``None``）。"""
     try:
-        return read_id(path.read_bytes().decode("utf-8"))
-    except (OSError, UnicodeDecodeError):
+        found = read_minutes_id(path.read_bytes())
+    except OSError:
         return None
+    owner = object_types().type_for_id(found) if found is not None else None
+    return found if owner is not None and owner.name == MINUTES_TYPE else None
 
 
 def _keep_minutes_id(runlog: RunLog, *, abs_dir: Path, path: Path, minutes_id: str) -> None:
-    """ターンの前にあった札の ID が消えた・変わったら、機械が元の ID に戻す（Issue #92）。
+    """ターンの前にあったタグの ID が消えた・変わったら、機械が元の ID に戻す（Issue #92）。
 
-    ID の書き手は機械だけ（共有の宣言の ``writer: machine``）。段の宣言でも変えないと指示しているが、
-    LLM の編集は指示だけでは縛れないので、ターンの後に確かめる。戻したことは ``minutes_id_restored`` に残す
-    （ID の値は残さない）。ほかの項目と本文には触れない。
+    ID は機械が発行し、機械のほかは書き換えない。段の指示でも変えないと伝えているが、LLM の編集は指示だけでは
+    縛れないので、ターンの後に確かめる。戻すのは共有の ``replace_id``（ほかの値と本文のバイト列は変えず、タグを
+    型の定義の順に書き直す）。戻したか・戻せなかったかを ``minutes_id_restored`` に残す（ID の値は残さない）。
+    ``change`` は何が起きたか（``removed`` / ``changed``）、戻せなかったときの ``reason`` は理由の名前
+    （先頭の塊が無い ``no_tag``、ID のほかが型の定義に合わない理由、読めなかった例外名）。
     stellar:debt(scope) ターンが例外で終わったとき（settle が呼ばれない）は戻さない。
     upgrade: 例外の経路でも対象を確かめる
     """
+    rel = path.relative_to(abs_dir).as_posix()
     try:
-        text = path.read_bytes().decode("utf-8")  # 改行を変えずに読み書きする
-    except (OSError, UnicodeDecodeError) as exc:
+        data = path.read_bytes()  # 改行・BOM を変えずに読み書きする
+    except OSError as exc:
         # 対象がしまわれた等で読めない。新しいファイルを作らない。
         runlog.event_sync(
-            "minutes_id_restored", stage="correct", level="warn", restored=False, reason=type(exc).__name__
+            "minutes_id_restored",
+            stage="correct",
+            level="warn",
+            restored=False,
+            reason=type(exc).__name__,
+            minutes_path=rel,
         )
         return
-    restored = restore_id(text, minutes_id)
-    if restored is None:
+    found = read_minutes_id(data)
+    if found == minutes_id:
         return
-    restored_text, reason = restored
-    path.write_bytes(restored_text.encode("utf-8"))
+    change = "removed" if found is None else "changed"
+    restored = replace_id(data, object_types(), MINUTES_TYPE, minutes_id)
+    if isinstance(restored, Rejection):
+        runlog.event_sync(
+            "minutes_id_restored",
+            stage="correct",
+            level="warn",
+            restored=False,
+            change=change,
+            reason=restored.reason,
+            location=restored.location,
+            minutes_path=rel,
+        )
+        return
+    path.write_bytes(restored)
     runlog.event_sync(
-        "minutes_id_restored",
-        stage="correct",
-        level="warn",
-        restored=True,
-        reason=reason,
-        minutes_path=path.relative_to(abs_dir).as_posix(),
+        "minutes_id_restored", stage="correct", level="warn", restored=True, change=change, minutes_path=rel
     )
 
 

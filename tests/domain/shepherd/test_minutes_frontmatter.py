@@ -1,6 +1,7 @@
-"""新しく作る議事録の共通 frontmatter（#3202）。
+"""新しく作る議事録の先頭のタグ（#3202、Issue #92）。
 
 LLM 応答を ``run_post_meeting_session`` → ``_write_minutes_md`` の経路に通し、保存された議事録の先頭を確かめる。
+タグの書式は共有の ``write_tag``（1 キー 1 行の ``key: <JSON>``。値の無い Property は書かない）。
 frontmatter の認識規則は desktop（``lib/markdown-frontmatter.test.ts``）と
 PDF 化（``tests/services/test_markdown_pdf.py``）に同じ例を置き、3 か所の複製がずれないようにする。
 """
@@ -16,8 +17,8 @@ from typing import Any
 import pytest
 import yaml
 
-from doggies.domain.common.tags import check_values, generic_declaration
-from doggies.domain.shepherd.minutes import frontmatter_end, minutes_type, read_id, restore_id
+from doggies.domain.common.object_types import bundled_object_types, check_object
+from doggies.domain.shepherd.minutes import LLM_PROPERTIES, frontmatter_end, minutes_type, read_minutes_id
 from doggies.domain.shepherd.parsers import parse_minutes_fields
 from doggies.domain.shepherd.session import (
     _derive_minutes_slug,
@@ -33,7 +34,7 @@ from tests.domain.shepherd.test_session import _FakeClaude, _MemTranscript, _rt
 SESSION = "20260423-120000"
 BODY = "# 定例_予算\n\n**参加者**: 山田、佐藤\n\n---\n\n## 要点\n\n- 予算を承認\n"
 FIELDS = '{"participants": ["山田", "佐藤"], "topics": ["予算の見直し"]}'
-KEYS = tuple(field.name for field in minutes_type().fields)
+KEYS = minutes_type().keys
 SUMMARY = "背景: a\nトピック: b\n議論の流れ: c\n結論: d"
 
 #: 認識規則の共通の例（desktop / PDF 化のテストにも同じ例を置く）。(入力, 剥がした後の本文)
@@ -66,8 +67,12 @@ def _split(text: str) -> tuple[dict, str]:
 
 
 def _base(text: str) -> dict:
-    """札を ``BaseLoader`` で読む（宣言の検査が受ける形）。"""
+    """タグを ``BaseLoader`` で読む（型の定義の検査が受ける形）。"""
     return yaml.load(text[4 : frontmatter_end(text) - 4], Loader=yaml.BaseLoader)
+
+
+def _read_id(path: Path) -> str | None:
+    return read_minutes_id(path.read_bytes())
 
 
 def _session_dir(project: Path) -> Path:
@@ -94,8 +99,8 @@ def test_recognition_rule_cases(text, body):
 
 
 @pytest.mark.asyncio
-async def test_ac1_saved_minutes_carry_only_the_declared_fields(tmp_path):
-    """Issue #92 AC-1・AC-12: 先頭の札は宣言の項目（ID・題名・日時・参加者・話題）だけで、宣言の検査に通る。
+async def test_ac1_saved_minutes_carry_only_the_defined_properties(tmp_path):
+    """Issue #92 AC-1・AC-12: 先頭のタグは型の定義の Property（ID・題名・日時・参加者・話題）だけで、型の定義に合う。
 
     所要時間・取り込み方・言語・セッション番号・議題は書かず、議事録の ID は session の記録に残る。
     """
@@ -114,7 +119,13 @@ async def test_ac1_saved_minutes_carry_only_the_declared_fields(tmp_path):
         "participants": ["山田", "佐藤"],
         "topics": ["予算の見直し"],
     }
-    assert check_values(generic_declaration(), "minutes", _base(text)) == ()
+    assert check_object(bundled_object_types(), "minutes", _base(text)) == ()
+    # 共有の write_tag の書式: 1 キー 1 行の JSON
+    head = text[: frontmatter_end(text)]
+    assert head == (
+        f'---\nid: "{meta["id"]}"\ntitle: "定例_予算"\ndate: "2026-04-23T12:00:00"\n'
+        'participants: ["山田", "佐藤"]\ntopics: ["予算の見直し"]\n---\n'
+    )
     for gone in ("started_at", "duration_minutes", "source_type", "language", "session_id", "agenda"):
         assert gone not in meta
     manifest = shepherd_session_manifest.read(session)
@@ -145,11 +156,12 @@ async def test_ac2_body_after_frontmatter_is_byte_identical(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_ac3_missing_fields_block_saves_with_empty_lists_and_names_them(tmp_path):
-    """AC-3: 区切りが無い → 保存され、参加者・議題は空の一覧、RunLog に空の項目名が残る。"""
+async def test_ac3_missing_fields_block_saves_without_them_and_names_them(tmp_path):
+    """AC-3: 区切りが無い → 保存され、参加者・話題は書かず、RunLog に書かなかった Property の名前が残る。"""
     runlog, path = await _run(tmp_path, f"{BODY}\n<!-- MINUTES:SUMMARY -->\n{SUMMARY}")
     meta, _body = _split(path.read_text(encoding="utf-8"))
-    assert meta["participants"] == [] and meta["topics"] == []
+    assert "participants" not in meta and "topics" not in meta
+    assert tuple(meta) == ("id", "title", "date")
     event = _frontmatter_event(runlog)
     assert event["level"] == "warn" and event["payload"]["fields_block"] == "missing"
     assert {"participants", "topics"} <= set(event["payload"]["empty"])
@@ -189,7 +201,7 @@ async def test_ac5_agent_frontmatter_is_replaced_not_duplicated(tmp_path):
 def test_ac6_title_with_yaml_specials_round_trips(tmp_path):
     """AC-6: 題名に ``:``・``#``・引用符を含んでも YAML として読め、題名は H1 の文字列と一致する。
 
-    H1 は 1 行なので題名に改行は入らない。改行は参加者・議題の値で確かめる（1 つの空白に畳む）。
+    H1 は 1 行なので題名に改行は入らない。改行は参加者・話題の値で確かめる（1 つの空白に畳む）。
     """
     title = "定例: #2 \"予算\" 'Q3' - [議題] & *x*"
     fields = parse_minutes_fields(json.dumps({"participants": ["山田\n太郎", "# 佐藤: 部長"], "topics": ["a\r\nb"]}))
@@ -212,7 +224,7 @@ def test_ac7_slug_is_unchanged_by_frontmatter(tmp_path):
 
 
 def test_date_has_no_offset_and_regenerating_gives_the_same_frontmatter(tmp_path):
-    """Issue #92 AC-11: 同じ保存先へ作り直すと札はバイト単位で同じ（ID も日時も変わらない）。
+    """Issue #92 AC-11: 同じ保存先へ作り直すとタグはバイト単位で同じ（ID も日時も変わらない）。
 
     ``session_ts`` は時刻帯を持たない現地時刻。時差を足さない。
     """
@@ -229,14 +241,14 @@ def test_ac11_regenerating_keeps_the_id_and_a_new_place_gets_a_new_one(tmp_path)
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="post-meeting") as runlog:
         first = _write_minutes_md(BODY, tmp_path, SESSION, parse_minutes_fields(FIELDS))
         assert first is not None
-        first_id = read_id(first.read_text(encoding="utf-8"))
+        first_id = _read_id(first)
         # 利用者が本文を直した後でも、作り直しは同じ ID
         first.write_text(first.read_text(encoding="utf-8") + "\n追記\n", encoding="utf-8")
         again = _write_minutes_md(BODY, tmp_path, SESSION, parse_minutes_fields(FIELDS))
         renamed = _write_minutes_md(BODY.replace("定例_予算", "定例_予算2"), tmp_path, SESSION)
-    assert again is not None and again == first and read_id(again.read_text(encoding="utf-8")) == first_id
+    assert again is not None and again == first and _read_id(again) == first_id
     assert renamed is not None and renamed != first
-    renamed_id = read_id(renamed.read_text(encoding="utf-8"))
+    renamed_id = _read_id(renamed)
     assert renamed_id is not None and renamed_id != first_id
     # session の記録は最後に作った議事録を指す
     assert shepherd_session_manifest.read(_session_dir(tmp_path))["minutes_id"] == renamed_id
@@ -254,7 +266,7 @@ def test_ac12_unreadable_manifest_is_not_overwritten(tmp_path):
     manifest.write_text("{壊れた", encoding="utf-8")
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="post-meeting") as runlog:
         path = _write_minutes_md(BODY, tmp_path, SESSION, parse_minutes_fields(FIELDS))
-    assert path is not None and read_id(path.read_text(encoding="utf-8")) is not None
+    assert path is not None and _read_id(path) is not None
     assert manifest.read_text(encoding="utf-8") == "{壊れた"
     event = _frontmatter_event(runlog)
     assert event["level"] == "warn"
@@ -270,14 +282,14 @@ def test_ac12_unreadable_manifest_is_not_overwritten(tmp_path):
         ({"participants": ["山田", 1], "topics": ["予算"]}, {"participants": "not_text"}),
     ],
 )
-def test_ac3_values_over_the_declared_limits_empty_only_that_field(tmp_path, fields, rejected):
-    """Issue #92 AC-3: 話題 6 つ（ほか宣言の上限超え）→ 議事録は出て、その項目だけ空、空にした理由は RunLog へ。"""
+def test_ac3_values_over_the_defined_limits_drop_only_that_property(tmp_path, fields, rejected):
+    """Issue #92 AC-3: 話題 6 つ（ほか型の定義の上限超え）→ 議事録は出て、その Property だけ書かず、理由は RunLog。"""
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="post-meeting") as runlog:
         path = _write_minutes_md(BODY, tmp_path, SESSION, parse_minutes_fields(json.dumps(fields)))
     assert path is not None
     meta, body = _split(path.read_text(encoding="utf-8"))
     (name,) = rejected
-    assert meta[name] == []
+    assert name not in meta
     other = "participants" if name == "topics" else "topics"
     assert meta[other] == fields[other]
     assert body.startswith("# 定例_予算\n")
@@ -287,21 +299,21 @@ def test_ac3_values_over_the_declared_limits_empty_only_that_field(tmp_path, fie
 
 
 def test_long_title_and_unreadable_time_are_left_empty(tmp_path):
-    """題名が宣言の上限（200 字）を超える・会議の時刻が読めない → その項目を空にして議事録は出す。"""
+    """題名が型の定義の上限（200 字）を超える・会議の時刻が読めない → その Property を書かずに議事録は出す。"""
     title = "長" * 201
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="post-meeting") as runlog:
         path = _write_minutes_md(f"# {title}\n本文\n", tmp_path, "unknown-session")
     assert path is not None
     text = path.read_text(encoding="utf-8")
     meta, _body = _split(text)
-    assert meta["title"] == "" and meta["date"] == ""
-    assert check_values(generic_declaration(), "minutes", _base(text)) == ()
+    assert "title" not in meta and "date" not in meta
+    assert check_object(bundled_object_types(), "minutes", _base(text)) == ()
     payload = _frontmatter_event(runlog)["payload"]
     assert payload["rejected"] == {"title": "too_long"} and {"title", "date"} <= set(payload["empty"])
 
 
 def test_fields_parser_shapes():
-    """件数・字数・要素の型は見ない（札を作るときに宣言で検査する）。文字列の空と重複は捨てて数える。"""
+    """件数・字数・要素の型は見ない（タグを作るときに型の定義で検査する）。文字列の空と重複は捨てて数える。"""
     many = [f"p{i}" for i in range(105)]
     parsed = parse_minutes_fields(
         json.dumps({"participants": many + ["", "p0"], "topics": "予算", "agenda": [], "x": 1})
@@ -317,42 +329,18 @@ def test_fields_parser_shapes():
     assert parse_minutes_fields("{}").errors == {"participants": "missing_key", "topics": "missing_key"}
 
 
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        # 変えられた ID は元に戻し、ほかの項目と本文はそのまま
-        ("---\nid: minutes_x\ntitle: 会議\n---\n# 会議\n", "---\nid: ORIG\ntitle: 会議\n---\n# 会議\n"),
-        # 消された ID は札の先頭に戻す
-        (
-            "---\ntitle: 会議\ntopics:\n- 予算\n---\n# 会議\n",
-            "---\nid: ORIG\ntitle: 会議\ntopics:\n- 予算\n---\n# 会議\n",
-        ),
-        # 一覧に書き換えられた ID（続きの行ごと）を戻す。改行の形（CRLF）は変えない
-        (
-            "---\r\nid:\r\n- a\r\ntitle: 会議\r\n---\r\n# 会議\r\n",
-            "---\r\nid: ORIG\r\ntitle: 会議\r\n---\r\n# 会議\r\n",
-        ),
-        # 札ごと消されたら ID だけの札を付ける
-        ("# 会議\n", "---\nid: ORIG\n---\n# 会議\n"),
-        # 同じなら何もしない
-        ("---\nid: ORIG\n---\n# 会議\n", None),
-    ],
-)
-def test_restore_id(text, expected):
-    original = "minutes_0kmnp0000000000000000000"
-    result = restore_id(text.replace("ORIG", original), original)
-    if expected is None:
-        assert result is None
-        return
-    assert result is not None
-    restored, reason = result
-    assert restored == expected.replace("ORIG", original) and read_id(restored) == original
-    assert reason == ("changed" if "id: " in text else "removed")  # 文字列でない ID は消えた扱い
+def test_llm_properties_are_defined_names_and_text_values():
+    """Issue #92 AC-6: LLM に聞く Property の名前は Shepherd が持ち、定義（並び・上限）は型の定義から引く。"""
+    object_type = minutes_type()
+    assert LLM_PROPERTIES == ("participants", "topics")
+    for name in LLM_PROPERTIES:
+        prop = object_type.property(name)
+        assert prop is not None and prop.type == "names"
 
 
 @pytest.mark.asyncio
 async def test_fields_block_before_summary_is_still_split_out(tmp_path):
-    """区切りの順が逆（参加者・議題が要約より前）でも、要約と議事録本文を汚さない。"""
+    """区切りの順が逆（参加者・話題が要約より前）でも、要約と議事録本文を汚さない。"""
     response = f"{BODY}<!-- MINUTES:FIELDS -->\n{FIELDS}\n<!-- MINUTES:SUMMARY -->\n{SUMMARY}"
     _runlog, path = await _run(tmp_path, response)
     meta, body = _split(path.read_text(encoding="utf-8"))

@@ -51,6 +51,7 @@ from doggies.commands.shepherd.minutes_tools import (
 from doggies.domain.common.ports import TurnResult
 from doggies.services.inflight import write_marker
 from doggies.services.runlog import current_runlog
+from doggies.utils.object_id import new_id
 from tests.commands.conftest import MissingResumeSDKClient
 
 # 移行前（#1873 以前）の時刻なし形式。既存ファイルの名前は検証対象ではないので、
@@ -343,54 +344,87 @@ class TestMinutesContextInjection:
         assert _build_turn_prompt("直して", target, tmp_path, "sess-1").startswith(f"# 対象の議事録（{_MINUTES_REL}）")
 
 
-_ID = "minutes_0kmnp0000000000000000000"
-_TAGGED = (
-    f"---\nid: {_ID}\ntitle: テスト会議\ndate: 2026-07-23T10:15:00\nparticipants: []\ntopics: []\n---\n"
-    + _ORIGINAL_BODY
-)
+_ID = new_id("minutes")
+_OTHER_ID = new_id("minutes")
+
+
+def _tag(*lines: str) -> str:
+    return "---\n" + "".join(line + "\n" for line in lines) + "---\n" + _ORIGINAL_BODY
+
+
+_TITLE = 'title: "テスト会議"'
+_DATE = 'date: "2026-07-23T10:15:00"'
+_TAGGED = _tag(f'id: "{_ID}"', _TITLE, _DATE)
+_EDITED = 'participants: ["星野"]'
+
+
+def _restored_records(project: Path) -> list[dict]:
+    return [r for r in _runlog_records(project) if r["event"] == "minutes_id_restored"]
 
 
 class TestMinutesIdIsKept:
-    """Issue #92 AC-4: ID のある議事録を訂正の段で作り直しても、ID は変わらない（機械が戻す）。"""
+    """Issue #92 AC-4: ID のある議事録を訂正の段で作り直しても、ID は変わらない（機械が共有の replace_id で戻す）。"""
 
     @pytest.mark.parametrize(
-        ("rewritten", "reason"),
+        ("rewritten", "change"),
         [
-            # LLM が全文を書き直して ID を変えた
-            (
-                _TAGGED.replace(_ID, "minutes_zzzzzzzzzzzzzzzzzzzzzzzzzz").replace(
-                    "participants: []", "participants:\n- 星野"
-                ),
-                "changed",
-            ),
-            # LLM が札から ID を消した
-            (_TAGGED.replace(f"id: {_ID}\n", "").replace("participants: []", "participants:\n- 星野"), "removed"),
+            # LLM が全文を書き直して ID を別の議事録の ID に変えた
+            (_tag(f'id: "{_OTHER_ID}"', _TITLE, _DATE, _EDITED), "changed"),
+            # LLM が ID を形の違う値に変えた（YAML のブロック形で書いた Property も読める）
+            (_tag("id: minutes_x", _TITLE, _DATE, "participants:", "- 星野"), "changed"),
+            # LLM がタグから ID を消した
+            (_tag(_TITLE, _DATE, _EDITED), "removed"),
         ],
+        ids=["other_id", "bad_id", "removed"],
     )
-    def test_id_is_restored_and_other_edits_are_kept(self, tmp_path, monkeypatch, rewritten, reason):
+    def test_id_is_restored_and_other_edits_are_kept(self, tmp_path, monkeypatch, rewritten, change):
         target = _write_minutes(tmp_path, _TAGGED)
         events, _ = _run(tmp_path, monkeypatch, backend=_FakeBackend(target=target, writes=rewritten))
-        text = target.read_text(encoding="utf-8")
-        assert text.startswith(f"---\nid: {_ID}\n")
-        assert "participants:\n- 星野" in text and text.endswith(_ORIGINAL_BODY)
+        # タグは型の定義の順に書き直され、LLM が直した参加者と本文はそのまま
+        assert target.read_text(encoding="utf-8") == _tag(f'id: "{_ID}"', _TITLE, _DATE, _EDITED)
         assert _turn_completed(events)["minutes_changed"] is True
-        restored = [r for r in _runlog_records(tmp_path) if r["event"] == "minutes_id_restored"]
+        restored = _restored_records(tmp_path)
         assert len(restored) == 1 and restored[0]["level"] == "warn"
-        assert restored[0]["payload"] == {"restored": True, "reason": reason, "minutes_path": _MINUTES_REL}
+        assert restored[0]["payload"] == {"restored": True, "change": change, "minutes_path": _MINUTES_REL}
         assert _ID not in json.dumps(restored[0], ensure_ascii=False)
 
-    def test_editing_only_other_fields_records_nothing(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        ("rewritten", "reason", "location"),
+        [
+            # タグごと消された（先頭の塊が無い）。ID だけのタグは作らない
+            ("# テスト会議\n\n**参加者**: 星野\n", "no_tag", None),
+            # ID のほかが型の定義に合わない（話題 6 つ）
+            (_tag(f'id: "{_OTHER_ID}"', _TITLE, 'topics: ["a", "b", "c", "d", "e", "f"]'), "too_many", "topics"),
+        ],
+        ids=["no_tag", "other_property"],
+    )
+    def test_unrestorable_tag_is_left_and_named(self, tmp_path, monkeypatch, rewritten, reason, location):
         target = _write_minutes(tmp_path, _TAGGED)
-        edited = _TAGGED.replace("topics: []", "topics:\n- 予算")
+        _run(tmp_path, monkeypatch, backend=_FakeBackend(target=target, writes=rewritten))
+        assert target.read_text(encoding="utf-8") == rewritten
+        (record,) = _restored_records(tmp_path)
+        assert record["level"] == "warn"
+        assert record["payload"] == {
+            "restored": False,
+            "change": "removed" if reason == "no_tag" else "changed",
+            "reason": reason,
+            "location": location,
+            "minutes_path": _MINUTES_REL,
+        }
+
+    def test_editing_only_other_properties_records_nothing(self, tmp_path, monkeypatch):
+        target = _write_minutes(tmp_path, _TAGGED)
+        edited = _tag(f'id: "{_ID}"', _TITLE, _DATE, 'topics: ["予算"]')
         _run(tmp_path, monkeypatch, backend=_FakeBackend(target=target, writes=edited))
         assert target.read_text(encoding="utf-8") == edited
-        assert not [r for r in _runlog_records(tmp_path) if r["event"] == "minutes_id_restored"]
+        assert not _restored_records(tmp_path)
 
     def test_minutes_without_id_are_left_alone(self, tmp_path, monkeypatch):
-        """ID の無い議事録（旧い札・札なし）には ID を足さない（付けるのは Doberman の整備）。"""
+        """ID の無い議事録（タグなし）には ID を足さない（付けるのは Doberman の整備）。"""
         target = _write_minutes(tmp_path)
         _run(tmp_path, monkeypatch, backend=_FakeBackend(target=target, writes="# テスト会議\n\n**参加者**: 星野\n"))
         assert target.read_text(encoding="utf-8") == "# テスト会議\n\n**参加者**: 星野\n"
+        assert not _restored_records(tmp_path)
 
 
 class TestMinutesChangeDetection:

@@ -2,7 +2,7 @@
 
 ``.doggies/sessions/{session_ts}/manifest.json`` は「この録音は何か」を残す置き場で、目的ごとに
 ファイルを足す代わりに節を足す。節は会議の言語（``language``）、音源ごとの収音の状態（``sources``）、
-会議の種別（``source_type``。#3202）、議事録の ID（``minutes_id``。Issue #92）。議事録の先頭の札には
+会議の種別（``source_type``。#3202）、議事録の ID（``minutes_id``。Issue #92）。議事録の先頭のタグには
 言語・種別・セッション番号を書かないので、議事録からこれらを引くときは ``minutes_id`` で session を探す。
 
 manifest ができる前の録音は、節ごとの旧ファイルを持つ（``LEGACY_FILES``）。:func:`read_section` は

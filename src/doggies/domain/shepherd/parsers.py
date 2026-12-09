@@ -21,8 +21,7 @@ import jsonschema
 
 from doggies.assets import SCHEMA_DIR
 from doggies.domain.common.ports import TurnResult
-from doggies.domain.common.tags import llm_fields
-from doggies.domain.shepherd.minutes import minutes_type
+from doggies.domain.shepherd.minutes import LLM_PROPERTIES
 from doggies.domain.shepherd.types import (
     MinutesSummary,
     AgendaPosition,
@@ -150,12 +149,12 @@ def parse_minutes_summary(text: str) -> MinutesSummary | None:
 
 
 def minutes_field_keys() -> tuple[str, ...]:
-    """議事録の参加者・話題を LLM が返すキー（Issue #92）。札の同名の項目へそのまま入る。
+    """議事録の参加者・話題を LLM が返すキー（Issue #92）。タグの同名の Property へそのまま入る。
 
-    共有の宣言の、書き手が「作った者。空なら整備の LLM」の項目（``tags.llm_fields``）。件数と字数の上限も宣言が
-    持ち、検査は札を作るとき（``minutes.build_frontmatter``）に宣言で行う。
+    どの Property を聞くかは Shepherd が持つ（``minutes.LLM_PROPERTIES``）。件数と字数の上限は型の定義が持ち、
+    検査はタグを作るとき（``minutes.build_frontmatter``）に型の定義で行う。
     """
-    return tuple(field.name for field in llm_fields(minutes_type()))
+    return LLM_PROPERTIES
 
 
 @dataclass(frozen=True)
@@ -163,7 +162,7 @@ class MinutesFields:
     """LLM が区切りの後ろに返した参加者・話題と、読み取りの結末（#3202、Issue #92）。
 
     ``block`` は ``ok`` / ``missing``（区切りが無い）/ ``invalid_json`` / ``not_object``。
-    ``errors`` はキーごとの問題（``missing_key`` / ``not_list``。その項目は空）、``dropped`` はキーごとに
+    ``errors`` はキーごとの問題（``missing_key`` / ``not_list``。その Property は空）、``dropped`` はキーごとに
     捨てた要素（空・重複）の数、``ignored_keys`` は知らないキーの名前。どれも値そのもの（人名など）は持たない。
     """
 
@@ -177,7 +176,7 @@ class MinutesFields:
 def _clean_items(raw: list) -> tuple[list, int]:
     """文字列の空白と改行を 1 つの空白に畳み、空と重複を捨てて数える。
 
-    文字列でない要素はそのまま残す（札を作るときの宣言の検査が ``not_text`` で項目ごと空にする）。
+    文字列でない要素はそのまま残す（タグを作るときの型の定義の検査が ``not_text`` で Property ごと外す）。
     """
     items: list = []
     dropped = 0
@@ -196,7 +195,7 @@ def _clean_items(raw: list) -> tuple[list, int]:
 def parse_minutes_fields(text: str | None) -> MinutesFields:
     """区切りの後ろの 1 行 JSON（``{"participants": [...], "topics": [...]}``）を読む（#3202、Issue #92）。
 
-    読めない部分は空の一覧にする（議事録の保存は止めない）。推測で埋めない。件数・字数は見ない（宣言で検査する）。
+    読めない部分は空の一覧にする（議事録の保存は止めない）。推測で埋めない。件数・字数は見ない（型の定義で検査する）。
     """
     keys = minutes_field_keys()
     empty: dict[str, list] = {key: [] for key in keys}

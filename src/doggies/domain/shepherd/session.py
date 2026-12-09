@@ -501,10 +501,10 @@ def _write_minutes_md(markdown: str, cwd: Path, session_ts: str, fields: Minutes
     ``markdown`` が空 / 非文字列 / H1 を持たない（議事録の体裁を成していない）場合は書き込まず
     ``None`` を返す。書き込み自体の I/O 失敗は呼び出し側が soft-fail で握る。
 
-    本文の前に札（``minutes.build_frontmatter``）を付ける（#3202、Issue #92）。``fields`` は LLM が
+    本文の前にタグ（``minutes.build_frontmatter``）を付ける（#3202、Issue #92）。``fields`` は LLM が
     返した参加者・話題で、無ければ空の一覧。agent が本文の先頭に frontmatter らしきブロックを書いていたら
-    取り除いてから付ける（二重にしない）。保存先にすでに議事録があれば、その ID を引き継ぐ。付けた項目と
-    空になった項目の名前を RunLog に残す。
+    取り除いてから付ける（二重にしない）。保存先にすでに議事録があれば、その ID を引き継ぐ。書いた Property と
+    書かなかった Property の名前を RunLog に残す。
     """
     if not isinstance(markdown, str) or not markdown.strip():
         return None
@@ -527,9 +527,9 @@ def _write_minutes_md(markdown: str, cwd: Path, session_ts: str, fields: Minutes
     # session_ts が不変なので同じパスへ冪等に上書きし、同日の別会議は HHMM で分かれる（#1873）。
     path = (minutes_dir / f"{stamp}_{slug}.md").resolve()
     try:
-        existing = path.read_text(encoding="utf-8") if path.is_file() else None
-    except (OSError, UnicodeDecodeError):
-        existing = ""  # 読めない既存は「ID が無い」扱い（新しい ID を発行する）
+        existing = path.read_bytes() if path.is_file() else None
+    except OSError:
+        existing = b""  # 読めない既存は「ID が無い」扱い（新しい ID を発行する）
     frontmatter, report = build_frontmatter(
         match.group(1), cwd / SESSIONS_DIR / session_ts, session_ts, fields.values, existing
     )
