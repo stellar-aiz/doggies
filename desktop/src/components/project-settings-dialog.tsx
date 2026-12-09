@@ -97,7 +97,7 @@ export function ProjectSettingsDialog({
   const [error, setError] = useState<UiMessage | string | null>(null)
   // null = 未ロード。
   const [notify, setNotify] = useState<NotifyState | null>(null)
-  // plugin の入口（#2716）。読めなければ空。
+  // plugin の入口（#2716）。PluginSuggestionsProvider の一覧から作る（#74）。読めなければ空。
   const { actions } = usePluginSuggestions()
   const refreshProjectType = useRefreshProjectType()
   const orgNote = orgId

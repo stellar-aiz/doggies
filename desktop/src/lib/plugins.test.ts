@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  announcePluginsChanged, getPluginActions, getPluginSuggestions, onPluginsChanged, parsePluginActions, parsePluginSuggestions, __testing,
+  announcePluginsChanged, listPlugins, onPluginsChanged, parsePluginActions, parsePluginSuggestions,
 } from './plugins'
 import * as doggies from './doggies'
 import type { DoggiesEnvelope } from './doggies'
@@ -109,34 +109,31 @@ describe('parsePluginSuggestions', () => {
       { name: 'ddx', title: '企業調査', cards: [card] },
     ] }])
   })
-
-  it('getPluginSuggestions は 1 回の plugin list をメモ化する', async () => {
-    __testing.resetPluginSuggestionsCache()
-    vi.restoreAllMocks()
-    vi.spyOn(doggies, 'spawnDoggies').mockImplementation(async (options) => {
-      options.onEvent(listed([withSuggestions('dd', [{ title: 't', hint: 'h', prompt: '/dd:t' }])]))
-      return {} as never
-    })
-    expect(await getPluginSuggestions('/repo')).toHaveLength(1)
-    await getPluginSuggestions('/repo')
-    expect(doggies.spawnDoggies).toHaveBeenCalledTimes(1)
-  })
 })
 
-describe('getPluginSuggestions', () => {
+describe('listPlugins', () => {
   beforeEach(() => {
-    __testing.resetPluginSuggestionsCache()
     vi.restoreAllMocks()
   })
 
-  it('結果を出さずに閉じたら reject し、キャッシュを残さない', async () => {
+  it('呼ぶたびに plugin list を spawn し、生の一覧を返す（覚えない。一覧を持つのは provider だけ。#74）', async () => {
+    const lists = [[{ name: 'dd' }], [{ name: 'dd' }, { name: 'acme' }]]
+    vi.spyOn(doggies, 'spawnDoggies').mockImplementation(async (options) => {
+      options.onEvent(listed(lists.shift() ?? []))
+      return {} as never
+    })
+    expect(await listPlugins('/repo')).toEqual([{ name: 'dd' }])
+    expect(await listPlugins('/repo')).toEqual([{ name: 'dd' }, { name: 'acme' }])
+    expect(doggies.spawnDoggies).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(doggies.spawnDoggies).mock.calls[0][0].args).toEqual(['plugin', 'list', '--json'])
+  })
+
+  it('結果を出さずに閉じたら reject する', async () => {
     vi.spyOn(doggies, 'spawnDoggies').mockImplementation(async (options) => {
       options.onClose?.({ code: 2, signal: null })
       return {} as never
     })
-    await expect(getPluginSuggestions('/repo')).rejects.toThrow('closed without emitting')
-    await expect(getPluginSuggestions('/repo')).rejects.toThrow('closed without emitting')
-    expect(doggies.spawnDoggies).toHaveBeenCalledTimes(2)
+    await expect(listPlugins('/repo')).rejects.toThrow('closed without emitting')
   })
 })
 
@@ -188,65 +185,20 @@ describe('parsePluginActions（#2716 AC-3）', () => {
   })
 })
 
-describe('getPluginActions', () => {
-  beforeEach(() => {
-    vi.restoreAllMocks()
-    __testing.resetPluginSuggestionsCache()
-  })
-
-  it('suggestions と同じ 1 回の plugin list を共用する', async () => {
-    const spy = vi.spyOn(doggies, 'spawnDoggies').mockImplementation(async (o) => {
-      queueMicrotask(() =>
-        o.onEvent?.(
-          listed([
-            {
-              name: 'fx',
-              status: 'installed',
-              suggestions: { husky: [{ name: 'main', cards: [{ title: 'T', hint: '', prompt: '/fx:go' }] }] },
-              actions: { project_settings: [{ title: 'A', run: 'r', input: { name: 'x', label: 'X' } }] },
-            },
-          ]),
-        ),
-      )
-      return { kill: async () => {}, terminate: async () => {} } as unknown as doggies.DoggiesHandle
-    })
-    const [suggestions, actions] = await Promise.all([getPluginSuggestions('/r'), getPluginActions('/r')])
-    expect(suggestions).toHaveLength(1)
-    expect(actions).toEqual([{ plugin: 'fx', title: 'A', hint: '', run: 'r', input: { label: 'X', placeholder: '' }, grant: null }])
-    expect(spy).toHaveBeenCalledTimes(1)
-  })
-})
-
-
 describe('plugin の入れ替えの合図（#74）', () => {
-  const plugin = (name: string) => ({ name, status: 'installed', dogs: [], suggestions: { husky: [{ name: 'f', title: 'F', cards: [{ title: 't', hint: '', prompt: `/${name}:t` }] }] } })
-  let lists: unknown[][]
-
   beforeEach(() => {
-    __testing.resetPluginSuggestionsCache()
-    vi.restoreAllMocks()
     tauri.emit.mockReset().mockResolvedValue(undefined)
     tauri.listen.mockReset()
     tauri.appLog.mockReset().mockResolvedValue(undefined)
-    lists = [[plugin('dd')], [plugin('dd'), plugin('acme')]]
-    vi.spyOn(doggies, 'spawnDoggies').mockImplementation(async (options) => {
-      options.onEvent(listed(lists.shift() ?? []))
-      return {} as never
-    })
   })
 
-  const names = async () => (await getPluginSuggestions('/repo')).map((g) => g.plugin)
-
-  it('AC-1: announcePluginsChanged は一覧を捨てて全ウィンドウに送り、次の読み出しは plugin list を呼び直す', async () => {
-    expect(await names()).toEqual(['dd'])
+  it('AC-1: announcePluginsChanged は全ウィンドウに送り、送り終えたことを applog に残す', async () => {
     await announcePluginsChanged()
     expect(tauri.emit).toHaveBeenCalledWith('plugins-changed')
-    expect(await names()).toEqual(['dd', 'acme'])
-    expect(doggies.spawnDoggies).toHaveBeenCalledTimes(2)
     expect(tauri.appLog).toHaveBeenCalledWith('[plugins] announced plugins changed')
   })
 
-  it('AC-1: 合図を受けたら一覧を捨ててから呼び返す。actions も新しい一覧を読む', async () => {
+  it('AC-1: onPluginsChanged は同じ名前の合図を受けたら呼び返し、登録をやめる関数を返す', async () => {
     let fire: () => void = () => {}
     const unlisten = vi.fn()
     tauri.listen.mockImplementation(async (name: string, handler: () => void) => {
@@ -254,40 +206,17 @@ describe('plugin の入れ替えの合図（#74）', () => {
       fire = handler
       return unlisten
     })
-    expect(await names()).toEqual(['dd'])
-    const seen: string[][] = []
-    const stop = await onPluginsChanged(() => { void names().then((n) => seen.push(n)) })
+    const onChanged = vi.fn()
+    const stop = await onPluginsChanged(onChanged)
     fire()
-    await vi.waitFor(() => expect(seen).toEqual([['dd', 'acme']]))
-    expect((await getPluginActions('/repo'))).toEqual([])
-    expect(doggies.spawnDoggies).toHaveBeenCalledTimes(2)
+    expect(onChanged).toHaveBeenCalledTimes(1)
     stop()
     expect(unlisten).toHaveBeenCalled()
   })
 
-  it('合図の前に走り出した読み出しの結果は、捨てた後のキャッシュに戻らない', async () => {
-    const pending: ((plugins: unknown[]) => void)[] = []
-    vi.mocked(doggies.spawnDoggies).mockImplementation(async (options) => {
-      pending.push((plugins) => options.onEvent(listed(plugins)))
-      return {} as never
-    })
-    const stale = getPluginSuggestions('/repo')
-    await announcePluginsChanged()
-    const fresh = getPluginSuggestions('/repo')
-    await vi.waitFor(() => expect(pending).toHaveLength(2))
-    pending[0]([plugin('dd')])
-    pending[1]([plugin('dd'), plugin('acme')])
-    expect((await stale).map((g) => g.plugin)).toEqual(['dd'])
-    expect((await fresh).map((g) => g.plugin)).toEqual(['dd', 'acme'])
-    expect((await getPluginSuggestions('/repo')).map((g) => g.plugin)).toEqual(['dd', 'acme'])
-    expect(doggies.spawnDoggies).toHaveBeenCalledTimes(2)
-  })
-
-  it('送れなくても投げず、失敗を applog に残す。このウィンドウの一覧は捨ててある', async () => {
-    expect(await names()).toEqual(['dd'])
+  it('送れなくても投げず、失敗を applog に残す', async () => {
     tauri.emit.mockRejectedValue(new Error('no ipc'))
     await expect(announcePluginsChanged()).resolves.toBeUndefined()
     expect(tauri.appLog).toHaveBeenCalledWith('[plugins] announce plugins changed failed detail=no ipc')
-    expect(await names()).toEqual(['dd', 'acme'])
   })
 })
