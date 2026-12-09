@@ -1,4 +1,4 @@
-"""``patrol --target minutes`` のメタデータの補完: 既存の議事録に共通の frontmatter を 1 件ずつ足す（#3206）。
+"""``patrol --target minutes`` のタグの補完: 既存の議事録に共通の frontmatter を 1 件ずつ足す（#3206）。
 
 tag はドッグタグ（迷子札）。議事録 1 件ごとに、これは何かを決まった項目で書いて付ける。
 

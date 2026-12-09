@@ -34,7 +34,7 @@
 ``3_Work/Routine/``（ルーチンの定義の置き場、#3380）を移動・``TAG.md`` の補完・目次の対象から外したこと。
 議事録の移動（``patrol``、#3205）は、動かした・動かさなかった議事録の元と先（project からの相対パス、#3257）と
 理由、移動先の年月を出す。
-議事録のメタデータの補完（``patrol``、#3206）は、件数と議事録ごとの結果・理由・足したキーの名前を出す（値は出さない）。
+議事録のタグの補完（``patrol``、#3206）は、件数と議事録ごとの結果・理由・足したキーの名前を出す（値は出さない）。
 ``sniff`` が数える対象ごとの未整備の件数（#3208）は、``{対象}_sniffed`` の件数と目次の状態、数えられなかった
 ``{対象}_sniff_failed`` の理由の名前を出す。しまう予定は ``patrol --dry-run`` と同じ ``*_bury_planned`` で出る。
 対象別・探し方別の目次は *_index_listed にページと除外名、*_index_list_failed に失敗理由が残る（#3608）。
@@ -487,7 +487,7 @@ _VOCABULARY["work_bury_completed"] = (
     False,
 )
 _VOCABULARY["work_bury_carried"] = (("host_run_id", "outcome", "handoff"), (), (), False)
-# 議事録のメタデータの補完（#3206）。参加者・議題の値は RunLog に無い。足したキー・空にしたキーは名前の一覧。
+# 議事録のタグの補完（#3206）。参加者・議題の値は RunLog に無い。足したキー・空にしたキーは名前の一覧。
 _VOCABULARY["minutes_tag_scanned"] = ((), ("incomplete", "complete", "unsupported", "selected", "limit"), (), False)
 _VOCABULARY["minutes_tag_unsupported"] = (("reason",), (), ("file",), False)
 _VOCABULARY["minutes_tag_started"] = ((), ("input_bytes",), ("file",), False)

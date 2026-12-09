@@ -666,8 +666,8 @@ def print_result(result: dict, console: Console, errors: Console) -> None:
             console.print("何も変更していません（--dry-run）。")
             return
         console.print(
-            f"何も変更していません（--dry-run）。LLM も呼んでいません（TAG.md の未整備 {tag['incomplete']} 件"
-            f"（うち読めないもの {tag['broken']} 件）、整備済み {tag['complete']} 件）。"
+            f"何も変更していません（--dry-run）。LLM も呼んでいません（タグの未整備 {tag['incomplete']} 件"
+            f"（うち TAG.md を読めないもの {tag['broken']} 件）、整備済み {tag['complete']} 件）。"
         )
         _print_items(tag, console, errors)
         return
@@ -686,22 +686,20 @@ def print_result(result: dict, console: Console, errors: Console) -> None:
 
 
 def _print_tag(tag: dict, console: Console, errors: Console) -> None:
-    """``TAG.md`` の補完の結果（``--dry-run`` でない実行）。"""
+    """タグの補完の結果（``--dry-run`` でない実行）。"""
     if tag["outcome"] == "nothing_to_do":
-        console.print("TAG.md を作る・埋める必要のある作業はありません。")
+        console.print("タグを作る・埋める必要のある作業はありません。")
     elif tag["outcome"] == "limit_zero":
-        console.print(
-            f"--limit 0 のため、LLM を使った TAG.md の補完はしませんでした（未整備 {tag['incomplete']} 件）。"
-        )
+        console.print(f"--limit 0 のため、LLM を使ったタグの補完はしませんでした（未整備 {tag['incomplete']} 件）。")
     elif tag["outcome"] == "processed" and (filled := tag["filled"]):
-        # 作った件数と、既存の TAG.md に欠けた項目を書き足した件数を分けて出す（データと同じ形、#3295）
+        # 作った件数と、既存のタグに欠けた項目を書き足した件数を分けて出す（データと同じ形、#3295）
         console.print(
-            f"作業の TAG.md を整備しました: {tag['processed']} 件を処理し、TAG.md を {tag['written'] - filled} 件"
+            f"作業のタグを整備しました: {tag['processed']} 件を処理し、タグを {tag['written'] - filled} 件"
             f"作り、既存の {filled} 件に欠けた項目を書き足しました（残り {tag['remaining']} 件）。"
         )
     elif tag["outcome"] == "processed":
         console.print(
-            f"作業の TAG.md を補いました: {tag['processed']} 件を処理し、{tag['written']} 件を書きました"
+            f"作業のタグを補いました: {tag['processed']} 件を処理し、{tag['written']} 件を書きました"
             f"（残り {tag['remaining']} 件）。"
         )
     if tag["outcome"] == "processed" and tag["remaining"]:
@@ -717,7 +715,7 @@ def _print_items(tag: dict, console: Console, errors: Console) -> None:
     """作業ごとの、失敗・見送り・退避と、扱えないもの・決まりに合わない値。"""
     for item in tag["results"]:
         if item["outcome"] == "failed":
-            errors.print(f"- TAG.md を補えなかった作業: {item['path']}（{_why(item['reason'])}）")
+            errors.print(f"- タグを補えなかった作業: {item['path']}（{_why(item['reason'])}）")
         elif item["outcome"] in ("changed", "skipped"):
             console.print(f"- 書かなかった作業: {item['path']}（{_why(item['reason'])}）")
         if item["backup"]:
@@ -726,4 +724,4 @@ def _print_items(tag: dict, console: Console, errors: Console) -> None:
         console.print(f"- TAG.md を扱えない作業: {item['path']}（{_why(item['reason'])}）")
     for item in tag["invalid"]:
         fields = ", ".join(item["fields"])
-        console.print(f"- TAG.md の値が決まりに合わない作業（書き換えていません）: {item['path']}（{fields}）")
+        console.print(f"- タグの値が決まりに合わない作業（書き換えていません）: {item['path']}（{fields}）")

@@ -4,6 +4,9 @@
 旧 ToDo 管理（#1870 で器ごと削除）は復活させず、「計画・実績管理」の第一歩として文脈メンテだけを
 持つ。
 
+タグは、議事録・作業・データがそれぞれ何かを示す決まった項目の組（dog tag）。置き場所は、議事録が先頭
+（frontmatter）、作業とデータが ``TAG.md``。利用者向けの文言はどの対象でも「タグ」と呼ぶ（#79）。
+
 - ``chat.py``           — ``doberman chat`` の継続会話（confined・逐次表示・停止）
   端末で ``--json`` 無しに呼ぶと、Husky と共通の会話の画面（``commands/conversation_screen.py``）を開く（#3424）
 - ``minutes_ledger.py`` — 議事録の確認台帳（LLM 不使用。#2583）
@@ -16,16 +19,16 @@
 - ``event_handlers.py`` — JSONL wire 契約（envelope 形状・``PROTOCOL_VERSION``）
 - ``context_files.py`` / ``context_mcp.py`` — Claude/Codex 共通の対象限定・版照合済み文脈更新
 - ``usecase_files.py`` — 会話の道具 ``usecase`` で、ユースケースの定義を版照合して保存・削除し、目次を作る（#3537）
-- ``patrol.py``          — ``doberman patrol``・``tag``・``bury``: しまう（bury）・メタデータを補う（tag）の段を
+- ``patrol.py``          — ``doberman patrol``・``tag``・``bury``: しまう（bury）・タグを補う（tag）の段を
   ``patrol`` は両方、``tag``・``bury`` は片方だけ行い、目次を作り直す（#3204、#3399）
 - ``minutes_index.py``  — 議事録の目次 ``.doggies/index/minutes/`` を書く（#3493）
 
-- ``minutes_tags.py``   — ``patrol`` のメタデータの補完。frontmatter の欠けた議事録を 1 件ずつ LLM で埋める（#3206）
+- ``minutes_tags.py``   — ``patrol`` のタグの補完。frontmatter の欠けた議事録を 1 件ずつ LLM で埋める（#3206）
 - ``work_tags.py``      — ``patrol --target work``: 各作業の ``TAG.md`` を補い、目次を作る（#3210）
 - ``work_index.py``     — 作業の目次 ``.doggies/index/work/ALL_INDEX.md`` の書き込みと状態（#3569）
 - ``work_bury.py``      — ``patrol --target work`` の移動: 先月以前の作業を月・年のフォルダへ（LLM 不使用。#3308）。
   ``3_Work/MAINTENANCE.md`` があれば一覧のフォルダへ振り分ける（#3574）
-- ``tagging.py``        — メタデータの段で対象によらず同じ部品（1 回きりの呼び出し・応答の取り出し・並行の後始末）
+- ``tagging.py``        — タグの段で対象によらず同じ部品（1 回きりの呼び出し・応答の取り出し・並行の後始末）
 - ``data_tags.py``      — ``patrol --target data``: フォルダごとの ``TAG.md`` と目次 ``.doggies/index/data/``（#3501）
 - ``data_scan.py``      — ``patrol --target data`` の走査と中身の印（中身を読まずに状態を決める、#3503 で分けた）
 - ``excerpt.py``        — ファイル 1 件の中身の抜粋（同梱済みの依存だけ。対象によらない、#3212）
@@ -39,7 +42,7 @@
   犬の名前を持たない ``commands/work/`` にある。Doberman はそこを使う側（#3699）
 
 仕事の動詞は 5 つで、動詞 1 つが書き換えるものの種類 1 つに当たる（#3399）: ``sniff``（調べるだけ。何も書かない）・
-``tag``（メタデータだけ）・``bury``（場所だけ）・``patrol``（``bury`` と ``tag`` の合成。合成はこれだけ）・
+``tag``（タグだけ）・``bury``（場所だけ）・``patrol``（``bury`` と ``tag`` の合成。合成はこれだけ）・
 ``groom``（選んだものの削除）。目次は ``tag``・``bury``・``patrol`` の後に作り直す派生物。``patrol --all``（#3489）は
 全対象の ``patrol`` を繰り返し、前回の自動整備を台帳 ``.doggies/doberman/patrol.json`` に残す。
 

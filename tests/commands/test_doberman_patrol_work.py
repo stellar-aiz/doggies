@@ -601,7 +601,7 @@ def test_dry_run_changes_nothing_and_counts_incomplete(project, monkeypatch):
     assert _snapshot(project / _WORK) == before
     assert not (project / ".doggies/doberman").exists()  # 退避もしない（RunLog だけが残る）
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "work", "--dry-run"])
-    assert "TAG.md の未整備 3 件（うち読めないもの 1 件）、整備済み 1 件" in result.output
+    assert "タグの未整備 3 件（うち TAG.md を読めないもの 1 件）、整備済み 1 件" in result.output
 
 
 def _sniff(project: Path) -> dict:
@@ -646,8 +646,8 @@ def test_ac10_status_counts_match_what_patrol_processes(project, monkeypatch):
     (project / _INDEX).unlink()
     assert _sniff(project)["index"] == "stale"
     result = CliRunner().invoke(cli, ["doberman", "sniff", str(project)])
-    assert "TAG.md が未整備の作業: 0 件（うち読めないもの 0 件）" in result.output
-    assert "TAG.md の値が決まりに合わない作業: 1 件（書き換えません）" in result.output
+    assert "タグが未整備の作業: 0 件（うち TAG.md を読めないもの 0 件）" in result.output
+    assert "タグの値が決まりに合わない作業: 1 件（書き換えません）" in result.output
 
 
 def test_ac10_status_without_3_work(tmp_path):
@@ -672,7 +672,7 @@ def _events_of(project: Path, kind: str) -> list[dict]:
 def test_human_output_tells_how_to_continue(project, monkeypatch):
     monkeypatch.setattr(work_tags, "resolve", _Fake().resolve)
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "work", "--limit", "2"])
-    assert "作業の TAG.md を補いました: 2 件を処理し、2 件を書きました（残り 2 件）。" in result.output
+    assert "作業のタグを補いました: 2 件を処理し、2 件を書きました（残り 2 件）。" in result.output
     assert "続きは同じコマンドをもう一度実行してください。" in result.output
     assert "目次を書き込みました: .doggies/index/work/ALL_INDEX.md（5 件、1 枚）" in result.output
 

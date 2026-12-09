@@ -130,7 +130,7 @@ def _minutes(project: Path, log: RunLog) -> dict:
         return nothing | extra | {"index": "skipped"}
     if not (project / MINUTES_RELDIR).is_dir():
         return nothing | {"index": "minutes_dir_missing"}
-    # stellar:debt(perf) sniff は全件を 3 回読む（台帳のハッシュ・メタデータ・目次）。upgrade: 読み取りを共有する
+    # stellar:debt(perf) sniff は全件を 3 回読む（台帳のハッシュ・タグ・目次）。upgrade: 読み取りを共有する
     targets, complete, unsupported = minutes_tags.scan(project, loaded.definition)
     return (
         {
@@ -388,7 +388,7 @@ def _print_minutes(console: Console, minutes: dict) -> None:
         console.print(f"整備定義 {definition['path']} を使えないため、議事録を整備できません: {definition['message']}")
     else:
         _print_moves(console, "月別フォルダへ移す予定の議事録", minutes)
-        console.print(f"メタデータが未整備の議事録: {minutes['incomplete']} 件")
+        console.print(f"タグが未整備の議事録: {minutes['incomplete']} 件")
         if minutes["index"] == "stale":
             console.print("目次は古くなっています（doggies doberman patrol --target minutes で作り直せます）")
 
@@ -401,11 +401,11 @@ def _print_work(console: Console, work: dict) -> None:
         console.print(f"整備定義 {definition['path']} を使えないため、作業を整備できません: {definition['message']}")
     elif work["index"] != "work_dir_missing":
         _print_moves(console, "しまう予定の作業", work)
-        console.print(f"TAG.md が未整備の作業: {work['incomplete']} 件（うち読めないもの {work['broken']} 件）")
+        console.print(f"タグが未整備の作業: {work['incomplete']} 件（うち TAG.md を読めないもの {work['broken']} 件）")
         if work["fields_missing"]:
             console.print(f"うち、案件の項目が欠けている作業: {work['fields_missing']} 件")
         if work["invalid"]:
-            console.print(f"TAG.md の値が決まりに合わない作業: {work['invalid']} 件（書き換えません）")
+            console.print(f"タグの値が決まりに合わない作業: {work['invalid']} 件（書き換えません）")
         if work["index"] == "stale":
             console.print("作業の目次は古くなっています（doggies doberman patrol --target work で作り直せます）")
 

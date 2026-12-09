@@ -1,4 +1,4 @@
-"""``doberman patrol --target minutes`` のメタデータの補完（#3206）。
+"""``doberman patrol --target minutes`` のタグの補完（#3206）。
 
 実 LLM は呼ばない。``minutes_tags.resolve`` を、決まった値を返す偽の backend に差し替え、confined の子の中
 （``IN_CONTAINER_ENV``）として走らせる。前提データは Issue の検証方針のとおり、frontmatter の無い議事録 25 件・
@@ -68,7 +68,7 @@ def _rel(day: int) -> str:
 @pytest.fixture(autouse=True)
 def _fixed_today(monkeypatch):
     """移動の段（#3205）は実行日で動く。2025-12 の議事録が当月で、2026-01 の議事録は先の日付になる日に固定し、
-    この fixture の議事録をどれも動かさない（メタデータの補完だけを見る）。"""
+    この fixture の議事録をどれも動かさない（タグの補完だけを見る）。"""
     from datetime import date
 
     from doggies.commands.doberman import minutes_bury
@@ -338,5 +338,5 @@ def test_host_reexecs_only_when_llm_is_needed(project, monkeypatch):
 def test_human_output_tells_how_to_continue(project, monkeypatch):
     monkeypatch.setattr(minutes_tags, "resolve", _Fake().resolve)
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "minutes"])
-    assert "議事録のメタデータを補完しました: 20 件を処理し、20 件に書き足しました（残り 6 件）。" in result.output
+    assert "議事録のタグを補完しました: 20 件を処理し、20 件に書き足しました（残り 6 件）。" in result.output
     assert "続きは同じコマンドをもう一度実行してください。" in result.output
