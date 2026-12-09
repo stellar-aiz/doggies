@@ -555,3 +555,21 @@ def test_a_cp932_file_in_a_folder_reaches_the_llm_as_text(tmp_path: Path, monkey
     (tmp_path / _DATA / "資料" / "売上.csv").write_bytes("顧客,売上高\nA 社,1200\n".encode("cp932"))
     _patrol(tmp_path, monkeypatch, "data", fake := _Fake())
     assert "顧客,売上高" in fake.prompts[0]
+
+
+def test_115_the_reason_shown_for_a_mismatched_tag_does_not_guess_its_history(tmp_path: Path, monkeypatch) -> None:
+    """Issue #115 AC-7: 形の合わないタグの人向けの理由は、経緯の推測（古い形）を言わない。タグは 1 バイトも変えない。"""
+    old = "---\nsummary: 前の要約\ncontinues: []\n---\n"
+    folder = tmp_path / _WORK / "20261102_1000_検討"
+    (folder / "v1").mkdir(parents=True)
+    (folder / "v1" / "memo.md").write_text("# 検討\n", encoding="utf-8")
+    (folder / "TAG.md").write_text(old, encoding="utf-8")
+    for module in (minutes_tags, work_tags, data_tags):
+        monkeypatch.setattr(module, "resolve", _Fake().resolve)
+    result = CliRunner().invoke(cli, ["doberman", "patrol", str(tmp_path), "--target", "work", "--limit", "0"])
+    assert result.exit_code == 0, result.output
+    assert "20261102_1000_検討/（型の定義に無いキーがあります）" in result.output
+    assert "古い形" not in result.output
+    # 整備は先月までの作業を月のフォルダへ移すので、タグは名前で探す。
+    [tag] = (tmp_path / _WORK).rglob("20261102_1000_検討/TAG.md")
+    assert tag.read_bytes() == old.encode("utf-8")

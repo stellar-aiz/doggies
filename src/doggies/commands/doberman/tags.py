@@ -76,7 +76,7 @@ REASON_TEXT = {
     "not_mapping": "タグが「名前: 値」の形ではありません",
     "yaml_alias": "YAML のアンカー・エイリアスは使えません",
     "duplicate_key": "同じキーが 2 回あります",
-    "unknown_key": "型の定義に無いキーがあります（古い形のタグかもしれません）",
+    "unknown_key": "型の定義に無いキーがあります",
     "unknown_type": "型の定義に無い型です",
     "missing_id": "ID がありません",
     "bad_id": "ID の形が違います",
