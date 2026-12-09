@@ -339,3 +339,70 @@ async def test_remote_missing_is_reported_once_per_silent_stretch_and_logged(tmp
         "mic_active_ago_s": 0.0,
         "threshold_s": 30.0,
     }
+
+
+class _BackloggedRemote:
+    """送り待ちを残したまま止まる PC 音声（#86）。止めるまで送り続け、停止では末尾を送らずに
+    エラーで終わる（systap が送り待ちを読み切れずに時間切れになった場合と同じ終わり方）。"""
+
+    def __init__(self, *_args, **_kwargs):
+        self.started_at = 100.0
+        self.ended_at = None
+        self.frames = 0
+        self.incomplete = False
+        self.last_error = None
+        self.target = None
+
+    def silent_since(self):
+        return None
+
+    async def stream(self, queue, stop, ready_event=None):
+        while not stop.is_set():
+            await queue.put(struct.pack("<480f", *([0.25] * 480)))
+            self.frames += 480
+            self.ended_at = self.started_at + self.frames / 48000
+        self.incomplete = True
+        raise RuntimeError("送り待ちを読み切れませんでした")
+
+
+@pytest.mark.asyncio
+async def test_listen_stop_with_remote_backlog_marks_remote_incomplete_and_mixes(tmp_path, monkeypatch):
+    """#86 AC-4: PC 音声に送り待ちを残したまま listen を止めても、後始末が終わる。manifest の PC 音声は
+    欠け（``incomplete``）として残り、録音の統合まで進む。捨てた数は ``audio_queue_dropped`` に残る。 # [LOGIC]"""
+    import time
+
+    from doggies.commands.shepherd import adapters
+    from doggies.services import shepherd_session_manifest
+
+    original = adapters._WavWriter.write
+
+    def slow(self, chunk):
+        time.sleep(0.02)
+        return original(self, chunk)
+
+    monkeypatch.setattr(adapters._WavWriter, "write", slow)
+    monkeypatch.setattr(la, "MicrophoneCapture", _HealthyMic)
+    monkeypatch.setattr(la, "SystemPCMCapture", _BackloggedRemote)
+    source = la.ListenAudioSource(tmp_path)
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
+        runlog.events_path.touch()
+        task = asyncio.create_task(source.stream(asyncio.Queue(), on_audio=lambda _peak: None))
+        async with asyncio.timeout(5):
+            while source._captures["remote"].frames < 300 * 480:
+                await asyncio.sleep(0.01)
+        task.cancel()
+        # 待つ側から cancel しない（止まった書き出しがその合図を捨て、テストごと止まりうる）。
+        await asyncio.wait({task}, timeout=10)
+        if not task.done():
+            pytest.fail("listen の後始末が 10 秒以内に終わらない")
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    sources = shepherd_session_manifest.read(tmp_path)["sources"]
+    assert sources["remote"]["incomplete"] is True
+    assert sources["onsite"]["incomplete"] is False
+    assert (tmp_path / "audio.wav").exists()
+    events = read_runlog_events(runlog.dir)
+    assert [e["event"] for e in events].count("audio_wav_saved") == 2
+    (dropped,) = [e["payload"] for e in events if e["event"] == "audio_queue_dropped"]
+    assert dropped["path"] == str(tmp_path / "remote.wav")
+    assert dropped["dropped"] > 0
