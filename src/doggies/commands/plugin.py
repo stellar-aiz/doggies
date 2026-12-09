@@ -520,8 +520,10 @@ def _digest(path: Path) -> str:
 def pack_plugin_ready(src: Path) -> bool:
     """置き場に、このパックの plugin と同じ中身の ``pack`` の entry が既にあるか（写し直さない。冪等）。
 
-    目印の記録だけでなく、置き場の実ファイルもパックと照合する。置き場のファイルが消えた・書き換わった・増えた
+    目印の記録だけでなく、置き場の実ファイルもパックと照合する。パックのファイルが置き場で消えた・書き換わった
     ときは「同じ」と見なさず、呼び手に入れ替えさせる（目印だけを信じると、入れ直しても壊れた置き場が直らない）。
+    入れた後に置き場へ増えただけのファイル（道具が書く ``__pycache__`` など）は見ない。増えただけで入れ替えると、
+    同じパックの入れ直しのたびに rename が走り、ファイルを開いたままの Windows では失敗しうる。
     """
     dest = plugins_root() / src.name
     marker = read_pack_marker(dest) if not paths.is_link(dest) else None
@@ -529,7 +531,9 @@ def pack_plugin_ready(src: Path) -> bool:
         return False
     try:
         current = {f.as_posix(): _digest(src / f) for f in _pack_files(src)}
-        placed = {f.as_posix(): _digest(dest / f) for f in _pack_files(dest)}
+        if any(paths.is_link(dest / key) for key in current):
+            return False
+        placed = {key: _digest(dest / key) for key in current}
     except (OSError, PluginError):
         return False
     return marker.get("files") == current == placed

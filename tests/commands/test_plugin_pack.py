@@ -351,9 +351,9 @@ def test_failed_restore_keeps_previous_version_and_tells_where(
     assert [p.name for p in plugins_root(home).iterdir()] == [kept.parent.name]
 
 
-@pytest.mark.parametrize("damage", ["removed", "rewritten", "added"])
+@pytest.mark.parametrize("damage", ["removed", "rewritten"])
 def test_rerun_repairs_a_damaged_install(tmp_path: Path, home: Path, damage: str) -> None:
-    """置き場のファイルが消えた・書き換わった・増えたら「同じ」と見なさず、入れ直しで元に戻す。 # [LOGIC][MUTATING]"""
+    """置き場のファイルが消えた・書き換わったら「同じ」と見なさず、入れ直しで元に戻す。 # [LOGIC][MUTATING]"""
     pack = _pack(tmp_path)
     _ensure(pack)
     dest = plugins_root(home) / "duediligence"
@@ -361,18 +361,34 @@ def test_rerun_repairs_a_damaged_install(tmp_path: Path, home: Path, damage: str
     original = skill.read_bytes()
     if damage == "removed":
         skill.unlink()
-    elif damage == "rewritten":
-        skill.write_bytes(original + b"\ntampered\n")
     else:
-        (dest / "skills" / "prep" / "extra.md").write_text("x", encoding="utf-8")
+        skill.write_bytes(original + b"\ntampered\n")
 
     code, events = _ensure(pack)
     assert code == 0, events
     assert skill.read_bytes() == original
-    assert not (dest / "skills" / "prep" / "extra.md").exists()
     [installed] = [e for e in _runlog_events() if e["event"] == "setup_pack_plugin_installed"]
     assert installed["payload"]["outcome"] == "replaced"
     assert sorted(p.name for p in plugins_root(home).iterdir()) == ["duediligence"]
+
+
+def test_rerun_keeps_files_added_after_install(tmp_path: Path, home: Path) -> None:
+    """入れた後に置き場へ増えたファイルだけなら「同じ」と見なし、写し直さない。 # [LOGIC][MUTATING]
+
+    道具が書く ``__pycache__`` など。増えただけで入れ替えると、同じパックの入れ直しのたびに rename が走り、
+    ファイルを開いたままの Windows では失敗しうる。
+    """
+    pack = _pack(tmp_path)
+    _ensure(pack)
+    extra = plugins_root(home) / "duediligence" / "skills" / "prep" / "__pycache__" / "tool.pyc"
+    extra.parent.mkdir()
+    extra.write_bytes(b"x")
+
+    code, events = _ensure(pack)
+    assert code == 0, events
+    assert extra.is_file()
+    installed = [e for e in _runlog_events() if e["event"] == "setup_pack_plugin_installed"]
+    assert installed[-1]["payload"]["outcome"] == "unchanged"
 
 
 def test_broken_marker_is_replaced(tmp_path: Path, home: Path) -> None:

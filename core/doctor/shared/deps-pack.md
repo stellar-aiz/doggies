@@ -59,9 +59,10 @@ desktop の「AI のセットアップ」や設定画面の「ファイルから
       前の版は置き場の一時フォルダ（`~/.doggies/plugins/.staging-*/<name>/`）に消さずに残してある。その場所は
       `errors[]` の `key: previous` の `message` と `message` の本文にある。`~/.doggies/plugins/<name>` へ名前を変えると戻る。
     - `migration_pending` → 同じ名前の本体がまだ旧置き場にある（共有の手引きの「置き場の移行」）。
-  - 同じ中身の `pack` が既に入っていれば、写さずに成功で終わる。「同じ」は、パックのファイル・目印の記録・置き場の
-    実ファイルの 3 つで、ファイルの集合と SHA256 がすべて一致すること。置き場のファイルが消えた・書き換わった・増えたときは
-    同じと見なさず、入れ替える（`outcome: replaced`。`previous_version` が同じ版でも異常ではない）。
+  - 同じ中身の `pack` が既に入っていれば、写さずに成功で終わる。「同じ」は、パックのファイルが目印の記録と一致し、
+    その全部が置き場にも同じ SHA256 で在ること。パックのファイルが置き場で消えた・書き換わったときは同じと見なさず、
+    入れ替える（`outcome: replaced`。`previous_version` が同じ版でも異常ではない）。入れた後に置き場へ増えただけの
+    ファイル（道具が書く `__pycache__` など）は見ない。
   - 結果（`setup_pack_plugin_installed` / `setup_pack_plugin_refused`）は 1 回の run で plugin 1 つにつき 1 件。
 - パックから入れた plugin は `plugin list --json` と `doctor env` で `kind: pack`。どのパックから・いつ入れたかは
   `pack{path, installed_at, files}`、`source` はパックの中の plugin のパス。置き場の直下の `.doggies-pack.json` が目印で、
