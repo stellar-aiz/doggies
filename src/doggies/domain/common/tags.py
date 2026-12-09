@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 
 from doggies.domain.common.object_types import (
+    BOM,
     ID_KEY,
     ObjectTypes,
     Rejection,
@@ -26,7 +27,6 @@ from doggies.domain.common.object_types import (
     load_mapping,
 )
 
-_BOM = b"\xef\xbb\xbf"
 _OPEN = re.compile(r"---[ \t]*")
 _CLOSE = re.compile(r"(?:---|\.\.\.)[ \t]*")
 # 先頭の塊（frontmatter）の認識規則。``domain/shepherd/minutes.py`` の ``frontmatter_end`` と同じ規則
@@ -99,8 +99,8 @@ def read_tag(data: bytes | None, types: ObjectTypes, type_name: str) -> TagFile:
         return TagFile("rejected", problems=(Rejection("unknown_type"),))
     if data is None:
         return TagFile("missing", empty=object_type.keys)
-    bom = data.startswith(_BOM)
-    offset = len(_BOM) if bom else 0
+    bom = data.startswith(BOM)
+    offset = len(BOM) if bom else 0
     try:
         text = data[offset:].decode("utf-8")
     except UnicodeDecodeError:
@@ -170,4 +170,4 @@ def write_tag(
     original = data or b""
     lines = "".join(tag_line(key, value, tag.newline) for key, value in merged.items())
     head = f"---{tag.newline}{lines}---{tag.newline}".encode()
-    return (_BOM if tag.bom else b"") + head + original[tag.head_end :]
+    return (BOM if tag.bom else b"") + head + original[tag.head_end :]

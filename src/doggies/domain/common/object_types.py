@@ -60,7 +60,8 @@ MAX_PROPERTIES = 20
 #: YAML の読み手によっては真偽値・null に化ける語。Property の名前に使わせない。
 YAML_WORDS = frozenset(("true", "false", "null", "yes", "no", "on", "off", "y", "n"))
 
-_BOM = b"\xef\xbb\xbf"
+#: UTF-8 の BOM。型の定義・タグ・案件の Ontology のファイルで同じように扱う。
+BOM = b"\xef\xbb\xbf"
 _NAME = r"^[a-z][a-z0-9_]{0,39}$"
 _TYPE_NAME = f"^{PREFIX_PATTERN}$"
 _LOCATION_KEY = re.compile(r"[A-Za-z0-9_-]{1,40}")
@@ -266,7 +267,7 @@ def parse_object_types(data: bytes) -> ObjectTypes | Rejection:
     if len(data) > MAX_FILE_BYTES:
         return Rejection("too_large")
     try:
-        text = data.removeprefix(_BOM).decode("utf-8")
+        text = data.removeprefix(BOM).decode("utf-8")
     except UnicodeDecodeError:
         return Rejection("not_utf8")
     meta = load_mapping(text)

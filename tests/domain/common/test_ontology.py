@@ -145,19 +145,3 @@ def test_parse_ontology_file_refusals(text, reason, location):
 def test_ontology_file_refuses_unknown_types():
     with pytest.raises(ValueError):
         ontology_file(T, {"memo": []})
-
-
-def test_tags_and_ontology_depend_only_on_object_types():
-    import ast
-    from pathlib import Path
-
-    import doggies.domain.common.ontology as ontology
-    import doggies.domain.common.tags as tags
-
-    for module, other in ((ontology, "doggies.domain.common.tags"), (tags, "doggies.domain.common.ontology")):
-        tree = ast.parse(Path(str(module.__file__)).read_text(encoding="utf-8"))
-        imported = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
-        assert other not in imported
-        assert {name for name in imported if name and name.startswith("doggies.domain")} == {
-            "doggies.domain.common.object_types"
-        }

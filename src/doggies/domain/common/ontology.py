@@ -25,6 +25,7 @@ import re
 from collections.abc import Mapping, Sequence
 
 from doggies.domain.common.object_types import (
+    BOM,
     ID_KEY,
     PATH_KEY,
     ObjectType,
@@ -39,7 +40,6 @@ from doggies.utils.object_id import PREFIX_PATTERN, prefix_of
 #: 案件の Ontology のファイル（案件のフォルダからの相対）。
 ONTOLOGY_FILE = ".doggies/ontology.yaml"
 _HEADER = "# 案件の Ontology。Doberman がタグを集めて作り直す。値の正本はタグで、直すときはタグを直す。\n"
-_BOM = b"\xef\xbb\xbf"
 _OBJECT_LINE = "  - "
 _TYPE_LINE = re.compile(rf"({PREFIX_PATTERN}):(?: \[\])?")
 
@@ -105,7 +105,7 @@ def parse_ontology_file(data: bytes, types: ObjectTypes) -> dict[str, list[tuple
     行・型の定義に合わない値があれば、全体を拒む（理由の場所は ``行番号`` か ``行番号.キー``）。
     """
     try:
-        text = data.removeprefix(_BOM).decode("utf-8")
+        text = data.removeprefix(BOM).decode("utf-8")
     except UnicodeDecodeError:
         return Rejection("not_utf8")
     result: dict[str, list[tuple[str, dict]]] = {item.name: [] for item in types.types}
