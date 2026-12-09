@@ -53,19 +53,25 @@ def _skip_without_posix_git() -> None:
 # --- 範囲の組み立て -----------------------------------------------------------------
 
 
-def test_log_opts_excludes_everything_on_any_remote() -> None:
+def test_revs_exclude_only_the_push_remote() -> None:
     stdin = f"refs/heads/x {A} refs/heads/x {C}\nrefs/heads/y {B} refs/heads/y {ZERO}\n"
-    assert cpl.push_log_opts(stdin, commit_exists=lambda _s: True) == f"{A} {B} --not {C} --remotes"
+    revs = cpl.push_revs(stdin, "origin", commit_exists=lambda _s: True)
+    assert revs == [A, B, "--not", C, "--remotes=origin"]
 
 
-def test_log_opts_skips_unknown_remote_tip() -> None:
+def test_revs_skip_unknown_remote_tip() -> None:
     stdin = f"refs/heads/x {A} refs/heads/x {C}\n"
-    assert cpl.push_log_opts(stdin, commit_exists=lambda _s: False) == f"{A} --not --remotes"
+    assert cpl.push_revs(stdin, "origin", commit_exists=lambda _s: False) == [A, "--not", "--remotes=origin"]
 
 
-def test_log_opts_branch_deletion_needs_no_scan() -> None:
+def test_revs_without_remote_name_scan_everything_reachable() -> None:
+    stdin = f"refs/heads/x {A} refs/heads/x {ZERO}\n"
+    assert cpl.push_revs(stdin, None, commit_exists=lambda _s: True) == [A]
+
+
+def test_revs_branch_deletion_needs_no_scan() -> None:
     stdin = f"(delete) {ZERO} refs/heads/x {C}\n"
-    assert cpl.push_log_opts(stdin, commit_exists=lambda _s: True) is None
+    assert cpl.push_revs(stdin, "origin", commit_exists=lambda _s: True) is None
 
 
 # --- 追加ルールの解決と表示 -----------------------------------------------------------
@@ -88,8 +94,8 @@ def test_rules_without_use_default_is_an_error(tmp_path: Path) -> None:
 
 
 def test_format_findings_shows_location_not_value() -> None:
-    text = cpl.format_findings([cpl.Finding("abc1234567", "a.txt", 3, "rule-x", "fp:1")])
-    assert "abc1234567 a.txt:3" in text and "rule-x" in text and "fp:1" in text
+    text = cpl.format_findings([cpl.Finding("abc1234567", "a.txt", 3, "rule-x", "a.txt:rule-x:3")])
+    assert "abc1234567 a.txt:3" in text and "rule-x" in text and "a.txt:rule-x:3" in text
 
 
 # --- 偽の gitleaks で main を通す ------------------------------------------------------
@@ -105,7 +111,9 @@ if mode == "crash":
     sys.stderr.write("boom\\n"); sys.exit(2)
 if mode == "garbage":
     open(report, "w").write("not json"); sys.exit(1)
-if mode == "found":
+if mode == "warn":
+    sys.stderr.write("ERR fatal: bad object\\n"); open(report, "w").write("[]"); sys.exit(0)
+if mode == "found" and argv[0] == "git":
     open(report, "w").write(json.dumps([{{
         "Commit": "abcdef1234567890", "File": "a.txt", "StartLine": 2,
         "RuleID": "rule-x", "Fingerprint": "abcdef:a.txt:rule-x:2",
@@ -133,10 +141,10 @@ def _run(args: list[str], cwd: Path, env: dict[str, str], stdin: str = "") -> su
     return subprocess.run(args, cwd=cwd, env=env, input=stdin, capture_output=True, text=True, check=False)
 
 
-def _commit(work: Path, env: dict[str, str], name: str, text: str) -> str:
+def _commit(work: Path, env: dict[str, str], name: str, text: str, message: str | None = None) -> str:
     (work / name).write_text(text)
     assert _run(["git", "add", name], work, env).returncode == 0
-    assert _run(["git", "commit", "-q", "-m", f"edit {name}"], work, env).returncode == 0
+    assert _run(["git", "commit", "-q", "-m", message or f"edit {name}"], work, env).returncode == 0
     return _run(["git", "rev-parse", "HEAD"], work, env).stdout.strip()
 
 
@@ -159,6 +167,7 @@ def fake(tmp_path: Path) -> tuple[Path, dict[str, str], Path, str]:
 
 
 def _check(work: Path, env: dict[str, str], stdin: str) -> subprocess.CompletedProcess[str]:
+    # fixture の repo にはリモートが無いので、範囲は先端から辿れる履歴すべてになる
     return _run([sys.executable, str(SCRIPT), "origin", "url"], work, env, stdin)
 
 
@@ -168,10 +177,13 @@ def test_main_clean_passes_and_warns_without_rules(fake) -> None:
     assert proc.returncode == 0, proc.stderr
     assert "顧客名は検査していません" in proc.stderr
     calls = log.read_text().splitlines()
-    assert len(calls) == 1
+    assert len(calls) == 2  # 差分（git）とコミットメッセージ（dir）
     argv = json.loads(calls[0])
-    assert argv[:3] == ["git", "--log-opts", f"{stdin.split()[1]} --not --remotes"]
-    assert "--redact" in argv and "--config" not in argv
+    assert argv[:3] == ["git", "--log-opts", f"--remerge-diff {stdin.split()[1]}"]
+    assert "--redact" in argv and "--ignore-gitleaks-allow" in argv
+    # 外のルールが無くても、既定のルールだけの設定を明示して渡す（.gitleaks.toml や環境変数に探させない）
+    assert Path(argv[argv.index("--config") + 1]).name == "default.toml"
+    assert json.loads(calls[1])[0] == "dir"
 
 
 def test_main_passes_rules_when_configured(fake, tmp_path: Path) -> None:
@@ -201,10 +213,10 @@ def test_main_finding_blocks_with_location(fake) -> None:
     proc = _check(work, env, stdin)
     assert proc.returncode == 1
     assert "a.txt:2" in proc.stderr and "rule-x" in proc.stderr
-    assert "abcdef:a.txt:rule-x:2" in proc.stderr
+    assert "指紋: a.txt:rule-x:2" in proc.stderr  # コミットに結びつかない形（rebase しても効く）
 
 
-@pytest.mark.parametrize("mode", ["crash", "garbage"])
+@pytest.mark.parametrize("mode", ["crash", "garbage", "warn"])
 def test_main_gitleaks_failure_blocks(fake, mode: str) -> None:
     work, env, _log, stdin = fake
     env["FAKE_MODE"] = mode
@@ -292,11 +304,18 @@ def test_push_checks_only_commits_not_on_remote(pushrepo) -> None:
 
 def test_new_branch_and_deletion(pushrepo) -> None:
     work, env = pushrepo
+    _commit(work, env, "old.md", f"{TERM}\n")
+    assert _push(work, env, "--no-verify", "main").returncode == 0
     _run(["git", "checkout", "-q", "-b", "topic"], work, env)
     _commit(work, env, "topic.md", "fine\n")
     proc = _push(work, env, "topic")
-    assert proc.returncode == 0, proc.stderr
+    assert proc.returncode == 0, proc.stderr  # push 済みの main の語は、新しいブランチでは見ない
     assert "問題は見つかりませんでした" in proc.stderr
+    _commit(work, env, "topic2.md", f"{TERM}\n")
+    bad = _run(["git", "rev-parse", "HEAD"], work, env).stdout.strip()
+    proc = _push(work, env, "topic")
+    assert proc.returncode != 0
+    assert f"{bad[:10]} topic2.md:1" in proc.stderr and "old.md" not in proc.stderr
     proc = _push(work, env, "--delete", "topic")
     assert proc.returncode == 0, proc.stderr
     assert "check_push_leaks" not in proc.stderr
@@ -311,3 +330,61 @@ def test_push_with_secret_is_blocked_by_default_rules(pushrepo) -> None:
     assert proc.returncode != 0
     assert "config.txt:1" in proc.stderr
     assert token not in proc.stderr
+
+
+def test_commit_on_another_remote_is_still_checked(pushrepo, tmp_path: Path) -> None:
+    work, env = pushrepo
+    other = tmp_path / "private.git"
+    assert _run(["git", "init", "-q", "--bare", str(other)], tmp_path, env).returncode == 0
+    assert _run(["git", "remote", "add", "private", str(other)], work, env).returncode == 0
+    _commit(work, env, "notes.md", f"{TERM}\n")
+    assert _run(["git", "push", "-q", "--no-verify", "private", "main"], work, env).returncode == 0
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "notes.md:1" in proc.stderr
+
+
+def test_repo_config_and_env_cannot_replace_default_rules(pushrepo, tmp_path: Path) -> None:
+    work, env = pushrepo
+    _run(["git", "config", "--unset", "doggies.leakRules"], work, env)
+    no_defaults = '[[rules]]\nid = "only"\nregex = "NEVERMATCHES"\n'
+    (work / ".gitleaks.toml").write_text(no_defaults)  # コミットしなくても gitleaks は読む
+    env_config = tmp_path / "env.toml"
+    env_config.write_text(no_defaults)
+    env["GITLEAKS_CONFIG"] = str(env_config)
+    _commit(work, env, "config.txt", f"token = {_fake_token()}\n")
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "config.txt:1" in proc.stderr
+
+
+def test_secret_added_while_resolving_a_merge_is_blocked(pushrepo) -> None:
+    work, env = pushrepo
+    _run(["git", "checkout", "-q", "-b", "side"], work, env)
+    _commit(work, env, "side.md", "side\n")
+    _run(["git", "checkout", "-q", "main"], work, env)
+    _commit(work, env, "main.md", "main\n")
+    assert _run(["git", "merge", "-q", "--no-commit", "--no-ff", "side"], work, env).returncode == 0
+    (work / "merged.md").write_text(f"{TERM}\n")
+    _run(["git", "add", "merged.md"], work, env)
+    assert _run(["git", "commit", "-q", "-m", "merge side"], work, env).returncode == 0
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "merged.md:1" in proc.stderr
+
+
+def test_client_name_in_commit_message_is_blocked(pushrepo) -> None:
+    work, env = pushrepo
+    _commit(work, env, "fine.md", "fine\n", message=f"follow up with {TERM}")
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "(コミットメッセージ)" in proc.stderr and "test-client-name" in proc.stderr
+    assert TERM not in proc.stderr
+
+
+def test_inline_allow_comment_does_not_bypass(pushrepo) -> None:
+    work, env = pushrepo
+    _commit(work, env, "notes.md", f"{TERM} # gitleaks:allow\n")
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "notes.md:1" in proc.stderr
