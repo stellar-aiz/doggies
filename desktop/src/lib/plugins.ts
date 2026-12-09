@@ -129,7 +129,11 @@ export function parsePluginActions(plugins: unknown): PluginAction[] {
   return out
 }
 
-function runPluginList(repoRoot: string): Promise<unknown[]> {
+/**
+ * `plugin list --json` を 1 回 spawn し、`plugins_listed` の payload.plugins（生の一覧）を返す。覚えない（一覧を持つのは
+ * hooks/plugin-suggestions-provider.tsx だけ。#74）。結果を出さずに閉じたら reject する。
+ */
+export function listPlugins(repoRoot: string): Promise<unknown[]> {
   return spawnOneShot(
     repoRoot,
     ['plugin', 'list', '--json'],
@@ -145,7 +149,7 @@ let cachedPlugins: Promise<unknown[]> | null = null
 
 function getListedPlugins(repoRoot: string): Promise<unknown[]> {
   if (!cachedPlugins) {
-    const promise: Promise<unknown[]> = runPluginList(repoRoot).catch((e: unknown) => {
+    const promise: Promise<unknown[]> = listPlugins(repoRoot).catch((e: unknown) => {
       if (cachedPlugins === promise) cachedPlugins = null
       throw e
     })
