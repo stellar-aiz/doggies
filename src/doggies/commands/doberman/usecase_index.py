@@ -1,13 +1,13 @@
-"""ユースケースの目次 ``.doggies/index/{usecase}_INDEX.md`` を書く（LLM 不使用、#3351）。
+"""ユースケースの目次 ``.doggies/index/{usecase}_INDEX.md`` を書く（LLM 不使用、#3351、Issue #93）。
 
 定義 ``.doggies/doberman/definitions/usecases/*.md`` を読み、``domain/doberman/usecase_index.py`` が組み立てた目次を、
 データの目次と同じ規則（``records.write_index``。印の無い同じ名前のファイルは置き換えも削除もしない）で書く。
 どの対象（データ・議事録・作業）の整備でも、その対象の目次を書いた後に ``patrol.patrol_target`` から呼ぶ（#3572）。
 
-- 当てる相手（``targets``）は、通った定義の条件に出てくる対象だけを走査して作る（データだけの定義なら議事録・作業は
-  読まない）。並びはデータ・議事録・作業の順で、各対象の中はその ``ALL_INDEX`` の行の順
-- 行と当てる値は、各対象のタグから作る（``index_page.lines``・``usecase.texts``。Issue #90）。ID を持つ型の定義に
-  合うタグだけが相手になる
+- 集める相手（``sources``）は、3 つの目次 ``.doggies/index/{minutes,work,data}/ALL_INDEX.md`` の行（共有の
+  ``index_rows`` で読み、共有の ``index_line`` で書き直すと同じ行になる）。タグは読まず、書き換えない
+- 型の目次が無ければ、その型は 0 件。読めなければ（リンク・権限など）、どのユースケースの目次も書かず消さない
+  （欠けた一覧で上書きしない）。理由は ``usecase_index_settled`` の ``sources`` に型ごとに残す
 
 - 定義のフォルダが無ければ、定義が全部消えたとみなす。フォルダを掴めない・読めないときは何も書かず、何も消さない
 - 拒んだ定義の目次は変えない。ほかの定義は続ける。終了コードは変えない（失敗は RunLog と表示に出す）
@@ -15,8 +15,10 @@
   ``.doggies/index/`` の直下のほかのファイルとサブフォルダには触れない
 
 RunLog: ``usecase_definition_rejected``・``usecase_index_written``・``usecase_index_removed``・
-``usecase_index_settled``。名前・件数・理由の名前だけを残し、説明・言葉・案内は残さない。使えない名前の定義は名前も残さない。
-``usecase_index_settled`` には走査した対象・使えなかった対象の名前、対象ごとの相手の数、要した時間も残す。
+``usecase_index_settled``。名前・件数・理由の名前だけを残し、説明・物の名前・言葉・案内は残さない。使えない名前の定義は
+名前も残さない。``usecase_index_written`` には物ごとの件数（``thing_hits``、物の順）と 1 件も集まらなかった物の
+位置（``empty_things``、0 始まり）も残す。``usecase_index_settled`` には型ごとの目次の状態（``sources``）・行の数・
+使わなかった行の数（``skipped_rows``）、要した時間も残す。
 """
 
 from __future__ import annotations
@@ -29,8 +31,10 @@ from pathlib import Path
 
 from rich.console import Console
 
-from doggies.commands.doberman import data_scan, data_tags, minutes_tags, records, tags, work_tags
+from doggies.commands.doberman import data_tags, records
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
+from doggies.domain.common.index import index_line, index_rows
+from doggies.domain.common.object_types import bundled_object_types
 from doggies.domain.doberman import definition, index_page
 from doggies.domain.doberman import usecase_index as usecase
 from doggies.domain.doberman.definition import Rejection
@@ -75,16 +79,24 @@ def _read_definitions(project: Path) -> tuple[str, list[tuple[str, bytes | Rejec
     return "loaded", found, len(names) - len(stems)
 
 
-def write_index(project: Path, log: RunLog, parsed: usecase.Usecase, hits: list[usecase.Candidate], stage: str) -> dict:
-    """定義 1 つの目次を書く。整備（``regenerate``）と会話の道具（``usecase_files``、#3537）が同じ関数で書く。"""
-    data = usecase.render(parsed, hits)
+def write_index(
+    project: Path, log: RunLog, parsed: usecase.Usecase, found: list[list[usecase.Candidate]], stage: str
+) -> dict:
+    """定義 1 つの目次を書く。整備（``regenerate``）と会話の道具（``usecase_files``、#3537）が同じ関数で書く。
+
+    ``found`` は ``usecase.hits`` の結果（物ごとの行）。``hits`` は 2 つの欄に載った行を 1 件と数える。
+    """
+    data = usecase.render(parsed, found)
     written = records.write_index(project, INDEX_RELDIR, data, usecase.index_name(parsed.name))
-    entry = {"usecase": parsed.name, "outcome": written.outcome, "reason": written.reason, "hits": len(hits)}
+    hits = len(usecase.distinct(found))
+    entry = {"usecase": parsed.name, "outcome": written.outcome, "reason": written.reason, "hits": hits}
     log.event_sync(
         "usecase_index_written",
         stage=stage,
         level="error" if entry["outcome"] in _FAILED else "info",
         **entry,
+        thing_hits=[len(rows) for rows in found],
+        empty_things=[index for index, rows in enumerate(found) if not rows],
         bytes=len(data),
         **written.failure,
     )
@@ -106,6 +118,23 @@ def log_rejected(log: RunLog, name: str, found: bytes | Rejection, rejection: Re
         bytes=len(data),
     )
     return {"usecase": name, "outcome": "rejected", "reason": rejection.reason, "message": usecase.describe(rejection)}
+
+
+def rejected_definitions(project: Path) -> dict:
+    """読むだけで、拒まれる定義の名前と理由を返す（``sniff``・整備の画面、Issue #93）。
+
+    ``{"outcome": loaded・absent・unreadable, "rejected": [{name, reason, keyword, location}]}``。
+    並びは ``screen`` の順。
+    """
+    outcome, found, _ignored = _read_definitions(project)
+    rejected = []
+    for name, item in found:
+        parsed = item if isinstance(item, Rejection) else usecase.parse(name, item)
+        if isinstance(parsed, Rejection):
+            rejected.append(
+                {"name": name, "reason": parsed.reason, "keyword": parsed.keyword, "location": parsed.location}
+            )
+    return {"outcome": outcome, "rejected": rejected}
 
 
 def remove_orphans(project: Path, log: RunLog, keep: set[str], stage: str) -> list[str]:
@@ -132,38 +161,46 @@ def remove_orphans(project: Path, log: RunLog, keep: set[str], stage: str) -> li
 
 
 @dataclass
-class Targets:
-    """当てる相手（データ・議事録・作業の順）と、走査した対象。"""
+class Sources:
+    """集める相手（議事録・作業・データの順、各型の中は ``ALL_INDEX`` の順）と、型ごとの目次の状態。"""
 
     candidates: list[usecase.Candidate] = field(default_factory=list)
-    counts: dict[str, int] = field(default_factory=dict)  # 走査した対象 → 相手の数
-    untagged: int | None = None  # タグの無い・読めないデータのフォルダの数（データを走査したときだけ）
+    states: dict[str, str] = field(default_factory=dict)  # 型 → loaded・absent・例外の名前
+    counts: dict[str, int] = field(default_factory=dict)  # 型 → 行の数
+    skipped: dict[str, int] = field(default_factory=dict)  # 型 → 形の合わない行の数
+
+    @property
+    def unreadable(self) -> list[str]:
+        """読めなかった型（``loaded``・``absent`` でない物）。"""
+        return [target for target, state in self.states.items() if state not in ("loaded", "absent")]
 
 
-def _candidates(target: str, kind: tags.Kind, found: tags.Found) -> list[usecase.Candidate]:
-    rows = tags.rows_of(found)
-    return [
-        usecase.candidate(target, row.location, line, usecase.texts(row))
-        for row, line in index_page.lines(kind.type, rows)
-    ]
+def sources(project: Path) -> Sources:
+    """3 つの ``ALL_INDEX.md`` を読み、行を ``usecase.Candidate`` にする。
 
-
-def targets(project: Path, needed: set[str] | list[str]) -> Targets:
-    """``needed`` の対象だけを走査し、当てる相手を ``TARGETS`` の順に並べる（会話の保存と整備が同じ関数で作る）。"""
-    found = Targets()
+    整備・会話の保存・見直し・候補の提案が、同じこの関数で読む。
+    """
+    types = bundled_object_types()
+    found = Sources()
     for target in usecase.TARGETS:
-        if target not in needed:
+        object_type = types.get(target)
+        assert object_type is not None, target
+        relative = Path(index_page.page_path(target))
+        try:
+            with pinned_directory(project, relative.parent) as (directory, dir_fd):
+                raw = records.read_optional(directory, dir_fd, relative.name)
+        except FileNotFoundError:
+            raw = None
+        except (OSError, SessionLockError, records.JournalError) as exc:
+            found.states[target] = type(exc).__name__
             continue
-        if target == "data":
-            scanned = data_tags.units(project, data_scan.scan(project))
-            listed = _candidates(target, data_tags.KIND, scanned)
-            found.untagged = len(scanned.units) + len(scanned.unreadable) - len(listed)
-        elif target == "minutes":
-            listed = _candidates(target, minutes_tags.KIND, minutes_tags.scan(project))
-        else:
-            listed = _candidates(target, work_tags.KIND, work_tags.scan(project))
-        found.candidates += listed
-        found.counts[target] = len(listed)
+        found.states[target] = "absent" if raw is None else "loaded"
+        rows, found.skipped[target] = index_rows((raw or b"").decode("utf-8", errors="replace"), types, target)
+        found.candidates += [
+            usecase.Candidate(target, path, index_line(object_type, path, values), usecase.topics_of(values))
+            for path, values in rows
+        ]
+        found.counts[target] = len(rows)
     return found
 
 
@@ -172,20 +209,20 @@ def regenerate(project: Path, log: RunLog) -> dict:
     started = time.monotonic()
     outcome, found_definitions, ignored = _read_definitions(project)
     result: dict = {"outcome": outcome, "reason": None, "definitions": [], "removed": []}
-    found = Targets()
-    if outcome != "unreadable":
-        parsed_all = [
-            (name, item, item if isinstance(item, Rejection) else usecase.parse(name, item))
-            for name, item in found_definitions
-        ]
-        needed = {t for _, _, p in parsed_all if isinstance(p, usecase.Usecase) for t in usecase.targets_of(p)}
-        found = targets(project, needed)
-        for name, item, parsed in parsed_all:
+    found = Sources()
+    if outcome == "loaded" and found_definitions:
+        found = sources(project)
+        if found.unreadable:
+            result |= {"outcome": "source_unreadable", "reason": found.unreadable[0]}
+    if result["outcome"] == "loaded":
+        for name, item in found_definitions:
+            parsed = item if isinstance(item, Rejection) else usecase.parse(name, item)
             if isinstance(parsed, Rejection):
                 result["definitions"].append(log_rejected(log, name, item, parsed, "patrol"))
             else:
                 hits = usecase.hits(parsed, found.candidates)
                 result["definitions"].append(write_index(project, log, parsed, hits, "patrol"))
+    if result["outcome"] in ("loaded", "absent"):
         try:
             keep = {name.casefold() for name, _ in found_definitions}
             result["removed"] = remove_orphans(project, log, keep, "patrol")
@@ -195,7 +232,7 @@ def regenerate(project: Path, log: RunLog) -> dict:
     log.event_sync(
         "usecase_index_settled",
         stage="patrol",
-        level="error" if outcome == "unreadable" or result["outcome"] == "remove_failed" else "info",
+        level="error" if result["outcome"] in ("unreadable", "source_unreadable", "remove_failed") else "info",
         outcome=result["outcome"],
         reason=result["reason"],
         definitions=len(counts),
@@ -205,11 +242,9 @@ def regenerate(project: Path, log: RunLog) -> dict:
         failed=sum(count in _FAILED for count in counts),
         removed=len(result["removed"]),
         ignored=ignored,
-        untagged=found.untagged,
-        targets=list(found.counts),
-        data=found.counts.get("data"),
-        minutes=found.counts.get("minutes"),
-        work=found.counts.get("work"),
+        sources=found.states,
+        rows=found.counts,
+        skipped_rows=found.skipped,
         elapsed_ms=round((time.monotonic() - started) * 1000),
     )
     return result
@@ -221,6 +256,9 @@ def print_result(result: dict | None, console: Console, errors: Console) -> None
         return
     if result["outcome"] == "unreadable":
         errors.print(f"ユースケースの定義のフォルダ {USECASES_RELDIR.as_posix()} を読めません。目次は変えていません。")
+    if result["outcome"] == "source_unreadable":
+        page = index_page.page_path(result["reason"]) if result["reason"] in usecase.TARGETS else result["reason"]
+        errors.print(f"{page} を読めないので、ユースケースの目次は変えていません。")
     for entry in result["definitions"]:
         name = entry["usecase"]
         index = (INDEX_RELDIR / usecase.index_name(name)).as_posix()

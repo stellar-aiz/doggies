@@ -1,26 +1,20 @@
-"""ユースケースの目次 ``.doggies/index/{usecase}_INDEX.md`` の定義・当て方・組み立て（LLM 不使用、#3351）。
+"""ユースケースの目次 ``.doggies/index/{usecase}_INDEX.md`` の定義・集め方・組み立て（LLM 不使用、#3351、Issue #93）。
 
-ユースケースは、繰り返し出てくる探し物の探し方である。定義 ``.doggies/doberman/definitions/usecases/{usecase}.md`` に、
-何のための目次か（``description``）、探し方（``find``）、犬への案内（本文）を書く。定義は整備定義と同じく **信用しない
-入力** で、``definition.read_document`` で読み、知らないキー・形の違う値・上限を超えたものは全体を拒む。拒む理由は
-名前だけで返す。
+ユースケースは、追いたい論点や施策のような、複数の議事録・作業・データにまたがる物の 1 ページである。定義
+``.doggies/doberman/definitions/usecases/{usecase}.md`` に、何のための目次か（``description``）、抽象の型の表示名
+（``type``。例: 論点）、物の一覧（``things``。名前 ``name`` と当てる言葉 ``match``）、犬への案内（本文）を書く。
+定義は整備定義と同じく **信用しない入力** で、``definition.read_document`` で読み、知らないキー・形の違う値・上限を
+超えたものは全体を拒む。拒む理由は名前だけで返す。古い形（``find`` の条件で行を集める）は ``legacy_find`` で拒む。
 
-- ``find`` は条件の並びで、どれか 1 つに当たれば載る。条件 1 つは ``target``（``TARGETS``。データ・議事録・作業、
-  #3572。1 つの定義に混ぜてよい）と ``any``（どれかを含む）・
-  ``all``（全部を含む）・``none``（どれも含まない）。``any`` か ``all`` のどちらかは要る。1 条件の中の欄はすべて満たす
-- 言葉は NFKC・casefold・空白の並びを 1 つにまとめた形で、タグの各値に部分一致で当てる（``normalize``）。値は改行で
-  つなぐので、言葉が 2 つの値にまたがって当たることはない。``all`` の言葉は、同じタグの別の値にあってよい
-- 当てるのは、3 つの対象とも、タグの場所（プロジェクトからの相対）と、タグの値（ID と Property。Issue #90。
-  ``texts``）。一覧の値は 1 件ずつ当てる。目次の行のキーの名前（``id``・``path`` など）・案内文には当てない
-- 一覧の行は、その対象の ``ALL_INDEX`` と同じ行。対象ごとにまとめ、``TARGETS`` の順（データ・議事録・作業）に並べ、
-  対象の中はその ``ALL_INDEX`` と同じ順（呼ぶ側が候補をこの順で渡す）。頭に対象ごとの当たった件数と読み方を出す。
-  行数に上限は無く、1 ファイルに全部載せる（#11）
-- 案内は各行の頭に ``> `` を付けて引用にする（一覧の行や見出しに化けない）。文言は変えない
+- 入力は 3 つの目次（議事録・作業・データの ``ALL_INDEX.md``）の行（``Candidate``）。読むのは呼ぶ側で、ここは行の
+  値の話題（``topics``）だけを見る。タグは読まない
+- 物の名前と当てる言葉を ``normalize``（NFKC・casefold・空白の整理）にかけ、行の話題の 1 つずつと **完全一致** で
+  比べる。1 つの行が 2 つの物に当たれば両方の欄に載せる。機械がたどるのは 1 段（物 → 関連する物）だけ
+- ページは、頭（読み方・物の一覧と件数）、物ごとの欄（型ごとに議事録・作業・データの順、各型の中は ``ALL_INDEX`` と
+  同じ順＝日時の新しい順。最新の印は付けない）、最後に犬への案内（各行の頭に ``> `` を付けた引用）。欄の行は
+  ``ALL_INDEX`` と同じ行で、行数に上限は無く 1 ファイルに全部載せる（#11）。抽象の物には ID を振らない
 
 会話の道具（#3537）は、値から ``render_definition`` で定義のバイト列を作り、同じ ``parse`` に通してから書く。
-
-対象を足すときは ``_TARGETS`` に 1 行足し、当てる値を作る関数と範囲の文はその対象の目次のモジュールに置いて、
-``Candidate`` を作る。
 """
 
 from __future__ import annotations
@@ -41,41 +35,25 @@ from doggies.domain.doberman.work_tag import ROUTINE_NAME
 
 
 class Target(NamedTuple):
-    label: str  # 探し方の文に書く名前
-    index: str  # その対象の ALL_INDEX の場所
-    scope: str  # 言葉を当てる範囲の文
-    found: str  # 当たった件数と読み方の文（``{n}`` が件数）
+    label: str  # ページに書く型の名前
+    index: str  # その型の ALL_INDEX の場所
 
 
+#: 欄の中の型の並び（議事録・作業・データ。Issue #93）。
 _TARGETS = {
-    "data": Target(
-        "データ",
-        index_page.page_path("data"),
-        index_page.PAGES["data"].scope,
-        "当たったデータ：{n} 件（1 行が 1 フォルダ）。当たったフォルダの TAG.md を読んでから、目的のファイルを開く。",
-    ),
-    "minutes": Target(
-        "議事録",
-        index_page.page_path("minutes"),
-        index_page.PAGES["minutes"].scope,
-        "当たった議事録：{n} 件（1 行が 1 件）。当たった行の場所の議事録を開く。",
-    ),
-    "work": Target(
-        "作業",
-        index_page.page_path("work"),
-        index_page.PAGES["work"].scope,
-        "当たった作業：{n} 件（1 行が 1 作業）。当たった行の作業フォルダの TAG.md と成果物を開く。",
-    ),
+    "minutes": Target("議事録", index_page.page_path("minutes")),
+    "work": Target("作業", index_page.page_path("work")),
+    "data": Target("データ", index_page.page_path("data")),
 }
 TARGETS: tuple[str, ...] = tuple(_TARGETS)
-FIELDS = ("any", "all", "none")
 MAX_USECASES = 20
-MAX_CONDITIONS = 10
+MAX_THINGS = 20
 MAX_TERMS = 20
-MAX_TERM_CHARS = 40
+#: 物の名前・当てる言葉・型の表示名の字数（話題と同じ。``core/object_types.yaml``）。
+MAX_TERM_CHARS = 50
 MAX_DESCRIPTION_CHARS = 100
 MAX_GUIDE_CHARS = 2000
-#: 先頭（frontmatter・題・探し方・案内）の上限。定義の大きさの歯止め。
+#: 行を除いたページ（frontmatter・題・読み方・物の一覧と見出し・案内）の上限。定義の大きさの歯止め。
 MAX_HEAD_BYTES = 16_000
 #: 名前の決まり（ルーチンの名前と同じ）。
 NAME = ROUTINE_NAME
@@ -85,31 +63,30 @@ INDEX = re.compile(rf"({NAME.pattern})_INDEX\.md")
 _RESERVED = frozenset({"all"})
 _SPACES = re.compile(r"\s+")
 _GUIDE_BREAKS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f  ]")
-_TERMS = {
-    "type": "array",
-    "minItems": 1,
-    "maxItems": MAX_TERMS,
-    "items": {"type": "string", "minLength": 1, "maxLength": MAX_TERM_CHARS},
-}
+_TERM = {"type": "string", "minLength": 1, "maxLength": MAX_TERM_CHARS}
 SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["description", "find"],
+    "required": ["description", "type", "things"],
     "properties": {
         "description": {"type": "string", "minLength": 1, "maxLength": MAX_DESCRIPTION_CHARS},
-        "find": {
+        "type": _TERM,
+        "things": {
             "type": "array",
             "minItems": 1,
-            "maxItems": MAX_CONDITIONS,
+            "maxItems": MAX_THINGS,
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["target"],
-                "properties": {"target": {"enum": list(TARGETS)}, **dict.fromkeys(FIELDS, _TERMS)},
+                "required": ["name"],
+                "properties": {"name": _TERM, "match": {"type": "array", "maxItems": MAX_TERMS, "items": _TERM}},
             },
         },
     },
 }
+#: 古い形の定義のキー（Issue #93 の前。条件で行を集めていた）。
+LEGACY_KEY = "find"
+_ANY_MAPPING = {"type": "object"}
 
 
 #: 拒否の理由の説明（整備定義と同じ理由は ``definition.describe`` の説明を使う）。括弧を含めない。
@@ -118,26 +95,31 @@ _DESCRIPTIONS = {
     "reserved_name": "ALL は名前に使えません",
     "duplicate_name": "大文字と小文字だけが違う名前の定義がほかにあります",
     "too_many": f"定義は {MAX_USECASES} 個までです",
-    "terms_missing": "条件に any か all が要ります",
-    "duplicate_term": "同じ言葉が 2 回あります。全角と半角、大文字と小文字は区別しません",
+    "legacy_find": (
+        "古い形の定義です。今は find の条件ではなく、type と things（物の名前と当てる言葉）で書きます。"
+        "消すか、Doberman の会話で作り直してください"
+    ),
+    "duplicate_term": "1 つの物の名前と当てる言葉に同じ言葉が 2 回あります。全角と半角、大文字と小文字は区別しません",
+    "duplicate_thing": "同じ名前の物が 2 つあります。全角と半角、大文字と小文字は区別しません",
     "guide_too_large": f"案内の本文が長すぎます。{MAX_GUIDE_CHARS:,} 字までです",
     "guide_control": "案内の本文に使えない制御文字があります",
-    "head_too_large": "探し方と案内が長すぎて、目次の先頭に収まりません",
+    "head_too_large": "物と案内が多すぎて、目次の先頭に収まりません",
 }
 _KEYWORDS = {
     "additionalProperties": (
-        "書けないキーがあります。書けるのは description・find と、条件の target・any・all・none だけです"
+        "書けないキーがあります。書けるのは description・type・things と、物の name・match だけです"
     ),
-    "enum": f"target に書けるのは {'・'.join(TARGETS)} だけです",
 }
 
 
 @dataclass(frozen=True)
-class Condition:
-    target: str
-    any: tuple[str, ...] = ()
-    all: tuple[str, ...] = ()
-    none: tuple[str, ...] = ()
+class Thing:
+    name: str
+    match: tuple[str, ...] = ()
+
+    def words(self) -> frozenset[str]:
+        """当てる言葉（名前を含む、``normalize`` した形）。"""
+        return frozenset(normalize(word) for word in (self.name, *self.match))
 
 
 @dataclass(frozen=True)
@@ -145,18 +127,19 @@ class Usecase:
     name: str
     sha256: str
     description: str
-    conditions: tuple[Condition, ...]
+    type: str
+    things: tuple[Thing, ...]
     guide: str
 
 
 @dataclass(frozen=True)
 class Candidate:
-    """当てる相手 1 つ。``text`` は ``normalize`` した値を改行でつないだもの。"""
+    """目次の 1 行。``line`` は ``ALL_INDEX`` と同じ行、``topics`` はその行の話題（書かれたまま）。"""
 
     target: str
     path: str
-    line: str  # 目次に載せる行（ALL_INDEX と同じ）
-    text: str
+    line: str
+    topics: tuple[str, ...]
 
 
 def describe(rejection: Rejection) -> str:
@@ -174,36 +157,28 @@ def normalize(text: str) -> str:
     return _SPACES.sub(" ", unicodedata.normalize("NFKC", text).casefold()).strip()
 
 
-def candidate(target: str, path: str, line: str, texts: list[str]) -> Candidate:
-    return Candidate(target, path, line, "\n".join(normalize(text) for text in texts))
+def topics_of(values: dict) -> tuple[str, ...]:
+    """目次の行の値の話題（文字列だけ）。"""
+    value = values.get("topics")
+    return tuple(item for item in value if isinstance(item, str) and item) if isinstance(value, list) else ()
 
 
-def texts(row: index_page.Row) -> list[str]:
-    """当てる値: タグの場所と、タグの各キーの値（一覧は 1 件ずつ）。"""
-    found = [row.location]
-    for value in row.values.values():
-        items = value if isinstance(value, list) else [value]
-        found += [item for item in items if isinstance(item, str) and item]
-    return found
-
-
-def hits(usecase: Usecase, candidates: list[Candidate]) -> list[Candidate]:
-    """どれかの条件に当たる相手（``candidates`` の順のまま）。言葉は定義 1 つにつき 1 回だけ正規化する。"""
-    conditions = [
-        (condition.target, *([normalize(term) for term in getattr(condition, key)] for key in FIELDS))
-        for condition in usecase.conditions
+def hits(usecase: Usecase, candidates: list[Candidate]) -> list[list[Candidate]]:
+    """物ごとに、話題が物の名前か当てる言葉に完全一致する行（``candidates`` の順のまま）。並びは物の順。"""
+    topics = [frozenset(normalize(topic) for topic in found.topics) for found in candidates]
+    return [
+        [found for found, own in zip(candidates, topics, strict=True) if own & thing.words()]
+        for thing in usecase.things
     ]
 
-    def hit(found: Candidate) -> bool:
-        return any(
-            target == found.target
-            and (not some or any(term in found.text for term in some))
-            and all(term in found.text for term in every)
-            and not any(term in found.text for term in never)
-            for target, some, every, never in conditions
-        )
 
-    return [found for found in candidates if hit(found)]
+def distinct(found_by_thing: list[list[Candidate]]) -> list[Candidate]:
+    """2 つの欄に載った行を 1 つに数えた行（最初に出た順）。"""
+    seen: dict[tuple[str, str], Candidate] = {}
+    for found in found_by_thing:
+        for item in found:
+            seen.setdefault((item.target, item.path), item)
+    return list(seen.values())
 
 
 def screen(names: list[str]) -> list[tuple[str, Rejection | None]]:
@@ -245,62 +220,82 @@ def admit(names: list[str], name: str) -> Rejection | None:
     return None
 
 
+def _check_line(text: str, location: str) -> Rejection | None:
+    if breaks_line(text):
+        return Rejection("not_one_line", location=location)
+    if not text.strip():
+        return Rejection("blank", location=location)
+    return None
+
+
 def _check_terms(meta: dict) -> Rejection | None:
-    if breaks_line(meta["description"]):
-        return Rejection("not_one_line", location="description")
-    if not meta["description"].strip():
-        return Rejection("blank", location="description")
-    for index, item in enumerate(meta["find"]):
-        where = f"find.{index}"
-        if "any" not in item and "all" not in item:
-            return Rejection("terms_missing", location=where)
-        for key in FIELDS:
-            terms = item.get(key, [])
-            for number, term in enumerate(terms):
-                if breaks_line(term):
-                    return Rejection("not_one_line", location=f"{where}.{key}.{number}")
-                if not term.strip():
-                    return Rejection("blank", location=f"{where}.{key}.{number}")
-            if len({normalize(term) for term in terms}) != len(terms):
-                return Rejection("duplicate_term", location=f"{where}.{key}")
+    for key in ("description", "type"):
+        if rejection := _check_line(meta[key], key):
+            return rejection
+    names: set[str] = set()
+    for index, item in enumerate(meta["things"]):
+        where = f"things.{index}"
+        words = [item["name"], *item.get("match", [])]
+        for number, word in enumerate(words):
+            if rejection := _check_line(word, f"{where}.name" if number == 0 else f"{where}.match.{number - 1}"):
+                return rejection
+        if len({normalize(word) for word in words}) != len(words):
+            return Rejection("duplicate_term", location=where)
+        if normalize(item["name"]) in names:
+            return Rejection("duplicate_thing", location=f"{where}.name")
+        names.add(normalize(item["name"]))
     return None
 
 
 def parse(name: str, data: bytes) -> Usecase | Rejection:
-    """定義のバイト列を検証する。通れば ``Usecase``、落ちれば最初に見つけた ``Rejection``（理由の名前だけ）。"""
-    document = definition.read_document(data, SCHEMA)
+    """定義のバイト列を検証する。通れば ``Usecase``、落ちれば最初に見つけた ``Rejection``（理由の名前だけ）。
+
+    形の検査の前に、古い形（``find`` がある）を ``legacy_find`` で拒む。``find`` の無い知らないキーは ``schema``。
+    """
+    document = definition.read_document(data, _ANY_MAPPING)
     if isinstance(document, Rejection):
         return document
     meta, guide = document
+    if LEGACY_KEY in meta:
+        return Rejection("legacy_find", location=LEGACY_KEY)
+    try:
+        jsonschema.validate(instance=meta, schema=SCHEMA)
+    except jsonschema.ValidationError as exc:
+        return definition.schema_rejection(exc)
     if rejection := _check_terms(meta):
         return rejection
     if len(guide) > MAX_GUIDE_CHARS:
         return Rejection("guide_too_large")
     if _GUIDE_BREAKS.search(guide):
         return Rejection("guide_control")
-    conditions = tuple(
-        Condition(item["target"], *(tuple(term.strip() for term in item.get(key, [])) for key in FIELDS))
-        for item in meta["find"]
+    things = tuple(
+        Thing(item["name"].strip(), tuple(term.strip() for term in item.get("match", []))) for item in meta["things"]
     )
-    usecase = Usecase(name, sha256(data).hexdigest(), meta["description"].strip(), conditions, guide)
-    if len(_head(usecase, {}).encode()) > MAX_HEAD_BYTES:
+    usecase = Usecase(name, sha256(data).hexdigest(), meta["description"].strip(), meta["type"].strip(), things, guide)
+    if len(render(usecase, [[] for _ in things])) > MAX_HEAD_BYTES:
         return Rejection("head_too_large")
     return usecase
 
 
-def render_definition(description: object, find: object, guide: str) -> bytes | Rejection:
+def values_of(usecase: Usecase) -> dict:
+    """定義の値（会話の道具の ``read`` が返し、``save`` にそのまま渡せる形）。"""
+    things = [{"name": t.name, **({"match": list(t.match)} if t.match else {})} for t in usecase.things]
+    return {"description": usecase.description, "type": usecase.type, "things": things, "guide": usecase.guide}
+
+
+def render_definition(description: object, type_name: object, things: object, guide: str) -> bytes | Rejection:
     """会話の道具が渡した値から、定義のバイト列を作る（#3537）。
 
     形は先に ``SCHEMA`` で確かめ、通った値だけを決まった順のキーで YAML にする。検査の正は ``parse`` で、呼び出し側は
     作ったバイト列を必ず ``parse`` に通す（往復で値が変わらないことも、そこで確かめられる）。
     """
+    meta = {"description": description, "type": type_name, "things": things}
     try:
-        jsonschema.validate(instance={"description": description, "find": find}, schema=SCHEMA)
+        jsonschema.validate(instance=meta, schema=SCHEMA)
     except jsonschema.ValidationError as exc:
         return definition.schema_rejection(exc)
-    assert isinstance(find, list)
-    ordered = [{key: item[key] for key in ("target", *FIELDS) if key in item} for item in find]
-    meta = {"description": description, "find": ordered}
+    assert isinstance(things, list)
+    meta["things"] = [{key: item[key] for key in ("name", "match") if key in item} for item in things]
     head = yaml.safe_dump(meta, allow_unicode=True, sort_keys=False, default_flow_style=False, width=1 << 16)
     body = guide.replace("\r\n", "\n").strip("\n")
     return (f"---\n{head}---\n" + (f"{body}\n" if body else "")).encode()
@@ -318,73 +313,61 @@ def is_index_of(text: str, name: str) -> bool:
     return is_generated(text) and f"usecase: {name}" in head
 
 
-def _sentence(condition: Condition) -> str:
-    """条件 1 つを文にする（例: 「A」「B」のどれかを含み、「C」を含まないタグ。）。"""
-    clauses: list[tuple[str, bool]] = []
-    for key, one, many, negative in (
-        ("any", "を含", "のどれかを含", False),
-        ("all", "を含", "を全部含", False),
-        ("none", "を含ま", "のどれも含ま", True),
-    ):
-        terms = getattr(condition, key)
-        if terms:
-            quoted = "".join(f"「{term}」" for term in terms)
-            clauses.append((quoted + (one if len(terms) == 1 else many), negative))
-    parts = []
-    for index, (stem, negative) in enumerate(clauses):
-        last = index == len(clauses) - 1
-        parts.append(stem + (("ない" if last else "ず") if negative else ("む" if last else "み")))
-    return "、".join(parts) + "タグ。"
-
-
-def _how(usecase: Usecase) -> list[str]:
-    conditions = usecase.conditions
-    if len(conditions) == 1:
-        return [f"探し方（{_TARGETS[conditions[0].target].label}）：{_sentence(conditions[0])}"]
-    return [
-        "探し方：次のどれかに当たるタグ。",
-        *(f"{n}. {_TARGETS[c.target].label}：{_sentence(c)}" for n, c in enumerate(conditions, 1)),
-    ]
-
-
-def _frontmatter(usecase: Usecase, hits: int) -> list[str]:
-    return ["---", f"generated_by: {MARK}", f"usecase: {usecase.name}", f"hits: {hits}", "---", ""]
-
-
 def label(target: str) -> str:
-    """対象の名前（データ・議事録・作業）。"""
+    """型の名前（議事録・作業・データ）。"""
     return _TARGETS[target].label
 
 
-def targets_of(usecase: Usecase) -> list[str]:
-    """条件に出てくる対象（``TARGETS`` の順）。"""
-    return [target for target in TARGETS if any(c.target == target for c in usecase.conditions)]
+def _counts(found: list[Candidate]) -> str:
+    return "・".join(f"{label(t)} {sum(item.target == t for item in found)} 件" for t in TARGETS)
 
 
-def _head(usecase: Usecase, counts: dict[str, int]) -> str:
-    guide = (
-        [f"> {line.rstrip()}" if line.strip() else ">" for line in usecase.guide.split("\n")] if usecase.guide else []
-    )
-    targets = targets_of(usecase)
-    lines = [
-        *_frontmatter(usecase, sum(counts.values())),
-        f"# {usecase.description}",
-        "",
-        *_how(usecase),
-        *(_TARGETS[target].scope for target in targets),
-        "",
-        *([*guide, ""] if guide else []),
-        *(_TARGETS[target].found.format(n=counts.get(target, 0)) for target in targets),
-        *(f"この一覧に無い物は、{_TARGETS[target].index} を検索する。" for target in targets),
-        "",
-    ]
-    return "\n".join(lines) + "\n"
+def _thing_line(thing: Thing, found: list[Candidate]) -> str:
+    words = f"（当てる言葉：{'・'.join(thing.match)}）" if thing.match else ""
+    return f"- {thing.name}{words}：{_counts(found)}"
 
 
-def render(usecase: Usecase, found: list[Candidate]) -> bytes:
+def _section(thing: Thing, found: list[Candidate]) -> list[str]:
+    lines = [f"## {thing.name}", ""]
+    if not found:
+        return [*lines, "当たりは 0 件。", ""]
+    for target in TARGETS:
+        rows = [item.line for item in found if item.target == target]
+        if rows:
+            lines += [f"### {label(target)}（{len(rows)} 件）", "", *rows, ""]
+    return lines
+
+
+def render(usecase: Usecase, found_by_thing: list[list[Candidate]]) -> bytes:
     """目次のバイト列。当たりが 0 件でも作る。同じ入力から同じバイト列。
 
-    行は ``found`` の順のまま（呼ぶ側が対象ごとに ``TARGETS`` の順で渡す）。
+    ``found_by_thing`` は ``hits`` の結果（物の順、各物の中は ``ALL_INDEX`` の順）。
     """
-    counts = {target: sum(item.target == target for item in found) for target in TARGETS}
-    return index_page.assemble(_head(usecase, counts), (item.line for item in found))
+    kind = usecase.type
+    indexes = "・".join(_TARGETS[t].index for t in TARGETS)
+    lines = [
+        "---",
+        f"generated_by: {MARK}",
+        f"usecase: {usecase.name}",
+        f"hits: {len(distinct(found_by_thing))}",
+        "---",
+        "",
+        f"# {usecase.description}",
+        "",
+        f"{kind}ごとに、話題（topics）がその{kind}の名前か当てる言葉に一致する議事録・作業・データを載せる。"
+        "1 行が 1 件で、各型の ALL_INDEX.md と同じ行（ID で検索すれば両方に当たる）。"
+        "欄の中は議事録・作業・データの順に、日時の新しい順。1 つの行が 2 つの欄に載ることがある。",
+        "この目次は話題の完全一致で 1 段だけ集めたもの。欄に無い経緯は、"
+        "載っている作業の前の作業（previous_work）の ID でさかのぼるか、"
+        f"言い換えや小さな問いに分けて {indexes} を検索する。",
+        "",
+        f"{kind}の一覧：",
+        *(_thing_line(thing, found) for thing, found in zip(usecase.things, found_by_thing, strict=True)),
+        "",
+    ]
+    for thing, found in zip(usecase.things, found_by_thing, strict=True):
+        lines += _section(thing, found)
+    if usecase.guide:
+        quoted = [f"> {line.rstrip()}" if line.strip() else ">" for line in usecase.guide.split("\n")]
+        lines += ["## 案内", "", *quoted, ""]
+    return ("\n".join(lines).rstrip("\n") + "\n").encode()

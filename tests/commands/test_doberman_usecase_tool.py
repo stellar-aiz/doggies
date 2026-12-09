@@ -19,10 +19,10 @@ from doggies.services.runlog import RunLog
 _DATA = Path("2_Data")
 _INDEX = Path(".doggies/index")
 _USECASES = Path(".doggies/doberman/definitions/usecases")
-_FIND = [{"target": "data", "any": ["契約", "覚書"], "none": ["下書き"]}]
+_THINGS = [{"name": "契約", "match": ["覚書"]}]
 _DESCRIPTION = "契約の条件を確かめるときに見る物"
 _GUIDE = "契約書の本体は PDF が多い。"
-_SIMPLE = "---\ndescription: d\nfind:\n  - target: data\n    any: [甲]\n---\n"
+_SIMPLE = "---\ndescription: d\ntype: 論点\nthings:\n  - {name: 甲}\n---\n"
 
 
 class _Fake:
@@ -38,7 +38,8 @@ class _Fake:
 
     async def turn(self, prompt: str) -> TurnResult:
         keys = re.search(r"返す項目: (.+)\n", prompt)[1].split(", ")  # type: ignore[index]
-        values = {"kind": "文書・報告書", "summary": "資料の概要", "short_name": "資料", "topics": ["話題"]}
+        topic = next((word for word in ("契約", "覚書") if word in prompt), "風景")
+        values = {"kind": "文書・報告書", "summary": "資料の概要", "short_name": "資料", "topics": [topic]}
         return TurnResult(text="", session_id="s", structured_output={key: values[key] for key in keys})
 
 
@@ -73,7 +74,7 @@ def _call(project: Path, **args) -> dict:
 
 
 def _save(project: Path, name: str = "contract", expected: str = "missing", **values) -> dict:
-    values = {"description": _DESCRIPTION, "find": _FIND, "guide": _GUIDE} | values
+    values = {"description": _DESCRIPTION, "type": "論点", "things": _THINGS, "guide": _GUIDE} | values
     return _call(project, command="save", name=name, expected=expected, **values)
 
 
@@ -121,12 +122,13 @@ def test_without_data_folder_writes_an_index_with_no_hits(tmp_path):
 @pytest.mark.parametrize(
     ("args", "reason", "location"),
     [
-        ({"find": [{"target": "data", "any": ["契約"], "models": ["x"]}]}, "schema", "find.0.models"),
-        ({"find": [{"target": "data", "any": ["契約"]}] * 11}, "schema", "find"),
-        ({"find": [{"target": "data", "any": ["契" * 41]}]}, "schema", "find.0.any.0"),
-        ({"find": [{"target": "data", "any": ["契約"], "none": []}]}, "schema", "find.0.none"),
-        ({"find": [{"target": "data", "none": ["契約"]}]}, "terms_missing", "find.0"),
-        ({"find": [{"target": "data", "any": ["契約", "ｹｲﾔｸ", "けいやく", "契約"]}]}, "duplicate_term", "find.0.any"),
+        ({"things": [{"name": "契約", "models": ["x"]}]}, "schema", "things.0.models"),
+        ({"things": [{"name": f"物{n}"} for n in range(21)]}, "schema", "things"),
+        ({"things": [{"name": "契" * 51}]}, "schema", "things.0.name"),
+        ({"things": [{"name": "契約", "match": ["覚書"] * 21}]}, "schema", "things.0.match"),
+        ({"things": [{"name": "契約", "match": ["ｹｲﾔｸ", "ケイヤク"]}]}, "duplicate_term", "things.0"),
+        ({"things": [{"name": "契約"}, {"name": "契約"}]}, "duplicate_thing", "things.1.name"),
+        ({"type": "論点\n2 行目"}, "not_one_line", "type"),
         ({"description": "1 行目\n2 行目"}, "not_one_line", "description"),
         ({"guide": "制御\x07文字"}, "guide_control", None),
         ({"name": "a b"}, "invalid_name", None),
@@ -145,8 +147,25 @@ def test_ac2_malformed_values_are_rejected_without_writing(project, args, reason
 @pytest.mark.parametrize(
     "args",
     [
-        {"command": "save", "name": "x", "expected": "missing", "description": "d", "find": _FIND, "models": "opus"},
-        {"command": "save", "name": "x", "expected": "missing", "description": "d", "find": "契約"},
+        {
+            "command": "save",
+            "name": "x",
+            "expected": "missing",
+            "description": "d",
+            "type": "論点",
+            "things": _THINGS,
+            "models": "opus",
+        },
+        {
+            "command": "save",
+            "name": "x",
+            "expected": "missing",
+            "description": "d",
+            "type": "論点",
+            "things": _THINGS,
+            "find": [],
+        },
+        {"command": "save", "name": "x", "expected": "missing", "description": "d", "type": "論点", "things": "契約"},
         {"command": "save", "name": "x", "expected": "missing", "description": "d"},
         {"command": "delete", "name": "x"},
         {"command": "read"},
@@ -212,7 +231,7 @@ def test_ac3_symlinked_definition_file_is_refused(project, tmp_path_factory):
 def test_ac4_stale_version_is_rejected_and_file_unchanged(project):
     first = _save(project)
     path = project / _USECASES / "contract.md"
-    path.write_text(path.read_text(encoding="utf-8").replace("下書き", "雛形"), encoding="utf-8")
+    path.write_text(path.read_text(encoding="utf-8").replace("覚書", "雛形"), encoding="utf-8")
     edited = path.read_bytes()
     stale = _save(project, expected=first["version"], description="古い版からの書き換え")
     assert not stale["ok"] and stale["reason"] == "conflict" and stale["version"] != first["version"]
@@ -277,9 +296,13 @@ def test_ac6_usecase_procedure_tests_terms_before_proposing_and_saves_after_appr
     section = procedures.USECASE
     assert section.index("Grep") < section.index("認める前") < section.index("save に認めた値")
     # UAT 発見 4: 指示の語と引数の名前の対応
-    assert section.index("description") < section.index("find") < section.index("guide")
-    assert "ALL_INDEX.md" in section  # 試す一覧は探す物の ALL_INDEX（#3572）
-    assert "試した言葉ごとの当たった行数" in section  # #3720
+    arguments = section[section.index("引数では") :]
+    assert (
+        arguments.index("description") < arguments.index("type") < arguments.index("things") < arguments.index("guide")
+    )
+    assert "ALL_INDEX.md" in section and "完全一致" in section  # 話題の完全一致で集める（Issue #93）
+    assert "当たる行の数" in section  # #3720
+    assert "previous_work" in section and "小さな問い" in section  # 1 段の先は犬が行う（Issue #93）
     text = (Path(__file__).resolve().parents[2] / "core/dogs/doberman/reframe.md").read_text(encoding="utf-8")
     assert all(f"`.doggies/index/{target}/ALL_INDEX.md`" in text for target in ("data", "minutes", "work"))
     assert "`usecase` の `start`" in text and "認める前に保存しない" in text
@@ -294,7 +317,7 @@ def test_usecase_tool_description_and_procedure_carry_the_save_rules(project):
     (tool,) = [tool for tool in context_mcp.build_tools(project) if tool.name == "usecase"]
     for word in ("start", "decline", "candidate", "missing"):
         assert word in tool.description, word
-    for word in ("丸ごと置き換える", "人が手で足した文", "target", "decline", "candidate"):
+    for word in ("丸ごと置き換える", "人が手で足した文", "things", "decline", "candidate"):
         assert word in procedures.USECASE, word
 
 
@@ -305,7 +328,7 @@ def test_ac7_events_carry_names_only_and_are_in_doctor_vocabulary(project):
             project,
             expected=saved["version"],
             description="秘密の題",
-            find=[{"target": "data", "any": ["秘密の言葉"], "x": ["y"]}],
+            things=[{"name": "秘密の言葉", "x": ["y"]}],
         )
         _save(project, expected="0" * 64, guide="秘密の案内")
         _call(project, command="delete", name="contract", expected=saved["version"])
@@ -336,9 +359,9 @@ def test_ac7_events_carry_names_only_and_are_in_doctor_vocabulary(project):
 def test_operate_without_a_runlog_keeps_its_own(project):
     assert usecase_files.operate(project, command="read", name="contract")["version"] == "missing"
     assert (
-        usecase_files.operate(project, command="save", name="x", expected="bad", description="d", find=_FIND, guide="")[
-            "reason"
-        ]
+        usecase_files.operate(
+            project, command="save", name="x", expected="bad", description="d", type="論点", things=_THINGS, guide=""
+        )["reason"]
         == "conflict"
     )
     assert list((project / ".doggies/logs/doberman").glob("*-context-operation*"))
@@ -347,7 +370,8 @@ def test_operate_without_a_runlog_keeps_its_own(project):
 def test_save_without_guide_is_rejected_and_keeps_the_guide(project):
     """UAT 発見 2: save は丸ごと置き換えるので guide が要る。省いても保存済みの案内は消えない。"""
     saved = _save(project)
-    args = {"command": "save", "name": "contract", "expected": saved["version"], "description": "題", "find": _FIND}
+    args = {"command": "save", "name": "contract", "expected": saved["version"], "description": "題", "type": "論点",
+            "things": _THINGS}  # fmt: skip
     result = _call(project, **args)
     assert result["reason"] == "invalid_params" and "guide" in result["message"] and "read" in result["message"]
     assert _GUIDE in (project / _USECASES / "contract.md").read_text(encoding="utf-8")
@@ -357,28 +381,27 @@ def test_save_without_guide_is_rejected_and_keeps_the_guide(project):
 def test_read_returns_values_that_save_back_unchanged(project):
     """read の values をそのまま渡すと、人が足した本文も含めて同じ定義になる。"""
     path = project / _USECASES / "contract.md"
-    saved = _save(
-        project, find=[{"target": "data", "all": ["契約"], "none": ["下書き"]}, {"target": "data", "any": ["覚書"]}]
-    )
+    saved = _save(project, things=[{"name": "契約", "match": ["下書き"]}, {"name": "覚書"}])
     path.write_text(path.read_text(encoding="utf-8") + "人が足した行。\n", encoding="utf-8")
     read = _call(project, command="read", name="contract")
     assert read["version"] != saved["version"]
     assert read["values"] == {
         "description": _DESCRIPTION,
-        "find": [{"target": "data", "all": ["契約"], "none": ["下書き"]}, {"target": "data", "any": ["覚書"]}],
+        "type": "論点",
+        "things": [{"name": "契約", "match": ["下書き"]}, {"name": "覚書"}],
         "guide": f"{_GUIDE}\n人が足した行。",
     }
     again = _save(project, expected=read["version"], **read["values"])
     assert again["ok"] and "人が足した行。" in path.read_text(encoding="utf-8")
-    path.write_text("---\ndescription: d\nfind: []\n---\n", encoding="utf-8")
+    path.write_text("---\ndescription: d\ntype: 論点\nthings: []\n---\n", encoding="utf-8")
     broken = _call(project, command="read", name="contract")
-    assert "values" not in broken and broken["problem"] == "find（数が足りません）"
+    assert "values" not in broken and broken["problem"] == "things（数が足りません）"
 
 
 @pytest.mark.parametrize(
     ("args", "words"),
     [
-        ({"command": "save", "name": "x", "find": "契約"}, ["find は配列"]),
+        ({"command": "save", "name": "x", "things": "契約"}, ["things は配列"]),
         (
             {"command": "save", "name": "x", "description": 1, "expected": 2},
             ["description は文字列", "expected は文字列"],
@@ -412,13 +435,14 @@ _IDS = ("t" + "a" * 12, "t" + "b" * 12)
 
 def _put_candidates(project: Path) -> None:
     candidates = [
-        {"id": ident, "title": f"題 {ident}", "request": "頼み", "terms": ["契約"],
+        {"id": ident, "title": f"題 {ident}", "request": "頼み", "type": "論点",
+         "things": [{"name": "契約", "match": []}],
          "evidence": {"conversations": [{"kind": "k", "key": f"sk1-{ident}"}], "count": 3}}
         for ident in _IDS
     ]  # fmt: skip
     (project / _TRACK).parent.mkdir(parents=True, exist_ok=True)
     (project / _TRACK).write_text(
-        json.dumps({"format": 1, "read": None, "candidates": candidates, "declined": []}), encoding="utf-8"
+        json.dumps({"format": 2, "read": None, "candidates": candidates, "declined": []}), encoding="utf-8"
     )
 
 

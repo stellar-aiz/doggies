@@ -21,8 +21,8 @@ _CONTRACT = "20261101_契約/"
 _MEMO = "20261102_資料/"
 _OTHER = "20261103_写真/"
 _DEFINITION = (
-    "---\ndescription: 契約の条件を確かめるときに見る物\nfind:\n  - target: data\n    any: [契約, 覚書]\n"
-    "    none: [下書き]\n---\n契約書の本体は PDF が多い。\n"
+    "---\ndescription: 契約の条件を確かめるときに見る物\ntype: 論点\nthings:\n  - {name: 契約, match: [覚書]}\n"
+    "---\n契約書の本体は PDF が多い。\n"
 )
 
 
@@ -43,7 +43,8 @@ class _Fake:
     async def turn(self, prompt: str) -> TurnResult:
         self.prompts.append(prompt)
         # 話題はフォルダの中の名前から（覚書の写しのフォルダは、場所ではなくタグの値で当たる、Issue #90 D5）
-        topics = [word for word in ("覚書", "風景") if word in prompt] or ["資料"]
+        # Issue #93 から目次は話題の完全一致で集めるので、契約のフォルダにも話題「契約」を付ける
+        topics = [word for word in ("契約", "覚書", "風景") if word in prompt] or ["資料"]
         return TurnResult(text="", session_id="s", structured_output={"topics": topics})
 
 
@@ -125,7 +126,7 @@ def test_ac5_ac6_rerun_keeps_bytes_and_an_added_folder_costs_only_its_own_calls(
 
 def test_limit_zero_writes_the_index_without_calling_the_llm(project, monkeypatch):
     _patrol(project, monkeypatch)
-    _define(project, "photos", "---\ndescription: 写真\nfind:\n  - target: data\n    any: [風景]\n---\n")
+    _define(project, "photos", "---\ndescription: 写真\ntype: 論点\nthings:\n  - {name: 風景}\n---\n")
     code, _ = _patrol(project, monkeypatch, "--limit", "0", fake=(fake := _Fake()))
     assert code == 0 and fake.prompts == []
     assert _rows((project / _INDEX / "photos_INDEX.md").read_text(encoding="utf-8")) == [
@@ -163,17 +164,17 @@ def test_ac3_many_hits_go_into_one_file_and_old_pages_are_left_alone(project, mo
 
 
 def test_ac8_no_hits_still_writes_the_index(project, monkeypatch):
-    _define(project, "none", "---\ndescription: 無い物\nfind:\n  - target: data\n    all: [存在しない言葉]\n---\n")
+    _define(project, "none", "---\ndescription: 無い物\ntype: 論点\nthings:\n  - {name: 存在しない言葉}\n---\n")
     _patrol(project, monkeypatch)
     text = (project / _INDEX / "none_INDEX.md").read_text(encoding="utf-8")
-    assert "\nhits: 0\n" in text and "探し方（データ）：「存在しない言葉」を含むタグ。" in text and _rows(text) == []
+    assert "\nhits: 0\n" in text and "## 存在しない言葉\n\n当たりは 0 件。\n" in text and _rows(text) == []
 
 
 def test_ac9_a_rejected_definition_keeps_its_index_and_logs_only_names(project, monkeypatch):
     _patrol(project, monkeypatch)
     secret = "秘密の取引先名"
     _define(project, "contract", _DEFINITION.replace("description:", f"note: {secret}\ndescription:"))
-    _define(project, "photos", "---\ndescription: 写真\nfind:\n  - target: data\n    any: [風景]\n---\n")
+    _define(project, "photos", "---\ndescription: 写真\ntype: 論点\nthings:\n  - {name: 風景}\n---\n")
     before = (project / _INDEX / "contract_INDEX.md").read_bytes()
     code, payload = _patrol(project, monkeypatch)
     assert code == 0
@@ -198,8 +199,9 @@ def test_rejections_are_shown_to_the_user(project, monkeypatch):
     lines = result.output.splitlines()
     assert "ユースケースの目次 .doggies/index/contract_INDEX.md: 当たった 2 件（書き込みました）" in lines
     assert (
-        "ユースケースの定義 .doggies/doberman/definitions/usecases/bad.md を使えません: find.0（条件に any か all が"
-        "要ります）。この目次は変えていません。"
+        "ユースケースの定義 .doggies/doberman/definitions/usecases/bad.md を使えません: find（古い形の定義です。"
+        "今は find の条件ではなく、type と things（物の名前と当てる言葉）で書きます。"
+        "消すか、Doberman の会話で作り直してください）。この目次は変えていません。"
     ) in lines
 
 
@@ -231,7 +233,7 @@ def test_ac10_an_unmarked_file_with_the_same_name_is_not_overwritten(project, mo
 def test_ac11_names_and_counts_are_rejected_by_reason(project, monkeypatch):
     _define(project, "契約", _DEFINITION)
     for number in range(20):
-        _define(project, f"u{number:02d}", "---\ndescription: d\nfind:\n  - target: data\n    any: [甲]\n---\n")
+        _define(project, f"u{number:02d}", "---\ndescription: d\ntype: 論点\nthings:\n  - {name: 甲}\n---\n")
     code, payload = _patrol(project, monkeypatch)
     reasons = {entry["usecase"]: entry.get("reason") for entry in _usecases(payload)["definitions"]}
     assert code == 0 and reasons["契約"] == "invalid_name" and reasons["u19"] == "too_many"

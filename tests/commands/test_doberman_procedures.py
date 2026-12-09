@@ -20,7 +20,8 @@ _CANDIDATE = {
     "id": "t" + "a" * 12,
     "title": "契約書を探す",
     "request": "取引先との契約書",
-    "terms": ["契約", "覚書"],
+    "type": "論点",
+    "things": [{"name": "契約", "match": ["覚書"]}],
     "evidence": {
         "conversations": [{"kind": "husky", "key": "k1"}],
         "count": 3,
@@ -47,7 +48,7 @@ def project(tmp_path: Path, monkeypatch) -> Path:
 
 def _put_track(project: Path, candidates: list[dict], reviews: list[dict]) -> None:
     (project / _TRACK).parent.mkdir(parents=True, exist_ok=True)
-    document = {"format": 1, "read": None, "candidates": candidates, "declined": [], "reviews": reviews}
+    document = {"format": 2, "read": None, "candidates": candidates, "declined": [], "reviews": reviews}
     (project / _TRACK).write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
 
 
@@ -79,7 +80,8 @@ def test_ac3_start_returns_the_procedure_and_the_candidates_and_reviews(project)
         "count": 3,
         "first": "2026-11-01",
         "last": "2026-11-20",
-        "terms": ["契約", "覚書"],
+        "type": "論点",
+        "things": [{"name": "契約", "match": ["覚書"]}],
     }
     # 欠けた候補は「無い」に丸めない
     assert broken == {"id": _BROKEN["id"], "kind": "unavailable", "titles": []}
@@ -93,7 +95,7 @@ def test_ac3_start_without_candidates_starts_from_asking(project):
     result = DobermanTools(project).call("usecase", {"command": "start"})
     assert result == {"ok": True, "candidates": [], "reviews": [], "procedure": procedures.USECASE}
     assert "無ければ手順 1 から" in result["procedure"]
-    assert "1. 何を探したいか" in result["procedure"]
+    assert "1. 何を追いたいか" in result["procedure"]
 
 
 def test_start_reports_an_unreadable_candidates_file(project):

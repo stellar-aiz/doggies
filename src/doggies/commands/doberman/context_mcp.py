@@ -64,7 +64,8 @@ USECASE_SCHEMA = {
         "name": {"type": "string", "pattern": f"^{usecase.NAME.pattern}$"},
         "expected": {"type": "string"},
         "description": usecase.SCHEMA["properties"]["description"],
-        "find": usecase.SCHEMA["properties"]["find"],
+        "type": usecase.SCHEMA["properties"]["type"],
+        "things": usecase.SCHEMA["properties"]["things"],
         "guide": {"type": "string", "maxLength": usecase.MAX_GUIDE_CHARS},
         "candidate": {"type": "string", "pattern": f"^{CANDIDATE_ID.pattern}$"},
     },
@@ -111,7 +112,7 @@ _WORK_FIND_DESCRIPTION = "案件の実在する作業を作業名・ルーチン
 _USECASE_DESCRIPTION = (
     "探し方（ユースケース）を決めるときは最初に start を呼ぶ（候補と見直しを返す）。"
     "定義を read / save / delete し、断られた候補・残す見直しは decline に candidate（id）を渡す。"
-    "書けるのは定義だけで、値（description・find・guide）を渡す。"
+    "書けるのは定義だけで、値（description・type・things・guide）を渡す。"
     "save・delete の expected は read の version（新規は missing）。"
 )
 
@@ -165,7 +166,7 @@ _TOOLS = {
 _READ_ONLY_COMMANDS = ("read", "list", "search", "start")
 #: 会話に出す道具の名前（Claude の許可ツールと Codex の enabled_tools の正）。
 TOOL_NAMES: tuple[str, ...] = tuple(_TOOLS)
-_TYPES: dict[str, type] = {"limit": int, "find": list}
+_TYPES: dict[str, type] = {"limit": int, "things": list}
 _TYPE_NAMES = {str: "文字列", int: "整数", list: "配列"}
 
 

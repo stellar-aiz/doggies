@@ -1,11 +1,12 @@
 """Doberman の会話から、ユースケースの定義を読み・保存し・消す（#3537）。
 
-書ける先は ``.doggies/doberman/definitions/usecases/{name}.md`` だけ。LLM は値（説明・条件・案内）を渡し、文面は
-``usecase_index.render_definition`` が作る。#3351 と同じ ``parse`` と名前の規則（``screen``）を通ったものだけを書く。
+書ける先は ``.doggies/doberman/definitions/usecases/{name}.md`` だけ。LLM は値（説明・型・物・案内、Issue #93）を
+渡し、文面は ``usecase_index.render_definition`` が作る。#3351 と同じ ``parse`` と名前の規則（``screen``）を通った
+ものだけを書く。
 既にある定義は版（バイト列の sha256、無ければ ``missing``）を比べてから置き換え、消す（``context_files`` と同じ）。
 save は定義を丸ごと置き換えるので ``guide`` も必須（空文字は可）。read は、組み立て直せるように値も返す。
-保存したら、整備と同じ関数でその定義の目次を作り、当たった件数と先頭の行を返す。走査するのは、その定義の条件に出てくる
-対象だけ（#3572）。議事録・作業の整備定義が拒まれていれば、定義は保存し、目次は書かない（``skipped``）。消したら、
+保存したら、整備と同じ関数（3 つの ``ALL_INDEX.md`` を読む ``sources``）でその定義の目次を作り、当たった件数・物ごとの
+件数・先頭の行を返す。``ALL_INDEX.md`` を読めなければ、定義は保存し、目次は書かない（``source_unreadable``）。消したら、
 生成の印のある目次を消す。
 探し方の候補（#3551、``track.json``）: ``decline`` は候補を断った物に移す。``save`` に ``candidate`` を渡すと、
 保存できた後でその候補を一覧から外す（候補が無い・書けなくても保存は成功のまま、結果の ``candidate`` に outcome を
@@ -31,6 +32,7 @@ from pathlib import Path
 
 from doggies.commands.doberman import records, track, usecase_index
 from doggies.commands.doberman.chat_lock import SessionLockError, acquire_context_lock, pinned_directory
+from doggies.domain.doberman import index_page
 from doggies.domain.doberman import usecase_index as usecase
 from doggies.domain.doberman.track import CANDIDATE_ID, REVIEW_PREFIX
 from doggies.domain.doberman.definition import MAX_FILE_BYTES, Rejection
@@ -47,8 +49,9 @@ _MESSAGES = {
     ),
     "candidate_not_found": "その id の候補・見直しはありません。start で読み直してください",
     "invalid_params": (
-        "save には name・expected・description・find・guide（案内が無ければ空文字）、delete には name・expected が"
-        "要ります。save は定義を丸ごと置き換えるので、残す値は read の values から全部渡してください"
+        "save には name・expected・description・type・things・guide（案内が無ければ空文字）、"
+        "delete には name・expected が要ります。"
+        "save は定義を丸ごと置き換えるので、残す値は read の values から全部渡してください"
     ),
     "unsafe_entry": "定義のフォルダかファイルがリンクなど普通の物ではないので、読み書きしませんでした",
     "conflict": "定義は前に読んだ後に変わっています。read で読み直し、今の内容に合わせて提案し直してください",
@@ -72,7 +75,12 @@ _INDEX_MESSAGES = {
         "そのファイルを残すなら、別の名前で保存し直してください"
     ),
     "write_failed": "定義は保存しましたが、目次 {path} を書き込めませんでした。次の整備で作り直します",
+    "source_unreadable": (
+        "定義は保存しましたが、{source} を読めないので、目次 {path} を書きませんでした。次の整備で作り直します"
+    ),
 }
+#: save に要る定義の値（``usecase.values_of`` と同じキー）。
+_VALUES = ("description", "type", "things", "guide")
 
 
 class _Refused(Exception):
@@ -87,19 +95,18 @@ def operate(
     command: str,
     name: str = "",
     expected: str = "",
-    description: object = None,
-    find: object = None,
-    guide: str | None = None,
     candidate: str | None = None,
+    **values: object,
 ) -> dict:
     """``start`` / ``read`` / ``save`` / ``delete`` / ``decline`` を 1 回行う。
 
-    返す値は会話の道具の結果（``ok`` と、拒否なら ``reason``）。
+    ``values`` は save の定義の値（``description``・``type``・``things``・``guide``）。返す値は会話の道具の結果
+    （``ok`` と、拒否なら ``reason``）。
     """
     log = current_runlog()
     # 呼び出し側の RunLog が無いとき（テストなど）は、この操作だけの RunLog に残す
     with nullcontext(log) if log else RunLog(cwd=project, dog="doberman", run_kind="context-operation") as log:
-        return _operate(project, log, command, name, expected, description, find, guide, candidate)
+        return _operate(project, log, command, name, expected, values, candidate)
 
 
 def _operate(
@@ -108,13 +115,11 @@ def _operate(
     command: str,
     name: str,
     expected: str,
-    description: object,
-    find: object,
-    guide: str | None,
+    values: dict,
     candidate: str | None = None,
 ) -> dict:
     try:
-        return _run(project, log, command, name, expected, description, find, guide, candidate)
+        return _run(project, log, command, name, expected, values, candidate)
     except _Refused as exc:
         refused = exc
     except (SessionLockError, records.JournalError) as exc:
@@ -136,9 +141,7 @@ def _run(
     command: str,
     name: str,
     expected: str,
-    description: object,
-    find: object,
-    guide: str | None,
+    values: dict,
     candidate: str | None,
 ) -> dict:
     if command not in COMMANDS:
@@ -154,13 +157,11 @@ def _run(
         raise _Refused(Rejection("invalid_name"))
     if command == "read":
         return _read(project, name)
-    if not expected or (command == "save" and None in (description, find, guide)):
+    if not expected or (command == "save" and any(values.get(key) is None for key in _VALUES)):
         raise _Refused(Rejection("invalid_params"))
     with acquire_context_lock(project):
         if command == "save":
-            return _adopted(
-                project, log, _save(project, log, name, expected, description, find, guide or ""), candidate
-            )
+            return _adopted(project, log, _save(project, log, name, expected, values), candidate)
         return _delete(project, log, name, expected)
 
 
@@ -218,14 +219,10 @@ def _read(project: Path, name: str) -> dict:
     parsed = usecase.parse(name, current)
     if isinstance(parsed, Rejection):  # 手で直されて検査を通らない定義。直した値を save し直せる
         return result | {"problem": usecase.describe(parsed)}
-    find = [
-        {"target": c.target, **{key: list(terms) for key in usecase.FIELDS if (terms := getattr(c, key))}}
-        for c in parsed.conditions
-    ]
-    return result | {"values": {"description": parsed.description, "find": find, "guide": parsed.guide}}
+    return result | {"values": usecase.values_of(parsed)}
 
 
-def _save(project: Path, log: RunLog, name: str, expected: str, description: object, find: object, guide: str) -> dict:
+def _save(project: Path, log: RunLog, name: str, expected: str, values: dict) -> dict:
     with pinned_directory(project, usecase_index.USECASES_RELDIR, create=True) as (directory, dir_fd):
         # 版より先に見る（大小文字だけ違う名前を conflict にしない）
         if rejection := usecase.admit(usecase_index.definition_names(os.listdir(directory)), name):
@@ -233,7 +230,8 @@ def _save(project: Path, log: RunLog, name: str, expected: str, description: obj
         current = _current(directory, dir_fd, name)
         if expected != _version(current):
             raise _Refused(Rejection("conflict"), version=_version(current))
-        data = usecase.render_definition(description, find, guide)
+        guide = values["guide"] if isinstance(values["guide"], str) else ""
+        data = usecase.render_definition(values["description"], values["type"], values["things"], guide)
         if isinstance(data, Rejection):
             raise _Refused(data)
         parsed = usecase.parse(name, data)
@@ -251,9 +249,7 @@ def _save(project: Path, log: RunLog, name: str, expected: str, description: obj
         bytes=len(data),
     )
     # stellar:debt(scope) 整備と同時だと古い目次が次の整備まで残りうる。upgrade: 整備も同じロックを取る
-    found = usecase_index.targets(project, usecase.targets_of(parsed))
-    hits = usecase.hits(parsed, found.candidates)
-    entry = usecase_index.write_index(project, log, parsed, hits, _STAGE)
+    found = usecase_index.sources(project)
     path = (usecase_index.INDEX_RELDIR / usecase.index_name(name)).as_posix()
     result = {
         "ok": True,
@@ -261,9 +257,22 @@ def _save(project: Path, log: RunLog, name: str, expected: str, description: obj
         "version": parsed.sha256,
         "changed": changed,
         "definition": (usecase_index.USECASES_RELDIR / f"{name}.md").as_posix(),
-        "index": {"path": path, "outcome": entry["outcome"], "hits": entry["hits"]},
-        "head": [found_line.line for found_line in hits[:_HEAD_LINES]],
     }
+    if found.unreadable:
+        source = index_page.page_path(found.unreadable[0])
+        log.event_sync(
+            "usecase_index_written", stage=_STAGE, level="error", usecase=name, outcome="source_unreadable",
+            reason=found.unreadable[0], hits=None,
+        )  # fmt: skip
+        result["index"] = {"path": path, "outcome": "source_unreadable", "hits": None}
+        return result | {"message": _INDEX_MESSAGES["source_unreadable"].format(source=source, path=path)}
+    hits = usecase.hits(parsed, found.candidates)
+    entry = usecase_index.write_index(project, log, parsed, hits, _STAGE)
+    result["index"] = {"path": path, "outcome": entry["outcome"], "hits": entry["hits"]}
+    result["things"] = [
+        {"name": thing.name, "hits": len(rows)} for thing, rows in zip(parsed.things, hits, strict=True)
+    ]
+    result["head"] = [item.line for item in usecase.distinct(hits)[:_HEAD_LINES]]
     if message := _INDEX_MESSAGES.get(entry["outcome"]):
         result["message"] = message.format(path=path)
     return result
