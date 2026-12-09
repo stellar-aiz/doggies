@@ -13,6 +13,7 @@ from doggies.paths import long_path
 from tests.commands.conftest import read_runlog_events
 from tests.link_fixtures import make_dir_link
 from doggies.services.runlog import RunLog
+from doggies.utils.tag_id import new_id
 from tests.commands import test_doberman_patrol_all as suite
 from tests.commands.test_doberman_patrol_all import children as children
 
@@ -105,6 +106,13 @@ def test_render_checkpoints_sources_and_clears_deleted_root(tmp_path, target):
     root = tmp_path / maintenance.TARGET_DIRS[target]
     relative, text = _INPUTS[target]
     _put(root / relative, text)
+    # 目次に載るのは ID のある札だけ（Issue #90）
+    prefix = {"minutes": "minutes", "work": "work", "data": "data"}[target]
+    tag = f"---\nid: {new_id(prefix)}\n---\n"
+    if target == "minutes":
+        _put(root / relative, tag + text)
+    else:
+        _put(root / relative.split("/")[0] / "TAG.md", tag)
     with RunLog(cwd=tmp_path, dog="doberman", run_kind="patrol") as log, patrol_sources.observing() as observed:
 
         def render():
@@ -176,19 +184,21 @@ def test_reopen_reindexes_only_changed_target(tmp_path, target, monkeypatch, chi
     fake.asked.clear()
 
     if target == "minutes":
-        source.write_text(source.read_text().replace("会議 added", "改訂の会議"))
-        revised = "改訂の会議"
+        # 札を消して書き直させる（議事録の札はファイルの先頭にある）
+        source.write_text("# 会議 added 改訂\nnew file")
+        revised = "改訂"
     elif target == "work":
         revised = "revised.md"
         source.rename(source.with_name(revised))
     else:
-        revised = "改訂された営業資料の概要"
-        source.write_text("改訂された営業資料")
+        revised = "改訂された営業資料"
+        source.write_text(revised)
     reopen()
-    assert revised in index.read_text()
-    if target == "data":
-        assert revised in next(line for line in (place / "TAG.md").read_text().splitlines() if "new.txt |" in line)
-    assert all("added" in item for item in fake.asked)
+    if target == "minutes":
+        assert fake.asked == ["added 改訂"]
+    else:  # 札は作業・フォルダに付くので、中のファイルが変わっても聞き直さない（Issue #90）
+        assert fake.asked == []
+        assert revised not in index.read_text()
 
     moved = place.rename(place.with_name("moved.md" if target == "minutes" else "moved"))
     reopen()
@@ -253,10 +263,9 @@ def test_ac1_ac2_long_paths_under_a_work_are_read(tmp_path):
     assert not any(name.startswith("\\?\\") or name.startswith("//?/") for name in inputs)
     assert patrol_sources.UNREADABLE not in inputs.values()
     scanned = work_tags.scan(tmp_path)
-    assert [work.place for work in scanned.works] == [_WORK_NAME]
-    assert not [item for item in scanned.unsupported if item.get("reason") == "unreadable"]
-    listed = dict(scanned.works[0].entries)
-    assert deep.relative_to(tmp_path / "3_Work" / _WORK_NAME).as_posix() in listed
+    assert [unit.location for unit in scanned.units] == [f"3_Work/{_WORK_NAME}/"] and scanned.unreadable == []
+    material = scanned.units[0].material() if scanned.units[0].material else ""
+    assert deep.relative_to(tmp_path / "3_Work" / _WORK_NAME).as_posix() in material
 
 
 def test_ac3_unreadable_folder_is_marked_and_stable(tmp_path, monkeypatch):
@@ -306,8 +315,8 @@ def test_ac3_unlisted_work_is_unreadable_not_partial(tmp_path, monkeypatch):
     _put(tmp_path / "3_Work" / _WORK_NAME / "v1" / "locked" / "secret.md", "x")
     _refuse(monkeypatch, "locked")
     scanned = work_tags.scan(tmp_path)
-    assert all(work.place != _WORK_NAME for work in scanned.works)
-    assert {"path": _WORK_NAME, "reason": "unreadable"} in scanned.unsupported
+    assert scanned.units == []
+    assert scanned.unreadable == [{"path": f"3_Work/{_WORK_NAME}/", "reason": "unreadable"}]
 
 
 def test_ac4_ac5_ac7_due_and_auto_patrol_continue_and_doctor_reads(tmp_path, monkeypatch, children, capsys):
@@ -369,29 +378,19 @@ def test_bounded_work_inventory(tmp_path, monkeypatch, tagged):
     for i in range(1000):
         _put(work / f"a_dump/{i:04}.txt", "x")
     if tagged:
-        _put(work / "TAG.md", "---\nsummary: report\n---\n")
-        _refuse(monkeypatch, "a_dump")
+        _put(work / "TAG.md", f"---\nid: {new_id('work')}\ndate: 2026-11-10\ntopics: [報告]\n---\n")
     with RunLog(cwd=tmp_path, dog="doberman", run_kind="patrol-due"):
         before = patrol_sources.snapshot(tmp_path, "work")
-        [item] = work_tags.scan(tmp_path).works
-    assert item.shape.outputs == ("report.md",)
-    assert item.shape.latest == "v10"
-    if tagged:
-        assert item.state == "complete"
-        assert dict(item.entries) == {"v10/outputs/report.md": 6, "v2/old.md": 3}
-        _put(work / "TAG.md", "---\nsummary: revised report\n---\n")
+        [item] = work_tags.scan(tmp_path).units
+    if tagged:  # 整備済みの札は中を読まずに済む
+        assert item.tag.state == "complete"
+        _put(work / "TAG.md", f"---\nid: {item.tag.id}\ndate: 2026-11-10\ntopics: [改訂]\n---\n")
         assert before != patrol_sources.snapshot(tmp_path, "work")
         before = patrol_sources.snapshot(tmp_path, "work")
-    else:
-        assert len(item.entries) == 200
-        assert item.entries[0] == ("v10/outputs/report.md", 6)
-        prompt = work_tags.work_tag.build_prompt(
-            item.name, item.shape, list(item.entries), [], {}, [], ("summary",), limit_reached=item.limit_reached
-        )
-        assert "200 件以上" in prompt
-        assert "- v10/outputs/report.md 6" in prompt
-        [event] = _events(tmp_path, "patrol-due", "work_scan_truncated")
-        assert (event["file"], event["listed"]) == (_WORK_NAME, 200)
+    else:  # 資料の一覧は先頭 200 件までで、残りの件数を書く
+        assert item.tag.state == "absent" and item.material is not None
+        material = item.material()
+        assert "- v10/outputs/report.md" in material and "…ほか" in material
     _put(work / "a_dump/0999.txt", "revised")
     assert before == patrol_sources.snapshot(tmp_path, "work")
     _put(output.with_name("another.md"), "new")
@@ -400,27 +399,9 @@ def test_bounded_work_inventory(tmp_path, monkeypatch, tagged):
 
 def test_complete_work_with_only_deep_material(tmp_path):
     work = tmp_path / "3_Work" / _WORK_NAME
-    _put(work / "TAG.md", "---\nsummary: report\n---\n")
+    _put(work / "TAG.md", f"---\nid: {new_id('work')}\ndate: 2026-11-10\ntopics: [報告]\n---\n")
     _put(work / "archive/deep/folder/file.txt", "x")
-    assert work_tags.scan(tmp_path).works[0].state == "complete"
-
-
-@pytest.mark.parametrize("outputs, expected_files, reached", [(198, 199, False), (199, 200, True), (201, 200, True)])
-def test_index_keeps_versions_and_outputs_beyond_prompt_limit(tmp_path, outputs, expected_files, reached):
-    work = tmp_path / "3_Work" / _WORK_NAME
-    (work / "v11/outputs").mkdir(parents=True)
-    _put(work / "v1/archive/deep/note.md", "x")
-    for i in range(outputs):
-        _put(work / f"v10/outputs/{i:03}.md", "x")
-    [item] = work_tags.scan(tmp_path).works
-    assert len(item.entries) == expected_files
-    assert all(path.startswith("v10/outputs/") for path, _ in item.entries[:outputs])
-    assert item.shape.versions == ("v1", "v10")
-    assert item.limit_reached == reached
-    assert len(item.shape.outputs) == outputs
-    snapshot = patrol_sources.snapshot(tmp_path, "work")
-    observed = {path for path, stamp in snapshot.items() if len(stamp) == 3}
-    assert observed == {f"3_Work/{_WORK_NAME}/{path}" for path, _ in item.entries}
+    assert work_tags.scan(tmp_path).units[0].tag.state == "complete"
 
 
 def test_due_auto_and_doctor_report_bounded_work(tmp_path, monkeypatch, children, capsys):

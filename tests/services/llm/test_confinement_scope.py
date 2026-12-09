@@ -190,6 +190,13 @@ LLM_ENTRYPOINTS: dict[str, Entrypoint] = {
         "ツールを持たない stage を "
         "データ 1 件につき 1 回、並列に呼ぶ",
     ),
+    "doberman/tags.py": Entrypoint(
+        "always",
+        "札（タグ）の段の共通の手順（Issue #90）。``tag_units`` は ``minutes_tags``・``work_tags``・"
+        "``data_tags`` の ``run_tags``・``patrol_data`` からだけ呼ばれ、それらは ``run_patrol`` を入口とする"
+        "コマンドと ``patrol --all`` の ``reexec_confined`` で再実行した子の中でしか LLM を呼ばない。"
+        "ツールを持たない stage を札 1 枚につき 1 回、並列に呼ぶ",
+    ),
     "doberman/bury.py": Entrypoint(
         "always",
         "MAINTENANCE.md による振り分けの判断（#3393）。``judge`` は ``patrol`` の議事録・データの段（``--all`` が"

@@ -133,11 +133,10 @@ def remove_orphans(project: Path, log: RunLog, keep: set[str], stage: str) -> li
 
 @dataclass
 class Targets:
-    """当てる相手（データ・議事録・作業の順）と、走査した・使えなかった対象。"""
+    """当てる相手（データ・議事録・作業の順）と、走査した対象。"""
 
     candidates: list[usecase.Candidate] = field(default_factory=list)
     counts: dict[str, int] = field(default_factory=dict)  # 走査した対象 → 相手の数
-    unavailable: dict[str, str] = field(default_factory=dict)  # 使えなかった対象 → 理由の名前
     untagged: int | None = None  # タグの無い・読めないデータのフォルダの数（データを走査したときだけ）
 
 
@@ -170,16 +169,6 @@ def targets(project: Path, needed: set[str] | list[str]) -> Targets:
     return found
 
 
-def skip_entry(log: RunLog, parsed: usecase.Usecase, found: Targets, stage: str) -> dict | None:
-    """使えない対象を条件に持つ定義なら、目次を変えずにその旨を残した結果を返す。使えれば ``None``。"""
-    target = next((t for t in usecase.targets_of(parsed) if t in found.unavailable), None)
-    if target is None:
-        return None
-    entry = {"usecase": parsed.name, "outcome": "skipped", "reason": "target_unavailable", "target": target}
-    log.event_sync("usecase_index_written", stage=stage, level="warning", **entry, detail=found.unavailable[target])
-    return entry | {"hits": None}
-
-
 def regenerate(project: Path, log: RunLog) -> dict:
     """ユースケースの目次を書き、定義の無い目次を消す。``--json`` の ``index.usecases``。"""
     started = time.monotonic()
@@ -196,8 +185,6 @@ def regenerate(project: Path, log: RunLog) -> dict:
         for name, item, parsed in parsed_all:
             if isinstance(parsed, Rejection):
                 result["definitions"].append(log_rejected(log, name, item, parsed, "patrol"))
-            elif (skipped := skip_entry(log, parsed, found, "patrol")) is not None:
-                result["definitions"].append(skipped)
             else:
                 hits = usecase.hits(parsed, found.candidates)
                 result["definitions"].append(write_index(project, log, parsed, hits, "patrol"))
@@ -217,24 +204,17 @@ def regenerate(project: Path, log: RunLog) -> dict:
         written=counts.count("written"),
         unchanged=counts.count("unchanged"),
         rejected=counts.count("rejected"),
-        skipped=counts.count("skipped"),
         failed=sum(count in _FAILED for count in counts),
         removed=len(result["removed"]),
         ignored=ignored,
         untagged=found.untagged,
         targets=list(found.counts),
-        unavailable=list(found.unavailable),
         data=found.counts.get("data"),
         minutes=found.counts.get("minutes"),
         work=found.counts.get("work"),
         elapsed_ms=round((time.monotonic() - started) * 1000),
     )
     return result
-
-
-def unavailable_message(target: str) -> str:
-    """使えない対象の説明（「〜ので、」まで）。"""
-    return f"{usecase.label(target)}を走査できないので、"
 
 
 def print_result(result: dict | None, console: Console, errors: Console) -> None:
@@ -255,8 +235,6 @@ def print_result(result: dict | None, console: Console, errors: Console) -> None
             errors.print(f"{index} は doggies が作ったものではないので、ユースケースの目次を書きませんでした。")
         elif entry["outcome"] == "write_failed":
             errors.print(f"ユースケースの目次 {index} を書き込めませんでした（{entry['reason']}）。")
-        elif entry["outcome"] == "skipped":
-            errors.print(f"ユースケースの目次 {index} は、{unavailable_message(entry['target'])}変えていません。")
         else:
             state = "書き込みました" if entry["outcome"] == "written" else "変化なし"
             console.print(f"ユースケースの目次 {index}: 当たった {entry['hits']} 件（{state}）")

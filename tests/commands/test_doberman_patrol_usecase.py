@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
 
 import pytest
@@ -27,16 +26,12 @@ _DEFINITION = (
 )
 
 
-def _keys(prompt: str) -> list[str]:
-    return re.search(r"返す項目: (.+)\n", prompt)[1].split(", ")  # type: ignore[index]
-
-
 class _Fake:
     def __init__(self) -> None:
         self.prompts: list[str] = []
 
     def resolve(self, spec, *, ctx, backend_name):
-        assert spec in (stages.DOBERMAN_TAG_DATA, stages.DOBERMAN_TAG_DATA_FOLDER)
+        assert spec is stages.DOBERMAN_TAG_DATA_FOLDER
         return self
 
     async def __aenter__(self):
@@ -47,8 +42,9 @@ class _Fake:
 
     async def turn(self, prompt: str) -> TurnResult:
         self.prompts.append(prompt)
-        values = {"kind": "文書・報告書", "summary": "資料の概要", "short_name": "資料", "topic": "話題"}
-        return TurnResult(text="", session_id="s", structured_output={key: values[key] for key in _keys(prompt)})
+        # 話題はフォルダの中の名前から（覚書の写しのフォルダは、場所ではなく札の値で当たる、Issue #90 D5）
+        topics = [word for word in ("覚書", "風景") if word in prompt] or ["資料"]
+        return TurnResult(text="", session_id="s", structured_output={"topics": topics})
 
 
 @pytest.fixture
@@ -119,8 +115,8 @@ def test_ac5_ac6_rerun_keeps_bytes_and_an_added_folder_costs_only_its_own_calls(
     (project / _DATA / added).mkdir()
     (project / _DATA / added / "契約の別紙.md").write_text("# 別紙\n", encoding="utf-8")
     code, payload = _patrol(project, monkeypatch, fake=(fake := _Fake()))
-    assert code == 0 and len(fake.prompts) == 2  # 足したフォルダのファイル 1 件とフォルダ 1 件だけ
-    assert all(added in prompt for prompt in fake.prompts)
+    assert code == 0 and len(fake.prompts) == 1  # 足したフォルダ 1 件だけ
+    assert all(added.rstrip("/") in prompt for prompt in fake.prompts)
     assert len(_rows((project / _INDEX / "contract_INDEX.md").read_text(encoding="utf-8"))) == 3
 
 

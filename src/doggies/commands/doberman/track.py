@@ -266,37 +266,31 @@ def run_on_host(
     log.event_sync("track_child_exited", stage=_STAGE, level="info" if rc == 0 else "error", rc=rc, error=error)
 
 
-def _defined(project: Path) -> tuple[list[track.Defined], list[track.Defined]]:
-    """数える定義（検査を通った物。21 個目からは数えない）と当たった相手の集合、と、整備定義を使えない対象を持つので
-    数えなかった定義（#3572。当たりは空。断った見直しを掃除しないために、今ある定義としては渡す）。
-    """
+def _defined(project: Path) -> list[track.Defined]:
+    """数える定義（検査を通った物。21 個目からは数えない）と当たった相手の集合。"""
     state, found, _skipped = usecase_index._read_definitions(project)
     if state == "unreadable":
         raise ValueError("definitions_unreadable")
     parsed_all = [(name, usecase.parse(name, data) if isinstance(data, bytes) else data) for name, data in found]
     valid = [(name, parsed) for name, parsed in parsed_all if isinstance(parsed, usecase.Usecase)]
-    # 定義の条件に出てくる対象だけを走査する（#3572）。整備定義を使えない対象の当たりは数えない
+    # 定義の条件に出てくる対象だけを走査する（#3572）
     targets = usecase_index.targets(project, {t for _, parsed in valid for t in usecase.targets_of(parsed)})
-    defined, skipped = [], []
+    defined = []
     for name, parsed in valid:
-        if any(t in targets.unavailable for t in usecase.targets_of(parsed)):
-            # 当たりを数えられないので、0 件と取り違えない
-            skipped.append(track.Defined(name, parsed.description, parsed.sha256, frozenset()))
-            continue
         hits = frozenset((hit.target, hit.path) for hit in usecase.hits(parsed, targets.candidates))
         defined.append(track.Defined(name, parsed.description, parsed.sha256, hits))
-    return defined, skipped
+    return defined
 
 
 def review(project: Path, log: RunLog) -> None:
     """見直しを数えて ``reviews`` を置き換える（#3559）。変わらなければ書かない。失敗は ``track_failed`` に残す。"""
     started = time.monotonic()
     try:
-        defined, unavailable = _defined(project)
+        defined = _defined(project)
         found = track.find_reviews(defined)
         with _acquire(project):
             document = read(project)
-            updated, skipped, pruned = track.replace_reviews(document, found, defined + unavailable)
+            updated, skipped, pruned = track.replace_reviews(document, found, defined)
             keys = ("reviews", "reviews_declined")
             written = any(updated[key] != document[key] for key in keys)
             if written:
@@ -310,7 +304,6 @@ def review(project: Path, log: RunLog) -> None:
         definitions=len(defined),
         no_hits=sum(item["kind"] == "no_hits" for item in found),
         same_hits=sum(item["kind"] == "same_hits" for item in found),
-        skipped_unavailable=len(unavailable),
         skipped_declined=skipped,
         pruned_declined=pruned,
         written=written,

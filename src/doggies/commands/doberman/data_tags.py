@@ -49,7 +49,7 @@ KIND = tags.Kind(
     title=paging.TITLE,
     intro=paging.INTRO,
     resolve=lambda: resolve,  # 呼ぶときに引く（テストが差し替える）
-    event="data_folder",
+    event="data_folders",
 )
 INDEX_PATH = tags.index_path(KIND)
 #: 画像つきの呼び出しの失敗のうち、画像なしで聞き直すもの（backend の失敗の ``reason``。持たない例外は ``None``）。
@@ -260,7 +260,12 @@ def _fingerprint(files: tuple[File, ...]) -> str:
 
 def _state_failed(log: RunLog, action: str, exc: BaseException, tag_id: str | None = None) -> None:
     log.event_sync(
-        "data_folder_state_failed", stage="patrol", level="warning", action=action, id=tag_id, reason=type(exc).__name__
+        "data_folders_state_failed",
+        stage="patrol",
+        level="warning",
+        action=action,
+        id=tag_id,
+        reason=type(exc).__name__,
     )
 
 
@@ -285,7 +290,7 @@ def write_states(project: Path, found: Scan, settled: tags.Found, log: RunLog) -
             _state_failed(log, "write", exc, row.id)
             continue
         written += 1
-        log.event_sync("data_folder_state_written", stage="patrol", file=row.location, id=row.id, files=value["files"])
+        log.event_sync("data_folders_state_written", stage="patrol", file=row.location, id=row.id, files=value["files"])
     removed = 0
     if found.complete and not settled.unreadable and (project / STATE_RELDIR).is_dir():
         known = live | {unit.tag.id for unit in settled.units if unit.tag.id}
@@ -298,7 +303,7 @@ def write_states(project: Path, found: Scan, settled: tags.Found, log: RunLog) -
                         continue
                     records.unlink(directory, dir_fd, entry)
                     removed += 1
-                    log.event_sync("data_folder_state_removed", stage="patrol", id=entry.removesuffix(".json"))
+                    log.event_sync("data_folders_state_removed", stage="patrol", id=entry.removesuffix(".json"))
         except (OSError, SessionLockError, records.JournalError) as exc:
             _state_failed(log, "remove", exc)
     return {"state_written": written, "state_removed": removed}

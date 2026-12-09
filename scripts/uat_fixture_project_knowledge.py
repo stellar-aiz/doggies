@@ -7,9 +7,9 @@ UAT が ``3_Work/`` と ``9_FinalOutput/Sanitized/`` に書き込むので、pro
 
 - ``0_KeyContext/charter.md``: 目的・期間・体制。架空の企業名（サンプル精機）と識別できる属性
   （本社の所在地・社長名）
-- ``1_Communication/Minutes/``: 方針が変わった会議を含む議事録 3 件と、本番の描画で作った議事録の目次
-- ``3_Work/``: やり直した作業（``continues`` 付き）を含む 4 件と ``TAG.md``、本番の描画で作った作業の目次
-  （``.doggies/index/work/``、#3569）
+- ``1_Communication/Minutes/``: 方針が変わった会議を含む議事録 3 件（先頭に札）と、本番の描画で作った議事録の目次
+- ``3_Work/``: やり直した作業（前の作業の ID ``previous_work`` 付き）を含む 4 件と ``TAG.md``、本番の描画で作った
+  作業の目次（``.doggies/index/work/``、#3569）。札の形は Issue #90 の汎用の宣言
 - 機密に当たる数値（売上・予算・欠品率）と社内システムの固有名を、チャーターと成果物に分けて置く
 
 学びの仮説の材料は、チャーター（目的・期間）、議事録（月次から週次への切り替えの決定）、作業（予測モデルの
@@ -27,12 +27,13 @@ from pathlib import Path
 
 from uat_fixture_paths import fixture_home, fresh_project
 
-from doggies.commands.doberman import records, work_index, work_tags
-from doggies.commands.doberman.minutes_index import INDEX_RELDIR
+import yaml
+
+from doggies.commands.doberman import minutes_tags, work_tags
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
-from doggies.domain.doberman.index_page import NAME
-from doggies.domain.doberman.minutes_index import parse_minutes, render
 from doggies.paths import user_config_dir
+from doggies.services.runlog import RunLog
+from doggies.utils.tag_id import new_id
 
 PROJECT = "20260101_project-knowledge"
 COMPANY = "サンプル精機"
@@ -183,10 +184,20 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _written(result: records.IndexWritten) -> None:
-    """目次を書けなかったら作り物を作らない（``write_index`` は失敗を結果で返す）。"""
-    if result.outcome not in ("written", "unchanged"):
-        raise RuntimeError(f"fixture_index_not_written: {result.outcome} {result.reason}")
+def _tag(values: dict) -> str:
+    """札（frontmatter）。値は patrol が書くのと同じ YAML（Issue #90 の汎用の宣言）。"""
+    return "---\n" + yaml.safe_dump(values, allow_unicode=True, sort_keys=False) + "---\n"
+
+
+def _when(name: str) -> str:
+    """``YYYYMMDD_HHMM_…`` の名前の日時（``2026-06-15T10:00``）。"""
+    return f"{name[:4]}-{name[4:6]}-{name[6:8]}T{name[9:11]}:{name[11:13]}"
+
+
+def _written(result: dict) -> None:
+    """目次を書けなかったら作り物を作らない（``regenerate_index`` は失敗を結果で返す）。"""
+    if result.get("outcome") not in ("written", "unchanged"):
+        raise RuntimeError(f"fixture_index_not_written: {result.get('outcome')} {result.get('reason')}")
 
 
 def _seed_project(home: Path, name: str, charter: str, minutes: dict, works: dict) -> Path:
@@ -194,19 +205,21 @@ def _seed_project(home: Path, name: str, charter: str, minutes: dict, works: dic
     _write(project / ".doggies/settings.json", "{}\n")
     _write(project / "0_KeyContext/charter.md", charter)
     minutes_dir = project / MINUTES_RELDIR
-    entries = []
     for file_name, text in minutes.items():
-        _write(minutes_dir / file_name, text)
-        entries.append(parse_minutes(file_name, file_name, text))
-    _written(records.write_index(project, INDEX_RELDIR, render(entries), NAME))
+        title = text.split("\n", 1)[0].removeprefix("# ")
+        topics = [line[2:].strip()[:50] for line in text.split("## 議題", 1)[-1].splitlines() if line.startswith("- ")]
+        values = {"id": new_id("minutes"), "title": title, "date": _when(file_name), "topics": topics[:5]}
+        _write(minutes_dir / file_name, _tag(values) + "\n" + text)
+    ids = {folder_name: new_id("work") for folder_name in works}
     for folder_name, (summary, continues, output, body) in works.items():
         folder = project / "3_Work" / folder_name
         _write(folder / output, body)
-        tag = f"---\nsummary: {summary}\n" + (f"continues: {continues}\n" if continues else "") + "---\n"
-        _write(folder / "TAG.md", tag)
-    found = work_tags.scan(project)
-    data = work_index.index_bytes(found)
-    _written(records.write_index(project, work_index.INDEX_RELDIR, data, NAME))
+        values = {"id": ids[folder_name], "date": _when(folder_name)}
+        values |= {"previous_work": ids[continues]} if continues else {}
+        _write(folder / "TAG.md", _tag(values | {"topics": [summary[:50]]}))
+    with RunLog(cwd=project, dog="doberman", run_kind="uat-fixture") as log:
+        _written(minutes_tags.regenerate_index(project, log, reissue=False))
+        _written(work_tags.regenerate_index(project, log, reissue=False))
     return project
 
 

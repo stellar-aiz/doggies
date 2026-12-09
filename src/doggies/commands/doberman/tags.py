@@ -51,7 +51,7 @@ REASON_TEXT = {
     "verify_mismatch": "書いた札を読み直すと内容が違いました",
     "unexpected_error": "想定外のエラーが起きました",
     "tag_changed": "実行中に札が書き換えられました",
-    "compose_failed": "組み立てた札が規則に合いませんでした（書いていません）",
+    "compose_failed": "組み立てた札が規則に合わないので、書いていません",
     "id_line_not_simple": "ID の行が 1 行の形ではないので、付け直していません",
     "link": "リンク・ジャンクションなので辿りません",
     "hardlink": "ハードリンクなので書き換えません",
@@ -102,10 +102,15 @@ class Kind:
     after_write: Callable[[Path, Unit, bytes, bytes, RunLog], str | None] | None = None  # 書いた後（台帳の引き継ぎ）
     event: str = ""  # 札のイベントの名前の頭（空なら ``kind``）。データはファイル 1 件の ``data_tag*`` と分ける
     resolve: Callable[[], Callable] | None = None  # backend を起こす関数を返す（テストが対象ごとに差し替える）
+    log_root: str = ""  # RunLog の場所の起点（議事録・作業のフォルダ。doctor の ``_RELATIVE_PATHS`` と揃える）
 
     @property
     def prefix(self) -> str:
         return self.event or self.kind
+
+    def logged(self, location: str) -> str:
+        """RunLog に書く場所（``log_root`` からの相対。以前の版のイベントと同じ起点）。"""
+        return location.removeprefix(self.log_root)
 
 
 @dataclass(frozen=True)
@@ -183,11 +188,19 @@ def log_found(kind: Kind, found: Found, log: RunLog) -> None:
     """読めなかった物と形の合わない札を 1 件ずつ残す（値ではなく理由の名前）。"""
     for item in found.unreadable:
         log.event_sync(
-            f"{kind.prefix}_tag_unreadable", stage="patrol", level="warning", file=item["path"], reason=item["reason"]
+            f"{kind.prefix}_tag_unreadable",
+            stage="patrol",
+            level="warning",
+            file=kind.logged(item["path"]),
+            reason=item["reason"],
         )
     for item in found.mismatched:
         log.event_sync(
-            f"{kind.prefix}_tag_mismatched", stage="patrol", level="warning", file=item["path"], reasons=item["reasons"]
+            f"{kind.prefix}_tag_mismatched",
+            stage="patrol",
+            level="warning",
+            file=kind.logged(item["path"]),
+            reasons=item["reasons"],
         )
 
 
@@ -231,7 +244,11 @@ async def _ask(
     material = material.encode("utf-8")[:MAX_MATERIAL_BYTES].decode("utf-8", "ignore")
     prompt = rules.build_prompt(kind.label, material, known, tag_type, keys)
     await log.event(
-        f"{kind.prefix}_tag_started", stage="patrol", file=unit.location, input_bytes=len(prompt.encode()), asked=keys
+        f"{kind.prefix}_tag_started",
+        stage="patrol",
+        file=kind.logged(unit.location),
+        input_bytes=len(prompt.encode()),
+        asked=keys,
     )
     schema = rules.answer_schema(tag_type, keys)
     backend = kind.resolve() if kind.resolve else resolve
@@ -271,21 +288,32 @@ async def _tag_one(
         if isinstance(failure, tagging.Deferred):
             return result | {"outcome": "deferred", "reason": failure.reason, "detail": failure.stop_reason}
         await log.event(
-            f"{kind.prefix}_tag_failed", stage="patrol", level="error", file=unit.location, reason=failure.reason,
+            f"{kind.prefix}_tag_failed",
+            stage="patrol",
+            level="error",
+            file=kind.logged(unit.location),
+            reason=failure.reason,
             **failure.fields,
-        )  # fmt: skip
+        )
         return result | {"outcome": "failed", "reason": failure.reason, "detail": failure.fields.get("detail")}
     if skipped == "tag_changed":
-        await log.event(f"{kind.prefix}_tag_changed", stage="patrol", level="warning", file=unit.location)
+        await log.event(f"{kind.prefix}_tag_changed", stage="patrol", level="warning", file=kind.logged(unit.location))
         return result | {"outcome": "changed", "reason": skipped}
     after = kind.after_write(project, unit, unit.data or b"", new, log) if kind.after_write else None
     added = [item.name for item in tag_type.fields if item.name in values]
     empty = [key for key in added if values[key] in ("", [])]
     await log.event(
-        f"{kind.prefix}_tagged", stage="patrol", file=unit.location, id=values.get("id") or unit.tag.id,
-        mode="new" if unit.tag.state == "absent" else "fill", added=added, empty=empty, asked=list(keys),
-        ledger=after, elapsed_ms=int((time.monotonic() - started) * 1000),
-    )  # fmt: skip
+        f"{kind.prefix}_tagged",
+        stage="patrol",
+        file=kind.logged(unit.location),
+        id=values.get("id") or unit.tag.id,
+        mode="new" if unit.tag.state == "absent" else "fill",
+        added=added,
+        empty=empty,
+        asked=list(keys),
+        ledger=after,
+        elapsed_ms=int((time.monotonic() - started) * 1000),
+    )
     return result | {"outcome": skipped or "written", "added": added, "empty": empty, "ledger": after}
 
 
@@ -320,9 +348,12 @@ def tag_units(project: Path, kind: Kind, found: Found, log: RunLog, *, limit: in
     """札の無い物・欠けた札を ``limit`` 件まで書き、``--json`` の ``tag`` を返す。"""
     pending = found.pending
     selected = tagging.untried(pending, f"{kind.prefix}_tag", lambda unit: unit.location)[: max(limit, 0)]
-    log.event_sync(f"{kind.prefix}_tag_scanned", stage="patrol", **found.counts(), selected=len(selected), limit=limit)
+    counts: dict[str, Any] = found.counts()
+    log.event_sync(f"{kind.prefix}_tag_scanned", stage="patrol", **counts, selected=len(selected), limit=limit)
     if not selected:
-        return idle("limit_zero" if pending and limit <= 0 else "nothing_to_do", limit, found)
+        result = idle("limit_zero" if pending and limit <= 0 else "nothing_to_do", limit, found)
+        # 同じ実行の前の段（しまう先の判断）で提供元が止めたなら、そのことを札の段の結果にも残す
+        return result | ({"halted": halted, "unprocessed": 0} if (halted := tagging.deferred_by()) else {})
     known = known_topics(found.units)
     results = asyncio.run(_tag_all(project, kind, selected, known, backend_name, log))
     outcomes = Counter(item["outcome"] for item in results)
@@ -387,15 +418,24 @@ def _reissue(project: Path, kind: Kind, unit: Unit, log: RunLog) -> str | None:
             raise Failed("tag_changed")
     except Failed as failure:
         log.event_sync(
-            f"{kind.prefix}_tag_id_reissue_failed", stage="patrol", level="error", file=unit.location, id=old,
+            f"{kind.prefix}_tag_id_reissue_failed",
+            stage="patrol",
+            level="error",
+            file=kind.logged(unit.location),
+            id=old,
             reason=failure.reason,
-        )  # fmt: skip
+        )
         return None
     ledger = kind.after_write(project, unit, unit.data, new, log) if kind.after_write and not skipped else None
     log.event_sync(
-        f"{kind.prefix}_tag_id_reissued", stage="patrol", level="warning", file=unit.location, old_id=old, new_id=fresh,
+        f"{kind.prefix}_tag_id_reissued",
+        stage="patrol",
+        level="warning",
+        file=kind.logged(unit.location),
+        old_id=old,
+        new_id=fresh,
         ledger=ledger,
-    )  # fmt: skip
+    )
     return fresh
 
 
@@ -420,13 +460,22 @@ def settle_ids(project: Path, kind: Kind, found: Found, log: RunLog, *, reissue:
                 for row in rows]  # fmt: skip
     for tag_id, places in undecided:
         log.event_sync(
-            f"{kind.prefix}_tag_id_duplicate", stage="patrol", level="warning", id=tag_id, files=places,
+            f"{kind.prefix}_tag_id_duplicate",
+            stage="patrol",
+            level="warning",
+            id=tag_id,
+            files=[kind.logged(place) for place in places],
             decided=False,
-        )  # fmt: skip
+        )
     broken = index_page.broken_links(tag_type, rows, {row.id for row in rows})
     for place, name, target in broken:
         log.event_sync(
-            f"{kind.kind}_index_link_broken", stage="patrol", level="warning", file=place, field=name, target=target
+            f"{kind.kind}_index_link_broken",
+            stage="patrol",
+            level="warning",
+            file=kind.logged(place),
+            field=name,
+            target=target,
         )
     extra = {
         "reissued": reissued,
@@ -443,6 +492,22 @@ def index_bytes(kind: Kind, rows: list[Row]) -> bytes:
     return index_page.render(tag_type, rows, kind.title, kind.intro)
 
 
+def _log_cut_lines(kind: Kind, rows: list[Row], log: RunLog) -> None:
+    """1 行の上限に収めるために列を切った行を、場所・切った列の名前・行の大きさで残す（値は残さない）。"""
+    tag_type = declaration().type(kind.kind)
+    assert tag_type is not None
+    for row, line, cut in index_page.index_lines(tag_type, rows):
+        if cut:
+            log.event_sync(
+                f"{kind.kind}_index_row_truncated",
+                stage="patrol",
+                level="warning",
+                file=kind.logged(row.location),
+                columns=list(cut),
+                bytes=len(line.encode()),
+            )
+
+
 #: 目次を書けなかった outcome → ``mark_failed`` の名前。
 FAILED = {"refused_unmarked": "index_unmarked", "write_failed": "index_write_failed"}
 
@@ -450,6 +515,7 @@ FAILED = {"refused_unmarked": "index_unmarked", "write_failed": "index_write_fai
 def write_index(project: Path, kind: Kind, found: Found, log: RunLog, *, reissue: bool = True) -> dict:
     """目次を作り直し、``--json`` の ``index`` を返す（``{kind}_index_written``）。"""
     rows, extra = settle_ids(project, kind, found, log, reissue=reissue)
+    _log_cut_lines(kind, rows, log)
     data = index_bytes(kind, rows)
     written = records.write_index(project, Path(kind.index_reldir), data, index_page.NAME)
     numbers = {
@@ -462,21 +528,32 @@ def write_index(project: Path, kind: Kind, found: Found, log: RunLog, *, reissue
         "broken_links": len(extra["broken_links"]),
     }
     level = "error" if written.outcome in FAILED else "info"
+    reason = "index_not_generated_by_doggies" if written.outcome == "refused_unmarked" else written.reason
     log.event_sync(
-        f"{kind.kind}_index_written", stage="patrol", level=level, outcome=written.outcome, reason=written.reason,
-        bytes=len(data), **numbers, **written.failure,
-    )  # fmt: skip
+        f"{kind.kind}_index_written",
+        stage="patrol",
+        level=level,
+        outcome=written.outcome,
+        reason=reason,
+        bytes=len(data),
+        **numbers,
+        **written.failure,
+    )
     if written.outcome in FAILED:
         log.mark_failed(FAILED[written.outcome], path=index_path(kind))
-    return {"path": index_path(kind), "outcome": written.outcome, "reason": written.reason, **numbers} | {
+    return {"path": index_path(kind), "outcome": written.outcome, "reason": reason, **numbers} | {
         key: extra[key] for key in ("reissued", "duplicates", "broken_links")
     }
 
 
 def index_state(project: Path, kind: Kind, found: Found) -> str:
-    """今の目次が ``current``・``stale``・``unmarked``・``missing`` のどれか（``sniff``。何も書かない）。"""
+    """今の目次が ``current``・``stale``・``unmarked`` のどれか（``sniff``。何も書かない）。
+
+    対象が 1 つも無ければ、目次が無いことを古さに数えない。
+    """
     rows = rows_of(found)
-    return records.index_state(project, Path(kind.index_reldir), index_bytes(kind, rows), empty_ok=False)
+    data = index_bytes(kind, rows)
+    return records.index_state(project, Path(kind.index_reldir), data, empty_ok=not found.units)
 
 
 def digest(data: bytes | None) -> str:

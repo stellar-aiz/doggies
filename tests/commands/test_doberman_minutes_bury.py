@@ -14,7 +14,8 @@ from doggies.cli import cli
 from doggies.commands import session_lock
 from doggies.commands.doberman import minutes_bury
 from doggies.commands.doberman.minutes_ledger import unreviewed, write_record
-from doggies.domain.doberman.minutes_index import MARK
+from doggies.domain.doberman.index_page import MARK
+from doggies.utils.tag_id import new_id
 from doggies.paths import CORRECTION_INFLIGHT_DIR
 
 from tests.link_fixtures import make_dir_link
@@ -74,7 +75,7 @@ class _FakeBackend:
         from doggies.domain.common.ports import TurnResult
 
         self.prompts.append(prompt)
-        return TurnResult(text="", session_id="s", structured_output={"participants": ["山田"], "agenda": ["予算"]})
+        return TurnResult(text="", session_id="s", structured_output={"participants": ["山田"], "topics": ["予算"]})
 
 
 def _tree(project: Path) -> list[str]:
@@ -137,6 +138,10 @@ def test_ac2_new_year_moves_month_folders_and_last_year_minutes_under_the_year(t
 def test_ac3_index_lists_the_moved_paths(tmp_path, monkeypatch):
     _today(monkeypatch, date(2027, 1, 15))
     _new_year(tmp_path)
+    for path in (tmp_path / _MINUTES).rglob("*.md"):  # 目次に載るのは ID のある札だけ（Issue #90）
+        day = f"{path.name[:4]}-{path.name[4:6]}-{path.name[6:8]}"
+        head = f"id: {new_id('minutes')}\ntitle: 会議\ndate: {day}\nparticipants: []\ntopics: []"
+        path.write_text(f"---\n{head}\n---\n", "utf-8")
     _, payload = _patrol(tmp_path)
     assert payload["index"]["outcome"] == "written"
     assert _locations(tmp_path) == [
@@ -483,7 +488,7 @@ def test_host_buries_once_then_child_tags_and_reports_the_bury(tmp_path, monkeyp
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(tmp_path), "--target", "minutes", "--json"])
     assert result.exit_code == 0
     payload = json.loads(child["output"].splitlines()[-1])["payload"]
-    assert set(payload) == {"target", "definition", "bury", "tag", "index"}
+    assert set(payload) == {"target", "bury", "tag", "index"}
     host_run, child_run = _runs(tmp_path)
     assert child["argv"][-2:] == ["--bury-run", host_run.name]
     assert payload["bury"]["moved"] == [
@@ -492,8 +497,8 @@ def test_host_buries_once_then_child_tags_and_reports_the_bury(tmp_path, monkeyp
     assert payload["bury"]["host_run_id"] == host_run.name
     # tag と目次は移動後の場所で動く
     assert {item["path"] for item in payload["tag"]["results"]} == {
-        "202610/20261014_1030_定例.md",
-        "20261101_0900_今月.md",
+        "1_Communication/Minutes/202610/20261014_1030_定例.md",
+        "1_Communication/Minutes/20261101_0900_今月.md",
     }
     assert len(fake.prompts) == 2
     assert "202610/20261014_1030_定例.md" in _locations(tmp_path)
@@ -524,7 +529,7 @@ def test_dry_run_moves_nothing_calls_no_llm_and_writes_no_index(tmp_path, monkey
     for limit in ("20", "0"):
         code, payload = _patrol(tmp_path, "--dry-run", limit=limit)
         assert code == 0
-        assert set(payload) == {"target", "definition", "bury", "tag", "index"}
+        assert set(payload) == {"target", "bury", "tag", "index"}
         assert payload["tag"] | {"outcome": "dry_run", "incomplete": 1, "processed": 0} == payload["tag"]
         assert payload["index"]["outcome"] == "dry_run"
         assert payload["bury"]["planned"][0]["to"] == "202610/20261014_1030_定例.md"

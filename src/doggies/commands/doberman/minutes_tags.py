@@ -53,6 +53,7 @@ KIND = tags.Kind(
     label="議事録",
     spec=stages.DOBERMAN_TAG_MINUTES,
     index_reldir=paging.RELDIR,
+    log_root=paging.MINUTES_PREFIX,
     title=paging.TITLE,
     intro=paging.INTRO,
     resolve=lambda: resolve,  # 呼ぶときに引く（テストが差し替える）

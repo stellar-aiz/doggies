@@ -5,7 +5,8 @@
 持つ。
 
 タグは、議事録・作業・データがそれぞれ何かを示す決まった項目の組（dog tag）。置き場所は、議事録が先頭
-（frontmatter）、作業とデータが ``TAG.md``。利用者向けの文言はどの対象でも「タグ」と呼ぶ（#79）。
+（frontmatter）、作業とデータが ``TAG.md``。利用者向けの文言はどの対象でも「タグ」と呼ぶ（#79）。項目は同梱の汎用の
+宣言（``core/tags/generic.md``）だけで決まり、どの札にも ID がある（Issue #89・#90）。
 
 - ``chat.py``           — ``doberman chat`` の継続会話（confined・逐次表示・停止）
   端末で ``--json`` 無しに呼ぶと、Husky と共通の会話の画面（``commands/conversation_screen.py``）を開く（#3424）
@@ -21,15 +22,15 @@
 - ``usecase_files.py`` — 会話の道具 ``usecase`` で、ユースケースの定義を版照合して保存・削除し、目次を作る（#3537）
 - ``patrol.py``          — ``doberman patrol``・``tag``・``bury``: しまう（bury）・タグを補う（tag）の段を
   ``patrol`` は両方、``tag``・``bury`` は片方だけ行い、目次を作り直す（#3204、#3399）
-- ``minutes_index.py``  — 議事録の目次 ``.doggies/index/minutes/`` を書く（#3493）
-
-- ``minutes_tags.py``   — ``patrol`` のタグの補完。frontmatter の欠けた議事録を 1 件ずつ LLM で埋める（#3206）
-- ``work_tags.py``      — ``patrol --target work``: 各作業の ``TAG.md`` を補い、目次を作る（#3210）
-- ``work_index.py``     — 作業の目次 ``.doggies/index/work/ALL_INDEX.md`` の書き込みと状態（#3569）
+- ``tags.py``           — 札の段の共通の手順（Issue #90）: 走査の結果から欠けた札を書き、同じ ID を決め、目次
+  ``.doggies/index/{minutes,work,data}/ALL_INDEX.md`` を作る。対象ごとのモジュールは場所の見つけ方と資料だけを持つ
+- ``minutes_tags.py``   — 議事録の札（先頭の frontmatter）の走査と資料（#3206）
+- ``work_tags.py``      — ``patrol --target work``: 各作業の ``TAG.md`` の走査と資料（#3210）
 - ``work_bury.py``      — ``patrol --target work`` の移動: 先月以前の作業を月・年のフォルダへ（LLM 不使用。#3308）。
   ``3_Work/MAINTENANCE.md`` があれば一覧のフォルダへ振り分ける（#3574）
 - ``tagging.py``        — タグの段で対象によらず同じ部品（1 回きりの呼び出し・応答の取り出し・並行の後始末）
-- ``data_tags.py``      — ``patrol --target data``: フォルダごとの ``TAG.md`` と目次 ``.doggies/index/data/``（#3501）
+- ``data_tags.py``      — ``patrol --target data``: フォルダごとの ``TAG.md`` と、ID ごとの状態
+  ``.doggies/doberman/tag-state/{ID}.json``（#3501・Issue #90）
 - ``data_scan.py``      — ``patrol --target data`` の走査と中身の印（中身を読まずに状態を決める、#3503 で分けた）
 - ``excerpt.py``        — ファイル 1 件の中身の抜粋（同梱済みの依存だけ。対象によらない、#3212）
 - ``maintenance.py``    — 案件のフォルダ構成 ``MAINTENANCE.md`` を ``.doggies/maintenance/{target}/`` か

@@ -72,7 +72,6 @@ _INDEX_MESSAGES = {
         "そのファイルを残すなら、別の名前で保存し直してください"
     ),
     "write_failed": "定義は保存しましたが、目次 {path} を書き込めませんでした。次の整備で作り直します",
-    "skipped": "定義は保存しましたが、{reason}目次 {path} を書きませんでした。整備定義を直すと、次の整備で作ります",
 }
 
 
@@ -254,11 +253,7 @@ def _save(project: Path, log: RunLog, name: str, expected: str, description: obj
     # stellar:debt(scope) 整備と同時だと古い目次が次の整備まで残りうる。upgrade: 整備も同じロックを取る
     found = usecase_index.targets(project, usecase.targets_of(parsed))
     hits = usecase.hits(parsed, found.candidates)
-    entry = usecase_index.skip_entry(log, parsed, found, _STAGE) or usecase_index.write_index(
-        project, log, parsed, hits, _STAGE
-    )
-    if entry["outcome"] == "skipped":
-        hits = []
+    entry = usecase_index.write_index(project, log, parsed, hits, _STAGE)
     path = (usecase_index.INDEX_RELDIR / usecase.index_name(name)).as_posix()
     result = {
         "ok": True,
@@ -270,8 +265,7 @@ def _save(project: Path, log: RunLog, name: str, expected: str, description: obj
         "head": [found_line.line for found_line in hits[:_HEAD_LINES]],
     }
     if message := _INDEX_MESSAGES.get(entry["outcome"]):
-        reason = usecase_index.unavailable_message(entry["target"]) if entry["outcome"] == "skipped" else ""
-        result["message"] = message.format(path=path, reason=reason)
+        result["message"] = message.format(path=path)
     return result
 
 

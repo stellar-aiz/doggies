@@ -20,6 +20,7 @@ tag はドッグタグ（迷子札）。作業フォルダ 1 つごとに、宣�
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from rich.console import Console
@@ -45,6 +46,7 @@ KIND = tags.Kind(
     label="作業フォルダ",
     spec=stages.DOBERMAN_TAG_WORK,
     index_reldir=paging.RELDIR,
+    log_root=paging.WORK_PREFIX,
     title=paging.TITLE,
     intro=paging.INTRO,
     resolve=lambda: resolve,  # 呼ぶときに引く（テストが差し替える）
@@ -99,11 +101,23 @@ def _places(root: Path, unsupported: list[dict], layout: Maintenance | None = No
     return found
 
 
+_FIRST = re.compile(r"v\d+|outputs")  # 作業の中で先に降りるフォルダ（版と成果物）
+
+
 def _listing(folder: Path) -> list[str]:
-    """作業フォルダの中のファイル（作業からの相対。ドットで始まるもの・``TAG.md``・リンクは除く）。"""
+    """作業フォルダの中のファイル（作業からの相対。ドットで始まるもの・``TAG.md``・リンクは除く）。
+
+    版（``v{n}``）と ``outputs`` のフォルダを先に降り、件数の上限で成果物を落とさない。列挙できないフォルダが
+    あれば ``OSError`` を上げ、作業ごと読めないものにする（黙って飛ばさない、#3667）。
+    """
     found: list[str] = []
-    for directory, folders, names in folder.walk():
-        folders[:] = sorted(name for name in folders if not name.startswith(".") and not is_link(directory / name))
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for directory, folders, names in folder.walk(on_error=fail):
+        kept = [name for name in folders if not name.startswith(".") and not is_link(directory / name)]
+        folders[:] = sorted(kept, key=lambda name: (not _FIRST.fullmatch(name), name))
         prefix = directory.relative_to(folder).as_posix()
         for name in sorted(names):
             if name.startswith(".") or (directory == folder and name == TAG_NAME) or is_link(directory / name):

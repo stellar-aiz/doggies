@@ -9,12 +9,13 @@ import json
 import re
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
 
 from doggies.cli import cli
-from doggies.commands.doberman import data_tags, minutes_tags, work_tags
+from doggies.commands.doberman import data_tags, doctor, minutes_tags, work_tags
 from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
 from doggies.utils.tag_id import new_id
@@ -30,7 +31,7 @@ class _Fake:
 
     def __init__(self, answers: dict | None = None) -> None:
         self.prompts: list[str] = []
-        self.answers = {"participants": ["田中"], "topics": ["価格"]} | (answers or {})
+        self.answers: dict[str, Any] = {"participants": ["田中"], "topics": ["価格"]} | (answers or {})
 
     def resolve(self, spec, *, ctx, backend_name):  # noqa: ANN001, ANN201
         return self
@@ -353,3 +354,37 @@ def test_dry_run_and_sniff_count_without_writing(tmp_path: Path, monkeypatch) ->
     result = CliRunner().invoke(cli, ["doberman", "sniff", str(tmp_path), "--target", "minutes", "--json"])
     counts = json.loads(result.output.splitlines()[-1])["payload"]["sniff"]["minutes"]
     assert counts["incomplete"] == 1 and counts["absent"] == 1 and counts["mismatched"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 憲章 5: 出したイベントはすべて doctor の語彙にある
+# ---------------------------------------------------------------------------
+
+
+def test_every_event_of_the_tag_steps_is_in_the_doctor_vocabulary(tmp_path: Path, monkeypatch) -> None:
+    """札・目次・状態のファイルの段で出るイベント（成功・付け直し・重複・切れた参照・失敗）を doctor が読める。"""
+    (tmp_path / _MINUTES).mkdir(parents=True)
+    (tmp_path / _MINUTES / "20261201_1000_定例.md").write_text("# 定例\n", encoding="utf-8")
+    (tmp_path / _MINUTES / "20261202_1000_旧.md").write_text("---\nagenda: [a]\n---\n", encoding="utf-8")
+    _work(tmp_path, "20261201_1000_元")
+    _work(tmp_path, "20261203_1000_切れ", f"---\nid: {new_id('work')}\nprevious_work: {new_id('work')}\n---\n")
+    (tmp_path / _DATA / "資料").mkdir(parents=True)
+    (tmp_path / _DATA / "資料" / "a.md").write_text("a\n", encoding="utf-8")
+    for target in ("minutes", "work", "data"):
+        _patrol(tmp_path, monkeypatch, target, verb="patrol")
+    shutil.copytree(tmp_path / _WORK / "20261201_1000_元", tmp_path / _WORK / "20261201_1000_写し")
+    _patrol(tmp_path, monkeypatch, "work", _Fake({"topics": list("abcdef")}))
+    shutil.copytree(tmp_path / _WORK / "20261201_1000_写し", tmp_path / _WORK / "20261201_1000_写し2")
+    shutil.move(tmp_path / _WORK / "20261201_1000_写し", tmp_path / _WORK / "20261201_1000_移動")
+    _patrol(tmp_path, monkeypatch, "work")
+    shutil.rmtree(tmp_path / _DATA / "資料")
+    _patrol(tmp_path, monkeypatch, "data")
+    names = set()
+    for path in (tmp_path / ".doggies/logs").rglob("events.jsonl"):
+        names |= {json.loads(line)["event"] for line in path.read_text(encoding="utf-8").splitlines()}
+    for expected in ("minutes_tagged", "work_tag_id_reissued", "work_tag_id_duplicate", "work_index_link_broken",
+                     "data_folders_tagged", "data_folders_state_written", "data_folders_state_removed",
+                     "minutes_tag_mismatched"):  # fmt: skip
+        assert expected in names, expected
+    # turn_metrics は共通の計測（domain/common/telemetry.py）で、Doberman の語彙ではない
+    assert names - set(doctor._VOCABULARY) == {"turn_metrics"}
