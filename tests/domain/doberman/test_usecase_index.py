@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from doggies.domain.common.object_types import bundled_object_types
-from doggies.domain.doberman import data_index, index_page, minutes_index, work_index
+from doggies.domain.doberman import index_page
 from doggies.domain.doberman import usecase_index as usecase
 from doggies.domain.doberman.index_page import Row
 from doggies.utils.object_id import new_id
@@ -303,7 +303,12 @@ def test_ac3_mixed_targets_are_grouped_in_order_with_a_head_for_each_target():
             "---\ngenerated_by: doggies doberman\nusecase: contract\nhits: 4\n---\n\n# 契約を確かめる\n\n"
             "探し方：次のどれかに当たるタグ。\n1. データ：「契約」を含むタグ。\n2. 議事録：「契約」を含むタグ。\n"
             "3. 作業：「契約」を含むタグ。\n"
-            f"{data_index.TEXTS_SCOPE}\n{minutes_index.TEXTS_SCOPE}\n{work_index.TEXTS_SCOPE}\n\n"
+            "言葉は、各フォルダの場所と、TAG.md の値（名前・話題など）に当てている"
+            "（全角と半角、大文字と小文字は区別しない）。\n"
+            "言葉は、各議事録の場所と、先頭のタグの値（題名・参加者・話題など）に当てている"
+            "（全角と半角、大文字と小文字は区別しない）。\n"
+            "言葉は、各作業フォルダの場所と、TAG.md の値（報告対象・話題など）に当てている"
+            "（全角と半角、大文字と小文字は区別しない）。\n\n"
             "当たったデータ：1 件（1 行が 1 フォルダ）。"
             "当たったフォルダの TAG.md を読んでから、目的のファイルを開く。\n"
             "当たった議事録：2 件（1 行が 1 件）。当たった行の場所の議事録を開く。\n"
@@ -332,7 +337,9 @@ def test_long_minutes_lines_stay_as_in_all_index():
             {"id": new_id("minutes"), "title": "定例", "topics": ["議題" * (6000 if day % 2 else 10)]})
         for day in range(1, 9)
     ]  # fmt: skip
-    page = index_page.render(tag_type, rows, minutes_index.TITLE, minutes_index.INTRO).decode()
+    page = index_page.render(
+        tag_type, rows, index_page.PAGES["minutes"].title, index_page.PAGES["minutes"].intro
+    ).decode()
     all_rows = [line for line in page.splitlines() if line.startswith("- ")]
     guide = "案内。" * 600
     long_head = _definition(f"description: {'題' * 100}\nfind:\n  - target: minutes\n    any: [定例]\n", guide)

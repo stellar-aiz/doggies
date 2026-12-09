@@ -7,6 +7,6 @@
   ``work routine-id``（Issue #91）
 
 ``commands/{dog}`` から import するのは ``commands/doberman/records`` の安全な読み書きだけ
-（``tests/commands/test_dog_isolation.py`` で固定）。作業名の検査は ``domain/doberman`` を使い、``TAG.md`` の形は
-型の定義（``core/object_types.yaml``）に従う（``tag.py``）。
+（``tests/commands/test_dog_isolation.py`` で固定）。``domain/doberman`` は import しない。作業名の検査と版の形は
+``paths.py`` を使い、``TAG.md`` の形は型の定義（``core/object_types.yaml``）に従う（``tag.py``）。
 """

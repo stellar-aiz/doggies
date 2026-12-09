@@ -12,8 +12,9 @@ from pathlib import Path
 from doggies.commands.doberman import records
 from doggies.commands.work import folders
 from doggies.commands.work.folders import Entry, Skipped
+from doggies.domain.common.object_types import bundled_object_types
+from doggies.domain.doberman import tag as tag_rules
 from doggies.domain.doberman import work_tag
-from doggies.domain.doberman.definition import Field
 from doggies.paths import WORK_DIR, long_path
 from doggies.services.runlog import RunLog
 
@@ -22,6 +23,7 @@ from doggies.services.runlog import RunLog
 class WorkSource:
     entries: tuple[tuple[str, int], ...]
     raw: bytes | None
+    tag: tag_rules.Tag  # Doberman の整備と同じ読み方で読んだタグ（``_read_tag``）
     shape: work_tag.Shape
     limit_reached: bool
 
@@ -56,7 +58,7 @@ def _walk(work_dir: Path, *, shallow: bool, skipped: Skipped | None = None) -> I
                 yield path, info
                 if not shallow or path in shallow_folders:
                     queue.append(path)
-            elif path != work_tag.TAG_NAME and ("/" in path or not records.is_temporary(path)):
+            elif path != tag_rules.TAG_NAME and ("/" in path or not records.is_temporary(path)):
                 yield path, info
 
 
@@ -119,16 +121,25 @@ def _index_shape(root: Path, name: str, entries: list[tuple[str, int]]) -> work_
     return work_tag.shape(name, list(known.items()))
 
 
+def _read_tag(raw: bytes | None) -> tag_rules.Tag:
+    """作業の ``TAG.md`` を、Doberman の整備と同じ読み方（上限・型の定義・状態の分け方）で読む。"""
+    return tag_rules.read(raw, bundled_object_types(), "work")
+
+
 def log_limit(place: str, listed: int, log: RunLog | None) -> None:
     if log is not None:
         log.event_sync("work_scan_truncated", stage="patrol", file=place, listed=listed)
 
 
-def read(project: Path, place: str, fields: tuple[Field, ...] = ()) -> WorkSource:
-    """``3_Work`` 相対の作業を読み、タグ原文と一覧から決まる構成を返す。"""
+def read(project: Path, place: str) -> WorkSource:
+    """``3_Work`` 相対の作業を読み、タグ原文と一覧から決まる構成を返す。
+
+    整備済み（Doberman の整備から見て ``complete``。ID と話題がある）の作業は、資料のために深く走査しない。
+    """
     folder = WORK_DIR / place
     raw = folders.read_tag(project, place)
-    complete = raw is not None and work_tag.read_tag(raw, fields).state == "complete"
+    tag = _read_tag(raw)
+    complete = tag.state == "complete"
     entries: list[tuple[str, int]] = []
 
     def collect(path: str, info: os.stat_result) -> None:
@@ -144,4 +155,4 @@ def read(project: Path, place: str, fields: tuple[Field, ...] = ()) -> WorkSourc
     machine = work_tag.shape(folder.name, entries)
     if complete or result.limit_reached:
         machine = _index_shape(Path(long_path(project / folder)), folder.name, entries)
-    return WorkSource(tuple(entries), raw, machine, result.limit_reached)
+    return WorkSource(tuple(entries), raw, tag, machine, result.limit_reached)

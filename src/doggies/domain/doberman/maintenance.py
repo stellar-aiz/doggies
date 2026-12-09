@@ -17,8 +17,9 @@ frontmatter に整理の方式 ``organize`` とフォルダの一覧 ``folders``
   当てはまらないものを ``YYYYMM/`` の下へ入れる。月とパスは Python が決め、LLM には年月の規則を渡さない
 - フォルダは対象フォルダの直下の 1 段だけ。名前に区切り文字・``..``・Windows で使えない文字・末尾のドットと空白を
   許さない。ドット・``_`` で始まる名前、4 桁・6 桁の数字（月・年のフォルダの形）、本体が意味を与える名前
-  （``RESERVED_FOLDERS``）、Windows の装置名は使えない。大文字と小文字・Unicode の正規化だけが違う名前が 2 つあれば
-  拒否する（Windows と macOS では同じフォルダになるため）
+  （``paths.RESERVED_FOLDERS``）、Windows の装置名は使えない（``paths.folder_name_problem``。``work start`` の
+  作業名と同じ規則）。大文字と小文字・Unicode の正規化だけが違う名前が 2 つあれば拒否する（Windows と macOS では
+  同じフォルダになるため）
 - ``_`` で始まる名前を使わせないので、LLM が「どれにも当てはまらない」と返す値 ``UNDECIDED`` は一覧の名前と
   衝突しない。返せる値は、一覧の名前と ``UNDECIDED`` の列挙だけ（``output_schema``）
 - 拒否時は理由・規則名・場所を返す。保存先が予約名のときは、画面で修正箇所が分かるよう元の名前も返す。
@@ -31,7 +32,6 @@ frontmatter に整理の方式 ``organize`` とフォルダの一覧 ``folders``
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
@@ -41,6 +41,7 @@ import yaml
 
 from doggies.domain.doberman import definition
 from doggies.domain.doberman.definition import Rejection, breaks_line
+from doggies.paths import folder_name_problem
 
 FILE_NAME = "MAINTENANCE.md"
 #: 整理の方式。``month`` は年月のフォルダで整理する（#3613）。
@@ -50,11 +51,6 @@ MAX_NAME_CHARS = 60
 MAX_DESCRIPTION_CHARS = 200
 #: LLM が「どのフォルダにも当てはまらない」と返す値。``_`` で始まる名前は一覧に書けないので衝突しない。
 UNDECIDED = "_undecided"
-#: 本体が意味を与える名前（大文字と小文字を区別しない）。
-RESERVED_FOLDERS = frozenset(("routine", "chatattachments", "maintenance.md", "tag.md"))
-_DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", re.IGNORECASE)
-_PERIOD = re.compile(r"\d{4}|\d{6}")
-_FORBIDDEN = frozenset('/\\:*?"<>|')
 _SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -222,18 +218,6 @@ def describe(rejection: Rejection) -> str:
     return definition.describe(rejection)
 
 
-def name_problem(name: str) -> str | None:
-    if breaks_line(name) or any(char in _FORBIDDEN for char in name) or name in (".", ".."):
-        return "invalid_folder_name"
-    if name != name.strip() or name.endswith("."):
-        return "invalid_folder_name"
-    if name.startswith((".", "_")) or _PERIOD.fullmatch(name) or _DEVICE.fullmatch(name):
-        return "reserved_folder"
-    if name.casefold() in RESERVED_FOLDERS:
-        return "reserved_folder"
-    return None
-
-
 @dataclass(frozen=True, repr=False)
 class MaintenanceDraft:
     """予約名を含むため、相談で修正するためにだけ使える設定。"""
@@ -264,7 +248,7 @@ def parse(data: bytes) -> Maintenance | Rejection:
     for index, item in enumerate(meta.get("folders", [])):
         where = f"folders.{index}"
         name = item["name"]
-        problem = name_problem(name)
+        problem = folder_name_problem(name)
         if problem == "reserved_folder":
             # 最初の拒否理由を保ち、下書きを返せるか残りの規則を確かめる。
             if first_reserved is None:

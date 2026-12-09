@@ -2,7 +2,7 @@
 
 タグの読み書きは共有の ``read_tag``・``write_tag``（``domain/common/tags.py``）、ID の発行は
 ``utils/object_id.new_id`` に任せ、ここはタグの置き場と、読んだ後に書き換えられていたら書かない
-（``records.replace_if_unchanged``）ことだけを持つ。Doberman のタグの形式（``domain/doberman/work_tag``）は使わない。
+（``records.replace_if_unchanged``）ことだけを持つ。大きさの上限も共有の ``read_tag`` が持つ。
 
 - 作業のタグ ``3_Work/<作業>/TAG.md``: ``work start`` が書く（``commands/work/start.py``）
 - ルーチンのタグ ``3_Work/Routine/<名前>/TAG.md``: ``id`` と ``name``。定義 ``SKILL.md`` には ``description`` などの
@@ -21,21 +21,16 @@ from doggies.assets import SKILL_LEAF_RE
 from doggies.commands.doberman import records
 from doggies.commands.session_lock import SessionLockError, pinned_directory
 from doggies.domain.common.object_types import Rejection, bundled_object_types
-from doggies.domain.common.tags import TagFile, read_tag, write_tag
+from doggies.domain.common.tags import TAG_NAME, TagFile, read_tag, write_tag
 from doggies.paths import WORK_DIR
 from doggies.utils.object_id import new_id
 
-TAG_NAME = "TAG.md"
 ROUTINE_FILE = "SKILL.md"
 ROUTINE_DIR = WORK_DIR / "Routine"
-#: これより大きいタグは読まない（共有の ``read_tag`` は大きさを見ない）。
-MAX_BYTES = 256 * 1024
 
 
 def read(data: bytes | None, type_name: str) -> TagFile:
     """タグのファイル（無ければ ``None``）を同梱の型の定義で読む。大きすぎれば ``rejected``（``too_large``）。"""
-    if data is not None and len(data) > MAX_BYTES:
-        return TagFile("rejected", problems=(Rejection("too_large"),))
     return read_tag(data, bundled_object_types(), type_name)
 
 

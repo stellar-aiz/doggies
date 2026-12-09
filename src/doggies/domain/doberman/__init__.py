@@ -35,11 +35,12 @@ index and the broken-reference check of id properties (previous work against the
 work index, used routine against the routine index). Only tags valid against the
 object types and carrying an id are listed. Each index is one file with no line
 count limit; dogs must not read it whole but grep for the lines they need (#11).
-minutes_index.py, work_index.py, data_index.py and routine_index.py only hold each
-index's title and intro. Doberman never writes routine tags (work routine-id
-does); it only collects them. work_tag.py is the format of 3_Work/<work folder>/TAG.md
-before Issue #90 (summary, continues), kept for commands/work/ until Issue #91; with
-project_fields.py it is not used by the tags Doberman writes. data_tag.py keeps
+The title, intro and usecase search scope of each index are one table in
+index_page.py (PAGES); the place of each index comes only from the shared
+index_path. Doberman never writes routine tags (work routine-id does); it only
+collects them. work_tag.py only counts what a work folder's file list decides
+(created time, versions, latest outputs; never written to TAG.md) and keeps the
+routine name rule; the tag itself is read with tag.py (Issue #106). data_tag.py keeps
 the parts of the former data tag that bury still uses (the per-file questions for
 naming a loose file and the mail headers).
 definition.py validates the untrusted definition documents that remain

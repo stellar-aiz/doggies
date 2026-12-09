@@ -33,7 +33,6 @@ from doggies.commands.doberman.data_scan import DATA_RELDIR, DOBERMAN_RELDIR, Fi
 from doggies.commands.doberman.tagging import Failed
 from doggies.domain.common.ports import ImageStageBackend, TurnImage, TurnResult
 from doggies.domain.common.telemetry import record_turn_metrics
-from doggies.domain.doberman import data_index as paging
 from doggies.domain.doberman import data_tag
 from doggies.domain.doberman import tag as tag_rules
 from doggies.domain.doberman.tag import TAG_NAME
@@ -42,11 +41,9 @@ from doggies.services.runlog import RunLog
 
 STATE_RELDIR = DOBERMAN_RELDIR / "tag-state"
 KIND = tags.Kind(
-    kind=paging.TYPE,
+    kind="data",
     label="データのフォルダ",
     spec=stages.DOBERMAN_TAG_DATA_FOLDER,
-    title=paging.TITLE,
-    intro=paging.INTRO,
     resolve=lambda: resolve,  # 呼ぶときに引く（テストが差し替える）
     event="data_folders",
 )

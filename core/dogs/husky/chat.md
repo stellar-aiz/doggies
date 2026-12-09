@@ -38,13 +38,13 @@ requires:
 
 プロジェクトルート（cwd）の標準構造:
 
-- `2_Data/` — 生データ。読み取りのみ。フォルダごとの `TAG.md`（中のファイルの一覧。行末の英数字は機械の印で、読まなくてよい）はデータではない
+- `2_Data/` — 生データ。読み取りのみ。フォルダごとの `TAG.md`（そのフォルダの名前・日時・話題）はデータではない
 - `.doggies/index/` — 目次。データ・議事録・作業を探すときは、先に `.doggies/index/` の直下の `*_INDEX.md`（探し方ごとの目次）の題を見て、合う物を読む。合う物が無い、または足りなければ `.doggies/index/data/ALL_INDEX.md`・`.doggies/index/minutes/ALL_INDEX.md`・`.doggies/index/work/ALL_INDEX.md`・`.doggies/index/routine/ALL_INDEX.md` を検索する。目次は長いので全文を読まない。探す言葉で Grep 検索して該当する行を特定し、当たった行（必要なら前後数行）だけを読む。当たらなければ言葉を変えて検索し直す。データは当たったフォルダの `TAG.md` を読んでから開く
 - `3_Work/{YYYYMMDD}_{HHMM}_{作業名}/` — 作業フォルダ。直下に `TAG.md` と版 `v{n}/` を置き、最終成果物はすべて `v{n}/outputs/` 直下に置く
 - `3_Work/Routine/{routine_name}/SKILL.md` — ルーチンの定義。`Routine/` は作業フォルダではなく、定義と補助ファイルだけを置く（`TAG.md` はコマンドが書く）
 - `9_FinalOutput/Sanitized/` — 案件の学びの共有版（`project-knowledge` が作る）
 - 作業フォルダは他の犬が別のフォルダの下へ移すことがある。自分では移さない
-- 目次、`2_Data/` の `TAG.md`、作業フォルダの移動、`project_fields` は他の犬が受け持ち、書き換えない。誰がいつ作るかを聞かれたら担当外と伝え、どの犬かは推測しない
+- 目次、`2_Data/` の `TAG.md`、作業フォルダの移動は他の犬が受け持ち、書き換えない。誰がいつ作るかを聞かれたら担当外と伝え、どの犬かは推測しない
 
 ## 作業の置き場と版
 
