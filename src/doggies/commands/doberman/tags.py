@@ -36,7 +36,6 @@ from typing import Any
 from doggies.commands.doberman import excerpt, records, tagging
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.commands.doberman.tagging import Failed
-from doggies.domain.common.index import index_path as common_index_path
 from doggies.domain.common.object_types import ObjectType, ObjectTypes, Rejection, bundled_object_types
 from doggies.domain.common.tags import read_tag, replace_id, write_tag
 from doggies.domain.doberman import index_page
@@ -105,8 +104,6 @@ class Kind:
     kind: str
     label: str  # LLM に渡す資料の呼び名（議事録・作業フォルダ・データのフォルダ・ルーチン）
     spec: object  # stage（``stages.DOBERMAN_TAG_*``）。タグを書かない対象は ``None``
-    title: str
-    intro: str
     bare_is_absent: bool = False  # 先頭の塊の無いファイルをタグの無い物とみなす（議事録）
     check_name: Callable[[str], None] | None = None  # タグのファイルの名前の検査（議事録のファイル名）
     after_write: Callable[[Path, Unit, bytes, bytes, RunLog], str | None] | None = None  # 書いた後（台帳の引き継ぎ）
@@ -126,9 +123,14 @@ class Kind:
         return found
 
     @property
+    def page(self) -> index_page.Page:
+        """目次の頭の文（``index_page.PAGES``）。"""
+        return index_page.PAGES[self.kind]
+
+    @property
     def index_path(self) -> str:
-        """目次の場所（案件からの相対。共有の ``index_path``）。"""
-        return common_index_path(self.type)
+        """目次の場所（案件からの相対。共有の ``index_path`` を引く ``index_page.page_path``）。"""
+        return index_page.page_path(self.kind)
 
     @property
     def index_reldir(self) -> str:
@@ -515,7 +517,7 @@ def settle_ids(
 
 
 def index_bytes(kind: Kind, rows: list[Row]) -> bytes:
-    return index_page.render(kind.type, rows, kind.title, kind.intro)
+    return index_page.render(kind.type, rows, kind.page.title, kind.page.intro)
 
 
 #: 目次を書けなかった outcome → ``mark_failed`` の名前。

@@ -22,7 +22,6 @@ from pathlib import Path, PurePosixPath
 
 from doggies.commands.doberman import minutes_ledger, records, stages, tags
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files, order_key
-from doggies.domain.doberman import minutes_index as paging
 from doggies.domain.doberman import tag as rules
 from doggies.services.llm.factory import resolve
 from doggies.services.runlog import RunLog
@@ -50,12 +49,10 @@ def _carry_over(project: Path, unit: tags.Unit, before: bytes, after: bytes, log
 
 
 KIND = tags.Kind(
-    kind=paging.TYPE,
+    kind="minutes",
     label="議事録",
     spec=stages.DOBERMAN_TAG_MINUTES,
-    log_root=paging.MINUTES_PREFIX,
-    title=paging.TITLE,
-    intro=paging.INTRO,
+    log_root=f"{MINUTES_RELDIR.as_posix()}/",
     resolve=lambda: resolve,  # 呼ぶときに引く（テストが差し替える）
     bare_is_absent=True,
     check_name=_minutes_name,
