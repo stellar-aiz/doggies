@@ -155,11 +155,9 @@ def _work(project: Path, log: RunLog) -> dict:
         return _ZERO | extra | {"index": "skipped"}
     if not (project / work_bury.WORK_RELDIR).is_dir():
         return _ZERO | {"index": "work_dir_missing"}
-    # 使ったルーチンは、patrol と同じくルーチンの目次に載る ID と照らす（``routine_tags.regenerate_index``。ここは読む
-    # だけ）。ルーチンが 0 件でも空の集合で照らし、読めない物・形の合わないタグは patrol と同じ語彙で残す。
-    routine_found = routine_tags.scan(project)
-    tags.log_found(routine_tags.KIND, routine_found, log)
-    routines = {routine_tags.KIND.kind: {row.id for row in tags.rows_of(routine_found)}}
+    # 使ったルーチンは、patrol と同じくルーチンの目次に載る ID と照らす（読むだけ。0 件でも空の集合で照らす）。
+    _, routine_ids = routine_tags.scan_known(project, log)
+    routines = {routine_tags.KIND.kind: routine_ids}
     found = work_tags.scan(project, layout=layout.classifier)
     counted = _counted(work_tags.KIND, project, found, log, known=routines)
     planned = work_bury.run(project, log, layout.classifier, judge_limit=0, backend_name="", dry_run=True)

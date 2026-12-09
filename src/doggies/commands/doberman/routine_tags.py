@@ -64,14 +64,22 @@ def scan(project: Path) -> tags.Found:
     return tags.Found(units, unreadable)
 
 
+def scan_known(project: Path, log: RunLog) -> tuple[tags.Found, set[str]]:
+    """ルーチンを走査し、読めない物・形の合わないタグを残して、目次に載る ID を返す（何も書かない）。
+
+    作業の「使ったルーチン」を照らす ID は、patrol（``regenerate_index``）と sniff でこの 1 つの関数から求める。
+    """
+    found = scan(project)
+    tags.log_found(KIND, found, log)
+    return found, {row.id for row in tags.rows_of(found)}
+
+
 def regenerate_index(project: Path, log: RunLog) -> tuple[dict, set[str]]:
     """ルーチンの目次を作り直し、``--json`` の ``index.routines`` と、目次に載せた ID を返す。
 
     ルーチンが 1 つも無く、目次も無ければ作らない（``no_routines``）。
     """
-    found = scan(project)
-    tags.log_found(KIND, found, log)
-    known = {row.id for row in tags.rows_of(found)}
+    found, known = scan_known(project, log)
     if not found.units and not found.unreadable and not (project / INDEX_PATH).is_file():
         # ルーチンが 1 つも無い案件に空の目次を作らない（作業の使ったルーチンは、どれも切れた参照になる）。
         log.event_sync("routine_index_written", stage="patrol", outcome="no_routines", listed=0)

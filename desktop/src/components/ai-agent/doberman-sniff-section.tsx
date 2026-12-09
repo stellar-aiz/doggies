@@ -379,9 +379,14 @@ type TagProblemCounts = Pick<DobermanMinutesSniffCounts, "mismatched" | "unreada
 const hasTagProblems = (counts: TagProblemCounts) =>
   counts.mismatched + counts.unreadable + (counts.duplicates_total ?? 0) + (counts.broken_links_total ?? 0) > 0
 
-/** 一覧に出しきれなかった件数（CLI は一覧を先頭 20 件までにし、総数を別に返す）。 */
-function MoreNote({ total, shown }: { total: number; shown: number }) {
-  return total > shown ? <li>{uiT("ほか {{count}} 件", { count: total - shown })}</li> : null
+/** 場所の一覧と、出しきれなかった件数（CLI は一覧を先頭 20 件までにし、総数を別に返す）。 */
+function ProblemList({ items, total }: { items: { key: string; text: string }[]; total: number }) {
+  return (
+    <ul className="list-disc space-y-0.5 pl-5">
+      {items.map(item => <li key={item.key}>{item.text}</li>)}
+      {total > items.length && <li>{uiT("ほか {{count}} 件", { count: total - items.length })}</li>}
+    </ul>
+  )
 }
 
 /**
@@ -393,31 +398,24 @@ function TagProblems({ counts, retag }: { counts: TagProblemCounts; retag: strin
   const mismatched: DobermanMismatchedTag[] = counts.mismatched_items ?? []
   const duplicates: DobermanDuplicateId[] = counts.duplicates ?? []
   const broken: DobermanBrokenLink[] = counts.broken_links ?? []
-  const duplicateTotal = counts.duplicates_total ?? duplicates.length
-  const brokenTotal = counts.broken_links_total ?? broken.length
+  const duplicateTotal = counts.duplicates_total ?? 0
+  const brokenTotal = counts.broken_links_total ?? 0
   return <>
     {counts.mismatched > 0 && <>
       <p>{uiT("形の合わないタグ {{count}} 件（整備では書き換えません）", { count: counts.mismatched })}</p>
-      <ul className="list-disc space-y-0.5 pl-5">
-        {mismatched.map(item => <li key={item.path}>{uiT("{{path}}（{{reason}}）", { path: item.path, reason: item.reasons.map(mismatchReasonText).join(uiT("、")) })}</li>)}
-        <MoreNote total={counts.mismatched} shown={mismatched.length} />
-      </ul>
+      <ProblemList total={counts.mismatched} items={mismatched.map(item => ({ key: item.path,
+        text: uiT("{{path}}（{{reason}}）", { path: item.path, reason: item.reasons.map(mismatchReasonText).join(uiT("、")) }) }))} />
       <p>{retag}</p>
     </>}
     {counts.unreadable > 0 && <p>{uiT("タグを読めないもの {{count}} 件", { count: counts.unreadable })}</p>}
     {duplicateTotal > 0 && <>
       <p>{uiT("同じ ID のタグが複数あり、どれが元か決められないもの {{count}} 組（どれも書き換えません）", { count: duplicateTotal })}</p>
-      <ul className="list-disc space-y-0.5 pl-5">
-        {duplicates.map(item => <li key={item.id}>{item.paths.join(uiT("、"))}</li>)}
-        <MoreNote total={duplicateTotal} shown={duplicates.length} />
-      </ul>
+      <ProblemList total={duplicateTotal} items={duplicates.map(item => ({ key: item.id, text: item.paths.join(uiT("、")) }))} />
     </>}
     {brokenTotal > 0 && <>
       <p>{uiT("指す先が見つからない参照 {{count}} 件", { count: brokenTotal })}</p>
-      <ul className="list-disc space-y-0.5 pl-5">
-        {broken.map(item => <li key={`${item.path}:${item.field}`}>{uiT("{{path}} の{{field}}", { path: item.path, field: linkFieldText(item.field) })}</li>)}
-        <MoreNote total={brokenTotal} shown={broken.length} />
-      </ul>
+      <ProblemList total={brokenTotal} items={broken.map(item => ({ key: `${item.path}:${item.field}`,
+        text: uiT("{{path}} の{{field}}", { path: item.path, field: linkFieldText(item.field) }) }))} />
     </>}
   </>
 }
@@ -437,8 +435,8 @@ type RowView = {
   plan: ReactNode
 }
 
-/** 対象ごとの件数だけから決まる部分（拒否は viewOf が付ける）。 */
-type CountsView = Omit<RowView, "rejected">
+/** 対象ごとの件数だけから決まる部分（拒否と attention は viewOf が付ける）。 */
+type CountsView = Omit<RowView, "rejected" | "attention">
 
 type SniffCounts = NonNullable<DobermanMinutesStatus["sniff"]>
 
@@ -465,7 +463,6 @@ function minutesView(counts: DobermanMinutesSniffCounts, limit: DobermanPatrolLi
   const { sorting, movable, waiting } = burial(counts)
   return {
     needsWork: counts.incomplete > 0 || counts.index === "stale" || movable > 0 || waiting > 0,
-    attention: hasTagProblems(counts),
     tagging: counts.incomplete > 0,
     counts: <>
       {movable > 0 && <p>{sorting
@@ -493,7 +490,6 @@ function workView(counts: DobermanWorkSniffCounts, limit: DobermanPatrolLimit): 
   const { sorting, movable, waiting } = burial(counts)
   return {
     needsWork: counts.incomplete > 0 || counts.index === "stale" || movable > 0 || waiting > 0,
-    attention: hasTagProblems(counts),
     tagging: counts.incomplete > 0,
     counts: <>
       {movable > 0 && <p>{sorting
@@ -522,7 +518,6 @@ function dataView(counts: DobermanDataSniffCounts, limit: DobermanPatrolLimit): 
   const movable = sorting ? counts.movable ?? 0 : 0
   return {
     needsWork: llm || counts.index === "stale" || movable > 0 || waiting > 0,
-    attention: hasTagProblems(counts),
     tagging: llm,
     counts: <>
       {movable > 0 && <p>{uiT("フォルダへ移せるデータ {{count}} 件", { count: movable })}</p>}
@@ -550,7 +545,7 @@ function viewOf(target: DobermanSniffTarget, counts: SniffCounts, limit: Doberma
     : target === "work" ? workView(value as DobermanWorkSniffCounts, limit)
     : dataView(value as DobermanDataSniffCounts, limit)
   const rejected = rejectionOf(value)
-  return { ...view, rejected, needsWork: !rejected && view.needsWork }
+  return { ...view, rejected, attention: hasTagProblems(value), needsWork: !rejected && view.needsWork }
 }
 
 /** 1 回に LLM で補う件数を選ぶ（#3433）。既定は 20 件で、まとまった滞留には 50 件を選べる。 */
