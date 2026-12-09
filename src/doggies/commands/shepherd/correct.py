@@ -49,7 +49,9 @@ from doggies.commands.shepherd.minutes_tools import (
     build_minutes_tools,
 )
 from doggies.domain.common.ports import WriteDenial
-from doggies.domain.shepherd.minutes import iter_minutes
+from doggies.domain.common.object_types import Rejection
+from doggies.domain.common.tags import replace_id
+from doggies.domain.shepherd.minutes import MINUTES_TYPE, iter_minutes, object_types, read_minutes_id
 from doggies.paths import CORRECTION_INFLIGHT_DIR
 from doggies.services import confinement
 from doggies.services.project_memory import discovery
@@ -347,10 +349,13 @@ async def _correct(
         cwd=abs_dir, backend_name=backend_name, resume_session_id=resume_session_id, target=holder
     )
     before = edit_turn.fingerprint(target)
+    before_id = _minutes_id_of(target)
     others_before = _snapshot_other_minutes(abs_dir, target)
 
     def settle(runlog: RunLog) -> dict[str, object]:
         ctx.sync_target()
+        if before_id is not None:
+            _keep_minutes_id(runlog, abs_dir=abs_dir, path=holder.path, minutes_id=before_id)
         minutes_rel, changed = _settle_target(runlog, abs_dir=abs_dir, original=target, holder=holder, before=before)
         # RunLog にも同じ事実を残す。「モデルは更新したと言ったがファイルは変わっていない」を
         # 後から events.jsonl だけで追えるようにする（#1382 の調査で欠けていた足跡）。
@@ -391,6 +396,64 @@ async def _correct(
         )
     finally:
         ctx.cleanup()
+
+
+def _minutes_id_of(path: Path) -> str | None:
+    """ターンの前の議事録の先頭のタグの ID。議事録の ID の形でなければ守る対象にしない（``None``）。"""
+    try:
+        found = read_minutes_id(path.read_bytes())
+    except OSError:
+        return None
+    owner = object_types().type_for_id(found) if found is not None else None
+    return found if owner is not None and owner.name == MINUTES_TYPE else None
+
+
+def _keep_minutes_id(runlog: RunLog, *, abs_dir: Path, path: Path, minutes_id: str) -> None:
+    """ターンの前にあったタグの ID が消えた・変わったら、機械が元の ID に戻す（Issue #92）。
+
+    ID は機械が発行し、機械のほかは書き換えない。段の指示でも変えないと伝えているが、LLM の編集は指示だけでは
+    縛れないので、ターンの後に確かめる。戻すのは共有の ``replace_id``（ほかの値と本文のバイト列は変えず、タグを
+    型の定義の順に書き直す）。戻したか・戻せなかったかを ``minutes_id_restored`` に残す（ID の値は残さない）。
+    ``change`` は何が起きたか（``removed`` / ``changed``）、戻せなかったときの ``reason`` は理由の名前
+    （先頭の塊が無い ``no_tag``、ID のほかが型の定義に合わない理由、読めなかった例外名）。
+    stellar:debt(scope) ターンが例外で終わったとき（settle が呼ばれない）は戻さない。
+    upgrade: 例外の経路でも対象を確かめる
+    """
+    rel = path.relative_to(abs_dir).as_posix()
+    try:
+        data = path.read_bytes()  # 改行・BOM を変えずに読み書きする
+    except OSError as exc:
+        # 対象がしまわれた等で読めない。新しいファイルを作らない。
+        runlog.event_sync(
+            "minutes_id_restored",
+            stage="correct",
+            level="warn",
+            restored=False,
+            reason=type(exc).__name__,
+            minutes_path=rel,
+        )
+        return
+    found = read_minutes_id(data)
+    if found == minutes_id:
+        return
+    change = "removed" if found is None else "changed"
+    restored = replace_id(data, object_types(), MINUTES_TYPE, minutes_id)
+    if isinstance(restored, Rejection):
+        runlog.event_sync(
+            "minutes_id_restored",
+            stage="correct",
+            level="warn",
+            restored=False,
+            change=change,
+            reason=restored.reason,
+            location=restored.location,
+            minutes_path=rel,
+        )
+        return
+    path.write_bytes(restored)
+    runlog.event_sync(
+        "minutes_id_restored", stage="correct", level="warn", restored=True, change=change, minutes_path=rel
+    )
 
 
 def _snapshot_other_minutes(abs_dir: Path, target: Path) -> dict[str, str] | None:

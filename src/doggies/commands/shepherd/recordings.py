@@ -552,7 +552,7 @@ def run_ingest(
     dest = session_dir / ("transcript.txt" if is_text else f"audio{ext}")
     try:
         session_dir.mkdir(parents=True)
-        # 取り込みであることを残す。議事録の frontmatter の source_type になる（#3202）。
+        # 取り込みであることを session に残す（#3202。議事録には書かない、Issue #92）。
         # 移動より先に書く: 移動の後で落ちると、下の rmtree が移した録音ごと消してしまう。
         shepherd_session_manifest.record_source_type(
             session_dir, SOURCE_TRANSCRIPT_IMPORT if is_text else SOURCE_AUDIO_IMPORT
