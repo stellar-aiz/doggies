@@ -8,7 +8,7 @@ desktop の「AI のセットアップ」や設定画面の「ファイルから
 - RunLog の置き場: project に属さない操作なので `~/.doggies/logs/deps/<日時>-pack/`（`dog=deps`、`run_kind=pack`）。
   #59 より前の版は `~/.doggies/logs/shepherd/<日時>-setup-pack/` に残していた。中の語彙は同じだが、新しい診断は読まない。
 - 読む口: `doggies doctor env` の「依存パック」の節（`--json` の `recent_pack`）。LLM を使わず、project も要らない。直近 1 件の
-  run の `run_id`・`ok`（`summary.json` の `failed_assets` が空か）・`pack`・`pack_exists`・`missing_files`（パックに無かった
+  run（ディレクトリ名の時刻、同じ秒なら通し番号 `-pack-<n>` の数で一番新しい物）の `run_id`・`ok`（`summary.json` の `failed_assets` が空か）・`pack`・`pack_exists`・`missing_files`（パックに無かった
   モデルのファイル）・`succeeded_assets` / `failed_assets`・`failed_reasons`・`asset_errors[{asset, error}]`・
   `plugins[{name, outcome, version, previous_version, detail_code, message}]`・`plugins_skipped`（`plugins/` の直下で
   候補にしなかった物の名前）・`plugins_error`（`plugins/` を読めなかった理由。ふだんは `null`）を出す。人が読む表示では
@@ -64,11 +64,22 @@ desktop の「AI のセットアップ」や設定画面の「ファイルから
       前の版は置き場の一時フォルダ（`~/.doggies/plugins/.staging-*/<name>/`）に消さずに残してある。その場所は
       `errors[]` の `key: previous` の `message` と `message` の本文にある。`~/.doggies/plugins/<name>` へ名前を変えると戻る。
     - `migration_pending` → 同じ名前の本体がまだ旧置き場にある（共有の手引きの「置き場の移行」）。
-  - 同じ中身の `pack` が既に入っていれば、写さずに成功で終わる。「同じ」は、パックのファイルが目印の記録と一致し、
-    その全部が置き場にも同じ SHA256 で在ること。パックのファイルが置き場で消えた・書き換わった・リンクに替わった
+  - 同じ中身の `pack` が既に入っていれば、写さずに成功で終わる（`outcome: unchanged`）。「同じ」は、パックのファイルが目印の記録と一致し、
+    その全部が置き場にも同じ SHA256 で在ること。ただし中身が同じでも、入れるときに断る物は `unchanged` にせず、上の
+    `setup_pack_plugin_refused` で断る: `plugins/<name>` がリンク（`not_a_directory`）、今の本体では `plugin add` と同じ判定を
+    通らない（本体を上げた後の `doggies_version_mismatch` など）、フォルダの名前が宣言と違う（`pack_name_mismatch`）、
+    置き場の同じ名前が `pack` でない（`not_pack_plugin`）。パックのファイルが置き場で消えた・書き換わった・リンクに替わった
     （途中のフォルダがリンクの場合も）ときは同じと見なさず、入れ替える（`outcome: replaced`。`previous_version` が同じ版でも異常ではない）。入れた後に置き場へ増えただけの
     ファイル（道具が書く `__pycache__` など）は見ない。
   - 結果（`setup_pack_plugin_installed` / `setup_pack_plugin_refused`）は 1 回の run で plugin 1 つにつき 1 件。
 - パックから入れた plugin は `plugin list --json` と `doctor env` で `kind: pack`。どのパックから・いつ入れたかは
   `pack{path, installed_at, files}`、`source` はパックの中の plugin のパス。置き場の直下の `.doggies-pack.json` が目印で、
-  写したファイルの SHA256 を持つ。`doggies plugin update <name>` は `pack_plugin` で断る（git を持たないので、新しい版のパックを入れ直す）。
+  写したファイルの SHA256 を持つ。目印があっても直下に `.git` があれば `clone`（目印をコミットしてある repo を
+  `plugin add <url>` で clone した物を `pack` と取り違えない）。パックの plugin の直下の `.git` は写さない。`doggies plugin update <name>` は `pack_plugin` で断る（git を持たないので、新しい版のパックを入れ直す）。
+- desktop での見え方: 初回のセットアップで依存パックを選ぶと、モデルと plugin を同じ run で入れる。plugin が断られる
+  （`failed_assets` に `plugin:*` か `plugins` が入る）と run は失敗で、進捗の箱は「AI のセットアップに失敗しました」と
+  断られた plugin の行（理由はツールチップと診断情報）を出したまま残る。ただし Shepherd が会議を始められるかの判定では、
+  失敗が `plugin:*` / `plugins` だけなら準備済みとして扱い、会議は始められる。モデル・`chromium` の失敗や、プロセス・
+  spawn の失敗（診断情報の `error.source`）があれば従来どおり始められず、ペインに「音声認識アセットのセットアップに
+  失敗しました」が出る。設定画面の「ファイルから入れる」は、モデルを実際に写したとき（`setup_pack_asset_download_completed`
+  がモデルのアセットに出たとき）だけ「音声認識モデルを入れました。」を出す。揃っていた・plugin だけを入れ直した run では出ない。
