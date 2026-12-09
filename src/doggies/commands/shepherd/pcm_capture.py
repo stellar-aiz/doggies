@@ -8,7 +8,7 @@ import re
 import struct
 import time
 from collections.abc import Awaitable, Callable
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 
@@ -27,6 +27,52 @@ def peak_level(pcm: bytes) -> float:
     return float(np.abs(np.frombuffer(pcm, dtype=np.float32, count=usable // 4)).max())
 
 
+class _CapturedLog:
+    """``audio_captured`` を音源ごとに約 1 秒 1 行へまとめる（#101）。
+
+    1 行ずつ書くと、ログの書き込みが遅い PC で音声の受け取りが追いつかない。区間は受け取った時刻
+    （``time.monotonic()``）で切り、区間の最初のかたまりから 1 秒以上たって届いたかたまりまでを 1 行にする。
+    受け取りが遅れると ``chunks`` が減り、``ts`` と ``captured_at``（最後のかたまりの収音時刻）の差が遅れになる。
+    """
+
+    def __init__(self, source: str) -> None:
+        self._source = source
+        self._chunks = 0
+
+    def add(self, start_frame: int, frames: int, captured_at: float, **last: Any) -> None:
+        now = time.monotonic()
+        if not self._chunks:
+            self._opened_at = now
+            self._start_frame = start_frame
+            self._frames = 0
+            self._captured_from = captured_at
+        self._chunks += 1
+        self._frames += frames
+        self._captured_at = captured_at
+        self._last = last
+        if now - self._opened_at >= 1:
+            self.flush()
+
+    def flush(self) -> None:
+        """書きかけの区間を 1 行に書く。区間が無ければ何もしない。"""
+        if not self._chunks:
+            return
+        runlog = current_runlog()
+        if runlog is not None:
+            runlog.event_sync(
+                "audio_captured",
+                stage="listen",
+                source=self._source,
+                start_frame=self._start_frame,
+                frames=self._frames,
+                chunks=self._chunks,
+                captured_from=self._captured_from,
+                captured_at=self._captured_at,
+                **self._last,
+            )
+        self._chunks = 0
+
+
 class MicrophoneCapture:
     """PortAudio callback は小さな有界キューだけに書き、モデルの処理を待たない。"""
 
@@ -39,6 +85,7 @@ class MicrophoneCapture:
         self.frames = 0
         self.incomplete = False
         self.last_error: str | None = None  # 例外の文言で足りるため、マイクでは使わない（SystemPCMCapture と同じ形）
+        self._captured = _CapturedLog("onsite")
 
     async def stream(self, queue, stop, ready_event=None):
         import sounddevice as sd
@@ -56,13 +103,16 @@ class MicrophoneCapture:
             except threadqueue.Full:
                 problems.add("保存待ちが5秒を超過")
 
-        with sd.RawInputStream(samplerate=48000, channels=1, dtype="float32", blocksize=4800, callback=callback):
-            if ready_event is not None:
-                ready_event.set()
-            while not stop.is_set():
-                await self._drain(pending, queue)
-                await asyncio.sleep(0.01)
-        await self._drain(pending, queue)
+        try:
+            with sd.RawInputStream(samplerate=48000, channels=1, dtype="float32", blocksize=4800, callback=callback):
+                if ready_event is not None:
+                    ready_event.set()
+                while not stop.is_set():
+                    await self._drain(pending, queue)
+                    await asyncio.sleep(0.01)
+            await self._drain(pending, queue)
+        finally:
+            self._captured.flush()
         self.incomplete = bool(problems)
         runlog = current_runlog()
         if runlog is not None:
@@ -86,16 +136,7 @@ class MicrophoneCapture:
             if self.started_at is None:
                 self.started_at = ended_at - count / 48000
             self.ended_at = ended_at
-            runlog = current_runlog()
-            if runlog is not None:
-                runlog.event_sync(
-                    "audio_captured",
-                    stage="listen",
-                    source="onsite",
-                    start_frame=self.frames,
-                    frames=count,
-                    captured_at=ended_at,
-                )
+            self._captured.add(self.frames, count, ended_at)
             self.frames += count
             await self._report_signal(pcm)
             await output.put(pcm)
@@ -167,6 +208,7 @@ class SystemPCMCapture:
         self.last_error: str | None = None
         # 不完全にした行の語ごとの数。停止時の ``audio_capture_finished`` に載せる。
         self._problems: dict[str, int] = {}
+        self._captured = _CapturedLog("remote")
 
     async def stream(self, queue, stop, ready_event=None):
         process = await asyncio.create_subprocess_exec(
@@ -259,45 +301,39 @@ class SystemPCMCapture:
         sequence = 0
         input_frames = 0
         output_frames = 0
-        while True:
-            magic = await reader.readexactly(4)
-            if magic == b"END1":
-                return
-            if magic != b"PCM1":
-                raise ValueError("音声packetの形式が不正です")
-            rate, count, seq, timestamp = struct.unpack("<IIQd", await reader.readexactly(24))
-            if seq != sequence or not 8000 <= rate <= 192000 or not 0 < count <= rate:
-                raise ValueError("音声packetの連番・sample rate・長さが不正です")
-            sequence += 1
-            data = await reader.readexactly(count * 4)
-            self.last_packet_at = time.monotonic()
-            if self.started_at is None:
-                self.started_at = timestamp - count / rate
-            runlog = current_runlog()
-            if runlog is not None:
-                runlog.event_sync(
-                    "audio_captured",
-                    stage="listen",
-                    source="remote",
-                    sequence=seq,
-                    start_frame=self.frames,
-                    frames=count,
-                    sample_rate=rate,
-                    captured_at=timestamp,
-                )
-            self.ended_at = timestamp
-            await self._report_signal(data)
-            if rate != 48000:
-                samples = struct.unpack(f"<{count}f", data)
-                end = (input_frames + count) * 48000 // rate
-                converted = [
-                    samples[min(count - 1, max(0, i * rate // 48000 - input_frames))] for i in range(output_frames, end)
-                ]
-                data = struct.pack(f"<{len(converted)}f", *converted)
-                output_frames = end
-            input_frames += count
-            self.frames += len(data) // 4
-            await output.put(data)
+        try:
+            while True:
+                magic = await reader.readexactly(4)
+                if magic == b"END1":
+                    return
+                if magic != b"PCM1":
+                    raise ValueError("音声packetの形式が不正です")
+                rate, count, seq, timestamp = struct.unpack("<IIQd", await reader.readexactly(24))
+                if seq != sequence or not 8000 <= rate <= 192000 or not 0 < count <= rate:
+                    raise ValueError("音声packetの連番・sample rate・長さが不正です")
+                sequence += 1
+                data = await reader.readexactly(count * 4)
+                self.last_packet_at = time.monotonic()
+                if self.started_at is None:
+                    self.started_at = timestamp - count / rate
+                self.ended_at = timestamp
+                await self._report_signal(data)
+                if rate != 48000:
+                    samples = struct.unpack(f"<{count}f", data)
+                    end = (input_frames + count) * 48000 // rate
+                    converted = [
+                        samples[min(count - 1, max(0, i * rate // 48000 - input_frames))]
+                        for i in range(output_frames, end)
+                    ]
+                    data = struct.pack(f"<{len(converted)}f", *converted)
+                    output_frames = end
+                input_frames += count
+                # frames は 48kHz に直した後の数（合計が audio_capture_finished の frames と一致する）
+                self._captured.add(self.frames, len(data) // 4, timestamp, sequence=seq, sample_rate=rate)
+                self.frames += len(data) // 4
+                await output.put(data)
+        finally:
+            self._captured.flush()  # 停止・エラー・取り消しでも書きかけの区間を残す（#101）
 
     async def _report_signal(self, pcm: bytes) -> None:
         now = time.monotonic()

@@ -399,3 +399,164 @@ def test_silence_is_counted_from_the_target_line_or_the_last_packet():
     assert capture.silent_since() == 100.0
     capture.last_packet_at = 120.0
     assert capture.silent_since() == 120.0
+
+
+# #101: audio_captured は音源ごとに、受け取った時刻で約 1 秒 1 行にまとめる。
+
+
+def _captured_events(runlog):
+    events = [json.loads(raw) for raw in runlog.events_path.read_text(encoding="utf-8").splitlines()]
+    return [e["payload"] for e in events if e["event"] == "audio_captured"], events
+
+
+def _clock_by_received(monkeypatch, out, per_chunk_s):
+    """受け取った時刻を、出力キューに入ったかたまりの数 × かたまりの長さにする（実時間を待たない）。"""
+    import time as real_time
+    from types import SimpleNamespace
+
+    from doggies.commands.shepherd import pcm_capture
+
+    clock = SimpleNamespace(monotonic=lambda: out.qsize() * per_chunk_s, time=real_time.time)
+    monkeypatch.setattr(pcm_capture, "time", clock)
+
+
+@pytest.mark.asyncio
+async def test_slow_log_writes_do_not_slow_down_receiving_remote_audio(tmp_path, monkeypatch):
+    """#101 AC-1: 1 行の書き込みに 50 ms かかっても、1 秒 100 個の PC 音声を 5 秒分すべて受け取る。 # [LOGIC]"""
+    import time
+
+    original = RunLog._write_event_line
+
+    def slow(self, record):
+        time.sleep(0.05)
+        original(self, record)
+
+    monkeypatch.setattr(RunLog, "_write_event_line", slow)
+    reader = asyncio.StreamReader()
+    out = asyncio.Queue()
+
+    async def feed():
+        # 別プロセスの systap と同じく、受け取りが止まっても送る速さは落とさない（予定時刻に追いつく）
+        start = time.monotonic()
+        for seq in range(500):
+            await asyncio.sleep(max(0.0, start + seq * 0.01 - time.monotonic()))
+            reader.feed_data(_packet(seq, 480))
+        reader.feed_data(b"END1")
+        reader.feed_eof()
+
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen"):
+        feeder = asyncio.create_task(feed())
+        try:
+            await asyncio.wait_for(SystemPCMCapture()._read(reader, out), timeout=6)
+        finally:
+            feeder.cancel()
+    assert out.qsize() == 500
+
+
+@pytest.mark.asyncio
+async def test_remote_audio_captured_is_one_line_per_second(tmp_path, monkeypatch):
+    """#101 AC-2: 3.5 秒分は 4 行以下で、chunks と frames の合計が受け取った数と終わりの要約に一致する。 # [LOGIC]"""
+    reader = asyncio.StreamReader()
+    for seq in range(350):
+        reader.feed_data(_packet(seq, 480))
+    reader.feed_data(b"END1")
+    reader.feed_eof()
+    out = asyncio.Queue()
+    _clock_by_received(monkeypatch, out, 0.01)
+    capture = SystemPCMCapture()
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
+        await capture._read(reader, out)
+        capture._finished()
+    captured, events = _captured_events(runlog)
+    assert 1 < len(captured) <= 4
+    assert sum(c["chunks"] for c in captured) == 350
+    assert sum(c["frames"] for c in captured) == events[-1]["payload"]["frames"] == 350 * 480
+    assert events[-1]["event"] == "audio_capture_finished"
+    first = captured[0]
+    assert first["start_frame"] == 0
+    assert first["captured_from"] == 100.0
+    assert first["sequence"] == first["chunks"] - 1
+    assert first["sample_rate"] == 48000
+    assert captured[1]["start_frame"] == first["frames"]
+
+
+@pytest.mark.asyncio
+async def test_microphone_audio_captured_is_one_line_per_second(tmp_path, monkeypatch):
+    """#101 AC-3: マイクを 3.5 秒分流して止めると 4 行以下で、停止時に書きかけの区間が書かれてから終わる。 # [LOGIC]"""
+    from types import SimpleNamespace
+
+    from doggies.commands.shepherd.pcm_capture import MicrophoneCapture
+
+    class _Stream:
+        def __init__(self, *, callback, **_):
+            self._callback = callback
+
+        def __enter__(self):
+            timing = SimpleNamespace(inputBufferAdcTime=0.0, currentTime=0.0)
+            for _ in range(35):
+                self._callback(struct.pack("<4800f", *([0.5] * 4800)), 4800, timing, None)
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(RawInputStream=_Stream))
+    out = asyncio.Queue()
+    _clock_by_received(monkeypatch, out, 0.1)
+    stop = asyncio.Event()
+    stop.set()
+    capture = MicrophoneCapture()
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
+        await capture.stream(out, stop)
+    captured, events = _captured_events(runlog)
+    assert out.qsize() == 35
+    assert 1 < len(captured) <= 4
+    assert sum(c["chunks"] for c in captured) == 35
+    assert sum(c["frames"] for c in captured) == events[-1]["payload"]["frames"] == 35 * 4800
+    assert events[-1]["event"] == "audio_capture_finished"
+    assert all(
+        set(c) == {"source", "start_frame", "frames", "chunks", "captured_from", "captured_at"} for c in captured
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["bad_packet", "eof", "cancel"])
+async def test_remote_partial_interval_is_written_when_capture_ends_with_error(tmp_path, ending):
+    """#101 AC-4: 収音がエラー・取り消しで終わっても、書きかけの区間を書いてから終わる。 # [LOGIC]"""
+    reader = asyncio.StreamReader()
+    for seq in range(30):
+        reader.feed_data(_packet(seq, 480))
+    if ending == "bad_packet":
+        reader.feed_data(_packet(99, 480))
+    elif ending == "eof":
+        reader.feed_eof()
+    out = asyncio.Queue()
+    capture = SystemPCMCapture()
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
+        task = asyncio.create_task(capture._read(reader, out))
+        if ending == "cancel":
+            while out.qsize() < 30:
+                await asyncio.sleep(0.001)
+            task.cancel()
+        expected = {"bad_packet": ValueError, "eof": asyncio.IncompleteReadError, "cancel": asyncio.CancelledError}
+        with pytest.raises(expected[ending]):
+            await task
+    captured, _ = _captured_events(runlog)
+    assert sum(c["chunks"] for c in captured) == out.qsize() == 30
+    assert sum(c["frames"] for c in captured) == capture.frames
+
+
+@pytest.mark.asyncio
+async def test_remote_audio_captured_counts_frames_after_resampling(tmp_path):
+    """#101: PC 音声の frames は 48kHz に直した後の数で、合計が収音の frames と一致する。 # [LOGIC]"""
+    reader = asyncio.StreamReader()
+    for seq in range(100):
+        reader.feed_data(_packet(seq, 101, 44100))
+    reader.feed_data(b"END1")
+    reader.feed_eof()
+    capture = SystemPCMCapture()
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
+        await capture._read(reader, asyncio.Queue())
+    captured, _ = _captured_events(runlog)
+    assert sum(c["frames"] for c in captured) == capture.frames == 10100 * 48000 // 44100
+    assert captured[-1]["sample_rate"] == 44100
