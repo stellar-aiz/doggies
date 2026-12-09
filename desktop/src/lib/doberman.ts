@@ -111,6 +111,16 @@ export type DobermanTrackProposal =
   | { id: string; kind: 'candidate'; title: string; request: string; count: number; first?: string; last?: string }
   | { id: string; kind: 'no_hits' | 'same_hits' | 'unavailable'; titles: string[] }
 
+/**
+ * `sniff --json` の `usecase_definitions`（Issue #93）。整備で使えないユースケースの定義の名前と理由の名前。
+ * 理由・keyword・location は CLI の `domain/doberman/usecase_index.py` が正本（画面が説明に直す）。旧 CLI は返さない。
+ */
+export type DobermanUsecaseDefinitions = {
+  outcome: 'loaded' | 'absent' | 'unreadable'
+  reason?: string
+  rejected: { name: string; reason: string; keyword: string | null; location: string | null }[]
+}
+
 export type DobermanSniffTrack = { candidates: number; reviews?: number; proposals?: DobermanTrackProposal[] } | { error: string }
 
 /** `sniff --json` の `key_context`（#3677。`context_files.key_context_size` が正本で、会話の前置と同じ数）。 */
@@ -140,6 +150,7 @@ export type DobermanMinutesStatus = {
    */
   track?: { count: number; proposals?: DobermanTrackProposal[] } | { error: string }
   indexes?: DobermanIndex[]
+  usecase_definitions?: DobermanUsecaseDefinitions
   /** 途中経過（#3434）: まだ数え終えていない対象。無い・空なら、数える対象はすべて確定している。 */
   pending?: DobermanSniffTarget[]
   /**
@@ -422,15 +433,17 @@ export function runDobermanSniff(options: {
       onProposalLedger?.(waiting === undefined ? undefined : { waiting, checkFailed: proposal_check_failed === true })
     }
     if (envelope.event === 'sniff_completed') {
-      const { unreviewed, sniff, indexes, key_context } = envelope.payload
+      const { unreviewed, sniff, indexes, key_context, usecase_definitions } = envelope.payload
       const track = normalizeSniffTrack(envelope.payload.track)
-      return { unreviewed, sniff, ...(key_context && { key_context }), ...(track && { track }), ...(indexes && { indexes }) }
+      return { unreviewed, sniff, ...(key_context && { key_context }), ...(track && { track }), ...(indexes && { indexes }),
+        ...(usecase_definitions && { usecase_definitions }) }
     }
     if (!onProgress) return undefined
     if (envelope.event === 'sniff_unreviewed') {
-      const { unreviewed, targets, indexes, key_context } = envelope.payload
+      const { unreviewed, targets, indexes, key_context, usecase_definitions } = envelope.payload
       const track = normalizeSniffTrack(envelope.payload.track)
-      partial = { unreviewed, sniff: {}, ...(key_context && { key_context }), ...(track && { track }), ...(indexes && { indexes }), pending: targets }
+      partial = { unreviewed, sniff: {}, ...(key_context && { key_context }), ...(track && { track }), ...(indexes && { indexes }),
+        ...(usecase_definitions && { usecase_definitions }), pending: targets }
       onProgress(partial)
     } else if (envelope.event === 'sniff_counted' && partial) {
       const { target, counts } = envelope.payload

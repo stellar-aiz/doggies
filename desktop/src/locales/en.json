@@ -1217,5 +1217,21 @@
   "{{path}} の{{field}}": "{{field}} in {{path}}",
   "議事録の先頭のタグ（--- で囲んだ部分）を消すと、次の整備で付け直します。": "Delete the tag at the top of the minutes (the part enclosed in ---) and the next tidy-up adds it again.",
   "作業フォルダの TAG.md を消すと、次の整備で付け直します。": "Delete the TAG.md in the work folder and the next tidy-up adds it again.",
-  "データのフォルダの TAG.md を消すと、次の整備で付け直します。": "Delete the TAG.md in the data folder and the next tidy-up adds it again."
+  "データのフォルダの TAG.md を消すと、次の整備で付け直します。": "Delete the TAG.md in the data folder and the next tidy-up adds it again.",
+  "古い形の定義です。今は find の条件ではなく、type と things（物の名前と当てる言葉）で書きます。消すか、Doberman の会話で作り直してください": "This definition uses the old form. Definitions now use type and things (each thing's name and matching words) instead of find conditions. Delete it or recreate it in a Doberman conversation",
+  "名前に使えるのは半角の英数字と _・- の 64 字までで、先頭は英数字です": "Names may use up to 64 ASCII letters, digits, _ and -, starting with a letter or digit",
+  "ALL は名前に使えません": "ALL cannot be used as a name",
+  "大文字と小文字だけが違う名前の定義がほかにあります": "Another definition has the same name except for letter case",
+  "定義は 20 個までです": "Up to 20 definitions are allowed",
+  "1 つの物の名前と当てる言葉に同じ言葉が 2 回あります": "The same word appears twice in one thing's name and matching words",
+  "同じ名前の物が 2 つあります": "Two things have the same name",
+  "案内の本文が長すぎます": "The guide text is too long",
+  "案内の本文に使えない制御文字があります": "The guide text contains control characters that are not allowed",
+  "物と案内が多すぎて、目次の先頭に収まりません": "Too many things and too much guide text to fit at the top of the index",
+  "書けないキーがあります。書けるのは description・type・things と、物の name・match だけです": "There is a key that is not allowed. Only description, type, things, and each thing's name and match are allowed",
+  "必要なキーがありません（description・type・things と、物の name）": "A required key is missing (description, type, things, and each thing's name)",
+  "ユースケースの定義のフォルダを読めませんでした（{{reason}}）。": "Could not read the usecase definitions folder ({{reason}}).",
+  "使えないユースケースの定義があります。整備はその目次を変えません。": "Some usecase definitions cannot be used. Maintenance leaves their indexes unchanged.",
+  "{{name}}: {{reason}}": "{{name}}: {{reason}}",
+  "定義を直すか消すか、Doberman の会話で作り直してください。": "Fix or delete the definition, or recreate it in a Doberman conversation."
 }

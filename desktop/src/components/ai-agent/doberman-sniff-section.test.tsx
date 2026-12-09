@@ -989,6 +989,41 @@ describe("目次を開く（#3608）", () => {
     expect(screen.getByRole("dialog", { name: ".doggies/index/sales_INDEX.md" })).toBeTruthy()
   })
 
+  it("Issue #93: 使えないユースケースの定義だけでも欄を出し、名前と理由と直し方を示す", async () => {
+    mock.status = { unreviewed: [], indexes: [], usecase_definitions: { outcome: "loaded", rejected: [
+      { name: "legacy", reason: "legacy_find", keyword: null, location: "find" },
+      { name: "extra", reason: "schema", keyword: "additionalProperties", location: "model" },
+      { name: "twins", reason: "duplicate_thing", keyword: null, location: "things.1.name" },
+    ] } }
+    mount()
+    const row = await screen.findByRole("listitem", { name: "探し方ごとの目次" })
+    const note = within(row).getByRole("alert")
+    expect(note.textContent).toContain("使えないユースケースの定義があります。整備はその目次を変えません。")
+    expect(note.textContent).toContain("legacy: 古い形の定義です。今は find の条件ではなく、type と things")
+    expect(note.textContent).toContain("extra: 書けないキーがあります。")
+    expect(note.textContent).toContain("twins: 同じ名前の物が 2 つあります 場所: things.1.name")
+    expect(note.textContent).toContain("定義を直すか消すか、Doberman の会話で作り直してください。")
+  })
+
+  it("Issue #93: 定義に問題が無ければ、使えない定義の案内は出さない", async () => {
+    mock.status = { unreviewed: [], indexes: [{ name: "cost", pages: [".doggies/index/cost_INDEX.md"] }],
+      usecase_definitions: { outcome: "loaded", rejected: [] } }
+    mount()
+    const row = await screen.findByRole("listitem", { name: "探し方ごとの目次" })
+    expect(within(row).queryByRole("alert")).toBeNull()
+  })
+
+  it("Issue #93 英語の表示: 使えない定義の理由を英語で出す", async () => {
+    applyLanguage("en")
+    mock.status = { unreviewed: [], usecase_definitions: { outcome: "loaded", rejected: [
+      { name: "legacy", reason: "legacy_find", keyword: null, location: "find" },
+    ] } }
+    mount()
+    const note = await screen.findByRole("alert")
+    expect(note.textContent).toContain("Some usecase definitions cannot be used.")
+    expect(note.textContent).toContain("legacy: This definition uses the old form.")
+  })
+
   it("AC-5: 探し方ごとの目次が無い・読めなかったときは、欄ごと出さない", async () => {
     mock.status = { unreviewed: [], indexes: [] }
     mount()

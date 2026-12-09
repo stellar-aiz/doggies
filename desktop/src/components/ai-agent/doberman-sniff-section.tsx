@@ -6,7 +6,7 @@ import {
   DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, type DobermanPatrolLimit,
   type DobermanDataSniffCounts, type DobermanDataPatrolResult, type DobermanMinutesSniffCounts, type DobermanMinutesPatrolResult,
   type DobermanMinutesStatus, type DobermanSniffBuryPlan, type DobermanSniffMaintenance, type DobermanBrokenLink,
-  type DobermanDuplicateId, type DobermanMismatchedTag,
+  type DobermanDuplicateId, type DobermanMismatchedTag, type DobermanUsecaseDefinitions,
   type DobermanSniffMoveReport, type DobermanSniffTarget, type DobermanWorkSniffCounts, type DobermanWorkPatrolResult,
 } from "@/lib/doberman"
 import { Button } from "@/components/ui/button"
@@ -189,6 +189,45 @@ function mismatchReasonText(reason: string): string {
     case "not_datetime": return uiT("日時の形が違う値があります")
     default: return uiT("タグの形が今の決まりに合いません")
   }
+}
+
+/**
+ * ユースケースの定義を使えない理由（Issue #93。CLI の `domain/doberman/usecase_index.py` の `_DESCRIPTIONS`・`_KEYWORDS`
+ * が正本）。読み方の共通の理由（大きさ・YAML など）は `documentReasonText` を使う。
+ */
+function usecaseReasonText(reason: string, keyword: string | null): string {
+  switch (reason) {
+    case "legacy_find": return uiT("古い形の定義です。今は find の条件ではなく、type と things（物の名前と当てる言葉）で書きます。消すか、Doberman の会話で作り直してください")
+    case "invalid_name": return uiT("名前に使えるのは半角の英数字と _・- の 64 字までで、先頭は英数字です")
+    case "reserved_name": return uiT("ALL は名前に使えません")
+    case "duplicate_name": return uiT("大文字と小文字だけが違う名前の定義がほかにあります")
+    case "too_many": return uiT("定義は 20 個までです")
+    case "duplicate_term": return uiT("1 つの物の名前と当てる言葉に同じ言葉が 2 回あります")
+    case "duplicate_thing": return uiT("同じ名前の物が 2 つあります")
+    case "guide_too_large": return uiT("案内の本文が長すぎます")
+    case "guide_control": return uiT("案内の本文に使えない制御文字があります")
+    case "head_too_large": return uiT("物と案内が多すぎて、目次の先頭に収まりません")
+  }
+  if (reason === "schema" && keyword === "additionalProperties") return uiT("書けないキーがあります。書けるのは description・type・things と、物の name・match だけです")
+  if (reason === "schema" && keyword === "required") return uiT("必要なキーがありません（description・type・things と、物の name）")
+  return documentReasonText(reason, keyword)
+}
+
+/** 使えないユースケースの定義（Issue #93）。整備はその目次を変えないので、直し方を添える。 */
+function UsecaseDefinitionsNote({ definitions }: { definitions: DobermanUsecaseDefinitions }) {
+  if (definitions.outcome === "unreadable") {
+    return <StatusNote tone="error" role="alert">{uiT("ユースケースの定義のフォルダを読めませんでした（{{reason}}）。", { reason: definitions.reason ?? "" })}</StatusNote>
+  }
+  return (
+    <StatusNote tone="error" role="alert">
+      <span className="block">{uiT("使えないユースケースの定義があります。整備はその目次を変えません。")}</span>
+      {definitions.rejected.map(item => <span key={item.name} className="block">
+        {uiT("{{name}}: {{reason}}", { name: item.name, reason: usecaseReasonText(item.reason, item.keyword) })}
+        {item.location && ` ${uiT("場所: {{location}}", { location: item.location })}`}
+      </span>)}
+      <span className="block">{uiT("定義を直すか消すか、Doberman の会話で作り直してください。")}</span>
+    </StatusNote>
+  )
 }
 
 /** 指す先の無い参照の Property（ID を値に持つもの、`core/object_types.yaml`）。対応の無い名前は汎用の文にする。 */
@@ -699,10 +738,12 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
     return { ...row, limit, view: viewOf(row.target, counts, limit), pages, error, checking: unsettled && counting, job: jobs[row.target] }
   }).filter(row => row.view?.needsWork || row.view?.attention || row.view?.rejected || row.error || row.job || row.pages.length > 0 || counting)
   const usecases = indexes.filter(index => "name" in index)
+  const definitions = status?.usecase_definitions
+  const badDefinitions = definitions && (definitions.rejected.length > 0 || definitions.outcome === "unreadable") ? definitions : undefined
   const routinePages = indexes.find(index => "target" in index && index.target === "routine")?.pages ?? []
   // 整理ルールの無い対象（#9）。数えている途中は確定していないので出さない。
   const withoutMaintenance = counting ? [] : rowsWithoutMaintenance(counts)
-  if (rows.length === 0 && usecases.length === 0 && routinePages.length === 0 && !failed && !autoPatrol && !proposal && !tidy && withoutMaintenance.length === 0 && !maintenanceTargets) return null
+  if (rows.length === 0 && usecases.length === 0 && !badDefinitions && routinePages.length === 0 && !failed && !autoPatrol && !proposal && !tidy && withoutMaintenance.length === 0 && !maintenanceTargets) return null
   return (
     <section aria-label={uiT("整備")}>
       <h3 className="px-2 pb-2 text-sm font-medium">{uiT("整備")}</h3>
@@ -749,8 +790,9 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
           <p className="text-sm font-medium">{uiT("ルーチン")}</p>
           <IndexPages projectDir={projectDir} label={uiT("目次を開く")} pages={routinePages} />
         </li>}
-        {usecases.length > 0 && <li className="space-y-1 rounded-xl border px-3 py-2.5" aria-label={uiT("探し方ごとの目次")}>
+        {(usecases.length > 0 || badDefinitions) && <li className="space-y-1 rounded-xl border px-3 py-2.5" aria-label={uiT("探し方ごとの目次")}>
           <p className="text-sm font-medium">{uiT("探し方ごとの目次")}</p>
+          {badDefinitions && <UsecaseDefinitionsNote definitions={badDefinitions} />}
           {usecases.map(usecase => <IndexPages key={usecase.name} projectDir={projectDir} label={usecase.name} pages={usecase.pages} />)}
         </li>}
       </ul>

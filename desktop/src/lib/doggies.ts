@@ -300,6 +300,7 @@ export type DoggiesEnvelope =
         track?: import('./doberman').DobermanSniffTrack
         indexes?: import('./doberman').DobermanMinutesStatus['indexes']
         key_context?: import('./doberman').DobermanKeyContextSize
+        usecase_definitions?: import('./doberman').DobermanUsecaseDefinitions
       }
     }
   | {

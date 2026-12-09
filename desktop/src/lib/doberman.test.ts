@@ -279,6 +279,9 @@ describe("sniff --json の実際の出力を型どおりに読む（Issue #94 AC
         for (const key of keysOf(counts!)) expect(SNIFF_COUNT_KEYS, key).toHaveProperty(key)
       }
     }
+    // 使えないユースケースの定義（Issue #93）は途中経過にも完了にも同じ値で載る
+    expect(progress[0].usecase_definitions).toEqual(status.usecase_definitions)
+    expect(status.usecase_definitions?.rejected).toEqual([{ name: "legacy", reason: "legacy_find", keyword: null, location: "find" }])
     const work = status.sniff!.work as DobermanWorkSniffCounts
     expect(work.mismatched).toBe(1)
     const mismatched: DobermanMismatchedTag = work.mismatched_items![0]
