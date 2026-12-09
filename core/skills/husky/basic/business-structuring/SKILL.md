@@ -16,13 +16,9 @@ description: 業務構造を整理する。ユーザーが指定した資料（�
 
 ```
 3_Work/{YYYYMMDD}_{HHMM}_業務構造/
-  TAG.md                      work start が書く
-  v1/outputs/業務構造.xlsx     初版
-  v2/outputs/業務構造.xlsx     同じ日の追加ヒアリングの反映（v1 の納品物一式を複製して直す）
+  v1/outputs/業務構造.xlsx   初版
+  v2/outputs/業務構造.xlsx   同じ日の追加ヒアリングの反映（v1 を複製して直す）
 ```
-
-- 作業フォルダ・版・`TAG.md` は Husky の規則（「作業の置き場と版」）の `work start` が決めて作る。
-  このスキルは自分で作業フォルダを作らず、版も決めない
 
 - ブックは `"${DOGGIES_BIN:-doggies}" tool exec --python <スクリプト>` で openpyxl を使って書く。
   スクリプトは成果物のフォルダに置かず、使い終えたら残さない
@@ -48,13 +44,8 @@ cwd 自体がプロジェクトルート（`03_Project/<プロジェクト名>` 
 ## Step 1: 版フォルダを用意する
 
 Husky の規則（「作業の置き場と版」）どおり `"${DOGGIES_BIN:-doggies}" work start name --summary "<概要>" -- "業務構造"`
-を呼び、返った `outputs`（`{folder}/{version}/outputs`）を成果物の置き場にする（`*_業務構造/` が 2 つ以上あるときの選び方も同じ規則）。
-
-- 返った `outputs/` に `業務構造.xlsx` が無く、前の版がある（同じフォルダの前の版、または日をまたいだ続きの `previous`）
-  → `業務構造.xlsx` を持つ**数値として最大**の版から、納品物一式を中身を変えずに `outputs/` へ複製する。
-  前の版・前のフォルダには書き込まない
-  - 前の版が旧来の置き場（`v{n}/業務構造.xlsx`。`outputs/` が無い）なら、そこを複製元にしてよい。複製先は返った `outputs/`
-- 前の版が無ければ、ブックは Step 4 で新しく作る
+を呼び、返った `outputs` に置く。前の納品物の揃え方も同じ規則に従う。前の版が旧来の置き場（`v{n}/業務構造.xlsx`、
+`outputs/` なし）でも、そこから揃えてよい。前の版が無ければ、ブックは Step 4 で新しく作る。
 
 ## Step 2: 階層を決める（新規作成のときだけ）
 
@@ -89,9 +80,8 @@ Husky の規則（「作業の置き場と版」）どおり `"${DOGGIES_BIN:-do
 - `hierarchy.md` の分量。外れた場合は、図を継ぎ足さず**階層に戻って切り直す**
 - 書式が `consulting-excel-rules` に沿う
 
-ブックを直した版に、前の版から複製した `業務フロー.html` があれば、同じ `outputs/` で図を描き直す
-（`bpmn-flow-chart` の `scripts/build.py --dir {folder}/{version}/outputs`）。止まったときは、複製した古い図を消し
-（直したブックと食い違う図を残さない）、止まった理由を Step 6 で報告する。
+前の版から揃えた `業務フロー.html` があれば、同じ `outputs/` で描き直す（`bpmn-flow-chart` の `scripts/build.py --dir <outputs>`）。
+描けなければ古い図を消し（直したブックと食い違う図を残さない）、理由を Step 6 で報告する。
 
 ## Step 6: 報告する
 

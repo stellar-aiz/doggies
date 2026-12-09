@@ -94,7 +94,7 @@ def test_versions_come_from_work_start():
     """#76 AC-4・AC-6・AC-11: 作業フォルダと版は work start が決め、旧来の置き場は複製元にだけ使い、図は描き直す。"""
     skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     assert 'work start name --summary "<概要>" -- "業務構造"' in skill
-    assert "旧来の置き場（`v{n}/業務構造.xlsx`。`outputs/` が無い）なら、そこを複製元にしてよい" in skill
-    assert "前の版・前のフォルダには書き込まない" in skill
-    assert "複製した古い図を消し" in skill
-    assert "scripts/build.py --dir {folder}/{version}/outputs" in skill
+    assert "旧来の置き場（`v{n}/業務構造.xlsx`、\n`outputs/` なし）でも、そこから揃えてよい" in skill
+    assert "前の納品物の揃え方も同じ規則に従う" in skill
+    assert "描けなければ古い図を消し" in skill
+    assert "scripts/build.py --dir <outputs>" in skill

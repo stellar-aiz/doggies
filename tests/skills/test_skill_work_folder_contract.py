@@ -67,7 +67,7 @@ def test_template_copy_goes_under_a_version_work_start_made():
     skill = (base / "SKILL.md").read_text(encoding="utf-8")
     guide = (base / "deck_log.py").read_text(encoding="utf-8")
     assert 'work start name --summary "<概要>" -- "テンプレート"' in skill
-    assert "`{folder}/{version}/` の下（`outputs/` の外）の `consulting-slides/`" in skill
+    assert "返った版の下（`outputs/` の外）の `consulting-slides/`" in skill
     assert "work start name -- テンプレート" in guide
     for text in (skill, guide):
         assert "_テンプレート/consulting-slides" not in text

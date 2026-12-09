@@ -525,16 +525,15 @@ def test_continuation_follows_husky_rule():
     skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     assert "「作業の置き場と版」" in skill
     assert "どれを描くかをユーザーに確認する" not in skill
-    assert "前の版・前のフォルダには書き込まない" in skill
+    assert "前の納品物を揃えてから描く" in skill
 
 
 def test_draws_into_the_outputs_of_the_version_work_start_returned():
-    """#76 AC-5: 描く版は work start が決め、build.py にはその版の outputs/ を渡す。旧来の置き場は複製元にだけ使う。"""
+    """#76 AC-5: 描く版は work start が決め、build.py にはその版の outputs/ を渡す。旧来の置き場は揃える元だけ。"""
     skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     assert 'work start name --summary "<概要>" -- "業務構造"' in skill
     assert '--dir "{folder}/{version}/outputs"' in skill
-    assert "納品済みの版には描かず" in skill
-    assert "旧来の置き場（`v{n}/業務構造.xlsx`。`outputs/` が無い）の版も複製元にしてよい" in skill
+    assert "旧来の置き場（`v{n}/業務構造.xlsx`、`outputs/` なし）でも、そこから揃えてよい" in skill
 
 
 def test_redraw_in_outputs_replaces_the_copied_figure(tmp_path):
