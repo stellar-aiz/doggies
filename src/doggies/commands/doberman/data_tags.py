@@ -389,7 +389,7 @@ class _Lines:
     def place(self, file: File, tag: Tag | None, known: dict[str, dict], examiner: Examiner) -> None:
         """1 件の行を決める（引き継ぐ・この実行で知った値を使う・LLM に聞く）。"""
         digest = file.digest or ""
-        # 名前を詰めた行は名前だけを直す（#3534）。読めたタグの印のある行は必ず根拠を持つ（data_tag.read_tag、#78）
+        # 名前を詰めた行は名前だけを直す（#3534）。読めたタグの印のある行は必ず根拠を持つ（data_tag.read_tag）
         if (line := tag.row(file.name, digest) if tag is not None else None) is not None:
             self.keep(file, line)
         elif (values := known.get(digest)) is None:

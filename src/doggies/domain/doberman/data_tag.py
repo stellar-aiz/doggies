@@ -121,8 +121,6 @@ MAX_TOPIC_CHARS = 40
 MAX_TOPICS = 200  # LLM に渡す既存の話題の数
 MAX_INPUT_BYTES = 32_000
 MARK_CHARS = 16
-#: 印のある 1 件 1 行の列の数（名前・種類・概要・根拠・印）。
-ROW_COLUMNS = 5
 #: まとめの行に載せる名前の例の数、フォルダの呼び出しに渡す名前の数。
 EXAMPLES = 3
 MAX_FOLDER_NAMES = 100
@@ -295,31 +293,39 @@ def read_tag(data: bytes) -> Tag:
     ``format`` が ``FORMAT`` でないもの（根拠の列が無い format 1 を含む）は ``unknown_format``、印のある行に根拠の
     列が無いものは ``invalid_field``（どちらも退避して作り直す、#78）。
     """
+
+    def unreadable(problem: str) -> Tag:
+        return Tag(problem, {}, {}, data)
+
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        return Tag("not_utf8", {}, {}, data)
+        return unreadable("not_utf8")
     values, body, problem = _frontmatter(text)
     if problem:
-        return Tag(problem, {}, {}, data)
+        return unreadable(problem)
     if not isinstance(values, dict):
-        return Tag("not_mapping", {}, {}, data)
+        return unreadable("not_mapping")
     if values.get("format") != FORMAT:
-        return Tag("unknown_format", {}, {}, data)
-    if any(values.get(key) is not None and not isinstance(values[key], str) for key in EDITABLE):
-        return Tag("invalid_field", {}, {}, data)
-    digests = values.get("tag_digests", {})
-    if not isinstance(digests, dict) or not all(isinstance(item, str) for item in digests.values()):
-        return Tag("invalid_field", {}, {}, data)
-    listed = values.get("listing") in LISTINGS and isinstance(values.get("contents"), str)
-    if not listed or not _counts(values.get("basis")):
-        return Tag("invalid_field", {}, {}, data)
-    if values.get("groups") is not None and not isinstance(values["groups"], str):
-        return Tag("invalid_field", {}, {}, data)
+        return unreadable("unknown_format")
+    if not _valid_fields(values):
+        return unreadable("invalid_field")
     rows, bundles, names = _body_rows(body, values["listing"] == "grouped")
     if any(row_basis(line) is None for line in rows.values()):
-        return Tag("invalid_field", {}, {}, data)
+        return unreadable("invalid_field")
     return Tag(None, values, rows, data, bundles, names)
+
+
+def _valid_fields(values: dict) -> bool:
+    """frontmatter の項目の型が合うか（直してよい項目・``tag_digests``・``listing``・``basis``・``groups``）。"""
+    if any(values.get(key) is not None and not isinstance(values[key], str) for key in EDITABLE):
+        return False
+    digests = values.get("tag_digests", {})
+    if not isinstance(digests, dict) or not all(isinstance(item, str) for item in digests.values()):
+        return False
+    listed = values.get("listing") in LISTINGS and isinstance(values.get("contents"), str)
+    groups = values.get("groups")
+    return listed and _counts(values.get("basis")) and (groups is None or isinstance(groups, str))
 
 
 def _body_rows(body: str, grouped: bool) -> tuple[dict[tuple[str, str], str], dict[str, str], tuple[str, ...]]:
@@ -387,7 +393,7 @@ def row_basis(line: str) -> str | None:
 
     列の数も見る。4 列の行の概要が根拠の言葉と同じでも、根拠の列とは読まない（#78）。
     """
-    if len(line.split(" | ")) < ROW_COLUMNS or (match := _ROW_BASIS.fullmatch(line)) is None:
+    if line.count(" | ") < 4 or (match := _ROW_BASIS.fullmatch(line)) is None:
         return None
     return next(name for name, label in BASIS.items() if label == match[1])
 
