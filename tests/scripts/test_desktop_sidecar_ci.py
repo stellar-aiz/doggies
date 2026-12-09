@@ -76,3 +76,15 @@ def test_mode_and_cache_observability_and_documented_commands():
         "gh workflow run desktop-sidecar-ci.yml --ref main -f build_desktop=true",
     ):
         assert command in text
+
+
+def test_manual_run_uploads_windows_installers():
+    """実機での確認用に、手動実行のときだけ Windows の exe を成果物に残す（#59）。"""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
+    upload = next(s for s in steps if s.get("with", {}).get("name") == "doggies-desktop-setup-windows")
+    assert upload["if"] == (
+        "${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.build_desktop"
+        " && matrix.os == 'windows-latest' }}"
+    )
+    assert upload["with"]["path"] == "desktop/src-tauri/target/release/bundle/nsis/*.exe"
+    assert upload["with"]["if-no-files-found"] == "error"

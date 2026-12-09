@@ -110,3 +110,16 @@ def test_ac8_a_work_far_down_one_large_index_is_found_and_old_pages_are_not_read
     (index / "ALL_INDEX.md").write_text("", encoding="utf-8")
     (index / "ALL_INDEX_2.md").write_text(_row(late, topics=["後ろにある目印"]) + "\n", encoding="utf-8")
     assert DobermanTools(tmp_path).call("work_find", {"kind": "text", "query": "後ろにある目印"})["candidates"] == []
+
+
+def test_81_find_returns_the_seed_like_work_start(tmp_path, monkeypatch):
+    """#81: 読むだけのときも work start と同じ土台の版を指す。"""
+    monkeypatch.chdir(tmp_path)
+    _work(tmp_path, "20261001_1200_分析")
+    for number, files in ((1, True), (2, True), (3, False)):
+        outputs = tmp_path / "3_Work/20261001_1200_分析" / f"v{number}" / "outputs"
+        outputs.mkdir(parents=True)
+        if files:
+            (outputs / "成果物.md").write_text("納品", encoding="utf-8")
+    assert _find("name", "分析")["seed"] == "3_Work/20261001_1200_分析/v2"
+    assert "seed" not in _find("text", "分析")

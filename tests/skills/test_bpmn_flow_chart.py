@@ -533,7 +533,7 @@ def test_draws_into_the_outputs_of_the_version_work_start_returned():
     skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     assert 'work start name --summary "<概要>" -- "業務構造"' in skill
     assert '--dir "{folder}/{version}/outputs"' in skill
-    assert "旧来の置き場（`v{n}/業務構造.xlsx`、`outputs/` なし）でも、そこから揃えてよい" in skill
+    assert "直下に `業務構造.xlsx` がある（旧来の置き場）なら、そこから揃えてよい" in skill
 
 
 def test_redraw_in_outputs_replaces_the_copied_figure(tmp_path):

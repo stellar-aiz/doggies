@@ -6,7 +6,7 @@ import re
 from pathlib import Path, PurePosixPath
 
 from doggies.commands.doberman import records
-from doggies.commands.work.folders import is_work_folder, read_tag
+from doggies.commands.work.folders import is_work_folder, read_tag, seed
 from doggies.commands.session_lock import SessionLockError, pinned_directory
 from doggies.commands.work.tag import read, routine_id
 from doggies.domain.common.index import INDEX_NAME, index_path, index_rows
@@ -164,3 +164,20 @@ def previous_work(kind: str, candidates: list[dict[str, str | None]]) -> tuple[s
         chain.add(current)
         current = continues[current] or ""
     return (newest, False) if chain == set(names) else (None, True)
+
+
+def seed_of(project: Path, folder: str | None, candidates: list[dict[str, str | None]]) -> str | None:
+    """続きの土台の版（#81）。``folder`` から ``continues`` の道を候補の中で辿り、最初に見つかる納品済みの版。
+
+    日をまたいだ続きを同じ日にもう一度始めても（今日のフォルダは未納品）、土台は前のフォルダの版のまま。
+    ``work find`` と ``work start`` が同じこの選び方を使う。
+    """
+    by_name = {PurePosixPath(c["path"] or "").name: c for c in candidates}
+    seen: set[str] = set()
+    while folder is not None and folder not in seen:
+        if (found := seed(project, folder)) is not None:
+            return found
+        seen.add(folder)
+        continues = next((c["continues"] for c in candidates if c["path"] == folder), None)
+        folder = by_name[continues]["path"] if continues in by_name else None
+    return None

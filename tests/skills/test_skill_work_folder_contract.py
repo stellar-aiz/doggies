@@ -71,3 +71,17 @@ def test_template_copy_goes_under_a_version_work_start_made():
     assert "work start name -- テンプレート" in guide
     for text in (skill, guide):
         assert "_テンプレート/consulting-slides" not in text
+
+
+@pytest.mark.parametrize("skill", ["desk-research", "business-structuring", "bpmn-flow-chart"])
+def test_continuations_copy_from_the_seed_work_start_returned(skill):
+    """#81 AC-7: 続きの土台は work start の ``seed`` で、スキルは「〜を持つ最大の版」を自分で探さない。"""
+    text = (SKILLS / "basic" / skill / "SKILL.md").read_text(encoding="utf-8")
+    assert "`seed`" in text
+    assert not re.search(r"を持つ[^。]{0,20}最大の版|のある最大の版", text)
+
+
+def test_husky_rule_copies_from_the_seed():
+    """#81: Husky の規則「作業の置き場と版」も、前の納品物を ``seed`` から揃える。"""
+    text = (REPO_ROOT / "core" / "dogs" / "husky" / "chat.md").read_text(encoding="utf-8")
+    assert "返った `seed`（前の納品済みの版）から揃える" in text
