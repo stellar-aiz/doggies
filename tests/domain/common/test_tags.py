@@ -1,4 +1,4 @@
-"""タグ（Object の値の正本）の読み書き（Issue #89 AC-9・AC-10）。"""
+"""タグ（Object の値の正本）の読み書き（Issue #89 AC-9・AC-10・AC-18）。"""
 
 import pytest
 import yaml
@@ -6,6 +6,7 @@ import yaml
 from doggies.domain.common.object_types import ObjectType, Rejection, bundled_object_types
 from doggies.domain.common.tags import (
     read_tag,
+    replace_id,
     tag_line,
     write_tag,
 )
@@ -144,6 +145,48 @@ def test_written_tag_reads_back_the_same_values():
 )
 def test_write_refusals(data, values, reason):
     result = write_tag(data, T, "work", values)
+    assert isinstance(result, Rejection)
+    assert result.reason == reason
+
+
+# --- ID を置き換える ------------------------------------------------------------
+
+
+def test_replace_id_changes_only_the_id():
+    new = new_id("work")
+    data = f"\ufeff---\r\ntopics: [価格改定]\r\nid: {WORK_ID}\r\nreport_to: 部長\r\n---\r\n本文\r\n".encode()
+    replaced = replace_id(data, T, "work", new)
+    assert replaced == (
+        f'\ufeff---\r\nid: "{new}"\r\nreport_to: "部長"\r\ntopics: ["価格改定"]\r\n---\r\n本文\r\n'.encode()
+    )
+    assert isinstance(replaced, bytes)
+    assert replace_id(replaced, T, "work", new) == replaced  # もう同じ ID なら何も変えない
+
+
+@pytest.mark.parametrize(
+    "head",
+    ["id: not an id\ntopics: [a]\n", f"id: {new_id('data')}\ntopics: [a]\n", "topics: [a]\n", "id:\ntopics: [a]\n"],
+    ids=["broken", "other-type", "no-key", "empty"],
+)
+def test_replace_id_restores_an_id_that_was_broken_or_removed(head):
+    replaced = replace_id(f"---\n{head}---\nbody".encode(), T, "work", WORK_ID)
+    assert replaced == f'---\nid: "{WORK_ID}"\ntopics: ["a"]\n---\nbody'.encode()
+
+
+@pytest.mark.parametrize(
+    ("data", "object_id", "reason"),
+    [
+        (b"# title\n", WORK_ID, "no_tag"),  # 先頭の塊が無い
+        (b"---\nsummary: x\n---\n", WORK_ID, "unknown_key"),  # ID のほかが合わないタグは書かない
+        (f"---\nid: {WORK_ID}\ntopics: a\n---\n".encode(), new_id("work"), "not_list"),
+        (b"---\nid: &a x\n---\n", WORK_ID, "yaml_alias"),
+        (f"---\nid: {WORK_ID}\n---\n".encode(), "nope", "bad_id"),
+        (f"---\nid: {WORK_ID}\n---\n".encode(), new_id("data"), "id_type_mismatch"),
+    ],
+    ids=["no-head", "old-tag", "bad-value", "alias", "not-an-id", "other-type"],
+)
+def test_replace_id_refusals(data, object_id, reason):
+    result = replace_id(data, T, "work", object_id)
     assert isinstance(result, Rejection)
     assert result.reason == reason
 

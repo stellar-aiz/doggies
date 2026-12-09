@@ -1,8 +1,8 @@
 """タグ（Object の値の正本）の書き方と読み方（Issue #89）。
 
 タグは Object 1 件の ID と値を、その Object と一緒に置いたもの。議事録はファイルの先頭の塊（frontmatter）、
-作業・データ・ルーチンは ``TAG.md`` の先頭の塊。フォルダを動かしても ID と値が一緒に動く。案件の一覧
-（``.doggies/ontology.yaml``）はタグを集めて作り直すもので、その読み書きは ``domain/common/ontology.py``。
+作業・データ・ルーチンは ``TAG.md`` の先頭の塊。フォルダを動かしても ID と値が一緒に動く。目次（型ごとの
+``ALL_INDEX.md``）はタグを集めて作り直す写しで、その 1 行の形は ``domain/common/index.py``。
 
 どの犬が書いても同じバイト列になる書き方と、その読み方だけを持つ。タグの置き場・最新の印・LLM に渡す抜粋・管理用の
 値・誰が値を書くかは、型ごと・犬ごとのコードに残す。依存は ``domain/common/object_types.py``（型の定義）だけ。
@@ -167,7 +167,42 @@ def write_tag(
         return problems[0]
     if not filled:
         return data if data is not None else b""
-    original = data or b""
-    lines = "".join(tag_line(key, value, tag.newline) for key, value in merged.items())
+    return _with_head(data or b"", tag, merged)
+
+
+def _with_head(data: bytes, tag: TagFile, values: Mapping[str, object]) -> bytes:
+    """先頭の塊を ``values``（型の定義の順に並べ済み、値のあるキーだけ）で書き直す。本文・改行・BOM は変えない。"""
+    lines = "".join(tag_line(key, value, tag.newline) for key, value in values.items())
     head = f"---{tag.newline}{lines}---{tag.newline}".encode()
-    return (BOM if tag.bom else b"") + head + original[tag.head_end :]
+    return (BOM if tag.bom else b"") + head + data[tag.head_end :]
+
+
+def replace_id(data: bytes, types: ObjectTypes, type_name: str, object_id: str) -> bytes | Rejection:
+    """タグの ID を ``object_id`` に置き換えたバイト列。置き換えられなければ理由（値は含めない）。
+
+    ``write_tag`` は値のあるキーを変えないので、ID を変える道はここだけ。使うのは、同じ ID が 2 か所にできたときの
+    付け直しと、機械のほかが書き換えた ID を元に戻すとき。ほかの値・本文・改行・BOM は変えず、先頭の塊は
+    ``write_tag`` と同じく型の定義の順に書き直す。ID がもう ``object_id`` なら ``data`` をそのまま返す。
+
+    いまの ID の形が違う・ほかの型の ID・無い、は置き換えの対象なので拒まない。先頭の塊が無い（``no_tag``）・
+    ID のほかが型の定義に合わないタグ・``object_id`` がこの型の ID でない（``bad_id``・``id_type_mismatch``）は
+    書かない。
+    """
+    tag = read_tag(data, types, type_name)
+    if tag.state in ("missing", "no_head"):
+        return Rejection("no_tag")
+    others = [item for item in tag.problems if item.location != ID_KEY]
+    if others:
+        return others[0]
+    object_type = types.get(type_name)
+    assert object_type is not None  # 知らない型は read_tag が場所の無い理由で rejected にし、上で返る
+    if tag.values.get(ID_KEY) == object_id:
+        return data
+    merged = {
+        key: value
+        for key in object_type.keys
+        if not is_empty(value := object_id if key == ID_KEY else tag.values.get(key))
+    }
+    if problems := check_object(types, type_name, merged):
+        return problems[0]
+    return _with_head(data, tag, merged)

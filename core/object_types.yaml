@@ -1,6 +1,6 @@
 # 同梱の型の定義（Issue #89）。読み方と検査は src/doggies/domain/common/object_types.py。
-# タグ（Object の値の正本）の読み書きは domain/common/tags.py、案件の Ontology（.doggies/ontology.yaml）の読み書きは
-# domain/common/ontology.py が持ち、どちらもこの定義を使う。
+# タグ（Object の値の正本）の読み書きは domain/common/tags.py、目次（型ごとの ALL_INDEX.md）の 1 行の形は
+# domain/common/index.py が持ち、どちらもこの定義を使う。
 #
 # 案件にある Object（議事録・作業・データ・ルーチンの 1 件ずつ）の型ごとに、表示名と Property を書く。
 # Object の値の正本はタグ（議事録はファイルの先頭、作業・データ・ルーチンは TAG.md）で、ここは型だけを持つ。

@@ -228,14 +228,14 @@ def test_id_property_may_point_to_a_type_written_later():
     assert problems == (Rejection("target_type_mismatch", location="about"),)
 
 
-def test_tags_and_ontology_depend_only_on_object_types():
+def test_tags_and_index_depend_only_on_object_types():
     import ast
     from pathlib import Path
 
-    import doggies.domain.common.ontology as ontology
+    import doggies.domain.common.index as index
     import doggies.domain.common.tags as tags
 
-    for module, other in ((ontology, "doggies.domain.common.tags"), (tags, "doggies.domain.common.ontology")):
+    for module, other in ((index, "doggies.domain.common.tags"), (tags, "doggies.domain.common.index")):
         tree = ast.parse(Path(str(module.__file__)).read_text(encoding="utf-8"))
         imported = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
         assert other not in imported

@@ -4,11 +4,11 @@
 
 - **Object** — 案件にある物 1 件（議事録 1 つ、作業 1 つ、データ 1 つ、ルーチン 1 つ）。すべて ID を持つ
 - **タグ** — Object 1 件の値の正本。読み書きは ``domain/common/tags.py``
-- **Ontology** — 案件にある Object の集まり。案件の一覧（``.doggies/ontology.yaml``）はタグを集めて作り直すもの。
-  読み書きは ``domain/common/ontology.py``
-- **型の定義** — Object の型ごとの表示名と Property（名前・表示名・値の形・上限）。設定であり、Ontology ではない。
-  同梱は ``core/object_types.yaml``（``bundled_object_types``）。ここはこの読み方と、値の組の検査と、タグと Ontology
-  が共有する小さな読み書きの規則（YAML の読み方・1 行の JSON）だけを持つ。``tags.py`` と ``ontology.py`` はここだけに
+- **目次** — 案件にある Object の一覧。型ごとの ``ALL_INDEX.md`` で、タグを集めて作り直す写し。置き場と 1 行の形は
+  ``domain/common/index.py``
+- **型の定義** — Object の型ごとの表示名と Property（名前・表示名・値の形・上限）。設定であり、Object の一覧ではない。
+  同梱は ``core/object_types.yaml``（``bundled_object_types``）。ここはこの読み方と、値の組の検査と、タグと目次が
+  共有する小さな読み書きの規則（YAML の読み方・1 行の JSON）だけを持つ。``tags.py`` と ``index.py`` はここだけに
   依存し、互いに import しない
 
 用語は ER モデルの一般的な意味で使う。型はエンティティ型、Property は属性、ID は主キー。値の形 ``id`` の Property
@@ -52,7 +52,7 @@ from doggies.utils.object_id import PREFIX_PATTERN, prefix_of
 VALUE_TYPES: tuple[str, ...] = ("name", "names", "datetime", "id")
 #: タグの中で Object の ID を書くキー。型の定義には書かない。
 ID_KEY = "id"
-#: 案件の一覧で Object の今の場所を書くキー。Property の名前に使わせない。
+#: 目次の行で Object の今の場所を書くキー。Property の名前に使わせない。
 PATH_KEY = "path"
 MAX_FILE_BYTES = 32 * 1024
 MAX_TYPES = 20
@@ -60,7 +60,7 @@ MAX_PROPERTIES = 20
 #: YAML の読み手によっては真偽値・null に化ける語。Property の名前に使わせない。
 YAML_WORDS = frozenset(("true", "false", "null", "yes", "no", "on", "off", "y", "n"))
 
-#: UTF-8 の BOM。型の定義・タグ・案件の Ontology のファイルで同じように扱う。
+#: UTF-8 の BOM。型の定義とタグのファイルで同じように扱う。
 BOM = b"\xef\xbb\xbf"
 _NAME = r"^[a-z][a-z0-9_]{0,39}$"
 _TYPE_NAME = f"^{PREFIX_PATTERN}$"
@@ -173,7 +173,7 @@ def breaks_line(text: str) -> bool:
 
 
 def json_value(value: object) -> str:
-    """値の 1 行の JSON（``ensure_ascii=False``）。タグの行と案件の Ontology の行で同じ書き方。
+    """値の 1 行の JSON（``ensure_ascii=False``）。タグの行と目次の行で同じ書き方。
 
     JSON は YAML の部分集合なので、YAML の読み手でも同じ値に読み戻せる。YAML の読み手が改行と見なすか読めない文字
     （``U+2028`` など）は ``\\uXXXX`` にする（JSON としても同じ値）。
