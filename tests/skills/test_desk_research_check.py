@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -206,19 +207,19 @@ def write_version(
 
 
 def fill_version(version: Path, plan: str, sources: list[dict], claims: list[dict], findings: str) -> Path:
-    """版に計画・台帳・報告書を書く（``work start`` が作った空の ``outputs/`` があってもよい）。"""
-    outputs = version / SPEC.OUTPUTS_DIR
-    outputs.mkdir(parents=True, exist_ok=True)
+    """版に計画と ``draft/`` の台帳・報告書を書く（``work start`` が作った空の ``outputs/`` があってもよい）。"""
+    draft = version / SPEC.DRAFT_DIR
+    draft.mkdir(parents=True, exist_ok=True)
     (version / SPEC.PLAN_FILE).write_text(plan, encoding="utf-8")
     for file, columns, rows in (
         (SPEC.SOURCES_FILE, SPEC.SOURCE_COLUMNS, sources),
         (SPEC.CLAIMS_FILE, SPEC.CLAIM_COLUMNS, claims),
     ):
-        with open(outputs / file, "w", encoding="utf-8", newline="") as fp:
+        with open(draft / file, "w", encoding="utf-8", newline="") as fp:
             w = csv.DictWriter(fp, fieldnames=list(columns))
             w.writeheader()
             w.writerows(rows)
-    (outputs / SPEC.FINDINGS_FILE).write_text(findings, encoding="utf-8")
+    (draft / SPEC.FINDINGS_FILE).write_text(findings, encoding="utf-8")
     return version
 
 
@@ -579,11 +580,11 @@ def test_init_writes_headers_from_the_shared_definition(tmp_path: Path) -> None:
     v1 = tmp_path / "3_Work" / "20261021_1000_調査" / "v1"
     r = run_init("--version-dir", str(v1))
     assert r.returncode == 0, r.stderr
-    with open(v1 / "outputs" / "sources.csv", encoding="utf-8", newline="") as fp:
+    with open(v1 / "draft" / "sources.csv", encoding="utf-8", newline="") as fp:
         assert tuple(next(csv.reader(fp))) == SPEC.SOURCE_COLUMNS
-    with open(v1 / "outputs" / "claims.csv", encoding="utf-8", newline="") as fp:
+    with open(v1 / "draft" / "claims.csv", encoding="utf-8", newline="") as fp:
         assert tuple(next(csv.reader(fp))) == SPEC.CLAIM_COLUMNS
-    findings = (v1 / "outputs" / "findings.md").read_text(encoding="utf-8")
+    findings = (v1 / "draft" / "findings.md").read_text(encoding="utf-8")
     for heading in SPEC.REQUIRED_HEADINGS:
         assert f"## {heading}" in findings
     plan = (v1 / "research-plan.toml").read_text(encoding="utf-8")
@@ -628,27 +629,38 @@ def version_of(project: Path, decided: dict) -> Path:
 
 
 def research(version: Path, questions: list[str], sources: list[dict], claims: list[dict]) -> None:
-    """版に計画と台帳・報告書を書く（調査を終えて納品した状態）。"""
+    """版に計画と台帳・報告書を書き、``outputs/`` へ揃える（検査を通って納品した状態）。"""
     fill_version(version, plan_toml([{"id": q} for q in questions]), sources, claims, FINDINGS_OK)
+    shutil.copytree(version / SPEC.DRAFT_DIR, version / SPEC.OUTPUTS_DIR, dirs_exist_ok=True)
     (version / "check-result.json").write_text("{}", encoding="utf-8")
 
 
+def delivered(version: Path) -> dict[str, str]:
+    """版の ``outputs/`` の中身を、続きの版の ``draft/`` に複製されたときのパスで返す。"""
+    return {
+        k.replace(f"{SPEC.OUTPUTS_DIR}/", f"{SPEC.DRAFT_DIR}/", 1) if k.startswith(f"{SPEC.OUTPUTS_DIR}/") else k: v
+        for k, v in snapshot(version).items()
+        if k == SPEC.PLAN_FILE or k.startswith(f"{SPEC.OUTPUTS_DIR}/")
+    } | {SPEC.DRAFT_DIR: "<dir>"}
+
+
 def test_ac1_new_research_uses_the_version_work_start_made(tmp_path: Path) -> None:
-    """#76 AC-1: work start の空の v1/outputs/ に雛形を置き、v2 を作らない。"""
+    """#76 AC-1 / #80 AC-1: work start の v1 の draft/ に雛形を置き、outputs/ は空のまま。続けて呼んでも v1。"""
     decided = work_start(tmp_path, "20261021_1000")
     assert decided["version"] == "v1" and decided["tag"] == "created"
     r = run_init("--version-dir", str(version_of(tmp_path, decided)))
     assert r.returncode == 0, r.stderr
     folder = tmp_path / decided["folder"]
     assert sorted(p.name for p in folder.iterdir()) == ["TAG.md", "v1"]
-    assert sorted(p.name for p in (folder / "v1" / "outputs").iterdir()) == sorted(
-        [SPEC.SOURCES_FILE, SPEC.CLAIMS_FILE, SPEC.FINDINGS_FILE]
-    )
+    assert sorted(p.name for p in (folder / "v1" / SPEC.DRAFT_DIR).iterdir()) == sorted(SPEC.DELIVERABLES)
+    assert list((folder / "v1" / SPEC.OUTPUTS_DIR).iterdir()) == []
     assert (folder / "v1" / SPEC.PLAN_FILE).is_file()
+    again = work_start(tmp_path, "20261021_1400")
+    assert (again["folder"], again["version"], again["version_rule"]) == (decided["folder"], "v1", "in_progress")
 
 
 def test_ac2_same_day_after_delivery_copies_the_previous_version(tmp_path: Path) -> None:
-    """#76 AC-2: 納品済みの v1 の後に work start が v2 を返し、--from v1 で計画と outputs/ を複製する。"""
+    """#76 AC-2 / #80 AC-4: 納品済みの v1 の次の v2 に、--from v1 で計画と outputs/ を draft/ へ複製する。"""
     first = work_start(tmp_path, "20261021_1000")
     v1 = version_of(tmp_path, first)
     research(v1, ["Q-001"], [source("S-001", URL_A)], [claim("C-001", "Q-001", "S-001")])
@@ -663,7 +675,8 @@ def test_ac2_same_day_after_delivery_copies_the_previous_version(tmp_path: Path)
     r = run_init("--version-dir", str(v2), "--from", str(v1))
     assert r.returncode == 0, r.stderr
     assert snapshot(v1) == before
-    assert snapshot(v2) == {k: v for k, v in before.items() if not k.startswith("check-result")}
+    assert {k: v for k, v in snapshot(v2).items() if k != SPEC.OUTPUTS_DIR} == delivered(v1)
+    assert list((v2 / SPEC.OUTPUTS_DIR).iterdir()) == []
     assert sorted(p.name for p in v1.parent.iterdir()) == ["TAG.md", "v1", "v2"]
 
 
@@ -687,14 +700,14 @@ def test_ac3_next_day_continues_into_a_new_folder(tmp_path: Path) -> None:
     r = run_init("--version-dir", str(new_v1), "--from", str(v2))
     assert r.returncode == 0, r.stderr
     assert snapshot(old) == before
-    assert snapshot(new_v1) == {k: v for k, v in snapshot(v2).items() if not k.startswith("check-result")}
+    assert {k: v for k, v in snapshot(new_v1).items() if k != SPEC.OUTPUTS_DIR} == delivered(v2)
 
 
 def test_ac10a_version_in_progress_is_left_as_it_is(tmp_path: Path) -> None:
     """#76 AC-10 (a): 計画と台帳・報告書がそろった版は書き換えず、終了 0。"""
     version = version_of(tmp_path, work_start(tmp_path, "20261021_1000"))
     assert run_init("--version-dir", str(version)).returncode == 0
-    (version / SPEC.OUTPUTS_DIR / SPEC.FINDINGS_FILE).write_text("書きかけ", encoding="utf-8")
+    (version / SPEC.DRAFT_DIR / SPEC.FINDINGS_FILE).write_text("書きかけ", encoding="utf-8")
     before = snapshot(version)
     r = run_init("--version-dir", str(version))
     assert r.returncode == 0, r.stderr
@@ -711,8 +724,8 @@ def test_ac10_refuses_and_writes_nothing(tmp_path: Path, case: str) -> None:
     target, args = version_of(tmp_path, work_start(tmp_path, "20261021_1400")), []
     if case == "missing_ledger":
         assert run_init("--version-dir", str(target)).returncode == 0
-        (target / SPEC.OUTPUTS_DIR / SPEC.CLAIMS_FILE).unlink()
-        reason = f"{SPEC.OUTPUTS_DIR}/{SPEC.CLAIMS_FILE}"
+        (target / SPEC.DRAFT_DIR / SPEC.CLAIMS_FILE).unlink()
+        reason = f"{SPEC.DRAFT_DIR}/{SPEC.CLAIMS_FILE}"
     elif case == "from_onto_a_plan":
         assert run_init("--version-dir", str(target)).returncode == 0
         args, reason = ["--from", str(v1)], "上書きしない"
@@ -763,3 +776,92 @@ def test_chat_md_drops_the_self_verification_rule_and_keeps_limits() -> None:
             "    max_total: 4",
         ]
     )
+
+
+# ---- #80: 書きかけは draft/、検査を通った物だけを check.py が outputs/ へ揃える ------------------------
+
+
+def ledgers(version: Path, where: str) -> list[str]:
+    d = version / where
+    return sorted(p.name for p in d.iterdir()) if d.is_dir() else []
+
+
+def test_ac2_passing_check_publishes_and_work_start_moves_on(project: Path) -> None:
+    """#80 AC-2: 検査が通ると draft/ の 3 つが outputs/ に揃い、次の work start は v2（next_after_delivered）。"""
+    decided = work_start(project, "20261021_1000")
+    version = version_of(project, decided)
+    fill_version(
+        version, plan_toml([{"id": "Q-001"}]), [source("S-001", URL_A)], [claim("C-001", "Q-001", "S-001")], FINDINGS_OK
+    )
+    r, result = run_check(version, project)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert result["publish"] == {"status": "copied", "files": list(SPEC.DELIVERABLES)}
+    assert ledgers(version, SPEC.OUTPUTS_DIR) == sorted(SPEC.DELIVERABLES)
+    for name in SPEC.DELIVERABLES:
+        assert (version / SPEC.OUTPUTS_DIR / name).read_bytes() == (version / SPEC.DRAFT_DIR / name).read_bytes()
+    after = work_start(project, "20261021_1400")
+    assert (after["folder"], after["version"], after["version_rule"]) == (
+        decided["folder"],
+        "v2",
+        "next_after_delivered",
+    )
+
+
+def test_ac3_failing_check_leaves_outputs_empty(project: Path) -> None:
+    """#80 AC-3: 違反で止まったら outputs/ は空のまま、次の work start も同じ版（in_progress）。"""
+    decided = work_start(project, "20261021_1000")
+    version = version_of(project, decided)
+    fill_version(
+        version, plan_toml([{"id": "Q-001"}]), [source("S-001", URL_A)], [claim("C-001", "Q-001", "")], FINDINGS_OK
+    )
+    r, result = run_check(version, project)
+    assert r.returncode != 0
+    assert result["publish"] == {"status": "skipped", "reason": "violations"}
+    assert ledgers(version, SPEC.OUTPUTS_DIR) == []
+    assert work_start(project, "20261021_1400")["version_rule"] == "in_progress"
+
+
+def test_ac4_from_an_unfinished_version_copies_its_draft(tmp_path: Path) -> None:
+    """#80 AC-4 補足: 納品物の無い（途中でやめた）前の版からは draft/ を写す。前の版は変わらない。"""
+    old = version_of(tmp_path, work_start(tmp_path, "20261021_1000"))
+    fill_version(
+        old, plan_toml([{"id": "Q-001"}]), [source("S-001", URL_A)], [claim("C-001", "Q-001", "S-001")], FINDINGS_OK
+    )
+    before = snapshot(old)
+    new = version_of(tmp_path, work_start(tmp_path, "20261116_0900"))
+    r = run_init("--version-dir", str(new), "--from", str(old))
+    assert r.returncode == 0, r.stderr
+    assert snapshot(old) == before
+    assert {k: v for k, v in snapshot(new).items() if k != SPEC.OUTPUTS_DIR} == {
+        k: v for k, v in before.items() if k != SPEC.OUTPUTS_DIR
+    }
+
+
+def test_ac5_differing_outputs_are_not_overwritten_and_same_ones_are_left(project: Path) -> None:
+    """#80 AC-5: outputs/ に中身の違う同名があれば何も揃えず 0 以外。中身が同じなら揃え済みで 0。"""
+    version = write_version(
+        project,
+        plan=plan_toml([{"id": "Q-001"}]),
+        sources=[source("S-001", URL_A)],
+        claims=[claim("C-001", "Q-001", "S-001")],
+    )
+    assert run_check(version, project)[0].returncode == 0
+    r, result = run_check(version, project)
+    assert r.returncode == 0 and result["publish"] == {"status": "already", "files": []}
+
+    (version / SPEC.OUTPUTS_DIR / SPEC.FINDINGS_FILE).write_text("納品済み", encoding="utf-8")
+    (version / SPEC.OUTPUTS_DIR / SPEC.CLAIMS_FILE).unlink()
+    before = snapshot(version / SPEC.OUTPUTS_DIR)
+    r, result = run_check(version, project)
+    assert r.returncode != 0
+    assert result["ok"] is True and result["publish"] == {"status": "refused", "conflicts": [SPEC.FINDINGS_FILE]}
+    assert "上書きしない" in r.stderr
+    assert snapshot(version / SPEC.OUTPUTS_DIR) == before
+
+
+def test_ac6_skill_md_writes_in_draft_and_drops_the_turn_rule() -> None:
+    """#80 AC-6: ターンをまたいで版を使い続ける特別な決まりが無く、報告書は draft/ に書く。"""
+    text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    assert "ターンをまたいでも" not in text
+    assert "`v{n}/draft/findings.md` を書く" in text
+    assert "`v{n}/outputs/findings.md` を書く" not in text

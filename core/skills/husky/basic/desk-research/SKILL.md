@@ -6,7 +6,8 @@ name: desk-research
 
 - Input: ユーザーの調査依頼（引数・会話）。必要なら `0_KeyContext/` の文脈
 - Output: `3_Work/{YYYYMMDD}_{HHMM}_{調査名}/v{n}/research-plan.toml`（計画）、同 `v{n}/outputs/` の
-  `findings.md`（報告書）・`sources.csv`（出典台帳）・`claims.csv`（主張台帳）、同 `v{n}/check-result.json`（判定）
+  `findings.md`（報告書）・`sources.csv`（出典台帳）・`claims.csv`（主張台帳）、同 `v{n}/check-result.json`（判定）。
+  台帳と報告書は `v{n}/draft/` で書き、検証が通ると `check.py` が `outputs/` へ揃える
 
 読み手は、結論そのものより「その数字はどこから来たか」を説明できることに価値を置く戦略コンサルタントである。
 報告書の主張にはすべて主張 ID が付き、主張 ID は出典 ID へ、出典 ID はこの会話で実際に開いたページへ辿れる。
@@ -19,14 +20,16 @@ name: desk-research
 `init.py` の出力と計画ファイル冒頭のコメントにあるものだけを使う。
 
 **検証は黙って通らない。** `check.py` が止めたら、メッセージのとおりに台帳・報告書・計画を直して
-通るまで繰り返す。通るまで `findings.md` は完成扱いにしない。十分に調べたかどうかを自分で判断する
+通るまで繰り返す。通ったときだけ `check.py` が `draft/` の台帳と報告書を `outputs/` へ揃える。
+`outputs/` には自分で書かない。十分に調べたかどうかを自分で判断する
 箇所は無い。止めどきは `check.py` が決める。
 
 ```
 v{n}/research-plan.toml      計画（設問・期待する事実・検索パスと検索語・設問ごとの深さ）
-v{n}/outputs/sources.csv     出典台帳（開いたページだけ）
-v{n}/outputs/claims.csv      主張台帳（主張 → 出典 ID）
-v{n}/outputs/findings.md     報告書（本文の主張に主張 ID）。consulting-slides へそのまま渡せる
+v{n}/draft/sources.csv       出典台帳（開いたページだけ）
+v{n}/draft/claims.csv        主張台帳（主張 → 出典 ID）
+v{n}/draft/findings.md       報告書（本文の主張に主張 ID）
+v{n}/outputs/                検証を通った draft/ の 3 つ（check.py が揃える。consulting-slides へそのまま渡せる）
 v{n}/check-result.json       check.py の判定（成果物ではない）
 ```
 
@@ -85,16 +88,15 @@ Light と Deep で守る決まりは同じで、違うのは検索の幅と裏�
 ## Step 2: 版フォルダを用意する
 
 Step 1 で合意したら、Husky の規則（「作業の置き場と版」）どおり
-`"${DOGGIES_BIN:-doggies}" work start name --summary "<概要>" -- "{調査名}"` を呼ぶ。同じ調査の直しは、
-ターンをまたいでも返った版を使い続ける。
+`"${DOGGIES_BIN:-doggies}" work start name --summary "<概要>" -- "{調査名}"` を呼ぶ。
 
 ```sh
 "${DOGGIES_BIN:-doggies}" tool exec --python <SKILL_DIR>/scripts/init.py \
     --version-dir {folder}/{version} [--from <前の版>]
 ```
 
-続きなら `--from` に前の版（計画のある版）を渡す。計画と `outputs/` が複製され、ID はそのまま
-引き継がれる。無ければ雛形が置かれ、計画が既にある版は書き換えない。フォルダや台帳を手で組まない。出力に台帳の列と語彙の説明が出るので、以降はそれに従う。
+続きなら `--from` に前の版（計画のある版）を渡す。計画と台帳・報告書が `draft/` に複製され、ID は
+そのまま引き継がれる。無ければ雛形が置かれ、計画が既にある版は書き換えない。フォルダや台帳を手で組まない。出力に台帳の列と語彙の説明が出るので、以降はそれに従う。
 
 ## Step 3: 計画を書く
 
@@ -135,7 +137,7 @@ Step 1 で合意したら、Husky の規則（「作業の置き場と版」）�
 
 ## Step 5: 報告書を書く
 
-`v{n}/outputs/findings.md` を書く。雛形の見出しは消さない（該当が無ければ「なし」）。本文の主張には
+`v{n}/draft/findings.md` を書く。雛形の見出しは消さない（該当が無ければ「なし」）。本文の主張には
 主張台帳の ID を `[C-001]` の形で付ける。構成はそれ以外に指定しない。読み手は経営陣・現場リーダー
 なので専門用語は避ける。
 
@@ -147,7 +149,7 @@ Step 1 で合意したら、Husky の規則（「作業の置き場と版」）�
 ```
 
 止まったら、違反に出た ID の行・文・計画を直して再実行する。**直して再実行できるのは 2 回まで。**
-3 回目も通らなければ `findings.md` を完成扱いにせず、判定ファイルに残った違反をユーザーに報告して
+3 回目も通らなければ（`outputs/` は空のまま）、判定ファイルに残った違反をユーザーに報告して
 指示を待つ（検査を外したり、違反した行を黙って消したりしない）。
 
 - 素の `python` / `python3` を直接呼ばない（配布ビルドは素の python を持たない）

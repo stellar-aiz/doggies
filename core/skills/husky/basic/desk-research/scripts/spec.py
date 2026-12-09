@@ -13,10 +13,12 @@ import re
 # ---- 置き場（v{n}/ からの相対） ---------------------------------------------
 
 PLAN_FILE = "research-plan.toml"
-OUTPUTS_DIR = "outputs"
+DRAFT_DIR = "draft"  # 書きかけの台帳と報告書。check.py が通ったときだけ OUTPUTS_DIR へ揃える（#80）
+OUTPUTS_DIR = "outputs"  # 検査を通った台帳と報告書だけ（work start はここの有無で納品済みを見る）
 SOURCES_FILE = "sources.csv"
 CLAIMS_FILE = "claims.csv"
 FINDINGS_FILE = "findings.md"
+DELIVERABLES = (SOURCES_FILE, CLAIMS_FILE, FINDINGS_FILE)  # draft/ で書き、outputs/ へ揃えるもの
 RESULT_STEM = "check-result"  # check-result.json、2 回目以降は check-result-2.json …（上書きしない）
 
 # ---- ID -----------------------------------------------------------------

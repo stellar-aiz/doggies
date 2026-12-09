@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""調査の版 `v{n}/` を雛形か前の版から用意する（#2630・#76）。
+"""調査の版 `v{n}/` を雛形か前の版から用意する（#2630・#76・#80）。
 
 作業フォルダと版を決めて作るのは `doggies work start` だけで、ここは返った版（`--version-dir`）の
-中身を用意するだけ。版を数えない。
+中身を用意するだけ。版を数えない。台帳と報告書の書きかけは `draft/` に置き、`outputs/` には書かない
+（`outputs/` へ揃えるのは検査を通したときの `check.py` だけ）。
 
-- 計画ファイルが無く `--from` も無ければ、計画ファイル・台帳・報告書の雛形を置く
-- `--from <前の版>` があれば、その版の計画と `outputs/` を複製する（同じフォルダの前の版でも、
-  日をまたいだ続きの前の作業フォルダの版でもよい）。判定結果（check-result*.json）は複製しない。
-  ID はそのまま引き継がれるので、Light → Deep の引き上げはこの複製の上で行う。前の版は読むだけ
+- 計画ファイルが無く `--from` も無ければ、計画ファイルと `draft/` に台帳・報告書の雛形を置く
+- `--from <前の版>` があれば、その版の計画と、台帳・報告書を新しい版の `draft/` に複製する。
+  台帳・報告書は、前の版の `outputs/` に納品物があればそこから、無ければ（途中でやめた版）
+  `draft/` から写す（同じフォルダの前の版でも、日をまたいだ続きの前の作業フォルダの版でもよい）。
+  判定結果（check-result*.json）は複製しない。ID はそのまま引き継がれるので、Light → Deep の
+  引き上げはこの複製の上で行う。前の版は読むだけ
 - 計画ファイルが既にある版（作業中の続き）は書き換えない。そろっていればその旨を出して終わり、
   台帳か報告書が欠けていれば欠けた名前を出して止まる。`--from` 付きなら上書きせずに止まる
 
@@ -31,9 +34,6 @@ sys.dont_write_bytecode = True  # スキルのツリーに生成物を混ぜな�
 sys.path.insert(0, str(HERE))
 
 import spec  # noqa: E402
-
-OUTPUT_FILES = (spec.SOURCES_FILE, spec.CLAIMS_FILE, spec.FINDINGS_FILE)
-
 
 def plan_skeleton():
     """計画ファイルの雛形。項目名・語彙は spec から出す。"""
@@ -73,43 +73,55 @@ def write_csv_header(path, columns):
 
 
 def missing_files(version):
-    """計画と `outputs/` の台帳・報告書のうち、無いもの（版からの相対パス）。"""
-    names = [spec.PLAN_FILE, *(f"{spec.OUTPUTS_DIR}/{name}" for name in OUTPUT_FILES)]
+    """計画と `draft/` の台帳・報告書のうち、無いもの（版からの相対パス）。"""
+    names = [spec.PLAN_FILE, *(f"{spec.DRAFT_DIR}/{name}" for name in spec.DELIVERABLES)]
     return [name for name in names if not (version / name).is_file()]
 
 
-def outputs_in_use(version):
-    """`outputs/` に既にある物の名前。雛形や複製で上書きしないために見る。"""
-    outputs = version / spec.OUTPUTS_DIR
-    return sorted(p.name for p in outputs.iterdir()) if outputs.is_dir() else []
+def in_use(version):
+    """`draft/` と `outputs/` に既にある物（版からの相対パス）。雛形や複製で上書きしないために見る。"""
+    return sorted(
+        f"{d}/{p.name}" for d in (spec.DRAFT_DIR, spec.OUTPUTS_DIR) if (version / d).is_dir() for p in (version / d).iterdir()
+    )
 
 
 def create_skeleton(version):
-    outputs = version / spec.OUTPUTS_DIR
-    outputs.mkdir(parents=True, exist_ok=True)
+    draft = version / spec.DRAFT_DIR
+    draft.mkdir(parents=True, exist_ok=True)
     (version / spec.PLAN_FILE).write_text(plan_skeleton(), encoding="utf-8")
-    write_csv_header(outputs / spec.SOURCES_FILE, spec.SOURCE_COLUMNS)
-    write_csv_header(outputs / spec.CLAIMS_FILE, spec.CLAIM_COLUMNS)
-    (outputs / spec.FINDINGS_FILE).write_text(findings_skeleton(), encoding="utf-8")
+    write_csv_header(draft / spec.SOURCES_FILE, spec.SOURCE_COLUMNS)
+    write_csv_header(draft / spec.CLAIMS_FILE, spec.CLAIM_COLUMNS)
+    (draft / spec.FINDINGS_FILE).write_text(findings_skeleton(), encoding="utf-8")
+
+
+def ledger_dir(source):
+    """前の版で台帳・報告書を写す元。納品物（`outputs/`）があればそれ、無ければ書きかけ（`draft/`）。"""
+    for name in (spec.OUTPUTS_DIR, spec.DRAFT_DIR):
+        d = source / name
+        if d.is_dir() and any((d / f).is_file() for f in spec.DELIVERABLES):
+            return d
+    return None
 
 
 def check_source(source, version):
-    """`--from` の版を確かめる。何も作らない。"""
+    """`--from` の版を確かめ、台帳・報告書を写す元を返す。何も作らない。"""
     if not source.is_dir():
         raise SystemExit(f"--from の前の版が無い: {source}")
     if version.exists() and os.path.samefile(version, source):
         raise SystemExit(f"--from が --version-dir と同じ版を指している: {source}")
-    if not (source / spec.PLAN_FILE).is_file() or not (source / spec.OUTPUTS_DIR).is_dir():
+    ledgers = ledger_dir(source)
+    if not (source / spec.PLAN_FILE).is_file() or ledgers is None:
         raise SystemExit(
-            f"--from の版に {spec.PLAN_FILE} か {spec.OUTPUTS_DIR}/ が無いので複製できない"
-            f"（計画のある版を渡す）: {source}"
+            f"--from の版に {spec.PLAN_FILE} か、{spec.OUTPUTS_DIR}/ か {spec.DRAFT_DIR}/ の台帳・報告書が無いので"
+            f"複製できない（計画のある版を渡す）: {source}"
         )
+    return ledgers
 
 
-def copy_source(source, version):
+def copy_source(source, ledgers, version):
     version.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source / spec.PLAN_FILE, version / spec.PLAN_FILE)
-    shutil.copytree(source / spec.OUTPUTS_DIR, version / spec.OUTPUTS_DIR, dirs_exist_ok=True)
+    shutil.copytree(ledgers, version / spec.DRAFT_DIR, dirs_exist_ok=True)
 
 
 def prepare(version, source):
@@ -126,17 +138,14 @@ def prepare(version, source):
         if missing:
             raise SystemExit(f"作業中の版に必要なファイルが欠けている（{', '.join(missing)}）: {version}")
         return "作業中の版（書き換えていない）"
-    in_use = outputs_in_use(version)
-    if in_use:
-        raise SystemExit(
-            f"{version.name}/{spec.OUTPUTS_DIR}/ に物があるのに {spec.PLAN_FILE} が無い（{', '.join(in_use)}）。"
-            f"上書きしない: {version}"
-        )
+    used = in_use(version)
+    if used:
+        raise SystemExit(f"{version.name} に物があるのに {spec.PLAN_FILE} が無い（{', '.join(used)}）。上書きしない: {version}")
     if source is not None:
-        check_source(source, version)
-        copy_source(source, version)
+        ledgers = check_source(source, version)
+        copy_source(source, ledgers, version)
         return (
-            f"{source.parent.name}/{source.name} の計画と {spec.OUTPUTS_DIR}/ の複製"
+            f"{source.parent.name}/{source.name} の計画と {ledgers.name}/ の台帳・報告書を {spec.DRAFT_DIR}/ へ複製"
             "（ID はそのまま引き継ぐ。判定結果は複製しない。前の版は読むだけ）"
         )
     create_skeleton(version)
@@ -158,7 +167,8 @@ def main():
     origin = prepare(version, source)
 
     print(f"{version}  （{origin}）")
-    print(f"  書くのは {version.name}/{spec.PLAN_FILE} と {version.name}/{spec.OUTPUTS_DIR}/ の中だけ。検証は:")
+    print(f"  書くのは {version.name}/{spec.PLAN_FILE} と {version.name}/{spec.DRAFT_DIR}/ の中だけ。")
+    print(f"  {spec.OUTPUTS_DIR}/ には書かない（検証が通ると check.py が揃える）。検証は:")
     print(f"  doggies tool exec --python {HERE / 'check.py'} --version-dir {version}")
     print()
     print(spec.vocabulary_text())
