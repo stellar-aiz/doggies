@@ -50,6 +50,7 @@ from doggies.services.plugin_store import (
     TRUST_MODEL,
     PluginEntry,
     PluginError,
+    entry_kind,
     entry_lifecycle,
     envelope,
     inspect_entry,
@@ -485,6 +486,8 @@ def _pack_files(src: Path) -> list[Path]:
     """``src`` の下のファイル（相対パスの昇順）。リンクが 1 つでもあれば写さない（檻の外を指しうる。憲章 1）。
 
     読めないフォルダも断る（``os.walk`` は既定で黙って飛ばすので、一部が欠けた写しが成功になる）。
+    直下の ``.git`` は写さない（plugin の中身ではなく、写すと置き場の種類が ``clone`` になる。
+    ``plugin_store.entry_kind``）。``scripts/build_deps_pack.py`` が作るパックには元から無い。
     """
 
     def unreadable(exc: OSError) -> None:
@@ -498,6 +501,9 @@ def _pack_files(src: Path) -> list[Path]:
     found: list[Path] = []
     for current, dirs, files in os.walk(src, onerror=unreadable):
         here = Path(current)
+        if here == src:
+            dirs[:] = [name for name in dirs if name != ".git"]
+            files = [name for name in files if name != ".git"]  # worktree の .git はファイル
         for name in [*dirs, *files]:
             if paths.is_link(here / name):
                 raise PluginError(
@@ -532,10 +538,20 @@ def pack_plugin_ready(src: Path) -> bool:
     ときは「同じ」と見なさず、呼び手に入れ替えさせる（目印だけを信じると、入れ直しても壊れた置き場が直らない）。
     入れた後に置き場へ増えただけのファイル（道具が書く ``__pycache__`` など）は見ない。増えただけで入れ替えると、
     同じパックの入れ直しのたびに rename が走り、ファイルを開いたままの Windows では失敗しうる。
+
+    中身が同じでも :func:`install_from_pack` が断る物（``src`` がリンク・``validated`` を通らない・名前が宣言と違う・
+    置き場が ``pack`` でない）は ``False`` にして、``fetch`` の断りに届かせる（``unchanged`` の成功にしない）。
     """
+    if paths.is_link(src) or not src.is_dir():
+        return False
     dest = plugins_root() / src.name
-    marker = read_pack_marker(dest) if not paths.is_link(dest) else None
-    if marker is None or not src.is_dir():
+    marker = read_pack_marker(dest) if entry_kind(dest) == "pack" else None
+    if marker is None:
+        return False
+    try:
+        if validated(src).name != src.name:
+            return False
+    except (OSError, PluginError):
         return False
     try:
         current = {f.as_posix(): _digest(src / f) for f in _pack_files(src)}

@@ -337,7 +337,18 @@ def _probe_recent_degrade() -> dict[str, Any]:
 #: ``doggies deps ensure --pack`` の RunLog の名前（``commands/deps/pack.py`` の ``RUNLOG_DOG`` / ``RUNLOG_KIND``）。
 #: 共有モジュールは ``commands/deps`` を import しない（その先が犬を import する）ので、名前だけ同じ物を持つ。
 _PACK_LOGS = "deps"
-_PACK_RUN_ID = re.compile(r"\d{8}-\d{6}-pack(-\d+)?")
+_PACK_RUN_ID = re.compile(r"(\d{8}-\d{6})-pack(?:-(\d+))?")
+
+
+def _pack_run_order(run: Path) -> tuple[str, int]:
+    """run の新しさの順（時刻, 同じ秒の通し番号）。名前を文字列で並べると ``-pack-10`` が ``-pack-2`` より前に来る。
+
+    通し番号の無い最初の run は 1（``RunLog`` は同じ秒の 2 本目から ``-2`` を足す）。
+    """
+    match = _PACK_RUN_ID.fullmatch(run.name)
+    if match is None:  # 呼び手が fullmatch で絞るので来ない
+        return run.name, 0
+    return match.group(1), int(match.group(2) or 1)
 
 
 def _read_events(path: Path) -> list[dict[str, Any]]:
@@ -390,7 +401,11 @@ def _probe_recent_pack() -> dict[str, Any]:
 
     logs_dir = Path.home() / LOGS_DIR / _PACK_LOGS
     runs = (
-        sorted((d for d in logs_dir.iterdir() if d.is_dir() and _PACK_RUN_ID.fullmatch(d.name)), reverse=True)
+        sorted(
+            (d for d in logs_dir.iterdir() if d.is_dir() and _PACK_RUN_ID.fullmatch(d.name)),
+            key=_pack_run_order,
+            reverse=True,
+        )
         if logs_dir.is_dir()
         else []
     )
@@ -1030,10 +1045,15 @@ def _recent_pack_rows(probe: dict[str, Any]) -> list[tuple[str, str]]:
     for item in probe.get("plugins") or []:
         name = f"plugin {escape(str(item.get('name')))}"
         if item.get("outcome") == "refused":
-            detail = f"[red]入れなかった[/] `{item.get('detail_code')}` {escape(str(item.get('message') or ''))}"
+            detail = (
+                f"[red]入れなかった[/] `{escape(str(item.get('detail_code')))}` "
+                f"{escape(str(item.get('message') or ''))}"
+            )
         else:
-            previous = f"（前の版 {item.get('previous_version')}）" if item.get("outcome") == "replaced" else ""
-            detail = f"{item.get('outcome')} {item.get('version') or '-'}{previous}"
+            previous = (
+                f"（前の版 {escape(str(item.get('previous_version')))}）" if item.get("outcome") == "replaced" else ""
+            )
+            detail = f"{escape(str(item.get('outcome')))} {escape(str(item.get('version') or '-'))}{previous}"
         rows.append((name, detail))
     return rows
 
