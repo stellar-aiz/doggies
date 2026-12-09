@@ -1,7 +1,7 @@
 """``doggies plugin add / update / list / remove / schema / validate / scaffold``（#2311、設計の正本は #2310 §12）。
 
 - **schema / validate / scaffold**（#3282・#3664）は plugin を作る人の口。``schema`` は同梱の schema を辿って
-  宣言の仕様を出し、``validate`` は手元の checkout を add と同じ判定（``_validated``。list と同じ 3 段）に
+  宣言の仕様を出し、``validate`` は手元の checkout を add と同じ判定（``validated``。list と同じ 3 段）に
   かけるだけで、置き場に何も書かない。``scaffold`` は今の本体で ``validate`` を通る最小の plugin を手元に作る
   （作る物が既にあれば書かない。git は触らない）。
 - **置き場**は ``~/.doggies/plugins/<name>/``（#2502）。clone した作業ツリーか、``--link`` のリンク（POSIX は symlink、
@@ -215,7 +215,7 @@ def _already(entry: PluginEntry, *, json_output: bool, requested: Any) -> int:
     return 0
 
 
-def _validated(checkout: Path) -> PluginEntry:
+def validated(checkout: Path) -> PluginEntry:
     """配置前の checkout を、配置先の名前で 1 回だけ判定する。不備なら配置させない。
 
     ``plugin list`` と同じ discover → manifest → dependency の 3 段（``plugin_loader.STATIC_PHASES``）で見る。add と
@@ -297,7 +297,7 @@ def _local_checkout(path: str) -> Path:
 
 def _add_link(link: str, *, json_output: bool) -> int:
     target = _local_checkout(link)
-    entry = _validated(target)
+    entry = validated(target)
     root = plugins_root()
     dest = root / entry.name
     if _occupied(dest):
@@ -325,7 +325,7 @@ def _add_clone(spec: str, *, json_output: bool) -> int:
             requested["fetch"] = fetch
         sha = plugin_git.resolve_commit(staging, ref)
         plugin_git.checkout_detached(staging, sha)
-        entry = _validated(staging)
+        entry = validated(staging)
         dest = root / entry.name
         if _occupied(dest):
             return _already(inspect_entry(dest), json_output=json_output, requested=requested)
@@ -550,7 +550,7 @@ def install_from_pack(src: Path, pack: Path) -> tuple[PluginEntry, PluginEntry |
 
     ``(入れた entry, 入れ替えた前の entry か None)`` を返す。断るときは ``PluginError``（置き場は変えない）。
 
-    1. ``src`` を add と同じ判定（``_validated``）にかける。不備なら何も書かない。フォルダの名前は宣言の ``name``
+    1. ``src`` を add と同じ判定（``validated``）にかける。不備なら何も書かない。フォルダの名前は宣言の ``name``
        と同じでなければならない（``pack_name_mismatch``）。
     2. 同じ名前の clone と link は上書きしない（``not_pack_plugin``）。同じ名前の ``pack`` は入れ替える。
     3. 置き場の一時 dir へ写して目印（``PACK_MARKER``）を置き、写した物を判定し直してから入れ替える。途中で
@@ -558,7 +558,7 @@ def install_from_pack(src: Path, pack: Path) -> tuple[PluginEntry, PluginEntry |
     """
     if paths.is_link(src) or not src.is_dir():
         raise PluginError("not_a_directory", f"依存パックの plugin がディレクトリではありません: {src}")
-    entry = _validated(src)
+    entry = validated(src)
     if entry.name != src.name:
         raise PluginError(
             "pack_name_mismatch",
@@ -871,7 +871,7 @@ def run_validate(path: str, *, json_output: bool) -> int:
     """手元の checkout を、導入せずに ``plugin add`` と同じ判定にかける（#3282）。置き場には何も書かない。"""
     try:
         target = _local_checkout(path)
-        entry = _validated(target)
+        entry = validated(target)
     except PluginError as exc:
         return _fail(exc, json_output=json_output, phase=_failed_phase(exc), name=None, requested=path)
     from doggies.services.plugin_loader import STATIC_PHASES
@@ -960,7 +960,7 @@ def _remove_scaffold(made_files: list[Path], made_dirs: list[Path]) -> None:
 
 
 def _scaffold(target: Path) -> tuple[PluginEntry, list[str]]:
-    """``target`` に雛形を書いて ``_validated`` にかけ、判定と作ったファイルの相対パスを返す。
+    """``target`` に雛形を書いて ``validated`` にかけ、判定と作ったファイルの相対パスを返す。
 
     既存は上書きしない（``x`` で開く）。書けないか判定で落ちたら、自分が作った物だけを消して断る。
     """
@@ -973,7 +973,7 @@ def _scaffold(target: Path) -> tuple[PluginEntry, list[str]]:
             with file.open("x", encoding="utf-8", newline="\n") as handle:
                 handle.write(text)
             made_files.append(file)
-        entry = _validated(target)
+        entry = validated(target)
     except OSError as exc:
         _remove_scaffold(made_files, made_dirs)
         raise PluginError("scaffold_write_failed", f"{target} に雛形を書けません: {exc}", phase="discover") from exc

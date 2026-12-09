@@ -124,3 +124,29 @@ def test_untracked_skill_is_caught_after_copy(tmp_path: Path, fake_model: Path, 
     out = tmp_path / "dist" / "pack"
     with pytest.raises(SystemExit, match="tools.probe.run"):
         build_deps_pack.main(["--out", str(out), "--plugin", str(checkout), "--models-from", str(fake_model)])
+
+
+def test_plugin_that_is_not_a_git_checkout_is_refused(tmp_path: Path, fake_model: Path) -> None:
+    """git の checkout でない ``--plugin`` は、traceback ではなく分かる文言で止める。"""
+    plain = write_plugin_v2(tmp_path / "plain")
+    out = tmp_path / "dist" / "pack"
+    with pytest.raises(SystemExit, match="git の checkout ではありません"):
+        build_deps_pack.main(["--out", str(out), "--plugin", str(plain), "--models-from", str(fake_model)])
+    assert list((tmp_path / "dist").iterdir()) == []
+
+
+def test_submodule_is_refused(tmp_path: Path, fake_model: Path, checkout: Path) -> None:
+    """submodule（gitlink）は中身を写せないので、黙って飛ばさずに止める。"""
+    head = subprocess.run(
+        ["git", "-C", str(checkout), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    (checkout / "vendor" / "lib").mkdir(parents=True)
+    subprocess.run(
+        ["git", "-C", str(checkout), "update-index", "--add", "--cacheinfo", f"160000,{head},vendor/lib"],
+        check=True,
+        capture_output=True,
+    )
+    out = tmp_path / "dist" / "pack"
+    with pytest.raises(SystemExit, match="vendor/lib.*submodule"):
+        build_deps_pack.main(["--out", str(out), "--plugin", str(checkout), "--models-from", str(fake_model)])
+    assert list((tmp_path / "dist").iterdir()) == []

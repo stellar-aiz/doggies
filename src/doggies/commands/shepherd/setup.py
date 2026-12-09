@@ -200,7 +200,7 @@ def model_asset(key: str, pack: Path | None = None) -> Asset:
     """文字起こしのモデル 1 本のアセット。名前は ``{形式}:{キー}``（#3172）。
 
     ``deps ensure --model`` が設定を書く前に取得するのにも使う（#2993）。``pack`` を渡すと、取得元だけが
-    ダウンロードから依存パックのファイル（:func:`_copy_from_pack`）に替わる。名前・置き場・判定は同じ（#55）。
+    ダウンロードから依存パックのファイル（:func:`copy_from_pack`）に替わる。名前・置き場・判定は同じ（#55）。
     """
     model = MODELS[key]
     path = model_dir() / model.file
@@ -209,7 +209,7 @@ def model_asset(key: str, pack: Path | None = None) -> Asset:
         if pack is None:
             _download_file(model.url, path, sha256=model.sha256)
         else:
-            _copy_from_pack(pack_model_path(pack, key), path, model)
+            copy_from_pack(pack_model_path(pack, key), path, model)
 
     return Asset(
         name=f"{model.format}:{key}",
@@ -232,7 +232,7 @@ def pack_model_path(pack: Path, key: str) -> Path:
     return pack / PACK_MODELS_DIR / MODELS[key].file
 
 
-def _copy_from_pack(src: Path, dest: Path, model: Model) -> None:
+def copy_from_pack(src: Path, dest: Path, model: Model) -> None:
     """依存パックのモデルを照合しながら置き場へ写す。通信はしない。
 
     ``_download_file`` と同じく ``.part`` へ書き、サイズと SHA256 が合ったときだけ ``os.replace`` する。
@@ -292,7 +292,7 @@ def _move_legacy_model(key: str, record: Callable[..., None]) -> None:
         os.replace(src, dest)
         how = "rename"
     except OSError:
-        _copy_from_pack(src, dest, model)
+        copy_from_pack(src, dest, model)
         src.unlink()
         how = "copy"
     record("model_moved", key=key, src=str(src), dest=str(dest), how=how)
