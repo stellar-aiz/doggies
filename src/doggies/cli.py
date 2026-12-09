@@ -1650,21 +1650,21 @@ def doberman_patrol(
     bury_run: str | None,
     all_target: str | None,
 ) -> None:
-    """議事録を月別・年別のフォルダへ移し、メタデータを補い、目次 .doggies/index/minutes/ALL_INDEX.md を作り直す
+    """議事録を月別・年別のフォルダへ移し、タグを補い、目次 .doggies/index/minutes/ALL_INDEX.md を作り直す
     （#3204、#3205、#3206、#3493）。
 
     移動は LLM を使わない。先月までの議事録を Minutes/YYYYMM/ へ、去年までの分を Minutes/YYYY/YYYYMM/ へ移す。
-    メタデータの補完は既定で LLM を使う。メタデータ（frontmatter）の欠けた議事録を古い順に --limit 件まで 1 件ずつ
+    タグの補完は既定で LLM を使う。タグ（議事録の先頭）の欠けた議事録を古い順に --limit 件まで 1 件ずつ
     LLM に読ませ、参加者と議題を frontmatter に書き足す（本文は変えない）。残りは同じコマンドをもう一度実行すると
     続きから進む。--limit 0 なら LLM を使わず、移動と目次の作り直しだけをする。
 
     --target work は、先月以前の作業フォルダを同じ名前のまま 3_Work/YYYYMM/（今年）・3_Work/YYYY/YYYYMM/
-    （去年以前）へ移し（LLM なし、#3308）、作業フォルダごとに直下の TAG.md（概要・前の作業）の欠けた項目を
-    埋め、目次 .doggies/index/work/ALL_INDEX.md を作り直す（#3210、#3569）。TAG.md が無い・欠けている・
+    （去年以前）へ移し（LLM なし、#3308）、作業フォルダごとにタグ（直下の TAG.md。概要・前の作業）の欠けた項目を
+    埋め、目次 .doggies/index/work/ALL_INDEX.md を作り直す（#3210、#3569）。タグが無い・欠けている・
     読めない作業だけを新しい順に --limit 件まで LLM に読ませる。値のある項目は書き換えない。--dry-run なら
     移す予定と未整備の件数だけを出す。
 
-    --target data は、2_Data/ 直下のファイルをフォルダへ移し、ファイルを直接持つフォルダごとにタグ TAG.md（概要・
+    --target data は、2_Data/ 直下のファイルをフォルダへ移し、ファイルを直接持つフォルダごとにタグ（TAG.md。概要・
     話題・受領元と、中のファイルの 1 件 1 行）を作り、目次 .doggies/index/data/ALL_INDEX.md を作り直す（#3501）。
     まだ調べていないデータを 1 件ずつ調べ（中身を読む）、行の無いファイルとフォルダを、合わせて --limit 回まで LLM に
     聞く。--dry-run と --limit 0 は中身を読まない。
@@ -1746,10 +1746,10 @@ def doberman_patrol(
     help="何も変更しない。未整備の件数だけを出す（LLM の呼び出しも目次の書き込みもしない）。",
 )
 def doberman_tag(dir: str, target: str, limit: int, backend_name: str | None, json_output: bool, dry_run: bool) -> None:
-    """メタデータの欠けたものを 1 件ずつ LLM に読ませて補い、目次を作り直す（#3399）。ファイルは移動しない。
+    """タグの欠けたものを 1 件ずつ LLM に読ませて補い、目次を作り直す（#3399）。ファイルは移動しない。
 
-    patrol の tag の段だけを行う。値のある項目は書き換えない。議事録は frontmatter、作業は TAG.md、データは
-    フォルダごとの TAG.md を補う（直置きのファイルは移さない）。
+    patrol の tag の段だけを行う。値のある項目は書き換えない。議事録は先頭、作業は TAG.md、データは
+    フォルダごとの TAG.md のタグを補う（直置きのファイルは移さない）。
     """
     from doggies.commands.doberman.patrol import run_patrol
 
@@ -1791,11 +1791,11 @@ def doberman_tag(dir: str, target: str, limit: int, backend_name: str | None, js
 def doberman_bury(
     dir: str, target: str, limit: int, backend_name: str | None, json_output: bool, dry_run: bool
 ) -> None:
-    """フォルダへしまい、目次を作り直す（#3399）。メタデータは書かない。上書きも削除もしない。
+    """フォルダへしまい、目次を作り直す（#3399）。タグは書かない。上書きも削除もしない。
 
     patrol の bury の段だけを行う。対象フォルダの直下に MAINTENANCE.md があれば、その一覧のどのフォルダへしまうかを
     LLM が選び、機械が移す。無ければ議事録と作業は日付で月・年のフォルダへ移す（LLM なし）。データには日付の整理が
-    無いので、MAINTENANCE.md が無ければ何も動かさない。メタデータの無いデータは判断の資料が無いので見送る
+    無いので、MAINTENANCE.md が無ければ何も動かさない。タグの無いデータは判断の資料が無いので見送る
     （先に tag を実行する。patrol はこの順で行う）。
     """
     from doggies.commands.doberman.patrol import run_patrol

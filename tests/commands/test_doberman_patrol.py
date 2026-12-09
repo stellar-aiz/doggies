@@ -1,7 +1,7 @@
 """``doberman patrol --target minutes``: 議事録の目次を機械で作り直す（#3204、#3493）。
 
 目次は ``.doggies/index/minutes/ALL_INDEX.md``（1 件 1 行、1 ファイル）。目次だけを見るので ``--limit 0``（LLM を
-使わない）で走らせる。メタデータの補完は ``test_doberman_patrol_tag.py``。
+使わない）で走らせる。タグの補完は ``test_doberman_patrol_tag.py``。
 """
 
 from __future__ import annotations
@@ -466,6 +466,6 @@ def test_missing_minutes_folder_creates_nothing(tmp_path):
 def test_human_output_without_json(project):
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "minutes", "--limit", "0"])
     assert result.exit_code == 0
-    assert "--limit 0 のため、LLM を使ったメタデータの補完はしませんでした（未整備 2 件）。" in result.output
+    assert "--limit 0 のため、LLM を使ったタグの補完はしませんでした（未整備 2 件）。" in result.output
     assert "目次を書き込みました: .doggies/index/minutes/ALL_INDEX.md（4 件）" in result.output
     assert "frontmatter を読めなかった議事録: 2026/202609/20260930_0900_壊れた.md" in result.output

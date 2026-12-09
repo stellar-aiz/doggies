@@ -26,30 +26,30 @@ const TARGET_ROWS: { target: DobermanSniffTarget; label: () => string; stopped: 
   { target: "minutes", label: () => uiT("議事録"),
     stopped: () => uiT("停止しました。補完済みの議事録はそのまま残ります。もう一度押すと残りから続きます。") },
   { target: "work", label: () => uiT("作業"),
-    stopped: () => uiT("停止しました。補った TAG.md はそのまま残ります。もう一度押すと残りから続きます。") },
+    stopped: () => uiT("停止しました。補ったタグはそのまま残ります。もう一度押すと残りから続きます。") },
   { target: "data", label: () => uiT("データ"),
-    stopped: () => uiT("停止しました。作成済みのメタデータは残ります。もう一度押すと続きから進みます。") },
+    stopped: () => uiT("停止しました。作成済みのタグは残ります。もう一度押すと続きから進みます。") },
 ]
 
 /**
- * 理由の名前を説明にする。語彙はメタデータの補完（`minutes_tags.py`・`work_tags.py`・`data_tags.py`）と
+ * 理由の名前を説明にする。語彙はタグの補完（`minutes_tags.py`・`work_tags.py`・`data_tags.py`）と
  * 移動（`minutes_bury.py`・`work_bury.py`・MAINTENANCE.md による振り分けの `bury.py`）の CLI が正本。
  * 対応の無い名前はそのまま出す。
  */
 function reasonText(reason: string): string {
   switch (reason) {
-    // メタデータの補完
+    // タグの補完
     case "call_failed": return uiT("LLM の呼び出しに失敗しました")
     case "timeout": return uiT("応答が無かったため、時間切れで打ち切りました")
     case "invalid_output": return uiT("LLM の応答が決まりに合いませんでした")
-    case "compose_failed": return uiT("メタデータを組み立てられませんでした")
+    case "compose_failed": return uiT("タグを組み立てられませんでした")
     case "verify_mismatch": return uiT("書き込んだ内容を確かめられませんでした")
     case "write_failed": return uiT("書き込めませんでした")
     case "unexpected_error": return uiT("想定外のエラーが起きました")
     case "changed": return uiT("処理の途中で議事録が書き換わったため、今回は見送りました")
     case "data_changed": return uiT("実行中にデータが変わったため、今回は見送りました")
-    case "metadata_exists": return uiT("同じ内容のメタデータが実行中に作られました")
-    case "metadata_changed": return uiT("実行中にメタデータが書き換えられたため、今回は見送りました")
+    case "metadata_exists": return uiT("同じ内容のタグが実行中に作られました")
+    case "metadata_changed": return uiT("実行中にタグが書き換えられたため、今回は見送りました")
     case "tag_changed": return uiT("実行中に TAG.md が書き換えられたため、今回は見送りました")
     case "too_large": return uiT("資料が大きすぎるため、LLM には渡しませんでした")
     case "continues_not_in_list": return uiT("前の作業として、候補に無い名前が返りました")
@@ -239,7 +239,7 @@ function PathList({ items, describe = reasonText }: { items: { path: string; rea
   )
 }
 
-/** メタデータを書けなかったもの（失敗・見送り）と、その理由。 */
+/** タグを書けなかったもの（失敗・見送り）と、その理由。 */
 const problemsOf = (results: { path: string; outcome: string; reason: string | null }[] | undefined) =>
   (results ?? []).filter(item => item.outcome !== "written").map(item => ({ path: item.path, reason: item.reason ?? item.outcome }))
 
@@ -299,7 +299,7 @@ function MinutesResult({ result }: { result: DobermanMinutesPatrolResult }) {
     <MoveNotes bury={bury} moved={count => uiT("月別フォルダへ移動: {{count}} 件", { count })}
       kept={count => uiT("動かさなかった議事録: {{count}} 件", { count })}
       failed={count => uiT("移動できなかった議事録: {{count}} 件（元の場所に残っています）", { count })} />
-    {tag.outcome === "processed" && <p>{uiT("メタデータを補完: {{count}} 件（処理 {{processed}} 件）", { count: tag.written ?? 0, processed: tag.processed })}</p>}
+    {tag.outcome === "processed" && <p>{uiT("議事録のタグを補完: {{count}} 件（処理 {{processed}} 件）", { count: tag.written ?? 0, processed: tag.processed })}</p>}
     {tag.remaining > 0 && <p>{uiT("残り {{count}} 件。もう一度押すと続きから進みます。", { count: tag.remaining })}</p>}
     {tag.failed > 0 && <p className="text-destructive">{uiT("失敗: {{count}} 件", { count: tag.failed })}</p>}
     <PathList items={problemsOf(tag.results)} />
@@ -317,10 +317,10 @@ function WorkResult({ result }: { result: DobermanWorkPatrolResult }) {
     {result.bury && <MoveNotes bury={result.bury} moved={count => uiT("月・年のフォルダへ移動: {{count}} 件", { count })}
       kept={count => uiT("動かさなかった作業: {{count}} 件", { count })}
       failed={count => uiT("移動できなかった作業: {{count}} 件（元の場所に残っています）", { count })} />}
-    {/* 作った件数と、既存の TAG.md に欠けた項目を書き足した件数を分けて出す（データと同じ形、#3295）。 */}
+    {/* 作った件数と、既存のタグに欠けた項目を書き足した件数を分けて出す（データと同じ形、#3295）。 */}
     {tag.outcome === "processed" && (filled > 0
-      ? <p>{uiT("TAG.md を作成: {{count}} 件、既存の TAG.md に欠けた項目を書き足し: {{filled}} 件（処理 {{processed}} 件）", { count: tag.written - filled, filled, processed: tag.processed })}</p>
-      : <p>{uiT("TAG.md を補完: {{count}} 件（処理 {{processed}} 件）", { count: tag.written, processed: tag.processed })}</p>)}
+      ? <p>{uiT("タグを作成: {{count}} 件、既存のタグに欠けた項目を書き足し: {{filled}} 件（処理 {{processed}} 件）", { count: tag.written - filled, filled, processed: tag.processed })}</p>
+      : <p>{uiT("作業のタグを補完: {{count}} 件（処理 {{processed}} 件）", { count: tag.written, processed: tag.processed })}</p>)}
     {tag.remaining > 0 && <p>{uiT("残りの作業 {{count}} 件。もう一度押すと続きから進みます。", { count: tag.remaining })}</p>}
     {tag.failed > 0 && <p className="text-destructive">{uiT("補えなかった作業: {{count}} 件", { count: tag.failed })}</p>}
     <PathList items={problemsOf(tag.results)} />
@@ -351,7 +351,7 @@ function DataResult({ result }: { result: DobermanDataPatrolResult }) {
 
 /**
  * 1 行の描き方。件数（counts）と押す前の案内（plan）を、数えた件数と選んだ件数（limit）から対象ごとに決める。
- * tagging は LLM でメタデータを補う段があるか（あるときだけ件数を選べる、#3433）。
+ * tagging は LLM でタグを補う段があるか（あるときだけ件数を選べる、#3433）。
  */
 type RowView = {
   needsWork: boolean
@@ -400,7 +400,7 @@ function minutesView(counts: DobermanMinutesSniffCounts, limit: DobermanPatrolLi
         ? uiT("MAINTENANCE.md のフォルダへ移せる議事録 {{count}} 件", { count: movable })
         : uiT("月別フォルダへ移せる議事録 {{count}} 件", { count: movable })}</p>}
       {waiting > 0 && <p>{uiT("保存先のフォルダがまだ決まっていない議事録が {{count}} 件あります。", { count: waiting })}</p>}
-      {counts.incomplete > 0 && <p>{uiT("メタデータが未整備 {{count}} 件", { count: counts.incomplete })}</p>}
+      {counts.incomplete > 0 && <p>{uiT("タグが未整備 {{count}} 件", { count: counts.incomplete })}</p>}
       {counts.index === "stale" && <p>{uiT("目次が古くなっています")}</p>}
     </>,
     plan: <Plan llm={counts.incomplete > 0 || waiting > 0}>
@@ -408,7 +408,7 @@ function minutesView(counts: DobermanMinutesSniffCounts, limit: DobermanPatrolLi
         ? uiT("議事録 {{count}} 件を MAINTENANCE.md のフォルダへ移します。", { count: movable })
         : uiT("先月までの議事録 {{count}} 件を月別フォルダへ移します。", { count: movable })}</li>}
       {waiting > 0 && <li>{uiT("「整備する」を押すと、ドーベルマンが整理ルールに沿って、AI で最大 {{limit}} 件の議事録の保存先を選びます。合うフォルダがない議事録は、今の場所に残します。", { limit: DOBERMAN_JUDGE_LIMIT })}</li>}
-      {counts.incomplete > 0 && <li>{uiT("LLM で古い順に最大 {{limit}} 件、参加者・議題などのメタデータを補完します。残りはもう一度押すと続きから進みます。", { limit })}</li>}
+      {counts.incomplete > 0 && <li>{uiT("LLM で古い順に最大 {{limit}} 件、タグ（参加者・議題など）を補完します。残りはもう一度押すと続きから進みます。", { limit })}</li>}
     </Plan>,
   }
 }
@@ -428,7 +428,7 @@ function workView(counts: DobermanWorkSniffCounts, limit: DobermanPatrolLimit): 
         ? uiT("MAINTENANCE.md のフォルダへ移せる作業 {{count}} 件", { count: movable })
         : uiT("月・年のフォルダへ移せる作業 {{count}} 件", { count: movable })}</p>}
       {waiting > 0 && <p>{uiT("保存先のフォルダがまだ決まっていない作業が {{count}} 件あります。", { count: waiting })}</p>}
-      {counts.incomplete > 0 && <p>{uiT("TAG.md が無い・欠けている作業 {{count}} 件", { count: counts.incomplete })}</p>}
+      {counts.incomplete > 0 && <p>{uiT("タグが無い・欠けている作業 {{count}} 件", { count: counts.incomplete })}</p>}
       {counts.broken > 0 && <p>{uiT("うち TAG.md を読めないもの {{count}} 件", { count: counts.broken })}</p>}
       {fieldsMissing > 0 && <p>{uiT("うち案件の項目が欠けているもの {{count}} 件", { count: fieldsMissing })}</p>}
       {counts.invalid > 0 && <p>{uiT("決まりに合わない値のある作業 {{count}} 件（整備では直りません）", { count: counts.invalid })}</p>}
@@ -439,7 +439,7 @@ function workView(counts: DobermanWorkSniffCounts, limit: DobermanPatrolLimit): 
         ? uiT("作業 {{count}} 件を MAINTENANCE.md のフォルダへ移します（名前は変えません）。", { count: movable })
         : uiT("先月までの作業 {{count}} 件を月・年のフォルダへ移します（名前は変えません）。", { count: movable })}</li>}
       {waiting > 0 && <li>{uiT("「整備する」を押すと、ドーベルマンが整理ルールに沿って、AI で最大 {{limit}} 件の作業の保存先を選びます。合うフォルダがない作業は、今の場所に残します。", { limit: DOBERMAN_JUDGE_LIMIT })}</li>}
-      {counts.incomplete > 0 && <li>{uiT("LLM で新しい順に最大 {{limit}} 件、TAG.md の空の項目を補います。値のある項目は書き換えません。残りはもう一度押すと続きから進みます。", { limit })}</li>}
+      {counts.incomplete > 0 && <li>{uiT("LLM で新しい順に最大 {{limit}} 件、タグの空の項目を補います。値のある項目は書き換えません。残りはもう一度押すと続きから進みます。", { limit })}</li>}
       {counts.broken > 0 && <li>{uiT("読めない TAG.md は退避してから作り直します。")}</li>}
     </Plan>,
   }

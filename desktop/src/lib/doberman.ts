@@ -291,7 +291,7 @@ export type DobermanMinutesPatrolResult = {
 }
 
 /**
- * 対象を整備する（`doberman patrol --json`、#3208）。メタデータの補完に LLM を使うので、backend はプロジェクトの
+ * 対象を整備する（`doberman patrol --json`、#3208）。タグの補完に LLM を使うので、backend はプロジェクトの
  * 設定で起動する。結果は最後の 1 行だけで、途中経過は出ない。`cancel()` はプロセスツリーごと落とす
  * （書き終えた議事録はそのまま残り、次の実行は残りから続く）。
  */

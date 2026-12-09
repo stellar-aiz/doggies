@@ -1,8 +1,8 @@
 """``doberman patrol``・``tag``・``bury``: 蓄積した情報を整備する（#3204、#3206、#3399）。
 
-``patrol`` は bury（しまう）と tag（メタデータを補う）を決まった順に行い、目次を作り直す。``tag`` と ``bury``（#3399）
+``patrol`` は bury（しまう）と tag（タグを補う）を決まった順に行い、目次を作り直す。``tag`` と ``bury``（#3399）
 は、同じ関数・同じ順で段を 1 つだけ行い（``STEPS``。合成の関数に ``steps`` を渡す）、目次を作り直す。``tag`` は移動
-しない。``bury`` はメタデータを書かず、LLM を呼ぶのは ``MAINTENANCE.md`` でしまう先を選ぶときだけ（日付の整理は
+しない。``bury`` はタグを書かず、LLM を呼ぶのは ``MAINTENANCE.md`` でしまう先を選ぶときだけ（日付の整理は
 host で動き、子を起こさない）。host が子の前に移して ``--bury-run`` で渡すのは、両方の段を行う ``patrol`` だけ。
 ``--json`` は ``patrol`` と同じキーのうち、行った段の ``bury``・``tag`` だけを持つ。``bury --target data`` は、
 記録済みの判断で決まる直置きのファイルだけを移す（ファイルの値を LLM に聞くのは ``tag`` も行う
@@ -11,10 +11,10 @@ host で動き、子を起こさない）。host が子の前に移して ``--bu
 利用者が実行したときと、``--all``（#3489）が繰り返すときだけ動く。対象（``--target``）は本体で固定し、``minutes``
 と ``work``（#3210、``work_tags.py``）と
 ``data``（#3212、``data_tags.py``）。``minutes`` の段は「bury（月・年のフォルダへの移動、``minutes_bury.py``、
-#3205）→ 走査 → メタデータの補完 → 目次の再生成」。``work`` も同じ形で、移動は ``work_bury.py``（#3308）。
+#3205）→ 走査 → タグの補完 → 目次の再生成」。``work`` も同じ形で、移動は ``work_bury.py``（#3308）。
 ``data`` は「直置きのファイルをフォルダへしまう → フォルダのタグ ``TAG.md`` → 目次 ``.doggies/index/data/``」（#3501）。
 
-メタデータの補完（``minutes_tags.py``）は既定で LLM を使い、frontmatter の欠けた議事録を古い順に ``--limit`` 件
+タグの補完（``minutes_tags.py``）は既定で LLM を使い、frontmatter の欠けた議事録を古い順に ``--limit`` 件
 （既定 20）まで埋める。``--limit 0`` なら LLM を使わず、移動と目次の作り直しだけをする。``MAINTENANCE.md`` で
 しまう先を LLM に判断させる件数は ``--judge-limit``（省略すると ``--limit`` と同じ）で別に決められる。Desktop は
 補完を 20 件か 50 件にし、判断は 20 件までにする（#3433）。LLM を呼ぶときだけ
@@ -164,7 +164,7 @@ def _patrol_minutes(
             "tag": {"outcome": "minutes_dir_missing", "limit": limit, "processed": 0, "remaining": 0, "failed": 0},
             "index": index | missing,
         }
-    # 移動は走査より前（目次とメタデータの補完は移動後の場所で動く）。host が済ませていれば、その結果を載せる。
+    # 移動は走査より前（目次とタグの補完は移動後の場所で動く）。host が済ませていれば、その結果を載せる。
     # 一覧の無い organize: month（#3613）も日付の整理で、読んだフォルダ構成の要約は載せる。
     result: dict = dict(summary)
     if "bury" in steps:
@@ -247,7 +247,7 @@ HYDRATE = {
 
 
 def needs_llm(project: Path, target: str, limit: int, judge_limit: int, steps: frozenset[str] = _BOTH) -> bool:
-    """LLM を呼ぶ（= confined で再実行する）か。移動はメタデータの有無を変えないので、移動の前に決めてよい。
+    """LLM を呼ぶ（= confined で再実行する）か。移動はタグの有無を変えないので、移動の前に決めてよい。
 
     ``MAINTENANCE.md``（#3393）が読めた対象は、まだ振り分け先を判断していないものがあるときも LLM を呼ぶ。拒否された
     ときは檻を起こさず、host のまま拒否を報告する。``steps`` に無い段の要否は見ない（日付の整理は LLM を使わないので、
@@ -502,7 +502,7 @@ def _print_minutes(result: dict, console: Console, errors: Console) -> None:
     if "bury" in result and not bury.print_result(result, console, errors):
         minutes_bury.print_report(result["bury"], console, errors)
     if index["outcome"] == "dry_run":
-        pending = f"（メタデータの未整備 {tag['incomplete']} 件）" if tag else ""
+        pending = f"（タグの未整備 {tag['incomplete']} 件）" if tag else ""
         console.print(f"何も変更していません（--dry-run）。LLM も呼んでいません{pending}。")
         return
     if tag is not None:
@@ -535,14 +535,12 @@ _TAG_REASONS = {
 
 def _print_tag(tag: dict, console: Console, errors: Console) -> None:
     if tag["outcome"] == "nothing_to_do":
-        console.print("メタデータ（参加者・議題など）の補完が必要な議事録はありません。")
+        console.print("タグ（参加者・議題など）の補完が必要な議事録はありません。")
     elif tag["outcome"] == "limit_zero":
-        console.print(
-            f"--limit 0 のため、LLM を使ったメタデータの補完はしませんでした（未整備 {tag['incomplete']} 件）。"
-        )
+        console.print(f"--limit 0 のため、LLM を使ったタグの補完はしませんでした（未整備 {tag['incomplete']} 件）。")
     elif tag["outcome"] == "processed":
         console.print(
-            f"議事録のメタデータを補完しました: {tag['processed']} 件を処理し、{tag['written']} 件に書き足しました"
+            f"議事録のタグを補完しました: {tag['processed']} 件を処理し、{tag['written']} 件に書き足しました"
             f"（残り {tag['remaining']} 件）。"
         )
         if tag["remaining"]:
@@ -550,9 +548,9 @@ def _print_tag(tag: dict, console: Console, errors: Console) -> None:
     for item in tag.get("results", []):
         if item["outcome"] == "failed":
             reason = _TAG_REASONS.get(item["reason"], item["reason"])
-            errors.print(f"- メタデータを補完できなかった議事録: {item['path']}（{reason}）")
+            errors.print(f"- タグを補完できなかった議事録: {item['path']}（{reason}）")
         elif item["outcome"] == "changed":
             console.print(f"- 実行中に内容が変わったため書かなかった議事録: {item['path']}")
     for item in tag.get("unsupported", []):
         reason = _TAG_REASONS.get(item["reason"], item["reason"])
-        console.print(f"- メタデータを書き足せない議事録: {item['path']}（{reason}）")
+        console.print(f"- タグを書き足せない議事録: {item['path']}（{reason}）")

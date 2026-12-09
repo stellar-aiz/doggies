@@ -92,7 +92,7 @@ function bodyOf(path: string): string {
  * lib に新しい run* が生えたら、どちらかに分類するまで下の網羅性テストが落ちる。
  */
 const SPAWN_HELPERS = [
-  "runDobermanPatrol", // { cancel }（整備。メタデータの補完に LLM を使う。寿命は DobermanChatProvider。#3208）
+  "runDobermanPatrol", // { cancel }（整備。タグの補完に LLM を使う。寿命は DobermanChatProvider。#3208）
   "runDobermanAutoPatrol", // { cancel }（自動整備。未整備が無くなるまで LLM で整備する。寿命は DobermanChatProvider。#3489）
   "runIngest",
   "runPostMeetingExtras",

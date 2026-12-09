@@ -311,7 +311,7 @@ def test_sniff_counts_match_what_patrol_processes(project, monkeypatch):
     assert payload["tag"]["processed"] == 2 and payload["tag"]["remaining"] == 1
     assert _sniff(project)["incomplete"] == 1
     human = CliRunner().invoke(cli, ["doberman", "sniff", str(project)]).output
-    assert "TAG.md が未整備の作業: 1 件" in human
+    assert "タグが未整備の作業: 1 件" in human
 
 
 def test_runlog_and_doctor_keep_names_and_hash_not_text(project, monkeypatch):
@@ -352,22 +352,22 @@ def test_ac4_created_and_filled_tags_are_counted_apart(project, monkeypatch):
     assert modes == {_RESEARCH: "fill", _DECK: "fill", _NEW: "new"}
     _define(project, _FIELDS + _THIRD)
     _, _, human = _patrol(project, _Fake(), monkeypatch)
-    assert "TAG.md を 0 件作り、既存の 3 件に欠けた項目を書き足しました（残り 0 件）。" in human
-    assert "作業の TAG.md を補いました" not in human
+    assert "タグを 0 件作り、既存の 3 件に欠けた項目を書き足しました（残り 0 件）。" in human
+    assert "作業のタグを補いました" not in human
 
 
 def test_ac4_human_output_separates_created_and_filled_tags(project, monkeypatch):
     _define(project)
     _, _, human = _patrol(project, _Fake(), monkeypatch)
     assert (
-        "作業の TAG.md を整備しました: 3 件を処理し、TAG.md を 1 件作り、既存の 2 件に欠けた項目を書き足しました"
+        "作業のタグを整備しました: 3 件を処理し、タグを 1 件作り、既存の 2 件に欠けた項目を書き足しました"
         "（残り 0 件）。"
     ) in human
 
 
 def test_ac6_a_run_without_filling_reads_as_before(project, monkeypatch):
     code, payload, human = _patrol(project, _Fake(), monkeypatch)
-    assert code == 0 and "作業の TAG.md を補いました: 1 件を処理し、1 件を書きました（残り 0 件）。" in human
+    assert code == 0 and "作業のタグを補いました: 1 件を処理し、1 件を書きました（残り 0 件）。" in human
     assert "整備しました" not in human
 
 

@@ -1,4 +1,4 @@
-"""議事録のメタデータ（先頭の共通 frontmatter）を、既存の議事録に補う規則（#3206）。
+"""議事録のタグ（先頭の共通 frontmatter）を、既存の議事録に補う規則（#3206）。
 
 tag はドッグタグ（迷子札）。議事録 1 件ごとに、これは何かを決まった項目で書いて付ける。
 
@@ -100,7 +100,7 @@ def frontmatter_end(text: str) -> int:
 
 @dataclass(frozen=True)
 class Tag:
-    """議事録 1 件のメタデータの状態。``state`` は ``complete`` / ``incomplete`` / ``unsupported``。"""
+    """議事録 1 件のタグの状態。``state`` は ``complete`` / ``incomplete`` / ``unsupported``。"""
 
     state: str
     reason: str | None  # unsupported の理由
@@ -116,7 +116,7 @@ def _unsupported(reason: str) -> Tag:
 
 
 def read_tag(data: bytes, fields: tuple[Field, ...] = ()) -> Tag:
-    """バイト列からメタデータの状態を読む。BOM・UTF-8 でない・壊れた frontmatter は書き足せないので unsupported。
+    """バイト列からタグの状態を読む。BOM・UTF-8 でない・壊れた frontmatter は書き足せないので unsupported。
 
     ``fields`` は案件の整備定義の項目。``project_fields`` の下にキーが無いものを ``missing_fields`` に入れる。
     """
