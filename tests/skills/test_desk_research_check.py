@@ -572,10 +572,10 @@ def test_unknown_plan_keys_and_missing_required_paths_are_format_errors(project:
 
 
 def test_init_writes_headers_from_the_shared_definition(tmp_path: Path) -> None:
-    work = tmp_path / "3_Work" / "20261021_1000_調査"
-    r = subprocess.run([sys.executable, "-I", str(INIT), "--work-dir", str(work)], capture_output=True, text=True)
+    version = tmp_path / "3_Work" / "20261021_1000_調査" / "v1"
+    r = run_init("--version-dir", str(version))
     assert r.returncode == 0, r.stderr
-    v1 = work / "v1"
+    v1 = version
     with open(v1 / "outputs" / "sources.csv", encoding="utf-8", newline="") as fp:
         assert tuple(next(csv.reader(fp))) == SPEC.SOURCE_COLUMNS
     with open(v1 / "outputs" / "claims.csv", encoding="utf-8", newline="") as fp:
@@ -596,29 +596,7 @@ def test_skill_md_does_not_transcribe_the_format() -> None:
     assert "<SKILL_DIR>/scripts/init.py" in text and "<SKILL_DIR>/scripts/check.py" in text
 
 
-def test_init_upgrade_copies_ledgers_and_keeps_ids(tmp_path: Path) -> None:
-    """引き上げ: v{n+1} は計画と outputs/ の複製で、判定結果は複製しない。"""
-    version = write_version(
-        tmp_path,
-        plan=plan_toml([{"id": "Q-001"}]),
-        sources=[source("S-001", URL_A)],
-        claims=[claim("C-001", "Q-001", "S-001")],
-    )
-    (version / "check-result.json").write_text("{}", encoding="utf-8")
-    work = version.parent
-    r = subprocess.run([sys.executable, "-I", str(INIT), "--work-dir", str(work)], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    v2 = work / "v2"
-    assert (v2 / "outputs" / "claims.csv").read_text(encoding="utf-8") == (
-        version / "outputs" / "claims.csv"
-    ).read_text(encoding="utf-8")
-    assert (v2 / "research-plan.toml").read_text(encoding="utf-8") == (version / "research-plan.toml").read_text(
-        encoding="utf-8"
-    )
-    assert not (v2 / "check-result.json").exists()
-
-
-# ---- #3307: 日をまたいだ続きは前の作業から新しい作業フォルダの v1 を作る -----------------
+# ---- #76: 作業フォルダと版は work start が決め、init.py は返った版を用意するだけ ----------------
 
 
 def snapshot(root: Path) -> dict[str, str]:
@@ -631,76 +609,146 @@ def snapshot(root: Path) -> dict[str, str]:
     }
 
 
-def previous_work(tmp_path: Path) -> Path:
-    """版 v1・v2 を持つ調査の作業フォルダ。v2 に計画・outputs/・判定結果がある。"""
-    write_version(
-        tmp_path,
-        plan=plan_toml([{"id": "Q-001"}]),
-        sources=[source("S-001", URL_A)],
-        claims=[claim("C-001", "Q-001", "S-001")],
-    )
-    v2 = write_version(
-        tmp_path,
-        plan=plan_toml([{"id": "Q-001"}, {"id": "Q-002"}]),
-        sources=[source("S-001", URL_A), source("S-002", URL_B)],
-        claims=[claim("C-001", "Q-001", "S-001"), claim("C-002", "Q-002", "S-002")],
-        name="v2",
-    )
-    (v2 / "check-result.json").write_text("{}", encoding="utf-8")
-    (v2 / "check-result-2.json").write_text("{}", encoding="utf-8")
-    return v2.parent
-
-
 def run_init(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run([sys.executable, "-I", str(INIT), *args], capture_output=True, text=True)
 
 
-def test_init_from_previous_work_starts_v1_from_its_latest_version(tmp_path: Path) -> None:
-    """AC-3: --from の最大の版の計画と outputs/ が新しい作業フォルダの v1 に入り、前の作業は変わらない。"""
-    a = previous_work(tmp_path)
-    b = tmp_path / "3_Work" / "20261116_0900_調査"
-    before = snapshot(a)
-    r = run_init("--work-dir", str(b), "--from", str(a))
+def work_start(project: Path, now: str, name: str = "市場調査") -> dict:
+    """実物の ``work start`` で作業フォルダと版を決めて作り、返り値（CLI の JSON と同じ形）を返す。"""
+    from doggies.commands.work.start import start
+
+    return start(project, "name", name, "市場の概況", now).payload()
+
+
+def version_of(project: Path, decided: dict) -> Path:
+    return project / decided["folder"] / decided["version"]
+
+
+def research(version: Path, questions: list[str], sources: list[dict], claims: list[dict]) -> None:
+    """版に計画と台帳・報告書を書く（調査を終えて納品した状態）。"""
+    plan = plan_toml([{"id": q} for q in questions])
+    outputs = version / SPEC.OUTPUTS_DIR
+    outputs.mkdir(parents=True, exist_ok=True)
+    (version / SPEC.PLAN_FILE).write_text(plan, encoding="utf-8")
+    for file, columns, rows in (
+        (SPEC.SOURCES_FILE, SPEC.SOURCE_COLUMNS, sources),
+        (SPEC.CLAIMS_FILE, SPEC.CLAIM_COLUMNS, claims),
+    ):
+        with open(outputs / file, "w", encoding="utf-8", newline="") as fp:
+            w = csv.DictWriter(fp, fieldnames=list(columns))
+            w.writeheader()
+            w.writerows(rows)
+    (outputs / SPEC.FINDINGS_FILE).write_text(FINDINGS_OK, encoding="utf-8")
+    (version / "check-result.json").write_text("{}", encoding="utf-8")
+
+
+def test_ac1_new_research_uses_the_version_work_start_made(tmp_path: Path) -> None:
+    """#76 AC-1: work start の空の v1/outputs/ に雛形を置き、v2 を作らない。"""
+    decided = work_start(tmp_path, "20261021_1000")
+    assert decided["version"] == "v1" and decided["tag"] == "created"
+    r = run_init("--version-dir", str(version_of(tmp_path, decided)))
     assert r.returncode == 0, r.stderr
-    assert snapshot(a) == before
-    copied = snapshot(b / "v1")
-    expected = {k: v for k, v in snapshot(a / "v2").items() if not k.startswith("check-result")}
-    assert copied == expected
-    assert sorted(p.name for p in b.iterdir()) == ["v1"]
-    assert not list(b.rglob("check-result*.json"))
+    folder = tmp_path / decided["folder"]
+    assert sorted(p.name for p in folder.iterdir()) == ["TAG.md", "v1"]
+    assert sorted(p.name for p in (folder / "v1" / "outputs").iterdir()) == sorted(
+        [SPEC.SOURCES_FILE, SPEC.CLAIMS_FILE, SPEC.FINDINGS_FILE]
+    )
+    assert (folder / "v1" / SPEC.PLAN_FILE).is_file()
 
 
-@pytest.mark.parametrize("case", ["work_dir_has_versions", "missing_from", "from_without_versions", "same_as_work_dir"])
-def test_init_from_refuses_and_writes_nothing(tmp_path: Path, case: str) -> None:
-    """AC-5: 指定の誤りでは 0 以外で終わって理由を出し、どちらのフォルダにも書かない。"""
-    a = previous_work(tmp_path)
-    b = tmp_path / "3_Work" / "20261116_0900_調査"
-    if case == "work_dir_has_versions":
-        (b / "v1").mkdir(parents=True)
-        source_dir, reason = a, "版が既にある"
-    elif case == "missing_from":
-        source_dir, reason = tmp_path / "3_Work" / "無い", "前の作業フォルダが無い"
-    elif case == "from_without_versions":
-        source_dir, reason = tmp_path / "3_Work" / "20261101_0900_版なし", "版（v{数字}）が無い"
-        source_dir.mkdir()
-        (source_dir / "TAG.md").write_text("---\nsummary: s\nstatus: 進行中\n---\n", encoding="utf-8")
+def test_ac2_same_day_after_delivery_copies_the_previous_version(tmp_path: Path) -> None:
+    """#76 AC-2: 納品済みの v1 の後に work start が v2 を返し、--from v1 で計画と outputs/ を複製する。"""
+    first = work_start(tmp_path, "20261021_1000")
+    v1 = version_of(tmp_path, first)
+    research(v1, ["Q-001"], [source("S-001", URL_A)], [claim("C-001", "Q-001", "S-001")])
+    before = snapshot(v1)
+    second = work_start(tmp_path, "20261021_1400")
+    assert (second["folder"], second["version"], second["version_rule"]) == (
+        first["folder"],
+        "v2",
+        "next_after_delivered",
+    )
+    v2 = version_of(tmp_path, second)
+    r = run_init("--version-dir", str(v2), "--from", str(v1))
+    assert r.returncode == 0, r.stderr
+    assert snapshot(v1) == before
+    assert snapshot(v2) == {k: v for k, v in before.items() if not k.startswith("check-result")}
+    assert sorted(p.name for p in v1.parent.iterdir()) == ["TAG.md", "v1", "v2"]
+
+
+def test_ac3_next_day_continues_into_a_new_folder(tmp_path: Path) -> None:
+    """#76 AC-3: 日をまたいだ続きは新しいフォルダの v1 に前の最大の版を複製し、前のフォルダは変わらない。"""
+    first = work_start(tmp_path, "20261021_1000")
+    research(version_of(tmp_path, first), ["Q-001"], [source("S-001", URL_A)], [claim("C-001", "Q-001", "S-001")])
+    v2 = version_of(tmp_path, work_start(tmp_path, "20261021_1400"))
+    research(
+        v2,
+        ["Q-001", "Q-002"],
+        [source("S-001", URL_A), source("S-002", URL_B)],
+        [claim("C-001", "Q-001", "S-001"), claim("C-002", "Q-002", "S-002")],
+    )
+    old = tmp_path / first["folder"]
+    before = snapshot(old)
+    nextday = work_start(tmp_path, "20261116_0900")
+    assert nextday["rule"] == "new_day" and nextday["continues"] == old.name
+    assert f"continues: {old.name}" in (tmp_path / nextday["folder"] / "TAG.md").read_text(encoding="utf-8")
+    new_v1 = version_of(tmp_path, nextday)
+    r = run_init("--version-dir", str(new_v1), "--from", str(v2))
+    assert r.returncode == 0, r.stderr
+    assert snapshot(old) == before
+    assert snapshot(new_v1) == {k: v for k, v in snapshot(v2).items() if not k.startswith("check-result")}
+
+
+def test_ac10a_version_in_progress_is_left_as_it_is(tmp_path: Path) -> None:
+    """#76 AC-10 (a): 計画と台帳・報告書がそろった版は書き換えず、終了 0。"""
+    version = version_of(tmp_path, work_start(tmp_path, "20261021_1000"))
+    assert run_init("--version-dir", str(version)).returncode == 0
+    (version / SPEC.OUTPUTS_DIR / SPEC.FINDINGS_FILE).write_text("書きかけ", encoding="utf-8")
+    before = snapshot(version)
+    r = run_init("--version-dir", str(version))
+    assert r.returncode == 0, r.stderr
+    assert "作業中の版" in r.stdout
+    assert snapshot(version) == before
+
+
+@pytest.mark.parametrize("case", ["missing_ledger", "from_onto_a_plan", "from_without_plan", "from_missing", "same"])
+def test_ac10_refuses_and_writes_nothing(tmp_path: Path, case: str) -> None:
+    """#76 AC-10 (b)〜(d): 欠けた版・計画のある版への --from・計画の無い --from は 0 以外で止まり、何も書かない。"""
+    first = work_start(tmp_path, "20261021_1000")
+    v1 = version_of(tmp_path, first)
+    research(v1, ["Q-001"], [source("S-001", URL_A)], [claim("C-001", "Q-001", "S-001")])
+    target, args = version_of(tmp_path, work_start(tmp_path, "20261021_1400")), []
+    if case == "missing_ledger":
+        assert run_init("--version-dir", str(target)).returncode == 0
+        (target / SPEC.OUTPUTS_DIR / SPEC.CLAIMS_FILE).unlink()
+        reason = f"{SPEC.OUTPUTS_DIR}/{SPEC.CLAIMS_FILE}"
+    elif case == "from_onto_a_plan":
+        assert run_init("--version-dir", str(target)).returncode == 0
+        args, reason = ["--from", str(v1)], "上書きしない"
+    elif case == "from_without_plan":
+        empty = v1.parent / "v9"
+        (empty / SPEC.OUTPUTS_DIR).mkdir(parents=True)
+        args, reason = ["--from", str(empty)], "計画のある版を渡す"
+    elif case == "from_missing":
+        args, reason = ["--from", str(v1.parent / "無い")], "前の版が無い"
     else:
-        b, source_dir, reason = a, a, "同じフォルダ"
-    before_a, before_b, before_from = snapshot(a), snapshot(b), snapshot(source_dir)
-    b_existed = b.exists()
-    r = run_init("--work-dir", str(b), "--from", str(source_dir))
+        args, reason = ["--from", str(target)], "同じ版"
+    before = snapshot(tmp_path / "3_Work")
+    r = run_init("--version-dir", str(target), *args)
     assert r.returncode != 0
     assert reason in r.stderr
-    assert (snapshot(a), snapshot(b), snapshot(source_dir)) == (before_a, before_b, before_from)
-    assert b.exists() == b_existed
+    assert snapshot(tmp_path / "3_Work") == before
 
 
-def test_skill_md_leaves_the_folder_to_husky_rule_and_passes_from() -> None:
-    """AC-7: 引き上げを無条件に同じ作業フォルダへ入れず、Husky の規則を指し、新しいフォルダでは --from を渡す。"""
+def test_skill_md_leaves_the_folder_to_work_start_and_passes_from() -> None:
+    """#76 AC-4: 作業フォルダの刻印も版も自分で作らず、work start の返り値と --from <前の版> を使う。"""
     text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     assert "同じ作業フォルダを使い" not in text
     assert "「作業の置き場と版」" in text
-    assert "--from <前の作業フォルダ>" in text
+    assert "work start name" in text
+    assert "--version-dir {folder}/{version}" in text
+    assert "--from <前の版>" in text
+    assert "--work-dir" not in text
 
 
 # ---- AC-7 / AC-11: 既存ファイルの変更 ------------------------------------------------------
