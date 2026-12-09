@@ -122,8 +122,8 @@ def seed(home: Path) -> Path:
         "tagged": tagged,
         "clean_minutes": clean_minutes,
         "expected_status": {
-            "project": {"incomplete": 3, "complete": 1, "unsupported": 0, "index": "stale", "movable": 3},
-            "clean_project": {"incomplete": 0, "complete": 1, "unsupported": 0, "index": "current", "movable": 0},
+            "project": {"incomplete": 3, "complete": 1, "index": "stale", "movable": 3},
+            "clean_project": {"incomplete": 0, "complete": 1, "index": "current", "movable": 0},
             "rejected_project": {
                 "index": "skipped",
                 "definition": {"outcome": "rejected", "reason": "schema", "keyword": "additionalProperties"},

@@ -355,3 +355,82 @@ def test_3608_sniff_reports_an_unreadable_usecase_folder(project, monkeypatch):
     )
     logged = _events(project)["usecase_index_list_failed"]
     assert doctor._vocabulary_entry("usecase_index_list_failed", logged)["reason"] == "PermissionError"
+
+
+# ---------------------------------------------------------------------------
+# Issue #94: 整備では直らない物（形の合わないタグ・決められない重複・切れた参照）とルーチンの目次
+# ---------------------------------------------------------------------------
+
+_ROUTINE = _WORK / "Routine"
+
+
+def _work_tag(project: Path, name: str, text: str) -> Path:
+    folder = project / _WORK / name
+    (folder / "v1").mkdir(parents=True)
+    (folder / "TAG.md").write_text(text, encoding="utf-8")
+    return folder
+
+
+def _tag_problems(project: Path) -> dict[str, str]:
+    """古い形の TAG.md 1 件、同じ ID の作業 2 件（目次が無いので元を決められない）、消したルーチンを指す作業 1 件、
+    ルーチン 1 件とその目次。"""
+    from doggies.commands.doberman import routine_tags
+    from doggies.services.runlog import RunLog
+    from doggies.utils.object_id import new_id
+
+    ids = {"dup": new_id("work"), "gone": new_id("routine"), "routine": new_id("routine")}
+    _work_tag(project, "20251101_0900_古い形", "---\nsummary: 古い要約\n---\n")
+    for name in ("20251102_0900_元", "20251102_0900_写し"):
+        _work_tag(project, name, f'---\nid: "{ids["dup"]}"\ntopics: ["価格"]\n---\n')
+    _work_tag(project, "20251103_0900_切れた", f'---\nid: "{new_id("work")}"\nroutine: "{ids["gone"]}"\n---\n')
+    (project / _ROUTINE / "weekly").mkdir(parents=True)
+    (project / _ROUTINE / "weekly" / "SKILL.md").write_text("# 週次\n", encoding="utf-8")
+    (project / _ROUTINE / "weekly" / "TAG.md").write_text(
+        f'---\nid: "{ids["routine"]}"\nname: "weekly"\n---\n', encoding="utf-8"
+    )
+    with RunLog(cwd=project, dog="doberman", run_kind="fixture") as log:
+        routine_tags.regenerate_index(project, log)
+    return ids
+
+
+def test_94_sniff_lists_what_patrol_cannot_fix_and_writes_nothing(project, monkeypatch):
+    """AC-1: 形の合わないタグの場所と理由、決められない重複、切れた参照、ルーチンの目次が出て、何も書き換えない。"""
+    ids = _tag_problems(project)
+    _forbid_llm(monkeypatch)
+    before = _snapshot(project)
+    payload = _sniff(project)
+    work = payload["sniff"]["work"]
+    assert work["mismatched"] == 1
+    assert work["mismatched_items"] == [{"path": "3_Work/20251101_0900_古い形/", "reasons": ["unknown_key"]}]
+    assert work["duplicates"] == [
+        {"id": ids["dup"], "paths": ["3_Work/20251102_0900_元/", "3_Work/20251102_0900_写し/"]}
+    ]
+    assert work["broken_links"] == [{"path": "3_Work/20251103_0900_切れた/", "field": "routine", "target": ids["gone"]}]
+    assert work["duplicates_total"] == 1 and work["broken_links_total"] == 1
+    assert {"target": "routine", "pages": [".doggies/index/routine/ALL_INDEX.md"]} in payload["indexes"]
+    assert _snapshot(project) == before
+    # 総数だけを RunLog の件数に写し、1 件ずつは個別のイベントに残す。どれも doctor の語彙にある。
+    from doggies.commands.doberman import doctor
+
+    events = _events(project)
+    counted = doctor._vocabulary_entry("work_sniffed", events["work_sniffed"])
+    assert counted["duplicates_total"] == 1 and counted["broken_links_total"] == 1
+    assert "duplicates" not in events["work_sniffed"] and "mismatched_items" not in events["work_sniffed"]
+    for name in ("work_tag_mismatched", "work_tag_id_duplicate", "work_index_link_broken"):
+        assert name in events and name in doctor._VOCABULARY, name
+
+
+def test_94_the_routine_index_is_listed_only_with_work(project):
+    """AC-6: ルーチンの目次は作業を調べるときに並ぶ。目次のファイルが無ければ並ばない。"""
+    assert not any(index.get("target") == "routine" for index in _sniff(project)["indexes"])
+    _tag_problems(project)
+    assert not any(index.get("target") == "routine" for index in _sniff(project, "--target", "minutes")["indexes"])
+    assert any(index.get("target") == "routine" for index in _sniff(project, "--target", "work")["indexes"])
+
+
+def test_94_lists_are_capped_and_the_totals_are_kept(project, monkeypatch):
+    monkeypatch.setattr("doggies.commands.doberman.sniff._SHOWN_ITEMS", 2)
+    for n in range(3):
+        _work_tag(project, f"2025110{n}_0900_古い{n}", "---\nsummary: x\n---\n")
+    work = _sniff(project, "--target", "work")["sniff"]["work"]
+    assert work["mismatched"] == 3 and len(work["mismatched_items"]) == 2

@@ -12,12 +12,17 @@
 - タグの件数: 対象ごとの走査（``minutes_tags.scan``・``work_tags.scan``・``data_tags.units``）の ``Found.counts``
   （``patrol`` の ``tag`` と同じ）。``incomplete`` はタグを書く物（タグの無い物と欠けたタグ）、``absent`` は
   そのうちタグの無い物、``complete``・``mismatched``（形の合わないタグ。書き換えない）
-  ・``unreadable``（タグを読めない物）。Issue #90 より
-  前の desktop が読む ``unsupported``（= ``unreadable``）、作業の ``broken``・データの ``unexamined``（どちらも
-  もう無い概念で常に 0）も残す
+  ・``unreadable``（タグを読めない物）。Issue #90 より前の desktop が読んだ ``unsupported``・``broken``・
+  ``unexamined`` は、desktop が今の欄を読むようになったので出さない（Issue #94。doctor は古い実行の件数として読む）
 - 目次: タグから作り直した目次と今の ``.doggies/index/<対象>/ALL_INDEX.md`` を比べる（``tags.index_state``。ID の付け
   直しはしない）
-
+- 整備では直らない物（Issue #94）: 形の合わないタグ ``mismatched_items``（``[{path, reasons}]``、
+  ``Found.mismatched``）、元を決められない同じ ID ``duplicates``（``[{id, paths}]``）、指す先の無い参照
+  ``broken_links``（``[{path, field, target}]``）。どれも ``patrol --json`` と同じ名前と形で、同じ関数
+  （``tags.settle_ids``）で求める。一覧は先頭 ``_SHOWN_ITEMS`` 件までで、総数は ``mismatched``・
+  ``duplicates_total``・``broken_links_total``。作業の参照は ``patrol`` と同じくルーチンの目次に載る ID と照らす
+  （ルーチンは読むだけ）。``{対象}_sniffed`` には総数だけを残し、1 件ずつは ``{頭}_tag_mismatched``・
+  ``{頭}_tag_id_duplicate``・``{対象}_index_link_broken`` が残す
 目次の状態は ``current``（同じ）・``stale``（作り直せば変わる）・``unmarked``（人が書いた目次。``patrol`` は
 上書きしない）・``missing``・``{対象}_dir_missing``・``skipped``（フォルダ構成が拒否された）。
 
@@ -25,7 +30,7 @@
 ``patrol --json`` と同じ要約 ``maintenance`` を足し、``bury`` を記録済みの判断による振り分けの予定にする（振り分けを
 待つ件数は ``bury.judge.remaining``）。拒否されたら件数を数えず 0 にし、``index`` を ``skipped`` にする。無ければ
 何も変えない。
-``_TARGETS`` の各関数は ``(project, log)`` を受け、``incomplete``・``complete``・``unsupported``（件数）と
+``_TARGETS`` の各関数は ``(project, log)`` を受け、``incomplete``・``complete``・``unreadable``（件数）と
 ``index``（目次の状態の名前）を持つ dict を返す。
 対象を足すときは、この形の関数を書いて ``_TARGETS`` に 1 行足す。
 
@@ -39,7 +44,8 @@ RunLog（``run_kind`` は ``sniff``）: 台帳を読んだ後に ``minutes_statu
 読めなければ ``{"error": 理由}`` と ``track_sniff_failed``。
 
 目次の一覧（#3608）: 件数を数える前に対象別・探し方別の目次を列挙し、途中経過と完了結果の
-``indexes`` に載せる。各項目は ``target`` または ``name`` と、実在する通常ファイルの相対パス
+``indexes`` に載せる。ルーチンの目次（``target`` が ``routine``、Issue #94）は作業の整備が作るので、作業を調べるときに
+並べる。各項目は ``target`` または ``name`` と、実在する通常ファイルの相対パス
 ``pages``（目次は 1 ファイルなので 0〜1 件。以前の続きのページは並べない、#11）を持つ。列挙の失敗と除外した名前は
 RunLog に残す。
 
@@ -72,6 +78,7 @@ from doggies.commands.doberman import (
     minutes_bury,
     minutes_tags,
     records,
+    routine_tags,
     tags,
     track,
     usecase_index,
@@ -90,15 +97,27 @@ from doggies.services.runlog import RunLog
 _STAGE = "sniff"
 #: 人向けの表示で、しまう予定の行き先を出す件数の上限（残りは件数だけ）。
 _SHOWN_MOVES = 5
+#: ``--json`` に載せる、形の合わないタグ・決められない重複・切れた参照の一覧の上限（超えた分は件数だけ、Issue #94）。
+_SHOWN_ITEMS = 20
 
 
-def _counted(kind: tags.Kind, project: Path, found: tags.Found, log: RunLog) -> dict:
+def _counted(
+    kind: tags.Kind, project: Path, found: tags.Found, log: RunLog, known: dict[str, set[str]] | None = None
+) -> dict:
     tags.log_found(kind, found, log)
     counts = found.counts()
-    return counts | {"unsupported": counts["unreadable"], "index": tags.index_state(project, kind, found)}
+    _, extra = tags.settle_ids(project, kind, found, log, known=known)
+    problems = {
+        "mismatched_items": found.mismatched[:_SHOWN_ITEMS],
+        "duplicates": extra["duplicates"][:_SHOWN_ITEMS],
+        "duplicates_total": len(extra["duplicates"]),
+        "broken_links": extra["broken_links"][:_SHOWN_ITEMS],
+        "broken_links_total": len(extra["broken_links"]),
+    }
+    return counts | problems | {"index": tags.index_state(project, kind, found)}
 
 
-_ZERO = dict.fromkeys(("incomplete", "absent", "complete", "mismatched", "unreadable", "unsupported", "movable"), 0)
+_ZERO = dict.fromkeys(("incomplete", "absent", "complete", "mismatched", "unreadable", "movable"), 0)
 
 
 def _layout(project: Path, target: str, log: RunLog) -> tuple[layouts.Loaded, dict]:
@@ -131,30 +150,32 @@ def _planned(project: Path, log: RunLog, layout: layouts.Loaded) -> dict:
 
 def _work(project: Path, log: RunLog) -> dict:
     """作業の ``TAG.md``（#3210）。``patrol --target work --dry-run`` と同じ走査と数え方。"""
-    zero = _ZERO | {"broken": 0}
     layout, extra = _layout(project, "work", log)
     if layout.rejection is not None:
-        return zero | extra | {"index": "skipped"}
+        return _ZERO | extra | {"index": "skipped"}
     if not (project / work_bury.WORK_RELDIR).is_dir():
-        return zero | {"index": "work_dir_missing"}
-    counted = _counted(work_tags.KIND, project, work_tags.scan(project, layout=layout.classifier), log)
+        return _ZERO | {"index": "work_dir_missing"}
+    # 使ったルーチンは、patrol と同じくルーチンの目次に載る ID と照らす（読むだけ。0 件でも空の集合で照らす）。
+    _, routine_ids = routine_tags.scan_known(project, log)
+    routines = {routine_tags.KIND.kind: routine_ids}
+    found = work_tags.scan(project, layout=layout.classifier)
+    counted = _counted(work_tags.KIND, project, found, log, known=routines)
     planned = work_bury.run(project, log, layout.classifier, judge_limit=0, backend_name="", dry_run=True)
-    return counted | {"broken": 0} | _buried(planned) | extra
+    return counted | _buried(planned) | extra
 
 
 def _data(project: Path, log: RunLog) -> dict:
     """データのタグ（#3501）。``patrol --target data --dry-run`` と同じ走査と数え方で、中身は読まない。"""
-    zero = _ZERO | {"unexamined": 0}
     layout, extra = _layout(project, "data", log)
     if layout.rejection is not None:
-        return zero | extra | {"index": "skipped"}
+        return _ZERO | extra | {"index": "skipped"}
     if not (project / data_scan.DATA_RELDIR).is_dir():
-        return zero | {"index": "data_dir_missing"}
+        return _ZERO | {"index": "data_dir_missing"}
     found = data_tags.units(project, data_scan.scan(project, log))
     report, _ = data_bury.bury_data(
         project, log, layout.maintenance, limit=0, judge_limit=0, backend_name="", dry_run=True
     )
-    return _counted(data_tags.KIND, project, found, log) | {"unexamined": 0} | _buried(report) | extra
+    return _counted(data_tags.KIND, project, found, log) | _buried(report) | extra
 
 
 _TARGETS = {"minutes": _minutes, "work": _work, "data": _data}
@@ -163,6 +184,7 @@ _INDEX_DIRS = {
     "minutes": Path(minutes_tags.KIND.index_reldir),
     "work": Path(work_tags.KIND.index_reldir),
     "data": Path(data_tags.KIND.index_reldir),
+    "routine": Path(routine_tags.KIND.index_reldir),
 }
 
 
@@ -173,7 +195,8 @@ _INDEX_NAME = re.compile(re.escape(index_page.NAME))
 def list_indexes(project: Path, targets: tuple[str, ...], log: RunLog) -> list[dict]:
     """件数の集計と独立して、開ける対象別・探し方別の目次を列挙する。``pages`` は 0〜1 件（形は desktop と共有）。"""
     indexes = []
-    for target in targets:
+    # ルーチンの目次は作業の整備が作る（``work_tags.write_index``）ので、作業を調べるときに並べる（Issue #94）。
+    for target in (*targets, "routine") if "work" in targets else targets:
         try:
             found, refused = records.list_pages(project, _INDEX_DIRS[target], _INDEX_NAME)
         except (OSError, SessionLockError, records.JournalError) as exc:
@@ -208,7 +231,8 @@ def _usecases(project: Path, log: RunLog) -> list[dict]:
 
 
 #: 要約・予定は、読み込みと bury の段が自分のイベント（maintenance_* / *_bury_*）で残している。
-_NOT_COUNTS = ("maintenance", "bury")
+#: 形の合わないタグ・重複・切れた参照の一覧は、``{kind}_tag_mismatched`` などが 1 件ずつ残している。
+_NOT_COUNTS = ("maintenance", "bury", "mismatched_items", "duplicates", "broken_links")
 
 
 def collect(
@@ -334,6 +358,10 @@ def _print_counts(console: Console, label: str, counts: dict, target: str) -> No
         console.print(f"形の合わないタグ: {counts['mismatched']} 件（書き換えません。消せば次の整備で付け直します）")
     if counts["unreadable"]:
         console.print(f"タグを読めない{label}: {counts['unreadable']} 件")
+    if counts.get("duplicates_total"):
+        console.print(f"同じ ID のタグが複数あり、どれが元か決められないもの: {counts['duplicates_total']} 件")
+    if counts.get("broken_links_total"):
+        console.print(f"指す先が見つからない参照: {counts['broken_links_total']} 件")
     if counts["index"] == "stale":
         console.print(f"目次は古くなっています（doggies doberman patrol --target {target} で作り直せます）")
 
