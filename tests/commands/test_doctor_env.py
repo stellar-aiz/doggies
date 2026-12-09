@@ -681,6 +681,49 @@ class TestRecentPack:
         result = doctor_env._probe_recent_pack()
         assert result["checked"] is True and result["ok"] is None and "error" in result
 
+    def test_same_second_runs_are_ordered_by_number(self):
+        """同じ秒の run は通し番号の数で並べる（``-pack-10`` が ``-pack-2`` より新しい）。 # [LOGIC]"""
+        home = Path.home()
+        for run_id in ("20261207-000000-pack", "20261207-000000-pack-2", "20261207-000000-pack-10"):
+            self._write_run(home, run_id, [], {"succeeded_assets": [], "failed_assets": []})
+        assert doctor_env._probe_recent_pack()["run_id"] == "20261207-000000-pack-10"
+        self._write_run(home, "20261207-000001-pack", [], {"succeeded_assets": [], "failed_assets": []})
+        assert doctor_env._probe_recent_pack()["run_id"] == "20261207-000001-pack"
+
+    def test_plugin_rows_survive_rich_markup(self):
+        """版・結果・コードの ``[...]`` を Rich のタグとして読まない（``1.0[beta]`` で落ちず、消えない）。
+
+        # [LOGIC]
+        """
+        from rich.console import Console
+
+        self._write_run(
+            Path.home(),
+            "20261207-000000-pack",
+            [
+                (
+                    "setup_pack_plugin_installed",
+                    {"name": "alpha", "version": "1.0[beta]", "outcome": "replaced", "previous_version": "0.9[rc]"},
+                ),
+                (
+                    "setup_pack_plugin_installed",
+                    {"name": "gamma", "version": "2.0[/]", "outcome": "[red]unchanged", "previous_version": None},
+                ),
+                (
+                    "setup_pack_plugin_refused",
+                    {"name": "beta", "version": "1.0", "detail_code": "[/bold]", "message": "x"},
+                ),
+            ],
+            {"succeeded_assets": [], "failed_assets": []},
+        )
+        rows = dict(doctor_env._recent_pack_rows(doctor_env._probe_recent_pack()))
+        console = Console(record=True, width=200)
+        for label in ("plugin alpha", "plugin gamma", "plugin beta"):
+            console.print(rows[label])
+        text = console.export_text()
+        assert "1.0[beta]" in text and "0.9[rc]" in text
+        assert "[red]unchanged 2.0[/]" in text and "[/bold]" in text
+
     def test_collect_has_recent_pack(self):
         """``--json`` に ``recent_pack`` が出る。 # [BUILD]"""
         assert doctor_env.collect()["recent_pack"]["checked"] is False
