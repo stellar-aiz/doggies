@@ -38,11 +38,12 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime
 from functools import cache
+from typing import Any
 
 import jsonschema
 import yaml
@@ -202,7 +203,7 @@ class Rejection:
 
 
 def _breaks_line(text: str) -> bool:
-    return any(unicodedata.category(char) == "Cc" or char in "  " for char in text)
+    return any(unicodedata.category(char) == "Cc" or char in "\u2028\u2029" for char in text)
 
 
 def _schema_rejection(error: jsonschema.ValidationError) -> Rejection:
@@ -210,8 +211,8 @@ def _schema_rejection(error: jsonschema.ValidationError) -> Rejection:
     if error.validator == "additionalProperties" and isinstance(error.instance, dict):
         allowed = error.schema.get("properties", {}) if isinstance(error.schema, dict) else {}
         unknown = sorted(key for key in error.instance if key not in allowed)
-        if unknown and _LOCATION_KEY.fullmatch(str(unknown[0])):
-            path.append(str(unknown[0]))
+        if unknown and (key := _key_location(str(unknown[0]))):
+            path.append(key)
     return Rejection("schema", str(error.validator), ".".join(path) or None)
 
 
@@ -273,19 +274,17 @@ def _label(raw: dict, where: str) -> str | Rejection:
     return label.strip()
 
 
-def _name(raw: dict, where: str) -> Rejection | None:
-    """Property と Link の名前の予約語（YAML の語と、主キーの ``id``）。"""
-    if raw["name"] in YAML_WORDS or raw["name"] == ID_KEY:
+def _head(item: dict, where: str) -> str | Rejection:
+    """Property と Link に共通の検査（表示名と名前の予約語）。通れば表示名。"""
+    if item["name"] in YAML_WORDS or item["name"] == ID_KEY:
         return Rejection("reserved_name", location=f"{where}.name")
-    return None
+    return _label(item, where)
 
 
-def _build_property(item: dict, where: str) -> Property | Rejection:
-    label = _label(item, where)
+def _build_property(item: Any, where: str) -> Property | Rejection:
+    label = _head(item, where)
     if isinstance(label, Rejection):
         return label
-    if reserved := _name(item, where):
-        return reserved
     value_type, writer = item["type"], item["writer"]
     for key, types in _LIMIT_KEYS.items():
         if value_type in types and key not in item:
@@ -305,55 +304,31 @@ def _build_property(item: dict, where: str) -> Property | Rejection:
     )
 
 
-def _build_link(item: dict, where: str) -> LinkType | Rejection:
-    label = _label(item, where)
+def _build_link(item: Any, where: str) -> LinkType | Rejection:
+    label = _head(item, where)
     if isinstance(label, Rejection):
         return label
-    if reserved := _name(item, where):
-        return reserved
     # Link の値は ID。ID は機械だけが発行し、LLM には書かせない。
     if item["writer"] != "machine":
         return Rejection("machine_only", location=f"{where}.writer")
     return LinkType(item["name"], label, item["target"], item["writer"])
 
 
-def _build_properties(raw: list, where: str) -> list[Property] | Rejection:
-    built: list[Property] = []
+def _collect[T: (Property, LinkType)](
+    raw: list, where: str, seen: set[str], build: Callable[[object, str], T | Rejection]
+) -> list[T] | Rejection:
+    """``raw`` の各項目を ``build`` で作る。名前は ``seen`` と重ならないこと（作るたびに足す）。"""
+    built: list[T] = []
     for index, item in enumerate(raw):
-        prop = _build_property(item, f"{where}.{index}")
-        if isinstance(prop, Rejection):
-            return prop
-        if any(other.name == prop.name for other in built):
-            return Rejection("duplicate_name", location=f"{where}.{index}.name")
-        built.append(prop)
+        at = f"{where}.{index}"
+        made = build(item, at)
+        if isinstance(made, Rejection):
+            return made
+        if made.name in seen:
+            return Rejection("duplicate_name", location=f"{at}.name" if isinstance(item, dict) else at)
+        seen.add(made.name)
+        built.append(made)
     return built
-
-
-def _resolve_shared(raw: list, where: str, own: list[Property], shared: list[Property]) -> list[Property] | Rejection:
-    """型が参照する、型をまたいで共通の Property（Ontology の上位の定義そのもの）。"""
-    resolved: list[Property] = []
-    names = {item.name for item in own}
-    for index, name in enumerate(raw):
-        common = next((item for item in shared if item.name == name), None)
-        if common is None:
-            return Rejection("unknown_shared", location=f"{where}.{index}")
-        if name in names:
-            return Rejection("duplicate_name", location=f"{where}.{index}")
-        resolved.append(common)
-        names.add(name)
-    return resolved
-
-
-def _build_links(raw: list, where: str, taken: set[str]) -> list[LinkType] | Rejection:
-    links: list[LinkType] = []
-    for index, item in enumerate(raw):
-        link = _build_link(item, f"{where}.{index}")
-        if isinstance(link, Rejection):
-            return link
-        if link.name in taken or any(other.name == link.name for other in links):
-            return Rejection("duplicate_name", location=f"{where}.{index}.name")
-        links.append(link)
-    return links
 
 
 def _build_type(raw: dict, where: str, earlier: list[ObjectType], shared: list[Property]) -> ObjectType | Rejection:
@@ -365,19 +340,26 @@ def _build_type(raw: dict, where: str, earlier: list[ObjectType], shared: list[P
     prefix = raw.get("prefix")
     if prefix is not None and any(item.prefix == prefix for item in earlier):
         return Rejection("duplicate_prefix", location=f"{where}.prefix")
-    own = _build_properties(raw.get("properties", []), f"{where}.properties")
+
+    def common(name: object, at: str) -> Property | Rejection:
+        # 上位の定義そのもの（同じインスタンス）を参照する
+        found = next((item for item in shared if item.name == name), None)
+        return found or Rejection("unknown_shared", location=at)
+
+    # Property・型をまたいで共通の Property・Link は、タグの中で 1 つの名前空間を共有する。
+    seen: set[str] = set()
+    own = _collect(raw.get("properties", []), f"{where}.properties", seen, _build_property)
     if isinstance(own, Rejection):
         return own
-    common = _resolve_shared(raw.get("shared", []), f"{where}.shared", own, shared)
-    if isinstance(common, Rejection):
-        return common
-    properties = (*own, *common)
-    links = _build_links(raw.get("links", []), f"{where}.links", {item.name for item in properties})
+    referenced = _collect(raw.get("shared", []), f"{where}.shared", seen, common)
+    if isinstance(referenced, Rejection):
+        return referenced
+    links = _collect(raw.get("links", []), f"{where}.links", seen, _build_link)
     if isinstance(links, Rejection):
         return links
-    if not properties and not links:
+    if not seen:
         return Rejection("no_property", location=where)
-    return ObjectType(raw["name"], label, prefix, properties, tuple(links))
+    return ObjectType(raw["name"], label, prefix, (*own, *referenced), tuple(links))
 
 
 def parse_ontology(data: bytes) -> Ontology | Rejection:
@@ -385,7 +367,7 @@ def parse_ontology(data: bytes) -> Ontology | Rejection:
     meta = _read_head(data)
     if isinstance(meta, Rejection):
         return meta
-    shared = _build_properties(meta.get("shared_properties", []), "shared_properties")
+    shared = _collect(meta.get("shared_properties", []), "shared_properties", set(), _build_property)
     if isinstance(shared, Rejection):
         return shared
     types: list[ObjectType] = []
@@ -534,7 +516,7 @@ def index_properties(object_type: ObjectType) -> tuple[Property, ...]:
 
 # 先頭の塊（frontmatter）の認識規則。``domain/shepherd/minutes.py`` の ``frontmatter_end`` と同じ規則
 # （1 行目が ``---``、閉じが ``---`` か ``...``、中身の 1 行目が ``key:`` の行で、全行が mapping らしい形）。
-# 本文が水平線 ``---`` で始まる文書を誤って札として読まないため。
+# 本文が水平線 ``---`` で始まる文書を誤ってタグとして読まないため。
 _FM_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*:(?:[ \t][^\n]*)?")
 _FM_LINE = re.compile(
     r"[A-Za-z_][A-Za-z0-9_-]*:(?:[ \t][^\n]*)?|[ \t]*-(?:[ \t][^\n]*)?|[ \t]+[^ \t\n][^\n]*|[ \t]*#[^\n]*|[ \t]*"
@@ -548,7 +530,7 @@ MAX_INDEX_LINE_BYTES = 30_975
 LIST_JOIN = " / "
 _LIST_SLASH = re.compile(r"(?<= )/|/(?= )")
 #: 目次の列を切ったときに、その列の末尾に付ける印。
-TRUNCATED = "…（長いので以降を省きました。全文は札にあります）"
+TRUNCATED = "…（長いので以降を省きました。全文はタグにあります）"
 #: 目次の 1 行の形を壊す文字（改行・制御文字・行区切り）。
 _LINE_BREAKS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _INDEX_ROW = re.compile(rf"- (.+?) \| id: ({PREFIX_PATTERN}_[0-9a-z]{{26}})(?: \| (.*))?")
@@ -569,7 +551,7 @@ class TagFile:
     ``state``:
 
     - ``missing`` — ファイルが無い（``data`` が ``None``）
-    - ``no_head`` — 先頭の塊が無い（1 行目が ``---`` でない）。議事録なら本文の前に札を足せる
+    - ``no_head`` — 先頭の塊が無い（1 行目が ``---`` でない）。議事録なら本文の前にタグを足せる
     - ``rejected`` — 先頭の塊はあるが、読めないか Ontology に合わない（``problems`` に理由。値は含めない）。書き換えない
     - ``ok`` — Ontology に合う。``empty`` のキー（無いか空）は埋められる。ID もキーが無いか空なら埋める対象
     """

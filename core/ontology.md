@@ -4,6 +4,7 @@
 #
 # object_types: 物の種類。name・label・prefix（ID を主キーに持つ型だけ）・properties・shared・links を書く。
 #   ID は Property ではなく型の主キー。prefix を持つ型は ID（{prefix}_{26 字}）を持ち、タグのキーは id。
+#   prefix を書かない型（ID を持たない抽象の物）も書ける。
 # properties: 値の項目。name・label・type・writer と、type ごとの max_items・max_chars を書く。
 #   type:   name（1 行の名前）/ names（名前の一覧）/ datetime（ISO 8601 の日付か日時。書き手は machine だけ）
 #   writer: machine（機械）/ maker（作った者）/ maker_or_maintenance（作った者。空なら整備の LLM）

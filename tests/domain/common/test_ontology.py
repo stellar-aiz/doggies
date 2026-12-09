@@ -276,3 +276,12 @@ def test_link_target_must_be_a_type_with_id():
     memo = result.object_type("memo")
     assert memo is not None
     assert memo.keys == ("id", "about")
+
+
+def test_link_name_must_not_clash_with_a_shared_property():
+    body = (
+        "shared_properties:\n  - {name: topics, label: 話題, type: names, writer: maker, max_items: 5, max_chars: 50}\n"
+        + _ONE_TYPE
+        + "    shared: [topics]\n    links:\n      - {name: topics, label: x, target: memo, writer: machine}\n"
+    )
+    assert parse_ontology(_doc(body)) == Rejection("duplicate_name", location="object_types.0.links.0.name")
