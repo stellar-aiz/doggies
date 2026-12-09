@@ -675,7 +675,7 @@ it('おすすめ操作の「容量を減らす」でダイアログを開き、�
   fireEvent.click(within(dialog).getAllByRole('button', { name: '閉じる' }).at(-1)!)
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
-const WORK_STALE = { unreviewed: [], sniff: { work: { incomplete: 2, broken: 0, complete: 0, empty: 0, unsupported: 0, invalid: 0, index: 'stale' } } } as DobermanMinutesStatus
+const WORK_STALE = { unreviewed: [], sniff: { work: { incomplete: 2, absent: 2, complete: 0, mismatched: 0, unreadable: 0, index: 'stale' } } } as DobermanMinutesStatus
 it('実行中の整備は会話中には出さず、「戻る」で戻ったホームで止められる（#3384）', async () => {
   withTurns()
   mock.status = WORK_STALE

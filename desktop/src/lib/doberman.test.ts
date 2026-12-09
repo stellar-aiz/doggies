@@ -8,6 +8,8 @@ vi.mock("./doggies", () => ({ spawnDoggies: spawnMock }))
 vi.mock("./project-settings", () => ({ getProjectSetting: async () => "codex" }))
 
 import { runDobermanAutoPatrol, runDobermanGroomApply, runDobermanGroomPlan, runDobermanPatrol, runDobermanSniff } from "./doberman"
+import type { DobermanBrokenLink, DobermanDuplicateId, DobermanMinutesStatus, DobermanMismatchedTag, DobermanWorkSniffCounts } from "./doberman"
+import sniffOutput from "./doberman-sniff-output.fixture.jsonl?raw"
 
 const envelope = (event: string, payload: unknown, level = "info") => ({ ts: "t", level, stage: null, event, payload }) as DoggiesEnvelope
 /** spawn されたら、渡した envelope を順に流してから閉じる。 */
@@ -250,5 +252,45 @@ describe("整備の helper（#3208）", () => {
     const { run } = start()
     run.cancel()
     await vi.waitFor(() => expect(kill).toHaveBeenCalled())
+  })
+})
+
+// Issue #94 AC-8: 実際の `doberman sniff --json --progress` の出力（scripts/uat_fixture_tag_problems.py の案件で実行し、
+// 案件のパスだけを /project に置き換えて保存したもの）を、画面と同じ読み方で読み、型の欄と過不足が無いことを確かめる。
+// 型の欄の一覧は Record<keyof …, true> で書くので、型に欄を足し引きすると、この表も直さないとコンパイルが通らない。
+
+const SNIFF_COUNT_KEYS: Record<keyof DobermanWorkSniffCounts, true> = {
+  incomplete: true, absent: true, complete: true, mismatched: true, unreadable: true, index: true,
+  mismatched_items: true, duplicates: true, duplicates_total: true, broken_links: true, broken_links_total: true,
+  movable: true, maintenance: true, bury: true,
+}
+const keysOf = (value: object) => Object.keys(value).sort()
+
+describe("sniff --json の実際の出力を型どおりに読む（Issue #94 AC-8）", () => {
+  it("途中経過と完了のどちらでも、対象ごとの欄が型の欄と一致し、一覧の要素も型の形をしている", async () => {
+    const envelopes = sniffOutput.trim().split("\n").map(line => JSON.parse(line) as DoggiesEnvelope)
+    expect(envelopes.map(e => e.event)).toEqual(["sniff_unreviewed", "sniff_counted", "sniff_counted", "sniff_counted", "sniff_completed"])
+    emits(...envelopes)
+    const progress: DobermanMinutesStatus[] = []
+    const status = await runDobermanSniff({ repoRoot: "/repo", projectDir: "/project", onProgress: p => progress.push(p) })
+    for (const read of [...progress.slice(1), status]) {
+      for (const counts of Object.values(read.sniff ?? {})) {
+        expect(counts && "error" in counts).toBe(false)
+        for (const key of keysOf(counts!)) expect(SNIFF_COUNT_KEYS, key).toHaveProperty(key)
+      }
+    }
+    const work = status.sniff!.work as DobermanWorkSniffCounts
+    expect(work.mismatched).toBe(1)
+    const mismatched: DobermanMismatchedTag = work.mismatched_items![0]
+    expect(keysOf(mismatched)).toEqual(["path", "reasons"])
+    expect(mismatched).toEqual({ path: "3_Work/20261102_1000_古い形/", reasons: ["unknown_key"] })
+    const duplicate: DobermanDuplicateId = work.duplicates![0]
+    expect(keysOf(duplicate)).toEqual(["id", "paths"])
+    expect(duplicate.paths).toEqual(["3_Work/20261202_1000_元/", "3_Work/20261202_1000_写し/"])
+    const broken: DobermanBrokenLink = work.broken_links![0]
+    expect(keysOf(broken)).toEqual(["field", "path", "target"])
+    expect(broken.field).toBe("routine")
+    expect([work.duplicates_total, work.broken_links_total]).toEqual([1, 1])
+    expect(status.indexes).toContainEqual({ target: "routine", pages: [".doggies/index/routine/ALL_INDEX.md"] })
   })
 })
