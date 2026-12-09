@@ -365,3 +365,14 @@ def test_81_outputs_that_is_a_file_is_not_a_delivery(project):
     (folder / "TAG.md").write_text("---\nsummary: s\n---\n", encoding="utf-8")
     run = CliRunner().invoke(cli, ["work", "find", "name", "--", "売上分析"])
     assert run.exit_code == 0 and json.loads(run.output)["seed"] is None
+
+
+def test_81_seed_walks_back_the_continues_chain_past_an_undelivered_folder(project):
+    """前のフォルダが未納品（途中でやめた）なら、continues の道を遡って納品済みの版を土台にする。work find も同じ。"""
+    _work(project, "20261201_0900_売上分析", "---\nsummary: s\n---\n", delivered=(1,))
+    _work(project, "20261202_0900_売上分析", "---\nsummary: s\ncontinues: 20261201_0900_売上分析\n---\n")
+    code, out = _start("name", "売上分析")
+    assert code == 0 and out["previous"] == "3_Work/20261202_0900_売上分析"
+    assert out["seed"] == "3_Work/20261201_0900_売上分析/v1"
+    found = json.loads(CliRunner().invoke(cli, ["work", "find", "name", "--", "売上分析"]).output)
+    assert found["seed"] == out["seed"]

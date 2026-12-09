@@ -844,15 +844,15 @@ def work_find_cmd(kind: str, query: str) -> None:
     """
     import json
 
-    from doggies.commands.work.find import find_work_candidates, previous_work
-    from doggies.commands.work.folders import seed
+    from doggies.commands.work.find import find_work_candidates, previous_work, seed_of
 
     try:
         candidates = find_work_candidates(Path.cwd(), kind, query)
         payload: dict[str, object] = {"candidates": candidates}
         if kind != "text":
             previous, ambiguous = previous_work(kind, candidates)
-            payload |= {"previous": previous, "needs_confirmation": ambiguous, "seed": seed(Path.cwd(), previous)}
+            seed = seed_of(Path.cwd(), previous, candidates)
+            payload |= {"previous": previous, "needs_confirmation": ambiguous, "seed": seed}
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(json.dumps(payload, ensure_ascii=False))

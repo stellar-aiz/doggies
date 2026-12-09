@@ -12,9 +12,8 @@
   （``outputs/`` 自体が無い版も）その版
 - 前の作業が今日でなければ新しい作業フォルダの ``v1`` で、``TAG.md`` の ``continues`` に前のフォルダ名
 - 続きの土台（``seed``）は、同じフォルダの続きならそのフォルダの、日をまたいだ続きなら前のフォルダの、
-  ``outputs/`` にファイルがある最も新しい版。同じフォルダに納品済みの版が無ければ、その ``TAG.md`` の
-  ``continues`` が指す前のフォルダの版（日をまたいだ続きを同じ日にもう一度始めても土台が変わらない）。
-  新しい作業では無い（#81）
+  ``outputs/`` にファイルがある最も新しい版。納品済みの版が無ければ ``continues`` の道を遡る
+  （``find.seed_of``）。新しい作業では無い（#81）
 - 作業名の候補が複数あり、最も新しいものからの ``continues`` の道に全部が載らなければ、決めずに候補を返す
   （ルーチンは名前の順で最も新しいものを前回にし、道は確かめない）
 
@@ -33,7 +32,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from doggies.commands.doberman import records
-from doggies.commands.work.find import find_work_candidates, previous_work
+from doggies.commands.work.find import find_work_candidates, previous_work, seed_of
 from doggies.commands.work.folders import delivered, seed, versions
 from doggies.commands.session_lock import SessionLockError, pinned_directory
 from doggies.domain.doberman import work_tag
@@ -144,16 +143,6 @@ def _version(project: Path, folder: str) -> tuple[str, str]:
     return latest, "in_progress"
 
 
-def _same_folder_seed(project: Path, folder: str, candidates: list[dict[str, str | None]]) -> str | None:
-    """同じフォルダの続きの土台。納品済みの版が無ければ、``continues`` が指す候補のフォルダの版（1 段だけ）。"""
-    if (found := seed(project, folder)) is not None:
-        return found
-    continues = next((c["continues"] for c in candidates if c["path"] == folder), None)
-    names = {PurePosixPath(c["path"] or "").name: c["path"] for c in candidates}
-    parent = names.get(continues) if continues else None
-    return seed(project, parent)
-
-
 def decide(project: Path, kind: str, name: str, now: str, place: str | None = None) -> Decision:
     """作業を始める場所を決める（ファイルには触らない）。``name`` は検査済み。"""
     if is_link(project / _WORK):
@@ -168,13 +157,13 @@ def decide(project: Path, kind: str, name: str, now: str, place: str | None = No
         return Decision("needs_confirmation", candidates=candidates)
     if previous and _date(previous) == now[:8]:
         version, version_rule = _version(project, previous)
-        found = _same_folder_seed(project, previous, candidates)
+        found = seed_of(project, previous, candidates)  # 未納品なら continues を遡る
         return Decision("same_day", previous, version, version_rule, previous, candidates, seed=found)
     folder = f"{_WORK}/{now}_{name}"
     if (project / folder).exists():  # 同じ時刻・同じ名前の物が候補に載らない形で既にある（読めないタグなど）
         raise WorkStartError("folder_exists")
     rule = "new_day" if previous else "new"
-    return Decision(rule, folder, "v1", "first", previous, candidates, seed=seed(project, previous))
+    return Decision(rule, folder, "v1", "first", previous, candidates, seed=seed_of(project, previous, candidates))
 
 
 def _write_tag(project: Path, decision: Decision, kind: str, name: str, summary: str) -> str:
