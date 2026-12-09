@@ -127,38 +127,27 @@ RunLog・desktop の applog・git から決まった計算で出した値）。�
   停止確定から会議後処理の最初の段階までの区間（worker の片付けと録音の確定を含む）のスリープを出すためのもの（#2986）。
   集計の「停止の確定のあと」がこの区間と片付け（`listen_teardown_done`）を、実時間・スリープを除く・スリープに分けて出す。run の `status`・`failed_reasons`・`post_meeting_aborted`・`post_meeting_no_input` と合わせて結末を書く。
 - `post_meeting_minutes_frontmatter{keys, empty, rejected, id_source, id_issued_reason, id_recorded, id_unrecorded_reason, fields_block, field_errors, dropped_items, ignored_keys, agent_frontmatter_stripped}`
-  （#3202、Issue #92）: 新しく作った議事録の先頭に付けたタグ（frontmatter）。値（人名・話題・ID）は残さない。タグの書式は
-  共有の `write_tag`（`domain/common/tags.py`）で、1 キー 1 行の `key: <JSON>`（`participants: ["山田", "佐藤"]`）。`keys` は
-  書いた Property の名前で、型の定義（`core/object_types.yaml` の `minutes`）の順の `id`・`title`・`date`・`participants`・`topics`
-  のうち値のあるもの。`empty` は書かなかった Property の名前（値が空だったものと、`rejected` で外したもの。空の Property は
-  タグに書かない）。`rejected` は型の定義に合わず外した Property と理由の名前
-  （`too_many`＝話題 6 つ以上・参加者 101 人以上、`too_long`＝話題 51 字以上・参加者 101 字以上・題名 201 字以上、ほか
-  `domain/common/object_types.py` の `check_object` の理由。level warn。議事録は保存する）。`date` が無いのは会議の時刻（session
-  番号）が読めなかったとき。`id_source` は `existing_file`（保存先にあった議事録の ID を引き継いだ＝作り直し）か `issued`（発行した）。
-  `id_issued_reason` は `no_file`（保存先に議事録が無い。初回・題名が変わった・月別のフォルダへ移した後の作り直し）/
-  `no_id`（保存先の議事録のタグに ID が無い・読めない）/ `bad_id`（議事録の ID の形でない）。
-  `id_recorded` は session の記録（`.doggies/sessions/{session}/manifest.json` の `minutes_id`）に ID を残せたか。`false` なら
-  `id_unrecorded_reason` が `unreadable`（manifest が壊れていて上書きしなかった）か書き込みの例外名（level warn）。
-  このとき議事録から会議（session）を引けない。`fields_block` は LLM が `<!-- MINUTES:FIELDS -->` の後ろに返した
-  参加者・話題の JSON の結末で、`ok` / `missing`（区切りが無い）/ `invalid_json` / `not_object`（level warn。どれも議事録は
-  保存し、参加者・話題は書かない）。`field_errors` はキーごとの問題（`missing_key` / `not_list`。その Property は書かない。
-  文字列でない要素は `rejected` に `not_text` で出る）、`dropped_items` はキーごとに捨てた要素（空・重複）の数、`ignored_keys` は知らない
-  キーの名前（以前の `agenda` を返したらここに出る）。`agent_frontmatter_stripped: true` は LLM が本文の先頭に書いた
-  frontmatter を取り除いた。所要時間・取り込み方・言語・セッション番号は Issue #92 から議事録に書かない（manifest にある）。
-  Issue #92 より前の run のこの記録は `keys` が 8 つ（`started_at`・`agenda` など）で、`duration_reason`（所要時間が空の理由。
-  `no_sources`＝manifest に音源の記録が無い / `no_end`＝終了時刻が無い / `negative`）と `language_source`（`manifest` か
-  `default`）を持つ。
+  （#3202、Issue #92）: 新しく作った議事録の先頭に付けたタグ。値（人名・話題・ID）は残さない。
   「議事録の参加者・話題が空」という申告はまずここを見る。
+  - `keys` は書いた Property、`empty` は書かなかった Property（空の値はタグに書かない）。`date` が無いのは会議の時刻を読めなかったとき
+  - `rejected`（level warn）は型の定義（`core/object_types.yaml` の `minutes`）に合わず外した Property と理由（`too_many`・`too_long`・
+    `not_text` など）。議事録は保存する
+  - `fields_block` は LLM が返した参加者・話題の結末で、`ok` / `missing`（区切りが無い）/ `invalid_json` / `not_object`。`ok` 以外は
+    参加者・話題を書かない（level warn）。`field_errors` はキーごとの問題（`missing_key` / `not_list`）、`dropped_items` は捨てた要素
+    （空・重複）の数、`ignored_keys` は知らないキー、`agent_frontmatter_stripped: true` は LLM が本文に書いたタグを取り除いた
+  - `id_source` は `existing_file`（作り直しで、保存先の議事録の ID を引き継いだ）か `issued`（発行した）。`id_issued_reason` は
+    `no_file`（保存先に議事録が無い）/ `no_id`（タグに ID が無い・読めない）/ `bad_id`（ID の形でない）
+  - `id_recorded: false` は session の manifest の `minutes_id` に ID を残せなかった（level warn）。議事録から会議を引けない。
+    `id_unrecorded_reason` は `unreadable`（manifest が壊れている）か例外名
+  - Issue #92 より前の run では `keys` が 8 つ（`started_at`・`agenda` など）で、`duration_reason`（`no_sources` / `no_end` / `negative`）と
+    `language_source`（`manifest` / `default`）を持つ
 - `post_meeting_existing_topics{count, truncated, sources, skipped_rows}`（Issue #92）: 議事録の依頼に入れた「案件ですでに使われている
-  話題」。議事録・作業・データの目次（`.doggies/index/{minutes,work,data}/ALL_INDEX.md`。他の犬が作る）を共有の
-  `domain/common/index.py`（`index_rows`）で読み、行（`- {"id": …, "path": …, "topics": […]}` の JSON 1 行）の `topics` を集める。
-  `count` は依頼に入れた件数（上限 100。目次の並びの先頭から）、`truncated: true` は上限に達して集めるのを止めた（後の目次は
-  `sources` に載らない）。`sources` は目次ごとに `read` /
-  `absent`（目次が無い。他の犬が目次をまだ作っていない）/ `linked`（リンクなので読まなかった）/ `unreadable` /
-  `no_topics_property`（型の定義に `topics` が無い）。`skipped_rows` は読んだ目次ごとの、`- {` で始まるのに形か値（型の定義）が
-  合わず使わなかった行の数。古い形の行（`- 場所 | 話題: …`）は `- {` で始まらないので数えず、話題も拾わない。値（話題の名前）は
-  残さない。「既存の話題と違う名前が付いた」という申告は、まず `count` が 0 でないか、`sources` が `read` か、`skipped_rows` が
-  0 かを見る（0 でなければ目次を作った側の行の形を疑う）。
+  話題」。議事録・作業・データの目次（他の犬が作る）から集める。値（話題の名前）は残さない。
+  「既存の話題と違う名前が付いた」という申告は、`count` が 0 でないか、`sources` が `read` か、`skipped_rows` が 0 かを見る。
+  - `count` は依頼に入れた件数（上限 100）。`truncated: true` は上限で止めた（後の目次は `sources` に載らない）
+  - `sources` は目次ごとに `read` / `absent`（目次がまだ無い）/ `linked`（リンクなので読まなかった）/ `unreadable` /
+    `no_topics_property`（型の定義に `topics` が無い）
+  - `skipped_rows` は目次ごとの、形か値が型の定義に合わず使わなかった行の数。0 でなければ目次を作った側を疑う。古い形の行は数えない
 - `post_meeting_minutes_saved`（`path` は project 相対）: 議事録の保存先。利用者が「作られない」と言うのにこれがあれば、
   見ている場所が違う。confined の子で議事録を作った run では、この記録は子の RunLog（`run_kind: post-meeting-minutes`）に残る。
 - `post_meeting_minutes_child`（親の run）: 議事録の子の RunLog の `child_run_id` と子の `exit_code`（子の起動自体が例外なら `null`）。
