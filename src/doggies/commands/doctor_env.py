@@ -1026,7 +1026,7 @@ def _recent_pack_rows(probe: dict[str, Any]) -> list[tuple[str, str]]:
         rows.append(("plugins/ を読めない", f"[red]{escape(str(probe['plugins_error']))}[/]"))
     if probe.get("plugins_skipped"):
         names = "、".join(escape(str(name)) for name in probe["plugins_skipped"])
-        rows.append(("plugins/ で飛ばした物", f"{names}（フォルダでないので plugin として入れていない）"))
+        rows.append(("plugins/ で飛ばした物", f"{names}（ファイルか、. で始まる名前なので plugin として入れていない）"))
     for item in probe.get("plugins") or []:
         name = f"plugin {escape(str(item.get('name')))}"
         if item.get("outcome") == "refused":

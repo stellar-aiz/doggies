@@ -54,8 +54,10 @@ desktop の「AI のセットアップ」や設定画面の「ファイルから
     - `not_pack_plugin` → 同じ名前の plugin が clone か link で入っているので上書きしない。`doggies plugin remove <name>` の後に入れ直す。
     - `pack_contains_link` → パックの plugin の中にリンク（symlink・ジャンクション）がある。写さない。
     - `pack_copy_failed` → OS エラーで写せなかった（`message` に OS の理由）。パックの宣言やファイルを読めない・
-      置き場に一時フォルダを作れない・写す途中・目印の書き込みのどれか。パックの plugin の中に読めないフォルダがあるときもこの語で、`errors[].key` がその相対パス
-      （黙って飛ばして一部が欠けた写しにはしない）。
+      置き場に既にある同じ名前の plugin を読めない・置き場に一時フォルダを作れない・写す途中・目印の書き込みのどれか。
+      パックの plugin の中に読めないフォルダがあるときもこの語で、`errors[].key` がその相対パス
+      （黙って飛ばして一部が欠けた写しにはしない）。入れ替えた後の読み直しが OS エラーになったときもこの語になり、
+      このときだけ置き場は新しい版に替わっている（`doggies plugin list --json` で確かめる）。
     - `pack_swap_failed` → 置き場へ据える rename が失敗した。前の版があれば戻してあり（`message` に「前の版を残しました」）、
       新規の導入なら置き場には何も無い。
     - `pack_restore_failed` → 据える rename も、退避した前の版を戻す rename も失敗した。**置き場に `<name>/` が無い状態**で、
