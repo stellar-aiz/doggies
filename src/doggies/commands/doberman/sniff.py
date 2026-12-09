@@ -39,13 +39,9 @@ RunLog（``run_kind`` は ``sniff``）: 台帳を読んだ後に ``minutes_statu
 ``{対象}_sniff_failed`` を残す。整備の始まりの ``patrol_started`` と、改名前の整備の ``sniff_started`` は決して
 出さない（``doctor`` は、改名前の整備の実行フォルダ ``{時刻}-sniff`` を ``sniff_started`` で見分ける、#3399）。
 
-探し方の候補（#3551）: ``sniff_completed`` と ``sniff_unreviewed`` の ``track`` に、自動整備の段 ``track`` が
-残した候補と見直しの件数と、1 件 1 行の ``proposals`` を載せる（``track.json`` を読むだけ）。
-読めなければ ``{"error": 理由}`` と ``track_sniff_failed``。
-
-目次の一覧（#3608）: 件数を数える前に対象別・探し方別の目次を列挙し、途中経過と完了結果の
+目次の一覧（#3608）: 件数を数える前に対象別の目次を列挙し、途中経過と完了結果の
 ``indexes`` に載せる。ルーチンの目次（``target`` が ``routine``、Issue #94）は作業の整備が作るので、作業を調べるときに
-並べる。各項目は ``target`` または ``name`` と、実在する通常ファイルの相対パス
+並べる。各項目は ``target`` と、実在する通常ファイルの相対パス
 ``pages``（目次は 1 ファイルなので 0〜1 件。以前の続きのページは並べない、#11）を持つ。列挙の失敗と除外した名前は
 RunLog に残す。
 
@@ -80,8 +76,6 @@ from doggies.commands.doberman import (
     records,
     routine_tags,
     tags,
-    track,
-    usecase_index,
     work_bury,
     work_tags,
 )
@@ -91,7 +85,6 @@ from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _emit, _pro
 from doggies.commands.doberman.context_files import key_context_size, log_size
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.domain.doberman import index_page
-from doggies.domain.doberman import usecase_index as usecase_paging
 from doggies.services.runlog import RunLog
 
 _STAGE = "sniff"
@@ -193,7 +186,7 @@ _INDEX_NAME = re.compile(re.escape(index_page.NAME))
 
 
 def list_indexes(project: Path, targets: tuple[str, ...], log: RunLog) -> list[dict]:
-    """件数の集計と独立して、開ける対象別・探し方別の目次を列挙する。``pages`` は 0〜1 件（形は desktop と共有）。"""
+    """件数の集計と独立して、開ける対象別の目次を列挙する。``pages`` は 0〜1 件（形は desktop と共有）。"""
     indexes = []
     # ルーチンの目次は作業の整備が作る（``work_tags.write_index``）ので、作業を調べるときに並べる（Issue #94）。
     for target in (*targets, "routine") if "work" in targets else targets:
@@ -208,26 +201,7 @@ def list_indexes(project: Path, targets: tuple[str, ...], log: RunLog) -> list[d
         log.event_sync("target_index_listed", stage=_STAGE, target=target, pages=pages, refused=refused)
         if pages:
             indexes.append({"target": target, "pages": pages})
-    return indexes + _usecases(project, log)
-
-
-def _usecases(project: Path, log: RunLog) -> list[dict]:
-    """探し方ごとの目次（名前順、#3608）。1 つの探し方に目次は 1 ファイル（#11）。"""
-    try:
-        found, refused = records.list_pages(project, usecase_index.INDEX_RELDIR, usecase_paging.INDEX)
-    except (OSError, SessionLockError, records.JournalError) as exc:
-        reason = type(exc).__name__
-        log.event_sync("usecase_index_list_failed", stage=_STAGE, level="error", reason=reason)
-        return []
-    listed = [{"name": match[1], "pages": [path]} for match, path in found]
-    log.event_sync(
-        "usecase_index_listed",
-        stage=_STAGE,
-        usecases=[item["name"] for item in listed],
-        pages=[path for item in listed for path in item["pages"]],
-        refused=refused,
-    )
-    return listed
+    return indexes
 
 
 #: 要約・予定は、読み込みと bury の段が自分のイベント（maintenance_* / *_bury_*）で残している。
@@ -293,7 +267,6 @@ def run_sniff(dir: str, *, target: str | None = None, json_output: bool = False,
         kinds = [minutes.kind for minutes in found]
         log.event_sync("minutes_status", stage="ledger", new=kinds.count("new"), revised=kinds.count("revised"))
         listed = [{"path": minutes.path, "kind": minutes.kind} for minutes in found]
-        candidates = track.sniff_status(project, log)
         indexes = list_indexes(project, targets, log)
         key_context = key_context_size(project)
         log_size(log, _STAGE, key_context)
@@ -303,7 +276,6 @@ def run_sniff(dir: str, *, target: str | None = None, json_output: bool = False,
                 **proposal_status,
                 "key_context": key_context,
                 "targets": list(targets),
-                "track": candidates,
                 "indexes": indexes,
             }
             _emit("sniff_unreviewed", payload, json_output=True)
@@ -320,7 +292,6 @@ def run_sniff(dir: str, *, target: str | None = None, json_output: bool = False,
         **proposal_status,
         "key_context": key_context,
         "sniff": counts,
-        "track": candidates,
         "indexes": indexes,
     }
     if json_output:
@@ -335,8 +306,6 @@ def run_sniff(dir: str, *, target: str | None = None, json_output: bool = False,
     console.print(f"未反映の議事録: {len(found)} 件")
     for minutes in found:
         console.print(f"- {minutes.path}（{minutes.kind_label}）")
-    if candidates.get("candidates"):
-        console.print(f"探し方の候補: {candidates['candidates']} 件（doggies doberman marking で確かめられます）")
     printers = {"minutes": _print_minutes, "work": _print_work, "data": _print_data}
     for name in targets:
         printers[name](console, counts[name])

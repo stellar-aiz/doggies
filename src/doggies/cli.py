@@ -1459,7 +1459,7 @@ def doberman() -> None:
 
 
 def _doberman_chat_options(command):
-    """``chat`` と ``marking``（#3550）が受ける同じ引数。"""
+    """``chat`` が受ける引数。"""
     for option in reversed(
         (
             _EFFORT_OPTION,
@@ -1488,15 +1488,12 @@ def _doberman_chat(
     json_output: bool,
     owner_pid: int | None,
     close_on_eof: bool,
-    opening: str | None,
 ) -> None:
     from doggies.commands.doberman.chat import run_interactive, run_chat
 
     resolved_backend = _resolve_backend(backend_name, dir, stages=("doberman-reframe", "doberman-digest"))
     if not json_output and owner_pid is None and _stdio_is_tty():
-        run_interactive(
-            dir, backend_name=resolved_backend, chat_key=chat_key, require_existing=require_existing, opening=opening
-        )
+        run_interactive(dir, backend_name=resolved_backend, chat_key=chat_key, require_existing=require_existing)
         return
     run_chat(
         dir,
@@ -1506,13 +1503,11 @@ def _doberman_chat(
         json_output=json_output,
         owner_pid=owner_pid,
         close_on_eof=close_on_eof,
-        opening=opening,
     )
 
 
 @doberman.command("chat", cls=WireErrorCommand)
 @_doberman_chat_options
-@click.option("--opening", type=click.Choice(["marking"]), default=None, hidden=True)
 def doberman_chat(
     dir: str,
     chat_key: str | None,
@@ -1521,7 +1516,6 @@ def doberman_chat(
     json_output: bool,
     owner_pid: int | None,
     close_on_eof: bool,
-    opening: str | None,
 ) -> None:
     """Dobermanと会話する。端末では会話の画面を開き、--jsonではJSON Linesでやり取りする。
 
@@ -1531,29 +1525,9 @@ def doberman_chat(
     標準入力と標準出力がどちらも端末で ``--json`` が無いときは、Husky と同じ会話の画面を開き、
     自分自身を ``--json`` で子として起動する（#3424）。それ以外は、confined な会話のプロセスとして
     stdin の prompt/stop/close の JSON の行を読む（desktop が起動する口）。host が confined 子へ渡す
-    ``--owner-pid`` が付いた呼び出しは画面を開かない。``--opening`` は ``marking`` が子へ渡す内部の印（#3550）。
+    ``--owner-pid`` が付いた呼び出しは画面を開かない。
     """
-    _doberman_chat(dir, chat_key, require_existing, backend_name, json_output, owner_pid, close_on_eof, opening)
-
-
-@doberman.command("marking", cls=WireErrorCommand)
-@_doberman_chat_options
-def doberman_marking(
-    dir: str,
-    chat_key: str | None,
-    require_existing: bool,
-    backend_name: str | None,
-    json_output: bool,
-    owner_pid: int | None,
-    close_on_eof: bool,
-) -> None:
-    """探し方（ユースケース）を決める会話を始める。chatと同じ会話で、最初の依頼を決まった文で送る。
-
-    \f
-    引数は ``chat`` と同じ。最初のターンは会話のプロセスが入力を待たずに始める（#3550）。
-    続きは ``chat --chat-key`` でできる。
-    """
-    _doberman_chat(dir, chat_key, require_existing, backend_name, json_output, owner_pid, close_on_eof, "marking")
+    _doberman_chat(dir, chat_key, require_existing, backend_name, json_output, owner_pid, close_on_eof)
 
 
 @doberman.command("sniff", cls=WireErrorCommand)
@@ -1658,15 +1632,12 @@ def doberman_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
     help="議事録・作業・データの未整備を、無くなるまで 200 件ずつ整備し、台帳に残す（自動整備、#3489）。",
 )
 @click.option("--auto", is_flag=True, help="プロジェクトで変更のある対象だけを自動整備する。")
-@click.option("--due", is_flag=True, default=False, help="資料の差分と会話分析の要否を確認する。")
+@click.option("--due", is_flag=True, default=False, help="資料の差分から整備の要否を確認する。")
 @click.option("--stopped", is_flag=True, default=False, help="実行中の自動整備を、利用者が止めたと台帳に残す。")
 # host が移動を済ませてから confined の子を起こすときに付ける（利用者は使わない、#3205）。
 @click.option("--bury-run", "bury_run", default=None, hidden=True)
 # --all の host が対象ごとに confined の子を起こすときに付ける（利用者は使わない、#3489）。
-# 段 track（#3551）も、--all の host が最後に同じ口で子を起こす。
-@click.option(
-    "--all-target", "all_target", type=click.Choice(["minutes", "work", "data", "track"]), default=None, hidden=True
-)
+@click.option("--all-target", "all_target", type=click.Choice(["minutes", "work", "data"]), default=None, hidden=True)
 @click.pass_context
 def doberman_patrol(
     ctx: click.Context,
@@ -1704,7 +1675,7 @@ def doberman_patrol(
     聞く。--dry-run と --limit 0 は中身を読まない。
 
     --all は議事録・作業・データの未整備を、無くなるまで 200 件ずつ整備し、前回の結果を .doggies/doberman/patrol.json
-    に残す（#3489）。--due は資料の差分と会話分析の要否を返す。--auto は必要な対象だけを処理する。
+    に残す（#3489）。--due は資料の差分から整備の要否を返す。--auto は必要な対象だけを処理する。
     --stopped は実行中の自動整備を利用者が止めたと残す。
     プロジェクト設定 doberman.auto_patrol を false にすると、--due は時期ではないと答える。
     --all・--auto・--due・--stopped は 1 つだけ、--target・--limit・--judge-limit・--dry-run と併せずに使う。

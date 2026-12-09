@@ -43,15 +43,6 @@ emit("stream_started", runlog_dir=str(root / "20261122-120000-chat"))
 emit("chat_started", chat_key="sk1-" + "b" * 32, project_dir=str(root),
      resume_session_id=config.get("resume_session_id"))
 emit("ready", chat_key="sk1-" + "b" * 32, elapsed_ms=5)
-# ``--opening`` の子（#3550）は入力を待たずに最初のターンを始める。release が置かれるまで返さない。
-if config.get("opening") == "crash":
-    sys.exit(1)
-if config.get("opening"):
-    import time
-    while not (root / "release").exists():
-        time.sleep(0.01)
-    emit("turn_completed", turn_key="tk1-" + "c" * 32, outcome="completed", text="何を探したいですか",
-         key_context_changed=False, memory_changed=False)
 # 画面は UTF-8 のバイトで書く。既定の文字コード（Windows では cp932）で読まないよう、バイトで受ける。
 for raw in sys.stdin.buffer:
     line = raw.decode("utf-8")
@@ -91,9 +82,7 @@ def inputs(root: Path) -> list[dict]:
 
 
 @asynccontextmanager
-async def harness(
-    tmp_path: Path, *, config: dict | None = None, chat_key: str | None = None, opening: str | None = None
-):
+async def harness(tmp_path: Path, *, config: dict | None = None, chat_key: str | None = None):
     (tmp_path / "config.json").write_text(json.dumps(config or {}), encoding="utf-8")
     script = tmp_path / "child.py"
     script.write_text(_FAKE_DOBERMAN, encoding="utf-8")
@@ -103,7 +92,7 @@ async def harness(
         calls.append(argv)
         return await spawn_child([sys.executable, str(script), str(tmp_path)])
 
-    dog = chat.screen_dog(opening)
+    dog = chat.screen_dog()
     tui = ChatTUI("project", assistant_name=dog.assistant_name, title=dog.title)
     with RunLog(cwd=tmp_path, dog=dog.name, run_kind=screen.STAGE) as log:
         host = InteractiveHost(
@@ -151,7 +140,6 @@ class TestEntry:
             "backend_name": "claude",
             "chat_key": CHAT_KEY,
             "require_existing": True,
-            "opening": None,
         }
 
     @pytest.mark.parametrize(
@@ -180,41 +168,7 @@ class TestEntry:
             "json_output": "--json" in extra,
             "owner_pid": 123 if "--owner-pid" in extra else None,
             "close_on_eof": "--close-on-eof" in extra,
-            "opening": None,
         }
-
-    def test_terminal_marking_opens_screen_with_the_opening(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-        """#3550 AC-2（入口）: ターミナルの ``marking`` は、chat と同じ画面を ``opening="marking"`` で開く。"""
-        captured = self._capture(monkeypatch, tty=True)
-        result = CliRunner().invoke(cli, ["doberman", "marking", str(tmp_path), "--chat-key", CHAT_KEY])
-        assert result.exit_code == 0, result.output
-        assert captured == {
-            "screen": True,
-            "dir": str(tmp_path),
-            "backend_name": "claude",
-            "chat_key": CHAT_KEY,
-            "require_existing": False,
-            "opening": "marking",
-        }
-
-    @pytest.mark.parametrize(("tty", "extra"), [(True, ["--json"]), (False, [])])
-    def test_marking_json_runs_the_chat_with_the_marking_opening(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tty: bool, extra: list[str]
-    ):
-        """#3550 AC-1（入口）: ``marking --json``・パイプは ``run_chat`` を ``opening="marking"`` で呼ぶ。"""
-        captured = self._capture(monkeypatch, tty=tty)
-        result = CliRunner().invoke(cli, ["doberman", "marking", str(tmp_path), *extra])
-        assert result.exit_code == 0, result.output
-        assert captured["screen"] is False and captured["opening"] == "marking"
-        assert captured["json_output"] is ("--json" in extra)
-
-    def test_chat_opening_is_hidden_and_limited_to_marking(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-        """#3550: ``chat --opening`` は子へ渡す内部の印。--help に出さず、``marking`` 以外は拒む。"""
-        self._capture(monkeypatch, tty=False)
-        help_text = CliRunner().invoke(cli, ["doberman", "chat", "--help"]).output
-        assert "--opening" not in help_text
-        result = CliRunner().invoke(cli, ["doberman", "chat", str(tmp_path), "--opening", "other"])
-        assert result.exit_code == 2
 
     def test_json_path_does_not_load_the_screen(self):
         """``--json`` の経路（session の module）は画面の部品も textual も読み込まない。"""
@@ -233,47 +187,7 @@ class TestEntry:
         assert "project_directory_missing" in str(excinfo.value)
 
 
-def test_marking_passes_the_opening_to_the_confined_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """#3550 AC-1: confined な子として起動し直す argv に ``--opening marking`` が載る。"""
-    from doggies.services import confinement
-
-    started: list[list[str]] = []
-    monkeypatch.setattr(chat.shutdown, "isolate_process", lambda owner_pid: 1)
-    monkeypatch.setattr(confinement, "reexec_confined", lambda argv, **kw: started.append(argv) or 0)
-    with pytest.raises(SystemExit):
-        chat.run_chat(str(tmp_path), chat_key=CHAT_KEY, backend_name="claude", json_output=True, opening="marking")
-    assert started[0][:2] == ["doberman", "chat"]
-    assert started[0][-2:] == ["--opening", "marking"]
-
-
-def test_marking_screen_child_gets_the_opening():
-    """#3550 AC-2: ターミナルの画面が起動する子（``doberman chat --json``）にも ``--opening marking`` を渡す。"""
-    assert chat.screen_dog("marking").child_args == ("--close-on-eof", "--opening", "marking")
-    assert chat.screen_dog("marking").opening == chat.MARKING_PROMPT and chat.screen_dog().opening is None
-    assert chat.screen_dog().child_args == ("--close-on-eof",)
-
-
 class TestChild:
-    async def test_marking_screen_shows_the_opening_and_waits_for_the_child(self, tmp_path):
-        """#3550 AC-2: marking の画面は、子が始める最初のターンを利用者の行として出し、返答まで返答待ちにする。
-        画面は依頼を stdin へ書かない（子が自分で入れる）。"""
-        async with harness(tmp_path, config={"opening": True}, opening="marking") as (host, tui, log, calls):
-            await until(lambda: not tui.starting)
-            assert "--opening" in calls[0] and calls[0][calls[0].index("--opening") + 1] == "marking"
-            assert _texts(tui, "user") == [chat.MARKING_PROMPT]
-            assert tui.busy and host.turn_index == 1
-            (tmp_path / "release").touch()
-            await until(lambda: not tui.busy)
-            assert _texts(tui, "assistant") == ["何を探したいですか"]
-        assert not [record for record in inputs(tmp_path) if record["type"] == "prompt"]
-
-    async def test_marking_screen_does_not_hang_when_the_child_dies_before_the_turn(self, tmp_path):
-        """#3550: 子が最初のターンの前に落ちても、画面は返答待ちのまま固まらず、終了を知らせる。"""
-        async with harness(tmp_path, config={"opening": "crash"}, opening="marking") as (host, tui, log, calls):
-            await until(lambda: host._done.is_set())
-            assert not tui.busy
-            assert any("会話プロセスが終了しました" in text for text in _texts(tui, "notice"))
-
     async def test_child_argv_is_doberman_chat_json_with_close_on_eof(self, tmp_path, monkeypatch):
         """子は ``doberman chat --json``。desktop と同じく ``--close-on-eof`` を付ける。"""
         monkeypatch.setattr(screen, "effort_cli_args", lambda: ["--effort", "high"])

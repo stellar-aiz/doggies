@@ -21,13 +21,12 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def test_chat_reads_the_usecase_indexes_before_each_all_index():
-    """#3210・#3572: 探し方ごとの目次を先に見て、足りなければデータ・議事録・作業の一覧を検索する。"""
+def test_chat_searches_each_all_index_without_usecase_indexes():
+    """#3210・Issue #113: データ・議事録・作業・ルーチンの一覧を検索する。探し方ごとの目次は案内しない。"""
     text = _text(_CHAT)
-    first = text.index("`*_INDEX.md`")
-    for target in ("data", "minutes", "work"):
-        assert first < text.index(f"`.doggies/index/{target}/ALL_INDEX.md`"), target
-    assert "definitions/usecases" not in text
+    for target in ("data", "minutes", "work", "routine"):
+        assert f"`.doggies/index/{target}/ALL_INDEX.md`" in text, target
+    assert "`*_INDEX.md`" not in text and "definitions/usecases" not in text
 
 
 @pytest.mark.parametrize("path", [_CHAT, _MAKE_ROUTINE], ids=["chat", "make-routine"])

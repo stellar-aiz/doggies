@@ -66,9 +66,7 @@ type DobermanSniffCountsError = { error: string }
  * CLI が列挙した目次。pages はプロジェクト相対パス。target の routine はルーチンの目次で、作業を調べたときだけ
  * 並ぶ（Issue #94。ルーチンは整備の対象ではない）。
  */
-export type DobermanIndex =
-  | { target: DobermanSniffTarget | 'routine'; pages: string[] }
-  | { name: string; pages: string[] }
+export type DobermanIndex = { target: DobermanSniffTarget | 'routine'; pages: string[] }
 
 /**
  * 案件のフォルダ構成 MAINTENANCE.md の要約（`patrol --json` と `sniff --json` の `maintenance`、#3393・#3613。
@@ -117,12 +115,6 @@ export type DobermanSniffMoveReport = {
   unavailable?: string
 }
 
-export type DobermanTrackProposal =
-  | { id: string; kind: 'candidate'; title: string; request: string; count: number; first?: string; last?: string }
-  | { id: string; kind: 'no_hits' | 'same_hits' | 'unavailable'; titles: string[] }
-
-export type DobermanSniffTrack = { candidates: number; reviews?: number; proposals?: DobermanTrackProposal[] } | { error: string }
-
 /** `sniff --json` の `key_context`（#3677。`context_files.key_context_size` が正本で、会話の前置と同じ数）。 */
 export type DobermanKeyContextSize = {
   files: Record<string, number>
@@ -145,10 +137,6 @@ export type DobermanMinutesStatus = {
     work?: DobermanWorkSniffCounts | DobermanSniffCountsError
     data?: DobermanDataSniffCounts | DobermanSniffCountsError
   }
-  /**
-   * 一覧があればその件数。件数のみ返す旧 CLI では、候補と見直しの合計。
-   */
-  track?: { count: number; proposals?: DobermanTrackProposal[] } | { error: string }
   indexes?: DobermanIndex[]
   /** 途中経過（#3434）: まだ数え終えていない対象。無い・空なら、数える対象はすべて確定している。 */
   pending?: DobermanSniffTarget[]
@@ -433,14 +421,12 @@ export function runDobermanSniff(options: {
     }
     if (envelope.event === 'sniff_completed') {
       const { unreviewed, sniff, indexes, key_context } = envelope.payload
-      const track = normalizeSniffTrack(envelope.payload.track)
-      return { unreviewed, sniff, ...(key_context && { key_context }), ...(track && { track }), ...(indexes && { indexes }) }
+      return { unreviewed, sniff, ...(key_context && { key_context }), ...(indexes && { indexes }) }
     }
     if (!onProgress) return undefined
     if (envelope.event === 'sniff_unreviewed') {
       const { unreviewed, targets, indexes, key_context } = envelope.payload
-      const track = normalizeSniffTrack(envelope.payload.track)
-      partial = { unreviewed, sniff: {}, ...(key_context && { key_context }), ...(track && { track }), ...(indexes && { indexes }), pending: targets }
+      partial = { unreviewed, sniff: {}, ...(key_context && { key_context }), ...(indexes && { indexes }), pending: targets }
       onProgress(partial)
     } else if (envelope.event === 'sniff_counted' && partial) {
       const { target, counts } = envelope.payload
@@ -449,12 +435,6 @@ export function runDobermanSniff(options: {
     }
     return undefined
   })
-}
-
-function normalizeSniffTrack(track?: DobermanSniffTrack): DobermanMinutesStatus['track'] {
-  if (!track || 'error' in track) return track
-  if (track.proposals) return { count: track.proposals.length, proposals: track.proposals }
-  return { count: track.candidates + (track.reviews ?? 0) }
 }
 
 /** `doberman groom --json` の候補 1 件（#3203）。`reason_text` / `loses` は CLI の日本語（画面は rule で引く）。 */

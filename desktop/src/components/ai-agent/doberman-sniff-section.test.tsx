@@ -976,33 +976,31 @@ describe("目次を開く（#3608）", () => {
     expect(screen.getByRole("dialog", { name: MINUTES_ALL_INDEX })).toBeTruthy()
   })
 
-  it("AC-5: 探し方ごとの目次があれば同じ欄から開ける（1 つにつき 1 ファイル、#11）", async () => {
-    mock.status = { ...withPages([], [], []), indexes: [
+  it("Issue #113 AC-7: 名前つきの目次（古い CLI が返したもの）は出さず、4 つの目次だけを出す", async () => {
+    mock.status = { ...withPages([MINUTES_ALL_INDEX], [], []), indexes: [
+      { target: "minutes", pages: [MINUTES_ALL_INDEX] },
       { name: "cost", pages: [".doggies/index/cost_INDEX.md"] },
-      { name: "sales", pages: [".doggies/index/sales_INDEX.md"] },
-    ] }
+    ] } as unknown as DobermanMinutesStatus
     mount()
-    const row = await screen.findByRole("listitem", { name: "探し方ごとの目次" })
-    fireEvent.click(within(row).getByRole("button", { name: "cost" }))
-    expect(screen.getByRole("dialog", { name: ".doggies/index/cost_INDEX.md" })).toBeTruthy()
-    fireEvent.click(within(row).getByRole("button", { name: "sales" }))
-    expect(screen.getByRole("dialog", { name: ".doggies/index/sales_INDEX.md" })).toBeTruthy()
+    const row = await screen.findByRole("listitem", { name: "議事録" })
+    expect(within(row).getByRole("button", { name: "目次を開く" })).toBeTruthy()
+    expect(screen.queryByRole("listitem", { name: "探し方ごとの目次" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "cost" })).toBeNull()
   })
 
-  it("AC-5: 探し方ごとの目次が無い・読めなかったときは、欄ごと出さない", async () => {
+  it("目次が無い・読めなかったときは、欄ごと出さない", async () => {
     mock.status = { unreviewed: [], indexes: [] }
     mount()
     await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
     expect(screen.queryByRole("region", { name: "整備" })).toBeNull()
-    expect(screen.queryByRole("listitem", { name: "探し方ごとの目次" })).toBeNull()
   })
 
-  it("英語の表示: 目次を開くボタンと探し方ごとの目次の見出しを英語で出す", async () => {
+  it("英語の表示: 目次を開くボタンを英語で出す", async () => {
     applyLanguage("en")
-    mock.status = { ...withPages([MINUTES_ALL_INDEX], [], []), indexes: [{ target: "minutes", pages: [MINUTES_ALL_INDEX] }, { name: "cost", pages: [".doggies/index/cost_INDEX.md"] }] }
+    mock.status = withPages([MINUTES_ALL_INDEX], [], [])
     mount()
     expect(await screen.findByRole("button", { name: "Open index" })).toBeTruthy()
-    expect(screen.getByText("Indexes by search pattern")).toBeTruthy()
+    expect(screen.queryByText("Indexes by search pattern")).toBeNull()
   })
 })
 

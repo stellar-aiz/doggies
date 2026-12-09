@@ -577,97 +577,13 @@ it.each([
     await i18n.changeLanguage('ja')
   }
 })
-it('おすすめ操作の「情報の探し方の目次を作る」で探し方の依頼を送り、下書きは残す（#3550 AC-4）', async () => {
-  mount()
-  fireEvent.change(await screen.findByRole('textbox'), { target: { value: '下書き' } })
-  fireEvent.click(await screen.findByRole('button', { name: /情報の探し方の目次を作る/ }))
-  await waitFor(() => expect(mock.invoke).toHaveBeenCalledWith('send_doberman_prompt', expect.objectContaining({
-    request: expect.objectContaining({ text: '繰り返し探す物の探し方を残したい。何を探したいかを聞いて、一緒に決めて', reviewMinutes: false }),
-  })))
-  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('下書き')
-})
-it('「情報の探し方の目次を作る」は押すまで送らない。開く・プロジェクトの選び直し・タブの切り替えでは始まらない（#3550 AC-5）', async () => {
-  const sent = () => mock.invoke.mock.calls.filter(([command]) => command === 'send_doberman_prompt')
-  const view = mount()
-  expect(await screen.findByRole('button', { name: /情報の探し方の目次を作る/ })).toBeTruthy()
-  mock.project = '/other'
-  rerenderPane(view)
-  expect(await screen.findByRole('button', { name: /情報の探し方の目次を作る/ })).toBeTruthy()
-  mock.project = '/project'
-  rerenderPane(view)
-  view.unmount()
-  mount()
-  expect(await screen.findByRole('button', { name: /情報の探し方の目次を作る/ })).toBeTruthy()
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
-  expect(sent()).toHaveLength(0)
-  fireEvent.click(screen.getByRole('button', { name: /情報の探し方の目次を作る/ }))
-  await waitFor(() => expect(sent()).toHaveLength(1))
-})
-it('探し方の候補があれば「情報の探し方の目次を作る」に件数を出す（#3551 AC-13・AC-15）', async () => {
-  mock.status = { unreviewed: [], track: { count: 2 } }
-  mount()
-  const button = await screen.findByRole('button', { name: '情報の探し方の目次を作る 探し方の候補と見直し 2 件' })
-  expect(button.querySelector('[data-slot=badge]')?.textContent).toBe('2')
-  expect(within(button).getByText('繰り返し探す物の探し方を会話で決めて、目次に残します')).toBeTruthy()
-})
-it('保存済みの提案を会話を始めずに一覧でき、プロジェクトをまたいで表示しない（#3649）', async () => {
-  const label = '探し方の候補と見直しを見る'
-  mock.status = { unreviewed: [], track: { count: 3, proposals: [
-    { id: 't1', kind: 'candidate', title: '定例会の決定事項', request: '会議で決まったことを探したい',
-      count: 3, first: '2026-11-01', last: '2026-11-20' },
-    { id: 'r1', kind: 'no_hits', titles: ['旧フォーマットの報告書'] },
-    { id: 't2', kind: 'unavailable', titles: ['詳細が欠けた候補'] },
-  ] } }
-  const view = mount()
-  const button = await screen.findByRole('button', { name: label })
-  expect(button.getAttribute('aria-expanded')).toBe('false')
-  fireEvent.click(button)
-  for (const text of ['定例会の決定事項', '会議で決まったことを探したい', '2026-11-01〜2026-11-20 の会話 3 件',
-    '旧フォーマットの報告書', '該当する資料がありません', '詳細が欠けた候補', '詳細を表示できません']) {
-    expect(screen.getByText(text)).toBeTruthy()
-  }
-  expect(screen.getByRole('button', { name: '情報の探し方の目次を作る 探し方の候補と見直し 3 件' })).toBeTruthy()
-  expect(mock.invoke.mock.calls.some(([command]) => command === 'send_doberman_prompt')).toBe(false)
-
-  mock.status = { unreviewed: [], track: { count: 0, proposals: [] } }
-  mock.project = '/other'
-  rerenderPane(view)
-  expect(screen.queryByRole('button', { name: label })).toBeNull()
-  expect(screen.queryByText('定例会の決定事項')).toBeNull()
-  expect(screen.getByRole('button', { name: '情報の探し方の目次を作る' })).toBeTruthy()
-})
-
-it.each([
-  ['0 件', { unreviewed: [], track: { count: 0, proposals: [] } }],
-  ['項目なし（古い CLI）', { unreviewed: [] }],
-  ['読めなかった', { unreviewed: [], track: { error: 'JSONDecodeError' } }],
-] as [string, DobermanMinutesStatus][])('探し方の候補が %s なら件数を出さない（#3551 AC-13）', async (_, status) => {
-  mock.status = status
+it('探し方の目次を作る入口も候補の一覧も出さない。古い CLI が track を返しても読まない（Issue #113 AC-7）', async () => {
+  mock.status = { unreviewed: [], track: { count: 2, proposals: [{ id: 't1', kind: 'candidate', title: '定例会の決定事項', request: '会議', count: 3 }] } } as unknown as DobermanMinutesStatus
   mount()
   await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
-  const button = await screen.findByRole('button', { name: '情報の探し方の目次を作る' })
-  expect(button.querySelector('[data-slot=badge]')).toBeNull()
-})
-it('件数の出たボタンも押すまで送らず、押すと同じ依頼文のターンが 1 つ始まる（#3551 AC-14）', async () => {
-  mock.status = { unreviewed: [], track: { count: 1 } }
-  const sent = () => mock.invoke.mock.calls.filter(([command]) => command === 'send_doberman_prompt')
-  const view = mount()
-  const name = /情報の探し方の目次を作る 探し方の候補と見直し 1 件/
-  expect(await screen.findByRole('button', { name })).toBeTruthy()
-  mock.project = '/other'
-  rerenderPane(view)
-  mock.project = '/project'
-  rerenderPane(view)
-  view.unmount()
-  mount()
-  expect(await screen.findByRole('button', { name })).toBeTruthy()
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
-  expect(sent()).toHaveLength(0)
-  fireEvent.click(screen.getByRole('button', { name }))
-  await waitFor(() => expect(sent()).toHaveLength(1))
-  expect(sent()[0][1]).toEqual(expect.objectContaining({
-    request: expect.objectContaining({ text: '繰り返し探す物の探し方を残したい。何を探したいかを聞いて、一緒に決めて', reviewMinutes: false }),
-  }))
+  expect(await screen.findByRole('button', { name: /フォルダの整理のしかたを決める/ })).toBeTruthy()
+  for (const text of [/探し方/, /定例会の決定事項/]) expect(screen.queryByText(text)).toBeNull()
+  expect(screen.queryByRole('button', { name: /探し方/ })).toBeNull()
 })
 it('おすすめ操作の「容量を減らす」でダイアログを開き、閉じられる（#3209）', async () => {
   mount()
@@ -782,13 +698,13 @@ it('対応していない形式は理由つきで拒み、送信に含めない�
   expect(screen.queryByText('失敗: unsupported_file_type')).toBeNull()
 })
 
-it('定型の「情報の探し方の目次を作る」には右ツリーの選択も添付も混ぜず、選択を残す（#3357 AC-9・AC-12）', async () => {
+it('定型の「フォルダの整理のしかたを決める」には右ツリーの選択も添付も混ぜず、選択を残す（#3357 AC-9・AC-12）', async () => {
   tree.paths = ['0_KeyContext/charter.md']
   mount()
   await pasteImage()
-  fireEvent.click(await screen.findByRole('button', { name: '情報の探し方の目次を作る' }))
+  fireEvent.click(await screen.findByRole('button', { name: /フォルダの整理のしかたを決める/ }))
   await waitFor(() => expect(sentTexts()).toHaveLength(1))
-  expect(sentTexts()[0]).toMatch(/^繰り返し探す物/)
+  expect(sentTexts()[0]).toMatch(/^フォルダの整理のしかたを相談したい/)
   expect(sentTexts()[0]).not.toContain('対象パス:')
   expect(tree.clear).not.toHaveBeenCalled()
   expect(screen.getByText('プロジェクトに保存済み')).toBeTruthy()

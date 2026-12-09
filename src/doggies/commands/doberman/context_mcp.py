@@ -1,9 +1,6 @@
 """One Doberman-owned MCP tool set for Claude in-process and Codex stdio.
 
-``usecase`` reads, saves and deletes usecase definitions (#3537, ``usecase_files``) and declines the candidates
-and reviews that ``patrol --all`` found (#3551, #3559).
-
-The first result of ``maintenance`` and ``usecase`` in one tool set carries the procedure for that work
+The first result of ``maintenance`` in one tool set carries the procedure for that work
 (``procedures``, #3714); the event ``context_procedure_sent`` names which one.
 """
 
@@ -25,12 +22,9 @@ from doggies.commands.doberman import (
     maintenance_files,
     minutes_ledger,
     procedures,
-    usecase_files,
 )
 from doggies.commands.doberman.maintenance import TARGET_DIRS
 from doggies.commands.work.find import KINDS, find_work_candidates
-from doggies.domain.doberman import usecase_index as usecase
-from doggies.domain.doberman.track import CANDIDATE_ID
 from doggies.services.project_memory import ProjectMemory, tool_schema, usage
 from doggies.services.llm.ports import InProcessTool
 from doggies.services.runlog import RunLog, current_runlog
@@ -57,21 +51,6 @@ HISTORY_SCHEMA = {
     "additionalProperties": False,
 }
 MEMORY_SCHEMA = tool_schema(writable=True)
-USECASE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "command": {"type": "string", "enum": list(usecase_files.COMMANDS)},
-        "name": {"type": "string", "pattern": f"^{usecase.NAME.pattern}$"},
-        "expected": {"type": "string"},
-        "description": usecase.SCHEMA["properties"]["description"],
-        "find": usecase.SCHEMA["properties"]["find"],
-        "guide": {"type": "string", "maxLength": usecase.MAX_GUIDE_CHARS},
-        "candidate": {"type": "string", "pattern": f"^{CANDIDATE_ID.pattern}$"},
-    },
-    # decline は name を取らない。命令ごとの必須は ``_required`` が見る（#3551）
-    "required": ["command"],
-    "additionalProperties": False,
-}
 MAINTENANCE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -108,14 +87,6 @@ WORK_FIND_SCHEMA = {
     "additionalProperties": False,
 }
 _WORK_FIND_DESCRIPTION = "案件の実在する作業を作業名・ルーチン名・言葉で検索する（読み取り専用）。"
-_USECASE_DESCRIPTION = (
-    "探し方（ユースケース）を決めるときは最初に start を呼ぶ（候補と見直しを返す）。"
-    "定義を read / save / delete し、断られた候補・残す見直しは decline に candidate（id）を渡す。"
-    "書けるのは定義だけで、値（description・find・guide）を渡す。"
-    "save・delete の expected は read の version（新規は missing）。"
-)
-
-
 _CONTEXT_FILE_DESCRIPTION = (
     "プロジェクト基本文脈の charter.md・stakeholders.md の 2 ファイルだけを read / write する。"
     "write は、合意した部分だけを改めた全文を text に、直前の read の version を expected に渡す。"
@@ -158,15 +129,13 @@ _TOOLS = {
     # 更新案の会話では書き込みを断る決まりがあるので、共有メモリの道具を自分で持つ（#3682）。説明と入力の形は共有のもの
     "memory": _ToolDefinition(MEMORY_SCHEMA, usage(writable=True)),
     "work_find": _ToolDefinition(WORK_FIND_SCHEMA, _WORK_FIND_DESCRIPTION),
-    "usecase": _ToolDefinition(USECASE_SCHEMA, _USECASE_DESCRIPTION),
     "maintenance": _ToolDefinition(MAINTENANCE_SCHEMA, _MAINTENANCE_DESCRIPTION),
 }
-#: 更新案の会話でも使える読むだけの命令（``usecase`` の ``start`` は候補と見直しを読む、#3714）。
-_READ_ONLY_COMMANDS = ("read", "list", "search", "start")
+#: 更新案の会話でも使える読むだけの命令。
+_READ_ONLY_COMMANDS = ("read", "list", "search")
 #: 会話に出す道具の名前（Claude の許可ツールと Codex の enabled_tools の正）。
 TOOL_NAMES: tuple[str, ...] = tuple(_TOOLS)
-_TYPES: dict[str, type] = {"limit": int, "find": list}
-_TYPE_NAMES = {str: "文字列", int: "整数", list: "配列"}
+_TYPES: dict[str, type] = {"limit": int}
 
 
 def codex_config(project: Path, chat_key: str | None = None) -> dict:
@@ -189,14 +158,11 @@ def codex_config(project: Path, chat_key: str | None = None) -> dict:
     }
 
 
-def _required(name: str, args: dict[str, Any]) -> list[str]:
-    """命令ごとの必須の引数。``usecase`` の decline は candidate、ほかは name（#3551 の前と同じ）。"""
+def _required(name: str) -> list[str]:
+    """命令ごとの必須の引数。"""
     if name == "context_file":
         return ["command", "path"]
-    if name != "usecase":
-        return list(_TOOLS[name].schema["required"])
-    command = args.get("command")
-    return ["command"] if command == "start" else ["command", "candidate" if command == "decline" else "name"]
+    return list(_TOOLS[name].schema["required"])
 
 
 #: 更新案の会話で、書かずに案へ預ける（または読む）呼び出し → (引数の名前, 処理)。#3732 で history の append を足した。
@@ -268,21 +234,16 @@ class DobermanTools:
         if (
             definition is None
             or set(args) - set(definition.schema["properties"])
-            or set(_required(name, args)) - set(args)
+            or set(_required(name)) - set(args)
             or not all(type(value) is _TYPES.get(key, str) for key, value in args.items())
         ):
-            # 説明は usecase だけに付ける（context_file・memory の返しは変えない）
-            return _invalid_params(name, _problem(USECASE_SCHEMA, args) if name == "usecase" else None)
-        if name == "usecase" and args["command"] == "start" and set(args) != {"command"}:
-            return _invalid_params(name, "start には command だけを渡してください")
+            return _invalid_params(name)
         if name in ("work_find", "minutes_read"):
             return _search(self.project, name, args)
         if name == "context_file":
             return context_files.operate(self.project, **args)
         if name == "history":
             return _history(self.project, args)
-        if name == "usecase":
-            return usecase_files.operate(self.project, **args)
         try:
             return self.memory.operate(**args)
         except TypeError:
@@ -332,17 +293,6 @@ def _invalid_params(name: str, message: str | None = None) -> dict:
     if (log := current_runlog()) is not None:
         log.event_sync("context_tool_rejected", stage="reframe", tool=name, reason="invalid_params")
     return {"ok": False, "reason": "invalid_params"} | ({"message": message} if message else {})
-
-
-def _problem(schema: dict, args: dict[str, Any]) -> str:
-    """引数のどこが違うかの説明（引数の名前と型だけ。値は含めない）。"""
-    allowed = list(schema["properties"])
-    if set(args) - set(allowed):
-        return f"知らない引数があります。使えるのは {'・'.join(allowed)} だけです"
-    if missing := [key for key in _required("usecase", args) if key not in args]:
-        return f"{'・'.join(missing)} が要ります"
-    wrong = [key for key, value in args.items() if type(value) is not _TYPES.get(key, str)]
-    return "・".join(f"{key} は{_TYPE_NAMES[_TYPES.get(key, str)]}" for key in wrong) + "で渡してください"
 
 
 def build_tools(project: Path, chat_key: str | None = None) -> list[InProcessTool]:

@@ -49,13 +49,9 @@ Issue #90 より前の形の ``data_folder_*`` と分ける）、ルーチンが
 ``duplicates_total``・``broken_links_total`` だけを写し、場所は ``{頭}_tag_mismatched``・``{頭}_tag_id_duplicate``・
 ``{対象}_index_link_broken`` に出る（作業を調べるとルーチンも読む。目次は ``target_index_listed`` の ``routine``）。
 しまう予定は ``patrol --dry-run`` と同じ ``*_bury_planned`` で出る。
-対象別・探し方別の目次は *_index_listed にページと除外名、*_index_list_failed に失敗理由が残る（#3608）。
+対象別の目次は *_index_listed にページと除外名、*_index_list_failed に失敗理由が残る（#3608）。
 Outlook メールの抜粋は本文の出どころ ``body`` と失敗の内訳 ``error`` を出す。
 画像を渡せなかった理由は ``image_unsupported``・``image_rejected``。詳細は ``doctor_data``。
-ユースケースの目次（#3351）は、目次ごとの結果と当たった件数、拒んだ定義の理由と場所、消した目次を出す（言葉は出さない）。
-データ・議事録・作業のどの整備の後にも作り直し（#3572）、``usecase_index_settled`` に走査した対象（``targets``）と
-対象ごとの相手の数・要した時間（``elapsed_ms``）が出る。``usecase_index_written`` の ``outcome`` ``skipped`` と
-``usecase_index_settled`` の ``unavailable`` は、整備定義を読んでいた古い実行にだけ残る。
 1 件ずつの呼び出しの時間切れ（#3260）は、理由 ``timeout``（要点の書き出しは ``digest_timeout``）と、対象の名前、
 待った秒数（``waited_seconds``）と上限（``limit_seconds``）を出す。
 案件のフォルダ構成 ``MAINTENANCE.md``（#3393）は、対象ごとに読んだ結果（``maintenance_loaded`` の ``outcome`` が
@@ -75,8 +71,6 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 子の起動・入力・終了・kill の出来事（``chat_spawned``・``chat_exited`` など）の名前と数、子の RunLog の
 フォルダの名前を出す。子を起動できない・入力を送れない・子を kill した・wire を読めないときは失敗に数える。
 会話の中身は子の ``chat`` の実行に残る。
-``doberman marking``（#3550）で始めた会話は、``chat_started`` の ``opening`` が ``marking`` になる。最初のターンは
-探し方を決める決まった依頼文で、会話のプロセスが入力を待たずに始める（依頼文は出さない）。
 会話で LLM が無い名前の道具を呼んだこと（#3556）は ``tool_not_found`` として出し、失敗に数える。Claude CLI が
 ``tool_result`` に返す ``No such tool available: <名前>`` の文言に依り、呼ばれた名前（``tool``）だけを出す（引数・本文は
 出さない）。道具が見つかって中で失敗したエラーは数えない。Codex の呼び損ねはこの文言で残らないので数えない。
@@ -120,31 +114,6 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する
 ``due_failed detail=…``・``started``・``stop_requested``・``finished outcome=…``（``done``・``unfinished``・
 ``stopped``・``closed_without_result``・``failed detail=…``）・``stop_recorded recorded=…``・
 ``stop_record_failed detail=…``・``context_tidy_start_failed chat=…``（#3735）。各行の末尾に ``project=`` が付く。
-自動整備の段 ``track``（#3551）は、``patrol --all`` の host が会話の記録から探し方の候補を探す。段の失敗で整備の結果は
-変わらない。自動実行では INDEX の台帳と別の ``track.json`` を使い、前回の分析成功から 7 日以上で未判定の発言があるとき
-だけ実行する。未完了なら次の自動整備で再判定する。``track_collected`` が読んだ会話の数と、期間（``window_days``）の中・
-載せた・上限で外した（``trimmed``）・字数で切った発言・同じ文でまとめた発言・読めずに飛ばした記録とターンの数を出す。
-``track_skipped`` の理由は ``not_yet``（前回の成功から 7 日未満）・``too_few_conversations``（期間の中の会話が 3
-未満）・``unchanged``（未判定の発言が無い）。LLM は子（``patrol-all`` の run で ``patrol_all_started`` の ``target`` が
-``track``）で 1 回だけ呼ぶ。子の失敗は ``track_failed``（``call_failed``・``timeout``（上限 300 秒）・
-``provider_limit``・``provider_rate_limited``（#32）・``invalid_output``・``candidates_unreadable``（``track.json``
-が読めない・形が違う。上書きしない）・``write_failed``）で、子の run が失敗になる。host の ``track_failed``
-（``candidates_unreadable``・``conversations_unreadable``・照合の印を書けなかった ``check_save_failed``）は子を
-起こしていない。根拠（実在する
-別々の会話が 3 つ以上、断った鍵の組とその部分集合を除く）を満たさない候補は ``track_candidate_dropped`` に残す（理由は
-``too_few_conversations``・``declined``・``duplicate``・形の違う ``invalid_item``・3 件を超えた
-``over_limit``）、書いた候補は ``track_written`` の id で出る。会話の道具で候補を断った・定義にしたことは
-``usecase_candidate_declined``・``usecase_candidate_adopted``（id と outcome）で出る。候補の件数を
-``sniff`` が読めなかったら ``track_sniff_failed``。読めたが詳細が欠けた提案を表示した場合は
-``track_sniff_partial``（``proposal_ids`` はその提案の ID）。
-見直し（#3559）は整備時に動き、LLM も子も使わない。``track_reviewed`` が数えた定義の数・当たり 0 件（``no_hits``）と
-載っている物（データ・議事録・作業の当たり、#3572）が同じ組（``same_hits``）の数（古い実行では整備定義を使えずに
-数えなかった定義の数 ``skipped_unavailable`` も）・断ってあるので載せなかった数・定義が変わって掃除した
-断った見直しの数・書いたか（``written``）・載せた見直しの id・要した時間（``elapsed_ms``）を出す。
-失敗は ``track_failed`` の理由 ``review_failed``（``detail`` は ``definitions_unreadable``・``invalid_shape`` か
-例外の名前。上書きしない）。
-定義の保存・削除で外した見直しは ``usecase_review_dropped``（名前と id）、道具で断った見直しは
-``usecase_candidate_declined`` の id の頭が ``r`` で出る。
 
 語彙を足したら ``_VOCABULARY`` に行を足す（憲章 5）。
 """
@@ -353,8 +322,7 @@ for _event in (
         },
     )
 
-# ``doberman marking`` で始めた会話は ``opening``（#3550）を写す。
-_VOCABULARY["chat_started"] = (("opening", "turn_key", "outcome", "stop_result", "reason"), ("elapsed_ms",), (), False)
+_VOCABULARY["chat_started"] = (("turn_key", "outcome", "stop_result", "reason"), ("elapsed_ms",), (), False)
 
 # wire に書けなくなった。``kind`` / ``errno`` で POSIX の EPIPE と Windows の errno 22 を見分ける（#3464）。
 _VOCABULARY["wire_closed"] = (("last_event", "kind"), ("errno",), (), False)
@@ -387,40 +355,6 @@ _VOCABULARY["patrol_all_target_settled"] = (("target", "state", "reason"), _PATR
 _VOCABULARY["patrol_all_halted"] = (("target", "reason"), (), (), True)
 _VOCABULARY["patrol_all_child_exited"] = (("target", "error"), ("rc",), (), False)
 _VOCABULARY["patrol_all_settled"] = (("outcome", "reason"), (), (), False)
-# 自動整備の段 track（#3551）。会話の数（read・期間の中・載せた・
-# 上限で外した・字数で切った・同じ文をまとめた・飛ばした記録とターン）、LLM も子も起こさなかった理由、子の終了、
-# 根拠が足りずに落とした候補、失敗、書いた候補の id。発言・題・候補の文面は写さない。
-_VOCABULARY["track_collected"] = (
-    (),
-    (
-        "conversations",
-        "in_window",
-        "kept",
-        "trimmed",
-        "truncated",
-        "shared",
-        "request_bytes",
-        "skipped_records",
-        "skipped_turns",
-        "window_days",
-    ),
-    (),
-    False,
-)
-_VOCABULARY["track_skipped"] = (("reason",), (), (), False)
-_VOCABULARY["track_child_exited"] = (("error",), ("rc",), (), False)
-_VOCABULARY["track_candidate_dropped"] = (("reason",), ("conversations", "unknown"), (), False)
-_VOCABULARY["track_failed"] = (("reason", "detail"), ("waited_seconds", "limit_seconds"), (), True)
-_VOCABULARY["track_written"] = (("candidate_ids",), ("candidates", "dropped", "declined"), (), False)
-_VOCABULARY["track_sniff_failed"] = (("reason",), (), (), True)
-_VOCABULARY["track_sniff_partial"] = (("proposal_ids",), (), (), True)
-# 見直し（#3559）。数と id だけで、定義の名前・題は写さない。
-_VOCABULARY["track_reviewed"] = (
-    ("written", "review_ids"),
-    ("definitions", "no_hits", "same_hits", "skipped_unavailable", "skipped_declined", "pruned_declined", "elapsed_ms"),
-    (),
-    False,
-)
 _VOCABULARY["patrol_ledger_written"] = (("outcome", "reason"), (), (), False)
 _VOCABULARY["patrol_ledger_unreadable"] = (("reason",), (), (), False)
 _VOCABULARY["patrol_ledger_write_failed"] = (("reason",), (), (), True)
@@ -499,8 +433,6 @@ for _event in (*(f"{target}_sniffed" for target in _SNIFF_TARGETS), "sniff_statu
     _VOCABULARY[_event] = _SNIFF_COUNTED
 _VOCABULARY["target_index_listed"] = (("target",), (), ("refused",), False)
 _VOCABULARY["target_index_list_failed"] = (("target", "reason"), (), (), True)
-_VOCABULARY["usecase_index_listed"] = (("usecases",), (), ("refused",), False)
-_VOCABULARY["usecase_index_list_failed"] = (("reason",), (), (), True)
 for _event in (*(f"{target}_sniff_failed" for target in _SNIFF_TARGETS), "sniff_status_failed"):
     _VOCABULARY[_event] = (("target", "reason"), ("elapsed_ms",), (), True)
 # work_scan_truncated は上限で走査を止めた作業の場所と採用件数（作業の古い形の TAG.md の走査、patrol_sources）。
@@ -703,7 +635,6 @@ _DATA_FILE = ("file",)
 _RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
     **{f"{target}_sniffed": ("", ("pages",)) for target in _SNIFF_TARGETS},
     "target_index_listed": ("", ("pages",)),
-    "usecase_index_listed": ("", ("pages",)),
     **{
         f"{prefix}_{event}": (base, ("file", "files"))
         for prefix, base in (("minutes", _MINUTES), ("work", _WORK), ("data_folders", ""), ("routine", _ROUTINE))

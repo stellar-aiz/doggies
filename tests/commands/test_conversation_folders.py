@@ -17,7 +17,6 @@ from doggies.services import confinement
 from tests.commands.conversation_folder_fixtures import (
     doberman_conversation,
     husky_conversation,
-    husky_requests,
     isolate_temp,
     make_folder,
 )
@@ -105,63 +104,3 @@ def test_extended_and_plain_forms_find_different_folders(tmp_path, monkeypatch):
     assert started == extended
     forms = conversation_folders.project_forms(Path("\\\\?\\" + str(project)))
     assert forms == conversation_folders.project_forms(project)
-
-
-# ---------------------------------------------------------------------------
-# 題と利用者の発言を読む（#3551）
-# ---------------------------------------------------------------------------
-
-
-def test_read_requests_returns_titles_and_user_requests_in_order(tmp_path):
-    project = _project(tmp_path)
-    now = datetime.now().replace(microsecond=0)
-    key = husky_requests(
-        project, [(now - timedelta(hours=2), "一つ目"), (now - timedelta(hours=1), "二つ目")], title="題", reply="応答"
-    )
-    doberman = doberman_conversation(project, now, 1, prompt="自分の発言")
-    found = conversation_folders.read_requests(project)
-    by_key = {t.key: t for t in found.transcripts}
-    assert by_key[key].kind == "husky" and by_key[key].title == "題"
-    assert [r.text for r in by_key[key].requests] == ["一つ目", "二つ目"]
-    assert by_key[key].requests[0].at == now - timedelta(hours=2)
-    assert [r.text for r in by_key[doberman].requests] == ["自分の発言"]
-    assert all("応答" not in r.text for t in found.transcripts for r in t.requests)
-    excluded = conversation_folders.read_requests(project, exclude=("doberman",))
-    assert [t.key for t in excluded.transcripts] == [key]
-
-
-def test_read_requests_prefers_the_displayed_prompt(tmp_path):
-    """添付のパスの塊を除いた ``display_prompt`` があれば、それを発言にする。"""
-    project = _project(tmp_path)
-    key = husky_requests(project, [(datetime.now(), "元の発言")])
-    (turn,) = (project / ".doggies/chat/husky/turns").iterdir()
-    value = json.loads(turn.read_text(encoding="utf-8"))
-    turn.write_text(
-        json.dumps(value | {"prompt": "パスの塊\n元の発言", "display_prompt": "元の発言"}), encoding="utf-8"
-    )
-    (transcript,) = conversation_folders.read_requests(project).transcripts
-    assert transcript.key == key and [r.text for r in transcript.requests] == ["元の発言"]
-
-
-def test_read_requests_skips_broken_turns_and_records_and_counts_them(tmp_path):
-    project = _project(tmp_path)
-    now = datetime.now()
-    kept = husky_requests(project, [(now - timedelta(hours=2), "残る"), (now - timedelta(hours=1), "壊す")])
-    deleting = husky_requests(project, [(now, "消している途中")])
-    broken = husky_requests(project, [(now, "記録が壊れた")])
-    for turn in (project / ".doggies/chat/husky/turns").iterdir():
-        if "壊す" in turn.read_text(encoding="utf-8"):
-            turn.write_text("{", encoding="utf-8")
-    records = project / ".doggies/chat/husky/sessions"
-    record = records / f"{deleting}.json"
-    record.write_text(json.dumps(json.loads(record.read_text(encoding="utf-8")) | {"deleting": True}), encoding="utf-8")
-    (records / f"{broken}.json").write_text("{", encoding="utf-8")
-    found = conversation_folders.read_requests(project)
-    assert [(t.key, [r.text for r in t.requests]) for t in found.transcripts] == [(kept, ["残る"])]
-    assert (found.skipped_records, found.skipped_turns) == (2, 1)
-
-
-def test_record_globs_name_only_the_kinds_asked_for():
-    globs = conversation_folders.record_globs(exclude=("doberman",))
-    assert globs == (".doggies/chat/husky/sessions/*", ".doggies/chat/husky/turns/*")
-    assert len(conversation_folders.record_globs()) == 2 * len(conversation_folders.kinds())
