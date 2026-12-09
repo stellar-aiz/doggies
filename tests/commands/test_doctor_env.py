@@ -625,6 +625,40 @@ class TestRecentPack:
         text = squash(str(dict(doctor_env._recent_pack_rows(result))))
         assert "失敗あり" in text and "not_pack_plugin" in text and "（前の版0.2.0）" in text
 
+    def test_shows_skipped_entries_and_unreadable_plugins_folder(self):
+        """``plugins/`` 直下で飛ばした物の名前と、``plugins/`` を読めなかった理由を出す。 # [LOGIC]"""
+        self._write_run(
+            Path.home(),
+            "20261208-000000-pack",
+            [
+                (
+                    "setup_pack_started",
+                    {
+                        "pack": "/media/pack",
+                        "pack_exists": True,
+                        "files": [],
+                        "plugins": [],
+                        "plugins_skipped": ["alpha.zip", "desktop.ini"],
+                        "plugins_error": "PermissionError: denied",
+                    },
+                )
+            ],
+            {"succeeded_assets": [], "failed_assets": ["plugins"]},
+        )
+        result = doctor_env._probe_recent_pack()
+        assert result["plugins_skipped"] == ["alpha.zip", "desktop.ini"]
+        assert result["plugins_error"] == "PermissionError: denied"
+        rows = dict(doctor_env._recent_pack_rows(result))
+        assert "alpha.zip" in rows["plugins/ で飛ばした物"] and "desktop.ini" in rows["plugins/ で飛ばした物"]
+        assert "PermissionError: denied" in rows["plugins/ を読めない"]
+
+    def test_old_run_without_skipped_fields(self):
+        """``plugins_skipped`` を持たない run でも落ちず、行を増やさない。 # [LOGIC]"""
+        self._refused(Path.home())
+        result = doctor_env._probe_recent_pack()
+        assert result["plugins_skipped"] == [] and result["plugins_error"] is None
+        assert not [label for label, _ in doctor_env._recent_pack_rows(result) if label.startswith("plugins/")]
+
     def test_success_and_unfinished_runs(self):
         """失敗が無ければ成功、``succeeded_assets`` が無ければ途中で終わった（判定しない）。 # [LOGIC]"""
         home = Path.home()

@@ -41,7 +41,7 @@ def _fetch_models(models_dir: Path, models_from: Path | None) -> list[str]:
         dest = models_dir / model.file
         if models_from is not None:
             # 依存パックから入れるときと同じ照合（サイズ・SHA256。``.part`` に写してから置く）
-            shepherd_setup._copy_from_pack(models_from / model.file, dest, model)
+            shepherd_setup.copy_from_pack(models_from / model.file, dest, model)
         else:
             if model.sha256 is None:
                 raise SystemExit(f"{key} は SHA256 が宣言されていないため、パックに入れられません")
@@ -55,15 +55,32 @@ def _fetch_models(models_dir: Path, models_from: Path | None) -> list[str]:
 
 def _tracked_files(checkout: Path) -> list[Path]:
     """``checkout`` で git が追跡しているファイル（作業ツリーにある物だけ）。"""
-    proc = subprocess.run(
-        ["git", "-C", str(checkout), "ls-files", "-z"], check=True, capture_output=True, text=True, encoding="utf-8"
-    )
-    return [Path(name) for name in proc.stdout.split("\0") if name]
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(checkout), "ls-files", "-z"], check=True, capture_output=True, text=True, encoding="utf-8"
+        )
+    except FileNotFoundError as exc:
+        raise SystemExit(
+            "git が見つかりません。依存パックに入れる plugin は git が追跡しているファイルで決めます"
+        ) from exc
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(
+            f"{checkout} は git の checkout ではありません（--plugin には plugin の git checkout を渡してください）: "
+            f"{(exc.stderr or '').strip()}"
+        ) from exc
+    tracked = [Path(name) for name in proc.stdout.split("\0") if name]
+    if not tracked:
+        # 別の repo の中の未追跡のフォルダでも ls-files は成功して 0 件を返す。何も写さずに後段で落とさない
+        raise SystemExit(
+            f"{checkout} に git が追跡しているファイルがありません（別の repo の中の未追跡のフォルダか、"
+            "まだ何も git add していない checkout です）。依存パックには追跡しているファイルだけを入れます"
+        )
+    return tracked
 
 
 def _copy_plugin(checkout: Path, plugins_dir: Path) -> tuple[str, str | None]:
     """plugin を判定し、追跡しているファイルだけを ``plugins/<name>/`` に写して、もう一度判定する。"""
-    entry = plugin_cmd._validated(checkout)
+    entry = plugin_cmd.validated(checkout)
     dest = plugins_dir / entry.name
     if dest.exists():
         raise SystemExit(f"同じ名前の plugin を 2 回渡しています: {entry.name}")
@@ -71,12 +88,17 @@ def _copy_plugin(checkout: Path, plugins_dir: Path) -> tuple[str, str | None]:
         src = checkout / rel
         if src.is_symlink():
             raise SystemExit(f"{checkout} の {rel} はリンクです。依存パックはリンクを入れられません")
+        if src.is_dir():
+            # git が追跡する「ディレクトリ」は submodule（gitlink）だけ。中身は親の ls-files に出ないので写せない
+            raise SystemExit(
+                f"{checkout} の {rel.as_posix()} は submodule です。依存パックは submodule の中身を入れられません"
+            )
         if not src.is_file():
             continue  # 作業ツリーで消したファイル（commit 前）は写さない
         (dest / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest / rel)
     # 追跡していないファイルに頼っている宣言（commit し忘れた skill など）をここで落とす
-    copied = plugin_cmd._validated(dest)
+    copied = plugin_cmd.validated(dest)
     return copied.name, copied.version
 
 

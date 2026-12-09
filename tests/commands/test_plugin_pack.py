@@ -10,6 +10,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -177,7 +178,8 @@ def test_failed_swap_restores_previous_version(tmp_path: Path, home: Path, monke
     code, events = _ensure(_pack(tmp_path, version="0.3.0", folder="pack-v3"))
     monkeypatch.setattr(plugin_cmd.os, "rename", real_rename)
     assert code == 1
-    assert "pack_swap_failed" in next(e for e in events if e["event"] == "asset_download_failed")["payload"]["error"]
+    error = next(e for e in events if e["event"] == "asset_download_failed")["payload"]["error"]
+    assert "pack_swap_failed" in error and "前の版を残しました" in error
     [item] = _plugin_list()
     assert (item["status"], item["version"]) == ("installed", "0.2.0")
     assert sorted(p.name for p in plugins_root(home).iterdir()) == ["duediligence"]
@@ -293,3 +295,280 @@ def test_add_over_pack_entry_points_to_reimporting_the_pack(tmp_path: Path, home
 
     human = CliRunner().invoke(cli, ["plugin", "add", "--link", str(checkout)])
     assert "依存パック" in human.stdout and "plugin update" not in human.stdout
+
+
+def _refused() -> dict:
+    return next(e for e in _runlog_events() if e["event"] == "setup_pack_plugin_refused")["payload"]
+
+
+def test_failed_first_install_does_not_mention_a_previous_version(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """前の版が無い新規の導入で rename が失敗したら、「前の版を残した」とは言わない。 # [LOGIC]"""
+    real_rename = os.rename
+
+    def flaky(src, dst, **kwargs):
+        if Path(src).name.startswith(plugin_store.STAGING_PREFIX) and Path(dst).name == "duediligence":
+            raise OSError("busy")
+        return real_rename(src, dst, **kwargs)
+
+    monkeypatch.setattr(plugin_cmd.os, "rename", flaky)
+    code, _ = _ensure(_pack(tmp_path))
+    monkeypatch.setattr(plugin_cmd.os, "rename", real_rename)
+    assert code == 1
+    refused = _refused()
+    assert refused["detail_code"] == "pack_swap_failed"
+    assert "前の版" not in refused["message"]
+    assert list(plugins_root(home).iterdir()) == []
+
+
+def test_failed_restore_keeps_previous_version_and_tells_where(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC-2: 据え付けも戻しも失敗したら、退避した前の版を消さず、場所を RunLog に残す。 # [LOGIC][MUTATING]"""
+    _ensure(_pack(tmp_path, version="0.2.0"))
+    real_rename = os.rename
+
+    def flaky(src, dst, **kwargs):
+        # 前の版の退避（置き場 → 一時 dir）だけを通し、新しい版の据え付けと前の版の戻しを失敗させる。
+        if Path(dst).name == "duediligence" and Path(dst).parent == plugins_root(home):
+            raise OSError("busy")
+        return real_rename(src, dst, **kwargs)
+
+    monkeypatch.setattr(plugin_cmd.os, "rename", flaky)
+    code, events = _ensure(_pack(tmp_path, version="0.3.0", folder="pack-v3"))
+    monkeypatch.setattr(plugin_cmd.os, "rename", real_rename)
+    assert code == 1
+    refused = _refused()
+    assert refused["detail_code"] == "pack_restore_failed"
+    [kept] = [Path(e["message"]) for e in refused["errors"] if e["key"] == "previous"]
+    manifest = json.loads((kept / ".doggies-plugin" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["version"] == "0.2.0"
+    assert (kept / "skills" / "prep" / "SKILL.md").is_file()
+    assert str(kept) in refused["message"]
+    assert str(kept) in next(e for e in events if e["event"] == "asset_download_failed")["payload"]["error"]
+    # 新しい版の一時 dir は残さない（残るのは前の版を退避した 1 つだけ）
+    assert [p.name for p in plugins_root(home).iterdir()] == [kept.parent.name]
+
+
+@pytest.mark.parametrize("damage", ["removed", "rewritten"])
+def test_rerun_repairs_a_damaged_install(tmp_path: Path, home: Path, damage: str) -> None:
+    """置き場のファイルが消えた・書き換わったら「同じ」と見なさず、入れ直しで元に戻す。 # [LOGIC][MUTATING]"""
+    pack = _pack(tmp_path)
+    _ensure(pack)
+    dest = plugins_root(home) / "duediligence"
+    skill = dest / "skills" / "prep" / "SKILL.md"
+    original = skill.read_bytes()
+    if damage == "removed":
+        skill.unlink()
+    else:
+        skill.write_bytes(original + b"\ntampered\n")
+
+    code, events = _ensure(pack)
+    assert code == 0, events
+    assert skill.read_bytes() == original
+    [installed] = [e for e in _runlog_events() if e["event"] == "setup_pack_plugin_installed"]
+    assert installed["payload"]["outcome"] == "replaced"
+    assert sorted(p.name for p in plugins_root(home).iterdir()) == ["duediligence"]
+
+
+def test_rerun_keeps_files_added_after_install(tmp_path: Path, home: Path) -> None:
+    """入れた後に置き場へ増えたファイルだけなら「同じ」と見なし、写し直さない。 # [LOGIC][MUTATING]
+
+    道具が書く ``__pycache__`` など。増えただけで入れ替えると、同じパックの入れ直しのたびに rename が走り、
+    ファイルを開いたままの Windows では失敗しうる。
+    """
+    pack = _pack(tmp_path)
+    _ensure(pack)
+    extra = plugins_root(home) / "duediligence" / "skills" / "prep" / "__pycache__" / "tool.pyc"
+    extra.parent.mkdir()
+    extra.write_bytes(b"x")
+
+    code, events = _ensure(pack)
+    assert code == 0, events
+    assert extra.is_file()
+    installed = [e for e in _runlog_events() if e["event"] == "setup_pack_plugin_installed"]
+    assert installed[-1]["payload"]["outcome"] == "unchanged"
+
+
+def test_broken_marker_is_replaced(tmp_path: Path, home: Path) -> None:
+    """目印の JSON が壊れた ``pack`` も、入れ直すと入れ替わって目印が読める形に戻る。 # [LOGIC][MUTATING]"""
+    pack = _pack(tmp_path)
+    _ensure(pack)
+    marker = plugins_root(home) / "duediligence" / plugin_store.PACK_MARKER
+    marker.write_text("{broken", encoding="utf-8")
+
+    code, events = _ensure(pack)
+    assert code == 0, events
+    assert set(json.loads(marker.read_text(encoding="utf-8"))["files"]) == {
+        ".doggies-plugin/manifest.json",
+        "skills/prep/SKILL.md",
+    }
+    [item] = _plugin_list()
+    assert (item["kind"], item["status"], item["pack"]["path"]) == ("pack", "installed", str(pack.resolve()))
+    [installed] = [e for e in _runlog_events() if e["event"] == "setup_pack_plugin_installed"]
+    assert installed["payload"]["outcome"] == "replaced"
+
+
+def test_files_directly_under_plugins_are_skipped_and_recorded(tmp_path: Path, home: Path) -> None:
+    """``plugins/`` 直下のファイル（OS やツールが置く物）は候補にせず、飛ばした名前を RunLog に残す。 # [LOGIC]"""
+    pack = _pack(tmp_path)
+    for name in ("desktop.ini", "Thumbs.db", "README.md", ".DS_Store"):
+        (pack / "plugins" / name).write_text("x", encoding="utf-8")
+    (pack / "plugins" / ".hidden").mkdir()
+
+    code, events = _ensure(pack)
+    assert code == 0, events
+    assert events[-1]["payload"]["succeeded"] == [f"gguf:{KEY}", "plugin:duediligence@0.2.0"]
+    started = next(e for e in _runlog_events() if e["event"] == "setup_pack_started")["payload"]
+    assert [p["name"] for p in started["plugins"]] == ["duediligence"]
+    assert started["plugins_skipped"] == [".DS_Store", ".hidden", "README.md", "Thumbs.db", "desktop.ini"]
+
+
+def test_linked_plugin_folder_is_refused(tmp_path: Path, home: Path) -> None:
+    """``plugins/<name>`` そのものがリンクなら入れない（``not_a_directory``）。 # [LOGIC]"""
+    pack = _pack(tmp_path, version=None)
+    target = write_plugin_v2(tmp_path / "elsewhere")
+    (pack / "plugins").mkdir()
+    make_dir_link(pack / "plugins" / "duediligence", target)
+
+    code, _ = _ensure(pack)
+    assert code == 1
+    assert _refused()["detail_code"] == "not_a_directory"
+    assert not plugins_root(home).exists() or list(plugins_root(home).iterdir()) == []
+
+
+def test_one_failing_plugin_does_not_stop_the_others(tmp_path: Path, home: Path) -> None:
+    """複数の plugin のうち 1 つが断られても残りは入り、全体は失敗（exit 1）で終わる。 # [LOGIC][MUTATING]"""
+    pack = _pack(tmp_path)
+    broken = write_plugin_v2(pack / "plugins", "aaa")
+    write_manifest(broken, {**V2_MANIFEST, "name": "aaa", "version": "1.0.0", "unknown_key": 1})
+    other = write_plugin_v2(pack / "plugins", "zzz")
+    write_manifest(other, {**V2_MANIFEST, "name": "zzz", "version": "2.0.0"})
+
+    code, events = _ensure(pack)
+    assert code == 1
+    assert events[-1]["payload"] == {
+        "succeeded": [f"gguf:{KEY}", "plugin:duediligence@0.2.0", "plugin:zzz@2.0.0"],
+        "failed": ["plugin:aaa@1.0.0"],
+    }
+    assert sorted((item["name"], item["kind"]) for item in _plugin_list()) == [
+        ("duediligence", "pack"),
+        ("zzz", "pack"),
+    ]
+    names = [
+        (e["event"], e["payload"]["name"]) for e in _runlog_events() if e["event"].startswith("setup_pack_plugin_")
+    ]
+    assert names == [
+        ("setup_pack_plugin_refused", "aaa"),
+        ("setup_pack_plugin_installed", "duediligence"),
+        ("setup_pack_plugin_installed", "zzz"),
+    ]
+
+
+def test_os_error_while_preparing_the_store_is_recorded_as_refused(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """置き場の一時 dir を作れない OS エラーも ``setup_pack_plugin_refused`` に残る。 # [LOGIC]"""
+    pack = _pack(tmp_path)
+
+    def broken(*_args, **_kwargs):
+        raise PermissionError("read-only store")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(plugin_cmd.tempfile, "mkdtemp", broken)
+        code, _ = _ensure(pack)
+    assert code == 1
+    refused = _refused()
+    assert (refused["name"], refused["detail_code"]) == ("duediligence", "pack_copy_failed")
+    assert "read-only store" in refused["message"]
+
+
+def test_os_error_while_writing_the_marker_is_recorded_as_refused(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """目印を書けない OS エラーも ``setup_pack_plugin_refused`` に残り、置き場に何も残さない。 # [LOGIC]"""
+    pack = _pack(tmp_path)
+    real_write_text = Path.write_text
+
+    def broken(self: Path, *args, **kwargs):
+        if self.name == plugin_store.PACK_MARKER:
+            raise OSError("disk full")
+        return real_write_text(self, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "write_text", broken)
+        code, _ = _ensure(pack)
+    assert code == 1
+    assert _refused()["detail_code"] == "pack_copy_failed"
+    assert list(plugins_root(home).iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod で読めないフォルダを作れない")
+def test_unreadable_subfolder_is_not_silently_dropped(tmp_path: Path, home: Path) -> None:
+    """読めないサブフォルダを黙って飛ばさない（一部が欠けた写しを成功にしない）。 # [LOGIC]"""
+    if os.geteuid() == 0:
+        pytest.skip("root は読めてしまう")
+    pack = _pack(tmp_path)
+    locked = pack / "plugins" / "duediligence" / "assets"
+    locked.mkdir()
+    (locked / "data.txt").write_text("x", encoding="utf-8")
+    locked.chmod(0)
+    try:
+        code, _ = _ensure(pack)
+    finally:
+        locked.chmod(0o755)
+    assert code == 1
+    refused = _refused()
+    assert refused["detail_code"] == "pack_copy_failed"
+    assert refused["errors"] == [{"key": "assets", "message": refused["errors"][0]["message"]}]
+    assert not plugins_root(home).exists() or list(plugins_root(home).iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod で読めないファイルを作れない")
+def test_unreadable_manifest_is_recorded_as_refused_once(tmp_path: Path, home: Path) -> None:
+    """パックの宣言を読めない OS エラーも ``setup_pack_plugin_refused`` に 1 件残る。 # [LOGIC]"""
+    if os.geteuid() == 0:
+        pytest.skip("root は読めてしまう")
+    pack = _pack(tmp_path)
+    manifest = pack / "plugins" / "duediligence" / ".doggies-plugin" / "manifest.json"
+    manifest.chmod(0)
+    try:
+        code, _ = _ensure(pack)
+    finally:
+        manifest.chmod(0o644)
+    assert code == 1
+    [refused] = [e["payload"] for e in _runlog_events() if e["event"] == "setup_pack_plugin_refused"]
+    assert (refused["name"], refused["detail_code"]) == ("duediligence", "pack_copy_failed")
+    assert "PermissionError" in refused["message"]
+    assert not plugins_root(home).exists() or list(plugins_root(home).iterdir()) == []
+
+
+@pytest.mark.parametrize("where", ["leaf", "parent"])
+def test_rerun_replaces_an_install_with_a_link_inside(tmp_path: Path, home: Path, where: str) -> None:
+    """置き場のファイルやその途中のフォルダがリンクなら、中身が同じでも入れ替える。 # [LOGIC][MUTATING]"""
+    pack = _pack(tmp_path)
+    _ensure(pack)
+    dest = plugins_root(home) / "duediligence"
+    outside = tmp_path / "outside"
+    if where == "leaf":
+        outside.mkdir()
+        skill = dest / "skills" / "prep" / "SKILL.md"
+        (outside / "SKILL.md").write_bytes(skill.read_bytes())
+        skill.unlink()
+        try:
+            skill.symlink_to(outside / "SKILL.md")
+        except OSError:
+            pytest.skip("symlink を作れない環境")
+    else:
+        (dest / "skills").rename(outside)
+        make_dir_link(dest / "skills", outside)
+
+    code, events = _ensure(pack)
+    assert code == 0, events
+    installed = [e for e in _runlog_events() if e["event"] == "setup_pack_plugin_installed"]
+    assert installed[-1]["payload"]["outcome"] == "replaced"
+    skill = dest / "skills" / "prep" / "SKILL.md"
+    assert skill.is_file()
+    assert not any(plugin_cmd.paths.is_link(p) for p in (dest / "skills", dest / "skills" / "prep", skill))
+    assert outside.exists()  # リンクの先は消さない

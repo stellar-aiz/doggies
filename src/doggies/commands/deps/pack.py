@@ -32,13 +32,17 @@ def plugin_asset(src: Path, pack: Path, runlog: RunLog) -> shepherd_setup.Asset:
     結果を RunLog の ``setup_pack_plugin_installed`` / ``setup_pack_plugin_refused`` に残すだけ。同じ中身の ``pack`` が
     既に入っていれば写さない（``is_ready``）。写さなかったことも ``outcome="unchanged"`` で残す（``_run_assets`` は
     揃っているアセットにイベントを出さないので、残さないと ``doctor env`` から入れ直しの結果が見えない）。
+    結果は 1 つの plugin に 1 度だけ残す（``is_ready`` を何度呼ばれても、入れた後に呼ばれても重ねない）。
     """
     from doggies.services.plugin_store import PluginError
 
     version = plugin_cmd.pack_plugin_version(src)
     name = f"plugin:{src.name}" + (f"@{version}" if version else "")
+    recorded = False
 
     def fetch() -> None:
+        nonlocal recorded
+        recorded = True
         try:
             entry, previous = plugin_cmd.install_from_pack(src, pack)
         except PluginError as exc:
@@ -69,8 +73,12 @@ def plugin_asset(src: Path, pack: Path, runlog: RunLog) -> shepherd_setup.Asset:
         )
 
     def is_ready() -> bool:
+        nonlocal recorded
         if not plugin_cmd.pack_plugin_ready(src):
             return False
+        if recorded:
+            return True
+        recorded = True
         runlog.event_sync(
             "setup_pack_plugin_installed",
             stage="setup",
@@ -87,6 +95,19 @@ def plugin_asset(src: Path, pack: Path, runlog: RunLog) -> shepherd_setup.Asset:
     return shepherd_setup.Asset(name=name, is_ready=is_ready, fetch=fetch)
 
 
+def _unreadable_plugins_asset(error: str) -> shepherd_setup.Asset:
+    """``plugins/`` を読めなかったことを、失敗するアセット ``plugins`` として流す。
+
+    ほかの失敗と同じ語彙（``setup_pack_asset_download_failed``・``summary.json`` の ``failed_assets``）に乗せるので、
+    desktop の表示と ``doctor env`` が同じ読み方で理由を出せる。
+    """
+
+    def fetch() -> None:
+        raise RuntimeError(f"依存パックの {plugin_cmd.PACK_PLUGINS_DIR}/ を読めません: {error}")
+
+    return shepherd_setup.Asset(name=plugin_cmd.PACK_PLUGINS_DIR, is_ready=lambda: False, fetch=fetch)
+
+
 def run_pack(pack: Path, *, json_output: bool = False) -> int:
     """依存パック ``pack`` からモデルと plugin を入れる。1 つでも失敗すれば非 0。
 
@@ -95,8 +116,13 @@ def run_pack(pack: Path, *, json_output: bool = False) -> int:
     """
     pack = Path(os.path.abspath(pack))
     keys = shepherd_setup.resolve_model_keys()
-    plugin_dirs = plugin_cmd.pack_plugin_dirs(pack)
     with RunLog(cwd=Path.home(), dog=RUNLOG_DOG, run_kind=RUNLOG_KIND) as runlog:
+        # ``plugins/`` を読めなくても、RunLog と ``setup_completed`` を残してから失敗で終わる（モデルは入れる）。
+        plugins_error: str | None = None
+        try:
+            plugin_dirs, plugins_skipped = plugin_cmd.pack_plugin_dirs(pack)
+        except OSError as exc:
+            plugin_dirs, plugins_skipped, plugins_error = [], [], f"{type(exc).__name__}: {exc}"
         runlog.event_sync(
             "setup_pack_started",
             stage="setup",
@@ -111,10 +137,14 @@ def run_pack(pack: Path, *, json_output: bool = False) -> int:
                 for key in keys
             ],
             plugins=[{"name": src.name, "path": str(src), "is_dir": src.is_dir()} for src in plugin_dirs],
+            plugins_skipped=plugins_skipped,
+            plugins_error=plugins_error,
         )
         runlog.write_summary(pack=str(pack))
         assets = [shepherd_setup.model_asset(key, pack) for key in keys]
         assets += [plugin_asset(src, pack, runlog) for src in plugin_dirs]
+        if plugins_error is not None:
+            assets.append(_unreadable_plugins_asset(plugins_error))
         code = shepherd_setup.run_setup(json_output=json_output, assets=assets, runlog=runlog, from_pack=True)
         if code:
             runlog.mark_failed("setup_pack_failed")

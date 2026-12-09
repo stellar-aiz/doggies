@@ -10,7 +10,9 @@ desktop の「AI のセットアップ」や設定画面の「ファイルから
 - 読む口: `doggies doctor env` の「依存パック」の節（`--json` の `recent_pack`）。LLM を使わず、project も要らない。直近 1 件の
   run の `run_id`・`ok`（`summary.json` の `failed_assets` が空か）・`pack`・`pack_exists`・`missing_files`（パックに無かった
   モデルのファイル）・`succeeded_assets` / `failed_assets`・`failed_reasons`・`asset_errors[{asset, error}]`・
-  `plugins[{name, outcome, version, previous_version, detail_code, message}]` を出す。`outcome` は下の `installed` / `replaced` / `unchanged`
+  `plugins[{name, outcome, version, previous_version, detail_code, message}]`・`plugins_skipped`（`plugins/` の直下で
+  候補にしなかった物の名前）・`plugins_error`（`plugins/` を読めなかった理由。ふだんは `null`）を出す。人が読む表示では
+  「plugins/ で飛ばした物」「plugins/ を読めない」の行。`outcome` は下の `installed` / `replaced` / `unchanged`
   か、入れなかったときの `refused`。run が無ければ `checked: false`（未検査）で、成功と取り違えない。
   `summary.json` に `succeeded_assets` が無ければ途中で終わった（`ok: null`）。
 - 旧の置き場（`~/.local/share/whisper-cpp/models`）にモデルが残っていれば、同じ RunLog に `model_moved` /
@@ -19,7 +21,13 @@ desktop の「AI のセットアップ」や設定画面の「ファイルから
 - `setup_pack_started` → 選んだフォルダ（`pack`）、フォルダがあったか（`pack_exists`）、探したファイル
   （`files[].path`、`files[].exists`）。フォルダの直下の `models/<モデルのファイル名>` を探す。`exists=false` なら、
   選んだフォルダが違うか、パックの形が違う（`models/` の 1 段下に置いていない）。`plugins[{name, path, is_dir}]` は
-  `plugins/` の直下に見つけた plugin（`.` で始まる物は除く）。`plugins/` が無ければ `[]` で、モデルだけを入れる。
+  `plugins/` の直下に見つけた plugin の候補（ディレクトリとリンク）。`plugins/` が無ければ `[]` で、モデルだけを入れる。
+  - `plugins_skipped` → `plugins/` の直下にあったが候補にしなかった物の名前（ファイルと、`.` で始まる物。`desktop.ini`・
+    `Thumbs.db`・`.DS_Store`・README など）。失敗ではない。入るはずの plugin の名前がここにあれば、フォルダでなく
+    ファイル（zip のままなど）で置かれている。
+  - `plugins_error`（ふだんは `null`）→ `plugins/` を読めなかった OS エラー。plugin は 1 つも入れず、アセット `plugins` の
+    `setup_pack_asset_download_failed`（`failed_assets` に `plugins`、`doctor env` の `asset_errors`）で失敗に終わる。
+    モデルは入れる。
 - `setup_pack_asset_download_started` / `setup_pack_asset_download_completed` → 写し始めた / 照合して置き場へ置き終えた。
   名前に download とあるのは、ダウンロードと同じ進捗の語彙を使っているため。通信はしない。
 - `setup_pack_asset_download_failed`（`level=error`）→ `error` が理由。
@@ -35,16 +43,32 @@ desktop の「AI のセットアップ」や設定画面の「ファイルから
     `replaced`（前に `pack` で入れた版を入れ替えた。前の版は `previous_version`）/ `unchanged`（同じ中身の `pack` が
     既に入っていたので写さなかった。`files` は 0。desktop の結果の表示は「入れました」のまま）。`version`・`files`（写したファイル数）・
     `kind`（常に `pack`）・`path`（パックの中の plugin）。
-  - `setup_pack_plugin_refused`（`level=error`）→ 入れなかった。置き場は変えていない（入れ替えの途中で落ちても前の版が残る）。
-    `detail_code` が理由で、`errors[{key, message}]` と `phase` は `doggies plugin validate` と同じ形。
+  - `setup_pack_plugin_refused`（`level=error`）→ 入れなかった。置き場は変えていない（入れ替えの途中で落ちても前の版が残る。
+    下の `pack_restore_failed` だけが例外）。`detail_code` が理由で、`errors[{key, message}]` と `phase` は
+    `doggies plugin validate` と同じ形。
     - `manifest_missing` / `manifest_invalid` / `api_mismatch` / `doggies_version_mismatch` など → `plugin add` と同じ判定に落ちた
       （語彙は共有の手引きの `plugin_lifecycle`）。置き場には何も書いていない。
+    - `not_a_directory` → `plugins/<name>` そのものがリンク（symlink・ジャンクション。先が無いものも含む）。写さない。
+      ファイルで置かれた物（zip のままなど）はここへ来ず、候補にならない。`setup_pack_started` の `plugins_skipped` を見る。
     - `pack_name_mismatch` → `plugins/<フォルダ名>/` が宣言の `name` と違う。
     - `not_pack_plugin` → 同じ名前の plugin が clone か link で入っているので上書きしない。`doggies plugin remove <name>` の後に入れ直す。
     - `pack_contains_link` → パックの plugin の中にリンク（symlink・ジャンクション）がある。写さない。
-    - `pack_copy_failed`（写す途中の OS エラー）/ `pack_swap_failed`（置き場の入れ替えの rename が失敗し、前の版を戻した）。
+    - `pack_copy_failed` → OS エラーで写せなかった（`message` に OS の理由）。パックの宣言やファイルを読めない・
+      置き場に既にある同じ名前の plugin を読めない・置き場に一時フォルダを作れない・写す途中・目印の書き込みのどれか。
+      パックの plugin の中に読めないフォルダがあるときもこの語で、`errors[].key` がその相対パス
+      （黙って飛ばして一部が欠けた写しにはしない）。入れ替えた後の読み直しが OS エラーになったときもこの語になり、
+      このときだけ置き場は新しい版に替わっている（`doggies plugin list --json` で確かめる）。
+    - `pack_swap_failed` → 置き場へ据える rename が失敗した。前の版があれば戻してあり（`message` に「前の版を残しました」）、
+      新規の導入なら置き場には何も無い。
+    - `pack_restore_failed` → 据える rename も、退避した前の版を戻す rename も失敗した。**置き場に `<name>/` が無い状態**で、
+      前の版は置き場の一時フォルダ（`~/.doggies/plugins/.staging-*/<name>/`）に消さずに残してある。その場所は
+      `errors[]` の `key: previous` の `message` と `message` の本文にある。`~/.doggies/plugins/<name>` へ名前を変えると戻る。
     - `migration_pending` → 同じ名前の本体がまだ旧置き場にある（共有の手引きの「置き場の移行」）。
-  - 同じ中身（ファイルの SHA256 がすべて同じ）の `pack` が既に入っていれば、写さずに成功で終わる。
+  - 同じ中身の `pack` が既に入っていれば、写さずに成功で終わる。「同じ」は、パックのファイルが目印の記録と一致し、
+    その全部が置き場にも同じ SHA256 で在ること。パックのファイルが置き場で消えた・書き換わった・リンクに替わった
+    （途中のフォルダがリンクの場合も）ときは同じと見なさず、入れ替える（`outcome: replaced`。`previous_version` が同じ版でも異常ではない）。入れた後に置き場へ増えただけの
+    ファイル（道具が書く `__pycache__` など）は見ない。
+  - 結果（`setup_pack_plugin_installed` / `setup_pack_plugin_refused`）は 1 回の run で plugin 1 つにつき 1 件。
 - パックから入れた plugin は `plugin list --json` と `doctor env` で `kind: pack`。どのパックから・いつ入れたかは
   `pack{path, installed_at, files}`、`source` はパックの中の plugin のパス。置き場の直下の `.doggies-pack.json` が目印で、
   写したファイルの SHA256 を持つ。`doggies plugin update <name>` は `pack_plugin` で断る（git を持たないので、新しい版のパックを入れ直す）。
