@@ -8,7 +8,7 @@ from pathlib import Path, PurePosixPath
 from doggies.commands.doberman import records
 from doggies.commands.work.folders import is_work_folder, read_tag, seed
 from doggies.commands.session_lock import SessionLockError, pinned_directory
-from doggies.commands.work.tag import read, routine_id
+from doggies.commands.work.tag import TAG_NAME, read, routine_id
 from doggies.domain.common.index import INDEX_NAME, index_path, index_rows
 from doggies.domain.common.object_types import bundled_object_types
 from doggies.paths import is_link
@@ -54,7 +54,7 @@ def find_work_candidates(project: Path, kind: str, query: str) -> list[dict[str,
                 continue
             place = folder.relative_to(project).as_posix()
             indexed = rows.get(place)
-            tag_path = folder / "TAG.md"
+            tag_path = folder / TAG_NAME
             has_tag = not is_link(tag_path) and tag_path.is_file()
             title = _DATE_PREFIX.sub("", folder.name, count=1)
             is_work = indexed is not None or title != folder.name or is_work_folder(folder)

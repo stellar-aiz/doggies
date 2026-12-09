@@ -23,6 +23,7 @@ from doggies.services.runlog import RunLog
 class WorkSource:
     entries: tuple[tuple[str, int], ...]
     raw: bytes | None
+    tag: tag_rules.Tag  # Doberman の整備と同じ読み方で読んだタグ（``_read_tag``）
     shape: work_tag.Shape
     limit_reached: bool
 
@@ -120,7 +121,7 @@ def _index_shape(root: Path, name: str, entries: list[tuple[str, int]]) -> work_
     return work_tag.shape(name, list(known.items()))
 
 
-def read_work_tag(raw: bytes | None) -> tag_rules.Tag:
+def _read_tag(raw: bytes | None) -> tag_rules.Tag:
     """作業の ``TAG.md`` を、Doberman の整備と同じ読み方（上限・型の定義・状態の分け方）で読む。"""
     return tag_rules.read(raw, bundled_object_types(), "work", bare_is_absent=False)
 
@@ -137,7 +138,8 @@ def read(project: Path, place: str) -> WorkSource:
     """
     folder = WORK_DIR / place
     raw = folders.read_tag(project, place)
-    complete = raw is not None and read_work_tag(raw).state == "complete"
+    tag = _read_tag(raw)
+    complete = tag.state == "complete"
     entries: list[tuple[str, int]] = []
 
     def collect(path: str, info: os.stat_result) -> None:
@@ -153,4 +155,4 @@ def read(project: Path, place: str) -> WorkSource:
     machine = work_tag.shape(folder.name, entries)
     if complete or result.limit_reached:
         machine = _index_shape(Path(long_path(project / folder)), folder.name, entries)
-    return WorkSource(tuple(entries), raw, machine, result.limit_reached)
+    return WorkSource(tuple(entries), raw, tag, machine, result.limit_reached)

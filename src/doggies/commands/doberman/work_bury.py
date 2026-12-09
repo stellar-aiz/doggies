@@ -385,8 +385,7 @@ def _material(project: Path, place: Path) -> str:
     合わないタグ（古い形の ``summary`` を含む）からは何も読まない（Issue #87 決定 7、Issue #106）。
     """
     source = work_sources.read(project, place.as_posix())
-    tag = work_sources.read_work_tag(source.raw)
-    values = tag.values if tag.state in ("incomplete", "complete") else {}
+    values = source.tag.values if source.tag.state in ("incomplete", "complete") else {}
     topics = values.get("topics")
     report_to = values.get("report_to")
     outputs = source.shape.outputs

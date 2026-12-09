@@ -304,6 +304,7 @@ def folder_name_problem(name: str) -> str | None:
     ``_`` で始まる名前・4 桁と 6 桁の数字（月・年のフォルダの形）・Windows の装置名・``RESERVED_FOLDERS`` は
     ``reserved_folder``。
     """
+    # ``paths`` は doggies を import しないので、``object_types.breaks_line`` と同じ判定をここに持つ。
     breaks = any(unicodedata.category(char) == "Cc" or char in "\u2028\u2029" for char in name)
     if breaks or any(char in _FORBIDDEN for char in name) or name in (".", ".."):
         return "invalid_folder_name"
