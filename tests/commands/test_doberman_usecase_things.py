@@ -234,6 +234,17 @@ def test_an_unreadable_all_index_writes_and_removes_nothing(project, tmp_path_fa
         result = usecase_index.regenerate(project, log)
     assert result["outcome"] == "source_unreadable" and result["reason"] == "data" and result["removed"] == []
     assert _index(project, "pricing") == before and not (project / _INDEX / "other_INDEX.md").exists()
+    # 読む関数が欠けた一覧を返さない（行は渡さず、型ごとの状態は残す）
+    with pytest.raises(usecase_index.SourcesUnreadable) as caught:
+        usecase_index.sources(project)
+    assert caught.value.targets == ["data"] and caught.value.sources.candidates == []
+    assert caught.value.sources.states["minutes"] == "loaded" and caught.value.sources.states["data"] != "loaded"
+    (settled,) = [e for e in _events(project) if e["event"] == "usecase_index_settled"][-1:]
+    assert settled["sources"][:2] == ["loaded", "loaded"] and settled["sources"][2] not in ("loaded", "absent")
+    # 会話の保存も、定義だけ保存して目次は書かない
+    saved = _save(project, "third", "claude")
+    assert saved["ok"] and saved["index"]["outcome"] == "source_unreadable"
+    assert not (project / _INDEX / "third_INDEX.md").exists()
 
 
 def test_ac12_new_events_and_fields_are_in_the_doctor_vocabulary(project):

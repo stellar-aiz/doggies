@@ -182,16 +182,25 @@ class Sources:
     counts: dict[str, int] = field(default_factory=dict)  # 型 → 行の数
     skipped: dict[str, int] = field(default_factory=dict)  # 型 → 形の合わない行の数
 
-    @property
-    def unreadable(self) -> list[str]:
-        """読めなかった型（``loaded``・``absent`` でない物）。"""
-        return [target for target, state in self.states.items() if state not in ("loaded", "absent")]
+
+class SourcesUnreadable(ValueError):
+    """読めない ``ALL_INDEX.md`` があった。欠けた行で目次を作らないよう、行は渡さない。
+
+    ``targets`` は読めなかった型（``usecase.TARGETS`` の順）、``sources`` は型ごとの状態と、読めた型の数。
+    ``ValueError("index_unreadable")`` として扱えるので、見直しの失敗の detail は ``index_unreadable`` のまま。
+    """
+
+    def __init__(self, found: Sources) -> None:
+        super().__init__("index_unreadable")
+        self.targets = [target for target, state in found.states.items() if state not in ("loaded", "absent")]
+        self.sources = Sources(states=found.states, counts=found.counts, skipped=found.skipped)
 
 
 def sources(project: Path) -> Sources:
     """3 つの ``ALL_INDEX.md`` を読み、行を ``usecase.Candidate`` にする。
 
-    整備・会話の保存・見直し・候補の提案が、同じこの関数で読む。
+    整備・会話の保存・見直し・候補の提案が、同じこの関数で読む。全部を読めたとき（無い型は 0 行）だけ返し、
+    1 つでも読めなければ ``SourcesUnreadable``（欠けた一覧で目次を作らない決まりを、読む側で守る）。
     """
     types = bundled_object_types()
     found = Sources()
@@ -214,6 +223,8 @@ def sources(project: Path) -> Sources:
             for path, values in rows
         ]
         found.counts[target] = len(rows)
+    if any(state not in ("loaded", "absent") for state in found.states.values()):
+        raise SourcesUnreadable(found)
     return found
 
 
@@ -224,9 +235,11 @@ def regenerate(project: Path, log: RunLog) -> dict:
     result: dict = {"outcome": outcome, "reason": None, "definitions": [], "removed": []}
     found = Sources()
     if outcome == "loaded" and found_definitions:
-        found = sources(project)
-        if found.unreadable:
-            result |= {"outcome": "source_unreadable", "reason": found.unreadable[0]}
+        try:
+            found = sources(project)
+        except SourcesUnreadable as exc:
+            found = exc.sources  # 状態と数だけ（行は無い）。ログに残す
+            result |= {"outcome": "source_unreadable", "reason": exc.targets[0]}
     if result["outcome"] == "loaded":
         for name, item, parsed in found_definitions:
             if isinstance(parsed, Rejection):

@@ -383,3 +383,17 @@ def test_minutes_and_work_hits_count_and_the_same_things_form_a_group_across_tar
     _review(project)
     assert _kinds(project) == [("no_hits", ["work-none"]), ("same_hits", ["weekly", "weekly-too"])]
     assert _document(project)["reviews"][1]["hits"] == 1
+
+
+def test_an_unreadable_index_fails_the_review_without_writing(project, tmp_path_factory):
+    """読めない ALL_INDEX.md があれば、欠けた一覧で見直しを数えない（Issue #93、sources が例外を投げる）。"""
+    _define(project, "zero", ["存在しない言葉"])
+    outside = tmp_path_factory.mktemp("outside") / "ALL_INDEX.md"
+    outside.write_text("", encoding="utf-8")
+    index = project / ".doggies/index/data/ALL_INDEX.md"
+    index.unlink()
+    index.symlink_to(outside)
+    _review(project)
+    assert not (project / _TRACK).exists()
+    (failed,) = _events(project, "track_failed")
+    assert (failed["reason"], failed["detail"]) == ("review_failed", "index_unreadable")

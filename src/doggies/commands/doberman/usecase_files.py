@@ -249,7 +249,6 @@ def _save(project: Path, log: RunLog, name: str, expected: str, values: dict) ->
         bytes=len(data),
     )
     # stellar:debt(scope) 整備と同時だと古い目次が次の整備まで残りうる。upgrade: 整備も同じロックを取る
-    found = usecase_index.sources(project)
     path = (usecase_index.INDEX_RELDIR / usecase.index_name(name)).as_posix()
     result = {
         "ok": True,
@@ -258,11 +257,13 @@ def _save(project: Path, log: RunLog, name: str, expected: str, values: dict) ->
         "changed": changed,
         "definition": (usecase_index.USECASES_RELDIR / f"{name}.md").as_posix(),
     }
-    if found.unreadable:
-        source = index_page.page_path(found.unreadable[0])
+    try:
+        found = usecase_index.sources(project)
+    except usecase_index.SourcesUnreadable as exc:
+        source = index_page.page_path(exc.targets[0])
         log.event_sync(
             "usecase_index_written", stage=_STAGE, level="error", usecase=name, outcome="source_unreadable",
-            reason=found.unreadable[0], hits=None,
+            reason=exc.targets[0], hits=None,
         )  # fmt: skip
         result["index"] = {"path": path, "outcome": "source_unreadable", "hits": None}
         return result | {"message": _INDEX_MESSAGES["source_unreadable"].format(source=source, path=path)}

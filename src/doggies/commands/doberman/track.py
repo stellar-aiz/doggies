@@ -271,21 +271,14 @@ def run_on_host(
     log.event_sync("track_child_exited", stage=_STAGE, level="info" if rc == 0 else "error", rc=rc, error=error)
 
 
-def _sources(project: Path) -> usecase_index.Sources:
-    """3 つの ``ALL_INDEX.md`` の行。読めない型があれば ``ValueError("index_unreadable")``。"""
-    found = usecase_index.sources(project)
-    if found.unreadable:
-        raise ValueError("index_unreadable")
-    return found
-
-
 def _defined(project: Path) -> list[track.Defined]:
     """数える定義（検査を通った物。21 個目からは数えない）と、目次に載った行（欄を問わない）の集合。"""
     state, found, _skipped = usecase_index.read_definitions(project)
     if state == "unreadable":
         raise ValueError("definitions_unreadable")
     valid = [(name, parsed) for name, _data, parsed in found if isinstance(parsed, usecase.Usecase)]
-    rows = _sources(project).candidates if valid else []
+    # 読めない目次は SourcesUnreadable（ValueError("index_unreadable")）で見直しの失敗になる
+    rows = usecase_index.sources(project).candidates if valid else []
     defined = []
     for name, parsed in valid:
         hits = frozenset((hit.target, hit.path) for hit in usecase.distinct(usecase.hits(parsed, rows)))
@@ -418,8 +411,8 @@ def run_child(dir: str, *, backend_name: str) -> int:
             if not _has_pending(log, document, collected):
                 return 0
             try:
-                rows = _sources(project).candidates
-            except ValueError as exc:
+                rows = usecase_index.sources(project).candidates
+            except usecase_index.SourcesUnreadable as exc:
                 raise _Failed("index_unreadable") from exc
             topics = track.topic_counts([row.topics for row in rows])
             log.event_sync(
