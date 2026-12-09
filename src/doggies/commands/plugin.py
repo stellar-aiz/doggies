@@ -517,6 +517,14 @@ def _digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _linked_below(dest: Path, rel: Path) -> bool:
+    """``dest / rel`` か、そこまでの途中のフォルダがリンクか（``dest`` 自身は呼び手が見る）。
+
+    末端だけを見ると、途中のフォルダを外へのリンクに替えた置き場を辿って「同じ」と判定してしまう。
+    """
+    return any(paths.is_link(dest / part) for part in [rel, *rel.parents][:-1])
+
+
 def pack_plugin_ready(src: Path) -> bool:
     """置き場に、このパックの plugin と同じ中身の ``pack`` の entry が既にあるか（写し直さない。冪等）。
 
@@ -531,7 +539,7 @@ def pack_plugin_ready(src: Path) -> bool:
         return False
     try:
         current = {f.as_posix(): _digest(src / f) for f in _pack_files(src)}
-        if any(paths.is_link(dest / key) for key in current):
+        if any(_linked_below(dest, Path(key)) for key in current):
             return False
         placed = {key: _digest(dest / key) for key in current}
     except (OSError, PluginError):
@@ -591,6 +599,21 @@ def _swap(staging: Path, dest: Path, root: Path) -> None:
 
 
 def install_from_pack(src: Path, pack: Path) -> tuple[PluginEntry, PluginEntry | None]:
+    """:func:`_install_from_pack` を呼び、素通しになる ``OSError`` も ``PluginError`` にする。
+
+    宣言を読めない（権限が無い）など、判定の途中の OS エラーは ``services/plugin_store`` が包まない。呼び手
+    （``commands/deps/pack.py``）は ``PluginError`` だけを結果として RunLog に残すので、ここで ``pack_copy_failed``
+    に揃える（「断るときは ``PluginError``」）。
+    """
+    try:
+        return _install_from_pack(src, pack)
+    except OSError as exc:
+        raise PluginError(
+            "pack_copy_failed", f"依存パックの plugin を読めないか、置き場へ書けません: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _install_from_pack(src: Path, pack: Path) -> tuple[PluginEntry, PluginEntry | None]:
     """依存パックの ``plugins/<name>/``（``src``）を判定し、置き場 ``~/.doggies/plugins/<name>/`` へ写す（#59）。
 
     ``(入れた entry, 入れ替えた前の entry か None)`` を返す。断るときは ``PluginError``（置き場は変えない。

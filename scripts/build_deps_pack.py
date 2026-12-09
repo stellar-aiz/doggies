@@ -68,7 +68,14 @@ def _tracked_files(checkout: Path) -> list[Path]:
             f"{checkout} は git の checkout ではありません（--plugin には plugin の git checkout を渡してください）: "
             f"{(exc.stderr or '').strip()}"
         ) from exc
-    return [Path(name) for name in proc.stdout.split("\0") if name]
+    tracked = [Path(name) for name in proc.stdout.split("\0") if name]
+    if not tracked:
+        # 別の repo の中の未追跡のフォルダでも ls-files は成功して 0 件を返す。何も写さずに後段で落とさない
+        raise SystemExit(
+            f"{checkout} に git が追跡しているファイルがありません（別の repo の中の未追跡のフォルダか、"
+            "まだ何も git add していない checkout です）。依存パックには追跡しているファイルだけを入れます"
+        )
+    return tracked
 
 
 def _copy_plugin(checkout: Path, plugins_dir: Path) -> tuple[str, str | None]:

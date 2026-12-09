@@ -150,3 +150,18 @@ def test_submodule_is_refused(tmp_path: Path, fake_model: Path, checkout: Path) 
     with pytest.raises(SystemExit, match="vendor/lib.*submodule"):
         build_deps_pack.main(["--out", str(out), "--plugin", str(checkout), "--models-from", str(fake_model)])
     assert list((tmp_path / "dist").iterdir()) == []
+
+
+def test_untracked_folder_inside_another_repo_is_refused(tmp_path: Path, fake_model: Path) -> None:
+    """別の repo の中の未追跡のフォルダは、追跡しているファイルが無いと分かる文言で止める。"""
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    (outer / "README.md").write_text("outer", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(outer)], check=True, capture_output=True)
+    subprocess.run([*_GIT, "-C", str(outer), "add", "README.md"], check=True, capture_output=True)
+    subprocess.run([*_GIT, "-C", str(outer), "commit", "-q", "-m", "init"], check=True, capture_output=True)
+    plugin = write_plugin_v2(outer / "work")  # outer では未追跡
+    out = tmp_path / "dist" / "pack"
+    with pytest.raises(SystemExit, match="追跡しているファイルがありません"):
+        build_deps_pack.main(["--out", str(out), "--plugin", str(plugin), "--models-from", str(fake_model)])
+    assert list((tmp_path / "dist").iterdir()) == []

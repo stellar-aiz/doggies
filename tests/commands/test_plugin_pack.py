@@ -523,3 +523,52 @@ def test_unreadable_subfolder_is_not_silently_dropped(tmp_path: Path, home: Path
     assert refused["detail_code"] == "pack_copy_failed"
     assert refused["errors"] == [{"key": "assets", "message": refused["errors"][0]["message"]}]
     assert not plugins_root(home).exists() or list(plugins_root(home).iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod で読めないファイルを作れない")
+def test_unreadable_manifest_is_recorded_as_refused_once(tmp_path: Path, home: Path) -> None:
+    """パックの宣言を読めない OS エラーも ``setup_pack_plugin_refused`` に 1 件残る。 # [LOGIC]"""
+    if os.geteuid() == 0:
+        pytest.skip("root は読めてしまう")
+    pack = _pack(tmp_path)
+    manifest = pack / "plugins" / "duediligence" / ".doggies-plugin" / "manifest.json"
+    manifest.chmod(0)
+    try:
+        code, _ = _ensure(pack)
+    finally:
+        manifest.chmod(0o644)
+    assert code == 1
+    [refused] = [e["payload"] for e in _runlog_events() if e["event"] == "setup_pack_plugin_refused"]
+    assert (refused["name"], refused["detail_code"]) == ("duediligence", "pack_copy_failed")
+    assert "PermissionError" in refused["message"]
+    assert not plugins_root(home).exists() or list(plugins_root(home).iterdir()) == []
+
+
+@pytest.mark.parametrize("where", ["leaf", "parent"])
+def test_rerun_replaces_an_install_with_a_link_inside(tmp_path: Path, home: Path, where: str) -> None:
+    """置き場のファイルやその途中のフォルダがリンクなら、中身が同じでも入れ替える。 # [LOGIC][MUTATING]"""
+    pack = _pack(tmp_path)
+    _ensure(pack)
+    dest = plugins_root(home) / "duediligence"
+    outside = tmp_path / "outside"
+    if where == "leaf":
+        outside.mkdir()
+        skill = dest / "skills" / "prep" / "SKILL.md"
+        (outside / "SKILL.md").write_bytes(skill.read_bytes())
+        skill.unlink()
+        try:
+            skill.symlink_to(outside / "SKILL.md")
+        except OSError:
+            pytest.skip("symlink を作れない環境")
+    else:
+        (dest / "skills").rename(outside)
+        make_dir_link(dest / "skills", outside)
+
+    code, events = _ensure(pack)
+    assert code == 0, events
+    installed = [e for e in _runlog_events() if e["event"] == "setup_pack_plugin_installed"]
+    assert installed[-1]["payload"]["outcome"] == "replaced"
+    skill = dest / "skills" / "prep" / "SKILL.md"
+    assert skill.is_file()
+    assert not any(plugin_cmd.paths.is_link(p) for p in (dest / "skills", dest / "skills" / "prep", skill))
+    assert outside.exists()  # リンクの先は消さない
