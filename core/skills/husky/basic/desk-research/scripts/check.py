@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """調査成果物の不変則を検査し、破れていれば非 0 で止める（#2630）。
 
-検査するのは `v{n}/` の計画（research-plan.toml）・出典台帳・主張台帳・報告書と、同じ会話
+検査するのは `v{n}/` の計画（research-plan.toml）・`draft/` の出典台帳・主張台帳・報告書と、同じ会話
 （chat_key）の RunLog 群。書式・語彙・不変則の一覧は `spec.py`（`RULES` / `PROFILE`）が正本。
 Light / Deep の違いは設問ごとに `PROFILE` から引く。
 
@@ -11,6 +11,11 @@ Light / Deep の違いは設問ごとに `PROFILE` から引く。
 
 判定は `check-result.json` に残す（既存があれば `check-result-2.json` …。上書きしない）。
 照合した RunLog と、照合できなかった URL・検索語もそこに書く。
+
+通ったときだけ、`draft/` の台帳と報告書を `outputs/` へ複製する（#80。`outputs/` の物が納品物で、
+`work start` はその有無で納品済みを見る）。`outputs/` に同じ名前で中身の違う物が 1 つでもあれば
+何も複製せずに非 0 で止める（上書きしない）。中身が同じなら揃え済みとして何もしない。
+どうしたかは判定ファイルの `publish` に残す。
 
 使い方:
     doggies tool exec --python check.py --version-dir <3_Work/.../v{n}> [--project <cwd>] [--chat-key <key>]
@@ -21,6 +26,7 @@ import csv
 import json
 import os
 import re
+import shutil
 import sys
 import tomllib
 from datetime import datetime
@@ -380,6 +386,34 @@ def check_by_depth(questions, claims, sources, searched, rep):
 # ---- 出力 ----------------------------------------------------------------------
 
 
+def publish(version_dir, ok):
+    """通ったときに draft/ の台帳と報告書を outputs/ へ揃える。どうしたかを返す（判定ファイルの publish）。"""
+    if not ok:
+        return {"status": "skipped", "reason": "violations"}
+    draft, outputs = version_dir / spec.DRAFT_DIR, version_dir / spec.OUTPUTS_DIR
+    pending, conflicts = [], []
+    for name in spec.DELIVERABLES:
+        target = outputs / name
+        if not target.exists():
+            pending.append(name)
+        elif not target.is_file() or target.read_bytes() != (draft / name).read_bytes():
+            conflicts.append(name)
+    if conflicts:
+        return {"status": "refused", "conflicts": conflicts}
+    # 途中で失敗して 1 つだけ揃った outputs/ を残さない（work start は 1 つでもあれば納品済みと見る）。
+    # 版の中の一時フォルダに複製し終えてから、同じファイルシステム内の改名で outputs/ へ移す
+    staging = version_dir / f".{spec.OUTPUTS_DIR}-staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir()
+    for name in pending:
+        shutil.copy2(draft / name, staging / name)
+    outputs.mkdir(exist_ok=True)
+    for name in pending:
+        os.replace(staging / name, outputs / name)
+    staging.rmdir()
+    return {"status": "copied" if pending else "already", "files": pending}
+
+
 def result_path(version_dir):
     path = version_dir / f"{spec.RESULT_STEM}.json"
     n = 2
@@ -399,12 +433,12 @@ def main():
     version_dir, project = Path(a.version_dir), Path(a.project)
     if not version_dir.is_dir():
         raise SystemExit(f"v{{n}}/ が無い: {version_dir}")
-    outputs = version_dir / spec.OUTPUTS_DIR
+    draft = version_dir / spec.DRAFT_DIR
     rep = Report()
 
     questions = load_plan(version_dir / spec.PLAN_FILE, rep)
-    sources = load_sources(outputs / spec.SOURCES_FILE, rep)
-    claims = load_claims(outputs / spec.CLAIMS_FILE, rep)
+    sources = load_sources(draft / spec.SOURCES_FILE, rep)
+    claims = load_claims(draft / spec.CLAIMS_FILE, rep)
 
     runs_all = chat_runs(project)
     chat_key, key_source = pick_chat(runs_all, a.chat_key)
@@ -412,11 +446,13 @@ def main():
 
     check_claims(claims, sources, questions, rep)
     unmatched_urls = check_sources_opened(sources, fetched, rep)
-    check_findings(outputs / spec.FINDINGS_FILE, claims, rep)
+    check_findings(draft / spec.FINDINGS_FILE, claims, rep)
     unmatched_searches = check_by_depth(questions, claims, sources, searched, rep)
 
+    published = publish(version_dir, not rep.violations)
     result = {
         "ok": not rep.violations,
+        "publish": published,
         "checked_at": datetime.now().isoformat(timespec="seconds"),
         "version_dir": str(version_dir),
         "questions": {q["id"]: q["depth"] for q in questions},
@@ -441,7 +477,18 @@ def main():
     )
     for v in rep.violations:
         print(f"  [rule {v['rule']}] {v['id']}: {v['message']}")
-    return 0 if result["ok"] else 1
+    outputs = version_dir / spec.OUTPUTS_DIR
+    if published["status"] == "copied":
+        print(f"{spec.DRAFT_DIR}/ の {', '.join(published['files'])} を {outputs} へ揃えた（これが納品物）")
+    elif published["status"] == "already":
+        print(f"{outputs} は {spec.DRAFT_DIR}/ と同じ中身で揃え済み")
+    elif published["status"] == "refused":
+        print(
+            f"{outputs} に中身の違う {', '.join(published['conflicts'])} があるので揃えない（上書きしない）。"
+            "納品済みの版は書き換えず、work start で次の版を用意して --from で続ける",
+            file=sys.stderr,
+        )
+    return 0 if result["ok"] and published["status"] != "refused" else 1
 
 
 if __name__ == "__main__":
