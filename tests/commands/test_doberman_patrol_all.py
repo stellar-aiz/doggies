@@ -58,7 +58,7 @@ def _reply(spec, prompt: str) -> dict:
     keys = prompt.split("返す項目: ", 1)[1].split("\n", 1)[0].split(", ") if "返す項目: " in prompt else []
     if spec is stages.DOBERMAN_TAG_DATA:  # 直置きのデータのしまう先と名前（bury）
         values = {"kind": "文書・報告書", "summary": "資料", "topic": "営業", "short_name": "資料"}
-    else:  # 札（Issue #90）
+    else:  # タグ（Issue #90）
         values = {"title": "定例", "participants": ["山田"], "topics": ["定例"]}
     return {key: values[key] for key in keys}
 
@@ -571,7 +571,7 @@ def _touch(path: Path, seconds: int) -> None:
 
 @pytest.mark.parametrize("change", ["touch", "rewrite"])
 def test_3609_a_file_changed_after_its_folder_was_tagged_is_not_asked_again(tmp_path, monkeypatch, children, change):
-    """札はフォルダに付くので、札を書いた後に中のファイルが変わっても聞き直さない（Issue #90）。"""
+    """タグはフォルダに付くので、タグを書いた後に中のファイルが変わっても聞き直さない（Issue #90）。"""
     _seed(tmp_path, data=2)
     target = tmp_path / _DATA / "資料000" / "営業.txt"
     if change == "touch":

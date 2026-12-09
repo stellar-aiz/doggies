@@ -15,9 +15,10 @@ from doggies.commands import session_lock
 from doggies.commands.doberman import minutes_bury
 from doggies.commands.doberman.minutes_ledger import unreviewed, write_record
 from doggies.domain.doberman.index_page import MARK
-from doggies.utils.tag_id import new_id
+from doggies.utils.object_id import new_id
 from doggies.paths import CORRECTION_INFLIGHT_DIR
 
+from tests import doberman_index
 from tests.link_fixtures import make_dir_link
 
 _MINUTES = Path("1_Communication/Minutes")
@@ -95,9 +96,8 @@ def _kept(payload: dict) -> dict[str, str]:
 
 def _locations(project: Path) -> list[str]:
     """目次 ``.doggies/index/minutes/ALL_INDEX.md`` の行の場所（``Minutes/`` からの相対、#3493）。"""
-    text = (project / _INDEX).read_text(encoding="utf-8")
-    prefix = f"- {_MINUTES.as_posix()}/"
-    return [line.split(" | ")[0].removeprefix(prefix) for line in text.splitlines() if line.startswith(prefix)]
+    prefix = f"{_MINUTES.as_posix()}/"
+    return [path.removeprefix(prefix) for path in doberman_index.paths(project, "minutes")]
 
 
 def test_ac1_last_month_moves_to_month_folder_and_current_month_stays(tmp_path, monkeypatch):
@@ -138,7 +138,7 @@ def test_ac2_new_year_moves_month_folders_and_last_year_minutes_under_the_year(t
 def test_ac3_index_lists_the_moved_paths(tmp_path, monkeypatch):
     _today(monkeypatch, date(2027, 1, 15))
     _new_year(tmp_path)
-    for path in (tmp_path / _MINUTES).rglob("*.md"):  # 目次に載るのは ID のある札だけ（Issue #90）
+    for path in (tmp_path / _MINUTES).rglob("*.md"):  # 目次に載るのは ID のあるタグだけ（Issue #90）
         day = f"{path.name[:4]}-{path.name[4:6]}-{path.name[6:8]}"
         head = f"id: {new_id('minutes')}\ntitle: 会議\ndate: {day}\nparticipants: []\ntopics: [会議]"
         path.write_text(f"---\n{head}\n---\n", "utf-8")
@@ -379,6 +379,21 @@ def test_minutes_of_a_meeting_shepherd_holds_stay(tmp_path, monkeypatch):
     with session_lock.acquire_session_lock(tmp_path, "20261014-103000", dog="shepherd"):
         _, payload = _patrol(tmp_path)
     assert "20261014_1030_定例.md" in _tree(tmp_path)
+    assert _kept(payload)["20261014_1030_定例.md"] == "session_busy"
+    _, payload = _patrol(tmp_path)
+    assert "202610/20261014_1030_定例.md" in _tree(tmp_path)
+
+
+def test_minutes_found_by_their_id_in_the_session_manifest_stay_while_shepherd_holds_it(tmp_path, monkeypatch):
+    """新しい議事録は session_id を持たず、会議との対応は manifest の minutes_id で引く（Issue #90・Issue #92）。"""
+    _today(monkeypatch, date(2026, 11, 14))
+    minutes_id = new_id("minutes")
+    _write(tmp_path, "20261014_1030_定例.md", f'---\nid: "{minutes_id}"\ntitle: "定例"\n---\n# 定例\n')
+    session = tmp_path / ".doggies/sessions/20261014-103000"
+    session.mkdir(parents=True)
+    (session / "manifest.json").write_text(json.dumps({"minutes_id": minutes_id}), encoding="utf-8")
+    with session_lock.acquire_session_lock(tmp_path, "20261014-103000", dog="shepherd"):
+        _, payload = _patrol(tmp_path)
     assert _kept(payload)["20261014_1030_定例.md"] == "session_busy"
     _, payload = _patrol(tmp_path)
     assert "202610/20261014_1030_定例.md" in _tree(tmp_path)

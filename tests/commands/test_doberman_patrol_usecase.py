@@ -42,7 +42,7 @@ class _Fake:
 
     async def turn(self, prompt: str) -> TurnResult:
         self.prompts.append(prompt)
-        # 話題はフォルダの中の名前から（覚書の写しのフォルダは、場所ではなく札の値で当たる、Issue #90 D5）
+        # 話題はフォルダの中の名前から（覚書の写しのフォルダは、場所ではなくタグの値で当たる、Issue #90 D5）
         topics = [word for word in ("覚書", "風景") if word in prompt] or ["資料"]
         return TurnResult(text="", session_id="s", structured_output={"topics": topics})
 
@@ -79,7 +79,12 @@ def _events(project: Path) -> list[dict]:
 
 
 def _rows(text: str) -> list[str]:
-    return [line for line in text.splitlines() if line.startswith("- 2_Data/")]
+    return [line for line in text.splitlines() if line.startswith('- {"id": "data_')]
+
+
+def _at(line: str, *folders: str) -> bool:
+    """目次の行の場所が ``2_Data/{folder}``（末尾の ``/`` を除く）のどれかか。"""
+    return json.loads(line.removeprefix("- "))["path"] in {f"2_Data/{folder.rstrip('/')}" for folder in folders}
 
 
 def _all_index(project: Path) -> list[str]:
@@ -94,9 +99,7 @@ def test_ac1_folders_with_either_word_are_listed_with_the_all_index_line(project
     code, payload = _patrol(project, monkeypatch)
     assert code == 0
     text = (project / _INDEX / "contract_INDEX.md").read_text(encoding="utf-8")
-    expected = [
-        line for line in _all_index(project) if line.startswith((f"- 2_Data/{_CONTRACT} ", f"- 2_Data/{_MEMO} "))
-    ]
+    expected = [line for line in _all_index(project) if _at(line, _CONTRACT, _MEMO)]
     assert len(expected) == 2 and _rows(text) == expected
     assert "\nhits: 2\n" in text
     (entry,) = _usecases(payload)["definitions"]
@@ -126,7 +129,7 @@ def test_limit_zero_writes_the_index_without_calling_the_llm(project, monkeypatc
     code, _ = _patrol(project, monkeypatch, "--limit", "0", fake=(fake := _Fake()))
     assert code == 0 and fake.prompts == []
     assert _rows((project / _INDEX / "photos_INDEX.md").read_text(encoding="utf-8")) == [
-        line for line in _all_index(project) if line.startswith(f"- 2_Data/{_OTHER} ")
+        line for line in _all_index(project) if _at(line, _OTHER)
     ]
 
 

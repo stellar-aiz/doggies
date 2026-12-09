@@ -13,7 +13,7 @@ from doggies.paths import long_path
 from tests.commands.conftest import read_runlog_events
 from tests.link_fixtures import make_dir_link
 from doggies.services.runlog import RunLog
-from doggies.utils.tag_id import new_id
+from doggies.utils.object_id import new_id
 from tests.commands import test_doberman_patrol_all as suite
 from tests.commands.test_doberman_patrol_all import children as children
 
@@ -106,7 +106,7 @@ def test_render_checkpoints_sources_and_clears_deleted_root(tmp_path, target):
     root = tmp_path / maintenance.TARGET_DIRS[target]
     relative, text = _INPUTS[target]
     _put(root / relative, text)
-    # 目次に載るのは ID のある札だけ（Issue #90）
+    # 目次に載るのは ID のあるタグだけ（Issue #90）
     prefix = {"minutes": "minutes", "work": "work", "data": "data"}[target]
     tag = f"---\nid: {new_id(prefix)}\n---\n"
     if target == "minutes":
@@ -121,7 +121,7 @@ def test_render_checkpoints_sources_and_clears_deleted_root(tmp_path, target):
             assert observed[target] == patrol_sources.snapshot(tmp_path, target)
             return (tmp_path / result["index"]["path"]).read_text(encoding="utf-8")
 
-        linked = relative if target == "minutes" else relative.split("/")[0] + "/"
+        linked = f'/{relative}"' if target == "minutes" else f'/{relative.split("/")[0]}"'  # 目次の行の path の終わり
         assert linked in render()
         shutil.rmtree(root)
         assert linked not in render()
@@ -184,7 +184,7 @@ def test_reopen_reindexes_only_changed_target(tmp_path, target, monkeypatch, chi
     fake.asked.clear()
 
     if target == "minutes":
-        # 札を消して書き直させる（議事録の札はファイルの先頭にある）
+        # タグを消して書き直させる（議事録のタグはファイルの先頭にある）
         source.write_text("# 会議 added 改訂\nnew file")
         revised = "改訂"
     elif target == "work":
@@ -196,7 +196,7 @@ def test_reopen_reindexes_only_changed_target(tmp_path, target, monkeypatch, chi
     reopen()
     if target == "minutes":
         assert fake.asked == ["added 改訂"]
-    else:  # 札は作業・フォルダに付くので、中のファイルが変わっても聞き直さない（Issue #90）
+    else:  # タグは作業・フォルダに付くので、中のファイルが変わっても聞き直さない（Issue #90）
         assert fake.asked == []
         assert revised not in index.read_text()
 
@@ -382,7 +382,7 @@ def test_bounded_work_inventory(tmp_path, monkeypatch, tagged):
     with RunLog(cwd=tmp_path, dog="doberman", run_kind="patrol-due"):
         before = patrol_sources.snapshot(tmp_path, "work")
         [item] = work_tags.scan(tmp_path).units
-    if tagged:  # 整備済みの札は中を読まずに済む
+    if tagged:  # 整備済みのタグは中を読まずに済む
         assert item.tag.state == "complete"
         _put(work / "TAG.md", f"---\nid: {item.tag.id}\ndate: 2026-11-10\ntopics: [改訂]\n---\n")
         assert before != patrol_sources.snapshot(tmp_path, "work")

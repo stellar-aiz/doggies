@@ -20,7 +20,8 @@ from doggies.commands.doberman import maintenance as layouts
 from doggies.domain.common.ports import TurnResult
 from doggies.domain.doberman.maintenance import UNDECIDED
 from doggies.services import confinement
-from doggies.utils.tag_id import new_id
+from doggies.utils.object_id import new_id
+from tests import doberman_index
 
 _WORK = Path("3_Work")
 _LAYOUT = """---
@@ -205,15 +206,15 @@ def test_ac2_ac3_index_lists_works_where_they_are(project, monkeypatch):
         "WS1_営業/20251005_0900_計画",
         "WS1_営業/20250901_0900_既存",
     )
-    # 目次に載るのは ID のある札だけ（Issue #90）。移った先の札に ID を書けば、移った先の場所で載る
+    # 目次に載るのは ID のあるタグだけ（Issue #90）。移った先のタグに ID を書けば、移った先の場所で載る
     for place in places:
         (project / _WORK / place / "TAG.md").write_text(f"---\nid: {new_id('work')}\n---\n", encoding="utf-8")
     code, payload = _patrol(project, _Fake(), monkeypatch, *_JUDGE)
     assert code == 0
-    index = (project / ".doggies/index/work/ALL_INDEX.md").read_text(encoding="utf-8")
+    listed = doberman_index.paths(project, "work")
     for place in places:
-        assert f"- 3_Work/{place}/ | id: work_" in index
-    assert "3_Work/WS1_営業/ " not in index and "3_Work/WS1_営業/ |" not in index  # 一覧のフォルダは作業ではない
+        assert f"3_Work/{place}" in listed
+    assert "3_Work/WS1_営業" not in listed  # 一覧のフォルダは作業ではない
     # 一覧のフォルダに既に入っている作業は動かず、走査（補完の対象）に入る
     assert _kept(payload)["WS1_営業"] == "listed_folder"
     assert (project / _WORK / "WS1_営業/20250901_0900_既存/v1/outputs/old.md").is_file()

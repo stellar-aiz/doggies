@@ -12,7 +12,7 @@ from click.testing import CliRunner
 
 from doggies.cli import cli
 from doggies.commands.doberman import digest, minutes_ledger
-from doggies.utils.tag_id import new_id
+from doggies.utils.object_id import new_id
 from tests.commands.doberman_helpers import run_one
 import click
 from doggies.domain.common.ports import TurnResult

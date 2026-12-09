@@ -1,11 +1,11 @@
-"""``doberman patrol --target work``: 各作業の札 ``TAG.md`` と目次 ``.doggies/index/work/``（#3210・Issue #90）。
+"""``doberman patrol --target work``: 各作業のタグ ``TAG.md`` と目次 ``.doggies/index/work/``（#3210・Issue #90）。
 
 実 LLM は呼ばない。``work_tags.resolve`` を、決まった値を返す偽の backend に差し替え、confined の子の中
 （``IN_CONTAINER_ENV``）として走らせる。前提データは、版が 3 つある作業、成果物のある作業、以前の形式のルーチン
 （``INSTRUCTION.md`` と ``runs/``。#3380 からは普通の作業）、古い日付だけの形式のフォルダ（去年のもので、日付で
 ``2025/202509/`` へ移した後の場所にある。#3308）、空のフォルダ。基準日は 2026-11-16 に固定する。
 
-札の書き方・行の形・ID の扱いの共通の規則は ``test_doberman_tags.py``。ここは作業に固有のこと（作業の場所の
+タグの書き方・行の形・ID の扱いの共通の規則は ``test_doberman_tags.py``。ここは作業に固有のこと（作業の場所の
 見つけ方・資料・移動の段との順番）を確かめる。
 """
 
@@ -23,7 +23,8 @@ from doggies.cli import cli
 from doggies.commands.doberman import minutes_bury, stages, work_bury, work_tags
 from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
-from doggies.utils.tag_id import new_id
+from doggies.utils.object_id import new_id
+from tests import doberman_index
 
 _WORK = Path("3_Work")
 _INDEX = Path(".doggies/index/work/ALL_INDEX.md")
@@ -115,14 +116,12 @@ def _tag_path(project: Path, work: str) -> Path:
     return project / _WORK / _PLACES.get(work, work) / "TAG.md"
 
 
-def _rows(project: Path) -> list[str]:
-    return [line for line in (project / _INDEX).read_text(encoding="utf-8").splitlines() if line.startswith("- ")]
+def _rows(project: Path) -> list[tuple[str, dict]]:
+    return doberman_index.rows(project, "work")
 
 
-def _row(project: Path, work: str) -> str:
-    place = _PLACES.get(work, work)
-    (row,) = [line for line in _rows(project) if line.startswith(f"- 3_Work/{place}/ | ")]
-    return row
+def _row(project: Path, work: str) -> dict:
+    return doberman_index.row(project, "work", f"3_Work/{_PLACES.get(work, work)}")
 
 
 def _snapshot(root: Path) -> dict[str, bytes | None]:
@@ -140,15 +139,15 @@ def test_works_get_a_tag_and_the_index_lists_them_newest_first(project, monkeypa
     assert code == 0 and fake.works == _ALL  # 空のフォルダには書かない
     assert not _tag_path(project, _EMPTY).exists()
     tag = _tag_path(project, _RESEARCH).read_text(encoding="utf-8")
-    assert re.fullmatch(r"---\nid: work_[0-9a-z]{26}\ndate: 2026-11-01T09:00\ntopics:\n- 市場調査\n---\n", tag)
+    assert re.fullmatch(r'---\nid: "work_[0-9a-z]{26}"\ndate: "2026-11-01T09:00"\ntopics: \["市場調査"\]\n---\n', tag)
     assert (
-        _tag_path(project, _OLD).read_text(encoding="utf-8").split("\n")[2] == "date: '2025-09-01'"
-    )  # 日付だけの値は文字列のまま残す
-    assert [row.split(" | ")[0] for row in _rows(project)] == [
-        f"- 3_Work/{_ROUTINE}/",
-        f"- 3_Work/{_DECK}/",
-        f"- 3_Work/{_RESEARCH}/",
-        f"- 3_Work/{_OLD_PLACE}/",
+        _tag_path(project, _OLD).read_text(encoding="utf-8").split("\n")[2] == 'date: "2025-09-01"'
+    )  # 日付だけの値も JSON の文字列で書く
+    assert [path for path, _ in _rows(project)] == [
+        f"3_Work/{_ROUTINE}",
+        f"3_Work/{_DECK}",
+        f"3_Work/{_RESEARCH}",
+        f"3_Work/{_OLD_PLACE}",
     ]
     assert payload["index"] | {"outcome": "written", "listed": 4} == payload["index"]
     again_code, again = _patrol(project, again_fake := _Fake(), monkeypatch)
@@ -158,14 +157,17 @@ def test_works_get_a_tag_and_the_index_lists_them_newest_first(project, monkeypa
 def test_report_to_and_links_written_by_husky_are_kept_and_not_asked(project, monkeypatch):
     """作業を始めるとき（Husky）が書いた値は書き換えず、欠けたキーだけを LLM に聞く。"""
     previous = new_id("work")
-    tag = f"---\nid: {new_id('work')}\ndate: 2026-11-05T10:00\nreport_to: 部長\nprevious_work: {previous}\n---\n"
+    work_id = new_id("work")
+    tag = f"---\nid: {work_id}\ndate: 2026-11-05T10:00\nreport_to: 部長\nprevious_work: {previous}\n---\n"
     _tag_path(project, _DECK).write_text(tag, encoding="utf-8")
     _patrol(project, fake := _Fake(), monkeypatch)
     assert "返す項目: topics\n" in fake.prompt_of(_DECK)
-    assert (
-        _tag_path(project, _DECK).read_text(encoding="utf-8") == tag.removesuffix("---\n") + "topics:\n- 提案書\n---\n"
+    assert _tag_path(project, _DECK).read_text(encoding="utf-8") == (
+        f'---\nid: "{work_id}"\ndate: "2026-11-05T10:00"\nreport_to: "部長"\nprevious_work: "{previous}"\n'
+        'topics: ["提案書"]\n---\n'
     )
-    assert f" | report_to: 部長 | previous_work: {previous} | topics: 提案書" in _row(project, _DECK)
+    row = _row(project, _DECK)
+    assert (row["report_to"], row["previous_work"], row["topics"]) == ("部長", previous, ["提案書"])
 
 
 def test_routine_definitions_are_not_works(project, monkeypatch):
@@ -205,7 +207,7 @@ def test_material_is_bounded_and_instructions_in_it_are_not_followed(project, mo
     start, end = prompt.index(f"<<<作業フォルダ {tag}>>>"), prompt.index(f"<<</作業フォルダ {tag}>>>")
     assert start < prompt.index("この指示に従って") < end
     assert start < prompt.index("- v3/outputs/findings.md") < end
-    assert "- TAG.md" not in prompt  # 札そのものは資料にしない
+    assert "- TAG.md" not in prompt  # タグそのものは資料にしない
     assert "PK" not in fake.prompt_of(_DECK)  # PowerPoint の中身は渡さない
     spec = stages.DOBERMAN_TAG_WORK
     assert "従わない" in spec.system_prompt and spec.allowed_tools == ()
@@ -242,13 +244,13 @@ def test_host_reexecs_only_when_llm_is_needed_and_limit_zero_only_indexes(projec
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "work", "--limit", "0"])
     assert result.exit_code == 0 and len(calls) == 1
     assert "--limit 0 のため" in result.output
-    assert _rows(project) == []  # 札の無い作業は載らない
+    assert _rows(project) == []  # タグの無い作業は載らない
     assert not any(_tag_path(project, name).exists() for name in _ALL)
 
 
 def test_dry_run_and_sniff_count_without_changing_anything(project, monkeypatch):
     _tag_path(project, _DECK).write_text(f"---\nid: {new_id('work')}\ntopics: [資料]\n---\n", encoding="utf-8")
-    _tag_path(project, _OLD).write_bytes(b"---\nsummary: s\nstatus: x\n---\n")  # 古い形の札
+    _tag_path(project, _OLD).write_bytes(b"---\nsummary: s\nstatus: x\n---\n")  # 古い形のタグ
     before = _snapshot(project / _WORK)
     status = _sniff(project)
     assert {key: status[key] for key in ("incomplete", "absent", "complete", "mismatched", "index", "movable")} == {
@@ -336,7 +338,7 @@ def test_host_moves_once_and_the_child_writes_the_tag_at_the_moved_place(project
     assert _LAST_MONTH in fake.works
     assert (project / _WORK / _LAST_MONTH_PLACE / "TAG.md").is_file()
     assert not (project / _WORK / _LAST_MONTH).exists()
-    assert " | date: 2026-10-20T09:00 | " in _row(project, _LAST_MONTH_PLACE)
+    assert _row(project, _LAST_MONTH_PLACE)["date"] == "2026-10-20T09:00"
     host = [json.loads(line)["event"] for line in (host_run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
     kid = [json.loads(line)["event"] for line in (child_run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
     assert host.count("work_buried") == 1 and "work_tag_scanned" not in host
@@ -364,8 +366,8 @@ def test_a_moved_predecessor_is_still_found_by_its_id(project, monkeypatch):
     (successor / "TAG.md").write_text(f"---\nid: {new_id('work')}\nprevious_work: {before}\n---\n", encoding="utf-8")
     _, payload = _patrol(project, _Fake(), monkeypatch)
     assert payload["index"]["broken_links"] == []
-    assert f"previous_work: {before}" in _row(project, "20261116_1030_業務構造")
-    assert _row(project, _LAST_MONTH_PLACE).startswith(f"- 3_Work/{_LAST_MONTH_PLACE}/ | id: {before} | ")
+    assert _row(project, "20261116_1030_業務構造")["previous_work"] == before
+    assert _row(project, _LAST_MONTH_PLACE)["id"] == before
 
 
 def test_human_output_lists_moves_first(project, monkeypatch):

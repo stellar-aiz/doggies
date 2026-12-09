@@ -61,7 +61,7 @@ def _reply(spec, prompt: str) -> dict:
     if spec is stages.DOBERMAN_TAG_DATA:  # 直置きのデータのしまう先と名前（bury）
         values = {"kind": "文書・報告書", "summary": f"{_data_item(prompt)} の営業資料", "topic": "営業"}
         return {key: values.get(key, "資料") for key in _keys(prompt)}
-    values = {"title": "定例", "participants": ["山田"], "topics": ["営業の定例"]}  # 札（Issue #90）
+    values = {"title": "定例", "participants": ["山田"], "topics": ["営業の定例"]}  # タグ（Issue #90）
     return {key: values[key] for key in _keys(prompt)}
 
 
@@ -158,7 +158,7 @@ def _started(project: Path) -> dict:
     return next(event["payload"] for event in _events(project) if event["event"] == "patrol_started")
 
 
-#: 1 件ずつの補完を数える対象。データはフォルダごとに札を書くので、上限と続きの試験は
+#: 1 件ずつの補完を数える対象。データはフォルダごとにタグを書くので、上限と続きの試験は
 #: ``test_doberman_tags.py`` にある（Issue #90）。
 _TARGETS = ("minutes", "work")
 
@@ -243,7 +243,7 @@ def test_ac3_judge_limit_caps_judgement_while_tagging_fifty(child, monkeypatch, 
     (root / "MAINTENANCE.md").write_text(_LAYOUT, encoding="utf-8")
     code, payload = _patrol(child, fake := _Fake(), monkeypatch, target, "--limit", "50", "--judge-limit", "20")
     assert code == 0, payload
-    # データは、この実行で判断できる 20 件だけを移し、札は移した先のフォルダに 1 枚だけ書く（#3501・Issue #90）
+    # データは、この実行で判断できる 20 件だけを移し、タグは移した先のフォルダに 1 件だけ書く（#3501・Issue #90）
     expected = 50 if target == "minutes" else 1
     assert (payload["tag"]["limit"], payload["tag"]["processed"]) == (50, expected)
     judge = payload["bury"]["judge"]

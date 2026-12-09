@@ -20,7 +20,8 @@ from click.testing import CliRunner
 from doggies.cli import cli
 from doggies.commands.doberman import bury, data_tags, minutes_bury, minutes_tags, stages, work_tags
 from doggies.domain.common.ports import TurnResult
-from doggies.domain.doberman.tag import frontmatter_end
+from doggies.domain.common.object_types import bundled_object_types
+from doggies.domain.common.tags import read_tag
 from doggies.services import confinement
 from tests.commands.test_doberman_patrol_maintenance import _LAYOUT, _choose, _tag_data
 
@@ -128,7 +129,7 @@ def _work(root: Path) -> dict[str, bytes]:
     """利用者のファイル（``.doggies`` の外）とデータのメタデータ。``patrol`` との比べ合わせに使う。
 
     確認台帳・時刻を含む印・判断の記録などの ``.doggies`` の中の記録は、実行ごとの値を含むので比べない。
-    メタデータの ``tagged_run_id``（書いた実行の run_id）と札の ID（Issue #90）も実行ごとに違うので外す。
+    メタデータの ``tagged_run_id``（書いた実行の run_id）とタグの ID（Issue #90）も実行ごとに違うので外す。
     """
     return {
         path: re.sub(rb"(tagged_run_id|id): [^\n]*\n", b"", data)
@@ -138,7 +139,7 @@ def _work(root: Path) -> dict[str, bytes]:
 
 
 def _has_frontmatter(path: Path) -> bool:
-    return bool(frontmatter_end(path.read_text(encoding="utf-8")))
+    return read_tag(path.read_bytes(), bundled_object_types(), "minutes").state in ("ok", "rejected")
 
 
 # ---------------------------------------------------------------------------

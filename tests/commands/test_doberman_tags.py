@@ -1,4 +1,4 @@
-"""札（タグ）と 3 つの目次を ID で扱う整備（Issue #90）。
+"""タグと 4 つの目次を ID で扱う整備（Issue #90）。
 
 LLM は偽物に差し替え、``patrol --target … --json`` を confined の子として（再実行せずに）動かす。
 """
@@ -16,14 +16,17 @@ from click.testing import CliRunner
 
 from doggies.cli import cli
 from doggies.commands.doberman import data_tags, doctor, minutes_tags, work_tags
+from doggies.domain.common.index import index_rows
+from doggies.domain.common.object_types import bundled_object_types
 from doggies.domain.common.ports import TurnResult
+from doggies.domain.common.tags import read_tag
 from doggies.services import confinement
-from doggies.utils.tag_id import new_id
+from doggies.utils.object_id import new_id
 
 _MINUTES = Path("1_Communication/Minutes")
 _WORK = Path("3_Work")
 _DATA = Path("2_Data")
-_ID = re.compile(r"^id: (\S+)$", re.MULTILINE)
+_ROUTINE = Path("3_Work/Routine")
 
 
 class _Fake:
@@ -68,6 +71,14 @@ def _index(project: Path, target: str) -> list[str]:
     return [line for line in text.splitlines() if line.startswith("- ")]
 
 
+def _rows(project: Path, target: str) -> list[tuple[str, dict]]:
+    """目次の行を共有の読み方（``index_rows``）で。形の合わない行は無いこと。"""
+    text = (project / ".doggies/index" / target / "ALL_INDEX.md").read_text(encoding="utf-8")
+    rows, skipped = index_rows(text, bundled_object_types(), target)
+    assert skipped == 0
+    return rows
+
+
 def _events(project: Path, name: str) -> list[dict]:
     found = []
     for path in sorted((project / ".doggies").rglob("events.jsonl")):
@@ -78,10 +89,10 @@ def _events(project: Path, name: str) -> list[dict]:
     return found
 
 
-def _id(path: Path) -> str:
-    match = _ID.search(path.read_text(encoding="utf-8"))
-    assert match, path
-    return match[1]
+def _id(path: Path, type_name: str = "work") -> str:
+    tag = read_tag(path.read_bytes(), bundled_object_types(), type_name)
+    assert tag.id, (path, tag)
+    return tag.id
 
 
 def _work(project: Path, name: str, tag: str | None = None) -> Path:
@@ -94,7 +105,7 @@ def _work(project: Path, name: str, tag: str | None = None) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# AC-1・AC-2: 3 項目の札と、ID と場所を持つ行
+# AC-1・AC-2: 3 つの Property のタグと、ID と場所を持つ行
 # ---------------------------------------------------------------------------
 
 
@@ -104,16 +115,15 @@ def test_minutes_get_a_new_tag_and_a_row_with_id_and_place(tmp_path: Path, monke
     payload = _patrol(tmp_path, monkeypatch, "minutes")
     assert payload["exit_code"] == 0 and payload["tag"]["written"] == 1
     text = (tmp_path / _MINUTES / "20261201_1030_定例.md").read_text(encoding="utf-8")
-    assert text.startswith("---\nid: minutes_")
-    expected = (
-        "title: 定例会議\ndate: 2026-12-01T10:30\nparticipants:\n- 田中\ntopics:\n- 価格\n---\n# 定例会議\n本文\n"
+    tag_id = _id(tmp_path / _MINUTES / "20261201_1030_定例.md", "minutes")
+    assert text == (
+        f'---\nid: "{tag_id}"\ntitle: "定例会議"\ndate: "2026-12-01T10:30"\nparticipants: ["田中"]\n'
+        'topics: ["価格"]\n---\n# 定例会議\n本文\n'
     )
-    assert expected in text
     [row] = _index(tmp_path, "minutes")
-    tag_id = _id(tmp_path / _MINUTES / "20261201_1030_定例.md")
     assert row == (
-        f"- 1_Communication/Minutes/20261201_1030_定例.md | id: {tag_id} | title: 定例会議 | date: 2026-12-01T10:30"
-        " | participants: 田中 | topics: 価格 | latest: 価格"
+        f'- {{"id": "{tag_id}", "path": "1_Communication/Minutes/20261201_1030_定例.md", "title": "定例会議", '
+        '"date": "2026-12-01T10:30", "participants": ["田中"], "topics": ["価格"]}'
     )
     again = _patrol(tmp_path, monkeypatch, "minutes")
     assert again["tag"]["outcome"] == "nothing_to_do" and again["index"]["outcome"] == "unchanged"
@@ -129,9 +139,9 @@ def test_the_common_columns_are_in_the_same_order_in_every_index(tmp_path: Path,
         _patrol(tmp_path, monkeypatch, target)
     for target in ("minutes", "work", "data"):
         [row] = _index(tmp_path, target)
-        names = [part.split(": ", 1)[0] for part in row.split(" | ")[1:]]
-        common = [name for name in names if name in ("id", "date", "topics")]
-        assert common == ["id", "date", "topics"], (target, row)
+        names = list(json.loads(row.removeprefix("- ")))
+        common = [name for name in names if name in ("id", "path", "date", "topics")]
+        assert common == ["id", "path", "date", "topics"], (target, row)
 
 
 # ---------------------------------------------------------------------------
@@ -143,14 +153,14 @@ def test_a_moved_work_keeps_its_id_and_the_link_to_it(tmp_path: Path, monkeypatc
     _work(tmp_path, "20261201_1000_前")
     _patrol(tmp_path, monkeypatch, "work")
     before = _id(tmp_path / _WORK / "20261201_1000_前" / "TAG.md")
-    _work(tmp_path, "20261202_1000_後", f"---\nid: {new_id('work')}\nprevious_work: {before}\n---\n")
+    _work(tmp_path, "20261202_1000_後", f'---\nid: "{new_id("work")}"\nprevious_work: "{before}"\n---\n')
     _patrol(tmp_path, monkeypatch, "work")
     shutil.move(tmp_path / _WORK / "20261201_1000_前", tmp_path / _WORK / "20261201_1000_改名")
     payload = _patrol(tmp_path, monkeypatch, "work")
     assert _id(tmp_path / _WORK / "20261201_1000_改名" / "TAG.md") == before
-    rows = _index(tmp_path, "work")
-    assert any(row.startswith(f"- 3_Work/20261201_1000_改名/ | id: {before}") for row in rows)
-    assert any(f"previous_work: {before}" in row for row in rows)
+    rows = _rows(tmp_path, "work")
+    assert ("3_Work/20261201_1000_改名", before) in [(path, values["id"]) for path, values in rows]
+    assert any(values.get("previous_work") == before for _, values in rows)
     assert payload["index"]["broken_links"] == []
 
 
@@ -199,7 +209,7 @@ def test_copy_and_move_together_changes_nothing_and_is_reported(tmp_path: Path, 
 def test_known_topics_are_in_the_prompt_and_spellings_are_aligned(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / _MINUTES).mkdir(parents=True)
     (tmp_path / _MINUTES / "a.md").write_text(
-        f"---\nid: {new_id('minutes')}\ntitle: a\ndate: 2026-12-01\nparticipants: []\ntopics:\n- 価格改定\n---\n",
+        f'---\nid: "{new_id("minutes")}"\ntitle: "a"\ndate: "2026-12-01"\ntopics: ["価格改定"]\n---\n',
         encoding="utf-8",
     )
     (tmp_path / _MINUTES / "b.md").write_text("# b\n", encoding="utf-8")
@@ -207,7 +217,7 @@ def test_known_topics_are_in_the_prompt_and_spellings_are_aligned(tmp_path: Path
     _patrol(tmp_path, monkeypatch, "minutes", fake)
     [prompt] = fake.prompts
     assert "## すでに使われている話題" in prompt and "- 価格改定" in prompt
-    assert "topics:\n- 価格改定\n- 新規\n" in (tmp_path / _MINUTES / "b.md").read_text(encoding="utf-8")
+    assert 'topics: ["価格改定", "新規"]\n' in (tmp_path / _MINUTES / "b.md").read_text(encoding="utf-8")
 
 
 # 空の話題も拒む（書けば次の整備でまた聞くことになる）。
@@ -242,14 +252,14 @@ def test_a_data_folder_of_300_files_gets_one_small_tag_and_a_state_file(tmp_path
     state = json.loads((tmp_path / ".doggies/doberman/tag-state" / f"{tag_id}.json").read_text(encoding="utf-8"))
     assert state["files"] == 300 and state["type"] == "data" and len(state["fingerprint"]) == 16
     assert state["run_id"]
-    # 消えた札の管理用の値は、読み切れた実行で消す
+    # 消えたタグの管理用の値は、読み切れた実行で消す
     shutil.rmtree(folder)
     _patrol(tmp_path, monkeypatch, "data")
     assert not (tmp_path / ".doggies/doberman/tag-state" / f"{tag_id}.json").exists()
 
 
 # ---------------------------------------------------------------------------
-# AC-9: 古い形の札
+# AC-9: 古い形のタグ
 # ---------------------------------------------------------------------------
 
 
@@ -263,7 +273,7 @@ def test_an_old_tag_is_left_alone_and_reported_and_retagged_once_deleted(tmp_pat
     assert (folder / "TAG.md").read_text(encoding="utf-8") == old
     assert payload["tag"]["mismatched"] == 1
     assert payload["tag"]["mismatched_items"][0]["path"] == "2_Data/20261201_受領/"
-    assert "unknown_field" in payload["tag"]["mismatched_items"][0]["reasons"]
+    assert "unknown_key" in payload["tag"]["mismatched_items"][0]["reasons"]
     assert _index(tmp_path, "data") == []
     (folder / "TAG.md").unlink()
     _patrol(tmp_path, monkeypatch, "data")
@@ -284,30 +294,87 @@ def test_report_to_is_neither_asked_nor_written(tmp_path: Path, monkeypatch) -> 
 
 
 # ---------------------------------------------------------------------------
-# AC-11・AC-12: 最新の印と切れた参照
+# AC-11・AC-12: 並びと切れた参照
 # ---------------------------------------------------------------------------
 
 
-def test_the_latest_mark_goes_only_to_the_newest(tmp_path: Path, monkeypatch) -> None:
+def test_rows_are_newest_first_and_undated_last_without_a_latest_mark(tmp_path: Path, monkeypatch) -> None:
+    """最新の印は持たない。同じ話題の行は日時の新しい順に並び、日時の無い行は最後（同じなら場所の順）。"""
     _work(tmp_path, "20261201_1000_古")
-    _work(tmp_path, "20261202_1000_新")
+    _work(tmp_path, "20261203_1000_新")
+    _work(tmp_path, "20261202_1000_中")
+    _work(tmp_path, "日付なしB", f'---\nid: "{new_id("work")}"\ntopics: ["価格"]\n---\n')
+    _work(tmp_path, "日付なしA", f'---\nid: "{new_id("work")}"\ntopics: ["価格"]\n---\n')
     _patrol(tmp_path, monkeypatch, "work")
-    rows = _index(tmp_path, "work")
-    assert rows[0].startswith("- 3_Work/20261202_1000_新/") and rows[0].endswith(" | latest: 価格")
-    assert "latest:" not in rows[1]
+    rows = _rows(tmp_path, "work")
+    assert [path for path, _ in rows] == [
+        "3_Work/20261203_1000_新",
+        "3_Work/20261202_1000_中",
+        "3_Work/20261201_1000_古",
+        "3_Work/日付なしA",
+        "3_Work/日付なしB",
+    ]
+    assert all(values["topics"] == ["価格"] for _, values in rows)
+    assert all("latest" not in line for line in _index(tmp_path, "work"))
 
 
 def test_a_broken_link_is_listed_and_reported(tmp_path: Path, monkeypatch) -> None:
     gone = new_id("work")
-    _work(tmp_path, "20261202_1000_後", f"---\nid: {new_id('work')}\nprevious_work: {gone}\ntopics: [前]\n---\n")
+    _work(tmp_path, "20261202_1000_後", f'---\nid: "{new_id("work")}"\nprevious_work: "{gone}"\ntopics: ["前"]\n---\n')
     payload = _patrol(tmp_path, monkeypatch, "work")
-    [row] = _index(tmp_path, "work")
-    assert f"previous_work: {gone}" in row
+    [(_, values)] = _rows(tmp_path, "work")
+    assert values["previous_work"] == gone
     assert payload["index"]["broken_links"] == [
         {"path": "3_Work/20261202_1000_後/", "field": "previous_work", "target": gone}
     ]
     [event] = _events(tmp_path, "work_index_link_broken")
     assert event["payload"]["target"] == gone
+
+
+def test_routines_are_collected_into_their_index_and_used_routines_are_checked(tmp_path: Path, monkeypatch) -> None:
+    """ルーチンのタグは書かずに集め、作業の「使ったルーチン」をルーチンの目次の ID と照らす。"""
+    known, gone = new_id("routine"), new_id("routine")
+    (tmp_path / _ROUTINE / "weekly").mkdir(parents=True)
+    (tmp_path / _ROUTINE / "weekly" / "SKILL.md").write_text("# 週次\n", encoding="utf-8")
+    routine_tag = f'---\nid: "{known}"\nname: "weekly"\n---\n'
+    (tmp_path / _ROUTINE / "weekly" / "TAG.md").write_text(routine_tag, encoding="utf-8")
+    (tmp_path / _ROUTINE / "untagged").mkdir(parents=True)
+    (tmp_path / _ROUTINE / "untagged" / "SKILL.md").write_text("# 未\n", encoding="utf-8")
+    _work(tmp_path, "20261202_1000_使った", f'---\nid: "{new_id("work")}"\nroutine: "{known}"\ntopics: ["a"]\n---\n')
+    _work(tmp_path, "20261203_1000_切れた", f'---\nid: "{new_id("work")}"\nroutine: "{gone}"\ntopics: ["a"]\n---\n')
+    payload = _patrol(tmp_path, monkeypatch, "work")
+    assert (tmp_path / _ROUTINE / "weekly" / "TAG.md").read_text(encoding="utf-8") == routine_tag
+    assert not (tmp_path / _ROUTINE / "untagged" / "TAG.md").exists()
+    assert _rows(tmp_path, "routine") == [("3_Work/Routine/weekly", {"id": known, "name": "weekly"})]
+    assert payload["index"]["routines"]["listed"] == 1 and payload["index"]["routines"]["not_listed"] == 1
+    assert payload["index"]["broken_links"] == [
+        {"path": "3_Work/20261203_1000_切れた/", "field": "routine", "target": gone}
+    ]
+    assert not any(path.startswith("3_Work/Routine") for path, _ in _rows(tmp_path, "work"))
+
+
+def test_a_project_without_routines_gets_no_routine_index(tmp_path: Path, monkeypatch) -> None:
+    _work(tmp_path, "20261202_1000_調査")
+    payload = _patrol(tmp_path, monkeypatch, "work")
+    assert payload["index"]["routines"]["outcome"] == "no_routines"
+    assert not (tmp_path / ".doggies/index/routine").exists()
+
+
+def test_an_old_generated_index_is_rewritten_in_the_new_line_shape(tmp_path: Path, monkeypatch) -> None:
+    """生成の印のある古い形の目次（縦棒で区切る行）は作り直され、印の無い目次（人が書いた物）は上書きしない。"""
+    _work(tmp_path, "20261202_1000_調査")
+    index = tmp_path / ".doggies/index/work/ALL_INDEX.md"
+    index.parent.mkdir(parents=True)
+    index.write_text("---\ngenerated_by: doggies doberman\n---\n\n- 3_Work/20261202_1000_調査/ | 概要: x\n", "utf-8")
+    payload = _patrol(tmp_path, monkeypatch, "work")
+    assert payload["index"]["outcome"] == "written"
+    assert [path for path, _ in _rows(tmp_path, "work")] == ["3_Work/20261202_1000_調査"]
+    assert "| 概要" not in index.read_text(encoding="utf-8")
+    index.write_text("# 手書きの一覧\n", encoding="utf-8")
+    _work(tmp_path, "20261203_1000_追加")
+    payload = _patrol(tmp_path, monkeypatch, "work")
+    assert payload["index"]["outcome"] == "refused_unmarked"
+    assert index.read_text(encoding="utf-8") == "# 手書きの一覧\n"
 
 
 # ---------------------------------------------------------------------------
@@ -326,38 +393,49 @@ def test_a_project_definition_is_ignored(tmp_path: Path, monkeypatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 欠けた札・書き足しの規則
+# 欠けたタグ・書き足しの規則
 # ---------------------------------------------------------------------------
 
 
-def test_a_tag_missing_only_its_id_gets_one_and_keeps_bytes(tmp_path: Path, monkeypatch) -> None:
+def test_a_tag_missing_only_its_id_gets_one_and_keeps_body_newlines_and_bom(tmp_path: Path, monkeypatch) -> None:
+    """ID を足し、先頭の塊を型の定義の順に書き直す（空のキーは書かない）。本文・改行・BOM は変えない。"""
     (tmp_path / _MINUTES).mkdir(parents=True)
     path = tmp_path / _MINUTES / "a.md"
-    original = b"\xef\xbb\xbf---\r\ntitle: a\r\ndate: 2026-12-01\r\nparticipants: []\r\ntopics: [x]\r\n---\r\nbody\r\n"
+    original = b"\xef\xbb\xbf---\r\ntopics: [x]\r\ntitle: a\r\ndate: 2026-12-01\r\nparticipants: []\r\n---\r\nbody\r\n"
     path.write_bytes(original)
     fake = _Fake()
     _patrol(tmp_path, monkeypatch, "minutes", fake)
     new = path.read_bytes()
     assert fake.prompts == []  # 参加者は空でも聞かない（空は「不明」）
-    assert new.startswith(b"\xef\xbb\xbf---\r\ntitle: a\r\ndate: 2026-12-01\r\nparticipants: []\r\ntopics: [x]\r\nid: ")
-    assert new.endswith(b"\r\n---\r\nbody\r\n")
+    tag_id = _id(path, "minutes")
+    head = f'---\r\nid: "{tag_id}"\r\ntitle: "a"\r\ndate: "2026-12-01"\r\ntopics: ["x"]\r\n---\r\n'
+    assert new == b"\xef\xbb\xbf" + head.encode() + b"body\r\n"
+
+
+def test_minutes_with_a_tag_are_asked_only_their_empty_topics(tmp_path: Path, monkeypatch) -> None:
+    """参加者を聞くのはタグの無い議事録に初めて付けるときだけ。タグのある議事録は空の話題だけを聞く。"""
+    (tmp_path / _MINUTES).mkdir(parents=True)
+    path = tmp_path / _MINUTES / "a.md"
+    minutes_id = new_id("minutes")
+    path.write_text(f'---\nid: "{minutes_id}"\ntitle: "a"\nparticipants: []\ntopics: []\n---\n# a\n', "utf-8")
+    fake = _Fake()
+    _patrol(tmp_path, monkeypatch, "minutes", fake)
+    assert len(fake.prompts) == 1 and "返す項目: topics\n" in fake.prompts[0]
+    assert path.read_text(encoding="utf-8") == f'---\nid: "{minutes_id}"\ntitle: "a"\ntopics: ["価格"]\n---\n# a\n'
 
 
 @pytest.mark.parametrize("empty", ["topics: []", 'topics: ""', "topics:"])
-def test_empty_topics_written_by_the_maker_are_filled_in_place(tmp_path: Path, monkeypatch, empty: str) -> None:
-    """``work start``（Issue #91）は話題を空で書いておく。整備はその 1 行だけを置き換え、ほかの行は変えない。"""
-    head = (
-        f'---\r\nid: {new_id("work")}\r\ndate: 2026-12-01T10:00\r\nreport_to: ""\r\n{empty}\r\nroutine: ""\r\n---\r\n'
-    )
+def test_empty_topics_written_by_the_maker_are_filled(tmp_path: Path, monkeypatch, empty: str) -> None:
+    """``work start``（Issue #91）が空で書いた話題を埋める。値のあるキー（ID・日時）は変えず、空のキーは書かない。"""
+    work_id = new_id("work")
+    head = f'---\r\nid: "{work_id}"\r\ndate: 2026-12-01T10:00\r\nreport_to: ""\r\n{empty}\r\nroutine: ""\r\n---\r\n'
     tag = _work(tmp_path, "20261201_1000_空の話題") / "TAG.md"
     tag.write_bytes(head.encode())
     fake = _Fake()
     _patrol(tmp_path, monkeypatch, "work", fake)
     assert len(fake.prompts) == 1 and "返す項目: topics\n" in fake.prompts[0]
-    lines = tag.read_bytes().decode().split("\r\n")
-    at = lines.index("topics:")
-    assert lines[:at] == head.split("\r\n")[:at] and lines[at + 1].startswith("- ")
-    assert lines[-3:] == ['routine: ""', "---", ""]
+    expected = f'---\r\nid: "{work_id}"\r\ndate: "2026-12-01T10:00"\r\ntopics: ["価格"]\r\n---\r\n'
+    assert tag.read_bytes().decode() == expected
 
 
 def test_dry_run_and_sniff_count_without_writing(tmp_path: Path, monkeypatch) -> None:
@@ -380,12 +458,14 @@ def test_dry_run_and_sniff_count_without_writing(tmp_path: Path, monkeypatch) ->
 
 
 def test_every_event_of_the_tag_steps_is_in_the_doctor_vocabulary(tmp_path: Path, monkeypatch) -> None:
-    """札・目次・状態のファイルの段で出るイベント（成功・付け直し・重複・切れた参照・失敗）を doctor が読める。"""
+    """タグ・目次・状態のファイルの段で出るイベント（成功・付け直し・重複・切れた参照・失敗）を doctor が読める。"""
     (tmp_path / _MINUTES).mkdir(parents=True)
     (tmp_path / _MINUTES / "20261201_1000_定例.md").write_text("# 定例\n", encoding="utf-8")
     (tmp_path / _MINUTES / "20261202_1000_旧.md").write_text("---\nagenda: [a]\n---\n", encoding="utf-8")
     _work(tmp_path, "20261201_1000_元")
-    _work(tmp_path, "20261203_1000_切れ", f"---\nid: {new_id('work')}\nprevious_work: {new_id('work')}\n---\n")
+    _work(tmp_path, "20261203_1000_切れ", f'---\nid: "{new_id("work")}"\nprevious_work: "{new_id("work")}"\n---\n')
+    (tmp_path / _ROUTINE / "旧").mkdir(parents=True)
+    (tmp_path / _ROUTINE / "旧" / "TAG.md").write_text("---\nsummary: x\n---\n", encoding="utf-8")
     (tmp_path / _DATA / "資料").mkdir(parents=True)
     (tmp_path / _DATA / "資料" / "a.md").write_text("a\n", encoding="utf-8")
     for target in ("minutes", "work", "data"):
@@ -402,7 +482,7 @@ def test_every_event_of_the_tag_steps_is_in_the_doctor_vocabulary(tmp_path: Path
         names |= {json.loads(line)["event"] for line in path.read_text(encoding="utf-8").splitlines()}
     for expected in ("minutes_tagged", "work_tag_id_reissued", "work_tag_id_duplicate", "work_index_link_broken",
                      "data_folders_tagged", "data_folders_state_written", "data_folders_state_removed",
-                     "minutes_tag_mismatched"):  # fmt: skip
+                     "minutes_tag_mismatched", "routine_tag_mismatched", "routine_index_written"):  # fmt: skip
         assert expected in names, expected
     # turn_metrics は共通の計測（domain/common/telemetry.py）で、Doberman の語彙ではない
     assert names - set(doctor._VOCABULARY) == {"turn_metrics"}

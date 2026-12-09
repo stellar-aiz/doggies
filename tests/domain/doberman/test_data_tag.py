@@ -1,6 +1,6 @@
 """データ 1 件の値を LLM に聞く規則（``domain/doberman/data_tag.py``、#3501・#3534）。
 
-フォルダの札は Issue #90 から汎用の宣言で書く（``test_doberman_tags.py``）。ここに残るのは、しまう段（bury）が
+フォルダのタグは Issue #90 から共有の write_tag で書く（``test_doberman_tags.py``）。ここに残るのは、しまう段（bury）が
 散らばったファイル 1 件を聞くときの規則。
 """
 

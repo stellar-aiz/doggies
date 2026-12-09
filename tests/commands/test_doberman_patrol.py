@@ -1,7 +1,7 @@
 """``doberman patrol --target minutes``: 議事録の目次を機械で作り直す（#3204、#3493）。
 
 目次は ``.doggies/index/minutes/ALL_INDEX.md``（1 件 1 行、1 ファイル）。目次だけを見るので ``--limit 0``（LLM を
-使わない）で走らせる。Issue #90 から目次に載るのは汎用の宣言に合い ID のある札だけ。札の書き方・行の形・ID の扱いは
+使わない）で走らせる。Issue #90 から目次に載るのは型の定義に合い ID のあるタグだけ。タグの書き方・行の形・ID の扱いは
 ``test_doberman_tags.py``。
 """
 
@@ -16,9 +16,9 @@ from click.testing import CliRunner
 
 from doggies.cli import cli
 from doggies.commands.doberman import records
-from doggies.domain.doberman import index_page
+from tests import doberman_index
 from doggies.domain.doberman.index_page import MARK
-from doggies.utils.tag_id import new_id
+from doggies.utils.object_id import new_id
 
 _MINUTES = Path("1_Communication/Minutes")
 _INDEX_DIR = Path(".doggies/index/minutes")
@@ -37,7 +37,7 @@ topics: [予算]
 
 
 def _tagged(title: str, day: str) -> str:
-    """汎用の宣言の札（Issue #90）。"""
+    """型の定義に合うタグ（Issue #90）。"""
     head = f"id: {new_id('minutes')}\ntitle: {title}\ndate: {day}\nparticipants: []\ntopics: [会議]"
     return f"---\n{head}\n---\n# {title}\n"
 
@@ -94,7 +94,7 @@ def _rows(project: Path) -> list[str]:
 
 
 def _locations(project: Path) -> list[str]:
-    return [row.split(" | ")[0].removeprefix("- 1_Communication/Minutes/") for row in _rows(project)]
+    return [path.removeprefix("1_Communication/Minutes/") for path in doberman_index.paths(project, "minutes")]
 
 
 def test_ac1_index_lists_all_minutes_newest_first_with_relative_paths(project):
@@ -107,7 +107,7 @@ def test_ac1_index_lists_all_minutes_newest_first_with_relative_paths(project):
     assert _locations(project) == [
         "20261101_0900_直下の会議.md",
         "202610/20261014_1030_定例会議.md",
-        "メモ.md",  # 日時の無い札は最後
+        "メモ.md",  # 日時の無いタグは最後
     ]
     data = (project / _INDEX).read_bytes()
     assert b"\r" not in data and data.startswith(f"---\ngenerated_by: {MARK}\n---\n".encode())
@@ -115,10 +115,10 @@ def test_ac1_index_lists_all_minutes_newest_first_with_relative_paths(project):
 
 def test_ac2_rows_show_the_tag_values_by_their_names(project):
     _patrol(project, "--target", "minutes")
-    tag_id = next(line for line in _WITH_FRONTMATTER.splitlines() if line.startswith("id: "))
+    tag_id = next(line for line in _WITH_FRONTMATTER.splitlines() if line.startswith("id: ")).removeprefix("id: ")
     assert _rows(project)[1] == (
-        f"- 1_Communication/Minutes/202610/20261014_1030_定例会議.md | {tag_id} | title: 定例会議"
-        " | date: 2026-10-14T10:30 | participants: 山田 / 佐藤 | topics: 予算 | latest: 予算"
+        f'- {{"id": "{tag_id}", "path": "1_Communication/Minutes/202610/20261014_1030_定例会議.md", '
+        '"title": "定例会議", "date": "2026-10-14T10:30", "participants": ["山田", "佐藤"], "topics": ["予算"]}'
     )
 
 
@@ -251,7 +251,9 @@ def test_issue20_old_index_files_are_left_alone(project):
 def test_issue35_generated_files_are_minutes(project, mark):
     """#35 AC-1: 先頭に ``generated_by`` を持つ ``.md``（以前の目次 ``INDEX.md``。Doberman の印・改名前の印・
     ほかの道具の印）も、名前によらず普通の議事録として未確認に数える。消さず、外した理由 ``generated`` は
-    RunLog に出ない。札としては宣言に無い項目を持つので、形の合わない札として報告し、目次には載せない（Issue #90）。"""
+    RunLog に出ない。タグとしては型の定義に無いキーを持つので、形の合わないタグとして報告し、目次には載せない
+    （Issue #90）。
+    """
     legacy = f"---\ngenerated_by: {mark}\nminutes_count: 0\n---\n# 議事録の目次\n".encode()
     (project / _MINUTES / "INDEX.md").write_bytes(legacy)
     (project / _MINUTES / "202610/20261001_目次.md").write_bytes(legacy)  # 日付の名前・月フォルダの中でも
@@ -291,12 +293,8 @@ def test_ac6_no_minutes_writes_an_empty_index_and_sniff_says_current(tmp_path):
     assert _sniff(tmp_path)["index"] == "current"
 
 
-def test_long_participants_are_cut_only_in_their_column_and_logged(project, monkeypatch):
-    """1 行が上限を超える議事録だけ、長い列の末尾を切って印を付ける。ログには場所・列の名前・大きさだけを残す。
-
-    宣言の上限（題名 200 字・参加者 100 字 × 100 人）の札は上限（約 30 KB）に収まるので、上限を下げて確かめる。
-    """
-    monkeypatch.setattr(index_page, "MAX_LINE_BYTES", 2_000)
+def test_long_participants_are_listed_whole_in_one_line(project):
+    """目次は切り詰めない（上限は型の定義が持つ）。参加者 100 人 × 長い名前でも 1 行に全部載る。"""
     people = ", ".join(f"{n:02d}" + "長い名前" * 3 for n in range(100))
     (project / _MINUTES / "20261102_1000_長い.md").write_text(
         _tagged("長い会議", "2026-11-02T10:00").replace("participants: []", f"participants: [{people}]"),
@@ -304,16 +302,9 @@ def test_long_participants_are_cut_only_in_their_column_and_logged(project, monk
     )
     code, _ = _patrol(project, "--target", "minutes", "--json")
     assert code == 0
-    row = next(row for row in _rows(project) if "長い.md" in row)
-    assert len(row.encode()) <= 2_000
-    assert " | title: 長い会議 | date: 2026-11-02T10:00 | participants: 00長い名前" in row
-    assert row.endswith(index_page.TRUNCATED + " | topics: 会議 | latest: 会議")
-    cut = [e["payload"] for e in _events(project) if e["event"] == "minutes_index_row_truncated"]
-    assert cut == [{"file": "20261102_1000_長い.md", "columns": ["participants"], "bytes": len(row.encode())}]
-    assert "長い名前" not in json.dumps(cut, ensure_ascii=False)
-    result = CliRunner().invoke(cli, ["doctor", "doberman", str(project), "--json"])
-    shown = next(e for e in json.loads(result.output)["runs"][-1]["events"] if e["event"].endswith("_row_truncated"))
-    assert shown["file"] == "1_Communication/Minutes/20261102_1000_長い.md"
+    values = doberman_index.row(project, "minutes", "1_Communication/Minutes/20261102_1000_長い.md")
+    assert len(values["participants"]) == 100 and values["participants"][-1] == "99" + "長い名前" * 3
+    assert not [e for e in _events(project) if e["event"].endswith("_truncated")]
 
 
 @pytest.mark.parametrize("args", [(), ("--target", "tasks"), ("--target", "minutes", "--target", "nope")])
@@ -336,7 +327,7 @@ def test_ac8_index_md_is_counted_as_minutes_like_any_other_file(project):
     """#20: 目次は ``.doggies/index/`` の下だけなので、``Minutes/`` の ``INDEX.md`` も議事録として数える。"""
     _patrol(project, "--target", "minutes")
     paths = [m["path"] for m in _sniff_unreviewed(project)]
-    assert len(paths) == 4 and not any(path.startswith(".doggies") for path in paths)  # 札の形によらず数える
+    assert len(paths) == 4 and not any(path.startswith(".doggies") for path in paths)  # タグの形によらず数える
     (project / _MINUTES / "INDEX.md").write_text("# 直下の INDEX も議事録として数える\n", encoding="utf-8")
     (project / _MINUTES / "202610/INDEX.md").write_text("# 下位フォルダの INDEX も数える\n", encoding="utf-8")
     paths = [m["path"] for m in _sniff_unreviewed(project)]
@@ -440,5 +431,5 @@ def test_missing_minutes_folder_creates_nothing(tmp_path):
 def test_human_output_without_json(project):
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "minutes", "--limit", "0"])
     assert result.exit_code == 0
-    assert "形の合わない札" in result.output and "2026/202609/20260930_0900_壊れた.md" in result.output
+    assert "形の合わないタグ" in result.output and "2026/202609/20260930_0900_壊れた.md" in result.output
     assert "目次を書き込みました: .doggies/index/minutes/ALL_INDEX.md（3 件）" in result.output

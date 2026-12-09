@@ -1,6 +1,6 @@
 """探し方ごとの目次の対象を、データに加えて議事録・作業にも広げる（#3572）。
 
-Issue #90 から目次に載るのは ID のある札だけで、当てるのは場所と札の値（議事録は題・参加者・話題、作業は話題）。
+Issue #90 から目次に載るのは ID のあるタグだけで、当てるのは場所とタグの値（議事録は題・参加者・話題、作業は話題）。
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from doggies.cli import cli
 from doggies.commands.doberman import context_mcp, data_tags, doctor, minutes_bury, stages
 from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
-from doggies.utils.tag_id import new_id
+from doggies.utils.object_id import new_id
 
 _INDEX = Path(".doggies/index")
 _USECASES = Path(".doggies/doberman/definitions/usecases")
@@ -135,7 +135,11 @@ def test_ac3_mixed_targets_are_grouped_data_minutes_work(project, monkeypatch):
     code, payload = _patrol(project, monkeypatch, "data")
     assert code == 0 and payload["index"]["usecases"]["definitions"][0]["hits"] == 3
     rows = _rows([project / _INDEX / "contract_INDEX.md"])
-    assert [row.split("/", 1)[0] for row in rows] == ["- 2_Data", "- 1_Communication", "- 3_Work"]
+    assert [json.loads(row.removeprefix("- "))["path"].split("/", 1)[0] for row in rows] == [
+        "2_Data",
+        "1_Communication",
+        "3_Work",
+    ]
     text = _index(project, "contract")
     found = [line for line in text.splitlines() if line.startswith("当たった")]
     assert [line.split("：")[0] for line in found] == ["当たったデータ", "当たった議事録", "当たった作業"]
@@ -192,10 +196,10 @@ def _save(project: Path, name: str, via: str) -> dict:
 def test_ac6_saving_minutes_and_work_conditions_writes_the_index_the_same_for_both_providers(project):
     claude, codex = _save(project, "via_claude", "claude"), _save(project, "via_codex", "codex")
     assert claude["ok"] and claude["index"]["hits"] == 3 and claude["index"]["outcome"] == "written"
-    assert [row.split(" | ")[0] for row in claude["head"]] == [
-        "- 1_Communication/Minutes/20261103_1000_定例.md",
-        "- 1_Communication/Minutes/20261101_1000_定例.md",
-        "- 3_Work/20261102_0900_契約確認/",
+    assert [json.loads(row.removeprefix("- "))["path"] for row in claude["head"]] == [
+        "1_Communication/Minutes/20261103_1000_定例.md",
+        "1_Communication/Minutes/20261101_1000_定例.md",
+        "3_Work/20261102_0900_契約確認",
     ]
 
     def same(result: dict) -> dict:

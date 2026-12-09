@@ -23,7 +23,8 @@ from doggies.commands.doberman import maintenance as layouts
 from doggies.domain.common.ports import TurnResult
 from doggies.domain.doberman.maintenance import UNDECIDED
 from doggies.services import confinement
-from doggies.utils.tag_id import new_id
+from doggies.utils.object_id import new_id
+from tests import doberman_index
 
 _MINUTES = Path("1_Communication/Minutes")
 _DATA = Path("2_Data")
@@ -41,7 +42,7 @@ folders:
 
 
 def _minutes_text(title: str) -> str:
-    """汎用の宣言の札（Issue #90）を持つ議事録。札を書き足す LLM を呼ばない（日時は機械が名前から書く）。"""
+    """型の定義に合うタグ（Issue #90）を持つ議事録。タグを書き足す LLM を呼ばない（日時は機械が名前から書く）。"""
     head = f"---\nid: {new_id('minutes')}\ntitle: {title}\nparticipants: []\ntopics: [会議]\n---\n"
     return f"{head}# {title}\n本文\n"
 
@@ -331,12 +332,12 @@ def test_ac2_root_data_files_go_to_listed_folders_and_keep_their_metadata(projec
     assert len(fake.judge_prompts) == 3
     assert all("月,売上" not in prompt for prompt in fake.judge_prompts)
     assert any("概要: 営業_売上.csv の資料" in prompt for prompt in fake.judge_prompts)
-    # 移した先のフォルダに札が付く（Issue #90 からフォルダの札はファイルの行を持たない）。ファイル 1 件は 1 回だけ
+    # 移した先のフォルダにタグが付く（Issue #90 からフォルダのタグはファイルの行を持たない）。ファイル 1 件は 1 回だけ
     # 聞く。MAINTENANCE.md はタグにも目次にも無い。
-    assert (data / "WS1_営業/TAG.md").read_text(encoding="utf-8").startswith("---\nid: data_")
+    assert (data / "WS1_営業/TAG.md").read_text(encoding="utf-8").startswith('---\nid: "data_')
     assert sum("データ: 営業_売上.csv" in p or "データ: WS1_営業/営業_売上.csv" in p for p in fake.tag_prompts) == 1
     index = (project / ".doggies/index/data/ALL_INDEX.md").read_text(encoding="utf-8")
-    assert "- 2_Data/WS1_営業/ | " in index and "MAINTENANCE" not in index
+    assert '"path": "2_Data/WS1_営業"' in index and "MAINTENANCE" not in index
     assert not any("MAINTENANCE" in prompt for prompt in fake.tag_prompts)
     code, _ = _patrol(project, _Forbidden(), monkeypatch, "data")
     assert code == 0
@@ -798,9 +799,8 @@ def test_3613_ac6_ac7_data_goes_to_reference_or_month_folders_and_the_index_find
     code, payload = _patrol(project, _Fake(_reference_only), monkeypatch, "data")
     assert code == 0 and payload["bury"]["moved"] == []
     assert _files(project / _DATA) == before
-    # AC-7: 目次の各行は実在するフォルダを指し、一般資料 2 件はそれぞれのフォルダの札（場所）で特定できる
-    index = "".join(p.read_text(encoding="utf-8") for p in sorted((project / ".doggies/index/data").glob("*.md")))
-    listed = {line.split(" | ")[0].removeprefix("- ") for line in index.splitlines() if line.startswith("- 2_Data/")}
+    # AC-7: 目次の各行は実在するフォルダを指し、一般資料 2 件はそれぞれのフォルダのタグ（場所）で特定できる
+    listed = {f"{path}/" for path in doberman_index.paths(project, "data")}
     assert all((project / path).is_dir() for path in listed)
     assert {
         "2_Data/Reference/",
@@ -812,4 +812,4 @@ def test_3613_ac6_ac7_data_goes_to_reference_or_month_folders_and_the_index_find
     assert not any(path in listed for path in ("2_Data/202511/", "2_Data/202412/"))  # 年月のフォルダは資料ではない
     for name in ("20251105_売上明細.csv", "20251120_工数集計.csv"):
         (found,) = data.glob(f"202511/*/{name}")
-        assert (found.parent / "TAG.md").read_text(encoding="utf-8").startswith("---\nid: data_")
+        assert (found.parent / "TAG.md").read_text(encoding="utf-8").startswith('---\nid: "data_')

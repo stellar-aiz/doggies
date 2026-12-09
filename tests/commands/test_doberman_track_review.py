@@ -18,7 +18,7 @@ from doggies.commands.doberman import context_mcp, data_tags, doctor, stages, tr
 from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
 from doggies.services.runlog import RunLog
-from doggies.utils.tag_id import new_id
+from doggies.utils.object_id import new_id
 
 _DATA = Path("2_Data")
 _TRACK = Path(".doggies/doberman/track.json")
@@ -58,7 +58,7 @@ def _folder(project: Path, folder: str, name: str) -> None:
 def project(tmp_path: Path, monkeypatch) -> Path:
     """タグの付いた 3 フォルダ（契約の本体・覚書の写し・風景）。定義はまだ無い。
 
-    Issue #90 から目次はフォルダの札（場所と値）だけを載せるので、当てる言葉はフォルダの名前に入れる。
+    Issue #90 から目次はフォルダのタグ（場所と値）だけを載せるので、当てる言葉はフォルダの名前に入れる。
     """
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
     for folder, name in (
@@ -363,7 +363,7 @@ def _define_targets(project: Path, name: str, find: str) -> None:
 def _minutes(project: Path, name: str, title: str) -> None:
     path = project / "1_Communication/Minutes" / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    # 目次に載るのは ID のある札だけ（Issue #90）
+    # 目次に載るのは ID のあるタグだけ（Issue #90）
     path.write_text(f"---\nid: {new_id('minutes')}\ntitle: {title}\n---\n本文\n", encoding="utf-8")
 
 

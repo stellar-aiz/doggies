@@ -23,7 +23,7 @@ from doggies.commands.doberman import data_tags, minutes_bury, minutes_tags, rec
 from doggies.commands.doberman.chat_lock import pinned_directory
 from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
-from doggies.utils.tag_id import new_id
+from doggies.utils.object_id import new_id
 
 windows_only = pytest.mark.skipif(os.name != "nt", reason="フルパスの長さの上限は Windows だけのもの")
 _SALES = "20261101_社内資料/売上実績.csv"
@@ -113,17 +113,21 @@ def _data_project(base: Path, tag_length: int, monkeypatch) -> Path:
 
 @pytest.mark.parametrize("length", [233, 245, 252])
 def test_a_data_tag_is_written_and_filled_at_a_long_path(tmp_path, monkeypatch, length):
-    """UAT の発見 1（#3255）: フルパスの長い場所の書き足しが失敗していた。フォルダの札も新しく書け、書き足せる。"""
+    """UAT の発見 1（#3255）: フルパスの長い場所の書き足しが失敗していた。フォルダのタグも新しく書け、書き足せる。"""
     project = _data_project(tmp_path, length, monkeypatch)
     code, _, _ = _patrol(project, _Fake(), monkeypatch, "data", "--json")
     assert code == 0
     tag = project / "2_Data" / _SALES.rsplit("/", 1)[0] / "TAG.md"
-    assert len(os.path.abspath(tag)) == length and tag.read_text(encoding="utf-8").startswith("---\nid: data_")
-    tag.write_text("---\nname: 社内資料\ndate: 2026-11-01\ntopics: [社内]\n---\n", encoding="utf-8")  # ID だけ欠けた札
+    assert len(os.path.abspath(tag)) == length and tag.read_text(encoding="utf-8").startswith('---\nid: "data_')
+    tag.write_text(
+        "---\nname: 社内資料\ndate: 2026-11-01\ntopics: [社内]\n---\n", encoding="utf-8"
+    )  # ID だけ欠けたタグ
     code, _, _ = _patrol(project, fake := _Fake(), monkeypatch, "data", "--json")
     assert code == 0 and fake.prompts == []
     written = tag.read_text(encoding="utf-8")
-    assert written.startswith("---\nname: 社内資料\ndate: 2026-11-01\ntopics: [社内]\nid: data_")
+    assert written.startswith('---\nid: "data_') and written.endswith(
+        '"\nname: "社内資料"\ndate: "2026-11-01"\ntopics: ["社内"]\n---\n'
+    )
     assert sorted(path.name for path in tag.parent.iterdir()) == ["TAG.md", "売上実績.csv"]
 
 
@@ -177,7 +181,7 @@ def test_a_work_tag_is_filled_at_a_long_path(tmp_path, monkeypatch, length):
     assert len(os.path.abspath(folder / "TAG.md")) == length
     code, _, _ = _patrol(project, fake := _Fake(), monkeypatch, "work")
     assert code == 0 and len(fake.prompts) == 1
-    assert (folder / "TAG.md").read_text(encoding="utf-8").endswith("\ntopics:\n- 売上\n---\n")  # 欠けたキーだけを足す
+    assert (folder / "TAG.md").read_text(encoding="utf-8").endswith('\ntopics: ["売上"]\n---\n')  # 空のキーだけを埋める
     assert sorted(path.name for path in folder.iterdir()) == ["TAG.md", "a.md"]
 
 

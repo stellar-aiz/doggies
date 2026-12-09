@@ -93,9 +93,9 @@ def test_ac1_save_writes_definition_and_index_with_hits_and_head(project):
     assert result["ok"] and result["changed"] and result["name"] == "contract"
     assert result["definition"] == ".doggies/doberman/definitions/usecases/contract.md"
     assert result["index"] == {"path": ".doggies/index/contract_INDEX.md", "outcome": "written", "hits": 2}
-    assert [line.split(" ", 2)[1] for line in result["head"]] == [
-        "2_Data/20261102_覚書の写し/",
-        "2_Data/20261101_契約/",
+    assert [json.loads(line.removeprefix("- "))["path"] for line in result["head"]] == [
+        "2_Data/20261102_覚書の写し",
+        "2_Data/20261101_契約",
     ]
     text = (project / _INDEX / "contract_INDEX.md").read_text(encoding="utf-8")
     assert f"# {_DESCRIPTION}" in text and f"> {_GUIDE}" in text and result["head"][0] in text

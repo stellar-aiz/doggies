@@ -1,6 +1,6 @@
 """作業の ``TAG.md`` の形式・補完の規則と、目次の組み立て（#3210、#3242）。
 
-規則は純関数として確かめる。作業の目次は Issue #90 から汎用の宣言の札で作る（``test_doberman_tags.py``）。
+規則は純関数として確かめる。作業の目次は Issue #90 から型の定義に合うタグで作る（``test_doberman_tags.py``）。
 形式の正本は ``work_tag.py`` で、作業を始めるときの ``TAG.md`` は Husky が呼ぶ
 ``doggies work start`` がこの形式で書く（犬同士は import しない）。その照合は
 ``tests/commands/test_work_start.py`` にある（#3679）。``chat.md`` に字数の上限を書くなら、正本と同じことを

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from doggies.domain.common.tags import generic_declaration
+from doggies.domain.common.object_types import bundled_object_types
 from doggies.domain.doberman import data_index, index_page, minutes_index, work_index
 from doggies.domain.doberman import usecase_index as usecase
 from doggies.domain.doberman.index_page import Row
+from doggies.utils.object_id import new_id
 
 
 def _definition(head: str, guide: str = "") -> bytes:
@@ -34,7 +35,7 @@ def _reason(data: bytes) -> tuple[str, str | None, str | None]:
 
 
 def _found(definition: usecase.Usecase, tags: dict[str, dict], target: str = "data") -> list[str]:
-    """``{場所: 札の値}`` を目次の行にしてから当てる（Issue #90 から札の値だけで当てる）。"""
+    """``{場所: タグの値}`` を目次の行にしてから当てる（Issue #90 からタグの値だけで当てる）。"""
     rows = [Row(place, {"id": f"data_{n:026d}"} | values) for n, (place, values) in enumerate(tags.items())]
     candidates = [usecase.candidate(target, row.location, f"- {row.location}", usecase.texts(row)) for row in rows]
     return [item.path for item in usecase.hits(definition, candidates)]
@@ -249,11 +250,11 @@ def _hit_paths(text: str, candidates: list[usecase.Candidate]) -> list[str]:
 
 
 def _candidates(target: str, rows: list[Row]) -> list[usecase.Candidate]:
-    tag_type = generic_declaration().type(target)
+    tag_type = bundled_object_types().get(target)
     assert tag_type is not None
     return [
         usecase.candidate(target, row.location, line, usecase.texts(row))
-        for row, line, _cut in index_page.index_lines(tag_type, rows)
+        for row, line in index_page.lines(tag_type, rows)
     ]
 
 
@@ -261,9 +262,9 @@ def test_minutes_words_hit_place_title_participants_and_topics():
     rows = [
         Row(
             "1_Communication/Minutes/2026/20261101_a.md",
-            {"id": "minutes_" + "0" * 26, "title": "定例", "participants": ["甲"], "topics": ["予算"]},
+            {"id": new_id("minutes"), "title": "定例", "participants": ["甲"], "topics": ["予算"]},
         ),  # fmt: skip
-        Row("1_Communication/Minutes/20261102_週次.md", {"id": "minutes_" + "1" * 26, "title": "別"}),
+        Row("1_Communication/Minutes/20261102_週次.md", {"id": new_id("minutes"), "title": "別"}),
     ]
     found = _candidates("minutes", rows)
     for word, expected in (("定例", [0]), ("甲", [0]), ("予算", [0]), ("週次", [1]), ("2026/", [0])):
@@ -322,13 +323,13 @@ def test_index_name_and_pattern():
     assert index is not None and index[1] == "contract" and usecase.INDEX.fullmatch("contract_INDEX_2.md") is None
 
 
-def test_minutes_lines_at_the_limit_stay_as_in_all_index():
-    """上限ぎりぎりの議事録の行も ALL_INDEX と同じ行で、1 行の上限のまま載る（#3572）。"""
-    tag_type = generic_declaration().type("minutes")
+def test_long_minutes_lines_stay_as_in_all_index():
+    """長い議事録の行も ALL_INDEX と同じ行のまま載る（#3572。Issue #90 から目次は行を切り詰めない）。"""
+    tag_type = bundled_object_types().get("minutes")
     assert tag_type is not None
     rows = [
         Row(f"1_Communication/Minutes/202611{day:02d}_定例.md",
-            {"id": f"minutes_{day:026d}", "title": "定例", "topics": ["議題" * (6000 if day % 2 else 10)]})
+            {"id": new_id("minutes"), "title": "定例", "topics": ["議題" * (6000 if day % 2 else 10)]})
         for day in range(1, 9)
     ]  # fmt: skip
     page = index_page.render(tag_type, rows, minutes_index.TITLE, minutes_index.INTRO).decode()
@@ -337,5 +338,4 @@ def test_minutes_lines_at_the_limit_stay_as_in_all_index():
     long_head = _definition(f"description: {'題' * 100}\nfind:\n  - target: minutes\n    any: [定例]\n", guide)
     parsed = _parse(long_head, "a" * 64)
     text = usecase.render(parsed, usecase.hits(parsed, _candidates("minutes", rows))).decode()
-    assert all(len(line.encode()) <= index_page.MAX_LINE_BYTES for line in all_rows)
     assert sorted(line for line in text.splitlines() if line.startswith("- ")) == sorted(all_rows)
