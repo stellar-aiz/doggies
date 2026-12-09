@@ -432,6 +432,10 @@ def _probe_recent_pack() -> dict[str, Any]:
                 if e.get("event") == "setup_pack_asset_download_failed"
             ],
             "plugins": _pack_plugin_rows(events),
+            # ``plugins/`` の直下で候補にしなかった物の名前（ファイルで置かれた plugin に気付けるように）と、
+            # ``plugins/`` を読めなかった理由。古い run には無い。
+            "plugins_skipped": [str(name) for name in started.get("plugins_skipped") or []],
+            "plugins_error": started.get("plugins_error"),
         }
     )
     return result
@@ -1018,6 +1022,11 @@ def _recent_pack_rows(probe: dict[str, Any]) -> list[tuple[str, str]]:
         rows.append(("無いモデル", escape(str(path))))
     for item in probe.get("asset_errors") or []:
         rows.append((f"失敗 {escape(str(item.get('asset')))}", escape(str(item.get("error")))))
+    if probe.get("plugins_error"):
+        rows.append(("plugins/ を読めない", f"[red]{escape(str(probe['plugins_error']))}[/]"))
+    if probe.get("plugins_skipped"):
+        names = "、".join(escape(str(name)) for name in probe["plugins_skipped"])
+        rows.append(("plugins/ で飛ばした物", f"{names}（ファイルか、. で始まる名前なので plugin として入れていない）"))
     for item in probe.get("plugins") or []:
         name = f"plugin {escape(str(item.get('name')))}"
         if item.get("outcome") == "refused":

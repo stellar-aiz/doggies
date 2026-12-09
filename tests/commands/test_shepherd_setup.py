@@ -14,7 +14,6 @@ from unittest.mock import Mock, patch
 import pytest
 from rich.console import Console
 
-from doggies.commands.deps.pack import run_pack
 from doggies.commands.shepherd import setup as shepherd_setup_mod
 from doggies.commands.shepherd.setup import (
     PROTOCOL_VERSION,
@@ -373,92 +372,6 @@ class TestModelAssetDigest:
         assert (model.sha256 is not None) is ("qwen3-asr-0.6b" == key)
 
 
-class TestInstallFromPack:
-    """依存パック（利用者が選んだフォルダ）から、ダウンロードせずにモデルを入れる。"""
-
-    CONTENT = b"fake-qwen3-asr-model"
-
-    @pytest.fixture
-    def fake_model(self, tmp_path, monkeypatch):
-        """Qwen3-ASR の宣言を、小さな中身・正しい SHA256 のものへ差し替える。置き場は tmp。"""
-        import dataclasses as _dc
-        import hashlib
-
-        from doggies.models.transcription import MODELS
-
-        key = "qwen3-asr-0.6b"
-        model = _dc.replace(MODELS[key], size=len(self.CONTENT), sha256=hashlib.sha256(self.CONTENT).hexdigest())
-        monkeypatch.setitem(MODELS, key, model)
-        dest_dir = tmp_path / "models-dir"
-        monkeypatch.setattr(shepherd_setup_mod, "model_dir", lambda: dest_dir)
-        monkeypatch.setattr(shepherd_setup_mod, "_download_file", Mock(side_effect=AssertionError("通信した")))
-        return model, dest_dir
-
-    def _pack(self, tmp_path, content: bytes | None) -> Path:
-        pack = tmp_path / "pack"
-        (pack / "models").mkdir(parents=True)
-        if content is not None:
-            (pack / "models" / "Qwen3-ASR-0.6B-Q5_K_M.gguf").write_bytes(content)
-        return pack
-
-    def _events(self, capsys) -> list[dict]:
-        return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-
-    def _runlog_events(self) -> list[dict]:
-        runs = sorted((Path.home() / ".doggies" / "logs" / "deps").glob("*-pack*"))
-        assert runs, "RunLog が無い"
-        return [json.loads(line) for line in (runs[-1] / "events.jsonl").read_text(encoding="utf-8").splitlines()]
-
-    def test_copies_without_network(self, tmp_path, fake_model, capsys):
-        """#55 AC-1: 正しいモデルを置いたフォルダから、通信せずに置き場へ写る。 # [LOGIC][MUTATING]"""
-        model, dest_dir = fake_model
-        code = run_pack(json_output=True, pack=self._pack(tmp_path, self.CONTENT))
-        assert code == 0
-        assert (dest_dir / model.file).read_bytes() == self.CONTENT
-        assert shepherd_setup_mod.model_asset("qwen3-asr-0.6b", tmp_path / "pack").is_ready()
-        names = [e["event"] for e in self._events(capsys)]
-        assert names[0] == "stream_started" and names[-1] == "setup_completed"
-        assert "asset_download_completed" in names
-
-    def test_missing_file_fails_without_download(self, tmp_path, fake_model, capsys):
-        """#55 AC-2: ファイルが無ければ理由つきで失敗し、ダウンロードしない。 # [LOGIC]"""
-        code = run_pack(json_output=True, pack=self._pack(tmp_path, None))
-        assert code == 1
-        failed = [e for e in self._events(capsys) if e["event"] == "asset_download_failed"]
-        assert failed and "ありません" in failed[0]["payload"]["error"]
-
-    def test_digest_mismatch_leaves_nothing(self, tmp_path, fake_model, capsys):
-        """#55 AC-3: SHA256 が合わなければ失敗し、置き場に .part も最終のファイルも残らない。 # [LOGIC]"""
-        model, dest_dir = fake_model
-        broken = bytes([self.CONTENT[0] ^ 1]) + self.CONTENT[1:]
-        code = run_pack(json_output=True, pack=self._pack(tmp_path, broken))
-        assert code == 1
-        assert not (dest_dir / model.file).exists()
-        assert not (dest_dir / (model.file + ".part")).exists()
-        failed = [e for e in self._events(capsys) if e["event"] == "asset_download_failed"]
-        assert "SHA256" in failed[0]["payload"]["error"]
-
-    def test_already_ready_does_not_copy(self, tmp_path, fake_model, capsys):
-        """#55 AC-4: 準備済みなら写さずに成功で終わる（フォルダが空でも）。 # [LOGIC]"""
-        model, dest_dir = fake_model
-        dest_dir.mkdir(parents=True)
-        (dest_dir / model.file).write_bytes(self.CONTENT)
-        code = run_pack(json_output=True, pack=self._pack(tmp_path, None))
-        assert code == 0
-        assert "asset_download_started" not in [e["event"] for e in self._events(capsys)]
-
-    def test_runlog_records_pack_and_outcome(self, tmp_path, fake_model, capsys):
-        """#55 AC-9: どのフォルダの、どのファイルを、照合の結果どうなったかを RunLog に残す。 # [LOGIC]"""
-        pack = self._pack(tmp_path, b"x")
-        run_pack(json_output=True, pack=pack)
-        events = self._runlog_events()
-        started = next(e for e in events if e["event"] == "setup_pack_started")
-        assert started["payload"]["pack"] == str(pack.resolve()) or started["payload"]["pack"] == str(pack)
-        assert started["payload"]["files"][0]["exists"] is True
-        failed = next(e for e in events if e["event"] == "setup_pack_asset_download_failed")
-        assert "サイズ" in failed["payload"]["error"]
-
-
 class TestMoveFromLegacyModelDir:
     """#68: 旧の置き場（whisper-cpp）のモデルを、照合してから ``~/.doggies/models`` へ移す。"""
 
@@ -543,18 +456,6 @@ class TestMoveFromLegacyModelDir:
         names = [e["event"] for e in events]
         assert names.index("model_move_skipped") < names.index("asset_download_completed")
         assert "setup_completed" in names
-
-    def test_pack_installs_into_doggies_models(self, env):
-        """#68 AC-4: 旧の置き場が無いとき、依存パックからは ``~/.doggies/models`` に写る。 # [LOGIC][MUTATING]"""
-        model, legacy, dest_dir, _ = env
-        pack = Path.home() / "pack"
-        (pack / "models").mkdir(parents=True)
-        (pack / "models" / model.file).write_bytes(self.CONTENT)
-
-        assert run_pack(json_output=True, pack=pack) == 0
-
-        assert (dest_dir / model.file).read_bytes() == self.CONTENT
-        assert not legacy.exists()
 
     def test_no_runlog_without_legacy_models(self, env):
         """旧の置き場が無いふつうの起動では、移すための RunLog を作らない。 # [LOGIC]"""

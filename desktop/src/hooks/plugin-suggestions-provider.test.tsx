@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import { StrictMode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { PluginSuggestionsProvider } from "./plugin-suggestions-provider"
@@ -62,5 +63,47 @@ describe("PluginSuggestionsProvider", () => {
     expect(logs()).toContain("[plugins] listed husky suggestions=dd.f=/dd:t")
     unmount()
     expect(unlisten).toHaveBeenCalled()
+  })
+
+  it("#74: StrictMode の二重実行でも listener は 1 つだけ残り、合図 1 回で読み直しは 1 回。外したら 1 つも残らない", async () => {
+    const listeners = new Set<() => void>()
+    state.onPluginsChanged.mockImplementation(async (onChanged: () => void) => {
+      listeners.add(onChanged)
+      return () => { listeners.delete(onChanged) }
+    })
+    const { unmount } = render(<StrictMode><PluginSuggestionsProvider><div /></PluginSuggestionsProvider></StrictMode>)
+    await waitFor(() => expect(state.onPluginsChanged).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(state.getPluginSuggestions).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(listeners.size).toBe(1))
+
+    act(() => { for (const fire of [...listeners]) fire() })
+    await waitFor(() => expect(state.getPluginSuggestions).toHaveBeenCalledTimes(2))
+    expect(logs().filter((line) => line === "[plugins] plugins changed, reloading husky suggestions")).toHaveLength(1)
+    unmount()
+    expect(listeners.size).toBe(0)
+  })
+
+  it("#74: 初回の読み込みが合図の後の読み直しより遅く終わっても、後から始めた読み出しの一覧が残る", async () => {
+    const group = (plugin: string) => ({ plugin, families: [{ name: "f", title: "F", cards: [{ title: "t", hint: "", prompt: `/${plugin}:t` }] }] })
+    const resolvers: Array<(groups: unknown[]) => void> = []
+    state.getPluginSuggestions.mockImplementation(() => new Promise((resolve) => { resolvers.push(resolve) }))
+    let fire: () => void = () => {}
+    state.onPluginsChanged.mockImplementation(async (onChanged: () => void) => {
+      fire = onChanged
+      return () => {}
+    })
+    function OrderProbe() {
+      return <div data-testid="o">{usePluginSuggestions().suggestions.map((g) => g.plugin).join(",") || "none"}</div>
+    }
+    render(<PluginSuggestionsProvider><OrderProbe /></PluginSuggestionsProvider>)
+    await waitFor(() => expect(state.onPluginsChanged).toHaveBeenCalledTimes(1))
+    act(() => fire())
+    await waitFor(() => expect(resolvers).toHaveLength(2))
+
+    await act(async () => { resolvers[1]([group("new")]) })
+    await waitFor(() => expect(screen.getByTestId("o").textContent).toBe("new"))
+    await act(async () => { resolvers[0]([group("old")]) })
+    await waitFor(() => expect(logs()).toContain("[plugins] listed husky suggestions=old.f=/old:t"))
+    expect(screen.getByTestId("o").textContent).toBe("new")
   })
 })
