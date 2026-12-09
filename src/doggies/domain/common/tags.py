@@ -27,6 +27,12 @@ from doggies.domain.common.object_types import (
     load_mapping,
 )
 
+#: ``TAG.md`` の大きさの上限。これより大きい ``TAG.md`` は読まない（``read_tag`` の ``limited``）。議事録は本文ごとの
+#: ファイルなので当てない。
+MAX_TAG_BYTES = 256 * 1024
+#: 上限を超えたときの理由の名前。
+TOO_LARGE = "too_large"
+
 _OPEN = re.compile(r"---[ \t]*")
 _CLOSE = re.compile(r"(?:---|\.\.\.)[ \t]*")
 # 先頭の塊（frontmatter）の認識規則。``domain/shepherd/minutes.py`` の ``frontmatter_end`` と同じ規則
@@ -88,8 +94,11 @@ def _frontmatter(text: str) -> tuple[str, int] | None:
     return None
 
 
-def read_tag(data: bytes | None, types: ObjectTypes, type_name: str) -> TagFile:
+def read_tag(data: bytes | None, types: ObjectTypes, type_name: str, *, limited: bool = False) -> TagFile:
     """タグのファイル（無ければ ``None``）を読む。
+
+    ``limited`` は ``TAG.md`` として読むか。真なら ``MAX_TAG_BYTES`` より大きい入力を解析せず ``rejected``
+    （``too_large``）にする。
 
     先頭の塊の YAML の読み方は型の定義と同じ（``BaseLoader``、アンカー・重複キーを拒む）。値は ``check_object`` で
     型の定義に当て、ID が無いか空なことだけは合わない理由にしない（埋める対象として ``empty`` に入れる）。
@@ -99,6 +108,8 @@ def read_tag(data: bytes | None, types: ObjectTypes, type_name: str) -> TagFile:
         return TagFile("rejected", problems=(Rejection("unknown_type"),))
     if data is None:
         return TagFile("missing", empty=object_type.keys)
+    if limited and len(data) > MAX_TAG_BYTES:
+        return TagFile("rejected", problems=(Rejection(TOO_LARGE),))
     bom = data.startswith(BOM)
     offset = len(BOM) if bom else 0
     try:

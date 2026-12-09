@@ -35,7 +35,14 @@ folders:
 営業の作業は WS1_営業、効率化の作業は WS2_効率化 へ。
 """
 _SECRET = "本文の印_SECRET"
-_TAG = "---\nsummary: {summary}\n---\n"
+
+
+def _tag(topic: str, report_to: str | None = None) -> str:
+    """型の定義に合う作業のタグ（ID と話題。あれば報告対象）。"""
+    line = f'report_to: "{report_to}"\n' if report_to else ""
+    return f'---\nid: "{new_id("work")}"\n{line}topics: ["{topic}"]\n---\n'
+
+
 _JUDGE = ("--limit", "0", "--judge-limit", "20")
 
 
@@ -97,14 +104,14 @@ def project(tmp_path: Path, monkeypatch) -> Path:
         tmp_path / _WORK,
         {
             # 直下の作業（TAG.md あり）
-            "20251110_0900_売上分析/TAG.md": _TAG.format(summary="営業の売上を分析した"),
+            "20251110_0900_売上分析/TAG.md": _tag("営業の売上分析", report_to="営業本部長"),
             "20251110_0900_売上分析/v1/outputs/sales.pptx": "pptx",
             "20251110_0900_売上分析/v1/notes.md": f"{_SECRET} 効率化",
             # 直下の作業（TAG.md なし。成果物の名前で判断する）
             "20251111_1000_工数調査/v1/outputs/効率化_工数.xlsx": "xlsx",
             "20251111_1000_工数調査/v1/memo.md": _SECRET,
             # 月のフォルダの中の作業
-            "202510/20251005_0900_計画/TAG.md": _TAG.format(summary="営業計画の作成"),
+            "202510/20251005_0900_計画/TAG.md": _tag("営業計画"),
             "202510/20251005_0900_計画/v1/outputs/plan.md": _SECRET,
             # どれにも当てはまらない作業
             "20251112_0900_雑務/v1/outputs/memo.md": _SECRET,
@@ -113,7 +120,7 @@ def project(tmp_path: Path, monkeypatch) -> Path:
             # 一覧のフォルダに既に入っている作業
             "WS1_営業/20250901_0900_既存/v1/outputs/old.md": "old",
             # TAG.md だけを持つ利用者のフォルダ（振り分けの単位にしない）
-            "参考資料/TAG.md": _TAG.format(summary="営業の参考資料"),
+            "参考資料/TAG.md": _tag("営業の参考資料"),
             "参考資料/x.md": "x",
             # ルーチンの定義
             "Routine/weekly/SKILL.md": "---\nname: weekly\n---\n",
@@ -232,7 +239,7 @@ def test_ac4_user_folder_stays_and_is_one_work(project, monkeypatch):
     _layout(project)
     code, payload = _patrol(project, _Fake(), monkeypatch, *_JUDGE)
     assert code == 0
-    # TAG.md だけを持つフォルダは振り分けの単位にしない（概要に「営業」があっても動かさない）
+    # TAG.md だけを持つフォルダは振り分けの単位にしない（話題に「営業」があっても動かさない）
     assert _kept(payload)["参考資料"] == "user_folder"
     assert (project / _WORK / "参考資料/x.md").is_file()
     layout = layouts.read(project, "work").maintenance
@@ -271,16 +278,23 @@ def test_ac5_undecided_stays_and_is_not_asked_again(project, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_ac6_material_is_name_summary_and_output_names_only(project, monkeypatch):
+def test_ac6_material_is_name_topics_report_to_and_output_names_only(project, monkeypatch):
+    """Issue #106 AC-3: 資料はタグの話題と報告対象を持つ。古い形のタグ（``summary``）からは何も読まない。"""
+    old = "---\nsummary: 価格改定の概要\n---\n"
+    _write(project / _WORK, {"20251113_0900_旧形式/TAG.md": old, "20251113_0900_旧形式/v1/outputs/old.md": _SECRET})
     _layout(project)
     fake = _Fake()
     _patrol(project, fake, monkeypatch, *_JUDGE)
     assert fake.prompts and all(_SECRET not in prompt for prompt in fake.prompts)
     effort = next(prompt for prompt in fake.prompts if "工数調査" in prompt)
     assert "作業の名前: 20251111_1000_工数調査" in effort and "効率化_工数.xlsx" in effort
-    assert "概要:" not in effort  # TAG.md が無い
+    assert "話題:" not in effort and "報告対象:" not in effort  # TAG.md が無い
     sales = next(prompt for prompt in fake.prompts if "売上分析" in prompt)
-    assert "概要: 営業の売上を分析した" in sales and "sales.pptx" in sales and "# 作業" in sales
+    assert "話題: 営業の売上分析" in sales and "報告対象: 営業本部長" in sales
+    assert "sales.pptx" in sales and "# 作業" in sales
+    legacy = next(prompt for prompt in fake.prompts if "旧形式" in prompt)
+    assert "old.md" in legacy and "価格改定" not in legacy and "概要" not in legacy.split("<<<作業", 1)[-1]
+    assert (project / _WORK / "20251113_0900_旧形式/TAG.md").read_text(encoding="utf-8") == old
 
 
 # ---------------------------------------------------------------------------

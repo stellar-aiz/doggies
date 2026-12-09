@@ -38,9 +38,9 @@ count limit; dogs must not read it whole but grep for the lines they need (#11).
 The title, intro and usecase search scope of each index are one table in
 index_page.py (PAGES); the place of each index comes only from the shared
 index_path. Doberman never writes routine tags (work routine-id does); it only
-collects them. work_tag.py is the format of 3_Work/<work folder>/TAG.md before
-Issue #90 (summary, continues), kept for commands/work/ until Issue #91; with
-project_fields.py it is not used by the tags Doberman writes. data_tag.py keeps
+collects them. work_tag.py only counts what a work folder's file list decides
+(created time, versions, latest outputs; never written to TAG.md) and keeps the
+routine name rule; the tag itself is read with tag.py (Issue #106). data_tag.py keeps
 the parts of the former data tag that bury still uses (the per-file questions for
 naming a loose file and the mail headers).
 definition.py validates the untrusted definition documents that remain

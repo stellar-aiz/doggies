@@ -15,8 +15,8 @@ from pathlib import Path
 
 from doggies.commands.doberman import records
 from doggies.commands.session_lock import pinned_directory
-from doggies.domain.doberman import work_tag
-from doggies.paths import WORK_DIR, is_link_stat, is_reparse_point, warn_link_check_failed
+from doggies.commands.work.tag import TAG_NAME
+from doggies.paths import WORK_DIR, WORK_VERSION, is_link_stat, is_reparse_point, warn_link_check_failed
 from doggies.services.runlog import current_runlog
 
 type Entry = tuple[str, os.stat_result]
@@ -64,7 +64,7 @@ def children(
 
 def versions(root: Path, skipped: Skipped | None, *, discard_empty_latest: bool = False) -> list[str]:
     versions = sorted(
-        (p for p, info in children(root, "", skipped, names=work_tag._VERSION.fullmatch) if stat.S_ISDIR(info.st_mode)),
+        (p for p, info in children(root, "", skipped, names=WORK_VERSION.fullmatch) if stat.S_ISDIR(info.st_mode)),
         key=lambda v: (int(v[1:]), v),
     )
     if discard_empty_latest:
@@ -114,9 +114,9 @@ def is_work_folder(folder: Path) -> bool:
     for child in folder.iterdir():
         if is_reparse_point(child):
             continue
-        if child.name == work_tag.TAG_NAME and child.is_file():
+        if child.name == TAG_NAME and child.is_file():
             return True
-        if work_tag._VERSION.fullmatch(child.name) and child.is_dir():
+        if WORK_VERSION.fullmatch(child.name) and child.is_dir():
             return True
     return False
 
@@ -124,4 +124,4 @@ def is_work_folder(folder: Path) -> bool:
 def read_tag(project: Path, place: str) -> bytes | None:
     """``TAG.md`` をリンクを辿らずに読む。無ければ ``None``。"""
     with pinned_directory(project, WORK_DIR / place) as (directory, dir_fd):
-        return records.read_optional(directory, dir_fd, work_tag.TAG_NAME)
+        return records.read_optional(directory, dir_fd, TAG_NAME)

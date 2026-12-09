@@ -61,9 +61,6 @@ ASKED_NEW: dict[str, tuple[str, ...]] = {
 ASKED_WHEN_EMPTY: tuple[str, ...] = ("topics",)
 #: 先頭の塊の無い ``TAG.md`` の理由（議事録は先頭の塊が無くてもタグの無い物で、本文の前に足す）。
 NO_TAG = "no_tag"
-#: これより大きい ``TAG.md`` は読まない（``work start`` の上限と同じ 256 KiB）。
-MAX_TAG_BYTES = 256 * 1024
-TOO_LARGE = "too_large"
 
 _DATED = re.compile(r"(\d{8})(?:_(\d{4}))?(?![0-9])")
 _H1 = re.compile(r"^ {0,3}#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$", re.MULTILINE)
@@ -98,13 +95,10 @@ def read(data: bytes | None, types: ObjectTypes, type_name: str, *, bare_is_abse
 
     ``bare_is_absent`` は先頭の塊の無いファイルをタグの無い物とみなすか（議事録は真。本文の前にタグを足す）。
     ``TAG.md`` は偽で、先頭の塊の無い ``TAG.md`` は形の合わないタグ（``no_tag``）。``work start`` がタグではない物と
-    して触らないのと同じく、中身を消さないため書かない（報告だけする）。``MAX_TAG_BYTES`` より大きい ``TAG.md`` も
-    読まずに形の合わないタグ（``too_large``。共有の ``read_tag`` は大きさを見ない）。議事録は本文ごとのファイルなので
-    大きさで分けない。
+    して触らないのと同じく、中身を消さないため書かない（報告だけする）。大きすぎる ``TAG.md`` も読まずに形の合わない
+    タグ（``too_large``。上限は共有の ``read_tag`` の ``limited``）。議事録は本文ごとのファイルなので大きさで分けない。
     """
-    if not bare_is_absent and data is not None and len(data) > MAX_TAG_BYTES:
-        return Tag("mismatched", TagFile("rejected", problems=(Rejection(TOO_LARGE),)), (Rejection(TOO_LARGE),))
-    file = read_tag(data, types, type_name)
+    file = read_tag(data, types, type_name, limited=not bare_is_absent)
     object_type = types.get(type_name)
     new = tuple(key for key in ASKED_NEW.get(type_name, ()) if object_type and object_type.property(key))
     if file.state == "missing" or (file.state == "no_head" and bare_is_absent):

@@ -5,6 +5,7 @@ import yaml
 
 from doggies.domain.common.object_types import ObjectType, Rejection, bundled_object_types
 from doggies.domain.common.tags import (
+    MAX_TAG_BYTES,
     read_tag,
     replace_id,
     tag_line,
@@ -210,3 +211,14 @@ def _sample(type_name: str) -> dict:
         "routine": new_id("routine"),
     }
     return {key: value for key, value in values.items() if key in _type(type_name).keys}
+
+
+def test_a_tag_md_over_the_limit_is_not_parsed_and_minutes_are_not_limited():
+    """Issue #106 AC-5: ``TAG.md`` として読む（``limited``）ときだけ、上限を超えた入力を解析せず ``too_large``。"""
+    head = f'---\nid: "{WORK_ID}"\n---\n'.encode()
+    at_limit = head + b"a" * (MAX_TAG_BYTES - len(head))
+    over = at_limit + b"a"
+    assert read_tag(at_limit, T, "work", limited=True).state == "ok"
+    tag = read_tag(over, T, "work", limited=True)
+    assert (tag.state, tag.problems, tag.values) == ("rejected", (Rejection("too_large"),), {})
+    assert read_tag(over, T, "work").state == "ok"  # 議事録の読み方（既定）は大きさで分けない
