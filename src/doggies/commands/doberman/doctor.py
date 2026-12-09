@@ -45,7 +45,10 @@ Issue #90 より前の形の ``data_folder_*`` と分ける）、ルーチンが
 使ったルーチン）を出す。データの管理用の値は ``data_folders_state_written``・``_removed``・``_failed``。案件の整備定義
 （#3207）は Issue #90 から読まないので、``definition_*`` は古い実行にだけ残る。
 ``sniff`` が数える対象ごとの未整備の件数（#3208）は、``{対象}_sniffed`` の件数と目次の状態、数えられなかった
-``{対象}_sniff_failed`` の理由の名前を出す。しまう予定は ``patrol --dry-run`` と同じ ``*_bury_planned`` で出る。
+``{対象}_sniff_failed`` の理由の名前を出す。整備では直らない物（Issue #94）は総数 ``mismatched``・
+``duplicates_total``・``broken_links_total`` だけを写し、場所は ``{頭}_tag_mismatched``・``{頭}_tag_id_duplicate``・
+``{対象}_index_link_broken`` に出る（作業を調べるとルーチンも読む。目次は ``target_index_listed`` の ``routine``）。
+しまう予定は ``patrol --dry-run`` と同じ ``*_bury_planned`` で出る。
 対象別・探し方別の目次は *_index_listed にページと除外名、*_index_list_failed に失敗理由が残る（#3608）。
 Outlook メールの抜粋は本文の出どころ ``body`` と失敗の内訳 ``error`` を出す。
 画像を渡せなかった理由は ``image_unsupported``・``image_rejected``。詳細は ``doctor_data``。
@@ -476,7 +479,8 @@ _VOCABULARY["work_bury_completed"] = (
 )
 _VOCABULARY["work_bury_carried"] = (("host_run_id", "outcome", "handoff"), (), (), False)
 # sniff が数える対象ごとの未整備の件数（#3208、#3399）。数えられなかった対象は理由の名前だけを写す。
-# 旧名 sniff_status・sniff_status_failed は、target が対象の名前でない改名前の行を読むためだけに残す。
+# 旧名 sniff_status・sniff_status_failed と、Issue #94 より前の sniff だけが出した件数は、古い行を読むためだけに残す。
+_LEGACY_SNIFF_COUNTS = ("unsupported", "broken", "empty", "invalid", "unexamined", "gone", "fields_missing")
 _SNIFF_COUNTED: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool] = (
     ("target", "index", "pages_error"),
     (
@@ -485,14 +489,10 @@ _SNIFF_COUNTED: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool] =
         "complete",
         "mismatched",
         "unreadable",
-        "unsupported",
         "movable",
-        "broken",
-        "empty",
-        "invalid",
-        "unexamined",
-        "gone",
-        "fields_missing",
+        *_LEGACY_SNIFF_COUNTS,
+        "duplicates_total",
+        "broken_links_total",
         "elapsed_ms",
     ),
     ("pages_refused",),

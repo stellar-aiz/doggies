@@ -155,7 +155,8 @@ def test_sniff_counts_minutes_to_tidy_without_llm(tmp_path, monkeypatch, today_2
         "20261003_1000_c.md",
     ]
     assert minutes == {
-        "incomplete": 3, "absent": 3, "complete": 1, "mismatched": 0, "unreadable": 0, "unsupported": 0,
+        "incomplete": 3, "absent": 3, "complete": 1, "mismatched": 0, "unreadable": 0,
+        "mismatched_items": [], "duplicates": [], "duplicates_total": 0, "broken_links": [], "broken_links_total": 0,
         "index": "stale", "movable": 3,
     }  # fmt: skip
     assert sorted(p.name for p in (tmp_path / _MINUTES).iterdir()) == [
@@ -182,7 +183,8 @@ def test_sniff_reports_current_index_and_missing_minutes_folder(tmp_path, today_
     minutes = _sniff(tmp_path)["sniff"]["minutes"]
     del minutes["bury"]
     assert minutes == {
-        "incomplete": 0, "absent": 0, "complete": 1, "mismatched": 0, "unreadable": 0, "unsupported": 0,
+        "incomplete": 0, "absent": 0, "complete": 1, "mismatched": 0, "unreadable": 0,
+        "mismatched_items": [], "duplicates": [], "duplicates_total": 0, "broken_links": [], "broken_links_total": 0,
         "index": "current", "movable": 0,
     }  # fmt: skip
     # #3407: 改名前の印の目次は機械が作ったもの（作り直せば印が変わるので stale）。人が書いた目次とは扱わない
