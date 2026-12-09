@@ -72,7 +72,6 @@ from doggies.commands.doberman import (
     patrol_sources,
     tagging,
     tags,
-    usecase_index,
     work_bury,
     work_tags,
 )
@@ -296,22 +295,12 @@ def patrol_target(
     bury_run: str | None = None,
     steps: frozenset[str] = _BOTH,
 ) -> dict:
-    """1 対象の段を今のプロセスで行い、``--json`` と同じ形の結果を返す（``patrol --all`` も使う、#3489）。
-
-    その対象の目次を作り直したら、ユースケースの目次も作り直す（``index.usecases``。どの対象の後にも、#3572）。
-    """
+    """1 対象の段を今のプロセスで行い、``--json`` と同じ形の結果を返す（``patrol --all`` も使う、#3489）。"""
     patrol_sources.observe(project, target)  # 定義の拒否で目次の走査に入らない場合の印
-    result = _patrol_one(
+    return _patrol_one(
         project, log, target, limit=limit, judge_limit=judge_limit, backend_name=backend_name, dry_run=dry_run,
         bury_run=bury_run, steps=steps,
     )  # fmt: skip
-    if result["index"]["outcome"] in _REINDEXED:
-        result["index"]["usecases"] = usecase_index.regenerate(project, log)
-    return result
-
-
-#: 対象の目次を作り直そうとした outcome（ユースケースの目次も作り直す）。拒否・--dry-run・フォルダが無いときは除く。
-_REINDEXED = frozenset(("written", "unchanged", "refused_unmarked", "write_failed"))
 
 
 def _patrol_one(
@@ -438,7 +427,6 @@ def run_patrol(
     console = Console(highlight=False, markup=False, soft_wrap=True)
     errors = Console(stderr=True, highlight=False, markup=False, soft_wrap=True)
     _print_target(target, result, console, errors)
-    usecase_index.print_result((result.get("index") or {}).get("usecases"), console, errors)
     return int(failed)
 
 

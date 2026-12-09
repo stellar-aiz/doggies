@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -190,7 +189,6 @@ def _accumulate(envelopes: list[dict]) -> dict:
         "unreviewed": listed["unreviewed"],
         "key_context": listed["key_context"],
         "sniff": counted,
-        "track": listed["track"],
         "indexes": listed["indexes"],
     }
 
@@ -317,31 +315,33 @@ def test_3608_sniff_does_not_return_links_and_says_so(project, tmp_path_factory)
     assert doctor._vocabulary_entry("target_index_list_failed", failed)["reason"] in ("OSError", "NotADirectoryError")
 
 
-def test_3608_sniff_returns_each_usecase_index(project):
-    """#3608 AC-5: 探し方ごとの目次を名前順に返す。無ければ空。以前の続きのページは返さない（#11）。"""
-    assert _sniff(project)["indexes"] == []
-    _write_pages(project, _INDEX, "sales_INDEX_2.md", "sales_INDEX.md", "cost_INDEX.md", "memo.md")
+#: Issue #113 で消した探し方の機能が案件に残したファイル。
+_REMOVED_USECASE_FILES = {
+    ".doggies/doberman/definitions/usecases/sales.md": "---\ndescription: 売上\nfind: []\n---\n",
+    ".doggies/index/sales_INDEX.md": "# 売上\n",
+    ".doggies/doberman/track.json": '{"format": 1, "candidates": [], "reviews": []}\n',
+}
+
+
+def test_113_sniff_neither_lists_nor_touches_the_removed_usecase_files(project):
+    """Issue #113 AC-4: 残った探し方の定義・目次・候補を読まず、書き換えず、出力に ``track`` も名前つきの目次も無い。"""
+    for rel, text in _REMOVED_USECASE_FILES.items():
+        (project / rel).parent.mkdir(parents=True, exist_ok=True)
+        (project / rel).write_bytes(text.encode("utf-8"))
     _write_pages(project, _INDEX / "minutes", "ALL_INDEX.md")
-    for run in _sniff_runs(project):
-        shutil.rmtree(run)
     payload = _sniff(project)
-    assert payload["indexes"] == [
-        {"target": "minutes", "pages": [".doggies/index/minutes/ALL_INDEX.md"]},
-        {"name": "cost", "pages": [".doggies/index/cost_INDEX.md"]},
-        {"name": "sales", "pages": [".doggies/index/sales_INDEX.md"]},
-    ]
-    from doggies.commands.doberman import doctor
-
-    entry = doctor._vocabulary_entry("usecase_index_listed", _events(project)["usecase_index_listed"])
     progress = _sniff_progress(project)
-    assert progress[0]["payload"]["indexes"] == payload["indexes"] == progress[-1]["payload"]["indexes"]
-    assert entry["usecases"] == ["cost", "sales"]
-    assert entry["pages"] == [page for item in payload["indexes"] if "name" in item for page in item["pages"]]
+    assert payload["indexes"] == [{"target": "minutes", "pages": [".doggies/index/minutes/ALL_INDEX.md"]}]
+    for envelope in (payload, *(line["payload"] for line in progress)):
+        assert "track" not in envelope
+    assert progress[0]["payload"]["indexes"] == payload["indexes"]
+    for rel, text in _REMOVED_USECASE_FILES.items():
+        assert (project / rel).read_bytes() == text.encode("utf-8")
 
 
-def test_3608_sniff_reports_an_unreadable_usecase_folder(project, monkeypatch):
-    """#3608: 探し方ごとの目次のフォルダを読めなければ一覧から外し、ログに理由を残す。"""
-    from doggies.commands.doberman import doctor, records
+def test_3608_sniff_reports_an_unreadable_index_folder(project, monkeypatch):
+    """#3608: 目次のフォルダを読めなければ一覧から外し、ログに理由を残す。"""
+    from doggies.commands.doberman import records
 
     def broken(*_args):
         raise PermissionError("denied")
@@ -353,8 +353,6 @@ def test_3608_sniff_reports_an_unreadable_usecase_folder(project, monkeypatch):
         _events(project, target)["target_index_list_failed"]["reason"] == "PermissionError"
         for target in ("minutes", "work", "data")
     )
-    logged = _events(project)["usecase_index_list_failed"]
-    assert doctor._vocabulary_entry("usecase_index_list_failed", logged)["reason"] == "PermissionError"
 
 
 # ---------------------------------------------------------------------------

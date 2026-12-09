@@ -16,9 +16,6 @@ from datetime import datetime
 
 from doggies.paths import WORK_VERSION
 
-#: ルーチンの名前の決まり（半角英数字と ``_``・``-`` の 64 字まで）。プラグインのスキル名
-#: （``assets.SKILL_LEAF_RE``）と同じ形。domain は assets を import しないので、同じ正規表現を持つ。
-ROUTINE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 #: 振り分けの資料のために作業フォルダを走査するときの、ファイルの件数の上限。
 MAX_LISTED_FILES = 200
 

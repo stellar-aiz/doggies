@@ -6,8 +6,7 @@ RunLog（run_kind ``chat-interactive``）に残し、prompt 本文は記録し�
 
 犬を問わない。犬ごとに違うもの（子へ足す引数、案内の文言、RunLog の犬の名前）は ``ScreenDog`` で
 犬の側（``commands/{dog}``）から渡す。依頼の行は 2 匹とも ``{"type": "prompt", "text": …}`` で、``turn_key`` は
-会話の側が作る。``ScreenDog.opening`` があれば、子が入力を待たずに始める最初のターンを、送った依頼と
-同じに表示する（#3550）。フォルダの承認や入口の検査は、
+会話の側が作る。フォルダの承認や入口の検査は、
 犬の側が ``run_screen`` を呼ぶ前に済ませる。
 
 2 匹の wire の差はここで吸収する（#3424）:
@@ -68,8 +67,6 @@ class ScreenDog:
     title: str
     #: 子の ``{name} chat --json`` へ足す引数
     child_args: tuple[str, ...] = ()
-    #: 子が入力を待たずに自分で始める最初のターンの依頼文。画面は利用者の行として出し、返答待ちにする
-    opening: str | None = None
 
 
 def dispatch_wire(tui: ChatTUI, record: dict) -> None:
@@ -215,7 +212,6 @@ class InteractiveHost:
             self._log.event_sync(
                 "chat_spawned", stage=STAGE, argv=argv, pid=proc.pid, chat_key_present=bool(self.chat_key)
             )
-            self._show_opening()
             async with StderrTap(proc, name=f"{self._dog.name} chat") as tap:
                 reader = asyncio.create_task(self._read_wire(proc))
                 try:
@@ -266,13 +262,6 @@ class InteractiveHost:
                 if self.resume_command:
                     self._tui.add_notice(f"続きは {self.resume_command}")
             self._tui.finish()
-
-    def _show_opening(self) -> None:
-        """子が始める最初のターン（``ScreenDog.opening``）を、送った依頼と同じに見せる。stdin へは書かない。"""
-        if self._dog.opening:
-            self.turn_index += 1
-            self._tui.set_busy(True)
-            self._tui.add_user(self._dog.opening)
 
     async def _read_wire(self, proc: asyncio.subprocess.Process) -> None:
         assert proc.stdout is not None

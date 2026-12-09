@@ -153,43 +153,16 @@ describe("調べるだけの helper（doberman sniff、#3399）", () => {
     ])
   })
 
-  it("#3551: 探し方の候補の件数 track を途中経過の最初から完了まで写す。読めなければ error のまま渡す", async () => {
+  it("Issue #113: 古い CLI が track を返しても、途中経過にも結果にも項目を作らない", async () => {
     const unreviewed: never[] = []
-    const minutes = { incomplete: 0, complete: 0, unsupported: 0, index: "fresh", movable: 0 }
     emits(
       envelope("sniff_unreviewed", { unreviewed, targets: ["minutes"], track: { candidates: 2 } }),
-      envelope("sniff_counted", { target: "minutes", counts: minutes }),
-      envelope("sniff_completed", { unreviewed, sniff: { minutes }, track: { candidates: 2 } }),
+      envelope("sniff_completed", { unreviewed, sniff: {}, track: { candidates: 2 } }),
     )
     const onProgress = vi.fn()
-    await expect(runDobermanSniff({ repoRoot: "/repo", projectDir: "/project", onProgress }))
-      .resolves.toEqual({ unreviewed, sniff: { minutes }, track: { count: 2 } })
-    expect(onProgress.mock.calls.map(([status]) => status.track)).toEqual([{ count: 2 }, { count: 2 }])
-    emits(envelope("sniff_completed", { unreviewed, sniff: {}, track: { error: "JSONDecodeError" } }))
-    await expect(runDobermanSniff({ repoRoot: "/repo", projectDir: "/project" })).resolves.toEqual({ unreviewed, sniff: {}, track: { error: "JSONDecodeError" } })
-  })
-
-  it.each([
-    { wire: { candidates: 1, reviews: 2 }, expected: { count: 3 } },
-    { wire: { candidates: 9, reviews: 8, proposals: [] }, expected: { count: 0, proposals: [] } },
-    { wire: { candidates: 9, proposals: [{ id: "t1", kind: "unavailable", titles: [] }] },
-      expected: { count: 1, proposals: [{ id: "t1", kind: "unavailable", titles: [] }] } },
-  ])("一覧の行数を使い、件数のみの旧 CLI に対応する（#3649）", async ({ wire, expected }) => {
-    const onProgress = vi.fn()
-    const unreviewed: [] = []
-    emits(
-      envelope("sniff_unreviewed", { unreviewed, targets: ["minutes"], track: wire }),
-      envelope("sniff_completed", { unreviewed, sniff: {}, track: wire }),
-    )
-    await expect(runDobermanSniff({ repoRoot: "/repo", projectDir: "/project", onProgress }))
-      .resolves.toMatchObject({ track: expected })
-    expect(onProgress).toHaveBeenCalledWith(expect.objectContaining({ track: expected }))
-  })
-
-  it("#3551: 古い CLI で track が無ければ、結果にも項目を作らない", async () => {
-    emits(envelope("sniff_completed", { unreviewed: [], sniff: {} }))
-    const status = await runDobermanSniff({ repoRoot: "/repo", projectDir: "/project" })
+    const status = await runDobermanSniff({ repoRoot: "/repo", projectDir: "/project", onProgress })
     expect(Object.hasOwn(status, "track")).toBe(false)
+    expect(onProgress.mock.calls.every(([progress]) => !Object.hasOwn(progress, "track"))).toBe(true)
   })
 
   it("#3434: 途中経過の後に完了せず閉じたら失敗にする（途中経過は渡し済み）", async () => {

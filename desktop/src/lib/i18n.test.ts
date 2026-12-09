@@ -38,7 +38,6 @@ describe("offline UI translation boundary", () => {
       ["未反映の議事録 {{count}} 件から更新案を作る", {}, "Draft updates from 1 unreviewed set of minutes", "Draft updates from 2 unreviewed minutes"],
       ["選択した {{value0}} 件を移動", {}, "Move 1 selected item", "Move 2 selected items"],
       ["{{count}} 件の構成要素", {}, "1 component", "2 components"],
-      ["探し方の候補と見直し {{count}} 件", {}, "1 search pattern to suggest or review", "2 search patterns to suggest or review"],
       ["{{filtered}} / {{total}} 件", { filtered: 1 }, "1 / 1 item", "1 / 2 items"],
       ["さらに {{count}} 件を表示", {}, "Show another 1 item", "Show another 2 items"],
       ["license 本文 {{count}} 件を同梱", {}, "1 license text bundled", "2 license texts bundled"],
