@@ -117,6 +117,8 @@ SKILLS_DIR = CORE_DIR / "skills"
 SCHEMA_DIR = CORE_DIR / "schema"
 # 診断の手引き（持ち主別の節と共有の索引、#3725）。stage ではないので ``dogs/`` の外に置く。
 DOCTOR_DIR = CORE_DIR / "doctor"
+# 札（タグ）の型と項目の宣言（Issue #89）。読むのは ``domain/common/tags.py``。
+TAGS_DIR = CORE_DIR / "tags"
 
 
 def husky_pdf_fonts_dir() -> Path:
