@@ -63,7 +63,7 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
 }))
 
 const counts = (incomplete: number, index: "current" | "stale" = "stale", movable = 0) =>
-  ({ unreviewed: [], sniff: { minutes: { incomplete, absent: incomplete, complete: 1, mismatched: 0, unreadable: 0, index, movable } } }) satisfies DobermanMinutesStatus
+  ({ unreviewed: [], sniff: { minutes: { incomplete, absent: incomplete, complete: 1, tagged: 1, mismatched: 0, unreadable: 0, index, movable } } }) satisfies DobermanMinutesStatus
 
 /** 標準の整理ルールが置かれている対象の要約（#9。無ければ「整理ルール」の行が出る）。 */
 const standardRules = (target: string): DobermanSniffMaintenance =>
@@ -252,11 +252,11 @@ describe("整備の欄（#3208）", () => {
 })
 
 // 作業とデータの行（#3250）。件数の形と結果の形は対象ごとに違う（CLI の work_tags.py・data_tags.py が正本）。
-const tidyMinutes = { incomplete: 0, absent: 0, complete: 1, mismatched: 0, unreadable: 0, index: "current" as const, movable: 0 }
+const tidyMinutes = { incomplete: 0, absent: 0, complete: 1, tagged: 1, mismatched: 0, unreadable: 0, index: "current" as const, movable: 0 }
 const workCounts = (over: Partial<DobermanWorkSniffCounts> = {}): DobermanWorkSniffCounts =>
-  ({ incomplete: 3, absent: 3, complete: 2, mismatched: 0, unreadable: 0, index: "stale", ...over })
+  ({ incomplete: 3, absent: 3, complete: 2, tagged: 2, mismatched: 0, unreadable: 0, index: "stale", ...over })
 const dataCounts = (over: Partial<DobermanDataSniffCounts> = {}): DobermanDataSniffCounts =>
-  ({ incomplete: 2, absent: 2, complete: 1, mismatched: 0, unreadable: 0, index: "stale", ...over })
+  ({ incomplete: 2, absent: 2, complete: 1, tagged: 1, mismatched: 0, unreadable: 0, index: "stale", ...over })
 const workResult = (tag: Partial<DobermanWorkPatrolResult["tag"]> = {}, index: Partial<DobermanWorkPatrolResult["index"]> = {},
   bury: Partial<DobermanWorkPatrolResult["bury"]> = {}): DobermanWorkPatrolResult => ({
   target: "work",
@@ -515,7 +515,7 @@ describe("作業の移動（#3308）", () => {
 })
 
 describe("件数を確定した分から出す（#3434）", () => {
-  const tidyMinutes = { incomplete: 0, absent: 0, complete: 1, mismatched: 0, unreadable: 0, index: "current" as const, movable: 0 }
+  const tidyMinutes = { incomplete: 0, absent: 0, complete: 1, tagged: 1, mismatched: 0, unreadable: 0, index: "current" as const, movable: 0 }
   const unreviewed = [{ path: "1_Communication/Minutes/a.md", kind: "new" as const }]
   /** 未反映の議事録の件数（タブの数字と同じ値）を読む。 */
   function Unreviewed() {
@@ -708,7 +708,7 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
 
   it("AC-1: 議事録とデータでも、拒否されたら行を出して「整備する」を出さない", async () => {
     mock.status = { unreviewed: [], sniff: {
-      minutes: { ...tidyMinutes, complete: 0, index: "skipped", maintenance: rejected({ path: "1_Communication/Minutes/MAINTENANCE.md" }) },
+      minutes: { ...tidyMinutes, complete: 0, tagged: 0, index: "skipped", maintenance: rejected({ path: "1_Communication/Minutes/MAINTENANCE.md" }) },
       data: tidyData({ index: "skipped", movable: 0, maintenance: rejected({ path: ".doggies/maintenance/data/MAINTENANCE.md", reason: "duplicate_location", location: null }) }),
     } }
     mount()
@@ -1080,14 +1080,10 @@ describe("タグの付いた件数（Issue #115）", () => {
   const INDEX = [{ target: "work" as const, pages: [".doggies/index/work/ALL_INDEX.md"] }]
   const rules = { maintenance: standardRules("work") }
 
-  it.each([
-    // 付いている = complete + incomplete − absent（欠けたタグは付いている。形式の違うタグは数えない）
-    [{ complete: 12, incomplete: 0, absent: 0, mismatched: 0 }, 12],
-    [{ complete: 2, incomplete: 3, absent: 3, mismatched: 0 }, 2],
-    [{ complete: 2, incomplete: 3, absent: 1, mismatched: 4 }, 4],
-    [{ complete: 0, incomplete: 0, absent: 0, mismatched: 2 }, 0],
-  ])("AC-8: %o → タグの付いた作業 %i 件を、欄の最初に出す", async (counts, tagged) => {
-    mock.status = { unreviewed: [], sniff: { work: workCounts({ index: "current", ...rules, ...counts }) }, indexes: INDEX }
+  // 数え方（揃ったタグと欠けたタグを足し、形式の違うタグは数えない）は CLI の tags.Found.counts が正本で、
+  // tests/commands/test_doberman_tags.py が確かめる。画面は CLI の tagged をそのまま出す（0 件も出す）。
+  it.each([12, 4, 0])("AC-8: CLI の tagged %i を「タグの付いた作業」の件数として、欄の最初に出す", async (tagged) => {
+    mock.status = { unreviewed: [], sniff: { work: workCounts({ index: "current", ...rules, tagged, mismatched: 2 }) }, indexes: INDEX }
     mount()
     const row = await screen.findByRole("listitem", { name: "作業" })
     const status = within(row).getByText(`タグの付いた作業 ${tagged} 件`)
@@ -1097,8 +1093,8 @@ describe("タグの付いた件数（Issue #115）", () => {
 
   it("AC-1: 問題が無ければ、状態だけを出して問題の見出しは出さない。議事録・データも同じ形", async () => {
     mock.status = { unreviewed: [], sniff: {
-      minutes: { ...tidyMinutes, complete: 7 }, work: workCounts({ complete: 1, incomplete: 0, absent: 0, index: "current", ...rules }),
-      data: dataCounts({ complete: 3, incomplete: 1, absent: 0 }),
+      minutes: { ...tidyMinutes, complete: 7, tagged: 7 }, work: workCounts({ complete: 1, tagged: 1, incomplete: 0, absent: 0, index: "current", ...rules }),
+      data: dataCounts({ complete: 3, tagged: 4, incomplete: 1, absent: 0 }),
     }, indexes: [...INDEX, { target: "minutes", pages: [".doggies/index/minutes/ALL_INDEX.md"] }] }
     mount()
     expect(within(await screen.findByRole("listitem", { name: "議事録" })).getByText("タグの付いた議事録 7 件")).toBeTruthy()
@@ -1110,7 +1106,7 @@ describe("タグの付いた件数（Issue #115）", () => {
   })
 
   it("数えていない対象（整理ルールが拒否された）には、0 件と出さない", async () => {
-    mock.status = { unreviewed: [], sniff: { work: workCounts({ complete: 0, incomplete: 0, absent: 0, index: "skipped",
+    mock.status = { unreviewed: [], sniff: { work: workCounts({ complete: 0, tagged: 0, incomplete: 0, absent: 0, index: "skipped",
       maintenance: { ...standardRules("work"), outcome: "rejected", reason: "invalid_yaml" } }) } }
     mount()
     const row = await screen.findByRole("listitem", { name: "作業" })

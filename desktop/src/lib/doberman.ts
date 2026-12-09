@@ -19,8 +19,9 @@ export type DobermanBrokenLink = { path: string; field: string; target: string }
 
 /**
  * `sniff --json` の対象ごとの件数（`commands/doberman/sniff.py` が正本。数え方は patrol と同じ関数、Issue #90・#94）。
- * incomplete はタグを書く物（タグの無い物と欠けたタグ）、absent はそのうちタグの無い物。mismatched は形の合わない
- * タグ、unreadable はタグを読めない物。どちらも整備では直らない。
+ * incomplete はタグを書く物（タグの無い物と欠けたタグ）、absent はそのうちタグの無い物。tagged は型の定義に合うタグの
+ * 付いた物（揃ったタグと欠けたタグ。目次の行ではなくタグを数えるので、目次が古くても今の数、Issue #115）。mismatched は
+ * 形の合わないタグ、unreadable はタグを読めない物。どちらも整備では直らない。
  * 一覧（mismatched_items・duplicates・broken_links）は先頭 20 件までで、総数は mismatched・duplicates_total・
  * broken_links_total。数えていない（対象フォルダが無い・整理ルールが拒否された）ときは一覧の欄ごと無い。
  * movable は移す予定の件数（`patrol --dry-run` と同じ判定）。行き先は bury.layout で決まる。
@@ -31,6 +32,7 @@ type DobermanTagSniffCounts<Target extends string> = {
   incomplete: number
   absent: number
   complete: number
+  tagged: number
   mismatched: number
   unreadable: number
   index: 'current' | 'stale' | 'unmarked' | `${Target}_dir_missing` | 'skipped'
@@ -50,14 +52,6 @@ type DobermanTagSniffCounts<Target extends string> = {
  */
 export function isCounted(counts: Pick<DobermanTagSniffCounts<string>, 'index'>): boolean {
   return counts.index !== 'skipped' && !counts.index.endsWith('_dir_missing')
-}
-
-/**
- * タグの付いた物（型の定義に合うタグを持つ物）の件数（Issue #115）。目次の行ではなくタグを数える（目次が古くても
- * 今の数になる）。incomplete はタグの無い物（absent）を含むので引く。数えていない対象は null（0 件と読み違えない）。
- */
-export function taggedCount(counts: Pick<DobermanTagSniffCounts<string>, 'complete' | 'incomplete' | 'absent' | 'index'>): number | null {
-  return isCounted(counts) ? counts.complete + counts.incomplete - counts.absent : null
 }
 
 export type DobermanMinutesSniffCounts = DobermanTagSniffCounts<'minutes'>

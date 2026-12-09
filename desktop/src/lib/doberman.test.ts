@@ -260,7 +260,7 @@ describe("整備の helper（#3208）", () => {
 // 型の欄の一覧は Record<keyof …, true> で書くので、型に欄を足し引きすると、この表も直さないとコンパイルが通らない。
 
 const SNIFF_COUNT_KEYS: Record<keyof DobermanWorkSniffCounts, true> = {
-  incomplete: true, absent: true, complete: true, mismatched: true, unreadable: true, index: true,
+  incomplete: true, absent: true, complete: true, tagged: true, mismatched: true, unreadable: true, index: true,
   mismatched_items: true, duplicates: true, duplicates_total: true, broken_links: true, broken_links_total: true,
   movable: true, maintenance: true, bury: true,
 }

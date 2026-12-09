@@ -573,3 +573,25 @@ def test_115_the_reason_shown_for_a_mismatched_tag_does_not_guess_its_history(tm
     # 整備は先月までの作業を月のフォルダへ移すので、タグは名前で探す。
     [tag] = (tmp_path / _WORK).rglob("20261102_1000_検討/TAG.md")
     assert tag.read_bytes() == old.encode("utf-8")
+
+
+def test_115_sniff_counts_the_tagged_things_as_complete_and_incomplete_tags(tmp_path: Path) -> None:
+    """Issue #115 AC-8: ``tagged`` は型の定義に合うタグの付いた物（揃ったタグと欠けたタグ）。タグの無い物と形の違う
+    タグは数えない。画面はこの値をそのまま出す。数えていない対象も 0 件を持つ（画面は index で見分ける）。"""
+    _work(tmp_path, "20261201_1000_揃った", f'---\nid: "{new_id("work")}"\ntopics: ["価格"]\n---\n')
+    _work(tmp_path, "20261202_1000_欠けた", f'---\nid: "{new_id("work")}"\ntopics: []\n---\n')
+    _work(tmp_path, "20261203_1000_無い")
+    _work(tmp_path, "20261204_1000_違う", "---\nsummary: 前の要約\n---\n")
+    result = CliRunner().invoke(cli, ["doberman", "sniff", str(tmp_path), "--json"])
+    sniff = json.loads(result.output.splitlines()[-1])["payload"]["sniff"]
+    work = sniff["work"]
+    assert {key: work[key] for key in ("complete", "incomplete", "absent", "mismatched", "tagged")} == {
+        "complete": 1,
+        "incomplete": 2,
+        "absent": 1,
+        "mismatched": 1,
+        "tagged": 2,
+    }
+    assert sniff["minutes"]["index"] == "minutes_dir_missing" and sniff["minutes"]["tagged"] == 0
+    [scanned] = _events(tmp_path, "work_sniffed")
+    assert scanned["payload"]["tagged"] == 2

@@ -117,7 +117,7 @@ def _counted(
     return counts | problems | {"index": tags.index_state(project, kind, found)}
 
 
-_ZERO = dict.fromkeys(("incomplete", "absent", "complete", "mismatched", "unreadable", "movable"), 0)
+_ZERO = dict.fromkeys(("incomplete", "absent", "complete", "tagged", "mismatched", "unreadable", "movable"), 0)
 
 
 def _layout(project: Path, target: str, log: RunLog) -> tuple[layouts.Loaded, dict]:

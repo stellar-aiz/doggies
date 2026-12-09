@@ -3,7 +3,7 @@ import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useDobermanChat, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
 import {
-  DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, isCounted, taggedCount, type DobermanPatrolLimit,
+  DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, isCounted, type DobermanPatrolLimit,
   type DobermanDataSniffCounts, type DobermanDataPatrolResult, type DobermanMinutesSniffCounts, type DobermanMinutesPatrolResult,
   type DobermanMinutesStatus, type DobermanSniffBuryPlan, type DobermanSniffMaintenance, type DobermanBrokenLink,
   type DobermanDuplicateId, type DobermanMismatchedTag,
@@ -447,7 +447,7 @@ function TagProblems({ counts, retag }: { counts: TagProblemCounts; retag: strin
 
 /**
  * 1 行の描き方。件数（counts）と押す前の案内（plan）を、数えた件数と選んだ件数（limit）から対象ごとに決める。
- * counts は、状態（タグの付いた件数 `taggedCount`。数えた対象なら 0 件でも出す）→ これからやること（移す・タグを付ける）→ 整備では直らない物の
+ * counts は、状態（タグの付いた件数 `tagged`。数えた対象なら 0 件でも出す）→ これからやること（移す・タグを付ける）→ 整備では直らない物の
  * 順に並べる（Issue #115）。
  * tagging は LLM でタグを補う段があるか（あるときだけ件数を選べる、#3433）。attention は整備では直らない物が
  * あるか（行は出すが「整備する」は出さない、Issue #94）。
@@ -488,7 +488,7 @@ function burial(counts: { movable?: number; bury?: DobermanSniffBuryPlan }) {
 
 function minutesView(counts: DobermanMinutesSniffCounts, limit: DobermanPatrolLimit): CountsView {
   const { sorting, movable, waiting } = burial(counts)
-  const tagged = taggedCount(counts)
+  const tagged = isCounted(counts) ? counts.tagged : null
   return {
     needsWork: counts.incomplete > 0 || counts.index === "stale" || movable > 0 || waiting > 0,
     tagging: counts.incomplete > 0,
@@ -517,7 +517,7 @@ function minutesView(counts: DobermanMinutesSniffCounts, limit: DobermanPatrolLi
 // 目次の状態では分からない）。
 function workView(counts: DobermanWorkSniffCounts, limit: DobermanPatrolLimit): CountsView {
   const { sorting, movable, waiting } = burial(counts)
-  const tagged = taggedCount(counts)
+  const tagged = isCounted(counts) ? counts.tagged : null
   return {
     needsWork: counts.incomplete > 0 || counts.index === "stale" || movable > 0 || waiting > 0,
     tagging: counts.incomplete > 0,
@@ -547,7 +547,7 @@ function dataView(counts: DobermanDataSniffCounts, limit: DobermanPatrolLimit): 
   const llm = counts.incomplete > 0
   const { sorting, waiting } = burial(counts)
   const movable = sorting ? counts.movable ?? 0 : 0
-  const tagged = taggedCount(counts)
+  const tagged = isCounted(counts) ? counts.tagged : null
   return {
     needsWork: llm || counts.index === "stale" || movable > 0 || waiting > 0,
     tagging: llm,
