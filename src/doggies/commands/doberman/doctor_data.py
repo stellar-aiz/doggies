@@ -269,6 +269,11 @@ VOCABULARY["data_index_written"] = (
 # 古い実行では、議事録・作業の整備定義が拒まれていると、その対象（target）を条件に持つ目次は変えなかった（outcome
 # skipped・reason target_unavailable・detail definition_rejected。失敗には数えない）。Issue #90 から整備定義は読まない。
 # 定義の消えた目次は usecase_index_removed（reason は definition_gone）。
+# Issue #93 から定義は型（type）と物（things）で書き、目次は 3 つの ALL_INDEX.md の行の話題の完全一致で集める。
+# 拒否の理由に legacy_find（古い find の形）・duplicate_thing（物の名前の重なり）・duplicate_term（1 つの物の中の
+# 言葉の重なり）がある。usecase_index_written の thing_hits は物ごとの件数（物の順）、empty_things は 1 件も
+# 集まらなかった物の位置（0 始まり）、hits は 2 つの欄に載った行を 1 件と数えた数。outcome source_unreadable は
+# ALL_INDEX.md を読めずに目次を書かなかった（reason は型の名前。会話の保存だけ）。
 VOCABULARY["usecase_definition_rejected"] = (
     ("usecase", "reason", "keyword", "location", "sha256"),
     ("bytes",),
@@ -276,7 +281,7 @@ VOCABULARY["usecase_definition_rejected"] = (
     True,
 )
 VOCABULARY["usecase_index_written"] = (
-    ("usecase", "outcome", "reason", "target", "detail"),
+    ("usecase", "outcome", "reason", "target", "detail", "thing_hits", "empty_things"),
     ("hits", "pages", "bytes", "errno", "winerror"),
     (),
     False,
@@ -306,11 +311,21 @@ VOCABULARY["usecase_started"] = (("unavailable", "track_error"), ("candidates", 
 # 見直し（#3559）。定義の保存（中身が変わった）・削除で、その名前を含む見直しを外した id と outcome（dropped・
 # 読めない理由）。
 VOCABULARY["usecase_review_dropped"] = (("usecase", "outcome", "review_ids"), (), (), False)
-# usecase_index_settled: targets は走査した対象、unavailable は整備定義が拒まれて使えなかった対象の名前。data・
-# minutes・work は対象ごとの当てる相手の数（走査しなかった対象は null）、untagged はタグの無い・読めないデータの
-# フォルダの数（データを走査しなかったら null）、elapsed_ms は走査と書き込みに要した時間。
+# sniff が読んだユースケースの定義（Issue #93）。outcome は定義のフォルダの状態、rejected は整備で拒まれる定義の
+# 名前（使えない名前なら null）と理由の名前。
+VOCABULARY["usecase_definitions_checked"] = (("outcome", "rejected"), (), (), False)
+# track の子が依頼文に載せた目次の話題（Issue #93）: 3 つの ALL_INDEX.md の行の数、載せた話題の数とその上限。
+# 候補の物は話題で絞り、物の残らない候補は track_candidate_dropped の理由 no_topics。ALL_INDEX.md を読めなければ
+# track_failed の理由 index_unreadable（見直しでは review_failed の detail）。track.json の前の版（候補が terms を
+# 持つ）は、候補と分析済みの印を捨てて読む（断った候補と見直しは残る）。
+VOCABULARY["track_topics"] = ((), ("rows", "topics", "max_topics"), (), False)
+# usecase_index_settled（Issue #93 から）: sources は型ごとの ALL_INDEX.md の状態（loaded・absent・例外の名前）、
+# rows は型ごとの行の数、skipped_rows は形の合わない行の数。outcome source_unreadable は読めない型があったので、
+# どの目次も書かず消さなかった（reason は最初の型の名前）。古い実行の targets は走査した対象、unavailable は整備定義が
+# 拒まれて使えなかった対象の名前、data・minutes・work は対象ごとの当てる相手の数、untagged はタグの無いデータの
+# フォルダの数。elapsed_ms は読みと書き込みに要した時間。
 VOCABULARY["usecase_index_settled"] = (
-    ("outcome", "reason", "targets", "unavailable"),
+    ("outcome", "reason", "targets", "unavailable", "sources", "rows", "skipped_rows"),
     (
         "definitions",
         "written",

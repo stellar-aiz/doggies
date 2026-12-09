@@ -53,6 +53,11 @@ RunLog に残す。
 ファイル別の字数 ``files``・合計 ``total``・文字数上限 ``limit``・文字数上限を超えたか ``over``・読めなかったファイルの
 名前 ``unreadable`` を載せる。途中経過と完了結果の両方に載せ、RunLog には ``key_context_size`` を残す。
 
+拒まれるユースケースの定義（Issue #93）: ``usecase_definitions`` に、定義のフォルダの状態 ``outcome``（``loaded``・
+``absent``・``unreadable``）と、整備で拒まれる定義の名前・理由の名前 ``reason``・``schema`` のときの規則名
+``keyword``・場所 ``location`` を ``rejected`` に並べる（整備と同じ ``parse``。読むだけ）。途中経過と完了結果の両方に
+載せ、RunLog には ``usecase_definitions_checked``（使える名前と理由の名前だけ）を残す。
+
 開いたときの会話（#3735）: ``waiting`` に、返事を待っている会話を種類 ``kind``（``proposal``・``tidy``）・会話の鍵
 ``chat_key``・合意の仕方 ``consent``（``apply``・``reply``）で並べ、``proposal_check_failed`` に
 更新案の確認の失敗を載せる。
@@ -92,6 +97,7 @@ from doggies.commands.doberman.context_files import key_context_size, log_size
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.domain.doberman import index_page
 from doggies.domain.doberman import usecase_index as usecase_paging
+from doggies.domain.doberman.definition import Rejection
 from doggies.services.runlog import RunLog
 
 _STAGE = "sniff"
@@ -230,6 +236,25 @@ def _usecases(project: Path, log: RunLog) -> list[dict]:
     return listed
 
 
+def _usecase_definitions(project: Path, log: RunLog) -> dict:
+    """拒まれるユースケースの定義（読むだけ、Issue #93）。読めなければ ``outcome`` が ``unreadable``。"""
+    try:
+        found = usecase_index.rejected_definitions(project)
+    except Exception as exc:  # 1 つの欄の失敗で sniff 全体を止めない
+        found = {"outcome": "unreadable", "reason": type(exc).__name__, "rejected": []}
+    log.event_sync(
+        "usecase_definitions_checked",
+        stage=_STAGE,
+        level="warning" if found["rejected"] or found["outcome"] == "unreadable" else "info",
+        outcome=found["outcome"],
+        rejected=[
+            {"usecase": item["name"] if usecase_paging.NAME.fullmatch(item["name"]) else None, "reason": item["reason"]}
+            for item in found["rejected"]
+        ],
+    )
+    return found
+
+
 #: 要約・予定は、読み込みと bury の段が自分のイベント（maintenance_* / *_bury_*）で残している。
 #: 形の合わないタグ・重複・切れた参照の一覧は、``{kind}_tag_mismatched`` などが 1 件ずつ残している。
 _NOT_COUNTS = ("maintenance", "bury", "mismatched_items", "duplicates", "broken_links")
@@ -295,6 +320,7 @@ def run_sniff(dir: str, *, target: str | None = None, json_output: bool = False,
         listed = [{"path": minutes.path, "kind": minutes.kind} for minutes in found]
         candidates = track.sniff_status(project, log)
         indexes = list_indexes(project, targets, log)
+        definitions = _usecase_definitions(project, log)
         key_context = key_context_size(project)
         log_size(log, _STAGE, key_context)
         if streaming:
@@ -305,6 +331,7 @@ def run_sniff(dir: str, *, target: str | None = None, json_output: bool = False,
                 "targets": list(targets),
                 "track": candidates,
                 "indexes": indexes,
+                "usecase_definitions": definitions,
             }
             _emit("sniff_unreviewed", payload, json_output=True)
         counts = collect(
@@ -322,6 +349,7 @@ def run_sniff(dir: str, *, target: str | None = None, json_output: bool = False,
         "sniff": counts,
         "track": candidates,
         "indexes": indexes,
+        "usecase_definitions": definitions,
     }
     if json_output:
         _emit("sniff_completed", payload, json_output=True)
@@ -335,6 +363,9 @@ def run_sniff(dir: str, *, target: str | None = None, json_output: bool = False,
     console.print(f"未反映の議事録: {len(found)} 件")
     for minutes in found:
         console.print(f"- {minutes.path}（{minutes.kind_label}）")
+    for item in definitions["rejected"]:
+        rejection = Rejection(item["reason"], item["keyword"], item["location"])
+        console.print(f"使えないユースケースの定義: {item['name']}（{usecase_paging.describe(rejection)}）")
     if candidates.get("candidates"):
         console.print(f"探し方の候補: {candidates['candidates']} 件（doggies doberman marking で確かめられます）")
     printers = {"minutes": _print_minutes, "work": _print_work, "data": _print_data}

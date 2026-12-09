@@ -53,9 +53,9 @@ Issue #90 より前の形の ``data_folder_*`` と分ける）、ルーチンが
 Outlook メールの抜粋は本文の出どころ ``body`` と失敗の内訳 ``error`` を出す。
 画像を渡せなかった理由は ``image_unsupported``・``image_rejected``。詳細は ``doctor_data``。
 ユースケースの目次（#3351）は、目次ごとの結果と当たった件数、拒んだ定義の理由と場所、消した目次を出す（言葉は出さない）。
-データ・議事録・作業のどの整備の後にも作り直し（#3572）、``usecase_index_settled`` に走査した対象（``targets``）と
-対象ごとの相手の数・要した時間（``elapsed_ms``）が出る。``usecase_index_written`` の ``outcome`` ``skipped`` と
-``usecase_index_settled`` の ``unavailable`` は、整備定義を読んでいた古い実行にだけ残る。
+どの整備の後にも 3 つの ALL_INDEX.md から作り直し（#3572、Issue #93）、``usecase_index_settled`` に型ごとの目次の
+状態（``sources``）・行の数・要した時間、``usecase_index_written`` に物ごとの件数が出る。``targets``・``unavailable``・
+``skipped`` は古い実行にだけ残る。``sniff`` が読んだ拒まれる定義は ``usecase_definitions_checked``。
 1 件ずつの呼び出しの時間切れ（#3260）は、理由 ``timeout``（要点の書き出しは ``digest_timeout``）と、対象の名前、
 待った秒数（``waited_seconds``）と上限（``limit_seconds``）を出す。
 案件のフォルダ構成 ``MAINTENANCE.md``（#3393）は、対象ごとに読んだ結果（``maintenance_loaded`` の ``outcome`` が
@@ -130,10 +130,10 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する
 ``provider_limit``・``provider_rate_limited``（#32）・``invalid_output``・``candidates_unreadable``（``track.json``
 が読めない・形が違う。上書きしない）・``write_failed``）で、子の run が失敗になる。host の ``track_failed``
 （``candidates_unreadable``・``conversations_unreadable``・照合の印を書けなかった ``check_save_failed``）は子を
-起こしていない。根拠（実在する
-別々の会話が 3 つ以上、断った鍵の組とその部分集合を除く）を満たさない候補は ``track_candidate_dropped`` に残す（理由は
-``too_few_conversations``・``declined``・``duplicate``・形の違う ``invalid_item``・3 件を超えた
-``over_limit``）、書いた候補は ``track_written`` の id で出る。会話の道具で候補を断った・定義にしたことは
+起こしていない。根拠（実在する別々の会話が 3 つ以上、断った鍵の組とその部分集合を除く）を満たさない候補は
+``track_candidate_dropped`` に残す（理由は ``too_few_conversations``・``declined``・``duplicate``・話題に当たる物の
+無い ``no_topics``・形の違う ``invalid_item``・3 件を超えた ``over_limit``）、書いた候補は ``track_written`` の id、
+目次から読んだ話題の数は ``track_topics`` で出る。会話の道具で候補を断った・定義にしたことは
 ``usecase_candidate_declined``・``usecase_candidate_adopted``（id と outcome）で出る。候補の件数を
 ``sniff`` が読めなかったら ``track_sniff_failed``。読めたが詳細が欠けた提案を表示した場合は
 ``track_sniff_partial``（``proposal_ids`` はその提案の ID）。

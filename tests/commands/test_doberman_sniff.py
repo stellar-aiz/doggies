@@ -19,7 +19,7 @@ import pytest
 from click.testing import CliRunner
 
 from doggies.cli import cli
-from doggies.commands.doberman import bury, data_tags, minutes_bury, minutes_tags, work_tags
+from doggies.commands.doberman import bury, data_tags, doctor, minutes_bury, minutes_tags, work_tags
 from tests.commands.test_doberman_patrol_maintenance import _DATA, _MINUTES, _layout, _minutes_text, _write_store
 
 _WORK = Path("3_Work")
@@ -192,6 +192,7 @@ def _accumulate(envelopes: list[dict]) -> dict:
         "sniff": counted,
         "track": listed["track"],
         "indexes": listed["indexes"],
+        "usecase_definitions": listed["usecase_definitions"],
     }
 
 
@@ -434,3 +435,36 @@ def test_94_lists_are_capped_and_the_totals_are_kept(project, monkeypatch):
         _work_tag(project, f"2025110{n}_0900_古い{n}", "---\nsummary: x\n---\n")
     work = _sniff(project, "--target", "work")["sniff"]["work"]
     assert work["mismatched"] == 3 and len(work["mismatched_items"]) == 2
+
+
+def test_sniff_lists_rejected_usecase_definitions_without_writing(project):
+    """Issue #93: 整備で拒まれるユースケースの定義を、名前と理由の名前で途中経過と完了結果に出す（読むだけ）。"""
+    folder = project / ".doggies/doberman/definitions/usecases"
+    folder.mkdir(parents=True)
+    (folder / "legacy.md").write_text("---\ndescription: d\nfind:\n  - target: data\n    any: [甲]\n---\n", "utf-8")
+    (folder / "good.md").write_text("---\ndescription: d\ntype: 論点\nthings:\n  - {name: 甲}\n---\n", "utf-8")
+    (folder / "unknown.md").write_text(
+        "---\ndescription: d\ntype: 論点\nthings:\n  - {name: 甲}\nmodel: x\n---\n", "utf-8"
+    )
+    before = sorted(p.relative_to(project).as_posix() for p in project.rglob("*") if ".doggies/logs" not in str(p))
+    result = CliRunner().invoke(cli, ["doberman", "sniff", str(project), "--json", "--progress"])
+    envelopes = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
+    expected = {
+        "outcome": "loaded",
+        "rejected": [
+            {"name": "legacy", "reason": "legacy_find", "keyword": None, "location": "find"},
+            {"name": "unknown", "reason": "schema", "keyword": "additionalProperties", "location": "model"},
+        ],
+    }
+    assert envelopes[0]["payload"]["usecase_definitions"] == envelopes[-1]["payload"]["usecase_definitions"] == expected
+    after = sorted(p.relative_to(project).as_posix() for p in project.rglob("*") if ".doggies/logs" not in str(p))
+    assert after == before
+    text = CliRunner().invoke(cli, ["doberman", "sniff", str(project)]).output
+    assert "使えないユースケースの定義: legacy（find（古い形の定義です。" in text
+    events = [json.loads(line) for run in (project / ".doggies/logs/doberman").glob("*-sniff*")
+              for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]  # fmt: skip
+    checked = [e["payload"] for e in events if e["event"] == "usecase_definitions_checked"]
+    assert checked[0]["rejected"] == [
+        {"usecase": "legacy", "reason": "legacy_find"}, {"usecase": "unknown", "reason": "schema"},
+    ]  # fmt: skip
+    assert "usecase_definitions_checked" in doctor._VOCABULARY
