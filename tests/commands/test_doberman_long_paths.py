@@ -119,10 +119,11 @@ def test_a_data_tag_is_written_and_filled_at_a_long_path(tmp_path, monkeypatch, 
     assert code == 0
     tag = project / "2_Data" / _SALES.rsplit("/", 1)[0] / "TAG.md"
     assert len(os.path.abspath(tag)) == length and tag.read_text(encoding="utf-8").startswith("---\nid: data_")
-    tag.write_text("---\nname: 社内資料\ndate: 2026-11-01\ntopics: []\n---\n", encoding="utf-8")  # ID だけ欠けた札
+    tag.write_text("---\nname: 社内資料\ndate: 2026-11-01\ntopics: [社内]\n---\n", encoding="utf-8")  # ID だけ欠けた札
     code, _, _ = _patrol(project, fake := _Fake(), monkeypatch, "data", "--json")
     assert code == 0 and fake.prompts == []
-    assert tag.read_text(encoding="utf-8").startswith("---\nname: 社内資料\ndate: 2026-11-01\ntopics: []\nid: data_")
+    written = tag.read_text(encoding="utf-8")
+    assert written.startswith("---\nname: 社内資料\ndate: 2026-11-01\ntopics: [社内]\nid: data_")
     assert sorted(path.name for path in tag.parent.iterdir()) == ["TAG.md", "売上実績.csv"]
 
 

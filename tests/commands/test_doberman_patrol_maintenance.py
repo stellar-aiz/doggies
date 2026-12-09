@@ -42,7 +42,7 @@ folders:
 
 def _minutes_text(title: str) -> str:
     """汎用の宣言の札（Issue #90）を持つ議事録。札を書き足す LLM を呼ばない（日時は機械が名前から書く）。"""
-    head = f"---\nid: {new_id('minutes')}\ntitle: {title}\nparticipants: []\ntopics: []\n---\n"
+    head = f"---\nid: {new_id('minutes')}\ntitle: {title}\nparticipants: []\ntopics: [会議]\n---\n"
     return f"{head}# {title}\n本文\n"
 
 

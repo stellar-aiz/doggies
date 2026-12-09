@@ -247,7 +247,7 @@ def test_host_reexecs_only_when_llm_is_needed_and_limit_zero_only_indexes(projec
 
 
 def test_dry_run_and_sniff_count_without_changing_anything(project, monkeypatch):
-    _tag_path(project, _DECK).write_text(f"---\nid: {new_id('work')}\ntopics: []\n---\n", encoding="utf-8")
+    _tag_path(project, _DECK).write_text(f"---\nid: {new_id('work')}\ntopics: [資料]\n---\n", encoding="utf-8")
     _tag_path(project, _OLD).write_bytes(b"---\nsummary: s\nstatus: x\n---\n")  # 古い形の札
     before = _snapshot(project / _WORK)
     status = _sniff(project)

@@ -140,7 +140,7 @@ def test_ac3_index_lists_the_moved_paths(tmp_path, monkeypatch):
     _new_year(tmp_path)
     for path in (tmp_path / _MINUTES).rglob("*.md"):  # 目次に載るのは ID のある札だけ（Issue #90）
         day = f"{path.name[:4]}-{path.name[4:6]}-{path.name[6:8]}"
-        head = f"id: {new_id('minutes')}\ntitle: 会議\ndate: {day}\nparticipants: []\ntopics: []"
+        head = f"id: {new_id('minutes')}\ntitle: 会議\ndate: {day}\nparticipants: []\ntopics: [会議]"
         path.write_text(f"---\n{head}\n---\n", "utf-8")
     _, payload = _patrol(tmp_path)
     assert payload["index"]["outcome"] == "written"

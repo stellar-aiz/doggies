@@ -9,12 +9,12 @@ tag はドッグタグ（迷子札）。物 1 つごとに、これは何かを�
 | 状態 | 意味 | 整備がすること |
 |---|---|---|
 | ``absent`` | 札が無い（``TAG.md`` が無い・frontmatter の無い議事録） | ID を発行し、機械の値と LLM の値で新しく書く |
-| ``incomplete`` | 宣言に合う札で、ID か LLM に聞く項目のキーが無い | 無いキーだけを閉じの行の直前に足す |
-| ``complete`` | 宣言に合い、ID と LLM に聞く項目のキーが全部ある | 何もしない（キーがあって空なら「不明」） |
+| ``incomplete`` | 宣言に合う札で、ID か LLM に聞く項目が無い（話題は空でも） | 話題の空の行は置き換え、無いキーは足す |
+| ``complete`` | 宣言に合い、ID と LLM に聞く項目が全部ある | 何もしない（話題のほかは、空なら「不明」） |
 | ``mismatched`` | 宣言に合わない（古い形・壊れた形を含む） | 書き換えない。理由の名前と場所だけを報告する |
 
-- 値のある項目は書き換えない。書き足しは既存の行・本文・改行・BOM のバイト列を変えず、書く前に ``check_composed``
-  で組み立てた結果を確かめる
+- 値のある項目は書き換えない。書き足しは話題の空の 1 行のほかは既存の行・本文・改行・BOM のバイト列を変えず、
+  書く前に ``check_composed`` で組み立てた結果を確かめる
 - ID は機械だけが発行する（``utils/tag_id.new_id``。呼び出し側が渡す）。LLM の出力に ID があっても使わない
 - 日時は札を初めて書くときに 1 回だけ得る: 名前の先頭の ``YYYYMMDD[_HHMM]``（``date_from_name``）、無ければ更新時刻
   （``date_from_mtime``）。以後は札の値だけを使う（名前は利用者が変える）
@@ -42,9 +42,13 @@ TAG_NAME = "TAG.md"
 #: LLM に渡す「すでに使われている話題」の数の上限（多く使われている順）。
 MAX_KNOWN_TOPICS = 300
 
+#: 空でも整備が埋める項目（キーごと無い項目に加えて）。作る者が空で書いておく項目（Issue #91 の ``work start``）。
+FILLED_WHEN_EMPTY = ("topics",)
+
 _BOM = b"\xef\xbb\xbf"
 _DATED = re.compile(r"(\d{8})(?:_(\d{4}))?(?![0-9])")
 _H1 = re.compile(r"^ {0,3}#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$", re.MULTILINE)
+_CONTINUED = re.compile(rb"[ \t]|-(?:[ \t\r\n]|$)")
 _SPACES = re.compile(r"[\s\x00-\x1f\x7f\x85  ]+")
 # 写し（正本は domain/shepherd/minutes.py）。
 _FM_OPEN = re.compile(r"---[ \t]*")
@@ -155,7 +159,12 @@ def read(data: bytes | None, declaration: Declaration, type_name: str, *, bare_i
     if problems:
         return Tag("mismatched", problems, values, end=size, bom=bom)
     wanted = {item.name for item in llm_fields(tag_type)} | {item.name for item in tag_type.fields if item.type == "id"}
-    missing = tuple(item.name for item in tag_type.fields if item.name in wanted and item.name not in values)
+    head = data.removeprefix(_BOM)[:size]
+    missing = tuple(
+        item.name
+        for item in tag_type.fields
+        if item.name in wanted and (item.name not in values or _fillable(item.name, values[item.name], head))
+    )
     return Tag("incomplete" if missing else "complete", (), values, missing, size, bom)
 
 
@@ -206,6 +215,35 @@ def dump(values: dict[str, object], newline: bytes = b"\n") -> bytes:
     return text.encode("utf-8").replace(b"\n", newline)
 
 
+def _empty_line(key: str, head: bytes) -> re.Match[bytes] | None:
+    """``head`` の中の、空の値を書いた ``key`` の 1 行（``key: []``・``key: ""``・``key:``）。1 つだけのときに限る。"""
+    pattern = rb"(?m)^" + re.escape(key.encode()) + rb":[ \t]*(?:\[\]|''|\"\")?[ \t]*(?=\r?$)"
+    found = list(re.finditer(pattern, head))
+    if len(found) != 1:
+        return None
+    end = found[0].end()
+    following = head[end:].split(b"\n", 2)[1:2]
+    # 次の行がこの項目の続き（字下げ・一覧の行）なら、空の 1 行ではない。
+    return None if following and _CONTINUED.match(following[0]) else found[0]
+
+
+def _fillable(key: str, value: object, head: bytes) -> bool:
+    return key in FILLED_WHEN_EMPTY and value in ("", []) and _empty_line(key, head) is not None
+
+
+def _without(head: bytes, keys: tuple[str, ...]) -> list[bytes]:
+    """frontmatter の行から、``keys`` の行とその続きの行を除いたもの。"""
+    kept: list[bytes] = []
+    dropping = False
+    for line in head.splitlines(keepends=True):
+        if dropping and _CONTINUED.match(line):
+            continue
+        dropping = any(line.startswith(key.encode() + b":") for key in keys)
+        if not dropping:
+            kept.append(line)
+    return kept
+
+
 def _close_start(head: bytes) -> int:
     """frontmatter（``head``）の閉じの行の先頭のバイト位置。"""
     return head.rstrip(b"\r\n").rfind(b"\n") + 1
@@ -215,8 +253,8 @@ def compose(data: bytes | None, tag: Tag, tag_type: TagType, values: dict[str, o
     """札を書いたバイト列。
 
     札が無ければ、``values`` のうち値のある項目を宣言の順に書いた frontmatter を先頭に置く（議事録は本文の前、
-    ``TAG.md`` は frontmatter だけ）。札が欠けていれば、``tag.missing`` のキーだけを閉じの行の直前に足す。
-    既存の行・本文・改行・BOM のバイト列は変えない。
+    ``TAG.md`` は frontmatter だけ）。札が欠けていれば、``tag.missing`` のキーのうち空の値で書かれていたものは
+    その 1 行を置き換え、キーごと無いものは閉じの行の直前に足す。ほかの行・本文・改行・BOM のバイト列は変えない。
     """
     body = (data or b"").removeprefix(_BOM)
     bom = _BOM if tag.bom else b""
@@ -226,8 +264,12 @@ def compose(data: bytes | None, tag: Tag, tag_type: TagType, values: dict[str, o
         written = {key: values[key] for key in keys if values.get(key) not in (None, "")}
         return bom + b"---" + newline + dump(written, newline) + b"---" + newline + body
     head, rest = body[: tag.end], body[tag.end :]
+    for key in keys:
+        if key in tag.missing and key in tag.values and (line := _empty_line(key, head)):
+            filled = dump({key: values[key]}, newline).removesuffix(newline)
+            head = head[: line.start()] + filled + head[line.end() :]
     close = _close_start(head)
-    added = dump({key: values[key] for key in keys if key in tag.missing}, newline)
+    added = dump({key: values[key] for key in keys if key in tag.missing and key not in tag.values}, newline)
     return bom + head[:close] + added + head[close:] + rest
 
 
@@ -236,8 +278,8 @@ def check_composed(
 ) -> str | None:
     """組み立てた札を確かめる。破れていれば理由の名前、問題なければ ``None``。
 
-    新しい札は宣言に合って欠けが無く、本文は 1 バイトも変わらず、元の frontmatter は閉じの行の直前に行が増えた
-    ほかは同じバイト列で、既存の値は変わらないこと。
+    新しい札は宣言に合って欠けが無く、本文は 1 バイトも変わらず、元の frontmatter は埋めた項目の行のほかは同じ
+    バイト列で、埋めた項目のほかの値は変わらないこと。
     """
     after = read(new, declaration, type_name, bare_is_absent=bare_is_absent)
     if after.state != "complete":
@@ -246,12 +288,9 @@ def check_composed(
     stripped = new.removeprefix(_BOM)
     if stripped[after.end :] != before[tag.end :]:
         return "body_changed"
-    if tag.end:
-        head = before[: tag.end]
-        close = _close_start(head)
-        if not (stripped.startswith(head[:close]) and stripped[: after.end].endswith(head[close:])):
-            return "frontmatter_changed"
-    if any(after.values.get(key) != value for key, value in tag.values.items()):
+    if tag.end and _without(before[: tag.end], tag.missing) != _without(stripped[: after.end], tag.missing):
+        return "frontmatter_changed"
+    if any(after.values.get(key) != value for key, value in tag.values.items() if key not in tag.missing):
         return "value_changed"
     return None
 
@@ -291,6 +330,10 @@ def answer_schema(tag_type: TagType, keys: tuple[str, ...]) -> dict:
     """``keys``（LLM に聞く項目のうち欠けているもの）だけを返させる出力の形。宣言の ``llm_output_schema`` から作る。"""
     whole = llm_output_schema(tag_type)
     properties = {key: whole["properties"][key] for key in keys}
+    # 空でも埋める項目は、空の答えを受け取らない（書けば次の整備でまた聞くことになる）。
+    for key in FILLED_WHEN_EMPTY:
+        if key in properties and properties[key].get("type") == "array":
+            properties[key] = properties[key] | {"minItems": 1}
     return whole | {"required": list(keys), "properties": properties}
 
 

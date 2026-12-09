@@ -210,7 +210,8 @@ def test_known_topics_are_in_the_prompt_and_spellings_are_aligned(tmp_path: Path
     assert "topics:\n- 価格改定\n- 新規\n" in (tmp_path / _MINUTES / "b.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("answers", [{"topics": list("abcdef")}, {"_extra": {"summary": "x"}}])
+# 空の話題も拒む（書けば次の整備でまた聞くことになる）。
+@pytest.mark.parametrize("answers", [{"topics": list("abcdef")}, {"topics": []}, {"_extra": {"summary": "x"}}])
 def test_answers_out_of_shape_are_rejected(tmp_path: Path, monkeypatch, answers: dict) -> None:
     (tmp_path / _MINUTES).mkdir(parents=True)
     (tmp_path / _MINUTES / "b.md").write_text("# b\n", encoding="utf-8")
@@ -298,7 +299,7 @@ def test_the_latest_mark_goes_only_to_the_newest(tmp_path: Path, monkeypatch) ->
 
 def test_a_broken_link_is_listed_and_reported(tmp_path: Path, monkeypatch) -> None:
     gone = new_id("work")
-    _work(tmp_path, "20261202_1000_後", f"---\nid: {new_id('work')}\nprevious_work: {gone}\ntopics: []\n---\n")
+    _work(tmp_path, "20261202_1000_後", f"---\nid: {new_id('work')}\nprevious_work: {gone}\ntopics: [前]\n---\n")
     payload = _patrol(tmp_path, monkeypatch, "work")
     [row] = _index(tmp_path, "work")
     assert f"previous_work: {gone}" in row
@@ -332,14 +333,31 @@ def test_a_project_definition_is_ignored(tmp_path: Path, monkeypatch) -> None:
 def test_a_tag_missing_only_its_id_gets_one_and_keeps_bytes(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / _MINUTES).mkdir(parents=True)
     path = tmp_path / _MINUTES / "a.md"
-    original = b"\xef\xbb\xbf---\r\ntitle: a\r\ndate: 2026-12-01\r\nparticipants: []\r\ntopics: []\r\n---\r\nbody\r\n"
+    original = b"\xef\xbb\xbf---\r\ntitle: a\r\ndate: 2026-12-01\r\nparticipants: []\r\ntopics: [x]\r\n---\r\nbody\r\n"
     path.write_bytes(original)
     fake = _Fake()
     _patrol(tmp_path, monkeypatch, "minutes", fake)
     new = path.read_bytes()
-    assert fake.prompts == []  # LLM に聞く項目はキーがある（空は「不明」）
-    assert new.startswith(b"\xef\xbb\xbf---\r\ntitle: a\r\ndate: 2026-12-01\r\nparticipants: []\r\ntopics: []\r\nid: ")
+    assert fake.prompts == []  # 参加者は空でも聞かない（空は「不明」）
+    assert new.startswith(b"\xef\xbb\xbf---\r\ntitle: a\r\ndate: 2026-12-01\r\nparticipants: []\r\ntopics: [x]\r\nid: ")
     assert new.endswith(b"\r\n---\r\nbody\r\n")
+
+
+@pytest.mark.parametrize("empty", ["topics: []", 'topics: ""', "topics:"])
+def test_empty_topics_written_by_the_maker_are_filled_in_place(tmp_path: Path, monkeypatch, empty: str) -> None:
+    """``work start``（Issue #91）は話題を空で書いておく。整備はその 1 行だけを置き換え、ほかの行は変えない。"""
+    head = (
+        f'---\r\nid: {new_id("work")}\r\ndate: 2026-12-01T10:00\r\nreport_to: ""\r\n{empty}\r\nroutine: ""\r\n---\r\n'
+    )
+    tag = _work(tmp_path, "20261201_1000_空の話題") / "TAG.md"
+    tag.write_bytes(head.encode())
+    fake = _Fake()
+    _patrol(tmp_path, monkeypatch, "work", fake)
+    assert len(fake.prompts) == 1 and "返す項目: topics\n" in fake.prompts[0]
+    lines = tag.read_bytes().decode().split("\r\n")
+    at = lines.index("topics:")
+    assert lines[:at] == head.split("\r\n")[:at] and lines[at + 1].startswith("- ")
+    assert lines[-3:] == ['routine: ""', "---", ""]
 
 
 def test_dry_run_and_sniff_count_without_writing(tmp_path: Path, monkeypatch) -> None:

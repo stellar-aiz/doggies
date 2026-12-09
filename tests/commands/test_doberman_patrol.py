@@ -38,7 +38,8 @@ topics: [予算]
 
 def _tagged(title: str, day: str) -> str:
     """汎用の宣言の札（Issue #90）。"""
-    return f"---\nid: {new_id('minutes')}\ntitle: {title}\ndate: {day}\nparticipants: []\ntopics: []\n---\n# {title}\n"
+    head = f"id: {new_id('minutes')}\ntitle: {title}\ndate: {day}\nparticipants: []\ntopics: [会議]"
+    return f"---\n{head}\n---\n# {title}\n"
 
 
 @pytest.fixture(autouse=True)
@@ -157,7 +158,8 @@ def _many(project: Path, count: int) -> None:
     for day in range(count):
         name = f"2026{10 + day // 28:02d}{day % 28 + 1:02d}_0900_会議{day:03d}.md"
         path = project / _MINUTES / name
-        path.write_text(_tagged(f"会議 {day}", "2026-10-01").replace("topics: []", f"topics: [{'議' * 50}]"), "utf-8")
+        long = _tagged(f"会議 {day}", "2026-10-01").replace("topics: [会議]", f"topics: [{'議' * 50}]")
+        path.write_text(long, "utf-8")
 
 
 def _old_page(project: Path, number: int) -> Path:
@@ -305,7 +307,7 @@ def test_long_participants_are_cut_only_in_their_column_and_logged(project, monk
     row = next(row for row in _rows(project) if "長い.md" in row)
     assert len(row.encode()) <= 2_000
     assert " | title: 長い会議 | date: 2026-11-02T10:00 | participants: 00長い名前" in row
-    assert row.endswith(index_page.TRUNCATED)
+    assert row.endswith(index_page.TRUNCATED + " | topics: 会議 | latest: 会議")
     cut = [e["payload"] for e in _events(project) if e["event"] == "minutes_index_row_truncated"]
     assert cut == [{"file": "20261102_1000_長い.md", "columns": ["participants"], "bytes": len(row.encode())}]
     assert "長い名前" not in json.dumps(cut, ensure_ascii=False)
