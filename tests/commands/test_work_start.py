@@ -11,8 +11,8 @@ import pytest
 from click.testing import CliRunner
 
 from doggies.cli import cli
-from doggies.commands.work.tag import read_head
-from doggies.domain.common.tags import check_values, generic_declaration
+from doggies.domain.common.object_types import bundled_object_types, check_object
+from doggies.domain.common.tags import read_tag
 
 _NOW = "20261203_1030"
 
@@ -46,18 +46,18 @@ def _work(project: Path, name: str, tag: str | None = None, delivered: tuple[int
 _WORK_ID = "work_01m9cgx2a5ewv9ms7rcc2p2p6g"
 
 
+_ROUTINE_ID = "routine_01m9cgx2a5ewv9ms7rcc2p2p6h"
+
+
 def _new_tag(extra: str = "") -> str:
-    """新しい形の作業の札（Issue #91）。空の項目は ``""``・``[]``。"""
-    return (
-        f'---\nid: "{_WORK_ID}"\ndate: "2026-12-03T09:00+09:00"\nreport_to: ""\nprevious_work: ""\n'
-        f'routine: ""\ntopics: []\n{extra}---\n'
-    )
+    """新しい形の作業のタグ（Issue #91）。値の無いキーは書かない。"""
+    return f'---\nid: "{_WORK_ID}"\ndate: "2026-12-03T09:00+09:00"\n{extra}---\n'
 
 
 def _tag(folder: Path) -> dict:
-    head = read_head((folder / "TAG.md").read_bytes())
-    assert not isinstance(head, str), head
-    return head.values
+    tag = read_tag((folder / "TAG.md").read_bytes(), bundled_object_types(), "work")
+    assert tag.state == "ok", tag
+    return tag.values
 
 
 def _routine(project: Path, name: str, text: str) -> Path:
@@ -86,7 +86,7 @@ def test_ac1_new_work_in_an_empty_project(project):
     values = _tag(project / out["folder"])
     assert values["id"] == out["tag_id"] and values["id"].startswith("work_")
     assert values["date"].startswith("2026-12-03T10:30") and "summary" not in values
-    assert check_values(generic_declaration(), "work", values) == ()
+    assert check_object(bundled_object_types(), "work", values) == ()
 
 
 def test_ac2_same_day_undelivered_keeps_the_version(project):
@@ -115,8 +115,8 @@ def test_ac4_previous_day_starts_a_new_folder_that_continues_it(project):
     before = _snapshot(old)
     code, out = _start("name", "売上分析")
     assert code == 0 and out["rule"] == "new_day" and out["folder"] == "3_Work/20261203_1030_売上分析"
-    # 前の作業の札が古い形（ID が無い）なので、前の作業の ID は空のまま。前の札は変えない（Issue #91）
-    assert _tag(project / out["folder"])["previous_work"] == ""
+    # 前の作業のタグが古い形（ID が無い）なので、前の作業の ID は空のまま。前のタグは変えない（Issue #91）
+    assert "previous_work" not in _tag(project / out["folder"])
     assert _snapshot(old) == before
 
 
@@ -148,7 +148,7 @@ def test_ac7_routine_without_a_run_today_gets_a_quoted_name(project):
     code, out = _start("routine", "123", summary="週次の集計")
     assert code == 0 and out["folder"] == "3_Work/20261203_1030_123"
     # 定義が無いルーチンは ID で指せないので、使ったルーチンは空（Issue #91）
-    assert _tag(project / out["folder"])["routine"] == ""
+    assert "routine" not in _tag(project / out["folder"])
 
 
 def test_ac8_routine_run_today_and_delivered_moves_to_the_next_version(project):
@@ -183,27 +183,43 @@ def test_ac10_existing_tag_keeps_status_project_fields_and_summary(project):
     # ルーチンの候補ではない（routine が無い）ので新しい作業。既存の物は変えない
     assert code == 0 and (folder / "TAG.md").read_text(encoding="utf-8") == original
     code, out = _start("name", "--place", "3_Work/20261203_0900_weekly", "weekly", summary="新しい概要")
-    assert code == 0 and (out["tag"], out["tag_problem"]) == ("mismatched", "missing_id")
+    assert code == 0 and (out["tag"], out["tag_problem"]) == ("mismatched", "unknown_key")
     assert (folder / "TAG.md").read_text(encoding="utf-8") == original
 
 
+def _routine_tag(project: Path, name: str) -> None:
+    _routine(project, name, f"---\nname: {name}\ndescription: 週次\n---\n")
+    (project / "3_Work" / "Routine" / name / "TAG.md").write_text(
+        f'---\nid: "{_ROUTINE_ID}"\nname: "{name}"\n---\n', encoding="utf-8"
+    )
+
+
 def test_existing_tag_of_a_routine_work_gets_only_the_missing_routine(project):
-    _routine(project, "weekly", "---\nid: routine_01m9cgx2a5ewv9ms7rcc2p2p6h\nname: weekly\n---\n")
-    original = _new_tag(extra="status: 完了\n")
+    _routine_tag(project, "weekly")
+    original = _new_tag(extra='topics: ["集計"]\n')
     folder = _work(project, "20261203_0900_weekly", original)
     code, out = _start("routine", "--place", "3_Work/20261203_0900_weekly", "weekly", summary="新しい概要")
     assert code == 0 and out["tag"] == "added"
-    expected = original.replace('routine: ""', 'routine: "routine_01m9cgx2a5ewv9ms7rcc2p2p6h"')
+    # 先頭の塊は型の定義の順（id・date・routine・topics）に書き直され、既存の値は変わらない
+    expected = original.replace("topics:", f'routine: "{_ROUTINE_ID}"\ntopics:')
     assert (folder / "TAG.md").read_text(encoding="utf-8") == expected
 
 
-def test_empty_routine_line_is_not_doubled(project):
-    _routine(project, "weekly", "---\nid: routine_01m9cgx2a5ewv9ms7rcc2p2p6h\nname: weekly\n---\n")
-    folder = _work(project, "20261203_0900_weekly", _new_tag().replace('routine: ""', "routine:"))
+def test_empty_routine_line_is_filled_once(project):
+    _routine_tag(project, "weekly")
+    folder = _work(project, "20261203_0900_weekly", _new_tag(extra="routine:\n"))
     code, out = _start("routine", "--place", "3_Work/20261203_0900_weekly", "weekly")
     assert code == 0 and out["tag"] == "added"
     text = (folder / "TAG.md").read_text(encoding="utf-8")
-    assert text.count("routine:") == 1 and 'routine: "routine_01m9cgx2a5ewv9ms7rcc2p2p6h"\n' in text
+    assert text.count("routine:") == 1 and f'routine: "{_ROUTINE_ID}"\n' in text
+
+
+def test_tag_with_a_key_outside_the_type_is_left_alone(project):
+    original = _new_tag(extra="status: 完了\n")
+    folder = _work(project, "20261203_0900_weekly", original)
+    code, out = _start("name", "--place", "3_Work/20261203_0900_weekly", "--report-to", "部長", "weekly")
+    assert code == 0 and (out["tag"], out["tag_problem"]) == ("mismatched", "unknown_key")
+    assert (folder / "TAG.md").read_text(encoding="utf-8") == original
 
 
 def test_hidden_files_in_outputs_are_not_a_delivery(project):

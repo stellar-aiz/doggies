@@ -2,23 +2,24 @@
 
 ``doggies work start`` の本体。犬の名前を持たない ``work`` の道具で、Husky は CLI として呼ぶ（import しない）。
 前の作業の候補と選び方は ``work find`` と同じ ``find_work_candidates``・``previous_work``、
-札の書き方は ``commands/work/tag.py``（共有の宣言どおり）を使う。
+タグの読み書きは共有の ``read_tag``・``write_tag``（``commands/work/tag.py`` 経由）を使う。
 
 決まり（同じ入力・同じ時刻なら必ず同じ答え）:
 
 - 置き場所の明示（``place``）があれば、日付によらずそのフォルダ
 - 前の作業が無ければ ``3_Work/{時刻}_{作業名}/`` の ``v1``
 - 前の作業が今日の日付ならそのフォルダ。最新の版の ``outputs/`` に物があれば（納品済み）次の版、無ければその版
-- 前の作業が今日でなければ新しい作業フォルダの ``v1`` で、``TAG.md`` の ``continues`` に前のフォルダ名
+- 前の作業が今日でなければ新しい作業フォルダの ``v1`` で、``TAG.md`` の ``previous_work`` に前の作業の ID
 - 作業名の候補が複数あり、最も新しいものからの ``continues`` の道に全部が載らなければ、決めずに候補を返す
   （ルーチンは名前の順で最も新しいものを前回にし、道は確かめない）
 
-フォルダ・版・``outputs/`` を作り、``TAG.md`` が無ければ共有の宣言の作業の形で書く（Issue #91。書き方は
-``commands/work/tag.py``）。ID・日時・報告対象・話題・前の作業の ID・使ったルーチンの ID を書き、概要は書かない
-（``--summary`` は呼び出し側の互換のため受けて検査するだけ）。上の ``continues`` は札の ``previous_work`` に、前の作業の
-フォルダ名ではなくその札の ID として書く。新しい形の ``TAG.md`` があれば、空の報告対象・話題・使ったルーチンにだけ
-渡された値を足し、ID と既存の値は変えない。宣言に合わない ``TAG.md``（古い形を含む）は触らず、理由の名前を返す。
-ルーチンの定義に ID が無ければ発行して書く。既存のファイルは上書きしない。
+フォルダ・版・``outputs/`` を作り、``TAG.md`` が無ければ型の定義の作業のタグを書く（Issue #91）。ID・日時と、
+値のある報告対象・話題・前の作業の ID・使ったルーチンの ID だけを書き（空は「キーが無い」）、概要は書かない
+（``--summary`` は呼び出し側の互換のため受けて検査するだけ）。前の作業はフォルダ名ではなくそのタグの ID で書く。
+型の定義に合う ``TAG.md`` があれば、無いか空の報告対象・話題・使ったルーチンにだけ渡された値を入れ（共有の
+``write_tag`` が先頭の塊を型の定義の順に書き直す。ID・既存の値・本文は変えない）、合わない ``TAG.md``（型に無い
+キーのある古い形を含む）は 1 バイトも変えず、理由の名前を返す。ルーチンのタグ（定義の隣の ``TAG.md``）が無ければ
+ID を発行して書く。読んだ後に書き換えられていたら書かない（``tag_changed``）。
 
 RunLog は ``.doggies/logs/work/<時刻>-start/``。語彙は ``core/doctor/common.md``。
 """
@@ -38,7 +39,9 @@ from doggies.commands.work import tag as work_tag
 from doggies.domain.doberman.maintenance import name_problem
 from doggies.paths import WORK_DIR, is_link
 from doggies.assets import SKILL_LEAF_RE
-from doggies.domain.common.tags import Rejection, check_values, generic_declaration
+from doggies.domain.common.object_types import Rejection, bundled_object_types, check_object
+from doggies.domain.common.tags import write_tag
+from doggies.utils.object_id import new_id
 from doggies.services.runlog import RunLog
 
 _WORK = WORK_DIR.as_posix()
@@ -65,8 +68,8 @@ class Decision:
     previous: str | None = None
     candidates: list[dict[str, str | None]] = field(default_factory=list)
     created: list[str] = field(default_factory=list)
-    tag_info: dict = field(default_factory=dict)  # 札の ID・合わない理由と、RunLog に残す札の判断（Issue #91）
-    tag: str | None = None  # created / added / kept / unreadable
+    tag_info: dict = field(default_factory=dict)  # タグの ID・合わない理由と、RunLog に残すタグの判断（Issue #91）
+    tag: str | None = None  # created / added / kept / mismatched
 
     @property
     def continues(self) -> str | None:
@@ -104,7 +107,7 @@ def _check_name(kind: str, name: str) -> str:
 
 
 def _check_summary(summary: str | None) -> None:
-    """``--summary`` は札に書かない（Issue #91）。呼び出し側の互換のため受け、形だけ確かめる。"""
+    """``--summary`` はタグに書かない（Issue #91）。呼び出し側の互換のため受け、形だけ確かめる。"""
     if summary is None:
         return
     summary = summary.strip()
@@ -112,18 +115,21 @@ def _check_summary(summary: str | None) -> None:
         raise WorkStartError("invalid_summary")
 
 
-def _check_tag_values(report_to: str | None, topics: tuple[str, ...]) -> tuple[str, list[str]]:
-    """報告対象と話題を宣言の作業の型で検査する。合わなければ何も作らず、項目ごとの理由の名前で止める。"""
-    values = {"report_to": (report_to or "").strip(), "topics": [topic.strip() for topic in topics]}
-    problems = [p for p in check_values(generic_declaration(), "work", values) if p.reason != "missing_id"]
-    # 書いた札を読み直して同じ値になる物だけを受ける（YAML が読めない字など）。フォルダを作る前に確かめる
-    head = work_tag.read_head(work_tag.compose_work(values))
-    if not problems and not isinstance(head, str):
-        problems = [Rejection("unreadable", location=key) for key in values if head.values[key] != values[key]]
-    if problems or isinstance(head, str):
-        field_name = (problems[0].location or "") if problems else "topics"
-        raise WorkStartError("invalid_topics" if field_name.startswith("topics") else "invalid_report_to")
-    return values["report_to"], values["topics"]
+def _check_tag_values(report_to: str | None, topics: tuple[str, ...]) -> dict:
+    """報告対象と話題を型の定義の作業で検査し、値のあるものだけを返す。合わなければ何も作らず理由の名前で止める。
+
+    共有の ``write_tag`` は値を JSON で書くので、書いた値は必ず同じ値に読み戻せる（書いて読み直す検査は要らない）。
+    """
+    values: dict = {}
+    if report_to is not None and report_to.strip():
+        values["report_to"] = report_to.strip()
+    if topics:
+        values["topics"] = [topic.strip() for topic in topics]
+    problems = [p for p in check_object(bundled_object_types(), "work", values) if p.reason != "missing_id"]
+    if problems:
+        location = problems[0].location or ""
+        raise WorkStartError("invalid_topics" if location.startswith("topics") else "invalid_report_to")
+    return values
 
 
 def _check_place(project: Path, place: str) -> str:
@@ -181,45 +187,43 @@ def decide(project: Path, kind: str, name: str, now: str, place: str | None = No
 
 
 def _write_tag(project: Path, decision: Decision, now: str, values: dict) -> str:
-    """``TAG.md`` を書く・空の項目に足す。返り値は ``created`` / ``added`` / ``kept`` / ``mismatched``。
+    """``TAG.md`` を書く・無いか空のキーに足す。返り値は ``created`` / ``added`` / ``kept`` / ``mismatched``。
 
-    ``decision.tag_info`` に札の ID（``tag_id``）と、合わないときの理由（``tag_problem``）を入れる。
+    ``decision.tag_info`` にタグの ID（``tag_id``）と、合わないときの理由（``tag_problem``）を入れる。
     """
     info = decision.tag_info
+    types = bundled_object_types()
     with pinned_directory(project, Path(decision.folder or "")) as (directory, dir_fd):
         data = records.read_optional(directory, dir_fd, work_tag.TAG_NAME)
-        if data is None:
-            issued = work_tag.issue_id("work")
-            new = work_tag.compose_work({"id": issued, "date": work_tag.started_at(now), **values})
-            result = _replace(directory, dir_fd, data, new, info, "created")
-            if result == "created":
-                info["tag_id"] = issued
-            return result
-        head = work_tag.read_head(data)
-        if isinstance(head, str):
-            info["tag_problem"] = head
+        tag = work_tag.read(data, "work")
+        if tag.state == "rejected":
+            info["tag_problem"] = tag.problems[0].reason
             return "mismatched"
-        if (problem := work_tag.problem("work", head)) is not None:
-            info["tag_problem"] = problem
+        if tag.state == "no_head":  # 先頭の塊の無い ``TAG.md`` は作業のタグではない。前に足さない
+            info["tag_problem"] = "no_head"
             return "mismatched"
-        info["tag_id"] = head.values.get("id")
-        # 前の作業は新しく書く札にだけ書く（既にある札の値は機械が決めたもの）
-        new = work_tag.fill(head, {key: value for key, value in values.items() if key != "previous_work"})
-        if new is None:
-            info["tag_problem"] = "unsafe_fill"
+        if tag.state == "missing":
+            values = {"id": new_id("work"), "date": work_tag.started_at(now), **values}
+            done = "created"
+        else:
+            # 前の作業は新しく書くタグにだけ書く（既にあるタグの値は機械が決めたもの）
+            values = {key: value for key, value in values.items() if key != "previous_work"}
+            if tag.id is None:  # 型の定義に合うが ID が空のタグには、ここで ID を発行する
+                values["id"] = new_id("work")
+            done = "added"
+        new = write_tag(data, types, "work", values)
+        if isinstance(new, Rejection):
+            info["tag_problem"] = new.reason
             return "mismatched"
         if new == data:
+            info["tag_id"] = tag.id
             return "kept"
-        return _replace(directory, dir_fd, data, new, info, "added")
-
-
-def _replace(directory: Path, dir_fd: int, before: bytes | None, new: bytes, info: dict, done: str) -> str:
-    """読んだときのままなら書く。読んだ後に誰かが書いていれば書かず、``mismatched``（``tag_changed``）にする。"""
-    refused = records.replace_if_unchanged(directory, dir_fd, work_tag.TAG_NAME, before, new)
-    if refused in (None, "unchanged"):
+        refused = records.replace_if_unchanged(directory, dir_fd, work_tag.TAG_NAME, data, new)
+        if refused not in (None, "unchanged"):
+            info["tag_problem"] = refused
+            return "mismatched"
+        info["tag_id"] = work_tag.read(new, "work").id
         return done
-    info["tag_problem"] = refused
-    return "mismatched"
 
 
 def _create(project: Path, decision: Decision) -> list[str]:
@@ -237,11 +241,11 @@ def _create(project: Path, decision: Decision) -> list[str]:
 
 
 def _previous_id(decision: Decision) -> tuple[str | None, str]:
-    """新しい日の続きなら、前の作業の札の ID。結果は ``linked`` / ``no_id``（前の札が古い形など）/ ``none``。"""
+    """新しい日の続きなら、前の作業のタグの ID。結果は ``linked`` / ``no_id``（前のタグが古い形など）/ ``none``。"""
     if decision.rule != "new_day":
         return None, "none"
     found = next((c.get("id") for c in decision.candidates if c["path"] == decision.previous), None)
-    if found and not check_values(generic_declaration(), "work", {"id": found}):
+    if found and not check_object(bundled_object_types(), "work", {"id": found}):
         return found, "linked"
     return None, "no_id"
 
@@ -266,7 +270,7 @@ def start(
         raise WorkStartError("invalid_now") from exc
     name = _check_name(kind, name)
     _check_summary(summary)
-    report_to, topic_list = _check_tag_values(report_to, topics)
+    given = _check_tag_values(report_to, topics)
     decision = decide(project, kind, name, now, place)
     if decision.rule == "needs_confirmation":
         return decision
@@ -274,8 +278,8 @@ def start(
     previous_id, previous_result = _previous_id(decision)
     routine, routine_result = work_tag.routine_id(project, name, issue=True) if kind == "routine" else (None, "none")
     decision.tag_info |= {"previous_work": previous_result, "routine_id": routine_result}
-    values = {"report_to": report_to, "topics": topic_list, "previous_work": previous_id, "routine": routine}
-    decision.tag = _write_tag(project, decision, now, values)
+    values = {**given, "previous_work": previous_id, "routine": routine}
+    decision.tag = _write_tag(project, decision, now, {key: value for key, value in values.items() if value})
     return decision
 
 

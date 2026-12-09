@@ -1,4 +1,4 @@
-"""Issue #91: ``work start`` が共有の宣言どおりの作業の札を書き、ルーチンの定義に ID を付ける。"""
+"""Issue #91: ``work start`` が型の定義どおりの作業のタグを書き、ルーチンのタグに ID を付ける。"""
 
 from __future__ import annotations
 
@@ -10,8 +10,9 @@ import pytest
 from click.testing import CliRunner
 
 from doggies.cli import cli
-from doggies.commands.work.tag import read_head
-from doggies.domain.common.tags import check_values, generic_declaration
+from doggies.domain.common.index import index_line, index_path
+from doggies.domain.common.object_types import bundled_object_types, check_object
+from doggies.domain.common.tags import read_tag
 
 _GUIDE = Path(__file__).resolve().parents[2] / "core/doctor/shared/work-start.md"
 
@@ -33,10 +34,10 @@ def _routine_id(name: str) -> tuple[int, Any]:
     return run.exit_code, (json.loads(run.output) if run.exit_code == 0 else run.output)
 
 
-def _tag(folder: Path) -> dict:
-    head = read_head((folder / "TAG.md").read_bytes())
-    assert not isinstance(head, str), head
-    return head.values
+def _tag(folder: Path, type_name: str = "work") -> dict:
+    tag = read_tag((folder / "TAG.md").read_bytes(), bundled_object_types(), type_name)
+    assert tag.state == "ok", tag
+    return tag.values
 
 
 def _events(project: Path, kind: str = "start") -> list[dict]:
@@ -60,8 +61,8 @@ def test_ac1_new_tag_has_an_issued_id_and_date_and_passes_the_declaration(projec
     values = _tag(project / out["folder"])
     assert code == 0 and values["id"].startswith("work_") and values["id"] == out["tag_id"]
     assert values["date"].startswith("2026-12-03T10:30")
-    assert set(values) == {"id", "date", "report_to", "previous_work", "routine", "topics"}
-    assert check_values(generic_declaration(), "work", values) == ()
+    assert set(values) == {"id", "date"}  # 値の無いキーは書かない（空は「キーが無い」）
+    assert check_object(bundled_object_types(), "work", values) == ()
 
 
 def test_ac2_report_to_and_topics_are_written_and_stay_empty_when_not_given(project):
@@ -70,7 +71,7 @@ def test_ac2_report_to_and_topics_are_written_and_stay_empty_when_not_given(proj
     assert code == 0 and (values["report_to"], values["topics"]) == ("経営企画部長", ["売上", "地域別"])
     code, out = _start("name", "別の分析")
     values = _tag(project / out["folder"])
-    assert code == 0 and (values["report_to"], values["topics"]) == ("", [])
+    assert code == 0 and "report_to" not in values and "topics" not in values
 
 
 @pytest.mark.parametrize(
@@ -115,7 +116,9 @@ def test_ac5_existing_new_tag_gets_only_the_empty_report_to(project):
     code, again = _start("name", "売上分析", "--report-to", "社長", "--topic", "新しい話題")
     after = (folder / "TAG.md").read_bytes()
     assert code == 0 and again["tag"] == "added" and again["tag_id"] == out["tag_id"]
-    assert after == before.replace(b'report_to: ""', 'report_to: "社長"'.encode())
+    # 先頭の塊は型の定義の順に書き直され、ID と既存の話題は変わらない
+    lines = before.decode().splitlines(keepends=True)
+    assert after.decode() == "".join([*lines[:3], 'report_to: "社長"\n', *lines[3:]])
     code, third = _start("name", "売上分析", "--report-to", "別の人")
     assert code == 0 and third["tag"] == "kept" and (folder / "TAG.md").read_bytes() == after
 
@@ -126,53 +129,51 @@ def test_ac6_old_tag_is_left_byte_for_byte_and_the_version_is_still_made(project
     original = b"---\nsummary: \xe5\x8f\xa4\xe3\x81\x84\nstatus: x\n---\n"
     (folder / "TAG.md").write_bytes(original)
     code, out = _start("name", "売上分析", "--place", "3_Work/20261203_0900_売上分析", "--report-to", "部長")
-    assert code == 0 and (out["tag"], out["tag_problem"], out["tag_id"]) == ("mismatched", "missing_id", None)
+    assert code == 0 and (out["tag"], out["tag_problem"], out["tag_id"]) == ("mismatched", "unknown_key", None)
     assert (folder / "TAG.md").read_bytes() == original and (folder / "v1" / "outputs").is_dir()
 
 
-def test_ac7_routine_id_is_written_once_and_the_body_is_unchanged(project):
+def test_ac7_routine_id_is_written_once_and_the_definition_is_unchanged(project):
     path = _definition(project)
     before = path.read_bytes()
     code, out = _routine_id("weekly")
-    after = path.read_bytes()
+    tag_path = path.parent / "TAG.md"
+    after = tag_path.read_bytes()
     assert code == 0 and out["result"] == "created" and out["id"].startswith("routine_")
-    head = read_head(after)
-    assert not isinstance(head, str) and head.values["id"] == out["id"]
-    assert after.split(b"---\n", 2)[2] == before.split(b"---\n", 2)[2]  # 本文
-    assert after.replace(f'id: "{out["id"]}"\n'.encode(), b"") == before
+    assert after == f'---\nid: "{out["id"]}"\nname: "weekly"\n---\n'.encode()
+    assert path.read_bytes() == before  # 定義 SKILL.md には触らない
     code, again = _routine_id("weekly")
-    assert code == 0 and (again["result"], again["id"]) == ("kept", out["id"]) and path.read_bytes() == after
+    assert code == 0 and (again["result"], again["id"]) == ("kept", out["id"]) and tag_path.read_bytes() == after
     assert [e["payload"]["result"] for e in _events(project, "routine-id")] == ["created", "kept"]
 
 
 @pytest.mark.parametrize(
-    ("text", "reason"),
+    ("tag", "reason"),
     [
         (None, "missing"),
-        ("# 先頭の項目の塊が無い\n", "no_frontmatter"),
-        ("---\nid: routine_bad\nname: weekly\n---\n", "bad_id"),
+        ("# 先頭の塊が無い\n", "no_head"),
+        ('---\nid: "routine_bad"\nname: "weekly"\n---\n', "bad_id"),
+        ('---\nname: "weekly"\ndescription: "x"\n---\n', "unknown_key"),
     ],
 )
-def test_ac7_routine_id_refuses_without_changing_the_file(project, text, reason):
-    path = project / "3_Work" / "Routine" / "weekly" / "SKILL.md"
-    if text is not None:
-        path.parent.mkdir(parents=True)
-        path.write_text(text, encoding="utf-8")
+def test_ac7_routine_id_refuses_without_changing_the_file(project, tag, reason):
+    folder = project / "3_Work" / "Routine" / "weekly"
+    if tag is not None:
+        _definition(project)
+        (folder / "TAG.md").write_text(tag, encoding="utf-8")
     code, out = _routine_id("weekly")
     assert code != 0 and reason in out
-    assert text is None or path.read_text(encoding="utf-8") == text
+    assert tag is None or (folder / "TAG.md").read_text(encoding="utf-8") == tag
 
 
 def test_ac8_routine_is_written_by_id_and_still_points_after_renaming(project):
     path = _definition(project)
     code, out = _start("routine", "weekly", now="20261202_0900")
     routine = _tag(project / out["folder"])["routine"]
-    head = read_head(path.read_bytes())
-    assert code == 0 and not isinstance(head, str) and routine == head.values["id"] and routine.startswith("routine_")
-    # ルーチンのフォルダの名前を変えても、札の ID は同じ定義を指し、前回の実行として選ばれる
+    assert code == 0 and routine == _tag(path.parent, "routine")["id"] and routine.startswith("routine_")
+    # ルーチンのフォルダの名前を変えても、タグの ID は同じルーチンを指し、前回の実行として選ばれる
     path.parent.rename(project / "3_Work" / "Routine" / "weekly-report")
-    renamed = read_head((project / "3_Work" / "Routine" / "weekly-report" / "SKILL.md").read_bytes())
-    assert not isinstance(renamed, str) and renamed.values["id"] == routine
+    assert _tag(project / "3_Work" / "Routine" / "weekly-report", "routine")["id"] == routine
     code, again = _start("routine", "weekly-report", now="20261203_0900")
     assert code == 0 and again["previous"] == out["folder"]
     assert _tag(project / again["folder"])["routine"] == routine
@@ -180,8 +181,26 @@ def test_ac8_routine_is_written_by_id_and_still_points_after_renaming(project):
     assert [row["routine_id"] for row in decided] == ["created", "kept"]
 
 
+def test_find_reads_the_work_index_rows_by_the_shared_reader(project):
+    """目次の行（JSON の 1 行）の使ったルーチンの ID で、タグの読めない作業もルーチンの候補になる。"""
+    _definition(project)
+    _routine_id("weekly")
+    routine = _tag(project / "3_Work" / "Routine" / "weekly", "routine")["id"]
+    folder = project / "3_Work" / "2026-11" / "定例集計"  # 刻印の無い名前で、月のフォルダの下
+    (folder / "v1").mkdir(parents=True)
+    types = bundled_object_types()
+    work = types.get("work")
+    assert work is not None
+    index = project / index_path(work)
+    index.parent.mkdir(parents=True)
+    row = index_line(work, "3_Work/2026-11/定例集計", {"id": "work_01m9cgx2a5ewv9ms7rcc2p2p6g", "routine": routine})
+    index.write_text(f"# 作業の目次\n\n{row}\n", encoding="utf-8")
+    run = CliRunner().invoke(cli, ["work", "find", "routine", "--", "weekly"])
+    assert [c["path"] for c in json.loads(run.output)["candidates"]] == ["3_Work/2026-11/定例集計"]
+
+
 def test_old_tag_then_new_tag_does_not_ask_every_time(project):
-    """古い形の札の作業から続けた後、同じ日にもう一度始めても確かめに回らない。"""
+    """古い形のタグの作業から続けた後、同じ日にもう一度始めても確かめに回らない。"""
     old = project / "3_Work" / "20261202_1500_売上分析"
     (old / "v1" / "outputs").mkdir(parents=True)
     (old / "TAG.md").write_text("---\nsummary: 前日\n---\n", encoding="utf-8")
@@ -225,7 +244,6 @@ def test_ac11_new_vocabulary_is_in_the_shared_doctor_guide():
         "tag_id",
         "tag_problem",
         "mismatched",
-        "unsafe_fill",
         "tag_changed",
         "invalid_report_to",
         "invalid_topics",
@@ -243,4 +261,4 @@ def test_husky_asks_report_to_once_and_routines_get_ids_by_the_command():
     assert "誰向けか（報告対象）を 1 回だけ聞き" in chat and "重ねて聞かない" in chat
     assert '--report-to "<報告対象>" --topic "<話題>"' in chat and "summary` が実態" not in chat
     make = (core / "skills/husky/basic/make-routine/SKILL.md").read_text(encoding="utf-8")
-    assert "work routine-id -- {routine_name}" in make and "frontmatter に `id` を書かない" in make
+    assert "work routine-id -- {routine_name}" in make and "`TAG.md` は自分で書かない" in make

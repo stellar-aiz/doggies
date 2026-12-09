@@ -878,7 +878,8 @@ def work_start_cmd(
 ) -> None:
     """作業を始める作業フォルダ・版・納品先を決めて作り、JSON で返す（#3679）。
 
-    新しい作業の ``TAG.md`` には、ID・日時・報告対象・話題・前の作業の ID・使ったルーチンの ID を書く（Issue #91）。
+    新しい作業の ``TAG.md`` には、ID・日時と、値のある報告対象・話題・前の作業の ID・使ったルーチンの ID を書く
+    （Issue #91）。
     """
     import json
 
@@ -894,9 +895,9 @@ def work_start_cmd(
 @work_group.command("routine-id")
 @click.argument("name")
 def work_routine_id_cmd(name: str) -> None:
-    """ルーチンの定義 ``3_Work/Routine/NAME/SKILL.md`` に ID が無ければ発行して書き、JSON で返す（Issue #91）。
+    """ルーチンのタグ ``3_Work/Routine/NAME/TAG.md`` が無ければ ID を発行して書き、JSON で返す（Issue #91）。
 
-    ID があれば変えない。本文は変えない。LLM は ID を書かず、このコマンドを呼ぶ。
+    ID があれば変えない。定義 ``SKILL.md`` には触らない。LLM は ID を書かず、このコマンドを呼ぶ。
     """
     import json
 
