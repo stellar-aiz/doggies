@@ -27,7 +27,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 import json
 from dataclasses import dataclass
-from dataclasses import field as _default
+from dataclasses import field as dataclass_field
 from datetime import datetime
 from functools import cache
 
@@ -156,7 +156,7 @@ class Rejection:
 
 
 def _breaks_line(text: str) -> bool:
-    return any(unicodedata.category(char) == "Cc" or char in "  " for char in text)
+    return any(unicodedata.category(char) == "Cc" or char in "\u2028\u2029" for char in text)
 
 
 def _schema_rejection(error: jsonschema.ValidationError) -> Rejection:
@@ -305,6 +305,11 @@ def generic_declaration() -> Declaration:
     return declaration
 
 
+def _key_location(key: str) -> str | None:
+    """理由に添える場所としてのキー。名前の形でないキー（値が混ざりうる）は添えない。"""
+    return key if _LOCATION_KEY.fullmatch(key) else None
+
+
 def _check_text(field: Field, item: object, at: str) -> Rejection | None:
     if not isinstance(item, str):
         return Rejection("not_text", location=at)
@@ -360,8 +365,7 @@ def check_values(declaration: Declaration, type_name: str, values: Mapping[str, 
     problems: list[Rejection] = []
     for key in values:
         if tag_type.field(str(key)) is None:
-            location = str(key) if _LOCATION_KEY.fullmatch(str(key)) else None
-            problems.append(Rejection("unknown_field", location=location))
+            problems.append(Rejection("unknown_field", location=_key_location(str(key))))
     for field in tag_type.fields:
         value = values.get(field.name)
         if not value:  # None・空文字・空の一覧は「不明」
@@ -433,8 +437,8 @@ LIST_JOIN = " / "
 _LIST_SLASH = re.compile(r"(?<= )/|/(?= )")
 #: 目次の列を切ったときに、その列の末尾に付ける印。
 TRUNCATED = "…（長いので以降を省きました。全文は札にあります）"
-#: 目次の値の中で、行の形を壊す文字（``|``・改行・制御文字）の置き換え先。
-_CELL_BREAKS = re.compile(r"[\x00-\x1f\x7f-\x9f  ]+")
+#: 目次の 1 行の形を壊す文字（改行・制御文字・行区切り）。
+_LINE_BREAKS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _INDEX_ROW = re.compile(rf"- (.+?) \| id: ({PREFIX_PATTERN}_[0-9a-z]{{26}})(?: \| (.*))?")
 
 
@@ -456,10 +460,10 @@ class TagFile:
     """
 
     state: str
-    values: dict = _default(default_factory=dict)  # 先頭の塊の値（BaseLoader）
+    values: dict = dataclass_field(default_factory=dict)  # 先頭の塊の値（BaseLoader）
     problems: tuple[Rejection, ...] = ()
     empty: tuple[str, ...] = ()  # 宣言の項目のうち、キーが無いか空のもの（宣言の順）
-    spans: dict[str, tuple[int, int]] = _default(default_factory=dict)  # 項目 → その行々の (始まり, 終わり)
+    spans: dict[str, tuple[int, int]] = dataclass_field(default_factory=dict)  # 項目 → その行々の (始まり, 終わり)
     head_end: int = 0  # 先頭の塊の終わり（閉じの行の改行の直後）。塊が無ければ BOM の直後
     close_start: int = 0  # 閉じの行の始まり。塊が無ければ BOM の直後
     newline: str = "\n"  # ファイルの改行（最初の行の改行に合わせる）
@@ -578,14 +582,14 @@ def write_tag(
     本文・ほかの行・改行・BOM のバイト列は変えない。書いた結果を ``read_tag`` で読み戻し、宣言に合うこと・値のあった
     項目が同じこと・本文が同じことを確かめる。埋めるものが無ければ ``data`` をそのまま返す。
     """
-    tag_type = declaration.type(type_name)
     tag = read_tag(data, declaration, type_name)
-    if tag_type is None or tag.state == "rejected":
-        return tag.problems[0] if tag.problems else Rejection("unknown_type")
+    if tag.state == "rejected":
+        return tag.problems[0]
+    tag_type = declaration.type(type_name)
+    assert tag_type is not None  # 知らない型は read_tag が rejected にする
     unknown = [key for key in values if tag_type.field(key) is None]
     if unknown:
-        location = unknown[0] if _LOCATION_KEY.fullmatch(unknown[0]) else None
-        return Rejection("unknown_field", location=location)
+        return Rejection("unknown_field", location=_key_location(unknown[0]))
     filled = {key: values[key] for key in tag.empty if not is_empty(values.get(key))}
     problems = check_values(declaration, type_name, {**tag.values, **filled, "id": filled.get("id", tag.id)})
     if problems:
@@ -618,7 +622,7 @@ def write_tag(
 
 def _cell(text: str) -> str:
     """目次の 1 列の値: 改行・制御文字を空白にまとめ、``|`` を全角にする。"""
-    return " ".join(_CELL_BREAKS.sub(" ", text).split()).replace("|", "｜")
+    return " ".join(_LINE_BREAKS.sub(" ", text).split()).replace("|", "\uff5c")
 
 
 def index_value(value: object) -> str | list[str]:
@@ -634,7 +638,7 @@ def index_value(value: object) -> str | list[str]:
 
 def index_location(location: str) -> str:
     """目次に書く場所（行の形を壊す ``|``・改行・制御文字を ``U+FFFD`` に。空白はそのまま）。"""
-    return re.sub(r"[|\x00-\x1f\x7f-\x9f  ]", "�", location)
+    return _LINE_BREAKS.sub("\ufffd", location).replace("|", "\ufffd")
 
 
 def _cut(text: str, size: int) -> str:
@@ -683,6 +687,8 @@ def index_row(
         return " | ".join([*fixed, *(f"{name}: {value}" for name, value in columns)])
 
     line, cut = render(), []
+    if len(line.encode()) <= limit:
+        return line, ()
     for index in sorted(range(len(columns)), key=lambda i: (-len(columns[i][1].encode()), i)):
         excess = len(line.encode()) - limit
         if excess <= 0:
