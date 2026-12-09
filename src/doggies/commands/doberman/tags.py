@@ -36,7 +36,6 @@ from typing import Any
 from doggies.commands.doberman import excerpt, records, tagging
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.commands.doberman.tagging import Failed
-from doggies.domain.common.index import index_path as common_index_path
 from doggies.domain.common.object_types import ObjectType, ObjectTypes, Rejection, bundled_object_types
 from doggies.domain.common.tags import read_tag, replace_id, write_tag
 from doggies.domain.doberman import index_page
@@ -130,8 +129,8 @@ class Kind:
 
     @property
     def index_path(self) -> str:
-        """目次の場所（案件からの相対。共有の ``index_path``）。"""
-        return common_index_path(self.type)
+        """目次の場所（案件からの相対。共有の ``index_path`` を引く ``index_page.page_path``）。"""
+        return index_page.page_path(self.kind)
 
     @property
     def index_reldir(self) -> str:

@@ -57,6 +57,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 from rich.console import Console
 
@@ -441,12 +442,19 @@ def run_patrol(
     return int(failed)
 
 
-#: 対象 → 人向けの表示の違い: 整備の呼び名（拒否の文）、タグの段の呼び名、日付の整理の報告（データは日付で整理しない）、
-#: 振り分けの理由の、対象に固有の説明。
-_PRINTS: dict[str, tuple[str, str, Callable[[dict, Console, Console], None] | None, dict[str, str] | None]] = {
-    "minutes": ("議事録", "議事録", minutes_bury.print_report, None),
-    "work": ("作業", "作業", work_bury.print_report, work_bury._REASON_TEXT),
-    "data": ("データ", "データのフォルダ", None, None),
+class _Print(NamedTuple):
+    """対象ごとの人向けの表示の違い。"""
+
+    name: str  # 整備の呼び名（拒否の文）
+    label: str  # タグの段の呼び名
+    dated: Callable[[dict, Console, Console], None] | None = None  # 日付の整理の報告（データは日付で整理しない）
+    reasons: dict[str, str] | None = None  # 振り分けの理由の、対象に固有の説明
+
+
+_PRINTS = {
+    "minutes": _Print("議事録", "議事録", minutes_bury.print_report),
+    "work": _Print("作業", "作業", work_bury.print_report, work_bury._REASON_TEXT),
+    "data": _Print("データ", "データのフォルダ"),
 }
 
 
@@ -456,9 +464,9 @@ def _print_target(target: str, result: dict, console: Console, errors: Console) 
     行わなかった段（``tag``・``bury`` だけの実行で無いキー）は表示しない。移動は ``MAINTENANCE.md`` による振り分けの
     結果（``bury.print_result``）、無ければ日付の整理の報告を出す。
     """
-    name, label, dated, reasons = _PRINTS[target]
-    if bury.print_rejected(result, name, errors):
+    shown = _PRINTS[target]
+    if bury.print_rejected(result, shown.name, errors):
         return
-    if "bury" in result and not bury.print_result(result, console, errors, reasons=reasons) and dated is not None:
-        dated(result["bury"], console, errors)
-    tags.print_tag(result.get("tag"), result["index"], label, console, errors)
+    if "bury" in result and not bury.print_result(result, console, errors, reasons=shown.reasons) and shown.dated:
+        shown.dated(result["bury"], console, errors)
+    tags.print_tag(result.get("tag"), result["index"], shown.label, console, errors)

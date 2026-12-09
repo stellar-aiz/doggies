@@ -27,7 +27,6 @@ import os
 import re
 from pathlib import Path
 
-
 from doggies.commands.doberman import minutes_bury, patrol_sources, routine_tags, stages, tags, work_bury
 from doggies.commands.doberman import maintenance as layouts
 from doggies.commands.doberman.work_bury import WORK_RELDIR, period_like
