@@ -7,7 +7,7 @@
 | dogs   | 各犬の stage 定義 (`{dog}/{stage}.md`)。frontmatter は Stage 設定、body は persona | ディスクに書かない                | `load_stage_manifest` が本プロセス内で read |
 | schema | 各犬のアウトプット形式を規定し、各犬の連携を担保するために使われる     | ディスクに書かない（validation 専用 + structured output で backend へ渡す）| `SCHEMA_DIR`（Python ランタイム専用）|
 | skills | 各犬の独自のスキルを定義し、各犬の振る舞いを規定するために使われる     | user scope `~/.claude/skills/`（Codex は `~/.agents/skills/`）へ常駐 install。content-hash manifest で冪等更新（#757） | `/skill-name`                  |
-| tags   | 札（タグ）の型と項目の宣言。汎用の 4 型（議事録・作業・データ・ルーチン）を `generic.md` に書く（Issue #89） | ディスクに書かない | `domain/common/tags.py` の `generic_declaration` が本プロセス内で read |
+| ontology.md | 同梱の Ontology。議事録・作業・データ・ルーチンの 4 つの Object Type と、その Property・Link Type を宣言する（Issue #89） | ディスクに書かない | `domain/common/ontology.py` の `bundled_ontology` が本プロセス内で read（`ONTOLOGY_PATH`） |
 | doctor | 診断の手引き。共有の索引は `common.md`、本文は `shared/` と `shepherd/` に持ち主別に置く（#3725） | ディスクに書かない | `doggies doctor shepherd` は索引を渡し、LLM は該当する本文を読む（`DOCTOR_DIR`） |
 
 `dogs/` は注入されない: `load_stage_manifest` が `core/dogs/{dog}/{stage}.md` を 1 回 read し、

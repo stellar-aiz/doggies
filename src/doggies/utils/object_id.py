@@ -1,4 +1,4 @@
-"""札（タグ）の ID の発行と、形の検査（Issue #89）。
+"""Object の ID（Object Type の主キー）の発行と、形の検査（Issue #89）。
 
 形は ``{接頭辞}_{26 字}``。26 字は UUIDv7（RFC 9562）の 128 ビットを Crockford の base32 の小文字で書いたもの。
 例: ``work_01jg3k8v5pex5vsknk084sn02q``。
@@ -10,8 +10,8 @@
 - Crockford の字母は ``i`` ``l`` ``o`` ``u`` を使わない。大文字は形の違いとして拒む（検索で取り違えないため）
 - 接頭辞のほかに意味を読み取らない。時刻も読み出さない
 
-発行は機械だけが行い、LLM には発行させない。どの接頭辞が型に当たるかは宣言（``domain/common/tags.py`` の
-``Declaration.type_for_id``）が決める。ここは接頭辞の字の形しか知らない。
+発行は機械だけが行い、LLM には発行させない。どの接頭辞がどの Object Type に当たるかは Ontology
+（``domain/common/ontology.py`` の ``Ontology.type_for_id``）が決める。ここは接頭辞の字の形しか知らない。
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import time
 
 ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 BODY_CHARS = 26
-#: 接頭辞の字の形。宣言の ``prefix``（``domain/common/tags.py``）も同じ規則で検査する。
+#: 接頭辞の字の形。Ontology の ``prefix``（``domain/common/ontology.py``）も同じ規則で検査する。
 PREFIX_PATTERN = r"[a-z]{1,20}"
 _PREFIX = re.compile(PREFIX_PATTERN)
 _ID = re.compile(rf"({PREFIX_PATTERN})_([0-7][{ALPHABET}]{{{BODY_CHARS - 1}}})")

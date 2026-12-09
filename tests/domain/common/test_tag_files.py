@@ -1,14 +1,14 @@
-"""札のファイルの読み書きと目次の 1 行（Issue #89 の追加）。"""
+"""タグのファイルの読み書きと目次の 1 行（Issue #89 AC-9〜AC-11）。"""
 
 import yaml
 import pytest
 
-from doggies.domain.common.tags import (
+from doggies.domain.common.ontology import (
     LIST_JOIN,
     TRUNCATED,
     Rejection,
-    TagType,
-    generic_declaration,
+    ObjectType,
+    bundled_ontology,
     index_row,
     index_value,
     is_empty,
@@ -17,17 +17,17 @@ from doggies.domain.common.tags import (
     tag_line,
     write_tag,
 )
-from doggies.utils.tag_id import new_id
+from doggies.utils.object_id import new_id
 
-D = generic_declaration()
+D = bundled_ontology()
 WORK_ID = new_id("work")
 BODY = b"\n# \xe8\xad\xb0\xe4\xba\x8b\xe9\x8c\xb2\n\n---\n\nbody | with: colon\n"
 
 
-def _type(name: str) -> TagType:
-    tag_type = D.type(name)
-    assert tag_type is not None
-    return tag_type
+def _type(name: str) -> ObjectType:
+    object_type = D.object_type(name)
+    assert object_type is not None
+    return object_type
 
 
 # --- 読む ------------------------------------------------------------------
@@ -47,7 +47,7 @@ def test_missing_and_no_head_are_distinguished():
         (b"---\nplain words\n---\n", "invalid_frontmatter"),  # mapping の形でない
         (b"---\nid: &a x\n---\n", "yaml_alias"),
         (b"---\nid: a\nid: b\n---\n", "duplicate_key"),
-        (b"---\nsummary: old\n---\n", "unknown_field"),  # 古い形の札
+        (b"---\nsummary: old\n---\n", "unknown_key"),  # 古い形の札
         (b"---\ntopics: [a, b, c, d, e, f]\n---\n", "too_many"),
         (b"\xff", "not_utf8"),
     ],
@@ -64,7 +64,7 @@ def test_ok_tag_reports_empty_fields_and_line_positions():
     tag = read_tag(data, D, "work")
     assert tag.state == "ok"
     assert tag.id == WORK_ID
-    assert tag.empty == ("report_to", "previous_work", "routine", "topics")
+    assert tag.empty == ("report_to", "topics", "previous_work", "routine")
     start, end = tag.spans["topics"]
     assert data[start:end] == b"topics:\n"
     assert data[tag.close_start : tag.head_end] == b"---\n"
@@ -142,9 +142,9 @@ def test_nothing_to_fill_returns_the_same_bytes():
 @pytest.mark.parametrize(
     ("data", "values", "reason"),
     [
-        (b"---\nsummary: x\n---\n", {"id": WORK_ID}, "unknown_field"),  # 合わない札は書かない
+        (b"---\nsummary: x\n---\n", {"id": WORK_ID}, "unknown_key"),  # 合わない札は書かない
         (None, {"topics": ["a"]}, "missing_id"),  # ID の無い札は作らない
-        (None, {"id": WORK_ID, "summary": "x"}, "unknown_field"),
+        (None, {"id": WORK_ID, "summary": "x"}, "unknown_key"),
         (None, {"id": WORK_ID, "topics": ["a\nb"]}, "not_one_line"),
         (None, {"id": new_id("data")}, "id_type_mismatch"),
     ],
@@ -183,14 +183,14 @@ def test_index_row_shape():
     assert cut == ()
     assert line == (
         f"- 3_Work/20261209_価格�調査/ | id: {WORK_ID} | date: 2026-12-09T10:30 | report_to: 営業 ｜ 本部長"
-        f" | previous_work: {WORK_VALUES['previous_work']} | routine: {WORK_VALUES['routine']}"
-        " | topics: 価格改定 / A ／ B / x/y | latest: 価格改定"
+        " | topics: 価格改定 / A ／ B / x/y"
+        f" | previous_work: {WORK_VALUES['previous_work']} | routine: {WORK_VALUES['routine']} | latest: 価格改定"
     )
 
 
 @pytest.mark.parametrize("type_name", ["minutes", "work", "data"])
 def test_index_row_round_trips(type_name):
-    tag_type = _type(type_name)
+    object_type = _type(type_name)
     values = {
         "id": new_id(type_name),
         "title": "定例\n会議: 第 3 回",
@@ -200,9 +200,9 @@ def test_index_row_round_trips(type_name):
         "topics": ["価格改定", "物流 / 倉庫"],
         "report_to": "",
     }
-    values = {key: value for key, value in values.items() if tag_type.field(key)}
-    line, _ = index_row(tag_type, "1_Communication/Minutes/a.md", values, [("latest", "価格改定")])
-    row = parse_index_row(tag_type, line)
+    values = {key: value for key, value in values.items() if key in object_type.keys}
+    line, _ = index_row(object_type, "1_Communication/Minutes/a.md", values, [("latest", "価格改定")])
+    row = parse_index_row(object_type, line)
     assert row is not None
     assert row.location == "1_Communication/Minutes/a.md"
     assert row.id == values["id"]

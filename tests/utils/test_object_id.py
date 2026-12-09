@@ -1,12 +1,12 @@
-"""札の ID の発行と形の検査（Issue #89 AC-1〜AC-3）。"""
+"""Object の ID（主キー）の発行と形の検査（Issue #89 AC-1〜AC-3）。"""
 
 import re
 import uuid
 
 import pytest
 
-from doggies.domain.common.tags import generic_declaration
-from doggies.utils.tag_id import ALPHABET, new_id, prefix_of
+from doggies.domain.common.ontology import bundled_ontology
+from doggies.utils.object_id import ALPHABET, new_id, prefix_of
 
 
 def _decode(text: str) -> uuid.UUID:
@@ -68,8 +68,8 @@ def test_malformed_ids_are_rejected(text):
 def test_unknown_prefix_has_no_type():
     body = new_id("work").removeprefix("work_")
     assert prefix_of(f"memo_{body}") == "memo"  # 字の形は合う
-    assert generic_declaration().type_for_id(f"memo_{body}") is None
-    assert generic_declaration().type_for_id(f"work_{body}") == generic_declaration().type("work")
+    assert bundled_ontology().type_for_id(f"memo_{body}") is None
+    assert bundled_ontology().type_for_id(f"work_{body}") == bundled_ontology().object_type("work")
 
 
 def test_version_and_variant_are_checked():
