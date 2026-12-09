@@ -84,15 +84,15 @@ from doggies.services.runlog import RunLog
 _FAILED = tags.FAILED
 
 
-def _write_index(project: Path, log: RunLog, *, reissue: bool) -> dict:
+def _write_index(project: Path, log: RunLog) -> dict:
     """移動・タグの後の場所で議事録を走査し、目次を作り直す。``--json`` の ``index`` に足す値。"""
     patrol_sources.observe(project, "minutes")
-    return minutes_tags.regenerate_index(project, log, reissue=reissue)
+    return minutes_tags.regenerate_index(project, log)
 
 
 def _missing_minutes_index(project: Path, log: RunLog, dry_run: bool) -> dict:
     if not dry_run and (project / minutes_tags.INDEX_PATH).is_file():
-        return _write_index(project, log, reissue=False)
+        return _write_index(project, log)
     log.event_sync("minutes_index_written", stage="patrol", outcome="minutes_dir_missing", listed=0)
     return {"outcome": "minutes_dir_missing", "reason": None, "listed": 0}
 
@@ -152,7 +152,7 @@ def _patrol_minutes(
         return result | {"index": index | {"outcome": "dry_run", "reason": None}}
     if "tag" in steps:
         result["tag"] = minutes_tags.run_tags(project, log, limit=limit, backend_name=backend_name)
-    index |= _write_index(project, log, reissue="tag" in steps)
+    index |= _write_index(project, log)
     return result | {"index": index}
 
 
@@ -196,7 +196,7 @@ def _bury_by_layout(
         )
     if tag is not None:
         result["tag"] = tag
-    index |= _write_index(project, log, reissue="tag" in steps)
+    index |= _write_index(project, log)
     return result | {"index": index}
 
 

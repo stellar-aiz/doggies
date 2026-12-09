@@ -39,7 +39,7 @@
 Issue #90 より前の形の ``data_folder_*`` と分ける）、ルーチンが ``routine``（Doberman は集めるだけで書かない）。
 ``{頭}_tagged`` は ID・新しく書いたか書き足したか（``mode``）・足したキーと聞いた Property の名前、``{頭}_tag_failed``
 は理由、``{頭}_tag_mismatched`` は形の合わないタグ（古い形は ``unknown_key``。書き換えない）の場所と理由の名前、
-``{頭}_tag_unreadable`` は読めなかったタグ、``{頭}_tag_id_reissued`` は写したタグに付け直した新旧の ID、
+``{頭}_tag_unreadable`` は読めなかったタグ、``{頭}_tag_id_reissued`` は写したタグにタグの段で付け直した新旧の ID、
 ``{頭}_tag_id_duplicate`` は決められない同じ ID の場所の一覧を出す（値は出さない）。目次（``{対象}_index_written``。
 議事録・作業・データ・ルーチン）は載せた数・載せなかった数と、切れた参照（``{対象}_index_link_broken``。前の作業と
 使ったルーチン）を出す。データの管理用の値は ``data_folders_state_written``・``_removed``・``_failed``。案件の整備定義
@@ -531,9 +531,9 @@ _VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doct
 # - {頭}_tag_id_duplicate: 同じ ID が 2 か所以上にあり、元を決められない（前回の目次に無い・前回も重なっていた・
 #   どれも動いた。ルーチンは常にこれ）。どれも書き換えず、目次には両方載る
 # - {対象}_index_link_broken: id の Property（field。previous_work・routine）の指す ID（target）が指す先の目次に無い
-# - {対象}_index_written: listed は載せた行、not_listed は ID の無いタグ・形の合わないタグなど、reissued・duplicates・
+# - {対象}_index_written: listed は載せた行、not_listed は ID の無いタグ・形の合わないタグなど、duplicates・
 #   broken_links は件数。ルーチンの outcome no_routines はルーチンも目次も無いので作らなかった。行は JSON の 1 行
-#   （- {"id": …, "path": …}）で日時の新しい順、最新の印・切り詰めは無い。_index_line_truncated は以前の版だけ
+#   （- {"id": …, "path": …}）で日時の新しい順、最新の印・切り詰めは無い。_index_line_truncated・reissued は以前の版だけ
 # - data_folders_state_written / _removed / _failed: データのフォルダの管理用の値
 #   .doggies/doberman/tag-state/{ID}.json（指紋・件数・実行番号）を書いた・どのタグにも無い ID の物を消した・失敗した
 _TAG_COUNTS = ("incomplete", "absent", "complete", "mismatched", "unreadable")

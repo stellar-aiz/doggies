@@ -303,14 +303,14 @@ def write_states(project: Path, found: Scan, settled: tags.Found, log: RunLog) -
     return {"state_written": written, "state_removed": removed}
 
 
-def regenerate_index(project: Path, log: RunLog, *, reissue: bool = True) -> dict:
-    """フォルダを走査し直して目次を作り直し、管理用の値を揃える。"""
+def regenerate_index(project: Path, log: RunLog) -> dict:
+    """フォルダを走査し直して目次を作り直し、管理用の値を揃える（タグは書き換えない）。"""
     found = scan(project)
     settled = units(project, found)
-    index = tags.write_index(project, KIND, settled, log, reissue=reissue)
+    index = tags.write_index(project, KIND, settled, log)
     if index["outcome"] in tags.FAILED:
         return index
-    return index | write_states(project, found, units(project, scan(project)) if index["reissued"] else settled, log)
+    return index | write_states(project, found, settled, log)
 
 
 def patrol_data(
@@ -345,7 +345,7 @@ def patrol_data(
     if not (project / DATA_RELDIR).is_dir():
         missing = {"outcome": "data_dir_missing", "reason": None, "listed": 0}
         if not dry_run and (project / INDEX_PATH).is_file():
-            missing = regenerate_index(project, log, reissue=False)
+            missing = regenerate_index(project, log)
         else:
             log.event_sync("data_index_written", stage="patrol", outcome="data_dir_missing", listed=0)
         return summary | {"tag": tags.idle("data_dir_missing", limit, None), "index": index | missing}
@@ -372,5 +372,6 @@ def patrol_data(
             log.mark_failed("data_tag_failed", count=failed)
         tag |= {"limit": limit, "files_asked": len(asked), "files_failed": failed}
         tag["failed"] += failed
+        tag["reissued"] = tags.reissue_ids(project, KIND, units(project, scan(project)), log)
         result["tag"] = tag
-    return result | {"index": index | regenerate_index(project, log, reissue="tag" in steps)}
+    return result | {"index": index | regenerate_index(project, log)}

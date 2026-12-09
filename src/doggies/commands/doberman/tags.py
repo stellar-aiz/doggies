@@ -10,11 +10,14 @@
   決め、LLM には聞く Property（``Tag.asked``）だけを 1 件 1 回聞く（ツールを持たない stage）。``write_tag`` は空の
   キーだけを埋め、先頭の塊を型の定義の順に書き直す。書く直前に読み直し、走査のときのバイト列と違えば書かない
   （``records.replace_if_unchanged``）。形の合わないタグは書き換えず、理由の名前と場所を ``{kind}_tag_mismatched`` に
-  残す。ルーチンのタグは書かない（``Kind.writes`` が偽。書くのは ``work routine-id``）
-- **目次を作る**（``write_index``）: ID を持つ型の定義に合うタグだけを 1 行ずつ載せる。同じ ID が 2 か所にあれば、
+  残す。ルーチンのタグは書かない（``tag_units`` を呼ばない。書くのは ``work routine-id``）
+- **ID を付け直す**（``reissue_ids``）: タグを書く段の最後に、書いた後の走査で行う。同じ ID が 2 か所にあれば、
   書き換える前の目次（``index_rows`` で読んだ ID と場所）と照らして元を決め、ほかに新しい ID を付け直す
-  （``replace_id``。``{kind}_tag_id_reissued``。決められなければ ``{kind}_tag_id_duplicate``）。値の形 ``id`` の
-  Property（前の作業・使ったルーチン）の指す先がその型の目次に無ければ ``{kind}_index_link_broken``
+  （``replace_id``。``{kind}_tag_id_reissued``）。タグを書く段を行わない実行（``bury`` だけ・``--dry-run``・
+  ``sniff``・対象のフォルダが無い）とルーチンは付け直さない
+- **目次を作る**（``write_index``）: ID を持つ型の定義に合うタグだけを 1 行ずつ載せる。タグは書き換えない。
+  元を決められない同じ ID は ``{kind}_tag_id_duplicate``、値の形 ``id`` の Property（前の作業・使ったルーチン）の
+  指す先がその型の目次に無ければ ``{kind}_index_link_broken``
 
 値（題名・人名・話題）は RunLog に残さない。残すのは場所・ID・Property の名前・理由の名前だけ。
 """
@@ -26,7 +29,7 @@ import os
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -105,7 +108,6 @@ class Kind:
     title: str
     intro: str
     bare_is_absent: bool = False  # 先頭の塊の無いファイルをタグの無い物とみなす（議事録）
-    writes: bool = True  # Doberman がタグを書く・付け直すか（ルーチンは偽。集めて目次にするだけ）
     check_name: Callable[[str], None] | None = None  # タグのファイルの名前の検査（議事録のファイル名）
     after_write: Callable[[Path, Unit, bytes, bytes, RunLog], str | None] | None = None  # 書いた後（台帳の引き継ぎ）
     event: str = ""  # タグのイベントの名前の頭（空なら ``kind``）。データはファイル 1 件の ``data_tag*`` と分ける
@@ -362,6 +364,7 @@ def idle(outcome: str, limit: int, found: Found | None) -> dict:
         **found.counts(),
         **zero,
         "remaining": len(found.pending),
+        "reissued": [],
         "mismatched_items": found.mismatched,
         "unreadable_items": found.unreadable,
         "results": [],
@@ -460,26 +463,30 @@ def _reissue(project: Path, kind: Kind, unit: Unit, log: RunLog) -> str | None:
     return fresh
 
 
-def settle_ids(
-    project: Path, kind: Kind, found: Found, log: RunLog, *, reissue: bool, known: dict[str, set[str]] | None = None
-) -> tuple[list[Row], dict]:
-    """同じ ID のタグを決め、目次に載せる行と、``index`` に足す値（付け直し・決められない重複・切れた参照）を返す。
+def reissue_ids(project: Path, kind: Kind, found: Found, log: RunLog) -> list[dict]:
+    """同じ ID のタグのうち、元でない側に新しい ID を付け直し、付け直した ``{"path", "old_id", "new_id"}`` を返す。
 
-    ``reissue`` が偽（``sniff``・``--dry-run``・``bury`` だけの実行・タグを書かない対象）なら書き換えず、数えるだけ。
-    ``known`` はほかの型の目次に載る ID（作業の使ったルーチンを照らすルーチンの ID）。自分の型の ID は行から足す。
+    タグを書く段の最後に、書いた後の走査（``found``）で呼ぶ。元は書き換える前の目次（``previous_places``）と照らして
+    決める（``index_page.duplicates``）。決められない重複は書き換えず、目次の段が ``{kind}_tag_id_duplicate`` で残す。
     """
-    rows = rows_of(found)
-    to_reissue, undecided = index_page.duplicates(rows, previous_places(project, kind))
+    to_reissue, _ = index_page.duplicates(rows_of(found), previous_places(project, kind))
     by_place = {unit.location: unit for unit in found.units}
     reissued: list[dict] = []
     for place, old in sorted(to_reissue.items()):
-        fresh = _reissue(project, kind, by_place[place], log) if reissue and kind.writes else None
-        if fresh is not None:
+        if (fresh := _reissue(project, kind, by_place[place], log)) is not None:
             reissued.append({"path": place, "old_id": old, "new_id": fresh})
-    if reissued:
-        renamed = {item["path"]: item["new_id"] for item in reissued}
-        rows = [replace(row, values=row.values | {"id": renamed[row.location]}) if row.location in renamed else row
-                for row in rows]  # fmt: skip
+    return reissued
+
+
+def settle_ids(
+    project: Path, kind: Kind, found: Found, log: RunLog, *, known: dict[str, set[str]] | None = None
+) -> tuple[list[Row], dict]:
+    """目次に載せる行と、``index`` に足す値（決められない重複・切れた参照）を返す。タグは書き換えない。
+
+    ``known`` はほかの型の目次に載る ID（作業の使ったルーチンを照らすルーチンの ID）。自分の型の ID は行から足す。
+    """
+    rows = rows_of(found)
+    _, undecided = index_page.duplicates(rows, previous_places(project, kind))
     for object_id, places in undecided:
         log.event_sync(
             f"{kind.prefix}_tag_id_duplicate",
@@ -501,8 +508,6 @@ def settle_ids(
             target=target,
         )
     extra = {
-        "reissued": reissued,
-        "pending_reissue": len(to_reissue) - len(reissued),
         "duplicates": [{"id": object_id, "paths": places} for object_id, places in undecided],
         "broken_links": [{"path": place, "field": name, "target": target} for place, name, target in broken],
     }
@@ -523,11 +528,10 @@ def write_index(
     found: Found,
     log: RunLog,
     *,
-    reissue: bool = True,
     known: dict[str, set[str]] | None = None,
 ) -> dict:
-    """目次を作り直し、``--json`` の ``index`` を返す（``{kind}_index_written``）。"""
-    rows, extra = settle_ids(project, kind, found, log, reissue=reissue, known=known)
+    """目次を作り直し、``--json`` の ``index`` を返す（``{kind}_index_written``）。タグは書き換えない。"""
+    rows, extra = settle_ids(project, kind, found, log, known=known)
     data = index_bytes(kind, rows)
     written = records.write_index(project, Path(kind.index_reldir), data, index_page.NAME)
     numbers = {
@@ -535,7 +539,6 @@ def write_index(
         "not_listed": len(found.units) - len(rows),
         "mismatched": found.count("mismatched"),
         "unreadable": len(found.unreadable),
-        "reissued": len(extra["reissued"]),
         "duplicates": len(extra["duplicates"]),
         "broken_links": len(extra["broken_links"]),
     }
@@ -554,7 +557,7 @@ def write_index(
     if written.outcome in FAILED:
         log.mark_failed(FAILED[written.outcome], path=index_path(kind))
     return {"path": index_path(kind), "outcome": written.outcome, "reason": reason, **numbers} | {
-        key: extra[key] for key in ("reissued", "duplicates", "broken_links")
+        key: extra[key] for key in ("duplicates", "broken_links")
     }
 
 
@@ -637,6 +640,10 @@ def print_tag(tag: dict | None, index: dict, label: str, console, errors) -> Non
             )
         for item in tag.get("unreadable_items", []):
             console.print(f"- タグを読めない{label}: {item['path']}（{why(item['reason'])}）")
+        for item in tag.get("reissued", []):
+            console.print(
+                f"- 複製されたタグに新しい ID を付けました: {item['path']}（{item['old_id']} → {item['new_id']}）"
+            )
     _print_index(index, console, errors)
 
 
@@ -678,10 +685,6 @@ def _print_index(index: dict, console, errors) -> None:  # noqa: ANN001
         "write_failed": f"{index['path']} を書き込めませんでした（{index['reason']}）。元の内容は残っています。",
     }
     (errors if outcome in FAILED else console).print(messages[outcome])
-    for item in index.get("reissued", []):
-        console.print(
-            f"- 複製されたタグに新しい ID を付けました: {item['path']}（{item['old_id']} → {item['new_id']}）"
-        )
     for item in index.get("duplicates", []):
         console.print(
             f"- 同じ ID のタグが複数あります（どれが元か決められないので、どれも書き換えていません）: {item['id']}"

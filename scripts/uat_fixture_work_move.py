@@ -190,7 +190,7 @@ def _current_index(project: Path) -> None:
     found = work_tags.scan(project)
     assert not found.pending, [unit.location for unit in found.pending]
     with RunLog(cwd=project, dog="doberman", run_kind="uat-fixture") as log:
-        written = work_tags.regenerate_index(project, log, reissue=False)
+        written = work_tags.regenerate_index(project, log)
     if written.get("outcome") not in ("written", "unchanged"):  # 失敗は結果で返る
         raise RuntimeError(f"fixture_index_not_written: {written.get('outcome')} {written.get('reason')}")
 

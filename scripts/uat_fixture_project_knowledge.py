@@ -221,8 +221,8 @@ def _seed_project(home: Path, name: str, charter: str, minutes: dict, works: dic
         values |= {"previous_work": ids[continues]} if continues else {}
         _write(folder / "TAG.md", _tag("work", values | {"topics": [summary[:50]]}))
     with RunLog(cwd=project, dog="doberman", run_kind="uat-fixture") as log:
-        _written(minutes_tags.regenerate_index(project, log, reissue=False))
-        _written(work_tags.regenerate_index(project, log, reissue=False))
+        _written(minutes_tags.regenerate_index(project, log))
+        _written(work_tags.regenerate_index(project, log))
     return project
 
 

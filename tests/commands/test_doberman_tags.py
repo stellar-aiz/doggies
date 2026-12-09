@@ -175,10 +175,38 @@ def test_a_copied_work_gets_a_new_id_and_the_original_keeps_it(tmp_path: Path, m
     assert copied != original and copied.startswith("work_")
     [event] = _events(tmp_path, "work_tag_id_reissued")
     assert event["payload"]["old_id"] == original and event["payload"]["new_id"] == copied
-    assert payload["index"]["reissued"] == [
-        {"path": "3_Work/20261201_1000_写し/", "old_id": original, "new_id": copied}
-    ]
+    assert payload["tag"]["reissued"] == [{"path": "3_Work/20261201_1000_写し/", "old_id": original, "new_id": copied}]
+    assert "reissued" not in payload["index"]
     assert len(_index(tmp_path, "work")) == 2
+    # 付け直しはタグの段の中で、目次を書く前に済んでいる
+    [run] = [
+        path for path in (tmp_path / ".doggies").rglob("events.jsonl") if "work_tag_id_reissued" in path.read_text()
+    ]
+    names = [json.loads(line)["event"] for line in run.read_text(encoding="utf-8").splitlines()]
+    assert names.index("work_tag_id_reissued") < names.index("work_index_written")
+
+
+@pytest.mark.parametrize("target", ["minutes", "work", "data"])
+def test_the_index_step_alone_does_not_reissue(tmp_path: Path, monkeypatch, target: str) -> None:
+    """``bury`` だけの実行（タグの段を行わない）は、決められる複製があってもタグを書き換えない。"""
+    if target == "minutes":
+        (tmp_path / _MINUTES).mkdir(parents=True)
+        (tmp_path / _MINUTES / "20261201_1000_元.md").write_text("# 元\n", encoding="utf-8")
+        _patrol(tmp_path, monkeypatch, target)
+        shutil.copy(tmp_path / _MINUTES / "20261201_1000_元.md", tmp_path / _MINUTES / "20261201_1000_写し.md")
+        files = sorted((tmp_path / _MINUTES).glob("*.md"))
+    else:
+        root = tmp_path / (_WORK if target == "work" else _DATA)
+        (root / "20261201_1000_元").mkdir(parents=True)
+        (root / "20261201_1000_元" / "memo.md").write_text("# 価格\n", encoding="utf-8")
+        _patrol(tmp_path, monkeypatch, target)
+        shutil.copytree(root / "20261201_1000_元", root / "20261201_1000_写し")
+        files = sorted(root.rglob("TAG.md"))
+    before = {path: path.read_bytes() for path in files}
+    payload = _patrol(tmp_path, monkeypatch, target, verb="bury")
+    assert {path: path.read_bytes() for path in files} == before
+    assert "tag" not in payload
+    assert not _events(tmp_path, f"{'data_folders' if target == 'data' else target}_tag_id_reissued")
 
 
 def test_copy_and_move_together_changes_nothing_and_is_reported(tmp_path: Path, monkeypatch) -> None:

@@ -1,7 +1,7 @@
 """ルーチンのタグ ``3_Work/Routine/<名前>/TAG.md`` を集め、ルーチンの目次を作る（LLM 不使用、Issue #90）。
 
 ルーチンのタグ（``id``・``name``）を書くのは ``work routine-id``（Issue #91）で、Doberman は書かない・埋めない・ID を
-付け直さない（``Kind.writes`` が偽）。ここは走査（``scan``）と、``tags.write_index`` で
+付け直さない（``tags.tag_units``・``tags.reissue_ids`` を呼ばない）。ここは走査（``scan``）と、``tags.write_index`` で
 ``.doggies/index/routine/ALL_INDEX.md`` を作ることだけを持つ。作業の目次を作るときに一緒に作り（``work_tags``）、
 ルーチンの目次に載る ID で、作業の「使ったルーチン」の切れた参照を検査する。
 
@@ -29,7 +29,6 @@ KIND = tags.Kind(
     spec=None,
     title=paging.TITLE,
     intro=paging.INTRO,
-    writes=False,
     log_root=paging.ROUTINES_PREFIX,
 )
 INDEX_PATH = tags.index_path(KIND)
@@ -77,4 +76,4 @@ def regenerate_index(project: Path, log: RunLog) -> tuple[dict, set[str]]:
         # ルーチンが 1 つも無い案件に空の目次を作らない（作業の使ったルーチンは、どれも切れた参照になる）。
         log.event_sync("routine_index_written", stage="patrol", outcome="no_routines", listed=0)
         return {"path": INDEX_PATH, "outcome": "no_routines", "reason": None, "listed": 0}, known
-    return tags.write_index(project, KIND, found, log, reissue=False), known
+    return tags.write_index(project, KIND, found, log), known
