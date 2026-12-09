@@ -23,10 +23,15 @@ export function PluginSuggestionsProvider({ children }: { children: ReactNode })
   const startedRef = useRef(false)
 
   // 読んで配る。失敗したら空のまま原因をログに残す。unmount 後の結果は捨てる。
+  // 採るのは最後に始めた読み出しの結果だけ（遅れて終わった古い読み出しで、新しい一覧を上書きしない）。
   const disposedRef = useRef(false)
-  const load = useCallback(() => loadSuggestions()
-    .then((next) => { if (!disposedRef.current) setSuggestions(next) })
-    .catch((error: unknown) => log(`plugin suggestions failed detail=${detail(error)}`)), [])
+  const latestRef = useRef(0)
+  const load = useCallback(() => {
+    const seq = ++latestRef.current
+    return loadSuggestions()
+      .then((next) => { if (!disposedRef.current && seq === latestRef.current) setSuggestions(next) })
+      .catch((error: unknown) => log(`plugin suggestions failed detail=${detail(error)}`))
+  }, [])
 
   useEffect(() => {
     // StrictMode の mount→cleanup→mount 二重実行で spawn が倍化しないようにする（他 provider と同じ規約）。
@@ -36,17 +41,20 @@ export function PluginSuggestionsProvider({ children }: { children: ReactNode })
   }, [load])
 
   // plugin が入れ替わったら（#74。依存パックからの取り込み）読み直す。再起動しなくても、次に開く会話に出る。
+  // 登録を外すかは effect ごとの `disposed` で決める（StrictMode の 2 回目の mount が ref を戻しても、1 回目の listener を残さない）。
   useEffect(() => {
     disposedRef.current = false
+    let disposed = false
     let stop: (() => void) | undefined
     onPluginsChanged(() => {
       log("plugins changed, reloading husky suggestions")
       void load()
     })
-      .then((unlisten) => { if (disposedRef.current) unlisten(); else stop = unlisten })
+      .then((unlisten) => { if (disposed) unlisten(); else stop = unlisten })
       .catch((error: unknown) => log(`plugins changed listener failed detail=${detail(error)}`))
     return () => {
       disposedRef.current = true
+      disposed = true
       stop?.()
     }
   }, [load])
