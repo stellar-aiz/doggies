@@ -11,7 +11,8 @@ import pytest
 from click.testing import CliRunner
 
 from doggies.cli import cli
-from doggies.domain.doberman.work_tag import FIELDS, read_tag
+from doggies.commands.work.tag import read_head
+from doggies.domain.common.tags import check_values, generic_declaration
 
 _NOW = "20261203_1030"
 
@@ -42,6 +43,30 @@ def _work(project: Path, name: str, tag: str | None = None, delivered: tuple[int
     return folder
 
 
+_WORK_ID = "work_01m9cgx2a5ewv9ms7rcc2p2p6g"
+
+
+def _new_tag(extra: str = "") -> str:
+    """新しい形の作業の札（Issue #91）。空の項目は ``""``・``[]``。"""
+    return (
+        f'---\nid: "{_WORK_ID}"\ndate: "2026-12-03T09:00+09:00"\nreport_to: ""\nprevious_work: ""\n'
+        f'routine: ""\ntopics: []\n{extra}---\n'
+    )
+
+
+def _tag(folder: Path) -> dict:
+    head = read_head((folder / "TAG.md").read_bytes())
+    assert not isinstance(head, str), head
+    return head.values
+
+
+def _routine(project: Path, name: str, text: str) -> Path:
+    path = project / "3_Work" / "Routine" / name / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
 def _snapshot(folder: Path) -> dict[str, bytes]:
     return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
 
@@ -58,10 +83,10 @@ def test_ac1_new_work_in_an_empty_project(project):
     assert code == 0 and out["rule"] == "new" and out["continues"] is None
     assert out["outputs"] == "3_Work/20261203_1030_売上分析/v1/outputs"
     assert (project / out["outputs"]).is_dir()
-    tag = (project / out["folder"] / "TAG.md").read_text(encoding="utf-8")
-    assert tag == "---\nsummary: 売上の分析\n---\n"
-    parsed = read_tag(tag.encode())
-    assert parsed.state == "complete" and set(parsed.values) <= set(FIELDS)
+    values = _tag(project / out["folder"])
+    assert values["id"] == out["tag_id"] and values["id"].startswith("work_")
+    assert values["date"].startswith("2026-12-03T10:30") and "summary" not in values
+    assert check_values(generic_declaration(), "work", values) == ()
 
 
 def test_ac2_same_day_undelivered_keeps_the_version(project):
@@ -90,8 +115,8 @@ def test_ac4_previous_day_starts_a_new_folder_that_continues_it(project):
     before = _snapshot(old)
     code, out = _start("name", "売上分析")
     assert code == 0 and out["rule"] == "new_day" and out["folder"] == "3_Work/20261203_1030_売上分析"
-    tag = (project / out["folder"] / "TAG.md").read_text(encoding="utf-8")
-    assert tag == "---\nsummary: 売上の分析\ncontinues: 20261202_1500_売上分析\n---\n"
+    # 前の作業の札が古い形（ID が無い）なので、前の作業の ID は空のまま。前の札は変えない（Issue #91）
+    assert _tag(project / out["folder"])["previous_work"] == ""
     assert _snapshot(old) == before
 
 
@@ -100,7 +125,6 @@ def test_ac5_moved_previous_work_is_found_and_continued_by_name(project):
     code, out = _start("name", "売上分析")
     assert code == 0 and out["previous"] == "3_Work/2026-11/20261101_0930_売上分析"
     assert out["continues"] == "20261101_0930_売上分析" and out["folder"] == "3_Work/20261203_1030_売上分析"
-    assert "continues: 20261101_0930_売上分析\n" in (project / out["folder"] / "TAG.md").read_text(encoding="utf-8")
 
 
 def test_ac6_unchained_works_need_confirmation_and_nothing_is_created(project):
@@ -123,9 +147,8 @@ def test_chained_works_choose_the_newest(project):
 def test_ac7_routine_without_a_run_today_gets_a_quoted_name(project):
     code, out = _start("routine", "123", summary="週次の集計")
     assert code == 0 and out["folder"] == "3_Work/20261203_1030_123"
-    tag = (project / out["folder"] / "TAG.md").read_text(encoding="utf-8")
-    assert tag == "---\nsummary: 週次の集計\nroutine: '123'\n---\n"
-    assert read_tag(tag.encode()).values["routine"] == "123"
+    # 定義が無いルーチンは ID で指せないので、使ったルーチンは空（Issue #91）
+    assert _tag(project / out["folder"])["routine"] == ""
 
 
 def test_ac8_routine_run_today_and_delivered_moves_to_the_next_version(project):
@@ -160,23 +183,27 @@ def test_ac10_existing_tag_keeps_status_project_fields_and_summary(project):
     # ルーチンの候補ではない（routine が無い）ので新しい作業。既存の物は変えない
     assert code == 0 and (folder / "TAG.md").read_text(encoding="utf-8") == original
     code, out = _start("name", "--place", "3_Work/20261203_0900_weekly", "weekly", summary="新しい概要")
-    assert code == 0 and out["tag"] == "kept"
+    assert code == 0 and (out["tag"], out["tag_problem"]) == ("mismatched", "missing_id")
     assert (folder / "TAG.md").read_text(encoding="utf-8") == original
 
 
 def test_existing_tag_of_a_routine_work_gets_only_the_missing_routine(project):
-    folder = _work(project, "20261203_0900_weekly", "---\nsummary: 元の概要\nstatus: 完了\n---\n")
+    _routine(project, "weekly", "---\nid: routine_01m9cgx2a5ewv9ms7rcc2p2p6h\nname: weekly\n---\n")
+    original = _new_tag(extra="status: 完了\n")
+    folder = _work(project, "20261203_0900_weekly", original)
     code, out = _start("routine", "--place", "3_Work/20261203_0900_weekly", "weekly", summary="新しい概要")
     assert code == 0 and out["tag"] == "added"
-    expected = "---\nsummary: 元の概要\nstatus: 完了\nroutine: weekly\n---\n"
+    expected = original.replace('routine: ""', 'routine: "routine_01m9cgx2a5ewv9ms7rcc2p2p6h"')
     assert (folder / "TAG.md").read_text(encoding="utf-8") == expected
 
 
 def test_empty_routine_line_is_not_doubled(project):
-    folder = _work(project, "20261203_0900_weekly", "---\nsummary: s\nroutine:\n---\n")
+    _routine(project, "weekly", "---\nid: routine_01m9cgx2a5ewv9ms7rcc2p2p6h\nname: weekly\n---\n")
+    folder = _work(project, "20261203_0900_weekly", _new_tag().replace('routine: ""', "routine:"))
     code, out = _start("routine", "--place", "3_Work/20261203_0900_weekly", "weekly")
-    assert code == 0 and out["tag"] == "kept"
-    assert (folder / "TAG.md").read_text(encoding="utf-8") == "---\nsummary: s\nroutine:\n---\n"
+    assert code == 0 and out["tag"] == "added"
+    text = (folder / "TAG.md").read_text(encoding="utf-8")
+    assert text.count("routine:") == 1 and 'routine: "routine_01m9cgx2a5ewv9ms7rcc2p2p6h"\n' in text
 
 
 def test_hidden_files_in_outputs_are_not_a_delivery(project):
@@ -189,7 +216,7 @@ def test_hidden_files_in_outputs_are_not_a_delivery(project):
 def test_broken_tag_is_left_alone(project):
     folder = _work(project, "20261203_0900_売上分析", "---\nsummary: [\n---\n")
     code, out = _start("name", "--place", "3_Work/20261203_0900_売上分析", "売上分析")
-    assert code == 0 and out["tag"] == "unreadable"
+    assert code == 0 and (out["tag"], out["tag_problem"]) == ("mismatched", "invalid_yaml")
     assert (folder / "TAG.md").read_text(encoding="utf-8") == "---\nsummary: [\n---\n"
 
 
