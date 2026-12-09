@@ -1225,6 +1225,5 @@
   "タグの付いたデータ {{count}} 件": "{{count}} data folders with a tag",
   "タグの付いたデータ {{count}} 件_one": "{{count}} data folder with a tag",
   "場所を見る": "Show locations",
-  "理由: {{reason}}": "Reason: {{reason}}",
-  "{{path}}: {{reason}}": "{{path}}: {{reason}}"
+  "理由: {{reason}}": "Reason: {{reason}}"
 }

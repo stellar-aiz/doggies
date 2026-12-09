@@ -30,7 +30,10 @@ vi.mock('@/components/ai-agent/project-memory-section', () => ({ ProjectMemorySe
 vi.mock('@/components/markdown-preview-dialog', () => ({ MarkdownPreviewDialog: ({ relPath }: { relPath: string }) => <div role="dialog" aria-label={relPath} /> }))
 vi.mock('@/components/ai-agent/agent-avatar-image', () => ({ AgentAvatarImage: () => null }))
 vi.mock('@/components/ai-agent/turn-error-notice', () => ({ TurnReply: ({ text }: { text: string }) => { mock.reply(text); return <p>{text}</p> } }))
-vi.mock('@/lib/doberman', () => ({
+vi.mock('@/lib/doberman', async (importOriginal) => ({
+  // 件数だけから決まる計算は本物を使う（CLI は呼ばない）。
+  isCounted: (await importOriginal<typeof import('@/lib/doberman')>()).isCounted,
+  taggedCount: (await importOriginal<typeof import('@/lib/doberman')>()).taggedCount,
   runDobermanContextProposalStart: (...args: unknown[]) => focus.startProposal(...args),
   runDobermanPatrolDue: async () => ({ due: false }),
   DOBERMAN_SNIFF_TARGETS: ['minutes', 'data', 'work'],

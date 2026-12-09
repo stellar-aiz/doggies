@@ -3,7 +3,7 @@ import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useDobermanChat, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
 import {
-  DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, type DobermanPatrolLimit,
+  DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, isCounted, taggedCount, type DobermanPatrolLimit,
   type DobermanDataSniffCounts, type DobermanDataPatrolResult, type DobermanMinutesSniffCounts, type DobermanMinutesPatrolResult,
   type DobermanMinutesStatus, type DobermanSniffBuryPlan, type DobermanSniffMaintenance, type DobermanBrokenLink,
   type DobermanDuplicateId, type DobermanMismatchedTag,
@@ -379,16 +379,6 @@ type TagProblemCounts = Pick<DobermanMinutesSniffCounts, "mismatched" | "unreada
 const hasTagProblems = (counts: TagProblemCounts) =>
   counts.mismatched + counts.unreadable + (counts.duplicates_total ?? 0) + (counts.broken_links_total ?? 0) > 0
 
-/**
- * 対象ごとの欄の 1 段目（Issue #115）。タグの付いた物（型の定義に合うタグを持つ物）の件数で、0 件でも出す。
- * 目次の行ではなくタグを数える（目次が古くても今の数になる）。incomplete はタグの無い物（absent）を含むので引く。
- * 数えていない対象（対象フォルダが無い・整理ルールが拒否された）は null（0 件と出すと読み違える）。
- */
-function taggedCount(counts: Pick<DobermanMinutesSniffCounts, "complete" | "incomplete" | "absent"> & { index: string }): number | null {
-  if (counts.index === "skipped" || counts.index.endsWith("_dir_missing")) return null
-  return counts.complete + counts.incomplete - counts.absent
-}
-
 /** 場所の一覧と、出しきれなかった件数（CLI は一覧を先頭 20 件までにし、総数を別に返す）。 */
 function ProblemList({ items, total }: { items: { key: string; text: string }[]; total: number }) {
   return (
@@ -425,7 +415,7 @@ function MismatchedList({ items, total }: { items: DobermanMismatchedTag[]; tota
   const shared = rows.every(row => row.reason === rows[0].reason) ? rows[0].reason : null
   return <>
     {shared !== null && <p>{uiT("理由: {{reason}}", { reason: shared })}</p>}
-    <ProblemList total={total} items={rows.map(row => ({ key: row.path, text: shared !== null ? row.path : uiT("{{path}}: {{reason}}", row) }))} />
+    <ProblemList total={total} items={rows.map(row => ({ key: row.path, text: shared !== null ? row.path : `${row.path}: ${row.reason}` }))} />
   </>
 }
 
@@ -457,7 +447,7 @@ function TagProblems({ counts, retag }: { counts: TagProblemCounts; retag: strin
 
 /**
  * 1 行の描き方。件数（counts）と押す前の案内（plan）を、数えた件数と選んだ件数（limit）から対象ごとに決める。
- * counts は、状態（タグの付いた件数。いつも出す）→ これからやること（移す・タグを付ける）→ 整備では直らない物の
+ * counts は、状態（タグの付いた件数 `taggedCount`。数えた対象なら 0 件でも出す）→ これからやること（移す・タグを付ける）→ 整備では直らない物の
  * 順に並べる（Issue #115）。
  * tagging は LLM でタグを補う段があるか（あるときだけ件数を選べる、#3433）。attention は整備では直らない物が
  * あるか（行は出すが「整備する」は出さない、Issue #94）。
@@ -482,7 +472,7 @@ function rowsWithoutMaintenance(counts: SniffCounts) {
   return TARGET_ROWS.filter(({ target }) => {
     const value = counts[target]
     if (!value || "error" in value) return false
-    if (value.index.endsWith("_dir_missing")) return false
+    if (!isCounted(value)) return false
     return value.maintenance === undefined
   })
 }
