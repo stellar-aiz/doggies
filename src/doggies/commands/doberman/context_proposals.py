@@ -605,64 +605,58 @@ _NOT_PENDING = "この提案は回答待ちではありません。整備欄か�
 _REVISION_CHANGED = "表示していた提案から内容が変わりました。会話を開き直し、最新の差分を確認してください。"
 
 
-def _settle(
-    project: Path, chat_key: str, apply: bool, revision_matches: Callable[[str | None], bool]
-) -> tuple[str, str]:
+def _settle(project: Path, chat_key: str, apply: bool, expected_revision: str | None) -> tuple[str, str, str | None]:
     """返事待ちの案を反映するか見送る。会話の返事と整備カードの見送りで共有する（Issue #120）。
 
-    台帳のロックの中で、案の会話と版を照合してから書く。返すのは (結果の名前, 利用者向けの文言)。結果の名前が
-    ``applied``・``dismissed`` のときだけ台帳を変える。
+    台帳のロックの中で、案の会話と版を照合してから書く。``expected_revision`` は表示していた案の版で、旧形式の
+    （版の無い）案を表示していたときは ``""``、案を表示していない会話は None（照合しない）。台帳の案に版があれば
+    一致を求める。返すのは (結果の名前, 利用者向けの文言, 台帳の案の版)。結果の名前が ``applied``・``dismissed``
+    のときだけ台帳を変える。
     """
     with acquire_context_lock(project):
         state = _load(project)
         pending = state and state["pending"]
         if state is None or pending is None or pending["chat_key"] != chat_key:
-            return "not_pending", _NOT_PENDING
-        if not revision_matches(pending.get("turn_key")):
-            return "revision_mismatch", _REVISION_CHANGED
+            return "not_pending", _NOT_PENDING, pending.get("turn_key") if pending else None
+        current = pending.get("turn_key")
+        if expected_revision is not None and current and expected_revision != current:
+            return "revision_mismatch", _REVISION_CHANGED, current
         if apply and not _sources_are_current(project, pending["minutes"]):
             return (
                 "sources_changed",
                 "提案後に議事録の本文が変わりました。プロジェクトを開き直して最新の提案を確認してください。",
+                current,
             )
         if apply and not pending["changes"]:
-            return "nothing_to_apply", "反映する変更がありません。「見送る」と返信すると考慮が完了します。"
+            return "nothing_to_apply", "反映する変更がありません。「見送る」と返信すると考慮が完了します。", current
         if apply and (error := _apply_changes(project, pending["changes"], pending.get("history"))):
-            return "write_failed", error
+            return "write_failed", error, current
         outcome = "applied" if apply else "dismissed"
         for minutes in pending["minutes"]:
             state["considered"][minutes["sha256"]] = {"path": minutes["path"], "outcome": outcome}
         state["pending"] = None
         _save(project, state)
-        event("context_proposal_finished", outcome=outcome, chat_key=chat_key, turn_key=pending.get("turn_key"))
-        return outcome, APPLIED if apply else DISMISSED
+        event("context_proposal_finished", outcome=outcome, chat_key=chat_key, turn_key=current)
+        return outcome, APPLIED if apply else DISMISSED, current
 
 
 def answer(project: Path, chat_key: str, reply: str, *, expected_revision: str | None = None) -> str | None:
     reply = reply.partition("\n\n対象パス:\n")[0].strip().rstrip("。.!！").casefold()
     if reply not in APPROVALS | DISMISSALS:
         return None
-    return _settle(
-        project,
-        chat_key,
-        reply in APPROVALS,
-        lambda current: expected_revision is None or not current or expected_revision == current,
-    )[1]
+    return _settle(project, chat_key, reply in APPROVALS, expected_revision)[1]
 
 
-def dismiss(project: Path, chat_key: str, revision: str | None) -> dict:
+def dismiss(project: Path, chat_key: str, revision: str) -> dict:
     """整備カードの「提案を見送る」（Issue #120）。会話の再開も LLM も使わず、台帳の見送りだけを行う。
 
-    ``revision`` はカードが表示していた案の版（旧形式の案は None）。台帳の案の版と完全に一致したときだけ見送る。
+    ``revision`` はカードが表示していた案の版（旧形式の案は ``""``）。照合は会話の返事と同じ ``_settle`` が行う。
     更新案の生成・修正と同じ提案のロックを取れなければ ``busy`` で、台帳に触らない。
     """
     current = None
     try:
         with acquire_chat_lock(project, PROPOSAL_LOCK_KEY):
-            state = _load(project)
-            pending = state and state["pending"]
-            current = pending.get("turn_key") if pending else None
-            outcome, message = _settle(project, chat_key, False, lambda found: found == revision)
+            outcome, message, current = _settle(project, chat_key, False, revision)
     except SessionBusy:
         outcome, message = "busy", "ドーベルマンが提案を作成・修正中です。終わってからもう一度お試しください。"
     event(
@@ -691,7 +685,7 @@ def forget_chat(project: Path, chat_key: str) -> None:
         _save(project, state)
 
 
-def run_dismiss(directory: str, chat_key: str, revision: str | None) -> None:
+def run_dismiss(directory: str, chat_key: str, revision: str) -> None:
     """``doberman context-proposal --dismiss`` の 1 実行 = 1 RunLog（Issue #120）。結果は 1 行の JSON で返す。"""
     from doggies.commands.doberman.minutes_ledger import _emit, _project
     from doggies.services.runlog import RunLog

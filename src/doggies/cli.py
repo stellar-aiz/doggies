@@ -1566,14 +1566,16 @@ def doberman_sniff(dir: str, target: str | None, json_output: bool, progress: bo
     default=None,
     help="返事待ちの更新案をこの会話の鍵で見送る（会話・LLM を使わない。Issue #120）。",
 )
-@click.option("--revision", default=None, help="--dismiss と併せて、表示していた案の版。旧形式の案では付けない。")
+@click.option("--revision", default=None, help="--dismiss に必須。表示していた案の版（旧形式の版の無い案は空文字）。")
 def doberman_context_proposal(dir: str, dismiss_chat_key: str | None, revision: str | None) -> None:
     """Reserve a new proposal conversation when its project needs one, or dismiss the waiting one."""
     if revision is not None and dismiss_chat_key is None:
         raise click.UsageError("--revision は --dismiss と併せて使います。")
+    if dismiss_chat_key is not None and revision is None:
+        raise click.UsageError("--dismiss には --revision が必要です（版の無い案は空文字）。")
     from doggies.commands.doberman.context_proposals import run_dismiss, run_start
 
-    if dismiss_chat_key is not None:
+    if dismiss_chat_key is not None and revision is not None:
         run_dismiss(dir, dismiss_chat_key, revision)
     else:
         run_start(dir)

@@ -62,13 +62,14 @@ def _snapshot(project: Path) -> dict[Path, bytes]:
     return {rel: (project / rel).read_bytes() for rel in (_CHARTER, _HISTORY, _MEMORY)}
 
 
-def _dismiss_cli(project: Path, key: str, revision: str | None) -> dict:
+def _dismiss_cli(project: Path, key: str, revision: str) -> dict:
     args = [
         "doberman",
         "context-proposal",
         "--dismiss",
         key,
-        *(["--revision", revision] if revision else []),
+        "--revision",
+        revision,
         str(project),
     ]
     result = CliRunner().invoke(cli, args)
@@ -154,15 +155,21 @@ def test_resent_or_foreign_dismissal_leaves_other_pending_alone(pending) -> None
 
 
 def test_legacy_proposal_without_revision_can_be_dismissed(pending) -> None:
-    """旧形式（版の無い）案は、版を付けずに見送れる。版を付けた要求は不一致として拒む。"""
+    """旧形式（版の無い）案は、空文字の版で見送れる（会話の返事と同じ取り決め）。"""
     project, key, _, _ = pending
     state = _ledger(project)
     del state["pending"]["turn_key"]
     context_proposals._save(project, state)
     assert context_proposals.sniff_status(project)["waiting"][0]["revision"] is None
 
-    assert context_proposals.dismiss(project, key, "turn-1")["outcome"] == "revision_mismatch"
-    assert _dismiss_cli(project, key, None)["outcome"] == "dismissed"
+    assert _dismiss_cli(project, key, "")["outcome"] == "dismissed"
+
+
+def test_empty_revision_is_refused_when_the_proposal_has_one(pending) -> None:
+    """版の無い案を表示していたカードは、版の付いた案を見送れない。"""
+    project, key, _, _ = pending
+    assert context_proposals.dismiss(project, key, "")["outcome"] == "revision_mismatch"
+    assert context_proposals.sniff_status(project)["waiting"][0]["revision"] == "turn-1"
 
 
 def test_doctor_reads_dismiss_outcomes(pending) -> None:
@@ -187,6 +194,12 @@ def test_doctor_reads_dismiss_outcomes(pending) -> None:
     finished = [e for e in reports[1]["events"] if e["event"] == "context_proposal_finished"]
     assert [(e["outcome"], e["chat_key"]) for e in finished] == [("dismissed", key)]
     assert not any(report["failures"] for report in reports)
+
+
+def test_dismiss_requires_revision() -> None:
+    result = CliRunner().invoke(cli, ["doberman", "context-proposal", "--dismiss", "sk1-" + "0" * 32, "."])
+    assert result.exit_code != 0
+    assert "--revision" in result.output
 
 
 def test_revision_requires_dismiss() -> None:

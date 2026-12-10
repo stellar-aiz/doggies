@@ -329,8 +329,8 @@ export type DobermanProposalDismiss = {
 }
 
 export function runDobermanDismissProposal(options: { repoRoot: string; projectDir: string; chatKey: string; revision?: string | null }): Promise<DobermanProposalDismiss> {
-  const revision = options.revision ? ['--revision', options.revision] : []
-  return runOneShot(options.repoRoot, ['doberman', 'context-proposal', '--dismiss', options.chatKey, ...revision, '--', options.projectDir], envelope =>
+  // 版の無い旧形式の案は空文字で渡す。会話の返事（doberman-pane の submit）と同じ取り決めで、照合は台帳の側で 1 つ。
+  return runOneShot(options.repoRoot, ['doberman', 'context-proposal', '--dismiss', options.chatKey, '--revision', options.revision ?? '', '--', options.projectDir], envelope =>
     envelope.event === 'context_proposal_dismissed' ? envelope.payload : undefined
   )
 }
