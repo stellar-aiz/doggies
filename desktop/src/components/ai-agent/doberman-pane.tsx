@@ -27,7 +27,7 @@ import { TurnReply } from "@/components/ai-agent/turn-error-notice"
 import { useActiveProject, useSelectedPaths } from "@/components/layout"
 import { useChatSurface } from "@/hooks/use-chat-surface"
 import { useChatAttachmentDrafts } from "@/hooks/use-chat-attachment-drafts"
-import { useDobermanChat, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
+import { pendingRequestCount, useDobermanChat, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { useRegisterViewedWork } from "@/hooks/useCompletionNotifications"
 import { useStopOnEscape } from "@/hooks/use-stop-on-escape"
@@ -83,10 +83,10 @@ function KeyContextSize({ size, tidy }: { size: DobermanKeyContextSize; tidy?: D
   )
 }
 
-/** 整備の「キーコンテクスト」から開ける返事待ちの依頼の件数（Issue #121）。カードの確認ボタンと同じ 2 つの状態を数える。 */
+/** 表示中の案件の、返事待ちの依頼の件数。タブの数字と説明が同じ値を読む。 */
 function usePendingRequestCount(projectDir: string) {
   const { proposalStatus, tidyStatus } = useDobermanChat()
-  return (proposalStatus[projectDir]?.status === 'reply_pending' ? 1 : 0) + (tidyStatus[projectDir]?.status === 'proposed' ? 1 : 0)
+  return pendingRequestCount(proposalStatus[projectDir], tidyStatus[projectDir])
 }
 
 /** タブに出す返事待ちの依頼の件数（#2583、Issue #121）。0 件なら出さない。 */

@@ -23,6 +23,10 @@ export type DobermanProposalStatus =
   | { status: 'reply_pending'; chatKey: string; consent: DobermanWaiting['consent'] }
 /** 開いたときの整理の提案（#3735）。checking は裏で作成中、proposed は出し終えて返事を待っている。 */
 export type DobermanTidyStatus = { status: 'checking' } | { status: 'proposed'; chatKey: string; consent: DobermanWaiting['consent'] }
+/** 整備の「キーコンテクスト」から開いて返事ができる依頼の件数（Issue #121）。タブの数字と、カードの確認ボタンの数。作成中は数えない。 */
+export function pendingRequestCount(proposal?: DobermanProposalStatus, tidy?: DobermanTidyStatus): number {
+  return (proposal?.status === 'reply_pending' ? 1 : 0) + (tidy?.status === 'proposed' ? 1 : 0)
+}
 
 export type DobermanChatContextType = {
   jobs: Record<string, DobermanJob>
