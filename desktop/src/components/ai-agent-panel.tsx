@@ -30,7 +30,7 @@ import { PreflightNote, StatusNote } from "@/components/ai-agent/status-note"
 import { composerMode, isPreparingLaunch } from "@/components/ai-agent/composer-policy"
 import { reduceLaunch, type Launch, type LaunchEvent } from "@/components/ai-agent/launch-state"
 import { deriveBackendBlocks } from "@/components/ai-agent/backend-blocks"
-import { DobermanPane, DobermanTabBadge, DobermanTabTooltip } from "@/components/ai-agent/doberman-pane"
+import { DobermanPane, DobermanTabBadge, DobermanTabTrigger } from "@/components/ai-agent/doberman-pane"
 import {
   AGENTS,
   AGENT_DOG,
@@ -951,7 +951,7 @@ export function AiAgentPanel() {
         >
           <TabsList className="w-full">
             {visibleAgents.map((a) => {
-              const tab = <TabsTrigger key={a.kind} value={a.kind} className="text-xs">
+              const label = (
                 <span className="relative flex flex-col gap-0 leading-tight">
                   <Avatar
                     className="absolute top-1/2 right-full mr-1.5 size-6 shrink-0 -translate-y-1/2 bg-transparent"
@@ -963,8 +963,10 @@ export function AiAgentPanel() {
                   <span className="text-[10px] text-muted-foreground">{uiT(AGENT_DOG[a.kind])}</span>
                   {a.kind === "plan" && <DobermanTabBadge projectDir={projectKey} />}
                 </span>
-              </TabsTrigger>
-              return a.kind === "plan" ? <DobermanTabTooltip key={a.kind} projectDir={projectKey}>{tab}</DobermanTabTooltip> : tab
+              )
+              return a.kind === "plan"
+                ? <DobermanTabTrigger key={a.kind} value={a.kind} className="text-xs" projectDir={projectKey}>{label}</DobermanTabTrigger>
+                : <TabsTrigger key={a.kind} value={a.kind} className="text-xs">{label}</TabsTrigger>
             })}
           </TabsList>
         </Tabs>

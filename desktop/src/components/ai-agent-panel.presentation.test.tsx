@@ -42,13 +42,16 @@ vi.mock("@/components/ai-agent/shepherd-pane", () => ({
     <span data-testid="agent-avatar-meeting" data-active={String(avatarActive)} />
   ),
 }))
-vi.mock("@/components/ai-agent/doberman-pane", () => ({
-  DobermanPane: ({ avatarActive }: { avatarActive: boolean }) => (
-    <span data-testid="agent-avatar-plan" data-active={String(avatarActive)} />
-  ),
-  DobermanTabBadge: () => null,
-  DobermanTabTooltip: ({ children }: { children: React.ReactNode }) => children,
-}))
+vi.mock("@/components/ai-agent/doberman-pane", async () => {
+  const { TabsTrigger } = await vi.importActual<typeof import("@/components/ui/tabs")>("@/components/ui/tabs")
+  return {
+    DobermanPane: ({ avatarActive }: { avatarActive: boolean }) => (
+      <span data-testid="agent-avatar-plan" data-active={String(avatarActive)} />
+    ),
+    DobermanTabBadge: () => null,
+    DobermanTabTrigger: ({ value, className, children }: { value: string; className?: string; children: React.ReactNode }) => <TabsTrigger value={value} className={className}>{children}</TabsTrigger>,
+  }
+})
 vi.mock("@/components/ai-agent/agent-avatar-image", () => ({
   AgentAvatarImage: ({ kind }: { kind: string }) => (
     <span data-testid={`agent-avatar-${kind}`} />

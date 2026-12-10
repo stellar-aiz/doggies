@@ -4,7 +4,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 import { DobermanChatProvider } from '@/hooks/doberman-chat-provider'
 import { useDobermanChat } from '@/hooks/useDobermanChat'
-import { DobermanPane, DobermanTabBadge, DobermanTabTooltip } from './doberman-pane'
+import { DobermanPane, DobermanTabBadge, DobermanTabTrigger } from './doberman-pane'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 import type { DobermanHistory, DobermanMinutesStatus, DobermanProposalLedger } from '@/lib/doberman'
 import type { FocusRequest } from '@/hooks/useWorkspaceFocus'
@@ -829,9 +830,12 @@ it('整理の提案には、返事をすると Doberman が書き換えると添
 function TabWithBadge() {
   const { refreshMinutes } = useDobermanChat()
   return <>
-    <DobermanTabTooltip projectDir="/project">
-      <button role="tab">計画<DobermanTabBadge projectDir="/project" /></button>
-    </DobermanTabTooltip>
+    <Tabs defaultValue="plan">
+      <TabsList>
+        <DobermanTabTrigger value="plan" projectDir="/project">計画<DobermanTabBadge projectDir="/project" /></DobermanTabTrigger>
+        <TabsTrigger value="work">作業</TabsTrigger>
+      </TabsList>
+    </Tabs>
     <button onClick={() => refreshMinutes('/project')}>状態を読取</button>
   </>
 }
@@ -891,7 +895,7 @@ it('Issue #121 AC-2: タブの数字の意味を、ポインターを重ねた�
   mock.ledger = { waiting: [PROPOSAL_WAITING], checkFailed: false }
   mountWithTab()
   await screen.findByLabelText('確認待ちの依頼 1 件')
-  const tab = screen.getByRole('tab')
+  const tab = screen.getByRole('tab', { name: /計画/ })
   expect(tab.getAttribute('aria-describedby')).toBeNull()
   const user = userEvent.setup()
   await user.tab()
@@ -910,4 +914,23 @@ it('Issue #121: 返事待ちの依頼が無ければ、議事録が残ってい�
   await userEvent.setup().tab()
   expect(screen.queryByLabelText(/確認待ちの依頼/)).toBeNull()
   expect(screen.queryByRole('tooltip')).toBeNull()
+})
+it.each([
+  ['返事待ちの依頼がある', [PROPOSAL_WAITING]],
+  ['返事待ちの依頼が無い', []],
+] as const)('Issue #124 AC-5: %s案件でも、Doberman のタブは選ぶと選択中の印が付き、ほかを選ぶと外れる', async (_, waiting) => {
+  mock.ledger = { waiting: [...waiting], checkFailed: false }
+  mountWithTab()
+  await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
+  const doberman = screen.getByRole('tab', { name: /計画/ })
+  const work = screen.getByRole('tab', { name: '作業' })
+  expect(doberman.getAttribute('data-state')).toBe('active')
+  const user = userEvent.setup()
+  await user.click(work)
+  expect(work.getAttribute('data-state')).toBe('active')
+  expect(doberman.getAttribute('data-state')).toBe('inactive')
+  await user.click(doberman)
+  expect(doberman.getAttribute('data-state')).toBe('active')
+  expect(doberman.getAttribute('aria-selected')).toBe('true')
+  expect(work.getAttribute('data-state')).toBe('inactive')
 })

@@ -18,7 +18,10 @@ vi.mock("@/components/layout", () => ({
 }))
 vi.mock("@/hooks/use-project-type", () => ({ useProjectType: () => null }))
 vi.mock("@/components/ai-agent/shepherd-pane", () => ({ ShepherdPane: () => <div /> }))
-vi.mock("@/components/ai-agent/doberman-pane", () => ({ DobermanPane: () => <div />, DobermanTabBadge: () => null, DobermanTabTooltip: ({ children }: { children: React.ReactNode }) => children }))
+vi.mock("@/components/ai-agent/doberman-pane", async () => {
+  const { TabsTrigger } = await vi.importActual<typeof import("@/components/ui/tabs")>("@/components/ui/tabs")
+  return { DobermanPane: () => <div />, DobermanTabBadge: () => null, DobermanTabTrigger: ({ value, className, children }: { value: string; className?: string; children: React.ReactNode }) => <TabsTrigger value={value} className={className}>{children}</TabsTrigger> }
+})
 vi.mock("@/components/markdown-text", () => ({ MarkdownText: ({ children }: { children?: string }) => <div>{children}</div> }))
 vi.mock("@/lib/app-log", () => ({ recordAppDiagnostic: vi.fn(), appendAppLog: () => Promise.resolve() }))
 vi.mock("@/lib/binds", () => ({ listBinds: () => Promise.resolve({ pending: [] }), approveBind: vi.fn() }))

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { usePaneLayout } from "@/hooks/pane-layout-provider"
 import { Badge } from "@/components/ui/badge"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { TabsTrigger } from "@/components/ui/tabs"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
 import { ChatList, ChatRow } from "@/components/ai-agent/chat-list"
 import { ChatComposer } from "@/components/ai-agent/chat-composer"
@@ -104,13 +105,19 @@ export function DobermanTabBadge({ projectDir }: { projectDir: string }) {
   )
 }
 
-/** タブの数字の意味を、ポインターを重ねたときとキーボードでフォーカスしたときに出す（Issue #121）。children はタブ本体。 */
-export function DobermanTabTooltip({ projectDir, children }: { projectDir: string; children: ReactNode }) {
+/**
+ * Doberman のタブ。数字の意味を、ポインターを重ねたときとキーボードでフォーカスしたときに出す（Issue #121）。
+ * タブを外側に、説明の起点を内側に置く。逆に包むと、説明の開閉状態の `data-state` がタブの
+ * `data-state="active"` を上書きし、選んでも選択中の見た目にならない（Issue #124）。
+ */
+export function DobermanTabTrigger({ projectDir, value, className, children }: { projectDir: string; value: string; className?: string; children: ReactNode }) {
   useUiTranslation()
   const count = usePendingRequestCount(projectDir)
   return (
     <Tooltip>
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TabsTrigger value={value} className={className} asChild>
+        <TooltipTrigger>{children}</TooltipTrigger>
+      </TabsTrigger>
       {count > 0 && <TooltipContent side="bottom">{uiT("確認待ちの依頼 {{count}} 件", { count })}</TooltipContent>}
     </Tooltip>
   )
