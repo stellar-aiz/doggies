@@ -12,7 +12,7 @@ import { importedPrompt } from '@/lib/chat-attachments'
 import { i18n } from '@/lib/i18n'
 import { useRegisterViewedWork } from '@/hooks/useCompletionNotifications'
 const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: { conversations: [], invalid: [] } as DobermanHistory, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as DobermanMinutesStatus, refreshTree: vi.fn(), patrol: null as null | { onError: (e: unknown) => void }, statusCalls: 0, ledger: undefined as DobermanProposalLedger | undefined, sniffGate: undefined as Promise<void> | undefined }))
-const focus = vi.hoisted(() => ({ request: null as FocusRequest | null, projectPath: null as string | null, startProposal: vi.fn() }))
+const focus = vi.hoisted(() => ({ request: null as FocusRequest | null, projectPath: null as string | null, startProposal: vi.fn(), dismissProposal: vi.fn() }))
 vi.mock('@/hooks/useWorkspaceFocus', () => ({ useOptionalWorkspaceFocus: () => ({ focusRequest: focus.request, projectPath: focus.projectPath }) }))
 vi.mock('@/hooks/useCompletionNotifications', () => ({ useRegisterViewedWork: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => mock.invoke(...args) }))
@@ -34,6 +34,7 @@ vi.mock('@/lib/doberman', async (importOriginal) => ({
   // 件数だけから決まる計算は本物を使う（CLI は呼ばない）。
   isCounted: (await importOriginal<typeof import('@/lib/doberman')>()).isCounted,
   runDobermanContextProposalStart: (...args: unknown[]) => focus.startProposal(...args),
+  runDobermanDismissProposal: (...args: unknown[]) => focus.dismissProposal(...args),
   runDobermanPatrolDue: async () => ({ due: false }),
   DOBERMAN_SNIFF_TARGETS: ['minutes', 'data', 'work'],
   runDobermanSniff: async ({ onProposalLedger }: { onProposalLedger: (ledger: DobermanProposalLedger | undefined) => void }) => {
@@ -249,6 +250,33 @@ it('opens the saved key-context proposal from maintenance without sending a prom
   expect(await screen.findByText('提案の内容')).toBeTruthy()
   expect(sentTexts()).toHaveLength(0)
   expect(screen.queryByRole('button', { name: /議事録から更新案を再検討/ })).toBeNull()
+})
+it('dismisses the waiting proposal from the maintenance card without opening the conversation (Issue #120)', async () => {
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'tk1-shown' }], checkFailed: false }
+  focus.dismissProposal.mockReset().mockImplementation(async ({ chatKey }: { chatKey: string }) => {
+    mock.ledger = { waiting: [], checkFailed: false }
+    return { outcome: 'dismissed', chat_key: chatKey, message: '更新案を見送りました。' }
+  })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: '提案を見送る' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: '提案を見送る' })).toBeNull())
+  expect(screen.queryByRole('button', { name: '提案を見る' })).toBeNull()
+  expect(focus.dismissProposal).toHaveBeenCalledWith(expect.objectContaining({ projectDir: '/project', chatKey: 'sk1-proposal', revision: 'tk1-shown' }))
+  expect(sentTexts()).toHaveLength(0)
+  expect(mock.invoke).not.toHaveBeenCalledWith('start_doberman_chat', expect.anything())
+})
+it('refreshes to the latest proposal and asks to review it again when the shown revision is stale (Issue #120)', async () => {
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'tk1-old' }], checkFailed: false }
+  focus.dismissProposal.mockReset().mockImplementation(async ({ chatKey }: { chatKey: string }) => {
+    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: chatKey, consent: 'apply', revision: 'tk1-new' }], checkFailed: false }
+    return { outcome: 'revision_mismatch', chat_key: chatKey, message: '' }
+  })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: '提案を見送る' }))
+  expect(await screen.findByText('提案の内容が変わりました。最新の提案を確認してください。')).toBeTruthy()
+  fireEvent.click(await screen.findByRole('button', { name: '提案を見送る' }))
+  await waitFor(() => expect(focus.dismissProposal).toHaveBeenCalledTimes(2))
+  expect(focus.dismissProposal).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'tk1-new' }))
 })
 it('keeps the proposal row, conversation badge and reply revision consistent across delayed ledger reads', async () => {
   function RefreshStatus() {

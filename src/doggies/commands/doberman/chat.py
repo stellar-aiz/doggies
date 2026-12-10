@@ -160,7 +160,7 @@ class Chat(ConversationHost):
         self._proposal_answer = None
         self._proposal_turn = turn.context_proposal or context_proposals.managed(self.project, self.key)
         if self._proposal_turn:
-            self._proposal_lock = acquire_chat_lock(self.project, "sk1-00000000000000000000000000000000")
+            self._proposal_lock = acquire_chat_lock(self.project, context_proposals.PROPOSAL_LOCK_KEY)
             return await self.prepare_proposal(turn, resume)
         self._tidy_role = context_proposals.tidy_turn(self.project, self.key)
         if self._tidy_role == "opening" and self.record.get("title") is None:
