@@ -19,6 +19,27 @@ uv run --no-sync pytest tests/ -q
 
 desktop（`desktop/`）を変えたときは、`desktop/` で `npm run build` と `npm test` も通してください。
 
+### push の前の検査
+
+`make install-hooks`（`make install` に含まれます）で入る pre-push は、`make lint` の前に、これから push するコミットの差分・作者・ファイルのパス・コミットメッセージを [gitleaks](https://github.com/gitleaks/gitleaks) で検査します。秘密情報や顧客名が見つかると push を止め、コミット・ファイル・行・ルール名を表示します（見つけた値そのものは表示しません）。
+
+- gitleaks が無いと push できません。macOS は `brew install gitleaks`、Windows は `winget install gitleaks` で入れてください。
+- 検査するのは、push 先にまだ無いコミットです（push 先の今の状態を `git ls-remote` で確かめます）。ほかのリモートに push 済みのコミットも検査します。初めて push するリモートでは、履歴全体を検査します。merge コミットは、競合の解決などで merge のときに足した行も検査します。
+- 検査しないもの: タグのメッセージとブランチ名、git がバイナリとみなすファイル（画像・UTF-16 のテキスト・Office 文書など）の中身、gitleaks が既定で除外するファイル（lock ファイル・`.svg` など）の中身。これらに顧客名を入れないよう、自分で確かめてください。
+- 差分の誤検出は、表示された指紋を `.gitleaksignore` に 1 行で足して除外します（作者・パス・コミットメッセージで見つかったものは除外できないので、コミットを作り直してください）。行内の `gitleaks:allow` は効きません。除外を足したら、`.gitleaksignore` もコミットしてください（検査は作業ツリーの `.gitleaksignore` を使います）。
+- 秘密情報は gitleaks の既定のルールで検査します。顧客名など、リポジトリに書けない語は、リポジトリの外に置いた gitleaks の設定ファイルで検査します。`git config doggies.leakRules <パス>` で指すと使われ、指していなければ push のたびに警告が出ます。設定ファイルは次の形にします。`[extend] useDefault = true` は必須です（無いと既定のルールが外れるため、push を止めます）。
+
+```toml
+[extend]
+useDefault = true
+
+[[rules]]
+id = "client-names"
+description = "顧客名"
+regex = '''(?i)(zz-sample-client|ZZサンプル顧客)'''
+keywords = ["zz-sample-client", "zzサンプル顧客"]
+```
+
 ## ブランチとマージ
 
 - `main` に直接コミットせず、`feat/`・`fix/`・`refactor/`・`docs/`・`chore/` などの prefix を持つブランチから PR を作ってください
