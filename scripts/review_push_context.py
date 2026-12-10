@@ -14,7 +14,8 @@
   <パス>`` で指したときだけ足す。
 - 指摘が 0 件なら通す。指摘があるとき、または確認できなかったとき（時間切れ・``claude`` の失敗・
   読めない応答・入力が大きすぎる・手がかりのファイルを読めない）は、内容を表示して端末で
-  y/N を聞く。端末を開けない（AI のセッションなど）ときは止める。黙って通さない。
+  y/N を 2 回聞き、2 回とも y なら通す（誤検出か正しい指摘かは人が決める）。端末を開けない
+  （AI のセッションなど）ときは止める。黙って通さない。
 - ``claude`` が無い端末では、この検査を飛ばしたことを表示して通す。
 - 結果は毎回同じとは限らない。照合の代わりではなく、照合の補助として置く。
 """
@@ -188,26 +189,35 @@ def format_reviews(reviews: list[Review]) -> str:
     return "\n".join(lines)
 
 
-def ask_tty(question: str) -> bool | None:
-    """端末で y/N を聞く。y なら True、それ以外は False。端末を開けなければ None（非対話）。"""
-    # stellar:debt(test) Windows の CONIN$/CONOUT$ は実機で確かめていない。upgrade: Windows 実機の確認
-    names = ("CONIN$", "CONOUT$") if os.name == "nt" else ("/dev/tty", "/dev/tty")
+# 端末の入力と出力。stellar:debt(test) Windows の CONIN$/CONOUT$ は実機で確かめていない。upgrade: Windows 実機の確認
+TTY = ("CONIN$", "CONOUT$") if os.name == "nt" else ("/dev/tty", "/dev/tty")
+CONFIRM_QUESTIONS = (
+    "このまま push しますか？ [y/N] ",
+    "公開リポジトリに出ると取り消せません。本当に push しますか？ [y/N] ",
+)
+
+
+def ask_tty(questions: tuple[str, ...]) -> bool | None:
+    """端末で y/N を順に聞く。すべて y なら True、どれかが y 以外なら False。端末を開けなければ None（非対話）。"""
     try:
-        with open(names[0], encoding="utf-8") as fin, open(names[1], "w", encoding="utf-8") as fout:
-            fout.write(question)
-            fout.flush()
-            answer = fin.readline()
+        with open(TTY[0], encoding="utf-8") as fin, open(TTY[1], "w", encoding="utf-8") as fout:
+            for question in questions:
+                fout.write(question)
+                fout.flush()
+                if fin.readline().strip().lower() not in ("y", "yes"):
+                    return False
     except OSError:
         return None
-    return answer.strip().lower() in ("y", "yes")
+    return True
 
 
 def confirm() -> int:
-    """指摘や失敗を表示したあとに呼ぶ。端末で y なら 0、それ以外と非対話は 1。"""
-    answer = ask_tty("このまま push しますか？ [y/N] ")
+    """指摘や失敗を表示したあとに呼ぶ。端末で 2 回とも y なら 0、それ以外と非対話は 1。"""
+    answer = ask_tty(CONFIRM_QUESTIONS)
     if answer is None:
         print(
-            "review_push_context: 端末で確認できないため push を止めました。内容を確かめてから push し直してください。",
+            "review_push_context: 端末で確認できないため push を止めました。"
+            "内容を確かめ、端末から push し直してください。",
             file=sys.stderr,
         )
         return 1

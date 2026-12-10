@@ -238,3 +238,22 @@ def test_added_lines_track_new_line_numbers_and_skip_headers() -> None:
         "Binary files /dev/null and b/img.png differ\n"
     )
     assert rpc._added_lines(diff) == ["--- x.txt", "L4: four", "L5: +++ looks like a header", "L10: ten"]
+
+
+# --- 端末での確認 --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("typed", "expected", "asked"), [("y\ny\n", True, 2), ("y\nn\n", False, 2), ("\n", False, 1)])
+def test_push_needs_two_yes_on_the_terminal(
+    tmp_path: Path, monkeypatch, typed: str, expected: bool, asked: int
+) -> None:
+    tty_in, tty_out = tmp_path / "in", tmp_path / "out"
+    tty_in.write_text(typed, encoding="utf-8")
+    monkeypatch.setattr(rpc, "TTY", (str(tty_in), str(tty_out)))
+    assert rpc.ask_tty(rpc.CONFIRM_QUESTIONS) is expected
+    assert tty_out.read_text(encoding="utf-8").count("[y/N]") == asked
+
+
+def test_no_terminal_means_noninteractive(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(rpc, "TTY", (str(tmp_path / "missing"), str(tmp_path / "out")))
+    assert rpc.ask_tty(rpc.CONFIRM_QUESTIONS) is None
