@@ -27,6 +27,7 @@ SCRIPT = REPO_ROOT / "scripts" / "check_push_leaks.py"
 ZERO = "0" * 40
 A, B, C = "a" * 40, "b" * 40, "c" * 40
 TERM = "ZZTESTCLIENT"
+TERM_JA = "ＺＺ試験顧客"
 RULES_TOML = f"""
 [extend]
 useDefault = true
@@ -34,8 +35,8 @@ useDefault = true
 [[rules]]
 id = "test-client-name"
 description = "試験用の架空の顧客名"
-regex = '''{TERM}'''
-keywords = ["{TERM.lower()}"]
+regex = '''{TERM}|{TERM_JA}'''
+keywords = ["{TERM.lower()}", "{TERM_JA}"]
 """
 
 _spec = importlib.util.spec_from_file_location("check_push_leaks", SCRIPT)
@@ -53,16 +54,15 @@ def _skip_without_posix_git() -> None:
 # --- 範囲の組み立て -----------------------------------------------------------------
 
 
-def test_revs_exclude_only_the_push_remote() -> None:
+def test_revs_exclude_what_the_push_remote_has() -> None:
     stdin = f"refs/heads/x {A} refs/heads/x {C}\nrefs/heads/y {B} refs/heads/y {ZERO}\n"
-    revs = cpl.push_revs(stdin, ["refs/remotes/origin/main"], commit_exists=lambda _s: True)
-    assert revs == [A, B, "--not", C, "refs/remotes/origin/main"]
+    revs = cpl.push_revs(stdin, [C, B], commit_exists=lambda _s: True)
+    assert revs == [A, B, "--not", C, B]
 
 
 def test_revs_skip_unknown_remote_tip() -> None:
     stdin = f"refs/heads/x {A} refs/heads/x {C}\n"
-    refs = ["refs/remotes/origin/main"]
-    assert cpl.push_revs(stdin, refs, commit_exists=lambda _s: False) == [A, "--not", "refs/remotes/origin/main"]
+    assert cpl.push_revs(stdin, [B], commit_exists=lambda _s: False) == [A, "--not", B]
 
 
 def test_revs_without_remote_name_scan_everything_reachable() -> None:
@@ -444,3 +444,77 @@ def test_pushurl_means_tracking_refs_are_not_trusted(pushrepo, tmp_path: Path) -
     proc = _push(work, env, "main")
     assert proc.returncode != 0
     assert "notes.md:1" in proc.stderr
+
+
+def test_user_git_config_cannot_hide_the_diff(pushrepo) -> None:
+    work, env = pushrepo
+    for key, value in (("color.ui", "always"), ("color.diff", "always"), ("log.showRoot", "false")):
+        assert _run(["git", "config", key, value], work, env).returncode == 0
+    _commit(work, env, "notes.md", f"{TERM}\n")
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "notes.md:1" in proc.stderr
+
+
+def test_root_commit_is_checked_even_with_show_root_off(tmp_path: Path) -> None:
+    _skip_without_posix_git()
+    if REAL_GITLEAKS is None:
+        pytest.skip("gitleaks が PATH に無い")
+    env = _git_env()
+    env["PATH"] = f"{Path(REAL_GITLEAKS).parent}{os.pathsep}/usr/bin{os.pathsep}/bin"
+    work = tmp_path / "repo"
+    assert _run(["git", "init", "-q", "-b", "main", str(work)], tmp_path, env).returncode == 0
+    assert _run(["git", "config", "log.showRoot", "false"], work, env).returncode == 0
+    rules = tmp_path / "rules.toml"
+    rules.write_text(RULES_TOML)
+    _run(["git", "config", "doggies.leakRules", str(rules)], work, env)
+    sha = _commit(work, env, "root.md", f"{TERM}\n")
+    proc = _run([sys.executable, str(SCRIPT)], work, env, f"refs/heads/main {sha} refs/heads/main {ZERO}\n")
+    assert proc.returncode == 1
+    assert "root.md:1" in proc.stderr
+
+
+def test_japanese_name_in_message_survives_log_output_encoding(pushrepo) -> None:
+    work, env = pushrepo
+    assert _run(["git", "config", "i18n.logOutputEncoding", "Shift_JIS"], work, env).returncode == 0
+    _commit(work, env, "fine.md", "fine\n", message=f"{TERM_JA} 向けの修正")
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "(コミットメッセージ)" in proc.stderr and TERM_JA not in proc.stderr
+
+
+def test_set_url_to_a_new_remote_checks_everything(pushrepo, tmp_path: Path) -> None:
+    work, env = pushrepo
+    _commit(work, env, "notes.md", f"{TERM}\n")
+    assert _push(work, env, "--no-verify", "main").returncode == 0  # 旧 URL の追跡ブランチに載る
+    fresh = tmp_path / "fresh.git"
+    assert _run(["git", "init", "-q", "--bare", str(fresh)], tmp_path, env).returncode == 0
+    assert _run(["git", "remote", "set-url", "origin", str(fresh)], work, env).returncode == 0
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "notes.md:1" in proc.stderr
+
+
+def test_path_added_in_a_merge_is_checked(pushrepo) -> None:
+    work, env = pushrepo
+    _run(["git", "checkout", "-q", "-b", "side"], work, env)
+    _commit(work, env, "side.md", "side\n")
+    _run(["git", "checkout", "-q", "main"], work, env)
+    _commit(work, env, "main.md", "main\n")
+    assert _run(["git", "merge", "-q", "--no-commit", "--no-ff", "side"], work, env).returncode == 0
+    (work / f"{TERM}_x.md").write_text("unrelated\n")
+    _run(["git", "add", "."], work, env)
+    assert _run(["git", "commit", "-q", "-m", "merge side"], work, env).returncode == 0
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "(ファイルのパス)" in proc.stderr
+
+
+def test_removing_a_published_path_passes(pushrepo) -> None:
+    work, env = pushrepo
+    _commit(work, env, f"{TERM}_x.md", "unrelated\n")
+    assert _push(work, env, "--no-verify", "main").returncode == 0
+    assert _run(["git", "rm", "-q", f"{TERM}_x.md"], work, env).returncode == 0
+    assert _run(["git", "commit", "-q", "-m", "remove"], work, env).returncode == 0
+    proc = _push(work, env, "main")
+    assert proc.returncode == 0, proc.stderr
