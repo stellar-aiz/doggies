@@ -689,6 +689,15 @@ function ConsentNote({ consent }: { consent: 'apply' | 'reply' }) {
   return <p className="text-xs text-muted-foreground">{consent === 'apply' ? uiT("「反映して」と返すと、この案のとおりに書き換えます") : uiT("返事をすると、ドーベルマンが合意した分だけ書き換えます")}</p>
 }
 
+/** 「提案を見送る」の結果のうち、見送れなかったときにカードへ出す文言（Issue #120）。表示は最新の台帳に取り直す。 */
+function dismissNote(outcome: 'revision_mismatch' | 'not_pending' | 'busy'): string {
+  switch (outcome) {
+    case 'revision_mismatch': return uiT("提案の内容が変わりました。最新の提案を確認してください。")
+    case 'not_pending': return uiT("この提案はもう返事待ちではありません。表示を更新しました。")
+    case 'busy': return uiT("ドーベルマンが提案を作成・修正中です。終わってからもう一度お試しください。")
+  }
+}
+
 /**
  * 未整備が無く、整備では直らない物（Issue #94）も MAINTENANCE.md の問題も実行も結果も目次も無い対象の行は出さない。
  * 目次がある対象の行には、整備の結果の有無に依らず「目次を開く」を出す。ルーチンの目次（Issue #94。整備の対象では
@@ -698,7 +707,19 @@ function ConsentNote({ consent }: { consent: 'apply' | 'reply' }) {
  */
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, select, proposalStatus, refreshMinutes, tidyStatus = {} } = useDobermanChat()
+  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, select, proposalStatus, refreshMinutes, dismissProposal, tidyStatus = {} } = useDobermanChat()
+  // 「提案を見送る」（Issue #120）の実行中と、見送れなかったときの知らせ。
+  const [dismissing, setDismissing] = useState(false)
+  const [dismissFailure, setDismissFailure] = useState<{ tone: 'muted' | 'error'; text: string } | null>(null)
+  const onDismiss = () => {
+    setDismissing(true)
+    setDismissFailure(null)
+    dismissProposal(projectDir).then(result => {
+      if (result.outcome !== 'dismissed') setDismissFailure({ tone: 'muted', text: dismissNote(result.outcome) })
+    }).catch((error: unknown) => {
+      setDismissFailure({ tone: 'error', text: uiT("提案を見送れませんでした: {{reason}}", { reason: error instanceof Error ? error.message : String(error) }) })
+    }).finally(() => setDismissing(false))
+  }
   // 「標準のルールを置く」を押したときの行の対象。開いている間は、件数が数え直されても入れ替えない。
   const [maintenanceTargets, setMaintenanceTargets] = useState<DobermanSniffTarget[] | null>(null)
   // 自動整備（#3489）の間は手動の整備を押せない。止めるのは「作業」の一覧の行から来るこの欄で。
@@ -758,9 +779,13 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
             {tidy && <p role="status" className="text-xs text-muted-foreground">
               {tidy.status === 'checking' ? uiT("整理の案を作成中…") : uiT("整理の提案があります")}</p>}
             {tidy?.status === 'proposed' && <ConsentNote consent={tidy.consent} />}
+            {dismissFailure && <StatusNote tone={dismissFailure.tone} role={dismissFailure.tone === 'error' ? 'alert' : 'status'}>{dismissFailure.text}</StatusNote>}
           </div>
           <div className="flex shrink-0 flex-col items-end gap-1">
-            {proposal?.status === 'reply_pending' && <Button size="sm" onClick={() => select(projectDir, proposal.chatKey)}>{uiT("提案を見る")}</Button>}
+            {proposal?.status === 'reply_pending' && <div className="flex gap-1">
+              <Button size="sm" variant="outline" disabled={dismissing} onClick={onDismiss}>{dismissing ? uiT("見送り中…") : uiT("提案を見送る")}</Button>
+              <Button size="sm" onClick={() => select(projectDir, proposal.chatKey)}>{uiT("提案を見る")}</Button>
+            </div>}
             {tidy?.status === 'proposed' && <Button size="sm" onClick={() => select(projectDir, tidy.chatKey)}>{uiT("整理の提案を見る")}</Button>}
           </div>
         </li>}

@@ -18,7 +18,13 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from doggies.commands.doberman import context_files, minutes_ledger, records
-from doggies.commands.doberman.chat_lock import acquire_context_lock, pinned_directory
+from doggies.commands.doberman.chat_lock import (
+    SessionBusy,
+    acquire_chat_lock,
+    acquire_context_lock,
+    pinned_directory,
+    validate_chat_key,
+)
 from doggies.services.runlog import current_runlog
 
 DIRECTORY = Path(".doggies/doberman")
@@ -30,6 +36,11 @@ PROPOSAL_DIAGNOSTICS = {
     "context_proposal_baseline": ((), ("count",), (), False),
     "context_proposal_published": (("chat_key",), ("count",), (), False),
     "context_proposal_finished": (("outcome", "chat_key"), (), (), False),
+    # 整備カードの「提案を見送る」（Issue #120、``doberman context-proposal --dismiss``）。会話も LLM も使わない。
+    # outcome は dismissed・revision_mismatch（表示した案と台帳の案が違う）・
+    # not_pending（返事待ちの案が無いか別の会話の案）・busy（生成・修正中で提案のロックを取れない）。
+    # dismissed 以外は台帳を変えない。利用者の操作の行き違いなので失敗に数えない。
+    "context_proposal_dismiss": (("outcome", "chat_key", "revision", "current_revision"), (), (), False),
     "context_proposal_write_failed": (("reason", "path"), (), (), True),
     "context_proposal_publish_failed": (("reason",), (), (), True),
     "context_proposal_write_denied": (("tool",), (), (), False),
@@ -76,6 +87,8 @@ def _draft(state: dict, chat_key: str) -> dict:
     return state["chats"][chat_key]
 
 
+#: 更新案の生成・修正と、整備カードからの見送りを直列化する、案件で 1 つのロックの鍵（Issue #120）。
+PROPOSAL_LOCK_KEY = "sk1-00000000000000000000000000000000"
 TITLE = "キーコンテクストの更新案"
 TIDY_TITLE = "キーコンテクストの整理"
 TIDY_PROMPT = "キーコンテクストが文字数上限を超えています。整理の案を示してください"
@@ -194,10 +207,21 @@ def _count_attempt(state: dict, kind: str, key: str, **fields: Any) -> int:
 
 
 def _waiting(state: dict, version: str) -> list[dict]:
-    """返事を待っている、開いたときの会話（種類・会話の鍵・合意の仕方）。ホームの「キーコンテクスト」の行に出す。"""
+    """返事を待っている、開いたときの会話（種類・会話の鍵・合意の仕方）。ホームの「キーコンテクスト」の行に出す。
+
+    更新案の行には案の版 ``revision``（案を出したターンの鍵。旧形式の案は None）を載せる。整備カードの見送りは、
+    表示したときの版を渡して台帳の案と照合する（Issue #120）。
+    """
     rows = []
     if pending := _pending(state):
-        rows.append({"kind": "proposal", "chat_key": pending["chat_key"], "consent": CONSENT["proposal"]})
+        rows.append(
+            {
+                "kind": "proposal",
+                "chat_key": pending["chat_key"],
+                "consent": CONSENT["proposal"],
+                "revision": pending.get("turn_key"),
+            }
+        )
     if chat_key := _tidy_waiting(state, version):
         rows.append({"kind": "tidy", "chat_key": chat_key, "consent": CONSENT["tidy"]})
     return rows
@@ -577,32 +601,78 @@ def _sources_are_current(project: Path, minutes: list[dict]) -> bool:
     return all(item["sha256"] in current for item in minutes)
 
 
-def answer(project: Path, chat_key: str, reply: str, *, expected_revision: str | None = None) -> str | None:
-    reply = reply.partition("\n\n対象パス:\n")[0].strip().rstrip("。.!！").casefold()
-    if reply not in APPROVALS | DISMISSALS:
-        return None
+_NOT_PENDING = "この提案は回答待ちではありません。整備欄から最新の提案を開いてください。"
+_REVISION_CHANGED = "表示していた提案から内容が変わりました。会話を開き直し、最新の差分を確認してください。"
+
+
+def _settle(
+    project: Path, chat_key: str, apply: bool, revision_matches: Callable[[str | None], bool]
+) -> tuple[str, str]:
+    """返事待ちの案を反映するか見送る。会話の返事と整備カードの見送りで共有する（Issue #120）。
+
+    台帳のロックの中で、案の会話と版を照合してから書く。返すのは (結果の名前, 利用者向けの文言)。結果の名前が
+    ``applied``・``dismissed`` のときだけ台帳を変える。
+    """
     with acquire_context_lock(project):
         state = _load(project)
         pending = state and state["pending"]
         if state is None or pending is None or pending["chat_key"] != chat_key:
-            return "この提案は回答待ちではありません。整備欄から最新の提案を開いてください。"
-        current_revision = pending.get("turn_key")
-        if expected_revision is not None and current_revision and expected_revision != current_revision:
-            return "表示していた提案から内容が変わりました。会話を開き直し、最新の差分を確認してください。"
-        apply = reply in APPROVALS
+            return "not_pending", _NOT_PENDING
+        if not revision_matches(pending.get("turn_key")):
+            return "revision_mismatch", _REVISION_CHANGED
         if apply and not _sources_are_current(project, pending["minutes"]):
-            return "提案後に議事録の本文が変わりました。プロジェクトを開き直して最新の提案を確認してください。"
+            return (
+                "sources_changed",
+                "提案後に議事録の本文が変わりました。プロジェクトを開き直して最新の提案を確認してください。",
+            )
         if apply and not pending["changes"]:
-            return "反映する変更がありません。「見送る」と返信すると考慮が完了します。"
+            return "nothing_to_apply", "反映する変更がありません。「見送る」と返信すると考慮が完了します。"
         if apply and (error := _apply_changes(project, pending["changes"], pending.get("history"))):
-            return error
+            return "write_failed", error
         outcome = "applied" if apply else "dismissed"
         for minutes in pending["minutes"]:
             state["considered"][minutes["sha256"]] = {"path": minutes["path"], "outcome": outcome}
         state["pending"] = None
         _save(project, state)
         event("context_proposal_finished", outcome=outcome, chat_key=chat_key, turn_key=pending.get("turn_key"))
-        return APPLIED if apply else DISMISSED
+        return outcome, APPLIED if apply else DISMISSED
+
+
+def answer(project: Path, chat_key: str, reply: str, *, expected_revision: str | None = None) -> str | None:
+    reply = reply.partition("\n\n対象パス:\n")[0].strip().rstrip("。.!！").casefold()
+    if reply not in APPROVALS | DISMISSALS:
+        return None
+    return _settle(
+        project,
+        chat_key,
+        reply in APPROVALS,
+        lambda current: expected_revision is None or not current or expected_revision == current,
+    )[1]
+
+
+def dismiss(project: Path, chat_key: str, revision: str | None) -> dict:
+    """整備カードの「提案を見送る」（Issue #120）。会話の再開も LLM も使わず、台帳の見送りだけを行う。
+
+    ``revision`` はカードが表示していた案の版（旧形式の案は None）。台帳の案の版と完全に一致したときだけ見送る。
+    更新案の生成・修正と同じ提案のロックを取れなければ ``busy`` で、台帳に触らない。
+    """
+    current = None
+    try:
+        with acquire_chat_lock(project, PROPOSAL_LOCK_KEY):
+            state = _load(project)
+            pending = state and state["pending"]
+            current = pending.get("turn_key") if pending else None
+            outcome, message = _settle(project, chat_key, False, lambda found: found == revision)
+    except SessionBusy:
+        outcome, message = "busy", "ドーベルマンが提案を作成・修正中です。終わってからもう一度お試しください。"
+    event(
+        "context_proposal_dismiss",
+        outcome=outcome,
+        chat_key=chat_key,
+        revision=revision,
+        current_revision=current,
+    )
+    return {"outcome": outcome, "chat_key": chat_key, "message": message}
 
 
 def forget_chat(project: Path, chat_key: str) -> None:
@@ -619,6 +689,17 @@ def forget_chat(project: Path, chat_key: str) -> None:
         if tidy is not None:
             tidy["chat_key"] = None
         _save(project, state)
+
+
+def run_dismiss(directory: str, chat_key: str, revision: str | None) -> None:
+    """``doberman context-proposal --dismiss`` の 1 実行 = 1 RunLog（Issue #120）。結果は 1 行の JSON で返す。"""
+    from doggies.commands.doberman.minutes_ledger import _emit, _project
+    from doggies.services.runlog import RunLog
+
+    project = _project(directory, True)
+    with RunLog(cwd=project, dog="doberman", run_kind="context-proposal-dismiss"):
+        result = dismiss(project, validate_chat_key(chat_key), revision)
+    _emit("context_proposal_dismissed", result, json_output=True)
 
 
 def run_start(directory: str) -> None:

@@ -300,7 +300,13 @@ export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: st
  * 開いたときに Doberman が無人で始め、返事を待っている会話（#3735）。consent は合意の仕方で、apply は「反映して」で
  * 機械が案の全文を書き、reply は返事のあと Doberman が合意した分を書く。
  */
-export type DobermanWaiting = { kind: 'proposal' | 'tidy'; chat_key: string; consent: 'apply' | 'reply' }
+export type DobermanWaiting = {
+  kind: 'proposal' | 'tidy'
+  chat_key: string
+  consent: 'apply' | 'reply'
+  /** 更新案の版（案を出したターンの鍵）。整備カードの見送りで台帳の案と照合する（Issue #120）。旧形式の案は null。 */
+  revision?: string | null
+}
 export type DobermanProposalLedger = { waiting: DobermanWaiting[]; checkFailed: boolean }
 
 export type DobermanProposalCheck = 'checking' | 'baseline' | 'no_proposal' | 'failed'
@@ -310,6 +316,24 @@ export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: 
   | { status: 'checking'; chat_key: string; title: string }
   | { status: Exclude<DobermanProposalCheck, 'checking'> }
 )
+
+/**
+ * 整備カードの「提案を見送る」の結果（`doberman context-proposal --dismiss`、Issue #120）。会話も LLM も使わない。
+ * dismissed 以外は台帳を変えない: revision_mismatch は別の画面で案が差し替わった、not_pending は返事待ちの案が無い、
+ * busy は生成・修正中。
+ */
+export type DobermanProposalDismiss = {
+  outcome: 'dismissed' | 'revision_mismatch' | 'not_pending' | 'busy'
+  chat_key: string
+  message: string
+}
+
+export function runDobermanDismissProposal(options: { repoRoot: string; projectDir: string; chatKey: string; revision?: string | null }): Promise<DobermanProposalDismiss> {
+  const revision = options.revision ? ['--revision', options.revision] : []
+  return runOneShot(options.repoRoot, ['doberman', 'context-proposal', '--dismiss', options.chatKey, ...revision, '--', options.projectDir], envelope =>
+    envelope.event === 'context_proposal_dismissed' ? envelope.payload : undefined
+  )
+}
 
 export function runDobermanContextProposalStart(options: { repoRoot: string; projectDir: string }): Promise<DobermanProposalStart> {
   return runOneShot(options.repoRoot, ['doberman', 'context-proposal', '--', options.projectDir], envelope =>

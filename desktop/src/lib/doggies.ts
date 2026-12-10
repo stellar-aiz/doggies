@@ -321,6 +321,8 @@ export type DoggiesEnvelope =
     }
   // doberman patrol --due・--all・--stopped（#3489）: 時期の判定・自動整備の終わり（未了なら level は error）・利用者の停止の記録。
   | { event: 'context_proposal_started'; ts: string; level: 'info'; stage: null; payload: import("./doberman").DobermanProposalStart }
+  // doberman context-proposal --dismiss（Issue #120）: 整備カードの「提案を見送る」の結果。
+  | { event: 'context_proposal_dismissed'; ts: string; level: 'info'; stage: null; payload: import("./doberman").DobermanProposalDismiss }
   | { event: 'patrol_due'; ts: string; level: 'info'; stage: null; payload: { due: boolean; reason: string } }
   | { event: 'patrol_all_completed'; ts: string; level: 'info' | 'error'; stage: null; payload: { outcome: string } }
   | { event: 'patrol_stopped'; ts: string; level: 'info'; stage: null; payload: { recorded: boolean } }

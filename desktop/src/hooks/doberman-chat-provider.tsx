@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   DOBERMAN_SNIFF_TARGETS, deleteDobermanChat, runDobermanAutoPatrol, runDobermanContextProposalStart,
-  runDobermanListChats, runDobermanPatrol, runDobermanPatrolDue, runDobermanPatrolStopped, runDobermanSniff,
+  runDobermanDismissProposal, runDobermanListChats, runDobermanPatrol, runDobermanPatrolDue, runDobermanPatrolStopped, runDobermanSniff,
   type DobermanHistory, type DobermanMinutesStatus, type DobermanPatrolLimit, type DobermanPatrolResult,
   type DobermanProposalCheck, type DobermanProposalLedger, type DobermanSniffTarget,
 } from "@/lib/doberman"
@@ -26,7 +26,7 @@ const waitingOf = (ledger: DobermanProposalLedger | undefined, kind: 'proposal' 
 
 function proposalStatusOf({ check, ledger }: ProposalState): DobermanProposalStatus | undefined {
   const waiting = waitingOf(ledger, 'proposal')
-  if (waiting) return { status: 'reply_pending', chatKey: waiting.chat_key, consent: waiting.consent }
+  if (waiting) return { status: 'reply_pending', chatKey: waiting.chat_key, consent: waiting.consent, revision: waiting.revision }
   if (check) return { status: check }
   if (ledger) return { status: ledger.checkFailed ? 'failed' : 'no_proposal' }
 }
@@ -57,10 +57,10 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 更新案に返事が届いたら、開いたときと同じ判定をすぐ走らせる（#3735 B）。判定の関数は下で決まるので ref で渡す。
   const arrivalCheck = useRef<(projectDir: string) => void>(() => {})
   const resolvedTurns = useRef(new Set<string>())
-  const markProposalWaiting = useCallback((dir: string, chatKey: string) => {
+  const markProposalWaiting = useCallback((dir: string, chatKey: string, revision?: string) => {
     setProposals(prev => {
       const waiting = (prev[dir]?.ledger?.waiting ?? []).filter(row => row.kind !== 'proposal')
-      return { ...prev, [dir]: { ...prev[dir], ledger: { waiting: [...waiting, { kind: 'proposal', chat_key: chatKey, consent: 'apply' }], checkFailed: false } } }
+      return { ...prev, [dir]: { ...prev[dir], ledger: { waiting: [...waiting, { kind: 'proposal', chat_key: chatKey, consent: 'apply', revision }], checkFailed: false } } }
     })
   }, [])
   const [histories, setHistories] = useState<Record<string, { loading: boolean; data?: DobermanHistory; error?: string }>>({})
@@ -247,7 +247,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
         proposalRuns.current.delete(job.projectDir)
         const outcome = turn.result?.proposal_outcome
         updateProposal(job.projectDir, { check: outcome === 'published' || outcome === 'no_change' ? 'no_proposal' : 'failed' })
-        if (outcome === 'published') markProposalWaiting(job.projectDir, job.chatKey)
+        if (outcome === 'published') markProposalWaiting(job.projectDir, job.chatKey, turn.result?.proposal_revision)
         if (outcome === 'no_change') void closeDobermanChat(job).catch(error => {
           autoPatrolLog(job.projectDir)(`context_proposal_close_failed detail=${errorText(error)}`)
         })
@@ -395,6 +395,17 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     const proposal = proposalStatus[projectDir]
     if (proposal?.status === 'reply_pending' && proposal.chatKey === key) refreshMinutes(projectDir)
   }), [perform, refreshHistory, proposalStatus, refreshMinutes])
+  // 整備カードの「提案を見送る」（Issue #120）。台帳を更新して表示を取り直すだけで、会話の再開も整理の判定もしない。
+  // 版が合わない・返事待ちでない・作成中のときも、最新の台帳を読み直して再判断を促す。
+  const dismissProposal = useCallback(async (projectDir: string) => {
+    const proposal = proposalStatus[projectDir]
+    if (proposal?.status !== 'reply_pending') throw new Error('no proposal is waiting for a reply')
+    try {
+      return await runDobermanDismissProposal({ repoRoot: REPO_ROOT, projectDir, chatKey: proposal.chatKey, revision: proposal.revision })
+    } finally {
+      refreshMinutes(projectDir)
+    }
+  }, [proposalStatus, refreshMinutes])
   // 議事録ができたことを、他の provider の状態を読むだけで検知する。
   const { sessions } = useListenSession()
   const { results } = useMinutesJob()
@@ -417,7 +428,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   }, [minutesMarks, refreshMinutes])
 
 
-  const value = { jobs, selected, drafts, errors, pending, histories, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
+  const value = { jobs, selected, drafts, errors, pending, histories, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
   return <DobermanChatContext.Provider value={value}>{children}</DobermanChatContext.Provider>
 }
 

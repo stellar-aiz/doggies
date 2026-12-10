@@ -111,6 +111,7 @@ const ONE_SHOT_HELPERS = [
   "runDobermanMaintenanceInitPlan", // Promise<DobermanMaintenanceInitReport>（置く予定の対象と標準の内容を調べる。LLM 不使用。#9）
   "runDobermanListChats", // Promise<DobermanHistory>（保存済み会話の読取。LLM 不使用。#2633）
   "runDobermanContextProposalStart", // プロジェクトを開いたときの更新案の要否。
+  "runDobermanDismissProposal", // Promise<DobermanProposalDismiss>（整備カードの「提案を見送る」。台帳だけを更新し LLM 不使用。Issue #120）
   "runDobermanPatrolDue", // Promise<{ due, reason }>（自動整備の時期か。台帳と設定だけを読む。LLM 不使用。#3489）
   "runDobermanPatrolStopped", // Promise<boolean>（止めた自動整備を利用者の停止として台帳に残す。LLM 不使用。#3489）
   "runDobermanSniff", // Promise<DobermanMinutesStatus>（doberman sniff: 未反映の議事録を数える。LLM 不使用。#2583）

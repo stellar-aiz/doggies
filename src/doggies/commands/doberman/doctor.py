@@ -115,6 +115,13 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する
 ``stopped``・``closed_without_result``・``failed detail=…``）・``stop_recorded recorded=…``・
 ``stop_record_failed detail=…``・``context_tidy_start_failed chat=…``（#3735）。各行の末尾に ``project=`` が付く。
 
+整備カードの「提案を見送る」（Issue #120、``doberman context-proposal --dismiss``）は、実行の種類
+``context-proposal-dismiss`` として読む。会話も LLM も使わない。``context_proposal_dismiss`` の ``outcome`` が結果で、
+``dismissed``（見送った。同じ run に ``context_proposal_finished`` の ``outcome: dismissed`` も残る）・
+``revision_mismatch``（カードが表示していた案の版 ``revision`` と台帳の版 ``current_revision`` が違う。別の画面で案が
+差し替わった）・``not_pending``（返事待ちの案が無いか、別の会話の案。見送り済みの再送もこれ）・``busy``（生成・修正中で
+提案のロックを取れなかった）。``dismissed`` 以外は台帳を変えない。どれも利用者の操作の行き違いなので失敗に数えない。
+
 語彙を足したら ``_VOCABULARY`` に行を足す（憲章 5）。
 """
 
@@ -183,6 +190,7 @@ _RUN_KINDS = (
     "patrol-all",
     "patrol-due",
     "context-proposal-check",
+    "context-proposal-dismiss",
     "patrol-stop",
     "maintenance-init",
 )

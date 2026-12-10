@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { DobermanHistory, DobermanMinutesStatus, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
+import type { DobermanHistory, DobermanMinutesStatus, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
  * 整備（`patrol`、#3208）の 1 実行。結果は次の実行を始めるまで残す。
@@ -20,7 +20,7 @@ export type DobermanPatrolJob = {
 export type DobermanAutoPatrolJob = { status: 'running' | 'stopping'; startedAt: number }
 export type DobermanProposalStatus =
   | { status: DobermanProposalCheck }
-  | { status: 'reply_pending'; chatKey: string; consent: DobermanWaiting['consent'] }
+  | { status: 'reply_pending'; chatKey: string; consent: DobermanWaiting['consent']; revision?: string | null }
 /** 開いたときの整理の提案（#3735）。checking は裏で作成中、proposed は出し終えて返事を待っている。 */
 export type DobermanTidyStatus = { status: 'checking' } | { status: 'proposed'; chatKey: string; consent: DobermanWaiting['consent'] }
 
@@ -37,6 +37,11 @@ export type DobermanChatContextType = {
   tidyStatus: Partial<Record<string, DobermanTidyStatus>>
   refreshHistory: (projectDir: string) => void
   refreshMinutes: (projectDir: string) => void
+  /**
+   * 返事待ちの更新案を、会話を開かずに見送る（Issue #120）。表示していた案の版を渡し、終わったら台帳を読み直す。
+   * 起動に失敗したら reject する。
+   */
+  dismissProposal: (projectDir: string) => Promise<DobermanProposalDismiss>
   select: (projectDir: string, key: string) => void
   newChat: (projectDir: string) => void
   setDraft: (key: string, text: string) => void
