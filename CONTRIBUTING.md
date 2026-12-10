@@ -21,11 +21,12 @@ desktop（`desktop/`）を変えたときは、`desktop/` で `npm run build` �
 
 ### push の前の検査
 
-`make install-hooks`（`make install` に含まれます）で入る pre-push は、`make lint` の前に、これから push するコミットの差分とコミットメッセージを [gitleaks](https://github.com/gitleaks/gitleaks) で検査します。秘密情報や顧客名が見つかると push を止め、コミット・ファイル・行・ルール名を表示します（見つけた値そのものは表示しません）。
+`make install-hooks`（`make install` に含まれます）で入る pre-push は、`make lint` の前に、これから push するコミットの差分・作者・ファイルのパス・コミットメッセージを [gitleaks](https://github.com/gitleaks/gitleaks) で検査します。秘密情報や顧客名が見つかると push を止め、コミット・ファイル・行・ルール名を表示します（見つけた値そのものは表示しません）。
 
 - gitleaks が無いと push できません。macOS は `brew install gitleaks`、Windows は `winget install gitleaks` で入れてください。
-- 検査するのは、push 先のリモートにまだ無いコミットです。ほかのリモートに push 済みのコミットも検査します。初めて push するリモートでは、履歴全体を検査します。merge コミットは、競合の解決などで merge のときに足した行も検査します。タグのメッセージとブランチ名は検査しません。
-- 誤検出は、表示された指紋を `.gitleaksignore` に 1 行で足して除外します。行内の `gitleaks:allow` は効きません。
+- 検査するのは、push 先のリモートにまだ無いコミットです。ほかのリモートに push 済みのコミットも検査します。初めて push するリモートや、`pushurl` を設定したリモートでは、履歴全体を検査します。merge コミットは、競合の解決などで merge のときに足した行も検査します。
+- 検査しないもの: タグのメッセージとブランチ名、git がバイナリとみなすファイル（画像・UTF-16 のテキスト・Office 文書など）の中身、gitleaks が既定で除外するファイル（lock ファイル・`.svg` など）の中身。これらに顧客名を入れないよう、自分で確かめてください。
+- 誤検出は、表示された指紋を `.gitleaksignore` に 1 行で足して除外します。行内の `gitleaks:allow` は効きません。除外を足したら、`.gitleaksignore` もコミットしてください（検査は作業ツリーの `.gitleaksignore` を使います）。
 - 秘密情報は gitleaks の既定のルールで検査します。顧客名など、リポジトリに書けない語は、リポジトリの外に置いた gitleaks の設定ファイルで検査します。`git config doggies.leakRules <パス>` で指すと使われ、指していなければ push のたびに警告が出ます。設定ファイルは次の形にします。`[extend] useDefault = true` は必須です（無いと既定のルールが外れるため、push を止めます）。
 
 ```toml

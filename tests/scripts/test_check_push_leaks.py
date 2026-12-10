@@ -55,23 +55,24 @@ def _skip_without_posix_git() -> None:
 
 def test_revs_exclude_only_the_push_remote() -> None:
     stdin = f"refs/heads/x {A} refs/heads/x {C}\nrefs/heads/y {B} refs/heads/y {ZERO}\n"
-    revs = cpl.push_revs(stdin, "origin", commit_exists=lambda _s: True)
-    assert revs == [A, B, "--not", C, "--remotes=origin"]
+    revs = cpl.push_revs(stdin, ["refs/remotes/origin/main"], commit_exists=lambda _s: True)
+    assert revs == [A, B, "--not", C, "refs/remotes/origin/main"]
 
 
 def test_revs_skip_unknown_remote_tip() -> None:
     stdin = f"refs/heads/x {A} refs/heads/x {C}\n"
-    assert cpl.push_revs(stdin, "origin", commit_exists=lambda _s: False) == [A, "--not", "--remotes=origin"]
+    refs = ["refs/remotes/origin/main"]
+    assert cpl.push_revs(stdin, refs, commit_exists=lambda _s: False) == [A, "--not", "refs/remotes/origin/main"]
 
 
 def test_revs_without_remote_name_scan_everything_reachable() -> None:
     stdin = f"refs/heads/x {A} refs/heads/x {ZERO}\n"
-    assert cpl.push_revs(stdin, None, commit_exists=lambda _s: True) == [A]
+    assert cpl.push_revs(stdin, [], commit_exists=lambda _s: True) == [A]
 
 
 def test_revs_branch_deletion_needs_no_scan() -> None:
     stdin = f"(delete) {ZERO} refs/heads/x {C}\n"
-    assert cpl.push_revs(stdin, "origin", commit_exists=lambda _s: True) is None
+    assert cpl.push_revs(stdin, [], commit_exists=lambda _s: True) is None
 
 
 # --- 追加ルールの解決と表示 -----------------------------------------------------------
@@ -113,6 +114,11 @@ if mode == "garbage":
     open(report, "w").write("not json"); sys.exit(1)
 if mode == "warn":
     sys.stderr.write("ERR fatal: bad object\\n"); open(report, "w").write("[]"); sys.exit(0)
+if argv[0] == "dir" and mode != "nocanary":
+    open(report, "w").write(json.dumps([{{
+        "Commit": "", "File": os.path.join(argv[1], "canary.txt"), "StartLine": 1,
+        "RuleID": "github-pat", "Fingerprint": "x"}}]))
+    sys.exit(1)
 if mode == "found" and argv[0] == "git":
     open(report, "w").write(json.dumps([{{
         "Commit": "abcdef1234567890", "File": "a.txt", "StartLine": 2,
@@ -216,7 +222,7 @@ def test_main_finding_blocks_with_location(fake) -> None:
     assert "指紋: a.txt:rule-x:2" in proc.stderr  # コミットに結びつかない形（rebase しても効く）
 
 
-@pytest.mark.parametrize("mode", ["crash", "garbage", "warn"])
+@pytest.mark.parametrize("mode", ["crash", "garbage", "warn", "nocanary"])
 def test_main_gitleaks_failure_blocks(fake, mode: str) -> None:
     work, env, _log, stdin = fake
     env["FAKE_MODE"] = mode
@@ -379,12 +385,62 @@ def test_client_name_in_commit_message_is_blocked(pushrepo) -> None:
     proc = _push(work, env, "main")
     assert proc.returncode != 0
     assert "(コミットメッセージ)" in proc.stderr and "test-client-name" in proc.stderr
+    assert "canary" not in proc.stderr
     assert TERM not in proc.stderr
 
 
 def test_inline_allow_comment_does_not_bypass(pushrepo) -> None:
     work, env = pushrepo
     _commit(work, env, "notes.md", f"{TERM} # gitleaks:allow\n")
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "notes.md:1" in proc.stderr
+
+
+def test_message_that_looks_like_an_archive_is_still_checked(pushrepo) -> None:
+    work, env = pushrepo
+    _commit(work, env, "fine.md", "fine\n", message=f"%PDF-1.4 {TERM}")
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "(コミットメッセージ)" in proc.stderr
+
+
+def test_client_name_in_file_path_is_blocked(pushrepo) -> None:
+    work, env = pushrepo
+    _commit(work, env, f"{TERM}_report.md", "hi\n")
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "(ファイルのパス)" in proc.stderr and TERM not in proc.stderr
+
+
+def test_client_name_in_author_email_is_blocked(pushrepo) -> None:
+    work, env = pushrepo
+    env = {**env, "GIT_AUTHOR_EMAIL": f"me@{TERM}.example"}
+    _commit(work, env, "fine.md", "fine\n")
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "(作者)" in proc.stderr
+
+
+def test_remote_whose_name_extends_the_push_remote_is_not_trusted(pushrepo, tmp_path: Path) -> None:
+    work, env = pushrepo
+    nested = tmp_path / "nested.git"
+    assert _run(["git", "init", "-q", "--bare", str(nested)], tmp_path, env).returncode == 0
+    assert _run(["git", "remote", "add", "origin/priv", str(nested)], work, env).returncode == 0
+    _commit(work, env, "notes.md", f"{TERM}\n")
+    assert _run(["git", "push", "-q", "--no-verify", "origin/priv", "main"], work, env).returncode == 0
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "notes.md:1" in proc.stderr
+
+
+def test_pushurl_means_tracking_refs_are_not_trusted(pushrepo, tmp_path: Path) -> None:
+    work, env = pushrepo
+    other = tmp_path / "other.git"
+    assert _run(["git", "init", "-q", "--bare", str(other)], tmp_path, env).returncode == 0
+    _commit(work, env, "notes.md", f"{TERM}\n")
+    assert _push(work, env, "--no-verify", "main").returncode == 0  # origin の追跡ブランチに載る
+    assert _run(["git", "config", "remote.origin.pushurl", str(other)], work, env).returncode == 0
     proc = _push(work, env, "main")
     assert proc.returncode != 0
     assert "notes.md:1" in proc.stderr

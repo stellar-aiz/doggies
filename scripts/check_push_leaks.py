@@ -6,9 +6,12 @@
 
 - 範囲は「push する先端から辿れて、push 先のリモートの追跡ブランチにも、push 先の今の先端にも
   無いコミット」。ほかのリモート（非公開の repo など）に載っているだけのコミットも検査する。
-  初めてのリモートへの push では履歴全体を検査する。
-- 見るのは、各コミットの差分（merge コミットは ``--remerge-diff`` で、競合の解決などで足した行も）
-  とコミットメッセージ。タグのメッセージと ref 名は見ない。
+  初めてのリモート・URL の直接指定・``pushurl`` の設定があるときは、履歴全体を検査する。
+- 見るのは、各コミットの差分（merge コミットは ``--remerge-diff`` で、競合の解決などで足した行も）、
+  作者とコミッターの名前・メールアドレス、変更したファイルのパス、コミットメッセージ。
+- 見ないもの: タグのメッセージと ref 名（#118）。git がバイナリとみなすファイル（画像・UTF-16 の
+  テキスト・Office 文書など）の中身と、gitleaks の既定の除外パス（lock ファイル・``.svg`` など）の
+  中身。``useDefault = true`` で既定の除外が外のルールにも掛かるため。
 - 秘密情報は gitleaks の既定のルールで見る。
 - 顧客名は、公開リポジトリの外に置いた gitleaks の追加ルール（TOML）で見る。置き場は
   ``git config doggies.leakRules <パス>`` で指す。TOML には ``[extend] useDefault = true``
@@ -16,8 +19,8 @@
   書いていなければ止める）。指していなければ既定のルールだけで検査し、警告を出す。
 - 設定は常に ``--config`` で渡し、環境変数（``GITLEAKS_CONFIG``・``GITLEAKS_CONFIG_TOML``）と
   repo の ``.gitleaks.toml`` には頼らない。これらが既定のルールを黙って置き換えるのを防ぐ。
-- 行内の ``gitleaks:allow`` は効かせない（``--ignore-gitleaks-allow``）。除外はレビューできる
-  ``.gitleaksignore`` だけ。
+- 行内の ``gitleaks:allow`` は効かせない（``--ignore-gitleaks-allow``）。除外は ``.gitleaksignore``
+  だけ。効くのは作業ツリーにある ``.gitleaksignore``（コミットしていない変更も効く）。
 - gitleaks が無い・エラーで終わった・stderr に何か出した（git の失敗を exit 0 で返すことがある）・
   レポートを読めないときも止める。検査できなかったものを黙って通さない。
 - 表示するのはコミット・ファイル・行・ルール名・指紋だけで、見つけた値そのものは出さない
@@ -30,6 +33,8 @@
 from __future__ import annotations
 
 import json
+import secrets
+import string
 import os
 import shutil
 import subprocess
@@ -49,7 +54,13 @@ INSTALL_HINT = (
 DEFAULT_RULES_TOML = "[extend]\nuseDefault = true\n"
 # gitleaks が --config より後の優先順で設定を拾う環境変数。子に渡さない。
 CONFIG_ENV_VARS = ("GITLEAKS_CONFIG", "GITLEAKS_CONFIG_TOML")
-MESSAGE_FILE = "(コミットメッセージ)"
+META_LABELS = {
+    "author": "(作者)",
+    "committer": "(コミッター)",
+    "path": "(ファイルのパス)",
+    "message": "(コミットメッセージ)",
+}
+CANARY_FILE = "canary.txt"
 
 
 class LeakCheckError(Exception):
@@ -65,11 +76,11 @@ class Finding:
     fingerprint: str
 
 
-def push_revs(stdin_text: str, remote: str | None, *, commit_exists) -> list[str] | None:
+def push_revs(stdin_text: str, remote_refs: list[str], *, commit_exists) -> list[str] | None:
     """pre-push の標準入力から、検査する範囲の rev の列（``git log`` に渡す形）を作る。要らなければ None。
 
-    push する先端から辿れて、push 先のリモートの追跡ブランチ（``remote`` が設定済みのリモート名の
-    ときだけ）にも、push 先の今の先端（手元にあるとき）にも無いコミット。ブランチ削除は検査しない。
+    push する先端から辿れて、push 先のリモートの追跡ブランチ（``remote_refs``）にも、push 先の
+    今の先端（手元にあるとき）にも無いコミット。ブランチ削除は検査しない。
     """
     tips: list[str] = []
     known: list[str] = []
@@ -82,9 +93,7 @@ def push_revs(stdin_text: str, remote: str | None, *, commit_exists) -> list[str
             known.append(parts[3])
     if not tips:
         return None
-    excludes = [*known]
-    if remote is not None:
-        excludes.append(f"--remotes={remote}")
+    excludes = [*known, *remote_refs]
     return [*tips, "--not", *excludes] if excludes else tips
 
 
@@ -142,20 +151,62 @@ def run_gitleaks(gitleaks: str, target: list[str], rules: Path | None, cwd: Path
     ]
 
 
-def scan_messages(gitleaks: str, revs: list[str], rules: Path | None, root: Path) -> list[Finding]:
-    """範囲のコミットメッセージを、1 コミット 1 ファイルに書き出して ``gitleaks dir`` で検査する。"""
-    proc = _git(["log", "-z", "--format=%H%n%B", *revs], root)
-    if proc.returncode != 0:
-        raise LeakCheckError(f"コミットメッセージを取り出せませんでした: {proc.stderr.strip()}")
+def _canary() -> str:
+    """既定のルール（github-pat）に必ず当たる、実行ごとに違う偽の鍵。"""
+    alphabet = string.ascii_letters + string.digits
+    return "ghp" + "_" + "".join(secrets.choice(alphabet) for _ in range(36))
+
+
+def scan_commit_meta(gitleaks: str, revs: list[str], rules: Path | None, root: Path) -> list[Finding]:
+    """範囲の各コミットの作者・コミッター・ファイルのパス・メッセージを検査する。
+
+    1 コミット 1 ファイルに書き出して ``gitleaks dir`` に掛ける。先頭は固定の行にする（先頭が
+    ``%PDF`` などだと gitleaks がアーカイブとみなして飛ばすため）。必ず当たるカナリアのファイルを
+    混ぜ、それが報告されなければ「検査できなかった」として止める（一時ディレクトリの場所が
+    gitleaks の除外パスに当たった場合など）。
+    """
+    fmt = "%H%x1f%an <%ae>%x1f%cn <%ce>%x1f%B"
+    meta = _git(["log", "-z", f"--format={fmt}", *revs], root)
+    paths = _git(["-c", "core.quotepath=false", "log", "--no-renames", "--name-only", "--format=%x00%H", *revs], root)
+    for proc in (meta, paths):
+        if proc.returncode != 0:
+            raise LeakCheckError(f"コミットの情報を取り出せませんでした: {proc.stderr.strip()}")
+    changed: dict[str, list[str]] = {}
+    for entry in filter(None, paths.stdout.split("\0")):
+        sha, *names = entry.split("\n")
+        changed[sha.strip()] = [n for n in names if n]
+    # 行番号 → 区分。1 行目は固定の見出し、2 行目が作者、3 行目がコミッター、続いてパス、最後にメッセージ
+    sections: dict[str, list[str]] = {}
     with tempfile.TemporaryDirectory() as tmp:
-        for entry in filter(None, proc.stdout.split("\0")):
-            sha, _, body = entry.partition("\n")
-            (Path(tmp) / sha).write_text(body, encoding="utf-8")
+        for entry in filter(None, meta.stdout.split("\0")):
+            sha, author, committer, body = entry.split("\x1f", 3)
+            names = changed.get(sha, [])
+            lines = [f"commit {sha}", author, committer, *names, *body.splitlines()]
+            kinds = ["header", "author", "committer", *["path"] * len(names)]
+            sections[sha] = kinds + ["message"] * (len(lines) - len(kinds))
+            (Path(tmp) / sha).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        canary = Path(tmp) / CANARY_FILE
+        canary.write_text(f"token = {_canary()}\n", encoding="utf-8")
         found = run_gitleaks(gitleaks, ["dir", tmp], rules, root)
-    return [
-        Finding(commit=Path(f.file).name[:10], file=MESSAGE_FILE, line=f.line, rule=f.rule, fingerprint="")
-        for f in found
-    ]
+    if not any(Path(f.file).name == CANARY_FILE for f in found):
+        raise LeakCheckError("コミットの情報の検査で、必ず当たるはずの確認用の値が検出されませんでした。")
+    results = []
+    for f in found:
+        sha = Path(f.file).name
+        if sha == CANARY_FILE:
+            continue
+        kinds = sections.get(sha, [])
+        kind = kinds[f.line - 1] if 0 < f.line <= len(kinds) else "message"
+        results.append(
+            Finding(
+                commit=sha[:10],
+                file=META_LABELS.get(kind, "(コミットの情報)"),
+                line=f.line,
+                rule=f.rule,
+                fingerprint="",
+            )
+        )
+    return results
 
 
 def format_findings(findings: list[Finding]) -> str:
@@ -166,7 +217,7 @@ def format_findings(findings: list[Finding]) -> str:
             lines.append(f"    指紋: {f.fingerprint}")
     lines.append(
         "該当する行を消し、まだ push していないコミットなら履歴から消してから push し直してください"
-        "（コミットメッセージなら書き直してください）。"
+        "（作者・パス・メッセージなら、コミットを作り直してください）。"
         "誤検出なら、指紋を .gitleaksignore に 1 行で足してください。"
     )
     return "\n".join(lines)
@@ -178,15 +229,27 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def push_remote(argv: list[str], root: Path) -> str | None:
-    """push 先が設定済みのリモート名ならその名前。URL を直接指定した push などでは None。"""
+def push_remote_refs(argv: list[str], root: Path) -> list[str]:
+    """push 先のリモートの追跡ブランチ。範囲から除外してよいものだけを返す。
+
+    次のときは空（push する先端から辿れる履歴を、push 先の今の先端を除いてすべて検査する）:
+    URL を直接指定した push、push 用の URL（``pushurl``）が取得元と別、URL が複数。どれも、
+    追跡ブランチが push 先の状態を映しているとは限らないため。名前が ``<name>/`` で始まる
+    ほかのリモートの追跡ブランチは除く。
+    """
     if not argv:
-        return None
+        return []
     name = argv[0]
     remotes = _git(["remote"], root).stdout.split()
-    if name not in remotes or any(ch in name for ch in "*?["):
-        return None
-    return name
+    if name not in remotes:
+        return []
+    if _git(["config", "--get-all", f"remote.{name}.pushurl"], root).stdout.strip():
+        return []
+    if len(_git(["config", "--get-all", f"remote.{name}.url"], root).stdout.split()) != 1:
+        return []
+    refs = _git(["for-each-ref", "--format=%(refname)", f"refs/remotes/{name}/"], root).stdout.split()
+    nested = [f"refs/remotes/{other}/" for other in remotes if other.startswith(f"{name}/")]
+    return [ref for ref in refs if not any(ref.startswith(prefix) for prefix in nested)]
 
 
 def main(stdin_text: str, argv: list[str]) -> int:
@@ -196,14 +259,14 @@ def main(stdin_text: str, argv: list[str]) -> int:
     def commit_exists(sha: str) -> bool:
         return _git(["cat-file", "-e", f"{sha}^{{commit}}"], root).returncode == 0
 
-    remote = push_remote(argv, root)
-    revs = push_revs(stdin_text, remote, commit_exists=commit_exists)
+    remote_refs = push_remote_refs(argv, root)
+    revs = push_revs(stdin_text, remote_refs, commit_exists=commit_exists)
     if revs is None:
         return 0
-    if remote is None:
+    if not remote_refs:
         print(
-            "check_push_leaks: push 先が設定済みのリモートではないため、"
-            "push する先端から辿れる履歴をすべて検査します。",
+            "check_push_leaks: push 先のリモートの追跡ブランチを基準にできないため（初めての push、"
+            "URL の直接指定、pushurl の設定など）、push する先端から辿れる履歴をすべて検査します。",
             file=sys.stderr,
         )
 
@@ -222,7 +285,7 @@ def main(stdin_text: str, argv: list[str]) -> int:
             )
         log_opts = " ".join(["--remerge-diff", *revs])
         findings = run_gitleaks(gitleaks, ["git", "--log-opts", log_opts, "."], rules, root)
-        findings += scan_messages(gitleaks, revs, rules, root)
+        findings += scan_commit_meta(gitleaks, revs, rules, root)
     except LeakCheckError as exc:
         print(f"check_push_leaks: 検査できなかったため push を止めました: {exc}", file=sys.stderr)
         return 1
