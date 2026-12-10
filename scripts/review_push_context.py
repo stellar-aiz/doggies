@@ -39,9 +39,11 @@ CONTEXT_CONFIG_KEY = "doggies.leakReviewContext"
 CLAUDE_TIMEOUT = 300
 MAX_INPUT_CHARS = 200_000
 MESSAGE_LABEL = "(コミットメッセージ)"
+INPUT_MARKER = "=== push する変更 ==="
 INSTRUCTIONS = f"""\
 あなたは公開リポジトリ（オープンソース）に push される前の変更を確かめる係です。
-標準入力に、push するコミットごとのコミットメッセージと、追加した行（`L<行番号>: <内容>`）があります。
+この指示のあとの「{INPUT_MARKER}」の行より下に、push するコミットごとのコミットメッセージと、
+追加した行（`L<行番号>: <内容>`）があります。
 公開に向かない記述だけを指摘してください。観点:
 
 - 非公開のリポジトリ・社内のツールや文書・社内の Issue や PR への参照（このリポジトリ自身の Issue 番号は問題ありません）
@@ -150,14 +152,15 @@ def run_claude(claude: str, payload: str, context: str, timeout: float) -> list[
     prompt = INSTRUCTIONS
     if context:
         prompt += "\n次は、このリポジトリを持つ組織に固有の手がかりです（公開しないでください）:\n" + context
+    # 指示文も標準入力で渡す。Windows の claude.cmd は cmd.exe 経由で起動され、複数行の引数が切れるため。
     cmd = [claude, "-p", "--tools", "", "--strict-mcp-config", "--no-session-persistence"]
-    cmd += ["--output-format", "json", "--json-schema", json.dumps(SCHEMA), prompt]
+    cmd += ["--output-format", "json", "--json-schema", json.dumps(SCHEMA, separators=(",", ":"))]
     with tempfile.TemporaryDirectory() as tmp:
         try:
             proc = subprocess.run(
                 cmd,
                 cwd=tmp,
-                input=payload,
+                input=f"{prompt}\n{INPUT_MARKER}\n{payload}",
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -200,7 +203,7 @@ CONFIRM_QUESTIONS = (
 def ask_tty(questions: tuple[str, ...]) -> bool | None:
     """端末で y/N を順に聞く。すべて y なら True、どれかが y 以外なら False。端末を開けなければ None（非対話）。"""
     try:
-        with open(TTY[0], encoding="utf-8") as fin, open(TTY[1], "w", encoding="utf-8") as fout:
+        with open(TTY[0], encoding="utf-8", errors="replace") as fin, open(TTY[1], "w", encoding="utf-8") as fout:
             for question in questions:
                 fout.write(question)
                 fout.flush()
@@ -250,6 +253,9 @@ def main(stdin_text: str, argv: list[str]) -> int:
     try:
         context = read_context(_git(["config", "--get", CONTEXT_CONFIG_KEY], root).stdout.strip())
         payload = build_payload(revs, root)
+        if not payload:
+            print("review_push_context: push 先に無い変更が無いため、確認を飛ばしました。", file=sys.stderr)
+            return 0
         if len(payload) > MAX_INPUT_CHARS:
             raise ReviewError(f"変更が大きすぎて読ませませんでした（{len(payload)} 字、上限 {MAX_INPUT_CHARS} 字）")
         reviews = run_claude(claude, payload, context, CLAUDE_TIMEOUT)

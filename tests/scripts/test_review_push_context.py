@@ -160,6 +160,9 @@ def test_input_has_only_added_lines_of_unpushed_commits(repo) -> None:
     assert "already public line" not in sent and "first commit" not in sent  # push 先にあるコミット
     argv = json.loads((record / "argv.json").read_text(encoding="utf-8"))
     assert argv[:3] == ["-p", "--tools", ""] and "--no-session-persistence" in argv
+    # Windows の claude.cmd は cmd.exe を通るので、引数に改行と cmd.exe の特殊文字を入れない
+    assert not any(ch in arg for arg in argv for ch in "\n\r&|<>^%")
+    assert sent.startswith(rpc.INSTRUCTIONS) and rpc.INPUT_MARKER in sent
     assert Path((record / "cwd.txt").read_text(encoding="utf-8")) != work  # repo の CLAUDE.md を読ませない
 
 
@@ -170,7 +173,16 @@ def test_context_file_is_added_to_the_instructions(repo, tmp_path: Path) -> None
     assert _run(["git", "config", "doggies.leakReviewContext", str(context)], work, env).returncode == 0
     _commit(work, env, "notes.md", "already public line\nharmless\n")
     assert _push(work, env, "clean").returncode == 0
-    assert "ZZ-internal-repo は非公開" in json.loads((record / "argv.json").read_text(encoding="utf-8"))[-1]
+    sent = (record / "stdin.txt").read_text(encoding="utf-8")
+    assert "ZZ-internal-repo は非公開" in sent.rsplit(f"\n{rpc.INPUT_MARKER}\n", 1)[0]
+
+
+def test_push_of_already_public_commits_is_not_reviewed(repo) -> None:
+    work, env, record = repo
+    proc = _run(["git", "push", "origin", "main:side"], work, {**env, "FAKE_MODE": "finding"})
+    assert proc.returncode == 0, proc.stderr
+    assert "確認を飛ばしました" in proc.stderr
+    assert not (record / "stdin.txt").exists()
 
 
 def test_branch_deletion_is_not_reviewed(repo) -> None:
