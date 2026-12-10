@@ -10,10 +10,8 @@ vi.mock("@/components/layout", () => ({
   useSelectedPaths: () => ({ paths: [], toggle: vi.fn(), clear: vi.fn(), openTree: vi.fn() }),
 }))
 vi.mock("@/components/ai-agent/shepherd-pane", () => ({ ShepherdPane: () => <span /> }))
-vi.mock("@/components/ai-agent/doberman-pane", async () => {
-  const { TabsTrigger } = await vi.importActual<typeof import("@/components/ui/tabs")>("@/components/ui/tabs")
-  return { DobermanPane: () => <span />, DobermanTabBadge: () => null, DobermanTabTrigger: ({ value, className, children }: { value: string; className?: string; children: React.ReactNode }) => <TabsTrigger value={value} className={className}>{children}</TabsTrigger> }
-})
+vi.mock("@/components/ai-agent/doberman-pane", () => ({ DobermanPane: () => <span /> }))
+vi.mock("@/hooks/useDobermanChat", async (importOriginal) => ({ ...await importOriginal<typeof import("@/hooks/useDobermanChat")>(), useDobermanTabNotice: () => ({ count: 0, label: "" }) }))
 vi.mock("@/components/ai-agent/agent-avatar-image", () => ({ AgentAvatarImage: () => <span /> }))
 vi.mock("@/hooks/use-project-type", () => ({ useProjectType: () => null }))
 vi.mock("@/lib/chat-journal", () => ({ loadHuskyChats: () => Promise.resolve([]) }))

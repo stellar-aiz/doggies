@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import { translate as uiT } from '@/lib/i18n'
 import type { DobermanHistory, DobermanMinutesStatus, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
@@ -80,4 +81,15 @@ export function useDobermanChat() {
   const context = useContext(DobermanChatContext)
   if (!context) throw new Error('useDobermanChat must be used within DobermanChatProvider')
   return context
+}
+
+/**
+ * タブで知らせる、表示中の案件の返事待ちの依頼の件数と、その意味の文言（#2583、Issue #121）。
+ * タブの数字（読み上げ名）と説明は、どちらもこの 1 つの値を読む。タブの組み方はパネルが持つ（Issue #124）。
+ * 言語の切り替えで文言を描き直すのは、呼ぶ側の `useUiTranslation()` に任せる。
+ */
+export function useDobermanTabNotice(projectDir: string): { count: number; label: string } {
+  const { proposalStatus, tidyStatus } = useDobermanChat()
+  const count = pendingRequests(proposalStatus[projectDir], tidyStatus[projectDir]).length
+  return { count, label: uiT('確認待ちの依頼 {{count}} 件', { count }) }
 }

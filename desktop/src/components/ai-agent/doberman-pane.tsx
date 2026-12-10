@@ -1,13 +1,10 @@
 import { ScrollViewport } from "@/components/ui/pane"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 import { ChevronLeft, FolderTree, HardDrive } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { usePaneLayout } from "@/hooks/pane-layout-provider"
-import { Badge } from "@/components/ui/badge"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { TabsTrigger } from "@/components/ui/tabs"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
 import { ChatList, ChatRow } from "@/components/ai-agent/chat-list"
 import { ChatComposer } from "@/components/ai-agent/chat-composer"
@@ -28,7 +25,7 @@ import { TurnReply } from "@/components/ai-agent/turn-error-notice"
 import { useActiveProject, useSelectedPaths } from "@/components/layout"
 import { useChatSurface } from "@/hooks/use-chat-surface"
 import { useChatAttachmentDrafts } from "@/hooks/use-chat-attachment-drafts"
-import { pendingRequests, useDobermanChat, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
+import { useDobermanChat, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { useRegisterViewedWork } from "@/hooks/useCompletionNotifications"
 import { useStopOnEscape } from "@/hooks/use-stop-on-escape"
@@ -81,45 +78,6 @@ function KeyContextSize({ size, tidy }: { size: DobermanKeyContextSize; tidy?: D
         : uiT("文字数上限を超えています（保存はできます）。新しい会話で依頼すると、ドーベルマンが最初の返事で整理を提案します。")}</StatusNote>}
       {size.unreadable.length > 0 && <StatusNote tone="caution" role="status">{uiT("読めなかったファイル: {{files}}", { files: size.unreadable.join("・") })}</StatusNote>}
     </div>
-  )
-}
-
-/** 表示中の案件の、返事待ちの依頼の件数。タブの数字と説明が同じ値を読む。 */
-function usePendingRequestCount(projectDir: string) {
-  const { proposalStatus, tidyStatus } = useDobermanChat()
-  return pendingRequests(proposalStatus[projectDir], tidyStatus[projectDir]).length
-}
-
-/** タブに出す返事待ちの依頼の件数（#2583、Issue #121）。0 件なら出さない。 */
-export function DobermanTabBadge({ projectDir }: { projectDir: string }) {
-  useUiTranslation()
-  const count = usePendingRequestCount(projectDir)
-  if (count === 0) return null
-  return (
-    <Badge
-      aria-label={uiT("確認待ちの依頼 {{count}} 件", { count })}
-      className="absolute top-1/2 left-full ml-1.5 h-4 min-w-4 -translate-y-1/2 px-1 text-[10px]"
-    >
-      {count}
-    </Badge>
-  )
-}
-
-/**
- * Doberman のタブ。数字の意味を、ポインターを重ねたときとキーボードでフォーカスしたときに出す（Issue #121）。
- * タブを外側に、説明の起点を内側に置く。逆に包むと、説明の開閉状態の `data-state` がタブの
- * `data-state="active"` を上書きし、選んでも選択中の見た目にならない（Issue #124）。
- */
-export function DobermanTabTrigger({ projectDir, value, className, children }: { projectDir: string; value: string; className?: string; children: ReactNode }) {
-  useUiTranslation()
-  const count = usePendingRequestCount(projectDir)
-  return (
-    <Tooltip>
-      <TabsTrigger value={value} className={className} asChild>
-        <TooltipTrigger>{children}</TooltipTrigger>
-      </TabsTrigger>
-      {count > 0 && <TooltipContent side="bottom">{uiT("確認待ちの依頼 {{count}} 件", { count })}</TooltipContent>}
-    </Tooltip>
   )
 }
 
