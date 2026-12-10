@@ -30,7 +30,7 @@ import { PreflightNote, StatusNote } from "@/components/ai-agent/status-note"
 import { composerMode, isPreparingLaunch } from "@/components/ai-agent/composer-policy"
 import { reduceLaunch, type Launch, type LaunchEvent } from "@/components/ai-agent/launch-state"
 import { deriveBackendBlocks } from "@/components/ai-agent/backend-blocks"
-import { DobermanPane, DobermanTabBadge } from "@/components/ai-agent/doberman-pane"
+import { DobermanPane, DobermanTabBadge, DobermanTabTooltip } from "@/components/ai-agent/doberman-pane"
 import {
   AGENTS,
   AGENT_DOG,
@@ -950,8 +950,8 @@ export function AiAgentPanel() {
           className="min-w-0 flex-1"
         >
           <TabsList className="w-full">
-            {visibleAgents.map((a) => (
-              <TabsTrigger key={a.kind} value={a.kind} className="text-xs">
+            {visibleAgents.map((a) => {
+              const tab = <TabsTrigger key={a.kind} value={a.kind} className="text-xs">
                 <span className="relative flex flex-col gap-0 leading-tight">
                   <Avatar
                     className="absolute top-1/2 right-full mr-1.5 size-6 shrink-0 -translate-y-1/2 bg-transparent"
@@ -964,7 +964,8 @@ export function AiAgentPanel() {
                   {a.kind === "plan" && <DobermanTabBadge projectDir={projectKey} />}
                 </span>
               </TabsTrigger>
-            ))}
+              return a.kind === "plan" ? <DobermanTabTooltip key={a.kind} projectDir={projectKey}>{tab}</DobermanTabTooltip> : tab
+            })}
           </TabsList>
         </Tabs>
       </div>

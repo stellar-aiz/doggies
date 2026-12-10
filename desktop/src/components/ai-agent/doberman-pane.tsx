@@ -1,11 +1,12 @@
 import { ScrollViewport } from "@/components/ui/pane"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { memo, useEffect, useMemo, useRef, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { ChevronLeft, FolderTree, HardDrive } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { usePaneLayout } from "@/hooks/pane-layout-provider"
 import { Badge } from "@/components/ui/badge"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
 import { ChatList, ChatRow } from "@/components/ai-agent/chat-list"
 import { ChatComposer } from "@/components/ai-agent/chat-composer"
@@ -82,18 +83,36 @@ function KeyContextSize({ size, tidy }: { size: DobermanKeyContextSize; tidy?: D
   )
 }
 
-/** タブに出す未反映の議事録の件数（#2583）。数えるのは DobermanChatProvider。0 件なら出さない。 */
+/** 整備の「キーコンテクスト」から開ける返事待ちの依頼の件数（Issue #121）。カードの確認ボタンと同じ 2 つの状態を数える。 */
+function usePendingRequestCount(projectDir: string) {
+  const { proposalStatus, tidyStatus } = useDobermanChat()
+  return (proposalStatus[projectDir]?.status === 'reply_pending' ? 1 : 0) + (tidyStatus[projectDir]?.status === 'proposed' ? 1 : 0)
+}
+
+/** タブに出す返事待ちの依頼の件数（#2583、Issue #121）。0 件なら出さない。 */
 export function DobermanTabBadge({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const count = useDobermanChat().minutes[projectDir]?.unreviewed.length ?? 0
+  const count = usePendingRequestCount(projectDir)
   if (count === 0) return null
   return (
     <Badge
-      aria-label={uiT("未反映の議事録 {{count}} 件", { count })}
+      aria-label={uiT("確認待ちの依頼 {{count}} 件", { count })}
       className="absolute top-1/2 left-full ml-1.5 h-4 min-w-4 -translate-y-1/2 px-1 text-[10px]"
     >
       {count}
     </Badge>
+  )
+}
+
+/** タブの数字の意味を、ポインターを重ねたときとキーボードでフォーカスしたときに出す（Issue #121）。children はタブ本体。 */
+export function DobermanTabTooltip({ projectDir, children }: { projectDir: string; children: ReactNode }) {
+  useUiTranslation()
+  const count = usePendingRequestCount(projectDir)
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      {count > 0 && <TooltipContent side="bottom">{uiT("確認待ちの依頼 {{count}} 件", { count })}</TooltipContent>}
+    </Tooltip>
   )
 }
 
