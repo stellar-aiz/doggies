@@ -5,7 +5,6 @@ import { memo, useEffect, useMemo, useRef, useState } from "react"
 import { ChevronLeft, FolderTree, HardDrive } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { usePaneLayout } from "@/hooks/pane-layout-provider"
-import { Badge } from "@/components/ui/badge"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
 import { ChatList, ChatRow } from "@/components/ai-agent/chat-list"
 import { ChatComposer } from "@/components/ai-agent/chat-composer"
@@ -79,21 +78,6 @@ function KeyContextSize({ size, tidy }: { size: DobermanKeyContextSize; tidy?: D
         : uiT("文字数上限を超えています（保存はできます）。新しい会話で依頼すると、ドーベルマンが最初の返事で整理を提案します。")}</StatusNote>}
       {size.unreadable.length > 0 && <StatusNote tone="caution" role="status">{uiT("読めなかったファイル: {{files}}", { files: size.unreadable.join("・") })}</StatusNote>}
     </div>
-  )
-}
-
-/** タブに出す未反映の議事録の件数（#2583）。数えるのは DobermanChatProvider。0 件なら出さない。 */
-export function DobermanTabBadge({ projectDir }: { projectDir: string }) {
-  useUiTranslation()
-  const count = useDobermanChat().minutes[projectDir]?.unreviewed.length ?? 0
-  if (count === 0) return null
-  return (
-    <Badge
-      aria-label={uiT("未反映の議事録 {{count}} 件", { count })}
-      className="absolute top-1/2 left-full ml-1.5 h-4 min-w-4 -translate-y-1/2 px-1 text-[10px]"
-    >
-      {count}
-    </Badge>
   )
 }
 

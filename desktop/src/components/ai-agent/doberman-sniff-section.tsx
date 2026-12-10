@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { useDobermanChat, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
+import { pendingRequests, useDobermanChat, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
 import {
   DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, isCounted, type DobermanPatrolLimit,
   type DobermanDataSniffCounts, type DobermanDataPatrolResult, type DobermanMinutesSniffCounts, type DobermanMinutesPatrolResult,
@@ -728,13 +728,16 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   const [limits, setLimits] = useState<Partial<Record<DobermanSniffTarget, DobermanPatrolLimit>>>({})
   const status = minutes[projectDir]
   const proposal = proposalStatus[projectDir]
-  const proposalMessage = proposal?.status === 'reply_pending' ? uiT("返事待ち")
+  const tidy = tidyStatus[projectDir]
+  const requests = pendingRequests(proposal, tidy)
+  const pendingProposal = requests.find(({ kind }) => kind === 'proposal')
+  const pendingTidy = requests.find(({ kind }) => kind === 'tidy')
+  const proposalMessage = pendingProposal ? uiT("返事待ち")
     : proposal?.status === 'checking' ? uiT("議事録を確認中…")
     : proposal?.status === 'baseline' ? uiT("次回から、追加・変更された議事録を確認します")
     : proposal?.status === 'failed' ? uiT("議事録を確認できませんでした")
     : uiT("更新提案はありません")
   // 文字数上限を超えた版の整理の提案（#3735）。あるときは「更新提案はありません」を出さない（警告と食い違って見えるため）
-  const tidy = tidyStatus[projectDir]
   const quiet = !proposal || proposal.status === 'no_proposal'
   const counts = status?.sniff ?? {}
   const failed = status?.failed
@@ -775,18 +778,23 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
           <div>
             <p className="text-sm font-medium">{uiT("キーコンテクスト")}</p>
             {!(tidy && quiet) && <p role="status" className="text-xs text-muted-foreground">{proposalMessage}</p>}
-            {proposal?.status === 'reply_pending' && <ConsentNote consent={proposal.consent} />}
+            {pendingProposal && <ConsentNote consent={pendingProposal.consent} />}
             {tidy && <p role="status" className="text-xs text-muted-foreground">
               {tidy.status === 'checking' ? uiT("整理の案を作成中…") : uiT("整理の提案があります")}</p>}
-            {tidy?.status === 'proposed' && <ConsentNote consent={tidy.consent} />}
+            {pendingTidy && <ConsentNote consent={pendingTidy.consent} />}
             {dismissFailure && <StatusNote tone={dismissFailure.tone} role={dismissFailure.tone === 'error' ? 'alert' : 'status'}>{dismissFailure.text}</StatusNote>}
           </div>
           <div className="flex shrink-0 flex-col items-end gap-1">
-            {proposal?.status === 'reply_pending' && <div className="flex gap-1">
-              <Button size="sm" variant="outline" disabled={dismissing} onClick={onDismiss}>{dismissing ? uiT("見送り中…") : uiT("提案を見送る")}</Button>
-              <Button size="sm" onClick={() => select(projectDir, proposal.chatKey)}>{uiT("提案を見る")}</Button>
-            </div>}
-            {tidy?.status === 'proposed' && <Button size="sm" onClick={() => select(projectDir, tidy.chatKey)}>{uiT("整理の提案を見る")}</Button>}
+            {requests.map(({ kind, chatKey }) => {
+              const open = <Button key={kind} size="sm" onClick={() => select(projectDir, chatKey)}>
+                {kind === 'proposal' ? uiT("提案を見る") : uiT("整理の提案を見る")}
+              </Button>
+              // 見送れるのは更新案だけ（Issue #120）。
+              return kind === 'proposal' ? <div key={kind} className="flex gap-1">
+                <Button size="sm" variant="outline" disabled={dismissing} onClick={onDismiss}>{dismissing ? uiT("見送り中…") : uiT("提案を見送る")}</Button>
+                {open}
+              </div> : open
+            })}
           </div>
         </li>}
         {withoutMaintenance.length > 0 && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5" aria-label={uiT("整理ルール")}>

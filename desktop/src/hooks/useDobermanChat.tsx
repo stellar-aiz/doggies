@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import { translate as uiT } from '@/lib/i18n'
 import type { DobermanHistory, DobermanMinutesStatus, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
@@ -23,6 +24,23 @@ export type DobermanProposalStatus =
   | { status: 'reply_pending'; chatKey: string; consent: DobermanWaiting['consent']; revision?: string | null }
 /** 開いたときの整理の提案（#3735）。checking は裏で作成中、proposed は出し終えて返事を待っている。 */
 export type DobermanTidyStatus = { status: 'checking' } | { status: 'proposed'; chatKey: string; consent: DobermanWaiting['consent'] }
+type DobermanPendingRequest = {
+  kind: DobermanWaiting['kind']
+  chatKey: string
+  consent: DobermanWaiting['consent']
+}
+
+/** 整備の「キーコンテクスト」から開いて返事ができる依頼を、カードの表示順で返す（Issue #121）。 */
+export function pendingRequests(proposal?: DobermanProposalStatus, tidy?: DobermanTidyStatus): DobermanPendingRequest[] {
+  const requests: DobermanPendingRequest[] = []
+  if (proposal?.status === 'reply_pending') {
+    requests.push({ kind: 'proposal', chatKey: proposal.chatKey, consent: proposal.consent })
+  }
+  if (tidy?.status === 'proposed') {
+    requests.push({ kind: 'tidy', chatKey: tidy.chatKey, consent: tidy.consent })
+  }
+  return requests
+}
 
 export type DobermanChatContextType = {
   jobs: Record<string, DobermanJob>
@@ -68,4 +86,15 @@ export function useDobermanChat() {
   const context = useContext(DobermanChatContext)
   if (!context) throw new Error('useDobermanChat must be used within DobermanChatProvider')
   return context
+}
+
+/**
+ * タブで知らせる、表示中の案件の返事待ちの依頼の件数と、その意味の文言（#2583、Issue #121）。
+ * タブの数字（読み上げ名）と説明は、どちらもこの 1 つの値を読む。タブの組み方はパネルが持つ（Issue #124）。
+ * 言語の切り替えで文言を描き直すのは、呼ぶ側の `useUiTranslation()` に任せる。
+ */
+export function useDobermanTabNotice(projectDir: string): { count: number; label: string } {
+  const { proposalStatus, tidyStatus } = useDobermanChat()
+  const count = pendingRequests(proposalStatus[projectDir], tidyStatus[projectDir]).length
+  return { count, label: uiT('確認待ちの依頼 {{count}} 件', { count }) }
 }
