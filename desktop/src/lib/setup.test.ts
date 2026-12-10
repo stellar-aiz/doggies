@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  assetLabel,
+  installedPlugins,
+  isModelAsset,
+  isPackPluginAsset,
+  shepherdSetupPhase,
+  parsePluginAsset,
   applySetupEvent,
   applySetupExit,
   applySetupFailure,
@@ -203,5 +209,81 @@ describe('setup diagnostics', () => {
     expect(text).toContain('exit.code: 1\nexit.signal: null')
     expect(text).toContain('- chromium: failed\n  error: network down')
     expect(text).not.toContain('[husky]')
+  })
+})
+
+describe('依存パックの plugin のアセット（#59）', () => {
+  it('plugin:<name>@<version> を名前と版に分ける', () => {
+    expect(parsePluginAsset('plugin:duediligence@0.3.0')).toEqual({ name: 'duediligence', version: '0.3.0' })
+    expect(parsePluginAsset('plugin:duediligence')).toEqual({ name: 'duediligence', version: null })
+    expect(parsePluginAsset('gguf:qwen3-asr-0.6b')).toBeNull()
+  })
+
+  it('表示名は plugin だけ読みやすくする', () => {
+    expect(assetLabel('plugin:duediligence@0.3.0')).toBe('duediligence 0.3.0')
+    expect(assetLabel('gguf:qwen3-asr-0.6b')).toBe('gguf:qwen3-asr-0.6b')
+  })
+
+  it('入れ終えた plugin だけを拾う', () => {
+    expect(
+      installedPlugins({
+        'gguf:qwen3-asr-0.6b': { status: 'completed' },
+        'plugin:a@1.0.0': { status: 'completed' },
+        'plugin:b@2.0.0': { status: 'failed', error: 'x' },
+      }),
+    ).toEqual([{ name: 'a', version: '1.0.0' }])
+  })
+})
+
+describe('shepherdSetupPhase（#59: 依存パックの plugin の失敗で会議を止めない）', () => {
+  const run = (assets: SetupState['assets'], extra: Partial<SetupState> = {}): SetupState => ({
+    phase: 'failed',
+    assets,
+    ...extra,
+  })
+
+  it('モデルは入り plugin だけ失敗した run は completed（会議を始められる）', () => {
+    const state = run({
+      'gguf:qwen3-asr-0.6b': { status: 'completed' },
+      'plugin:foo@1.0': { status: 'failed', error: 'pack_name_mismatch' },
+      plugins: { status: 'failed', error: 'PermissionError' },
+    })
+    expect(shepherdSetupPhase(state)).toBe('completed')
+  })
+
+  it('モデルが失敗したら failed のまま', () => {
+    const state = run({
+      'gguf:qwen3-asr-0.6b': { status: 'failed', error: 'missing' },
+      'plugin:foo@1.0': { status: 'failed' },
+    })
+    expect(shepherdSetupPhase(state)).toBe('failed')
+  })
+
+  it('plugin 以外のアセット（chromium）の失敗も従来どおり failed', () => {
+    expect(shepherdSetupPhase(run({ chromium: { status: 'failed', error: 'network down' } }))).toBe('failed')
+  })
+
+  it('プロセス・spawn の失敗は、失敗したアセットが plugin だけでも failed', () => {
+    const state = run(
+      { 'plugin:foo@1.0': { status: 'failed' } },
+      { diagnostics: { error: { source: 'process', message: 'boom' } } },
+    )
+    expect(shepherdSetupPhase(state)).toBe('failed')
+  })
+
+  it('failed 以外の phase はそのまま返す', () => {
+    for (const phase of ['idle', 'running', 'completed'] as const) {
+      expect(shepherdSetupPhase({ phase, assets: { 'plugin:foo@1.0': { status: 'failed' } } })).toBe(phase)
+    }
+  })
+
+  it('アセットの種類の判定', () => {
+    expect(isPackPluginAsset('plugin:foo@1.0')).toBe(true)
+    expect(isPackPluginAsset('plugins')).toBe(true)
+    expect(isPackPluginAsset('gguf:qwen3-asr-0.6b')).toBe(false)
+    expect(isModelAsset('gguf:qwen3-asr-0.6b')).toBe(true)
+    expect(isModelAsset('ggml:kotoba-v2')).toBe(true)
+    expect(isModelAsset('plugin:gguf')).toBe(false)
+    expect(isModelAsset('chromium')).toBe(false)
   })
 })

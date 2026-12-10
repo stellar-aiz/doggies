@@ -2,8 +2,11 @@
 
 置き場は ``~/.doggies/plugins/<name>/``（D2。#2502 で ``~/.config/doggies/plugins`` から移した）。
 ``plugin add`` が git clone した作業ツリー、
-または ``--link`` で登録した手元の checkout へのリンク（POSIX は symlink、Windows はジャンクション。#2999）が
+または ``--link`` で登録した手元の checkout へのリンク（POSIX は symlink、Windows はジャンクション。#2999）、
+または ``doggies deps ensure --pack`` が依存パックの ``plugins/<name>/`` から写したフォルダ（``pack``。#59）が
 1 entry になる。リンクかどうかは必ず ``paths.is_link`` で見る（``is_symlink()`` はジャンクションを見落とす）。
+種類の判定は :func:`entry_kind` の 1 か所（link → 目印 ``PACK_MARKER`` があり ``.git`` の無い ``pack`` →
+それ以外の ``clone``）。
 
 このモジュールは **plugin を import しない**。discover（置き場の entry を見つける）と manifest
 （宣言を schema で検査する）の 2 つの phase だけを扱い、dependency は
@@ -42,6 +45,10 @@ MANIFEST_API_VERSION = 3
 
 #: 置き場の中で作業中の一時 clone に付ける prefix。``.`` で始まる entry は discover しない。
 STAGING_PREFIX = ".staging-"
+
+#: 依存パックから写した entry の目印（entry の直下。#59）。どのパックから・いつ・どのファイルを写したかを持つ
+#: ``{v, pack, source, installed_at, files{相対パス: sha256}}``。これがある entry の種類は ``pack``。
+PACK_MARKER = ".doggies-pack.json"
 
 #: この module が判定する phase。dependency は ``services/plugin_loader``（#2312）。
 CHECKED_PHASES: tuple[str, ...] = ("discover", "manifest")
@@ -471,7 +478,7 @@ class PluginEntry:
 
     name: str
     path: Path
-    kind: str  # "clone" | "link"
+    kind: str  # "clone" | "link" | "pack"
     status: str = "installed"  # "installed" | "invalid"
     phase: str = "manifest"  # 判定が止まった phase（installed なら最後に通った phase）
     detail_code: str | None = None
@@ -481,6 +488,7 @@ class PluginEntry:
     link_type: str | None = None  # "symlink" | "junction"（kind が link のときだけ。診断用。#2999）
     revision: str | None = None
     source: str | None = None
+    pack: dict[str, Any] | None = None  # kind が pack のときだけ ``{path, installed_at, files}``（#59）
     duration_ms: dict[str, int] = field(default_factory=dict)
 
     @property
@@ -572,6 +580,7 @@ class PluginEntry:
             "link_target": self.link_target,
             "link_type": self.link_type,
             "source": redact_credentials(self.source),
+            "pack": self.pack,
             "revision": self.revision,
             "version": self.version,
             "requires": (self.manifest or {}).get("requires") if self.status == "installed" else None,
@@ -602,6 +611,30 @@ def link_type(path: Path) -> str:
     return "junction" if os.path.isjunction(path) else "symlink"
 
 
+def read_pack_marker(path: Path) -> dict[str, Any] | None:
+    """entry ``path`` の目印（:data:`PACK_MARKER`）。無いか、読めない・形が違うなら ``None``。"""
+    try:
+        data = json.loads((path / PACK_MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def entry_kind(path: Path) -> str:
+    """置き場の entry の種類（``link`` / ``pack`` / ``clone``）。``inspect_entry`` と ``build_plugins`` が共有する。
+
+    ``pack`` は目印があり、かつ ``.git`` が無い entry。目印をコミットしてある repo を ``plugin add <url>`` で
+    clone しても ``clone`` のまま扱う（``pack`` と取り違えると ``plugin update`` が断られ、同じ名前のパックが
+    clone を入れ替えてしまう）。依存パックから写すときは ``.git`` を写さない（``commands/plugin._pack_files``）。
+    目印の中身は読まない（``build_plugins`` は全 run の開始で通るので、在るかを見るだけにする）。
+    """
+    if paths.is_link(path):
+        return "link"
+    if (path / ".git").exists() or not (path / PACK_MARKER).is_file():
+        return "clone"
+    return "pack"
+
+
 def inspect_entry(path: Path, *, name: str | None = None) -> PluginEntry:
     """1 entry を discover → manifest の順に判定する。
 
@@ -610,7 +643,7 @@ def inspect_entry(path: Path, *, name: str | None = None) -> PluginEntry:
     """
     started = time.monotonic()
     name = name or path.name
-    kind = "link" if paths.is_link(path) else "clone"
+    kind = entry_kind(path)
     entry = PluginEntry(name=name, path=path, kind=kind, phase="discover")
     if kind == "link":
         entry.link_target = paths.link_target(path)
@@ -623,7 +656,17 @@ def inspect_entry(path: Path, *, name: str | None = None) -> PluginEntry:
         entry.duration_ms["discover"] = _elapsed_ms(started)
         return entry
     entry.revision = read_revision(path)
-    entry.source = read_origin_url(path) if kind == "clone" else str(path.resolve())
+    if kind == "pack":
+        marker = read_pack_marker(path) or {}
+        files = marker.get("files")
+        entry.source = _str_or_none(marker.get("source"))
+        entry.pack = {
+            "path": _str_or_none(marker.get("pack")),
+            "installed_at": _str_or_none(marker.get("installed_at")),
+            "files": len(files) if isinstance(files, dict) else None,
+        }
+    else:
+        entry.source = read_origin_url(path) if kind == "clone" else str(path.resolve())
     entry.duration_ms["discover"] = _elapsed_ms(started)
 
     started = time.monotonic()
@@ -764,7 +807,7 @@ def build_plugins(root: Path | None = None) -> tuple[list[dict[str, Any]] | None
                     "version": _str_or_none(data.get("version")),
                     "revision": read_revision(path) if path.is_dir() else None,
                     "plugin_api": plugin_api if isinstance(plugin_api, int) else None,
-                    "kind": "link" if paths.is_link(path) else "clone",
+                    "kind": entry_kind(path),
                 }
             )
         return plugins, None

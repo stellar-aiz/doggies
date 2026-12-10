@@ -324,7 +324,7 @@ class TestItDoesNotOverstateWhatShips:
         from doggies.models.settings import Settings
 
         with patch.object(Settings, "load_user", return_value=Settings()):
-            fetched = set(setup._resolve_model_keys())
+            fetched = set(setup.resolve_model_keys())
         assert gen_sbom._default_model_keys() == fetched
 
     def test_model_names_carry_the_declared_format(self, sbom):

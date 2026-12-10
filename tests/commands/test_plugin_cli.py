@@ -1157,7 +1157,7 @@ class TestScaffold:
         def refuse(_checkout: Path) -> None:
             raise PluginError("manifest_invalid", "test", errors=[{"key": "name", "message": "test"}], phase="manifest")
 
-        monkeypatch.setattr(plugin_cmd, "_validated", refuse)
+        monkeypatch.setattr(plugin_cmd, "validated", refuse)
         fresh = tmp_path / "a" / "b" / "my-plugin"
         code, out, _ = _invoke("scaffold", str(fresh))
         assert (code, out[-1]["payload"]["detail_code"]) == (1, "manifest_invalid")

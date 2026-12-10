@@ -18,8 +18,8 @@ from doggies.commands.deps import ensure as ensure_mod
 from doggies.commands.shepherd import setup as shepherd_setup
 
 
-def _shepherd_asset(name: str, *, ready: bool = True) -> shepherd_setup._Asset:
-    return shepherd_setup._Asset(name=name, is_ready=lambda: ready, fetch=Mock())
+def _shepherd_asset(name: str, *, ready: bool = True) -> shepherd_setup.Asset:
+    return shepherd_setup.Asset(name=name, is_ready=lambda: ready, fetch=Mock())
 
 
 SHEPHERD_ASSETS = ("ggml:kotoba-v2", "gguf:qwen3-asr-0.6b", "whisper.cpp:bin", "chromium")
@@ -50,13 +50,15 @@ class TestRunEnsureDispatch:
         assert ensure_mod.run_ensure(json_output=True) == 1
         shepherd_run.assert_called_once_with(json_output=True)
 
-    def test_pack_runs_shepherd_from_the_folder(self, monkeypatch, tmp_path):
-        """#55: ``--pack`` はフォルダを shepherd の取得に渡す。 # [LOGIC]"""
-        shepherd_run = Mock(return_value=0)
-        monkeypatch.setattr(shepherd_setup, "run_setup", shepherd_run)
+    def test_pack_runs_deps_pack_from_the_folder(self, monkeypatch, tmp_path):
+        """#55 / #59: ``--pack`` は ``commands/deps/pack.run_pack`` にフォルダを渡す。 # [LOGIC]"""
+        from doggies.commands.deps import pack as pack_mod
+
+        run = Mock(return_value=0)
+        monkeypatch.setattr(pack_mod, "run_pack", run)
 
         assert ensure_mod.run_ensure(pack=tmp_path, json_output=True) == 0
-        shepherd_run.assert_called_once_with(json_output=True, pack=tmp_path)
+        run.assert_called_once_with(tmp_path, json_output=True)
 
     def test_cli_passes_pack(self, monkeypatch, tmp_path):
         """#55: ``doggies deps ensure --pack <フォルダ> --json`` が run_ensure に届く。 # [LOGIC]"""

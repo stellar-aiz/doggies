@@ -145,13 +145,18 @@ def _echo(event: SetupEvent, console: Console, *, from_pack: bool = False) -> No
 
 
 @dataclasses.dataclass
-class _Asset:
+class Asset:
+    """揃える物 1 つ。``is_ready()`` が唯一の契約で、揃っていなければ ``fetch()`` する（憲章 3）。
+
+    ``commands/deps`` も依存パックの plugin をこの形で渡す（#59）。
+    """
+
     name: str
     is_ready: Callable[[], bool]
     fetch: Callable[[], None]
 
 
-def _resolve_model_keys() -> list[str]:
+def resolve_model_keys() -> list[str]:
     """取得する文字起こしのモデルのキー。
 
     会議後の文字起こしの表（``models/transcription.RECOGNIZERS``）の行のモデルをすべて取る（Qwen3-ASR だけ。
@@ -191,11 +196,11 @@ def is_stt_model_asset(name: str) -> bool:
     return name.startswith(STT_MODEL_ASSET_PREFIXES)
 
 
-def model_asset(key: str, pack: Path | None = None) -> _Asset:
+def model_asset(key: str, pack: Path | None = None) -> Asset:
     """文字起こしのモデル 1 本のアセット。名前は ``{形式}:{キー}``（#3172）。
 
     ``deps ensure --model`` が設定を書く前に取得するのにも使う（#2993）。``pack`` を渡すと、取得元だけが
-    ダウンロードから依存パックのファイル（:func:`_copy_from_pack`）に替わる。名前・置き場・判定は同じ（#55）。
+    ダウンロードから依存パックのファイル（:func:`copy_from_pack`）に替わる。名前・置き場・判定は同じ（#55）。
     """
     model = MODELS[key]
     path = model_dir() / model.file
@@ -204,9 +209,9 @@ def model_asset(key: str, pack: Path | None = None) -> _Asset:
         if pack is None:
             _download_file(model.url, path, sha256=model.sha256)
         else:
-            _copy_from_pack(pack_model_path(pack, key), path, model)
+            copy_from_pack(pack_model_path(pack, key), path, model)
 
-    return _Asset(
+    return Asset(
         name=f"{model.format}:{key}",
         # 存在だけでなくサイズ一致を要求する（中断した DL の残骸を取得済みと
         # 誤判定して取り直さない穴を塞ぐ。#1755）。
@@ -227,7 +232,7 @@ def pack_model_path(pack: Path, key: str) -> Path:
     return pack / PACK_MODELS_DIR / MODELS[key].file
 
 
-def _copy_from_pack(src: Path, dest: Path, model: Model) -> None:
+def copy_from_pack(src: Path, dest: Path, model: Model) -> None:
     """依存パックのモデルを照合しながら置き場へ写す。通信はしない。
 
     ``_download_file`` と同じく ``.part`` へ書き、サイズと SHA256 が合ったときだけ ``os.replace`` する。
@@ -287,7 +292,7 @@ def _move_legacy_model(key: str, record: Callable[..., None]) -> None:
         os.replace(src, dest)
         how = "rename"
     except OSError:
-        _copy_from_pack(src, dest, model)
+        copy_from_pack(src, dest, model)
         src.unlink()
         how = "copy"
     record("model_moved", key=key, src=str(src), dest=str(dest), how=how)
@@ -312,12 +317,12 @@ def _legacy_models_present(keys: list[str]) -> bool:
     return any((legacy_model_dir() / MODELS[key].file).is_file() for key in keys)
 
 
-def _build_assets() -> list[_Asset]:
-    assets: list[_Asset] = [model_asset(key) for key in _resolve_model_keys()]
+def _build_assets() -> list[Asset]:
+    assets: list[Asset] = [model_asset(key) for key in resolve_model_keys()]
     # 配布 sidecar は browser extra を同梱しない（#947）。runtime が
     # 無い環境ではブラウザを取得しても使えないため、候補にも載せない（#1636）。
     if _runtime_available("playwright"):
-        assets.append(_Asset(name="chromium", is_ready=_chromium_ready, fetch=_chromium_fetch))
+        assets.append(Asset(name="chromium", is_ready=_chromium_ready, fetch=_chromium_fetch))
     return assets
 
 
@@ -326,7 +331,7 @@ def _build_assets() -> list[_Asset]:
 # ---------------------------------------------------------------------------
 
 
-def _run_assets(assets: list[_Asset], emit: Callable[[SetupEvent], None]) -> tuple[list[str], list[str]]:
+def _run_assets(assets: list[Asset], emit: Callable[[SetupEvent], None]) -> tuple[list[str], list[str]]:
     """各アセットを順に処理し、成功/失敗を振り分ける。1 アセットの失敗は残りを止めない。
 
     ``is_ready()`` の例外も失敗として畳む。try の外に置くと、配布ビルドに同梱されない
@@ -356,8 +361,9 @@ def run_setup(
     *,
     json_output: bool = False,
     only: Callable[[str], bool] | None = None,
-    assets: list[_Asset] | None = None,
-    pack: Path | None = None,
+    assets: list[Asset] | None = None,
+    runlog: RunLog | None = None,
+    from_pack: bool = False,
 ) -> int:
     """``doggies shepherd setup`` のエントリ。失敗アセットが1つでもあれば非0を返す。
 
@@ -366,52 +372,31 @@ def run_setup(
 
     ``only`` はアセット名で対象を絞る述語（``doggies deps ensure --stt-models``、#2434）。
     ``None`` なら全アセット（``shepherd setup`` の挙動）。``assets`` を渡すと、宣言から組み立てずに
-    それだけを扱う（``doggies deps ensure --model``、#2993）。``pack`` を渡すと、文字起こしのモデルを
-    ダウンロードせずにそのフォルダ（依存パック）から入れ、経過を RunLog に残す（``doggies deps ensure --pack``）。
+    それだけを扱う（``doggies deps ensure --model``、#2993）。
+
+    ``runlog`` は呼び手が開いた RunLog（``doggies deps ensure --pack`` の ``commands/deps/pack.py``。#59）。渡すと、
+    取得の前に旧の置き場のモデルを移し（:func:`_move_legacy_model`）、移す・取得の経過をその RunLog に残す。
+    RunLog を開く・閉じる・失敗の理由を付けるのは呼び手。``from_pack`` は取得元が依存パックか（RunLog のイベント名を
+    ``setup_pack_*`` にし、表示を「写す」にする）。
     """
     if assets is not None:
-        return _run_setup(assets, only=only, json_output=json_output)
-    keys = _resolve_model_keys()
-    if pack is None and not _legacy_models_present(keys):
-        # desktop は起動のたびに流すので、移す物も依存パックも無いふつうの起動では RunLog を作らない。
+        if runlog is not None:
+            _move_legacy_models(resolve_model_keys(), _runlog_recorder(runlog))
+        return _run_setup(assets, only=only, json_output=json_output, runlog=runlog, from_pack=from_pack)
+    keys = resolve_model_keys()
+    if not _legacy_models_present(keys):
+        # desktop は起動のたびに流すので、移す物が無いふつうの起動では RunLog を作らない。
         return _run_setup(_build_assets(), only=only, json_output=json_output)
-    # 依存パックは利用者が場所を選ぶ操作、旧の置き場から移すのは利用者の知らない一度きりの操作なので、どちらも
-    # 移す・取得の経過を 1 つの RunLog に残す。project に属さない操作なので置き場は home の下
-    # （``~/.doggies/logs/shepherd/<run_id>/``）。#55 #68
+    # 旧の置き場から移すのは利用者の知らない一度きりの操作なので、移す・取得の経過を 1 つの RunLog に残す。
+    # project に属さない操作なので置き場は home の下（``~/.doggies/logs/shepherd/<run_id>/``）。#68
     from doggies.services.runlog import RunLog
 
-    if pack is not None:
-        pack = Path(os.path.abspath(pack))
-    with RunLog(
-        cwd=Path.home(), dog="shepherd", run_kind="setup-model-move" if pack is None else "setup-pack"
-    ) as runlog:
-        if pack is None:
-            runlog.write_summary(legacy_dir=str(legacy_model_dir()), model_dir=str(model_dir()))
-        else:
-            runlog.event_sync(
-                "setup_pack_started",
-                stage="setup",
-                pack=str(pack),
-                pack_exists=pack.is_dir(),
-                files=[
-                    {
-                        "key": key,
-                        "path": str(pack_model_path(pack, key)),
-                        "exists": pack_model_path(pack, key).is_file(),
-                    }
-                    for key in keys
-                ],
-            )
-            runlog.write_summary(pack=str(pack))
-        _move_legacy_models(keys, _runlog_recorder(runlog))
-        if pack is None:
-            code = _run_setup(_build_assets(), only=only, json_output=json_output, runlog=runlog)
-        else:
-            code = _run_setup(
-                [model_asset(key, pack) for key in keys], json_output=json_output, runlog=runlog, from_pack=True
-            )
+    with RunLog(cwd=Path.home(), dog="shepherd", run_kind="setup-model-move") as own:
+        own.write_summary(legacy_dir=str(legacy_model_dir()), model_dir=str(model_dir()))
+        _move_legacy_models(keys, _runlog_recorder(own))
+        code = _run_setup(_build_assets(), only=only, json_output=json_output, runlog=own)
         if code:
-            runlog.mark_failed("setup_failed" if pack is None else "setup_pack_failed")
+            own.mark_failed("setup_failed")
     return code
 
 
@@ -423,7 +408,7 @@ def _runlog_recorder(runlog: RunLog) -> Callable[..., None]:
 
 
 def _run_setup(
-    assets: list[_Asset],
+    assets: list[Asset],
     *,
     json_output: bool,
     only: Callable[[str], bool] | None = None,

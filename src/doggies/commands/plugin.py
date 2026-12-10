@@ -1,12 +1,14 @@
 """``doggies plugin add / update / list / remove / schema / validate / scaffold``（#2311、設計の正本は #2310 §12）。
 
 - **schema / validate / scaffold**（#3282・#3664）は plugin を作る人の口。``schema`` は同梱の schema を辿って
-  宣言の仕様を出し、``validate`` は手元の checkout を add と同じ判定（``_validated``。list と同じ 3 段）に
+  宣言の仕様を出し、``validate`` は手元の checkout を add と同じ判定（``validated``。list と同じ 3 段）に
   かけるだけで、置き場に何も書かない。``scaffold`` は今の本体で ``validate`` を通る最小の plugin を手元に作る
   （作る物が既にあれば書かない。git は触らない）。
 - **置き場**は ``~/.doggies/plugins/<name>/``（#2502）。clone した作業ツリーか、``--link`` のリンク（POSIX は symlink、
-  Windows はジャンクション。#2999）。
-- **上書きしない**。add は同名の entry が既にあれば何もしない。版を変えるのは update だけ。
+  Windows はジャンクション。#2999）か、依存パックの ``plugins/<name>/`` から写したフォルダ（``pack``。#59）。
+- **上書きしない**。add は同名の entry が既にあれば何もしない。版を変えるのは update だけ。ただし ``pack`` の entry は
+  git を持たないので update せず、新しい版のパックを入れ直すと入れ替わる（``install_from_pack``。clone と link は
+  入れ替えない）。
 - **plugin を import しない**。判定は discover / manifest の 2 phase（``services/plugin_store``）。
 
 出力は ``--json`` なら stdout に 1 envelope（``{ts, level, stage, event, payload}``。``commands/project.py``
@@ -19,11 +21,14 @@ stderr は永続化されない。manifest の不備は置き場に残る状態�
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -39,11 +44,13 @@ from doggies.services.plugin_store import (
     declared_name,
     MANIFEST_API_VERSION,
     MANIFEST_PATH,
+    PACK_MARKER,
     PLUGIN_NAME_RE,
     STAGING_PREFIX,
     TRUST_MODEL,
     PluginEntry,
     PluginError,
+    entry_kind,
     entry_lifecycle,
     envelope,
     inspect_entry,
@@ -54,6 +61,7 @@ from doggies.services.plugin_store import (
     suggestion_summary,
     read_origin_url,
     redact_credentials,
+    read_pack_marker,
     read_revision,
     schema_path,
 )
@@ -165,6 +173,18 @@ def _occupied(path: Path) -> bool:
     return paths.is_link(path) or path.exists()
 
 
+def _how_to_change(entry: PluginEntry) -> str:
+    """同名の entry が既にあるとき、版を変える方法の案内。依存パックから入れた物は update できない（#59）。"""
+    if entry.kind == "pack":
+        return (
+            f"{entry.name} は依存パック（{(entry.pack or {}).get('path') or '-'}）から入れた plugin です。"
+            "版を変えるときは新しい版のパックを `doggies deps ensure --pack <フォルダ>`"
+            "（desktop の「ファイルから入れる」）で"
+            f"入れ直すか、doggies plugin remove {entry.name} の後に追加し直します"
+        )
+    return f"版を変えるときは doggies plugin update {entry.name} を使います"
+
+
 def _already(entry: PluginEntry, *, json_output: bool, requested: Any) -> int:
     emit_lifecycle(
         [
@@ -181,17 +201,22 @@ def _already(entry: PluginEntry, *, json_output: bool, requested: Any) -> int:
     )
     _emit(
         "plugin_added",
-        {"outcome": "already_installed", "plugin": entry.to_dict(), "trust_model": TRUST_MODEL},
+        {
+            "outcome": "already_installed",
+            "plugin": entry.to_dict(),
+            "trust_model": TRUST_MODEL,
+            "hint": _how_to_change(entry),
+        },
         json_output=json_output,
         human=(
-            f"[yellow]{entry.name} はすでに導入されています（{entry.path}）。何も変更していません。"
-            f"版を変えるときは doggies plugin update {entry.name} を使います[/]"
+            f"[yellow]{escape(entry.name)} はすでに導入されています（{entry.path}）。何も変更していません。"
+            f"{escape(_how_to_change(entry))}[/]"
         ),
     )
     return 0
 
 
-def _validated(checkout: Path) -> PluginEntry:
+def validated(checkout: Path) -> PluginEntry:
     """配置前の checkout を、配置先の名前で 1 回だけ判定する。不備なら配置させない。
 
     ``plugin list`` と同じ discover → manifest → dependency の 3 段（``plugin_loader.STATIC_PHASES``）で見る。add と
@@ -273,7 +298,7 @@ def _local_checkout(path: str) -> Path:
 
 def _add_link(link: str, *, json_output: bool) -> int:
     target = _local_checkout(link)
-    entry = _validated(target)
+    entry = validated(target)
     root = plugins_root()
     dest = root / entry.name
     if _occupied(dest):
@@ -301,7 +326,7 @@ def _add_clone(spec: str, *, json_output: bool) -> int:
             requested["fetch"] = fetch
         sha = plugin_git.resolve_commit(staging, ref)
         plugin_git.checkout_detached(staging, sha)
-        entry = _validated(staging)
+        entry = validated(staging)
         dest = root / entry.name
         if _occupied(dest):
             return _already(inspect_entry(dest), json_output=json_output, requested=requested)
@@ -365,6 +390,13 @@ def run_update(name: str, ref: str | None, *, json_output: bool) -> int:
                 "linked_plugin",
                 f"{name} は --link で登録した手元の checkout です。update せず、その checkout を直接操作してください",
             )
+        if entry.kind == "pack":
+            raise PluginError(
+                "pack_plugin",
+                f"{name} は依存パック（{(entry.pack or {}).get('path') or '-'}）から入れた plugin です。update せず、"
+                "新しい版のパックを `doggies deps ensure --pack <フォルダ>`（desktop の「ファイルから入れる」）で"
+                "入れ直してください",
+            )
         previous = read_revision(entry.path)
         plugin_git.fetch(entry.path)
         sha = plugin_git.resolve_commit(entry.path, ref)
@@ -409,6 +441,267 @@ def run_update(name: str, ref: str | None, *, json_output: bool) -> int:
         payload={"outcome": "updated", "previous_revision": previous},
         human=lambda e: f"[green]{name} を {(previous or '-')[:12]} → {(e.revision or '-')[:12]} に更新しました[/]",
     )
+
+
+# ---------------------------------------------------------------------------
+# 依存パック（#59）
+# ---------------------------------------------------------------------------
+
+#: 依存パックの中で plugin を置くサブフォルダ。``<パック>/plugins/<name>/`` に、plugin の root をそのまま置く。
+PACK_PLUGINS_DIR = "plugins"
+
+_COPY_CHUNK = 1024 * 1024
+
+
+def pack_plugin_dirs(pack: Path) -> tuple[list[Path], list[str]]:
+    """依存パックの ``plugins/`` の直下の ``(候補, 飛ばした物の名前)``。``plugins/`` が無ければどちらも ``[]``。
+
+    候補はディレクトリとリンクだけ（リンクは :func:`install_from_pack` が断る）。``.`` で始まる物と、ファイル
+    （``desktop.ini`` や README など、OS や配布者が置く物）は plugin ではないので飛ばす。飛ばした名前は呼び手が
+    RunLog に残す（憲章 5）。``plugins/`` を読めなければ ``OSError``。
+    """
+    base = pack / PACK_PLUGINS_DIR
+    if not base.is_dir():
+        return [], []
+    found: list[Path] = []
+    skipped: list[str] = []
+    for path in sorted(base.iterdir(), key=lambda p: p.name):
+        if not path.name.startswith(".") and (paths.is_link(path) or path.is_dir()):
+            found.append(path)
+        else:
+            skipped.append(path.name)
+    return found, skipped
+
+
+def pack_plugin_version(src: Path) -> str | None:
+    """パックの plugin の宣言の ``version``（判定前の表示用。読めなければ ``None``）。"""
+    try:
+        version = json.loads((src / MANIFEST_PATH).read_text(encoding="utf-8")).get("version")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return version if isinstance(version, str) else None
+
+
+def _pack_files(src: Path) -> list[Path]:
+    """``src`` の下のファイル（相対パスの昇順）。リンクが 1 つでもあれば写さない（檻の外を指しうる。憲章 1）。
+
+    読めないフォルダも断る（``os.walk`` は既定で黙って飛ばすので、一部が欠けた写しが成功になる）。
+    直下の ``.git`` は写さない（plugin の中身ではなく、写すと置き場の種類が ``clone`` になる。
+    ``plugin_store.entry_kind``）。``scripts/build_deps_pack.py`` が作るパックには元から無い。
+    """
+
+    def unreadable(exc: OSError) -> None:
+        where = Path(exc.filename) if exc.filename else src
+        raise PluginError(
+            "pack_copy_failed",
+            f"依存パックの plugin のフォルダを読めないため写しません: {where}（{exc.strerror or exc}）",
+            errors=[{"key": where.relative_to(src).as_posix(), "message": f"{type(exc).__name__}: {exc}"}],
+        ) from exc
+
+    found: list[Path] = []
+    for current, dirs, files in os.walk(src, onerror=unreadable):
+        here = Path(current)
+        if here == src:
+            dirs[:] = [name for name in dirs if name != ".git"]
+            files = [name for name in files if name != ".git"]  # worktree の .git はファイル
+        for name in [*dirs, *files]:
+            if paths.is_link(here / name):
+                raise PluginError(
+                    "pack_contains_link",
+                    f"依存パックの plugin にリンクがあるため写しません: {here / name}",
+                    errors=[{"key": (here / name).relative_to(src).as_posix(), "message": "リンク"}],
+                )
+        found.extend((here / name).relative_to(src) for name in files)
+    return sorted((f for f in found if f.as_posix() != PACK_MARKER), key=lambda f: f.as_posix())
+
+
+def _digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as reader:
+        while chunk := reader.read(_COPY_CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _linked_below(dest: Path, rel: Path) -> bool:
+    """``dest / rel`` か、そこまでの途中のフォルダがリンクか（``dest`` 自身は呼び手が見る）。
+
+    末端だけを見ると、途中のフォルダを外へのリンクに替えた置き場を辿って「同じ」と判定してしまう。
+    """
+    return any(paths.is_link(dest / part) for part in [rel, *rel.parents][:-1])
+
+
+def pack_plugin_ready(src: Path) -> bool:
+    """置き場に、このパックの plugin と同じ中身の ``pack`` の entry が既にあるか（写し直さない。冪等）。
+
+    目印の記録だけでなく、置き場の実ファイルもパックと照合する。パックのファイルが置き場で消えた・書き換わった
+    ときは「同じ」と見なさず、呼び手に入れ替えさせる（目印だけを信じると、入れ直しても壊れた置き場が直らない）。
+    入れた後に置き場へ増えただけのファイル（道具が書く ``__pycache__`` など）は見ない。増えただけで入れ替えると、
+    同じパックの入れ直しのたびに rename が走り、ファイルを開いたままの Windows では失敗しうる。
+
+    中身が同じでも :func:`install_from_pack` が断る物（``src`` がリンク・``validated`` を通らない・名前が宣言と違う・
+    置き場が ``pack`` でない）は ``False`` にして、``fetch`` の断りに届かせる（``unchanged`` の成功にしない）。
+    """
+    if paths.is_link(src) or not src.is_dir():
+        return False
+    dest = plugins_root() / src.name
+    marker = read_pack_marker(dest) if entry_kind(dest) == "pack" else None
+    if marker is None:
+        return False
+    try:
+        if validated(src).name != src.name:
+            return False
+    except (OSError, PluginError):
+        return False
+    try:
+        current = {f.as_posix(): _digest(src / f) for f in _pack_files(src)}
+        if any(_linked_below(dest, Path(key)) for key in current):
+            return False
+        placed = {key: _digest(dest / key) for key in current}
+    except (OSError, PluginError):
+        return False
+    return marker.get("files") == current == placed
+
+
+def _copy_tree(src: Path, dest: Path, files: list[Path]) -> dict[str, str]:
+    """``files`` を ``dest`` へ写し、写した中身の SHA256 を返す。"""
+    copied: dict[str, str] = {}
+    for rel in files:
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        with open(src / rel, "rb") as reader, open(target, "wb") as writer:
+            while chunk := reader.read(_COPY_CHUNK):
+                digest.update(chunk)
+                writer.write(chunk)
+        shutil.copymode(src / rel, target)
+        copied[rel.as_posix()] = digest.hexdigest()
+    return copied
+
+
+def _swap(staging: Path, dest: Path, root: Path) -> None:
+    """``staging`` を ``dest`` に据える。``dest`` があれば退避してから入れ替え、失敗したら元に戻す。
+
+    置き場に半端なフォルダが現れないよう、入れ替えは rename だけで行う（退避先も置き場の ``.`` で始まる一時 dir。
+    discover は見ない）。据え付けも戻しも失敗したら、退避した前の版を消さずに残し、その場所を
+    ``pack_restore_failed`` で伝える（利用者の手元に残る前の版はそこだけになる）。
+    """
+    if not dest.exists():
+        os.rename(staging, dest)
+        return
+    holder = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=root))
+    old = holder / dest.name
+    keep_holder = False
+    try:
+        os.rename(dest, old)
+        try:
+            os.rename(staging, dest)
+        except OSError as exc:
+            try:
+                os.rename(old, dest)
+            except OSError as restore_exc:
+                keep_holder = True
+                raise PluginError(
+                    "pack_restore_failed",
+                    f"{dest.name} を置き場へ入れ替えられず、前の版も戻せませんでした。前の版は {old} に残して"
+                    f"あります（{dest} へ名前を変えると戻ります）: {exc} / {restore_exc}",
+                    errors=[{"key": "previous", "message": str(old)}],
+                ) from exc
+            raise
+    finally:
+        if not keep_holder:
+            with contextlib.suppress(OSError):
+                plugin_git.remove_checkout(holder)
+
+
+def install_from_pack(src: Path, pack: Path) -> tuple[PluginEntry, PluginEntry | None]:
+    """:func:`_install_from_pack` を呼び、素通しになる ``OSError`` も ``PluginError`` にする。
+
+    宣言を読めない（権限が無い）など、判定の途中の OS エラーは ``services/plugin_store`` が包まない。呼び手
+    （``commands/deps/pack.py``）は ``PluginError`` だけを結果として RunLog に残すので、ここで ``pack_copy_failed``
+    に揃える（「断るときは ``PluginError``」）。
+    """
+    try:
+        return _install_from_pack(src, pack)
+    except OSError as exc:
+        raise PluginError(
+            "pack_copy_failed", f"依存パックの plugin を読めないか、置き場へ書けません: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _install_from_pack(src: Path, pack: Path) -> tuple[PluginEntry, PluginEntry | None]:
+    """依存パックの ``plugins/<name>/``（``src``）を判定し、置き場 ``~/.doggies/plugins/<name>/`` へ写す（#59）。
+
+    ``(入れた entry, 入れ替えた前の entry か None)`` を返す。断るときは ``PluginError``（置き場は変えない。
+    ``pack_restore_failed`` だけは例外で、前の版が置き場の一時 dir に退避されたまま残る。:func:`_swap`）。
+    置き場の用意・写し・目印の書き込みの OS エラーも ``PluginError``（``pack_copy_failed``）にする。
+
+    1. ``src`` を add と同じ判定（``validated``）にかける。不備なら何も書かない。フォルダの名前は宣言の ``name``
+       と同じでなければならない（``pack_name_mismatch``）。
+    2. 同じ名前の clone と link は上書きしない（``not_pack_plugin``）。同じ名前の ``pack`` は入れ替える。
+    3. 置き場の一時 dir へ写して目印（``PACK_MARKER``）を置き、写した物を判定し直してから入れ替える。途中で
+       失敗しても前の版が残る。
+    """
+    if paths.is_link(src) or not src.is_dir():
+        raise PluginError("not_a_directory", f"依存パックの plugin がディレクトリではありません: {src}")
+    entry = validated(src)
+    if entry.name != src.name:
+        raise PluginError(
+            "pack_name_mismatch",
+            f"依存パックのフォルダの名前 {src.name!r} が宣言の name {entry.name!r} と違います",
+            errors=[{"key": "name", "message": f"plugins/{entry.name}/ に置いてください"}],
+            phase="manifest",
+        )
+    name = entry.name
+    if store_migration.pending_body(name):
+        raise PluginError("migration_pending", f"{name} の本体がまだ旧置き場にあります（#2502）")
+    root = plugins_root()
+    dest = root / name
+    previous = inspect_entry(dest) if _occupied(dest) else None
+    if previous is not None and previous.kind != "pack":
+        raise PluginError(
+            "not_pack_plugin",
+            f"{name} は {previous.kind} で入っているため、依存パックの版で上書きしません（{dest}）。"
+            f"パックの版に替えるときは doggies plugin remove {name} の後に入れ直してください",
+        )
+    files = _pack_files(src)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=root))
+    except OSError as exc:
+        raise PluginError("pack_copy_failed", f"置き場（{root}）に一時フォルダを作れません: {exc}") from exc
+    try:
+        try:
+            copied = _copy_tree(src, staging, files)
+            marker = {
+                "v": 1,
+                "pack": str(pack),
+                "source": str(src),
+                "installed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "files": copied,
+            }
+            (staging / PACK_MARKER).write_text(json.dumps(marker, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as exc:
+            raise PluginError("pack_copy_failed", f"依存パックの plugin を写せません: {exc}") from exc
+        placed = inspect_entry(staging, name=name)
+        if placed.status != "installed":
+            raise PluginError(
+                placed.detail_code or "manifest_invalid",
+                f"写した {name} の宣言に不備があります",
+                errors=placed.errors,
+                phase=placed.phase,
+            )
+        try:
+            _swap(staging, dest, root)
+        except OSError as exc:
+            # 前の版が無い新規の導入でもここへ来る。「前の版を残した」と言うのは、前の版があったときだけ。
+            kept = "（前の版を残しました）" if previous is not None else ""
+            raise PluginError("pack_swap_failed", f"{name} を置き場へ入れ替えられません{kept}: {exc}") from exc
+    finally:
+        if staging.exists():
+            with contextlib.suppress(OSError):
+                plugin_git.remove_checkout(staging)
+    return inspect_entry(dest), previous
 
 
 # ---------------------------------------------------------------------------
@@ -667,7 +960,7 @@ def run_validate(path: str, *, json_output: bool) -> int:
     """手元の checkout を、導入せずに ``plugin add`` と同じ判定にかける（#3282）。置き場には何も書かない。"""
     try:
         target = _local_checkout(path)
-        entry = _validated(target)
+        entry = validated(target)
     except PluginError as exc:
         return _fail(exc, json_output=json_output, phase=_failed_phase(exc), name=None, requested=path)
     from doggies.services.plugin_loader import STATIC_PHASES
@@ -756,7 +1049,7 @@ def _remove_scaffold(made_files: list[Path], made_dirs: list[Path]) -> None:
 
 
 def _scaffold(target: Path) -> tuple[PluginEntry, list[str]]:
-    """``target`` に雛形を書いて ``_validated`` にかけ、判定と作ったファイルの相対パスを返す。
+    """``target`` に雛形を書いて ``validated`` にかけ、判定と作ったファイルの相対パスを返す。
 
     既存は上書きしない（``x`` で開く）。書けないか判定で落ちたら、自分が作った物だけを消して断る。
     """
@@ -769,7 +1062,7 @@ def _scaffold(target: Path) -> tuple[PluginEntry, list[str]]:
             with file.open("x", encoding="utf-8", newline="\n") as handle:
                 handle.write(text)
             made_files.append(file)
-        entry = _validated(target)
+        entry = validated(target)
     except OSError as exc:
         _remove_scaffold(made_files, made_dirs)
         raise PluginError("scaffold_write_failed", f"{target} に雛形を書けません: {exc}", phase="discover") from exc

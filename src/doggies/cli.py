@@ -2232,7 +2232,10 @@ def deps() -> None:
     "--pack",
     type=click.Path(file_okay=False, path_type=Path),
     default=None,
-    help="文字起こしのモデルを、ダウンロードせずにこのフォルダ（models/<ファイル名> を置いたもの）から入れる。",
+    help=(
+        "依存パックのフォルダから、ダウンロードせずに入れる。models/<ファイル名> の文字起こしのモデルと、"
+        "plugins/<name>/ の plugin（経過は ~/.doggies/logs/deps/ の RunLog、結果は doctor env）。"
+    ),
 )
 @click.option(
     "--json",
@@ -2245,6 +2248,7 @@ def deps_ensure(stt_models: bool, model: str | None, pack: Path | None, json_out
     """依存を揃える（未取得のものだけ取る冪等コマンド・#2434）。
 
     実体は ``shepherd setup`` のアセット宣言で、ここは呼ぶだけ（husky の取得物は #2946 で無くなった）。
+    ``--pack`` は ``commands/deps/pack.py`` が RunLog を開き、モデルに続けて plugin も入れる（#59）。
     """
     import sys as _sys
 

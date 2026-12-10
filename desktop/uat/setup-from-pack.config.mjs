@@ -1,9 +1,9 @@
-// 「ファイルから入れる」（#55）の専用検証エントリ。production config から参照しない。
+// 「ファイルから入れる」（#55・#59）の専用検証エントリ。production config から参照しない。
 // 実 SetupProvider・SetupConsentDialog・SetupProgressIndicator・SettingsPage を描画し、フォルダ選択と
 // Core の起動（lib/setup の runSetupFromPack）、文字起こしの手段の読み取りだけを差し替える。
 //
 // 起動: npm run dev -- --config uat/setup-from-pack.config.mjs --port <port>
-// 画面: /uat/setup-from-pack.html?view=dialog|settings&pick=1|0&pack=ok|missing&lang=ja|en
+// 画面: /uat/setup-from-pack.html?view=dialog|settings&pick=1|0&pack=ok|missing|plugins&lang=ja|en
 import path from 'node:path'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
