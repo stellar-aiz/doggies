@@ -3,8 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DobermanChatProvider } from '@/hooks/doberman-chat-provider'
-import { useDobermanChat } from '@/hooks/useDobermanChat'
-import { DobermanPane, DobermanTabBadge, DobermanTabTooltip } from './doberman-pane'
+import { useDobermanChat, useDobermanTabNotice } from '@/hooks/useDobermanChat'
+import { DobermanPane } from './doberman-pane'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 import type { DobermanHistory, DobermanMinutesStatus, DobermanProposalLedger } from '@/lib/doberman'
 import type { FocusRequest } from '@/hooks/useWorkspaceFocus'
@@ -826,12 +826,12 @@ it('整理の提案には、返事をすると Doberman が書き換えると添
 })
 
 // タブの数字は、整備の「キーコンテクスト」から開ける返事待ちの依頼の件数（Issue #121）。
+// タブの組み方と説明の出方はパネルのテスト（ai-agent-panel.presentation.test.tsx）が持つ。ここは件数と文言だけを見る。
 function TabWithBadge() {
   const { refreshMinutes } = useDobermanChat()
+  const notice = useDobermanTabNotice('/project')
   return <>
-    <DobermanTabTooltip projectDir="/project">
-      <button role="tab">計画<DobermanTabBadge projectDir="/project" /></button>
-    </DobermanTabTooltip>
+    {notice.count > 0 && <span aria-label={notice.label}>{notice.count}</span>}
     <button onClick={() => refreshMinutes('/project')}>状態を読取</button>
   </>
 }
@@ -887,27 +887,10 @@ it('Issue #121 AC-4: 作成中の依頼は数えず、返事待ちの間だけ�
   await waitFor(() => expect(screen.queryByRole('button', { name: '提案を見る' })).toBeNull())
   expect(screen.queryByLabelText(/確認待ちの依頼/)).toBeNull()
 })
-it('Issue #121 AC-2: タブの数字の意味を、ポインターを重ねたとき・キーボードでフォーカスしたとき・読み上げで伝える', async () => {
-  mock.ledger = { waiting: [PROPOSAL_WAITING], checkFailed: false }
-  mountWithTab()
-  await screen.findByLabelText('確認待ちの依頼 1 件')
-  const tab = screen.getByRole('tab')
-  expect(tab.getAttribute('aria-describedby')).toBeNull()
-  const user = userEvent.setup()
-  await user.tab()
-  expect(document.activeElement).toBe(tab)
-  expect((await screen.findByRole('tooltip')).textContent).toBe('確認待ちの依頼 1 件')
-  await user.keyboard('{Escape}')
-  await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
-  await user.hover(tab)
-  expect((await screen.findByRole('tooltip')).textContent).toBe('確認待ちの依頼 1 件')
-})
-it('Issue #121: 返事待ちの依頼が無ければ、議事録が残っていてもタブに数字も説明も出さない', async () => {
+it('Issue #121: 返事待ちの依頼が無ければ、議事録が残っていてもタブで知らせる件数は 0 件', async () => {
   mock.status = { unreviewed: [{ path: '1_Communication/Minutes/a.md', kind: 'new' }] }
   mock.ledger = { waiting: [], checkFailed: false }
   mountWithTab()
   await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
-  await userEvent.setup().tab()
   expect(screen.queryByLabelText(/確認待ちの依頼/)).toBeNull()
-  expect(screen.queryByRole('tooltip')).toBeNull()
 })
