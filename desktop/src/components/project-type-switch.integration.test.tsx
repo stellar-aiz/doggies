@@ -60,7 +60,7 @@ vi.mock("@/lib/project-files", () => ({
   writeProjectFile: vi.fn(),
 }))
 vi.mock("@/components/ai-agent/shepherd-pane", () => ({ ShepherdPane: () => <div /> }))
-vi.mock("@/components/ai-agent/doberman-pane", () => ({ DobermanPane: () => <div />, DobermanTabBadge: () => null }))
+vi.mock("@/components/ai-agent/doberman-pane", () => ({ DobermanPane: () => <div />, DobermanTabBadge: () => null, DobermanTabTooltip: ({ children }: { children: React.ReactNode }) => children }))
 
 import { AiAgentPanel as PaneTestAiAgentPanel } from "@/components/ai-agent-panel"
 import { ProjectSettingsDialog } from "@/components/project-settings-dialog"

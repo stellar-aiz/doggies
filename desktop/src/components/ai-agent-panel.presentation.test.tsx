@@ -47,6 +47,7 @@ vi.mock("@/components/ai-agent/doberman-pane", () => ({
     <span data-testid="agent-avatar-plan" data-active={String(avatarActive)} />
   ),
   DobermanTabBadge: () => null,
+  DobermanTabTooltip: ({ children }: { children: React.ReactNode }) => children,
 }))
 vi.mock("@/components/ai-agent/agent-avatar-image", () => ({
   AgentAvatarImage: ({ kind }: { kind: string }) => (

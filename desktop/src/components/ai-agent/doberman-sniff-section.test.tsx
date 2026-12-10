@@ -517,7 +517,7 @@ describe("作業の移動（#3308）", () => {
 describe("件数を確定した分から出す（#3434）", () => {
   const tidyMinutes = { incomplete: 0, absent: 0, complete: 1, tagged: 1, mismatched: 0, unreadable: 0, index: "current" as const, movable: 0 }
   const unreviewed = [{ path: "1_Communication/Minutes/a.md", kind: "new" as const }]
-  /** 未反映の議事録の件数（タブの数字と同じ値）を読む。 */
+  /** 未反映の議事録の件数を読む。 */
   function Unreviewed() {
     const count = useDobermanChat().minutes["/project"]?.unreviewed.length
     return <p data-testid="unreviewed">{count ?? "none"}</p>
