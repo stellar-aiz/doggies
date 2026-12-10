@@ -64,6 +64,9 @@ META_LABELS = {
     "message": "(コミットメッセージ)",
 }
 CANARY_FILE = "canary.txt"
+# 差分の取り出し方。merge コミットは競合の解決などで足した行も見る。textconv を通すと、利用者の
+# 設定した変換で中身が落ちた差分を見ることになる。#111 の Claude の確認も同じものを読む
+DIFF_LOG_OPTS = ("--remerge-diff", "--no-textconv")
 
 
 class LeakCheckError(Exception):
@@ -305,20 +308,29 @@ def push_remote_tips(argv: list[str], root: Path, *, commit_exists) -> tuple[lis
     return [sha for sha in shas if commit_exists(sha)], ""
 
 
-def main(stdin_text: str, argv: list[str]) -> int:
-    started = time.monotonic()
-    root = Path.cwd()  # git は hook を作業ツリーの root で起動する
+def push_range(stdin_text: str, argv: list[str], root: Path) -> tuple[list[str] | None, str]:
+    """pre-push の引数と標準入力から、検査する範囲の rev の列を決める。要らなければ (None, "")。
+
+    push 先に聞けなかったときは、push する ref の push 先の先端だけを除いた範囲と、その理由を返す。
+    #111 の Claude の確認も、この関数で同じ範囲を読む。
+    """
 
     def commit_exists(sha: str) -> bool:
         return _git(["cat-file", "-e", f"{sha}^{{commit}}"], root).returncode == 0
 
     if push_revs(stdin_text, [], commit_exists=lambda _s: False) is None:
-        return 0  # ブランチ削除だけの push。push 先に聞くまでもない
+        return None, ""  # ブランチ削除だけの push。push 先に聞くまでもない
     remote_tips, reason = push_remote_tips(argv, root, commit_exists=commit_exists)
-    revs = push_revs(stdin_text, remote_tips or [], commit_exists=commit_exists)
+    return push_revs(stdin_text, remote_tips or [], commit_exists=commit_exists), reason
+
+
+def main(stdin_text: str, argv: list[str]) -> int:
+    started = time.monotonic()
+    root = Path.cwd()  # git は hook を作業ツリーの root で起動する
+    revs, reason = push_range(stdin_text, argv, root)
     if revs is None:
         return 0
-    if remote_tips is None:
+    if reason:
         print(
             f"check_push_leaks: push 先の今の状態を取得できなかったため（{reason}）、"
             "push する ref の push 先の先端だけを除いて、辿れる履歴をすべて検査します。",
@@ -338,8 +350,7 @@ def main(stdin_text: str, argv: list[str]) -> int:
                 "が未設定）。秘密情報だけを gitleaks の既定のルールで検査します。",
                 file=sys.stderr,
             )
-        # textconv を通すと、利用者の設定した変換で中身が落ちた差分を見ることになる
-        log_opts = " ".join(["--remerge-diff", "--no-textconv", *revs])
+        log_opts = " ".join([*DIFF_LOG_OPTS, *revs])
         findings = run_gitleaks(gitleaks, ["git", "--log-opts", log_opts, "."], rules, root)
         findings += scan_commit_meta(gitleaks, revs, rules, root)
     except LeakCheckError as exc:

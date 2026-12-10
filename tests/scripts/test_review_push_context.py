@@ -184,20 +184,23 @@ def test_branch_deletion_is_not_reviewed(repo) -> None:
 # --- main を直接呼ぶ（時間切れ・大きすぎる入力） -------------------------------------------
 
 
-def _stdin(work: Path, env: dict[str, str]) -> str:
+def _call_main(work: Path, env: dict[str, str], monkeypatch, answer: bool | None) -> int:
+    """hook と同じ引数で main を直接呼ぶ。端末の答えは ``answer``（None は非対話）。"""
+    for key in ("PATH", "FAKE_DIR", "FAKE_MODE"):
+        if key in env:
+            monkeypatch.setenv(key, env[key])
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(rpc, "ask_tty", lambda _q: answer)
     sha = _run(["git", "rev-parse", "HEAD"], work, env).stdout.strip()
-    return f"refs/heads/main {sha} refs/heads/main {'0' * 40}\n"
+    stdin = f"refs/heads/main {sha} refs/heads/main {'0' * 40}\n"
+    return rpc.main(stdin, ["origin", str(work.parent / "remote.git")])
 
 
 def test_timeout_blocks_when_noninteractive(repo, monkeypatch, capsys) -> None:
     work, env, _ = repo
     _commit(work, env, "notes.md", "already public line\nharmless\n")
-    for key in ("PATH", "FAKE_DIR"):
-        monkeypatch.setenv(key, env[key])
-    monkeypatch.setenv("FAKE_MODE", "slow")
-    monkeypatch.chdir(work)
-    monkeypatch.setattr(rpc, "ask_tty", lambda _q: None)
-    assert rpc.main(_stdin(work, env), ["origin", str(work.parent / "remote.git")], timeout=0.5) == 1
+    monkeypatch.setattr(rpc, "CLAUDE_TIMEOUT", 0.5)
+    assert _call_main(work, {**env, "FAKE_MODE": "slow"}, monkeypatch, None) == 1
     assert "0.5 秒で終わりませんでした" in capsys.readouterr().err
 
 
@@ -205,12 +208,8 @@ def test_timeout_blocks_when_noninteractive(repo, monkeypatch, capsys) -> None:
 def test_oversized_input_goes_to_the_person(repo, monkeypatch, capsys, answer: bool, code: int) -> None:
     work, env, record = repo
     _commit(work, env, "big.txt", "x\n" * 1000)
-    for key in ("PATH", "FAKE_DIR"):
-        monkeypatch.setenv(key, env[key])
-    monkeypatch.chdir(work)
     monkeypatch.setattr(rpc, "MAX_INPUT_CHARS", 100)
-    monkeypatch.setattr(rpc, "ask_tty", lambda _q: answer)
-    assert rpc.main(_stdin(work, env), ["origin", str(work.parent / "remote.git")]) == code
+    assert _call_main(work, env, monkeypatch, answer) == code
     assert "大きすぎて読ませませんでした" in capsys.readouterr().err
     assert not (record / "stdin.txt").exists()
 

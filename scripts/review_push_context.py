@@ -3,7 +3,8 @@
 ``scripts/pre-push.sh`` が、gitleaks の照合（``scripts/check_push_leaks.py``）を通ったあとに、
 同じ引数（``<remote 名> <URL>``）と標準入力（push する ref の行）で呼ぶ。
 
-- 範囲は gitleaks の照合と同じ（push 先にまだ無いコミット。``check_push_leaks.push_revs`` を使う）。
+- 範囲と差分の取り出し方は gitleaks の照合と同じ（``check_push_leaks.push_range`` と ``DIFF_LOG_OPTS``）。
+  push 先に聞くのは照合と合わせて 2 回になる（``git ls-remote`` 1 回分、遅くなる）。
 - Claude に渡すのは、各コミットのメッセージと、追加した行（新しい行番号つき）だけ。削除した行、
   git がバイナリとみなすファイルの中身、push 先に既にあるコミットは渡さない。
 - 呼び方は ``claude -p``。開発者の既存のログインを使い、API キーは扱わない。ツールも MCP も
@@ -31,13 +32,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_push_leaks import _git, push_remote_tips, push_revs  # noqa: E402
+from check_push_leaks import DIFF_LOG_OPTS, _git, push_range, push_revs  # noqa: E402
 
 CONTEXT_CONFIG_KEY = "doggies.leakReviewContext"
 CLAUDE_TIMEOUT = 300
 MAX_INPUT_CHARS = 200_000
 MESSAGE_LABEL = "(コミットメッセージ)"
-INSTRUCTIONS = """\
+INSTRUCTIONS = f"""\
 あなたは公開リポジトリ（オープンソース）に push される前の変更を確かめる係です。
 標準入力に、push するコミットごとのコミットメッセージと、追加した行（`L<行番号>: <内容>`）があります。
 公開に向かない記述だけを指摘してください。観点:
@@ -49,7 +50,7 @@ INSTRUCTIONS = """\
 
 秘密情報（鍵・トークン）は別の検査が見るので、指摘しなくてかまいません。
 迷うものは指摘してください。人が確かめます。問題が無ければ findings を空にしてください。
-commit はコミットの見出しの値、file はファイルのパス（コミットメッセージなら "(コミットメッセージ)"）、
+commit はコミットの見出しの値、file はファイルのパス（コミットメッセージなら "{MESSAGE_LABEL}"）、
 line は行番号（コミットメッセージなら 1 から数えた行）、reason は日本語で短く書いてください。
 """
 SCHEMA = {
@@ -88,7 +89,7 @@ class Review:
 def build_payload(revs: list[str], root: Path) -> str:
     """範囲の各コミットのメッセージと追加した行を、Claude に渡す文字列にする。"""
     proc = _git(
-        ["log", "-p", "-U0", "--remerge-diff", "--no-textconv", "--no-ext-diff", "--format=%x00%H%x1f%B%x1e", *revs],
+        ["log", "-p", "-U0", *DIFF_LOG_OPTS, "--no-ext-diff", "--format=%x00%H%x1f%B%x1e", *revs],
         root,
     )
     if proc.returncode != 0:
@@ -133,7 +134,7 @@ def _added_lines(diff: str) -> list[str]:
     return out
 
 
-def read_context(configured: str | None) -> str:
+def read_context(configured: str) -> str:
     if not configured:
         return ""
     path = Path(configured).expanduser()
@@ -216,36 +217,32 @@ def confirm() -> int:
     return 0
 
 
-def main(stdin_text: str, argv: list[str], *, timeout: float = CLAUDE_TIMEOUT) -> int:
+def main(stdin_text: str, argv: list[str]) -> int:
     started = time.monotonic()
     root = Path.cwd()  # git は hook を作業ツリーの root で起動する
-
-    def commit_exists(sha: str) -> bool:
-        return _git(["cat-file", "-e", f"{sha}^{{commit}}"], root).returncode == 0
-
     if push_revs(stdin_text, [], commit_exists=lambda _s: False) is None:
         return 0  # ブランチ削除だけの push
     claude = shutil.which("claude")
     if claude is None:
         print("review_push_context: claude が見つからないため、内部の情報の確認を飛ばしました。", file=sys.stderr)
         return 0
-    remote_tips, reason = push_remote_tips(argv, root, commit_exists=commit_exists)
-    revs = push_revs(stdin_text, remote_tips or [], commit_exists=commit_exists)
+    revs, reason = push_range(stdin_text, argv, root)
     if revs is None:
         return 0
-    if remote_tips is None:
+    if reason:
         print(
-            f"review_push_context: push 先の今の状態を取得できなかったため（{reason}）、辿れる履歴をすべて読ませます。",
+            f"review_push_context: push 先の今の状態を取得できなかったため（{reason}）、"
+            "push する ref の push 先の先端だけを除いて、辿れる履歴をすべて読ませます。",
             file=sys.stderr,
         )
 
     print("review_push_context: push する変更を Claude に読ませています…", file=sys.stderr)
     try:
+        context = read_context(_git(["config", "--get", CONTEXT_CONFIG_KEY], root).stdout.strip())
         payload = build_payload(revs, root)
         if len(payload) > MAX_INPUT_CHARS:
             raise ReviewError(f"変更が大きすぎて読ませませんでした（{len(payload)} 字、上限 {MAX_INPUT_CHARS} 字）")
-        context = read_context(_git(["config", "--get", CONTEXT_CONFIG_KEY], root).stdout.strip() or None)
-        reviews = run_claude(claude, payload, context, timeout)
+        reviews = run_claude(claude, payload, context, CLAUDE_TIMEOUT)
     except ReviewError as exc:
         problem = f"review_push_context: 内部の情報が含まれていないかを確認できませんでした: {exc}"
     else:
