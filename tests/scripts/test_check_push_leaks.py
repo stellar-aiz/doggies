@@ -185,7 +185,7 @@ def test_main_clean_passes_and_warns_without_rules(fake) -> None:
     calls = log.read_text().splitlines()
     assert len(calls) == 2  # 差分（git）とコミットメッセージ（dir）
     argv = json.loads(calls[0])
-    assert argv[:3] == ["git", "--log-opts", f"--remerge-diff {stdin.split()[1]}"]
+    assert argv[:3] == ["git", "--log-opts", f"--remerge-diff --no-textconv {stdin.split()[1]}"]
     assert "--redact" in argv and "--ignore-gitleaks-allow" in argv
     # 外のルールが無くても、既定のルールだけの設定を明示して渡す（.gitleaks.toml や環境変数に探させない）
     assert Path(argv[argv.index("--config") + 1]).name == "default.toml"
@@ -546,3 +546,14 @@ def test_japanese_file_name_is_checked(pushrepo) -> None:
     proc = _push(work, env, "main")
     assert proc.returncode != 0
     assert "(ファイルのパス)" in proc.stderr and TERM_JA not in proc.stderr
+
+
+def test_textconv_cannot_hide_the_diff(pushrepo) -> None:
+    work, env = pushrepo
+    (work / ".git" / "info").mkdir(exist_ok=True)
+    (work / ".git" / "info" / "attributes").write_text("*.md diff=hide\n")
+    assert _run(["git", "config", "diff.hide.textconv", "true"], work, env).returncode == 0
+    _commit(work, env, "notes.md", f"{TERM}\n")
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "notes.md:1" in proc.stderr

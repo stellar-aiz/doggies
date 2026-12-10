@@ -338,7 +338,8 @@ def main(stdin_text: str, argv: list[str]) -> int:
                 "が未設定）。秘密情報だけを gitleaks の既定のルールで検査します。",
                 file=sys.stderr,
             )
-        log_opts = " ".join(["--remerge-diff", *revs])
+        # textconv を通すと、利用者の設定した変換で中身が落ちた差分を見ることになる
+        log_opts = " ".join(["--remerge-diff", "--no-textconv", *revs])
         findings = run_gitleaks(gitleaks, ["git", "--log-opts", log_opts, "."], rules, root)
         findings += scan_commit_meta(gitleaks, revs, rules, root)
     except LeakCheckError as exc:
