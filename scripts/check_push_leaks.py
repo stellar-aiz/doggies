@@ -127,17 +127,20 @@ FORCED_GIT_CONFIG = (
     ("log.showSignature", "false"),
     ("i18n.logOutputEncoding", "UTF-8"),
     ("core.quotepath", "false"),
+    ("format.pretty", "medium"),
 )
 
 
 def git_env() -> dict[str, str]:
-    """子プロセス（git・gitleaks）に渡す env。gitleaks の設定の環境変数を外し、git の設定を固定する。"""
+    """子プロセス（git・gitleaks）に渡す env。gitleaks の設定の環境変数を外し、git の設定を固定する。
+
+    固定は ``GIT_CONFIG_PARAMETERS`` の末尾に足す。git はこれを設定ファイルと ``GIT_CONFIG_COUNT`` の
+    後に読むので、``git -c ... push`` で渡された値（これも ``GIT_CONFIG_PARAMETERS`` で届く）にも勝つ。
+    """
     env = {k: v for k, v in os.environ.items() if k not in CONFIG_ENV_VARS}
-    count = int(env.get("GIT_CONFIG_COUNT", "0") or "0")
-    for i, (key, value) in enumerate(FORCED_GIT_CONFIG, start=count):
-        env[f"GIT_CONFIG_KEY_{i}"] = key
-        env[f"GIT_CONFIG_VALUE_{i}"] = value
-    env["GIT_CONFIG_COUNT"] = str(count + len(FORCED_GIT_CONFIG))
+    forced = " ".join(f"'{key}'='{value}'" for key, value in FORCED_GIT_CONFIG)
+    existing = env.get("GIT_CONFIG_PARAMETERS", "").strip()
+    env["GIT_CONFIG_PARAMETERS"] = f"{existing} {forced}" if existing else forced
     return env
 
 
@@ -273,14 +276,14 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
 LS_REMOTE_TIMEOUT = 60
 
 
-def push_remote_tips(argv: list[str], root: Path, *, commit_exists) -> list[str] | None:
-    """push 先に今あるブランチとタグの先端のうち、手元にあるもの。push 先に聞けなければ None。
+def push_remote_tips(argv: list[str], root: Path, *, commit_exists) -> tuple[list[str] | None, str]:
+    """push 先に今あるブランチとタグの先端のうち、手元にあるもの。push 先に聞けなければ (None, 理由)。
 
     git が hook に渡す 2 番目の引数（実際に push する URL）に ``git ls-remote`` で聞く。追跡ブランチは
     使わない（取得元と push 先が違う、URL を付け替えた、などで push 先の状態を映していないことがある）。
     """
     if len(argv) < 2:
-        return None
+        return None, "push 先の URL が渡されませんでした"
     try:
         proc = subprocess.run(
             ["git", "ls-remote", "--heads", "--tags", argv[1]],
@@ -294,11 +297,12 @@ def push_remote_tips(argv: list[str], root: Path, *, commit_exists) -> list[str]
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return None
+        return None, f"git ls-remote が {LS_REMOTE_TIMEOUT} 秒で終わりませんでした"
     if proc.returncode != 0:
-        return None
+        detail = proc.stderr.strip().splitlines()[-1:] or [""]
+        return None, f"git ls-remote が失敗しました（exit {proc.returncode}）: {detail[0]}"
     shas = dict.fromkeys(line.split()[0] for line in proc.stdout.splitlines() if line.strip())
-    return [sha for sha in shas if commit_exists(sha)]
+    return [sha for sha in shas if commit_exists(sha)], ""
 
 
 def main(stdin_text: str, argv: list[str]) -> int:
@@ -308,14 +312,16 @@ def main(stdin_text: str, argv: list[str]) -> int:
     def commit_exists(sha: str) -> bool:
         return _git(["cat-file", "-e", f"{sha}^{{commit}}"], root).returncode == 0
 
-    remote_tips = push_remote_tips(argv, root, commit_exists=commit_exists)
+    if push_revs(stdin_text, [], commit_exists=lambda _s: False) is None:
+        return 0  # ブランチ削除だけの push。push 先に聞くまでもない
+    remote_tips, reason = push_remote_tips(argv, root, commit_exists=commit_exists)
     revs = push_revs(stdin_text, remote_tips or [], commit_exists=commit_exists)
     if revs is None:
         return 0
     if remote_tips is None:
         print(
-            "check_push_leaks: push 先の今の状態を取得できなかったため（git ls-remote が失敗）、"
-            "push する先端から辿れる履歴をすべて検査します。",
+            f"check_push_leaks: push 先の今の状態を取得できなかったため（{reason}）、"
+            "push する ref の push 先の先端だけを除いて、辿れる履歴をすべて検査します。",
             file=sys.stderr,
         )
 

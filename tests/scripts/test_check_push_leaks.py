@@ -518,3 +518,31 @@ def test_removing_a_published_path_passes(pushrepo) -> None:
     assert _run(["git", "commit", "-q", "-m", "remove"], work, env).returncode == 0
     proc = _push(work, env, "main")
     assert proc.returncode == 0, proc.stderr
+
+
+def test_git_c_on_push_cannot_override_the_pinned_config(pushrepo) -> None:
+    work, env = pushrepo
+    _commit(work, env, "notes.md", f"{TERM}\n")
+    cmd = [
+        "git",
+        "-c",
+        "color.ui=always",
+        "-c",
+        "color.diff=always",
+        "-c",
+        "log.showRoot=false",
+        "push",
+        "origin",
+        "main",
+    ]
+    proc = _run(cmd, work, env)
+    assert proc.returncode != 0
+    assert "notes.md:1" in proc.stderr
+
+
+def test_japanese_file_name_is_checked(pushrepo) -> None:
+    work, env = pushrepo
+    _commit(work, env, f"{TERM_JA}_報告.md", "hi\n")
+    proc = _push(work, env, "main")
+    assert proc.returncode != 0
+    assert "(ファイルのパス)" in proc.stderr and TERM_JA not in proc.stderr
