@@ -93,6 +93,39 @@ describe("wholeProjectPath（#3628）", () => {
     }
   })
 
+  // Issue #143: 作業名に全角の括弧・中黒・空白があっても、範囲が明示された文字列は丸ごと 1 つのパス。
+  it.each([
+    "3_Work/20261211_1326_コメント第2章（旧p13-17）対応/v1/outputs/a.pptx",
+    "3_Work/20261211_1050_小売・物流の調査/v1/outputs/a.md",
+    "3_Work/20261211_1105_提案書 第1章の再構成/v1/outputs/a.pptx",
+  ])("作業名の記号を含んでもそのまま返す: %s（AC-1, AC-2）", (path) => {
+    expect(wholeProjectPath(path)).toBe(path)
+  })
+
+  it("プロジェクトの外・URL・標準フォルダ以外・区切りの崩れは null（AC-3）", () => {
+    for (const text of [
+      "3_Work/../x.md",
+      "3_Work//x.md",
+      "/3_Work/x.md",
+      "https://example.com/3_Work/x.md",
+      "3_Work",
+      "notes/x.md",
+      "3_Work/a\\b.md",
+      "3_Work/a.md?x=1",
+      "3_Work/a.md#top",
+      "3_Work/a\nb.md",
+      "3_Work/./a.md",
+      "3_Work/a /b.md",
+    ]) {
+      expect(wholeProjectPath(text)).toBeNull()
+    }
+  })
+
+  it("地の文の切り出しは変わらない（AC-4）", () => {
+    for (const text of ["（3_Work/t/v1/plan.md）に保存", "3_Work/t/v1/plan.mdを更新しました"]) {
+      expect(splitProjectPaths(text).filter((seg) => seg.path).map((seg) => seg.path)).toEqual(["3_Work/t/v1/plan.md"])
+    }
+  })
 })
 
 describe("workPathCandidates（#3308）", () => {

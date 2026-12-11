@@ -3,7 +3,7 @@ import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { ProjectPathLink } from "@/components/project-path-link"
 import { ProjectImageThumbnail } from "@/components/project-image"
-import { isImagePath, splitProjectPaths, wholeProjectPath } from "@/lib/project-paths"
+import { explicitRelativeParts, isImagePath, splitProjectPaths, wholeProjectPath } from "@/lib/project-paths"
 
 function PathLink({ path, label }: { path: string; label?: string }) {
   return <ProjectPathLink path={path} label={label} />
@@ -48,9 +48,7 @@ function imageProjectPath(src: string | undefined): string | null {
   } catch {
     return null
   }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith("/") || path.includes("\\")) return null
-  if (path.split("/").some((part) => !part || part === "." || part === "..")) return null
-  return isImagePath(path) ? path : null
+  return explicitRelativeParts(path) && isImagePath(path) ? path : null
 }
 
 // **モジュールスコープに固定する（#2027）。** react-markdown は `components` の値をそのまま

@@ -67,15 +67,34 @@ export function splitProjectPaths(text: string): PathSegment[] {
   return segments
 }
 
+// 範囲が明示された文字列（リンクの宛先・インライン code・画像の宛先）で、開く先にしないもの:
+// スキーム（`https:` 等）、`\\`、`?`・`#`（URL の続き）、改行と制御文字。
+const EXPLICIT_REJECT_RE = /^[a-z][a-z0-9+.-]*:|[\\?#\p{Cc}]/iu
+// 作業名の規則 `folder_name_problem` は末尾のドット・空白を作らない。`.`・`..` もこれで落ちる。
+const TRAILING_DOT_OR_SPACE_RE = /[.\s]$/u
+const STANDARD_DIR_SET: ReadonlySet<string> = new Set(STANDARD_DIRS)
+
+/**
+ * 範囲が明示された文字列を、プロジェクトの中の相対パスとして `/` で区切った各部分にする。
+ * スキーム・先頭の `/`・空・`.`・`..` の部分を含むものは null。地の文の切り出し規則は当てない（Issue #143）。
+ * プロジェクトの外へ出ないことの最終的な確認は、開くときに Rust 側が担う。
+ */
+export function explicitRelativeParts(path: string): string[] | null {
+  if (EXPLICIT_REJECT_RE.test(path)) return null
+  const parts = path.split('/')
+  return parts.some((part) => !part || part === '.' || part === '..') ? null : parts
+}
+
 /**
  * インライン code・リンクの宛先のように、テキスト全体が 1 つのパスなら、その開く先を返す（#3628）。
  * フォルダを示す末尾の `/` は 1 つだけ外し、有無どちらでも同じ開く先にする。表示の表記は呼び出し側が保つ。
- * それ以外の判定は本文と同じ（`splitProjectPaths`）。
+ * 標準フォルダで始まり、どの部分も末尾がドット・空白でなければ、全角の括弧・中黒・空白を含んでもパスとみなす（Issue #143）。
  */
 export function wholeProjectPath(text: string): string | null {
   const path = text.endsWith('/') ? text.slice(0, -1) : text
-  const segments = splitProjectPaths(path)
-  return segments.length === 1 && segments[0].path === path ? path : null
+  const parts = explicitRelativeParts(path)
+  if (!parts || parts.length < 2 || !STANDARD_DIR_SET.has(parts[0])) return null
+  return parts.some((part) => TRAILING_DOT_OR_SPACE_RE.test(part)) ? null : path
 }
 
 // アプリ内で描ける画像（#2962）の拡張子 → MIME。TS 側の唯一の一覧で、Rust 側
