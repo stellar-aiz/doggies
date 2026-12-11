@@ -26,6 +26,7 @@ import {
 import { ChatList, ChatRow } from "@/components/ai-agent/chat-list"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
 import { ChatComposer } from "@/components/ai-agent/chat-composer"
+import { ContextMeter } from "@/components/ai-agent/context-meter"
 import { ChatAttachmentChips, ChatAttachmentPicker, SentAttachmentChips, pasteAttachments } from "@/components/ai-agent/chat-attachment-controls"
 import { ReplyFrame, UserBubble, UserTurnRow } from "@/components/ai-agent/chat-turn"
 import { PreflightNote, StatusNote } from "@/components/ai-agent/status-note"
@@ -123,6 +124,7 @@ type Chat = {
   activity?: string
   retry?: HuskyRetry
   turnStartedAt?: number
+  contextUsage?: HuskyJobSnapshot["contextUsage"]
 }
 const isBusy = (chat: Chat | undefined) => chat?.status === "submitted" || chat?.status === "streaming"
 
@@ -552,6 +554,7 @@ export function AiAgentPanel() {
         status: job.error ? "error" : awaitingSend ? chat.status : turn?.status ?? "ready", error: job.error ?? undefined,
         activity: turn?.activity?.hint ?? turn?.activity?.tool,
         retry: turn?.retry ?? undefined,
+        contextUsage: job.contextUsage,
         turnStartedAt: view?.startedAt,
         ...(firstResult && notSent && view ? { draft: { text: view.text, attachments: view.attachments } } : {}),
       }
@@ -1201,6 +1204,7 @@ export function AiAgentPanel() {
                     {agent === "work" && <ChatAttachmentChips controls={composerAttachments} />}
                     </>}
                     leading={agent === "work" && <ChatAttachmentPicker controls={composerAttachments} />}
+                    trailing={agent === "work" && <ContextMeter usage={activeChat?.contextUsage} />}
                   />
                 </ChatAttachmentDropZone>
               </div>
