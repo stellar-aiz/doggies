@@ -77,3 +77,19 @@ def test_chat_leaves_the_tag_to_the_command_and_keeps_other_lines():
     for word in ("--report-to", "--topic"):
         assert word in text, word
     assert "```markdown" not in text  # 形式の例は持たない（書くのはコマンド）
+
+
+def test_chat_topics_tell_one_work_apart_in_the_index():
+    """Issue #144: 話題は目次で作業を探す言葉。案件全体の名前 1 個に寄らないよう、
+    対象・論点・やることを 3〜5 個書く。"""
+    text = _text(_CHAT)
+    for phrase in (
+        "目次でこの作業を後から探す言葉",
+        "対象・論点・やることを重複なく 3〜5 個",
+        "話題ごとに `--topic` を繰り返す",
+        "案件全体の名前（クライアント名・案件名）だけにせず",
+        "同じ意味の既存の名前が目次にあれば 1〜2 個そのまま使う",
+        "`work start routine` とスキルの行にも足す",
+    ):
+        assert phrase in text, phrase
+    assert "話題は 1〜5 個" not in text
