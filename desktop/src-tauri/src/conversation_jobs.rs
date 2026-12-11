@@ -92,7 +92,8 @@ struct Job {
     /// the count goes on the next response_text_done or turn-end line, or on close.
     unlogged_deltas: u64,
     /// 最新の文脈の消費（#136）。回ではなく会話に持ち、次の依頼の間も残す。
-    /// 未受信は None、取得に失敗した回の後は `{"percentage": null}`（前の値は残さない）。
+    /// 未受信は None、取得に失敗した回の後は `{"percentage": null}`（前の値は残さない）。犬に依らずスナップショットの
+    /// 共通部に載せ、出すかどうかは画面が決める（Husky だけが表示する）。
     context_usage: Option<Value>,
 }
 impl Job {
@@ -108,13 +109,12 @@ impl Job {
             "revision": self.revision, "chatKey": self.chat_key, "pid": self.pid,
             "runlogDir": self.runlog_dir, "connection": self.connection, "title": self.title,
             "warnings": self.warnings, "error": self.error, "closedAt": self.closed_at,
-            "endReason": self.end_reason,
+            "endReason": self.end_reason, "contextUsage": self.context_usage,
         });
         let mut object = common.as_object().expect("snapshot object").clone();
         match self.dog {
             Dog::Husky => {
                 object.insert("view".into(), self.view.clone());
-                object.insert("contextUsage".into(), self.context_usage.clone().into());
                 object.insert("turn".into(), self.turns.last().map(|t| json!({
                     "requestId": t.request_id, "turnKey": t.turn_key, "view": t.view,
                     "status": if t.status == "completed" || t.status == "stopped" || t.status == "not_sent" { "ready" } else if t.status == "failed" || t.status == "unconfirmed" { "error" } else { &t.status },
@@ -1484,7 +1484,7 @@ mod tests {
         let mut doberman = job(Dog::Doberman, "row");
         doberman.turns.push(turn());
         event(&mut doberman, "context_usage", json!({"available":true, "percentage":10.0}));
-        assert!(doberman.snapshot().get("contextUsage").is_none());
+        assert_eq!(doberman.snapshot()["contextUsage"], json!({"percentage":10.0}));
     }
     #[test]
     fn response_deltas_are_counted_and_logged_once_at_done() {
