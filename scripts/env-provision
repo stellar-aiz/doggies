@@ -297,6 +297,36 @@ _teardown() {
   echo "teardown: fixture HOME を消した: $home" >&2
 }
 
+# 置き場に残っている fixture HOME の <id> を {"ids":[...]} の 1 行で出す（#131、env-contract の list）。
+# provision が途中で失敗した env も、fixture HOME が残っていれば含む（fixture HOME は依存の同期より
+# 先に作られ、失敗しても消さないため）。ids に入れるのは teardown が消せる形のもの（<id> が
+# _valid_id を満たし、リンクでないディレクトリ）だけで、それ以外の home-* は名前を標準エラーに
+# 1 件 1 行で出して除く。置き場が無ければ空。何も作らず、消さない。
+_list() {
+  local root entry name ids=()
+  root="$(_fixture_root)"
+  if [[ "$(uname -s)" == MINGW* ]]; then
+    root="$(cygpath -u "$root")"
+  fi
+  if [ -d "$root" ]; then
+    for entry in "$root"/home-*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      name="${entry##*/home-}"
+      if ! _valid_id "$name"; then
+        printf 'list: id が不正なため除く: %q\n' "${entry##*/}" >&2
+      elif [ -L "$entry" ]; then
+        printf 'list: リンクのため除く: %q\n' "${entry##*/}" >&2
+      elif [ ! -d "$entry" ]; then
+        printf 'list: ディレクトリではないため除く: %q\n' "${entry##*/}" >&2
+      else
+        ids+=("\"$name\"")
+      fi
+    done
+  fi
+  local IFS=,
+  printf '{"ids":[%s]}\n' "${ids[*]:-}"
+}
+
 _status() {
   local id="$1"
   if [ -d "$(_target "$id")/.venv" ]; then
@@ -318,6 +348,7 @@ _usage() {
     '  doctor          uv が使えるかを JSON 1 行で出す。<id> は取らない' \
     '  teardown <id>   <id> の fixture HOME を消す。無ければ何もしない。<id> が不正なら消さず終了コード 2' \
     '  status [<id>]   <id> の .venv の有無を JSON 1 行で出す。省くと main のチェックアウトを見る' \
+    '  list            fixture HOME が残っている <id> を {"ids":[...]} の 1 行で出す。何も変えない' \
     '' \
     '-h, --help, help  この使い方を標準出力に出して終了コード 0 で終わる'
 }
@@ -335,6 +366,7 @@ case "$VERB" in
   doctor)     _doctor ;;
   teardown)   _teardown "$ID" ;;
   status)     _status "$ID" ;;
+  list)       _list ;;
   -h|--help|help)
     _usage
     ;;
