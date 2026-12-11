@@ -2981,19 +2981,20 @@ class TestContextUsageObservation:
         from types import SimpleNamespace
 
         usage = SimpleNamespace(
-            last=SimpleNamespace(input_tokens=90000, cached_input_tokens=30000, output_tokens=5),
-            total=SimpleNamespace(input_tokens=500000, cached_input_tokens=0, output_tokens=50),
-            model_context_window=200000,
+            last=SimpleNamespace(input_tokens=81831, cached_input_tokens=79744, output_tokens=341, total_tokens=82172),
+            total=SimpleNamespace(input_tokens=500000, cached_input_tokens=0, output_tokens=50, total_tokens=500050),
+            model_context_window=475000,
         )
 
+        # cached は input の内数。Codex の last.total_tokens をそのまま文脈量にする
         assert self._build(monkeypatch, usage) == [
             {
                 "name": "context_usage",
                 "stage": "",
                 "available": True,
-                "total_tokens": 120000,
-                "max_tokens": 200000,
-                "percentage": 60.0,
+                "total_tokens": 82172,
+                "max_tokens": 475000,
+                "percentage": 17.3,
                 "auto_compact": "not_reported_by_provider",
             }
         ]

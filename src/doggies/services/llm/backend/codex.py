@@ -341,8 +341,8 @@ def _metrics_from_usage(usage: Any, duration_ms: int | None = None) -> TurnMetri
 def _record_context_usage(runlog: Any, stage: str, usage: Any) -> None:
     """turn 末の文脈量を ``context_usage`` として残す（#2667）。claude backend と同じ語彙。
 
-    ``ThreadTokenUsage.last``（直近の model 応答の使用量）の入力トークンを現在の文脈量と
-    見なし、``model_context_window`` を窓の大きさとする。自動圧縮の有無・閾値は app-server が
+    ``ThreadTokenUsage.last``（直近の model 応答の使用量）の合計トークン ``total_tokens`` を
+    現在の文脈量と見なし、``model_context_window`` を窓の大きさとする。自動圧縮の有無・閾値は app-server が
     返さないので field を出さず、その事実を ``auto_compact`` に残す。
     """
     if runlog is None:
@@ -352,7 +352,8 @@ def _record_context_usage(runlog: Any, stage: str, usage: Any) -> None:
     if last is None or not isinstance(window, int) or isinstance(window, bool) or window <= 0:
         runlog.event_sync("context_usage", stage=stage, level="warning", available=False, cause="usage_missing")
         return
-    total = int(getattr(last, "input_tokens", 0) or 0) + int(getattr(last, "cached_input_tokens", 0) or 0)
+    # ``cached_input_tokens`` は ``input_tokens`` の内数なので足さない。
+    total = int(getattr(last, "total_tokens", 0) or 0)
     runlog.event_sync(
         "context_usage",
         stage=stage,
