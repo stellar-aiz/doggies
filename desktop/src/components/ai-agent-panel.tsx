@@ -13,10 +13,7 @@ import {
   Loader2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Badge } from "@/components/ui/badge"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import { Tabs, TabsList } from "@/components/ui/tabs"
 import {
   ResponseBlockView,
   blockOwnsInput,
@@ -37,7 +34,6 @@ import { DobermanPane } from "@/components/ai-agent/doberman-pane"
 import { useDobermanTabNotice } from "@/hooks/useDobermanChat"
 import {
   AGENTS,
-  AGENT_DOG,
   CHAT_MODEL,
   SUGGESTIONS,
   residentAgentKinds,
@@ -45,7 +41,7 @@ import {
   type WorkspaceAgentKind,
   type Suggestion,
 } from "@/components/ai-agent/agents"
-import { AgentAvatarImage } from "@/components/ai-agent/agent-avatar-image"
+import { AgentTab } from "@/components/ai-agent/agent-tab"
 import { usePluginSuggestions } from "@/hooks/usePluginSuggestions"
 import { PluginSuggestionGroups } from "@/components/ai-agent/plugin-suggestion-groups"
 import { SelectedPathChips } from "@/components/ai-agent/selected-path-chips"
@@ -958,38 +954,10 @@ export function AiAgentPanel() {
           className="min-w-0 flex-1"
         >
           <TabsList className="w-full">
-            {visibleAgents.map((a) => {
-              const notice = a.kind === "plan" && planNotice.count > 0 ? planNotice : null
-              // 全部の犬のタブを、タブを外側・説明の起点を内側の同じ順で組む。逆に包むと、説明の開閉状態の
-              // `data-state` がタブの `data-state="active"` を上書きし、選んでも選択中の見た目にならない（Issue #124）。
-              return (
-                <Tooltip key={a.kind}>
-                  <TabsTrigger value={a.kind} className="text-xs" asChild>
-                    <TooltipTrigger>
-                      <span className="relative flex flex-col gap-0 leading-tight">
-                        <Avatar
-                          className="absolute top-1/2 right-full mr-1.5 size-6 shrink-0 -translate-y-1/2 bg-transparent"
-                        >
-                          <AgentAvatarImage kind={a.kind} />
-                          <AvatarFallback className="bg-transparent text-[10px]">{AGENT_DOG[a.kind].slice(0, 1)}</AvatarFallback>
-                        </Avatar>
-                        <span>{uiT(a.label)}</span>
-                        <span className="text-[10px] text-muted-foreground">{uiT(AGENT_DOG[a.kind])}</span>
-                        {notice && (
-                          <Badge
-                            aria-label={notice.label}
-                            className="absolute top-1/2 left-full ml-1.5 h-4 min-w-4 -translate-y-1/2 px-1 text-[10px]"
-                          >
-                            {notice.count}
-                          </Badge>
-                        )}
-                      </span>
-                    </TooltipTrigger>
-                  </TabsTrigger>
-                  {notice && <TooltipContent side="bottom">{notice.label}</TooltipContent>}
-                </Tooltip>
-              )
-            })}
+            {/* 全部の犬のタブを同じ組み方で並べる（AgentTab、Issue #124 / Issue #148）。 */}
+            {visibleAgents.map((a) => (
+              <AgentTab key={a.kind} kind={a.kind} notice={a.kind === "plan" ? planNotice : undefined} />
+            ))}
           </TabsList>
         </Tabs>
       </div>
