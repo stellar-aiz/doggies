@@ -277,7 +277,7 @@ def test_manifest_declares_desktop_home_teardown():
     assert "OS が掃除" not in manifest
 
 
-VERBS = ("provision", "manifest", "doctor", "teardown", "status")
+VERBS = ("provision", "manifest", "doctor", "teardown", "status", "list")
 
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
@@ -323,3 +323,93 @@ def test_manifest_and_doctor_still_print_one_json_line():
         result = _run(verb)
         assert result.stdout.endswith("\n") and result.stdout.count("\n") == 1
         assert isinstance(json.loads(result.stdout), dict)
+
+
+def _list_cli() -> subprocess.CompletedProcess[str]:
+    """利用者（/tidy・/missu）と同じくCLIでlistを呼ぶ（caseへの登録漏れも検出する）。"""
+    return _run("list")
+
+
+def _list_at(root: Path) -> subprocess.CompletedProcess[str]:
+    """置き場をrootに差し替えてlistを呼ぶ。共有の/tmp/doggies-uatを消さずに確かめるため（#131）。"""
+    return subprocess.run(
+        [
+            _bash(),
+            "--noprofile",
+            "--norc",
+            "-c",
+            'source "$1" manifest >/dev/null; _fixture_root() { printf "%s\\n" "$LIST_ROOT"; }; _list',
+            "env-provision-test",
+            PROVISIONER,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=ENV | {"LIST_ROOT": root.as_posix()},
+    )
+
+
+def _ids(result: subprocess.CompletedProcess[str]) -> list[str]:
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.endswith("\n") and result.stdout.count("\n") == 1
+    return json.loads(result.stdout)["ids"]
+
+
+def test_list_without_fixture_root_prints_empty_ids(tmp_path):
+    root = tmp_path / "doggies-uat"
+    result = _list_at(root)
+    assert _ids(result) == []
+    assert not root.exists()
+
+
+def test_list_reports_provisioned_ids_until_teardown():
+    a, b = _test_id("list-a"), _test_id("list-b")
+    _make_home(a)
+    _make_home(b)
+    try:
+        assert {a, b} <= set(_ids(_list_cli()))
+        assert _teardown(a).returncode == 0
+        ids = _ids(_list_cli())
+        assert a not in ids
+        assert b in ids
+    finally:
+        assert _teardown(a).returncode == 0
+        assert _teardown(b).returncode == 0
+
+
+def test_list_changes_nothing_in_fixture_root(tmp_path):
+    root = tmp_path / "doggies-uat"
+    (root / "home-kept" / "projects").mkdir(parents=True)
+    (root / "home-kept" / "projects" / "note.md").write_text("keep", encoding="utf-8")
+    (root / "other").mkdir()
+    before = _tree(root)
+    assert _ids(_list_at(root)) == ["kept"]
+    assert _tree(root) == before
+    assert (root / "home-kept" / "projects" / "note.md").read_text(encoding="utf-8") == "keep"
+
+
+def test_list_skips_what_teardown_cannot_remove_and_names_it(tmp_path):
+    root = tmp_path / "doggies-uat"
+    root.mkdir()
+    (root / "home-ok").mkdir()
+    (root / "home-a..b").mkdir()
+    (root / "home-file").write_text("", encoding="utf-8")
+    target = tmp_path / "outside"
+    target.mkdir()
+    _link_dir(root / "home-link", target)
+    expected = {
+        "list: id が不正なため除く: home-a..b",
+        "list: ディレクトリではないため除く: home-file",
+        "list: リンクのため除く: home-link",
+    }
+    if sys.platform != "win32":
+        (root / "home-a\nb").mkdir()
+        expected.add("list: id が不正なため除く: $'home-a\\nb'")
+    try:
+        result = _list_at(root)
+        assert _ids(result) == ["ok"]
+        assert set(result.stderr.splitlines()) == expected
+        assert len(result.stderr.splitlines()) == len(expected)
+    finally:
+        _unlink_dir(root / "home-link")
