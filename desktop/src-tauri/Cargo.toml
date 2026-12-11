@@ -1,6 +1,6 @@
 [package]
 name = "doggies-desktop"
-version = "0.23.2"
+version = "0.24.0"
 description = "doggies desktop app"
 authors = ["stellar-aiz"]
 license = "Apache-2.0"
