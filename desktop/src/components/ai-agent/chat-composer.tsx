@@ -41,13 +41,15 @@ export interface ChatComposerProps {
   header?: ReactNode
   /** 送信ボタンの左（添付ボタンなど）。 */
   leading?: ReactNode
+  /** 送信ボタンのすぐ左（文脈の消費など）。 */
+  trailing?: ReactNode
 }
 
 /** 会話の入力欄。外観と Enter・IME の扱いだけを持ち、送信可否と実行ロジックは画面が持つ。 */
 export function ChatComposer({
   value, onValueChange, onSubmit, placeholder,
   busy = false, onStop, stopDisabled, sendDisabled, disabled, maxLength, rows = 1,
-  size = "default", textareaLabel, sendLabel, stopLabel, onFocus, onPaste, header, leading,
+  size = "default", textareaLabel, sendLabel, stopLabel, onFocus, onPaste, header, leading, trailing,
 }: ChatComposerProps) {
   const composingEndedAtRef = useRef(0)
   return (
@@ -74,15 +76,18 @@ export function ChatComposer({
       />
       <div className={cn("relative mx-2 mb-2 flex items-center gap-2", leading ? "justify-between" : "justify-end")}>
         {leading}
-        {busy ? (
-          <Button size="icon-sm" onClick={onStop} disabled={stopDisabled} aria-label={stopLabel ?? uiT("生成を停止")}>
-            <Square className="size-3 fill-current" />
-          </Button>
-        ) : (
-          <Button size="icon-sm" onClick={onSubmit} disabled={sendDisabled} aria-label={sendLabel ?? uiT("送信")}>
-            <ArrowUp className="size-4" />
-          </Button>
-        )}
+        <div className="flex items-center gap-3">
+          {trailing}
+          {busy ? (
+            <Button size="icon-sm" onClick={onStop} disabled={stopDisabled} aria-label={stopLabel ?? uiT("生成を停止")}>
+              <Square className="size-3 fill-current" />
+            </Button>
+          ) : (
+            <Button size="icon-sm" onClick={onSubmit} disabled={sendDisabled} aria-label={sendLabel ?? uiT("送信")}>
+              <ArrowUp className="size-4" />
+            </Button>
+          )}
+        </div>
       </div>
     </div>
   )

@@ -1224,6 +1224,8 @@
   "タグの付いたデータ {{count}} 件_one": "{{count}} data folder with a tag",
   "場所を見る": "Show locations",
   "理由: {{reason}}": "Reason: {{reason}}",
+  "文脈 {{value0}}%": "Context {{value0}}%",
+  "文脈 不明": "Context unknown",
   "ファイルを読めませんでした。": "Could not read the file.",
   "許諾ファイルの形ではありません。": "This is not an activation key file.",
   "このアプリの版では読めない許諾ファイルです。": "This version of the app cannot read this activation key file.",

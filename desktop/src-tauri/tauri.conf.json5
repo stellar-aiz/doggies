@@ -55,13 +55,22 @@
       "hardenedRuntime": false
     },
     "windows": {
+      // インストーラの表示言語（#71）。MSI は日本語だけ（#1727）。NSIS（`*-x64-setup.exe`）は
+      // 日本語と英語から選べるようにし、最初に言語を選ぶ画面を出す。既定は Windows の表示言語で、
+      // それが一覧に無ければ先頭の日本語になる。選んだ言語は HKCU に残り、アンインストーラも
+      // その言語で表示される。
       "wix": {
         "language": [
           "ja-JP"
         ]
       },
       "nsis": {
-        "installerHooks": "installer-hooks.nsh"
+        "installerHooks": "installer-hooks.nsh",
+        "languages": [
+          "Japanese",
+          "English"
+        ],
+        "displayLanguageSelector": true
       },
       // webviewInstallMode（#1744 意思決定 #3）: downloadBootstrapper（Tauri 既定）を
       // 維持する。社内ネットワークが Microsoft からの WebView2 取得を実際に塞いでいるという

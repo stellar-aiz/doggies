@@ -609,11 +609,13 @@ describe("会話画面の共通部品（#2771）", () => {
     "components/ai-agent/notice.tsx",
     "components/ai-agent/launcher-frame.tsx",
     "components/ai-agent/launcher-question.tsx",
+    "components/ai-agent/context-meter.tsx",
   ]
   // 画面 → その画面が使う共通部品。部品を載せ替えた PR ごとに 1 行ずつ足す。
   const SCREEN_PARTS: Record<string, { part: string; component: string }[]> = {
     "components/ai-agent-panel.tsx": [
       { part: "chat-composer", component: "ChatComposer" },
+      { part: "context-meter", component: "ContextMeter" },
       { part: "chat-turn", component: "UserBubble" },
       { part: "chat-turn", component: "ReplyFrame" },
       { part: "status-note", component: "StatusNote" },
