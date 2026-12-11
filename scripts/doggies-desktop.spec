@@ -54,6 +54,11 @@ import gen_build_info as _gen_build_info  # noqa: E402
 
 BUILD_INFO_JSON = _gen_build_info.write_build_info(REPO_ROOT / "build", REPO_ROOT)
 
+# 利用の許諾（activation key file）を確かめる公開鍵。fat のビルドだけが、env で渡された鍵を焼き込む
+# （`doggies.services.activation.builtin_public_key()` が読む）。slim には入れない。
+ACTIVATION_PUBLIC_KEY = _gen_build_info.write_activation_public_key(REPO_ROOT / "build")
+activation_datas = [(str(ACTIVATION_PUBLIC_KEY), ".")] if ACTIVATION_PUBLIC_KEY is not None else []
+
 # SBOM（#2052）。配布ビルドに `uv` も `npm` も無いので実行時生成はできず、`build_info.json` と
 # 同じ要領でビルド時に焼き込む。生成は lockfile と pin の正本から行い（`scripts/gen_sbom.py`）、
 # doggies を import しないので依存解決の失敗が SBOM の変化と混ざらない。
@@ -241,6 +246,7 @@ a = Analysis(
         # NOTICE の相対リンク（`licenses/<id>.txt`）がそのまま解決する配置にする。
         (str(NOTICES_MD), "."),
         (str(LICENSE_TEXTS_DIR), _gen_sbom.LICENSE_TEXTS_DIRNAME),
+        *activation_datas,
         *portable_git_datas,
         *systap_datas,
         *shim_datas,

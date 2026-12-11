@@ -21,6 +21,12 @@ export async function chooseDirectory(): Promise<string | null> {
   return typeof selected === 'string' ? selected : null
 }
 
+/** ネイティブのファイル選択（Open）ダイアログで、既存のファイル 1 つを選ばせる。キャンセル時は null。 */
+export async function chooseFile(filter: { name: string; extensions: string[] }): Promise<string | null> {
+  const selected = await open({ directory: false, multiple: false, filters: [filter] })
+  return typeof selected === 'string' ? selected : null
+}
+
 /** ネイティブのファイル保存（Save）ダイアログで、書き出し先の絶対パスを選ばせる。
  * SBOM（#2094）と第三者ライセンス告知（#2096）の書き出し用。`<a download>` は Tauri webview で
  * 効かないので、保存先の決定は OS のダイアログに委ね、実際の書き込みは Rust 側の command が行う。

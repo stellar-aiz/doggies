@@ -105,6 +105,8 @@ const SPAWN_HELPERS = [
 ]
 
 const ONE_SHOT_HELPERS = [
+  "runActivationImport", // Promise<ActivationStatus>（利用の許諾のファイルを読み込んで確かめ直す。fat だけ。LLM 不使用）
+  "runActivationStatus", // Promise<ActivationStatus>（利用の許諾を確かめる。fat だけ。LLM 不使用）
   "runDobermanGroomApply", // Promise<DobermanGroomReport>（選んだ候補だけを消す。LLM 不使用。#3209）
   "runDobermanGroomPlan", // Promise<DobermanGroomPlan>（容量を減らせる候補を調べる。LLM 不使用。#3209）
   "runDobermanMaintenanceInitApply", // Promise<DobermanMaintenanceInitReport>（無い対象にだけ標準の整理ルールを置く。LLM 不使用。#9）

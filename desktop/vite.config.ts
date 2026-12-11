@@ -12,9 +12,15 @@ export default defineConfig(({ command, mode }) => {
   if (channel !== 'development' && channel !== 'stable') {
     throw new Error('DOGGIES_BUILD_CHANNEL must be development or stable')
   }
+  // 配布の形（fat はインストーラに依存を固めた Stellar AIz の配布物）。SBOM と同じ env で申告する。
+  const buildKind = process.env.DOGGIES_BUILD_KIND ?? 'slim'
+  if (buildKind !== 'fat' && buildKind !== 'slim') {
+    throw new Error('DOGGIES_BUILD_KIND must be fat or slim')
+  }
   return {
     define: {
       'import.meta.env.DOGGIES_BUILD_CHANNEL': JSON.stringify(channel),
+      'import.meta.env.DOGGIES_BUILD_KIND': JSON.stringify(buildKind),
       // Resolve at dev-server startup, not against the native app's launch cwd.
       // Production uses its bundled core and must not embed the developer's path.
       ...(command === 'serve' ? {

@@ -31,6 +31,27 @@ def write_build_info(dest_dir: Path, repo_root: Path) -> Path:
     return target
 
 
+def write_activation_public_key(dest_dir: Path) -> Path | None:
+    """fat のビルドで、利用の許諾を確かめる公開鍵を ``dest_dir`` に書き、そのパスを返す。fat でなければ ``None``。
+
+    鍵は env（``doggies.services.activation.PUBLIC_KEY_ENV``）で渡す。fat なのに鍵が無い・形が違うときは、
+    誰も起動できない配布物ができる前にここで落とす。slim には鍵を入れない（渡されていても使わない）。
+    """
+    import os
+
+    from doggies.services import activation
+
+    if os.environ.get("DOGGIES_BUILD_KIND") != "fat":
+        return None
+    pem = os.environ.get(activation.PUBLIC_KEY_ENV, "").strip()
+    if not activation.is_public_key(pem):
+        raise SystemExit(f"fat のビルドには {activation.PUBLIC_KEY_ENV}（P-256 の公開鍵の PEM）が要ります")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target = dest_dir / activation.PUBLIC_KEY_FILENAME
+    target.write_text(pem + "\n", encoding="ascii")
+    return target
+
+
 def main() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     path = write_build_info(repo_root / "build", repo_root)
