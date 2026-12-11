@@ -38,7 +38,8 @@ credentials.json
 # ─────────────────────────────────────────────────────────────
 # Agents
 # ─────────────────────────────────────────────────────────────
-.claude/
+.claude/settings.local.json
+.claude/worktrees/
 .codex-lane/
 .zygarde/
 .doggies/
