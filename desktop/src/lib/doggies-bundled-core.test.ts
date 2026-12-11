@@ -108,8 +108,7 @@ describe('capabilities の shell scope', () => {
     expect(conf.bundle.windows.wix?.language).toEqual(['ja-JP'])
   })
 
-  // NSIS インストーラ（*-x64-setup.exe）は日本語と英語から選べる（#71 の決定）。先頭の日本語は、
-  // Windows の表示言語が一覧に無いときの既定になる。言語を選ぶ画面を無自覚に消さないよう固定する。
+  // NSIS の表示言語を固定する（#71）。理由は tauri.conf.json5 の bundle.windows.nsis の隣にある。
   it('NSIS は日本語と英語から選べる（#71）', async () => {
     const raw = (await import('../../src-tauri/tauri.conf.json5?raw')).default as string
     const conf = JSON5.parse(raw) as {
