@@ -47,7 +47,8 @@ name: desktop release
 # 副作用: asset 名は `..._x64_ja-JP.msi` になる。Tauri の MSI 命名は
 # `{product}_{version}_{arch}_{language}.msi` で**言語トークンは常に入る**ため、en-US へ
 # 戻しても素の名前にはならず `..._x64_en-US.msi`（v0.6.1 以前と同じ）になるだけ。
-# NSIS 側（`..._x64-setup.exe`）は language の影響を受けない。
+# NSIS 側（`..._x64-setup.exe`）は language の影響を受けない。NSIS の表示言語は
+# bundle.windows.nsis.languages で別に決めている（日本語と英語から選べる。#71）。
 # 値そのものの回帰は desktop/src/lib/doggies-bundled-core.test.ts が検知する。
 on:
   push:
