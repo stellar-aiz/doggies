@@ -48,7 +48,8 @@ def test_status_then_import(key, tmp_path: Path, monkeypatch):  # noqa: F811
             ),
         )
     )
-    allowed = runner.invoke(cli, ["activation", "import", str(source), "--json"])
+    # desktop が渡す並び（``desktop/src/lib/activation.ts``）。option は ``--`` の前、ファイルは後ろ。
+    allowed = runner.invoke(cli, ["activation", "import", "--json", "--", str(source)])
     assert allowed.exit_code == 0, allowed.output
     payload = json.loads(allowed.stdout.strip().splitlines()[-1])["payload"]
     assert payload["allowed"] is True

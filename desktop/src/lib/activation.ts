@@ -10,19 +10,21 @@ import type { ActivationStatus } from './doggies'
 
 export type { ActivationCheck, ActivationStatus } from './doggies'
 
+// `args` は `--json` まで含めて呼び出し側が書く。`--` の後ろはすべてファイル名として読まれるので、
+// option をここで後ろに足さない（足すと CLI が引数の誤りで終わり、結果が返らない）。
 function run(repoRoot: string, args: string[]): Promise<ActivationStatus> {
-  return spawnOneShot(repoRoot, ['activation', ...args, '--json'], 'doggies activation closed without a result',
+  return spawnOneShot(repoRoot, ['activation', ...args], 'doggies activation closed without a result',
     (envelope) => (envelope.event === 'activation_status' ? { value: envelope.payload } : undefined))
 }
 
 /** 置き場のファイルを確かめる。許諾が無いとき（`allowed: false`）も結果として返す。 */
 export function runActivationStatus(repoRoot: string): Promise<ActivationStatus> {
-  return run(repoRoot, ['status'])
+  return run(repoRoot, ['status', '--json'])
 }
 
 /** 利用者が選んだファイルを読み込み、確かめ直した結果を返す。読み込んだファイルの結果は `imported`。 */
 export function runActivationImport(repoRoot: string, file: string): Promise<ActivationStatus> {
-  return run(repoRoot, ['import', '--', file])
+  return run(repoRoot, ['import', '--json', '--', file])
 }
 
 /** fat のインストーラが同梱する依存パックの場所（tauri.fat.conf.json の resources）。 */
