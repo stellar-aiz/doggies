@@ -91,6 +91,9 @@ struct Job {
     /// response_text_delta accepted since the last count line (#3437). Each delta is not logged;
     /// the count goes on the next response_text_done or turn-end line, or on close.
     unlogged_deltas: u64,
+    /// 最新の文脈の消費（#136）。回ではなく会話に持ち、次の依頼の間も残す。
+    /// 未受信は None、取得に失敗した回の後は `{"percentage": null}`（前の値は残さない）。
+    context_usage: Option<Value>,
 }
 impl Job {
     fn busy(&self) -> bool {
@@ -111,6 +114,7 @@ impl Job {
         match self.dog {
             Dog::Husky => {
                 object.insert("view".into(), self.view.clone());
+                object.insert("contextUsage".into(), self.context_usage.clone().into());
                 object.insert("turn".into(), self.turns.last().map(|t| json!({
                     "requestId": t.request_id, "turnKey": t.turn_key, "view": t.view,
                     "status": if t.status == "completed" || t.status == "stopped" || t.status == "not_sent" { "ready" } else if t.status == "failed" || t.status == "unconfirmed" { "error" } else { &t.status },
@@ -470,6 +474,7 @@ fn start(
         closing_at: None,
         stop_at: None,
         unlogged_deltas: 0,
+        context_usage: None,
     };
     let snapshot = job.snapshot();
     log::info!(
@@ -850,6 +855,12 @@ fn apply_stdout(job: &mut Job, bytes: &[u8]) {
                     job.unlogged_deltas += 1;
                 }
                 "response_text_done" => {}
+                "context_usage" => {
+                    let percentage = payload["percentage"]
+                        .as_f64()
+                        .filter(|_| payload["available"] == true);
+                    job.context_usage = Some(json!({ "percentage": percentage }));
+                }
                 "response_finished" => {
                     if let Some(text) = payload["text"].as_str() {
                         turn.text = text.into();
@@ -1212,6 +1223,7 @@ mod tests {
             closing_at: None,
             stop_at: None,
             unlogged_deltas: 0,
+            context_usage: None,
         }
     }
     fn turn() -> Turn {
@@ -1455,6 +1467,24 @@ mod tests {
         doberman.turns.push(turn());
         event(&mut doberman, "turn_retrying", retrying);
         assert!(doberman.snapshot()["turns"][0].get("retry").is_none());
+    }
+    #[test]
+    fn context_usage_stays_across_turns_and_unknown_drops_the_old_value() {
+        let mut j = job(Dog::Husky, "row");
+        assert!(j.snapshot()["contextUsage"].is_null());
+        j.turns.push(turn());
+        event(&mut j, "context_usage", json!({"available":true, "percentage":42.3}));
+        assert_eq!(j.snapshot()["contextUsage"], json!({"percentage":42.3}));
+        event(&mut j, "turn_completed", json!({"outcome":"completed"}));
+        j.turns.push(turn());
+        event(&mut j, "prompt_sent", json!({}));
+        assert_eq!(j.snapshot()["contextUsage"], json!({"percentage":42.3}));
+        event(&mut j, "context_usage", json!({"available":false, "cause":"TimeoutError"}));
+        assert_eq!(j.snapshot()["contextUsage"], json!({"percentage":null}));
+        let mut doberman = job(Dog::Doberman, "row");
+        doberman.turns.push(turn());
+        event(&mut doberman, "context_usage", json!({"available":true, "percentage":10.0}));
+        assert!(doberman.snapshot().get("contextUsage").is_none());
     }
     #[test]
     fn response_deltas_are_counted_and_logged_once_at_done() {
