@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "doggies-desktop",
-  "version": "0.23.2",
+  "version": "0.24.0",
   "identifier": "com.stellar-aiz.doggies",
   "build": {
     "frontendDist": "../dist",
