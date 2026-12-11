@@ -1223,5 +1223,22 @@
   "タグの付いたデータ {{count}} 件": "{{count}} data folders with a tag",
   "タグの付いたデータ {{count}} 件_one": "{{count}} data folder with a tag",
   "場所を見る": "Show locations",
-  "理由: {{reason}}": "Reason: {{reason}}"
+  "理由: {{reason}}": "Reason: {{reason}}",
+  "ファイルを読めませんでした。": "Could not read the file.",
+  "許諾ファイルの形ではありません。": "This is not an activation key file.",
+  "このアプリの版では読めない許諾ファイルです。": "This version of the app cannot read this activation key file.",
+  "このアプリには許諾を確かめる鍵が入っていません。配布元に連絡してください。": "This app does not contain the key used to check activation. Contact your distributor.",
+  "署名が合いません。受け取ったファイルをそのまま読み込んでください。": "The signature does not match. Load the file exactly as you received it.",
+  "まだ利用の開始日になっていません。": "The start date has not been reached yet.",
+  "期限が切れています。": "The activation has expired.",
+  "この PC の情報が、許諾ファイルの一覧にありません。": "This PC is not in the activation key file's list.",
+  "許諾ファイルを保存できませんでした。": "Could not save the activation key file.",
+  "許諾を確かめられませんでした。": "Could not check activation.",
+  "利用の許諾を確かめています…": "Checking activation…",
+  "利用の許諾が必要です": "Activation required",
+  "このアプリを使うには、配布元が発行した許諾ファイルが必要です。下の「この PC の情報」を窓口に送り、受け取ったファイルを読み込んでください。": "To use this app, you need an activation key file issued by your distributor. Send \"This PC\" below to your contact, then load the file you receive.",
+  "この PC の情報": "This PC",
+  "コピー": "Copy",
+  "許諾ファイルを読み込む": "Load activation key file",
+  "もう一度確かめる": "Check again"
 }

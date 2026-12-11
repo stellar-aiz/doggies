@@ -10,6 +10,7 @@ import { useProjects } from "@/hooks/useProjects"
 import { Layout } from "@/components/layout"
 import { AiAgentPanel } from "@/components/ai-agent-panel"
 import { RegistryBootGate } from "@/components/registry-boot-gate"
+import { ActivationGate } from "@/components/activation-gate"
 import { SetupConsentDialog } from "@/components/setup-consent-dialog"
 import { SetupProgressIndicator } from "@/components/setup-progress-indicator"
 import WelcomePage from "@/pages/WelcomePage"
@@ -107,7 +108,8 @@ function App() {
           )}
           {languageError && <ScrollViewport className="max-h-24 shrink-0 flex-none break-words" role="alert">{languageError}</ScrollViewport>}
         </>}>
-          <AppRoutes />
+          {/* fat のビルドだけ、利用の許諾を確かめるまでプロジェクト画面を描かない。 */}
+          <ActivationGate><AppRoutes /></ActivationGate>
         </WindowFrame>
         <SetupConsentDialog />
         <SetupProgressIndicator />

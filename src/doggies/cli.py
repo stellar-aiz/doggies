@@ -2209,6 +2209,34 @@ def models_list(project_dir: str, backend: str | None, json_output: bool) -> Non
     _sys.exit(run_models(project_dir, backend=backend, backend_source=source, json_output=json_output))
 
 
+@cli.group("activation")
+def activation_group() -> None:
+    """利用の許諾（fat のインストーラだけが求める activation key file）を確かめる。"""
+
+
+@activation_group.command("status")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def activation_status_cmd(json_output: bool) -> None:
+    """置き場（~/.doggies/activation/）のファイルを確かめ、この PC のアカウントで使えるかを返す。"""
+    import sys as _sys
+
+    from doggies.commands.activation import run
+
+    _sys.exit(run(json_output=json_output))
+
+
+@activation_group.command("import")
+@click.argument("file", type=click.Path(dir_okay=False, path_type=Path))
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def activation_import_cmd(file: Path, json_output: bool) -> None:
+    """activation key file（FILE）を確かめて置き場へ写し、使えるかを返す。既存のファイルは上書きしない。"""
+    import sys as _sys
+
+    from doggies.commands.activation import run
+
+    _sys.exit(run(file, json_output=json_output))
+
+
 @cli.group()
 def deps() -> None:
     """Ensure and inspect doggies' dependencies (models, tools, SBOM, third-party notices)."""

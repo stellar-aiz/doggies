@@ -58,6 +58,10 @@ on:
       # タグを打った ref のワークフロー定義で走るため、検証したいブランチ側にこの
       # トリガが載っている必要がある。
       - "dev-*"
+      # fat-* は fat（本体 + 依存パックを 1 つのインストーラに固めた配布物。Windows だけ。起動時に利用の
+      # 許諾を求める）を作る。Release は draft のまま公開しない（配布者が顧客へ直接渡す物で、公開の配布物は
+      # slim だけ）。このリポジトリは公開なので、成果物を artifact には置かない（ログインした誰でも取れる）。
+      - "fat-*"
 
 # 【concurrency を置かない（#1491 Phase 4）】
 # 他 5 ワークフローには concurrency + cancel-in-progress を入れたが、ここには入れない。
@@ -79,6 +83,14 @@ jobs:
           - os: windows-latest
             bin: dist/doggies/doggies.exe
     runs-on: ${{ matrix.os }}
+    env:
+      # fat-* のタグの Windows レッグだけが fat を名乗る（同梱 core・SBOM・画面が同じ申告で揃う）。macOS は
+      # fat を配らないので、fat-* でも slim のまま作る（GPL の Corresponding Source と SBOM の資産は macOS
+      # レッグが置くので、レッグは外さない）。
+      DOGGIES_BUILD_KIND: ${{ startsWith(github.ref_name, 'fat-') && matrix.os == 'windows-latest' && 'fat' || 'slim' }}
+      # 利用の許諾を確かめる公開鍵（P-256 の PEM）。ソースには置かず、fat を作る配布者が secret で渡す。
+      # fat なのに空なら、同梱 core を作るところ（scripts/gen_build_info.py）で落ちる。slim には焼き込まない。
+      DOGGIES_ACTIVATION_PUBLIC_KEY: ${{ startsWith(github.ref_name, 'fat-') && secrets.DOGGIES_ACTIVATION_PUBLIC_KEY || '' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -266,6 +278,12 @@ jobs:
           mkdir -p desktop/src-tauri/binaries
           cp -R dist/doggies desktop/src-tauri/binaries/doggies
 
+      # fat: インストーラに固める依存パック（文字起こしのモデルだけ。plugin は入れない）を、tauri.fat.conf.json の
+      # resources が要求する置き場に作る。取得元と SHA256 は本体のモデルの表が持ち、合わなければここで落ちる。
+      - name: Build bundled deps pack (fat only)
+        if: env.DOGGIES_BUILD_KIND == 'fat'
+        run: uv run --no-sync python scripts/build_deps_pack.py --out desktop/src-tauri/binaries/deps-pack
+
       - uses: actions/setup-node@v7
         with:
           node-version: "26.13.1"
@@ -319,6 +337,8 @@ jobs:
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         with:
           projectPath: desktop
+          # fat は NSIS のインストーラ（exe）だけを作り、依存パックを resources に足す。
+          args: ${{ env.DOGGIES_BUILD_KIND == 'fat' && '--bundles nsis --config src-tauri/tauri.fat.conf.json' || '' }}
 
       # 成果物を Release の asset 名で staging ディレクトリへ集める。3 つの役割がある。
       #
@@ -510,6 +530,8 @@ jobs:
           case "$TAG" in
             dev-*) TITLE="doggies desktop $TAG（検証ビルド / not for distribution）"
                    NOTES="実機検証用の dev ビルド。本番配布物ではない。" ;;
+            fat-*) TITLE="doggies desktop $TAG（fat / 公開しない）"
+                   NOTES="fat（本体 + 依存パック。起動時に利用の許諾を求める）のビルド。draft のまま、公開しない。" ;;
             *)     TITLE="doggies desktop $TAG"
                    NOTES="" ;;
           esac

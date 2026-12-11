@@ -200,6 +200,26 @@ export type RosterBundle = {
 }
 
 /** `doggies roster import --json` の結果（#3621）。失敗も同じ形で、result が failed になり reason が付く。 */
+/** activation key file 1 つを確かめた結果（Core の `services/activation.check_bytes`）。 */
+export type ActivationCheck = {
+  result: string
+  company?: string | null
+  effective_from?: string | null
+  expires_at?: string | null
+  contracted_max_accounts?: number | null
+  accounts_count?: number | null
+}
+
+/** `doggies activation status` / `import` の結果。`account` は Core が照合に使う値そのもの。 */
+export type ActivationStatus = {
+  allowed: boolean
+  account: { os: string; machine: string; name: string; domain?: string }
+  store: string
+  checked_at: string
+  files: (ActivationCheck & { file: string })[]
+  imported?: ActivationCheck & { stored: 'copied' | 'existing' | 'refused'; file: string | null }
+}
+
 export type RosterImport = {
   project: string
   roster_dir: string
@@ -328,6 +348,7 @@ export type DoggiesEnvelope =
   | { event: 'patrol_stopped'; ts: string; level: 'info'; stage: null; payload: { recorded: boolean } }
   | { event: 'orgs_listed'; ts: string; level: 'info'; stage: null; payload: { orgs: DoggiesOrg[] } }
   | { event: 'roster_imported'; ts: string; level: 'info'; stage: null; payload: RosterImport }
+  | { event: 'activation_status'; ts: string; level: 'info'; stage: null; payload: ActivationStatus }
   | {
       // `doggies tool memory --origin desktop` の結果（#3079）。失敗も ok=false の同じ event で返る。
       event: 'memory_result'

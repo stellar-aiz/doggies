@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet("Dev", "Build")]
+    [ValidateSet("Dev", "Build", "BuildFat")]
     [string]$Action
 )
 
@@ -45,6 +45,31 @@ try {
     Invoke-Checked "npm.cmd" @("install")
     if ($Action -eq "Build") {
         Invoke-Checked "npm.cmd" @("run", "tauri", "build")
+        exit 0
+    }
+
+    # fat: 本体と依存パック（文字起こしのモデル）を 1 つのインストーラに固めた、配布者が顧客ごとに配る配布物。
+    # 起動時に利用の許諾（activation key file）を求める。SBOM・同梱 core・画面が同じ申告（DOGGIES_BUILD_KIND）で
+    # 揃うよう、同梱 core もここで作り直す。
+    if ($Action -eq "BuildFat") {
+        $previousBuildKind = $env:DOGGIES_BUILD_KIND
+        try {
+            $env:DOGGIES_BUILD_KIND = "fat"
+            # 利用の許諾を確かめる公開鍵は、配布者が env で渡す（ソースには置かない）。無ければ、同梱 core を作る
+            # ところ（scripts/gen_build_info.py）で落ちる。先に確かめて、長いビルドの前に止める。
+            if (-not $env:DOGGIES_ACTIVATION_PUBLIC_KEY) {
+                throw "fat のビルドには DOGGIES_ACTIVATION_PUBLIC_KEY（P-256 の公開鍵の PEM）が要ります。"
+            }
+            Invoke-Checked "make" @("-C", $repoRoot, "desktop-prepare-windows")
+            # 依存パックは作り済みならそのまま使う（中身のサイズと SHA256 は、入れるときに本体が照合する）。
+            $pack = Join-Path $desktopDir "src-tauri\binaries\deps-pack"
+            if (-not (Test-Path -LiteralPath (Join-Path $pack "models") -PathType Container)) {
+                Invoke-Checked "uv" @("run", "--project", $repoRoot, "python", (Join-Path $repoRoot "scripts/build_deps_pack.py"), "--out", $pack)
+            }
+            Invoke-Checked "npm.cmd" @("run", "tauri", "build", "--", "--config", "src-tauri/tauri.fat.conf.json")
+        } finally {
+            $env:DOGGIES_BUILD_KIND = $previousBuildKind
+        }
         exit 0
     }
 

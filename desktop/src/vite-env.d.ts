@@ -2,6 +2,7 @@
 
 interface ImportMetaEnv {
   readonly DOGGIES_BUILD_CHANNEL: "development" | "stable"
+  readonly DOGGIES_BUILD_KIND: "fat" | "slim"
   // dev 用の doggies repo root 上書き（stellar:debt タグは lib/repoRoot.ts 側に集約）。
   readonly VITE_DOGGIES_REPO_ROOT?: string
   // 旧 VITE_DOGGIES_ORG_ROOT（#1155）は org_root 概念の廃止（#1215）で消費側が無くなり撤去。
