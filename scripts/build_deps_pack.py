@@ -27,6 +27,7 @@ import tempfile
 from pathlib import Path
 
 from doggies.commands import plugin as plugin_cmd
+from doggies.commands.console_encoding import harden_console_streams
 from doggies.commands.install import _download_file
 from doggies.commands.shepherd import setup as shepherd_setup
 from doggies.models.transcription import MODELS
@@ -141,6 +142,9 @@ def main(argv: list[str] | None = None) -> int:
         help="ダウンロードせずにモデルを写す元のフォルダ（<dir>/<ファイル名>）",
     )
     args = parser.parse_args(argv)
+    # 進捗の日本語を、コンソールの文字コードが UTF-8 でない Windows（CI のランナーは cp1252）でも出せるようにする。
+    # doggies の CLI の入口と同じ seam。
+    harden_console_streams()
     result = build(args.out.resolve(), args.plugin, args.models_from)
     print(f"依存パックを作りました: {args.out.resolve()}")
     for name in result["models"]:
