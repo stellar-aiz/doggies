@@ -221,6 +221,7 @@ describe("稼働事実と表示文言の分離", () => {
     ["generating-minutes", "議事録を生成中", "Generating minutes"],
     ["importing-minutes", "外部の記録を議事録化中", "Generating minutes from external recordings"],
     ["regenerating-minutes", "議事録を再生成中", "Regenerating minutes"],
+    ["making-chat-minutes", "チャットから議事録を作成中", "Creating minutes from chat"],
     ["maintaining-context", "文脈をメンテ中", "Maintaining context"],
     ["correcting-minutes", "議事録を修正中", "Revising minutes"],
     ["preparing-meeting", "次回会議の準備中", "Preparing the next meeting"],

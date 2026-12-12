@@ -237,6 +237,20 @@ export type RosterImport = {
 /** PC 音声の収音が録っている対象（#45）。process はすべてのアプリ、device は再生先 1 台（name は機器名）。 */
 export type AudioCaptureTarget = { mode: 'process' | 'device'; name: string | null }
 
+/** チャットの取り込みの結果（connector 1 つ分、#164）。connector が null なのは、取り込める物が 1 つも無いとき。 */
+export type ChatMinutesFetch =
+  | { connector: string; ok: true; threads: number; messages: number; restarted: string | null }
+  | { connector: string | null; ok: false; detail_code: string; message: string }
+
+/** チャットの議事録 1 日分の結果（#164）。path は project 相対。message は失敗のときだけ付く。 */
+export type ChatMinutesDay = {
+  date: string
+  outcome: 'created' | 'rebuilt' | 'skipped' | 'failed'
+  reason: string | null
+  path: string | null
+  message?: string
+}
+
 export type DoggiesEnvelope =
   | { event: 'conversation_deleted'; ts: string; level: 'info'; stage: null; payload: { chat_key: string } }
   | {
@@ -512,6 +526,18 @@ export type DoggiesEnvelope =
     }
   // reason / cause は同じセッションの会議後処理が既に走っていて断ったとき（#2893、PROTOCOL_VERSION 7）。
   | { event: 'post_meeting_failed'; ts: string; level: 'error'; stage: null; payload: { error: string } & SessionRefusal }
+  // shepherd chat-minutes --fetch --json（#164）。取り込みは connector ごとに 1 行、続けて作る日の一覧、日ごとの
+  // 結果、終わり。chat_minutes_finished は議事録を作る側だけの結果で、取り込みの失敗は chat_minutes_fetched に出る。
+  | { event: 'chat_minutes_fetched'; ts: string; level: 'info' | 'error'; stage: null; payload: ChatMinutesFetch }
+  | { event: 'chat_minutes_started'; ts: string; level: 'info'; stage: null; payload: { pending: string[]; skipped_runs: number } }
+  | { event: 'chat_minutes_day'; ts: string; level: 'info'; stage: null; payload: ChatMinutesDay }
+  | {
+      event: 'chat_minutes_finished'
+      ts: string
+      level: 'info'
+      stage: null
+      payload: { status: 'completed' | 'nothing_new' | 'failed'; reason: string | null }
+    }
   // ingest --scan --dry-run の候補 1 件（#1553）。path は project 相対・NFC 正規化済みで、
   // 選択後に --only へそのまま渡し返せる表現。
   | {

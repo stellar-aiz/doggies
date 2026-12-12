@@ -50,6 +50,7 @@ export function runShepherdListen(options){
 }
 export function runRegenerateMinutes(options){setTimeout(()=>minutesFlow(options),300);return {cancel(){}}}
 export function runIngest(options){setTimeout(()=>minutesFlow(options),300);return {cancel(){}}}
+export function runChatMinutes(){return {cancel(){}}}
 export async function listRecordings(){
   return scenario==='regenerate'?[{sessionTs:SESSION_TS,transcriptBytes:120,preview:'[onsite] では勉強会の日程を決めましょう。',audioFile:null,minutesRel:null}]:[];
 }
