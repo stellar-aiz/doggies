@@ -61,22 +61,27 @@ function tooltipOf(run: AgentRun): string {
   return [detailLabel(run), dogProject(run), timeLabel(run)].filter(Boolean).join(" / ")
 }
 
-type ProjectGroup = { projectPath: string; projectName: string; runs: AgentRun[]; running: number; finished: number }
+type ProjectGroup = { projectPath: string; projectName: string; runs: AgentRun[]; running: number; finished: number; startedAt: number }
 
-/** runs を projectPath ごとにまとめる。グループは初出順、グループ内は provider の並び順を保つ。 */
+/**
+ * runs を projectPath ごとにまとめる。グループ内は provider の並び順を保つ。グループは最も早い
+ * 開始時刻の順（同時刻は初出順）。provider の並びは終了行を末尾へ送るので、初出順だと作業が
+ * 終わるたびに見出しの位置が入れ替わり、閉じたまま件数を追えなくなる。
+ */
 function groupByProject(runs: AgentRun[]): ProjectGroup[] {
   const groups = new Map<string, ProjectGroup>()
   for (const run of runs) {
     let group = groups.get(run.projectPath)
     if (!group) {
-      group = { projectPath: run.projectPath, projectName: run.projectName, runs: [], running: 0, finished: 0 }
+      group = { projectPath: run.projectPath, projectName: run.projectName, runs: [], running: 0, finished: 0, startedAt: run.startedAt }
       groups.set(run.projectPath, group)
     }
     group.runs.push(run)
+    group.startedAt = Math.min(group.startedAt, run.startedAt)
     if (run.status === "finished") group.finished += 1
     else group.running += 1
   }
-  return [...groups.values()]
+  return [...groups.values()].sort((a, b) => a.startedAt - b.startedAt)
 }
 
 function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: AgentRun) => void; onDismiss: (id: string) => void }) {
@@ -145,20 +150,16 @@ export function AgentRail({ onSelect }: { onSelect: (run: AgentRun) => void }) {
             const counts = uiT("実行中 {{running}}・終了 {{finished}}", { running: group.running, finished: group.finished })
             return (
               <section key={group.projectPath} data-project-path={group.projectPath}>
-                <button
-                  type="button"
-                  className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-left text-xs hover:bg-sidebar-accent"
-                  onClick={() => toggle(group.projectPath)}
-                  aria-expanded={open}
-                  aria-label={open
-                    ? uiT("「{{name}}」を畳む", { name: group.projectName })
-                    : uiT("「{{name}}」を開く", { name: group.projectName })}
-                  title={group.projectPath}
-                >
-                  {open ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
-                  <span className="min-w-0 flex-1 truncate font-medium">{group.projectName}</span>
-                  <span className="shrink-0 text-muted-foreground">{counts}</span>
-                </button>
+                {/* 見出しの読み上げ名は「案件名 + 件数」。開閉は aria-expanded が伝える。 */}
+                <SidebarMenu>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton size="sm" onClick={() => toggle(group.projectPath)} aria-expanded={open} title={group.projectPath}>
+                      {open ? <ChevronDown /> : <ChevronRight />}
+                      <span className="min-w-0 flex-1 truncate font-medium">{group.projectName}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">{counts}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                </SidebarMenu>
                 {open && (
                   <SidebarMenu>
                     {group.runs.map((run) => <RunRow key={run.id} run={run} onSelect={onSelect} onDismiss={dismiss} />)}

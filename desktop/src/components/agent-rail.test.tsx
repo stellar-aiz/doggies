@@ -251,7 +251,7 @@ describe("AgentRail プロジェクト別の開閉と件数（Issue #153）", ()
   const A = { projectPath: "/proj/a", projectName: "ProjA" }
   const B = { projectPath: "/proj/b", projectName: "ProjB" }
   const B2 = { projectPath: "/other/b", projectName: "ProjB" }
-  const header = (name: string) => screen.getByRole("button", { name: new RegExp(`^「${name}」を(畳む|開く)$`) })
+  const header = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}\\s*実行中`) })
   const sectionOf = (projectPath: string) => document.querySelector(`[data-project-path="${projectPath}"]`) as HTMLElement
 
   it("交互に始めた作業も所属先の見出しの下に一度だけ並び、片方を閉じても他方は開いたまま", async () => {
@@ -280,10 +280,10 @@ describe("AgentRail プロジェクト別の開閉と件数（Issue #153）", ()
 
   it("閉じた見出しにも実行中と終了の件数が出て、状態が変わると追従する", async () => {
     runsMock.current = [
-      run({ ...A, id: "/proj/a::work::s1" }),
-      run({ ...A, id: "/proj/a::plan::auto-patrol", agent: "plan" }),
-      run({ ...B, id: "/proj/b::work::s1" }),
-      finishedRun({ ...A, id: "/proj/a::work::s0" }),
+      run({ ...A, id: "/proj/a::work::s1", startedAt: STARTED_AT }),
+      run({ ...B, id: "/proj/b::work::s1", startedAt: STARTED_AT + 1 }),
+      run({ ...A, id: "/proj/a::plan::auto-patrol", agent: "plan", startedAt: STARTED_AT + 2 }),
+      finishedRun({ ...A, id: "/proj/a::work::s0", startedAt: STARTED_AT - 1 }),
     ]
     const { rerender } = wrap(<AgentRail onSelect={vi.fn()} />)
     await userEvent.click(header("ProjA"))
@@ -293,14 +293,16 @@ describe("AgentRail プロジェクト別の開閉と件数（Issue #153）", ()
     expect(sectionOf("/proj/b").textContent).toContain("実行中 1・終了 0")
 
     runsMock.current = [
-      run({ ...A, id: "/proj/a::plan::auto-patrol", agent: "plan" }),
-      run({ ...B, id: "/proj/b::work::s1" }),
-      finishedRun({ ...A, id: "/proj/a::work::s1" }),
-      finishedRun({ ...A, id: "/proj/a::work::s0" }),
+      run({ ...B, id: "/proj/b::work::s1", startedAt: STARTED_AT + 1 }),
+      run({ ...A, id: "/proj/a::plan::auto-patrol", agent: "plan", startedAt: STARTED_AT + 2 }),
+      finishedRun({ ...A, id: "/proj/a::work::s1", startedAt: STARTED_AT }),
+      finishedRun({ ...A, id: "/proj/a::work::s0", startedAt: STARTED_AT - 1 }),
     ]
     rerender(<SidebarProvider><AgentRail onSelect={vi.fn()} /></SidebarProvider>)
 
     expect(header("ProjA").getAttribute("aria-expanded")).toBe("false")
+    // 終了行が末尾へ回っても、見出しの並び（A → B）は入れ替わらない。
+    expect([...document.querySelectorAll("[data-project-path]")].map((el) => el.getAttribute("data-project-path"))).toEqual(["/proj/a", "/proj/b"])
     expect(sectionOf("/proj/a").textContent).toContain("実行中 1・終了 2")
     expect(sectionOf("/proj/b").textContent).toContain("実行中 1・終了 0")
   })
@@ -312,7 +314,7 @@ describe("AgentRail プロジェクト別の開閉と件数（Issue #153）", ()
     ]
     wrap(<AgentRail onSelect={vi.fn()} />)
 
-    const headers = screen.getAllByRole("button", { name: "「ProjB」を畳む" })
+    const headers = screen.getAllByRole("button", { name: /^ProjB\s*実行中/ })
     expect(headers.length).toBe(2)
     expect(sectionOf("/proj/b").textContent).toContain("実行中 1・終了 0")
     expect(sectionOf("/other/b").textContent).toContain("実行中 0・終了 1")

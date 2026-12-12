@@ -4,7 +4,7 @@
 // （稼働中を開始の古い順 → 終了を新しい順）。プロジェクトは fixture HOME の empty-chat-a / -b を使う。
 //
 // 起動: npm run dev -- --port <endpoints.desktop_dev の port>
-// 画面: /uat/agent-rail.html?home=<fixtures.desktop_home.path>&scenario=multi|interleaved&lang=ja|en
+// 画面: /uat/agent-rail.html?home=<fixtures.desktop_home.path の実パス（macOS は /private/tmp/…）>&scenario=multi|interleaved&lang=ja|en
 import React, { StrictMode, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { mockIPC } from '@tauri-apps/api/mocks'
@@ -16,7 +16,7 @@ import { AgentRail } from '../src/components/agent-rail'
 import '../src/globals.css'
 
 const params = new URLSearchParams(location.search)
-const home = (params.get('home') || '/tmp/doggies-uat/home').replace(/^\/tmp\//, '/private/tmp/')
+const home = params.get('home') || '/tmp/doggies-uat/home'
 const scenario = params.get('scenario') || 'multi'
 globalThis.isTauri = true
 mockIPC(async () => null, { shouldMockEvents: true })
@@ -29,33 +29,34 @@ const min = (n) => T0 + n * 60_000
 const husky = (p, chat, detail, n) => ({ ...p, id: `${p.projectPath}::work::${chat}`, agent: 'work', target: { kind: 'thread', chatId: chat }, detail, startedAt: min(n) })
 const autoPatrol = (p, n) => ({ ...p, id: `${p.projectPath}::plan::auto-patrol`, agent: 'plan', target: { kind: 'home' }, activity: 'tidying-all', startedAt: min(n) })
 
-const initial = scenario === 'interleaved'
-  ? {
-      running: [husky(A, 'a1', 'A: 競合3社の粗利比較', 0), husky(B, 'b1', 'B: 提案書の骨子', 1), autoPatrol(A, 2), husky(B, 'b2', 'B: 議事録の要点整理', 3)],
-      finished: [],
-    }
-  : {
-      running: [husky(A, 'a1', 'A: 競合3社の粗利比較', 0), husky(B, 'b1', 'B: 提案書の骨子', 1), autoPatrol(A, 2)],
-      finished: [{ ...husky(A, 'a0', 'A: 市場規模の試算', -30), finishedAt: min(-5) }],
-    }
+const running = (run) => ({ ...run, status: 'running' })
+const finished = (run, finishedAt) => ({ ...run, status: 'finished', finishedAt })
+const initial = [
+  running(husky(A, 'a1', 'A: 競合3社の粗利比較', 0)),
+  running(husky(B, 'b1', 'B: 提案書の骨子', 1)),
+  running(autoPatrol(A, 2)),
+  ...(scenario === 'interleaved'
+    ? [running(husky(B, 'b2', 'B: 議事録の要点整理', 3))]
+    : [finished(husky(A, 'a0', 'A: 市場規模の試算', -30), min(-5))]),
+]
 
 function Page() {
-  const [state, setState] = useState(initial)
+  const [runs, setRuns] = useState(initial)
   const [selected, setSelected] = useState(null)
-  const runs = useMemo(() => [
-    ...state.running.map((r) => ({ ...r, status: 'running' })),
-    ...state.finished.map((r) => ({ ...r, status: 'finished' })),
-  ], [state])
   const value = useMemo(() => ({
     runs,
     publish() {},
     retract() {},
-    dismiss: (id) => setState((s) => ({ ...s, finished: s.finished.filter((r) => r.id !== id) })),
+    dismiss: (id) => setRuns((rs) => rs.filter((r) => r.id !== id || r.status !== 'finished')),
   }), [runs])
-  const finish = (id) => setState((s) => {
-    const run = s.running.find((r) => r.id === id)
-    if (!run) return s
-    return { running: s.running.filter((r) => r.id !== id), finished: [{ ...run, finishedAt: Date.now() }, ...s.finished] }
+  // provider と同じく、終了した行は稼働中の後ろ・終了の先頭（新しい順）へ移る。
+  const finish = (id) => setRuns((rs) => {
+    const run = rs.find((r) => r.id === id && r.status === 'running')
+    if (!run) return rs
+    const rest = rs.filter((r) => r !== run)
+    const firstFinished = rest.findIndex((r) => r.status === 'finished')
+    const at = firstFinished < 0 ? rest.length : firstFinished
+    return [...rest.slice(0, at), finished(run, Date.now()), ...rest.slice(at)]
   })
   return (
     <AgentRunsContext.Provider value={value}>
