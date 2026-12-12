@@ -65,6 +65,69 @@ fn ensure_plain_dir(parent: &Dir, name: &str) -> Result<Dir, String> {
         .map_err(|e| format!("open_directory: {e}"))
 }
 
+fn temp_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        // Publication renames this handle, which needs DELETE access.
+        use cap_std::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_WRITE};
+        options.access_mode(FILE_GENERIC_WRITE.0 | DELETE.0);
+    }
+    options
+}
+
+/// Gives the written `.partial` its final name without ever replacing an
+/// existing file, so a concurrent writer's original is never overwritten.
+/// Unix links the final name (rename would replace it); the caller then
+/// removes the temp name.
+#[cfg(unix)]
+fn publish(folder: &Dir, _temp: &cap_std::fs::File, name: &str) -> std::io::Result<()> {
+    folder.hard_link(".partial", folder, name)
+}
+
+/// Windows renames the open temp handle in place (a bare name stays in the
+/// same directory) with replacement disabled, so it also works on volumes
+/// without hard links such as Box Drive (#159). No path is re-resolved.
+#[cfg(windows)]
+fn publish(_folder: &Dir, temp: &cap_std::fs::File, name: &str) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileRenameInfo, SetFileInformationByHandle, FILE_RENAME_INFO,
+    };
+    let wide: Vec<u16> = name.encode_utf16().collect();
+    let size = std::mem::offset_of!(FILE_RENAME_INFO, FileName) + (wide.len() + 1) * 2;
+    // Zeroed and 8-byte aligned: ReplaceIfExists=false, RootDirectory=NULL, NUL-terminated.
+    let mut buffer = vec![0u64; size.div_ceil(8)];
+    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    unsafe {
+        (*info).FileNameLength = (wide.len() * 2) as u32;
+        std::ptr::copy_nonoverlapping(
+            wide.as_ptr(),
+            std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
+            wide.len(),
+        );
+        SetFileInformationByHandle(
+            HANDLE(temp.as_raw_handle()),
+            FileRenameInfo,
+            info.cast(),
+            size as u32,
+        )
+    }
+    .map_err(|err| {
+        // Unwrap HRESULT_FROM_WIN32 so the log and ErrorKind carry e.g. 183 (already exists).
+        let code = err.code().0 as u32;
+        let code = if code & 0xFFFF_0000 == 0x8007_0000 {
+            code & 0xFFFF
+        } else {
+            code
+        };
+        std::io::Error::from_raw_os_error(code as i32)
+    })
+}
+
 fn import_bytes(
     project_dir: &str,
     import_id: &str,
@@ -139,23 +202,22 @@ fn import_bytes(
         }
         Err(err) => return Err(format!("create_import: {err}")),
     };
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
     let mut file = folder
-        .open_with(".partial", &options)
+        .open_with(".partial", &temp_options())
         .map_err(|e| format!("create_temp: {e}"))?;
-    let written = file.write_all(data).and_then(|_| file.sync_all());
-    drop(file);
-    if let Err(err) = written {
+    if let Err(err) = file.write_all(data).and_then(|_| file.sync_all()) {
+        drop(file);
         let _ = folder.remove_file(".partial");
         return Err(format!("write_attachment: {err}"));
     }
-    // Hard-link publication fails if another writer created the final name;
-    // rename would replace it on Unix. The temp name is removed afterwards.
-    if let Err(err) = folder.hard_link(".partial", &folder, &name) {
+    let published = publish(&folder, &file, &name);
+    drop(file);
+    if let Err(err) = published {
+        // Publication never replaced or created the final name, so only the temp remains.
         let _ = folder.remove_file(".partial");
         return Err(format!("publish_attachment: {err}"));
     }
+    #[cfg(unix)]
     if let Err(err) = folder.remove_file(".partial") {
         log::warn!("chat_attachment status=cleanup_failed import_id={import_id} error={err}");
     }
@@ -203,7 +265,9 @@ pub fn import_chat_attachment(
             "invalid"
         };
         let code = reason.split(':').next().unwrap_or("import_failed");
-        log::warn!("chat_attachment status=refused import_id={safe_id} reason={code}");
+        log::warn!(
+            "chat_attachment status=refused import_id={safe_id} reason={code} error={reason:?}"
+        );
     }
     result
 }
@@ -219,6 +283,7 @@ mod tests {
         let path = root.to_str().unwrap();
         let first = import_bytes(path, id, "売上.csv", b"a,b\n1,2\n").unwrap();
         assert_eq!(first.rel_path, format!("{ROOT}/{id}/売上.csv"));
+        assert!(!root.join(ROOT).join(id).join(".partial").exists());
         assert_eq!(
             import_bytes(path, id, "売上.csv", b"a,b\n1,2\n")
                 .unwrap()
@@ -258,6 +323,25 @@ mod tests {
             "import_in_progress"
         );
         assert!(!folder.join("x.txt").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn publish_never_replaces_an_existing_final_file() {
+        let root =
+            std::env::temp_dir().join(format!("doggies-attachment-clobber-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let folder = Dir::open_ambient_dir(&root, ambient_authority()).unwrap();
+        let mut temp = folder.open_with(".partial", &temp_options()).unwrap();
+        temp.write_all(b"new").unwrap();
+        // Another writer creates the final name just before publication.
+        std::fs::write(root.join("x.txt"), b"original").unwrap();
+        let err = publish(&folder, &temp, "x.txt").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(root.join("x.txt")).unwrap(), b"original");
+        std::fs::remove_file(root.join("x.txt")).unwrap();
+        publish(&folder, &temp, "x.txt").unwrap();
+        drop(temp);
+        assert_eq!(std::fs::read(root.join("x.txt")).unwrap(), b"new");
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
