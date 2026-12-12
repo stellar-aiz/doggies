@@ -78,13 +78,37 @@ fn temp_options() -> OpenOptions {
     options
 }
 
+/// Makes `data` appear under `name` only once it is complete and synced, never
+/// replaces an existing file, and leaves no `.partial` behind on any path.
+/// Errors are prefixed with the failed stage (`create_temp` / `write_attachment`
+/// / `publish_attachment`), which the refusal log reports as `reason=`.
+fn write_no_clobber(folder: &Dir, name: &str, data: &[u8]) -> Result<(), String> {
+    let mut file = folder
+        .open_with(".partial", &temp_options())
+        .map_err(|e| format!("create_temp: {e}"))?;
+    let result = file
+        .write_all(data)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("write_attachment: {e}"))
+        .and_then(|_| publish(folder, &file, name).map_err(|e| format!("publish_attachment: {e}")));
+    drop(file);
+    if result.is_err() {
+        // The final name was never created, so only the temp remains.
+        let _ = folder.remove_file(".partial");
+    }
+    result
+}
+
 /// Gives the written `.partial` its final name without ever replacing an
-/// existing file, so a concurrent writer's original is never overwritten.
-/// Unix links the final name (rename would replace it); the caller then
-/// removes the temp name.
+/// existing file. On success the temp name is gone on every OS.
+/// Unix links the final name (rename would replace it), then drops the temp name.
 #[cfg(unix)]
 fn publish(folder: &Dir, _temp: &cap_std::fs::File, name: &str) -> std::io::Result<()> {
-    folder.hard_link(".partial", folder, name)
+    folder.hard_link(".partial", folder, name)?;
+    if let Err(err) = folder.remove_file(".partial") {
+        log::warn!("chat_attachment status=cleanup_failed error={err}");
+    }
+    Ok(())
 }
 
 /// Windows renames the open temp handle in place (a bare name stays in the
@@ -202,25 +226,7 @@ fn import_bytes(
         }
         Err(err) => return Err(format!("create_import: {err}")),
     };
-    let mut file = folder
-        .open_with(".partial", &temp_options())
-        .map_err(|e| format!("create_temp: {e}"))?;
-    if let Err(err) = file.write_all(data).and_then(|_| file.sync_all()) {
-        drop(file);
-        let _ = folder.remove_file(".partial");
-        return Err(format!("write_attachment: {err}"));
-    }
-    let published = publish(&folder, &file, &name);
-    drop(file);
-    if let Err(err) = published {
-        // Publication never replaced or created the final name, so only the temp remains.
-        let _ = folder.remove_file(".partial");
-        return Err(format!("publish_attachment: {err}"));
-    }
-    #[cfg(unix)]
-    if let Err(err) = folder.remove_file(".partial") {
-        log::warn!("chat_attachment status=cleanup_failed import_id={import_id} error={err}");
-    }
+    write_no_clobber(&folder, &name, data)?;
     log::info!(
         "chat_attachment status=saved import_id={import_id} bytes={}",
         data.len()
@@ -326,22 +332,21 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn publish_never_replaces_an_existing_final_file() {
+    fn write_never_replaces_an_existing_final_file() {
         let root =
             std::env::temp_dir().join(format!("doggies-attachment-clobber-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let folder = Dir::open_ambient_dir(&root, ambient_authority()).unwrap();
-        let mut temp = folder.open_with(".partial", &temp_options()).unwrap();
-        temp.write_all(b"new").unwrap();
-        // Another writer creates the final name just before publication.
+        // Another writer already holds the final name.
         std::fs::write(root.join("x.txt"), b"original").unwrap();
-        let err = publish(&folder, &temp, "x.txt").unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        let err = write_no_clobber(&folder, "x.txt", b"new").unwrap_err();
+        assert!(err.starts_with("publish_attachment: "), "{err}");
         assert_eq!(std::fs::read(root.join("x.txt")).unwrap(), b"original");
+        assert!(!root.join(".partial").exists());
         std::fs::remove_file(root.join("x.txt")).unwrap();
-        publish(&folder, &temp, "x.txt").unwrap();
-        drop(temp);
+        write_no_clobber(&folder, "x.txt", b"new").unwrap();
         assert_eq!(std::fs::read(root.join("x.txt")).unwrap(), b"new");
+        assert!(!root.join(".partial").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
