@@ -247,4 +247,87 @@ describe("稼働事実と表示文言の分離", () => {
   })
 })
 
+describe("AgentRail プロジェクト別の開閉と件数（Issue #153）", () => {
+  const A = { projectPath: "/proj/a", projectName: "ProjA" }
+  const B = { projectPath: "/proj/b", projectName: "ProjB" }
+  const B2 = { projectPath: "/other/b", projectName: "ProjB" }
+  const header = (name: string) => screen.getByRole("button", { name: new RegExp(`^「${name}」を(畳む|開く)$`) })
+  const sectionOf = (projectPath: string) => document.querySelector(`[data-project-path="${projectPath}"]`) as HTMLElement
+
+  it("交互に始めた作業も所属先の見出しの下に一度だけ並び、片方を閉じても他方は開いたまま", async () => {
+    runsMock.current = [
+      run({ ...A, id: "/proj/a::work::s1", detail: "A1" }),
+      run({ ...B, id: "/proj/b::work::s1", detail: "B1" }),
+      run({ ...A, id: "/proj/a::plan::auto-patrol", agent: "plan", detail: "A2" }),
+    ]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    expect(sectionOf("/proj/a").textContent).toContain("A1")
+    expect(sectionOf("/proj/a").textContent).toContain("A2")
+    expect(sectionOf("/proj/b").textContent).toContain("B1")
+    expect(screen.getAllByText("A1").length).toBe(1)
+
+    await userEvent.click(header("ProjA"))
+    expect(screen.queryByText("A1")).toBeNull()
+    expect(screen.getByText("B1")).toBeTruthy()
+    expect(header("ProjA").getAttribute("aria-expanded")).toBe("false")
+    expect(header("ProjB").getAttribute("aria-expanded")).toBe("true")
+
+    await userEvent.click(header("ProjA"))
+    expect(screen.getByText("A1")).toBeTruthy()
+    expect(screen.getByText("A2")).toBeTruthy()
+  })
+
+  it("閉じた見出しにも実行中と終了の件数が出て、状態が変わると追従する", async () => {
+    runsMock.current = [
+      run({ ...A, id: "/proj/a::work::s1" }),
+      run({ ...A, id: "/proj/a::plan::auto-patrol", agent: "plan" }),
+      run({ ...B, id: "/proj/b::work::s1" }),
+      finishedRun({ ...A, id: "/proj/a::work::s0" }),
+    ]
+    const { rerender } = wrap(<AgentRail onSelect={vi.fn()} />)
+    await userEvent.click(header("ProjA"))
+    await userEvent.click(header("ProjB"))
+
+    expect(sectionOf("/proj/a").textContent).toContain("実行中 2・終了 1")
+    expect(sectionOf("/proj/b").textContent).toContain("実行中 1・終了 0")
+
+    runsMock.current = [
+      run({ ...A, id: "/proj/a::plan::auto-patrol", agent: "plan" }),
+      run({ ...B, id: "/proj/b::work::s1" }),
+      finishedRun({ ...A, id: "/proj/a::work::s1" }),
+      finishedRun({ ...A, id: "/proj/a::work::s0" }),
+    ]
+    rerender(<SidebarProvider><AgentRail onSelect={vi.fn()} /></SidebarProvider>)
+
+    expect(header("ProjA").getAttribute("aria-expanded")).toBe("false")
+    expect(sectionOf("/proj/a").textContent).toContain("実行中 1・終了 2")
+    expect(sectionOf("/proj/b").textContent).toContain("実行中 1・終了 0")
+  })
+
+  it("同名で projectPath が異なる 2 案件は見出しも件数も開閉も別々", async () => {
+    runsMock.current = [
+      run({ ...B, id: "/proj/b::work::s1", detail: "本家" }),
+      finishedRun({ ...B2, id: "/other/b::work::s1", detail: "別フォルダ" }),
+    ]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    const headers = screen.getAllByRole("button", { name: "「ProjB」を畳む" })
+    expect(headers.length).toBe(2)
+    expect(sectionOf("/proj/b").textContent).toContain("実行中 1・終了 0")
+    expect(sectionOf("/other/b").textContent).toContain("実行中 0・終了 1")
+
+    await userEvent.click(headers[0])
+    expect(screen.queryByText("本家")).toBeNull()
+    expect(screen.getByText("別フォルダ")).toBeTruthy()
+  })
+
+  it("件数の文言は英語でも出る", () => {
+    runsMock.current = [run({ ...A }), finishedRun({ ...A, id: "/proj/a::work::s0" })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+    act(() => applyLanguage("en"))
+    expect(screen.getByText("1 running · 1 finished")).toBeTruthy()
+  })
+})
+
 const SidebarProvider = (props: import("react").ComponentProps<typeof PaneTestSidebarProvider>) => <PaneLayoutProvider><PaneTestSidebarProvider {...props} /></PaneLayoutProvider>
