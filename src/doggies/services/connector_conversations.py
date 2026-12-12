@@ -67,11 +67,14 @@ class Fetched:
 class FetchedThreads:
     """案件に取り込んである会話の全部（:func:`read_fetched`）。
 
-    ``threads`` は ``(connector の名前, スレッド)``。スレッドの形は ``connector_thread.schema.json``。``runs`` は読めた
-    回の数、``skipped`` は読めずに飛ばした回（``connector``・``run``・``reason``。値は入れない）。
+    ``threads`` は ``(connector の名前, スレッド)``。スレッドの形は ``connector_thread.schema.json``。``newest`` は
+    ``<connector の名前>/<スレッド>`` ごとの、中身を採った回の名前（新旧は :func:`run_order` で比べる）。``runs`` は
+    読めた回の数、``skipped`` は読めずに飛ばした回（``connector``・``run``・``reason``。値は入れない。フォルダごと
+    開けなければ ``run`` は空）。
     """
 
     threads: list[tuple[str, dict[str, Any]]]
+    newest: dict[str, str]
     runs: int
     skipped: list[dict[str, str]]
 
@@ -197,11 +200,19 @@ def _parse_threads(content: bytes) -> list[dict[str, Any]]:
 _RUN_NAME = re.compile(r"(\d{8}-\d{6})(?:-(\d+))?")
 
 
+def run_order(name: str) -> tuple[str, int]:
+    """取り込んだ回の名前の新旧。大きい方が新しい。名前の形でなければ一番古い扱い。"""
+    match = _RUN_NAME.fullmatch(name)
+    return (match[1], int(match[2] or 1)) if match else ("", 0)
+
+
 def _folders(parent: Path) -> list[Path]:
-    """リンクでないフォルダだけ。``parent`` が無ければ空。"""
-    if paths.is_link(parent) or not parent.is_dir():
+    """中のフォルダとリンク（リンクは呼び手が飛ばして記録する）。``parent`` が無ければ空、リンクなら失敗。"""
+    if paths.is_link(parent):
+        raise _invalid("link")
+    if not parent.exists():
         return []
-    return sorted(path for path in parent.iterdir() if not paths.is_link(path) and path.is_dir())
+    return sorted(path for path in parent.iterdir() if paths.is_link(path) or path.is_dir())
 
 
 def read_fetched(project: Path) -> FetchedThreads:
@@ -211,24 +222,43 @@ def read_fetched(project: Path) -> FetchedThreads:
     飛ばして ``skipped`` に残す（案件のフォルダは同期先からも書けるので、置いた後も検査する）。
     """
     latest: dict[tuple[str, str], dict[str, Any]] = {}
+    newest: dict[str, str] = {}
     skipped: list[dict[str, str]] = []
     runs = 0
+
+    def skip(connector: str, run: str, exc: OSError | ConnectorCallError) -> None:
+        reason = exc.code if isinstance(exc, ConnectorCallError) else type(exc).__name__
+        skipped.append({"connector": connector, "run": run, "reason": reason})
+
     root = project / paths.DOGGIES_DIR.name
-    for connector in [] if paths.is_link(root) else _folders(root / "connector"):
-        named = [(match, run) for run in _folders(connector / "fetched") if (match := _RUN_NAME.fullmatch(run.name))]
-        for _match, run in sorted(named, key=lambda item: (item[0][1], int(item[0][2] or 1))):
+    try:
+        if paths.is_link(root):
+            raise _invalid("link")
+        connectors = _folders(root / "connector")
+    except (OSError, ConnectorCallError) as exc:
+        skip("", "", exc)
+        connectors = []
+    for connector in connectors:
+        try:
+            if paths.is_link(connector):
+                raise _invalid("link")
+            found = [run for run in _folders(connector / "fetched") if _RUN_NAME.fullmatch(run.name)]
+        except (OSError, ConnectorCallError) as exc:
+            skip(connector.name, "", exc)
+            continue
+        for run in sorted(found, key=lambda path: run_order(path.name)):
             source = run / THREADS_NAME
             try:
-                if paths.is_link(source):
+                if paths.is_link(run) or paths.is_link(source):
                     raise _invalid("link")
                 rows = _parse_threads(_read_threads(source))
             except (OSError, ConnectorCallError) as exc:
-                reason = exc.code if isinstance(exc, ConnectorCallError) else type(exc).__name__
-                skipped.append({"connector": connector.name, "run": run.name, "reason": reason})
+                skip(connector.name, run.name, exc)
                 continue
             runs += 1
             latest.update({(connector.name, row["thread"]): row for row in rows})
-    return FetchedThreads([(name, row) for (name, _thread), row in latest.items()], runs, skipped)
+            newest.update({f"{connector.name}/{row['thread']}": run.name for row in rows})
+    return FetchedThreads([(name, row) for (name, _thread), row in latest.items()], newest, runs, skipped)
 
 
 def _store(base: Path, content: bytes, state: dict[str, str]) -> Path | None:

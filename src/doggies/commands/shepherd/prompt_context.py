@@ -18,6 +18,7 @@ from doggies.domain.shepherd.chat_minutes import chat_minutes_files
 from doggies.domain.shepherd.minutes import iter_minutes, object_types
 from doggies.paths import is_link
 from doggies.services.project_memory import discovery
+from doggies.services.runlog import current_runlog
 
 # 実プロジェクトは ``Charter.md`` / ``Stakeholders.md`` と大文字始まりなので大小両対応する
 # （husky と同型。犬スコープを尊重し shepherd に閉じて複製）。team.md は名簿から取り込んだ、こちら側の人物（#3621）。
@@ -55,6 +56,19 @@ def read_charter_context(project_dir: Path, *, memory: bool = True) -> str:
     return "\n\n".join(parts)
 
 
+def chat_minutes_to_exclude(project_dir: Path) -> set[Path]:
+    """会議だけを想定した読み手が外す、チャットから作った議事録（#161）。
+
+    状態を開けなければ何も外さずに続け、記録に残す（会議の議事録や lead を、チャットの側の都合で止めない）。
+    """
+    try:
+        return chat_minutes_files(project_dir)
+    except OSError as exc:
+        if (runlog := current_runlog()) is not None:
+            runlog.event_sync("chat_minutes_not_excluded", level="warn", error_type=type(exc).__name__)
+        return set()
+
+
 def recent_minutes_titles(project_dir: Path, limit: int = _RECENT_MINUTES_LIMIT) -> list[str]:
     """``1_Communication/Minutes/`` の既存議事録の H1 タイトル相当を日付降順で最大 ``limit`` 件返す（#1383）。
 
@@ -71,7 +85,7 @@ def recent_minutes_titles(project_dir: Path, limit: int = _RECENT_MINUTES_LIMIT)
     minutes_dir = project_dir / "1_Communication" / "Minutes"
     if not minutes_dir.is_dir():
         return []
-    chat = chat_minutes_files(project_dir)
+    chat = chat_minutes_to_exclude(project_dir)
     names = sorted((f.name for f in iter_minutes(project_dir) if f.is_file() and f not in chat), reverse=True)
     return [_MINUTES_DATE_PREFIX_RE.sub("", Path(name).stem) for name in names[:limit]]
 

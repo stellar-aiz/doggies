@@ -7,8 +7,9 @@
   「これまでの経緯」として添える。後の日の発言は入れない
 - **作り直しの判定**（``Day.digest``）: その日の発言だけから作る指紋が、前に作ったときと違えば作り直す。経緯と発言者の
   表示名は入れない（以前の日の編集や改名で、ほかの日の議事録が変わらないようにするため）
-- **状態**（:data:`STATE_RELPATH`）: 日ごとの指紋・議事録の ID・結果。議事録は利用者の改名や Doberman の整理で場所が
-  変わるので、場所ではなく ID で探す（:func:`minutes_paths`）。会議の議事録と見分けるのも、この ID で行う
+- **状態**（:data:`STATE_RELPATH`）: 日ごとの指紋・議事録の ID と場所・どの回の会話から作ったか・結果。議事録は
+  利用者の改名や Doberman の整理で場所が変わるので ID で探し（:func:`minutes_paths`）、場所は、利用者が複製して
+  同じ ID が 2 つあるときに元を見分けるためだけに使う。会議の議事録と見分けるのも、この ID で行う
 - **名前**: ``YYYYMMDD_チャット.md``。LLM の題名に左右されると、作り直すたびに同じ日の議事録が増える
 """
 
@@ -51,6 +52,10 @@ _SELF = "Shepherd"
 _FIELDS = ("topics",)
 _H1 = re.compile(r"^#\s", re.MULTILINE)
 _H2 = re.compile(r"^##\s+\S", re.MULTILINE)
+#: コードブロック。中の ``# `` は見出しではない。
+_FENCED = re.compile(r"^(`{3,}|~{3,}).*?(?:^\1[`~]*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL)
+#: LLM に渡す、チャットの議事録の話題の上限（新しい日から取る）。
+_TOPICS_LIMIT = 100
 
 
 @dataclass(frozen=True)
@@ -58,6 +63,7 @@ class DayThread:
     """その日に発言があった 1 スレッド。``earlier`` はそれより前の日の発言、``messages`` はその日の発言。"""
 
     source: str
+    thread: str
     earlier: list[dict[str, Any]]
     messages: list[dict[str, Any]]
 
@@ -99,7 +105,12 @@ def split_days(threads: Iterable[tuple[str, dict[str, Any]]]) -> list[Day]:
         messages = row["messages"]
         for date in {m["on"] for m in messages}:
             days.setdefault(date, []).append(
-                DayThread(source, [m for m in messages if m["on"] < date], [m for m in messages if m["on"] == date])
+                DayThread(
+                    source,
+                    row["thread"],
+                    [m for m in messages if m["on"] < date],
+                    [m for m in messages if m["on"] == date],
+                )
             )
     return [Day(date, days[date]) for date in sorted(days)]
 
@@ -133,7 +144,10 @@ class Draft:
 
 
 class InvalidDraft(ValueError):
-    """議事録にできない応答。``reason`` は ``empty`` / ``no_topic_heading`` / ``has_title``。"""
+    """議事録にできない応答。
+
+    ``reason`` は ``empty`` / ``no_topic_heading`` / ``has_title`` / ``nothing_with_topics``。
+    """
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -146,12 +160,15 @@ def parse_draft(response: str) -> Draft:
         raise InvalidDraft("empty")
     rest, block = _split_minutes_fields(text)
     body = rest.strip()
-    if NOTHING in body and not _H2.search(body):
-        return Draft(None, parse_minutes_fields(None, _FIELDS))
     body = body[frontmatter_end(body) :].strip()
-    if _H1.search(body):
+    prose = _FENCED.sub("", body)
+    if NOTHING in prose:
+        if _H2.search(prose):
+            raise InvalidDraft("nothing_with_topics")
+        return Draft(None, parse_minutes_fields(None, _FIELDS))
+    if _H1.search(prose):
         raise InvalidDraft("has_title")  # 見出しは機械が付ける。2 つになると題名を取り違える
-    if not _H2.search(body):
+    if not _H2.search(prose):
         raise InvalidDraft("no_topic_heading")
     return Draft(body, parse_minutes_fields(block, _FIELDS))
 
@@ -190,7 +207,10 @@ def new_path(project: Path, date: str) -> Path:
 
 @dataclass
 class State:
-    """日ごとの状態。``days`` は日付ごとの ``{digest, minutes_id, outcome}``。
+    """日ごとの状態。``days`` は日付ごとの ``{digest, minutes_id, outcome, path, threads}``。
+
+    ``path`` は最後に書いた場所、``threads`` はその日のスレッドごとの、中身を採った回の名前
+    （``FetchedThreads.newest`` から）。
 
     ``status`` は ``read`` / ``absent`` / ``unreadable``。
     """
@@ -204,40 +224,57 @@ class State:
 
 
 def read_state(project: Path) -> State:
-    """日ごとの状態。読めなければ空にする（全部の日を作り直す。同じ名前の自動で作ったファイルは引き継ぐ）。"""
+    """日ごとの状態。中身が壊れていれば空にする（全部の日を作り直す。同じ名前の自動で作ったファイルは引き継ぐ）。
+
+    開けないときとリンクのときは ``OSError``。空とみなして書き直すと、壊れていない ID まで失うため。
+    """
     path = project / STATE_RELPATH
     if any(paths.is_link(part) for part in (path.parent.parent, path.parent, path)):
-        return State(status="unreadable")
+        raise PermissionError("チャットの議事録の状態の置き場がリンクです")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         days = data["days"]
-        if not all(isinstance(entry["digest"], str) for entry in days.values()):
+        if not all(_valid_entry(entry) for entry in days.values()):
             raise ValueError
     except FileNotFoundError:
         return State()
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return State(status="unreadable")
     return State(days, "read")
 
 
-def minutes_paths(project: Path, ids: set[str]) -> tuple[dict[str, Path], list[str]]:
-    """``ids`` の議事録が今ある場所と、読めなかった議事録のファイル名。``ids`` が空なら 1 つも開かない。"""
-    found: dict[str, Path] = {}
+def _valid_entry(entry: dict[str, Any]) -> bool:
+    threads = entry.get("threads", {})
+    return (
+        isinstance(entry["digest"], str)
+        and all(isinstance(entry.get(key), str | None) for key in ("minutes_id", "path"))
+        and isinstance(threads, dict)
+        and all(isinstance(run, str) for run in threads.values())
+    )
+
+
+def minutes_paths(project: Path, ids: set[str]) -> tuple[dict[str, list[Path]], list[str]]:
+    """``ids`` の議事録が今ある場所（複製があれば全部）と、読めなかった議事録の案件からの相対パス。
+
+    ``ids`` が空なら 1 つも開かない。
+    """
+    found: dict[str, list[Path]] = {}
     unreadable: list[str] = []
     for path in sorted(iter_minutes(project)) if ids else []:
         try:
             minutes_id = read_minutes_id(path.read_bytes())
         except OSError:
-            unreadable.append(path.name)
+            unreadable.append(path.relative_to(project).as_posix())
             continue
         if minutes_id in ids:
-            found.setdefault(minutes_id, path)
+            found.setdefault(minutes_id, []).append(path)
     return found, unreadable
 
 
 def chat_minutes_files(project: Path) -> set[Path]:
-    """チャットから作った議事録のファイル（会議だけを想定した読み手が、候補から外すため）。"""
-    return set(minutes_paths(project, read_state(project).ids)[0].values())
+    """チャットから作った議事録のファイル（会議だけを想定した読み手が、候補から外すため）。複製も含む。"""
+    found, _unreadable = minutes_paths(project, read_state(project).ids)
+    return {path for copies in found.values() for path in copies}
 
 
 def chat_topics(project: Path) -> list[str]:
@@ -249,7 +286,8 @@ def chat_topics(project: Path) -> list[str]:
     state = read_state(project)
     found, _unreadable = minutes_paths(project, state.ids)
     for _date, entry in sorted(state.days.items(), reverse=True):
-        if path := found.get(entry.get("minutes_id") or ""):
+        for path in found.get(entry.get("minutes_id") or "", ())[:1]:
             tag = read_tag(path.read_bytes(), object_types(), MINUTES_TYPE)
-            topics |= dict.fromkeys(tag.values.get("topics") or ())
-    return list(topics)
+            if tag.state == "ok":  # 手で直した話題が型に合わなければ使わない
+                topics |= dict.fromkeys(tag.values.get("topics") or ())
+    return list(topics)[:_TOPICS_LIMIT]

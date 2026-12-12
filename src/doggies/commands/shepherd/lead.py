@@ -32,9 +32,9 @@ from rich.console import Console
 
 from doggies.assets import effective_project_type, install_user_skills, resolve_project_type, sweep_project_skills
 from doggies.commands.console_encoding import DASH, MARK_NG, MARK_OK, MARK_WARN
+from doggies.commands.shepherd.prompt_context import chat_minutes_to_exclude
 from doggies.commands.shepherd.stages import SHEPHERD_LEAD
 from doggies.domain.common.ports import EffortLevel, PermissionPolicy, TurnResult, current_effort_hint
-from doggies.domain.shepherd.chat_minutes import chat_minutes_files
 from doggies.domain.shepherd.lead import (
     LeadData,
     LeadOptions,
@@ -182,7 +182,7 @@ class _CliLeadGateway:
             else ""
         )
         # チャットから作った議事録にはクライアントの発言者も載るので、名前や参加者では会議と見分けられない（#161）。
-        chat = sorted(path.relative_to(self._cwd).as_posix() for path in chat_minutes_files(self._cwd))
+        chat = sorted(path.relative_to(self._cwd).as_posix() for path in chat_minutes_to_exclude(self._cwd))
         chat_section = (
             "\n## チャットから作った議事録\n"
             "次のファイルは会議ではない。`last_client_meeting` に選ばず、internal として扱うこと。\n"
