@@ -1,12 +1,35 @@
-import { Children, Fragment, type ReactNode } from "react"
+import { Children, Fragment, useState, type MouseEvent, type ReactNode } from "react"
 import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { ProjectPathLink } from "@/components/project-path-link"
 import { ProjectImageThumbnail } from "@/components/project-image"
 import { imageProjectPath, linkProjectPath, splitProjectPaths, wholeProjectPath } from "@/lib/project-paths"
+import { openWebLink, webLinkUrl } from "@/lib/web-link"
 
 function PathLink({ path, label }: { path: string; label?: string }) {
   return <ProjectPathLink path={path} label={label} />
+}
+
+// 返答文の Web リンク（#155）。WebView の新しいウィンドウに任せず、押されたら既定の遷移を止めて
+// OS の既定のブラウザへ 1 回だけ渡す。会話の画面はそのまま残る。http / https 以外（file:・
+// javascript:・不正な URL）は渡さず、押しても何もしない。開けなければリンクの横に案内を出す。
+function WebLink({ href, children }: { href?: string; children: ReactNode }) {
+  const [openError, setOpenError] = useState<string | null>(null)
+  const onClick = async (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault()
+    const url = webLinkUrl(href)
+    if (!url) return
+    setOpenError(null)
+    setOpenError(await openWebLink(url))
+  }
+  return (
+    <>
+      <a href={href} onClick={(event) => void onClick(event)} rel="noreferrer" className="text-primary underline underline-offset-2">
+        {children}
+      </a>
+      {openError && <span role="alert" className="ml-1 text-xs text-destructive">{openError}</span>}
+    </>
+  )
 }
 
 // 本文中のプロジェクト相対パスをリンクへ差し替える（#1953）。react-markdown が渡す children は
@@ -44,11 +67,7 @@ const COMPONENTS: Components = {
   a: ({ children, href }) => {
     const link = linkProjectPath(href)
     if (link) return <PathLink path={link.path} label={link.label} />
-    return (
-      <a href={href} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-2">
-        {children}
-      </a>
-    )
+    return <WebLink href={href}>{children}</WebLink>
   },
   code: ({ className, children }) => {
     const isBlock = /language-/.test(className ?? "")
@@ -82,13 +101,7 @@ const COMPONENTS: Components = {
   img: ({ src, alt }) => {
     const path = imageProjectPath(src)
     if (path) return <ProjectImageThumbnail relPath={path} alt={alt} />
-    if (typeof src === "string" && /^https?:/i.test(src)) {
-      return (
-        <a href={src} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-2">
-          {alt || src}
-        </a>
-      )
-    }
+    if (typeof src === "string" && /^https?:/i.test(src)) return <WebLink href={src}>{alt || src}</WebLink>
     return <span>{alt}</span>
   },
   blockquote: ({ children }) => (

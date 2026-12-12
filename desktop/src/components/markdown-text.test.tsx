@@ -33,6 +33,10 @@ vi.mock("@/components/markdown-preview-dialog", () => ({
   },
 }))
 
+// 既定のブラウザへ渡す口（#155）。渡った URL を観測する。
+const { openUrlMock } = vi.hoisted(() => ({ openUrlMock: vi.fn() }))
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: openUrlMock, revealItemInDir: vi.fn() }))
+
 // 画像の部品は Tauri invoke（read_project_image）を持つので、何を描こうとしたかだけを観測する（#2962）。
 const { imageDialogMock } = vi.hoisted(() => ({ imageDialogMock: vi.fn() }))
 vi.mock("@/components/project-image", () => ({
@@ -50,6 +54,7 @@ afterEach(async () => {
   cleanup()
   await i18n.changeLanguage("ja")
   vi.clearAllMocks()
+  openUrlMock.mockReset().mockResolvedValue(undefined)
   showProjectEntryMock.mockReset().mockResolvedValue(undefined)
   activeProjectMock.current = { name: "ProjA", path: "/proj/a" }
 })
@@ -428,5 +433,79 @@ describe("Issue #143: 作業名に全角の括弧・中黒・空白がある成�
 
     expect(screen.queryByRole("button")).toBeNull()
     expect(screen.getAllByRole("link")).toHaveLength(2)
+  })
+})
+
+describe("#155: 返答文の Web リンクを既定のブラウザで開く", () => {
+  const logLines = () =>
+    invokeMock.mock.calls.filter(([cmd]) => cmd === "app_log_write").map(([, args]) => (args as { message: string }).message)
+
+  it("AC-3: Markdown リンクと裸の URL は、クエリとフラグメントを保ったまま各 1 回だけ渡る", async () => {
+    const user = userEvent.setup()
+    render(<MarkdownText>{"根拠は [出典](https://example.com/a?b=1&c=2#sec) と http://example.org/x?y=z#frag です"}</MarkdownText>)
+    await user.click(screen.getByRole("link", { name: "出典" }))
+    expect(openUrlMock).toHaveBeenCalledTimes(1)
+    expect(openUrlMock).toHaveBeenLastCalledWith("https://example.com/a?b=1&c=2#sec")
+    await user.click(screen.getByRole("link", { name: "http://example.org/x?y=z#frag" }))
+    expect(openUrlMock).toHaveBeenCalledTimes(2)
+    expect(openUrlMock).toHaveBeenLastCalledWith("http://example.org/x?y=z#frag")
+  })
+
+  it("AC-3: 外部画像の代わりのリンクも既定のブラウザへ渡る", async () => {
+    const user = userEvent.setup()
+    render(<MarkdownText>{"![外部](https://example.com/x.png?q=1)"}</MarkdownText>)
+    await user.click(screen.getByRole("link", { name: "外部" }))
+    expect(openUrlMock.mock.calls).toEqual([["https://example.com/x.png?q=1"]])
+  })
+
+  it("AC-3: file:・javascript:・不正な URL・相対の宛先は渡らない", async () => {
+    const user = userEvent.setup()
+    render(
+      <MarkdownText>
+        {"[f](file:///C:/Windows/System32/calc.exe) [j](javascript:alert(1)) [bad](https://) [rel](notes/a.html) [mail](mailto:a@example.com)"}
+      </MarkdownText>,
+    )
+    for (const name of ["f", "j", "bad", "rel", "mail"]) {
+      const el = screen.queryByRole("link", { name }) ?? screen.getByText(name)
+      await user.click(el)
+    }
+    expect(openUrlMock).not.toHaveBeenCalled()
+  })
+
+  it("AC-1: 押しても会話の画面に新しい窓を開かせない（既定の遷移を止める）", () => {
+    render(<MarkdownText>{"[出典](https://example.com/a)"}</MarkdownText>)
+    const link = screen.getByRole("link", { name: "出典" })
+    expect(link.getAttribute("target")).toBeNull()
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true })
+    link.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it("AC-4: 同じ回答の成果物リンクはプロジェクト内の操作のままで、ブラウザへ渡らない", async () => {
+    const user = userEvent.setup()
+    render(<MarkdownText>{`[出典](https://example.com/a) と [${PLAN}](${PLAN})`}</MarkdownText>)
+    await choose(user, PLAN, "フォルダを開く")
+    expect(showProjectEntryMock).toHaveBeenCalledWith("/proj/a", PLAN)
+    expect(openUrlMock).not.toHaveBeenCalled()
+  })
+
+  it("AC-5: 開けなければ案内を出し、applog に理由を残すが URL 全文は残さない", async () => {
+    const user = userEvent.setup()
+    openUrlMock.mockRejectedValue("Not allowed to open url https://example.com/private/path?token=SECRET#frag")
+    render(<MarkdownText>{"[出典](https://example.com/private/path?token=SECRET#frag)"}</MarkdownText>)
+    await user.click(screen.getByRole("link", { name: "出典" }))
+    expect((await screen.findByRole("alert")).textContent).toBe("ブラウザで開けませんでした")
+    const lines = logLines()
+    expect(lines).toEqual(["[web-link] failed scheme=https host=example.com reason=not_allowed"])
+    expect(lines.join("\n")).not.toMatch(/private|token|SECRET|frag/)
+  })
+
+  it("AC-5: OS が開けなかった失敗は open_failed として残る", async () => {
+    const user = userEvent.setup()
+    openUrlMock.mockRejectedValue(new Error("Failed to launch the default browser"))
+    render(<MarkdownText>{"[出典](https://example.com/a)"}</MarkdownText>)
+    await user.click(screen.getByRole("link", { name: "出典" }))
+    await screen.findByRole("alert")
+    expect(logLines()).toEqual(["[web-link] failed scheme=https host=example.com reason=open_failed"])
   })
 })
