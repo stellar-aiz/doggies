@@ -1135,6 +1135,23 @@ def shepherd_lead(dir: str, last_client_meeting: str | None, verbose: bool, quie
         raise click.ClickException(f"{exc}\n\n詳しくは `doggies doctor shepherd` で原因を診断できます。") from exc
 
 
+@shepherd.command("chat-minutes")
+@click.argument("dir", default=".")
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+def shepherd_chat_minutes(dir: str, backend_name: str | None) -> None:
+    """取り込んだチャットの会話から、1 日 1 つの議事録を 1_Communication/Minutes/ に作る。
+
+    先に doggies connector fetch で会話を取り込んでおく。まだ議事録の無い日と、発言が変わった日だけを作る。
+    作り直すと、その日の議事録に書き足した内容は消える。
+    """
+    from doggies.commands.shepherd.chat_minutes import run_chat_minutes
+
+    raise SystemExit(
+        run_chat_minutes(dir, backend_name=_resolve_backend(backend_name, dir, stages=("shepherd-chat-minutes",)))
+    )
+
+
 @shepherd.command("_delayed-transcription", hidden=True)
 @click.option("--session-dir", required=True, type=click.Path(exists=True, file_okay=False))
 @click.option("--run-id", required=True)

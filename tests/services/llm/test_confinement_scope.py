@@ -256,6 +256,10 @@ CONFINEMENT_GATEWAYS: dict[str, str] = {
         "（``post-meeting-diagram``）へ出し、子の入口 ``run_post_meeting_diagram`` は host で直接叩かれても "
         "``reexec_confined`` で檻の中へ入り直す（#2995 で ``post_meeting.py`` から分離）"
     ),
+    "shepherd/chat_minutes.py": (
+        "``run_chat_minutes`` が ``reexec_confined`` で自分自身を再実行する（#161）。一発実行なので "
+        "``conversation_id`` は渡さない。読む会話も書く議事録・状態も project(rw) の内側"
+    ),
     "doberman/patrol.py": (
         "``run_patrol`` が ``reexec_confined`` で自分自身を再実行する（#3206）。一発実行なので "
         "``conversation_id`` は渡さない。補完する議事録が無い・``--limit 0`` のときは子を起こさず host で目次だけを"
@@ -291,6 +295,7 @@ GATEWAY_SMOKES: dict[str, int | tuple[Literal["pending", "accepted"], str]] = {
     "shepherd/correct.py": _SMOKE_PENDING,
     "shepherd/post_meeting.py": _SMOKE_PENDING,
     "shepherd/post_meeting_diagram.py": _SMOKE_PENDING,
+    "shepherd/chat_minutes.py": _SMOKE_PENDING,
     "doberman/chat.py": _SMOKE_PENDING,
     "project_restructure.py": _SMOKE_PENDING,
     "doberman/patrol.py": _SMOKE_PENDING,

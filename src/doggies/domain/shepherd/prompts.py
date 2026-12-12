@@ -91,6 +91,24 @@ def post_meeting_minutes_prompt(
     )
 
 
+def chat_minutes_prompt(
+    date: str, conversation: str, charter_context: str = "", existing_topics: Sequence[str] = ()
+) -> str:
+    """チャットの 1 日分の会話から議事録の本文を書かせるプロンプト（#161）。書き方は stage の宣言が正本。"""
+    return _load("chat-minutes/base.md").format(
+        date=date,
+        conversation=conversation,
+        charter_context=charter_context or _CHARTER_ABSENT_MARKER,
+        existing_topics="\n".join(f"- {topic}" for topic in existing_topics) or _TOPICS_ABSENT_MARKER,
+        **_topic_limits(),
+    )
+
+
+def chat_minutes_repair_prompt(reason: str, nothing: str) -> str:
+    """議事録にできない応答だったとき、同一 session 内で 1 回だけ出力し直させる（#161）。"""
+    return _load("chat-minutes/repair.md").format(reason=reason, nothing=nothing)
+
+
 def meeting_diagram_prompt(minutes: str, minutes_name: str) -> str:
     """書き終えた議事録から会議の図解 HTML を作らせるプロンプト（#2540）。
 

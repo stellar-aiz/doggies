@@ -246,6 +246,7 @@ _PERMISSION_MODES = {
     "project-restructure": "default",
     "chat-title": "default",
     "shepherd-backyard-chat": "default",
+    "shepherd-chat-minutes": "default",
     "shepherd-correct": "acceptEdits",
     "shepherd-doctor": "default",
     "shepherd-doctor-github-issue": "default",

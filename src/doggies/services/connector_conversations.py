@@ -14,8 +14,8 @@
 
 **結果**: connector は案件の外の一時フォルダ（``out_dir``）の ``threads.jsonl`` に、1 行 1 スレッドで書く。形は
 ``core/schema/connector_thread.schema.json``。検査を通ったものだけを
-``<project>/.doggies/connector/<name>/fetched/<時刻>/threads.jsonl`` に置く（議事録の形にまとめる段ができるまでの
-仮の置き場）。
+``<project>/.doggies/connector/<name>/fetched/<時刻>/threads.jsonl`` に置く。取り込んだ回ごとに分かれ、同じスレッドが
+複数の回に入りうる。読む側は :func:`read_fetched` で、スレッドごとに一番新しい回の中身を受け取る（#161）。
 
 記録は ``connector_fetch``（始める前の判定）と ``connector_call``（呼び出しの結果。件数・範囲・しおりを更新したか）。
 メッセージの本文・表示名・しおりの中身は残さない。
@@ -27,6 +27,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -60,6 +61,19 @@ class Fetched:
     range: dict[str, str]
     path: Path | None
     start: str
+
+
+@dataclass(frozen=True)
+class FetchedThreads:
+    """案件に取り込んである会話の全部（:func:`read_fetched`）。
+
+    ``threads`` は ``(connector の名前, スレッド)``。スレッドの形は ``connector_thread.schema.json``。``runs`` は読めた
+    回の数、``skipped`` は読めずに飛ばした回（``connector``・``run``・``reason``。値は入れない）。
+    """
+
+    threads: list[tuple[str, dict[str, Any]]]
+    runs: int
+    skipped: list[dict[str, str]]
 
 
 def _base_dir(project: Path, name: str) -> Path:
@@ -143,13 +157,26 @@ def _check_threads(out_dir: Path, threads: int, messages: int) -> bytes:
     source = out_dir / THREADS_NAME
     if paths.is_link(source) or (source.exists() and not source.is_file()):
         raise _invalid(f"{THREADS_NAME} がファイルではありません")
-    content = b""
-    if source.exists():
-        if source.stat().st_size > MAX_THREADS_BYTES:
-            raise ConnectorCallError("response_too_large", f"{THREADS_NAME} が {MAX_THREADS_BYTES} バイトを超えました")
-        content = source.read_bytes()
+    content = _read_threads(source) if source.exists() else b""
+    rows = _parse_threads(content)
+    found = sum(len(row["messages"]) for row in rows)
+    if (len(rows), found) != (threads, messages):
+        raise _invalid(
+            f"件数が合いません（応答: {threads} スレッド・{messages} 件、実際: {len(rows)} スレッド・{found} 件）"
+        )
+    return content
+
+
+def _read_threads(source: Path) -> bytes:
+    if source.stat().st_size > MAX_THREADS_BYTES:
+        raise ConnectorCallError("response_too_large", f"{THREADS_NAME} が {MAX_THREADS_BYTES} バイトを超えました")
+    return source.read_bytes()
+
+
+def _parse_threads(content: bytes) -> list[dict[str, Any]]:
+    """``threads.jsonl`` の中身を検査して、1 行 1 スレッドで返す。"""
+    rows: list[dict[str, Any]] = []
     seen: set[str] = set()
-    found = 0
     # 本文に U+2028 などが入りうるので、改行だけで分ける（splitlines は使わない）。
     for number, line in enumerate(content.removesuffix(b"\n").split(b"\n") if content else [], start=1):
         try:
@@ -162,12 +189,46 @@ def _check_threads(out_dir: Path, threads: int, messages: int) -> bytes:
         if row["thread"] in seen:
             raise _invalid(f"{THREADS_NAME} の {number} 行目のスレッドが、前の行と重なっています")
         seen.add(row["thread"])
-        found += len(row["messages"])
-    if (len(seen), found) != (threads, messages):
-        raise _invalid(
-            f"件数が合いません（応答: {threads} スレッド・{messages} 件、実際: {len(seen)} スレッド・{found} 件）"
-        )
-    return content
+        rows.append(row)
+    return rows
+
+
+#: 取り込んだ回のフォルダの名前（:func:`_new_fetched_dir`）。同じ秒の通し番号は数として並べる。
+_RUN_NAME = re.compile(r"(\d{8}-\d{6})(?:-(\d+))?")
+
+
+def _folders(parent: Path) -> list[Path]:
+    """リンクでないフォルダだけ。``parent`` が無ければ空。"""
+    if paths.is_link(parent) or not parent.is_dir():
+        return []
+    return sorted(path for path in parent.iterdir() if not paths.is_link(path) and path.is_dir())
+
+
+def read_fetched(project: Path) -> FetchedThreads:
+    """案件に取り込んである会話を、connector とスレッドごとに一番新しい回の中身で返す（#161）。
+
+    増えた物のあったスレッドは丸ごと取り込まれるので、新しい回の中身が前の回の中身を含む。読めない・形の違う回は
+    飛ばして ``skipped`` に残す（案件のフォルダは同期先からも書けるので、置いた後も検査する）。
+    """
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
+    skipped: list[dict[str, str]] = []
+    runs = 0
+    root = project / paths.DOGGIES_DIR.name
+    for connector in [] if paths.is_link(root) else _folders(root / "connector"):
+        named = [(match, run) for run in _folders(connector / "fetched") if (match := _RUN_NAME.fullmatch(run.name))]
+        for _match, run in sorted(named, key=lambda item: (item[0][1], int(item[0][2] or 1))):
+            source = run / THREADS_NAME
+            try:
+                if paths.is_link(source):
+                    raise _invalid("link")
+                rows = _parse_threads(_read_threads(source))
+            except (OSError, ConnectorCallError) as exc:
+                reason = exc.code if isinstance(exc, ConnectorCallError) else type(exc).__name__
+                skipped.append({"connector": connector.name, "run": run.name, "reason": reason})
+                continue
+            runs += 1
+            latest.update({(connector.name, row["thread"]): row for row in rows})
+    return FetchedThreads([(name, row) for (name, _thread), row in latest.items()], runs, skipped)
 
 
 def _store(base: Path, content: bytes, state: dict[str, str]) -> Path | None:
