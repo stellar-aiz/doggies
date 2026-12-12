@@ -16,7 +16,7 @@
 - [利用の許諾・activation key file・activation_checked / activation_imported](shared/activation.md)
 - [Claude 一斉ログアウト・invalid_grant](shared/claude-login.md)
 - [Codex API キー・codex_auth_resolved](shared/codex-key.md)
-- [外部通知部品・connector_call / notification_delivery](shared/connector.md)
+- [外部通知部品・connector_call / notification_delivery・会話の取り込み connector_fetch](shared/connector.md)
 - [檻の子の版違い・confined_entrypoint](shared/confined-build.md)
 - [LLM が書いた内容・tool_use / assistant_text](shared/turn-activity.md)
 - [スキルが見つからない・Unknown skill](shared/skill-missing.md)

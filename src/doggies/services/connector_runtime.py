@@ -26,6 +26,12 @@
 - ``meeting_session`` {} — 能力 ``meeting_session`` の約束（#3506）。ブラウザで入る会議用の、ログイン済みの
   ブラウザ状態（Playwright の storage_state の JSON 文字列）を成功の応答の ``session`` で返す。ログインしていなければ
   ``login_required`` で失敗する
+- ``fetch`` {cursor, out_dir} — 能力 ``conversations`` の約束（#151）。``cursor``（しおり。前回の応答の値。初回は
+  ``null``）の時点から今までに増えた会話を、``out_dir``（呼び出しごとの空のフォルダ）の ``threads.jsonl`` に 1 行
+  1 スレッドで書く（``core/schema/connector_thread.schema.json``）。成功の応答は ``cursor``（次のしおり。空でない
+  文字列）・``threads`` と ``messages``（書いた件数）・``range`` {from, to}（見た範囲の日付）。増えた物が無ければ件数を
+  0 にする。応答の ``message`` は使わない。しおりは案件フォルダに置くので、壊れた値が来たら ``invalid_request`` で失敗する。
+  どこまで遡るかと拾えない物は、connector の README に書く
 
 ``login`` と ``meeting_session`` と ``test`` の要求には ``data_dir``（:func:`paths.connector_data_dir`。connector が
 自分で持つ物の置き場で、どの檻にも開けない。作るのは ``login`` のときだけ）も入る。中に何をどう置くかは connector が
@@ -61,6 +67,7 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import json
 import os
 import re
@@ -71,6 +78,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import IO, Any
 
@@ -93,6 +101,7 @@ OPERATIONS = (
     "test",
     "login",
     "meeting_session",
+    "fetch",
 )
 
 #: 通知の操作（``connector_call`` を ``stage=notification`` で記録する）。それ以外は ``stage=connector``。
@@ -116,6 +125,7 @@ CONNECTOR_CODES = frozenset(
         "destination_not_found",
         "send_failed",
         "upload_failed",
+        "fetch_failed",  # #151: 相手から会話を取れなかった（回数の制限・通信の失敗など）
         "unsupported",
         "invalid_request",
         # #3506: Playwright など、操作に要る任意の依存が無い / ログインしていない / 人がログインを中止した
@@ -127,6 +137,9 @@ CONNECTOR_CODES = frozenset(
 
 DEFAULT_TIMEOUT_S = 30.0
 UPLOAD_TIMEOUT_S = 120.0
+#: 会話の取り込みは、スレッドの数だけ相手を呼ぶ（#151）。
+FETCH_TIMEOUT_S = 300.0
+_TIMEOUTS = {"upload": UPLOAD_TIMEOUT_S, "fetch": FETCH_TIMEOUT_S}
 MAX_RESPONSE_BYTES = 1 << 20
 MAX_MESSAGE_CHARS = 300
 
@@ -210,6 +223,34 @@ def clean_message(text: object, secrets: list[str]) -> str:
     return message if len(message) <= MAX_MESSAGE_CHARS else message[: MAX_MESSAGE_CHARS - 1] + "…"
 
 
+def _is_date(value: object) -> bool:
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return False
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _fetch_result(data: dict[str, Any]) -> dict[str, Any]:
+    """``fetch`` の成功の応答を検査する（``threads.jsonl`` の中身は ``connector_conversations`` が検査する）。"""
+    if not isinstance(data.get("cursor"), str) or not data["cursor"]:
+        raise ConnectorCallError("invalid_response", "fetch の成功に cursor がありません")
+    for key in ("threads", "messages"):
+        if type(data.get(key)) is not int or data[key] < 0:
+            raise ConnectorCallError("invalid_response", f"fetch の成功の {key} が 0 以上の整数ではありません")
+    found = data.get("range")
+    if not isinstance(found, dict) or not _is_date(found.get("from")) or not _is_date(found.get("to")):
+        raise ConnectorCallError("invalid_response", "fetch の成功の range が日付（from / to）ではありません")
+    return {
+        "cursor": data["cursor"],
+        "threads": data["threads"],
+        "messages": data["messages"],
+        "range": {"from": found["from"], "to": found["to"]},
+    }
+
+
 def _parse(stdout: bytes, request_id: str, operation: str, secrets: list[str]) -> dict[str, Any]:
     """標準出力の 1 つの JSON を検査する。形が違えば ``invalid_response``、失敗の応答なら分類で送出する。"""
     try:
@@ -231,6 +272,8 @@ def _parse(stdout: bytes, request_id: str, operation: str, secrets: list[str]) -
                 raise ConnectorCallError("invalid_response", "meeting_session の成功に session がありません")
             result["session"] = session
             secrets = [*secrets, session]
+        if operation == "fetch":
+            return {**result, **_fetch_result(data), "message": ""}
         result["message"] = clean_message(data.get("message"), secrets)
         return result
     error = data.get("error")
@@ -241,6 +284,12 @@ def _parse(stdout: bytes, request_id: str, operation: str, secrets: list[str]) -
     raise error_class(str(code), clean_message(error.get("message"), secrets))
 
 
+def _limit(operation: str, timeout: float | None) -> float | None:
+    if operation == "login":  # 人がログインし終わるのを待つので上限を持たない（#3506）
+        return None
+    return timeout if timeout is not None else _TIMEOUTS.get(operation, DEFAULT_TIMEOUT_S)
+
+
 def invoke(
     entry: ConnectorEntry,
     resolution: Resolution,
@@ -249,13 +298,15 @@ def invoke(
     *,
     dog: str = "",
     timeout: float | None = None,
+    accept: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """``entry`` を 1 回起動して ``operation`` を頼む。成功なら ``{"ref", "message"}``、失敗は ``ConnectorCallError``。
 
     ``meeting_session`` の成功には ``session`` も入る（値は記録しない）。``login`` は待ち時間の上限を持たない。
 
     呼び出しごとに ``connector_call`` を RunLog に 1 行残す（操作・結果・分類・時間・終了コード・出力の大きさ。
-    値は残さない）。
+    値は残さない）。``accept`` は成功の応答を記録の前に受け取り、検査と保存をする。``ConnectorCallError`` を上げれば
+    その呼び出しは失敗になり、返した欄は ``connector_call`` に足す。
     """
     if operation not in OPERATIONS:
         raise ValueError(f"未知の操作です: {operation}")
@@ -275,11 +326,7 @@ def invoke(
             data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             data_dir.chmod(0o700)  # 先に別の権限で作られていても、本人だけが入れるようにする
         request["data_dir"] = str(data_dir)
-    limit: float | None
-    if operation == "login":  # 人がログインし終わるのを待つので上限を持たない（#3506）
-        limit = None
-    else:
-        limit = timeout if timeout is not None else UPLOAD_TIMEOUT_S if operation == "upload" else DEFAULT_TIMEOUT_S
+    limit = _limit(operation, timeout)
     started = time.monotonic()
     record: dict[str, Any] = {
         "connector": entry.name,
@@ -287,6 +334,10 @@ def invoke(
         "operation": operation,
         "timeout_s": limit,
     }
+    secrets = resolution.secrets
+    if operation == "fetch":
+        record["cursor_updated"] = False
+        secrets = [*secrets, args.get("cursor") or ""]  # 失敗の message にしおりを写されても残さない
     workdir = Path(tempfile.mkdtemp(prefix="doggies-connector-"))
     try:
         run = _run(entrypoint, workdir, json.dumps(request, ensure_ascii=False).encode("utf-8"), limit)
@@ -303,7 +354,9 @@ def invoke(
             raise ConnectorCallError("response_too_large", f"応答が {MAX_RESPONSE_BYTES} バイトを超えました")
         if run.exit_code != 0:
             raise ConnectorCallError("crashed", f"exit {run.exit_code} で終わりました（結果は不明。再送しません）")
-        result = _parse(run.stdout, request_id, operation, resolution.secrets)
+        result = _parse(run.stdout, request_id, operation, secrets)
+        if accept is not None:
+            record.update(accept(result))
     except ConnectorCallError as exc:
         _record(record, started, ok=False, code=exc.code, message=exc.message)
         raise

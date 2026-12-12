@@ -93,6 +93,20 @@ doggies project settings set /path/to/project project.connectors.slack.channel C
 token は org の新キー、旧キー（project・org）、user の新キー、旧キー（user）の順。
 旧設定があるのに connector が無ければ、Shepherd が導入コマンドを案内する。
 
+## チャットの会話の取り込み（connector）
+
+会話の取り込み（能力 `conversations`）に対応した connector なら、設定した宛先の会話を案件に取り込める。
+
+```sh
+# project のフォルダで実行する
+doggies connector fetch slack
+```
+
+- 1 回で、前回取り込んだ時点から今までに増えた会話を取る。初回と、古いスレッドをどこまで見直すかは connector が決める。
+- 置き場所は案件の `.doggies/connector/<name>/fetched/<時刻>/threads.jsonl`。1 行が 1 スレッドで、
+  増えた物があったスレッドを、親と返信を含めて丸ごと入れる。形は `core/schema/connector_thread.schema.json`。
+- 失敗したときは、次の実行で同じところから取り直す。宛先の設定を変えると、初回として取り直す。
+
 ## org 層
 
 org は**利用者の所属**であり、クライアントではない。クライアント情報は案件内に置く。
