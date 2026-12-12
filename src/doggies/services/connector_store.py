@@ -43,7 +43,8 @@ CONNECTOR_API_VERSION = 1
 #: ここに無い名前を宣言した connector も導入できる。本体はその能力を呼ばず、名前を ``unused_provides`` に残す。
 NOTIFICATION = "notification"
 MEETING_SESSION = "meeting_session"
-KNOWN_CAPABILITIES = frozenset({NOTIFICATION, MEETING_SESSION})
+CONVERSATIONS = "conversations"
+KNOWN_CAPABILITIES = frozenset({NOTIFICATION, MEETING_SESSION, CONVERSATIONS})
 
 #: 判定する phase。add / list / doctor env の全部がここまでを行う。
 CHECKED_PHASES: tuple[str, ...] = ("discover", "manifest", "dependency")

@@ -39,7 +39,7 @@
       "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!.*\\.\\.).*\\.py$"
     },
     "provides": {
-      "description": "connector が提供する能力の名前。本体は名前ではなく能力で connector を選ぶ。今の本体が使うのは notification（通知の送信）と meeting_session（ブラウザで入る会議用の、ログイン済みのブラウザ状態を返す。今は Google Meet の参加だけが使う）。本体が知らない名前は拒否せず、呼ばないだけにする（#3506）。",
+      "description": "connector が提供する能力の名前。本体は名前ではなく能力で connector を選ぶ。今の本体が使うのは notification（通知の送信）・meeting_session（ブラウザで入る会議用の、ログイン済みのブラウザ状態を返す。今は Google Meet の参加だけが使う）・conversations（前回の続きから今までに増えた会話を取ってくる。doggies connector fetch が使う。#151）。本体が知らない名前は拒否せず、呼ばないだけにする（#3506）。",
       "type": "array",
       "minItems": 1,
       "uniqueItems": true,
