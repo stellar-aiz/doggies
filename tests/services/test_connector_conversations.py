@@ -184,11 +184,31 @@ def test_malformed_threads_fail_and_keep_the_cursor(chat, rows, raw):
     assert BODY not in text and AUTHOR not in text
 
 
+@pytest.mark.parametrize("content", [b"\xef\xbb\xbf", "utf-16-le", b"["])
+def test_other_encodings_and_deep_nesting_are_invalid(tmp_path, content):
+    line = json.dumps(_thread()).encode()
+    raw = {"utf-16-le": json.dumps(_thread()).encode("utf-16-le"), b"[": b"[" * 200_000}.get(content)
+    (tmp_path / "threads.jsonl").write_bytes(raw if raw is not None else content + line)
+    with pytest.raises(connector_runtime.ConnectorCallError) as caught:
+        connector_conversations._check_threads(tmp_path, 1, 1)
+    assert caught.value.code == "invalid_response"
+
+
+def test_unreadable_result_file_is_recorded_as_a_failure(chat, monkeypatch):
+    def refuse(*_: Any) -> bytes:
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(connector_conversations, "_check_threads", refuse)
+    assert chat.fetch()[1]["detail_code"] == "invalid_response"
+    assert chat.log()[1]["connector_call"][0]["payload"]["ok"] is False
+
+
 @pytest.mark.parametrize(
     "response",
     [
         {"cursor": None},
         {"cursor": ""},
+        {"cursor": "x\ud800"},
         {"threads": "1"},
         {"messages": True},
         {"threads": -1},
@@ -247,6 +267,24 @@ def test_result_is_taken_back_when_the_cursor_cannot_be_saved(chat, monkeypatch)
     assert chat.saved_cursor() is None and list((chat.base / "fetched").iterdir()) == []
 
 
+def test_unusable_cursor_tells_how_to_start_over(chat):
+    chat.fetch()
+    chat.reply([], response={"ok": False, "error": {"code": "invalid_cursor", "message": "expired"}})
+    code, payload = chat.fetch()
+    assert code == 1 and payload["detail_code"] == "invalid_cursor"
+    assert str(chat.base / "fetch.json") in payload["message"]
+
+
+def test_failure_message_keeps_only_a_reason_name(chat):
+    for message, kept in ((f"{AUTHOR}: {BODY}", False), ("ratelimited", True)):
+        chat.reply([], response={"ok": False, "error": {"code": "fetch_failed", "message": message}})
+        shown = chat.fetch()[1]["message"]
+        assert (message in shown) is kept
+        logged = chat.log()[1]["connector_call"][0]["payload"]["message"]
+        assert (logged == message) is kept
+        assert kept or (AUTHOR not in shown + logged and BODY not in shown + logged)
+
+
 # --- AC-4: 宛先が変わったら初回 ---
 
 
@@ -255,17 +293,19 @@ def test_changed_destination_starts_over_but_a_new_token_does_not(chat):
     chat.configure(token="rotated-token")
     chat.fetch()
     chat.configure(token="rotated-token", channel="C2")
-    chat.fetch()
+    assert chat.fetch()[1]["start"] == "connection_changed"
     assert chat.requested() == [None, "bookmark-one", None]
     assert chat.log()[1]["connector_fetch"][0]["payload"]["cursor"] == "connection_changed"
     state = (chat.base / "fetch.json").read_text(encoding="utf-8")
     assert "rotated-token" not in state
 
 
-def test_unreadable_state_starts_over_and_is_named(chat):
+@pytest.mark.parametrize("content", ["{", "[" * 200_000, '{"cursor": "x\\ud800"}'])
+def test_unreadable_state_starts_over_and_is_named(chat, content):
     chat.fetch()
-    (chat.base / "fetch.json").write_text("{", encoding="utf-8")
-    chat.fetch()
+    (chat.base / "fetch.json").write_text(content, encoding="utf-8")
+    shown = CliRunner().invoke(cli, ["connector", "fetch", "chat", "--dir", str(chat.project)], catch_exceptions=False)
+    assert shown.exit_code == 0 and "初回として取りました" in shown.output.replace("\n", "")
     assert chat.requested() == [None, None]
     assert chat.log()[1]["connector_fetch"][0]["payload"]["cursor"] == "unreadable"
 

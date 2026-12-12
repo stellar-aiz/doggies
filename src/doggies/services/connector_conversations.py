@@ -35,25 +35,31 @@ from pathlib import Path
 from typing import Any
 
 from doggies import paths
-from doggies.services.connector_runtime import ConnectorCallError, invoke
+from doggies.services.connector_runtime import ConnectorCallError, invoke, is_cursor
 from doggies.services.connector_settings import STATUS_MISSING, Resolution, declared_settings, resolve
 from doggies.services.connector_store import CONVERSATIONS, ConnectorEntry, ConnectorError
 from doggies.services.project_registry import org_id_for
 from doggies.services.runlog import current_runlog
 
 THREADS_NAME = "threads.jsonl"
+STATE_NAME = "fetch.json"
 #: 1 回の結果の上限。検査のためにまとめて読むので、暴走した connector で memory を使い切らないようにする。
 MAX_THREADS_BYTES = 64 << 20
 
 
 @dataclass(frozen=True)
 class Fetched:
-    """1 回の取り込みの結果。``path`` は置いた ``threads.jsonl``（増えた物が無ければ ``None``）。"""
+    """1 回の取り込みの結果。``path`` は置いた ``threads.jsonl``（増えた物が無ければ ``None``）。
+
+    ``start`` はどこから取ったか（:func:`_read_cursor` の判定）。初回に戻したときは、間の会話が
+    抜けうるので、呼び手が知らせる。
+    """
 
     threads: int
     messages: int
     range: dict[str, str]
     path: Path | None
+    start: str
 
 
 def _base_dir(project: Path, name: str) -> Path:
@@ -84,10 +90,10 @@ def _read_cursor(state: Path, connection: str) -> tuple[str | None, str]:
         data = json.loads(state.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None, "first"
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None, "unreadable"
     cursor = data.get("cursor") if isinstance(data, dict) else None
-    if not isinstance(cursor, str) or not cursor:
+    if not is_cursor(cursor):
         return None, "unreadable"
     return (cursor, "continued") if data.get("connection") == connection else (None, "connection_changed")
 
@@ -147,8 +153,8 @@ def _check_threads(out_dir: Path, threads: int, messages: int) -> bytes:
     # 本文に U+2028 などが入りうるので、改行だけで分ける（splitlines は使わない）。
     for number, line in enumerate(content.removesuffix(b"\n").split(b"\n") if content else [], start=1):
         try:
-            row = json.loads(line)
-        except ValueError:
+            row = json.loads(line.decode("utf-8"))  # bytes のまま渡すと、BOM 付きや UTF-16 も通る
+        except (ValueError, RecursionError):
             raise _invalid(f"{THREADS_NAME} の {number} 行目が JSON として読めません") from None
         error = next(iter(_validator().iter_errors(row)), None)
         if error is not None:
@@ -172,7 +178,7 @@ def _store(base: Path, content: bytes, state: dict[str, str]) -> Path | None:
         if content:
             target = _new_fetched_dir(base)
             _write(target / THREADS_NAME, content)
-        _write(base / "fetch.json", json.dumps(state, indent=2).encode("ascii"))
+        _write(base / STATE_NAME, json.dumps(state, indent=2).encode("ascii"))
     except OSError as exc:
         if target is not None:
             shutil.rmtree(target, ignore_errors=True)
@@ -213,23 +219,27 @@ def fetch_conversations(project: Path, entry: ConnectorEntry, *, dog: str) -> Fe
         _record(exc.detail_code, entry, resolution)
         raise
     connection = _connection(project, entry, resolution)
-    cursor, cursor_state = _read_cursor(base / "fetch.json", connection)
+    cursor, cursor_state = _read_cursor(base / STATE_NAME, connection)
     _record("ready", entry, resolution, cursor=cursor_state)
 
     out_dir = Path(tempfile.mkdtemp(prefix="doggies-connector-fetch-"))
     placed: list[Path | None] = []
 
     def accept(result: dict[str, Any]) -> dict[str, Any]:
-        content = _check_threads(out_dir, result["threads"], result["messages"])
+        try:
+            content = _check_threads(out_dir, result["threads"], result["messages"])
+        except OSError as exc:
+            raise _invalid(f"{THREADS_NAME} を読めません（{type(exc).__name__}）") from exc
         placed.append(_store(base, content, {"connection": connection, "cursor": result["cursor"]}))
         return {**{key: result[key] for key in ("threads", "messages", "range")}, "cursor_updated": True}
 
     try:
         result = invoke(entry, resolution, "fetch", {"cursor": cursor, "out_dir": str(out_dir)}, dog=dog, accept=accept)
     except ConnectorCallError as exc:
-        raise ConnectorError(
-            exc.code, f"{entry.name} から会話を取り込めませんでした: {exc}。次の実行で同じところから取り直します"
-        ) from exc
+        hint = "次の実行で同じところから取り直します"
+        if exc.code == "invalid_cursor":
+            hint = f"前回の続きから取れません。{base / STATE_NAME} を消すと、次の実行で初回として取り直します"
+        raise ConnectorError(exc.code, f"{entry.name} から会話を取り込めませんでした: {exc}。{hint}") from exc
     finally:
         shutil.rmtree(out_dir, ignore_errors=True)
-    return Fetched(result["threads"], result["messages"], result["range"], placed[0])
+    return Fetched(result["threads"], result["messages"], result["range"], placed[0], cursor_state)

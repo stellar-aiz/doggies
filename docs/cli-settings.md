@@ -105,7 +105,9 @@ doggies connector fetch slack
 - 1 回で、前回取り込んだ時点から今までに増えた会話を取る。初回と、古いスレッドをどこまで見直すかは connector が決める。
 - 置き場所は案件の `.doggies/connector/<name>/fetched/<時刻>/threads.jsonl`。1 行が 1 スレッドで、
   増えた物があったスレッドを、親と返信を含めて丸ごと入れる。形は `core/schema/connector_thread.schema.json`。
-- 失敗したときは、次の実行で同じところから取り直す。宛先の設定を変えると、初回として取り直す。
+- 失敗したときは、次の実行で同じところから取り直す。
+  connector の設定（token などの秘密の項目を除く）か org を変えると、初回として取り直す。初回は直近の分だけなので、
+  間が空いていると、その間の会話は入らない。
 
 ## org 層
 

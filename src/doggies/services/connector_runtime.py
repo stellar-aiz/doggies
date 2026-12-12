@@ -31,7 +31,9 @@
   1 スレッドで書く（``core/schema/connector_thread.schema.json``）。成功の応答は ``cursor``（次のしおり。空でない
   文字列）・``threads`` と ``messages``（書いた件数）・``range`` {from, to}（見た範囲の日付）。増えた物が無ければ件数を
   0 にする。応答の ``message`` は使わない。しおりは案件フォルダに置くので、壊れた値が来たら
-  ``invalid_request`` で失敗する。どこまで遡るかと拾えない物は、connector の README に書く
+  ``invalid_cursor`` で失敗する。失敗の ``message`` は理由の名前（英数字と ``_``。例 ``ratelimited``）だけにし、
+  本文や表示名を入れない（それ以外の形は、記録にも画面にも出さない）。どこまで遡るかと拾えない物は、connector の
+  README に書く
 
 ``login`` と ``meeting_session`` と ``test`` の要求には ``data_dir``（:func:`paths.connector_data_dir`。connector が
 自分で持つ物の置き場で、どの檻にも開けない。作るのは ``login`` のときだけ）も入る。中に何をどう置くかは connector が
@@ -126,6 +128,7 @@ CONNECTOR_CODES = frozenset(
         "send_failed",
         "upload_failed",
         "fetch_failed",  # #151: 相手から会話を取れなかった（回数の制限・通信の失敗など）
+        "invalid_cursor",  # #151: 渡したしおりを使えない（壊れている・相手の側で期限が切れた）
         "unsupported",
         "invalid_request",
         # #3506: Playwright など、操作に要る任意の依存が無い / ログインしていない / 人がログインを中止した
@@ -183,6 +186,10 @@ _TOKENISH_RE = re.compile(r"[A-Za-z0-9_\-+/=.:]{32,}")
 _ERROR_NAME_RE = re.compile(r"[A-Za-z]+(?:_[A-Za-z]+)+")
 
 
+#: ``fetch`` の失敗の ``message`` に残してよい形（理由の名前。#151）。
+_REASON_RE = re.compile(r"[A-Za-z0-9_]+")
+
+
 def _hide_tokenish(match: re.Match[str]) -> str:
     text = match.group(0)
     return text if _ERROR_NAME_RE.fullmatch(text) else "***"
@@ -223,6 +230,17 @@ def clean_message(text: object, secrets: list[str]) -> str:
     return message if len(message) <= MAX_MESSAGE_CHARS else message[: MAX_MESSAGE_CHARS - 1] + "…"
 
 
+def is_cursor(value: object) -> bool:
+    """しおりとして次の要求に入れられる値か（空でなく、UTF-8 にできる文字列）。"""
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _is_date(value: object) -> bool:
     if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
         return False
@@ -235,7 +253,7 @@ def _is_date(value: object) -> bool:
 
 def _fetch_result(data: dict[str, Any]) -> dict[str, Any]:
     """``fetch`` の成功の応答を検査する（``threads.jsonl`` の中身は ``connector_conversations`` が検査する）。"""
-    if not isinstance(data.get("cursor"), str) or not data["cursor"]:
+    if not is_cursor(data.get("cursor")):
         raise ConnectorCallError("invalid_response", "fetch の成功に cursor がありません")
     for key in ("threads", "messages"):
         if type(data.get(key)) is not int or data[key] < 0:
@@ -249,6 +267,13 @@ def _fetch_result(data: dict[str, Any]) -> dict[str, Any]:
         "messages": data["messages"],
         "range": {"from": found["from"], "to": found["to"]},
     }
+
+
+def _failure_message(operation: str, text: object, secrets: list[str]) -> str:
+    message = clean_message(text, secrets)
+    if operation == "fetch" and message and not _REASON_RE.fullmatch(message):
+        return "connector の説明は、会話の中身を含みうるので出しません"
+    return message
 
 
 def _parse(stdout: bytes, request_id: str, operation: str, secrets: list[str]) -> dict[str, Any]:
@@ -279,9 +304,10 @@ def _parse(stdout: bytes, request_id: str, operation: str, secrets: list[str]) -
     error = data.get("error")
     code = error.get("code") if isinstance(error, dict) else None
     if not isinstance(error, dict) or code not in CONNECTOR_CODES:
-        raise ConnectorCallError("invalid_response", f"未知の失敗の分類です: {clean_message(code, secrets) or '-'}")
+        shown = _failure_message(operation, code, secrets) or "-"
+        raise ConnectorCallError("invalid_response", f"未知の失敗の分類です: {shown}")
     error_class = ConnectorUnsupported if code == "unsupported" else ConnectorCallError
-    raise error_class(str(code), clean_message(error.get("message"), secrets))
+    raise error_class(str(code), _failure_message(operation, error.get("message"), secrets))
 
 
 def _limit(operation: str, timeout: float | None) -> float | None:
@@ -334,10 +360,8 @@ def invoke(
         "operation": operation,
         "timeout_s": limit,
     }
-    secrets = resolution.secrets
     if operation == "fetch":
         record["cursor_updated"] = False
-        secrets = [*secrets, args.get("cursor") or ""]  # 失敗の message にしおりを写されても残さない
     workdir = Path(tempfile.mkdtemp(prefix="doggies-connector-"))
     try:
         run = _run(entrypoint, workdir, json.dumps(request, ensure_ascii=False).encode("utf-8"), limit)
@@ -354,7 +378,7 @@ def invoke(
             raise ConnectorCallError("response_too_large", f"応答が {MAX_RESPONSE_BYTES} バイトを超えました")
         if run.exit_code != 0:
             raise ConnectorCallError("crashed", f"exit {run.exit_code} で終わりました（結果は不明。再送しません）")
-        result = _parse(run.stdout, request_id, operation, secrets)
+        result = _parse(run.stdout, request_id, operation, resolution.secrets)
         if accept is not None:
             record.update(accept(result))
     except ConnectorCallError as exc:

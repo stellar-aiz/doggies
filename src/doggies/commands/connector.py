@@ -320,6 +320,13 @@ def run_test(name: str, project: Path, *, post: bool, json_output: bool) -> int:
     return 0
 
 
+#: 前に取り込んだことがあるのに、続きからではなく初回として取った理由。
+_RESTARTED = {
+    "connection_changed": "connector の設定か org が前回と違うので、初回として取りました",
+    "unreadable": "前回どこまで取ったかの記録を読めないので、初回として取りました",
+}
+
+
 def run_fetch(name: str, project: Path, *, json_output: bool) -> int:
     """``name`` の connector から、前回の続きから今までに増えた会話を ``project`` に取り込む（#151）。"""
     from doggies.services.connector_conversations import fetch_conversations
@@ -343,9 +350,12 @@ def run_fetch(name: str, project: Path, *, json_output: bool) -> int:
             f"[green]{escape(name)} から {fetched.threads} スレッド（{fetched.messages} 件）を取り込みました[/]"
             f"（{span}）\n{escape(str(fetched.path))}"
         )
+    if fetched.start in _RESTARTED:
+        human += f"\n[yellow]{_RESTARTED[fetched.start]}。これより前の会話は抜けていることがあります[/]"
     payload = {
         "connector": name,
         "project": str(project),
+        "start": fetched.start,
         "threads": fetched.threads,
         "messages": fetched.messages,
         "range": fetched.range,
