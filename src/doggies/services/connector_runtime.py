@@ -303,7 +303,7 @@ def _parse(stdout: bytes, request_id: str, operation: str, secrets: list[str]) -
         return result
     error = data.get("error")
     code = error.get("code") if isinstance(error, dict) else None
-    if not isinstance(error, dict) or code not in CONNECTOR_CODES:
+    if not isinstance(error, dict) or not isinstance(code, str) or code not in CONNECTOR_CODES:
         shown = _failure_message(operation, code, secrets) or "-"
         raise ConnectorCallError("invalid_response", f"未知の失敗の分類です: {shown}")
     error_class = ConnectorUnsupported if code == "unsupported" else ConnectorCallError
@@ -360,8 +360,11 @@ def invoke(
         "operation": operation,
         "timeout_s": limit,
     }
+    secrets = resolution.secrets
     if operation == "fetch":
         record["cursor_updated"] = False
+        # 失敗の message にしおりを写されても残さない。短いしおりは状態コードなどと偶然重なるので比べない。
+        secrets = [*secrets, *(c for c in [args.get("cursor")] if c and len(c) >= 8)]
     workdir = Path(tempfile.mkdtemp(prefix="doggies-connector-"))
     try:
         run = _run(entrypoint, workdir, json.dumps(request, ensure_ascii=False).encode("utf-8"), limit)
@@ -378,7 +381,7 @@ def invoke(
             raise ConnectorCallError("response_too_large", f"応答が {MAX_RESPONSE_BYTES} バイトを超えました")
         if run.exit_code != 0:
             raise ConnectorCallError("crashed", f"exit {run.exit_code} で終わりました（結果は不明。再送しません）")
-        result = _parse(run.stdout, request_id, operation, resolution.secrets)
+        result = _parse(run.stdout, request_id, operation, secrets)
         if accept is not None:
             record.update(accept(result))
     except ConnectorCallError as exc:

@@ -238,7 +238,10 @@ def fetch_conversations(project: Path, entry: ConnectorEntry, *, dog: str) -> Fe
     except ConnectorCallError as exc:
         hint = "次の実行で同じところから取り直します"
         if exc.code == "invalid_cursor":
-            hint = f"前回の続きから取れません。{base / STATE_NAME} を消すと、次の実行で初回として取り直します"
+            hint = (
+                f"前回の続きから取れません。{base / STATE_NAME} を消すと、次の実行で初回として取り直します"
+                "（直近の分だけなので、間の会話は抜けることがあります）"
+            )
         raise ConnectorError(exc.code, f"{entry.name} から会話を取り込めませんでした: {exc}。{hint}") from exc
     finally:
         shutil.rmtree(out_dir, ignore_errors=True)
