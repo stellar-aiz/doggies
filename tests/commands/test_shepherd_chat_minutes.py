@@ -554,3 +554,108 @@ def test_unopenable_folder_is_recorded(
     assert _run(project) == 1 and "読める会話がありません" in capsys.readouterr().out
     given = next(e.get("payload", e) for e in _events(project) if e["event"] == "chat_minutes_input")
     assert given["skipped_runs"] == [{"connector": "slack", "run": "", "reason": "PermissionError"}]
+
+
+# --- --fetch と --json（#164）------------------------------------------------
+
+
+def _wire(capsys: pytest.CaptureFixture[str]) -> list[tuple[str, dict[str, Any]]]:
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    return [(line["event"], line["payload"]) for line in lines]
+
+
+@pytest.fixture
+def connectors(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """connector の名前 → 取り込みの動き（取り込む物を置く関数か、投げる失敗）。"""
+    import sys
+    from types import SimpleNamespace
+
+    actions: dict[str, Any] = {}
+
+    def fetch(entry: Any, project: Path) -> Any:
+        action = actions[entry.name]
+        if isinstance(action, Exception):
+            raise action
+        action()
+        return SimpleNamespace(threads=1, messages=2, start="continued")
+
+    monkeypatch.setattr(chat_minutes, "providers", lambda _c: [SimpleNamespace(name=name) for name in sorted(actions)])
+    monkeypatch.setattr(chat_minutes, "fetch_with_log", fetch)
+    monkeypatch.setattr(chat_minutes, "claim_jsonl_stdout", lambda: sys.stdout)
+    return actions
+
+
+def _run_json(project: Path) -> int:
+    return chat_minutes.run_chat_minutes(str(project), backend_name="claude", fetch=True, json_output=True)
+
+
+def test_fetch_then_minutes_on_the_wire(
+    project: Path, llm: Llm, connectors: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#164 AC-2。本文と発言者の名前は入らない。"""
+    connectors["slack"] = lambda: _fetch(project, "20261211-090000", _thread(ESTIMATE, AGREED), _thread(NEXT_DAY))
+    llm.answers = [BODY, rules.NOTHING]
+    assert _run_json(project) == 0
+    events = _wire(capsys)
+    assert [name for name, _ in events] == [
+        "chat_minutes_fetched",
+        "chat_minutes_started",
+        "chat_minutes_day",
+        "chat_minutes_day",
+        "chat_minutes_finished",
+    ]
+    assert events[0][1] == {"connector": "slack", "ok": True, "threads": 1, "messages": 2, "restarted": None}
+    assert events[1][1]["pending"] == ["2026-12-10", "2026-12-11"]
+    assert (events[2][1]["outcome"], events[2][1]["path"]) == (
+        "created",
+        "1_Communication/Minutes/20261210_チャット.md",
+    )
+    assert (events[3][1]["outcome"], events[3][1]["reason"]) == ("skipped", "nothing_decided")
+    assert events[4][1] == {"status": "completed", "reason": None}
+    text = json.dumps(events, ensure_ascii=False)
+    assert not any(secret in text for secret in ("木曜", "了解", "山田", "佐藤"))
+
+
+def test_failed_fetch_still_makes_minutes(
+    project: Path, llm: Llm, connectors: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#164 AC-4。1 つが失敗しても、ほかの connector と取り込み済みの会話は議事録になる。"""
+    from doggies.services.connector_store import ConnectorError
+
+    connectors["a"] = ConnectorError("missing_settings", "設定が足りません")
+    connectors["slack"] = lambda: _fetch(project, "20261211-090000", _thread(ESTIMATE))
+    assert _run_json(project) == 1
+    events = _wire(capsys)
+    assert events[0][1] == {
+        "connector": "a",
+        "ok": False,
+        "detail_code": "missing_settings",
+        "message": "設定が足りません",
+    }
+    assert events[1][1]["ok"] is True and events[-1][1]["status"] == "completed"
+    assert list(_minutes(project)) == ["20261210_チャット.md"]
+
+
+def test_nothing_new_and_failures_on_the_wire(
+    project: Path, llm: Llm, connectors: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    connectors["slack"] = lambda: None
+    assert _run_json(project) == 0 and _wire(capsys)[-1][1]["status"] == "nothing_new"
+    _fetch(project, "20261211-090000", _thread(ESTIMATE))
+    llm.answers = [RuntimeError("down")]
+    assert _run_json(project) == 1
+    events = _wire(capsys)
+    assert (events[-2][1]["outcome"], events[-2][1]["reason"]) == ("failed", "RuntimeError")
+    assert events[-1][1] == {"status": "failed", "reason": "days_failed"}
+
+
+def test_without_fetch_no_connector_is_called(project: Path, llm: Llm, connectors: dict[str, Any]) -> None:
+    """#164 AC-3"""
+    connectors["slack"] = RuntimeError("呼んではいけない")
+    assert _run(project) == 0
+
+
+def test_fetch_without_connector_fails(
+    project: Path, llm: Llm, connectors: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run_json(project) == 1 and _wire(capsys)[0][1]["detail_code"] == "no_connector"

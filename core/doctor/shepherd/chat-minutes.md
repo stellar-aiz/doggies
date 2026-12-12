@@ -1,5 +1,5 @@
 ### チャットの議事録が無い・古い・二重にある（#161）
-`doggies shepherd chat-minutes` は、`doggies connector fetch` が取り込んだ会話から 1 日 1 つの議事録を作る。記録は `.doggies/logs/shepherd/<時刻>-chat-minutes/`。会話を取ってくる側の失敗はここに出ないので、共有の手引きの connector の節を見る。
+`doggies shepherd chat-minutes` は、`doggies connector fetch` が取り込んだ会話から 1 日 1 つの議事録を作る。記録は `.doggies/logs/shepherd/<時刻>-chat-minutes/`。`--fetch` を付けた実行（Desktop のボタンもこれ）は、その前に会話を取り込む。取り込みの記録は `.doggies/logs/connector/<時刻>-fetch-<名前>/` に分かれ、失敗してもここには出ないので、共有の手引きの connector の節を見る。
 - `chat_minutes_input`（1 行。level warn は `skipped_runs` か `state=unreadable` があるとき。状態を開けずに止めたときは出ず、`chat_minutes_state_blocked` が出る）: `connectors`・`threads`・`runs`（読めた回の数）・`pending`（作る日）・`unchanged`（前に作ったときから発言が変わっていない日の数）。
   - `threads=0`: 取り込んだ会話が無い。先に `connector fetch` を実行する。
   - 期待した日が `pending` に無い: 発言が変わっていないので作らない（仕様）。その日の会話が取り込まれていないこともある。

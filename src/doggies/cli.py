@@ -1139,16 +1139,26 @@ def shepherd_lead(dir: str, last_client_meeting: str | None, verbose: bool, quie
 @click.argument("dir", default=".")
 @_BACKEND_OPTION
 @_EFFORT_OPTION
-def shepherd_chat_minutes(dir: str, backend_name: str | None) -> None:
+@click.option(
+    "--fetch", is_flag=True, default=False, help="先に、会話を取り込める全部の connector から増えた会話を取り込む。"
+)
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit JSON Lines events on stdout.")
+def shepherd_chat_minutes(dir: str, backend_name: str | None, fetch: bool, json_output: bool) -> None:
     """取り込んだチャットの会話から、1 日 1 つの議事録を 1_Communication/Minutes/ に作る。
 
-    先に doggies connector fetch で会話を取り込んでおく。まだ議事録の無い日と、発言が変わった日だけを作る。
+    先に doggies connector fetch で会話を取り込んでおくか、--fetch を付けて続けて行う。
+    まだ議事録の無い日と、発言が変わった日だけを作る。
     作り直すと、その日の議事録に書き足した内容は消える。
     """
     from doggies.commands.shepherd.chat_minutes import run_chat_minutes
 
     raise SystemExit(
-        run_chat_minutes(dir, backend_name=_resolve_backend(backend_name, dir, stages=("shepherd-chat-minutes",)))
+        run_chat_minutes(
+            dir,
+            backend_name=_resolve_backend(backend_name, dir, stages=("shepherd-chat-minutes",)),
+            fetch=fetch,
+            json_output=json_output,
+        )
     )
 
 
