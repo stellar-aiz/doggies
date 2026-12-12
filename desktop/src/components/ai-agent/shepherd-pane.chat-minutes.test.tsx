@@ -187,11 +187,11 @@ describe("実行と結果", () => {
     await finished("failed", "days_failed")
     await close(1)
     expect(screen.getByRole("button", { name: /20261210_チャット.md/ })).toBeTruthy()
-    expect(screen.getByText("2026-12-11: 議事録を作れませんでした")).toBeTruthy()
+    expect(screen.getByText("2026-12-11: 議事録を作れませんでした（empty）")).toBeTruthy()
     expect(screen.getByText(/1 回分を読めず/)).toBeTruthy()
     await user.click(screen.getByRole("button", { name: "もう一度実行" }))
     expect(mock.runs).toHaveLength(2)
-    expect(screen.queryByText("2026-12-11: 議事録を作れませんでした")).toBeNull()
+    expect(screen.queryByText("2026-12-11: 議事録を作れませんでした（empty）")).toBeNull()
   })
 
   it("AC-4: 取り込みの失敗は、議事録の側が成功・変化なしでも失敗として理由を出す", async () => {
@@ -211,6 +211,14 @@ describe("実行と結果", () => {
     await close(1)
     expect(screen.getByText(/最後まで進みませんでした/)).toBeTruthy()
     expect(records().at(-1)).toMatchObject({ chat_outcome: "no_result" })
+  })
+
+  it("檻に入る前に止まったら、CLI が出した理由を出す", async () => {
+    await begin()
+    await fetched()
+    await emit("error", { message: "Claude にログインしていません" })
+    await close(1)
+    expect(screen.getByText("Claude にログインしていません")).toBeTruthy()
   })
 
   it("前回までの記録を開けないときは、その理由を出す", async () => {
@@ -270,6 +278,19 @@ describe("寿命と排他", () => {
     await user.click(screen.getByRole("button", { name: "会議コックピットに戻る" }))
     await user.click(item()!)
     expect(mock.runs).toHaveLength(2)
+  })
+
+  it("「外部の記録から」の表示を閉じても、まだ見ていないチャットの結果は残る", async () => {
+    const { user } = await begin()
+    await user.click(screen.getByRole("button", { name: "会議コックピットに戻る" }))
+    await user.click(screen.getByRole("button", { name: "外部の記録から議事録を作成" }))
+    await fetchFailed()
+    await finished("nothing_new")
+    await close(1)
+    await user.click(screen.getByRole("button", { name: "会議コックピットに戻る" }))
+    await user.click(screen.getByRole("button", { name: "チャットの議事録の結果を見る" }))
+    expect(screen.getByText(/認証に失敗しました/)).toBeTruthy()
+    expect(mock.runs).toHaveLength(1)
   })
 
   it("AC-8: 同じプロジェクトで別の議事録の作成が動いている間は始められない", async () => {
