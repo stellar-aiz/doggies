@@ -1135,7 +1135,7 @@ def shepherd_lead(dir: str, last_client_meeting: str | None, verbose: bool, quie
         raise click.ClickException(f"{exc}\n\n詳しくは `doggies doctor shepherd` で原因を診断できます。") from exc
 
 
-@shepherd.command("chat-minutes")
+@shepherd.command("chat-minutes", cls=WireErrorCommand)
 @click.argument("dir", default=".")
 @_BACKEND_OPTION
 @_EFFORT_OPTION

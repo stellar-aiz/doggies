@@ -659,3 +659,26 @@ def test_fetch_without_connector_fails(
     project: Path, llm: Llm, connectors: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert _run_json(project) == 1 and _wire(capsys)[0][1]["detail_code"] == "no_connector"
+
+
+def test_failure_before_the_cage_reaches_the_wire(
+    project: Path, llm: Llm, connectors: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#164。檻に入る前の失敗の理由も JSON の行で出す（Desktop は stderr を画面に出さない）。"""
+    import click
+    from click.testing import CliRunner
+
+    from doggies.cli import cli
+
+    def refuse(*_args: Any, **_kwargs: Any) -> int:
+        raise click.ClickException("ログインを準備できません")
+
+    connectors["slack"] = lambda: None
+    monkeypatch.setattr(chat_minutes.confinement, "reexec_confined", refuse)
+    result = CliRunner().invoke(
+        cli, ["shepherd", "chat-minutes", "--backend", "claude", "--fetch", "--json", str(project)]
+    )
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert result.exit_code == 1
+    assert [event["event"] for event in events] == ["chat_minutes_fetched", "error"]
+    assert events[-1]["payload"]["message"] == "ログインを準備できません"

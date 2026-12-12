@@ -73,8 +73,8 @@ export type MinutesJobContextType = {
   start: (options: StartMinutesJobOptions) => void
   /** 実行中ジョブを明示停止して畳む（進捗ビューの停止ボタン）。停止手段はこれだけ。 */
   cancel: (projectDir: string) => void
-  /** 失敗したジョブと、終わったチャットの議事録の結果を畳む（ユーザーが読んで閉じた）。実行中には効かない。 */
-  dismiss: (projectDir: string) => void
+  /** 読み終えた表示を畳む。import は失敗したジョブ、chat は終わった結果だけを消す。実行中には効かない。 */
+  dismiss: (projectDir: string, view: "import" | "chat") => void
 }
 
 // MinutesJobProvider は minutes-job-provider.tsx に分離（コンポーネントと非コンポーネントの

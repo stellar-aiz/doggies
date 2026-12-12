@@ -1263,7 +1263,7 @@
   "新しく作成": "New",
   "作り直し": "Rebuilt",
   "{{date}}: 決定も依頼も無いので、議事録は作りませんでした": "{{date}}: no decisions or requests, so no minutes were created",
-  "{{date}}: {{reason}}": "{{date}}: {{reason}}",
+  "{{date}}: {{message}}（{{reason}}）": "{{date}}: {{message}} ({{reason}})",
   "議事録を作れませんでした": "Could not create the minutes",
   "もう一度実行": "Run again",
   "前回までの記録を開けないので止めました。議事録は変えていません。": "Stopped because the record of previous runs could not be opened. No minutes were changed.",
