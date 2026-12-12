@@ -34,6 +34,7 @@
   "{{value0}} 開始": "Started {{value0}}",
   "作業": "Work",
   "稼働中のエージェントはありません": "No agents are running",
+  "実行中 {{running}}・終了 {{finished}}": "{{running}} running · {{finished}} finished",
   "{{value0}} 終了": "{{value0}} finished",
   "{{value0}} 稼働中": "{{value0}} running",
   "{{value0}} を確認済みにして一覧から消す": "Mark {{value0}} as reviewed and dismiss",
