@@ -386,7 +386,9 @@ def _state_file(project: Path) -> Path:
 
 
 @pytest.mark.parametrize("how", ["broken", "deleted"])
-def test_lost_run_does_not_roll_minutes_back(project: Path, llm: Llm, how: str) -> None:
+def test_lost_run_does_not_roll_minutes_back(
+    project: Path, llm: Llm, capsys: pytest.CaptureFixture[str], how: str
+) -> None:
     """前に使った回が読めないか無いとき、古い回の中身で作り直すと決定が消える。"""
     _fetch(project, "20261210-180000", _thread(ESTIMATE))
     newer = _fetch(project, "20261210-190000", _thread(ESTIMATE, AGREED))
@@ -396,6 +398,7 @@ def test_lost_run_does_not_roll_minutes_back(project: Path, llm: Llm, how: str) 
     assert _run(project) == 1
     assert _minutes(project) == before and len(llm.prompts) == 1
     assert [d["reason"] for d in _days(project)] == ["conversation_lost"]
+    assert ".doggies/connector/slack/fetched/20261210-190000" in capsys.readouterr().out.replace("\n", "")
     newer.write_bytes(good)
     assert _run(project) == 0 and _minutes(project) == before and len(llm.prompts) == 1
 
@@ -459,7 +462,10 @@ async def test_state_that_cannot_be_opened_stops_without_changes(
     assert recent_minutes_titles(project) == ["見積もり"]
 
 
-@pytest.mark.parametrize("entry", [{"digest": "x", "minutes_id": ["a"]}, {"digest": "x", "threads": {"a": 1}}, "x"])
+@pytest.mark.parametrize(
+    "entry",
+    [{"digest": "x", "minutes_id": ["a"]}, {"digest": "x", "minutes_id": "minutes_x", "threads": {"a": 1}}, "x"],
+)
 def test_malformed_state_does_not_break_meetings(project: Path, llm: Llm, entry: object) -> None:
     _fetch(project, "20261210-180000", _thread(ESTIMATE))
     _state_file(project).parent.mkdir(parents=True)
@@ -487,6 +493,7 @@ def test_copy_of_the_minutes_is_not_touched(project: Path, llm: Llm) -> None:
     before = _minutes(project)
     assert _run(project) == 1 and _minutes(project) == before and len(llm.prompts) == 2
     assert [d["reason"] for d in _days(project)] == ["minutes_ambiguous"]
+    assert "20261210_別の名前.md" in _days(project)[0]["error"]
 
 
 def test_hand_edited_topics_are_ignored(project: Path, llm: Llm) -> None:
@@ -517,6 +524,8 @@ def test_permissions_are_kept(project: Path, llm: Llm) -> None:
 
 def test_heading_marks_in_code_are_not_titles() -> None:
     assert rules.parse_draft("## 手順\n\n```sh\n# 起動\nmake\n```\n").body
+    for code in ("```a``` を使う", "```sh\nmake\n  ```", "```sh\r\nmake\r\n```\r", "~~~\n# 起動\n~~~"):
+        assert rules.parse_draft(f"{code}\n\n## 手順\n本文").body, code
     with pytest.raises(rules.InvalidDraft, match="no_topic_heading"):
         rules.parse_draft("```\n## 話\n```\nおわり")
 

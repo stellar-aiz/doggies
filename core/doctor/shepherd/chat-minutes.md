@@ -12,9 +12,9 @@
   - `failed`: 次の実行でもう一度試す。`state_write_failed` のほかは、前の議事録と状態を変えていない。`reason`:
     - `empty` / `no_topic_heading` / `has_title` / `nothing_with_topics`（「何も無い」の印と話題の見出しが両方ある）= 応答を議事録にできない（出し直しを 1 回させた後）。
     - `conversation_lost` = 前に作ったときに使った回（`.doggies/connector/<名前>/fetched/` の下）が読めないか消されていて、古い会話しか無い。作り直すと決定が消えるので止めた。`skipped_runs` の回を読めるようにすれば直る。回を消したのなら、その日の会話がもう一度取り込まれるまで続く。今ある会話だけで作り直してよければ、`chat-minutes.json` のその日の `threads` を消す。
-    - `minutes_unreadable` = 前に作った議事録が見つからず、読めない議事録がある（二重に作らないために止めた）。
-    - `minutes_ambiguous` = 同じ ID の議事録が複数あり、最後に書いた場所にはどれも無い。控えの方のタグの `id` を消すと直る。
-    - `state_write_failed` = `chat-minutes.json` を書けなかった（`error` が例外の名前）。議事録は新しい中身になっていることがある。
+    - `minutes_unreadable` = 前に作った議事録が見つからず、読めない議事録がある（二重に作らないために止めた。`error` にそのファイル）。
+    - `minutes_ambiguous` = 同じ ID の議事録が複数あり、最後に書いた場所にはどれも無い（`error` にそのファイル）。控えの方のタグの `id` を消すと直る。
+    - `state_write_failed` = `chat-minutes.json` を書けなかった（`error` が例外の名前）。議事録は新しい中身になっていることがある。同じ実行の後の日で書ければ一緒に残るので、次の実行では作り直さないこともある。
     - ほかは例外の名前で、`error` が説明。
 - `chat_minutes_invalid_response`（warn）= 応答が議事録の形でなく、1 回だけ出し直させた。`chat_minutes_existing_topics` = 依頼に入れた既存の話題の件数（`from_chat` はチャットの議事録のタグから、`count` と `sources` は目次から）。`post_meeting_turn_transport_error` は共通の再送の記録で、ここでも出る。
 - `chat_minutes_not_excluded`（warn。会議の議事録を作る実行や `shepherd lead` で出る）= `chat-minutes.json` を開けず、チャットの議事録を会議の候補から外せないまま続けた。

@@ -53,7 +53,7 @@ _FIELDS = ("topics",)
 _H1 = re.compile(r"^#\s", re.MULTILINE)
 _H2 = re.compile(r"^##\s+\S", re.MULTILINE)
 #: コードブロック。中の ``# `` は見出しではない。
-_FENCED = re.compile(r"^(`{3,}|~{3,}).*?(?:^\1[`~]*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL)
+_FENCED = re.compile(r"^(`{3,}(?![^\n]*`)|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*\r?$|\Z)", re.MULTILINE | re.DOTALL)
 #: LLM に渡す、チャットの議事録の話題の上限（新しい日から取る）。
 _TOPICS_LIMIT = 100
 
