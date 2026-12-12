@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "doggies connector conversations thread",
+  "description": "能力 conversations の操作 fetch が out_dir/threads.jsonl に書く 1 行（1 スレッド = 親のメッセージとその返信のまとまり。#151）。サービスの形式からこの形へ直すのは connector。増えた物（新しいメッセージ・返信・編集）があったスレッドを、親と返信を全部含めて書く。日付は会話した日（YYYY-MM-DD）で、時刻は持たない。未知のキーはどの階層でも拒否する。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["thread", "started_on", "messages"],
+  "properties": {
+    "thread": {
+      "description": "connector が決めるスレッドの識別。1 回の fetch の中で一意。",
+      "type": "string",
+      "minLength": 1
+    },
+    "started_on": { "$ref": "#/$defs/date" },
+    "messages": {
+      "description": "会話した順。",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/message" }
+    }
+  },
+  "$defs": {
+    "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "format": "date" },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "author", "on", "text", "edited", "reply", "files"],
+      "properties": {
+        "id": { "description": "connector が決めるメッセージの識別。", "type": "string", "minLength": 1 },
+        "author": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "name"],
+          "properties": {
+            "id": { "type": "string" },
+            "name": { "description": "表示名。分からなければ空文字。", "type": "string" }
+          }
+        },
+        "on": { "$ref": "#/$defs/date" },
+        "text": { "description": "本文。加工しない。", "type": "string" },
+        "edited": { "type": "boolean" },
+        "reply": { "description": "親への返信なら true。", "type": "boolean" },
+        "files": {
+          "description": "添付の名前だけ。中身は取り込まない。",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": { "name": { "type": "string" } }
+          }
+        }
+      }
+    }
+  }
+}
