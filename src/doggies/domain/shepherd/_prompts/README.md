@@ -12,7 +12,7 @@ asset」の意図を示す Python 慣習。
 ## 配置の原則
 
 - 1 stage = 1 サブディレクトリ。`pre-meeting/` / `backyard-chat/` / `post-meeting/` /
-  `meeting-diagram/` の 4 種類で、shepherd の 4 stage に対応する（会議中の助言の
+  `meeting-diagram/` / `chat-minutes/` の 5 種類で、shepherd の 5 stage に対応する（会議中の助言の
   `in-meeting/` は #3185 で無くなり、そこにあったチャットの 2 枚は `backyard-chat/` へ移した）
 - 各サブディレクトリは `base.md` を持つ。同じ stage に別用途のテンプレートが
   あれば並列に置く（例: `post-meeting/repair.md`）。どのテンプレートをどの関数が
@@ -30,6 +30,8 @@ asset」の意図を示す Python 慣習。
 | `post-meeting/base.md` | `{full_transcript}` |
 | `post-meeting/repair.md` | （なし） |
 | `meeting-diagram/base.md` | `{minutes}` / `{minutes_name}` |
+| `chat-minutes/base.md` | `{date}` / `{conversation}` / `{charter_context}` / `{existing_topics}` / `{topics_max}` / `{topics_max_chars}` |
+| `chat-minutes/repair.md` | `{reason}` / `{nothing}` |
 
 ### `{` リテラルの escape
 
@@ -66,3 +68,5 @@ package data として併置する。Issue #202 / #353 の議論を参照。
 | `prompts.post_meeting_minutes_prompt(full_transcript)` | `post-meeting/base.md` |
 | `prompts.post_meeting_minutes_repair_prompt()` | `post-meeting/repair.md` |
 | `prompts.meeting_diagram_prompt(minutes, minutes_name)` | `meeting-diagram/base.md` |
+| `prompts.chat_minutes_prompt(...)` | `chat-minutes/base.md` |
+| `prompts.chat_minutes_repair_prompt(reason, nothing)` | `chat-minutes/repair.md` |

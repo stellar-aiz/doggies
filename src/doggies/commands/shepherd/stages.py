@@ -13,6 +13,7 @@ lifecycle を担う 1:N 構造。案 Y では物理的にファイル分割し�
 conversation。会議中の助言の stage（``shepherd-in-meeting``）は #3185 で無くなった。
 ``shepherd-lead`` は会議事前準備の one-shot stage (#764)。
 ``shepherd-meeting-diagram`` は書き終えた議事録から会議の図解 HTML を作る one-shot stage（#2540）。
+``shepherd-chat-minutes`` は取り込んだチャットの 1 日分の会話から議事録の本文を書く one-shot stage（#161）。
 ``shepherd-correct``（議事録メンテ、#1277）は継続対話の 1 ターンを担い、``commands/edit_turn.py``
 の共有ランナーで動く（文脈メンテ reframe は #1947 で doberman へ移った）。
 """
@@ -27,6 +28,7 @@ SHEPHERD_PRE_MEETING = load_stage_manifest("shepherd-pre-meeting")
 SHEPHERD_BACKYARD_CHAT = load_stage_manifest("shepherd-backyard-chat")
 SHEPHERD_POST_MEETING = load_stage_manifest("shepherd-post-meeting")
 SHEPHERD_MEETING_DIAGRAM = load_stage_manifest("shepherd-meeting-diagram")
+SHEPHERD_CHAT_MINUTES = load_stage_manifest("shepherd-chat-minutes")
 SHEPHERD_LEAD = load_stage_manifest("shepherd-lead")
 SHEPHERD_CORRECT = load_stage_manifest("shepherd-correct")
 SHEPHERD_DOCTOR = load_stage_manifest("shepherd-doctor")
@@ -38,6 +40,7 @@ ALL_STAGES: tuple[StageSpec, ...] = (
     SHEPHERD_BACKYARD_CHAT,
     SHEPHERD_POST_MEETING,
     SHEPHERD_MEETING_DIAGRAM,
+    SHEPHERD_CHAT_MINUTES,
     SHEPHERD_LEAD,
     SHEPHERD_CORRECT,
     SHEPHERD_DOCTOR,
