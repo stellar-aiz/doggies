@@ -2,7 +2,7 @@
 // 実 ShepherdPane と実 provider を描画し、外部 I/O だけを置き換える（LLM・CLI は起動しない）。
 //
 // 起動: npm run dev -- --config uat/shepherd-start-card.config.mjs --port <endpoints.desktop_dev の port>
-// 画面: /uat/shepherd-start-card.html?scenario=ready|no-project|preparing|setup-failed|meeting-recording|loading|settings-error|saving&lang=ja|en&theme=light|dark
+// 画面: /uat/shepherd-start-card.html?scenario=ready|no-project|preparing|setup-failed|meeting-recording|loading|settings-error|saving|chat-idle|chat-fetching|chat-making|chat-done|chat-empty|chat-failed|chat-fetch-failed&lang=ja|en&theme=light|dark
 import path from 'node:path'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -24,6 +24,29 @@ export function runShepherdListen({onEvent}){
 }
 export function runRegenerateMinutes(){return {cancel(){}}}
 export function runIngest(){return {cancel(){}}}
+// チャットから議事録を作成（#164）。scenario=chat-* のときだけ項目を出し、押すと決まった行を流す。
+const chatScenario=scenario.startsWith('chat-')&&scenario!=='chat-context'?scenario:null;
+export const canFetchConversations=(list)=>list.length>0;
+export async function listConnectors(){return chatScenario?[{name:'slack'}]:[]}
+export function runChatMinutes({onEvent,onClose}){
+  const e=(event,payload)=>onEvent({event,payload});
+  const day=(date,outcome,more)=>e('chat_minutes_day',{date,outcome,reason:null,path:outcome==='created'||outcome==='rebuilt'?'1_Communication/Minutes/'+date.replaceAll('-','')+'_チャット.md':null,...more});
+  const fetched=(threads,messages)=>e('chat_minutes_fetched',{connector:'slack',ok:true,threads,messages,restarted:null});
+  const started=(...pending)=>e('chat_minutes_started',{pending,skipped_runs:0});
+  const end=(status,reason=null)=>{e('chat_minutes_finished',{status,reason});onClose({code:status==='failed'?1:0,signal:null})};
+  setTimeout(()=>{
+    if(chatScenario==='chat-fetching')return;
+    if(chatScenario==='chat-empty'){fetched(0,0);started();return end('nothing_new')}
+    if(chatScenario==='chat-fetch-failed'){
+      e('chat_minutes_fetched',{connector:'slack',ok:false,detail_code:'auth_failed',message:'認証に失敗しました。token を確かめてください'});started();return end('nothing_new');
+    }
+    fetched(4,11);started('2026-12-10','2026-12-11','2026-12-12');day('2026-12-10','created');
+    if(chatScenario==='chat-making')return;
+    if(chatScenario==='chat-failed'){day('2026-12-11','failed',{reason:'empty',message:'議事録を作れませんでした'});day('2026-12-12','skipped');return end('failed','days_failed')}
+    day('2026-12-11','rebuilt');day('2026-12-12','skipped');end('completed');
+  },50);
+  return {cancel(){}};
+}
 export async function listRecordings(){return []}
 export function runShepherdLead(){return {promise:never(),cancel(){}}}
 export function listPostMeetingExtras(){return Promise.resolve([])}
@@ -83,7 +106,7 @@ if(scenario==='chat-context'){
 `
 
 const modules = new Set([
-  '@/lib/shepherd', '@/lib/app-log', '@/components/layout', '@/hooks/useSetupState', '@/hooks/useAgentRuns',
+  '@/lib/shepherd', '@/lib/connectors', '@/lib/app-log', '@/components/layout', '@/hooks/useSetupState', '@/hooks/useAgentRuns',
   '@/lib/project-files', '@/lib/chat', '@/lib/user-settings', '@tauri-apps/api/core', '@tauri-apps/api/event',
 ])
 

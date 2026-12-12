@@ -1,7 +1,7 @@
 import { jobRunning } from "@/lib/doberman-jobs"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useListenSession } from "@/hooks/useListenSession"
-import { useMinutesJob } from "@/hooks/useMinutesJob"
+import { useMinutesJob, type MinutesJobTarget } from "@/hooks/useMinutesJob"
 import { usePostMeetingExtras } from "@/hooks/usePostMeetingExtras"
 import { useDobermanChat, type DobermanChatContextType } from "@/hooks/useDobermanChat"
 import { useMinutesCorrectChat } from "@/hooks/useMinutesCorrectChat"
@@ -45,6 +45,11 @@ const EMPTY_LEDGER: Ledger = { live: {}, finished: [] }
 /** 整備の実行を持たない Doberman の context（会話だけを差し替えたテスト等）の受け皿。 */
 const NO_PATROLS: DobermanChatContextType["patrols"] = {}
 const NO_AUTO_PATROLS: DobermanChatContextType["autoPatrols"] = {}
+
+/** 議事録化ジョブの種類ごとの作業の事実。 */
+const MINUTES_JOB_ACTIVITY: Record<MinutesJobTarget["kind"], AgentRunActivity> = {
+  import: "importing-minutes", regenerate: "regenerating-minutes", chat: "making-chat-minutes",
+}
 
 /** 整備の対象ごとの作業の事実。対象を足したら型がここへの追加を求める。 */
 const PATROL_ACTIVITY: Record<DobermanSniffTarget, AgentRunActivity> = { minutes: "tidying-minutes", work: "tidying-work", data: "tidying-data" }
@@ -159,7 +164,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
         id: `${projectPath}::meeting::${job.target.kind}`,
         projectPath,
         agent: "meeting",
-        activity: job.target.kind === "import" ? "importing-minutes" : "regenerating-minutes",
+        activity: MINUTES_JOB_ACTIVITY[job.target.kind],
         startedAt: job.startedAt,
       })
     }

@@ -12,7 +12,7 @@ export type AgentRunStatus = "running" | "finished"
 
 /** Work facts, independent of UI language. The rail owns their display labels. */
 export type AgentRunActivity = "listening" | "stopping" | "generating-minutes" |
-  "importing-minutes" | "regenerating-minutes" | "maintaining-context" |
+  "importing-minutes" | "regenerating-minutes" | "making-chat-minutes" | "maintaining-context" |
   "correcting-minutes" | "preparing-meeting" | "creating-meeting-extras" | "tidying-minutes" | "tidying-work" | "tidying-data" | "tidying-all"
 
 /** A run's destination is a UI identity, independent of its display label and ledger id. */

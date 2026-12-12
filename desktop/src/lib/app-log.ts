@@ -16,12 +16,15 @@ export function appendAppLog(message: string): Promise<void> {
   return invoke('app_log_write', { message })
 }
 
+/** チャットの議事録の終わり方。no_result = 終わりの行が来ないままプロセスが終わった。 */
+export type ChatMinutesOutcome = 'completed' | 'nothing_new' | 'failed' | 'stopped' | 'no_result'
+
 /** Fixed diagnostic fields only. Native adds instance/PID/window to every record (#2414). */
 export type AppDiagnostic = {
   event: 'renderer_error' | 'renderer_rejection' | 'child_spawn' | 'child_close' | 'child_error' |
     'pane_layout' | 'window_layout' | 'child_kill' | 'child_terminate' | 'listen_session' | 'listen_stop' | 'listen_kill' |
     'completion_notification' | 'post_meeting_extras' | 'connector_settings' | 'shepherd_backend' | 'plugin_action' |
-    'regenerate_requested' | 'network_status' | 'listen_back'
+    'regenerate_requested' | 'network_status' | 'listen_back' | 'chat_minutes'
   llm_backend?: 'claude' | 'codex'
   // OS が通知するオンライン状態（#3103）。install 時の値と遷移ごとに 1 件。
   online?: boolean
@@ -39,6 +42,13 @@ export type AppDiagnostic = {
   extras_decision?: 'confirmed' | 'untouched' | 'modified_unconfirmed' | 'dismissed'
   extras_steps?: string[]
   extras_reason?: 'minutes_not_written' | 'catalog_unavailable' | 'busy' | 'spawn_failed' | 'nothing_selected' | 'cli_skipped'
+  // チャットから議事録を作る操作（#164）。list_failed = connector の一覧を読めず、項目を出せなかった。
+  // 件数だけで、日付・connector 名・失敗の文は載せない（それらは RunLog）。語彙の手引きは core/doctor/shepherd/chat-minutes.md。
+  chat_action?: 'list_failed' | 'requested' | 'finished'
+  chat_outcome?: ChatMinutesOutcome
+  fetched_count?: number
+  fetch_failed_count?: number
+  made_count?: number
   agent?: 'meeting' | 'work' | 'dev' | 'plan'
   // plugin の入口（#2716）。plugin 名と動作と件数だけ。入力値・引数・パスは載せない。
   action?: 'list_failed' | 'ran' | 'refused' | 'granted' | 'grant_failed'

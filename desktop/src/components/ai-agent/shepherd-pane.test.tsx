@@ -126,7 +126,7 @@ describe("ShepherdPane（#1121 議事録プレビュー切替）", () => {
         <MinutesJobContext.Provider value={{
           jobs: {},
           results: { "/proj/a": { minutes: { name: "20260102_beta.md", relPath: "1_Communication/Minutes/20260102_beta.md" }, version: 1, warnings: [] } },
-          start: vi.fn(), cancel: vi.fn(), dismiss: vi.fn(),
+          chats: {}, start: vi.fn(), cancel: vi.fn(), dismiss: vi.fn(),
         }}>
           <PostMeetingExtrasProvider><MinutesCorrectChatProvider>
             <ShepherdPane />
@@ -334,7 +334,7 @@ it("Escape stops the visible Shepherd minutes generation", async () => {
     <PaneLayoutProvider><ListenSessionProvider>
       <MinutesJobContext.Provider value={{
         jobs: { "/proj/a": { target: { kind: "import", filePath: "/proj/a/record.txt" }, status: "running", startedAt: 1, warnings: [] } },
-        results: {}, start: vi.fn(), cancel, dismiss: vi.fn(),
+        results: {}, chats: {}, start: vi.fn(), cancel, dismiss: vi.fn(),
       }}>
         <PostMeetingExtrasProvider><MinutesCorrectChatProvider>
           <PaneTestShepherdPane />

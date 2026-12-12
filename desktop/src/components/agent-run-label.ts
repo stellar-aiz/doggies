@@ -13,6 +13,7 @@ const ACTIVITY_LABELS = {
   "generating-minutes": "議事録を生成中",
   "importing-minutes": "外部の記録を議事録化中",
   "regenerating-minutes": "議事録を再生成中",
+  "making-chat-minutes": "チャットから議事録を作成中",
   "creating-meeting-extras": "会議後の成果物を作成中",
   "maintaining-context": "文脈をメンテ中",
   "correcting-minutes": "議事録を修正中",
