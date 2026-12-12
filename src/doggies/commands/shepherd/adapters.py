@@ -24,6 +24,7 @@ from doggies.commands.shepherd.browser import WebRTCBrowserCapture
 from doggies.commands.shepherd.backends import (  # noqa: F401  re-export: listen.py / tests が adapters 経由で参照
     _ShepherdStageContext,
     build_chat_backend,
+    build_chat_minutes_backend,
     build_meeting_diagram_backend,
     build_post_meeting_backend,
     build_pre_meeting_backend,
@@ -34,10 +35,13 @@ from doggies.commands.shepherd.stop_log import timed_close
 from doggies.services.project_memory import discovery
 from doggies.commands.shepherd.prompt_context import existing_topics, read_charter_context, recent_minutes_titles
 from doggies.domain.common.ports import TurnResult
+from doggies.domain.shepherd.chat_minutes import NOTHING, InvalidDraft, chat_topics, parse_draft
 from doggies.domain.shepherd.events import ShepherdEvent
 from doggies.domain.shepherd.ports import AudioCapture, AudioSource
 from doggies.domain.shepherd.types import ListenSessionConfig
 from doggies.domain.shepherd.prompts import (
+    chat_minutes_prompt,
+    chat_minutes_repair_prompt,
     chat_prompt,
     meeting_diagram_prompt,
     post_meeting_minutes_prompt,
@@ -287,6 +291,18 @@ def _minutes_repair_prompt_for(result: TurnResult) -> str | None:
     return post_meeting_minutes_repair_prompt()
 
 
+def _chat_minutes_repair_prompt_for(result: TurnResult) -> str | None:
+    """議事録にできない応答なら、理由を添えて出し直させる（#161）。"""
+    try:
+        parse_draft(result.text)
+    except InvalidDraft as exc:
+        runlog = current_runlog()
+        if runlog is not None:
+            runlog.event_sync("chat_minutes_invalid_response", stage="chat-minutes", level="warn", reason=exc.reason)
+        return chat_minutes_repair_prompt(exc.reason, NOTHING)
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Port 実装
 # ---------------------------------------------------------------------------
@@ -454,6 +470,29 @@ class _CliAgentGateway:
         )
         if self._telemetry is not None:
             self._telemetry.record_turn("post_meeting_minutes", result.metrics, new_session=True)
+        return result
+
+    async def chat_minutes(self, date: str, conversation: str) -> TurnResult:
+        """チャットの 1 日分の会話から議事録の本文を書く 1 turn（#161）。"""
+        indexed, topics_report = existing_topics(self._cwd)
+        from_chat = chat_topics(self._cwd)
+        topics = list(dict.fromkeys([*from_chat, *indexed]))
+        runlog = current_runlog()
+        if runlog is not None:
+            runlog.event_sync(
+                "chat_minutes_existing_topics",
+                stage="chat-minutes",
+                date=date,
+                from_chat=len(from_chat),
+                **topics_report,
+            )
+        result = await self._run_oneshot_stage(
+            lambda: build_chat_minutes_backend(self._cwd, backend_name=self._backend_name),
+            chat_minutes_prompt(date, conversation, read_charter_context(self._cwd, memory=False), topics),
+            repair_prompt_for=_chat_minutes_repair_prompt_for,
+        )
+        if self._telemetry is not None:
+            self._telemetry.record_turn("chat_minutes", result.metrics, new_session=True)
         return result
 
     async def meeting_diagram(self, minutes: str, minutes_name: str) -> TurnResult:

@@ -192,12 +192,13 @@ def _clean_items(raw: list) -> tuple[list, int]:
     return items, dropped
 
 
-def parse_minutes_fields(text: str | None) -> MinutesFields:
+def parse_minutes_fields(text: str | None, keys: tuple[str, ...] | None = None) -> MinutesFields:
     """区切りの後ろの 1 行 JSON（``{"participants": [...], "topics": [...]}``）を読む（#3202、Issue #92）。
 
     読めない部分は空の一覧にする（議事録の保存は止めない）。推測で埋めない。件数・字数は見ない（型の定義で検査する）。
+    ``keys`` は聞いた Property（省略時は ``minutes_field_keys()`` の全部。チャットの議事録は話題だけを聞く。#161）。
     """
-    keys = minutes_field_keys()
+    keys = minutes_field_keys() if keys is None else keys
     empty: dict[str, list] = {key: [] for key in keys}
     if text is None:
         return MinutesFields(empty, "missing")
