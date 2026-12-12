@@ -50,6 +50,13 @@
     "allow-notification-send",
     "allow-notification-withdraw",
     "opener:allow-reveal-item-in-dir",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "http://*" },
+        { "url": "https://*" }
+      ]
+    },
     "allow-secret-exists",
     "allow-save-secret",
     "allow-delete-secret",

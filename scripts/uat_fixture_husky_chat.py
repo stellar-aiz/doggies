@@ -10,6 +10,17 @@ from doggies.commands.husky.journal import SESSIONS_RELDIR, write_chat_record, w
 from doggies.paths import user_config_dir
 
 
+# 根拠の Web リンク（Markdown リンク・裸の URL）と成果物リンクを 1 つの回答に並べる（#155）。
+# クエリとフラグメントが既定のブラウザまで保たれるかを見るため、両方を付ける。
+_EVIDENCE_REPORT = "3_Work/20261023_0900_根拠確認/v1/report.md"
+_SAVED_REPLY = (
+    "検証用の保存済み応答です。\n\n"
+    "根拠: [出典ページ](https://example.com/evidence?source=uat&page=2#section-3)\n\n"
+    "参考: https://example.org/report?id=155#summary\n\n"
+    f"成果物: [{_EVIDENCE_REPORT}]({_EVIDENCE_REPORT})\n"
+)
+
+
 def seed(home: Path) -> Path:
     home = home.resolve()
     if not home.is_relative_to(Path("/tmp/doggies-uat").resolve()):
@@ -26,6 +37,10 @@ def seed(home: Path) -> Path:
             data["projects"].append({"path": str(project), "name": f"chat-{suffix}"})
         projects.append(str(project))
     project = Path(projects[0])
+    report = project / _EVIDENCE_REPORT
+    report.parent.mkdir(parents=True, exist_ok=True)
+    if not report.exists():
+        report.write_text("# 根拠の確認\n検証用の成果物です。\n")
     keys = {}
     for index, label in enumerate(("保存済み会話", "未送信の会話", "壊れた会話", "削除中の会話"), 268600):
         key = "sk1-" + f"{index:032x}"
@@ -40,7 +55,7 @@ def seed(home: Path) -> Path:
                 chat_key=key,
                 run_id="tk1-" + f"{index:032x}",
                 prompt="検証用の依頼",
-                reply="検証用の保存済み応答です。",
+                reply=_SAVED_REPLY,
                 session_id=None,
                 resume_session_id=None,
             )
