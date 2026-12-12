@@ -272,7 +272,20 @@ def test_unusable_cursor_tells_how_to_start_over(chat):
     chat.reply([], response={"ok": False, "error": {"code": "invalid_cursor", "message": "expired"}})
     code, payload = chat.fetch()
     assert code == 1 and payload["detail_code"] == "invalid_cursor"
-    assert str(chat.base / "fetch.json") in payload["message"]
+    assert str(chat.base / "fetch.json") in payload["message"] and "抜ける" in payload["message"]
+
+
+def test_failure_message_never_repeats_the_cursor(chat):
+    chat.reply([_thread()], cursor="1733900000abc")
+    chat.fetch()
+    chat.reply([], response={"ok": False, "error": {"code": "invalid_cursor", "message": "1733900000abc"}})
+    assert "1733900000abc" not in chat.fetch()[1]["message"]
+    assert "1733900000abc" not in chat.log()[0]
+
+
+def test_failure_code_of_another_type_is_an_invalid_response(chat):
+    chat.reply([], response={"ok": False, "error": {"code": ["x"]}})
+    assert chat.fetch()[1]["detail_code"] == "invalid_response"
 
 
 def test_failure_message_keeps_only_a_reason_name(chat):
