@@ -15,10 +15,10 @@ from contextvars import ContextVar
 from pathlib import Path
 from time import perf_counter
 
-from doggies.commands.doberman import data_scan, definitions, maintenance, records, work_sources
+from doggies.commands.doberman import data_scan, maintenance, records, work_sources
 from doggies.commands.project_maintenance import config_dir
 from doggies.domain.doberman import maintenance as rules
-from doggies.domain.doberman import work_tag
+from doggies.domain.doberman.tag import TAG_NAME
 from doggies.paths import is_link, is_link_stat, long_path
 from doggies.services.runlog import current_runlog
 
@@ -122,7 +122,7 @@ def _stamp(name: str, info: os.stat_result) -> list[int]:
 
 def _work_snapshot(base: Path, folder: Path, place: str, found: Snapshot) -> int:
     prefix = _key(base, folder)
-    tag = folder / work_tag.TAG_NAME
+    tag = folder / TAG_NAME
     skipped = _record(base, "work", tag, found)
     tagged = _key(base, tag) in found
 
@@ -222,9 +222,6 @@ def snapshot(project: Path, target: str) -> Snapshot:
     def safe(path: Path) -> bool:
         return all(not is_link(part) for part in path.parents if part.is_relative_to(base)) and not is_link(path)
 
-    definition = base / definitions.DEFINITIONS_RELDIR / f"{target}.md"
-    if safe(definition):
-        skipped += _record(base, target, definition, found)
     config = base / config_dir(target)
     if safe(config) and config.is_dir():
         for path in config.iterdir():

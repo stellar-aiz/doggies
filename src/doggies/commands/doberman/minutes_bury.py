@@ -79,8 +79,10 @@ from doggies.commands import session_lock
 from doggies.commands.doberman import records
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files, minutes_exclusion
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
-from doggies.domain.doberman.minutes_index import split_frontmatter
+from doggies.domain.common.object_types import bundled_object_types
+from doggies.domain.common.tags import read_tag
 from doggies.paths import CORRECTION_INFLIGHT_DIR, is_reparse_point
+from doggies.services import shepherd_session_manifest as session_manifest
 from doggies.services.runlog import RunLog
 
 SETTLE_INTERVAL_S = 1.0
@@ -331,12 +333,36 @@ def _in_correction(move: _Move, targets: set[str]) -> bool:
     return any(target == path or target.startswith(path + "/") for target in targets)
 
 
-def _session_id(path: Path) -> str | None:
+#: 会議の記録の置き場。各会議の manifest の ``minutes_id``（その会議で最後に作った議事録の ID）を共有の読み口で読む。
+SESSIONS_RELDIR = Path(".doggies") / "sessions"
+
+
+def _sessions_by_minutes(project: Path) -> dict[str, str]:
+    """議事録の ID → 会議の番号（``.doggies/sessions/{番号}/manifest.json`` の ``minutes_id``）。読めない物は飛ばす。"""
+    found: dict[str, str] = {}
+    root = project / SESSIONS_RELDIR
     try:
-        frontmatter, _, _ = split_frontmatter(path.read_bytes().decode("utf-8"))
-    except (OSError, UnicodeDecodeError):
+        names = sorted(os.listdir(root))
+    except OSError:
+        return found
+    for name in names:
+        if not _SESSION.fullmatch(name) or os.path.islink(root / name):
+            continue
+        minutes_id = session_manifest.read(root / name).get("minutes_id")  # 無い・読めない manifest は空
+        if isinstance(minutes_id, str) and minutes_id:
+            found.setdefault(minutes_id, name)
+    return found
+
+
+def _session_id(path: Path, sessions: dict[str, str]) -> str | None:
+    """議事録の会議の番号。タグの ``id`` を manifest の ``minutes_id`` で引き、無ければ旧い議事録の ``session_id``。"""
+    try:
+        tag = read_tag(path.read_bytes(), bundled_object_types(), "minutes")
+    except OSError:
         return None
-    value = frontmatter.get("session_id") if frontmatter else None
+    if tag.id is not None and (sid := sessions.get(tag.id)):
+        return sid
+    value = tag.values.get("session_id")
     return value if isinstance(value, str) and _SESSION.fullmatch(value) else None
 
 
@@ -345,8 +371,9 @@ def _hold_sessions(stack: contextlib.ExitStack, project: Path, paths) -> str | N
 
     ロックファイルが無い会議は誰も持っていないので確かめない（確かめるとロックファイルが増えるため）。
     """
+    sessions = _sessions_by_minutes(project)
     for path in paths:
-        sid = _session_id(path)
+        sid = _session_id(path, sessions)
         if sid is None or not session_lock.meeting_lock_exists(project, sid):
             continue
         try:

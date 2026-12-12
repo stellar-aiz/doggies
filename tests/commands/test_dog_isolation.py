@@ -101,6 +101,18 @@ def test_work_tools_import_only_doberman_records() -> None:
     assert imported == {"doggies.commands.doberman.records"}
 
 
+def test_work_tools_do_not_import_dog_domains() -> None:
+    """``commands/work/`` は犬の domain（``doggies.domain.{dog}``）を import しない（Issue #106）。"""
+    found = set()
+    for path in sorted((COMMANDS_ROOT / "work").rglob("*.py")):
+        found.update(
+            f"{path.name} -> {module}"
+            for module in _imported_modules(path)
+            if any(f"{module}.".startswith(f"doggies.domain.{dog}.") for dog in DOGS)
+        )
+    assert found == set()
+
+
 def test_doberman_init_has_no_imports() -> None:
     """``commands/doberman/__init__.py`` は docstring のみ（re-export しない。原則 3）。"""
     tree = ast.parse((COMMANDS_ROOT / "doberman" / "__init__.py").read_text(encoding="utf-8"))

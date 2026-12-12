@@ -31,6 +31,8 @@ export type HuskyJobSnapshot = {
   warnings: { title?: string; impact?: string; remedy?: string }[]
   error?: string | null
   closedAt?: number | null
+  /** 最新の文脈の消費（#136）。会話に 1 つ持ち、次の依頼の間も残る。未受信は null、取得失敗の後は percentage が null。 */
+  contextUsage?: { percentage: number | null } | null
 }
 export type StartHuskyChatRequest = {
   jobId: string; repoRoot: string; projectDir: string; chatKey?: string; view: unknown; backend?: 'claude' | 'codex'

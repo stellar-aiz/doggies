@@ -1,7 +1,8 @@
 """``doberman patrol --target minutes``: 議事録の目次を機械で作り直す（#3204、#3493）。
 
 目次は ``.doggies/index/minutes/ALL_INDEX.md``（1 件 1 行、1 ファイル）。目次だけを見るので ``--limit 0``（LLM を
-使わない）で走らせる。メタデータの補完は ``test_doberman_patrol_tag.py``。
+使わない）で走らせる。Issue #90 から目次に載るのは型の定義に合い ID のあるタグだけ。タグの書き方・行の形・ID の扱いは
+``test_doberman_tags.py``。
 """
 
 from __future__ import annotations
@@ -15,26 +16,30 @@ from click.testing import CliRunner
 
 from doggies.cli import cli
 from doggies.commands.doberman import records
-from doggies.domain.doberman import index_page
-from doggies.domain.doberman.minutes_index import MARK
+from tests import doberman_index
+from doggies.domain.doberman.index_page import MARK
+from doggies.utils.object_id import new_id
 
 _MINUTES = Path("1_Communication/Minutes")
 _INDEX_DIR = Path(".doggies/index/minutes")
 _INDEX = _INDEX_DIR / "ALL_INDEX.md"
 
-_WITH_FRONTMATTER = """---
+_WITH_FRONTMATTER = f"""---
+id: {new_id("minutes")}
 title: 定例会議
-started_at: '2026-10-14T10:30:00'
-duration_minutes: 60
-source_type: live_meeting
+date: 2026-10-14T10:30
 participants: [山田, 佐藤]
-agenda: [予算]
-language: ja
-session_id: 20261014_1030
+topics: [予算]
 ---
 
 # 定例会議
 """
+
+
+def _tagged(title: str, day: str) -> str:
+    """型の定義に合うタグ（Issue #90）。"""
+    head = f"id: {new_id('minutes')}\ntitle: {title}\ndate: {day}\nparticipants: []\ntopics: [会議]"
+    return f"---\n{head}\n---\n# {title}\n"
 
 
 @pytest.fixture(autouse=True)
@@ -50,10 +55,10 @@ def _fixed_today(monkeypatch):
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
     files = {
-        "20261101_0900_直下の会議.md": "# 直下の会議\n",
+        "20261101_0900_直下の会議.md": _tagged("直下の会議", "2026-11-01T09:00"),
         "202610/20261014_1030_定例会議.md": _WITH_FRONTMATTER,
         "2026/202609/20260930_0900_壊れた.md": "---\ntitle: [broken\n---\n# 壊れた frontmatter の会議\n",
-        "メモ.md": "# 日付の無いメモ\n",
+        "メモ.md": _tagged("日付の無いメモ", "").replace("date: \n", ""),
     }
     for name, text in files.items():
         path = tmp_path / _MINUTES / name
@@ -89,7 +94,7 @@ def _rows(project: Path) -> list[str]:
 
 
 def _locations(project: Path) -> list[str]:
-    return [row.split(" | ")[0].removeprefix("- 1_Communication/Minutes/") for row in _rows(project)]
+    return [path.removeprefix("1_Communication/Minutes/") for path in doberman_index.paths(project, "minutes")]
 
 
 def test_ac1_index_lists_all_minutes_newest_first_with_relative_paths(project):
@@ -97,27 +102,24 @@ def test_ac1_index_lists_all_minutes_newest_first_with_relative_paths(project):
     assert code == 0
     assert envelope["event"] == "patrol_completed"
     index = envelope["payload"]["index"]
-    expected = {"outcome": "written", "listed": 4, "path": _INDEX.as_posix()}
+    expected = {"outcome": "written", "listed": 3, "mismatched": 1, "path": _INDEX.as_posix()}
     assert index | expected == index and "pages" not in index
     assert _locations(project) == [
         "20261101_0900_直下の会議.md",
         "202610/20261014_1030_定例会議.md",
-        "2026/202609/20260930_0900_壊れた.md",
-        "メモ.md",
+        "メモ.md",  # 日時の無いタグは最後
     ]
     data = (project / _INDEX).read_bytes()
     assert b"\r" not in data and data.startswith(f"---\ngenerated_by: {MARK}\n---\n".encode())
 
 
-def test_ac2_frontmatter_items_show_participants_and_agenda(project):
+def test_ac2_rows_show_the_tag_values_by_their_names(project):
     _patrol(project, "--target", "minutes")
-    assert _rows(project) == [
-        "- 1_Communication/Minutes/20261101_0900_直下の会議.md | 2026-11-01 09:00 | 直下の会議",
-        "- 1_Communication/Minutes/202610/20261014_1030_定例会議.md | 2026-10-14 10:30 | 定例会議"
-        " | 種別: 会議 | 参加者: 山田、佐藤 | 議題: 予算",
-        "- 1_Communication/Minutes/2026/202609/20260930_0900_壊れた.md | 2026-09-30 09:00 | 壊れた frontmatter の会議",
-        "- 1_Communication/Minutes/メモ.md | 日付なし | 日付の無いメモ",
-    ]
+    tag_id = next(line for line in _WITH_FRONTMATTER.splitlines() if line.startswith("id: ")).removeprefix("id: ")
+    assert _rows(project)[1] == (
+        f'- {{"id": "{tag_id}", "path": "1_Communication/Minutes/202610/20261014_1030_定例会議.md", '
+        '"title": "定例会議", "date": "2026-10-14T10:30", "participants": ["山田", "佐藤"], "topics": ["予算"]}'
+    )
 
 
 def test_ac3_second_run_is_unchanged_and_does_not_write(project, monkeypatch):
@@ -135,15 +137,15 @@ def test_ac3_second_run_is_unchanged_and_does_not_write(project, monkeypatch):
 def test_ac4_added_and_removed_minutes_follow(project):
     _patrol(project, "--target", "minutes")
     added = project / _MINUTES / "20261120_1000_追加.md"
-    added.write_text("# 追加の会議\n", encoding="utf-8")
-    assert _patrol(project, "--target", "minutes", "--json")[1]["payload"]["index"]["listed"] == 5
+    added.write_text(_tagged("追加の会議", "2026-11-20T10:00"), encoding="utf-8")
+    assert _patrol(project, "--target", "minutes", "--json")[1]["payload"]["index"]["listed"] == 4
     assert _locations(project)[0] == "20261120_1000_追加.md"
     added.unlink()
     (project / _MINUTES / "メモ.md").unlink()
     _patrol(project, "--target", "minutes")
     assert "20261120_1000_追加.md" not in _locations(project)
     assert "メモ.md" not in _locations(project)
-    assert len(_rows(project)) == 3
+    assert len(_rows(project)) == 2
 
 
 def test_ac4_no_machine_index_is_left_in_the_minutes_folder(project):
@@ -156,7 +158,8 @@ def _many(project: Path, count: int) -> None:
     for day in range(count):
         name = f"2026{10 + day // 28:02d}{day % 28 + 1:02d}_0900_会議{day:03d}.md"
         path = project / _MINUTES / name
-        path.write_text(f"---\ntitle: 会議 {day}\nagenda: [{'議題' * 40}]\n---\n", encoding="utf-8")
+        long = _tagged(f"会議 {day}", "2026-10-01").replace("topics: [会議]", f"topics: [{'議' * 50}]")
+        path.write_text(long, "utf-8")
 
 
 def _old_page(project: Path, number: int) -> Path:
@@ -174,7 +177,7 @@ def test_ac2_many_minutes_go_into_one_file(project):
     assert code == 0 and envelope["payload"]["index"]["outcome"] == "written"
     assert [page.name for page in _pages(project)] == ["ALL_INDEX.md"]
     assert len((project / _INDEX).read_bytes()) > 32_000
-    assert sorted(_locations(project)) == sorted(set(_locations(project))) and len(_locations(project)) == 300 + 4
+    assert sorted(_locations(project)) == sorted(set(_locations(project))) and len(_locations(project)) == 300 + 3
 
 
 def test_ac5_old_page_without_the_mark_is_kept(project):
@@ -218,7 +221,7 @@ def test_ac5_unmarked_index_is_not_overwritten(project, existing):
     run = sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))[-1]
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     assert summary["status"] == "failed"
-    assert summary["failed_reasons"] == [{"reason": "index_unmarked"}]
+    assert summary["failed_reasons"] == [{"reason": "index_unmarked", "path": _INDEX.as_posix()}]
 
 
 def test_marked_index_edited_by_hand_is_regenerated(project):
@@ -247,8 +250,10 @@ def test_issue20_old_index_files_are_left_alone(project):
 @pytest.mark.parametrize("mark", [MARK, "doggies doberman sniff", "other-tool"])
 def test_issue35_generated_files_are_minutes(project, mark):
     """#35 AC-1: 先頭に ``generated_by`` を持つ ``.md``（以前の目次 ``INDEX.md``。Doberman の印・改名前の印・
-    ほかの道具の印）も、名前によらず普通の議事録として未確認に数え、目次に載せる。消さず、外した理由 ``generated`` は
-    RunLog に出ない。"""
+    ほかの道具の印）も、名前によらず普通の議事録として未確認に数える。消さず、外した理由 ``generated`` は
+    RunLog に出ない。タグとしては型の定義に無いキーを持つので、形の合わないタグとして報告し、目次には載せない
+    （Issue #90）。
+    """
     legacy = f"---\ngenerated_by: {mark}\nminutes_count: 0\n---\n# 議事録の目次\n".encode()
     (project / _MINUTES / "INDEX.md").write_bytes(legacy)
     (project / _MINUTES / "202610/20261001_目次.md").write_bytes(legacy)  # 日付の名前・月フォルダの中でも
@@ -257,20 +262,24 @@ def test_issue35_generated_files_are_minutes(project, mark):
     code, envelope = _patrol(project, "--target", "minutes", "--json")
     assert code == 0 and envelope["payload"]["index"]["outcome"] == "written"
     assert (project / _MINUTES / "INDEX.md").is_file()
-    assert "INDEX.md" in _locations(project) and "202610/20261001_目次.md" in _locations(project)
+    mismatched = {item["path"] for item in envelope["payload"]["tag"]["mismatched_items"]}
+    assert {"1_Communication/Minutes/INDEX.md", "1_Communication/Minutes/202610/20261001_目次.md"} <= mismatched
     kept = [e["payload"] for e in _events(project) if e["event"] == "minutes_bury_kept"]
     assert {"path": "INDEX.md", "reason": "undated"} in [{k: p[k] for k in ("path", "reason")} for p in kept]
     logs = "".join(p.read_text(encoding="utf-8") for p in (project / ".doggies/logs").rglob("events.jsonl"))
     assert '"generated"' not in logs and "generated_skipped" not in logs
 
 
-def test_ac6_broken_frontmatter_is_listed_by_h1_and_logged(project):
+def test_ac6_broken_frontmatter_is_reported_and_left_alone(project):
+    before = (project / _MINUTES / "2026/202609/20260930_0900_壊れた.md").read_bytes()
     code, envelope = _patrol(project, "--target", "minutes", "--json")
     assert code == 0
-    assert envelope["payload"]["index"]["frontmatter_unreadable"] == ["2026/202609/20260930_0900_壊れた.md"]
-    assert " | 2026-09-30 09:00 | 壊れた frontmatter の会議" in (project / _INDEX).read_text(encoding="utf-8")
-    unreadable = [e["payload"] for e in _events(project) if e["event"] == "minutes_frontmatter_unreadable"]
-    assert unreadable == [{"file": "2026/202609/20260930_0900_壊れた.md", "reason": "invalid_yaml", "field": None}]
+    [item] = envelope["payload"]["tag"]["mismatched_items"]
+    assert item["path"] == "1_Communication/Minutes/2026/202609/20260930_0900_壊れた.md"
+    assert (project / _MINUTES / "2026/202609/20260930_0900_壊れた.md").read_bytes() == before
+    assert "壊れた" not in (project / _INDEX).read_text(encoding="utf-8")
+    [event] = [e["payload"] for e in _events(project) if e["event"] == "minutes_tag_mismatched"]
+    assert event["file"] == "2026/202609/20260930_0900_壊れた.md" and event["reasons"] == item["reasons"]
 
 
 def test_ac6_no_minutes_writes_an_empty_index_and_sniff_says_current(tmp_path):
@@ -284,40 +293,18 @@ def test_ac6_no_minutes_writes_an_empty_index_and_sniff_says_current(tmp_path):
     assert _sniff(tmp_path)["index"] == "current"
 
 
-def test_long_agenda_is_cut_only_in_the_agenda_column_and_logged(project):
-    """1 行が上限を超える議事録だけ、議題の末尾を切って印を付ける。ログには場所・列の名前・大きさだけを残す。"""
-    agenda = "長い議題" * 3_000  # 36 KB
+def test_long_participants_are_listed_whole_in_one_line(project):
+    """目次は切り詰めない（上限は型の定義が持つ）。参加者 100 人 × 長い名前でも 1 行に全部載る。"""
+    people = ", ".join(f"{n:02d}" + "長い名前" * 3 for n in range(100))
     (project / _MINUTES / "20261102_1000_長い.md").write_text(
-        f"---\ntitle: 長い会議\nparticipants: [山田]\nagenda: {agenda}\n---\n", encoding="utf-8"
-    )
-    code, envelope = _patrol(project, "--target", "minutes", "--json")
-    assert code == 0
-    row = next(row for row in _rows(project) if "長い.md" in row)
-    assert len(row.encode()) <= index_page.MAX_LINE_BYTES
-    assert row.startswith(
-        "- 1_Communication/Minutes/20261102_1000_長い.md | 2026-11-02 10:00 | 長い会議 | 参加者: 山田 | 議題: 長い議題"
-    )
-    assert row.endswith("…（長いので以降を省きました。全文は議事録にあります）")
-    cut = [e["payload"] for e in _events(project) if e["event"] == "minutes_index_line_truncated"]
-    assert cut == [{"file": "20261102_1000_長い.md", "columns": ["agenda"], "bytes": len(row.encode())}]
-    assert "長い議題" not in json.dumps(cut, ensure_ascii=False)
-
-
-def test_extreme_title_and_participants_still_fit_one_line(project):
-    """UAT の発見: 題名 6,000 字・参加者 6,000 字の議事録でも、1 行は上限以下（#11 AC-7）。"""
-    (project / _MINUTES / "20261102_1000_極端.md").write_text(
-        f"---\ntitle: {'題' * 6_000}\nparticipants: [{'参' * 6_000}]\nagenda: {'議' * 6_000}\n---\n",
+        _tagged("長い会議", "2026-11-02T10:00").replace("participants: []", f"participants: [{people}]"),
         encoding="utf-8",
     )
     code, _ = _patrol(project, "--target", "minutes", "--json")
     assert code == 0
-    row = next(row for row in _rows(project) if "極端.md" in row)
-    assert len(row.encode()) <= index_page.MAX_LINE_BYTES
-    assert all(len(other.encode()) < 1_000 for other in _rows(project) if other != row)  # 他の行は切らない
-    assert row.startswith("- 1_Communication/Minutes/20261102_1000_極端.md | 2026-11-02 10:00 | 題")
-    cut = next(e["payload"] for e in _events(project) if e["event"] == "minutes_index_line_truncated")
-    assert cut["columns"] == ["agenda", "title"]  # 列の内部の名前（doctor が表示できる ASCII、#3569）
-    assert "題題" not in json.dumps(cut, ensure_ascii=False)
+    values = doberman_index.row(project, "minutes", "1_Communication/Minutes/20261102_1000_長い.md")
+    assert len(values["participants"]) == 100 and values["participants"][-1] == "99" + "長い名前" * 3
+    assert not [e for e in _events(project) if e["event"].endswith("_truncated")]
 
 
 @pytest.mark.parametrize("args", [(), ("--target", "tasks"), ("--target", "minutes", "--target", "nope")])
@@ -340,7 +327,7 @@ def test_ac8_index_md_is_counted_as_minutes_like_any_other_file(project):
     """#20: 目次は ``.doggies/index/`` の下だけなので、``Minutes/`` の ``INDEX.md`` も議事録として数える。"""
     _patrol(project, "--target", "minutes")
     paths = [m["path"] for m in _sniff_unreviewed(project)]
-    assert len(paths) == 4 and not any(path.startswith(".doggies") for path in paths)
+    assert len(paths) == 4 and not any(path.startswith(".doggies") for path in paths)  # タグの形によらず数える
     (project / _MINUTES / "INDEX.md").write_text("# 直下の INDEX も議事録として数える\n", encoding="utf-8")
     (project / _MINUTES / "202610/INDEX.md").write_text("# 下位フォルダの INDEX も数える\n", encoding="utf-8")
     paths = [m["path"] for m in _sniff_unreviewed(project)]
@@ -377,14 +364,12 @@ def test_sniff_counts_match_what_patrol_does(project):
     code, dry = _patrol(project, "--target", "minutes", "--dry-run", "--json")
     assert code == 0
     assert before["movable"] == len(dry["payload"]["bury"]["planned"]) == 1
-    assert before["incomplete"] == dry["payload"]["tag"]["incomplete"]
+    assert before["incomplete"] == dry["payload"]["tag"]["incomplete"] == 1
+    assert before["mismatched"] == dry["payload"]["tag"]["mismatched"] == 1
     code, envelope = _patrol(project, "--target", "minutes", "--json")
     assert code == 0
-    tag, index = envelope["payload"]["tag"], envelope["payload"]["index"]
-    assert before["incomplete"] == tag["incomplete"] == 3
     assert len(envelope["payload"]["bury"]["moved"]) == 1
-    assert before["unsupported"] == len(tag["unsupported"])
-    assert (before["index"], index["outcome"]) == ("stale", "written")
+    assert (before["index"], envelope["payload"]["index"]["outcome"]) == ("stale", "written")
     after = _sniff(project)
     _, envelope = _patrol(project, "--target", "minutes", "--json")
     assert (after["index"], after["movable"], envelope["payload"]["index"]["outcome"]) == ("current", 0, "unchanged")
@@ -399,40 +384,20 @@ def test_ac9_doctor_reads_counts_and_outcome(project):
     assert [run["run_kind"] for run in runs] == ["patrol", "patrol"]
     refused, written = runs
     events = {entry["event"]: entry for entry in written["events"]}
-    assert events["minutes_index_scanned"] == {
-        "event": "minutes_index_scanned",
-        "scanned": 4,
-        "listed": 4,
-        "with_frontmatter": 1,  # 壊れた frontmatter は数えない
-    }
-    assert events["minutes_index_written"] | {"outcome": "written"} == events["minutes_index_written"]
+    assert events["minutes_tag_scanned"] | {"complete": 3, "mismatched": 1} == events["minutes_tag_scanned"]
+    assert events["minutes_index_written"] | {"outcome": "written", "listed": 3} == events["minutes_index_written"]
     assert events["minutes_index_written"]["bytes"] > 0
-    assert events["minutes_frontmatter_unreadable"]["file"] == "20260930_0900_壊れた.md"
+    assert events["minutes_tag_mismatched"]["file"] == "1_Communication/Minutes/2026/202609/20260930_0900_壊れた.md"
     assert written["failures"] == []
     assert "index_unmarked" in refused["failures"]
     assert result.exit_code == 1
-
-
-def test_ac10_doctor_shows_the_index_vocabulary_by_name(project, monkeypatch):
-    """#3493 AC-10: 議題を切った議事録と目次の書き込みを、doctor が名前で出す。"""
-    monkeypatch.setattr(index_page, "MAX_LINE_BYTES", 2_000)
-    (project / _MINUTES / "20261102_1000_長い.md").write_text(f"---\nagenda: {'議題' * 1_000}\n---\n", "utf-8")
-    _patrol(project, "--target", "minutes")
-    result = CliRunner().invoke(cli, ["doctor", "doberman", str(project), "--json"])
-    (first,) = json.loads(result.output)["runs"]
-    cut = next(entry for entry in first["events"] if entry["event"] == "minutes_index_line_truncated")
-    assert cut["file"] == "1_Communication/Minutes/20261102_1000_長い.md" and cut["bytes"] > 0
-    assert cut["columns"] == ["agenda"]  # 切った列を doctor が名前で出す（#3569）
-    written = next(entry for entry in first["events"] if entry["event"] == "minutes_index_written")
-    assert written["outcome"] == "written" and written["bytes"] > 0
-    assert first["failures"] == []
 
 
 def test_failed_replace_keeps_previous_index_and_logs_os_error(project, monkeypatch):
     """#3019: 同期フォルダで置き換えが WinError 5 になっても、元の目次は残る。"""
     _patrol(project, "--target", "minutes")
     before = (project / _INDEX).read_bytes()
-    (project / _MINUTES / "20261120_1000_追加.md").write_text("# 追加\n", encoding="utf-8")
+    (project / _MINUTES / "20261120_1000_追加.md").write_text(_tagged("追加", "2026-11-20"), encoding="utf-8")
 
     real_replace = os.replace
 
@@ -466,6 +431,5 @@ def test_missing_minutes_folder_creates_nothing(tmp_path):
 def test_human_output_without_json(project):
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "minutes", "--limit", "0"])
     assert result.exit_code == 0
-    assert "--limit 0 のため、LLM を使ったメタデータの補完はしませんでした（未整備 2 件）。" in result.output
-    assert "目次を書き込みました: .doggies/index/minutes/ALL_INDEX.md（4 件）" in result.output
-    assert "frontmatter を読めなかった議事録: 2026/202609/20260930_0900_壊れた.md" in result.output
+    assert "形の合わないタグ" in result.output and "2026/202609/20260930_0900_壊れた.md" in result.output
+    assert "目次を書き込みました: .doggies/index/minutes/ALL_INDEX.md（3 件）" in result.output

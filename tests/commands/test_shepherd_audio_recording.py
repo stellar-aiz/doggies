@@ -183,28 +183,11 @@ def _finished_event(runlog) -> dict:
     return event
 
 
-def _save_minutes(project):
-    """議事録を保存し、frontmatter と RunLog の所要時間の理由を返す。"""
-    import yaml
+def test_ac1_ac2_join_recording_keeps_its_end(tmp_path):
+    """#3237-AC-1/AC-2: join の録音を正常に終える → manifest に開始と終了（所要時間の元の値）。 # [LOGIC]
 
-    from doggies.domain.shepherd.minutes import frontmatter_end
-    from doggies.domain.shepherd.parsers import parse_minutes_fields
-    from doggies.domain.shepherd.session import _write_minutes_md
-    from doggies.services.runlog import RunLog
-
-    from .conftest import read_runlog_events
-
-    with RunLog(cwd=project, dog="shepherd", run_kind="post-meeting") as runlog:
-        path = _write_minutes_md(_MINUTES, project, _SESSION, parse_minutes_fields("{}"))
-    assert path is not None
-    text = path.read_text(encoding="utf-8")
-    meta = yaml.safe_load(text[4 : frontmatter_end(text) - 4])
-    (event,) = [e for e in read_runlog_events(runlog.dir) if e["event"] == "post_meeting_minutes_frontmatter"]
-    return meta, event["payload"]["duration_reason"]
-
-
-def test_ac1_ac2_join_recording_keeps_its_end_and_minutes_get_the_duration(tmp_path):
-    """#3237-AC-1/AC-2: join の録音を正常に終える → manifest に開始と終了 → 所要時間は 45 分。 # [LOGIC]"""
+    所要時間は Issue #92 から議事録には書かない。元の値は manifest の ``sources`` に残る。
+    """
     from doggies.services import shepherd_session_manifest
 
     session, runlog = _record_join(tmp_path, _JoinCapture())
@@ -223,8 +206,6 @@ def test_ac1_ac2_join_recording_keeps_its_end_and_minutes_get_the_duration(tmp_p
         "saved": True,
         "error": None,
     }
-    meta, reason = _save_minutes(tmp_path)
-    assert meta["duration_minutes"] == 45 and reason is None
 
 
 @pytest.mark.parametrize(
@@ -244,34 +225,6 @@ def test_join_recording_without_a_trustworthy_end_keeps_no_end(tmp_path, capture
     event = _finished_event(runlog)
     assert event["level"] == "warn"
     assert event["payload"]["ended_at_omitted"] == omitted and event["payload"]["ended_at"] is None
-    meta, reason = _save_minutes(tmp_path)
-    assert meta["duration_minutes"] is None
-    assert reason == ("no_sources" if omitted == "no_audio" else "no_end")
-
-
-def test_ac3_existing_join_session_without_an_end_stays_empty(tmp_path):
-    """#3237-AC-3: 終了時刻の無い既存の manifest → 所要時間は空、RunLog に理由 no_end（今までと同じ）。 # [LOGIC]"""
-    from doggies.paths import SESSIONS_DIR
-    from doggies.services import shepherd_session_manifest
-
-    session = tmp_path / SESSIONS_DIR / _SESSION
-    session.mkdir(parents=True)
-    shepherd_session_manifest.update(session, sources={"join": {"started_at": 1_000.0, "incomplete": False}})
-    meta, reason = _save_minutes(tmp_path)
-    assert meta["duration_minutes"] is None and reason == "no_end"
-
-
-def test_ac3_recording_killed_before_teardown_has_no_sources(tmp_path):
-    """#3237: プロセスごと落ちた録音は後始末が走らず sources も無い → 所要時間は空（no_sources）。 # [LOGIC]"""
-    from doggies.paths import SESSIONS_DIR
-    from doggies.services import shepherd_session_manifest
-
-    session = tmp_path / SESSIONS_DIR / _SESSION
-    session.mkdir(parents=True)
-    shepherd_session_manifest.record_language(session, "ja")
-    shepherd_session_manifest.record_source_type(session, "live_meeting")
-    meta, reason = _save_minutes(tmp_path)
-    assert meta["duration_minutes"] is None and reason == "no_sources"
 
 
 _PARTIAL = "【録音の制約】会議音声: 一部欠落。欠けた音源の発言は議事録に含まれていません。"

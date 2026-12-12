@@ -7,6 +7,7 @@
 | dogs   | 各犬の stage 定義 (`{dog}/{stage}.md`)。frontmatter は Stage 設定、body は persona | ディスクに書かない                | `load_stage_manifest` が本プロセス内で read |
 | schema | 各犬のアウトプット形式を規定し、各犬の連携を担保するために使われる     | ディスクに書かない（validation 専用 + structured output で backend へ渡す）| `SCHEMA_DIR`（Python ランタイム専用）|
 | skills | 各犬の独自のスキルを定義し、各犬の振る舞いを規定するために使われる     | user scope `~/.claude/skills/`（Codex は `~/.agents/skills/`）へ常駐 install。content-hash manifest で冪等更新（#757） | `/skill-name`                  |
+| object_types.yaml | 同梱の型の定義。議事録・作業・データ・ルーチンの 4 つの型の表示名と Property（名前・表示名・値の形・上限）を書く（Issue #89） | ディスクに書かない | `domain/common/object_types.py` の `bundled_object_types` が本プロセス内で read（`OBJECT_TYPES_PATH`） |
 | doctor | 診断の手引き。共有の索引は `common.md`、本文は `shared/` と `shepherd/` に持ち主別に置く（#3725） | ディスクに書かない | `doggies doctor shepherd` は索引を渡し、LLM は該当する本文を読む（`DOCTOR_DIR`） |
 
 `dogs/` は注入されない: `load_stage_manifest` が `core/dogs/{dog}/{stage}.md` を 1 回 read し、

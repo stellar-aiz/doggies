@@ -5,9 +5,10 @@ Doberman の「整備」の欄の作業の行（移せる件数だけで押せ�
 provision のたびにこの 2 つのフォルダだけを作り直す。LLM は使わない。
 
 - ``20260101_work-move``（AC-11・AC-12・AC-13）: ``3_Work/`` の直下に、当月の作業、先月の ``*_業務構造``
-  （``v1/業務構造.xlsx``）、2 か月前の作業、去年の作業、ルーチンの定義の置き場 ``Routine/sample-routine/SKILL.md``
+  （``v1/業務構造.xlsx``）、2 か月前の作業、去年の作業、
+  ルーチンの定義の置き場 ``Routine/sample-routine/SKILL.md`` とそのタグ ``TAG.md``
   （作業ではない。理由 ``routine_definitions`` で残る、#3380）、そのルーチンで実行した当月の作業（``TAG.md`` に
-  ``routine: sample-routine``）、日付の無いフォルダ、``_archive/``、移動先に同じ名前が既にある作業。どの作業にも
+  ``routine``、ルーチンの ID）、日付の無いフォルダ、``_archive/``、移動先に同じ名前が既にある作業。どの作業にも
   ``TAG.md`` があり（未整備の作業は無い）、目次は最新。``status`` の
   ``sniff.work`` は、未整備 0・目次 ``current``・移せる件数（``movable``）だけが 1 以上を返す。業務構造のヒアリングの
   資料が ``2_Data/`` に 1 件ある（AC-12 で Husky に渡す）
@@ -27,10 +28,15 @@ from openpyxl import Workbook
 from PIL import Image
 from uat_fixture_paths import fixture_home, fresh_project
 
-from doggies.commands.doberman import records, work_index, work_tags
-from doggies.domain.doberman.index_page import NAME
+
+from doggies.commands.doberman import work_tags
 from doggies.commands.husky.journal import write_chat_record, write_turn
+from doggies.domain.doberman import tag as tag_rules
 from doggies.paths import user_config_dir
+from doggies.services.runlog import RunLog
+from doggies.domain.common.object_types import bundled_object_types
+from doggies.domain.common.tags import write_tag
+from doggies.utils.object_id import new_id
 
 PROJECT = "20260101_work-move"
 LINKS = "20260101_work-move-links"
@@ -147,9 +153,15 @@ def _destination(name: str, today: date) -> str:
 
 
 def _work(project: Path, place: str, summary: str, *, routine: str | None = None) -> Path:
+    """タグ（Issue #90 の型の定義）のある作業。``routine`` は使ったルーチンの ID。"""
     folder = project / "3_Work" / place
     _write(folder / "v1/outputs/findings.md", f"# {summary}\n\n- 調べた結果をまとめた\n")
-    _write(folder / "TAG.md", f"---\nsummary: {summary}\n" + (f"routine: {routine}\n" if routine else "") + "---\n")
+    name = place.rsplit("/", 1)[-1]
+    values: dict[str, object] = {"id": new_id("work"), "date": tag_rules.date_from_name(name) or "2026-01-01"}
+    values |= {"routine": routine} if routine else {}
+    tag = write_tag(None, bundled_object_types(), "work", values | {"topics": [summary]})
+    assert isinstance(tag, bytes), tag
+    _write(folder / "TAG.md", tag.decode())
     return folder
 
 
@@ -176,11 +188,11 @@ def _fresh(home: Path, name: str, title: str) -> Path:
 def _current_index(project: Path) -> None:
     """未整備が無いときの目次を、移動をせずに書く（``status`` の目次が ``current`` になる）。"""
     found = work_tags.scan(project)
-    assert not found.incomplete, [work.place for work in found.incomplete]
-    data = work_index.index_bytes(found)
-    written = records.write_index(project, work_index.INDEX_RELDIR, data, NAME)
-    if written.outcome not in ("written", "unchanged"):  # write_index は失敗を結果で返す
-        raise RuntimeError(f"fixture_index_not_written: {written.outcome} {written.reason}")
+    assert not found.pending, [unit.location for unit in found.pending]
+    with RunLog(cwd=project, dog="doberman", run_kind="uat-fixture") as log:
+        written = work_tags.regenerate_index(project, log)
+    if written.get("outcome") not in ("written", "unchanged"):  # 失敗は結果で返る
+        raise RuntimeError(f"fixture_index_not_written: {written.get('outcome')} {written.get('reason')}")
 
 
 def seed(home: Path) -> Path:
@@ -205,7 +217,11 @@ def seed(home: Path) -> Path:
     _work(project, older, "競合の調査")
     _work(project, previous_year, "昨年の売上分析")
     _write(project / "3_Work/Routine/sample-routine/SKILL.md", "# 週次レポート\n毎週月曜に売上をまとめる\n")
-    _work(project, routine_run, "週次の売上レポート", routine="sample-routine")
+    routine_id = new_id("routine")  # ルーチンのタグは work routine-id が書く形（id・name）
+    routine_tag = write_tag(None, bundled_object_types(), "routine", {"id": routine_id, "name": "sample-routine"})
+    assert isinstance(routine_tag, bytes), routine_tag
+    _write(project / "3_Work/Routine/sample-routine/TAG.md", routine_tag.decode())
+    _work(project, routine_run, "週次の売上レポート", routine=routine_id)
     _work(project, undated, "日付の無い資料置き場")
     _work(project, "_archive/20250101_0900_以前の退避", "以前の退避先に置いたもの")
     _work(project, clash, "直下の同名の調査")

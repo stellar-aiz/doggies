@@ -21,6 +21,7 @@ import jsonschema
 
 from doggies.assets import SCHEMA_DIR
 from doggies.domain.common.ports import TurnResult
+from doggies.domain.shepherd.minutes import LLM_PROPERTIES
 from doggies.domain.shepherd.types import (
     MinutesSummary,
     AgendaPosition,
@@ -147,36 +148,44 @@ def parse_minutes_summary(text: str) -> MinutesSummary | None:
     return MinutesSummary(**values)
 
 
-#: 議事録の参加者・議題を LLM が返すキー（#3202）。frontmatter の同名のキーへそのまま入る。
-MINUTES_FIELD_KEYS: tuple[str, ...] = ("participants", "agenda")
-#: 1 要素の長さと件数の上限。超えた要素は捨て、捨てた件数を RunLog に残す。
-MINUTES_FIELD_MAX_CHARS = 200
-MINUTES_FIELD_MAX_ITEMS = 100
+def minutes_field_keys() -> tuple[str, ...]:
+    """議事録の参加者・話題を LLM が返すキー（Issue #92）。タグの同名の Property へそのまま入る。
+
+    どの Property を聞くかは Shepherd が持つ（``minutes.LLM_PROPERTIES``）。件数と字数の上限は型の定義が持ち、
+    検査はタグを作るとき（``minutes.build_frontmatter``）に型の定義で行う。
+    """
+    return LLM_PROPERTIES
 
 
 @dataclass(frozen=True)
 class MinutesFields:
-    """LLM が区切りの後ろに返した参加者・議題と、読み取りの結末（#3202）。
+    """LLM が区切りの後ろに返した参加者・話題と、読み取りの結末（#3202、Issue #92）。
 
     ``block`` は ``ok`` / ``missing``（区切りが無い）/ ``invalid_json`` / ``not_object``。
-    ``errors`` はキーごとの問題（``missing_key`` / ``not_list``）、``dropped`` はキーごとに捨てた要素の数、
-    ``ignored_keys`` は知らないキーの名前。どれも値そのもの（人名など）は持たない。
+    ``errors`` はキーごとの問題（``missing_key`` / ``not_list``。その Property は空）、``dropped`` はキーごとに
+    捨てた要素（空・重複）の数、``ignored_keys`` は知らないキーの名前。どれも値そのもの（人名など）は持たない。
     """
 
-    values: dict[str, list[str]]
+    values: dict[str, list]
     block: str
     errors: dict[str, str] = field(default_factory=dict)
     dropped: dict[str, int] = field(default_factory=dict)
     ignored_keys: list[str] = field(default_factory=list)
 
 
-def _clean_items(raw: list) -> tuple[list[str], int]:
-    """文字列だけを残し、空白と改行を 1 つの空白に畳む。空・長すぎ・重複・上限超えは捨てて数える。"""
-    items: list[str] = []
+def _clean_items(raw: list) -> tuple[list, int]:
+    """文字列の空白と改行を 1 つの空白に畳み、空と重複を捨てて数える。
+
+    文字列でない要素はそのまま残す（タグを作るときの型の定義の検査が ``not_text`` で Property ごと外す）。
+    """
+    items: list = []
     dropped = 0
     for item in raw:
-        text = " ".join(item.split()) if isinstance(item, str) else ""
-        if not text or len(text) > MINUTES_FIELD_MAX_CHARS or text in items or len(items) >= MINUTES_FIELD_MAX_ITEMS:
+        if not isinstance(item, str):
+            items.append(item)
+            continue
+        text = " ".join(item.split())
+        if not text or text in items:
             dropped += 1
             continue
         items.append(text)
@@ -184,11 +193,12 @@ def _clean_items(raw: list) -> tuple[list[str], int]:
 
 
 def parse_minutes_fields(text: str | None) -> MinutesFields:
-    """区切りの後ろの 1 行 JSON（``{"participants": [...], "agenda": [...]}``）を読む（#3202）。
+    """区切りの後ろの 1 行 JSON（``{"participants": [...], "topics": [...]}``）を読む（#3202、Issue #92）。
 
-    読めない部分は空の一覧にする（議事録の保存は止めない）。推測で埋めない。
+    読めない部分は空の一覧にする（議事録の保存は止めない）。推測で埋めない。件数・字数は見ない（型の定義で検査する）。
     """
-    empty = {key: [] for key in MINUTES_FIELD_KEYS}
+    keys = minutes_field_keys()
+    empty: dict[str, list] = {key: [] for key in keys}
     if text is None:
         return MinutesFields(empty, "missing")
     body = text.strip()
@@ -201,10 +211,10 @@ def parse_minutes_fields(text: str | None) -> MinutesFields:
         return MinutesFields(empty, "invalid_json")
     if not isinstance(data, dict):
         return MinutesFields(empty, "not_object")
-    values: dict[str, list[str]] = {}
+    values: dict[str, list] = {}
     errors: dict[str, str] = {}
     dropped: dict[str, int] = {}
-    for key in MINUTES_FIELD_KEYS:
+    for key in keys:
         raw = data.get(key)
         if not isinstance(raw, list):
             errors[key] = "missing_key" if key not in data else "not_list"
@@ -213,5 +223,5 @@ def parse_minutes_fields(text: str | None) -> MinutesFields:
         values[key], count = _clean_items(raw)
         if count:
             dropped[key] = count
-    ignored = sorted(str(key) for key in data if key not in MINUTES_FIELD_KEYS)
+    ignored = sorted(str(key) for key in data if key not in keys)
     return MinutesFields(values, "ok", errors, dropped, ignored)

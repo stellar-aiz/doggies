@@ -12,7 +12,6 @@ LLM に渡す資料の材料で、抜粋は信用しない入力として呼び�
   ``MIN_PAGE_CHARS`` 字未満なら ``no_text_layer``（#3502）
 - メール（``.eml``）: 標準ライブラリの email。先頭 ``EML_HEAD_BYTES`` だけを読み、ヘッダ・添付の名前・本文の先頭
   （text/plain を優先、HTML だけならタグを落とす）。添付は復号しない（#3522）
-  件数の多いフォルダの束（#3503）では、``mail_headers`` がヘッダ部だけ（先頭 ``MAIL_HEAD_BYTES`` まで）を読む
 - Outlook のメール（``.msg``）: olefile で OLE の複合ファイルの決まった項目（MS-OXMSG）だけを読み、``.eml`` と同じ
   並びにする。olefile はストリームを丸ごと読むので、``MSG_STREAM_BYTES`` を超えるストリームは開かない。構造の欠陥は
   見逃さず例外にする（``DEFECT_INCORRECT``）。RTF だけの本文は展開しない。添付は名前だけ（#3526）
@@ -52,7 +51,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from email import message_from_bytes, policy
-from email.parser import BytesHeaderParser, HeaderParser
+from email.parser import HeaderParser
 from email.message import EmailMessage, Message
 from email.utils import format_datetime
 from pathlib import Path
@@ -77,7 +76,7 @@ MIN_PAGE_CHARS = 50
 MAX_SLIDES = 20
 EML_HEAD_BYTES = 4 * 1024 * 1024
 EML_BODY_CHARS = 4_000
-MAIL_HEAD_BYTES = 64 * 1024  # 束の判定で読むメールのヘッダ部の上限（AC-1 の実測で見直す、#3503）
+MAIL_HEAD_BYTES = 64 * 1024  # .msg の元のヘッダを読む上限（#3503 の束の判定から。束は Issue #90 で撤去）
 MSG_MAX_BYTES = 100 * 1024 * 1024
 MSG_STREAM_BYTES = 4 * 1024 * 1024  # .msg のストリーム 1 つの上限（本文・HTML・元のヘッダ）
 LINE_CHARS = 300  # メールのヘッダ 1 つ・ZIP の名前 1 つ
@@ -178,7 +177,7 @@ def format_of(name: str) -> str:
     return kinds.get(suffix, "other")
 
 
-def _decode(data: bytes, truncated: bool) -> str | None:
+def decode(data: bytes, truncated: bool) -> str | None:
     """文字にする。切った位置で割れた文字だけは捨てる。UTF-8・cp932 のどちらでもなければ ``None``。"""
     if b"\x00" in data:
         return None
@@ -201,7 +200,7 @@ def _text(path: Path, limits: _Limits = _HEAD) -> Excerpt:
     with path.open("rb") as stream:
         data = stream.read(limits.text_bytes + 1)
     truncated = len(data) > limits.text_bytes
-    if (text := _decode(data[: limits.text_bytes], truncated)) is None:
+    if (text := decode(data[: limits.text_bytes], truncated)) is None:
         return Excerpt("text", "", False, problem="not_text")
     return Excerpt("text", *_clip(text, truncated, limits.chars))
 
@@ -470,25 +469,6 @@ def _email(path: Path, limits: _Limits = _HEAD) -> Excerpt:
     return _mail_excerpt("email", lines, (attachments, len(attachments)), (body, cut or cut_head), limits.chars)
 
 
-def mail_headers(path: Path, names: tuple[str, ...]) -> dict[str, str] | None:
-    """メールのヘッダのうち ``names``（小文字）の値。先頭 ``MAIL_HEAD_BYTES`` までの最初の空行より前だけを読み、本文と
-    添付は読まない（#3503）。``.msg`` は元のメールのヘッダを読み、無い項目は差出人・件名・日付の項目で埋める（元の
-    ヘッダが無ければ自動送信の印も無い、#3526）。読めなければ None。"""
-    try:
-        if format_of(path.name) == "outlook":
-            return _outlook_headers(path, names)
-        with path.open("rb") as stream:
-            data = stream.read(MAIL_HEAD_BYTES)
-        head = data.replace(b"\r\n", b"\n").split(b"\n\n", 1)[0]
-        return _header_values(BytesHeaderParser(policy=policy.default).parsebytes(head), names)
-    except Exception:  # noqa: BLE001 -- 壊れたヘッダは形ごとに例外の型が違う（email の各ヘッダの解析・olefile）
-        return None
-
-
-def _header_values(message: Message, names: tuple[str, ...]) -> dict[str, str]:
-    return {name: str(value) for name in names if (value := message.get(name)) is not None}
-
-
 # --- Outlook のメール（.msg、#3526）。項目の名前と形は MS-OXMSG・MS-OXPROPS ---
 
 _MSG_ATTACH = "__attach_version1.0_#"
@@ -668,16 +648,6 @@ def _outlook(path: Path, limits: _Limits = _HEAD) -> Excerpt:
             return replace(found, details=found.details | {"body": source})
     except OleFileError as exc:  # OSError の子なので、ここで止めないと unreadable になる
         return Excerpt("outlook", "", False, details={"error": type(exc).__name__}, problem="broken")
-
-
-def _outlook_headers(path: Path, names: tuple[str, ...]) -> dict[str, str] | None:
-    """束の判定に使う .msg のヘッダ。元のヘッダの値を先に、無い差出人・件名・日付は .msg の項目で埋める。"""
-    with _open_msg(path) as msg:
-        if isinstance(msg, str):
-            return None
-        transport = _transport(msg)
-        found, fields = _header_values(transport, names), _outlook_fields(msg, transport)
-        return {name: value for name in names if (value := found.get(name) or fields.get(name))}
 
 
 def _zip_name(info: zipfile.ZipInfo) -> str:

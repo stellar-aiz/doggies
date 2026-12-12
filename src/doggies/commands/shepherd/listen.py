@@ -245,7 +245,7 @@ def run_listen(
             held.enter_context(acquire_session(abs_dir, session_ts))
             # 会議の言語は録音の属性として session に残す。会議後の処理はここから読む（#3098）。
             shepherd_session_manifest.record_language(abs_dir / SESSIONS_DIR / session_ts, language)
-            # 会議の種別は議事録の frontmatter の source_type になる（#3202）。
+            # 会議の種別を session に残す（#3202。議事録には書かない、Issue #92）。
             shepherd_session_manifest.record_source_type(abs_dir / SESSIONS_DIR / session_ts, SOURCE_LIVE_MEETING)
             sleep_inhibitor.start()
             audio_failure = asyncio.run(

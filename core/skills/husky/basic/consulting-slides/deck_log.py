@@ -101,5 +101,6 @@ def guard():
         with run() as r:
             r.stop("skill_dir_read_only",
                    f"スキルの正本（{HERE}）は書き換えられない。"
-                   "スキルのフォルダを project 内へ写し（例：cp -R <SKILL_DIR> 3_Work/{日時}_テンプレート/consulting-slides）、"
+                   "work start name -- テンプレート で作業フォルダと版を決め、"
+                   "返った版の下の consulting-slides/ へスキルのフォルダを project 内へ写し、"
                    "写したフォルダのスクリプトで実行する（SKILL.md「テンプレートを替えるとき」）")

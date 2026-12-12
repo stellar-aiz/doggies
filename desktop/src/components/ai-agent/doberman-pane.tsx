@@ -2,10 +2,9 @@ import { ScrollViewport } from "@/components/ui/pane"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { memo, useEffect, useMemo, useRef, useState } from "react"
-import { ChevronLeft, FolderTree, Footprints, HardDrive } from "lucide-react"
+import { ChevronLeft, FolderTree, HardDrive } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { usePaneLayout } from "@/hooks/pane-layout-provider"
-import { Badge } from "@/components/ui/badge"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
 import { ChatList, ChatRow } from "@/components/ai-agent/chat-list"
 import { ChatComposer } from "@/components/ai-agent/chat-composer"
@@ -19,7 +18,6 @@ import { ChatDeleteDialog } from "@/components/ai-agent/chat-delete-dialog"
 import { ProjectFileDoc } from "@/components/ai-agent/project-file-doc"
 import { DobermanFreeUpDialog } from "@/components/ai-agent/doberman-free-up-dialog"
 import { DobermanSniffSection } from "@/components/ai-agent/doberman-sniff-section"
-import { DobermanTrackProposals } from "@/components/ai-agent/doberman-track-proposals"
 import { ProjectMemorySection } from "@/components/ai-agent/project-memory-section"
 import { ThinkingIndicator } from "@/components/ai-agent/thinking-indicator"
 import { SkillLaunchButton } from "@/components/ai-agent/skill-launch-button"
@@ -43,9 +41,6 @@ import { importedPrompt, promptWithAttachments, splitAttachmentPrompt } from "@/
 export const CONTEXT_FILES = ["0_KeyContext/charter.md", "0_KeyContext/stakeholders.md"] as const
 /** もう有効でない経緯の置き場（#3731）。犬は追記だけで、利用者は手で直せる。字数の合計には含めないので、字数の注記の下に置く。 */
 export const HISTORY_FILE = "0_KeyContext/history.md"
-
-// 探し方（ユースケース）を決める会話の依頼文（#3550）。CLI の doberman marking と同じ文。候補の件数は #3551。
-const MARKING_PROMPT = "繰り返し探す物の探し方を残したい。何を探したいかを聞いて、一緒に決めて"
 
 const COMPOSER_PLACEHOLDER = "ドーベルマンに文脈の更新を依頼… (Enter で送信)"
 const historyDate = (at: string) => new Date(at).toLocaleString("ja-JP")
@@ -86,21 +81,6 @@ function KeyContextSize({ size, tidy }: { size: DobermanKeyContextSize; tidy?: D
   )
 }
 
-/** タブに出す未反映の議事録の件数（#2583）。数えるのは DobermanChatProvider。0 件なら出さない。 */
-export function DobermanTabBadge({ projectDir }: { projectDir: string }) {
-  useUiTranslation()
-  const count = useDobermanChat().minutes[projectDir]?.unreviewed.length ?? 0
-  if (count === 0) return null
-  return (
-    <Badge
-      aria-label={uiT("未反映の議事録 {{count}} 件", { count })}
-      className="absolute top-1/2 left-full ml-1.5 h-4 min-w-4 -translate-y-1/2 px-1 text-[10px]"
-    >
-      {count}
-    </Badge>
-  )
-}
-
 /** Conversation identity is independent of the selected project and provider ID. */
 export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }) {
   useUiTranslation()
@@ -110,9 +90,6 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const key = projectDir ? selected[projectDir] : undefined
   const proposal = projectDir ? proposalStatus[projectDir] : undefined
   const proposalChatKey = proposal?.status === 'reply_pending' ? proposal.chatKey : undefined
-  const trackStatus = projectDir ? minutes[projectDir]?.track : undefined
-  const track = trackStatus && "count" in trackStatus ? trackStatus : undefined
-  const candidates = track?.count ?? 0
   const keyContext = projectDir ? minutes[projectDir]?.key_context : undefined
   const job = key ? jobs[key] : undefined
   const history = projectDir ? histories[projectDir] : undefined
@@ -299,11 +276,6 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           {keyContext && <KeyContextSize size={keyContext} tidy={projectDir ? tidyStatus?.[projectDir] : undefined} />}
           <ProjectFileDoc key={`${projectDir}::${HISTORY_FILE}`} projectDir={projectDir} relPath={HISTORY_FILE} filename={HISTORY_FILE.split('/').pop()!} reloadKey={thinking} missingAsEmpty />
           {!thinking && !closed && <SuggestionSection>
-            <li>
-              <SkillLaunchButton icon={Footprints} title={uiT("情報の探し方の目次を作る")} hint={uiT("繰り返し探す物の探し方を会話で決めて、目次に残します")} badge={{ count: candidates, label: uiT("探し方の候補と見直し {{count}} 件", { count: candidates }) }} onClick={() => submit(MARKING_PROMPT, false, true)} />
-              {!!track?.proposals?.length &&
-                <DobermanTrackProposals key={projectDir} proposals={track.proposals} />}
-            </li>
             <li><SkillLaunchButton icon={FolderTree} title={uiT("フォルダの整理のしかたを決める")} hint={uiT("議事録・データ・作業をどこにしまうか、ドーベルマンと相談します")} onClick={() => submit(uiT("フォルダの整理のしかたを相談したい。まず、どのフォルダを変えたいか聞いて。"), false, true)} /></li>
             {/* 容量を減らす（#3209、LLM 不使用）。「整備」の欄は未整備が無いと隠れる（#3208）ので、いつでも押せるここに置く。 */}
             <li><SkillLaunchButton icon={HardDrive} title={uiT("容量を減らす")} hint={uiT("消してよい録音や古い実行ログを選んで削除します")} onClick={() => setFreeUpOpen(true)} /></li>

@@ -21,7 +21,6 @@ from doggies.cli import cli
 from doggies.commands.doberman import (
     bury,
     patrol,
-    data_scan,
     data_tags,
     doctor,
     minutes_bury,
@@ -29,6 +28,7 @@ from doggies.commands.doberman import (
     patrol_all,
     stages,
     tagging,
+    tags,
     work_tags,
 )
 from doggies.commands.doberman.doctor import run_doctor
@@ -48,7 +48,7 @@ def _item(spec, prompt: str) -> str:
     if spec is stages.DOBERMAN_TAG_MINUTES:
         return prompt.split("# 会議 ", 1)[1].split("\n", 1)[0].strip()
     if spec is stages.DOBERMAN_TAG_WORK:
-        return prompt.split("作業フォルダ名: ", 1)[1].split("\n", 1)[0]
+        return prompt.split("作業フォルダ: ", 1)[1].split("\n", 1)[0]
     if "フォルダ: " in prompt:
         return prompt.split("フォルダ: ", 1)[1].split("\n", 1)[0]
     return prompt.split("データ: ", 1)[1].split("\n", 1)[0]
@@ -56,12 +56,10 @@ def _item(spec, prompt: str) -> str:
 
 def _reply(spec, prompt: str) -> dict:
     keys = prompt.split("返す項目: ", 1)[1].split("\n", 1)[0].split(", ") if "返す項目: " in prompt else []
-    if spec is stages.DOBERMAN_TAG_MINUTES:
-        return {"participants": ["山田"], "agenda": ["定例"]}
-    if spec is stages.DOBERMAN_TAG_WORK:
-        values = {"status": "進行中", "summary": "概要", "continues": ""}
-    else:
+    if spec is stages.DOBERMAN_TAG_DATA:  # 直置きのデータのしまう先と名前（bury）
         values = {"kind": "文書・報告書", "summary": "資料", "topic": "営業", "short_name": "資料"}
+    else:  # タグ（Issue #90）
+        values = {"title": "定例", "participants": ["山田"], "topics": ["定例"]}
     return {key: values[key] for key in keys}
 
 
@@ -248,7 +246,7 @@ def test_ac2_runs_batches_until_nothing_is_left(tmp_path, monkeypatch, children)
     assert minutes["batches"] >= 2
     assert last["targets"]["work"]["written"] == 3 and last["targets"]["data"]["written"] == 2
     assert children == ["minutes", "work", "data"]
-    assert len(fake.asked) == len(set(fake.asked)) == 205 + 3 + 2 * 2  # データはファイルとフォルダに 1 回ずつ
+    assert len(fake.asked) == len(set(fake.asked)) == 205 + 3 + 2  # データはフォルダに 1 回ずつ（Issue #90）
     assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
 
 
@@ -326,7 +324,7 @@ def test_ac4_ten_consecutive_failures_halt_then_resume_from_the_rest(tmp_path, m
     assert last["targets"]["minutes"]["state"] == "halted"
     assert last["targets"]["minutes"]["written"] == 15
     # 止まった後に始めた呼び出しは無い（並行の 6 件のうち、止まる前に始まった分だけ多い）。
-    assert tagging.STREAK_LIMIT <= capped.refused < tagging.STREAK_LIMIT + minutes_tags.CONCURRENCY
+    assert tagging.STREAK_LIMIT <= capped.refused < tagging.STREAK_LIMIT + tags.CONCURRENCY
     assert children == ["minutes"]  # 後の対象は起こさない
     assert last["targets"]["work"]["state"] == "pending"
     done = {
@@ -349,7 +347,7 @@ def test_provider_limit_halts_at_once(tmp_path, monkeypatch, children):
     assert _invoke(tmp_path)[0] == 1
     last = _ledger(tmp_path)
     assert (last["outcome"], last["reason"]) == ("unfinished", "provider_limit")
-    assert fake.refused < minutes_tags.CONCURRENCY + 1
+    assert fake.refused < tags.CONCURRENCY + 1
 
 
 def _codex_usage_limit() -> Exception:
@@ -374,7 +372,7 @@ def test_codex_usage_limit_halts_at_the_first_failure(tmp_path, monkeypatch, chi
     assert last["targets"]["minutes"]["state"] == "halted"
     assert last["targets"]["minutes"]["written"] == 0
     # 止まる前に並行で始まった分だけ。止まった後に始めた呼び出しは無い。
-    assert len(fake.asked) <= minutes_tags.CONCURRENCY
+    assert len(fake.asked) <= tags.CONCURRENCY
     assert children == ["minutes"]
 
 
@@ -413,7 +411,7 @@ def test_codex_rate_limit_halts_at_the_first_failure(tmp_path, monkeypatch, chil
     last = _ledger(tmp_path)
     assert (last["outcome"], last["reason"]) == ("unfinished", "provider_rate_limited")
     assert last["targets"]["minutes"]["state"] == "halted"
-    assert len(fake.asked) <= minutes_tags.CONCURRENCY
+    assert len(fake.asked) <= tags.CONCURRENCY
     assert children == ["minutes"]
     assert [e["reason"] for e in _events_named(tmp_path, "patrol_all_halted")] == ["provider_rate_limited"]
 
@@ -430,27 +428,6 @@ def test_a_child_that_writes_no_ledger_stops_the_run(tmp_path, monkeypatch):
         "halted",
     )
     assert len(started) == 1
-
-
-# ---------------------------------------------------------------------------
-# データの 1 回に読む上限は、まとまりごと（#3489 の確認）
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(("files", "size"), [(3, 1 << 30), (500, 1)])
-def test_data_examine_limit_is_per_batch_and_the_run_still_ends(tmp_path, monkeypatch, children, files, size):
-    monkeypatch.setattr(patrol_all, "BATCH", 5)
-    monkeypatch.setattr(data_scan, "MAX_EXAMINE_FILES", files)
-    monkeypatch.setattr(data_scan, "MAX_EXAMINE_BYTES", size)  # 1 バイトなら 1 まとまりに 1 件だけ調べる
-    _seed(tmp_path, data=7)
-    _use(fake := _Fake(), monkeypatch)
-    code, payload = _invoke(tmp_path)
-    assert code == 0, payload
-    data = _ledger(tmp_path)["targets"]["data"]
-    assert (data["state"], data["remaining"]) == ("done", 0) and data["batches"] >= 3
-    assert sorted(fake.asked) == sorted(set(fake.asked)) and len(fake.asked) == 14
-    tags = sorted((tmp_path / _DATA).glob("*/TAG.md"))
-    assert len(tags) == 7 and all("\ncontents: ''\n" not in tag.read_text(encoding="utf-8") for tag in tags)
 
 
 # ---------------------------------------------------------------------------
@@ -592,60 +569,24 @@ def _touch(path: Path, seconds: int) -> None:
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + seconds * 1_000_000_000))
 
 
-def test_3609_ac1_mtime_only_change_is_rechecked_without_llm(tmp_path, monkeypatch, children):
+@pytest.mark.parametrize("change", ["touch", "rewrite"])
+def test_3609_a_file_changed_after_its_folder_was_tagged_is_not_asked_again(tmp_path, monkeypatch, children, change):
+    """タグはフォルダに付くので、タグを書いた後に中のファイルが変わっても聞き直さない（Issue #90）。"""
     _seed(tmp_path, data=2)
     target = tmp_path / _DATA / "資料000" / "営業.txt"
-    _after_data_batches(monkeypatch, lambda count: count == 1 and _touch(target, 5))
-    _use(fake := _Fake(), monkeypatch)
-    code, payload = _invoke(tmp_path)
-    assert code == 0, payload
-    data = _ledger(tmp_path)["targets"]["data"]
-    assert (data["state"], data["remaining"]) == ("done", 0) and "reason" not in data
-    assert len(fake.asked) == 2 * 2  # 変えない実行と同じ（ファイルとフォルダに 1 回ずつ）
-    examined = [e for e in _events_named(tmp_path, "data_tag_examined") if e["file"] == "資料000/営業.txt"]
-    assert [e["outcome"] for e in examined] == ["ok", "ok"]
-
-
-def test_3609_ac2_content_changed_after_asked_is_left_with_reason(tmp_path, monkeypatch, children, capsys):
-    _seed(tmp_path, data=2)
-    target = tmp_path / _DATA / "資料000" / "営業.txt"
-    _after_data_batches(monkeypatch, lambda count: count == 1 and _write(target, "書き換えた資料\n"))
+    if change == "touch":
+        _after_data_batches(monkeypatch, lambda count: count == 1 and _touch(target, 5))
+    else:
+        _after_data_batches(monkeypatch, lambda count: count == 1 and _write(target, "書き換えた資料\n"))
     _use(fake := _Fake(), monkeypatch)
     code, payload = _invoke(tmp_path)
     assert code == 0, payload
     last = _ledger(tmp_path)
     data = last["targets"]["data"]
-    assert (data["state"], data["reason"], data["remaining"]) == ("left", "tried_this_run", 1)
+    assert (data["state"], data["remaining"]) == ("done", 0) and "reason" not in data
     assert (last["outcome"], last["reason"]) == ("done", None)
-    assert len(fake.asked) == 2 * 2  # 聞いたフォルダは聞き直さない（#3531）
-    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"  # resume で走り直さない
-    settled = [e for e in _events_named(tmp_path, "patrol_all_target_settled") if e["target"] == "data"]
-    assert (settled[-1]["state"], settled[-1]["reason"]) == ("left", "tried_this_run")
-
-    capsys.readouterr()
-    run_doctor(str(tmp_path), limit=10, json_output=True)
-    runs = json.loads(capsys.readouterr().out)["runs"]
-    events = [event for run in runs for event in run.get("events", []) if event["event"] == "patrol_all_target_settled"]
-    assert any((e["target"], e["state"], e.get("reason")) == ("data", "left", "tried_this_run") for e in events)
+    assert sorted(fake.asked) == ["資料000", "資料001"]
     assert all(f"``{word}``" in (doctor.__doc__ or "") for word in ("left", "tried_this_run"))
-    assert "data_tag_examine_capped" in doctor._VOCABULARY
-
-
-def test_3609_mtime_changing_every_batch_reads_at_most_twice(tmp_path, monkeypatch, children):
-    monkeypatch.setattr(patrol_all, "BATCH", 1)
-    _seed(tmp_path, data=4)
-    target = tmp_path / _DATA / "資料003" / "営業.txt"  # 最初に整備するフォルダ（名前の新しい順は同じなのでパス順）
-    _after_data_batches(monkeypatch, lambda count: _touch(target, count))
-    _use(_Fake(), monkeypatch)
-    code, payload = _invoke(tmp_path)
-    assert code == 0, payload
-    path = target.relative_to(tmp_path / _DATA).as_posix()
-    assert len([e for e in _events_named(tmp_path, "data_tag_examined") if e["file"] == path]) == 2
-    assert [e["file"] for e in _events_named(tmp_path, "data_tag_examine_capped")] and all(
-        e["file"] == path for e in _events_named(tmp_path, "data_tag_examine_capped")
-    )
-    data = _ledger(tmp_path)["targets"]["data"]
-    assert (data["state"], data["reason"], data["remaining"]) == ("left", "tried_this_run", 1)
 
 
 def test_3609_minutes_invalid_output_is_left_not_resumed(tmp_path, monkeypatch, children):
@@ -693,7 +634,7 @@ def test_3609_ac3_unchanged_run_keeps_ledger_index_json(tmp_path, monkeypatch, c
 
 
 def test_open_fast_path_after_indexing(tmp_path, monkeypatch, children):
-    """Both immediately and after the track interval: no document opened or index written."""
+    """Both immediately and a week later: no document opened or index written."""
     _seed(tmp_path, minutes=2, works=2, data=2)
     _use(fake := _Fake(), monkeypatch)
     assert _invoke(tmp_path, "--auto")[0] == 0
@@ -748,23 +689,51 @@ def test_auto_retries_only_unfinished_targets(tmp_path, monkeypatch, children):
     assert children == ["work"] and healthy.asked == ["20261110_0000_作業000"]
 
 
-@pytest.mark.parametrize("target_failure", [True, False])
-def test_write_failure_retries_index_without_retagging(tmp_path, monkeypatch, children, target_failure):
+def test_write_failure_retries_index_without_retagging(tmp_path, monkeypatch, children):
     _seed(tmp_path, minutes=1)
     _use(fake := _Fake(), monkeypatch)
     with monkeypatch.context() as fault:
-        if target_failure:
-            fault.setattr(patrol.minutes_index, "regenerate_index", lambda *args: {"outcome": "write_failed"})
-        else:
-            fault.setattr(
-                patrol.usecase_index, "regenerate", lambda *args: {"definitions": [{"outcome": "write_failed"}]}
-            )
+        fault.setattr(patrol.minutes_tags, "regenerate_index", lambda *args, **kwargs: {"outcome": "write_failed"})
         code, last = _invoke(tmp_path, "--auto")
         assert code == 1 and last["reason"] == "index_failed"
     assert _invoke(tmp_path, "--due")[1]["reason"] == "resume"
     assert _invoke(tmp_path, "--auto")[0] == 0
     assert fake.asked == ["0"]
     assert _invoke(tmp_path, "--due")[1]["due"] is False
+
+
+#: Issue #113 で消した探し方の機能が案件に残したファイル。
+_REMOVED_USECASE_FILES = {
+    ".doggies/doberman/definitions/usecases/sales.md": (
+        "---\ndescription: 売上\nfind:\n  - target: minutes\n    any: [0]\n---\n"
+    ),
+    ".doggies/index/sales_INDEX.md": "# 売上\n",
+    ".doggies/doberman/track.json": '{"format": 1, "read": null, "declined": [], "candidates": [], "reviews": []}\n',
+}
+
+
+@pytest.mark.parametrize("mode", ["--all", "--auto"])
+def test_113_patrol_leaves_the_removed_usecase_files_alone(tmp_path, monkeypatch, children, mode):
+    """Issue #113 AC-2・AC-3: 残った定義・目次・候補を 1 バイトも変えず、探し方の目次も候補の段も無い。"""
+    _seed(tmp_path, minutes=1, works=1, data=1)
+    for rel, text in _REMOVED_USECASE_FILES.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(text.encode("utf-8"))
+    _use(fake := _Fake(), monkeypatch)
+    assert _invoke(tmp_path, mode)[0] == 0
+    assert set(children) <= set(patrol_all.TARGETS)
+    for rel, text in _REMOVED_USECASE_FILES.items():
+        assert (tmp_path / rel).read_bytes() == text.encode("utf-8")
+    index = tmp_path / ".doggies/index"
+    assert sorted(p.name for p in index.glob("*_INDEX.md")) == ["sales_INDEX.md"]
+    assert all((index / target / "ALL_INDEX.md").is_file() for target in patrol_all.TARGETS)
+    assert fake.asked
+
+
+def test_113_all_target_track_is_refused():
+    """Issue #113 AC-3: 候補を探す段 ``track`` は無いので、``--all-target track`` は知らない値として拒む。"""
+    result = CliRunner().invoke(cli, ["doberman", "patrol", ".", "--all-target", "track"])
+    assert result.exit_code == 2 and "track" in result.output
 
 
 def test_abrupt_exit_resumes_only_unfinished_work_on_same_day(tmp_path, monkeypatch, children):
@@ -786,22 +755,6 @@ def test_abrupt_exit_resumes_only_unfinished_work_on_same_day(tmp_path, monkeypa
     assert _invoke(tmp_path, "--due")[1]["reason"] == "resume"
     assert _invoke(tmp_path, "--auto")[0] == 0
     assert fake.asked == ["0", "20261110_0000_作業000"]
-
-
-def test_stopping_track_only_patrol_suppresses_new_sources_today(tmp_path, monkeypatch):
-    monkeypatch.setattr(patrol_all.track, "is_due", lambda *args, **kwargs: True)
-
-    def interrupt(*args, **kwargs):
-        assert _ledger(tmp_path)["outcome"] == "running"
-        assert _ledger(tmp_path)["targets"] == {}
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(patrol_all.track, "run_on_host", interrupt)
-    stopped = CliRunner().invoke(cli, ["doberman", "patrol", "--auto", str(tmp_path), "--backend", "claude"])
-    assert stopped.exit_code != 0
-    assert _invoke(tmp_path, "--stopped")[1]["recorded"]
-    _seed(tmp_path, minutes=1)
-    assert _invoke(tmp_path, "--due")[1]["reason"] == "stopped_today"
 
 
 @pytest.mark.parametrize("needs_child", [False, True], ids=["host", "child"])

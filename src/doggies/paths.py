@@ -26,8 +26,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import stat
 import sys
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
@@ -285,6 +287,35 @@ def session_audio_path(session_dir: Path) -> Path | None:
 KEY_CONTEXT_DIR = Path("0_KeyContext")
 COMMUNICATION_DIR = Path("1_Communication")
 WORK_DIR = Path("3_Work")
+#: 作業フォルダの中の版のフォルダ名（``v{n}``）。``work start``・``work find`` と Doberman の整備が同じ形を使う。
+WORK_VERSION = re.compile(r"v(\d+)")
+#: 対象フォルダの直下に作るフォルダに使えない、本体が意味を与える名前（大文字と小文字を区別しない）。
+RESERVED_FOLDERS = frozenset(("routine", "chatattachments", "maintenance.md", "tag.md"))
+_DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", re.IGNORECASE)
+_PERIOD = re.compile(r"\d{4}|\d{6}")
+_FORBIDDEN = frozenset('/\\:*?"<>|')
+
+
+def folder_name_problem(name: str) -> str | None:
+    """対象フォルダの直下に作るフォルダの名前の問題（``invalid_folder_name``・``reserved_folder``）。無ければ ``None``。
+
+    ``work start`` の作業名と、``MAINTENANCE.md`` のフォルダの名前（``domain/doberman/maintenance.py``）が同じこの
+    規則を使う。区切り・Windows で使えない文字・改行と制御文字・末尾のドットと空白は ``invalid_folder_name``、ドット・
+    ``_`` で始まる名前・4 桁と 6 桁の数字（月・年のフォルダの形）・Windows の装置名・``RESERVED_FOLDERS`` は
+    ``reserved_folder``。
+    """
+    # ``paths`` は doggies を import しないので、``object_types.breaks_line`` と同じ判定をここに持つ。
+    breaks = any(unicodedata.category(char) == "Cc" or char in "\u2028\u2029" for char in name)
+    if breaks or any(char in _FORBIDDEN for char in name) or name in (".", ".."):
+        return "invalid_folder_name"
+    if name != name.strip() or name.endswith("."):
+        return "invalid_folder_name"
+    if name.startswith((".", "_")) or _PERIOD.fullmatch(name) or _DEVICE.fullmatch(name):
+        return "reserved_folder"
+    if name.casefold() in RESERVED_FOLDERS:
+        return "reserved_folder"
+    return None
+
 
 DOGGIES_DIR = Path(".doggies")
 SESSIONS_DIR = DOGGIES_DIR / "sessions"

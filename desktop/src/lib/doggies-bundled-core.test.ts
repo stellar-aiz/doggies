@@ -108,6 +108,16 @@ describe('capabilities の shell scope', () => {
     expect(conf.bundle.windows.wix?.language).toEqual(['ja-JP'])
   })
 
+  // NSIS の表示言語を固定する（#71）。理由は tauri.conf.json5 の bundle.windows.nsis の隣にある。
+  it('NSIS は日本語と英語から選べる（#71）', async () => {
+    const raw = (await import('../../src-tauri/tauri.conf.json5?raw')).default as string
+    const conf = JSON5.parse(raw) as {
+      bundle: { windows: { nsis?: { languages?: string[]; displayLanguageSelector?: boolean } } }
+    }
+    expect(conf.bundle.windows.nsis?.languages).toEqual(['Japanese', 'English'])
+    expect(conf.bundle.windows.nsis?.displayLanguageSelector).toBe(true)
+  })
+
   it.each(Object.entries(CAPABILITIES))('%s が JS と同じ scope 名を許可する', (_path, raw) => {
     const capability = JSON.parse(raw) as {
       permissions: ({ identifier: string; allow: { name: string; cmd: string }[] } | string)[]

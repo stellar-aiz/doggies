@@ -103,3 +103,122 @@ async def test_stopping_the_join_capture_leaves_once_and_closes_the_wav(tmp_path
     assert order == ["left", "returned"]
     with wave.open(str(record)) as recording:
         assert recording.getnframes() == 3 * 4800 // 3
+
+
+# ---------------------------------------------------------------------------
+# #86: 停止の後始末で収音がエラーで終わっても、書き出しが止まって WAV を閉じる
+# ---------------------------------------------------------------------------
+
+_CHUNK = struct.pack("<480f", *([0.25] * 480))  # 48kHz の 480 サンプル → WAV（16kHz）の 160 フレーム
+
+
+class _CaptureFailed(RuntimeError):
+    """偽の収音の失敗。テスト自身の時間切れ（TimeoutError）と取り違えないための型。"""
+
+
+class _BackloggedCapture:
+    """止めるまで送り続ける収音。``fail_on_stop`` なら停止で末尾を送らずにエラーで終わる
+    （systap が送り待ちを読み切れずに時間切れになった場合）。そうでなければ短い末尾を送って普通に終わる。"""
+
+    def __init__(self, *, fail_on_stop: bool) -> None:
+        self.fail_on_stop = fail_on_stop
+        self.put_count = 0
+
+    async def stream(self, queue, stop, ready_event=None):
+        if ready_event is not None:
+            ready_event.set()
+        while not stop.is_set():
+            await queue.put(_CHUNK)
+            self.put_count += 1
+        if self.fail_on_stop:
+            raise _CaptureFailed("送り待ちを読み切れませんでした")
+        await queue.put(struct.pack("<3f", 0.1, 0.2, 0.3))
+        self.put_count += 1
+
+
+def _slow_writer(monkeypatch, seconds: float) -> None:
+    import time
+
+    original = adapters._WavWriter.write
+
+    def slow(self, chunk):
+        time.sleep(seconds)
+        return original(self, chunk)
+
+    monkeypatch.setattr(adapters._WavWriter, "write", slow)
+
+
+async def _finishes_within(task: asyncio.Task, seconds: float) -> None:
+    """``task`` が ``seconds`` 秒以内に終わることを確かめる。待つ側から cancel はしない
+    （cancel すると止まった書き出しがその合図を捨て、テストごと止まりうる）。終わらなければ失敗にする。"""
+    await asyncio.wait({task}, timeout=seconds)
+    if not task.done():
+        pytest.fail(f"stream did not return within {seconds}s")
+
+
+async def _until_backlogged(capture: _BackloggedCapture, count: int) -> None:
+    async with asyncio.timeout(5):
+        while capture.put_count < count:
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("pump", [True, False], ids=["pump", "direct"])
+async def test_pipeline_returns_and_closes_wav_when_capture_fails_on_stop(tmp_path, monkeypatch, pump):
+    """#86 AC-1 / AC-2: 収音がエラーで終わり、書き出しが書き込みの途中で cancel されても、``stream`` は
+    書きかけの 1 個を書き終えて戻り、WAV を閉じる。書けずに捨てた数（受け取った数 − 書けた数）が
+    ``audio_queue_dropped`` に残る。 # [LOGIC]"""
+    import wave
+
+    from doggies.services.runlog import RunLog
+
+    from .conftest import read_runlog_events
+
+    _slow_writer(monkeypatch, 0.02)
+    capture = _BackloggedCapture(fail_on_stop=True)
+    path = tmp_path / "remote.wav"
+    on_audio = (lambda _peak: None) if pump else None
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
+        runlog.events_path.touch()
+        task = asyncio.create_task(adapters.AudioPipeline(capture, path).stream(asyncio.Queue(), on_audio=on_audio))
+        await _until_backlogged(capture, 300)
+        task.cancel()
+        await _finishes_within(task, 5)
+        with pytest.raises(_CaptureFailed):
+            await task
+    with wave.open(str(path)) as recording:
+        written = recording.getnframes() // 160
+    events = read_runlog_events(runlog.dir)
+    assert [e["event"] for e in events].count("audio_wav_saved") == 1
+    (dropped,) = [e["payload"] for e in events if e["event"] == "audio_queue_dropped"]
+    assert dropped["received"] == capture.put_count
+    assert dropped["written"] == written
+    assert dropped["dropped"] == capture.put_count - written > 0
+
+
+async def test_normal_stop_with_queued_chunks_and_slow_writer_loses_nothing(tmp_path, monkeypatch):
+    """#86 AC-3: 収音が停止ですぐ末尾を送って終わる通常の停止では、キューに残ったかたまりも
+    書き出しが遅くても欠けなく WAV に書かれ、捨てた記録は出ない。 # [LOGIC]"""
+    import wave
+
+    from doggies.services.runlog import RunLog
+
+    from .conftest import read_runlog_events
+
+    _slow_writer(monkeypatch, 0.002)
+    capture = _BackloggedCapture(fail_on_stop=False)
+    path = tmp_path / "remote.wav"
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
+        runlog.events_path.touch()
+        task = asyncio.create_task(
+            adapters.AudioPipeline(capture, path).stream(asyncio.Queue(), on_audio=lambda _peak: None)
+        )
+        await _until_backlogged(capture, 300)
+        task.cancel()
+        await _finishes_within(task, 10)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    with wave.open(str(path)) as recording:
+        assert recording.getnframes() == (capture.put_count - 1) * 160 + 1
+    names = [e["event"] for e in read_runlog_events(runlog.dir)]
+    assert "audio_wav_saved" in names
+    assert "audio_queue_dropped" not in names

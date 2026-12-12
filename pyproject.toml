@@ -1,6 +1,6 @@
 [project]
 name = "doggies"
-version = "0.23.2"
+version = "0.24.0"
 description = "AI multi-agent consulting framework by Stellar AIZ"
 license = "Apache-2.0"
 requires-python = ">=3.12"

@@ -35,7 +35,7 @@ _STANDARD_FOLDERS = {
     "1_Communication",
     "2_Data",
     "3_Work",
-    "8_SubProjects",
+    "8_SubProject",
     "9_FinalOutput",
 }
 

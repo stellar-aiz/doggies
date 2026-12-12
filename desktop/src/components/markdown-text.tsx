@@ -3,7 +3,7 @@ import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { ProjectPathLink } from "@/components/project-path-link"
 import { ProjectImageThumbnail } from "@/components/project-image"
-import { isImagePath, splitProjectPaths, wholeProjectPath } from "@/lib/project-paths"
+import { imageProjectPath, linkProjectPath, splitProjectPaths, wholeProjectPath } from "@/lib/project-paths"
 
 function PathLink({ path, label }: { path: string; label?: string }) {
   return <ProjectPathLink path={path} label={label} />
@@ -23,36 +23,6 @@ function linkifyPaths(children: ReactNode): ReactNode {
   })
 }
 
-// `[パス](パス)` の形で書かれた保存先（#2861）。宛先がプロジェクト相対パスそのものなら
-// ProjectPathLink で描く。相対パスのままの `<a>` はウェブビューでどこも指さず、押しても開かない。
-// react-markdown は日本語の宛先を `%E8%AD%B0…` に変換して渡すので、元の文字へ戻してから判定する。
-// 判定は宛先の全体で行う（末尾の `/`  を認める。#3628）。表示は宛先の表記のまま。
-function decodedHref(href: string | undefined): string | null {
-  if (!href) return null
-  let decoded = href
-  try {
-    decoded = decodeURI(href)
-  } catch {
-    // 不正なエンコードは原文のまま判定する（パスでなければ素の <a> に落ちる）。
-  }
-  return decoded
-}
-
-// 画像の宛先は明示されているため、本文のパス検出と違い標準フォルダに限らない。
-// 最終的な封じ込めとリンクの拒否は Rust 側の read_project_image が担う。
-function imageProjectPath(src: string | undefined): string | null {
-  if (!src || /[?#]/.test(src)) return null
-  let path: string
-  try {
-    path = decodeURIComponent(src)
-  } catch {
-    return null
-  }
-  if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith("/") || path.includes("\\")) return null
-  if (path.split("/").some((part) => !part || part === "." || part === "..")) return null
-  return isImagePath(path) ? path : null
-}
-
 // **モジュールスコープに固定する（#2027）。** react-markdown は `components` の値をそのまま
 // コンポーネント型として createElement へ渡すので、render の中でリテラル生成すると再描画の
 // たびに型 identity が変わり、React が「別の型」と見なして描画済みサブツリーを丸ごと
@@ -69,10 +39,11 @@ const COMPONENTS: Components = {
   p: ({ children }) => <p className="my-1">{linkifyPaths(children)}</p>,
   ul: ({ children }) => <ul className="my-1 list-disc pl-5 space-y-0.5">{children}</ul>,
   ol: ({ children }) => <ol className="my-1 list-decimal pl-5 space-y-0.5">{children}</ol>,
+  // `[パス](パス)` の形で書かれた保存先（#2861）。相対パスのままの `<a>` はウェブビューでどこも指さず、
+  // 押しても開かないので ProjectPathLink で描く。表示は宛先の表記のまま。
   a: ({ children, href }) => {
-    const label = decodedHref(href)
-    const path = label && wholeProjectPath(label)
-    if (label && path) return <PathLink path={path} label={label} />
+    const link = linkProjectPath(href)
+    if (link) return <PathLink path={link.path} label={link.label} />
     return (
       <a href={href} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-2">
         {children}

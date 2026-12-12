@@ -508,9 +508,9 @@ def test_does_not_know_the_legacy_flow_skill():
 
 
 def test_output_folder():
-    """AC-14: 対象は {YYYYMMDD}_{HHMM}_業務構造/ で、既存の *_現状業務フロー/ を使わない。"""
+    """AC-14: 対象は {YYYYMMDD}_{HHMM}_業務構造/v{n}/outputs/ で、既存の *_現状業務フロー/ を使わない。"""
     texts = _skill_texts()
-    assert "3_Work/{YYYYMMDD}_{HHMM}_業務構造/v{n}/" in texts["SKILL.md"]
+    assert "3_Work/{YYYYMMDD}_{HHMM}_業務構造/v{n}/outputs/業務構造.xlsx" in texts["SKILL.md"]
     for name, text in texts.items():
         assert "_現状業務フロー/" not in text, name
 
@@ -525,7 +525,31 @@ def test_continuation_follows_husky_rule():
     skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     assert "「作業の置き場と版」" in skill
     assert "どれを描くかをユーザーに確認する" not in skill
-    assert "前のフォルダに図を書き出さない" in skill
+    assert "前の納品物を揃えてから描く" in skill
+
+
+def test_draws_into_the_outputs_of_the_version_work_start_returned():
+    """#76 AC-5: 描く版は work start が決め、build.py にはその版の outputs/ を渡す。旧来の置き場は揃える元だけ。"""
+    skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    assert 'work start name --summary "<概要>" -- "業務構造"' in skill
+    assert '--dir "{folder}/{version}/outputs"' in skill
+    assert "直下に `業務構造.xlsx` がある（旧来の置き場）なら、そこから揃えてよい" in skill
+
+
+def test_redraw_in_outputs_replaces_the_copied_figure(tmp_path):
+    """#76 AC-11: 複製した図のある outputs/ でブックを直して描き直すと、同じフォルダの図が新しいブックの内容になる。"""
+    outputs = _write_book(tmp_path / "3_Work" / "20261021_1000_業務構造" / "v2" / "outputs", _sample())
+    assert _build(outputs).returncode == 0
+    before = (outputs / OUT_NAME).read_text(encoding="utf-8")
+    data = _sample()
+    rename = "経理部", "経理財務部"
+    data["概要"] = [[c.replace(*rename) if isinstance(c, str) else c for c in row] for row in data["概要"]]
+    _write_book(outputs, data)
+    r = _build(outputs)
+    assert r.returncode == 0, r.stdout
+    after = (outputs / OUT_NAME).read_text(encoding="utf-8")
+    assert after != before and "経理財務部" in after
+    assert sorted(p.name for p in outputs.iterdir()) == ["業務フロー.html", "業務構造.xlsx"]
 
 
 if __name__ == "__main__":

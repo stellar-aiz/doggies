@@ -292,7 +292,7 @@ make install-windows
 
 OS前提ツール（Git、PowerShell、Python、uv、Node.js/npm、MSVC Build Tools、Windows SDK、Rust、GNU Make、WinGet）は自動導入しない。
 
-Git hooks（pre-commit / pre-push）は`make install-windows`が`make install-hooks`を通じて導入する。macOSと同じく、`scripts/pre-commit.sh` / `scripts/pre-push.sh`を呼ぶ転送スクリプトを置く（symlinkは使わない）。自分で置いたhookが既にある場合は書き換えずに止まるので、別名へ退避してから再実行する。
+Git hooks（pre-commit / pre-push）は`make install-windows`が`make install-hooks`を通じて導入する。macOSと同じく、`scripts/pre-commit.sh` / `scripts/pre-push.sh`を呼ぶ転送スクリプトを置く（symlinkは使わない）。自分で置いたhookが既にある場合は書き換えずに止まるので、別名へ退避してから再実行する。pre-pushはgitleaksを使うので、`winget install gitleaks`で入れておく（[CONTRIBUTING.md](../CONTRIBUTING.md)の「push の前の検査」）。
 
 bootstrap完了はproject／tool両runtime smokeの成功と、最後の次の表示で確認する。
 

@@ -3,7 +3,14 @@
 形は ``doctor._VOCABULARY`` と同じ: event → (写す名前のフィールド, 写す数値のフィールド, 写すファイル名のフィールド,
 失敗に数えるか)。``doctor.py`` が ``_VOCABULARY`` に足す。
 
-データのメタデータ（``patrol --target data``、#3212）は、調べた・動いた・消えた件数、データごとの結果と理由、
+Issue #90 からデータのタグはフォルダごとに型の定義の 4 つのキー（id・name・date・topics）だけを書き、ファイルの行・束・
+根拠・案件の項目を持たない。タグの整備のイベントは ``doctor.py`` の ``data_folders_*``（議事録・作業と同じ手順）で、
+下の ``data_folder_tagged`` の行の数・束（``data_tag_bundled`` など）・``data_tag_grouped``・``data_tag_backed_up`` と
+``basis_*`` は Issue #90 より前の実行にだけ残る（古い RunLog を読むために語彙を残す）。ファイル 1 件を聞く
+``data_tag_started``・``data_tagged``・``data_tag_failed`` は、しまう段（bury）が散らばったファイルを聞くときに
+今も出る。
+
+データのタグ（``patrol --target data``、#3212）は、調べた・動いた・消えた件数、データごとの結果と理由、
 抜粋を作れなかった理由、退避した目次の名前を出す（値は出さない）。データは project からの相対パスで出す（#3257）。
 ``data_folder_tagged`` の ``outcome`` が ``unchanged`` のフォルダは、``tagged_run_id`` のほかは前と同じなので書き直して
 いない（#3531）。
@@ -27,11 +34,10 @@ Outlook のメール（``.msg``）は ``outlook`` で、本文の出どころが
 件数・読めなかった件数・バイト数は ``data_tag_headers_read``、上限で載せなかった束の数は ``data_tag_bundles_capped``、
 束の説明の呼び出しは ``data_bundle_tag_started``・``data_bundle_tag_failed`` で出る。
 
-文脈メンテの道具の手順（#3714）: めったに使わない手順（フォルダの整理のしかた・探し方を決める手順）を
-``maintenance``・``usecase`` の最初の結果に添えたことは ``context_procedure_sent`` の ``procedure`` で出る。
+文脈メンテの道具の手順（#3714）: めったに使わない手順（フォルダの整理のしかたを決める手順）を
+``maintenance`` の最初の結果に添えたことは ``context_procedure_sent`` の ``procedure`` で出る。
 会話のプロセスごとに道具ごと 1 回だけで、2 回目以降は添えない。Codex では道具の呼び出しごとの ``context-operation`` に
-残る。探し方を決め始めた ``usecase_started``（``usecase`` の ``start``）は、候補と見直しの数、中身が欠けた物の id
-（``unavailable``）、``track.json`` を読めなかった理由（``track_error``）を出す。
+残る。
 
 基本文脈の字数（#3677）: ``key_context_size`` に、数えたファイルの名前（``files``）と同じ順の字数（``chars``）、合計
 （``total``）、文字数上限（``limit``。以前の RunLog は ``line``）、上限との関係（``state``: ``over``・``within``）、
@@ -96,9 +102,9 @@ VOCABULARY["data_tag_budget_reached"] = (
     (),
     False,
 )
-# ファイル 1 件の呼び出し（種類・概要、直置きなら短い名前）。以前のメタデータ（.doggies/doberman/data-tags/）から行を
-# 作ったファイルは data_tag_reused（source が legacy）で、LLM に聞いていない。
-# 抜粋（#3502）: purpose が ask は LLM に渡す資料、basis は以前の値（format 1 の TAG.md の行・以前のメタデータ）に
+# ファイル 1 件の呼び出し（種類・概要、直置きなら短い名前）。data_tag_reused の source が legacy は #78 より前の版
+# だけで、以前のファイルごとのタグ（.doggies/doberman/data-tags/）から行を作り、LLM に聞いていない（今は読まない）。
+# 抜粋（#3502）: purpose が ask は LLM に渡す資料、basis はこの実行で知った根拠の無い値（bury が判断に使った値）に
 # 概要の根拠を足すためだけ（LLM は呼ばない。読む量の上限に数える）。basis は概要の根拠の名前（read・partial は抜粋を
 # 途中で切った・name_only は中身を読めず名前と大きさだけ・unopened は開けなかった）。outcome の no_text_layer は、
 # 読んだページの文字（text_chars、空白を除く）が 1 ページ平均 50 字未満の PDF（スキャンした画像など）。
@@ -167,11 +173,17 @@ VOCABULARY["data_tag_reused"] = (("source",), (), ("file",), False)
 VOCABULARY["data_tag_failed"] = (("reason", "detail"), (*TAG_FAILED_NUMBERS, "input_bytes"), ("file",), True)
 # フォルダの呼び出し（概要・話題と案件の項目。ファイルは読まず TAG.md の本文の行だけを資料にする）と TAG.md の書き込み。
 # 件数が多い・本文が大きすぎるフォルダは種類ごとのまとめ（data_tag_grouped の reason が count・too_large）。
-# 読めない TAG.md は .doggies/doberman/data-tag-backups/ へ退避して作り直す（data_tag_backed_up）。
+# 読めない TAG.md は、走査のときのバイト列を .doggies/doberman/data-tag-backups/ へ退避して作り直す
+# （data_tag_backed_up。#78 より前の版は退避のときに読み直していた）。format 1 の TAG.md は reason が unknown_format、
+# 印のある行に根拠の列が無いものは invalid_field（#78 より前の版は読めるタグとして行の種類・概要を引き継いでいた）。
+# 開けなかった TAG.md（tag_unreadable）は退避できないので作り直さない（data_folder_tag_failed の reason が
+# backup_failed、detail が tag_unreadable）。書く直前に今の TAG.md が走査のときと違えば data_tag_changed
+# （tag_changed）。
 # unread はフォルダの読めていない件数（件数から read・partial を引いたもの。開けなかったファイルも TAG.md の行に
 # 載り、LLM が答えられず行の無いファイルも数える、#3502）。
-# format 1 の TAG.md（根拠の列が無い版）と、名前の空白を詰めて書いた行・例（#3534）は作り直しの対象（incomplete）で、
-# 行の種類・概要は引き継ぐ（詰めた行は名前の列だけを直し、LLM は呼ばない。rows_kept に数える）。
+# 名前の空白を詰めて書いた行・例（#3534）は作り直しの対象（incomplete）で、行の種類・概要は引き継ぐ（詰めた行は
+# 名前の列だけを直し、LLM は呼ばない。rows_kept に数える）。rows_reused は #78 より前の版のログだけに出る
+# （以前のファイルごとのタグから作った行の数）。
 VOCABULARY["data_folder_tag_started"] = ((), ("input_bytes", "definition_bytes"), ("folder",), False)
 VOCABULARY["data_folder_tag_failed"] = (("reason", "detail"), TAG_FAILED_NUMBERS, ("folder",), True)
 VOCABULARY["data_llm_deferred"] = (("kind", "reason"), (), ("file",), False)
@@ -211,7 +223,8 @@ VOCABULARY["data_bundle_tag_failed"] = (
 )
 VOCABULARY["data_tag_backed_up"] = (("reason",), (), ("folder", "file"), False)
 VOCABULARY["data_tag_changed"] = (("reason",), (), ("file",), False)
-# basis_* は整備後の全 TAG.md の概要の根拠ごとの件数（format 1 のタグは数えない、#3502）。images_sent は画像を載せて
+# basis_* は整備後の全 TAG.md の概要の根拠ごとの件数（#3502）。reused は #78 より前の版のログだけに出る（以前の
+# ファイルごとのタグから作った行の数）。images_sent は画像を載せて
 # 答えを得た件数、images_dropped は画像を作ったが載せられず名前だけで聞いた件数（image_unsupported・image_rejected）、
 # images_retried は画像を渡す前に名前だけで書いた行（理由が no_text_layer の PDF・unsupported_format の画像）を
 # 1 回だけ聞き直した件数（#3560。そのフォルダは整備の要るものに数える）。
@@ -247,40 +260,7 @@ VOCABULARY["data_index_written"] = (
     (),
     False,
 )
-# ユースケースの目次 .doggies/index/{usecase}_INDEX.md（#3351。1 ファイル、pages は分けていたころの run だけ、#11）。
-# 名前・件数・理由だけ（説明・言葉・案内は無い）。
-# どの対象（data・minutes・work）の整備でも、その対象の目次の後に作り直す（#3572）。
-# 拒んだ定義は失敗に数える（usecase は使えない名前なら null）。書けなかった目次は usecase_index_written の outcome
-# （refused_unmarked・write_failed）、定義のフォルダを読めなかったのは usecase_index_settled の outcome（unreadable）。
-# 議事録・作業の整備定義が拒まれていると、その対象（target）を条件に持つ目次は変えない（outcome skipped・reason
-# target_unavailable・detail definition_rejected。失敗には数えない）。
-# 定義の消えた目次は usecase_index_removed（reason は definition_gone）。
-VOCABULARY["usecase_definition_rejected"] = (
-    ("usecase", "reason", "keyword", "location", "sha256"),
-    ("bytes",),
-    (),
-    True,
-)
-VOCABULARY["usecase_index_written"] = (
-    ("usecase", "outcome", "reason", "target", "detail"),
-    ("hits", "pages", "bytes", "errno", "winerror"),
-    (),
-    False,
-)
-VOCABULARY["usecase_index_removed"] = (("usecase", "reason"), (), ("file",), False)
-# 会話の道具 usecase（#3537、stage は reframe）。保存は usecase_definition_saved（outcome は written・
-# unchanged、sha256 は保存した定義の版）、削除は usecase_definition_deleted（sha256 は消した定義の版）。目次は上と
-# 同じ usecase_index_written・usecase_index_removed を stage reframe で残す。拒否は usecase_definition_rejected を
-# stage reframe で残し、理由には定義の理由に加えて conflict（版が違う）・not_found・invalid_command・
-# invalid_params・lock_busy・unsafe_entry・OSError の名前がある。read は残さない。
-# 値（説明・言葉・案内・当たった行）は無い。
-VOCABULARY["usecase_definition_saved"] = (("usecase", "outcome", "sha256"), ("bytes",), (), False)
-VOCABULARY["usecase_definition_deleted"] = (("usecase", "sha256"), (), (), False)
-# 探し方の候補（#3551）。decline で断った・save の candidate で定義にした候補の id と outcome（declined・
-# already_declined・adopted・not_found・読めない理由）、残りの候補の数。
-VOCABULARY["usecase_candidate_declined"] = (("candidate", "outcome"), ("remaining",), (), False)
-VOCABULARY["usecase_candidate_adopted"] = (("candidate", "outcome", "usecase"), ("remaining",), (), False)
-# 文脈メンテの道具に添えた手順の名前と、探し方を決め始めたとき（#3714）。意味は上の docstring。
+# 文脈メンテの道具に添えた手順の名前（#3714）。意味は上の docstring。
 VOCABULARY["context_procedure_sent"] = (("procedure",), (), (), False)
 VOCABULARY["key_context_size"] = (
     ("state", "turn", "procedure"),
@@ -288,33 +268,7 @@ VOCABULARY["key_context_size"] = (
     ("files", "unreadable"),
     False,
 )
-VOCABULARY["usecase_started"] = (("unavailable", "track_error"), ("candidates", "reviews"), (), False)
-# 見直し（#3559）。定義の保存（中身が変わった）・削除で、その名前を含む見直しを外した id と outcome（dropped・
-# 読めない理由）。
-VOCABULARY["usecase_review_dropped"] = (("usecase", "outcome", "review_ids"), (), (), False)
-# usecase_index_settled: targets は走査した対象、unavailable は整備定義が拒まれて使えなかった対象の名前。data・
-# minutes・work は対象ごとの当てる相手の数（走査しなかった対象は null）、untagged はタグの無い・読めないデータの
-# フォルダの数（データを走査しなかったら null）、elapsed_ms は走査と書き込みに要した時間。
-VOCABULARY["usecase_index_settled"] = (
-    ("outcome", "reason", "targets", "unavailable"),
-    (
-        "definitions",
-        "written",
-        "unchanged",
-        "rejected",
-        "skipped",
-        "failed",
-        "removed",
-        "ignored",
-        "untagged",
-        "data",
-        "minutes",
-        "work",
-        "elapsed_ms",
-    ),  # fmt: skip
-    (),
-    False,
-)
+
 
 # データの直置きのファイルを 1 件ずつ {YYYYMMDD}_{短い名前}/ へ移したものは layout が folder（#3501）。移した後の
 # フルパスが 260 文字以上になるものは移さない（data_bury_kept の reason が path_too_long）。

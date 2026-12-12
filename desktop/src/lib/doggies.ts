@@ -200,6 +200,26 @@ export type RosterBundle = {
 }
 
 /** `doggies roster import --json` の結果（#3621）。失敗も同じ形で、result が failed になり reason が付く。 */
+/** activation key file 1 つを確かめた結果（Core の `services/activation.check_bytes`）。 */
+export type ActivationCheck = {
+  result: string
+  company?: string | null
+  effective_from?: string | null
+  expires_at?: string | null
+  contracted_max_accounts?: number | null
+  accounts_count?: number | null
+}
+
+/** `doggies activation status` / `import` の結果。`account` は Core が照合に使う値そのもの。 */
+export type ActivationStatus = {
+  allowed: boolean
+  account: { os: string; machine: string; name: string; domain?: string }
+  store: string
+  checked_at: string
+  files: (ActivationCheck & { file: string })[]
+  imported?: ActivationCheck & { stored: 'copied' | 'existing' | 'refused'; file: string | null }
+}
+
 export type RosterImport = {
   project: string
   roster_dir: string
@@ -283,7 +303,7 @@ export type DoggiesEnvelope =
       level: 'info'
       stage: null
       // sniff は対象ごとの未整備の件数（#3208）。
-      payload: Omit<import('./doberman').DobermanMinutesStatus, 'track'> & { track?: import('./doberman').DobermanSniffTrack; waiting?: import('./doberman').DobermanWaiting[]; proposal_check_failed?: boolean }
+      payload: import('./doberman').DobermanMinutesStatus & { waiting?: import('./doberman').DobermanWaiting[]; proposal_check_failed?: boolean }
     }
   | {
       // doberman sniff --json --progress の途中経過（#3434）。未反映の議事録と、これから数える対象。
@@ -291,13 +311,11 @@ export type DoggiesEnvelope =
       ts: string
       level: 'info'
       stage: null
-      // track は sniff_completed と同じ値（#3551）。
       payload: {
         waiting?: import('./doberman').DobermanWaiting[]
         proposal_check_failed?: boolean
         unreviewed: import('./doberman').DobermanMinutesStatus['unreviewed']
         targets: import('./doberman').DobermanSniffTarget[]
-        track?: import('./doberman').DobermanSniffTrack
         indexes?: import('./doberman').DobermanMinutesStatus['indexes']
         key_context?: import('./doberman').DobermanKeyContextSize
       }
@@ -323,11 +341,14 @@ export type DoggiesEnvelope =
     }
   // doberman patrol --due・--all・--stopped（#3489）: 時期の判定・自動整備の終わり（未了なら level は error）・利用者の停止の記録。
   | { event: 'context_proposal_started'; ts: string; level: 'info'; stage: null; payload: import("./doberman").DobermanProposalStart }
+  // doberman context-proposal --dismiss（Issue #120）: 整備カードの「提案を見送る」の結果。
+  | { event: 'context_proposal_dismissed'; ts: string; level: 'info'; stage: null; payload: import("./doberman").DobermanProposalDismiss }
   | { event: 'patrol_due'; ts: string; level: 'info'; stage: null; payload: { due: boolean; reason: string } }
   | { event: 'patrol_all_completed'; ts: string; level: 'info' | 'error'; stage: null; payload: { outcome: string } }
   | { event: 'patrol_stopped'; ts: string; level: 'info'; stage: null; payload: { recorded: boolean } }
   | { event: 'orgs_listed'; ts: string; level: 'info'; stage: null; payload: { orgs: DoggiesOrg[] } }
   | { event: 'roster_imported'; ts: string; level: 'info'; stage: null; payload: RosterImport }
+  | { event: 'activation_status'; ts: string; level: 'info'; stage: null; payload: ActivationStatus }
   | {
       // `doggies tool memory --origin desktop` の結果（#3079）。失敗も ok=false の同じ event で返る。
       event: 'memory_result'

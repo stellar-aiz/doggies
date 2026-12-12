@@ -28,7 +28,7 @@ SPEECH_DIR := swift/doggies-speech
 SPEECH_BIN := $(SPEECH_DIR)/.build/release/doggies-speech
 SPEECH_APP := $(SPEECH_DIR)/.build/release/doggies-speech.app
 
-.PHONY: install install-windows systap systap-windows systap-windows-ensure shim-windows rhodopsin rhodopsin-windows windows-preflight speech doggies desktop-prepare-windows desktop-prepare desktop-dev desktop-build release desktop-sidecar-check install-hooks lint update-deps clean reset purge
+.PHONY: install install-windows systap systap-windows systap-windows-ensure shim-windows rhodopsin rhodopsin-windows windows-preflight speech doggies desktop-prepare-windows desktop-prepare desktop-dev desktop-build desktop-build-fat release desktop-sidecar-check install-hooks lint update-deps clean reset purge
 
 install: systap speech rhodopsin doggies install-hooks
 
@@ -126,6 +126,11 @@ desktop-dev: desktop-sidecar-check systap-windows-ensure
 
 desktop-build: desktop-sidecar-check
 	pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $(WINDOWS_DESKTOP_SCRIPT) -Action Build
+
+# fat（本体 + 依存パックを 1 つのインストーラに固めた配布物。Windows x64 のみ。起動時に利用の許諾を求める）。
+# 同梱 core の作り直し・依存パックの用意・tauri build を scripts/desktop-windows.ps1 がまとめて行う。
+desktop-build-fat:
+	pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $(WINDOWS_DESKTOP_SCRIPT) -Action BuildFat
 else
 desktop-sidecar-check:
 	@case "$$(rustc --print host-tuple 2>/dev/null)" in \
@@ -206,7 +211,7 @@ release:
 # Git hooks: scripts/pre-{commit,push}.sh を呼ぶ転送スクリプトを hook の置き場に書く（#3046）。
 # symlink にしない理由と、利用者の hook を上書きしない規則は scripts/install-hooks.sh が正本。
 # - pre-commit: ruff check --fix + ruff format（CI lint と同じ）
-# - pre-push:   make lint（型検査含む）。全量テストは CI で実行
+# - pre-push:   push する範囲の秘密情報・顧客名の検査（gitleaks、#110）+ make lint（型検査含む）。全量テストは CI で実行
 install-hooks:
 	chmod +x scripts/pre-commit.sh scripts/pre-push.sh
 	sh scripts/install-hooks.sh

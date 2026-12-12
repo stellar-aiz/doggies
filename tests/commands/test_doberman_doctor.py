@@ -363,6 +363,23 @@ def test_minutes_bury_and_data_events_show_paths_from_the_project(tmp_path):
     assert next(e for e in events if e["event"] == "data_tag_gone")["files"] == ["2_Data/旧/売上.xlsx"]  # .. は写さない
 
 
+def test_runs_before_issue78_with_old_per_file_tags_are_still_read(tmp_path):
+    """#78 AC-8: 以前のファイルごとのタグを使った版のログ（source が legacy・rows_reused・reused）も読める。"""
+    run = _run(
+        tmp_path,
+        "patrol",
+        events=[
+            ("data_tag_reused", {"file": "A社/売上.xlsx", "source": "legacy"}),
+            ("data_folder_tagged", {"folder": "A社/", "outcome": "written", "listing": "lines", "rows_reused": 2}),
+            ("data_tag_settled", {"budget": None, "halted": None, "written": 1, "reused": 2}),
+        ],
+    )
+    events = doctor.inspect_run(tmp_path, run)["events"]
+    assert {"event": "data_tag_reused", "source": "legacy", "file": "2_Data/A社/売上.xlsx"} in events
+    assert next(e for e in events if e["event"] == "data_folder_tagged")["rows_reused"] == 2
+    assert next(e for e in events if e["event"] == "data_tag_settled")["reused"] == 2
+
+
 def test_stopped_patrol_is_interrupted_with_target_and_last_event(tmp_path):
     """#3257 AC-9: プロセスごと止めた patrol は、途中で止められたと分かり、何の実行かも読める。"""
     started = {"target": "work", "role": "child", "mode": "apply", "limit": 20, "backend": "claude", "bury_run": None}
@@ -809,3 +826,25 @@ def test_backend_turn_failure_shows_provider_rate_limit(tmp_path):
     } in report["events"]
     assert "backend_failure" in report["failures"]
     assert "exceeded retry limit" not in json.dumps(report)
+
+
+def test_113_old_runs_with_removed_usecase_events_are_read_without_failing(tmp_path):
+    """Issue #113 AC-8: 消した探し方の語彙（``usecase_*``・``track_*``）が残る古い実行を渡しても doctor は落ちず、
+    それらの語を説明（events）に出さない。"""
+    run = _run(
+        tmp_path,
+        "patrol-all",
+        events=[
+            ("usecase_index_written", {"usecase": "sales", "outcome": "written", "hits": 3}),
+            ("usecase_index_settled", {"outcome": "done", "definitions": 1}),
+            ("track_collected", {"conversations": 4, "kept": 3}),
+            ("track_failed", {"reason": "timeout"}),
+            ("chat_started", {"opening": "marking"}),
+        ],
+    )
+    code, runs = _doctor(tmp_path)
+    [report] = [item for item in runs if item["run"] == run.name]
+    names = [entry["event"] for entry in report.get("events", ())]
+    assert not [name for name in names if name.startswith(("usecase_", "track_"))]
+    assert all("opening" not in entry for entry in report.get("events", ()))
+    assert report["result"] == "completed" and code == 0

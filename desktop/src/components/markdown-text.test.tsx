@@ -394,3 +394,39 @@ describe("#3628: 末尾に / の付いたフォルダの保存先", () => {
     expect(screen.getByRole("button", { name: "3_Work/sample/v1/outputs" })).toBeTruthy()
   })
 })
+
+describe("Issue #143: 作業名に全角の括弧・中黒・空白がある成果物のリンク", () => {
+  const BRACKET = "3_Work/20261211_1326_コメント第2章（旧p13-17）対応/v1/outputs/a.pptx"
+  const SPACE = "3_Work/20261211_1105_提案書 第1章の再構成/v1/outputs/a.pptx"
+
+  it("全角の括弧を含む宛先のリンクは、メニューの出るパスのボタンになる（AC-5）", async () => {
+    const user = userEvent.setup()
+    render(<MarkdownText>{`[a.pptx](${BRACKET})`}</MarkdownText>)
+
+    expect(screen.queryByRole("link")).toBeNull()
+    await user.click(screen.getByRole("button", { name: BRACKET }))
+    expect(await screen.findByRole("menuitem", { name: "プレビュー" })).toBeTruthy()
+  })
+
+  it("<> で囲んだ空白入りの宛先は、空白を含む全体のパスを開く（AC-6）", async () => {
+    const user = userEvent.setup()
+    render(<MarkdownText>{`[a.pptx](<${SPACE}>)`}</MarkdownText>)
+
+    await choose(user, SPACE, "フォルダを開く")
+
+    await vi.waitFor(() => expect(showProjectEntryMock).toHaveBeenCalledWith("/proj/a", SPACE))
+  })
+
+  it("バッククォートで囲んだ空白入りのパスもボタンになる（AC-7）", () => {
+    render(<MarkdownText>{`保存先: \`${SPACE}\``}</MarkdownText>)
+
+    expect(screen.getByRole("button", { name: SPACE })).toBeTruthy()
+  })
+
+  it("外部 URL とプロジェクトの外を指す宛先はボタンにならない（AC-8）", () => {
+    render(<MarkdownText>{"[x](https://example.com/3_Work/a.md) と [y](3_Work/../../etc/a.md)"}</MarkdownText>)
+
+    expect(screen.queryByRole("button")).toBeNull()
+    expect(screen.getAllByRole("link")).toHaveLength(2)
+  })
+})

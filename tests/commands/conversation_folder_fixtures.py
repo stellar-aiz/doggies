@@ -52,23 +52,7 @@ def husky_conversation(project: Path, now: datetime, days: float, *, resume: boo
     return key
 
 
-def husky_requests(
-    project: Path, requests: list[tuple[datetime, str]], *, title: str | None = None, reply: str = "r"
-) -> str:
-    """利用者の発言 ``(日時, 本文)`` の並んだ会話（#3551）。応答はどれも ``reply``。"""
-    key = f"sk1-{uuid4().hex}"
-    husky_journal.write_chat_record(
-        project, chat_key=key, session_id="sid", title=title, backend="claude", now=requests[0][0]
-    )
-    for at, prompt in requests:
-        husky_journal.write_turn(
-            project, run_id=f"tk1-{uuid4().hex}", prompt=prompt, reply=reply, session_id="sid",
-            resume_session_id=None, now=at, chat_key=key,
-        )  # fmt: skip
-    return key
-
-
-def doberman_conversation(project: Path, now: datetime, days: float, prompt: str = "p") -> str:
+def doberman_conversation(project: Path, now: datetime, days: float) -> str:
     """``days`` 日前に最後のターンがあった会話（ターンの日時はタイムゾーンつき）。"""
     key, turn = f"sk1-{uuid4().hex}", f"tk1-{uuid4().hex}"
     at = now - timedelta(days=days)
@@ -85,7 +69,7 @@ def doberman_conversation(project: Path, now: datetime, days: float, prompt: str
     fields = {
         "at": at.astimezone().isoformat(timespec="seconds"),
         "author": None,
-        "prompt": prompt,
+        "prompt": "p",
         "session_key": key,
         "session_id": "sid",
         "resume_session_id": None,

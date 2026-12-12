@@ -12,10 +12,11 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from doggies.commands.doberman import event_handlers, patrol, patrol_sources, records, tagging, track
+from doggies.commands.doberman import event_handlers, patrol, patrol_sources, records, tagging
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.commands.doberman.minutes_ledger import _project
 from doggies.commands.session_lock import SessionBusy, acquire_patrol_lock
+from doggies.domain.doberman import index_page
 from doggies.services import confinement
 from doggies.services.config import find_org_settings
 from doggies.services.runlog import RunLog
@@ -26,7 +27,7 @@ TARGETS = ("minutes", "work", "data")
 SETTING = "doberman.auto_patrol"
 LEDGER_RELDIR = Path(".doggies") / "doberman"
 LEDGER_NAME = "patrol.json"
-DUE_REASONS = frozenset(("first", "changed", "track", "resume"))
+DUE_REASONS = frozenset(("first", "changed", "resume"))
 _STAGE = "patrol"
 #: 子が止まったときの終了コード（台帳に理由がある）。
 _HALTED = 3
@@ -85,14 +86,14 @@ def _changed(project: Path, log: RunLog, target: str) -> bool:
         )
         return True
     if previous is None:
-        return bool(current) or (project / ".doggies/index" / target / "ALL_INDEX.md").is_file()
+        return bool(current) or (project / index_page.page_path(target)).is_file()
     return current != previous
 
 
-def _plan(project: Path, log: RunLog, last: dict | None) -> tuple[str, list[str], bool]:
+def _plan(project: Path, log: RunLog, last: dict | None) -> tuple[str, list[str]]:
     now = _now()
     if not _enabled(project):
-        return "disabled", [], False
+        return "disabled", []
     last = last or {}
     outcome = last.get("outcome")
     if outcome == "stopped_by_user":
@@ -102,21 +103,18 @@ def _plan(project: Path, log: RunLog, last: dict | None) -> tuple[str, list[str]
             pass
         else:
             if stopped.date() == now.date():
-                return "stopped_today", [], False
+                return "stopped_today", []
     pending = last.get("targets", {}) if outcome in ("running", "unfinished", "stopped_by_user") else {}
     changed = [
         target
         for target in TARGETS
         if pending.get(target, {}).get("state") in ("pending", "running", "halted") or _changed(project, log, target)
     ]
-    analyze = track.is_due(project, log, now=now)
-    if not changed and not analyze:
-        return "not_yet", [], False
+    if not changed:
+        return "not_yet", []
     if outcome in ("running", "unfinished", "stopped_by_user"):
-        return "resume", changed, analyze
-    if changed:
-        return "first" if not last else "changed", changed, analyze
-    return "track", [], True
+        return "resume", changed
+    return "first" if not last else "changed", changed
 
 
 def run_due(dir: str, *, json_output: bool) -> int:
@@ -126,7 +124,7 @@ def run_due(dir: str, *, json_output: bool) -> int:
         try:
             with acquire_patrol_lock(project):
                 last = _read(project, log)
-                reason, _, _ = _plan(project, log, last)
+                reason, _ = _plan(project, log, last)
         except SessionBusy:
             last = _read(project, log)
             reason = "running"
@@ -172,28 +170,19 @@ def _batch(result: dict) -> dict:
     judge = (result.get("bury") or {}).get("judge") or {}
     items = [*tag.get("results", []), *judge.get("results", [])]
     failed = [item for item in items if item.get("outcome") == "failed" and item.get("reason") != "halted"]
-    rejected = next(
-        (key for key in ("definition", "maintenance") if (result.get(key) or {}).get("outcome") == "rejected"), None
-    )
+    rejected = next((key for key in ("maintenance",) if (result.get(key) or {}).get("outcome") == "rejected"), None)
     return {
         "processed": tag.get("processed", 0) + len(judge.get("results", [])),
         "written": tag.get("written", 0) + judge.get("judged", 0),
         "failed": len(failed),
         "remaining": tag.get("remaining"),
-        "worked": tag.get("processed", 0) + tag.get("examined", 0) + len(judge.get("results", [])),
+        "worked": tag.get("processed", 0) + tag.get("files_asked", 0) + len(judge.get("results", [])),
         "rejected": rejected,
-        # データの概要の根拠ごとの件数（全 TAG.md の合計、#3502）。足し上げず最新の値を持つ
-        "basis": {key: value for key, value in tag.items() if key.startswith("basis_")},
     }
 
 
 def _index_failed(index: dict) -> bool:
-    if index["outcome"] in patrol.minutes_index.FAILED:
-        return True
-    usecases = index.get("usecases") or {}
-    return usecases.get("outcome") in ("remove_failed", "unreadable") or any(
-        entry["outcome"] in patrol.minutes_index.FAILED for entry in usecases.get("definitions", [])
-    )
+    return index["outcome"] in patrol.tags.FAILED
 
 
 def _fold(entry: dict, batch: dict) -> None:
@@ -201,7 +190,6 @@ def _fold(entry: dict, batch: dict) -> None:
     for key in ("processed", "written", "failed"):
         entry[key] += batch[key]
     entry["remaining"] = batch["remaining"]
-    entry.update(batch["basis"])
 
 
 def _finish(entry: dict, state: str) -> None:
@@ -271,9 +259,7 @@ def _sweep(
 
 
 def run_child(dir: str, *, target: str, backend_name: str, bury_run: str | None) -> int:
-    """confined の子: 1 対象のまとまりを繰り返し、台帳のその対象の欄を書く。段 ``track`` は台帳に触れない（#3551）。"""
-    if target == track.TARGET:
-        return track.run_child(dir, backend_name=backend_name)
+    """confined の子: 1 対象のまとまりを繰り返し、台帳のその対象の欄を書く。"""
     project = Path(dir).resolve()
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
         log.event_sync(
@@ -319,12 +305,11 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
             return _skip("running", json_output)
         with lock:
             targets: list[str] = list(TARGETS)
-            analyze = True
             if auto:
-                reason, targets, analyze = _plan(project, log, _read(project, log))
+                reason, targets = _plan(project, log, _read(project, log))
                 if reason not in DUE_REASONS:
                     return _skip(reason, json_output)
-            return _run(project, log, targets, analyze, backend_name, json_output, auto=auto)
+            return _run(project, log, targets, backend_name, json_output)
 
 
 def _skip(reason: str, json_output: bool) -> int:
@@ -335,9 +320,7 @@ def _skip(reason: str, json_output: bool) -> int:
     return 0
 
 
-def _run(
-    project: Path, log: RunLog, targets: list[str], analyze: bool, backend_name: str, json_output: bool, *, auto: bool
-) -> int:
+def _run(project: Path, log: RunLog, targets: list[str], backend_name: str, json_output: bool) -> int:
     log.event_sync("patrol_all_started", stage=_STAGE, role="host", backend=backend_name, batch=BATCH)
     last: dict = {
         "run_id": log.run_id,
@@ -356,12 +339,6 @@ def _run(
             last = _run_child(project, log, last, target, backend_name)
         if last["targets"][target]["state"] == "halted" and last["reason"] != FAILURES_LEFT:
             break
-    # Keep automatic work stoppable while its conversation child is still running.
-    if auto:
-        if analyze:
-            track.run_on_host(project, log, backend_name, due_checked=True, review_needed=bool(targets))
-        else:
-            track.review(project, log)
     finished = all(entry["state"] in SETTLED for entry in last["targets"].values())
     last |= {"outcome": "done" if finished else "unfinished", "finished_at": _stamp(_now())}
     if finished:
@@ -376,9 +353,6 @@ def _run(
         event_handlers.write_jsonl_line(sys.stdout, envelope)
     else:
         print(f"自動整備: {last['outcome']}" + (f"（{last['reason']}）" if last["reason"] else ""), flush=True)
-    # 結果を書いて出した後に、探し方の候補を探す（#3551）。結果・終了コードは変えない。
-    if not auto:
-        track.run_on_host(project, log, backend_name)
     return int(not finished)
 
 

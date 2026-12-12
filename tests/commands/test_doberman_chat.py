@@ -806,63 +806,8 @@ def test_failed_chat_does_not_reach_the_exit(tmp_path, monkeypatch, conversation
 
 
 @pytest.mark.asyncio
-async def test_marking_opening_starts_the_first_turn_without_input(tmp_path, monkeypatch, capsys):
-    """#3550 AC-1: ``--opening marking`` は入力を待たずに、探し方を決める決まった依頼文で最初のターンを始める。"""
-    be = Backend()
-    _install_fakes(monkeypatch, backend=be)
-    await chat.run(tmp_path, sk(), backend_name="claude", commands=commands(), opening="marking")
-    assert len(be.prompts) == 1 and chat.MARKING_PROMPT in be.prompts[0]
-    rows = events(capsys)
-    started = next(r for r in rows if r["event"] == "chat_started")
-    assert started["payload"]["opening"] == "marking"
-    queued = [r["payload"]["turn_key"] for r in rows if r["event"] == "turn_queued"]
-    assert len(queued) == 1
-    assert [r["payload"]["turn_key"] for r in rows if r["event"] == "turn_completed"] == queued
-
-
-@pytest.mark.asyncio
-async def test_chat_without_opening_does_not_mark_chat_started(tmp_path, monkeypatch, capsys):
-    """#3550: ``chat`` で始めた会話の ``chat_started`` の ``opening`` は null。"""
-    _install_fakes(monkeypatch, backend=Backend())
-    await chat.run(tmp_path, sk(), backend_name="claude", commands=commands(prompt()))
-    started = next(r for r in events(capsys) if r["event"] == "chat_started")
-    assert started["payload"]["opening"] is None
-
-
-@pytest.mark.asyncio
-async def test_marking_conversation_is_stored_like_chat_and_continues(tmp_path, monkeypatch, capsys):
-    """#3550 AC-3: marking の会話は chat と同じ記録・同じ journal の形で残り、同じ鍵で続きができる。"""
-    be = Backend()
-    _install_fakes(monkeypatch, backend=be)
-    key = sk()
-    await chat.run(tmp_path, key, backend_name="claude", commands=commands(), opening="marking")
-    saved = records.read(tmp_path, key)
-    assert saved is not None and saved["session_id"] == "provider-id" and saved["sent"] is True
-    turns = list((tmp_path / journal.TURNS_RELDIR).glob("*.md"))
-    assert len(turns) == 1 and chat.MARKING_PROMPT in turns[0].read_text(encoding="utf-8")
-    _install_fakes(monkeypatch, backend=be)
-    await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("next")), require_existing=True)
-    assert be.ctx is not None and be.ctx.resume_session_id() == "provider-id"
-    assert len(be.prompts) == 2 and len(list((tmp_path / journal.TURNS_RELDIR).glob("*.md"))) == 2
-
-
-@pytest.mark.asyncio
-async def test_doctor_shows_a_chat_opened_by_marking(tmp_path, monkeypatch):
-    """#3550 AC-6: ``doctor doberman`` は marking で始めた会話を ``chat_started`` の ``opening`` で示す。"""
-    _install_fakes(monkeypatch, backend=Backend())
-    await chat.run(tmp_path, sk(), backend_name="claude", commands=commands(), opening="marking")
-    run = next((tmp_path / ".doggies/logs/doberman").glob("*-chat"))
-    report = doctor.inspect_run(tmp_path, run)
-    assert report["result"] == "completed"
-    assert {"event": "chat_started", "opening": "marking"}.items() <= next(
-        e for e in report["events"] if e["event"] == "chat_started"
-    ).items()
-    assert chat.MARKING_PROMPT not in json.dumps(report, ensure_ascii=False)
-
-
-@pytest.mark.asyncio
-async def test_doctor_shows_no_opening_for_a_chat_started_by_chat(tmp_path, monkeypatch):
-    """#3550 AC-6: ``chat`` で始めた会話（``opening`` が null）は、doctor の ``chat_started`` に出さない。"""
+async def test_doctor_shows_no_opening_for_a_chat(tmp_path, monkeypatch):
+    """Issue #113: 会話の最初のターンを決める ``opening`` は無くなった。doctor の ``chat_started`` に出さない。"""
     _install_fakes(monkeypatch, backend=Backend())
     await chat.run(tmp_path, sk(), backend_name="claude", commands=commands(prompt()))
     run = next((tmp_path / ".doggies/logs/doberman").glob("*-chat"))

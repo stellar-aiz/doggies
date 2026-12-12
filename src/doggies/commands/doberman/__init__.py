@@ -4,6 +4,11 @@
 旧 ToDo 管理（#1870 で器ごと削除）は復活させず、「計画・実績管理」の第一歩として文脈メンテだけを
 持つ。
 
+タグは、議事録・作業・データ・ルーチンの 1 件ずつが何かを示す ID と値の組（dog tag）。置き場所は、議事録が先頭
+（frontmatter）、作業・データ・ルーチンが ``TAG.md``。利用者向けの文言はどの対象でも「タグ」と呼ぶ（#79）。Property は
+同梱の型の定義（``core/object_types.yaml``）だけで決まり、読み書きは共有の ``domain/common/tags.py``、どのタグにも ID が
+ある（Issue #89・#90）。
+
 - ``chat.py``           — ``doberman chat`` の継続会話（confined・逐次表示・停止）
   端末で ``--json`` 無しに呼ぶと、Husky と共通の会話の画面（``commands/conversation_screen.py``）を開く（#3424）
 - ``minutes_ledger.py`` — 議事録の確認台帳（LLM 不使用。#2583）
@@ -15,18 +20,20 @@
 - ``stages.py``         — ``core/dogs/doberman/*.md`` 由来の ``StageSpec`` カタログ
 - ``event_handlers.py`` — JSONL wire 契約（envelope 形状・``PROTOCOL_VERSION``）
 - ``context_files.py`` / ``context_mcp.py`` — Claude/Codex 共通の対象限定・版照合済み文脈更新
-- ``usecase_files.py`` — 会話の道具 ``usecase`` で、ユースケースの定義を版照合して保存・削除し、目次を作る（#3537）
-- ``patrol.py``          — ``doberman patrol``・``tag``・``bury``: しまう（bury）・メタデータを補う（tag）の段を
+- ``patrol.py``          — ``doberman patrol``・``tag``・``bury``: しまう（bury）・タグを補う（tag）の段を
   ``patrol`` は両方、``tag``・``bury`` は片方だけ行い、目次を作り直す（#3204、#3399）
-- ``minutes_index.py``  — 議事録の目次 ``.doggies/index/minutes/`` を書く（#3493）
-
-- ``minutes_tags.py``   — ``patrol`` のメタデータの補完。frontmatter の欠けた議事録を 1 件ずつ LLM で埋める（#3206）
-- ``work_tags.py``      — ``patrol --target work``: 各作業の ``TAG.md`` を補い、目次を作る（#3210）
-- ``work_index.py``     — 作業の目次 ``.doggies/index/work/ALL_INDEX.md`` の書き込みと状態（#3569）
+- ``tags.py``           — タグの段の共通の手順（Issue #90）: 走査の結果から欠けたタグを書き、同じ ID を決め、目次
+  ``.doggies/index/{minutes,work,data,routine}/ALL_INDEX.md`` を作る。対象ごとのモジュールは場所の見つけ方と
+  資料だけを持つ
+- ``routine_tags.py``   — ルーチンのタグ ``3_Work/Routine/<名前>/TAG.md`` を集めてルーチンの目次を作る
+  （書かない、Issue #90）
+- ``minutes_tags.py``   — 議事録のタグ（先頭の frontmatter）の走査と資料（#3206）
+- ``work_tags.py``      — ``patrol --target work``: 各作業の ``TAG.md`` の走査と資料（#3210）
 - ``work_bury.py``      — ``patrol --target work`` の移動: 先月以前の作業を月・年のフォルダへ（LLM 不使用。#3308）。
   ``3_Work/MAINTENANCE.md`` があれば一覧のフォルダへ振り分ける（#3574）
-- ``tagging.py``        — メタデータの段で対象によらず同じ部品（1 回きりの呼び出し・応答の取り出し・並行の後始末）
-- ``data_tags.py``      — ``patrol --target data``: フォルダごとの ``TAG.md`` と目次 ``.doggies/index/data/``（#3501）
+- ``tagging.py``        — タグの段で対象によらず同じ部品（1 回きりの呼び出し・応答の取り出し・並行の後始末）
+- ``data_tags.py``      — ``patrol --target data``: フォルダごとの ``TAG.md`` と、ID ごとの状態
+  ``.doggies/doberman/tag-state/{ID}.json``（#3501・Issue #90）
 - ``data_scan.py``      — ``patrol --target data`` の走査と中身の印（中身を読まずに状態を決める、#3503 で分けた）
 - ``excerpt.py``        — ファイル 1 件の中身の抜粋（同梱済みの依存だけ。対象によらない、#3212）
 - ``maintenance.py``    — 案件のフォルダ構成 ``MAINTENANCE.md`` を ``.doggies/maintenance/{target}/`` か
@@ -34,12 +41,11 @@
 - ``bury.py``           — ``MAINTENANCE.md`` のフォルダへしまう bury（振り分け）。LLM が選び、機械が移す（#3393）
 - ``data_bury.py``      — データに固有の bury（直下のファイルを ``{YYYYMMDD}_{短い名前}/`` などへ、#3393・#3501）
 - ``patrol_all.py``     — ``patrol --all``・``--due``・``--stopped``: 未整備が無くなるまで繰り返し、台帳に残す（#3489）
-- ``track.py``          — ``patrol --all`` の最後の段: 会話の記録から探し方の候補を ``track.json`` に残す（#3551）
 - 作業フォルダの規則（版・作業フォルダの判定・``TAG.md`` の読み取り）と ``doggies work find``・``work start`` は、
   犬の名前を持たない ``commands/work/`` にある。Doberman はそこを使う側（#3699）
 
 仕事の動詞は 5 つで、動詞 1 つが書き換えるものの種類 1 つに当たる（#3399）: ``sniff``（調べるだけ。何も書かない）・
-``tag``（メタデータだけ）・``bury``（場所だけ）・``patrol``（``bury`` と ``tag`` の合成。合成はこれだけ）・
+``tag``（タグだけ）・``bury``（場所だけ）・``patrol``（``bury`` と ``tag`` の合成。合成はこれだけ）・
 ``groom``（選んだものの削除）。目次は ``tag``・``bury``・``patrol`` の後に作り直す派生物。``patrol --all``（#3489）は
 全対象の ``patrol`` を繰り返し、前回の自動整備を台帳 ``.doggies/doberman/patrol.json`` に残す。
 

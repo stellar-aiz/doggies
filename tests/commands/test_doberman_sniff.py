@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -190,7 +189,6 @@ def _accumulate(envelopes: list[dict]) -> dict:
         "unreviewed": listed["unreviewed"],
         "key_context": listed["key_context"],
         "sniff": counted,
-        "track": listed["track"],
         "indexes": listed["indexes"],
     }
 
@@ -317,31 +315,33 @@ def test_3608_sniff_does_not_return_links_and_says_so(project, tmp_path_factory)
     assert doctor._vocabulary_entry("target_index_list_failed", failed)["reason"] in ("OSError", "NotADirectoryError")
 
 
-def test_3608_sniff_returns_each_usecase_index(project):
-    """#3608 AC-5: 探し方ごとの目次を名前順に返す。無ければ空。以前の続きのページは返さない（#11）。"""
-    assert _sniff(project)["indexes"] == []
-    _write_pages(project, _INDEX, "sales_INDEX_2.md", "sales_INDEX.md", "cost_INDEX.md", "memo.md")
+#: Issue #113 で消した探し方の機能が案件に残したファイル。
+_REMOVED_USECASE_FILES = {
+    ".doggies/doberman/definitions/usecases/sales.md": "---\ndescription: 売上\nfind: []\n---\n",
+    ".doggies/index/sales_INDEX.md": "# 売上\n",
+    ".doggies/doberman/track.json": '{"format": 1, "candidates": [], "reviews": []}\n',
+}
+
+
+def test_113_sniff_neither_lists_nor_touches_the_removed_usecase_files(project):
+    """Issue #113 AC-4: 残った探し方の定義・目次・候補を読まず、書き換えず、出力に ``track`` も名前つきの目次も無い。"""
+    for rel, text in _REMOVED_USECASE_FILES.items():
+        (project / rel).parent.mkdir(parents=True, exist_ok=True)
+        (project / rel).write_bytes(text.encode("utf-8"))
     _write_pages(project, _INDEX / "minutes", "ALL_INDEX.md")
-    for run in _sniff_runs(project):
-        shutil.rmtree(run)
     payload = _sniff(project)
-    assert payload["indexes"] == [
-        {"target": "minutes", "pages": [".doggies/index/minutes/ALL_INDEX.md"]},
-        {"name": "cost", "pages": [".doggies/index/cost_INDEX.md"]},
-        {"name": "sales", "pages": [".doggies/index/sales_INDEX.md"]},
-    ]
-    from doggies.commands.doberman import doctor
-
-    entry = doctor._vocabulary_entry("usecase_index_listed", _events(project)["usecase_index_listed"])
     progress = _sniff_progress(project)
-    assert progress[0]["payload"]["indexes"] == payload["indexes"] == progress[-1]["payload"]["indexes"]
-    assert entry["usecases"] == ["cost", "sales"]
-    assert entry["pages"] == [page for item in payload["indexes"] if "name" in item for page in item["pages"]]
+    assert payload["indexes"] == [{"target": "minutes", "pages": [".doggies/index/minutes/ALL_INDEX.md"]}]
+    for envelope in (payload, *(line["payload"] for line in progress)):
+        assert "track" not in envelope
+    assert progress[0]["payload"]["indexes"] == payload["indexes"]
+    for rel, text in _REMOVED_USECASE_FILES.items():
+        assert (project / rel).read_bytes() == text.encode("utf-8")
 
 
-def test_3608_sniff_reports_an_unreadable_usecase_folder(project, monkeypatch):
-    """#3608: 探し方ごとの目次のフォルダを読めなければ一覧から外し、ログに理由を残す。"""
-    from doggies.commands.doberman import doctor, records
+def test_3608_sniff_reports_an_unreadable_index_folder(project, monkeypatch):
+    """#3608: 目次のフォルダを読めなければ一覧から外し、ログに理由を残す。"""
+    from doggies.commands.doberman import records
 
     def broken(*_args):
         raise PermissionError("denied")
@@ -353,5 +353,82 @@ def test_3608_sniff_reports_an_unreadable_usecase_folder(project, monkeypatch):
         _events(project, target)["target_index_list_failed"]["reason"] == "PermissionError"
         for target in ("minutes", "work", "data")
     )
-    logged = _events(project)["usecase_index_list_failed"]
-    assert doctor._vocabulary_entry("usecase_index_list_failed", logged)["reason"] == "PermissionError"
+
+
+# ---------------------------------------------------------------------------
+# Issue #94: 整備では直らない物（形の合わないタグ・決められない重複・切れた参照）とルーチンの目次
+# ---------------------------------------------------------------------------
+
+_ROUTINE = _WORK / "Routine"
+
+
+def _work_tag(project: Path, name: str, text: str) -> Path:
+    folder = project / _WORK / name
+    (folder / "v1").mkdir(parents=True)
+    (folder / "TAG.md").write_text(text, encoding="utf-8")
+    return folder
+
+
+def _tag_problems(project: Path) -> dict[str, str]:
+    """古い形の TAG.md 1 件、同じ ID の作業 2 件（目次が無いので元を決められない）、消したルーチンを指す作業 1 件、
+    ルーチン 1 件とその目次。"""
+    from doggies.commands.doberman import routine_tags
+    from doggies.services.runlog import RunLog
+    from doggies.utils.object_id import new_id
+
+    ids = {"dup": new_id("work"), "gone": new_id("routine"), "routine": new_id("routine")}
+    _work_tag(project, "20251101_0900_古い形", "---\nsummary: 古い要約\n---\n")
+    for name in ("20251102_0900_元", "20251102_0900_写し"):
+        _work_tag(project, name, f'---\nid: "{ids["dup"]}"\ntopics: ["価格"]\n---\n')
+    _work_tag(project, "20251103_0900_切れた", f'---\nid: "{new_id("work")}"\nroutine: "{ids["gone"]}"\n---\n')
+    (project / _ROUTINE / "weekly").mkdir(parents=True)
+    (project / _ROUTINE / "weekly" / "SKILL.md").write_text("# 週次\n", encoding="utf-8")
+    (project / _ROUTINE / "weekly" / "TAG.md").write_text(
+        f'---\nid: "{ids["routine"]}"\nname: "weekly"\n---\n', encoding="utf-8"
+    )
+    with RunLog(cwd=project, dog="doberman", run_kind="fixture") as log:
+        routine_tags.regenerate_index(project, log)
+    return ids
+
+
+def test_94_sniff_lists_what_patrol_cannot_fix_and_writes_nothing(project, monkeypatch):
+    """AC-1: 形の合わないタグの場所と理由、決められない重複、切れた参照、ルーチンの目次が出て、何も書き換えない。"""
+    ids = _tag_problems(project)
+    _forbid_llm(monkeypatch)
+    before = _snapshot(project)
+    payload = _sniff(project)
+    work = payload["sniff"]["work"]
+    assert work["mismatched"] == 1
+    assert work["mismatched_items"] == [{"path": "3_Work/20251101_0900_古い形/", "reasons": ["unknown_key"]}]
+    assert work["duplicates"] == [
+        {"id": ids["dup"], "paths": ["3_Work/20251102_0900_元/", "3_Work/20251102_0900_写し/"]}
+    ]
+    assert work["broken_links"] == [{"path": "3_Work/20251103_0900_切れた/", "field": "routine", "target": ids["gone"]}]
+    assert work["duplicates_total"] == 1 and work["broken_links_total"] == 1
+    assert {"target": "routine", "pages": [".doggies/index/routine/ALL_INDEX.md"]} in payload["indexes"]
+    assert _snapshot(project) == before
+    # 総数だけを RunLog の件数に写し、1 件ずつは個別のイベントに残す。どれも doctor の語彙にある。
+    from doggies.commands.doberman import doctor
+
+    events = _events(project)
+    counted = doctor._vocabulary_entry("work_sniffed", events["work_sniffed"])
+    assert counted["duplicates_total"] == 1 and counted["broken_links_total"] == 1
+    assert "duplicates" not in events["work_sniffed"] and "mismatched_items" not in events["work_sniffed"]
+    for name in ("work_tag_mismatched", "work_tag_id_duplicate", "work_index_link_broken"):
+        assert name in events and name in doctor._VOCABULARY, name
+
+
+def test_94_the_routine_index_is_listed_only_with_work(project):
+    """AC-6: ルーチンの目次は作業を調べるときに並ぶ。目次のファイルが無ければ並ばない。"""
+    assert not any(index.get("target") == "routine" for index in _sniff(project)["indexes"])
+    _tag_problems(project)
+    assert not any(index.get("target") == "routine" for index in _sniff(project, "--target", "minutes")["indexes"])
+    assert any(index.get("target") == "routine" for index in _sniff(project, "--target", "work")["indexes"])
+
+
+def test_94_lists_are_capped_and_the_totals_are_kept(project, monkeypatch):
+    monkeypatch.setattr("doggies.commands.doberman.sniff._SHOWN_ITEMS", 2)
+    for n in range(3):
+        _work_tag(project, f"2025110{n}_0900_古い{n}", "---\nsummary: x\n---\n")
+    work = _sniff(project, "--target", "work")["sniff"]["work"]
+    assert work["mismatched"] == 3 and len(work["mismatched_items"]) == 2

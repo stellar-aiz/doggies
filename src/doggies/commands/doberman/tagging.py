@@ -1,4 +1,4 @@
-"""``patrol`` のメタデータの段（tag）で、対象によらず同じ部品（#3206 の議事録、#3210 の作業）。
+"""``patrol`` のタグの段（tag）で、対象によらず同じ部品（#3206 の議事録、#3210 の作業）。
 
 tag はドッグタグ（迷子札）。1 件ごとに、これは何かを決まった項目で書いて付ける。
 
@@ -57,8 +57,7 @@ _T = TypeVar("_T")
 def failure_reason(exc: BaseException) -> str:
     """LLM の呼び出しの失敗の理由（``provider_limit``・``provider_rate_limited``・``call_failed``）。
 
-    backend の分類（例外の ``reason``）を名前で読む。commands は backend を import しない。整備の 1 件（``call``）と
-    探し方の候補（``track``）が同じ表を使う（#32）。
+    backend の分類（例外の ``reason``）を名前で読む。commands は backend を import しない（#32）。
     """
     return _PROVIDER_REASONS.get(str(getattr(exc, "reason", "")), "call_failed")
 

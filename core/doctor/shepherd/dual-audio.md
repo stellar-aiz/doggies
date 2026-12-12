@@ -10,8 +10,19 @@
   `audio-capture.json` に持つ（#3100。読み口は manifest に `sources` が無ければ旧ファイルを読み、RunLog に
   `session_record_legacy{section, file}` を残す。旧ファイルは書き換えない）。
   PC音声未取得と実際の無音を混同しない。原音の開始時刻差は統合時に位置合わせする。
-- `audio_captured` は音源・フレーム区間・収音時刻を持つ。`audio_capture_diagnostic`
-  は OS ヘルパーの診断。OS由来の警告だけで欠損とは断定せず、停止応答と原音を確認する。
+- `audio_captured` は音源ごとに約 1 秒 1 行（#101）。区間はかたまりを**受け取った時刻**で切り、区間の最初の
+  かたまりから 1 秒以上たって届いたかたまりまでを 1 行にする。項目は `source`、`start_frame`（区間の最初）、
+  `frames`（区間の合計）、`chunks`（かたまりの数）、`captured_from` / `captured_at`（区間の最初と最後の
+  かたまりの収音時刻。どちらもかたまりの終わりの時刻）。PC 音声（`source=remote`）は `sequence`（最後の連番）と
+  `sample_rate`（systap が送った入力の rate）も持つ。`start_frame` と `frames` は 48 kHz に直した後の数で、
+  音源ごとの `frames` の合計は `audio_capture_finished` の `frames` と一致する。停止・エラー・取り消しで
+  終わるときは、書きかけの区間を `audio_capture_finished` より前に書く。
+  受け取りの遅れの読み方: `chunks` は正常なら PC 音声で 1 行約 101、マイクで約 11（区間を閉じたかたまりも含む）。
+  これを下回り続ける行は、受け取りが遅れている（#101 より前は、ログの書き込みが遅い PC で約 10 まで落ちた）。
+  行の `ts` と `captured_at` の差が、最後のかたまりの受け取りの遅れ。かたまりが届かない間は区間が開いたままで、
+  次のかたまりか停止で書かれる（`captured_from` から `captured_at` までが長い行になる）。
+  #101 より前の run はかたまり 1 個ごとに 1 行（`chunks` が無く、PC 音声の `frames` は入力の rate の数）。
+  `audio_capture_diagnostic` は OS ヘルパーの診断。OS由来の警告だけで欠損とは断定せず、停止応答と原音を確認する。
   `level` は `[systap] error:` の行が `error`、`dropped` / `overran` を含む行が `warn`、それ以外が `info`。
   停止時には音源ごとに `audio_capture_finished`（`source`、`frames`、`started_at` / `ended_at`、
   `problems`）が 1 回出る。PC 音声（`source=remote`）は `problems` に不完全にした行の語
@@ -56,6 +67,15 @@
   `transcription` は録音全体の認識、`minutes` は議事録生成。
 - Native PCM ヘルパーは停止要求後に残りを排出し、`END1` を返す。
   EOFだけ・強制終了・10秒以内に完了応答が無い場合は不完全として扱う。
+- 収音がエラーで終わる（上の 10 秒の時間切れなど）と、その音源の書き出しは書きかけの 1 個を書き終えて
+  WAV を閉じ（`audio_wav_saved`）、キューに残ったかたまりは書かずに捨てる（#86）。捨てた数は
+  RunLog `audio_queue_dropped{path, received, written, dropped}`（level=warn）に残る。`path` は WAV、
+  `received` は収音から受け取ったかたまりの数、`written` は WAV に書けた数、`dropped` はその差
+  （キューに残っていた分と中継が持っていた分。かたまりは listen で 10 ms 分）。収音がエラーで終わっているので、
+  manifest の `sources` のその音源は `incomplete: true` になり、統合はそのまま進む。並びは
+  `audio_capture_finished{incomplete: true}` → `audio_wav_saved` → `audio_queue_dropped`。
+  #86 より前の run で、PC 音声の `audio_capture_finished` の後に `remote.wav` の `audio_wav_saved` も
+  `listen_teardown_done` も無ければ、書き出しが止まったまま後始末が終わらなかった（会議後の処理へ進まない）。
 - `advice_suppressed` の `expired` / `conversation_advanced` / `already_presented`
   は古い自発助言を提示しなかった理由（#3185 より前の run だけに出る）。direct_answer は時間切れで抑止せず、
   `trigger_transcript` に回答対象の会話を保持していた。

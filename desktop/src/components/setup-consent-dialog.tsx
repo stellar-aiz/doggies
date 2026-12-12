@@ -3,6 +3,7 @@ import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useState } from "react"
 import { useSetupState } from "@/hooks/useSetupState"
 import { chooseDirectory } from "@/lib/dialog"
+import { isFatBuild } from "@/lib/build-channel"
 import { Button } from "@/components/ui/button"
 import {
   AlertDialog,
@@ -25,6 +26,9 @@ import {
 //
 // 「ファイルから入れる」（#55）: 回線の細い現場向けに、配られたフォルダ（依存パック）からモデルを入れる。
 // フォルダ選択を取り消したら、ダイアログに戻る（何も始めない）。
+//
+// fat のビルドでは出さない。依存はインストーラに入っていて、利用の許諾が通った後に
+// ActivationGate が同梱の依存パックから入れる。
 export function SetupConsentDialog() {
   useUiTranslation()
   const { consentGiven, giveConsent, installFromPack } = useSetupState()
@@ -42,7 +46,7 @@ export function SetupConsentDialog() {
   }
 
   return (
-    <AlertDialog open={!consentGiven && !dismissed}>
+    <AlertDialog open={!isFatBuild && !consentGiven && !dismissed}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{uiT("AI のセットアップ")}</AlertDialogTitle>

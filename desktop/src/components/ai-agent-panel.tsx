@@ -13,8 +13,7 @@ import {
   Loader2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import { Tabs, TabsList } from "@/components/ui/tabs"
 import {
   ResponseBlockView,
   blockOwnsInput,
@@ -24,16 +23,17 @@ import {
 import { ChatList, ChatRow } from "@/components/ai-agent/chat-list"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
 import { ChatComposer } from "@/components/ai-agent/chat-composer"
+import { ContextMeter } from "@/components/ai-agent/context-meter"
 import { ChatAttachmentChips, ChatAttachmentPicker, SentAttachmentChips, pasteAttachments } from "@/components/ai-agent/chat-attachment-controls"
 import { ReplyFrame, UserBubble, UserTurnRow } from "@/components/ai-agent/chat-turn"
 import { PreflightNote, StatusNote } from "@/components/ai-agent/status-note"
 import { composerMode, isPreparingLaunch } from "@/components/ai-agent/composer-policy"
 import { reduceLaunch, type Launch, type LaunchEvent } from "@/components/ai-agent/launch-state"
 import { deriveBackendBlocks } from "@/components/ai-agent/backend-blocks"
-import { DobermanPane, DobermanTabBadge } from "@/components/ai-agent/doberman-pane"
+import { DobermanPane } from "@/components/ai-agent/doberman-pane"
+import { useDobermanTabNotice } from "@/hooks/useDobermanChat"
 import {
   AGENTS,
-  AGENT_DOG,
   CHAT_MODEL,
   SUGGESTIONS,
   residentAgentKinds,
@@ -41,7 +41,7 @@ import {
   type WorkspaceAgentKind,
   type Suggestion,
 } from "@/components/ai-agent/agents"
-import { AgentAvatarImage } from "@/components/ai-agent/agent-avatar-image"
+import { AgentTab } from "@/components/ai-agent/agent-tab"
 import { usePluginSuggestions } from "@/hooks/usePluginSuggestions"
 import { PluginSuggestionGroups } from "@/components/ai-agent/plugin-suggestion-groups"
 import { SelectedPathChips } from "@/components/ai-agent/selected-path-chips"
@@ -120,6 +120,7 @@ type Chat = {
   activity?: string
   retry?: HuskyRetry
   turnStartedAt?: number
+  contextUsage?: HuskyJobSnapshot["contextUsage"]
 }
 const isBusy = (chat: Chat | undefined) => chat?.status === "submitted" || chat?.status === "streaming"
 
@@ -255,6 +256,8 @@ export function AiAgentPanel() {
   // 現在プロジェクトのエントリを lazy に導出する。書き込みは下の updateChats /
   // updateActiveIds が同じフォールバックで初期化するため、読み書きの見え方が一致する。
   const projectKey = activeProject?.path ?? ""
+  // タブで知らせる件数と文言は犬が決める。いまは Doberman だけが持つ（Issue #121）。
+  const planNotice = useDobermanTabNotice(projectKey)
   useEffect(() => {
     if (!projectKey || agent !== "work") return
     let cancelled = false
@@ -547,6 +550,7 @@ export function AiAgentPanel() {
         status: job.error ? "error" : awaitingSend ? chat.status : turn?.status ?? "ready", error: job.error ?? undefined,
         activity: turn?.activity?.hint ?? turn?.activity?.tool,
         retry: turn?.retry ?? undefined,
+        contextUsage: job.contextUsage,
         turnStartedAt: view?.startedAt,
         ...(firstResult && notSent && view ? { draft: { text: view.text, attachments: view.attachments } } : {}),
       }
@@ -950,20 +954,9 @@ export function AiAgentPanel() {
           className="min-w-0 flex-1"
         >
           <TabsList className="w-full">
+            {/* 全部の犬のタブを同じ組み方で並べる（AgentTab、Issue #124 / Issue #148）。 */}
             {visibleAgents.map((a) => (
-              <TabsTrigger key={a.kind} value={a.kind} className="text-xs">
-                <span className="relative flex flex-col gap-0 leading-tight">
-                  <Avatar
-                    className="absolute top-1/2 right-full mr-1.5 size-6 shrink-0 -translate-y-1/2 bg-transparent"
-                  >
-                    <AgentAvatarImage kind={a.kind} />
-                    <AvatarFallback className="bg-transparent text-[10px]">{AGENT_DOG[a.kind].slice(0, 1)}</AvatarFallback>
-                  </Avatar>
-                  <span>{uiT(a.label)}</span>
-                  <span className="text-[10px] text-muted-foreground">{uiT(AGENT_DOG[a.kind])}</span>
-                  {a.kind === "plan" && <DobermanTabBadge projectDir={projectKey} />}
-                </span>
-              </TabsTrigger>
+              <AgentTab key={a.kind} kind={a.kind} notice={a.kind === "plan" ? planNotice : undefined} />
             ))}
           </TabsList>
         </Tabs>
@@ -1179,6 +1172,7 @@ export function AiAgentPanel() {
                     {agent === "work" && <ChatAttachmentChips controls={composerAttachments} />}
                     </>}
                     leading={agent === "work" && <ChatAttachmentPicker controls={composerAttachments} />}
+                    trailing={agent === "work" && <ContextMeter usage={activeChat?.contextUsage} />}
                   />
                 </ChatAttachmentDropZone>
               </div>

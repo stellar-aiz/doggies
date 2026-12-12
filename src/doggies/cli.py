@@ -839,40 +839,74 @@ def work_group() -> None:
 def work_find_cmd(kind: str, query: str) -> None:
     """現在の案件で作業名・ルーチン名・言葉に合う候補を JSON で返す。
 
-    作業名・ルーチン名では、候補から選んだ前の作業（``previous``）と、選べないか（``needs_confirmation``）も返す。
-    選び方は ``work start`` と同じ（#3679）。
+    作業名・ルーチン名では、候補から選んだ前の作業（``previous``）と、選べないか（``needs_confirmation``）、
+    前の作業の続きの土台の版（``seed``）も返す。選び方は ``work start`` と同じ（#3679・#81）。
     """
     import json
 
-    from doggies.commands.work.find import find_work_candidates, previous_work
+    from doggies.commands.work.find import find_work_candidates, previous_work, seed_of
 
     try:
         candidates = find_work_candidates(Path.cwd(), kind, query)
+        payload: dict[str, object] = {"candidates": candidates}
+        if kind != "text":
+            previous, ambiguous = previous_work(kind, candidates)
+            seed = seed_of(Path.cwd(), previous, candidates)
+            payload |= {"previous": previous, "needs_confirmation": ambiguous, "seed": seed}
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
-    payload: dict[str, object] = {"candidates": candidates}
-    if kind != "text":
-        previous, ambiguous = previous_work(kind, candidates)
-        payload |= {"previous": previous, "needs_confirmation": ambiguous}
     click.echo(json.dumps(payload, ensure_ascii=False))
 
 
 @work_group.command("start")
 @click.argument("kind", type=click.Choice(["name", "routine"]))
 @click.argument("name")
-@click.option("--summary", required=True, help="作業の概要（1 行・200 字まで）。TAG.md に無ければ書く。")
+@click.option(
+    "--summary", default=None, help="互換のため受ける（1 行・200 字まで）。TAG.md には書かない（Issue #91）。"
+)
+@click.option("--report-to", "report_to", default=None, help="誰向けの作業か（1 行・200 字まで）。空なら不明。")
+@click.option("--topic", "topics", multiple=True, help="作業の話題（5 つまで繰り返し。1 つ 50 字まで）。")
 @click.option("--place", default=None, help="ユーザーが明示した作業フォルダ（3_Work/ からの相対パス）。")
 @click.option("--now", default=None, help="刻印 YYYYMMDD_HHMM（既定は今の時刻）。")
-def work_start_cmd(kind: str, name: str, summary: str, place: str | None, now: str | None) -> None:
-    """作業を始める作業フォルダ・版・納品先を決めて作り、JSON で返す（#3679）。"""
+def work_start_cmd(
+    kind: str,
+    name: str,
+    summary: str | None,
+    report_to: str | None,
+    topics: tuple[str, ...],
+    place: str | None,
+    now: str | None,
+) -> None:
+    """作業を始める作業フォルダ・版・納品先を決めて作り、JSON で返す（#3679）。
+
+    新しい作業の ``TAG.md`` には、ID・日時と、値のある報告対象・話題・前の作業の ID・使ったルーチンの ID を書く
+    （Issue #91）。
+    """
     import json
 
     from doggies.commands.work.start import WorkStartError, run_work_start
 
     try:
-        payload = run_work_start(kind, name, summary, now=now, place=place)
+        payload = run_work_start(kind, name, summary, now=now, place=place, report_to=report_to, topics=topics)
     except WorkStartError as exc:
         raise click.ClickException(exc.reason) from exc
+    click.echo(json.dumps(payload, ensure_ascii=False))
+
+
+@work_group.command("routine-id")
+@click.argument("name")
+def work_routine_id_cmd(name: str) -> None:
+    """ルーチンのタグ ``3_Work/Routine/NAME/TAG.md`` が無ければ ID を発行して書き、JSON で返す（Issue #91）。
+
+    ID があれば変えない。定義 ``SKILL.md`` には触らない。LLM は ID を書かず、このコマンドを呼ぶ。
+    """
+    import json
+
+    from doggies.commands.work.tag import run_routine_id
+
+    payload = run_routine_id(name)
+    if payload["id"] is None:
+        raise click.ClickException(payload["result"])
     click.echo(json.dumps(payload, ensure_ascii=False))
 
 
@@ -1425,7 +1459,7 @@ def doberman() -> None:
 
 
 def _doberman_chat_options(command):
-    """``chat`` と ``marking``（#3550）が受ける同じ引数。"""
+    """``chat`` が受ける引数。"""
     for option in reversed(
         (
             _EFFORT_OPTION,
@@ -1454,15 +1488,12 @@ def _doberman_chat(
     json_output: bool,
     owner_pid: int | None,
     close_on_eof: bool,
-    opening: str | None,
 ) -> None:
     from doggies.commands.doberman.chat import run_interactive, run_chat
 
     resolved_backend = _resolve_backend(backend_name, dir, stages=("doberman-reframe", "doberman-digest"))
     if not json_output and owner_pid is None and _stdio_is_tty():
-        run_interactive(
-            dir, backend_name=resolved_backend, chat_key=chat_key, require_existing=require_existing, opening=opening
-        )
+        run_interactive(dir, backend_name=resolved_backend, chat_key=chat_key, require_existing=require_existing)
         return
     run_chat(
         dir,
@@ -1472,13 +1503,11 @@ def _doberman_chat(
         json_output=json_output,
         owner_pid=owner_pid,
         close_on_eof=close_on_eof,
-        opening=opening,
     )
 
 
 @doberman.command("chat", cls=WireErrorCommand)
 @_doberman_chat_options
-@click.option("--opening", type=click.Choice(["marking"]), default=None, hidden=True)
 def doberman_chat(
     dir: str,
     chat_key: str | None,
@@ -1487,7 +1516,6 @@ def doberman_chat(
     json_output: bool,
     owner_pid: int | None,
     close_on_eof: bool,
-    opening: str | None,
 ) -> None:
     """Dobermanと会話する。端末では会話の画面を開き、--jsonではJSON Linesでやり取りする。
 
@@ -1497,29 +1525,9 @@ def doberman_chat(
     標準入力と標準出力がどちらも端末で ``--json`` が無いときは、Husky と同じ会話の画面を開き、
     自分自身を ``--json`` で子として起動する（#3424）。それ以外は、confined な会話のプロセスとして
     stdin の prompt/stop/close の JSON の行を読む（desktop が起動する口）。host が confined 子へ渡す
-    ``--owner-pid`` が付いた呼び出しは画面を開かない。``--opening`` は ``marking`` が子へ渡す内部の印（#3550）。
+    ``--owner-pid`` が付いた呼び出しは画面を開かない。
     """
-    _doberman_chat(dir, chat_key, require_existing, backend_name, json_output, owner_pid, close_on_eof, opening)
-
-
-@doberman.command("marking", cls=WireErrorCommand)
-@_doberman_chat_options
-def doberman_marking(
-    dir: str,
-    chat_key: str | None,
-    require_existing: bool,
-    backend_name: str | None,
-    json_output: bool,
-    owner_pid: int | None,
-    close_on_eof: bool,
-) -> None:
-    """探し方（ユースケース）を決める会話を始める。chatと同じ会話で、最初の依頼を決まった文で送る。
-
-    \f
-    引数は ``chat`` と同じ。最初のターンは会話のプロセスが入力を待たずに始める（#3550）。
-    続きは ``chat --chat-key`` でできる。
-    """
-    _doberman_chat(dir, chat_key, require_existing, backend_name, json_output, owner_pid, close_on_eof, "marking")
+    _doberman_chat(dir, chat_key, require_existing, backend_name, json_output, owner_pid, close_on_eof)
 
 
 @doberman.command("sniff", cls=WireErrorCommand)
@@ -1552,11 +1560,25 @@ def doberman_sniff(dir: str, target: str | None, json_output: bool, progress: bo
 
 @doberman.command("context-proposal", cls=WireErrorCommand, hidden=True)
 @click.argument("dir", default=".")
-def doberman_context_proposal(dir: str) -> None:
-    """Reserve a new proposal conversation when its project needs one."""
-    from doggies.commands.doberman.context_proposals import run_start
+@click.option(
+    "--dismiss",
+    "dismiss_chat_key",
+    default=None,
+    help="返事待ちの更新案をこの会話の鍵で見送る（会話・LLM を使わない。Issue #120）。",
+)
+@click.option("--revision", default=None, help="--dismiss に必須。表示していた案の版（旧形式の版の無い案は空文字）。")
+def doberman_context_proposal(dir: str, dismiss_chat_key: str | None, revision: str | None) -> None:
+    """Reserve a new proposal conversation when its project needs one, or dismiss the waiting one."""
+    if revision is not None and dismiss_chat_key is None:
+        raise click.UsageError("--revision は --dismiss と併せて使います。")
+    if dismiss_chat_key is not None and revision is None:
+        raise click.UsageError("--dismiss には --revision が必要です（版の無い案は空文字）。")
+    from doggies.commands.doberman.context_proposals import run_dismiss, run_start
 
-    run_start(dir)
+    if dismiss_chat_key is not None and revision is not None:
+        run_dismiss(dir, dismiss_chat_key, revision)
+    else:
+        run_start(dir)
 
 
 @doberman.command("list-chats", cls=WireErrorCommand)
@@ -1624,15 +1646,12 @@ def doberman_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
     help="議事録・作業・データの未整備を、無くなるまで 200 件ずつ整備し、台帳に残す（自動整備、#3489）。",
 )
 @click.option("--auto", is_flag=True, help="プロジェクトで変更のある対象だけを自動整備する。")
-@click.option("--due", is_flag=True, default=False, help="資料の差分と会話分析の要否を確認する。")
+@click.option("--due", is_flag=True, default=False, help="資料の差分から整備の要否を確認する。")
 @click.option("--stopped", is_flag=True, default=False, help="実行中の自動整備を、利用者が止めたと台帳に残す。")
 # host が移動を済ませてから confined の子を起こすときに付ける（利用者は使わない、#3205）。
 @click.option("--bury-run", "bury_run", default=None, hidden=True)
 # --all の host が対象ごとに confined の子を起こすときに付ける（利用者は使わない、#3489）。
-# 段 track（#3551）も、--all の host が最後に同じ口で子を起こす。
-@click.option(
-    "--all-target", "all_target", type=click.Choice(["minutes", "work", "data", "track"]), default=None, hidden=True
-)
+@click.option("--all-target", "all_target", type=click.Choice(["minutes", "work", "data"]), default=None, hidden=True)
 @click.pass_context
 def doberman_patrol(
     ctx: click.Context,
@@ -1650,27 +1669,27 @@ def doberman_patrol(
     bury_run: str | None,
     all_target: str | None,
 ) -> None:
-    """議事録を月別・年別のフォルダへ移し、メタデータを補い、目次 .doggies/index/minutes/ALL_INDEX.md を作り直す
+    """議事録を月別・年別のフォルダへ移し、タグを補い、目次 .doggies/index/minutes/ALL_INDEX.md を作り直す
     （#3204、#3205、#3206、#3493）。
 
     移動は LLM を使わない。先月までの議事録を Minutes/YYYYMM/ へ、去年までの分を Minutes/YYYY/YYYYMM/ へ移す。
-    メタデータの補完は既定で LLM を使う。メタデータ（frontmatter）の欠けた議事録を古い順に --limit 件まで 1 件ずつ
+    タグの補完は既定で LLM を使う。タグ（議事録の先頭）の欠けた議事録を古い順に --limit 件まで 1 件ずつ
     LLM に読ませ、参加者と議題を frontmatter に書き足す（本文は変えない）。残りは同じコマンドをもう一度実行すると
     続きから進む。--limit 0 なら LLM を使わず、移動と目次の作り直しだけをする。
 
     --target work は、先月以前の作業フォルダを同じ名前のまま 3_Work/YYYYMM/（今年）・3_Work/YYYY/YYYYMM/
-    （去年以前）へ移し（LLM なし、#3308）、作業フォルダごとに直下の TAG.md（概要・前の作業）の欠けた項目を
-    埋め、目次 .doggies/index/work/ALL_INDEX.md を作り直す（#3210、#3569）。TAG.md が無い・欠けている・
+    （去年以前）へ移し（LLM なし、#3308）、作業フォルダごとにタグ（直下の TAG.md。概要・前の作業）の欠けた項目を
+    埋め、目次 .doggies/index/work/ALL_INDEX.md を作り直す（#3210、#3569）。タグが無い・欠けている・
     読めない作業だけを新しい順に --limit 件まで LLM に読ませる。値のある項目は書き換えない。--dry-run なら
     移す予定と未整備の件数だけを出す。
 
-    --target data は、2_Data/ 直下のファイルをフォルダへ移し、ファイルを直接持つフォルダごとにタグ TAG.md（概要・
+    --target data は、2_Data/ 直下のファイルをフォルダへ移し、ファイルを直接持つフォルダごとにタグ（TAG.md。概要・
     話題・受領元と、中のファイルの 1 件 1 行）を作り、目次 .doggies/index/data/ALL_INDEX.md を作り直す（#3501）。
     まだ調べていないデータを 1 件ずつ調べ（中身を読む）、行の無いファイルとフォルダを、合わせて --limit 回まで LLM に
     聞く。--dry-run と --limit 0 は中身を読まない。
 
     --all は議事録・作業・データの未整備を、無くなるまで 200 件ずつ整備し、前回の結果を .doggies/doberman/patrol.json
-    に残す（#3489）。--due は資料の差分と会話分析の要否を返す。--auto は必要な対象だけを処理する。
+    に残す（#3489）。--due は資料の差分から整備の要否を返す。--auto は必要な対象だけを処理する。
     --stopped は実行中の自動整備を利用者が止めたと残す。
     プロジェクト設定 doberman.auto_patrol を false にすると、--due は時期ではないと答える。
     --all・--auto・--due・--stopped は 1 つだけ、--target・--limit・--judge-limit・--dry-run と併せずに使う。
@@ -1746,10 +1765,10 @@ def doberman_patrol(
     help="何も変更しない。未整備の件数だけを出す（LLM の呼び出しも目次の書き込みもしない）。",
 )
 def doberman_tag(dir: str, target: str, limit: int, backend_name: str | None, json_output: bool, dry_run: bool) -> None:
-    """メタデータの欠けたものを 1 件ずつ LLM に読ませて補い、目次を作り直す（#3399）。ファイルは移動しない。
+    """タグの欠けたものを 1 件ずつ LLM に読ませて補い、目次を作り直す（#3399）。ファイルは移動しない。
 
-    patrol の tag の段だけを行う。値のある項目は書き換えない。議事録は frontmatter、作業は TAG.md、データは
-    フォルダごとの TAG.md を補う（直置きのファイルは移さない）。
+    patrol の tag の段だけを行う。値のある項目は書き換えない。議事録は先頭、作業は TAG.md、データは
+    フォルダごとの TAG.md のタグを補う（直置きのファイルは移さない）。
     """
     from doggies.commands.doberman.patrol import run_patrol
 
@@ -1791,11 +1810,11 @@ def doberman_tag(dir: str, target: str, limit: int, backend_name: str | None, js
 def doberman_bury(
     dir: str, target: str, limit: int, backend_name: str | None, json_output: bool, dry_run: bool
 ) -> None:
-    """フォルダへしまい、目次を作り直す（#3399）。メタデータは書かない。上書きも削除もしない。
+    """フォルダへしまい、目次を作り直す（#3399）。タグは書かない。上書きも削除もしない。
 
     patrol の bury の段だけを行う。対象フォルダの直下に MAINTENANCE.md があれば、その一覧のどのフォルダへしまうかを
     LLM が選び、機械が移す。無ければ議事録と作業は日付で月・年のフォルダへ移す（LLM なし）。データには日付の整理が
-    無いので、MAINTENANCE.md が無ければ何も動かさない。メタデータの無いデータは判断の資料が無いので見送る
+    無いので、MAINTENANCE.md が無ければ何も動かさない。タグの無いデータは判断の資料が無いので見送る
     （先に tag を実行する。patrol はこの順で行う）。
     """
     from doggies.commands.doberman.patrol import run_patrol
@@ -2188,6 +2207,34 @@ def models_list(project_dir: str, backend: str | None, json_output: bool) -> Non
     else:
         source = "flag"
     _sys.exit(run_models(project_dir, backend=backend, backend_source=source, json_output=json_output))
+
+
+@cli.group("activation")
+def activation_group() -> None:
+    """利用の許諾（fat のインストーラだけが求める activation key file）を確かめる。"""
+
+
+@activation_group.command("status")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def activation_status_cmd(json_output: bool) -> None:
+    """置き場（~/.doggies/activation/）のファイルを確かめ、この PC のアカウントで使えるかを返す。"""
+    import sys as _sys
+
+    from doggies.commands.activation import run
+
+    _sys.exit(run(json_output=json_output))
+
+
+@activation_group.command("import")
+@click.argument("file", type=click.Path(dir_okay=False, path_type=Path))
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def activation_import_cmd(file: Path, json_output: bool) -> None:
+    """activation key file（FILE）を確かめて置き場へ写し、使えるかを返す。既存のファイルは上書きしない。"""
+    import sys as _sys
+
+    from doggies.commands.activation import run
+
+    _sys.exit(run(file, json_output=json_output))
 
 
 @cli.group()

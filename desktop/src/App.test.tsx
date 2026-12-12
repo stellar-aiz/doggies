@@ -7,7 +7,7 @@ import { applyLanguage } from "@/lib/i18n"
 import { useProjects, type ProjectsContextType } from "@/hooks/useProjects"
 
 const build = vi.hoisted(() => ({ development: false }))
-vi.mock("@/lib/build-channel", () => ({ get isDevelopmentBuild() { return build.development } }))
+vi.mock("@/lib/build-channel", () => ({ get isDevelopmentBuild() { return build.development }, isFatBuild: false }))
 
 const nativeWindow = vi.hoisted(() => ({
   minimize: vi.fn(async () => {}),

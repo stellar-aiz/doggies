@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.23.2"
+__version__ = "0.24.0"
 
 #: frozen バンドルへ同梱する版数ファイル名。``scripts/gen_build_info.py`` がビルド時に生成し、
 #: ``scripts/doggies-desktop.spec`` が ``datas`` で ``resolve_repo_root()``（= ``sys._MEIPASS``）

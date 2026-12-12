@@ -12,8 +12,8 @@ The data row of Doberman's "整備" section builds the tags (``2_Data/<folder>/T
   removed skill left behind (a dot file, so never listed).
 - ``doberman``: tags with fixed values (no LLM) for a newer month of the sales sheet (same topic), a binary, a
   folder of images and a chat attachment besides the shared files, and the index ``patrol --limit 0`` writes.
-  ``patrol --target data`` on it reads nothing and calls no LLM. Copying the staged file into a folder of its
-  ``2_Data`` makes the next run call the LLM for that file and its folder.
+  ``patrol --target data`` on it reads nothing and calls no LLM. Copying the staged file into a new folder of
+  its ``2_Data`` makes the next run call the LLM for that folder (tags are per folder, Issue #90).
 
 A file to add is staged outside ``2_Data`` at ``uat-staging/``. Files are written with LF
 and never overwritten, so a re-provision keeps what a UAT run changed.
@@ -35,9 +35,13 @@ from reportlab.pdfgen import canvas
 
 from uat_fixture_paths import fixture_home
 
-from doggies.commands.doberman import data_scan, records
+
+from doggies.commands.doberman import data_scan
 from doggies.commands.doberman.patrol import run_patrol
-from doggies.domain.doberman import data_tag
+from doggies.domain.doberman import tag as tag_rules
+from doggies.domain.common.object_types import bundled_object_types
+from doggies.domain.common.tags import write_tag
+from doggies.utils.object_id import new_id
 from doggies.paths import user_config_dir
 
 SALES = "20261101_社内資料/売上実績.xlsx"
@@ -182,17 +186,7 @@ def _seed_project(home: Path, suffix: str) -> Path:
     return project
 
 
-# LLM の値の代わり。ファイルは (種類, 概要)、フォルダは (概要, 話題, 受領元)。
-DOBERMAN_FILES = {
-    SALES: ("数値データ", "事業部別・月別の売上高と粗利（2026-04〜09）"),
-    "20261201_社内資料/売上実績.xlsx": ("数値データ", "事業部別・月別の売上高と粗利（2026-04〜11）"),
-    REPORT: ("文書・報告書", "国内の法人向け市場の規模と成長率をまとめた調査レポート"),
-    INTERVIEW: ("会議・インタビュー記録", "営業部長への販売チャネルの聞き取り"),
-    "その他/blob.bin": ("その他", ""),
-    "写真/外観1.png": ("その他", "店舗の外観の写真"),
-    "写真/外観2.png": ("その他", "店舗の外観の写真"),
-    "ChatAttachments/0b6f3c2a/見積.csv": ("数値データ", "保守の見積の明細"),
-}
+# LLM の値の代わり。フォルダの (概要, 話題, 受領元)。タグには話題だけを書く（Issue #90）。
 DOBERMAN_FOLDERS = {
     "20261101_社内資料/": ("2026 年 10 月までの売上実績と市場調査", "月次売上実績", "X 社 経営企画部"),
     "20261201_社内資料/": ("2026 年 11 月までの売上実績", "月次売上実績", "X 社 経営企画部"),
@@ -203,35 +197,24 @@ DOBERMAN_FOLDERS = {
 }
 
 
-def write_tags(
-    project: Path,
-    files: dict[str, tuple[str, str]],
-    folders: dict[str, tuple[str, str, str]] | None = None,
-    fields: dict[str, object] | None = None,
-) -> None:
-    """各フォルダの ``TAG.md`` とハッシュのキャッシュを、patrol が書くのと同じ形で置く（LLM なし、#3501）。
+def write_tags(project: Path, folders: dict[str, tuple[str, str, str]] | None = None) -> None:
+    """各フォルダの ``TAG.md`` を、patrol が書くのと同じ形で置く（LLM なし、Issue #90 の型の定義）。
 
-    ``files`` はファイルの (種類, 概要)、``folders`` はフォルダの (概要, 話題, 受領元)。``fields`` は整備定義の項目の値。
+    ``folders`` はフォルダの (概要, 話題, 受領元) で、タグには話題だけを書く（概要・受領元は Issue #90 でタグから外した）。
     """
     data = project / "2_Data"
-    cache = {}
     for folder in data_scan.scan(project).folders:
-        rows, items = {}, []
-        for file in folder.files:
-            digest = data_scan.hash_file(data / file.path)
-            cache[file.path] = {"stamp": file.stamp, "sha256": digest}
-            kind, summary = files.get(file.path, ("その他", ""))
-            rows[file.name] = data_tag.Row(file.name, kind, summary, digest[: data_tag.MARK_CHARS]).render()
-            items.append((file.name, digest[: data_tag.MARK_CHARS]))
-        default = (f"{folder.path} のデータ", folder.path.rstrip("/"), data_tag.received_default(folder.path))
-        summary, topic, received = (folders or {}).get(folder.path, default)
-        values = {"summary": summary or None, "topic": topic or None, "received_from": received}
-        digests = {key: data_tag.value_digest(values[key]) for key in data_tag.FOLDER_FIELDS}
-        body = [rows[name] for name in sorted(rows)]
-        contents = data_tag.contents_mark(items)
-        text = data_tag.compose(values, fields, len(folder.files), "lines", contents, digests, "uat-fixture", body)
-        (data / folder.path / data_tag.TAG_NAME).write_bytes(text)
-    records.publish_document(project, data_scan.DOBERMAN_RELDIR, data_scan.CACHE_NAME, {"format": 1, "units": cache})
+        name = folder.path.rstrip("/").rsplit("/", 1)[-1]
+        _, topic, _ = (folders or {}).get(folder.path, ("", name, ""))
+        values = {
+            "id": new_id("data"),
+            "name": name,
+            "date": tag_rules.date_from_name(name) or "2026-11-10",
+            "topics": [topic] if topic else [],
+        }
+        tag = write_tag(None, bundled_object_types(), "data", values)
+        assert isinstance(tag, bytes), tag
+        (data / folder.path / data_scan.TAG_NAME).write_bytes(tag)
 
 
 def _seed_doberman(project: Path) -> None:
@@ -254,7 +237,7 @@ def _seed_doberman(project: Path) -> None:
     for name in ("外観1.png", "外観2.png"):
         (data / "写真" / name).write_bytes(b"\x89PNG " + name.encode())
     _write_text(data / "ChatAttachments/0b6f3c2a/見積.csv", "品目,金額\n保守,30\n")
-    write_tags(project, DOBERMAN_FILES, DOBERMAN_FOLDERS)
+    write_tags(project, DOBERMAN_FOLDERS)
     with contextlib.redirect_stdout(io.StringIO()):
         if run_patrol(str(project), target="data", limit=0) != 0:
             raise RuntimeError("fixture_data_index_not_written")

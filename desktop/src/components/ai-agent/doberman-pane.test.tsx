@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DobermanChatProvider } from '@/hooks/doberman-chat-provider'
-import { useDobermanChat } from '@/hooks/useDobermanChat'
+import { useDobermanChat, useDobermanTabNotice } from '@/hooks/useDobermanChat'
 import { DobermanPane } from './doberman-pane'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 import type { DobermanHistory, DobermanMinutesStatus, DobermanProposalLedger } from '@/lib/doberman'
@@ -12,7 +12,7 @@ import { importedPrompt } from '@/lib/chat-attachments'
 import { i18n } from '@/lib/i18n'
 import { useRegisterViewedWork } from '@/hooks/useCompletionNotifications'
 const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: { conversations: [], invalid: [] } as DobermanHistory, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as DobermanMinutesStatus, refreshTree: vi.fn(), patrol: null as null | { onError: (e: unknown) => void }, statusCalls: 0, ledger: undefined as DobermanProposalLedger | undefined, sniffGate: undefined as Promise<void> | undefined }))
-const focus = vi.hoisted(() => ({ request: null as FocusRequest | null, projectPath: null as string | null, startProposal: vi.fn() }))
+const focus = vi.hoisted(() => ({ request: null as FocusRequest | null, projectPath: null as string | null, startProposal: vi.fn(), dismissProposal: vi.fn() }))
 vi.mock('@/hooks/useWorkspaceFocus', () => ({ useOptionalWorkspaceFocus: () => ({ focusRequest: focus.request, projectPath: focus.projectPath }) }))
 vi.mock('@/hooks/useCompletionNotifications', () => ({ useRegisterViewedWork: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => mock.invoke(...args) }))
@@ -30,8 +30,11 @@ vi.mock('@/components/ai-agent/project-memory-section', () => ({ ProjectMemorySe
 vi.mock('@/components/markdown-preview-dialog', () => ({ MarkdownPreviewDialog: ({ relPath }: { relPath: string }) => <div role="dialog" aria-label={relPath} /> }))
 vi.mock('@/components/ai-agent/agent-avatar-image', () => ({ AgentAvatarImage: () => null }))
 vi.mock('@/components/ai-agent/turn-error-notice', () => ({ TurnReply: ({ text }: { text: string }) => { mock.reply(text); return <p>{text}</p> } }))
-vi.mock('@/lib/doberman', () => ({
+vi.mock('@/lib/doberman', async (importOriginal) => ({
+  // 件数だけから決まる計算は本物を使う（CLI は呼ばない）。
+  isCounted: (await importOriginal<typeof import('@/lib/doberman')>()).isCounted,
   runDobermanContextProposalStart: (...args: unknown[]) => focus.startProposal(...args),
+  runDobermanDismissProposal: (...args: unknown[]) => focus.dismissProposal(...args),
   runDobermanPatrolDue: async () => ({ due: false }),
   DOBERMAN_SNIFF_TARGETS: ['minutes', 'data', 'work'],
   runDobermanSniff: async ({ onProposalLedger }: { onProposalLedger: (ledger: DobermanProposalLedger | undefined) => void }) => {
@@ -247,6 +250,33 @@ it('opens the saved key-context proposal from maintenance without sending a prom
   expect(await screen.findByText('提案の内容')).toBeTruthy()
   expect(sentTexts()).toHaveLength(0)
   expect(screen.queryByRole('button', { name: /議事録から更新案を再検討/ })).toBeNull()
+})
+it('dismisses the waiting proposal from the maintenance card without opening the conversation (Issue #120)', async () => {
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'tk1-shown' }], checkFailed: false }
+  focus.dismissProposal.mockReset().mockImplementation(async ({ chatKey }: { chatKey: string }) => {
+    mock.ledger = { waiting: [], checkFailed: false }
+    return { outcome: 'dismissed', chat_key: chatKey, message: '更新案を見送りました。' }
+  })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: '提案を見送る' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: '提案を見送る' })).toBeNull())
+  expect(screen.queryByRole('button', { name: '提案を見る' })).toBeNull()
+  expect(focus.dismissProposal).toHaveBeenCalledWith(expect.objectContaining({ projectDir: '/project', chatKey: 'sk1-proposal', revision: 'tk1-shown' }))
+  expect(sentTexts()).toHaveLength(0)
+  expect(mock.invoke).not.toHaveBeenCalledWith('start_doberman_chat', expect.anything())
+})
+it('refreshes to the latest proposal and asks to review it again when the shown revision is stale (Issue #120)', async () => {
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'tk1-old' }], checkFailed: false }
+  focus.dismissProposal.mockReset().mockImplementation(async ({ chatKey }: { chatKey: string }) => {
+    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: chatKey, consent: 'apply', revision: 'tk1-new' }], checkFailed: false }
+    return { outcome: 'revision_mismatch', chat_key: chatKey, message: '' }
+  })
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: '提案を見送る' }))
+  expect(await screen.findByText('提案の内容が変わりました。最新の提案を確認してください。')).toBeTruthy()
+  fireEvent.click(await screen.findByRole('button', { name: '提案を見送る' }))
+  await waitFor(() => expect(focus.dismissProposal).toHaveBeenCalledTimes(2))
+  expect(focus.dismissProposal).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'tk1-new' }))
 })
 it('keeps the proposal row, conversation badge and reply revision consistent across delayed ledger reads', async () => {
   function RefreshStatus() {
@@ -575,97 +605,13 @@ it.each([
     await i18n.changeLanguage('ja')
   }
 })
-it('おすすめ操作の「情報の探し方の目次を作る」で探し方の依頼を送り、下書きは残す（#3550 AC-4）', async () => {
-  mount()
-  fireEvent.change(await screen.findByRole('textbox'), { target: { value: '下書き' } })
-  fireEvent.click(await screen.findByRole('button', { name: /情報の探し方の目次を作る/ }))
-  await waitFor(() => expect(mock.invoke).toHaveBeenCalledWith('send_doberman_prompt', expect.objectContaining({
-    request: expect.objectContaining({ text: '繰り返し探す物の探し方を残したい。何を探したいかを聞いて、一緒に決めて', reviewMinutes: false }),
-  })))
-  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('下書き')
-})
-it('「情報の探し方の目次を作る」は押すまで送らない。開く・プロジェクトの選び直し・タブの切り替えでは始まらない（#3550 AC-5）', async () => {
-  const sent = () => mock.invoke.mock.calls.filter(([command]) => command === 'send_doberman_prompt')
-  const view = mount()
-  expect(await screen.findByRole('button', { name: /情報の探し方の目次を作る/ })).toBeTruthy()
-  mock.project = '/other'
-  rerenderPane(view)
-  expect(await screen.findByRole('button', { name: /情報の探し方の目次を作る/ })).toBeTruthy()
-  mock.project = '/project'
-  rerenderPane(view)
-  view.unmount()
-  mount()
-  expect(await screen.findByRole('button', { name: /情報の探し方の目次を作る/ })).toBeTruthy()
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
-  expect(sent()).toHaveLength(0)
-  fireEvent.click(screen.getByRole('button', { name: /情報の探し方の目次を作る/ }))
-  await waitFor(() => expect(sent()).toHaveLength(1))
-})
-it('探し方の候補があれば「情報の探し方の目次を作る」に件数を出す（#3551 AC-13・AC-15）', async () => {
-  mock.status = { unreviewed: [], track: { count: 2 } }
-  mount()
-  const button = await screen.findByRole('button', { name: '情報の探し方の目次を作る 探し方の候補と見直し 2 件' })
-  expect(button.querySelector('[data-slot=badge]')?.textContent).toBe('2')
-  expect(within(button).getByText('繰り返し探す物の探し方を会話で決めて、目次に残します')).toBeTruthy()
-})
-it('保存済みの提案を会話を始めずに一覧でき、プロジェクトをまたいで表示しない（#3649）', async () => {
-  const label = '探し方の候補と見直しを見る'
-  mock.status = { unreviewed: [], track: { count: 3, proposals: [
-    { id: 't1', kind: 'candidate', title: '定例会の決定事項', request: '会議で決まったことを探したい',
-      count: 3, first: '2026-11-01', last: '2026-11-20' },
-    { id: 'r1', kind: 'no_hits', titles: ['旧フォーマットの報告書'] },
-    { id: 't2', kind: 'unavailable', titles: ['詳細が欠けた候補'] },
-  ] } }
-  const view = mount()
-  const button = await screen.findByRole('button', { name: label })
-  expect(button.getAttribute('aria-expanded')).toBe('false')
-  fireEvent.click(button)
-  for (const text of ['定例会の決定事項', '会議で決まったことを探したい', '2026-11-01〜2026-11-20 の会話 3 件',
-    '旧フォーマットの報告書', '該当する資料がありません', '詳細が欠けた候補', '詳細を表示できません']) {
-    expect(screen.getByText(text)).toBeTruthy()
-  }
-  expect(screen.getByRole('button', { name: '情報の探し方の目次を作る 探し方の候補と見直し 3 件' })).toBeTruthy()
-  expect(mock.invoke.mock.calls.some(([command]) => command === 'send_doberman_prompt')).toBe(false)
-
-  mock.status = { unreviewed: [], track: { count: 0, proposals: [] } }
-  mock.project = '/other'
-  rerenderPane(view)
-  expect(screen.queryByRole('button', { name: label })).toBeNull()
-  expect(screen.queryByText('定例会の決定事項')).toBeNull()
-  expect(screen.getByRole('button', { name: '情報の探し方の目次を作る' })).toBeTruthy()
-})
-
-it.each([
-  ['0 件', { unreviewed: [], track: { count: 0, proposals: [] } }],
-  ['項目なし（古い CLI）', { unreviewed: [] }],
-  ['読めなかった', { unreviewed: [], track: { error: 'JSONDecodeError' } }],
-] as [string, DobermanMinutesStatus][])('探し方の候補が %s なら件数を出さない（#3551 AC-13）', async (_, status) => {
-  mock.status = status
+it('探し方の目次を作る入口も候補の一覧も出さない。古い CLI が track を返しても読まない（Issue #113 AC-7）', async () => {
+  mock.status = { unreviewed: [], track: { count: 2, proposals: [{ id: 't1', kind: 'candidate', title: '定例会の決定事項', request: '会議', count: 3 }] } } as unknown as DobermanMinutesStatus
   mount()
   await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
-  const button = await screen.findByRole('button', { name: '情報の探し方の目次を作る' })
-  expect(button.querySelector('[data-slot=badge]')).toBeNull()
-})
-it('件数の出たボタンも押すまで送らず、押すと同じ依頼文のターンが 1 つ始まる（#3551 AC-14）', async () => {
-  mock.status = { unreviewed: [], track: { count: 1 } }
-  const sent = () => mock.invoke.mock.calls.filter(([command]) => command === 'send_doberman_prompt')
-  const view = mount()
-  const name = /情報の探し方の目次を作る 探し方の候補と見直し 1 件/
-  expect(await screen.findByRole('button', { name })).toBeTruthy()
-  mock.project = '/other'
-  rerenderPane(view)
-  mock.project = '/project'
-  rerenderPane(view)
-  view.unmount()
-  mount()
-  expect(await screen.findByRole('button', { name })).toBeTruthy()
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
-  expect(sent()).toHaveLength(0)
-  fireEvent.click(screen.getByRole('button', { name }))
-  await waitFor(() => expect(sent()).toHaveLength(1))
-  expect(sent()[0][1]).toEqual(expect.objectContaining({
-    request: expect.objectContaining({ text: '繰り返し探す物の探し方を残したい。何を探したいかを聞いて、一緒に決めて', reviewMinutes: false }),
-  }))
+  expect(await screen.findByRole('button', { name: /フォルダの整理のしかたを決める/ })).toBeTruthy()
+  for (const text of [/探し方/, /定例会の決定事項/]) expect(screen.queryByText(text)).toBeNull()
+  expect(screen.queryByRole('button', { name: /探し方/ })).toBeNull()
 })
 it('おすすめ操作の「容量を減らす」でダイアログを開き、閉じられる（#3209）', async () => {
   mount()
@@ -675,7 +621,7 @@ it('おすすめ操作の「容量を減らす」でダイアログを開き、�
   fireEvent.click(within(dialog).getAllByRole('button', { name: '閉じる' }).at(-1)!)
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
-const WORK_STALE = { unreviewed: [], sniff: { work: { incomplete: 2, broken: 0, complete: 0, empty: 0, unsupported: 0, invalid: 0, index: 'stale' } } } as DobermanMinutesStatus
+const WORK_STALE = { unreviewed: [], sniff: { work: { incomplete: 2, absent: 2, complete: 0, tagged: 0, mismatched: 0, unreadable: 0, index: 'stale' } } } as DobermanMinutesStatus
 it('実行中の整備は会話中には出さず、「戻る」で戻ったホームで止められる（#3384）', async () => {
   withTurns()
   mock.status = WORK_STALE
@@ -780,13 +726,13 @@ it('対応していない形式は理由つきで拒み、送信に含めない�
   expect(screen.queryByText('失敗: unsupported_file_type')).toBeNull()
 })
 
-it('定型の「情報の探し方の目次を作る」には右ツリーの選択も添付も混ぜず、選択を残す（#3357 AC-9・AC-12）', async () => {
+it('定型の「フォルダの整理のしかたを決める」には右ツリーの選択も添付も混ぜず、選択を残す（#3357 AC-9・AC-12）', async () => {
   tree.paths = ['0_KeyContext/charter.md']
   mount()
   await pasteImage()
-  fireEvent.click(await screen.findByRole('button', { name: '情報の探し方の目次を作る' }))
+  fireEvent.click(await screen.findByRole('button', { name: /フォルダの整理のしかたを決める/ }))
   await waitFor(() => expect(sentTexts()).toHaveLength(1))
-  expect(sentTexts()[0]).toMatch(/^繰り返し探す物/)
+  expect(sentTexts()[0]).toMatch(/^フォルダの整理のしかたを相談したい/)
   expect(sentTexts()[0]).not.toContain('対象パス:')
   expect(tree.clear).not.toHaveBeenCalled()
   expect(screen.getByText('プロジェクトに保存済み')).toBeTruthy()
@@ -905,4 +851,74 @@ it('整理の提案には、返事をすると Doberman が書き換えると添
   mount()
   expect(await screen.findByText('整理の提案があります')).toBeTruthy()
   expect(screen.getByText('返事をすると、ドーベルマンが合意した分だけ書き換えます')).toBeTruthy()
+})
+
+// タブの数字は、整備の「キーコンテクスト」から開ける返事待ちの依頼の件数（Issue #121）。
+// タブの組み方と説明の出方はパネルのテスト（ai-agent-panel.presentation.test.tsx）が持つ。ここは件数と文言だけを見る。
+function TabWithBadge() {
+  const { refreshMinutes } = useDobermanChat()
+  const notice = useDobermanTabNotice('/project')
+  return <>
+    {notice.count > 0 && <span aria-label={notice.label}>{notice.count}</span>}
+    <button onClick={() => refreshMinutes('/project')}>状態を読取</button>
+  </>
+}
+const mountWithTab = () => render(<DobermanChatProvider><TabWithBadge /><DobermanPane /></DobermanChatProvider>)
+const tabBadge = (count: number) => screen.queryByLabelText(`確認待ちの依頼 ${count} 件`)
+const PROPOSAL_WAITING = { kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply' } as const
+const TIDY_WAITING = { kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' } as const
+const rereadLedger = async (waiting: DobermanProposalLedger['waiting']) => {
+  const before = mock.statusCalls
+  mock.ledger = { waiting, checkFailed: false }
+  fireEvent.click(screen.getByRole('button', { name: '状態を読取' }))
+  await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(before))
+}
+it('Issue #121 AC-3: 議事録が 13 件でも、タブの数字は返事待ちの更新案と整理案の件数で、カードの確認操作の数と一致する', async () => {
+  mock.status = { unreviewed: Array.from({ length: 13 }, (_, i) => ({ path: `1_Communication/Minutes/${i}.md`, kind: 'new' as const })) }
+  mock.ledger = { waiting: [PROPOSAL_WAITING, TIDY_WAITING], checkFailed: false }
+  mountWithTab()
+  expect((await screen.findByLabelText('確認待ちの依頼 2 件')).textContent).toBe('2')
+  expect(screen.getByRole('button', { name: '提案を見る' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '整理の提案を見る' })).toBeTruthy()
+
+  await rereadLedger([PROPOSAL_WAITING])
+  await waitFor(() => expect(tabBadge(1)?.textContent).toBe('1'))
+  expect(screen.getByRole('button', { name: '提案を見る' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '整理の提案を見る' })).toBeNull()
+
+  await rereadLedger([TIDY_WAITING])
+  await waitFor(() => expect(screen.queryByRole('button', { name: '提案を見る' })).toBeNull())
+  expect(tabBadge(1)?.textContent).toBe('1')
+  expect(screen.getByRole('button', { name: '整理の提案を見る' })).toBeTruthy()
+})
+it('Issue #121 AC-4: 作成中の依頼は数えず、返事待ちの間だけタブの数字とカードの確認操作に出す', async () => {
+  mock.status = { unreviewed: [{ path: '1_Communication/Minutes/a.md', kind: 'new' }] }
+  mock.ledger = { waiting: [], checkFailed: false }
+  focus.projectPath = '/project'
+  focus.startProposal.mockResolvedValue({ status: 'checking', chat_key: 'automatic', title: 'キーコンテクストの更新案' })
+  mountWithTab()
+  // 作成中: カードは出るが、開いて返事ができないので数えない。
+  await waitFor(() => expect(mock.jobs[0]?.turns[0]?.status).toBe('submitted'))
+  expect(screen.queryByRole('button', { name: '提案を見る' })).toBeNull()
+  expect(screen.queryByLabelText(/確認待ちの依頼/)).toBeNull()
+
+  // 返事待ち
+  const job = mock.jobs[0]
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: job.chatKey, consent: 'apply' }], checkFailed: false }
+  job.turns[0] = { ...job.turns[0], text: '提案の内容', status: 'completed', result: { history_persisted: true, proposal_outcome: 'published', proposal_revision: job.turns[0].turnKey } }
+  job.revision++
+  expect(await screen.findByRole('button', { name: '提案を見る' })).toBeTruthy()
+  expect(tabBadge(1)?.textContent).toBe('1')
+
+  // 回答済み
+  await rereadLedger([])
+  await waitFor(() => expect(screen.queryByRole('button', { name: '提案を見る' })).toBeNull())
+  expect(screen.queryByLabelText(/確認待ちの依頼/)).toBeNull()
+})
+it('Issue #121: 返事待ちの依頼が無ければ、議事録が残っていてもタブで知らせる件数は 0 件', async () => {
+  mock.status = { unreviewed: [{ path: '1_Communication/Minutes/a.md', kind: 'new' }] }
+  mock.ledger = { waiting: [], checkFailed: false }
+  mountWithTab()
+  await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
+  expect(screen.queryByLabelText(/確認待ちの依頼/)).toBeNull()
 })

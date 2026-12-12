@@ -42,11 +42,16 @@ vi.mock("@/components/ai-agent/shepherd-pane", () => ({
     <span data-testid="agent-avatar-meeting" data-active={String(avatarActive)} />
   ),
 }))
+// タブで知らせる件数と文言は値だけ差し替え、タブの組み方はパネルの実物を通す（Issue #124）。
+const { tabNoticeMock } = vi.hoisted(() => ({ tabNoticeMock: { current: { count: 0, label: "" } } }))
 vi.mock("@/components/ai-agent/doberman-pane", () => ({
   DobermanPane: ({ avatarActive }: { avatarActive: boolean }) => (
     <span data-testid="agent-avatar-plan" data-active={String(avatarActive)} />
   ),
-  DobermanTabBadge: () => null,
+}))
+vi.mock("@/hooks/useDobermanChat", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/hooks/useDobermanChat")>(),
+  useDobermanTabNotice: () => tabNoticeMock.current,
 }))
 vi.mock("@/components/ai-agent/agent-avatar-image", () => ({
   AgentAvatarImage: ({ kind }: { kind: string }) => (
@@ -163,6 +168,7 @@ afterEach(() => {
   vi.clearAllMocks()
   activeProjectMock.current = { name: "ProjA", path: "/proj/a" }
   projectTypeMock.current = null
+  tabNoticeMock.current = { count: 0, label: "" }
   selectedPathsMock.current = []
   importAttachmentMock.mockReset()
 })
@@ -560,6 +566,57 @@ describe("犬タブの選択状態（#3270）", () => {
 
     await user.click(screen.getByRole("tab", { name: /文脈整備AI/ }))
     expect(screen.getAllByTestId("agent-avatar-plan").filter((node) => node.dataset.active === "true")).toHaveLength(1)
+  })
+
+  it.each([
+    ["返事待ちの依頼がある", { count: 1, label: "確認待ちの依頼 1 件" }],
+    ["返事待ちの依頼が無い", { count: 0, label: "確認待ちの依頼 0 件" }],
+  ] as const)("Issue #124 AC-5: %s案件でも、どのタブも選ぶと選択中の印が付き、ほかを選ぶと外れる", async (_, notice) => {
+    listMinutesMock.mockResolvedValue([])
+    tabNoticeMock.current = notice
+    const user = userEvent.setup()
+    render(<AiAgentPanel />)
+    const tabs = [/情報収集AI/, /作業支援AI/, /文脈整備AI/].map((name) => screen.getByRole("tab", { name }))
+    for (const chosen of tabs) {
+      await user.click(chosen)
+      for (const tab of tabs) {
+        expect(tab.getAttribute("data-state")).toBe(tab === chosen ? "active" : "inactive")
+        expect(tab.getAttribute("aria-selected")).toBe(String(tab === chosen))
+      }
+    }
+  })
+
+  it("Issue #121 AC-2: Doberman のタブの数字の意味を、ポインターを重ねたとき・キーボードでフォーカスしたとき・読み上げで伝える", async () => {
+    listMinutesMock.mockResolvedValue([])
+    tabNoticeMock.current = { count: 1, label: "確認待ちの依頼 1 件" }
+    const user = userEvent.setup()
+    render(<AiAgentPanel />)
+    const tab = screen.getByRole("tab", { name: /文脈整備AI/ })
+    expect(within(tab).getByLabelText("確認待ちの依頼 1 件").textContent).toBe("1")
+    expect(tab.getAttribute("aria-describedby")).toBeNull()
+    await user.click(screen.getByRole("tab", { name: /作業支援AI/ }))
+    await user.keyboard("{ArrowRight}")
+    expect(document.activeElement).toBe(tab)
+    expect((await screen.findByRole("tooltip")).textContent).toBe("確認待ちの依頼 1 件")
+    expect(tab.getAttribute("data-state")).toBe("active")
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull())
+    await user.hover(tab)
+    expect((await screen.findByRole("tooltip")).textContent).toBe("確認待ちの依頼 1 件")
+  })
+
+  it("Issue #121: 返事待ちの依頼が無ければ、どのタブにも数字も説明も出さない", async () => {
+    listMinutesMock.mockResolvedValue([])
+    const user = userEvent.setup()
+    render(<AiAgentPanel />)
+    for (const name of [/情報収集AI/, /作業支援AI/, /文脈整備AI/]) {
+      const tab = screen.getByRole("tab", { name })
+      await user.hover(tab)
+      await user.click(tab)
+      expect(tab.getAttribute("aria-describedby")).toBeNull()
+    }
+    expect(screen.queryByLabelText(/確認待ちの依頼/)).toBeNull()
+    expect(screen.queryByRole("tooltip")).toBeNull()
   })
 })
 

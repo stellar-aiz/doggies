@@ -47,7 +47,6 @@ from uat_fixture_paths import fixture_home, fresh_project
 
 from doggies.commands.doberman.patrol import run_patrol
 from doggies.commands.husky.journal import write_chat_record, write_turn
-from doggies.domain.doberman import data_tag
 from doggies.paths import user_config_dir
 
 WORK = "20260101_sniff-work"
@@ -127,7 +126,6 @@ fields:
 # 分からなかった項目（値が空）を 1 つずつ持つ、整備済みの値（#3295）。
 EMPTY_MINUTES_FIELDS = "project_fields:\n  meeting_kind: 定例\n  decision_owner: null\n"
 EMPTY_WORK_TAG = "---\nsummary: 価格の調査\nstatus: 進行中\nproject_fields:\n  owner: null\n  client: 顧客\n---\n"
-EMPTY_DATA_FIELDS = {"secrecy": "社外秘", "periods": []}
 DATA_LIST_CHAT = "sk1-" + f"{3250:032x}"
 BROKEN_TAG = "---\nsummary: [閉じていない\nstatus: 進行中\n---\n"  # YAML として読めない（broken）
 INVALID_TAG = "---\nsummary: 値が決まりに合わない作業\ncontinues: [前]\n---\n"  # 整備済みだが invalid
@@ -160,22 +158,15 @@ def _quiet_sniff(project: Path, target: str) -> None:
             raise RuntimeError(f"fixture_{target}_index_not_written")
 
 
-def _tidy_data(
-    project: Path, tidy: dict[str, tuple[str, str, str]] = TIDY_DATA, fields: dict[str, object] | None = None
-) -> None:
-    """データとフォルダのタグとハッシュのキャッシュを、patrol と同じ形で置く（#3501）。
-
-    ``fields`` は整備定義の項目の値（``project_fields`` の下に書く）。
-    """
+def _tidy_data(project: Path, tidy: dict[str, tuple[str, str, str]] = TIDY_DATA) -> None:
+    """データとフォルダのタグを、patrol と同じ形で置く（#3501・Issue #90）。"""
     data = project / "2_Data"
     for path in tidy:
         _write(data / path, DATA_FILES[path])
-    files = {path: (kind, summary) for path, (kind, summary, _) in tidy.items()}
     folders: dict[str, tuple[str, str, str]] = {}
     for path, (_, summary, topic) in tidy.items():
-        folder = path.rsplit("/", 1)[0] + "/"
-        folders.setdefault(folder, (summary, topic, data_tag.received_default(folder)))
-    write_tags(project, files, folders, fields)
+        folders.setdefault(path.rsplit("/", 1)[0] + "/", (summary, topic, ""))
+    write_tags(project, folders)
 
 
 def seed(home: Path) -> Path:
@@ -245,7 +236,7 @@ def seed(home: Path) -> Path:
     end = text.index("\n---\n") + 1  # 閉じの行の前に、整備済みの案件の項目を足す
     _write(minutes, text[:end] + EMPTY_MINUTES_FIELDS + text[end:])
     _work(empty_fields, f"{now:%Y%m}01_0900_価格調査", EMPTY_WORK_TAG)
-    _tidy_data(empty_fields, fields=EMPTY_DATA_FIELDS)
+    _tidy_data(empty_fields)
     for target in ("minutes", "work", "data"):
         _quiet_sniff(empty_fields, target)  # 定義を置く前の目次（案件の項目の行が無い）
     _write(empty_fields / MINUTES_DEFINITION, MINUTES_DEFINITION_TEXT)

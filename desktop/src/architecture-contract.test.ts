@@ -92,7 +92,7 @@ function bodyOf(path: string): string {
  * lib に新しい run* が生えたら、どちらかに分類するまで下の網羅性テストが落ちる。
  */
 const SPAWN_HELPERS = [
-  "runDobermanPatrol", // { cancel }（整備。メタデータの補完に LLM を使う。寿命は DobermanChatProvider。#3208）
+  "runDobermanPatrol", // { cancel }（整備。タグの補完に LLM を使う。寿命は DobermanChatProvider。#3208）
   "runDobermanAutoPatrol", // { cancel }（自動整備。未整備が無くなるまで LLM で整備する。寿命は DobermanChatProvider。#3489）
   "runIngest",
   "runPostMeetingExtras",
@@ -105,12 +105,15 @@ const SPAWN_HELPERS = [
 ]
 
 const ONE_SHOT_HELPERS = [
+  "runActivationImport", // Promise<ActivationStatus>（利用の許諾のファイルを読み込んで確かめ直す。fat だけ。LLM 不使用）
+  "runActivationStatus", // Promise<ActivationStatus>（利用の許諾を確かめる。fat だけ。LLM 不使用）
   "runDobermanGroomApply", // Promise<DobermanGroomReport>（選んだ候補だけを消す。LLM 不使用。#3209）
   "runDobermanGroomPlan", // Promise<DobermanGroomPlan>（容量を減らせる候補を調べる。LLM 不使用。#3209）
   "runDobermanMaintenanceInitApply", // Promise<DobermanMaintenanceInitReport>（無い対象にだけ標準の整理ルールを置く。LLM 不使用。#9）
   "runDobermanMaintenanceInitPlan", // Promise<DobermanMaintenanceInitReport>（置く予定の対象と標準の内容を調べる。LLM 不使用。#9）
   "runDobermanListChats", // Promise<DobermanHistory>（保存済み会話の読取。LLM 不使用。#2633）
   "runDobermanContextProposalStart", // プロジェクトを開いたときの更新案の要否。
+  "runDobermanDismissProposal", // Promise<DobermanProposalDismiss>（整備カードの「提案を見送る」。台帳だけを更新し LLM 不使用。Issue #120）
   "runDobermanPatrolDue", // Promise<{ due, reason }>（自動整備の時期か。台帳と設定だけを読む。LLM 不使用。#3489）
   "runDobermanPatrolStopped", // Promise<boolean>（止めた自動整備を利用者の停止として台帳に残す。LLM 不使用。#3489）
   "runDobermanSniff", // Promise<DobermanMinutesStatus>（doberman sniff: 未反映の議事録を数える。LLM 不使用。#2583）
@@ -601,22 +604,26 @@ describe("会話画面の共通部品（#2771）", () => {
     "components/ai-agent/chat-turn.tsx",
     "components/ai-agent/status-note.tsx",
     "components/ai-agent/agent-heading.tsx",
+    "components/ai-agent/agent-tab.tsx",
     "components/ai-agent/chat-list.tsx",
     "components/ai-agent/doc-note.tsx",
     "components/ai-agent/notice.tsx",
     "components/ai-agent/launcher-frame.tsx",
     "components/ai-agent/launcher-question.tsx",
+    "components/ai-agent/context-meter.tsx",
   ]
   // 画面 → その画面が使う共通部品。部品を載せ替えた PR ごとに 1 行ずつ足す。
   const SCREEN_PARTS: Record<string, { part: string; component: string }[]> = {
     "components/ai-agent-panel.tsx": [
       { part: "chat-composer", component: "ChatComposer" },
+      { part: "context-meter", component: "ContextMeter" },
       { part: "chat-turn", component: "UserBubble" },
       { part: "chat-turn", component: "ReplyFrame" },
       { part: "status-note", component: "StatusNote" },
       { part: "status-note", component: "PreflightNote" },
       { part: "agent-heading", component: "AgentHeading" },
       { part: "agent-heading", component: "SuggestionSection" },
+      { part: "agent-tab", component: "AgentTab" },
       { part: "chat-list", component: "ChatList" },
       { part: "chat-list", component: "ChatRow" },
     ],

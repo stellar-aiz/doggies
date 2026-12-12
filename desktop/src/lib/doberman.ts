@@ -10,88 +10,63 @@ export type DobermanSniffTarget = 'minutes' | 'work' | 'data'
 /** `doberman sniff` が `--target` 無しで数える対象（`sniff._TARGETS` の順）。 */
 export const DOBERMAN_SNIFF_TARGETS: readonly DobermanSniffTarget[] = ['minutes', 'work', 'data']
 
+/** 形の合わないタグ（書き換えない。消せば次の整備が付け直す）。reasons は理由の名前（画面が説明に直す）。 */
+export type DobermanMismatchedTag = { path: string; reasons: string[] }
+/** 同じ ID のタグが 2 か所以上にあり、どれが元か決められない（整備はどれも書き換えない）。 */
+export type DobermanDuplicateId = { id: string; paths: string[] }
+/** ID を値に持つ Property（field。previous_work・routine）の指す先（target）が、その型の目次に無い。 */
+export type DobermanBrokenLink = { path: string; field: string; target: string }
+
 /**
- * `sniff --json` の `sniff.minutes`（#3208・#3399）。数え方は patrol と同じ関数。
- * index: current = 最新 / stale = 作り直せば変わる / unmarked = 人が書いた目次（上書きしない）/ minutes_dir_missing。
- * movable は移す予定の件数（`patrol --dry-run` と同じ判定）。行き先は bury.layout で決まる（月別フォルダか、
- * MAINTENANCE.md のフォルダ）。
+ * `sniff --json` の対象ごとの件数（`commands/doberman/sniff.py` が正本。数え方は patrol と同じ関数、Issue #90・#94）。
+ * incomplete はタグを書く物（タグの無い物と欠けたタグ）、absent はそのうちタグの無い物。tagged は型の定義に合うタグの
+ * 付いた物（揃ったタグと欠けたタグ。目次の行ではなくタグを数えるので、目次が古くても今の数、Issue #115）。mismatched は
+ * 形の合わないタグ、unreadable はタグを読めない物。どちらも整備では直らない。
+ * 一覧（mismatched_items・duplicates・broken_links）は先頭 20 件までで、総数は mismatched・duplicates_total・
+ * broken_links_total。数えていない（対象フォルダが無い・整理ルールが拒否された）ときは一覧の欄ごと無い。
+ * movable は移す予定の件数（`patrol --dry-run` と同じ判定）。行き先は bury.layout で決まる。
+ * index: current = 最新 / stale = 作り直せば変わる / unmarked = 人が書いた目次（上書きしない）/
+ * {対象}_dir_missing / skipped = MAINTENANCE.md が拒否されたので数えていない（件数は 0）。
  */
-export type DobermanMinutesSniffCounts = {
+type DobermanTagSniffCounts<Target extends string> = {
   incomplete: number
+  absent: number
   complete: number
-  unsupported: number
-  /** skipped = 整備定義か MAINTENANCE.md が拒否されたので数えていない（件数は 0）。 */
-  index: 'current' | 'stale' | 'unmarked' | 'minutes_dir_missing' | 'skipped'
+  tagged: number
+  mismatched: number
+  unreadable: number
+  index: 'current' | 'stale' | 'unmarked' | `${Target}_dir_missing` | 'skipped'
+  mismatched_items?: DobermanMismatchedTag[]
+  duplicates?: DobermanDuplicateId[]
+  duplicates_total?: number
+  broken_links?: DobermanBrokenLink[]
+  broken_links_total?: number
   movable?: number
-  definition?: DobermanSniffDefinition
   maintenance?: DobermanSniffMaintenance
   bury?: DobermanSniffBuryPlan
 }
 
 /**
- * `sniff --json` の `sniff.work`（#3210。`commands/doberman/sniff.py` が正本）。incomplete は TAG.md が無い・
- * 欠けている・読めない（broken）作業の数。invalid は決まりに合わない値のある作業の数（patrol では直らない）。
- * index の unmarked は人が書いた目次（patrol は上書きしない）。fields_missing は TAG.md に整備定義の項目が欠けている
- * 作業の数（incomplete の内数、#3255）。
+ * その対象を数えたか。対象フォルダが無い（{対象}_dir_missing）・整理ルールが拒否された（skipped）ときは数えておらず、
+ * 件数は 0 が入っているだけ。
  */
-export type DobermanWorkSniffCounts = {
-  incomplete: number
-  broken: number
-  fields_missing?: number
-  complete: number
-  empty: number
-  unsupported: number
-  invalid: number
-  /** skipped = 整備定義か MAINTENANCE.md が拒否されたので数えていない（件数は 0）。 */
-  index: 'current' | 'stale' | 'unmarked' | 'work_dir_missing' | 'skipped'
-  /** 移す予定の件数（`patrol --dry-run` と同じ判定、#3308）。行き先は bury.layout で決まる。 */
-  movable?: number
-  definition?: DobermanSniffDefinition
-  maintenance?: DobermanSniffMaintenance
-  bury?: DobermanSniffBuryPlan
+export function isCounted(counts: Pick<DobermanTagSniffCounts<string>, 'index'>): boolean {
+  return counts.index !== 'skipped' && !counts.index.endsWith('_dir_missing')
 }
 
-/**
- * `sniff --json` の `sniff.data`（#3501）。中身を読まずに数える。incomplete はタグ（TAG.md）を作る・直すフォルダ、
- * unexamined はまだ調べていないデータ（直置きを含む）の数。fields_missing は TAG.md に整備定義の項目が欠けている
- * フォルダの数（#3255）。
- */
-export type DobermanDataSniffCounts = {
-  incomplete: number
-  unexamined: number
-  fields_missing?: number
-  complete: number
-  gone: number
-  unsupported: number
-  /** skipped = 整備定義か MAINTENANCE.md が拒否されたので数えていない（件数は 0）。 */
-  index: 'current' | 'stale' | 'data_dir_missing' | 'skipped'
-  definition?: DobermanSniffDefinition
-  maintenance?: DobermanSniffMaintenance
-  /** 移す予定の件数。画面は bury.layout が maintenance のときだけ使う（無いときの 1 件ずつのフォルダへの移動は出さない）。 */
-  movable?: number
-  bury?: DobermanSniffBuryPlan
-}
+export type DobermanMinutesSniffCounts = DobermanTagSniffCounts<'minutes'>
+export type DobermanWorkSniffCounts = DobermanTagSniffCounts<'work'>
+/** データは、bury.layout が maintenance のときだけ movable を画面に出す（1 件ずつのフォルダへの移動は出さない）。 */
+export type DobermanDataSniffCounts = DobermanTagSniffCounts<'data'>
 
 /** 数えられなかった対象は `{ error }` だけになる。 */
 type DobermanSniffCountsError = { error: string }
 
-/** CLI が列挙した目次。pages は番号順のプロジェクト相対パス。 */
-export type DobermanIndex =
-  | { target: DobermanSniffTarget; pages: string[] }
-  | { name: string; pages: string[] }
-
 /**
- * 案件の整備定義の要約（`patrol --json` と `sniff --json` の `definition`、#3207）。本文・表示名・説明は含まない。
- * rejected なら patrol はその対象の処理全体を止める。reason は理由の名前（schema なら keyword も）、location は場所。
+ * CLI が列挙した目次。pages はプロジェクト相対パス。target の routine はルーチンの目次で、作業を調べたときだけ
+ * 並ぶ（Issue #94。ルーチンは整備の対象ではない）。
  */
-export type DobermanSniffDefinition = {
-  path: string
-  outcome: 'absent' | 'loaded' | 'rejected'
-  fields: string[]
-  reason: string | null
-  keyword: string | null
-  location: string | null
-}
+export type DobermanIndex = { target: DobermanSniffTarget | 'routine'; pages: string[] }
 
 /**
  * 案件のフォルダ構成 MAINTENANCE.md の要約（`patrol --json` と `sniff --json` の `maintenance`、#3393・#3613。
@@ -140,12 +115,6 @@ export type DobermanSniffMoveReport = {
   unavailable?: string
 }
 
-export type DobermanTrackProposal =
-  | { id: string; kind: 'candidate'; title: string; request: string; count: number; first?: string; last?: string }
-  | { id: string; kind: 'no_hits' | 'same_hits' | 'unavailable'; titles: string[] }
-
-export type DobermanSniffTrack = { candidates: number; reviews?: number; proposals?: DobermanTrackProposal[] } | { error: string }
-
 /** `sniff --json` の `key_context`（#3677。`context_files.key_context_size` が正本で、会話の前置と同じ数）。 */
 export type DobermanKeyContextSize = {
   files: Record<string, number>
@@ -168,10 +137,6 @@ export type DobermanMinutesStatus = {
     work?: DobermanWorkSniffCounts | DobermanSniffCountsError
     data?: DobermanDataSniffCounts | DobermanSniffCountsError
   }
-  /**
-   * 一覧があればその件数。件数のみ返す旧 CLI では、候補と見直しの合計。
-   */
-  track?: { count: number; proposals?: DobermanTrackProposal[] } | { error: string }
   indexes?: DobermanIndex[]
   /** 途中経過（#3434）: まだ数え終えていない対象。無い・空なら、数える対象はすべて確定している。 */
   pending?: DobermanSniffTarget[]
@@ -199,31 +164,24 @@ export type DobermanPatrolResult = DobermanMinutesPatrolResult | DobermanWorkPat
  */
 export type DobermanWorkPatrolResult = {
   target: 'work'
-  /** 整備定義が拒否されたら、移動も TAG.md も目次もしていない（tag.outcome は definition_rejected、#3255）。 */
-  definition?: DobermanSniffDefinition
   /** MAINTENANCE.md が拒否されたら、移動も TAG.md も目次もしていない（tag.outcome は maintenance_rejected、#3393）。 */
   maintenance?: DobermanSniffMaintenance
   /** 移動の段（月・年のフォルダ #3308、MAINTENANCE.md のフォルダ #3393）。 */
   bury: DobermanSniffMoveReport
   tag: {
-    outcome: 'processed' | 'limit_zero' | 'nothing_to_do' | 'work_dir_missing' | 'definition_rejected' | 'maintenance_rejected'
+    outcome: 'processed' | 'limit_zero' | 'nothing_to_do' | 'work_dir_missing' | 'maintenance_rejected'
     processed: number
     written: number
-    /** written のうち、既存の TAG.md に欠けた項目を書き足した作業の数（残りは作った・作り直した、#3295）。 */
-    filled?: number
     failed: number
     /** 補いきれなかった（TAG.md が無い・欠けている・読めない）作業の数。 */
     remaining: number
-    /** 読めなかった TAG.md を退避して作り直した作業。backup は backup_dir の中のファイル名。 */
-    backed_up: { path: string; backup: string; reason: string | null }[]
-    backup_dir: string
     results: { path: string; outcome: 'written' | 'changed' | 'skipped' | 'failed'; reason: string | null }[]
   }
   index: {
     path: string
     outcome: 'written' | 'unchanged' | 'refused_unmarked' | 'write_failed' | 'work_dir_missing' | 'skipped'
     reason: string | null
-    works: number
+    listed: number
   }
 }
 
@@ -233,14 +191,12 @@ export type DobermanWorkPatrolResult = {
  */
 export type DobermanDataPatrolResult = {
   target: 'data'
-  /** 整備定義が拒否されたら、タグも目次も書いていない（tag.outcome は definition_rejected、#3255）。 */
-  definition?: DobermanSniffDefinition
   /** MAINTENANCE.md が拒否されたら、移動もタグも目次もしていない（tag.outcome は maintenance_rejected、#3393）。 */
   maintenance?: DobermanSniffMaintenance
   /** 直置きのファイルをしまう段（#3501）。画面は layout が maintenance のときだけ出す。 */
   bury?: DobermanSniffMoveReport
   tag: {
-    outcome: 'processed' | 'limit_zero' | 'nothing_to_do' | 'data_dir_missing' | 'definition_rejected' | 'maintenance_rejected'
+    outcome: 'processed' | 'limit_zero' | 'nothing_to_do' | 'data_dir_missing' | 'maintenance_rejected'
     /** LLM に聞いた回数（ファイル 1 件ごとと、フォルダごと）。 */
     processed: number
     /** 書いた TAG.md の数。 */
@@ -248,8 +204,6 @@ export type DobermanDataPatrolResult = {
     failed: number
     /** タグを作る・直すフォルダ、案件の項目が欠けているフォルダ、まだ調べていないデータの合計。 */
     remaining: number
-    /** 以前のメタデータから行を作った（LLM なし）データの数。 */
-    reused: number
     /** 1 回に調べる量の上限（件数 files・合計バイト数 bytes）に達して止めたか（達しなければ null）。 */
     budget: 'files' | 'bytes' | null
     results: { path: string; outcome: 'written' | 'unchanged' | 'changed' | 'failed'; reason: string | null }[]
@@ -266,14 +220,12 @@ export type DobermanDataPatrolResult = {
 /** `patrol --target minutes` の結果（#3204・#3205・#3206）。 */
 export type DobermanMinutesPatrolResult = {
   target: 'minutes'
-  /** 整備定義が拒否されたら、移動・補完・目次のどれもしていない（tag.outcome は definition_rejected）。 */
-  definition: DobermanSniffDefinition
   /** MAINTENANCE.md が拒否されたら、移動・補完・目次のどれもしていない（tag.outcome は maintenance_rejected、#3393）。 */
   maintenance?: DobermanSniffMaintenance
   /** 移動の段。 */
   bury: DobermanSniffMoveReport
   tag: {
-    outcome: 'processed' | 'limit_zero' | 'nothing_to_do' | 'minutes_dir_missing' | 'definition_rejected' | 'maintenance_rejected'
+    outcome: 'processed' | 'limit_zero' | 'nothing_to_do' | 'minutes_dir_missing' | 'maintenance_rejected'
     limit: number
     incomplete?: number
     processed: number
@@ -293,7 +245,7 @@ export type DobermanMinutesPatrolResult = {
 }
 
 /**
- * 対象を整備する（`doberman patrol --json`、#3208）。メタデータの補完に LLM を使うので、backend はプロジェクトの
+ * 対象を整備する（`doberman patrol --json`、#3208）。タグの補完に LLM を使うので、backend はプロジェクトの
  * 設定で起動する。結果は最後の 1 行だけで、途中経過は出ない。`cancel()` はプロセスツリーごと落とす
  * （書き終えた議事録はそのまま残り、次の実行は残りから続く）。
  */
@@ -348,7 +300,13 @@ export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: st
  * 開いたときに Doberman が無人で始め、返事を待っている会話（#3735）。consent は合意の仕方で、apply は「反映して」で
  * 機械が案の全文を書き、reply は返事のあと Doberman が合意した分を書く。
  */
-export type DobermanWaiting = { kind: 'proposal' | 'tidy'; chat_key: string; consent: 'apply' | 'reply' }
+export type DobermanWaiting = {
+  kind: 'proposal' | 'tidy'
+  chat_key: string
+  consent: 'apply' | 'reply'
+  /** 更新案の版（案を出したターンの鍵）。整備カードの見送りで台帳の案と照合する（Issue #120）。旧形式の案は null。 */
+  revision?: string | null
+}
 export type DobermanProposalLedger = { waiting: DobermanWaiting[]; checkFailed: boolean }
 
 export type DobermanProposalCheck = 'checking' | 'baseline' | 'no_proposal' | 'failed'
@@ -358,6 +316,24 @@ export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: 
   | { status: 'checking'; chat_key: string; title: string }
   | { status: Exclude<DobermanProposalCheck, 'checking'> }
 )
+
+/**
+ * 整備カードの「提案を見送る」の結果（`doberman context-proposal --dismiss`、Issue #120）。会話も LLM も使わない。
+ * dismissed 以外は台帳を変えない: revision_mismatch は別の画面で案が差し替わった、not_pending は返事待ちの案が無い、
+ * busy は生成・修正中。
+ */
+export type DobermanProposalDismiss = {
+  outcome: 'dismissed' | 'revision_mismatch' | 'not_pending' | 'busy'
+  chat_key: string
+  message: string
+}
+
+export function runDobermanDismissProposal(options: { repoRoot: string; projectDir: string; chatKey: string; revision?: string | null }): Promise<DobermanProposalDismiss> {
+  // 版の無い旧形式の案は空文字で渡す。会話の返事（doberman-pane の submit）と同じ取り決めで、照合は台帳の側で 1 つ。
+  return runOneShot(options.repoRoot, ['doberman', 'context-proposal', '--dismiss', options.chatKey, '--revision', options.revision ?? '', '--', options.projectDir], envelope =>
+    envelope.event === 'context_proposal_dismissed' ? envelope.payload : undefined
+  )
+}
 
 export function runDobermanContextProposalStart(options: { repoRoot: string; projectDir: string }): Promise<DobermanProposalStart> {
   return runOneShot(options.repoRoot, ['doberman', 'context-proposal', '--', options.projectDir], envelope =>
@@ -469,14 +445,12 @@ export function runDobermanSniff(options: {
     }
     if (envelope.event === 'sniff_completed') {
       const { unreviewed, sniff, indexes, key_context } = envelope.payload
-      const track = normalizeSniffTrack(envelope.payload.track)
-      return { unreviewed, sniff, ...(key_context && { key_context }), ...(track && { track }), ...(indexes && { indexes }) }
+      return { unreviewed, sniff, ...(key_context && { key_context }), ...(indexes && { indexes }) }
     }
     if (!onProgress) return undefined
     if (envelope.event === 'sniff_unreviewed') {
       const { unreviewed, targets, indexes, key_context } = envelope.payload
-      const track = normalizeSniffTrack(envelope.payload.track)
-      partial = { unreviewed, sniff: {}, ...(key_context && { key_context }), ...(track && { track }), ...(indexes && { indexes }), pending: targets }
+      partial = { unreviewed, sniff: {}, ...(key_context && { key_context }), ...(indexes && { indexes }), pending: targets }
       onProgress(partial)
     } else if (envelope.event === 'sniff_counted' && partial) {
       const { target, counts } = envelope.payload
@@ -485,12 +459,6 @@ export function runDobermanSniff(options: {
     }
     return undefined
   })
-}
-
-function normalizeSniffTrack(track?: DobermanSniffTrack): DobermanMinutesStatus['track'] {
-  if (!track || 'error' in track) return track
-  if (track.proposals) return { count: track.proposals.length, proposals: track.proposals }
-  return { count: track.candidates + (track.reviews ?? 0) }
 }
 
 /** `doberman groom --json` の候補 1 件（#3203）。`reason_text` / `loses` は CLI の日本語（画面は rule で引く）。 */

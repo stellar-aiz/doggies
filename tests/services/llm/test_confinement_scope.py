@@ -190,18 +190,19 @@ LLM_ENTRYPOINTS: dict[str, Entrypoint] = {
         "ツールを持たない stage を "
         "データ 1 件につき 1 回、並列に呼ぶ",
     ),
+    "doberman/tags.py": Entrypoint(
+        "always",
+        "札（タグ）の段の共通の手順（Issue #90）。``tag_units`` は ``minutes_tags``・``work_tags``・"
+        "``data_tags`` の ``run_tags``・``patrol_data`` からだけ呼ばれ、それらは ``run_patrol`` を入口とする"
+        "コマンドと ``patrol --all`` の ``reexec_confined`` で再実行した子の中でしか LLM を呼ばない。"
+        "ツールを持たない stage を札 1 枚につき 1 回、並列に呼ぶ",
+    ),
     "doberman/bury.py": Entrypoint(
         "always",
         "MAINTENANCE.md による振り分けの判断（#3393）。``judge`` は ``patrol`` の議事録・データの段（``--all`` が"
         "繰り返すときを含む、#3489）からだけ呼ばれ、``is_confined`` でないときは LLM を呼ばない（``run_patrol``・"
         "``patrol_all.run_all`` が ``reexec_confined`` で再実行した子の中でだけ"
         "走る）。ツールを持たない stage を 1 件につき 1 回、並列に呼ぶ",
-    ),
-    "doberman/track.py": Entrypoint(
-        "always",
-        "会話の記録から探し方の候補を探す段（#3551）。``run_child`` は ``patrol --all-target track`` からだけ呼ばれ、"
-        "``run_on_host``（``patrol_all.run_all`` の最後）が ``reexec_confined`` で再実行した子の中でしか走らない。"
-        "ツールを持たない stage を 1 回だけ呼ぶ",
     ),
 }
 
@@ -266,12 +267,6 @@ CONFINEMENT_GATEWAYS: dict[str, str] = {
         "LLM の要らない対象は子を起こさず host で移動と目次だけを行う。子の結果は project(rw) の内側の台帳 "
         "``.doggies/doberman/patrol.json`` で host へ返す"
     ),
-    "doberman/track.py": (
-        "``run_on_host`` が自動整備の結果を出した後に ``reexec_confined`` で ``doberman patrol --all-target track`` "
-        "として自分を再実行し、子の中で LLM を 1 回呼ぶ（#3551）。一発実行なので ``conversation_id`` は渡さない。"
-        "会話が増えていない・少ないときは子を起こさない。子が読むのは project の内側の会話の記録で、結果は "
-        "project(rw) の内側の ``.doggies/doberman/track.json`` に書く"
-    ),
 }
 
 
@@ -300,7 +295,6 @@ GATEWAY_SMOKES: dict[str, int | tuple[Literal["pending", "accepted"], str]] = {
     "project_restructure.py": _SMOKE_PENDING,
     "doberman/patrol.py": _SMOKE_PENDING,
     "doberman/patrol_all.py": _SMOKE_PENDING,
-    "doberman/track.py": _SMOKE_PENDING,
 }
 
 MACOS_CI_WORKFLOW = PACKAGE_ROOT.parents[1] / ".github" / "workflows" / "macos-ci.yml"

@@ -34,11 +34,10 @@ describe("offline UI translation boundary", () => {
   it("renders English counts in the singular for 1 and the plural otherwise (#3236)", () => {
     applyLanguage("en")
     const cases: Array<[string, Record<string, unknown>, string, string]> = [
-      ["未反映の議事録 {{count}} 件", {}, "1 unreviewed set of minutes", "2 unreviewed minutes"],
+      ["確認待ちの依頼 {{count}} 件", {}, "1 request awaiting your review", "2 requests awaiting your review"],
       ["未反映の議事録 {{count}} 件から更新案を作る", {}, "Draft updates from 1 unreviewed set of minutes", "Draft updates from 2 unreviewed minutes"],
       ["選択した {{value0}} 件を移動", {}, "Move 1 selected item", "Move 2 selected items"],
       ["{{count}} 件の構成要素", {}, "1 component", "2 components"],
-      ["探し方の候補と見直し {{count}} 件", {}, "1 search pattern to suggest or review", "2 search patterns to suggest or review"],
       ["{{filtered}} / {{total}} 件", { filtered: 1 }, "1 / 1 item", "1 / 2 items"],
       ["さらに {{count}} 件を表示", {}, "Show another 1 item", "Show another 2 items"],
       ["license 本文 {{count}} 件を同梱", {}, "1 license text bundled", "2 license texts bundled"],
@@ -66,7 +65,7 @@ describe("offline UI translation boundary", () => {
   })
   it("renders the Japanese counts unchanged (#3236)", () => {
     applyLanguage("ja")
-    expect(translate("未反映の議事録 {{count}} 件", { count: 1 })).toBe("未反映の議事録 1 件")
+    expect(translate("確認待ちの依頼 {{count}} 件", { count: 1 })).toBe("確認待ちの依頼 1 件")
     expect(translate("{{filtered}} / {{total}} 件", { filtered: 1, total: 3, count: 3 })).toBe("1 / 3 件")
     expect(translate("（経過 {{time}}）", { time: "0:01" })).toBe("（経過 0:01）")
     expect(translate("選択した {{value0}} 件を移動", { value0: 1, count: 1 })).toBe("選択した 1 件を移動")

@@ -1,37 +1,102 @@
-"""``.doggies/index/`` の目次の名前（#11）と、1 行を上限に収める列の切り方（``fit``、#3569）。"""
+"""``.doggies/index/`` の 4 つの目次の頭・並び・照合（Issue #90）。行の形は共有の ``domain/common/index.py``。"""
 
 from __future__ import annotations
 
-from doggies.domain.doberman import data_index, minutes_index, work_index
-from doggies.domain.doberman.index_page import MAX_LINE_BYTES, READ_BY_SEARCH, fit
+import json
 
-_MARK = "…（略）"
+from doggies.domain.common.index import index_path, index_rows
+from doggies.domain.common.object_types import bundled_object_types
+from doggies.domain.doberman import index_page
+from doggies.domain.doberman.index_page import (
+    READ_BY_SEARCH,
+    Row,
+    broken_links,
+    duplicates,
+    is_generated,
+    lines,
+    previous_places,
+    render,
+)
+from doggies.utils.object_id import new_id
 
-
-def test_fit_keeps_a_short_line_as_it_is():
-    line, cut = fit(["- a", "2026-11-29"], [("題", "", "x"), ("概要", "概要: ", "y")], 100, _MARK)
-    assert line == "- a | 2026-11-29 | x | 概要: y" and cut == ()
-
-
-def test_fit_cuts_the_longest_column_first_and_never_the_fixed_ones():
-    columns = [("題", "", "短い"), ("長", "長: ", "あ" * 100), ("中", "中: ", "い" * 40)]
-    line, cut = fit(["- 場所", "日時"], columns, 200, _MARK)
-    assert cut == ("長",) and len(line.encode()) <= 200
-    assert line.startswith("- 場所 | 日時 | 短い | 長: あ") and _MARK + " | 中: " + "い" * 40 in line
-
-
-def test_fit_cuts_the_first_named_column_before_longer_ones_and_skips_values_shorter_than_the_mark():
-    columns = [("題", "", "う" * 300), ("議題", "議題: ", "え" * 60), ("小", "小: ", "お")]
-    line, cut = fit(["- p"], columns, 400, _MARK, first=("議題",))
-    assert cut[0] == "議題" and len(line.encode()) <= 400 and line.endswith(" | 小: お")
-    line, cut = fit(["- p"], [("小", "", "お")], 3, _MARK)
-    assert cut == () and line == "- p | お"  # 切れない物は切らない
+_TYPES = bundled_object_types()
+_FOUND = _TYPES.get("work")
+assert _FOUND is not None
+_WORK = _FOUND
+_IDS = [new_id("work") for _ in range(4)]
 
 
-def test_every_index_is_one_file_with_one_line_limit_and_says_to_search_first():
-    """目次は分けず（#11）、1 行の上限は分けていたころの値のまま、どの目次も同じ（#3572）。頭で検索を先に指示する。"""
-    assert MAX_LINE_BYTES == 32_000 - 1_024 - 1
-    for module in (data_index, minutes_index, work_index):
-        head = module._HEAD
-        assert "page:" not in head and READ_BY_SEARCH in head and "全文を読まない" in head
-        assert module.render([]) == head.encode()
+def test_rows_are_json_lines_newest_first_with_undated_last_and_no_latest_mark():
+    rows = [
+        Row("3_Work/20261201_a/", {"id": _IDS[0], "date": "2026-12-01", "topics": ["価格", "需要"]}),
+        Row("3_Work/z/", {"id": _IDS[2], "date": "", "topics": []}),
+        Row("3_Work/20261202_b/", {"id": _IDS[1], "date": "2026-12-02", "previous_work": _IDS[0], "topics": ["価格"]}),
+        Row("3_Work/y/", {"id": _IDS[3]}),
+    ]
+    found = [line for _, line in lines(_WORK, rows)]
+    assert found == [
+        f'- {{"id": "{_IDS[1]}", "path": "3_Work/20261202_b", "date": "2026-12-02", "previous_work": "{_IDS[0]}", '
+        '"topics": ["価格"]}',
+        f'- {{"id": "{_IDS[0]}", "path": "3_Work/20261201_a", "date": "2026-12-01", "topics": ["価格", "需要"]}}',
+        f'- {{"id": "{_IDS[3]}", "path": "3_Work/y"}}',
+        f'- {{"id": "{_IDS[2]}", "path": "3_Work/z"}}',
+    ]
+    assert all("latest" not in line for line in found)
+
+
+def test_a_rendered_index_reads_back_with_the_shared_reader_and_only_generated_ones_count():
+    rows = [Row("3_Work/a/", {"id": _IDS[0], "date": "2026-12-01", "topics": ["x", "y"]})]
+    text = render(_WORK, rows, index_page.PAGES["work"].title, index_page.PAGES["work"].intro).decode()
+    assert is_generated(text)
+    assert index_rows(text, _TYPES, "work") == ([("3_Work/a", rows[0].values)], 0)
+    assert previous_places(text, _TYPES, "work") == {_IDS[0]: ["3_Work/a"]}
+    assert previous_places(text.replace("generated_by: doggies doberman", "generated_by: me"), _TYPES, "work") == {}
+
+
+def test_an_old_generated_index_has_no_previous_places():
+    """縦棒で区切る以前の行は共有の読み方で行と見なされない（作り直すと新しい行の形になる）。"""
+    old = f"---\ngenerated_by: doggies doberman\n---\n\n- 3_Work/a/ | id: {_IDS[0]} | topics: x\n"
+    assert previous_places(old, _TYPES, "work") == {}
+
+
+def test_a_copy_gets_a_new_id_only_when_the_last_index_had_one_place():
+    rows = [Row("3_Work/a/", {"id": _IDS[0]}), Row("3_Work/b/", {"id": _IDS[0]})]
+    assert duplicates(rows, {_IDS[0]: ["3_Work/a"]}) == ({"3_Work/b/": _IDS[0]}, [])
+    assert duplicates(rows, {}) == ({}, [(_IDS[0], ["3_Work/a/", "3_Work/b/"])])
+    assert duplicates(rows, {_IDS[0]: ["3_Work/a", "3_Work/c"]}) == ({}, [(_IDS[0], ["3_Work/a/", "3_Work/b/"])])
+    assert duplicates(rows, {_IDS[0]: ["3_Work/c"]}) == ({}, [(_IDS[0], ["3_Work/a/", "3_Work/b/"])])
+
+
+def test_links_are_checked_against_the_index_of_the_type_they_point_to():
+    routine = new_id("routine")
+    rows = [
+        Row("a/", {"id": _IDS[0], "previous_work": _IDS[3]}),
+        Row("b/", {"id": _IDS[1], "previous_work": _IDS[0], "routine": routine}),
+    ]
+    assert broken_links(_WORK, rows, {"work": {_IDS[0], _IDS[1]}}) == [("a/", "previous_work", _IDS[3])]
+    both = {"work": {_IDS[0], _IDS[1]}, "routine": set()}
+    assert broken_links(_WORK, rows, both) == [("a/", "previous_work", _IDS[3]), ("b/", "routine", routine)]
+
+
+def test_every_index_is_one_file_in_the_shared_place_and_says_to_search_first():
+    """目次は型ごとに 1 ファイル（#11）で、置き場は共有の ``index_path``。
+
+    頭で検索を先に指示し、キーを型の定義から書く。
+    """
+    assert set(index_page.PAGES) == {"minutes", "work", "data", "routine"}
+    for name, head in index_page.PAGES.items():
+        object_type = _TYPES.get(name)
+        assert object_type is not None
+        assert index_page.page_path(name) == index_path(object_type) == f".doggies/index/{name}/{index_page.NAME}"
+        page = render(object_type, [], head.title, head.intro).decode()
+        assert "page:" not in page and READ_BY_SEARCH in page and "全文を読まない" in page
+        assert "id（ID）・path（場所）" in page and "latest" not in page
+        assert all(f"{item.name}（{item.label}）" in page for item in object_type.properties)
+
+
+def test_a_row_reads_back_as_json():
+    row = Row("2_Data/x/", {"id": new_id("data"), "name": "a | b", "topics": ["改 行"]})
+    data_type = _TYPES.get("data")
+    assert data_type is not None
+    [(_, line)] = lines(data_type, [row])
+    assert " " not in line and json.loads(line.removeprefix("- "))["name"] == "a | b"

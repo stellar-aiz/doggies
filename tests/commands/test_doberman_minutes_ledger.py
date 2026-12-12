@@ -12,6 +12,7 @@ from click.testing import CliRunner
 
 from doggies.cli import cli
 from doggies.commands.doberman import digest, minutes_ledger
+from doggies.utils.object_id import new_id
 from tests.commands.doberman_helpers import run_one
 import click
 from doggies.domain.common.ports import TurnResult
@@ -116,15 +117,12 @@ def test_sniff_ignores_minutes_under_the_old_meeting_folder(tmp_path):
     assert _sniff(tmp_path)["unreviewed"] == [{"path": "1_Communication/Minutes/a.md", "kind": "new"}]
 
 
-_COMPLETE = """---
+_COMPLETE = f"""---
+id: {new_id("minutes")}
 title: 定例
-started_at: '2026-10-14T10:30:00'
-duration_minutes: 60
-source_type: live_meeting
+date: 2026-11-14T10:30
 participants: [山田]
-agenda: [予算]
-language: ja
-session_id: 20261014_1030
+topics: [予算]
 ---
 
 # 定例
@@ -151,13 +149,16 @@ def test_sniff_counts_minutes_to_tidy_without_llm(tmp_path, monkeypatch, today_2
     status = _sniff(tmp_path)
     assert len(status["unreviewed"]) == 4
     minutes = status["sniff"]["minutes"]
-    assert minutes.pop("definition")["outcome"] == "absent"
     assert [move["from"] for move in minutes.pop("bury")["planned"]] == [
         "20261001_1000_a.md",
         "20261002_1000_b.md",
         "20261003_1000_c.md",
     ]
-    assert minutes == {"incomplete": 3, "complete": 1, "unsupported": 0, "index": "stale", "movable": 3}
+    assert minutes == {
+        "incomplete": 3, "absent": 3, "complete": 1, "tagged": 1, "mismatched": 0, "unreadable": 0,
+        "mismatched_items": [], "duplicates": [], "duplicates_total": 0, "broken_links": [], "broken_links_total": 0,
+        "index": "stale", "movable": 3,
+    }  # fmt: skip
     assert sorted(p.name for p in (tmp_path / _MINUTES).iterdir()) == [
         "20261001_1000_a.md",
         "20261002_1000_b.md",
@@ -180,14 +181,12 @@ def test_sniff_reports_current_index_and_missing_minutes_folder(tmp_path, today_
     (tmp_path / _MINUTES / "20261114_1030_定例.md").write_text(_COMPLETE, encoding="utf-8")
     CliRunner().invoke(cli, ["doberman", "patrol", str(tmp_path), "--target", "minutes", "--limit", "0"])
     minutes = _sniff(tmp_path)["sniff"]["minutes"]
-    del minutes["definition"], minutes["bury"]
+    del minutes["bury"]
     assert minutes == {
-        "incomplete": 0,
-        "complete": 1,
-        "unsupported": 0,
-        "index": "current",
-        "movable": 0,
-    }
+        "incomplete": 0, "absent": 0, "complete": 1, "tagged": 1, "mismatched": 0, "unreadable": 0,
+        "mismatched_items": [], "duplicates": [], "duplicates_total": 0, "broken_links": [], "broken_links_total": 0,
+        "index": "current", "movable": 0,
+    }  # fmt: skip
     # #3407: 改名前の印の目次は機械が作ったもの（作り直せば印が変わるので stale）。人が書いた目次とは扱わない
     index = tmp_path / Path(".doggies/index/minutes/ALL_INDEX.md")
     index.write_bytes(
@@ -340,66 +339,6 @@ def test_doctor_reports_review_and_ledger_failures_with_file_names(tmp_path, mon
     assert events["minutes_reviewed"]["files"] == names
     assert events["minutes_digest_bundles"] | {"count": 1, "files_per_bundle": [7]} == events["minutes_digest_bundles"]
     assert events["ledger_unreadable"]["files"][0].endswith(".md")
-
-
-_DEFINITION = Path(".doggies/doberman/definitions/minutes.md")
-
-
-def _define(project: Path, text: str) -> None:
-    path = project / _DEFINITION
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-
-
-def test_sniff_reports_rejected_definition_by_reason_and_location_only(tmp_path, today_20261114):
-    """#3208 AC-7: 整備定義が拒否されたら、件数の代わりに理由と場所を返す。本文・値は出さない。未反映の一覧は返す。"""
-    _minutes(tmp_path, "20261001_1000_a.md")
-    _define(
-        tmp_path,
-        "---\nfields:\n  - name: kind\n    label: 種類\n    type: text\n    secret: 案件の機密値\n"
-        "---\n機密の判断基準\n",
-    )
-    result = CliRunner().invoke(cli, ["doberman", "sniff", "--json", str(tmp_path)])
-    assert result.exit_code == 0
-    assert "機密" not in result.output
-    status = json.loads(result.output.splitlines()[-1])["payload"]
-    assert status["unreviewed"] == [{"path": "1_Communication/Minutes/20261001_1000_a.md", "kind": "new"}]
-    minutes = status["sniff"]["minutes"]
-    assert {key: minutes[key] for key in ("incomplete", "movable", "index")} == {
-        "incomplete": 0,
-        "movable": 0,
-        "index": "skipped",
-    }
-    definition = minutes["definition"]
-    assert {key: definition[key] for key in ("path", "outcome", "reason", "keyword", "location")} == {
-        "path": ".doggies/doberman/definitions/minutes.md",
-        "outcome": "rejected",
-        "reason": "schema",
-        "keyword": "additionalProperties",
-        "location": "fields.0.secret",
-    }
-    assert (tmp_path / _MINUTES / "20261001_1000_a.md").exists()  # 何も動かさない
-    rejected = [e["payload"] for e in _events(tmp_path, "sniff") if e["event"] == "definition_rejected"]
-    assert rejected[0]["reason"] == "schema"
-    assert "機密" not in (
-        sorted((tmp_path / ".doggies/logs/doberman").glob("*-sniff*"))[-1] / "events.jsonl"
-    ).read_text(encoding="utf-8")
-
-
-def test_sniff_counts_definition_fields_like_sniff(tmp_path, today_20261114):
-    """#3208 AC-2: 整備定義の項目が欠けた議事録も未整備に数える（patrol と同じ）。"""
-    (tmp_path / _MINUTES).mkdir(parents=True)
-    (tmp_path / _MINUTES / "20261114_1030_定例.md").write_text(_COMPLETE, encoding="utf-8")
-    assert _sniff(tmp_path)["sniff"]["minutes"]["incomplete"] == 0
-    _define(
-        tmp_path, "---\nfields:\n  - name: kind\n    label: 種類\n    type: text\n    description: 会議の種類\n---\n"
-    )
-    minutes = _sniff(tmp_path)["sniff"]["minutes"]
-    assert minutes["incomplete"] == 1
-    assert minutes["definition"]["outcome"] == "loaded" and minutes["definition"]["fields"] == ["kind"]
-    argv = ["doberman", "patrol", str(tmp_path), "--target", "minutes", "--dry-run", "--json"]
-    result = CliRunner().invoke(cli, argv)
-    assert json.loads(result.output.splitlines()[-1])["payload"]["tag"]["incomplete"] == 1
 
 
 def test_issue35_read_source_reads_generated_files(tmp_path):

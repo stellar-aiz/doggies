@@ -9,8 +9,6 @@ terminal event. A killed process has no fabricated terminal or automatic replay.
 Provider state owns context; metadata owns continuation; journal is display only.
 On a terminal without --json, ``run_interactive`` opens the shared conversation screen,
 which drives this process as its ``--json`` child (#3424).
-``--opening marking`` (``doberman marking``, #3550) queues ``MARKING_PROMPT`` as the first turn
-before reading stdin, through the same path as any prompt.
 """
 
 from __future__ import annotations
@@ -57,11 +55,6 @@ from doggies.services.runlog import RunLog
 if TYPE_CHECKING:
     from doggies.commands.conversation_screen import ScreenDog
 
-#: 探し方（ユースケース）を決める会話の最初の依頼（#3550）。Desktop の「情報の探し方の目次を作る」と同じ文。
-MARKING_PROMPT = "繰り返し探す物の探し方を残したい。何を探したいかを聞いて、一緒に決めて"
-#: ``--opening`` の名前 → 最初のターンの依頼文。
-OPENINGS = {"marking": MARKING_PROMPT}
-
 
 async def stdin_commands(*, close_on_eof: bool = False) -> AsyncIterator[dict]:
     """Read UTF-8 lines on all hosts without holding up the async SDK loop."""
@@ -91,13 +84,6 @@ async def stdin_commands(*, close_on_eof: bool = False) -> AsyncIterator[dict]:
 
     if close_on_eof:
         yield {"type": "close"}
-
-
-async def _opened(text: str, commands: AsyncIterator[dict]) -> AsyncIterator[dict]:
-    """最初のターンの依頼を流してから、残りの入力を流す（#3550）。"""
-    yield {"type": "prompt", "text": text}
-    async for command in commands:
-        yield command
 
 
 def _omit_maintenance_text(record: dict) -> dict:
@@ -174,7 +160,7 @@ class Chat(ConversationHost):
         self._proposal_answer = None
         self._proposal_turn = turn.context_proposal or context_proposals.managed(self.project, self.key)
         if self._proposal_turn:
-            self._proposal_lock = acquire_chat_lock(self.project, "sk1-00000000000000000000000000000000")
+            self._proposal_lock = acquire_chat_lock(self.project, context_proposals.PROPOSAL_LOCK_KEY)
             return await self.prepare_proposal(turn, resume)
         self._tidy_role = context_proposals.tidy_turn(self.project, self.key)
         if self._tidy_role == "opening" and self.record.get("title") is None:
@@ -397,7 +383,6 @@ async def run(
     json_output: bool = True,
     require_existing: bool = False,
     force=shutdown.unmanaged_force,
-    opening: str | None = None,
 ) -> None:
     """Testable confined core. The CLI alone owns OS process-group setup."""
     validate_chat_key(key)
@@ -431,9 +416,7 @@ async def run(
             log.observer = chat.observe
             if json_output:
                 wire.write_jsonl_line(sys.stdout, wire.stream_started_envelope(runlog_dir=str(log.dir)))
-            chat.event(
-                "chat_started", project_dir=str(project), resume_session_id=record.get("session_id"), opening=opening
-            )
+            chat.event("chat_started", project_dir=str(project), resume_session_id=record.get("session_id"))
             _warn_missing_long_lived_token(chat, backend_name)
             # 更新案の会話と、利用者が返事をする前の整理の会話（#3735）には実行環境を渡さない
             managed = context_proposals.restriction(project, key) is not None
@@ -447,8 +430,6 @@ async def run(
                 codex_mcp_config=context_mcp.codex_config(project, key),
                 without_execution_environment=managed,
             )
-            if opening:
-                commands = _opened(OPENINGS[opening], commands)
             reader = asyncio.create_task(chat.read(commands))
             reader.add_done_callback(chat.reader_done)
             try:
@@ -483,7 +464,7 @@ def _project_dir(dir: str) -> Path:
     return project
 
 
-def screen_dog(opening: str | None = None) -> ScreenDog:
+def screen_dog() -> ScreenDog:
     """端末の会話の画面（#3424）に渡す Doberman の違い。画面は Husky と同じ共通の部品。
 
     依頼の ``turn_key`` は会話の側が作る（Husky と同じ）。子には desktop と同じく
@@ -496,8 +477,7 @@ def screen_dog(opening: str | None = None) -> ScreenDog:
         name="doberman",
         assistant_name="ドーベルマン",
         title="Doberman Chat",
-        child_args=("--close-on-eof", *(("--opening", opening) if opening else ())),
-        opening=OPENINGS[opening] if opening else None,
+        child_args=("--close-on-eof",),
     )
 
 
@@ -507,14 +487,13 @@ def run_interactive(
     backend_name: str,
     chat_key: str | None = None,
     require_existing: bool = False,
-    opening: str | None = None,
 ) -> None:
     """端末で会話の画面を開く（#3424）。画面の部品は ``--json`` の経路で読み込まないよう、ここで読む。"""
     from doggies.commands.conversation_screen import run_screen
 
     run_screen(
         _project_dir(dir),
-        screen_dog(opening),
+        screen_dog(),
         backend_name=backend_name,
         chat_key=chat_key,
         require_existing=require_existing,
@@ -530,7 +509,6 @@ def run_chat(
     require_existing: bool = False,
     owner_pid: int | None = None,
     close_on_eof: bool = False,
-    opening: str | None = None,
 ) -> None:
     project = _project_dir(dir)
     key = validate_chat_key(chat_key) if chat_key else f"sk1-{uuid4().hex}"
@@ -553,8 +531,6 @@ def run_chat(
         argv.append("--json")
     if require_existing:
         argv.append("--require-existing")
-    if opening:
-        argv += ["--opening", opening]
     rc = confinement.reexec_confined(
         argv,
         project_dir=project,
@@ -572,7 +548,6 @@ def run_chat(
             json_output=json_output,
             require_existing=require_existing,
             force=lambda: shutdown.kill_tree(owner_pid),
-            opening=opening,
         )
     )
     # 会話は例外なく閉じ、後始末も済んだ。標準入力が開いたままでも 0 で終える（#3298）。

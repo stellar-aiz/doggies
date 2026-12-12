@@ -300,23 +300,6 @@ def test_office_files_with_a_huge_directory_are_not_opened_and_a_zip_gets_no_off
         assert excerpt.excerpt(tmp_path / name).problem == "too_large_to_excerpt"
 
 
-# --- 束の判定のためのヘッダだけの読み取り（#3503） ---
-
-
-def test_mail_headers_read_only_the_header_part(tmp_path, monkeypatch):
-    head = f"{_HEADERS}Subject: {Header('お知らせ', 'utf-8').encode()}\nList-Unsubscribe: <mailto:u@example.com>\n"
-    (tmp_path / "a.eml").write_bytes(_mail(head, b"List-Id: <body.example.com>\n" + b"a" * 200_000))
-    found = excerpt.mail_headers(tmp_path / "a.eml", data_tag.MAIL_HEADERS)
-    assert found is not None and found["subject"] == "お知らせ" and "list-id" not in found  # 本文の行はヘッダにしない
-    assert found["from"] == "山田 <yamada@example.com>" and found["list-unsubscribe"] == "<mailto:u@example.com>"
-    monkeypatch.setattr(excerpt, "MAIL_HEAD_BYTES", len(_HEADERS.encode()))  # 先頭の上限より後ろは読まない
-    assert set(excerpt.mail_headers(tmp_path / "a.eml", data_tag.MAIL_HEADERS) or {}) == {"from", "date"}
-
-
-def test_mail_headers_of_a_missing_file_are_none(tmp_path):
-    assert excerpt.mail_headers(tmp_path / "無い.eml", data_tag.MAIL_HEADERS) is None
-
-
 # --- Outlook のメール（.msg、#3526）。テスト用の .msg は doberman_msg が書く（中身はすべて作り物） ---
 
 _SENT = datetime(2026, 11, 2, 1, 0, tzinfo=UTC)
@@ -454,21 +437,3 @@ def test_an_html_only_or_rtf_only_msg_body(tmp_path):
     found = excerpt.excerpt(tmp_path / "rtf.msg")  # RTF は展開せず、一部だけ読んだことにする
     assert found.problem is None and found.truncated and found.details["body"] == "rtf_only"
     assert data_tag.basis_of(found.problem, found.truncated) == "partial"
-
-
-def test_msg_headers_come_from_the_original_headers_or_from_the_items(tmp_path):
-    transport = "From: 配信 <news@example.com>\r\nDate: Mon, 02 Nov 2026 10:00:00 +0900\r\n"
-    transport += "List-Unsubscribe: <mailto:stop@example.com>\r\n\r\n"
-    (tmp_path / "a.msg").write_bytes(doberman_msg.message({0x0037: "お知らせ", 0x007D: transport, 0x0C1A: "配信"}))
-    found = excerpt.mail_headers(tmp_path / "a.msg", data_tag.MAIL_HEADERS)
-    assert found == {
-        "from": "配信 <news@example.com>", "date": "Mon, 02 Nov 2026 10:00:00 +0900", "subject": "お知らせ",
-        "list-unsubscribe": "<mailto:stop@example.com>",
-    }  # fmt: skip
-    assert data_tag.mail_of(found or {}).automatic
-    (tmp_path / "b.msg").write_bytes(doberman_msg.message(_LETTER, sent=_SENT))  # 元のヘッダが無い（社内のメールなど）
-    found = excerpt.mail_headers(tmp_path / "b.msg", data_tag.MAIL_HEADERS) or {}
-    assert set(found) == {"from", "date", "subject"} and not data_tag.mail_of(found).automatic
-    assert data_tag.mail_of(found).sender == "yamada@example.com"
-    (tmp_path / "c.msg").write_bytes(b"x")
-    assert excerpt.mail_headers(tmp_path / "c.msg", data_tag.MAIL_HEADERS) is None

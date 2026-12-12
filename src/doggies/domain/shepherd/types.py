@@ -104,7 +104,7 @@ SOURCE_LIVE_MEETING = "live_meeting"
 SOURCE_AUDIO_IMPORT = "audio_import"
 SOURCE_TRANSCRIPT_IMPORT = "transcript_import"
 IMPORT_SOURCE_TYPES: frozenset[str] = frozenset({SOURCE_AUDIO_IMPORT, SOURCE_TRANSCRIPT_IMPORT})
-"""会議の種別（session の manifest の ``source_type``、議事録の frontmatter の ``source_type``。#3202）。
+"""会議の種別（session の manifest の ``source_type``。#3202。議事録には書かない、Issue #92）。
 その場の会議（listen / join）か、録音・文字起こしの取り込み（``shepherd ingest``）か。"""
 
 SUPPORTED_LANGUAGES: tuple[str, ...] = ("ja", "en")

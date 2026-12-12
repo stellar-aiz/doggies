@@ -16,7 +16,7 @@ const STANDARD_DIRS = [
   '1_Communication',
   '2_Data',
   '3_Work',
-  '8_SubProjects',
+  '8_SubProject',
   '9_FinalOutput',
 ] as const
 
@@ -67,15 +67,34 @@ export function splitProjectPaths(text: string): PathSegment[] {
   return segments
 }
 
+// 範囲が明示された文字列（リンクの宛先・インライン code・画像の宛先）で、開く先にしないもの:
+// スキーム（`https:` 等）、`\\`、`?`・`#`（URL の続き）、改行と制御文字。
+const EXPLICIT_REJECT_RE = /^[a-z][a-z0-9+.-]*:|[\\?#\p{Cc}]/iu
+// 作業名の規則 `folder_name_problem` は末尾のドット・空白を作らない。`.`・`..` もこれで落ちる。
+const TRAILING_DOT_OR_SPACE_RE = /[.\s]$/u
+const STANDARD_DIR_SET: ReadonlySet<string> = new Set(STANDARD_DIRS)
+
+/**
+ * 範囲が明示された文字列を、プロジェクトの中の相対パスとして `/` で区切った各部分にする。
+ * スキーム・先頭の `/`・空・`.`・`..` の部分を含むものは null。地の文の切り出し規則は当てない（Issue #143）。
+ * プロジェクトの外へ出ないことの最終的な確認は、開くときに Rust 側が担う。
+ */
+function explicitRelativeParts(path: string): string[] | null {
+  if (EXPLICIT_REJECT_RE.test(path)) return null
+  const parts = path.split('/')
+  return parts.some((part) => !part || part === '.' || part === '..') ? null : parts
+}
+
 /**
  * インライン code・リンクの宛先のように、テキスト全体が 1 つのパスなら、その開く先を返す（#3628）。
  * フォルダを示す末尾の `/` は 1 つだけ外し、有無どちらでも同じ開く先にする。表示の表記は呼び出し側が保つ。
- * それ以外の判定は本文と同じ（`splitProjectPaths`）。
+ * 標準フォルダで始まり、どの部分も末尾がドット・空白でなければ、全角の括弧・中黒・空白を含んでもパスとみなす（Issue #143）。
  */
 export function wholeProjectPath(text: string): string | null {
   const path = text.endsWith('/') ? text.slice(0, -1) : text
-  const segments = splitProjectPaths(path)
-  return segments.length === 1 && segments[0].path === path ? path : null
+  const parts = explicitRelativeParts(path)
+  if (!parts || parts.length < 2 || !STANDARD_DIR_SET.has(parts[0])) return null
+  return parts.some((part) => TRAILING_DOT_OR_SPACE_RE.test(part)) ? null : path
 }
 
 // アプリ内で描ける画像（#2962）の拡張子 → MIME。TS 側の唯一の一覧で、Rust 側
@@ -92,6 +111,39 @@ export function extensionOf(path: string): string {
 /** プレビュー・サムネイルを出せる画像のパスか（拡張子だけで判定し、ディスクは見ない）。 */
 export function isImagePath(path: string): boolean {
   return Object.hasOwn(IMAGE_MIME, extensionOf(path))
+}
+
+/**
+ * Markdown リンクの宛先（`[名前](宛先)`）が開く先なら、表示の表記と開く先を返す（#2861）。
+ * react-markdown は日本語の宛先を `%E8%AD%B0…` に変換して渡すので、元の文字へ戻してから判定する。
+ * 不正なエンコードは原文のまま判定する（パスでなければ素の `<a>` に落ちる）。判定は宛先の全体で行う（#3628）。
+ */
+export function linkProjectPath(href: string | undefined): { label: string; path: string } | null {
+  if (!href) return null
+  let label = href
+  try {
+    label = decodeURI(href)
+  } catch {
+    // 原文のまま判定する。
+  }
+  const path = wholeProjectPath(label)
+  return path ? { label, path } : null
+}
+
+/**
+ * 画像記法の宛先（`![alt](宛先)`）が描ける画像なら、その開く先を返す（#2962）。
+ * 宛先は明示されているため、本文のパス検出と違い標準フォルダに限らない。
+ * 最終的な封じ込めとリンクの拒否は Rust 側の read_project_image が担う。
+ */
+export function imageProjectPath(src: string | undefined): string | null {
+  if (!src || /[?#]/.test(src)) return null
+  let path: string
+  try {
+    path = decodeURIComponent(src)
+  } catch {
+    return null
+  }
+  return explicitRelativeParts(path) && isImagePath(path) ? path : null
 }
 
 /**

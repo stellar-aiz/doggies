@@ -1,6 +1,6 @@
 // 返答文からプロジェクト相対パスを拾う純関数（#1953 AC-8）。
 import { describe, expect, it } from "vitest"
-import { splitProjectPaths, wholeProjectPath, workPathCandidates } from "./project-paths"
+import { imageProjectPath, linkProjectPath, splitProjectPaths, wholeProjectPath, workPathCandidates } from "./project-paths"
 
 /** 検出されたパスだけを取り出す。 */
 const paths = (text: string) => splitProjectPaths(text).flatMap((s) => (s.path ? [s.path] : []))
@@ -18,7 +18,7 @@ describe("splitProjectPaths", () => {
       "1_Communication",
       "2_Data",
       "3_Work",
-      "8_SubProjects",
+      "8_SubProject",
       "9_FinalOutput",
     ]
     for (const dir of dirs) {
@@ -28,10 +28,10 @@ describe("splitProjectPaths", () => {
 
   it("新しい標準フォルダ配下のパスを拾い、旧名 1_Meeting はリンクにしない（#3162）", () => {
     const text =
-      "1_Communication/Minutes/x.md と 3_Knowledge/index.md と 8_SubProjects/a/0_KeyContext/charter.md と 1_Meeting/Minutes/x.md"
+      "1_Communication/Minutes/x.md と 3_Knowledge/index.md と 8_SubProject/a/0_KeyContext/charter.md と 1_Meeting/Minutes/x.md"
     expect(paths(text)).toEqual([
       "1_Communication/Minutes/x.md",
-      "8_SubProjects/a/0_KeyContext/charter.md",
+      "8_SubProject/a/0_KeyContext/charter.md",
     ])
     expect(splitProjectPaths(text).at(-1)).toEqual({ text: " と 1_Meeting/Minutes/x.md" })
   })
@@ -93,6 +93,68 @@ describe("wholeProjectPath（#3628）", () => {
     }
   })
 
+  // Issue #143: 作業名に全角の括弧・中黒・空白があっても、範囲が明示された文字列は丸ごと 1 つのパス。
+  it.each([
+    "3_Work/20261211_1326_コメント第2章（旧p13-17）対応/v1/outputs/a.pptx",
+    "3_Work/20261211_1050_小売・物流の調査/v1/outputs/a.md",
+    "3_Work/20261211_1105_提案書 第1章の再構成/v1/outputs/a.pptx",
+  ])("作業名の記号を含んでもそのまま返す: %s（AC-1, AC-2）", (path) => {
+    expect(wholeProjectPath(path)).toBe(path)
+  })
+
+  it("プロジェクトの外・URL・標準フォルダ以外・区切りの崩れは null（AC-3）", () => {
+    for (const text of [
+      "3_Work/../x.md",
+      "3_Work//x.md",
+      "/3_Work/x.md",
+      "https://example.com/3_Work/x.md",
+      "3_Work",
+      "notes/x.md",
+      "3_Work/a\\b.md",
+      "3_Work/a.md?x=1",
+      "3_Work/a.md#top",
+      "3_Work/a\nb.md",
+      "3_Work/./a.md",
+      "3_Work/a /b.md",
+    ]) {
+      expect(wholeProjectPath(text)).toBeNull()
+    }
+  })
+
+  it("地の文の切り出しは変わらない（AC-4）", () => {
+    for (const text of ["（3_Work/t/v1/plan.md）に保存", "3_Work/t/v1/plan.mdを更新しました"]) {
+      expect(splitProjectPaths(text).filter((seg) => seg.path).map((seg) => seg.path)).toEqual(["3_Work/t/v1/plan.md"])
+    }
+  })
+})
+
+describe("linkProjectPath（#2861, Issue #143）", () => {
+  it("エンコードされた宛先を元の文字に戻し、表記と開く先を返す", () => {
+    const raw = "3_Work/20261211_1105_提案書 第1章の再構成/v1/outputs/"
+    expect(linkProjectPath(encodeURI(raw))).toEqual({ label: raw, path: raw.slice(0, -1) })
+  })
+
+  it("不正なエンコードは原文のまま判定する", () => {
+    expect(linkProjectPath("3_Work/a%E0/b.md")).toEqual({ label: "3_Work/a%E0/b.md", path: "3_Work/a%E0/b.md" })
+  })
+
+  it("外部 URL・プロジェクトの外・空はパスにしない", () => {
+    for (const href of [undefined, "", "https://example.com/3_Work/a.md", "../3_Work/a.md", "/3_Work/a.md"]) {
+      expect(linkProjectPath(href), String(href)).toBeNull()
+    }
+  })
+})
+
+describe("imageProjectPath（#2962）", () => {
+  it("標準フォルダに限らず、プロジェクト相対の画像を開く先にする", () => {
+    expect(imageProjectPath("docs/%E5%9B%B3.png")).toBe("docs/図.png")
+  })
+
+  it("画像でない・URL の続き・不正なエンコード・外を指す宛先は null", () => {
+    for (const src of [undefined, "docs/a.md", "docs/a.png?x=1", "docs/a.png#top", "docs/%E0.png", "../a.png", "https://example.com/a.png"]) {
+      expect(imageProjectPath(src), String(src)).toBeNull()
+    }
+  })
 })
 
 describe("workPathCandidates（#3308）", () => {

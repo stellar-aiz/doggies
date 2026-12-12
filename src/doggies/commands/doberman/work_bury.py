@@ -84,11 +84,9 @@ from doggies.commands.work.folders import is_work_folder
 from doggies.commands.doberman.minutes_bury import _Move, _Report
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.domain.doberman import maintenance as rules
-from doggies.domain.doberman import work_tag
 from doggies.domain.doberman.maintenance import Maintenance
-from doggies.domain.doberman.work_index import MAX_OUTPUTS
-from doggies.domain.doberman.work_tag import TAG_NAME
-from doggies.paths import WORK_DIR, is_reparse_point
+from doggies.domain.doberman.tag import TAG_NAME
+from doggies.paths import WORK_DIR, WORK_VERSION, is_reparse_point
 from doggies.services.runlog import RunLog
 
 WORK_RELDIR = WORK_DIR
@@ -103,6 +101,9 @@ EVENTS = {
 }
 
 _STAGE = "patrol"
+
+#: 振り分けの資料に載せる成果物の数。
+MAX_OUTPUTS = 10
 
 
 def period_like(name: str) -> bool:
@@ -320,7 +321,7 @@ def is_work_unit(folder: Path) -> bool:
     if minutes_bury._file_month(folder.name) is not None:
         return True
     return any(
-        work_tag._VERSION.fullmatch(child.name) and child.is_dir() and not is_reparse_point(child)
+        WORK_VERSION.fullmatch(child.name) and child.is_dir() and not is_reparse_point(child)
         for child in folder.iterdir()
     )
 
@@ -378,14 +379,21 @@ def _layout_sources(root: Path, maintenance: Maintenance, today: date, kept: bur
 
 
 def _material(project: Path, place: Path) -> str:
-    """判断の資料: 作業の名前・``TAG.md`` の概要・最新版の成果物のファイル名。ファイルの本文は読まない。"""
+    """判断の資料: 作業の名前・タグの話題と報告対象・最新版の成果物のファイル名。ファイルの本文は読まない。
+
+    タグは Doberman の整備と同じ読み方で読み、型の定義に合うタグ（``incomplete``・``complete``）からだけ値を取る。
+    合わないタグ（古い形の ``summary`` を含む）からは何も読まない（Issue #87 決定 7、Issue #106）。
+    """
     source = work_sources.read(project, place.as_posix())
-    raw = source.raw
-    summary = work_tag.read_tag(raw).values.get("summary") if raw is not None else None
+    values = source.tag.values if source.tag.state in ("incomplete", "complete") else {}
+    topics = values.get("topics")
+    report_to = values.get("report_to")
     outputs = source.shape.outputs
     lines = [f"作業の名前: {place.name}"]
-    if isinstance(summary, str) and summary:
-        lines.append(f"概要: {summary}")
+    if isinstance(topics, list) and topics:
+        lines.append("話題: " + " / ".join(topics))
+    if isinstance(report_to, str) and report_to:
+        lines.append(f"報告対象: {report_to}")
     if outputs:
         more = f"（{len(outputs)} 件中 {MAX_OUTPUTS} 件）" if len(outputs) > MAX_OUTPUTS else ""
         lines.append(f"成果物{more}: " + " / ".join(outputs[:MAX_OUTPUTS]))

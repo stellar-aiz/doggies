@@ -1,4 +1,5 @@
-"""作業フォルダの規則: 版の列挙、最初のファイル（納品済みの判定）、作業フォルダの判定、``TAG.md`` の読み取り（#3699）。
+"""作業フォルダの規則: 版の列挙、最初のファイル（納品済みの判定）、続きの土台の版、作業フォルダの判定、
+``TAG.md`` の読み取り（#3699）。
 
 ``work find``・``work start`` と、Doberman の整備（目次・振り分け・タグの補完）が同じこの規則を使う。
 リンク（reparse point）は辿らない。
@@ -14,8 +15,8 @@ from pathlib import Path
 
 from doggies.commands.doberman import records
 from doggies.commands.session_lock import pinned_directory
-from doggies.domain.doberman import work_tag
-from doggies.paths import WORK_DIR, is_link_stat, is_reparse_point, warn_link_check_failed
+from doggies.commands.work.tag import TAG_NAME
+from doggies.paths import WORK_DIR, WORK_VERSION, is_link_stat, is_reparse_point, warn_link_check_failed
 from doggies.services.runlog import current_runlog
 
 type Entry = tuple[str, os.stat_result]
@@ -63,7 +64,7 @@ def children(
 
 def versions(root: Path, skipped: Skipped | None, *, discard_empty_latest: bool = False) -> list[str]:
     versions = sorted(
-        (p for p, info in children(root, "", skipped, names=work_tag._VERSION.fullmatch) if stat.S_ISDIR(info.st_mode)),
+        (p for p, info in children(root, "", skipped, names=WORK_VERSION.fullmatch) if stat.S_ISDIR(info.st_mode)),
         key=lambda v: (int(v[1:]), v),
     )
     if discard_empty_latest:
@@ -84,6 +85,27 @@ def first_file(root: Path, parent: str, skipped: Skipped | None) -> Entry | None
     return None
 
 
+def delivered(root: Path, version: str) -> bool:
+    """版の ``outputs/`` にファイルがある（納品済み）。``outputs/`` が無い・フォルダでない版（旧来の置き場・作りかけ）は
+    納品していない。"""
+    try:
+        return first_file(root, f"{version}/outputs", None) is not None
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def seed(project: Path, folder: str | None) -> str | None:
+    """続きの土台の版（project 相対）。作業フォルダの、``outputs/`` にファイルがある最も新しい版。無ければ ``None``。
+
+    ``work start`` と ``work find`` が同じこの選び方を使う（#81）。旧来の置き場（``outputs/`` が無く版の直下に
+    成果物がある版）は土台にしない。
+    """
+    if folder is None:
+        return None
+    root = project / folder
+    return next((f"{folder}/{v}" for v in reversed(versions(root, None)) if delivered(root, v)), None)
+
+
 def is_work_folder(folder: Path) -> bool:
     """直下に ``TAG.md``・``v{n}/`` のどちらかを持つ（= 作業の本体で、月・年のフォルダではない）。
 
@@ -92,9 +114,9 @@ def is_work_folder(folder: Path) -> bool:
     for child in folder.iterdir():
         if is_reparse_point(child):
             continue
-        if child.name == work_tag.TAG_NAME and child.is_file():
+        if child.name == TAG_NAME and child.is_file():
             return True
-        if work_tag._VERSION.fullmatch(child.name) and child.is_dir():
+        if WORK_VERSION.fullmatch(child.name) and child.is_dir():
             return True
     return False
 
@@ -102,4 +124,4 @@ def is_work_folder(folder: Path) -> bool:
 def read_tag(project: Path, place: str) -> bytes | None:
     """``TAG.md`` をリンクを辿らずに読む。無ければ ``None``。"""
     with pinned_directory(project, WORK_DIR / place) as (directory, dir_fd):
-        return records.read_optional(directory, dir_fd, work_tag.TAG_NAME)
+        return records.read_optional(directory, dir_fd, TAG_NAME)

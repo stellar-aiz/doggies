@@ -34,24 +34,24 @@
 ``3_Work/Routine/``（ルーチンの定義の置き場、#3380）を移動・``TAG.md`` の補完・目次の対象から外したこと。
 議事録の移動（``patrol``、#3205）は、動かした・動かさなかった議事録の元と先（project からの相対パス、#3257）と
 理由、移動先の年月を出す。
-議事録のメタデータの補完（``patrol``、#3206）は、件数と議事録ごとの結果・理由・足したキーの名前を出す（値は出さない）。
+タグの整備（Issue #90）は、議事録・作業・データ（フォルダ）で同じ手順のイベントを出す。頭は議事録が
+``minutes``、作業が ``work``、データのフォルダが ``data_folders``（ファイル 1 件を聞く bury の ``data_tag*`` と、
+Issue #90 より前の形の ``data_folder_*`` と分ける）、ルーチンが ``routine``（Doberman は集めるだけで書かない）。
+``{頭}_tagged`` は ID・新しく書いたか書き足したか（``mode``）・足したキーと聞いた Property の名前、``{頭}_tag_failed``
+は理由、``{頭}_tag_mismatched`` は形の合わないタグ（古い形は ``unknown_key``。書き換えない）の場所と理由の名前、
+``{頭}_tag_unreadable`` は読めなかったタグ、``{頭}_tag_id_reissued`` は写したタグにタグの段で付け直した新旧の ID、
+``{頭}_tag_id_duplicate`` は決められない同じ ID の場所の一覧を出す（値は出さない）。目次（``{対象}_index_written``。
+議事録・作業・データ・ルーチン）は載せた数・載せなかった数と、切れた参照（``{対象}_index_link_broken``。前の作業と
+使ったルーチン）を出す。データの管理用の値は ``data_folders_state_written``・``_removed``・``_failed``。案件の整備定義
+（#3207）は Issue #90 から読まないので、``definition_*`` は古い実行にだけ残る。
 ``sniff`` が数える対象ごとの未整備の件数（#3208）は、``{対象}_sniffed`` の件数と目次の状態、数えられなかった
-``{対象}_sniff_failed`` の理由の名前を出す。しまう予定は ``patrol --dry-run`` と同じ ``*_bury_planned`` で出る。
-対象別・探し方別の目次は *_index_listed にページと除外名、*_index_list_failed に失敗理由が残る（#3608）。
-案件の整備定義（#3207）は、読んだ結果・ハッシュ・項目の名前・拒否の理由と場所を出す（本文は出さない）。
-作業の ``TAG.md`` の補完（``patrol --target work``、#3210）は、件数と作業ごとの結果・理由・聞いた項目と
-すでにあった項目の名前・読めなかった ``TAG.md`` の退避先を出す（値は出さない）。
+``{対象}_sniff_failed`` の理由の名前を出す。整備では直らない物（Issue #94）は総数 ``mismatched``・
+``duplicates_total``・``broken_links_total`` だけを写し、場所は ``{頭}_tag_mismatched``・``{頭}_tag_id_duplicate``・
+``{対象}_index_link_broken`` に出る（作業を調べるとルーチンも読む。目次は ``target_index_listed`` の ``routine``）。
+しまう予定は ``patrol --dry-run`` と同じ ``*_bury_planned`` で出る。
+対象別の目次は *_index_listed にページと除外名、*_index_list_failed に失敗理由が残る（#3608）。
 Outlook メールの抜粋は本文の出どころ ``body`` と失敗の内訳 ``error`` を出す。
-画像を渡せなかった理由は ``image_unsupported``・``image_rejected``。束は ``data_tag_bundled``・
-``data_tag_headers_read``・``data_bundle_tag_started``・``data_bundle_tag_failed`` で追う。詳細は ``doctor_data``。
-ユースケースの目次（#3351）は、目次ごとの結果と当たった件数、拒んだ定義の理由と場所、消した目次を出す（言葉は出さない）。
-データ・議事録・作業のどの整備の後にも作り直し（#3572）、``usecase_index_settled`` に走査した対象（``targets``）と
-対象ごとの相手の数・要した時間（``elapsed_ms``）が出る。議事録・作業の整備定義が拒まれていると、その対象を条件に
-持つ目次は変えず、``usecase_index_written`` の ``outcome`` が ``skipped``（``reason`` は ``target_unavailable``、
-``target`` が対象、``detail`` が ``definition_rejected``）、``usecase_index_settled`` の ``unavailable`` に対象が出る。
-作業・データの整備定義（#3255）は、議事録と同じ ``definition_*`` に ``target`` が ``work``・``data`` で残る。
-案件の項目の欠けた数（``fields_missing``）と、聞いた項目の名前（``asked`` の ``project_fields.<名前>``）、データでは
-書き足した（``mode`` が ``fill``）ことを出す（値は出さない）。
+画像を渡せなかった理由は ``image_unsupported``・``image_rejected``。詳細は ``doctor_data``。
 1 件ずつの呼び出しの時間切れ（#3260）は、理由 ``timeout``（要点の書き出しは ``digest_timeout``）と、対象の名前、
 待った秒数（``waited_seconds``）と上限（``limit_seconds``）を出す。
 案件のフォルダ構成 ``MAINTENANCE.md``（#3393）は、対象ごとに読んだ結果（``maintenance_loaded`` の ``outcome`` が
@@ -71,8 +71,6 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 子の起動・入力・終了・kill の出来事（``chat_spawned``・``chat_exited`` など）の名前と数、子の RunLog の
 フォルダの名前を出す。子を起動できない・入力を送れない・子を kill した・wire を読めないときは失敗に数える。
 会話の中身は子の ``chat`` の実行に残る。
-``doberman marking``（#3550）で始めた会話は、``chat_started`` の ``opening`` が ``marking`` になる。最初のターンは
-探し方を決める決まった依頼文で、会話のプロセスが入力を待たずに始める（依頼文は出さない）。
 会話で LLM が無い名前の道具を呼んだこと（#3556）は ``tool_not_found`` として出し、失敗に数える。Claude CLI が
 ``tool_result`` に返す ``No such tool available: <名前>`` の文言に依り、呼ばれた名前（``tool``）だけを出す（引数・本文は
 出さない）。道具が見つかって中で失敗したエラーは数えない。Codex の呼び損ねはこの文言で残らないので数えない。
@@ -116,30 +114,15 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する
 ``due_failed detail=…``・``started``・``stop_requested``・``finished outcome=…``（``done``・``unfinished``・
 ``stopped``・``closed_without_result``・``failed detail=…``）・``stop_recorded recorded=…``・
 ``stop_record_failed detail=…``・``context_tidy_start_failed chat=…``（#3735）。各行の末尾に ``project=`` が付く。
-自動整備の段 ``track``（#3551）は、``patrol --all`` の host が会話の記録から探し方の候補を探す。段の失敗で整備の結果は
-変わらない。自動実行では INDEX の台帳と別の ``track.json`` を使い、前回の分析成功から 7 日以上で未判定の発言があるとき
-だけ実行する。未完了なら次の自動整備で再判定する。``track_collected`` が読んだ会話の数と、期間（``window_days``）の中・
-載せた・上限で外した（``trimmed``）・字数で切った発言・同じ文でまとめた発言・読めずに飛ばした記録とターンの数を出す。
-``track_skipped`` の理由は ``not_yet``（前回の成功から 7 日未満）・``too_few_conversations``（期間の中の会話が 3
-未満）・``unchanged``（未判定の発言が無い）。LLM は子（``patrol-all`` の run で ``patrol_all_started`` の ``target`` が
-``track``）で 1 回だけ呼ぶ。子の失敗は ``track_failed``（``call_failed``・``timeout``（上限 300 秒）・
-``provider_limit``・``provider_rate_limited``（#32）・``invalid_output``・``candidates_unreadable``（``track.json``
-が読めない・形が違う。上書きしない）・``write_failed``）で、子の run が失敗になる。host の ``track_failed``
-（``candidates_unreadable``・``conversations_unreadable``・照合の印を書けなかった ``check_save_failed``）は子を
-起こしていない。根拠（実在する
-別々の会話が 3 つ以上、断った鍵の組とその部分集合を除く）を満たさない候補は ``track_candidate_dropped`` に残す（理由は
-``too_few_conversations``・``declined``・``duplicate``・形の違う ``invalid_item``・3 件を超えた
-``over_limit``）、書いた候補は ``track_written`` の id で出る。会話の道具で候補を断った・定義にしたことは
-``usecase_candidate_declined``・``usecase_candidate_adopted``（id と outcome）で出る。候補の件数を
-``sniff`` が読めなかったら ``track_sniff_failed``。読めたが詳細が欠けた提案を表示した場合は
-``track_sniff_partial``（``proposal_ids`` はその提案の ID）。
-見直し（#3559）は整備時に動き、LLM も子も使わない。``track_reviewed`` が数えた定義の数・当たり 0 件（``no_hits``）と
-載っている物（データ・議事録・作業の当たり、#3572）が同じ組（``same_hits``）の数・議事録・作業の整備定義を使えないので数えなかった定義の数
-（``skipped_unavailable``）・断ってあるので載せなかった数・定義が変わって掃除した断った見直しの数・書いたか
-（``written``）・載せた見直しの id・要した時間（``elapsed_ms``）を出す。失敗は ``track_failed`` の理由
-``review_failed``（``detail`` は ``definitions_unreadable``・``invalid_shape`` か例外の名前。上書きしない）。
-定義の保存・削除で外した見直しは ``usecase_review_dropped``（名前と id）、道具で断った見直しは
-``usecase_candidate_declined`` の id の頭が ``r`` で出る。
+
+整備カードの「提案を見送る」（Issue #120、``doberman context-proposal --dismiss``）は、実行の種類
+``context-proposal-dismiss`` として読む。会話も LLM も使わない。``context_proposal_dismiss`` の ``outcome`` が結果で、
+``dismissed``（見送った。同じ run に ``context_proposal_finished`` の ``outcome: dismissed`` も残る）・
+``revision_mismatch``（カードが表示していた案の版 ``revision`` と台帳の版 ``current_revision`` が違う。別の画面で案が
+差し替わった）・``not_pending``（返事待ちの案が無いか、別の会話の案。見送り済みの再送もこれ）・``busy``（生成・修正中で
+提案のロックを取れなかった）。``dismissed`` 以外は台帳を変えない。どれも利用者の操作の行き違いなので失敗に数えない。
+``revision`` が空文字なら、カードは版の無い旧形式の案を表示していた。照合は会話の「見送る」と同じで、台帳の案に版が
+あるときだけ一致を求める。
 
 語彙を足したら ``_VOCABULARY`` に行を足す（憲章 5）。
 """
@@ -209,6 +192,7 @@ _RUN_KINDS = (
     "patrol-all",
     "patrol-due",
     "context-proposal-check",
+    "context-proposal-dismiss",
     "patrol-stop",
     "maintenance-init",
 )
@@ -348,8 +332,7 @@ for _event in (
         },
     )
 
-# ``doberman marking`` で始めた会話は ``opening``（#3550）を写す。
-_VOCABULARY["chat_started"] = (("opening", "turn_key", "outcome", "stop_result", "reason"), ("elapsed_ms",), (), False)
+_VOCABULARY["chat_started"] = (("turn_key", "outcome", "stop_result", "reason"), ("elapsed_ms",), (), False)
 
 # wire に書けなくなった。``kind`` / ``errno`` で POSIX の EPIPE と Windows の errno 22 を見分ける（#3464）。
 _VOCABULARY["wire_closed"] = (("last_event", "kind"), ("errno",), (), False)
@@ -382,40 +365,6 @@ _VOCABULARY["patrol_all_target_settled"] = (("target", "state", "reason"), _PATR
 _VOCABULARY["patrol_all_halted"] = (("target", "reason"), (), (), True)
 _VOCABULARY["patrol_all_child_exited"] = (("target", "error"), ("rc",), (), False)
 _VOCABULARY["patrol_all_settled"] = (("outcome", "reason"), (), (), False)
-# 自動整備の段 track（#3551）。会話の数（read・期間の中・載せた・
-# 上限で外した・字数で切った・同じ文をまとめた・飛ばした記録とターン）、LLM も子も起こさなかった理由、子の終了、
-# 根拠が足りずに落とした候補、失敗、書いた候補の id。発言・題・候補の文面は写さない。
-_VOCABULARY["track_collected"] = (
-    (),
-    (
-        "conversations",
-        "in_window",
-        "kept",
-        "trimmed",
-        "truncated",
-        "shared",
-        "request_bytes",
-        "skipped_records",
-        "skipped_turns",
-        "window_days",
-    ),
-    (),
-    False,
-)
-_VOCABULARY["track_skipped"] = (("reason",), (), (), False)
-_VOCABULARY["track_child_exited"] = (("error",), ("rc",), (), False)
-_VOCABULARY["track_candidate_dropped"] = (("reason",), ("conversations", "unknown"), (), False)
-_VOCABULARY["track_failed"] = (("reason", "detail"), ("waited_seconds", "limit_seconds"), (), True)
-_VOCABULARY["track_written"] = (("candidate_ids",), ("candidates", "dropped", "declined"), (), False)
-_VOCABULARY["track_sniff_failed"] = (("reason",), (), (), True)
-_VOCABULARY["track_sniff_partial"] = (("proposal_ids",), (), (), True)
-# 見直し（#3559）。数と id だけで、定義の名前・題は写さない。
-_VOCABULARY["track_reviewed"] = (
-    ("written", "review_ids"),
-    ("definitions", "no_hits", "same_hits", "skipped_unavailable", "skipped_declined", "pruned_declined", "elapsed_ms"),
-    (),
-    False,
-)
 _VOCABULARY["patrol_ledger_written"] = (("outcome", "reason"), (), (), False)
 _VOCABULARY["patrol_ledger_unreadable"] = (("reason",), (), (), False)
 _VOCABULARY["patrol_ledger_write_failed"] = (("reason",), (), (), True)
@@ -424,20 +373,6 @@ _VOCABULARY["patrol_due_checked"] = (("reason", "last_outcome"), (), (), False)
 _VOCABULARY["patrol_source_skipped"] = (("target", "reason", "error"), ("errno", "winerror"), (), False)
 _VOCABULARY["patrol_sources_scanned"] = (("target",), ("entries", "skipped", "elapsed_ms"), (), False)
 _VOCABULARY["patrol_stop_recorded"] = (("outcome",), (), (), False)
-# 議事録の目次 .doggies/index/minutes/ALL_INDEX.md（#3204、#3493。1 ファイル、#11）。書き込みの結果（bytes は大きさ、
-# pages は分けていたころの run だけ）を写す。上書きしなかった・書けなかった run は summary で失敗に数える。以前の形の
-# 目次は消さず、目次とも扱わない（#20）。
-# 1 行が上限を超えて列を切った議事録は minutes_index_line_truncated（場所・切った列の名前 columns・行の大きさ）。
-# columns は列の内部の名前（title・source_type・participants・project_fields.<キー>・agenda、#3569）。
-_VOCABULARY["minutes_index_scanned"] = ((), ("scanned", "listed", "with_frontmatter"), (), False)
-_VOCABULARY["minutes_frontmatter_unreadable"] = (("reason", "field"), (), ("file",), False)
-_VOCABULARY["minutes_index_written"] = (
-    ("outcome", "reason"),
-    ("listed", "pages", "bytes", "errno", "winerror"),
-    (),
-    False,
-)
-_VOCABULARY["minutes_index_line_truncated"] = (("columns",), ("bytes",), ("file",), False)
 # 議事録の月・年フォルダへの移動（bury、#3205）。移動先のフォルダは to_year / to_month。元と先のパスは project からの
 # 相対で写す（_RELATIVE_PATHS、#3257）。一緒に動いた PDF（with）は名前だけ。
 # LLM を呼ぶ実行では、移動は host の RunLog に残る。confined の子の RunLog は minutes_bury_carried で
@@ -487,34 +422,18 @@ _VOCABULARY["work_bury_completed"] = (
     False,
 )
 _VOCABULARY["work_bury_carried"] = (("host_run_id", "outcome", "handoff"), (), (), False)
-# 議事録のメタデータの補完（#3206）。参加者・議題の値は RunLog に無い。足したキー・空にしたキーは名前の一覧。
-_VOCABULARY["minutes_tag_scanned"] = ((), ("incomplete", "complete", "unsupported", "selected", "limit"), (), False)
-_VOCABULARY["minutes_tag_unsupported"] = (("reason",), (), ("file",), False)
-_VOCABULARY["minutes_tag_started"] = ((), ("input_bytes",), ("file",), False)
-_VOCABULARY["minutes_tagged"] = (("reason", "ledger", "added", "empty"), ("elapsed_ms",), ("file",), False)
-_VOCABULARY["minutes_tag_changed"] = ((), (), ("file",), False)
-_VOCABULARY["minutes_tag_failed"] = (("reason", "detail"), doctor_data.TAG_FAILED_NUMBERS, ("file",), True)
-_VOCABULARY["minutes_tag_settled"] = (
-    (),
-    ("processed", "written", "changed", "failed", "remaining", "carried_over"),
-    (),
-    False,
-)
 # sniff が数える対象ごとの未整備の件数（#3208、#3399）。数えられなかった対象は理由の名前だけを写す。
-# 旧名 sniff_status・sniff_status_failed は、target が対象の名前でない改名前の行を読むためだけに残す。
+# 旧名 sniff_status・sniff_status_failed と、Issue #94 より前の sniff だけが出した件数は、古い行を読むためだけに残す。
+_LEGACY_SNIFF_COUNTS = ("unsupported", "broken", "empty", "invalid", "unexamined", "gone", "fields_missing")
+_TAG_COUNTS = ("incomplete", "absent", "complete", "tagged", "mismatched", "unreadable")
 _SNIFF_COUNTED: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool] = (
     ("target", "index", "pages_error"),
     (
-        "incomplete",
-        "complete",
-        "unsupported",
+        *_TAG_COUNTS,
         "movable",
-        "broken",
-        "empty",
-        "invalid",
-        "unexamined",
-        "gone",
-        "fields_missing",
+        *_LEGACY_SNIFF_COUNTS,
+        "duplicates_total",
+        "broken_links_total",
         "elapsed_ms",
     ),
     ("pages_refused",),
@@ -524,67 +443,86 @@ for _event in (*(f"{target}_sniffed" for target in _SNIFF_TARGETS), "sniff_statu
     _VOCABULARY[_event] = _SNIFF_COUNTED
 _VOCABULARY["target_index_listed"] = (("target",), (), ("refused",), False)
 _VOCABULARY["target_index_list_failed"] = (("target", "reason"), (), (), True)
-_VOCABULARY["usecase_index_listed"] = (("usecases",), (), ("refused",), False)
-_VOCABULARY["usecase_index_list_failed"] = (("reason",), (), (), True)
 for _event in (*(f"{target}_sniff_failed" for target in _SNIFF_TARGETS), "sniff_status_failed"):
     _VOCABULARY[_event] = (("target", "reason"), ("elapsed_ms",), (), True)
-# 作業の TAG.md の補完と目次（#3210）。概要・前の作業の値は RunLog に無い。項目は名前の一覧、
-# file は作業名、backup は読めなかった TAG.md の退避先（ファイル名だけを写す）。
-# work_scan_truncated は上限で走査を止めた作業の場所と採用件数。
+# work_scan_truncated は上限で走査を止めた作業の場所と採用件数（作業の古い形の TAG.md の走査、patrol_sources）。
 _VOCABULARY["work_scan_truncated"] = ((), ("listed",), ("file",), False)
-_VOCABULARY["work_tag_scanned"] = (
-    (),
-    (
-        "works",
-        "incomplete",
-        "broken",
-        "fields_missing",
-        "complete",
-        "empty",
-        "unsupported",
-        "selected",
-        "limit",
-    ),
-    (),
-    False,
-)
-_VOCABULARY["work_tag_unsupported"] = (("reason",), (), ("file",), False)
-_VOCABULARY["work_tag_value_invalid"] = (("fields",), (), ("file",), False)
-_VOCABULARY["work_tag_started"] = (
-    (),
-    ("input_bytes", "definition_bytes", "listed_files", "excerpts", "candidates"),
-    ("file", "skipped"),
-    False,
-)
-_VOCABULARY["work_tag_skipped"] = (("reason",), (), ("file",), False)
-_VOCABULARY["work_tag_backed_up"] = (("reason",), (), ("file", "backup"), False)
-# 書いた TAG.md のうち、既存のものに欠けた項目を書き足したのは work_tagged の mode が fill（作った・作り直したのは
-# new）、件数は work_tag_settled の filled（#3295。データの mode・filled と同じ名前）。
-_VOCABULARY["work_tagged"] = (("mode", "asked", "present", "broken"), ("elapsed_ms",), ("file",), False)
-_VOCABULARY["work_tag_changed"] = (("reason",), (), ("file",), False)
-_VOCABULARY["work_tag_failed"] = (("reason", "detail"), doctor_data.TAG_FAILED_NUMBERS, ("file",), True)
-_VOCABULARY["work_tag_settled"] = (
-    (),
-    ("processed", "written", "filled", "changed", "skipped", "failed", "remaining", "backed_up"),
-    (),
-    False,
-)
-# 作業の目次 .doggies/index/work/ALL_INDEX.md（#3210、#3569。1 ファイル、#11）。書き込みの結果（bytes は目次の大きさ、
-# pages は分けていたころの run だけ）を写す。上書きしなかった・書けなかった run は summary で失敗に数える。以前の形の
-# 目次は消さず、目次とも扱わない（#20）。
-# 1 行が上限を超えて列を切った作業は work_index_line_truncated（場所・切った列の名前 columns・行の大きさ）。
-# columns は列の内部の名前（title・summary・latest・continues・successors・routine・project_fields.<キー>・
-# outputs・tag_state、#3569）。
-_VOCABULARY["work_index_scanned"] = ((), ("works", "complete", "incomplete"), (), False)
-_VOCABULARY["work_index_written"] = (
-    ("outcome", "reason"),
-    ("listed", "pages", "bytes", "errno", "winerror"),
-    (),
-    False,
-)
-_VOCABULARY["work_index_line_truncated"] = (("columns",), ("bytes",), ("file",), False)
 _VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doctor_data.py）
-# 案件の整備定義（#3207）。対象・ハッシュ・項目の名前・拒否の理由と場所だけ。本文・表示名・説明は RunLog に無い。
+# タグと 4 つの目次（Issue #90、commands/doberman/tags.py。読み書きは共有の domain/common/tags.py、検査は型の定義
+# core/object_types.yaml）。{頭} は minutes・work・data_folders（データのフォルダのタグ。data_tag*・data_folder_* と
+# 分ける）・routine（集めるだけで書かないので mismatched・unreadable・id_duplicate だけが出る）、{対象} は minutes・
+# work・data・routine。file は 1_Communication/Minutes/・3_Work/・3_Work/Routine/ から、データは project からの相対
+# （_RELATIVE_PATHS が project からの相対に直す）。値（題名・人名・話題）は残さず、ID・Property・理由の名前だけ。
+# - {頭}_tag_scanned: 件数（incomplete は書く物＝タグの無い物と欠けたタグ、absent はそのうちタグの無い物、complete、
+#   tagged は型の定義に合うタグの付いた物＝complete と欠けたタグ（Issue #115）、mismatched は形の合わないタグ、
+#   unreadable は読めない物）と、選んだ件数・上限
+# - {頭}_tag_mismatched: 形の合わないタグ。書き換えない（消せば次の整備で付け直す）。reasons: unknown_key は型の定義
+#   に無いキー（古い形）、no_tag は先頭の塊の無い TAG.md、too_large は 256 KiB 超の TAG.md、invalid_frontmatter・
+#   invalid_yaml・not_mapping・yaml_alias・duplicate_key は読めない塊、bad_id・id_type_mismatch・target_type_mismatch
+#   は ID の形と型、not_text・not_list・not_one_line・blank・too_long・too_many・not_datetime は値
+# - {頭}_tag_unreadable: タグのファイルを開けない（link・hardlink・path_too_long・unreadable・invalid_name）
+# - {頭}_tag_started / _tagged / _tag_changed / _tag_failed / _tag_settled: 聞いた Property（asked。タグの無い議事録は
+#   participants・topics、ほかは空の topics だけ）、書いたキー（added）・答えが空で書かなかったキー（empty）、mode
+#   （new は新しいタグ、fill は空のキーの書き足し）、ID、確認台帳の引き継ぎ（ledger）。失敗の理由は tag_refused
+#   （共有の write_tag が書かなかった。detail は理由の名前）・verify_mismatch（読み直すと型に合わない・ID が違う）・
+#   invalid_output（LLM の応答が形に合わない。detail は規則の名前）・tag_changed・write_failed など
+# - {頭}_tag_id_reissued: 同じ ID が 2 か所にあり、前回の目次（書き換える前の ALL_INDEX.md）と同じ場所の側を元として、
+#   ほかの場所（file）に新しい ID を付け直した（old_id → new_id。共有の replace_id）。_reissue_failed は理由の名前
+# - {頭}_tag_id_duplicate: 同じ ID が 2 か所以上にあり、元を決められない（前回の目次に無い・前回も重なっていた・
+#   どれも動いた。ルーチンは常にこれ）。どれも書き換えず、目次には両方載る
+# - {対象}_index_link_broken: id の Property（field。previous_work・routine）の指す ID（target）が指す先の目次に無い
+# - {対象}_index_written: listed は載せた行、not_listed は ID の無いタグ・形の合わないタグなど、duplicates・
+#   broken_links は件数。ルーチンの outcome no_routines はルーチンも目次も無いので作らなかった。行は JSON の 1 行
+#   （- {"id": …, "path": …}）で日時の新しい順、最新の印・切り詰めは無い。_index_line_truncated・reissued は以前の版だけ
+# - data_folders_state_written / _removed / _failed: データのフォルダの管理用の値
+#   .doggies/doberman/tag-state/{ID}.json（指紋・件数・実行番号）を書いた・どのタグにも無い ID の物を消した・失敗した
+for _prefix in ("minutes", "work", "data_folders", "routine"):
+    _VOCABULARY[f"{_prefix}_tag_scanned"] = ((), (*_TAG_COUNTS, "selected", "limit"), (), False)
+    _VOCABULARY[f"{_prefix}_tag_mismatched"] = (("reasons",), (), ("file",), False)
+    _VOCABULARY[f"{_prefix}_tag_unreadable"] = (("reason",), (), ("file",), False)
+    _VOCABULARY[f"{_prefix}_tag_started"] = (("asked",), ("input_bytes",), ("file",), False)
+    _VOCABULARY[f"{_prefix}_tagged"] = (
+        ("id", "mode", "added", "empty", "asked", "ledger", "reason"),
+        ("elapsed_ms",),
+        ("file",),
+        False,
+    )
+    _VOCABULARY[f"{_prefix}_tag_changed"] = (("reason",), (), ("file",), False)
+    _VOCABULARY[f"{_prefix}_tag_failed"] = (("reason", "detail"), doctor_data.TAG_FAILED_NUMBERS, ("file",), True)
+    _VOCABULARY[f"{_prefix}_tag_settled"] = (
+        ("halted",),
+        ("processed", "written", "changed", "failed", "remaining", "unprocessed", "carried_over"),
+        (),
+        False,
+    )
+    _VOCABULARY[f"{_prefix}_tag_id_reissued"] = (("old_id", "new_id", "ledger"), (), ("file",), False)
+    _VOCABULARY[f"{_prefix}_tag_id_reissue_failed"] = (("id", "reason"), (), ("file",), True)
+    _VOCABULARY[f"{_prefix}_tag_id_duplicate"] = (("id", "decided"), (), ("files",), False)
+for _target in ("minutes", "work", "data", "routine"):
+    _VOCABULARY[f"{_target}_index_link_broken"] = (("field", "target"), (), ("file",), False)
+    _VOCABULARY[f"{_target}_index_line_truncated"] = (("columns",), ("bytes",), ("file",), False)
+    _VOCABULARY[f"{_target}_index_written"] = (
+        ("outcome", "reason"),
+        (
+            "listed",
+            "not_listed",
+            "mismatched",
+            "unreadable",
+            "reissued",
+            "duplicates",
+            "broken_links",
+            "pages",
+            "bytes",
+            "errno",
+            "winerror",
+        ),
+        (),
+        False,
+    )
+_VOCABULARY["data_folders_state_written"] = (("id",), ("files",), ("file",), False)
+_VOCABULARY["data_folders_state_removed"] = (("id",), (), (), False)
+_VOCABULARY["data_folders_state_failed"] = (("action", "id", "reason"), (), (), False)
+# 案件の整備定義（#3207）。Issue #90 で読まなくなった。それより前の run を読むためだけに残す。
 _VOCABULARY["definition_loaded"] = (
     ("target", "outcome", "sha256", "fields"),
     ("field_count", "criteria_bytes", "bytes"),
@@ -698,6 +636,7 @@ def _files(value: object) -> str | list[str] | None:
 _MINUTES = "1_Communication/Minutes/"
 _DATA = "2_Data/"
 _WORK = f"{WORK_DIR.as_posix()}/"
+_ROUTINE = f"{_WORK}Routine/"
 _BURY_MOVE = ("from", "to")
 _DATA_FILE = ("file",)
 
@@ -706,7 +645,27 @@ _DATA_FILE = ("file",)
 _RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
     **{f"{target}_sniffed": ("", ("pages",)) for target in _SNIFF_TARGETS},
     "target_index_listed": ("", ("pages",)),
-    "usecase_index_listed": ("", ("pages",)),
+    **{
+        f"{prefix}_{event}": (base, ("file", "files"))
+        for prefix, base in (("minutes", _MINUTES), ("work", _WORK), ("data_folders", ""), ("routine", _ROUTINE))
+        for event in (
+            "tag_mismatched",
+            "tag_unreadable",
+            "tag_started",
+            "tagged",
+            "tag_changed",
+            "tag_failed",
+            "tag_id_reissued",
+            "tag_id_reissue_failed",
+            "tag_id_duplicate",
+        )
+    },
+    **{
+        f"{target}_{event}": (base, ("file",))
+        for target, base in (("minutes", _MINUTES), ("work", _WORK), ("data", ""), ("routine", _ROUTINE))
+        for event in ("index_link_broken", "index_line_truncated")
+    },
+    "data_folders_state_written": ("", ("file",)),
     **doctor_data.RELATIVE_PATHS,  # 整理ルールの保存と、標準の MAINTENANCE.md を置く maintenance-init（#9）
     "patrol_source_skipped": ("", ("path",)),
     "maintenance_rule_rejected": ("", ("path", "location")),
@@ -714,25 +673,10 @@ _RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
     "minutes_bury_planned": (_MINUTES, _BURY_MOVE),
     "minutes_bury_failed": (_MINUTES, _BURY_MOVE),
     "minutes_bury_kept": (_MINUTES, ("path",)),
-    "minutes_index_line_truncated": (_MINUTES, ("file",)),
     "work_buried": (_WORK, _BURY_MOVE),
     "work_bury_planned": (_WORK, _BURY_MOVE),
     "work_bury_failed": (_WORK, _BURY_MOVE),
     "work_bury_kept": (_WORK, ("path",)),
-    **{
-        event: (_WORK, ("file",))
-        for event in (
-            "work_tag_unsupported",
-            "work_tag_value_invalid",
-            "work_tag_started",
-            "work_tag_skipped",
-            "work_tag_backed_up",
-            "work_tagged",
-            "work_tag_changed",
-            "work_tag_failed",
-            "work_index_line_truncated",
-        )
-    },
     "data_tag_unsupported": (_DATA, _DATA_FILE),
     "data_tag_gone": (_DATA, ("files",)),
     **dict.fromkeys(("data_tag_examined", "data_tag_examine_capped"), (_DATA, _DATA_FILE)),
