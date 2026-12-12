@@ -429,6 +429,42 @@ export function runIngest(options: RunIngestOptions): { cancel: () => void } {
   }
 }
 
+/**
+ * チャットの会話を取り込み、日ごとの議事録を作る（`shepherd chat-minutes --fetch --json`、#164）。
+ * 取り込みは CLI の親が檻の外で、議事録の作成は檻の中の子が行う。`cancel()` はプロセスツリーごと落とす。
+ */
+export function runChatMinutes(
+  options: Pick<SpawnDoggiesOptions, 'repoRoot' | 'onEvent' | 'onClose' | 'onError'> & { projectDir: string },
+): { cancel: () => void } {
+  let handle: DoggiesHandle | null = null
+  let killRequested = false
+  void selectedBackend(options.repoRoot, options.projectDir).then((backend) => {
+    if (killRequested) return null
+    recordBackend('shepherd_chat_minutes', backend, true)
+    return spawnLlmDoggies({
+      repoRoot: options.repoRoot,
+      projectDir: options.projectDir,
+      backend,
+      args: ['shepherd', 'chat-minutes', '--fetch', '--json', '--', options.projectDir],
+      onEvent: options.onEvent,
+      onClose: options.onClose,
+      onError: options.onError,
+    })
+  })
+    .then((h) => {
+      if (!h) return
+      handle = h
+      if (killRequested) void h.kill().catch(() => {})
+    })
+    .catch((e: unknown) => options.onError?.(e))
+  return {
+    cancel: () => {
+      killRequested = true
+      void handle?.kill().catch(() => {})
+    },
+  }
+}
+
 /** 議事録のあとに作れる追加の成果物 1 件（#2544）。項目と初期値は CLI が正本で、desktop は持たない。 */
 export type PostMeetingExtraStep = { name: string; label: string; defaultChecked: boolean }
 

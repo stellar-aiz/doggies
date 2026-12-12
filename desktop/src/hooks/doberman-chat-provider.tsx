@@ -408,14 +408,17 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   }, [proposalStatus, refreshMinutes])
   // 議事録ができたことを、他の provider の状態を読むだけで検知する。
   const { sessions } = useListenSession()
-  const { results } = useMinutesJob()
+  const { results, chats: chatMinutes } = useMinutesJob()
   const minutesMarks = useMemo(() => {
     const marks: Record<string, string[]> = {}
     const add = (projectDir: string, mark: string) => (marks[projectDir] ??= []).push(mark)
     for (const s of Object.values(sessions)) if (s.minutes?.path) add(s.projectDir, s.minutes.path)
     for (const [projectDir, r] of Object.entries(results)) add(projectDir, `job:${r.version}`)
+    for (const [projectDir, chat] of Object.entries(chatMinutes ?? {})) {
+      if (chat.end && chat.days.some((day) => day.outcome === "created" || day.outcome === "rebuilt")) add(projectDir, `chat:${chat.startedAt}`)
+    }
     return Object.fromEntries(Object.entries(marks).map(([dir, list]) => [dir, list.sort().join("|")]))
-  }, [sessions, results])
+  }, [sessions, results, chatMinutes])
   const seenMarksRef = useRef<Record<string, string>>({})
   useEffect(() => {
     for (const [projectDir, mark] of Object.entries(minutesMarks)) {

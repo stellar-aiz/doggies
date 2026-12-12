@@ -1,6 +1,7 @@
 """``doggies shepherd chat-minutes``: 取り込んだチャットの会話から、1 日 1 つの議事録を作る（#161）。
 
-会話を取ってくるのは ``doggies connector fetch``。ここは取り込んであるものだけを読み、外へは何も送らない。日の分け方・
+会話を取ってくるのは ``doggies connector fetch`` と同じ処理で、``--fetch`` のときだけ、檻に入る前に host で
+呼ぶ（#164）。議事録を作る側は、取り込んであるものだけを檻の中で読み、外へは何も送らない。日の分け方・
 作り直しの判定・本文の組み立ては ``domain/shepherd/chat_minutes.py`` が持ち、ここは檻の中での実行・日ごとの LLM の
 呼び出し・保存・状態・記録を持つ。
 
@@ -10,26 +11,37 @@
 
 取り込んだ回が読めなくなった・消されたために、前に作ったときより古い会話しか無い日は、作り直さない（``conversation_lost``。
 作り直すと、前の議事録にあった決定が消えるため）。
+
+``--json`` は、desktop が進み具合と結果を出すための行を stdout に出す（本文と発言者の名前は入れない）。``--fetch`` なら
+connector ごとに ``chat_minutes_fetched``、続けて ``chat_minutes_started``（作る日）、日ごとに ``chat_minutes_day``、
+最後に ``chat_minutes_finished``。取り込みの行は host の親が、残りは檻の中の子が出す。
+``chat_minutes_finished`` は議事録を作る側だけの結果で、取り込みの失敗は終了コードと ``chat_minutes_fetched`` に出る。
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import secrets
+import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from rich.console import Console
 from rich.markup import escape
 
 from doggies.commands.console_encoding import MARK_NG, MARK_OK, MARK_WARN
+from doggies.commands.connector import RESTARTED, fetch_with_log
+from doggies.commands.jsonl_wire import write_utf8_line
 from doggies.commands.shepherd.adapters import _CliAgentGateway
+from doggies.commands.shepherd.event_handlers import claim_jsonl_stdout, envelope, write_jsonl_line
 from doggies.domain.shepherd import chat_minutes as rules
 from doggies.domain.shepherd.minutes import read_minutes_id
 from doggies.domain.shepherd.telemetry import ShepherdTelemetry
 from doggies.services import confinement
 from doggies.services.connector_conversations import FetchedThreads, read_fetched, run_order
+from doggies.services.connector_store import ConnectorEntry, ConnectorError, providers
 from doggies.services.json_store import write_json_atomic
 from doggies.services.runlog import RunLog
 
@@ -37,14 +49,17 @@ console = Console(highlight=False)
 _STAGE = "chat-minutes"
 
 
-def run_chat_minutes(dir: str, *, backend_name: str) -> int:
-    """まだ議事録になっていない日と、発言が変わった日の議事録を作る。1 日でも失敗すれば 1 を返す。"""
+def run_chat_minutes(dir: str, *, backend_name: str, fetch: bool = False, json_output: bool = False) -> int:
+    """まだ議事録になっていない日と、発言が変わった日の議事録を作る。1 日か 1 つの取り込みでも失敗すれば 1 を返す。"""
     project = Path(dir).resolve()
     if not project.is_dir():
         console.print(f"[red]フォルダがありません: {escape(dir)}[/]")
         return 1
+    # 取り込みに失敗しても、取り込んであるものから議事録を作る。失敗は終了コードに残す。
+    fetched_ok = _fetch_all(project, json_output=json_output) if fetch else True
+    argv = ["shepherd", "chat-minutes", confinement.PROJECT_PLACEHOLDER, "--backend", backend_name]
     rc = confinement.reexec_confined(
-        ["shepherd", "chat-minutes", confinement.PROJECT_PLACEHOLDER, "--backend", backend_name],
+        [*argv, "--json"] if json_output else argv,
         project_dir=project,
         backend_name=backend_name,
         hydrate_globs=(
@@ -54,15 +69,74 @@ def run_chat_minutes(dir: str, *, backend_name: str) -> int:
             rules.STATE_RELPATH.as_posix(),
         ),
     )
-    if rc is not None:
-        return rc
+    if rc is None:
+        rc = _run_confined(project, backend_name=backend_name, json_output=json_output)
+    return rc or (0 if fetched_ok else 1)
+
+
+def _fetch_all(project: Path, *, json_output: bool) -> bool:
+    """会話を取り込める全部の connector から、増えた会話を取り込む。全部成功なら ``True``。"""
+    entries = providers("conversations")
+    if not entries:
+        error = "会話を取り込める connector が入っていません"
+        results = [{"connector": None, "ok": False, "detail_code": "no_connector", "message": error}]
+    else:
+        results = [_fetch_one(entry, project) for entry in entries]
+    for result in results:
+        if json_output:
+            line = envelope("chat_minutes_fetched", result, level="info" if result["ok"] else "error")
+            write_utf8_line(sys.stdout, json.dumps(line, ensure_ascii=False))
+        elif result["ok"]:
+            count = f"{result['threads']} スレッド（{result['messages']} 件）を取り込みました"
+            told = count if result["threads"] else "増えた会話はありません"
+            console.print(f"{MARK_OK} {escape(result['connector'])}: {told}")
+            if result["restarted"]:
+                console.print(
+                    f"[yellow]{MARK_WARN} {result['restarted']}。これより前の会話は抜けていることがあります[/]"
+                )
+        else:
+            name = f"{result['connector']}: " if result["connector"] else ""
+            console.print(f"[red]{MARK_NG} {escape(name + result['message'])}（{result['detail_code']}）[/]")
+    return all(result["ok"] for result in results)
+
+
+def _fetch_one(entry: ConnectorEntry, project: Path) -> dict[str, Any]:
+    try:
+        fetched = fetch_with_log(entry, project)
+    except ConnectorError as exc:
+        return {"connector": entry.name, "ok": False, "detail_code": exc.detail_code, "message": exc.message}
+    return {
+        "connector": entry.name,
+        "ok": True,
+        "threads": fetched.threads,
+        "messages": fetched.messages,
+        "restarted": RESTARTED.get(fetched.start),
+    }
+
+
+class _Wire:
+    """``--json`` の行の書き先。``out`` が無ければ何も出さない。"""
+
+    def __init__(self, out: TextIO | None) -> None:
+        self._out = out
+
+    def emit(self, event: str, **payload: Any) -> None:
+        if self._out is not None:
+            write_jsonl_line(self._out, envelope(event, payload))
+
+    def finish(self, status: str, reason: str | None = None) -> None:
+        self.emit("chat_minutes_finished", status=status, reason=reason)
+
+
+def _run_confined(project: Path, *, backend_name: str, json_output: bool) -> int:
+    wire = _Wire(claim_jsonl_stdout() if json_output else None)
     # stellar:debt(scope) 同じ案件で 2 つ同時に動かすと、同じ日を二重に作る（後に書いた方が残る）。
     # upgrade: Desktop や Husky から自動で動かすときに commands/session_lock で排他する
     with RunLog(cwd=project, dog="shepherd", run_kind=_STAGE) as runlog:
-        return _run(project, backend_name=backend_name, runlog=runlog)
+        return _run(project, backend_name=backend_name, runlog=runlog, wire=wire)
 
 
-def _run(project: Path, *, backend_name: str, runlog: RunLog) -> int:
+def _run(project: Path, *, backend_name: str, runlog: RunLog, wire: _Wire) -> int:
     fetched = read_fetched(project)
     days = rules.split_days(fetched.threads)
     try:
@@ -75,6 +149,7 @@ def _run(project: Path, *, backend_name: str, runlog: RunLog) -> int:
             f"[red]{MARK_NG} {rules.STATE_RELPATH.as_posix()} を開けないので止めました"
             f"（{type(exc).__name__}）。議事録は変えていません[/]"
         )
+        wire.finish("failed", "state_blocked")
         return 1
     pending = [day for day in days if state.days.get(day.date, {}).get("digest") != day.digest]
     runlog.event_sync(
@@ -89,6 +164,7 @@ def _run(project: Path, *, backend_name: str, runlog: RunLog) -> int:
         pending=[day.date for day in pending],
         unchanged=len(days) - len(pending),
     )
+    wire.emit("chat_minutes_started", pending=[day.date for day in pending], skipped_runs=len(fetched.skipped))
     for run in fetched.skipped:
         inner = f"fetched/{run['run']}" if run["run"] else ""
         where = escape("/".join(part for part in (".doggies/connector", run["connector"], inner) if part))
@@ -96,6 +172,7 @@ def _run(project: Path, *, backend_name: str, runlog: RunLog) -> int:
     if not days and fetched.skipped:
         runlog.mark_failed("chat_minutes_no_readable_conversation")
         console.print(f"[red]{MARK_NG} 読める会話がありません。議事録は変えていません[/]")
+        wire.finish("failed", "no_readable_conversation")
         return 1
     if not pending:
         told = (
@@ -104,15 +181,17 @@ def _run(project: Path, *, backend_name: str, runlog: RunLog) -> int:
             else "取り込んだ会話がありません。先に `doggies connector fetch` を実行します"
         )
         console.print(f"{told}。議事録は変えていません")
+        wire.finish("nothing_new")
         return 0
 
     telemetry = ShepherdTelemetry(runlog=runlog)
     gateway = _CliAgentGateway(project, verbose=False, telemetry=telemetry, backend_name=backend_name)
-    failed = [day.date for day in pending if not _make(project, day, state, fetched, gateway, runlog)]
+    failed = [day.date for day in pending if not _make(project, day, state, fetched, gateway, runlog, wire)]
     if failed:
         runlog.mark_failed("chat_minutes_failed", dates=failed)
         console.print("[yellow]失敗した日は、次の実行でもう一度試します。[/]")
     telemetry.flush(agent="shepherd", backend=backend_name, status="failed" if failed else "completed")
+    wire.finish("failed" if failed else "completed", "days_failed" if failed else None)
     return 1 if failed else 0
 
 
@@ -123,6 +202,7 @@ def _make(
     fetched: FetchedThreads,
     gateway: _CliAgentGateway,
     runlog: RunLog,
+    wire: _Wire,
 ) -> bool:
     """1 日分を作って状態に残す。失敗なら ``False``（議事録を書く前の失敗なら、何も変えていない）。"""
     record: dict[str, Any] = {"date": day.date, "messages": day.message_count, "earlier": day.earlier_count}
@@ -161,8 +241,10 @@ def _make(
         runlog.event_sync("chat_minutes_day", stage=_STAGE, level="error", **failed)
         told = _TOLD.get(reason, "議事録を作れませんでした")
         console.print(f"[red]{MARK_NG} {day.date}: {told}（{escape(reason)}）[/]")
+        wire.emit("chat_minutes_day", date=day.date, outcome="failed", reason=reason, message=told, path=None)
         return False
     runlog.event_sync("chat_minutes_day", stage=_STAGE, outcome=outcome, **record)
+    wire.emit("chat_minutes_day", date=day.date, outcome=outcome, reason=record.get("reason"), path=record.get("path"))
     if outcome == "skipped":
         console.print(f"[dim]{day.date}: 決定も依頼も無いので、議事録は作りません[/]")
     else:

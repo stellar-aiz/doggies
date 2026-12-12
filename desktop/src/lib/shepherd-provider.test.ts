@@ -13,7 +13,7 @@ vi.mock('./project-settings', () => ({ getProjectSetting: setting }))
 vi.mock('./project-files', () => ({ readProjectFile: vi.fn() }))
 vi.mock('./app-log', () => ({ recordAppDiagnostic: diagnostic }))
 
-import { runIngest, runPostMeetingExtras, runRegenerateMinutes, runShepherdLead, runShepherdListen } from './shepherd'
+import { runChatMinutes, runIngest, runPostMeetingExtras, runRegenerateMinutes, runShepherdLead, runShepherdListen } from './shepherd'
 
 const base = { repoRoot: '/repo', projectDir: '/project', onEvent: vi.fn(), onClose: vi.fn(), onError: vi.fn() }
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve() }
@@ -30,23 +30,30 @@ beforeEach(() => {
 })
 
 describe('Shepherd の backend 選択 (#2757)', () => {
-  it.each(['claude', 'codex'] as const)('5経路の引数と秘密要求が %s に一致する', async (backend) => {
+  it.each(['claude', 'codex'] as const)('6経路の引数と秘密要求が %s に一致する', async (backend) => {
     state.backend = backend
     runShepherdListen(base)
     const lead = runShepherdLead(base)
     runRegenerateMinutes({ ...base, sessionTs: '20261026-100000' })
     runIngest({ ...base, filePath: '/project/transcript.txt' })
+    runChatMinutes(base)
     runPostMeetingExtras({ ...base, sessionTs: '20261026-100000', minutesRel: '1_Communication/Minutes/a.md', steps: ['meeting_diagram'] })
     await flush()
-    expect(setting).toHaveBeenCalledTimes(5)
-    expect(calls()).toHaveLength(5)
+    expect(setting).toHaveBeenCalledTimes(6)
+    expect(calls()).toHaveLength(6)
     for (const options of calls()) {
       expect(options.args.slice(0, 4)).toEqual(['shepherd', expect.any(String), '--backend', backend])
       expect(options.secretCapabilities).toEqual([backend])
     }
-    expect(diagnostic.mock.calls.filter(([value]) => value.event === 'shepherd_backend')).toHaveLength(5)
+    expect(diagnostic.mock.calls.filter(([value]) => value.event === 'shepherd_backend')).toHaveLength(6)
     // lead の完了はこのテストでは待たない。
     void lead.promise.catch(() => {})
+  })
+
+  it('チャットの議事録は取り込みと JSON の出力を付けて起動する（#164）', async () => {
+    runChatMinutes(base)
+    await flush()
+    expect(calls()[0].args).toEqual(['shepherd', 'chat-minutes', '--backend', expect.any(String), '--fetch', '--json', '--', '/project'])
   })
 
   it('不正な backend は子を起動せず、理由を返す', async () => {

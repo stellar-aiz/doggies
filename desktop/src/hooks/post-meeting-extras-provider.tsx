@@ -239,7 +239,7 @@ export function PostMeetingExtrasProvider({ children }: { children: ReactNode })
       })
     }
     for (const [projectDir, job] of Object.entries(jobs)) {
-      if (!job.sessionTs) continue
+      if (!job.sessionTs || job.target.kind === "chat") continue // チャットは録音が無く、会議後の成果物を作らない
       out.push({
         projectDir,
         sessionTs: job.sessionTs,

@@ -63,7 +63,9 @@ if TYPE_CHECKING:
 #     マイクに音があるのに PC 音声が届かないときの案内。
 #     #50 で会議中の文字起こしの失敗を知らせる語彙を外した（会議中は録音だけで、文字起こしの段が無い）。
 #     語彙の削除だが、消費者の desktop を同じ変更で直したので、バージョンは据え置く。
-PROTOCOL_VERSION = 8
+# v9: #164 で chat-minutes --json の chat_minutes_fetched / chat_minutes_started / chat_minutes_day /
+#     chat_minutes_finished を追加（additive）。檻に入る前の失敗は、ほかの verb と同じ error で出る。
+PROTOCOL_VERSION = 9
 
 
 def envelope(event: str, payload: dict, *, level: str = "info") -> dict:

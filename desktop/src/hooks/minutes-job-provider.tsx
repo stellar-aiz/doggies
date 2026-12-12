@@ -1,16 +1,49 @@
 import { errorUiMessage, uiMessage, type UiText } from "@/lib/ui-message"
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react"
-import { runIngest, runRegenerateMinutes } from "@/lib/shepherd"
+import { runChatMinutes, runIngest, runRegenerateMinutes } from "@/lib/shepherd"
+import { recordAppDiagnostic, type ChatMinutesOutcome } from "@/lib/app-log"
 import type { DoggiesEnvelope } from "@/lib/doggies"
 import { minutesFileName } from "@/lib/utils"
 import {
   MinutesJobContext,
+  type ChatMinutesRun,
   type GeneratedMinutes,
   type MinutesJob,
   type MinutesJobContextType,
   type StartMinutesJobOptions,
 } from "@/hooks/useMinutesJob"
 import type { PostMeetingStepWarning } from "@/hooks/useListenSession"
+
+/** 日ごと・connector ごとの失敗では言い表せない、チャットの議事録全体の失敗の理由（#164）。 */
+const CHAT_FAILED: Record<string, UiText> = {
+  state_blocked: uiMessage("前回までの記録を開けないので止めました。議事録は変えていません。"),
+  no_readable_conversation: uiMessage("取り込んだ会話を読めませんでした。議事録は変えていません。"),
+}
+
+/** 終わったチャットの議事録の結末。取り込みの失敗は CLI の終わりの行に出ないので、ここで合わせる。 */
+function chatEnd(
+  run: ChatMinutesRun,
+  finished: { status: string; reason: string | null } | null,
+  wireError: string | null,
+): NonNullable<ChatMinutesRun["end"]> {
+  if (!finished) return { outcome: "no_result", error: wireError ?? uiMessage("議事録の作成が最後まで進みませんでした。もう一度実行してください。") }
+  if (finished.status === "failed") return { outcome: "failed", error: CHAT_FAILED[finished.reason ?? ""] ?? null }
+  if (run.fetches.some((f) => !f.ok)) return { outcome: "failed", error: null }
+  return { outcome: finished.status === "nothing_new" ? "nothing_new" : "completed", error: null }
+}
+
+function recordChatFinished(run: ChatMinutesRun, outcome: ChatMinutesOutcome, code?: number | null) {
+  recordAppDiagnostic({
+    event: "chat_minutes",
+    chat_action: "finished",
+    chat_outcome: outcome,
+    fetched_count: run.fetches.filter((f) => f.ok).length,
+    fetch_failed_count: run.fetches.filter((f) => !f.ok).length,
+    made_count: run.days.filter((d) => d.outcome === "created" || d.outcome === "rebuilt").length,
+    failed_count: run.days.filter((d) => d.outcome === "failed").length,
+    ...(code !== undefined && { code }),
+  })
+}
 
 // 議事録化ジョブ（外部記録の取り込み #1294 / 未議事録の再議事録化 #1105）を projectDir 単位で
 // 走らせ、状態をアプリ全体へ配る provider（#1655）。ジョブの寿命をシェパードペインのローカル
@@ -23,6 +56,9 @@ import type { PostMeetingStepWarning } from "@/hooks/useListenSession"
 export function MinutesJobProvider({ children }: { children: ReactNode }) {
   const [jobs, setJobs] = useState<Record<string, MinutesJob>>({})
   const [results, setResults] = useState<MinutesJobContextType["results"]>({})
+  const [chats, setChats] = useState<Record<string, ChatMinutesRun>>({})
+  // chats の鏡。終わりの判定と記録が、まだ描画されていない行も読めるように持つ。
+  const chatsRef = useRef<Record<string, ChatMinutesRun>>({})
   // 実行ハンドル（projectDir → { seq, cancel, warnings }）。表示に関与しないので再 render を
   // 起こさない ref で持つ。seq は「同じプロジェクトで既に次のジョブが始まっているか」の判別に使い、
   // 停止・再試行の後に届く旧プロセスの遅延イベントで新ジョブを壊さない。warnings は
@@ -58,6 +94,67 @@ export function MinutesJobProvider({ children }: { children: ReactNode }) {
     []
   )
 
+  const updateChat = useCallback((projectDir: string, run: ChatMinutesRun | null) => {
+    const next = { ...chatsRef.current }
+    if (run) next[projectDir] = run
+    else delete next[projectDir]
+    chatsRef.current = next
+    setChats(next)
+  }, [])
+
+  const dropJob = useCallback((projectDir: string) => {
+    delete runsRef.current[projectDir]
+    setJobs((prev) => {
+      if (!(projectDir in prev)) return prev
+      const next = { ...prev }
+      delete next[projectDir]
+      return next
+    })
+  }, [])
+
+  /** チャットの議事録（#164）。日ごとに複数できるので、進み具合も結果も chats に積む。 */
+  const startChat = useCallback(
+    (repoRoot: string, projectDir: string, seq: number) => {
+      let finished: { status: string; reason: string | null } | null = null
+      // 檻に入る前の失敗（ログインの準備・sandbox の適用など）の理由。終わりの行が来ないときに出す。
+      let wireError: string | null = null
+      const patch = (change: (run: ChatMinutesRun) => ChatMinutesRun) => {
+        const cur = chatsRef.current[projectDir]
+        if (runsRef.current[projectDir]?.seq === seq && cur) updateChat(projectDir, change(cur)) // 停止後の遅れた行は捨てる
+      }
+      const finish = (end: (run: ChatMinutesRun) => NonNullable<ChatMinutesRun["end"]>, code?: number | null) => {
+        const cur = chatsRef.current[projectDir]
+        if (runsRef.current[projectDir]?.seq !== seq || !cur) return
+        const run = { ...cur, end: end(cur) }
+        recordChatFinished(run, run.end.outcome, code)
+        dropJob(projectDir)
+        updateChat(projectDir, run)
+      }
+      updateChat(projectDir, { startedAt: Date.now(), fetches: [], pending: null, skippedRuns: 0, days: [], end: null })
+      return runChatMinutes({
+        repoRoot,
+        projectDir,
+        onEvent: (envelope) => {
+          if (envelope.event === "chat_minutes_fetched") {
+            patch((run) => ({ ...run, fetches: [...run.fetches, envelope.payload] }))
+          } else if (envelope.event === "chat_minutes_started") {
+            patch((run) => ({ ...run, pending: envelope.payload.pending, skippedRuns: envelope.payload.skipped_runs }))
+          } else if (envelope.event === "chat_minutes_day") {
+            patch((run) => ({ ...run, days: [...run.days, envelope.payload] }))
+          } else if (envelope.event === "chat_minutes_finished") {
+            finished = envelope.payload
+          } else if (envelope.event === "error") {
+            wireError = envelope.payload.message
+          }
+        },
+        // 終わりの行ではなくプロセスの終了で畳む。すぐにもう一度始めても、前のプロセスと重ならない。
+        onClose: (result) => finish((run) => chatEnd(run, finished, wireError), result?.code ?? null),
+        onError: (e) => finish(() => ({ outcome: "no_result", error: errorUiMessage(e) })),
+      })
+    },
+    [dropJob, updateChat]
+  )
+
   const start = useCallback(
     ({ repoRoot, projectDir, target }: StartMinutesJobOptions) => {
       // 二重起動ガード: 同一プロジェクトで実行中なら無視（UI も進捗表示に畳むが二重防御）。
@@ -70,6 +167,12 @@ export function MinutesJobProvider({ children }: { children: ReactNode }) {
         ...prev,
         [projectDir]: { target, startedAt: Date.now(), status: "running", warnings: [] },
       }))
+
+      if (target.kind === "chat") {
+        const run = startChat(repoRoot, projectDir, seq)
+        if (runsRef.current[projectDir]?.seq === seq) runsRef.current[projectDir]!.cancel = run.cancel
+        return
+      }
 
       const handlers = {
         repoRoot,
@@ -118,21 +221,25 @@ export function MinutesJobProvider({ children }: { children: ReactNode }) {
       // start 直後の同期イベントで既に settle 済み（= runsRef から削除済み）なら書き戻さない。
       if (runsRef.current[projectDir]?.seq === seq) runsRef.current[projectDir]!.cancel = run.cancel
     },
-    [settle]
+    [settle, startChat]
   )
 
   const cancel = useCallback((projectDir: string) => {
     runsRef.current[projectDir]?.cancel()
-    delete runsRef.current[projectDir]
-    setJobs((prev) => {
-      if (!(projectDir in prev)) return prev
-      const next = { ...prev }
-      delete next[projectDir]
-      return next
-    })
-  }, [])
+    dropJob(projectDir)
+    // 止めるまでにできた議事録は残っているので、それも見せる。
+    const chat = chatsRef.current[projectDir]
+    if (chat && !chat.end) {
+      recordChatFinished(chat, "stopped")
+      updateChat(projectDir, { ...chat, end: { outcome: "stopped", error: null } })
+    }
+  }, [dropJob, updateChat])
 
-  const dismiss = useCallback((projectDir: string) => {
+  const dismiss = useCallback((projectDir: string, view: "import" | "chat") => {
+    if (view === "chat") {
+      if (chatsRef.current[projectDir]?.end) updateChat(projectDir, null)
+      return
+    }
     setJobs((prev) => {
       const cur = prev[projectDir]
       if (!cur || cur.status === "running") return prev
@@ -140,11 +247,11 @@ export function MinutesJobProvider({ children }: { children: ReactNode }) {
       delete next[projectDir]
       return next
     })
-  }, [])
+  }, [updateChat])
 
   const value = useMemo<MinutesJobContextType>(
-    () => ({ jobs, results, start, cancel, dismiss }),
-    [jobs, results, start, cancel, dismiss]
+    () => ({ jobs, results, chats, start, cancel, dismiss }),
+    [jobs, results, chats, start, cancel, dismiss]
   )
 
   return <MinutesJobContext.Provider value={value}>{children}</MinutesJobContext.Provider>

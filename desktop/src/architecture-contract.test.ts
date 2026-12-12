@@ -94,6 +94,7 @@ function bodyOf(path: string): string {
 const SPAWN_HELPERS = [
   "runDobermanPatrol", // { cancel }（整備。タグの補完に LLM を使う。寿命は DobermanChatProvider。#3208）
   "runDobermanAutoPatrol", // { cancel }（自動整備。未整備が無くなるまで LLM で整備する。寿命は DobermanChatProvider。#3489）
+  "runChatMinutes", // { cancel }（チャットの取り込みと日ごとの議事録。寿命は MinutesJobProvider。#164）
   "runIngest",
   "runPostMeetingExtras",
   "runRegenerateMinutes",

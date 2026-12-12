@@ -59,6 +59,7 @@ from doggies.services.plugin_store import (
 )
 
 if TYPE_CHECKING:
+    from doggies.services.connector_conversations import Fetched
     from doggies.services.connector_settings import SettingSpec
 
 console = Console(highlight=False)
@@ -321,27 +322,31 @@ def run_test(name: str, project: Path, *, post: bool, json_output: bool) -> int:
 
 
 #: 前に取り込んだことがあるのに、続きからではなく初回として取った理由。
-_RESTARTED = {
+RESTARTED = {
     "connection_changed": "connector の設定か org が前回と違うので、初回として取りました",
     "unreadable": "前回どこまで取ったかの記録を読めないので、初回として取りました",
 }
 
 
-def run_fetch(name: str, project: Path, *, json_output: bool) -> int:
-    """``name`` の connector から、前回の続きから今までに増えた会話を ``project`` に取り込む（#151）。"""
+def fetch_with_log(entry: ConnectorEntry, project: Path) -> Fetched:
+    """``entry`` から会話を取り込み、1 回分の RunLog に残す（#151）。失敗は :class:`ConnectorError`。"""
     from doggies.services.connector_conversations import fetch_conversations
     from doggies.services.runlog import RunLog
 
-    try:
-        entry = _installed_entry(name)
-    except ConnectorError as exc:
-        return report_error(exc, json_output=json_output)
-    with RunLog(cwd=project, dog="connector", run_kind=f"fetch-{name}") as runlog:
+    with RunLog(cwd=project, dog="connector", run_kind=f"fetch-{entry.name}") as runlog:
         try:
-            fetched = fetch_conversations(project, entry, dog="connector")
+            return fetch_conversations(project, entry, dog="connector")
         except ConnectorError as exc:
             runlog.mark_failed(exc.detail_code)
-            return report_error(exc, json_output=json_output)
+            raise
+
+
+def run_fetch(name: str, project: Path, *, json_output: bool) -> int:
+    """``name`` の connector から、前回の続きから今までに増えた会話を ``project`` に取り込む（#151）。"""
+    try:
+        fetched = fetch_with_log(_installed_entry(name), project)
+    except ConnectorError as exc:
+        return report_error(exc, json_output=json_output)
     span = f"{fetched.range['from']}〜{fetched.range['to']}"
     if fetched.path is None:
         human = f"[green]{escape(name)} に増えた会話はありませんでした[/]（{span}）"
@@ -350,8 +355,8 @@ def run_fetch(name: str, project: Path, *, json_output: bool) -> int:
             f"[green]{escape(name)} から {fetched.threads} スレッド（{fetched.messages} 件）を取り込みました[/]"
             f"（{span}）\n{escape(str(fetched.path))}"
         )
-    if fetched.start in _RESTARTED:
-        human += f"\n[yellow]{_RESTARTED[fetched.start]}。これより前の会話は抜けていることがあります[/]"
+    if fetched.start in RESTARTED:
+        human += f"\n[yellow]{RESTARTED[fetched.start]}。これより前の会話は抜けていることがあります[/]"
     payload = {
         "connector": name,
         "project": str(project),
