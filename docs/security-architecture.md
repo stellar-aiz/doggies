@@ -73,6 +73,7 @@ doggies はプロジェクトを「ローカルのディレクトリパス」と
 |---|---|
 | 成果物（議事録・分析 md・PPTX 等） | プロジェクトディレクトリ配下（＝同期フォルダ内） |
 | 実行ログ（RunLog） | `{プロジェクト}/.doggies/logs/{犬}/{実行時刻}/` |
+| connector で取り込んだチャットの会話（本文・表示名・添付の名前） | `{プロジェクト}/.doggies/connector/{connector の名前}/`（＝同期フォルダ内。利用者が `doggies connector fetch` を実行したときだけ） |
 | プロジェクト固有設定 | `{プロジェクト}/.doggies/settings.json` |
 | 利用者個人の設定・API キー | `~/.doggies/config/settings.json`（同期フォルダの外） |
 | Claude の長命トークン | OS のセキュアストレージ（macOS Keychain / Windows Credential Manager。service `doggies`） |
@@ -198,7 +199,7 @@ sequenceDiagram
 | Anthropic API | プロンプト（人格・指示・参照したプロジェクト内資料・会議の文字起こし） | 既定の LLM 経路。実行時 | OpenAI 経路へ切替 |
 | Anthropic 経由の Web 検索・取得 | 検索クエリと取得対象 URL | 調査工程と会議中の裏取り。実行時 | 該当工程を使わない |
 | OpenAI API | 上と同じ | Codex backend を選択した場合。実行時 | Anthropic 経路を使う |
-| Slack API | 投稿する議事録・メッセージ | Slack connector を導入し token を設定した場合のみ。実行時、sandbox の外の connector プロセス | 導入しない |
+| Slack API | 投稿する議事録・メッセージ | Slack connector を導入し token を設定した場合のみ。実行時、sandbox の外の connector プロセス。会話の取り込みに対応した connector では、`doggies connector fetch` を実行したときに会話を受信する | 導入しない |
 | GitHub API | Issue 本文 | リポジトリを登録した場合のみ。sandbox の外 | 登録しない |
 | Teams / Google Meet | 会議参加のためのブラウザ通信 | 会議に自動参加させる場合のみ | 手動参加で運用 |
 | Hugging Face | なし（文字起こしモデルの受信のみ） | 導入時 | 事前配布したモデルを配置 |
