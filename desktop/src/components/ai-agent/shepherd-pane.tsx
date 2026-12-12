@@ -1014,8 +1014,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   // 取り込み・チャットのビューを閉じる。読み終えた失敗は畳む（実行中のジョブには効かない = 遷移で止まらない）。
   const closeMaker = useCallback(() => {
     setMakerView(null)
-    if (projectPath) dismissMinutesJob(projectPath)
-  }, [projectPath, dismissMinutesJob])
+    if (projectPath && makerView) dismissMinutesJob(projectPath, makerView)
+  }, [projectPath, makerView, dismissMinutesJob])
 
   const canStart = setupReady && !!activeProject?.path && !delayedSettingBusy
   const languageOption = LANGUAGE_OPTIONS.find((o) => o.value === language)

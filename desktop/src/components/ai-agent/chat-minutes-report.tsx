@@ -71,7 +71,9 @@ export function ChatMinutesReport({ run, onOpen }: { run: ChatMinutesRun; onOpen
       ))}
       {failedDays.map((day) => (
         <Notice key={day.date}>
-          {uiT("{{date}}: {{reason}}", { date: day.date, reason: day.message ?? uiT("議事録を作れませんでした") })}
+          {uiT("{{date}}: {{message}}（{{reason}}）", {
+            date: day.date, message: day.message ?? uiT("議事録を作れませんでした"), reason: day.reason ?? "unknown",
+          })}
         </Notice>
       ))}
     </>

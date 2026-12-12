@@ -22,6 +22,6 @@
 - 議事録の場所は ID で探すので、利用者の改名や、整理による移動の後も同じファイルを作り直す。タグの `id` を消したか、ファイルを消した後に発言が増えると、新しく作る。`20261210_チャット_2.md` のような番号は、同じ名前の、自動で作った物でないファイルがあったとき。
 - 取り込んだ会話の本文と発言者の名前は、上の記録には残さない。LLM が書いた議事録の文は、ほかの stage と同じく `assistant_text` に残る。
 - Desktop の「チャットから議事録を作成」（#164）は、アプリログに `desktop_lifecycle` の `event=chat_minutes` を残す。日付・connector 名・失敗の文は載せないので、中身は上の RunLog を見る。
-  - 項目が出ない: `conversations` を宣言した connector が入っていない（何も残らない。`doggies connector list --json` の `provides` を見る）。`chat_action=list_failed` があれば、その一覧を読めなかった（同じ時刻の `connector list` の `child_*` と stderr を見る）。
+  - 項目が出ない: `conversations` を宣言した connector が入っていない（何も残らない。`doggies connector list --json` の `provides` を見る）。`chat_action=list_failed` があれば、その一覧を読めなかった（同じ時刻の `[connector list]` で始まる stderr の行を見る）。
   - `chat_action=requested` = 押した。続く `shepherd_backend`（`operation=shepherd_chat_minutes`）が起動した記録。`requested` だけなら、別の議事録の作成が動いていたか、起動の前に止まった。
-  - `chat_action=finished`: `fetched_count` / `fetch_failed_count`（取り込めた・取り込めなかった connector の数）、`made_count` / `failed_count`（作った・失敗した日の数）、`code`（終了コード。止めたときと起動できなかったときは無い）と `chat_outcome`。`completed`・`nothing_new`・`failed`（1 日か 1 つの取り込みでも失敗）・`stopped`（停止を押した）・`no_result` = 終わりの行が来ないままプロセスが終わったか、起動できなかった（同じ時刻の stderr を見る）。
+  - `chat_action=finished`: `fetched_count` / `fetch_failed_count`（取り込めた・取り込めなかった connector の数）、`made_count` / `failed_count`（作った・失敗した日の数）、`code`（終了コード。止めたときと起動できなかったときは無い）と `chat_outcome`。`completed`・`nothing_new`・`failed`（1 日か 1 つの取り込みでも失敗）・`stopped`（停止を押した）・`no_result` = 終わりの行が来ないままプロセスが終わったか、起動できなかったか、檻に入る前に止まった（ログインの準備・sandbox の適用など。画面にはその理由が出る。同じ時刻の `[shepherd chat-minutes]` で始まる stderr の行を見る）。

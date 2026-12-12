@@ -21,8 +21,12 @@ const CHAT_FAILED: Record<string, UiText> = {
 }
 
 /** 終わったチャットの議事録の結末。取り込みの失敗は CLI の終わりの行に出ないので、ここで合わせる。 */
-function chatEnd(run: ChatMinutesRun, finished: { status: string; reason: string | null } | null): NonNullable<ChatMinutesRun["end"]> {
-  if (!finished) return { outcome: "no_result", error: uiMessage("議事録の作成が最後まで進みませんでした。もう一度実行してください。") }
+function chatEnd(
+  run: ChatMinutesRun,
+  finished: { status: string; reason: string | null } | null,
+  wireError: string | null,
+): NonNullable<ChatMinutesRun["end"]> {
+  if (!finished) return { outcome: "no_result", error: wireError ?? uiMessage("議事録の作成が最後まで進みませんでした。もう一度実行してください。") }
   if (finished.status === "failed") return { outcome: "failed", error: CHAT_FAILED[finished.reason ?? ""] ?? null }
   if (run.fetches.some((f) => !f.ok)) return { outcome: "failed", error: null }
   return { outcome: finished.status === "nothing_new" ? "nothing_new" : "completed", error: null }
@@ -112,6 +116,8 @@ export function MinutesJobProvider({ children }: { children: ReactNode }) {
   const startChat = useCallback(
     (repoRoot: string, projectDir: string, seq: number) => {
       let finished: { status: string; reason: string | null } | null = null
+      // 檻に入る前の失敗（ログインの準備・sandbox の適用など）の理由。終わりの行が来ないときに出す。
+      let wireError: string | null = null
       const patch = (change: (run: ChatMinutesRun) => ChatMinutesRun) => {
         const cur = chatsRef.current[projectDir]
         if (runsRef.current[projectDir]?.seq === seq && cur) updateChat(projectDir, change(cur)) // 停止後の遅れた行は捨てる
@@ -137,10 +143,12 @@ export function MinutesJobProvider({ children }: { children: ReactNode }) {
             patch((run) => ({ ...run, days: [...run.days, envelope.payload] }))
           } else if (envelope.event === "chat_minutes_finished") {
             finished = envelope.payload
+          } else if (envelope.event === "error") {
+            wireError = envelope.payload.message
           }
         },
         // 終わりの行ではなくプロセスの終了で畳む。すぐにもう一度始めても、前のプロセスと重ならない。
-        onClose: (result) => finish((run) => chatEnd(run, finished), result?.code ?? null),
+        onClose: (result) => finish((run) => chatEnd(run, finished, wireError), result?.code ?? null),
         onError: (e) => finish(() => ({ outcome: "no_result", error: errorUiMessage(e) })),
       })
     },
@@ -227,8 +235,11 @@ export function MinutesJobProvider({ children }: { children: ReactNode }) {
     }
   }, [dropJob, updateChat])
 
-  const dismiss = useCallback((projectDir: string) => {
-    if (chatsRef.current[projectDir]?.end) updateChat(projectDir, null)
+  const dismiss = useCallback((projectDir: string, view: "import" | "chat") => {
+    if (view === "chat") {
+      if (chatsRef.current[projectDir]?.end) updateChat(projectDir, null)
+      return
+    }
     setJobs((prev) => {
       const cur = prev[projectDir]
       if (!cur || cur.status === "running") return prev
