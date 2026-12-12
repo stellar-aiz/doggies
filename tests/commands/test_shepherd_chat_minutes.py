@@ -215,6 +215,7 @@ def test_day_without_decisions_is_skipped_until_it_grows(project: Path, llm: Llm
         ([RuntimeError("down")], "RuntimeError"),
         (["", "だめでした"], "no_topic_heading"),
         (["# 題名", "# 題\n## 話"], "has_title"),
+        ([f"## 雑談\n\n{rules.NOTHING}"] * 2, "nothing_with_topics"),
     ],
 )
 def test_failure_keeps_minutes_and_retries(
@@ -378,3 +379,169 @@ def test_same_thread_id_in_two_connectors_is_kept_apart(project: Path) -> None:
 def test_no_conversations_is_not_an_error(project: Path, llm: Llm, capsys: pytest.CaptureFixture[str]) -> None:
     assert _run(project) == 0
     assert "connector fetch" in capsys.readouterr().out and not llm.prompts
+
+
+def _state_file(project: Path) -> Path:
+    return project / rules.STATE_RELPATH
+
+
+@pytest.mark.parametrize("how", ["broken", "deleted"])
+def test_lost_run_does_not_roll_minutes_back(project: Path, llm: Llm, how: str) -> None:
+    """前に使った回が読めないか無いとき、古い回の中身で作り直すと決定が消える。"""
+    _fetch(project, "20261210-180000", _thread(ESTIMATE))
+    newer = _fetch(project, "20261210-190000", _thread(ESTIMATE, AGREED))
+    _run(project)
+    before, good = _minutes(project), newer.read_bytes()
+    newer.write_text("{broken", encoding="utf-8") if how == "broken" else newer.unlink()
+    assert _run(project) == 1
+    assert _minutes(project) == before and len(llm.prompts) == 1
+    assert [d["reason"] for d in _days(project)] == ["conversation_lost"]
+    newer.write_bytes(good)
+    assert _run(project) == 0 and _minutes(project) == before and len(llm.prompts) == 1
+
+
+def test_deleted_message_is_not_a_lost_run(project: Path, llm: Llm) -> None:
+    """チャットで消された発言は、新しい回に入っているので作り直す。"""
+    _fetch(project, "20261210-180000", _thread(ESTIMATE, AGREED))
+    _run(project)
+    _fetch(project, "20261210-190000", _thread(ESTIMATE))
+    assert _run(project) == 0 and [d["outcome"] for d in _days(project)] == ["rebuilt"]
+
+
+@pytest.mark.parametrize("answer", [BODY, rules.NOTHING])
+def test_state_write_failure_is_reported_and_other_days_go_on(
+    project: Path, llm: Llm, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    _fetch(project, "20261211-090000", _thread(ESTIMATE), _thread(NEXT_DAY))
+    llm.answers = [answer]
+    real, calls = chat_minutes.write_json_atomic, []
+
+    def flaky(*args: Any, **kwargs: Any) -> None:
+        calls.append(args)
+        if len(calls) == 1:
+            raise PermissionError("locked")
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(chat_minutes, "write_json_atomic", flaky)
+    assert _run(project) == 1
+    assert [(d["outcome"], d.get("reason")) for d in _days(project)] == [
+        ("failed", "state_write_failed"),
+        ("created", None),
+    ]
+
+
+@pytest.mark.parametrize("how", ["unreadable", "link"])
+async def test_state_that_cannot_be_opened_stops_without_changes(
+    project: Path, llm: Llm, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """空とみなすと ID を失い、改名した議事録と二重になる。会議の側は止めない。"""
+    _fetch(project, "20261210-180000", _thread(ESTIMATE))
+    await _in_thread(_run, project)
+    root = project / "1_Communication" / "Minutes"
+    (root / "20261210_チャット.md").rename(root / "20261210_見積もり.md")
+    before, state = _minutes(project), _state_file(project).read_bytes()
+    _fetch(project, "20261210-190000", _thread(ESTIMATE, AGREED))
+    if how == "link":
+        real_link = rules.paths.is_link
+        monkeypatch.setattr(rules.paths, "is_link", lambda p: p == _state_file(project) or real_link(p))
+    else:
+        real_read = Path.read_text
+
+        def denied(self: Path, *args: Any, **kwargs: Any) -> str:
+            if self == _state_file(project):
+                raise PermissionError("denied")
+            return real_read(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", denied)
+    assert await _in_thread(_run, project) == 1
+    assert _minutes(project) == before and _state_file(project).read_bytes() == state and len(llm.prompts) == 1
+    assert any(e["event"] == "chat_minutes_state_blocked" for e in _events(project))
+    assert recent_minutes_titles(project) == ["見積もり"]
+
+
+@pytest.mark.parametrize("entry", [{"digest": "x", "minutes_id": ["a"]}, {"digest": "x", "threads": {"a": 1}}, "x"])
+def test_malformed_state_does_not_break_meetings(project: Path, llm: Llm, entry: object) -> None:
+    _fetch(project, "20261210-180000", _thread(ESTIMATE))
+    _state_file(project).parent.mkdir(parents=True)
+    _state_file(project).write_text(json.dumps({"days": {"2026-12-10": entry}}), encoding="utf-8")
+    assert recent_minutes_titles(project) == []
+    assert _run(project) == 0 and list(_minutes(project)) == ["20261210_チャット.md"]
+
+
+def test_copy_of_the_minutes_is_not_touched(project: Path, llm: Llm) -> None:
+    """控えは同じ ID を持ち、名前の並びでは元より先に来ることがある。"""
+    _fetch(project, "20261210-180000", _thread(ESTIMATE))
+    _run(project)
+    root = project / "1_Communication" / "Minutes"
+    original, copy = root / "20261210_チャット.md", root / "20261210_チャット - コピー.md"
+    mine = original.read_text(encoding="utf-8") + "\n自分の追記\n"
+    copy.write_text(mine, encoding="utf-8")
+    llm.answers = [BODY.replace("木曜", "水曜")]
+    _fetch(project, "20261210-190000", _thread(ESTIMATE, AGREED))
+    assert _run(project) == 0
+    assert copy.read_text(encoding="utf-8") == mine and "水曜" in original.read_text(encoding="utf-8")
+    assert recent_minutes_titles(project) == []
+
+    original.rename(root / "20261210_別の名前.md")
+    _fetch(project, "20261210-200000", _thread({**ESTIMATE, "text": "金曜に出します"}, AGREED))
+    before = _minutes(project)
+    assert _run(project) == 1 and _minutes(project) == before and len(llm.prompts) == 2
+    assert [d["reason"] for d in _days(project)] == ["minutes_ambiguous"]
+
+
+def test_hand_edited_topics_are_ignored(project: Path, llm: Llm) -> None:
+    _fetch(project, "20261210-180000", _thread(ESTIMATE))
+    _run(project)
+    path = project / "1_Communication" / "Minutes" / "20261210_チャット.md"
+    text = path.read_text(encoding="utf-8")
+    for topics in ("topics: 見積もり", "topics: [[a]]"):
+        path.write_text(
+            "\n".join(topics if line.startswith("topics:") else line for line in text.split("\n")), encoding="utf-8"
+        )
+        assert rules.chat_topics(project) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX の権限")
+def test_permissions_are_kept(project: Path, llm: Llm) -> None:
+    _fetch(project, "20261210-180000", _thread(ESTIMATE))
+    _run(project)
+    path = project / "1_Communication" / "Minutes" / "20261210_チャット.md"
+    plain = project / "plain"
+    plain.write_text("", encoding="utf-8")
+    assert path.stat().st_mode == plain.stat().st_mode
+    path.chmod(0o664)
+    _fetch(project, "20261210-190000", _thread(ESTIMATE, AGREED))
+    _run(project)
+    assert path.stat().st_mode & 0o777 == 0o664
+
+
+def test_heading_marks_in_code_are_not_titles() -> None:
+    assert rules.parse_draft("## 手順\n\n```sh\n# 起動\nmake\n```\n").body
+    with pytest.raises(rules.InvalidDraft, match="no_topic_heading"):
+        rules.parse_draft("```\n## 話\n```\nおわり")
+
+
+def test_lost_state_and_nothing_decided_keeps_the_id(project: Path, llm: Llm) -> None:
+    _fetch(project, "20261210-180000", _thread(ESTIMATE))
+    _run(project)
+    _state_file(project).unlink()
+    llm.answers = [rules.NOTHING]
+    _run(project)
+    assert _days(project)[0]["kept_minutes"] is True and recent_minutes_titles(project) == []
+
+
+def test_unopenable_folder_is_recorded(
+    project: Path, llm: Llm, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = _fetch(project, "20261210-180000", _thread(ESTIMATE)).parent.parent
+    real = Path.iterdir
+
+    def denied(self: Path) -> Any:
+        if self == folder:
+            raise PermissionError("denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", denied)
+    assert _run(project) == 1 and "読める会話がありません" in capsys.readouterr().out
+    given = next(e.get("payload", e) for e in _events(project) if e["event"] == "chat_minutes_input")
+    assert given["skipped_runs"] == [{"connector": "slack", "run": "", "reason": "PermissionError"}]
