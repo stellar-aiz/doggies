@@ -215,6 +215,7 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
             | "connector_settings"
             | "shepherd_backend"
             | "regenerate_requested"
+            | "chat_minutes"
             | "network_status"
     ) {
         return None;
@@ -281,9 +282,19 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                     "loaded" | "load_failed" | "saved" | "save_failed" | "org_unlinked"
                 )
             }),
-            "connector_count" | "changed_count" | "failed_count" => {
-                value.as_u64().is_some_and(|n| n <= 1_000)
-            }
+            "connector_count" | "changed_count" | "failed_count" | "fetched_count"
+            | "fetch_failed_count" | "made_count" => value.as_u64().is_some_and(|n| n <= 1_000),
+            // Minutes from chat (#164): what happened and how many, never dates, connector
+            // names or failure text (those are in the project RunLog).
+            "chat_action" => value
+                .as_str()
+                .is_some_and(|s| matches!(s, "list_failed" | "requested" | "finished")),
+            "chat_outcome" => value.as_str().is_some_and(|s| {
+                matches!(
+                    s,
+                    "completed" | "nothing_new" | "failed" | "stopped" | "no_result"
+                )
+            }),
             "scroll_x" | "scroll_y" => value
                 .as_i64()
                 .is_some_and(|n| (-1_000_000..=1_000_000).contains(&n)),
@@ -313,6 +324,7 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                         | "shepherd_lead"
                         | "shepherd_regenerate_minutes"
                         | "shepherd_ingest"
+                        | "shepherd_chat_minutes"
                         | "shepherd_post_meeting_extras"
                 )
             }),
@@ -435,6 +447,22 @@ mod tests {
             renderer_fields(json!({"event":"listen_back", "session":null, "reason":"secret-reason"})).unwrap(),
             json!({"event":"listen_back", "session":null})
         );
+    }
+
+    #[test]
+    fn chat_minutes_keeps_outcome_and_counts_only() {
+        for outcome in ["completed", "nothing_new", "failed", "stopped", "no_result"] {
+            let sent = json!({"event":"chat_minutes", "chat_action":"finished", "chat_outcome":outcome, "fetched_count":1, "fetch_failed_count":0, "made_count":2, "failed_count":0, "code":0});
+            assert_eq!(renderer_fields(sent.clone()).unwrap(), sent);
+        }
+        for action in ["list_failed", "requested"] {
+            assert_eq!(
+                renderer_fields(json!({"event":"chat_minutes", "chat_action":action, "connector":"secret", "date":"2026-12-12"})).unwrap(),
+                json!({"event":"chat_minutes", "chat_action":action})
+            );
+        }
+        let backend = json!({"event":"shepherd_backend", "operation":"shepherd_chat_minutes", "llm_backend":"claude", "secrets_requested":true});
+        assert_eq!(renderer_fields(backend.clone()).unwrap(), backend);
     }
 
     #[test]
