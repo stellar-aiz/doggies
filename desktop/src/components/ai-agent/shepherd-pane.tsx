@@ -30,6 +30,7 @@ import {
   Languages,
   Link2,
   Loader2,
+  MessagesSquare,
   Mic,
   MonitorSpeaker,
   RefreshCw,
@@ -71,14 +72,16 @@ import { useMinutesTree, type MinutesDirState } from "@/hooks/use-minutes-tree"
 import { recordingHasMinutes } from "@/lib/recording-result"
 import { useListenSession, type ListenSession, type StartListenOptions, type PostMeetingStepWarning } from "@/hooks/useListenSession"
 import { recordAppDiagnostic } from "@/lib/app-log"
-import { useMinutesJob } from "@/hooks/useMinutesJob"
+import { useMinutesJob, type ChatMinutesRun } from "@/hooks/useMinutesJob"
 import { usePostMeetingExtras, type PostMeetingExtras } from "@/hooks/usePostMeetingExtras"
 import { useRegisterAgentRuns, type AgentRunInput } from "@/hooks/useAgentRuns"
 import { useRegisterViewedWork } from "@/hooks/useCompletionNotifications"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { REPO_ROOT } from "@/lib/repoRoot"
-import { cn, minutesFileName, minutesRelPathIn } from "@/lib/utils"
+import { basename, cn, minutesFileName, minutesRelPathIn } from "@/lib/utils"
 import { Notice } from "@/components/ai-agent/notice"
+import { ChatMinutesReport } from "@/components/ai-agent/chat-minutes-report"
+import { canFetchConversations, listConnectors } from "@/lib/connectors"
 import { ShepherdTranscriptionSetting } from "@/components/ai-agent/shepherd-transcription-setting"
 
 // シェパードの中央ペイン（#1045）。チャットではなく「会議コックピット」の 3 状態表示:
@@ -408,6 +411,16 @@ function GeneratingRow({ label, onStop, active }: { label: string; onStop: () =>
   )
 }
 
+/** チャットの議事録の実行中の 1 行。取り込み中か、何日目を作っているか（#164）。 */
+function chatMinutesProgressLabel(run: ChatMinutesRun | undefined): string {
+  if (!run?.pending) return uiT("会話を取り込んでいます…")
+  if (run.pending.length === 0) return uiT("取り込んだ会話を確認しています…")
+  return uiT("議事録を作っています…（{{current}} / {{total}} 日）", {
+    current: Math.min(run.days.length + 1, run.pending.length),
+    total: run.pending.length,
+  })
+}
+
 // 会議後に作るもの（PDF 版・会議の図解）の選択と進み具合（#2544）。会議の終わり・議事録の作り直し・
 // 録音の取り込みの開始時に出し、議事録ができた時点で決まる。既定のままなら何もしなくてよい
 // （「実行」は早めに確定するだけ）。× で閉じたら作らない。どの画面にいても同じ位置に出すので、
@@ -653,7 +666,12 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   // 外部の記録から議事録を作成（#1294）: 右ツリーの 📎 選択（selectedPaths）でファイルを受け取り、
   // ingest を走らせる中央ビュー。選択の実体は Layout の共有コンテキストにある。
   const selectedPathsCtx = useSelectedPaths()
-  const [importOpen, setImportOpen] = useState(false)
+  // チャットから議事録を作る表示（#164）も同じ場所に出すので、どちらか 1 つだけを開く。
+  const [makerView, setMakerView] = useState<"import" | "chat" | null>(null)
+  const importOpen = makerView === "import"
+  const chatOpen = makerView === "chat"
+  // 会話を取り込める connector が入っているときだけ、チャットの項目を出す。
+  const [canFetchChat, setCanFetchChat] = useState(false)
   // 議事録化（外部取り込み #1294 / 再議事録化 #1105）の実体は App 直下の MinutesJobProvider が
   // projectDir 単位で持つ（#1655）。ペインは購読して描画するだけで、プロセスの寿命を持たない。
   // これにより議事録化の最中に別プロジェクトへ切り替えてもプロセスが生き続け、戻れば進捗・結果が
@@ -661,6 +679,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   const {
     jobs: minutesJobs,
     results: minutesResults,
+    chats: chatMinutesRuns,
     start: startMinutesJob,
     cancel: cancelMinutesJob,
     dismiss: dismissMinutesJob,
@@ -747,6 +766,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   // ペイン側に実行状態を持たない。
   const minutesJob = projectPath ? minutesJobs[projectPath] : undefined
   const minutesResult = projectPath ? minutesResults[projectPath] : undefined
+  const chatRun = projectPath ? chatMinutesRuns[projectPath] : undefined
+  const chatRunning = minutesJob?.target.kind === "chat" && minutesJob.status === "running"
   const importRunning = minutesJob?.target.kind === "import" && minutesJob.status === "running"
   const importError =
     minutesJob?.target.kind === "import" && minutesJob.status === "failed" ? renderUiMessage(minutesJob.error) : null
@@ -825,7 +846,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     setRecordingsError(null)
     // 外部取り込みビュー（#1294）は、切替先で議事録化ジョブが生きているときだけ開いた状態で
     // 復帰する（ジョブは切替を跨いで走り続けるので、進捗をそのまま見せる。#1655）。
-    setImportOpen(minutesJob?.target.kind === "import")
+    // チャットは、終わった結果も閉じるまで残っているので、それも見せる（#164）。
+    setMakerView(minutesJob?.target.kind === "import" ? "import" : chatRun ? "chat" : null)
   }
 
   // ジョブが生成した議事録を中央へ載せる（起動元プロジェクトへ戻った時点で適用される。#1655）。
@@ -837,7 +859,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     setAppliedResults((prev) => ({ ...prev, [projectPath]: minutesResult.version }))
     selectGenerated(minutesResult.minutes.relPath)
     setSelectedRecording(null)
-    setImportOpen(false)
+    setMakerView(null)
   }
 
   useEffect(() => {
@@ -885,7 +907,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
       // 議事録生成の作業行（#3616）。その会議を主役にし、議事録ができていればその本文を開く。
       // 前に開いていた議事録・記録・取り込みの表示は持ち越さない。
       setSelectedRecording(null)
-      setImportOpen(false)
+      setMakerView(null)
       const meeting = projectSessions.find((s) => s.id === target.meetingId)
       setOpenedMeetingId(meeting ? meeting.id : null)
       if (target.minutesRelPath) resume(target.minutesRelPath, false)
@@ -910,7 +932,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   // 未議事録の記録を中央プレビューに開く（議事録ビュー・取り込みビューとは相互排他）。
   function openRecording(rec: Recording) {
     clear()
-    setImportOpen(false)
+    setMakerView(null)
     setSelectedRecording(rec)
   }
 
@@ -918,7 +940,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   // ファイルの 📎 選択を促す。実際のファイル選択は ProjectTree（右ペイン）側で行う。
   // 導線はコックピットの補助アクション行のみ（#1298）＝ 議事録・未議事録が未選択のときだけ呼ばれる。
   const openImport = useCallback(() => {
-    setImportOpen(true)
+    setMakerView("import")
     selectedPathsCtx.openTree()
   }, [selectedPathsCtx])
 
@@ -949,6 +971,27 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     [projectPath, startMinutesJob, selectedPathsCtx]
   )
 
+  // チャットの会話を取り込み、日ごとの議事録を作る（#164）。実行は provider が持つ。
+  const startChatMinutes = useCallback(() => {
+    if (!projectPath) return
+    setMakerView("chat")
+    recordAppDiagnostic({ event: "chat_minutes", chat_action: "requested" })
+    startMinutesJob({ repoRoot: REPO_ROOT, projectDir: projectPath, target: { kind: "chat" } })
+  }, [projectPath, startMinutesJob])
+
+  useEffect(() => {
+    if (!paneStandby || !avatarActive || !projectPath) return
+    let cancelled = false
+    listConnectors(REPO_ROOT)
+      .then((connectors) => { if (!cancelled) setCanFetchChat(canFetchConversations(connectors)) })
+      .catch(() => {
+        if (cancelled) return
+        setCanFetchChat(false)
+        recordAppDiagnostic({ event: "chat_minutes", chat_action: "list_failed" })
+      })
+    return () => { cancelled = true }
+  }, [paneStandby, avatarActive, projectPath])
+
   // ペインがローカルに抱える唯一の犬起動（lead）の稼働を、単一観測点へ publish する（#1395）。
   // 議事録化（#1655）と listen（#1212）は provider 由来なのでここには現れない。
   const leadRuns = useMemo<AgentRunInput[]>(
@@ -968,9 +1011,9 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   )
   useRegisterAgentRuns(leadRuns)
 
-  // 取り込みビューを閉じる。読み終えた失敗は畳む（実行中のジョブには効かない = 遷移で止まらない）。
-  const closeImport = useCallback(() => {
-    setImportOpen(false)
+  // 取り込み・チャットのビューを閉じる。読み終えた失敗は畳む（実行中のジョブには効かない = 遷移で止まらない）。
+  const closeMaker = useCallback(() => {
+    setMakerView(null)
     if (projectPath) dismissMinutesJob(projectPath)
   }, [projectPath, dismissMinutesJob])
 
@@ -1074,13 +1117,51 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
         )}
 
         {/* メイン領域: 取り込みビュー / 未議事録ビュー / 議事録ビュー / 会議コックピット（この順で優先） */}
-        {importOpen ? (
+        {chatOpen ? (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
               {!railOpen && (
                 <PaneToggle paneId="minutes-list" className="h-8 w-8 shrink-0" title={uiT("議事録リストを開く")} />
               )}
-              <Button variant="ghost" size="icon-sm" onClick={closeImport} aria-label={uiT("会議コックピットに戻る")}>
+              <Button variant="ghost" size="icon-sm" onClick={closeMaker} aria-label={uiT("会議コックピットに戻る")}>
+                <ArrowLeft className="size-4" />
+              </Button>
+              <MessagesSquare className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate text-sm font-medium">{uiT("チャットから議事録を作成")}</span>
+            </div>
+            <ScrollViewport className="min-h-0 flex-1 px-6 py-6">
+              <div className="flex w-full max-w-2xl flex-col gap-4">
+                <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                  {uiT("チャットで増えた会話を取り込み、1 日 1 つの議事録を作ります。同じ日の会話が増えると作り直すので、その議事録に書き足した内容は消えます。")}
+                </div>
+                {chatRunning && (
+                  <GeneratingRow
+                    active={avatarActive}
+                    label={chatMinutesProgressLabel(chatRun)}
+                    onStop={() => projectPath && cancelMinutesJob(projectPath)}
+                  />
+                )}
+                {chatRun && (
+                  <ChatMinutesReport run={chatRun} onOpen={(relPath) => openMinutes({ name: basename(relPath), relPath })} />
+                )}
+                {!chatRunning && (
+                  <div>
+                    <Button onClick={startChatMinutes} disabled={!projectPath || minutesJob?.status === "running"} className="gap-2">
+                      <Sparkles className="size-4" />
+                      {uiT("もう一度実行")}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </ScrollViewport>
+          </div>
+        ) : importOpen ? (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
+              {!railOpen && (
+                <PaneToggle paneId="minutes-list" className="h-8 w-8 shrink-0" title={uiT("議事録リストを開く")} />
+              )}
+              <Button variant="ghost" size="icon-sm" onClick={closeMaker} aria-label={uiT("会議コックピットに戻る")}>
                 <ArrowLeft className="size-4" />
               </Button>
               <FileUp className="size-4 shrink-0" />
@@ -1338,6 +1419,22 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                       disabled={!activeProject?.path}
                   />
                   </li>
+                  {/* チャットから議事録を作成（#164）。押すとすぐ始まる。動いている・結果を閉じていないときは、その表示を開く。 */}
+                  {(canFetchChat || chatRun) && (
+                    <li>
+                      <SkillLaunchButton
+                        icon={chatRunning ? Loader2 : MessagesSquare}
+                        iconClassName={chatRunning ? "animate-spin" : undefined}
+                        title={
+                          chatRunning
+                            ? uiT("チャットから議事録を作成中")
+                            : chatRun ? uiT("チャットの議事録の結果を見る") : uiT("チャットから議事録を作成")
+                        }
+                        onClick={chatRun ? () => setMakerView("chat") : startChatMinutes}
+                        disabled={!activeProject?.path || (!chatRun && minutesJob?.status === "running")}
+                      />
+                    </li>
+                  )}
                 </ul>
               </section>
             </div>
