@@ -65,6 +65,93 @@ fn ensure_plain_dir(parent: &Dir, name: &str) -> Result<Dir, String> {
         .map_err(|e| format!("open_directory: {e}"))
 }
 
+fn temp_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        // Publication renames this handle, which needs DELETE access.
+        use cap_std::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_WRITE};
+        options.access_mode(FILE_GENERIC_WRITE.0 | DELETE.0);
+    }
+    options
+}
+
+/// Makes `data` appear under `name` only once it is complete and synced, never
+/// replaces an existing file, and leaves no `.partial` behind on any path.
+/// Errors are prefixed with the failed stage (`create_temp` / `write_attachment`
+/// / `publish_attachment`), which the refusal log reports as `reason=`.
+fn write_no_clobber(folder: &Dir, name: &str, data: &[u8]) -> Result<(), String> {
+    let mut file = folder
+        .open_with(".partial", &temp_options())
+        .map_err(|e| format!("create_temp: {e}"))?;
+    let result = file
+        .write_all(data)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("write_attachment: {e}"))
+        .and_then(|_| publish(folder, &file, name).map_err(|e| format!("publish_attachment: {e}")));
+    drop(file);
+    if result.is_err() {
+        // The final name was never created, so only the temp remains.
+        let _ = folder.remove_file(".partial");
+    }
+    result
+}
+
+/// Gives the written `.partial` its final name without ever replacing an
+/// existing file. On success the temp name is gone on every OS.
+/// Unix links the final name (rename would replace it), then drops the temp name.
+#[cfg(unix)]
+fn publish(folder: &Dir, _temp: &cap_std::fs::File, name: &str) -> std::io::Result<()> {
+    folder.hard_link(".partial", folder, name)?;
+    if let Err(err) = folder.remove_file(".partial") {
+        log::warn!("chat_attachment status=cleanup_failed error={err}");
+    }
+    Ok(())
+}
+
+/// Windows renames the open temp handle in place (a bare name stays in the
+/// same directory) with replacement disabled, so it also works on volumes
+/// without hard links such as Box Drive (#159). No path is re-resolved.
+#[cfg(windows)]
+fn publish(_folder: &Dir, temp: &cap_std::fs::File, name: &str) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileRenameInfo, SetFileInformationByHandle, FILE_RENAME_INFO,
+    };
+    let wide: Vec<u16> = name.encode_utf16().collect();
+    let size = std::mem::offset_of!(FILE_RENAME_INFO, FileName) + (wide.len() + 1) * 2;
+    // Zeroed and 8-byte aligned: ReplaceIfExists=false, RootDirectory=NULL, NUL-terminated.
+    let mut buffer = vec![0u64; size.div_ceil(8)];
+    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    unsafe {
+        (*info).FileNameLength = (wide.len() * 2) as u32;
+        std::ptr::copy_nonoverlapping(
+            wide.as_ptr(),
+            std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
+            wide.len(),
+        );
+        SetFileInformationByHandle(
+            HANDLE(temp.as_raw_handle()),
+            FileRenameInfo,
+            info.cast(),
+            size as u32,
+        )
+    }
+    .map_err(|err| {
+        // Unwrap HRESULT_FROM_WIN32 so the log and ErrorKind carry e.g. 183 (already exists).
+        let code = err.code().0 as u32;
+        let code = if code & 0xFFFF_0000 == 0x8007_0000 {
+            code & 0xFFFF
+        } else {
+            code
+        };
+        std::io::Error::from_raw_os_error(code as i32)
+    })
+}
+
 fn import_bytes(
     project_dir: &str,
     import_id: &str,
@@ -139,26 +226,7 @@ fn import_bytes(
         }
         Err(err) => return Err(format!("create_import: {err}")),
     };
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    let mut file = folder
-        .open_with(".partial", &options)
-        .map_err(|e| format!("create_temp: {e}"))?;
-    let written = file.write_all(data).and_then(|_| file.sync_all());
-    drop(file);
-    if let Err(err) = written {
-        let _ = folder.remove_file(".partial");
-        return Err(format!("write_attachment: {err}"));
-    }
-    // Hard-link publication fails if another writer created the final name;
-    // rename would replace it on Unix. The temp name is removed afterwards.
-    if let Err(err) = folder.hard_link(".partial", &folder, &name) {
-        let _ = folder.remove_file(".partial");
-        return Err(format!("publish_attachment: {err}"));
-    }
-    if let Err(err) = folder.remove_file(".partial") {
-        log::warn!("chat_attachment status=cleanup_failed import_id={import_id} error={err}");
-    }
+    write_no_clobber(&folder, &name, data)?;
     log::info!(
         "chat_attachment status=saved import_id={import_id} bytes={}",
         data.len()
@@ -203,7 +271,9 @@ pub fn import_chat_attachment(
             "invalid"
         };
         let code = reason.split(':').next().unwrap_or("import_failed");
-        log::warn!("chat_attachment status=refused import_id={safe_id} reason={code}");
+        log::warn!(
+            "chat_attachment status=refused import_id={safe_id} reason={code} error={reason:?}"
+        );
     }
     result
 }
@@ -219,6 +289,7 @@ mod tests {
         let path = root.to_str().unwrap();
         let first = import_bytes(path, id, "売上.csv", b"a,b\n1,2\n").unwrap();
         assert_eq!(first.rel_path, format!("{ROOT}/{id}/売上.csv"));
+        assert!(!root.join(ROOT).join(id).join(".partial").exists());
         assert_eq!(
             import_bytes(path, id, "売上.csv", b"a,b\n1,2\n")
                 .unwrap()
@@ -258,6 +329,24 @@ mod tests {
             "import_in_progress"
         );
         assert!(!folder.join("x.txt").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn write_never_replaces_an_existing_final_file() {
+        let root =
+            std::env::temp_dir().join(format!("doggies-attachment-clobber-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let folder = Dir::open_ambient_dir(&root, ambient_authority()).unwrap();
+        // Another writer already holds the final name.
+        std::fs::write(root.join("x.txt"), b"original").unwrap();
+        let err = write_no_clobber(&folder, "x.txt", b"new").unwrap_err();
+        assert!(err.starts_with("publish_attachment: "), "{err}");
+        assert_eq!(std::fs::read(root.join("x.txt")).unwrap(), b"original");
+        assert!(!root.join(".partial").exists());
+        std::fs::remove_file(root.join("x.txt")).unwrap();
+        write_no_clobber(&folder, "x.txt", b"new").unwrap();
+        assert_eq!(std::fs::read(root.join("x.txt")).unwrap(), b"new");
+        assert!(!root.join(".partial").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
