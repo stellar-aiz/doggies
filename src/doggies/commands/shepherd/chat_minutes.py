@@ -90,7 +90,8 @@ def _run(project: Path, *, backend_name: str, runlog: RunLog) -> int:
         unchanged=len(days) - len(pending),
     )
     for run in fetched.skipped:
-        where = escape("/".join(part for part in (".doggies/connector", run["connector"], run["run"]) if part))
+        inner = f"fetched/{run['run']}" if run["run"] else ""
+        where = escape("/".join(part for part in (".doggies/connector", run["connector"], inner) if part))
         console.print(f"[yellow]{MARK_WARN} 取り込んだ会話を読めないので飛ばします: {where}（{run['reason']}）[/]")
     if not days and fetched.skipped:
         runlog.mark_failed("chat_minutes_no_readable_conversation")
@@ -172,10 +173,10 @@ def _make(
 
 #: 失敗の理由ごとの画面の文。無いものは「議事録を作れませんでした」。
 _TOLD = {
-    "conversation_lost": "前に使った会話が読めないか無くなっているので、今の議事録を残しました",
+    "conversation_lost": "前に使った会話が読めないか無くなっているので、作り直しませんでした",
     "minutes_unreadable": "読めない議事録があるので、二重に作らないよう止めました",
     "minutes_ambiguous": "同じ ID の議事録が複数あり、どれを直すか決められないので止めました",
-    "state_write_failed": "結果を記録できませんでした。次の実行で作り直します",
+    "state_write_failed": "結果を記録できませんでした。次の実行で作り直すことがあります",
 }
 
 
@@ -206,9 +207,9 @@ def _target(project: Path, date: str, entry: dict[str, Any]) -> tuple[Path, byte
         if last := copies.get(entry.get("path") or ""):
             return last, last.read_bytes()
         if unreadable:
-            raise _Stopped("minutes_unreadable", f"読めない議事録が {len(unreadable)} 件あります")
+            raise _Stopped("minutes_unreadable", f"読めない議事録: {'、'.join(unreadable)}")
         if len(copies) > 1:
-            raise _Stopped("minutes_ambiguous", f"同じ ID の議事録が {len(copies)} 件あります")
+            raise _Stopped("minutes_ambiguous", f"同じ ID の議事録: {'、'.join(copies)}")
         for path in copies.values():
             return path, path.read_bytes()
     path = rules.new_path(project, date)
