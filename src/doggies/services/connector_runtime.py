@@ -30,8 +30,8 @@
   ``null``）の時点から今までに増えた会話を、``out_dir``（呼び出しごとの空のフォルダ）の ``threads.jsonl`` に 1 行
   1 スレッドで書く（``core/schema/connector_thread.schema.json``）。成功の応答は ``cursor``（次のしおり。空でない
   文字列）・``threads`` と ``messages``（書いた件数）・``range`` {from, to}（見た範囲の日付）。増えた物が無ければ件数を
-  0 にする。応答の ``message`` は使わない。しおりは案件フォルダに置くので、壊れた値が来たら ``invalid_request`` で失敗する。
-  どこまで遡るかと拾えない物は、connector の README に書く
+  0 にする。応答の ``message`` は使わない。しおりは案件フォルダに置くので、壊れた値が来たら
+  ``invalid_request`` で失敗する。どこまで遡るかと拾えない物は、connector の README に書く
 
 ``login`` と ``meeting_session`` と ``test`` の要求には ``data_dir``（:func:`paths.connector_data_dir`。connector が
 自分で持つ物の置き場で、どの檻にも開けない。作るのは ``login`` のときだけ）も入る。中に何をどう置くかは connector が
