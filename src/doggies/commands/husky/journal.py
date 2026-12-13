@@ -384,12 +384,12 @@ def _read_turn(project_dir: Path, name: str) -> dict | None:
     return turn
 
 
-def _try_read_turn(project_dir: Path, turn_key: str, **context: object) -> dict | None:
+def _try_read_turn(project_dir: Path, turn_key: str, *, chat_key: str | None = None) -> dict | None:
     """読めないターンは診断に残して ``None``（一覧も本文も、読めた分だけで続ける）。"""
     try:
         return _read_turn(project_dir, f"{turn_key}.json")
     except (OSError, ValueError, RuntimeError) as exc:
-        diagnostic("chat_turn_unreadable", turn_key=turn_key, error_type=type(exc).__name__, **context)
+        diagnostic("chat_turn_unreadable", chat_key=chat_key, turn_key=turn_key, error_type=type(exc).__name__)
         return None
 
 
