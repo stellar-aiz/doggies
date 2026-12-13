@@ -13,6 +13,8 @@ export type DobermanJob = {
   connection: 'starting' | 'ready' | 'closing' | 'closed'; canSend: boolean; ended: boolean
   warnings?: { key: string; title?: string; impact: string; remedy: string }[]
   turns: DobermanTurn[]; title?: string | null; error?: string | null; runlogDir?: string | null
+  /** 会話を始めた backend。開いた後に始めた会話を閉じた後で再開するのに使う（#180）。 */
+  backend?: 'claude' | 'codex' | null
 }
 export const newKey = (prefix: 'sk1' | 'tk1') => `${prefix}-${crypto.randomUUID().replaceAll('-', '')}`
 export const turnRunning = (turn?: DobermanTurn) => turn?.status === 'submitted' || turn?.status === 'streaming'
@@ -21,12 +23,10 @@ export function mergeSnapshot(previous: DobermanJob | undefined, next: DobermanJ
   if (previous && (previous.generation > next.generation || (previous.generation === next.generation && previous.revision >= next.revision))) return previous
   return next
 }
-/** 会話を始める。返す job には、始めた backend を添える（閉じた後の再開に使う。#180）。 */
-export async function startDobermanChat(projectDir: string, chatKey: string, requireExisting: boolean, repoRoot: string, savedBackend?: 'claude' | 'codex' | null): Promise<DobermanJob & { backend: 'claude' | 'codex' }> {
+export async function startDobermanChat(projectDir: string, chatKey: string, requireExisting: boolean, repoRoot: string, savedBackend?: 'claude' | 'codex' | null): Promise<DobermanJob> {
   if (requireExisting && !savedBackend) throw new Error('保存済み会話の backend を確認できません。')
   const value = await resolveLlmBackend(repoRoot, projectDir, savedBackend)
-  const job = await invoke<DobermanJob>('start_doberman_chat', { request: { projectDir, chatKey, requireExisting, repoRoot, backend: value, jobId: `${projectDir}::${chatKey}`, fixtureHome: import.meta.env.VITE_DOGGIES_FIXTURE_HOME || undefined } })
-  return { ...job, backend: value }
+  return invoke('start_doberman_chat', { request: { projectDir, chatKey, requireExisting, repoRoot, backend: value, jobId: `${projectDir}::${chatKey}`, fixtureHome: import.meta.env.VITE_DOGGIES_FIXTURE_HOME || undefined } })
 }
 export function sendDobermanPrompt(job: DobermanJob, text: string, reviewMinutes = false, proposalRevision?: string): Promise<DobermanJob> {
   return invoke('send_doberman_prompt', { request: { projectDir: job.projectDir, jobId: job.jobId, turnKey: newKey('tk1'), generation: job.generation, text, reviewMinutes, ...(proposalRevision !== undefined && { proposalRevision }) } })

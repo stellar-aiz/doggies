@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   DOBERMAN_SNIFF_TARGETS, deleteDobermanChat, runDobermanAutoPatrol, runDobermanContextProposalStart,
   runDobermanDismissProposal, runDobermanListChats, runDobermanPatrol, runDobermanPatrolDue, runDobermanPatrolStopped, runDobermanSniff,
-  withFinishedTurns, type DobermanConversation, type DobermanHistory, type DobermanMinutesStatus, type DobermanPatrolLimit, type DobermanPatrolResult,
+  withFinishedTurns, type DobermanHistory, type DobermanMinutesStatus, type DobermanPatrolLimit, type DobermanPatrolResult,
   type DobermanProposalCheck, type DobermanProposalLedger, type DobermanSniffTarget,
 } from "@/lib/doberman"
 import { closeDobermanChat, forgetDobermanChat, jobRunning, listDobermanJobs, mergeSnapshot, newKey, sendDobermanContextProposal, sendDobermanPrompt, startDobermanChat, stopDobermanTurn, type DobermanJob } from "@/lib/doberman-jobs"
@@ -43,8 +43,6 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const cancelled = useRef(new Set<string>())
   const restored = useRef(new Set<string>())
   const deleted = useRef(new Set<string>())
-  // 会話を始めた backend。開いた後に始めた会話は履歴に backend が無いので、閉じた後の再開に使う（#180）。
-  const backends = useRef<Record<string, DobermanConversation['backend']>>({})
   const [minutes, setMinutes] = useState<Record<string, DobermanMinutesStatus>>({})
   const [proposals, setProposals] = useState<Record<string, ProposalState>>({})
   const proposalRuns = useRef(new Map<string, string | null>())
@@ -277,7 +275,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (old !== job && turn && !jobRunning(job) &&
           (old?.turns.at(-1)?.turnKey !== turn.turnKey || (old && jobRunning(old)))) {
         // 終わった会話の行だけを差し替える。ほかの終わった会話は開いた時点のままでよい（#180）。
-        updateHistory(job.projectDir, data => withFinishedTurns(data, job, backends.current[job.chatKey]))
+        updateHistory(job.projectDir, data => withFinishedTurns(data, job))
         refreshMinutes(job.projectDir)
       }
       for (const turn of job.turns) {
@@ -316,19 +314,12 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   }, [])
   const resume = useCallback((projectDir: string, key: string) => perform(projectDir, key, async () => {
     const backend = histories[projectDir]?.data?.conversations.find(c => c.id === key)?.backend
-    const job = await startDobermanChat(projectDir, key, true, REPO_ROOT, backend ?? backends.current[key])
-    backends.current[key] = job.backend
-    accept([job])
+    accept([await startDobermanChat(projectDir, key, true, REPO_ROOT, backend ?? jobsRef.current[key]?.backend)])
   }), [perform, accept, histories])
   const send = useCallback((projectDir: string, key: string, text: string, reviewMinutes = false, preserveDraft = false, onSent?: () => void, proposalRevision?: string) => perform(projectDir, key, async () => {
     let job = jobsRef.current[key]
     if (!job && histories[projectDir]?.data?.conversations.some(c => c.id === key)) throw new Error("履歴から同じ会話を再開してください。")
-    if (!job) {
-      const started = await startDobermanChat(projectDir, key, false, REPO_ROOT)
-      backends.current[key] = started.backend
-      job = started
-      accept([job])
-    }
+    if (!job) { job = await startDobermanChat(projectDir, key, false, REPO_ROOT); accept([job]) }
     if (cancelled.current.has(key)) return
     if (job.connection === 'closed') throw new Error('同じ会話を再開してから送信してください。')
     const sent = await sendDobermanPrompt(job, text, reviewMinutes, proposalRevision)
@@ -340,7 +331,6 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const launchBackground = useCallback((projectDir: string, chatKey: string, sendFirst: (job: DobermanJob) => Promise<DobermanJob>) =>
     perform(projectDir, chatKey, async () => {
       const job = await startDobermanChat(projectDir, chatKey, false, REPO_ROOT)
-      backends.current[chatKey] = job.backend
       accept([job])
       if (cancelled.current.has(chatKey)) throw new Error('cancelled before sending')
       const sent = await sendFirst(job)

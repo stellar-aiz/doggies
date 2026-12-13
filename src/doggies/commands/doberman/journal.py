@@ -129,7 +129,7 @@ def chat_title_from_prompt(prompt: str) -> str:
         lines = tail.split(_ATTACHMENT_INSTRUCTION, 1)[0].split("\n")
         if all(line.startswith("- ") for line in lines):
             prompt = head
-    text = " ".join(prompt.split())
+    text = prompt.strip()
     return text[:CHAT_TITLE_MAX] + "…" if len(text) > CHAT_TITLE_MAX else text
 
 
