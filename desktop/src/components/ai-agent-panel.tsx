@@ -103,7 +103,8 @@ function stopLimitMessage(reason: string): string {
   }
 }
 
-type TurnActionHandler = (key: string, launcherActive: boolean, ...args: Parameters<ComponentProps<typeof ResponseBlockView>["onAction"]>) => void
+type BlockAction = ComponentProps<typeof ResponseBlockView>["onAction"]
+type TurnActionHandler = (key: string, source: "launcher" | "direct", ...args: Parameters<BlockAction>) => void
 
 // 会話の 1 ターン（#166）。生成中の差分や入力欄の変化で画面全体が描き直されても、確定済みの
 // ターンは props が変わらないので描画を省く。最新ターンだけが着地点・高さ・ランチャー・
@@ -121,6 +122,7 @@ const HuskyTurn = memo(function HuskyTurn({ turn: t, fired, onAction, onShow, la
   minHeight?: number
   footer?: ReactNode
 }) {
+  // uiT は購読を持たないので、memo の内側でも言語の切り替えで描き直すように購読する。
   useUiTranslation()
   return (
     <div ref={turnRef} style={minHeight !== undefined ? { minHeight } : undefined} className="space-y-3">
@@ -152,9 +154,9 @@ const HuskyTurn = memo(function HuskyTurn({ turn: t, fired, onAction, onShow, la
               launcherActive={active}
               attachments={launcherAttachments}
               fired={fired.has(key)}
-              onAction={(...args) => onAction(key, active, ...args)}
+              onAction={(...args) => onAction(key, active ? "launcher" : "direct", ...args)}
               onShow={onShow}
-          />
+            />
           </ReplyFrame>
         )
       })}
@@ -873,8 +875,8 @@ export function AiAgentPanel() {
   // 会話や入力状態で作り直されるので、最新を ref で引く。呼ばれるのはクリック時だけ。
   const latestTurnActions = useRef({ sendText, showBlock })
   useLayoutEffect(() => { latestTurnActions.current = { sendText, showBlock } }, [sendText, showBlock])
-  const onTurnAction = useCallback<TurnActionHandler>((key, launcherActive, prompt, blk, opts) => {
-    if (latestTurnActions.current.sendText(prompt, blk, opts, launcherActive ? "launcher" : "direct")) {
+  const onTurnAction = useCallback<TurnActionHandler>((key, source, prompt, blk, opts) => {
+    if (latestTurnActions.current.sendText(prompt, blk, opts, source)) {
       setFiredActions((prev) => new Set(prev).add(key))
     }
   }, [])
@@ -1144,13 +1146,12 @@ export function AiAgentPanel() {
                 const last = ti === turns.length - 1
                 return (
                   <HuskyTurn key={t.id} turn={t} fired={firedActions} onAction={onTurnAction} onShow={onShowBlock}
-                    {...(last ? {
-                      turnRef, anchorRef, minHeight: turnMinHeight,
-                      launcherActive: preparingLaunch, launcherAttachments,
-                      footer: isThinking && (
-                        <ThinkingIndicator activity={activeChat?.activity} retry={activeChat?.retry} startedAt={activeChat?.turnStartedAt} offline={!online} />
-                      ),
-                    } : {})} />
+                    turnRef={last ? turnRef : undefined} anchorRef={last ? anchorRef : undefined}
+                    minHeight={last ? turnMinHeight : undefined}
+                    launcherActive={last && preparingLaunch} launcherAttachments={last ? launcherAttachments : undefined}
+                    footer={last && isThinking && (
+                      <ThinkingIndicator activity={activeChat?.activity} retry={activeChat?.retry} startedAt={activeChat?.turnStartedAt} offline={!online} />
+                    )} />
                 )
               })}
 

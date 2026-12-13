@@ -11,7 +11,7 @@ import type { HuskyJobSnapshot } from "@/lib/husky-jobs"
 
 const io = vi.hoisted(() => ({
   start: vi.fn(), send: vi.fn(), stop: vi.fn(), close: vi.fn(), waitClosed: vi.fn(), history: vi.fn(),
-  jobs: new Map<string, HuskyJobSnapshot>(), bubbleRenders: 0, bubbleTexts: [] as unknown[],
+  jobs: new Map<string, HuskyJobSnapshot>(), bubbleTexts: [] as unknown[],
 }))
 vi.mock("@/components/layout", () => ({
   useActiveProject: () => ({ path: "/proj/a", name: "A" }),
@@ -35,7 +35,7 @@ vi.mock("@/lib/husky-jobs", () => ({
 // 履歴の各ターンの吹き出しが描かれた回数を数える。
 vi.mock("@/components/ai-agent/chat-turn", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/components/ai-agent/chat-turn")>()
-  return { ...actual, UserBubble: (props: Parameters<typeof actual.UserBubble>[0]) => { io.bubbleRenders++; io.bubbleTexts.push(props.children); return actual.UserBubble(props) } }
+  return { ...actual, UserBubble: (props: Parameters<typeof actual.UserBubble>[0]) => { io.bubbleTexts.push(props.children); return actual.UserBubble(props) } }
 })
 
 const Panel = () => <PaneLayoutProvider><WorkspaceFocusProvider><RawPanel /></WorkspaceFocusProvider></PaneLayoutProvider>
@@ -44,7 +44,7 @@ const sendButton = () => screen.getByRole("button", { name: "送信" }) as HTMLB
 
 beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
 beforeEach(() => {
-  io.jobs.clear(); io.bubbleRenders = 0; io.bubbleTexts = []
+  io.jobs.clear(); io.bubbleTexts = []
   io.history.mockResolvedValue([])
   io.start.mockImplementation(async (r) => {
     const job: HuskyJobSnapshot = { jobId: r.jobId, projectDir: r.projectDir, view: r.view, generation: 1,
@@ -77,11 +77,11 @@ describe("Issue #166 入力欄の独立", () => {
     await screen.findByText("回答99")
     await user.click(composer())
     await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
-    const before = io.bubbleRenders
+    const before = io.bubbleTexts.length
     expect(before).toBeGreaterThanOrEqual(100)
     await user.type(composer(), "長い会話でも遅れずに入力できる")
     expect(composer().value).toBe("長い会話でも遅れずに入力できる")
-    expect(io.bubbleRenders - before).toBe(0)
+    expect(io.bubbleTexts.length - before).toBe(0)
   })
 
   it("AC-4: 文字が無い間は送信できず、送信に成功すると入力欄を空にする", async () => {
