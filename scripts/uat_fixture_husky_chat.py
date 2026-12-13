@@ -1,9 +1,10 @@
-"""New conversation records and independent projects for Desktop chat UAT (#2686)."""
+"""New conversation records and independent projects for Desktop chat UAT (#2686, #173 の年月まとめ)."""
 
 from __future__ import annotations
 
 import argparse
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from doggies.commands.husky.journal import SESSIONS_RELDIR, write_chat_record, write_turn
@@ -64,11 +65,72 @@ def seed(home: Path) -> Path:
         if label == "削除中の会話":
             value = json.loads(path.read_text())
             path.write_text(json.dumps({**value, "deleting": True}) + "\n")
+    keys.update(_seed_history_months(project, datetime.now()))
     _seed_old_artifacts(project)
     registry.write_text(json.dumps(data, ensure_ascii=False) + "\n")
     target = home / "husky-chat.json"
     target.write_text(json.dumps({"projects": projects, "records": keys}, ensure_ascii=False) + "\n")
     return target
+
+
+# 年月まとめと本文の遅延取得の検証用（#173）。当月・過去月・前年、添付つき（ある / 消えた）、
+# タイトルなし、月をまたいで続いた会話。開始時刻は provision した日から決める。
+_ATTACHMENT_ID = "17300000-0000-4000-8000-000000000173"
+_MISSING_ID = "17300000-0000-4000-8000-000000000174"
+
+
+def _attachment_prompt(text: str, *paths: str) -> str:
+    listed = "\n".join(f"- {path}" for path in paths)
+    return f"{text}\n\n対象パス:\n{listed}\n\n添付ファイルを読んでから回答してください。"
+
+
+def _seed_history_months(project: Path, now: datetime) -> dict[str, str]:
+    this_month = now.replace(day=1, hour=9, minute=0, second=0, microsecond=0)
+    last_month_end = this_month - timedelta(days=1)
+    past_month = (last_month_end.replace(day=1) - timedelta(days=1)).replace(day=10, hour=9)
+    previous_year = this_month.replace(year=this_month.year - 1, month=6, day=15)
+    attachment = f"2_Data/ChatAttachments/{_ATTACHMENT_ID}/売上表.csv"
+    (project / attachment).parent.mkdir(parents=True, exist_ok=True)
+    (project / attachment).write_text("月,売上\n1月,100\n", encoding="utf-8")
+    missing = f"2_Data/ChatAttachments/{_MISSING_ID}/消えた資料.pdf"
+    chats: list[tuple[str, str | None, list[tuple[datetime, str]]]] = [
+        ("当月の会話", "当月の会話", [(this_month.replace(day=2), "当月の依頼")]),
+        (
+            "添付つきの会話",
+            "添付つきの会話",
+            [(this_month.replace(day=3), _attachment_prompt("添付の売上を要約して", attachment, missing))],
+        ),
+        ("タイトルなしの会話", None, [(this_month.replace(day=4), "タイトルの無い会話の最初の依頼")]),
+        (
+            "月越しの会話",
+            "月越しの会話",
+            [
+                (last_month_end.replace(hour=23, minute=50), "月末に始めた依頼"),
+                (this_month.replace(hour=0, minute=10), "月初に続けた依頼"),
+            ],
+        ),
+        ("過去月の会話", "過去月の会話", [(past_month, "過去月の依頼")]),
+        ("前年の会話", "前年の会話", [(previous_year, "前年の依頼")]),
+    ]
+    keys = {}
+    for index, (label, title, turns) in enumerate(chats, 173000):
+        key = "sk1-" + f"{index:032x}"
+        keys[label] = key
+        if (project / SESSIONS_RELDIR / f"{key}.json").exists():
+            continue
+        write_chat_record(project, chat_key=key, session_id=None, title=title)
+        for number, (at, prompt) in enumerate(turns):
+            write_turn(
+                project,
+                chat_key=key,
+                run_id="tk1-" + f"{index:028x}{number:04x}",
+                prompt=prompt,
+                reply=f"{label}の保存済み応答 {number + 1}",
+                session_id=None,
+                resume_session_id=None,
+                now=at,
+            )
+    return keys
 
 
 def _seed_old_artifacts(project: Path) -> None:

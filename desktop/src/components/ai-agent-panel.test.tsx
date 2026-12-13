@@ -24,7 +24,7 @@ vi.mock("@/components/markdown-text", () => ({ MarkdownText: ({ children }: { ch
 vi.mock("@/lib/app-log", () => ({ recordAppDiagnostic: vi.fn(), appendAppLog: () => Promise.resolve() }))
 vi.mock("@/lib/binds", () => ({ listBinds: () => Promise.resolve({ pending: [] }), approveBind: vi.fn() }))
 vi.mock("@/lib/project-files", () => ({ readProjectFile: vi.fn(), listMinutes: () => Promise.resolve([]), writeProjectFile: vi.fn() }))
-vi.mock("@/lib/chat-journal", () => ({ loadHuskyChats: io.history }))
+vi.mock("@/lib/chat-journal", async () => (await import("@/test/husky-history-mock")).huskyHistoryMock(io.history))
 vi.mock("@/lib/chat-delete", () => ({ deleteHuskyChat: io.remove }))
 vi.mock("@/lib/husky-jobs", () => ({
   startHuskyChat: io.start, sendHuskyPrompt: io.send, stopHuskyTurn: io.stop, closeHuskyChat: io.close,

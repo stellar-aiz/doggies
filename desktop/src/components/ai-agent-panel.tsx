@@ -20,7 +20,8 @@ import {
   type ResponseBlock,
   type SendOptions,
 } from "@/components/ai-agent/response-blocks"
-import { ChatList, ChatRow } from "@/components/ai-agent/chat-list"
+import { ChatGroup, ChatList, ChatRow } from "@/components/ai-agent/chat-list"
+import { groupByStartMonth, monthKey, type HistoryGroup } from "@/components/ai-agent/chat-history-groups"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
 import { DraftChatComposer } from "@/components/ai-agent/chat-composer"
 import { useComposerDraft, type ComposerDraft } from "@/components/ai-agent/composer-draft"
@@ -55,7 +56,7 @@ import { useProjectType } from "@/hooks/use-project-type"
 import { useRegisterAgentRuns, type AgentRunInput } from "@/hooks/useAgentRuns"
 import { useWithdrawViewedNotifications } from "@/hooks/useCompletionNotifications"
 import { useWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
-import { loadHuskyChats, type JournalChat } from "@/lib/chat-journal"
+import { loadHuskyChats, loadHuskyChatTurns, type JournalChat, type JournalTurn } from "@/lib/chat-journal"
 import { ChatDeleteDialog } from "@/components/ai-agent/chat-delete-dialog"
 import { ChatDeleteAction } from "@/components/ai-agent/chat-delete-action"
 import { BindApproveDialog } from "@/components/ai-agent/bind-approve-dialog"
@@ -191,6 +192,10 @@ type Chat = {
   retry?: HuskyRetry
   turnStartedAt?: number
   contextUsage?: HuskyJobSnapshot["contextUsage"]
+  // 保存済みの会話だけが持つ（#173）。startedAt は一覧の年月まとめに使う開始時刻（壊れた記録では空）。
+  // history は本文の取得状態。一覧には本文が無く、選んだときに取得する（未取得・取得中・取得済み・失敗）。
+  startedAt?: string
+  history?: "unloaded" | "loading" | "loaded" | "error"
 }
 const isBusy = (chat: Chat | undefined) => chat?.status === "submitted" || chat?.status === "streaming"
 
@@ -233,23 +238,31 @@ function chatTitle(prompt: string): string {
   return text.length > CHAT_TITLE_MAX ? text.slice(0, CHAT_TITLE_MAX) + "…" : text
 }
 
-// The chat record owns identity; completed turns supply the visible history.
+// The chat record owns identity; the list carries no turns. Turns arrive when the chat is opened (#173).
 function restoreChat(js: JournalChat): Chat {
   return {
     id: `work-${js.chat_key}`, chatKey: js.chat_key, backend: js.backend ?? undefined,
-    title: js.title ?? (chatTitle(js.turns[0]?.display_prompt ?? js.turns[0]?.prompt ?? "") || (js.error ? "読み取りできない会話" : "新しいチャット")),
-    status: js.error ? "error" : "ready", recordError: js.error,
+    title: js.title ?? (chatTitle(js.preview ?? "") || (js.error ? "読み取りできない会話" : "新しいチャット")),
+    status: js.error ? "error" : "ready", recordError: js.error ?? undefined,
     error: js.error === "chat_deleting" ? "削除途中の会話です。削除をやり直してください。"
       : js.error ? "会話の記録を読み取れないため、この会話を続けられません。" : undefined,
-    turns: js.turns.map((t) => {
-      const parsed = splitAttachmentPrompt(t.prompt)
-      return { id: t.run_id ?? nextId(), turnKey: t.run_id ?? undefined,
-        origin: { kind: "prompt", text: t.display_prompt ?? parsed.text,
-          attachments: t.attachments?.map((a) => a.rel_path) ?? parsed.paths,
-          missingAttachments: t.attachments?.filter((a) => a.missing).map((a) => a.rel_path) },
-        blocks: deriveBackendBlocks(undefined, t.reply), stopped: t.stopped, stopReason: t.stop_reason }
-    }),
+    turns: [], startedAt: js.started_at, history: js.turn_count > 0 ? "unloaded" : "loaded",
   }
+}
+
+function restoreTurn(t: JournalTurn): Turn {
+  const parsed = splitAttachmentPrompt(t.prompt)
+  return { id: t.run_id ?? nextId(), turnKey: t.run_id ?? undefined,
+    origin: { kind: "prompt", text: t.display_prompt ?? parsed.text,
+      attachments: t.attachments?.map((a) => a.rel_path) ?? parsed.paths,
+      missingAttachments: t.attachments?.filter((a) => a.missing).map((a) => a.rel_path) },
+    blocks: deriveBackendBlocks(undefined, t.reply), stopped: t.stopped, stopReason: t.stop_reason }
+}
+
+// 保存済みの本文を、既に画面にあるターン（同じ会話のライブ更新）と turnKey で重ねずに前へ足す。
+function withSavedTurns(chat: Chat, saved: Turn[]): Chat {
+  const keys = new Set(chat.turns.map((t) => t.turnKey).filter(Boolean))
+  return { ...chat, history: "loaded", turns: [...saved.filter((t) => !keys.has(t.turnKey)), ...chat.turns] }
 }
 
 // 画面中央に常設する AI エージェント制御パネル。
@@ -463,7 +476,9 @@ export function AiAgentPanel() {
   })
   const isThinking = isBusy(activeChat)
   const online = useOnlineStatus()
-  const composer = activeChat?.recordError ? "hidden" : composerMode(activeChat)
+  // 保存済みの会話は本文を取得し終えるまで、入力欄もおすすめ操作も出さない（#173）。
+  const historyPending = !!activeChat?.history && activeChat.history !== "loaded"
+  const composer = activeChat?.recordError || historyPending ? "hidden" : composerMode(activeChat)
   const chatAttachmentKey = `${projectKey}::${activeChat?.id ?? ""}`
   const composerAttachmentKey = `${chatAttachmentKey}::composer`
   const launchAttachmentKey = launchAttachmentKeys[chatAttachmentKey]
@@ -517,6 +532,48 @@ export function AiAgentPanel() {
       }
     })()
   }, [projectKey, initialWorkId])
+
+  // 保存済みの会話の本文は、その会話を開いたときだけ取得する（#173）。結果は要求したプロジェクトと
+  // 会話の行へ書き戻し、選択中かどうかでは決めない（連続選択・プロジェクト切替で混ざらない）。
+  // 取得中に会話が削除されていたら捨てる（遅れて届いた本文で行を復活させない）。
+  const loadingTurns = useRef(new Set<string>())
+  const unloadedChatKey = agent === "work" && activeChat?.history === "unloaded" ? activeChat.chatKey : undefined
+  useEffect(() => {
+    if (!projectKey || !unloadedChatKey) return
+    const project = projectKey
+    const chatKey = unloadedChatKey
+    const request = `${project}::${chatKey}`
+    if (loadingTurns.current.has(request)) return
+    loadingTurns.current.add(request)
+    void (async () => {
+      let apply: (chat: Chat) => Chat
+      try {
+        const saved = (await loadHuskyChatTurns({ repoRoot: REPO_ROOT, projectDir: project, chatKey })).map(restoreTurn)
+        apply = (chat) => withSavedTurns(chat, saved)
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        void appendAppLog(`[husky_chat] history_turns_failed detail=${detail}`).catch(() => {})
+        apply = (chat) => ({ ...chat, history: "error" })
+      } finally {
+        loadingTurns.current.delete(request)
+      }
+      setChatsByProject((prev) => {
+        const current = prev[project]
+        if (!current?.work.some((s) => s.chatKey === chatKey && s.history !== "loaded")) return prev
+        return { ...prev, [project]: { ...current, work: current.work.map((s) =>
+          s.chatKey === chatKey && s.history !== "loaded" ? apply(s) : s) } }
+      })
+    })()
+  }, [projectKey, unloadedChatKey])
+  const retryHistory = (id: string) =>
+    updateChats((prev) => ({ ...prev, work: prev.work.map((s) => s.id === id && s.history === "error" ? { ...s, history: "unloaded" } : s) }))
+
+  // 一覧の年月まとめの開閉（#173）。プロジェクトごとに画面を開いている間だけ覚える。既定は当月と日付不明だけを開く。
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
+  const now = new Date()
+  const currentMonth = monthKey(now.getFullYear(), now.getMonth() + 1)
+  const groupOpen = (key: string) => openGroups[`${projectKey}::${key}`] ?? (key === currentMonth || key === "unknown")
+  const setGroupOpen = (key: string, open: boolean) => setOpenGroups((prev) => ({ ...prev, [`${projectKey}::${key}`]: open }))
 
   // アシスタント応答を対象ターンへ追記して thinking を解除する。複数ブロックを返す場合は同じ
   // ターンに並べて積む。
@@ -1067,26 +1124,51 @@ export function AiAgentPanel() {
                 {uiT(historyByProject[projectKey] === "error" ? "会話履歴を読み込めませんでした" : historyByProject[projectKey] === "empty" ? "過去の会話はありません" : "履歴を読み込み中…")}
               </p>
             )}
-            {chats.map((s) => {
-              const selected = s.id === activeChat?.id
-              if (agent !== "work") return <ChatRow key={s.id} title={chatUiTitle(s)} selected={selected} onSelect={() => selectChat(s.id)} />
-              const menuOpen = openChatMenu?.project === projectKey && openChatMenu.id === s.id
-              const deleteAction = {
-                disabledReason: deleteDisabledReason(s),
-                onSelect: () => { void requestDelete(projectKey, s.id) },
+            {(() => {
+              const row = (s: Chat) => {
+                const selected = s.id === activeChat?.id
+                if (agent !== "work") return <ChatRow key={s.id} title={chatUiTitle(s)} selected={selected} onSelect={() => selectChat(s.id)} />
+                const menuOpen = openChatMenu?.project === projectKey && openChatMenu.id === s.id
+                const deleteAction = {
+                  disabledReason: deleteDisabledReason(s),
+                  onSelect: () => { void requestDelete(projectKey, s.id) },
+                }
+                return (
+                  <ChatRow key={`${projectKey}::${s.id}`} title={chatUiTitle(s)} selected={selected} onSelect={() => selectChat(s.id)}
+                    menu={{
+                      open: menuOpen ? openChatMenu.kind : null,
+                      onOpenChange: (kind, open) => changeChatMenu(s.id, kind, open),
+                      items: (Item) => <>
+                        <Item disabled={!s.jobId || s.connection === "closed" || s.connection === "closing"} onSelect={() => endChat(s)}>{uiT("会話を終了")}</Item>
+                        <ChatDeleteAction Item={Item} {...deleteAction} />
+                      </>,
+                    }} />
+                )
               }
-              return (
-                <ChatRow key={`${projectKey}::${s.id}`} title={chatUiTitle(s)} selected={selected} onSelect={() => selectChat(s.id)}
-                  menu={{
-                    open: menuOpen ? openChatMenu.kind : null,
-                    onOpenChange: (kind, open) => changeChatMenu(s.id, kind, open),
-                    items: (Item) => <>
-                      <Item disabled={!s.jobId || s.connection === "closed" || s.connection === "closing"} onSelect={() => endChat(s)}>{uiT("会話を終了")}</Item>
-                      <ChatDeleteAction Item={Item} {...deleteAction} />
-                    </>,
-                  }} />
+              // 未保存の会話は見出しの外の先頭。保存済みの会話は開始の年月でまとめる（#173）。
+              const saved = chats.filter((s) => s.startedAt !== undefined)
+              const monthLabel = (g: { year: number; month: number }) => uiT("{{year}}年{{month}}月", { year: g.year, month: g.month })
+              const renderGroup = (g: HistoryGroup<Chat>) => g.kind === "year" ? (
+                <ChatGroup key={g.key} label={uiT("{{year}}年", { year: g.year })} count={g.count}
+                  open={groupOpen(g.key)} onOpenChange={(open) => setGroupOpen(g.key, open)}>
+                  {g.months.map((m) => (
+                    <ChatGroup key={m.key} nested label={monthLabel(m)} count={m.items.length}
+                      open={groupOpen(m.key)} onOpenChange={(open) => setGroupOpen(m.key, open)}>
+                      {m.items.map(row)}
+                    </ChatGroup>
+                  ))}
+                </ChatGroup>
+              ) : (
+                <ChatGroup key={g.key} label={g.kind === "month" ? monthLabel(g) : uiT("日付不明")} count={g.items.length}
+                  open={groupOpen(g.key)} onOpenChange={(open) => setGroupOpen(g.key, open)}>
+                  {g.items.map(row)}
+                </ChatGroup>
               )
-            })}
+              return <>
+                {chats.filter((s) => s.startedAt === undefined).map(row)}
+                {groupByStartMonth(saved, (s) => s.startedAt ?? "", now).map(renderGroup)}
+              </>
+            })()}
           </ChatList>
         )}
 
@@ -1109,12 +1191,23 @@ export function AiAgentPanel() {
           )}
           {activeChat?.error && <StatusNote tone="error" className="px-4 pt-3">{uiT(activeChat.error)}</StatusNote>}
           {activeChat?.connection === "starting" && <StatusNote tone="muted" className="px-4 pt-3">{uiT("会話を準備しています…")}</StatusNote>}
+          {activeChat && historyPending && (activeChat.history === "error" ? (
+            <div className="flex items-center gap-2 px-4 pt-3">
+              <StatusNote tone="error">{uiT("会話の内容を読み込めませんでした")}</StatusNote>
+              <Button variant="outline" size="sm" onClick={() => retryHistory(activeChat.id)}>{uiT("再試行")}</Button>
+            </div>
+          ) : (
+            <p role="status" className="flex items-center gap-2 px-4 pt-3 text-xs text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              {uiT("会話を読み込み中…")}
+            </p>
+          ))}
           {/* メッセージ一覧 */}
           <ScrollViewport ref={scrollRef} className="@container w-full flex-1 px-4 pt-4 pb-4">
             {/* 起動前の予告は会話の最初に 1 回知らせれば足りるので、会話の先頭に置く。発言を送ると上へ流れ、
                 入力欄の上を占め続けない（#3124）。 */}
             {activeChat?.warnings?.map((warning, i) => <PreflightNote key={i} warning={warning} className="mx-auto w-full max-w-3xl pb-1.5" />)}
-            {turns.length === 0 && !isThinking && (
+            {turns.length === 0 && !isThinking && !historyPending && (
               <div className="mx-auto flex w-full max-w-3xl flex-col pt-4">
                 <AgentHeading agent={agent} className="px-4 pb-4" />
 

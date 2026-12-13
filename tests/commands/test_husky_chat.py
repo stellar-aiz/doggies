@@ -1496,7 +1496,8 @@ def test_chat_answers_one_turn_in_a_deep_project(harness, tmp_path):
     assert script.opened == 1 and script.turns
     assert (read_chat_record(project, key) or {}).get("session_id") == "sess-1"
     (row,) = state.list_chats(project)
-    assert [turn["prompt"] for turn in row["turns"]] == ["Hello"]
+    assert row["turn_count"] == 1
+    assert [turn["prompt"] for turn in state.chat_turns_for(project, key)] == ["Hello"]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows の 260 文字の上限")

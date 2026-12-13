@@ -366,6 +366,11 @@ _RECORD_DIAGNOSTICS = frozenset(
         "chat_record_invalid_name",
         "chat_turn_unreadable",
         "chat_turn_write_failed",
+        # 会話一覧の索引（#173）。``chat_index_ready`` は ``mode``（``initial`` / ``rebuild`` / ``incremental``）と
+        # 読み足した・落とした・読めなかったターンの数を持つ。
+        "chat_index_ready",
+        "chat_index_unreadable",
+        "chat_index_write_failed",
         "chat_delete_started",
         "chat_delete_turn",
         "chat_delete_provider",
@@ -383,7 +388,7 @@ _RECORD_DIAGNOSTICS = frozenset(
         "conversation_tmp_remove_failed",
     }
 )
-_RECORD_RUN = re.compile(r"^(\d{8}-\d{6})-(?:list-chats|delete-chat|chat-cleanup)(?:-(\d+))?$")
+_RECORD_RUN = re.compile(r"^(\d{8}-\d{6})-(?:list-chats|chat-turns|delete-chat|chat-cleanup)(?:-(\d+))?$")
 
 
 def _inspect_records(records: list[dict]) -> list[dict]:
@@ -392,10 +397,10 @@ def _inspect_records(records: list[dict]) -> list[dict]:
         payload = record.get("payload", {})
         if record.get("event") == "resource" and payload.get("reason") in _RECORD_DIAGNOSTICS:
             steps.append(
-                _names(payload, ("reason", "chat_key", "turn_key", "error_type", "failure_reason"))
-                | _numbers(payload, ("turn_count",))
+                _names(payload, ("reason", "chat_key", "turn_key", "error_type", "failure_reason", "mode"))
+                | _numbers(payload, ("turn_count", "read_count", "dropped_count", "unreadable_count"))
             )
-        elif record.get("event") == "error" and record.get("stage") == "delete-chat":
+        elif record.get("event") == "error" and record.get("stage") in {"delete-chat", "chat-turns"}:
             steps.append(_names(payload, ("reason", "kind")))
     return steps
 
