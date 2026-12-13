@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   DOBERMAN_SNIFF_TARGETS, deleteDobermanChat, runDobermanAutoPatrol, runDobermanContextProposalStart,
   runDobermanDismissProposal, runDobermanListChats, runDobermanPatrol, runDobermanPatrolDue, runDobermanPatrolStopped, runDobermanSniff,
-  withFinishedTurns, type DobermanHistory, type DobermanMinutesStatus, type DobermanPatrolLimit, type DobermanPatrolResult,
+  type DobermanHistory, type DobermanMinutesStatus, type DobermanPatrolLimit, type DobermanPatrolResult,
   type DobermanProposalCheck, type DobermanProposalLedger, type DobermanSniffTarget,
 } from "@/lib/doberman"
 import { closeDobermanChat, forgetDobermanChat, jobRunning, listDobermanJobs, mergeSnapshot, newKey, sendDobermanContextProposal, sendDobermanPrompt, startDobermanChat, stopDobermanTurn, type DobermanJob } from "@/lib/doberman-jobs"
@@ -42,7 +42,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const requests = useRef(new Set<string>())
   const cancelled = useRef(new Set<string>())
   const restored = useRef(new Set<string>())
+  // 削除した会話の鍵。job の取り込み（accept）は ref で、表示は state で除く（#180。一覧の全件は読み直さない）。
   const deleted = useRef(new Set<string>())
+  const [deletedKeys, setDeletedKeys] = useState<ReadonlySet<string>>(() => new Set())
   const [minutes, setMinutes] = useState<Record<string, DobermanMinutesStatus>>({})
   const [proposals, setProposals] = useState<Record<string, ProposalState>>({})
   const proposalRuns = useRef(new Map<string, string | null>())
@@ -129,18 +131,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     historySeqRef.current[projectDir] = seq
     setHistories(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], loading: true } }))
     runDobermanListChats({ repoRoot: REPO_ROOT, projectDir }).then(data => {
-      // 取得中に削除した会話は、削除前の読み取りの結果に残っていても出さない（#180）。
-      const live = { ...data, conversations: data.conversations.filter(c => !deleted.current.has(c.id)) }
-      if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { loading: false, data: live } }))
+      if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { loading: false, data } }))
     }).catch(error => {
       if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], loading: false, error: String(error) } }))
-    })
-  }, [])
-  const updateHistory = useCallback((projectDir: string, update: (data: DobermanHistory) => DobermanHistory) => {
-    setHistories(prev => {
-      const data = prev[projectDir]?.data
-      const next = data && update(data)
-      return next && next !== data ? { ...prev, [projectDir]: { ...prev[projectDir], data: next } } : prev
     })
   }, [])
   /** 実行を終える。結果・停止・失敗のどれでも件数を取り直す（書き終えた議事録は止めても残るため）。 */
@@ -274,8 +267,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       }
       if (old !== job && turn && !jobRunning(job) &&
           (old?.turns.at(-1)?.turnKey !== turn.turnKey || (old && jobRunning(old)))) {
-        // 終わった会話の行だけを差し替える。ほかの終わった会話は開いた時点のままでよい（#180）。
-        updateHistory(job.projectDir, data => withFinishedTurns(data, job))
+        // 履歴は開いた時点のまま保ち、読み直さない。終わった会話は job から表示する（#180）。
         refreshMinutes(job.projectDir)
       }
       for (const turn of job.turns) {
@@ -287,7 +279,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     }
     jobsRef.current = next
     setJobs(next)
-  }, [updateHistory, refreshMinutes, updateProposal, markProposalWaiting])
+  }, [refreshMinutes, updateProposal, markProposalWaiting])
   useEffect(() => {
     let disposed = false
     let timer: ReturnType<typeof setTimeout>
@@ -396,17 +388,15 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     if (job) await closeDobermanChat(job)
     await deleteDobermanChat({ repoRoot: REPO_ROOT, projectDir, chatKey: key })
     deleted.current.add(key)
+    setDeletedKeys(new Set(deleted.current))
     if (job) await forgetDobermanChat(job)
     delete jobsRef.current[key]
     setJobs({ ...jobsRef.current })
     // Deleting from the list must not move away from the conversation on screen.
     setSelected(prev => prev[projectDir] === key ? { ...prev, [projectDir]: newKey('sk1') } : prev)
-    // 消した行だけを除く。一覧の全件は読み直さない（#180）。
-    updateHistory(projectDir, data => data.conversations.some(c => c.id === key)
-      ? { ...data, conversations: data.conversations.filter(c => c.id !== key) } : data)
     const proposal = proposalStatus[projectDir]
     if (proposal?.status === 'reply_pending' && proposal.chatKey === key) refreshMinutes(projectDir)
-  }), [perform, updateHistory, proposalStatus, refreshMinutes])
+  }), [perform, proposalStatus, refreshMinutes])
   // 整備カードの「提案を見送る」（Issue #120）。台帳を更新して表示を取り直すだけで、会話の再開も整理の判定もしない。
   // 版が合わない・返事待ちでない・作成中のときも、最新の台帳を読み直して再判断を促す。
   const dismissProposal = useCallback(async (projectDir: string) => {
@@ -440,7 +430,10 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   }, [minutesMarks, refreshMinutes])
 
 
-  const value = { jobs, selected, drafts, errors, pending, histories, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
+  // 表示する履歴は、開いた時点の一覧から削除した会話を除いたもの。削除の前に始まった読み取りが後から届いても戻らない（#180）。
+  const visibleHistories = useMemo(() => deletedKeys.size === 0 ? histories : Object.fromEntries(Object.entries(histories).map(([dir, entry]) =>
+    [dir, entry.data ? { ...entry, data: { ...entry.data, conversations: entry.data.conversations.filter(c => !deletedKeys.has(c.id)) } } : entry])), [histories, deletedKeys])
+  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
   return <DobermanChatContext.Provider value={value}>{children}</DobermanChatContext.Provider>
 }
 

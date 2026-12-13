@@ -4,7 +4,6 @@
 
 import { spawnDoggies, type DoggiesEnvelope, type DoggiesHandle } from './doggies'
 import { spawnLlmDoggies } from './llm-backend'
-import type { DobermanJob } from './doberman-jobs'
 
 /** 整備（`doberman patrol --target`）の対象。CLI の `--target` の選択肢の鏡（#3208・#3250）。 */
 export type DobermanSniffTarget = 'minutes' | 'work' | 'data'
@@ -418,36 +417,6 @@ export type DobermanHistory = {
   invalid: { file: string; reason: string }[]
   /** 一覧から外した旧形式（会話の鍵の無い記録）のターン数（#180）。ファイルは残る。 */
   legacy_skipped?: number
-}
-
-/**
- * 終わったターンを、開いた時点の履歴の行へ差し替える（#180。一覧の全件は読み直さない）。
- * 積むのは履歴に保存できたターンだけ。保存済みのターンとは run_id で合わせ、再起動後に読んだ過去のターンを残す。
- * 保存できたターンが一つも無い会話は行にしない（未送信・更新案なし）。
- */
-/** 題名の無い会話の表示名。CLI の ``doberman/journal.UNTITLED_CHAT`` と同じ（#180）。 */
-const UNTITLED_CHAT = '無題の会話'
-
-export function withFinishedTurns(data: DobermanHistory, job: DobermanJob): DobermanHistory {
-  const existing = data.conversations.find(c => c.id === job.chatKey)
-  const known = new Set(existing?.turns.map(turn => turn.run_id))
-  const author = existing?.author ?? null
-  const added = job.turns.filter(turn => turn.result?.history_persisted === true && !known.has(turn.turnKey)).map(turn => ({
-    chat_key: job.chatKey, outcome: turn.status, run_id: turn.turnKey, at: new Date(turn.startedAt).toISOString(), author,
-    session_id: null, resume_session_id: null, prompt: turn.prompt, reply: turn.text,
-    key_context_changed: turn.result?.key_context_changed ?? null, memory_changed: turn.result?.memory_changed ?? null,
-    ...(turn.result?.proposal_revision && { proposal_revision: turn.result.proposal_revision }),
-  }))
-  if (added.length === 0) return data
-  const turns = [...existing?.turns ?? [], ...added].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-  const conversation: DobermanConversation = {
-    ...existing, id: job.chatKey, chat_key: job.chatKey, author, turns, at: turns.at(-1)!.at,
-    // 会話を動かせた以上、続きの記録はある。題名は CLI が決めて job に届けたもの（chat_titled）を使い、
-    // 題名の規則をここに持たない。届いていなければ CLI の一覧と同じ「無題の会話」。
-    resumable: true, resume_reason: null, backend: existing?.backend ?? job.backend ?? null,
-    title: job.title || existing?.title || UNTITLED_CHAT,
-  }
-  return { ...data, conversations: [conversation, ...data.conversations.filter(c => c.id !== job.chatKey)] }
 }
 
 /** 保存済みのターンと継続可否を読む。閲覧時には LLM を起動しない。 */

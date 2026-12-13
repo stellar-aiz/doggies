@@ -33,7 +33,6 @@ vi.mock('@/components/ai-agent/turn-error-notice', () => ({ TurnReply: ({ text }
 vi.mock('@/lib/doberman', async (importOriginal) => ({
   // 件数だけから決まる計算は本物を使う（CLI は呼ばない）。
   isCounted: (await importOriginal<typeof import('@/lib/doberman')>()).isCounted,
-  withFinishedTurns: (await importOriginal<typeof import('@/lib/doberman')>()).withFinishedTurns,
   runDobermanContextProposalStart: (...args: unknown[]) => focus.startProposal(...args),
   runDobermanDismissProposal: (...args: unknown[]) => focus.dismissProposal(...args),
   runDobermanPatrolDue: async () => ({ due: false }),
@@ -414,6 +413,19 @@ it('#180 AC-6: 一覧の後で再開情報が欠けたら、再開は失敗を�
   expect(starts).toHaveLength(1)
   expect(starts[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ requireExisting: true, chatKey: 'sk1-gone' }) }))
   expect(mock.invoke.mock.calls.some(c => c[0] === 'send_doberman_prompt')).toBe(false)
+})
+it('#180: 開いた後に始めて閉じた会話は、一覧を読み直さずに job から表示し、job の backend で同じ会話を再開する', async () => {
+  const b = { ...makeJob('sk1-new'), title: '新しく始めた会話', connection: 'closed' as const, canSend: false, ended: true, backend: 'codex' as const }
+  b.turns = [{ turnKey: 'tk1-new', prompt: '依頼N', text: '回答N', status: 'completed', startedAt: 1000, receivedAt: 0, sent: true, stopRequested: false, result: { history_persisted: true } }]
+  mock.jobs = [b]
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: '新しく始めた会話' }))
+  expect(await screen.findByText('回答N')).toBeTruthy()
+  const calls = mock.listCalls
+  fireEvent.click(screen.getByRole('button', { name: 'この会話を再開' }))
+  await waitFor(() => expect(mock.invoke).toHaveBeenCalledWith('start_doberman_chat', expect.objectContaining({
+    request: expect.objectContaining({ chatKey: 'sk1-new', requireExisting: true, backend: 'codex' }) })))
+  expect(mock.listCalls).toBe(calls)
 })
 it('#180 AC-6: 正常な保存済みの会話は、同じ会話の鍵と保存された backend で再開する', async () => {
   mock.history.conversations.push({ ...saved('sk1-ok', '続ける会話'), resumable: true, backend: 'codex' })
