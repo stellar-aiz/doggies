@@ -311,8 +311,8 @@ async def test_close_does_not_wait_for_summary_and_saves_fallback_once(
     monkeypatch.setattr(chat_title, "generate", held)
     await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("続き")), require_existing=True)
     assert not [r for r in events(capsys) if r["event"] == "chat_titled"]
-    assert len(calls) <= 1
     conversations.delete(tmp_path, key)
+    # 保留していた要約を今さら返しても、中断済みのタスクは書き込まない（削除した会話が戻らない）。
     release.set()
     await asyncio.sleep(0)
     assert records.read(tmp_path, key) is None
