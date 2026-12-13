@@ -13,11 +13,13 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from doggies.commands.husky import mention_tools
 from doggies.commands.husky.mention_tools import ProjectReader, build_tools, codex_config, main, read_receipt
+from doggies.commands.session_lock import SessionLockError
 from tests.link_fixtures import make_symlink
 
 SECRET = "ひみつの評価"
@@ -145,6 +147,35 @@ def test_a_folder_that_cannot_be_opened_is_skipped_and_counted(project: Path, tm
     listed = reader.call("list_files", {"folder": "2_Data"})
     assert "2_Data/売上/a.xlsx" in listed["files"] and listed["unreadable"] == 1
     assert read_receipt(tmp_path / "r.jsonl").unreadable == 2
+
+
+@pytest.mark.parametrize("error", [PermissionError, SessionLockError])
+@pytest.mark.parametrize("closed", ["2_Data", "2_Data/売上"])
+def test_a_closed_folder_does_not_stop_the_search(
+    project: Path, monkeypatch: pytest.MonkeyPatch, closed: str, error: type[Exception]
+) -> None:
+    entries = ProjectReader._entries
+
+    def refuse(self: ProjectReader, folder: tuple[str, ...]) -> Any:
+        if "/".join(folder) == closed:
+            raise error("closed")
+        return entries(self, folder)
+
+    monkeypatch.setattr(ProjectReader, "_entries", refuse)
+    found = ProjectReader(project).call("search", {"query": "初稿の期限"})
+    assert found["ok"] and found["unreadable"] == 1
+    assert "0_KeyContext/charter.md" in {match["path"] for match in found["matches"]}
+
+
+def test_a_top_folder_that_is_a_link_is_skipped_and_counted(project: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    (project / "2_Data").rename(outside)
+    (outside / "x.md").write_text("初稿の期限", encoding="utf-8")
+    make_symlink(project / "2_Data", outside, target_is_directory=True)
+    found = ProjectReader(project).call("search", {"query": "初稿の期限"})
+    assert found["ok"] and found["unreadable"] == 1
+    assert not any(match["path"].startswith("2_Data") for match in found["matches"])
+    assert ProjectReader(project).call("list_files", {"folder": "2_Data"})["ok"] is False
 
 
 def test_search_lists_each_folder_once(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:

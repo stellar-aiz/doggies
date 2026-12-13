@@ -709,7 +709,8 @@ def _inspect_mentions(records: list[dict]) -> list[dict]:
 
     ``skipped`` は外した理由ごとの数: ``answered`` = 応えた、``gave_up`` = 2 回失敗、``expired`` = 24 時間より前、
     ``others`` = 本人でない、``wrong_name``・``invalid``・``link`` = 受け取った物ではない、``answer_unreadable`` =
-    答えのファイルが読めない。``tool_unreadable`` は、探したときに開けずに飛ばしたファイルとフォルダの数。
+    答えのファイルが読めない。``tool_unreadable`` は、開けずに飛ばしたファイルとフォルダの延べ数（同じ物も、
+    道具を呼ぶたびに数える）。
     ``tool_refused`` は LLM が読もうとして断った理由ごとの数。``not_allowed`` が多ければ、
     見せない場所（関係者の評価・案件の外など）へ誘導された疑いがある。
     """

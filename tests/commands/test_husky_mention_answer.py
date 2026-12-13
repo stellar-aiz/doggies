@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,6 +36,7 @@ class Llm:
         self.prompts: list[tuple[str, str]] = []
         self.contexts: list[Any] = []
         self.read: str | None = "0_KeyContext/charter.md"
+        self.hang = False
 
     def resolve(self, spec: Any, *, ctx: Any, backend_name: str) -> Any:
         self.contexts.append(ctx)
@@ -62,6 +65,8 @@ class _Backend:
         for tool in self._ctx.custom_tools():
             if tool.name == "read_file" and self._llm.read:
                 await tool.handler({"path": self._llm.read})
+        if self._llm.hang and self._ctx.custom_tools():
+            await asyncio.sleep(60)
         return SimpleNamespace(text=reply)
 
 
@@ -341,6 +346,18 @@ def test_logs_have_no_body_name_or_id(box: Box, llm: Llm) -> None:
     assert event["answer_chars"] == len(ANSWER) and event["tool_calls"] >= 1
 
 
+def test_a_timeout_still_records_the_tool_calls(box: Box, llm: Llm, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = box.add()
+    calls = mention_answer.read_receipt
+    monkeypatch.setattr(mention_answer, "read_receipt", lambda receipt: replace(calls(receipt), unreadable=2))
+    llm.hang = True
+    monkeypatch.setattr(mention_answer, "_ANSWER_TIMEOUT", 0.5)
+    assert box.run() == 1
+    assert box.answer(path)["reason"] == "timeout"
+    (event,) = box.events("mention_answer")
+    assert event["tool_calls"] >= 1 and event["tool_unreadable"] == 2
+
+
 @pytest.mark.parametrize(
     ("text", "reason"),
     [
@@ -389,9 +406,21 @@ def test_logs_have_no_body_name_or_id(box: Box, llm: Llm) -> None:
         ("d15.evil.zip", "url"),
         ("evil.mov/x", "url"),
         ("d15.evil.mov", "url"),
+        # 途中が数字や 1 字で始まっても、点が 2 つ以上ならドメイン
+        ("d15.1evil.zip", "url"),
+        ("d15.1evil.md", "url"),
+        ("d15.x.mov", "url"),
+        ("d15.e-vil.py", "url"),
+        ("d15.例え.md", "url"),
+        ("evil.md:8080", "url"),
+        ("evil.ai：売上", "url"),
+        ("http：//evil.md", "url"),
         ("evil.ai、売上.xlsx", "url"),
         ("evil.aiの売上.xlsx", "url"),
         ("15.ai/x", "url"),
+        ("売上は 15.ai です", "url"),
+        ("1.AI/x", "url"),
+        ("1.As-Is.evil.ai", "url"),
         ("1.evil.ai", "url"),
         ("203.0.113.5", "url"),
         ("1.1.1.1/x", "url"),
@@ -413,7 +442,11 @@ def test_answers_that_must_not_be_posted(text: str, reason: str) -> None:
         "1.KPI の定義\n2.DX 推進。論点は 3.ROI です（4.PMO）",
         "提案一式.zip、録画.mp4、サイト.html、定例.msg、設定.yaml、集計.py、図.gif、売上.xlsb",
         "売上.xlsx/原価.xlsx と 売上.xlsx#Sheet1、売上.xlsx:Sheet1、売上.v2.final.xlsx",
-        "3.1.2.1 節を参照",
+        "3.1.2.1 節を参照。3.1.2.1：概要、3.1.2.1: 概要",
+        "charter.md：初稿の期限は 12/15。charter.md：15 日。charter.md:「初稿」",
+        "議事録.zip：3 件、main.py：集計、2026.12.10.md、議事録.v2.md、v1.2のcharter.md、1.議事録.md",
+        "1.KPI：定義、1.KPI: 定義、【1.KPI】、*1.KPI の定義*、1.As-Is の整理、2.To-Be の設計",
+        "提案.pptm、提案.docm、業務フロー.vsdx、図.tif、図.bmp、定例.ics、一式.rar、集計.sql、集計.ipynb",
         "U.S. と Node.js の話。v1.2.3 で 3.5% 増。No.1 です",
     ],
 )

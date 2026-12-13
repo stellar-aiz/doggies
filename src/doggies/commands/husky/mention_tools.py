@@ -229,13 +229,19 @@ class ProjectReader:
     ) -> Iterator[tuple[str, ...]]:
         """``folder`` の下のファイルを、実際の綴りで名前の順に返す。隠す名前とリンクには入らない。
 
-        開けない下のフォルダ（権限が無い、末尾が ``.`` など）は飛ばし、``closed`` に足す。
+        開けない下のフォルダ（権限が無い、末尾が ``.`` など）は飛ばし、``closed`` に足す。``missing_ok`` なら、
+        ``folder`` が開けないときも同じに扱い、無いときは黙って飛ばす。
         """
         try:
             actual = self._actual(folder)
             entries = self._entries(actual)
         except (FileNotFoundError, _Refused):
             if missing_ok:
+                return
+            raise
+        except (SessionLockError, OSError):
+            if missing_ok:
+                closed.append(folder[-1])
                 return
             raise
         yield from self._below(actual, entries, closed)
@@ -301,7 +307,7 @@ def _os_reason(exc: Exception) -> str:
 
 @dataclass(frozen=True)
 class Calls:
-    """道具の呼び出しのまとめ。``refused`` は断った理由ごとの数、``unreadable`` は開けずに飛ばした物の数。"""
+    """道具の呼び出しのまとめ。``refused`` は断った理由ごとの数、``unreadable`` は開けずに飛ばした延べ数。"""
 
     sources: list[str] = field(default_factory=list)
     count: int = 0

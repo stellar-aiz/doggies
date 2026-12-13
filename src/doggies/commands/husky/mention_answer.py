@@ -314,13 +314,22 @@ async def _ask(
 
 #: 資料の拡張子。``売上.v2.final.xlsx`` のように、最後がこれならファイルの名前、ほかはドメインとみなす。
 _FILES = (
-    "txt|csv|tsv|log|pdf|xls[xmb]?|pptx?|docx?|png|jpe?g|gif|svg|webp|heic|json|js|xml|ya?ml|html?|msg|eml"
-    "|mp[34]|m4a|wav"
+    "txt|csv|tsv|log|pdf|xls[xmb]?|ppt[xm]?|doc[xm]?|vsdx?|png|jpe?g|gif|svg|webp|heic|tiff?|bmp|json|js|xml|ya?ml"
+    "|html?|msg|eml|ics|rar|sql|ipynb|mp[34]|m4a|wav"
 )
-#: ドメインの末尾にもある拡張子。点が 1 つの名前だけを通す。後ろに ``/`` や ``?`` が続けば URL とみなす。
+#: ドメインの末尾にもある拡張子。後ろに ``/`` や ``?`` やポートが続くか、:data:`_SUBDOMAIN` の形なら URL とみなす。
 _FILES_OR_DOMAINS = "md|zip|py|mov"
-#: 空白を空けずに書いた項目の番号（``1.KPI``）。ドメインと紛れるので、URL の検査の前に外す。
-_NUMBERING = re.compile(r"(?<![^\s、。,:;()「」・])\d{1,2}\.(?=[a-z]+(?![a-z0-9./?#:-]))", re.I | re.A)
+#: 点が 2 つ以上の名前のうち、ドメインとみなす形。途中が数字だけ（``2026.12.10.md``）か、日本語に続く英字
+#: （``議事録.v2.md``）ならファイルの名前。
+_SUBDOMAIN = (
+    r"(?:[a-z0-9-]\.[a-z0-9-]*[a-z][a-z0-9-]*|[a-z][a-z0-9-]*\.[^\x00-\x7f][^\s./]*)"
+    rf"\.(?:{_FILES_OR_DOMAINS})(?![a-z0-9])"
+)
+#: 空白を空けずに書いた項目の番号（``1.KPI``・``1.As-Is``）。ドメインと紛れるので、URL の検査の前に外す。大文字で始まる
+#: 語だけ。``15.AI`` のように 2 桁までの数字だけのドメインは見分けられずに通る。
+_NUMBERING = re.compile(
+    r"(?<![^\s、。,:;()「」・【\[*])\d{1,2}\.(?=[A-Z][A-Za-z]*(?:-[A-Za-z]+)*(?![A-Za-z0-9./?#-]|:\d))", re.A
+)
 #: 日本語は空白を空けずに続くので、``\b`` と ``\w`` は ASCII だけで判断する（``re.A``）。
 _REJECTIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -336,9 +345,10 @@ _REJECTIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"[a-z][a-z0-9+.-]*://|mailto:|\bwww\."
             rf"|[^\s./\\]\.(?!(?:[a-z0-9_-]+\.)*(?:{_FILES})(?![a-z0-9]))"
-            rf"(?!(?:{_FILES_OR_DOMAINS})(?![a-z0-9]|[/?#:]\S))[a-z]{{2}}"
+            rf"(?!(?:{_FILES_OR_DOMAINS})(?![a-z0-9]|[/?#]\S|:\d))[a-z]{{2}}"
+            rf"|{_SUBDOMAIN}"
             # IP アドレス。1 桁が 4 つなら節の番号
-            r"|\b(?!\d(?:\.\d){3}(?![\d/?#:]))\d{1,3}(?:\.\d{1,3}){3}\b",
+            r"|\b(?!\d(?:\.\d){3}(?![\d/?#]|:\d))\d{1,3}(?:\.\d{1,3}){3}\b",
             re.I | re.A,
         ),
     ),
@@ -370,6 +380,8 @@ def rejection(text: str, *, limit: int) -> str | None:
         return "empty"
     if len(text) > limit:
         return "too_long"
+    # 全角の「：」は文の区切りで、ポートの前には来ない。半角にそろえる前に離す
+    text = re.sub("：(?![/／])", "： ", text)
     plain = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
     plain = _NUMBERING.sub("", plain)
     return next((reason for reason, pattern in _REJECTIONS if pattern.search(plain)), None)
