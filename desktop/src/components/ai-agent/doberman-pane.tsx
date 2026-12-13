@@ -107,6 +107,10 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const turn = job?.turns.at(-1)
   const working = !!key && !!pending[key]
   const closed = job?.connection === 'closed' || (!!saved && !job)
+  // 送信が再開を兼ねる（#188）。止めるのは一覧で再開できないと分かっている会話だけ。
+  const notResumable = closed && saved?.resumable === false
+  // 送信の準備中（再開を含む）は、前のターンの停止要求に関わらず止められる。
+  const stopping = thinking && !!turn?.stopRequested
   const paneLayout = usePaneLayout()
   const [deleteTarget, setDeleteTarget] = useState<{ key: string; title: string } | null>(null)
   const [freeUpOpen, setFreeUpOpen] = useState(false)
@@ -124,9 +128,9 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   }, [patrolRunning, refreshTree])
   // 退避・削除の後は、ツリーと整備の件数を取り直す（#3258）。
   const afterApply = () => { refreshTree(); if (projectDir) refreshMinutes(projectDir) }
-  const stop = () => { if (working && key) state.cancelPending(key); if (job) void state.cancel(job) }
+  const stop = () => { if (working && key) state.cancelPending(key); if (job && thinking) void state.cancel(job) }
   useStopOnEscape(
-    avatarActive && (thinking || (working && !closed)) && !turn?.stopRequested && !deleteTarget,
+    avatarActive && (thinking || working) && !stopping && !deleteTarget,
     stop,
     `${projectDir ?? ""}:${key ?? ""}:${turn?.turnKey ?? ""}`,
   )
@@ -135,6 +139,9 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const previousConversation = useRef<string | undefined>(undefined)
   const previousTurn = useRef<string | undefined>(undefined)
   const submittedConversation = useRef<string | undefined>(undefined)
+  // 再開を待つ間に会話を切り替えたかを、送れた時点で確かめる（#188）。
+  const viewedConversation = useRef(conversationKey)
+  useEffect(() => { viewedConversation.current = conversationKey }, [conversationKey])
   const turns = useMemo(() => {
     const result = new Map<string, DobermanTurn>()
     for (const item of savedBody.turns ?? []) result.set(item.run_id, {
@@ -214,7 +221,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const savedAttachments = attachments.entries.flatMap(entry => entry.saved ? [entry.saved] : [])
   // 定型の依頼（更新案・再検討）はここから送る。右ツリーの選択も添付も混ぜない（#3357）。
   const submit = (text: string, reviewMinutes = false, preserveDraft = false, onSent?: () => void) => {
-    if (projectDir && key && text.trim() && !thinking && !working && !closed && bodyReady) {
+    if (projectDir && key && text.trim() && !thinking && !working && !notResumable && bodyReady) {
       submittedConversation.current = conversationKey
       const revision = [...turns].reverse().find(turn => turn.result?.proposal_revision)?.result?.proposal_revision
       const visibleRevision = revision ?? (proposalChatKey === key ? "" : undefined)
@@ -225,8 +232,10 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const submitComposer = () => {
     if (attachments.unready || (!input.trim() && savedAttachments.length === 0)) return
     const prompt = savedAttachments.length > 0 ? importedPrompt(input, selectedPaths, savedAttachments) : promptWithAttachments(input.trim(), selectedPaths)
+    const from = conversationKey
     submit(prompt, false, false, () => {
-      if (selectedPaths.length > 0) clearPaths()
+      // 右ツリーの選択は会話ごとではないので、切り替えた先で選び直した分は消さない（#188）。
+      if (selectedPaths.length > 0 && viewedConversation.current === from) clearPaths()
       attachmentDrafts.release(attachmentKey, { attached: savedAttachments })
     })
   }
@@ -353,19 +362,16 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           {thinking && item.turnKey === latestTurnKey && <ThinkingIndicator activity={turn?.stopRequested ? uiT('停止中…') : turn?.activity?.input_hint || turn?.activity?.tool} startedAt={turn?.startedAt} />}
         </div> })}
         {thinking && turns.length === 0 && <ThinkingIndicator activity={turn?.stopRequested ? uiT('停止中…') : turn?.activity?.input_hint || turn?.activity?.tool} startedAt={turn?.startedAt} />}
-        {(job?.connection === 'starting' || (working && !job)) && <StatusNote tone="muted" role="status">{uiT('会話を準備中…')}</StatusNote>}
+        {(job?.connection === 'starting' || (working && (!job || closed))) && <StatusNote tone="muted" role="status">{uiT('会話を準備中…')}</StatusNote>}
         {job?.connection === 'closing' && <StatusNote tone="muted" role="status">{uiT('会話の終了を確認中…')}</StatusNote>}
         {(job?.error || (key && errors[key]) || errors.transport) && <StatusNote tone="error">{job?.error || (key && errors[key]) || errors.transport}</StatusNote>}
-        {closed && <div>
-          <Button disabled={working || saved?.resumable === false || !bodyReady} onClick={() => projectDir && key && bodyReady && void state.resume(projectDir, key)}>{uiT('この会話を再開')}</Button>
-          {saved?.resumable === false && <p role="alert">{uiT('この会話を再開できません')}: {saved.resume_reason}</p>}
-        </div>}
+        {notResumable && <p role="alert">{uiT('この会話を再開できません')}: {saved.resume_reason}</p>}
       </div></ScrollViewport>
       <div className="shrink-0 border-t px-4 py-3">
         <div className="mx-auto max-w-3xl">
         <ChatAttachmentDropZone key={attachmentKey} controls={projectDir && key ? attachments : undefined}>
         <ChatComposer value={input} onValueChange={v => key && state.setDraft(key, v)} onSubmit={submitComposer} placeholder={uiT(COMPOSER_PLACEHOLDER)} disabled={!projectDir}
-          busy={thinking || (working && !closed)} stopDisabled={turn?.stopRequested}
+          busy={thinking || working} stopDisabled={stopping}
           onStop={stop}
           onPaste={event => pasteAttachments(event, attachments.addFiles)}
           header={<>
@@ -373,7 +379,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
             <ChatAttachmentChips controls={attachments} />
           </>}
           leading={<ChatAttachmentPicker controls={attachments} />}
-          sendDisabled={(!input.trim() && savedAttachments.length === 0) || attachments.unready || !projectDir || working || closed || !bodyReady || job?.canSend === false || job?.connection === 'closing'} />
+          sendDisabled={(!input.trim() && savedAttachments.length === 0) || attachments.unready || !projectDir || working || notResumable || !bodyReady || job?.canSend === false || job?.connection === 'closing'} />
         </ChatAttachmentDropZone>
       </div></div>
     </div>

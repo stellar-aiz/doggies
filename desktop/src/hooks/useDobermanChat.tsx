@@ -71,9 +71,11 @@ export type DobermanChatContextType = {
   select: (projectDir: string, key: string) => void
   newChat: (projectDir: string) => void
   setDraft: (key: string, text: string) => void
-  /** onSent は入力欄の下書きを消すのと同じ時点（実際に送れたとき）に呼ぶ。添付の下書きを消すのに使う（#3357）。 */
+  /**
+   * onSent は入力欄の下書きを消すのと同じ時点（実際に送れたとき）に呼ぶ。添付の下書きを消すのに使う（#3357）。
+   * 保存済み・終了済みの会話は、同じ鍵と保存された backend で再開してから送る（#188）。
+   */
   send: (projectDir: string, key: string, text: string, reviewMinutes?: boolean, preserveDraft?: boolean, onSent?: () => void, proposalRevision?: string) => Promise<boolean>
-  resume: (projectDir: string, key: string) => Promise<boolean>
   cancelPending: (key: string) => void
   cancel: (job: DobermanJob) => Promise<void>
   remove: (projectDir: string, key: string) => Promise<boolean>

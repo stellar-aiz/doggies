@@ -722,7 +722,6 @@
   "停止中…": "Stopping…",
   "会話を準備中…": "Preparing conversation…",
   "会話の終了を確認中…": "Waiting for the conversation to close…",
-  "この会話を再開": "Resume this conversation",
   "この会話を再開できません": "This conversation cannot be resumed",
   "この操作を実行しますか？": "Run this action?",
   "次のコマンドを、あなたの権限で host（檻の外）で動かします。道具は利用者の git / gh / 環境変数をそのまま使います。中身を信頼できるときだけ実行してください。": "The following command runs on the host (outside the sandbox) with your permissions. The tool uses your git / gh / environment variables as they are. Run it only if you trust its contents.",

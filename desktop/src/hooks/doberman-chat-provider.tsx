@@ -326,16 +326,30 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     try { await action(); return true } catch (error) { setErrors(prev => ({ ...prev, [key]: String(error) })); return false }
     finally { requests.current.delete(key); setPending(prev => { const next = { ...prev }; delete next[key]; return next }) }
   }, [])
-  const resume = useCallback((projectDir: string, key: string) => perform(projectDir, key, async () => {
-    const backend = histories[projectDir]?.data?.conversations.find(c => c.id === key)?.backend
-    accept([await startDobermanChat(projectDir, key, true, REPO_ROOT, backend ?? jobsRef.current[key]?.backend)])
-  }), [perform, accept, histories])
+  // 送信の直前に読む最新の一覧と本文。再開を待つ間に本文が読み直しに入ったら送らない（#188）。
+  const historiesRef = useRef(histories)
+  const savedTurnsRef = useRef(savedTurns)
+  useEffect(() => { historiesRef.current = histories; savedTurnsRef.current = savedTurns }, [histories, savedTurns])
+  const savedBodyReady = (projectDir: string, key: string) => {
+    const conversation = historiesRef.current[projectDir]?.data?.conversations.find(c => c.id === key)
+    if (!conversation) return true
+    const entry = savedTurnsRef.current[savedTurnsKey(projectDir, key)]
+    return !!entry?.turns && entry.stamp === savedTurnsStamp(conversation) && entry.complete === true && !entry.loading
+  }
+  // 送信を再開の意思表示とする（#188）。保存済み・終了済みの会話は、同じ鍵と保存された backend で再開してから一度だけ送る。
   const send = useCallback((projectDir: string, key: string, text: string, reviewMinutes = false, preserveDraft = false, onSent?: () => void, proposalRevision?: string) => perform(projectDir, key, async () => {
     let job = jobsRef.current[key]
-    if (!job && histories[projectDir]?.data?.conversations.some(c => c.id === key)) throw new Error("履歴から同じ会話を再開してください。")
-    if (!job) { job = await startDobermanChat(projectDir, key, false, REPO_ROOT); accept([job]) }
+    const saved = histories[projectDir]?.data?.conversations.find(c => c.id === key)
+    if (!job || job.connection === 'closed') {
+      if (saved?.resumable === false) throw new Error(`この会話を再開できません: ${saved.resume_reason}`)
+      // 再開は保存済みか、今回起動して閉じた会話だけ。どちらでもなければ新しい会話を起動する。新規会話に黙って切り替えない。
+      job = job || saved
+        ? await startDobermanChat(projectDir, key, true, REPO_ROOT, saved?.backend ?? job?.backend)
+        : await startDobermanChat(projectDir, key, false, REPO_ROOT)
+      accept([job])
+    }
     if (cancelled.current.has(key)) return
-    if (job.connection === 'closed') throw new Error('同じ会話を再開してから送信してください。')
+    if (!savedBodyReady(projectDir, key)) throw new Error('会話履歴を読み直しています。読み終えてから送ってください。')
     const sent = await sendDobermanPrompt(job, text, reviewMinutes, proposalRevision)
     if (!reviewMinutes && !preserveDraft) { setDraft(key, ''); onSent?.() }
     accept([sent])
@@ -456,7 +470,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 表示する履歴は、開いた時点の一覧から削除した会話を除いたもの。削除の前に始まった読み取りが後から届いても戻らない（#180）。
   const visibleHistories = useMemo(() => deletedKeys.size === 0 ? histories : Object.fromEntries(Object.entries(histories).map(([dir, entry]) =>
     [dir, entry.data ? { ...entry, data: { ...entry.data, conversations: entry.data.conversations.filter(c => !deletedKeys.has(c.id)) } } : entry])), [histories, deletedKeys])
-  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, savedTurnsOf, loadSavedTurns, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
+  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, savedTurnsOf, loadSavedTurns, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
   return <DobermanChatContext.Provider value={value}>{children}</DobermanChatContext.Provider>
 }
 
