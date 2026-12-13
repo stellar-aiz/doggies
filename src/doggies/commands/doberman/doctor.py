@@ -17,6 +17,11 @@
 ``sniff``（#2583 の ``status``、#3399）はタブ表示のたびに走るので、失敗を含む run と、時間を計測した直近の 1 件を
 対象にする。改名前の ``status`` の RunLog も ``sniff`` として読む。
 
+会話の一覧（``list-chats``）と 1 会話の本文（``chat-turns``、#183）は ``journal_index_ready`` で索引の状態を出す。
+``mode`` は ``initial``（索引が無かった）・``rebuild``（読めない・形が違うので作り直した。理由は ``rebuild_reason``）・
+``incremental``（差分だけ）で、``read`` は今回ターンの原本を読んだ件数（変更が無ければ 0）、``dropped`` は消えたターン
+の件数。索引を書けなかったら ``journal_index_write_failed`` を失敗に数える（一覧は返す）。``chat_turns_read`` は返した
+ターン数・対象の会話で読んだ件数（``target_read``）・所属が原本と合わず外した件数（``mismatched``）を出す。
 依頼本文・LLM の応答・メモリ本文・再開 token は出力へ複製しない。失敗理由は名前の形をした値だけを出す。
 議事録のファイル名はメモリ操作のパスと同じく長さ制限つきで出す。
 容量の整理（``groom``、#3203）は、消した・消さなかった候補の id と理由、合計サイズを出す。
@@ -183,6 +188,7 @@ _RUN_KINDS = (
     "reframe",
     "sniff",
     "list-chats",
+    "chat-turns",
     "delete-chat",
     "context-operation",
     "patrol",
@@ -252,6 +258,11 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     "conversation_deleted": ((), ("turns",), (), False),
     "conversation_delete_failed": (("reason",), (), (), True),
     "journal_read_failed": (("reason",), (), (), True),
+    # 一覧の索引（#183）。mode は initial / rebuild / incremental、read は今回原本から読んだターン数。
+    "journal_index_ready": (("mode", "rebuild_reason"), ("indexed", "read", "dropped"), (), False),
+    "journal_index_write_failed": (("reason",), (), (), True),
+    # 1 会話の本文の取得（#183）。target_read は索引済みで読んだ対象のターン数、mismatched は所属が合わず外した数。
+    "chat_turns_read": ((), ("turns", "target_read", "mismatched"), (), False),
     # 容量の整理（#3203）。パスはファイル名だけを写し、会議は session、犬の実行は dog と run で読む（#3227）。
     # 規則 5（#3364）の会話は dog と conversation で読み、path は会話用フォルダの名前（excluded は会話の記録の名前）。
     "groom_candidate": (
