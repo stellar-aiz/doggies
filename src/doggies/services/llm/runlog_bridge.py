@@ -32,6 +32,7 @@ factory and registry.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from doggies.domain.common.ports import (
@@ -359,6 +360,36 @@ def record_turn_retrying(
         fields["dropped_fields"] = sorted(dropped)
     runlog.event_sync(
         EVENT_TURN_RETRYING, stage=stage, level="warning", cause=cause if cause in RETRY_CAUSES else "other", **fields
+    )
+
+
+# ``context_compacted`` に残す数値（#2667、#168）。doctor もこの一覧で読む。
+COMPACTION_NUMBERS = ("pre_tokens", "post_tokens", "cumulative_dropped_tokens", "duration_ms")
+
+
+def record_context_compacted(runlog: "RunLog | None", *, stage: str, fields: Mapping[str, object]) -> None:
+    """文脈の圧縮 1 回を ``context_compacted`` として、provider を問わない形で残す（#2667、#168）。
+
+    ``fields`` は provider から得た ``trigger``（文字列）と ``COMPACTION_NUMBERS`` の数値。値が ``None`` の名前は
+    取れなかったものとして ``missing_fields`` に、型が合わない値と知らない名前（要約の本文など）は値を残さず
+    ``dropped_fields`` に、名前だけ残す（憲章 5）。
+    """
+    if runlog is None:
+        return
+    payload: dict[str, Any] = {}
+    missing: list[str] = []
+    dropped: list[str] = []
+    for name, value in fields.items():
+        if value is None:
+            missing.append(name)
+        elif (name == "trigger" and isinstance(value, str)) or (
+            name in COMPACTION_NUMBERS and isinstance(value, (int, float)) and not isinstance(value, bool)
+        ):
+            payload[name] = value
+        else:
+            dropped.append(str(name))
+    runlog.event_sync(
+        "context_compacted", stage=stage, **payload, dropped_fields=sorted(dropped), missing_fields=sorted(missing)
     )
 
 

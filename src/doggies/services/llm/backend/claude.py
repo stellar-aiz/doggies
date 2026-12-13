@@ -122,6 +122,7 @@ from doggies.services.llm.runlog_bridge import (
     record_skill_unresolved,
     record_turn_execution_stopped,
     record_turn_interrupted,
+    record_context_compacted,
     record_turn_retrying,
     split_spec_name,
     tool_result_text,
@@ -896,14 +897,6 @@ _CONTEXT_USAGE_FIELDS: dict[str, tuple[str, Callable[[object], bool]]] = {
     "autoCompactThreshold": ("auto_compact_threshold", _is_number),
     "model": ("model", _is_str),
 }
-# ``compact_boundary`` の ``compact_metadata`` のうち残す値。``user_context`` 等の文は残さない。
-_COMPACT_METADATA_FIELDS: dict[str, tuple[str, Callable[[object], bool]]] = {
-    "trigger": ("trigger", _is_str),
-    "pre_tokens": ("pre_tokens", _is_number),
-    "post_tokens": ("post_tokens", _is_number),
-    "cumulative_dropped_tokens": ("cumulative_dropped_tokens", _is_number),
-    "duration_ms": ("duration_ms", _is_number),
-}
 # turn 末の文脈量取得に許す秒数。CLI が control request に答えないとき turn を止めないため。
 _CONTEXT_USAGE_TIMEOUT_S = 10.0
 
@@ -970,10 +963,9 @@ def _record_api_retry(runlog: Any, stage: str, data: dict) -> None:
 
 
 def _record_compact_boundary(runlog: Any, stage: str, data: object) -> None:
-    """CLI の自動／手動圧縮の境界を ``context_compacted`` として残す（#2667）。本文は残さない。"""
+    """CLI の自動／手動圧縮の境界を ``context_compacted`` として残す（#2667）。``user_context`` 等の文は名前だけ。"""
     metadata = data.get("compact_metadata") if isinstance(data, dict) else None
-    payload = _project(metadata if isinstance(metadata, dict) else {}, _COMPACT_METADATA_FIELDS)
-    runlog.event_sync("context_compacted", stage=stage, **payload)
+    record_context_compacted(runlog, stage=stage, fields=metadata if isinstance(metadata, dict) else {})
 
 
 @dataclass

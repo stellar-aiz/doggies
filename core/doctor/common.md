@@ -19,7 +19,7 @@
 - [Codex API キー・codex_auth_resolved](shared/codex-key.md)
 - [外部通知部品・connector_call / notification_delivery](shared/connector.md)
 - [檻の子の版違い・confined_entrypoint](shared/confined-build.md)
-- [LLM が書いた内容・tool_use / assistant_text](shared/turn-activity.md)
+- [LLM が書いた内容・文脈の圧縮・tool_use / assistant_text / context_compacted](shared/turn-activity.md)
 - [スキルが見つからない・Unknown skill](shared/skill-missing.md)
 - [作業場所・work_start_decided / work_start_refused](shared/work-start.md)
 - [リンクの検査・link_check_failed](shared/link-check.md)

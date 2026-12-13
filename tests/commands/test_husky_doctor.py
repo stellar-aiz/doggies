@@ -555,6 +555,24 @@ def test_inspect_run_reports_context_usage_and_compactions_without_private_conte
     assert "private-owner" not in json.dumps(report)
 
 
+def test_inspect_run_reports_codex_compaction_like_claude(tmp_path):
+    """#168 AC-6: Codex backend が残す ``context_compacted`` も同じ形で ``context_compactions`` に出る。"""
+    codex_compaction = {
+        "trigger": "auto",
+        "pre_tokens": 355000,
+        "post_tokens": 36500,
+        "duration_ms": 118000,
+        "missing_fields": [],
+    }
+    run = _run(tmp_path, events=[("context_compacted", codex_compaction)])
+
+    report = doctor.inspect_run(tmp_path, run)
+
+    assert report["context_compactions"] == [
+        {"trigger": "auto", "pre_tokens": 355000, "post_tokens": 36500, "duration_ms": 118000}
+    ]
+
+
 def test_inspect_run_names_unavailable_context_usage(tmp_path):
     run = _context_run(tmp_path, chat_key="sk")
 

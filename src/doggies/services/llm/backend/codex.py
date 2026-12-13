@@ -145,6 +145,7 @@ from doggies.services.llm.runlog_bridge import (
     record_skill_unresolved,
     record_turn_execution_stopped,
     record_turn_interrupted,
+    record_context_compacted,
     record_turn_retrying,
     split_spec_name,
     starts_with_skill_failure,
@@ -363,6 +364,71 @@ def _record_context_usage(runlog: Any, stage: str, usage: Any) -> None:
         percentage=round(total / window * 100, 1),
         auto_compact="not_reported_by_provider",
     )
+
+
+class _CompactionLog:
+    """ターン中の圧縮を ``context_compacted`` として 1 回 1 行残す（#168）。claude backend と同じ語彙。
+
+    app-server の ``ContextCompactionThreadItem`` は id しか持たないので、前後の文脈量は
+    ``thread/tokenUsage/updated`` の ``last.total_tokens`` から取る。圧縮前は item の開始より前に見た
+    最後の値、圧縮後は開始より後（開始が無ければ完了より後）に初めて届いた値。開始が届かなかった圧縮は、
+    完了の直前の値が圧縮後のものでありうるので圧縮前を省く。完了の時点で圧縮後の値が無ければ届くまで
+    待ち、ターン末（失敗・中断を含む）まで来なければ省く。書き出しは ``record_context_compacted`` に任せ、
+    省いた項目は ``missing_fields`` に名前で残る。
+    同じ id の完了は 1 回だけ数える。Doggies は手動圧縮（``thread/compact/start``）を呼ばないので、
+    ターン中の圧縮は ``trigger="auto"``。要約の本文は残さない。
+    """
+
+    def __init__(self, runlog: Any, stage: str) -> None:
+        self._runlog = runlog
+        self._stage = stage
+        self._last_tokens: int | None = None
+        self._running: dict[str, dict[str, Any]] = {}
+        self._waiting: list[dict[str, Any]] = []
+        self._seen: set[str] = set()
+
+    def usage(self, token_usage: Any) -> None:
+        total = getattr(getattr(token_usage, "last", None), "total_tokens", None)
+        if not isinstance(total, int) or isinstance(total, bool):
+            return
+        for entry in self._running.values():
+            entry.setdefault("post_tokens", total)
+        for entry in self._waiting:
+            self._write(entry | {"post_tokens": total})
+        self._waiting.clear()
+        self._last_tokens = total
+
+    def started(self, item_id: str, started_at_ms: Any) -> None:
+        self._running[item_id] = {"pre_tokens": self._last_tokens, "started_at_ms": started_at_ms}
+
+    def completed(self, item_id: str, completed_at_ms: Any) -> None:
+        if item_id in self._seen:
+            return
+        self._seen.add(item_id)
+        entry = self._running.pop(item_id, {}) | {"completed_at_ms": completed_at_ms}
+        if "post_tokens" in entry:
+            self._write(entry)
+        else:
+            self._waiting.append(entry)
+
+    def finish(self) -> None:
+        """ターン末（失敗・中断を含む）。圧縮後の文脈量が届かなかった圧縮を、その項目を省いて残す。"""
+        for entry in self._waiting:
+            self._write(entry)
+        self._waiting.clear()
+
+    def _write(self, entry: dict[str, Any]) -> None:
+        started_at_ms, completed_at_ms = entry.get("started_at_ms"), entry.get("completed_at_ms")
+        duration_ms = None
+        if isinstance(started_at_ms, int) and isinstance(completed_at_ms, int):
+            duration_ms = completed_at_ms - started_at_ms
+        fields = {
+            "trigger": "auto",
+            "pre_tokens": entry.get("pre_tokens"),
+            "post_tokens": entry.get("post_tokens"),
+            "duration_ms": duration_ms,
+        }
+        record_context_compacted(self._runlog, stage=self._stage, fields=fields)
 
 
 def _merge_thread_config(*configs: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -2008,6 +2074,7 @@ class CodexBackend:
         from openai_codex._run import TurnResult as CodexTurnResult
         from openai_codex.generated.v2_all import (
             AgentMessageThreadItem,
+            ContextCompactionThreadItem,
             MessagePhase,
             TurnStatus,
         )
@@ -2027,49 +2094,60 @@ class CodexBackend:
         items: list[Any] = []
         usage = None
         completed = None
-        async with aclosing(handle.stream()) as notifications:
-            async for event in notifications:
-                payload = event.payload
-                if getattr(payload, "turn_id", handle.id) != handle.id:
-                    continue
-                root_thread_id = getattr(handle, "thread_id", getattr(self._thread, "id", ""))
-                if getattr(payload, "thread_id", root_thread_id) != root_thread_id:
-                    continue
-                if event.method == "item/agentMessage/delta" and self._response_stream is not None:
-                    self._response_stream.append((payload.item_id, 0), payload.delta)
-                elif event.method == "item/started":
-                    inner = getattr(payload.item, "root", payload.item)
-                    if not isinstance(inner, AgentMessageThreadItem):
+        compactions = _CompactionLog(runlog, stage)
+        try:
+            async with aclosing(handle.stream()) as notifications:
+                async for event in notifications:
+                    payload = event.payload
+                    if getattr(payload, "turn_id", handle.id) != handle.id:
+                        continue
+                    root_thread_id = getattr(handle, "thread_id", getattr(self._thread, "id", ""))
+                    if getattr(payload, "thread_id", root_thread_id) != root_thread_id:
+                        continue
+                    if event.method == "item/agentMessage/delta" and self._response_stream is not None:
+                        self._response_stream.append((payload.item_id, 0), payload.delta)
+                    elif event.method == "item/started":
+                        inner = getattr(payload.item, "root", payload.item)
+                        if isinstance(inner, ContextCompactionThreadItem):
+                            compactions.started(inner.id, getattr(payload, "started_at_ms", None))
+                        elif not isinstance(inner, AgentMessageThreadItem):
+                            self._record_item(
+                                inner,
+                                runlog=runlog,
+                                stage=stage,
+                                tool_uses=self._live_tool_uses,
+                                tool_results=self._live_tool_results,
+                                phase="started",
+                            )
+                            started.add(str(getattr(inner, "id", "")))
+                    elif event.method == "item/completed":
+                        items.append(payload.item)
+                        inner = getattr(payload.item, "root", payload.item)
+                        if isinstance(inner, ContextCompactionThreadItem):
+                            compactions.completed(inner.id, getattr(payload, "completed_at_ms", None))
+                            continue
+                        if self._response_stream is not None and isinstance(inner, AgentMessageThreadItem):
+                            self._response_stream.snapshot((inner.id, 0), inner.text)
                         self._record_item(
                             inner,
                             runlog=runlog,
                             stage=stage,
                             tool_uses=self._live_tool_uses,
                             tool_results=self._live_tool_results,
-                            phase="started",
+                            phase="completed" if str(getattr(inner, "id", "")) in started else "both",
                         )
-                        started.add(str(getattr(inner, "id", "")))
-                elif event.method == "item/completed":
-                    items.append(payload.item)
-                    inner = getattr(payload.item, "root", payload.item)
-                    if self._response_stream is not None and isinstance(inner, AgentMessageThreadItem):
-                        self._response_stream.snapshot((inner.id, 0), inner.text)
-                    self._record_item(
-                        inner,
-                        runlog=runlog,
-                        stage=stage,
-                        tool_uses=self._live_tool_uses,
-                        tool_results=self._live_tool_results,
-                        phase="completed" if str(getattr(inner, "id", "")) in started else "both",
-                    )
-                elif event.method == "thread/tokenUsage/updated":
-                    usage = payload.token_usage
-                elif event.method == "model/rerouted" and payload.to_model:
-                    self._observed_model = payload.to_model
-                elif event.method == "error" and payload.will_retry:
-                    _record_codex_retry(runlog, stage, payload.error)
-                elif event.method == "turn/completed" and payload.turn.id == handle.id:
-                    completed = payload.turn
+                    elif event.method == "thread/tokenUsage/updated":
+                        usage = payload.token_usage
+                        compactions.usage(usage)
+                    elif event.method == "model/rerouted" and payload.to_model:
+                        self._observed_model = payload.to_model
+                    elif event.method == "error" and payload.will_retry:
+                        _record_codex_retry(runlog, stage, payload.error)
+                    elif event.method == "turn/completed" and payload.turn.id == handle.id:
+                        completed = payload.turn
+        finally:
+            # 中断・失敗でも、完了を受けた圧縮を失わない（#168）
+            compactions.finish()
         if completed is None:
             raise BackendFailure("turn completed event not received", reason=REASON_PROVIDER_ERROR, phase="turn")
         if completed.status == TurnStatus.failed:
@@ -2469,8 +2547,10 @@ class CodexBackend:
         its ``diff`` / ``file_path``), capped by ``capped_fields`` (#2479).
 
         ``agent_message`` is the model's own prose → ``assistant_text`` (with
-        ``phase`` only when the SDK sent one). Other item kinds (user_input /
-        reasoning / etc.) are skipped.
+        ``phase`` only when the SDK sent one). ``context_compaction`` never
+        reaches here: the turn stream records it as ``context_compacted`` via
+        ``_CompactionLog`` (#168). Other item kinds (user_input / reasoning /
+        etc.) are skipped.
         """
         result_metadata: dict[str, Any] = {}
         kind = type(item).__name__.lower()

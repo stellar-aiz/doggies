@@ -3207,3 +3207,194 @@ def test_external_tool_callback_receives_only_successful_structured_results(tmp_
     record(item)
 
     assert completed == [("read_document", {"id": "document", "body": "text"})]
+
+
+def _compaction(method: str, at_ms: int | None = None):
+    """``item/started`` / ``item/completed`` の contextCompaction 通知（#168）。"""
+    from types import SimpleNamespace
+
+    from openai_codex.generated.v2_all import ContextCompactionThreadItem
+
+    item = ContextCompactionThreadItem(id="compact-1", type="contextCompaction")
+    stamp = {} if at_ms is None else {"started_at_ms" if method == "item/started" else "completed_at_ms": at_ms}
+    return SimpleNamespace(
+        method=method, payload=SimpleNamespace(thread_id="root", turn_id="turn-1", item=item, **stamp)
+    )
+
+
+def _token_usage(total: int):
+    from types import SimpleNamespace
+
+    usage = SimpleNamespace(last=SimpleNamespace(total_tokens=total), model_context_window=475000)
+    return SimpleNamespace(
+        method="thread/tokenUsage/updated",
+        payload=SimpleNamespace(thread_id="root", turn_id="turn-1", token_usage=usage),
+    )
+
+
+def _compacted(log) -> list[dict]:
+    return [row for row in log.events if row["name"] == "context_compacted"]
+
+
+@pytest.mark.asyncio
+async def test_codex_compaction_is_recorded_once_with_tokens_before_and_after(monkeypatch):
+    """[LOGIC] #168 AC-1/AC-2/AC-5: 圧縮 1 回で ``context_compacted`` が 1 行。数値と trigger と名前だけ。"""
+    result, log = await _collect_with(
+        monkeypatch,
+        [
+            _token_usage(355000),
+            _compaction("item/started", 1_000),
+            _token_usage(36500),
+            _compaction("item/completed", 119_000),
+        ],
+        "completed",
+    )
+
+    assert not isinstance(result, Exception)
+    assert _compacted(log) == [
+        {
+            "name": "context_compacted",
+            "stage": "",
+            "trigger": "auto",
+            "pre_tokens": 355000,
+            "post_tokens": 36500,
+            "duration_ms": 118_000,
+            "dropped_fields": [],
+            "missing_fields": [],
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_codex_compaction_without_both_timestamps_omits_duration(monkeypatch):
+    """[LOGIC] #168 AC-2: 開始・完了の時刻の片方が無ければ ``duration_ms`` を書かない。"""
+    _, log = await _collect_with(
+        monkeypatch,
+        [_token_usage(355000), _compaction("item/started", 1_000), _token_usage(36500), _compaction("item/completed")],
+        "completed",
+    )
+
+    [row] = _compacted(log)
+    assert "duration_ms" not in row
+    assert row["missing_fields"] == ["duration_ms"]
+
+
+@pytest.mark.asyncio
+async def test_codex_compaction_waits_for_the_first_usage_after_completion(monkeypatch):
+    """[LOGIC] #168 AC-3: 完了の後に届いた最初の文脈量を圧縮後の値にし、1 行だけ残す。"""
+    _, log = await _collect_with(
+        monkeypatch,
+        [
+            _token_usage(355000),
+            _compaction("item/started"),
+            _compaction("item/completed"),
+            _token_usage(36500),
+            _token_usage(40000),
+        ],
+        "completed",
+    )
+
+    [row] = _compacted(log)
+    assert (row["pre_tokens"], row["post_tokens"]) == (355000, 36500)
+
+
+@pytest.mark.asyncio
+async def test_codex_compaction_without_usage_afterwards_names_the_missing_post_tokens(monkeypatch):
+    """[LOGIC] #168 AC-3: 圧縮後の文脈量がターン末まで来なければ、省いたことを名前で残す。"""
+    _, log = await _collect_with(
+        monkeypatch,
+        [_token_usage(355000), _compaction("item/started"), _compaction("item/completed")],
+        "completed",
+    )
+
+    [row] = _compacted(log)
+    assert "post_tokens" not in row
+    assert row["pre_tokens"] == 355000
+    assert row["missing_fields"] == ["duration_ms", "post_tokens"]
+
+
+@pytest.mark.asyncio
+async def test_codex_turn_without_compaction_records_no_compaction(monkeypatch):
+    """[LOGIC] #168 AC-4: 圧縮を含まないターンでは ``context_compacted`` を出さない。"""
+    _, log = await _collect_with(monkeypatch, [_token_usage(1000), _token_usage(2000)], "completed")
+
+    assert _compacted(log) == []
+
+
+@pytest.mark.asyncio
+async def test_codex_compaction_without_start_omits_pre_tokens(monkeypatch):
+    """[LOGIC] #168: 開始が届かない圧縮は、完了直前の値が圧縮後でありうるので圧縮前を省く。"""
+    _, log = await _collect_with(
+        monkeypatch,
+        [_token_usage(355000), _token_usage(36500), _compaction("item/completed"), _token_usage(37000)],
+        "completed",
+    )
+
+    [row] = _compacted(log)
+    assert "pre_tokens" not in row
+    assert row["post_tokens"] == 37000
+    assert row["missing_fields"] == ["duration_ms", "pre_tokens"]
+
+
+@pytest.mark.asyncio
+async def test_codex_compaction_completion_repeated_for_one_id_is_recorded_once(monkeypatch):
+    """[LOGIC] #168: 同じ id の完了が重ねて届いても 1 行だけ残す。"""
+    _, log = await _collect_with(
+        monkeypatch,
+        [
+            _token_usage(355000),
+            _compaction("item/started"),
+            _token_usage(36500),
+            _compaction("item/completed"),
+            _compaction("item/completed"),
+        ],
+        "completed",
+    )
+
+    assert len(_compacted(log)) == 1
+
+
+@pytest.mark.asyncio
+async def test_codex_compaction_is_kept_when_the_turn_fails(monkeypatch):
+    """[LOGIC] #168: ターンが失敗しても、完了を受けた圧縮は圧縮後の値を省いて残す。"""
+    from doggies.services.llm.backend import BackendFailure
+
+    result, log = await _collect_with(
+        monkeypatch,
+        [_token_usage(355000), _compaction("item/started"), _compaction("item/completed")],
+        "failed",
+    )
+
+    assert isinstance(result, BackendFailure)
+    [row] = _compacted(log)
+    assert row["pre_tokens"] == 355000
+    assert row["missing_fields"] == ["duration_ms", "post_tokens"]
+
+
+@pytest.mark.asyncio
+async def test_codex_compaction_is_kept_when_the_stream_is_interrupted(monkeypatch):
+    """[LOGIC] #168: 通知の途中で中断されても、完了を受けた圧縮は 1 行残す。"""
+    from types import SimpleNamespace
+
+    import doggies.services.runlog as runlog_mod
+
+    log = _FakeRunLog()
+    monkeypatch.setattr(runlog_mod, "current_runlog", lambda: log)
+
+    class Handle:
+        id = "turn-1"
+        thread_id = "root"
+
+        async def stream(self):
+            for notification in [_token_usage(355000), _compaction("item/started"), _compaction("item/completed")]:
+                yield notification
+            raise asyncio.CancelledError
+
+    backend = CodexBackend(spec=_spec(), ctx=_StubContext())
+    backend._thread = SimpleNamespace(id="root")
+    with pytest.raises(asyncio.CancelledError):
+        await backend._collect_turn_stream(Handle())
+
+    [row] = _compacted(log)
+    assert row["pre_tokens"] == 355000
+    assert row["missing_fields"] == ["duration_ms", "post_tokens"]

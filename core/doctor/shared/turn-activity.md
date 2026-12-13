@@ -4,3 +4,8 @@
 - `assistant_text` → ツール呼び出しの合間とターン最後に LLM が**明示的に書いた文**（`text`。削ったときは `text_truncated` / `text_bytes`）。`tool_use` と届いた順に並ぶので、「画像を見た → 何と書いた → 何を直した」を順にたどれる。Codex は `phase`（`commentary` / `final_answer`）が届いたときだけ付く。内部の思考（thinking / reasoning）は残さないので、**判断理由の完全な記録ではない**。文が無いことは「理由が無かった」ことを意味しない。
 - Codex の記録は turn の終わりにまとめて書く。**turn が失敗するとその turn の `tool_use` / `assistant_text` は 1 件も残らず**、記録の時刻は個々の操作の時刻ではなく turn の終わり。
 - 本文・差分・コマンドは伏せずに残る（秘密が混じればそのまま残る）。調査結果を外へ出すときは引用の範囲に気を付ける。
+
+### 文脈量と圧縮（context_usage / context_compacted、#2667・#168）
+- `context_usage` → turn の終わりの文脈量（`total_tokens` / `max_tokens` / `percentage`）。Codex は自動圧縮の閾値と有効かどうかを返さないので、`auto_compact: "not_reported_by_provider"` が付く。
+- `context_compacted` → 会話の途中で古いやり取りが要約（圧縮）された印で、1 回の圧縮につき 1 行。`pre_tokens` / `post_tokens` が圧縮前後の文脈量、`duration_ms` が圧縮にかかった時間。文脈メーターが急に下がったときは、この行があれば圧縮であって不具合ではない。要約の本文は残さない。
+- Claude と Codex は同じ共通の部品（`record_context_compacted`）で書く。値を取れなかった項目の名前は `missing_fields` に、受け取ったが残さなかった項目（型が違う値、要約の本文 `user_context` など）の名前は `dropped_fields` に入る。Claude は値を CLI から受け取る。Codex は圧縮の知らせに数値が無いので、前後の文脈量を前後に届いた使用量の通知から取る（例: 圧縮後に通知が来ないまま turn が終わった → `missing_fields` に `post_tokens`）。Codex の `trigger` は常に `auto`（Doggies は手動の圧縮を呼ばない）。
