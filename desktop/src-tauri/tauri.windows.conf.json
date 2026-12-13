@@ -13,6 +13,7 @@
         "hiddenTitle": true,
         "dragDropEnabled": false,
         "zoomHotkeysEnabled": true,
+        "backgroundThrottling": "disabled",
         "visible": false
       }
     ]

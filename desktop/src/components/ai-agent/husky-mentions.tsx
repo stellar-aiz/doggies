@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import type { MentionWatch } from "@/hooks/useHuskyMentions"
-import { needsUser, type Mention, type MentionAction, type MentionStatus } from "@/lib/husky-mentions"
+import { mentionText, needsUser, type Mention, type MentionAction, type MentionStatus } from "@/lib/husky-mentions"
 import { renderUiMessage, translate as uiT } from "@/lib/i18n"
 import type { UiMessageKey, UiText } from "@/lib/ui-message"
 import { cn } from "@/lib/utils"
@@ -101,13 +101,13 @@ export function MentionList({ mentions, selectedId, onSelect }: { mentions: Ment
                 type="button"
                 aria-current={selected ? "page" : undefined}
                 onClick={() => onSelect(m.id)}
-                title={m.text}
+                title={mentionText(m)}
                 className={cn("flex w-full items-start gap-2 rounded-md px-2 py-2 text-left text-xs",
                   selected ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/50")}
               >
                 <StatusIcon status={m.status} />
                 <span className="min-w-0 flex-1">
-                  <span className={cn("block truncate", needsUser(m) && "font-medium text-foreground")}>{m.text.trim().split("\n")[0]}</span>
+                  <span className={cn("block truncate", needsUser(m) && "font-medium text-foreground")}>{mentionText(m).split("\n")[0]}</span>
                   <span className="block truncate text-[11px]">
                     {timeOf(m.at)}・<span className={cn(m.status === "unconfirmed" && "text-destructive")}>{uiT(STATUS_LABEL[m.status])}</span>
                   </span>
@@ -144,7 +144,7 @@ export function MentionReview({ mention, text, onTextChange, error, onAction, on
           <section className="space-y-1.5">
             <h3 className={LABEL}>{uiT("元のメンション")}</h3>
             <div className="rounded-xl bg-muted/60 px-4 py-3">
-              <p className="text-sm whitespace-pre-wrap wrap-anywhere">{mention.text}</p>
+              <p className="text-sm whitespace-pre-wrap wrap-anywhere">{mentionText(mention)}</p>
               <p className="pt-1.5 text-xs text-muted-foreground">
                 {mention.connector}・{timeOf(mention.at)}
                 {mention.thread_messages > 1 && <>・{uiT("スレッドの {{count}} 件の発言も読みました", { count: mention.thread_messages })}</>}

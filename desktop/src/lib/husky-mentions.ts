@@ -26,6 +26,9 @@ export type MentionAction = 'send' | 'resend' | 'delivered' | 'discard'
 /** 利用者の確認を待っている状態。タブと一覧の数字はこれを数える。 */
 export const needsUser = (m: Mention): boolean => m.status === 'draft' || m.status === 'unconfirmed'
 
+/** 画面に出すメンションの文。先頭の宛先 1 つ（doggies 自身。`<@U…>` のようにチャットの書式のまま届く）は読めないので省く。 */
+export const mentionText = (m: Mention): string => m.text.replace(/^\s*<@[^<>]+>/, '').trim() || m.text.trim()
+
 /** メンションを受け取って返事を送れる connector が 1 つでも入っているか。 */
 export const canReceiveMentions = (connectors: ConnectorInfo[]): boolean =>
   connectors.some((c) => c.installed && c.provides.includes('mentions'))

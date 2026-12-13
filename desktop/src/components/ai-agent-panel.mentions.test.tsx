@@ -273,6 +273,13 @@ describe("確認と送信", () => {
     expect(records().map((r) => r.mention_action)).toContain("list_failed")
   })
 
+  it("先頭の宛先 1 つは出さず、次の行から始まる質問も一覧に出す。ほかの宛先は残す", async () => {
+    cli.rows = [row({ text: "<@U0ABC>\n<@U0DEF> の期限はいつ？", question: null }), row({ id: "m2", text: "<@U0ABC|doggies> 場所は <@U0DEF> に聞く？", question: null })]
+    await open()
+    expect(screen.getByText("<@U0DEF> の期限はいつ？")).toBeTruthy()
+    expect(screen.getByText("場所は <@U0DEF> に聞く？")).toBeTruthy()
+  })
+
   it("根拠のファイルを読むだけで開き、会話に戻れる", async () => {
     await openDraft()
     await click("1_Communication/Minutes/a.md")

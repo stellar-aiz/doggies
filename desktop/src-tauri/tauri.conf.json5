@@ -27,7 +27,10 @@
         // （片方だけだと macOS が無反応になる）。倍率は永続化されない。
         // OS のファイルを HTML5 drop で既存の添付へ渡す（Windows は無効化が必須）。
         "dragDropEnabled": false,
-        "zoomHotkeysEnabled": true
+        "zoomHotkeysEnabled": true,
+        // 窓が隠れている間も、チャットのメンションを 1 分ごとに見に行く（#177）。macOS の WebView は既定で、
+        // 隠れた画面のタイマーを止める（実測: 29 分空き、窓に戻った時に再開した）。効くのは macOS 14 以降だけ。
+        "backgroundThrottling": "disabled"
       }
     ],
     "security": {
