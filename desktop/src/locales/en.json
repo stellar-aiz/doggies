@@ -1244,5 +1244,7 @@
   "この PC の情報": "This PC",
   "コピー": "Copy",
   "許諾ファイルを読み込む": "Load activation key file",
-  "もう一度確かめる": "Check again"
+  "もう一度確かめる": "Check again",
+  "無題の会話": "Untitled conversation",
+  "この会話は再開用の記録が無いため続けられません。本文は読み返せます。続きは新しいチャットで依頼してください。": "This conversation cannot continue because it has no record to resume from. You can still read it. Ask in a new chat to continue."
 }

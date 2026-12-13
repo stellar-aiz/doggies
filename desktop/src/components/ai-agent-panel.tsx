@@ -186,6 +186,8 @@ type Chat = {
   error?: string
   warnings?: HuskyJobSnapshot["warnings"]
   recordError?: string
+  // 履歴から復元した会話が続きを送れるか（記録に再開 ID があるか。#174）。live の会話は undefined。
+  resumable?: boolean
   draft?: { text: string; attachments?: string[] }
   activity?: string
   retry?: HuskyRetry
@@ -233,12 +235,18 @@ function chatTitle(prompt: string): string {
   return text.length > CHAT_TITLE_MAX ? text.slice(0, CHAT_TITLE_MAX) + "…" : text
 }
 
+// 題名の無い現行の会話の表示名（`husky list-chats` の UNTITLED_CHAT と同じ語。#174）。
+const UNTITLED_CHAT = "無題の会話"
+// 本文はあるが再開 ID の無い会話へ続きを送ろうとしたときの理由（#174 AC-5）。
+const NOT_RESUMABLE = "この会話は再開用の記録が無いため続けられません。本文は読み返せます。続きは新しいチャットで依頼してください。"
+
 // The chat record owns identity; completed turns supply the visible history.
 function restoreChat(js: JournalChat): Chat {
   return {
     id: `work-${js.chat_key}`, chatKey: js.chat_key, backend: js.backend ?? undefined,
-    title: js.title ?? (chatTitle(js.turns[0]?.display_prompt ?? js.turns[0]?.prompt ?? "") || (js.error ? "読み取りできない会話" : "新しいチャット")),
-    status: js.error ? "error" : "ready", recordError: js.error,
+    // 題名は記録の値だけを使い、本文から導かない（#174）。
+    title: js.title ?? (js.error ? "読み取りできない会話" : UNTITLED_CHAT),
+    status: js.error ? "error" : "ready", recordError: js.error, resumable: js.resumable,
     error: js.error === "chat_deleting" ? "削除途中の会話です。削除をやり直してください。"
       : js.error ? "会話の記録を読み取れないため、この会話を続けられません。" : undefined,
     turns: js.turns.map((t) => {
@@ -699,6 +707,11 @@ export function AiAgentPanel() {
       if (isBusy(sess) || sess.connection === "closing" || sess.recordError ||
           sending.current.has(`${projectKey}:${sess.id}`) || deleteInFlight.current.has(`${projectKey}::work::${sess.id}`)) return false
       const sid = sess.id
+      // 閲覧はできても続けられない会話は、会話プロセスを起動せず理由を示し、入力と履歴をそのまま残す（#174 AC-5）。
+      if (target === "work" && sess.resumable === false && sess.turns.length > 0) {
+        updateChats((prev) => ({ ...prev, work: prev.work.map((s) => s.id === sid ? { ...s, error: NOT_RESUMABLE } : s) }))
+        return false
+      }
       // 右ツリーの選択パスを添付として同梱する条件は犬ごとに違う。
       // - work（作業支援AI）: 既定 ON。共通ランチャーは選択したパスをそのまま添付する。
       // - dev（開発支援AI = パグ）: 既定 OFF。verb ごとに入力契約が異なり、Issue 番号を送る verb に
@@ -1183,8 +1196,10 @@ export function AiAgentPanel() {
                     busy={isThinking}
                     onStop={cancel}
                     sendDisabled={importUnready}
+                    // 先行起動は新しい会話だけ（起動前の予告を先に出す。#3124）。保存済みの会話は
+                    // 閲覧やフォーカスでは再開せず、続きを送ったときに初めて起動する（#174 AC-4）。
                     onFocus={() => {
-                        if (agent === "work" && activeChat && projectKey && !activeChat.recordError && !pendingBinds)
+                        if (agent === "work" && activeChat && !activeChat.chatKey && projectKey && !activeChat.recordError && !pendingBinds)
                           void ensureChat(projectKey, activeChat).catch((error) => reportChatError(projectKey, activeChat.id, error))
                       }}
                     onPaste={agent === "work" ? (event) => pasteAttachments(event, composerAttachments.addFiles) : undefined}

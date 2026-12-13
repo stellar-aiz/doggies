@@ -100,12 +100,36 @@ describe("Husky conversation client", () => {
     await waitFor(() => expect(io.send).toHaveBeenCalledTimes(2))
     expect(io.send.mock.calls[1][0].text).toBe("/project-knowledge")
   })
-  it("does not start on viewing history; focus prewarms without a prompt", async () => {
+  it("does not start on viewing history or focusing the composer (#174 AC-4)", async () => {
+    io.history.mockResolvedValue([{ chat_key: "sk1-saved", title: null, started_at: "2026-12-01T00:00:00Z", resumable: false,
+      turns: [{ run_id: "tk1-a", at: "2026-12-01T00:00:00Z", prompt: "読み返す依頼", reply: "保存済みの答え" }] }])
     const { user } = await open()
-    expect(io.start).not.toHaveBeenCalled()
+    await user.click(await screen.findByText("無題の会話"))
+    expect(await screen.findByText("保存済みの答え")).toBeTruthy()
     await user.click(composer())
-    await waitFor(() => expect(io.start).toHaveBeenCalledTimes(1))
+    await new Promise((r) => setTimeout(r, 300))
+    expect(io.start).not.toHaveBeenCalled()
     expect(io.send).not.toHaveBeenCalled()
+  })
+  it("refuses to continue a chat without resume info, keeping the draft and history (#174 AC-5)", async () => {
+    io.history.mockResolvedValue([{ chat_key: "sk1-saved", title: "保存済み会話", started_at: "2026-12-01T00:00:00Z", resumable: false,
+      turns: [{ run_id: "tk1-a", at: "2026-12-01T00:00:00Z", prompt: "読み返す依頼", reply: "保存済みの答え" }] }])
+    const { user } = await open()
+    await user.click(await screen.findByText("保存済み会話"))
+    await user.type(composer(), "続きを")
+    await user.click(screen.getByRole("button", { name: "送信" }))
+    expect(await screen.findByText(/再開用の記録が無いため続けられません/)).toBeTruthy()
+    expect(io.start).not.toHaveBeenCalled()
+    expect((composer() as HTMLTextAreaElement).value).toBe("続きを")
+    expect(screen.getByText("保存済みの答え")).toBeTruthy()
+  })
+  it("continues a resumable saved chat in the same conversation (#174 AC-5)", async () => {
+    io.history.mockResolvedValue([{ chat_key: "sk1-saved", title: "保存済み会話", started_at: "2026-12-01T00:00:00Z", resumable: true,
+      turns: [{ run_id: "tk1-a", at: "2026-12-01T00:00:00Z", prompt: "読み返す依頼", reply: "保存済みの答え" }] }])
+    const { user } = await open()
+    await user.click(await screen.findByText("保存済み会話"))
+    await send(user, "続きを")
+    expect(io.start.mock.calls[0][0].chatKey).toBe("sk1-saved")
   })
   it("sends stop before ready and restores only a confirmed not_sent draft with attachments", async () => {
     io.paths = ["notes.md"]

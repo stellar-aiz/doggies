@@ -242,7 +242,7 @@ describe("ハスキーの履歴取得状態", () => {
     await user.paste("新しい質問")
     await user.click(screen.getByRole("button", { name: "送信" }))
     await screen.findByText("新しい応答")
-    await act(async () => finish([{ session_id: "old-chat", started_at: "2026-07-10T09:00:00", turns: [{ at: "2026-07-10T09:00:00", prompt: "以前の質問", reply: "以前の応答" }] }]))
+    await act(async () => finish([{ session_id: "old-chat", title: "以前の質問", started_at: "2026-07-10T09:00:00", turns: [{ at: "2026-07-10T09:00:00", prompt: "以前の質問", reply: "以前の応答" }] }]))
     expect(screen.getByRole("button", { name: "新しい質問" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "以前の質問" })).toBeTruthy()
     expect(screen.queryByText("履歴を読み込み中…")).toBeNull()
@@ -699,29 +699,22 @@ describe("会話リストの横スクロールとタイトル上限（#1731）",
     expect(wrapper.parentElement!.className.split(/\s+/)).toContain("overflow-auto")
   })
 
-  it("AC-3: 復元会話名は 120 文字まで全文が残り、超過分だけ … 付きで切られる", async () => {
-    // 旧実装は復元経路だけ 40 文字で、しかも … を付けていなかった（切られたことが分からない）。
-    const long = "あ".repeat(150)
-    const mid = "い".repeat(80)
+  it("#174 AC-3: 復元会話名は記録の題名をそのまま使い、無題なら本文から作らず「無題の会話」と出す", async () => {
+    // 120 文字の切り詰めは題名を保存する Python 側が持つ（chat_title_from_prompt）。
+    const saved = "あ".repeat(120) + "…"
     loadHuskyChatsMock.mockResolvedValue([
-      {
-        session_id: "sess-long",
-        started_at: "2026-07-10T09:00:00",
-        turns: [{ at: "2026-07-10T09:00:00", prompt: long, reply: "応答" }],
-      },
-      {
-        session_id: "sess-mid",
-        started_at: "2026-07-10T10:00:00",
-        turns: [{ at: "2026-07-10T10:00:00", prompt: mid, reply: "応答" }],
-      },
+      { chat_key: "sk1-long", title: saved, started_at: "2026-07-10T09:00:00",
+        turns: [{ at: "2026-07-10T09:00:00", prompt: "あ".repeat(150), reply: "応答" }] },
+      { chat_key: "sk1-untitled", title: null, started_at: "2026-07-10T10:00:00",
+        turns: [{ at: "2026-07-10T10:00:00", prompt: "本文の先頭", reply: "応答" }] },
     ])
     const user = userEvent.setup()
     render(<AiAgentPanel />)
     await switchToWork(user)
 
-    expect(await screen.findByText("あ".repeat(120) + "…")).toBeTruthy()
-    // 旧 40 文字上限なら全文では出ない行。
-    expect(screen.getByText(mid)).toBeTruthy()
+    expect(await screen.findByText(saved)).toBeTruthy()
+    expect(screen.getByText("無題の会話")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "本文の先頭" })).toBeNull()
   })
 
   it("AC-3: ライブ作成会話名も復元と同じ上限・同じ … 付与になる", async () => {

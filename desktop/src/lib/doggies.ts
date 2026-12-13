@@ -62,8 +62,10 @@ export type DoggiesJournalChat = {
   backend?: 'claude' | 'codex' | null
   error?: string
   started_at: string
-  // title は LLM 要約の会話の題名（#1963）。titles/ を持たない過去の会話は null。
+  // title は最初の依頼の表示文から一度だけ確定した会話の題名（#174）。無題の会話は null。
   title: string | null
+  // 記録に再開 ID があり、続きを送れるか（#174）。古い CLI は返さない。
+  resumable?: boolean
   // run_id は turn 完了時の RunLog run_id（titles/ と突き合わせる鍵。#1963 で additive に追加）。
   turns: { run_id: string | null; at: string; prompt: string; reply: string; stopped?: boolean; stop_reason?: string;
     display_prompt?: string; attachments?: { id: string; rel_path: string; name: string; mime: string; bytes: number; missing?: boolean }[] }[]
