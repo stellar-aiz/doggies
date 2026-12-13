@@ -332,4 +332,30 @@ describe("AgentRail プロジェクト別の開閉と件数（Issue #153）", ()
   })
 })
 
+describe("AgentRail 配下の行の字下げと文字サイズ（Issue #171）", () => {
+  // jsdom はレイアウトを計算しないので、位置関係は UAT のスクリーンショットで確かめる。
+  // ここでは「配下のリストだけが字下げされ、行の文字だけが一段小さい」というクラスの割り当てを固定する。
+  it("展開時のリストだけを字下げし、見出しは字下げしない", () => {
+    runsMock.current = [run({ detail: "長い日本語の作業名" })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    const [headerList, runList] = document.querySelectorAll("[data-project-path] > ul")
+    expect(headerList.className).not.toContain("pl-3")
+    expect(runList.className).toContain("pl-3")
+    expect(runList.textContent).toContain("長い日本語の作業名")
+  })
+
+  it("主表示と補足は 11px、案件名と件数は text-xs のまま", () => {
+    runsMock.current = [finishedRun({ detail: "主表示", startedAt: STARTED_AT })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    const labels = screen.getByText("主表示").parentElement!
+    expect(labels.className).toContain("text-[11px]")
+    expect(labels.textContent).toContain(hhmm(FINISHED_AT))
+    expect(screen.getByText("実行中 0・終了 1").className).toContain("text-xs")
+    expect(screen.getByText("ProjA").closest("button")!.className).toContain("text-xs")
+    expect(screen.getByText("ProjA").closest("button")!.className).not.toContain("text-[11px]")
+  })
+})
+
 const SidebarProvider = (props: import("react").ComponentProps<typeof PaneTestSidebarProvider>) => <PaneLayoutProvider><PaneTestSidebarProvider {...props} /></PaneLayoutProvider>

@@ -31,6 +31,9 @@ import { useAgentRuns, type AgentRun } from "@/hooks/useAgentRuns"
 // ようにした。閉じても見出しに実行中 / 終了の件数が残るので、複数案件を並行しても「どこに
 // 何が残っているか」を開かずに読める。同名の別フォルダは projectPath で分ける。開閉状態は
 // 画面内だけに持ち、保存しない（既定は開く）。
+//
+// Issue #171 で配下の行を一段字下げした（pl-3 + 行内 gap-1.5）。主表示・補足は text-xs（12px）
+// から 11px に下げ、ペイン最小幅 160px でも省略前に読める文字数が字下げ前を下回らない。
 
 /** 時刻を "HH:MM" で。経過秒のライブ更新はしない（タイマーを持たない）。 */
 const clock = (at: number) => (at > 0 ? new Date(at).toTimeString().slice(0, 5) : null)
@@ -93,7 +96,7 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
     <SidebarMenuItem>
       <SidebarMenuButton
         size="sm"
-        className="h-auto items-start"
+        className="h-auto items-start gap-1.5"
         onClick={() => onSelect(run)}
         tooltip={tooltip || undefined}
         title={tooltip || undefined}
@@ -103,7 +106,7 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
         ) : (
           <RunningDot className="mt-1" label={uiT("{{value0}} 稼働中", { value0: dogName(run) })} />
         )}
-        <span className={finished ? "min-w-0 flex-1 pr-8" : "min-w-0 flex-1"}>
+        <span className={finished ? "min-w-0 flex-1 pr-8 text-[11px] leading-4" : "min-w-0 flex-1 text-[11px] leading-4"}>
           <span className="block truncate">{primary}</span>
           {secondary && <span className="block truncate text-muted-foreground">{secondary}</span>}
         </span>
@@ -160,8 +163,10 @@ export function AgentRail({ onSelect }: { onSelect: (run: AgentRun) => void }) {
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 </SidebarMenu>
+                {/* 配下の行は一段字下げし、状態点を矢印の右・作業名を案件名の右に置いて所属を見せる
+                    （#171）。字下げで狭まる分は RunRow の文字を一段小さくして取り戻す。 */}
                 {open && (
-                  <SidebarMenu>
+                  <SidebarMenu className="pl-3">
                     {group.runs.map((run) => <RunRow key={run.id} run={run} onSelect={onSelect} onDismiss={dismiss} />)}
                   </SidebarMenu>
                 )}
