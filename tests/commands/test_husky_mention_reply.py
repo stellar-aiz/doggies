@@ -91,6 +91,13 @@ def test_the_edited_text_is_posted_to_the_thread_once(desk: Desk) -> None:
     assert len(desk.posts()) == 1
 
 
+def test_characters_nobody_can_see_are_not_posted(desk: Desk) -> None:
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "secret")
+    desk.act(f"14 日\u200bです{hidden}\u202e {family}")
+    assert desk.posts()[0]["card"]["fallback"] == f"14 日です {family}"
+
+
 def test_what_was_shown_is_sent_even_if_the_stored_draft_changed(desk: Desk) -> None:
     desk.answer(status="draft", attempts=1, answer="すり替えた文")
     desk.act(DRAFT)
@@ -245,6 +252,16 @@ def test_a_round_with_nothing_new_leaves_no_run_folder(chat: Chat) -> None:  # n
         **{"connector": "chat", "ok": True, "received": 0, "others": 0, "expired": 0, "duplicates": 0},
         "restarted": None,
     }
+    assert _runs(chat) == []
+
+
+def test_a_broken_mention_is_counted_without_a_folder_every_minute(chat: Chat) -> None:  # noqa: F811
+    chat.reply([_mention()])
+    chat.run()
+    (stored,) = [path for path in chat.base.glob("*/*.json") if path.name != "state.json"]
+    stored.write_text("{", encoding="utf-8")
+    chat.reply([])
+    assert _round(chat)[-1]["payload"] == {"ok": True, "unusable": 1}
     assert _runs(chat) == []
 
 

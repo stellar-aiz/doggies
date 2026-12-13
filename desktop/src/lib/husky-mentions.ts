@@ -39,6 +39,12 @@ const MAX_INTERVAL_MS = 15 * 60_000
 export const mentionDelay = (failures: number): number =>
   Math.min(MENTION_INTERVAL_MS * 2 ** Math.min(failures, 10), MAX_INTERVAL_MS)
 
+/** 1 回の見回りの上限。CLI の上限（1 回 5 件、1 件に最長 6 分半）より長い。過ぎたら止めて、次の回に進む。 */
+export const CHECK_LIMIT_MS = 40 * 60_000
+
+/** ほかの処理が終わると変わる状態。何も無い回でも、これがあれば一覧を読み直す。 */
+export const isMoving = (m: Mention): boolean => m.status === 'waiting' || m.status === 'answering' || m.status === 'sending'
+
 /** 設定を直すまで、何度見に行っても同じ結果になる失敗。ほか（通信・時間切れなど）は間隔を延ばして続ける。 */
 const NEEDS_SETUP = new Set([
   'no_user_id', 'user_id_undeclared', 'missing_settings', 'settings_unreadable', 'invalid', 'no_capability',
@@ -89,14 +95,22 @@ export function runAnswerMentions(
   }
 }
 
-/** 24 時間以内のメンションと下書き。読めない connector があっても、読めた分を返す。 */
+/**
+ * 24 時間以内のメンションと下書き。読めない connector があれば失敗にする。空の一覧として返すと、確認を待っている行が
+ * 黙って消えるため。チャットの設定をしていない connector は、ほかの行があれば数えない。
+ */
 export function listMentions(repoRoot: string, projectDir: string): Promise<Mention[]> {
   return spawnOneShot(
     repoRoot,
     ['husky', 'mentions', '--json', '--', projectDir],
     'doggies husky mentions closed without emitting a result',
-    (envelope) => (envelope.event === 'husky_mentions_listed' ? { value: envelope.payload.mentions } : undefined),
+    (envelope) => (envelope.event === 'husky_mentions_listed' ? readList(envelope.payload) : undefined),
   )
+}
+
+function readList({ mentions, errors }: { mentions: Mention[]; errors: { detail_code: string }[] }): { value: Mention[] } | { error: Error } {
+  const failed = errors.find((e) => mentions.length === 0 || e.detail_code !== 'missing_settings')
+  return failed ? { error: new Error(`husky mentions: ${failed.detail_code}`) } : { value: mentions }
 }
 
 export type MentionReply = { status: string | null; reason: string | null; message: string | null }

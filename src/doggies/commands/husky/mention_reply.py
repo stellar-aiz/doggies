@@ -29,7 +29,7 @@ from rich.markup import escape
 from doggies.commands.console_encoding import MARK_NG, MARK_OK, pin_utf8_streams
 from doggies.commands.husky.chat_lock import SessionBusy, acquire_chat_lock
 from doggies.commands.husky.journal import publish_document
-from doggies.commands.husky.mention_answer import ANSWER_LIMIT, rejection
+from doggies.commands.husky.mention_answer import ANSWER_LIMIT, rejection, visible
 from doggies.commands.jsonl_wire import write_utf8_line
 from doggies.services.connector_mentions import (
     MAX_ATTEMPTS,
@@ -235,6 +235,7 @@ def _act(
     """操作を 1 つ行い、行った後の状態を返す。行わなかったときは :class:`_Refused`。"""
     entry, item = _find(project, connector, mention_id, sha256)
     sending = action in ("send", "resend")
+    text = visible(text)
     if sending:
         if action == "send" and item.expired:
             raise _Refused("expired")

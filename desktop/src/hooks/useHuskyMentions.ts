@@ -24,6 +24,8 @@ export type HuskyMentionsContextType = {
   projects: Record<string, ProjectMentions>
   /** 案件を開いた。起動してから一度でも開いた案件を見に行く。直した設定で試し直す合図も兼ねる。 */
   open: (projectDir: string) => void
+  /** チャットの設定を保存した。設定が足りなくて止まっている案件と、connector が無かった案件を確かめ直す。 */
+  settingsSaved: () => void
   /** 止める・再開する。この端末の案件ごとに覚える。 */
   setStopped: (projectDir: string, stopped: boolean) => void
   /** 間隔を待たずに、もう一度見に行く。 */

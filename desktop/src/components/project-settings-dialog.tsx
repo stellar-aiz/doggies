@@ -1,5 +1,6 @@
 import { renderUiMessage, translate as uiT } from "@/lib/i18n"
 import { errorUiMessage, type UiMessage } from "@/lib/ui-message"
+import { useHuskyMentions } from "@/hooks/useHuskyMentions"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useCallback, useEffect, useState } from "react"
 import { Loader2, Settings } from "lucide-react"
@@ -99,6 +100,7 @@ export function ProjectSettingsDialog({
   // plugin の入口（#2716）。読めなければ空。
   const [actions, setActions] = useState<PluginAction[]>([])
   const refreshProjectType = useRefreshProjectType()
+  const mentionsSettingsSaved = useHuskyMentions()?.settingsSaved
   const orgNote = orgId
     ? uiT("組織（org）に保存します。同じ組織の他のプロジェクトにも効きます。")
     : orgName
@@ -195,6 +197,7 @@ export function ProjectSettingsDialog({
             failed_count: failed.length,
           })
         }
+        if (changes.length > failed.length) mentionsSettingsSaved?.()
         if (failed.length) {
           setInitial((prev) => (prev ? { ...prev, type: form.type, autoPatrol: form.autoPatrol, notify: { ...prev.notify, ...saved } } : prev))
           setForm((prev) => (prev ? { ...prev, notify: { ...prev.notify, ...saved } } : prev))

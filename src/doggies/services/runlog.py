@@ -822,7 +822,8 @@ class RunLog:
         """失敗せずに閉じたら、この run のフォルダを残さない（#177）。
 
         1 分ごとに見に行って何も無かった回のためのもの。呼ぶ側は、その回があったことを別の既存の記録
-        （Desktop のアプリログ）に残す。例外か ``mark_failed`` があれば、フォルダは残る。
+        （Desktop のアプリログ）に残す。例外か ``mark_failed``、リンクを確かめられなかった
+        記録があれば、フォルダは残る。
         """
         self._discard = True
 
@@ -872,7 +873,7 @@ class RunLog:
                 self.write_summary(status="failed", ended_at=ended_at)
             else:
                 self.write_summary(status="completed", ended_at=ended_at)
-                if self._discard and self._refused is None:
+                if self._discard and self._refused is None and not self._link_check_failures:
                     self._discard_dir()
         finally:
             if self._cv_token is not None:

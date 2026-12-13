@@ -10,6 +10,8 @@ const cli = vi.hoisted(() => ({
   calls: [] as SpawnDoggiesOptions[],
   provides: ["mentions", "notification"] as string[],
   rows: [] as unknown[] | null,
+  errors: [] as unknown[],
+  killed: 0,
   check: null as unknown as (emit: Emit, close: (code: number) => void) => void,
   reply: null as unknown as (emit: Emit, close: (code: number) => void, text: string | null) => void,
   diagnostic: vi.fn(),
@@ -23,12 +25,12 @@ vi.mock("@/lib/doggies", () => ({
     const verb = options.args.slice(0, 2).join(" ")
     queueMicrotask(() => {
       if (verb === "connector list") emit("connectors_listed", { connectors: [{ name: "any-chat", status: "installed", provides: cli.provides }] })
-      else if (verb === "husky mentions") { if (cli.rows) emit("husky_mentions_listed", { mentions: cli.rows, errors: [] }) }
+      else if (verb === "husky mentions") { if (cli.rows) emit("husky_mentions_listed", { mentions: cli.rows, errors: cli.errors }) }
       else if (verb === "husky answer-mentions") return cli.check(emit, close)
       else if (verb === "husky reply-mention") return cli.reply(emit, close, options.stdinLine ? JSON.parse(options.stdinLine).text : null)
       close(0)
     })
-    return { kill: async () => {}, terminate: async () => {} }
+    return { kill: async () => { cli.killed++ }, terminate: async () => {} }
   },
 }))
 vi.mock("@/lib/project-settings", () => ({ getProjectSetting: async () => "claude" }))
@@ -80,8 +82,9 @@ const records = () => cli.diagnostic.mock.calls.map(([f]) => f).filter((f) => f.
 /** Husky のタブを開き、稼働の有無を見えるようにする。 */
 function Probe() {
   const { setAgent } = useWorkspaceFocus()
-  const since = useHuskyMentions()?.projects["/proj/a"]?.answeringSince
-  return <><button onClick={() => setAgent("work")}>husky</button><output data-testid="run">{since == null ? "idle" : "answering"}</output></>
+  const mentions = useHuskyMentions()
+  const since = mentions?.projects["/proj/a"]?.answeringSince
+  return <><button onClick={() => setAgent("work")}>husky</button><button onClick={() => mentions?.settingsSaved()}>saved</button><output data-testid="run">{since == null ? "idle" : "answering"}</output></>
 }
 const App = () => (
   <PaneLayoutProvider><WorkspaceFocusProvider><HuskyMentionsProvider><Probe /><AiAgentPanel /></HuskyMentionsProvider></WorkspaceFocusProvider></PaneLayoutProvider>
@@ -104,6 +107,8 @@ beforeEach(() => {
   cli.calls = []
   cli.provides = ["mentions", "notification"]
   cli.rows = [row()]
+  cli.errors = []
+  cli.killed = 0
   cli.check = quiet
   cli.reply = (emit, close) => { emit("husky_mention_replied", { id: "m1", status: "sent", reason: null, message: null }); close(0) }
   cli.project = PROJECTS[0]
@@ -191,6 +196,61 @@ describe("見回り", () => {
     expect(checks()).toHaveLength(3)
     await pass(60_000)
     expect(checks()).toHaveLength(4)
+  })
+
+  it("ほかの処理の途中の物があれば、何も無い回でも読み直し、終わったら読み直さない", async () => {
+    cli.rows = [row({ status: "answering", answer: null })]
+    await open()
+    expect(screen.getByText("下書きを作成中")).toBeTruthy()
+    cli.rows = [row()]
+    await pass(60_000)
+    expect(screen.getByText("下書きあり")).toBeTruthy()
+    const read = of("husky mentions").length
+    await pass(180_000)
+    expect(of("husky mentions")).toHaveLength(read)
+  })
+
+  it("チャットの設定が無い案件と connector の無い案件は、設定を保存すると見に行き始める", async () => {
+    cli.check = failWith("missing_settings")
+    await open()
+    await pass(600_000)
+    expect(checks()).toHaveLength(1)
+    cli.check = quiet
+    await click("saved")
+    expect(checks()).toHaveLength(2)
+    expect(screen.getByRole("button", { name: "止める" })).toBeTruthy()
+    cleanup()
+    cli.calls = []
+    cli.provides = ["notification"]
+    await open()
+    cli.provides = ["mentions", "notification"]
+    await click("saved")
+    expect(checks()).toHaveLength(1)
+  })
+
+  it("終わらない回は上限で止めて、次の回に進む", async () => {
+    cli.check = () => {}
+    await open()
+    await pass(39 * 60_000)
+    expect([checks().length, cli.killed]).toEqual([1, 0])
+    cli.check = quiet
+    await pass(2 * 60_000)
+    expect([checks().length, cli.killed]).toEqual([2, 1])
+    expect(records().map((r) => r.mention_outcome)).toContain("no_result")
+  })
+
+  it("一覧を読めない connector があれば、前の一覧を残して記録する。使えないファイルの数も記録する", async () => {
+    cli.rows = [row({ status: "unconfirmed" })]
+    await open()
+    cli.rows = []
+    cli.errors = [refused("unsafe_path")]
+    cli.check = (emit, close) => {
+      emit("husky_mentions_received", received(1)); emit("husky_mentions_finished", { ok: true, unusable: 2 }); close(0)
+    }
+    await pass(60_000)
+    expect(screen.getByText("送れたか要確認")).toBeTruthy()
+    expect(records().map((r) => r.mention_action)).toContain("list_failed")
+    expect(records().at(-2) ?? {}).toMatchObject({ unusable_count: 2 })
   })
 
   it("終わりの行が無いまま落ちたら、動いているように見せない", async () => {

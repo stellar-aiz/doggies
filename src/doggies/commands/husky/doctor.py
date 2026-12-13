@@ -910,11 +910,19 @@ _MENTION_DESKTOP_NEXT = {
 }
 
 
+#: 使えないファイルだけが理由の回は RunLog を残さないので、理由の見方を示す。
+_MENTION_UNUSABLE_NEXT = (
+    "使えないメンションのファイルがある。`doggies husky answer-mentions <案件>` を 1 回実行し、"
+    "RunLog の mention_answer_input の skipped で理由ごとの数を見る"
+)
+
+
 def _desktop_mention_diagnostics(directory: Path | None = None) -> dict:
     """Desktop が 1 分ごとに見に行った記録。何も無い回は RunLog が無いので、数と最後の時刻だけを出す。"""
     from doggies.services.desktop_applog import app_log_dir
 
     quiet, last_quiet = 0, ""
+    unusable: dict = {}
     steps: list[dict] = []
     for path in sorted((directory or app_log_dir()).glob("doggies-desktop*.log"), key=lambda p: p.stat().st_mtime_ns):
         try:
@@ -931,6 +939,9 @@ def _desktop_mention_diagnostics(directory: Path | None = None) -> dict:
             except ValueError:
                 continue
             stamp = match[1].strip()
+            if fields.get("mention_action") == "checked":
+                count = fields.get("unusable_count")
+                unusable = {"count": count, "at": stamp, "next": _MENTION_UNUSABLE_NEXT} if count else {}
             if fields.get("mention_outcome") == "quiet":
                 quiet, last_quiet = quiet + 1, stamp
                 continue
@@ -938,7 +949,9 @@ def _desktop_mention_diagnostics(directory: Path | None = None) -> dict:
             steps.append({"at": stamp, **fields, **({"next": hint} if hint else {})})
     if not quiet and not steps:
         return {}
-    return {"quiet_checks": quiet, "last_quiet": last_quiet, "steps": steps[-20:]}
+    return {"quiet_checks": quiet, "last_quiet": last_quiet, "steps": steps[-20:]} | (
+        {"unusable": unusable} if unusable else {}
+    )
 
 
 def _desktop_chat_step(project: Path, match: re.Match[str]) -> dict:

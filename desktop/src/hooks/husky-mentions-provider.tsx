@@ -5,7 +5,7 @@ import { recordAppDiagnostic } from "@/lib/app-log"
 import { listConnectors } from "@/lib/connectors"
 import type { HuskyMentionReceived } from "@/lib/doggies"
 import {
-  canReceiveMentions, judgeCheck, listMentions, mentionDelay, replyMention, runAnswerMentions,
+  CHECK_LIMIT_MS, canReceiveMentions, isMoving, judgeCheck, listMentions, mentionDelay, replyMention, runAnswerMentions,
   type Mention, type MentionAction, type MentionCheck,
 } from "@/lib/husky-mentions"
 import { REPO_ROOT } from "@/lib/repoRoot"
@@ -27,6 +27,8 @@ function readStopped(): string[] {
 /** 見回りの状態。案件ごとに 1 つ。描画に使わない物だけを持つ。 */
 type Loop = {
   timer?: ReturnType<typeof setTimeout>
+  /** 走っている回の上限。 */
+  limit?: ReturnType<typeof setTimeout>
   running: boolean
   /** 続けて失敗した回数。次の回までの間隔を決める。 */
   failures: number
@@ -79,10 +81,11 @@ export function HuskyMentionsProvider({ children }: { children: ReactNode }) {
     }
   }, [patch])
 
-  // 何も無い回は一覧を読み直さない。初めてのときと、24 時間を過ぎて一覧から外れる物が出たときだけ読む。
+  // 何も無い回は一覧を読み直さない。読むのは、初めてのとき、24 時間を過ぎて一覧から外れる物が出たとき、ほかの処理
+  // （前に開いていた Desktop が残した下書き作りなど）の途中の物があるときだけ。
   const refreshIfNeeded = useCallback(async (dir: string, changed: boolean) => {
     const shown = listed.current.get(dir)
-    const stale = shown?.some((m) => m.status !== "unconfirmed" && Date.now() - Date.parse(m.at) > KEEP_MS)
+    const stale = shown?.some((m) => isMoving(m) || m.status !== "unconfirmed" && Date.now() - Date.parse(m.at) > KEEP_MS)
     if (changed || !shown || stale) await refresh(dir)
   }, [refresh])
 
@@ -105,15 +108,18 @@ export function HuskyMentionsProvider({ children }: { children: ReactNode }) {
     let answering = 0
     let finished: boolean | null = null
     let wireError: string | null = null
+    let unusable = 0
     let settled = false
     const settle = async (code: number | null) => {
       if (settled) return
       settled = true
+      clearTimeout(loop.limit)
       const result = judgeCheck(received, answering, finished, wireError)
       const news = received.reduce((n, r) => n + (r.received ?? 0), 0)
       recordAppDiagnostic({
         event: "husky_mentions", mention_action: "checked", mention_outcome: result.outcome,
-        received_count: news, answering_count: answering, duration_ms: Date.now() - startedAt, ...(code !== null && { code }),
+        received_count: news, answering_count: answering,
+        ...(unusable > 0 && { unusable_count: unusable }), duration_ms: Date.now() - startedAt, ...(code !== null && { code }),
       })
       loop.running = false
       if (disposed.current) return
@@ -126,7 +132,7 @@ export function HuskyMentionsProvider({ children }: { children: ReactNode }) {
       if (loop.waiting) return
       schedule(dir, Math.max(mentionDelay(loop.failures) - (Date.now() - startedAt), 1_000))
     }
-    runAnswerMentions({
+    const run = runAnswerMentions({
       repoRoot: REPO_ROOT,
       projectDir: dir,
       onEvent: (envelope) => {
@@ -137,12 +143,16 @@ export function HuskyMentionsProvider({ children }: { children: ReactNode }) {
             patch(dir, () => ({ answeringSince: startedAt }))
             void refresh(dir)
           }
-        } else if (envelope.event === "husky_mentions_finished") finished = envelope.payload.ok
+        } else if (envelope.event === "husky_mentions_finished") {
+          finished = envelope.payload.ok
+          unusable = envelope.payload.unusable ?? 0
+        }
         else if (envelope.event === "error") wireError = envelope.payload.message
       },
       onClose: (result) => void settle(result?.code ?? null),
       onError: () => void settle(null),
     })
+    loop.limit = setTimeout(() => { run.cancel(); void settle(null) }, CHECK_LIMIT_MS)
   }, [patch, refresh, refreshIfNeeded, schedule])
   useEffect(() => { checkRef.current = check }, [check])
 
@@ -177,6 +187,9 @@ export function HuskyMentionsProvider({ children }: { children: ReactNode }) {
       recordAppDiagnostic({ event: "husky_mentions", mention_action: "connectors_failed" })
     })
   }, [checkNow, patch, refreshIfNeeded, schedule])
+
+  // 設定は組織の単位でも保存されるので、開いたことのある案件を全部確かめ直す
+  const settingsSaved = useCallback(() => { for (const dir of [...loops.current.keys()]) open(dir) }, [open])
 
   const setStopped = useCallback((dir: string, next: boolean) => {
     isStopped(dir) // 保存した一覧を先に読む
@@ -225,13 +238,13 @@ export function HuskyMentionsProvider({ children }: { children: ReactNode }) {
     const current = loops.current
     return () => {
       disposed.current = true
-      for (const loop of current.values()) clearTimeout(loop.timer)
+      for (const loop of current.values()) { clearTimeout(loop.timer); clearTimeout(loop.limit) }
       current.clear()
     }
   }, [])
 
   const value = useMemo<HuskyMentionsContextType>(
-    () => ({ projects, open, setStopped, retry: checkNow, act }), [projects, open, setStopped, checkNow, act])
+    () => ({ projects, open, settingsSaved, setStopped, retry: checkNow, act }), [projects, open, settingsSaved, setStopped, checkNow, act])
   return <HuskyMentionsContext.Provider value={value}>{children}</HuskyMentionsContext.Provider>
 }
 

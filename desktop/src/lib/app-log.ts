@@ -56,6 +56,7 @@ export type AppDiagnostic = {
   reply_action?: 'send' | 'resend' | 'delivered' | 'discard'
   received_count?: number
   answering_count?: number
+  unusable_count?: number
   duration_ms?: number
   agent?: 'meeting' | 'work' | 'dev' | 'plan'
   // plugin の入口（#2716）。plugin 名と動作と件数だけ。入力値・引数・パスは載せない。

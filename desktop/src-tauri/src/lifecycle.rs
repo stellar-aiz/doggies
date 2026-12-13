@@ -284,7 +284,8 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                 )
             }),
             "connector_count" | "changed_count" | "failed_count" | "fetched_count"
-            | "fetch_failed_count" | "made_count" | "received_count" | "answering_count" => value.as_u64().is_some_and(|n| n <= 1_000),
+            | "fetch_failed_count" | "made_count" | "received_count" | "answering_count"
+            | "unusable_count" => value.as_u64().is_some_and(|n| n <= 1_000),
             // Minutes from chat (#164): what happened and how many, never dates, connector
             // names or failure text (those are in the project RunLog).
             "chat_action" => value
@@ -494,7 +495,7 @@ mod tests {
     #[test]
     fn husky_mentions_keep_outcome_counts_and_time_only() {
         for outcome in ["quiet", "answered", "not_configured", "blocked", "failed", "no_result"] {
-            let sent = json!({"event":"husky_mentions", "mention_action":"checked", "mention_outcome":outcome, "received_count":1, "answering_count":1, "duration_ms":812, "code":0});
+            let sent = json!({"event":"husky_mentions", "mention_action":"checked", "mention_outcome":outcome, "received_count":1, "answering_count":1, "unusable_count":1, "duration_ms":812, "code":0});
             assert_eq!(renderer_fields(sent.clone()).unwrap(), sent);
         }
         for action in ["stopped", "resumed", "save_failed", "list_failed", "connectors_failed"] {

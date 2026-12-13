@@ -101,8 +101,8 @@ def run_answer_mentions(
     if checked:
         return _answer_all(project, [_parse_checked(project, value) for value in checked], backend_name)
     with _wire(json_output) as emit:
-        rc = _answer_found(project, backend_name, receive=receive, emit=emit)
-        emit("husky_mentions_finished", {"ok": rc == 0})
+        rc, unusable = _answer_found(project, backend_name, receive=receive, emit=emit)
+        emit("husky_mentions_finished", {"ok": rc == 0, "unusable": unusable})
     return rc
 
 
@@ -127,12 +127,13 @@ def _wire(json_output: bool) -> Iterator[Emit]:
         os.close(wire)
 
 
-def _answer_found(project: Path, backend_name: str, *, receive: bool, emit: Emit) -> int:
-    found, ok = _collect(project, receive=receive, emit=emit)
+def _answer_found(project: Path, backend_name: str, *, receive: bool, emit: Emit) -> tuple[int, int]:
+    """終了コードと、壊れているなどで使えなかったメンションの数。"""
+    found, ok, unusable = _collect(project, receive=receive, emit=emit)
     if not found:
         if ok:
             console.print("まだ応えていないメンションはありません")
-        return 0 if ok else 1
+        return (0 if ok else 1), unusable
     emit("husky_mentions_answering", {"count": len(found)})
     argv = ["husky", "answer-mentions", confinement.PROJECT_PLACEHOLDER, "--backend", backend_name]
     for item in found:
@@ -150,7 +151,7 @@ def _answer_found(project: Path, backend_name: str, *, receive: bool, emit: Emit
     )
     if rc is None:
         rc = _answer_all(project, found, backend_name)
-    return rc or (0 if ok else 1)
+    return rc or (0 if ok else 1), unusable
 
 
 def _parse_checked(project: Path, value: str) -> Found:
@@ -158,10 +159,15 @@ def _parse_checked(project: Path, value: str) -> Found:
     return Found(project / path, sha256)
 
 
-def _collect(project: Path, *, receive: bool, emit: Emit) -> tuple[list[Found], bool]:
-    """全部の connector から、今回答えるメンション。受け取れないか設定の足りない connector があれば、2 つ目が偽。"""
+def _collect(project: Path, *, receive: bool, emit: Emit) -> tuple[list[Found], bool, int]:
+    """全部の connector から、今回答えるメンション。受け取れないか設定の足りない connector があれば、2 つ目が偽。
+
+    3 つ目は、使えないファイルの数。直るまで毎回同じ数になるので、それだけでは RunLog を残さず、数を呼んだ側に返す。
+    理由ごとの数は ``--receive`` なしで実行すれば RunLog に残る。
+    """
     found: list[Found] = []
     ok = quiet = True
+    unusable = 0
     with RunLog(cwd=project, dog="husky", run_kind="mention-input") as runlog:
         entries = providers(MENTIONS)
         if not entries:
@@ -169,7 +175,7 @@ def _collect(project: Path, *, receive: bool, emit: Emit) -> tuple[list[Found], 
             runlog.mark_failed("mention_answer_input_failed")
             console.print("[yellow]メンションを受け取れる connector が入っていません[/]")
             emit("husky_mentions_received", {"connector": None, "ok": False, "detail_code": "no_connector"})
-            return [], False
+            return [], False, 0
         for entry in entries:
             if receive:
                 received = _receive(project, entry)
@@ -188,6 +194,7 @@ def _collect(project: Path, *, receive: bool, emit: Emit) -> tuple[list[Found], 
                 continue
             taken = unanswered.mentions[: MENTIONS_PER_RUN - len(found)]
             found += taken
+            unusable += sum(n for reason, n in unanswered.skipped.items() if reason not in _USUAL)
             runlog.event_sync(
                 "mention_answer_input",
                 stage=_STAGE,
@@ -201,11 +208,13 @@ def _collect(project: Path, *, receive: bool, emit: Emit) -> tuple[list[Found], 
             runlog.mark_failed("mention_answer_input_failed")
         elif receive and quiet and not found:
             runlog.discard_if_clean()
-    return found, ok
+    return found, ok, unusable
 
 
 #: 受け取りの結果のうち、1 つでもあれば RunLog を残す欄。
 _NOTABLE = ("received", "others", "expired", "duplicates", "restarted")
+#: 拾わない理由のうち、ふつうに起きるもの。ほかは、ファイルが壊れているか置き換えられている。
+_USUAL = ("answered", "expired", "gave_up")
 
 
 def _receive(project: Path, entry: ConnectorEntry) -> dict[str, Any]:
@@ -387,7 +396,7 @@ async def _ask(
             async with resolve(ctx.spec, ctx=ctx, backend_name=backend_name) as backend:
                 reason = None
                 for _ in range(2):
-                    text = (await backend.turn(prompt)).text.strip()
+                    text = visible((await backend.turn(prompt)).text)
                     reason = rejection(text, limit=limit)
                     if reason is None:
                         return text
@@ -411,6 +420,8 @@ _FILES_OR_DOMAINS = "md|zip|py|mov"
 _SUBDOMAIN = (
     r"(?:[a-z0-9-]\.[a-z0-9-]*[a-z][a-z0-9-]*|[a-z][a-z0-9-]*\.[^\x00-\x7f][^\s./]*)"
     rf"\.(?:{_FILES_OR_DOMAINS})(?![a-z0-9])"
+    # ``.zip`` と ``.mov`` は数字だけの名前も取得できるドメインなので、英字の名前が左に付けば断る
+    r"|[a-z][a-z0-9-]*\.[0-9]+\.(?:zip|mov)(?![a-z0-9])"
 )
 #: 空白を空けずに書いた項目の番号（``1.KPI``・``1.As-Is``）。ドメインと紛れるので、URL の検査の前に外す。大文字で始まる
 #: 語だけ。``15.AI`` のように 2 桁までの数字だけのドメインは見分けられずに通る。
@@ -422,8 +433,10 @@ _REJECTIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "secret",
         re.compile(
-            r"xox[a-z]-|xapp-|\bsk-[A-Za-z0-9_-]{16}|\bgh[a-z]_[A-Za-z0-9]{16}|github_pat_|\bAKIA[0-9A-Z]{12}"
-            r"|\bAIza[\w-]{20}|\beyJ[\w-]{10,}\.|-----BEGIN |[A-Za-z0-9+=]{40}",
+            r"xox[a-z]-|xapp-|\bglpat-|\b[sr]k_(?:live|test)_|\bnpm_[A-Za-z0-9]{20}|\bsk-[A-Za-z0-9_-]{16}|\bgh[a-z]_[A-Za-z0-9]{16}|github_pat_|\bAKIA[0-9A-Z]{12}"
+            r"|\bAIza[\w-]{20}|\beyJ[\w-]{10,}\.|-----BEGIN |[A-Za-z0-9+=]{40}"
+            # AWS の秘密鍵。``/`` を含むので、大文字・小文字・数字が全部あるものだけを鍵とみなし、資料のパスと分ける
+            r"|(?<![A-Za-z0-9/+=])(?=[a-z0-9/+]*[A-Z])(?=[A-Z0-9/+]*[a-z])(?=[A-Za-z/+]*[0-9])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])",
             re.A,
         ),
     ),
@@ -459,6 +472,16 @@ _REPAIR = {
     "secret": "鍵や token のように見える文字列が入っています",
     "broadcast": "チャットの宛先の指定が入っています",
 }
+
+
+def visible(text: str) -> str:
+    """見えない文字を除いた文。人が確かめた文と、チャットに出る文を同じにする。絵文字をつなぐ ZWJ だけは残す。"""
+    kept: list[str] = []
+    for c in text:
+        joins = c == "\u200d" and kept and (kept[-1] == "\ufe0f" or unicodedata.category(kept[-1]) in ("So", "Sk"))
+        if joins or unicodedata.category(c) != "Cf":
+            kept.append(c)
+    return "".join(kept).strip()
 
 
 def rejection(text: str, *, limit: int) -> str | None:

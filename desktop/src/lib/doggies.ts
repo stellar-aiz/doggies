@@ -564,8 +564,8 @@ export type DoggiesEnvelope =
   // 1 件ごとの結果は出ないので、mentions --json（listed）で読み直す。replied は reply-mention --json。
   | { event: 'husky_mentions_received'; ts: string; level: 'info'; stage: null; payload: HuskyMentionReceived }
   | { event: 'husky_mentions_answering'; ts: string; level: 'info'; stage: null; payload: { count: number } }
-  | { event: 'husky_mentions_finished'; ts: string; level: 'info'; stage: null; payload: { ok: boolean } }
-  | { event: 'husky_mentions_listed'; ts: string; level: 'info'; stage: null; payload: { mentions: import('./husky-mentions').Mention[] } }
+  | { event: 'husky_mentions_finished'; ts: string; level: 'info'; stage: null; payload: { ok: boolean; unusable?: number } }
+  | { event: 'husky_mentions_listed'; ts: string; level: 'info'; stage: null; payload: { mentions: import('./husky-mentions').Mention[]; errors: { connector: string; detail_code: string; message: string }[] } }
   | { event: 'husky_mention_replied'; ts: string; level: 'info'; stage: null; payload: { id: string } & import('./husky-mentions').MentionReply }
   // ingest --scan --dry-run の候補 1 件（#1553）。path は project 相対・NFC 正規化済みで、
   // 選択後に --only へそのまま渡し返せる表現。

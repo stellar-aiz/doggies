@@ -859,4 +859,11 @@ def test_desktop_mention_diagnostics_counts_quiet_checks_and_keeps_the_rest(tmp_
     assert found["quiet_checks"] == 2 and "12:02" in found["last_quiet"]
     (step,) = found["steps"]
     assert step["mention_outcome"] == "blocked" and "もう一度試す" in step["next"]
+    assert "unusable" not in found
+    broken = line(4, "quiet").replace('"code":0', '"unusable_count":2')
+    (tmp_path / "doggies-desktop.log").write_text(text + broken, encoding="utf-8")
+    unusable = doctor._desktop_mention_diagnostics(tmp_path)["unusable"]
+    assert unusable["count"] == 2 and "answer-mentions" in unusable["next"]
+    (tmp_path / "doggies-desktop.log").write_text(text + broken + line(5, "quiet"), encoding="utf-8")
+    assert "unusable" not in doctor._desktop_mention_diagnostics(tmp_path)
     assert doctor._desktop_mention_diagnostics(tmp_path / "none") == {}
