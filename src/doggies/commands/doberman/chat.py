@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import click
-from doggies.commands import conversation_folders, chat_shutdown
+from doggies.commands import conversation_folders, chat_shutdown, chat_title
 from doggies.commands.conversation_host import ConversationHost, LocalReply, Turn
 from doggies.commands.doberman import (
     context_mcp,
@@ -115,6 +115,7 @@ class Chat(ConversationHost):
             log.disk_event_filter = _omit_maintenance_text
         # 題名は、まだ一度も送っていない会話の最初の依頼から一度だけ決める（#180）。再開した会話では決めない。
         self._titles_first_prompt = not record.get("sent") and record.get("title") is None
+        self.title_task: asyncio.Task | None = None
         self._before: dict = {}
         self._reviewed: list[minutes_ledger.Minutes] = []
         self._proposal_targets: list[minutes_ledger.Minutes] = []
@@ -321,21 +322,39 @@ class Chat(ConversationHost):
         return result
 
     def _title_from_first_prompt(self, turn: Turn, persisted: bool) -> None:
-        """最初の依頼の表示文を題名として一度だけ保存する（#180。LLM で要約しない）。
+        """最初の依頼から題名を一度だけ決める処理を裏で始める（#180）。回答の表示も次の入力も待たせない。
 
-        停止・失敗でも、そのターンが履歴に残れば題名を決める。提案・整理の会話は専用の題名を持つので決めない。
-        履歴か題名を保存できなければ無題のまま残し、``chat_titled`` を出さない（画面と記録を食い違わせない）。
+        停止・失敗でも、そのターンが履歴に残れば決める。提案・整理の会話は専用の題名を持つので決めない。
         """
         if not self._titles_first_prompt:
             return
         self._titles_first_prompt = False
         if not persisted or self._proposal_turn or self.record.get("title") is not None:
             return
-        self.record["title"] = journal.chat_title_from_prompt(turn.text)
-        if self.save():
-            self.event("chat_titled", turn_key=turn.key, title=self.record["title"])
-        else:
-            self.record["title"] = None
+        self.title_task = asyncio.get_running_loop().create_task(self._title(turn), name="title")
+        self.background.add(self.title_task)
+
+    async def _title(self, turn: Turn) -> None:
+        """小型モデルで 1 回だけ要約し、失敗・中断なら表示文の冒頭を保存して ``chat_titled`` を出す。
+
+        保存できなければ無題のまま残し、``chat_titled`` を出さない（画面と記録を食い違わせない）。
+        """
+        cancelled = False
+        try:
+            title, source = await chat_title.generate_or_fallback(
+                turn.text, cwd=self.project, backend_name=self.record["backend"], warn=lambda _: None
+            )
+        except asyncio.CancelledError:
+            cancelled = True
+            title, source = chat_title.fallback_title(turn.text), "cancelled"
+        if self.record.get("title") is None:
+            self.record["title"] = title
+            if self.save():
+                self.event("chat_titled", turn_key=turn.key, title=title, source=source)
+            else:
+                self.record["title"] = None
+        if cancelled:
+            raise asyncio.CancelledError
 
 
 def _warn_missing_long_lived_token(chat: Chat, backend_name: str) -> None:
@@ -452,6 +471,11 @@ async def run(
                 reader.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await reader
+                # 途中で終わったときは題名の生成を打ち切る。打ち切っても代替の題名は保存される（#180）。
+                if chat.title_task is not None and not chat.title_task.done():
+                    chat.title_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await chat.title_task
                 chat.finish(chat.closing or "error")
                 log.observer = None
 

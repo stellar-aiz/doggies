@@ -111,26 +111,8 @@ def _read_turn(path: Path, project: Path) -> dict:
     )
 
 
-# 会話の題名の上限と、題名の無い会話の表示名。Husky と同じ規則（#174）を Doberman に持つ（#180。犬間 import はしない）。
-CHAT_TITLE_MAX = 120
+# 題名の無い会話の一覧での表示名（Husky と同じ語。#180）。
 UNTITLED_CHAT = "無題の会話"
-_ATTACHMENT_MARKER = "\n\n対象パス:\n"
-_ATTACHMENT_INSTRUCTION = "\n\n添付ファイルを読んでから回答してください。"
-
-
-def chat_title_from_prompt(prompt: str) -> str:
-    """依頼の表示文（添付用の内部指示を除いた部分）から会話の題名を決める（#180）。
-
-    添付欄の判定は desktop の ``splitAttachmentPrompt`` と同じにし、画面の依頼文と題名をずらさない。
-    添付だけの依頼は desktop が定型の依頼文を補うので、それがそのまま題名になる。
-    """
-    head, marker, tail = prompt.rpartition(_ATTACHMENT_MARKER)
-    if marker:
-        lines = tail.split(_ATTACHMENT_INSTRUCTION, 1)[0].split("\n")
-        if all(line.startswith("- ") for line in lines):
-            prompt = head
-    text = prompt.strip()
-    return text[:CHAT_TITLE_MAX] + "…" if len(text) > CHAT_TITLE_MAX else text
 
 
 def _group_turns(turns: list[dict]) -> list[dict]:

@@ -189,16 +189,25 @@ async def test_stop_race_retains_partial_and_next_turn_is_unaffected(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_first_prompt_titles_once_without_llm_even_when_stopped(tmp_path, monkeypatch, capsys):
-    """#180 AC-4: 題名は最初の依頼の表示文で一度だけ決まる。停止しても決まり、続きや再開では変わらない。"""
+@pytest.mark.parametrize(
+    ("generated", "title", "source"), [("要約した題名", "要約した題名", "generated"), (None, "最初の依頼", "fallback")]
+)
+async def test_first_prompt_titles_once_even_when_stopped(tmp_path, monkeypatch, capsys, generated, title, source):
+    """#180 AC-4: 題名は最初の依頼から 1 回だけ要約し、失敗なら依頼文の冒頭にする。
+
+    停止しても決まり、続きや再開では変わらない。
+    """
     from doggies.commands import chat_title
 
-    async def forbidden(*args, **kwargs):
-        raise AssertionError("題名のために LLM を呼んだ")
-
-    monkeypatch.setattr(chat_title, "generate", forbidden)
     be = Backend(waiting=True)
     _install_fakes(monkeypatch, backend=be)
+    seen = []
+
+    async def summarize(text, **kwargs):
+        seen.append(text)
+        return generated
+
+    monkeypatch.setattr(chat_title, "generate", summarize)
     key = sk()
     first = prompt("最初の依頼\n\n対象パス:\n- 2_Data/a.md")
 
@@ -210,14 +219,46 @@ async def test_first_prompt_titles_once_without_llm_even_when_stopped(tmp_path, 
 
     await chat.run(tmp_path, key, backend_name="claude", commands=inputs())
     _install_fakes(monkeypatch, backend=be)
+    monkeypatch.setattr(chat_title, "generate", summarize)
     await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("再開後")), require_existing=True)
     rows = events(capsys)
     assert [r["payload"]["outcome"] for r in rows if r["event"] == "turn_completed"][0] == "stopped"
     titled = [r["payload"] for r in rows if r["event"] == "chat_titled"]
-    assert [(t["turn_key"], t["title"]) for t in titled] == [(first["turn_key"], "最初の依頼")]
+    assert [(t["turn_key"], t["title"], t["source"]) for t in titled] == [(first["turn_key"], title, source)]
+    assert seen == ["最初の依頼"]
     saved = records.read(tmp_path, key)
-    assert saved is not None and saved["title"] == "最初の依頼"
-    assert journal.list_turns(tmp_path)["conversations"][0]["title"] == "最初の依頼"
+    assert saved is not None and saved["title"] == title
+    assert journal.list_turns(tmp_path)["conversations"][0]["title"] == title
+
+
+@pytest.mark.asyncio
+async def test_title_generation_cut_off_by_cancellation_still_saves_the_fallback(tmp_path, monkeypatch, capsys):
+    """#180 AC-4: 会話のプロセスが途中で打ち切られ題名の生成が中断されても、依頼文の冒頭が題名として残る。"""
+    from doggies.commands import chat_title
+
+    _install_fakes(monkeypatch, backend=Backend())
+    started = asyncio.Event()
+
+    async def slow(text, **kwargs):
+        started.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(chat_title, "generate", slow)
+    key = sk()
+
+    async def inputs():
+        yield prompt("打ち切られる依頼")
+        await asyncio.Event().wait()
+
+    running = asyncio.create_task(chat.run(tmp_path, key, backend_name="claude", commands=inputs()))
+    await started.wait()
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    titled = [r["payload"] for r in events(capsys) if r["event"] == "chat_titled"]
+    assert [(t["title"], t["source"]) for t in titled] == [("打ち切られる依頼", "cancelled")]
+    saved = records.read(tmp_path, key)
+    assert saved is not None and saved["title"] == "打ち切られる依頼"
 
 
 @pytest.mark.asyncio
@@ -777,9 +818,13 @@ class Backend:
     async def interrupt(self):
         pass
 
+async def no_title(*args, **kwargs):
+    return None
+
 m.resolve = lambda spec, *, ctx, backend_name: Backend()
 m.preallocates_session_id = lambda _: False
 m.long_lived_token_warning = lambda *, backend_name: None
+m.chat_title.generate = no_title
 m.run_chat(project, chat_key=key, backend_name="claude", json_output=True)
 """
 
