@@ -33,7 +33,8 @@ import { useAgentRuns, type AgentRun } from "@/hooks/useAgentRuns"
 // 画面内だけに持ち、保存しない（既定は開く）。
 //
 // Issue #171 で配下の行を一段字下げした（pl-3 + 行内 gap-1.5）。主表示・補足は text-xs（12px）
-// から 11px に下げ、ペイン最小幅 160px でも省略前に読める文字数が字下げ前を下回らない。
+// から 11px に下げ、終了行の右余白の重複を除いて、ペイン最小幅 160px でも省略前に読める文字数が
+// 字下げ前を下回らない。
 
 /** 時刻を "HH:MM" で。経過秒のライブ更新はしない（タイマーを持たない）。 */
 const clock = (at: number) => (at > 0 ? new Date(at).toTimeString().slice(0, 5) : null)
@@ -106,7 +107,10 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
         ) : (
           <RunningDot className="mt-1" label={uiT("{{value0}} 稼働中", { value0: dogName(run) })} />
         )}
-        <span className={finished ? "min-w-0 flex-1 pr-8 text-[11px] leading-4" : "min-w-0 flex-1 text-[11px] leading-4"}>
+        {/* 「終了」ボタンの幅はボタン側の右余白（menu-action を持つ行の pr-8）が既に空けている。ボタンは
+            right-1 で 4px はみ出すので、ここで足すのはその分と隙間だけ（pr-2）。#171 の字下げで狭まった幅を
+            二重の余白で更に削らない。 */}
+        <span className={finished ? "min-w-0 flex-1 pr-2 text-[11px] leading-4" : "min-w-0 flex-1 text-[11px] leading-4"}>
           <span className="block truncate">{primary}</span>
           {secondary && <span className="block truncate text-muted-foreground">{secondary}</span>}
         </span>
