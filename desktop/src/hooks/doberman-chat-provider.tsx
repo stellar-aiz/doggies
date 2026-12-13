@@ -11,7 +11,9 @@ import { useMinutesJob } from "@/hooks/useMinutesJob"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { appendAppLog } from "@/lib/app-log"
 import { REPO_ROOT } from "@/lib/repoRoot"
-import { DobermanChatContext, type DobermanChatContextType, type DobermanPatrolJob, type DobermanProposalStatus, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
+import { DobermanChatContext, savedBodyReady, type DobermanChatContextType, type DobermanPatrolJob, type DobermanProposalStatus, type DobermanTidyStatus, type DobermanSavedTurnsEntry } from "@/hooks/useDobermanChat"
+
+type SavedTurnsState = { stamp: string; loading: boolean; turns?: DobermanSavedTurn[]; complete?: boolean; error?: string }
 
 /** tidyRunning は、開いたときに裏で起動した整理の会話で、最初のターンが終わるまでの鍵（#3735）。 */
 type ProposalState = { check?: DobermanProposalCheck; ledger?: DobermanProposalLedger; tidyRunning?: string | null }
@@ -69,7 +71,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const historySeqRef = useRef<Record<string, number>>({})
   // 会話ごとの保存済みの本文（#183）。一覧とは別に、選んだ会話だけ読む。鍵は `projectDir::chatKey`、stamp は読んだときの
   // 一覧のターン数と最後のターンで、一覧が変わった会話だけ読み直す。seq は応答の逆転を、deleted は削除後の復活を防ぐ。
-  const [savedTurns, setSavedTurns] = useState<Record<string, { stamp: string; loading: boolean; turns?: DobermanSavedTurn[]; complete?: boolean; error?: string }>>({})
+  const [savedTurns, setSavedTurns] = useState<Record<string, SavedTurnsState>>({})
   const savedTurnsSeq = useRef<Record<string, number>>({})
   const statusSeqRef = useRef<Record<string, number>>({})
   // 整備（`patrol`、#3208）。議事録化（MinutesJobProvider）と同じく実行の寿命をここで持ち、止めるのは停止の操作だけ。
@@ -140,10 +142,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], loading: false, error: String(error) } }))
     })
   }, [])
-  const savedTurnsOf = useCallback((projectDir: string, conversation: DobermanConversation) => {
-    const entry = savedTurns[savedTurnsKey(projectDir, conversation.id)]
-    return entry && { fresh: entry.stamp === savedTurnsStamp(conversation), loading: entry.loading, turns: entry.turns, complete: entry.complete === true, error: entry.error }
-  }, [savedTurns])
+  const savedTurnsOf = useCallback((projectDir: string, conversation: DobermanConversation) =>
+    savedTurnsEntry(savedTurns, projectDir, conversation), [savedTurns])
   const loadSavedTurns = useCallback((projectDir: string, conversation: DobermanConversation) => {
     const { id: chatKey } = conversation
     const stamp = savedTurnsStamp(conversation)
@@ -330,31 +330,26 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const historiesRef = useRef(histories)
   const savedTurnsRef = useRef(savedTurns)
   useEffect(() => { historiesRef.current = histories; savedTurnsRef.current = savedTurns }, [histories, savedTurns])
-  const savedBodyReady = (projectDir: string, key: string) => {
-    const conversation = historiesRef.current[projectDir]?.data?.conversations.find(c => c.id === key)
-    if (!conversation) return true
-    const entry = savedTurnsRef.current[savedTurnsKey(projectDir, key)]
-    return !!entry?.turns && entry.stamp === savedTurnsStamp(conversation) && entry.complete === true && !entry.loading
-  }
   // 送信を再開の意思表示とする（#188）。保存済み・終了済みの会話は、同じ鍵と保存された backend で再開してから一度だけ送る。
   const send = useCallback((projectDir: string, key: string, text: string, reviewMinutes = false, preserveDraft = false, onSent?: () => void, proposalRevision?: string) => perform(projectDir, key, async () => {
     let job = jobsRef.current[key]
-    const saved = histories[projectDir]?.data?.conversations.find(c => c.id === key)
+    const savedOf = () => historiesRef.current[projectDir]?.data?.conversations.find(c => c.id === key)
+    const saved = savedOf()
     if (!job || job.connection === 'closed') {
       if (saved?.resumable === false) throw new Error(`この会話を再開できません: ${saved.resume_reason}`)
       // 再開は保存済みか、今回起動して閉じた会話だけ。どちらでもなければ新しい会話を起動する。新規会話に黙って切り替えない。
-      job = job || saved
-        ? await startDobermanChat(projectDir, key, true, REPO_ROOT, saved?.backend ?? job?.backend)
-        : await startDobermanChat(projectDir, key, false, REPO_ROOT)
+      const resuming = !!(job || saved)
+      job = await startDobermanChat(projectDir, key, resuming, REPO_ROOT, resuming ? saved?.backend ?? job?.backend : undefined)
       accept([job])
     }
     if (cancelled.current.has(key)) return
-    if (!savedBodyReady(projectDir, key)) throw new Error('会話履歴を読み直しています。読み終えてから送ってください。')
+    const latest = savedOf()
+    if (latest && !savedBodyReady(savedTurnsEntry(savedTurnsRef.current, projectDir, latest))) throw new Error('会話履歴を読み直しています。読み終えてから送ってください。')
     const sent = await sendDobermanPrompt(job, text, reviewMinutes, proposalRevision)
     if (!reviewMinutes && !preserveDraft) { setDraft(key, ''); onSent?.() }
     accept([sent])
     if (cancelled.current.has(key)) await stopDobermanTurn(sent)
-  }), [perform, accept, setDraft, histories])
+  }), [perform, accept, setDraft])
   // 開いたときに裏で起動する会話（更新案・整理）。最初のターンを送り、送った後に止められていたら止める。
   const launchBackground = useCallback((projectDir: string, chatKey: string, sendFirst: (job: DobermanJob) => Promise<DobermanJob>) =>
     perform(projectDir, chatKey, async () => {
@@ -480,6 +475,11 @@ function autoPatrolLog(projectDir: string) {
 }
 
 /** 保存済みの本文の鍵。案件ごとに分け、別の案件の同じ鍵と混ざらないようにする（#183）。 */
+function savedTurnsEntry(savedTurns: Record<string, SavedTurnsState>, projectDir: string, conversation: DobermanConversation): DobermanSavedTurnsEntry | undefined {
+  const entry = savedTurns[savedTurnsKey(projectDir, conversation.id)]
+  return entry && { fresh: entry.stamp === savedTurnsStamp(conversation), loading: entry.loading, turns: entry.turns, complete: entry.complete === true, error: entry.error }
+}
+
 function savedTurnsKey(projectDir: string, chatKey: string) {
   return `${projectDir}::${chatKey}`
 }

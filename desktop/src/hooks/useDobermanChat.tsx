@@ -93,6 +93,8 @@ export type DobermanChatContextType = {
 }
 /** 保存済みの本文の 1 件（#183）。 */
 export type DobermanSavedTurnsEntry = { fresh: boolean; loading: boolean; turns?: DobermanSavedTurn[]; complete: boolean; error?: string }
+/** 本文が今の一覧の行に欠けなく揃ったか。画面の表示（useSavedTurns）と送信直前の確認（#188）で共有する。 */
+export const savedBodyReady = (entry: DobermanSavedTurnsEntry | undefined) => !!entry?.turns && entry.fresh && entry.complete && !entry.loading
 
 export const DobermanChatContext = createContext<DobermanChatContextType | null>(null)
 export function useDobermanChat() {
@@ -118,7 +120,7 @@ export function useSavedTurns(projectDir: string | undefined, conversation: Dobe
   }, [projectDir, conversation, loading, settled, loadSavedTurns])
   return {
     turns: entry?.turns,
-    ready: !conversation || (!!entry?.turns && entry.fresh && entry.complete && !loading),
+    ready: !conversation || savedBodyReady(entry),
     loading,
     incomplete: !!entry?.turns && !entry.complete && !loading,
     error: entry?.error,

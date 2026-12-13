@@ -409,6 +409,16 @@ const starts = () => mock.invoke.mock.calls.filter(c => c[0] === 'start_doberman
 const sends = () => mock.invoke.mock.calls.filter(c => c[0] === 'send_doberman_prompt')
 const typeDraft = (text: string) => fireEvent.change(screen.getByRole('textbox'), { target: { value: text } })
 const sendButton = () => screen.getByRole('button', { name: '送信' }) as HTMLButtonElement
+/** 会話の起動（再開を含む）を止めておき、返した関数で完了させる。 */
+const gateStart = () => {
+  let release!: () => void
+  const original = mock.invoke.getMockImplementation()!
+  mock.invoke.mockImplementation(async (command: string, args?: { request: { chatKey: string } }) => {
+    if (command === 'start_doberman_chat') await new Promise<void>(resolve => { release = resolve })
+    return original(command, args)
+  })
+  return () => release()
+}
 it('#188 AC-3: 一覧で再開できない会話は、本文を読め、理由を示し、送信ボタンでも Enter でも AI を起動しない', async () => {
   mock.history.conversations.push({
     id: 'sk1-old', chat_key: 'sk1-old', resumable: false, resume_reason: 'chat_record_missing', at: '2026-10-24', author: null, title: '記録の欠けた会話',
@@ -478,12 +488,7 @@ it('#188 AC-2: 今回起動して閉じた会話は、一覧を読み直さず�
 })
 it('#188 AC-2: 保存済みの会話は、送信ボタンで同じ鍵と保存された backend で再開して一度だけ送り、接続中は再起動しない', async () => {
   mock.history.conversations.push({ ...saved('sk1-ok', '続ける会話'), resumable: true, backend: 'codex' })
-  let finish!: () => void
-  const original = mock.invoke.getMockImplementation()!
-  mock.invoke.mockImplementation(async (command: string, args?: { request: { chatKey: string } }) => {
-    if (command === 'start_doberman_chat') await new Promise<void>(resolve => { finish = resolve })
-    return original(command, args)
-  })
+  const finish = gateStart()
   mount(); fireEvent.click(await screen.findByRole('button', { name: '続ける会話' }))
   typeDraft('続き')
   await waitFor(() => expect(sendButton().disabled).toBe(false))
@@ -506,12 +511,7 @@ it('#188 AC-2: 保存済みの会話は、送信ボタンで同じ鍵と保存�
 })
 it('#188 AC-5: 再開中に停止すると、依頼は送らず下書きを残す', async () => {
   mock.history.conversations.push({ ...saved('sk1-ok', '続ける会話'), resumable: true, backend: 'claude' })
-  let finish!: () => void
-  const original = mock.invoke.getMockImplementation()!
-  mock.invoke.mockImplementation(async (command: string, args?: { request: { chatKey: string } }) => {
-    if (command === 'start_doberman_chat') await new Promise<void>(resolve => { finish = resolve })
-    return original(command, args)
-  })
+  const finish = gateStart()
   mount(); fireEvent.click(await screen.findByRole('button', { name: '続ける会話' }))
   typeDraft('止める依頼')
   await waitFor(() => expect(sendButton().disabled).toBe(false))
@@ -530,12 +530,7 @@ it('#188 AC-5: 再開中に別の会話へ切り替えても、依頼は元の�
     { ...saved('sk1-b', '会話B'), resumable: true, backend: 'claude' },
   )
   tree.paths = ['2_Data/a.md']
-  let finish!: () => void
-  const original = mock.invoke.getMockImplementation()!
-  mock.invoke.mockImplementation(async (command: string, args?: { request: { chatKey: string } }) => {
-    if (command === 'start_doberman_chat') await new Promise<void>(resolve => { finish = resolve })
-    return original(command, args)
-  })
+  const finish = gateStart()
   mount()
   fireEvent.click(await screen.findByRole('button', { name: '会話B' }))
   typeDraft('Bの下書き')
@@ -1340,12 +1335,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-p', consent: 'apply', revision: 'tk1-old' }], checkFailed: false }
     mock.history.conversations.push({ ...saved('sk1-p', '更新案'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude',
       turns: [turnOf('r1', '2026-06-02T10:00:00+09:00', '古い案', 'tk1-old')] })
-    let finish!: () => void
-    const original = mock.invoke.getMockImplementation()!
-    mock.invoke.mockImplementation(async (command: string, args?: { request: { chatKey: string } }) => {
-      if (command === 'start_doberman_chat') await new Promise<void>(resolve => { finish = resolve })
-      return original(command, args)
-    })
+    const finish = gateStart()
     render(<DobermanChatProvider><Refresh /><DobermanPane /></DobermanChatProvider>)
     fireEvent.click(await screen.findByRole('button', { name: '更新案 返事待ち' }))
     expect(await screen.findByText('古い案')).toBeTruthy()

@@ -110,7 +110,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   // 送信が再開を兼ねる（#188）。止めるのは一覧で再開できないと分かっている会話だけ。
   const notResumable = closed && saved?.resumable === false
   // 送信の準備中（再開を含む）は、前のターンの停止要求に関わらず止められる。
-  const stopping = thinking && !!turn?.stopRequested
+  const canStop = (thinking || working) && !(thinking && turn?.stopRequested)
   const paneLayout = usePaneLayout()
   const [deleteTarget, setDeleteTarget] = useState<{ key: string; title: string } | null>(null)
   const [freeUpOpen, setFreeUpOpen] = useState(false)
@@ -130,7 +130,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const afterApply = () => { refreshTree(); if (projectDir) refreshMinutes(projectDir) }
   const stop = () => { if (working && key) state.cancelPending(key); if (job && thinking) void state.cancel(job) }
   useStopOnEscape(
-    avatarActive && (thinking || working) && !stopping && !deleteTarget,
+    avatarActive && canStop && !deleteTarget,
     stop,
     `${projectDir ?? ""}:${key ?? ""}:${turn?.turnKey ?? ""}`,
   )
@@ -371,7 +371,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         <div className="mx-auto max-w-3xl">
         <ChatAttachmentDropZone key={attachmentKey} controls={projectDir && key ? attachments : undefined}>
         <ChatComposer value={input} onValueChange={v => key && state.setDraft(key, v)} onSubmit={submitComposer} placeholder={uiT(COMPOSER_PLACEHOLDER)} disabled={!projectDir}
-          busy={thinking || working} stopDisabled={stopping}
+          busy={thinking || working} stopDisabled={!canStop}
           onStop={stop}
           onPaste={event => pasteAttachments(event, attachments.addFiles)}
           header={<>
