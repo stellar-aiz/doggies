@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from doggies.services.connector_mentions import answer_path, find_unanswered, read_checked
+from doggies.services.connector_mentions import answer_path, answer_state, find_unanswered, read_checked
 from doggies.services.connector_store import ConnectorError, providers
 from tests.link_fixtures import make_symlink
 
@@ -58,7 +58,8 @@ def test_a_mention_with_a_draft_is_not_found_again(chat):  # noqa: F811
 def test_a_failed_answer_is_retried_once(chat):  # noqa: F811
     (path,) = _receive(chat, _mention())
     _answer(path, status="failed", attempts=1)
-    assert [m.attempts for m in _find(chat).mentions] == [1]
+    assert [m.path for m in _find(chat).mentions] == [path]
+    assert answer_state(answer_path(path)) == (None, 1)
     _answer(path, status="failed", attempts=2)
     assert _find(chat).skipped == {"gave_up": 1}
 

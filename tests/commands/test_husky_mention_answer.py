@@ -122,7 +122,7 @@ class Box:
         }
         path = self.folder / f"{hashlib.sha256(name.encode()).hexdigest()[:32]}.json"
         path.write_text(json.dumps(mention), encoding="utf-8")
-        self.found.append(Found(path, hashlib.sha256(path.read_bytes()).hexdigest(), 0))
+        self.found.append(Found(path, hashlib.sha256(path.read_bytes()).hexdigest()))
         return path
 
     @staticmethod
@@ -254,8 +254,68 @@ def test_no_connection_costs_no_attempt_and_stops_the_run(box: Box, llm: Llm) ->
     first, second = box.add("m1"), box.add("m2")
     llm.replies["husky-mention-question"] = [BackendFailure("x", reason=REASON_CONNECT_FAILED, phase="connect")]
     assert box.run() == 1
-    assert not box.answer_path(first).exists() and not box.answer_path(second).exists()
+    assert (box.answer(first)["status"], box.answer(first)["attempts"]) == ("failed", 0)
+    assert not box.answer_path(second).exists()
     assert len(llm.prompts) == 1
+
+
+def test_an_answer_made_by_another_run_is_not_overwritten(box: Box, llm: Llm, monkeypatch) -> None:
+    """拾ってから答え始めるまでの間に、別の実行が下書きを置いた。人が直した物かもしれない。"""
+    path = box.add()
+    draft = {"status": "draft", "attempts": 1, "answer": "直した答え"}
+
+    def other_run(*_a: Any, **_k: Any) -> None:
+        box.answer_path(path).parent.mkdir()
+        box.answer_path(path).write_text(json.dumps(draft), encoding="utf-8")
+
+    monkeypatch.setattr(mention_answer.confinement, "reexec_confined", other_run)
+    assert box.run() == 0
+    assert box.answer(path) == draft and llm.prompts == []
+    assert box.events("mention_answer")[0]["outcome"] == "answered"
+
+
+def test_an_interrupted_run_counts_as_an_attempt(box: Box, llm: Llm, monkeypatch) -> None:
+    path = box.add()
+    monkeypatch.setattr(box, "_find", None)
+    monkeypatch.setattr(mention_answer, "find_unanswered", lambda *_a: Unanswered(box.found, {}))
+
+    async def killed(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mention_answer, "_draft", killed)
+        for attempts in (1, 2):
+            with pytest.raises(KeyboardInterrupt):
+                box.run()
+            assert (box.answer(path)["reason"], box.answer(path)["attempts"]) == ("interrupted", attempts)
+    assert box.run() == 0
+    assert llm.prompts == []
+
+
+def test_the_llm_is_not_called_when_the_answer_cannot_be_stored(box: Box, llm: Llm, monkeypatch) -> None:
+    box.add()
+
+    def full(*_a: Any, **_k: Any) -> None:
+        raise OSError("no space")
+
+    monkeypatch.setattr(mention_answer, "publish_document", full)
+    assert box.run() == 1
+    assert llm.prompts == [] and box.events("mention_answer")[0]["reason"] == "store_failed"
+
+
+def test_files_given_up_front_are_sources_too(box: Box, llm: Llm) -> None:
+    path = box.add()
+    (box.project / "0_KeyContext/team.md").write_text("担当は佐藤", encoding="utf-8")
+    llm.read = None
+    box.run()
+    assert box.answer(path)["sources"] == ["0_KeyContext/charter.md", "0_KeyContext/team.md"]
+
+
+def test_no_connector_is_a_failed_run(box: Box, llm: Llm, monkeypatch) -> None:
+    monkeypatch.setattr(mention_answer, "providers", lambda _capability: [])
+    assert box.run() == 1
+    (summary,) = (box.project / ".doggies/logs/husky").glob("*/summary.json")
+    assert json.loads(summary.read_text(encoding="utf-8"))["status"] == "failed"
 
 
 def test_a_mention_changed_after_the_check_is_not_sent_to_the_llm(box: Box, llm: Llm, monkeypatch) -> None:
@@ -302,6 +362,26 @@ def test_logs_have_no_body_name_or_id(box: Box, llm: Llm) -> None:
         ("＠ｈｅｒｅ 15 日です", "broadcast"),
         ("@ever\u200byone 15 日です", "broadcast"),
         ("<@U0123> 15 日です", "broadcast"),
+        # 日本語は空白を空けずに続く
+        ("鍵はsk-ant-api03-abcdefghijklmnopqrstu", "secret"),
+        ("値はghp_abcdefghijklmnopqrst1234です", "secret"),
+        ("キーはAKIAIOSFODNN7EXAMPLE", "secret"),
+        ("値はAIzaSyA1234567890abcdefghijklmnopqrs", "secret"),
+        ("値はeyJhbGciOiJIUzI1.abc", "secret"),
+        ("@hereの皆さん", "broadcast"),
+        ("@everyoneに", "broadcast"),
+        ("＠ｈｅｒｅです", "broadcast"),
+        ("はwww.evil.ai です", "url"),
+        # ドメインは末尾の一覧に頼らない
+        ("詳しくは tsuki15.evil.ai/x を見て", "url"),
+        ("q15.evil.de", "url"),
+        ("a.evil.shopです", "url"),
+        ("203.0.113.5/x?d=15", "url"),
+        ("え.jp/x", "url"),
+        ("q15.evil.md/x", "url"),
+        ("q15.evil.md?d=15", "url"),
+        ("report.pdf.evil.ai", "url"),
+        ("hanako@example.co.jp", "url"),
     ],
 )
 def test_answers_that_must_not_be_posted(text: str, reason: str) -> None:
@@ -315,6 +395,8 @@ def test_answers_that_must_not_be_posted(text: str, reason: str) -> None:
         "1_Communication/Minutes/20261210_定例.md にあります",
         "v1.2 の 3_Work/20261210_1000_売上分析/v1/outputs/売上.xlsx です",
         "and/or のどちらでも。連絡先は @ なしで書きます",
+        "2_Data/sales.csv と report.pdf、memo.md です。A.xlsx: 合計は 15.5 億円",
+        "U.S. と Node.js の話。v1.2.3 で 3.5% 増。No.1 です",
     ],
 )
 def test_ordinary_answers_pass(text: str) -> None:

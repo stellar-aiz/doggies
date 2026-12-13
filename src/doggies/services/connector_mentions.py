@@ -252,11 +252,10 @@ def receive_mentions(project: Path, entry: ConnectorEntry, *, dog: str) -> Recei
 
 @dataclass(frozen=True)
 class Found:
-    """まだ応えていないメンション 1 件。``sha256`` は確かめた中身、``attempts`` は失敗した回数。"""
+    """まだ応えていないメンション 1 件。``sha256`` は確かめた中身。"""
 
     path: Path
     sha256: str
-    attempts: int
 
 
 @dataclass(frozen=True)
@@ -288,7 +287,7 @@ def find_unanswered(project: Path, entry: ConnectorEntry) -> Unanswered:
     for path in sorted(base.glob("*.json")):
         if path.name == STATE_NAME:
             continue
-        reason, attempts = _answered(answer_path(path))
+        reason, _attempts = answer_state(answer_path(path))
         try:
             if reason is not None:
                 raise _Skipped(reason)
@@ -296,7 +295,7 @@ def find_unanswered(project: Path, entry: ConnectorEntry) -> Unanswered:
         except _Skipped as exc:
             skipped[str(exc)] += 1
         else:
-            found.append((at, Found(path, sha256, attempts)))
+            found.append((at, Found(path, sha256)))
     return Unanswered([item for _at, item in sorted(found, key=lambda pair: pair[0])], dict(skipped))
 
 
@@ -349,8 +348,8 @@ def _parse_mention(content: bytes) -> dict[str, Any]:
     return mention
 
 
-def _answered(path: Path) -> tuple[str | None, int]:
-    """``(もう応えない理由, 失敗した回数)``。"""
+def answer_state(path: Path) -> tuple[str | None, int]:
+    """答えのファイルから ``(もう応えない理由, 失敗した回数)``。まだ応えてよければ理由は ``None``。"""
     if paths.is_link(path):
         return "answer_unreadable", 0
     try:

@@ -835,9 +835,14 @@ def test_quiet_mention_checks_do_not_push_out_other_runs(tmp_path):
     quiet = ("mention_answer_input", {"connector": "slack", "status": "ready", "found": 0, "taken": 0, "skipped": {}})
     missing = ("mention_answer_input", {"connector": "slack", "status": "no_user_id"})
     _mention_run(tmp_path, "input", quiet)
+    latest = _mention_run(
+        tmp_path, "input", ("mention_answer_input", {**quiet[1], "skipped": {"gave_up": 1, "answer_unreadable": 2}})
+    )
     failed = _mention_run(tmp_path, "input", missing, failed=True)
     answered = _mention_run(tmp_path, "answer", ("mention_answer", {"outcome": "draft", "attempts": 1}))
     response = CliRunner().invoke(cli, ["doctor", "husky", str(tmp_path), "--json"])
     runs = {run["run"]: run for run in json.loads(response.output)["runs"]}
-    assert set(runs) == {failed.name, answered.name}
+    assert set(runs) == {latest.name, failed.name, answered.name}
+    # 何も拾わなかった理由が読めるように、最新の 1 回は並べる
+    assert runs[latest.name]["mentions"][0]["skipped"] == {"gave_up": 1, "answer_unreadable": 2}
     assert runs[failed.name]["mentions"][0]["status"] == "no_user_id"

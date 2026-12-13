@@ -5,10 +5,13 @@ LLM は誘導される前提で、書けないこと・案件の外と見せな�
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -28,6 +31,10 @@ def project(tmp_path: Path) -> Path:
         "0_KeyContext/stakeholders.md": SECRET,
         "0_KeyContext/history.md": SECRET,
         "0_KeyContext/stakeholders (1).md": SECRET,
+        "0_KeyContext/Copy of stakeholders.md": SECRET,
+        "0_KeyContext/old_history.md": SECRET,
+        "3_Work/old_Stakeholders/x.md": SECRET,
+        "2_Data/history_sales.csv": "月,売上\n1,100\n",
         "1_Communication/Minutes/20261210_定例.md": "決定: A 案で進める\n初稿の期限は 15 日に決定\n",
         "2_Data/売上/TAG.md": "売上の月次",
         "2_Data/売上/a.xlsx": "PK",
@@ -70,6 +77,9 @@ def test_reads_the_index(project: Path) -> None:
         "0_KeyContext/stakeholders.md.",
         "0_KeyContext/history.md",
         "0_KeyContext/stakeholders (1).md",
+        "0_KeyContext/Copy of stakeholders.md",
+        "0_KeyContext/old_history.md",
+        "3_Work/old_Stakeholders/x.md",
         "3_Work/.env",
         "3_Work/.hidden/x.md",
         ".doggies/memories/m.md",
@@ -115,6 +125,66 @@ def test_hidden_files_do_not_show_up_in_search_or_listing(project: Path) -> None
     for folder in ("0_KeyContext", "3_Work"):
         shown = json.dumps(reader.call("list_files", {"folder": folder}), ensure_ascii=False)
         assert not any(word in shown for word in ("stakeholders", "history", ".env", ".hidden")), shown
+
+
+def test_history_is_hidden_only_in_the_key_context(project: Path) -> None:
+    reader = ProjectReader(project)
+    assert reader.call("read_file", {"path": "2_Data/history_sales.csv"})["ok"]
+    assert "2_Data/history_sales.csv" in reader.call("list_files", {"folder": "2_Data"})["files"]
+
+
+def test_search_lists_each_folder_once(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """1 ファイルごとにフォルダを数え直すと、ファイルの数の 2 乗で遅くなる。"""
+    for number in range(50):
+        (project / f"3_Work/n{number}.md").write_text("x", encoding="utf-8")
+    calls = []
+    listdir, scandir = os.listdir, os.scandir
+    monkeypatch.setattr(mention_tools.os, "listdir", lambda path: calls.append(path) or listdir(path))
+    monkeypatch.setattr(mention_tools.os, "scandir", lambda path: calls.append(path) or scandir(path))
+    assert ProjectReader(project).call("search", {"query": "x", "folder": "3_Work"})["truncated"] is False
+    assert len(calls) < 10
+
+
+def test_search_stops_after_reading_a_limited_amount(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mention_tools, "SEARCH_CHARS", 1)
+    assert ProjectReader(project).call("search", {"query": "どこにも無い"}) == {
+        "ok": True,
+        "matches": [],
+        "truncated": True,
+        "unreadable": 0,
+    }
+
+
+def test_a_slow_tool_does_not_block_the_time_limit(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    reader = ProjectReader(project)
+    release = threading.Event()
+    monkeypatch.setattr(reader, "call", lambda *_a: release.wait(5) and {"ok": True})
+    search = build_tools(reader)[2]
+
+    async def run() -> None:
+        try:
+            async with asyncio.timeout(0.05):
+                await search.handler({"query": "x"})
+        finally:
+            assert not release.is_set()
+            release.set()
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(run())
+
+
+def test_codex_server_does_not_import_code_from_the_project(project: Path, tmp_path: Path) -> None:
+    (project / "json.py").write_text("raise SystemExit('project code ran')", encoding="utf-8")
+    server = codex_config(project, tmp_path / "r.jsonl")["mcp_servers"]["husky_project"]
+    done = subprocess.run(
+        [server["command"], *server["args"]],
+        cwd=server["cwd"],
+        input='{"id": 1, "method": "ping"}\n',
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert json.loads(done.stdout) == {"jsonrpc": "2.0", "id": 1, "result": {}}, done.stderr
 
 
 def test_listing_shows_files_it_cannot_read(project: Path) -> None:

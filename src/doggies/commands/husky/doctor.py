@@ -698,6 +698,8 @@ _MENTION_NEXT = {
     ),
     "mention_changed": "host が確かめた後に、メンションのファイルが変わったか読めなくなった。同期の状態を確かめる",
     "store_failed": "答えを案件に書けなかった。空き容量・権限・リンクを確かめる（error が例外の型）",
+    "interrupted": "前の実行が途中で落ちた。1 回と数え、次の実行でもう一度答える",
+    "gave_up": "2 回失敗したので、もう答えない。前の run の mention_answer の reason を見る",
     "timeout": "LLM の応答が時間内に返らなかった。tool_calls が多ければ資料を探し続けている",
 }
 
@@ -727,7 +729,7 @@ def _inspect_mentions(records: list[dict]) -> list[dict]:
 
 
 def _is_quiet_mention_check(project: Path, run: Path) -> bool:
-    """拾う物が無かったか、答える側の run に続いた ``mention-input``。1 分ごとに増えうるので並べない。"""
+    """拾う物が無かったか、答える側の run に続いた ``mention-input``。1 分ごとに増えうるので、最新の 1 回だけ並べる。"""
     if "-mention-input" not in run.name:
         return False
     try:
@@ -938,7 +940,8 @@ def run_doctor(dir: str, *, limit: int = 5, json_output: bool = False) -> int:
     project = Path(dir).resolve()
     if not project.is_dir():
         raise ValueError("project_directory_missing")
-    candidates = []
+    candidates: list[tuple[tuple[str, int], Path]] = []
+    quiet: list[tuple[tuple[str, int], Path]] = []
     for run in (project / ".doggies/logs/husky").glob("*"):
         match = (
             _PDF_RUN.fullmatch(run.name)
@@ -948,8 +951,10 @@ def run_doctor(dir: str, *, limit: int = 5, json_output: bool = False) -> int:
             or _RECORD_RUN.fullmatch(run.name)
             or _MENTION_RUN.fullmatch(run.name)
         )
-        if match is not None and run.is_dir() and not _is_quiet_mention_check(project, run):
-            candidates.append(((match[1], int(match[2] or 1)), run))
+        if match is not None and run.is_dir():
+            row = ((match[1], int(match[2] or 1)), run)
+            (quiet if _is_quiet_mention_check(project, run) else candidates).append(row)
+    candidates += sorted(quiet)[-1:]
     ordered = [run for _, run in sorted(candidates, reverse=True)]
     runs = ordered[:limit]
     report = [inspect_run(project, run) for run in runs]

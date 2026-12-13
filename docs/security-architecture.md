@@ -198,7 +198,7 @@ sequenceDiagram
 
 | 宛先 | 送信されるもの | 有効化の条件 | 無効化 |
 |---|---|---|---|
-| Anthropic API | プロンプト（人格・指示・参照したプロジェクト内資料・会議の文字起こし） | 既定の LLM 経路。実行時 | OpenAI 経路へ切替 |
+| Anthropic API | プロンプト（人格・指示・参照したプロジェクト内資料・会議の文字起こし）。`doggies husky answer-mentions` では、チャットのメンションとそのスレッド（発言・表示名・添付ファイルの名前） | 既定の LLM 経路。実行時 | OpenAI 経路へ切替 |
 | Anthropic 経由の Web 検索・取得 | 検索クエリと取得対象 URL | 調査工程と会議中の裏取り。実行時 | 該当工程を使わない |
 | OpenAI API | 上と同じ | Codex backend を選択した場合。実行時 | Anthropic 経路を使う |
 | Slack API | 投稿する議事録・メッセージ | Slack connector を導入し token を設定した場合のみ。実行時、sandbox の外の connector プロセス。会話の取り込みに対応した connector では、`doggies connector fetch` か `doggies shepherd chat-minutes --fetch` を実行したときと、Desktop で「チャットから議事録を作成」を押したときに会話を受信する。メンションの受け取りに対応した connector では、`doggies connector mentions` を実行したときに、メンションとそのスレッドを受信する | 導入しない |

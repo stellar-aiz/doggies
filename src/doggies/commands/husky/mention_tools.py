@@ -5,7 +5,7 @@
 Codex では stage の「読むだけ」の宣言が効かないので、シェルは渡す側（``mention_answer``）が外す。
 
 - **読める場所**は :data:`_FOLDERS` の下だけ。``.`` で始まる名前、リンク、ハードリンクは読まない
-- **見せないファイル**は :data:`_WITHHELD`。関係者の評価が入りうる。答えはチャンネルの全員が読む
+- **見せないファイル**は :func:`_withheld`。関係者の評価が入りうる。答えはチャンネルの全員が読む
 - 名前は、フォルダの一覧に実際にある綴りと突き合わせて決める。大文字・小文字や末尾の ``.`` を変えた別名は通らない
 - 中を読むのは文字のファイルだけ。ほかは一覧に名前が出る
 
@@ -15,10 +15,12 @@ Codex では stage の「読むだけ」の宣言が効かないので、シェ�
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
 import sys
+import threading
 import unicodedata
 from collections import Counter
 from collections.abc import Iterator
@@ -41,9 +43,10 @@ _FOLDERS: tuple[tuple[str, ...], ...] = (
     ("9_FinalOutput",),
     _INDEX,
 )
-#: 見せないファイルの名前の始まり。``history.md`` には ``stakeholders.md`` から移した経緯が入る。前方一致なのは、
-#: 共有フォルダの同期が ``stakeholders (1).md`` のような写しを作るため。
-_WITHHELD = ("stakeholders", "history")
+#: 名前のどこかにこの語があれば見せない。写し（``stakeholders (1).md``・``Copy of stakeholders.md``）も隠すため。
+_WITHHELD = "stakeholder"
+#: ``0_KeyContext`` の下だけで見せない語。``history.md`` には ``stakeholders.md`` から移した経緯が入る。
+_WITHHELD_CONTEXT = "history"
 _TEXT_SUFFIXES = (".md", ".txt", ".csv", ".tsv")
 #: 1 回に返す字数、一覧の件数、検索で当たる行の数と 1 行の字数。
 TEXT_LIMIT = 20_000
@@ -52,6 +55,8 @@ MATCH_LIMIT = 50
 LINE_LIMIT = 300
 #: 1 件の答えで呼べる回数。
 CALL_LIMIT = 40
+#: 検索 1 回で読む字数の合計。超えたら ``truncated`` で返す。
+SEARCH_CHARS = 20_000_000
 #: 1 ファイルから読むバイト数の上限。
 _FILE_BYTES = 4 * 1024 * 1024
 
@@ -98,8 +103,9 @@ def _same_name(name: str) -> str:
     return unicodedata.normalize("NFC", name)
 
 
-def _withheld(name: str) -> bool:
-    return name.startswith(".") or unicodedata.normalize("NFKC", name).casefold().startswith(_WITHHELD)
+def _withheld(root: str, name: str) -> bool:
+    plain = unicodedata.normalize("NFKC", name).casefold()
+    return name.startswith(".") or _WITHHELD in plain or (root == "0_KeyContext" and _WITHHELD_CONTEXT in plain)
 
 
 def _parts(path: str) -> tuple[str, ...]:
@@ -108,7 +114,7 @@ def _parts(path: str) -> tuple[str, ...]:
         raise _Refused("not_allowed")
     parts = PurePosixPath(path).parts
     root = next((folder for folder in _FOLDERS if parts[: len(folder)] == folder), None)
-    if root is None or any(_withheld(part) for part in parts[len(root) :]):
+    if root is None or any(_withheld(parts[0], part) for part in parts[len(root) :]):
         raise _Refused("not_allowed")
     return parts
 
@@ -173,7 +179,9 @@ class ProjectReader:
         return {"files": files, "truncated": False}
 
     def _read(self, parts: tuple[str, ...], offset: int, given: list[str]) -> dict[str, Any]:
-        text, cut = self._text(parts)
+        if not parts[-1].lower().endswith(_TEXT_SUFFIXES):
+            raise _Refused("not_text")
+        text, cut = self._text(self._actual(parts))
         given.append(_same_name("/".join(parts)))
         end = offset + TEXT_LIMIT
         return {
@@ -185,17 +193,21 @@ class ProjectReader:
 
     def _search(self, query: str, folders: Any, given: list[str]) -> dict[str, Any]:
         wanted = _same_name(query).casefold()
+        left = SEARCH_CHARS
         matches: list[dict[str, Any]] = []
         unreadable = 0
         for folder in folders:
             for parts in self._walk(folder, missing_ok=len(folders) > 1):
                 if not parts[-1].lower().endswith(_TEXT_SUFFIXES):
                     continue
+                if left <= 0:
+                    return {"matches": matches, "truncated": True, "unreadable": unreadable}
                 try:
                     text, _cut = self._text(parts)
                 except (_Refused, SessionLockError, OSError):
                     unreadable += 1
                     continue
+                left -= len(text)
                 path = _same_name("/".join(parts))
                 for number, line in enumerate(text.splitlines(), start=1):
                     if wanted not in _same_name(line).casefold():
@@ -207,22 +219,28 @@ class ProjectReader:
         return {"matches": matches, "truncated": False, "unreadable": unreadable}
 
     def _walk(self, folder: tuple[str, ...], *, missing_ok: bool = False) -> Iterator[tuple[str, ...]]:
-        """``folder`` の下のファイルを名前の順に返す。隠す名前とリンクには入らない。"""
+        """``folder`` の下のファイルを、実際の綴りで名前の順に返す。隠す名前とリンクには入らない。"""
         try:
-            with pinned_directory(self._project, Path(*self._actual(folder))) as (directory, _fd):
-                with os.scandir(directory) as found:
-                    entries = sorted(
-                        (entry.name, entry.stat(follow_symlinks=False)) for entry in found if not _withheld(entry.name)
-                    )
+            actual = self._actual(folder)
+            entries = self._entries(actual)
         except (FileNotFoundError, _Refused):
             if missing_ok:
                 return
             raise
+        yield from self._below(actual, entries)
+
+    def _entries(self, folder: tuple[str, ...]) -> list[tuple[str, os.stat_result]]:
+        with pinned_directory(self._project, Path(*folder)) as (directory, _fd):
+            with os.scandir(directory) as found:
+                shown = [entry for entry in found if not _withheld(folder[0], entry.name)]
+                return sorted((entry.name, entry.stat(follow_symlinks=False)) for entry in shown)
+
+    def _below(self, folder: tuple[str, ...], entries: list[tuple[str, os.stat_result]]) -> Iterator[tuple[str, ...]]:
         for name, info in entries:
             if is_reparse_stat(info):
                 continue
             if stat.S_ISDIR(info.st_mode):
-                yield from self._walk((*folder, name))
+                yield from self._below((*folder, name), self._entries((*folder, name)))
             elif stat.S_ISREG(info.st_mode) and info.st_nlink <= 1:  # Windows の一覧は 0 を返す
                 yield (*folder, name)
 
@@ -239,10 +257,8 @@ class ProjectReader:
         return actual
 
     def _text(self, parts: tuple[str, ...]) -> tuple[str, bool]:
-        """ファイルの文字と、上限で切ったか。"""
-        if not parts[-1].lower().endswith(_TEXT_SUFFIXES):
-            raise _Refused("not_text")
-        *folder, name = self._actual(parts)
+        """ファイルの文字と、上限で切ったか。``parts`` は実際の綴り（:meth:`_actual` か :meth:`_walk` の値）。"""
+        *folder, name = parts
         with pinned_directory(self._project, Path(*folder)) as (directory, dir_fd):
             if os.name == "nt":
                 if is_reparse_stat((directory / name).lstat()):
@@ -285,11 +301,16 @@ def read_receipt(receipt: Path) -> Calls:
 
 
 def build_tools(reader: ProjectReader) -> list[InProcessTool]:
-    """Claude に渡す形。"""
+    """Claude に渡す形。別のスレッドで動かし、読むのに時間がかかっても呼ぶ側の時間切れが効くようにする。"""
+    one_at_a_time = threading.Lock()
+
+    def call(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        with one_at_a_time:
+            return reader.call(name, args)
 
     def handler(name: str) -> Any:
         async def run(args: dict[str, Any]) -> dict[str, Any]:
-            result = reader.call(name, args)
+            result = await asyncio.to_thread(call, name, args)
             return {"content": [{"type": "text", "text": _encoded(result)}], "is_error": not result["ok"]}
 
         return run
@@ -301,11 +322,14 @@ def build_tools(reader: ProjectReader) -> list[InProcessTool]:
 
 
 def codex_config(project: Path, receipt: Path) -> dict[str, Any]:
-    """Codex に渡す形。``required`` なので、道具が動かなければ会話が始まらない。"""
+    """Codex に渡す形。``required`` なので、道具が動かなければ会話が始まらない。
+
+    ``-I`` は、作業フォルダ（案件）に置かれた同じ名前の Python ファイルを読み込ませないため。
+    """
     launch = (
         ["tool", "husky-project-mcp"]
         if getattr(sys, "frozen", False)
-        else ["-m", "doggies.commands.husky.mention_tools"]
+        else ["-I", "-m", "doggies.commands.husky.mention_tools"]
     )
     return {
         "mcp_servers": {
