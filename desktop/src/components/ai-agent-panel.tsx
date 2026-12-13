@@ -21,7 +21,7 @@ import {
   type SendOptions,
 } from "@/components/ai-agent/response-blocks"
 import { ChatGroup, ChatList, ChatRow } from "@/components/ai-agent/chat-list"
-import { groupByStartMonth, monthKey, type HistoryGroup } from "@/components/ai-agent/chat-history-groups"
+import { groupByStartMonth, monthKey, type MonthGroup } from "@/components/ai-agent/chat-history-groups"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
 import { DraftChatComposer } from "@/components/ai-agent/chat-composer"
 import { useComposerDraft, type ComposerDraft } from "@/components/ai-agent/composer-draft"
@@ -192,10 +192,11 @@ type Chat = {
   retry?: HuskyRetry
   turnStartedAt?: number
   contextUsage?: HuskyJobSnapshot["contextUsage"]
-  // 保存済みの会話だけが持つ（#173）。startedAt は一覧の年月まとめに使う開始時刻（壊れた記録では空）。
-  // history は本文の取得状態。一覧には本文が無く、選んだときに取得する（未取得・取得中・取得済み・失敗）。
+  // 保存済みの会話だけが持つ（#173）。history は本文の取得状態で、一覧には本文が無く選んだときに
+  // 取得する（未取得・取得済み・失敗。取得中の重複は要求の ref で防ぐ）。startedAt は一覧の年月まとめに
+  // 使う開始時刻（壊れた記録では空）。
+  history?: "unloaded" | "loaded" | "error"
   startedAt?: string
-  history?: "unloaded" | "loading" | "loaded" | "error"
 }
 const isBusy = (chat: Chat | undefined) => chat?.status === "submitted" || chat?.status === "streaming"
 
@@ -572,6 +573,15 @@ export function AiAgentPanel() {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
   const now = new Date()
   const currentMonth = monthKey(now.getFullYear(), now.getMonth() + 1)
+  // 未保存の会話は見出しの外の先頭。保存済みの会話は開始の年月でまとめる。生成中の差分で描き直すたびに
+  // まとめ直さないよう、会話の並びと当月が変わったときだけ計算する。
+  const { unsavedChats, historyGroups } = useMemo(() => {
+    const [year, month] = currentMonth.split("-").map(Number)
+    return {
+      unsavedChats: chats.filter((s) => s.history === undefined),
+      historyGroups: groupByStartMonth(chats.filter((s) => s.history !== undefined), (s) => s.startedAt ?? "", new Date(year, month - 1, 1)),
+    }
+  }, [chats, currentMonth])
   const groupOpen = (key: string) => openGroups[`${projectKey}::${key}`] ?? (key === currentMonth || key === "unknown")
   const setGroupOpen = (key: string, open: boolean) => setOpenGroups((prev) => ({ ...prev, [`${projectKey}::${key}`]: open }))
 
@@ -1065,6 +1075,34 @@ export function AiAgentPanel() {
     } finally { deleteInFlight.current.delete(targetId) }
   }
 
+  // 会話一覧の 1 行。作業支援AI の行だけが「会話を終了」と削除のメニューを持つ。
+  const chatRow = (s: Chat) => {
+    const selected = s.id === activeChat?.id
+    if (agent !== "work") return <ChatRow key={s.id} title={chatUiTitle(s)} selected={selected} onSelect={() => selectChat(s.id)} />
+    const menuOpen = openChatMenu?.project === projectKey && openChatMenu.id === s.id
+    const deleteAction = {
+      disabledReason: deleteDisabledReason(s),
+      onSelect: () => { void requestDelete(projectKey, s.id) },
+    }
+    return (
+      <ChatRow key={`${projectKey}::${s.id}`} title={chatUiTitle(s)} selected={selected} onSelect={() => selectChat(s.id)}
+        menu={{
+          open: menuOpen ? openChatMenu.kind : null,
+          onOpenChange: (kind, open) => changeChatMenu(s.id, kind, open),
+          items: (Item) => <>
+            <Item disabled={!s.jobId || s.connection === "closed" || s.connection === "closing"} onSelect={() => endChat(s)}>{uiT("会話を終了")}</Item>
+            <ChatDeleteAction Item={Item} {...deleteAction} />
+          </>,
+        }} />
+    )
+  }
+  const monthGroup = (m: MonthGroup<Chat>, nested = false) => (
+    <ChatGroup key={m.key} nested={nested} label={uiT("{{year}}年{{month}}月", { year: m.year, month: m.month })} count={m.items.length}
+      open={groupOpen(m.key)} onOpenChange={(open) => setGroupOpen(m.key, open)}>
+      {m.items.map(chatRow)}
+    </ChatGroup>
+  )
+
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       {pendingBinds && (
@@ -1124,51 +1162,18 @@ export function AiAgentPanel() {
                 {uiT(historyByProject[projectKey] === "error" ? "会話履歴を読み込めませんでした" : historyByProject[projectKey] === "empty" ? "過去の会話はありません" : "履歴を読み込み中…")}
               </p>
             )}
-            {(() => {
-              const row = (s: Chat) => {
-                const selected = s.id === activeChat?.id
-                if (agent !== "work") return <ChatRow key={s.id} title={chatUiTitle(s)} selected={selected} onSelect={() => selectChat(s.id)} />
-                const menuOpen = openChatMenu?.project === projectKey && openChatMenu.id === s.id
-                const deleteAction = {
-                  disabledReason: deleteDisabledReason(s),
-                  onSelect: () => { void requestDelete(projectKey, s.id) },
-                }
-                return (
-                  <ChatRow key={`${projectKey}::${s.id}`} title={chatUiTitle(s)} selected={selected} onSelect={() => selectChat(s.id)}
-                    menu={{
-                      open: menuOpen ? openChatMenu.kind : null,
-                      onOpenChange: (kind, open) => changeChatMenu(s.id, kind, open),
-                      items: (Item) => <>
-                        <Item disabled={!s.jobId || s.connection === "closed" || s.connection === "closing"} onSelect={() => endChat(s)}>{uiT("会話を終了")}</Item>
-                        <ChatDeleteAction Item={Item} {...deleteAction} />
-                      </>,
-                    }} />
-                )
-              }
-              // 未保存の会話は見出しの外の先頭。保存済みの会話は開始の年月でまとめる（#173）。
-              const saved = chats.filter((s) => s.startedAt !== undefined)
-              const monthLabel = (g: { year: number; month: number }) => uiT("{{year}}年{{month}}月", { year: g.year, month: g.month })
-              const renderGroup = (g: HistoryGroup<Chat>) => g.kind === "year" ? (
-                <ChatGroup key={g.key} label={uiT("{{year}}年", { year: g.year })} count={g.count}
-                  open={groupOpen(g.key)} onOpenChange={(open) => setGroupOpen(g.key, open)}>
-                  {g.months.map((m) => (
-                    <ChatGroup key={m.key} nested label={monthLabel(m)} count={m.items.length}
-                      open={groupOpen(m.key)} onOpenChange={(open) => setGroupOpen(m.key, open)}>
-                      {m.items.map(row)}
-                    </ChatGroup>
-                  ))}
-                </ChatGroup>
-              ) : (
-                <ChatGroup key={g.key} label={g.kind === "month" ? monthLabel(g) : uiT("日付不明")} count={g.items.length}
-                  open={groupOpen(g.key)} onOpenChange={(open) => setGroupOpen(g.key, open)}>
-                  {g.items.map(row)}
-                </ChatGroup>
-              )
-              return <>
-                {chats.filter((s) => s.startedAt === undefined).map(row)}
-                {groupByStartMonth(saved, (s) => s.startedAt ?? "", now).map(renderGroup)}
-              </>
-            })()}
+            {unsavedChats.map(chatRow)}
+            {historyGroups.map((g) => g.kind === "year" ? (
+              <ChatGroup key={g.key} label={uiT("{{year}}年", { year: g.year })} count={g.count}
+                open={groupOpen(g.key)} onOpenChange={(open) => setGroupOpen(g.key, open)}>
+                {g.months.map((m) => monthGroup(m, true))}
+              </ChatGroup>
+            ) : g.kind === "month" ? monthGroup(g) : (
+              <ChatGroup key={g.key} label={uiT("日付不明")} count={g.items.length}
+                open={groupOpen(g.key)} onOpenChange={(open) => setGroupOpen(g.key, open)}>
+                {g.items.map(chatRow)}
+              </ChatGroup>
+            ))}
           </ChatList>
         )}
 

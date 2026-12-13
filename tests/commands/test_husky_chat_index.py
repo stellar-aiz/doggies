@@ -141,8 +141,8 @@ def test_deleted_chat_does_not_come_back(tmp_path):
         journal.chat_turns_for(tmp_path, gone)
 
 
-def test_preview_prefers_display_prompt_and_keeps_one_extra_character(tmp_path):
-    long = "あ" * 150
+def test_preview_is_trimmed_and_bounded(tmp_path):
+    long = "あ" * (journal.PREVIEW_MAX + 50)
     _chat(tmp_path, prompts=(f"  {long}  ",))
     assert journal.list_chats(tmp_path)[0]["preview"] == "あ" * journal.PREVIEW_MAX
 

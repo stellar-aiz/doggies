@@ -21,7 +21,7 @@ from doggies.commands.husky import journal as files
 from doggies.commands.husky import resume_journal
 from doggies.commands.husky.resume_journal import RELDIR as RESUME_RELDIR
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
-from doggies.commands.husky.journal import SESSIONS_RELDIR, TURNS_RELDIR, read_chat_record
+from doggies.commands.husky.journal import SESSIONS_RELDIR, TURNS_RELDIR, read_chat_record, turn_names
 from doggies.commands.husky.chat_lock import (
     SessionBusy,
     SessionLockError,
@@ -102,13 +102,8 @@ def delete_chat(project: Path, key: str) -> None:
             raise ValueError("chat_record_missing")
         files.publish_document(project, SESSIONS_RELDIR, f"{key}.json", {**record, "deleting": True})
         files.diagnostic("chat_delete_started", chat_key=key)
-        try:
-            with pinned_directory(project, TURNS_RELDIR) as (directory, _fd):
-                names = sorted(path.name for path in directory.glob("tk1-*.json"))
-        except FileNotFoundError:
-            names = []
         removed = 0
-        for name in names:
+        for name in turn_names(project):
             files.validate_turn_key(Path(name).stem)
             turn = files.read_document(project, TURNS_RELDIR, name)
             if turn is not None and turn.get("session_key") == key:

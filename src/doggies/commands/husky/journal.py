@@ -42,9 +42,8 @@ TURN_KEY_RE = re.compile(r"tk1-[0-9a-f]{32}\Z")
 CHAT_RELDIR = Path(".doggies/chat/husky")
 INDEX_NAME = "index.json"
 INDEX_VERSION = 1
-# 一覧の題名の代わりに使う最初の依頼の冒頭。desktop は 120 文字を超えると切って … を付けるので、
-# 超えたことが分かるよう 1 文字多く持つ。
-PREVIEW_MAX = 121
+# 一覧の題名の代わりに使う最初の依頼の冒頭の長さ。表示の切り詰めは画面側が決める。
+PREVIEW_MAX = 200
 
 _ATTACHMENT_RE = re.compile(r"^2_Data/ChatAttachments/([0-9a-fA-F-]{36})/([^/\\]+)$")
 
@@ -363,7 +362,8 @@ def write_turn_best_effort(
 _DISPLAY_FIELDS = ("run_id", "at", "prompt", "reply", "display_prompt", "attachments", "stopped", "stop_reason")
 
 
-def _turn_names(project_dir: Path) -> list[str]:
+def turn_names(project_dir: Path) -> list[str]:
+    """``turns/`` のターンのファイル名（中身は読まない）。"""
     try:
         with pinned_directory(project_dir, TURNS_RELDIR) as (directory, _fd):
             return sorted(path.name for path in directory.glob("tk1-*.json"))
@@ -384,20 +384,25 @@ def _read_turn(project_dir: Path, name: str) -> dict | None:
     return turn
 
 
+def _try_read_turn(project_dir: Path, turn_key: str, **context: object) -> dict | None:
+    """読めないターンは診断に残して ``None``（一覧も本文も、読めた分だけで続ける）。"""
+    try:
+        return _read_turn(project_dir, f"{turn_key}.json")
+    except (OSError, ValueError, RuntimeError) as exc:
+        diagnostic("chat_turn_unreadable", turn_key=turn_key, error_type=type(exc).__name__, **context)
+        return None
+
+
 def _display(turn: dict) -> dict:
     return {k: v for k, v in turn.items() if k in _DISPLAY_FIELDS}
 
 
 def chat_turns(project_dir: Path) -> dict[str, list[dict]]:
     turns_by_key: dict[str, list[dict]] = {}
-    for name in _turn_names(project_dir):
-        try:
-            turn = _read_turn(project_dir, name)
-            if turn is None:
-                continue
+    for name in turn_names(project_dir):
+        turn = _try_read_turn(project_dir, Path(name).stem)
+        if turn is not None:
             turns_by_key.setdefault(turn["session_key"], []).append(_display(turn))
-        except (OSError, ValueError, RuntimeError) as exc:
-            diagnostic("chat_turn_unreadable", turn_key=Path(name).stem, error_type=type(exc).__name__)
 
     for turns in turns_by_key.values():
         turns.sort(key=lambda turn: (turn["at"], turn["run_id"]))
@@ -436,31 +441,29 @@ def _load_index(project_dir: Path) -> tuple[dict[str, dict] | None, str]:
     return entries, "incremental"
 
 
-def turn_index(project_dir: Path) -> dict[str, dict]:
-    """turn_key → ``{chat_key, at, preview}``。``turns/`` の名前一覧に合わせて索引を差分更新する。
+def _update_index(project_dir: Path) -> tuple[dict[str, dict], dict[str, dict]]:
+    """turn_key → ``{chat_key, at, preview}`` と、今回読み足したターンの本文（turn_key → ターン）。
 
-    読めなかったターンは索引に入れない（書き込み途中のターンを壊れたまま覚えないため）。
-    索引を書けなくても一覧は返す（索引は再構築できる補助で、失敗は RunLog に残す）。
+    ``turns/`` の名前一覧に合わせて索引を差分更新する。読めなかったターンは索引に入れない
+    （書き込み途中のターンを壊れたまま覚えないため）。索引を書けなくても結果は返す（索引は
+    再構築できる補助で、失敗は RunLog に残す）。
     """
-    present = {Path(name).stem for name in _turn_names(project_dir)}
+    present = {Path(name).stem for name in turn_names(project_dir)}
     cached, mode = _load_index(project_dir)
     entries = {key: value for key, value in (cached or {}).items() if key in present}
     dropped = len(cached or {}) - len(entries)
-    read = unreadable = 0
+    fresh: dict[str, dict] = {}
+    unreadable = 0
     for key in sorted(present - entries.keys()):
-        try:
-            turn = _read_turn(project_dir, f"{key}.json")
-        except (OSError, ValueError, RuntimeError) as exc:
-            unreadable += 1
-            diagnostic("chat_turn_unreadable", turn_key=key, error_type=type(exc).__name__)
-            continue
+        turn = _try_read_turn(project_dir, key)
         if turn is None:
+            unreadable += 1
             continue
         display = turn.get("display_prompt")
         text = display if isinstance(display, str) else turn["prompt"]
         entries[key] = {"chat_key": turn["session_key"], "at": turn["at"], "preview": text.strip()[:PREVIEW_MAX]}
-        read += 1
-    if cached is None or read or dropped:
+        fresh[key] = turn
+    if cached is None or fresh or dropped:
         try:
             publish_document(project_dir, CHAT_RELDIR, INDEX_NAME, {"version": INDEX_VERSION, "turns": entries})
         except (OSError, ValueError, RuntimeError) as exc:
@@ -469,11 +472,16 @@ def turn_index(project_dir: Path) -> dict[str, dict]:
         "chat_index_ready",
         mode=mode,
         turn_count=len(entries),
-        read_count=read,
+        read_count=len(fresh),
         dropped_count=dropped,
         unreadable_count=unreadable,
     )
-    return entries
+    return entries, fresh
+
+
+def turn_index(project_dir: Path) -> dict[str, dict]:
+    """turn_key → ``{chat_key, at, preview}``（差分更新した索引）。"""
+    return _update_index(project_dir)[0]
 
 
 def list_chats(project_dir: Path) -> list[dict]:
@@ -488,9 +496,9 @@ def list_chats(project_dir: Path) -> list[dict]:
             keys = sorted(path.stem for path in directory.glob("sk1-*.json"))
     except FileNotFoundError:
         return []
-    by_chat: dict[str, list[tuple[str, str, str]]] = {}
+    by_chat: dict[str, list[dict]] = {}
     for turn_key, entry in turn_index(project_dir).items():
-        by_chat.setdefault(entry["chat_key"], []).append((entry["at"], turn_key, entry["preview"]))
+        by_chat.setdefault(entry["chat_key"], []).append({**entry, "turn_key": turn_key})
     rows = []
     for key in keys:
         try:
@@ -498,7 +506,8 @@ def list_chats(project_dir: Path) -> list[dict]:
         except SessionLockError:
             diagnostic("chat_record_invalid_name", filename=key)
             continue
-        turns = sorted(by_chat.get(key, []))
+        turns = by_chat.get(key, [])
+        first = min(turns, key=lambda turn: (turn["at"], turn["turn_key"])) if turns else None
         try:
             record = read_chat_record(project_dir, key)
             if record is None:
@@ -512,10 +521,10 @@ def list_chats(project_dir: Path) -> list[dict]:
                 "chat_key": key,
                 "title": record.get("title"),
                 "backend": record.get("backend"),
-                "started_at": turns[0][0] if turns else record.get("updated_at", ""),
+                "started_at": first["at"] if first else record.get("updated_at", ""),
                 "error": error,
                 "turn_count": len(turns),
-                "preview": turns[0][2] if turns else None,
+                "preview": first["preview"] if first else None,
             }
         )
     return sorted(rows, key=lambda row: (row["started_at"], row["chat_key"]))
@@ -526,28 +535,27 @@ def chat_turns_for(project_dir: Path, chat_key: str) -> list[dict]:
 
     記録が壊れていても、一覧と同じく表示ターンは返す（続けられないことは一覧の ``error`` が示す）。
     """
-    validate_chat_key(chat_key)
     try:
-        exists = read_document(project_dir, SESSIONS_RELDIR, f"{chat_key}.json") is not None
+        exists = read_chat_record(project_dir, chat_key) is not None
+    except SessionLockError:
+        raise
     except (OSError, ValueError, RuntimeError):
         exists = True
     if not exists:
         raise JournalError("chat_record_missing")
+    entries, fresh = _update_index(project_dir)
+    root = project_dir.resolve()
     turns = []
-    for turn_key, entry in turn_index(project_dir).items():
+    for turn_key, entry in entries.items():
         if entry["chat_key"] != chat_key:
             continue
-        try:
-            turn = _read_turn(project_dir, f"{turn_key}.json")
-        except (OSError, ValueError, RuntimeError) as exc:
-            diagnostic("chat_turn_unreadable", chat_key=chat_key, turn_key=turn_key, error_type=type(exc).__name__)
-            continue
+        turn = fresh.get(turn_key) or _try_read_turn(project_dir, turn_key, chat_key=chat_key)
         if turn is None or turn["session_key"] != chat_key:
             continue
         display = _display(turn)
         for attachment in display.get("attachments", []):
             target = (project_dir / attachment["rel_path"]).resolve()
-            attachment["missing"] = not (target.is_relative_to(project_dir.resolve()) and target.is_file())
+            attachment["missing"] = not (target.is_relative_to(root) and target.is_file())
         turns.append(display)
     return sorted(turns, key=lambda turn: (turn["at"], turn["run_id"]))
 
