@@ -12,6 +12,7 @@ JSON のオブジェクトでない文字列を返す。
 
 ``fetch``（#151）は ``settings.plan`` が指す JSON で挙動を変える: ``raw`` を ``out_dir/threads.jsonl`` にそのまま書き、
 ``response`` を応答にする。``sleep`` / ``exit`` があれば、書いた後に待つ / その終了コードで終わる。
+``mentions``（#177）も同じで、読むのは ``settings.mention_plan``、書くのは ``out_dir/mentions.jsonl``。
 """
 
 from __future__ import annotations
@@ -78,11 +79,13 @@ if req["operation"] == "meeting_session":
     sys.exit(0)
 
 
-if req["operation"] == "fetch":
-    with open(settings["plan"], encoding="utf-8") as fh:
+PULLS = {"fetch": ("plan", "threads.jsonl"), "mentions": ("mention_plan", "mentions.jsonl")}
+if req["operation"] in PULLS:
+    plan_key, file_name = PULLS[req["operation"]]
+    with open(settings[plan_key], encoding="utf-8") as fh:
         plan = json.load(fh)
     if plan.get("raw") is not None:
-        with open(os.path.join(args["out_dir"], "threads.jsonl"), "w", encoding="utf-8", newline="") as fh:
+        with open(os.path.join(args["out_dir"], file_name), "w", encoding="utf-8", newline="") as fh:
             fh.write(plan["raw"])
     time.sleep(plan.get("sleep", 0))
     reply(**plan["response"])
