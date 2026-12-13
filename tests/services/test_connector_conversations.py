@@ -305,14 +305,14 @@ def test_failures_keep_the_cursor_and_the_next_fetch_reuses_it(chat, monkeypatch
 
 
 def test_result_is_taken_back_when_the_cursor_cannot_be_saved(chat, monkeypatch):
-    real = connector_conversations._write
+    real = connector_conversations.write_file
 
     def write(path: Path, content: bytes) -> None:
         if path.name == "fetch.json":
             raise PermissionError("denied")
         real(path, content)
 
-    monkeypatch.setattr(connector_conversations, "_write", write)
+    monkeypatch.setattr(connector_conversations, "write_file", write)
     assert chat.fetch()[1]["detail_code"] == "store_failed"
     assert chat.saved_cursor() is None and list((chat.base / "fetched").iterdir()) == []
 

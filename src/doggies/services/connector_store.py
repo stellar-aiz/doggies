@@ -44,7 +44,8 @@ CONNECTOR_API_VERSION = 1
 NOTIFICATION = "notification"
 MEETING_SESSION = "meeting_session"
 CONVERSATIONS = "conversations"
-KNOWN_CAPABILITIES = frozenset({NOTIFICATION, MEETING_SESSION, CONVERSATIONS})
+MENTIONS = "mentions"
+KNOWN_CAPABILITIES = frozenset({NOTIFICATION, MEETING_SESSION, CONVERSATIONS, MENTIONS})
 
 #: 判定する phase。add / list / doctor env の全部がここまでを行う。
 CHECKED_PHASES: tuple[str, ...] = ("discover", "manifest", "dependency")

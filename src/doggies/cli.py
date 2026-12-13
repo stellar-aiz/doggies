@@ -745,7 +745,7 @@ def plugin_scaffold_cmd(path: str, json_output: bool) -> None:
 
 @cli.group("connector")
 def connector_group() -> None:
-    """connector の導入・一覧・設定・疎通確認・会話の取り込み（``~/.doggies/connectors/``。#2495）。
+    """connector の導入・一覧・設定・疎通確認と、会話・メンションの取り込み（``~/.doggies/connectors/``。#2495）。
 
     connector は通知の送信や会話の取り込みを担う外部の部品で、利用者が URL を指定して導入する。host で利用者の権限で
     動き、LLM の隔離の中では動かない。add と list は connector のコードを実行しない。
@@ -810,6 +810,25 @@ def connector_fetch_cmd(name: str, project_dir: str, json_output: bool) -> None:
     from doggies.commands.connector import run_fetch
 
     _sys.exit(run_fetch(name, _Path(project_dir).resolve(), json_output=json_output))
+
+
+@connector_group.command("mentions")
+@click.argument("name")
+@click.option(
+    "--dir", "project_dir", default=".", type=click.Path(file_okay=False), help="対象の project（既定はカレント）。"
+)
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def connector_mentions_cmd(name: str, project_dir: str, json_output: bool) -> None:
+    """NAME の connector から、前回から今までに増えた、自分の doggies へのメンションを受け取る。
+
+    返事はしない。自分のチャットの ID を、設定 connectors.NAME.user_id に入れておく。
+    """
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    from doggies.commands.connector import run_mentions
+
+    _sys.exit(run_mentions(name, _Path(project_dir).resolve(), json_output=json_output))
 
 
 @connector_group.command("setup")
