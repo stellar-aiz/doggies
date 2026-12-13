@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -150,6 +152,54 @@ def test_out_dir_is_empty_outside_the_project_and_removed(chat):
     chat.fetch()
     out_dir = Path(json.loads(chat.record.read_text())["request"]["args"]["out_dir"])
     assert not out_dir.is_relative_to(chat.project) and not out_dir.exists()
+
+
+def test_leftovers_of_a_killed_fetch_are_removed_by_the_next_one(chat, tmp_path, monkeypatch):
+    """強制終了で残った会話は消し、動いているかもしれない物・別の物・リンクの先には触らない（#164）。"""
+    temp = tmp_path / "os-temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    old = time.time() - connector_conversations.LEFTOVER_AFTER_S - 60
+
+    def folder(name: str, *, aged: bool = True) -> Path:
+        path = temp / name
+        path.mkdir()
+        (path / "threads.jsonl").write_text(BODY, encoding="utf-8")
+        if aged:
+            os.utime(path, (old, old))
+        return path
+
+    prefix = connector_conversations.OUT_DIR_PREFIX
+    left, running, other = folder(f"{prefix}left"), folder(f"{prefix}running", aged=False), folder("other-tool")
+    linked = temp / f"{prefix}linked"
+    if os.name != "nt":
+        linked.symlink_to(other, target_is_directory=True)
+        os.utime(linked, (old, old), follow_symlinks=False)
+
+    assert chat.fetch()[0] == 0
+    assert not left.exists()
+    assert (running / "threads.jsonl").exists() and (other / "threads.jsonl").exists()
+    payload = chat.log()[1]["connector_fetch"][0]["payload"]
+    assert (payload["leftovers_removed"], payload["leftovers_failed"]) == (1, 0)
+
+
+def test_leftover_that_cannot_be_removed_is_counted_and_does_not_stop_the_fetch(chat, tmp_path, monkeypatch):
+    temp = tmp_path / "os-temp"
+    left = temp / f"{connector_conversations.OUT_DIR_PREFIX}left"
+    left.mkdir(parents=True)
+    os.utime(left, (0, 0))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    rmtree = connector_conversations.shutil.rmtree
+
+    def refuse(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == left:
+            raise PermissionError
+        rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(connector_conversations.shutil, "rmtree", refuse)
+    assert chat.fetch()[0] == 0
+    payload = chat.log()[1]["connector_fetch"][0]["payload"]
+    assert (payload["leftovers_removed"], payload["leftovers_failed"]) == (0, 1)
 
 
 # --- AC-2: 形の違う結果 ---
