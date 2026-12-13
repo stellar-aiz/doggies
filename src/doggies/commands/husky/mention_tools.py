@@ -151,7 +151,12 @@ class ProjectReader:
             result = {"ok": False, "reason": reason}
         self.sources += [path for path in dict.fromkeys(given) if path not in self.sources]
         if self._receipt is not None:
-            line = {"tool": name, "reason": result.get("reason"), "sources": given}
+            line = {
+                "tool": name,
+                "reason": result.get("reason"),
+                "unreadable": result.get("unreadable", 0),
+                "sources": given,
+            }
             with self._receipt.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(line) + "\n")
         return result
@@ -172,11 +177,12 @@ class ProjectReader:
 
     def _list(self, folder: tuple[str, ...]) -> dict[str, Any]:
         files: list[str] = []
-        for parts in self._walk(folder):
+        closed: list[str] = []
+        for parts in self._walk(folder, closed):
             if len(files) == LIST_LIMIT:
-                return {"files": files, "truncated": True}
+                return {"files": files, "truncated": True, "unreadable": len(closed)}
             files.append(_same_name("/".join(parts)))
-        return {"files": files, "truncated": False}
+        return {"files": files, "truncated": False, "unreadable": len(closed)}
 
     def _read(self, parts: tuple[str, ...], offset: int, given: list[str]) -> dict[str, Any]:
         if not parts[-1].lower().endswith(_TEXT_SUFFIXES):
@@ -195,17 +201,17 @@ class ProjectReader:
         wanted = _same_name(query).casefold()
         left = SEARCH_CHARS
         matches: list[dict[str, Any]] = []
-        unreadable = 0
+        unreadable: list[str] = []
         for folder in folders:
-            for parts in self._walk(folder, missing_ok=len(folders) > 1):
+            for parts in self._walk(folder, unreadable, missing_ok=len(folders) > 1):
                 if not parts[-1].lower().endswith(_TEXT_SUFFIXES):
                     continue
                 if left <= 0:
-                    return {"matches": matches, "truncated": True, "unreadable": unreadable}
+                    return {"matches": matches, "truncated": True, "unreadable": len(unreadable)}
                 try:
                     text, _cut = self._text(parts)
                 except (_Refused, SessionLockError, OSError):
-                    unreadable += 1
+                    unreadable.append(parts[-1])
                     continue
                 left -= len(text)
                 path = _same_name("/".join(parts))
@@ -213,13 +219,18 @@ class ProjectReader:
                     if wanted not in _same_name(line).casefold():
                         continue
                     if len(matches) == MATCH_LIMIT:
-                        return {"matches": matches, "truncated": True, "unreadable": unreadable}
+                        return {"matches": matches, "truncated": True, "unreadable": len(unreadable)}
                     matches.append({"path": path, "line": number, "text": line.strip()[:LINE_LIMIT]})
                     given.append(path)
-        return {"matches": matches, "truncated": False, "unreadable": unreadable}
+        return {"matches": matches, "truncated": False, "unreadable": len(unreadable)}
 
-    def _walk(self, folder: tuple[str, ...], *, missing_ok: bool = False) -> Iterator[tuple[str, ...]]:
-        """``folder`` の下のファイルを、実際の綴りで名前の順に返す。隠す名前とリンクには入らない。"""
+    def _walk(
+        self, folder: tuple[str, ...], closed: list[str], *, missing_ok: bool = False
+    ) -> Iterator[tuple[str, ...]]:
+        """``folder`` の下のファイルを、実際の綴りで名前の順に返す。隠す名前とリンクには入らない。
+
+        開けない下のフォルダ（権限が無い、末尾が ``.`` など）は飛ばし、``closed`` に足す。
+        """
         try:
             actual = self._actual(folder)
             entries = self._entries(actual)
@@ -227,7 +238,7 @@ class ProjectReader:
             if missing_ok:
                 return
             raise
-        yield from self._below(actual, entries)
+        yield from self._below(actual, entries, closed)
 
     def _entries(self, folder: tuple[str, ...]) -> list[tuple[str, os.stat_result]]:
         with pinned_directory(self._project, Path(*folder)) as (directory, _fd):
@@ -235,12 +246,19 @@ class ProjectReader:
                 shown = [entry for entry in found if not _withheld(folder[0], entry.name)]
                 return sorted((entry.name, entry.stat(follow_symlinks=False)) for entry in shown)
 
-    def _below(self, folder: tuple[str, ...], entries: list[tuple[str, os.stat_result]]) -> Iterator[tuple[str, ...]]:
+    def _below(
+        self, folder: tuple[str, ...], entries: list[tuple[str, os.stat_result]], closed: list[str]
+    ) -> Iterator[tuple[str, ...]]:
         for name, info in entries:
             if is_reparse_stat(info):
                 continue
             if stat.S_ISDIR(info.st_mode):
-                yield from self._below((*folder, name), self._entries((*folder, name)))
+                try:
+                    inside = self._entries((*folder, name))
+                except (SessionLockError, OSError):
+                    closed.append(name)
+                    continue
+                yield from self._below((*folder, name), inside, closed)
             elif stat.S_ISREG(info.st_mode) and info.st_nlink <= 1:  # Windows の一覧は 0 を返す
                 yield (*folder, name)
 
@@ -283,11 +301,12 @@ def _os_reason(exc: Exception) -> str:
 
 @dataclass(frozen=True)
 class Calls:
-    """道具の呼び出しのまとめ。``refused`` は断った理由ごとの数。"""
+    """道具の呼び出しのまとめ。``refused`` は断った理由ごとの数、``unreadable`` は開けずに飛ばした物の数。"""
 
     sources: list[str] = field(default_factory=list)
     count: int = 0
     refused: dict[str, int] = field(default_factory=dict)
+    unreadable: int = 0
 
 
 def read_receipt(receipt: Path) -> Calls:
@@ -297,7 +316,8 @@ def read_receipt(receipt: Path) -> Calls:
     except FileNotFoundError:
         return Calls()
     sources = list(dict.fromkeys(path for row in rows for path in row["sources"]))
-    return Calls(sources, len(rows), dict(Counter(row["reason"] for row in rows if row["reason"])))
+    refused = dict(Counter(row["reason"] for row in rows if row["reason"]))
+    return Calls(sources, len(rows), refused, sum(row["unreadable"] for row in rows))
 
 
 def build_tools(reader: ProjectReader) -> list[InProcessTool]:

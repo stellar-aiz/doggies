@@ -281,7 +281,12 @@ async def _draft(
         finally:
             calls = read_receipt(receipt)
             sources = list(dict.fromkeys([*given, *calls.sources]))
-            record |= {"tool_calls": calls.count, "tool_refused": calls.refused, "sources": len(sources)}
+            record |= {
+                "tool_calls": calls.count,
+                "tool_refused": calls.refused,
+                "tool_unreadable": calls.unreadable,
+                "sources": len(sources),
+            }
     record["answer_chars"] = len(answer)
     return {"question": question, "answer": answer, "sources": sources}
 
@@ -307,8 +312,15 @@ async def _ask(
     raise _Failed(f"{name}_{reason}")
 
 
-#: 資料の拡張子。``.`` の後の英字がこれならファイルの名前、ほかはドメインとみなす。後ろに ``/`` や ``?`` が続けば URL。
-_FILES = "md|txt|csv|tsv|pdf|xlsx?|xlsm|pptx?|docx?|png|jpe?g|json|js"
+#: 資料の拡張子。``売上.v2.final.xlsx`` のように、最後がこれならファイルの名前、ほかはドメインとみなす。
+_FILES = (
+    "txt|csv|tsv|log|pdf|xls[xmb]?|pptx?|docx?|png|jpe?g|gif|svg|webp|heic|json|js|xml|ya?ml|html?|msg|eml"
+    "|mp[34]|m4a|wav"
+)
+#: ドメインの末尾にもある拡張子。点が 1 つの名前だけを通す。後ろに ``/`` や ``?`` が続けば URL とみなす。
+_FILES_OR_DOMAINS = "md|zip|py|mov"
+#: 空白を空けずに書いた項目の番号（``1.KPI``）。ドメインと紛れるので、URL の検査の前に外す。
+_NUMBERING = re.compile(r"(?<![^\s、。,:;()「」・])\d{1,2}\.(?=[a-z]+(?![a-z0-9./?#:-]))", re.I | re.A)
 #: 日本語は空白を空けずに続くので、``\b`` と ``\w`` は ASCII だけで判断する（``re.A``）。
 _REJECTIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -323,8 +335,10 @@ _REJECTIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "url",
         re.compile(
             r"[a-z][a-z0-9+.-]*://|mailto:|\bwww\."
-            rf"|[^\s./\\]\.(?!(?:{_FILES})(?![a-z0-9]|/\S|[?#:]\w))[a-z]{{2}}"
-            r"|\b\d{1,3}(?:\.\d{1,3}){3}\b",
+            rf"|[^\s./\\]\.(?!(?:[a-z0-9_-]+\.)*(?:{_FILES})(?![a-z0-9]))"
+            rf"(?!(?:{_FILES_OR_DOMAINS})(?![a-z0-9]|[/?#:]\S))[a-z]{{2}}"
+            # IP アドレス。1 桁が 4 つなら節の番号
+            r"|\b(?!\d(?:\.\d){3}(?![\d/?#:]))\d{1,3}(?:\.\d{1,3}){3}\b",
             re.I | re.A,
         ),
     ),
@@ -340,7 +354,10 @@ _REJECTIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _REPAIR = {
     "empty": "空です",
     "too_long": "{limit} 字を超えています",
-    "url": "URL かドメイン名が入っています。資料は名前で示します",
+    "url": (
+        "URL かドメイン名、またはそう見える書き方（Co.Ltd など）が入っています。資料は名前で示し、"
+        "英字の間の点はなくすか、後ろに空白を入れます"
+    ),
     "local_path": "端末のパスが入っています。資料は名前で示します",
     "secret": "鍵や token のように見える文字列が入っています",
     "broadcast": "チャットの宛先の指定が入っています",
@@ -354,6 +371,7 @@ def rejection(text: str, *, limit: int) -> str | None:
     if len(text) > limit:
         return "too_long"
     plain = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
+    plain = _NUMBERING.sub("", plain)
     return next((reason for reason, pattern in _REJECTIONS if pattern.search(plain)), None)
 
 

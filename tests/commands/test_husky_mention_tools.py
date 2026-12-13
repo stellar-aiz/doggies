@@ -133,6 +133,20 @@ def test_history_is_hidden_only_in_the_key_context(project: Path) -> None:
     assert "2_Data/history_sales.csv" in reader.call("list_files", {"folder": "2_Data"})["files"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows ではこの名前のフォルダを作れない")
+@pytest.mark.parametrize("name", ["Acme Inc.", "A社:B社", "末尾の空白 "])
+def test_a_folder_that_cannot_be_opened_is_skipped_and_counted(project: Path, tmp_path: Path, name: str) -> None:
+    (project / "2_Data" / name).mkdir()
+    (project / "2_Data" / name / "x.md").write_text("初稿の期限", encoding="utf-8")
+    reader = ProjectReader(project, tmp_path / "r.jsonl")
+    found = reader.call("search", {"query": "初稿の期限"})
+    assert found["ok"] and found["unreadable"] == 1
+    assert "0_KeyContext/charter.md" in {match["path"] for match in found["matches"]}
+    listed = reader.call("list_files", {"folder": "2_Data"})
+    assert "2_Data/売上/a.xlsx" in listed["files"] and listed["unreadable"] == 1
+    assert read_receipt(tmp_path / "r.jsonl").unreadable == 2
+
+
 def test_search_lists_each_folder_once(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """1 ファイルごとにフォルダを数え直すと、ファイルの数の 2 乗で遅くなる。"""
     for number in range(50):
