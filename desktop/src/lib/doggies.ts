@@ -402,6 +402,14 @@ export type DoggiesEnvelope =
       payload: import('./doberman').DobermanHistory
     }
   | {
+      // doberman chat-turns（#183）の静的結果。会話を選んだときだけ読む 1 会話の本文。
+      event: 'saved_turns_listed'
+      ts: string
+      level: 'info'
+      stage: null
+      payload: { chat_key: string; turns: import('./doberman').DobermanSavedTurn[]; complete: boolean }
+    }
+  | {
       event: 'session_ended'
       ts: string
       level: 'info' | 'error'

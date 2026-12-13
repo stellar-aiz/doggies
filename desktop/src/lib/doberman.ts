@@ -406,10 +406,15 @@ export type DobermanConversation = {
   resumable?: boolean
   resume_reason?: string | null
   backend?: 'claude' | 'codex' | null
+  /** 先頭ターンの記録日時（応答の保存時刻）。年月の分類に使う（#183）。 */
+  started_at: string
+  /** 最終ターンの記録日時。 */
   at: string
   author: string | null
   title: string
-  turns: DobermanSavedTurn[]
+  /** 保存済みのターン数と最後のターン。本文は含まない。読込済みの本文が古いかの判定に使う（#183）。 */
+  turn_count: number
+  last_run_id: string
 }
 
 export type DobermanHistory = {
@@ -419,10 +424,20 @@ export type DobermanHistory = {
   legacy_skipped?: number
 }
 
-/** 保存済みのターンと継続可否を読む。閲覧時には LLM を起動しない。 */
+/** 保存済みの会話の一覧と継続可否を読む。本文は含まない（#183）。閲覧時には LLM を起動しない。 */
 export function runDobermanListChats(options: { repoRoot: string; projectDir: string }): Promise<DobermanHistory> {
   return runOneShot(options.repoRoot, ['doberman', 'list-chats', '--json', '--', options.projectDir], (envelope) =>
     envelope.event === 'turns_listed' ? envelope.payload as DobermanHistory : undefined
+  )
+}
+
+/**
+ * 1 会話の保存済みターン（古い順）。会話を選んだときだけ読む（#183）。complete は、この会話のターンを欠けなく読めたか
+ * （対象のターンが読めない・所属が合わないと偽。他の会話の破損では偽にならない）。
+ */
+export function runDobermanChatTurns(options: { repoRoot: string; projectDir: string; chatKey: string }): Promise<{ turns: DobermanSavedTurn[]; complete: boolean }> {
+  return runOneShot(options.repoRoot, ['doberman', 'chat-turns', '--chat-key', options.chatKey, '--json', '--', options.projectDir], (envelope) =>
+    envelope.event === 'saved_turns_listed' && envelope.payload.chat_key === options.chatKey ? { turns: envelope.payload.turns, complete: envelope.payload.complete === true } : undefined
   )
 }
 

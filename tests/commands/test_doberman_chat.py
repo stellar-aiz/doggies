@@ -228,7 +228,7 @@ async def test_first_prompt_titles_once_even_when_stopped(tmp_path, monkeypatch,
     assert seen == ["最初の依頼"]
     saved = records.read(tmp_path, key)
     assert saved is not None and saved["title"] == title
-    assert journal.list_turns(tmp_path)["conversations"][0]["title"] == title
+    assert journal.list_chats(tmp_path)["conversations"][0]["title"] == title
 
 
 @pytest.mark.asyncio
@@ -273,7 +273,7 @@ async def test_existing_untitled_conversation_is_not_titled_on_resume(tmp_path, 
     assert not [r for r in events(capsys) if r["event"] == "chat_titled"]
     saved = records.read(tmp_path, key)
     assert saved is not None and saved["title"] is None
-    assert journal.list_turns(tmp_path)["conversations"][0]["title"] == journal.UNTITLED_CHAT
+    assert journal.list_chats(tmp_path)["conversations"][0]["title"] == journal.UNTITLED_CHAT
 
 
 @pytest.mark.asyncio
@@ -730,14 +730,14 @@ def test_old_history_view_only_and_new_history_requires_metadata(tmp_path):
         at=journal.now(), author="test", prompt="hello", session_id="provider", session_key=key
     )
     journal.write_turn(tmp_path, "tk1-" + uuid4().hex, fields, "partial")
-    rows = journal.list_turns(tmp_path)["conversations"]
+    rows = journal.list_chats(tmp_path)["conversations"]
     assert not rows[0]["resumable"] and rows[0]["resume_reason"] == "chat_record_missing"
     records.write(
         tmp_path,
         dict(version=1, session_key=key, backend="claude", session_id="provider", title="saved title", sent=True),
     )
-    assert journal.list_turns(tmp_path)["conversations"][0]["resumable"]
-    assert journal.list_turns(tmp_path)["conversations"][0]["title"] == "saved title"
+    assert journal.list_chats(tmp_path)["conversations"][0]["resumable"]
+    assert journal.list_chats(tmp_path)["conversations"][0]["title"] == "saved title"
 
 
 def test_snapshot_observes_changes_but_refuses_linked_tree(tmp_path):
@@ -941,7 +941,7 @@ async def test_key_context_proposal_can_be_reopened_and_applied(tmp_path, monkey
     )
     assert waiting_key(context_proposals.sniff_status(tmp_path), "proposal") == key
     assert not (tmp_path / "0_KeyContext/charter.md").exists()
-    turns = journal.list_turns(tmp_path)["conversations"][0]["turns"]
+    turns = journal.turns_of(tmp_path, key)
     assert "+approved" in turns[0]["reply"]
     revision = turns[0]["proposal_revision"]
     assert revision == turns[0]["run_id"]
@@ -1056,7 +1056,7 @@ async def test_automatic_check_completes_only_with_a_valid_result(tmp_path, monk
     assert not (tmp_path / "0_KeyContext").exists()
     if outcome == "no_change":
         assert result["proposal_outcome"] == "no_change"
-        assert journal.list_turns(tmp_path)["conversations"] == []
+        assert journal.list_chats(tmp_path)["conversations"] == []
         assert context_proposals.unconsidered(tmp_path) == []
         assert context_proposals.start(tmp_path)["status"] == "no_proposal"
         new_minutes.write_text("edited")

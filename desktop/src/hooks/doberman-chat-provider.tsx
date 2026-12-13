@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   DOBERMAN_SNIFF_TARGETS, deleteDobermanChat, runDobermanAutoPatrol, runDobermanContextProposalStart,
-  runDobermanDismissProposal, runDobermanListChats, runDobermanPatrol, runDobermanPatrolDue, runDobermanPatrolStopped, runDobermanSniff,
-  type DobermanHistory, type DobermanMinutesStatus, type DobermanPatrolLimit, type DobermanPatrolResult,
+  runDobermanChatTurns, runDobermanDismissProposal, runDobermanListChats, runDobermanPatrol, runDobermanPatrolDue, runDobermanPatrolStopped, runDobermanSniff,
+  type DobermanConversation, type DobermanHistory, type DobermanSavedTurn, type DobermanMinutesStatus, type DobermanPatrolLimit, type DobermanPatrolResult,
   type DobermanProposalCheck, type DobermanProposalLedger, type DobermanSniffTarget,
 } from "@/lib/doberman"
 import { closeDobermanChat, forgetDobermanChat, jobRunning, listDobermanJobs, mergeSnapshot, newKey, sendDobermanContextProposal, sendDobermanPrompt, startDobermanChat, stopDobermanTurn, type DobermanJob } from "@/lib/doberman-jobs"
@@ -67,6 +67,10 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   }, [])
   const [histories, setHistories] = useState<Record<string, { loading: boolean; data?: DobermanHistory; error?: string }>>({})
   const historySeqRef = useRef<Record<string, number>>({})
+  // 会話ごとの保存済みの本文（#183）。一覧とは別に、選んだ会話だけ読む。鍵は `projectDir::chatKey`、stamp は読んだときの
+  // 一覧のターン数と最後のターンで、一覧が変わった会話だけ読み直す。seq は応答の逆転を、deleted は削除後の復活を防ぐ。
+  const [savedTurns, setSavedTurns] = useState<Record<string, { stamp: string; loading: boolean; turns?: DobermanSavedTurn[]; complete?: boolean; error?: string }>>({})
+  const savedTurnsSeq = useRef<Record<string, number>>({})
   const statusSeqRef = useRef<Record<string, number>>({})
   // 整備（`patrol`、#3208）。議事録化（MinutesJobProvider）と同じく実行の寿命をここで持ち、止めるのは停止の操作だけ。
   // seq は止めた・次の実行に替わった後に届く旧プロセスの知らせで、今の実行を壊さないために使う。
@@ -134,6 +138,24 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { loading: false, data } }))
     }).catch(error => {
       if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], loading: false, error: String(error) } }))
+    })
+  }, [])
+  const savedTurnsOf = useCallback((projectDir: string, conversation: DobermanConversation) => {
+    const entry = savedTurns[savedTurnsKey(projectDir, conversation.id)]
+    return entry && { fresh: entry.stamp === savedTurnsStamp(conversation), loading: entry.loading, turns: entry.turns, complete: entry.complete === true, error: entry.error }
+  }, [savedTurns])
+  const loadSavedTurns = useCallback((projectDir: string, conversation: DobermanConversation) => {
+    const { id: chatKey } = conversation
+    const stamp = savedTurnsStamp(conversation)
+    const id = savedTurnsKey(projectDir, chatKey)
+    const seq = (savedTurnsSeq.current[id] ?? 0) + 1
+    savedTurnsSeq.current[id] = seq
+    const current = () => savedTurnsSeq.current[id] === seq && !deleted.current.has(chatKey)
+    setSavedTurns(prev => ({ ...prev, [id]: { ...prev[id], stamp, loading: true, error: undefined } }))
+    runDobermanChatTurns({ repoRoot: REPO_ROOT, projectDir, chatKey }).then(({ turns, complete }) => {
+      if (current()) setSavedTurns(prev => ({ ...prev, [id]: { stamp, loading: false, turns, complete } }))
+    }).catch(error => {
+      if (current()) setSavedTurns(prev => ({ ...prev, [id]: { stamp, loading: false, error: errorText(error) } }))
     })
   }, [])
   /** 実行を終える。結果・停止・失敗のどれでも件数を取り直す（書き終えた議事録は止めても残るため）。 */
@@ -389,6 +411,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     await deleteDobermanChat({ repoRoot: REPO_ROOT, projectDir, chatKey: key })
     deleted.current.add(key)
     setDeletedKeys(new Set(deleted.current))
+    setSavedTurns(prev => { const next = { ...prev }; delete next[savedTurnsKey(projectDir, key)]; return next })
     if (job) await forgetDobermanChat(job)
     delete jobsRef.current[key]
     setJobs({ ...jobsRef.current })
@@ -433,13 +456,23 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 表示する履歴は、開いた時点の一覧から削除した会話を除いたもの。削除の前に始まった読み取りが後から届いても戻らない（#180）。
   const visibleHistories = useMemo(() => deletedKeys.size === 0 ? histories : Object.fromEntries(Object.entries(histories).map(([dir, entry]) =>
     [dir, entry.data ? { ...entry, data: { ...entry.data, conversations: entry.data.conversations.filter(c => !deletedKeys.has(c.id)) } } : entry])), [histories, deletedKeys])
-  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
+  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, savedTurnsOf, loadSavedTurns, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
   return <DobermanChatContext.Provider value={value}>{children}</DobermanChatContext.Provider>
 }
 
 /** 自動整備の applog（#3489）。語彙は `doggies doctor doberman` の docstring が正本。 */
 function autoPatrolLog(projectDir: string) {
   return (line: string) => void appendAppLog(`[doberman-auto-patrol] ${line} project=${projectDir}`).catch(() => {})
+}
+
+/** 保存済みの本文の鍵。案件ごとに分け、別の案件の同じ鍵と混ざらないようにする（#183）。 */
+function savedTurnsKey(projectDir: string, chatKey: string) {
+  return `${projectDir}::${chatKey}`
+}
+
+/** 一覧の 1 行から、読込済みの本文がまだ新しいかを見分ける印（ターン数と最後のターン、#183）。 */
+function savedTurnsStamp(conversation: Pick<DobermanConversation, 'turn_count' | 'last_run_id'>) {
+  return `${conversation.turn_count}:${conversation.last_run_id}`
 }
 
 function errorText(error: unknown) {

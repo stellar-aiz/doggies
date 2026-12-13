@@ -1,5 +1,6 @@
 """Conversation deletion never affects another chat or business artifacts."""
 
+import json
 from pathlib import Path
 import pytest
 from doggies.commands.doberman import conversations, journal, records
@@ -27,7 +28,23 @@ def test_delete_only_target_and_is_retryable(tmp_path):
     assert records.read(tmp_path, a) is None
     assert records.read(tmp_path, b) is not None
     assert business.read_text() == "business"
-    assert len(journal.list_turns(tmp_path)["conversations"]) == 1
+    assert journal.turns_of(tmp_path, a) == [] and len(journal.turns_of(tmp_path, b)) == 1
+    assert [c["chat_key"] for c in journal.list_chats(tmp_path)["conversations"]] == [b]
+
+
+def test_delete_does_not_trust_a_misassigned_index(tmp_path):
+    """#183 AC-5: 索引が対象のターンを別会話に割り当てていても、削除は原本で対象を決めて消し残さない。"""
+    a, b = "sk1-" + "a" * 32, "sk1-" + "b" * 32
+    seed(tmp_path, a, "tk1-" + "a" * 32)
+    seed(tmp_path, b, "tk1-" + "b" * 32)
+    journal.list_chats(tmp_path)
+    index = tmp_path / journal.CHAT_RELDIR / journal.INDEX_NAME
+    data = json.loads(index.read_text(encoding="utf-8"))
+    data["turns"]["tk1-" + "a" * 32 + ".md"]["chat_key"] = b
+    index.write_text(json.dumps(data), encoding="utf-8")
+    assert conversations.delete(tmp_path, a) == 1
+    assert not (tmp_path / journal.TURNS_RELDIR / ("tk1-" + "a" * 32 + ".md")).exists()
+    assert [c["chat_key"] for c in journal.list_chats(tmp_path)["conversations"]] == [b]
 
 
 def test_running_conversation_cannot_be_deleted(tmp_path):

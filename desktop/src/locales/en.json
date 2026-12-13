@@ -61,6 +61,7 @@
   "現在の会話": "Current conversation",
   "履歴を読み込み中…": "Loading history…",
   "会話履歴を読み込めませんでした": "Could not load conversation history",
+  "会話履歴の一部を読み込めませんでした。再試行で読み直すまで、続けて送れません": "Part of this conversation could not be loaded. Retry to reload it before sending.",
   "過去の会話はありません": "No past conversations",
   "履歴を読み込めませんでした": "Could not load history",
   "保存済みの会話はありません": "No saved conversations",
