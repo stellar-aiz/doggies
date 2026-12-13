@@ -122,7 +122,7 @@ def _seed_months(project: Path, today: datetime) -> dict[str, str]:
     _save(project, keys["last_month"], "tk1-" + "5" * 32, last_month, "先月の依頼", "先月の回答", title="先月の会話")
     last_year = this_month.replace(year=this_month.year - 1, month=11)
     _save(project, keys["last_year"], "tk1-" + "6" * 32, last_year, "前年の依頼", "前年の回答", title="前年の会話")
-    month_end = this_month - timedelta(hours=1)
+    month_end = this_month - timedelta(hours=11)  # 前月末日の 23 時
     _save(project, keys["crossing"], "tk1-7" + "0" * 31, month_end, "月末の依頼", "月末の回答", title="月越しの会話")
     next_day = this_month + timedelta(hours=1)
     _save(project, keys["crossing"], "tk1-7" + "1" * 31, next_day, "翌月の続き", "翌月の回答", title="月越しの会話")
