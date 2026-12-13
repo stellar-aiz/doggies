@@ -1160,7 +1160,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     const { refreshHistory } = useDobermanChat()
     return <button onClick={() => refreshHistory('/project')}>履歴を読取</button>
   }
-  const turnOf = (id: string, runId: string, at: string, reply: string, revision: string): DobermanSavedTurn => ({
+  const turnOf = (runId: string, at: string, reply: string, revision: string): DobermanSavedTurn => ({
     run_id: runId, at, author: null, session_id: null, resume_session_id: null, prompt: '依頼', reply, key_context_changed: false, memory_changed: false, proposal_revision: revision,
   })
   const trySend = (text: string) => {
@@ -1173,12 +1173,12 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
   it('レビュー 1: 一覧の更新後の読み直し中は、前回の本文が見えていても再開・送信しない。届いた後は新しい版で送る', async () => {
     mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-p', consent: 'apply', revision: 'tk1-old' }], checkFailed: false }
     mock.history.conversations.push({ ...saved('sk1-p', '更新案'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude',
-      turns: [turnOf('sk1-p', 'r1', '2026-06-02T10:00:00+09:00', '古い案', 'tk1-old')] })
+      turns: [turnOf('r1', '2026-06-02T10:00:00+09:00', '古い案', 'tk1-old')] })
     render(<DobermanChatProvider><Refresh /><DobermanPane /></DobermanChatProvider>)
     fireEvent.click(await screen.findByRole('button', { name: '更新案 返事待ち' }))
     expect(await screen.findByText('古い案')).toBeTruthy()
     // 再開前の読み直し中: 再開を押しても起動しない。
-    mock.history.conversations[0].turns.push(turnOf('sk1-p', 'r2', '2026-06-03T10:00:00+09:00', '新しい案', 'tk1-new'))
+    mock.history.conversations[0].turns.push(turnOf('r2', '2026-06-03T10:00:00+09:00', '新しい案', 'tk1-new'))
     let release!: () => void
     mock.turnsGate = new Promise(resolve => { release = resolve })
     fireEvent.click(screen.getByRole('button', { name: '履歴を読取' }))
@@ -1193,7 +1193,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     fireEvent.click(screen.getByRole('button', { name: 'この会話を再開' }))
     await waitFor(() => expect(screen.queryByRole('button', { name: 'この会話を再開' })).toBeNull())
     // 再開後の読み直し中: 送信ボタンからもキーボードからも送らない。
-    mock.history.conversations[0].turns.push(turnOf('sk1-p', 'r3', '2026-06-04T10:00:00+09:00', '最新の案', 'tk1-latest'))
+    mock.history.conversations[0].turns.push(turnOf('r3', '2026-06-04T10:00:00+09:00', '最新の案', 'tk1-latest'))
     mock.turnsGate = new Promise(resolve => { release = resolve })
     fireEvent.click(screen.getByRole('button', { name: '履歴を読取' }))
     await waitFor(() => expect(mock.turnsCalls).toHaveLength(3))
@@ -1208,7 +1208,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
 
   it('レビュー 2: 対象の最新ターンが欠けたら、読めた本文は見せつつ警告し、再試行で揃うまで再開しない', async () => {
     mock.history.conversations.push({ ...saved('sk1-p', '会話P'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude',
-      turns: [turnOf('sk1-p', 'r1', '2026-06-02T10:00:00+09:00', '一つ目', 'tk1-a'), turnOf('sk1-p', 'r2', '2026-06-03T10:00:00+09:00', '二つ目', 'tk1-b')] })
+      turns: [turnOf('r1', '2026-06-02T10:00:00+09:00', '一つ目', 'tk1-a'), turnOf('r2', '2026-06-03T10:00:00+09:00', '二つ目', 'tk1-b')] })
     mock.turnsIncomplete = 'sk1-p'
     mount()
     fireEvent.click(await screen.findByRole('button', { name: '会話P' }))
@@ -1229,8 +1229,8 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
 
   it('レビュー 2: 別の会話の欠けは、開いている会話の再開を止めない', async () => {
     mock.history.conversations.push(
-      { ...saved('sk1-a', '会話A'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude', turns: [turnOf('sk1-a', 'a1', '2026-06-02T10:00:00+09:00', 'Aの本文', 'tk1-a')] },
-      { ...saved('sk1-b', '会話B'), started_at: '2026-06-03T10:00:00+09:00', resumable: true, backend: 'claude', turns: [turnOf('sk1-b', 'b1', '2026-06-03T10:00:00+09:00', 'Bの本文', 'tk1-b')] },
+      { ...saved('sk1-a', '会話A'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude', turns: [turnOf('a1', '2026-06-02T10:00:00+09:00', 'Aの本文', 'tk1-a')] },
+      { ...saved('sk1-b', '会話B'), started_at: '2026-06-03T10:00:00+09:00', resumable: true, backend: 'claude', turns: [turnOf('b1', '2026-06-03T10:00:00+09:00', 'Bの本文', 'tk1-b')] },
     )
     mock.turnsIncomplete = 'sk1-b'
     mount()
