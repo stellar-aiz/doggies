@@ -2113,6 +2113,24 @@ def husky_chat(
     )
 
 
+@husky.command("answer-mentions", cls=WireErrorCommand)
+@click.argument("dir", default=".")
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+# host が confined 子へ渡す口（#177）。利用者が渡すものではない。
+@click.option("--checked", multiple=True, hidden=True)
+def husky_answer_mentions(dir: str, backend_name: str | None, checked: tuple[str, ...]) -> None:
+    """受け取ってある自分のメンションに、案件の資料から答えの下書きを作る。送信はしない。
+
+    先に doggies connector mentions でメンションを受け取っておく。下書きは受け取ったメンションの隣の answers/ に置く。
+    """
+    from doggies.commands.husky.mention_answer import run_answer_mentions
+
+    stages = ("husky-mention-question", "husky-mention-answer")
+    backend = _resolve_backend(backend_name, dir, stages=stages)
+    raise SystemExit(run_answer_mentions(dir, backend_name=backend, checked=checked))
+
+
 @husky.command("delete-chat", cls=WireErrorCommand)
 @click.argument("dir", default=".")
 @click.option("--chat-key", "chat_key", required=True)

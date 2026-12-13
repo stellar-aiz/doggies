@@ -32,8 +32,8 @@ ALL_STAGE_MODULES = (husky_stages, shepherd_stages, doberman_stages)
 class TestCollect:
     def test_collects_full_catalog(self):
         out = collect(*ALL_STAGE_MODULES)
-        # husky 1 + shepherd 9 + doberman 7 = 17
-        # husky: chat（#2402で承認専用stageを撤去）。
+        # husky 3 + shepherd 9 + doberman 7 = 19
+        # husky: chat（#2402で承認専用stageを撤去）+ mention-question + mention-answer（#177 のメンションへの答え）。
         # shepherd: pre-meeting + backyard-chat（#1347。会議中の助言の in-meeting は #3185 で撤去）
         #           + post-meeting + meeting-diagram（#2540 の会議の図解）+ lead
         #           + chat-minutes（#161 のチャットの議事録）
@@ -46,7 +46,7 @@ class TestCollect:
         #           + tag-data（#3212 のデータのメタデータ）+ tag-data-folder（#3501 のデータのフォルダのタグ）
         #           + bury（#3393 の MAINTENANCE.md のフォルダへしまう判断）。
         #           track（#3551）は Issue #113 で撤去。
-        assert len(out) == 17
+        assert len(out) == 19
 
     def test_husky_stage_names_present(self):
         out = collect(*ALL_STAGE_MODULES)

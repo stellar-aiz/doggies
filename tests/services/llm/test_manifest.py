@@ -255,6 +255,8 @@ _PERMISSION_MODES = {
     "shepherd-post-meeting": "default",
     "shepherd-pre-meeting": "default",
     "husky-chat": "acceptEdits",
+    "husky-mention-question": "default",
+    "husky-mention-answer": "default",
 }
 
 
