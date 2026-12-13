@@ -24,7 +24,7 @@ vi.mock("@/components/markdown-text", () => ({ MarkdownText: ({ children }: { ch
 vi.mock("@/lib/app-log", () => ({ recordAppDiagnostic: vi.fn(), appendAppLog: () => Promise.resolve() }))
 vi.mock("@/lib/binds", () => ({ listBinds: () => Promise.resolve({ pending: [] }), approveBind: vi.fn() }))
 vi.mock("@/lib/project-files", () => ({ readProjectFile: vi.fn(), listMinutes: () => Promise.resolve([]), writeProjectFile: vi.fn() }))
-vi.mock("@/lib/chat-journal", () => ({ loadHuskyChats: io.history }))
+vi.mock("@/lib/chat-journal", async () => (await import("@/test/husky-history-mock")).huskyHistoryMock(io.history))
 vi.mock("@/lib/chat-delete", () => ({ deleteHuskyChat: io.remove }))
 vi.mock("@/lib/husky-jobs", () => ({
   startHuskyChat: io.start, sendHuskyPrompt: io.send, stopHuskyTurn: io.stop, closeHuskyChat: io.close,
@@ -121,6 +121,22 @@ describe("Husky conversation client", () => {
     expect(await screen.findByText(/再開用の記録が無いため続けられません/)).toBeTruthy()
     expect(io.start).not.toHaveBeenCalled()
     expect((composer() as HTMLTextAreaElement).value).toBe("続きを")
+    expect(screen.getByText("保存済みの答え")).toBeTruthy()
+  })
+  it("keeps the draft and shows the reason when the chat refuses before sending (#174 AC-5)", async () => {
+    // 一覧では再開可能だったが、送信時の最新の記録で再開 ID が欠けていた（会話側が送る前に止める）。
+    io.history.mockResolvedValue([{ chat_key: "sk1-saved", title: "保存済み会話", started_at: "2026-12-01T00:00:00Z", resumable: true,
+      turns: [{ run_id: "tk1-a", at: "2026-12-01T00:00:00Z", prompt: "読み返す依頼", reply: "保存済みの答え" }] }])
+    const { user } = await open()
+    await user.click(await screen.findByText("保存済み会話"))
+    await send(user, "続きを")
+    const job = [...io.jobs.values()][0]
+    const reason = "この会話は再開用の記録が無いため続けられません。本文は読み返せます。続きは新しいチャットで依頼してください。"
+    await update({ connection: "closed", error: reason,
+      turn: { ...job.turn!, status: "ready", result: { outcome: "not_sent", reason: "chat_not_resumable" } } })
+    expect(await screen.findByText(/再開用の記録が無いため続けられません/)).toBeTruthy()
+    expect((composer() as HTMLTextAreaElement).value).toBe("続きを")
+    expect(screen.queryByText("続きを", { selector: "div" })).toBeNull()
     expect(screen.getByText("保存済みの答え")).toBeTruthy()
   })
   it("continues a resumable saved chat in the same conversation (#174 AC-5)", async () => {

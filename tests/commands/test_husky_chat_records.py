@@ -37,14 +37,20 @@ def test_list_uses_records_including_zero_turns_and_ignores_legacy(tmp_path):
     empty = record(tmp_path, turn=False)
     (tmp_path / journal.TURNS_RELDIR / "20260101-000000-chat.json").write_text('{"prompt":"old"}')
 
+    index = tmp_path / journal.CHAT_RELDIR / journal.INDEX_NAME
     before = {p: p.read_bytes() for p in tmp_path.rglob("*.json")}
     rows = {r["chat_key"]: r for r in journal.list_chats(tmp_path)}
     assert set(rows) == {first, empty}
     assert rows[first]["title"] == "title"
-    assert rows[first]["turns"][0]["reply"] == "answer"
-    assert rows[empty]["turns"] == []
+    assert rows[first]["turn_count"] == 1 and "preview" not in rows[first]
+    assert "turns" not in rows[first]
+    assert journal.chat_turns_for(tmp_path, first)[0]["reply"] == "answer"
+    assert rows[empty]["turn_count"] == 0
+    assert journal.chat_turns_for(tmp_path, empty) == []
     assert "session_id" not in rows[first]
-    assert {p: p.read_bytes() for p in tmp_path.rglob("*.json")} == before
+    # 正本は変えない。書くのは再構築できる索引だけ（#173）。
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*.json") if p != index} == before
+    assert index.exists()
 
 
 def test_broken_and_deleting_records_stay_visible(tmp_path):

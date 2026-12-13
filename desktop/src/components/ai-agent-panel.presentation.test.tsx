@@ -115,11 +115,7 @@ vi.mock("@/hooks/use-project-type", () => ({
 const { loadHuskyChatsMock } = vi.hoisted(() => ({
   loadHuskyChatsMock: vi.fn(),
 }))
-vi.mock("@/lib/chat-journal", () => ({
-  loadHuskyChats: (...args: unknown[]) => loadHuskyChatsMock(...args).then((rows: Array<Record<string, unknown>>) =>
-    rows.map((row, i) => ({ chat_key: `nk1-${i.toString(16).padStart(64, "0")}`,
-      continuation_ready: !!row.session_id, continuation_session_id: row.session_id, ...row }))),
-}))
+vi.mock("@/lib/chat-journal", async () => (await import("@/test/husky-history-mock")).huskyHistoryMock(loadHuskyChatsMock))
 
 vi.mock("@/lib/project-files", async () => {
   const { withEditRead } = await import("@/test/project-file-mock")
@@ -179,6 +175,13 @@ function mockTurn(replyText: string) {
     promise: Promise.resolve({ sessionId: "sess-1", text: replyText }),
     cancel: vi.fn(),
   })
+}
+
+// 復元会話の開始時刻。一覧は開始の年月でまとめ、当月だけを開いて出す（#173）ので、行を見るテストは当月にする。
+const thisMonthAt = (day: number, hour: number) => {
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(day)}T${pad(hour)}:00:00`
 }
 
 // Radix Tabs は fireEvent.click では切り替わらない（pointer event を要する）ため userEvent を使う。
@@ -242,7 +245,7 @@ describe("ハスキーの履歴取得状態", () => {
     await user.paste("新しい質問")
     await user.click(screen.getByRole("button", { name: "送信" }))
     await screen.findByText("新しい応答")
-    await act(async () => finish([{ session_id: "old-chat", title: "以前の質問", started_at: "2026-07-10T09:00:00", turns: [{ at: "2026-07-10T09:00:00", prompt: "以前の質問", reply: "以前の応答" }] }]))
+    await act(async () => finish([{ session_id: "old-chat", title: "以前の質問", started_at: thisMonthAt(1, 9), turns: [{ at: thisMonthAt(1, 9), prompt: "以前の質問", reply: "以前の応答" }] }]))
     expect(screen.getByRole("button", { name: "新しい質問" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "以前の質問" })).toBeTruthy()
     expect(screen.queryByText("履歴を読み込み中…")).toBeNull()
@@ -258,9 +261,9 @@ describe("チャットのファイル貼り付け（#2534）", () => {
     await switchToWork(user)
     const composer = screen.getByPlaceholderText(/メッセージを入力/)
     const image = new File(["image"], "clip.png", { type: "image/png" })
-    expect(fireEvent.paste(composer, { clipboardData: { files: [image], items: [] } })).toBe(false)
+    expect(fireEvent.paste(composer, { clipboardData: { files: [image], items: [], getData: () => "" } })).toBe(false)
     await waitFor(() => expect(importAttachmentMock).toHaveBeenCalledWith("/proj/a", expect.any(String), image, 1, 5))
-    expect(fireEvent.paste(composer, { clipboardData: { files: [], items: [] } })).toBe(true)
+    expect(fireEvent.paste(composer, { clipboardData: { files: [], items: [], getData: () => "" } })).toBe(true)
     expect(screen.getByText("プロジェクトに保存済み")).toBeTruthy()
   })
 
@@ -387,10 +390,10 @@ describe("共通ランチャーの添付（#2842）", () => {
     const input = screen.getByPlaceholderText(/需要予測モデルの精度改善/)
     await user.type(input, "需要予測の経緯を中心に")
     const image = new File(["image"], "clip.png", { type: "image/png" })
-    if (source === "貼り付け") expect(fireEvent.paste(input, { clipboardData: { files: [image], items: [] } })).toBe(false)
+    if (source === "貼り付け") expect(fireEvent.paste(input, { clipboardData: { files: [image], items: [], getData: () => "" } })).toBe(false)
     else expect(fireEvent.drop(input, { dataTransfer: { types: ["Files"], files: [image], items: [] } })).toBe(false)
     expect(screen.getByRole("button", { name: "開始する" }).hasAttribute("disabled")).toBe(true)
-    expect(fireEvent.paste(input, { clipboardData: { files: [], items: [] } })).toBe(true)
+    expect(fireEvent.paste(input, { clipboardData: { files: [], items: [], getData: () => "" } })).toBe(true)
     await act(async () => finish({ id: "x", relPath: "2_Data/ChatAttachments/x/clip.png", name: "clip.png", bytes: 5, mime: "image/png" }))
     await user.click(screen.getByRole("button", { name: "開始する" }))
     await waitFor(() => expect(runHuskyChatMock).toHaveBeenCalledTimes(1))
@@ -438,7 +441,7 @@ describe("共通ランチャーの添付（#2842）", () => {
     await user.click(screen.getByRole("button", { name: "ルーチン業務の実行" }))
     const input = screen.getByPlaceholderText("依頼内容を入力してください")
     const files = [new File(["a"], "clip.png", { type: "image/png" })]
-    if (source === "貼り付け") fireEvent.paste(input, { clipboardData: { files, items: [] } })
+    if (source === "貼り付け") fireEvent.paste(input, { clipboardData: { files, items: [], getData: () => "" } })
     else fireEvent.drop(input, { dataTransfer: { types: ["Files"], files, items: [] } })
     expect(await screen.findByText("プロジェクトに保存済み")).toBeTruthy()
     await user.click(await screen.findByRole("button", { name: "この指示書で実行" }))
@@ -703,10 +706,10 @@ describe("会話リストの横スクロールとタイトル上限（#1731）",
     // 120 文字の切り詰めは題名を保存する Python 側が持つ（chat_title_from_prompt）。
     const saved = "あ".repeat(120) + "…"
     loadHuskyChatsMock.mockResolvedValue([
-      { chat_key: "sk1-long", title: saved, started_at: "2026-07-10T09:00:00",
-        turns: [{ at: "2026-07-10T09:00:00", prompt: "あ".repeat(150), reply: "応答" }] },
-      { chat_key: "sk1-untitled", title: null, started_at: "2026-07-10T10:00:00",
-        turns: [{ at: "2026-07-10T10:00:00", prompt: "本文の先頭", reply: "応答" }] },
+      { chat_key: "sk1-long", title: saved, started_at: thisMonthAt(1, 9),
+        turns: [{ at: thisMonthAt(1, 9), prompt: "あ".repeat(150), reply: "応答" }] },
+      { chat_key: "sk1-untitled", title: null, started_at: thisMonthAt(1, 10),
+        turns: [{ at: thisMonthAt(1, 10), prompt: "本文の先頭", reply: "応答" }] },
     ])
     const user = userEvent.setup()
     render(<AiAgentPanel />)

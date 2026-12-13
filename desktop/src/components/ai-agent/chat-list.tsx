@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { Loader2, MessageSquare, MoreHorizontal, Plus } from "lucide-react"
+import { ChevronDown, ChevronRight, Loader2, MessageSquare, MoreHorizontal, Plus } from "lucide-react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { Button } from "@/components/ui/button"
@@ -33,6 +33,37 @@ export function ChatList({ createLabel, onCreate, createDisabled, toggleTitle, n
         {children}
       </PaneViewport>
     </PaneFrame>
+  )
+}
+
+/**
+ * 会話一覧の折りたたみ見出し（#173 の年月まとめ）。閉じている間は中身を描かない。開閉は画面が持つ。
+ */
+export function ChatGroup({ label, count, open, onOpenChange, nested, children }: {
+  label: string
+  count: number
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  /** 年の下の月のように、見出しの中に置く見出し。 */
+  nested?: boolean
+  children: ReactNode
+}) {
+  useUiTranslation()
+  const Chevron = open ? ChevronDown : ChevronRight
+  return (
+    <section aria-label={label} className={cn(nested && "pl-3")}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => onOpenChange(!open)}
+        className="flex w-full items-center gap-1 rounded-md px-1 py-1.5 text-left text-xs font-medium text-muted-foreground hover:bg-accent/50"
+      >
+        <Chevron className="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{label}</span>
+        <span className="ml-auto pr-1 tabular-nums">{count}</span>
+      </button>
+      {open && <div>{children}</div>}
+    </section>
   )
 }
 

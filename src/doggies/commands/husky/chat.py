@@ -320,6 +320,11 @@ def _entry_failure_message(exc: SessionBusy | MemoryOperationError) -> str:
     raise exc
 
 
+_NOT_RESUMABLE_MESSAGE = (
+    "この会話は再開用の記録が無いため続けられません。本文は読み返せます。続きは新しいチャットで依頼してください。"
+)
+
+
 class ChatRecordError(RuntimeError):
     """会話 ID の記録を守れないので会話を止める（#2709）。``reason`` は RunLog と doctor に出る。"""
 
@@ -531,6 +536,8 @@ class _Chat(ConversationHost):
         self.resume_head: str | None = None
         # 題名を付けるのは開いた時点で再開 ID も題名も無い新規会話だけ。既存の無題会話は無題のまま（#174）。
         self.titles_on_first_prompt = title is None and session_id is None
+        # 本文があるのに再開 ID の無い既存の会話。続きを provider へ送らず止める（#174 AC-5）。
+        self.history_without_resume = False
         self.codex_auth = "unknown"
         self.codex_quota_stopped = False
 
@@ -601,6 +608,9 @@ class _Chat(ConversationHost):
         return None
 
     async def prepare_turn(self, turn: Turn, resume: str | None) -> str:
+        if resume is None and self.history_without_resume:
+            # 新しい provider 会話として黙って送らない。送る前に止めるので、画面は下書きを戻せる。
+            raise ChatRecordError(_NOT_RESUMABLE_MESSAGE, reason="chat_not_resumable")
         if resume:
             try:
                 current, _ = resume_journal.head(self.abs_dir, self.key, self.ctx.backend_name, resume)
@@ -903,6 +913,11 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     title=record.get("title"),
                     force=force,
                 )
+                # 判定は鍵を取った後の最新の記録で行う。画面が一覧を読んだ後に再開 ID が消えても送らない。
+                if record and not record.get("session_id"):
+                    chat.history_without_resume = any(
+                        entry["chat_key"] == key for entry in state.turn_index(abs_dir).values()
+                    )
                 if json_output:
                     write_jsonl_line(sys.stdout, stream_started_envelope(runlog_dir=str(runlog.dir)))
                 else:
@@ -917,6 +932,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     chat_key=key,
                     resumed=chat.session_id is not None,
                     titled=chat.title is not None,
+                    history_without_resume=chat.history_without_resume,
                 )
                 _record_binds(runlog, binds, backend_name=backend_name)
                 preflight_started = time.monotonic()

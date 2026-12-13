@@ -2,7 +2,7 @@
 
 from pathlib import Path
 import pytest
-from doggies.commands.husky.journal import write_turn, list_chats
+from doggies.commands.husky.journal import write_turn, list_chats, chat_turns_for
 from doggies.commands.husky import journal
 
 from tests.link_fixtures import make_symlink
@@ -31,7 +31,8 @@ def test_imported_attachment_metadata_survives_journal_listing(tmp_path: Path):
     from doggies.commands.husky.journal import write_chat_record
 
     write_chat_record(tmp_path, chat_key=key, session_id="s", title=None)
-    turn = list_chats(tmp_path)[0]["turns"][0]
+    assert list_chats(tmp_path)[0]["title"] is None  # #174: 無題は本文から題名を作らない
+    turn = chat_turns_for(tmp_path, key)[0]
     assert turn["display_prompt"] == "図の色を教えて"
     assert turn["attachments"] == [
         {
@@ -44,7 +45,7 @@ def test_imported_attachment_metadata_survives_journal_listing(tmp_path: Path):
         }
     ]
     target.unlink()
-    assert list_chats(tmp_path)[0]["turns"][0]["attachments"][0]["missing"] is True
+    assert chat_turns_for(tmp_path, key)[0]["attachments"][0]["missing"] is True
 
 
 def test_record_io_rejects_duplicate_fields_and_links(tmp_path):
@@ -84,9 +85,8 @@ def test_turn_publication_is_exclusive_and_conversations_are_independent(tmp_pat
             session_id=None,
             resume_session_id=None,
         )
-    assert {row["chat_key"]: row["turns"][0]["prompt"] for row in journal.list_chats(tmp_path)} == {
-        key: key for key in keys
-    }
+    assert {row["chat_key"]: row["turn_count"] for row in journal.list_chats(tmp_path)} == {key: 1 for key in keys}
+    assert {key: journal.chat_turn_records(tmp_path, key)[0]["prompt"] for key in keys} == {key: key for key in keys}
 
 
 def test_legacy_artifacts_are_not_opened_and_current_turns_are_ordered(tmp_path, monkeypatch):
@@ -118,8 +118,8 @@ def test_legacy_artifacts_are_not_opened_and_current_turns_are_ordered(tmp_path,
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", checked)
-    assert [t["prompt"] for t in journal.list_chats(tmp_path)[0]["turns"]] == ["1", "2"]
-    assert [t["prompt"] for t in journal.chat_turns(tmp_path)[key]] == ["1", "2"]
+    assert [t["prompt"] for t in journal.chat_turns_for(tmp_path, key)] == ["1", "2"]
+    assert [t["prompt"] for t in journal.chat_turn_records(tmp_path, key)] == ["1", "2"]
 
 
 def test_invalid_record_names_and_turns_do_not_hide_valid_conversations(tmp_path):

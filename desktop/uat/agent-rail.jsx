@@ -4,7 +4,10 @@
 // （稼働中を開始の古い順 → 終了を新しい順）。プロジェクトは fixture HOME の empty-chat-a / -b を使う。
 //
 // 起動: npm run dev -- --port <endpoints.desktop_dev の port>
-// 画面: /uat/agent-rail.html?home=<fixtures.desktop_home.path の実パス（macOS は /private/tmp/…）>&scenario=multi|interleaved&lang=ja|en
+// 画面: /uat/agent-rail.html?home=<fixtures.desktop_home.path の実パス（macOS は /private/tmp/…）>&scenario=multi|interleaved|long&lang=ja|en&width=<ペイン幅 px>
+//
+// Issue #171: scenario=long は A/B それぞれに長い日本語の主表示を持つ実行中・終了行を置き、字下げと文字サイズの
+// 変更前後を同じ幅（width、既定 256 = 初期幅。最小は 160）で比べるために使う。
 import React, { StrictMode, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { mockIPC } from '@tauri-apps/api/mocks'
@@ -18,6 +21,7 @@ import '../src/globals.css'
 const params = new URLSearchParams(location.search)
 const home = params.get('home') || '/tmp/doggies-uat/home'
 const scenario = params.get('scenario') || 'multi'
+const width = Number(params.get('width')) || 256
 globalThis.isTauri = true
 mockIPC(async () => null, { shouldMockEvents: true })
 applyLanguage(params.get('lang') === 'en' ? 'en' : 'ja')
@@ -31,7 +35,13 @@ const autoPatrol = (p, n) => ({ ...p, id: `${p.projectPath}::plan::auto-patrol`,
 
 const running = (run) => ({ ...run, status: 'running' })
 const finished = (run, finishedAt) => ({ ...run, status: 'finished', finishedAt })
-const initial = [
+const LONG = 'あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん'
+const initial = scenario === 'long' ? [
+  running(husky(A, 'a1', `A実行中：${LONG}`, 0)),
+  running(husky(B, 'b1', `B実行中：${LONG}`, 1)),
+  finished(husky(A, 'a0', `A終了済：${LONG}`, -30), min(-5)),
+  finished(husky(B, 'b0', `B終了済：${LONG}`, -20), min(-3)),
+] : [
   running(husky(A, 'a1', 'A: 競合3社の粗利比較', 0)),
   running(husky(B, 'b1', 'B: 提案書の骨子', 1)),
   running(autoPatrol(A, 2)),
@@ -61,7 +71,7 @@ function Page() {
   return (
     <AgentRunsContext.Provider value={value}>
       <div className="flex h-screen bg-background text-foreground">
-        <div className="flex flex-col justify-end border-r bg-sidebar" style={{ width: 256, flexShrink: 0 }} data-testid="rail">
+        <div className="flex flex-col justify-end border-r bg-sidebar" style={{ width, flexShrink: 0 }} data-testid="rail">
           <AgentRail onSelect={(run) => setSelected(run)} />
         </div>
         <aside className="space-y-3 p-4 text-sm">

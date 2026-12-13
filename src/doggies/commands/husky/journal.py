@@ -5,6 +5,15 @@
 新形式だけを読み、session_key で束ねる。旧形式の移行や混在表示は行わない。
 1 ターン 1 ファイルで、並走する会話の read-modify-write による lost update を避ける。
 
+``index.json`` はターンと会話の対応（と一覧に出す開始時刻）の索引で、
+正本ではない（#173）。ターンは O_EXCL で 1 度だけ書かれ置き換わらないので、``turns/`` の
+ファイル名の一覧と突き合わせれば、新しいターンだけを読み足し、消えたターンを落とせる。
+索引を更新するのは読む側（``list-chats`` / ``chat-turns`` と、送信時に同じ会話の過去の依頼を
+読む ``chat_turn_records``）だけで、``write_turn`` は触らない。並走した更新が古い索引で上書きしても、
+次に読む側が名前の一覧から差分を取り直す。索引が無い・壊れていれば全ターンから作り直す。
+1 会話分のターンは ``chat_turn_records`` が索引で絞って読み、一覧は本文を返さない。Desktop 向けの
+``chat_turns_for`` はそれに会話記録の有無と添付の有無を足す。
+
 表示記録から継続可否を判断しない。
 journal はハスキー固有のため、犬スコープ分離に従い共有 services へは出さない。
 """
@@ -32,6 +41,10 @@ TURNS_RELDIR = Path(".doggies/chat/husky/turns")
 # そのまま開くため）。wire と RunLog へ出す出口（``list_chats`` の行など）で ``chat_key`` に読み替える。
 SESSIONS_RELDIR = Path(".doggies/chat/husky/sessions")
 TURN_KEY_RE = re.compile(r"tk1-[0-9a-f]{32}\Z")
+CHAT_RELDIR = Path(".doggies/chat/husky")
+INDEX_NAME = "index.json"
+# 2: 題名の代わりの冒頭（preview）を持たない（#174。無題は固定表示）。版が違う索引は作り直す。
+INDEX_VERSION = 2
 
 _ATTACHMENT_RE = re.compile(r"^2_Data/ChatAttachments/([0-9a-fA-F-]{36})/([^/\\]+)$")
 
@@ -364,50 +377,132 @@ def write_turn_best_effort(
         return False
 
 
-def chat_turns(project_dir: Path) -> dict[str, list[dict]]:
-    turns_by_key: dict[str, list[dict]] = {}
+_DISPLAY_FIELDS = ("run_id", "at", "prompt", "reply", "display_prompt", "attachments", "stopped", "stop_reason")
+
+
+def turn_names(project_dir: Path) -> list[str]:
+    """``turns/`` のターンのファイル名（中身は読まない）。"""
     try:
         with pinned_directory(project_dir, TURNS_RELDIR) as (directory, _fd):
-            names = sorted(path.name for path in directory.glob("tk1-*.json"))
+            return sorted(path.name for path in directory.glob("tk1-*.json"))
     except FileNotFoundError:
-        names = []
-    for name in names:
-        try:
-            validate_turn_key(Path(name).stem)
-            turn = read_document(project_dir, TURNS_RELDIR, name)
-            if turn is None:
-                continue
-            validate_chat_key(turn.get("session_key", ""))
-            if turn.get("run_id") != Path(name).stem or not all(
-                isinstance(turn.get(k), str) for k in ("at", "prompt", "reply")
-            ):
-                raise ValueError("invalid_turn_record")
-            display = {
-                k: v
-                for k, v in turn.items()
-                if k in ("run_id", "at", "prompt", "reply", "display_prompt", "attachments", "stopped", "stop_reason")
-            }
-            turns_by_key.setdefault(turn["session_key"], []).append(display)
-        except (OSError, ValueError, RuntimeError) as exc:
-            diagnostic("chat_turn_unreadable", turn_key=Path(name).stem, error_type=type(exc).__name__)
+        return []
 
-    for turns in turns_by_key.values():
-        turns.sort(key=lambda turn: (turn["at"], turn["run_id"]))
-    return turns_by_key
+
+def _read_turn(project_dir: Path, name: str) -> dict | None:
+    """1 ターンを検証して読む。無ければ ``None``、壊れていれば例外。"""
+    validate_turn_key(Path(name).stem)
+    turn = read_document(project_dir, TURNS_RELDIR, name)
+    if turn is None:
+        return None
+    validate_chat_key(turn.get("session_key", ""))
+    fields_ok = all(isinstance(turn.get(k), str) for k in ("at", "prompt", "reply"))
+    if turn.get("run_id") != Path(name).stem or not fields_ok:
+        raise ValueError("invalid_turn_record")
+    return turn
+
+
+def _try_read_turn(project_dir: Path, turn_key: str, *, chat_key: str | None = None) -> dict | None:
+    """読めないターンは診断に残して ``None``（一覧も本文も、読めた分だけで続ける）。"""
+    try:
+        return _read_turn(project_dir, f"{turn_key}.json")
+    except (OSError, ValueError, RuntimeError) as exc:
+        diagnostic("chat_turn_unreadable", chat_key=chat_key, turn_key=turn_key, error_type=type(exc).__name__)
+        return None
+
+
+def _display(turn: dict) -> dict:
+    return {k: v for k, v in turn.items() if k in _DISPLAY_FIELDS}
+
+
+def _valid_entry(value: object) -> bool:
+    if not isinstance(value, dict) or set(value) != {"chat_key", "at"}:
+        return False
+    if not all(isinstance(value[k], str) for k in value):
+        return False
+    try:
+        validate_chat_key(value["chat_key"])
+    except SessionLockError:
+        return False
+    return True
+
+
+def _load_index(project_dir: Path) -> tuple[dict[str, dict] | None, str]:
+    """保存済みの索引と、今回の更新の種類（``initial`` / ``rebuild`` / ``incremental``）。"""
+    try:
+        data = read_document(project_dir, CHAT_RELDIR, INDEX_NAME)
+    except (OSError, ValueError, RuntimeError) as exc:
+        diagnostic("chat_index_unreadable", error_type=type(exc).__name__)
+        return None, "rebuild"
+    if data is None:
+        return None, "initial"
+    entries = data.get("turns")
+    if (
+        data.get("version") != INDEX_VERSION
+        or not isinstance(entries, dict)
+        or not all(TURN_KEY_RE.fullmatch(key) and _valid_entry(value) for key, value in entries.items())
+    ):
+        diagnostic("chat_index_unreadable", error_type="invalid_index")
+        return None, "rebuild"
+    return entries, "incremental"
+
+
+def _update_index(project_dir: Path) -> tuple[dict[str, dict], dict[str, dict]]:
+    """turn_key → ``{chat_key, at}`` と、今回読み足したターンの本文（turn_key → ターン）。
+
+    ``turns/`` の名前一覧に合わせて索引を差分更新する。読めなかったターンは索引に入れない
+    （書き込み途中のターンを壊れたまま覚えないため）。索引を書けなくても結果は返す（索引は
+    再構築できる補助で、失敗は RunLog に残す）。
+    """
+    present = {Path(name).stem for name in turn_names(project_dir)}
+    cached, mode = _load_index(project_dir)
+    entries = {key: value for key, value in (cached or {}).items() if key in present}
+    dropped = len(cached or {}) - len(entries)
+    fresh: dict[str, dict] = {}
+    unreadable = 0
+    for key in sorted(present - entries.keys()):
+        turn = _try_read_turn(project_dir, key)
+        if turn is None:
+            unreadable += 1
+            continue
+        entries[key] = {"chat_key": turn["session_key"], "at": turn["at"]}
+        fresh[key] = turn
+    if cached is None or fresh or dropped:
+        try:
+            publish_document(project_dir, CHAT_RELDIR, INDEX_NAME, {"version": INDEX_VERSION, "turns": entries})
+        except (OSError, ValueError, RuntimeError) as exc:
+            diagnostic("chat_index_write_failed", error_type=type(exc).__name__)
+    diagnostic(
+        "chat_index_ready",
+        mode=mode,
+        turn_count=len(entries),
+        read_count=len(fresh),
+        dropped_count=dropped,
+        unreadable_count=unreadable,
+    )
+    return entries, fresh
+
+
+def turn_index(project_dir: Path) -> dict[str, dict]:
+    """turn_key → ``{chat_key, at}``（差分更新した索引）。"""
+    return _update_index(project_dir)[0]
 
 
 def list_chats(project_dir: Path) -> list[dict]:
-    """New-format records own the list; the journal supplies display turns only.
+    """New-format records own the list; the index supplies start time and turn count only.
 
     A broken record stays visible with an error, never becomes a new conversation.
-    Old authority, titles and interrupted markers are not consulted.
+    Old authority, titles and interrupted markers are not consulted. Turn bodies
+    are not read here; ``chat_turns_for`` returns them per conversation (#173).
     """
     try:
         with pinned_directory(project_dir, SESSIONS_RELDIR) as (directory, _fd):
             keys = sorted(path.stem for path in directory.glob("sk1-*.json"))
     except FileNotFoundError:
         return []
-    turns_by_key = chat_turns(project_dir)
+    by_chat: dict[str, list[dict]] = {}
+    for turn_key, entry in turn_index(project_dir).items():
+        by_chat.setdefault(entry["chat_key"], []).append({**entry, "turn_key": turn_key})
     rows = []
     for key in keys:
         try:
@@ -415,8 +510,8 @@ def list_chats(project_dir: Path) -> list[dict]:
         except SessionLockError:
             diagnostic("chat_record_invalid_name", filename=key)
             continue
-        turns = sorted(turns_by_key.get(key, []), key=lambda t: (t["at"], t["run_id"]))
-        row = {"chat_key": key, "turns": turns}
+        turns = by_chat.get(key, [])
+        first = min(turns, key=lambda turn: (turn["at"], turn["turn_key"])) if turns else None
         try:
             record = read_chat_record(project_dir, key)
             if record is None:
@@ -425,20 +520,57 @@ def list_chats(project_dir: Path) -> list[dict]:
         except (OSError, ValueError, RuntimeError) as exc:
             record, error = {}, "chat_record_unreadable"
             diagnostic(error, chat_key=key, error_type=type(exc).__name__)
-        row.update(
-            title=record.get("title"),
-            backend=record.get("backend"),
-            # 閲覧は再開できなくてもよい。続きを送れるかは記録の再開 ID だけで分かる（#174）。
-            resumable=bool(record.get("session_id")),
-            started_at=turns[0]["at"] if turns else record.get("updated_at", ""),
-            error=error,
+        rows.append(
+            {
+                "chat_key": key,
+                "title": record.get("title"),
+                "backend": record.get("backend"),
+                # 閲覧は再開できなくてもよい。続きを送れるかは記録の再開 ID だけで分かる（#174）。
+                "resumable": bool(record.get("session_id")),
+                "started_at": first["at"] if first else record.get("updated_at", ""),
+                "error": error,
+                "turn_count": len(turns),
+            }
         )
-        for turn in row["turns"]:
-            for attachment in turn.get("attachments", []):
-                target = (project_dir / attachment["rel_path"]).resolve()
-                attachment["missing"] = not (target.is_relative_to(project_dir.resolve()) and target.is_file())
-        rows.append(row)
     return sorted(rows, key=lambda row: (row["started_at"], row["chat_key"]))
+
+
+def chat_turn_records(project_dir: Path, chat_key: str) -> list[dict]:
+    """1 会話の表示ターン（古い順）。索引で対象を絞り、他の会話のターン本文は読まない。
+
+    読めないターンは ``chat_turn_unreadable`` を残して飛ばす。会話の記録の有無は見ない。
+    """
+    entries, fresh = _update_index(project_dir)
+    turns = []
+    for turn_key, entry in entries.items():
+        if entry["chat_key"] != chat_key:
+            continue
+        turn = fresh.get(turn_key) or _try_read_turn(project_dir, turn_key, chat_key=chat_key)
+        if turn is not None and turn["session_key"] == chat_key:
+            turns.append(_display(turn))
+    return sorted(turns, key=lambda turn: (turn["at"], turn["run_id"]))
+
+
+def chat_turns_for(project_dir: Path, chat_key: str) -> list[dict]:
+    """1 会話の表示ターン（古い順）と添付の有無。会話の記録が無ければ（削除済み）例外。
+
+    記録が壊れていても、一覧と同じく表示ターンは返す（続けられないことは一覧の ``error`` が示す）。
+    """
+    try:
+        exists = read_chat_record(project_dir, chat_key) is not None
+    except SessionLockError:
+        raise
+    except (OSError, ValueError, RuntimeError):
+        exists = True
+    if not exists:
+        raise JournalError("chat_record_missing")
+    turns = chat_turn_records(project_dir, chat_key)
+    root = project_dir.resolve()
+    for turn in turns:
+        for attachment in turn.get("attachments", []):
+            target = (project_dir / attachment["rel_path"]).resolve()
+            attachment["missing"] = not (target.is_relative_to(root) and target.is_file())
+    return turns
 
 
 # 題名の無い現行の会話の表示名。本文から題名を導かない（#174）。desktop の restoreChat と同じ語。
@@ -446,11 +578,11 @@ UNTITLED_CHAT = "無題の会話"
 
 
 def run_list_chats(project_dir: str, *, json_output: bool = False) -> None:
-    """このプロジェクトの会話を開始の古い順で列挙する（#1954）。
+    """このプロジェクトの会話を開始の古い順で列挙する（#1954）。本文は含めない（#173）。
 
     desktop がプロジェクトを開いた時に spawn し、過去のチャットをスレッド一覧へ復元する
     ための経路。``.doggies/chat/`` を read-only に保つ不変則（``chat-journal.ts``）のため、
-    新形式の会話記録と表示ターンの読み取りは CLI 側が担う。
+    新形式の会話記録と索引の読み書きは CLI 側が担う。
     """
     abs_dir = Path(project_dir).resolve()
     from doggies.services.runlog import RunLog
@@ -466,5 +598,27 @@ def run_list_chats(project_dir: str, *, json_output: bool = False) -> None:
         print("会話の記録はありません")
         return
     for s in chats:
-        label = s.get("title") or UNTITLED_CHAT
-        print(f"{s['started_at']}  {len(s['turns'])} turns  {label}")
+        # 題名の無い会話は本文から題名を作らない（#174）。読めない記録は会話キーで区別する。
+        label = s.get("title") or (s["chat_key"] if s.get("error") else UNTITLED_CHAT)
+        print(f"{s['started_at']}  {s['turn_count']} turns  {label}")
+
+
+def run_chat_turns(project_dir: str, *, chat_key: str, json_output: bool = False) -> None:
+    """1 会話の表示ターンを返す（#173）。desktop が会話を選んだときに spawn する。"""
+    abs_dir = Path(project_dir).resolve()
+    from doggies.services.runlog import RunLog
+
+    with RunLog(cwd=abs_dir, dog="husky", run_kind="chat-turns") as log:
+        try:
+            turns = chat_turns_for(abs_dir, chat_key)
+        except (OSError, ValueError, RuntimeError) as exc:
+            log.event_sync("error", stage="chat-turns", kind=type(exc).__name__, reason=str(exc))
+            if json_output:
+                write_jsonl_line(sys.stdout, envelope("error", {"message": str(exc)}, level="error"))
+            raise SystemExit(1) from exc
+
+    if json_output:
+        write_jsonl_line(sys.stdout, envelope("chat_turns_listed", {"chat_key": chat_key, "turns": turns}))
+        return
+    for turn in turns:
+        print(f"{turn['at']}  {turn.get('display_prompt') or turn['prompt']}")

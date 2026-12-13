@@ -97,7 +97,8 @@ def test_records_are_written_and_read_back_in_a_deep_project(tmp_path, length):
     assert (journal.read_chat_record(project, key) or {}).get("session_id") == "sess-1"
     assert journal.read_document(project, resume_journal.RELDIR, resume) == {"key": key}
     (row,) = journal.list_chats(project)
-    assert row["chat_key"] == key and row["title"] == "題" and len(row["turns"]) == 1
+    assert row["chat_key"] == key and row["title"] == "題" and row["turn_count"] == 1
+    assert len(journal.chat_turns_for(project, key)) == 1
     if os.name == "nt":
         # 置き換えの一時ファイルと再開の記録は、通常の綴りでは開けない長さになっている（直す前は失敗した）。
         chats = project / journal.SESSIONS_RELDIR

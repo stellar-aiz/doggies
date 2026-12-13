@@ -21,6 +21,8 @@ export type AttachmentControls = {
 export function pasteAttachments(event: ClipboardEvent<HTMLTextAreaElement>, addFiles: AttachmentControls["addFiles"]) {
   const files = clipboardFiles(event.clipboardData)
   if (files.length === 0) return
+  // PowerPoint などは選択した文字に画像版を添えて渡す。文字があれば画像は描画の写しとみなし、標準の文字挿入に任せる。
+  if (files.every(file => file.type.startsWith("image/")) && /\S/.test(event.clipboardData.getData("text/plain"))) return
   event.preventDefault()
   addFiles(files)
 }

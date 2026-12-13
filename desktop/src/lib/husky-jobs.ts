@@ -24,7 +24,7 @@ export type HuskyJobSnapshot = {
     activity?: { tool?: string; hint?: string } | null
     /** provider の再試行の知らせ（#3103）。次の応答・tool 活動・ターン終了で Rust が消す。 */
     retry?: HuskyRetry | null
-    result?: { turn_key?: string; text?: string; stopped?: boolean; stop_result?: 'not_sent' | 'stopped' | 'completed' | 'limit'; limit_name?: string | null; history_persisted?: boolean } | null
+    result?: { turn_key?: string; text?: string; stopped?: boolean; stop_result?: 'not_sent' | 'stopped' | 'completed' | 'limit'; outcome?: string; reason?: string | null; limit_name?: string | null; history_persisted?: boolean } | null
     stopRequested: boolean
   } | null
   title?: string | null
