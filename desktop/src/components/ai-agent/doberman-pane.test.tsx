@@ -669,7 +669,7 @@ const pasteImage = async () => {
   // 実装と同じく、保存結果の id は取り込みの id を返す。
   importAttachmentMock.mockImplementationOnce(async (_dir: string, id: string) => ({ ...SAVED, id }))
   const image = new File(['image'], 'clip.png', { type: 'image/png' })
-  expect(fireEvent.paste(screen.getByRole('textbox'), { clipboardData: { files: [image], items: [] } })).toBe(false)
+  expect(fireEvent.paste(screen.getByRole('textbox'), { clipboardData: { files: [image], items: [], getData: () => '' } })).toBe(false)
   await screen.findByText('プロジェクトに保存済み')
 }
 const sentTexts = () => mock.invoke.mock.calls.filter(c => c[0] === 'send_doberman_prompt').map(c => (c[1] as { request: { text: string } }).request.text)
@@ -705,7 +705,7 @@ it('画像だけでも送れ、保存が終わるまでは送れない（#3357 A
   await screen.findByRole('button', { name: 'カード 0_KeyContext/charter.md' })
   let finish!: (value: typeof SAVED) => void
   importAttachmentMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
-  fireEvent.paste(screen.getByRole('textbox'), { clipboardData: { files: [new File(['image'], 'clip.png', { type: 'image/png' })], items: [] } })
+  fireEvent.paste(screen.getByRole('textbox'), { clipboardData: { files: [new File(['image'], 'clip.png', { type: 'image/png' })], items: [], getData: () => '' } })
   await screen.findByText('保存中')
   expect((screen.getByRole('button', { name: '送信' }) as HTMLButtonElement).disabled).toBe(true)
   await act(async () => finish(SAVED))
@@ -719,7 +719,7 @@ it('画像だけでも送れ、保存が終わるまでは送れない（#3357 A
 it('対応していない形式は理由つきで拒み、送信に含めない（#3357 AC-5）', async () => {
   mount()
   await screen.findByRole('button', { name: 'カード 0_KeyContext/charter.md' })
-  fireEvent.paste(screen.getByRole('textbox'), { clipboardData: { files: [new File(['x'], 'a.exe')], items: [] } })
+  fireEvent.paste(screen.getByRole('textbox'), { clipboardData: { files: [new File(['x'], 'a.exe')], items: [], getData: () => '' } })
   expect(await screen.findByText('失敗: unsupported_file_type')).toBeTruthy()
   expect(importAttachmentMock).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'a.exe を添付から外す' }))
