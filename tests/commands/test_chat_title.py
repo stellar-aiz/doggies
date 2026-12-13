@@ -308,3 +308,45 @@ def test_generate_or_fallback_calls_the_model_at_most_once(monkeypatch, generate
     monkeypatch.setattr(chat_title, "generate", fake)
     result = asyncio.run(chat_title.generate_or_fallback(prompt, cwd=Path("."), backend_name="claude", warn=print))
     assert result == expected and seen == calls
+
+
+def test_generate_in_background_hands_over_the_decided_title_once(monkeypatch):
+    """#182: 裏のタスクで決めた題名と決め方を 1 回だけ渡す。"""
+
+    async def summarize(prompt, **_kwargs):
+        return "要点"
+
+    monkeypatch.setattr(chat_title, "generate", summarize)
+    decided: list[tuple[str, str]] = []
+
+    async def main():
+        await chat_title.generate_in_background(
+            "長い前置きと依頼", cwd=Path("."), backend_name="claude", on_decided=lambda *a: decided.append(a)
+        )
+
+    asyncio.run(main())
+    assert decided == [("要点", "generated")]
+
+
+def test_generate_in_background_saves_the_fallback_when_cancelled(monkeypatch):
+    """#182: 要約の途中で中断されたら、表示文の冒頭を ``cancelled`` で渡してから中断を伝え直す。"""
+    started = asyncio.Event()
+
+    async def slow(prompt, **_kwargs):
+        started.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(chat_title, "generate", slow)
+    decided: list[tuple[str, str]] = []
+
+    async def main():
+        task = chat_title.generate_in_background(
+            "閉じる前の依頼", cwd=Path("."), backend_name="claude", on_decided=lambda *a: decided.append(a)
+        )
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(main())
+    assert decided == [("閉じる前の依頼", "cancelled")]
