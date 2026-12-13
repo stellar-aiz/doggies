@@ -1616,10 +1616,9 @@ def test_attachment_only_title_excludes_internal_instructions(harness):
 
 
 def test_long_first_prompt_title_is_capped_like_the_desktop_row():
-    project = Path("/nonexistent")
-    assert state.chat_title_from_prompt(project, "  短い依頼  ") == "短い依頼"
+    assert state.chat_title_from_prompt("  短い依頼  ") == "短い依頼"
     long = "あ" * (state.CHAT_TITLE_MAX + 5)
-    assert state.chat_title_from_prompt(project, long) == "あ" * state.CHAT_TITLE_MAX + "…"
+    assert state.chat_title_from_prompt(long) == "あ" * state.CHAT_TITLE_MAX + "…"
 
 
 def test_plain_turn_does_not_read_history_to_track_skills(harness, monkeypatch):

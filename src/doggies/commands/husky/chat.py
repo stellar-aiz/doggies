@@ -684,11 +684,11 @@ class _Chat(ConversationHost):
         if self.title is not None or not self.titles_on_first_prompt:
             return
         self.titles_on_first_prompt = False
-        self.title = chat_title_from_prompt(self.abs_dir, turn.text)
-        if self.write_record() is not None:
+        self.title = chat_title_from_prompt(turn.text)
+        if self.write_record() is None:
+            self.emit("chat_titled", {"run_id": turn.key, "turn_key": turn.key, "title": self.title})
+        else:
             self.title = None
-            return
-        self.emit("chat_titled", {"run_id": turn.key, "turn_key": turn.key, "title": self.title})
 
 
 def _confined_chat_argv(

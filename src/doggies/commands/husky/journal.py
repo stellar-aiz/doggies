@@ -233,18 +233,25 @@ def write_chat_record(
     return path
 
 
+def _split_attachment_block(prompt: str) -> tuple[str, list[str]]:
+    """依頼文を表示文と添付パスの行（``- <path>``）に分ける。添付欄が無い・形が違えば ``(prompt, [])``。"""
+    head, sep, tail = prompt.rpartition("\n\n対象パス:\n")
+    if not sep:
+        return prompt, []
+    lines = tail.split("\n\n添付ファイルを読んでから回答してください。", 1)[0].splitlines()
+    if not lines or any(not line.startswith("- ") for line in lines):
+        return prompt, []
+    return head, lines
+
+
 def _attachment_details(project_dir: Path, prompt: str) -> tuple[str, list[dict]]:
     """Recover host-imported attachment metadata from the prompt's path block.
 
     This is additive journal data. The complete prompt remains the authority for
     display. Provider continuation never depends on these fields.
     """
-    marker = "\n\n対象パス:\n"
-    head, sep, tail = prompt.rpartition(marker)
-    if not sep:
-        return prompt, []
-    lines = tail.split("\n\n添付ファイルを読んでから回答してください。", 1)[0].splitlines()
-    if not lines or any(not line.startswith("- ") for line in lines):
+    head, lines = _split_attachment_block(prompt)
+    if not lines:
         return prompt, []
     attachments: list[dict] = []
     for line in lines:
@@ -271,9 +278,9 @@ def _attachment_details(project_dir: Path, prompt: str) -> tuple[str, list[dict]
 CHAT_TITLE_MAX = 120
 
 
-def chat_title_from_prompt(project_dir: Path, prompt: str) -> str:
-    """依頼の表示文（添付用の内部指示を除いた部分）から会話の題名を決める（#174）。"""
-    text = _attachment_details(project_dir, prompt)[0].strip()
+def chat_title_from_prompt(prompt: str) -> str:
+    """依頼の表示文（添付用の内部指示を除いた部分）から会話の題名を決める（#174）。ファイルは読まない。"""
+    text = _split_attachment_block(prompt)[0].strip()
     return text[:CHAT_TITLE_MAX] + "…" if len(text) > CHAT_TITLE_MAX else text
 
 
