@@ -1,4 +1,8 @@
-"""Doberman 履歴 UI 用の隔離 project A/B と既存形式の成功ターンを作る（#2633）。"""
+"""Doberman 履歴 UI 用の隔離 project A/B を作る（#2633）。
+
+旧形式（会話の鍵の無い）成功ターンと破損記録に加え、現行形式の会話として、題名つき・無題・
+会話記録（再開情報）の欠けた会話を A に置く（#180）。旧形式は一覧に出ず、ファイルは残る。
+"""
 
 from __future__ import annotations
 
@@ -8,8 +12,38 @@ from pathlib import Path
 
 from uat_fixture_paths import fixture_home
 
+from doggies.commands.doberman import records as chat_records
 from doggies.commands.doberman.journal import TURNS_RELDIR, write_turn
 from doggies.paths import user_config_dir
+
+
+def _seed_current(project: Path) -> dict[str, tuple[str, str | None, str]]:
+    """現行形式の会話（題名つき・無題・会話記録の欠けた会話）を置く（#180）。"""
+    current = {
+        "titled": ("sk1-" + "1" * 32, "題名つきの会話", "2026-10-22T10:00:00+09:00"),
+        "untitled": ("sk1-" + "2" * 32, None, "2026-10-22T11:00:00+09:00"),
+        "record_missing": ("sk1-" + "3" * 32, "記録が欠けた会話", "2026-10-22T12:00:00+09:00"),
+    }
+    for name, (key, title, at) in current.items():
+        run_id = "tk1-" + key[-32:]
+        if not (project / TURNS_RELDIR / f"{run_id}.md").exists():
+            write_turn(
+                project,
+                run_id,
+                {
+                    "at": at,
+                    "author": "alice",
+                    "prompt": f"{name} の依頼",
+                    "session_key": key,
+                    "session_id": f"fixture-{name}",
+                    "outcome": "completed",
+                },
+                f"{name} の回答",
+            )
+        if name != "record_missing" and chat_records.read(project, key) is None:
+            record = {"version": 1, "session_key": key, "backend": "claude", "session_id": f"fixture-{name}"}
+            chat_records.write(project, record | {"title": title, "sent": True})
+    return current
 
 
 def seed(home: Path) -> Path:
@@ -106,12 +140,21 @@ def seed(home: Path) -> Path:
                 },
                 reply,
             )
+    current = _seed_current(project_a)
     corrupt = project_a / TURNS_RELDIR / "20261021-150000-reframe.md"
     if not corrupt.exists():
         corrupt.write_text("broken", encoding="utf-8")
     manifest = home / "doberman-history.json"
     manifest.write_text(
-        json.dumps({"project_a": str(project_a), "project_b": str(project_b)}, ensure_ascii=False) + "\n",
+        json.dumps(
+            {
+                "project_a": str(project_a),
+                "project_b": str(project_b),
+                "current_chat_keys": {name: key for name, (key, _, _) in current.items()},
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
         encoding="utf-8",
     )
     return manifest

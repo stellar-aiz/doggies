@@ -66,7 +66,6 @@
   "保存済みの会話はありません": "No saved conversations",
   "一部の記録を読み込めませんでした": "Some records could not be loaded",
   "記録者不明": "Unknown author",
-  "保存済みの会話（閲覧のみ）": "Saved conversation (read only)",
   "1 回で最大 {{limit}} 件を LLM で調べます。調べるときはファイルの中身を読みます（同期フォルダでは、そのときにダウンロードされます）。": "Each run examines up to {{limit}} files with the LLM. Examining a file reads its contents (files in a synced folder are downloaded at that point).",
   "タグを書いたフォルダ: {{count}} 件（LLM に聞いた回数 {{processed}} 回）": "Folders tagged: {{count}} (LLM calls: {{processed}})",
   "新しく調べるデータはありませんでした": "There was no new data to examine",
