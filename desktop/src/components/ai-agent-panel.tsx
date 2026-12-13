@@ -4,7 +4,7 @@ import { PaneToggle, ScrollViewport } from "@/components/ui/pane"
 import { translate as uiT } from "@/lib/i18n"
 import { uiMessage } from "@/lib/ui-message"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { useState, useCallback, useMemo, useRef, useEffect, useLayoutEffect } from "react"
+import { memo, useState, useCallback, useMemo, useRef, useEffect, useLayoutEffect, type ComponentProps, type ReactNode, type Ref } from "react"
 import {
   Square,
   ChevronLeft,
@@ -102,6 +102,73 @@ function stopLimitMessage(reason: string): string {
     default: return uiT("処理の上限に達したため停止しました。")
   }
 }
+
+type TurnActionHandler = (key: string, launcherActive: boolean, ...args: Parameters<ComponentProps<typeof ResponseBlockView>["onAction"]>) => void
+
+// 会話の 1 ターン（#166）。生成中の差分や入力欄の変化で画面全体が描き直されても、確定済みの
+// ターンは props が変わらないので描画を省く。最新ターンだけが着地点・高さ・ランチャー・
+// 生成中の表示を受け取る（それ以外には undefined を渡し、props を変えない）。
+const HuskyTurn = memo(function HuskyTurn({ turn: t, fired, onAction, onShow, launcherActive = false,
+  launcherAttachments, turnRef, anchorRef, minHeight, footer }: {
+  turn: Turn
+  fired: ReadonlySet<string>
+  onAction: TurnActionHandler
+  onShow: ComponentProps<typeof ResponseBlockView>["onShow"]
+  launcherActive?: boolean
+  launcherAttachments?: ComponentProps<typeof ResponseBlockView>["attachments"]
+  turnRef?: Ref<HTMLDivElement>
+  anchorRef?: Ref<HTMLDivElement>
+  minHeight?: number
+  footer?: ReactNode
+}) {
+  useUiTranslation()
+  return (
+    <div ref={turnRef} style={minHeight !== undefined ? { minHeight } : undefined} className="space-y-3">
+      {/* ターンの起点。最新ターンの起点がサーフェスの着地点になる（#1416）。 */}
+      <UserTurnRow anchorRef={anchorRef} className="scroll-mt-4">
+        {t.origin.kind === "prompt" ? (
+          <UserBubble above={t.origin.attachments && t.origin.attachments.length > 0 && (
+              <SentAttachmentChips paths={t.origin.attachments} missing={t.origin.missingAttachments} />
+            )}>
+            {t.origin.text}
+          </UserBubble>
+        ) : (
+          // 発話ではない操作（silent サジェスト・カードのボタン）はチップで示す。
+          // 吹き出しにしないのは「AI へ送った言葉」ではないため。
+          <span className="inline-flex max-w-[85%] items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs text-muted-foreground">
+            <MousePointerClick className="size-3 shrink-0" />
+            <span className="truncate">{uiT(t.origin.label)}</span>
+          </span>
+        )}
+      </UserTurnRow>
+      {t.blocks.map((block, bi) => {
+        // アクションカードの発火済み判定（#1416）。キーはターン内での位置で決まる。
+        const key = `${t.id}#${bi}`
+        const active = launcherActive && bi === 0
+        return (
+          <ReplyFrame key={key}>
+            <ResponseBlockView
+              block={block}
+              launcherActive={active}
+              attachments={launcherAttachments}
+              fired={fired.has(key)}
+              onAction={(...args) => onAction(key, active, ...args)}
+              onShow={onShow}
+          />
+          </ReplyFrame>
+        )
+      })}
+      {t.streaming && <StatusNote tone="muted" className="px-2">{uiT("生成中")}</StatusNote>}
+      {t.stopped && (t.stopReason ? (
+        <div role="status" className="space-y-1 px-2">
+          <StatusNote tone="muted">{stopLimitMessage(t.stopReason)}</StatusNote>
+          <StatusNote tone="muted">{uiT("この回答と作成途中の成果物は未完了です。確認し、続ける場合は新しい依頼を入力してください。")}</StatusNote>
+        </div>
+      ) : <StatusNote tone="muted" className="px-2">{uiT("停止しました。途中の回答を保持しています。")}</StatusNote>)}
+      {footer}
+    </div>
+  )
+})
 
 type Chat = {
   id: string
@@ -802,6 +869,17 @@ export function AiAgentPanel() {
     [agent, activeChat, updateChats, beginTurn]
   )
 
+  // 履歴のターンへ渡す操作は、描画のたびに作り直さない（#166）。sendText・showBlock は開いている
+  // 会話や入力状態で作り直されるので、最新を ref で引く。呼ばれるのはクリック時だけ。
+  const latestTurnActions = useRef({ sendText, showBlock })
+  useLayoutEffect(() => { latestTurnActions.current = { sendText, showBlock } }, [sendText, showBlock])
+  const onTurnAction = useCallback<TurnActionHandler>((key, launcherActive, prompt, blk, opts) => {
+    if (latestTurnActions.current.sendText(prompt, blk, opts, launcherActive ? "launcher" : "direct")) {
+      setFiredActions((prev) => new Set(prev).add(key))
+    }
+  }, [])
+  const onShowBlock = useCallback((block: ResponseBlock, label: string) => latestTurnActions.current.showBlock(block, label), [])
+
   // おすすめ操作（プリセット）の唯一の入口。silent は専用ランチャーを描くだけ、即時実行型は
   // そのままターンを走らせるが、「プリセット由来のターンに入った」の記録はどちらも launch
   // イベント 1 つに揃える（入口の種類が増えても記録の書き方は増やさない。#1925）。
@@ -1062,61 +1140,19 @@ export function AiAgentPanel() {
             )}
 
             <div className="mx-auto w-full max-w-3xl space-y-3">
-              {turns.map((t, ti) => (
-                <div key={t.id} ref={ti === turns.length - 1 ? turnRef : undefined}
-                  style={ti === turns.length - 1 && turnMinHeight !== undefined ? { minHeight: turnMinHeight } : undefined}
-                  className="space-y-3">
-                  {/* ターンの起点。最新ターンの起点がサーフェスの着地点になる（#1416）。 */}
-                  <UserTurnRow anchorRef={ti === turns.length - 1 ? anchorRef : undefined} className="scroll-mt-4">
-                    {t.origin.kind === "prompt" ? (
-                      <UserBubble above={t.origin.attachments && t.origin.attachments.length > 0 && (
-                          <SentAttachmentChips paths={t.origin.attachments} missing={t.origin.missingAttachments} />
-                        )}>
-                        {t.origin.text}
-                      </UserBubble>
-                    ) : (
-                      // 発話ではない操作（silent サジェスト・カードのボタン）はチップで示す。
-                      // 吹き出しにしないのは「AI へ送った言葉」ではないため。
-                      <span className="inline-flex max-w-[85%] items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs text-muted-foreground">
-                        <MousePointerClick className="size-3 shrink-0" />
-                        <span className="truncate">{uiT(t.origin.label)}</span>
-                      </span>
-                    )}
-                  </UserTurnRow>
-                  {t.blocks.map((block, bi) => {
-                    // アクションカードの発火済み判定（#1416）。キーはターン内での位置で決まる。
-                    const key = `${t.id}#${bi}`
-                    const fired = firedActions.has(key)
-                    const launcherActive = preparingLaunch && ti === turns.length - 1 && bi === 0
-                    return (
-                      <ReplyFrame key={key}>
-                        <ResponseBlockView
-                          block={block}
-                          launcherActive={launcherActive}
-                          attachments={launcherAttachments}
-                          fired={fired}
-                          onAction={(prompt, blk, opts) => {
-                            if (sendText(prompt, blk, opts, launcherActive ? "launcher" : "direct")) {
-                              setFiredActions((prev) => new Set(prev).add(key))
-                            }
-                          }}
-                          onShow={showBlock}
-                      />
-                      </ReplyFrame>
-                    )
-                  })}
-                  {t.streaming && <StatusNote tone="muted" className="px-2">{uiT("生成中")}</StatusNote>}
-                  {t.stopped && (t.stopReason ? (
-                    <div role="status" className="space-y-1 px-2">
-                      <StatusNote tone="muted">{stopLimitMessage(t.stopReason)}</StatusNote>
-                      <StatusNote tone="muted">{uiT("この回答と作成途中の成果物は未完了です。確認し、続ける場合は新しい依頼を入力してください。")}</StatusNote>
-                    </div>
-                  ) : <StatusNote tone="muted" className="px-2">{uiT("停止しました。途中の回答を保持しています。")}</StatusNote>)}
-                  {isThinking && ti === turns.length - 1 && (
-                    <ThinkingIndicator activity={activeChat?.activity} retry={activeChat?.retry} startedAt={activeChat?.turnStartedAt} offline={!online} />
-                  )}
-                </div>
-              ))}
+              {turns.map((t, ti) => {
+                const last = ti === turns.length - 1
+                return (
+                  <HuskyTurn key={t.id} turn={t} fired={firedActions} onAction={onTurnAction} onShow={onShowBlock}
+                    {...(last ? {
+                      turnRef, anchorRef, minHeight: turnMinHeight,
+                      launcherActive: preparingLaunch, launcherAttachments,
+                      footer: isThinking && (
+                        <ThinkingIndicator activity={activeChat?.activity} retry={activeChat?.retry} startedAt={activeChat?.turnStartedAt} offline={!online} />
+                      ),
+                    } : {})} />
+                )
+              })}
 
               {isThinking && turns.length === 0 && (
                 <ThinkingIndicator activity={activeChat?.activity} retry={activeChat?.retry} startedAt={activeChat?.turnStartedAt} offline={!online} />

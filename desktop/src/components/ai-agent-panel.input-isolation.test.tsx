@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// Issue #166: 入力欄の打鍵が会話履歴の再描画を起こさないこと（AC-1）と、入力の消去・復元が従来通りで
-// 別の会話へ混ざらないこと（AC-4）。
+// Issue #166: 入力欄の打鍵が会話履歴の再描画を起こさないこと（AC-1）、生成中の差分が確定済みの
+// ターンを描き直さないこと（AC-2）と、入力の消去・復元が従来通りで別の会話へ混ざらないこと（AC-4）。
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -11,7 +11,7 @@ import type { HuskyJobSnapshot } from "@/lib/husky-jobs"
 
 const io = vi.hoisted(() => ({
   start: vi.fn(), send: vi.fn(), stop: vi.fn(), close: vi.fn(), waitClosed: vi.fn(), history: vi.fn(),
-  jobs: new Map<string, HuskyJobSnapshot>(), bubbleRenders: 0,
+  jobs: new Map<string, HuskyJobSnapshot>(), bubbleRenders: 0, bubbleTexts: [] as unknown[],
 }))
 vi.mock("@/components/layout", () => ({
   useActiveProject: () => ({ path: "/proj/a", name: "A" }),
@@ -35,7 +35,7 @@ vi.mock("@/lib/husky-jobs", () => ({
 // 履歴の各ターンの吹き出しが描かれた回数を数える。
 vi.mock("@/components/ai-agent/chat-turn", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/components/ai-agent/chat-turn")>()
-  return { ...actual, UserBubble: (props: Parameters<typeof actual.UserBubble>[0]) => { io.bubbleRenders++; return actual.UserBubble(props) } }
+  return { ...actual, UserBubble: (props: Parameters<typeof actual.UserBubble>[0]) => { io.bubbleRenders++; io.bubbleTexts.push(props.children); return actual.UserBubble(props) } }
 })
 
 const Panel = () => <PaneLayoutProvider><WorkspaceFocusProvider><RawPanel /></WorkspaceFocusProvider></PaneLayoutProvider>
@@ -44,7 +44,7 @@ const sendButton = () => screen.getByRole("button", { name: "送信" }) as HTMLB
 
 beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
 beforeEach(() => {
-  io.jobs.clear(); io.bubbleRenders = 0
+  io.jobs.clear(); io.bubbleRenders = 0; io.bubbleTexts = []
   io.history.mockResolvedValue([])
   io.start.mockImplementation(async (r) => {
     const job: HuskyJobSnapshot = { jobId: r.jobId, projectDir: r.projectDir, view: r.view, generation: 1,
@@ -132,5 +132,32 @@ describe("Issue #166 入力欄の独立", () => {
     expect(composer().value).toBe("別の会話の下書き")
     await user.click(screen.getByRole("button", { name: "調べて" }))
     expect(composer().value).toBe("調べて")
+  })
+})
+
+describe("Issue #166 会話履歴の描画", () => {
+  it("AC-2: 生成中の回答に差分が届くと回答は更新され、確定済みのターンは描き直されない", async () => {
+    const turns = Array.from({ length: 3 }, (_, i) => ({ run_id: `tk-${i}`, at: "now", prompt: `質問${i}`, reply: `回答${i}` }))
+    io.history.mockResolvedValue([{ chat_key: "sk1-long", title: "長い会話", started_at: "now", turns }])
+    const user = await open()
+    await user.click(await screen.findByRole("button", { name: "長い会話" }))
+    await screen.findByText("回答2")
+    await user.type(composer(), "続き")
+    await user.click(sendButton())
+    await waitFor(() => expect(io.send).toHaveBeenCalledTimes(1))
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)) })
+    const settled = () => io.bubbleTexts.filter((text) => typeof text === "string" && text.startsWith("質問")).length
+    const before = settled()
+    const [id] = [...io.jobs.keys()]
+    for (const text of ["途中1", "途中1 途中2", "途中1 途中2 途中3"]) {
+      await act(async () => {
+        const job = io.jobs.get(id)!
+        io.jobs.set(id, { ...job, revision: job.revision + 1, turn: { ...job.turn!, status: "streaming", text } })
+        await new Promise((r) => setTimeout(r, 300))
+      })
+      expect(await screen.findByText(text)).toBeTruthy()
+    }
+    expect(screen.getByText("回答0")).toBeTruthy()
+    expect(settled() - before).toBe(0)
   })
 })
