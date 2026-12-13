@@ -75,6 +75,7 @@ doggies はプロジェクトを「ローカルのディレクトリパス」と
 | 実行ログ（RunLog） | `{プロジェクト}/.doggies/logs/{犬}/{実行時刻}/` |
 | connector で取り込んだチャットの会話（本文・表示名・添付の名前） | `{プロジェクト}/.doggies/connector/{connector の名前}/`（＝同期フォルダ内。利用者が `doggies connector fetch` か `doggies shepherd chat-minutes --fetch` を実行したとき、または Desktop で「チャットから議事録を作成」を押したときだけ） |
 | connector で受け取った自分のメンションと、そのスレッド（本文・表示名・添付の名前） | `{プロジェクト}/.doggies/connector/{connector の名前}/mentions/`（＝同期フォルダ内。利用者が `doggies connector mentions` を実行したときだけ。利用者ごとに分かれる） |
+| メンションへの答えの下書き（質問・答え・読んだファイルの名前） | `{プロジェクト}/.doggies/connector/{connector の名前}/mentions/{利用者ごとのフォルダ}/answers/`（＝同期フォルダ内。利用者が `doggies husky answer-mentions` を実行したときだけ。チャットには送らない） |
 | プロジェクト固有設定 | `{プロジェクト}/.doggies/settings.json` |
 | 利用者個人の設定・API キー | `~/.doggies/config/settings.json`（同期フォルダの外） |
 | Claude の長命トークン | OS のセキュアストレージ（macOS Keychain / Windows Credential Manager。service `doggies`） |

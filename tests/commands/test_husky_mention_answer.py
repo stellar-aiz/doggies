@@ -211,10 +211,8 @@ def test_the_llm_can_only_read(box: Box, llm: Llm, backend: str) -> None:
         assert ctx.without_execution_environment() is True
         assert ctx.extra_args() == {"safe-mode": None, "strict-mcp-config": None, "setting-sources": ""}
     assert question.custom_tools() == [] and question.codex_mcp_config() is None
-    if backend == "claude":
-        assert [t.name for t in answer.custom_tools()] == ["list_files", "read_file", "search"]
-    else:
-        assert list(answer.codex_mcp_config()["mcp_servers"]) == ["husky_project"]
+    assert [t.name for t in answer.custom_tools()] == ["list_files", "read_file", "search"]
+    assert list(answer.codex_mcp_config()["mcp_servers"]) == ["husky_project"]
 
 
 def test_only_the_draft_and_logs_change_in_the_project(box: Box, llm: Llm) -> None:

@@ -150,6 +150,12 @@ LLM_ENTRYPOINTS: dict[str, Entrypoint] = {
         "session tmp（``$CLAUDE_CONFIG_DIR``）を使う。edit_turn は本体ターンの**前**に直列、"
         "session は最初の答えの**後**に並走（別 session_id なので会話には混ざらない）",
     ),
+    "husky/mention_answer.py": Entrypoint(
+        "always",
+        "受け取ったメンションへの答えの下書き（#177）。``run_answer_mentions`` が ``reexec_confined`` で自分自身を"
+        "再実行し、LLM は子の中でしか走らない。host はどのメンションに答えるかを設定から決めるだけで、LLM を呼ばない。"
+        "渡す道具は案件を読むだけのもので、シェル・Web・利用者の設定は切る",
+    ),
     "project_restructure.py": Entrypoint(
         "always",
         "``project import --restructure`` の整理プラン生成（#1906）。``run_plan`` が "
@@ -256,6 +262,11 @@ CONFINEMENT_GATEWAYS: dict[str, str] = {
         "（``post-meeting-diagram``）へ出し、子の入口 ``run_post_meeting_diagram`` は host で直接叩かれても "
         "``reexec_confined`` で檻の中へ入り直す（#2995 で ``post_meeting.py`` から分離）"
     ),
+    "husky/mention_answer.py": (
+        "``run_answer_mentions`` が ``reexec_confined`` で自分自身を再実行する（#177）。一発実行なので "
+        "``conversation_id`` は渡さない。答えるメンションが無ければ子を起こさない。子には場所と、host が確かめた中身の "
+        "sha256 だけを渡す。読む資料も書く下書きも project(rw) の内側"
+    ),
     "shepherd/chat_minutes.py": (
         "``run_chat_minutes`` が ``reexec_confined`` で自分自身を再実行する（#161）。一発実行なので "
         "``conversation_id`` は渡さない。読む会話も書く議事録・状態も project(rw) の内側"
@@ -290,6 +301,7 @@ _SMOKE_PENDING = ("pending", f"未 smoke。{SMOKE_TRACKING_ISSUE} で追跡")
 
 GATEWAY_SMOKES: dict[str, int | tuple[Literal["pending", "accepted"], str]] = {
     "husky/chat.py": 23,
+    "husky/mention_answer.py": _SMOKE_PENDING,
     "shepherd/lead.py": _SMOKE_PENDING,
     "shepherd/listen.py": _SMOKE_PENDING,
     "shepherd/correct.py": _SMOKE_PENDING,

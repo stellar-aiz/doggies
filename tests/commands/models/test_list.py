@@ -72,9 +72,13 @@ class TestFrontmatterModels:
         assert by[("doberman", "reframe")]["model"] == "opus"
         assert ("shepherd", "reframe") not in by
         # セッションタイトル生成（#1963）。犬ではない stage として dog="chat" で並び（#3461）、
-        # husky は通常のchat stageのみ。
+        # husky は通常のchat stageと、メンションに答える 2 段（#177）。
         assert by[("chat", "title")]["model"] == "haiku"
-        assert [k for k in by if k[0] == "husky"] == [("husky", "chat")]
+        assert [k for k in by if k[0] == "husky"] == [
+            ("husky", "chat"),
+            ("husky", "mention-question"),
+            ("husky", "mention-answer"),
+        ]
 
     def test_shepherd_stages_use_declared_values(self, tmp_path):
         by = _entries_by_stage(collect_model_entries(tmp_path))

@@ -123,7 +123,7 @@ doggies shepherd chat-minutes
 
 ## メンションの受け取り（connector）
 
-メンションの受け取り（能力 `mentions`）に対応した connector なら、チャットで doggies にメンションした内容を、スレッドの流れごと案件に受け取れる。返事はまだしない。
+メンションの受け取り（能力 `mentions`）に対応した connector なら、チャットで doggies にメンションした内容を、スレッドの流れごと案件に受け取れる。返事の送信はまだしない。
 
 ```sh
 # 自分のチャットの ID を、token と同じ層に入れる（token が org 層なら --layer user を外す）
@@ -136,6 +136,18 @@ doggies connector mentions slack
 - 1 回で、前回から今までに増えた分を受け取る。24 時間より前のものは受け取らない。
 - 置き場所は案件の `.doggies/connector/<name>/mentions/`。案件フォルダを共有していても、利用者ごとに分かれる。
 - 会話の取り込みとは別に続きを覚えるので、どちらを先に実行してもよい。
+
+受け取ったメンションに、Husky が案件の資料から答えの下書きを作る。**チャットには何も送らない。**
+
+```sh
+doggies husky answer-mentions /path/to/project
+```
+
+- まだ応えていない自分のメンションに、古い順に 1 回 5 件まで答える。失敗したら次の実行でもう一度試し、2 回で打ち切る。
+- 下書きは、受け取ったメンションの隣の `answers/` に置く。何を聞かれたとみなしたか（`question`）、答え（`answer`）、読んだ資料（`sources`）が入る。
+- Husky が使えるのは、案件の資料を読む専用の道具だけ。書き込み・シェル・Web は使えない。
+- `0_KeyContext/` の `stakeholders.md` と `history.md`、共有メモリ、実行ログは読ませない。答えはチャットの全員が読むため。
+- URL、端末のパス、鍵のような文字列、全員への呼びかけが入った答えは、下書きにしない。
 
 ## org 層
 

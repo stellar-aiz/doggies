@@ -771,3 +771,64 @@ def test_memory_mcp_shows_whether_the_last_turn_reached_the_memory_tool(tmp_path
         ],
     )
     assert doctor.inspect_run(tmp_path, run)["memory_mcp"] == {"state": "failed", "reason": "program_not_found"}
+
+
+def _mention_run(project, kind, *events, failed=False):
+    with RunLog(cwd=project, dog="husky", run_kind=f"mention-{kind}") as log:
+        for event, payload in events:
+            log.event_sync(event, stage="mention-answer", **payload)
+        if failed:
+            log.mark_failed("mention_answer_failed")
+        return log.dir
+
+
+def test_mention_answers_are_explained_by_name_and_number(tmp_path):
+    """#177: 答えを作れなかった理由・断った道具・出し直しを、本文なしで返す。"""
+    run = _mention_run(
+        tmp_path,
+        "answer",
+        ("mention_answer_rejected", {"step": "answer", "reason": "url"}),
+        ("mention_answer_unexpected_tools", {"names": ["mcp__slack__post"]}),
+        (
+            "mention_answer",
+            {
+                "mention": "ca0d",
+                "outcome": "failed",
+                "reason": "unexpected_tools",
+                "attempts": 2,
+                "tool_calls": 3,
+                "tool_refused": {"not_allowed": 1},
+                "elapsed_ms": 900,
+                "note": "本文",
+            },
+        ),
+        failed=True,
+    )
+    assert doctor.inspect_run(tmp_path, run)["mentions"] == [
+        {"event": "mention_answer_rejected", "step": "answer", "reason": "url"},
+        {"event": "mention_answer_unexpected_tools", "names": ["mcp__slack__post"]},
+        {
+            "event": "mention_answer",
+            "mention": "ca0d",
+            "outcome": "failed",
+            "reason": "unexpected_tools",
+            "attempts": 2,
+            "tool_calls": 3,
+            "tool_refused": {"not_allowed": 1},
+            "elapsed_ms": 900,
+            "next": doctor._MENTION_NEXT["unexpected_tools"],
+        },
+    ]
+
+
+def test_quiet_mention_checks_do_not_push_out_other_runs(tmp_path):
+    """#177: 拾う物が無かった回は並べない（1 分ごとに呼ばれても、ほかの run が見えるように）。失敗した回は並べる。"""
+    quiet = ("mention_answer_input", {"connector": "slack", "status": "ready", "found": 0, "taken": 0, "skipped": {}})
+    missing = ("mention_answer_input", {"connector": "slack", "status": "no_user_id"})
+    _mention_run(tmp_path, "input", quiet)
+    failed = _mention_run(tmp_path, "input", missing, failed=True)
+    answered = _mention_run(tmp_path, "answer", ("mention_answer", {"outcome": "draft", "attempts": 1}))
+    response = CliRunner().invoke(cli, ["doctor", "husky", str(tmp_path), "--json"])
+    runs = {run["run"]: run for run in json.loads(response.output)["runs"]}
+    assert set(runs) == {failed.name, answered.name}
+    assert runs[failed.name]["mentions"][0]["status"] == "no_user_id"

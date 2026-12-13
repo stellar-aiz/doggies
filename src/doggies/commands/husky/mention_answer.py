@@ -47,7 +47,6 @@ from doggies.domain.common.ports import EffortLevel, PermissionPolicy, current_e
 from doggies.services import confinement
 from doggies.services.connector_mentions import Found, answer_path, find_unanswered, read_checked
 from doggies.services.connector_store import MENTIONS, ConnectorError, providers
-from doggies.services.llm.backend import REASON_AUTH_REQUIRED, REASON_CONNECT_FAILED
 from doggies.services.llm.factory import resolve
 from doggies.services.llm.ports import InProcessTool, StageSpec
 from doggies.services.runlog import RunLog
@@ -62,7 +61,7 @@ ANSWER_LIMIT = 1000
 _QUESTION_TIMEOUT = 90
 _ANSWER_TIMEOUT = 300
 #: LLM につながらず、費用がかかっていない失敗。
-_NOT_STARTED = (REASON_CONNECT_FAILED, REASON_AUTH_REQUIRED)
+_NOT_STARTED = ("connect_failed", "auth_required")
 #: 道具・スキル・設定が 1 つも見えていないときの、Claude の文脈の内訳。ほかの項目があれば何かが見えている。
 _PLAIN_CATEGORIES = {"System prompt", "MCP tools", "Messages", "Autocompact buffer", "Compact buffer", "Free space"}
 
@@ -238,10 +237,13 @@ async def _draft(
     record["question_chars"] = len(question)
     with tempfile.TemporaryDirectory(prefix="doggies-mention-") as scratch:
         receipt = Path(scratch) / "receipt.jsonl"
-        if backend_name == "codex":
-            ctx = _Context(HUSKY_MENTION_ANSWER, project, codex_mcp=codex_config(project, receipt))
-        else:
-            ctx = _Context(HUSKY_MENTION_ANSWER, project, tools=build_tools(ProjectReader(project, receipt)))
+        # 同じ道具を 2 つの形で渡し、backend が自分の使える方を取る
+        ctx = _Context(
+            HUSKY_MENTION_ANSWER,
+            project,
+            tools=build_tools(ProjectReader(project, receipt)),
+            codex_mcp=codex_config(project, receipt),
+        )
         try:
             answer = await _ask(
                 ctx,

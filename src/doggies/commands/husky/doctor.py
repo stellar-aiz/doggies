@@ -31,6 +31,8 @@ _INTERACTIVE_RUN = re.compile(r"(\d{8}-\d{6})-chat-interactive(?:-(\d+))?\Z")
 # ``turn_key`` で区切る。``-chat-interactive``・``-chat-cleanup`` には一致しない（末尾は通し番号だけを許す）。
 # 改名前の ``-session`` の run は読まない（#3461 で受け入れ済み）。
 _CHAT_RUN = re.compile(r"(\d{8}-\d{6})-chat(?:-(\d+))?\Z")
+# メンションへの答え（#177）。``input`` は host が拾った記録、``answer`` は檻の中で答えた記録。
+_MENTION_RUN = re.compile(r"(\d{8}-\d{6})-mention-(?:input|answer)(?:-(\d+))?\Z")
 _STOP_EVENTS = frozenset(
     (
         "budget_exhausted",
@@ -674,6 +676,62 @@ _CONSULTING_IDENTITY = (
 )
 
 
+_MENTION_FIELDS = {
+    "mention_answer_input": ("connector", "status", "found", "taken", "skipped"),
+    "mention_answer_rejected": ("step", "reason"),
+    "mention_answer_unexpected_tools": ("names",),
+    "mention_answer": (
+        *("mention", "backend", "outcome", "reason", "error", "attempts", "thread_messages", "question_chars"),
+        *("tool_calls", "tool_refused", "sources", "answer_chars", "elapsed_ms"),
+    ),
+}
+#: 理由ごとの次の手。``question_`` / ``answer_`` で始まる理由は、検査に 2 回外れたもの（``mention_answer_rejected``）。
+_MENTION_NEXT = {
+    "no_connector": "能力 mentions を提供する connector を入れる（doggies connector add）",
+    "no_user_id": "自分のチャットの ID を connector の設定 user_id に入れる",
+    "connect_failed": "LLM につながっていない。回数には数えず、次の実行でもう一度答える。backend_failure を見る",
+    "auth_required": "LLM にログインし直す。回数には数えず、次の実行でもう一度答える",
+    "unexpected_tools": (
+        "見えていた道具の名前が mention_answer_unexpected_tools にある。Claude CLI の版と利用者の設定を確かめる"
+    ),
+    "mention_changed": "host が確かめた後に、メンションのファイルが変わったか読めなくなった。同期の状態を確かめる",
+    "store_failed": "答えを案件に書けなかった。空き容量・権限・リンクを確かめる（error が例外の型）",
+    "timeout": "LLM の応答が時間内に返らなかった。tool_calls が多ければ資料を探し続けている",
+}
+
+
+def _inspect_mentions(records: list[dict]) -> list[dict]:
+    """メンションを拾ってから下書きを置くまで（#177）。本文・名前・ID は記録に無い。
+
+    ``skipped`` は外した理由ごとの数: ``answered`` = 応えた、``gave_up`` = 2 回失敗、``expired`` = 24 時間より前、
+    ``others`` = 本人でない、``wrong_name``・``invalid``・``link`` = 受け取った物ではない、``answer_unreadable`` =
+    答えのファイルが読めない。``tool_refused`` は LLM が読もうとして断った理由ごとの数。``not_allowed`` が多ければ、
+    見せない場所（関係者の評価・案件の外など）へ誘導された疑いがある。
+    """
+    found = []
+    for record in records:
+        fields = _MENTION_FIELDS.get(str(record.get("event")))
+        if fields is None:
+            continue
+        payload = record.get("payload", {})
+        step = {"event": record["event"], **{key: payload[key] for key in fields if payload.get(key) is not None}}
+        if record["event"] != "mention_answer_rejected":
+            hint = _MENTION_NEXT.get(str(payload.get("reason") or payload.get("status")))
+            step |= {"next": hint} if hint else {}
+        found.append(step)
+    return found
+
+
+def _is_quiet_mention_check(project: Path, run: Path) -> bool:
+    """拾う物が無かったか、答える側の run に続いた ``mention-input``。1 分ごとに増えうるので並べない。"""
+    if "-mention-input" not in run.name:
+        return False
+    try:
+        return json.loads(read_log(project, run / "summary.json")).get("status") == "completed"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def _inspect_memory_mcp(records: list[dict]) -> dict:
     """Codex の共有メモリの道具（書ける MCP）に接続できたか（#3682）。最後の turn の値を返す。
 
@@ -755,6 +813,7 @@ def inspect_run(project: Path, run: Path) -> dict:
             ("pdf", _inspect_pdf),
             ("consulting_slides", _inspect_consulting),
             ("memory_mcp", _inspect_memory_mcp),
+            ("mentions", _inspect_mentions),
         )
         for field, inspect in sections:
             found = inspect(records)
@@ -883,8 +942,9 @@ def run_doctor(dir: str, *, limit: int = 5, json_output: bool = False) -> int:
             or _INTERACTIVE_RUN.fullmatch(run.name)
             or _CHAT_RUN.fullmatch(run.name)
             or _RECORD_RUN.fullmatch(run.name)
+            or _MENTION_RUN.fullmatch(run.name)
         )
-        if match is not None and run.is_dir():
+        if match is not None and run.is_dir() and not _is_quiet_mention_check(project, run):
             candidates.append(((match[1], int(match[2] or 1)), run))
     ordered = [run for _, run in sorted(candidates, reverse=True)]
     runs = ordered[:limit]
