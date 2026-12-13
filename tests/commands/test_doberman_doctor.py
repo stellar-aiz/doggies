@@ -848,3 +848,10 @@ def test_113_old_runs_with_removed_usecase_events_are_read_without_failing(tmp_p
     assert not [name for name in names if name.startswith(("usecase_", "track_"))]
     assert all("opening" not in entry for entry in report.get("events", ()))
     assert report["result"] == "completed" and code == 0
+
+
+def test_chat_titled_keeps_how_the_title_was_decided_but_not_the_title():
+    """#180 AC-4: 題名の決め方（source）は doctor に残し、題名そのものは写さない。"""
+    payload = {"turn_key": "tk1-a", "title": "依頼の要約", "source": "fallback"}
+    (event,) = doctor._inspect_events([{"event": "chat_titled", "payload": payload}])["events"]
+    assert (event["source"], event["turn_key"], "title" in event) == ("fallback", "tk1-a", False)
