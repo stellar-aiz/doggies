@@ -2,9 +2,8 @@
 
 継続対話 verb（shepherd correct）は、初回ターンの前にここで LLM（``chat-title`` stage、小モデル）を
 1 回だけ回し、題名を wire に流す（``announce`` の ``session_titled``。#3461）。
-doberman chat は初回ターンが履歴に残った後に ``generate_or_fallback`` で 1 回だけ要約し、
-失敗したら表示文の冒頭を代替題名にする（#180）。husky chat は LLM を使わず、最初の依頼の表示文を
-題名に確定する（#174。``husky/journal.chat_title_from_prompt``）。
+doberman chat と husky chat は初回ターンが履歴に残った後に ``generate_or_fallback`` で 1 回だけ要約し、
+失敗したら表示文の冒頭を代替題名にする（#180 / #182）。
 desktop はそれを会話の一覧の行名と Agent 稼働一覧の補助表記に使う。
 
 生成は best-effort で、timeout・
@@ -212,7 +211,7 @@ async def generate_or_fallback(
     warn: Warn,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> tuple[str, str]:
-    """初回依頼から会話の題名を 1 つ決め、``(題名, 決め方)`` を返す（#180。doberman chat が使う）。
+    """初回依頼から会話の題名を 1 つ決め、``(題名, 決め方)`` を返す（#180 / #182。doberman chat と husky chat が使う）。
 
     決め方は ``generated``（小型モデルで要約）/ ``fallback``（生成の失敗・タイムアウト・中断で、
     表示文の冒頭）/ ``attachment_only``（添付だけの依頼。モデルを呼ばず定型の依頼文）。

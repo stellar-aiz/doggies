@@ -260,6 +260,8 @@ _CHAT_EVENTS = {
     "preflight_checked": ("check",),
     "preflight_completed": (),
     "backend_opened": (),
+    # 題名を保存できた（#182）。決め方 ``source``: generated / fallback / attachment_only / cancelled。題名は写さない。
+    "chat_titled": ("turn_key", "source"),
     "turn_queued": ("turn_key",),
     "turn_started": ("turn_key",),
     EVENT_PROMPT_SENT: ("turn_key",),
@@ -574,7 +576,7 @@ def _inspect_summary(summary: dict) -> dict:
 def _inspect_chat_title(records: list[dict]) -> list[dict]:
     """タイトルの採否と拒否規則だけを表示する（#2497）。生成値は表示しない。
 
-    #174 以降の Husky は題名を LLM で作らないため、この記録は #174 より前の RunLog にだけ現れる。
+    Husky は新規会話の最初の依頼が履歴に残った後に 1 回だけ要約する（#182）。#174〜#182 の間の RunLog には現れない。
     """
     return [
         _names(record.get("payload", {}), ("reason", "validation_keyword", "error_type"))

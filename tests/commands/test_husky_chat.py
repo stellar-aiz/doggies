@@ -350,8 +350,33 @@ def _fresh_console(monkeypatch):
     monkeypatch.setattr(chat_module, "_console", Console())
 
 
+class _TitleModel:
+    """``chat-title`` stage の代わり（#182）。呼ばれた入力を数え、``hold`` の間は応答を遅らせる。
+
+    既定の ``result`` は ``None``（生成失敗）なので、題名は表示文の冒頭（代替題名）になる。
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.result: str | None = None
+        self.hold = False
+
+    async def generate(self, prompt: str, **_kwargs) -> str | None:
+        self.calls.append(prompt)
+        while self.hold:
+            await asyncio.sleep(0.001)
+        return self.result
+
+
 @pytest.fixture
-def harness(tmp_path, monkeypatch):
+def title_model(monkeypatch) -> _TitleModel:
+    model = _TitleModel()
+    monkeypatch.setattr(chat_title, "generate", model.generate)
+    return model
+
+
+@pytest.fixture
+def harness(tmp_path, monkeypatch, title_model):
     """host 側の前処理と実 provider を潰し、``_session`` を檻の子として駆動できるようにする。"""
     project = tmp_path / "project"
     project.mkdir()
@@ -371,10 +396,6 @@ def harness(tmp_path, monkeypatch):
         chat_module, "resolve_backend", lambda spec, *, ctx, backend_name: _FakeChatBackend(script, ctx)
     )
 
-    async def no_llm_title(*_args, **_kwargs) -> str:
-        raise AssertionError("Husky の題名は LLM で作らない（#174）")
-
-    monkeypatch.setattr(chat_title, "generate", no_llm_title)
     wire = _Wire()
     monkeypatch.setattr(chat_module, "write_jsonl_line", wire.write)
     return project, script, wire
@@ -509,9 +530,9 @@ def test_three_prompts_share_one_backend_chat_and_journal(harness):
     # backend は会話で 1 回だけ開き、1 回だけ閉じる。
     assert (script.opened, script.closed) == (1, 1)
     assert script.turns[0].endswith("# 依頼\n一つ目") and "# 依頼\n三つ目" in script.turns[2]
-    # 記録 1 件: session_id は backend が名乗った瞬間、タイトルは最初の依頼の表示文で一度だけ書かれる（#174）。
+    # 記録 1 件: session_id は backend が名乗った瞬間、タイトルは最初の依頼から一度だけ書かれる（#174 / #182）。
     titled = wire.events("chat_titled")
-    assert titled == [{"run_id": turn_keys[0], "turn_key": turn_keys[0], "title": "一つ目"}]
+    assert titled == [{"run_id": turn_keys[0], "turn_key": turn_keys[0], "title": "一つ目", "source": "fallback"}]
     record = read_chat_record(project, key)
     assert record is not None and record["session_id"] == "sess-1" and record["title"] == "一つ目"
     turns = sorted((project / TURNS_RELDIR).glob("*.json"))
@@ -593,9 +614,9 @@ def test_stop_during_a_turn_interrupts_and_the_next_turn_runs_untouched(harness)
     # 止めたターンも journal に残る（途中までの答え、stopped 印）。
     stopped_turn = json.loads((project / TURNS_RELDIR / f"{first['turn_key']}.json").read_text(encoding="utf-8"))
     assert stopped_turn["stopped"] is True and stopped_turn["reply"] == "途中まで"
-    # 止めたターンでも送った最初の依頼が題名になり、続きでは変わらない（#174）。
+    # 止めたターンでも送った最初の依頼から題名を決め、続きでは変わらない（#174 / #182）。
     assert wire.events("chat_titled") == [
-        {"run_id": first["turn_key"], "turn_key": first["turn_key"], "title": "長い答え"}
+        {"run_id": first["turn_key"], "turn_key": first["turn_key"], "title": "長い答え", "source": "fallback"}
     ]
     events = _chat_events(project)
     assert [e["payload"]["phase"] for e in events if e["event"] == "turn_stop_requested"] == ["after_dispatch"]
@@ -1589,12 +1610,123 @@ def test_existing_untitled_chat_stays_untitled_when_continued(harness):
     assert record is not None and record["title"] is None
 
 
-def test_attachment_only_title_excludes_internal_instructions(harness):
-    """#174 AC-2: 添付つきの初回依頼では、添付用の内部指示を題名に含めない。"""
+# ---------------------------------------------------------------- 題名の要約（#182）
+
+
+def test_first_prompt_is_summarized_once_and_kept_across_turns_and_resume(harness, title_model):
+    """#182 AC-1: 要約は会話につき 1 回。添付の内部指示は入力に入らず、追加送信・再開・一覧で題名は変わらない。"""
+    project, _script, wire = harness
+    (project / "notes.md").write_text("メモ", encoding="utf-8")
+    title_model.result = "競合の価格比較"
+    prompt = (
+        "前提の説明。競合の価格を比較して\n\n対象パス:\n- notes.md\n\n"
+        "添付ファイルを読んでから回答してください。読めない場合は理由を示してください。"
+    )
+    key = state.new_chat_key()
+    _run(
+        project,
+        key,
+        _commands(
+            wire.seen("ready"),
+            {"type": "prompt", "text": prompt},
+            wire.seen("chat_titled"),
+            {"type": "prompt", "text": "二つ目の依頼"},
+            wire.seen("turn_completed", 2),
+            {"type": "close"},
+        ),
+    )
+    first_key = wire.events("turn_completed")[0]["turn_key"]
+    _run(
+        project,
+        key,
+        _commands(
+            wire.seen("ready", 2), {"type": "prompt", "text": "続き"}, wire.seen("turn_completed", 3), {"type": "close"}
+        ),
+    )
+
+    assert title_model.calls == ["前提の説明。競合の価格を比較して"]
+    assert wire.events("chat_titled") == [
+        {"run_id": first_key, "turn_key": first_key, "title": "競合の価格比較", "source": "generated"}
+    ]
+    record = read_chat_record(project, key)
+    assert record is not None and record["title"] == "競合の価格比較"
+    assert [row["title"] for row in state.list_chats(project)] == ["競合の価格比較"]
+    # RunLog には決め方だけを残し、依頼文も題名も複製しない。
+    for run in (project / ".doggies/logs/husky").glob("*-chat"):
+        text = (run / "events.jsonl").read_text(encoding="utf-8")
+        assert "競合の価格比較" not in text and "前提の説明" not in text
+    titled = [step for step in _chat_steps(project) if step["event"] == "chat_titled"]
+    assert titled == [{"event": "chat_titled", "turn_key": first_key, "source": "generated"}]
+
+
+def test_reply_and_next_prompt_do_not_wait_for_the_title(harness, title_model):
+    """#182 AC-2（ロジック側）: 要約が遅れても回答と次の入力は先に進み、届いたら 1 回だけ題名を出す。"""
+    project, _script, wire = harness
+    title_model.result = "市場規模の推計"
+    title_model.hold = True
+    key = state.new_chat_key()
+
+    async def release():
+        title_model.hold = False
+
+    _run(
+        project,
+        key,
+        _commands(
+            wire.seen("ready"),
+            {"type": "prompt", "text": "前提の説明。市場規模を推計して"},
+            wire.seen("turn_completed", 1),
+            {"type": "prompt", "text": "二つ目"},
+            wire.seen("turn_completed", 2),
+            release(),
+            wire.seen("chat_titled"),
+            {"type": "close"},
+        ),
+    )
+
+    names = [r["event"] for r in wire.records]
+    assert names.index("chat_titled") > [i for i, n in enumerate(names) if n == "turn_completed"][1]
+    assert [t["title"] for t in wire.events("chat_titled")] == ["市場規模の推計"]
+    assert len(title_model.calls) == 1
+    record = read_chat_record(project, key)
+    assert record is not None and record["title"] == "市場規模の推計"
+
+
+def test_failed_summary_saves_the_display_text_head_without_retrying(harness, title_model):
+    """#182 AC-3: 要約の失敗（共通の ``generate`` は timeout・例外も ``None`` に落とす）は冒頭 120 文字＋省略記号。
+
+    再試行しない。
+    """
+    project, _script, wire = harness
+    long = "あ" * (chat_title.FALLBACK_MAX + 5)
+    key = state.new_chat_key()
+    _run(
+        project,
+        key,
+        _commands(
+            wire.seen("ready"),
+            {"type": "prompt", "text": long},
+            wire.seen("turn_completed"),
+            {"type": "prompt", "text": "二つ目"},
+            wire.seen("turn_completed", 2),
+            {"type": "close"},
+        ),
+    )
+
+    expected = "あ" * chat_title.FALLBACK_MAX + "…"
+    assert [(t["title"], t["source"]) for t in wire.events("chat_titled")] == [(expected, "fallback")]
+    record = read_chat_record(project, key)
+    assert record is not None and record["title"] == expected
+    assert len(title_model.calls) == 1
+    assert [c["stopped"] for c in wire.events("turn_completed")] == [False, False]
+
+
+def test_attachment_only_title_excludes_internal_instructions(harness, title_model):
+    """#174 AC-2 / #182 AC-3: 添付だけの依頼はモデルを呼ばず、内部指示を含まない定型名を題名にする。"""
     project, _script, wire = harness
     (project / "notes.md").write_text("メモ", encoding="utf-8")
     prompt = (
-        "添付資料の内容を確認してください。\n\n対象パス:\n- notes.md\n\n"
+        f"{chat_title.ATTACHMENT_ONLY_PROMPT}\n\n対象パス:\n- notes.md\n\n"
         "添付ファイルを読んでから回答してください。読めない場合は理由を示してください。"
     )
     key = state.new_chat_key()
@@ -1611,15 +1743,91 @@ def test_attachment_only_title_excludes_internal_instructions(harness):
         ),
     )
 
-    assert [t["title"] for t in wire.events("chat_titled")] == ["添付資料の内容を確認してください。"]
+    assert title_model.calls == []
+    assert [(t["title"], t["source"]) for t in wire.events("chat_titled")] == [
+        (chat_title.ATTACHMENT_ONLY_PROMPT, "attachment_only")
+    ]
     record = read_chat_record(project, key)
-    assert record is not None and record["title"] == "添付資料の内容を確認してください。"
+    assert record is not None and record["title"] == chat_title.ATTACHMENT_ONLY_PROMPT
 
 
-def test_long_first_prompt_title_is_capped_like_the_desktop_row():
-    assert state.chat_title_from_prompt("  短い依頼  ") == "短い依頼"
-    long = "あ" * (state.CHAT_TITLE_MAX + 5)
-    assert state.chat_title_from_prompt(long) == "あ" * state.CHAT_TITLE_MAX + "…"
+def test_closing_while_summarizing_saves_the_fallback_and_allows_delete(harness, title_model):
+    """#182 AC-4: 要約待ちで閉じても終了は待たされず代替題名を保存する。削除後に遅れて会話が戻らない。"""
+    project, _script, wire = harness
+    title_model.result = "使われない題名"
+    title_model.hold = True
+    key = state.new_chat_key()
+    _run(
+        project,
+        key,
+        _commands(
+            wire.seen("ready"),
+            {"type": "prompt", "text": "閉じる前の依頼"},
+            wire.seen("turn_completed"),
+            {"type": "close"},
+        ),
+    )
+
+    assert [ended["reason"] for ended in wire.events("chat_ended")] == ["closed"]
+    assert [(t["title"], t["source"]) for t in wire.events("chat_titled")] == [("閉じる前の依頼", "cancelled")]
+    record = read_chat_record(project, key)
+    assert record is not None and record["title"] == "閉じる前の依頼"
+    title_model.hold = False
+    chat_module.chat_delete.delete_chat(project, key)
+    assert read_chat_record(project, key) is None
+    assert not (project / SESSIONS_RELDIR / f"{key}.json").exists()
+
+
+def test_title_write_failure_does_not_announce_an_unsaved_title(harness, title_model, monkeypatch):
+    """#182 AC-4: 題名を保存できなければ ``chat_titled`` を出さず、記録も無題のまま。"""
+    project, _script, wire = harness
+    title_model.result = "保存できない題名"
+    original = chat_module.write_chat_record
+
+    def failing(project_dir, *, chat_key, session_id, title, backend=None):
+        if title is not None:
+            raise OSError("disk full")
+        return original(project_dir, chat_key=chat_key, session_id=session_id, title=title, backend=backend)
+
+    monkeypatch.setattr(chat_module, "write_chat_record", failing)
+    key = state.new_chat_key()
+    _run(
+        project,
+        key,
+        _commands(
+            wire.seen("ready"),
+            {"type": "prompt", "text": "依頼"},
+            wire.seen("metadata_write_failed"),
+            {"type": "close"},
+        ),
+    )
+
+    assert wire.events("chat_titled") == []
+    record = read_chat_record(project, key)
+    assert record is not None and record["title"] is None
+    assert len(title_model.calls) == 1
+
+
+def test_listing_and_browsing_never_summarize(tmp_path, title_model):
+    """#182 AC-5: 一覧と閲覧は題名を作らず、既存の題名と無題をそのまま返す。"""
+    titled, untitled = state.new_chat_key(), state.new_chat_key()
+    write_chat_record(tmp_path, chat_key=titled, session_id="sess-1", title="保存済みの題名")
+    write_chat_record(tmp_path, chat_key=untitled, session_id="sess-2", title=None)
+    for key in (titled, untitled):
+        state.write_turn(
+            tmp_path,
+            chat_key=key,
+            run_id=state.new_turn_key(),
+            prompt="本文",
+            reply="答え",
+            session_id="sess",
+            resume_session_id=None,
+        )
+
+    rows = {row["chat_key"]: row["title"] for row in state.list_chats(tmp_path)}
+    assert rows == {titled: "保存済みの題名", untitled: None}
+    assert [t["prompt"] for t in state.chat_turn_records(tmp_path, titled)] == ["本文"]
+    assert title_model.calls == []
 
 
 def test_plain_turn_does_not_read_history_to_track_skills(harness, monkeypatch):

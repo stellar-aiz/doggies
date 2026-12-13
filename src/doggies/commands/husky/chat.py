@@ -46,6 +46,7 @@ from rich.console import Console
 
 from doggies.assets import install_user_skills, resolve_project_type, sweep_project_skills
 from doggies.commands import chat_shutdown as shutdown
+from doggies.commands import chat_title
 from doggies.commands.conversation_host import ConversationHost, Turn
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands.tool.plugin_tool import host_relay
@@ -56,7 +57,6 @@ from doggies.commands.husky import stages
 
 from doggies.commands.husky.event_handlers import codex_auth_method, envelope, stream_started_envelope, write_jsonl_line
 from doggies.commands.husky.journal import (
-    chat_title_from_prompt,
     read_chat_record,
     write_chat_record,
     write_turn_best_effort,
@@ -536,6 +536,7 @@ class _Chat(ConversationHost):
         self.resume_head: str | None = None
         # 題名を付けるのは開いた時点で再開 ID も題名も無い新規会話だけ。既存の無題会話は無題のまま（#174）。
         self.titles_on_first_prompt = title is None and session_id is None
+        self.title_task: asyncio.Task | None = None
         # 本文があるのに再開 ID の無い既存の会話。続きを provider へ送らず止める（#174 AC-5）。
         self.history_without_resume = False
         self.codex_auth = "unknown"
@@ -680,25 +681,48 @@ class _Chat(ConversationHost):
                     failure_reason=resume_journal.failure_reason(exc),
                 )
                 _warn("会話の引き継ぎ用記録を保存できませんでした。")
+        self._title_from_first_prompt(turn, persisted)
         journal_seconds = round(time.monotonic() - started, 3)
         if not self.json_output and outcome != "failed":
             _console.print(text)
         return persisted, {"stopped": outcome == "stopped", "journal_seconds": journal_seconds}
 
-    def after_result(self, turn: Turn, outcome: str) -> None:
-        """新規会話の最初に答えが返った依頼の表示文を題名として一度だけ保存する（#174）。
+    def _title_from_first_prompt(self, turn: Turn, persisted: bool) -> None:
+        """新規会話の最初の依頼が履歴に残ったら、題名を一度だけ決める処理を裏で始める（#182）。
 
-        LLM で要約しない。保存できてから ``chat_titled`` を出し、保存できなければ無題のまま残して
-        画面と記録を食い違わせない。
+        回答の表示も次の入力も待たせない。答えが返って（停止を含む）履歴に残った依頼だけが対象で、
+        会話を異常で終える失敗のターンでは決めない（#174 と同じ）。追加の依頼・再開・既存の無題の会話でも決めない。
         """
-        if self.title is not None or not self.titles_on_first_prompt:
+        if not self.titles_on_first_prompt:
             return
         self.titles_on_first_prompt = False
-        self.title = chat_title_from_prompt(turn.text)
+        if not persisted or self.closing not in (None, "stdin_closed"):
+            return
+        self.title_task = asyncio.get_running_loop().create_task(self._title(turn), name="title")
+        self.background.add(self.title_task)
+
+    async def _title(self, turn: Turn) -> None:
+        """小型モデルで 1 回だけ要約し、失敗・中断なら表示文の冒頭を保存して ``chat_titled`` を出す（#182）。
+
+        保存できてから ``chat_titled`` を出し、保存できなければ無題のまま残して画面と記録を食い違わせない。
+        RunLog には決め方（``source``）だけを残し、依頼文・題名は複製しない。
+        """
+        cancelled = False
+        try:
+            title, source = await chat_title.generate_or_fallback(
+                turn.text, cwd=self.abs_dir, backend_name=self.ctx.backend_name, warn=lambda _: None
+            )
+        except asyncio.CancelledError:
+            cancelled = True
+            title, source = chat_title.fallback_title(turn.text), "cancelled"
+        self.title = title
         if self.write_record() is None:
-            self.emit("chat_titled", {"run_id": turn.key, "turn_key": turn.key, "title": self.title})
+            self.runlog.event_sync("chat_titled", stage=STAGE, turn_key=turn.key, source=source)
+            self.emit("chat_titled", {"run_id": turn.key, "turn_key": turn.key, "title": title, "source": source})
         else:
             self.title = None
+        if cancelled:
+            raise asyncio.CancelledError
 
 
 def _confined_chat_argv(
@@ -1020,6 +1044,9 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     reader.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await reader
+                    # 会話の終了を題名の要約で待たせない。打ち切っても代替の題名は保存される（#182 AC-4）。
+                    if chat.title_task is not None and not chat.title_task.done():
+                        chat.title_task.cancel()
                     await chat.finish_background()
                 assert chat.closing is not None
                 chat.finish(chat.closing)

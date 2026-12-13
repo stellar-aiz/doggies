@@ -287,16 +287,6 @@ def _attachment_details(project_dir: Path, prompt: str) -> tuple[str, list[dict]
     return head, attachments
 
 
-# 会話の題名の上限。desktop の CHAT_TITLE_MAX（会話リスト行）と同じ値（#174）。
-CHAT_TITLE_MAX = 120
-
-
-def chat_title_from_prompt(prompt: str) -> str:
-    """依頼の表示文（添付用の内部指示を除いた部分）から会話の題名を決める（#174）。ファイルは読まない。"""
-    text = _split_attachment_block(prompt)[0].strip()
-    return text[:CHAT_TITLE_MAX] + "…" if len(text) > CHAT_TITLE_MAX else text
-
-
 def write_turn(
     project_dir: Path,
     *,

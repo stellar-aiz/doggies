@@ -703,7 +703,7 @@ describe("会話リストの横スクロールとタイトル上限（#1731）",
   })
 
   it("#174 AC-3: 復元会話名は記録の題名をそのまま使い、無題なら本文から作らず「無題の会話」と出す", async () => {
-    // 120 文字の切り詰めは題名を保存する Python 側が持つ（chat_title_from_prompt）。
+    // 120 文字の切り詰めは題名を保存する Python 側が持つ（chat_title.fallback_title）。
     const saved = "あ".repeat(120) + "…"
     loadHuskyChatsMock.mockResolvedValue([
       { chat_key: "sk1-long", title: saved, started_at: thisMonthAt(1, 9),
