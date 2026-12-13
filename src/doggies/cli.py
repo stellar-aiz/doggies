@@ -2241,6 +2241,15 @@ def tool_husky_research_mcp() -> None:
     main()
 
 
+@tool.command("husky-project-mcp", hidden=True)
+@click.argument("receipt")
+def tool_husky_project_mcp(receipt: str) -> None:
+    """Serve Husky's read-only project tools to a confined Codex thread."""
+    from doggies.commands.husky.mention_tools import main
+
+    main(receipt)
+
+
 @tool.command("memory-mcp", hidden=True)
 @click.option("--write", "writable", is_flag=True, help="Allow write/delete (host-bound, #3682).")
 def tool_memory_mcp(writable: bool) -> None:

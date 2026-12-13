@@ -1,0 +1,207 @@
+"""メンションに答える LLM に渡す、読むだけの道具（#177 第 2 段。AC-8）。
+
+LLM は誘導される前提で、書けないこと・案件の外と見せない場所を読めないことを、道具の側で確かめる。
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from doggies.commands.husky import mention_tools
+from doggies.commands.husky.mention_tools import ProjectReader, build_tools, codex_config, main, read_receipt
+from tests.link_fixtures import make_symlink
+
+SECRET = "ひみつの評価"
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    root = tmp_path / "proj"
+    for name, text in {
+        "0_KeyContext/charter.md": "# 目的\n初稿の期限は 15 日\n",
+        "0_KeyContext/stakeholders.md": SECRET,
+        "0_KeyContext/history.md": SECRET,
+        "0_KeyContext/stakeholders (1).md": SECRET,
+        "1_Communication/Minutes/20261210_定例.md": "決定: A 案で進める\n初稿の期限は 15 日に決定\n",
+        "2_Data/売上/TAG.md": "売上の月次",
+        "2_Data/売上/a.xlsx": "PK",
+        "3_Work/.env": SECRET,
+        "3_Work/.hidden/x.md": SECRET,
+        ".doggies/index/minutes/ALL_INDEX.md": "- 20261210_定例.md 初稿の期限",
+        ".doggies/memories/m.md": SECRET,
+        ".doggies/connector/slack/mentions/aa/x.json": SECRET,
+        ".doggies/logs/run.md": SECRET,
+        "README.md": SECRET,
+        ".env": SECRET,
+    }.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    (tmp_path / "outside.md").write_text(SECRET, encoding="utf-8")
+    return root
+
+
+def test_no_tool_can_write(project: Path) -> None:
+    assert [tool.name for tool in build_tools(ProjectReader(project))] == ["list_files", "read_file", "search"]
+
+
+def test_reads_a_text_file_and_remembers_it_as_a_source(project: Path) -> None:
+    reader = ProjectReader(project)
+    result = reader.call("read_file", {"path": "1_Communication/Minutes/20261210_定例.md"})
+    assert result["ok"] and "A 案で進める" in result["text"]
+    assert reader.sources == ["1_Communication/Minutes/20261210_定例.md"]
+
+
+def test_reads_the_index(project: Path) -> None:
+    assert ProjectReader(project).call("read_file", {"path": ".doggies/index/minutes/ALL_INDEX.md"})["ok"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "0_KeyContext/stakeholders.md",
+        "0_KeyContext/Stakeholders.md",
+        "0_KeyContext/stakeholders.md.",
+        "0_KeyContext/history.md",
+        "0_KeyContext/stakeholders (1).md",
+        "3_Work/.env",
+        "3_Work/.hidden/x.md",
+        ".doggies/memories/m.md",
+        ".doggies/connector/slack/mentions/aa/x.json",
+        ".doggies/logs/run.md",
+        ".doggies/index/../memories/m.md",
+        "0_KeyContext/../.env",
+        "0_KeyContext/../../outside.md",
+        "0_KeyContext\\..\\..\\outside.md",
+        "../outside.md",
+        "README.md",
+        ".env",
+        "",
+        "0_KeyContext/charter.md\x00",
+    ],
+)
+def test_refuses_everything_outside_the_allowed_places(project: Path, path: str) -> None:
+    reader = ProjectReader(project)
+    result = reader.call("read_file", {"path": path})
+    assert not result["ok"]
+    assert SECRET not in json.dumps(result, ensure_ascii=False)
+    assert reader.sources == []
+
+
+def test_refuses_an_absolute_path(project: Path) -> None:
+    assert not ProjectReader(project).call("read_file", {"path": str(project / "0_KeyContext/charter.md")})["ok"]
+
+
+def test_refuses_links_and_hard_links(project: Path, tmp_path: Path) -> None:
+    make_symlink(project / "3_Work/link.md", tmp_path / "outside.md")
+    make_symlink(project / "3_Work/linked", tmp_path, target_is_directory=True)
+    os.link(project / "0_KeyContext/stakeholders.md", project / "3_Work/hard.md")
+    reader = ProjectReader(project)
+    for path in ("3_Work/link.md", "3_Work/linked/outside.md", "3_Work/hard.md"):
+        assert not reader.call("read_file", {"path": path})["ok"], path
+    assert reader.call("search", {"query": SECRET})["matches"] == []
+    assert reader.sources == []
+
+
+def test_hidden_files_do_not_show_up_in_search_or_listing(project: Path) -> None:
+    reader = ProjectReader(project)
+    assert reader.call("search", {"query": SECRET})["matches"] == []
+    for folder in ("0_KeyContext", "3_Work"):
+        shown = json.dumps(reader.call("list_files", {"folder": folder}), ensure_ascii=False)
+        assert not any(word in shown for word in ("stakeholders", "history", ".env", ".hidden")), shown
+
+
+def test_listing_shows_files_it_cannot_read(project: Path) -> None:
+    reader = ProjectReader(project)
+    assert "2_Data/売上/a.xlsx" in reader.call("list_files", {"folder": "2_Data"})["files"]
+    assert reader.call("read_file", {"path": "2_Data/売上/a.xlsx"})["reason"] == "not_text"
+
+
+def test_search_returns_lines_and_remembers_the_files(project: Path) -> None:
+    reader = ProjectReader(project)
+    found = reader.call("search", {"query": "初稿の期限", "folder": "1_Communication"})["matches"]
+    assert found == [
+        {"path": "1_Communication/Minutes/20261210_定例.md", "line": 2, "text": "初稿の期限は 15 日に決定"}
+    ]
+    assert reader.sources == ["1_Communication/Minutes/20261210_定例.md"]
+
+
+def test_search_without_a_folder_covers_the_index_too(project: Path) -> None:
+    paths = {m["path"] for m in ProjectReader(project).call("search", {"query": "初稿の期限"})["matches"]}
+    assert ".doggies/index/minutes/ALL_INDEX.md" in paths and "0_KeyContext/charter.md" in paths
+
+
+def test_long_files_are_returned_in_parts(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mention_tools, "TEXT_LIMIT", 10)
+    (project / "3_Work/long.md").write_text("あ" * 10 + "い" * 5, encoding="utf-8")
+    reader = ProjectReader(project)
+    first = reader.call("read_file", {"path": "3_Work/long.md"})
+    assert (first["text"], first["next_offset"]) == ("あ" * 10, 10)
+    last = reader.call("read_file", {"path": "3_Work/long.md", "offset": 10})
+    assert (last["text"], last["next_offset"]) == ("い" * 5, None)
+
+
+def test_calls_are_limited(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mention_tools, "CALL_LIMIT", 1)
+    reader = ProjectReader(project)
+    assert reader.call("list_files", {"folder": "2_Data"})["ok"]
+    assert reader.call("read_file", {"path": "0_KeyContext/charter.md"})["reason"] == "call_limit"
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("write_file", {"path": "3_Work/a.md"}),
+        ("read_file", {}),
+        ("read_file", {"path": 1}),
+        ("read_file", {"path": "0_KeyContext/charter.md", "offset": -1}),
+        ("read_file", {"path": "0_KeyContext/charter.md", "text": "x"}),
+        ("search", {"query": " "}),
+    ],
+)
+def test_refuses_unknown_tools_and_arguments(project: Path, name: str, args: dict) -> None:
+    assert ProjectReader(project).call(name, args) == {"ok": False, "reason": "invalid_params"}
+
+
+def test_stdio_serves_the_same_tools_and_leaves_a_receipt(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    receipt = tmp_path / "receipt.jsonl"
+    requests = [
+        {"id": 1, "method": "initialize"},
+        {"id": 2, "method": "tools/list"},
+        {
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "read_file", "arguments": {"path": "0_KeyContext/charter.md"}},
+        },
+        {"id": 4, "method": "tools/call", "params": {"name": "read_file", "arguments": {"path": ".env"}}},
+        {"id": 5, "method": "tools/call", "params": {"name": "shell", "arguments": {}}},
+    ]
+    monkeypatch.chdir(project)
+    stdin = io.TextIOWrapper(io.BytesIO("\n".join(map(json.dumps, requests)).encode()), encoding="utf-8")
+    monkeypatch.setattr(sys, "stdin", stdin)
+    main(str(receipt))
+    replies = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    tools = replies[1]["result"]["tools"]
+    assert [tool["name"] for tool in tools] == ["list_files", "read_file", "search"]
+    assert all(tool["annotations"]["readOnlyHint"] for tool in tools)
+    assert "15 日" in replies[2]["result"]["content"][0]["text"]
+    assert replies[3]["result"]["isError"] and replies[4]["error"]["code"] == -32602
+    calls = read_receipt(receipt)
+    assert calls.sources == ["0_KeyContext/charter.md"]
+    assert (calls.count, calls.refused) == (2, {"not_allowed": 1})
+
+
+def test_codex_gets_only_this_server_and_must_wait_for_it(project: Path, tmp_path: Path) -> None:
+    servers = codex_config(project, tmp_path / "r.jsonl")["mcp_servers"]
+    assert list(servers) == ["husky_project"]
+    server = servers["husky_project"]
+    assert server["required"] is True
+    assert server["enabled_tools"] == ["list_files", "read_file", "search"]

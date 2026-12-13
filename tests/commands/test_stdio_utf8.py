@@ -23,6 +23,7 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "doggies"
 SELF_READ = {
     "memory-mcp": [],
     "doberman-context-mcp": [],
+    "husky-project-mcp": ["receipt.jsonl"],
 }
 #: 標準入出力を MCP ライブラリ（バイト層）に任せ、自前で文字として読まないもの。
 LIBRARY_STDIO = {"husky-research-mcp", "shepherd-doctor-guides-mcp"}
