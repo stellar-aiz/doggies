@@ -213,15 +213,36 @@ async def generate_or_fallback(
 ) -> tuple[str, str]:
     """初回依頼から会話の題名を 1 つ決め、``(題名, 決め方)`` を返す（#180 / #182。doberman chat と husky chat が使う）。
 
-    決め方は ``generated``（小型モデルで要約）/ ``fallback``（生成の失敗・タイムアウト・中断で、
+    決め方は ``generated``（小型モデルで要約）/ ``fallback``（生成の失敗・タイムアウトで、
     表示文の冒頭）/ ``attachment_only``（添付だけの依頼。モデルを呼ばず定型の依頼文）。
-    モデルの呼び出しは高々 1 回。中断（``CancelledError``）でも代替題名を返してから中断を伝える。
+    モデルの呼び出しは高々 1 回。中断の扱いは ``generate_in_background`` が持つ。
     """
     text, attached = display_text(prompt)
     if attached and text == ATTACHMENT_ONLY_PROMPT:
         return ATTACHMENT_ONLY_PROMPT, "attachment_only"
     value = await generate(text, cwd=cwd, backend_name=backend_name, warn=warn, timeout=timeout)
     return (value, "generated") if value else (fallback_title(prompt), "fallback")
+
+
+def generate_in_background(
+    prompt: str, *, cwd: Path, backend_name: str, on_decided: Callable[[str, str], None]
+) -> asyncio.Task:
+    """題名を裏のタスクで 1 つ決め、``on_decided(題名, 決め方)`` を必ず 1 回だけ呼ぶ（#180 / #182）。
+
+    回答の表示も次の入力も待たせないために、会話の初回ターンが履歴に残った後で呼ぶ。中断（会話の終了）
+    されたら表示文の冒頭を決め方 ``cancelled`` で渡してから中断を伝え直すので、途中で閉じても題名は残る。
+    いつ呼ぶか・どこへ保存し何を通知するか・終了時に待つか打ち切るかは、呼ぶ犬が決める。
+    """
+
+    async def decide() -> None:
+        try:
+            title, source = await generate_or_fallback(prompt, cwd=cwd, backend_name=backend_name, warn=lambda _: None)
+        except asyncio.CancelledError:
+            on_decided(fallback_title(prompt), "cancelled")
+            raise
+        on_decided(title, source)
+
+    return asyncio.get_running_loop().create_task(decide(), name="title")
 
 
 async def announce(

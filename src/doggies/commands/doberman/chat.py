@@ -331,30 +331,25 @@ class Chat(ConversationHost):
         self._titles_first_prompt = False
         if not persisted or self._proposal_turn or self.record.get("title") is not None:
             return
-        self.title_task = asyncio.get_running_loop().create_task(self._title(turn), name="title")
+        self.title_task = chat_title.generate_in_background(
+            turn.text,
+            cwd=self.project,
+            backend_name=self.record["backend"],
+            on_decided=lambda title, source: self._save_title(turn.key, title, source),
+        )
         self.background.add(self.title_task)
 
-    async def _title(self, turn: Turn) -> None:
-        """小型モデルで 1 回だけ要約し、失敗・中断なら表示文の冒頭を保存して ``chat_titled`` を出す。
+    def _save_title(self, turn_key: str, title: str, source: str) -> None:
+        """決まった題名を保存してから ``chat_titled`` を出す。保存できなければ無題のまま残す。
 
-        保存できなければ無題のまま残し、``chat_titled`` を出さない（画面と記録を食い違わせない）。
+        画面と記録を食い違わせない。要約の間に提案の題名が先に付いていたら上書きしない。
         """
-        cancelled = False
-        try:
-            title, source = await chat_title.generate_or_fallback(
-                turn.text, cwd=self.project, backend_name=self.record["backend"], warn=lambda _: None
-            )
-        except asyncio.CancelledError:
-            cancelled = True
-            title, source = chat_title.fallback_title(turn.text), "cancelled"
         if self.record.get("title") is None:
             self.record["title"] = title
             if self.save():
-                self.event("chat_titled", turn_key=turn.key, title=title, source=source)
+                self.event("chat_titled", turn_key=turn_key, title=title, source=source)
             else:
                 self.record["title"] = None
-        if cancelled:
-            raise asyncio.CancelledError
 
 
 def _warn_missing_long_lived_token(chat: Chat, backend_name: str) -> None:

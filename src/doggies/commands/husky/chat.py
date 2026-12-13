@@ -698,31 +698,25 @@ class _Chat(ConversationHost):
         self.titles_on_first_prompt = False
         if not persisted or self.closing not in (None, "stdin_closed"):
             return
-        self.title_task = asyncio.get_running_loop().create_task(self._title(turn), name="title")
+        self.title_task = chat_title.generate_in_background(
+            turn.text,
+            cwd=self.abs_dir,
+            backend_name=self.ctx.backend_name,
+            on_decided=lambda title, source: self._save_title(turn.key, title, source),
+        )
         self.background.add(self.title_task)
 
-    async def _title(self, turn: Turn) -> None:
-        """小型モデルで 1 回だけ要約し、失敗・中断なら表示文の冒頭を保存して ``chat_titled`` を出す（#182）。
+    def _save_title(self, turn_key: str, title: str, source: str) -> None:
+        """決まった題名を保存してから ``chat_titled`` を出す（#182）。保存できなければ無題のまま残す。
 
-        保存できてから ``chat_titled`` を出し、保存できなければ無題のまま残して画面と記録を食い違わせない。
-        RunLog には決め方（``source``）だけを残し、依頼文・題名は複製しない。
+        画面と記録を食い違わせない。RunLog には決め方（``source``）だけを残し、依頼文・題名は複製しない。
         """
-        cancelled = False
-        try:
-            title, source = await chat_title.generate_or_fallback(
-                turn.text, cwd=self.abs_dir, backend_name=self.ctx.backend_name, warn=lambda _: None
-            )
-        except asyncio.CancelledError:
-            cancelled = True
-            title, source = chat_title.fallback_title(turn.text), "cancelled"
         self.title = title
         if self.write_record() is None:
-            self.runlog.event_sync("chat_titled", stage=STAGE, turn_key=turn.key, source=source)
-            self.emit("chat_titled", {"run_id": turn.key, "turn_key": turn.key, "title": title, "source": source})
+            self.runlog.event_sync("chat_titled", stage=STAGE, turn_key=turn_key, source=source)
+            self.emit("chat_titled", {"run_id": turn_key, "turn_key": turn_key, "title": title, "source": source})
         else:
             self.title = None
-        if cancelled:
-            raise asyncio.CancelledError
 
 
 def _confined_chat_argv(
