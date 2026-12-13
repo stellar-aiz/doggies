@@ -14,7 +14,7 @@ import type { FocusRequest } from '@/hooks/useWorkspaceFocus'
 import { importedPrompt } from '@/lib/chat-attachments'
 import { i18n } from '@/lib/i18n'
 import { useRegisterViewedWork } from '@/hooks/useCompletionNotifications'
-const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: { conversations: [], invalid: [] } as TestHistory, turnsCalls: [] as string[], turnsGate: undefined as Promise<void> | undefined, turnsError: undefined as Error | undefined, turnsIncomplete: undefined as string | undefined, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as DobermanMinutesStatus, refreshTree: vi.fn(), patrol: null as null | { onError: (e: unknown) => void }, statusCalls: 0, ledger: undefined as DobermanProposalLedger | undefined, sniffGate: undefined as Promise<void> | undefined, listCalls: 0, listGate: undefined as Promise<void> | undefined }))
+const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: { conversations: [], invalid: [] } as TestHistory, turnsCalls: [] as string[], turnsGate: undefined as Promise<void> | undefined, turnsError: undefined as Error | undefined, turnsIncomplete: undefined as string | undefined, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as DobermanMinutesStatus, refreshTree: vi.fn(), patrol: null as null | { onError: (e: unknown) => void }, statusCalls: 0, ledger: undefined as DobermanProposalLedger | undefined, sniffGate: undefined as Promise<void> | undefined, listCalls: 0, listGate: undefined as Promise<void> | undefined, listError: undefined as Error | undefined, listProjects: [] as string[] }))
 const focus = vi.hoisted(() => ({ request: null as FocusRequest | null, projectPath: null as string | null, startProposal: vi.fn(), dismissProposal: vi.fn() }))
 vi.mock('@/hooks/useWorkspaceFocus', () => ({ useOptionalWorkspaceFocus: () => ({ focusRequest: focus.request, projectPath: focus.projectPath }) }))
 vi.mock('@/hooks/useCompletionNotifications', () => ({ useRegisterViewedWork: vi.fn() }))
@@ -49,12 +49,16 @@ vi.mock('@/lib/doberman', async (importOriginal) => ({
     onProposalLedger(ledger)
     return structuredClone(mock.status)
   },
-  runDobermanListChats: async () => {
+  runDobermanListChats: async ({ projectDir }: { projectDir: string }) => {
     mock.listCalls++
+    mock.listProjects.push(projectDir)
     const snapshot = structuredClone(mock.history)
     const gate = mock.listGate
+    const error = mock.listError
     mock.listGate = undefined
+    mock.listError = undefined
     if (gate) await gate
+    if (error) throw error
     return { ...snapshot, conversations: snapshot.conversations.map(({ turns, ...c }) => ({
       // 年月の分類を問わないテストは当月に置く（分類を見るテストは started_at を明示する）。
       started_at: new Date().toISOString(), turn_count: turns.length, last_run_id: turns.at(-1)?.run_id ?? '', ...c,
@@ -95,7 +99,7 @@ beforeEach(() => {
   mock.del.mockReset().mockImplementation(async ({ chatKey }: { chatKey: string }) => {
     mock.history.conversations = mock.history.conversations.filter(c => c.id !== chatKey)
   })
-  mock.ledger = undefined; mock.sniffGate = undefined; mock.statusCalls = 0; mock.listCalls = 0; mock.listGate = undefined; mock.turnsCalls = []; mock.turnsGate = undefined; mock.turnsError = undefined; mock.turnsIncomplete = undefined
+  mock.ledger = undefined; mock.sniffGate = undefined; mock.statusCalls = 0; mock.listCalls = 0; mock.listGate = undefined; mock.listError = undefined; mock.listProjects = []; mock.turnsCalls = []; mock.turnsGate = undefined; mock.turnsError = undefined; mock.turnsIncomplete = undefined
   mock.jobs = []; mock.history = { conversations: [], invalid: [] }; mock.project = '/project'; mock.status = { unreviewed: [] }; focus.request = null; focus.projectPath = null; focus.startProposal.mockReset()
   mock.invoke.mockReset().mockImplementation(async (command: string, args?: { request: { chatKey: string; turnKey: string; text: string } }) => {
     if (command === 'list_doberman_jobs') return structuredClone(mock.jobs)
@@ -436,7 +440,7 @@ it('#180 AC-6: 一覧の後で再開情報が欠けたら、再開は失敗を�
   expect(starts[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ requireExisting: true, chatKey: 'sk1-gone' }) }))
   expect(mock.invoke.mock.calls.some(c => c[0] === 'send_doberman_prompt')).toBe(false)
 })
-it('#180: 開いた後に始めて閉じた会話は、一覧を読み直さずに job から表示し、job の backend で同じ会話を再開する', async () => {
+it('#180: 開いた後に始めて閉じた会話は job から表示し、取り直した一覧に無くても job の backend で同じ会話を再開する（#189）', async () => {
   const b = { ...makeJob('sk1-new'), title: '新しく始めた会話', connection: 'closed' as const, canSend: false, ended: true, backend: 'codex' as const }
   b.turns = [{ turnKey: 'tk1-new', prompt: '依頼N', text: '回答N', status: 'completed', startedAt: 1000, receivedAt: 0, sent: true, stopRequested: false, result: { history_persisted: true } }]
   mock.jobs = [b]
@@ -1255,4 +1259,107 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     expect(screen.queryByText('会話Aの回答')).toBeNull()
     expect(screen.getByRole('button', { name: '会話B' })).toBeTruthy()
   })
+})
+
+// --- #189: タブを戻すたびに一覧を取り直さない ----------------------------------------
+const show = (view: ReturnType<typeof mount>, avatarActive: boolean) =>
+  view.rerender(<DobermanChatProvider><DobermanPane avatarActive={avatarActive} /></DobermanChatProvider>)
+it('#189 AC-1: 最初の表示で 1 回だけ一覧を取り、タブを 3 往復しても取り直さない。空の一覧でも同じ。議事録は表示ごとに取り直す', async () => {
+  for (const conversations of [[saved('sk1-a', '会話A')], []]) {
+    cleanup(); mock.listCalls = 0; mock.statusCalls = 0
+    mock.history = { conversations, invalid: [] }
+    const view = mount()
+    await waitFor(() => expect(mock.listCalls).toBe(1))
+    await waitFor(() => expect(screen.queryByText('履歴を読み込み中…')).toBeNull())
+    const sniffs = mock.statusCalls
+    for (let i = 0; i < 3; i++) { show(view, false); show(view, true) }
+    await waitFor(() => expect(mock.statusCalls).toBe(sniffs + 3))
+    expect(mock.listCalls).toBe(1)
+    if (conversations.length) expect(screen.getByRole('button', { name: '会話A' })).toBeTruthy()
+  }
+})
+it('#189 AC-2: 取得中にタブを往復しても同じ案件の取得を重ねず、A→B→A でも案件ごとに 1 回で、遅れた結果は混ざらない', async () => {
+  let release = () => {}
+  mock.listGate = new Promise<void>(resolve => { release = resolve })
+  mock.history.conversations.push(saved('sk1-a', '会話A'))
+  const view = mount()
+  await waitFor(() => expect(mock.listCalls).toBe(1))
+  for (let i = 0; i < 3; i++) { show(view, false); show(view, true) }
+  expect(mock.listCalls).toBe(1)
+  // 案件 A の取得が遅れている間に B へ移り、B の一覧（空）を受け取ってから A へ戻る。
+  mock.history = { conversations: [], invalid: [] }
+  mock.project = '/project-b'
+  show(view, true)
+  await waitFor(() => expect(mock.listProjects).toEqual(['/project', '/project-b']))
+  await waitFor(() => expect(screen.queryByText('履歴を読み込み中…')).toBeNull())
+  expect(screen.queryByRole('button', { name: '会話A' })).toBeNull()
+  mock.project = '/project'
+  show(view, true)
+  expect(screen.getByText('履歴を読み込み中…')).toBeTruthy()
+  await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 0)) })
+  expect(await screen.findByRole('button', { name: '会話A' })).toBeTruthy()
+  mock.project = '/project-b'
+  show(view, true)
+  await waitFor(() => expect(screen.queryByRole('button', { name: '会話A' })).toBeNull())
+  expect(mock.listProjects).toEqual(['/project', '/project-b'])
+})
+it('#189 AC-2: 再試行ボタンを続けて押しても、取得中は次の取得を起動しない', async () => {
+  mock.listError = new Error('list failed')
+  const user = userEvent.setup()
+  mount()
+  await screen.findByRole('alert')
+  let release = () => {}
+  mock.listGate = new Promise<void>(resolve => { release = resolve })
+  const retry = within(screen.getByRole('alert')).getByRole('button', { name: '再試行' })
+  await user.click(retry); await user.click(retry); await user.click(retry)
+  expect(mock.listCalls).toBe(2)
+  await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 0)) })
+})
+it('#189 AC-3: 初回の取得に失敗したら再試行で一覧を出し、以後のタブ切替では取り直さない。失敗だけの案件は次の表示で取り直す', async () => {
+  mock.history.conversations.push(saved('sk1-a', '会話A'))
+  mock.listError = new Error('list failed')
+  const user = userEvent.setup()
+  const view = mount()
+  expect(within(await screen.findByRole('alert')).getByText(/list failed/)).toBeTruthy()
+  // 失敗の反映そのものでは取り直さない。
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  expect(mock.listCalls).toBe(1)
+  // 失敗だけの案件は、次に表示したときに取り直す。
+  mock.listError = new Error('list failed again')
+  show(view, false); show(view, true)
+  await waitFor(() => expect(mock.listCalls).toBe(2))
+  expect(within(await screen.findByRole('alert')).getByText(/list failed again/)).toBeTruthy()
+  await user.click(within(screen.getByRole('alert')).getByRole('button', { name: '再試行' }))
+  expect(await screen.findByRole('button', { name: '会話A' })).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+  for (let i = 0; i < 3; i++) { show(view, false); show(view, true) }
+  expect(mock.listCalls).toBe(3)
+})
+it('#189 AC-6: 一覧の取得後に始めて終えた会話を選ぶと一覧を 1 回取り直し、保存済みの本文が揃うまで再開できない', async () => {
+  const key = 'sk1-new'
+  const user = userEvent.setup()
+  const view = mount()
+  await waitFor(() => expect(mock.listCalls).toBe(1))
+  // 一覧を取った後で始めて終えた会話。一覧には行が無く、job からだけ出ている。
+  const job = makeJob(key); job.title = '後から始めた会話'; job.connection = 'closed'; job.canSend = false
+  job.turns = [{ turnKey: 'tk1-n', prompt: '質問N', text: '回答N', status: 'completed', startedAt: 1, receivedAt: 0, sent: true, stopRequested: false, result: { history_persisted: true } }]
+  mock.jobs = [job]
+  mock.history.conversations.push({ ...saved(key, '後から始めた会話'), backend: 'claude', turns: [{ run_id: 'tk1-n', at: '2026-12-13T00:00:00Z', prompt: '質問N', reply: '回答N' } as DobermanSavedTurn] })
+  await screen.findByRole('button', { name: '後から始めた会話' })
+  // 選ぶまでは取り直さない（タブ往復でも）。
+  show(view, false); show(view, true)
+  expect(mock.listCalls).toBe(1)
+  let release = () => {}
+  mock.listGate = new Promise<void>(resolve => { release = resolve })
+  await user.click(screen.getByRole('button', { name: '後から始めた会話' }))
+  await waitFor(() => expect(mock.listCalls).toBe(2))
+  expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(true)
+  await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 0)) })
+  await waitFor(() => expect(mock.turnsCalls).toContain(key))
+  await waitFor(() => expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(false))
+  expect(screen.getAllByText('回答N')).toHaveLength(1)
+  // 一覧に載った後は、選び直してもタブを往復しても取り直さない。
+  show(view, false); show(view, true)
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  expect(mock.listCalls).toBe(2)
 })

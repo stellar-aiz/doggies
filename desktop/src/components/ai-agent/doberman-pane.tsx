@@ -102,7 +102,11 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const saved = history?.data?.conversations.find(c => c.id === key)
   // 保存済みの会話の本文は選んだときだけ読む。揃うまで送らない（#183）。
   const savedBody = useSavedTurns(projectDir, saved)
-  const bodyReady = savedBody.ready
+  // 一覧の取得後に始めて終えた会話は一覧に行が無く、job だけで表示している。Rust は終えた会話を時間がたつと手放し、
+  // 再開すると本文と題名が空になるので、選んだら一覧を取り直し、取り直している間は送らせない。載れば保存済みの本文が
+  // 揃うまで待ち、載らなければ job の backend で再開する（#180、#189）。
+  const unlisted = !!job && job.connection === 'closed' && !!history?.data && !saved && job.turns.some(t => t.result?.history_persisted)
+  const bodyReady = savedBody.ready && !(unlisted && history?.loading)
   const thinking = !!job && jobRunning(job)
   const turn = job?.turns.at(-1)
   const working = !!key && !!pending[key]
@@ -171,9 +175,13 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   }, [conversationKey, latestTurnKey, beginTurn])
   useEffect(() => {
     if (!projectDir || !avatarActive) return
-    refreshHistory(projectDir)
+    // 一覧は案件ごとに最初の表示で 1 回だけ取る。議事録・返事待ちの提案は表示のたびに取り直す（#189）。
+    refreshHistory(projectDir, 'first')
     refreshMinutes(projectDir)
   }, [projectDir, avatarActive, refreshHistory, refreshMinutes])
+  useEffect(() => {
+    if (projectDir && avatarActive && unlisted) refreshHistory(projectDir, 'unlisted')
+  }, [projectDir, avatarActive, unlisted, refreshHistory])
   useEffect(() => {
     if (projectDir && !selected[projectDir]) newChat(projectDir)
   }, [projectDir, selected, newChat])

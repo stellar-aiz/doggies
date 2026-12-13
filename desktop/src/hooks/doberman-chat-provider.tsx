@@ -11,9 +11,10 @@ import { useMinutesJob } from "@/hooks/useMinutesJob"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { appendAppLog } from "@/lib/app-log"
 import { REPO_ROOT } from "@/lib/repoRoot"
-import { DobermanChatContext, type DobermanChatContextType, type DobermanPatrolJob, type DobermanProposalStatus, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
+import { DobermanChatContext, type DobermanChatContextType, type DobermanPatrolJob, type DobermanProposalStatus, type DobermanTidyStatus, type HistoryRefreshReason } from "@/hooks/useDobermanChat"
 
 /** tidyRunning は、開いたときに裏で起動した整理の会話で、最初のターンが終わるまでの鍵（#3735）。 */
+type HistoryEntry = { loading: boolean; data?: DobermanHistory; error?: string }
 type ProposalState = { check?: DobermanProposalCheck; ledger?: DobermanProposalLedger; tidyRunning?: string | null }
 
 function tidyStatusOf({ ledger, tidyRunning }: ProposalState): DobermanTidyStatus | undefined {
@@ -65,8 +66,13 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       return { ...prev, [dir]: { ...prev[dir], ledger: { waiting: [...waiting, { kind: 'proposal', chat_key: chatKey, consent: 'apply', revision }], checkFailed: false } } }
     })
   }, [])
-  const [histories, setHistories] = useState<Record<string, { loading: boolean; data?: DobermanHistory; error?: string }>>({})
-  const historySeqRef = useRef<Record<string, number>>({})
+  const [histories, setHistories] = useState<Record<string, HistoryEntry>>({})
+  // 一覧の取得状態の正本。CLI を起動する前に同期で読み書きし、同じ案件の取得を重ねない（#189）。state は描画用の写し。
+  const historiesRef = useRef(histories)
+  const putHistory = useCallback((projectDir: string, update: (entry: HistoryEntry | undefined) => HistoryEntry) => {
+    historiesRef.current = { ...historiesRef.current, [projectDir]: update(historiesRef.current[projectDir]) }
+    setHistories(historiesRef.current)
+  }, [])
   // 会話ごとの保存済みの本文（#183）。一覧とは別に、選んだ会話だけ読む。鍵は `projectDir::chatKey`、stamp は読んだときの
   // 一覧のターン数と最後のターンで、一覧が変わった会話だけ読み直す。seq は応答の逆転を、deleted は削除後の復活を防ぐ。
   const [savedTurns, setSavedTurns] = useState<Record<string, { stamp: string; loading: boolean; turns?: DobermanSavedTurn[]; complete?: boolean; error?: string }>>({})
@@ -130,16 +136,22 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       return next ? { ...prev, [projectDir]: { ...prev[projectDir], [target]: next } } : prev
     })
   }, [])
-  const refreshHistory = useCallback((projectDir: string) => {
-    const seq = (historySeqRef.current[projectDir] ?? 0) + 1
-    historySeqRef.current[projectDir] = seq
-    setHistories(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], loading: true } }))
+  // 取得中の案件には次の取得を起動しない。reason が first なら取得済み（空を含む）の一覧を使い回し、失敗だけの案件は
+  // 取り直す（#189）。判断は applog の `[doberman-history]` に残す。
+  const refreshHistory = useCallback((projectDir: string, reason: HistoryRefreshReason = "retry") => {
+    const log = (line: string) => void appendAppLog(`[doberman-history] ${line} project=${projectDir}`).catch(() => {})
+    const entry = historiesRef.current[projectDir]
+    if (entry?.loading) return log("skipped=loading")
+    if (reason === "first" && entry?.data) return log("reused")
+    log(`started reason=${reason}`)
+    putHistory(projectDir, prev => ({ ...prev, loading: true }))
     runDobermanListChats({ repoRoot: REPO_ROOT, projectDir }).then(data => {
-      if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { loading: false, data } }))
+      putHistory(projectDir, () => ({ loading: false, data }))
     }).catch(error => {
-      if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], loading: false, error: String(error) } }))
+      log(`failed detail=${errorText(error)}`)
+      putHistory(projectDir, prev => ({ ...prev, loading: false, error: String(error) }))
     })
-  }, [])
+  }, [putHistory])
   const savedTurnsOf = useCallback((projectDir: string, conversation: DobermanConversation) => {
     const entry = savedTurns[savedTurnsKey(projectDir, conversation.id)]
     return entry && { fresh: entry.stamp === savedTurnsStamp(conversation), loading: entry.loading, turns: entry.turns, complete: entry.complete === true, error: entry.error }
