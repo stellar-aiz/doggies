@@ -189,6 +189,19 @@ def test_same_mention_again_is_not_stored_twice_or_changed(chat):
     assert chat.stored()[0] == before[0] and len(chat.stored()) == 2
 
 
+def test_same_mention_after_a_settings_change_is_not_stored_twice(chat):
+    chat.run()
+    chat.configure(channel="C2")
+    payload = chat.run()[1]
+    assert (payload["start"], payload["received"], payload["duplicates"]) == ("connection_changed", 0, 1)
+
+
+def test_stored_names_stay_short_for_windows_paths(chat):
+    chat.run()
+    (path,) = [path for path in chat.base.glob("*/*.json") if path.name != "state.json"]
+    assert len(str(path.relative_to(chat.project))) <= 90
+
+
 def test_two_people_sharing_the_project_each_get_their_own(chat):
     chat.reply([_mention("m1"), _mention("m2", OTHER)])
     assert chat.run()[1]["received"] == 1

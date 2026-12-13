@@ -12,7 +12,7 @@
   ],
   "properties": {
     "id": {
-      "description": "メンションの識別。thread.messages の中の 1 件の id と同じ値。connector の宛先の中で一意で、同じメンションはいつ取っても同じ値。",
+      "description": "メンションの識別。thread.messages の中の 1 件の id と同じ値。同じメンションはいつ取っても同じ値で、別のメンションとは、宛先の設定を変えた後でも重ならない値（連番のように宛先ごとに重なりうる ID なら、宛先の ID を付ける）。",
       "type": "string",
       "minLength": 1
     },
