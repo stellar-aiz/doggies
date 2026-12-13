@@ -720,8 +720,8 @@ describe("会話画面の共通部品（#2771）", () => {
   })
 
   it("会話の幅は画面が持つ。ハスキーとドーベルマンは入力欄を max-w-3xl の枠に入れ、共通部品は幅を持たない（#2781）", () => {
-    for (const file of ["components/ai-agent-panel.tsx", "components/ai-agent/doberman-pane.tsx"]) {
-      expect(bodyOf(file), `${file} の入力欄が max-w-3xl の枠に入っていない`).toMatch(/max-w-3xl[^>]*>\s*(?:<ChatAttachmentDropZone[^>]*>\s*)?<(?:Draft)?ChatComposer/)
+    for (const [file, composer] of [["components/ai-agent-panel.tsx", "DraftChatComposer"], ["components/ai-agent/doberman-pane.tsx", "ChatComposer"]]) {
+      expect(bodyOf(file), `${file} の入力欄が max-w-3xl の枠に入っていない`).toMatch(new RegExp(`max-w-3xl[^>]*>\\s*(?:<ChatAttachmentDropZone[^>]*>\\s*)?<${composer}\\b`))
     }
     for (const file of SHARED_PARTS) {
       expect(bodyOf(file), `${file} が幅（max-w-*）を持っている`).not.toMatch(/max-w-(?!full\b|\[)/)

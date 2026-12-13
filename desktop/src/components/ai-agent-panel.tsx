@@ -875,7 +875,7 @@ export function AiAgentPanel() {
     const sess: Chat = { id, title: "新しいチャット", turns: [], status: "ready" }
     updateChats((prev) => ({ ...prev, [agent]: [sess, ...prev[agent]] }))
     updateActiveIds((prev) => ({ ...prev, [agent]: id }))
-    composerText.set("")
+    // 入力欄は新しい会話（下書きなし）へ替わるので、下書きの反映（layout effect）が空にする。
   }
 
   const selectChat = (id: string) => {
