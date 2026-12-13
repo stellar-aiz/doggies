@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { ChevronDown, ChevronRight } from "lucide-react"
+import { ChevronDown, ChevronRight, X } from "lucide-react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { detailLabel, dogName, dogProject, primaryLabel } from "@/components/agent-run-label"
@@ -9,7 +9,6 @@ import {
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarMenu,
-  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
@@ -31,6 +30,9 @@ import { useAgentRuns, type AgentRun } from "@/hooks/useAgentRuns"
 // ようにした。閉じても見出しに実行中 / 終了の件数が残るので、複数案件を並行しても「どこに
 // 何が残っているか」を開かずに読める。同名の別フォルダは projectPath で分ける。開閉状態は
 // 画面内だけに持ち、保存しない（既定は開く）。
+//
+// Issue #171 で配下の行を一段字下げした（pl-3 + 行内 gap-1.5）。主表示・補足は text-xs（12px）
+// から 11px に下げ、ペイン最小幅 160px でも省略前に読める文字数が字下げ前を下回らない。
 
 /** 時刻を "HH:MM" で。経過秒のライブ更新はしない（タイマーを持たない）。 */
 const clock = (at: number) => (at > 0 ? new Date(at).toTimeString().slice(0, 5) : null)
@@ -90,10 +92,12 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
   const primary = primaryLabel(run)
   const secondary = secondaryLabel(run)
   return (
-    <SidebarMenuItem>
+    // 消すボタンは行のボタンの横に並べる（#171）。重ねて置くと、ボタンの幅に合わせて文字側の余白を
+    // 手で揃える必要があり、揃え損ねると作業名と重なる。
+    <SidebarMenuItem className="flex items-start">
       <SidebarMenuButton
         size="sm"
-        className="h-auto items-start"
+        className="h-auto min-w-0 flex-1 items-start gap-1.5"
         onClick={() => onSelect(run)}
         tooltip={tooltip || undefined}
         title={tooltip || undefined}
@@ -103,23 +107,26 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
         ) : (
           <RunningDot className="mt-1" label={uiT("{{value0}} 稼働中", { value0: dogName(run) })} />
         )}
-        <span className={finished ? "min-w-0 flex-1 pr-8" : "min-w-0 flex-1"}>
+        <span className="min-w-0 flex-1 text-[11px] leading-4">
           <span className="block truncate">{primary}</span>
           {secondary && <span className="block truncate text-muted-foreground">{secondary}</span>}
         </span>
       </SidebarMenuButton>
-      {/* 「終了」は状態表示ではなく操作（確認済みにして一覧から消す）。button は行の
-          sibling（absolute 配置）なので、押しても行の遷移は発火しない。hover 表示に
-          すると消す手段自体が見つからないため常時出す。文言は「終了」で通す:
-          成功 / 失敗の区別を持っていないので「完了」と断定しない。 */}
+      {/* 消すボタンは状態表示ではなく操作（確認済みにして一覧から消す）。button は行の
+          sibling なので、押しても行の遷移は発火しない。hover 表示にすると消す手段自体が
+          見つからないため常時出す。印は通知を閉じるのと同じ ×（#171）: 言語を問わず通じ、
+          文言の長さで作業名の幅を奪わない。✓ は成功と読めるので使わない（成功 / 失敗の区別を
+          持っていない）。意味は title（ツールチップ）と aria-label が言葉で補う。 */}
       {finished && (
-        <SidebarMenuAction
-          className="aspect-auto w-auto px-1 text-xs font-medium"
+        <button
+          type="button"
+          className="mt-1.5 flex size-5 shrink-0 items-center justify-center rounded-md text-sidebar-foreground outline-hidden ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2"
           onClick={() => onDismiss(run.id)}
           aria-label={uiT("{{value0}} を確認済みにして一覧から消す", { value0: primary })}
           title={uiT("確認済みにして一覧から消す")}
         >
-          {uiT("終了")}</SidebarMenuAction>
+          <X className="size-3.5" aria-hidden="true" />
+        </button>
       )}
     </SidebarMenuItem>
   )
@@ -160,8 +167,9 @@ export function AgentRail({ onSelect }: { onSelect: (run: AgentRun) => void }) {
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 </SidebarMenu>
+                {/* 配下の行は一段字下げして所属を見せる（#171、上のコメント）。 */}
                 {open && (
-                  <SidebarMenu>
+                  <SidebarMenu className="pl-3">
                     {group.runs.map((run) => <RunRow key={run.id} run={run} onSelect={onSelect} onDismiss={dismiss} />)}
                   </SidebarMenu>
                 )}
