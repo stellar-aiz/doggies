@@ -42,7 +42,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const requests = useRef(new Set<string>())
   const cancelled = useRef(new Set<string>())
   const restored = useRef(new Set<string>())
+  // 削除した会話の鍵。job の取り込み（accept）は ref で、表示は state で除く（#180。一覧の全件は読み直さない）。
   const deleted = useRef(new Set<string>())
+  const [deletedKeys, setDeletedKeys] = useState<ReadonlySet<string>>(() => new Set())
   const [minutes, setMinutes] = useState<Record<string, DobermanMinutesStatus>>({})
   const [proposals, setProposals] = useState<Record<string, ProposalState>>({})
   const proposalRuns = useRef(new Map<string, string | null>())
@@ -265,7 +267,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       }
       if (old !== job && turn && !jobRunning(job) &&
           (old?.turns.at(-1)?.turnKey !== turn.turnKey || (old && jobRunning(old)))) {
-        refreshHistory(job.projectDir)
+        // 履歴は開いた時点のまま保ち、読み直さない。終わった会話は job から表示する（#180）。
         refreshMinutes(job.projectDir)
       }
       for (const turn of job.turns) {
@@ -277,7 +279,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     }
     jobsRef.current = next
     setJobs(next)
-  }, [refreshHistory, refreshMinutes, updateProposal, markProposalWaiting])
+  }, [refreshMinutes, updateProposal, markProposalWaiting])
   useEffect(() => {
     let disposed = false
     let timer: ReturnType<typeof setTimeout>
@@ -304,7 +306,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   }, [])
   const resume = useCallback((projectDir: string, key: string) => perform(projectDir, key, async () => {
     const backend = histories[projectDir]?.data?.conversations.find(c => c.id === key)?.backend
-    accept([await startDobermanChat(projectDir, key, true, REPO_ROOT, backend)])
+    accept([await startDobermanChat(projectDir, key, true, REPO_ROOT, backend ?? jobsRef.current[key]?.backend)])
   }), [perform, accept, histories])
   const send = useCallback((projectDir: string, key: string, text: string, reviewMinutes = false, preserveDraft = false, onSent?: () => void, proposalRevision?: string) => perform(projectDir, key, async () => {
     let job = jobsRef.current[key]
@@ -386,15 +388,15 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     if (job) await closeDobermanChat(job)
     await deleteDobermanChat({ repoRoot: REPO_ROOT, projectDir, chatKey: key })
     deleted.current.add(key)
+    setDeletedKeys(new Set(deleted.current))
     if (job) await forgetDobermanChat(job)
     delete jobsRef.current[key]
     setJobs({ ...jobsRef.current })
     // Deleting from the list must not move away from the conversation on screen.
     setSelected(prev => prev[projectDir] === key ? { ...prev, [projectDir]: newKey('sk1') } : prev)
-    refreshHistory(projectDir)
     const proposal = proposalStatus[projectDir]
     if (proposal?.status === 'reply_pending' && proposal.chatKey === key) refreshMinutes(projectDir)
-  }), [perform, refreshHistory, proposalStatus, refreshMinutes])
+  }), [perform, proposalStatus, refreshMinutes])
   // 整備カードの「提案を見送る」（Issue #120）。台帳を更新して表示を取り直すだけで、会話の再開も整理の判定もしない。
   // 版が合わない・返事待ちでない・作成中のときも、最新の台帳を読み直して再判断を促す。
   const dismissProposal = useCallback(async (projectDir: string) => {
@@ -428,7 +430,10 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   }, [minutesMarks, refreshMinutes])
 
 
-  const value = { jobs, selected, drafts, errors, pending, histories, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
+  // 表示する履歴は、開いた時点の一覧から削除した会話を除いたもの。削除の前に始まった読み取りが後から届いても戻らない（#180）。
+  const visibleHistories = useMemo(() => deletedKeys.size === 0 ? histories : Object.fromEntries(Object.entries(histories).map(([dir, entry]) =>
+    [dir, entry.data ? { ...entry, data: { ...entry.data, conversations: entry.data.conversations.filter(c => !deletedKeys.has(c.id)) } } : entry])), [histories, deletedKeys])
+  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
   return <DobermanChatContext.Provider value={value}>{children}</DobermanChatContext.Provider>
 }
 

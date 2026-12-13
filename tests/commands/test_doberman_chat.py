@@ -189,6 +189,94 @@ async def test_stop_race_retains_partial_and_next_turn_is_unaffected(tmp_path, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("generated", "title", "source"), [("要約した題名", "要約した題名", "generated"), (None, "最初の依頼", "fallback")]
+)
+async def test_first_prompt_titles_once_even_when_stopped(tmp_path, monkeypatch, capsys, generated, title, source):
+    """#180 AC-4: 題名は最初の依頼から 1 回だけ要約し、失敗なら依頼文の冒頭にする。
+
+    停止しても決まり、続きや再開では変わらない。
+    """
+    from doggies.commands import chat_title
+
+    be = Backend(waiting=True)
+    _install_fakes(monkeypatch, backend=be)
+    seen = []
+
+    async def summarize(text, **kwargs):
+        seen.append(text)
+        return generated
+
+    monkeypatch.setattr(chat_title, "generate", summarize)
+    key = sk()
+    first = prompt("最初の依頼\n\n対象パス:\n- 2_Data/a.md")
+
+    async def inputs():
+        yield first
+        await be.entered.wait()
+        yield dict(type="stop", turn_key=first["turn_key"])
+        yield prompt("二つ目の依頼")
+
+    await chat.run(tmp_path, key, backend_name="claude", commands=inputs())
+    _install_fakes(monkeypatch, backend=be)
+    monkeypatch.setattr(chat_title, "generate", summarize)
+    await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("再開後")), require_existing=True)
+    rows = events(capsys)
+    assert [r["payload"]["outcome"] for r in rows if r["event"] == "turn_completed"][0] == "stopped"
+    titled = [r["payload"] for r in rows if r["event"] == "chat_titled"]
+    assert [(t["turn_key"], t["title"], t["source"]) for t in titled] == [(first["turn_key"], title, source)]
+    assert seen == ["最初の依頼"]
+    saved = records.read(tmp_path, key)
+    assert saved is not None and saved["title"] == title
+    assert journal.list_turns(tmp_path)["conversations"][0]["title"] == title
+
+
+@pytest.mark.asyncio
+async def test_title_generation_cut_off_by_cancellation_still_saves_the_fallback(tmp_path, monkeypatch, capsys):
+    """#180 AC-4: 会話のプロセスが途中で打ち切られ題名の生成が中断されても、依頼文の冒頭が題名として残る。"""
+    from doggies.commands import chat_title
+
+    _install_fakes(monkeypatch, backend=Backend())
+    started = asyncio.Event()
+
+    async def slow(text, **kwargs):
+        started.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(chat_title, "generate", slow)
+    key = sk()
+
+    async def inputs():
+        yield prompt("打ち切られる依頼")
+        await asyncio.Event().wait()
+
+    running = asyncio.create_task(chat.run(tmp_path, key, backend_name="claude", commands=inputs()))
+    await started.wait()
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    titled = [r["payload"] for r in events(capsys) if r["event"] == "chat_titled"]
+    assert [(t["title"], t["source"]) for t in titled] == [("打ち切られる依頼", "cancelled")]
+    saved = records.read(tmp_path, key)
+    assert saved is not None and saved["title"] == "打ち切られる依頼"
+
+
+@pytest.mark.asyncio
+async def test_existing_untitled_conversation_is_not_titled_on_resume(tmp_path, monkeypatch, capsys):
+    """#180 AC-4: 以前の無題の会話は再開しても題名を決めず、一覧では「無題の会話」と出す。"""
+    key = sk()
+    records.write(
+        tmp_path, dict(version=1, session_key=key, backend="claude", session_id="provider-id", title=None, sent=True)
+    )
+    _install_fakes(monkeypatch, backend=Backend())
+    await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("続き")), require_existing=True)
+    assert not [r for r in events(capsys) if r["event"] == "chat_titled"]
+    saved = records.read(tmp_path, key)
+    assert saved is not None and saved["title"] is None
+    assert journal.list_turns(tmp_path)["conversations"][0]["title"] == journal.UNTITLED_CHAT
+
+
+@pytest.mark.asyncio
 async def test_stop_during_open_sends_nothing_and_stale_stop_ignored(tmp_path, monkeypatch, capsys):
     be = Backend()
     _install_fakes(monkeypatch, backend=be)

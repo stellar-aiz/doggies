@@ -402,7 +402,7 @@ export type DobermanSavedTurn = {
 
 export type DobermanConversation = {
   id: string
-  chat_key?: string | null
+  chat_key: string
   resumable?: boolean
   resume_reason?: string | null
   backend?: 'claude' | 'codex' | null
@@ -415,6 +415,8 @@ export type DobermanConversation = {
 export type DobermanHistory = {
   conversations: DobermanConversation[]
   invalid: { file: string; reason: string }[]
+  /** 一覧から外した旧形式（会話の鍵の無い記録）のターン数（#180）。ファイルは残る。 */
+  legacy_skipped?: number
 }
 
 /** 保存済みのターンと継続可否を読む。閲覧時には LLM を起動しない。 */

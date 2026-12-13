@@ -1,8 +1,8 @@
 """Doberman display journal: one immutable Markdown file per turn.
 
-New records use turn_key filenames and session_key grouping (shown as chat_key on the wire, #3461), including partial
-stopped/failed replies. Legacy successful records remain view-only, grouped by
-author/provider links. Provider continuation is read exclusively from records.py.
+Records use turn_key filenames and session_key grouping (shown as chat_key on the wire, #3461), including partial
+stopped/failed replies. Legacy records without session_key are neither listed nor resumed (#180); their files stay
+untouched and the count of skipped turns is logged. Provider continuation is read exclusively from records.py.
 """
 
 from __future__ import annotations
@@ -111,45 +111,26 @@ def _read_turn(path: Path, project: Path) -> dict:
     )
 
 
+# 題名の無い会話の一覧での表示名（Husky と同じ語。#180）。
+UNTITLED_CHAT = "無題の会話"
+
+
 def _group_turns(turns: list[dict]) -> list[dict]:
-    """作者とセッションの鎖で集約する。欠落 ID は別会話に保つ。"""
-    parents = list(range(len(turns)))
-
-    def find(index: int) -> int:
-        while parents[index] != index:
-            parents[index] = parents[parents[index]]
-            index = parents[index]
-        return index
-
-    # 同じ作者だけに限定する。別端末の session ID が偶然同じでも混ぜない。
-    chats: dict[tuple[str | None, str], int] = {}
-    for index, turn in enumerate(turns):
-        chat = turn.get("chat_key") or turn["session_id"]
-        if chat:
-            key = (turn["author"], chat)
-            if key in chats:
-                parents[find(index)] = find(chats[key])
-            else:
-                chats[key] = index
-    for index, turn in enumerate(turns):
-        resume = turn["resume_session_id"]
-        if not turn.get("chat_key") and resume and turn["session_id"] and (turn["author"], resume) in chats:
-            parents[find(index)] = find(chats[(turn["author"], resume)])
-    grouped: dict[int, list[dict]] = {}
-    for index, turn in enumerate(turns):
-        grouped.setdefault(find(index), []).append(turn)
+    """会話の鍵（chat_key）だけで集約する。旧形式の結合（作者・provider ID の鎖）は持たない（#180）。"""
+    grouped: dict[str, list[dict]] = {}
+    for turn in turns:
+        grouped.setdefault(turn["chat_key"], []).append(turn)
     conversations = []
-    for members in grouped.values():
+    for key, members in grouped.items():
         members.sort(key=lambda item: (datetime.fromisoformat(item["at"]).timestamp(), item["run_id"]))
-        first = members[0]
         conversations.append(
             {
-                "id": first.get("chat_key") or first["run_id"],
-                "chat_key": first.get("chat_key"),
+                "id": key,
+                "chat_key": key,
                 "resumable": False,
                 "at": members[-1]["at"],
-                "author": first["author"],
-                "title": " ".join(first["prompt"].split())[:60] or "(依頼文なし)",
+                "author": members[0]["author"],
+                "title": UNTITLED_CHAT,
                 "turns": members,
             }
         )
@@ -161,15 +142,16 @@ def _group_turns(turns: list[dict]) -> list[dict]:
 
 
 def list_turns(project: Path) -> dict:
-    """保存済み成功ターンを読み、破損記録は有効な会話から分離する。"""
+    """保存済みターンを読み、破損記録は有効な会話から分離する。旧形式（chat_key 無し）は数えて外す（#180）。"""
     root = project / TURNS_RELDIR
     turns: list[dict] = []
     invalid: list[dict] = []
+    legacy = 0
     if root.exists() and not root.is_dir():
         raise ValueError("journal_directory_invalid")
     for path in sorted(root.glob("*.md")):
         try:
-            turns.append(_read_turn(path, project))
+            turn = _read_turn(path, project)
         except (OSError, UnicodeError, ValueError, SessionLockError) as exc:
             names = {
                 "outside_project",
@@ -181,19 +163,23 @@ def list_turns(project: Path) -> dict:
             }
             reason = str(exc) if isinstance(exc, ValueError) and str(exc) in names else type(exc).__name__
             invalid.append({"file": path.name, "reason": reason})
+            continue
+        if turn["chat_key"]:
+            turns.append(turn)
+        else:
+            legacy += 1
     conversations = _group_turns(turns)
     for conversation in conversations:
-        if key := conversation.get("chat_key"):
-            try:
-                metadata = records.read(project, key)
-                conversation["resumable"] = metadata is not None
-                conversation["resume_reason"] = None if metadata else "chat_record_missing"
-                conversation["backend"] = metadata["backend"] if metadata else None
-                if metadata and metadata.get("title"):
-                    conversation["title"] = metadata["title"]
-            except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
-                conversation["resume_reason"] = type(exc).__name__
-    return {"conversations": conversations, "invalid": invalid}
+        try:
+            metadata = records.read(project, conversation["chat_key"])
+            conversation["resumable"] = metadata is not None
+            conversation["resume_reason"] = None if metadata else "chat_record_missing"
+            conversation["backend"] = metadata["backend"] if metadata else None
+            if metadata and metadata.get("title"):
+                conversation["title"] = metadata["title"]
+        except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
+            conversation["resume_reason"] = type(exc).__name__
+    return {"conversations": conversations, "invalid": invalid, "legacy_skipped": legacy}
 
 
 def run_list_chats(dir: str, *, json_output: bool = False) -> None:
@@ -215,6 +201,7 @@ def run_list_chats(dir: str, *, json_output: bool = False) -> None:
             turns=sum(len(c["turns"]) for c in result["conversations"]),
             conversations=len(result["conversations"]),
             invalid=len(result["invalid"]),
+            legacy_skipped=result["legacy_skipped"],
         )
     if json_output:
         event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope("turns_listed", result))

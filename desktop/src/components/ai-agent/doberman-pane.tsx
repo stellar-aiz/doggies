@@ -96,7 +96,6 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const focusRequest = useOptionalWorkspaceFocus()?.focusRequest
   const appliedFocus = useRef(0)
   const saved = history?.data?.conversations.find(c => c.id === key)
-  const legacy = !!saved && !saved.chat_key
   const thinking = !!job && jobRunning(job)
   const turn = job?.turns.at(-1)
   const working = !!key && !!pending[key]
@@ -201,12 +200,12 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const input = key ? drafts[key] ?? '' : ''
   // 添付の下書きは project と会話ごとに分ける（#3357）。
   const attachmentKey = `${projectDir ?? ''}::${key ?? ''}`
-  const attachmentDrafts = useChatAttachmentDrafts(projectDir, !!projectDir && !!key && !legacy)
+  const attachmentDrafts = useChatAttachmentDrafts(projectDir, !!projectDir && !!key)
   const attachments = attachmentDrafts.controls(attachmentKey)
   const savedAttachments = attachments.entries.flatMap(entry => entry.saved ? [entry.saved] : [])
   // 定型の依頼（更新案・再検討）はここから送る。右ツリーの選択も添付も混ぜない（#3357）。
   const submit = (text: string, reviewMinutes = false, preserveDraft = false, onSent?: () => void) => {
-    if (projectDir && key && text.trim() && !thinking && !working && !closed && !legacy) {
+    if (projectDir && key && text.trim() && !thinking && !working && !closed) {
       submittedConversation.current = conversationKey
       const revision = [...turns].reverse().find(turn => turn.result?.proposal_revision)?.result?.proposal_revision
       const visibleRevision = revision ?? (proposalChatKey === key ? "" : undefined)
@@ -222,8 +221,8 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
       attachmentDrafts.release(attachmentKey, { attached: savedAttachments })
     })
   }
-  // Only a recorded or connected conversation can be deleted; read-only legacy history never.
-  const rows = new Map((history?.data?.conversations ?? []).map(c => [c.id, { key: c.id, title: c.title, running: false, deletable: !!c.chat_key }]))
+  // 一覧に載るのは会話の鍵を持つ記録だけ（#180。旧形式は CLI が外す）なので、保存済みの会話は削除できる。
+  const rows = new Map((history?.data?.conversations ?? []).map(c => [c.id, { key: c.id, title: c.title, running: false, deletable: true }]))
   for (const current of Object.values(jobs).filter(j => j.projectDir === projectDir && j.turns[0]?.result?.proposal_outcome !== 'no_change')) rows.set(current.chatKey, { key: current.chatKey, title: current.title || history?.data?.conversations.find(c => c.id === current.chatKey)?.title || (current.turns[0] && splitAttachmentPrompt(current.turns[0].prompt).text) || uiT('新しい会話'), running: jobRunning(current), deletable: true })
   // 送信準備中で job がまだ無い会話も一覧に残し、戻った後でも開き直せるようにする（#3384）。
   for (const [pendingKey, dir] of Object.entries(pending)) if (dir === projectDir && !rows.has(pendingKey)) rows.set(pendingKey, { key: pendingKey, title: uiT('会話を準備中…'), running: true, deletable: false })
@@ -267,10 +266,9 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         </div>}
         <div hidden={conversing}><AgentHeading agent="plan" /></div>
         {!projectDir && <p>{uiT('左のサイドバーからプロジェクトを選択すると開始できます。')}</p>}
-        {legacy && <p role="status">{uiT('保存済みの会話（閲覧のみ）')}</p>}
         {saved && <p className="text-xs text-muted-foreground">{historyDate(saved.at)} · {saved.author ?? uiT('記録者不明')}</p>}
         {/* ホームは hidden で隠すだけにする。外すと開いている文書・記憶のダイアログが閉じて未保存の編集が消える。 */}
-        {!legacy && projectDir && <div hidden={conversing} className="flex flex-col gap-4">
+        {projectDir && <div hidden={conversing} className="flex flex-col gap-4">
           {/* 最も重要な前提の文書を最上部に置く（#3487）。おすすめ操作の表示条件の外なので返答待ちでも出る。 */}
           {CONTEXT_FILES.map(rel => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty onSaved={() => refreshMinutes(projectDir)} />)}
           {keyContext && <KeyContextSize size={keyContext} tidy={projectDir ? tidyStatus?.[projectDir] : undefined} />}
@@ -304,12 +302,12 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         {(job?.connection === 'starting' || (working && !job)) && <StatusNote tone="muted" role="status">{uiT('会話を準備中…')}</StatusNote>}
         {job?.connection === 'closing' && <StatusNote tone="muted" role="status">{uiT('会話の終了を確認中…')}</StatusNote>}
         {(job?.error || (key && errors[key]) || errors.transport) && <StatusNote tone="error">{job?.error || (key && errors[key]) || errors.transport}</StatusNote>}
-        {closed && !legacy && <div>
+        {closed && <div>
           <Button disabled={working || saved?.resumable === false} onClick={() => projectDir && key && void state.resume(projectDir, key)}>{uiT('この会話を再開')}</Button>
           {saved?.resumable === false && <p role="alert">{uiT('この会話を再開できません')}: {saved.resume_reason}</p>}
         </div>}
       </div></ScrollViewport>
-      {!legacy && <div className="shrink-0 border-t px-4 py-3">
+      <div className="shrink-0 border-t px-4 py-3">
         <div className="mx-auto max-w-3xl">
         <ChatAttachmentDropZone key={attachmentKey} controls={projectDir && key ? attachments : undefined}>
         <ChatComposer value={input} onValueChange={v => key && state.setDraft(key, v)} onSubmit={submitComposer} placeholder={uiT(COMPOSER_PLACEHOLDER)} disabled={!projectDir}
@@ -323,7 +321,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           leading={<ChatAttachmentPicker controls={attachments} />}
           sendDisabled={(!input.trim() && savedAttachments.length === 0) || attachments.unready || !projectDir || working || closed || job?.canSend === false || job?.connection === 'closing'} />
         </ChatAttachmentDropZone>
-      </div></div>}
+      </div></div>
     </div>
   </div>
 }

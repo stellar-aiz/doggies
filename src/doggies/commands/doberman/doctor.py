@@ -247,7 +247,7 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     # 会話記録（#2591）。
     "journal_written": ((), (), ("file",), False),
     "journal_write_failed": (("reason",), (), (), True),
-    "journal_listed": ((), ("turns", "conversations", "invalid"), (), False),
+    "journal_listed": ((), ("turns", "conversations", "invalid", "legacy_skipped"), (), False),
     "journal_unreadable": (("reason",), (), ("file",), True),
     "conversation_deleted": ((), ("turns",), (), False),
     "conversation_delete_failed": (("reason",), (), (), True),
@@ -333,6 +333,8 @@ for _event in (
     )
 
 _VOCABULARY["chat_started"] = (("turn_key", "outcome", "stop_result", "reason"), ("elapsed_ms",), (), False)
+# 題名を決めた。source は generated / fallback / cancelled / attachment_only（#180）。題名そのものは写さない。
+_VOCABULARY["chat_titled"] = (("turn_key", "source"), (), (), False)
 
 # wire に書けなくなった。``kind`` / ``errno`` で POSIX の EPIPE と Windows の errno 22 を見分ける（#3464）。
 _VOCABULARY["wire_closed"] = (("last_event", "kind"), ("errno",), (), False)

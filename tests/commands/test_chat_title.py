@@ -265,3 +265,46 @@ class TestAttachTitles:
         chat = {"session_id": "A", "turns": [{"run_id": "a"}]}
         attach_titles([chat], [{"run_id": "a", "title": "t", "at": ""}])
         assert "title" not in chat
+
+
+@pytest.mark.parametrize(
+    ("prompt", "title"),
+    [
+        ("  最初の\n依頼  ", "最初の\n依頼"),
+        ("あ" * 121, "あ" * 120 + "…"),
+        ("あ" * 120, "あ" * 120),
+        ("依頼\n\n対象パス:\n- 2_Data/a.md", "依頼"),
+        # desktop の splitAttachmentPrompt と同じく、形の違う添付欄は依頼文として扱う。
+        ("依頼\n\n対象パス:\n- a.md\n", "依頼\n\n対象パス:\n- a.md"),
+    ],
+)
+def test_fallback_title_is_the_display_text_head(prompt, title):
+    """#180 AC-4: 代替題名は依頼の表示文の先頭 120 文字。添付用の内部指示は含めない。"""
+    assert chat_title.fallback_title(prompt) == title
+
+
+_ATTACHED = (
+    f"{chat_title.ATTACHMENT_ONLY_PROMPT}\n\n対象パス:\n- 2_Data/ChatAttachments/x/a.pdf\n\n"
+    "添付ファイルを読んでから回答してください。読めない場合は理由を示してください。"
+)
+
+
+@pytest.mark.parametrize(
+    ("generated", "prompt", "expected", "calls"),
+    [
+        ("要約した題名", "長い依頼\n\n対象パス:\n- a.md", ("要約した題名", "generated"), ["長い依頼"]),
+        (None, "長い依頼\n\n対象パス:\n- a.md", ("長い依頼", "fallback"), ["長い依頼"]),
+        ("呼ばれない", _ATTACHED, (chat_title.ATTACHMENT_ONLY_PROMPT, "attachment_only"), []),
+    ],
+)
+def test_generate_or_fallback_calls_the_model_at_most_once(monkeypatch, generated, prompt, expected, calls):
+    """#180 AC-4: 要約は表示文から 1 回だけ。失敗なら冒頭を代替題名にし、添付だけなら呼ばない。"""
+    seen = []
+
+    async def fake(text, **kwargs):
+        seen.append(text)
+        return generated
+
+    monkeypatch.setattr(chat_title, "generate", fake)
+    result = asyncio.run(chat_title.generate_or_fallback(prompt, cwd=Path("."), backend_name="claude", warn=print))
+    assert result == expected and seen == calls

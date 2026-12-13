@@ -1,9 +1,10 @@
 """継続対話の会話の題名（#1963）。生成と永続化の犬非依存な機構。
 
-継続対話 verb（doberman chat / shepherd correct）は、初回ターンの前または
-後にここで LLM（``chat-title`` stage、小モデル）を 1 回だけ回し、題名を wire に
-流す（doberman は ``chat_titled``、``announce`` を使う shepherd correct は ``session_titled``。#3461）。
-husky chat は LLM を使わず、最初の依頼の表示文を題名に確定する（#174。``husky/journal.chat_title_from_prompt``）。
+継続対話 verb（shepherd correct）は、初回ターンの前にここで LLM（``chat-title`` stage、小モデル）を
+1 回だけ回し、題名を wire に流す（``announce`` の ``session_titled``。#3461）。
+doberman chat は初回ターンが履歴に残った後に ``generate_or_fallback`` で 1 回だけ要約し、
+失敗したら表示文の冒頭を代替題名にする（#180）。husky chat は LLM を使わず、最初の依頼の表示文を
+題名に確定する（#174。``husky/journal.chat_title_from_prompt``）。
 desktop はそれを会話の一覧の行名と Agent 稼働一覧の補助表記に使う。
 
 生成は best-effort で、timeout・
@@ -55,6 +56,32 @@ _TITLE_SCHEMA = {
 }
 
 Warn = Callable[[str], None]
+
+# 生成できなかったときの代替題名の上限（会話リストの行の上限。desktop の CHAT_TITLE_MAX と同じ。#174 / #180）。
+FALLBACK_MAX = 120
+# desktop が添付だけの依頼に補う定型の依頼文（``desktop/src/lib/chat-attachments.ts`` の importedPrompt）。
+ATTACHMENT_ONLY_PROMPT = "添付資料の内容を確認してください。"
+_ATTACHMENT_MARKER = "\n\n対象パス:\n"
+_ATTACHMENT_INSTRUCTION = "\n\n添付ファイルを読んでから回答してください。"
+
+
+def display_text(prompt: str) -> tuple[str, bool]:
+    """依頼文から添付用の内部指示を除いた表示文と、添付欄があったかを返す。
+
+    添付欄の判定は desktop の ``splitAttachmentPrompt`` と同じにし、画面の依頼文とずらさない。
+    """
+    head, marker, tail = prompt.rpartition(_ATTACHMENT_MARKER)
+    if marker:
+        lines = tail.split(_ATTACHMENT_INSTRUCTION, 1)[0].split("\n")
+        if all(line.startswith("- ") for line in lines):
+            return head.strip(), True
+    return prompt.strip(), False
+
+
+def fallback_title(prompt: str) -> str:
+    """生成できなかったときの代替題名。表示文の先頭 ``FALLBACK_MAX`` 文字（超えたら省略記号）。"""
+    text, _ = display_text(prompt)
+    return text[:FALLBACK_MAX] + "…" if len(text) > FALLBACK_MAX else text
 
 
 class _TitleStageContext:
@@ -175,6 +202,27 @@ async def generate(
         return None
     _record_outcome("accepted")
     return title
+
+
+async def generate_or_fallback(
+    prompt: str,
+    *,
+    cwd: Path,
+    backend_name: str,
+    warn: Warn,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> tuple[str, str]:
+    """初回依頼から会話の題名を 1 つ決め、``(題名, 決め方)`` を返す（#180。doberman chat が使う）。
+
+    決め方は ``generated``（小型モデルで要約）/ ``fallback``（生成の失敗・タイムアウト・中断で、
+    表示文の冒頭）/ ``attachment_only``（添付だけの依頼。モデルを呼ばず定型の依頼文）。
+    モデルの呼び出しは高々 1 回。中断（``CancelledError``）でも代替題名を返してから中断を伝える。
+    """
+    text, attached = display_text(prompt)
+    if attached and text == ATTACHMENT_ONLY_PROMPT:
+        return ATTACHMENT_ONLY_PROMPT, "attachment_only"
+    value = await generate(text, cwd=cwd, backend_name=backend_name, warn=warn, timeout=timeout)
+    return (value, "generated") if value else (fallback_title(prompt), "fallback")
 
 
 async def announce(

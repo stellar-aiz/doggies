@@ -13,6 +13,8 @@ export type DobermanJob = {
   connection: 'starting' | 'ready' | 'closing' | 'closed'; canSend: boolean; ended: boolean
   warnings?: { key: string; title?: string; impact: string; remedy: string }[]
   turns: DobermanTurn[]; title?: string | null; error?: string | null; runlogDir?: string | null
+  /** 会話を始めた backend。開いた後に始めた会話を閉じた後で再開するのに使う（#180）。 */
+  backend?: 'claude' | 'codex' | null
 }
 export const newKey = (prefix: 'sk1' | 'tk1') => `${prefix}-${crypto.randomUUID().replaceAll('-', '')}`
 export const turnRunning = (turn?: DobermanTurn) => turn?.status === 'submitted' || turn?.status === 'streaming'
