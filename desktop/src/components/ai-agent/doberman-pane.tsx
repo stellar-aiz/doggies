@@ -103,10 +103,10 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   // 保存済みの会話の本文は選んだときだけ読む。揃うまで送らない（#183）。
   const savedBody = useSavedTurns(projectDir, saved)
   // 一覧の取得後に始めて終えた会話は一覧に行が無く、job だけで表示している。Rust は終えた会話を時間がたつと手放し、
-  // 再開すると本文と題名が空になるので、選んだら一覧を取り直し、取り直している間は送らせない。載れば保存済みの本文が
-  // 揃うまで待ち、載らなければ job の backend で再開する（#180、#189）。
+  // 再開すると本文と題名が空になるので、選んだら一覧を取り直す。一覧に載って保存済みの本文が揃うまでは、取り直しに
+  // 失敗しても、載らなくても、再開・送信させない（#189）。手元の本文は表示したままにする。
   const unlisted = !!job && job.connection === 'closed' && !!history?.data && !saved && job.turns.some(t => t.result?.history_persisted)
-  const bodyReady = savedBody.ready && !(unlisted && history?.loading)
+  const bodyReady = savedBody.ready && !unlisted
   const thinking = !!job && jobRunning(job)
   const turn = job?.turns.at(-1)
   const working = !!key && !!pending[key]
@@ -325,6 +325,10 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         {saved && savedBody.error && !savedBody.loading && <div role="alert" className="space-y-1">
           <StatusNote tone="error">{uiT('会話履歴を読み込めませんでした')}: {savedBody.error}</StatusNote>
           <Button size="sm" variant="outline" onClick={savedBody.retry}>{uiT('再試行')}</Button>
+        </div>}
+        {unlisted && !history?.loading && !history?.error && <div role="alert" className="space-y-1">
+          <StatusNote tone="error">{uiT('保存済みの会話の一覧にこの会話が見つかりません。過去の本文を確かめるまで、再開・送信できません')}</StatusNote>
+          <Button size="sm" variant="outline" onClick={() => projectDir && refreshHistory(projectDir, 'unlisted')}>{uiT('再試行')}</Button>
         </div>}
         {saved && savedBody.incomplete && !savedBody.error && <div role="alert" className="space-y-1">
           <StatusNote tone="error">{uiT('会話履歴の一部を読み込めませんでした。再試行で読み直すまで、続けて送れません')}</StatusNote>

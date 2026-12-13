@@ -153,6 +153,19 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       putHistory(projectDir, prev => ({ ...prev, loading: false, error: String(error) }))
     })
   }, [putHistory])
+  /** 一覧に行がある会話の、行の後に保存したターンを行へ足す。記録のファイル名（run_id）は turnKey と同じ。 */
+  const advanceHistoryRow = useCallback((job: DobermanJob) => {
+    const conversations = historiesRef.current[job.projectDir]?.data?.conversations
+    const index = conversations?.findIndex(c => c.id === job.chatKey) ?? -1
+    if (!conversations || index < 0) return
+    const row = conversations[index]
+    const persisted = job.turns.filter(t => t.result?.history_persisted).map(t => t.turnKey)
+    const added = persisted.slice(persisted.indexOf(row.last_run_id) + 1)
+    if (added.length === 0) return
+    const next = conversations.map((c, i) => i === index ? { ...row, turn_count: row.turn_count + added.length, last_run_id: added.at(-1)! } : c)
+    putHistory(job.projectDir, entry => ({ ...entry!, data: { ...entry!.data!, conversations: next } }))
+    projectLog("doberman-history", job.projectDir)(`row_advanced added=${added.length}`)
+  }, [putHistory])
   const savedTurnsOf = useCallback((projectDir: string, conversation: DobermanConversation) => {
     const entry = savedTurns[savedTurnsKey(projectDir, conversation.id)]
     return entry && { fresh: entry.stamp === savedTurnsStamp(conversation), loading: entry.loading, turns: entry.turns, complete: entry.complete === true, error: entry.error }
@@ -300,6 +313,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
         resolvedTurns.current.add(turn.turnKey)
         arrivalCheck.current(job.projectDir)
       }
+      // 閉じた会話の保存済みのターンを、一覧の行（ターン数と最後のターン）へ反映する。行の印が変わるので、次にその会話を
+      // 選んだときに本文だけを読み直す。Rust が job を手放した後の再開でも、再開後に足したターンが消えない（#189）。
+      if (old && old.connection !== 'closed' && job.connection === 'closed') advanceHistoryRow(job)
       if (old !== job && turn && !jobRunning(job) &&
           (old?.turns.at(-1)?.turnKey !== turn.turnKey || (old && jobRunning(old)))) {
         // 履歴は開いた時点のまま保ち、読み直さない。終わった会話は job から表示する（#180）。
@@ -314,7 +330,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     }
     jobsRef.current = next
     setJobs(next)
-  }, [refreshMinutes, updateProposal, markProposalWaiting])
+  }, [refreshMinutes, updateProposal, markProposalWaiting, advanceHistoryRow])
   useEffect(() => {
     let disposed = false
     let timer: ReturnType<typeof setTimeout>

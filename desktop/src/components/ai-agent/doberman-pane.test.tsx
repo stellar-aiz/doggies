@@ -90,6 +90,9 @@ const makeJob = (key = 'sk1-' + 'a'.repeat(32)): DobermanJob => ({
   jobId: `/project::${key}`, projectDir: '/project', chatKey: key, generation: 1, revision: 1,
   connection: 'ready', canSend: true, ended: false, turns: [], title: '会話A',
 })
+const savedTurn = (run_id: string, prompt: string, reply: string, proposal_revision?: string): DobermanSavedTurn => ({
+  run_id, at: '2026-12-13T00:00:00Z', author: null, session_id: null, resume_session_id: null, prompt, reply, key_context_changed: false, memory_changed: false, ...(proposal_revision && { proposal_revision }),
+})
 const saved = (id: string, title: string): SavedConversation => ({ id, chat_key: id, at: '2026-10-24', author: null, title, turns: [] })
 beforeEach(() => {
   window.HTMLElement.prototype.scrollIntoView = vi.fn()
@@ -440,18 +443,92 @@ it('#180 AC-6: 一覧の後で再開情報が欠けたら、再開は失敗を�
   expect(starts[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ requireExisting: true, chatKey: 'sk1-gone' }) }))
   expect(mock.invoke.mock.calls.some(c => c[0] === 'send_doberman_prompt')).toBe(false)
 })
-it('#180: 開いた後に始めて閉じた会話は job から表示し、取り直した一覧に無くても job の backend で同じ会話を再開する（#189）', async () => {
+it('#180・#189: 開いた後に始めて閉じた会話は job から表示し、一覧に載って本文が揃うまで再開しない。載ったら保存済みの backend で再開する', async () => {
   const b = { ...makeJob('sk1-new'), title: '新しく始めた会話', connection: 'closed' as const, canSend: false, ended: true, backend: 'codex' as const }
   b.turns = [{ turnKey: 'tk1-new', prompt: '依頼N', text: '回答N', status: 'completed', startedAt: 1000, receivedAt: 0, sent: true, stopRequested: false, result: { history_persisted: true } }]
   mock.jobs = [b]
+  const user = userEvent.setup()
   mount()
-  fireEvent.click(await screen.findByRole('button', { name: '新しく始めた会話' }))
+  await user.click(await screen.findByRole('button', { name: '新しく始めた会話' }))
+  // 手元の本文は見えるが、取り直した一覧に無いので再開できない。
   expect(await screen.findByText('回答N')).toBeTruthy()
-  const calls = mock.listCalls
-  fireEvent.click(screen.getByRole('button', { name: 'この会話を再開' }))
+  const notice = await screen.findByText(/保存済みの会話の一覧にこの会話が見つかりません/)
+  expect(mock.listCalls).toBe(2)
+  const resume = () => screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement
+  expect(resume().disabled).toBe(true)
+  await user.click(resume())
+  expect(mock.invoke.mock.calls.filter(c => c[0] === 'start_doberman_chat')).toHaveLength(0)
+  // 一覧に載ったら本文を読み、揃ってから保存済みの backend で再開する。
+  mock.history.conversations.push({ ...saved('sk1-new', '新しく始めた会話'), backend: 'codex', resumable: true, turns: [savedTurn('tk1-new', '依頼N', '回答N')] })
+  expect(notice).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '再試行' }))
+  await waitFor(() => expect(mock.turnsCalls).toContain('sk1-new'))
+  await waitFor(() => expect(resume().disabled).toBe(false))
+  expect(screen.getAllByText('回答N')).toHaveLength(1)
+  await user.click(resume())
   await waitFor(() => expect(mock.invoke).toHaveBeenCalledWith('start_doberman_chat', expect.objectContaining({
     request: expect.objectContaining({ chatKey: 'sk1-new', requireExisting: true, backend: 'codex' }) })))
-  expect(mock.listCalls).toBe(calls)
+  expect(mock.listCalls).toBe(3)
+})
+it('#189 AC-6: 一覧の取り直しに失敗したら、再開・送信を止めたまま再試行を出し、成功して本文が揃ってから再開できる', async () => {
+  const b = { ...makeJob('sk1-new'), title: '新しく始めた会話', connection: 'closed' as const, canSend: false, ended: true, backend: 'codex' as const }
+  b.turns = [{ turnKey: 'tk1-new', prompt: '依頼N', text: '回答N', status: 'completed', startedAt: 1000, receivedAt: 0, sent: true, stopRequested: false, result: { history_persisted: true } }]
+  mock.jobs = [b]
+  const user = userEvent.setup()
+  mount()
+  await screen.findByRole('button', { name: '新しく始めた会話' })
+  await waitFor(() => expect(mock.listCalls).toBe(1))
+  mock.listError = new Error('list failed')
+  await user.click(screen.getByRole('button', { name: '新しく始めた会話' }))
+  const alert = (await screen.findByText(/list failed/)).closest('[role="alert"]') as HTMLElement
+  const resume = () => screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement
+  expect(resume().disabled).toBe(true)
+  await user.click(resume())
+  expect(mock.invoke.mock.calls.filter(c => c[0] === 'start_doberman_chat')).toHaveLength(0)
+  mock.history.conversations.push({ ...saved('sk1-new', '新しく始めた会話'), backend: 'codex', resumable: true, turns: [savedTurn('tk1-new', '依頼N', '回答N')] })
+  await user.click(within(alert).getByRole('button', { name: '再試行' }))
+  await waitFor(() => expect(resume().disabled).toBe(false))
+  expect(mock.invoke.mock.calls.filter(c => c[0] === 'start_doberman_chat')).toHaveLength(0)
+})
+it('#189: 一覧にある会話を再開して足したターンは、Rust が job を手放した後の再開でも欠けず、最新の提案の版で送る', async () => {
+  const key = 'sk1-long'
+  const old = Array.from({ length: 10 }, (_, i) => savedTurn(`tk1-old${i}`, `質問${i}`, `回答${i}`))
+  mock.history.conversations.push({ ...saved(key, '長い会話'), backend: 'claude', resumable: true, turns: old })
+  const user = userEvent.setup()
+  mount()
+  await user.click(await screen.findByRole('button', { name: '長い会話' }))
+  const resume = () => screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement
+  await waitFor(() => expect(resume().disabled).toBe(false))
+  await user.click(resume())
+  await waitFor(() => expect(mock.jobs).toHaveLength(1))
+  // 再開した会話で 3 ターン足して保存し、終える。最後のターンが更新案を出した。
+  const added = [0, 1, 2].map(i => ({ turnKey: `tk1-add${i}`, prompt: `追加${i}`, text: `追加の回答${i}`, status: 'completed' as const, startedAt: 2000 + i, receivedAt: 0, sent: true, stopRequested: false,
+    result: { history_persisted: true, ...(i === 2 && { proposal_revision: 'tk1-add2' }) } }))
+  const first = mock.jobs[0]
+  first.turns = added; first.revision++
+  await screen.findByText('追加の回答2')
+  mock.history.conversations[0].turns.push(...added.map(t => savedTurn(t.turnKey, t.prompt, t.text, t.result.proposal_revision)))
+  first.connection = 'closed'; first.canSend = false; first.revision++
+  // Rust が終えた job を手放した後の再開は、過去のターンを持たない新しい世代になる。
+  const original = mock.invoke.getMockImplementation()!
+  mock.invoke.mockImplementation(async (command: string, args?: { request: { chatKey: string } }) => {
+    if (command !== 'start_doberman_chat') return original(command, args)
+    const job = { ...makeJob(args!.request.chatKey), generation: 2 }
+    mock.jobs = [job]
+    return structuredClone(job)
+  })
+  await waitFor(() => expect(mock.turnsCalls.filter(k => k === key)).toHaveLength(2))
+  await waitFor(() => expect(resume().disabled).toBe(false))
+  expect(mock.listCalls).toBe(1)
+  await user.click(resume())
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'この会話を再開' })).toBeNull())
+  for (let i = 0; i < 10; i++) expect(screen.getAllByText(`回答${i}`)).toHaveLength(1)
+  for (let i = 0; i < 3; i++) expect(screen.getAllByText(`追加の回答${i}`)).toHaveLength(1)
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '反映して' } })
+  fireEvent.click(screen.getByRole('button', { name: '送信' }))
+  await waitFor(() => expect(mock.invoke.mock.calls.some(c => c[0] === 'send_doberman_prompt')).toBe(true))
+  const request = mock.invoke.mock.calls.find(c => c[0] === 'send_doberman_prompt')![1] as { request: { proposalRevision?: string } }
+  expect(request.request.proposalRevision).toBe('tk1-add2')
 })
 it('#180 AC-6: 正常な保存済みの会話は、同じ会話の鍵と保存された backend で再開する', async () => {
   mock.history.conversations.push({ ...saved('sk1-ok', '続ける会話'), resumable: true, backend: 'codex' })
