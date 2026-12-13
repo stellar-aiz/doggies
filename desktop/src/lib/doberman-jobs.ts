@@ -21,10 +21,12 @@ export function mergeSnapshot(previous: DobermanJob | undefined, next: DobermanJ
   if (previous && (previous.generation > next.generation || (previous.generation === next.generation && previous.revision >= next.revision))) return previous
   return next
 }
-export async function startDobermanChat(projectDir: string, chatKey: string, requireExisting: boolean, repoRoot: string, savedBackend?: 'claude' | 'codex' | null): Promise<DobermanJob> {
+/** 会話を始める。返す job には、始めた backend を添える（閉じた後の再開に使う。#180）。 */
+export async function startDobermanChat(projectDir: string, chatKey: string, requireExisting: boolean, repoRoot: string, savedBackend?: 'claude' | 'codex' | null): Promise<DobermanJob & { backend: 'claude' | 'codex' }> {
   if (requireExisting && !savedBackend) throw new Error('保存済み会話の backend を確認できません。')
   const value = await resolveLlmBackend(repoRoot, projectDir, savedBackend)
-  return invoke('start_doberman_chat', { request: { projectDir, chatKey, requireExisting, repoRoot, backend: value, jobId: `${projectDir}::${chatKey}`, fixtureHome: import.meta.env.VITE_DOGGIES_FIXTURE_HOME || undefined } })
+  const job = await invoke<DobermanJob>('start_doberman_chat', { request: { projectDir, chatKey, requireExisting, repoRoot, backend: value, jobId: `${projectDir}::${chatKey}`, fixtureHome: import.meta.env.VITE_DOGGIES_FIXTURE_HOME || undefined } })
+  return { ...job, backend: value }
 }
 export function sendDobermanPrompt(job: DobermanJob, text: string, reviewMinutes = false, proposalRevision?: string): Promise<DobermanJob> {
   return invoke('send_doberman_prompt', { request: { projectDir: job.projectDir, jobId: job.jobId, turnKey: newKey('tk1'), generation: job.generation, text, reviewMinutes, ...(proposalRevision !== undefined && { proposalRevision }) } })

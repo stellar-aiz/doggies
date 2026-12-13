@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   DOBERMAN_SNIFF_TARGETS, deleteDobermanChat, runDobermanAutoPatrol, runDobermanContextProposalStart,
   runDobermanDismissProposal, runDobermanListChats, runDobermanPatrol, runDobermanPatrolDue, runDobermanPatrolStopped, runDobermanSniff,
-  type DobermanHistory, type DobermanMinutesStatus, type DobermanPatrolLimit, type DobermanPatrolResult,
+  withFinishedTurns, type DobermanConversation, type DobermanHistory, type DobermanMinutesStatus, type DobermanPatrolLimit, type DobermanPatrolResult,
   type DobermanProposalCheck, type DobermanProposalLedger, type DobermanSniffTarget,
 } from "@/lib/doberman"
 import { closeDobermanChat, forgetDobermanChat, jobRunning, listDobermanJobs, mergeSnapshot, newKey, sendDobermanContextProposal, sendDobermanPrompt, startDobermanChat, stopDobermanTurn, type DobermanJob } from "@/lib/doberman-jobs"
@@ -43,6 +43,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const cancelled = useRef(new Set<string>())
   const restored = useRef(new Set<string>())
   const deleted = useRef(new Set<string>())
+  // 会話を始めた backend。開いた後に始めた会話は履歴に backend が無いので、閉じた後の再開に使う（#180）。
+  const backends = useRef<Record<string, DobermanConversation['backend']>>({})
   const [minutes, setMinutes] = useState<Record<string, DobermanMinutesStatus>>({})
   const [proposals, setProposals] = useState<Record<string, ProposalState>>({})
   const proposalRuns = useRef(new Map<string, string | null>())
@@ -129,9 +131,18 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     historySeqRef.current[projectDir] = seq
     setHistories(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], loading: true } }))
     runDobermanListChats({ repoRoot: REPO_ROOT, projectDir }).then(data => {
-      if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { loading: false, data } }))
+      // 取得中に削除した会話は、削除前の読み取りの結果に残っていても出さない（#180）。
+      const live = { ...data, conversations: data.conversations.filter(c => !deleted.current.has(c.id)) }
+      if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { loading: false, data: live } }))
     }).catch(error => {
       if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], loading: false, error: String(error) } }))
+    })
+  }, [])
+  const updateHistory = useCallback((projectDir: string, update: (data: DobermanHistory) => DobermanHistory) => {
+    setHistories(prev => {
+      const data = prev[projectDir]?.data
+      const next = data && update(data)
+      return next && next !== data ? { ...prev, [projectDir]: { ...prev[projectDir], data: next } } : prev
     })
   }, [])
   /** 実行を終える。結果・停止・失敗のどれでも件数を取り直す（書き終えた議事録は止めても残るため）。 */
@@ -265,7 +276,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       }
       if (old !== job && turn && !jobRunning(job) &&
           (old?.turns.at(-1)?.turnKey !== turn.turnKey || (old && jobRunning(old)))) {
-        refreshHistory(job.projectDir)
+        // 終わった会話の行だけを差し替える。ほかの終わった会話は開いた時点のままでよい（#180）。
+        updateHistory(job.projectDir, data => withFinishedTurns(data, job, backends.current[job.chatKey]))
         refreshMinutes(job.projectDir)
       }
       for (const turn of job.turns) {
@@ -277,7 +289,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     }
     jobsRef.current = next
     setJobs(next)
-  }, [refreshHistory, refreshMinutes, updateProposal, markProposalWaiting])
+  }, [updateHistory, refreshMinutes, updateProposal, markProposalWaiting])
   useEffect(() => {
     let disposed = false
     let timer: ReturnType<typeof setTimeout>
@@ -304,12 +316,19 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   }, [])
   const resume = useCallback((projectDir: string, key: string) => perform(projectDir, key, async () => {
     const backend = histories[projectDir]?.data?.conversations.find(c => c.id === key)?.backend
-    accept([await startDobermanChat(projectDir, key, true, REPO_ROOT, backend)])
+    const job = await startDobermanChat(projectDir, key, true, REPO_ROOT, backend ?? backends.current[key])
+    backends.current[key] = job.backend
+    accept([job])
   }), [perform, accept, histories])
   const send = useCallback((projectDir: string, key: string, text: string, reviewMinutes = false, preserveDraft = false, onSent?: () => void, proposalRevision?: string) => perform(projectDir, key, async () => {
     let job = jobsRef.current[key]
     if (!job && histories[projectDir]?.data?.conversations.some(c => c.id === key)) throw new Error("履歴から同じ会話を再開してください。")
-    if (!job) { job = await startDobermanChat(projectDir, key, false, REPO_ROOT); accept([job]) }
+    if (!job) {
+      const started = await startDobermanChat(projectDir, key, false, REPO_ROOT)
+      backends.current[key] = started.backend
+      job = started
+      accept([job])
+    }
     if (cancelled.current.has(key)) return
     if (job.connection === 'closed') throw new Error('同じ会話を再開してから送信してください。')
     const sent = await sendDobermanPrompt(job, text, reviewMinutes, proposalRevision)
@@ -321,6 +340,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const launchBackground = useCallback((projectDir: string, chatKey: string, sendFirst: (job: DobermanJob) => Promise<DobermanJob>) =>
     perform(projectDir, chatKey, async () => {
       const job = await startDobermanChat(projectDir, chatKey, false, REPO_ROOT)
+      backends.current[chatKey] = job.backend
       accept([job])
       if (cancelled.current.has(chatKey)) throw new Error('cancelled before sending')
       const sent = await sendFirst(job)
@@ -391,10 +411,12 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     setJobs({ ...jobsRef.current })
     // Deleting from the list must not move away from the conversation on screen.
     setSelected(prev => prev[projectDir] === key ? { ...prev, [projectDir]: newKey('sk1') } : prev)
-    refreshHistory(projectDir)
+    // 消した行だけを除く。一覧の全件は読み直さない（#180）。
+    updateHistory(projectDir, data => data.conversations.some(c => c.id === key)
+      ? { ...data, conversations: data.conversations.filter(c => c.id !== key) } : data)
     const proposal = proposalStatus[projectDir]
     if (proposal?.status === 'reply_pending' && proposal.chatKey === key) refreshMinutes(projectDir)
-  }), [perform, refreshHistory, proposalStatus, refreshMinutes])
+  }), [perform, updateHistory, proposalStatus, refreshMinutes])
   // 整備カードの「提案を見送る」（Issue #120）。台帳を更新して表示を取り直すだけで、会話の再開も整理の判定もしない。
   // 版が合わない・返事待ちでない・作成中のときも、最新の台帳を読み直して再判断を促す。
   const dismissProposal = useCallback(async (projectDir: string) => {
