@@ -145,6 +145,7 @@ from doggies.services.llm.runlog_bridge import (
     record_skill_unresolved,
     record_turn_execution_stopped,
     record_turn_interrupted,
+    record_context_compacted,
     record_turn_retrying,
     split_spec_name,
     starts_with_skill_failure,
@@ -365,10 +366,6 @@ def _record_context_usage(runlog: Any, stage: str, usage: Any) -> None:
     )
 
 
-# ``context_compacted`` に書く数値。取れなかったものは ``missing_fields`` に名前だけ残す（#168）。
-_COMPACTION_NUMBERS = ("pre_tokens", "post_tokens", "duration_ms")
-
-
 class _CompactionLog:
     """ターン中の圧縮を ``context_compacted`` として 1 回 1 行残す（#168）。claude backend と同じ語彙。
 
@@ -376,7 +373,8 @@ class _CompactionLog:
     ``thread/tokenUsage/updated`` の ``last.total_tokens`` から取る。圧縮前は item の開始より前に見た
     最後の値、圧縮後は開始より後（開始が無ければ完了より後）に初めて届いた値。開始が届かなかった圧縮は、
     完了の直前の値が圧縮後のものでありうるので圧縮前を省く。完了の時点で圧縮後の値が無ければ届くまで
-    待ち、ターン末（失敗・中断を含む）まで来なければ省く。省いた項目は ``missing_fields`` に名前で残す。
+    待ち、ターン末（失敗・中断を含む）まで来なければ省く。書き出しは ``record_context_compacted`` に任せ、
+    省いた項目は ``missing_fields`` に名前で残る。
     同じ id の完了は 1 回だけ数える。Doggies は手動圧縮（``thread/compact/start``）を呼ばないので、
     ターン中の圧縮は ``trigger="auto"``。要約の本文は残さない。
     """
@@ -420,16 +418,17 @@ class _CompactionLog:
         self._waiting.clear()
 
     def _write(self, entry: dict[str, Any]) -> None:
-        if self._runlog is None:
-            return
         started_at_ms, completed_at_ms = entry.get("started_at_ms"), entry.get("completed_at_ms")
+        duration_ms = None
         if isinstance(started_at_ms, int) and isinstance(completed_at_ms, int):
-            entry = entry | {"duration_ms": completed_at_ms - started_at_ms}
-        numbers = {name: entry[name] for name in _COMPACTION_NUMBERS if isinstance(entry.get(name), int)}
-        missing = sorted(name for name in _COMPACTION_NUMBERS if name not in numbers)
-        self._runlog.event_sync(
-            "context_compacted", stage=self._stage, trigger="auto", **numbers, missing_fields=missing
-        )
+            duration_ms = completed_at_ms - started_at_ms
+        fields = {
+            "trigger": "auto",
+            "pre_tokens": entry.get("pre_tokens"),
+            "post_tokens": entry.get("post_tokens"),
+            "duration_ms": duration_ms,
+        }
+        record_context_compacted(self._runlog, stage=self._stage, fields=fields)
 
 
 def _merge_thread_config(*configs: dict[str, Any] | None) -> dict[str, Any] | None:

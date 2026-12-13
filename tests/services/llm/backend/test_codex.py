@@ -3259,6 +3259,7 @@ async def test_codex_compaction_is_recorded_once_with_tokens_before_and_after(mo
             "pre_tokens": 355000,
             "post_tokens": 36500,
             "duration_ms": 118_000,
+            "dropped_fields": [],
             "missing_fields": [],
         }
     ]

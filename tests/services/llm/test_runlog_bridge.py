@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from doggies.services.llm.runlog_bridge import (
+    record_context_compacted,
     record_skill_invoked,
     record_skill_unresolved,
     starts_with_skill_failure,
@@ -167,3 +168,35 @@ class TestRecordSkillUnresolved:
         runlog = self._record("Launching skill: meeting-minutes", ("meeting-minutes",))
         assert runlog.events == []
         assert runlog.noted == []
+
+
+def test_context_compacted_names_missing_and_dropped_fields_without_their_values():
+    """#168: 値が無い項目は ``missing_fields``、型違いと知らない項目は値を残さず ``dropped_fields`` に名前だけ。"""
+    runlog: Any = _FakeRunLog()
+
+    record_context_compacted(
+        runlog,
+        stage="chat",
+        fields={
+            "trigger": "auto",
+            "pre_tokens": 355000,
+            "post_tokens": None,
+            "duration_ms": "118000",
+            "user_context": "秘密の要約",
+        },
+    )
+
+    assert runlog.events == [
+        {
+            "name": "context_compacted",
+            "stage": "chat",
+            "trigger": "auto",
+            "pre_tokens": 355000,
+            "dropped_fields": ["duration_ms", "user_context"],
+            "missing_fields": ["post_tokens"],
+        }
+    ]
+
+
+def test_context_compacted_without_runlog_writes_nothing():
+    record_context_compacted(None, stage="chat", fields={"trigger": "auto"})

@@ -2623,6 +2623,7 @@ class TestContextUsageObservation:
                 "pre_tokens": 180000,
                 "post_tokens": 12000,
                 "dropped_fields": ["user_context"],
+                "missing_fields": [],
             }
         ]
         assert "秘密の要約" not in str(fake.events)

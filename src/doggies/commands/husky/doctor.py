@@ -20,6 +20,7 @@ from rich.console import Console
 from doggies.commands.husky.event_handlers import codex_auth_method
 from doggies.commands.husky.stages import HUSKY_CHAT
 from doggies.domain.common.ports import EVENT_PROMPT_SENT, EVENT_RESUME_STATE_MISSING
+from doggies.services.llm.runlog_bridge import COMPACTION_NUMBERS
 from doggies.services.runlog import RunLog
 
 _PDF_RUN = re.compile(r"(\d{8}-\d{6})-markdown-to-pdf(?:-(\d+))?\Z")
@@ -149,7 +150,7 @@ def _inspect_turn_observations(records: list[dict]) -> list[dict]:
                         "tree_tokens",
                         "tree_model_responses",
                         *_CONTEXT_NUMBERS,
-                        *_COMPACTION_NUMBERS,
+                        *COMPACTION_NUMBERS,
                         "depth",
                         "total",
                         "configured",
@@ -501,7 +502,6 @@ def _name_list(value: object) -> list[str]:
 
 
 _CONTEXT_NUMBERS = ("total_tokens", "max_tokens", "raw_max_tokens", "percentage", "auto_compact_threshold")
-_COMPACTION_NUMBERS = ("pre_tokens", "post_tokens", "cumulative_dropped_tokens", "duration_ms")
 
 
 def _flags(payload: dict, fields: tuple[str, ...]) -> dict:
@@ -525,7 +525,7 @@ def _inspect_context(records: list[dict]) -> dict:
                 usage["dropped_fields"] = [name for name in dropped if isinstance(name, str)][:20]
             report["context_usage"] = usage
         elif event == "context_compacted":
-            compactions.append(_names(payload, ("trigger",)) | _numbers(payload, _COMPACTION_NUMBERS))
+            compactions.append(_names(payload, ("trigger",)) | _numbers(payload, COMPACTION_NUMBERS))
     if compactions:
         report["context_compactions"] = compactions
     return report
