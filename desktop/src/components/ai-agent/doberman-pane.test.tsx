@@ -14,7 +14,7 @@ import type { FocusRequest } from '@/hooks/useWorkspaceFocus'
 import { importedPrompt } from '@/lib/chat-attachments'
 import { i18n } from '@/lib/i18n'
 import { useRegisterViewedWork } from '@/hooks/useCompletionNotifications'
-const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: { conversations: [], invalid: [] } as TestHistory, turnsCalls: [] as string[], turnsGate: undefined as Promise<void> | undefined, turnsError: undefined as Error | undefined, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as DobermanMinutesStatus, refreshTree: vi.fn(), patrol: null as null | { onError: (e: unknown) => void }, statusCalls: 0, ledger: undefined as DobermanProposalLedger | undefined, sniffGate: undefined as Promise<void> | undefined, listCalls: 0, listGate: undefined as Promise<void> | undefined }))
+const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: { conversations: [], invalid: [] } as TestHistory, turnsCalls: [] as string[], turnsGate: undefined as Promise<void> | undefined, turnsError: undefined as Error | undefined, turnsIncomplete: undefined as string | undefined, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as DobermanMinutesStatus, refreshTree: vi.fn(), patrol: null as null | { onError: (e: unknown) => void }, statusCalls: 0, ledger: undefined as DobermanProposalLedger | undefined, sniffGate: undefined as Promise<void> | undefined, listCalls: 0, listGate: undefined as Promise<void> | undefined }))
 const focus = vi.hoisted(() => ({ request: null as FocusRequest | null, projectPath: null as string | null, startProposal: vi.fn(), dismissProposal: vi.fn() }))
 vi.mock('@/hooks/useWorkspaceFocus', () => ({ useOptionalWorkspaceFocus: () => ({ focusRequest: focus.request, projectPath: focus.projectPath }) }))
 vi.mock('@/hooks/useCompletionNotifications', () => ({ useRegisterViewedWork: vi.fn() }))
@@ -65,11 +65,14 @@ vi.mock('@/lib/doberman', async (importOriginal) => ({
     const turns = structuredClone(mock.history.conversations.find(c => c.id === chatKey)?.turns ?? [])
     const gate = mock.turnsGate
     const error = mock.turnsError
+    // turnsIncomplete は、その会話の最新ターンを読めなかった（または所属が合わず外した）とみなす会話の鍵。
+    const incomplete = mock.turnsIncomplete === chatKey
     mock.turnsGate = undefined
     mock.turnsError = undefined
+    mock.turnsIncomplete = undefined
     if (gate) await gate
     if (error) throw error
-    return turns
+    return incomplete ? { turns: turns.slice(0, -1), complete: false } : { turns, complete: true }
   },
   deleteDobermanChat: (...args: unknown[]) => mock.del(...args),
   runDobermanGroomPlan: async () => ({ candidates: [], excluded: [], total_bytes: 0, plan_path: '', notice: '' }),
@@ -92,7 +95,7 @@ beforeEach(() => {
   mock.del.mockReset().mockImplementation(async ({ chatKey }: { chatKey: string }) => {
     mock.history.conversations = mock.history.conversations.filter(c => c.id !== chatKey)
   })
-  mock.ledger = undefined; mock.sniffGate = undefined; mock.statusCalls = 0; mock.listCalls = 0; mock.listGate = undefined; mock.turnsCalls = []; mock.turnsGate = undefined; mock.turnsError = undefined
+  mock.ledger = undefined; mock.sniffGate = undefined; mock.statusCalls = 0; mock.listCalls = 0; mock.listGate = undefined; mock.turnsCalls = []; mock.turnsGate = undefined; mock.turnsError = undefined; mock.turnsIncomplete = undefined
   mock.jobs = []; mock.history = { conversations: [], invalid: [] }; mock.project = '/project'; mock.status = { unreviewed: [] }; focus.request = null; focus.projectPath = null; focus.startProposal.mockReset()
   mock.invoke.mockReset().mockImplementation(async (command: string, args?: { request: { chatKey: string; turnKey: string; text: string } }) => {
     if (command === 'list_doberman_jobs') return structuredClone(mock.jobs)
@@ -1151,6 +1154,90 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     fireEvent.click(screen.getByRole('button', { name: '会話A' }))
     expect(await screen.findByText('会話Aの回答')).toBeTruthy()
     expect(screen.queryByText('会話Bの回答')).toBeNull()
+  })
+
+  function Refresh() {
+    const { refreshHistory } = useDobermanChat()
+    return <button onClick={() => refreshHistory('/project')}>履歴を読取</button>
+  }
+  const turnOf = (id: string, runId: string, at: string, reply: string, revision: string): DobermanSavedTurn => ({
+    run_id: runId, at, author: null, session_id: null, resume_session_id: null, prompt: '依頼', reply, key_context_changed: false, memory_changed: false, proposal_revision: revision,
+  })
+  const trySend = (text: string) => {
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: text } })
+    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+  }
+  const sentRevisions = () => mock.invoke.mock.calls.filter(c => c[0] === 'send_doberman_prompt').map(c => (c[1] as { request: { proposalRevision?: string } }).request.proposalRevision)
+
+  it('レビュー 1: 一覧の更新後の読み直し中は、前回の本文が見えていても再開・送信しない。届いた後は新しい版で送る', async () => {
+    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-p', consent: 'apply', revision: 'tk1-old' }], checkFailed: false }
+    mock.history.conversations.push({ ...saved('sk1-p', '更新案'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude',
+      turns: [turnOf('sk1-p', 'r1', '2026-06-02T10:00:00+09:00', '古い案', 'tk1-old')] })
+    render(<DobermanChatProvider><Refresh /><DobermanPane /></DobermanChatProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: '更新案 返事待ち' }))
+    expect(await screen.findByText('古い案')).toBeTruthy()
+    // 再開前の読み直し中: 再開を押しても起動しない。
+    mock.history.conversations[0].turns.push(turnOf('sk1-p', 'r2', '2026-06-03T10:00:00+09:00', '新しい案', 'tk1-new'))
+    let release!: () => void
+    mock.turnsGate = new Promise(resolve => { release = resolve })
+    fireEvent.click(screen.getByRole('button', { name: '履歴を読取' }))
+    await waitFor(() => expect(mock.turnsCalls).toEqual(['sk1-p', 'sk1-p']))
+    expect(screen.getByText('古い案')).toBeTruthy()
+    const resume = screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement
+    expect(resume.disabled).toBe(true)
+    fireEvent.click(resume)
+    expect(mock.invoke.mock.calls.some(c => c[0] === 'start_doberman_chat')).toBe(false)
+    await act(async () => { release(); await Promise.resolve() })
+    expect(await screen.findByText('新しい案')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'この会話を再開' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'この会話を再開' })).toBeNull())
+    // 再開後の読み直し中: 送信ボタンからもキーボードからも送らない。
+    mock.history.conversations[0].turns.push(turnOf('sk1-p', 'r3', '2026-06-04T10:00:00+09:00', '最新の案', 'tk1-latest'))
+    mock.turnsGate = new Promise(resolve => { release = resolve })
+    fireEvent.click(screen.getByRole('button', { name: '履歴を読取' }))
+    await waitFor(() => expect(mock.turnsCalls).toHaveLength(3))
+    trySend('反映して')
+    expect(sentTexts()).toEqual([])
+    await act(async () => { release(); await Promise.resolve() })
+    expect(await screen.findByText('最新の案')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await waitFor(() => expect(sentTexts()).toEqual(['反映して']))
+    expect(sentRevisions()).toEqual(['tk1-latest'])
+  })
+
+  it('レビュー 2: 対象の最新ターンが欠けたら、読めた本文は見せつつ警告し、再試行で揃うまで再開しない', async () => {
+    mock.history.conversations.push({ ...saved('sk1-p', '会話P'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude',
+      turns: [turnOf('sk1-p', 'r1', '2026-06-02T10:00:00+09:00', '一つ目', 'tk1-a'), turnOf('sk1-p', 'r2', '2026-06-03T10:00:00+09:00', '二つ目', 'tk1-b')] })
+    mock.turnsIncomplete = 'sk1-p'
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: '会話P' }))
+    expect(await screen.findByText('一つ目')).toBeTruthy()
+    expect(screen.queryByText('二つ目')).toBeNull()
+    expect(screen.getByText(/会話履歴の一部を読み込めませんでした/)).toBeTruthy()
+    const resume = screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement
+    expect(resume.disabled).toBe(true)
+    fireEvent.click(resume)
+    expect(mock.invoke.mock.calls.some(c => c[0] === 'start_doberman_chat')).toBe(false)
+    // 自動では読み直さない（同じ一覧の行のまま繰り返し読まない）。
+    expect(mock.turnsCalls).toEqual(['sk1-p'])
+    fireEvent.click(screen.getByRole('button', { name: '再試行' }))
+    expect(await screen.findByText('二つ目')).toBeTruthy()
+    expect(screen.queryByText(/会話履歴の一部を読み込めませんでした/)).toBeNull()
+    await waitFor(() => expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(false))
+  })
+
+  it('レビュー 2: 別の会話の欠けは、開いている会話の再開を止めない', async () => {
+    mock.history.conversations.push(
+      { ...saved('sk1-a', '会話A'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude', turns: [turnOf('sk1-a', 'a1', '2026-06-02T10:00:00+09:00', 'Aの本文', 'tk1-a')] },
+      { ...saved('sk1-b', '会話B'), started_at: '2026-06-03T10:00:00+09:00', resumable: true, backend: 'claude', turns: [turnOf('sk1-b', 'b1', '2026-06-03T10:00:00+09:00', 'Bの本文', 'tk1-b')] },
+    )
+    mock.turnsIncomplete = 'sk1-b'
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: '会話A' }))
+    expect(await screen.findByText('Aの本文')).toBeTruthy()
+    expect(screen.queryByText(/会話履歴の一部を読み込めませんでした/)).toBeNull()
+    await waitFor(() => expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(false))
   })
 
   it('AC-5: 削除の後に遅れて届いた本文で、消した会話は戻らない', async () => {

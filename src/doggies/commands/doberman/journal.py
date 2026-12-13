@@ -290,11 +290,14 @@ def chat_turns(project: Path, key: str) -> dict:
     """1 会話の保存済みターン（古い順、#183）。索引で対象を絞り、他の会話の本文は読まない。
 
     所属は原本の ``session_key`` で確かめ、合わないものは返さない。会話の記録（再開情報）の有無は見ない。
+    ``complete`` は、索引でこの会話に属するターンを欠けなく返せたか。対象のターンが読めない・所属が合わないときは
+    偽にし、読めた本文は返す。``invalid`` には他の会話の読めない記録も入るので、対象の欠けはそれと分けて数える。
     """
     validate_chat_key(key)
     entries, fresh, invalid, state = _update_index(project)
     turns = []
     mismatched = 0
+    unreadable = 0
     read = 0
     for name, entry in entries.items():
         if entry["chat_key"] != key:
@@ -304,14 +307,16 @@ def chat_turns(project: Path, key: str) -> dict:
             read += 1
             turn = _try_read(project / TURNS_RELDIR / name, project, invalid)
         if turn is None:
+            unreadable += 1
             continue
         if turn["chat_key"] != key:
             mismatched += 1
             continue
         turns.append(turn)
     turns.sort(key=lambda turn: _order(turn["at"], turn["run_id"]))
-    state |= {"target_read": read, "mismatched": mismatched}
-    return {"chat_key": key, "turns": turns, "invalid": invalid, "index": state}
+    state |= {"target_read": read, "target_unreadable": unreadable, "mismatched": mismatched}
+    complete = unreadable == 0 and mismatched == 0
+    return {"chat_key": key, "turns": turns, "complete": complete, "invalid": invalid, "index": state}
 
 
 def _run_read(
@@ -379,7 +384,9 @@ def run_chat_turns(dir: str, *, chat_key: str, json_output: bool = False) -> Non
             {
                 "turns": len(result["turns"]),
                 "target_read": result["index"]["target_read"],
+                "target_unreadable": result["index"]["target_unreadable"],
                 "mismatched": result["index"]["mismatched"],
+                "complete": result["complete"],
             },
         ),
     )

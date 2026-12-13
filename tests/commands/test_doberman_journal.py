@@ -184,4 +184,54 @@ def test_chat_turns_doctor_reports_index_state(tmp_path):
     run = next(run for run in json.loads(doctor.output)["runs"] if run["run_kind"] == "chat-turns")
     ready = next(e for e in run["events"] if e["event"] == "journal_index_ready")
     assert (ready["mode"], ready["read"]) == ("initial", 1)
-    assert next(e for e in run["events"] if e["event"] == "chat_turns_read")["turns"] == 1
+    read = next(e for e in run["events"] if e["event"] == "chat_turns_read")
+    assert (read["turns"], read["target_unreadable"], read["complete"]) == (1, 0, True)
+
+
+def _corrupt(project, name):
+    (project / journal.TURNS_RELDIR / f"{name}.md").write_text("壊れた記録", encoding="utf-8")
+
+
+def test_chat_turns_is_incomplete_when_a_target_turn_becomes_unreadable(tmp_path):
+    """#183 レビュー: 一覧の後で対象の最新ターンが読めなくなったら、読めた本文は返しつつ欠けを知らせる。"""
+    a = "sk1-" + "a" * 32
+    _write(tmp_path, "a0", a, reply="A")
+    _write(tmp_path, "a1", a, at="2026-10-21T10:00:00+09:00", reply="A2")
+    journal.list_chats(tmp_path)
+    original = (tmp_path / journal.TURNS_RELDIR / "a1.md").read_text(encoding="utf-8")
+    _corrupt(tmp_path, "a1")
+    result = journal.chat_turns(tmp_path, a)
+    assert [turn["reply"] for turn in result["turns"]] == ["A"]
+    assert result["complete"] is False and result["index"]["target_unreadable"] == 1
+    # 直れば再試行で欠けなく返る。
+    (tmp_path / journal.TURNS_RELDIR / "a1.md").write_text(original, encoding="utf-8")
+    result = journal.chat_turns(tmp_path, a)
+    assert [turn["reply"] for turn in result["turns"]] == ["A", "A2"] and result["complete"] is True
+
+
+def test_chat_turns_is_incomplete_when_a_target_turn_belongs_elsewhere(tmp_path):
+    a, b = "sk1-" + "a" * 32, "sk1-" + "b" * 32
+    _write(tmp_path, "a0", a)
+    _write(tmp_path, "b0", b)
+    journal.list_chats(tmp_path)
+    index = tmp_path / journal.CHAT_RELDIR / journal.INDEX_NAME
+    data = json.loads(index.read_text(encoding="utf-8"))
+    data["turns"]["b0.md"]["chat_key"] = a
+    index.write_text(json.dumps(data), encoding="utf-8")
+    result = journal.chat_turns(tmp_path, a)
+    assert [turn["run_id"] for turn in result["turns"]] == ["a0"]
+    assert result["complete"] is False and result["index"]["mismatched"] == 1
+
+
+def test_chat_turns_stays_complete_when_only_another_conversation_is_damaged(tmp_path):
+    """別の会話の破損（索引の更新で見つかったものを含む）は、対象の取得を欠けにしない。"""
+    a, b = "sk1-" + "a" * 32, "sk1-" + "b" * 32
+    _write(tmp_path, "a0", a)
+    _write(tmp_path, "b0", b)
+    journal.list_chats(tmp_path)
+    _corrupt(tmp_path, "b0")
+    _write(tmp_path, "b1", b, at="2026-10-21T10:00:00+09:00")
+    _corrupt(tmp_path, "b1")
+    result = journal.chat_turns(tmp_path, a)
+    assert [turn["run_id"] for turn in result["turns"]] == ["a0"] and result["complete"] is True
+    assert [item["file"] for item in result["invalid"]] == ["b1.md"]

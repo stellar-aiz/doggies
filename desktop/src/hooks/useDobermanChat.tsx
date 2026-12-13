@@ -52,6 +52,7 @@ export type DobermanChatContextType = {
   histories: Record<string, { loading: boolean; data?: DobermanHistory; error?: string }>
   /**
    * 一覧の 1 行に対応する保存済みの本文（#183）。fresh は、読んだときの一覧の行（ターン数と最後のターン）が今の行と同じか。
+   * complete は、最後に読めた本文がこの会話のターンを欠けなく含むか。読み直し中は前回の本文と complete を残す。
    * 画面は直接使わず `useSavedTurns` を通す。
    */
   savedTurnsOf: (projectDir: string, conversation: DobermanConversation) => DobermanSavedTurnsEntry | undefined
@@ -89,7 +90,7 @@ export type DobermanChatContextType = {
   stopAutoPatrol: (projectDir: string) => void
 }
 /** 保存済みの本文の 1 件（#183）。 */
-export type DobermanSavedTurnsEntry = { fresh: boolean; loading: boolean; turns?: DobermanSavedTurn[]; error?: string }
+export type DobermanSavedTurnsEntry = { fresh: boolean; loading: boolean; turns?: DobermanSavedTurn[]; complete: boolean; error?: string }
 
 export const DobermanChatContext = createContext<DobermanChatContextType | null>(null)
 export function useDobermanChat() {
@@ -100,7 +101,8 @@ export function useDobermanChat() {
 
 /**
  * 選んだ保存済みの会話の本文（#183）。一覧は本文を持たないので、ここで読み、一覧の行が変わったら読み直す。
- * ready は本文が今の一覧の行に揃ったか。返信の版は表示中のターンから取るので、揃う前は送らせない。
+ * ready は本文が今の一覧の行に欠けなく揃ったか。返信の版は表示中のターンから取るので、読み直し中・欠けがあるときは
+ * 送らせない（前回の本文は表示用に残す）。incomplete は読めた本文に欠けがあることで、画面は警告と再試行を出す。
  * conversation が無い（保存前の会話）ときは読まず、ready は true。
  */
 export function useSavedTurns(projectDir: string | undefined, conversation: DobermanConversation | undefined) {
@@ -114,8 +116,9 @@ export function useSavedTurns(projectDir: string | undefined, conversation: Dobe
   }, [projectDir, conversation, loading, settled, loadSavedTurns])
   return {
     turns: entry?.turns,
-    ready: !conversation || (!!entry?.turns && entry.fresh),
+    ready: !conversation || (!!entry?.turns && entry.fresh && entry.complete && !loading),
     loading,
+    incomplete: !!entry?.turns && !entry.complete && !loading,
     error: entry?.error,
     retry: () => { if (projectDir && conversation) loadSavedTurns(projectDir, conversation) },
   }

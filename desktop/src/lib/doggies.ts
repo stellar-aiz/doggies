@@ -407,7 +407,7 @@ export type DoggiesEnvelope =
       ts: string
       level: 'info'
       stage: null
-      payload: { chat_key: string; turns: import('./doberman').DobermanSavedTurn[] }
+      payload: { chat_key: string; turns: import('./doberman').DobermanSavedTurn[]; complete: boolean }
     }
   | {
       event: 'session_ended'

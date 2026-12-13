@@ -317,6 +317,10 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           <StatusNote tone="error">{uiT('会話履歴を読み込めませんでした')}: {savedBody.error}</StatusNote>
           <Button size="sm" variant="outline" onClick={savedBody.retry}>{uiT('再試行')}</Button>
         </div>}
+        {saved && savedBody.incomplete && !savedBody.error && <div role="alert" className="space-y-1">
+          <StatusNote tone="error">{uiT('会話履歴の一部を読み込めませんでした。再試行で読み直すまで、続けて送れません')}</StatusNote>
+          <Button size="sm" variant="outline" onClick={savedBody.retry}>{uiT('再試行')}</Button>
+        </div>}
         {/* ホームは hidden で隠すだけにする。外すと開いている文書・記憶のダイアログが閉じて未保存の編集が消える。 */}
         {projectDir && <div hidden={conversing} className="flex flex-col gap-4">
           {/* 最も重要な前提の文書を最上部に置く（#3487）。おすすめ操作の表示条件の外なので返答待ちでも出る。 */}
@@ -353,7 +357,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         {job?.connection === 'closing' && <StatusNote tone="muted" role="status">{uiT('会話の終了を確認中…')}</StatusNote>}
         {(job?.error || (key && errors[key]) || errors.transport) && <StatusNote tone="error">{job?.error || (key && errors[key]) || errors.transport}</StatusNote>}
         {closed && <div>
-          <Button disabled={working || saved?.resumable === false || !bodyReady} onClick={() => projectDir && key && void state.resume(projectDir, key)}>{uiT('この会話を再開')}</Button>
+          <Button disabled={working || saved?.resumable === false || !bodyReady} onClick={() => projectDir && key && bodyReady && void state.resume(projectDir, key)}>{uiT('この会話を再開')}</Button>
           {saved?.resumable === false && <p role="alert">{uiT('この会話を再開できません')}: {saved.resume_reason}</p>}
         </div>}
       </div></ScrollViewport>

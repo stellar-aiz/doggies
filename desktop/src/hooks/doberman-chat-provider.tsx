@@ -69,7 +69,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const historySeqRef = useRef<Record<string, number>>({})
   // 会話ごとの保存済みの本文（#183）。一覧とは別に、選んだ会話だけ読む。鍵は `projectDir::chatKey`、stamp は読んだときの
   // 一覧のターン数と最後のターンで、一覧が変わった会話だけ読み直す。seq は応答の逆転を、deleted は削除後の復活を防ぐ。
-  const [savedTurns, setSavedTurns] = useState<Record<string, { stamp: string; loading: boolean; turns?: DobermanSavedTurn[]; error?: string }>>({})
+  const [savedTurns, setSavedTurns] = useState<Record<string, { stamp: string; loading: boolean; turns?: DobermanSavedTurn[]; complete?: boolean; error?: string }>>({})
   const savedTurnsSeq = useRef<Record<string, number>>({})
   const statusSeqRef = useRef<Record<string, number>>({})
   // 整備（`patrol`、#3208）。議事録化（MinutesJobProvider）と同じく実行の寿命をここで持ち、止めるのは停止の操作だけ。
@@ -142,7 +142,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   }, [])
   const savedTurnsOf = useCallback((projectDir: string, conversation: DobermanConversation) => {
     const entry = savedTurns[savedTurnsKey(projectDir, conversation.id)]
-    return entry && { fresh: entry.stamp === savedTurnsStamp(conversation), loading: entry.loading, turns: entry.turns, error: entry.error }
+    return entry && { fresh: entry.stamp === savedTurnsStamp(conversation), loading: entry.loading, turns: entry.turns, complete: entry.complete === true, error: entry.error }
   }, [savedTurns])
   const loadSavedTurns = useCallback((projectDir: string, conversation: DobermanConversation) => {
     const { id: chatKey } = conversation
@@ -152,8 +152,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     savedTurnsSeq.current[id] = seq
     const current = () => savedTurnsSeq.current[id] === seq && !deleted.current.has(chatKey)
     setSavedTurns(prev => ({ ...prev, [id]: { ...prev[id], stamp, loading: true, error: undefined } }))
-    runDobermanChatTurns({ repoRoot: REPO_ROOT, projectDir, chatKey }).then(turns => {
-      if (current()) setSavedTurns(prev => ({ ...prev, [id]: { stamp, loading: false, turns } }))
+    runDobermanChatTurns({ repoRoot: REPO_ROOT, projectDir, chatKey }).then(({ turns, complete }) => {
+      if (current()) setSavedTurns(prev => ({ ...prev, [id]: { stamp, loading: false, turns, complete } }))
     }).catch(error => {
       if (current()) setSavedTurns(prev => ({ ...prev, [id]: { stamp, loading: false, error: errorText(error) } }))
     })
