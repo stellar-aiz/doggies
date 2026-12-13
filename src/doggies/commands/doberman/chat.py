@@ -451,7 +451,6 @@ async def run(
             reader.add_done_callback(chat.reader_done)
             try:
                 await _serve_chat(chat, ctx, backend_name, managed=managed)
-                await chat.finish_background()
                 if chat.closing in ("turn_failed", "stdin_failed", "stop_timeout"):
                     log.mark_failed(chat.closing)
                     raise click.ClickException(chat.closing)
@@ -466,11 +465,14 @@ async def run(
                 reader.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await reader
-                # 途中で終わったときは題名の生成を打ち切る。打ち切っても代替の題名は保存される（#180）。
+                # 会話の終了を題名の要約で待たせない（#187）。打ち切っても代替の題名は
+                # 会話のロックを持つ間に保存される（#180）。
                 if chat.title_task is not None and not chat.title_task.done():
+                    # 一度も動いていないタスクは、中断しても代替の題名を残す処理に入らない。一度だけ譲って動かす
+                    # （根は chat_title.generate_in_background の中断処理。共通側の修正は別 Issue）。
+                    await asyncio.sleep(0)
                     chat.title_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await chat.title_task
+                await chat.finish_background()
                 chat.finish(chat.closing or "error")
                 log.observer = None
 

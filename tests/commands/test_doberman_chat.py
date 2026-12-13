@@ -262,6 +262,120 @@ async def test_title_generation_cut_off_by_cancellation_still_saves_the_fallback
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait_before_close", [True, False], ids=["while_summarizing", "right_after_start"])
+async def test_close_does_not_wait_for_summary_and_saves_fallback_once(
+    tmp_path, monkeypatch, capsys, wait_before_close
+):
+    """#187 AC-1 / AC-2 / AC-4: 要約を保留したまま閉じても、要約を待たずに終わり代替題名を 1 回だけ保存する。
+
+    要約を解放しなくても終わる（生成タイムアウトに依存しない）。開き直しても作り直さず、削除後に戻らない。
+    """
+    from doggies.commands import chat_title
+    from doggies.commands.doberman import conversations
+
+    _install_fakes(monkeypatch, backend=Backend())
+    started, release, calls = asyncio.Event(), asyncio.Event(), []
+
+    async def held(text, **kwargs):
+        calls.append(text)
+        started.set()
+        await release.wait()
+        return "使われない題名"
+
+    monkeypatch.setattr(chat_title, "generate", held)
+    key = sk()
+
+    async def inputs():
+        yield prompt("閉じる前の依頼")
+        if wait_before_close:
+            await started.wait()
+            yield dict(type="close")
+        # 待たない側は入力の終わりで閉じる。依頼を流し切った直後、要約のタスクが動き出す前に終了へ入る。
+
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    await asyncio.wait_for(chat.run(tmp_path, key, backend_name="claude", commands=inputs()), timeout=5)
+    elapsed = loop.time() - began
+    rows = events(capsys)
+    ended = ["closed" if wait_before_close else "stdin_closed"]
+    assert [r["payload"]["reason"] for r in rows if r["event"] == "chat_ended"] == ended
+    titled = [r["payload"] for r in rows if r["event"] == "chat_titled"]
+    assert [(t["title"], t["source"]) for t in titled] == [("閉じる前の依頼", "cancelled")]
+    # 外側の 5 秒の打ち切りは終了待ちの中で握りつぶされうるので、時間そのもので待っていないことを見る。
+    assert not release.is_set() and elapsed < 1
+    assert len(calls) <= 1
+    saved = records.read(tmp_path, key)
+    assert saved is not None and saved["title"] == "閉じる前の依頼"
+
+    _install_fakes(monkeypatch, backend=Backend())
+    monkeypatch.setattr(chat_title, "generate", held)
+    await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("続き")), require_existing=True)
+    assert not [r for r in events(capsys) if r["event"] == "chat_titled"]
+    conversations.delete(tmp_path, key)
+    # 保留していた要約を今さら返しても、中断済みのタスクは書き込まない（削除した会話が戻らない）。
+    release.set()
+    await asyncio.sleep(0)
+    assert records.read(tmp_path, key) is None
+
+
+@pytest.mark.asyncio
+async def test_close_while_summarizing_does_not_announce_an_unsaved_fallback(tmp_path, monkeypatch, capsys):
+    """#187 AC-2: 閉じたときの代替題名を保存できなければ ``chat_titled`` を出さず、記録も無題のまま。"""
+    from doggies.commands import chat_title
+
+    _install_fakes(monkeypatch, backend=Backend())
+    started = asyncio.Event()
+
+    async def held(text, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(chat_title, "generate", held)
+    original = records.write
+
+    def failing(project, record, **kwargs):
+        if record.get("title") is not None:
+            raise OSError("disk full")
+        return original(project, record, **kwargs)
+
+    monkeypatch.setattr(records, "write", failing)
+    key = sk()
+
+    async def inputs():
+        yield prompt("保存できない依頼")
+        await started.wait()
+        yield dict(type="close")
+
+    await asyncio.wait_for(chat.run(tmp_path, key, backend_name="claude", commands=inputs()), timeout=5)
+    assert not [r for r in events(capsys) if r["event"] == "chat_titled"]
+    saved = records.read(tmp_path, key)
+    assert saved is not None and saved["title"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", ["既存の題名", None], ids=["titled", "untitled"])
+async def test_close_leaves_decided_or_old_untitled_conversations_alone(tmp_path, monkeypatch, capsys, existing):
+    """#187 AC-3: 題名が決まった会話・以前の無題の会話は、閉じても題名を変えず要約もしない。"""
+    from doggies.commands import chat_title
+
+    key = sk()
+    record = dict(version=1, session_key=key, backend="claude", session_id="provider-id", title=existing, sent=True)
+    records.write(tmp_path, record)
+    _install_fakes(monkeypatch, backend=Backend())
+    calls = []
+
+    async def counted(text, **kwargs):
+        calls.append(text)
+        return "使われない題名"
+
+    monkeypatch.setattr(chat_title, "generate", counted)
+    await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("続き")), require_existing=True)
+    assert not [r for r in events(capsys) if r["event"] == "chat_titled"] and not calls
+    saved = records.read(tmp_path, key)
+    assert saved is not None and saved["title"] == existing
+
+
+@pytest.mark.asyncio
 async def test_existing_untitled_conversation_is_not_titled_on_resume(tmp_path, monkeypatch, capsys):
     """#180 AC-4: 以前の無題の会話は再開しても題名を決めず、一覧では「無題の会話」と出す。"""
     key = sk()
