@@ -14,6 +14,7 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
 import { useAgentRuns, type AgentRun } from "@/hooks/useAgentRuns"
+import { cn } from "@/lib/utils"
 
 // 左ペイン下部の「作業」セクション（#1395 → #1926）。稼働中 / 終了（未確認）の作業を
 // 「何の作業か」（detail = 会話の題名、#1963）を主表示に一覧し、行クリックで
@@ -107,10 +108,8 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
         ) : (
           <RunningDot className="mt-1" label={uiT("{{value0}} 稼働中", { value0: dogName(run) })} />
         )}
-        {/* 「終了」ボタンの幅はボタン側の右余白（menu-action を持つ行の pr-8）が既に空けている。ボタンは
-            right-1 で 4px はみ出すので、ここで足すのはその分と隙間だけ（pr-2）。#171 の字下げで狭まった幅を
-            二重の余白で更に削らない。 */}
-        <span className={finished ? "min-w-0 flex-1 pr-2 text-[11px] leading-4" : "min-w-0 flex-1 text-[11px] leading-4"}>
+        {/* 「終了」ボタン分はボタン側の pr-8 が空けている。ここは right-1 のはみ出し分と隙間だけ（pr-2）。 */}
+        <span className={cn("min-w-0 flex-1 text-[11px] leading-4", finished && "pr-2")}>
           <span className="block truncate">{primary}</span>
           {secondary && <span className="block truncate text-muted-foreground">{secondary}</span>}
         </span>
@@ -167,8 +166,7 @@ export function AgentRail({ onSelect }: { onSelect: (run: AgentRun) => void }) {
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 </SidebarMenu>
-                {/* 配下の行は一段字下げし、状態点を矢印の右・作業名を案件名の右に置いて所属を見せる
-                    （#171）。字下げで狭まる分は RunRow の文字を一段小さくして取り戻す。 */}
+                {/* 配下の行は一段字下げして所属を見せる（#171、上のコメント）。 */}
                 {open && (
                   <SidebarMenu className="pl-3">
                     {group.runs.map((run) => <RunRow key={run.id} run={run} onSelect={onSelect} onDismiss={dismiss} />)}

@@ -353,8 +353,9 @@ describe("AgentRail 配下の行の字下げと文字サイズ（Issue #171）",
     expect(labels.className).toContain("text-[11px]")
     expect(labels.textContent).toContain(hhmm(FINISHED_AT))
     expect(screen.getByText("実行中 0・終了 1").className).toContain("text-xs")
-    expect(screen.getByText("ProjA").closest("button")!.className).toContain("text-xs")
-    expect(screen.getByText("ProjA").closest("button")!.className).not.toContain("text-[11px]")
+    const header = screen.getByText("ProjA").closest("button")!
+    expect(header.className).toContain("text-xs")
+    expect(header.className).not.toContain("text-[11px]")
   })
 })
 
