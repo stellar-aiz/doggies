@@ -42,7 +42,7 @@ def test_existing_record_is_not_overwritten(tmp_path):
     assert _read(path)[1] == "最初"
 
 
-def test_list_turns_groups_by_chat_key_and_skips_legacy_records(tmp_path):
+def test_list_chats_groups_by_chat_key_and_skips_legacy_records(tmp_path):
     """#180 AC-3: 旧形式（session_key 無し）は一覧に出さず結合もしない。元ファイルは変えず、外した件数を残す。"""
 
     def save(run_id, at, author, key, prompt, reply, changed, session="s1", resume=None):
@@ -88,7 +88,7 @@ def test_list_turns_groups_by_chat_key_and_skips_legacy_records(tmp_path):
     assert next(e for e in listed["events"] if e["event"] == "journal_listed")["legacy_skipped"] == 2
 
 
-def test_list_turns_keeps_valid_records_when_one_is_broken(tmp_path):
+def test_list_chats_keeps_valid_records_when_one_is_broken(tmp_path):
     _turn(tmp_path, "valid")
     (tmp_path / journal.TURNS_RELDIR / "broken.md").write_text("broken", encoding="utf-8")
     result = CliRunner().invoke(cli, ["doberman", "list-chats", "--json", "--", str(tmp_path)])

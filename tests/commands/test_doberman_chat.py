@@ -941,7 +941,7 @@ async def test_key_context_proposal_can_be_reopened_and_applied(tmp_path, monkey
     )
     assert waiting_key(context_proposals.sniff_status(tmp_path), "proposal") == key
     assert not (tmp_path / "0_KeyContext/charter.md").exists()
-    turns = journal.list_turns(tmp_path)["conversations"][0]["turns"]
+    turns = journal.turns_of(tmp_path, key)
     assert "+approved" in turns[0]["reply"]
     revision = turns[0]["proposal_revision"]
     assert revision == turns[0]["run_id"]

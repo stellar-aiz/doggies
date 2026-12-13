@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   DOBERMAN_SNIFF_TARGETS, deleteDobermanChat, runDobermanAutoPatrol, runDobermanContextProposalStart,
   runDobermanChatTurns, runDobermanDismissProposal, runDobermanListChats, runDobermanPatrol, runDobermanPatrolDue, runDobermanPatrolStopped, runDobermanSniff,
-  type DobermanHistory, type DobermanMinutesStatus, type DobermanPatrolLimit, type DobermanPatrolResult,
+  type DobermanConversation, type DobermanHistory, type DobermanMinutesStatus, type DobermanPatrolLimit, type DobermanPatrolResult,
   type DobermanProposalCheck, type DobermanProposalLedger, type DobermanSniffTarget,
 } from "@/lib/doberman"
 import { closeDobermanChat, forgetDobermanChat, jobRunning, listDobermanJobs, mergeSnapshot, newKey, sendDobermanContextProposal, sendDobermanPrompt, startDobermanChat, stopDobermanTurn, type DobermanJob } from "@/lib/doberman-jobs"
@@ -11,7 +11,7 @@ import { useMinutesJob } from "@/hooks/useMinutesJob"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { appendAppLog } from "@/lib/app-log"
 import { REPO_ROOT } from "@/lib/repoRoot"
-import { DobermanChatContext, savedTurnsKey, type DobermanChatContextType, type DobermanPatrolJob, type DobermanProposalStatus, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
+import { DobermanChatContext, savedTurnsKey, savedTurnsStamp, type DobermanChatContextType, type DobermanPatrolJob, type DobermanProposalStatus, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
 
 /** tidyRunning は、開いたときに裏で起動した整理の会話で、最初のターンが終わるまでの鍵（#3735）。 */
 type ProposalState = { check?: DobermanProposalCheck; ledger?: DobermanProposalLedger; tidyRunning?: string | null }
@@ -140,7 +140,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], loading: false, error: String(error) } }))
     })
   }, [])
-  const loadSavedTurns = useCallback((projectDir: string, chatKey: string, stamp: string) => {
+  const loadSavedTurns = useCallback((projectDir: string, conversation: DobermanConversation) => {
+    const { id: chatKey } = conversation
+    const stamp = savedTurnsStamp(conversation)
     const id = savedTurnsKey(projectDir, chatKey)
     const seq = (savedTurnsSeq.current[id] ?? 0) + 1
     savedTurnsSeq.current[id] = seq

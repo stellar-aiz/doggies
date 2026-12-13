@@ -55,7 +55,8 @@ export type DobermanChatContextType = {
    * stamp は読んだときの一覧のターン数と最後のターン（`savedTurnsStamp`）。
    */
   savedTurns: Record<string, { stamp: string; loading: boolean; turns?: DobermanSavedTurn[]; error?: string }>
-  loadSavedTurns: (projectDir: string, chatKey: string, stamp: string) => void
+  /** 一覧の 1 行の本文を読む。読んだときの印（`savedTurnsStamp`）を添えて持つ。 */
+  loadSavedTurns: (projectDir: string, conversation: DobermanConversation) => void
   minutes: Record<string, DobermanMinutesStatus>
   proposalStatus: Partial<Record<string, DobermanProposalStatus>>
   tidyStatus: Partial<Record<string, DobermanTidyStatus>>

@@ -8,7 +8,7 @@ The list and the turns of one conversation are separate reads (#183). ``index.js
 conversation key, recorded time and author only (no prompt or reply). It is rebuilt from the turn files whenever it is
 missing or invalid and is otherwise updated by the difference of file names; turn files are never rewritten (O_EXCL),
 so a known name keeps its entry. Unreadable turns are not indexed and are retried on every read. Deletion does not
-trust the index and reads every turn file (``list_turns``).
+trust the index and reads every turn file (``turns_of``).
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from __future__ import annotations
 import getpass
 import json
 import sys
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -124,30 +125,9 @@ def _read_turn(path: Path, project: Path) -> dict:
 UNTITLED_CHAT = "無題の会話"
 
 
-def _group_turns(turns: list[dict]) -> list[dict]:
-    """会話の鍵（chat_key）だけで集約する。旧形式の結合（作者・provider ID の鎖）は持たない（#180）。"""
-    grouped: dict[str, list[dict]] = {}
-    for turn in turns:
-        grouped.setdefault(turn["chat_key"], []).append(turn)
-    conversations = []
-    for key, members in grouped.items():
-        members.sort(key=lambda item: (datetime.fromisoformat(item["at"]).timestamp(), item["run_id"]))
-        conversations.append(
-            {
-                "id": key,
-                "chat_key": key,
-                "resumable": False,
-                "at": members[-1]["at"],
-                "author": members[0]["author"],
-                "title": UNTITLED_CHAT,
-                "turns": members,
-            }
-        )
-    conversations.sort(
-        key=lambda item: (datetime.fromisoformat(item["at"]).timestamp(), item["turns"][-1]["run_id"]),
-        reverse=True,
-    )
-    return conversations
+def _order(at: str, run_id: str) -> tuple[float, str]:
+    """ターンと会話の時系列の並び（記録日時、同時刻は run_id）。"""
+    return datetime.fromisoformat(at).timestamp(), run_id
 
 
 _READ_ERRORS = {
@@ -158,6 +138,7 @@ _READ_ERRORS = {
     "run_id_mismatch",
     "invalid_timestamp",
 }
+_FAILURES = (OSError, ValueError, SessionLockError)
 
 
 def _try_read(path: Path, project: Path, invalid: list[dict]) -> dict | None:
@@ -176,20 +157,12 @@ def _turn_paths(project: Path) -> list[Path]:
     return sorted(root.glob("*.md"))
 
 
-def list_turns(project: Path) -> dict:
-    """全ターンを原本から読む。削除の対象を索引に頼らず決めるために使う（#183）。旧形式は数えて外す（#180）。"""
-    turns: list[dict] = []
-    invalid: list[dict] = []
-    legacy = 0
-    for path in _turn_paths(project):
-        turn = _try_read(path, project, invalid)
-        if turn is None:
-            continue
-        if turn["chat_key"]:
-            turns.append(turn)
-        else:
-            legacy += 1
-    return {"conversations": _group_turns(turns), "invalid": invalid, "legacy_skipped": legacy}
+def turns_of(project: Path, key: str) -> list[dict]:
+    """1 会話のターンを、索引に頼らず全ターンの原本から集める（古い順）。削除の対象を決めるのに使う（#183）。"""
+    turns = [
+        turn for path in _turn_paths(project) if (turn := _try_read(path, project, [])) and turn["chat_key"] == key
+    ]
+    return sorted(turns, key=lambda turn: _order(turn["at"], turn["run_id"]))
 
 
 def _valid_entry(name: str, entry: object) -> bool:
@@ -208,32 +181,33 @@ def _valid_entry(name: str, entry: object) -> bool:
     return True
 
 
-def _load_index(project: Path) -> tuple[dict[str, dict] | None, str]:
+def _load_index(project: Path) -> tuple[dict[str, dict] | None, str, str | None]:
     """保存済みの索引と、今回の更新の種類（``initial`` / ``rebuild`` / ``incremental``）と、作り直す理由。"""
     try:
         data = records.read_document(project, CHAT_RELDIR, INDEX_NAME)
     except (OSError, UnicodeError, ValueError, records.JournalError, SessionLockError) as exc:
-        return None, f"rebuild:{type(exc).__name__}"
+        return None, "rebuild", type(exc).__name__
     if data is None:
-        return None, "initial"
+        return None, "initial", None
     entries = data.get("turns")
     if (
         data.get("version") != INDEX_VERSION
         or not isinstance(entries, dict)
         or not all(_valid_entry(name, entry) for name, entry in entries.items())
     ):
-        return None, "rebuild:invalid_index"
-    return entries, "incremental"
+        return None, "rebuild", "invalid_index"
+    return entries, "incremental", None
 
 
-def _update_index(project: Path) -> tuple[dict[str, dict], dict[str, dict], dict]:
-    """ファイル名 → ``{chat_key, at, author}`` の索引と、今回読んだターン（ファイル名 → ターン）と、更新の状態。
+# stellar:debt(scope) Husky の索引と同じ差分更新を犬ごとに持つ。upgrade: 犬名を持たない共有 service へ移す
+def _update_index(project: Path) -> tuple[dict[str, dict], dict[str, dict], list[dict], dict]:
+    """索引（ファイル名 → ``{chat_key, at, author}``）、今回読んだターン、読めなかった記録、更新の状態を返す。
 
     ``turns/`` の名前一覧との差分だけを読む。読めなかったターンは索引に入れない（書き込み途中を壊れたまま覚えない）。
     索引を書けなくても結果は返す（索引は作り直せる補助で、失敗は状態の ``write_failed`` に残す）。
     """
     paths = {path.name: path for path in _turn_paths(project)}
-    cached, mode = _load_index(project)
+    cached, mode, rebuild_reason = _load_index(project)
     entries = {name: entry for name, entry in (cached or {}).items() if name in paths}
     dropped = len(cached or {}) - len(entries)
     fresh: dict[str, dict] = {}
@@ -250,40 +224,36 @@ def _update_index(project: Path) -> tuple[dict[str, dict], dict[str, dict], dict
             records.publish_document(project, CHAT_RELDIR, INDEX_NAME, {"version": INDEX_VERSION, "turns": entries})
         except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
             write_failed = type(exc).__name__
-    mode, _, rebuild_reason = mode.partition(":")
     state = {
         "index_mode": mode,
-        "rebuild_reason": rebuild_reason or None,
+        "rebuild_reason": rebuild_reason,
         "indexed": len(entries),
         "read": len(fresh),
         "dropped": dropped,
         "write_failed": write_failed,
     }
-    return entries, fresh, state | {"invalid": invalid}
-
-
-def _sort_key(entry: dict, name: str) -> tuple[float, str]:
-    return datetime.fromisoformat(entry["at"]).timestamp(), Path(name).stem
+    return entries, fresh, invalid, state
 
 
 def list_chats(project: Path) -> dict:
     """会話の一覧（本文を含まない、#183）。会話はターン記録（の索引）から作り、題名・再開可否は会話の記録で確かめる。
 
     ``started_at`` は先頭ターンの記録日時（応答の保存時刻）、``at`` は最終ターンの記録日時。並びは ``at`` の新しい順。
-    再開情報が欠けた・読めない会話も理由つきで残す。
+    再開情報が欠けた・読めない会話も理由つきで残す。旧形式（chat_key 無し）は数えて外す（#180）。
     """
-    entries, _fresh, state = _update_index(project)
-    grouped: dict[str, list[tuple[str, dict]]] = {}
+    entries, _fresh, invalid, state = _update_index(project)
+    grouped: dict[str, list[tuple[float, str, dict]]] = {}
     legacy = 0
     for name, entry in entries.items():
         if entry["chat_key"] is None:
             legacy += 1
         else:
-            grouped.setdefault(entry["chat_key"], []).append((name, entry))
+            grouped.setdefault(entry["chat_key"], []).append((*_order(entry["at"], Path(name).stem), entry))
     conversations = []
+    # stellar:debt(perf) 題名・再開可否のため一覧のたびに会話の記録を 1 件ずつ読む。upgrade: 記録の更新時刻で索引に持つ
     for key, members in grouped.items():
-        members.sort(key=lambda item: _sort_key(item[1], item[0]))
-        first, last = members[0][1], members[-1][1]
+        members.sort(key=lambda member: member[:2])
+        first, last = members[0][2], members[-1]
         conversation = {
             "id": key,
             "chat_key": key,
@@ -291,11 +261,11 @@ def list_chats(project: Path) -> dict:
             "resume_reason": None,
             "backend": None,
             "started_at": first["at"],
-            "at": last["at"],
+            "at": last[2]["at"],
             "author": first["author"],
             "title": UNTITLED_CHAT,
             "turn_count": len(members),
-            "last_run_id": Path(members[-1][0]).stem,
+            "last_run_id": last[1],
         }
         try:
             metadata = records.read(project, key)
@@ -306,12 +276,14 @@ def list_chats(project: Path) -> dict:
                 conversation["title"] = metadata["title"]
         except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
             conversation["resume_reason"] = type(exc).__name__
-        conversations.append(conversation)
-    conversations.sort(
-        key=lambda item: (datetime.fromisoformat(item["at"]).timestamp(), item["last_run_id"]), reverse=True
-    )
-    invalid = state.pop("invalid")
-    return {"conversations": conversations, "invalid": invalid, "legacy_skipped": legacy, "index": state}
+        conversations.append((last[:2], conversation))
+    conversations.sort(key=lambda item: item[0], reverse=True)
+    return {
+        "conversations": [conversation for _, conversation in conversations],
+        "invalid": invalid,
+        "legacy_skipped": legacy,
+        "index": state,
+    }
 
 
 def chat_turns(project: Path, key: str) -> dict:
@@ -320,8 +292,7 @@ def chat_turns(project: Path, key: str) -> dict:
     所属は原本の ``session_key`` で確かめ、合わないものは返さない。会話の記録（再開情報）の有無は見ない。
     """
     validate_chat_key(key)
-    entries, fresh, state = _update_index(project)
-    invalid = state.pop("invalid")
+    entries, fresh, invalid, state = _update_index(project)
     turns = []
     mismatched = 0
     read = 0
@@ -338,47 +309,59 @@ def chat_turns(project: Path, key: str) -> dict:
             mismatched += 1
             continue
         turns.append(turn)
-    turns.sort(key=lambda item: (datetime.fromisoformat(item["at"]).timestamp(), item["run_id"]))
+    turns.sort(key=lambda turn: _order(turn["at"], turn["run_id"]))
     state |= {"target_read": read, "mismatched": mismatched}
     return {"chat_key": key, "turns": turns, "invalid": invalid, "index": state}
 
 
-def _log_index(log: RunLog, state: dict) -> None:
-    if state["write_failed"]:
-        log.event_sync("journal_index_write_failed", stage="journal", reason=state["write_failed"])
-    log.event_sync(
-        "journal_index_ready",
-        stage="journal",
-        mode=state["index_mode"],
-        rebuild_reason=state["rebuild_reason"],
-        indexed=state["indexed"],
-        read=state["read"],
-        dropped=state["dropped"],
-    )
-
-
-def run_list_chats(dir: str, *, json_output: bool = False) -> None:
+def _run_read(
+    dir: str, run_kind: str, read: Callable[[Path], dict], summary: Callable[[dict], tuple[str, dict]]
+) -> dict:
+    """一覧・本文の読み取りを 1 つの RunLog に残す。読めない記録と索引の状態は共通の語彙で出す（#183）。"""
     project = Path(dir).resolve()
     if not project.is_dir():
         raise ValueError("project_directory_missing")
-    with RunLog(cwd=project, dog="doberman", run_kind="list-chats") as log:
+    with RunLog(cwd=project, dog="doberman", run_kind=run_kind) as log:
         try:
-            result = list_chats(project)
-        except (OSError, ValueError) as exc:
+            result = read(project)
+        except _FAILURES as exc:
             log.event_sync("journal_read_failed", stage="journal", reason=type(exc).__name__)
             log.mark_failed(type(exc).__name__)
             raise
         for item in result["invalid"]:
             log.event_sync("journal_unreadable", stage="journal", file=item["file"], reason=item["reason"])
-        _log_index(log, result["index"])
+        state = result["index"]
+        if state["write_failed"]:
+            log.event_sync("journal_index_write_failed", stage="journal", reason=state["write_failed"])
         log.event_sync(
-            "journal_listed",
+            "journal_index_ready",
             stage="journal",
-            turns=sum(c["turn_count"] for c in result["conversations"]),
-            conversations=len(result["conversations"]),
-            invalid=len(result["invalid"]),
-            legacy_skipped=result["legacy_skipped"],
+            mode=state["index_mode"],
+            rebuild_reason=state["rebuild_reason"],
+            indexed=state["indexed"],
+            read=state["read"],
+            dropped=state["dropped"],
         )
+        event, fields = summary(result)
+        log.event_sync(event, stage="journal", **fields)
+    return result
+
+
+def run_list_chats(dir: str, *, json_output: bool = False) -> None:
+    result = _run_read(
+        dir,
+        "list-chats",
+        list_chats,
+        lambda result: (
+            "journal_listed",
+            {
+                "turns": sum(c["turn_count"] for c in result["conversations"]),
+                "conversations": len(result["conversations"]),
+                "invalid": len(result["invalid"]),
+                "legacy_skipped": result["legacy_skipped"],
+            },
+        ),
+    )
     if json_output:
         event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope("turns_listed", result))
     else:
@@ -387,26 +370,19 @@ def run_list_chats(dir: str, *, json_output: bool = False) -> None:
 
 
 def run_chat_turns(dir: str, *, chat_key: str, json_output: bool = False) -> None:
-    project = Path(dir).resolve()
-    if not project.is_dir():
-        raise ValueError("project_directory_missing")
-    with RunLog(cwd=project, dog="doberman", run_kind="chat-turns") as log:
-        try:
-            result = chat_turns(project, chat_key)
-        except (OSError, ValueError, SessionLockError) as exc:
-            log.event_sync("journal_read_failed", stage="journal", reason=type(exc).__name__)
-            log.mark_failed(type(exc).__name__)
-            raise
-        for item in result["invalid"]:
-            log.event_sync("journal_unreadable", stage="journal", file=item["file"], reason=item["reason"])
-        _log_index(log, result["index"])
-        log.event_sync(
+    result = _run_read(
+        dir,
+        "chat-turns",
+        lambda project: chat_turns(project, chat_key),
+        lambda result: (
             "chat_turns_read",
-            stage="journal",
-            turns=len(result["turns"]),
-            target_read=result["index"]["target_read"],
-            mismatched=result["index"]["mismatched"],
-        )
+            {
+                "turns": len(result["turns"]),
+                "target_read": result["index"]["target_read"],
+                "mismatched": result["index"]["mismatched"],
+            },
+        ),
+    )
     if json_output:
         event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope("saved_turns_listed", result))
     else:

@@ -34,13 +34,7 @@ def delete(project: Path, key: str) -> int:
     with acquire_chat_lock(project, key):
         # Read all candidates safely before changing anything. Invalid unrelated
         # records remain untouched, rather than broad directory deletion.
-        history = journal.list_turns(project)
-        turns = [
-            turn
-            for conversation in history["conversations"]
-            if conversation.get("chat_key") == key
-            for turn in conversation["turns"]
-        ]
+        turns = journal.turns_of(project, key)
         for turn in turns:
             _unlink(project, journal.TURNS_RELDIR, f"{turn['run_id']}.md")
         _unlink(project, records.SESSIONS_RELDIR, f"{key}.json")

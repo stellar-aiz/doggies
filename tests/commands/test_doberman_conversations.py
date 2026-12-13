@@ -28,7 +28,7 @@ def test_delete_only_target_and_is_retryable(tmp_path):
     assert records.read(tmp_path, a) is None
     assert records.read(tmp_path, b) is not None
     assert business.read_text() == "business"
-    assert len(journal.list_turns(tmp_path)["conversations"]) == 1
+    assert journal.turns_of(tmp_path, a) == [] and len(journal.turns_of(tmp_path, b)) == 1
     assert [c["chat_key"] for c in journal.list_chats(tmp_path)["conversations"]] == [b]
 
 

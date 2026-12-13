@@ -82,6 +82,9 @@ function KeyContextSize({ size, tidy }: { size: DobermanKeyContextSize; tidy?: D
   )
 }
 
+/** 会話一覧の 1 行。startedAt は年月の分類に使う開始日時（先頭ターンの記録日時）で、保存前の会話には無い（#183）。 */
+type Row = { key: string; title: string; running: boolean; deletable: boolean; startedAt?: string }
+
 /** Conversation identity is independent of the selected project and provider ID. */
 export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }) {
   useUiTranslation()
@@ -177,7 +180,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   useEffect(() => {
     if (!projectDir || !saved || !savedStamp || savedBody?.loading) return
     if (savedBody?.stamp === savedStamp && (savedBody.turns || savedBody.error)) return
-    loadSavedTurns(projectDir, saved.id, savedStamp)
+    loadSavedTurns(projectDir, saved)
   }, [projectDir, saved, savedStamp, savedBody, loadSavedTurns])
   useEffect(() => {
     if (projectDir && !selected[projectDir]) newChat(projectDir)
@@ -236,22 +239,31 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
     })
   }
   // 一覧に載るのは会話の鍵を持つ記録だけ（#180。旧形式は CLI が外す）なので、保存済みの会話は削除できる。
-  // startedAt は年月の分類に使う開始日時（先頭ターンの記録日時、#183）。保存前の会話には無い。
-  type Row = { key: string; title: string; running: boolean; deletable: boolean; startedAt?: string }
-  const rows = new Map<string, Row>((history?.data?.conversations ?? []).map(c => [c.id, { key: c.id, title: c.title, running: false, deletable: true, startedAt: c.started_at }]))
-  for (const current of Object.values(jobs).filter(j => j.projectDir === projectDir && j.turns[0]?.result?.proposal_outcome !== 'no_change')) rows.set(current.chatKey, { ...rows.get(current.chatKey), key: current.chatKey, title: current.title || rows.get(current.chatKey)?.title || (current.turns[0] && splitAttachmentPrompt(current.turns[0].prompt).text) || uiT('新しい会話'), running: jobRunning(current), deletable: true })
-  // 送信準備中で job がまだ無い会話も一覧に残し、戻った後でも開き直せるようにする（#3384）。
-  for (const [pendingKey, dir] of Object.entries(pending)) if (dir === projectDir && !rows.has(pendingKey)) rows.set(pendingKey, { key: pendingKey, title: uiT('会話を準備中…'), running: true, deletable: false })
-  if (key && !rows.has(key)) rows.set(key, { key, title: uiT('新しい会話'), running: false, deletable: false })
-  // 実行中・返事待ち（更新案と整理の提案）・保存前の会話は、年月にかかわらず上に 1 度だけ出す。状態が解けたら開始月へ戻る（#183）。
-  const waiting = new Set(pendingRequests(proposal, projectDir ? tidyStatus?.[projectDir] : undefined).map(request => request.chatKey))
-  const pinnedRow = (row: Row) => row.running || !!pending[row.key] || waiting.has(row.key) || !row.startedAt
-  const pinned = [...rows.values()].filter(pinnedRow)
+  // 返答の差分のたびに描き直すので、行と年月のまとまりは元の値が変わったときだけ作り直す（#183）。
+  const conversations = history?.data?.conversations
+  const tidy = projectDir ? tidyStatus?.[projectDir] : undefined
   const now = new Date()
   const currentMonth = monthKey(now.getFullYear(), now.getMonth() + 1)
-  const historyGroups = groupByStartMonth([...rows.values()].filter(row => !pinnedRow(row)), row => row.startedAt ?? "", now)
-  const groupOpen = (group: string) => openGroups[`${projectDir ?? ""}::${group}`] ?? (group === currentMonth || group === "unknown")
-  const setGroupOpen = (group: string, open: boolean) => setOpenGroups(prev => ({ ...prev, [`${projectDir ?? ""}::${group}`]: open }))
+  const { waiting, pinned, historyGroups } = useMemo(() => {
+    const rows = new Map<string, Row>((conversations ?? []).map(c => [c.id, { key: c.id, title: c.title, running: false, deletable: true, startedAt: c.started_at }]))
+    for (const current of Object.values(jobs).filter(j => j.projectDir === projectDir && j.turns[0]?.result?.proposal_outcome !== 'no_change')) rows.set(current.chatKey, { ...rows.get(current.chatKey), key: current.chatKey, title: current.title || rows.get(current.chatKey)?.title || (current.turns[0] && splitAttachmentPrompt(current.turns[0].prompt).text) || uiT('新しい会話'), running: jobRunning(current), deletable: true })
+    // 送信準備中で job がまだ無い会話も一覧に残し、戻った後でも開き直せるようにする（#3384）。
+    for (const [pendingKey, dir] of Object.entries(pending)) if (dir === projectDir && !rows.has(pendingKey)) rows.set(pendingKey, { key: pendingKey, title: uiT('会話を準備中…'), running: true, deletable: false })
+    if (key && !rows.has(key)) rows.set(key, { key, title: uiT('新しい会話'), running: false, deletable: false })
+    // 実行中・返事待ち（更新案と整理の提案）・保存前の会話は、年月にかかわらず上に 1 度だけ出す。状態が解けたら開始月へ戻る。
+    const waiting = new Set(pendingRequests(proposal, tidy).map(request => request.chatKey))
+    const pinned: Row[] = []
+    const rest: Row[] = []
+    for (const row of rows.values()) (row.running || !!pending[row.key] || waiting.has(row.key) || !row.startedAt ? pinned : rest).push(row)
+    const [year, month] = currentMonth.split("-").map(Number)
+    return { waiting, pinned, historyGroups: groupByStartMonth(rest, row => row.startedAt ?? "", new Date(year, month - 1, 1)) }
+  }, [conversations, jobs, pending, key, projectDir, proposal, tidy, currentMonth])
+  const groupKey = (group: string) => `${projectDir ?? ""}::${group}`
+  // 畳んだまとまりの行は作らない（開いたときだけ描く）。
+  const groupProps = (group: string) => {
+    const open = openGroups[groupKey(group)] ?? (group === currentMonth || group === "unknown")
+    return { open, onOpenChange: (next: boolean) => setOpenGroups(prev => ({ ...prev, [groupKey(group)]: next })) }
+  }
   const deleteDisabledReason = (row: { key: string; running: boolean }) => {
     const connection = jobs[row.key]?.connection
     return row.running || pending[row.key] || connection === 'starting' || connection === 'closing' ? '実行中の会話は削除できません' : null
@@ -263,12 +275,12 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
       onSelect={() => projectDir && select(projectDir, row.key)}
       menu={row.deletable ? { items: Item => <ChatDeleteAction Item={Item} {...deleteAction} /> } : undefined} />
   }
-  const monthGroup = (month: MonthGroup<Row>, nested = false) => (
-    <ChatGroup key={month.key} nested={nested} label={uiT("{{year}}年{{month}}月", { year: month.year, month: month.month })} count={month.items.length}
-      open={groupOpen(month.key)} onOpenChange={open => setGroupOpen(month.key, open)}>
-      {month.items.map(chatRow)}
+  const monthGroup = (month: MonthGroup<Row>, nested = false) => {
+    const props = groupProps(month.key)
+    return <ChatGroup key={month.key} nested={nested} label={uiT("{{year}}年{{month}}月", { year: month.year, month: month.month })} count={month.items.length} {...props}>
+      {props.open && month.items.map(chatRow)}
     </ChatGroup>
-  )
+  }
   return <div className="flex h-full min-h-0 w-full">
     {deleteTarget && projectDir && <ChatDeleteDialog targetId={`${projectDir}::doberman::${deleteTarget.key}`} targetTitle={deleteTarget.title}
       onClose={() => setDeleteTarget(null)}
@@ -284,14 +296,12 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
       {!!history?.data?.invalid.length && <p role="status">{uiT('一部の記録を読み込めませんでした')} ({history.data.invalid.length})</p>}
       {pinned.map(chatRow)}
       {historyGroups.map(group => group.kind === "year" ? (
-        <ChatGroup key={group.key} label={uiT("{{year}}年", { year: group.year })} count={group.count}
-          open={groupOpen(group.key)} onOpenChange={open => setGroupOpen(group.key, open)}>
-          {group.months.map(month => monthGroup(month, true))}
+        <ChatGroup key={group.key} label={uiT("{{year}}年", { year: group.year })} count={group.count} {...groupProps(group.key)}>
+          {groupProps(group.key).open && group.months.map(month => monthGroup(month, true))}
         </ChatGroup>
       ) : group.kind === "month" ? monthGroup(group) : (
-        <ChatGroup key={group.key} label={uiT("日付不明")} count={group.items.length}
-          open={groupOpen(group.key)} onOpenChange={open => setGroupOpen(group.key, open)}>
-          {group.items.map(chatRow)}
+        <ChatGroup key={group.key} label={uiT("日付不明")} count={group.items.length} {...groupProps(group.key)}>
+          {groupProps(group.key).open && group.items.map(chatRow)}
         </ChatGroup>
       ))}
     </ChatList>}
@@ -313,7 +323,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         {saved && savedBody?.loading && <StatusNote tone="muted" role="status">{uiT('会話を読み込み中…')}</StatusNote>}
         {saved && savedBody?.error && !savedBody.loading && <div role="alert" className="space-y-1">
           <StatusNote tone="error">{uiT('会話履歴を読み込めませんでした')}: {savedBody.error}</StatusNote>
-          <Button size="sm" variant="outline" onClick={() => projectDir && savedStamp && state.loadSavedTurns(projectDir, saved.id, savedStamp)}>{uiT('再試行')}</Button>
+          <Button size="sm" variant="outline" onClick={() => projectDir && state.loadSavedTurns(projectDir, saved)}>{uiT('再試行')}</Button>
         </div>}
         {/* ホームは hidden で隠すだけにする。外すと開いている文書・記憶のダイアログが閉じて未保存の編集が消える。 */}
         {projectDir && <div hidden={conversing} className="flex flex-col gap-4">
