@@ -179,9 +179,10 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
     refreshHistory(projectDir, 'first')
     refreshMinutes(projectDir)
   }, [projectDir, avatarActive, refreshHistory, refreshMinutes])
+  // 選んだ会話が一覧に無いと分かったときに 1 回だけ取る。取り直しても載らない会話で、タブを戻すたびに取らない。
   useEffect(() => {
-    if (projectDir && avatarActive && unlisted) refreshHistory(projectDir, 'unlisted')
-  }, [projectDir, avatarActive, unlisted, refreshHistory])
+    if (projectDir && unlisted) refreshHistory(projectDir, 'unlisted')
+  }, [projectDir, key, unlisted, refreshHistory])
   useEffect(() => {
     if (projectDir && !selected[projectDir]) newChat(projectDir)
   }, [projectDir, selected, newChat])

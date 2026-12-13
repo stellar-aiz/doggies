@@ -67,7 +67,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     })
   }, [])
   const [histories, setHistories] = useState<Record<string, HistoryEntry>>({})
-  // 一覧の取得状態の正本。CLI を起動する前に同期で読み書きし、同じ案件の取得を重ねない（#189）。state は描画用の写し。
+  // 一覧の取得状態の正本。CLI を起動する前に同期で読み書きし、同じ案件の取得を重ねない（#189）。state は描画用の写しで、
+  // 書くのは putHistory だけにする。
   const historiesRef = useRef(histories)
   const putHistory = useCallback((projectDir: string, update: (entry: HistoryEntry | undefined) => HistoryEntry) => {
     historiesRef.current = { ...historiesRef.current, [projectDir]: update(historiesRef.current[projectDir]) }
@@ -139,7 +140,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 取得中の案件には次の取得を起動しない。reason が first なら取得済み（空を含む）の一覧を使い回し、失敗だけの案件は
   // 取り直す（#189）。判断は applog の `[doberman-history]` に残す。
   const refreshHistory = useCallback((projectDir: string, reason: HistoryRefreshReason = "retry") => {
-    const log = (line: string) => void appendAppLog(`[doberman-history] ${line} project=${projectDir}`).catch(() => {})
+    const log = projectLog("doberman-history", projectDir)
     const entry = historiesRef.current[projectDir]
     if (entry?.loading) return log("skipped=loading")
     if (reason === "first" && entry?.data) return log("reused")
@@ -473,9 +474,11 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
 }
 
 /** 自動整備の applog（#3489）。語彙は `doggies doctor doberman` の docstring が正本。 */
-function autoPatrolLog(projectDir: string) {
-  return (line: string) => void appendAppLog(`[doberman-auto-patrol] ${line} project=${projectDir}`).catch(() => {})
+/** applog に `[{topic}] {line} project=…` の 1 行を書く。書けなくても処理は止めない。 */
+function projectLog(topic: string, projectDir: string) {
+  return (line: string) => void appendAppLog(`[${topic}] ${line} project=${projectDir}`).catch(() => {})
 }
+const autoPatrolLog = (projectDir: string) => projectLog("doberman-auto-patrol", projectDir)
 
 /** 保存済みの本文の鍵。案件ごとに分け、別の案件の同じ鍵と混ざらないようにする（#183）。 */
 function savedTurnsKey(projectDir: string, chatKey: string) {

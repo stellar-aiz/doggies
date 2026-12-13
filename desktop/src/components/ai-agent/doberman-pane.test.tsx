@@ -1264,6 +1264,15 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
 // --- #189: タブを戻すたびに一覧を取り直さない ----------------------------------------
 const show = (view: ReturnType<typeof mount>, avatarActive: boolean) =>
   view.rerender(<DobermanChatProvider><DobermanPane avatarActive={avatarActive} /></DobermanChatProvider>)
+/** 別のタブへ移って戻る、を times 回。 */
+const bounce = (view: ReturnType<typeof mount>, times = 1) => { for (let i = 0; i < times; i++) { show(view, false); show(view, true) } }
+/** 次の一覧取得を止めておき、release で返させる。 */
+const holdList = () => {
+  let release = () => {}
+  mock.listGate = new Promise<void>(resolve => { release = resolve })
+  return () => act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 0)) })
+}
+const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
 it('#189 AC-1: 最初の表示で 1 回だけ一覧を取り、タブを 3 往復しても取り直さない。空の一覧でも同じ。議事録は表示ごとに取り直す', async () => {
   for (const conversations of [[saved('sk1-a', '会話A')], []]) {
     cleanup(); mock.listCalls = 0; mock.statusCalls = 0
@@ -1272,19 +1281,18 @@ it('#189 AC-1: 最初の表示で 1 回だけ一覧を取り、タブを 3 往�
     await waitFor(() => expect(mock.listCalls).toBe(1))
     await waitFor(() => expect(screen.queryByText('履歴を読み込み中…')).toBeNull())
     const sniffs = mock.statusCalls
-    for (let i = 0; i < 3; i++) { show(view, false); show(view, true) }
+    bounce(view, 3)
     await waitFor(() => expect(mock.statusCalls).toBe(sniffs + 3))
     expect(mock.listCalls).toBe(1)
     if (conversations.length) expect(screen.getByRole('button', { name: '会話A' })).toBeTruthy()
   }
 })
 it('#189 AC-2: 取得中にタブを往復しても同じ案件の取得を重ねず、A→B→A でも案件ごとに 1 回で、遅れた結果は混ざらない', async () => {
-  let release = () => {}
-  mock.listGate = new Promise<void>(resolve => { release = resolve })
+  const release = holdList()
   mock.history.conversations.push(saved('sk1-a', '会話A'))
   const view = mount()
   await waitFor(() => expect(mock.listCalls).toBe(1))
-  for (let i = 0; i < 3; i++) { show(view, false); show(view, true) }
+  bounce(view, 3)
   expect(mock.listCalls).toBe(1)
   // 案件 A の取得が遅れている間に B へ移り、B の一覧（空）を受け取ってから A へ戻る。
   mock.history = { conversations: [], invalid: [] }
@@ -1296,7 +1304,7 @@ it('#189 AC-2: 取得中にタブを往復しても同じ案件の取得を重�
   mock.project = '/project'
   show(view, true)
   expect(screen.getByText('履歴を読み込み中…')).toBeTruthy()
-  await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 0)) })
+  await release()
   expect(await screen.findByRole('button', { name: '会話A' })).toBeTruthy()
   mock.project = '/project-b'
   show(view, true)
@@ -1308,12 +1316,11 @@ it('#189 AC-2: 再試行ボタンを続けて押しても、取得中は次の�
   const user = userEvent.setup()
   mount()
   await screen.findByRole('alert')
-  let release = () => {}
-  mock.listGate = new Promise<void>(resolve => { release = resolve })
+  const release = holdList()
   const retry = within(screen.getByRole('alert')).getByRole('button', { name: '再試行' })
   await user.click(retry); await user.click(retry); await user.click(retry)
   expect(mock.listCalls).toBe(2)
-  await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 0)) })
+  await release()
 })
 it('#189 AC-3: 初回の取得に失敗したら再試行で一覧を出し、以後のタブ切替では取り直さない。失敗だけの案件は次の表示で取り直す', async () => {
   mock.history.conversations.push(saved('sk1-a', '会話A'))
@@ -1322,17 +1329,17 @@ it('#189 AC-3: 初回の取得に失敗したら再試行で一覧を出し、�
   const view = mount()
   expect(within(await screen.findByRole('alert')).getByText(/list failed/)).toBeTruthy()
   // 失敗の反映そのものでは取り直さない。
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  await flush()
   expect(mock.listCalls).toBe(1)
   // 失敗だけの案件は、次に表示したときに取り直す。
   mock.listError = new Error('list failed again')
-  show(view, false); show(view, true)
+  bounce(view)
   await waitFor(() => expect(mock.listCalls).toBe(2))
   expect(within(await screen.findByRole('alert')).getByText(/list failed again/)).toBeTruthy()
   await user.click(within(screen.getByRole('alert')).getByRole('button', { name: '再試行' }))
   expect(await screen.findByRole('button', { name: '会話A' })).toBeTruthy()
   expect(screen.queryByRole('alert')).toBeNull()
-  for (let i = 0; i < 3; i++) { show(view, false); show(view, true) }
+  bounce(view, 3)
   expect(mock.listCalls).toBe(3)
 })
 it('#189 AC-6: 一覧の取得後に始めて終えた会話を選ぶと一覧を 1 回取り直し、保存済みの本文が揃うまで再開できない', async () => {
@@ -1347,19 +1354,31 @@ it('#189 AC-6: 一覧の取得後に始めて終えた会話を選ぶと一覧�
   mock.history.conversations.push({ ...saved(key, '後から始めた会話'), backend: 'claude', turns: [{ run_id: 'tk1-n', at: '2026-12-13T00:00:00Z', prompt: '質問N', reply: '回答N' } as DobermanSavedTurn] })
   await screen.findByRole('button', { name: '後から始めた会話' })
   // 選ぶまでは取り直さない（タブ往復でも）。
-  show(view, false); show(view, true)
+  bounce(view)
   expect(mock.listCalls).toBe(1)
-  let release = () => {}
-  mock.listGate = new Promise<void>(resolve => { release = resolve })
+  const release = holdList()
   await user.click(screen.getByRole('button', { name: '後から始めた会話' }))
   await waitFor(() => expect(mock.listCalls).toBe(2))
   expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(true)
-  await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 0)) })
+  await release()
   await waitFor(() => expect(mock.turnsCalls).toContain(key))
   await waitFor(() => expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(false))
   expect(screen.getAllByText('回答N')).toHaveLength(1)
   // 一覧に載った後は、選び直してもタブを往復しても取り直さない。
-  show(view, false); show(view, true)
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  bounce(view)
+  await flush()
+  expect(mock.listCalls).toBe(2)
+})
+it('#189 AC-6: 取り直しても一覧に載らない会話は、タブを戻すたびには取り直さない', async () => {
+  const job = makeJob('sk1-ghost'); job.title = '載らない会話'; job.connection = 'closed'; job.canSend = false
+  job.turns = [{ turnKey: 'tk1-g', prompt: '質問G', text: '回答G', status: 'completed', startedAt: 1, receivedAt: 0, sent: true, stopRequested: false, result: { history_persisted: true } }]
+  mock.jobs = [job]
+  const user = userEvent.setup()
+  const view = mount()
+  await user.click(await screen.findByRole('button', { name: '載らない会話' }))
+  await waitFor(() => expect(mock.listCalls).toBe(2))
+  await waitFor(() => expect(screen.queryByText('履歴を読み込み中…')).toBeNull())
+  bounce(view, 3)
+  await flush()
   expect(mock.listCalls).toBe(2)
 })
