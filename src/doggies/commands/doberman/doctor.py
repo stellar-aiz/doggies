@@ -120,6 +120,13 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する
 ``due_failed detail=…``・``started``・``stop_requested``・``finished outcome=…``（``done``・``unfinished``・
 ``stopped``・``closed_without_result``・``failed detail=…``）・``stop_recorded recorded=…``・
 ``stop_record_failed detail=…``・``context_tidy_start_failed chat=…``（#3735）。各行の末尾に ``project=`` が付く。
+Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[doberman-history]`` を確認する（#189）。
+``started reason=first``（初回・失敗後）・``started reason=retry``（再試行）・``started reason=unlisted``
+（一覧に無い終了済みの会話を選んだ）・``reused``（取得済みの一覧を使い回した）・``skipped=loading``（取得中）・
+``failed detail=…``・``row_advanced added=…``（閉じた会話の保存済みのターンを一覧の行へ足した。
+次に選ぶと本文だけ読み直す）。
+同じ起動中のタブ切替では取り直さないので、一覧が古いと言われたら ``reused`` と最後の ``started`` を見る。
+各行の末尾に ``project=`` が付く。
 
 整備カードの「提案を見送る」（Issue #120、``doberman context-proposal --dismiss``）は、実行の種類
 ``context-proposal-dismiss`` として読む。会話も LLM も使わない。``context_proposal_dismiss`` の ``outcome`` が結果で、

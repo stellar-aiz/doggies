@@ -102,7 +102,13 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const saved = history?.data?.conversations.find(c => c.id === key)
   // 保存済みの会話の本文は選んだときだけ読む。揃うまで送らない（#183）。
   const savedBody = useSavedTurns(projectDir, saved)
-  const bodyReady = savedBody.ready
+  // 保存したことのある終了済みの会話を job だけで表示している（一覧が未取得・失敗、または一覧の取得後に始めて終えた）。
+  // Rust は終えた会話を時間がたつと手放し、再開すると本文と題名が空になるので、一覧に載って保存済みの本文が揃うまで
+  // 再開・送信させない。手元の本文は表示したままにする（#189）。
+  const awaitingSaved = !!job && job.connection === 'closed' && !saved && job.turns.some(t => t.result?.history_persisted)
+  // 取得済みの一覧に行が無いときだけ、選んだ会話のために一覧を取り直す。未取得・失敗は初回の取得と再試行に任せる。
+  const unlisted = awaitingSaved && !!history?.data
+  const bodyReady = savedBody.ready && !awaitingSaved
   const thinking = !!job && jobRunning(job)
   const turn = job?.turns.at(-1)
   const working = !!key && !!pending[key]
@@ -178,9 +184,14 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   }, [conversationKey, latestTurnKey, beginTurn])
   useEffect(() => {
     if (!projectDir || !avatarActive) return
-    refreshHistory(projectDir)
+    // 一覧は案件ごとに最初の表示で 1 回だけ取る。議事録・返事待ちの提案は表示のたびに取り直す（#189）。
+    refreshHistory(projectDir, 'first')
     refreshMinutes(projectDir)
   }, [projectDir, avatarActive, refreshHistory, refreshMinutes])
+  // 選んだ会話が一覧に無いと分かったときに 1 回だけ取る。取り直しても載らない会話で、タブを戻すたびに取らない。
+  useEffect(() => {
+    if (projectDir && unlisted) refreshHistory(projectDir, 'unlisted')
+  }, [projectDir, key, unlisted, refreshHistory])
   useEffect(() => {
     if (projectDir && !selected[projectDir]) newChat(projectDir)
   }, [projectDir, selected, newChat])
@@ -326,6 +337,10 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           <StatusNote tone="error">{uiT('会話履歴を読み込めませんでした')}: {savedBody.error}</StatusNote>
           <Button size="sm" variant="outline" onClick={savedBody.retry}>{uiT('再試行')}</Button>
         </div>}
+        {unlisted && !history?.loading && !history?.error && <div role="alert" className="space-y-1">
+          <StatusNote tone="error">{uiT('保存済みの会話の一覧にこの会話が見つかりません。過去の本文を確かめるまで、再開・送信できません')}</StatusNote>
+          <Button size="sm" variant="outline" onClick={() => projectDir && refreshHistory(projectDir, 'unlisted')}>{uiT('再試行')}</Button>
+        </div>}
         {saved && savedBody.incomplete && !savedBody.error && <div role="alert" className="space-y-1">
           <StatusNote tone="error">{uiT('会話履歴の一部を読み込めませんでした。再試行で読み直すまで、続けて送れません')}</StatusNote>
           <Button size="sm" variant="outline" onClick={savedBody.retry}>{uiT('再試行')}</Button>
@@ -379,7 +394,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
             <ChatAttachmentChips controls={attachments} />
           </>}
           leading={<ChatAttachmentPicker controls={attachments} />}
-          sendDisabled={(!input.trim() && savedAttachments.length === 0) || attachments.unready || !projectDir || working || notResumable || !bodyReady || job?.canSend === false || job?.connection === 'closing'} />
+          sendDisabled={(!input.trim() && savedAttachments.length === 0) || attachments.unready || !projectDir || working || notResumable || !bodyReady || (!closed && job?.canSend === false) || job?.connection === 'closing'} />
         </ChatAttachmentDropZone>
       </div></div>
     </div>

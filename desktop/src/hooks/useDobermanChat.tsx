@@ -61,7 +61,11 @@ export type DobermanChatContextType = {
   minutes: Record<string, DobermanMinutesStatus>
   proposalStatus: Partial<Record<string, DobermanProposalStatus>>
   tidyStatus: Partial<Record<string, DobermanTidyStatus>>
-  refreshHistory: (projectDir: string) => void
+  /**
+   * 案件の会話一覧を取る（#189）。取得中なら何もしない。`first`（パネルを表示した）は取得済みの一覧を使い回し、
+   * 未取得・失敗だけのときに取る。`retry`（再試行）と `unlisted`（一覧に無い終了済みの会話を選んだ）は取り直す。
+   */
+  refreshHistory: (projectDir: string, reason?: HistoryRefreshReason) => void
   refreshMinutes: (projectDir: string) => void
   /**
    * 返事待ちの更新案を、会話を開かずに見送る（Issue #120）。表示していた案の版を渡し、終わったら台帳を読み直す。
@@ -95,6 +99,8 @@ export type DobermanChatContextType = {
 export type DobermanSavedTurnsEntry = { fresh: boolean; loading: boolean; turns?: DobermanSavedTurn[]; complete: boolean; error?: string }
 /** 本文が今の一覧の行に欠けなく揃ったか。画面の表示（useSavedTurns）と送信直前の確認（#188）で共有する。 */
 export const savedBodyReady = (entry: DobermanSavedTurnsEntry | undefined) => !!entry?.turns && entry.fresh && entry.complete && !entry.loading
+
+export type HistoryRefreshReason = 'first' | 'retry' | 'unlisted'
 
 export const DobermanChatContext = createContext<DobermanChatContextType | null>(null)
 export function useDobermanChat() {
