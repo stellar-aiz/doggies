@@ -13,7 +13,7 @@ connector は使わない。
 届かなくなる。
 
 - ``state.json``: しおりと宛先の照合値。会話の取り込みの ``fetch.json`` とは別（共有すると、互いに取りこぼす）
-- ``<id の sha256>.json``: 受け取ったメンション 1 件（``core/schema/connector_mention.schema.json``）。同じ ID が
+- ``<id の sha256 の先頭 32 字>.json``: 受け取ったメンション 1 件（``connector_mention.schema.json``）。同じ ID が
   もう一度来ても置き直さない。しおりより先に置くので、途中で強制終了されると、どの回の結果にも数えられずに残りうる。
   まだ応えていないものは、:class:`Received` ではなく置き場から拾う
 
@@ -121,7 +121,9 @@ def _store(base: Path, mentions: list[dict[str, Any]], state: dict[str, str]) ->
     try:
         base.mkdir(parents=True, exist_ok=True)
         for mention in mentions:
-            target = base / f"{_digest(mention['id'])}.json"
+            # 宛先は混ぜない（設定を変えた後に同じメンションを置き直すと、返事が二重になる）。全部の桁を使わないのは、
+            # Windows のパスの長さの上限に、深い案件フォルダでも収めるため。
+            target = base / f"{_digest(mention['id'])[:32]}.json"
             if paths.is_link(target) or target.exists():
                 duplicates += 1
                 continue
