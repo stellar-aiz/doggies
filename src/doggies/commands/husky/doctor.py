@@ -679,7 +679,8 @@ _CONSULTING_IDENTITY = (
 _MENTION_FIELDS = {
     "mention_answer_input": ("connector", "status", "found", "taken", "skipped"),
     "mention_answer_rejected": ("step", "reason"),
-    "mention_answer_unexpected_tools": ("names",),
+    # 道具の照合で止めた記録だけ（ほかの理由は stops に出る）
+    "backend_failure": ("reason", "unexpected", "missing", "tools_reported"),
     "mention_answer": (
         *("mention", "backend", "outcome", "reason", "error", "attempts", "thread_messages", "question_chars"),
         *("tool_calls", "tool_refused", "sources", "answer_chars", "elapsed_ms"),
@@ -692,7 +693,8 @@ _MENTION_NEXT = {
     "connect_failed": "LLM につながっていない。回数には数えず、次の実行でもう一度答える。backend_failure を見る",
     "auth_required": "LLM にログインし直す。回数には数えず、次の実行でもう一度答える",
     "unexpected_tools": (
-        "見えていた道具の名前が mention_answer_unexpected_tools にある。Claude CLI の版と利用者の設定を確かめる"
+        "backend_failure の unexpected が余分に見えた道具、missing が見えなかった道具。tools_reported が false なら、"
+        "CLI が一覧を知らせていない。Claude CLI の版と利用者の設定を確かめる"
     ),
     "mention_changed": "host が確かめた後に、メンションのファイルが変わったか読めなくなった。同期の状態を確かめる",
     "store_failed": "答えを案件に書けなかった。空き容量・権限・リンクを確かめる（error が例外の型）",
@@ -714,6 +716,8 @@ def _inspect_mentions(records: list[dict]) -> list[dict]:
         if fields is None:
             continue
         payload = record.get("payload", {})
+        if record["event"] == "backend_failure" and payload.get("reason") != "unexpected_tools":
+            continue
         step = {"event": record["event"], **{key: payload[key] for key in fields if payload.get(key) is not None}}
         if record["event"] != "mention_answer_rejected":
             hint = _MENTION_NEXT.get(str(payload.get("reason") or payload.get("status")))

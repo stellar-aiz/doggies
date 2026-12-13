@@ -33,23 +33,19 @@ class Llm:
         self.replies: dict[str, list[Any]] = {"husky-mention-question": [], "husky-mention-answer": []}
         self.prompts: list[tuple[str, str]] = []
         self.contexts: list[Any] = []
-        self.extra_tools: list[str] = []
-        self.categories = ["Messages", "Free space"]
         self.read: str | None = "0_KeyContext/charter.md"
 
     def resolve(self, spec: Any, *, ctx: Any, backend_name: str) -> Any:
         self.contexts.append(ctx)
-        return _Backend(self, spec, ctx, backend_name)
+        return _Backend(self, spec, ctx)
 
     def prompts_of(self, step: str) -> list[str]:
         return [prompt for stage, prompt in self.prompts if stage == f"husky-mention-{step}"]
 
 
 class _Backend:
-    def __init__(self, llm: Llm, spec: Any, ctx: Any, backend_name: str) -> None:
+    def __init__(self, llm: Llm, spec: Any, ctx: Any) -> None:
         self._llm, self._spec, self._ctx = llm, spec, ctx
-        if backend_name == "claude":
-            self.client = self
 
     async def __aenter__(self) -> _Backend:
         return self
@@ -67,13 +63,6 @@ class _Backend:
             if tool.name == "read_file" and self._llm.read:
                 await tool.handler({"path": self._llm.read})
         return SimpleNamespace(text=reply)
-
-    async def get_context_usage(self) -> dict[str, Any]:
-        names = [f"mcp__{t.server}__{t.name}" for t in self._ctx.custom_tools()] + self._llm.extra_tools
-        return {
-            "mcpTools": [{"name": name} for name in names],
-            "categories": [{"name": name, "tokens": 1} for name in self._llm.categories],
-        }
 
 
 @pytest.fixture
@@ -229,13 +218,10 @@ def test_only_the_draft_and_logs_change_in_the_project(box: Box, llm: Llm) -> No
     assert others == set()
 
 
-@pytest.mark.parametrize("what", ["tool", "category"])
-def test_an_unexpected_tool_stops_the_answer(box: Box, llm: Llm, what: str) -> None:
+def test_an_unexpected_tool_stops_the_answer(box: Box, llm: Llm) -> None:
+    """道具の一覧の照合は backend がする（``requires.exact_tools``）。止まった理由を残し、案件は読まない。"""
     path = box.add()
-    if what == "tool":
-        llm.extra_tools = ["mcp__slack__post"]
-    else:
-        llm.categories.append("System tools")
+    llm.replies["husky-mention-question"] = [BackendFailure("x", reason="unexpected_tools", phase="turn")]
     assert box.run() == 1
     assert box.answer(path)["reason"] == "unexpected_tools" and "answer" not in box.answer(path)
     assert llm.prompts_of("answer") == []

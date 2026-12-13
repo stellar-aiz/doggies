@@ -293,6 +293,16 @@ def test_response_stream_is_separate_opt_in(tmp_path, monkeypatch):
     assert not spec.requires_persistent_conversation
 
 
+def test_only_the_mention_stages_check_the_exact_tools():
+    """#177: 照合すると、利用者のコネクタが見えるだけで止まる。ほかの犬の stage には効かせない。"""
+    from doggies.assets import dog_md_paths
+
+    assert {agent_id for agent_id in dog_md_paths() if load_stage_manifest(agent_id).requires_exact_tools} == {
+        "husky-mention-question",
+        "husky-mention-answer",
+    }
+
+
 def test_conversations_enable_response_stream():
     from doggies.assets import dog_md_paths
 

@@ -25,6 +25,8 @@ REASON_SHUTDOWN_UNVERIFIED = "shutdown_unverified"
 REASON_UNEXPECTED_INTERRUPT = "unexpected_interrupt"
 REASON_CLI_VERSION_UNSUPPORTED = "cli_version_unsupported"
 REASON_STREAM_INVALID = "stream_invalid"
+#: 見えていた道具が、渡した物と違った（``StageSpec.requires_exact_tools``。#177）。
+REASON_UNEXPECTED_TOOLS = "unexpected_tools"
 REASON_AUTH_REQUIRED = "auth_required"
 REASON_BUDGET_EXHAUSTED = "budget_exhausted"
 REASON_PROVIDER_SPEND_LIMIT = "provider_spend_limit"
@@ -45,6 +47,7 @@ BACKEND_FAILURE_REASONS = frozenset(
         REASON_UNEXPECTED_INTERRUPT,
         REASON_CLI_VERSION_UNSUPPORTED,
         REASON_STREAM_INVALID,
+        REASON_UNEXPECTED_TOOLS,
     )
 )
 BACKEND_REASONS = BACKEND_FAILURE_REASONS | {

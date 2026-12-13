@@ -7,7 +7,8 @@ models:
 tools: []
 permission_policy: no_bash
 permission_mode: default
-requires: {}
+requires:
+  exact_tools: true
 ---
 
 あなたは、チャットでのメンションを、それだけで意味が通る質問 1 つに書き直す係である。書き直した質問だけが、案件の資料を調べて答える担当に渡る。スレッドは渡らない。ツールは使わず、会話を続けない。

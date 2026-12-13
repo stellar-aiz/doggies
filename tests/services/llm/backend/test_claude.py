@@ -44,6 +44,7 @@ from claude_agent_sdk.types import PreToolUseHookSpecificOutput, SyncHookJSONOut
 from doggies.domain.common.permissions import DefaultBashDenyPolicy, NoBashPolicy, ReadOnlyBashPolicy
 from doggies.domain.common.ports import EffortLevel
 from doggies.services.llm.backend import (
+    BackendFailure,
     ProviderSpendLimit,
     ResumeStateMissing,
     TurnBudgetExhausted,
@@ -67,7 +68,7 @@ from doggies.services.llm.backend.claude import (
     _message_session_id,
 )
 from doggies.services.llm.hints import recorded_hint
-from doggies.services.llm.ports import ExecutionLimits, StageModelConfig, StageSpec, SubagentLimits
+from doggies.services.llm.ports import ExecutionLimits, InProcessTool, StageModelConfig, StageSpec, SubagentLimits
 from tests.services.llm.backend.claude_events import (
     _INIT,
     _interrupted_result,
@@ -1730,6 +1731,107 @@ class TestEarlySessionIdAnnounce:
         # No active RunLog to announce into — must still complete cleanly.
         result = await backend._collect_result()
         assert result.session_id == "s-x"
+
+
+class _ScriptedClient:
+    """渡した message をそのまま流し、どこまで読まれたかを残す。"""
+
+    def __init__(self, *messages: Any) -> None:
+        self._messages = messages
+        self.read: list[str] = []
+
+    async def receive_response(self):
+        for message in self._messages:
+            self.read.append(type(message).__name__)
+            yield message
+
+
+class TestExactTools:
+    """#177: ``requires_exact_tools`` の stage は、CLI が見せた道具が渡した物と違えば、応答を受け取る前に止める。"""
+
+    @staticmethod
+    def _run(monkeypatch, *messages, exact=True):
+        import doggies.services.runlog as runlog_mod
+
+        fake = _FakeRunLog()
+        monkeypatch.setattr(runlog_mod, "current_runlog", lambda: fake)
+
+        async def handler(_args: dict) -> dict:
+            return {}
+
+        ctx = _CtxStub(tools=())
+        cast(Any, ctx).custom_tools = lambda: [InProcessTool("project", "search", "探す", {}, handler)]
+        backend = ClaudeBackend(spec=replace(_spec(), requires_exact_tools=exact), ctx=ctx)
+        backend._build_options()
+        client = _ScriptedClient(*messages)
+        cast(Any, backend)._client = client
+        return backend, client, fake
+
+    @staticmethod
+    def _init(*tools: str) -> SystemMessage:
+        return SystemMessage(subtype="init", data={"session_id": "s", "tools": list(tools)})
+
+    @staticmethod
+    def _answer() -> AssistantMessage:
+        return AssistantMessage(content=[TextBlock(text="答え")], model="m")
+
+    @staticmethod
+    def _result(**fields: Any) -> ResultMessage:
+        base: dict[str, Any] = {"subtype": "success", "is_error": False, "result": "答え"}
+        return ResultMessage(duration_ms=1, duration_api_ms=1, num_turns=1, session_id="s", **(base | fields))
+
+    @pytest.mark.asyncio
+    async def test_the_given_tools_pass(self, monkeypatch):
+        backend, _, fake = self._run(monkeypatch, self._init("mcp__project__search"), self._answer(), self._result())
+        assert (await backend._collect_result()).text == "答え"
+        assert [e for e in fake.events if e["name"] == "backend_failure"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("tools", "unexpected", "missing"),
+        [
+            (("mcp__project__search", "Read"), ["Read"], []),
+            (("mcp__project__search", "mcp__slack__post"), ["mcp__slack__post"], []),
+            ((), [], ["mcp__project__search"]),
+        ],
+    )
+    async def test_any_difference_stops_before_the_answer(self, monkeypatch, tools, unexpected, missing):
+        backend, client, fake = self._run(monkeypatch, self._init(*tools), self._answer(), self._result())
+        with pytest.raises(BackendFailure) as caught:
+            await backend._collect_result()
+        assert caught.value.reason == "unexpected_tools"
+        assert client.read == ["SystemMessage"]
+        (failure,) = [e for e in fake.events if e["name"] == "backend_failure"]
+        assert (failure["reason"], failure["unexpected"], failure["missing"]) == (
+            "unexpected_tools",
+            unexpected,
+            missing,
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("data", [None, {"session_id": "s"}, {"session_id": "s", "tools": "Read"}])
+    async def test_no_readable_list_stops(self, monkeypatch, data):
+        first = [] if data is None else [SystemMessage(subtype="init", data=data)]
+        backend, _, fake = self._run(monkeypatch, *first, self._answer(), self._result())
+        with pytest.raises(BackendFailure) as caught:
+            await backend._collect_result()
+        assert caught.value.reason == "unexpected_tools"
+        (failure,) = [e for e in fake.events if e["name"] == "backend_failure"]
+        assert failure["tools_reported"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_cli_error_before_the_list_keeps_its_own_reason(self, monkeypatch):
+        failed = self._result(subtype="error_during_execution", is_error=True, result="API Error: 529 overloaded")
+        backend, _, _ = self._run(monkeypatch, failed)
+        with pytest.raises(Exception) as caught:
+            await backend._collect_result()
+        assert getattr(caught.value, "reason", None) != "unexpected_tools"
+
+    @pytest.mark.asyncio
+    async def test_other_stages_are_not_checked(self, monkeypatch):
+        messages = (self._init("Read", "mcp__slack__post"), self._answer(), self._result())
+        backend, _, _ = self._run(monkeypatch, *messages, exact=False)
+        assert (await backend._collect_result()).text == "答え"
 
 
 class _FakeAssistantThenResultClient:

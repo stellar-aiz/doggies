@@ -105,6 +105,7 @@ from doggies.services.llm.backend import (
     REASON_INVALID_LIFECYCLE,
     REASON_PROVIDER_ERROR,
     REASON_STREAM_INVALID,
+    REASON_UNEXPECTED_TOOLS,
     ResumeStateMissing,
     TurnAuthenticationRequired,
     TurnBudgetExhausted,
@@ -1215,6 +1216,9 @@ class ClaudeBackend:
         self._resume_session_id: str | None = None
         self._interrupt_requested = False
         self._prompt_sent = False
+        # 渡した道具の名前（``_build_options`` で決まる）と、CLI が見せた一覧と同じだと確かめたか（#177）。
+        self._given_tools: frozenset[str] = frozenset()
+        self._tools_verified = False
         # 認証の配り直しを待つ再試行（#2876）。対象かは子の設定ホームの写しで決める。
         self._auth_retry_enabled = False
         self._auth_gate = auth_relay.RetryGate()
@@ -1585,6 +1589,7 @@ class ClaudeBackend:
         # output_format を渡すときだけなので、宣言外でも通す集合もそのときだけ渡す。
         output_format = _build_structured_output(ctx.output_schema())
         implicitly_allowed = _IMPLICITLY_ALLOWED_TOOLS if output_format is not None else frozenset()
+        self._given_tools = frozenset(stage_tools) | implicitly_allowed
         hook = _build_permission_hook(
             spec.permission_policy,
             dog=dog,
@@ -2111,6 +2116,50 @@ class ClaudeBackend:
             return
         runlog.event_sync("context_usage", stage=stage, available=True, **_project(response, _CONTEXT_USAGE_FIELDS))
 
+    def _verify_tools(self, message: object, *, runlog: Any, stage: str) -> None:
+        """CLI が依頼のたびに最初に送る ``init`` の道具の一覧を、渡した物と比べる（``requires_exact_tools``。#177）。
+
+        接続した直後の一覧には MCP の道具がまだ載らない（2026-12-13 実測）ので、``init`` で比べる。一覧を確かめない
+        うちに答えが届いたときも止める。CLI 自身のエラーは答えではないので、元の理由のまま扱う。
+        """
+        if not self._spec.requires_exact_tools:
+            return
+        facts: dict[str, object]
+        if isinstance(message, SystemMessage) and message.subtype == "init":
+            tools = (message.data or {}).get("tools")
+            if isinstance(tools, list):
+                shown = {str(name) for name in tools}
+                if shown == self._given_tools:
+                    self._tools_verified = True
+                    return
+                facts = {
+                    "unexpected": sorted(shown - self._given_tools),
+                    "missing": sorted(self._given_tools - shown),
+                }
+            else:
+                facts = {"tools_reported": False}
+        elif self._tools_verified or not isinstance(message, (AssistantMessage, StreamEvent, ResultMessage)):
+            return
+        elif getattr(message, "is_error", False) or getattr(message, "error", None):
+            return
+        else:
+            facts = {"tools_reported": False}
+        record_backend_failure(
+            runlog,
+            stage=stage,
+            provider="claude",
+            reason=REASON_UNEXPECTED_TOOLS,
+            phase="turn",
+            original_type="BackendFailure",
+            **facts,
+        )
+        raise BackendFailure(
+            f"見えている道具が渡した物と違うので止めました（{stage}）",
+            reason=REASON_UNEXPECTED_TOOLS,
+            phase="turn",
+            facts=facts,
+        )
+
     async def _read_turn(
         self, acc: _TurnAccumulator, *, runlog, stage: str, stream: _ResponseStream | None
     ) -> tuple[ResultMessage | None, list[TaskNotificationMessage]]:
@@ -2127,6 +2176,7 @@ class ClaudeBackend:
             # ``AssistantMessage.model`` は SDK 必須フィールドなので getattr で十分。
             if not acc.model:
                 acc.model = getattr(message, "model", "") or ""
+            self._verify_tools(message, runlog=runlog, stage=stage)
             if isinstance(message, ResultMessage):
                 acc.last_result = message
                 return message, notifications

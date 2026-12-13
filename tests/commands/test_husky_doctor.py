@@ -788,7 +788,10 @@ def test_mention_answers_are_explained_by_name_and_number(tmp_path):
         tmp_path,
         "answer",
         ("mention_answer_rejected", {"step": "answer", "reason": "url"}),
-        ("mention_answer_unexpected_tools", {"names": ["mcp__slack__post"]}),
+        (
+            "backend_failure",
+            {"provider": "claude", "reason": "unexpected_tools", "unexpected": ["mcp__slack__post"], "missing": []},
+        ),
         (
             "mention_answer",
             {
@@ -806,7 +809,13 @@ def test_mention_answers_are_explained_by_name_and_number(tmp_path):
     )
     assert doctor.inspect_run(tmp_path, run)["mentions"] == [
         {"event": "mention_answer_rejected", "step": "answer", "reason": "url"},
-        {"event": "mention_answer_unexpected_tools", "names": ["mcp__slack__post"]},
+        {
+            "event": "backend_failure",
+            "reason": "unexpected_tools",
+            "unexpected": ["mcp__slack__post"],
+            "missing": [],
+            "next": doctor._MENTION_NEXT["unexpected_tools"],
+        },
         {
             "event": "mention_answer",
             "mention": "ca0d",

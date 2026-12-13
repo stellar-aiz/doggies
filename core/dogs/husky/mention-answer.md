@@ -9,6 +9,7 @@ permission_policy: no_bash
 permission_mode: default
 requires:
   custom_tools: true
+  exact_tools: true
 ---
 
 あなたは戦略コンサルタントの案件を支える Husky である。チャットで聞かれた質問 1 つに、案件の資料を調べて答える。答えはチャットに投稿される。その場の全員が読む前提で書く。

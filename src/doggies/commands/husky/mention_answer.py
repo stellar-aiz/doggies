@@ -11,8 +11,8 @@
 1. スレッドを読む役と案件を読む役を分ける。1 回目（道具なし）がスレッドから質問 1 つを書き、2 回目はその質問だけを
    受け取って案件を調べる。ほかの人の文が案件を読む役に届く道は、200 字の質問だけになる
 2. 2 回目に渡すのは読むだけの道具（``mention_tools``）だけ。シェル・Web・利用者の設定・MCP・プラグインは切る。宣言に
-   無い道具の呼び出しは backend が実行前に断る。Claude では応答のたびに、見えていた道具の一覧も確かめ、ほかに 1 つでも
-   あれば答えを捨てる。Codex は一覧を返さないので、渡す設定をテストで固定している
+   無い道具の呼び出しは backend が実行前に断る。Claude では応答を受け取る前に、見えている道具の一覧も確かめ、渡した
+   物と違えば止める（宣言の ``exact_tools``）。Codex は一覧を返さないので、渡す設定をテストで固定している
 3. 答えを機械が検査する（:func:`rejection`）。URL を通さないのは、チャットが URL を自動で開きに行き、投稿しただけで
    埋め込まれた情報が外へ出るため
 
@@ -62,8 +62,6 @@ _QUESTION_TIMEOUT = 90
 _ANSWER_TIMEOUT = 300
 #: LLM につながらず、費用がかかっていない失敗。
 _NOT_STARTED = ("connect_failed", "auth_required")
-#: 道具・スキル・設定が 1 つも見えていないときの、Claude の文脈の内訳。ほかの項目があれば何かが見えている。
-_PLAIN_CATEGORIES = {"System prompt", "MCP tools", "Messages", "Autocompact buffer", "Compact buffer", "Free space"}
 
 
 def run_answer_mentions(dir: str, *, backend_name: str, checked: tuple[str, ...] = ()) -> int:
@@ -161,7 +159,7 @@ class _Failed(Exception):
 #: 失敗の理由ごとの画面の文。無いものは「答えを作れませんでした」。
 _TOLD = {
     "mention_changed": "確かめた後にメンションのファイルが変わったので、使いませんでした",
-    "unexpected_tools": "LLM に読むだけの道具のほかの道具が見えていたので、止めました",
+    "unexpected_tools": "LLM に見えている道具が渡した物と違ったので、止めました",
     "timeout": "時間内に答えが返りませんでした",
 }
 
@@ -271,7 +269,6 @@ async def _ask(
                 reason = None
                 for _ in range(2):
                     text = (await backend.turn(prompt)).text.strip()
-                    await _check_tools(backend, ctx, runlog)
                     reason = rejection(text, limit=limit)
                     if reason is None:
                         return text
@@ -281,20 +278,6 @@ async def _ask(
     except TimeoutError as exc:
         raise _Failed("timeout") from exc
     raise _Failed(f"{name}_{reason}")
-
-
-async def _check_tools(backend: Any, ctx: _Context, runlog: RunLog) -> None:
-    """見えていた道具が、渡した物だけだったかを確かめる（Claude だけ。module docstring の 2）。"""
-    client = getattr(backend, "client", None)
-    if client is None:
-        return
-    usage = await asyncio.wait_for(client.get_context_usage(), timeout=10)
-    expected = {f"mcp__{tool.server}__{tool.name}" for tool in ctx.custom_tools()}
-    extra = {tool["name"] for tool in usage["mcpTools"]} - expected
-    extra |= {category["name"] for category in usage["categories"]} - _PLAIN_CATEGORIES
-    if extra:
-        runlog.event_sync("mention_answer_unexpected_tools", stage=_STAGE, level="error", names=sorted(extra))
-        raise _Failed("unexpected_tools")
 
 
 _DOMAINS = "com|net|org|io|co|jp|dev|app|info|biz|me|xyz|site|online|cloud|link|page|top|ly|gl|us|uk|cn|ru"
