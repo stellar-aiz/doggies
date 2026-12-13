@@ -26,7 +26,7 @@ import { TurnReply } from "@/components/ai-agent/turn-error-notice"
 import { useActiveProject, useSelectedPaths } from "@/components/layout"
 import { useChatSurface } from "@/hooks/use-chat-surface"
 import { useChatAttachmentDrafts } from "@/hooks/use-chat-attachment-drafts"
-import { pendingRequests, savedTurnsKey, savedTurnsStamp, useDobermanChat, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
+import { pendingRequests, useDobermanChat, useSavedTurns, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { useRegisterViewedWork } from "@/hooks/useCompletionNotifications"
 import { useStopOnEscape } from "@/hooks/use-stop-on-escape"
@@ -100,11 +100,9 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const focusRequest = useOptionalWorkspaceFocus()?.focusRequest
   const appliedFocus = useRef(0)
   const saved = history?.data?.conversations.find(c => c.id === key)
-  // 保存済みの会話の本文は選んだときだけ読む（#183）。一覧のターン数・最後のターンが読んだときと違えば読み直す。
-  const savedStamp = saved ? savedTurnsStamp(saved) : undefined
-  const savedBody = projectDir && saved ? state.savedTurns[savedTurnsKey(projectDir, saved.id)] : undefined
-  // 本文と版が揃うまで送らない。返信の版は表示中のターンから取るので、揃う前に送ると版が合わない（#183）。
-  const bodyReady = !saved || (!!savedBody?.turns && savedBody.stamp === savedStamp)
+  // 保存済みの会話の本文は選んだときだけ読む。揃うまで送らない（#183）。
+  const savedBody = useSavedTurns(projectDir, saved)
+  const bodyReady = savedBody.ready
   const thinking = !!job && jobRunning(job)
   const turn = job?.turns.at(-1)
   const working = !!key && !!pending[key]
@@ -139,7 +137,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const submittedConversation = useRef<string | undefined>(undefined)
   const turns = useMemo(() => {
     const result = new Map<string, DobermanTurn>()
-    for (const item of savedBody?.turns ?? []) result.set(item.run_id, {
+    for (const item of savedBody.turns ?? []) result.set(item.run_id, {
       turnKey: item.run_id, prompt: item.prompt, text: item.reply,
       startedAt: Date.parse(item.at), receivedAt: 0, sent: true, stopRequested: false,
       status: (item.outcome ?? 'completed') as DobermanTurn['status'],
@@ -149,7 +147,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
     // An unjournaled interrupted turn may exist only in the supervisor.
     // Order by time after merging, so it cannot appear after a resumed reply.
     return [...result.values()].filter(t => t.status !== 'not_sent').sort((a, b) => a.startedAt - b.startedAt)
-  }, [savedBody?.turns, job?.turns])
+  }, [savedBody.turns, job?.turns])
   const latestTurnKey = turns.at(-1)?.turnKey
   // 会話を始めたら会話だけを出し、文書・記憶・依頼・整備はホームに置く（#3114, #3384）。
   // 送信準備中も含めるので、送った瞬間に切り替わる。準備が失敗してターンが無ければ戻る。
@@ -176,12 +174,6 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
     refreshHistory(projectDir)
     refreshMinutes(projectDir)
   }, [projectDir, avatarActive, refreshHistory, refreshMinutes])
-  const { loadSavedTurns } = state
-  useEffect(() => {
-    if (!projectDir || !saved || !savedStamp || savedBody?.loading) return
-    if (savedBody?.stamp === savedStamp && (savedBody.turns || savedBody.error)) return
-    loadSavedTurns(projectDir, saved)
-  }, [projectDir, saved, savedStamp, savedBody, loadSavedTurns])
   useEffect(() => {
     if (projectDir && !selected[projectDir]) newChat(projectDir)
   }, [projectDir, selected, newChat])
@@ -320,10 +312,10 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         <div hidden={conversing}><AgentHeading agent="plan" /></div>
         {!projectDir && <p>{uiT('左のサイドバーからプロジェクトを選択すると開始できます。')}</p>}
         {saved && <p className="text-xs text-muted-foreground">{historyDate(saved.at)} · {saved.author ?? uiT('記録者不明')}</p>}
-        {saved && savedBody?.loading && <StatusNote tone="muted" role="status">{uiT('会話を読み込み中…')}</StatusNote>}
-        {saved && savedBody?.error && !savedBody.loading && <div role="alert" className="space-y-1">
+        {saved && savedBody.loading && <StatusNote tone="muted" role="status">{uiT('会話を読み込み中…')}</StatusNote>}
+        {saved && savedBody.error && !savedBody.loading && <div role="alert" className="space-y-1">
           <StatusNote tone="error">{uiT('会話履歴を読み込めませんでした')}: {savedBody.error}</StatusNote>
-          <Button size="sm" variant="outline" onClick={() => projectDir && state.loadSavedTurns(projectDir, saved)}>{uiT('再試行')}</Button>
+          <Button size="sm" variant="outline" onClick={savedBody.retry}>{uiT('再試行')}</Button>
         </div>}
         {/* ホームは hidden で隠すだけにする。外すと開いている文書・記憶のダイアログが閉じて未保存の編集が消える。 */}
         {projectDir && <div hidden={conversing} className="flex flex-col gap-4">

@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react'
+import { createContext, useContext, useEffect } from 'react'
 import { translate as uiT } from '@/lib/i18n'
 import type { DobermanConversation, DobermanHistory, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
 import type { DobermanJob } from '@/lib/doberman-jobs'
@@ -51,11 +51,11 @@ export type DobermanChatContextType = {
   pending: Record<string, string>
   histories: Record<string, { loading: boolean; data?: DobermanHistory; error?: string }>
   /**
-   * `projectDir::chatKey` → 選んだ会話の保存済みの本文（#183）。一覧は本文を持たないので、会話を選んだときだけ読む。
-   * stamp は読んだときの一覧のターン数と最後のターン（`savedTurnsStamp`）。
+   * 一覧の 1 行に対応する保存済みの本文（#183）。fresh は、読んだときの一覧の行（ターン数と最後のターン）が今の行と同じか。
+   * 画面は直接使わず `useSavedTurns` を通す。
    */
-  savedTurns: Record<string, { stamp: string; loading: boolean; turns?: DobermanSavedTurn[]; error?: string }>
-  /** 一覧の 1 行の本文を読む。読んだときの印（`savedTurnsStamp`）を添えて持つ。 */
+  savedTurnsOf: (projectDir: string, conversation: DobermanConversation) => DobermanSavedTurnsEntry | undefined
+  /** 一覧の 1 行の本文を読む。`useSavedTurns` が呼ぶ。 */
   loadSavedTurns: (projectDir: string, conversation: DobermanConversation) => void
   minutes: Record<string, DobermanMinutesStatus>
   proposalStatus: Partial<Record<string, DobermanProposalStatus>>
@@ -88,21 +88,37 @@ export type DobermanChatContextType = {
   autoPatrols: Record<string, DobermanAutoPatrolJob>
   stopAutoPatrol: (projectDir: string) => void
 }
-/** 保存済みの本文の鍵。案件ごとに分け、別の案件の同じ鍵と混ざらないようにする（#183）。 */
-export function savedTurnsKey(projectDir: string, chatKey: string) {
-  return `${projectDir}::${chatKey}`
-}
-
-/** 一覧の 1 行から、読込済みの本文がまだ新しいかを見分ける印（ターン数と最後のターン、#183）。 */
-export function savedTurnsStamp(conversation: Pick<DobermanConversation, 'turn_count' | 'last_run_id'>) {
-  return `${conversation.turn_count}:${conversation.last_run_id}`
-}
+/** 保存済みの本文の 1 件（#183）。 */
+export type DobermanSavedTurnsEntry = { fresh: boolean; loading: boolean; turns?: DobermanSavedTurn[]; error?: string }
 
 export const DobermanChatContext = createContext<DobermanChatContextType | null>(null)
 export function useDobermanChat() {
   const context = useContext(DobermanChatContext)
   if (!context) throw new Error('useDobermanChat must be used within DobermanChatProvider')
   return context
+}
+
+/**
+ * 選んだ保存済みの会話の本文（#183）。一覧は本文を持たないので、ここで読み、一覧の行が変わったら読み直す。
+ * ready は本文が今の一覧の行に揃ったか。返信の版は表示中のターンから取るので、揃う前は送らせない。
+ * conversation が無い（保存前の会話）ときは読まず、ready は true。
+ */
+export function useSavedTurns(projectDir: string | undefined, conversation: DobermanConversation | undefined) {
+  const { savedTurnsOf, loadSavedTurns } = useDobermanChat()
+  const entry = projectDir && conversation ? savedTurnsOf(projectDir, conversation) : undefined
+  const loading = !!entry?.loading
+  const settled = !!entry?.fresh && !!(entry.turns || entry.error)
+  useEffect(() => {
+    if (!projectDir || !conversation || loading || settled) return
+    loadSavedTurns(projectDir, conversation)
+  }, [projectDir, conversation, loading, settled, loadSavedTurns])
+  return {
+    turns: entry?.turns,
+    ready: !conversation || (!!entry?.turns && entry.fresh),
+    loading,
+    error: entry?.error,
+    retry: () => { if (projectDir && conversation) loadSavedTurns(projectDir, conversation) },
+  }
 }
 
 /**
