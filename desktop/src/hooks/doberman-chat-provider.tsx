@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   DOBERMAN_SNIFF_TARGETS, deleteDobermanChat, runDobermanAutoPatrol, runDobermanContextProposalStart,
-  runDobermanDismissProposal, runDobermanListChats, runDobermanPatrol, runDobermanPatrolDue, runDobermanPatrolStopped, runDobermanSniff,
+  runDobermanChatTurns, runDobermanDismissProposal, runDobermanListChats, runDobermanPatrol, runDobermanPatrolDue, runDobermanPatrolStopped, runDobermanSniff,
   type DobermanHistory, type DobermanMinutesStatus, type DobermanPatrolLimit, type DobermanPatrolResult,
   type DobermanProposalCheck, type DobermanProposalLedger, type DobermanSniffTarget,
 } from "@/lib/doberman"
@@ -11,7 +11,7 @@ import { useMinutesJob } from "@/hooks/useMinutesJob"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { appendAppLog } from "@/lib/app-log"
 import { REPO_ROOT } from "@/lib/repoRoot"
-import { DobermanChatContext, type DobermanChatContextType, type DobermanPatrolJob, type DobermanProposalStatus, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
+import { DobermanChatContext, savedTurnsKey, type DobermanChatContextType, type DobermanPatrolJob, type DobermanProposalStatus, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
 
 /** tidyRunning は、開いたときに裏で起動した整理の会話で、最初のターンが終わるまでの鍵（#3735）。 */
 type ProposalState = { check?: DobermanProposalCheck; ledger?: DobermanProposalLedger; tidyRunning?: string | null }
@@ -67,6 +67,10 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   }, [])
   const [histories, setHistories] = useState<Record<string, { loading: boolean; data?: DobermanHistory; error?: string }>>({})
   const historySeqRef = useRef<Record<string, number>>({})
+  // 会話ごとの保存済みの本文（#183）。一覧とは別に、選んだ会話だけ読む。鍵は `projectDir::chatKey`、stamp は読んだときの
+  // 一覧のターン数と最後のターンで、一覧が変わった会話だけ読み直す。seq は応答の逆転を、deleted は削除後の復活を防ぐ。
+  const [savedTurns, setSavedTurns] = useState<DobermanChatContextType["savedTurns"]>({})
+  const savedTurnsSeq = useRef<Record<string, number>>({})
   const statusSeqRef = useRef<Record<string, number>>({})
   // 整備（`patrol`、#3208）。議事録化（MinutesJobProvider）と同じく実行の寿命をここで持ち、止めるのは停止の操作だけ。
   // seq は止めた・次の実行に替わった後に届く旧プロセスの知らせで、今の実行を壊さないために使う。
@@ -134,6 +138,18 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { loading: false, data } }))
     }).catch(error => {
       if (historySeqRef.current[projectDir] === seq) setHistories(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], loading: false, error: String(error) } }))
+    })
+  }, [])
+  const loadSavedTurns = useCallback((projectDir: string, chatKey: string, stamp: string) => {
+    const id = savedTurnsKey(projectDir, chatKey)
+    const seq = (savedTurnsSeq.current[id] ?? 0) + 1
+    savedTurnsSeq.current[id] = seq
+    const current = () => savedTurnsSeq.current[id] === seq && !deleted.current.has(chatKey)
+    setSavedTurns(prev => ({ ...prev, [id]: { ...prev[id], stamp, loading: true, error: undefined } }))
+    runDobermanChatTurns({ repoRoot: REPO_ROOT, projectDir, chatKey }).then(turns => {
+      if (current()) setSavedTurns(prev => ({ ...prev, [id]: { stamp, loading: false, turns } }))
+    }).catch(error => {
+      if (current()) setSavedTurns(prev => ({ ...prev, [id]: { stamp, loading: false, error: errorText(error) } }))
     })
   }, [])
   /** 実行を終える。結果・停止・失敗のどれでも件数を取り直す（書き終えた議事録は止めても残るため）。 */
@@ -389,6 +405,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     await deleteDobermanChat({ repoRoot: REPO_ROOT, projectDir, chatKey: key })
     deleted.current.add(key)
     setDeletedKeys(new Set(deleted.current))
+    setSavedTurns(prev => { const next = { ...prev }; delete next[savedTurnsKey(projectDir, key)]; return next })
     if (job) await forgetDobermanChat(job)
     delete jobsRef.current[key]
     setJobs({ ...jobsRef.current })
@@ -433,7 +450,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 表示する履歴は、開いた時点の一覧から削除した会話を除いたもの。削除の前に始まった読み取りが後から届いても戻らない（#180）。
   const visibleHistories = useMemo(() => deletedKeys.size === 0 ? histories : Object.fromEntries(Object.entries(histories).map(([dir, entry]) =>
     [dir, entry.data ? { ...entry, data: { ...entry.data, conversations: entry.data.conversations.filter(c => !deletedKeys.has(c.id)) } } : entry])), [histories, deletedKeys])
-  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
+  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, savedTurns, loadSavedTurns, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, resume, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol }
   return <DobermanChatContext.Provider value={value}>{children}</DobermanChatContext.Provider>
 }
 

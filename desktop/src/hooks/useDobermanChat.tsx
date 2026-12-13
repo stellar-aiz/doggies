@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react'
 import { translate as uiT } from '@/lib/i18n'
-import type { DobermanHistory, DobermanMinutesStatus, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
+import type { DobermanConversation, DobermanHistory, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
  * 整備（`patrol`、#3208）の 1 実行。結果は次の実行を始めるまで残す。
@@ -50,6 +50,12 @@ export type DobermanChatContextType = {
   /** 処理中（送信準備・再開・削除）の会話 key → projectDir。job が現れる前の会話も一覧に残すのに使う（#3384）。 */
   pending: Record<string, string>
   histories: Record<string, { loading: boolean; data?: DobermanHistory; error?: string }>
+  /**
+   * `projectDir::chatKey` → 選んだ会話の保存済みの本文（#183）。一覧は本文を持たないので、会話を選んだときだけ読む。
+   * stamp は読んだときの一覧のターン数と最後のターン（`savedTurnsStamp`）。
+   */
+  savedTurns: Record<string, { stamp: string; loading: boolean; turns?: DobermanSavedTurn[]; error?: string }>
+  loadSavedTurns: (projectDir: string, chatKey: string, stamp: string) => void
   minutes: Record<string, DobermanMinutesStatus>
   proposalStatus: Partial<Record<string, DobermanProposalStatus>>
   tidyStatus: Partial<Record<string, DobermanTidyStatus>>
@@ -81,6 +87,16 @@ export type DobermanChatContextType = {
   autoPatrols: Record<string, DobermanAutoPatrolJob>
   stopAutoPatrol: (projectDir: string) => void
 }
+/** 保存済みの本文の鍵。案件ごとに分け、別の案件の同じ鍵と混ざらないようにする（#183）。 */
+export function savedTurnsKey(projectDir: string, chatKey: string) {
+  return `${projectDir}::${chatKey}`
+}
+
+/** 一覧の 1 行から、読込済みの本文がまだ新しいかを見分ける印（ターン数と最後のターン、#183）。 */
+export function savedTurnsStamp(conversation: Pick<DobermanConversation, 'turn_count' | 'last_run_id'>) {
+  return `${conversation.turn_count}:${conversation.last_run_id}`
+}
+
 export const DobermanChatContext = createContext<DobermanChatContextType | null>(null)
 export function useDobermanChat() {
   const context = useContext(DobermanChatContext)

@@ -6,7 +6,8 @@ import { ChevronLeft, FolderTree, HardDrive } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { usePaneLayout } from "@/hooks/pane-layout-provider"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
-import { ChatList, ChatRow } from "@/components/ai-agent/chat-list"
+import { ChatGroup, ChatList, ChatRow } from "@/components/ai-agent/chat-list"
+import { groupByStartMonth, monthKey, type MonthGroup } from "@/components/ai-agent/chat-history-groups"
 import { ChatComposer } from "@/components/ai-agent/chat-composer"
 import { ChatAttachmentChips, ChatAttachmentPicker, SentAttachmentChips, pasteAttachments } from "@/components/ai-agent/chat-attachment-controls"
 import { ChatAttachmentDropZone } from "@/components/ai-agent/chat-attachment-drop-zone"
@@ -25,7 +26,7 @@ import { TurnReply } from "@/components/ai-agent/turn-error-notice"
 import { useActiveProject, useSelectedPaths } from "@/components/layout"
 import { useChatSurface } from "@/hooks/use-chat-surface"
 import { useChatAttachmentDrafts } from "@/hooks/use-chat-attachment-drafts"
-import { useDobermanChat, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
+import { pendingRequests, savedTurnsKey, savedTurnsStamp, useDobermanChat, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { useRegisterViewedWork } from "@/hooks/useCompletionNotifications"
 import { useStopOnEscape } from "@/hooks/use-stop-on-escape"
@@ -96,6 +97,11 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const focusRequest = useOptionalWorkspaceFocus()?.focusRequest
   const appliedFocus = useRef(0)
   const saved = history?.data?.conversations.find(c => c.id === key)
+  // 保存済みの会話の本文は選んだときだけ読む（#183）。一覧のターン数・最後のターンが読んだときと違えば読み直す。
+  const savedStamp = saved ? savedTurnsStamp(saved) : undefined
+  const savedBody = projectDir && saved ? state.savedTurns[savedTurnsKey(projectDir, saved.id)] : undefined
+  // 本文と版が揃うまで送らない。返信の版は表示中のターンから取るので、揃う前に送ると版が合わない（#183）。
+  const bodyReady = !saved || (!!savedBody?.turns && savedBody.stamp === savedStamp)
   const thinking = !!job && jobRunning(job)
   const turn = job?.turns.at(-1)
   const working = !!key && !!pending[key]
@@ -103,6 +109,8 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const paneLayout = usePaneLayout()
   const [deleteTarget, setDeleteTarget] = useState<{ key: string; title: string } | null>(null)
   const [freeUpOpen, setFreeUpOpen] = useState(false)
+  // 年月のまとまりの開閉。プロジェクトごとに画面を開いている間だけ覚える。既定は当月と日付不明だけを開く（#183）。
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
   // 整備が走っているか（対象を問わない。到着時の自動整備も含む #3636）。終わったときのツリーの読み直しに使う（#3258）。
   const patrolRunning = Object.values(projectDir ? state.patrols[projectDir] ?? {} : {}).some(j => j?.status === 'running' || j?.status === 'stopping') ||
     (!!projectDir && !!state.autoPatrols?.[projectDir])
@@ -128,7 +136,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const submittedConversation = useRef<string | undefined>(undefined)
   const turns = useMemo(() => {
     const result = new Map<string, DobermanTurn>()
-    for (const item of saved?.turns ?? []) result.set(item.run_id, {
+    for (const item of savedBody?.turns ?? []) result.set(item.run_id, {
       turnKey: item.run_id, prompt: item.prompt, text: item.reply,
       startedAt: Date.parse(item.at), receivedAt: 0, sent: true, stopRequested: false,
       status: (item.outcome ?? 'completed') as DobermanTurn['status'],
@@ -138,7 +146,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
     // An unjournaled interrupted turn may exist only in the supervisor.
     // Order by time after merging, so it cannot appear after a resumed reply.
     return [...result.values()].filter(t => t.status !== 'not_sent').sort((a, b) => a.startedAt - b.startedAt)
-  }, [saved, job?.turns])
+  }, [savedBody?.turns, job?.turns])
   const latestTurnKey = turns.at(-1)?.turnKey
   // 会話を始めたら会話だけを出し、文書・記憶・依頼・整備はホームに置く（#3114, #3384）。
   // 送信準備中も含めるので、送った瞬間に切り替わる。準備が失敗してターンが無ければ戻る。
@@ -165,6 +173,12 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
     refreshHistory(projectDir)
     refreshMinutes(projectDir)
   }, [projectDir, avatarActive, refreshHistory, refreshMinutes])
+  const { loadSavedTurns } = state
+  useEffect(() => {
+    if (!projectDir || !saved || !savedStamp || savedBody?.loading) return
+    if (savedBody?.stamp === savedStamp && (savedBody.turns || savedBody.error)) return
+    loadSavedTurns(projectDir, saved.id, savedStamp)
+  }, [projectDir, saved, savedStamp, savedBody, loadSavedTurns])
   useEffect(() => {
     if (projectDir && !selected[projectDir]) newChat(projectDir)
   }, [projectDir, selected, newChat])
@@ -205,7 +219,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const savedAttachments = attachments.entries.flatMap(entry => entry.saved ? [entry.saved] : [])
   // 定型の依頼（更新案・再検討）はここから送る。右ツリーの選択も添付も混ぜない（#3357）。
   const submit = (text: string, reviewMinutes = false, preserveDraft = false, onSent?: () => void) => {
-    if (projectDir && key && text.trim() && !thinking && !working && !closed) {
+    if (projectDir && key && text.trim() && !thinking && !working && !closed && bodyReady) {
       submittedConversation.current = conversationKey
       const revision = [...turns].reverse().find(turn => turn.result?.proposal_revision)?.result?.proposal_revision
       const visibleRevision = revision ?? (proposalChatKey === key ? "" : undefined)
@@ -222,15 +236,39 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
     })
   }
   // 一覧に載るのは会話の鍵を持つ記録だけ（#180。旧形式は CLI が外す）なので、保存済みの会話は削除できる。
-  const rows = new Map((history?.data?.conversations ?? []).map(c => [c.id, { key: c.id, title: c.title, running: false, deletable: true }]))
-  for (const current of Object.values(jobs).filter(j => j.projectDir === projectDir && j.turns[0]?.result?.proposal_outcome !== 'no_change')) rows.set(current.chatKey, { key: current.chatKey, title: current.title || history?.data?.conversations.find(c => c.id === current.chatKey)?.title || (current.turns[0] && splitAttachmentPrompt(current.turns[0].prompt).text) || uiT('新しい会話'), running: jobRunning(current), deletable: true })
+  // startedAt は年月の分類に使う開始日時（先頭ターンの記録日時、#183）。保存前の会話には無い。
+  type Row = { key: string; title: string; running: boolean; deletable: boolean; startedAt?: string }
+  const rows = new Map<string, Row>((history?.data?.conversations ?? []).map(c => [c.id, { key: c.id, title: c.title, running: false, deletable: true, startedAt: c.started_at }]))
+  for (const current of Object.values(jobs).filter(j => j.projectDir === projectDir && j.turns[0]?.result?.proposal_outcome !== 'no_change')) rows.set(current.chatKey, { ...rows.get(current.chatKey), key: current.chatKey, title: current.title || rows.get(current.chatKey)?.title || (current.turns[0] && splitAttachmentPrompt(current.turns[0].prompt).text) || uiT('新しい会話'), running: jobRunning(current), deletable: true })
   // 送信準備中で job がまだ無い会話も一覧に残し、戻った後でも開き直せるようにする（#3384）。
   for (const [pendingKey, dir] of Object.entries(pending)) if (dir === projectDir && !rows.has(pendingKey)) rows.set(pendingKey, { key: pendingKey, title: uiT('会話を準備中…'), running: true, deletable: false })
   if (key && !rows.has(key)) rows.set(key, { key, title: uiT('新しい会話'), running: false, deletable: false })
+  // 実行中・返事待ち（更新案と整理の提案）・保存前の会話は、年月にかかわらず上に 1 度だけ出す。状態が解けたら開始月へ戻る（#183）。
+  const waiting = new Set(pendingRequests(proposal, projectDir ? tidyStatus?.[projectDir] : undefined).map(request => request.chatKey))
+  const pinnedRow = (row: Row) => row.running || !!pending[row.key] || waiting.has(row.key) || !row.startedAt
+  const pinned = [...rows.values()].filter(pinnedRow)
+  const now = new Date()
+  const currentMonth = monthKey(now.getFullYear(), now.getMonth() + 1)
+  const historyGroups = groupByStartMonth([...rows.values()].filter(row => !pinnedRow(row)), row => row.startedAt ?? "", now)
+  const groupOpen = (group: string) => openGroups[`${projectDir ?? ""}::${group}`] ?? (group === currentMonth || group === "unknown")
+  const setGroupOpen = (group: string, open: boolean) => setOpenGroups(prev => ({ ...prev, [`${projectDir ?? ""}::${group}`]: open }))
   const deleteDisabledReason = (row: { key: string; running: boolean }) => {
     const connection = jobs[row.key]?.connection
     return row.running || pending[row.key] || connection === 'starting' || connection === 'closing' ? '実行中の会話は削除できません' : null
   }
+  const chatRow = (row: Row) => {
+    const deleteAction = { disabledReason: deleteDisabledReason(row), onSelect: () => setDeleteTarget({ key: row.key, title: row.title }) }
+    return <ChatRow key={row.key} title={row.title} selected={row.key === key} running={row.running}
+      statusLabel={waiting.has(row.key) ? uiT("返事待ち") : undefined}
+      onSelect={() => projectDir && select(projectDir, row.key)}
+      menu={row.deletable ? { items: Item => <ChatDeleteAction Item={Item} {...deleteAction} /> } : undefined} />
+  }
+  const monthGroup = (month: MonthGroup<Row>, nested = false) => (
+    <ChatGroup key={month.key} nested={nested} label={uiT("{{year}}年{{month}}月", { year: month.year, month: month.month })} count={month.items.length}
+      open={groupOpen(month.key)} onOpenChange={open => setGroupOpen(month.key, open)}>
+      {month.items.map(chatRow)}
+    </ChatGroup>
+  )
   return <div className="flex h-full min-h-0 w-full">
     {deleteTarget && projectDir && <ChatDeleteDialog targetId={`${projectDir}::doberman::${deleteTarget.key}`} targetTitle={deleteTarget.title}
       onClose={() => setDeleteTarget(null)}
@@ -244,13 +282,18 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
       {history?.loading && <p>{uiT('履歴を読み込み中…')}</p>}
       {history?.error && <p role="alert">{history.error}<Button onClick={() => projectDir && refreshHistory(projectDir)}>{uiT('再試行')}</Button></p>}
       {!!history?.data?.invalid.length && <p role="status">{uiT('一部の記録を読み込めませんでした')} ({history.data.invalid.length})</p>}
-      {[...rows.values()].map(row => {
-        const deleteAction = { disabledReason: deleteDisabledReason(row), onSelect: () => setDeleteTarget({ key: row.key, title: row.title }) }
-        return <ChatRow key={row.key} title={row.title} selected={row.key === key} running={row.running}
-          statusLabel={row.key === proposalChatKey ? uiT("返事待ち") : undefined}
-          onSelect={() => projectDir && select(projectDir, row.key)}
-          menu={row.deletable ? { items: Item => <ChatDeleteAction Item={Item} {...deleteAction} /> } : undefined} />
-      })}
+      {pinned.map(chatRow)}
+      {historyGroups.map(group => group.kind === "year" ? (
+        <ChatGroup key={group.key} label={uiT("{{year}}年", { year: group.year })} count={group.count}
+          open={groupOpen(group.key)} onOpenChange={open => setGroupOpen(group.key, open)}>
+          {group.months.map(month => monthGroup(month, true))}
+        </ChatGroup>
+      ) : group.kind === "month" ? monthGroup(group) : (
+        <ChatGroup key={group.key} label={uiT("日付不明")} count={group.items.length}
+          open={groupOpen(group.key)} onOpenChange={open => setGroupOpen(group.key, open)}>
+          {group.items.map(chatRow)}
+        </ChatGroup>
+      ))}
     </ChatList>}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* 会話からホームへ戻る。実行中の会話は止めず、一覧から開き直せる（#3384）。 */}
@@ -267,6 +310,11 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         <div hidden={conversing}><AgentHeading agent="plan" /></div>
         {!projectDir && <p>{uiT('左のサイドバーからプロジェクトを選択すると開始できます。')}</p>}
         {saved && <p className="text-xs text-muted-foreground">{historyDate(saved.at)} · {saved.author ?? uiT('記録者不明')}</p>}
+        {saved && savedBody?.loading && <StatusNote tone="muted" role="status">{uiT('会話を読み込み中…')}</StatusNote>}
+        {saved && savedBody?.error && !savedBody.loading && <div role="alert" className="space-y-1">
+          <StatusNote tone="error">{uiT('会話履歴を読み込めませんでした')}: {savedBody.error}</StatusNote>
+          <Button size="sm" variant="outline" onClick={() => projectDir && savedStamp && state.loadSavedTurns(projectDir, saved.id, savedStamp)}>{uiT('再試行')}</Button>
+        </div>}
         {/* ホームは hidden で隠すだけにする。外すと開いている文書・記憶のダイアログが閉じて未保存の編集が消える。 */}
         {projectDir && <div hidden={conversing} className="flex flex-col gap-4">
           {/* 最も重要な前提の文書を最上部に置く（#3487）。おすすめ操作の表示条件の外なので返答待ちでも出る。 */}
@@ -303,7 +351,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         {job?.connection === 'closing' && <StatusNote tone="muted" role="status">{uiT('会話の終了を確認中…')}</StatusNote>}
         {(job?.error || (key && errors[key]) || errors.transport) && <StatusNote tone="error">{job?.error || (key && errors[key]) || errors.transport}</StatusNote>}
         {closed && <div>
-          <Button disabled={working || saved?.resumable === false} onClick={() => projectDir && key && void state.resume(projectDir, key)}>{uiT('この会話を再開')}</Button>
+          <Button disabled={working || saved?.resumable === false || !bodyReady} onClick={() => projectDir && key && void state.resume(projectDir, key)}>{uiT('この会話を再開')}</Button>
           {saved?.resumable === false && <p role="alert">{uiT('この会話を再開できません')}: {saved.resume_reason}</p>}
         </div>}
       </div></ScrollViewport>
@@ -319,7 +367,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
             <ChatAttachmentChips controls={attachments} />
           </>}
           leading={<ChatAttachmentPicker controls={attachments} />}
-          sendDisabled={(!input.trim() && savedAttachments.length === 0) || attachments.unready || !projectDir || working || closed || job?.canSend === false || job?.connection === 'closing'} />
+          sendDisabled={(!input.trim() && savedAttachments.length === 0) || attachments.unready || !projectDir || working || closed || !bodyReady || job?.canSend === false || job?.connection === 'closing'} />
         </ChatAttachmentDropZone>
       </div></div>
     </div>
