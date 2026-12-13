@@ -42,10 +42,10 @@ def test_list_uses_records_including_zero_turns_and_ignores_legacy(tmp_path):
     rows = {r["chat_key"]: r for r in journal.list_chats(tmp_path)}
     assert set(rows) == {first, empty}
     assert rows[first]["title"] == "title"
-    assert rows[first]["turn_count"] == 1 and rows[first]["preview"] == "question"
+    assert rows[first]["turn_count"] == 1 and "preview" not in rows[first]
     assert "turns" not in rows[first]
     assert journal.chat_turns_for(tmp_path, first)[0]["reply"] == "answer"
-    assert rows[empty]["turn_count"] == 0 and rows[empty]["preview"] is None
+    assert rows[empty]["turn_count"] == 0
     assert journal.chat_turns_for(tmp_path, empty) == []
     assert "session_id" not in rows[first]
     # 正本は変えない。書くのは再構築できる索引だけ（#173）。

@@ -61,11 +61,6 @@ def isolated_office_derivation(monkeypatch):
 
     monkeypatch.setattr(chat_module, "_stdin_commands", commands)
 
-    async def title(*args, **kwargs):
-        return None
-
-    monkeypatch.setattr(chat_module.chat_title, "announce", title)
-
 
 class TestEnvelope:
     def test_shape_matches_wire_contract(self):

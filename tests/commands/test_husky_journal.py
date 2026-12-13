@@ -31,7 +31,7 @@ def test_imported_attachment_metadata_survives_journal_listing(tmp_path: Path):
     from doggies.commands.husky.journal import write_chat_record
 
     write_chat_record(tmp_path, chat_key=key, session_id="s", title=None)
-    assert list_chats(tmp_path)[0]["preview"] == "図の色を教えて"
+    assert list_chats(tmp_path)[0]["title"] is None  # #174: 無題は本文から題名を作らない
     turn = chat_turns_for(tmp_path, key)[0]
     assert turn["display_prompt"] == "図の色を教えて"
     assert turn["attachments"] == [
@@ -85,7 +85,8 @@ def test_turn_publication_is_exclusive_and_conversations_are_independent(tmp_pat
             session_id=None,
             resume_session_id=None,
         )
-    assert {row["chat_key"]: row["preview"] for row in journal.list_chats(tmp_path)} == {key: key for key in keys}
+    assert {row["chat_key"]: row["turn_count"] for row in journal.list_chats(tmp_path)} == {key: 1 for key in keys}
+    assert {key: journal.chat_turn_records(tmp_path, key)[0]["prompt"] for key in keys} == {key: key for key in keys}
 
 
 def test_legacy_artifacts_are_not_opened_and_current_turns_are_ordered(tmp_path, monkeypatch):

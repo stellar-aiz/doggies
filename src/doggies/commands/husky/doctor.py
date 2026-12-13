@@ -572,7 +572,10 @@ def _inspect_summary(summary: dict) -> dict:
 
 
 def _inspect_chat_title(records: list[dict]) -> list[dict]:
-    """タイトルの採否と拒否規則だけを表示する（#2497）。生成値は表示しない。"""
+    """タイトルの採否と拒否規則だけを表示する（#2497）。生成値は表示しない。
+
+    #174 以降の Husky は題名を LLM で作らないため、この記録は #174 より前の RunLog にだけ現れる。
+    """
     return [
         _names(record.get("payload", {}), ("reason", "validation_keyword", "error_type"))
         for record in records

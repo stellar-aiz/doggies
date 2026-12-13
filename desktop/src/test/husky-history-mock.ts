@@ -2,7 +2,7 @@
 // 1 つの mock で返し、ここで一覧（本文なし）と会話ごとの本文取得の 2 つの口へ分ける。
 import type { JournalChat, JournalTurn } from "@/lib/chat-journal"
 
-type HistoryRow = Partial<Omit<JournalChat, "turn_count" | "preview">> & { turns?: Partial<JournalTurn>[] } & Record<string, unknown>
+type HistoryRow = Partial<Omit<JournalChat, "turn_count">> & { turns?: Partial<JournalTurn>[] } & Record<string, unknown>
 
 export function huskyHistoryMock(history: (...args: never[]) => Promise<HistoryRow[]>) {
   let rows: HistoryRow[] = []
@@ -12,7 +12,6 @@ export function huskyHistoryMock(history: (...args: never[]) => Promise<HistoryR
       rows = await history(...args)
       return rows.map(({ turns = [], ...row }, index) => ({
         title: null, started_at: "", ...row, chat_key: keyOf(row, index), turn_count: turns.length,
-        preview: turns[0] ? (turns[0].display_prompt ?? turns[0].prompt ?? "") : null,
       }) as JournalChat)
     },
     loadHuskyChatTurns: async ({ chatKey }: { chatKey: string }): Promise<JournalTurn[]> =>

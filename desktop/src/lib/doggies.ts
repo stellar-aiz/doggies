@@ -55,17 +55,18 @@ export type DoggiesPostMeetingExtraStep = {
 }
 
 // husky list-chats（#1954）が返す過去の会話 1 件。本文は含めない（#173）。started_at は最初の
-// 保存ターンの時刻（ターンが無ければ会話記録の更新時刻、壊れた記録では空文字）、preview は最初の
-// 依頼の冒頭（title が無いときの題名の代わり。ターンが無ければ null）。
+// 保存ターンの時刻（ターンが無ければ会話記録の更新時刻、壊れた記録では空文字）。題名の無い会話は
+// 本文から題名を作らず固定表示にするので、最初の依頼の冒頭は返さない（#174）。
 export type DoggiesJournalChat = {
   chat_key: string
   backend?: 'claude' | 'codex' | null
   error?: string | null
   started_at: string
-  // title は LLM 要約の会話の題名（#1963）。titles/ を持たない過去の会話は null。
+  // title は最初の依頼の表示文から一度だけ確定した会話の題名（#174）。無題の会話は null。
   title: string | null
+  // 記録に再開 ID があり、続きを送れるか（#174）。古い CLI は返さない。
+  resumable?: boolean
   turn_count: number
-  preview: string | null
 }
 
 // husky chat-turns（#173）が返す 1 会話の保存済みターン（古い順）。

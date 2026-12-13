@@ -371,10 +371,10 @@ def harness(tmp_path, monkeypatch):
         chat_module, "resolve_backend", lambda spec, *, ctx, backend_name: _FakeChatBackend(script, ctx)
     )
 
-    async def fake_title(prompt: str, **_kwargs) -> str:
-        return f"タイトル:{prompt[:6]}"
+    async def no_llm_title(*_args, **_kwargs) -> str:
+        raise AssertionError("Husky の題名は LLM で作らない（#174）")
 
-    monkeypatch.setattr(chat_title, "generate", fake_title)
+    monkeypatch.setattr(chat_title, "generate", no_llm_title)
     wire = _Wire()
     monkeypatch.setattr(chat_module, "write_jsonl_line", wire.write)
     return project, script, wire
@@ -509,11 +509,11 @@ def test_three_prompts_share_one_backend_chat_and_journal(harness):
     # backend は会話で 1 回だけ開き、1 回だけ閉じる。
     assert (script.opened, script.closed) == (1, 1)
     assert script.turns[0].endswith("# 依頼\n一つ目") and "# 依頼\n三つ目" in script.turns[2]
-    # 記録 1 件: session_id は backend が名乗った瞬間、タイトルは最初の答えの後に書かれる。
+    # 記録 1 件: session_id は backend が名乗った瞬間、タイトルは最初の依頼の表示文で一度だけ書かれる（#174）。
     titled = wire.events("chat_titled")
-    assert titled == [{"run_id": turn_keys[0], "turn_key": turn_keys[0], "title": "タイトル:一つ目"}]
+    assert titled == [{"run_id": turn_keys[0], "turn_key": turn_keys[0], "title": "一つ目"}]
     record = read_chat_record(project, key)
-    assert record is not None and record["session_id"] == "sess-1" and record["title"] == "タイトル:一つ目"
+    assert record is not None and record["session_id"] == "sess-1" and record["title"] == "一つ目"
     turns = sorted((project / TURNS_RELDIR).glob("*.json"))
     assert {json.loads(t.read_text(encoding="utf-8"))["run_id"] for t in turns} == set(turn_keys)
     assert all(json.loads(t.read_text(encoding="utf-8"))["session_key"] == key for t in turns)
@@ -593,9 +593,9 @@ def test_stop_during_a_turn_interrupts_and_the_next_turn_runs_untouched(harness)
     # 止めたターンも journal に残る（途中までの答え、stopped 印）。
     stopped_turn = json.loads((project / TURNS_RELDIR / f"{first['turn_key']}.json").read_text(encoding="utf-8"))
     assert stopped_turn["stopped"] is True and stopped_turn["reply"] == "途中まで"
-    # 止めたターンではタイトルを作らず、次の普通の答えの後に付く。
+    # 止めたターンでも送った最初の依頼が題名になり、続きでは変わらない（#174）。
     assert wire.events("chat_titled") == [
-        {"run_id": second["turn_key"], "turn_key": second["turn_key"], "title": "タイトル:続き"}
+        {"run_id": first["turn_key"], "turn_key": first["turn_key"], "title": "長い答え"}
     ]
     events = _chat_events(project)
     assert [e["payload"]["phase"] for e in events if e["event"] == "turn_stop_requested"] == ["after_dispatch"]
@@ -1566,3 +1566,172 @@ def test_failed_chat_does_not_reach_the_exit(harness, monkeypatch, conversation_
         _run_child_chat(project, monkeypatch, {"type": "prompt", "text": "hello"})
     assert raised.value.code == 1
     assert conversation_exits == []
+
+
+# ---------------------------------------------------------------- 閲覧と再開の分離（#174）
+
+
+def test_existing_untitled_chat_stays_untitled_when_continued(harness):
+    """#174 AC-3: 現行形式で無題の会話は、続きを送っても本文から題名を作らず、記録も無題のまま。"""
+    project, _script, wire = harness
+    key = state.new_chat_key()
+    write_chat_record(project, chat_key=key, session_id="sess-old", title=None)
+    _run(
+        project,
+        key,
+        _commands(
+            wire.seen("ready"), {"type": "prompt", "text": "続きを"}, wire.seen("turn_completed"), {"type": "close"}
+        ),
+    )
+
+    assert wire.events("chat_titled") == []
+    record = read_chat_record(project, key)
+    assert record is not None and record["title"] is None
+
+
+def test_attachment_only_title_excludes_internal_instructions(harness):
+    """#174 AC-2: 添付つきの初回依頼では、添付用の内部指示を題名に含めない。"""
+    project, _script, wire = harness
+    (project / "notes.md").write_text("メモ", encoding="utf-8")
+    prompt = (
+        "添付資料の内容を確認してください。\n\n対象パス:\n- notes.md\n\n"
+        "添付ファイルを読んでから回答してください。読めない場合は理由を示してください。"
+    )
+    key = state.new_chat_key()
+    _run(
+        project,
+        key,
+        _commands(
+            wire.seen("ready"),
+            {"type": "prompt", "text": prompt},
+            wire.seen("chat_titled"),
+            {"type": "prompt", "text": "二つ目の依頼"},
+            wire.seen("turn_completed", 2),
+            {"type": "close"},
+        ),
+    )
+
+    assert [t["title"] for t in wire.events("chat_titled")] == ["添付資料の内容を確認してください。"]
+    record = read_chat_record(project, key)
+    assert record is not None and record["title"] == "添付資料の内容を確認してください。"
+
+
+def test_long_first_prompt_title_is_capped_like_the_desktop_row():
+    assert state.chat_title_from_prompt("  短い依頼  ") == "短い依頼"
+    long = "あ" * (state.CHAT_TITLE_MAX + 5)
+    assert state.chat_title_from_prompt(long) == "あ" * state.CHAT_TITLE_MAX + "…"
+
+
+def test_plain_turn_does_not_read_history_to_track_skills(harness, monkeypatch):
+    """#174 AC-1: consulting-slides が使える会話でも、通常入力の送信で全会話の履歴を読まない。"""
+    project, script, wire = harness
+    real = chat_module._with_plugin_skills
+
+    def with_consulting(*args, **kwargs):
+        spec = real(*args, **kwargs)
+        return dataclasses.replace(spec, skill_names=(*spec.skill_names, preflight.CONSULTING_SKILL_NAME))
+
+    monkeypatch.setattr(chat_module, "_with_plugin_skills", with_consulting)
+    for name in ("chat_turn_records", "turn_index", "turn_names"):
+        monkeypatch.setattr(journal_module, name, lambda *_a, **_k: pytest.fail("履歴を読みに行った"))
+    key = state.new_chat_key()
+    _run(
+        project,
+        key,
+        _commands(
+            wire.seen("ready"),
+            {"type": "prompt", "text": f"/{preflight.CONSULTING_SKILL_NAME} 資料"},
+            wire.seen("turn_completed", 1),
+            {"type": "prompt", "text": "続けて"},
+            wire.seen("turn_completed", 2),
+            {"type": "close"},
+        ),
+    )
+
+    assert len(script.turns) == 2
+    resources = [e for e in _chat_events(project) if e["event"] == "resource"]
+    assert not any(e["payload"].get("decision") == "selected" for e in resources)
+
+
+def test_list_chats_marks_whether_a_chat_can_be_continued(tmp_path):
+    """#174 AC-4/AC-5: 再開 ID の無い会話も一覧に本文付きで残し、続けられるかを添える。"""
+    resumable, missing = state.new_chat_key(), state.new_chat_key()
+    write_chat_record(tmp_path, chat_key=resumable, session_id="sess-1", title="続けられる")
+    write_chat_record(tmp_path, chat_key=missing, session_id=None, title=None)
+    state.write_turn(
+        tmp_path,
+        chat_key=missing,
+        run_id=state.new_turn_key(),
+        prompt="読み返すだけの依頼",
+        reply="答え",
+        session_id=None,
+        resume_session_id=None,
+    )
+
+    rows = {row["chat_key"]: row for row in state.list_chats(tmp_path)}
+    assert rows[resumable]["resumable"] is True
+    assert rows[missing]["resumable"] is False and rows[missing]["title"] is None
+    assert rows[missing]["turn_count"] == 1
+    assert [t["prompt"] for t in state.chat_turn_records(tmp_path, missing)] == ["読み返すだけの依頼"]
+
+
+def test_list_chats_text_output_labels_untitled_chats_without_reading_the_body(tmp_path, capsys):
+    key = state.new_chat_key()
+    write_chat_record(tmp_path, chat_key=key, session_id="sess-1", title=None)
+    state.write_turn(
+        tmp_path,
+        chat_key=key,
+        run_id=state.new_turn_key(),
+        prompt="本文の先頭",
+        reply="答え",
+        session_id="sess-1",
+        resume_session_id=None,
+    )
+    state.run_list_chats(str(tmp_path))
+    out = capsys.readouterr().out
+    assert state.UNTITLED_CHAT in out and "本文の先頭" not in out
+
+
+def test_chat_with_history_but_no_resume_id_is_not_sent_to_the_provider(harness):
+    """#174 AC-5: 一覧の後に記録の再開 ID だけが消えても、鍵を取った後の最新の記録で判定し、送らずに止める。"""
+    project, script, wire = harness
+    key = state.new_chat_key()
+    write_chat_record(project, chat_key=key, session_id=None, title="保存済み")
+    state.write_turn(
+        project,
+        chat_key=key,
+        run_id=state.new_turn_key(),
+        prompt="前の依頼",
+        reply="前の答え",
+        session_id=None,
+        resume_session_id=None,
+    )
+    with pytest.raises(SystemExit):
+        _run(project, key, _commands(wire.seen("ready"), {"type": "prompt", "text": "続きを"}, wire.seen("chat_ended")))
+
+    assert script.turns == []
+    stopped = wire.events("turn_stopped")
+    assert [(e["outcome"], e["reason"], e["sent"]) for e in stopped] == [("not_sent", "chat_not_resumable", False)]
+    assert "再開用の記録が無いため続けられません" in wire.events("error")[0]["message"]
+    record = read_chat_record(project, key)
+    assert record is not None and record["session_id"] is None and record["title"] == "保存済み"
+    assert [t["prompt"] for t in state.chat_turn_records(project, key)] == ["前の依頼"]
+    opened = next(e for e in _chat_events(project) if e["event"] == "chat_opened")
+    assert opened["payload"]["history_without_resume"] is True
+
+
+def test_new_empty_chat_record_without_resume_id_still_sends(harness):
+    """#174 AC-5: 本文の無い会話（初回送信前に閉じた新規会話）は再開 ID が無くても初回を送れる。"""
+    project, script, wire = harness
+    key = state.new_chat_key()
+    write_chat_record(project, chat_key=key, session_id=None, title=None)
+    _run(
+        project,
+        key,
+        _commands(
+            wire.seen("ready"), {"type": "prompt", "text": "初回"}, wire.seen("turn_completed"), {"type": "close"}
+        ),
+    )
+
+    assert len(script.turns) == 1
+    assert [t["title"] for t in wire.events("chat_titled")] == ["初回"]

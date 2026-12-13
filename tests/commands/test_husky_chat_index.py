@@ -65,7 +65,7 @@ def test_listing_reads_turn_bodies_only_for_new_turns(tmp_path, monkeypatch):
     assert len(reads) == 4
     assert {row["chat_key"]: row["turn_count"] for row in initial} == {first: 3, second: 1}
     assert [row["chat_key"] for row in initial] == [second, first]
-    assert initial[0]["started_at"] == "2025-03-04T10:00:00" and initial[0]["preview"] == "d"
+    assert initial[0]["started_at"] == "2025-03-04T10:00:00" and "preview" not in initial[0]
 
     reads.clear()
     checks = _count_attachment_checks(monkeypatch)
@@ -141,10 +141,22 @@ def test_deleted_chat_does_not_come_back(tmp_path):
         journal.chat_turns_for(tmp_path, gone)
 
 
-def test_preview_is_trimmed_and_bounded(tmp_path):
-    long = "あ" * (journal.PREVIEW_MAX + 50)
-    _chat(tmp_path, prompts=(f"  {long}  ",))
-    assert journal.list_chats(tmp_path)[0]["preview"] == "あ" * journal.PREVIEW_MAX
+def test_version_1_index_with_previews_is_rebuilt_without_them(tmp_path):
+    """#174: 題名の代わりの冒頭（preview）を持つ旧版の索引は作り直し、冒頭を保存も転送もしない。"""
+    key = _chat(tmp_path, prompts=("a", "b"))
+    journal.list_chats(tmp_path)
+    path = tmp_path / journal.CHAT_RELDIR / journal.INDEX_NAME
+    old = _index(tmp_path)
+    old["version"] = 1
+    for entry in old["turns"].values():
+        entry["preview"] = "本文の冒頭"
+    path.write_text(json.dumps(old), encoding="utf-8")
+
+    (row,) = journal.list_chats(tmp_path)
+    assert row["chat_key"] == key and row["turn_count"] == 2 and "preview" not in row
+    rebuilt = _index(tmp_path)
+    assert rebuilt["version"] == journal.INDEX_VERSION
+    assert all(set(entry) == {"chat_key", "at"} for entry in rebuilt["turns"].values())
 
 
 def test_index_write_failure_still_lists(tmp_path, monkeypatch):
@@ -182,20 +194,3 @@ def test_doctor_reads_index_diagnostics():
     )  # fmt: skip
     assert step == {"reason": "chat_index_ready", "mode": "incremental", "turn_count": 4,
                     "read_count": 1, "dropped_count": 0, "unreadable_count": 0}  # fmt: skip
-
-
-def test_send_time_skill_selection_reads_only_the_same_chat(tmp_path, monkeypatch):
-    """AC-5: 送信時のスキル判定は、同じ会話のターン本文だけを読む。"""
-    from doggies.commands.husky import chat
-
-    name = chat.CONSULTING_SKILL_NAME
-    mine = _chat(tmp_path, prompts=(f"/{name} 資料", "続けて"))
-    others = [_chat(tmp_path, prompts=("x", "y", "z")) for _ in range(3)]
-    journal.list_chats(tmp_path)
-    own_turns = {t for t, e in _index(tmp_path)["turns"].items() if e["chat_key"] == mine}
-    reads = _count_turn_reads(monkeypatch)
-    assert chat._consulting_selected("次", (name,), tmp_path, mine)
-    assert {name_.removesuffix(".json") for name_ in reads} == own_turns
-    reads.clear()
-    assert not chat._consulting_selected("次", (name,), tmp_path, others[0])
-    assert len(reads) == 3

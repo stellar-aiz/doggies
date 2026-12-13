@@ -39,7 +39,7 @@ const month = now.getMonth() + 1
 const pastMonth = month === 1 ? { year: year - 1, month: 12 } : { year, month: month - 1 }
 const at = (y: number, m: number, day = 1) => `${y}-${pad(m)}-${pad(day)}T09:00:00`
 const row = (chat_key: string, title: string, started_at: string, turn_count = 1): JournalChat =>
-  ({ chat_key, title, started_at, turn_count, preview: title, backend: null, error: null })
+  ({ chat_key, title, started_at, turn_count, backend: null, error: null })
 const turn = (key: string, text: string): JournalTurn => ({ run_id: `tk1-${key}`, at: "x", prompt: text, reply: `${key}の回答` })
 
 beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })

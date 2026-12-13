@@ -1245,6 +1245,8 @@
   "コピー": "Copy",
   "許諾ファイルを読み込む": "Load activation key file",
   "もう一度確かめる": "Check again",
+  "無題の会話": "Untitled conversation",
+  "この会話は再開用の記録が無いため続けられません。本文は読み返せます。続きは新しいチャットで依頼してください。": "This conversation cannot continue because it has no record to resume from. You can still read it. Ask in a new chat to continue.",
   "{{year}}年{{month}}月": "{{month}}/{{year}}",
   "{{year}}年": "{{year}}",
   "日付不明": "Unknown date",

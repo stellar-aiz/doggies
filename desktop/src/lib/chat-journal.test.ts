@@ -16,7 +16,6 @@ const CHAT = {
   title: null,
   started_at: "2026-07-09T09:00:00",
   turn_count: 2,
-  preview: "p1",
 }
 
 const TURNS = [

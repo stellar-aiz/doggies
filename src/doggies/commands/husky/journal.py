@@ -5,7 +5,7 @@
 新形式だけを読み、session_key で束ねる。旧形式の移行や混在表示は行わない。
 1 ターン 1 ファイルで、並走する会話の read-modify-write による lost update を避ける。
 
-``index.json`` はターンと会話の対応（と一覧に出す開始時刻・題名の代わりの冒頭）の索引で、
+``index.json`` はターンと会話の対応（と一覧に出す開始時刻）の索引で、
 正本ではない（#173）。ターンは O_EXCL で 1 度だけ書かれ置き換わらないので、``turns/`` の
 ファイル名の一覧と突き合わせれば、新しいターンだけを読み足し、消えたターンを落とせる。
 索引を更新するのは読む側（``list-chats`` / ``chat-turns`` と、送信時に同じ会話の過去の依頼を
@@ -43,9 +43,8 @@ SESSIONS_RELDIR = Path(".doggies/chat/husky/sessions")
 TURN_KEY_RE = re.compile(r"tk1-[0-9a-f]{32}\Z")
 CHAT_RELDIR = Path(".doggies/chat/husky")
 INDEX_NAME = "index.json"
-INDEX_VERSION = 1
-# 一覧の題名の代わりに使う最初の依頼の冒頭の長さ。表示の切り詰めは画面側が決める。
-PREVIEW_MAX = 200
+# 2: 題名の代わりの冒頭（preview）を持たない（#174。無題は固定表示）。版が違う索引は作り直す。
+INDEX_VERSION = 2
 
 _ATTACHMENT_RE = re.compile(r"^2_Data/ChatAttachments/([0-9a-fA-F-]{36})/([^/\\]+)$")
 
@@ -247,18 +246,25 @@ def write_chat_record(
     return path
 
 
+def _split_attachment_block(prompt: str) -> tuple[str, list[str]]:
+    """依頼文を表示文と添付パスの行（``- <path>``）に分ける。添付欄が無い・形が違えば ``(prompt, [])``。"""
+    head, sep, tail = prompt.rpartition("\n\n対象パス:\n")
+    if not sep:
+        return prompt, []
+    lines = tail.split("\n\n添付ファイルを読んでから回答してください。", 1)[0].splitlines()
+    if not lines or any(not line.startswith("- ") for line in lines):
+        return prompt, []
+    return head, lines
+
+
 def _attachment_details(project_dir: Path, prompt: str) -> tuple[str, list[dict]]:
     """Recover host-imported attachment metadata from the prompt's path block.
 
     This is additive journal data. The complete prompt remains the authority for
     display. Provider continuation never depends on these fields.
     """
-    marker = "\n\n対象パス:\n"
-    head, sep, tail = prompt.rpartition(marker)
-    if not sep:
-        return prompt, []
-    lines = tail.split("\n\n添付ファイルを読んでから回答してください。", 1)[0].splitlines()
-    if not lines or any(not line.startswith("- ") for line in lines):
+    head, lines = _split_attachment_block(prompt)
+    if not lines:
         return prompt, []
     attachments: list[dict] = []
     for line in lines:
@@ -279,6 +285,16 @@ def _attachment_details(project_dir: Path, prompt: str) -> tuple[str, list[dict]
             }
         )
     return head, attachments
+
+
+# 会話の題名の上限。desktop の CHAT_TITLE_MAX（会話リスト行）と同じ値（#174）。
+CHAT_TITLE_MAX = 120
+
+
+def chat_title_from_prompt(prompt: str) -> str:
+    """依頼の表示文（添付用の内部指示を除いた部分）から会話の題名を決める（#174）。ファイルは読まない。"""
+    text = _split_attachment_block(prompt)[0].strip()
+    return text[:CHAT_TITLE_MAX] + "…" if len(text) > CHAT_TITLE_MAX else text
 
 
 def write_turn(
@@ -400,7 +416,7 @@ def _display(turn: dict) -> dict:
 
 
 def _valid_entry(value: object) -> bool:
-    if not isinstance(value, dict) or set(value) != {"chat_key", "at", "preview"}:
+    if not isinstance(value, dict) or set(value) != {"chat_key", "at"}:
         return False
     if not all(isinstance(value[k], str) for k in value):
         return False
@@ -432,7 +448,7 @@ def _load_index(project_dir: Path) -> tuple[dict[str, dict] | None, str]:
 
 
 def _update_index(project_dir: Path) -> tuple[dict[str, dict], dict[str, dict]]:
-    """turn_key → ``{chat_key, at, preview}`` と、今回読み足したターンの本文（turn_key → ターン）。
+    """turn_key → ``{chat_key, at}`` と、今回読み足したターンの本文（turn_key → ターン）。
 
     ``turns/`` の名前一覧に合わせて索引を差分更新する。読めなかったターンは索引に入れない
     （書き込み途中のターンを壊れたまま覚えないため）。索引を書けなくても結果は返す（索引は
@@ -449,9 +465,7 @@ def _update_index(project_dir: Path) -> tuple[dict[str, dict], dict[str, dict]]:
         if turn is None:
             unreadable += 1
             continue
-        display = turn.get("display_prompt")
-        text = display if isinstance(display, str) else turn["prompt"]
-        entries[key] = {"chat_key": turn["session_key"], "at": turn["at"], "preview": text.strip()[:PREVIEW_MAX]}
+        entries[key] = {"chat_key": turn["session_key"], "at": turn["at"]}
         fresh[key] = turn
     if cached is None or fresh or dropped:
         try:
@@ -470,12 +484,12 @@ def _update_index(project_dir: Path) -> tuple[dict[str, dict], dict[str, dict]]:
 
 
 def turn_index(project_dir: Path) -> dict[str, dict]:
-    """turn_key → ``{chat_key, at, preview}``（差分更新した索引）。"""
+    """turn_key → ``{chat_key, at}``（差分更新した索引）。"""
     return _update_index(project_dir)[0]
 
 
 def list_chats(project_dir: Path) -> list[dict]:
-    """New-format records own the list; the index supplies start time and preview only.
+    """New-format records own the list; the index supplies start time and turn count only.
 
     A broken record stays visible with an error, never becomes a new conversation.
     Old authority, titles and interrupted markers are not consulted. Turn bodies
@@ -511,10 +525,11 @@ def list_chats(project_dir: Path) -> list[dict]:
                 "chat_key": key,
                 "title": record.get("title"),
                 "backend": record.get("backend"),
+                # 閲覧は再開できなくてもよい。続きを送れるかは記録の再開 ID だけで分かる（#174）。
+                "resumable": bool(record.get("session_id")),
                 "started_at": first["at"] if first else record.get("updated_at", ""),
                 "error": error,
                 "turn_count": len(turns),
-                "preview": first["preview"] if first else None,
             }
         )
     return sorted(rows, key=lambda row: (row["started_at"], row["chat_key"]))
@@ -558,6 +573,10 @@ def chat_turns_for(project_dir: Path, chat_key: str) -> list[dict]:
     return turns
 
 
+# 題名の無い現行の会話の表示名。本文から題名を導かない（#174）。desktop の restoreChat と同じ語。
+UNTITLED_CHAT = "無題の会話"
+
+
 def run_list_chats(project_dir: str, *, json_output: bool = False) -> None:
     """このプロジェクトの会話を開始の古い順で列挙する（#1954）。本文は含めない（#173）。
 
@@ -579,7 +598,8 @@ def run_list_chats(project_dir: str, *, json_output: bool = False) -> None:
         print("会話の記録はありません")
         return
     for s in chats:
-        label = s.get("title") or s.get("preview") or s["chat_key"]
+        # 題名の無い会話は本文から題名を作らない（#174）。読めない記録は会話キーで区別する。
+        label = s.get("title") or (s["chat_key"] if s.get("error") else UNTITLED_CHAT)
         print(f"{s['started_at']}  {s['turn_count']} turns  {label}")
 
 
