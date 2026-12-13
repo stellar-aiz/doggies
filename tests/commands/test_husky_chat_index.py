@@ -182,3 +182,20 @@ def test_doctor_reads_index_diagnostics():
     )  # fmt: skip
     assert step == {"reason": "chat_index_ready", "mode": "incremental", "turn_count": 4,
                     "read_count": 1, "dropped_count": 0, "unreadable_count": 0}  # fmt: skip
+
+
+def test_send_time_skill_selection_reads_only_the_same_chat(tmp_path, monkeypatch):
+    """AC-5: 送信時のスキル判定は、同じ会話のターン本文だけを読む。"""
+    from doggies.commands.husky import chat
+
+    name = chat.CONSULTING_SKILL_NAME
+    mine = _chat(tmp_path, prompts=(f"/{name} 資料", "続けて"))
+    others = [_chat(tmp_path, prompts=("x", "y", "z")) for _ in range(3)]
+    journal.list_chats(tmp_path)
+    own_turns = {t for t, e in _index(tmp_path)["turns"].items() if e["chat_key"] == mine}
+    reads = _count_turn_reads(monkeypatch)
+    assert chat._consulting_selected("次", (name,), tmp_path, mine)
+    assert {name_.removesuffix(".json") for name_ in reads} == own_turns
+    reads.clear()
+    assert not chat._consulting_selected("次", (name,), tmp_path, others[0])
+    assert len(reads) == 3

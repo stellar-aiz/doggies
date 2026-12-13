@@ -118,7 +118,7 @@ def test_legacy_artifacts_are_not_opened_and_current_turns_are_ordered(tmp_path,
 
     monkeypatch.setattr(Path, "open", checked)
     assert [t["prompt"] for t in journal.chat_turns_for(tmp_path, key)] == ["1", "2"]
-    assert [t["prompt"] for t in journal.chat_turns(tmp_path)[key]] == ["1", "2"]
+    assert [t["prompt"] for t in journal.chat_turn_records(tmp_path, key)] == ["1", "2"]
 
 
 def test_invalid_record_names_and_turns_do_not_hide_valid_conversations(tmp_path):

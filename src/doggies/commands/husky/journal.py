@@ -8,9 +8,11 @@
 ``index.json`` はターンと会話の対応（と一覧に出す開始時刻・題名の代わりの冒頭）の索引で、
 正本ではない（#173）。ターンは O_EXCL で 1 度だけ書かれ置き換わらないので、``turns/`` の
 ファイル名の一覧と突き合わせれば、新しいターンだけを読み足し、消えたターンを落とせる。
-書くのは読み取りのコマンド（``list-chats`` / ``chat-turns``）だけで、ターンを書く側は触らない。
-索引が無い・壊れていれば全ターンから作り直す。一覧は本文を返さず、本文は会話ごとに
-``chat_turns_for`` が返す（添付の有無もそこで確かめる）。
+索引を更新するのは読む側（``list-chats`` / ``chat-turns`` と、送信時に同じ会話の過去の依頼を
+読む ``chat_turn_records``）だけで、``write_turn`` は触らない。並走した更新が古い索引で上書きしても、
+次に読む側が名前の一覧から差分を取り直す。索引が無い・壊れていれば全ターンから作り直す。
+1 会話分のターンは ``chat_turn_records`` が索引で絞って読み、一覧は本文を返さない。Desktop 向けの
+``chat_turns_for`` はそれに会話記録の有無と添付の有無を足す。
 
 表示記録から継続可否を判断しない。
 journal はハスキー固有のため、犬スコープ分離に従い共有 services へは出さない。
@@ -397,18 +399,6 @@ def _display(turn: dict) -> dict:
     return {k: v for k, v in turn.items() if k in _DISPLAY_FIELDS}
 
 
-def chat_turns(project_dir: Path) -> dict[str, list[dict]]:
-    turns_by_key: dict[str, list[dict]] = {}
-    for name in turn_names(project_dir):
-        turn = _try_read_turn(project_dir, Path(name).stem)
-        if turn is not None:
-            turns_by_key.setdefault(turn["session_key"], []).append(_display(turn))
-
-    for turns in turns_by_key.values():
-        turns.sort(key=lambda turn: (turn["at"], turn["run_id"]))
-    return turns_by_key
-
-
 def _valid_entry(value: object) -> bool:
     if not isinstance(value, dict) or set(value) != {"chat_key", "at", "preview"}:
         return False
@@ -530,6 +520,22 @@ def list_chats(project_dir: Path) -> list[dict]:
     return sorted(rows, key=lambda row: (row["started_at"], row["chat_key"]))
 
 
+def chat_turn_records(project_dir: Path, chat_key: str) -> list[dict]:
+    """1 会話の表示ターン（古い順）。索引で対象を絞り、他の会話のターン本文は読まない。
+
+    読めないターンは ``chat_turn_unreadable`` を残して飛ばす。会話の記録の有無は見ない。
+    """
+    entries, fresh = _update_index(project_dir)
+    turns = []
+    for turn_key, entry in entries.items():
+        if entry["chat_key"] != chat_key:
+            continue
+        turn = fresh.get(turn_key) or _try_read_turn(project_dir, turn_key, chat_key=chat_key)
+        if turn is not None and turn["session_key"] == chat_key:
+            turns.append(_display(turn))
+    return sorted(turns, key=lambda turn: (turn["at"], turn["run_id"]))
+
+
 def chat_turns_for(project_dir: Path, chat_key: str) -> list[dict]:
     """1 会話の表示ターン（古い順）と添付の有無。会話の記録が無ければ（削除済み）例外。
 
@@ -543,21 +549,13 @@ def chat_turns_for(project_dir: Path, chat_key: str) -> list[dict]:
         exists = True
     if not exists:
         raise JournalError("chat_record_missing")
-    entries, fresh = _update_index(project_dir)
+    turns = chat_turn_records(project_dir, chat_key)
     root = project_dir.resolve()
-    turns = []
-    for turn_key, entry in entries.items():
-        if entry["chat_key"] != chat_key:
-            continue
-        turn = fresh.get(turn_key) or _try_read_turn(project_dir, turn_key, chat_key=chat_key)
-        if turn is None or turn["session_key"] != chat_key:
-            continue
-        display = _display(turn)
-        for attachment in display.get("attachments", []):
+    for turn in turns:
+        for attachment in turn.get("attachments", []):
             target = (project_dir / attachment["rel_path"]).resolve()
             attachment["missing"] = not (target.is_relative_to(root) and target.is_file())
-        turns.append(display)
-    return sorted(turns, key=lambda turn: (turn["at"], turn["run_id"]))
+    return turns
 
 
 def run_list_chats(project_dir: str, *, json_output: bool = False) -> None:

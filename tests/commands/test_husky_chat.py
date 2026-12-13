@@ -859,7 +859,7 @@ def test_limit_stop_keeps_the_partial_reply_before_ending(harness, partial, limi
     turn = json.loads((project / TURNS_RELDIR / f"{completed['turn_key']}.json").read_text(encoding="utf-8"))
     assert turn["prompt"] == "調べて" and turn["reply"] == partial and turn["stopped"] is True
     assert turn["stop_reason"] == limit_name
-    assert state.chat_turns(project)[key][0]["stop_reason"] == limit_name
+    assert state.chat_turn_records(project, key)[0]["stop_reason"] == limit_name
     names = [e["event"] for e in _chat_events(project) if e.get("stage") == "chat-host"]
     assert names.index("turn_failed") < names.index("turn_completed")
     report = doctor.inspect_run(project, next((project / ".doggies/logs/husky").glob("*-chat")))
@@ -1068,7 +1068,7 @@ def test_journal_module_keeps_turns_untouched(harness):
             wire.seen("ready"), {"type": "prompt", "text": "記録"}, wire.seen("turn_completed"), {"type": "close"}
         ),
     )
-    turns = [turn for turns in journal_module.chat_turns(project).values() for turn in turns]
+    turns = journal_module.chat_turn_records(project, key)
     assert len(turns) == 1
     assert journal_module.list_chats(project)[0]["chat_key"] == key
 
