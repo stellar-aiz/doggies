@@ -55,6 +55,10 @@ import { useChatSurface } from "@/hooks/use-chat-surface"
 import { useProjectType } from "@/hooks/use-project-type"
 import { useRegisterAgentRuns, type AgentRunInput } from "@/hooks/useAgentRuns"
 import { useWithdrawViewedNotifications } from "@/hooks/useCompletionNotifications"
+import { useHuskyMentions } from "@/hooks/useHuskyMentions"
+import { MentionList, MentionReview, MentionWatchBar } from "@/components/ai-agent/husky-mentions"
+import { MarkdownPreviewDialog } from "@/components/markdown-preview-dialog"
+import { needsUser } from "@/lib/husky-mentions"
 import { useWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { loadHuskyChats, loadHuskyChatTurns, type JournalChat, type JournalTurn } from "@/lib/chat-journal"
 import { ChatDeleteDialog } from "@/components/ai-agent/chat-delete-dialog"
@@ -350,6 +354,22 @@ export function AiAgentPanel() {
   const projectKey = activeProject?.path ?? ""
   // タブで知らせる件数と文言は犬が決める。いまは Doberman だけが持つ（Issue #121）。
   const planNotice = useDobermanTabNotice(projectKey)
+  // チャットのメンション（#177）。見回りは provider が持ち、ここは開いた案件を知らせて結果を描くだけ。
+  const huskyMentions = useHuskyMentions()
+  const openMentions = huskyMentions?.open
+  const huskyResident = residentKinds.includes("work")
+  useEffect(() => {
+    if (projectKey && huskyResident) openMentions?.(projectKey)
+  }, [projectKey, huskyResident, openMentions])
+  const projectMentions = huskyMentions?.projects[projectKey]
+  const mentionsTodo = projectMentions?.mentions.filter(needsUser).length ?? 0
+  const workNotice = { count: mentionsTodo, label: uiT("確認待ちのメンション {{count}} 件", { count: mentionsTodo }) }
+  // 確認中のメンション。案件ごとに覚えず、案件を切り替えたら会話に戻す。
+  const [openMention, setOpenMention] = useState<{ project: string; id: string } | null>(null)
+  const [mentionEdits, setMentionEdits] = useState<Record<string, string>>({})
+  const [mentionSource, setMentionSource] = useState<string | null>(null)
+  const mention = agent === "work" && openMention?.project === projectKey
+    ? projectMentions?.mentions.find((m) => m.id === openMention.id) : undefined
   useEffect(() => {
     if (!projectKey || agent !== "work") return
     let cancelled = false
@@ -429,6 +449,7 @@ export function AiAgentPanel() {
     const { projectPath: path, agent: kind, target } = focusRequest
     const chatId = target.chatId
     setAppliedThreadNonce(focusRequest.nonce)
+    setOpenMention(null)
     if ((chatsByProject[path]?.[kind] ?? []).some((s) => s.id === chatId)) {
       if (kind === "work") setDeletedByProject((prev) => ({ ...prev, [path]: undefined }))
       setActiveIdByProject((prev) => ({
@@ -471,7 +492,7 @@ export function AiAgentPanel() {
   useWithdrawViewedNotifications(activeProject && agent !== "plan" ? {
     projectPath: activeProject.path,
     agent,
-    target: activeChat && CHAT_MODEL[agent] === "threads"
+    target: activeChat && !mention && CHAT_MODEL[agent] === "threads"
       ? { kind: "thread", chatId: activeChat.id }
       : undefined,
   } : null)
@@ -1014,7 +1035,7 @@ export function AiAgentPanel() {
     })().catch((error) => reportChatError(projectKey, sess.id, error))
   }, [agent, activeChat, projectKey, reportChatError])
   useStopOnEscape(
-    agent === "work" && ((composer === "chat" && isThinking) || composer === "stop-only") && !pendingBinds && !deleteTarget,
+    agent === "work" && ((composer === "chat" && isThinking) || composer === "stop-only") && !mention && !pendingBinds && !deleteTarget,
     cancel,
     `${projectKey}:${activeChat?.id ?? ""}:${activeChat?.generation ?? ""}:${activeChat?.turns.at(-1)?.id ?? ""}`,
   )
@@ -1027,6 +1048,7 @@ export function AiAgentPanel() {
   // 新規会話を作成して選択する。中断ターンの疑似選択が残っていると新規チャットにまで
   // バナーが被って見えるため、ここで畳む（#2033）。
   const newChat = () => {
+    setOpenMention(null)
     if (agent === "work") setDeletedByProject((prev) => ({ ...prev, [projectKey]: undefined }))
     // 現在の未使用チャットに留まる場合は ID・下書き・添付を維持する（#2512）。
     // 履歴の空行やおすすめ操作・停止復旧の途中は未使用とは扱わない。
@@ -1040,6 +1062,7 @@ export function AiAgentPanel() {
   }
 
   const selectChat = (id: string) => {
+    setOpenMention(null)
     if (agent === "work") setDeletedByProject((prev) => ({ ...prev, [projectKey]: undefined }))
     updateActiveIds((prev) => ({ ...prev, [agent]: id }))
     // 別の会話へ替わるときは下書きごと入れ替わる。開いている会話を選び直したときだけ、その会話の下書きへ戻す。
@@ -1093,7 +1116,7 @@ export function AiAgentPanel() {
 
   // 会話一覧の 1 行。作業支援AI の行だけが「会話を終了」と削除のメニューを持つ。
   const chatRow = (s: Chat) => {
-    const selected = s.id === activeChat?.id
+    const selected = !mention && s.id === activeChat?.id
     if (agent !== "work") return <ChatRow key={s.id} title={chatUiTitle(s)} selected={selected} onSelect={() => selectChat(s.id)} />
     const menuOpen = openChatMenu?.project === projectKey && openChatMenu.id === s.id
     const deleteAction = {
@@ -1147,7 +1170,7 @@ export function AiAgentPanel() {
           <TabsList className="w-full">
             {/* 全部の犬のタブを同じ組み方で並べる（AgentTab、Issue #124 / Issue #148）。 */}
             {visibleAgents.map((a) => (
-              <AgentTab key={a.kind} kind={a.kind} notice={a.kind === "plan" ? planNotice : undefined} />
+              <AgentTab key={a.kind} kind={a.kind} notice={a.kind === "plan" ? planNotice : a.kind === "work" ? workNotice : undefined} />
             ))}
           </TabsList>
         </Tabs>
@@ -1171,6 +1194,10 @@ export function AiAgentPanel() {
         {/* 会話リスト（選択中エージェントの会話のみ）。折りたたみ可能（#1047） */}
         {chatListOpen && (
           <ChatList createLabel={uiT("新しい会話")} onCreate={newChat} toggleTitle={uiT("会話一覧を閉じる")}>
+            {agent === "work" && projectMentions && (
+              <MentionList mentions={projectMentions.mentions} selectedId={mention?.id}
+                onSelect={(id) => setOpenMention({ project: projectKey, id })} />
+            )}
             {agent === "work" && projectKey && historyByProject[projectKey] !== "loaded" &&
               !(historyByProject[projectKey] === "empty" && chats.some((s) => s.chatKey)) && (
               <p className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
@@ -1195,7 +1222,22 @@ export function AiAgentPanel() {
 
         {/* チャット */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {notice ? <p className="p-4">{uiT("「{{title}}」を削除しました", { title: notice.title })}</p> : <>
+          {mention && huskyMentions ? <>
+            <div className="shrink-0 px-4 pt-3">
+              <Button variant="ghost" size="sm" onClick={() => setOpenMention(null)} className="gap-1 px-2 text-xs text-muted-foreground">
+                <ChevronLeft className="h-4 w-4" />
+                {uiT("戻る")}</Button>
+            </div>
+            <MentionReview mention={mention} error={projectMentions?.errors[mention.id]}
+              text={mentionEdits[`${projectKey}::${mention.id}`] ?? mention.answer ?? ""}
+              onTextChange={(text) => setMentionEdits((prev) => ({ ...prev, [`${projectKey}::${mention.id}`]: text }))}
+              onAction={(action, text) => huskyMentions.act(projectKey, mention, action, text)}
+              onOpenSource={setMentionSource} />
+            {mentionSource && (
+              <MarkdownPreviewDialog projectDir={projectKey} relPath={mentionSource} open readOnly source="document-card"
+                onOpenChange={(open) => { if (!open) setMentionSource(null) }} />
+            )}
+          </> : notice ? <p className="p-4">{uiT("「{{title}}」を削除しました", { title: notice.title })}</p> : <>
           {/* 実行前は選択を取りやめる。応答終了後は既存の新規会話導線。
               実行中の取りやめは「生成を停止」に集約する（#1925）。 */}
           {isThreadsChat && turns.length > 0 && !isThinking && (
@@ -1231,6 +1273,12 @@ export function AiAgentPanel() {
             {turns.length === 0 && !isThinking && !historyPending && (
               <div className="mx-auto flex w-full max-w-3xl flex-col pt-4">
                 <AgentHeading agent={agent} className="px-4 pb-4" />
+                {agent === "work" && huskyMentions && projectMentions?.watch && (
+                  <MentionWatchBar watch={projectMentions.watch} className="mb-4"
+                    onStop={() => huskyMentions.setStopped(projectKey, true)}
+                    onResume={() => huskyMentions.setStopped(projectKey, false)}
+                    onRetry={() => huskyMentions.retry(projectKey)} />
+                )}
 
                 {/* サジェスト（プロンプト）ボタン */}
                 <SuggestionSection headingRef={suggestionsHeadingRef} className="grid w-full grid-cols-1 gap-1 pb-4 @md:grid-cols-2">

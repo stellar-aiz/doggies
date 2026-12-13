@@ -24,7 +24,7 @@ export type AppDiagnostic = {
   event: 'renderer_error' | 'renderer_rejection' | 'child_spawn' | 'child_close' | 'child_error' |
     'pane_layout' | 'window_layout' | 'child_kill' | 'child_terminate' | 'listen_session' | 'listen_stop' | 'listen_kill' |
     'completion_notification' | 'post_meeting_extras' | 'connector_settings' | 'shepherd_backend' | 'plugin_action' |
-    'regenerate_requested' | 'network_status' | 'listen_back' | 'chat_minutes'
+    'regenerate_requested' | 'network_status' | 'listen_back' | 'chat_minutes' | 'husky_mentions'
   llm_backend?: 'claude' | 'codex'
   // OS が通知するオンライン状態（#3103）。install 時の値と遷移ごとに 1 件。
   online?: boolean
@@ -49,6 +49,14 @@ export type AppDiagnostic = {
   fetched_count?: number
   fetch_failed_count?: number
   made_count?: number
+  // チャットのメンションの見回りと返信（#177）。checked = 1 回見に行った。件数と所要時間だけで、本文・名前・ID・
+  // connector 名・失敗の文は載せない（それらは RunLog）。語彙の手引きは doggies doctor husky。
+  mention_action?: 'checked' | 'stopped' | 'resumed' | 'save_failed' | 'list_failed' | 'connectors_failed' | 'replied'
+  mention_outcome?: 'quiet' | 'answered' | 'not_configured' | 'blocked' | 'failed' | 'no_result'
+  reply_action?: 'send' | 'resend' | 'delivered' | 'discard'
+  received_count?: number
+  answering_count?: number
+  duration_ms?: number
   agent?: 'meeting' | 'work' | 'dev' | 'plan'
   // plugin の入口（#2716）。plugin 名と動作と件数だけ。入力値・引数・パスは載せない。
   action?: 'list_failed' | 'ran' | 'refused' | 'granted' | 'grant_failed'

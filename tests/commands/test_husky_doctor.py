@@ -846,3 +846,17 @@ def test_quiet_mention_checks_do_not_push_out_other_runs(tmp_path):
     # 何も拾わなかった理由が読めるように、最新の 1 回は並べる
     assert runs[latest.name]["mentions"][0]["skipped"] == {"gave_up": 1, "answer_unreadable": 2}
     assert runs[failed.name]["mentions"][0]["status"] == "no_user_id"
+
+
+def test_desktop_mention_diagnostics_counts_quiet_checks_and_keeps_the_rest(tmp_path):
+    def line(minute, outcome):
+        fields = {"code": 0, "event": "husky_mentions", "mention_action": "checked", "mention_outcome": outcome}
+        return f"[2026-12-13][12:0{minute}:00][INFO] desktop_lifecycle {json.dumps(fields, separators=(',', ':'))}\n"
+
+    text = line(1, "quiet") + line(2, "quiet") + line(3, "blocked") + "unrelated\n"
+    (tmp_path / "doggies-desktop.log").write_text(text, encoding="utf-8")
+    found = doctor._desktop_mention_diagnostics(tmp_path)
+    assert found["quiet_checks"] == 2 and "12:02" in found["last_quiet"]
+    (step,) = found["steps"]
+    assert step["mention_outcome"] == "blocked" and "もう一度試す" in step["next"]
+    assert doctor._desktop_mention_diagnostics(tmp_path / "none") == {}

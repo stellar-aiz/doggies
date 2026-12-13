@@ -201,7 +201,7 @@ sequenceDiagram
 | Anthropic API | プロンプト（人格・指示・参照したプロジェクト内資料・会議の文字起こし）。`doggies husky answer-mentions` では、チャットのメンションとそのスレッド（発言・表示名・添付ファイルの名前） | 既定の LLM 経路。実行時 | OpenAI 経路へ切替 |
 | Anthropic 経由の Web 検索・取得 | 検索クエリと取得対象 URL | 調査工程と会議中の裏取り。実行時 | 該当工程を使わない |
 | OpenAI API | 上と同じ | Codex backend を選択した場合。実行時 | Anthropic 経路を使う |
-| Slack API | 投稿する議事録・メッセージ（`doggies husky reply-mention` で利用者が確かめて送る返事を含む） | Slack connector を導入し token を設定した場合のみ。実行時、sandbox の外の connector プロセス。会話の取り込みに対応した connector では、`doggies connector fetch` か `doggies shepherd chat-minutes --fetch` を実行したときと、Desktop で「チャットから議事録を作成」を押したときに会話を受信する。メンションの受け取りに対応した connector では、`doggies connector mentions` を実行したときに、メンションとそのスレッドを受信する | 導入しない |
+| Slack API | 投稿する議事録・メッセージ（`doggies husky reply-mention` で利用者が確かめて送る返事を含む） | Slack connector を導入し token を設定した場合のみ。実行時、sandbox の外の connector プロセス。会話の取り込みに対応した connector では、`doggies connector fetch` か `doggies shepherd chat-minutes --fetch` を実行したときと、Desktop で「チャットから議事録を作成」を押したときに会話を受信する。メンションの受け取りに対応した connector では、`doggies connector mentions` か `doggies husky answer-mentions --receive` を実行したときと、Desktop を開いている間 1 分ごとに（起動後に開いた案件だけ。案件ごとに止められる）、メンションとそのスレッドを受信する | 導入しない |
 | GitHub API | Issue 本文 | リポジトリを登録した場合のみ。sandbox の外 | 登録しない |
 | Teams / Google Meet | 会議参加のためのブラウザ通信 | 会議に自動参加させる場合のみ | 手動参加で運用 |
 | Hugging Face | なし（文字起こしモデルの受信のみ） | 導入時 | 事前配布したモデルを配置 |

@@ -3,7 +3,8 @@
 LLM は使わない。どちらも host で動く（connector の設定は檻の中から読めない）。
 
 **送るのは渡された文だけ**: 下書きのファイルは同期先や檻の中からも書けるので、送るときに読み直さない。画面で見た文を
-標準入力で受け取り、そのまま送る。返信先はメンションのファイルから取るので、一覧に出したときの sha256 と照合する。
+標準入力で受け取り、そのまま送る（``--json`` のときは ``{"text": …}`` の 1 行。Desktop は標準入力を閉じないので、
+終わりまで読むと止まる）。返信先はメンションのファイルから取るので、一覧に出したときの sha256 と照合する。
 
 **二重に返さない**: 下書き作りと同じ鍵を取り、送る前に ``sending`` と書く。届いていないと分かる失敗
 （:data:`_NOT_DELIVERED`）だけを ``draft`` に戻し、ほかは ``unconfirmed`` にして、チャットで確かめてもらう。
@@ -68,11 +69,12 @@ _TOLD = {
     "store_failed": "状態を案件に書けないので、送りませんでした。空き容量と権限を確かめてください",
     "unconfirmed": "送れたか分かりません。チャットで確かめてください",
     "empty": "文が空です",
-    "too_long": f"{ANSWER_LIMIT} 字を超えています",
-    "url": "URL かドメイン名のように見える書き方が入っています。投稿すると自動で開かれ、情報が外へ出ることがあります",
-    "local_path": "端末のパスが入っています",
-    "secret": "鍵や token のように見える文字列が入っています",
-    "broadcast": "全員への呼びかけか、宛先の指定が入っています",
+    "too_long": f"{ANSWER_LIMIT} 字を超えています。短くしてから送ってください",
+    "url": "URL かドメイン名のように見える書き方が入っています。投稿すると自動で開かれ、情報が外へ出ることがあるので、"
+    "消してから送ってください",
+    "local_path": "端末のパスが入っています。消してから送ってください",
+    "secret": "鍵や token のように見える文字列が入っています。消してから送ってください",
+    "broadcast": "全員への呼びかけか、宛先の指定が入っています。消してから送ってください",
 }
 
 
@@ -180,8 +182,7 @@ def _lock_key(path: Path) -> str:
 def run_reply(dir: str, mention_id: str, *, connector: str, sha256: str, action: str, json_output: bool) -> int:
     """``action`` は :data:`_ALLOWED` のキー。``send`` と ``resend`` は、送る文を標準入力から読む。"""
     project = Path(dir).resolve()
-    pin_utf8_streams(sys.stdin)
-    text = sys.stdin.read().strip() if action in ("send", "resend") else ""
+    text = _read_text(json_output) if action in ("send", "resend") else ""
     record: dict[str, Any] = {"connector": connector, "mention": mention_id, "action": action}
     started = time.monotonic()
     refused: _Refused | None = None
@@ -213,6 +214,19 @@ def run_reply(dir: str, mention_id: str, *, connector: str, sha256: str, action:
     else:
         console.print(f"{MARK_OK} {'スレッドに送りました' if status == 'sent' else '片付けました'}")
     return 1 if refused else 0
+
+
+def _read_text(json_input: bool) -> str:
+    """送る文。JSON の形が違えば空を返し、``empty`` として断る。"""
+    pin_utf8_streams(sys.stdin)
+    if not json_input:
+        return sys.stdin.read().strip()
+    try:
+        row = json.loads(sys.stdin.readline())
+    except ValueError:
+        return ""
+    text = row.get("text") if isinstance(row, dict) else None
+    return text.strip() if isinstance(text, str) else ""
 
 
 def _act(

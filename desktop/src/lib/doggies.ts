@@ -256,6 +256,15 @@ export type ChatMinutesDay = {
   message?: string
 }
 
+/** 受け取りの結果（connector 1 つ分、#177）。connector が null なのは、受け取れる物が 1 つも無いとき。 */
+export type HuskyMentionReceived = {
+  connector: string | null
+  ok: boolean
+  received?: number
+  detail_code?: string
+  message?: string
+}
+
 export type DoggiesEnvelope =
   | { event: 'conversation_deleted'; ts: string; level: 'info'; stage: null; payload: { chat_key: string } }
   | {
@@ -551,6 +560,13 @@ export type DoggiesEnvelope =
       stage: null
       payload: { status: 'completed' | 'nothing_new' | 'failed'; reason: string | null }
     }
+  // Husky のメンション（#177）。answer-mentions --receive --json は、受け取りを connector ごとに 1 行、答え始め、終わり。
+  // 1 件ごとの結果は出ないので、mentions --json（listed）で読み直す。replied は reply-mention --json。
+  | { event: 'husky_mentions_received'; ts: string; level: 'info'; stage: null; payload: HuskyMentionReceived }
+  | { event: 'husky_mentions_answering'; ts: string; level: 'info'; stage: null; payload: { count: number } }
+  | { event: 'husky_mentions_finished'; ts: string; level: 'info'; stage: null; payload: { ok: boolean } }
+  | { event: 'husky_mentions_listed'; ts: string; level: 'info'; stage: null; payload: { mentions: import('./husky-mentions').Mention[] } }
+  | { event: 'husky_mention_replied'; ts: string; level: 'info'; stage: null; payload: { id: string } & import('./husky-mentions').MentionReply }
   // ingest --scan --dry-run の候補 1 件（#1553）。path は project 相対・NFC 正規化済みで、
   // 選択後に --only へそのまま渡し返せる表現。
   | {

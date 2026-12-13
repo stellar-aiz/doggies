@@ -6,6 +6,7 @@ import { MinutesJobProvider } from "@/hooks/minutes-job-provider"
 import { PostMeetingExtrasProvider } from "@/hooks/post-meeting-extras-provider"
 import { DobermanChatProvider } from "@/hooks/doberman-chat-provider"
 import { MinutesCorrectChatProvider } from "@/hooks/minutes-correct-chat-provider"
+import { HuskyMentionsProvider } from "@/hooks/husky-mentions-provider"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { AgentRunsProvider } from "@/hooks/agent-runs-provider"
 import { ProjectTypeProvider } from "@/hooks/project-type-provider"
@@ -31,11 +32,13 @@ export function AppProviders({ children }: { children: ReactNode }) {
               <WorkspaceFocusProvider>
                 <DobermanChatProvider>
                   <MinutesCorrectChatProvider>
-                    <AgentRunsProvider>
-                      <PluginSuggestionsProvider>
-                        <ProjectTypeProvider>{children}</ProjectTypeProvider>
-                      </PluginSuggestionsProvider>
-                    </AgentRunsProvider>
+                    <HuskyMentionsProvider>
+                      <AgentRunsProvider>
+                        <PluginSuggestionsProvider>
+                          <ProjectTypeProvider>{children}</ProjectTypeProvider>
+                        </PluginSuggestionsProvider>
+                      </AgentRunsProvider>
+                    </HuskyMentionsProvider>
                   </MinutesCorrectChatProvider>
                 </DobermanChatProvider>
               </WorkspaceFocusProvider>

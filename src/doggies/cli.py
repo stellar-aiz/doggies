@@ -2162,7 +2162,10 @@ def husky_mentions(dir: str, json_output: bool) -> None:
 )
 @click.option("--json", "json_output", is_flag=True, default=False, help="Emit JSON Lines events on stdout.")
 def husky_reply_mention(dir: str, mention_id: str, connector: str, sha256: str, action: str, json_output: bool) -> None:
-    """標準入力の文を、メンションのスレッドに 1 回だけ送る。チャンネルの全員に見える。"""
+    """標準入力の文を、メンションのスレッドに 1 回だけ送る。チャンネルの全員に見える。
+
+    --json のときの標準入力は {"text": "送る文"} の 1 行。
+    """
     from doggies.commands.husky.mention_reply import run_reply
 
     raise SystemExit(

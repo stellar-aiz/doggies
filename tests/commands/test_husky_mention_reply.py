@@ -53,7 +53,8 @@ class Desk:
         (row,) = [row for row in self.rows() if row["id"] == self.path.stem] or [{"sha256": "gone"}]
         argv = ["husky", "reply-mention", str(self.chat.project), self.path.stem, "--connector", "chat", "--json"]
         argv += ["--sha256", sha256 or row["sha256"], "--action", action]
-        result = CliRunner().invoke(cli, argv, input=text, catch_exceptions=False)
+        line = json.dumps({"text": text}, ensure_ascii=False) + "\n"
+        result = CliRunner().invoke(cli, argv, input=line, catch_exceptions=False)
         payload = json.loads(result.stdout)["payload"]
         assert (result.exit_code == 0) == (payload["reason"] is None)
         return payload
@@ -255,3 +256,30 @@ def test_a_round_that_dropped_or_failed_keeps_its_run_folder(chat: Chat) -> None
     received, finished = _round(chat)
     assert received["payload"]["detail_code"] == "no_user_id" and finished["payload"]["ok"] is False
     assert len(_runs(chat)) == 2
+
+
+def test_desktop_input_is_one_json_line_and_is_not_read_to_the_end(desk: Desk) -> None:
+    """Desktop は子の標準入力を閉じない。1 行だけ読んで送り、改行を含む文もそのまま届く。"""
+    (row,) = desk.rows()
+    argv = [
+        sys.executable,
+        "-c",
+        "from doggies.cli import cli; cli()",
+        "husky",
+        "reply-mention",
+        str(desk.chat.project),
+        row["id"],
+    ]
+    argv += ["--connector", "chat", "--sha256", row["sha256"], "--json"]
+    child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    assert child.stdin is not None and child.stdout is not None
+    try:
+        child.stdin.write(json.dumps({"text": "1 行目\n2 行目"}).encode() + b"\n")
+        child.stdin.flush()
+        assert child.wait(timeout=60) == 0
+        assert json.loads(child.stdout.read())["payload"]["status"] == "sent"
+    finally:
+        child.kill()
+        child.stdin.close()
+        child.stdout.close()
+    assert desk.posts()[0]["card"]["blocks"][0]["text"] == "1 行目\n2 行目"

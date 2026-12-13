@@ -216,6 +216,7 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
             | "shepherd_backend"
             | "regenerate_requested"
             | "chat_minutes"
+            | "husky_mentions"
             | "network_status"
     ) {
         return None;
@@ -283,7 +284,7 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                 )
             }),
             "connector_count" | "changed_count" | "failed_count" | "fetched_count"
-            | "fetch_failed_count" | "made_count" => value.as_u64().is_some_and(|n| n <= 1_000),
+            | "fetch_failed_count" | "made_count" | "received_count" | "answering_count" => value.as_u64().is_some_and(|n| n <= 1_000),
             // Minutes from chat (#164): what happened and how many, never dates, connector
             // names or failure text (those are in the project RunLog).
             "chat_action" => value
@@ -295,6 +296,31 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                     "completed" | "nothing_new" | "failed" | "stopped" | "no_result"
                 )
             }),
+            // Chat mentions answered by Husky (#177): what happened, how many and how long, never
+            // text, names, ids, connector names or failure text (those are in the project RunLog).
+            "mention_action" => value.as_str().is_some_and(|s| {
+                matches!(
+                    s,
+                    "checked"
+                        | "stopped"
+                        | "resumed"
+                        | "save_failed"
+                        | "list_failed"
+                        | "connectors_failed"
+                        | "replied"
+                )
+            }),
+            "mention_outcome" => value.as_str().is_some_and(|s| {
+                matches!(
+                    s,
+                    "quiet" | "answered" | "not_configured" | "blocked" | "failed" | "no_result"
+                )
+            }),
+            "reply_action" => value
+                .as_str()
+                .is_some_and(|s| matches!(s, "send" | "resend" | "delivered" | "discard")),
+            "duration_ms" => value.as_u64().is_some_and(|n| n <= 86_400_000),
+            "ok" => event == "husky_mentions" && value.is_boolean(),
             "scroll_x" | "scroll_y" => value
                 .as_i64()
                 .is_some_and(|n| (-1_000_000..=1_000_000).contains(&n)),
@@ -463,6 +489,25 @@ mod tests {
         }
         let backend = json!({"event":"shepherd_backend", "operation":"shepherd_chat_minutes", "llm_backend":"claude", "secrets_requested":true});
         assert_eq!(renderer_fields(backend.clone()).unwrap(), backend);
+    }
+
+    #[test]
+    fn husky_mentions_keep_outcome_counts_and_time_only() {
+        for outcome in ["quiet", "answered", "not_configured", "blocked", "failed", "no_result"] {
+            let sent = json!({"event":"husky_mentions", "mention_action":"checked", "mention_outcome":outcome, "received_count":1, "answering_count":1, "duration_ms":812, "code":0});
+            assert_eq!(renderer_fields(sent.clone()).unwrap(), sent);
+        }
+        for action in ["stopped", "resumed", "save_failed", "list_failed", "connectors_failed"] {
+            let sent = json!({"event":"husky_mentions", "mention_action":action});
+            assert_eq!(renderer_fields(sent.clone()).unwrap(), sent);
+        }
+        for reply in ["send", "resend", "delivered", "discard"] {
+            let kept = json!({"event":"husky_mentions", "mention_action":"replied", "reply_action":reply, "ok":true, "duration_ms":900});
+            let mut sent = kept.clone();
+            sent["text"] = json!("secret");
+            sent["connector"] = json!("secret");
+            assert_eq!(renderer_fields(sent).unwrap(), kept);
+        }
     }
 
     #[test]

@@ -900,6 +900,47 @@ def _desktop_chat_diagnostics(project: Path, directory: Path | None = None) -> l
     return steps[-100:]
 
 
+#: Desktop の見回り（#177）の 1 行。案件の名前は載らないので、ほかの案件の分も混ざる。
+_MENTION_LINE = re.compile(r"^(.*?)desktop_lifecycle (\{.*\"event\":\"husky_mentions\".*\})\s*$")
+_MENTION_DESKTOP_NEXT = {
+    "not_configured": "その案件にはチャットの設定が無いので、見回りも画面の表示もしていない（正しい動き）",
+    "blocked": "設定を直すまで見に行かない。理由は同じ時刻の RunLog の connector_mentions。直したら「もう一度試す」",
+    "failed": "間隔を倍に延ばして（最長 15 分）続ける。理由は同じ時刻の RunLog の connector_mentions か mention_answer",
+    "no_result": "終わりの行が来ないまま終わったか、起動できなかった。同じ時刻の [husky answer-mentions] の行を見る",
+}
+
+
+def _desktop_mention_diagnostics(directory: Path | None = None) -> dict:
+    """Desktop が 1 分ごとに見に行った記録。何も無い回は RunLog が無いので、数と最後の時刻だけを出す。"""
+    from doggies.services.desktop_applog import app_log_dir
+
+    quiet, last_quiet = 0, ""
+    steps: list[dict] = []
+    for path in sorted((directory or app_log_dir()).glob("doggies-desktop*.log"), key=lambda p: p.stat().st_mtime_ns):
+        try:
+            with path.open("rb") as stream:
+                stream.seek(max(0, path.stat().st_size - 512 * 1024))
+                lines = stream.read().decode("utf-8", errors="replace").splitlines()
+        except OSError:
+            continue  # 読めないことは desktop_chats に出る
+        for line in lines:
+            if (match := _MENTION_LINE.match(line)) is None:
+                continue
+            try:
+                fields = json.loads(match[2])
+            except ValueError:
+                continue
+            stamp = match[1].strip()
+            if fields.get("mention_outcome") == "quiet":
+                quiet, last_quiet = quiet + 1, stamp
+                continue
+            hint = _MENTION_DESKTOP_NEXT.get(str(fields.get("mention_outcome")))
+            steps.append({"at": stamp, **fields, **({"next": hint} if hint else {})})
+    if not quiet and not steps:
+        return {}
+    return {"quiet_checks": quiet, "last_quiet": last_quiet, "steps": steps[-20:]}
+
+
 def _desktop_chat_step(project: Path, match: re.Match[str]) -> dict:
     """Keep bounded lifecycle metadata and omit free-form messages."""
     event, body = match[1], match[2]
@@ -964,7 +1005,8 @@ def run_doctor(dir: str, *, limit: int = 5, json_output: bool = False) -> int:
     ordered = [run for _, run in sorted(candidates, reverse=True)]
     runs = ordered[:limit]
     report = [inspect_run(project, run) for run in runs]
-    desktop = _desktop_chat_diagnostics(project)
+    desktop = {"desktop_chats": _desktop_chat_diagnostics(project), "desktop_mentions": _desktop_mention_diagnostics()}
+    desktop = {key: value for key, value in desktop.items() if value}
     with RunLog(cwd=project, dog="husky", run_kind="doctor") as log:
         log.write_summary(
             check_type="husky_run"
@@ -975,12 +1017,12 @@ def run_doctor(dir: str, *, limit: int = 5, json_output: bool = False) -> int:
         )
     console = Console(highlight=False)
     if json_output:
-        console.print_json(data={"runs": report} | ({"desktop_chats": desktop} if desktop else {}))
+        console.print_json(data={"runs": report} | desktop)
     else:
         for result in report:
             console.print(json.dumps(result, ensure_ascii=False))
         if desktop:
-            console.print(json.dumps({"desktop_chats": desktop}, ensure_ascii=False))
+            console.print(json.dumps(desktop, ensure_ascii=False))
         if not report:
             console.print("Huskyの実行記録がありません。")
     return int(not report or any(_has_failure(result) for result in report))

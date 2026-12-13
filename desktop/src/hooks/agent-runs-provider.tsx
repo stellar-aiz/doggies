@@ -5,6 +5,7 @@ import { useMinutesJob, type MinutesJobTarget } from "@/hooks/useMinutesJob"
 import { usePostMeetingExtras } from "@/hooks/usePostMeetingExtras"
 import { useDobermanChat, type DobermanChatContextType } from "@/hooks/useDobermanChat"
 import { useMinutesCorrectChat } from "@/hooks/useMinutesCorrectChat"
+import { useHuskyMentions } from "@/hooks/useHuskyMentions"
 import { useProjects } from "@/hooks/useProjects"
 import { AgentRunsContext, type AgentRun, type AgentRunActivity, type AgentRunInput, type AgentRunTarget, type AgentRunsContextType } from "@/hooks/useAgentRuns"
 import type { DobermanSniffTarget } from "@/lib/doberman"
@@ -89,6 +90,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
   const { extras: meetingExtras } = usePostMeetingExtras()
   const { jobs: dobermanChats, patrols: dobermanPatrols = NO_PATROLS, autoPatrols: dobermanAutoPatrols = NO_AUTO_PATROLS } = useDobermanChat()
   const { chats: correctChats } = useMinutesCorrectChat()
+  const huskyMentions = useHuskyMentions()?.projects
   const { projects } = useProjects()
   const { enabled: notificationsEnabled } = useCompletionNotifications()
   const observedFinishes = useRef(new WeakSet<FinishedRun>())
@@ -168,6 +170,11 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
         startedAt: job.startedAt,
       })
     }
+    // メンションの下書き作り（ハスキー、#177）。何も無い見回りは載せない。
+    for (const [projectPath, { answeringSince }] of Object.entries(huskyMentions ?? {})) {
+      if (answeringSince === null) continue
+      out.push({ id: `${projectPath}::work::mentions`, projectPath, agent: "work", activity: "drafting-replies", startedAt: answeringSince })
+    }
     // 会議後の成果物（PDF 版・図解、#2544）。議事録のあとに別のプロセスで作るので、議事録とは別の行。
     for (const [projectPath, extra] of Object.entries(meetingExtras)) {
       if (extra.phase !== "running") continue
@@ -244,7 +251,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
       })
     }
     return { derived: out, completedTargets }
-  }, [sessions, minutesJobs, meetingExtras, dobermanChats, dobermanPatrols, dobermanAutoPatrols, correctChats])
+  }, [sessions, minutesJobs, meetingExtras, dobermanChats, dobermanPatrols, dobermanAutoPatrols, correctChats, huskyMentions])
 
   // 導出 + 登録をマージした「いま走っている集合」。id 衝突（同じ実行を 2 系統から拾う等）は
   // 先勝ちで畳み、一覧に同じ行が二重に出ないようにする。
