@@ -32,7 +32,7 @@ _INTERACTIVE_RUN = re.compile(r"(\d{8}-\d{6})-chat-interactive(?:-(\d+))?\Z")
 # 改名前の ``-session`` の run は読まない（#3461 で受け入れ済み）。
 _CHAT_RUN = re.compile(r"(\d{8}-\d{6})-chat(?:-(\d+))?\Z")
 # メンションへの答え（#177）。``input`` は host が拾った記録、``answer`` は檻の中で答えた記録。
-_MENTION_RUN = re.compile(r"(\d{8}-\d{6})-mention-(?:input|answer)(?:-(\d+))?\Z")
+_MENTION_RUN = re.compile(r"(\d{8}-\d{6})-mention-(?:input|answer|reply)(?:-(\d+))?\Z")
 _STOP_EVENTS = frozenset(
     (
         "budget_exhausted",
@@ -681,6 +681,8 @@ _MENTION_FIELDS = {
     "mention_answer_rejected": ("step", "reason"),
     # 道具の照合で止めた記録だけ（ほかの理由は stops に出る）
     "backend_failure": ("reason", "unexpected", "missing", "tools_reported"),
+    # 送る・捨てる（#177 第 3 段）。status が空なら行わなかった
+    "mention_reply": ("connector", "mention", "action", "status", "reason", "error", "edited", "chars", "elapsed_ms"),
     "mention_answer": (
         *("mention", "backend", "outcome", "reason", "error", "attempts", "thread_messages", "question_chars"),
         *("tool_calls", "tool_refused", "tool_unreadable", "sources", "answer_chars", "elapsed_ms"),
@@ -699,6 +701,8 @@ _MENTION_NEXT = {
     "mention_changed": "host が確かめた後に、メンションのファイルが変わったか読めなくなった。同期の状態を確かめる",
     "store_failed": "答えを案件に書けなかった。空き容量・権限・リンクを確かめる（error が例外の型）",
     "interrupted": "前の実行が途中で落ちた。1 回と数え、次の実行でもう一度答える",
+    "unconfirmed": "送れたか分からない。自動では送り直さない。error を見て、チャットで届いたかを確かめる",
+    "already_handled": "もう送ったか捨てた。二重の返事を防いだ（正しい動き）",
     "gave_up": "2 回失敗したので、もう答えない。前の run の mention_answer の reason を見る",
     "timeout": "LLM の応答が時間内に返らなかった。tool_calls が多ければ資料を探し続けている",
 }

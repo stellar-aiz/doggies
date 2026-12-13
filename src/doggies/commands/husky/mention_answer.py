@@ -1,6 +1,8 @@
 """``doggies husky answer-mentions``: 受け取ってあるメンションに、答えの下書きを作る（#177）。送信はしない。
 
-受け取るのは ``doggies connector mentions``。ここは置き場から、まだ応えていないものを拾い、1 件ずつ
+受け取るのは ``doggies connector mentions`` か、``--receive``（能力を持つ全部の connector から受け取り、続けて答える。
+Desktop が 1 分ごとに呼ぶ）。何も無かった回は RunLog を残さず、Desktop のアプリログだけに残す。
+ここは置き場から、まだ応えていないものを拾い、1 件ずつ
 ``answers/<メンションと同じ名前>.json`` に下書きを置く（置き場の形は ``services/connector_mentions``）。
 
 **host と檻の分担**: 誰のメンションに応えるかは設定で決まり、檻の中からは設定を読めないので、host が拾う。檻の中の子へは
@@ -27,11 +29,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
 import re
+import sys
 import tempfile
 import time
 import unicodedata
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -39,15 +45,25 @@ from typing import Any
 from rich.console import Console
 from rich.markup import escape
 
+from doggies.commands.connector import RESTARTED
 from doggies.commands.console_encoding import MARK_NG, MARK_OK, MARK_WARN
 from doggies.commands.husky.chat_lock import SessionBusy, acquire_chat_lock
 from doggies.commands.husky.journal import publish_document
 from doggies.commands.husky.mention_tools import ProjectReader, build_tools, codex_config, read_receipt
+from doggies.commands.jsonl_wire import write_utf8_line
 from doggies.commands.husky.stages import HUSKY_MENTION_ANSWER, HUSKY_MENTION_QUESTION
 from doggies.domain.common.ports import EffortLevel, PermissionPolicy, current_effort_hint
 from doggies.services import confinement
-from doggies.services.connector_mentions import Found, answer_path, answer_state, find_unanswered, read_checked
-from doggies.services.connector_store import MENTIONS, ConnectorError, providers
+from doggies.services.connector_mentions import (
+    Found,
+    answer_path,
+    answer_state,
+    find_unanswered,
+    read_checked,
+    receive_mentions,
+)
+from doggies.services.connector_store import MENTIONS, ConnectorEntry, ConnectorError, providers
+from doggies.services.jsonl_envelope import envelope
 from doggies.services.llm.factory import resolve
 from doggies.services.llm.ports import InProcessTool, StageSpec
 from doggies.services.runlog import RunLog
@@ -65,19 +81,59 @@ _ANSWER_TIMEOUT = 300
 _NOT_STARTED = ("connect_failed", "auth_required")
 
 
-def run_answer_mentions(dir: str, *, backend_name: str, checked: tuple[str, ...] = ()) -> int:
-    """まだ応えていないメンションに下書きを作る。``checked`` は host が檻の中の子へ渡す値。"""
+def run_answer_mentions(
+    dir: str,
+    *,
+    backend_name: str,
+    checked: tuple[str, ...] = (),
+    receive: bool = False,
+    json_output: bool = False,
+) -> int:
+    """まだ応えていないメンションに下書きを作る。``checked`` は host が檻の中の子へ渡す値。
+
+    ``receive`` は、先に connector から受け取る。``json_output`` は、受け取り・答え始め・終わりを stdout に JSON で出す
+    （1 件ごとの結果は ``husky mentions --json`` で読む）。
+    """
     project = Path(dir).resolve()
     if not project.is_dir():
         console.print(f"[red]フォルダがありません: {escape(dir)}[/]")
         return 1
     if checked:
         return _answer_all(project, [_parse_checked(project, value) for value in checked], backend_name)
-    found, ok = _collect(project)
+    with _wire(json_output) as emit:
+        rc = _answer_found(project, backend_name, receive=receive, emit=emit)
+        emit("husky_mentions_finished", {"ok": rc == 0})
+    return rc
+
+
+Emit = Callable[[str, dict[str, Any]], None]
+
+
+@contextlib.contextmanager
+def _wire(json_output: bool) -> Iterator[Emit]:
+    """JSON の行の書き先。JSON のときは、画面の文と檻の中の子の出力を stderr に回し、行に混ざらないようにする。"""
+    if not json_output:
+        yield lambda _event, _payload: None
+        return
+    sys.stdout.flush()
+    wire = os.dup(1)
+    os.dup2(2, 1)
+    try:
+        with os.fdopen(os.dup(wire), "w", encoding="utf-8") as out:
+            yield lambda event, payload: write_utf8_line(out, json.dumps(envelope(event, payload), ensure_ascii=False))
+    finally:
+        sys.stdout.flush()
+        os.dup2(wire, 1)
+        os.close(wire)
+
+
+def _answer_found(project: Path, backend_name: str, *, receive: bool, emit: Emit) -> int:
+    found, ok = _collect(project, receive=receive, emit=emit)
     if not found:
         if ok:
             console.print("まだ応えていないメンションはありません")
         return 0 if ok else 1
+    emit("husky_mentions_answering", {"count": len(found)})
     argv = ["husky", "answer-mentions", confinement.PROJECT_PLACEHOLDER, "--backend", backend_name]
     for item in found:
         argv += ["--checked", f"{item.path.relative_to(project).as_posix()}:{item.sha256}"]
@@ -102,18 +158,25 @@ def _parse_checked(project: Path, value: str) -> Found:
     return Found(project / path, sha256)
 
 
-def _collect(project: Path) -> tuple[list[Found], bool]:
-    """全部の connector から、今回答えるメンション。設定が足りない connector があれば 2 つ目が ``False``。"""
+def _collect(project: Path, *, receive: bool, emit: Emit) -> tuple[list[Found], bool]:
+    """全部の connector から、今回答えるメンション。受け取れないか設定の足りない connector があれば、2 つ目が偽。"""
     found: list[Found] = []
-    ok = True
+    ok = quiet = True
     with RunLog(cwd=project, dog="husky", run_kind="mention-input") as runlog:
         entries = providers(MENTIONS)
         if not entries:
             runlog.event_sync("mention_answer_input", stage=_STAGE, level="warn", connector=None, status="no_connector")
             runlog.mark_failed("mention_answer_input_failed")
             console.print("[yellow]メンションを受け取れる connector が入っていません[/]")
+            emit("husky_mentions_received", {"connector": None, "ok": False, "detail_code": "no_connector"})
             return [], False
         for entry in entries:
+            if receive:
+                received = _receive(project, entry)
+                emit("husky_mentions_received", received)
+                ok = ok and received["ok"]
+                # ほかの人の分などを外した回は、理由の数を残すので静かな回とみなさない
+                quiet = quiet and not any(received.get(key) for key in _NOTABLE)
             try:
                 unanswered = find_unanswered(project, entry)
             except ConnectorError as exc:
@@ -136,7 +199,31 @@ def _collect(project: Path) -> tuple[list[Found], bool]:
             )
         if not ok:
             runlog.mark_failed("mention_answer_input_failed")
+        elif receive and quiet and not found:
+            runlog.discard_if_clean()
     return found, ok
+
+
+#: 受け取りの結果のうち、1 つでもあれば RunLog を残す欄。
+_NOTABLE = ("received", "others", "expired", "duplicates", "restarted")
+
+
+def _receive(project: Path, entry: ConnectorEntry) -> dict[str, Any]:
+    """1 つの connector から受け取った結果。失敗しても、前に受け取った分には答える。"""
+    try:
+        received = receive_mentions(project, entry, dog="husky")
+    except ConnectorError as exc:
+        console.print(f"[red]{MARK_NG} {escape(exc.message)}（{exc.detail_code}）[/]")
+        return {"connector": entry.name, "ok": False, "detail_code": exc.detail_code, "message": exc.message}
+    return {
+        "connector": entry.name,
+        "ok": True,
+        "received": len(received.paths),
+        "others": received.others,
+        "expired": received.expired,
+        "duplicates": received.duplicates,
+        "restarted": RESTARTED.get(received.start),
+    }
 
 
 def _answer_all(project: Path, found: list[Found], backend_name: str) -> int:

@@ -123,7 +123,7 @@ doggies shepherd chat-minutes
 
 ## メンションの受け取り（connector）
 
-メンションの受け取り（能力 `mentions`）に対応した connector なら、チャットで doggies にメンションした内容を、スレッドの流れごと案件に受け取れる。返事の送信はまだしない。
+メンションの受け取り（能力 `mentions`）に対応した connector なら、チャットで doggies にメンションした内容を、スレッドの流れごと案件に受け取れる。
 
 ```sh
 # 自分のチャットの ID を、token と同じ層に入れる（token が org 層なら --layer user を外す）
@@ -148,6 +148,18 @@ doggies husky answer-mentions /path/to/project
 - Husky が使えるのは、案件の資料を読む専用の道具だけ。書き込み・シェル・Web は使えない。
 - 名前に `stakeholder` を含むファイル、`0_KeyContext/` の `history.md` とその写し、共有メモリ、実行ログは読ませない。答えはチャットの全員が読むため。
 - URL、端末のパス、鍵のような文字列、全員への呼びかけが入った答えは、下書きにしない。
+- `--receive` を付けると、受け取りと答えを 1 回で行う。新しいメンションが無かった回は、実行ログを残さない。
+
+下書きを確かめて、スレッドに送る。**チャンネルの全員に見える。**
+
+```sh
+doggies husky mentions /path/to/project --json
+echo "15 日です。" | doggies husky reply-mention /path/to/project <id> --connector slack --sha256 <sha256>
+```
+
+- `<id>` と `<sha256>` は一覧に出る。送るのは標準入力の文そのもので、下書きのファイルは読み直さない。下書きと同じ検査に外れた文は送らない。
+- 同じメンションには 1 回だけ送る。送れたか分からないときは `unconfirmed` になり、自動では送り直さない。チャットで確かめて、届いていれば `--action delivered`、届いていなければ `--action resend` を付ける。
+- 送らないなら `--action discard` で捨てる。
 
 ## org 層
 

@@ -75,7 +75,7 @@ doggies はプロジェクトを「ローカルのディレクトリパス」と
 | 実行ログ（RunLog） | `{プロジェクト}/.doggies/logs/{犬}/{実行時刻}/` |
 | connector で取り込んだチャットの会話（本文・表示名・添付の名前） | `{プロジェクト}/.doggies/connector/{connector の名前}/`（＝同期フォルダ内。利用者が `doggies connector fetch` か `doggies shepherd chat-minutes --fetch` を実行したとき、または Desktop で「チャットから議事録を作成」を押したときだけ） |
 | connector で受け取った自分のメンションと、そのスレッド（本文・表示名・添付の名前） | `{プロジェクト}/.doggies/connector/{connector の名前}/mentions/`（＝同期フォルダ内。利用者が `doggies connector mentions` を実行したときだけ。利用者ごとに分かれる） |
-| メンションへの答えの下書き（質問・答え・読んだファイルの名前） | `{プロジェクト}/.doggies/connector/{connector の名前}/mentions/{利用者ごとのフォルダ}/answers/`（＝同期フォルダ内。利用者が `doggies husky answer-mentions` を実行したときだけ。チャットには送らない） |
+| メンションへの答えの下書き（質問・答え・読んだファイルの名前・送った文） | `{プロジェクト}/.doggies/connector/{connector の名前}/mentions/{利用者ごとのフォルダ}/answers/`（＝同期フォルダ内。利用者が `doggies husky answer-mentions` を実行したときだけ。送った文と、送った・捨てたの状態も、ここに残る） |
 | プロジェクト固有設定 | `{プロジェクト}/.doggies/settings.json` |
 | 利用者個人の設定・API キー | `~/.doggies/config/settings.json`（同期フォルダの外） |
 | Claude の長命トークン | OS のセキュアストレージ（macOS Keychain / Windows Credential Manager。service `doggies`） |
@@ -201,7 +201,7 @@ sequenceDiagram
 | Anthropic API | プロンプト（人格・指示・参照したプロジェクト内資料・会議の文字起こし）。`doggies husky answer-mentions` では、チャットのメンションとそのスレッド（発言・表示名・添付ファイルの名前） | 既定の LLM 経路。実行時 | OpenAI 経路へ切替 |
 | Anthropic 経由の Web 検索・取得 | 検索クエリと取得対象 URL | 調査工程と会議中の裏取り。実行時 | 該当工程を使わない |
 | OpenAI API | 上と同じ | Codex backend を選択した場合。実行時 | Anthropic 経路を使う |
-| Slack API | 投稿する議事録・メッセージ | Slack connector を導入し token を設定した場合のみ。実行時、sandbox の外の connector プロセス。会話の取り込みに対応した connector では、`doggies connector fetch` か `doggies shepherd chat-minutes --fetch` を実行したときと、Desktop で「チャットから議事録を作成」を押したときに会話を受信する。メンションの受け取りに対応した connector では、`doggies connector mentions` を実行したときに、メンションとそのスレッドを受信する | 導入しない |
+| Slack API | 投稿する議事録・メッセージ（`doggies husky reply-mention` で利用者が確かめて送る返事を含む） | Slack connector を導入し token を設定した場合のみ。実行時、sandbox の外の connector プロセス。会話の取り込みに対応した connector では、`doggies connector fetch` か `doggies shepherd chat-minutes --fetch` を実行したときと、Desktop で「チャットから議事録を作成」を押したときに会話を受信する。メンションの受け取りに対応した connector では、`doggies connector mentions` を実行したときに、メンションとそのスレッドを受信する | 導入しない |
 | GitHub API | Issue 本文 | リポジトリを登録した場合のみ。sandbox の外 | 登録しない |
 | Teams / Google Meet | 会議参加のためのブラウザ通信 | 会議に自動参加させる場合のみ | 手動参加で運用 |
 | Hugging Face | なし（文字起こしモデルの受信のみ） | 導入時 | 事前配布したモデルを配置 |

@@ -294,6 +294,8 @@ class RunLog:
     # 例外を投げずに run を failed 扱いにする理由（#1568）。``mark_failed`` だけが積む。
     # 「failed か」はこのリストが空でないことと同値なので、真偽フラグは別に持たない。
     _failed_reasons: list[dict[str, Any]] = field(default_factory=list, init=False, repr=False)
+    # 何も起きなかった run のフォルダを、閉じるときに消す（#177）。``discard_if_clean`` だけが立てる。
+    _discard: bool = field(default=False, init=False, repr=False)
     # 同じ秒・同じ run_kind の run が既にあったときの通し番号（#2313）。``__enter__`` が決める。
     _collision: int = field(default=0, init=False, repr=False)
     # 書き出す値から秘密を伏せる関数（#2313）。plugin の犬の run では本体が secret の値を伏せる関数を
@@ -816,6 +818,24 @@ class RunLog:
         self.event_sync("run_failed", level="error", kind=kind, message=message)
         self.write_summary(status="failed", ended_at=ended_at, error_type=kind, error_message=message)
 
+    def discard_if_clean(self) -> None:
+        """失敗せずに閉じたら、この run のフォルダを残さない（#177）。
+
+        1 分ごとに見に行って何も無かった回のためのもの。呼ぶ側は、その回があったことを別の既存の記録
+        （Desktop のアプリログ）に残す。例外か ``mark_failed`` があれば、フォルダは残る。
+        """
+        self._discard = True
+
+    def _discard_dir(self) -> None:
+        """自分が書いた 2 つのファイルと、空になったフォルダを消す。ほかの物があれば残す。"""
+        try:
+            self._unlink(self.events_path)
+            self._unlink(self.summary_path)
+            self._release_dir()
+            self.dir.rmdir()
+        except OSError as exc:
+            warnings.warn(f"RunLog discard failed: {exc}", stacklevel=3)
+
     def __exit__(self, exc_type: type | None, exc: BaseException | None, tb: object) -> None:
         """Close the run, recording *why* it failed when it failed (#1565).
 
@@ -852,6 +872,8 @@ class RunLog:
                 self.write_summary(status="failed", ended_at=ended_at)
             else:
                 self.write_summary(status="completed", ended_at=ended_at)
+                if self._discard and self._refused is None:
+                    self._discard_dir()
         finally:
             if self._cv_token is not None:
                 _current.reset(self._cv_token)

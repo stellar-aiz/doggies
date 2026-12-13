@@ -2,7 +2,8 @@
 
 :func:`receive_mentions` は、1 回で「前回から今までに増えた、bot へのメンション」を受け取り、
 **この端末の利用者本人の、24 時間以内のものだけ**を案件に置く。:func:`find_unanswered` は、置き場から、まだ応えて
-いないものを拾う。答えを作ることと送ることは、ここでは行わない。
+いないものを拾う。:func:`list_mentions` は一覧に出す物を、:func:`send_reply` は返事を 1 回だけ送る。答えを作ることと、
+送ってよいかの判断は、ここでは行わない（``commands/husky``）。
 
 **本人だけ**: 発言者の ID を connector の設定 ``user_id``（``connector_settings.USER_ID``）と比べる。表示名は
 使わない。ほかの人のメンションに応えると、案件の中身を引き出され、同じ案件を開いている人の doggies と返事が重なる。
@@ -14,7 +15,8 @@ connector は使わない。
 届かなくなる。
 
 - ``state.json``: しおりと宛先の照合値。会話の取り込みの ``fetch.json`` とは別（共有すると、互いに取りこぼす）
-- ``answers/<メンションと同じ名前>.json``: そのメンションへの答え（書くのは答えを作る側）。``status`` が ``failed`` で
+- ``answers/<メンションと同じ名前>.json``: そのメンションへの答え（書くのは答えを作る側）。``status`` は
+  ``draft`` / ``failed`` / ``sending`` / ``sent`` / ``unconfirmed``（送れたか分からない）/ ``discarded``。``failed`` で
   ``attempts`` が :data:`MAX_ATTEMPTS` 未満のとき以外は、もう応えない。読めないときも、二重の返事になるので応えない
 - ``<id の sha256 の先頭 32 字>.json``: 受け取ったメンション 1 件（``connector_mention.schema.json``）。同じ ID が
   もう一度来ても置き直さない。しおりより先に置くので、途中で強制終了されると、どの回の結果にも数えられずに残りうる。
@@ -54,9 +56,10 @@ from doggies.services.connector_conversations import (
     thread_error,
     write_file,
 )
-from doggies.services.connector_runtime import ConnectorCallError, invoke
+from doggies.services.connector_runtime import ConnectorCallError, ConnectorChannel, invoke
 from doggies.services.connector_settings import USER_ID, Resolution, declared_settings, resolve
-from doggies.services.connector_store import MENTIONS, ConnectorEntry, ConnectorError
+from doggies.services.connector_store import MENTIONS, NOTIFICATION, ConnectorEntry, ConnectorError
+from doggies.services.notifications.protocol import Block, Card
 from doggies.services.runlog import current_runlog
 
 MENTIONS_NAME = "mentions.jsonl"
@@ -299,8 +302,55 @@ def find_unanswered(project: Path, entry: ConnectorEntry) -> Unanswered:
     return Unanswered([item for _at, item in sorted(found, key=lambda pair: pair[0])], dict(skipped))
 
 
-def _check(path: Path, own_id: str, oldest: datetime) -> tuple[datetime, str]:
-    """応えてよいメンションの、時刻と中身の sha256。"""
+@dataclass(frozen=True)
+class Stored:
+    """置き場の本人のメンション 1 件。``expired`` は 24 時間より前。"""
+
+    found: Found
+    mention: dict[str, Any]
+    expired: bool
+
+
+def list_mentions(project: Path, entry: ConnectorEntry) -> list[Stored]:
+    """置き場の本人のメンションを新しい順に。24 時間より前の物も入れる。受け取った物でないファイルは除く。"""
+    resolution = resolve(project, entry)
+    if not resolution.ready:
+        raise not_ready(entry, resolution)
+    own_id, base = _my_folder(project, entry, resolution)
+    if paths.is_link(base / ANSWERS_DIR):
+        raise ConnectorError("unsafe_path", f"{base / ANSWERS_DIR} がリンクなので、読みません")
+    oldest = datetime.now(UTC) - KEEP_FOR
+    stored: list[tuple[datetime, Stored]] = []
+    for path in base.glob("*.json"):
+        if path.name == STATE_NAME:
+            continue
+        try:
+            at, sha256 = _check(path, own_id, None)
+            mention = read_checked(path, sha256)
+        except (_Skipped, OSError, ValueError):
+            continue  # 理由ごとの数は、答えを作る側（find_unanswered）が記録する
+        stored.append((at, Stored(Found(path, sha256), mention, at < oldest)))
+    return [item for _at, item in sorted(stored, key=lambda pair: pair[0], reverse=True)]
+
+
+def send_reply(project: Path, entry: ConnectorEntry, ref: str, text: str) -> str:
+    """``ref`` のスレッドに ``text`` を 1 回だけ送り、送った物の参照を返す。
+
+    宛先のチャンネルは設定で決まる（メンションのファイルからは変えられない）。失敗は ``ConnectorCallError``。
+    送り直さない。
+    """
+    resolution = resolve(project, entry)
+    if not resolution.ready:
+        raise not_ready(entry, resolution)
+    if not entry.provides(NOTIFICATION):
+        raise ConnectorError("no_capability", f"{entry.name} は投稿（能力 {NOTIFICATION}）を提供していません")
+    # announce は小さい補足の文字になるので、普通の大きさで出る say を使う
+    card = Card((Block(kind="section", text=text),), fallback=text)
+    return ConnectorChannel(entry, resolution, dog="husky").say(ref, card)
+
+
+def _check(path: Path, own_id: str, oldest: datetime | None) -> tuple[datetime, str]:
+    """応えてよいメンションの、時刻と中身の sha256。``oldest`` が無ければ、古さは見ない。"""
     try:
         content = _read_mention(path)
         mention = _parse_mention(content)
@@ -311,7 +361,7 @@ def _check(path: Path, own_id: str, oldest: datetime) -> tuple[datetime, str]:
     if _author_id(mention) != own_id:
         raise _Skipped("others")
     at = datetime.fromisoformat(mention["at"])
-    if at < oldest:
+    if oldest is not None and at < oldest:
         raise _Skipped("expired")
     return at, hashlib.sha256(content).hexdigest()
 
@@ -348,18 +398,29 @@ def _parse_mention(content: bytes) -> dict[str, Any]:
     return mention
 
 
-def answer_state(path: Path) -> tuple[str | None, int]:
-    """答えのファイルから ``(もう応えない理由, 失敗した回数)``。まだ応えてよければ理由は ``None``。"""
+def read_answer(path: Path) -> dict[str, Any] | None:
+    """答えのファイルの中身。無ければ ``None``、リンクか読めなければ ``ValueError``。"""
     if paths.is_link(path):
-        return "answer_unreadable", 0
+        raise ValueError("link")
     try:
         answer = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return None, 0
-    except (OSError, ValueError, RecursionError):
-        return "answer_unreadable", 0
+        return None
+    except (OSError, RecursionError) as exc:
+        raise ValueError(type(exc).__name__) from exc
     if not isinstance(answer, dict):
+        raise ValueError("not_an_object")
+    return answer
+
+
+def answer_state(path: Path) -> tuple[str | None, int]:
+    """答えのファイルから ``(もう応えない理由, 失敗した回数)``。まだ応えてよければ理由は ``None``。"""
+    try:
+        answer = read_answer(path)
+    except ValueError:
         return "answer_unreadable", 0
+    if answer is None:
+        return None, 0
     if answer.get("status") != "failed":
         return "answered", 0
     attempts = answer.get("attempts")

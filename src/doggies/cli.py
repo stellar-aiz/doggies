@@ -2119,16 +2119,55 @@ def husky_chat(
 @_EFFORT_OPTION
 # host が confined 子へ渡す口（#177）。利用者が渡すものではない。
 @click.option("--checked", multiple=True, hidden=True)
-def husky_answer_mentions(dir: str, backend_name: str | None, checked: tuple[str, ...]) -> None:
+@click.option("--receive", is_flag=True, default=False, help="先に、全部の connector から新しいメンションを受け取る。")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit JSON Lines events on stdout.")
+def husky_answer_mentions(
+    dir: str, backend_name: str | None, checked: tuple[str, ...], receive: bool, json_output: bool
+) -> None:
     """受け取ってある自分のメンションに、案件の資料から答えの下書きを作る。送信はしない。
 
-    先に doggies connector mentions でメンションを受け取っておく。下書きは受け取ったメンションの隣の answers/ に置く。
+     先に doggies connector mentions でメンションを受け取っておくか、--receive を付けて続けて行う。
+    下書きは受け取ったメンションの隣の answers/ に置く。
     """
     from doggies.commands.husky.mention_answer import run_answer_mentions
 
     stages = ("husky-mention-question", "husky-mention-answer")
     backend = _resolve_backend(backend_name, dir, stages=stages)
-    raise SystemExit(run_answer_mentions(dir, backend_name=backend, checked=checked))
+    raise SystemExit(
+        run_answer_mentions(dir, backend_name=backend, checked=checked, receive=receive, json_output=json_output)
+    )
+
+
+@husky.command("mentions", cls=WireErrorCommand)
+@click.argument("dir", default=".", type=click.Path(exists=True, file_okay=False))
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit JSON Lines events on stdout.")
+def husky_mentions(dir: str, json_output: bool) -> None:
+    """24 時間以内に受け取った自分のメンションと、答えの下書きの状態を並べる。"""
+    from doggies.commands.husky.mention_reply import run_list
+
+    raise SystemExit(run_list(dir, json_output=json_output))
+
+
+@husky.command("reply-mention", cls=WireErrorCommand)
+@click.argument("dir", type=click.Path(exists=True, file_okay=False))
+@click.argument("mention_id")
+@click.option("--connector", required=True, help="メンションを受け取った connector の名前。")
+@click.option("--sha256", required=True, help="一覧（husky mentions --json）に出た値。変わっていれば送らない。")
+@click.option(
+    "--action",
+    type=click.Choice(["send", "resend", "delivered", "discard"]),
+    default="send",
+    show_default=True,
+    help="send: 送る。resend: 届いていないと確かめたので送る。delivered: 届いていた。discard: 捨てる。",
+)
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit JSON Lines events on stdout.")
+def husky_reply_mention(dir: str, mention_id: str, connector: str, sha256: str, action: str, json_output: bool) -> None:
+    """標準入力の文を、メンションのスレッドに 1 回だけ送る。チャンネルの全員に見える。"""
+    from doggies.commands.husky.mention_reply import run_reply
+
+    raise SystemExit(
+        run_reply(dir, mention_id, connector=connector, sha256=sha256, action=action, json_output=json_output)
+    )
 
 
 @husky.command("delete-chat", cls=WireErrorCommand)
