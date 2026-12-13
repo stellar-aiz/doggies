@@ -912,7 +912,7 @@ _MENTION_DESKTOP_NEXT = {
 
 #: 使えないファイルだけが理由の回は RunLog を残さないので、理由の見方を示す。
 _MENTION_UNUSABLE_NEXT = (
-    "使えないメンションのファイルがある。`doggies husky answer-mentions <案件>` を 1 回実行し、"
+    "at の時点で、使えないメンションのファイルがあった。`doggies husky answer-mentions <案件>` を 1 回実行し、"
     "RunLog の mention_answer_input の skipped で理由ごとの数を見る"
 )
 
@@ -940,8 +940,9 @@ def _desktop_mention_diagnostics(directory: Path | None = None) -> dict:
                 continue
             stamp = match[1].strip()
             if fields.get("mention_action") == "checked":
-                count = fields.get("unusable_count")
-                unusable = {"count": count, "at": stamp, "next": _MENTION_UNUSABLE_NEXT} if count else {}
+                # 行に案件の名前は無いので、0 件の回（ほかの案件かもしれない）では消さず、最後にあった時刻を出す
+                if count := fields.get("unusable_count"):
+                    unusable = {"count": count, "at": stamp, "next": _MENTION_UNUSABLE_NEXT}
             if fields.get("mention_outcome") == "quiet":
                 quiet, last_quiet = quiet + 1, stamp
                 continue

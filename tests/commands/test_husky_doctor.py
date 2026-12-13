@@ -865,5 +865,5 @@ def test_desktop_mention_diagnostics_counts_quiet_checks_and_keeps_the_rest(tmp_
     unusable = doctor._desktop_mention_diagnostics(tmp_path)["unusable"]
     assert unusable["count"] == 2 and "answer-mentions" in unusable["next"]
     (tmp_path / "doggies-desktop.log").write_text(text + broken + line(5, "quiet"), encoding="utf-8")
-    assert "unusable" not in doctor._desktop_mention_diagnostics(tmp_path)
+    assert "12:04" in doctor._desktop_mention_diagnostics(tmp_path)["unusable"]["at"]
     assert doctor._desktop_mention_diagnostics(tmp_path / "none") == {}

@@ -94,8 +94,10 @@ def test_the_edited_text_is_posted_to_the_thread_once(desk: Desk) -> None:
 def test_characters_nobody_can_see_are_not_posted(desk: Desk) -> None:
     family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
     hidden = "".join(chr(0xE0000 + ord(c)) for c in "secret")
-    desk.act(f"14 日\u200bです{hidden}\u202e {family}")
-    assert desk.posts()[0]["card"]["fallback"] == f"14 日です {family}"
+    selectors = "".join(chr(0xE0100 + byte) for byte in b"secret")
+    kanji = "葛\U000e0100城 1\ufe0f\u20e3"
+    desk.act(f"14 日\u200bです。{selectors}{hidden}\u202e\u3164 {family} {kanji}")
+    assert desk.posts()[0]["card"]["fallback"] == f"14 日です。 {family} {kanji}"
 
 
 def test_what_was_shown_is_sent_even_if_the_stored_draft_changed(desk: Desk) -> None:

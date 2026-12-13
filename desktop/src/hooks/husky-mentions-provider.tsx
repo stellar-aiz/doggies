@@ -189,7 +189,12 @@ export function HuskyMentionsProvider({ children }: { children: ReactNode }) {
   }, [checkNow, patch, refreshIfNeeded, schedule])
 
   // 設定は組織の単位でも保存されるので、開いたことのある案件を全部確かめ直す
-  const settingsSaved = useCallback(() => { for (const dir of [...loops.current.keys()]) open(dir) }, [open])
+  const settingsSaved = useCallback(() => {
+    for (const [dir, loop] of [...loops.current]) {
+      if (loop.running) loop.again = true // 走っている回は、古い設定で始まっているかもしれない
+      else open(dir)
+    }
+  }, [open])
 
   const setStopped = useCallback((dir: string, next: boolean) => {
     isStopped(dir) // 保存した一覧を先に読む

@@ -426,7 +426,9 @@ def test_a_timeout_still_records_the_tool_calls(box: Box, llm: Llm, monkeypatch:
         ("npm_" + "aB3" * 12, "secret"),
         ("鍵は" + "wJal/K7M+b" * 4, "secret"),
         ("203.0.113.5", "url"),
+        ("AWS_SECRET_ACCESS_KEY=" + "wJal/K7M+b" * 4, "secret"),
         ("secret.2026.zip", "url"),
+        ("2secret.2026.07.zip", "url"),
         ("1.1.1.1/x", "url"),
         ("hanako@example.co.jp", "url"),
     ],
@@ -451,7 +453,7 @@ def test_answers_that_must_not_be_posted(text: str, reason: str) -> None:
         "議事録.zip：3 件、main.py：集計、2026.12.10.md、議事録.v2.md、v1.2のcharter.md、1.議事録.md",
         "1.KPI：定義、1.KPI: 定義、【1.KPI】、*1.KPI の定義*、1.As-Is の整理、2.To-Be の設計",
         "提案.pptm、提案.docm、業務フロー.vsdx、図.tif、図.bmp、定例.ics、一式.rar、集計.sql、集計.ipynb",
-        "2026.12.10.zip、Reports/2026/ProjectAlpha/Budget/FinalDraft/v2、reports/budget/alpha/final/draft/one",
+        "2026.12.10.zip、提案書_v1.2.zip、app-v1.2.3.zip、Reports/2026/ProjectAlpha/Budget/FinalDraft/v2、reports/budget/alpha/final/draft/one",
         "U.S. と Node.js の話。v1.2.3 で 3.5% 増。No.1 です",
     ],
 )

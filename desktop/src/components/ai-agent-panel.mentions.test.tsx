@@ -228,6 +228,18 @@ describe("見回り", () => {
     expect(checks()).toHaveLength(1)
   })
 
+  it("走っている間に設定を保存したら、終わってすぐ見に行く", async () => {
+    let finish = () => {}
+    cli.check = (emit, close) => { finish = () => failWith("missing_settings")(emit, close) }
+    await open()
+    await click("saved")
+    cli.check = quiet
+    await act(async () => finish())
+    await pass(10)
+    expect(checks()).toHaveLength(2)
+    expect(screen.getByRole("button", { name: "止める" })).toBeTruthy()
+  })
+
   it("終わらない回は上限で止めて、次の回に進む", async () => {
     cli.check = () => {}
     await open()
