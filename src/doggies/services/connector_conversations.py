@@ -16,6 +16,8 @@
 ``core/schema/connector_thread.schema.json``。検査を通ったものだけを
 ``<project>/.doggies/connector/<name>/fetched/<時刻>/threads.jsonl`` に置く。取り込んだ回ごとに分かれ、同じスレッドが
 複数の回に入りうる。読む側は :func:`read_fetched` で、スレッドごとに一番新しい回の中身を受け取る（#161）。
+一時フォルダは終わるたびに消す。途中で強制終了されると（Desktop の停止）会話の本文ごと残るので、次の取り込みの始めに
+消す（:func:`_remove_leftovers`。#164）。
 
 記録は ``connector_fetch``（始める前の判定）と ``connector_call``（呼び出しの結果。件数・範囲・しおりを更新したか）。
 メッセージの本文・表示名・しおりの中身は残さない。
@@ -30,6 +32,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -46,6 +49,10 @@ THREADS_NAME = "threads.jsonl"
 STATE_NAME = "fetch.json"
 #: 1 回の結果の上限。検査のためにまとめて読むので、暴走した connector で memory を使い切らないようにする。
 MAX_THREADS_BYTES = 64 << 20
+OUT_DIR_PREFIX = "doggies-connector-fetch-"
+#: これより古い一時フォルダは、強制終了で残った物とみなす。``fetch`` の期限（300 秒）より長くして、別のプロセスが
+#: 取り込んでいる最中の物を消さない。端末のスリープで誤って消しても、その取り込みが失敗し、次に取り直すだけで済む。
+LEFTOVER_AFTER_S = 600
 
 
 @dataclass(frozen=True)
@@ -277,6 +284,29 @@ def _store(base: Path, content: bytes, state: dict[str, str]) -> Path | None:
     return target / THREADS_NAME if target is not None else None
 
 
+def _remove_leftovers() -> dict[str, int]:
+    """強制終了された取り込みが残した一時フォルダを消す。消した数と、消せなかった数を返す。"""
+    removed = failed = 0
+    try:
+        found = list(Path(tempfile.gettempdir()).glob(f"{OUT_DIR_PREFIX}*"))
+    except OSError:
+        return {"leftovers_removed": 0, "leftovers_failed": 1}
+    for path in found:
+        try:
+            info = path.lstat()
+            if paths.is_link(path) or not path.is_dir() or time.time() - info.st_mtime < LEFTOVER_AFTER_S:
+                continue
+            if os.name != "nt" and info.st_uid != os.getuid():
+                continue  # 一時フォルダを共有する OS の、ほかの利用者の物
+            shutil.rmtree(path)
+            removed += 1
+        except FileNotFoundError:
+            continue  # 同時に始まった別の取り込みが先に消した
+        except OSError:
+            failed += 1
+    return {"leftovers_removed": removed, "leftovers_failed": failed}
+
+
 def _record(status: str, entry: ConnectorEntry, resolution: Resolution, **fields: Any) -> None:
     runlog = current_runlog()
     if runlog is not None:
@@ -311,9 +341,9 @@ def fetch_conversations(project: Path, entry: ConnectorEntry, *, dog: str) -> Fe
         raise
     connection = _connection(project, entry, resolution)
     cursor, cursor_state = _read_cursor(base / STATE_NAME, connection)
-    _record("ready", entry, resolution, cursor=cursor_state)
+    _record("ready", entry, resolution, cursor=cursor_state, **_remove_leftovers())
 
-    out_dir = Path(tempfile.mkdtemp(prefix="doggies-connector-fetch-"))
+    out_dir = Path(tempfile.mkdtemp(prefix=OUT_DIR_PREFIX))
     placed: list[Path | None] = []
 
     def accept(result: dict[str, Any]) -> dict[str, Any]:
