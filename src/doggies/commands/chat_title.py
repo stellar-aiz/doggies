@@ -1,9 +1,9 @@
 """継続対話の会話の題名（#1963）。生成と永続化の犬非依存な機構。
 
-継続対話 verb（doberman chat / shepherd correct）は、初回ターンの前または
-後にここで LLM（``chat-title`` stage、小モデル）を 1 回だけ回し、題名を wire に
-流す（doberman は ``chat_titled``、``announce`` を使う shepherd correct は ``session_titled``。#3461）。
-husky chat は LLM を使わず、最初の依頼の表示文を題名に確定する（#174。``husky/journal.chat_title_from_prompt``）。
+継続対話 verb（shepherd correct）は、初回ターンの前にここで LLM（``chat-title`` stage、小モデル）を
+1 回だけ回し、題名を wire に流す（``announce`` の ``session_titled``。#3461）。
+husky chat と doberman chat は LLM を使わず、最初の依頼の表示文を題名に確定する
+（#174 ``husky/journal.chat_title_from_prompt``、#180 ``doberman/journal.chat_title_from_prompt``）。
 desktop はそれを会話の一覧の行名と Agent 稼働一覧の補助表記に使う。
 
 生成は best-effort で、timeout・

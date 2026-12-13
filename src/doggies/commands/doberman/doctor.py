@@ -247,7 +247,7 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     # 会話記録（#2591）。
     "journal_written": ((), (), ("file",), False),
     "journal_write_failed": (("reason",), (), (), True),
-    "journal_listed": ((), ("turns", "conversations", "invalid"), (), False),
+    "journal_listed": ((), ("turns", "conversations", "invalid", "legacy_skipped"), (), False),
     "journal_unreadable": (("reason",), (), ("file",), True),
     "conversation_deleted": ((), ("turns",), (), False),
     "conversation_delete_failed": (("reason",), (), (), True),

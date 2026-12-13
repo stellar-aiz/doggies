@@ -69,11 +69,6 @@ def _install_fakes(monkeypatch, *, backend=None):
     monkeypatch.setattr(chat, "preallocates_session_id", lambda _: False)
     # 開発機の長命トークンの有無で wire が変わらないようにする（#3107。予告そのものは専用のテストが見る）。
     monkeypatch.setattr(chat, "long_lived_token_warning", lambda *, backend_name: None)
-
-    async def title(*args, **kwargs):
-        return "検証会話"
-
-    monkeypatch.setattr(chat.chat_title, "generate", title)
     return be
 
 

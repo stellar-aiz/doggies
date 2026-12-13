@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import click
-from doggies.commands import conversation_folders, chat_shutdown, chat_title
+from doggies.commands import conversation_folders, chat_shutdown
 from doggies.commands.conversation_host import ConversationHost, LocalReply, Turn
 from doggies.commands.doberman import (
     context_mcp,
@@ -113,7 +113,8 @@ class Chat(ConversationHost):
         self.project, self.record = project, record
         if record.get("maintenance_consulted"):
             log.disk_event_filter = _omit_maintenance_text
-        self.title_task: asyncio.Task | None = None
+        # 題名は、まだ一度も送っていない会話の最初の依頼から一度だけ決める（#180）。再開した会話では決めない。
+        self._titles_first_prompt = not record.get("sent") and record.get("title") is None
         self._before: dict = {}
         self._reviewed: list[minutes_ledger.Minutes] = []
         self._proposal_targets: list[minutes_ledger.Minutes] = []
@@ -217,14 +218,6 @@ class Chat(ConversationHost):
             context_proposals.tidy_proposed(self.project, self.key)
         if outcome == "completed" and self._reviewed:
             minutes_ledger.record_reviewed(self.project, self._reviewed, self.log)
-        if (
-            outcome == "completed"
-            and not self._proposal_turn
-            and self.record.get("title") is None
-            and self.title_task is None
-        ):
-            self.title_task = asyncio.create_task(self.title(turn), name="title")
-            self.background.add(self.title_task)
 
     def settle_turn(
         self, turn: Turn, resume: str | None, outcome: str, text: str, reason: str | None
@@ -240,6 +233,8 @@ class Chat(ConversationHost):
         if revision is not None and revision.changes:
             changes["proposal_revision"] = turn.key
         persisted, proposal_outcome = self._save_turn_result(turn, resume, outcome, settled_text, changes, revision)
+        if outcome != "not_sent":
+            self._title_from_first_prompt(turn, persisted)
         if proposal_outcome == "no_change":
             settled_text = "議事録を確認しました。更新提案はありません。"
         if self._proposal_lock is not None:
@@ -325,14 +320,22 @@ class Chat(ConversationHost):
                 self.event("chat_titled", turn_key=revision.turn_key, title=self.record["title"])
         return result
 
-    async def title(self, turn: Turn) -> None:
-        value = await chat_title.generate(
-            turn.text, cwd=self.project, backend_name=self.record["backend"], warn=lambda _: None
-        )
-        if value:
-            self.record["title"] = value
-            self.save()
-            self.event("chat_titled", turn_key=turn.key, title=value)
+    def _title_from_first_prompt(self, turn: Turn, persisted: bool) -> None:
+        """最初の依頼の表示文を題名として一度だけ保存する（#180。LLM で要約しない）。
+
+        停止・失敗でも、そのターンが履歴に残れば題名を決める。提案・整理の会話は専用の題名を持つので決めない。
+        履歴か題名を保存できなければ無題のまま残し、``chat_titled`` を出さない（画面と記録を食い違わせない）。
+        """
+        if not self._titles_first_prompt:
+            return
+        self._titles_first_prompt = False
+        if not persisted or self._proposal_turn or self.record.get("title") is not None:
+            return
+        self.record["title"] = journal.chat_title_from_prompt(turn.text)
+        if self.save():
+            self.event("chat_titled", turn_key=turn.key, title=self.record["title"])
+        else:
+            self.record["title"] = None
 
 
 def _warn_missing_long_lived_token(chat: Chat, backend_name: str) -> None:
@@ -449,10 +452,6 @@ async def run(
                 reader.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await reader
-                if chat.title_task is not None and not chat.title_task.done():
-                    chat.title_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await chat.title_task
                 chat.finish(chat.closing or "error")
                 log.observer = None
 
