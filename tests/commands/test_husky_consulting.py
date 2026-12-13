@@ -58,9 +58,7 @@ def test_selection_follows_only_same_chat_and_latest_command(tmp_path, monkeypat
     from doggies.commands.husky import journal
 
     turns = [{"session_key": "mine", "prompt": "/" + NAME}, {"session_key": "other", "prompt": "/other:skill"}]
-    monkeypatch.setattr(
-        journal, "chat_turns", lambda _: {k: [t for t in turns if t["session_key"] == k] for k in ("mine", "other")}
-    )
+    monkeypatch.setattr(journal, "chat_turn_records", lambda _, key: [t for t in turns if t["session_key"] == key])
     assert chat._consulting_selected("ok", (NAME,), tmp_path, "mine")
     assert not chat._consulting_selected("ok", (NAME,), tmp_path, "unrelated")
     turns.append({"session_key": "mine", "prompt": "/other:skill"})

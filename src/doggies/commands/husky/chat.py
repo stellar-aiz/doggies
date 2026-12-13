@@ -283,9 +283,7 @@ def _consulting_selected(prompt: str, skill_names: tuple[str, ...], project: Pat
         return False
     commands = [prompt]
     if not prompt.lstrip().startswith("/"):
-        from doggies.commands.husky.journal import chat_turns
-
-        commands.extend(turn["prompt"] for turn in reversed(chat_turns(project).get(chat_key, [])))
+        commands.extend(turn["prompt"] for turn in reversed(state.chat_turn_records(project, chat_key)))
     for value in commands:
         token = value.lstrip().split(maxsplit=1)[0:1]
         if token and token[0].startswith("/"):

@@ -115,11 +115,7 @@ vi.mock("@/hooks/use-project-type", () => ({
 const { loadHuskyChatsMock } = vi.hoisted(() => ({
   loadHuskyChatsMock: vi.fn(),
 }))
-vi.mock("@/lib/chat-journal", () => ({
-  loadHuskyChats: (...args: unknown[]) => loadHuskyChatsMock(...args).then((rows: Array<Record<string, unknown>>) =>
-    rows.map((row, i) => ({ chat_key: `nk1-${i.toString(16).padStart(64, "0")}`,
-      continuation_ready: !!row.session_id, continuation_session_id: row.session_id, ...row }))),
-}))
+vi.mock("@/lib/chat-journal", async () => (await import("@/test/husky-history-mock")).huskyHistoryMock(loadHuskyChatsMock))
 
 vi.mock("@/lib/project-files", async () => {
   const { withEditRead } = await import("@/test/project-file-mock")
@@ -179,6 +175,13 @@ function mockTurn(replyText: string) {
     promise: Promise.resolve({ sessionId: "sess-1", text: replyText }),
     cancel: vi.fn(),
   })
+}
+
+// 復元会話の開始時刻。一覧は開始の年月でまとめ、当月だけを開いて出す（#173）ので、行を見るテストは当月にする。
+const thisMonthAt = (day: number, hour: number) => {
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(day)}T${pad(hour)}:00:00`
 }
 
 // Radix Tabs は fireEvent.click では切り替わらない（pointer event を要する）ため userEvent を使う。
@@ -242,7 +245,7 @@ describe("ハスキーの履歴取得状態", () => {
     await user.paste("新しい質問")
     await user.click(screen.getByRole("button", { name: "送信" }))
     await screen.findByText("新しい応答")
-    await act(async () => finish([{ session_id: "old-chat", started_at: "2026-07-10T09:00:00", turns: [{ at: "2026-07-10T09:00:00", prompt: "以前の質問", reply: "以前の応答" }] }]))
+    await act(async () => finish([{ session_id: "old-chat", started_at: thisMonthAt(1, 9), turns: [{ at: thisMonthAt(1, 9), prompt: "以前の質問", reply: "以前の応答" }] }]))
     expect(screen.getByRole("button", { name: "新しい質問" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "以前の質問" })).toBeTruthy()
     expect(screen.queryByText("履歴を読み込み中…")).toBeNull()
@@ -706,13 +709,13 @@ describe("会話リストの横スクロールとタイトル上限（#1731）",
     loadHuskyChatsMock.mockResolvedValue([
       {
         session_id: "sess-long",
-        started_at: "2026-07-10T09:00:00",
-        turns: [{ at: "2026-07-10T09:00:00", prompt: long, reply: "応答" }],
+        started_at: thisMonthAt(1, 9),
+        turns: [{ at: thisMonthAt(1, 9), prompt: long, reply: "応答" }],
       },
       {
         session_id: "sess-mid",
-        started_at: "2026-07-10T10:00:00",
-        turns: [{ at: "2026-07-10T10:00:00", prompt: mid, reply: "応答" }],
+        started_at: thisMonthAt(1, 10),
+        turns: [{ at: thisMonthAt(1, 10), prompt: mid, reply: "応答" }],
       },
     ])
     const user = userEvent.setup()

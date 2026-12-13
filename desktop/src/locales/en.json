@@ -1244,5 +1244,10 @@
   "この PC の情報": "This PC",
   "コピー": "Copy",
   "許諾ファイルを読み込む": "Load activation key file",
-  "もう一度確かめる": "Check again"
+  "もう一度確かめる": "Check again",
+  "{{year}}年{{month}}月": "{{month}}/{{year}}",
+  "{{year}}年": "{{year}}",
+  "日付不明": "Unknown date",
+  "会話の内容を読み込めませんでした": "Could not load this conversation",
+  "会話を読み込み中…": "Loading conversation…"
 }

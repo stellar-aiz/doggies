@@ -2064,6 +2064,26 @@ def husky_list_chats(dir: str, json_output: bool) -> None:
     run_list_chats(dir, json_output=json_output)
 
 
+@husky.command("chat-turns", cls=WireErrorCommand)
+@click.argument("dir", default=".")
+@click.option("--chat-key", "chat_key", required=True)
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    default=False,
+    help="Emit a single chat_turns_listed JSON Lines envelope on stdout instead of a human list.",
+)
+def husky_chat_turns(dir: str, chat_key: str, json_output: bool) -> None:
+    """Show the saved turns of one chat (#173).
+
+    desktop は一覧（``list-chats``）を先に出し、会話を選んだときだけこの経路で本文を読む。
+    """
+    from doggies.commands.husky.journal import run_chat_turns
+
+    run_chat_turns(dir, chat_key=chat_key, json_output=json_output)
+
+
 class _ToolGroup(click.Group):
     """``<plugin>:<name>`` を plugin の host 道具として解決する（#2441）。固定の道具（``exec``）はそのまま。"""
 
