@@ -102,11 +102,13 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const saved = history?.data?.conversations.find(c => c.id === key)
   // 保存済みの会話の本文は選んだときだけ読む。揃うまで送らない（#183）。
   const savedBody = useSavedTurns(projectDir, saved)
-  // 一覧の取得後に始めて終えた会話は一覧に行が無く、job だけで表示している。Rust は終えた会話を時間がたつと手放し、
-  // 再開すると本文と題名が空になるので、選んだら一覧を取り直す。一覧に載って保存済みの本文が揃うまでは、取り直しに
-  // 失敗しても、載らなくても、再開・送信させない（#189）。手元の本文は表示したままにする。
-  const unlisted = !!job && job.connection === 'closed' && !!history?.data && !saved && job.turns.some(t => t.result?.history_persisted)
-  const bodyReady = savedBody.ready && !unlisted
+  // 保存したことのある終了済みの会話を job だけで表示している（一覧が未取得・失敗、または一覧の取得後に始めて終えた）。
+  // Rust は終えた会話を時間がたつと手放し、再開すると本文と題名が空になるので、一覧に載って保存済みの本文が揃うまで
+  // 再開・送信させない。手元の本文は表示したままにする（#189）。
+  const awaitingSaved = !!job && job.connection === 'closed' && !saved && job.turns.some(t => t.result?.history_persisted)
+  // 取得済みの一覧に行が無いときだけ、選んだ会話のために一覧を取り直す。未取得・失敗は初回の取得と再試行に任せる。
+  const unlisted = awaitingSaved && !!history?.data
+  const bodyReady = savedBody.ready && !awaitingSaved
   const thinking = !!job && jobRunning(job)
   const turn = job?.turns.at(-1)
   const working = !!key && !!pending[key]

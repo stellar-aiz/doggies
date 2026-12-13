@@ -490,6 +490,50 @@ it('#189 AC-6: 一覧の取り直しに失敗したら、再開・送信を止�
   await waitFor(() => expect(resume().disabled).toBe(false))
   expect(mock.invoke.mock.calls.filter(c => c[0] === 'start_doberman_chat')).toHaveLength(0)
 })
+it('#189 AC-6: 初回の一覧取得が終わる前・失敗した後も、保存したことのある終了済みの会話は本文が揃うまで再開・送信できない', async () => {
+  const b = { ...makeJob('sk1-new'), title: '保存済みの会話', connection: 'closed' as const, canSend: false, ended: true, backend: 'codex' as const }
+  b.turns = [{ turnKey: 'tk1-new', prompt: '依頼N', text: '回答N', status: 'completed', startedAt: 1000, receivedAt: 0, sent: true, stopRequested: false, result: { history_persisted: true } }]
+  mock.jobs = [b]
+  mock.listError = new Error('list failed')
+  const releaseList = holdList()
+  const user = userEvent.setup()
+  mount()
+  // 初回の取得を保留している間に選ぶ。手元の本文は見えるが、再開も送信もできない。
+  await user.click(await screen.findByRole('button', { name: '保存済みの会話' }))
+  expect(await screen.findByText('回答N')).toBeTruthy()
+  const resume = () => screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement
+  expect(resume().disabled).toBe(true)
+  await user.click(resume())
+  // 初回の取得が失敗しても止めたまま。失敗の直後に自動で取り直さない。
+  await releaseList()
+  const alert = (await screen.findByText(/list failed/)).closest('[role="alert"]') as HTMLElement
+  expect(resume().disabled).toBe(true)
+  await user.click(resume())
+  await flush()
+  expect(mock.listCalls).toBe(1)
+  // 手で再試行して一覧に載り、本文の取得が終わってから再開できる。
+  mock.history.conversations.push({ ...saved('sk1-new', '保存済みの会話'), backend: 'codex', resumable: true, turns: [savedTurn('tk1-new', '依頼N', '回答N')] })
+  let releaseTurns = () => {}
+  mock.turnsGate = new Promise<void>(resolve => { releaseTurns = resolve })
+  await user.click(within(alert).getByRole('button', { name: '再試行' }))
+  await waitFor(() => expect(mock.turnsCalls).toContain('sk1-new'))
+  expect(resume().disabled).toBe(true)
+  expect(screen.getAllByText('回答N')).toHaveLength(1)
+  await act(async () => { releaseTurns(); await new Promise(resolve => setTimeout(resolve, 0)) })
+  await waitFor(() => expect(resume().disabled).toBe(false))
+  expect(mock.invoke.mock.calls.filter(c => c[0] === 'start_doberman_chat' || c[0] === 'send_doberman_prompt')).toHaveLength(0)
+  expect(mock.listCalls).toBe(2)
+  await user.click(resume())
+  await waitFor(() => expect(mock.invoke).toHaveBeenCalledWith('start_doberman_chat', expect.objectContaining({
+    request: expect.objectContaining({ chatKey: 'sk1-new', requireExisting: true, backend: 'codex' }) })))
+})
+it('#189: 初回の一覧取得が失敗していても、保存したことのない新しい会話は最初の依頼を送れる', async () => {
+  mock.listError = new Error('list failed')
+  mount()
+  await screen.findByText(/list failed/)
+  await send()
+  expect(mock.invoke.mock.calls.filter(c => c[0] === 'send_doberman_prompt')).toHaveLength(1)
+})
 it('#189: 一覧にある会話を再開して足したターンは、Rust が job を手放した後の再開でも欠けず、最新の提案の版で送る', async () => {
   const key = 'sk1-long'
   const old = Array.from({ length: 10 }, (_, i) => savedTurn(`tk1-old${i}`, `質問${i}`, `回答${i}`))
