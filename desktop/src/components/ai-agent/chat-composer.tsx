@@ -1,9 +1,10 @@
-import { useRef, type ClipboardEvent, type ReactNode } from "react"
+import { useRef, useSyncExternalStore, type ClipboardEvent, type ReactNode } from "react"
 import { ArrowUp, Square } from "lucide-react"
 import { translate as uiT } from "@/lib/i18n"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
+import type { ComposerDraft } from "./composer-draft"
 
 /**
  * Safari/WKWebView は変換確定の Enter で isComposing が既に false になっているため
@@ -90,5 +91,28 @@ export function ChatComposer({
         </div>
       </div>
     </div>
+  )
+}
+
+export interface DraftChatComposerProps extends Omit<ChatComposerProps, "value" | "onValueChange" | "onSubmit"> {
+  draft: ComposerDraft
+  /** 送信時に入力中の文字列を渡す。 */
+  onSubmit: (text: string) => void
+  /** 文字が空でも送れる（添付だけの送信）。 */
+  sendableWithoutText?: boolean
+}
+
+/** 下書きを購読する入力欄。打鍵で再描画されるのはこのコンポーネントだけになる。 */
+// stellar:debt(scope) 長い履歴を持つ作業支援AIだけが使い、他の会話画面は ChatComposer の制御入力のまま。upgrade: 他画面も下書きへ移し、入力欄を 1 つの形に揃える
+export function DraftChatComposer({ draft, onSubmit, sendableWithoutText = false, sendDisabled, ...rest }: DraftChatComposerProps) {
+  const value = useSyncExternalStore(draft.subscribe, draft.get)
+  return (
+    <ChatComposer
+      {...rest}
+      value={value}
+      onValueChange={draft.set}
+      onSubmit={() => onSubmit(draft.get())}
+      sendDisabled={sendDisabled || (!value.trim() && !sendableWithoutText)}
+    />
   )
 }

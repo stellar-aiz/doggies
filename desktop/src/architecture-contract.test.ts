@@ -601,6 +601,7 @@ describe("会話画面の共通部品（#2771）", () => {
   // 共通部品は犬名・provider・犬固有 hook を知らない。画面ごとに使う部品を明示し、画面側へ自前の複製を戻させない。
   const SHARED_PARTS = [
     "components/ai-agent/chat-composer.tsx",
+    "components/ai-agent/composer-draft.ts",
     "components/ai-agent/chat-turn.tsx",
     "components/ai-agent/status-note.tsx",
     "components/ai-agent/agent-heading.tsx",
@@ -614,8 +615,9 @@ describe("会話画面の共通部品（#2771）", () => {
   ]
   // 画面 → その画面が使う共通部品。部品を載せ替えた PR ごとに 1 行ずつ足す。
   const SCREEN_PARTS: Record<string, { part: string; component: string }[]> = {
+    // 打鍵で長い履歴を描き直さないよう、下書きを購読する入力欄を使う（#166）。
     "components/ai-agent-panel.tsx": [
-      { part: "chat-composer", component: "ChatComposer" },
+      { part: "chat-composer", component: "DraftChatComposer" },
       { part: "context-meter", component: "ContextMeter" },
       { part: "chat-turn", component: "UserBubble" },
       { part: "chat-turn", component: "ReplyFrame" },
@@ -718,8 +720,8 @@ describe("会話画面の共通部品（#2771）", () => {
   })
 
   it("会話の幅は画面が持つ。ハスキーとドーベルマンは入力欄を max-w-3xl の枠に入れ、共通部品は幅を持たない（#2781）", () => {
-    for (const file of ["components/ai-agent-panel.tsx", "components/ai-agent/doberman-pane.tsx"]) {
-      expect(bodyOf(file), `${file} の入力欄が max-w-3xl の枠に入っていない`).toMatch(/max-w-3xl[^>]*>\s*(?:<ChatAttachmentDropZone[^>]*>\s*)?<ChatComposer/)
+    for (const [file, composer] of [["components/ai-agent-panel.tsx", "DraftChatComposer"], ["components/ai-agent/doberman-pane.tsx", "ChatComposer"]]) {
+      expect(bodyOf(file), `${file} の入力欄が max-w-3xl の枠に入っていない`).toMatch(new RegExp(`max-w-3xl[^>]*>\\s*(?:<ChatAttachmentDropZone[^>]*>\\s*)?<${composer}\\b`))
     }
     for (const file of SHARED_PARTS) {
       expect(bodyOf(file), `${file} が幅（max-w-*）を持っている`).not.toMatch(/max-w-(?!full\b|\[)/)
