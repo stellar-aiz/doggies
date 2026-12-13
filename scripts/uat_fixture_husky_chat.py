@@ -42,21 +42,26 @@ def seed(home: Path) -> Path:
     if not report.exists():
         report.write_text("# 根拠の確認\n検証用の成果物です。\n")
     keys = {}
-    for index, label in enumerate(("保存済み会話", "未送信の会話", "壊れた会話", "削除中の会話"), 268600):
+    # 「保存済み会話」は本文があり再開 ID の無い会話、「再開可能な会話」「無題の会話」は再開 ID を持つ現行形式の
+    # 会話（後者は題名なし）。閲覧と再開の分離（#174）の検証に使う。
+    labels = ("保存済み会話", "未送信の会話", "壊れた会話", "削除中の会話", "再開可能な会話", "無題の会話")
+    for index, label in enumerate(labels, 268600):
         key = "sk1-" + f"{index:032x}"
         keys[label] = key
         path = project / SESSIONS_RELDIR / f"{key}.json"
         if path.exists():
             continue
-        write_chat_record(project, chat_key=key, session_id=None, title=label)
-        if label == "保存済み会話":
+        resumable = label in ("再開可能な会話", "無題の会話")
+        session_id = f"00000000-0000-4000-8000-{index:012x}" if resumable else None
+        write_chat_record(project, chat_key=key, session_id=session_id, title=None if label == "無題の会話" else label)
+        if label == "保存済み会話" or resumable:
             write_turn(
                 project,
                 chat_key=key,
                 run_id="tk1-" + f"{index:032x}",
-                prompt="検証用の依頼",
+                prompt="検証用の依頼" if label == "保存済み会話" else f"{label}の本文の先頭",
                 reply=_SAVED_REPLY,
-                session_id=None,
+                session_id=session_id,
                 resume_session_id=None,
             )
         if label == "壊れた会話":

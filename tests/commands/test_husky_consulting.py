@@ -12,7 +12,6 @@ import pytest
 
 from doggies import assets
 from doggies.commands.husky import doctor, preflight
-from doggies.commands.husky import chat
 from doggies.services import husky_rhodopsin
 from doggies.services.runlog import RunLog
 
@@ -42,29 +41,6 @@ def test_skill_docs_call_scripts_through_doggies_python():
     for doc in SKILL.rglob("*.md"):
         for line in doc.read_text(encoding="utf-8").splitlines():
             assert "python " not in line.replace("tool exec --python ", ""), f"{doc.name}: {line}"
-
-
-# ---------------------------------------------------------------- 選択
-
-
-def test_selection_requires_exact_name_and_delivery(tmp_path):
-    assert chat._consulting_selected("/" + NAME + " 資料作成", (NAME,), tmp_path, "session")
-    assert not chat._consulting_selected("/" + NAME + " 資料作成", (), tmp_path, "session")
-    assert not chat._consulting_selected("/another:skill", (NAME,), tmp_path, "session")
-    assert not chat._consulting_selected("/" + NAME + "extra", (NAME,), tmp_path, "session")
-
-
-def test_selection_follows_only_same_chat_and_latest_command(tmp_path, monkeypatch):
-    from doggies.commands.husky import journal
-
-    turns = [{"session_key": "mine", "prompt": "/" + NAME}, {"session_key": "other", "prompt": "/other:skill"}]
-    monkeypatch.setattr(
-        journal, "chat_turns", lambda _: {k: [t for t in turns if t["session_key"] == k] for k in ("mine", "other")}
-    )
-    assert chat._consulting_selected("ok", (NAME,), tmp_path, "mine")
-    assert not chat._consulting_selected("ok", (NAME,), tmp_path, "unrelated")
-    turns.append({"session_key": "mine", "prompt": "/other:skill"})
-    assert not chat._consulting_selected("ok", (NAME,), tmp_path, "mine")
 
 
 # ---------------------------------------------------------------- doctor

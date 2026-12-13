@@ -6,8 +6,8 @@ event 語彙:
 
 - ``stream_started`` — ストリーム先頭のメタイベント（``runlog_dir`` を運ぶ）
 - ``chat_started`` — 会話の開始（``project_dir`` / ``chat_key`` / ``resume_session_id``）
-- ``chat_titled`` — 会話の題名（``run_id`` / ``title``。#1963）。会話の初回ターンで
-  ``chat_started`` の直後に 1 回だけ流れる（生成に失敗したターンでは流れない。additive）
+- ``chat_titled`` — 会話の題名（``run_id`` / ``title``。#1963）。新規会話で最初に答えが返った
+  依頼の表示文を会話記録へ保存できたときに 1 回だけ流れる（#174。LLM で要約しない）
 - ``tool_activity`` — ターン実行中の tool 呼び出し（``tool`` / ``input_hint``）。
   重いターンの liveness を UI に伝える（#1036）。RunLog observer 経由で
   backend の ``tool_use`` 記録をそのまま転送する

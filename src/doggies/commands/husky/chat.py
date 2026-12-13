@@ -45,7 +45,6 @@ from doggies.paths import own_binary
 from rich.console import Console
 
 from doggies.assets import install_user_skills, resolve_project_type, sweep_project_skills
-from doggies.commands import chat_title
 from doggies.commands import chat_shutdown as shutdown
 from doggies.commands.conversation_host import ConversationHost, Turn
 from doggies.commands.console_encoding import MARK_WARN
@@ -56,9 +55,13 @@ from doggies.commands.husky import chat_delete
 from doggies.commands.husky import stages
 
 from doggies.commands.husky.event_handlers import codex_auth_method, envelope, stream_started_envelope, write_jsonl_line
-from doggies.commands.husky.journal import read_chat_record, write_chat_record, write_turn_best_effort
+from doggies.commands.husky.journal import (
+    chat_title_from_prompt,
+    read_chat_record,
+    write_chat_record,
+    write_turn_best_effort,
+)
 from doggies.commands.husky.preflight import (
-    CONSULTING_SKILL_NAME,
     auth_preflight,
     bind_preflight,
     deck_preflight,
@@ -275,22 +278,6 @@ def _record_binds(runlog: RunLog, binds: bind_consent.Resolution, *, backend_nam
         backend=backend_name,
         **binds.to_dict(),
     )
-
-
-def _consulting_selected(prompt: str, skill_names: tuple[str, ...], project: Path, chat_key: str) -> bool:
-    """同じ会話の最後の明示skillを引き継ぐ。配送されていない葉には例外を適用しない。"""
-    if CONSULTING_SKILL_NAME not in skill_names:
-        return False
-    commands = [prompt]
-    if not prompt.lstrip().startswith("/"):
-        from doggies.commands.husky.journal import chat_turns
-
-        commands.extend(turn["prompt"] for turn in reversed(chat_turns(project).get(chat_key, [])))
-    for value in commands:
-        token = value.lstrip().split(maxsplit=1)[0:1]
-        if token and token[0].startswith("/"):
-            return token == [f"/{CONSULTING_SKILL_NAME}"]
-    return False
 
 
 def _run_preflight(
@@ -542,7 +529,8 @@ class _Chat(ConversationHost):
         self.abs_dir, self.runlog, self.spec, self.ctx, self.title = abs_dir, runlog, spec, ctx, title
         self.announced_session_id = ctx.new_session_id
         self.resume_head: str | None = None
-        self._title_task: asyncio.Task | None = None
+        # 題名を付けるのは開いた時点で再開 ID も題名も無い新規会話だけ。既存の無題会話は無題のまま（#174）。
+        self.titles_on_first_prompt = title is None and session_id is None
         self.codex_auth = "unknown"
         self.codex_quota_stopped = False
 
@@ -629,14 +617,6 @@ class _Chat(ConversationHost):
                     "別の環境で会話が更新されたか、引き継ぎ用記録を確認できません。会話を開き直してください。",
                     reason="resume_snapshot_conflict",
                 ) from exc
-        if _consulting_selected(turn.text, self.spec.skill_names, self.abs_dir, self.key):
-            self.log.event_sync(
-                "resource",
-                stage=_BACKEND_STAGE,
-                component="consulting_slides",
-                decision="selected",
-                skill=CONSULTING_SKILL_NAME,
-            )
         return _build_turn_prompt(
             turn.text,
             self.abs_dir,
@@ -696,16 +676,19 @@ class _Chat(ConversationHost):
         return persisted, {"stopped": outcome == "stopped", "journal_seconds": journal_seconds}
 
     def after_result(self, turn: Turn, outcome: str) -> None:
-        if self.title is None and outcome == "completed" and self._title_task is None:
-            self._title_task = asyncio.create_task(self._announce_title(turn), name="title")
-            self.background.add(self._title_task)
+        """新規会話の最初に答えが返った依頼の表示文を題名として一度だけ保存する（#174）。
 
-    async def _announce_title(self, turn: Turn) -> None:
-        title = await chat_title.generate(turn.text, cwd=self.abs_dir, backend_name=self.ctx.backend_name, warn=_warn)
-        if title:
-            self.title = title
-            self.emit("chat_titled", {"run_id": turn.key, "turn_key": turn.key, "title": title})
-            self.write_record()
+        LLM で要約しない。保存できてから ``chat_titled`` を出し、保存できなければ無題のまま残して
+        画面と記録を食い違わせない。
+        """
+        if self.title is not None or not self.titles_on_first_prompt:
+            return
+        self.titles_on_first_prompt = False
+        self.title = chat_title_from_prompt(self.abs_dir, turn.text)
+        if self.write_record() is not None:
+            self.title = None
+            return
+        self.emit("chat_titled", {"run_id": turn.key, "turn_key": turn.key, "title": self.title})
 
 
 def _confined_chat_argv(

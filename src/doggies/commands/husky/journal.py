@@ -267,6 +267,16 @@ def _attachment_details(project_dir: Path, prompt: str) -> tuple[str, list[dict]
     return head, attachments
 
 
+# 会話の題名の上限。desktop の CHAT_TITLE_MAX（会話リスト行）と同じ値（#174）。
+CHAT_TITLE_MAX = 120
+
+
+def chat_title_from_prompt(project_dir: Path, prompt: str) -> str:
+    """依頼の表示文（添付用の内部指示を除いた部分）から会話の題名を決める（#174）。"""
+    text = _attachment_details(project_dir, prompt)[0].strip()
+    return text[:CHAT_TITLE_MAX] + "…" if len(text) > CHAT_TITLE_MAX else text
+
+
 def write_turn(
     project_dir: Path,
     *,
@@ -411,6 +421,8 @@ def list_chats(project_dir: Path) -> list[dict]:
         row.update(
             title=record.get("title"),
             backend=record.get("backend"),
+            # 閲覧は再開できなくてもよい。続きを送れるかは記録の再開 ID だけで分かる（#174）。
+            resumable=bool(record.get("session_id")),
             started_at=turns[0]["at"] if turns else record.get("updated_at", ""),
             error=error,
         )
@@ -420,6 +432,10 @@ def list_chats(project_dir: Path) -> list[dict]:
                 attachment["missing"] = not (target.is_relative_to(project_dir.resolve()) and target.is_file())
         rows.append(row)
     return sorted(rows, key=lambda row: (row["started_at"], row["chat_key"]))
+
+
+# 題名の無い現行の会話の表示名。本文から題名を導かない（#174）。desktop の restoreChat と同じ語。
+UNTITLED_CHAT = "無題の会話"
 
 
 def run_list_chats(project_dir: str, *, json_output: bool = False) -> None:
@@ -443,5 +459,5 @@ def run_list_chats(project_dir: str, *, json_output: bool = False) -> None:
         print("会話の記録はありません")
         return
     for s in chats:
-        label = s.get("title") or (s["turns"][0]["prompt"][:60] if s["turns"] else s["chat_key"])
+        label = s.get("title") or UNTITLED_CHAT
         print(f"{s['started_at']}  {len(s['turns'])} turns  {label}")
