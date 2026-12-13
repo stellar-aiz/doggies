@@ -9,12 +9,10 @@ import {
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarMenu,
-  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
 import { useAgentRuns, type AgentRun } from "@/hooks/useAgentRuns"
-import { cn } from "@/lib/utils"
 
 // 左ペイン下部の「作業」セクション（#1395 → #1926）。稼働中 / 終了（未確認）の作業を
 // 「何の作業か」（detail = 会話の題名、#1963）を主表示に一覧し、行クリックで
@@ -34,8 +32,7 @@ import { cn } from "@/lib/utils"
 // 画面内だけに持ち、保存しない（既定は開く）。
 //
 // Issue #171 で配下の行を一段字下げした（pl-3 + 行内 gap-1.5）。主表示・補足は text-xs（12px）
-// から 11px に下げ、終了行の右余白の重複を除いて、ペイン最小幅 160px でも省略前に読める文字数が
-// 字下げ前を下回らない。
+// から 11px に下げ、ペイン最小幅 160px でも省略前に読める文字数が字下げ前を下回らない。
 
 /** 時刻を "HH:MM" で。経過秒のライブ更新はしない（タイマーを持たない）。 */
 const clock = (at: number) => (at > 0 ? new Date(at).toTimeString().slice(0, 5) : null)
@@ -95,10 +92,12 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
   const primary = primaryLabel(run)
   const secondary = secondaryLabel(run)
   return (
-    <SidebarMenuItem>
+    // 「終了」ボタンは行のボタンの横に並べる（#171）。重ねて置くと、文言の長さ（英語 "Finished" など）に
+    // 合わせて文字側の余白を手で揃える必要があり、揃え損ねると作業名と重なる。
+    <SidebarMenuItem className="flex items-start">
       <SidebarMenuButton
         size="sm"
-        className="h-auto items-start gap-1.5"
+        className="h-auto min-w-0 flex-1 items-start gap-1.5"
         onClick={() => onSelect(run)}
         tooltip={tooltip || undefined}
         title={tooltip || undefined}
@@ -108,24 +107,24 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
         ) : (
           <RunningDot className="mt-1" label={uiT("{{value0}} 稼働中", { value0: dogName(run) })} />
         )}
-        {/* 「終了」ボタン分はボタン側の pr-8 が空けている。ここは right-1 のはみ出し分と隙間だけ（pr-2）。 */}
-        <span className={cn("min-w-0 flex-1 text-[11px] leading-4", finished && "pr-2")}>
+        <span className="min-w-0 flex-1 text-[11px] leading-4">
           <span className="block truncate">{primary}</span>
           {secondary && <span className="block truncate text-muted-foreground">{secondary}</span>}
         </span>
       </SidebarMenuButton>
       {/* 「終了」は状態表示ではなく操作（確認済みにして一覧から消す）。button は行の
-          sibling（absolute 配置）なので、押しても行の遷移は発火しない。hover 表示に
+          sibling なので、押しても行の遷移は発火しない。hover 表示に
           すると消す手段自体が見つからないため常時出す。文言は「終了」で通す:
           成功 / 失敗の区別を持っていないので「完了」と断定しない。 */}
       {finished && (
-        <SidebarMenuAction
-          className="aspect-auto w-auto px-1 text-xs font-medium"
+        <button
+          type="button"
+          className="mt-1.5 h-5 shrink-0 rounded-md px-1 text-xs font-medium text-sidebar-foreground outline-hidden ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2"
           onClick={() => onDismiss(run.id)}
           aria-label={uiT("{{value0}} を確認済みにして一覧から消す", { value0: primary })}
           title={uiT("確認済みにして一覧から消す")}
         >
-          {uiT("終了")}</SidebarMenuAction>
+          {uiT("終了")}</button>
       )}
     </SidebarMenuItem>
   )

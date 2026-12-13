@@ -345,6 +345,21 @@ describe("AgentRail 配下の行の字下げと文字サイズ（Issue #171）",
     expect(runList.textContent).toContain("長い日本語の作業名")
   })
 
+  it("「終了」ボタンは行のボタンの横に並び、重ねて置かない（英語の長い文言でも作業名を覆わない）", () => {
+    runsMock.current = [finishedRun({ detail: "主表示" })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+    act(() => applyLanguage("en"))
+
+    const dismiss = screen.getByRole("button", { name: "Mark 主表示 as reviewed and dismiss" })
+    const row = screen.getByText("主表示").closest("button")!
+    expect(dismiss.textContent).toBe("Finished")
+    expect(dismiss.parentElement).toBe(row.parentElement)
+    expect(row.parentElement!.className).toContain("flex")
+    expect(row.className).toContain("flex-1")
+    expect(dismiss.className).not.toContain("absolute")
+    expect(dismiss.getAttribute("data-sidebar")).toBeNull()
+  })
+
   it("主表示と補足は 11px、案件名と件数は text-xs のまま", () => {
     runsMock.current = [finishedRun({ detail: "主表示", startedAt: STARTED_AT })]
     wrap(<AgentRail onSelect={vi.fn()} />)
