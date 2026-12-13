@@ -1,7 +1,8 @@
 """能力「メンションの受け取り」（``mentions``）の窓口（#177）。
 
-呼び手は :func:`receive_mentions` だけを呼ぶ。1 回で「前回から今までに増えた、bot へのメンション」を受け取り、
-**この端末の利用者本人の、24 時間以内のものだけ**を案件に置く。答えを作ることと送ることは、ここでは行わない。
+:func:`receive_mentions` は、1 回で「前回から今までに増えた、bot へのメンション」を受け取り、
+**この端末の利用者本人の、24 時間以内のものだけ**を案件に置く。:func:`find_unanswered` は、置き場から、まだ応えて
+いないものを拾う。答えを作ることと送ることは、ここでは行わない。
 
 **本人だけ**: 発言者の ID を connector の設定 ``user_id``（``connector_settings.USER_ID``）と比べる。表示名は
 使わない。ほかの人のメンションに応えると、案件の中身を引き出され、同じ案件を開いている人の doggies と返事が重なる。
@@ -13,6 +14,8 @@ connector は使わない。
 届かなくなる。
 
 - ``state.json``: しおりと宛先の照合値。会話の取り込みの ``fetch.json`` とは別（共有すると、互いに取りこぼす）
+- ``answers/<メンションと同じ名前>.json``: そのメンションへの答え（書くのは答えを作る側）。``status`` が ``failed`` で
+  ``attempts`` が :data:`MAX_ATTEMPTS` 未満のとき以外は、もう応えない。読めないときも、二重の返事になるので応えない
 - ``<id の sha256 の先頭 32 字>.json``: 受け取ったメンション 1 件（``connector_mention.schema.json``）。同じ ID が
   もう一度来ても置き直さない。しおりより先に置くので、途中で強制終了されると、どの回の結果にも数えられずに残りうる。
   まだ応えていないものは、:class:`Received` ではなく置き場から拾う
@@ -30,6 +33,7 @@ import hashlib
 import json
 import shutil
 import tempfile
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -59,6 +63,11 @@ MENTIONS_NAME = "mentions.jsonl"
 STATE_NAME = "state.json"
 #: これより前のメンションには応えない（Desktop を閉じていた間の分をさかのぼる長さ）。
 KEEP_FOR = timedelta(hours=24)
+ANSWERS_DIR = "answers"
+#: 1 件のメンションに答えを作ろうとする回数。超えたら、同じ失敗で費用がかさまないように打ち切る。
+MAX_ATTEMPTS = 2
+#: 置き場のメンション 1 件の大きさの上限。
+_MAX_MENTION_BYTES = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -111,6 +120,10 @@ def _digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _file_name(mention: dict[str, Any]) -> str:
+    return f"{_digest(mention['id'])[:32]}.json"
+
+
 def _store(base: Path, mentions: list[dict[str, Any]], state: dict[str, str]) -> tuple[list[Path], int]:
     """初めて見るメンションを置いてから、しおりを更新する。``(置いた物, 前に置いてあった数)``。
 
@@ -123,7 +136,7 @@ def _store(base: Path, mentions: list[dict[str, Any]], state: dict[str, str]) ->
         for mention in mentions:
             # 宛先は混ぜない（設定を変えた後に同じメンションを置き直すと、返事が二重になる）。全部の桁を使わないのは、
             # Windows のパスの長さの上限に、深い案件フォルダでも収めるため。
-            target = base / f"{_digest(mention['id'])[:32]}.json"
+            target = base / _file_name(mention)
             if paths.is_link(target) or target.exists():
                 duplicates += 1
                 continue
@@ -173,6 +186,12 @@ def _own_id(entry: ConnectorEntry, resolution: Resolution) -> str:
     return value
 
 
+def _my_folder(project: Path, entry: ConnectorEntry, resolution: Resolution) -> tuple[str, Path]:
+    """この端末の利用者の ID と、その人の置き場。"""
+    own_id = _own_id(entry, resolution)
+    return own_id, checked_dir(project, entry.name, MENTIONS, _digest(own_id)[:16])
+
+
 def receive_mentions(project: Path, entry: ConnectorEntry, *, dog: str) -> Received:
     """``entry`` の宛先から、前回から今までに増えた本人のメンションを受け取る。失敗は :class:`ConnectorError`。"""
     resolution = resolve(project, entry)
@@ -186,8 +205,7 @@ def receive_mentions(project: Path, entry: ConnectorEntry, *, dog: str) -> Recei
         _record(resolution.status, entry, resolution)
         raise not_ready(entry, resolution)
     try:
-        own_id = _own_id(entry, resolution)
-        base = checked_dir(project, entry.name, MENTIONS, _digest(own_id)[:16])
+        own_id, base = _my_folder(project, entry, resolution)
     except ConnectorError as exc:
         _record(exc.detail_code, entry, resolution)
         raise
@@ -230,3 +248,122 @@ def receive_mentions(project: Path, entry: ConnectorEntry, *, dog: str) -> Recei
     finally:
         shutil.rmtree(out_dir, ignore_errors=True)
     return received[0]
+
+
+@dataclass(frozen=True)
+class Found:
+    """まだ応えていないメンション 1 件。``sha256`` は確かめた中身、``attempts`` は失敗した回数。"""
+
+    path: Path
+    sha256: str
+    attempts: int
+
+
+@dataclass(frozen=True)
+class Unanswered:
+    """``mentions`` は古い順。``skipped`` は外した理由ごとの数。"""
+
+    mentions: list[Found]
+    skipped: dict[str, int]
+
+
+def answer_path(mention: Path) -> Path:
+    return mention.parent / ANSWERS_DIR / mention.name
+
+
+def find_unanswered(project: Path, entry: ConnectorEntry) -> Unanswered:
+    """置き場から、まだ応えていない本人のメンションを拾う。設定が足りなければ :class:`ConnectorError`。
+
+    案件のフォルダは同期先や檻の中からも書けるので、受け取ったときと同じことを確かめ直す。
+    """
+    resolution = resolve(project, entry)
+    if not resolution.ready:
+        raise not_ready(entry, resolution)
+    own_id, base = _my_folder(project, entry, resolution)
+    if paths.is_link(base / ANSWERS_DIR):
+        raise ConnectorError("unsafe_path", f"{base / ANSWERS_DIR} がリンクなので、読みません")
+    oldest = datetime.now(UTC) - KEEP_FOR
+    found: list[tuple[datetime, Found]] = []
+    skipped: Counter[str] = Counter()
+    for path in sorted(base.glob("*.json")):
+        if path.name == STATE_NAME:
+            continue
+        reason, attempts = _answered(answer_path(path))
+        try:
+            if reason is not None:
+                raise _Skipped(reason)
+            at, sha256 = _check(path, own_id, oldest)
+        except _Skipped as exc:
+            skipped[str(exc)] += 1
+        else:
+            found.append((at, Found(path, sha256, attempts)))
+    return Unanswered([item for _at, item in sorted(found, key=lambda pair: pair[0])], dict(skipped))
+
+
+def _check(path: Path, own_id: str, oldest: datetime) -> tuple[datetime, str]:
+    """応えてよいメンションの、時刻と中身の sha256。"""
+    try:
+        content = _read_mention(path)
+        mention = _parse_mention(content)
+    except (OSError, ValueError) as exc:
+        raise _Skipped("invalid") from exc
+    if path.name != _file_name(mention):
+        raise _Skipped("wrong_name")
+    if _author_id(mention) != own_id:
+        raise _Skipped("others")
+    at = datetime.fromisoformat(mention["at"])
+    if at < oldest:
+        raise _Skipped("expired")
+    return at, hashlib.sha256(content).hexdigest()
+
+
+def read_checked(path: Path, sha256: str) -> dict[str, Any]:
+    """:func:`find_unanswered` が確かめたときと同じ中身のメンション。変わっていれば ``ValueError``。"""
+    content = _read_mention(path)
+    if hashlib.sha256(content).hexdigest() != sha256:
+        raise ValueError("mention_changed")
+    return _parse_mention(content)
+
+
+class _Skipped(Exception):
+    """応えない理由の名前（:attr:`Unanswered.skipped` のキー）。"""
+
+
+def _read_mention(path: Path) -> bytes:
+    if paths.is_link(path):
+        raise _Skipped("link")
+    with path.open("rb") as stream:
+        content = stream.read(_MAX_MENTION_BYTES + 1)
+    if len(content) > _MAX_MENTION_BYTES:
+        raise ValueError("too_large")
+    return content
+
+
+def _parse_mention(content: bytes) -> dict[str, Any]:
+    try:
+        mention = json.loads(content.decode("utf-8"))
+    except RecursionError as exc:
+        raise ValueError("too_deep") from exc
+    if error := _mention_error(mention):
+        raise ValueError(error)
+    return mention
+
+
+def _answered(path: Path) -> tuple[str | None, int]:
+    """``(もう応えない理由, 失敗した回数)``。"""
+    if paths.is_link(path):
+        return "answer_unreadable", 0
+    try:
+        answer = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, 0
+    except (OSError, ValueError, RecursionError):
+        return "answer_unreadable", 0
+    if not isinstance(answer, dict):
+        return "answer_unreadable", 0
+    if answer.get("status") != "failed":
+        return "answered", 0
+    attempts = answer.get("attempts")
+    if type(attempts) is not int:
+        return "answer_unreadable", 0
+    return ("gave_up", attempts) if attempts >= MAX_ATTEMPTS else (None, attempts)
