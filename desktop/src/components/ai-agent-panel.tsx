@@ -22,7 +22,8 @@ import {
 } from "@/components/ai-agent/response-blocks"
 import { ChatList, ChatRow } from "@/components/ai-agent/chat-list"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
-import { ChatComposer } from "@/components/ai-agent/chat-composer"
+import { DraftChatComposer } from "@/components/ai-agent/chat-composer"
+import { useComposerDraft } from "@/components/ai-agent/composer-draft"
 import { ContextMeter } from "@/components/ai-agent/context-meter"
 import { ChatAttachmentChips, ChatAttachmentPicker, SentAttachmentChips, pasteAttachments } from "@/components/ai-agent/chat-attachment-controls"
 import { ReplyFrame, UserBubble, UserTurnRow } from "@/components/ai-agent/chat-turn"
@@ -209,7 +210,8 @@ export function AiAgentPanel() {
   const [openChatMenu, setOpenChatMenu] = useState<{
     project: string; id: string; kind: "dropdown" | "context"
   } | null>(null)
-  const [input, setInput] = useState("")
+  // 入力中の文字列は入力欄が購読する下書きに置き、打鍵で画面全体を描き直さない（#166）。
+  const composerText = useComposerDraft()
   const [launchAttachmentKeys, setLaunchAttachmentKeys] = useState<Record<string, string>>({})
   const [deleteTarget, setDeleteTarget] = useState<{ project: string; id: string; title: string } | null>(null)
   const [deletedByProject, setDeletedByProject] = useState<Record<string, { title: string; departed: boolean } | undefined>>({})
@@ -297,7 +299,7 @@ export function AiAgentPanel() {
     if (!current.work.includes(empty)) setChatsByProject((p) => ({ ...p, [projectKey]: { ...current, work: [empty, ...current.work] } }))
     setActiveIdByProject((p) => ({ ...p, [projectKey]: { ...(p[projectKey] ?? initialActiveIds(initialWorkId)), work: empty.id } }))
     setDeletedByProject((prev) => ({ ...prev, [projectKey]: undefined }))
-    setInput("")
+    // 入力欄は、通知中（会話なし）から空の会話へ替わるので下書きの反映（下の layout effect）が空にする。
   }
   const chatsByAgent = chatsByProject[projectKey] ?? initialChats(initialWorkId)
   const activeIdByAgent = activeIdByProject[projectKey] ?? initialActiveIds(initialWorkId)
@@ -384,11 +386,10 @@ export function AiAgentPanel() {
       : undefined,
   } : null)
   const inputTarget = `${projectKey}:${agent}:${activeChat?.id ?? ""}`
-  const [lastInputTarget, setLastInputTarget] = useState(inputTarget)
-  if (inputTarget !== lastInputTarget) {
-    setLastInputTarget(inputTarget)
-    setInput(activeChat?.draft?.text ?? "")
-  }
+  const restoredDraftText = activeChat?.draft?.text ?? ""
+  // 会話が替わったら、その会話の下書きを入力欄へ出す。描画中に外部の値は書き換えないので、
+  // 描画直後（表示前）に反映する。
+  useLayoutEffect(() => { composerText.set(restoredDraftText) }, [composerText, inputTarget, restoredDraftText])
   const turns = activeChat?.turns ?? NO_TURNS
   const { scrollRef, anchorRef, turnRef, turnMinHeight, beginTurn } = useChatSurface({
     anchor: "turn-start", conversationKey: `${projectKey}:${agent}:${activeChat?.id ?? ""}`,
@@ -406,7 +407,6 @@ export function AiAgentPanel() {
   const importedSaved = composerDraft.flatMap((entry) => entry.saved ? [entry.saved] : [])
   const composerAttachments = attachmentDrafts.controls(composerAttachmentKey)
   const importUnready = composerAttachments.unready
-  const canSendDraft = !!input.trim() || importedSaved.length > 0
   const launcherAttachments = launchAttachmentKey && agent === "work"
     ? attachmentDrafts.controls(launchAttachmentKey) : undefined
   const preparingLaunch = isPreparingLaunch(activeChat)
@@ -515,7 +515,7 @@ export function AiAgentPanel() {
     if (turn?.result) settled.current.add(resultKey)
     const notSent = turn?.result?.stop_result === "not_sent"
     if (firstResult && notSent && view && latestView.current.project === project && latestView.current.agent === "work" &&
-        (latestActiveIds.current[project]?.work ?? initialWorkId) === sid) setInput(view.text)
+        (latestActiveIds.current[project]?.work ?? initialWorkId) === sid) composerText.set(view.text)
     setChatsByProject((prev) => {
       const current = prev[project] ?? initialChats(initialWorkId)
       if (job.connection === "closed" && !current.work.some((s) => s.jobId === job.jobId)) return prev
@@ -558,7 +558,7 @@ export function AiAgentPanel() {
       return { ...prev, [project]: { ...current, work: existing
         ? current.work.filter((s) => s !== history).map((s) => s === existing ? next : s) : [next, ...current.work] } }
     })
-  }, [initialWorkId])
+  }, [initialWorkId, composerText])
   useEffect(() => {
     let cancelled = false
     let polling = false
@@ -676,7 +676,7 @@ export function AiAgentPanel() {
       }))
       // ターンの開始をサーフェスへ宣言する（#1416）。ここが唯一のスクロール起点。
       beginTurn()
-      setInput("")
+      composerText.set("")
       // 送信したら添付選択はクリアする（クリア対象は右ツリー選択のみ）。
       if (treePaths.length > 0) clearPaths()
       if (source !== "direct") {
@@ -746,6 +746,7 @@ export function AiAgentPanel() {
       projectKey,
       activeChat,
       composerDraft,
+      composerText,
       launchDraft,
       composerAttachmentKey,
       launchAttachmentKey,
@@ -812,7 +813,7 @@ export function AiAgentPanel() {
         // 自由入力欄を畳む理由は「どのスキルか」ではなく「出したカードが入力を占有するか」。
         // 占有の宣言は種別ごとのレジストリ（response-blocks の BLOCK_TRAITS）が正本。
         if (blockOwnsInput(s.block)) {
-          dispatchLaunch({ kind: "launch", draft: input })
+          dispatchLaunch({ kind: "launch", draft: composerText.get() })
           if (agent === "work" && activeChat) setLaunchAttachmentKeys((prev) => ({ ...prev, [chatAttachmentKey]: `${chatAttachmentKey}::launch::${crypto.randomUUID()}` }))
         }
         showBlock(s.block, s.title)
@@ -820,10 +821,10 @@ export function AiAgentPanel() {
       }
       // 即時実行型は入力画面を挟まず実行中へ進む。起動できなかったとき（プロジェクト未選択等）は
       // 局面を戻し、自由入力欄が戻らない会話を残さない。
-      dispatchLaunch({ kind: "launch", draft: input })
+      dispatchLaunch({ kind: "launch", draft: composerText.get() })
       if (!sendText(s.prompt, s.block)) dispatchLaunch({ kind: "abort" })
     },
-    [dispatchLaunch, showBlock, sendText, input, agent, activeChat, chatAttachmentKey]
+    [dispatchLaunch, showBlock, sendText, composerText, agent, activeChat, chatAttachmentKey]
   )
 
   // 実行前の取りやめ（#1925）。プリセット選択そのものを取り消して選択前の画面へ戻す。
@@ -832,7 +833,7 @@ export function AiAgentPanel() {
   const backFromLaunch = () => {
     if (!isPreparingLaunch(activeChat)) return
     returnToSuggestionsRef.current = true
-    setInput(activeChat?.launch?.undo.draft ?? "")
+    composerText.set(activeChat?.launch?.undo.draft ?? "")
     if (launchAttachmentKey) {
       releaseAttachments(launchAttachmentKey, { attached: [], detached: launchDraft })
       setLaunchAttachmentKeys((prev) => { const next = { ...prev }; delete next[chatAttachmentKey]; return next })
@@ -874,13 +875,13 @@ export function AiAgentPanel() {
     const sess: Chat = { id, title: "新しいチャット", turns: [], status: "ready" }
     updateChats((prev) => ({ ...prev, [agent]: [sess, ...prev[agent]] }))
     updateActiveIds((prev) => ({ ...prev, [agent]: id }))
-    setInput("")
+    composerText.set("")
   }
 
   const selectChat = (id: string) => {
     if (agent === "work") setDeletedByProject((prev) => ({ ...prev, [projectKey]: undefined }))
     updateActiveIds((prev) => ({ ...prev, [agent]: id }))
-    setInput(chats.find((s) => s.id === id)?.draft?.text ?? "")
+    composerText.set(chats.find((s) => s.id === id)?.draft?.text ?? "")
   }
 
   const canDelete = (s: Chat) => !isBusy(s) && s.connection !== "closing"
@@ -1138,14 +1139,14 @@ export function AiAgentPanel() {
             <div className="w-full shrink-0 px-4 py-3">
               <div className="mx-auto max-w-3xl">
                 <ChatAttachmentDropZone key={composerAttachmentKey} controls={agent === "work" ? composerAttachments : undefined}>
-                  <ChatComposer
-                    value={input}
-                    onValueChange={setInput}
-                    onSubmit={() => sendText(input, undefined, undefined, "composer")}
+                  <DraftChatComposer
+                    draft={composerText}
+                    onSubmit={(text) => sendText(text, undefined, undefined, "composer")}
+                    sendableWithoutText={importedSaved.length > 0}
                     placeholder={uiT("メッセージを入力… (Enter で送信)")}
                     busy={isThinking}
                     onStop={cancel}
-                    sendDisabled={!canSendDraft || importUnready}
+                    sendDisabled={importUnready}
                     onFocus={() => {
                         if (agent === "work" && activeChat && projectKey && !activeChat.recordError && !pendingBinds)
                           void ensureChat(projectKey, activeChat).catch((error) => reportChatError(projectKey, activeChat.id, error))
