@@ -23,7 +23,7 @@ import {
 import { ChatList, ChatRow } from "@/components/ai-agent/chat-list"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
 import { DraftChatComposer } from "@/components/ai-agent/chat-composer"
-import { useComposerDraft } from "@/components/ai-agent/composer-draft"
+import { useComposerDraft, type ComposerDraft } from "@/components/ai-agent/composer-draft"
 import { ContextMeter } from "@/components/ai-agent/context-meter"
 import { ChatAttachmentChips, ChatAttachmentPicker, SentAttachmentChips, pasteAttachments } from "@/components/ai-agent/chat-attachment-controls"
 import { ReplyFrame, UserBubble, UserTurnRow } from "@/components/ai-agent/chat-turn"
@@ -210,8 +210,6 @@ export function AiAgentPanel() {
   const [openChatMenu, setOpenChatMenu] = useState<{
     project: string; id: string; kind: "dropdown" | "context"
   } | null>(null)
-  // 入力中の文字列は入力欄が購読する下書きに置き、打鍵で画面全体を描き直さない（#166）。
-  const composerText = useComposerDraft()
   const [launchAttachmentKeys, setLaunchAttachmentKeys] = useState<Record<string, string>>({})
   const [deleteTarget, setDeleteTarget] = useState<{ project: string; id: string; title: string } | null>(null)
   const [deletedByProject, setDeletedByProject] = useState<Record<string, { title: string; departed: boolean } | undefined>>({})
@@ -219,6 +217,7 @@ export function AiAgentPanel() {
   const latestView = useRef({ project: "", agent: "work" as AgentKind })
   const latestChats = useRef(chatsByProject)
   const latestActiveIds = useRef(activeIdByProject)
+  const latestComposerText = useRef<ComposerDraft | null>(null)
   const returnToSuggestionsRef = useRef(false)
   const suggestionsHeadingRef = useCallback((node: HTMLHeadingElement | null) => {
     if (node && returnToSuggestionsRef.current) {
@@ -299,7 +298,7 @@ export function AiAgentPanel() {
     if (!current.work.includes(empty)) setChatsByProject((p) => ({ ...p, [projectKey]: { ...current, work: [empty, ...current.work] } }))
     setActiveIdByProject((p) => ({ ...p, [projectKey]: { ...(p[projectKey] ?? initialActiveIds(initialWorkId)), work: empty.id } }))
     setDeletedByProject((prev) => ({ ...prev, [projectKey]: undefined }))
-    // 入力欄は、通知中（会話なし）から空の会話へ替わるので下書きの反映（下の layout effect）が空にする。
+    // 入力欄は、通知中（会話なし）から空の会話へ替わるので、会話ごとの下書きの入れ替えで空になる。
   }
   const chatsByAgent = chatsByProject[projectKey] ?? initialChats(initialWorkId)
   const activeIdByAgent = activeIdByProject[projectKey] ?? initialActiveIds(initialWorkId)
@@ -386,10 +385,9 @@ export function AiAgentPanel() {
       : undefined,
   } : null)
   const inputTarget = `${projectKey}:${agent}:${activeChat?.id ?? ""}`
-  const restoredDraftText = activeChat?.draft?.text ?? ""
-  // 会話が替わったら、その会話の下書きを入力欄へ出す。描画中に外部の値は書き換えないので、
-  // 描画直後（表示前）に反映する。
-  useLayoutEffect(() => { composerText.set(restoredDraftText) }, [composerText, inputTarget, restoredDraftText])
+  // 入力中の文字列は入力欄が購読する会話ごとの下書きに置き、打鍵で画面全体を描き直さない（#166）。
+  const composerText = useComposerDraft(inputTarget, activeChat?.draft?.text ?? "")
+  useLayoutEffect(() => { latestComposerText.current = composerText }, [composerText])
   const turns = activeChat?.turns ?? NO_TURNS
   const { scrollRef, anchorRef, turnRef, turnMinHeight, beginTurn } = useChatSurface({
     anchor: "turn-start", conversationKey: `${projectKey}:${agent}:${activeChat?.id ?? ""}`,
@@ -515,7 +513,7 @@ export function AiAgentPanel() {
     if (turn?.result) settled.current.add(resultKey)
     const notSent = turn?.result?.stop_result === "not_sent"
     if (firstResult && notSent && view && latestView.current.project === project && latestView.current.agent === "work" &&
-        (latestActiveIds.current[project]?.work ?? initialWorkId) === sid) composerText.set(view.text)
+        (latestActiveIds.current[project]?.work ?? initialWorkId) === sid) latestComposerText.current?.set(view.text)
     setChatsByProject((prev) => {
       const current = prev[project] ?? initialChats(initialWorkId)
       if (job.connection === "closed" && !current.work.some((s) => s.jobId === job.jobId)) return prev
@@ -558,7 +556,7 @@ export function AiAgentPanel() {
       return { ...prev, [project]: { ...current, work: existing
         ? current.work.filter((s) => s !== history).map((s) => s === existing ? next : s) : [next, ...current.work] } }
     })
-  }, [initialWorkId, composerText])
+  }, [initialWorkId])
   useEffect(() => {
     let cancelled = false
     let polling = false
@@ -875,13 +873,14 @@ export function AiAgentPanel() {
     const sess: Chat = { id, title: "新しいチャット", turns: [], status: "ready" }
     updateChats((prev) => ({ ...prev, [agent]: [sess, ...prev[agent]] }))
     updateActiveIds((prev) => ({ ...prev, [agent]: id }))
-    // 入力欄は新しい会話（下書きなし）へ替わるので、下書きの反映（layout effect）が空にする。
+    // 入力欄は新しい会話（下書きなし）へ替わるので、会話ごとの下書きの入れ替えで空になる。
   }
 
   const selectChat = (id: string) => {
     if (agent === "work") setDeletedByProject((prev) => ({ ...prev, [projectKey]: undefined }))
     updateActiveIds((prev) => ({ ...prev, [agent]: id }))
-    composerText.set(chats.find((s) => s.id === id)?.draft?.text ?? "")
+    // 別の会話へ替わるときは下書きごと入れ替わる。開いている会話を選び直したときだけ、その会話の下書きへ戻す。
+    if (id === activeChat?.id) composerText.set(activeChat.draft?.text ?? "")
   }
 
   const canDelete = (s: Chat) => !isBusy(s) && s.connection !== "closing"

@@ -107,6 +107,16 @@ describe("Issue #166 入力欄の独立", () => {
     expect(composer().value).toBe("")
   })
 
+  it("AC-4: 開いている会話を選び直すと、入力中の文字はその会話の下書き（なければ空）へ戻る", async () => {
+    const user = await open()
+    await user.type(composer(), "調べて")
+    await user.click(sendButton())
+    await waitFor(() => expect(io.send).toHaveBeenCalledTimes(1))
+    await user.type(composer(), "書きかけ")
+    await user.click(screen.getByRole("button", { name: "調べて" }))
+    expect(composer().value).toBe("")
+  })
+
   it("AC-4: 送れなかった依頼の復元は、その会話を開いているときだけ入力欄へ出て、別の会話の入力を上書きしない", async () => {
     const user = await open()
     await user.type(composer(), "調べて")
