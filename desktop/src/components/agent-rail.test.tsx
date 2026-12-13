@@ -157,16 +157,16 @@ describe("primaryLabel / secondaryLabel（#1926）", () => {
 })
 
 describe("AgentRail 終了行（#1400）", () => {
-  it("終了行は点滅せず「終了」バッジを持つ（稼働中は点滅する）", () => {
+  it("終了行は点滅せず、消すボタン（×）を持つ（稼働中は点滅する）", () => {
     runsMock.current = [
       run({ id: "/proj/a::work::s1", detail: "分析中" }),
       finishedRun({ id: "/proj/b::work::s2", projectName: "ProjB" }),
     ]
     const { container } = wrap(<AgentRail onSelect={vi.fn()} />)
 
-    // 点滅は稼働中の 1 件だけ。終了は静的ドット + 「終了」バッジ。
+    // 点滅は稼働中の 1 件だけ。終了は静的ドット + 消すボタン（×、#171）。
     expect(container.querySelectorAll(".animate-pulse").length).toBe(1)
-    expect(screen.getByText("終了")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "ハスキー_ProjB を確認済みにして一覧から消す" }).querySelector("svg.lucide-x")).toBeTruthy()
     expect(screen.getByLabelText("ハスキー 終了")).toBeTruthy()
     // 成功を断定する語は使わない（登録側は成功 / 失敗を持たない）。
     expect(screen.queryByText("完了")).toBeNull()
@@ -185,13 +185,13 @@ describe("AgentRail 終了行（#1400）", () => {
     expect(dismissMock).not.toHaveBeenCalled()
   })
 
-  it("「終了」ボタンのクリックは dismiss だけを呼ぶ（遷移しない・遷移できない run でも消える）", async () => {
+  it("消すボタンのクリックは dismiss だけを呼ぶ（遷移しない・遷移できない run でも消える）", async () => {
     const onSelect = vi.fn()
     const target = finishedRun({ projectName: "消えたプロジェクト" })
     runsMock.current = [target]
     wrap(<AgentRail onSelect={onSelect} />)
 
-    await userEvent.click(screen.getByText("終了"))
+    await userEvent.click(screen.getByRole("button", { name: /一覧から消す$/ }))
 
     expect(dismissMock).toHaveBeenCalledWith(target.id)
     expect(onSelect).not.toHaveBeenCalled()
@@ -345,14 +345,16 @@ describe("AgentRail 配下の行の字下げと文字サイズ（Issue #171）",
     expect(runList.textContent).toContain("長い日本語の作業名")
   })
 
-  it("「終了」ボタンは行のボタンの横に並び、重ねて置かない（英語の長い文言でも作業名を覆わない）", () => {
+  it("消すボタンは文言を持たない × で、行のボタンの横に並ぶ（言語によらず作業名の幅を奪わない）", () => {
     runsMock.current = [finishedRun({ detail: "主表示" })]
     wrap(<AgentRail onSelect={vi.fn()} />)
     act(() => applyLanguage("en"))
 
     const dismiss = screen.getByRole("button", { name: "Mark 主表示 as reviewed and dismiss" })
     const row = screen.getByText("主表示").closest("button")!
-    expect(dismiss.textContent).toBe("Finished")
+    expect(dismiss.textContent).toBe("")
+    expect(dismiss.querySelector("svg.lucide-x")).toBeTruthy()
+    expect(dismiss.getAttribute("title")).toBe("Mark as reviewed and dismiss")
     expect(dismiss.parentElement).toBe(row.parentElement)
     expect(row.parentElement!.className).toContain("flex")
     expect(row.className).toContain("flex-1")

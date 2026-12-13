@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { ChevronDown, ChevronRight } from "lucide-react"
+import { ChevronDown, ChevronRight, X } from "lucide-react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { detailLabel, dogName, dogProject, primaryLabel } from "@/components/agent-run-label"
@@ -92,8 +92,8 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
   const primary = primaryLabel(run)
   const secondary = secondaryLabel(run)
   return (
-    // 「終了」ボタンは行のボタンの横に並べる（#171）。重ねて置くと、文言の長さ（英語 "Finished" など）に
-    // 合わせて文字側の余白を手で揃える必要があり、揃え損ねると作業名と重なる。
+    // 消すボタンは行のボタンの横に並べる（#171）。重ねて置くと、ボタンの幅に合わせて文字側の余白を
+    // 手で揃える必要があり、揃え損ねると作業名と重なる。
     <SidebarMenuItem className="flex items-start">
       <SidebarMenuButton
         size="sm"
@@ -112,19 +112,21 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
           {secondary && <span className="block truncate text-muted-foreground">{secondary}</span>}
         </span>
       </SidebarMenuButton>
-      {/* 「終了」は状態表示ではなく操作（確認済みにして一覧から消す）。button は行の
-          sibling なので、押しても行の遷移は発火しない。hover 表示に
-          すると消す手段自体が見つからないため常時出す。文言は「終了」で通す:
-          成功 / 失敗の区別を持っていないので「完了」と断定しない。 */}
+      {/* 消すボタンは状態表示ではなく操作（確認済みにして一覧から消す）。button は行の
+          sibling なので、押しても行の遷移は発火しない。hover 表示にすると消す手段自体が
+          見つからないため常時出す。印は通知を閉じるのと同じ ×（#171）: 言語を問わず通じ、
+          文言の長さで作業名の幅を奪わない。✓ は成功と読めるので使わない（成功 / 失敗の区別を
+          持っていない）。意味は title（ツールチップ）と aria-label が言葉で補う。 */}
       {finished && (
         <button
           type="button"
-          className="mt-1.5 h-5 shrink-0 rounded-md px-1 text-xs font-medium text-sidebar-foreground outline-hidden ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2"
+          className="mt-1.5 flex size-5 shrink-0 items-center justify-center rounded-md text-sidebar-foreground outline-hidden ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2"
           onClick={() => onDismiss(run.id)}
           aria-label={uiT("{{value0}} を確認済みにして一覧から消す", { value0: primary })}
           title={uiT("確認済みにして一覧から消す")}
         >
-          {uiT("終了")}</button>
+          <X className="size-3.5" aria-hidden="true" />
+        </button>
       )}
     </SidebarMenuItem>
   )
