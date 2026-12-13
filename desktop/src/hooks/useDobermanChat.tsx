@@ -75,9 +75,11 @@ export type DobermanChatContextType = {
   select: (projectDir: string, key: string) => void
   newChat: (projectDir: string) => void
   setDraft: (key: string, text: string) => void
-  /** onSent は入力欄の下書きを消すのと同じ時点（実際に送れたとき）に呼ぶ。添付の下書きを消すのに使う（#3357）。 */
+  /**
+   * onSent は入力欄の下書きを消すのと同じ時点（実際に送れたとき）に呼ぶ。添付の下書きを消すのに使う（#3357）。
+   * 保存済み・終了済みの会話は、同じ鍵と保存された backend で再開してから送る（#188）。
+   */
   send: (projectDir: string, key: string, text: string, reviewMinutes?: boolean, preserveDraft?: boolean, onSent?: () => void, proposalRevision?: string) => Promise<boolean>
-  resume: (projectDir: string, key: string) => Promise<boolean>
   cancelPending: (key: string) => void
   cancel: (job: DobermanJob) => Promise<void>
   remove: (projectDir: string, key: string) => Promise<boolean>
@@ -95,6 +97,8 @@ export type DobermanChatContextType = {
 }
 /** 保存済みの本文の 1 件（#183）。 */
 export type DobermanSavedTurnsEntry = { fresh: boolean; loading: boolean; turns?: DobermanSavedTurn[]; complete: boolean; error?: string }
+/** 本文が今の一覧の行に欠けなく揃ったか。画面の表示（useSavedTurns）と送信直前の確認（#188）で共有する。 */
+export const savedBodyReady = (entry: DobermanSavedTurnsEntry | undefined) => !!entry?.turns && entry.fresh && entry.complete && !entry.loading
 
 export type HistoryRefreshReason = 'first' | 'retry' | 'unlisted'
 
@@ -122,7 +126,7 @@ export function useSavedTurns(projectDir: string | undefined, conversation: Dobe
   }, [projectDir, conversation, loading, settled, loadSavedTurns])
   return {
     turns: entry?.turns,
-    ready: !conversation || (!!entry?.turns && entry.fresh && entry.complete && !loading),
+    ready: !conversation || savedBodyReady(entry),
     loading,
     incomplete: !!entry?.turns && !entry.complete && !loading,
     error: entry?.error,

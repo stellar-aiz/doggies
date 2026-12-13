@@ -412,7 +412,21 @@ it('offers another conversation while one is running and keeps the stop target d
   fireEvent.click(screen.getByRole('button', { name: '生成を停止' }))
   expect(mock.invoke).toHaveBeenCalledWith('stop_doberman_turn', expect.objectContaining({ jobId: mock.jobs[0].jobId }))
 })
-it('#180 AC-5: 保存済みの会話は選ぶだけでは AI を起動せず本文を読め、再開できない理由が分かる', async () => {
+const starts = () => mock.invoke.mock.calls.filter(c => c[0] === 'start_doberman_chat')
+const sends = () => mock.invoke.mock.calls.filter(c => c[0] === 'send_doberman_prompt')
+const typeDraft = (text: string) => fireEvent.change(screen.getByRole('textbox'), { target: { value: text } })
+const sendButton = () => screen.getByRole('button', { name: '送信' }) as HTMLButtonElement
+/** 会話の起動（再開を含む）を止めておき、返した関数で完了させる。 */
+const gateStart = () => {
+  let release!: () => void
+  const original = mock.invoke.getMockImplementation()!
+  mock.invoke.mockImplementation(async (command: string, args?: { request: { chatKey: string } }) => {
+    if (command === 'start_doberman_chat') await new Promise<void>(resolve => { release = resolve })
+    return original(command, args)
+  })
+  return () => release()
+}
+it('#188 AC-3: 一覧で再開できない会話は、本文を読め、理由を示し、送信ボタンでも Enter でも AI を起動しない', async () => {
   mock.history.conversations.push({
     id: 'sk1-old', chat_key: 'sk1-old', resumable: false, resume_reason: 'chat_record_missing', at: '2026-10-24', author: null, title: '記録の欠けた会話',
     turns: [{ run_id: 'tk1-old', at: '2026-10-24T10:00:00+09:00', author: null, session_id: null, resume_session_id: null, prompt: '以前の依頼', reply: '以前の回答', key_context_changed: null, memory_changed: null }],
@@ -421,10 +435,23 @@ it('#180 AC-5: 保存済みの会話は選ぶだけでは AI を起動せず本�
   expect(await screen.findByText('以前の回答')).toBeTruthy()
   expect(screen.getByText('以前の依頼')).toBeTruthy()
   expect(screen.getByText('この会話を再開できません: chat_record_missing', { exact: false })).toBeTruthy()
-  expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(true)
-  expect(mock.invoke.mock.calls.some(c => c[0] === 'start_doberman_chat')).toBe(false)
+  typeDraft('続きの依頼')
+  expect(sendButton().disabled).toBe(true)
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+  expect(starts()).toHaveLength(0)
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('続きの依頼')
 })
-it('#180 AC-6: 一覧の後で再開情報が欠けたら、再開は失敗を示し、新しい会話へは送らない', async () => {
+it('#188 AC-1: 終了済みの会話は、選んで入力欄に下書きを書くだけでは AI を起動せず、手動の再開ボタンも無い', async () => {
+  mock.history.conversations.push({ ...saved('sk1-ok', '続ける会話'), resumable: true, backend: 'codex' })
+  mount(); fireEvent.click(await screen.findByRole('button', { name: '続ける会話' }))
+  await waitFor(() => expect(mock.turnsCalls).toEqual(['sk1-ok']))
+  fireEvent.focus(screen.getByRole('textbox'))
+  typeDraft('下書き')
+  await waitFor(() => expect(sendButton().disabled).toBe(false))
+  expect(screen.queryByRole('button', { name: 'この会話を再開' })).toBeNull()
+  expect(starts()).toHaveLength(0)
+})
+it('#188 AC-3: 一覧の後で再開情報が欠けたら、送信は理由を示して下書きを残し、新しい会話へは送らない', async () => {
   mock.history.conversations.push({ ...saved('sk1-gone', '消えた記録'), resumable: true, backend: 'claude' })
   const original = mock.invoke.getMockImplementation()!
   mock.invoke.mockImplementation(async (command: string, args?: { request: { requireExisting?: boolean } }) => {
@@ -432,45 +459,50 @@ it('#180 AC-6: 一覧の後で再開情報が欠けたら、再開は失敗を�
     return original(command, args)
   })
   mount(); fireEvent.click(await screen.findByRole('button', { name: '消えた記録' }))
-  // 本文が揃うまで再開しない（#183）。
-  await waitFor(() => expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(false))
-  fireEvent.click(screen.getByRole('button', { name: 'この会話を再開' }))
+  typeDraft('続きの依頼')
+  // 本文が揃うまで送らない（#183）。
+  await waitFor(() => expect(sendButton().disabled).toBe(false))
+  fireEvent.click(sendButton())
   expect(await screen.findByText('Error: chat_record_missing')).toBeTruthy()
-  // 送信欄からも送れない（新しい会話を作らない）。
-  expect((screen.getByRole('button', { name: '送信' }) as HTMLButtonElement).disabled).toBe(true)
-  const starts = mock.invoke.mock.calls.filter(c => c[0] === 'start_doberman_chat')
-  expect(starts).toHaveLength(1)
-  expect(starts[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ requireExisting: true, chatKey: 'sk1-gone' }) }))
-  expect(mock.invoke.mock.calls.some(c => c[0] === 'send_doberman_prompt')).toBe(false)
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('続きの依頼')
+  expect(starts()).toHaveLength(1)
+  expect(starts()[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ requireExisting: true, chatKey: 'sk1-gone' }) }))
+  expect(sends()).toHaveLength(0)
 })
-it('#180・#189: 開いた後に始めて閉じた会話は job から表示し、一覧に載って本文が揃うまで再開しない。載ったら保存済みの backend で再開する', async () => {
+it('#188・#189: 今回始めて閉じた会話は、一覧に載って本文が揃うまで送信でも再開せず、揃ったら保存済みの backend で一度だけ送る', async () => {
   const b = { ...makeJob('sk1-new'), title: '新しく始めた会話', connection: 'closed' as const, canSend: false, ended: true, backend: 'codex' as const }
-  b.turns = [{ turnKey: 'tk1-new', prompt: '依頼N', text: '回答N', status: 'completed', startedAt: 1000, receivedAt: 0, sent: true, stopRequested: false, result: { history_persisted: true } }]
+  b.turns = [{ turnKey: 'tk1-new', prompt: '依頼N', text: '回答N', status: 'completed', startedAt: 1000, receivedAt: 0, sent: true, stopRequested: true, result: { history_persisted: true } }]
   mock.jobs = [b]
   const user = userEvent.setup()
   mount()
   await user.click(await screen.findByRole('button', { name: '新しく始めた会話' }))
-  // 手元の本文は見えるが、取り直した一覧に無いので再開できない。
+  // 手元の本文は見えるが、取り直した一覧に無いので、送信ボタンでも Enter でも再開しない。
   expect(await screen.findByText('回答N')).toBeTruthy()
   const notice = await screen.findByText(/保存済みの会話の一覧にこの会話が見つかりません/)
   expect(mock.listCalls).toBe(2)
-  const resume = () => screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement
-  expect(resume().disabled).toBe(true)
-  await user.click(resume())
-  expect(mock.invoke.mock.calls.filter(c => c[0] === 'start_doberman_chat')).toHaveLength(0)
-  // 一覧に載ったら本文を読み、揃ってから保存済みの backend で再開する。
+  typeDraft('続きN')
+  expect(sendButton().disabled).toBe(true)
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+  expect(starts()).toHaveLength(0)
+  expect(screen.queryByRole('button', { name: 'この会話を再開' })).toBeNull()
+  // 一覧に載ったら本文を読み、揃ってから保存済みの backend で再開して一度だけ送る。
   mock.history.conversations.push({ ...saved('sk1-new', '新しく始めた会話'), backend: 'codex', resumable: true, turns: [savedTurn('tk1-new', '依頼N', '回答N')] })
   expect(notice).toBeTruthy()
   await user.click(screen.getByRole('button', { name: '再試行' }))
   await waitFor(() => expect(mock.turnsCalls).toContain('sk1-new'))
-  await waitFor(() => expect(resume().disabled).toBe(false))
+  await waitFor(() => expect(sendButton().disabled).toBe(false))
   expect(screen.getAllByText('回答N')).toHaveLength(1)
-  await user.click(resume())
-  await waitFor(() => expect(mock.invoke).toHaveBeenCalledWith('start_doberman_chat', expect.objectContaining({
-    request: expect.objectContaining({ chatKey: 'sk1-new', requireExisting: true, backend: 'codex' }) })))
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('続きN')
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+  // 送信中は送信ボタンが停止に替わり、Enter の連打も二重に送らない。
+  expect(screen.queryByRole('button', { name: '送信' })).toBeNull()
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+  await waitFor(() => expect(sentTexts()).toEqual(['続きN']))
+  expect(starts()).toHaveLength(1)
+  expect(starts()[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ chatKey: 'sk1-new', requireExisting: true, backend: 'codex' }) }))
   expect(mock.listCalls).toBe(3)
 })
-it('#189 AC-6: 一覧の取り直しに失敗したら、再開・送信を止めたまま再試行を出し、成功して本文が揃ってから再開できる', async () => {
+it('#189 AC-6・#188: 一覧の取り直しに失敗したら、送信でも再開せず下書きを残し、再試行で本文が揃ってから送れる', async () => {
   const b = { ...makeJob('sk1-new'), title: '新しく始めた会話', connection: 'closed' as const, canSend: false, ended: true, backend: 'codex' as const }
   b.turns = [{ turnKey: 'tk1-new', prompt: '依頼N', text: '回答N', status: 'completed', startedAt: 1000, receivedAt: 0, sent: true, stopRequested: false, result: { history_persisted: true } }]
   mock.jobs = [b]
@@ -481,16 +513,17 @@ it('#189 AC-6: 一覧の取り直しに失敗したら、再開・送信を止�
   mock.listError = new Error('list failed')
   await user.click(screen.getByRole('button', { name: '新しく始めた会話' }))
   const alert = (await screen.findByText(/list failed/)).closest('[role="alert"]') as HTMLElement
-  const resume = () => screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement
-  expect(resume().disabled).toBe(true)
-  await user.click(resume())
-  expect(mock.invoke.mock.calls.filter(c => c[0] === 'start_doberman_chat')).toHaveLength(0)
+  typeDraft('続きN')
+  expect(sendButton().disabled).toBe(true)
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+  expect(starts()).toHaveLength(0)
   mock.history.conversations.push({ ...saved('sk1-new', '新しく始めた会話'), backend: 'codex', resumable: true, turns: [savedTurn('tk1-new', '依頼N', '回答N')] })
   await user.click(within(alert).getByRole('button', { name: '再試行' }))
-  await waitFor(() => expect(resume().disabled).toBe(false))
-  expect(mock.invoke.mock.calls.filter(c => c[0] === 'start_doberman_chat')).toHaveLength(0)
+  await waitFor(() => expect(sendButton().disabled).toBe(false))
+  expect(starts()).toHaveLength(0)
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('続きN')
 })
-it('#189 AC-6: 初回の一覧取得が終わる前・失敗した後も、保存したことのある終了済みの会話は本文が揃うまで再開・送信できない', async () => {
+it('#189 AC-6・#188: 初回の一覧取得が終わる前・失敗した後も、保存したことのある終了済みの会話は本文が揃うまで送信でも再開しない', async () => {
   const b = { ...makeJob('sk1-new'), title: '保存済みの会話', connection: 'closed' as const, canSend: false, ended: true, backend: 'codex' as const }
   b.turns = [{ turnKey: 'tk1-new', prompt: '依頼N', text: '回答N', status: 'completed', startedAt: 1000, receivedAt: 0, sent: true, stopRequested: false, result: { history_persisted: true } }]
   mock.jobs = [b]
@@ -498,34 +531,47 @@ it('#189 AC-6: 初回の一覧取得が終わる前・失敗した後も、保�
   const releaseList = holdList()
   const user = userEvent.setup()
   mount()
-  // 初回の取得を保留している間に選ぶ。手元の本文は見えるが、再開も送信もできない。
+  // 初回の取得を保留している間に選ぶ。手元の本文は見えるが、送信ボタンでも Enter でも再開しない。
   await user.click(await screen.findByRole('button', { name: '保存済みの会話' }))
   expect(await screen.findByText('回答N')).toBeTruthy()
-  const resume = () => screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement
-  expect(resume().disabled).toBe(true)
-  await user.click(resume())
+  typeDraft('続きN')
+  await pasteImage()
+  expect(sendButton().disabled).toBe(true)
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
   // 初回の取得が失敗しても止めたまま。失敗の直後に自動で取り直さない。
   await releaseList()
   const alert = (await screen.findByText(/list failed/)).closest('[role="alert"]') as HTMLElement
-  expect(resume().disabled).toBe(true)
-  await user.click(resume())
+  expect(sendButton().disabled).toBe(true)
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
   await flush()
   expect(mock.listCalls).toBe(1)
-  // 手で再試行して一覧に載り、本文の取得が終わってから再開できる。
+  // 手で再試行して一覧に載り、本文の取得が終わってから送れる。
   mock.history.conversations.push({ ...saved('sk1-new', '保存済みの会話'), backend: 'codex', resumable: true, turns: [savedTurn('tk1-new', '依頼N', '回答N')] })
   let releaseTurns = () => {}
   mock.turnsGate = new Promise<void>(resolve => { releaseTurns = resolve })
   await user.click(within(alert).getByRole('button', { name: '再試行' }))
   await waitFor(() => expect(mock.turnsCalls).toContain('sk1-new'))
-  expect(resume().disabled).toBe(true)
+  expect(sendButton().disabled).toBe(true)
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
   expect(screen.getAllByText('回答N')).toHaveLength(1)
   await act(async () => { releaseTurns(); await new Promise(resolve => setTimeout(resolve, 0)) })
-  await waitFor(() => expect(resume().disabled).toBe(false))
+  await waitFor(() => expect(sendButton().disabled).toBe(false))
   expect(mock.invoke.mock.calls.filter(c => c[0] === 'start_doberman_chat' || c[0] === 'send_doberman_prompt')).toHaveLength(0)
   expect(mock.listCalls).toBe(2)
-  await user.click(resume())
-  await waitFor(() => expect(mock.invoke).toHaveBeenCalledWith('start_doberman_chat', expect.objectContaining({
-    request: expect.objectContaining({ chatKey: 'sk1-new', requireExisting: true, backend: 'codex' }) })))
+  // 下書きも添付も残っている。
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('続きN')
+  expect(screen.getByText('プロジェクトに保存済み')).toBeTruthy()
+  fireEvent.click(sendButton())
+  await waitFor(() => expect(sentTexts()).toEqual([importedPrompt('続きN', [], [SAVED])]))
+  expect(starts()).toHaveLength(1)
+  expect(starts()[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ chatKey: 'sk1-new', requireExisting: true, backend: 'codex' }) }))
+})
+it('#188: 一覧が未取得の間も、保存したことのない新しい会話は最初の依頼を送れる', async () => {
+  const releaseList = holdList()
+  mount()
+  await send()
+  expect(sends()).toHaveLength(1)
+  await releaseList()
 })
 it('#189: 初回の一覧取得が失敗していても、保存したことのない新しい会話は最初の依頼を送れる', async () => {
   mock.listError = new Error('list failed')
@@ -534,17 +580,17 @@ it('#189: 初回の一覧取得が失敗していても、保存したことの�
   await send()
   expect(mock.invoke.mock.calls.filter(c => c[0] === 'send_doberman_prompt')).toHaveLength(1)
 })
-it('#189: 一覧にある会話を再開して足したターンは、Rust が job を手放した後の再開でも欠けず、最新の提案の版で送る', async () => {
+it('#189・#188: 10 ターンの会話を送信で再開して 3 ターン足し、Rust が job を手放した後の送信による再開でも 13 ターンと最新の提案の版を保つ', async () => {
   const key = 'sk1-long'
   const old = Array.from({ length: 10 }, (_, i) => savedTurn(`tk1-old${i}`, `質問${i}`, `回答${i}`))
   mock.history.conversations.push({ ...saved(key, '長い会話'), backend: 'claude', resumable: true, turns: old })
   const user = userEvent.setup()
   mount()
   await user.click(await screen.findByRole('button', { name: '長い会話' }))
-  const resume = () => screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement
-  await waitFor(() => expect(resume().disabled).toBe(false))
-  await user.click(resume())
-  await waitFor(() => expect(mock.jobs).toHaveLength(1))
+  typeDraft('最初の続き')
+  await waitFor(() => expect(sendButton().disabled).toBe(false))
+  fireEvent.click(sendButton())
+  await waitFor(() => expect(sentTexts()).toEqual(['最初の続き']))
   // 再開した会話で 3 ターン足して保存し、終える。最後のターンが更新案を出した。
   const added = [0, 1, 2].map(i => ({ turnKey: `tk1-add${i}`, prompt: `追加${i}`, text: `追加の回答${i}`, status: 'completed' as const, startedAt: 2000 + i, receivedAt: 0, sent: true, stopRequested: false,
     result: { history_persisted: true, ...(i === 2 && { proposal_revision: 'tk1-add2' }) } }))
@@ -562,26 +608,78 @@ it('#189: 一覧にある会話を再開して足したターンは、Rust が j
     return structuredClone(job)
   })
   await waitFor(() => expect(mock.turnsCalls.filter(k => k === key)).toHaveLength(2))
-  await waitFor(() => expect(resume().disabled).toBe(false))
+  typeDraft('反映して')
+  await waitFor(() => expect(sendButton().disabled).toBe(false))
   expect(mock.listCalls).toBe(1)
-  await user.click(resume())
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'この会話を再開' })).toBeNull())
+  fireEvent.click(sendButton())
+  await waitFor(() => expect(sentTexts()).toEqual(['最初の続き', '反映して']))
+  expect(starts()).toHaveLength(2)
   for (let i = 0; i < 10; i++) expect(screen.getAllByText(`回答${i}`)).toHaveLength(1)
   for (let i = 0; i < 3; i++) expect(screen.getAllByText(`追加の回答${i}`)).toHaveLength(1)
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: '反映して' } })
-  fireEvent.click(screen.getByRole('button', { name: '送信' }))
-  await waitFor(() => expect(mock.invoke.mock.calls.some(c => c[0] === 'send_doberman_prompt')).toBe(true))
-  const request = mock.invoke.mock.calls.find(c => c[0] === 'send_doberman_prompt')![1] as { request: { proposalRevision?: string } }
+  const request = sends().at(-1)![1] as { request: { proposalRevision?: string } }
   expect(request.request.proposalRevision).toBe('tk1-add2')
 })
-it('#180 AC-6: 正常な保存済みの会話は、同じ会話の鍵と保存された backend で再開する', async () => {
+it('#188 AC-2: 保存済みの会話は、送信ボタンで同じ鍵と保存された backend で再開して一度だけ送り、接続中は再起動しない', async () => {
   mock.history.conversations.push({ ...saved('sk1-ok', '続ける会話'), resumable: true, backend: 'codex' })
+  const finish = gateStart()
   mount(); fireEvent.click(await screen.findByRole('button', { name: '続ける会話' }))
-  // 本文が揃うまで再開しない（#183）。
-  await waitFor(() => expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(false))
-  fireEvent.click(screen.getByRole('button', { name: 'この会話を再開' }))
-  await waitFor(() => expect(mock.invoke).toHaveBeenCalledWith('start_doberman_chat', expect.objectContaining({
-    request: expect.objectContaining({ chatKey: 'sk1-ok', requireExisting: true, backend: 'codex' }) })))
+  typeDraft('続き')
+  await waitFor(() => expect(sendButton().disabled).toBe(false))
+  fireEvent.click(sendButton())
+  expect(await screen.findByText('会話を準備中…')).toBeTruthy()
+  // 連打しても二度目は起動も送信もしない。
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+  await act(async () => { finish(); await Promise.resolve() })
+  await waitFor(() => expect(sentTexts()).toEqual(['続き']))
+  expect(starts()).toHaveLength(1)
+  expect(starts()[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ chatKey: 'sk1-ok', requireExisting: true, backend: 'codex' }) }))
+  await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(''))
+  // 接続中の会話への次の送信は、再起動せずに送る。
+  mock.jobs[0].turns[0].status = 'completed'; mock.jobs[0].revision++
+  await screen.findByRole('button', { name: '送信' })
+  typeDraft('次の依頼')
+  fireEvent.click(sendButton())
+  await waitFor(() => expect(sentTexts()).toEqual(['続き', '次の依頼']))
+  expect(starts()).toHaveLength(1)
+})
+it('#188 AC-5: 再開中に停止すると、依頼は送らず下書きを残す', async () => {
+  mock.history.conversations.push({ ...saved('sk1-ok', '続ける会話'), resumable: true, backend: 'claude' })
+  const finish = gateStart()
+  mount(); fireEvent.click(await screen.findByRole('button', { name: '続ける会話' }))
+  typeDraft('止める依頼')
+  await waitFor(() => expect(sendButton().disabled).toBe(false))
+  fireEvent.click(sendButton())
+  fireEvent.click(await screen.findByRole('button', { name: '生成を停止' }))
+  await act(async () => { finish(); await Promise.resolve() })
+  await waitFor(() => expect(starts()).toHaveLength(1))
+  await screen.findByRole('button', { name: '送信' })
+  expect(sends()).toHaveLength(0)
+  expect(mock.invoke.mock.calls.some(c => c[0] === 'stop_doberman_turn')).toBe(false)
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('止める依頼')
+})
+it('#188 AC-5: 再開中に別の会話へ切り替えても、依頼は元の会話にだけ一度送り、切替先の下書きと右ツリーの選択を消さない', async () => {
+  mock.history.conversations.push(
+    { ...saved('sk1-a', '会話A'), resumable: true, backend: 'claude' },
+    { ...saved('sk1-b', '会話B'), resumable: true, backend: 'claude' },
+  )
+  tree.paths = ['2_Data/a.md']
+  const finish = gateStart()
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: '会話B' }))
+  typeDraft('Bの下書き')
+  fireEvent.click(screen.getByRole('button', { name: '会話A' }))
+  typeDraft('Aへの依頼')
+  await waitFor(() => expect(sendButton().disabled).toBe(false))
+  fireEvent.click(sendButton())
+  await waitFor(() => expect(starts()).toHaveLength(1))
+  fireEvent.click(screen.getByRole('button', { name: '会話B' }))
+  await act(async () => { finish(); await Promise.resolve() })
+  await waitFor(() => expect(sends()).toHaveLength(1))
+  const request = sends()[0][1] as { request: { jobId: string; text: string } }
+  expect(request.request.jobId).toBe('/project::sk1-a')
+  expect(request.request.text).toContain('Aへの依頼')
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Bの下書き')
+  expect(tree.clear).not.toHaveBeenCalled()
 })
 it('can stop while start IPC is pending without sending or losing the draft', async () => {
   let finish!: (job: DobermanJob) => void
@@ -1228,7 +1326,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     expect(screen.getAllByRole('button', { name: '四月の更新案' })).toHaveLength(1)
   })
 
-  it('AC-3: 本文と版が揃うまで再開も送信もできず、揃った後の返信は表示中の版で送る', async () => {
+  it('AC-3: 本文と版が揃うまで再開も送信もできず、揃った後の返信は送信で再開して表示中の版で送る', async () => {
     mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'tk1-shown' }], checkFailed: false }
     mock.history.conversations.push({ ...conversation('sk1-proposal', '更新案', '2026-04-10T10:00:00+09:00', { proposal_revision: 'tk1-shown' }), resumable: true, backend: 'claude' })
     let release!: () => void
@@ -1236,12 +1334,12 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     mount()
     fireEvent.click(await screen.findByRole('button', { name: '更新案 返事待ち' }))
     expect(await screen.findByText('会話を読み込み中…')).toBeTruthy()
-    expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '反映して' } })
+    expect((screen.getByRole('button', { name: '送信' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+    expect(mock.invoke.mock.calls.some(c => c[0] === 'start_doberman_chat')).toBe(false)
     await act(async () => { release(); await Promise.resolve() })
     expect(await screen.findByText('更新案の回答')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'この会話を再開' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'この会話を再開' })).toBeNull())
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '反映して' } })
     fireEvent.click(screen.getByRole('button', { name: '送信' }))
     await waitFor(() => expect(sentTexts()).toEqual(['反映して']))
     const request = mock.invoke.mock.calls.find(c => c[0] === 'send_doberman_prompt')![1] as { request: { proposalRevision?: string } }
@@ -1302,33 +1400,34 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     render(<DobermanChatProvider><Refresh /><DobermanPane /></DobermanChatProvider>)
     fireEvent.click(await screen.findByRole('button', { name: '更新案 返事待ち' }))
     expect(await screen.findByText('古い案')).toBeTruthy()
-    // 再開前の読み直し中: 再開を押しても起動しない。
+    // 再開前の読み直し中: 送信ボタンからもキーボードからも再開しない。
     mock.history.conversations[0].turns.push(turnOf('r2', '2026-06-03T10:00:00+09:00', '新しい案', 'tk1-new'))
     let release!: () => void
     mock.turnsGate = new Promise(resolve => { release = resolve })
     fireEvent.click(screen.getByRole('button', { name: '履歴を読取' }))
     await waitFor(() => expect(mock.turnsCalls).toEqual(['sk1-p', 'sk1-p']))
     expect(screen.getByText('古い案')).toBeTruthy()
-    const resume = screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement
-    expect(resume.disabled).toBe(true)
-    fireEvent.click(resume)
+    trySend('最初の返事')
     expect(mock.invoke.mock.calls.some(c => c[0] === 'start_doberman_chat')).toBe(false)
     await act(async () => { release(); await Promise.resolve() })
     expect(await screen.findByText('新しい案')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'この会話を再開' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'この会話を再開' })).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await waitFor(() => expect(sentTexts()).toEqual(['最初の返事']))
+    expect(sentRevisions()).toEqual(['tk1-new'])
+    mock.jobs[0].turns[0].status = 'completed'; mock.jobs[0].revision++
+    await screen.findByRole('button', { name: '送信' })
     // 再開後の読み直し中: 送信ボタンからもキーボードからも送らない。
     mock.history.conversations[0].turns.push(turnOf('r3', '2026-06-04T10:00:00+09:00', '最新の案', 'tk1-latest'))
     mock.turnsGate = new Promise(resolve => { release = resolve })
     fireEvent.click(screen.getByRole('button', { name: '履歴を読取' }))
     await waitFor(() => expect(mock.turnsCalls).toHaveLength(3))
     trySend('反映して')
-    expect(sentTexts()).toEqual([])
+    expect(sentTexts()).toEqual(['最初の返事'])
     await act(async () => { release(); await Promise.resolve() })
     expect(await screen.findByText('最新の案')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '送信' }))
-    await waitFor(() => expect(sentTexts()).toEqual(['反映して']))
-    expect(sentRevisions()).toEqual(['tk1-latest'])
+    await waitFor(() => expect(sentTexts()).toEqual(['最初の返事', '反映して']))
+    expect(sentRevisions()).toEqual(['tk1-new', 'tk1-latest'])
   })
 
   it('レビュー 2: 対象の最新ターンが欠けたら、読めた本文は見せつつ警告し、再試行で揃うまで再開しない', async () => {
@@ -1340,16 +1439,15 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     expect(await screen.findByText('一つ目')).toBeTruthy()
     expect(screen.queryByText('二つ目')).toBeNull()
     expect(screen.getByText(/会話履歴の一部を読み込めませんでした/)).toBeTruthy()
-    const resume = screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement
-    expect(resume.disabled).toBe(true)
-    fireEvent.click(resume)
+    trySend('続き')
+    expect((screen.getByRole('button', { name: '送信' }) as HTMLButtonElement).disabled).toBe(true)
     expect(mock.invoke.mock.calls.some(c => c[0] === 'start_doberman_chat')).toBe(false)
     // 自動では読み直さない（同じ一覧の行のまま繰り返し読まない）。
     expect(mock.turnsCalls).toEqual(['sk1-p'])
     fireEvent.click(screen.getByRole('button', { name: '再試行' }))
     expect(await screen.findByText('二つ目')).toBeTruthy()
     expect(screen.queryByText(/会話履歴の一部を読み込めませんでした/)).toBeNull()
-    await waitFor(() => expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(false))
+    await waitFor(() => expect((screen.getByRole('button', { name: '送信' }) as HTMLButtonElement).disabled).toBe(false))
   })
 
   it('レビュー 2: 別の会話の欠けは、開いている会話の再開を止めない', async () => {
@@ -1362,7 +1460,36 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     fireEvent.click(await screen.findByRole('button', { name: '会話A' }))
     expect(await screen.findByText('Aの本文')).toBeTruthy()
     expect(screen.queryByText(/会話履歴の一部を読み込めませんでした/)).toBeNull()
-    await waitFor(() => expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '続き' } })
+    await waitFor(() => expect((screen.getByRole('button', { name: '送信' }) as HTMLButtonElement).disabled).toBe(false))
+  })
+
+  it('#188 AC-4: 再開を待つ間に本文が読み直しに入ったら送らず、読み終えて押し直した版でだけ送る', async () => {
+    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-p', consent: 'apply', revision: 'tk1-old' }], checkFailed: false }
+    mock.history.conversations.push({ ...saved('sk1-p', '更新案'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude',
+      turns: [turnOf('r1', '2026-06-02T10:00:00+09:00', '古い案', 'tk1-old')] })
+    const finish = gateStart()
+    render(<DobermanChatProvider><Refresh /><DobermanPane /></DobermanChatProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: '更新案 返事待ち' }))
+    expect(await screen.findByText('古い案')).toBeTruthy()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '反映して' } })
+    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await waitFor(() => expect(mock.invoke.mock.calls.some(c => c[0] === 'start_doberman_chat')).toBe(true))
+    // 再開を待つ間に一覧が更新され、本文の読み直しに入る。
+    mock.history.conversations[0].turns.push(turnOf('r2', '2026-06-03T10:00:00+09:00', '新しい案', 'tk1-new'))
+    let release!: () => void
+    mock.turnsGate = new Promise(resolve => { release = resolve })
+    fireEvent.click(screen.getByRole('button', { name: '履歴を読取' }))
+    await waitFor(() => expect(mock.turnsCalls).toEqual(['sk1-p', 'sk1-p']))
+    await act(async () => { finish(); await Promise.resolve() })
+    expect(await screen.findByText(/会話履歴を確かめています/)).toBeTruthy()
+    expect(sentTexts()).toEqual([])
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('反映して')
+    await act(async () => { release(); await Promise.resolve() })
+    expect(await screen.findByText('新しい案')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '送信' }))
+    await waitFor(() => expect(sentTexts()).toEqual(['反映して']))
+    expect(sentRevisions()).toEqual(['tk1-new'])
   })
 
   it('AC-5: 削除の後に遅れて届いた本文で、消した会話は戻らない', async () => {
@@ -1463,7 +1590,7 @@ it('#189 AC-3: 初回の取得に失敗したら再試行で一覧を出し、�
   bounce(view, 3)
   expect(mock.listCalls).toBe(3)
 })
-it('#189 AC-6: 一覧の取得後に始めて終えた会話を選ぶと一覧を 1 回取り直し、保存済みの本文が揃うまで再開できない', async () => {
+it('#189 AC-6: 一覧の取得後に始めて終えた会話を選ぶと一覧を 1 回取り直し、保存済みの本文が揃うまで送れない', async () => {
   const key = 'sk1-new'
   const user = userEvent.setup()
   const view = mount()
@@ -1480,10 +1607,12 @@ it('#189 AC-6: 一覧の取得後に始めて終えた会話を選ぶと一覧�
   const release = holdList()
   await user.click(screen.getByRole('button', { name: '後から始めた会話' }))
   await waitFor(() => expect(mock.listCalls).toBe(2))
-  expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(true)
+  typeDraft('続きN')
+  expect(sendButton().disabled).toBe(true)
   await release()
   await waitFor(() => expect(mock.turnsCalls).toContain(key))
-  await waitFor(() => expect((screen.getByRole('button', { name: 'この会話を再開' }) as HTMLButtonElement).disabled).toBe(false))
+  await waitFor(() => expect(sendButton().disabled).toBe(false))
+  expect(starts()).toHaveLength(0)
   expect(screen.getAllByText('回答N')).toHaveLength(1)
   // 一覧に載った後は、選び直してもタブを往復しても取り直さない。
   bounce(view)
