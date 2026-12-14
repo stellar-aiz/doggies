@@ -3,13 +3,16 @@
 A project lock covers the host and its confined children. Completed targets checkpoint
 the sources observed while rendering the INDEX, allowing the next open to resume.
 Manual --all still sweeps every target.
+
+Arriving at a project (``--due``) records when the sources were last checked in its own document. Within an hour of a
+clean check that found nothing changed, the next arrival answers without scanning the sources again (#223).
 """
 
 from __future__ import annotations
 
 import sys
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from doggies.commands.doberman import event_handlers, patrol, patrol_sources, records, tagging
@@ -28,6 +31,13 @@ SETTING = "doberman.auto_patrol"
 LEDGER_RELDIR = Path(".doggies") / "doberman"
 LEDGER_NAME = "patrol.json"
 DUE_REASONS = frozenset(("first", "changed", "resume"))
+#: 案件に戻ったときの確認の記録（#223）。整備の台帳 ``patrol.json`` は実行ごとに作り直し子も丸ごと書くので、別に置く。
+CHECK_NAME = "patrol-check.json"
+#: 変更なしを確認してから、戻っても入力を調べ直さない間隔（#223）。
+RECHECK = timedelta(minutes=60)
+#: 入力を調べ終えた判定の理由。どれでも確認日時を記録し、``not_yet`` のときだけ次の到達で調べ直しを省く。
+CHECKED_REASONS = frozenset(("not_yet", *DUE_REASONS))
+RECENTLY_CHECKED = "recently_checked"
 _STAGE = "patrol"
 #: 子が止まったときの終了コード（台帳に理由がある）。
 _HALTED = 3
@@ -49,16 +59,60 @@ def _stamp(moment: datetime) -> str:
 
 def _read(project: Path, log: RunLog) -> dict | None:
     """台帳の ``last``。無い・読めないときは ``None``（読めない理由は RunLog に残す）。"""
+    return _read_state(project, log)[0]
+
+
+def _read_state(project: Path, log: RunLog) -> tuple[dict | None, bool]:
+    """台帳の ``last`` と、台帳が無いか読めたか（読めないときは ``False``）。"""
     try:
         document = records.read_document(project, LEDGER_RELDIR, LEDGER_NAME)
     except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
         log.event_sync("patrol_ledger_unreadable", stage=_STAGE, level="warning", reason=type(exc).__name__)
-        return None
+        return None, False
     last = document.get("last") if document else None
     if document is not None and not (isinstance(last, dict) and isinstance(last.get("targets"), dict)):
         log.event_sync("patrol_ledger_unreadable", stage=_STAGE, level="warning", reason="invalid_shape")
+        return None, False
+    return last, True
+
+
+def _read_check(project: Path, log: RunLog, now: datetime) -> tuple[str, str, timedelta] | None:
+    """直近の正常な確認の日時・判定の理由・経過。
+
+    無い・読めない・形が違う・時刻帯が無い・未来なら ``None``（未確認）。
+    """
+    try:
+        document = records.read_document(project, LEDGER_RELDIR, CHECK_NAME)
+    except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
+        log.event_sync("patrol_check_unreadable", stage=_STAGE, level="warning", reason=type(exc).__name__)
         return None
-    return last
+    if document is None:
+        return None
+    checked_at, reason = document.get("checked_at"), document.get("reason")
+    try:
+        moment = datetime.fromisoformat(checked_at) if isinstance(checked_at, str) else None
+    except ValueError:
+        moment = None
+    if document.get("format") != 1 or moment is None or moment.tzinfo is None or reason not in CHECKED_REASONS:
+        log.event_sync("patrol_check_unreadable", stage=_STAGE, level="warning", reason="invalid_shape")
+        return None
+    if (age := now - moment) < timedelta(0):
+        log.event_sync("patrol_check_unreadable", stage=_STAGE, level="warning", reason="future")
+        return None
+    assert isinstance(checked_at, str)
+    return checked_at, reason, age
+
+
+def _write_check(project: Path, log: RunLog, checked_at: str, reason: str) -> bool:
+    """確認の記録を書く。書けなくても判定は返す（次の到達で調べ直すだけ）。"""
+    try:
+        records.publish_document(
+            project, LEDGER_RELDIR, CHECK_NAME, {"format": 1, "checked_at": checked_at, "reason": reason}
+        )
+    except (OSError, SessionLockError, records.JournalError) as exc:
+        log.event_sync("patrol_check_write_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
+        return False
+    return True
 
 
 def _write(project: Path, log: RunLog, last: dict) -> None:
@@ -76,8 +130,10 @@ def _enabled(project: Path) -> bool:
     return settings is None or settings.extra_value(tuple(SETTING.split("."))) is not False
 
 
-def _changed(project: Path, log: RunLog, target: str) -> bool:
+def _changed(project: Path, log: RunLog, target: str, unreadable: set[str] | None = None) -> bool:
     current = patrol_sources.snapshot(project, target)
+    if unreadable is not None and patrol_sources.UNREADABLE in current.values():
+        unreadable.add(target)
     try:
         previous = records.read_document(project, LEDGER_RELDIR / "patrol-sources", target + ".json")
     except (ValueError, records.JournalError) as exc:
@@ -90,7 +146,13 @@ def _changed(project: Path, log: RunLog, target: str) -> bool:
     return current != previous
 
 
-def _plan(project: Path, log: RunLog, last: dict | None) -> tuple[str, list[str]]:
+def _plan(
+    project: Path, log: RunLog, last: dict | None, *, recent: bool = False, unreadable: set[str] | None = None
+) -> tuple[str, list[str]]:
+    """整備の要否と対象。``recent`` なら、再開する対象が無い限り入力を調べずに ``recently_checked`` を返す（#223）。
+
+    ``unreadable`` には、調べた入力に読めないものがあった対象を足す。
+    """
     now = _now()
     if not _enabled(project):
         return "disabled", []
@@ -105,11 +167,10 @@ def _plan(project: Path, log: RunLog, last: dict | None) -> tuple[str, list[str]
             if stopped.date() == now.date():
                 return "stopped_today", []
     pending = last.get("targets", {}) if outcome in ("running", "unfinished", "stopped_by_user") else {}
-    changed = [
-        target
-        for target in TARGETS
-        if pending.get(target, {}).get("state") in ("pending", "running", "halted") or _changed(project, log, target)
-    ]
+    resumed = [target for target in TARGETS if pending.get(target, {}).get("state") in ("pending", "running", "halted")]
+    if recent and not resumed:
+        return RECENTLY_CHECKED, []
+    changed = [target for target in TARGETS if target in resumed or _changed(project, log, target, unreadable)]
     if not changed:
         return "not_yet", []
     if outcome in ("running", "unfinished", "stopped_by_user"):
@@ -118,21 +179,44 @@ def _plan(project: Path, log: RunLog, last: dict | None) -> tuple[str, list[str]
 
 
 def run_due(dir: str, *, json_output: bool) -> int:
-    """Check for maintenance without opening source documents."""
+    """Check for maintenance without opening source documents.
+
+    The sources are not scanned again within :data:`RECHECK` of a clean check that found nothing changed (#223).
+    A clean check is recorded whatever it found. Disabled, stopped today, resumable targets and an unreadable ledger
+    are decided before the recent check is used.
+    """
     project = _project(dir, json_output)
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-due") as log:
+        now = _now()
+        check = None
+        recorded = False
+        unreadable: set[str] = set()
         try:
             with acquire_patrol_lock(project):
-                last = _read(project, log)
-                reason, _ = _plan(project, log, last)
+                last, readable = _read_state(project, log)
+                check = _read_check(project, log, now)
+                recent = readable and check is not None and check[1] == "not_yet" and check[2] < RECHECK
+                reason, _ = _plan(project, log, last, recent=recent, unreadable=unreadable)
+                if reason in CHECKED_REASONS and not unreadable:
+                    recorded = _write_check(project, log, _stamp(now), reason)
         except SessionBusy:
             last = _read(project, log)
+            check = _read_check(project, log, now)
             reason = "running"
         due = reason in DUE_REASONS
+        checked_at = _stamp(now) if recorded else (check[0] if check else None)
         log.event_sync(
-            "patrol_due_checked", stage=_STAGE, due=due, reason=reason, last_outcome=(last or {}).get("outcome")
+            "patrol_due_checked",
+            stage=_STAGE,
+            due=due,
+            reason=reason,
+            last_outcome=(last or {}).get("outcome"),
+            recorded=recorded,
+            previous_reason=check[1] if check else None,
+            checked_age_s=int(check[2].total_seconds()) if check else None,
+            unreadable=sorted(unreadable),
         )
-    payload = {"due": due, "reason": reason, "last": last}
+    payload = {"due": due, "reason": reason, "last": last, "checked_at": checked_at}
     if json_output:
         event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope("patrol_due", payload))
     else:
