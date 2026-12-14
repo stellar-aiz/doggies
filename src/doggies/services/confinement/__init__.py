@@ -514,7 +514,9 @@ def child_env(overrides: Mapping[str, str], backend_name: str = "claude") -> dic
         kept.update(claude_oauth_token_env())
     else:
         kept.update(codex_api_key_env())
-    overrides = {IN_CONTAINER_ENV: "1", **_build_git_handoff(), **overrides}
+    from doggies.services.llm.model_settings import child_models
+
+    overrides = {IN_CONTAINER_ENV: "1", **_build_git_handoff(), **child_models(backend_name), **overrides}
     _record_dropped_env(kept, overrides)
     return {**kept, **overrides}
 

@@ -233,6 +233,10 @@ def resolve(
     type + missing ``StageModelConfig.{backend}``) raise
     ``IncompatibleBackendError`` *before* opening any LLM session.
     """
+    from doggies.services.llm.model_settings import configured, overrides
+
+    if not ctx.model_hint():
+        spec = configured(spec, backend_name, overrides(backend_name))
     _record_resolution(spec, ctx, backend_name)
     if backend_name == "codex":
         from doggies.services import confinement
@@ -302,6 +306,7 @@ def _record_resolution(spec: StageSpec, ctx: StageContext, backend_name: str) ->
         stage=spec.name,
         backend=backend_name,
         model=ctx.model_hint() or getattr(spec.models, backend_name),
+        model_source="runtime" if ctx.model_hint() else "user" if spec.user_model else "frontmatter",
         source=backend_source(),
         backend_source=backend_source(),
         effort=effort,
@@ -418,3 +423,13 @@ def _build_codex(spec: StageSpec, ctx: StageContext) -> StageBackend:
         )
 
     return CodexBackend(spec=spec, ctx=ctx)
+
+
+async def candidates(backend: str) -> list[str]:
+    if backend == "claude":
+        from doggies.services.llm.backend.claude import available_models
+    elif backend == "codex":
+        from doggies.services.llm.backend.codex import available_models
+    else:
+        raise ValueError(backend)
+    return await available_models()

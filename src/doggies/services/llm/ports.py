@@ -146,6 +146,8 @@ class StageSpec:
     must be rejected before the session opens.
     """
 
+    user_model: str | None = None
+
     skill_names: tuple[str, ...] = ()
     """この犬が候補として見てよい skill 名（``core/skills/{dog}/`` の leaf 名）。
 

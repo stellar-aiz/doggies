@@ -49,6 +49,10 @@ export function setLlmBackend(repoRoot: string, backend: LlmBackend): Promise<vo
   return setUserSetting(repoRoot, 'llm.backend', backend)
 }
 
+export function setStageModel(repoRoot: string, backend: LlmBackend, stage: string, model: string) {
+  return setUserSetting(repoRoot, ['llm', 'stage_models', backend, stage].join('.'), model)
+}
+
 const TRANSCRIPTION_MODEL_KEY = 'whisper.model'
 
 /** 会議の言語ごとに、この PC の会議後の文字起こしでいま使われる手段（#3172。Core の `in_use`）。 */

@@ -243,6 +243,7 @@ class TestResolutionIsObservable:
             "effort": None,
             "effort_source": "provider_default",
             "model": "opus",
+            "model_source": "runtime",
             "source": "default",
         }
 

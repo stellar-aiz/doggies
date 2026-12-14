@@ -32,6 +32,7 @@ const STAGE_LABELS: Record<string, string> = {
 /** モデル alias を人間可読名にする（`opus` → `Opus`）。 */
 function humanizeModel(model: string | null): string {
   if (!model) return "-"
+  if (!["opus", "sonnet", "haiku", "fable"].includes(model)) return model
   return model.charAt(0).toUpperCase() + model.slice(1)
 }
 
@@ -94,7 +95,7 @@ export function ModelBadge({ agent }: { agent: AgentKind }) {
           {entries.map((e) => (
             <div key={`${e.dog}-${e.stage}`} className="col-span-2 grid grid-cols-subgrid items-baseline">
               <dt className="text-muted-foreground">{STAGE_LABELS[`${e.dog}-${e.stage}`] ? uiT(STAGE_LABELS[`${e.dog}-${e.stage}`]) : e.stage}</dt>
-              <dd className="text-right">
+              <dd className="min-w-0 break-all text-right">
                 {humanizeModel(e.model)}
               </dd>
             </div>

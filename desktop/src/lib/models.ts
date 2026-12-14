@@ -1,31 +1,30 @@
 // 各犬 stage が実際に使う AI モデルの取得ラッパー（#1259・表示専用）。
 //
-// projects.ts と同じ「1 イベントで resolve する Promise アダプタ」パターンで
-// `doggies models list --json` を叩く。モデル構成は 1 セッション中変わらない（persona
-// frontmatter + settings.json 由来）ため、getCoreVersion と同様にメモ化して、
-// ヘッダーを開き直すたびにサブプロセスを再起動しない。失敗時はキャッシュを残さず再試行可能にする。
+// ヘッダー用の一覧は設定変更通知で破棄する。編集画面は接続先を明示して都度取得する。
 
 import type { DoggiesModelEntry } from './doggies'
-import { spawnDoggies } from './doggies'
+import { spawnOneShot } from './doggies-oneshot'
+import type { LlmBackend } from './user-settings'
 
 export type { DoggiesModelEntry } from './doggies'
 
-function runModels(repoRoot: string, projectDir?: string): Promise<DoggiesModelEntry[]> {
-  const args = ['models', 'list', '--json', ...(projectDir ? [projectDir] : [])]
-  return new Promise((resolve, reject) => {
-    const fail = (error: unknown) => reject(error instanceof Error ? error : new Error(String(error)))
-    spawnDoggies({
-      secretCapabilities: [],
-      repoRoot,
-      args,
-      onEvent: (envelope) => {
-        if (envelope.event === 'models_listed') resolve(envelope.payload.models)
-        else if (envelope.event === 'error') fail(new Error(envelope.payload.message))
-      },
-      onClose: () => reject(new Error('doggies models list closed without emitting a result')),
-      onError: fail,
-    }).catch(fail)
-  })
+function runModels(repoRoot: string, projectDir?: string, backend?: LlmBackend): Promise<DoggiesModelEntry[]> {
+  const args = ['models', 'list', '--json']
+  if (backend) args.push('--backend', backend)
+  if (projectDir) args.push(projectDir)
+  return spawnOneShot<DoggiesModelEntry[]>(repoRoot, args,
+    'doggies models list closed without emitting a result',
+    e => e.event === 'models_listed' ? { value: e.payload.models } : undefined)
+}
+
+// 編集先は個人の既定と異なるため、ヘッダー用キャッシュと分ける。
+export function listStageModels(root: string, backend: LlmBackend) {
+  return runModels(root, undefined, backend)
+}
+
+export function availableModels(root: string, backend: LlmBackend) {
+  return spawnOneShot<string[]>(root, ['models', 'available', '--backend', backend, '--json'],
+    '候補を取得できませんでした', e => e.event === 'models_available' ? { value: e.payload.models } : undefined)
 }
 
 let generation = 0

@@ -2219,6 +2219,16 @@ def models() -> None:
     pass
 
 
+@models.command("available")
+@click.option("--backend", type=click.Choice(["claude", "codex"]), required=True)
+@click.option("--json", "json_output", is_flag=True)
+def models_available(backend: str, json_output: bool) -> None:
+    """接続先のモデル候補を取得する。"""
+    from doggies.commands.models.available import run_available
+
+    raise SystemExit(run_available(backend, json_output))
+
+
 @models.command("list")
 @click.argument("project_dir", default=".")
 @click.option(

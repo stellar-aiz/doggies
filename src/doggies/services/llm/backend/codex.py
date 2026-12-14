@@ -76,6 +76,8 @@ Configuration mapping (PoC-confirmed, refinement tracked under #447):
 
 from __future__ import annotations
 
+from doggies.services.llm.model_settings import explain_failure
+
 import asyncio
 import base64
 import json
@@ -1707,6 +1709,7 @@ class CodexBackend:
                 raise
             await self._close_failed_enter(exc)
             translated = self._augment_connect_error(exc, phase=phase)
+            explain_failure(self._spec, "codex", translated)
             if isinstance(translated, BackendFailure):
                 self._record_connect_failure(translated, exc, started)
             if translated is exc:
@@ -2038,6 +2041,7 @@ class CodexBackend:
                 original_type=type(original_exc).__name__,
                 **getattr(translated, "facts", {}),
             )
+            explain_failure(self._spec, "codex", translated)
             if isinstance(translated, TurnAuthenticationRequired) and os.environ.get("OPENAI_API_KEY"):
                 raise translated from None
             if translated is original_exc:
@@ -2784,3 +2788,13 @@ def _agent_message_text(result: Any) -> str:
         if ("agentmessage" in kind or "agent_message" in kind) and getattr(inner, "text", None):
             texts.append(inner.text)
     return "\n\n".join(texts)
+
+
+async def available_models() -> list[str]:
+    """初期化だけで選択候補を取得する。"""
+    from openai_codex import AsyncCodex, CodexConfig
+
+    from doggies.services.llm.auth import codex_api_key_env
+
+    async with AsyncCodex(config=CodexConfig(env=codex_api_key_env() or None)) as codex:
+        return [m.model for m in (await codex.models()).data if not m.hidden]

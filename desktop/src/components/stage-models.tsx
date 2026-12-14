@@ -1,0 +1,131 @@
+import { useEffect, useState } from "react"
+import { emitTo } from "@tauri-apps/api/event"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { useUiTranslation } from "@/hooks/useUiTranslation"
+import { translate as uiT } from "@/lib/i18n"
+import { availableModels, listStageModels, type DoggiesModelEntry } from "@/lib/models"
+import { REPO_ROOT } from "@/lib/repoRoot"
+import { setStageModel, type LlmBackend } from "@/lib/user-settings"
+
+const stageLabels: Record<string, string> = {
+  "shepherd-pre-meeting": "会議前の背景整理",
+  "shepherd-backyard-chat": "会議中のチャット",
+  "shepherd-post-meeting": "議事録作成",
+  "shepherd-meeting-diagram": "会議の図解",
+  "shepherd-lead": "会議準備",
+  "shepherd-correct": "議事録の修正",
+  "shepherd-doctor": "セットアップ診断",
+  "shepherd-doctor-github-issue": "診断結果の起票",
+  "husky-chat": "チャット",
+  "doberman-reframe": "文脈メンテ",
+  "doberman-digest": "議事録の要約",
+  "doberman-tag-minutes": "議事録のタグ付け",
+  "doberman-tag-work": "作業のタグ付け",
+  "doberman-tag-data": "データのタグ付け",
+  "doberman-tag-data-folder": "フォルダーのタグ付け",
+  "doberman-bury": "整理先の判定",
+  "project-restructure": "プロジェクトの再構成",
+  "chat-title": "会話の題名生成"
+}
+
+type SaveState = { saving: boolean; pending: (value: boolean) => void }
+
+export function StageModels({ initial, saving, pending }: SaveState & { initial: LlmBackend }) {
+  useUiTranslation()
+  const [open, setOpen] = useState(false)
+  const [backend, setBackend] = useState(initial)
+  return (
+    <details onToggle={e => setOpen(e.currentTarget.open)} className="border-t pt-3 text-sm">
+      <summary className="cursor-pointer font-medium">{uiT("高度な設定")}</summary>
+      {open && <>
+        <p className="mt-3 text-xs text-muted-foreground">
+          {uiT("編集先を選んでも既定のプロバイダーは変わりません。保存したモデルは会話の再開を含む次回の実行から使います。")}
+        </p>
+        <div className="my-3 flex items-center gap-2">
+          {uiT("編集先")}
+          {(["claude", "codex"] as const).map(id =>
+            <Button key={id} size="sm" variant={id === backend ? "default" : "outline"}
+              aria-pressed={id === backend} disabled={saving} onClick={() => setBackend(id)}>
+              {id === "claude" ? "Claude" : "Codex"}
+            </Button>)}
+        </div>
+      </>}
+      {(open || saving) && <ModelList key={backend} backend={backend} saving={saving}
+        pending={pending} />}
+    </details>
+  )
+}
+
+function ModelList({ backend, saving, pending }: SaveState & { backend: LlmBackend }) {
+  useUiTranslation()
+  const [rows, setRows] = useState<DoggiesModelEntry[] | null>(null)
+  const [choices, setChoices] = useState<string[] | null>(null)
+  const [retry, setRetry] = useState(0)
+  const [error, setError] = useState("")
+  const [draft, setDraft] = useState<Record<string, string>>({})
+  useEffect(() => {
+    let live = true
+    listStageModels(REPO_ROOT, backend).then(data => { if (live) setRows(data) })
+      .catch(err => { if (live) setError(String(err)) })
+    return () => { live = false }
+  }, [backend])
+  useEffect(() => {
+    let live = true
+    availableModels(REPO_ROOT, backend).then(data => { if (live) setChoices(data) })
+      .catch(() => { if (live) setChoices([]) })
+    return () => { live = false }
+  }, [backend, retry])
+
+  async function save(row: DoggiesModelEntry, value: string) {
+    const id = row.dog + "-" + row.stage
+    pending(true)
+    setError("")
+    try {
+      await setStageModel(REPO_ROOT, backend, id, value)
+      setRows(old => old?.map(item => item === row ? {
+        ...row, model: value || row.default_model || null, source: value ? "user" : "frontmatter",
+      } : item) ?? null)
+      setDraft(old => ({ ...old, [id]: value }))
+      await emitTo("main", "llm-backend-changed").catch(() =>
+        setError(uiT("保存しましたが、メイン画面を更新できませんでした。")))
+    } catch (err) {
+      setError(String(err))
+    } finally {
+      pending(false)
+    }
+  }
+
+  return <>
+    {choices === null ? <p role="status">{uiT("モデル候補を取得中…")}</p> :
+      choices.length === 0 && <p role="status">{uiT("候補を取得できません。直接入力できます。")}
+        <Button variant="link" size="sm" onClick={() => { setChoices(null); setRetry(retry + 1) }}>{uiT("再取得")}</Button>
+      </p>}
+    {error && <p role="alert" className="text-destructive">{error}</p>}
+    <datalist id="stage-models">{choices?.map(value => <option key={value} value={value} />)}</datalist>
+    {!rows && !error && <p role="status">{uiT("現在の設定を読み込み中…")}</p>}
+    {rows?.map((row, i) => {
+      const id = row.dog + "-" + row.stage
+      const current = row.source === "user" ? row.model ?? "" : ""
+      const value = draft[id] ?? current
+      return <div key={id}>
+        {rows[i - 1]?.dog !== row.dog && <h3 className="mt-4 font-semibold capitalize">{row.dog}</h3>}
+        <div className="space-y-1 border-b py-2">
+          <label htmlFor={id} className="flex flex-wrap justify-between gap-1">
+            {uiT(stageLabels[id] ?? row.stage)}
+            <span className="text-xs text-muted-foreground">{uiT("既定")} {row.default_model ?? "—"}
+              {current && <> · {uiT("指定")} {current}</>}</span>
+          </label>
+          <div className="flex items-center gap-1">
+            <Input id={id} className="min-w-0" list="stage-models" value={value} placeholder={row.default_model ?? "—"}
+              disabled={saving || !row.default_model} onChange={e => setDraft({ ...draft, [id]: e.target.value })} />
+            <Button size="sm" disabled={saving || !value.trim() || value === current}
+              onClick={() => void save(row, value)}>{uiT("保存")}</Button>
+            <Button size="sm" variant="ghost" disabled={saving || !current}
+              onClick={() => void save(row, "")}>{uiT("既定に戻す")}</Button>
+          </div>
+        </div>
+      </div>
+    })}
+  </>
+}

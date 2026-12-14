@@ -40,6 +40,7 @@ from doggies.models.settings import (
     DELAYED_TRANSCRIPTION_MAX_MINUTES,
     LLM_BACKENDS,
     SCHEMA_VERSION,
+    valid_model,
     ProjectType,
     Settings,
 )
@@ -223,6 +224,24 @@ def _effective(dir_path: Path, spec: SettingSpec) -> tuple[str | None, str | Non
 
 
 def _field(key: str) -> _FieldSpec:
+    if key.startswith("llm.stage_models."):
+        from doggies.commands.models.list import stages
+
+        name = key.removeprefix("llm.stage_models.")
+        backend, _, stage = name.partition(".")
+        target = stages().get(stage)
+        if backend not in LLM_BACKENDS or not target or not getattr(target.models, backend):
+            raise SettingsKeyError(f"未対応の処理または接続先です: {name}")
+
+        def save(settings: Settings, value: str) -> None:
+            if value == "":
+                settings.llm.stage_models.pop(name, None)
+            elif valid_model(value):
+                settings.llm.stage_models[name] = value
+            else:
+                raise SettingsKeyError("モデル名は英数字で始まる空白なしの識別子を指定してください（200文字以内）")
+
+        return _FieldSpec(get=lambda s: s.llm.stage_models.get(name), set=save, default_layer="user", user_only=True)
     spec = FIELDS.get(key)
     if spec is None and (declared := setting_spec(key)) is not None:
         spec = _connector_field(declared)

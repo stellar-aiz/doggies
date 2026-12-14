@@ -219,15 +219,10 @@ def _plugins_to_dict(plugins: dict[str, PluginSection]) -> dict:
 class LlmConfig:
     """``llm`` block in settings.json — LLM backend の既定（#2037）。
 
-    ``backend`` は ``"claude"`` / ``"codex"`` / ``""``（未設定）のいずれか。**モデル名は持たない**。
-    stage ごとのモデルは ``core/dogs/{dog}/{stage}.md`` の frontmatter が正本で、ここは
-    「その frontmatter の ``models:`` テーブルのどの列を読むか」を選ぶだけである。``llm.model``
-    のような中間層をここへ足すと frontmatter 一本化が崩れる。
-
-    3 層（project / org / user）共通スキーマに乗る。既定層は user（個人の好み）で、案件単位で
-    上書きしたいときだけ project 層に置く（``commands/project_settings.FIELDS``）。
+    接続先は層別、モデル指定は個人設定からだけ読む。キーは接続先と処理名。
     """
 
+    stage_models: dict[str, str] = field(default_factory=dict)
     backend: str = ""
 
 
@@ -240,11 +235,22 @@ def _parse_llm(data: dict) -> LlmConfig:
     if not isinstance(llm, dict):
         return LlmConfig()
     backend = llm.get("backend")
-    return LlmConfig(backend=backend if isinstance(backend, str) else "")
+    raw = llm.get("stage_models")
+    models = {k: v for k, v in raw.items() if isinstance(v, str) and valid_model(v)} if isinstance(raw, dict) else {}
+    return LlmConfig(backend=backend if isinstance(backend, str) else "", stage_models=models)
+
+
+def valid_model(value: str) -> bool:
+    import re
+
+    return re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/+@-]{0,199}", value) is not None
 
 
 def _llm_to_dict(llm: LlmConfig) -> dict:
-    return {"backend": llm.backend} if llm.backend else {}
+    data: dict = {"backend": llm.backend} if llm.backend else {}
+    if llm.stage_models:
+        data["stage_models"] = llm.stage_models.copy()
+    return data
 
 
 #: 撤去済みの自前キーのうち、値が残っていたら「無視した」と使う側が記録するもの（#3185）。**この一覧が唯一の定義**で、
@@ -290,6 +296,7 @@ _OWNED_PATHS: tuple[tuple[str, ...], ...] = (
     ("spec", "mode"),
     ("spec", "services"),  # 撤去（service_disabled の呼び出しゼロ・#2086）
     ("llm", "backend"),
+    ("llm", "stage_models"),
     ("schema_version",),
     # 撤去済みの自前キー（上記参照）。読み捨てるだけでなく、書き戻さないことまでが契約。
     ("models",),
@@ -589,7 +596,7 @@ class Settings:
                 skills=list(self.project.skills) if self.project.skills else list(farther.project.skills),
             ),
             spec=self.spec if self.spec != SpecConfig() else farther.spec,
-            llm=self.llm if self.llm != LlmConfig() else farther.llm,
+            llm=LlmConfig(backend=self.llm.backend or farther.llm.backend),
             # ``plugins`` は層をまたいで混ぜない（#2442）。bind の提案は project 層だけのもの。
             plugins={
                 name: PluginSection(bind=list(s.bind), extra=copy.deepcopy(s.extra)) for name, s in self.plugins.items()

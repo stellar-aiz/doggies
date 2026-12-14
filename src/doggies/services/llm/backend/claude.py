@@ -29,6 +29,8 @@ etc.) ``N=1`` and the lifecycle is identical.
 
 from __future__ import annotations
 
+from doggies.services.llm.model_settings import explain_failure
+
 import asyncio
 import base64
 import os
@@ -1261,6 +1263,7 @@ class ClaudeBackend:
 
             runlog = current_runlog()
             translated = self._augment_process_error(e, runlog=runlog)
+            explain_failure(self._spec, "claude", translated)
             if isinstance(translated, BackendFailure):
                 _dog, stage = split_spec_name(self._spec.name)
                 record_backend_failure(
@@ -2188,6 +2191,7 @@ class ClaudeBackend:
 
                 record_turn_metrics(runlog, stage=stage, metrics=metrics)
                 error = self._error_result_exception(message, runlog=runlog)
+                explain_failure(self._spec, "claude", error)
                 if isinstance(error, TurnBudgetExhausted):
                     error.partial_text = "\n\n".join(acc.texts)  # 上限停止でも途中の答えを残す（#2707）
                 raise error
@@ -2362,3 +2366,28 @@ class ClaudeBackend:
     def empty_metrics() -> TurnMetrics:
         """Convenience for tests / fallback metrics objects."""
         return TurnMetrics()
+
+
+async def available_models() -> list[str]:
+    """初期化だけで選択候補を取得する。"""
+    import tempfile
+
+    from doggies.services.llm.auth import claude_oauth_token_env
+
+    with tempfile.TemporaryDirectory() as cwd:
+        options = ClaudeAgentOptions(
+            cwd=cwd,
+            tools=[],
+            max_buffer_size=_MAX_JSON_BUFFER_BYTES,
+            strict_mcp_config=True,
+            env=claude_oauth_token_env(),
+            extra_args={"no-session-persistence": None},
+        )
+        async with ClaudeSDKClient(options) as client:
+            info = await client.get_server_info()
+            return list(
+                dict.fromkeys(
+                    m["value"] for m in (info or {}).get("models", []) if m.get("value") not in (None, "", "default")
+                )
+            )
+    return []
