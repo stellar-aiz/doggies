@@ -13,7 +13,8 @@ directory. Nothing above the project root is ever opened: under confinement
 the ancestors are metadata-only (#1544 / #2145). No new dependency or shared
 lock service is involved.
 
-On Windows the conversation locks of the dogs so marked in ``_SESSION_KINDS`` live in
+On Windows the locks whose ``_SESSION_KINDS`` row names a local area folder (Husky's
+conversations, #201; Doberman's conversations, proposal, context and patrol, #204) live in
 the user's local area (``<Local AppData>\\doggies\\session-locks``), not in the
 project: a sync client (Box Drive) keeps failing to upload a held lock file
 (#201). The local area is the Local AppData known folder as the shell resolves
@@ -368,18 +369,22 @@ def _acquire(project_dir: Path, name: str, lock_reldir: Path, *, location: str =
         raise
 
 
-# dog -> (key pattern, lock directory). The module owns this mapping so a caller
-# names only its dog and its key; a key that does not match its pattern is refused
-# before any directory is opened. Conversations (husky / doberman) are keyed by
-# ``sk1-…``; shepherd keys a recording session by its ``session_ts`` (#2893).
+# kind of lock -> (key pattern, lock directory, local area folder). One row is one kind of lock
+# (#204), so a caller names only its kind and its key; a key that does not match its pattern is
+# refused before any directory is opened. Conversations (husky / doberman) are keyed by ``sk1-…``;
+# shepherd keys a recording session by its ``session_ts`` (#2893); Doberman's context and patrol
+# locks have one fixed key each.
 # 会話のロックの置き場 ``session-locks/`` は、会話の名前を chat にした後も変えない（#3461。保存先と同じ扱い）。
-# The third column: on Windows the lock lives in the user's local area instead (#201). The rows
-# still False keep their project location until they move in their own change. Only ``_lock_place``
-# reads the second and third columns, so acquiring and ``meeting_lock_exists`` move together.
-_SESSION_KINDS: dict[str, tuple[re.Pattern[str], Path, bool]] = {
-    "husky": (SESSION_KEY_RE, Path(".doggies/chat/husky/session-locks"), True),
-    "doberman": (SESSION_KEY_RE, Path(".doggies/chat/doberman/session-locks"), False),
-    "shepherd": (re.compile(r"[0-9]{8}-[0-9]{6}\Z"), Path(".doggies/shepherd/session-locks"), False),
+# The third column: on Windows the lock lives in this folder of the user's local area instead
+# (#201). The rows with ``None`` keep their project location until they move in their own change.
+# Only ``_lock_place`` reads the second and third columns, so acquiring and ``meeting_lock_exists``
+# move together.
+_SESSION_KINDS: dict[str, tuple[re.Pattern[str], Path, str | None]] = {
+    "husky": (SESSION_KEY_RE, Path(".doggies/chat/husky/session-locks"), "husky"),
+    "doberman": (SESSION_KEY_RE, Path(".doggies/chat/doberman/session-locks"), "doberman"),
+    "doberman-context": (re.compile(r"context-files\Z"), Path(".doggies/chat/doberman/session-locks"), "doberman"),
+    "doberman-patrol": (re.compile(r"patrol\Z"), Path(".doggies/doberman"), "doberman"),
+    "shepherd": (re.compile(r"[0-9]{8}-[0-9]{6}\Z"), Path(".doggies/shepherd/session-locks"), None),
 }
 
 
@@ -512,8 +517,8 @@ def _lock_place(project_dir: Path, dog: str, name: str) -> _LockPlace:
     refused, never moved back into the project. Nothing is created here. The caller
     owns ``project_fd`` and must close it.
     """
-    _pattern, lock_reldir, local_area = _SESSION_KINDS[dog]
-    if not (local_area and _uses_local_area()):
+    _pattern, lock_reldir, local_folder = _SESSION_KINDS[dog]
+    if local_folder is None or not _uses_local_area():
         return _LockPlace(Path(project_dir), lock_reldir, "project")
     try:
         root = _local_area_root()
@@ -525,7 +530,7 @@ def _lock_place(project_dir: Path, dog: str, name: str) -> _LockPlace:
         if refusal is exc:
             raise
         raise refusal from exc
-    return _LockPlace(root, _LOCAL_AREA_RELDIR / identity / dog, "local_area", project_fd)
+    return _LockPlace(root, _LOCAL_AREA_RELDIR / identity / local_folder, "local_area", project_fd)
 
 
 def _validated(dog: str, session_key: object) -> str:
@@ -581,9 +586,9 @@ def meeting_lock_exists(project_dir: Path, session_ts: str) -> bool:
 
 def acquire_context_lock(project_dir: Path) -> SessionLock:
     """Serialize Doberman context-file compare-and-replace operations."""
-    return _acquire(project_dir, "context-files.lock", Path(".doggies/chat/doberman/session-locks"))
+    return acquire_session_lock(project_dir, "context-files", dog="doberman-context")
 
 
 def acquire_patrol_lock(project_dir: Path) -> SessionLock:
     """Hold one project's patrol for the lifetime of the host process."""
-    return _acquire(project_dir, "patrol.lock", Path(".doggies/doberman"))
+    return acquire_session_lock(project_dir, "patrol", dog="doberman-patrol")

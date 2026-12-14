@@ -27,7 +27,7 @@ def isolate_home(tmp_path_factory: pytest.TempPathFactory):
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("HOME", str(home))
         mp.setenv("USERPROFILE", str(home))  # Windows の ``Path.home()``
-        # Windows の利用者の端末内の領域（Husky の会話のロックの置き場。#201）も tmp へ隔離する。
+        # Windows の利用者の端末内の領域（Husky・Doberman のロックの置き場。#201・#204）も tmp へ隔離する。
         # 製品は Known Folder から引き環境変数を読まないので、このプロセスでは関数を差し替え、
         # 子プロセスは tests/_site で揃える。
         local_area = home / "AppData" / "Local"

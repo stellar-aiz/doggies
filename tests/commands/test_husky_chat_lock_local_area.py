@@ -121,13 +121,10 @@ def test_other_conversation_and_other_project_do_not_block(tmp_path, local):
 
 
 def test_other_dogs_keep_their_project_location(tmp_path, local):
-    """AC-8: 移していない Doberman の会話と Shepherd の会議のロックは、今までどおり project の中。"""
+    """AC-8: 移していない Shepherd の会議のロックは、今までどおり project の中（Doberman は #204 で移した）。"""
     project = _project(tmp_path)
-    with session_lock.acquire_session_lock(project, KEY, dog="doberman"):
-        pass
     with session_lock.acquire_meeting_lock(project, "20261214-090000"):
         pass
-    assert (project / ".doggies/chat/doberman/session-locks" / f"{KEY}.lock").is_file()
     assert (project / ".doggies/shepherd/session-locks/20261214-090000.lock").is_file()
     assert not (local / LOCAL_RELDIR).exists()
 
@@ -135,7 +132,7 @@ def test_other_dogs_keep_their_project_location(tmp_path, local):
 def test_meeting_lock_exists_follows_a_row_switched_to_the_local_area(tmp_path, local, monkeypatch):
     """存在の確かめも取得と同じ置き場を見る。Shepherd の行を切り替えても存在確認だけが project を見続けない。"""
     pattern, reldir, _ = session_lock._SESSION_KINDS["shepherd"]
-    monkeypatch.setitem(session_lock._SESSION_KINDS, "shepherd", (pattern, reldir, True))
+    monkeypatch.setitem(session_lock._SESSION_KINDS, "shepherd", (pattern, reldir, "shepherd"))
     project = _project(tmp_path)
     session_ts = "20261214-090000"
     assert not session_lock.meeting_lock_exists(project, session_ts)
