@@ -1280,7 +1280,8 @@ def _fail_record_writes(monkeypatch, *, after: int = 0) -> None:
 
 
 def _chat_steps(project: Path) -> list[dict]:
-    run = next((project / ".doggies/logs/husky").glob("*-chat"))
+    """最初の会話の run の手順。glob の順は OS しだいなので、名前（開始時刻）の順で最初を取る。"""
+    run = min((project / ".doggies/logs/husky").glob("*-chat"))
     return doctor.inspect_run(project, run)["chat"]
 
 
@@ -1499,11 +1500,14 @@ def test_provider_retry_reaches_the_wire_with_the_turn_key(harness):
 
 
 def test_chat_answers_one_turn_in_a_deep_project(harness, tmp_path):
-    """#3296 AC-1/AC-2 の LLM なしの再現: P=183（鍵が収まる上限）でも会話が始まり、1 ターンの応答が記録に残る。"""
+    """#3296 AC-1/AC-2 の LLM なしの再現: P=200 でも会話が始まり、1 ターンの応答が記録に残る。
+
+    Windows では旧ロック（project + 76 文字）だけが上限を超える深さで、鍵は project の外に置く（#201 AC-10）。
+    """
     from tests.commands.test_husky_long_paths import deep_project
 
     _project, script, wire = harness
-    project = deep_project(tmp_path / "deep", 183)
+    project = deep_project(tmp_path / "deep", 200)
     key = state.new_chat_key()
 
     _run(
@@ -1523,11 +1527,14 @@ def test_chat_answers_one_turn_in_a_deep_project(harness, tmp_path):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows の 260 文字の上限")
 def test_chat_stops_before_the_lock_when_the_project_is_too_deep(harness, tmp_path, monkeypatch):
-    """#3296 AC-5: 鍵が上限を超える深さ（P=184）では、鍵も記録も LLM も触らずに、理由と対処を出して止まる。"""
+    """#3296 AC-5: 記録のフォルダが上限を超える深さ（P=219）では、鍵も記録も LLM も触らずに、理由と対処を出して止まる。
+
+    #201 AC-10: 鍵は project の外に置くので、上限を決めるのは記録のフォルダ（project + 29 文字、作れる上限 247 文字）。
+    """
     from tests.commands.test_husky_long_paths import deep_project
 
     _project, script, wire = harness
-    project = deep_project(tmp_path / "deep", 184)
+    project = deep_project(tmp_path / "deep", 219)
     monkeypatch.setattr(chat_module, "acquire_chat_lock", lambda *_a: pytest.fail("鍵を取りに行った"))
     seen = []
     real_event = chat_module.RunLog.event_sync
@@ -1550,9 +1557,9 @@ def test_chat_stops_before_the_lock_when_the_project_is_too_deep(harness, tmp_pa
             "stage": "chat-host",
             "kind": "path_too_long",
             "reason": "path_too_long",
-            "target": "session_lock",
-            "path_chars": 260,
-            "path_limit": 259,
+            "target": "chat_record",
+            "path_chars": 248,
+            "path_limit": 247,
         },
     ) in seen
 

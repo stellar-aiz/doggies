@@ -71,7 +71,6 @@ from doggies.commands.husky.preflight import (
     PreflightWarning,
 )
 from doggies.commands.husky.chat_lock import (
-    LOCK_RELDIR,
     SessionBusy,
     SessionLockError,
     acquire_chat_lock,
@@ -112,8 +111,10 @@ _BACKEND_STAGE = "chat"
 
 #: 会話を始める前に止める理由の名前（#3296）。RunLog の ``error`` の ``reason``。
 PATH_TOO_LONG = "path_too_long"
-#: Windows の通常の綴りで開けるファイルのフルパスの上限（MAX_PATH の 260 から終端の 1）。
-_WINDOWS_MAX_PATH = 259
+#: Windows の通常の綴りで作れるフォルダのフルパスの上限（MAX_PATH の 260 から 8.3 のファイル名の 12 と終端の 1）。
+_WINDOWS_MAX_DIRECTORY = 247
+#: 会話が通常の綴りで固定・作成する記録のフォルダ。
+_RECORD_RELDIRS = (state.SESSIONS_RELDIR, state.TURNS_RELDIR, resume_journal.RELDIR)
 #: desktop はこの文をそのまま辞書のキーとして英語へ引く（``desktop/src/locales``）。変えるなら辞書も揃える。
 _PATH_TOO_LONG_MESSAGE = (
     "会話を始められません。プロジェクトのパスが長すぎます（Windows の 260 文字の上限）。"
@@ -121,18 +122,19 @@ _PATH_TOO_LONG_MESSAGE = (
 )
 
 
-def _too_long_path(project_dir: Path, chat_key: str) -> tuple[str, int, int] | None:
-    """会話の鍵が上限を超える深さなら ``("session_lock", 文字数, 上限)``、収まれば ``None``（#3296）。
+def _too_long_path(project_dir: Path) -> tuple[str, int, int] | None:
+    """会話の記録のフォルダが作れない深さなら ``("chat_record", 文字数, 上限)``、収まれば ``None``（#3296）。
 
-    記録のファイルは拡張長の綴りで開く（``journal``）が、会話の鍵と、記録のフォルダの固定（共有の
-    ``session_lock``）は通常の綴りのまま扱う。いちばん長いのは鍵のファイル（project + 76 文字）で、記録の
-    フォルダ（最長 project + 34 文字、作れる上限 247 文字）より先に上限に当たるので、鍵だけを見れば足りる。
+    記録のファイルは拡張長の綴りで開く（``journal``）が、記録のフォルダの固定と作成（共有の ``session_lock``）は
+    通常の綴りのまま扱うので、フォルダを作れる上限（247 文字）がいちばん先に当たる。会話の鍵は Windows では
+    プロジェクトの外（利用者の端末内の領域）に置くので、鍵のパスの長さでは止めない（#201）。
     Windows 以外では見ない。
     """
     if os.name != "nt":
         return None
-    length = len(os.path.join(os.path.abspath(project_dir), LOCK_RELDIR, f"{chat_key}.lock"))
-    return ("session_lock", length, _WINDOWS_MAX_PATH) if length > _WINDOWS_MAX_PATH else None
+    root = os.path.abspath(project_dir)
+    length = max(len(os.path.join(root, reldir)) for reldir in _RECORD_RELDIRS)
+    return ("chat_record", length, _WINDOWS_MAX_DIRECTORY) if length > _WINDOWS_MAX_DIRECTORY else None
 
 
 # 1 行の JSONL（prompt 本文）は asyncio の既定上限（64KiB）を超えうる。
@@ -863,8 +865,8 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
     with RunLog(cwd=abs_dir, dog="husky", run_kind="chat") as runlog:
         try:
             require_current_layout(abs_dir)
-            # 鍵と記録のフォルダが上限に収まらない深さなら、鍵を取る前（LLM の前）に理由を出して止める（#3296）。
-            too_long = _too_long_path(abs_dir, key)
+            # 記録のフォルダが上限に収まらない深さなら、鍵を取る前（LLM の前）に理由を出して止める（#3296）。
+            too_long = _too_long_path(abs_dir)
             if too_long is not None:
                 target, length, limit = too_long
                 runlog.event_sync(

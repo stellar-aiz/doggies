@@ -263,12 +263,32 @@ def test_extended_spelling_is_used_only_where_files_are_opened():
 
 
 @windows
-def test_too_long_path_boundary_is_the_session_lock(tmp_path):
+def test_too_long_path_boundary_is_the_record_folder(tmp_path):
+    """記録のフォルダ（project + 29 文字）が作れる上限 247 文字に収まるかで決まる（#201 AC-10）。"""
+    assert chat_module._too_long_path(deep_project(tmp_path / "a", 218)) is None
+    assert chat_module._too_long_path(deep_project(tmp_path / "b", 219)) == ("chat_record", 248, 247)
+
+
+@windows
+def test_old_lock_length_alone_does_not_stop_the_chat(tmp_path):
+    """旧ロック（project + 76 文字）だけが 259 文字を超える深さでも始められる（#201 AC-10）。鍵は project の外。"""
+    project = deep_project(tmp_path, 200)
     key = journal.new_chat_key()
-    assert chat_module._too_long_path(deep_project(tmp_path / "a", 183), key) is None
-    assert chat_module._too_long_path(deep_project(tmp_path / "b", 184), key) == ("session_lock", 260, 259)
+    assert len(os.path.join(project, ".doggies/chat/husky/session-locks", f"{key}.lock")) > 259
+    assert chat_module._too_long_path(project) is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows 以外では上限を見ない")
 def test_too_long_path_is_not_checked_off_windows(tmp_path):
-    assert chat_module._too_long_path(deep_project(tmp_path, 300), journal.new_chat_key()) is None
+    assert chat_module._too_long_path(deep_project(tmp_path, 300)) is None
+
+
+def test_length_check_covers_every_record_folder():
+    """会話の記録のフォルダを足したら、会話を始める前の長さの検査（``_RECORD_RELDIRS``）にも足す（#201）。"""
+    folders = {
+        value
+        for module in (journal, resume_journal)
+        for name, value in vars(module).items()
+        if name.endswith("RELDIR") and isinstance(value, Path) and journal.CHAT_RELDIR in value.parents
+    }
+    assert folders == set(chat_module._RECORD_RELDIRS)
