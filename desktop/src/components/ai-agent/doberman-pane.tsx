@@ -184,10 +184,10 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   }, [conversationKey, latestTurnKey, beginTurn])
   useEffect(() => {
     if (!projectDir || !avatarActive) return
-    // 一覧は案件ごとに最初の表示で 1 回だけ取る。議事録・返事待ちの提案は表示のたびに取り直す（#189）。
+    // 一覧は案件ごとに最初の表示で 1 回だけ取る（#189）。整備の件数は表示では数え直さず、案件に着いたときや整備・保存・
+    // 提案への返事など、件数が変わりうる操作が取り直した結果を出す（#221）。
     refreshHistory(projectDir, 'first')
-    refreshMinutes(projectDir)
-  }, [projectDir, avatarActive, refreshHistory, refreshMinutes])
+  }, [projectDir, avatarActive, refreshHistory])
   // 選んだ会話が一覧に無いと分かったときに 1 回だけ取る。取り直しても載らない会話で、タブを戻すたびに取らない。
   useEffect(() => {
     if (projectDir && unlisted) refreshHistory(projectDir, 'unlisted')

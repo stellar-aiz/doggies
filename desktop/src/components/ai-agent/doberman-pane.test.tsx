@@ -103,7 +103,9 @@ beforeEach(() => {
     mock.history.conversations = mock.history.conversations.filter(c => c.id !== chatKey)
   })
   mock.ledger = undefined; mock.sniffGate = undefined; mock.statusCalls = 0; mock.listCalls = 0; mock.listGate = undefined; mock.listError = undefined; mock.listProjects = []; mock.turnsCalls = []; mock.turnsGate = undefined; mock.turnsError = undefined; mock.turnsIncomplete = undefined
-  mock.jobs = []; mock.history = { conversations: [], invalid: [] }; mock.project = '/project'; mock.status = { unreviewed: [] }; focus.request = null; focus.projectPath = null; focus.startProposal.mockReset()
+  mock.jobs = []; mock.history = { conversations: [], invalid: [] }; mock.project = '/project'; mock.status = { unreviewed: [] }; focus.request = null
+  // 案件に着いたときの判定（checkArrival）が件数を取る。タブの表示では数え直さない（#221）ので、既定で案件に着いておく。
+  focus.projectPath = '/project'; focus.startProposal.mockReset().mockResolvedValue({ status: 'no_proposal' })
   mock.invoke.mockReset().mockImplementation(async (command: string, args?: { request: { chatKey: string; turnKey: string; text: string } }) => {
     if (command === 'list_doberman_jobs') return structuredClone(mock.jobs)
     if (command === 'start_doberman_chat') { const job = makeJob(args!.request.chatKey); mock.jobs.push(job); return structuredClone(job) }
@@ -1006,9 +1008,13 @@ it('整備の後で件数が取り直されたら、結果を消さずに「前�
   expect(await screen.findByText('整備が完了しませんでした: boom')).toBeTruthy()
   await act(async () => {})
   expect(screen.queryByRole('group', { name: '前回の結果' })).toBeNull()
-  // パネルを開き直すと件数を取り直す。結果は残り、前回のものと分かる見出しがつく。
+  // パネルを開き直しても数え直さない（#221）ので、見出しはつかない。
   view.rerender(<DobermanChatProvider><DobermanPane avatarActive={false} /></DobermanChatProvider>)
   view.rerender(<DobermanChatProvider><DobermanPane avatarActive /></DobermanChatProvider>)
+  await act(async () => {})
+  expect(screen.queryByRole('group', { name: '前回の結果' })).toBeNull()
+  // 別の操作（ここでは保存）で件数を取り直すと、結果は残り、前回のものと分かる見出しがつく。
+  fireEvent.click(screen.getByRole('button', { name: '保存 0_KeyContext/charter.md' }))
   const previous = await screen.findByRole('group', { name: '前回の結果' })
   expect(within(previous).getByText(/^前回の結果（\d{2}:\d{2}）$/)).toBeTruthy()
   expect(within(previous).getByText('整備が完了しませんでした: boom')).toBeTruthy()
@@ -1522,39 +1528,71 @@ const holdList = () => {
   return () => act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 0)) })
 }
 const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
-it('#189 AC-1: 最初の表示で 1 回だけ一覧を取り、タブを 3 往復しても取り直さない。空の一覧でも同じ。議事録は表示ごとに取り直す', async () => {
+it('#189 AC-1・#221 AC-1: 最初の表示で 1 回だけ一覧を取り、タブを 3 往復しても取り直さない。空の一覧でも同じ。整備の件数は表示では数え直さない', async () => {
   for (const conversations of [[saved('sk1-a', '会話A')], []]) {
     cleanup(); mock.listCalls = 0; mock.statusCalls = 0
     mock.history = { conversations, invalid: [] }
     const view = mount()
     await waitFor(() => expect(mock.listCalls).toBe(1))
     await waitFor(() => expect(screen.queryByText('履歴を読み込み中…')).toBeNull())
-    const sniffs = mock.statusCalls
-    // 数え直しが動いていなければ、表示のたびに数え直す（#209 AC-5）。
-    for (let i = 1; i <= 3; i++) {
-      bounce(view)
-      await waitFor(() => expect(mock.statusCalls).toBe(sniffs + i))
-      await act(async () => {})
-    }
+    // 数えたのは案件に着いたときの 1 回だけ。最初の表示は数えない（#221）。
+    await waitFor(() => expect(mock.statusCalls).toBe(1))
+    for (let i = 1; i <= 3; i++) { bounce(view); await act(async () => {}) }
+    await flush()
+    expect(mock.statusCalls).toBe(1)
     expect(mock.listCalls).toBe(1)
     if (conversations.length) expect(screen.getByRole('button', { name: '会話A' })).toBeTruthy()
   }
 })
-it('#209 AC-1: 数え直しの途中にタブを 3 往復しても、同じ案件の数え直しは同時に 1 本で、終わった後に 1 回だけ取り直す', async () => {
-  const view = mount()
-  await waitFor(() => expect(mock.listCalls).toBe(1))
-  await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
-  await act(async () => {})
-  const sniffs = mock.statusCalls
+it('#221 AC-2: 案件に着いたときの数え直しの途中にタブを 3 往復しても追加の実行は無く、途中経過と結果は反映される', async () => {
   let release = () => {}
   mock.sniffGate = new Promise<void>(resolve => { release = resolve })
+  mock.status = WORK_STALE
+  const view = mount()
+  await waitFor(() => expect(mock.statusCalls).toBe(1))
   bounce(view, 3)
   await act(async () => {})
-  expect(mock.statusCalls).toBe(sniffs + 1)
+  expect(mock.statusCalls).toBe(1)
   await act(async () => release())
-  await waitFor(() => expect(mock.statusCalls).toBe(sniffs + 2))
+  expect(await screen.findByRole('listitem', { name: '作業' })).toBeTruthy()
+  await flush()
+  expect(mock.statusCalls).toBe(1)
+})
+it('#209 AC-1: 件数を取り直す操作を数え直しの途中に 3 回しても、同じ案件の数え直しは同時に 1 本で、終わった後に 1 回だけ取り直す', async () => {
+  mount()
+  await waitFor(() => expect(mock.statusCalls).toBe(1))
+  await flush()
+  let release = () => {}
+  mock.sniffGate = new Promise<void>(resolve => { release = resolve })
+  const save = screen.getByRole('button', { name: '保存 0_KeyContext/charter.md' })
+  fireEvent.click(save); fireEvent.click(save); fireEvent.click(save)
   await act(async () => {})
-  expect(mock.statusCalls).toBe(sniffs + 2)
+  expect(mock.statusCalls).toBe(2)
+  await act(async () => release())
+  await waitFor(() => expect(mock.statusCalls).toBe(3))
+  await flush()
+  expect(mock.statusCalls).toBe(3)
+})
+it('#221 AC-3: 数えた案件 A は保持した件数を出し、まだ数えていない案件 B には A の件数も未確認の 0 件も出さない', async () => {
+  mock.status = WORK_STALE
+  const view = mount()
+  expect(await screen.findByRole('listitem', { name: '作業' })).toBeTruthy()
+  await flush()
+  const sniffs = mock.statusCalls
+  // B に着いたが、B の判定はまだ終わっていない（数えていない）。
+  focus.startProposal.mockImplementation(() => new Promise(() => {}))
+  mock.project = '/project-b'; focus.projectPath = '/project-b'
+  show(view, true)
+  await flush()
+  expect(mock.statusCalls).toBe(sniffs)
+  expect(screen.queryByRole('listitem', { name: '作業' })).toBeNull()
+  expect(screen.queryByText('未整備はありません')).toBeNull()
+  // A へ戻ると、保持していた A の件数がすぐ出る（タブの表示では数え直さない）。
+  mock.project = '/project'; focus.projectPath = '/project'
+  show(view, true)
+  expect(screen.getByRole('listitem', { name: '作業' })).toBeTruthy()
+  await flush()
+  expect(mock.statusCalls).toBe(sniffs)
 })
 it('#189 AC-2: 取得中にタブを往復しても同じ案件の取得を重ねず、A→B→A でも案件ごとに 1 回で、遅れた結果は混ざらない', async () => {
   const release = holdList()

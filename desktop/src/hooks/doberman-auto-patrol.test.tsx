@@ -17,6 +17,8 @@ const mock = vi.hoisted(() => ({
   patrols: [] as { projectDir: string; onClose: () => void }[],
   stopped: [] as string[],
   log: [] as string[],
+  sniffs: [] as string[],
+  status: { unreviewed: [] } as { unreviewed: string[] },
 }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }))
 vi.mock("@/hooks/useListenSession", () => ({ useListenSession: () => ({ sessions: {} }) }))
@@ -24,7 +26,7 @@ vi.mock("@/hooks/useMinutesJob", () => ({ useMinutesJob: () => ({ results: {} })
 vi.mock("@/lib/app-log", () => ({ appendAppLog: async (line: string) => { mock.log.push(line) } }))
 vi.mock("@/lib/doberman", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/doberman")>(),
-  runDobermanSniff: async () => ({ unreviewed: [] }),
+  runDobermanSniff: async ({ projectDir }: { projectDir: string }) => { mock.sniffs.push(projectDir); return structuredClone(mock.status) },
   runDobermanListChats: async () => ({ conversations: [], invalid: [] }),
   runDobermanPatrolDue: async ({ projectDir }: { projectDir: string }) => {
     mock.dueCalls.push(projectDir)
@@ -57,6 +59,8 @@ beforeEach(() => {
   mock.patrols = []
   mock.stopped = []
   mock.log = []
+  mock.sniffs = []
+  mock.status = { unreviewed: [] }
 })
 afterEach(cleanup)
 
@@ -83,6 +87,17 @@ describe("自動整備のきっかけ（#3489）", () => {
       "[doberman-auto-patrol] started project=/a",
       "[doberman-auto-patrol] finished outcome=done project=/a",
     ]))
+  })
+
+  it("#221 AC-4: Doberman を開かずに着いても自動整備が走り、終わったら件数を取り直して案件ごとに保持する", async () => {
+    mount()
+    arrive("/a")
+    await waitFor(() => expect(mock.autoPatrols).toHaveLength(1))
+    const before = mock.sniffs.length
+    mock.status = { unreviewed: ["1_Communication/Minutes/after.md"] }
+    act(() => { mock.autoPatrols[0].options.onResult("done"); mock.autoPatrols[0].options.onClose() })
+    await waitFor(() => expect(doberman().minutes["/a"]?.unreviewed).toEqual(["1_Communication/Minutes/after.md"]))
+    expect(mock.sniffs.slice(before)).toEqual(["/a"])
   })
 
   it("時期でなければ起動しない。判断は CLI の due だけで、理由は applog に残すだけ", async () => {
