@@ -12,12 +12,23 @@ chain with openat/O_NOFOLLOW and opens the entry relative to the held
 directory. Nothing above the project root is ever opened: under confinement
 the ancestors are metadata-only (#1544 / #2145). No new dependency or shared
 lock service is involved.
+
+On Windows the conversation locks of the dogs so marked in ``_SESSION_KINDS`` live in
+the user's local area (``%LOCALAPPDATA%\\doggies\\session-locks``), not in the
+project: a sync client (Box Drive) keeps failing to upload a held lock file
+(#201). The folder is named by the project's real location as the OS reports
+it for the open project root, so the same project reached through another
+drive letter maps to the same lock. The chain is pinned from the local area
+root down; the project is not written. Exclusion holds for one machine and one
+OS user only. If the area or the project's identity cannot be resolved the
+lock is refused, never moved back into the project.
 """
 
 from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import os
 import re
 import stat
@@ -38,7 +49,9 @@ class SessionBusy(SessionLockError):
     """Another OS handle owns this session lock."""
 
 
-def _diagnostic(reason: str, name: str, exc: BaseException | None = None) -> None:
+def _diagnostic(
+    reason: str, name: str, exc: BaseException | None = None, *, location: str = "project", cause: str | None = None
+) -> None:
     log = current_runlog()
     if log is not None:
         log.event_sync(
@@ -47,6 +60,10 @@ def _diagnostic(reason: str, name: str, exc: BaseException | None = None) -> Non
             component="session_lock",
             reason=reason,
             lock_name=name,
+            # ``project`` = under the project, ``local_area`` = the user's local area (#201).
+            location=location,
+            # Why the local area was not used: ``local_area_unavailable`` / ``project_identity_unavailable``.
+            cause=cause,
             error_type=type(exc).__name__ if exc else None,
             errno=getattr(exc, "errno", None),
             winerror=getattr(exc, "winerror", None),
@@ -273,10 +290,11 @@ def remove_pinned_tree(root: Path, relative: Path) -> None:
 class SessionLock:
     """Opaque lock owner. Releasing an already released handle is harmless."""
 
-    def __init__(self, fd: int, directories: contextlib.ExitStack, name: str) -> None:
+    def __init__(self, fd: int, directories: contextlib.ExitStack, name: str, location: str = "project") -> None:
         self._fd: int | None = fd
         self._directories = directories
         self._name = name
+        self._location = location
 
     def release(self) -> None:
         fd, self._fd = self._fd, None
@@ -287,7 +305,7 @@ class SessionLock:
             os.close(fd)
         finally:
             self._directories.close()
-            _diagnostic("lock_released", self._name)
+            _diagnostic("lock_released", self._name, location=self._location)
 
     def __enter__(self) -> SessionLock:
         return self
@@ -296,7 +314,7 @@ class SessionLock:
         self.release()
 
 
-def _acquire(project_dir: Path, name: str, lock_reldir: Path) -> SessionLock:
+def _acquire(project_dir: Path, name: str, lock_reldir: Path, *, location: str = "project") -> SessionLock:
     stack = contextlib.ExitStack()
     fd: int | None = None
     try:
@@ -332,13 +350,13 @@ def _acquire(project_dir: Path, name: str, lock_reldir: Path) -> SessionLock:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise SessionBusy("lock_busy") from exc
-        _diagnostic("lock_acquired", name)
-        return SessionLock(fd, stack, name)
+        _diagnostic("lock_acquired", name, location=location)
+        return SessionLock(fd, stack, name, location)
     except BaseException as exc:
         if fd is not None:
             os.close(fd)
         stack.close()
-        _diagnostic("lock_refused", name, exc.__cause__ or exc)
+        _diagnostic("lock_refused", name, exc.__cause__ or exc, location=location)
         if isinstance(exc, OSError):
             raise SessionLockError(f"lock_io_failure:{type(exc).__name__}") from exc
         raise
@@ -349,20 +367,93 @@ def _acquire(project_dir: Path, name: str, lock_reldir: Path) -> SessionLock:
 # before any directory is opened. Conversations (husky / doberman) are keyed by
 # ``sk1-…``; shepherd keys a recording session by its ``session_ts`` (#2893).
 # 会話のロックの置き場 ``session-locks/`` は、会話の名前を chat にした後も変えない（#3461。保存先と同じ扱い）。
-_SESSION_KINDS: dict[str, tuple[re.Pattern[str], Path]] = {
-    "husky": (SESSION_KEY_RE, Path(".doggies/chat/husky/session-locks")),
-    "doberman": (SESSION_KEY_RE, Path(".doggies/chat/doberman/session-locks")),
-    "shepherd": (re.compile(r"[0-9]{8}-[0-9]{6}\Z"), Path(".doggies/shepherd/session-locks")),
+# The third column: on Windows the lock lives in the user's local area instead (#201). The rows
+# still False keep their project location until they move in their own change.
+_SESSION_KINDS: dict[str, tuple[re.Pattern[str], Path, bool]] = {
+    "husky": (SESSION_KEY_RE, Path(".doggies/chat/husky/session-locks"), True),
+    "doberman": (SESSION_KEY_RE, Path(".doggies/chat/doberman/session-locks"), False),
+    "shepherd": (re.compile(r"[0-9]{8}-[0-9]{6}\Z"), Path(".doggies/shepherd/session-locks"), False),
 }
+
+
+_LOCAL_AREA_RELDIR = Path("doggies") / "session-locks"
+
+
+def _uses_local_area() -> bool:
+    return os.name == "nt"
+
+
+def _local_area_root() -> Path:
+    """``%LOCALAPPDATA%``: per user, per machine and not synced. Unset or relative is refused."""
+    value = os.environ.get("LOCALAPPDATA")
+    if not value or not os.path.isabs(value):
+        raise SessionLockError("local_area_unavailable")
+    return Path(value)
+
+
+def _final_path(fd: int) -> str:
+    """The path Windows reports for an open handle (subst / mapped drive letters and short names resolved)."""
+    if os.name != "nt":
+        raise SessionLockError("unsupported_windows_handle")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_final = kernel.GetFinalPathNameByHandleW
+    get_final.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    get_final.restype = wintypes.DWORD
+    handle = msvcrt.get_osfhandle(fd)
+    size = 512
+    while True:
+        buffer = ctypes.create_unicode_buffer(size)
+        # FILE_NAME_NORMALIZED | VOLUME_NAME_DOS
+        length = get_final(handle, buffer, size, 0)
+        if length == 0:
+            raise ctypes.WinError(ctypes.get_last_error())
+        if length < size:
+            return buffer.value
+        size = length + 1
+
+
+def _project_identity(project_dir: Path) -> str:
+    """Name the project by its real location, not by the spelling it was opened with (#201).
+
+    The project root is opened like the pinned chain (a linked root is refused) and the OS
+    reports where the handle points. Case is folded as Windows does. Hashed so that no
+    tenant path is written into the folder name.
+    """
+    fd = _windows_open(Path(os.path.abspath(project_dir)), directory=True)
+    try:
+        final = _final_path(fd)
+    finally:
+        os.close(fd)
+    return hashlib.sha256(os.path.normcase(final).encode("utf-8")).hexdigest()[:32]
+
+
+def _acquire_local(project_dir: Path, name: str, dog: str) -> SessionLock:
+    """Take the lock in the user's local area. Nothing is created in the project, even on failure."""
+    try:
+        root = _local_area_root()
+        identity = _project_identity(project_dir)
+    except (SessionLockError, OSError) as exc:
+        refusal = exc if isinstance(exc, SessionLockError) else SessionLockError("project_identity_unavailable")
+        _diagnostic("lock_refused", name, exc, location="local_area", cause=str(refusal))
+        if refusal is exc:
+            raise
+        raise refusal from exc
+    return _acquire(root, name, _LOCAL_AREA_RELDIR / identity / dog, location="local_area")
 
 
 def acquire_session_lock(project_dir: Path, session_key: str, *, dog: str) -> SessionLock:
     kind = _SESSION_KINDS.get(dog)
     if kind is None:
         raise SessionLockError("invalid_session_dog")
-    pattern, lock_reldir = kind
+    pattern, lock_reldir, local_area = kind
     if not isinstance(session_key, str) or not pattern.fullmatch(session_key):
         raise SessionLockError("invalid_session_key")
+    if local_area and _uses_local_area():
+        return _acquire_local(project_dir, f"{session_key}.lock", dog)
     return _acquire(project_dir, f"{session_key}.lock", lock_reldir)
 
 
@@ -386,7 +477,7 @@ def meeting_lock_exists(project_dir: Path, session_ts: str) -> bool:
     processing it" may skip acquiring (acquiring would create a persistent file; #3205).
     Existence is not ownership: on True, ``acquire_meeting_lock`` decides busy or not.
     """
-    pattern, lock_reldir = _SESSION_KINDS[_MEETING]
+    pattern, lock_reldir, _local_area = _SESSION_KINDS[_MEETING]
     if not isinstance(session_ts, str) or not pattern.fullmatch(session_ts):
         raise SessionLockError("invalid_session_key")
     return (Path(project_dir) / lock_reldir / f"{session_ts}.lock").exists()

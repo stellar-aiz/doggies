@@ -27,6 +27,10 @@ def isolate_home(tmp_path_factory: pytest.TempPathFactory):
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("HOME", str(home))
         mp.setenv("USERPROFILE", str(home))  # Windows の ``Path.home()``
+        # Windows の利用者の端末内の領域（Husky の会話のロックの置き場。#201）も tmp へ隔離する。
+        local_area = home / "AppData" / "Local"
+        local_area.mkdir(parents=True)
+        mp.setenv("LOCALAPPDATA", str(local_area))
         if Path.home().resolve() != home.resolve():
             pytest.fail("test HOME isolation failed: Path.home() is not the temporary HOME")
         yield home

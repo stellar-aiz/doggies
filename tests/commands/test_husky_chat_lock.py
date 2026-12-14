@@ -19,6 +19,19 @@ KEY = "sk1-" + "a" * 32
 OTHER = "sk1-" + "b" * 32
 
 
+def local_area() -> Path:
+    return Path(os.environ["LOCALAPPDATA"])
+
+
+def lock_dir(project: Path) -> Path:
+    """Husky の会話のロックの置き場。Windows では利用者の端末内の領域（#201）、他では project の中。"""
+    if os.name == "nt":
+        from doggies.commands import session_lock
+
+        return local_area() / "doggies" / "session-locks" / session_lock._project_identity(project) / "husky"
+    return project / LOCK_RELDIR
+
+
 def _holder(directory, key, pipe):
     try:
         lock = acquire_chat_lock(Path(directory), key)
@@ -73,7 +86,7 @@ def test_real_process_same_key_busy_different_key_parallel(tmp_path, holder):
 def test_holder_crash_releases_os_lock_without_removing_file(tmp_path, holder):
     process, _, result = holder()
     assert result == "acquired"
-    entry = tmp_path / LOCK_RELDIR / f"{KEY}.lock"
+    entry = lock_dir(tmp_path) / f"{KEY}.lock"
     before = entry.stat().st_ino
     process.terminate()
     process.join(15)
@@ -105,24 +118,28 @@ def test_alias_or_invalid_key_has_no_filesystem_side_effect(tmp_path, key):
 def test_lock_hardlink_refused(tmp_path):
     with acquire_chat_lock(tmp_path, KEY):
         pass
-    path = tmp_path / LOCK_RELDIR / f"{KEY}.lock"
-    os.link(path, tmp_path / "alias")
+    path = lock_dir(tmp_path) / f"{KEY}.lock"
+    os.link(path, path.parent / "alias")
     with pytest.raises(SessionLockError, match="aliased_lock_entry"):
         acquire_chat_lock(tmp_path, KEY)
 
 
 def test_directory_as_lock_refused(tmp_path):
-    directory = tmp_path / LOCK_RELDIR
+    directory = lock_dir(tmp_path)
     directory.mkdir(parents=True)
     (directory / f"{KEY}.lock").mkdir()
     with pytest.raises(SessionLockError):
         acquire_chat_lock(tmp_path, KEY)
 
 
-def test_reparse_directory_refused(tmp_path):
+def test_reparse_directory_refused(tmp_path, monkeypatch):
     outside = tmp_path / "outside"
     outside.mkdir()
-    link = tmp_path / ".doggies"
+    if os.name == "nt":
+        (tmp_path / "local").mkdir()
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    # Windows では置き場の最上位（端末内の領域の doggies）、他では project の .doggies をリンクにする。
+    link = local_area() / "doggies" if os.name == "nt" else tmp_path / ".doggies"
     if os.name == "nt":
         # Junction creation needs no elevated symlink privilege. No deletion or
         # moving is delegated to another shell; pytest owns the fixture tree.
@@ -151,7 +168,7 @@ def test_open_io_failure_is_fail_closed(tmp_path, monkeypatch):
 def test_windows_directory_cannot_be_replaced_while_lock_is_owned(tmp_path):
     with acquire_chat_lock(tmp_path, KEY):
         with pytest.raises(PermissionError):
-            (tmp_path / LOCK_RELDIR).rename(tmp_path / "moved-locks")
+            lock_dir(tmp_path).rename(lock_dir(tmp_path).parent / "moved-locks")
 
 
 def test_failure_diagnostics_distinguish_open_denied_from_contention(tmp_path, monkeypatch):
@@ -163,7 +180,9 @@ def test_failure_diagnostics_distinguish_open_denied_from_contention(tmp_path, m
 
     with RunLog(cwd=tmp_path, dog="husky", run_kind="lock-test") as log:
         monkeypatch.setattr(session_lock, "_windows_open" if os.name == "nt" else "pinned_directory", deny)
-        with pytest.raises(SessionLockError, match="lock_io_failure"):
+        # Windows は先に project の実体を引くので、その名前で断る（#201）。
+        expected = "project_identity_unavailable" if os.name == "nt" else "lock_io_failure"
+        with pytest.raises(SessionLockError, match=expected):
             acquire_chat_lock(tmp_path, KEY)
     events = (log.dir / "events.jsonl").read_text(encoding="utf-8")
     assert "lock_refused" in events and "PermissionError" in events
@@ -203,8 +222,10 @@ def test_pinned_directory_never_opens_above_project_root(tmp_path, monkeypatch):
     with acquire_chat_lock(tmp_path, KEY):
         pass
     root = Path(os.path.abspath(tmp_path))
+    # Windows の置き場は端末内の領域（#201）。その下だけを開く。
+    roots = [root, Path(os.path.abspath(local_area()))] if os.name == "nt" else [root]
     assert opened, "nothing was opened by absolute path (the root must be)"
-    above = [p for p in opened if p != root and root not in p.parents]
+    above = [p for p in opened if not any(p == r or r in p.parents for r in roots)]
     assert above == [], f"opened above the project root: {above}"
 
 
@@ -232,7 +253,7 @@ def test_directory_pin_refusal_names_path_and_operation(tmp_path, monkeypatch):
         original = session_lock._windows_open
 
         def deny(path, **kwargs):
-            if Path(path).name == "chat":
+            if Path(path).name == "session-locks":
                 raise PermissionError(1, "Operation not permitted", str(path))
             return original(path, **kwargs)
 
@@ -253,6 +274,8 @@ def test_directory_pin_refusal_names_path_and_operation(tmp_path, monkeypatch):
     refused = _pin_events(log.dir)
     assert len(refused) == 1, refused
     assert refused[0]["operation"] == "open_directory"
-    assert refused[0]["path"] == str(Path(".doggies") / "chat")
+    # Windows は端末内の領域からの相対名（#201）。
+    expected = Path("doggies") / "session-locks" if os.name == "nt" else Path(".doggies") / "chat"
+    assert refused[0]["path"] == str(expected)
     assert refused[0]["error_type"] == "PermissionError"
     assert refused[0]["errno"] == 1
