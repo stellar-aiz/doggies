@@ -28,8 +28,8 @@ from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.domain.doberman import data_tag
 from doggies.domain.doberman import maintenance as rules
 from doggies.domain.doberman.tag import TAG_NAME
-from doggies.paths import warn_link_check_failed
-from doggies.services.runlog import RunLog, current_runlog
+from doggies.paths import is_link_entry
+from doggies.services.runlog import RunLog
 
 DATA_RELDIR = Path("2_Data")
 DOBERMAN_RELDIR = Path(".doggies") / "doberman"
@@ -98,26 +98,11 @@ def _skipped(name: str, top: bool) -> bool:
     return data_exclusion(name, top=top) is not None
 
 
-def _linked(entry: os.DirEntry[str]) -> bool:
-    """エントリの情報だけで、リンク（symlink・ジャンクション）か。1 件ずつ問い合わせ直さない（Issue #210）。
-
-    調べられなければ ``link_check_failed`` を残し、リンクとして扱う（#3302。``paths.is_link`` と同じ）。
-    """
-    try:
-        return entry.is_symlink() or entry.is_junction()
-    except OSError as error:
-        if (log := current_runlog()) is not None:
-            log.record_link_check_failed(entry.path, error)
-        else:
-            warn_link_check_failed(entry.path, error)
-        return True
-
-
 def _refused(entry: os.DirEntry[str]) -> str | None:
     """辿らない理由（名前に制御文字・リンク）。"""
     if _CONTROL.search(entry.name):
         return "invalid_name"
-    return "link" if _linked(entry) else None
+    return "link" if is_link_entry(entry) else None
 
 
 def _file(entry: os.DirEntry[str], relative: str, unsupported: list[dict]) -> File | None:

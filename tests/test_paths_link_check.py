@@ -287,3 +287,34 @@ def test_a_junction_longer_than_260_characters_is_a_link_on_windows(tmp_path):
     assert sorted(p.name for p in outside.iterdir()) == ["keep.txt"]
     os.rmdir(paths.long_path(link))  # ジャンクションだけを外す（先は消えない）
     assert (outside / "keep.txt").read_text(encoding="utf-8") == "外"
+
+
+def test_is_link_entry_answers_like_is_link_and_reports_through_the_hook(tmp_path, monkeypatch):
+    """Issue #210: エントリだけで ``is_link`` と同じ答え。調べられなければ口に通知してリンクとして扱う。"""
+    (tmp_path / "folder").mkdir()
+    (tmp_path / "file.txt").write_text("x", encoding="utf-8")
+    make_dir_link(tmp_path / "dirlink", tmp_path / "folder")
+    with os.scandir(tmp_path) as stream:
+        entries = {entry.name: entry for entry in stream}
+    assert (
+        {name: paths.is_link_entry(entry) for name, entry in entries.items()}
+        == {name: paths.is_link(tmp_path / name) for name in entries}
+        == {"folder": False, "file.txt": False, "dirlink": True}
+    )
+
+    class Unverifiable:
+        path = str(tmp_path / "folder")
+
+        def is_symlink(self):
+            raise PermissionError(errno.EACCES, "denied", self.path)
+
+    reported = []
+    monkeypatch.setattr(paths, "on_link_check_failed", lambda path, error: reported.append((path, type(error))))
+    assert paths.is_link_entry(Unverifiable()) is True  # type: ignore[arg-type]
+    assert reported == [(str(tmp_path / "folder"), PermissionError)]
+
+    def broken(path, error):
+        raise RuntimeError("hook")
+
+    monkeypatch.setattr(paths, "on_link_check_failed", broken)
+    assert paths.is_link_entry(Unverifiable()) is True  # type: ignore[arg-type]  # 口の失敗で答えを変えない
