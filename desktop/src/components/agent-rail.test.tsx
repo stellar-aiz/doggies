@@ -164,10 +164,12 @@ describe("AgentRail 終了行（#1400）", () => {
     ]
     const { container } = wrap(<AgentRail onSelect={vi.fn()} />)
 
-    // 点滅は稼働中の 1 件だけ。終了は静的ドット + 消すボタン（×、#171）。
+    // 点滅は稼働中の 1 件だけ。終了は消すボタン（×、#171）だけ。
     expect(container.querySelectorAll(".animate-pulse").length).toBe(1)
     expect(screen.getByRole("button", { name: "ハスキー_ProjB を確認済みにして一覧から消す" }).querySelector("svg.lucide-x")).toBeTruthy()
-    expect(screen.getByLabelText("ハスキー 終了")).toBeTruthy()
+    // 状態は行の読み上げ名で判別できる（Issue #197: 見える印は行末だけ）。
+    expect(screen.getByRole("button", { name: /^ハスキー 稼働中/ }).textContent).toContain("分析中")
+    expect(screen.getByRole("button", { name: /^ハスキー 終了/ }).textContent).toContain("ハスキー_ProjB")
     // 成功を断定する語は使わない（登録側は成功 / 失敗を持たない）。
     expect(screen.queryByText("完了")).toBeNull()
   })
@@ -329,6 +331,50 @@ describe("AgentRail プロジェクト別の開閉と件数（Issue #153）", ()
     wrap(<AgentRail onSelect={vi.fn()} />)
     act(() => applyLanguage("en"))
     expect(screen.getByText("1 running · 1 finished")).toBeTruthy()
+  })
+})
+
+describe("AgentRail 行末の状態の枠（Issue #197）", () => {
+  // jsdom はレイアウトを計算しないので、中心位置が揃うことは UAT のスクリーンショットで確かめる。
+  // ここでは「行頭に点が無く、行末の同じ枠に点か × のどちらかだけが入る」構造を固定する。
+  const rowOf = (text: string) => screen.getByText(text).closest("button")!.parentElement!
+
+  it("稼働中は行末に点滅する点だけを置き、押せるものを置かない", () => {
+    runsMock.current = [run({ detail: "稼働中の作業" })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    const item = rowOf("稼働中の作業")
+    const [row, slot] = [...item.children]
+    expect(item.children.length).toBe(2)
+    expect(row.querySelector(".animate-pulse")).toBeNull()
+    expect(slot.tagName).toBe("SPAN")
+    expect(slot.getAttribute("aria-hidden")).toBe("true")
+    expect(slot.querySelector(".animate-pulse")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /一覧から消す$/ })).toBeNull()
+  })
+
+  it("終了は同じ枠に × だけを置き、行頭にも行末にも点を出さない", () => {
+    runsMock.current = [finishedRun({ detail: "終了した作業" })]
+    const { container } = wrap(<AgentRail onSelect={vi.fn()} />)
+
+    const item = rowOf("終了した作業")
+    const [row, slot] = [...item.children]
+    expect(item.children.length).toBe(2)
+    expect(row.querySelector(".rounded-full")).toBeNull()
+    expect(slot.tagName).toBe("BUTTON")
+    expect(slot.querySelector("svg.lucide-x")).toBeTruthy()
+    expect(container.querySelector(".animate-pulse")).toBeNull()
+  })
+
+  it("点の枠と × のボタンは同じ大きさ・位置の class を持つ（状態が変わっても作業名の幅が動かない）", () => {
+    runsMock.current = [run({ id: "r", detail: "稼働中の作業" }), finishedRun({ id: "f", detail: "終了した作業" })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    const slotClasses = (text: string) => rowOf(text).children[1].className.split(" ")
+    for (const cls of ["mt-1.5", "flex", "size-5", "shrink-0", "items-center", "justify-center"]) {
+      expect(slotClasses("稼働中の作業")).toContain(cls)
+      expect(slotClasses("終了した作業")).toContain(cls)
+    }
   })
 })
 
