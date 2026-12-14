@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from "react"
 import type { WorkspaceAgentKind } from "@/components/ai-agent/agents"
 import { recordAppDiagnostic } from "@/lib/app-log"
 
-type Pending = { from: WorkspaceAgentKind; to: WorkspaceAgentKind; start: number }
+type Measuring = { from: WorkspaceAgentKind; to: WorkspaceAgentKind; start: number; frame?: number }
 
 /**
  * 犬のタブ切替えの所要時間を applog の `agent_tab` に 1 行残す（Issue #213）。
@@ -15,54 +15,47 @@ type Pending = { from: WorkspaceAgentKind; to: WorkspaceAgentKind; start: number
  * 同じタブの再選択・タブ操作以外の変更は記録しない。計測中に別の選択で上書きされた、
  * 画面が非表示になった、破棄されたときはその計測を捨てる。計測や記録の失敗で切替えを止めない。
  *
- * 返す関数はタブの `onValueChange` で、表示を切り替える前に呼ぶ。
+ * 返す関数がタブの `onValueChange`。計測を始めてから `select` で表示を切り替える。
  */
-export function useAgentTabTiming(shown: WorkspaceAgentKind): (next: WorkspaceAgentKind) => void {
-  const pending = useRef<Pending | null>(null)
-  const frame = useRef<number | null>(null)
+export function useAgentTabTiming(
+  shown: WorkspaceAgentKind, select: (next: WorkspaceAgentKind) => void,
+): (next: WorkspaceAgentKind) => void {
+  const measuring = useRef<Measuring | null>(null)
 
   const discard = useCallback(() => {
-    pending.current = null
-    if (frame.current !== null) {
-      try { cancelAnimationFrame(frame.current) } catch { /* 計測の失敗で切替えを止めない */ }
-      frame.current = null
-    }
+    const frame = measuring.current?.frame
+    if (frame !== undefined) cancelAnimationFrame(frame)
+    measuring.current = null
   }, [])
 
-  const begin = useCallback((next: WorkspaceAgentKind) => {
+  const onTab = useCallback((next: WorkspaceAgentKind) => {
     try {
       discard()
-      if (next === shown) return
-      pending.current = { from: shown, to: next, start: performance.now() }
-    } catch {
-      pending.current = null
-    }
-  }, [shown, discard])
+      if (next !== shown) measuring.current = { from: shown, to: next, start: performance.now() }
+    } catch { /* 計測の失敗で切替えを止めない */ }
+    select(next)
+  }, [shown, select, discard])
 
   // 切替え先が DOM に反映された直後（描画前）に、次の描画直前のコールバックを予約する。
+  // 表示が切替え先と違うなら、タブ操作の結果ではない変化に重なったので捨てる。
   useLayoutEffect(() => {
-    const measuring = pending.current
-    if (!measuring || frame.current !== null) {
-      // 予約後に表示が変わったら、タブ操作の結果ではない変化に重なったので捨てる。
-      if (measuring && measuring.to !== shown) discard()
-      return
-    }
-    if (measuring.to !== shown) { discard(); return }
+    const current = measuring.current
+    if (!current) return
+    if (current.to !== shown) { discard(); return }
+    if (current.frame !== undefined) return
     try {
-      frame.current = requestAnimationFrame(() => {
-        frame.current = null
-        const done = pending.current
-        pending.current = null
-        if (done !== measuring || document.visibilityState === "hidden") return
+      current.frame = requestAnimationFrame(() => {
+        measuring.current = null
+        if (document.visibilityState === "hidden") return
         try {
           recordAppDiagnostic({
-            event: "agent_tab", from: done.from, to: done.to,
-            duration_ms: Math.round(performance.now() - done.start),
+            event: "agent_tab", from: current.from, to: current.to,
+            duration_ms: Math.round(performance.now() - current.start),
           })
         } catch { /* 記録の失敗で次の切替えを止めない */ }
       })
     } catch {
-      discard()
+      measuring.current = null
     }
   }, [shown, discard])
 
@@ -76,5 +69,5 @@ export function useAgentTabTiming(shown: WorkspaceAgentKind): (next: WorkspaceAg
     }
   }, [discard])
 
-  return begin
+  return onTab
 }

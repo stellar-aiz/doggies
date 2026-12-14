@@ -24,6 +24,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   log.record.mockReset()
+  select.mockReset()
 })
 
 function setVisibility(state: DocumentVisibilityState) {
@@ -34,8 +35,9 @@ function flushFrames() {
   frames.clear()
   act(() => { for (const cb of pending) cb(now) })
 }
+const select = vi.fn()
 function mount(initial: WorkspaceAgentKind) {
-  return renderHook(({ shown }) => useAgentTabTiming(shown), { initialProps: { shown: initial } })
+  return renderHook(({ shown }) => useAgentTabTiming(shown, select), { initialProps: { shown: initial } })
 }
 /** タブ操作: 受付で計測を始め、表示を切り替える。 */
 function switchTab(hook: ReturnType<typeof mount>, next: WorkspaceAgentKind) {
@@ -122,6 +124,10 @@ it("lets the switch and the next switch happen when timing or logging fails (AC-
 
   vi.stubGlobal("requestAnimationFrame", () => { throw new Error("frame") })
   expect(() => switchTab(hook, "plan")).not.toThrow()
+  vi.spyOn(performance, "now").mockImplementationOnce(() => { throw new Error("clock") })
+  hook.result.current("work")
+  hook.rerender({ shown: "plan" })
+  expect(select.mock.calls.map(([k]) => k)).toEqual(["work", "plan", "work"])
 
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { frames.set(nextFrame, cb); return nextFrame++ })
   switchTab(hook, "meeting")

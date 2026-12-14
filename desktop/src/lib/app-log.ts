@@ -16,6 +16,8 @@ export function appendAppLog(message: string): Promise<void> {
   return invoke('app_log_write', { message })
 }
 
+type AppAgent = 'meeting' | 'work' | 'dev' | 'plan'
+
 /** Fixed diagnostic fields only. Native adds instance/PID/window to every record (#2414). */
 export type AppDiagnostic = {
   event: 'renderer_error' | 'renderer_rejection' | 'child_spawn' | 'child_close' | 'child_error' |
@@ -39,11 +41,11 @@ export type AppDiagnostic = {
   extras_decision?: 'confirmed' | 'untouched' | 'modified_unconfirmed' | 'dismissed'
   extras_steps?: string[]
   extras_reason?: 'minutes_not_written' | 'catalog_unavailable' | 'busy' | 'spawn_failed' | 'nothing_selected' | 'cli_skipped'
-  agent?: 'meeting' | 'work' | 'dev' | 'plan'
+  agent?: AppAgent
   // 犬のタブ切替え（Issue #213）。切替え元・先と、操作の受付から切替え先を反映した後の
   // 最初の描画直前までの ms（描画時間の近似値）。案件のパス・名前・会話内容は載せない。
-  from?: 'meeting' | 'work' | 'dev' | 'plan'
-  to?: 'meeting' | 'work' | 'dev' | 'plan'
+  from?: AppAgent
+  to?: AppAgent
   duration_ms?: number
   // plugin の入口（#2716）。plugin 名と動作と件数だけ。入力値・引数・パスは載せない。
   action?: 'list_failed' | 'ran' | 'refused' | 'granted' | 'grant_failed'
