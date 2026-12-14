@@ -40,6 +40,9 @@ export function StageModels({ initial, saving, pending }: SaveState & { initial:
       <summary className="cursor-pointer font-medium">{uiT("高度な設定")}</summary>
       {open && <>
         <p className="mt-3 text-xs text-muted-foreground">
+          {uiT("Doggies は処理ごとに適したモデルを指定しています。アプリの更新に伴い、指定モデルが変わることがあります。")}
+        </p>
+        <p className="mt-1 text-xs text-muted-foreground">
           {uiT("編集先を選んでも既定のプロバイダーは変わりません。保存したモデルは会話の再開を含む次回の実行から使います。")}
         </p>
         <div className="my-3 flex items-center gap-2">
@@ -63,7 +66,7 @@ function ModelList({ backend, saving, pending }: SaveState & { backend: LlmBacke
   const [choices, setChoices] = useState<string[] | null>(null)
   const [retry, setRetry] = useState(0)
   const [error, setError] = useState("")
-  const [draft, setDraft] = useState<Record<string, string>>({})
+  const [draft, setDraft] = useState<Record<string, { manual: boolean; model: string }>>({})
   useEffect(() => {
     let live = true
     listStageModels(REPO_ROOT, backend).then(data => { if (live) setRows(data) })
@@ -116,24 +119,41 @@ function ModelList({ backend, saving, pending }: SaveState & { backend: LlmBacke
     {rows?.map((row, i) => {
       const id = row.dog + "-" + row.stage
       const current = row.source === "user" ? row.model ?? "" : ""
-      const value = draft[id] ?? current
+      const { manual, model } = draft[id] ?? { manual: !!current, model: current }
+      const value = manual ? model.trim() : ""
+      const label = uiT(stageLabels[id] ?? row.stage)
+      const missing = (name: string | null | undefined) => !!name && !!choices?.length && !choices.includes(name)
+      const edit = (manual: boolean, model: string) => setDraft(old => ({ ...old, [id]: { manual, model } }))
       return <div key={id}>
         {rows[i - 1]?.dog !== row.dog && <h3 className="mt-4 font-semibold capitalize">{row.dog}</h3>}
-        <div className="space-y-1 border-b py-2">
-          <label htmlFor={id} className="flex flex-wrap justify-between gap-1">
-            {uiT(stageLabels[id] ?? row.stage)}
-            <span className="text-xs text-muted-foreground">{uiT("既定")} {row.default_model ?? "—"}
-              {current && <> · {uiT("指定")} {current}</>}</span>
-          </label>
-          <div className="flex items-center gap-1">
-            <Input id={id} className="min-w-0" list="stage-models" value={value} placeholder={row.default_model ?? "—"}
-              disabled={saving || !row.default_model} onChange={e => setDraft({ ...draft, [id]: e.target.value })} />
-            <Button size="sm" disabled={saving || !value.trim() || value === current}
-              onClick={() => void save(id, value)}>{uiT("保存")}</Button>
-            <Button size="sm" variant="ghost" disabled={saving || !current}
-              onClick={() => void save(id, "")}>{uiT("既定に戻す")}</Button>
+        <fieldset className="mt-3 min-w-0 space-y-2 border-b pb-3" disabled={saving || !row.default_model}>
+          <legend className="mb-2 font-medium">{label}</legend>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2">
+              <input type="radio" name={id} checked={!manual} onChange={() => edit(false, model)} />
+              {uiT("Doggies に任せる")}
+              <span className="break-all text-xs text-muted-foreground">{row.default_model ?? "—"}</span>
+            </label>
+            {missing(row.default_model) && <span className="text-xs text-amber-700 dark:text-amber-400">
+              {uiT("既定モデルが候補にありません。")}
+            </span>}
           </div>
-        </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2">
+              <input type="radio" name={id} checked={manual} onChange={() => edit(true, model)} />
+              {uiT("自分で指定する")}
+            </label>
+            <Input id={id} className="min-w-32 flex-1" list="stage-models" value={model}
+              aria-label={label} placeholder={uiT("モデル名を選択または入力")}
+              disabled={!manual} onChange={e => edit(true, e.target.value)} />
+            <Button size="sm" disabled={(manual && !value) || value === current}
+              onClick={() => void save(id, value)}>{uiT("保存")}</Button>
+          </div>
+          {manual && missing(value) && value !== row.default_model &&
+            <p className="text-xs text-amber-700 dark:text-amber-400" role="status">
+              {uiT("指定モデルが候補にありません。利用できるか確認してください。")}
+            </p>}
+        </fieldset>
       </div>
     })}
   </>

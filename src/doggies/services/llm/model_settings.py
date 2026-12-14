@@ -45,7 +45,7 @@ class ModelSelection:
         if self.source == "user" and len(error.args) == 1 and isinstance(error.args[0], str):
             error.args = (
                 f"{error}（{stage} / {backend} / {self.model}。"
-                "設定 → AIプロバイダー → 高度な設定で指定を確認するか「既定に戻す」を選んでください）",
+                "設定 → AIプロバイダー → 高度な設定で指定を確認するか「Doggies に任せる」を選んで保存してください）",
             )
 
 

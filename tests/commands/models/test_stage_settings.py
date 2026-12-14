@@ -102,7 +102,7 @@ async def test_rejected_model():
     be._client = _result_client(is_error=True, result="model not found")
     with pytest.raises(TurnErrorResult) as caught:
         await be._collect_result()
-    assert all(t in str(caught.value) for t in ["husky-chat", "sonnet", "claude", "既定に戻す"])
+    assert all(t in str(caught.value) for t in ["husky-chat", "sonnet", "claude", "Doggies に任せる"])
     print("AC-8", caught.value)
 
 

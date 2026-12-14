@@ -30,5 +30,5 @@
 `doggies models list --backend claude --json` の `default_model` が既定値、
 `model` が次回の値。`doggies models available --backend claude --json` の
 `models_available` は候補で、利用権限の保証はない。Codex は `--backend codex`。
-拒否されたら設定の「AIプロバイダー」→「高度な設定」で該当処理を既定に戻す。
+拒否されたら設定の「AIプロバイダー」→「高度な設定」で該当処理の「Doggies に任せる」を選んで保存する。
 隔離した子には接続先別の指定だけを `DOGGIES_STAGE_MODELS` で渡す。
