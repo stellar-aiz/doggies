@@ -366,15 +366,14 @@ describe("AgentRail 行末の状態の枠（Issue #197）", () => {
     expect(container.querySelector(".animate-pulse")).toBeNull()
   })
 
-  it("点の枠と × のボタンは同じ大きさ・位置の class を持つ（状態が変わっても作業名の幅が動かない）", () => {
+  it("点の枠の大きさ・位置の class はすべて × のボタンにもある（状態が変わっても作業名の幅が動かない）", () => {
     runsMock.current = [run({ id: "r", detail: "稼働中の作業" }), finishedRun({ id: "f", detail: "終了した作業" })]
     wrap(<AgentRail onSelect={vi.fn()} />)
 
     const slotClasses = (text: string) => rowOf(text).children[1].className.split(" ")
-    for (const cls of ["mt-1.5", "flex", "size-5", "shrink-0", "items-center", "justify-center"]) {
-      expect(slotClasses("稼働中の作業")).toContain(cls)
-      expect(slotClasses("終了した作業")).toContain(cls)
-    }
+    const dotSlot = slotClasses("稼働中の作業")
+    expect(dotSlot).toContain("size-5")
+    expect(slotClasses("終了した作業")).toEqual(expect.arrayContaining(dotSlot))
   })
 })
 

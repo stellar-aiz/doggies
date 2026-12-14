@@ -2,6 +2,7 @@ import { useState } from "react"
 import { ChevronDown, ChevronRight, X } from "lucide-react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
+import { cn } from "@/lib/utils"
 import { detailLabel, dogName, dogProject, primaryLabel } from "@/components/agent-run-label"
 import { RunningDot } from "@/components/running-dot"
 import {
@@ -130,7 +131,7 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
       {finished ? (
         <button
           type="button"
-          className={`${STATUS_SLOT} rounded-md text-sidebar-foreground outline-hidden ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2`}
+          className={cn(STATUS_SLOT, "rounded-md text-sidebar-foreground outline-hidden ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2")}
           onClick={() => onDismiss(run.id)}
           aria-label={uiT("{{value0}} を確認済みにして一覧から消す", { value0: primary })}
           title={uiT("確認済みにして一覧から消す")}
