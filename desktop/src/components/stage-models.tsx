@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react"
 import { emitTo } from "@tauri-apps/api/event"
+import { Check, ChevronDown } from "lucide-react"
+import { AGENTS } from "@/components/ai-agent/agents"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
@@ -39,20 +42,21 @@ export function StageModels({ initial, saving, pending }: SaveState & { initial:
     <details onToggle={e => setOpen(e.currentTarget.open)} className="border-t pt-3 text-sm">
       <summary className="cursor-pointer font-medium">{uiT("高度な設定")}</summary>
       {open && <>
-        <p className="mt-3 text-xs text-muted-foreground">
-          {uiT("Doggies は処理ごとに適したモデルを指定しています。アプリの更新に伴い、指定モデルが変わることがあります。")}
-        </p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {uiT("編集先を選んでも既定のプロバイダーは変わりません。保存したモデルは会話の再開を含む次回の実行から使います。")}
-        </p>
-        <div className="my-3 flex items-center gap-2">
-          {uiT("編集先")}
-          {(["claude", "codex"] as const).map(id =>
-            <Button key={id} size="sm" variant={id === backend ? "default" : "outline"}
-              aria-pressed={id === backend} disabled={saving} onClick={() => setBackend(id)}>
-              {id === "claude" ? "Claude" : "Codex"}
-            </Button>)}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold">{uiT("モデル設定")}</h3>
+          <div role="group" aria-label={uiT("編集先")} title={uiT("既定のプロバイダーは変わりません。")}
+            className="flex rounded-lg bg-muted p-1">
+            {(["claude", "codex"] as const).map(id =>
+              <Button key={id} size="sm" variant="ghost" type="button"
+                className="h-7 text-xs text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
+                aria-pressed={id === backend} disabled={saving} onClick={() => setBackend(id)}>
+                {id === "claude" ? "Claude" : "Codex"}
+              </Button>)}
+          </div>
         </div>
+        <p className="mt-2 mb-3 text-xs text-muted-foreground">
+          {uiT("変更は会話の再開を含む次回の実行から反映されます。青い印は個人指定です。")}
+        </p>
       </>}
       {(open || saving) && <ModelList key={backend} backend={backend} saving={saving}
         pending={pending} />}
@@ -65,12 +69,12 @@ function ModelList({ backend, saving, pending }: SaveState & { backend: LlmBacke
   const [rows, setRows] = useState<DoggiesModelEntry[] | null>(null)
   const [choices, setChoices] = useState<string[] | null>(null)
   const [retry, setRetry] = useState(0)
-  const [error, setError] = useState("")
-  const [draft, setDraft] = useState<Record<string, { manual: boolean; model: string }>>({})
+  const [error, setError] = useState<{ id?: string; message: string } | null>(null)
+  const [savingId, setSavingId] = useState("")
   useEffect(() => {
     let live = true
     listStageModels(REPO_ROOT, backend).then(data => { if (live) setRows(data) })
-      .catch(err => { if (live) setError(String(err)) })
+      .catch(err => { if (live) setError({ message: String(err) }) })
     return () => { live = false }
   }, [backend])
   useEffect(() => {
@@ -81,31 +85,34 @@ function ModelList({ backend, saving, pending }: SaveState & { backend: LlmBacke
   }, [backend, retry])
 
   async function save(id: string, value: string) {
+    setSavingId(id)
     pending(true)
-    setError("")
+    setError(null)
     try {
       await setStageModel(REPO_ROOT, backend, id, value)
-      // 表示値と出典は保存後の一覧から取得し、ほかの行の編集中の値を保つ。
+      // 表示値と出典は保存後の一覧から取得する。
       const [list, notification] = await Promise.allSettled([
         listStageModels(REPO_ROOT, backend),
         emitTo("main", "llm-backend-changed"),
       ])
       if (list.status === "fulfilled") {
         setRows(list.value)
-        setDraft(old => {
-          const next = { ...old }
-          delete next[id]
-          return next
-        })
       }
       if (list.status === "rejected" || notification.status === "rejected") {
-        setError(uiT("保存しましたが、表示を更新できませんでした。設定を開き直してください。"))
+        setError({ id, message: uiT("保存しましたが、表示を更新できませんでした。設定を開き直してください。") })
       }
     } catch (err) {
-      setError(String(err))
+      setError({ id, message: String(err) })
     } finally {
+      setSavingId("")
       pending(false)
     }
+  }
+
+  const groups = new Map<string, DoggiesModelEntry[]>()
+  for (const row of rows ?? []) {
+    const group = AGENTS.find(agent => agent.dogId === row.dog)?.dogId ?? "common"
+    groups.set(group, [...(groups.get(group) ?? []), row])
   }
 
   return <>
@@ -113,48 +120,110 @@ function ModelList({ backend, saving, pending }: SaveState & { backend: LlmBacke
       choices.length === 0 && <p role="status">{uiT("候補を取得できません。直接入力できます。")}
         <Button variant="link" size="sm" onClick={() => { setChoices(null); setRetry(retry + 1) }}>{uiT("再取得")}</Button>
       </p>}
-    {error && <p role="alert" className="text-destructive">{error}</p>}
-    <datalist id="stage-models">{choices?.map(value => <option key={value} value={value} />)}</datalist>
+    {error && !error.id && <p role="alert" className="text-destructive">{error.message}</p>}
     {!rows && !error && <p role="status">{uiT("現在の設定を読み込み中…")}</p>}
-    {rows?.map((row, i) => {
-      const id = row.dog + "-" + row.stage
-      const current = row.source === "user" ? row.model ?? "" : ""
-      const { manual, model } = draft[id] ?? { manual: !!current, model: current }
-      const value = manual ? model.trim() : ""
-      const label = uiT(stageLabels[id] ?? row.stage)
-      const missing = (name: string | null | undefined) => !!name && !!choices?.length && !choices.includes(name)
-      const edit = (manual: boolean, model: string) => setDraft(old => ({ ...old, [id]: { manual, model } }))
-      return <div key={id}>
-        {rows[i - 1]?.dog !== row.dog && <h3 className="mt-4 font-semibold capitalize">{row.dog}</h3>}
-        <fieldset className="mt-3 min-w-0 space-y-2 border-b pb-3" disabled={saving || !row.default_model}>
-          <legend className="mb-2 font-medium">{label}</legend>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-2">
-              <input type="radio" name={id} checked={!manual} onChange={() => edit(false, model)} />
-              {uiT("Doggies に任せる")}
-              <span className="break-all text-xs text-muted-foreground">{row.default_model ?? "—"}</span>
-            </label>
-            {missing(row.default_model) && <span className="text-xs text-amber-700 dark:text-amber-400">
-              {uiT("既定モデルが候補にありません。")}
-            </span>}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-2">
-              <input type="radio" name={id} checked={manual} onChange={() => edit(true, model)} />
-              {uiT("自分で指定する")}
-            </label>
-            <Input id={id} className="min-w-32 flex-1" list="stage-models" value={model}
-              aria-label={label} placeholder={uiT("モデル名を選択または入力")}
-              disabled={!manual} onChange={e => edit(true, e.target.value)} />
-            <Button size="sm" disabled={(manual && !value) || value === current}
-              onClick={() => void save(id, value)}>{uiT("保存")}</Button>
-          </div>
-          {manual && missing(value) && value !== row.default_model &&
-            <p className="text-xs text-amber-700 dark:text-amber-400" role="status">
-              {uiT("指定モデルが候補にありません。利用できるか確認してください。")}
-            </p>}
-        </fieldset>
-      </div>
+    {Array.from(groups, ([dog, entries]) => {
+      const count = entries.filter(row => row.source === "user").length
+      const avatar = AGENTS.find(agent => agent.dogId === dog)?.avatar
+      return <details key={dog} open className="group border-t py-2">
+        <summary className="flex cursor-pointer items-center gap-2 px-1 py-1.5 font-semibold">
+          <img className="size-7 rounded-full bg-muted" src={avatar || "/avatars/doggies_logo.png"} alt="" />
+          <span className="mr-auto capitalize">{dog === "common" ? uiT("共通") : dog}</span>
+          {count > 0 && <span className="text-xs font-normal text-muted-foreground">
+            {uiT("個人指定 {{n}} 件", { n: count })}
+          </span>}
+          <ChevronDown className="size-4 -rotate-90 group-open:rotate-0" />
+        </summary>
+        {entries.map(row => {
+          const id = row.dog + "-" + row.stage
+          return <ModelRow key={id} id={id} row={row} choices={choices}
+            error={error?.id === id ? error.message : undefined}
+            disabled={saving || !row.default_model} busy={savingId === id}
+            save={value => void save(id, value)} />
+        })}
+      </details>
     })}
   </>
+}
+
+function ModelRow({ id, row, choices, error, disabled, busy, save }: {
+  id: string
+  row: DoggiesModelEntry
+  choices: string[] | null
+  error?: string
+  disabled: boolean
+  busy: boolean
+  save: (value: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState<string | null>(null)
+  const label = uiT(stageLabels[id] ?? row.stage)
+  const personal = row.source === "user"
+  const current = personal ? row.model ?? "" : ""
+  const value = draft?.trim() ?? ""
+  const missing = (name?: string | null) => !!name && !!choices?.length && !choices.includes(name)
+  const warning = "pb-1 text-right text-xs text-amber-700 dark:text-amber-400"
+
+  function choose(model: string) {
+    setOpen(false)
+    if (!disabled && model !== current) save(model)
+  }
+
+  return <div className="rounded-md pr-1 pl-10 hover:bg-muted/60 has-[[data-state=open]]:bg-muted/60">
+    <div className="flex min-h-9 items-center justify-between gap-2">
+      <span>{label}</span>
+      <Popover open={open} onOpenChange={next => { setDraft(null); setOpen(next) }}>
+        <PopoverTrigger asChild>
+          <button type="button" id={id} disabled={disabled}
+            aria-label={[label, uiT(personal ? "指定" : "既定"), row.model].join(" ")}
+            className="flex text-sm max-w-[60%] cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-accent disabled:cursor-default data-[personal=true]:font-semibold data-[personal=true]:text-sky-700 dark:data-[personal=true]:text-sky-300"
+            data-personal={personal}>
+            {personal && <span className="size-1.5 shrink-0 rounded-full bg-current" />}
+            <span className="break-all">{busy ? uiT("設定を保存中…") : row.model ?? "—"}</span>
+            <ChevronDown className="size-4 shrink-0" />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="end" collisionPadding={8} aria-label={label}
+          className="max-h-(--radix-popover-content-available-height) max-w-[95vw] overflow-y-auto rounded-xl p-2 text-sm">
+          {draft === null ? <>
+            <button type="button" onClick={() => choose("")} aria-pressed={!personal}
+              className="flex w-full items-center justify-between gap-2 rounded-md p-2 text-sm text-left hover:bg-accent">
+              <span>{uiT("Doggies に任せる")}
+                <span className="mt-1 block break-all text-xs text-muted-foreground">
+                  {row.default_model} · {uiT("アプリの更新に追従")}
+                </span>
+              </span>
+              {!personal && <Check className="size-4 shrink-0" />}
+            </button>
+            <div className="my-1 border-y py-1">
+              {choices?.map(model =>
+                <button type="button" key={model} aria-pressed={model === current}
+                  onClick={() => choose(model)}
+                  className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-left break-all hover:bg-accent aria-pressed:bg-sky-50 aria-pressed:text-sky-700 dark:aria-pressed:bg-sky-950 dark:aria-pressed:text-sky-300">
+                  {model}{model === current && <Check className="size-4 shrink-0" />}
+                </button>)}
+            </div>
+            <button type="button" className="w-full rounded-md p-2 text-sm text-left hover:bg-accent"
+              onClick={() => setDraft(current)}>{uiT("その他を入力…")}</button>
+          </> : <form className="space-y-2" onSubmit={e => { e.preventDefault(); if (value) choose(value) }}>
+            <label className="block">{uiT("モデル名")}
+              <Input autoFocus className="mt-1" value={draft} onChange={e => setDraft(e.target.value)} />
+            </label>
+            {missing(value) && <p role="status" className={warning}>
+              {uiT("指定モデルが候補にありません。利用できるか確認してください。")}
+            </p>}
+            <div className="flex justify-end gap-1">
+              <Button type="button" size="sm" variant="ghost" onClick={() => setDraft(null)}>{uiT("キャンセル")}</Button>
+              <Button type="submit" size="sm" disabled={disabled || !value || value === current}>{uiT("保存")}</Button>
+            </div>
+          </form>}
+        </PopoverContent>
+      </Popover>
+    </div>
+    {error && <p role="alert" className="pb-1 text-right text-xs break-words text-destructive">{error}</p>}
+    {missing(row.default_model) && <p role="status" className={warning}>{uiT("既定モデルが候補にありません。")}</p>}
+    {missing(current) && current !== row.default_model && <p role="status" className={warning}>
+      {uiT("指定モデルが候補にありません。利用できるか確認してください。")}
+    </p>}
+  </div>
 }
