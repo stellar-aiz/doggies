@@ -28,6 +28,7 @@ from doggies.cli import cli
 from doggies.commands import session_lock
 from doggies.commands.doberman import minutes_bury
 from doggies.commands.shepherd import session_guard
+from tests.commands.conftest import read_runlog_events
 
 TS = "20261014-103000"
 OTHER_TS = "20261015-103000"
@@ -100,8 +101,7 @@ def _moved(project: Path) -> bool:
 
 def _lock_events(project: Path, run_kind: str) -> list[dict]:
     run = sorted((project / ".doggies/logs/doberman").glob(f"*-{run_kind}*"))[-1]
-    lines = (run / "events.jsonl").read_text(encoding="utf-8").splitlines()
-    payloads = [json.loads(line).get("payload", {}) for line in lines]
+    payloads = [event.get("payload", {}) for event in read_runlog_events(run)]
     return [p for p in payloads if p.get("component") == "session_lock"]
 
 
@@ -123,12 +123,8 @@ def _groom_excluded(project: Path) -> set[tuple[str, str]]:
     result = CliRunner().invoke(cli, ["doberman", "groom", str(project), "--json"])
     assert result.exit_code == 0, result.output
     run = sorted((project / ".doggies/logs/doberman").glob("*-groom*"))[-1]
-    lines = (run / "events.jsonl").read_text(encoding="utf-8").splitlines()
-    return {
-        (p["id"], p["reason"])
-        for line in lines
-        if (record := json.loads(line))["event"] == "groom_excluded" and "id" in (p := record["payload"])
-    }
+    excluded = [e["payload"] for e in read_runlog_events(run) if e["event"] == "groom_excluded"]
+    return {(p["id"], p["reason"]) for p in excluded if "id" in p}
 
 
 def test_every_meeting_acquisition_leaves_the_project_untouched(tmp_path, local):
