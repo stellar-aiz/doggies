@@ -27,8 +27,7 @@ def collect_model_entries(
     entries: list[dict] = []
     for name, spec in stage_map.items():
         dog, stage = _split_name(name)
-        effective = model_settings.configured(spec, backend, values)
-        model = getattr(effective.models, backend)
+        selection = model_settings.resolve_model(spec, backend, user=values.get(name))
         reason = unavailable_reason(spec, backend)
         entries.append(
             {
@@ -36,13 +35,13 @@ def collect_model_entries(
                 "stage": stage,
                 "backend": backend,
                 "backend_source": backend_source,
-                "model": model,
+                "model": selection.model,
                 "available": reason is None,
                 "unavailable_reason": reason,
                 "impact": "この stage は起動できません" if reason else None,
                 "remedy": "対応している backend を選んでください" if reason else None,
-                "source": "user" if effective.user_model else "frontmatter",
-                "default_model": getattr(spec.models, backend),
+                "source": selection.source,
+                "default_model": selection.default_model,
                 "effort": spec.effort,
                 "effort_source": "frontmatter" if spec.effort is not None else "provider_default",
             }

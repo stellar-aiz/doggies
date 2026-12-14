@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import replace
+from dataclasses import dataclass
+from typing import Literal
 
 from doggies.models.settings import Settings
 from doggies.services.llm.ports import StageSpec
@@ -31,17 +32,30 @@ def child_models(backend: str) -> dict[str, str]:
     return {_ENV: json.dumps(values)} if values else {}
 
 
-def configured(spec: StageSpec, backend: str, values: dict[str, str]) -> StageSpec:
-    model = values.get(spec.name)
-    if not model or not getattr(spec.models, backend, None):
-        return spec
-    return replace(spec, models=replace(spec.models, **{backend: model}), user_model=model)
+@dataclass(frozen=True)
+class ModelSelection:
+    """処理の宣言と区別し、起動時に確定した値とその出典を一緒に渡す。"""
+
+    default_model: str | None
+    model: str | None
+    source: Literal["frontmatter", "user", "runtime"]
+
+    def explain_failure(self, stage: str, backend: str, error: Exception) -> None:
+        """既存の例外分類と原因を保って、指定の確認方法を添える。"""
+        if self.source == "user" and len(error.args) == 1 and isinstance(error.args[0], str):
+            error.args = (
+                f"{error}（{stage} / {backend} / {self.model}。"
+                "設定 → AIプロバイダー → 高度な設定で指定を確認するか「既定に戻す」を選んでください）",
+            )
 
 
-def explain_failure(spec: StageSpec, backend: str, error: Exception) -> None:
-    """既存の例外分類と原因を保って、指定の確認方法を添える。"""
-    if spec.user_model and len(error.args) == 1 and isinstance(error.args[0], str):
-        error.args = (
-            f"{error}（{spec.name} / {backend} / {spec.user_model}。"
-            "設定 → AIプロバイダー → 高度な設定で指定を確認するか「既定に戻す」を選んでください）",
-        )
+def resolve_model(
+    spec: StageSpec, backend: str, *, user: str | None = None, runtime: str | None = None
+) -> ModelSelection:
+    """未対応の接続先は指定で有効にしない。既定値と同じ指定でも出典を残す。"""
+    default = getattr(spec.models, backend, None)
+    if default and runtime:
+        return ModelSelection(default, runtime, "runtime")
+    if default and user:
+        return ModelSelection(default, user, "user")
+    return ModelSelection(default, default, "frontmatter")

@@ -29,7 +29,7 @@ etc.) ``N=1`` and the lifecycle is identical.
 
 from __future__ import annotations
 
-from doggies.services.llm.model_settings import explain_failure
+from doggies.services.llm.model_settings import ModelSelection, resolve_model
 
 import asyncio
 import base64
@@ -1188,8 +1188,9 @@ class ClaudeBackend:
 
     accepts_images = True  # 規則 11（#3560）
 
-    def __init__(self, *, spec: "StageSpec", ctx: StageContext) -> None:
+    def __init__(self, *, spec: "StageSpec", ctx: StageContext, selection: ModelSelection | None = None) -> None:
         self._spec = spec
+        self._selection = selection or resolve_model(spec, "claude", runtime=ctx.model_hint())
         self._ctx = ctx
         self._client: ClaudeSDKClient | None = None
         # 直近の ``turn()`` で送った prompt の uuid（#2463。replay と突き合わせる）。
@@ -1263,7 +1264,7 @@ class ClaudeBackend:
 
             runlog = current_runlog()
             translated = self._augment_process_error(e, runlog=runlog)
-            explain_failure(self._spec, "claude", translated)
+            self._selection.explain_failure(self._spec.name, "claude", translated)
             if isinstance(translated, BackendFailure):
                 _dog, stage = split_spec_name(self._spec.name)
                 record_backend_failure(
@@ -1671,7 +1672,7 @@ class ClaudeBackend:
             # が無ければ ``_scoped_skills`` が ``None`` を返すので、#1484 の絞り込みと
             # 二重にはならない。
             skills=skills,
-            model=ctx.model_hint() or spec.models.claude,
+            model=self._selection.model,
             effort=resolve_effort(spec, ctx)[0],
             max_turns=limits.max_turns if limits is not None else None,
             max_budget_usd=limits.max_cost_usd if limits is not None else None,
@@ -2191,7 +2192,7 @@ class ClaudeBackend:
 
                 record_turn_metrics(runlog, stage=stage, metrics=metrics)
                 error = self._error_result_exception(message, runlog=runlog)
-                explain_failure(self._spec, "claude", error)
+                self._selection.explain_failure(self._spec.name, "claude", error)
                 if isinstance(error, TurnBudgetExhausted):
                     error.partial_text = "\n\n".join(acc.texts)  # 上限停止でも途中の答えを残す（#2707）
                 raise error

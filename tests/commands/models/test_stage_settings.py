@@ -21,6 +21,7 @@ KEY = "llm.stage_models.claude.husky-chat"
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
+    monkeypatch.setattr(factory, "_logged_stages", set())
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
@@ -103,3 +104,33 @@ async def test_rejected_model():
         await be._collect_result()
     assert all(t in str(caught.value) for t in ["husky-chat", "sonnet", "claude", "既定に戻す"])
     print("AC-8", caught.value)
+
+
+@pytest.mark.parametrize(
+    ("user", "runtime", "expected", "source"),
+    [(None, None, "opus", "frontmatter"), ("opus", None, "opus", "user"), ("sonnet", "haiku", "haiku", "runtime")],
+)
+def test_selection_precedence(user, runtime, expected, source):
+    spec = stages()["husky-chat"]
+    selection = model_settings.resolve_model(spec, "claude", user=user, runtime=runtime)
+    assert (selection.default_model, selection.model, selection.source) == ("opus", expected, source)
+    unsupported = replace(spec, models=replace(spec.models, claude=None))
+    assert model_settings.resolve_model(unsupported, "claude", user=user, runtime=runtime).model is None
+
+
+def test_factory_keeps_declaration_and_samples_hint_once(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    spec = stages()["husky-chat"]
+    ctx = _CtxStub()
+    hint = Mock(side_effect=["haiku", "other"])
+    monkeypatch.setattr(ctx, "model_hint", hint)
+    with RunLog(cwd=tmp_path, dog="husky", run_kind="chat") as log:
+        backend = factory.resolve(spec, ctx=ctx, backend_name="claude")
+        assert isinstance(backend, ClaudeBackend)
+        assert backend._spec is spec
+        assert backend._build_options().model == "haiku"
+        rows = [json.loads(line) for line in log.events_path.read_text(encoding="utf-8").splitlines()]
+        payload = next(row["payload"] for row in rows if row["event"] == "llm_backend_resolved")
+        assert (payload["model"], payload["model_source"]) == ("haiku", "runtime")
+    hint.assert_called_once_with()

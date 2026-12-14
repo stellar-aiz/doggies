@@ -77,18 +77,27 @@ function ModelList({ backend, saving, pending }: SaveState & { backend: LlmBacke
     return () => { live = false }
   }, [backend, retry])
 
-  async function save(row: DoggiesModelEntry, value: string) {
-    const id = row.dog + "-" + row.stage
+  async function save(id: string, value: string) {
     pending(true)
     setError("")
     try {
       await setStageModel(REPO_ROOT, backend, id, value)
-      setRows(old => old?.map(item => item === row ? {
-        ...row, model: value || row.default_model || null, source: value ? "user" : "frontmatter",
-      } : item) ?? null)
-      setDraft(old => ({ ...old, [id]: value }))
-      await emitTo("main", "llm-backend-changed").catch(() =>
-        setError(uiT("保存しましたが、メイン画面を更新できませんでした。")))
+      // 表示値と出典は保存後の一覧から取得し、ほかの行の編集中の値を保つ。
+      const [list, notification] = await Promise.allSettled([
+        listStageModels(REPO_ROOT, backend),
+        emitTo("main", "llm-backend-changed"),
+      ])
+      if (list.status === "fulfilled") {
+        setRows(list.value)
+        setDraft(old => {
+          const next = { ...old }
+          delete next[id]
+          return next
+        })
+      }
+      if (list.status === "rejected" || notification.status === "rejected") {
+        setError(uiT("保存しましたが、表示を更新できませんでした。設定を開き直してください。"))
+      }
     } catch (err) {
       setError(String(err))
     } finally {
@@ -120,9 +129,9 @@ function ModelList({ backend, saving, pending }: SaveState & { backend: LlmBacke
             <Input id={id} className="min-w-0" list="stage-models" value={value} placeholder={row.default_model ?? "—"}
               disabled={saving || !row.default_model} onChange={e => setDraft({ ...draft, [id]: e.target.value })} />
             <Button size="sm" disabled={saving || !value.trim() || value === current}
-              onClick={() => void save(row, value)}>{uiT("保存")}</Button>
+              onClick={() => void save(id, value)}>{uiT("保存")}</Button>
             <Button size="sm" variant="ghost" disabled={saving || !current}
-              onClick={() => void save(row, "")}>{uiT("既定に戻す")}</Button>
+              onClick={() => void save(id, "")}>{uiT("既定に戻す")}</Button>
           </div>
         </div>
       </div>
