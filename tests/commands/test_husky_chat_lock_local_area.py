@@ -108,6 +108,19 @@ def test_other_dogs_keep_their_project_location(tmp_path, local):
     assert not (local / LOCAL_RELDIR).exists()
 
 
+def test_meeting_lock_exists_follows_a_row_switched_to_the_local_area(tmp_path, local, monkeypatch):
+    """存在の確かめも取得と同じ置き場を見る。Shepherd の行を切り替えても存在確認だけが project を見続けない。"""
+    pattern, reldir, _ = session_lock._SESSION_KINDS["shepherd"]
+    monkeypatch.setitem(session_lock._SESSION_KINDS, "shepherd", (pattern, reldir, True))
+    project = _project(tmp_path)
+    session_ts = "20261214-090000"
+    assert not session_lock.meeting_lock_exists(project, session_ts)
+    with session_lock.acquire_meeting_lock(project, session_ts):
+        pass
+    assert _files(project) == []
+    assert session_lock.meeting_lock_exists(project, session_ts)
+
+
 @pytest.mark.parametrize("value", [None, "", "relative\\path"])
 def test_unusable_local_area_is_refused_without_a_project_fallback(tmp_path, local, monkeypatch, value):
     """AC-9: 端末内の領域が分からなければ断り、project に代わりを作らない。理由は RunLog に名前で残る。"""

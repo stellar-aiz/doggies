@@ -34,6 +34,7 @@ import re
 import stat
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import NamedTuple
 
 from doggies.paths import is_reparse_stat
 from doggies.services.runlog import current_runlog
@@ -368,7 +369,8 @@ def _acquire(project_dir: Path, name: str, lock_reldir: Path, *, location: str =
 # ``sk1-…``; shepherd keys a recording session by its ``session_ts`` (#2893).
 # 会話のロックの置き場 ``session-locks/`` は、会話の名前を chat にした後も変えない（#3461。保存先と同じ扱い）。
 # The third column: on Windows the lock lives in the user's local area instead (#201). The rows
-# still False keep their project location until they move in their own change.
+# still False keep their project location until they move in their own change. Only ``_lock_place``
+# reads the second and third columns, so acquiring and ``meeting_lock_exists`` move together.
 _SESSION_KINDS: dict[str, tuple[re.Pattern[str], Path, bool]] = {
     "husky": (SESSION_KEY_RE, Path(".doggies/chat/husky/session-locks"), True),
     "doberman": (SESSION_KEY_RE, Path(".doggies/chat/doberman/session-locks"), False),
@@ -431,8 +433,25 @@ def _project_identity(project_dir: Path) -> str:
     return hashlib.sha256(os.path.normcase(final).encode("utf-8")).hexdigest()[:32]
 
 
-def _acquire_local(project_dir: Path, name: str, dog: str) -> SessionLock:
-    """Take the lock in the user's local area. Nothing is created in the project, even on failure."""
+class _LockPlace(NamedTuple):
+    """Where one lock lives: the chain is pinned from ``root`` down through ``reldir``."""
+
+    root: Path
+    reldir: Path
+    location: str
+
+
+def _lock_place(project_dir: Path, dog: str, name: str) -> _LockPlace:
+    """The one place that decides where ``dog``'s lock lives (#201).
+
+    Acquiring and checking existence both go through here, so switching a row of
+    ``_SESSION_KINDS`` to the local area moves every reader of that lock at once.
+    If the local area or the project's identity cannot be resolved the lock is
+    refused, never moved back into the project. Nothing is created here.
+    """
+    _pattern, lock_reldir, local_area = _SESSION_KINDS[dog]
+    if not (local_area and _uses_local_area()):
+        return _LockPlace(Path(project_dir), lock_reldir, "project")
     try:
         root = _local_area_root()
         identity = _project_identity(project_dir)
@@ -442,19 +461,23 @@ def _acquire_local(project_dir: Path, name: str, dog: str) -> SessionLock:
         if refusal is exc:
             raise
         raise refusal from exc
-    return _acquire(root, name, _LOCAL_AREA_RELDIR / identity / dog, location="local_area")
+    return _LockPlace(root, _LOCAL_AREA_RELDIR / identity / dog, "local_area")
 
 
-def acquire_session_lock(project_dir: Path, session_key: str, *, dog: str) -> SessionLock:
+def _validated(dog: str, session_key: object) -> str:
+    """The lock file name for ``session_key``, refused before any directory is opened."""
     kind = _SESSION_KINDS.get(dog)
     if kind is None:
         raise SessionLockError("invalid_session_dog")
-    pattern, lock_reldir, local_area = kind
-    if not isinstance(session_key, str) or not pattern.fullmatch(session_key):
+    if not isinstance(session_key, str) or not kind[0].fullmatch(session_key):
         raise SessionLockError("invalid_session_key")
-    if local_area and _uses_local_area():
-        return _acquire_local(project_dir, f"{session_key}.lock", dog)
-    return _acquire(project_dir, f"{session_key}.lock", lock_reldir)
+    return f"{session_key}.lock"
+
+
+def acquire_session_lock(project_dir: Path, session_key: str, *, dog: str) -> SessionLock:
+    name = _validated(dog, session_key)
+    place = _lock_place(project_dir, dog, name)
+    return _acquire(place.root, name, place.reldir, location=place.location)
 
 
 # The _SESSION_KINDS row for a meeting (a recording session keyed by its session_ts).
@@ -477,10 +500,9 @@ def meeting_lock_exists(project_dir: Path, session_ts: str) -> bool:
     processing it" may skip acquiring (acquiring would create a persistent file; #3205).
     Existence is not ownership: on True, ``acquire_meeting_lock`` decides busy or not.
     """
-    pattern, lock_reldir, _local_area = _SESSION_KINDS[_MEETING]
-    if not isinstance(session_ts, str) or not pattern.fullmatch(session_ts):
-        raise SessionLockError("invalid_session_key")
-    return (Path(project_dir) / lock_reldir / f"{session_ts}.lock").exists()
+    name = _validated(_MEETING, session_ts)
+    place = _lock_place(project_dir, _MEETING, name)
+    return (place.root / place.reldir / name).exists()
 
 
 def acquire_context_lock(project_dir: Path) -> SessionLock:
