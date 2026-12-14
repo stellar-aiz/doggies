@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from doggies.commands import chat_shutdown
+from doggies.commands import chat_shutdown, session_lock
 from doggies.services.llm import auth
 from tests.sized_file_fixtures import make_sized_file
 
@@ -28,9 +28,15 @@ def isolate_home(tmp_path_factory: pytest.TempPathFactory):
         mp.setenv("HOME", str(home))
         mp.setenv("USERPROFILE", str(home))  # Windows の ``Path.home()``
         # Windows の利用者の端末内の領域（Husky の会話のロックの置き場。#201）も tmp へ隔離する。
+        # 製品は Known Folder から引き環境変数を読まないので、このプロセスでは関数を差し替え、
+        # 子プロセスは tests/_site で揃える。
         local_area = home / "AppData" / "Local"
         local_area.mkdir(parents=True)
-        mp.setenv("LOCALAPPDATA", str(local_area))
+        mp.setattr(session_lock, "_local_app_data", lambda: str(local_area))
+        if os.name == "nt":
+            mp.setenv("DOGGIES_TEST_LOCAL_AREA", str(local_area))
+            site = str(Path(__file__).parent / "_site")
+            mp.setenv("PYTHONPATH", os.pathsep.join(filter(None, [site, os.environ.get("PYTHONPATH")])))
         if Path.home().resolve() != home.resolve():
             pytest.fail("test HOME isolation failed: Path.home() is not the temporary HOME")
         yield home

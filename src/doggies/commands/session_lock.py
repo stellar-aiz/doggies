@@ -14,11 +14,16 @@ the ancestors are metadata-only (#1544 / #2145). No new dependency or shared
 lock service is involved.
 
 On Windows the conversation locks of the dogs so marked in ``_SESSION_KINDS`` live in
-the user's local area (``%LOCALAPPDATA%\\doggies\\session-locks``), not in the
+the user's local area (``<Local AppData>\\doggies\\session-locks``), not in the
 project: a sync client (Box Drive) keeps failing to upload a held lock file
-(#201). The folder is named by the project's real location as the OS reports
-it for the open project root, so the same project reached through another
-drive letter maps to the same lock. The chain is pinned from the local area
+(#201). The local area is the Local AppData known folder as the shell resolves
+it for the OS user, never the ``LOCALAPPDATA`` variable: two processes of one
+user with different environments still meet at one lock. The folder is named
+by the project's real location as the OS reports it for the open project root,
+so the same project reached through another drive letter maps to the same
+lock. That project root handle (no delete sharing) is held until release, so
+the project and its ancestors cannot be renamed under a held lock and every
+other process reaches the same name. The chain is pinned from the local area
 root down; the project is not written. Exclusion holds for one machine and one
 OS user only. If the area or the project's identity cannot be resolved the
 lock is refused, never moved back into the project.
@@ -385,9 +390,47 @@ def _uses_local_area() -> bool:
     return os.name == "nt"
 
 
+# FOLDERID_LocalAppData
+_LOCAL_APP_DATA_ID = "F1B32785-6FBA-4FCF-9D55-7B8E7F157091"
+
+
+def _local_app_data() -> str:
+    """The Local AppData known folder of this OS user, as the shell resolves it (#201).
+
+    Not ``os.environ["LOCALAPPDATA"]``: a process started with another value would
+    otherwise reach another lock for the same conversation. Tests point this at a
+    temporary folder (``tests/conftest.py`` and ``tests/_site``).
+    """
+    if os.name != "nt":
+        raise SessionLockError("unsupported_windows_handle")
+    import ctypes
+    import uuid
+    from ctypes import wintypes
+
+    shell = ctypes.WinDLL("shell32", use_last_error=True)
+    ole = ctypes.WinDLL("ole32", use_last_error=True)
+    get_path = shell.SHGetKnownFolderPath
+    get_path.argtypes = [ctypes.c_char_p, wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
+    get_path.restype = ctypes.c_long
+    ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole.CoTaskMemFree.restype = None
+    buffer = ctypes.c_void_p()
+    folder_id = uuid.UUID(_LOCAL_APP_DATA_ID).bytes_le
+    try:
+        result = get_path(folder_id, 0, None, ctypes.byref(buffer))
+        if result != 0:
+            raise OSError(None, "SHGetKnownFolderPath failed", None, result & 0xFFFFFFFF)
+        return ctypes.wstring_at(buffer.value) if buffer.value else ""
+    finally:
+        ole.CoTaskMemFree(buffer)
+
+
 def _local_area_root() -> Path:
-    """``%LOCALAPPDATA%``: per user, per machine and not synced. Unset or relative is refused."""
-    value = os.environ.get("LOCALAPPDATA")
+    """The user's local area: per user, per machine and not synced. Unknown or relative is refused."""
+    try:
+        value = _local_app_data()
+    except OSError as exc:
+        raise SessionLockError("local_area_unavailable") from exc
     if not value or not os.path.isabs(value):
         raise SessionLockError("local_area_unavailable")
     return Path(value)
@@ -418,19 +461,22 @@ def _final_path(fd: int) -> str:
         size = length + 1
 
 
-def _project_identity(project_dir: Path) -> str:
+def _project_identity(project_dir: Path) -> tuple[int, str]:
     """Name the project by its real location, not by the spelling it was opened with (#201).
 
     The project root is opened like the pinned chain (a linked root is refused) and the OS
     reports where the handle points. Case is folded as Windows does. Hashed so that no
-    tenant path is written into the folder name.
+    tenant path is written into the folder name. Returns the open root handle with the
+    name: whoever holds the lock keeps it (no delete sharing), so the project cannot be
+    renamed to another name while the lock is held.
     """
     fd = _windows_open(Path(os.path.abspath(project_dir)), directory=True)
     try:
         final = _final_path(fd)
-    finally:
+    except BaseException:
         os.close(fd)
-    return hashlib.sha256(os.path.normcase(final).encode("utf-8")).hexdigest()[:32]
+        raise
+    return fd, hashlib.sha256(os.path.normcase(final).encode("utf-8")).hexdigest()[:32]
 
 
 class _LockPlace(NamedTuple):
@@ -439,6 +485,8 @@ class _LockPlace(NamedTuple):
     root: Path
     reldir: Path
     location: str
+    # Local area only: the open project root, owned by the caller (closed on release).
+    project_fd: int | None = None
 
 
 def _lock_place(project_dir: Path, dog: str, name: str) -> _LockPlace:
@@ -447,21 +495,23 @@ def _lock_place(project_dir: Path, dog: str, name: str) -> _LockPlace:
     Acquiring and checking existence both go through here, so switching a row of
     ``_SESSION_KINDS`` to the local area moves every reader of that lock at once.
     If the local area or the project's identity cannot be resolved the lock is
-    refused, never moved back into the project. Nothing is created here.
+    refused, never moved back into the project. Nothing is created here. The caller
+    owns ``project_fd`` and must close it.
     """
     _pattern, lock_reldir, local_area = _SESSION_KINDS[dog]
     if not (local_area and _uses_local_area()):
         return _LockPlace(Path(project_dir), lock_reldir, "project")
     try:
         root = _local_area_root()
-        identity = _project_identity(project_dir)
+        project_fd, identity = _project_identity(project_dir)
     except (SessionLockError, OSError) as exc:
         refusal = exc if isinstance(exc, SessionLockError) else SessionLockError("project_identity_unavailable")
-        _diagnostic("lock_refused", name, exc, location="local_area", cause=str(refusal))
+        # The OS reason (``winerror``) of an unavailable known folder is on ``__cause__``.
+        _diagnostic("lock_refused", name, exc.__cause__ or exc, location="local_area", cause=str(refusal))
         if refusal is exc:
             raise
         raise refusal from exc
-    return _LockPlace(root, _LOCAL_AREA_RELDIR / identity / dog, "local_area")
+    return _LockPlace(root, _LOCAL_AREA_RELDIR / identity / dog, "local_area", project_fd)
 
 
 def _validated(dog: str, session_key: object) -> str:
@@ -477,7 +527,13 @@ def _validated(dog: str, session_key: object) -> str:
 def acquire_session_lock(project_dir: Path, session_key: str, *, dog: str) -> SessionLock:
     name = _validated(dog, session_key)
     place = _lock_place(project_dir, dog, name)
-    return _acquire(place.root, name, place.reldir, location=place.location)
+    with contextlib.ExitStack() as held:
+        if place.project_fd is not None:
+            held.callback(os.close, place.project_fd)
+        lock = _acquire(place.root, name, place.reldir, location=place.location)
+        # The lock owns the open project root from here on and closes it on release.
+        lock._directories.push(held.pop_all())
+        return lock
 
 
 # The _SESSION_KINDS row for a meeting (a recording session keyed by its session_ts).
@@ -502,7 +558,11 @@ def meeting_lock_exists(project_dir: Path, session_ts: str) -> bool:
     """
     name = _validated(_MEETING, session_ts)
     place = _lock_place(project_dir, _MEETING, name)
-    return (place.root / place.reldir / name).exists()
+    try:
+        return (place.root / place.reldir / name).exists()
+    finally:
+        if place.project_fd is not None:
+            os.close(place.project_fd)
 
 
 def acquire_context_lock(project_dir: Path) -> SessionLock:

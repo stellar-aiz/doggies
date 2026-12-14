@@ -20,15 +20,24 @@ OTHER = "sk1-" + "b" * 32
 
 
 def local_area() -> Path:
-    return Path(os.environ["LOCALAPPDATA"])
+    from doggies.commands import session_lock
+
+    return session_lock._local_area_root()
+
+
+def identity(project: Path) -> str:
+    """project の実体の名前（Windows のみ）。開いた project のハンドルはすぐ閉じる。"""
+    from doggies.commands import session_lock
+
+    fd, name = session_lock._project_identity(project)
+    os.close(fd)
+    return name
 
 
 def lock_dir(project: Path) -> Path:
     """Husky の会話のロックの置き場。Windows では利用者の端末内の領域（#201）、他では project の中。"""
     if os.name == "nt":
-        from doggies.commands import session_lock
-
-        return local_area() / "doggies" / "session-locks" / session_lock._project_identity(project) / "husky"
+        return local_area() / "doggies" / "session-locks" / identity(project) / "husky"
     return project / LOCK_RELDIR
 
 
@@ -136,8 +145,10 @@ def test_reparse_directory_refused(tmp_path, monkeypatch):
     outside = tmp_path / "outside"
     outside.mkdir()
     if os.name == "nt":
+        from doggies.commands import session_lock
+
         (tmp_path / "local").mkdir()
-        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+        monkeypatch.setattr(session_lock, "_local_app_data", lambda: str(tmp_path / "local"))
     # Windows では置き場の最上位（端末内の領域の doggies）、他では project の .doggies をリンクにする。
     link = local_area() / "doggies" if os.name == "nt" else tmp_path / ".doggies"
     if os.name == "nt":
