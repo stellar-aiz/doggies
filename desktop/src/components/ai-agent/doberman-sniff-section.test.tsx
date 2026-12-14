@@ -10,7 +10,7 @@ import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { useDobermanChat } from "@/hooks/useDobermanChat"
 import { applyLanguage } from "@/lib/i18n"
 import type {
-  DobermanDataSniffCounts, DobermanDataPatrolResult, DobermanMinutesPatrolResult, DobermanMinutesStatus, DobermanPatrolResult,
+  DobermanDataSniffCounts, DobermanDataPatrolResult, DobermanMinutesPatrolResult, DobermanMinutesStatus, DobermanPatrolResult, DobermanProposalLedger,
   DobermanSniffMaintenance, DobermanSniffTarget, DobermanWorkSniffCounts, DobermanWorkPatrolResult,
 } from "@/lib/doberman"
 import { DobermanSniffSection } from "./doberman-sniff-section"
@@ -18,7 +18,9 @@ import { DobermanSniffSection } from "./doberman-sniff-section"
 type PatrolHandlers = { target: string; limit?: number; onResult: (r: DobermanPatrolResult) => void; onClose: () => void; onError: (e: unknown) => void }
 /** 手で進める sniff の 1 実行（#3434）。途中経過を流し、完了・失敗させる。 */
 type SniffRun = {
+  projectDir: string
   onProgress?: (status: DobermanMinutesStatus) => void
+  onProposalLedger?: (ledger: DobermanProposalLedger | undefined) => void
   resolve: (status: DobermanMinutesStatus) => void
   reject: (error: Error) => void
 }
@@ -31,17 +33,20 @@ const mock = vi.hoisted(() => ({
   manual: false,
   sniffRuns: [] as SniffRun[],
   autoPatrols: [] as { onClose: () => void; cancel: ReturnType<typeof vi.fn> }[],
+  log: [] as string[],
 }))
+vi.mock("@/lib/app-log", () => ({ appendAppLog: async (line: string) => { mock.log.push(line) } }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }))
 vi.mock("@/hooks/useListenSession", () => ({ useListenSession: () => ({ sessions: {} }) }))
 vi.mock("@/hooks/useMinutesJob", () => ({ useMinutesJob: () => ({ results: {} }) }))
 vi.mock("@/components/markdown-preview-dialog", () => ({ MarkdownPreviewDialog: ({ relPath }: { relPath: string }) => <div role="dialog" aria-label={relPath} /> }))
 vi.mock("@/lib/doberman", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/doberman")>(),
-  runDobermanSniff: async (options: { onProgress?: SniffRun["onProgress"] }) => {
+  runDobermanSniff: async (options: Pick<SniffRun, "projectDir" | "onProgress" | "onProposalLedger">) => {
     mock.statusCalls++
     if (!mock.manual) return structuredClone(mock.status)
-    return new Promise<DobermanMinutesStatus>((resolve, reject) => mock.sniffRuns.push({ onProgress: options.onProgress, resolve, reject }))
+    const { projectDir, onProgress, onProposalLedger } = options
+    return new Promise<DobermanMinutesStatus>((resolve, reject) => mock.sniffRuns.push({ projectDir, onProgress, onProposalLedger, resolve, reject }))
   },
   runDobermanListChats: async () => ({ conversations: [], invalid: [] }),
   runDobermanPatrolDue: async () => ({ due: true, reason: "first" }),
@@ -91,6 +96,7 @@ beforeEach(() => {
   mock.manual = false
   mock.sniffRuns = []
   mock.autoPatrols = []
+  mock.log = []
   applyLanguage("ja")
 })
 afterEach(() => {
@@ -571,12 +577,15 @@ describe("件数を確定した分から出す（#3434）", () => {
     expect(within(row("データ")).getByText("確認中…")).toBeTruthy()
   })
 
-  it("AC-3: 取り直した後に旧実行の途中経過・完了・失敗が届いても、今の表示に混ざらない", async () => {
+  it("AC-3: 取り直しの実行が始まった後に旧実行の途中経過が遅れて届いても、今の表示に混ざらない（#209 で先行実行の終了を待つ）", async () => {
     const old = await mountManual()
-    const now = await refresh()
+    fireEvent.click(screen.getByRole("button", { name: "refresh" }))
+    expect(mock.sniffRuns).toHaveLength(1)
+    await act(async () => old.resolve({ unreviewed, sniff: { minutes: counts(9).sniff.minutes } }))
+    await waitFor(() => expect(mock.sniffRuns).toHaveLength(2))
+    const now = mock.sniffRuns[1]
     act(() => now.onProgress!({ unreviewed: [], sniff: {}, pending: ["minutes", "work", "data"] }))
     act(() => old.onProgress!({ unreviewed, sniff: { minutes: counts(9).sniff.minutes }, pending: ["work", "data"] }))
-    await act(async () => old.resolve({ unreviewed, sniff: { minutes: counts(9).sniff.minutes } }))
     expect(screen.getByTestId("unreviewed").textContent).toBe("0")
     expect(screen.queryByText("タグの無い・欠けている議事録 9 件。整備するとタグを付けます")).toBeNull()
     expect(within(row("議事録")).getByText("確認中…")).toBeTruthy()
@@ -585,11 +594,13 @@ describe("件数を確定した分から出す（#3434）", () => {
     expect(screen.getByText("タグの無い・欠けている議事録 1 件。整備するとタグを付けます")).toBeTruthy()
   })
 
-  it("AC-3: 旧実行の失敗が後から届いても、今の結果に失敗を付けない", async () => {
+  it("AC-3: 旧実行が失敗した後に取り直しが成功すれば、今の結果に失敗を付けない", async () => {
     const old = await mountManual()
-    const now = await refresh()
-    await act(async () => now.resolve(counts(1)))
+    fireEvent.click(screen.getByRole("button", { name: "refresh" }))
     await act(async () => old.reject(new Error("late failure")))
+    await waitFor(() => expect(mock.sniffRuns).toHaveLength(2))
+    await act(async () => mock.sniffRuns[1].resolve(counts(1)))
+    act(() => old.onProgress!({ unreviewed, sniff: { minutes: counts(9).sniff.minutes }, pending: ["work", "data"] }))
     expect(screen.getByText("タグの無い・欠けている議事録 1 件。整備するとタグを付けます")).toBeTruthy()
     expect(screen.queryByRole("alert")).toBeNull()
   })
@@ -630,6 +641,158 @@ describe("件数を確定した分から出す（#3434）", () => {
     expect(screen.getByText("Nothing to tidy up")).toBeTruthy()
     expect(screen.getAllByText("Checking…")).toHaveLength(2)
   })
+})
+
+describe("同じ案件の数え直しを重ねない（#209）", () => {
+  const unreviewed = [{ path: "1_Communication/Minutes/a.md", kind: "new" as const }]
+  const waiting = (chatKey: string): DobermanProposalLedger => ({ waiting: [{ kind: "proposal", chat_key: chatKey, consent: "apply" }], checkFailed: false })
+  function Probe() {
+    const { minutes, proposalStatus, refreshMinutes } = useDobermanChat()
+    const proposal = proposalStatus["/project"]
+    return <>
+      <p data-testid="unreviewed">{minutes["/project"]?.unreviewed.length ?? "none"}</p>
+      <p data-testid="proposal">{proposal ? `${proposal.status}${"chatKey" in proposal ? `:${proposal.chatKey}` : ""}` : "none"}</p>
+      <button onClick={() => refreshMinutes("/project")}>refresh</button>
+      <button onClick={() => refreshMinutes("/project-b")}>refresh-b</button>
+    </>
+  }
+  const mountManual = async () => {
+    mock.manual = true
+    render(<DobermanChatProvider><Harness /><Probe /></DobermanChatProvider>)
+    await waitFor(() => expect(mock.sniffRuns).toHaveLength(1))
+    return mock.sniffRuns[0]
+  }
+  const request = (times = 1, name = "refresh") => { for (let i = 0; i < times; i++) fireEvent.click(screen.getByRole("button", { name })) }
+  const settle = (run: SniffRun, outcome: DobermanMinutesStatus | Error) =>
+    act(async () => outcome instanceof Error ? run.reject(outcome) : run.resolve(outcome))
+  /** n 本目が始まるのを待って返す。 */
+  const nth = async (n: number) => {
+    await waitFor(() => expect(mock.sniffRuns).toHaveLength(n))
+    return mock.sniffRuns[n - 1]
+  }
+  const sniffLog = () => mock.log.filter(line => line.startsWith("[doberman-sniff]"))
+  const text = (n: number) => `タグの無い・欠けている議事録 ${n} 件。整備するとタグを付けます`
+
+  it("AC-1・AC-6: 数え直しの途中に 3 回頼まれても同時には 1 本で、終わった後に 1 回だけ取り直す。判断は applog に残る", async () => {
+    const first = await mountManual()
+    request(3)
+    expect(mock.sniffRuns).toHaveLength(1)
+    await settle(first, counts(2))
+    const rerun = await nth(2)
+    await settle(rerun, counts(1))
+    await act(async () => {})
+    expect(mock.sniffRuns).toHaveLength(2)
+    expect(screen.getByText(text(1))).toBeTruthy()
+    expect(sniffLog()).toEqual([
+      "[doberman-sniff] started seq=1 project=/project",
+      "[doberman-sniff] coalesced seq=2 running_from=1 rerun_from=2 project=/project",
+      "[doberman-sniff] coalesced seq=3 running_from=1 rerun_from=2 project=/project",
+      "[doberman-sniff] coalesced seq=4 running_from=1 rerun_from=2 project=/project",
+      expect.stringMatching(/^\[doberman-sniff\] completed from=1 duration_ms=\d+ project=\/project$/),
+      "[doberman-sniff] rerun from=2 project=/project",
+      expect.stringMatching(/^\[doberman-sniff\] completed from=2 duration_ms=\d+ project=\/project$/),
+    ])
+  })
+
+  it("AC-5: 動いていなければ、頼むたびに数え直す", async () => {
+    const first = await mountManual()
+    await settle(first, counts(2))
+    for (let n = 2; n <= 4; n++) {
+      request()
+      await settle(await nth(n), counts(n))
+      expect(screen.getByText(text(n))).toBeTruthy()
+    }
+    expect(sniffLog().filter(line => line.includes(" coalesced "))).toEqual([])
+  })
+
+  it("AC-2・AC-11: 整備の後の取り直しは、動いている数え直しの後に 1 回だけ走り、その結果を出す。整備はその取り直しでは「前回の結果」にならない", async () => {
+    const first = await mountManual()
+    await settle(first, counts(3))
+    request()
+    const running = await nth(2)
+    fireEvent.click(screen.getByRole("button", { name: "整備する" }))
+    act(() => mock.runs[0].options.onResult(result({ written: 2, remaining: 1 })))
+    request()
+    expect(mock.sniffRuns).toHaveLength(2)
+    // 整備の前に始まった数え直しの結果は出すが、整備は「前回の結果」にしない。
+    await settle(running, counts(9))
+    expect(screen.getByText(text(9))).toBeTruthy()
+    expect(screen.queryByRole("group", { name: "前回の結果" })).toBeNull()
+    const rerun = await nth(3)
+    await settle(rerun, counts(1))
+    expect(screen.getByText(text(1))).toBeTruthy()
+    expect(screen.queryByRole("group", { name: "前回の結果" })).toBeNull()
+    // その後の独立した数え直しが成功したら、従来どおり「前回の結果」にする。
+    request()
+    await settle(await nth(4), counts(1))
+    expect(await screen.findByRole("group", { name: "前回の結果" })).toBeTruthy()
+  })
+
+  it("AC-3: 案件 A の数え直しの途中でも、案件 B はすぐ数え直す", async () => {
+    await mountManual()
+    request(1, "refresh-b")
+    expect(mock.sniffRuns.map(run => run.projectDir)).toEqual(["/project", "/project-b"])
+    expect(sniffLog()).toContain("[doberman-sniff] started seq=1 project=/project-b")
+  })
+
+  it("AC-4・AC-6: 失敗しても失敗を出し、途中で頼まれていれば 1 回取り直す。頼まれていなければ取り直さない", async () => {
+    const first = await mountManual()
+    request()
+    await settle(first, new Error("spawn failed"))
+    expect(screen.getByRole("alert").textContent).toContain("spawn failed")
+    const rerun = await nth(2)
+    await settle(rerun, new Error("closed again"))
+    await act(async () => {})
+    expect(mock.sniffRuns).toHaveLength(2)
+    expect(screen.getByRole("alert").textContent).toContain("closed again")
+    expect(sniffLog()).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^\[doberman-sniff\] failed from=1 duration_ms=\d+ detail=spawn failed project=\/project$/),
+      "[doberman-sniff] rerun from=2 project=/project",
+      expect.stringMatching(/^\[doberman-sniff\] failed from=2 duration_ms=\d+ detail=closed again project=\/project$/),
+    ]))
+  })
+
+  it("AC-10・AC-13: 予約後も先行実行の件数・途中経過は出すが、提案は採らない。次の実行が始まった後の旧実行の知らせは何も採らない", async () => {
+    const first = await mountManual()
+    act(() => first.onProposalLedger!({ waiting: [], checkFailed: false }))
+    expect(screen.getByTestId("proposal").textContent).toBe("no_proposal")
+    request()
+    act(() => first.onProgress!({ unreviewed, sniff: { minutes: counts(4).sniff.minutes }, pending: ["work", "data"] }))
+    act(() => first.onProposalLedger!(waiting("resolved")))
+    expect(screen.getByTestId("unreviewed").textContent).toBe("1")
+    expect(screen.getByText(text(4))).toBeTruthy()
+    expect(screen.getByTestId("proposal").textContent).toBe("no_proposal")
+    await settle(first, counts(4))
+    const rerun = await nth(2)
+    act(() => first.onProgress!({ unreviewed: [], sniff: { minutes: counts(8).sniff.minutes }, pending: [] }))
+    act(() => first.onProposalLedger!(waiting("late")))
+    expect(screen.getByText(text(4))).toBeTruthy()
+    expect(screen.getByTestId("proposal").textContent).toBe("no_proposal")
+    act(() => rerun.onProposalLedger!(waiting("latest")))
+    await settle(rerun, counts(1))
+    expect(screen.getByText(text(1))).toBeTruthy()
+    expect(screen.getByTestId("proposal").textContent).toBe("reply_pending:latest")
+  })
+
+  it.each([["成功", counts(1)], ["失敗", new Error("second failed")]] as const)(
+    "AC-12: 2 本目の実行中に何度頼まれても、2 本目が%sした後に 3 本目が 1 回だけ始まる。3 本目に要求が無ければ失敗しても 4 本目は無い",
+    async (_label, outcome) => {
+      const first = await mountManual()
+      request(2)
+      await settle(first, counts(2))
+      const second = await nth(2)
+      request(3)
+      expect(mock.sniffRuns).toHaveLength(2)
+      await settle(second, outcome)
+      const third = await nth(3)
+      await settle(third, new Error("third failed"))
+      await act(async () => {})
+      expect(mock.sniffRuns).toHaveLength(3)
+      expect(sniffLog().filter(line => line.includes(" rerun "))).toEqual([
+        "[doberman-sniff] rerun from=2 project=/project",
+        "[doberman-sniff] rerun from=4 project=/project",
+      ])
+    })
 })
 
 describe("1 回の件数を選ぶ（#3433）", () => {

@@ -127,6 +127,15 @@ Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[dobe
 次に選ぶと本文だけ読み直す）。
 同じ起動中のタブ切替では取り直さないので、一覧が古いと言われたら ``reused`` と最後の ``started`` を見る。
 各行の末尾に ``project=`` が付く。
+Desktop の件数の数え直し（``sniff``）の起動判断は applog の ``[doberman-sniff]`` を確認する（#209）。
+同じ案件では同時に 1 本だけ動かし、途中の要求は終わった後の 1 回にまとめる。``seq`` は案件ごとの要求の通し番号。
+``started seq=…``（動いていなかったので起動した）・``coalesced seq=… running_from=… rerun_from=…``（動いている
+実行（``running_from`` の要求から）があるので起動せず、終わった後の取り直し（``rerun_from`` の要求から）にまとめた）・
+``completed from=… duration_ms=…``・``failed from=… duration_ms=… detail=…``（その実行が終わった。所要時間はミリ秒）・
+``rerun from=…``（終わった実行の途中に要求があったので 1 回だけ取り直した。成功・失敗のどちらの後でも出る）。
+``coalesced`` が続くのにその後の ``completed``・``failed`` が無ければ、1 本の数え直しが終わっていない。重いと
+言われたら ``duration_ms`` と、案件の RunLog の ``*-sniff``（1 回の実行ごとに 1 つ）を突き合わせる。
+各行の末尾に ``project=`` が付く。
 
 整備カードの「提案を見送る」（Issue #120、``doberman context-proposal --dismiss``）は、実行の種類
 ``context-proposal-dismiss`` として読む。会話も LLM も使わない。``context_proposal_dismiss`` の ``outcome`` が結果で、
