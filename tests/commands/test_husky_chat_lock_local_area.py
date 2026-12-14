@@ -190,10 +190,9 @@ def test_identity_ignores_spelling(tmp_path):
 @pytest.fixture
 def substituted(tmp_path):
     """``tmp_path`` を空いているドライブ文字に割り当てる（AC-5 の別名ドライブ）。"""
-    used = set(os.listdrives()) if hasattr(os, "listdrives") else set()
     for letter in reversed(string.ascii_uppercase[3:]):
         drive = f"{letter}:"
-        if f"{drive}\\" in used or os.path.exists(f"{drive}\\"):
+        if os.path.exists(f"{drive}\\"):
             continue
         if subprocess.run(["subst", drive, str(tmp_path)], capture_output=True).returncode == 0:
             break
