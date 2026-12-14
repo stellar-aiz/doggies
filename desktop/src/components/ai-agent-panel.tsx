@@ -34,6 +34,7 @@ import { reduceLaunch, type Launch, type LaunchEvent } from "@/components/ai-age
 import { deriveBackendBlocks } from "@/components/ai-agent/backend-blocks"
 import { DobermanPane } from "@/components/ai-agent/doberman-pane"
 import { useDobermanTabNotice } from "@/hooks/useDobermanChat"
+import { useAgentTabTiming } from "@/hooks/use-agent-tab-timing"
 import {
   AGENTS,
   CHAT_MODEL,
@@ -332,6 +333,8 @@ export function AiAgentPanel() {
   // 作業支援AI（husky）のおすすめ操作は、内蔵の下に plugin ごとの折りたたみグループを足す（#2374）。
   // Plugin の項目も共通ランチャーを silent 表示し、開始時に prompt を送る。
   const agent = residentKinds.includes(selectedAgent) ? selectedAgent : residentKinds[0]
+  // タブ切替えの所要時間を applog に残す（Issue #213）。実際に表示している犬で測る。
+  const beginTabTiming = useAgentTabTiming(agent)
   // 発火済みのアクションカード（#1416）。要素は `${turnId}#${blockIdx}`（turn id はプロセス内で
   // 一意なのでプロジェクト・犬を跨いでも衝突しない）。カードは不変の記述子なので、発火の事実は
   // カードの外側であるここに持ち、実行ボタンを「実行済み」に差し替えて二度押しを防ぐ。
@@ -1141,7 +1144,7 @@ export function AiAgentPanel() {
         )}
         <Tabs
           value={agent}
-          onValueChange={(v) => setSelectedAgent(v as WorkspaceAgentKind)}
+          onValueChange={(v) => { beginTabTiming(v as WorkspaceAgentKind); setSelectedAgent(v as WorkspaceAgentKind) }}
           className="min-w-0 flex-1"
         >
           <TabsList className="w-full">

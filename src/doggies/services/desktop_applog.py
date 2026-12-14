@@ -152,12 +152,18 @@ _EVENTS = {
     "page_load",
     # OS が通知するオンライン状態の遷移（#3103）。
     "network_status",
+    # 犬のタブ切替えの所要時間（Issue #213）。
+    "agent_tab",
 }
+_AGENTS = {"meeting", "work", "dev", "plan"}
 _ENUM_FIELDS = {
     "env_names": {"HOME,USERPROFILE"},
     # Renderer preference / IPC facts (completion_notification) and native OS-notification
     # records (notification: launch form, backend, permission, delivery result; #2546).
-    "agent": {"meeting", "work", "dev", "plan"},
+    "agent": _AGENTS,
+    # 犬のタブ切替えの切替え元・先（Issue #213）。案件のパス・名前は載せない。
+    "from": _AGENTS,
+    "to": _AGENTS,
     "notification_outcome": {
         "storage_read_failed",
         "listener_failed",
@@ -267,7 +273,10 @@ _INT_BOUNDS = (
     # NSError code of an OS-notification failure (#2593); NSInteger is 64-bit.
     | {"error_code": (-(2**63), 2**63 - 1)}
     | {key: (0, 1_000) for key in ("connector_count", "changed_count", "failed_count")}
+    | {"duration_ms": (0, 1_000_000)}
 )
+# 遅いタブ切替えの初期基準（Issue #213）。ちょうどは遅延に含めない。
+AGENT_TAB_SLOW_MS = 300
 _BOOL_FIELDS = {"visible", "minimized", "secrets_requested", "overflow", "online"}
 
 
@@ -427,7 +436,37 @@ def probe_lifecycle(log_dir: Path | None = None) -> dict[str, Any]:
     report["instances"] = list(instances.values())
     report["processes"] = list(processes.values())
     report["watcher_restarts"] = [e for e in events if e["event"] == "watcher_restart"]
+    report["agent_tab"] = _agent_tab_summary(events)
     return report
+
+
+def _agent_tab_summary(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """保持中の全世代・全インスタンスのタブ切替えをまとめる（Issue #213）。
+
+    値は操作の受付から切替え先を反映した後の最初の描画直前までの近似値。from・to・duration_ms が
+    揃い、from != to の記録だけを数える（不完全な行は項目を残したまま集計から外す）。
+    """
+    durations = [
+        e["duration_ms"]
+        for e in events
+        if e["event"] == "agent_tab" and "from" in e and "to" in e and "duration_ms" in e and e["from"] != e["to"]
+    ]
+    return {
+        "threshold_ms": AGENT_TAB_SLOW_MS,
+        "measured": len(durations),
+        "slow": sum(d > AGENT_TAB_SLOW_MS for d in durations),
+        "max_ms": max(durations, default=None),
+    }
+
+
+def _agent_tab_row(summary: dict[str, Any]) -> str:
+    if not summary.get("measured"):
+        return "計測記録なし"
+    head = (
+        f"計測 {summary['measured']} 件 / {summary['threshold_ms']}ms 超 {summary['slow']} 件"
+        f" / 最大 {summary['max_ms']}ms"
+    )
+    return head if summary["slow"] else f"遅い切替えなし（{head}）"
 
 
 def lifecycle_rows(report: dict[str, Any]) -> list[tuple[str, str]]:
@@ -465,6 +504,7 @@ def lifecycle_rows(report: dict[str, Any]) -> list[tuple[str, str]]:
                 "shepherd_backend",
                 "page_load",
                 "network_status",
+                "agent_tab",
             }:
                 detail = " ".join(
                     f"{key}={event[key]}"
@@ -488,6 +528,9 @@ def lifecycle_rows(report: dict[str, Any]) -> list[tuple[str, str]]:
                         "error_code",
                         "native_operation",
                         "agent",
+                        "from",
+                        "to",
+                        "duration_ms",
                         "settings_action",
                         "online",
                         "connector_count",
@@ -549,6 +592,7 @@ def lifecycle_rows(report: dict[str, Any]) -> list[tuple[str, str]]:
                     )
                 )
     rows.append(("watcher restarts", str(len(report.get("watcher_restarts", [])))))
+    rows.append(("agent tab", _agent_tab_row(report.get("agent_tab") or {})))
     rows.append(("missing exit", "終了記録なしは稼働中/強制終了/履歴不足を区別できない。OOMとは断定しない"))
     if report.get("rejected_lines"):
         rows.append(("rejected", str(report["rejected_lines"])))

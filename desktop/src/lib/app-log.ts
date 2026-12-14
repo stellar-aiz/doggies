@@ -21,7 +21,7 @@ export type AppDiagnostic = {
   event: 'renderer_error' | 'renderer_rejection' | 'child_spawn' | 'child_close' | 'child_error' |
     'pane_layout' | 'window_layout' | 'child_kill' | 'child_terminate' | 'listen_session' | 'listen_stop' | 'listen_kill' |
     'completion_notification' | 'post_meeting_extras' | 'connector_settings' | 'shepherd_backend' | 'plugin_action' |
-    'regenerate_requested' | 'network_status' | 'listen_back'
+    'regenerate_requested' | 'network_status' | 'listen_back' | 'agent_tab'
   llm_backend?: 'claude' | 'codex'
   // OS が通知するオンライン状態（#3103）。install 時の値と遷移ごとに 1 件。
   online?: boolean
@@ -40,6 +40,11 @@ export type AppDiagnostic = {
   extras_steps?: string[]
   extras_reason?: 'minutes_not_written' | 'catalog_unavailable' | 'busy' | 'spawn_failed' | 'nothing_selected' | 'cli_skipped'
   agent?: 'meeting' | 'work' | 'dev' | 'plan'
+  // 犬のタブ切替え（Issue #213）。切替え元・先と、操作の受付から切替え先を反映した後の
+  // 最初の描画直前までの ms（描画時間の近似値）。案件のパス・名前・会話内容は載せない。
+  from?: 'meeting' | 'work' | 'dev' | 'plan'
+  to?: 'meeting' | 'work' | 'dev' | 'plan'
+  duration_ms?: number
   // plugin の入口（#2716）。plugin 名と動作と件数だけ。入力値・引数・パスは載せない。
   action?: 'list_failed' | 'ran' | 'refused' | 'granted' | 'grant_failed'
   plugin?: string

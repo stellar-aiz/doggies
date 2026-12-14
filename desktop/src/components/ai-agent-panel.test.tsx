@@ -397,3 +397,20 @@ describe("Husky conversation client", () => {
     expect(io.waitClosed.mock.invocationCallOrder[0]).toBeLessThan(io.remove.mock.invocationCallOrder[0])
   })
 })
+
+describe("agent tab timing (Issue #213)", () => {
+  it("records Shepherd → Doberman as one agent_tab row with the shown agents and an integer ms (AC-1)", async () => {
+    const { recordAppDiagnostic } = await import("@/lib/app-log")
+    const frames: FrameRequestCallback[] = []
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => { frames.push(cb); return frames.length })
+    const user = userEvent.setup()
+    render(<Panel />)
+    await user.click(screen.getByRole("tab", { name: /ドーベルマン/ }))
+    const agentTab = () => vi.mocked(recordAppDiagnostic).mock.calls.filter(([f]) => f.event === "agent_tab")
+    expect(agentTab()).toEqual([])
+    act(() => { for (const cb of frames.splice(0)) cb(performance.now()) })
+    expect(agentTab()).toEqual([[{ event: "agent_tab", from: "meeting", to: "plan", duration_ms: expect.any(Number) }]])
+    expect(Number.isInteger(agentTab()[0][0].duration_ms)).toBe(true)
+    raf.mockRestore()
+  })
+})
