@@ -28,8 +28,8 @@ from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.domain.doberman import data_tag
 from doggies.domain.doberman import maintenance as rules
 from doggies.domain.doberman.tag import TAG_NAME
-from doggies.paths import is_link
-from doggies.services.runlog import RunLog
+from doggies.paths import warn_link_check_failed
+from doggies.services.runlog import RunLog, current_runlog
 
 DATA_RELDIR = Path("2_Data")
 DOBERMAN_RELDIR = Path(".doggies") / "doberman"
@@ -98,59 +98,92 @@ def _skipped(name: str, top: bool) -> bool:
     return data_exclusion(name, top=top) is not None
 
 
-def _refused(path: Path) -> str | None:
-    """辿らない理由（名前に制御文字・リンク）。"""
-    if _CONTROL.search(path.name):
-        return "invalid_name"
-    return "link" if is_link(path) else None
+def _linked(entry: os.DirEntry[str]) -> bool:
+    """エントリの情報だけで、リンク（symlink・ジャンクション）か。1 件ずつ問い合わせ直さない（Issue #210）。
 
-
-def _stat(path: Path) -> os.stat_result | str:
-    """``stat`` の結果か、開けなかった理由の名前（名前に制御文字・リンク・``stat`` の失敗）。"""
+    調べられなければ ``link_check_failed`` を残し、リンクとして扱う（#3302。``paths.is_link`` と同じ）。
+    """
     try:
-        return _refused(path) or path.stat()
+        return entry.is_symlink() or entry.is_junction()
+    except OSError as error:
+        if (log := current_runlog()) is not None:
+            log.record_link_check_failed(entry.path, error)
+        else:
+            warn_link_check_failed(entry.path, error)
+        return True
+
+
+def _refused(entry: os.DirEntry[str]) -> str | None:
+    """辿らない理由（名前に制御文字・リンク）。"""
+    if _CONTROL.search(entry.name):
+        return "invalid_name"
+    return "link" if _linked(entry) else None
+
+
+def _stat(entry: os.DirEntry[str]) -> os.stat_result | str:
+    """``stat`` の結果か、開けなかった理由の名前（名前に制御文字・リンク・``stat`` の失敗）。
+
+    リンクでないと確かめた後なので、辿らずに調べた結果は辿った結果と同じ。Windows では列挙のときの情報を使い、
+    問い合わせ直さない。
+    """
+    try:
+        return _refused(entry) or entry.stat(follow_symlinks=False)
     except OSError:
         return "unreadable"
 
 
-def _files(directory: Path, relative: str, names: list[str], unsupported: list[dict]) -> list[File]:
-    """1 つのフォルダの直下のファイル（``data_exclusion`` で外すものを除く）。開けなかったものは ``unsupported``
-    に足す。"""
-    files: list[File] = []
-    for name in names:
-        if data_exclusion(name, top=not relative):
-            continue
-        if isinstance(info := _stat(directory / name), str):
-            unsupported.append({"path": relative + name, "reason": info})
-            if relative:
-                files.append(File(relative + name, 0, 0, problem=info))
-            continue
-        files.append(File(relative + name, info.st_size, info.st_mtime_ns))
-    return files
+def _file(entry: os.DirEntry[str], relative: str, unsupported: list[dict]) -> File | None:
+    """直下のファイル 1 件（``data_exclusion`` で外すものは None）。開けなかったものは ``unsupported`` に足し、
+    フォルダの中なら理由を持つ ``File`` にする（直下なら None）。"""
+    if data_exclusion(entry.name, top=not relative):
+        return None
+    path = relative + entry.name
+    if isinstance(info := _stat(entry), str):
+        unsupported.append({"path": path, "reason": info})
+        return File(path, 0, 0, problem=info) if relative else None
+    return File(path, info.st_size, info.st_mtime_ns)
+
+
+def _is_dir(entry: os.DirEntry[str]) -> bool:
+    """辿らずに見てフォルダか（``Path.walk`` と同じ分け方。調べられなければファイルとして扱う）。"""
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
 
 
 def _walk(root: Path) -> tuple[list[tuple[str, list[File]]], list[File], list[dict]]:
     """``(フォルダと直下のファイル, 直置きのファイル, 扱えないもの)``。中身は読まない（バイト数と更新日時だけ）。
-    開けなかったファイルは、フォルダの中なら理由を持つ ``File`` として入れ、直下なら扱えないものにだけ入れる。"""
+    開けなかったファイルは、フォルダの中なら理由を持つ ``File`` として入れ、直下なら扱えないものにだけ入れる。
+
+    ``os.scandir`` のエントリの情報でリンクを判定し、バイト数と更新日時を取る。1 件ずつ名前から問い合わせ直すと、
+    同期フォルダ（Box Drive など）では件数に比例して遅くなるため（Issue #210）。深さ優先・名前順に辿る。
+    """
     folders: list[tuple[str, list[File]]] = []
     loose: list[File] = []
     unsupported: list[dict] = []
-
-    def failed(error: OSError) -> None:
-        path = Path(str(error.filename or root))
-        name = path.relative_to(root).as_posix() if path.is_relative_to(root) else path.name
-        unsupported.append({"path": f"{name}/", "reason": "unreadable"})
-
-    for directory, subfolders, names in root.walk(on_error=failed):
-        relative = "" if directory == root else f"{directory.relative_to(root).as_posix()}/"
+    pending = [""]
+    while pending:
+        relative = pending.pop()
+        try:
+            with os.scandir(root / relative) as stream:
+                entries = sorted(stream, key=lambda entry: entry.name)
+        except OSError:
+            unsupported.append({"path": relative or "./", "reason": "unreadable"})
+            continue
+        subfolders, names = [], []
+        for entry in entries:
+            (subfolders if _is_dir(entry) else names).append(entry)
         kept = []
-        for name in sorted(name for name in subfolders if not name.startswith(".")):
-            if reason := _refused(directory / name):
-                unsupported.append({"path": f"{relative}{name}/", "reason": reason})
+        for entry in subfolders:  # 降りないフォルダを先に、次にファイル（変更前の ``Path.walk`` の順）
+            if entry.name.startswith("."):
+                continue
+            if reason := _refused(entry):
+                unsupported.append({"path": f"{relative}{entry.name}/", "reason": reason})
             else:
-                kept.append(name)
-        subfolders[:] = kept
-        files = _files(directory, relative, sorted(names), unsupported)
+                kept.append(f"{relative}{entry.name}/")
+        files = [file for entry in names if (file := _file(entry, relative, unsupported)) is not None]
+        pending += reversed(kept)
         if not relative:
             loose = files
         elif files:

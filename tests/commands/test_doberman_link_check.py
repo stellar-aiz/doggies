@@ -93,8 +93,29 @@ def test_scans_treat_an_unverifiable_entry_as_a_link(tmp_path, monkeypatch):
 
     monkeypatch.setattr(os, "scandir", scandir)
     assert work_sources.read(tmp_path, work.name).entries == ()
-    _fail_lstat(monkeypatch, work / "sub", work / "b.md")
-    assert data_scan._refused(work / "b.md") == "link"
+    monkeypatch.undo()
+    data = tmp_path / "2_Data" / "folder"
+    data.mkdir(parents=True)
+    (data / "b.md").write_text("b", encoding="utf-8")
+
+    class Unverifiable:
+        def __init__(self, entry):
+            self.path = entry.path
+            self.name = entry.name
+
+        def is_dir(self, *, follow_symlinks):
+            return False
+
+        def is_symlink(self):
+            raise PermissionError(errno.EACCES, "denied", self.path)
+
+    @contextmanager
+    def unverifiable(path):
+        with real_scandir(path) as entries:
+            yield [Unverifiable(entry) if entry.name == "b.md" else entry for entry in entries]
+
+    monkeypatch.setattr(os, "scandir", unverifiable)
+    assert data_scan.scan(tmp_path).unsupported == [{"path": "folder/b.md", "reason": "link"}]
 
 
 def test_groom_keeps_an_unverifiable_folder_and_records_why(tmp_path, monkeypatch):
