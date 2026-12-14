@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterator
+from itertools import islice
 from pathlib import Path
 
 from doggies.commands.doberman import minutes_bury, patrol_sources, routine_tags, stages, tags, work_bury
@@ -108,16 +110,15 @@ def _listing(folder: Path) -> list[str]:
     あれば ``OSError`` を上げ、作業ごと読めないものにする（黙って飛ばさない、#3667）。
 
     リンクかどうかは列挙で得たエントリの情報で判定し、1 件ずつ問い合わせ直さない（Box Drive などの同期フォルダでは
-    1 件あたりの問い合わせが遅く、件数に比例して待たされる。Issue #208。``work_sources._names`` と同じ判定）。
+    1 件あたりの問い合わせが遅く、件数に比例して待たされる。Issue #208。``work_sources._names`` と同じエントリの判定）。
     """
-    found: list[str] = []
 
-    def visit(directory: Path, prefix: str) -> bool:
+    def visit(directory: Path, prefix: str) -> Iterator[str]:
         folders: list[str] = []
         names: list[str] = []
         with os.scandir(directory) as entries:
             for entry in entries:
-                if entry.name.startswith(".") or _entry_is_link(entry):
+                if entry.name.startswith(".") or (not prefix and entry.name == TAG_NAME) or _entry_is_link(entry):
                     continue
                 try:
                     is_dir = entry.is_dir(follow_symlinks=False)
@@ -125,23 +126,19 @@ def _listing(folder: Path) -> list[str]:
                     is_dir = False  # ``Path.walk`` と同じく、フォルダと分からなければファイルとして扱う
                 (folders if is_dir else names).append(entry.name)
         for name in sorted(names):
-            if not prefix and name == TAG_NAME:
-                continue
-            found.append(f"{prefix}{name}")
-            if len(found) >= MAX_LISTED_FILES:
-                return True
+            yield f"{prefix}{name}"
         for name in sorted(folders, key=lambda name: (not _FIRST.fullmatch(name), name)):
-            if visit(directory / name, f"{prefix}{name}/"):
-                return True
-        return False
+            yield from visit(directory / name, f"{prefix}{name}/")
 
-    visit(folder, "")
-    return found
+    return list(islice(visit(folder, ""), MAX_LISTED_FILES))
 
 
 def _entry_is_link(entry: os.DirEntry) -> bool:
-    """エントリがリンク（symlink かジャンクション）か。エントリで判定できなければ ``is_link`` で問い合わせ直す
-    （調べられなければリンクとして扱い、RunLog に残す。#3302）。"""
+    """エントリがリンク（symlink かジャンクション）か。
+
+    エントリで判定できなければ ``is_link`` で問い合わせ直す（調べられなければリンクとして扱い、RunLog に残す。#3302）。
+    ``work_sources._names`` はこの問い合わせ直しを持たない。
+    """
     try:
         return entry.is_symlink() or entry.is_junction()
     except OSError:
