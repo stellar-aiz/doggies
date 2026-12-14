@@ -420,10 +420,11 @@ def test_redact_and_record_scope_apply_to_every_record(tmp_path: Path) -> None:
 
 def test_claude_stderr_log_is_redacted(tmp_path: Path) -> None:
     from doggies.services.llm.backend.claude import ClaudeBackend
+    from tests.services.llm.backend.test_claude import _CtxStub, _spec
 
     with RunLog(cwd=tmp_path, dog="rt", run_kind="x") as runlog:
         runlog.redact = lambda value: value.replace("s3cr3t-value", "[secret:k]") if isinstance(value, str) else value
-        sink = ClaudeBackend(spec=None, ctx=None)._stderr_sink()  # type: ignore[arg-type]
+        sink = ClaudeBackend(spec=_spec(), ctx=_CtxStub())._stderr_sink()
         sink("env: s3cr3t-value")
     assert runlog.claude_stderr_path.read_text() == "env: [secret:k]\n"
 

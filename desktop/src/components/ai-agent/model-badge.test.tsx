@@ -61,9 +61,9 @@ describe("ModelBadge", () => {
     render(<ModelBadge agent="meeting" />)
 
     await act(async () => sync.subscriber?.())
-    expect(await screen.findAllByText("Gpt-5")).toHaveLength(2)
+    expect(await screen.findAllByText("gpt-5")).toHaveLength(2)
     await act(async () => resolveOld([]))
-    expect(screen.getAllByText("Gpt-5")).toHaveLength(2)
+    expect(screen.getAllByText("gpt-5")).toHaveLength(2)
     expect(sync.getModels).toHaveBeenCalledTimes(2)
   })
 })

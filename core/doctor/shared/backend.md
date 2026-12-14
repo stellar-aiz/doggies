@@ -21,3 +21,14 @@
   - `source="default"` → どの層にも宣言が無く最終既定の claude。
   - `source="flag"` → `--backend` で明示された。**confined 子のランは常に `flag` になる**（親が解決した名前を受け取るだけで、子は `~/.doggies/config/` を読めない）。子のログだけを見て「ユーザーがフラグを打った」と読まないこと。
   - この行が**無い**ランは LLM ターンに到達していない（`resolve` まで行っていない）。極端に短い実行で出力イベントも無ければ、黙った失敗を先に疑う。
+
+### 処理別のモデル指定
+
+`llm_backend_resolved` の stage と `payload.backend` を確かめ、
+`payload.model` と `payload.model_source`（`runtime` は実行時、`user` は個人指定、
+`frontmatter` は同梱値）を見る。接続先の由来 `backend_source` とは別に解決する。
+`doggies models list --backend claude --json` の `default_model` が既定値、
+`model` が次回の値。`doggies models available --backend claude --json` の
+`models_available` は候補で、利用権限の保証はない。Codex は `--backend codex`。
+拒否されたら設定の「AIプロバイダー」→「高度な設定」で該当処理の「Doggies に任せる」を選んで保存する。
+隔離した子には接続先別の指定だけを `DOGGIES_STAGE_MODELS` で渡す。

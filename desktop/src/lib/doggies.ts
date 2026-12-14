@@ -81,10 +81,9 @@ export type DoggiesModelEntry = {
   dog: string
   stage: string
   backend: string
-  /** frontmatter で宣言されたモデル alias（`opus` / `sonnet` 等）。 */
   model: string | null
-  /** モデル宣言の唯一の正本。 */
-  source: 'frontmatter'
+  default_model?: string | null
+  source: 'frontmatter' | 'user'
 }
 
 // --- 同梱 SBOM（CycloneDX 1.6・`doggies deps sbom --json`・#2094）--------------
@@ -645,6 +644,13 @@ export type DoggiesEnvelope =
       level: 'info'
       stage: null
       payload: { root: string; root_exists: boolean; connectors: unknown[] }
+    }
+  | {
+      event: 'models_available'
+      ts: string
+      level: 'info'
+      stage: null
+      payload: { backend: string; models: string[] }
     }
   | {
       event: 'models_listed'

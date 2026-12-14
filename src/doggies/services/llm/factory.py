@@ -30,6 +30,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from doggies.domain.common.ports import EffortLevel, StageBackend, StageContext, current_effort_hint
+from doggies.services.llm.model_settings import ModelSelection, overrides, resolve_model
 from doggies.services.llm.ports import StageSpec
 
 
@@ -227,13 +228,14 @@ def resolve(
 
     The ``ctx`` parameter is forwarded to the backend constructor; the
     backend keeps it as ``self._ctx`` and calls into it during ``turn()``
-    for ``model_hint`` / ``allowed_tools`` / ``permission_policy`` / etc.
+    for ``allowed_tools`` / ``permission_policy`` / etc.
 
     Capability mismatches (``requires_*`` flags + ``permission_policy``
     type + missing ``StageModelConfig.{backend}``) raise
     ``IncompatibleBackendError`` *before* opening any LLM session.
     """
-    _record_resolution(spec, ctx, backend_name)
+    selection = resolve_model(spec, backend_name, user=overrides(backend_name).get(spec.name), runtime=ctx.model_hint())
+    _record_resolution(spec, ctx, backend_name, selection)
     if backend_name == "codex":
         from doggies.services import confinement
 
@@ -259,9 +261,9 @@ def resolve(
                     reason=f"Codex 認証: {status.state} ({status.reason})。{remedy}",
                 )
     if backend_name == "claude":
-        return _build_claude(spec, ctx)
+        return _build_claude(spec, ctx, selection)
     if backend_name == "codex":
-        return _build_codex(spec, ctx)
+        return _build_codex(spec, ctx, selection)
     raise IncompatibleBackendError(
         stage=spec.name,
         backend=backend_name,
@@ -282,7 +284,7 @@ def resolve_effort(spec: StageSpec, ctx: StageContext) -> tuple[EffortLevel | No
     return None, "provider_default"
 
 
-def _record_resolution(spec: StageSpec, ctx: StageContext, backend_name: str) -> None:
+def _record_resolution(spec: StageSpec, ctx: StageContext, backend_name: str, selection: ModelSelection) -> None:
     """``llm_backend_resolved`` を RunLog へ 1 行書く（#2037）。
 
     **正常時も必ず書く。** 「なぜ codex で走ったのか」だけでなく「なぜ claude だったのか」も
@@ -301,7 +303,8 @@ def _record_resolution(spec: StageSpec, ctx: StageContext, backend_name: str) ->
         "llm_backend_resolved",
         stage=spec.name,
         backend=backend_name,
-        model=ctx.model_hint() or getattr(spec.models, backend_name),
+        model=selection.model,
+        model_source=selection.source,
         source=backend_source(),
         backend_source=backend_source(),
         effort=effort,
@@ -309,7 +312,7 @@ def _record_resolution(spec: StageSpec, ctx: StageContext, backend_name: str) ->
     )
 
 
-def _build_claude(spec: StageSpec, ctx: StageContext) -> StageBackend:
+def _build_claude(spec: StageSpec, ctx: StageContext, selection: ModelSelection) -> StageBackend:
     # Imported lazily so the top-level ``services.llm`` namespace doesn't
     # pull in ``claude-agent-sdk`` on import for non-Claude code paths.
     from doggies.services.llm.backend.claude import CLAUDE_SUPPORTED_POLICIES, ClaudeBackend
@@ -339,10 +342,10 @@ def _build_claude(spec: StageSpec, ctx: StageContext) -> StageBackend:
             ),
         )
 
-    return ClaudeBackend(spec=spec, ctx=ctx)
+    return ClaudeBackend(spec=spec, ctx=ctx, selection=selection)
 
 
-def _build_codex(spec: StageSpec, ctx: StageContext) -> StageBackend:
+def _build_codex(spec: StageSpec, ctx: StageContext, selection: ModelSelection) -> StageBackend:
     """Validate and construct a Codex backend for ``spec``.
 
     Capability checks run in deliberate order so the error message points
@@ -417,4 +420,14 @@ def _build_codex(spec: StageSpec, ctx: StageContext) -> StageBackend:
             ),
         )
 
-    return CodexBackend(spec=spec, ctx=ctx)
+    return CodexBackend(spec=spec, ctx=ctx, selection=selection)
+
+
+async def candidates(backend: str) -> list[str]:
+    if backend == "claude":
+        from doggies.services.llm.backend.claude import available_models
+    elif backend == "codex":
+        from doggies.services.llm.backend.codex import available_models
+    else:
+        raise ValueError(backend)
+    return await available_models()

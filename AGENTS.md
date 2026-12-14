@@ -37,7 +37,7 @@ sandbox 適用の要件に対する例外として運用する。
 interface（port）で切り、実装は `services/{provider}` に閉じる。
 
 - domain は host も provider も知らない。依存方向は `commands/` → `domain/` → `services/`・`models/`
-- 犬の仕事のやり方は `core/` の宣言（stage .md の frontmatter と body、skills）が正本で、特定 CLI の agent 機構に依存しない。stage は 1 file = 1 stage、LLM モデルは frontmatter `models.{claude,codex}` が唯一の正本、persona はディスクへ注入せず in-memory で渡す
+- 犬の仕事のやり方は `core/` の宣言（stage .md の frontmatter と body、skills）が正本で、特定 CLI の agent 機構に依存しない。stage は 1 file = 1 stage、LLM モデルの既定値は frontmatter `models.{claude,codex}` が唯一の正本で、利用者は処理・接続先ごとに個人設定で上書きできる、persona はディスクへ注入せず in-memory で渡す
 - 犬同士は project ディレクトリのファイルだけで結合し、`commands/{dog}` 間の import は 0 件。犬固有の transport port は作らない
 
 ### 3. minimum deps / minimum license — 配布先の制約の中で動く

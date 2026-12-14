@@ -76,6 +76,8 @@ Configuration mapping (PoC-confirmed, refinement tracked under #447):
 
 from __future__ import annotations
 
+from doggies.services.llm.model_settings import ModelSelection, resolve_model
+
 import asyncio
 import base64
 import json
@@ -1592,8 +1594,9 @@ class CodexBackend:
 
     accepts_images = True  # 規則 11（#3560）
 
-    def __init__(self, *, spec: "StageSpec", ctx: StageContext) -> None:
+    def __init__(self, *, spec: "StageSpec", ctx: StageContext, selection: ModelSelection | None = None) -> None:
         self._spec = spec
+        self._selection = selection or resolve_model(spec, "codex", runtime=ctx.model_hint())
         self._ctx = ctx
         # Populated by __aenter__:
         self._codex_cm: Any | None = None  # AsyncCodex context manager
@@ -1663,7 +1666,7 @@ class CodexBackend:
             from openai_codex import ApprovalMode, Sandbox
 
             thread_kwargs = {
-                "model": self._ctx.model_hint() or self._spec.models.codex,
+                "model": self._selection.model,
                 "cwd": cwd,
                 # Keep Codex's model instructions, including its skill usage
                 # rules. The stage persona augments them instead of replacing
@@ -1707,6 +1710,7 @@ class CodexBackend:
                 raise
             await self._close_failed_enter(exc)
             translated = self._augment_connect_error(exc, phase=phase)
+            self._selection.explain_failure(self._spec.name, "codex", translated)
             if isinstance(translated, BackendFailure):
                 self._record_connect_failure(translated, exc, started)
             if translated is exc:
@@ -1945,7 +1949,7 @@ class CodexBackend:
         self._live_tool_uses = None
         self._live_tool_results = None
         self._observed_model = None
-        requested_model = run_kwargs.get("model") or self._ctx.model_hint() or self._spec.models.codex or ""
+        requested_model = run_kwargs.get("model") or self._selection.model or ""
         prompt, self._entry_invocation = self._entry_gate.apply(prompt)
         request = _turn_input(prompt, images)
         if self._spec.requires_response_stream:
@@ -2038,6 +2042,8 @@ class CodexBackend:
                 original_type=type(original_exc).__name__,
                 **getattr(translated, "facts", {}),
             )
+            if "model" not in run_kwargs:
+                self._selection.explain_failure(self._spec.name, "codex", translated)
             if isinstance(translated, TurnAuthenticationRequired) and os.environ.get("OPENAI_API_KEY"):
                 raise translated from None
             if translated is original_exc:
@@ -2224,7 +2230,7 @@ class CodexBackend:
         text = str(error)
         dog, stage = self._split_spec_name(self._spec.name)
         if "requires a newer version of Codex" in text:
-            used_model = model or self._ctx.model_hint() or self._spec.models.codex or ""
+            used_model = model or self._selection.model or ""
             runlog = current_runlog()
             if runlog is not None:
                 runlog.event_sync(
@@ -2784,3 +2790,13 @@ def _agent_message_text(result: Any) -> str:
         if ("agentmessage" in kind or "agent_message" in kind) and getattr(inner, "text", None):
             texts.append(inner.text)
     return "\n\n".join(texts)
+
+
+async def available_models() -> list[str]:
+    """初期化だけで選択候補を取得する。"""
+    from openai_codex import AsyncCodex, CodexConfig
+
+    from doggies.services.llm.auth import codex_api_key_env
+
+    async with AsyncCodex(config=CodexConfig(env=codex_api_key_env() or None)) as codex:
+        return [m.model for m in (await codex.models()).data if not m.hidden]

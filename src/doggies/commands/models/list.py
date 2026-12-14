@@ -1,11 +1,4 @@
-"""``doggies models list`` — list the effective AI model for every dog/stage.
-
-Read-only introspection for the desktop UI (#1259). Emits, per stage, the
-model declared by the stage frontmatter for the selected backend. Each entry's
-source is therefore always ``frontmatter``.
-
-No LLM call, no file write. Lists LLM models, hence the ``models`` group (#2432).
-"""
+"""各処理の既定値と実効モデルを列挙する。"""
 
 from __future__ import annotations
 
@@ -16,7 +9,7 @@ from doggies.commands import project_stages, chat_stages
 from doggies.commands.doberman import stages as doberman_stages
 from doggies.commands.shepherd import stages as shepherd_stages
 from doggies.commands.husky import stages as husky_stages
-from doggies.services.llm import registry
+from doggies.services.llm import registry, model_settings
 from doggies.services.llm.factory import unavailable_reason
 
 
@@ -29,26 +22,12 @@ def _split_name(name: str) -> tuple[str, str]:
 def collect_model_entries(
     project_dir: object = None, *, backend: str = "claude", backend_source: str = "default"
 ) -> list[dict]:
-    """Build the per-stage model entries for every registered dog.
-
-    ``source`` は「モデル名がどこから来たか」（常に frontmatter）で、``backend_source`` は
-    「backend がどの設定層から来たか」（#2037）。別軸なので別キーで出す — 1 つに畳むと
-    「モデルは frontmatter、backend は user 層」が表現できなくなる。
-    """
-    stage_map = registry.collect(
-        shepherd_stages,
-        husky_stages,
-        doberman_stages,
-        # 犬ではない実行主体の stage（``doggies project`` サーフェス・#1906）。トークンを
-        # 使う stage が一覧から漏れると「どのモデルで動くか」を確かめる術が無くなる。
-        project_stages,
-        # 継続対話セッションのタイトル生成（#1963）。犬ではなく全犬共通の stage。
-        chat_stages,
-    )
+    stage_map = stages()
+    values = model_settings.overrides(backend)
     entries: list[dict] = []
     for name, spec in stage_map.items():
         dog, stage = _split_name(name)
-        model = getattr(spec.models, backend)
+        selection = model_settings.resolve_model(spec, backend, user=values.get(name))
         reason = unavailable_reason(spec, backend)
         entries.append(
             {
@@ -56,12 +35,13 @@ def collect_model_entries(
                 "stage": stage,
                 "backend": backend,
                 "backend_source": backend_source,
-                "model": model,
+                "model": selection.model,
                 "available": reason is None,
                 "unavailable_reason": reason,
                 "impact": "この stage は起動できません" if reason else None,
                 "remedy": "対応している backend を選んでください" if reason else None,
-                "source": "frontmatter",
+                "source": selection.source,
+                "default_model": selection.default_model,
                 "effort": spec.effort,
                 "effort_source": "frontmatter" if spec.effort is not None else "provider_default",
             }
@@ -74,7 +54,7 @@ def run_models(
 ) -> int:
     """List each dog/stage's effective model.
 
-    ``project_dir`` is retained for CLI compatibility; frontmatter is authoritative.
+    ``project_dir`` is retained for CLI compatibility.
     """
     entries = collect_model_entries(project_dir, backend=backend, backend_source=backend_source)
 
@@ -91,3 +71,16 @@ def run_models(
         reason = f"  {e['unavailable_reason']}。{e['impact']}。{e['remedy']}" if not e["available"] else ""
         print(f"{label}  {model}  [{e['source']}]  effort={effort} [{e['effort_source']}]{reason}")
     return 0
+
+
+def stages():
+    return registry.collect(
+        shepherd_stages,
+        husky_stages,
+        doberman_stages,
+        # 犬ではない実行主体の stage（``doggies project`` サーフェス・#1906）。トークンを
+        # 使う stage が一覧から漏れると「どのモデルで動くか」を確かめる術が無くなる。
+        project_stages,
+        # 継続対話セッションのタイトル生成（#1963）。犬ではなく全犬共通の stage。
+        chat_stages,
+    )

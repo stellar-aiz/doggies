@@ -42,7 +42,11 @@ def test_every_llm_command_exposes_effort_option():
                 walk(child, (*prefix, name))
             return
         options = {option for param in command.params for option in getattr(param, "opts", ())}
-        if "--backend" in options and prefix != ("models", "list") and "--effort" not in options:
+        if (
+            "--backend" in options
+            and prefix not in {("models", "list"), ("models", "available")}
+            and "--effort" not in options
+        ):
             missing.append(" ".join(prefix))
 
     walk(cli)
