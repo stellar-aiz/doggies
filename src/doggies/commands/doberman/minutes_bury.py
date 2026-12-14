@@ -369,13 +369,17 @@ def _session_id(path: Path, sessions: dict[str, str]) -> str | None:
 def _hold_sessions(stack: contextlib.ExitStack, project: Path, paths) -> str | None:
     """議事録の会議を Shepherd が処理中でないことを確かめ、ロックを移動の間持つ。
 
-    ロックファイルが無い会議は誰も持っていないので確かめない（確かめるとロックファイルが増えるため）。
+    project に置くロックのファイルが無い会議は誰も持っていないので確かめない（確かめるとロックファイルが増えるため）。
+    端末内の領域に置く Windows では必ず取って確かめる（Issue #203。``session_lock.meeting_may_be_held``）。
     """
     sessions = _sessions_by_minutes(project)
+    held: set[str] = set()
     for path in paths:
         sid = _session_id(path, sessions)
-        if sid is None or not session_lock.meeting_lock_exists(project, sid):
+        # 同じ会議の議事録が 2 つあっても鍵は 1 回だけ取る（2 回目は自分の鍵に断られる。Issue #203）
+        if sid is None or sid in held or not session_lock.meeting_may_be_held(project, sid):
             continue
+        held.add(sid)
         try:
             stack.enter_context(session_lock.acquire_meeting_lock(project, sid))
         except session_lock.SessionBusy:

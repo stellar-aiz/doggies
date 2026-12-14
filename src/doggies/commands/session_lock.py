@@ -13,21 +13,18 @@ directory. Nothing above the project root is ever opened: under confinement
 the ancestors are metadata-only (#1544 / #2145). No new dependency or shared
 lock service is involved.
 
-On Windows the locks whose ``_SESSION_KINDS`` row names a local area folder (Husky's
-conversations, #201; Doberman's conversations, proposal, context and patrol, #204) live in
-the user's local area (``<Local AppData>\\doggies\\session-locks``), not in the
-project: a sync client (Box Drive) keeps failing to upload a held lock file
-(#201). The local area is the Local AppData known folder as the shell resolves
-it for the OS user, never the ``LOCALAPPDATA`` variable: two processes of one
-user with different environments still meet at one lock. The folder is named
-by the project's real location as the OS reports it for the open project root,
-so the same project reached through another drive letter maps to the same
-lock. That project root handle (no delete sharing) is held until release, so
-the project and its ancestors cannot be renamed under a held lock and every
-other process reaches the same name. The chain is pinned from the local area
-root down; the project is not written. Exclusion holds for one machine and one
-OS user only. If the area or the project's identity cannot be resolved the
-lock is refused, never moved back into the project.
+On Windows every lock (Husky's conversations, #201; Doberman's conversations, proposal, context
+and patrol, #204; meetings, #203) lives in the user's local area
+(``<Local AppData>\\doggies\\session-locks``), not in the project: a sync client (Box Drive) keeps failing
+to upload a held lock file (#201). The local area is the Local AppData known folder as the shell
+resolves it for the OS user, never the ``LOCALAPPDATA`` variable: two processes of one user with
+different environments still meet at one lock. The folder is named by the project's real
+location as the OS reports it for the open project root, so the same project reached through
+another drive letter maps to the same lock. That project root handle (no delete sharing) is held
+until release, so the project and its ancestors cannot be renamed under a held lock and every
+other process reaches the same name. The chain is pinned from the local area root down; the
+project is not written. Exclusion holds for one machine and one OS user only. If the area or the
+project's identity cannot be resolved the lock is refused, never moved back into the project.
 """
 
 from __future__ import annotations
@@ -376,15 +373,13 @@ def _acquire(project_dir: Path, name: str, lock_reldir: Path, *, location: str =
 # locks have one fixed key each.
 # 会話のロックの置き場 ``session-locks/`` は、会話の名前を chat にした後も変えない（#3461。保存先と同じ扱い）。
 # The third column: on Windows the lock lives in this folder of the user's local area instead
-# (#201). The rows with ``None`` keep their project location until they move in their own change.
-# Only ``_lock_place`` reads the second and third columns, so acquiring and ``meeting_lock_exists``
-# move together.
-_SESSION_KINDS: dict[str, tuple[re.Pattern[str], Path, str | None]] = {
+# (#201, #204, #203). Only ``_lock_place`` reads the second and third columns.
+_SESSION_KINDS: dict[str, tuple[re.Pattern[str], Path, str]] = {
     "husky": (SESSION_KEY_RE, Path(".doggies/chat/husky/session-locks"), "husky"),
     "doberman": (SESSION_KEY_RE, Path(".doggies/chat/doberman/session-locks"), "doberman"),
     "doberman-context": (re.compile(r"context-files\Z"), Path(".doggies/chat/doberman/session-locks"), "doberman"),
     "doberman-patrol": (re.compile(r"patrol\Z"), Path(".doggies/doberman"), "doberman"),
-    "shepherd": (re.compile(r"[0-9]{8}-[0-9]{6}\Z"), Path(".doggies/shepherd/session-locks"), None),
+    "shepherd": (re.compile(r"[0-9]{8}-[0-9]{6}\Z"), Path(".doggies/shepherd/session-locks"), "shepherd"),
 }
 
 
@@ -518,7 +513,7 @@ def _lock_place(project_dir: Path, dog: str, name: str) -> _LockPlace:
     owns ``project_fd`` and must close it.
     """
     _pattern, lock_reldir, local_folder = _SESSION_KINDS[dog]
-    if local_folder is None or not _uses_local_area():
+    if not _uses_local_area():
         return _LockPlace(Path(project_dir), lock_reldir, "project")
     try:
         root = _local_area_root()
@@ -568,20 +563,19 @@ def acquire_meeting_lock(project_dir: Path, session_ts: str) -> SessionLock:
     return acquire_session_lock(project_dir, session_ts, dog=_MEETING)
 
 
-def meeting_lock_exists(project_dir: Path, session_ts: str) -> bool:
-    """Whether the meeting's lock file exists, without creating it.
+def meeting_may_be_held(project_dir: Path, session_ts: str) -> bool:
+    """Whether a caller that only needs "is anyone processing this meeting" must acquire to find out.
 
-    A meeting with no lock file has never been held, so a caller that only needs "is anyone
-    processing it" may skip acquiring (acquiring would create a persistent file; #3205).
-    Existence is not ownership: on True, ``acquire_meeting_lock`` decides busy or not.
+    In the project, an absent file means never held, so acquiring (which would add a persistent
+    file, #3205) is skipped. In the local area (Windows) absence proves nothing: a meeting processed
+    by an older version or on another machine has no file there yet (#203). On True,
+    ``acquire_meeting_lock`` decides busy or not.
     """
     name = _validated(_MEETING, session_ts)
+    if _uses_local_area():
+        return True
     place = _lock_place(project_dir, _MEETING, name)
-    try:
-        return (place.root / place.reldir / name).exists()
-    finally:
-        if place.project_fd is not None:
-            os.close(place.project_fd)
+    return (place.root / place.reldir / name).exists()
 
 
 def acquire_context_lock(project_dir: Path) -> SessionLock:
