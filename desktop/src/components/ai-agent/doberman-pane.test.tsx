@@ -358,8 +358,9 @@ it('keeps the proposal row, conversation badge and reply revision consistent acr
     .toMatchObject({ proposalRevision: published.turnKey })
 
   expect(await screen.findByText('更新案を見送りました。')).toBeTruthy()
-  await screen.findByRole('button', { name: /^会話A$/ })
+  // 見送りの後の取り直しは、動いている読み取り（見送りの前の台帳）が終わってから 1 回走る（#209）。古い台帳は採らない。
   await act(async () => releaseBeforeAnswer())
+  await screen.findByRole('button', { name: /^会話A$/ })
   expect(screen.queryByRole('button', { name: '会話A 返事待ち' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '戻る' }))
   expect(await screen.findByText('更新提案はありません')).toBeTruthy()
@@ -1529,11 +1530,31 @@ it('#189 AC-1: 最初の表示で 1 回だけ一覧を取り、タブを 3 往�
     await waitFor(() => expect(mock.listCalls).toBe(1))
     await waitFor(() => expect(screen.queryByText('履歴を読み込み中…')).toBeNull())
     const sniffs = mock.statusCalls
-    bounce(view, 3)
-    await waitFor(() => expect(mock.statusCalls).toBe(sniffs + 3))
+    // 数え直しが動いていなければ、表示のたびに数え直す（#209 AC-5）。
+    for (let i = 1; i <= 3; i++) {
+      bounce(view)
+      await waitFor(() => expect(mock.statusCalls).toBe(sniffs + i))
+      await act(async () => {})
+    }
     expect(mock.listCalls).toBe(1)
     if (conversations.length) expect(screen.getByRole('button', { name: '会話A' })).toBeTruthy()
   }
+})
+it('#209 AC-1: 数え直しの途中にタブを 3 往復しても、同じ案件の数え直しは同時に 1 本で、終わった後に 1 回だけ取り直す', async () => {
+  const view = mount()
+  await waitFor(() => expect(mock.listCalls).toBe(1))
+  await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
+  await act(async () => {})
+  const sniffs = mock.statusCalls
+  let release = () => {}
+  mock.sniffGate = new Promise<void>(resolve => { release = resolve })
+  bounce(view, 3)
+  await act(async () => {})
+  expect(mock.statusCalls).toBe(sniffs + 1)
+  await act(async () => release())
+  await waitFor(() => expect(mock.statusCalls).toBe(sniffs + 2))
+  await act(async () => {})
+  expect(mock.statusCalls).toBe(sniffs + 2)
 })
 it('#189 AC-2: 取得中にタブを往復しても同じ案件の取得を重ねず、A→B→A でも案件ごとに 1 回で、遅れた結果は混ざらない', async () => {
   const release = holdList()
