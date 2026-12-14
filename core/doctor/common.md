@@ -4,7 +4,7 @@
 
 - [desktop 表示言語・i18n](shared/desktop-language.md)
 - [desktop ツリー読込・links_skipped / full_list](shared/desktop-tree.md)
-- [desktop ウィンドウ消失・lifecycle](shared/desktop-window.md)
+- [desktop ウィンドウ消失・lifecycle・タブ切替えの所要時間](shared/desktop-window.md)
 - [desktop のフォルダを開く・open_folder](shared/desktop-open-folder.md)
 - [desktop のファイル表示・PDF 無害化・pdf_sanitize](shared/desktop-file-viewer.md)
 - [desktop の返答文の Web リンク・[web-link] failed](shared/desktop-web-link.md)

@@ -216,6 +216,7 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
             | "shepherd_backend"
             | "regenerate_requested"
             | "network_status"
+            | "agent_tab"
     ) {
         return None;
     }
@@ -241,9 +242,11 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                         | "activation_project_missing"
                 )
             }),
-            "agent" => value
+            // `from` / `to` are the agent tab switch ends (Issue #213); never a project.
+            "agent" | "from" | "to" => value
                 .as_str()
                 .is_some_and(|s| matches!(s, "meeting" | "work" | "dev" | "plan")),
+            "duration_ms" => value.as_u64().is_some_and(|n| n <= 1_000_000),
             "pane_mode" => value
                 .as_str()
                 .is_some_and(|s| matches!(s, "desktop" | "mobile")),
@@ -382,6 +385,30 @@ mod tests {
         assert!(safe.get("storage").is_none() && safe.get("message").is_none());
         let invalid = renderer_fields(json!({"event":"pane_layout", "pane_id":"client/path", "pane_action":"exception-secret", "width":-1, "preferred_width":1000001, "container_width":"960"})).unwrap();
         assert_eq!(invalid, json!({"event":"pane_layout"}));
+    }
+
+    #[test]
+    fn renderer_agent_tab_keeps_valid_fields_only() {
+        assert_eq!(
+            renderer_fields(json!({"event":"agent_tab", "from":"meeting", "to":"plan", "duration_ms":0,
+                "project":"/client/a", "project_name":"A", "message":"secret"}))
+            .unwrap(),
+            json!({"event":"agent_tab", "from":"meeting", "to":"plan", "duration_ms":0})
+        );
+        assert_eq!(
+            renderer_fields(json!({"event":"agent_tab", "from":"meeting", "to":"work", "duration_ms":1_000_000})).unwrap(),
+            json!({"event":"agent_tab", "from":"meeting", "to":"work", "duration_ms":1_000_000})
+        );
+        for bad in [json!(-1), json!(1.5), json!("120"), json!(1_000_001)] {
+            assert_eq!(
+                renderer_fields(json!({"event":"agent_tab", "from":"/client/a", "to":"plan", "duration_ms":bad})).unwrap(),
+                json!({"event":"agent_tab", "to":"plan"})
+            );
+        }
+        assert_eq!(
+            renderer_fields(json!({"event":"agent_tab", "from":"husky", "to":"Client A", "duration_ms":12})).unwrap(),
+            json!({"event":"agent_tab", "duration_ms":12})
+        );
     }
 
     #[test]

@@ -573,3 +573,70 @@ def test_windows_parent_exit_code_confirms_the_end_without_a_signal(tmp_path):
     instances = {i["instance"]: i for i in probe_lifecycle(tmp_path)["instances"]}
     assert instances["win"]["status"] == "parent_confirmed_exit" and instances["win"]["controller_lost"] is True
     assert instances["alone"]["status"] == "parent_confirmed_exit" and instances["alone"]["controller_lost"] is False
+
+
+def tab(time, instance, **fields):
+    return event(time, instance, "agent_tab", source="renderer", **fields)
+
+
+def test_agent_tab_drops_invalid_fields_and_keeps_valid_ones(tmp_path):
+    """Issue #213 AC-3: 不正な項目だけ落とし、有効な項目は残す。不完全な行と同じ犬への行は集計しない。 # [LOGIC]"""
+    secret = "/Users/c/Client-A/会議の内容"
+    (tmp_path / "doggies-desktop.log").write_text(
+        tab(1, "a", **{"from": "meeting", "to": "plan", "duration_ms": 0, "project": secret, "message": secret})
+        + tab(2, "a", **{"from": "meeting", "to": "work", "duration_ms": 1_000_000})
+        + tab(3, "a", **{"from": "husky", "to": secret, "duration_ms": -1})
+        + tab(4, "a", **{"from": "work", "to": "plan", "duration_ms": 1.5})
+        + tab(5, "a", **{"from": "work", "to": "plan", "duration_ms": "120"})
+        + tab(6, "a", **{"from": "work", "to": "plan", "duration_ms": 1_000_001})
+        + tab(7, "a", **{"from": "plan", "to": "plan", "duration_ms": 50})
+    )
+    report = probe_lifecycle(tmp_path)
+    assert secret not in json.dumps(report, ensure_ascii=False)
+    records = [{k: e[k] for k in ("from", "to", "duration_ms") if k in e} for e in report["instances"][0]["events"]]
+    assert records == [
+        {"from": "meeting", "to": "plan", "duration_ms": 0},
+        {"from": "meeting", "to": "work", "duration_ms": 1_000_000},
+        {},
+        {"from": "work", "to": "plan"},
+        {"from": "work", "to": "plan"},
+        {"from": "work", "to": "plan"},
+        {"from": "plan", "to": "plan", "duration_ms": 50},
+    ]
+    assert report["agent_tab"] == {"threshold_ms": 300, "measured": 2, "slow": 1, "max_ms": 1_000_000}
+
+
+def test_agent_tab_summary_spans_rotations_and_instances(tmp_path):
+    """Issue #213 AC-4: 全世代・全インスタンスを集計し、300ms ちょうどは遅延に含めない。 # [LOGIC]"""
+    (tmp_path / "doggies-desktop.log.1").write_text(
+        tab(1, "old", **{"from": "meeting", "to": "work", "duration_ms": 842})
+        + tab(2, "old", **{"from": "meeting", "duration_ms": 9000})
+    )
+    (tmp_path / "doggies-desktop.log").write_text(
+        tab(3, "new", **{"from": "work", "to": "plan", "duration_ms": 300})
+        + tab(4, "new", **{"from": "plan", "to": "meeting", "duration_ms": 301})
+        + tab(5, "new", **{"to": "plan", "duration_ms": 9999})
+    )
+    report = probe_lifecycle(tmp_path)
+    assert report["agent_tab"] == {"threshold_ms": 300, "measured": 3, "slow": 2, "max_ms": 842}
+    rows = lifecycle_rows(report)
+    assert ("agent tab", "計測 3 件 / 300ms 超 2 件 / 最大 842ms") in rows
+    assert ("agent_tab", "from=meeting to=work duration_ms=842") in rows
+    assert json.loads(json.dumps(report))["agent_tab"]["max_ms"] == 842
+
+
+def test_agent_tab_no_slow_switch_differs_from_no_record(tmp_path):
+    """Issue #213 AC-4: 「遅い切替えなし」と「計測記録なし」と未検査を区別する。 # [LOGIC]"""
+    log = tmp_path / "doggies-desktop.log"
+    log.write_text(event(1, "a", "started") + tab(2, "a", **{"from": "meeting", "to": "plan", "duration_ms": 300}))
+    assert ("agent tab", "遅い切替えなし（計測 1 件 / 300ms 超 0 件 / 最大 300ms）") in lifecycle_rows(
+        probe_lifecycle(tmp_path)
+    )
+    log.write_text(event(1, "a", "started") + tab(2, "a", **{"from": "meeting", "duration_ms": 120}))
+    report = probe_lifecycle(tmp_path)
+    assert report["agent_tab"] == {"threshold_ms": 300, "measured": 0, "slow": 0, "max_ms": None}
+    assert ("agent tab", "計測記録なし") in lifecycle_rows(report)
+    log.write_text("doggies-desktop started (version 0.1)\n")
+    rows = lifecycle_rows(probe_lifecycle(tmp_path))
+    assert not any(key == "agent tab" for key, _ in rows)
+    assert any(key == "lifecycle" and "未検査" in value for key, value in rows)
