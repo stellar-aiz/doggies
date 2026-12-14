@@ -17,8 +17,8 @@ type SavedTurnsState = { stamp: string; loading: boolean; turns?: DobermanSavedT
 
 /** tidyRunning は、開いたときに裏で起動した整理の会話で、最初のターンが終わるまでの鍵（#3735）。 */
 type HistoryEntry = { loading: boolean; data?: DobermanHistory; error?: string }
-/** 動いている数え直し 1 本（#209）。from はこの実行が引き受けた最初の要求、rerunFrom は実行中に頼まれた最初の要求。 */
-type SniffRun = { from: number; rerunFrom?: number }
+/** 動いている数え直し 1 本（#209）。引き受けた要求の範囲（from〜upTo。upTo は起動したときの要求番号）。 */
+type SniffRun = { from: number; upTo: number }
 type ProposalState = { check?: DobermanProposalCheck; ledger?: DobermanProposalLedger; tidyRunning?: string | null }
 
 function tidyStatusOf({ ledger, tidyRunning }: ProposalState): DobermanTidyStatus | undefined {
@@ -86,15 +86,17 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 整備（`patrol`、#3208）。議事録化（MinutesJobProvider）と同じく実行の寿命をここで持ち、止めるのは停止の操作だけ。
   // seq は止めた・次の実行に替わった後に届く旧プロセスの知らせで、今の実行を壊さないために使う。
   const [patrols, setPatrols] = useState<DobermanChatContextType["patrols"]>({})
-  // 動いている数え直し（#209）。同じ案件では高々 1 本。番号は statusSeqRef の要求番号で、rerunFrom があれば
-  // 終わった後（成功・失敗とも）に 1 回だけ取り直す。
+  // 動いている数え直し（#209）。同じ案件では高々 1 本。終わったとき（成功・失敗とも）に要求番号（statusSeqRef）が
+  // upTo より進んでいれば、その間の要求をまとめて 1 回だけ取り直す。取り直しの要否は要求番号だけから決める。
   const sniffRuns = useRef<Record<string, SniffRun>>({})
   // 件数は確定した分から出す（#3434）。実行は案件ごとに 1 本ずつなので、捨てるのは終わった実行から遅れて届いた
   // 途中経過・提案だけ（current）。プロジェクトごとに持つので、ほかのプロジェクトの結果とも混ざらない。
   const startSniff = useCallback(function start(projectDir: string, from: number) {
-    const run: SniffRun = { from }
+    const run: SniffRun = { from, upTo: statusSeqRef.current[projectDir] }
     sniffRuns.current[projectDir] = run
     const current = () => sniffRuns.current[projectDir] === run
+    // この実行を始めた後に、別の取り直しが頼まれたか。
+    const requestedSince = () => statusSeqRef.current[projectDir] > run.upTo
     const log = projectLog("doberman-sniff", projectDir)
     const startedAt = performance.now()
     let latest: DobermanMinutesStatus | undefined
@@ -109,15 +111,16 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     const finish = (outcome: string, detail = "") => {
       log(`${outcome} from=${from} duration_ms=${Math.round(performance.now() - startedAt)}${detail}`)
       delete sniffRuns.current[projectDir]
-      if (run.rerunFrom === undefined) return
-      log(`rerun from=${run.rerunFrom}`)
-      start(projectDir, run.rerunFrom)
+      if (!requestedSince()) return
+      log(`rerun from=${run.upTo + 1}`)
+      start(projectDir, run.upTo + 1)
     }
     runDobermanSniff({
       repoRoot: REPO_ROOT, projectDir,
       onProgress: status => { if (current()) show(status) },
-      // 取り直しを予約した後は、この実行の提案情報は古いので採らない（解決済みの提案を戻さない。次の実行が出す）。
-      onProposalLedger: ledger => { if (current() && run.rerunFrom === undefined) updateProposal(projectDir, { ledger }) },
+      // 読み始めた後に取り直しが頼まれていれば、この実行の提案情報は古いので採らない（解決済みの提案を戻さない。次の
+      // 実行が出す）。開いたときの判定（checkArrival）と同じく、要求番号が進んだかで見る。
+      onProposalLedger: ledger => { if (current() && !requestedSince()) updateProposal(projectDir, { ledger }) },
     }).then(status => {
       show(status)
       measure("doberman-sniff-complete")
@@ -153,8 +156,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       log(`started seq=${seq}`)
       return startSniff(projectDir, seq)
     }
-    running.rerunFrom ??= seq
-    log(`coalesced seq=${seq} running_from=${running.from} rerun_from=${running.rerunFrom}`)
+    log(`coalesced seq=${seq} running_from=${running.from} rerun_from=${running.upTo + 1}`)
   }, [startSniff])
   const patrolRuns = useRef<Record<string, { seq: number; cancel: () => void; stopRequested: boolean }>>({})
   // 自動整備（#3489）の実行。同じプロジェクトの手動の整備と重ねない。
