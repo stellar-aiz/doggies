@@ -22,6 +22,7 @@
 - [LLM が書いた内容・文脈の圧縮・tool_use / assistant_text / context_compacted](shared/turn-activity.md)
 - [スキルが見つからない・Unknown skill](shared/skill-missing.md)
 - [作業場所・work_start_decided / work_start_refused](shared/work-start.md)
+- [会話のロック・置き場・lock_refused / local_area_unavailable](shared/session-lock.md)
 - [リンクの検査・link_check_failed](shared/link-check.md)
 - [共有メモリ・memory_operation / memory_access](shared/memory.md)
 - [Codex Web 調査・WebSearch / WebFetch](shared/web-research.md)

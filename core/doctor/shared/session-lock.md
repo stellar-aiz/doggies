@@ -1,0 +1,12 @@
+## 会話のロック（session_lock・#201）
+
+同じ会話・会議を同時に 2 つの処理が書かないよう、処理の間だけ OS のロックを持つ（犬の名前を持たない共有の `commands/session_lock`）。持ち主はプロセスが開いている handle で、プロセスが死ねば OS が解放する。ロックファイルは空のまま残り、消さなくてよい。
+
+- **置き場。** Windows の Husky の会話は、project の外の利用者の端末内の領域 `%LOCALAPPDATA%\doggies\session-locks\<project の実体の hash>\husky\<会話の鍵>.lock` に置く（#201。Box Drive などの同期クライアントが、持たれ続けるロックファイルを上げられずに通知を出し続けたため）。`<project の実体の hash>` は、開いた project のフォルダについて OS が返す実際の場所から作るので、別名ドライブ（`subst`・割り当てたドライブ）や大文字小文字の違いで開いても同じ会話は同じロックになる。排他は同じ端末・同じ OS ユーザーの中だけ。Windows 以外の Husky、Doberman の会話・提案・context・Patrol、Shepherd の会議は、今までどおり project の `.doggies/` の下に置く。
+- RunLog の `events.jsonl` の `resource{component: session_lock, reason, lock_name, location, cause, error_type, errno, winerror}`: `reason` は `lock_acquired` / `lock_released` / `lock_refused`。`location` は `project`（project の下）/ `local_area`（端末内の領域）。
+- `lock_refused` で `location: local_area`:
+  - `cause: local_area_unavailable`: 環境変数 `LOCALAPPDATA` が無い・絶対パスでない。project に代わりのロックは作らず、会話を始めない（記録も変えない）。desktop・CLI を起動した環境を確かめる。
+  - `cause: project_identity_unavailable`: project のフォルダを開いて実際の場所を引けなかった（`error_type` / `winerror` が OS の理由）。パスの綴りで代用しない。
+  - `cause` が空で `error_type` がある: 端末内の領域のフォルダを作れない・開けない（権限、リンク）。同じ時刻の `directory_pin_refused{operation, path}` の `path` が端末内の領域からの相対名（`doggies\session-locks` など）で、どこで断られたかを示す。
+- `SessionBusy`（会話の画面では「別の処理がこの会話の状態を使用中です」）は、ほかのプロセスが同じ会話を持っている。
+- **旧版からの更新。** #201 より前の版は、Windows でも Husky のロックを project の `.doggies\chat\husky\session-locks\` に置く。新旧の版は互いのロックを見ないので、旧版の desktop・CLI・処理中の会話をすべて終えてから新しい版に入れ替える（`docs/desktop-app.md` の「配布と更新」）。旧い置き場に残ったロックファイルは使われず、一括では消さない。

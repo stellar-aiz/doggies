@@ -104,6 +104,14 @@ security add-generic-password -U -s doggies -a claude_code_oauth_token -w
 
 ad-hoc 署名のまま手動配布（Slack / SharePoint 等）。自動更新（updater）は無い（#953）。Developer ID 署名・notarization は組織側の証明書取得後の課題。
 
+**Windows で会話のロックの置き場が変わる版（#201）への更新。** この版から、ハスキーの会話のロックを project の中ではなく利用者の端末内の領域（`%LOCALAPPDATA%\doggies\session-locks\`）に置く。新旧の版は互いのロックを見ないため、次の順で入れ替える。
+
+1. 旧版の desktop を終了し、CLI の `doggies husky chat` と処理中の会話もすべて終える
+2. タスク マネージャーで `doggies` のプロセスが残っていないことを確かめる。確かめられないときは、入れ替えを中止する
+3. 新しい版を入れて起動する。会話の履歴はそのまま続きから再開できる
+
+新旧の版を同時に動かすことはサポートしない。project に残った旧いロックファイル（`.doggies\chat\husky\session-locks\`）は使われなくなるが、一括では消さない。
+
 ## 開発版の識別
 
 ローカル開発版と `dev-*` タグの検証用配布版は、上部に紫のアクセントと「開発版」（Englishでは `DEV`）を常設する。サイドバーを閉じても残り、独立した設定ウィンドウにも表示する。通常配布版にはこの表示は付かない。
