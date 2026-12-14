@@ -14,7 +14,8 @@ the ancestors are metadata-only (#1544 / #2145). No new dependency or shared
 lock service is involved.
 
 On Windows the locks whose ``_SESSION_KINDS`` row names a local area folder (Husky's
-conversations, #201; Doberman's conversations, proposal, context and patrol, #204) live in
+conversations, #201; Doberman's conversations, proposal, context and patrol, #204; meetings,
+#203) live in
 the user's local area (``<Local AppData>\\doggies\\session-locks``), not in the
 project: a sync client (Box Drive) keeps failing to upload a held lock file
 (#201). The local area is the Local AppData known folder as the shell resolves
@@ -376,15 +377,15 @@ def _acquire(project_dir: Path, name: str, lock_reldir: Path, *, location: str =
 # locks have one fixed key each.
 # 会話のロックの置き場 ``session-locks/`` は、会話の名前を chat にした後も変えない（#3461。保存先と同じ扱い）。
 # The third column: on Windows the lock lives in this folder of the user's local area instead
-# (#201). The rows with ``None`` keep their project location until they move in their own change.
-# Only ``_lock_place`` reads the second and third columns, so acquiring and ``meeting_lock_exists``
-# move together.
+# (#201). Every row names one now (meetings, #203); ``None`` would keep a row in the project.
+# Only ``_lock_place`` reads the second column; it and ``meeting_may_be_held`` read the third, so
+# acquiring and the existence check move together.
 _SESSION_KINDS: dict[str, tuple[re.Pattern[str], Path, str | None]] = {
     "husky": (SESSION_KEY_RE, Path(".doggies/chat/husky/session-locks"), "husky"),
     "doberman": (SESSION_KEY_RE, Path(".doggies/chat/doberman/session-locks"), "doberman"),
     "doberman-context": (re.compile(r"context-files\Z"), Path(".doggies/chat/doberman/session-locks"), "doberman"),
     "doberman-patrol": (re.compile(r"patrol\Z"), Path(".doggies/doberman"), "doberman"),
-    "shepherd": (re.compile(r"[0-9]{8}-[0-9]{6}\Z"), Path(".doggies/shepherd/session-locks"), None),
+    "shepherd": (re.compile(r"[0-9]{8}-[0-9]{6}\Z"), Path(".doggies/shepherd/session-locks"), "shepherd"),
 }
 
 
@@ -568,20 +569,22 @@ def acquire_meeting_lock(project_dir: Path, session_ts: str) -> SessionLock:
     return acquire_session_lock(project_dir, session_ts, dog=_MEETING)
 
 
-def meeting_lock_exists(project_dir: Path, session_ts: str) -> bool:
-    """Whether the meeting's lock file exists, without creating it.
+def meeting_may_be_held(project_dir: Path, session_ts: str) -> bool:
+    """Whether a caller that only needs "is anyone processing this meeting" must acquire to find out.
 
-    A meeting with no lock file has never been held, so a caller that only needs "is anyone
-    processing it" may skip acquiring (acquiring would create a persistent file; #3205).
-    Existence is not ownership: on True, ``acquire_meeting_lock`` decides busy or not.
+    False only where the lock lives in the project and its file is absent: that meeting has never
+    been held, and acquiring would add a persistent file to the project (#3205). In the local area
+    (Windows, #203) acquiring adds nothing to the project, and an absent file proves nothing: a
+    meeting processed by a version that kept its lock in the project, or reached through a synced
+    project from another machine, has no file there yet, and the dog that processes it may create
+    one right after the check. So the answer there is always True, and the old project file is
+    never read. On True, ``acquire_meeting_lock`` decides busy or not.
     """
     name = _validated(_MEETING, session_ts)
+    if _SESSION_KINDS[_MEETING][2] is not None and _uses_local_area():
+        return True
     place = _lock_place(project_dir, _MEETING, name)
-    try:
-        return (place.root / place.reldir / name).exists()
-    finally:
-        if place.project_fd is not None:
-            os.close(place.project_fd)
+    return (place.root / place.reldir / name).exists()
 
 
 def acquire_context_lock(project_dir: Path) -> SessionLock:
