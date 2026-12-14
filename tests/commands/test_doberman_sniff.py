@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from datetime import date
 from hashlib import sha256
 from pathlib import Path
@@ -18,8 +19,25 @@ import pytest
 from click.testing import CliRunner
 
 from doggies.cli import cli
-from doggies.commands.doberman import bury, data_tags, minutes_bury, minutes_tags, work_tags
-from tests.commands.test_doberman_patrol_maintenance import _DATA, _MINUTES, _layout, _minutes_text, _write_store
+from doggies.commands.doberman import (
+    bury,
+    data_bury,
+    data_scan,
+    data_tags,
+    minutes_bury,
+    minutes_tags,
+    records,
+    work_tags,
+)
+from tests.commands.test_doberman_patrol_maintenance import (
+    _DATA,
+    _MINUTES,
+    _Forbidden,
+    _layout,
+    _minutes_text,
+    _patrol,
+    _write_store,
+)
 
 _WORK = Path("3_Work")
 _LOGS = ".doggies/logs/"
@@ -432,3 +450,127 @@ def test_94_lists_are_capped_and_the_totals_are_kept(project, monkeypatch):
         _work_tag(project, f"2025110{n}_0900_古い{n}", "---\nsummary: x\n---\n")
     work = _sniff(project, "--target", "work")["sniff"]["work"]
     assert work["mismatched"] == 3 and len(work["mismatched_items"]) == 2
+
+
+# Issue #212: データの段の全体の走査は 1 回だけにし、しまう予定づくりにも同じ結果を使う。
+
+#: patrol --target data の全体の走査の回数（{dry_run: 回数}）。Issue #212 の変更前に数えた値で、変えない。
+_PATROL_WALKS = {False: 4, True: 2}
+
+
+def _count_walks(monkeypatch) -> list[Path]:
+    """データのフォルダ全体を辿る走査（``data_scan._walk``）の呼び出し。``data_bury`` などが ``scan`` を直接 import
+    していても、``scan`` はこのモジュールの ``_walk`` を引くので合算される。"""
+    walked: list[Path] = []
+    original = data_scan._walk
+
+    def counting(root: Path):
+        walked.append(root)
+        return original(root)
+
+    monkeypatch.setattr(data_scan, "_walk", counting)
+    return walked
+
+
+def _data_with_everything(project: Path) -> None:
+    """移す予定の直置き、動かさないフォルダ、扱えないもの（直下と中のリンク）、記録後に消えたファイルを足す。"""
+    data = project / _DATA
+    (data / "既存フォルダ").mkdir()
+    (data / "既存フォルダ" / "中身.txt").write_text("中身\n", encoding="utf-8")
+    outside = project / "outside.txt"
+    outside.write_text("外\n", encoding="utf-8")
+    (data / "直下のリンク.txt").symlink_to(outside)
+    (data / "既存フォルダ" / "中のリンク.txt").symlink_to(outside)
+    gone = {"stamp": "1:1", "sha256": "0" * 64}
+    records.publish_document(
+        project, data_scan.DOBERMAN_RELDIR, data_scan.CACHE_NAME, {"format": 1, "units": {"消えた.csv": gone}}
+    )
+
+
+def _data_events(project: Path) -> list[tuple[str, dict]]:
+    (run,) = _sniff_runs(project)
+    lines = (run / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    wanted = ("data_tag_unsupported", "data_tag_gone")
+    return [(e["event"], e["payload"]) for e in map(json.loads, lines) if e["event"] in wanted]
+
+
+@pytest.mark.parametrize("layout", [False, True], ids=["folder", "maintenance"])
+def test_212_ac1_sniff_walks_the_data_once(project, monkeypatch, layout):
+    """AC-1: ``2_Data`` があり設定が拒否されていなければ、全体の走査は 1 回（変更前は 2 回）。"""
+    _data_with_everything(project)
+    if layout:
+        _layout(project, _DATA)
+    walked = _count_walks(monkeypatch)
+    _sniff(project, "--target", "data")
+    assert walked == [project / _DATA]
+
+
+def test_212_ac1_no_walk_without_data_or_with_a_rejected_definition(project, monkeypatch):
+    """AC-1: フォルダがないとき・設定が拒否されたときは 0 回。"""
+    walked = _count_walks(monkeypatch)
+    _layout(project, _DATA, "---\nfolders: [\n---\n")  # 読めない YAML（拒否される）
+    assert _sniff(project, "--target", "data")["sniff"]["data"]["index"] == "skipped"
+    assert walked == []
+    shutil.rmtree(project / _DATA)
+    assert _sniff(project, "--target", "data")["sniff"]["data"]["index"] == "data_dir_missing"
+    assert walked == []
+
+
+@pytest.mark.parametrize("layout", [False, True], ids=["folder", "maintenance"])
+def test_212_ac2_ac4_shared_scan_gives_the_same_plan_and_events(project, monkeypatch, layout):
+    """AC-2/AC-4: 走査を渡しても渡さなくても、件数・しまう予定・RunLog の扱えないもの／消えたものは同じ。"""
+    _data_with_everything(project)
+    if layout:
+        _layout(project, _DATA)
+    shared = _sniff(project, "--target", "data")["sniff"]["data"]
+    shared_events = _data_events(project)
+
+    original = data_bury.bury_data
+
+    def rescanning(*args, found=None, **kwargs):  # 変更前の動き: 自分で走査し直す
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(data_bury, "bury_data", rescanning)
+    for run in _sniff_runs(project):
+        shutil.rmtree(run)
+    assert _sniff(project, "--target", "data")["sniff"]["data"] == shared
+    assert _data_events(project) == shared_events
+    assert {item["reason"] for item in shared["bury"]["kept"]} >= {"linked_entry", "awaiting_metadata"}
+    # 扱えないものは直下・中のリンクが 1 件ずつ（重複なし）
+    unsupported = sorted(payload["file"] for event, payload in shared_events if event == "data_tag_unsupported")
+    assert unsupported == ["既存フォルダ/中のリンク.txt", "直下のリンク.txt"]
+    assert [payload["files"] for event, payload in shared_events if event == "data_tag_gone"] == [["消えた.csv"]]
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["normal", "dry_run"])
+def test_212_ac3_patrol_still_rescans_after_rewriting(project, monkeypatch, dry_run):
+    """AC-3: ``patrol --target data`` は ``bury_data`` に走査を渡さず、自分の走査を続ける（回数は変更前と同じ）。"""
+    walked = _count_walks(monkeypatch)
+    flags = ("--limit", "0", *(["--dry-run"] if dry_run else []))
+    code, payload = _patrol(project, _Forbidden(), monkeypatch, "data", *flags)
+    assert code == 0
+    assert len(walked) == _PATROL_WALKS[dry_run]
+    assert "bury" in payload
+
+
+def test_212_ac7_a_file_added_after_the_walk_waits_for_the_next_sniff(project, monkeypatch, tmp_path_factory):
+    """AC-7: 全体の走査後に直下へ増えたファイルは、その回は走査し直さず ``unreadable`` で見送り、次の sniff で拾う
+    （sniff は中身を読まないので、直置きの未調査のファイルとして ``awaiting_metadata`` になる）。"""
+    walked = _count_walks(monkeypatch)
+    original = data_bury._keep_others
+
+    def adding(root, found, maintenance, kept):
+        (root / "後から.csv").write_text("a,b\n", encoding="utf-8")
+        return original(root, found, maintenance, kept)
+
+    monkeypatch.setattr(data_bury, "_keep_others", adding)
+    first = _sniff(project, "--target", "data")["sniff"]["data"]
+    assert len(walked) == 1
+    assert {"path": "後から.csv", "reason": "unreadable"} in first["bury"]["kept"]
+
+    monkeypatch.setattr(data_bury, "_keep_others", original)
+    copy = tmp_path_factory.mktemp("copy") / "project"
+    shutil.copytree(project, copy, ignore=shutil.ignore_patterns("logs"))
+    second = _sniff(project, "--target", "data")["sniff"]["data"]
+    assert second == _sniff(copy, "--target", "data")["sniff"]["data"]
+    assert {"path": "後から.csv", "reason": "awaiting_metadata"} in second["bury"]["kept"]  # 直置きとして拾った

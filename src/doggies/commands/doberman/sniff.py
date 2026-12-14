@@ -164,9 +164,11 @@ def _data(project: Path, log: RunLog) -> dict:
         return _ZERO | extra | {"index": "skipped"}
     if not (project / data_scan.DATA_RELDIR).is_dir():
         return _ZERO | {"index": "data_dir_missing"}
-    found = data_tags.units(project, data_scan.scan(project, log))
+    # 全体の走査は 1 回だけにし、しまう予定づくりにも同じ結果を渡す（Issue #212）
+    scanned = data_scan.scan(project, log)
+    found = data_tags.units(project, scanned)
     report, _ = data_bury.bury_data(
-        project, log, layout.maintenance, limit=0, judge_limit=0, backend_name="", dry_run=True
+        project, log, layout.maintenance, limit=0, judge_limit=0, backend_name="", dry_run=True, found=scanned
     )
     return _counted(data_tags.KIND, project, found, log) | _buried(report) | extra
 

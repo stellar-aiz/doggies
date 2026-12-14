@@ -228,16 +228,18 @@ def bury_data(
     judge_limit: int,
     backend_name: str,
     dry_run: bool,
+    found: Scan | None = None,
 ) -> tuple[dict, dict]:
     """直置きのファイルをフォルダへしまう。``(--json の bury, {"known": sha256 → 値, "asked": 呼び出しの結果})``。
 
     ``limit`` はファイル 1 件の値を聞く上限（``tag`` も行う実行だけ正）、``judge_limit`` は判断の上限。
-    ``dry_run``・confined の子の外では LLM を呼ばない。
+    ``dry_run``・confined の子の外では LLM を呼ばない。``found`` は同じ実行で走査済みの結果（``sniff``、Issue #212）。
+    無ければここで走査する。走査後に直下へ増えたものは、``_keep_others`` の直下の確認が拾う。
     """
     monthly = maintenance is not None and maintenance.monthly
     # 一覧の無い organize: month は振り分けず、1 件ずつのフォルダを年月の下に作るだけ（#3613）
     maintenance = maintenance if maintenance is not None and maintenance.classifies else None
-    found = scan(project)
+    found = scan(project) if found is None else found
     root = project / DATA_RELDIR
     report = bury.Report(log, "data", dry_run, layout="maintenance" if maintenance else "folder")
     _keep_others(root, found, maintenance, report.kept)
