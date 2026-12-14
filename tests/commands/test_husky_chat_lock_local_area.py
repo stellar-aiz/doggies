@@ -167,7 +167,9 @@ def test_unusable_local_area_is_refused_without_a_project_fallback(tmp_path, loc
     assert refused and refused[0]["location"] == "local_area"
     assert refused[0]["cause"] == "local_area_unavailable"
     if value is None:
-        assert refused[0]["error_type"] == "OSError"
+        # Windows では winerror から型が決まる（0x80070002 は FileNotFoundError）。
+        expected = OSError(None, "SHGetKnownFolderPath failed", None, _NOT_FOUND)
+        assert refused[0]["error_type"] == type(expected).__name__
         # OSError が winerror を持つのは Windows だけ。
         assert refused[0]["winerror"] == (_NOT_FOUND if os.name == "nt" else None)
 
