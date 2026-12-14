@@ -143,15 +143,20 @@ def lstat_no_follow(path: Path | str) -> os.stat_result | None:
     except (FileNotFoundError, NotADirectoryError):
         return None
     except (OSError, ValueError) as error:
-        hook = on_link_check_failed
-        try:
-            if hook is None:
-                warn_link_check_failed(path, error)
-            else:
-                hook(path, error)
-        except Exception:  # noqa: BLE001 — 通知の失敗で検査の結果を変えない
-            warn_link_check_failed(path, error)
+        _notify_link_check_failed(path, error)
         raise LinkCheckFailed(str(error)) from error
+
+
+def _notify_link_check_failed(path: Path | str, error: BaseException) -> None:
+    """調べられなかったことを :data:`on_link_check_failed` に通知する。口の例外は検査の結果を変えない（#3302）。"""
+    hook = on_link_check_failed
+    try:
+        if hook is None:
+            warn_link_check_failed(path, error)
+        else:
+            hook(path, error)
+    except Exception:  # noqa: BLE001 — 通知の失敗で検査の結果を変えない
+        warn_link_check_failed(path, error)
 
 
 def is_link(path: Path) -> bool:
@@ -166,6 +171,19 @@ def is_link(path: Path) -> bool:
     except LinkCheckFailed:
         return True
     return info is not None and is_link_stat(info)
+
+
+def is_link_entry(entry: os.DirEntry[str]) -> bool:
+    """列挙で得たエントリ ``entry`` そのものがリンクか（:func:`is_link` と同じ答えを、名前から問い合わせ直さずに出す）。
+
+    同期フォルダ（Box Drive など）では 1 件ずつの問い合わせが重いので、列挙の情報だけで決める（Issue #210）。
+    調べられなければ :func:`lstat_no_follow` と同じく通知し、リンクとして扱う（#3302）。
+    """
+    try:
+        return entry.is_symlink() or entry.is_junction()
+    except OSError as error:
+        _notify_link_check_failed(entry.path, error)
+        return True
 
 
 def is_link_stat(info: os.stat_result) -> bool:
