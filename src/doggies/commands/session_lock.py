@@ -398,8 +398,10 @@ def _local_app_data() -> str:
     """The Local AppData known folder of this OS user, as the shell resolves it (#201).
 
     Not ``os.environ["LOCALAPPDATA"]``: a process started with another value would
-    otherwise reach another lock for the same conversation. Tests point this at a
-    temporary folder (``tests/conftest.py`` and ``tests/_site``).
+    otherwise reach another lock for the same conversation. The process token is passed
+    explicitly: with no token the shell expands ``%USERPROFILE%`` from the process
+    environment (measured on Windows CI), with one it uses the user's own profile.
+    Tests point this at a temporary folder (``tests/conftest.py`` and ``tests/_site``).
     """
     if os.name != "nt":
         raise SessionLockError("unsupported_windows_handle")
@@ -407,22 +409,34 @@ def _local_app_data() -> str:
     import uuid
     from ctypes import wintypes
 
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
     shell = ctypes.WinDLL("shell32", use_last_error=True)
     ole = ctypes.WinDLL("ole32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    open_token = advapi.OpenProcessToken
+    open_token.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    open_token.restype = wintypes.BOOL
     get_path = shell.SHGetKnownFolderPath
     get_path.argtypes = [ctypes.c_char_p, wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
     get_path.restype = ctypes.c_long
     ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
     ole.CoTaskMemFree.restype = None
+    token = wintypes.HANDLE()
+    # TOKEN_QUERY | TOKEN_IMPERSONATE
+    if not open_token(kernel.GetCurrentProcess(), 0x0008 | 0x0004, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
     buffer = ctypes.c_void_p()
-    folder_id = uuid.UUID(_LOCAL_APP_DATA_ID).bytes_le
     try:
-        result = get_path(folder_id, 0, None, ctypes.byref(buffer))
+        result = get_path(uuid.UUID(_LOCAL_APP_DATA_ID).bytes_le, 0, token, ctypes.byref(buffer))
         if result != 0:
-            raise OSError(None, "SHGetKnownFolderPath failed", None, result & 0xFFFFFFFF)
+            # An HRESULT; kept signed so that it fits ``winerror``.
+            raise OSError(None, "SHGetKnownFolderPath failed", None, result)
         return ctypes.wstring_at(buffer.value) if buffer.value else ""
     finally:
         ole.CoTaskMemFree(buffer)
+        kernel.CloseHandle(token)
 
 
 def _local_area_root() -> Path:

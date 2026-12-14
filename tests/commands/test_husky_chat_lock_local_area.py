@@ -32,6 +32,8 @@ from tests.commands.conftest import read_runlog_events
 KEY = "sk1-" + "c" * 32
 OTHER = "sk1-" + "d" * 32
 LOCAL_RELDIR = Path("doggies") / "session-locks"
+# HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)。符号付きのまま（winerror は C long）。
+_NOT_FOUND = 0x80070002 - 2**32
 
 
 @pytest.fixture
@@ -153,7 +155,7 @@ def test_unusable_local_area_is_refused_without_a_project_fallback(tmp_path, loc
 
     def known_folder() -> str:
         if value is None:
-            raise OSError(None, "SHGetKnownFolderPath failed", None, 0x80070002)
+            raise OSError(None, "SHGetKnownFolderPath failed", None, _NOT_FOUND)
         return value
 
     monkeypatch.setattr(session_lock, "_local_app_data", known_folder)
@@ -167,7 +169,7 @@ def test_unusable_local_area_is_refused_without_a_project_fallback(tmp_path, loc
     if value is None:
         assert refused[0]["error_type"] == "OSError"
         # OSError が winerror を持つのは Windows だけ。
-        assert refused[0]["winerror"] == (0x80070002 if os.name == "nt" else None)
+        assert refused[0]["winerror"] == (_NOT_FOUND if os.name == "nt" else None)
 
 
 def test_denied_local_area_is_refused_without_a_project_fallback(tmp_path, local, monkeypatch):
