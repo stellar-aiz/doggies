@@ -13,7 +13,8 @@ directory. Nothing above the project root is ever opened: under confinement
 the ancestors are metadata-only (#1544 / #2145). No new dependency or shared
 lock service is involved.
 
-On Windows the conversation locks of the dogs so marked in ``_SESSION_KINDS`` live in
+On Windows the conversation locks of the dogs so marked in ``_SESSION_KINDS`` (and the
+fixed-name Doberman context and patrol locks, which follow the Doberman row; #204) live in
 the user's local area (``<Local AppData>\\doggies\\session-locks``), not in the
 project: a sync client (Box Drive) keeps failing to upload a held lock file
 (#201). The local area is the Local AppData known folder as the shell resolves
@@ -378,7 +379,7 @@ def _acquire(project_dir: Path, name: str, lock_reldir: Path, *, location: str =
 # reads the second and third columns, so acquiring and ``meeting_lock_exists`` move together.
 _SESSION_KINDS: dict[str, tuple[re.Pattern[str], Path, bool]] = {
     "husky": (SESSION_KEY_RE, Path(".doggies/chat/husky/session-locks"), True),
-    "doberman": (SESSION_KEY_RE, Path(".doggies/chat/doberman/session-locks"), False),
+    "doberman": (SESSION_KEY_RE, Path(".doggies/chat/doberman/session-locks"), True),
     "shepherd": (re.compile(r"[0-9]{8}-[0-9]{6}\Z"), Path(".doggies/shepherd/session-locks"), False),
 }
 
@@ -540,7 +541,10 @@ def _validated(dog: str, session_key: object) -> str:
 
 def acquire_session_lock(project_dir: Path, session_key: str, *, dog: str) -> SessionLock:
     name = _validated(dog, session_key)
-    place = _lock_place(project_dir, dog, name)
+    return _acquire_at(_lock_place(project_dir, dog, name), name)
+
+
+def _acquire_at(place: _LockPlace, name: str) -> SessionLock:
     with contextlib.ExitStack() as held:
         if place.project_fd is not None:
             held.callback(os.close, place.project_fd)
@@ -579,11 +583,24 @@ def meeting_lock_exists(project_dir: Path, session_ts: str) -> bool:
             os.close(place.project_fd)
 
 
+def _acquire_fixed(project_dir: Path, dog: str, name: str, project_reldir: Path) -> SessionLock:
+    """A lock with a fixed name, placed like ``dog``'s conversations (#204).
+
+    ``_lock_place`` decides project or local area for the row of ``dog``. In the local
+    area the lock sits next to that dog's conversation locks (the names cannot collide
+    with a session key); in the project it keeps its own ``project_reldir``.
+    """
+    place = _lock_place(project_dir, dog, name)
+    if place.location == "project":
+        place = place._replace(reldir=project_reldir)
+    return _acquire_at(place, name)
+
+
 def acquire_context_lock(project_dir: Path) -> SessionLock:
     """Serialize Doberman context-file compare-and-replace operations."""
-    return _acquire(project_dir, "context-files.lock", Path(".doggies/chat/doberman/session-locks"))
+    return _acquire_fixed(project_dir, "doberman", "context-files.lock", Path(".doggies/chat/doberman/session-locks"))
 
 
 def acquire_patrol_lock(project_dir: Path) -> SessionLock:
     """Hold one project's patrol for the lifetime of the host process."""
-    return _acquire(project_dir, "patrol.lock", Path(".doggies/doberman"))
+    return _acquire_fixed(project_dir, "doberman", "patrol.lock", Path(".doggies/doberman"))
