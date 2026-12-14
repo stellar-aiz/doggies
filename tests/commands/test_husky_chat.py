@@ -1279,9 +1279,15 @@ def _fail_record_writes(monkeypatch, *, after: int = 0) -> None:
     monkeypatch.setattr(chat_module, "write_chat_record", write)
 
 
+def _chat_runs(project: Path) -> list[Path]:
+    """会話の run の全部。会話を続けると増え、同じ秒に始まった 2 つ目からは名前の末尾に番号が付く。"""
+    runs = sorted((project / ".doggies/logs/husky").glob("*-chat*"))
+    assert runs
+    return runs
+
+
 def _chat_steps(project: Path) -> list[dict]:
-    run = next((project / ".doggies/logs/husky").glob("*-chat"))
-    return doctor.inspect_run(project, run)["chat"]
+    return [step for run in _chat_runs(project) for step in doctor.inspect_run(project, run)["chat"]]
 
 
 def test_unwritable_record_at_start_is_a_reasoned_error(harness, monkeypatch):
@@ -1652,7 +1658,7 @@ def test_first_prompt_is_summarized_once_and_kept_across_turns_and_resume(harnes
     assert record is not None and record["title"] == "競合の価格比較"
     assert [row["title"] for row in state.list_chats(project)] == ["競合の価格比較"]
     # RunLog には決め方だけを残し、依頼文も題名も複製しない。
-    for run in (project / ".doggies/logs/husky").glob("*-chat"):
+    for run in _chat_runs(project):
         text = (run / "events.jsonl").read_text(encoding="utf-8")
         assert "競合の価格比較" not in text and "前提の説明" not in text
     titled = [step for step in _chat_steps(project) if step["event"] == "chat_titled"]
