@@ -212,6 +212,11 @@ jobs:
       # 解消条件: Windows をサポート対象から外したとき。
       - name: Remove read-only folders (#39, #42)
         run: uv run --no-sync pytest tests/commands/test_session_lock_tree.py tests/commands/test_husky_chat_records.py tests/commands/test_doberman_groom.py -k "read_only or session_lock_tree" -q -rs
+      # Windows を使う理由: 端末内の領域（Local AppData の Known Folder）・OS が返す project の実体（subst の別名ドライブ）・
+      # 実プロセスのバイト範囲ロック・260 文字の上限は Windows のもの（#201）。
+      # 解消条件: Windows をサポート対象から外したとき。
+      - name: Husky chat locks in the local area (#201)
+        run: uv run --no-sync pytest tests/commands/test_husky_chat_lock.py tests/commands/test_husky_chat_lock_local_area.py tests/commands/test_husky_long_paths.py -q -rs
       - name: Windows fixture provision (#2805)
         shell: bash
         env:
