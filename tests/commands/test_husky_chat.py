@@ -1280,7 +1280,8 @@ def _fail_record_writes(monkeypatch, *, after: int = 0) -> None:
 
 
 def _chat_steps(project: Path) -> list[dict]:
-    run = next((project / ".doggies/logs/husky").glob("*-chat"))
+    """最初の会話の run の手順。glob の順は OS しだいなので、名前（開始時刻）の順で最初を取る。"""
+    run = min((project / ".doggies/logs/husky").glob("*-chat"))
     return doctor.inspect_run(project, run)["chat"]
 
 
