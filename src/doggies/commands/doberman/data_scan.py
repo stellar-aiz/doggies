@@ -120,32 +120,28 @@ def _refused(entry: os.DirEntry[str]) -> str | None:
     return "link" if _linked(entry) else None
 
 
-def _stat(entry: os.DirEntry[str]) -> os.stat_result | str:
-    """``stat`` の結果か、開けなかった理由の名前（名前に制御文字・リンク・``stat`` の失敗）。
+def _file(entry: os.DirEntry[str], relative: str, unsupported: list[dict]) -> File | None:
+    """直下のファイル 1 件（``data_exclusion`` で外すものは None）。開けなかったもの（名前に制御文字・リンク・
+    ``stat`` の失敗）は ``unsupported`` に足し、フォルダの中なら理由を持つ ``File`` にする（直下なら None）。
 
     リンクでないと確かめた後なので、辿らずに調べた結果は辿った結果と同じ。Windows では列挙のときの情報を使い、
     問い合わせ直さない。
     """
-    try:
-        return _refused(entry) or entry.stat(follow_symlinks=False)
-    except OSError:
-        return "unreadable"
-
-
-def _file(entry: os.DirEntry[str], relative: str, unsupported: list[dict]) -> File | None:
-    """直下のファイル 1 件（``data_exclusion`` で外すものは None）。開けなかったものは ``unsupported`` に足し、
-    フォルダの中なら理由を持つ ``File`` にする（直下なら None）。"""
     if data_exclusion(entry.name, top=not relative):
         return None
     path = relative + entry.name
-    if isinstance(info := _stat(entry), str):
-        unsupported.append({"path": path, "reason": info})
-        return File(path, 0, 0, problem=info) if relative else None
-    return File(path, info.st_size, info.st_mtime_ns)
+    try:
+        if (problem := _refused(entry)) is None:
+            info = entry.stat(follow_symlinks=False)
+            return File(path, info.st_size, info.st_mtime_ns)
+    except OSError:
+        problem = "unreadable"
+    unsupported.append({"path": path, "reason": problem})
+    return File(path, 0, 0, problem=problem) if relative else None
 
 
 def _is_dir(entry: os.DirEntry[str]) -> bool:
-    """辿らずに見てフォルダか（``Path.walk`` と同じ分け方。調べられなければファイルとして扱う）。"""
+    """辿らずに見てフォルダか（変更前の ``Path.walk`` と同じく、リンクは辿らない。調べられなければファイル）。"""
     try:
         return entry.is_dir(follow_symlinks=False)
     except OSError:
@@ -171,19 +167,18 @@ def _walk(root: Path) -> tuple[list[tuple[str, list[File]]], list[File], list[di
         except OSError:
             unsupported.append({"path": relative or "./", "reason": "unreadable"})
             continue
-        subfolders, names = [], []
-        for entry in entries:
-            (subfolders if _is_dir(entry) else names).append(entry)
-        kept = []
-        for entry in subfolders:  # 降りないフォルダを先に、次にファイル（変更前の ``Path.walk`` の順）
-            if entry.name.startswith("."):
+        kept, names = [], []
+        for entry in entries:  # 降りないフォルダを先に、次にファイル（変更前の ``Path.walk`` の順）
+            if not _is_dir(entry):
+                names.append(entry)
+            elif entry.name.startswith("."):
                 continue
-            if reason := _refused(entry):
+            elif reason := _refused(entry):
                 unsupported.append({"path": f"{relative}{entry.name}/", "reason": reason})
             else:
                 kept.append(f"{relative}{entry.name}/")
         files = [file for entry in names if (file := _file(entry, relative, unsupported)) is not None]
-        pending += reversed(kept)
+        pending += reversed(kept)  # 名前順に取り出す
         if not relative:
             loose = files
         elif files:
