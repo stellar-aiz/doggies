@@ -348,7 +348,7 @@ describe("AppSidebar — 作業行からの遷移（#3126）", () => {
     target: { kind: "thread", chatId: "sk1-a" }, activity: "maintaining-context", startedAt: 1, status: "running",
   })
 
-  const clickRun = () => user().click(screen.getByLabelText(/稼働中/).closest("button")!)
+  const clickRun = () => user().click(screen.getByRole("button", { name: / 稼働中/ }))
 
   it("登録パスの作業行は、その project・Doberman・会話を遷移先に渡す（AC-4 / AC-5）", async () => {
     projectsMock.current = [PROJECT]

@@ -2,8 +2,9 @@ import { useState } from "react"
 import { ChevronDown, ChevronRight, X } from "lucide-react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
+import { cn } from "@/lib/utils"
 import { detailLabel, dogName, dogProject, primaryLabel } from "@/components/agent-run-label"
-import { FinishedDot, RunningDot } from "@/components/running-dot"
+import { RunningDot } from "@/components/running-dot"
 import {
   SidebarGroup,
   SidebarGroupContent,
@@ -33,6 +34,10 @@ import { useAgentRuns, type AgentRun } from "@/hooks/useAgentRuns"
 //
 // Issue #171 で配下の行を一段字下げした（pl-3 + 行内 gap-1.5）。主表示・補足は text-xs（12px）
 // から 11px に下げ、ペイン最小幅 160px でも省略前に読める文字数が字下げ前を下回らない。
+//
+// Issue #197 で状態の印を行頭から行末の 1 か所に寄せた。行末は稼働中なら点滅する点、終了なら「×」で、
+// 右端を縦に見るだけで作業中の行と片付けられる行を見分けられる。行頭の点と行末の「×」の 2 か所に
+// 分かれていると、点が動くのを待つか反対側を見ないと状態が読めなかった。
 
 /** 時刻を "HH:MM" で。経過秒のライブ更新はしない（タイマーを持たない）。 */
 const clock = (at: number) => (at > 0 ? new Date(at).toTimeString().slice(0, 5) : null)
@@ -86,6 +91,12 @@ function groupByProject(runs: AgentRun[]): ProjectGroup[] {
   return [...groups.values()].sort((a, b) => a.startedAt - b.startedAt)
 }
 
+/**
+ * 行末の状態の枠。稼働中の点と終了の「×」が同じ幅・位置に入れ替わるので、状態が変わっても作業名の
+ * 開始位置と表示幅は動かない（Issue #197）。
+ */
+const STATUS_SLOT = "mt-1.5 flex size-5 shrink-0 items-center justify-center"
+
 function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: AgentRun) => void; onDismiss: (id: string) => void }) {
   const tooltip = tooltipOf(run)
   const finished = run.status === "finished"
@@ -102,11 +113,10 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
         tooltip={tooltip || undefined}
         title={tooltip || undefined}
       >
-        {finished ? (
-          <FinishedDot className="mt-1" label={uiT("{{value0}} 終了", { value0: dogName(run) })} />
-        ) : (
-          <RunningDot className="mt-1" label={uiT("{{value0}} 稼働中", { value0: dogName(run) })} />
-        )}
+        {/* 状態の読み上げは行に残す（Issue #197）。見える印は行末だけにあり、行の外の点は読み上げない。 */}
+        <span className="sr-only">
+          {finished ? uiT("{{value0}} 終了", { value0: dogName(run) }) : uiT("{{value0}} 稼働中", { value0: dogName(run) })}
+        </span>
         <span className="min-w-0 flex-1 text-[11px] leading-4">
           <span className="block truncate">{primary}</span>
           {secondary && <span className="block truncate text-muted-foreground">{secondary}</span>}
@@ -116,17 +126,22 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
           sibling なので、押しても行の遷移は発火しない。hover 表示にすると消す手段自体が
           見つからないため常時出す。印は通知を閉じるのと同じ ×（#171）: 言語を問わず通じ、
           文言の長さで作業名の幅を奪わない。✓ は成功と読めるので使わない（成功 / 失敗の区別を
-          持っていない）。意味は title（ツールチップ）と aria-label が言葉で補う。 */}
-      {finished && (
+          持っていない）。意味は title（ツールチップ）と aria-label が言葉で補う。
+          稼働中は同じ枠に点滅する点だけを置き、押せるものを置かない（停止と誤解させない）。 */}
+      {finished ? (
         <button
           type="button"
-          className="mt-1.5 flex size-5 shrink-0 items-center justify-center rounded-md text-sidebar-foreground outline-hidden ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2"
+          className={cn(STATUS_SLOT, "rounded-md text-sidebar-foreground outline-hidden ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2")}
           onClick={() => onDismiss(run.id)}
           aria-label={uiT("{{value0}} を確認済みにして一覧から消す", { value0: primary })}
           title={uiT("確認済みにして一覧から消す")}
         >
           <X className="size-3.5" aria-hidden="true" />
         </button>
+      ) : (
+        <span className={STATUS_SLOT} aria-hidden="true">
+          <RunningDot />
+        </span>
       )}
     </SidebarMenuItem>
   )
