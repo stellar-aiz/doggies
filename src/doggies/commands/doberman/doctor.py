@@ -105,8 +105,7 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 ``patrol-stop``（利用者の停止の記録）として読む。対象ごと・まとまりごとの件数、止めた理由
 （``consecutive_failures``・``provider_limit``・提供元の混雑（HTTP 429）の ``provider_rate_limited``（#32）・
 子が台帳を書かずに終わった ``child_exit``・呼び出しの失敗が残った ``failures_left``。最後のものだけは後の対象を
-続ける、#3531）、子の終了コード、
-台帳の読み書きの結果、時期の判定の理由を出す。
+続ける、#3531）、子の終了コード、台帳の読み書きの結果、時期の判定の理由を出す。
 案件に戻ったときの確認（#223）は ``patrol_due_checked`` で読む。``reason`` が ``recently_checked`` なら、変更なしを
 確認してから 60 分未満なので入力を調べ直さなかった（``patrol_sources_scanned`` が無い）。``checked_age_s`` は直近の
 正常な確認からの経過秒、``previous_reason`` はその確認の判定、``recorded`` は今回の確認を
@@ -128,7 +127,8 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する
 ``arrived``（到達）・``skipped=busy``（整備中）・``due due=… reason=…``（CLI の答え）・``due skipped=busy``・
 ``due_failed detail=…``・``started``・``stop_requested``・``finished outcome=…``（``done``・``unfinished``・
 ``stopped``・``closed_without_result``・``failed detail=…``）・``stop_recorded recorded=…``・
-``stop_record_failed detail=…``・``context_tidy_start_failed chat=…``（#3735）。各行の末尾に ``project=`` が付く。
+``stop_record_failed detail=…``・``context_tidy_start_failed chat=…``（#3735）・各行の末尾に ``project=`` が付く。
+``arrival_sniff skipped=recently_checked``（#224）は CLI が 60 分未満と答えたので到達での数え直しを頼まなかった。
 Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[doberman-history]`` を確認する（#189）。
 ``started reason=first``（初回・失敗後）・``started reason=retry``（再試行）・``started reason=unlisted``
 （一覧に無い終了済みの会話を選んだ）・``reused``（取得済みの一覧を使い回した）・``skipped=loading``（取得中）・

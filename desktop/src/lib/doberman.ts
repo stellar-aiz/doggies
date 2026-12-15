@@ -286,9 +286,13 @@ export function runDobermanPatrol(options: {
   }
 }
 
+/** `patrol --due` が、変更なしを確認してから 60 分未満なので入力を調べ直さなかったと答える理由（#223）。 */
+export const DOBERMAN_RECENTLY_CHECKED = 'recently_checked'
+
 /**
  * 自動整備の時期か（`doberman patrol --due`、#3489）。判断は CLI が持ち、画面は due だけを見る
- * （reason は applog に残すだけ）。
+ * （reason は applog に残す）。例外は reason が {@link DOBERMAN_RECENTLY_CHECKED} のときで、到達による件数の
+ * 数え直しを省く（#224）。
  */
 export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: string }): Promise<{ due: boolean; reason: string }> {
   return runOneShot(options.repoRoot, ['doberman', 'patrol', '--due', '--json', '--', options.projectDir], (envelope) =>
@@ -312,7 +316,8 @@ export type DobermanProposalLedger = { waiting: DobermanWaiting[]; checkFailed: 
 export type DobermanProposalCheck = 'checking' | 'baseline' | 'no_proposal' | 'failed'
 /** tidy_start は、開いたときに割り当てた整理の会話。裏で起動して text を送る（#3735）。 */
 export type DobermanTidyStart = { chat_key: string; text: string }
-export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: DobermanTidyStart } & (
+/** key_context は判定のときに数えた基本文脈の字数で、sniff と同じ形（#224）。旧 CLI は返さない。 */
+export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: DobermanTidyStart; key_context?: DobermanKeyContextSize } & (
   | { status: 'checking'; chat_key: string; title: string }
   | { status: Exclude<DobermanProposalCheck, 'checking'> }
 )
