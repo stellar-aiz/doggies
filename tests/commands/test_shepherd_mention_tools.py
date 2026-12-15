@@ -320,3 +320,12 @@ def test_codex_gets_only_this_server_and_must_wait_for_it(project: Path, tmp_pat
     server = servers["shepherd_project"]
     assert server["required"] is True
     assert server["enabled_tools"] == ["list_files", "read_file", "search"]
+
+
+def test_a_half_written_receipt_line_is_skipped(tmp_path: Path) -> None:
+    """Codex の道具が書きかけで止まっても、控えの読み取りで答えを捨てない。"""
+    receipt = tmp_path / "r.jsonl"
+    good = {"sources": ["0_KeyContext/charter.md"], "reason": None, "unreadable": 0}
+    receipt.write_text(json.dumps(good) + '\n{"sources": ["a', encoding="utf-8")
+    calls = read_receipt(receipt)
+    assert (calls.sources, calls.count) == (["0_KeyContext/charter.md"], 1)

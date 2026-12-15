@@ -316,14 +316,24 @@ class Calls:
 
 
 def read_receipt(receipt: Path) -> Calls:
-    """Codex の道具が残した控え。1 回も呼ばれなければ空。"""
+    """Codex の道具が残した控え。1 回も呼ばれなければ空。書きかけで止まった行は数えない（答えは捨てない）。"""
     try:
-        rows = [json.loads(line) for line in receipt.read_text(encoding="utf-8").splitlines()]
+        text = receipt.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return Calls()
+    rows = [row for line in text.splitlines() if isinstance(row := _receipt_row(line), dict)]
     sources = list(dict.fromkeys(path for row in rows for path in row["sources"]))
     refused = dict(Counter(row["reason"] for row in rows if row["reason"]))
     return Calls(sources, len(rows), refused, sum(row["unreadable"] for row in rows))
+
+
+def _receipt_row(line: str) -> dict[str, Any] | None:
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    shaped = isinstance(row, dict) and isinstance(row.get("sources"), list) and isinstance(row.get("unreadable"), int)
+    return row if shaped and "reason" in row else None
 
 
 def build_tools(reader: ProjectReader) -> list[InProcessTool]:

@@ -427,3 +427,18 @@ def test_tail_keeps_only_the_last_bytes() -> None:
     tail = watch_module._Tail(5)
     tail.drain(io.BufferedReader(io.BytesIO(b"0123456789abc")))
     assert (tail.data(), tail.dropped) == (b"89abc", 8)
+
+
+def test_a_lone_surrogate_in_the_request_does_not_stop_the_watch(desk: Desk) -> None:
+    """チャットの JSON の ``\\ud800`` は読めるが UTF-8 にできない。犬へは ASCII に逃がして渡す。"""
+    desk.dog(not_answered={"reason": "connect_failed", "not_started": True})
+    desk.watch()  # 受け取って置き場に置く。数えない失敗なので、次の回にまた拾う
+    (path,) = desk.mention_paths()
+    raw = path.read_text(encoding="utf-8")
+    path.write_text(raw.replace(json.dumps(BODY)[1:-1], "\\ud800" + BODY), encoding="utf-8")
+    answer_path(path).unlink()
+    desk.chat.reply([])
+    desk.dog()
+    desk.watch()
+    assert desk.asked()[-1]["stdin"] == {"request": "\ud800" + BODY}
+    assert desk.answer()["status"] == "draft"

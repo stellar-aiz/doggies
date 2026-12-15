@@ -350,6 +350,8 @@ class _Watch:
         """犬を起動して答えを受け取る。``{"status": "draft", "fields": …}`` か ``{"status": …, "reason": …}``。"""
         relative = item.path.relative_to(self.project).as_posix()
         argv = [*decision.responder.argv, str(self.project), "--mention", f"{relative}:{item.sha256}", "--json"]
+        # ASCII に逃がす（チャットの JSON から孤立したサロゲートが来ても、ここで落ちない）
+        data = (json.dumps({"request": decision.body}) + "\n").encode("ascii")
         try:
             with self._lock:
                 if self.stopping:
@@ -359,7 +361,7 @@ class _Watch:
             record["error"] = type(exc).__name__
             return {"status": "failed", "reason": "spawn_failed"}
         child = self._child
-        pipes = _Pipes(child, (json.dumps({"request": decision.body}, ensure_ascii=False) + "\n").encode("utf-8"))
+        pipes = _Pipes(child, data)
         try:
             try:
                 child.wait(timeout=CHILD_TIMEOUT)
