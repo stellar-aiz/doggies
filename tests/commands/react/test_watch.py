@@ -7,9 +7,7 @@ connector は ``tests/services/fake_connector.py``。
 from __future__ import annotations
 
 import json
-import os
 import queue
-import signal
 import sys
 import threading
 import time
@@ -19,11 +17,13 @@ from typing import Any
 
 import pytest
 
+from doggies.commands.react import reply as reply_module
 from doggies.commands.react import watch as watch_module
 from doggies.commands.react.arrivals import Polling
 from doggies.commands.react.routing import Responder
 from doggies.commands.react.watch import run_watch
 from doggies.commands.session_lock import acquire_session_lock
+from doggies.services import connector_mentions
 from doggies.services.connector_mentions import answer_path
 from tests.services.test_connector_mentions import BODY, ME, NAME, OTHER, Chat, _at, _mention, chat  # noqa: F401
 
@@ -49,14 +49,18 @@ print(json.dumps({"event": event, "payload": payload}, ensure_ascii=False))
 
 
 class Ticks:
-    """待たずに ``count`` 回見に行き、終わる届き方。"""
+    """待たずに ``count`` 回見に行き、終わる届き方。``delay`` は最初の 1 回の前に待つ秒（標準入力の指示を先に通す）。"""
 
-    def __init__(self, count: int) -> None:
+    def __init__(self, count: int, delay: float = 0.0) -> None:
         self.left = count
+        self.delay = delay
         self.results: list[bool] = []
         self.closed = threading.Event()
 
     def wait(self) -> bool:
+        if self.delay:
+            self.closed.wait(self.delay)
+            self.delay = 0.0
         if self.closed.is_set() or self.left <= 0:
             return False
         self.left -= 1
@@ -102,8 +106,12 @@ class Desk:
     def dog(self, **plan: Any) -> None:
         self.plan.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
 
-    def watch(self, ticks: int = 1, *, stdin: OpenStdin | None = None, capsys: Any = None) -> list[dict[str, Any]]:
+    def watch(
+        self, ticks: int = 1, *, stdin: OpenStdin | None = None, capsys: Any = None, instant: bool | None = None
+    ) -> list[dict[str, Any]]:
         stdin = stdin or OpenStdin()
+        if instant is not None:  # Desktop と同じく、起動直後の 1 行でモードを渡す
+            stdin.lines.put(json.dumps({"command": "mode", "instant": instant}) + "\n")
         timer = threading.Timer(60, stdin.close)  # 止まらないときの保険
         timer.start()
         try:
@@ -113,7 +121,7 @@ class Desk:
                 default="shepherd",
                 known=("shepherd", "husky", "doberman"),
                 json_output=True,
-                arrivals=Ticks(ticks),
+                arrivals=Ticks(ticks, delay=0.3 if instant is not None else 0.0),
                 stdin=stdin,
             )
         finally:
@@ -130,6 +138,17 @@ class Desk:
 
     def mention_paths(self) -> list[Path]:
         return sorted(p for p in self.chat.base.glob("*/*.json") if p.name != "state.json")
+
+    def posts(self) -> list[dict[str, Any]]:
+        """チャットに送った返事。"""
+        if not self.chat.record.exists():
+            return []
+        rows = [json.loads(line)["request"] for line in self.chat.record.read_text(encoding="utf-8").splitlines()]
+        return [row for row in rows if row["operation"] == "say"]
+
+    def mention_now(self, **fields: Any) -> None:
+        """即時返答に切り替えた後に送ったメンション（時刻を少し先にして、切り替えより後にする）。"""
+        self.chat.reply([_mention(at=_at(seconds=-30), **fields)])
 
     def answer(self, index: int = 0) -> dict[str, Any]:
         return json.loads(answer_path(self.mention_paths()[index]).read_text(encoding="utf-8"))
@@ -353,34 +372,170 @@ def test_closing_stdin_stops_the_dog_and_does_not_count_the_attempt(desk: Desk, 
     assert any(e["payload"].get("status") == "child_killed" for e in events if e["event"] == "react_watch")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows には SIGTERM が届かない")
-def test_sigterm_stops_like_closing_stdin_and_does_not_count_the_attempt(desk: Desk, capsys) -> None:
+def test_a_stop_line_stops_like_closing_stdin_and_does_not_count_the_attempt(desk: Desk, capsys) -> None:
     desk.dog(sleep=30)
+    stdin = OpenStdin()
     started = Path(str(desk.record) + ".started")
-    before = signal.getsignal(signal.SIGTERM)
 
-    def terminate_when_started() -> None:
+    def stop_when_started() -> None:
         for _ in range(300):
             if started.exists():
                 break
             time.sleep(0.1)
-        os.kill(os.getpid(), signal.SIGTERM)
+        stdin.lines.put(json.dumps({"command": "stop"}) + "\n")
 
-    threading.Thread(target=terminate_when_started, daemon=True).start()
+    threading.Thread(target=stop_when_started, daemon=True).start()
     began = time.monotonic()
-    lines = desk.watch(ticks=5, capsys=capsys)
+    lines = desk.watch(ticks=5, stdin=stdin, capsys=capsys)
     assert time.monotonic() - began < 20
     assert (desk.answer()["status"], desk.answer()["attempts"], desk.answer()["reason"]) == ("failed", 0, "stopped")
     assert lines[-1]["event"] == "react_stopped"
     _text, events = desk.logs()
     watch_events = [e["payload"] for e in events if e["event"] == "react_watch"]
     stopping = next(p for p in watch_events if p.get("status") == "stopping")
-    assert stopping["reason"] == "terminated"
+    assert stopping["reason"] == "stop_command"
     assert any(p.get("status") == "child_killed" for p in watch_events)
-    assert signal.getsignal(signal.SIGTERM) is before  # 終わったら元に戻す
 
 
 # --- 記録 ---
+
+
+# --- 即時返答（第 5 段） ---
+
+
+def _answers(desk: Desk) -> list[dict[str, Any]]:
+    _text, events = desk.logs()
+    return [e["payload"] for e in events if e["event"] == "react_answer"]
+
+
+def test_instant_sends_a_mention_received_after_the_switch_once(desk: Desk) -> None:
+    desk.mention_now()
+    desk.watch(ticks=3, instant=True)
+    assert [post["args"]["card"]["fallback"] for post in desk.posts()] == ["15 日です。"]
+    answer = desk.answer()
+    assert (answer["status"], answer["auto"], answer["sent_text"]) == ("sent", "sent", "15 日です。")
+    assert {"outcome": "draft", "auto": "sent", "auto_status": "sent"}.items() <= _answers(desk)[0].items()
+    _text, events = desk.logs()
+    assert {"status": "mode", "instant": True}.items() <= next(
+        e["payload"] for e in events if e["payload"].get("status") == "mode"
+    ).items()
+    desk.watch(ticks=2, instant=True)  # 起動し直しても送り直さない
+    assert len(desk.posts()) == 1
+
+
+def test_two_watches_of_the_same_project_send_once(desk: Desk) -> None:
+    desk.mention_now()
+
+    def one() -> None:
+        stdin = OpenStdin()
+        stdin.lines.put(json.dumps({"command": "mode", "instant": True}) + "\n")
+        threading.Timer(30, stdin.close).start()
+        run_watch(
+            str(desk.chat.project),
+            responders=desk.responders,
+            default="shepherd",
+            known=("shepherd",),
+            json_output=False,
+            arrivals=Ticks(3, delay=0.3),
+            stdin=stdin,
+        )
+        stdin.close()
+
+    threads = [threading.Thread(target=one) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert len(desk.posts()) == 1
+    assert desk.answer()["status"] == "sent"
+
+
+def test_a_mention_from_before_the_switch_or_while_closed_stays_a_draft(desk: Desk) -> None:
+    desk.chat.reply([_mention(at=_at(minutes=1))])  # 切り替える前（Desktop を閉じていた間）に送った
+    desk.watch(ticks=2, instant=True)
+    assert desk.posts() == []
+    assert (desk.answer()["status"], desk.answer()["auto"]) == ("draft", "before_switch")
+    assert _answers(desk)[0]["auto"] == "before_switch"
+
+
+def test_the_confirm_mode_never_sends_and_records_why(desk: Desk) -> None:
+    desk.mention_now()
+    desk.watch(ticks=2, instant=False)
+    assert desk.posts() == []
+    assert desk.answer()["status"] == "draft" and "auto" not in desk.answer()
+    assert _answers(desk)[0]["auto"] == "not_instant"
+
+
+def test_a_draft_made_too_late_is_not_sent(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(watch_module, "INSTANT_LIMIT", watch_module.timedelta(seconds=-60))
+    desk.mention_now()
+    desk.watch(ticks=2, instant=True)
+    assert desk.posts() == []
+    assert (desk.answer()["status"], desk.answer()["auto"]) == ("draft", "too_late")
+
+
+def test_a_changed_destination_is_not_sent(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = connector_mentions.connection_of
+    calls: list[int] = []
+
+    def changed(*args: Any) -> str:
+        calls.append(1)
+        return real(*args) if len(calls) == 1 else "another-channel"
+
+    monkeypatch.setattr(connector_mentions, "connection_of", changed)
+    desk.mention_now()
+    desk.watch(ticks=1, instant=True)
+    assert desk.posts() == []
+    assert (desk.answer()["status"], desk.answer()["auto"]) == ("draft", "connection_changed")
+    assert {"auto": "connection_changed", "auto_reason": "connection_changed"}.items() <= _answers(desk)[0].items()
+
+
+def test_an_answer_the_send_check_refuses_is_not_sent(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(reply_module, "rejection", lambda _text, limit: "url")
+    desk.mention_now()
+    desk.watch(ticks=1, instant=True)
+    assert desk.posts() == []
+    assert (desk.answer()["status"], desk.answer()["auto"]) == ("draft", "checks_failed")
+    assert _answers(desk)[0]["auto_reason"] == "url"
+
+
+def test_switching_back_while_the_dog_answers_sends_nothing(desk: Desk) -> None:
+    desk.dog(sleep=2)
+    desk.mention_now()
+    stdin = OpenStdin()
+    started = Path(str(desk.record) + ".started")
+
+    def back_when_started() -> None:
+        for _ in range(300):
+            if started.exists():
+                break
+            time.sleep(0.05)
+        stdin.lines.put(json.dumps({"command": "mode", "instant": False}) + "\n")
+
+    threading.Thread(target=back_when_started, daemon=True).start()
+    desk.watch(ticks=1, stdin=stdin, instant=True)
+    assert desk.posts() == []
+    assert desk.answer()["status"] == "draft" and "auto" not in desk.answer()
+    assert _answers(desk)[0]["auto"] == "not_instant"
+
+
+def test_an_unknown_send_result_is_unconfirmed_and_not_sent_again(desk: Desk) -> None:
+    desk.dog(answer="crash")
+    desk.mention_now()
+    desk.watch(ticks=2, instant=True)
+    assert len(desk.posts()) == 1
+    assert (desk.answer()["status"], desk.answer()["auto"]) == ("unconfirmed", "sent")
+    desk.watch(ticks=2, instant=True)
+    assert len(desk.posts()) == 1
+
+
+def test_the_list_shows_what_was_sent_by_itself_and_why_a_draft_was_held(desk: Desk, capsys) -> None:
+    desk.mention_now()
+    desk.watch(ticks=1, instant=True)
+    capsys.readouterr()
+    reply_module.run_list(str(desk.chat.project), json_output=True)
+    rows = json.loads(capsys.readouterr().out.splitlines()[-1])["payload"]["mentions"]
+    assert [row["auto"] for row in rows] == ["sent"]
 
 
 def test_logs_have_counts_routes_and_results_but_no_text_names_or_ids(desk: Desk) -> None:

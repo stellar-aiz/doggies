@@ -31,7 +31,7 @@ from rich.markup import escape
 from doggies.commands.console_encoding import MARK_NG, MARK_OK, pin_utf8_streams
 from doggies.commands.jsonl_wire import write_utf8_line
 from doggies.commands.react.outgoing import ANSWER_LIMIT, rejection, visible
-from doggies.commands.react.watch import LOCK_KIND, mention_key
+from doggies.commands.react.watch import LOCK_KIND, SHOWN_HELD, mention_key
 from doggies.commands.session_lock import SessionBusy, SessionLockError, acquire_session_lock
 from doggies.services.connector_mentions import (
     MAX_ATTEMPTS,
@@ -148,6 +148,8 @@ def _row(project: Path, entry: ConnectorEntry, item: Stored) -> dict[str, Any] |
         "sent_text": _str(answer.get("sent_text")),
         "sources": _strings(answer.get("sources")),
         "reason": _str(answer.get("reason")),
+        # 即時返答：sent = 確かめずに送った、ほかは送らずに確認に回した理由（watch の SHOWN_HELD）
+        "auto": auto if (auto := answer.get("auto")) == "sent" or auto in SHOWN_HELD else None,
     }
 
 
