@@ -70,8 +70,13 @@ type Slot = {
 export function ReactMentionsProvider({ children }: { children: ReactNode }) {
   const [projects, setProjects] = useState<Record<string, ProjectMentions>>({})
   // 即時返答の案件。端末の側に置き、案件のフォルダからは変えられない。watch には起動の 1 行と切り替えの 1 行で伝える
-  const [instant, setInstantDirs] = useState<string[]>(() => readDirs(INSTANT_KEY))
-  const instantRef = useRef(instant)
+  const [wanted, setInstantDirs] = useState<string[]>(() => readDirs(INSTANT_KEY))
+  const instantRef = useRef(wanted)
+  // 動いている watch が返した、効いているモード（返事が来るまでは確認モード）。動いていない案件は覚えたモードを出す
+  const [acked, setAcked] = useState<Record<string, boolean>>({})
+  const instant = useMemo(
+    () => [...wanted.filter((dir) => !(dir in acked)), ...Object.keys(acked).filter((dir) => acked[dir])],
+    [wanted, acked])
   const slots = useRef(new Map<string, Slot>())
   const stopped = useRef<Set<string> | null>(null)
   const isStopped = (dir: string) => (stopped.current ??= new Set(readDirs(STOPPED_KEY))).has(dir)
@@ -111,6 +116,17 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
 
   const startRef = useRef<(dir: string, auto: boolean) => void>(() => {})
 
+  /** 即時返答にするかを端末に覚える。変わらなければ偽。 */
+  const saveInstant = useCallback((dir: string, on: boolean) => {
+    if (instantRef.current.includes(dir) === on) return false
+    const next = on ? [...instantRef.current, dir] : instantRef.current.filter((d) => d !== dir)
+    instantRef.current = next
+    setInstantDirs(next)
+    try { localStorage.setItem(INSTANT_KEY, JSON.stringify(next)) }
+    catch { recordAppDiagnostic({ event: "react_mentions", mention_action: "instant_save_failed" }) }
+    return true
+  }, [])
+
   /** 終わった watch の記録と、起動し直すかの判断。close と error の両方から来るので、2 回目は何もしない。 */
   const ended = useCallback((dir: string, watch: Watch, code: number | null) => {
     if (!watch.run) return
@@ -123,6 +139,7 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
     const slot = slots.current.get(dir)
     if (!slot || slot.current !== watch) return
     slot.current = null
+    setAcked((prev) => { const rest = { ...prev }; delete rest[dir]; return rest })
     void refresh(dir) // 答えている途中で終わった行は、鍵が空いて「順番待ち」に戻る
     if (watch.expected) {
       if (watch.restart && !isStopped(dir) && isRegistered(dir)) startRef.current(dir, false)
@@ -175,6 +192,8 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
     slot.timer = undefined
     const watch: Watch = { run: null, startedAt: Date.now(), expected: false, restart: false, state: null, received: 0, drafted: 0, failed: 0 }
     slot.current = watch
+    setAcked((prev) => ({ ...prev, [dir]: false }))
+    const current = () => slots.current.get(dir)?.current === watch
     watch.run = runReactWatch({
       repoRoot: REPO_ROOT,
       projectDir: dir,
@@ -182,11 +201,17 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
       onStarted: (backend) => recordAppDiagnostic({
         event: "react_mentions", mention_action: "started", llm_backend: backend, auto_restart: auto, instant: instantRef.current.includes(dir),
       }),
+      onMode: (on) => { if (current()) setAcked((prev) => ({ ...prev, [dir]: on })) },
+      // モードが分からない watch は止まる（予定外の終わりとして起動し直す）。そのときは確認モードで起動する
+      onModeLost: (reason) => {
+        recordAppDiagnostic({ event: "react_mentions", mention_action: "mode_lost", mode_reason: reason })
+        if (current()) saveInstant(dir, false)
+      },
       onEvent: (envelope) => onEvent(dir, watch, envelope),
       onClose: (result) => ended(dir, watch, result?.code ?? null),
       onError: () => ended(dir, watch, null),
     })
-  }, [ended, onEvent])
+  }, [ended, onEvent, saveInstant])
   useEffect(() => { startRef.current = start }, [start])
 
   /** こちらから止める。`restart` なら、終わった後に起動し直す。 */
@@ -326,15 +351,10 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
   }, [stopWatch])
 
   const setInstant = useCallback((dir: string, on: boolean) => {
-    if (instantRef.current.includes(dir) === on) return
-    const next = on ? [...instantRef.current, dir] : instantRef.current.filter((d) => d !== dir)
-    instantRef.current = next
-    setInstantDirs(next)
-    try { localStorage.setItem(INSTANT_KEY, JSON.stringify(next)) }
-    catch { recordAppDiagnostic({ event: "react_mentions", mention_action: "save_failed" }) }
+    if (!saveInstant(dir, on)) return
     recordAppDiagnostic({ event: "react_mentions", mention_action: on ? "instant_on" : "instant_off" })
     slots.current.get(dir)?.current?.run?.setInstant(on)
-  }, [])
+  }, [saveInstant])
 
   const value = useMemo<ReactMentionsContextType>(
     () => ({ projects, instant, open, setStopped, setInstant, act }), [projects, instant, open, setStopped, setInstant, act])

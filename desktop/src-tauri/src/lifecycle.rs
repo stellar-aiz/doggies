@@ -325,8 +325,14 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                             | "replied"
                             | "instant_on"
                             | "instant_off"
+                            | "instant_save_failed"
+                            | "mode_lost"
                     )
                 }),
+            "mode_reason" => event == "react_mentions"
+                && value
+                    .as_str()
+                    .is_some_and(|s| matches!(s, "write_failed" | "no_reply" | "mismatch")),
             "state" => event == "react_mentions"
                 && value.as_str().is_some_and(|s| {
                     matches!(
@@ -550,9 +556,13 @@ mod tests {
         }
         let started = json!({"event":"react_mentions", "mention_action":"started", "llm_backend":"codex", "auto_restart":true, "instant":true});
         assert_eq!(renderer_fields(started.clone()).unwrap(), started);
-        for action in ["stopped", "resumed", "save_failed", "list_failed", "list_partial", "connectors_failed", "instant_on", "instant_off"] {
+        for action in ["stopped", "resumed", "save_failed", "list_failed", "list_partial", "connectors_failed", "instant_on", "instant_off", "instant_save_failed"] {
             let sent = json!({"event":"react_mentions", "mention_action":action});
             assert_eq!(renderer_fields(sent.clone()).unwrap(), sent);
+        }
+        for reason in ["write_failed", "no_reply", "mismatch"] {
+            let lost = json!({"event":"react_mentions", "mention_action":"mode_lost", "mode_reason":reason});
+            assert_eq!(renderer_fields(lost.clone()).unwrap(), lost);
         }
         for reply in ["send", "resend", "delivered", "discard"] {
             let kept = json!({"event":"react_mentions", "mention_action":"replied", "reply_action":reply, "ok":true, "duration_ms":900});
@@ -565,11 +575,11 @@ mod tests {
         }
         // Unknown words, a lifetime over 30 days and the mention words on other events are dropped.
         assert_eq!(
-            renderer_fields(json!({"event":"react_mentions", "mention_action":"checked", "state":"secret", "reply_action":"post", "duration_ms":2_592_000_001_u64})).unwrap(),
+            renderer_fields(json!({"event":"react_mentions", "mention_action":"checked", "state":"secret", "reply_action":"post", "mode_reason":"secret", "duration_ms":2_592_000_001_u64})).unwrap(),
             json!({"event":"react_mentions"})
         );
         assert_eq!(
-            renderer_fields(json!({"event":"agent_tab", "mention_action":"started", "state":"watching", "ok":true, "instant":true, "duration_ms":1_000_001})).unwrap(),
+            renderer_fields(json!({"event":"agent_tab", "mention_action":"started", "state":"watching", "ok":true, "instant":true, "mode_reason":"no_reply", "duration_ms":1_000_001})).unwrap(),
             json!({"event":"agent_tab"})
         );
     }

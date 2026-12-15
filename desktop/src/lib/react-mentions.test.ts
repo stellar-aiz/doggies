@@ -19,7 +19,9 @@ vi.mock("@/lib/doggies", () => ({
 }))
 vi.mock("@/lib/project-settings", () => ({ getProjectSetting: async () => cli.backend }))
 
-import { canReceiveMentions, listMentions, mentionText, needsUser, runReactWatch, STOP_GRACE_MS, type Mention } from "@/lib/react-mentions"
+import {
+  canReceiveMentions, listMentions, mentionText, MODE_ACK_MS, needsUser, runReactWatch, STOP_GRACE_MS, type Mention,
+} from "@/lib/react-mentions"
 
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
 const mention = (more: Partial<Mention>) => ({ text: "", status: "draft", ...more }) as Mention
@@ -27,6 +29,9 @@ const watch = (more: Partial<Parameters<typeof runReactWatch>[0]> = {}) =>
   runReactWatch({ repoRoot: "r", projectDir: "/p", instant: false, onEvent: () => {}, ...more })
 const STOP = JSON.stringify({ command: "stop" })
 const mode = (instant: boolean) => JSON.stringify({ command: "mode", instant })
+/** watch が効いたモードを返す。 */
+const ack = (instant: unknown) =>
+  cli.calls[0].onEvent({ event: "react_mode", ts: "", level: "info", stage: null, payload: { instant } } as never)
 
 beforeEach(() => { cli.calls = []; cli.killed = 0; cli.lines = []; cli.writeFails = false; cli.backend = "claude"; cli.gate = null })
 afterEach(() => { vi.useRealTimers() })
@@ -66,12 +71,75 @@ describe("runReactWatch", () => {
   })
 
   it("モードを書けなければ、確認モードに戻せないかもしれないので止める", async () => {
-    const run = watch({ instant: true })
+    const onModeLost = vi.fn()
+    const run = watch({ instant: true, onModeLost })
     await flush()
     cli.writeFails = true
     run.setInstant(false)
     await flush()
     expect(cli.killed).toBe(1)
+    expect(onModeLost).toHaveBeenCalledWith("write_failed")
+  })
+
+  it("watch が返したモードを知らせる。続けて切り替えたら、最後の返事で知らせる", async () => {
+    vi.useFakeTimers()
+    const onMode = vi.fn()
+    const onEvent = vi.fn()
+    const run = watch({ onMode, onEvent })
+    await flush()
+    ack(false)
+    expect(onMode).toHaveBeenLastCalledWith(false)
+    run.setInstant(true)
+    run.setInstant(false)
+    run.setInstant(true)
+    await flush()
+    ack(true)
+    ack(false)
+    expect(onMode).toHaveBeenCalledTimes(1)
+    ack(true)
+    expect(onMode).toHaveBeenLastCalledWith(true)
+    expect(onEvent).toHaveBeenCalledTimes(4) // 呼び手にも渡す
+    await vi.advanceTimersByTimeAsync(MODE_ACK_MS * 2)
+    expect(cli.killed).toBe(0)
+  })
+
+  it("返事が来なければ、モードが分からないので止める", async () => {
+    vi.useFakeTimers()
+    const onModeLost = vi.fn()
+    const onMode = vi.fn()
+    watch({ instant: true, onModeLost, onMode })
+    await flush()
+    await vi.advanceTimersByTimeAsync(MODE_ACK_MS - 1)
+    expect(cli.killed).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect([cli.killed, onModeLost.mock.calls]).toEqual([1, [["no_reply"]]])
+    ack(true) // 止めた後に来た返事では知らせない
+    expect(onMode).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["違うモード", [false]],
+    ["頼んでいない返事", [true, true]],
+    ["真偽でない値", ["yes"]],
+  ])("%sが返れば止める", async (_name, replies) => {
+    const onModeLost = vi.fn()
+    const onMode = vi.fn()
+    watch({ instant: true, onModeLost, onMode })
+    await flush()
+    for (const reply of replies) ack(reply)
+    await flush()
+    expect([cli.killed, onModeLost.mock.calls]).toEqual([1, [["mismatch"]]])
+    expect(onMode.mock.calls.length).toBe(replies.length - 1)
+  })
+
+  it("止める間は、返事が来なくても止め方を変えない", async () => {
+    vi.useFakeTimers()
+    const onModeLost = vi.fn()
+    const run = watch({ onModeLost })
+    await flush()
+    run.stop()
+    await vi.advanceTimersByTimeAsync(MODE_ACK_MS)
+    expect(onModeLost).not.toHaveBeenCalled()
   })
 
   it("起動する前に止めたら起動せず、終わりを 1 回知らせる", async () => {

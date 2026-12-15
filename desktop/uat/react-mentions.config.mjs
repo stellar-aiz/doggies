@@ -127,9 +127,9 @@ const ROWS=[
   {...base,id:'3',at:at('14:05'),text:'<@U1> /shepherd 会場はどこに決まった？',request:'会場はどこに決まった？',status:'unconfirmed',dog:'shepherd',route:'named',answer:'会場は本社 3 階です。',sent_text:'会場は本社 3 階です。'},
   {...base,id:'4',at:at('11:32'),text:'<@U1> 先方のレビューはいつまで？',request:'先方のレビューはいつまで？',status:'sent',dog:'shepherd',route:'default',answer:'12/17 までです。',sent_text:'12/17 までです。'},
 ];
-export function runReactWatch({onEvent,onStarted}){
-  setTimeout(()=>{onStarted?.('claude');onEvent({event:'react_status',payload:{state:'watching',detail_code:null,message:null}})},30);
-  return {stop(){},setInstant(){}};
+export function runReactWatch({onEvent,onStarted,onMode,instant}){
+  setTimeout(()=>{onStarted?.('claude');onMode?.(instant);onEvent({event:'react_status',payload:{state:'watching',detail_code:null,message:null}})},30);
+  return {stop(){},setInstant(next){setTimeout(()=>onMode?.(next),0)}};
 }
 // 即時返答（第 5 段）の場面の行：自動で送った物・作っている物・確認に回した物（10 分超え・切り替え前）・要確認
 const INSTANT_ROWS=[

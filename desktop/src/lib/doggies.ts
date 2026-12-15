@@ -522,6 +522,7 @@ export type DoggiesEnvelope =
       payload: { id: string; connector: string; dog: string | null; status: 'draft' | 'failed'; reason: string | null }
     }
   | { event: 'react_stopped'; ts: string; level: 'info'; stage: null; payload: { rounds: number } }
+  | { event: 'react_mode'; ts: string; level: 'info'; stage: null; payload: { instant: boolean } }
   | {
       event: 'react_listed'
       ts: string
@@ -789,6 +790,7 @@ export interface DoggiesHandle {
   /**
    * 子の標準入力へ JSON の 1 行を書く（末尾の改行はここで足す）。標準入力を開いたまま指示を送る、長く動く子のため
    * （`react watch` のモードの切り替えと停止。#177）。`stdinLine` と同じく、改行を含む値は書かずに reject する。
+   * 同じ子への書き込みは呼んだ順に 1 つずつ行う（前の 1 行を書き終えてから次を書く。前が失敗しても次は書く）。
    */
   writeLine: (line: string) => Promise<void>
 }
@@ -1024,12 +1026,15 @@ export async function spawnDoggies(options: SpawnDoggiesOptions): Promise<Doggie
   // 停止（#1005）は Rust 側 kill_process_tree に pid を渡してプロセスツリーごと
   // 落とす。plugin-shell の child.kill() は単一 pid にしか SIGKILL を送らず孫の
   // claude CLI が孤児化するため使わない（capabilities に shell:allow-kill も足さない）。
+  let writing: Promise<unknown> = Promise.resolve()
   return {
     kill: () => { diagnose('child_kill'); return invoke('kill_process_tree', { pid: child.pid }) },
     terminate: () => { diagnose('child_terminate'); return invoke('terminate_process', { pid: child.pid }) },
-    writeLine: async (line: string) => {
-      if (/[\r\n]/.test(line)) throw new Error('writeLine must be a single JSON line')
-      await child.write(line + '\n')
+    writeLine: (line: string) => {
+      if (/[\r\n]/.test(line)) return Promise.reject(new Error('writeLine must be a single JSON line'))
+      const written = writing.then(() => child.write(line + '\n'))
+      writing = written.catch(() => {})
+      return written
     },
   }
 }

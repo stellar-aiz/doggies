@@ -35,7 +35,8 @@ export type Mention = {
    */
   auto: MentionAuto | null
 }
-export type MentionAuto = 'sent' | 'before_switch' | 'too_late' | 'connection_changed' | 'checks_failed' | 'send_failed'
+export type MentionAuto =
+  | 'sent' | 'before_switch' | 'too_late' | 'connection_changed' | 'checks_failed' | 'send_failed' | 'mode_changed' | 'stopped'
 
 export type MentionAction = 'send' | 'resend' | 'delivered' | 'discard'
 
@@ -60,9 +61,15 @@ export type ReactStatus = { state: ReactWatchState; detail_code: string | null; 
 export type ReactWatchRun = {
   /** 止める。止めた後も `onClose` は来る。 */
   stop: () => void
-  /** 即時返答（確かめずに送る）を切り替える。起動の途中なら、起動したときに送る。 */
+  /** 即時返答（確かめずに送る）を切り替える。起動の途中なら、起動したときに送る。効いたかは `onMode` で知らせる。 */
   setInstant: (instant: boolean) => void
 }
+
+/**
+ * モードの 1 行を書いてから、watch が `react_mode` で効いたモードを返すまで待つ間。起動直後の 1 行は Python の起動を含む。
+ * 返事が来ないか値が違えば、watch のモードが分からないので止める（予定外の終わりとして、確認モードで起動し直す）。
+ */
+export const MODE_ACK_MS = 30_000
 
 /**
  * 止めるときに `{"command":"stop"}` を送ってから、終わるのを待つ間。watch は標準入力が閉じたのと同じに止まり、答えを作っている
@@ -87,15 +94,51 @@ export function runReactWatch(options: Pick<SpawnDoggiesOptions, 'repoRoot' | 'o
   /** 起動するときのモード。 */
   instant: boolean
   onStarted?: (backend: SecretCapability) => void
+  /** watch が返した、効いているモード。 */
+  onMode?: (instant: boolean) => void
+  /**
+   * モードを確かめられなかった（書けない・返事が無い・値が違う）。`reason` は `write_failed` / `no_reply` / `mismatch`。
+   * このあと watch を止めるので、`onClose` が来る。
+   */
+  onModeLost?: (reason: 'write_failed' | 'no_reply' | 'mismatch') => void
 }): ReactWatchRun {
   let handle: DoggiesHandle | null = null
   let stopped = false
   let closed = false
+  let lost = false
   let instant = options.instant
   let grace: ReturnType<typeof setTimeout> | undefined
+  // 書いた順のモード（起動の 1 行の分を含む）。watch は 1 行ごとに 1 つ、同じ順で返す
+  const awaiting: boolean[] = []
+  let ackTimer: ReturnType<typeof setTimeout> | undefined
+  // 起動が終わる前に分かったときは、起動したところで止める
+  const loseMode = (reason: 'write_failed' | 'no_reply' | 'mismatch') => {
+    clearTimeout(ackTimer)
+    if (lost || closed || stopped) return
+    lost = true
+    options.onModeLost?.(reason)
+    if (handle) void handle.kill().catch(() => {})
+  }
+  const waitAck = () => {
+    clearTimeout(ackTimer)
+    ackTimer = setTimeout(() => loseMode('no_reply'), MODE_ACK_MS)
+  }
+  const acked = (got: unknown) => {
+    if (lost) return
+    const want = awaiting.shift()
+    if (want === undefined || got !== want) return loseMode('mismatch')
+    if (awaiting.length > 0) return
+    clearTimeout(ackTimer)
+    options.onMode?.(want)
+  }
   // モードを書けなければ、確認モードに戻せないかもしれないので止める（予定外の終わりとして起動し直す）
-  const send = (h: DoggiesHandle, next: boolean) => void h.writeLine(modeLine(next)).catch(() => h.kill().catch(() => {}))
+  const send = (h: DoggiesHandle, next: boolean) => {
+    awaiting.push(next)
+    waitAck()
+    void h.writeLine(modeLine(next)).catch(() => loseMode('write_failed'))
+  }
   const terminate = (h: DoggiesHandle) => {
+    clearTimeout(ackTimer)
     const kill = () => { if (!closed) void h.kill().catch(() => {}) }
     void h.writeLine(JSON.stringify({ command: 'stop' })).catch(kill)
     grace = setTimeout(kill, STOP_GRACE_MS)
@@ -103,23 +146,31 @@ export function runReactWatch(options: Pick<SpawnDoggiesOptions, 'repoRoot' | 'o
   void resolveLlmBackend(options.repoRoot, options.projectDir)
     .then(async (backend) => {
       if (stopped) return options.onClose?.({ code: null, signal: null })
+      const first = instant
+      awaiting.push(first)
       handle = await spawnDoggies({
         repoRoot: options.repoRoot,
         args: ['react', 'watch', '--json', '--', options.projectDir],
         secretCapabilities: [backend],
-        stdinLine: modeLine(instant),
-        onEvent: options.onEvent,
+        stdinLine: modeLine(first),
+        onEvent: (envelope) => {
+          if (envelope.event === 'react_mode') acked(envelope.payload.instant)
+          options.onEvent?.(envelope)
+        },
         onClose: (result) => {
           closed = true
           clearTimeout(grace)
+          clearTimeout(ackTimer)
           options.onClose?.(result)
         },
         onError: options.onError,
       })
       if (stopped) return terminate(handle)
+      if (lost) return void handle.kill().catch(() => {})
+      if (awaiting.length > 0) waitAck()
       options.onStarted?.(backend)
       // 起動している間に切り替えたら、今のモードを送り直す
-      if (instant !== options.instant) send(handle, instant)
+      if (instant !== first) send(handle, instant)
     })
     .catch((e: unknown) => options.onError?.(e))
   return {

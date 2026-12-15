@@ -27,6 +27,8 @@ const cli = vi.hoisted(() => ({
   diagnostic: vi.fn(),
   llmChanged: null as null | (() => void),
   projects: [{ name: "ProjA", path: "/proj/a" }, { name: "ProjB", path: "/proj/b" }],
+  /** 偽の watch が mode の行に `react_mode` で返事をする（本物と同じ）。偽なら返事をしない。 */
+  ackModes: true,
 }))
 vi.mock("@/lib/doggies", () => ({
   spawnDoggies: async (options: SpawnDoggiesOptions) => {
@@ -38,11 +40,17 @@ vi.mock("@/lib/doggies", () => ({
     if (verb === "react watch") {
       const watch: FakeWatch = { options, emit, close, killed: false, terminated: false, lines: [] }
       cli.watches.push(watch)
+      const answer = (line: string) => {
+        const row = JSON.parse(line)
+        if (row.command === "mode" && cli.ackModes) queueMicrotask(() => emit("react_mode", { instant: row.instant }))
+      }
+      if (options.stdinLine) answer(options.stdinLine)
       return {
         kill: async () => { watch.killed = true; queueMicrotask(() => close(null)) },
         terminate: async () => { throw new Error("react watch is not stopped by SIGTERM") },
         writeLine: async (line: string) => {
           watch.lines.push(line)
+          answer(line)
           if (JSON.parse(line).command === "stop") { watch.terminated = true; queueMicrotask(() => close(0)) }
         },
       }
@@ -73,6 +81,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }))
 
 import { ReactMentionsProvider, RESTART_MS } from "@/hooks/react-mentions-provider"
+import { MODE_ACK_MS } from "@/lib/react-mentions"
 import { useReactMentions, type ReactMentionsContextType } from "@/hooks/useReactMentions"
 
 const row = (more: Partial<Mention> = {}): Mention => ({
@@ -113,6 +122,7 @@ beforeEach(() => {
   cli.backend = "claude"
   cli.reply = (emit, close) => { emit("react_replied", { id: "m1", status: "sent", reason: null, message: null }); close(0) }
   cli.llmChanged = null
+  cli.ackModes = true
   cli.diagnostic.mockClear()
 })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals() })
@@ -251,6 +261,56 @@ describe("即時返答", () => {
     await pass()
     expect(cli.watches).toHaveLength(2)
     expect(cli.watches[1].options.stdinLine).toBe(mode(true))
+  })
+
+  it("帯は watch が返したモードを出す（返事が来るまでは確認モード）", async () => {
+    cli.ackModes = false
+    saved.set("doggies.react-mentions.instant", JSON.stringify(["/proj/a"]))
+    mount()
+    await pass()
+    expect(ctx.instant).toEqual([])
+    await act(async () => cli.watches[0].emit("react_mode", { instant: true }))
+    expect(ctx.instant).toEqual(["/proj/a"])
+    await act(async () => ctx.setInstant("/proj/a", false))
+    expect(ctx.instant).toEqual(["/proj/a"]) // 戻した返事はまだ
+    await act(async () => cli.watches[0].emit("react_mode", { instant: false }))
+    expect(ctx.instant).toEqual([])
+  })
+
+  it("止めている案件は、覚えたモードを出す", async () => {
+    saved.set("doggies.react-mentions.instant", JSON.stringify(["/proj/a"]))
+    saved.set("doggies.react-mentions.stopped", JSON.stringify(["/proj/a"]))
+    mount()
+    await pass()
+    expect(cli.watches).toHaveLength(0)
+    expect(ctx.instant).toEqual(["/proj/a"])
+  })
+
+  it("モードの返事が来なければ watch を止め、確認モードにして起動し直す", async () => {
+    cli.ackModes = false
+    saved.set("doggies.react-mentions.instant", JSON.stringify(["/proj/a"]))
+    mount()
+    await pass()
+    await pass(MODE_ACK_MS)
+    expect(cli.watches[0].killed).toBe(true)
+    expect(records()).toContainEqual({ event: "react_mentions", mention_action: "mode_lost", mode_reason: "no_reply" })
+    expect(JSON.parse(saved.get("doggies.react-mentions.instant")!)).toEqual([])
+    expect(ctx.instant).toEqual([])
+    cli.ackModes = true
+    await pass(RESTART_MS)
+    expect(cli.watches).toHaveLength(2)
+    expect(cli.watches[1].options.stdinLine).toBe(mode(false))
+  })
+
+  it("切り替えを端末に覚えられなければ、止めた案件の一覧とは別の名前で残す", async () => {
+    mount()
+    await pass()
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => { throw new Error("quota") }, removeItem: () => {} })
+    await act(async () => ctx.setInstant("/proj/a", true))
+    expect(records().slice(-2)).toEqual([
+      { event: "react_mentions", mention_action: "instant_save_failed" },
+      { event: "react_mentions", mention_action: "instant_on" },
+    ])
   })
 })
 

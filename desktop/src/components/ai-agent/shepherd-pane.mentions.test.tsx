@@ -29,11 +29,18 @@ vi.mock("@/lib/doggies", () => ({
     if (verb === "react watch") {
       const watch = { emit, stopped: false, first: options.stdinLine, lines: [] as string[] }
       cli.watches.push(watch)
+      // 本物と同じく、mode の行に効いたモードを返す
+      const answer = (line: string) => {
+        const row = JSON.parse(line)
+        if (row.command === "mode") queueMicrotask(() => emit("react_mode", { instant: row.instant }))
+      }
+      if (options.stdinLine) answer(options.stdinLine)
       return {
         kill: async () => { watch.stopped = true; close(null) },
         terminate: async () => {},
         writeLine: async (line: string) => {
           watch.lines.push(line)
+          answer(line)
           if (JSON.parse(line).command === "stop") { watch.stopped = true; close(0) }
         },
       }
