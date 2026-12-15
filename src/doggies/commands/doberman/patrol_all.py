@@ -249,28 +249,6 @@ def _settle_reason(project: Path, log: RunLog, last: dict, check_id: str | None)
     return None
 
 
-def _settled_check(check: _Check | None, last: dict | None) -> dict[str, str | None]:
-    """画面に出してよい確認日時を、知らせに足す欄として返す（#225）。
-
-    記録が無ければ ``None``（未確認）。確認が片付いている（変更なし、対応する自動整備が全対象を正常に終えた（#238）、
-    または確認の後に始めた整備が終わった）ときだけ
-    その日時を返し、変更が見つかったまま片付いていなければ欄を足さない（画面は前回の日時のまま）。
-    """
-    if check is None:
-        return {"checked_at": None}
-    last = last or {}
-    started = last.get("started_at")
-    try:
-        cleared = (
-            last.get("outcome") == "done"
-            and isinstance(started, str)
-            and datetime.fromisoformat(started) >= datetime.fromisoformat(check.checked_at)
-        )
-    except ValueError:
-        cleared = False
-    return {"checked_at": check.checked_at} if check.reason == "not_yet" or check.settled or cleared else {}
-
-
 def _write(project: Path, log: RunLog, last: dict) -> None:
     try:
         records.publish_document(project, LEDGER_RELDIR, LEDGER_NAME, {"format": 1, "last": last})
@@ -368,7 +346,6 @@ def run_due(dir: str, *, json_output: bool) -> int:
         due = reason in DUE_REASONS
         previous = observation.previous
         current = recorded or previous
-        settled = _settled_check(current, last)
         log.event_sync(
             "patrol_due_checked",
             stage=_STAGE,
@@ -381,9 +358,10 @@ def run_due(dir: str, *, json_output: bool) -> int:
             check_id=recorded.check_id if recorded else None,
             checked_age_s=int(previous.age.total_seconds()) if previous else None,
             unreadable=sorted(observation.unreadable),
-            settled="checked_at" in settled,
+            # 直近の正常な確認の日時（無ければ None）。確認日時は CLI の RunLog だけに残し、知らせには載せない（#248）
+            checked_at=current.checked_at if current else None,
         )
-    payload = {"due": due, "reason": reason, "last": last} | settled
+    payload = {"due": due, "reason": reason, "last": last}
     if recorded and recorded.check_id:  # 自動整備に渡す確認の識別子（#238）
         payload["check_id"] = recorded.check_id
     if json_output:
@@ -606,9 +584,9 @@ def _run(
     project: Path, log: RunLog, targets: list[str], backend_name: str, json_output: bool, *, auto: bool = False,
     previous: dict | None = None, check_id: str | None = None,
 ) -> int:  # fmt: skip
-    """整備を実行する。自動整備が終えたら、完了の知らせに片付いた確認の日時（:func:`_settled_check`）を添える（#225）。
+    """整備を実行する。完了の知らせは台帳の記録だけを運び、確認日時は添えない（#248）。
 
-    ``--due`` が記録した変更ありの確認は、この整備が終わって片付く。未了・手動の整備では添えない。自動整備は
+    ``--due`` が記録した変更ありの確認は、この整備が終わって片付く。自動整備は
     受け取った確認に片付けを記録する（:func:`_settle_check`、#238）。台帳は作り直すが、
     自動整備の当日停止（:func:`_auto_stopped_at`）は引き継ぎ、手動か自動かを ``trigger`` に残す（#226）。
     """
@@ -649,10 +627,7 @@ def _run(
         _settle_check(project, log, last, check_id)
     if json_output:
         level = "info" if finished else "error"
-        payload = last
-        if auto and finished:
-            payload = last | _settled_check(_read_check(project, log, _now()), last)
-        envelope = event_handlers.envelope("patrol_all_completed", payload, level=level)
+        envelope = event_handlers.envelope("patrol_all_completed", last, level=level)
         event_handlers.write_jsonl_line(sys.stdout, envelope)
     else:
         print(f"自動整備: {last['outcome']}" + (f"（{last['reason']}）" if last["reason"] else ""), flush=True)

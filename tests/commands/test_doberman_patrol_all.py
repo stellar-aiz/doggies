@@ -856,7 +856,7 @@ def test_223_ac1_missing_or_invalid_record_is_unchecked(tmp_path, monkeypatch, c
     scans = _scans(monkeypatch)
     code, payload = _invoke(tmp_path, "--due")
     assert code == 0 and payload["reason"] == "not_yet" and scans
-    assert payload["checked_at"] == _NOW.isoformat()
+    assert "checked_at" not in payload and _due_events(tmp_path)[-1]["payload"]["checked_at"] == _NOW.isoformat()
     assert _check(tmp_path) == {"format": 1, "checked_at": _NOW.isoformat(), "reason": "not_yet"}
     if document is not None:
         logs = (tmp_path / ".doggies/logs/doberman").glob("*-patrol-due*/events.jsonl")
@@ -872,7 +872,7 @@ def test_223_ac2_unchanged_project_is_not_scanned_again_within_an_hour(tmp_path,
     _at(monkeypatch, minutes=59, seconds=59)
     code, payload = _invoke(tmp_path, "--due")
     assert (code, payload["due"], payload["reason"]) == (0, False, "recently_checked")
-    assert scans == [] and payload["checked_at"] == _NOW.isoformat()
+    assert scans == [] and _due_events(tmp_path)[-1]["payload"]["checked_at"] == _NOW.isoformat()
     assert _check(tmp_path)["checked_at"] == _NOW.isoformat()  # 省いた到達では時刻を延ばさない
     assert _invoke(other, "--due")[1]["reason"] == "not_yet" and scans  # 別案件は自分の記録で決まる
     scans.clear()
@@ -880,7 +880,7 @@ def test_223_ac2_unchanged_project_is_not_scanned_again_within_an_hour(tmp_path,
     code, payload = _invoke(tmp_path, "--due")
     assert payload["reason"] == "not_yet" and scans
     later = (_NOW + timedelta(minutes=60)).isoformat()
-    assert payload["checked_at"] == later and _check(tmp_path)["checked_at"] == later
+    assert _due_events(tmp_path)[-1]["payload"]["checked_at"] == later and _check(tmp_path)["checked_at"] == later
 
 
 def test_223_ac3_changed_check_does_not_hold_back_the_run_or_its_retry(tmp_path, monkeypatch, children):
@@ -918,8 +918,10 @@ def test_223_ac4_held_answers_and_broken_checks_do_not_advance_the_time(tmp_path
     _at(monkeypatch, hours=2)
     with patrol_all.acquire_patrol_lock(tmp_path):
         assert _invoke(tmp_path, "--due")[1] | {"last": None} == {
-            "due": False, "reason": "running", "last": None, "checked_at": _NOW.isoformat()
+            "due": False, "reason": "running", "last": None
         }  # fmt: skip
+    # 実行中でも直近の確認を RunLog に残す
+    assert _due_events(tmp_path)[-1]["payload"]["checked_at"] == _NOW.isoformat()
     CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "false"])
     assert _invoke(tmp_path, "--due")[1]["reason"] == "disabled"
     CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "true"])
@@ -959,7 +961,6 @@ def test_223_ac5_logs_and_doctor_tell_skipped_from_unchanged(tmp_path, monkeypat
         "due": False,
         "reason": "not_yet",
         "last": None,
-        "checked_at": _NOW.isoformat(),
     }
     _at(monkeypatch, minutes=30)
     assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
@@ -977,21 +978,29 @@ def test_223_ac5_logs_and_doctor_tell_skipped_from_unchanged(tmp_path, monkeypat
 
 
 # ---------------------------------------------------------------------------
-# Issue #225: 自動整備の完了の知らせに、直近の正常な確認日時を添える
+# Issue #248: 確認日時は CLI の RunLog（patrol_due_checked）にだけ残し、知らせには載せない
 # ---------------------------------------------------------------------------
 
 
-def test_225_ac5_auto_success_reports_the_check_time_not_the_finish_time(tmp_path, monkeypatch, children):
+def test_248_notices_carry_no_check_time(tmp_path, monkeypatch, children):
+    """到達の判定（変更なし・変更あり・整備中・無効）も自動・手動の整備の終わりも、checked_at を知らせに載せない。"""
     _indexed(tmp_path, monkeypatch)
+    assert "checked_at" not in _invoke(tmp_path, "--due")[1]  # 変更なし
     _seed(tmp_path, works=1)
-    assert _invoke(tmp_path, "--due")[1]["reason"] == "changed"  # 10 時に変更を確認
-    _at(monkeypatch, minutes=20)  # 10 時 20 分に整備が終わる
+    _at(monkeypatch, minutes=60)
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload["reason"] == "changed" and "checked_at" not in payload
+    with patrol_all.acquire_patrol_lock(tmp_path):  # ほかのプロセスが整備中
+        assert "checked_at" not in _invoke(tmp_path, "--due")[1]
+    CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "false"])
+    assert "checked_at" not in _invoke(tmp_path, "--due")[1]
+    CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "true"])
+    _at(monkeypatch, minutes=80)
     code, payload = _invoke(tmp_path, "--auto")
-    assert code == 0 and payload["outcome"] == "done"
-    assert payload["checked_at"] == _NOW.isoformat()
+    assert code == 0 and payload["outcome"] == "done" and "checked_at" not in payload
 
 
-def test_225_ac5_unfinished_skipped_and_manual_runs_report_no_check_time(tmp_path, monkeypatch, children):
+def test_248_unfinished_and_manual_runs_carry_no_check_time(tmp_path, monkeypatch, children):
     _indexed(tmp_path, monkeypatch)
     _seed(tmp_path, works=1)
     assert _invoke(tmp_path, "--due")[1]["reason"] == "changed"
@@ -1001,30 +1010,29 @@ def test_225_ac5_unfinished_skipped_and_manual_runs_report_no_check_time(tmp_pat
     _use(_Fake(), monkeypatch)
     code, payload = _invoke(tmp_path, "--all")  # 手動の整備
     assert code == 0 and payload["outcome"] == "done" and "checked_at" not in payload
-    code, payload = _invoke(tmp_path, "--auto")  # 時期ではない（読み飛ばし）
-    assert code == 0 and payload["reason"] == "not_yet" and "checked_at" not in payload
 
 
-def test_225_due_sends_only_settled_check_times(tmp_path, monkeypatch, children):
-    """変更なしは送る。変更あり・整備中（running）・無効は、片付くまで送らない。整備を終えた後の到達は送る。"""
+def test_248_runlog_keeps_the_latest_check_time(tmp_path, monkeypatch, children):
+    """patrol_due_checked の checked_at は直近の正常な確認の日時で、変更あり・整備中・省いた到達でも選ばずに残す。"""
     _indexed(tmp_path, monkeypatch)
-    assert _invoke(tmp_path, "--due")[1]["checked_at"] == _NOW.isoformat()  # 変更なし
+    _invoke(tmp_path, "--due")  # 変更なし（今回の確認）
+    _at(monkeypatch, minutes=30)
+    _invoke(tmp_path, "--due")  # 省いた到達（前回の確認）
     _seed(tmp_path, works=1)
     _at(monkeypatch, minutes=60)
-    payload = _invoke(tmp_path, "--due")[1]
-    assert payload["reason"] == "changed" and "checked_at" not in payload
-    with patrol_all.acquire_patrol_lock(tmp_path):  # ほかのプロセスが整備中
-        payload = _invoke(tmp_path, "--due")[1]
-    assert payload["reason"] == "running" and "checked_at" not in payload
+    _invoke(tmp_path, "--due")  # 変更あり（今回の確認）
+    with patrol_all.acquire_patrol_lock(tmp_path):
+        _invoke(tmp_path, "--due")  # 整備中（前回の確認）
+    at = [_NOW, _NOW, _NOW + timedelta(minutes=60), _NOW + timedelta(minutes=60)]
+    assert [event["payload"]["checked_at"] for event in _due_events(tmp_path)] == [moment.isoformat() for moment in at]
+    assert all("settled" not in event["payload"] for event in _due_events(tmp_path))
+
+
+def test_248_runlog_check_time_is_null_without_a_record(tmp_path, monkeypatch, children):
+    _seed(tmp_path)
     CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "false"])
-    payload = _invoke(tmp_path, "--due")[1]
-    assert payload["reason"] == "disabled" and "checked_at" not in payload
-    CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "true"])
-    _at(monkeypatch, minutes=80)
-    assert _invoke(tmp_path, "--auto")[1]["checked_at"] == (_NOW + timedelta(minutes=60)).isoformat()
-    _at(monkeypatch, minutes=90)  # 整備の後の到達は変更なしで、その日時を送る
-    assert _invoke(tmp_path, "--due")[1]["checked_at"] == (_NOW + timedelta(minutes=90)).isoformat()
-    assert [event["payload"]["settled"] for event in _due_events(tmp_path)] == [True, False, False, False, True]
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "disabled"  # 調べず記録もしない
+    assert _due_events(tmp_path)[-1]["payload"]["checked_at"] is None
 
 
 # ---------------------------------------------------------------------------

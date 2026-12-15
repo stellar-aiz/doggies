@@ -112,8 +112,11 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 ``.doggies/doberman/patrol-check.json`` に記録したか。調べ直した run で ``recorded`` が false なら、``unreadable``
 （読めない入力があった対象）か ``patrol_check_write_failed``（記録の書き込みの失敗）を見る。無効設定（``disabled``）・
 当日停止（``stopped_today``）・実行中（``running``）は調べず記録もしない。再開する対象か台帳の読取異常があれば、
-60 分未満でも調べ直しを省かない。``settled`` は片付いた確認の日時を送ったか（#225）。``previous_settled`` が true
-なら、直近の確認は変更ありだが、その ``check_id`` を受け取った自動整備が全対象を正常に終えたので省いた（#238）。
+60 分未満でも調べ直しを省かない。確認日時は知らせにも Desktop の applog にも載せず、RunLog の
+``patrol_due_checked`` の ``checked_at``（直近の正常な確認の日時。無ければ null）にだけ残す（#248）。要約では
+``checked_age_s`` と run の時刻で読む（``settled`` は #248 より前の run だけが持つ、片付いた確認の日時を送ったか）。
+``previous_settled`` が true なら、直近の確認は変更ありだが、その ``check_id`` を受け取った自動整備が全対象を
+正常に終えたので省いた（#238）。
 自動整備の ``patrol_check_settled`` は片付けを記録したか（``settled``）と、しなかった理由を出す（理由の一覧は
 ``patrol_all.CHECK_DIAGNOSTICS``）。記録しなければ次の到達は従来どおり調べ直す。手動の ``--all`` は記録しない。
 ``patrol_check_unreadable`` は記録が読めない（``invalid_shape``・未来の時刻の ``future``・例外の型）ので未確認とした。
@@ -127,9 +130,9 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 止めた後に始めなかった 1 件は ``*_failed`` の理由 ``halted``、利用上限で落ちた 1 件は理由 ``provider_limit``、
 提供元の混雑で落ちた 1 件は理由 ``provider_rate_limited`` で出る。
 Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する（doctor は読まない）。``arrived``・``skipped=busy``
-・``due … checked_at=… last=<id>|none``（``-`` は前回のまま、#225）・``due skipped=busy``・``due_failed``・``started
+・``due due=… reason=… check_id=… last=<id>|none``・``due skipped=busy``・``due_failed``・``started
 trigger=auto|manual``・``manual skipped=busy``（#226）・``stop_requested``・``finished [trigger=manual status=…]
-outcome=… checked_at=…``・``stop_recorded``・``stop_record_failed``・``context_tidy_start_failed``（#3735）・``last
+outcome=…``・``stop_recorded``・``stop_record_failed``・``context_tidy_start_failed``（#3735）・``last
 skipped=stale``。末尾に ``project=``。
 Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[doberman-history]`` を確認する（#189）。
 ``started reason=first``（初回・失敗後）・``started reason=retry``（再試行）・``started reason=unlisted``
