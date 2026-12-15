@@ -131,7 +131,7 @@ def _read_check(project: Path, log: RunLog, now: datetime) -> _Check | None:
         invalid = "future"
     else:
         check_id = document.get("check_id") if isinstance(document.get("check_id"), str) else None
-        settled = check_id is not None and reason in DUE_REASONS and isinstance(document.get("settled_by"), str)
+        settled = check_id is not None and isinstance(document.get("settled_by"), str)
         return _Check(document["checked_at"], reason, now - moment, check_id, settled)
     log.event_sync("patrol_check_unreadable", stage=_STAGE, level="warning", reason=invalid)
     return None
@@ -183,20 +183,29 @@ class _Observation:
             return False
         document = {"format": 1, "checked_at": _stamp(now), "reason": reason}
         # 変更ありの確認には識別子を付け、それを受け取った自動整備だけが片付けを記録できる（#238）
-        check_id = uuid.uuid4().hex if reason in DUE_REASONS else None
-        if check_id:
-            document["check_id"] = check_id
-        try:
-            records.publish_document(self.project, LEDGER_RELDIR, CHECK_NAME, document)
-        except (OSError, SessionLockError, records.JournalError) as exc:
-            self.log.event_sync("patrol_check_write_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
+        if reason in DUE_REASONS:
+            document["check_id"] = uuid.uuid4().hex
+        if not _publish_check(self.project, self.log, document):
             return False
-        self.check_id = check_id
+        self.check_id = document.get("check_id")
         return True
 
 
+def _publish_check(project: Path, log: RunLog, document: dict) -> bool:
+    """確認の記録を書く。書けなければ理由を残して ``False``（次の到達で調べ直すだけ）。"""
+    try:
+        records.publish_document(project, LEDGER_RELDIR, CHECK_NAME, document)
+    except (OSError, SessionLockError, records.JournalError) as exc:
+        log.event_sync("patrol_check_write_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
+        return False
+    return True
+
+
 def _clean(last: dict) -> bool:
-    """実行全体が ``done`` で、対象があり、どの対象も ``done``・失敗 0・残りなしで終えたか（#238）。"""
+    """実行全体が ``done`` で、対象があり、どの対象も ``done``・失敗 0・残りなしで終えたか（#238）。
+
+    実行の完了（:data:`SETTLED`）より厳しく、``left``・``rejected`` や失敗の残る対象があれば片付けにしない。
+    """
     targets = last.get("targets") or {}
     return (
         last.get("outcome") == "done"
@@ -214,33 +223,32 @@ def _settle_check(project: Path, log: RunLog, last: dict, check_id: str | None) 
     案件のロックの中で呼ぶ。識別子が無い・最新の確認と違う・正常に終えていない・書けないときは記録せず、次の
     到達は従来どおり調べ直す。``checked_at`` は変えない（60 分は確認の時刻から測る）。入力は調べない。
     """
-    reason: str | None = None
-    if check_id is None:
-        reason = "no_check_id"
-    elif not _clean(last):
-        reason = "not_clean"
-    else:
-        try:
-            document = records.read_document(project, LEDGER_RELDIR, CHECK_NAME)
-        except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
-            log.event_sync("patrol_check_unreadable", stage=_STAGE, level="warning", reason=type(exc).__name__)
-            document, reason = None, "check_unreadable"
-        if reason is None and not (isinstance(document, dict) and document.get("check_id") == check_id):
-            reason = "check_mismatch"
-        if reason is None:
-            assert document is not None
-            try:
-                records.publish_document(project, LEDGER_RELDIR, CHECK_NAME, document | {"settled_by": last["run_id"]})
-            except (OSError, SessionLockError, records.JournalError) as exc:
-                log.event_sync("patrol_check_write_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
-                reason = "write_failed"
+    reason = _settle_reason(project, log, last, check_id)
     log.event_sync("patrol_check_settled", stage=_STAGE, settled=reason is None, reason=reason, check_id=check_id)
+
+
+def _settle_reason(project: Path, log: RunLog, last: dict, check_id: str | None) -> str | None:
+    """片付けを記録して ``None``、しなければその理由。最新の確認は :func:`_read_check` と同じ条件で読む。"""
+    if check_id is None:
+        return "no_check_id"
+    if not _clean(last):
+        return "not_clean"
+    check = _read_check(project, log, _now())
+    if check is None:
+        return "check_unreadable"
+    if check.check_id != check_id:
+        return "check_mismatch"
+    document = {"format": 1, "checked_at": check.checked_at, "reason": check.reason, "check_id": check_id}
+    if not _publish_check(project, log, document | {"settled_by": last["run_id"]}):
+        return "write_failed"
+    return None
 
 
 def _settled_check(check: _Check | None, last: dict | None) -> dict[str, str | None]:
     """画面に出してよい確認日時を、知らせに足す欄として返す（#225）。
 
-    記録が無ければ ``None``（未確認）。確認が片付いている（変更なし、または確認の後に始めた整備が終わった）ときだけ
+    記録が無ければ ``None``（未確認）。確認が片付いている（変更なし、対応する自動整備が全対象を正常に終えた（#238）、
+    または確認の後に始めた整備が終わった）ときだけ
     その日時を返し、変更が見つかったまま片付いていなければ欄を足さない（画面は前回の日時のまま）。
     """
     if check is None:
@@ -255,7 +263,7 @@ def _settled_check(check: _Check | None, last: dict | None) -> dict[str, str | N
         )
     except ValueError:
         cleared = False
-    return {"checked_at": check.checked_at} if check.reason == "not_yet" or cleared else {}
+    return {"checked_at": check.checked_at} if check.reason == "not_yet" or check.settled or cleared else {}
 
 
 def _write(project: Path, log: RunLog, last: dict) -> None:
