@@ -18,13 +18,13 @@ host で解決し、隔離した子は渡された env だけを使う（``model
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 import click
 
 from doggies.models.settings import Settings
-from doggies.services.llm.auth import CLAUDE_OAUTH_TOKEN_ENV
+from doggies.services.llm.auth import CLAUDE_OAUTH_TOKEN_ENV, claude_oauth_token_env
 from doggies.services.runlog import current_runlog
 
 BASE_URL_KEY = "llm.claude_base_url"
@@ -35,6 +35,7 @@ API_KEY_ENV = "ANTHROPIC_API_KEY"
 #: base URL へ送らない認証の名前。長命トークンと、CLI が Bearer として送る ``ANTHROPIC_AUTH_TOKEN``。
 #: host の経路は ``os.environ`` を丸ごと引き継ぐ（Windows の transport は起動直前にも引き継ぎ直す）ので、
 #: 取り除くのではなく**空の値で上書き**して渡す。同梱 CLI は空の値を未設定として扱う。
+#: allowlist で組む ``child_env`` は、空の値の名前を子へ渡す前に落とす。
 FOREIGN_AUTH_ENV: tuple[str, ...] = (CLAUDE_OAUTH_TOKEN_ENV, "ANTHROPIC_AUTH_TOKEN")
 #: プロキシの値を載せる名前。``ALL_PROXY`` / ``NO_PROXY`` は host env のまま（利用者の例外指定を保つ）。
 PROXY_ENV: tuple[str, ...] = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
@@ -134,14 +135,18 @@ def resolve(env: Mapping[str, str]) -> dict[str, str]:
     return added
 
 
-def apply(env: MutableMapping[str, str]) -> None:
-    """``resolve`` の結果を ``env`` に載せる（その場で書き換える）。空で上書きした名前は ``env`` から外す。
+def claude_launch_env(env: Mapping[str, str]) -> dict[str, str]:
+    """``env`` で Claude を起動するときに足す値。**Claude を起動する所は、認証と送り先をこの 1 つから受け取る。**
 
-    allowlist で組んだ env（``child_env``）向け。子は ``env`` だけを受け取るので、外せば届かない。
+    長命トークン（doggies の保存先。#2006）と、個人設定の base URL・プロキシをまとめて決める。base URL が
+    あるあいだは長命トークンを足さず、``FOREIGN_AUTH_ENV`` を空の値で返す。``env`` に既にある長命トークン
+    （呼び手の明示の指定）は上書きしない。止めるときは ``click.ClickException``。
     """
-    env.update(resolve(env))
-    for name in [name for name, value in env.items() if name in FOREIGN_AUTH_ENV and not value]:
-        del env[name]
+    added = resolve(env)
+    if configured_base_url():
+        return added
+    token = {name: value for name, value in claude_oauth_token_env().items() if not env.get(name)}
+    return {**token, **added}
 
 
 def _record(base_url: str, proxy: str, env_proxy: str, dropped: list[str]) -> None:

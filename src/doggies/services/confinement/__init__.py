@@ -501,7 +501,7 @@ def child_env(overrides: Mapping[str, str], backend_name: str = "claude") -> dic
     """
     # 関数ローカル import: ``services/llm/auth`` は module-level で本モジュールを import しており、
     # ここを module-level にすると import 順で片方が半端に初期化された状態を掴む。
-    from doggies.services.llm.auth import claude_oauth_token_env, codex_api_key_env
+    from doggies.services.llm.auth import codex_api_key_env
 
     if backend_name not in ("claude", "codex"):
         raise ValueError(f"unsupported backend for confined child env: {backend_name}")
@@ -513,12 +513,14 @@ def child_env(overrides: Mapping[str, str], backend_name: str = "claude") -> dic
     allowed = set(PASSTHROUGH_ENV) - set(LLM_AUTH_ENV) | set(provider_auth)
     kept = {name: os.environ[name] for name in PASSTHROUGH_ENV if name in allowed and name in os.environ}
     if backend_name == "claude":
-        # 個人設定の base URL とプロキシ（#242）。base URL があるあいだは API キーだけを渡し、長命トークンは
-        # host env にあっても保存先にあっても載せない（``claude_endpoint`` の不変則）。
-        from doggies.services.llm import claude_endpoint
+        # 認証と送り先は 1 つの入口から受け取る（長命トークン #2006、個人設定の base URL とプロキシ #242）。
+        # 空の値は「host の経路で上書きするための印」なので、allowlist で組むここでは名前ごと落とす。
+        from doggies.services.llm.claude_endpoint import claude_launch_env
 
-        kept.update(claude_oauth_token_env())
-        claude_endpoint.apply(kept)
+        added = claude_launch_env(kept)
+        kept.update(added)
+        for name in [name for name, value in added.items() if not value]:
+            del kept[name]
     else:
         kept.update(codex_api_key_env())
     from doggies.services.llm.model_settings import child_models
