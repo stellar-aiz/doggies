@@ -120,7 +120,7 @@ describe("到達による数え直し（#224）", () => {
         await settle()
         expect(sniffsOf("/a")).toBe(1)
         expect(sniffLines("/a").slice(before).filter(line => / (started|coalesced|rerun) /.test(line))).toEqual([])
-        expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=recently_checked project=/a")
+        expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=recently_checked checked_at=- project=/a")
         expect(mock.log).toContain("[doberman-auto-patrol] arrival_sniff skipped=recently_checked project=/a")
       })
     }

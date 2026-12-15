@@ -112,7 +112,7 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 ``.doggies/doberman/patrol-check.json`` に記録したか。調べ直した run で ``recorded`` が false なら、``unreadable``
 （読めない入力があった対象）か ``patrol_check_write_failed``（記録の書き込みの失敗）を見る。無効設定（``disabled``）・
 当日停止（``stopped_today``）・実行中（``running``）は調べず記録もしない。再開する対象か台帳の読取異常があれば、
-60 分未満でも調べ直しを省かない。
+60 分未満でも調べ直しを省かない。``settled`` は片付いた確認の日時を送ったか（#225）。
 ``patrol_check_unreadable`` は記録が読めない（``invalid_shape``・未来の時刻の ``future``・例外の型）ので未確認とした。
 対象が ``left``（``tried_this_run``）なら残りがあり実行は ``done``。
 入力の印から外したもの（#3667）は ``patrol_source_skipped`` の対象・project からの相対パス・理由（``link``・
@@ -124,9 +124,9 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 止めた後に始めなかった 1 件は ``*_failed`` の理由 ``halted``、利用上限で落ちた 1 件は理由 ``provider_limit``、
 提供元の混雑で落ちた 1 件は理由 ``provider_rate_limited`` で出る。
 Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する（doctor は読まない）。
-``arrived``（到達）・``skipped=busy``（整備中）・``due due=… reason=…``（CLI の答え）・``due skipped=busy``・
-``due_failed detail=…``・``started``・``stop_requested``・``finished outcome=…``（``done``・``unfinished``・
-``stopped``・``closed_without_result``・``failed detail=…``）・``stop_recorded recorded=…``・
+``arrived``（到達）・``skipped=busy``（整備中）・``due due=… reason=… checked_at=…``（``-`` は前回のまま、#225）・
+``due skipped=busy``・``due_failed detail=…``・``started``・``stop_requested``・``finished outcome=… checked_at=…``（
+``done``・``unfinished``・``stopped``・``closed_without_result``・``failed detail=…``）・``stop_recorded recorded=…``・
 ``stop_record_failed detail=…``・``context_tidy_start_failed chat=…``（#3735）・各行の末尾に ``project=`` が付く。
 ``arrival_sniff skipped=recently_checked``（#224）は CLI が 60 分未満と答えたので到達での数え直しを頼まなかった。
 Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[doberman-history]`` を確認する（#189）。
@@ -868,7 +868,7 @@ def _vocabulary_entry(event: str, payload: dict) -> dict:
         "chat_turns_read": ("complete",),  # 1 会話の本文を欠けなく返せたか（#183）
     }.get(event, ())
     entry |= {flag: payload[flag] for flag in flags if type(payload.get(flag)) is bool}
-    for flag in ("due", "recorded"):  # 自動整備の時期の判定と停止の記録（#3489）・確認の記録（#223）
+    for flag in ("due", "recorded", "settled"):  # 自動整備の時期の判定と停止の記録（#3489）・確認の記録（#223）
         if event in ("patrol_due_checked", "patrol_stop_recorded") and type(payload.get(flag)) is bool:
             entry[flag] = payload[flag]
     if event == "backend_failure" and isinstance(payload.get("stderr_tail"), str):

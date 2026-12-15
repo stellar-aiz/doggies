@@ -19,6 +19,11 @@ export type DobermanPatrolJob = {
 }
 /** 自動整備（`patrol --all`、#3489）の 1 実行。終わったら消える（「作業」の一覧では終了の行に移る）。 */
 export type DobermanAutoPatrolJob = { status: 'running' | 'stopping'; startedAt: number }
+/**
+ * 案件の最終確認日時（#225）。checkedAt は変更の有無を最後に正常に確かめた日時（ISO 8601）で、null は記録なし（未確認）、
+ * undefined はまだ受け取っていない。failed は日時を取得できなかった理由で、次に取得できたら消す（既知の日時は残す）。
+ */
+export type DobermanPatrolCheck = { checkedAt?: string | null; failed?: string }
 export type DobermanProposalStatus =
   | { status: DobermanProposalCheck }
   | { status: 'reply_pending'; chatKey: string; consent: DobermanWaiting['consent']; revision?: string | null }
@@ -99,6 +104,8 @@ export type DobermanChatContextType = {
    */
   autoPatrols: Record<string, DobermanAutoPatrolJob>
   stopAutoPatrol: (projectDir: string) => void
+  /** projectDir → 最終確認日時（#225）。到達時の判定と自動整備の完了の知らせから得る。 */
+  patrolChecks: Record<string, DobermanPatrolCheck>
 }
 /** 保存済みの本文の 1 件（#183）。 */
 export type DobermanSavedTurnsEntry = { fresh: boolean; loading: boolean; turns?: DobermanSavedTurn[]; complete: boolean; error?: string }

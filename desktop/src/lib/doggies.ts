@@ -347,8 +347,8 @@ export type DoggiesEnvelope =
   | { event: 'context_proposal_started'; ts: string; level: 'info'; stage: null; payload: import("./doberman").DobermanProposalStart }
   // doberman context-proposal --dismiss（Issue #120）: 整備カードの「提案を見送る」の結果。
   | { event: 'context_proposal_dismissed'; ts: string; level: 'info'; stage: null; payload: import("./doberman").DobermanProposalDismiss }
-  | { event: 'patrol_due'; ts: string; level: 'info'; stage: null; payload: { due: boolean; reason: string } }
-  | { event: 'patrol_all_completed'; ts: string; level: 'info' | 'error'; stage: null; payload: { outcome: string } }
+  | { event: 'patrol_due'; ts: string; level: 'info'; stage: null; payload: { due: boolean; reason: string; checked_at?: string | null } }
+  | { event: 'patrol_all_completed'; ts: string; level: 'info' | 'error'; stage: null; payload: { outcome: string; checked_at?: string | null } }
   | { event: 'patrol_stopped'; ts: string; level: 'info'; stage: null; payload: { recorded: boolean } }
   | { event: 'orgs_listed'; ts: string; level: 'info'; stage: null; payload: { orgs: DoggiesOrg[] } }
   | { event: 'roster_imported'; ts: string; level: 'info'; stage: null; payload: RosterImport }

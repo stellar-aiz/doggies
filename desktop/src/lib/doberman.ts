@@ -290,13 +290,16 @@ export function runDobermanPatrol(options: {
 export const DOBERMAN_RECENTLY_CHECKED = 'recently_checked'
 
 /**
- * 自動整備の時期か（`doberman patrol --due`、#3489）。判断は CLI が持ち、画面は due だけを見る
+ * 自動整備の時期か（`doberman patrol --due`、#3489）。判断は CLI が持ち、画面は due と確認日時を見る
  * （reason は applog に残す）。例外は reason が {@link DOBERMAN_RECENTLY_CHECKED} のときで、到達による件数の
- * 数え直しを省く（#224）。
+ * 数え直しを省く（#224）。checkedAt は片付いた確認の日時（ISO 8601、記録が無ければ null）で、まだ片付いていない
+ * 確認しか無ければ CLI は送らず undefined（画面は前回の日時のまま、#225）。
  */
-export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: string }): Promise<{ due: boolean; reason: string }> {
+export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: string }): Promise<{ due: boolean; reason: string; checkedAt?: string | null }> {
   return runOneShot(options.repoRoot, ['doberman', 'patrol', '--due', '--json', '--', options.projectDir], (envelope) =>
-    envelope.event === 'patrol_due' ? { due: envelope.payload.due === true, reason: envelope.payload.reason } : undefined
+    envelope.event === 'patrol_due'
+      ? { due: envelope.payload.due === true, reason: envelope.payload.reason, checkedAt: envelope.payload.checked_at }
+      : undefined
   )
 }
 
@@ -348,12 +351,12 @@ export function runDobermanContextProposalStart(options: { repoRoot: string; pro
 
 /**
  * 自動整備（`doberman patrol --auto --json`、#3489）。未整備が無くなるまで CLI が繰り返す。onResult は最後の `patrol_all_completed` の
- * outcome（記録用）。`cancel()` は patrol と同じくプロセスツリーごと落とす。
+ * outcome（記録用）と、整備を終えて確認が片付いたときだけ CLI が添える確認日時（#225。送られなければ undefined）。`cancel()` は patrol と同じくプロセスツリーごと落とす。
  */
 export function runDobermanAutoPatrol(options: {
   repoRoot: string
   projectDir: string
-  onResult: (outcome: string) => void
+  onResult: (outcome: string, checkedAt?: string | null) => void
   onClose: () => void
   onError: (error: unknown) => void
 }): { cancel: () => void } {
@@ -364,7 +367,7 @@ export function runDobermanAutoPatrol(options: {
     projectDir: options.projectDir,
     args: ['doberman', 'patrol', '--auto', '--json', '--', options.projectDir],
     onEvent: (envelope) => {
-      if (envelope.event === 'patrol_all_completed') options.onResult(envelope.payload.outcome)
+      if (envelope.event === 'patrol_all_completed') options.onResult(envelope.payload.outcome, envelope.payload.checked_at)
       if (envelope.event === 'error') options.onError(new Error(envelope.payload.message))
     },
     onClose: options.onClose,

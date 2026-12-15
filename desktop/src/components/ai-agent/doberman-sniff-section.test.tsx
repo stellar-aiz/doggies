@@ -34,6 +34,7 @@ const mock = vi.hoisted(() => ({
   sniffRuns: [] as SniffRun[],
   autoPatrols: [] as { onClose: () => void; cancel: ReturnType<typeof vi.fn> }[],
   log: [] as string[],
+  due: { due: true, reason: "first" } as { due: boolean; reason: string; checkedAt?: string | null } | Error,
 }))
 vi.mock("@/lib/app-log", () => ({ appendAppLog: async (line: string) => { mock.log.push(line) } }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }))
@@ -49,7 +50,10 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
     return new Promise<DobermanMinutesStatus>((resolve, reject) => mock.sniffRuns.push({ projectDir, onProgress, onProposalLedger, resolve, reject }))
   },
   runDobermanListChats: async () => ({ conversations: [], invalid: [] }),
-  runDobermanPatrolDue: async () => ({ due: true, reason: "first" }),
+  runDobermanPatrolDue: async () => {
+    if (mock.due instanceof Error) throw mock.due
+    return mock.due
+  },
   runDobermanAutoPatrol: (options: { onClose: () => void }) => {
     const cancel = vi.fn()
     mock.autoPatrols.push({ onClose: options.onClose, cancel })
@@ -89,6 +93,7 @@ const result = (tag: Partial<DobermanMinutesPatrolResult["tag"]>, index: Partial
 })
 
 beforeEach(() => {
+  mock.due = { due: true, reason: "first" }
   mock.status = counts(3, "stale", 3)
   mock.statusCalls = 0
   mock.maintenanceInitTargets = []
@@ -1394,5 +1399,47 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
     expect(within(row).getByText("routine used in 3_Work/20261203_結果/")).toBeTruthy()
     expect(row.textContent).not.toMatch(/unknown_key|routine_01|件|形式の違う|old-format/)
     expect(screen.getByRole("listitem", { name: "Routines" })).toBeTruthy()
+  })
+})
+
+describe("整備の欄の最終確認日時（#225）", () => {
+  const tidy = () => ({ unreviewed: [], sniff: { minutes: { ...counts(0, "current").sniff.minutes, maintenance: standardRules("minutes") } } })
+  const mountArrived = () => render(<WorkspaceFocusProvider><DobermanChatProvider><Arrive /><Harness /></DobermanChatProvider></WorkspaceFocusProvider>)
+  const checkedAt = "2026-12-15T10:05:00+09:00"
+  const local = new Date(checkedAt).toLocaleString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+
+  it("AC-4: 未整備の対象が無くても欄を残し、最終確認の年月日と時分を端末のローカル時刻で出す", async () => {
+    mock.status = tidy()
+    mock.due = { due: false, reason: "not_yet", checkedAt }
+    mountArrived()
+    expect(await screen.findByText(`最終確認: ${local}`)).toBeTruthy()
+    expect(local).toMatch(/^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/)
+    expect(screen.getByRole("region", { name: "整備" })).toBeTruthy()
+  })
+
+  it("AC-2: 記録なしは「未確認」と出す", async () => {
+    mock.status = tidy()
+    mock.due = { due: false, reason: "not_yet", checkedAt: null }
+    mountArrived()
+    expect(await screen.findByText("最終確認: 未確認")).toBeTruthy()
+  })
+
+  it("AC-2: 取得に失敗したら失敗を示す", async () => {
+    mock.status = tidy()
+    mock.due = new Error("spawn failed")
+    mountArrived()
+    expect((await screen.findByRole("alert")).textContent).toContain("最終確認日時を取得できませんでした")
+  })
+
+  it("英語表示では Last checked と出す", async () => {
+    mock.status = tidy()
+    mock.due = { due: false, reason: "not_yet", checkedAt: null }
+    applyLanguage("en")
+    try {
+      mountArrived()
+      expect(await screen.findByText("Last checked: Not checked yet")).toBeTruthy()
+    } finally {
+      applyLanguage("ja")
+    }
   })
 })
