@@ -23,6 +23,10 @@ const mock = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }))
 vi.mock("@/hooks/useListenSession", () => ({ useListenSession: () => ({ sessions: {} }) }))
 vi.mock("@/hooks/useMinutesJob", () => ({ useMinutesJob: () => ({ results: mock.results }) }))
+vi.mock("@/lib/doberman-jobs", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/doberman-jobs")>(),
+  startDobermanChat: async () => { throw new Error("chat did not start") },
+}))
 vi.mock("@/lib/app-log", () => ({ appendAppLog: async (line: string) => { mock.log.push(line) } }))
 vi.mock("@/lib/doberman", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/doberman")>()
@@ -120,6 +124,20 @@ describe("到達による数え直し（#224）", () => {
         expect(mock.log).toContain("[doberman-auto-patrol] arrival_sniff skipped=recently_checked project=/a")
       })
     }
+  }
+
+  for (const [reason, expected] of [["recently_checked", 0], ["not_yet", 1]] as const) {
+    it(`判定は成功し続く更新案の会話の起動に失敗しても、到達による数え直しは ${reason} で ${expected} 回だけ頼み、取り直しを予約しない`, async () => {
+      mount()
+      arrive("/a")
+      await act(async () => { lastOf(mock.proposals, "/a").answer.resolve({ status: "checking", chat_key: "ck1", title: "t", waiting: [] }) })
+      await answerDue("/a", reason)
+      await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] context_proposal_start_failed detail=proposal turn did not start project=/a"))
+      await settle()
+      expect(doberman().proposalStatus["/a"]?.status).toBe("failed")
+      expect(sniffsOf("/a")).toBe(expected)
+      expect(sniffLines("/a").filter(line => / (coalesced|rerun) /.test(line))).toEqual([])
+    })
   }
 
   it("AC-2・AC-3: 前回の件数が無い案件でも recently_checked なら数えず、件数は未取得のまま、判定が数えた字数を出す", async () => {

@@ -67,7 +67,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     Object.fromEntries(Object.entries(proposals).map(([dir, proposal]) => [dir, tidyStatusOf(proposal)])), [proposals])
   const tidyRuns = useRef(new Map<string, string>())
   // 更新案に返事が届いたら、開いたときと同じ判定をすぐ走らせる（#3735 B）。判定の関数は下で決まるので ref で渡す。
-  const arrivalCheck = useRef<(projectDir: string) => void>(() => {})
+  const arrivalCheck = useRef<(projectDir: string) => Promise<void>>(async () => {})
   const resolvedTurns = useRef(new Set<string>())
   const markProposalWaiting = useCallback((dir: string, chatKey: string, revision?: string) => {
     setProposals(prev => {
@@ -349,7 +349,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (turn && !jobRunning(job) && (resolved === 'applied' || resolved === 'dismissed') && !resolvedTurns.current.has(turn.turnKey)) {
         // 返事で更新案が終わった。反映で基本文脈が変わり、まだ上限を超えていれば、開き直しを待たずに整理の提案を作る
         resolvedTurns.current.add(turn.turnKey)
-        arrivalCheck.current(job.projectDir)
+        const projectDir = job.projectDir
+        void arrivalCheck.current(projectDir).then(() => refreshMinutes(projectDir))
       }
       // 閉じた会話の保存済みのターンを、一覧の行（ターン数と最後のターン）へ反映する。行の印が変わるので、次にその会話を
       // 選んだときに本文だけを読み直す。Rust が job を手放した後の再開でも、再開後に足したターンが消えない（#189）。
@@ -436,28 +437,19 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (cancelled.current.has(chatKey)) await stopDobermanTurn(sent)
     }), [perform, accept])
   // 開いたときの判定（`doberman context-proposal`）。新しい議事録の更新案と、文字数上限を超えた版の整理の会話を起動する。
-  // arrival は到達で尋ねた時期の答え（#224）。到達からの判定では、判定の後の数え直しをこの答えが出るまで待ち、
-  // 変更なしを確認してから 60 分未満（recently_checked）なら頼まない。判定そのものは答えを待たない。返事で更新案が
-  // 終わったとき（arrival なし）は従来どおり数え直す。
-  const checkArrival = useCallback((projectPath: string, arrival?: Promise<string | undefined>) => {
-    if (proposalRuns.current.has(projectPath)) return
+  // 返す Promise は判定の結果（または判定の失敗）を反映し終えたら解決し、失敗しない。判定の後の数え直しは呼び出し元
+  // （到達・返事）が 1 回だけ決める（#224）。続く会話の起動の成否は判定の状態にだけ出し、数え直しを頼み直さない。
+  const checkArrival = useCallback((projectPath: string): Promise<void> => {
+    if (proposalRuns.current.has(projectPath)) return Promise.resolve()
     proposalRuns.current.set(projectPath, null)
     updateProposal(projectPath, { check: 'checking' })
     const startSeq = statusSeqRef.current[projectPath]
-    const requestSniff = () => {
-      if (!arrival) return refreshMinutes(projectPath)
-      void arrival.then(reason => {
-        if (reason === DOBERMAN_RECENTLY_CHECKED) autoPatrolLog(projectPath)(`arrival_sniff skipped=${reason}`)
-        else refreshMinutes(projectPath)
-      })
-    }
     const fail = (error: unknown) => {
       proposalRuns.current.delete(projectPath)
       updateProposal(projectPath, { check: 'failed' })
       autoPatrolLog(projectPath)(`context_proposal_start_failed detail=${errorText(error)}`)
-      requestSniff()
     }
-    void runDobermanContextProposalStart({ repoRoot: REPO_ROOT, projectDir: projectPath }).then(async proposal => {
+    return runDobermanContextProposalStart({ repoRoot: REPO_ROOT, projectDir: projectPath }).then(proposal => {
       // If another read started while start was in flight, only the next sniff may update the ledger.
       const ledger = { waiting: proposal.waiting ?? [], checkFailed: proposal.status === 'failed' }
       const tidy = proposal.tidy_start
@@ -467,7 +459,6 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
         ...(tidy && { tidyRunning: tidy.chat_key }),
       })
       putKeyContext(projectPath, proposal.key_context)
-      requestSniff()
       // 文字数上限を超えた版の整理の提案（#3735）。更新案と同じく裏で起動し、最初のターンは CLI が読むだけにする
       if (tidy) {
         tidyRuns.current.set(projectPath, tidy.chat_key)
@@ -484,20 +475,29 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       }
       const { chat_key: chatKey, title } = proposal
       proposalRuns.current.set(projectPath, chatKey)
-      const launched = await launchBackground(projectPath, chatKey, job => sendDobermanContextProposal(job, title))
-      if (!launched && proposalRuns.current.get(projectPath) === chatKey) fail('proposal turn did not start')
+      void launchBackground(projectPath, chatKey, job => sendDobermanContextProposal(job, title)).then(launched => {
+        if (!launched && proposalRuns.current.get(projectPath) === chatKey) fail('proposal turn did not start')
+      })
     }).catch(fail)
-  }, [refreshMinutes, launchBackground, updateProposal, putKeyContext])
+  }, [launchBackground, updateProposal, putKeyContext])
   arrivalCheck.current = checkArrival
+  // 案件に着いたとき。時期の問い合わせと判定を並べて走らせ、両方の答えがそろってから数え直しを 1 回だけ決める（#224）。
+  // 変更なしを確認してから 60 分未満（recently_checked）なら頼まない。時期の判定の失敗・答え無し（整備中）を含む
+  // それ以外は従来どおり数え直す。
+  const onArrival = useCallback((projectPath: string) => {
+    void Promise.all([arrive(projectPath), checkArrival(projectPath)]).then(([reason]) => {
+      if (reason === DOBERMAN_RECENTLY_CHECKED) autoPatrolLog(projectPath)(`arrival_sniff skipped=${reason}`)
+      else refreshMinutes(projectPath)
+    })
+  }, [arrive, checkArrival, refreshMinutes])
   // きっかけは選択中のプロジェクトが変わったときだけ（起動時に開くプロジェクトを含む）。タブの切り替え・同じ案件の
-  // 選び直しでは projectPath が変わらないので尋ねない（#2584・#2623 の再発を避ける）。時期の問い合わせと判定は並べて
-  // 走らせ、判定の後の数え直しだけが時期の答えを待つ（#224）。
+  // 選び直しでは projectPath が変わらないので尋ねない（#2584・#2623 の再発を避ける）。
   const projectArrival = useRef<string | null>(null)
   useEffect(() => {
     if (projectArrival.current === projectPath) return
     projectArrival.current = projectPath
-    if (projectPath) checkArrival(projectPath, arrive(projectPath))
-  }, [projectPath, arrive, checkArrival])
+    if (projectPath) onArrival(projectPath)
+  }, [projectPath, onArrival])
 
   const cancelPending = useCallback((key: string) => { cancelled.current.add(key) }, [])
   const cancel = useCallback(async (job: DobermanJob) => {
