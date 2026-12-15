@@ -1316,5 +1316,6 @@
   "録音は続いています": "Recording continues",
   "間隔を空けて、自動でもう一度試します。": "It will try again automatically after a while.",
   "順番に下書きを作ります。": "Drafts are written in order.",
-  "順番待ち": "Queued"
+  "順番待ち": "Queued",
+  "読めなかったチャットがあります。そのチャットのメンションは出ていません。": "Some chats could not be read. Their mentions are not shown."
 }

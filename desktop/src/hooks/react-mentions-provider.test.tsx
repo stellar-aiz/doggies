@@ -2,18 +2,21 @@
 // チャットのメンションの watch（#177 第 4 段）。provider と lib を実物のまま通し、CLI の起動だけを偽の watch に差し替える。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, render } from "@testing-library/react"
-import { useEffect } from "react"
+import { StrictMode, useEffect } from "react"
 import type { DoggiesEnvelope, SpawnDoggiesOptions } from "@/lib/doggies"
 import type { Mention } from "@/lib/react-mentions"
 
 type Emit = (event: string, payload: unknown) => void
-type FakeWatch = { options: SpawnDoggiesOptions; emit: Emit; close: (code: number | null) => void; killed: boolean }
+/** `terminated` は SIGTERM を受けた（偽の watch はそれで終わる）、`killed` はプロセスツリーごと止められた。 */
+type FakeWatch = { options: SpawnDoggiesOptions; emit: Emit; close: (code: number | null) => void; killed: boolean; terminated: boolean }
 const cli = vi.hoisted(() => ({
   calls: [] as SpawnDoggiesOptions[],
   watches: [] as FakeWatch[],
   provides: ["mentions"] as string[],
   rows: [] as unknown[] | null,
   errors: [] as unknown[],
+  /** 配列のあいだ、react list の結果を止めておく（呼ばれたときの行で、後から出す）。 */
+  held: null as null | (() => void)[],
   backend: "claude",
   reply: null as unknown as (emit: Emit, close: (code: number) => void) => void,
   diagnostic: vi.fn(),
@@ -28,13 +31,22 @@ vi.mock("@/lib/doggies", () => ({
     const close = (code: number | null) => { if (!closed) { closed = true; options.onClose?.({ code, signal: code === null ? 9 : null }) } }
     const verb = options.args.slice(0, 2).join(" ")
     if (verb === "react watch") {
-      const watch: FakeWatch = { options, emit, close, killed: false }
+      const watch: FakeWatch = { options, emit, close, killed: false, terminated: false }
       cli.watches.push(watch)
-      return { kill: async () => { watch.killed = true; queueMicrotask(() => close(null)) }, terminate: async () => {} }
+      return {
+        kill: async () => { watch.killed = true; queueMicrotask(() => close(null)) },
+        terminate: async () => { watch.terminated = true; queueMicrotask(() => close(0)) },
+      }
+    }
+    if (verb === "react list") {
+      const [rows, errors] = [cli.rows, cli.errors]
+      const answer = () => { if (rows) emit("react_listed", { mentions: rows, errors }); close(rows && errors.length ? 1 : 0) }
+      if (cli.held) cli.held.push(answer)
+      else queueMicrotask(answer)
+      return { kill: async () => {}, terminate: async () => {} }
     }
     queueMicrotask(() => {
       if (verb === "connector list") emit("connectors_listed", { connectors: [{ name: "any-chat", status: "installed", provides: cli.provides }] })
-      else if (verb === "react list") { if (cli.rows) emit("react_listed", { mentions: cli.rows, errors: cli.errors }) }
       else if (verb === "react reply") return cli.reply(emit, close)
       close(0)
     })
@@ -71,7 +83,7 @@ function Probe({ open }: { open: string[] }) {
 const mount = (open: string[] = ["/proj/a"]) => render(<ReactMentionsProvider><Probe open={open} /></ReactMentionsProvider>)
 const pass = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 const of = (verb: string) => cli.calls.filter((c) => c.args.slice(0, 2).join(" ") === verb)
-const live = () => cli.watches.filter((w) => !w.killed)
+const live = () => cli.watches.filter((w) => !w.killed && !w.terminated)
 const records = () => cli.diagnostic.mock.calls.map(([f]) => f).filter((f) => f.event === "react_mentions")
 const state = (dir = "/proj/a") => ctx.projects[dir]
 
@@ -87,6 +99,8 @@ beforeEach(() => {
   cli.provides = ["mentions", "notification"]
   cli.rows = [row()]
   cli.errors = []
+  cli.held = null
+  cli.projects = [{ name: "ProjA", path: "/proj/a" }, { name: "ProjB", path: "/proj/b" }]
   cli.backend = "claude"
   cli.reply = (emit, close) => { emit("react_replied", { id: "m1", status: "sent", reason: null, message: null }); close(0) }
   cli.llmChanged = null
@@ -132,7 +146,7 @@ describe("起動と停止", () => {
     await pass()
     await act(async () => ctx.setStopped("/proj/a", true))
     await pass()
-    expect(cli.watches[0].killed).toBe(true)
+    expect(cli.watches[0]).toMatchObject({ terminated: true, killed: false })
     expect(state()?.watch).toEqual({ state: "stopped" })
     expect(records().map((r) => r.mention_action)).toEqual(["started", "stopped", "exited"])
     expect(records().at(-1)).toMatchObject({ expected: true })
@@ -149,6 +163,10 @@ describe("起動と停止", () => {
     await pass()
     expect(live()).toHaveLength(1)
     expect(records().map((r) => r.mention_action)).toContain("resumed")
+    // 最初の状態が届くまで帯は変えない（設定の無い案件で、一瞬「見ています」と出さない）
+    expect(state()?.watch).toEqual({ state: "stopped" })
+    await act(async () => live()[0].emit("react_status", { state: "not_configured", detail_code: "no_connector", message: null }))
+    expect(state()?.watch).toBeNull()
   })
 
   it("登録から外した案件の watch を止める", async () => {
@@ -157,10 +175,9 @@ describe("起動と停止", () => {
     cli.projects = [{ name: "ProjB", path: "/proj/b" }]
     view.rerender(<ReactMentionsProvider><Probe open={["/proj/a"]} /></ReactMentionsProvider>)
     await pass()
-    expect(cli.watches[0].killed).toBe(true)
+    expect(cli.watches[0].terminated).toBe(true)
     await pass(RESTART_MS * 2)
     expect(cli.watches).toHaveLength(1)
-    cli.projects = [{ name: "ProjA", path: "/proj/a" }, { name: "ProjB", path: "/proj/b" }]
   })
 
   it("アプリを閉じると watch を止める", async () => {
@@ -168,7 +185,14 @@ describe("起動と停止", () => {
     await pass()
     view.unmount()
     await pass()
-    expect(cli.watches.every((w) => w.killed)).toBe(true)
+    expect(cli.watches.every((w) => w.terminated)).toBe(true)
+  })
+
+  it("StrictMode でも、最初に開いた案件の watch を起動する", async () => {
+    render(<StrictMode><ReactMentionsProvider><Probe open={["/proj/a"]} /></ReactMentionsProvider></StrictMode>)
+    await pass()
+    expect(live()).toHaveLength(1)
+    expect(live()[0].options.args.at(-1)).toBe("/proj/a")
   })
 
   it("LLM の設定が変わったら、止めて新しい鍵で起動し直す", async () => {
@@ -178,7 +202,7 @@ describe("起動と停止", () => {
     await act(async () => cli.llmChanged!())
     await pass()
     expect(cli.watches).toHaveLength(2)
-    expect(cli.watches[0].killed).toBe(true)
+    expect(cli.watches[0].terminated).toBe(true)
     expect(cli.watches[1].options.secretCapabilities).toEqual(["codex"])
     expect(live()).toHaveLength(1)
   })
@@ -210,7 +234,24 @@ describe("予定外の終わり", () => {
     await act(async () => ctx.setStopped("/proj/a", false))
     await pass()
     expect(cli.watches).toHaveLength(3)
+    expect(state()?.watch).toEqual({ state: "exited", restarting: false }) // 最初の状態が届くまで変えない
+    await act(async () => cli.watches[2].emit("react_status", { state: "watching", detail_code: null, message: null }))
     expect(state()?.watch).toEqual({ state: "watching" })
+  })
+
+  it("起動し直した watch が状態を知らせたら数え直し、間を空けた次の予定外の終わりも 1 回は起動し直す", async () => {
+    mount()
+    await pass()
+    await act(async () => cli.watches[0].close(1))
+    await pass(RESTART_MS)
+    expect(cli.watches).toHaveLength(2)
+    await act(async () => cli.watches[1].emit("react_status", { state: "watching", detail_code: null, message: null }))
+    await pass(RESTART_MS * 60)
+    await act(async () => cli.watches[1].close(1))
+    await pass()
+    expect(state()?.watch).toEqual({ state: "exited", restarting: true })
+    await pass(RESTART_MS)
+    expect(cli.watches).toHaveLength(3)
   })
 
   it("起動できなかった（鍵が無いなど）ときも、予定外の終わりとして扱う", async () => {
@@ -264,13 +305,25 @@ describe("状態と一覧", () => {
     expect(JSON.stringify(records())).not.toContain("any-chat")
   })
 
-  it("チャットの設定をしていない connector は一覧の失敗にしない。ほかの失敗は記録して前の一覧を残す", async () => {
+  it("チャットの設定をしていない connector は数えない。読めない connector があっても読めた行は出し、読めなかったことを知らせる", async () => {
     cli.errors = [{ connector: "other", detail_code: "missing_settings", message: "x" }]
     mount()
     await pass()
+    expect(state()).toMatchObject({ unreadable: false })
     expect(state()?.mentions).toHaveLength(1)
-    cli.rows = []
-    cli.errors = [{ connector: "any-chat", detail_code: "unsafe_path", message: "x" }]
+    cli.rows = [row({ id: "m2" })]
+    cli.errors = [{ connector: "other", detail_code: "unsafe_path", message: "x" }]
+    await act(async () => ctx.open("/proj/a"))
+    await pass()
+    expect(state()).toMatchObject({ unreadable: true })
+    expect(state()?.mentions.map((m) => m.id)).toEqual(["m2"])
+    expect(records().map((r) => r.mention_action)).toContain("list_partial")
+  })
+
+  it("一覧そのものを読めなければ、記録して前の一覧を残す", async () => {
+    mount()
+    await pass()
+    cli.rows = null
     await act(async () => ctx.open("/proj/a"))
     await pass()
     expect(state()?.mentions).toHaveLength(1)
@@ -302,6 +355,44 @@ describe("送る", () => {
     await pass()
     expect(of("react reply")).toHaveLength(1)
     expect(state()?.mentions[0].status).toBe("sending")
+  })
+
+  it("送り始める前に読み始めた一覧と、送っている間に読んだ一覧では、「送っています」を戻さない", async () => {
+    cli.reply = () => {}
+    mount()
+    await pass()
+    cli.held = []
+    await act(async () => ctx.open("/proj/a")) // 送る前に読み始めた一覧（行は draft）
+    await act(async () => ctx.act("/proj/a", row(), "send", "文"))
+    await act(async () => cli.watches[0].emit("react_answering", { id: "m2", dog: "shepherd" })) // 送っている間に読み始めた一覧
+    expect(state()?.mentions[0].status).toBe("sending")
+    const held = cli.held
+    cli.held = null
+    await act(async () => { for (const answer of held) answer() })
+    await pass()
+    expect(state()?.mentions[0]).toMatchObject({ status: "sending", sent_text: "文" })
+  })
+
+  it("断られて一覧も読めなければ、元の状態に戻し CLI の文を出す（要確認にしない）", async () => {
+    mount()
+    await pass()
+    cli.rows = null
+    cli.reply = (emit, close) => { emit("react_replied", { id: "m1", status: "draft", reason: "changed", message: "メンションが変わりました" }); close(1) }
+    await act(async () => ctx.act("/proj/a", row(), "send", "文"))
+    await pass()
+    expect(state()?.mentions[0].status).toBe("draft")
+    expect(state()?.errors.m1).toBe("メンションが変わりました")
+  })
+
+  it("CLI が要確認と返して一覧も読めなければ、要確認にする", async () => {
+    mount()
+    await pass()
+    cli.rows = null
+    cli.reply = (emit, close) => { emit("react_replied", { id: "m1", status: "unconfirmed", reason: "delivery_unknown", message: "x" }); close(1) }
+    await act(async () => ctx.act("/proj/a", row(), "send", "文"))
+    await pass()
+    expect(state()?.mentions[0].status).toBe("unconfirmed")
+    expect(state()?.errors.m1).toBeUndefined()
   })
 
   it("断られたら CLI の文を出す。送った後に一覧を読めなければ要確認にする", async () => {

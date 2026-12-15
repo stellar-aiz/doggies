@@ -3,7 +3,7 @@
 // 二重の返事の防止・送る文の検査は `react reply`（commands/react/reply.py）が正本。ここは起動と解釈だけ。
 // どの犬の下書きも同じ形で扱うので、犬の名前を持たない。
 import type { ConnectorInfo } from './connectors'
-import { spawnDoggies, type DoggiesEnvelope, type SpawnDoggiesOptions } from './doggies'
+import { spawnDoggies, type DoggiesEnvelope, type DoggiesHandle, type SpawnDoggiesOptions } from './doggies'
 import { spawnOneShot } from './doggies-oneshot'
 import { resolveLlmBackend } from './llm-backend'
 import type { SecretCapability } from './secrets'
@@ -51,13 +51,21 @@ export type ReactWatchState = 'watching' | 'busy' | 'not_configured' | 'blocked'
 export type ReactStatus = { state: ReactWatchState; detail_code: string | null; message: string | null }
 
 export type ReactWatchRun = {
-  /** プロセスツリーごと止める。止めた後も `onClose` は来る。 */
+  /** 止める。止めた後も `onClose` は来る。 */
   stop: () => void
 }
 
 /**
- * 案件 1 つの `react watch` を起動する。標準入力は閉じずに持ち、止めるときはプロセスツリーごと止める（watch は標準入力が
- * 閉じても終わるので、Desktop が落ちても残らない）。答えを作る犬が LLM を使うので、LLM の鍵を渡す。watch 自身は
+ * 止めるときに SIGTERM を送ってから、終わるのを待つ間。watch は SIGTERM を標準入力が閉じたのと同じに扱い、答えを作っている
+ * 犬を止めてその回を数えずに 1 秒かからず終わる。受け取りの通信の途中ならそれを待つが、そこで強く止めても数え違いは起きない。
+ */
+export const STOP_GRACE_MS = 5_000
+
+/**
+ * 案件 1 つの `react watch` を起動する。標準入力は閉じずに持つ（watch は標準入力が閉じても終わるので、Desktop が落ちても
+ * 残らない）。止めるときは SIGTERM で頼み、{@link STOP_GRACE_MS} 待っても終わらなければプロセスツリーごと止める。強く止めると
+ * 答えを作っている途中のメンションが 1 回失敗として数えられるので、先に頼む。Windows には SIGTERM が届かないので、待った後に
+ * 強く止まる（src-tauri の `terminate_process`）。答えを作る犬が LLM を使うので、LLM の鍵を渡す。watch 自身は
  * `--backend` を受け取らない（犬が設定から決める）ので、`spawnLlmDoggies` ではなく鍵だけを決めて起動する。
  * `onStarted` は起動できたときに、渡した LLM の名前で呼ぶ。起動できなければ `onError`。起動する前に止めたときも
  * `onClose`（code は null）を呼ぶので、呼び手は終わりを必ず 1 回受け取る。
@@ -66,8 +74,15 @@ export function runReactWatch(options: Pick<SpawnDoggiesOptions, 'repoRoot' | 'o
   projectDir: string
   onStarted?: (backend: SecretCapability) => void
 }): ReactWatchRun {
-  let handle: { kill: () => Promise<void> } | null = null
+  let handle: DoggiesHandle | null = null
   let stopped = false
+  let closed = false
+  let grace: ReturnType<typeof setTimeout> | undefined
+  const terminate = (h: DoggiesHandle) => {
+    const kill = () => { if (!closed) void h.kill().catch(() => {}) }
+    void h.terminate().catch(kill)
+    grace = setTimeout(kill, STOP_GRACE_MS)
+  }
   void resolveLlmBackend(options.repoRoot, options.projectDir)
     .then(async (backend) => {
       if (stopped) return options.onClose?.({ code: null, signal: null })
@@ -76,17 +91,22 @@ export function runReactWatch(options: Pick<SpawnDoggiesOptions, 'repoRoot' | 'o
         args: ['react', 'watch', '--json', '--', options.projectDir],
         secretCapabilities: [backend],
         onEvent: options.onEvent,
-        onClose: options.onClose,
+        onClose: (result) => {
+          closed = true
+          clearTimeout(grace)
+          options.onClose?.(result)
+        },
         onError: options.onError,
       })
-      if (stopped) void handle.kill().catch(() => {})
+      if (stopped) terminate(handle)
       else options.onStarted?.(backend)
     })
     .catch((e: unknown) => options.onError?.(e))
   return {
     stop: () => {
+      if (stopped) return
       stopped = true
-      void handle?.kill().catch(() => {})
+      if (handle) terminate(handle)
     },
   }
 }
@@ -94,11 +114,14 @@ export function runReactWatch(options: Pick<SpawnDoggiesOptions, 'repoRoot' | 'o
 /** チャットの設定をしていない connector の分類。一覧ではほかの行があっても無くても数えない。 */
 const NOT_CONFIGURED = new Set(['missing_settings', 'no_connector'])
 
+/** `react list` の結果。`unreadable` は読めなかった connector がある（その connector の行は入っていない）。 */
+export type MentionListing = { mentions: Mention[]; unreadable: boolean }
+
 /**
- * 24 時間以内のメンションと下書き。読めない connector があれば失敗にする。空の一覧として返すと、確認を待っている行が
- * 黙って消えるため。チャットの設定をしていない connector は数えない。
+ * 24 時間以内のメンションと下書き。読めない connector があっても、読めた connector の行は返し、読めなかったことを
+ * `unreadable` で知らせる（知らせずに返すと、確認を待っている行が黙って消える）。チャットの設定をしていない connector は数えない。
  */
-export function listMentions(repoRoot: string, projectDir: string): Promise<Mention[]> {
+export function listMentions(repoRoot: string, projectDir: string): Promise<MentionListing> {
   return spawnOneShot(
     repoRoot,
     ['react', 'list', '--json', '--', projectDir],
@@ -107,9 +130,8 @@ export function listMentions(repoRoot: string, projectDir: string): Promise<Ment
   )
 }
 
-function readList({ mentions, errors }: Extract<DoggiesEnvelope, { event: 'react_listed' }>['payload']): { value: Mention[] } | { error: Error } {
-  const failed = errors.find((e) => !NOT_CONFIGURED.has(e.detail_code))
-  return failed ? { error: new Error(`react list: ${failed.detail_code}`) } : { value: mentions }
+function readList({ mentions, errors }: Extract<DoggiesEnvelope, { event: 'react_listed' }>['payload']): { value: MentionListing } {
+  return { value: { mentions, unreadable: errors.some((e) => !NOT_CONFIGURED.has(e.detail_code)) } }
 }
 
 /** `react reply --json` の結果。行わなかったときは `reason` と画面の文 `message` が入る。 */

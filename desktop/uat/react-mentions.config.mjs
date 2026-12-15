@@ -130,7 +130,7 @@ export function runReactWatch({onEvent,onStarted}){
   setTimeout(()=>{onStarted?.('claude');onEvent({event:'react_status',payload:{state:'watching',detail_code:null,message:null}})},30);
   return {stop(){}};
 }
-export async function listMentions(){return ROWS}
+export async function listMentions(){return {mentions:ROWS,unreadable:new URLSearchParams(location.search).has('unreadable')}}
 export async function replyMention(){return {status:'sent',reason:null,message:null}}
 `
 

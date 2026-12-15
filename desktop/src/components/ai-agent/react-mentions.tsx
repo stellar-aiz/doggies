@@ -96,15 +96,17 @@ function StatusIcon({ status }: { status: MentionStatus }) {
   }
 }
 
-/** メンションの一覧。0 件なら何も出さない。 */
-export function MentionList({ mentions, selectedId, onSelect, className }: {
+/** メンションの一覧。0 件で、読めなかったチャットも無ければ何も出さない。 */
+export function MentionList({ mentions, unreadable = false, selectedId, onSelect, className }: {
   mentions: Mention[]
+  /** 読めなかったチャットがある。一覧の上に知らせる（読めた分だけでは、確認を待っている行が欠けているかもしれない）。 */
+  unreadable?: boolean
   selectedId?: string
   onSelect: (id: string) => void
   className?: string
 }) {
   useUiTranslation()
-  if (mentions.length === 0) return null
+  if (mentions.length === 0 && !unreadable) return null
   const todo = mentions.filter(needsUser).length
   return (
     <section aria-label={uiT("メンション")} className={cn("mb-2 w-0 min-w-full border-b border-border pb-2", className)}>
@@ -112,6 +114,11 @@ export function MentionList({ mentions, selectedId, onSelect, className }: {
         {uiT("メンション")}
         {todo > 0 && <Badge aria-label={uiT("確認待ち {{count}} 件", { count: todo })} className="h-4 min-w-4 px-1 text-[10px]">{todo}</Badge>}
       </h3>
+      {unreadable && (
+        <p role="status" className="px-2 py-1 text-[11px] text-destructive">
+          {uiT("読めなかったチャットがあります。そのチャットのメンションは出ていません。")}
+        </p>
+      )}
       <ul>
         {mentions.map((m) => {
           const selected = m.id === selectedId
@@ -284,11 +291,12 @@ export function MentionReview({ mention, text, onTextChange, error, onAction, on
  * 確認を今の画面の上に重ねて開く。会議中でも録音を止めない（開閉は描画だけで、会議のプロセスには触らない）。
  * `recording` なら、録音が続いていることを見出しに出す。
  */
-export function MentionReviewDialog({ open, onOpenChange, recording, mentions, selectedId, onSelect, children }: {
+export function MentionReviewDialog({ open, onOpenChange, recording, mentions, unreadable, selectedId, onSelect, children }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   recording: boolean
   mentions: Mention[]
+  unreadable?: boolean
   selectedId?: string
   onSelect: (id: string) => void
   /** 選んだメンションの確認（MentionReview）。 */
@@ -315,7 +323,7 @@ export function MentionReviewDialog({ open, onOpenChange, recording, mentions, s
         </DialogHeader>
         <div className="flex min-h-0 flex-1">
           <div className="w-52 shrink-0 overflow-y-auto border-r border-border p-2">
-            <MentionList mentions={mentions} selectedId={selectedId} onSelect={onSelect} className="border-b-0" />
+            <MentionList mentions={mentions} unreadable={unreadable} selectedId={selectedId} onSelect={onSelect} className="border-b-0" />
           </div>
           <div className="flex min-h-0 min-w-0 flex-1">
             {children ?? <p className="p-4 text-sm text-muted-foreground">{uiT("左の一覧からメンションを選んでください。")}</p>}

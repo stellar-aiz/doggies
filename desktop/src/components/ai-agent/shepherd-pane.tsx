@@ -1091,8 +1091,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             <PaneViewport as="nav" paneId="minutes-list" aria-label={uiT("議事録・記録一覧")} className="px-2 pb-2">
               {/* 横スクロール（#1731）: 右ペインツリー（#1039）と同じ overflow-auto + min-w-max。
                 レール幅を超える名称を truncate で諦めず、レール内の横スクロールで全文まで読む。 */}
-              <MentionList mentions={mentions} onSelect={openReview} />
-              {mentions.length > 0 && <h3 className="px-2 py-1 text-xs font-medium">{uiT("議事録")}</h3>}
+              <MentionList mentions={mentions} unreadable={projectMentions?.unreadable} onSelect={openReview} />
+              {(mentions.length > 0 || projectMentions?.unreadable) && <h3 className="px-2 py-1 text-xs font-medium">{uiT("議事録")}</h3>}
               <MinutesRailDir
                 tree={minutesTree}
                 relPath={MINUTES_ROOT}
@@ -1737,7 +1737,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
       {phaseContent}
       {projectPath && reactMentions && (
         <MentionReviewDialog open={reviewOpen} onOpenChange={(open) => { if (!open) setReviewing(null) }}
-          recording={session?.phase === "live"} mentions={mentions} selectedId={reviewMention?.id} onSelect={openReview}>
+          recording={session?.phase === "live"} mentions={mentions} unreadable={projectMentions?.unreadable} selectedId={reviewMention?.id} onSelect={openReview}>
           {reviewMention && (
             <MentionReview key={reviewMention.id} mention={reviewMention} error={projectMentions?.errors[reviewMention.id]}
               text={mentionEdits[`${projectPath}::${reviewMention.id}`] ?? reviewMention.answer ?? ""}

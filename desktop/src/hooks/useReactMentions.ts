@@ -20,6 +20,8 @@ export type ProjectMentions = {
   /** null は、この案件で見るものが無い（メンションを受け取れる connector が無いか、チャットの設定をしていない）。 */
   watch: MentionWatch | null
   mentions: Mention[]
+  /** 読めなかった connector がある（その connector のメンションは `mentions` に入っていない）。 */
+  unreadable: boolean
   /** 送る・片付けるが行われなかった理由（メンションの id ごと）。 */
   errors: Record<string, UiText>
 }

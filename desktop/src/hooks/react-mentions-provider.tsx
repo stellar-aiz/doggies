@@ -13,7 +13,7 @@ import { REPO_ROOT } from "@/lib/repoRoot"
 import { errorUiMessage, uiMessage, type UiText } from "@/lib/ui-message"
 
 const STOPPED_KEY = "doggies.react-mentions.stopped"
-const EMPTY: ProjectMentions = { watch: null, mentions: [], errors: {} }
+const EMPTY: ProjectMentions = { watch: null, mentions: [], unreadable: false, errors: {} }
 /** 予定外に終わった watch を起動し直すまでの間。1 回だけ。 */
 export const RESTART_MS = 60_000
 const FAILED = uiMessage("メンションを受け取れませんでした。")
@@ -49,7 +49,7 @@ type Slot = {
   current: Watch | null
   /** 予定外の終わりを起動し直すまでの待ち。 */
   timer?: ReturnType<typeof setTimeout>
-  /** 続けて予定外に終わった回数。利用者の「再開」と LLM の設定の変更で 0 に戻す。 */
+  /** 続けて予定外に終わった回数。起動し直した watch が状態を知らせたとき・利用者の「再開」・LLM の設定の変更で 0 に戻す。 */
   failures: number
   /** 続けて落ちたので、「再開」まで起動しない。 */
   gaveUp: boolean
@@ -61,7 +61,8 @@ type Slot = {
  * 見に行く間隔・受け取り・下書き作りは watch が持ち、ここは起動と停止と、一覧の読み直しだけを持つ。案件やタブを切り替えても
  * 動き続ける。止めた案件は端末に覚え、開き直しても止まったまま。watch が予定外に終わったら 1 分後に 1 回だけ起動し直し、
  * 続けて落ちたら「再開」まで起動しない（壊れた設定で RunLog が増え続けないように）。LLM の設定が変わったら起動し直す
- * （鍵を起動のときに渡すため）。connector の増減は、動いている watch が回ごとに読み直すので起動し直さない。
+ * （鍵を起動のときに渡すため）。connector の増減は、動いている watch が回ごとに読み直すので起動し直さない。ただし
+ * メンションを受け取れる connector が無かった案件は、次に開くまで確かめ直さない（connector を入れたことを知らせる合図が無い）。
  * 回ごとの記録は watch の RunLog にあり、ここはアプリログの `react_mentions` に起動・終わり・操作だけを残す。
  */
 export function ReactMentionsProvider({ children }: { children: ReactNode }) {
@@ -69,7 +70,6 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
   const slots = useRef(new Map<string, Slot>())
   const stopped = useRef<Set<string> | null>(null)
   const isStopped = (dir: string) => (stopped.current ??= new Set(readStopped())).has(dir)
-  const disposed = useRef(false)
   const registered = useProjects().projects
   const registeredRef = useRef(registered)
   useEffect(() => { registeredRef.current = registered }, [registered])
@@ -83,14 +83,20 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
   // 読み始めた順番。遅れて届いた古い一覧で、新しい状態を上書きしない。
   const asked = useRef(0)
   const applied = useRef(new Map<string, number>())
+  /** 送る・片付けるの途中の行（`${dir}::${id}`）。読み直した一覧で、画面の「送っています」を戻さない。 */
+  const acting = useRef(new Set<string>())
   /** 一覧を読み直す。読めなければ false。 */
   const refresh = useCallback(async (dir: string) => {
     const order = ++asked.current
     try {
-      const mentions = await listMentions(REPO_ROOT, dir)
+      const { mentions, unreadable } = await listMentions(REPO_ROOT, dir)
       if (order < (applied.current.get(dir) ?? 0)) return true
       applied.current.set(dir, order)
-      patch(dir, () => ({ mentions }))
+      if (unreadable) recordAppDiagnostic({ event: "react_mentions", mention_action: "list_partial" })
+      patch(dir, (cur) => ({
+        unreadable,
+        mentions: mentions.map((m) => (acting.current.has(`${dir}::${m.id}`) && cur.mentions.find((c) => c.id === m.id)) || m),
+      }))
       return true
     } catch {
       recordAppDiagnostic({ event: "react_mentions", mention_action: "list_failed" })
@@ -110,7 +116,7 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
       received_count: watch.received, drafted_count: watch.drafted, failed_count: watch.failed,
     })
     const slot = slots.current.get(dir)
-    if (disposed.current || !slot || slot.current !== watch) return
+    if (!slot || slot.current !== watch) return
     slot.current = null
     void refresh(dir) // 答えている途中で終わった行は、鍵が空いて「順番待ち」に戻る
     if (watch.expected) {
@@ -128,14 +134,17 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
     setWatch(dir, { state: "exited", restarting: true })
     slot.timer = setTimeout(() => {
       slot.timer = undefined
-      if (!disposed.current && !slot.current && !isStopped(dir) && isRegistered(dir)) startRef.current(dir, true)
+      if (slots.current.get(dir) === slot && !slot.current && !isStopped(dir) && isRegistered(dir)) startRef.current(dir, true)
     }, RESTART_MS)
   }, [refresh, setWatch])
 
   const onEvent = useCallback((dir: string, watch: Watch, envelope: DoggiesEnvelope) => {
-    if (slots.current.get(dir)?.current !== watch || watch.expected) return
+    const slot = slots.current.get(dir)
+    if (slot?.current !== watch || watch.expected) return
     switch (envelope.event) {
       case "react_status":
+        // 起動し直した watch が一度は見に行けた。間を空けた次の予定外の終わりも、1 回は起動し直す
+        slot.failures = 0
         watch.state = envelope.payload.state
         setWatch(dir, watchOf(envelope.payload))
         return
@@ -156,7 +165,7 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
 
   const start = useCallback((dir: string, auto: boolean) => {
     const slot = slots.current.get(dir)
-    if (!slot || slot.current || disposed.current) return
+    if (!slot || slot.current) return
     clearTimeout(slot.timer)
     slot.timer = undefined
     const watch: Watch = { run: null, startedAt: Date.now(), expected: false, restart: false, state: null, received: 0, drafted: 0, failed: 0 }
@@ -192,7 +201,6 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
   }, [refresh, setWatch, start])
 
   const open = useCallback((dir: string) => {
-    if (disposed.current) return
     let slot = slots.current.get(dir)
     if (!slot) {
       slot = { capable: false, checking: false, current: null, failures: 0, gaveUp: false }
@@ -204,7 +212,7 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
     const checked = slot
     listConnectors(REPO_ROOT).then((connectors) => {
       checked.checking = false
-      if (disposed.current || slots.current.get(dir) !== checked) return
+      if (slots.current.get(dir) !== checked) return
       // 入っていなければ、次に開いたときに確かめ直す（その間に入れたかもしれない）
       if (!canReceiveMentions(connectors)) return
       checked.capable = true
@@ -231,7 +239,7 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
       setWatch(dir, { state: "stopped" })
       return
     }
-    setWatch(dir, { state: "watching" })
+    // 帯は watch が最初の状態を知らせるまで変えない（設定の無い案件で、一瞬「見ています」と出さない）
     // 止めている途中の watch が残っていれば、終わってから起動する
     if (slot.current?.expected) slot.current.restart = true
     else start(dir, false)
@@ -255,7 +263,7 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
         if (isStopped(dir)) continue
         slot.failures = 0
         if (slot.current && !slot.current.expected) stopWatch(slot, true)
-        else if (slot.gaveUp) { slot.gaveUp = false; setWatch(dir, { state: "watching" }); start(dir, false) }
+        else if (slot.gaveUp) { slot.gaveUp = false; start(dir, false) }
       }
     }).then((stop) => { if (gone) stop(); else unlisten = stop })
       .catch((e: unknown) => {
@@ -263,13 +271,14 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
         void appendAppLog(`[react-mentions] llm-backend-changed listener failed: ${detail}`).catch(() => {})
       })
     return () => { gone = true; unlisten?.() }
-  }, [setWatch, start, stopWatch])
+  }, [start, stopWatch])
 
-  const acting = useRef(new Set<string>())
   const act = useCallback((dir: string, mention: Mention, action: MentionAction, text: string) => {
     const key = `${dir}::${mention.id}`
     if (acting.current.has(key)) return
     acting.current.add(key)
+    // これより前に読み始めた一覧は、送る前の状態なので当てない
+    applied.current.set(dir, ++asked.current)
     const sending = action === "send" || action === "resend"
     patch(dir, (cur) => ({
       errors: without(cur.errors, mention.id),
@@ -277,30 +286,32 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
     }))
     const startedAt = Date.now()
     void replyMention(REPO_ROOT, dir, mention, action, text)
-      .then((reply): { ok: boolean; error: UiText | null } => ({
+      .then((reply): { ok: boolean; error: UiText | null; uncertain: boolean } => ({
         ok: reply.reason === null,
         // 送れたか分からないときは、一覧の状態がそれを示す
         error: reply.reason === null || reply.status === "unconfirmed" ? null : reply.message ?? NOT_FINISHED,
+        // 送った・送れたか分からない。断られた（送る前に止まった）ときは元の状態のまま
+        uncertain: reply.reason === null || reply.status === "unconfirmed",
       }))
-      .catch((e: unknown) => ({ ok: false, error: errorUiMessage(e) }))
-      .then(async ({ ok, error }) => {
+      .catch((e: unknown) => ({ ok: false, error: errorUiMessage(e), uncertain: true }))
+      .then(async ({ ok, error, uncertain }) => {
         recordAppDiagnostic({ event: "react_mentions", mention_action: "replied", reply_action: action, ok, duration_ms: Date.now() - startedAt })
+        acting.current.delete(key)
         const read = await refresh(dir)
+        // 読み直せなければ、送ったかもしれない行は送ったとみなさず「要確認」に、断られた行は元の状態に戻す
+        const fallback = sending && !read ? (uncertain ? "unconfirmed" as const : mention.status) : null
         patch(dir, (cur) => ({
           ...(error && { errors: { ...cur.errors, [mention.id]: error } }),
-          // 読み直せなければ、送ったとみなさず「要確認」にする
-          ...(!read && sending && { mentions: cur.mentions.map((m) => (m.id === mention.id ? { ...m, status: "unconfirmed" as const } : m)) }),
+          ...(fallback && { mentions: cur.mentions.map((m) => (m.id === mention.id ? { ...m, status: fallback } : m)) }),
         }))
-        acting.current.delete(key)
       })
   }, [patch, refresh])
 
-  // アプリを閉じるときは watch を止める（止められなくても、標準入力が閉じて watch は終わる）
+  // アプリを閉じるときは watch を止める（止められなくても、標準入力が閉じて watch は終わる）。止めるだけで、開く操作は
+  // 弾かない（StrictMode では子の effect がこれより先に動き直して、また開く）。案件を忘れるので、次に開けば起動し直す。
   useEffect(() => {
-    disposed.current = false
     const current = slots.current
     return () => {
-      disposed.current = true
       for (const slot of current.values()) stopWatch(slot)
       current.clear()
     }

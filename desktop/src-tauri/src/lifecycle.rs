@@ -248,10 +248,10 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
             "agent" | "from" | "to" => value
                 .as_str()
                 .is_some_and(|s| matches!(s, "meeting" | "work" | "dev" | "plan")),
-            // A mention watch (#177) runs as long as the app is open, so its lifetime may reach a day.
+            // A mention watch (#177) runs as long as the app is open, so its lifetime may reach weeks.
             "duration_ms" => value.as_u64().is_some_and(|n| {
                 n <= if event == "react_mentions" {
-                    86_400_000
+                    2_592_000_000
                 } else {
                     1_000_000
                 }
@@ -320,6 +320,7 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                             | "resumed"
                             | "save_failed"
                             | "list_failed"
+                            | "list_partial"
                             | "connectors_failed"
                             | "replied"
                     )
@@ -540,12 +541,12 @@ mod tests {
     #[test]
     fn react_mentions_keep_actions_states_counts_and_time_only() {
         for state in ["watching", "busy", "not_configured", "blocked", "retrying"] {
-            let sent = json!({"event":"react_mentions", "mention_action":"exited", "expected":false, "state":state, "code":1, "duration_ms":86_400_000, "received_count":3, "drafted_count":2, "failed_count":1});
+            let sent = json!({"event":"react_mentions", "mention_action":"exited", "expected":false, "state":state, "code":1, "duration_ms":2_592_000_000_u64, "received_count":3, "drafted_count":2, "failed_count":1});
             assert_eq!(renderer_fields(sent.clone()).unwrap(), sent);
         }
         let started = json!({"event":"react_mentions", "mention_action":"started", "llm_backend":"codex", "auto_restart":true});
         assert_eq!(renderer_fields(started.clone()).unwrap(), started);
-        for action in ["stopped", "resumed", "save_failed", "list_failed", "connectors_failed"] {
+        for action in ["stopped", "resumed", "save_failed", "list_failed", "list_partial", "connectors_failed"] {
             let sent = json!({"event":"react_mentions", "mention_action":action});
             assert_eq!(renderer_fields(sent.clone()).unwrap(), sent);
         }
@@ -558,9 +559,9 @@ mod tests {
             sent["message"] = json!("secret");
             assert_eq!(renderer_fields(sent).unwrap(), kept);
         }
-        // Unknown words, a lifetime over a day and the mention words on other events are dropped.
+        // Unknown words, a lifetime over 30 days and the mention words on other events are dropped.
         assert_eq!(
-            renderer_fields(json!({"event":"react_mentions", "mention_action":"checked", "state":"secret", "reply_action":"post", "duration_ms":86_400_001})).unwrap(),
+            renderer_fields(json!({"event":"react_mentions", "mention_action":"checked", "state":"secret", "reply_action":"post", "duration_ms":2_592_000_001_u64})).unwrap(),
             json!({"event":"react_mentions"})
         );
         assert_eq!(

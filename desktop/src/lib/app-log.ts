@@ -59,8 +59,9 @@ export type AppDiagnostic = {
   made_count?: number
   // チャットのメンションの見張り（react watch）と返信（#177）。started / exited = watch の起動と終わり（expected は
   // こちらが止めた、auto_restart は予定外の終わりの 1 分後の起動し直し）、state は終わる前の最後の状態。件数と所要時間
-  // だけで、本文・名前・ID・connector 名・失敗の文は載せない（それらは watch・reply の RunLog）。手引きは core/doctor/shared/react.md。
-  mention_action?: 'started' | 'exited' | 'stopped' | 'resumed' | 'save_failed' | 'list_failed' | 'connectors_failed' | 'replied'
+  // だけで、本文・名前・ID・connector 名・失敗の文は載せない（それらは watch・reply の RunLog）。list_failed は一覧を読めなかった、
+  // list_partial は読めなかった connector がある（読めた行は出した）。手引きは core/doctor/shared/react.md。
+  mention_action?: 'started' | 'exited' | 'stopped' | 'resumed' | 'save_failed' | 'list_failed' | 'list_partial' | 'connectors_failed' | 'replied'
   state?: 'watching' | 'busy' | 'not_configured' | 'blocked' | 'retrying'
   reply_action?: 'send' | 'resend' | 'delivered' | 'discard'
   expected?: boolean

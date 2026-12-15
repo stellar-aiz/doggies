@@ -12,8 +12,9 @@ const PROJECT = "/proj/a"
 type Emit = (event: string, payload: unknown) => void
 const cli = vi.hoisted(() => ({
   calls: [] as SpawnDoggiesOptions[],
-  watches: [] as { emit: Emit; killed: boolean }[],
+  watches: [] as { emit: Emit; stopped: boolean }[],
   rows: [] as unknown[],
+  errors: [] as unknown[],
   reply: null as unknown as (emit: Emit, close: (code: number) => void) => void,
   session: null as ListenSession | null,
   stop: vi.fn(),
@@ -26,13 +27,13 @@ vi.mock("@/lib/doggies", () => ({
     const close = (code: number | null) => options.onClose?.({ code, signal: null })
     const verb = options.args.slice(0, 2).join(" ")
     if (verb === "react watch") {
-      const watch = { emit, killed: false }
+      const watch = { emit, stopped: false }
       cli.watches.push(watch)
-      return { kill: async () => { watch.killed = true; close(null) }, terminate: async () => {} }
+      return { kill: async () => { watch.stopped = true; close(null) }, terminate: async () => { watch.stopped = true; close(0) } }
     }
     queueMicrotask(() => {
       if (verb === "connector list") emit("connectors_listed", { connectors: [{ name: "any-chat", status: "installed", provides: ["mentions"] }] })
-      else if (verb === "react list") emit("react_listed", { mentions: cli.rows, errors: [] })
+      else if (verb === "react list") emit("react_listed", { mentions: cli.rows, errors: cli.errors })
       else if (verb === "react reply") return cli.reply(emit, close)
       close(0)
     })
@@ -123,6 +124,7 @@ beforeEach(() => {
   cli.calls = []
   cli.watches = []
   cli.rows = [row(), row({ id: "m2", sha256: "bb", at: "2026-12-15T14:05:00+09:00", text: "<@U1> 会場はどこ？", status: "unconfirmed", sent_text: "本社です。" })]
+  cli.errors = []
   cli.reply = (emit, close) => { emit("react_replied", { id: "m1", status: "sent", reason: null, message: null }); close(0) }
   cli.session = null
   cli.stop.mockClear()
@@ -141,6 +143,16 @@ describe("会議の前", () => {
     expect(screen.getByRole("region", { name: "メンションの見張り" }).textContent).toContain("メンションを見ています")
   })
 
+  it("読めなかったチャットがあれば、読めた分を出し、一覧の上に知らせる（connector の名前は出さない）", async () => {
+    cli.rows = [row()]
+    cli.errors = [{ connector: "other-chat", detail_code: "unsafe_path", message: "other-chat を読めません" }]
+    await renderPane()
+    const list = screen.getByRole("region", { name: "メンション" })
+    expect(within(list).getByRole("status").textContent).toBe("読めなかったチャットがあります。そのチャットのメンションは出ていません。")
+    expect(within(list).getByText("初稿の期限はいつ？")).toBeTruthy()
+    expect(list.textContent).not.toContain("other-chat")
+  })
+
   it("チャットの設定をしていない案件には帯を出さない", async () => {
     cli.rows = []
     await renderPane()
@@ -154,10 +166,10 @@ describe("会議の前", () => {
     await renderPane()
     await act(async () => cli.watches[0].emit("react_status", { state: "watching", detail_code: null, message: null }))
     await click(screen.getByRole("button", { name: "止める" }))
-    expect(cli.watches[0].killed).toBe(true)
+    expect(cli.watches[0].stopped).toBe(true)
     expect(screen.getByText("メンションを見ていません")).toBeTruthy()
     await click(screen.getByRole("button", { name: "再開" }))
-    expect(cli.watches.filter((w) => !w.killed)).toHaveLength(1)
+    expect(cli.watches.filter((w) => !w.stopped)).toHaveLength(1)
     localStorage.removeItem("doggies.react-mentions.stopped")
   })
 })
@@ -242,7 +254,7 @@ describe("会議中（AC-16）", () => {
     expect(cli.stop).not.toHaveBeenCalled()
     expect(cli.kill).not.toHaveBeenCalled()
     expect(screen.getByRole("button", { name: "終了" })).toBeTruthy()
-    expect(cli.watches.every((w) => !w.killed)).toBe(true)
+    expect(cli.watches.every((w) => !w.stopped)).toBe(true)
   })
 
   it("確認待ちが無ければ 1 行を出さない", async () => {
