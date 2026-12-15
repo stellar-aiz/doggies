@@ -173,6 +173,17 @@ def sniff_status(project: Path, found: list[minutes_ledger.Minutes] | None = Non
     }
 
 
+def overview_status(project: Path) -> tuple[dict, list[dict]]:
+    """基本文脈の字数と、その版で照らした返事待ちの会話（``doberman overview``、#237）。
+
+    台帳と基本文脈だけを読み、議事録は読まない（未反映の議事録と確認の失敗 ``proposal_check_failed`` は返さない）。
+    台帳は書き戻さない。
+    """
+    size, version = _key_context(project)
+    state = _load(project)
+    return size, (_waiting(state, version) if state is not None else [])
+
+
 def _new_input(state: dict, minutes: list[minutes_ledger.Minutes]) -> list[minutes_ledger.Minutes]:
     pending = _pending(state)
     covered = {item["sha256"] for item in pending["minutes"]} if pending else set()

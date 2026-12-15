@@ -1558,6 +1558,16 @@ def doberman_sniff(dir: str, target: str | None, json_output: bool, progress: bo
     run_sniff(dir, target=target, json_output=json_output, progress=progress)
 
 
+@doberman.command("overview", cls=WireErrorCommand, hidden=True)
+@click.argument("dir", default=".")
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
+def doberman_overview(dir: str, json_output: bool) -> None:
+    """資料を数えずに、目次・整理ルール・基本文脈の字数・返事待ちの会話を出す（Desktop の整備欄、#237）。"""
+    from doggies.commands.doberman.sniff import run_overview
+
+    run_overview(dir, json_output=json_output)
+
+
 @doberman.command("context-proposal", cls=WireErrorCommand, hidden=True)
 @click.argument("dir", default=".")
 @click.option(
