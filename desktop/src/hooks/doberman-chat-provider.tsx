@@ -174,7 +174,6 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     let outcome = "closed_without_result"
     let result: DobermanPatrolAllResult | undefined
     let error: string | undefined
-    let checkedAt: string | null | undefined
     // プロセスが終わってから片付ける（利用者の停止は、落とした後に記録する）。
     let finishing = false
     const finish = async () => {
@@ -200,7 +199,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       setAutoPatrols(prev => { const next = { ...prev }; delete next[projectDir]; return next })
       const status = manual ? manualStatusOf(run.stopRequested, result, error) : undefined
       if (status === "busy") setManualPatrolBusy(prev => ({ ...prev, [projectDir]: true }))
-      const checked = checkedAt === undefined ? "-" : checkedAt ?? "none"
+      // CLI は確認が片付いたときだけ日時を添える（手動の整備では添えない）。applog に残すだけで、画面には出さない（#248）
+      const checked = result?.checkedAt === undefined ? "-" : result.checkedAt ?? "none"
       log(`finished${status ? ` trigger=manual status=${status}` : ""} outcome=${run.stopRequested ? "stopped" : outcome} checked_at=${checked}`)
       // 整備で目次ができる・変わるので読み直す（問題は終了の知らせの記録が運ぶ、#237）。
       refreshOverview(projectDir)
@@ -210,8 +210,6 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       onResult: next => {
         result = next
         outcome = next.reason ? `${next.outcome} reason=${next.reason}` : next.outcome
-        // CLI は確認が片付いたときだけ日時を添える（手動の整備では添えない）。applog に残すだけで、画面には出さない（#248）
-        if (next.checkedAt !== undefined) checkedAt = next.checkedAt
       },
       onClose: finish,
       onError: failure => { error = errorText(failure); outcome = `failed detail=${error}`; finish() },
