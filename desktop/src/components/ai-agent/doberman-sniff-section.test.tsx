@@ -1496,7 +1496,9 @@ describe("今すぐ整備する（#226）", () => {
 // 直近の一括整備の結果（#235）。到達時の判定の last と終了の知らせの記録を同じ表示で出し、件数の数え直しには依らない。
 describe("直近の一括整備の結果（#235）", () => {
   const startedAt = "2026-12-15T10:32:00+09:00"
-  const localAt = new Date(startedAt).toLocaleString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+  // 表示は端末のローカル時刻なので、期待値も同じ形で作る（CI は UTC で動く）。
+  const localOf = (at: string) => new Date(at).toLocaleString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+  const localAt = localOf(startedAt)
   const done = { state: "done" as const, failed: 0, remaining: 0 }
   const runOf = (over: Partial<DobermanPatrolRun> = {}): DobermanPatrolRun => ({
     run_id: "run-1", trigger: "auto", outcome: "done", reason: null, started_at: startedAt, finished_at: "2026-12-15T10:40:00+09:00",
@@ -1613,7 +1615,7 @@ describe("直近の一括整備の結果（#235）", () => {
     expect(screen.queryByRole("group", { name: "直近の一括整備" })).toBeNull()
     finishAuto(runOf({ run_id: "new", started_at: "2026-12-15T13:00:00+09:00" }))
     const group = await lastGroup()
-    expect(within(group).getByText(/^最終実行: .*13:00（自動）$/)).toBeTruthy()
+    expect(within(group).getByText(`最終実行: ${localOf("2026-12-15T13:00:00+09:00")}（自動）`)).toBeTruthy()
     expect(screen.queryByRole("button", { name: "停止" })).toBeNull()
     // 台帳が実行中のまま（落ちた・別のプロセス）でも、画面が動かしていない実行には停止を出さない。
     cleanup()
@@ -1696,15 +1698,17 @@ describe("直近の一括整備の結果（#235）", () => {
     const project = screen.getAllByRole("region", { name: "整備" })[0]
     fireEvent.click(within(project).getByRole("button", { name: "今すぐ整備する" }))
     finishAuto(runOf({ run_id: "new", trigger: "manual", started_at: "2026-12-15T14:00:00+09:00" }))
-    expect(within(within(project).getByRole("group", { name: "直近の一括整備" })).getByText(/14:00（手動）$/)).toBeTruthy()
+    const newest = `最終実行: ${localOf("2026-12-15T14:00:00+09:00")}（手動）`
+    expect(within(within(project).getByRole("group", { name: "直近の一括整備" })).getByText(newest)).toBeTruthy()
     // 先に尋ねていた判定の答え（古い記録）が遅れて届く。
     await act(async () => answerOld(notDue(runOf({ run_id: "old", started_at: "2026-12-10T09:00:00+09:00" }))))
-    expect(within(within(project).getByRole("group", { name: "直近の一括整備" })).getByText(/14:00（手動）$/)).toBeTruthy()
+    expect(within(within(project).getByRole("group", { name: "直近の一括整備" })).getByText(newest)).toBeTruthy()
     expect(mock.log).toContain("[doberman-auto-patrol] last skipped=stale project=/project")
     // 別の案件の欄には、その案件の記録だけ。
     const other = within(screen.getByTestId("other")).getByRole("group", { name: "直近の一括整備" })
-    expect(within(other).getByText(/2026\/12\/01 09:00（自動）$/)).toBeTruthy()
-    expect(within(other).queryByText(/14:00|2026\/12\/10/)).toBeNull()
+    expect(within(other).getByText(`最終実行: ${localOf("2026-12-01T09:00:00+09:00")}（自動）`)).toBeTruthy()
+    expect(within(other).queryByText(newest)).toBeNull()
+    expect(within(other).queryByText(`最終実行: ${localOf("2026-12-10T09:00:00+09:00")}（自動）`)).toBeNull()
   })
 
   it("AC-6: 件数の数え直しの結果が無くても一括整備の結果を出し、表示のための呼び出しを増やさない", async () => {
