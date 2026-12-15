@@ -761,6 +761,14 @@ def _probe_llm() -> dict[str, Any]:
         claude_auth_ok = (
             info["any_auth_env"] or info["credentials_file"] or bool(info["keychain"]) or bool(info["doggies_keychain"])
         )
+    # 個人設定の base URL（#242）。設定しているあいだ、送る認証は API キーだけ。ログインの資格情報や
+    # 長命トークンがあっても Claude は起動しないので、キーの有無だけで判定する。値は載せず、ホスト名だけ。
+    from doggies.services.llm import claude_endpoint
+
+    base_url = claude_endpoint.configured_base_url()
+    info["claude_base_url_host"] = claude_endpoint.host(base_url) if base_url else None
+    if base_url:
+        claude_auth_ok = info["auth_env"]["ANTHROPIC_API_KEY"]
     info["claude_auth_ok"] = claude_auth_ok
     # ``auth_ok`` は「今の設定で LLM ターンが回せるか」を答える 1 個の真偽値なので、
     # 解決された backend の要件だけを見る。

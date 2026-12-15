@@ -96,7 +96,8 @@ from doggies.domain.common.ports import (
 )
 from doggies.services.llm.backend.claude_memory import MEMORY_SERVER, MEMORY_TOOLS, build_memory_server
 from doggies.services.llm import auth_relay, claude_credentials
-from doggies.services.llm.auth import AUTH_REMEDY, claude_oauth_token_env, looks_like_auth_error
+from doggies.services.llm import claude_endpoint
+from doggies.services.llm.auth import AUTH_REMEDY, looks_like_auth_error
 from doggies.services.llm.hints import capped_fields
 from doggies.services.llm.hints import recorded_hint as record_hint
 from doggies.services.llm.backend import (
@@ -1824,7 +1825,9 @@ class ClaudeBackend:
         if runlog is not None:
             runlog.event_sync("turn_error_result", stage=stage, level="error", subtype=message.subtype, result=result)
         if looks_like_auth_error(result):
-            return TurnAuthenticationRequired(f"{AUTH_REMEDY}（{where}, CLI 応答: {result}）")
+            # base URL を設定した利用者は API キーで動く。長命トークンの案内は当てはまらない（#242）。
+            remedy = claude_endpoint.auth_remedy(AUTH_REMEDY)
+            return TurnAuthenticationRequired(f"{remedy}（{where}, CLI 応答: {result}）")
         return TurnErrorResult(
             f"Claude CLI がエラー応答で turn を終了しました（{where}, subtype={message.subtype}）: "
             f"{result or '(応答本文なし)'}"
@@ -1887,8 +1890,11 @@ class ClaudeBackend:
         この注入点で doggies 所有の OAuth を解決する。明示 overrides を優先する。
         """
         env = dict(os.environ)
-        env.update(claude_oauth_token_env())
         env.update(overrides)
+        # 認証と送り先は 1 つの入口から受け取る（長命トークン #2006、個人設定の base URL とプロキシ #242）。
+        # host の経路は os.environ を引き継ぐので、base URL へ送らない認証は空の値で上書きされて返る
+        # （Windows の transport は起動直前に os.environ を引き継ぎ直す。外しただけでは戻ってくる）。
+        env.update(claude_endpoint.claude_launch_env(env))
         bash_path = _bundled_git_bash_path()
         if bash_path is not None:
             env["CLAUDE_CODE_GIT_BASH_PATH"] = str(bash_path)
@@ -2373,15 +2379,15 @@ async def available_models() -> list[str]:
     """初期化だけで選択候補を取得する。"""
     import tempfile
 
-    from doggies.services.llm.auth import claude_oauth_token_env
-
+    # 推論と同じ送り先にそろえる（#242）。base URL があってキーが無いときは、起動せずに例外で止まる。
+    env = claude_endpoint.claude_launch_env(os.environ)
     with tempfile.TemporaryDirectory() as cwd:
         options = ClaudeAgentOptions(
             cwd=cwd,
             tools=[],
             max_buffer_size=_MAX_JSON_BUFFER_BYTES,
             strict_mcp_config=True,
-            env=claude_oauth_token_env(),
+            env=env,
             extra_args={"no-session-persistence": None},
         )
         async with ClaudeSDKClient(options) as client:

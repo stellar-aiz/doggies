@@ -1216,5 +1216,11 @@
   "停止の記録を確認できません。": "Could not confirm that the stop was recorded.",
   "停止の記録に失敗しました。": "Could not record the stop.",
   "整備が完了しませんでした（{{reason}}）。": "The tidy-up did not finish ({{reason}}).",
-  "整備記録を確認できません": "No tidy-up record could be found"
+  "整備記録を確認できません": "No tidy-up record could be found",
+  "接続設定": "Connection settings",
+  "変更は次に開始する実行から反映されます。": "Changes take effect from the next run you start.",
+  "Claude の接続先 URL": "Claude endpoint URL",
+  "Claude のプロキシ": "Proxy for Claude",
+  "空欄のときは Anthropic に直接つなぎます。入力すると、シークレット設定の Anthropic API Key をこの接続先へ送ります。": "Leave empty to connect to Anthropic directly. When set, the Anthropic API Key from Secrets is sent to this endpoint.",
+  "空欄のときは、この PC の環境変数の設定に従います。入力すると、Claude との通信にこのプロキシを使います。": "Leave empty to follow this PC's environment variables. When set, Claude traffic uses this proxy."
 }

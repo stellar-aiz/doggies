@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { emitTo } from "@tauri-apps/api/event"
 import { Check, ChevronDown } from "lucide-react"
 import { AGENTS } from "@/components/ai-agent/agents"
@@ -34,7 +34,7 @@ const stageLabels: Record<string, string> = {
 
 type SaveState = { saving: boolean; pending: (value: boolean) => void }
 
-export function StageModels({ initial, saving, pending }: SaveState & { initial: LlmBackend }) {
+export function StageModels({ initial, saving, pending, children }: SaveState & { initial: LlmBackend; children?: ReactNode }) {
   useUiTranslation()
   const [open, setOpen] = useState(false)
   const [backend, setBackend] = useState(initial)
@@ -42,6 +42,7 @@ export function StageModels({ initial, saving, pending }: SaveState & { initial:
     <details onToggle={e => setOpen(e.currentTarget.open)} className="border-t pt-3 text-sm">
       <summary className="cursor-pointer font-medium">{uiT("高度な設定")}</summary>
       {open && <>
+        {children}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">{uiT("モデル設定")}</h3>
           <div role="group" aria-label={uiT("編集先")} title={uiT("既定のプロバイダーは変わりません。")}

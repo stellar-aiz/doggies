@@ -323,8 +323,8 @@ def _resolve_claude_oauth_token() -> tuple[str, str]:
 def claude_oauth_token_env() -> dict[str, str]:
     """Claude 子の env へ載せる ``{CLAUDE_CODE_OAUTH_TOKEN: …}``（未解決なら空 dict）。
 
-    ``confinement.child_env`` が allowlist の子環境を組む際に注入する。
-    host 上の doctor の診断ターンは ``ClaudeBackend._merge_env`` でも解決する。
+    Claude を起動する所は、これを直接は呼ばず ``claude_endpoint.claude_launch_env`` から受け取る
+    （base URL を指定しているあいだは長命トークンを足さない、という決まりごと 1 か所で決める。#242）。
     ``os.environ`` 全体へ焼かず、git・docker・ffmpeg 等の子へ既定で秘密を渡さない。
     """
     token, _ = _resolve_claude_oauth_token()

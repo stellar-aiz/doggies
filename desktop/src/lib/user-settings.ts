@@ -49,6 +49,18 @@ export function setLlmBackend(repoRoot: string, backend: LlmBackend): Promise<vo
   return setUserSetting(repoRoot, 'llm.backend', backend)
 }
 
+/** Claude の base URL とプロキシ（#242）。個人設定にだけ置く。検査は Core の `settings set` が行う。 */
+export type ClaudeEndpointKey = 'llm.claude_base_url' | 'llm.claude_proxy'
+
+export function getClaudeEndpoint(repoRoot: string, key: ClaudeEndpointKey): Promise<string | null> {
+  return getUserSetting<string | null>(repoRoot, key, ({ value }) => ({ value: value || null }))
+}
+
+/** 空文字で削除する。 */
+export function setClaudeEndpoint(repoRoot: string, key: ClaudeEndpointKey, value: string): Promise<void> {
+  return setUserSetting(repoRoot, key, value)
+}
+
 export function setStageModel(repoRoot: string, backend: LlmBackend, stage: string, model: string) {
   return setUserSetting(repoRoot, ['llm', 'stage_models', backend, stage].join('.'), model)
 }

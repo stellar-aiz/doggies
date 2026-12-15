@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { ConnectionSettings } from "@/components/connection-settings"
 import { StageModels } from "@/components/stage-models"
 import { ConfigurationTab } from "@/components/configuration-tab"
 import { CreateProjectDialog } from "@/components/create-project-dialog"
@@ -336,7 +337,9 @@ function AiProviderCard({ onPendingChange }: { onPendingChange?: (pending: boole
         <p className="text-xs text-muted-foreground">
           {uiT("切替後は既存の会話を再開せず、新しい会話を開始してください。")}</p>
         {!loading && <StageModels initial={backend} saving={saving}
-          pending={value => { setSaving(value); onPendingChange?.(value) }} />}
+          pending={value => { setSaving(value); onPendingChange?.(value) }}>
+          <ConnectionSettings />
+        </StageModels>}
       </CardContent>
     </Card>
   )

@@ -224,6 +224,11 @@ class LlmConfig:
 
     stage_models: dict[str, str] = field(default_factory=dict)
     backend: str = ""
+    #: Claude の base URL とプロキシ（#242）。個人設定からだけ読む。検査は使う側
+    #: （``services/llm/claude_endpoint``）が行う。ここで不正値を捨てると、ゲートウェイ用のキーが既定の
+    #: Anthropic へ送られる。
+    claude_base_url: str = ""
+    claude_proxy: str = ""
 
 
 #: ``llm.backend`` に書ける値。``factory.resolve`` が受け付ける backend 名と一致させる。
@@ -237,7 +242,17 @@ def _parse_llm(data: dict) -> LlmConfig:
     backend = llm.get("backend")
     raw = llm.get("stage_models")
     models = {k: v for k, v in raw.items() if isinstance(v, str) and valid_model(v)} if isinstance(raw, dict) else {}
-    return LlmConfig(backend=backend if isinstance(backend, str) else "", stage_models=models)
+    return LlmConfig(
+        backend=backend if isinstance(backend, str) else "",
+        stage_models=models,
+        # 文字列でない値も捨てずに文字列化して検査へ回す（捨てると既定の送り先に戻ってしまう）。
+        claude_base_url=_setting_text(llm.get("claude_base_url")),
+        claude_proxy=_setting_text(llm.get("claude_proxy")),
+    )
+
+
+def _setting_text(value: object) -> str:
+    return "" if value is None else str(value).strip()
 
 
 def valid_model(value: str) -> bool:
@@ -250,6 +265,10 @@ def _llm_to_dict(llm: LlmConfig) -> dict:
     data: dict = {"backend": llm.backend} if llm.backend else {}
     if llm.stage_models:
         data["stage_models"] = llm.stage_models.copy()
+    if llm.claude_base_url:
+        data["claude_base_url"] = llm.claude_base_url
+    if llm.claude_proxy:
+        data["claude_proxy"] = llm.claude_proxy
     return data
 
 
@@ -297,6 +316,8 @@ _OWNED_PATHS: tuple[tuple[str, ...], ...] = (
     ("spec", "services"),  # 撤去（service_disabled の呼び出しゼロ・#2086）
     ("llm", "backend"),
     ("llm", "stage_models"),
+    ("llm", "claude_base_url"),
+    ("llm", "claude_proxy"),
     ("schema_version",),
     # 撤去済みの自前キー（上記参照）。読み捨てるだけでなく、書き戻さないことまでが契約。
     ("models",),

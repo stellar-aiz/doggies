@@ -16,6 +16,7 @@
 - [依存パックから入れたモデルと plugin・setup_pack_started / setup_pack_asset_download_failed / setup_pack_plugin_refused](shared/deps-pack.md)
 - [利用の許諾・activation key file・activation_checked / activation_imported](shared/activation.md)
 - [Claude 一斉ログアウト・invalid_grant](shared/claude-login.md)
+- [Claude の送り先とプロキシ・claude_endpoint_resolved](shared/claude-endpoint.md)
 - [Codex API キー・codex_auth_resolved](shared/codex-key.md)
 - [外部通知部品・connector_call / notification_delivery](shared/connector.md)
 - [檻の子の版違い・confined_entrypoint](shared/confined-build.md)
