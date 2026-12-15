@@ -10,25 +10,27 @@ import { DobermanChatProvider } from "@/hooks/doberman-chat-provider"
 import { useDobermanChat, type DobermanChatContextType } from "@/hooks/useDobermanChat"
 import { useWorkspaceFocus, type WorkspaceFocusContextType } from "@/hooks/useWorkspaceFocus"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
-import type { DobermanKeyContextSize, DobermanOverview, DobermanProposalDismiss, DobermanProposalStart, DobermanWaiting } from "@/lib/doberman"
+import type { DobermanKeyContextSize, DobermanOverview, DobermanPatrolDue, DobermanProposalDismiss, DobermanProposalStart, DobermanWaiting } from "@/lib/doberman"
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void }
 
 const mock = vi.hoisted(() => ({
-  due: [] as { projectDir: string; answer: Deferred<{ due: boolean; reason: string }> }[],
-  proposals: [] as { projectDir: string; answer: Deferred<DobermanProposalStart> }[],
+  due: [] as { projectDir: string; answer: Deferred<DobermanPatrolDue> }[],
+  proposals: [] as { projectDir: string; tidyOnly?: boolean; answer: Deferred<DobermanProposalStart> }[],
   overviews: [] as { projectDir: string; answer: Deferred<DobermanOverview> }[],
   dismissals: [] as { projectDir: string; answer: Deferred<DobermanProposalDismiss> }[],
   helpers: [] as string[],
   log: [] as string[],
   results: {} as Record<string, { version: number }>,
+  /** あれば会話の起動をこれが解けるまで止める（生成中の会話がある状態を作る、#249）。 */
+  chatGate: undefined as Promise<void> | undefined,
 }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }))
 vi.mock("@/hooks/useListenSession", () => ({ useListenSession: () => ({ sessions: {} }) }))
 vi.mock("@/hooks/useMinutesJob", () => ({ useMinutesJob: () => ({ results: mock.results }) }))
 vi.mock("@/lib/doberman-jobs", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/doberman-jobs")>(),
-  startDobermanChat: async () => { throw new Error("chat did not start") },
+  startDobermanChat: async () => { if (mock.chatGate) await mock.chatGate; throw new Error("chat did not start") },
 }))
 vi.mock("@/lib/app-log", () => ({ appendAppLog: async (line: string) => { mock.log.push(line) } }))
 vi.mock("@/lib/doberman", async (importOriginal) => {
@@ -46,14 +48,14 @@ vi.mock("@/lib/doberman", async (importOriginal) => {
     ...counted,
     runDobermanPatrolDue: ({ projectDir }: { projectDir: string }) => {
       mock.helpers.push("runDobermanPatrolDue")
-      const answer = later<{ due: boolean; reason: string }>()
+      const answer = later<DobermanPatrolDue>()
       mock.due.push({ projectDir, answer })
       return answer.promise
     },
-    runDobermanContextProposalStart: ({ projectDir }: { projectDir: string }) => {
+    runDobermanContextProposalStart: ({ projectDir, tidyOnly }: { projectDir: string; tidyOnly?: boolean }) => {
       mock.helpers.push("runDobermanContextProposalStart")
       const answer = later<DobermanProposalStart>()
-      mock.proposals.push({ projectDir, answer })
+      mock.proposals.push({ projectDir, tidyOnly, answer })
       return answer.promise
     },
     runDobermanOverview: ({ projectDir }: { projectDir: string }) => {
@@ -88,12 +90,15 @@ const overview = (over: Partial<DobermanOverview> = {}): DobermanOverview => ({
   indexes: [], targets: { minutes: { folder: true } }, key_context: size(0), waiting: [], ...over,
 })
 const answerRead = (read: { answer: Deferred<DobermanOverview> }, value: DobermanOverview) => act(async () => { read.answer.resolve(value) })
-const answerDue = (projectDir: string, reason: string) => act(async () => { lastOf(mock.due, projectDir).answer.resolve({ due: false, reason }) })
-const answerProposal = (projectDir: string, outcome: "ok" | "fail", extra: Partial<DobermanProposalStart> = {}) => act(async () => {
-  const { answer } = lastOf(mock.proposals, projectDir)
-  if (outcome === "ok") answer.resolve({ status: "no_proposal", waiting: [], ...extra } as DobermanProposalStart)
-  else answer.reject(new Error("start failed"))
+// 時期の答え。提案の判定は、資料を調べ直した確認の答えにだけ載る（#249）。
+const answerDue = (projectDir: string, reason: string, proposal?: DobermanProposalStart) => act(async () => {
+  lastOf(mock.due, projectDir).answer.resolve({ due: false, reason, last: null, ...(proposal && { proposal }) })
 })
+const proposalOf = (outcome: "ok" | "fail", extra: Partial<DobermanProposalStart> = {}) =>
+  (outcome === "ok" ? { status: "no_proposal", waiting: [], ...extra } : { status: "failed", reason: "OSError" }) as DobermanProposalStart
+/** 資料を調べ直した到達（not_yet）の答えに、提案の判定を載せて返す。 */
+const answerProposal = (projectDir: string, outcome: "ok" | "fail", extra: Partial<DobermanProposalStart> = {}) =>
+  answerDue(projectDir, "not_yet", proposalOf(outcome, extra))
 const sniffHelpers = () => mock.helpers.filter(name => /sniff/i.test(name))
 
 beforeEach(() => {
@@ -104,41 +109,45 @@ beforeEach(() => {
   mock.helpers = []
   mock.log = []
   mock.results = {}
+  mock.chatGate = undefined
 })
 afterEach(cleanup)
 
 describe("到達と再訪（#237 AC-1）", () => {
   for (const [name, answer] of [
-    ["変更なし・直近確認済み（recently_checked）", (dir: string) => answerDue(dir, "recently_checked")],
-    ["初回・60 分経過後（not_yet）", (dir: string) => answerDue(dir, "not_yet")],
+    ["変更なし・直近確認済み（recently_checked。提案の判定も省く）", (dir: string) => answerDue(dir, "recently_checked")],
+    ["初回・60 分経過後（not_yet）・判定 ok", (dir: string) => answerProposal(dir, "ok")],
+    ["初回・60 分経過後（not_yet）・判定 fail", (dir: string) => answerProposal(dir, "fail")],
     ["時期の判定に失敗", (dir: string) => act(async () => { lastOf(mock.due, dir).answer.reject(new Error("closed")) })],
   ] as const) {
-    for (const outcome of ["ok", "fail"] as const) {
-      it(`${name}・判定 ${outcome}: 判定の後に読み取りを 1 回だけ起動し、時期の答えは待たない。sniff は起動しない`, async () => {
-        mount()
-        arrive("/a")
-        expect(readsOf("/a")).toHaveLength(0) // 判定が台帳に書き終えるまでは読まない
-        await answerProposal("/a", outcome)
-        await waitFor(() => expect(readsOf("/a")).toHaveLength(1))
-        await answer("/a")
-        await settle()
-        expect(readsOf("/a")).toHaveLength(1)
-        expect(sniffHelpers()).toEqual([])
-      })
-    }
+    it(`${name}: 時期の答え（提案の判定を含む）の後に読み取りを 1 回だけ起動する。判定を別に起動せず、sniff も起動しない`, async () => {
+      mount()
+      arrive("/a")
+      expect(readsOf("/a")).toHaveLength(0) // 判定が台帳に書き終えるまでは読まない
+      await answer("/a")
+      await waitFor(() => expect(readsOf("/a")).toHaveLength(1))
+      await settle()
+      expect(readsOf("/a")).toHaveLength(1)
+      expect(mock.proposals).toEqual([]) // 案件に着いたときの判定は patrol --due の中だけ（#249）
+      expect(sniffHelpers()).toEqual([])
+    })
   }
 
-  it("整備中（時期を尋ねない）・無効設定（due=false）でも、表示のための読み取りは 1 回で、sniff は起動しない", async () => {
+  it("整備中（時期を尋ねない）・無効設定（due=false）では提案を判定せず、表示のための読み取りは 1 回で、sniff は起動しない", async () => {
     mount()
-    act(() => doberman().startManualPatrol("/a"))
+    act(() => doberman().startManualPatrol("/a")) // 手動の整備は提案の要否を 1 回判定する（#249 AC-3）
+    expect(mock.proposals.map(({ projectDir, tidyOnly }) => [projectDir, tidyOnly])).toEqual([["/a", false]])
     arrive("/a")
     expect(mock.due).toHaveLength(0)
-    await answerProposal("/a", "ok")
-    await waitFor(() => expect(readsOf("/a")).toHaveLength(1))
+    await waitFor(() => expect(readsOf("/a")).toHaveLength(1)) // 到達の読み取り（整備中は時期を尋ねない）
+    expect(mock.proposals).toHaveLength(1)
+    await act(async () => { lastOf(mock.proposals, "/a").answer.resolve(proposalOf("ok")) })
+    await settle()
+    expect(readsOf("/a")).toHaveLength(1) // 手動の判定は読み直しを足さない（整備の終わりに 1 回、#237）
     arrive("/b")
     await answerDue("/b", "disabled")
-    await answerProposal("/b", "ok")
     await waitFor(() => expect(readsOf("/b")).toHaveLength(1))
+    expect(mock.proposals).toHaveLength(1)
     expect(sniffHelpers()).toEqual([])
   })
 
@@ -148,7 +157,6 @@ describe("到達と再訪（#237 AC-1）", () => {
       mount()
       for (const dir of ["/a", "/b", "/a"]) {
         arrive(dir)
-        await answerProposal(dir, "ok")
         await answerDue(dir, "recently_checked")
       }
       await settle()
@@ -243,5 +251,48 @@ describe("重なりと遅れて届く応答（#237 AC-2・AC-3）", () => {
     expect(doberman().keyContexts["/a"]).toBeUndefined()
     // 会話の起動はテストダブルで失敗させてある。起動を試みたことが記録に残る。
     expect(mock.log.some(line => line.includes("context_tidy_start_failed chat=sk1-tidy"))).toBe(true)
+  })
+})
+
+describe("提案の判定の契機（#249）", () => {
+  const CHECKING = { status: "checking", chat_key: "sk1-new", title: "キーコンテクストの更新案" } as const
+
+  it("AC-6: 時期の答えが割り当てた会話を起動できなければ、判定の失敗として理由を残す（次の到達の判定は CLI が戻す）", async () => {
+    mount()
+    arrive("/a")
+    await answerProposal("/a", "ok", CHECKING)
+    await waitFor(() => expect(doberman().proposalStatus["/a"]?.status).toBe("failed"))
+    expect(mock.log).toEqual(expect.arrayContaining([
+      "[doberman-auto-patrol] due due=false reason=not_yet check_id=- last=none proposal=checking project=/a",
+      "[doberman-auto-patrol] context_proposal status=checking project=/a",
+      "[doberman-auto-patrol] context_proposal_start_failed chat=sk1-new project=/a",
+    ]))
+    expect(mock.proposals).toEqual([])
+  })
+
+  it("AC-6: 判定の失敗は理由と一緒に残し、提案を表示できなくしない", async () => {
+    mount()
+    arrive("/a")
+    await answerProposal("/a", "fail")
+    expect(doberman().proposalStatus["/a"]?.status).toBe("failed")
+    expect(mock.log).toContain("[doberman-auto-patrol] context_proposal status=failed reason=OSError project=/a")
+    await answerRead(readsOf("/a")[0], overview({ waiting: [PROPOSAL] }))
+    expect(doberman().proposalStatus["/a"]?.status).toBe("reply_pending")
+  })
+
+  it("AC-3・AC-7: 生成中の会話があれば、手動の整備は他の整備だけを進め、提案を判定・起動・予約しない", async () => {
+    let release!: () => void
+    mock.chatGate = new Promise(resolve => { release = resolve })
+    mount()
+    arrive("/a")
+    await answerProposal("/a", "ok", CHECKING)
+    expect(doberman().proposalStatus["/a"]?.status).toBe("checking")
+    act(() => doberman().startManualPatrol("/a"))
+    expect(mock.helpers.filter(name => name === "runDobermanAutoPatrol")).toHaveLength(1)
+    expect(mock.proposals).toEqual([])
+    expect(mock.log).toContain("[doberman-auto-patrol] context_proposal trigger=manual skipped=running project=/a")
+    await act(async () => { release() })
+    await settle()
+    expect(mock.proposals).toEqual([]) // 生成が終わっても、止めた判定を後から起動しない
   })
 })

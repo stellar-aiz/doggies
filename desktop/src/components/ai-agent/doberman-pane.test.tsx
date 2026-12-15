@@ -38,7 +38,8 @@ vi.mock('@/components/ai-agent/turn-error-notice', () => ({ TurnReply: ({ text }
 vi.mock('@/lib/doberman', () => ({
   runDobermanContextProposalStart: (...args: unknown[]) => focus.startProposal(...args),
   runDobermanDismissProposal: (...args: unknown[]) => focus.dismissProposal(...args),
-  runDobermanPatrolDue: async () => ({ due: mock.due, reason: mock.dueReason }),
+  // 案件に着いたときの提案の判定は時期の答えに載る（#249）。テストは focus.startProposal で両方の判定を差し替える。
+  runDobermanPatrolDue: async (...args: unknown[]) => ({ due: mock.due, reason: mock.dueReason, last: null, proposal: await focus.startProposal(...args) }),
   runDobermanOverview: async (): Promise<DobermanOverview> => {
     mock.statusCalls++
     const gate = mock.sniffGate
@@ -248,7 +249,9 @@ it('shows checking, the first-open guidance, and then no proposal on reopening',
   focus.startProposal.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     .mockResolvedValue({ status: 'no_proposal' })
   const view = mount()
-  expect(await screen.findByText('議事録を確認中…')).toBeTruthy()
+  // 判定は時期の問い合わせの中で走る（#249）。答えが届くまで確認中とは出さない（判定を省く到達もあるため）
+  await waitFor(() => expect(focus.startProposal).toHaveBeenCalledTimes(1))
+  expect(screen.queryByText('議事録を確認中…')).toBeNull()
   expect(screen.queryByRole('button', { name: '提案を見る' })).toBeNull()
   await act(async () => finish({ status: 'baseline' }))
   expect(await screen.findByText('次回から、追加・変更された議事録を確認します')).toBeTruthy()
@@ -275,7 +278,7 @@ it.each(['no_change', 'failed'] as const)('shows the outcome of an automatic che
 })
 
 it('opens the saved key-context proposal from maintenance without sending a prompt', async () => {
-  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply' }], checkFailed: false }
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply' }] }
   mock.history.conversations.push({
     id: 'sk1-proposal', chat_key: 'sk1-proposal', at: '2026-10-24', author: null, title: '更新案',
     turns: [{ run_id: 'r', at: '2026-10-24', author: null, session_id: null, resume_session_id: null, prompt: '議事録を確認', reply: '提案の内容', key_context_changed: false, memory_changed: false }],
@@ -288,9 +291,9 @@ it('opens the saved key-context proposal from maintenance without sending a prom
   expect(screen.queryByRole('button', { name: /議事録から更新案を再検討/ })).toBeNull()
 })
 it('dismisses the waiting proposal from the maintenance card without opening the conversation (Issue #120)', async () => {
-  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'tk1-shown' }], checkFailed: false }
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'tk1-shown' }] }
   focus.dismissProposal.mockReset().mockImplementation(async ({ chatKey }: { chatKey: string }) => {
-    mock.ledger = { waiting: [], checkFailed: false }
+    mock.ledger = { waiting: [] }
     return { outcome: 'dismissed', chat_key: chatKey, message: '更新案を見送りました。' }
   })
   mount()
@@ -302,9 +305,9 @@ it('dismisses the waiting proposal from the maintenance card without opening the
   expect(mock.invoke).not.toHaveBeenCalledWith('start_doberman_chat', expect.anything())
 })
 it('refreshes to the latest proposal and asks to review it again when the shown revision is stale (Issue #120)', async () => {
-  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'tk1-old' }], checkFailed: false }
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'tk1-old' }] }
   focus.dismissProposal.mockReset().mockImplementation(async ({ chatKey }: { chatKey: string }) => {
-    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: chatKey, consent: 'apply', revision: 'tk1-new' }], checkFailed: false }
+    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: chatKey, consent: 'apply', revision: 'tk1-new' }] }
     return { outcome: 'revision_mismatch', chat_key: chatKey, message: '' }
   })
   mount()
@@ -321,14 +324,14 @@ it('keeps the proposal row, conversation badge and reply revision consistent acr
   }
   let releaseBeforePublish = () => {}
   mock.sniffGate = new Promise<void>(resolve => { releaseBeforePublish = resolve })
-  mock.ledger = { waiting: [], checkFailed: false }
+  mock.ledger = { waiting: [] }
   focus.projectPath = '/project'
   focus.startProposal.mockResolvedValue({ status: 'checking', chat_key: 'automatic', title: 'キーコンテクストの更新案' })
   render(<DobermanChatProvider><RefreshStatus /><DobermanPane /></DobermanChatProvider>)
   await waitFor(() => expect(mock.jobs[0]?.turns[0]?.status).toBe('submitted'))
   const job = mock.jobs[0]
   const published = job.turns[0]
-  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: job.chatKey, consent: 'apply' }], checkFailed: false }
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: job.chatKey, consent: 'apply' }] }
   job.turns[0] = { ...published, text: '提案の内容', status: 'completed', result: {
     history_persisted: true, proposal_outcome: 'published', proposal_revision: published.turnKey,
   } }
@@ -347,7 +350,7 @@ it('keeps the proposal row, conversation badge and reply revision consistent acr
     const snapshot = await invoke(command, args)
     if (command !== 'send_doberman_prompt' || args.request.text !== '見送る') return snapshot
     // A local reply can finish before the renderer receives a running snapshot.
-    mock.ledger = { waiting: [], checkFailed: false }
+    mock.ledger = { waiting: [] }
     job.turns[1] = { ...job.turns[1], text: '更新案を見送りました。', status: 'completed', result: { history_persisted: true } }
     job.revision++
     return structuredClone(job)
@@ -834,7 +837,7 @@ it('#180: 削除の前に始まった一覧の読み取りが後から届いて�
 it('#180 AC-1・AC-7: 別の会話が終わっても一覧の全件は読み直さず、その会話の結果だけを反映し、開いている会話・下書き・返事待ちを残す', async () => {
   const proposalKey = 'sk1-proposal'
   mock.history.conversations.push(saved('sk1-a', '開いている会話'), saved(proposalKey, 'キーコンテクストの更新案'))
-  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: proposalKey, consent: 'apply' }], checkFailed: false }
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: proposalKey, consent: 'apply' }] }
   const b = makeJob('sk1-b')
   b.title = '別の会話B'
   b.turns = [{ turnKey: 'tk1-b', prompt: '依頼B', text: '', status: 'streaming', startedAt: 5000, receivedAt: 0, sent: true, stopRequested: false }]
@@ -1144,7 +1147,7 @@ it('ホームで charter.md を保存したら、開き直さずに合計の字�
 it('文字数上限を超えた版の整理の提案を、開いたときに裏で作り、整備の「キーコンテクスト」から開ける（#3735 AC-5・AC-8）', async () => {
   const over = { files: { 'charter.md': 6000 }, total: 6000, limit: 5000, over: true, unreadable: [] }
   mock.status = { unreviewed: [], key_context: over }
-  mock.ledger = { waiting: [], checkFailed: false }
+  mock.ledger = { waiting: [] }
   focus.projectPath = '/project'
   focus.startProposal.mockResolvedValue({
     status: 'no_proposal', waiting: [],
@@ -1158,7 +1161,7 @@ it('文字数上限を超えた版の整理の提案を、開いたときに裏�
   expect(screen.queryByText('更新提案はありません')).toBeNull()
   expect(screen.getByText(/ドーベルマンの整理の提案は、下の整備の「キーコンテクスト」から見られます/)).toBeTruthy()
 
-  mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }], checkFailed: false }
+  mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }] }
   const job = mock.jobs[0]
   job.turns[0] = { ...job.turns[0], text: '整理の案です', status: 'completed', sent: true, result: { history_persisted: true } }
   job.revision++
@@ -1197,19 +1200,21 @@ it('更新案に「反映して」と返したら、開き直さずに整理を�
   focus.startProposal
     .mockResolvedValueOnce({ status: 'no_proposal', waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply' }] })
     .mockResolvedValueOnce({ status: 'no_proposal', waiting: [], tidy_start: { chat_key: 'sk1-tidy', text: '整理の案を示してください' } })
-  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply' }], checkFailed: false }
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply' }] }
   mount()
   expect(await screen.findByText('「反映して」と返すと、この案のとおりに書き換えます')).toBeTruthy()
   await waitFor(() => expect(focus.startProposal).toHaveBeenCalledTimes(1))
   const answered = makeJob('sk1-proposal')
   answered.turns = [{ turnKey: 'tk1-answer', prompt: '反映して', text: '合意した変更を反映しました。', status: 'completed', startedAt: 1, receivedAt: 1, sent: true, stopRequested: false, result: { proposal_outcome: 'applied' } }]
   mock.jobs.push(answered)
-  mock.ledger = { waiting: [], checkFailed: false }
+  mock.ledger = { waiting: [] }
   await waitFor(() => expect(focus.startProposal).toHaveBeenCalledTimes(2))
+  // 返事の後は整理だけを判定し、議事録を読み直さない（#249 AC-5）
+  expect(focus.startProposal.mock.calls[1][0]).toMatchObject({ projectDir: '/project', tidyOnly: true })
   await waitFor(() => expect(sentTexts()).toContain('整理の案を示してください'))
 })
 it('整理の提案には、返事をすると Doberman が書き換えると添える（#3735）', async () => {
-  mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }], checkFailed: false }
+  mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }] }
   mount()
   expect(await screen.findByText('整理の提案があります')).toBeTruthy()
   expect(screen.getByText('返事をすると、ドーベルマンが合意した分だけ書き換えます')).toBeTruthy()
@@ -1231,13 +1236,13 @@ const PROPOSAL_WAITING = { kind: 'proposal', chat_key: 'sk1-proposal', consent: 
 const TIDY_WAITING = { kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' } as const
 const rereadLedger = async (waiting: DobermanProposalLedger['waiting']) => {
   const before = mock.statusCalls
-  mock.ledger = { waiting, checkFailed: false }
+  mock.ledger = { waiting }
   fireEvent.click(screen.getByRole('button', { name: '状態を読取' }))
   await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(before))
 }
 it('Issue #121 AC-3: 議事録が 13 件でも、タブの数字は返事待ちの更新案と整理案の件数で、カードの確認操作の数と一致する', async () => {
   mock.status = { unreviewed: Array.from({ length: 13 }, (_, i) => ({ path: `1_Communication/Minutes/${i}.md`, kind: 'new' as const })) }
-  mock.ledger = { waiting: [PROPOSAL_WAITING, TIDY_WAITING], checkFailed: false }
+  mock.ledger = { waiting: [PROPOSAL_WAITING, TIDY_WAITING] }
   mountWithTab()
   expect((await screen.findByLabelText('確認待ちの依頼 2 件')).textContent).toBe('2')
   expect(screen.getByRole('button', { name: '提案を見る' })).toBeTruthy()
@@ -1255,7 +1260,7 @@ it('Issue #121 AC-3: 議事録が 13 件でも、タブの数字は返事待ち�
 })
 it('Issue #121 AC-4: 作成中の依頼は数えず、返事待ちの間だけタブの数字とカードの確認操作に出す', async () => {
   mock.status = { unreviewed: [{ path: '1_Communication/Minutes/a.md', kind: 'new' }] }
-  mock.ledger = { waiting: [], checkFailed: false }
+  mock.ledger = { waiting: [] }
   focus.projectPath = '/project'
   focus.startProposal.mockResolvedValue({ status: 'checking', chat_key: 'automatic', title: 'キーコンテクストの更新案' })
   mountWithTab()
@@ -1266,7 +1271,7 @@ it('Issue #121 AC-4: 作成中の依頼は数えず、返事待ちの間だけ�
 
   // 返事待ち
   const job = mock.jobs[0]
-  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: job.chatKey, consent: 'apply' }], checkFailed: false }
+  mock.ledger = { waiting: [{ kind: 'proposal', chat_key: job.chatKey, consent: 'apply' }] }
   job.turns[0] = { ...job.turns[0], text: '提案の内容', status: 'completed', result: { history_persisted: true, proposal_outcome: 'published', proposal_revision: job.turns[0].turnKey } }
   job.revision++
   expect(await screen.findByRole('button', { name: '提案を見る' })).toBeTruthy()
@@ -1279,7 +1284,7 @@ it('Issue #121 AC-4: 作成中の依頼は数えず、返事待ちの間だけ�
 })
 it('Issue #121: 返事待ちの依頼が無ければ、議事録が残っていてもタブで知らせる件数は 0 件', async () => {
   mock.status = { unreviewed: [{ path: '1_Communication/Minutes/a.md', kind: 'new' }] }
-  mock.ledger = { waiting: [], checkFailed: false }
+  mock.ledger = { waiting: [] }
   mountWithTab()
   await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
   expect(screen.queryByLabelText(/確認待ちの依頼/)).toBeNull()
@@ -1319,7 +1324,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
   })
 
   it('AC-3: 過去月の返事待ちは畳んだ月の外に一度だけ出し、解けたら開始月へ戻る', async () => {
-    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply' }, { kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }], checkFailed: false }
+    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply' }, { kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }] }
     mock.history.conversations.push(
       conversation('sk1-proposal', '四月の更新案', '2026-04-10T10:00:00+09:00'),
       conversation('sk1-tidy', '四月の整理', '2026-04-11T10:00:00+09:00'),
@@ -1336,7 +1341,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
   })
 
   it('AC-3: 本文と版が揃うまで再開も送信もできず、揃った後の返信は送信で再開して表示中の版で送る', async () => {
-    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'tk1-shown' }], checkFailed: false }
+    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'tk1-shown' }] }
     mock.history.conversations.push({ ...conversation('sk1-proposal', '更新案', '2026-04-10T10:00:00+09:00', { proposal_revision: 'tk1-shown' }), resumable: true, backend: 'claude' })
     let release!: () => void
     mock.turnsGate = new Promise(resolve => { release = resolve })
@@ -1403,7 +1408,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
   const sentRevisions = () => mock.invoke.mock.calls.filter(c => c[0] === 'send_doberman_prompt').map(c => (c[1] as { request: { proposalRevision?: string } }).request.proposalRevision)
 
   it('レビュー 1: 一覧の更新後の読み直し中は、前回の本文が見えていても再開・送信しない。届いた後は新しい版で送る', async () => {
-    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-p', consent: 'apply', revision: 'tk1-old' }], checkFailed: false }
+    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-p', consent: 'apply', revision: 'tk1-old' }] }
     mock.history.conversations.push({ ...saved('sk1-p', '更新案'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude',
       turns: [turnOf('r1', '2026-06-02T10:00:00+09:00', '古い案', 'tk1-old')] })
     render(<DobermanChatProvider><Refresh /><DobermanPane /></DobermanChatProvider>)
@@ -1474,7 +1479,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
   })
 
   it('#188 AC-4: 再開を待つ間に本文が読み直しに入ったら送らず、読み終えて押し直した版でだけ送る', async () => {
-    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-p', consent: 'apply', revision: 'tk1-old' }], checkFailed: false }
+    mock.ledger = { waiting: [{ kind: 'proposal', chat_key: 'sk1-p', consent: 'apply', revision: 'tk1-old' }] }
     mock.history.conversations.push({ ...saved('sk1-p', '更新案'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude',
       turns: [turnOf('r1', '2026-06-02T10:00:00+09:00', '古い案', 'tk1-old')] })
     const finish = gateStart()

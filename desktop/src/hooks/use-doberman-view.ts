@@ -32,8 +32,7 @@ export function useDobermanView() {
     setOverviews(prev => ({ ...prev, [dir]: { indexes: overview.indexes, targets: overview.targets } }))
     putKeyContext(dir, overview.key_context)
     const { waiting } = overview
-    // 確認の失敗は開いたときの判定の答えのまま保つ（読み取りは返さない）。
-    if (waiting) setLedgers(prev => ({ ...prev, [dir]: { waiting, checkFailed: prev[dir]?.checkFailed ?? false } }))
+    if (waiting) setLedgers(prev => ({ ...prev, [dir]: { waiting } }))
     return true
   }, [putKeyContext])
   /** 開いたときの判定を始めた。番号は進めず、今の番号を終わりの知らせに添える。 */
@@ -50,7 +49,7 @@ export function useDobermanView() {
     advance(dir)
     setLedgers(prev => {
       const waiting = (prev[dir]?.waiting ?? []).filter(row => row.kind !== "proposal")
-      return { ...prev, [dir]: { waiting: [...waiting, { kind: "proposal", chat_key: chatKey, consent: "apply", revision }], checkFailed: false } }
+      return { ...prev, [dir]: { waiting: [...waiting, { kind: "proposal", chat_key: chatKey, consent: "apply", revision }] } }
     })
   }, [advance])
   /** 更新案が返事で終わった（反映・見送り）と画面が知った。読み直しを待たずに返事待ちから外す。 */

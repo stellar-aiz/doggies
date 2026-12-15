@@ -19,12 +19,12 @@ describe("useDobermanView", () => {
     act(() => { result.current.readFinished(DIR, result.current.readStarted(DIR), overviewOf({ waiting: [TIDY] })) })
     expect(result.current.overviews[DIR]).toEqual({ indexes: overviewOf().indexes, targets: overviewOf().targets })
     expect(result.current.keyContexts[DIR]?.total).toBe(100)
-    expect(result.current.ledgers[DIR]).toEqual({ waiting: [TIDY], checkFailed: false })
+    expect(result.current.ledgers[DIR]).toEqual({ waiting: [TIDY] })
   })
 
   it("古い読み取りは応答全体を捨て、最新でも返事待ちが null なら今の返事待ちと確認の失敗を保つ", () => {
     const { result } = renderHook(() => useDobermanView())
-    act(() => { result.current.checkFinished(DIR, result.current.checkStarted(DIR), { waiting: [TIDY], checkFailed: true }, size(50)) })
+    act(() => { result.current.checkFinished(DIR, result.current.checkStarted(DIR), { waiting: [TIDY] }, size(50)) })
     let old = 0
     act(() => { old = result.current.readStarted(DIR) })
     const latest = result.current.readStarted(DIR)
@@ -35,7 +35,7 @@ describe("useDobermanView", () => {
     expect(result.current.overviews[DIR]).toBeUndefined()
     act(() => { adopted = result.current.readFinished(DIR, latest, overviewOf({ waiting: null })) })
     expect(adopted).toBe(true)
-    expect(result.current.ledgers[DIR]).toEqual({ waiting: [TIDY], checkFailed: true })
+    expect(result.current.ledgers[DIR]).toEqual({ waiting: [TIDY] })
     expect(result.current.keyContexts[DIR]?.total).toBe(100)
   })
 
@@ -45,7 +45,7 @@ describe("useDobermanView", () => {
     act(() => { result.current.proposalPublished(DIR, "sk1-proposal", "r1") })
     act(() => { result.current.proposalResolved(DIR) })
     let adopted = true
-    act(() => { adopted = result.current.checkFinished(DIR, started, { waiting: [{ kind: "proposal", chat_key: "sk1-proposal", consent: "apply" }], checkFailed: false }, size(70)) })
+    act(() => { adopted = result.current.checkFinished(DIR, started, { waiting: [{ kind: "proposal", chat_key: "sk1-proposal", consent: "apply" }] }, size(70)) })
     expect(adopted).toBe(false)
     expect(result.current.ledgers[DIR]?.waiting).toEqual([])
     expect(result.current.keyContexts[DIR]).toBeUndefined()
@@ -54,7 +54,7 @@ describe("useDobermanView", () => {
   it("判定は番号を進めないので、判定の後に始めた読み取りは採る", () => {
     const { result } = renderHook(() => useDobermanView())
     const gen = result.current.readStarted(DIR)
-    act(() => { result.current.checkFinished(DIR, result.current.checkStarted(DIR), { waiting: [], checkFailed: false }, size(10)) })
+    act(() => { result.current.checkFinished(DIR, result.current.checkStarted(DIR), { waiting: [] }, size(10)) })
     let adopted = false
     act(() => { adopted = result.current.readFinished(DIR, gen, overviewOf()) })
     expect(adopted).toBe(true)
