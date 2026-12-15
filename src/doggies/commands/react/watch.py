@@ -1,7 +1,9 @@
 """``doggies react watch``: メンションを受け取り、渡す先を決め、犬に答えを作らせ、下書きとして置き続ける（#177）。
 
 利用者が Desktop で案件を開いている間、Desktop が 1 つ起動する。**標準入力が閉じたら終わる**（Desktop が落ちても
-残らない）。終わるときは、答えを作っている犬のプロセスも止める。送信はしない（送るのは ``react reply``）。
+残らない）。Desktop が止めるときは SIGTERM を送るので、それも標準入力が閉じたのと同じに扱う（Windows には届かない。
+Desktop は数秒待ってプロセスツリーごと止める）。終わるときは、答えを作っている犬のプロセスも止め、その回は数えない。
+送信はしない（送るのは ``react reply``）。
 
 **流れ**（1 回の「見に行く」ごと。いつ見に行くかは ``arrivals``）:
 
@@ -42,6 +44,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -128,8 +131,30 @@ def run_watch(
         watch.runlog = runlog
         reader = threading.Thread(target=watch.read_commands, args=(stdin or sys.stdin,), daemon=True)
         reader.start()
-        watch.run()
+        with _stop_on_sigterm(watch):
+            watch.run()
     return 0
+
+
+@contextmanager
+def _stop_on_sigterm(watch: _Watch) -> Iterator[None]:
+    """SIGTERM を、標準入力が閉じたときと同じ止め方にする（Desktop の「止める」）。
+
+    handler は本体のスレッドで動き、本体が ``_lock`` を持っている途中かもしれないので、止める処理は別のスレッドで行う。
+    signal を受けられるのは本体のスレッドだけなので、ほかから呼ばれたとき（テスト）と Windows では何もしない。
+    """
+    if os.name == "nt" or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def handler(_signum: int, _frame: object) -> None:
+        threading.Thread(target=watch.stop, args=("terminated",), daemon=True).start()
+
+    previous = signal.signal(signal.SIGTERM, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _emitter(json_output: bool) -> Emit:

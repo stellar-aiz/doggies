@@ -7,7 +7,9 @@ connector は ``tests/services/fake_connector.py``。
 from __future__ import annotations
 
 import json
+import os
 import queue
+import signal
 import sys
 import threading
 import time
@@ -349,6 +351,33 @@ def test_closing_stdin_stops_the_dog_and_does_not_count_the_attempt(desk: Desk, 
     assert lines[-1]["event"] == "react_stopped" and _events(lines, "react_drafted") == []
     _text, events = desk.logs()
     assert any(e["payload"].get("status") == "child_killed" for e in events if e["event"] == "react_watch")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows には SIGTERM が届かない")
+def test_sigterm_stops_like_closing_stdin_and_does_not_count_the_attempt(desk: Desk, capsys) -> None:
+    desk.dog(sleep=30)
+    started = Path(str(desk.record) + ".started")
+    before = signal.getsignal(signal.SIGTERM)
+
+    def terminate_when_started() -> None:
+        for _ in range(300):
+            if started.exists():
+                break
+            time.sleep(0.1)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=terminate_when_started, daemon=True).start()
+    began = time.monotonic()
+    lines = desk.watch(ticks=5, capsys=capsys)
+    assert time.monotonic() - began < 20
+    assert (desk.answer()["status"], desk.answer()["attempts"], desk.answer()["reason"]) == ("failed", 0, "stopped")
+    assert lines[-1]["event"] == "react_stopped"
+    _text, events = desk.logs()
+    watch_events = [e["payload"] for e in events if e["event"] == "react_watch"]
+    stopping = next(p for p in watch_events if p.get("status") == "stopping")
+    assert stopping["reason"] == "terminated"
+    assert any(p.get("status") == "child_killed" for p in watch_events)
+    assert signal.getsignal(signal.SIGTERM) is before  # 終わったら元に戻す
 
 
 # --- 記録 ---
