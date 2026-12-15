@@ -179,7 +179,8 @@ class _Watch:
             child = self._child
         self._event("react_watch", status="stopping", reason=reason)
         self.arrivals.close()
-        if child is not None and child.poll() is None:
+        # 犬が先に終わっていても、同じグループに残った孫を止める
+        if child is not None:
             self._event("react_watch", status="child_killed", **kill_tree(child.pid, posix=os.name != "nt"))
 
     # --- 本体 ---
@@ -352,19 +353,26 @@ class _Watch:
                 if self.stopping:
                     return {"status": "stopped", "reason": "stopped"}
                 self._child = _spawn(argv)
-            child = self._child
+        except OSError as exc:
+            record["error"] = type(exc).__name__
+            return {"status": "failed", "reason": "spawn_failed"}
+        child = self._child
+        try:
             try:
                 out, err = child.communicate(
                     (json.dumps({"request": decision.body}, ensure_ascii=False) + "\n").encode("utf-8"),
                     timeout=CHILD_TIMEOUT,
                 )
-            except subprocess.TimeoutExpired:
-                record["killed"] = kill_tree(child.pid, posix=os.name != "nt")
-                child.communicate()
-                return {"status": "failed", "reason": "timeout"}
-        except OSError as exc:
-            record["error"] = type(exc).__name__
-            return {"status": "failed", "reason": "spawn_failed"}
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                record |= {"error": type(exc).__name__, "killed": kill_tree(child.pid, posix=os.name != "nt")}
+                try:
+                    child.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    record["pipes_left_open"] = True  # 孫が出力を握ったまま。待たずに進む
+                return {
+                    "status": "failed",
+                    "reason": "timeout" if isinstance(exc, subprocess.TimeoutExpired) else "io_failed",
+                }
         finally:
             with self._lock:
                 self._child = None
@@ -410,8 +418,8 @@ def _read_result(out: bytes, err: bytes, record: dict[str, Any]) -> dict[str, An
         if isinstance(row, dict) and row.get("event") in ("mention_answered", "mention_not_answered"):
             result = row
     if result is None or not isinstance(result.get("payload"), dict):
-        # 犬が結果を返さずに終わった。stderr の終わり（多くは traceback）だけを残す
-        record["stderr_tail"] = err.decode("utf-8", "replace")[-1000:]
+        # 犬が結果を返さずに終わった。本文が混ざりうるので、traceback の例外の名前と大きさだけを残す
+        record |= {"stderr_bytes": len(err), "exception": _exception_name(err)}
         return {"status": "failed", "reason": "no_result"}
     payload = result["payload"]
     if result["event"] == "mention_not_answered":
@@ -425,17 +433,29 @@ def _read_result(out: bytes, err: bytes, record: dict[str, Any]) -> dict[str, An
     text = visible(answer)
     if (problem := rejection(text, limit=ANSWER_LIMIT)) is not None:
         return {"status": "failed", "reason": f"answer_{problem}"}
-    fields: dict[str, Any] = {"answer": text, "sources": _strings(payload.get("sources"))}
+    # 画面にだけ出す欄。送らないが、見えない文字を除き、大きさに上限を掛ける
+    fields: dict[str, Any] = {"answer": text, "sources": _strings(payload.get("sources"), 300)[:50]}
     if isinstance(payload.get("question"), str):
-        fields["question"] = payload["question"]
+        fields["question"] = visible(payload["question"])[:400]
     if "thread_notes" in payload:
-        fields["thread_notes"] = _strings(payload["thread_notes"])
+        fields["thread_notes"] = _strings(payload["thread_notes"], 400)[:20]
     record |= {"answer_chars": len(text), "sources": len(fields["sources"])}
     return {"status": "draft", "fields": fields}
 
 
-def _strings(value: object) -> list[str]:
-    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+def _strings(value: object, limit: int) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [visible(item)[:limit] for item in value if isinstance(item, str)]
+
+
+def _exception_name(err: bytes) -> str | None:
+    """標準エラーの最後の ``SomeError: …`` の、例外の名前だけ。"""
+    for line in reversed(err[-8192:].decode("utf-8", "replace").splitlines()):
+        name = line.split(":", 1)[0].strip()
+        if name.endswith(("Error", "Exception", "Interrupt", "Exit")) and name.replace(".", "").isidentifier():
+            return name
+    return None
 
 
 def _base(status: str, attempts: int, dog: str | None, route_kind: str) -> dict[str, Any]:

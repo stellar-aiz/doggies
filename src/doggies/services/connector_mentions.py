@@ -393,7 +393,10 @@ def _check(path: Path, own_id: str, oldest: datetime | None) -> tuple[datetime, 
 
 def read_checked(path: Path, sha256: str) -> dict[str, Any]:
     """:func:`find_unanswered` が確かめたときと同じ中身のメンション。変わっていれば ``ValueError``。"""
-    content = _read_mention(path)
+    try:
+        content = _read_mention(path)
+    except _Skipped as exc:  # リンクに差し替えられた
+        raise ValueError(str(exc)) from exc
     if hashlib.sha256(content).hexdigest() != sha256:
         raise ValueError("mention_changed")
     return _parse_mention(content)
