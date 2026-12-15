@@ -25,17 +25,22 @@ JSON の行（envelope）で返す。最後の ``mention_answered``（``answer``
 起動直後にも 1 行送る。届くまでは確認モード）。``{"command": "stop"}`` で止める（標準入力が閉じたのと同じ）。
 ``{"command": "check"}`` で待たずに見に行く。ほかは記録して無視する。
 
-**即時返答**（#177 第 5 段）: モードは端末の側（Desktop）が持ち、案件のフォルダからは変えられない。下書きができた
-ときに、次の全部を満たせば ``react reply`` と同じ関数（同じ鍵・``sending``・``unconfirmed``。自動では送り直さない）で
-送る。外れたら下書きのまま残し、答えのファイルと ``react_answer`` の ``auto`` に理由を書く。
+**即時返答**（#177 第 5 段）: モードは端末の側（Desktop）が持ち、案件のフォルダからは変えられない。mode の行を
+受けるたびに、標準出力に ``react_mode``（``instant``）を返す（Desktop はこれで効いたかを確かめる）。下書きができたら、
+メンションの鍵を持ったまま、次の全部を満たす物だけを ``react reply`` と同じ関数（同じ鍵・``sending``・
+``unconfirmed``。自動では送り直さない）で送る。外れたら下書きのまま残し、答えのファイルと ``react_answer`` の
+``auto`` に理由を書く。
 
-- 送る前にも即時返答のまま（下書き作りの途中で確認モードに戻したら送らない。``not_instant``。画面には出さない）
-- 切り替えた後に、この watch が受け取った物で、メンションの時刻も切り替えた後（閉じていた間の分を送らない。
-  ``before_switch``）
+- 確認モードの間に受け取った物は送らない（``not_instant``。画面には出さない）
+- 切り替えた後、connector ごとに最初に受け取った回の物は送らない（閉じていた間・切り替える前の分。端末の時計と
+  チャットの時刻を比べずに分ける。``before_switch``）。その回の宛先の照合値を送る先として控える
+- 控えた宛先と違う宛先で受け取った回、続きから受け取れなかった回（しおりが無い・読めない・宛先が変わった）の物は
+  送らない（``connection_changed``）。送るときも、そのときの設定が控えた宛先と同じか確かめる
+- 受け取ってから送るまでに、モードを切り替えた（``mode_changed``）・止めた（``stopped``）物は送らない
 - メンションの時刻から :data:`INSTANT_LIMIT` 以内（``too_late``）
-- 受け取ったときから宛先（connector の設定）が変わっていない（``connection_changed``）
 - 送る前の検査（``outgoing``）を通る（``checks_failed``）
-- ほかが先に扱っていない（``already_handled``。画面には出さない）
+
+切り替える前に案件の設定で宛先を書き換えられていた場合は、その宛先を控えるので、見分けられない。
 
 **標準出力**（``--json``。envelope の 1 行ずつ）: ``react_status``（``state``: ``watching`` / ``busy``（同じ案件の
 watch がほかで動いている）/ ``not_configured`` / ``blocked``（設定を直すまで同じ結果）/ ``retrying``。変わった
@@ -58,6 +63,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -81,6 +87,7 @@ from doggies.commands.react.routing import Guide, Responder, Route, route
 from doggies.commands.session_lock import SessionBusy, SessionLock, SessionLockError, acquire_session_lock
 from doggies.services.connector_mentions import (
     Found,
+    Stored,
     answer_path,
     answer_state,
     find_unanswered,
@@ -101,7 +108,9 @@ WATCH_KEY = "watch"
 #: 即時返答で送る、メンションの時刻からの上限。過ぎたら下書きのまま確認に回す。
 INSTANT_LIMIT = timedelta(minutes=10)
 #: 答えのファイルの ``auto`` に書き、画面に理由を出す名前（``not_instant``・``already_handled`` は書かない）。
-SHOWN_HELD = frozenset({"before_switch", "too_late", "connection_changed", "checks_failed", "send_failed"})
+SHOWN_HELD = frozenset(
+    {"before_switch", "too_late", "connection_changed", "checks_failed", "send_failed", "mode_changed", "stopped"}
+)
 #: 送る前の検査（``outgoing.rejection``）が断った理由。
 _CHECKS = frozenset({"empty", "too_long", "url", "local_path", "secret", "broadcast"})
 #: 犬 1 回の上限（秒）。過ぎたら止めて失敗にする。
@@ -149,18 +158,63 @@ def run_watch(
     watch = _Watch(project, dict(responders), default, known, arrivals or Polling(), _emitter(json_output))
     with RunLog(cwd=project, dog="react", run_kind="watch") as runlog:
         watch.runlog = runlog
-        reader = threading.Thread(target=watch.read_commands, args=(stdin or sys.stdin,), daemon=True)
-        reader.start()
-        watch.run()
-        with watch._log_lock:  # noqa: SLF001 — 閉じた RunLog に、標準入力を読むスレッドが後から書かない
-            watch.runlog = None
+        try:
+            reader = threading.Thread(target=watch.read_commands, args=(stdin or sys.stdin,), daemon=True)
+            reader.start()
+            with _stop_on_sigterm(watch):
+                watch.run()
+        finally:
+            with watch._log_lock:  # noqa: SLF001 — 閉じた RunLog に、標準入力を読むスレッドが後から書かない
+                watch.runlog = None
     return 0
+
+
+@contextmanager
+def _stop_on_sigterm(watch: _Watch) -> Iterator[None]:
+    """外から SIGTERM で止められても、標準入力が閉じたときと同じに止める（犬を残さず、その回を数えない）。
+
+    Desktop は stop の 1 行で止める。これは端末から止めたときのため。handler は本体のスレッドで動き、本体が ``_lock`` を
+    持っている途中かもしれないので、止める処理は別のスレッドで行う。signal を受けられるのは本体のスレッドだけなので、
+    ほかから呼ばれたとき（テスト）と Windows では何もしない。
+    """
+    if os.name == "nt" or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def handler(_signum: int, _frame: object) -> None:
+        threading.Thread(target=watch.stop, args=("terminated",), daemon=True).start()
+
+    previous = signal.signal(signal.SIGTERM, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _emitter(json_output: bool) -> Emit:
     if not json_output:
         return lambda _event, _payload: None
     return lambda event, payload: write_utf8_line(sys.stdout, json.dumps(envelope(event, payload), ensure_ascii=False))
+
+
+@dataclass(frozen=True)
+class _Placed:
+    """即時返答の間に受け取った 1 件。``held`` は受け取った時点で送らないと決まった理由（送ってよければ None）。"""
+
+    sha256: str
+    epoch: int
+    held: str | None
+    connection: str
+
+
+@dataclass(frozen=True)
+class _Pending:
+    """送ってよさそうな下書き 1 件。``dog`` は投稿に出す答えた犬（案内なら空）。"""
+
+    text: str
+    dog: str
+    mention: dict[str, Any]
+    placed: _Placed
 
 
 @dataclass
@@ -179,17 +233,22 @@ class _Watch:
     _child: subprocess.Popen[bytes] | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _log_lock: threading.Lock = field(default_factory=threading.Lock)
-    #: 即時返答にした時刻。確認モードなら None。
-    instant_since: datetime | None = None
-    #: 即時返答の間にこの watch が受け取った物（置き場のパス → (sha256, 宛先の照合値)）。確認モードに戻したら捨てる。
-    _instant_received: dict[Path, tuple[str, str]] = field(default_factory=dict)
-    #: 送ってよさそうな下書きの文（置き場のパス → 文）。犬から受け取った文を送り、書いたファイルを読み直さない。
-    _to_send: dict[Path, str] = field(default_factory=dict)
+    #: 即時返答か。
+    instant: bool = False
+    #: モードを切り替えた回数。受け取ったときと送るときで違えば、その間に切り替えた。
+    _mode_epoch: int = 0
+    #: 即時返答にした後、connector ごとに最初に受け取った回の宛先の照合値（送る先として控える）。切り替えたら捨てる。
+    _pinned: dict[str, str] = field(default_factory=dict)
+    #: 即時返答の間にこの watch が受け取った物（置き場のパス → :class:`_Placed`）。
+    _placed: dict[Path, _Placed] = field(default_factory=dict)
+    #: 送ってよさそうな下書き（置き場のパス → :class:`_Pending`）。犬から受け取った文を送り、ファイルを読み直さない。
+    _to_send: dict[Path, _Pending] = field(default_factory=dict)
 
     # --- 標準入力 ---
 
     def read_commands(self, stdin: Iterable[str]) -> None:
-        """標準入力の指示を読む。閉じたら止める。"""
+        """標準入力の指示を読む。閉じたら止める。読めなくなったら（どんな例外でも）止める。"""
+        reason = "stdin_closed"
         try:
             for line in stdin:
                 try:
@@ -202,22 +261,29 @@ class _Watch:
                 elif command == "mode" and type(row.get("instant")) is bool:
                     self.set_instant(row["instant"])
                 elif command == "stop":
-                    self.stop("stop_command")
-                    return
+                    reason = "stop_command"
+                    break
                 else:
                     self._event("react_watch", status="command_ignored", level="warn")
         except (OSError, ValueError):
             pass  # 読めなくなったら、閉じたのと同じに扱う
-        self.stop("stdin_closed")
+        except Exception as exc:  # noqa: BLE001 — 深い入れ子の JSON（RecursionError）などでも、黙って読むのをやめない
+            reason = "stdin_unreadable"
+            self._event("react_watch", status="stdin_unreadable", error=type(exc).__name__, level="error")
+        self.stop(reason)
 
     def set_instant(self, instant: bool) -> None:
-        """即時返答を切り替える。戻したら、それまでに受け取った物は送らない（切り替え直しても）。"""
+        """即時返答を切り替え、効いたモードを ``react_mode`` で返す（同じモードでも返す）。切り替えたら、それまでに
+        受け取った物は送らない（切り替え直しても）。"""
         with self._lock:
-            if (self.instant_since is not None) == instant:
-                return
-            self.instant_since = datetime.now(UTC) if instant else None
-            self._instant_received.clear()
-        self._event("react_watch", status="mode", instant=instant)
+            changed = self.instant != instant
+            if changed:
+                self.instant = instant
+                self._mode_epoch += 1
+                self._pinned.clear()
+        if changed:
+            self._event("react_watch", status="mode", instant=instant)
+        self.emit("react_mode", {"instant": instant})
 
     def stop(self, reason: str) -> None:
         """止める。答えを作っている犬がいれば、そのプロセスも止める。"""
@@ -328,12 +394,23 @@ class _Watch:
             "duplicates": received.duplicates,
             "start": received.start,
         }
+        with self._lock:
+            if self.instant:
+                held = self._hold_round(entry.name, received.start, received.connection)
+                epoch, pinned = self._mode_epoch, self._pinned[entry.name]
+                self._placed |= {f.path: _Placed(f.sha256, epoch, held, pinned) for f in received.placed}
         if received.placed:
-            with self._lock:
-                if self.instant_since is not None:
-                    self._instant_received |= {f.path: (f.sha256, received.connection) for f in received.placed}
             self.emit("react_received", {"connector": entry.name, "received": len(received.placed)})
         return result
+
+    def _hold_round(self, connector: str, start: str, connection: str) -> str | None:
+        """即時返答の間の 1 回の受け取りで、置いた物を送らない理由。``_lock`` を持って呼ぶ。"""
+        if connector not in self._pinned:
+            self._pinned[connector] = connection  # 切り替えた後の最初の回。閉じていた間・切り替える前の分を含む
+            return "before_switch"
+        if start != "continued" or connection != self._pinned[connector]:
+            return "connection_changed"
+        return None
 
     # --- 1 件 ---
 
@@ -345,13 +422,14 @@ class _Watch:
         try:
             with acquire_session_lock(self.project, mention_key(item.path), dog=LOCK_KIND):
                 outcome = self._answer_locked(item, target, record)
+                # 下書きを書いてから送るまで鍵を放さない（一覧の確かめや利用者の送信と重ならない）
+                if (pending := self._to_send.pop(item.path, None)) is not None:
+                    self._send_locked(entry, item, target, record, pending)
         except SessionBusy:
             outcome = "busy"
         except (SessionLockError, OSError) as exc:
             outcome = "failed"
             record |= {"reason": "store_failed", "error": type(exc).__name__}
-        if outcome == "draft" and record.get("auto") == "pending":
-            self._send_now(entry, item, target, record)
         record |= {"outcome": outcome, "elapsed_ms": int((time.monotonic() - started) * 1000)}
         failed = outcome == "failed"
         self._event("react_answer", level="error" if failed else "info", **record)
@@ -405,57 +483,66 @@ class _Watch:
     def _judge_instant(
         self, item: Found, mention: dict[str, Any], draft: dict[str, Any], record: dict[str, Any]
     ) -> dict[str, Any]:
-        """即時返答の判断のうち、送らずに決まる物。送ってよさそうなら ``record["auto"]`` を ``pending`` にして、
-        :meth:`_send_now` が鍵を取り直して送る。確認モードなら何も足さない。"""
+        """即時返答の判断のうち、送らずに決まる物。送ってよさそうなら ``_to_send`` に置き、鍵を持ったまま
+        :meth:`_send_locked` が送る。確認モードの間に受け取った物は何も足さない。"""
         with self._lock:
-            since, placed = self.instant_since, self._instant_received.get(item.path)
-        if since is None:
+            placed = self._placed.pop(item.path, None)
+        if placed is None or placed.sha256 != item.sha256:
             record["auto"] = "not_instant"
             return draft
-        at = datetime.fromisoformat(mention["at"])
-        if placed is None or placed[0] != item.sha256 or at < since:
-            reason = "before_switch"
-        elif datetime.now(UTC) - at > INSTANT_LIMIT:
+        reason = placed.held or self._changed_since(placed)
+        if reason is None and datetime.now(UTC) - datetime.fromisoformat(mention["at"]) > INSTANT_LIMIT:
             reason = "too_late"
-        else:
-            record["auto"] = "pending"
-            self._to_send[item.path] = str(draft.get("answer") or "")
-            return draft
-        record["auto"] = reason
-        return {**draft, "auto": reason}
+        if reason is not None:
+            record["auto"] = reason
+            return {**draft, "auto": reason}
+        text = str(draft.get("answer") or "")
+        # 投稿に出す犬は、この watch が頼んだ犬（案内なら空）。答えのファイルの名前は使わない
+        self._to_send[item.path] = _Pending(text, record.get("dog") or "", mention, placed)
+        return draft
 
-    def _send_now(self, entry: ConnectorEntry, item: Found, target: Path, record: dict[str, Any]) -> None:
-        """下書きを確かめずに送る（``react reply`` の send と同じ関数。鍵は向こうで取り直す）。"""
+    def _changed_since(self, placed: _Placed) -> str | None:
+        """受け取った後に、止めた・モードを切り替えた。"""
+        with self._lock:
+            if self.stopping:
+                return "stopped"
+            if not self.instant or self._mode_epoch != placed.epoch:
+                return "mode_changed"
+        return None
+
+    def _send_locked(
+        self, entry: ConnectorEntry, item: Found, target: Path, record: dict[str, Any], pending: _Pending
+    ) -> None:
+        """下書きを確かめずに送る（``react reply`` の send と同じ関数）。メンションの鍵を持って呼ぶ。"""
         from doggies.commands.react import reply  # reply が watch を import するので、ここで読む
 
-        text = self._to_send.pop(item.path, "")
-        with self._lock:
-            placed = self._instant_received.pop(item.path, None)
-            # 下書き作りの途中で確認モードに戻した（控えは set_instant が捨てる）・止めた
-            if self.stopping or placed is None:
-                record["auto"] = "not_instant"
-                return
+        if (reason := self._changed_since(pending.placed)) is not None:
+            record["auto"] = reason
+            self._mark_held(target, reason)
+            return
+        stored = Stored(item, pending.mention, expired=False)
         sent: dict[str, Any] = {"auto": "sent"}
         try:
-            # 同じ鍵・状態で送るため、react reply の本体を使う
-            status = reply._act(self.project, entry.name, item.path.stem, item.sha256, "send", text, sent, placed[1])  # noqa: SLF001
-        except reply._Refused as exc:  # noqa: SLF001
+            status = reply.act_locked(
+                self.project, entry, stored, "send", pending.text, sent, pending.placed.connection, pending.dog
+            )
+        except reply.Refused as exc:
             record |= {"auto": _held_reason(exc.reason), "auto_reason": exc.reason}
             if record["auto"] in SHOWN_HELD:
-                self._mark_held(item, target, record["auto"])
+                self._mark_held(target, record["auto"])
             return
         record |= {"auto": "sent", "auto_status": status}
         if "error" in sent:
             record["auto_error"] = sent["error"]
 
-    def _mark_held(self, item: Found, target: Path, reason: str) -> None:
-        """送らずに下書きのまま残した理由を、答えのファイルに書く（まだ下書きなら）。"""
+    @staticmethod
+    def _mark_held(target: Path, reason: str) -> None:
+        """送らずに下書きのまま残した理由を、答えのファイルに書く（まだ下書きなら）。メンションの鍵を持って呼ぶ。"""
         try:
-            with acquire_session_lock(self.project, mention_key(item.path), dog=LOCK_KIND):
-                answer = read_answer(target)
-                if answer is not None and answer.get("status") == "draft":
-                    write_answer(target, {**answer, "auto": reason})
-        except (SessionLockError, OSError, ValueError):
+            answer = read_answer(target)
+            if answer is not None and answer.get("status") == "draft":
+                write_answer(target, {**answer, "auto": reason})
+        except (OSError, ValueError):
             pass  # 書けなくても下書きは残る。理由は react_answer にある
 
     def _ask(self, decision: Route, item: Found, record: dict[str, Any]) -> dict[str, Any]:
