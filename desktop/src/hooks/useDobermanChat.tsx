@@ -1,25 +1,11 @@
 import { createContext, useContext, useEffect } from 'react'
 import { translate as uiT } from '@/lib/i18n'
-import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolLimit, DobermanPatrolResult, DobermanPatrolRun, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
+import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolRun, DobermanProposalCheck, DobermanProposalDismiss, DobermanWaiting } from '@/lib/doberman'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
- * 整備（`patrol`、#3208）の 1 実行。結果は次の実行を始めるまで残す。
- * 終わった後で件数が取り直されたら previous を立て、今の件数とは別の「前回の結果」として出させる（#3258）。
- */
-export type DobermanPatrolJob = {
-  status: 'running' | 'stopping' | 'completed' | 'stopped' | 'failed'
-  startedAt: number
-  /** 終わった時刻（完了・停止・失敗）。 */
-  finishedAt?: number
-  /** 終わったときに始めた件数の取り直しの番号。これより後の取り直しが届いたら previous にする。 */
-  countSeq?: number
-  previous?: boolean
-  result?: DobermanPatrolResult
-  error?: string
-}
-/**
  * 一括整備（`patrol --auto`・`--all`、#3489）の 1 実行。終わったら消える（「作業」の一覧では終了の行に移る）。
- * manual は利用者が「今すぐ整備する」で始めた手動の実行（#226）。自動と同じく案件ごとに 1 本で、ほかの整備と重ねない。
+ * manual は利用者が「今すぐ整備する」で始めた手動の実行（#226。手動の整備はこれだけ、#236）。自動と同じく案件ごとに 1 本で、
+ * ほかの整備と重ねない。
  */
 export type DobermanAutoPatrolJob = { status: 'running' | 'stopping'; startedAt: number; manual?: boolean }
 /**
@@ -108,11 +94,6 @@ export type DobermanChatContextType = {
   cancelPending: (key: string) => void
   cancel: (job: DobermanJob) => Promise<void>
   remove: (projectDir: string, key: string) => Promise<boolean>
-  /** projectDir → 対象 → 整備の実行。寿命は provider が持ち、画面を閉じても止めない（#3208）。 */
-  patrols: Record<string, Partial<Record<DobermanSniffTarget, DobermanPatrolJob>>>
-  /** limit は利用者が選んだ 1 回の件数（#3433）。省略すると既定の 20 件。 */
-  startPatrol: (projectDir: string, target: DobermanSniffTarget, limit?: DobermanPatrolLimit) => void
-  stopPatrol: (projectDir: string, target: DobermanSniffTarget) => void
   /**
    * projectDir → 自動整備の実行（#3489）。プロジェクトに到達したら CLI に時期を尋ね、時期なら起動する。寿命は provider が
    * 持ち、プロジェクトやタブを離れても止めない。動いている間は同じプロジェクトの手動の整備を始めない。

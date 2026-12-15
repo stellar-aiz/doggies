@@ -16,7 +16,7 @@ import type { MinutesJob } from "@/hooks/useMinutesJob"
 import type { PostMeetingExtras } from "@/hooks/usePostMeetingExtras"
 import type { DobermanJob } from "@/lib/doberman-jobs"
 import type { MinutesCorrectChat } from "@/hooks/useMinutesCorrectChat"
-import type { DobermanAutoPatrolJob, DobermanPatrolJob } from "@/hooks/useDobermanChat"
+import type { DobermanAutoPatrolJob } from "@/hooks/useDobermanChat"
 
 // 既存 provider は state だけを差し替えたいので、hook 単位でモックする。
 const listenMock = { current: {} as Record<string, ListenSession> }
@@ -37,10 +37,9 @@ vi.mock("@/hooks/usePostMeetingExtras", () => ({
   usePostMeetingExtras: () => ({ extras: extrasMock.current }),
 }))
 const dobermanMock = { current: {} as Record<string, DobermanJob> }
-const patrolMock = { current: {} as Record<string, Partial<Record<"minutes" | "work" | "data", DobermanPatrolJob>>> }
 const autoPatrolMock = { current: {} as Record<string, DobermanAutoPatrolJob> }
 vi.mock("@/hooks/useDobermanChat", () => ({
-  useDobermanChat: () => ({ jobs: dobermanMock.current, patrols: patrolMock.current, autoPatrols: autoPatrolMock.current }),
+  useDobermanChat: () => ({ jobs: dobermanMock.current, autoPatrols: autoPatrolMock.current }),
 }))
 // 議事録メンテ（#1999）も導出元。conversationId は実装と同じ綴りを再現する（消費側が
 // 会話 ID からプロジェクトパスを切り出すため）。
@@ -58,7 +57,6 @@ afterEach(() => {
   listenMock.current = {}
   minutesJobsMock.current = {}
   dobermanMock.current = {}
-  patrolMock.current = {}
   autoPatrolMock.current = {}
   correctMock.current = {}
   notification.enabled = false
@@ -218,42 +216,6 @@ describe("AgentRunsProvider（#1395）", () => {
     expect(observed()).toEqual(["/proj/a::plan::chat|ProjA|plan|maintaining-context|running"])
   })
 
-  it("整備（patrol）は停止を待つ間も plan の稼働として出し、終わったら出さない（#3208）", () => {
-    patrolMock.current = {
-      "/proj/a": { minutes: { status: "stopping", startedAt: 700 } },
-      "/proj/b": { minutes: { status: "completed", startedAt: 800 } },
-    }
-    render(
-      <AgentRunsProvider>
-        <Observer />
-      </AgentRunsProvider>
-    )
-
-    expect(observed()).toEqual(["/proj/a::plan::patrol-minutes|ProjA|plan|tidying-minutes|running"])
-  })
-
-  it("データの更新（patrol --target data）は「データを整備中」の plan の稼働として出す（#3213）", () => {
-    patrolMock.current = { "/proj/a": { data: { status: "running", startedAt: 900 } } }
-    render(
-      <AgentRunsProvider>
-        <Observer />
-      </AgentRunsProvider>
-    )
-
-    expect(observed()).toEqual(["/proj/a::plan::patrol-data|ProjA|plan|tidying-data|running"])
-  })
-
-  it("作業の整備（patrol --target work）は「作業を整備中」の plan の稼働として出す。停止待ちも走っている（#3250）", () => {
-    patrolMock.current = { "/proj/a": { work: { status: "stopping", startedAt: 900 } } }
-    render(
-      <AgentRunsProvider>
-        <Observer />
-      </AgentRunsProvider>
-    )
-
-    expect(observed()).toEqual(["/proj/a::plan::patrol-work|ProjA|plan|tidying-work|running"])
-  })
-
   it("文脈メンテの会話の題名が届いていれば、固定表記の代わりに detail へ載る（#1963）", () => {
     dobermanMock.current = {
       "/proj/a": { ...dobermanJob("/proj/a", "streaming"), title: "山田部長の追加" },
@@ -271,24 +233,19 @@ describe("AgentRunsProvider（#1395）", () => {
     notification.enabled = true
     const a = { ...dobermanJob('/proj/a', 'streaming'), chatKey: 'a', jobId: 'a' }
     dobermanMock.current = { a }
-    patrolMock.current = { "/proj/a": {
-      minutes: { status: "running", startedAt: 700 }, work: { status: "stopping", startedAt: 701 }, data: { status: "running", startedAt: 702 },
-    } }
+    // 手動の整備も一括の 1 行だけ（#236）。対象ごとの行は出さない。
+    autoPatrolMock.current = { "/proj/a": { status: "running", startedAt: 700, manual: true } }
     const view = renderHook(() => useAgentRuns(), { wrapper })
     expect(view.result.current.runs.map(r => [r.id, r.target])).toEqual([
       ['a', { kind: 'thread', chatId: 'a' }],
-      ['/proj/a::plan::patrol-minutes', { kind: 'home' }],
-      ['/proj/a::plan::patrol-work', { kind: 'home' }],
-      ['/proj/a::plan::patrol-data', { kind: 'home' }],
+      ['/proj/a::plan::auto-patrol', { kind: 'home' }],
     ])
-    patrolMock.current = { "/proj/a": { minutes: { status: "completed", startedAt: 700 } } }
+    autoPatrolMock.current = {}
     view.rerender()
-    for (const target of ['minutes', 'work', 'data']) {
-      expect(view.result.current.runs.find(r => r.id === `/proj/a::plan::patrol-${target}`)).toMatchObject({ status: 'finished', target: { kind: 'home' } })
-    }
+    expect(view.result.current.runs.find(r => r.id === '/proj/a::plan::auto-patrol')).toMatchObject({ status: 'finished', target: { kind: 'home' } })
     expect(view.result.current.runs.find(r => r.id === 'a')?.target).toEqual({ kind: 'thread', chatId: 'a' })
     await waitFor(() => expect(notification.send).toHaveBeenCalledWith(expect.objectContaining({
-      id: '/proj/a::plan::patrol-minutes', target: { kind: 'home' },
+      id: '/proj/a::plan::auto-patrol', target: { kind: 'home' },
     })))
   })
 

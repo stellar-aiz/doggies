@@ -188,7 +188,7 @@ describe("到達による数え直し（#224）", () => {
 
   it("AC-4: 時期を尋ねなかった（整備中）到達では従来どおり数え直す", async () => {
     mount()
-    act(() => doberman().startPatrol("/a", "minutes"))
+    act(() => doberman().startManualPatrol("/a"))
     arrive("/a")
     expect(mock.due).toHaveLength(0)
     await answerProposal("/a", "ok")

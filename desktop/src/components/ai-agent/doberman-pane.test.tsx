@@ -14,7 +14,7 @@ import type { FocusRequest } from '@/hooks/useWorkspaceFocus'
 import { importedPrompt } from '@/lib/chat-attachments'
 import { i18n } from '@/lib/i18n'
 import { useRegisterViewedWork } from '@/hooks/useCompletionNotifications'
-const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: { conversations: [], invalid: [] } as TestHistory, turnsCalls: [] as string[], turnsGate: undefined as Promise<void> | undefined, turnsError: undefined as Error | undefined, turnsIncomplete: undefined as string | undefined, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as DobermanMinutesStatus, refreshTree: vi.fn(), patrol: null as null | { onError: (e: unknown) => void }, statusCalls: 0, ledger: undefined as DobermanProposalLedger | undefined, sniffGate: undefined as Promise<void> | undefined, listCalls: 0, listGate: undefined as Promise<void> | undefined, listError: undefined as Error | undefined, listProjects: [] as string[], dueReason: undefined as string | undefined }))
+const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: { conversations: [], invalid: [] } as TestHistory, turnsCalls: [] as string[], turnsGate: undefined as Promise<void> | undefined, turnsError: undefined as Error | undefined, turnsIncomplete: undefined as string | undefined, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as DobermanMinutesStatus, refreshTree: vi.fn(), patrol: null as null | { manual?: boolean; onClose: () => void }, due: false, statusCalls: 0, ledger: undefined as DobermanProposalLedger | undefined, sniffGate: undefined as Promise<void> | undefined, listCalls: 0, listGate: undefined as Promise<void> | undefined, listError: undefined as Error | undefined, listProjects: [] as string[], dueReason: undefined as string | undefined }))
 const focus = vi.hoisted(() => ({ request: null as FocusRequest | null, projectPath: null as string | null, startProposal: vi.fn(), dismissProposal: vi.fn() }))
 vi.mock('@/hooks/useWorkspaceFocus', () => ({ useOptionalWorkspaceFocus: () => ({ focusRequest: focus.request, projectPath: focus.projectPath }) }))
 vi.mock('@/hooks/useCompletionNotifications', () => ({ useRegisterViewedWork: vi.fn() }))
@@ -38,7 +38,7 @@ vi.mock('@/lib/doberman', async (importOriginal) => ({
   isCounted: (await importOriginal<typeof import('@/lib/doberman')>()).isCounted,
   runDobermanContextProposalStart: (...args: unknown[]) => focus.startProposal(...args),
   runDobermanDismissProposal: (...args: unknown[]) => focus.dismissProposal(...args),
-  runDobermanPatrolDue: async () => ({ due: false, reason: mock.dueReason }),
+  runDobermanPatrolDue: async () => ({ due: mock.due, reason: mock.dueReason }),
   DOBERMAN_RECENTLY_CHECKED: 'recently_checked',
   DOBERMAN_SNIFF_TARGETS: ['minutes', 'data', 'work'],
   runDobermanSniff: async ({ onProposalLedger }: { onProposalLedger: (ledger: DobermanProposalLedger | undefined) => void }) => {
@@ -82,9 +82,9 @@ vi.mock('@/lib/doberman', async (importOriginal) => ({
   deleteDobermanChat: (...args: unknown[]) => mock.del(...args),
   runDobermanGroomPlan: async () => ({ candidates: [], excluded: [], total_bytes: 0, plan_path: '', notice: '' }),
   runDobermanGroomApply: async () => ({ deleted: [], kept: [], failed: [], freed_bytes: 0 }),
-  runDobermanPatrol: (options: { onError: (e: unknown) => void }) => { mock.patrol = options; return { cancel: () => {} } },
-  DOBERMAN_PATROL_LIMIT: 20,
-  DOBERMAN_PATROL_LIMITS: [20, 50],
+  // 一括整備（自動・手動）。手動の入口は「今すぐ整備する」だけ（#236）。
+  runDobermanAutoPatrol: (options: { manual?: boolean; onClose: () => void }) => { mock.patrol = options; return { cancel: () => {} } },
+  runDobermanPatrolStopped: async () => true,
 }))
 vi.mock('@/lib/project-settings', () => ({ getProjectSetting: async () => null }))
 const makeJob = (key = 'sk1-' + 'a'.repeat(32)): DobermanJob => ({
@@ -98,7 +98,7 @@ const saved = (id: string, title: string): SavedConversation => ({ id, chat_key:
 beforeEach(() => {
   window.HTMLElement.prototype.scrollIntoView = vi.fn()
   mock.reply.mockClear()
-  mock.refreshTree.mockClear(); mock.patrol = null
+  mock.refreshTree.mockClear(); mock.patrol = null; mock.due = false
   tree.paths = []; tree.toggle.mockReset(); tree.clear.mockReset(); importAttachmentMock.mockReset()
   mock.del.mockReset().mockImplementation(async ({ chatKey }: { chatKey: string }) => {
     mock.history.conversations = mock.history.conversations.filter(c => c.id !== chatKey)
@@ -979,49 +979,33 @@ it('おすすめ操作の「容量を減らす」でダイアログを開き、�
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 const WORK_STALE = { unreviewed: [], sniff: { work: { incomplete: 2, absent: 2, complete: 0, tagged: 0, mismatched: 0, unreadable: 0, index: 'stale' } } } as DobermanMinutesStatus
-it('実行中の整備は会話中には出さず、「戻る」で戻ったホームで止められる（#3384）', async () => {
+// 数えた結果が届いたことを「作業」の行で見るための件数。未整備があるだけでは行は出ない（#236）ので、目次を添える。
+const WORK_INDEXED = { ...WORK_STALE, indexes: [{ target: 'work', pages: ['3_Work/ALL_INDEX.md'] }] } as DobermanMinutesStatus
+it('実行中の整備は会話中には出さず、「戻る」で戻ったホームで止められる（#3384・#236）', async () => {
   withTurns()
-  mock.status = WORK_STALE
   mount()
-  fireEvent.click(within(await screen.findByRole('listitem', { name: '作業' })).getByRole('button', { name: '整備する' }))
+  fireEvent.click(await screen.findByRole('button', { name: '今すぐ整備する' }))
+  expect(mock.patrol?.manual).toBe(true)
   fireEvent.click(await screen.findByRole('button', { name: '会話A' }))
   expect(await screen.findByText('回答A')).toBeTruthy()
-  expect(screen.queryByRole('listitem', { name: '作業' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '今すぐ整備する' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '戻る' }))
-  const row = await screen.findByRole('listitem', { name: '作業' })
-  fireEvent.click(within(row).getByRole('button', { name: '停止' }))
-  expect(within(row).getAllByText('停止中…').length).toBeGreaterThan(0)
+  const section = await screen.findByRole('region', { name: '整備' })
+  expect(within(section).getByText('まとめて整備しています')).toBeTruthy()
+  fireEvent.click(within(section).getByRole('button', { name: '停止' }))
+  expect(within(section).getAllByText('停止中…').length).toBeGreaterThan(0)
 })
-it('整備が終わると右のツリーを読み直させる（#3258）', async () => {
-  mock.status = WORK_STALE
+it.each([
+  ['手動', true],
+  ['自動', false],
+])('#236 AC-5: %sの一括整備が終わると右のツリーを読み直させる（#3258）', async (_name, manual) => {
+  mock.due = !manual
   mount()
-  fireEvent.click(within(await screen.findByRole('listitem', { name: '作業' })).getByRole('button', { name: '整備する' }))
+  if (manual) fireEvent.click(await screen.findByRole('button', { name: '今すぐ整備する' }))
+  await waitFor(() => expect(mock.patrol?.manual ?? false).toBe(manual))
   expect(mock.refreshTree).not.toHaveBeenCalled()
-  act(() => mock.patrol!.onError(new Error('boom')))
+  await act(async () => { mock.patrol!.onClose() })
   await waitFor(() => expect(mock.refreshTree).toHaveBeenCalledTimes(1))
-})
-it('整備の後で件数が取り直されたら、結果を消さずに「前回の結果」の見出しをつける（#3258）', async () => {
-  mock.status = WORK_STALE
-  const view = mount()
-  fireEvent.click(within(await screen.findByRole('listitem', { name: '作業' })).getByRole('button', { name: '整備する' }))
-  act(() => mock.patrol!.onError(new Error('boom')))
-  // 実行の直後（終わったときの取り直しだけ）は見出しなし。
-  expect(await screen.findByText('整備が完了しませんでした: boom')).toBeTruthy()
-  await act(async () => {})
-  expect(screen.queryByRole('group', { name: '前回の結果' })).toBeNull()
-  // パネルを開き直しても数え直さない（#221）ので、見出しはつかない。
-  view.rerender(<DobermanChatProvider><DobermanPane avatarActive={false} /></DobermanChatProvider>)
-  view.rerender(<DobermanChatProvider><DobermanPane avatarActive /></DobermanChatProvider>)
-  await act(async () => {})
-  expect(screen.queryByRole('group', { name: '前回の結果' })).toBeNull()
-  // 別の操作（ここでは保存）で件数を取り直すと、結果は残り、前回のものと分かる見出しがつく。
-  fireEvent.click(screen.getByRole('button', { name: '保存 0_KeyContext/charter.md' }))
-  const previous = await screen.findByRole('group', { name: '前回の結果' })
-  expect(within(previous).getByText(/^前回の結果（\d{2}:\d{2}）$/)).toBeTruthy()
-  expect(within(previous).getByText('整備が完了しませんでした: boom')).toBeTruthy()
-  // 次の実行を始めたら入れ替わる。
-  fireEvent.click(within(screen.getByRole('listitem', { name: '作業' })).getByRole('button', { name: '整備する' }))
-  expect(screen.queryByRole('group', { name: '前回の結果' })).toBeNull()
 })
 
 // --- 添付（#3357） ---------------------------------------------------------------
@@ -1565,7 +1549,7 @@ it('#189 AC-1・#221 AC-1: 最初の表示で 1 回だけ一覧を取り、タ�
 it('#221 AC-2: 案件に着いたときの数え直しの途中にタブを 3 往復しても追加の実行は無く、途中経過と結果は反映される', async () => {
   let release = () => {}
   mock.sniffGate = new Promise<void>(resolve => { release = resolve })
-  mock.status = WORK_STALE
+  mock.status = WORK_INDEXED
   const view = mount()
   await waitFor(() => expect(mock.statusCalls).toBe(1))
   bounce(view, 3)
@@ -1592,7 +1576,7 @@ it('#209 AC-1: 件数を取り直す操作を数え直しの途中に 3 回し�
   expect(mock.statusCalls).toBe(3)
 })
 it('#221 AC-3: 数えた案件 A は保持した件数を出し、まだ数えていない案件 B には A の件数も未確認の 0 件も出さない', async () => {
-  mock.status = WORK_STALE
+  mock.status = WORK_INDEXED
   const view = mount()
   expect(await screen.findByRole('listitem', { name: '作業' })).toBeTruthy()
   await flush()

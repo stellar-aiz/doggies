@@ -1,13 +1,10 @@
 import { useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { pendingRequests, useDobermanChat, type DobermanLastPatrol, type DobermanPatrolCheck, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
+import { pendingRequests, useDobermanChat, type DobermanLastPatrol, type DobermanPatrolCheck } from "@/hooks/useDobermanChat"
 import {
-  DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, isCounted, type DobermanPatrolLimit,
-  type DobermanDataSniffCounts, type DobermanDataPatrolResult, type DobermanMinutesSniffCounts, type DobermanMinutesPatrolResult,
-  type DobermanMinutesStatus, type DobermanSniffBuryPlan, type DobermanSniffMaintenance, type DobermanBrokenLink,
-  type DobermanDuplicateId, type DobermanMismatchedTag, type DobermanPatrolRun, type DobermanPatrolTargetRun,
-  type DobermanSniffMoveReport, type DobermanSniffTarget, type DobermanWorkSniffCounts, type DobermanWorkPatrolResult,
+  isCounted, type DobermanMinutesSniffCounts, type DobermanMinutesStatus, type DobermanSniffMaintenance, type DobermanBrokenLink,
+  type DobermanDuplicateId, type DobermanMismatchedTag, type DobermanPatrolRun, type DobermanPatrolTargetRun, type DobermanSniffTarget,
 } from "@/lib/doberman"
 import { Button } from "@/components/ui/button"
 import { StatusNote } from "@/components/ai-agent/status-note"
@@ -15,11 +12,11 @@ import { ThinkingIndicator } from "@/components/ai-agent/thinking-indicator"
 import { MarkdownPreviewDialog } from "@/components/markdown-preview-dialog"
 import { DobermanMaintenanceInitDialog } from "@/components/ai-agent/doberman-maintenance-init-dialog"
 
-// 「整備」の欄（#3208・#3250）。直近の一括整備の結果（#235。台帳の記録で、未整備の件数の数え直しには依らない）と、
-// 対象ごとの整備（`doberman patrol`）の入口・実行中・結果、整備では直らない物を出す。実行の寿命は DobermanChatProvider
-// が持ち、この欄は表示と開始・停止の操作だけ（画面を閉じても実行は止まらない）。同じプロジェクトで走らせる整備は 1 本
-// だけにする（LLM の呼び出しを並べすぎない、#3250）。
-// 対象を足すときは TARGET_ROWS に 1 行と、view に案内・結果の描き方を足す。
+// 「整備」の欄（#3208・#3250）。手動の整備の入口は「今すぐ整備する」（一括の `doberman patrol --all`）1 つで（#236）、
+// 直近の一括整備の結果（#235。台帳の記録で、未整備の件数の数え直しには依らない）と、対象ごとの整備では直らない物・
+// 目次を出す。実行の寿命は DobermanChatProvider が持ち、この欄は表示と開始・停止の操作だけ（画面を閉じても実行は
+// 止まらない）。同じプロジェクトで走らせる整備は 1 本だけにする（LLM の呼び出しを並べすぎない、#3250）。
+// 対象を足すときは TARGET_ROWS と RETAG に 1 行ずつ足す。
 
 /** 端末のローカル時刻の年月日と時分（#225）。表示言語によらず 2026/12/15 10:05 の形にする。 */
 const CHECKED_FORMAT = new Intl.DateTimeFormat("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
@@ -34,14 +31,11 @@ function PatrolCheckNote({ check }: { check: DobermanPatrolCheck }) {
   return known ? <p role="status" className="px-2 pb-2 text-xs text-muted-foreground">{uiT("最終確認: {{at}}", { at: known })}</p> : null
 }
 
-/** 対象ごとの行。表示名と停止の文は描画のたびに引く（言語の切り替えに追随する）。 */
-const TARGET_ROWS: { target: DobermanSniffTarget; label: () => string; stopped: () => string }[] = [
-  { target: "minutes", label: () => uiT("議事録"),
-    stopped: () => uiT("停止しました。補完済みの議事録はそのまま残ります。もう一度押すと残りから続きます。") },
-  { target: "work", label: () => uiT("作業"),
-    stopped: () => uiT("停止しました。補ったタグはそのまま残ります。もう一度押すと残りから続きます。") },
-  { target: "data", label: () => uiT("データ"),
-    stopped: () => uiT("停止しました。作成済みのタグは残ります。もう一度押すと続きから進みます。") },
+/** 対象ごとの行。表示名は描画のたびに引く（言語の切り替えに追随する）。 */
+const TARGET_ROWS: { target: DobermanSniffTarget; label: () => string }[] = [
+  { target: "minutes", label: () => uiT("議事録") },
+  { target: "work", label: () => uiT("作業") },
+  { target: "data", label: () => uiT("データ") },
 ]
 
 /**
@@ -94,30 +88,6 @@ function reasonText(reason: string): string {
     case "invalid_name": return uiT("名前に制御文字を含みます")
     default: return reason
   }
-}
-
-// 動かさないのが当たり前のもの（目次・隠しファイル・ルーチンの定義の置き場 3_Work/Routine/、#3380。
-// MAINTENANCE.md そのもの・一覧にあるフォルダ・チャットの添付の置き場、#3393）。
-// CLI の人向けの表示（`minutes_bury._QUIET`）と同じく 1 件ずつは出さない。
-const QUIET_KEPT = new Set(["hidden", "routine_definitions", "maintenance_file", "listed_folder", "chat_attachments"])
-
-type IndexOutcome = (DobermanMinutesPatrolResult | DobermanWorkPatrolResult | DobermanDataPatrolResult)["index"]["outcome"]
-const INDEX_FAILED = new Set<IndexOutcome>(["write_failed", "refused_unmarked"])
-
-function indexText(outcome: IndexOutcome): string | null {
-  switch (outcome) {
-    case "written": return uiT("目次を更新しました")
-    case "unchanged": return uiT("目次は最新です")
-    case "refused_unmarked": return uiT("doggies が作った目次ではないため、上書きしませんでした")
-    case "write_failed": return uiT("目次を書き込めませんでした（元の内容は残っています）")
-    default: return null
-  }
-}
-
-/** 目次の書き込みの結果。開くのは行の「目次を開く」（`IndexPages`、#3608）で、結果の有無に依らない。 */
-function IndexNote({ index }: { index: { outcome: IndexOutcome } }) {
-  const note = indexText(index.outcome)
-  return note ? <p className={INDEX_FAILED.has(index.outcome) ? "text-destructive" : undefined}>{note}</p> : null
 }
 
 /**
@@ -270,120 +240,6 @@ function rejectionOf(value: { maintenance?: DobermanSniffMaintenance }): ReactNo
   return null
 }
 
-function PathList({ items, describe = reasonText }: { items: { path: string; reason: string }[]; describe?: (reason: string) => string }) {
-  if (items.length === 0) return null
-  return (
-    <ul className="list-disc space-y-0.5 pl-5">
-      {items.map(item => <li key={item.path}>{uiT("{{path}}（{{reason}}）", { path: item.path, reason: describe(item.reason) })}</li>)}
-    </ul>
-  )
-}
-
-/** タグを書けなかったもの（失敗・見送り）と、その理由。 */
-const problemsOf = (results: { path: string; outcome: string; reason: string | null }[] | undefined) =>
-  (results ?? []).filter(item => item.outcome !== "written").map(item => ({ path: item.path, reason: item.reason ?? item.outcome }))
-
-/** 押す前の「何が起きるか」と目次の作り直し。LLM を使う段があるかで、目次の文を変える。 */
-function Plan({ children, llm }: { children: ReactNode; llm: boolean }) {
-  return (
-    <ul className="space-y-0.5 text-xs text-muted-foreground">
-      {children}
-      <li>{llm ? uiT("目次を作り直します。") : uiT("目次を作り直します（LLM は使いません）。")}</li>
-    </ul>
-  )
-}
-
-/**
- * 移動の段の結果（どの対象も同じ形）。移した件数・動かさなかったもの・移動できなかったもの。moved は日付の整理の
- * 文で、MAINTENANCE.md のフォルダへの振り分け（layout が maintenance、#3393）なら行き先と、一覧に無いフォルダの
- * 説明をそれに替える（CLI の `bury.REASON_TEXT` と同じ）。
- */
-function MoveNotes({ bury, moved, data = false, kept: keptText, failed }: {
-  bury: DobermanSniffMoveReport
-  /** 日付の整理で移した件数の文。データは日付の整理が無いので渡さず、data にする。 */
-  moved?: (count: number) => string
-  /**
-   * データ（`data_bury.py`）。一覧のフォルダへの移動と、当てはまらないものの 1 件ずつのフォルダへの移動を
-   * 同じ報告に数えるので、行き先を MAINTENANCE.md のフォルダとは言わない。
-   */
-  data?: boolean
-  kept: (count: number) => string
-  failed: (count: number) => string
-}) {
-  const sorting = bury.layout === "maintenance"
-  const describe = (reason: string) => {
-    if (sorting && reason === "user_folder") return uiT("MAINTENANCE.md に無いフォルダです")
-    // データでは、当てはまらないものも中身を調べれば自分のフォルダへ移る。
-    if (data && reason === "undecided") return uiT("どのフォルダにも当てはまらないと判断しました。中身を調べたら、1 件ずつのフォルダへ移します")
-    return reasonText(reason)
-  }
-  const kept = bury.kept.filter(item => !QUIET_KEPT.has(item.reason))
-  const notMoved = bury.failed.map(item => ({ path: item.from, reason: item.reason }))
-  const count = bury.moved.length
-  return <>
-    {count > 0 && <p>{data ? uiT("フォルダへ移動: {{count}} 件", { count })
-      : sorting || !moved ? uiT("MAINTENANCE.md のフォルダへ移動: {{count}} 件", { count }) : moved(count)}</p>}
-    {kept.length > 0 && <p>{keptText(kept.length)}</p>}
-    <PathList items={kept} describe={describe} />
-    {notMoved.length > 0 && <p className="text-destructive">{failed(notMoved.length)}</p>}
-    <PathList items={notMoved} describe={describe} />
-    {bury.unavailable && <p className="text-destructive">{uiT("移動の結果を読めませんでした")}</p>}
-  </>
-}
-
-function MinutesResult({ result }: { result: DobermanMinutesPatrolResult }) {
-  const { bury, tag, index } = result
-  return <>
-    {/* 押した後に MAINTENANCE.md が壊れた（数えた時点では使えた）ときも、黙って何もしないで終わらせない。 */}
-    {rejectionOf(result)}
-    <MoveNotes bury={bury} moved={count => uiT("月別フォルダへ移動: {{count}} 件", { count })}
-      kept={count => uiT("動かさなかった議事録: {{count}} 件", { count })}
-      failed={count => uiT("移動できなかった議事録: {{count}} 件（元の場所に残っています）", { count })} />
-    {tag.outcome === "processed" && <p>{uiT("議事録のタグを補完: {{count}} 件（処理 {{processed}} 件）", { count: tag.written ?? 0, processed: tag.processed })}</p>}
-    {tag.remaining > 0 && <p>{uiT("残り {{count}} 件。もう一度押すと続きから進みます。", { count: tag.remaining })}</p>}
-    {tag.failed > 0 && <p className="text-destructive">{uiT("失敗: {{count}} 件", { count: tag.failed })}</p>}
-    <PathList items={problemsOf(tag.results)} />
-    <IndexNote index={index} />
-  </>
-}
-
-function WorkResult({ result }: { result: DobermanWorkPatrolResult }) {
-  const { tag, index } = result
-  return <>
-    {/* 押した後に MAINTENANCE.md が壊れた（数えた時点では使えた）ときも、黙って何もしないで終わらせない（#3255）。 */}
-    {rejectionOf(result)}
-    {/* 月・年のフォルダ（#3308）か MAINTENANCE.md のフォルダ（#3393）への移動。議事録の行と同じ形。 */}
-    {result.bury && <MoveNotes bury={result.bury} moved={count => uiT("月・年のフォルダへ移動: {{count}} 件", { count })}
-      kept={count => uiT("動かさなかった作業: {{count}} 件", { count })}
-      failed={count => uiT("移動できなかった作業: {{count}} 件（元の場所に残っています）", { count })} />}
-    {tag.outcome === "processed" && <p>{uiT("作業のタグを補完: {{count}} 件（処理 {{processed}} 件）", { count: tag.written, processed: tag.processed })}</p>}
-    {tag.remaining > 0 && <p>{uiT("残りの作業 {{count}} 件。もう一度押すと続きから進みます。", { count: tag.remaining })}</p>}
-    {tag.failed > 0 && <p className="text-destructive">{uiT("補えなかった作業: {{count}} 件", { count: tag.failed })}</p>}
-    <PathList items={problemsOf(tag.results)} />
-    <IndexNote index={index} />
-  </>
-}
-
-function DataResult({ result }: { result: DobermanDataPatrolResult }) {
-  const { tag, index } = result
-  return <>
-    {/* 押した後に MAINTENANCE.md が壊れた（数えた時点では使えた）ときも、黙って何もしないで終わらせない（#3255）。 */}
-    {rejectionOf(result)}
-    {/* MAINTENANCE.md のフォルダへの振り分け（#3393）。1 件ずつのフォルダへの移動（layout が folder）は今までどおり出さない。 */}
-    {result.bury?.layout === "maintenance" && <MoveNotes bury={result.bury} data
-      kept={count => uiT("動かさなかったデータ: {{count}} 件", { count })}
-      failed={count => uiT("移動できなかったデータ: {{count}} 件（元の場所に残っています）", { count })} />}
-    {/* タグはフォルダごとの TAG.md（#3501）。書いた数とLLM に聞いた回数を出す。 */}
-    {tag.outcome === "processed" && <p>{uiT("タグを書いたフォルダ: {{count}} 件（LLM に聞いた回数 {{processed}} 回）", { count: tag.written, processed: tag.processed })}</p>}
-    {tag.outcome === "nothing_to_do" && <p>{uiT("新しく調べるデータはありませんでした")}</p>}
-    {tag.budget && <p>{uiT("1 回に調べる量の上限に達したので、ここで止めました。")}</p>}
-    {tag.remaining > 0 && <p>{uiT("残り {{count}} 件。もう一度押すと続きから進みます。", { count: tag.remaining })}</p>}
-    {tag.failed > 0 && <p className="text-destructive">{uiT("失敗: {{count}} 件", { count: tag.failed })}</p>}
-    <PathList items={problemsOf(tag.results)} />
-    <IndexNote index={index} />
-  </>
-}
-
 /** 整備では直らない物を数える欄（Issue #94）。どの対象も同じ形。 */
 type TagProblemCounts = Pick<DobermanMinutesSniffCounts, "mismatched" | "unreadable" | "mismatched_items" | "duplicates"
   | "duplicates_total" | "broken_links" | "broken_links_total">
@@ -457,26 +313,6 @@ function TagProblems({ counts, retag }: { counts: TagProblemCounts; retag: strin
   </>
 }
 
-/**
- * 1 行の描き方。整備では直らない物（problems、Issue #94・#115）と押す前の案内（plan）を、数えた件数と選んだ件数
- * （limit）から対象ごとに決める。未整備の件数そのものは出さない（結果は直近の一括整備の記録で示す、#235）。
- * 対象ごとの「整備する」と案内は #236 で外すまで残す。
- * tagging は LLM でタグを補う段があるか（あるときだけ件数を選べる、#3433）。attention は整備では直らない物が
- * あるか（行は出すが「整備する」は出さない、Issue #94）。
- */
-type RowView = {
-  needsWork: boolean
-  attention: boolean
-  tagging: boolean
-  /** MAINTENANCE.md を使えない旨の通知（`rejectionOf`）。あれば押せない（viewOf が付ける）。 */
-  rejected: ReactNode
-  problems: ReactNode
-  plan: ReactNode
-}
-
-/** 対象ごとの件数だけから決まる部分（拒否と attention は viewOf が付ける）。 */
-type CountsView = Omit<RowView, "rejected" | "attention">
-
 type SniffCounts = NonNullable<DobermanMinutesStatus["sniff"]>
 
 /** 整理ルール（MAINTENANCE.md）の無い対象（#9）。数えられて、対象フォルダがあり、maintenance の欄が無いもの。 */
@@ -490,172 +326,45 @@ function rowsWithoutMaintenance(counts: SniffCounts) {
 }
 
 /**
- * しまう予定。sorting は MAINTENANCE.md のフォルダへの振り分けか（CLI の bury.layout が maintenance、#3393）で、
- * そのときだけ振り分け先をまだ判断していない件数（waiting）を数える。一覧の無い organize: month は日付の整理のまま。
+ * 対象の行に出すもの。整備では直らない物（problems、Issue #94・#115）と、MAINTENANCE.md を使えない旨（rejected）。
+ * 整備の開始・件数・押す前の案内は「今すぐ整備する」に一本化した（#236）ので、行には置かない。
  */
-function burial(counts: { movable?: number; bury?: DobermanSniffBuryPlan }) {
-  const sorting = counts.bury?.layout === "maintenance"
-  return { sorting, movable: counts.movable ?? 0, waiting: sorting ? counts.bury?.judge?.remaining ?? 0 : 0 }
+type RowView = {
+  attention: boolean
+  rejected: ReactNode
+  problems: ReactNode
 }
 
-function minutesView(counts: DobermanMinutesSniffCounts, limit: DobermanPatrolLimit): CountsView {
-  const { sorting, movable, waiting } = burial(counts)
-  return {
-    needsWork: counts.incomplete > 0 || counts.index === "stale" || movable > 0 || waiting > 0,
-    tagging: counts.incomplete > 0,
-    problems: <TagProblems counts={counts} retag={uiT("議事録の先頭のタグ（--- で囲んだ部分）を直すか消すと、次の整備で付け直します。")} />,
-    plan: <Plan llm={counts.incomplete > 0 || waiting > 0}>
-      {movable > 0 && <li>{sorting
-        ? uiT("議事録 {{count}} 件を MAINTENANCE.md のフォルダへ移します。", { count: movable })
-        : uiT("先月までの議事録 {{count}} 件を月別フォルダへ移します。", { count: movable })}</li>}
-      {waiting > 0 && <li>{uiT("「整備する」を押すと、ドーベルマンが整理ルールに沿って、AI で最大 {{limit}} 件の議事録の保存先を選びます。合うフォルダがない議事録は、今の場所に残します。", { limit: DOBERMAN_JUDGE_LIMIT })}</li>}
-      {counts.incomplete > 0 && <li>{uiT("LLM で古い順に最大 {{limit}} 件、タグ（参加者・話題など）を補完します。残りはもう一度押すと続きから進みます。", { limit })}</li>}
-    </Plan>,
-  }
+/** 形の違うタグの直し方（対象ごと）。 */
+const RETAG: Record<DobermanSniffTarget, () => string> = {
+  minutes: () => uiT("議事録の先頭のタグ（--- で囲んだ部分）を直すか消すと、次の整備で付け直します。"),
+  work: () => uiT("作業フォルダの TAG.md を直すか消すと、次の整備で付け直します。"),
+  data: () => uiT("データのフォルダの TAG.md を直すか消すと、次の整備で付け直します。"),
 }
 
-// 人が書いた目次（unmarked）は patrol が上書きしないので、行を出す理由にしない（議事録と同じ）。
-// 移せる作業・振り分けを待つ作業があるだけでも押せる（#3308・#3393。月が替わっても目次は古くならないので、
-// 目次の状態では分からない）。
-function workView(counts: DobermanWorkSniffCounts, limit: DobermanPatrolLimit): CountsView {
-  const { sorting, movable, waiting } = burial(counts)
-  return {
-    needsWork: counts.incomplete > 0 || counts.index === "stale" || movable > 0 || waiting > 0,
-    tagging: counts.incomplete > 0,
-    problems: <TagProblems counts={counts} retag={uiT("作業フォルダの TAG.md を直すか消すと、次の整備で付け直します。")} />,
-    plan: <Plan llm={counts.incomplete > 0 || waiting > 0}>
-      {movable > 0 && <li>{sorting
-        ? uiT("作業 {{count}} 件を MAINTENANCE.md のフォルダへ移します（名前は変えません）。", { count: movable })
-        : uiT("先月までの作業 {{count}} 件を月・年のフォルダへ移します（名前は変えません）。", { count: movable })}</li>}
-      {waiting > 0 && <li>{uiT("「整備する」を押すと、ドーベルマンが整理ルールに沿って、AI で最大 {{limit}} 件の作業の保存先を選びます。合うフォルダがない作業は、今の場所に残します。", { limit: DOBERMAN_JUDGE_LIMIT })}</li>}
-      {counts.incomplete > 0 && <li>{uiT("LLM で新しい順に最大 {{limit}} 件、タグの空の項目を補います。値のある項目は書き換えません。残りはもう一度押すと続きから進みます。", { limit })}</li>}
-    </Plan>,
-  }
-}
-
-// 移す件数は MAINTENANCE.md のフォルダへの振り分け（#3393）のときだけ数える。1 件ずつのフォルダへの移動は
-// 今までどおり、調べる件数だけで出す。
-function dataView(counts: DobermanDataSniffCounts, limit: DobermanPatrolLimit): CountsView {
-  const llm = counts.incomplete > 0
-  const { sorting, waiting } = burial(counts)
-  const movable = sorting ? counts.movable ?? 0 : 0
-  return {
-    needsWork: llm || counts.index === "stale" || movable > 0 || waiting > 0,
-    tagging: llm,
-    problems: <TagProblems counts={counts} retag={uiT("データのフォルダの TAG.md を直すか消すと、次の整備で付け直します。")} />,
-    plan: <Plan llm={llm || waiting > 0}>
-      {movable > 0 && <li>{uiT("データ {{count}} 件を、MAINTENANCE.md の一覧のフォルダか、1 件ずつ日付と短い名前のフォルダへ移します。", { count: movable })}</li>}
-      {waiting > 0 && <li>{uiT("「整備する」を押すと、ドーベルマンが整理ルールに沿って、AI で最大 {{limit}} 件のデータの保存先を選びます。合うフォルダがないデータは、中身を調べたあと、日付と短い名前を付けたフォルダに 1 件ずつ移します。月ごとに整理する設定なら、年月のフォルダの下に作ります。", { limit: DOBERMAN_JUDGE_LIMIT })}</li>}
-      {llm && <li>{uiT("1 回で最大 {{limit}} 件を LLM で調べます。調べるときはファイルの中身を読みます（同期フォルダでは、そのときにダウンロードされます）。", { limit })}</li>}
-    </Plan>,
-  }
-}
-
-/**
- * 数えられた対象の描き方。数えていない・数えられなかったら undefined。MAINTENANCE.md が拒否されて
- * いれば、patrol はその対象で何もしないので押せるようにしない（#3255・#3393）。
- */
-function viewOf(target: DobermanSniffTarget, counts: SniffCounts, limit: DobermanPatrolLimit): RowView | undefined {
+/** 数えられた対象の描き方。数えていない・数えられなかったら undefined。 */
+function viewOf(target: DobermanSniffTarget, counts: SniffCounts): RowView | undefined {
   const value = counts[target]
   if (!value || "error" in value) return undefined
-  const view = target === "minutes" ? minutesView(value as DobermanMinutesSniffCounts, limit)
-    : target === "work" ? workView(value as DobermanWorkSniffCounts, limit)
-    : dataView(value as DobermanDataSniffCounts, limit)
-  const rejected = rejectionOf(value)
-  return { ...view, rejected, attention: hasTagProblems(value), needsWork: !rejected && view.needsWork }
+  return { attention: hasTagProblems(value), rejected: rejectionOf(value), problems: <TagProblems counts={value} retag={RETAG[target]()} /> }
 }
 
-/** 1 回に LLM で補う件数を選ぶ（#3433）。既定は 20 件で、まとまった滞留には 50 件を選べる。 */
-function LimitChoice({ value, disabled, onChange }: { value: DobermanPatrolLimit; disabled: boolean; onChange: (limit: DobermanPatrolLimit) => void }) {
-  return (
-    <div role="group" aria-label={uiT("1 回の件数")} className="flex shrink-0 gap-0.5 rounded-lg bg-muted p-0.5">
-      {DOBERMAN_PATROL_LIMITS.map(limit => (
-        <Button key={limit} variant="ghost" size="sm" disabled={disabled} aria-pressed={value === limit} onClick={() => onChange(limit)}
-          className={value === limit ? "h-7 rounded-md bg-background px-2.5 text-xs shadow-sm" : "h-7 rounded-md px-2.5 text-xs text-muted-foreground"}>
-          {uiT("{{count}} 件", { count: limit })}
-        </Button>
-      ))}
-    </div>
-  )
-}
-
-function SniffResult({ result }: { result: NonNullable<DobermanPatrolJob["result"]> }) {
-  return (
-    <div className="space-y-1 text-xs" role="status">
-      {result.target === "minutes" && <MinutesResult result={result} />}
-      {result.target === "work" && <WorkResult result={result} />}
-      {result.target === "data" && <DataResult result={result} />}
-    </div>
-  )
-}
-
-const isRunning = (job: DobermanPatrolJob | undefined) => job?.status === "running" || job?.status === "stopping"
-
-/** `HH:MM`（その日のうちに見返す前提なので日付は出さない）。 */
-const clockText = (at: number) => {
-  const d = new Date(at)
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
-}
-
-/**
- * 終わった実行の結果の枠（#3258）。終わった後で件数が取り直されたら（previous）、今の件数と並べて読み違えないよう、
- * 区切り線と「前回の結果（HH:MM）」の見出しを付けて薄く出す。結果は消さない（失敗した対象などを後から見返せる）。
- */
-function PreviousFrame({ job, children }: { job: DobermanPatrolJob; children: ReactNode }) {
-  if (!job.previous) return <>{children}</>
-  return (
-    <div role="group" aria-label={uiT("前回の結果")} className="space-y-1 border-t pt-2 opacity-70">
-      <p className="text-xs text-muted-foreground">{uiT("前回の結果（{{time}}）", { time: clockText(job.finishedAt ?? job.startedAt) })}</p>
-      {children}
-    </div>
-  )
-}
-
-function SniffRow({ projectDir, label, stopped, view, pages, job, otherRunning, limit, onLimit, onStart, onStop }: {
+/** 対象ごとの行。整備では直らない物・整理ルールを使えない旨・目次への入口だけを出す（#236）。 */
+function SniffRow({ projectDir, label, view, pages }: {
   projectDir: string
   label: string
-  stopped: string
   view: RowView | undefined
-  /** 目次の実在する全ページ（#3608）。整備の結果の有無に依らず、あれば「目次を開く」を出す。 */
+  /** 目次の実在する全ページ（#3608）。あれば「目次を開く」を出す。 */
   pages: string[]
-  job: DobermanPatrolJob | undefined
-  /** 同じプロジェクトでほかの対象の整備が走っている（終わるまで押せない）。 */
-  otherRunning: boolean
-  limit: DobermanPatrolLimit
-  onLimit: (limit: DobermanPatrolLimit) => void
-  onStart: () => void
-  onStop: () => void
 }) {
-  const running = isRunning(job)
-  const waitNote = uiT("ほかの整備が終わると押せます")
   return (
     <li className="space-y-2 rounded-xl border px-3 py-2.5" aria-label={label}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 text-xs text-muted-foreground">
-          <p className="text-sm font-medium text-foreground">{label}</p>
-          {view?.problems}
-          <IndexPages projectDir={projectDir} label={uiT("目次を開く")} pages={pages} />
-        </div>
-        {running
-          ? <Button variant="outline" size="sm" disabled={job?.status === "stopping"} onClick={onStop}>{job?.status === "stopping" ? uiT("停止中…") : uiT("停止")}</Button>
-          : view?.needsWork && <div className="flex items-center gap-2">
-            {view.tagging && <LimitChoice value={limit} disabled={otherRunning} onChange={onLimit} />}
-            <Button size="sm" disabled={otherRunning} title={otherRunning ? waitNote : undefined} onClick={onStart}>{uiT("整備する")}</Button>
-          </div>}
+      <div className="min-w-0 text-xs text-muted-foreground">
+        <p className="text-sm font-medium text-foreground">{label}</p>
+        {view?.problems}
+        <IndexPages projectDir={projectDir} label={uiT("目次を開く")} pages={pages} />
       </div>
-      {!running && view?.needsWork && otherRunning && <p className="text-xs text-muted-foreground">{waitNote}</p>}
-      {!running && view?.rejected}
-      {!running && view?.needsWork && view.plan}
-      {/* patrol は途中経過を出さないので、進み具合は経過時間で示す。 */}
-      {running && <div className="flex items-baseline gap-1">
-        <p role="status" className="text-xs">{job?.status === "stopping" ? uiT("停止中…") : uiT("整備中…")}</p>
-        <ThinkingIndicator startedAt={job?.startedAt} />
-      </div>}
-      {job && !running && <PreviousFrame job={job}>
-        {job.status === "completed" && job.result && <SniffResult result={job.result} />}
-        {job.status === "stopped" && <StatusNote tone="muted" role="status">{stopped}</StatusNote>}
-        {job.status === "failed" && <StatusNote tone="error" role="alert">{uiT("整備が完了しませんでした: {{value0}}", { value0: job.error ?? "" })}</StatusNote>}
-      </PreviousFrame>}
+      {view?.rejected}
     </li>
   )
 }
@@ -785,18 +494,18 @@ function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
 }
 
 /**
- * 「今すぐ整備する」（#226）と、直近の一括整備の結果（#235）。押すと確認なしで全対象を整備する。何をするかは
- * 押す前から常に書いておく。ほかの整備が動いている間は押せない。整備中は結果を出さず、終わったら新しい結果に替える。
+ * 「今すぐ整備する」（#226）と、直近の一括整備の結果（#235）。手動の整備の入口はこれ 1 つ（#236）。押すと確認なしで
+ * 全対象を整備する。何をするかは押す前から常に書いておく。ほかの整備が動いている間は押せない。整備中は結果を出さず、終わったら新しい結果に替える。
  * 手動の終わり方の知らせは、結果に出ない「始めなかった」（busy）だけ出す（自動と手動で結果を二重に出さない）。
  */
-function ManualPatrolRow({ busy, last, running, disabled, onStart }: { busy: boolean; last?: DobermanLastPatrol; running: boolean; disabled: boolean; onStart: () => void }) {
+function ManualPatrolRow({ busy, last, running, onStart }: { busy: boolean; last?: DobermanLastPatrol; running: boolean; onStart: () => void }) {
   return <li className="space-y-2 rounded-xl border px-3 py-2.5" aria-label={uiT("まとめて整備")}>
     <div className="flex items-center justify-between gap-2">
       <div>
         <p className="text-sm font-medium">{uiT("まとめて整備")}</p>
         <p className="text-xs text-muted-foreground">{uiT("議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。")}</p>
       </div>
-      <Button size="sm" variant="outline" className="shrink-0" disabled={disabled} onClick={onStart}>{uiT("今すぐ整備する")}</Button>
+      <Button size="sm" variant="outline" className="shrink-0" disabled={running} onClick={onStart}>{uiT("今すぐ整備する")}</Button>
     </div>
     {!running && busy && <StatusNote tone="muted" role="status">{uiT("ほかの整備が実行中のため、始めませんでした。")}</StatusNote>}
     {!running && last && <LastPatrolNotes last={last} />}
@@ -804,14 +513,14 @@ function ManualPatrolRow({ busy, last, running, disabled, onStart }: { busy: boo
 }
 
 /**
- * 整備では直らない物（Issue #94）も MAINTENANCE.md の問題も実行も結果も目次も無い対象の行は出さない。
- * 目次がある対象の行には、整備の結果の有無に依らず「目次を開く」を出す。ルーチンの目次（Issue #94。整備の対象では
+ * 整備では直らない物（Issue #94）も MAINTENANCE.md の問題も目次も無い対象の行は出さない（未整備があるだけでは
+ * 出さない。整備は「今すぐ整備する」が全対象をまとめて行う、#236）。目次がある対象の行には「目次を開く」を出す。ルーチンの目次（Issue #94。整備の対象では
  * ない）はルーチンの行にまとめる（#3608）。対象の行が 1 つも無くても、「今すぐ整備する」と直近の一括整備の結果（#226・
  * #235）があるので欄は出す。未整備の件数・数えている途中・数えられなかったことは出さない（#235）。
  */
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrolBusy = {}, patrolChecks = {}, lastPatrols = {}, select, proposalStatus, refreshMinutes, dismissProposal, tidyStatus = {} } = useDobermanChat()
+  const { minutes, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrolBusy = {}, patrolChecks = {}, lastPatrols = {}, select, proposalStatus, refreshMinutes, dismissProposal, tidyStatus = {} } = useDobermanChat()
   // 「提案を見送る」（Issue #120）の実行中と、見送れなかったときの知らせ。
   const [dismissing, setDismissing] = useState(false)
   const [dismissFailure, setDismissFailure] = useState<{ tone: 'muted' | 'error'; text: string } | null>(null)
@@ -828,8 +537,6 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   const [maintenanceTargets, setMaintenanceTargets] = useState<DobermanSniffTarget[] | null>(null)
   // 自動整備（#3489）の間は手動の整備を押せない。止めるのは「作業」の一覧の行から来るこの欄で。
   const autoPatrol = autoPatrols[projectDir]
-  // 選んだ件数は欄を開いている間だけ覚える。開き直すと既定の 20 件に戻る（#3433）。
-  const [limits, setLimits] = useState<Partial<Record<DobermanSniffTarget, DobermanPatrolLimit>>>({})
   const status = minutes[projectDir]
   const proposal = proposalStatus[projectDir]
   const tidy = tidyStatus[projectDir]
@@ -846,14 +553,11 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   const counts = status?.sniff ?? {}
   // 数え終えていない間は、整理ルールの有無が確定していない（#9）。件数や数えている途中であることは出さない（#235）。
   const counting = (status?.pending ?? []).length > 0 && !status?.failed
-  const jobs = patrols[projectDir] ?? {}
-  const runningTarget = TARGET_ROWS.find(({ target }) => isRunning(jobs[target]))?.target
   const indexes = status?.indexes ?? []
   const rows = TARGET_ROWS.map(row => {
-    const limit = limits[row.target] ?? DOBERMAN_PATROL_LIMIT
     const pages = indexes.find(index => "target" in index && index.target === row.target)?.pages ?? []
-    return { ...row, limit, view: viewOf(row.target, counts, limit), pages, job: jobs[row.target] }
-  }).filter(row => row.view?.needsWork || row.view?.attention || row.view?.rejected || row.job || row.pages.length > 0)
+    return { ...row, view: viewOf(row.target, counts), pages }
+  }).filter(row => row.view?.attention || row.view?.rejected || row.pages.length > 0)
   const routinePages = indexes.find(index => "target" in index && index.target === "routine")?.pages ?? []
   // 整理ルールの無い対象（#9）。数えている途中は確定していないので出さない。
   const withoutMaintenance = counting ? [] : rowsWithoutMaintenance(counts)
@@ -873,7 +577,6 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
       </div>}
       <ul className="space-y-2">
         <ManualPatrolRow busy={manualPatrolBusy[projectDir] === true} last={lastPatrols[projectDir]} running={autoPatrol !== undefined}
-          disabled={autoPatrol !== undefined || runningTarget !== undefined}
           onStart={() => startManualPatrol(projectDir)} />
         {(proposal || tidy) && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5">
           <div>
@@ -907,10 +610,7 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
           </div>
           <Button size="sm" variant="outline" onClick={() => setMaintenanceTargets(withoutMaintenance.map(row => row.target))}>{uiT("標準のルールを置く")}</Button>
         </li>}
-        {rows.map(({ target, label, stopped, limit, view, pages, job }) => <SniffRow key={target} projectDir={projectDir} label={label()} stopped={stopped()}
-          view={view} pages={pages} job={job} otherRunning={autoPatrol !== undefined || (runningTarget !== undefined && runningTarget !== target)}
-          limit={limit} onLimit={next => setLimits(prev => ({ ...prev, [target]: next }))}
-          onStart={() => startPatrol(projectDir, target, limit)} onStop={() => stopPatrol(projectDir, target)} />)}
+        {rows.map(({ target, label, view, pages }) => <SniffRow key={target} projectDir={projectDir} label={label()} view={view} pages={pages} />)}
         {routinePages.length > 0 && <li className="space-y-1 rounded-xl border px-3 py-2.5" aria-label={uiT("ルーチン")}>
           <p className="text-sm font-medium">{uiT("ルーチン")}</p>
           <IndexPages projectDir={projectDir} label={uiT("目次を開く")} pages={routinePages} />

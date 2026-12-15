@@ -17,9 +17,6 @@ const ACTIVITY_LABELS = {
   "maintaining-context": "文脈をメンテ中",
   "correcting-minutes": "議事録を修正中",
   "preparing-meeting": "次回会議の準備中",
-  "tidying-minutes": "議事録を整備中",
-  "tidying-work": "作業を整備中",
-  "tidying-data": "データを整備中",
   "tidying-all": "自動で整備中",
 } satisfies Record<AgentRunActivity, import("@/lib/ui-message").UiMessageKey>
 

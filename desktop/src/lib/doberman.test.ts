@@ -7,7 +7,7 @@ const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }))
 vi.mock("./doggies", () => ({ spawnDoggies: spawnMock }))
 vi.mock("./project-settings", () => ({ getProjectSetting: async () => "codex" }))
 
-import { dobermanPatrolRun, runDobermanAutoPatrol, runDobermanGroomApply, runDobermanGroomPlan, runDobermanPatrol, runDobermanPatrolDue, runDobermanSniff } from "./doberman"
+import { dobermanPatrolRun, runDobermanAutoPatrol, runDobermanGroomApply, runDobermanGroomPlan, runDobermanPatrolDue, runDobermanSniff } from "./doberman"
 import type { DobermanBrokenLink, DobermanDuplicateId, DobermanMinutesStatus, DobermanMismatchedTag, DobermanPatrolAllResult, DobermanPatrolRun, DobermanPatrolTargetRun, DobermanWorkSniffCounts } from "./doberman"
 import patrolOutput from "./doberman-patrol-output.fixture.jsonl?raw"
 import sniffOutput from "./doberman-sniff-output.fixture.jsonl?raw"
@@ -189,29 +189,18 @@ describe("整備の helper（#3208）", () => {
     expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "patrol", "--backend", "codex", "--auto", "--json", "--", "/project"])
   })
 
+  // 手動の整備も一括（`--all`）だけ（#236）。対象別の `--target` は Desktop から起動しない。
   const start = () => {
     const handlers = { onResult: vi.fn(), onClose: vi.fn(), onError: vi.fn() }
-    const run = runDobermanPatrol({ repoRoot: "/repo", projectDir: "/project", target: "minutes", ...handlers })
+    const run = runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", manual: true, ...handlers })
     return { run, ...handlers }
   }
 
-  it("プロジェクトの backend と上限 20 件（判断も 20 件）を明示して起動し、patrol_completed を結果として渡す", async () => {
-    const result = { target: "minutes", tag: { outcome: "processed", processed: 1, failed: 0, remaining: 0 }, index: { outcome: "written" } }
-    emits(envelope("patrol_completed", result))
-    const { onResult, onClose } = start()
+  it("#236: 手動の整備は --all で起動し、--target・--limit を渡さない", async () => {
+    emits(envelope("patrol_all_completed", { outcome: "done" }))
+    const { onClose } = start()
     await vi.waitFor(() => expect(onClose).toHaveBeenCalled())
-    expect(onResult).toHaveBeenCalledWith(result)
-    const options = spawnMock.mock.calls[0][0]
-    expect(options.args).toEqual(["doberman", "patrol", "--backend", "codex", "--json", "--target", "minutes", "--limit", "20", "--judge-limit", "20", "--", "/project"])
-    expect(options.secretCapabilities).toEqual(["codex"])
-  })
-
-  it("#3433: 50 件を選んだら補完の上限だけを 50 件にし、しまう先の判断は 20 件のままにする", async () => {
-    emits(envelope("patrol_completed", { target: "data" }))
-    const onClose = vi.fn()
-    runDobermanPatrol({ repoRoot: "/repo", projectDir: "/project", target: "data", limit: 50, onResult: vi.fn(), onClose, onError: vi.fn() })
-    await vi.waitFor(() => expect(onClose).toHaveBeenCalled())
-    expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "patrol", "--backend", "codex", "--json", "--target", "data", "--limit", "50", "--judge-limit", "20", "--", "/project"])
+    expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "patrol", "--backend", "codex", "--all", "--json", "--", "/project"])
   })
 
   it("error の envelope は失敗として渡す", async () => {
