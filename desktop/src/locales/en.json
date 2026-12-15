@@ -1336,5 +1336,6 @@
   "メンションにすぐ返信しています": "Replying to mentions instantly",
   "自分が送ったメンションに、確かめずにスレッドへ返信します。チャンネルの全員に見えます。": "Replies to your mentions are posted to the thread without review. Everyone in the channel can see them.",
   "自動では送らず、確認に回しました。": "Not sent automatically; held for your review. ",
-  "自動で送った返信": "Reply sent automatically"
+  "自動で送った返信": "Reply sent automatically",
+  "送れませんでした。確かめてから送ってください。": "It could not be sent. Review it before sending."
 }

@@ -1,9 +1,9 @@
-// チャットのメンションの lib（#177 第 4 段）。起動の形と、行の解釈。
+// チャットのメンションの lib（#177 第 4・5 段）。起動の形、標準入力の指示（モード・停止）、行の解釈。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { SpawnDoggiesOptions } from "@/lib/doggies"
 
 const cli = vi.hoisted(() => ({
-  calls: [] as SpawnDoggiesOptions[], killed: 0, terminated: 0, terminateFails: false, backend: "claude" as string,
+  calls: [] as SpawnDoggiesOptions[], killed: 0, lines: [] as string[], writeFails: false, backend: "claude" as string,
   gate: null as Promise<void> | null,
 }))
 vi.mock("@/lib/doggies", () => ({
@@ -12,7 +12,8 @@ vi.mock("@/lib/doggies", () => ({
     await cli.gate
     return {
       kill: async () => { cli.killed++ },
-      terminate: async () => { cli.terminated++; if (cli.terminateFails) throw new Error("not supported") },
+      terminate: async () => { throw new Error("react watch is not stopped by SIGTERM") },
+      writeLine: async (line: string) => { if (cli.writeFails) throw new Error("closed"); cli.lines.push(line) },
     }
   },
 }))
@@ -22,47 +23,84 @@ import { canReceiveMentions, listMentions, mentionText, needsUser, runReactWatch
 
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
 const mention = (more: Partial<Mention>) => ({ text: "", status: "draft", ...more }) as Mention
+const watch = (more: Partial<Parameters<typeof runReactWatch>[0]> = {}) =>
+  runReactWatch({ repoRoot: "r", projectDir: "/p", instant: false, onEvent: () => {}, ...more })
+const STOP = JSON.stringify({ command: "stop" })
+const mode = (instant: boolean) => JSON.stringify({ command: "mode", instant })
 
-beforeEach(() => { cli.calls = []; cli.killed = 0; cli.terminated = 0; cli.terminateFails = false; cli.backend = "claude"; cli.gate = null })
+beforeEach(() => { cli.calls = []; cli.killed = 0; cli.lines = []; cli.writeFails = false; cli.backend = "claude"; cli.gate = null })
 afterEach(() => { vi.useRealTimers() })
 
 describe("runReactWatch", () => {
-  it("watch に --backend を付けず、決めた LLM の鍵だけを渡す", async () => {
+  it("watch に --backend を付けず、決めた LLM の鍵だけを渡し、起動の 1 行でモードを渡す", async () => {
     cli.backend = "codex"
     const onStarted = vi.fn()
-    runReactWatch({ repoRoot: "r", projectDir: "/p", onEvent: () => {}, onStarted })
+    watch({ onStarted, instant: true })
     await flush()
     expect(cli.calls[0].args).toEqual(["react", "watch", "--json", "--", "/p"])
     expect(cli.calls[0].secretCapabilities).toEqual(["codex"])
+    expect(cli.calls[0].stdinLine).toBe(mode(true))
     expect(onStarted).toHaveBeenCalledWith("codex")
+  })
+
+  it("切り替えると 1 行で送り、同じモードなら送らない", async () => {
+    const run = watch()
+    await flush()
+    run.setInstant(false)
+    run.setInstant(true)
+    run.setInstant(false)
+    await flush()
+    expect(cli.lines).toEqual([mode(true), mode(false)])
+  })
+
+  it("起動の途中で切り替えたら、起動したところで今のモードを送る", async () => {
+    let open = () => {}
+    cli.gate = new Promise((resolve) => { open = resolve })
+    const run = watch()
+    await flush()
+    run.setInstant(true)
+    open()
+    await flush()
+    expect(cli.calls[0].stdinLine).toBe(mode(false))
+    expect(cli.lines).toEqual([mode(true)])
+  })
+
+  it("モードを書けなければ、確認モードに戻せないかもしれないので止める", async () => {
+    const run = watch({ instant: true })
+    await flush()
+    cli.writeFails = true
+    run.setInstant(false)
+    await flush()
+    expect(cli.killed).toBe(1)
   })
 
   it("起動する前に止めたら起動せず、終わりを 1 回知らせる", async () => {
     const onClose = vi.fn()
-    runReactWatch({ repoRoot: "r", projectDir: "/p", onEvent: () => {}, onClose }).stop()
+    watch({ onClose }).stop()
     await flush()
     expect(cli.calls).toHaveLength(0)
     expect(onClose).toHaveBeenCalledWith({ code: null, signal: null })
   })
 
-  it("起動した後に止めたら SIGTERM で頼み、待っても終わらなければプロセスツリーごと止める", async () => {
+  it("起動した後に止めたら stop の 1 行で頼み、待っても終わらなければプロセスツリーごと止める", async () => {
     vi.useFakeTimers()
-    const run = runReactWatch({ repoRoot: "r", projectDir: "/p", onEvent: () => {} })
+    const run = watch()
     await flush()
     run.stop()
     run.stop()
+    run.setInstant(true) // 止めた後は送らない
     await flush()
-    expect([cli.terminated, cli.killed]).toEqual([1, 0])
+    expect([cli.lines, cli.killed]).toEqual([[STOP], 0])
     await vi.advanceTimersByTimeAsync(STOP_GRACE_MS - 1)
     expect(cli.killed).toBe(0)
     await vi.advanceTimersByTimeAsync(1)
     expect(cli.killed).toBe(1)
   })
 
-  it("SIGTERM で終われば、強くは止めない", async () => {
+  it("stop の 1 行で終われば、強くは止めない", async () => {
     vi.useFakeTimers()
     const onClose = vi.fn()
-    const run = runReactWatch({ repoRoot: "r", projectDir: "/p", onEvent: () => {}, onClose })
+    const run = watch({ onClose })
     await flush()
     run.stop()
     await flush()
@@ -72,34 +110,34 @@ describe("runReactWatch", () => {
     expect(onClose).toHaveBeenCalledWith({ code: 0, signal: null })
   })
 
-  it("SIGTERM を送れなければ、すぐプロセスツリーごと止める", async () => {
-    cli.terminateFails = true
-    const run = runReactWatch({ repoRoot: "r", projectDir: "/p", onEvent: () => {} })
+  it("stop の 1 行を書けなければ、すぐプロセスツリーごと止める", async () => {
+    const run = watch()
     await flush()
+    cli.writeFails = true
     run.stop()
     await flush()
     expect(cli.killed).toBe(1)
   })
 
-  it("起動の途中で止めたら、起動できたところで SIGTERM を送る", async () => {
+  it("起動の途中で止めたら、起動できたところで stop の 1 行を送る", async () => {
     let open = () => {}
     cli.gate = new Promise((resolve) => { open = resolve })
     const onStarted = vi.fn()
-    const run = runReactWatch({ repoRoot: "r", projectDir: "/p", onEvent: () => {}, onStarted })
+    const run = watch({ onStarted })
     await flush()
     expect(cli.calls).toHaveLength(1)
     run.stop()
-    expect(cli.terminated).toBe(0)
+    expect(cli.lines).toEqual([])
     open()
     await flush()
-    expect(cli.terminated).toBe(1)
+    expect(cli.lines).toEqual([STOP])
     expect(onStarted).not.toHaveBeenCalled()
   })
 
   it("LLM の設定を読めなければ起動せず、失敗を知らせる", async () => {
     cli.backend = "other"
     const onError = vi.fn()
-    runReactWatch({ repoRoot: "r", projectDir: "/p", onEvent: () => {}, onError })
+    watch({ onError })
     await flush()
     expect(cli.calls).toHaveLength(0)
     expect(onError).toHaveBeenCalledTimes(1)

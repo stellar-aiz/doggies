@@ -129,7 +129,7 @@ const ROWS=[
 ];
 export function runReactWatch({onEvent,onStarted}){
   setTimeout(()=>{onStarted?.('claude');onEvent({event:'react_status',payload:{state:'watching',detail_code:null,message:null}})},30);
-  return {stop(){}};
+  return {stop(){},setInstant(){}};
 }
 // 即時返答（第 5 段）の場面の行：自動で送った物・作っている物・確認に回した物（10 分超え・切り替え前）・要確認
 const INSTANT_ROWS=[

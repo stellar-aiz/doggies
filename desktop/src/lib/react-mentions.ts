@@ -35,7 +35,7 @@ export type Mention = {
    */
   auto: MentionAuto | null
 }
-export type MentionAuto = 'sent' | 'before_switch' | 'too_late' | 'connection_changed' | 'checks_failed'
+export type MentionAuto = 'sent' | 'before_switch' | 'too_late' | 'connection_changed' | 'checks_failed' | 'send_failed'
 
 export type MentionAction = 'send' | 'resend' | 'delivered' | 'discard'
 
@@ -60,34 +60,44 @@ export type ReactStatus = { state: ReactWatchState; detail_code: string | null; 
 export type ReactWatchRun = {
   /** 止める。止めた後も `onClose` は来る。 */
   stop: () => void
+  /** 即時返答（確かめずに送る）を切り替える。起動の途中なら、起動したときに送る。 */
+  setInstant: (instant: boolean) => void
 }
 
 /**
- * 止めるときに SIGTERM を送ってから、終わるのを待つ間。watch は SIGTERM を標準入力が閉じたのと同じに扱い、答えを作っている
- * 犬を止めてその回を数えずに 1 秒かからず終わる。受け取りの通信の途中ならそれを待つが、そこで強く止めても数え違いは起きない。
+ * 止めるときに `{"command":"stop"}` を送ってから、終わるのを待つ間。watch は標準入力が閉じたのと同じに止まり、答えを作っている
+ * 犬を止めてその回を数えずに 1 秒かからず終わる。受け取り・送信の通信の途中ならそれを待つが、そこで強く止めても数え違いは
+ * 起きない。
  */
 export const STOP_GRACE_MS = 5_000
 
+const modeLine = (instant: boolean) => JSON.stringify({ command: 'mode', instant })
+
 /**
- * 案件 1 つの `react watch` を起動する。標準入力は閉じずに持つ（watch は標準入力が閉じても終わるので、Desktop が落ちても
- * 残らない）。止めるときは SIGTERM で頼み、{@link STOP_GRACE_MS} 待っても終わらなければプロセスツリーごと止める。強く止めると
- * 答えを作っている途中のメンションが 1 回失敗として数えられるので、先に頼む。Windows には SIGTERM が届かないので、待った後に
- * 強く止まる（src-tauri の `terminate_process`）。答えを作る犬が LLM を使うので、LLM の鍵を渡す。watch 自身は
+ * 案件 1 つの `react watch` を起動する。標準入力は閉じずに持ち（watch は標準入力が閉じても終わるので、Desktop が落ちても
+ * 残らない）、JSON の 1 行で指示を送る。起動直後の 1 行で即時返答かを渡す。止めるときは stop の 1 行で頼み、
+ * {@link STOP_GRACE_MS} 待っても終わらなければプロセスツリーごと止める（強く止めると、答えを作っている途中のメンションが 1 回
+ * 失敗として数えられる）。どの OS でも同じ止め方。答えを作る犬が LLM を使うので、LLM の鍵を渡す。watch 自身は
  * `--backend` を受け取らない（犬が設定から決める）ので、`spawnLlmDoggies` ではなく鍵だけを決めて起動する。
  * `onStarted` は起動できたときに、渡した LLM の名前で呼ぶ。起動できなければ `onError`。起動する前に止めたときも
  * `onClose`（code は null）を呼ぶので、呼び手は終わりを必ず 1 回受け取る。
  */
 export function runReactWatch(options: Pick<SpawnDoggiesOptions, 'repoRoot' | 'onEvent' | 'onClose' | 'onError'> & {
   projectDir: string
+  /** 起動するときのモード。 */
+  instant: boolean
   onStarted?: (backend: SecretCapability) => void
 }): ReactWatchRun {
   let handle: DoggiesHandle | null = null
   let stopped = false
   let closed = false
+  let instant = options.instant
   let grace: ReturnType<typeof setTimeout> | undefined
+  // モードを書けなければ、確認モードに戻せないかもしれないので止める（予定外の終わりとして起動し直す）
+  const send = (h: DoggiesHandle, next: boolean) => void h.writeLine(modeLine(next)).catch(() => h.kill().catch(() => {}))
   const terminate = (h: DoggiesHandle) => {
     const kill = () => { if (!closed) void h.kill().catch(() => {}) }
-    void h.terminate().catch(kill)
+    void h.writeLine(JSON.stringify({ command: 'stop' })).catch(kill)
     grace = setTimeout(kill, STOP_GRACE_MS)
   }
   void resolveLlmBackend(options.repoRoot, options.projectDir)
@@ -97,6 +107,7 @@ export function runReactWatch(options: Pick<SpawnDoggiesOptions, 'repoRoot' | 'o
         repoRoot: options.repoRoot,
         args: ['react', 'watch', '--json', '--', options.projectDir],
         secretCapabilities: [backend],
+        stdinLine: modeLine(instant),
         onEvent: options.onEvent,
         onClose: (result) => {
           closed = true
@@ -105,8 +116,10 @@ export function runReactWatch(options: Pick<SpawnDoggiesOptions, 'repoRoot' | 'o
         },
         onError: options.onError,
       })
-      if (stopped) terminate(handle)
-      else options.onStarted?.(backend)
+      if (stopped) return terminate(handle)
+      options.onStarted?.(backend)
+      // 起動している間に切り替えたら、今のモードを送り直す
+      if (instant !== options.instant) send(handle, instant)
     })
     .catch((e: unknown) => options.onError?.(e))
   return {
@@ -114,6 +127,11 @@ export function runReactWatch(options: Pick<SpawnDoggiesOptions, 'repoRoot' | 'o
       if (stopped) return
       stopped = true
       if (handle) terminate(handle)
+    },
+    setInstant: (next) => {
+      if (next === instant) return
+      instant = next
+      if (handle && !stopped) send(handle, next)
     },
   }
 }

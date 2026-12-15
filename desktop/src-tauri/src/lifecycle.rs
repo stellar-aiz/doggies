@@ -323,6 +323,8 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                             | "list_partial"
                             | "connectors_failed"
                             | "replied"
+                            | "instant_on"
+                            | "instant_off"
                     )
                 }),
             "state" => event == "react_mentions"
@@ -336,7 +338,9 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                 && value
                     .as_str()
                     .is_some_and(|s| matches!(s, "send" | "resend" | "delivered" | "discard")),
-            "ok" | "expected" | "auto_restart" => event == "react_mentions" && value.is_boolean(),
+            "ok" | "expected" | "auto_restart" | "instant" => {
+                event == "react_mentions" && value.is_boolean()
+            }
             "scroll_x" | "scroll_y" => value
                 .as_i64()
                 .is_some_and(|n| (-1_000_000..=1_000_000).contains(&n)),
@@ -544,9 +548,9 @@ mod tests {
             let sent = json!({"event":"react_mentions", "mention_action":"exited", "expected":false, "state":state, "code":1, "duration_ms":2_592_000_000_u64, "received_count":3, "drafted_count":2, "failed_count":1});
             assert_eq!(renderer_fields(sent.clone()).unwrap(), sent);
         }
-        let started = json!({"event":"react_mentions", "mention_action":"started", "llm_backend":"codex", "auto_restart":true});
+        let started = json!({"event":"react_mentions", "mention_action":"started", "llm_backend":"codex", "auto_restart":true, "instant":true});
         assert_eq!(renderer_fields(started.clone()).unwrap(), started);
-        for action in ["stopped", "resumed", "save_failed", "list_failed", "list_partial", "connectors_failed"] {
+        for action in ["stopped", "resumed", "save_failed", "list_failed", "list_partial", "connectors_failed", "instant_on", "instant_off"] {
             let sent = json!({"event":"react_mentions", "mention_action":action});
             assert_eq!(renderer_fields(sent.clone()).unwrap(), sent);
         }
@@ -565,7 +569,7 @@ mod tests {
             json!({"event":"react_mentions"})
         );
         assert_eq!(
-            renderer_fields(json!({"event":"agent_tab", "mention_action":"started", "state":"watching", "ok":true, "duration_ms":1_000_001})).unwrap(),
+            renderer_fields(json!({"event":"agent_tab", "mention_action":"started", "state":"watching", "ok":true, "instant":true, "duration_ms":1_000_001})).unwrap(),
             json!({"event":"agent_tab"})
         );
     }

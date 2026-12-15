@@ -7,8 +7,13 @@ import type { DoggiesEnvelope, SpawnDoggiesOptions } from "@/lib/doggies"
 import type { Mention } from "@/lib/react-mentions"
 
 type Emit = (event: string, payload: unknown) => void
-/** `terminated` は SIGTERM を受けた（偽の watch はそれで終わる）、`killed` はプロセスツリーごと止められた。 */
-type FakeWatch = { options: SpawnDoggiesOptions; emit: Emit; close: (code: number | null) => void; killed: boolean; terminated: boolean }
+/**
+ * `terminated` は stop の 1 行を受けた（偽の watch はそれで終わる）、`killed` はプロセスツリーごと止められた。`lines` は起動の
+ * 1 行の後に受けた行。
+ */
+type FakeWatch = {
+  options: SpawnDoggiesOptions; emit: Emit; close: (code: number | null) => void; killed: boolean; terminated: boolean; lines: string[]
+}
 const cli = vi.hoisted(() => ({
   calls: [] as SpawnDoggiesOptions[],
   watches: [] as FakeWatch[],
@@ -31,11 +36,15 @@ vi.mock("@/lib/doggies", () => ({
     const close = (code: number | null) => { if (!closed) { closed = true; options.onClose?.({ code, signal: code === null ? 9 : null }) } }
     const verb = options.args.slice(0, 2).join(" ")
     if (verb === "react watch") {
-      const watch: FakeWatch = { options, emit, close, killed: false, terminated: false }
+      const watch: FakeWatch = { options, emit, close, killed: false, terminated: false, lines: [] }
       cli.watches.push(watch)
       return {
         kill: async () => { watch.killed = true; queueMicrotask(() => close(null)) },
-        terminate: async () => { watch.terminated = true; queueMicrotask(() => close(0)) },
+        terminate: async () => { throw new Error("react watch is not stopped by SIGTERM") },
+        writeLine: async (line: string) => {
+          watch.lines.push(line)
+          if (JSON.parse(line).command === "stop") { watch.terminated = true; queueMicrotask(() => close(0)) }
+        },
       }
     }
     if (verb === "react list") {
@@ -43,14 +52,14 @@ vi.mock("@/lib/doggies", () => ({
       const answer = () => { if (rows) emit("react_listed", { mentions: rows, errors }); close(rows && errors.length ? 1 : 0) }
       if (cli.held) cli.held.push(answer)
       else queueMicrotask(answer)
-      return { kill: async () => {}, terminate: async () => {} }
+      return { kill: async () => {}, terminate: async () => {}, writeLine: async () => {} }
     }
     queueMicrotask(() => {
       if (verb === "connector list") emit("connectors_listed", { connectors: [{ name: "any-chat", status: "installed", provides: cli.provides }] })
       else if (verb === "react reply") return cli.reply(emit, close)
       close(0)
     })
-    return { kill: async () => {}, terminate: async () => {} }
+    return { kill: async () => {}, terminate: async () => {}, writeLine: async () => {} }
   },
 }))
 vi.mock("@/lib/project-settings", () => ({ getProjectSetting: async () => cli.backend }))
@@ -116,7 +125,7 @@ describe("起動と停止", () => {
     expect(cli.watches[0].options.args).toEqual(["react", "watch", "--json", "--", "/proj/a"])
     expect(cli.watches[0].options.secretCapabilities).toEqual(["claude"])
     expect(of("react list")).toHaveLength(1)
-    expect(records()[0]).toEqual({ event: "react_mentions", mention_action: "started", llm_backend: "claude", auto_restart: false })
+    expect(records()[0]).toEqual({ event: "react_mentions", mention_action: "started", llm_backend: "claude", auto_restart: false, instant: false })
     await act(async () => ctx.open("/proj/a"))
     await pass()
     expect(cli.watches).toHaveLength(1)
@@ -205,6 +214,43 @@ describe("起動と停止", () => {
     expect(cli.watches[0].terminated).toBe(true)
     expect(cli.watches[1].options.secretCapabilities).toEqual(["codex"])
     expect(live()).toHaveLength(1)
+  })
+})
+
+describe("即時返答", () => {
+  const mode = (instant: boolean) => JSON.stringify({ command: "mode", instant })
+
+  it("起動の 1 行で端末に覚えたモードを渡し、切り替えは動いている watch に 1 行で送って覚える", async () => {
+    saved.set("doggies.react-mentions.instant", JSON.stringify(["/proj/b"]))
+    mount(["/proj/a", "/proj/b"])
+    await pass()
+    expect(cli.watches.map((w) => [w.options.args.at(-1), w.options.stdinLine])).toEqual([["/proj/a", mode(false)], ["/proj/b", mode(true)]])
+    expect(records().filter((r) => r.mention_action === "started").map((r) => r.instant)).toEqual([false, true])
+    expect(ctx.instant).toEqual(["/proj/b"])
+
+    await act(async () => ctx.setInstant("/proj/a", true))
+    await act(async () => ctx.setInstant("/proj/a", true))
+    await pass()
+    expect(cli.watches[0].lines).toEqual([mode(true)])
+    expect(JSON.parse(saved.get("doggies.react-mentions.instant")!)).toEqual(["/proj/b", "/proj/a"])
+    expect(records().at(-1)).toEqual({ event: "react_mentions", mention_action: "instant_on" })
+
+    await act(async () => ctx.setInstant("/proj/b", false))
+    await pass()
+    expect(cli.watches[1].lines).toEqual([mode(false)])
+    expect(ctx.instant).toEqual(["/proj/a"])
+    expect(records().at(-1)).toEqual({ event: "react_mentions", mention_action: "instant_off" })
+  })
+
+  it("起動し直した watch にも今のモードを渡す", async () => {
+    mount()
+    await pass()
+    await act(async () => ctx.setInstant("/proj/a", true))
+    cli.backend = "codex"
+    await act(async () => cli.llmChanged!())
+    await pass()
+    expect(cli.watches).toHaveLength(2)
+    expect(cli.watches[1].options.stdinLine).toBe(mode(true))
   })
 })
 

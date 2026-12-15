@@ -12,7 +12,7 @@ const PROJECT = "/proj/a"
 type Emit = (event: string, payload: unknown) => void
 const cli = vi.hoisted(() => ({
   calls: [] as SpawnDoggiesOptions[],
-  watches: [] as { emit: Emit; stopped: boolean }[],
+  watches: [] as { emit: Emit; stopped: boolean; first: string | undefined; lines: string[] }[],
   rows: [] as unknown[],
   errors: [] as unknown[],
   reply: null as unknown as (emit: Emit, close: (code: number) => void) => void,
@@ -27,9 +27,16 @@ vi.mock("@/lib/doggies", () => ({
     const close = (code: number | null) => options.onClose?.({ code, signal: null })
     const verb = options.args.slice(0, 2).join(" ")
     if (verb === "react watch") {
-      const watch = { emit, stopped: false }
+      const watch = { emit, stopped: false, first: options.stdinLine, lines: [] as string[] }
       cli.watches.push(watch)
-      return { kill: async () => { watch.stopped = true; close(null) }, terminate: async () => { watch.stopped = true; close(0) } }
+      return {
+        kill: async () => { watch.stopped = true; close(null) },
+        terminate: async () => {},
+        writeLine: async (line: string) => {
+          watch.lines.push(line)
+          if (JSON.parse(line).command === "stop") { watch.stopped = true; close(0) }
+        },
+      }
     }
     queueMicrotask(() => {
       if (verb === "connector list") emit("connectors_listed", { connectors: [{ name: "any-chat", status: "installed", provides: ["mentions"] }] })
@@ -37,7 +44,7 @@ vi.mock("@/lib/doggies", () => ({
       else if (verb === "react reply") return cli.reply(emit, close)
       close(0)
     })
-    return { kill: async () => {}, terminate: async () => {} }
+    return { kill: async () => {}, terminate: async () => {}, writeLine: async () => {} }
   },
 }))
 vi.mock("@/lib/project-settings", () => ({ getProjectSetting: async () => "claude" }))
@@ -171,6 +178,53 @@ describe("会議の前", () => {
     await click(screen.getByRole("button", { name: "再開" }))
     expect(cli.watches.filter((w) => !w.stopped)).toHaveLength(1)
     localStorage.removeItem("doggies.react-mentions.stopped")
+  })
+})
+
+describe("即時返答（第 5 段）", () => {
+  const mode = (instant: boolean) => JSON.stringify({ command: "mode", instant })
+  afterEach(() => localStorage.removeItem("doggies.react-mentions.instant"))
+
+  it("「すぐ返信する」は、全員に見えることを示してもう一度押したときだけ切り替える。戻すときは聞かない", async () => {
+    await renderPane()
+    expect(cli.watches[0].first).toBe(mode(false))
+    await act(async () => cli.watches[0].emit("react_status", { state: "watching", detail_code: null, message: null }))
+    const tab = screen.getByRole("tab", { name: "すぐ返信する" })
+    await act(async () => { fireEvent.mouseDown(tab, { button: 0 }) })
+    await flush()
+    const ask = screen.getByRole("alertdialog")
+    expect(ask.textContent).toContain("案件の資料の内容が、チャンネルの全員に見えます。")
+    await click(within(ask).getByRole("button", { name: "キャンセル" }))
+    expect(cli.watches[0].lines).toEqual([])
+
+    await act(async () => { fireEvent.mouseDown(screen.getByRole("tab", { name: "すぐ返信する" }), { button: 0 }) })
+    await flush()
+    await click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "すぐ返信にする" }))
+    expect(cli.watches[0].lines).toEqual([mode(true)])
+    expect(screen.getByRole("region", { name: "メンションの見張り" }).textContent).toContain("メンションにすぐ返信しています")
+
+    await act(async () => { fireEvent.mouseDown(screen.getByRole("tab", { name: "確かめてから送る" }), { button: 0 }) })
+    await flush()
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    expect(cli.watches[0].lines).toEqual([mode(true), mode(false)])
+  })
+
+  it("自動で送った行と、確認に回した行とその理由を出す", async () => {
+    localStorage.setItem("doggies.react-mentions.instant", JSON.stringify([PROJECT]))
+    cli.rows = [
+      row({ id: "m1", status: "sent", auto: "sent", sent_text: "初稿の期限は 12/14 です。" }),
+      row({ id: "m2", sha256: "bb", at: "2026-12-15T14:05:00+09:00", text: "<@U1> 会場はどこ？", auto: "too_late" }),
+    ]
+    await renderPane()
+    expect(cli.watches[0].first).toBe(mode(true))
+    const list = screen.getByRole("region", { name: "メンション" })
+    expect(list.textContent).toContain("自動で送信済み")
+    expect(list.textContent).toContain("確認に回しました")
+    await click(within(list).getByText("会場はどこ？"))
+    expect(within(dialog()).getByRole("status").textContent).toBe(
+      "自動では送らず、確認に回しました。メンションから 10 分を過ぎてから、下書きができました。")
+    await click(within(dialog()).getByText("初稿の期限はいつ？"))
+    expect(within(dialog()).getByText("自動で送った返信")).toBeTruthy()
   })
 })
 

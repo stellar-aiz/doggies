@@ -69,8 +69,9 @@ type Slot = {
  */
 export function ReactMentionsProvider({ children }: { children: ReactNode }) {
   const [projects, setProjects] = useState<Record<string, ProjectMentions>>({})
-  // 即時返答の案件。端末の側に置き、案件のフォルダからは変えられない。watch に伝えるのは第 5 段の実装で足す
+  // 即時返答の案件。端末の側に置き、案件のフォルダからは変えられない。watch には起動の 1 行と切り替えの 1 行で伝える
   const [instant, setInstantDirs] = useState<string[]>(() => readDirs(INSTANT_KEY))
+  const instantRef = useRef(instant)
   const slots = useRef(new Map<string, Slot>())
   const stopped = useRef<Set<string> | null>(null)
   const isStopped = (dir: string) => (stopped.current ??= new Set(readDirs(STOPPED_KEY))).has(dir)
@@ -177,7 +178,10 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
     watch.run = runReactWatch({
       repoRoot: REPO_ROOT,
       projectDir: dir,
-      onStarted: (backend) => recordAppDiagnostic({ event: "react_mentions", mention_action: "started", llm_backend: backend, auto_restart: auto }),
+      instant: instantRef.current.includes(dir),
+      onStarted: (backend) => recordAppDiagnostic({
+        event: "react_mentions", mention_action: "started", llm_backend: backend, auto_restart: auto, instant: instantRef.current.includes(dir),
+      }),
       onEvent: (envelope) => onEvent(dir, watch, envelope),
       onClose: (result) => ended(dir, watch, result?.code ?? null),
       onError: () => ended(dir, watch, null),
@@ -322,12 +326,14 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
   }, [stopWatch])
 
   const setInstant = useCallback((dir: string, on: boolean) => {
-    setInstantDirs((prev) => {
-      const next = on ? [...new Set([...prev, dir])] : prev.filter((d) => d !== dir)
-      try { localStorage.setItem(INSTANT_KEY, JSON.stringify(next)) }
-      catch { recordAppDiagnostic({ event: "react_mentions", mention_action: "save_failed" }) }
-      return next
-    })
+    if (instantRef.current.includes(dir) === on) return
+    const next = on ? [...instantRef.current, dir] : instantRef.current.filter((d) => d !== dir)
+    instantRef.current = next
+    setInstantDirs(next)
+    try { localStorage.setItem(INSTANT_KEY, JSON.stringify(next)) }
+    catch { recordAppDiagnostic({ event: "react_mentions", mention_action: "save_failed" }) }
+    recordAppDiagnostic({ event: "react_mentions", mention_action: on ? "instant_on" : "instant_off" })
+    slots.current.get(dir)?.current?.run?.setInstant(on)
   }, [])
 
   const value = useMemo<ReactMentionsContextType>(

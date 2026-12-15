@@ -39,6 +39,7 @@ const HELD_REASON: Record<Exclude<MentionAuto, "sent">, UiMessageKey> = {
   too_late: "メンションから 10 分を過ぎてから、下書きができました。",
   connection_changed: "受け取った後に、チャットの宛先の設定が変わりました。",
   checks_failed: "送る前の検査で止めました。下書きの文を確かめてください。",
+  send_failed: "送れませんでした。確かめてから送ってください。",
 }
 const isHeld = (m: Mention): boolean => m.status === "draft" && m.auto !== null && m.auto !== "sent"
 const statusLabel = (m: Mention): UiMessageKey =>
