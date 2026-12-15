@@ -282,6 +282,7 @@ def test_ac7_all_calls_failing_is_not_done_and_resumes_without_waiting_a_week(tm
     # 再開する対象が残る確認は片付いていないので、確認日時を送らない（画面は前回の日時のまま、#225）
     payload = _invoke(tmp_path, "--due")[1]
     assert payload.pop("check_id")  # 自動整備に渡す確認の識別子（#238）
+    assert payload.pop("proposal")["status"] == "baseline"  # 調べ直した確認は提案も判定する（#249）
     assert payload == {"due": True, "reason": "resume", "last": last}
 
     # AC-8: 答えるようになれば、続きから進めて完了にする
@@ -957,11 +958,9 @@ def test_223_ac4_auto_and_manual_runs_ignore_the_recent_check(tmp_path, monkeypa
 
 def test_223_ac5_logs_and_doctor_tell_skipped_from_unchanged(tmp_path, monkeypatch, children, capsys):
     _seed(tmp_path)
-    assert _invoke(tmp_path, "--due")[1] == {
-        "due": False,
-        "reason": "not_yet",
-        "last": None,
-    }
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload.pop("proposal")["status"] == "baseline"
+    assert payload == {"due": False, "reason": "not_yet", "last": None}
     _at(monkeypatch, minutes=30)
     assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
     unchanged, skipped = (event["payload"] for event in _due_events(tmp_path))
@@ -1418,3 +1417,210 @@ def test_238_ac8_a_failed_write_does_not_settle_and_settling_scans_nothing(tmp_p
     _at(monkeypatch, minutes=20)
     scans.clear()
     assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet" and scans
+
+
+# ---------------------------------------------------------------------------
+# Issue #249: キーコンテクストの新しい提案の要否は、案件に着いたときの確認（--due）と手動の整備でだけ判定する
+# ---------------------------------------------------------------------------
+
+_PROPOSALS = Path(".doggies/doberman/context-proposals.json")
+
+
+def _bodies(monkeypatch) -> list[int]:
+    """提案のために議事録の本文を読んだ回数（``minutes_ledger.current_bodies`` の呼び出し）。"""
+    from doggies.commands.doberman import minutes_ledger
+
+    calls: list[int] = []
+    original = minutes_ledger.current_bodies
+
+    def counted(project):
+        calls.append(1)
+        return original(project)
+
+    monkeypatch.setattr(minutes_ledger, "current_bodies", counted)
+    return calls
+
+
+def _key_context(project: Path, chars: int) -> None:
+    _write(project / "0_KeyContext" / "charter.md", "あ" * chars)
+
+
+def _proposals(project: Path) -> dict:
+    return json.loads((project / _PROPOSALS).read_text(encoding="utf-8"))
+
+
+def _launch(project: Path, payload: dict) -> None:
+    """Desktop が判定の答えの会話を起動できた（更新案は生成の開始、整理は最初のターン）。"""
+    from doggies.commands.doberman import context_proposals
+
+    proposal = payload["proposal"]
+    if proposal["status"] == "checking":
+        context_proposals.begin_generation(project, proposal["chat_key"])
+    if tidy := proposal.get("tidy_start"):
+        context_proposals.tidy_turn(project, tidy["chat_key"])
+
+
+def _proposal_cli(project: Path, *args: str) -> dict:
+    result = CliRunner().invoke(cli, ["doberman", "context-proposal", *args, "--", str(project)])
+    [line] = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
+    assert line["event"] == "context_proposal_started", result.output
+    return line["payload"]
+
+
+def test_249_ac1_recent_revisit_reads_no_minutes_for_proposals(tmp_path, monkeypatch, children):
+    _indexed(tmp_path, monkeypatch)
+    first = _invoke(tmp_path, "--due")[1]
+    assert first["reason"] == "not_yet" and first["proposal"]["status"] == "baseline"
+    bodies = _bodies(monkeypatch)
+    _seed(tmp_path, minutes=2)  # 60 分未満の新しい議事録は次の確認で拾う
+    _at(monkeypatch, minutes=59, seconds=59)
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload["reason"] == "recently_checked" and "proposal" not in payload and bodies == []
+    assert _due_events(tmp_path)[-1]["payload"]["proposal"] is None
+    _at(monkeypatch, minutes=60)
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload["reason"] == "changed" and payload["proposal"]["status"] == "checking" and bodies
+
+
+def test_249_ac2_minutes_and_key_context_changes_are_each_checked(tmp_path, monkeypatch, children):
+    _indexed(tmp_path, monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["proposal"]["status"] == "baseline"
+    # 議事録を増やした: 確認対象の再訪で更新案を判定する
+    _seed(tmp_path, minutes=2)
+    _at(monkeypatch, minutes=60)
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload["proposal"]["status"] == "checking"
+    _launch(tmp_path, payload)
+    assert _invoke(tmp_path, "--auto")[0] == 0  # 他の 3 対象は自動整備が片付ける
+
+    # キーコンテクストだけを上限超えに編集した: 他の 3 対象に変更が無くても整理を判定する
+    other = tmp_path / "other"
+    _indexed(other, monkeypatch)
+    assert _invoke(other, "--due")[1]["proposal"]["status"] == "baseline"
+    _key_context(other, 6000)
+    _at(monkeypatch, minutes=120)
+    payload = _invoke(other, "--due")[1]
+    assert payload["reason"] == "not_yet" and payload["proposal"]["status"] == "no_proposal"
+    tidy = payload["proposal"]["tidy_start"]["chat_key"]
+    # 同じ入力（同じ版）に出し終えたら、次の確認で重ねて提案しない
+    from doggies.commands.doberman import context_proposals
+
+    context_proposals.tidy_turn(other, tidy)
+    context_proposals.tidy_proposed(other, tidy)
+    _at(monkeypatch, minutes=180)
+    payload = _invoke(other, "--due")[1]
+    assert "tidy_start" not in payload["proposal"]
+    assert [row["chat_key"] for row in payload["proposal"]["waiting"]] == [tidy]
+
+
+def test_249_ac3_disabled_stopped_and_running_start_no_proposal_check(tmp_path, monkeypatch, children):
+    _indexed(tmp_path, monkeypatch)
+    _key_context(tmp_path, 6000)
+    bodies = _bodies(monkeypatch)
+    CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "false"])
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload["reason"] == "disabled" and "proposal" not in payload
+    CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "true"])
+    _put_ledger(tmp_path, outcome="stopped_by_user", stopped_at=_ago(minutes=5), auto_stopped_at=_ago(minutes=5))
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload["reason"] == "stopped_today" and "proposal" not in payload
+    with patrol_all.acquire_patrol_lock(tmp_path):
+        payload = _invoke(tmp_path, "--due")[1]
+    assert payload["reason"] == "running" and "proposal" not in payload
+    assert bodies == [] and not (tmp_path / _PROPOSALS).exists()
+
+    # 手動の整備の判定は、無効・当日停止にかかわらず 1 回判定し、設定・当日停止・確認の記録を変えない
+    CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "false"])
+    ledger = (tmp_path / _LEDGER).read_text(encoding="utf-8")
+    assert not (tmp_path / _CHECK).exists()
+    manual = _proposal_cli(tmp_path)
+    assert manual["status"] == "baseline" and manual["tidy_start"] and len(bodies) == 1
+    assert (tmp_path / _LEDGER).read_text(encoding="utf-8") == ledger and not (tmp_path / _CHECK).exists()
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "disabled"
+
+
+def test_249_ac5_reply_check_decides_tidy_without_reading_minutes(tmp_path, monkeypatch, children):
+    _indexed(tmp_path, monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["proposal"]["status"] == "baseline"
+    _key_context(tmp_path, 6000)  # 反映で上限を超えた
+    bodies = _bodies(monkeypatch)
+    reply = _proposal_cli(tmp_path, "--tidy")
+    assert reply["status"] == "tidy_only" and reply["tidy_start"] and bodies == []
+
+
+def test_249_ac6_failed_or_unlaunched_checks_are_checked_again(tmp_path, monkeypatch, children):
+    from doggies.commands.doberman import context_proposals
+
+    _indexed(tmp_path, monkeypatch)
+    # 判定の失敗: 確認を記録せず、5 分後の再訪で通常の判定に戻す（他の 3 対象は変更なし）
+    original = context_proposals.start
+    monkeypatch.setattr(context_proposals, "start", lambda project, **_: (_ for _ in ()).throw(OSError("busy")))
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload["reason"] == "not_yet" and payload["proposal"] == {"status": "failed", "reason": "OSError"}
+    assert not (tmp_path / _CHECK).exists()
+    monkeypatch.setattr(context_proposals, "start", original)
+    _at(monkeypatch, minutes=5)
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload["reason"] == "not_yet" and payload["proposal"]["status"] == "baseline"
+
+    # 提案不要: 5 分後は省く
+    _at(monkeypatch, minutes=10)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
+
+    # 会話を割り当てたが起動できなかった（Desktop の起動の失敗・中断）: 5 分後の再訪で通常の判定に戻す
+    _seed(tmp_path, minutes=2)
+    _at(monkeypatch, minutes=70)
+    assigned = _invoke(tmp_path, "--due")[1]
+    assert assigned["reason"] == "changed" and assigned["proposal"]["status"] == "checking"
+    # 自動整備は判定の識別子を受け取り、正常に終えて確認を片付けた（#238）
+    assert _invoke(tmp_path, "--auto", "--check-id", assigned["check_id"])[0] == 0
+    assert _check(tmp_path)["settled_by"]
+    _at(monkeypatch, minutes=75)
+    retry = _invoke(tmp_path, "--due")[1]
+    assert retry["reason"] == "not_yet" and retry["proposal"]["status"] == "checking"
+    assert _due_events(tmp_path)[-1]["payload"]["unlaunched"] == ["proposal"]
+    # 起動できたら、生成の成否にかかわらず 5 分後は省く。返事待ちだけでは再試行しない
+    _launch(tmp_path, retry)
+    _at(monkeypatch, minutes=80)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
+
+    # 診断: 起動・省略・失敗の理由を区別できる
+    events = [event["payload"] for event in _due_events(tmp_path)]
+    assert [(e["reason"], e["proposal"], e["unlaunched"]) for e in events] == [
+        ("not_yet", "failed", []),
+        ("not_yet", "baseline", []),
+        ("recently_checked", None, []),
+        ("changed", "checking", []),
+        ("not_yet", "checking", ["proposal"]),
+        ("recently_checked", None, []),
+    ]
+    entry = doctor._vocabulary_entry("patrol_due_checked", events[4])
+    assert (entry["proposal"], entry["unlaunched"]) == ("checking", ["proposal"])
+    failed = doctor._vocabulary_entry("context_proposal_check_failed", {"reason": "OSError"})
+    assert failed["reason"] == "OSError"
+
+
+def test_249_ac7_failed_generations_wait_for_the_next_check(tmp_path, monkeypatch, children):
+    from doggies.commands.doberman import context_proposals
+
+    _indexed(tmp_path, monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["proposal"]["status"] == "baseline"
+    _seed(tmp_path, minutes=2)
+    assert _invoke(tmp_path, "--auto")[0] == 0
+    # 同じ入力の生成に 2 回失敗した（起動はできた）
+    for minutes in (60, 120):
+        _at(monkeypatch, minutes=minutes)
+        payload = _invoke(tmp_path, "--due")[1]
+        assert payload["proposal"]["status"] == "checking"
+        _launch(tmp_path, payload)
+    # 旧記録に 2 回と残っていても同じ
+    state = _proposals(tmp_path)
+    state["arrivals"]["proposal"]["attempts"] = 2
+    (tmp_path / _PROPOSALS).write_text(json.dumps(state), encoding="utf-8")
+    _at(monkeypatch, minutes=125)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"  # 5 分後は再試行しない
+    _at(monkeypatch, minutes=180)
+    assert _invoke(tmp_path, "--due")[1]["proposal"]["status"] == "checking"  # 60 分後に 3 回目
+    assert _proposal_cli(tmp_path)["status"] == "checking"  # 手動の整備でも試せる
+    assert all(len(record) == 2 for record in [_proposals(tmp_path)["arrivals"]["proposal"]])
+    assert "attempts" not in context_proposals._load(tmp_path)

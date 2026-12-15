@@ -116,7 +116,8 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 ``patrol_due_checked`` の ``checked_at``（直近の正常な確認の日時。無ければ null）にだけ残す（#248）。要約では
 ``checked_age_s`` と run の時刻で読む（``settled`` は #248 より前の run だけが持つ、片付いた確認の日時を送ったか）。
 ``previous_settled`` が true なら、直近の確認は変更ありだが、その ``check_id`` を受け取った自動整備が全対象を
-正常に終えたので省いた（#238）。
+正常に終えたので省いた（#238）。提案の判定（#249）は ``proposal``（調べ直した run だけ）と
+``unlaunched``（始まっていない会話。あれば 60 分以内でも調べ直す）で読む（``patrol_all.CHECK_DIAGNOSTICS``）。
 自動整備の ``patrol_check_settled`` は片付けを記録したか（``settled``）と、しなかった理由を出す（理由の一覧は
 ``patrol_all.CHECK_DIAGNOSTICS``）。記録しなければ次の到達は従来どおり調べ直す。手動の ``--all`` は記録しない。
 ``patrol_check_unreadable`` は記録が読めない（``invalid_shape``・未来の時刻の ``future``・例外の型）ので未確認とした。
@@ -133,7 +134,7 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する
 ・``due due=… reason=… check_id=… last=<id>|none``・``due skipped=busy``・``due_failed``・``started
 trigger=auto|manual``・``manual skipped=busy``（#226）・``stop_requested``・``finished [trigger=manual status=…]
 outcome=…``・``stop_recorded``・``stop_record_failed``・``context_tidy_start_failed``（#3735）・``last
-skipped=stale``。末尾に ``project=``。
+skipped=stale``・``context_proposal …``・``context_*_start skipped=running``（#249）。末尾に ``project=``。
 Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[doberman-history]`` を確認する（#189）。
 ``started reason=first``（初回・失敗後）・``started reason=retry``（再試行）・``started reason=unlisted``
 （一覧に無い終了済みの会話を選んだ）・``reused``（取得済みの一覧を使い回した）・``skipped=loading``（取得中）・
