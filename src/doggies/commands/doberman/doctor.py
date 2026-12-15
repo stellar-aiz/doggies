@@ -101,12 +101,21 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 - summary の失敗理由（``failed_reasons``）にも同じ表を当てる（理由にだけ出る ``free_up_not_deleted`` を足した
   ``_LEGACY_REASONS``）。イベントから数えた失敗と同じ 1 件が 2 つの名前で並ばない。表に無い名前は書かれたまま出す
 自動整備（``patrol --auto``・``--due``・``--stopped``）は、実行の種類 ``patrol-all``（host と子）・``patrol-due``
-（時期の判定。失敗か ``patrol_source_skipped`` を含む run と、時間を計測した直近の 1 件）・
+（時期の判定。失敗か ``patrol_source_skipped`` を含む run と、時間を計測した直近の 1 件と、直近の 1 件）・
 ``patrol-stop``（利用者の停止の記録）として読む。対象ごと・まとまりごとの件数、止めた理由
 （``consecutive_failures``・``provider_limit``・提供元の混雑（HTTP 429）の ``provider_rate_limited``（#32）・
 子が台帳を書かずに終わった ``child_exit``・呼び出しの失敗が残った ``failures_left``。最後のものだけは後の対象を
 続ける、#3531）、子の終了コード、
-台帳の読み書きの結果、時期の判定の理由を出す。対象が ``left``（``tried_this_run``）なら残りがあり実行は ``done``。
+台帳の読み書きの結果、時期の判定の理由を出す。
+案件に戻ったときの確認（#223）は ``patrol_due_checked`` で読む。``reason`` が ``recently_checked`` なら、変更なしを
+確認してから 60 分未満なので入力を調べ直さなかった（``patrol_sources_scanned`` が無い）。``checked_age_s`` は直近の
+正常な確認からの経過秒、``previous_reason`` はその確認の判定、``recorded`` は今回の確認を
+``.doggies/doberman/patrol-check.json`` に記録したか。調べ直した run で ``recorded`` が false なら、``unreadable``
+（読めない入力があった対象）か ``patrol_check_write_failed``（記録の書き込みの失敗）を見る。無効設定（``disabled``）・
+当日停止（``stopped_today``）・実行中（``running``）は調べず記録もしない。再開する対象か台帳の読取異常があれば、
+60 分未満でも調べ直しを省かない。
+``patrol_check_unreadable`` は記録が読めない（``invalid_shape``・未来の時刻の ``future``・例外の型）ので未確認とした。
+対象が ``left``（``tried_this_run``）なら残りがあり実行は ``done``。
 入力の印から外したもの（#3667）は ``patrol_source_skipped`` の対象・project からの相対パス・理由（``link``・
 列挙かファイル情報の取得に失敗した ``unreadable``）・例外の型・``errno``・``winerror`` で出す。
 ``unreadable`` は印に残して続けるので失敗に数えない。260 文字を超える場所は拡張長の綴りで読むので、
@@ -404,7 +413,15 @@ _VOCABULARY["patrol_ledger_written"] = (("outcome", "reason"), (), (), False)
 _VOCABULARY["patrol_ledger_unreadable"] = (("reason",), (), (), False)
 _VOCABULARY["patrol_ledger_write_failed"] = (("reason",), (), (), True)
 _VOCABULARY.update(PROPOSAL_DIAGNOSTICS)
-_VOCABULARY["patrol_due_checked"] = (("reason", "last_outcome"), (), (), False)
+_VOCABULARY["patrol_due_checked"] = (
+    ("reason", "last_outcome", "previous_reason", "unreadable"),
+    ("checked_age_s",),
+    (),
+    False,
+)
+# 案件に戻ったときの確認の記録 patrol-check.json の読み書き（#223）。
+_VOCABULARY["patrol_check_unreadable"] = (("reason",), (), (), False)
+_VOCABULARY["patrol_check_write_failed"] = (("reason",), (), (), True)
 _VOCABULARY["patrol_source_skipped"] = (("target", "reason", "error"), ("errno", "winerror"), (), False)
 _VOCABULARY["patrol_sources_scanned"] = (("target",), ("entries", "skipped", "elapsed_ms"), (), False)
 _VOCABULARY["patrol_stop_recorded"] = (("outcome",), (), (), False)
@@ -855,7 +872,7 @@ def _vocabulary_entry(event: str, payload: dict) -> dict:
         "chat_turns_read": ("complete",),  # 1 会話の本文を欠けなく返せたか（#183）
     }.get(event, ())
     entry |= {flag: payload[flag] for flag in flags if type(payload.get(flag)) is bool}
-    for flag in ("due", "recorded"):  # 自動整備の時期の判定と停止の記録（#3489）
+    for flag in ("due", "recorded"):  # 自動整備の時期の判定と停止の記録（#3489）・確認の記録（#223）
         if event in ("patrol_due_checked", "patrol_stop_recorded") and type(payload.get(flag)) is bool:
             entry[flag] = payload[flag]
     if event == "backend_failure" and isinstance(payload.get("stderr_tail"), str):
@@ -1019,6 +1036,7 @@ def _recent_reports(project: Path, limit: int) -> list[dict]:
             candidates.append(((match[1], int(match[3] or 1)), run))
     report = []
     timed_kinds: set[str] = set()
+    latest_due = True  # 直近の到達の判定は、調べ直しを省いた run でも必ず出す（#223）
     for _, run in sorted(candidates, reverse=True):
         if len(report) == limit:
             break
@@ -1027,8 +1045,17 @@ def _recent_reports(project: Path, limit: int) -> list[dict]:
         events = result.get("events", ())
         timed = any("elapsed_ms" in entry for entry in events)
         skipped = any(entry["event"] == "patrol_source_skipped" for entry in events)
-        if kind not in ("sniff", "patrol-due") or result["failures"] or skipped or (timed and kind not in timed_kinds):
+        first_due = kind == "patrol-due" and latest_due
+        if (
+            kind not in ("sniff", "patrol-due")
+            or result["failures"]
+            or skipped
+            or first_due
+            or (timed and kind not in timed_kinds)
+        ):
             report.append(result)
+        if kind == "patrol-due":
+            latest_due = False
         if timed:
             timed_kinds.add(kind)
     return report

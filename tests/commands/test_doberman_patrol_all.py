@@ -26,6 +26,7 @@ from doggies.commands.doberman import (
     minutes_bury,
     minutes_tags,
     patrol_all,
+    patrol_sources,
     stages,
     tagging,
     tags,
@@ -277,7 +278,12 @@ def test_ac7_all_calls_failing_is_not_done_and_resumes_without_waiting_a_week(tm
     data = last["targets"]["data"]
     assert (data["state"], data["failed"], data["remaining"]) == ("halted", 3, 3)
     assert len(fake.asked) == 3  # 失敗した 1 件は同じ実行で聞き直さない
-    assert _invoke(tmp_path, "--due")[1] == {"due": True, "reason": "resume", "last": last}
+    assert _invoke(tmp_path, "--due")[1] == {
+        "due": True,
+        "reason": "resume",
+        "last": last,
+        "checked_at": _NOW.isoformat(),
+    }
 
     # AC-8: 答えるようになれば、続きから進めて完了にする
     _use(_Fake(), monkeypatch)
@@ -477,7 +483,7 @@ def test_ac11_doctor_reads_progress_and_the_reason_it_stopped(tmp_path, monkeypa
     assert run_doctor(str(tmp_path), limit=10, json_output=True) == 1
     runs = json.loads(capsys.readouterr().out)["runs"]
     kinds = [run["run_kind"] for run in runs]
-    assert "patrol-due" not in kinds  # 失敗の無い判定は出さない
+    assert kinds.count("patrol-due") == 1  # 失敗の無い判定は直近の 1 件だけ出す（#223）
     events = [event for run in runs if run["run_kind"] == "patrol-all" for event in run.get("events", [])]
     names = {event["event"] for event in events}
     assert {
@@ -783,3 +789,189 @@ def test_checkpoint_failure_retries_without_reporting_completion(tmp_path, monke
     assert fake.asked == calls
     assert _ledger(tmp_path)["targets"]["minutes"]["state"] == "done"
     assert _invoke(tmp_path, "--due")[1]["due"] is False
+
+
+# ---------------------------------------------------------------------------
+# Issue #223: 変更なしを確認してから 60 分未満の到達では入力を調べ直さない
+# ---------------------------------------------------------------------------
+
+_CHECK = Path(".doggies/doberman/patrol-check.json")
+
+
+def _scans(monkeypatch) -> list[str]:
+    """入力の印を作った対象（``patrol_sources.snapshot`` の呼び出し）。"""
+    calls: list[str] = []
+    original = patrol_sources.snapshot
+
+    def counted(project, target):
+        calls.append(target)
+        return original(project, target)
+
+    monkeypatch.setattr(patrol_sources, "snapshot", counted)
+    return calls
+
+
+def _at(monkeypatch, **delta: float) -> None:
+    monkeypatch.setattr(patrol_all, "_now", lambda: _NOW + timedelta(**delta))
+
+
+def _indexed(project: Path, monkeypatch) -> None:
+    _seed(project, minutes=1)
+    _use(_Fake(), monkeypatch)
+    assert _invoke(project, "--auto")[0] == 0
+
+
+def _check(project: Path) -> dict:
+    return json.loads((project / _CHECK).read_text(encoding="utf-8"))
+
+
+def _due_events(project: Path) -> list[dict]:
+    """``patrol_due_checked`` を実行の順に（同じ秒の実行は名前の末尾の番号で並ぶ）。"""
+    matches = [doctor._RUN.fullmatch(run.name) for run in (project / ".doggies/logs/doberman").iterdir()]
+    found = sorted((m[1], int(m[3] or 1), m[0]) for m in matches if m is not None and m[2] == "patrol-due")
+    runs = [project / ".doggies/logs/doberman" / name for *_, name in found]
+    return [
+        json.loads(line)
+        for run in runs
+        for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        if '"patrol_due_checked"' in line
+    ]
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        None,  # 記録なし（旧台帳だけの案件）
+        "{",
+        {"format": 1, "checked_at": "yesterday", "reason": "not_yet"},
+        {"format": 1, "checked_at": "2026-11-26T09:59:00", "reason": "not_yet"},  # 時刻帯なし
+        {"format": 2, "checked_at": _ago(minutes=1), "reason": "not_yet"},
+        {"format": 1, "checked_at": _ago(minutes=1), "reason": "skipped"},
+        {"format": 1, "checked_at": (_NOW + timedelta(minutes=1)).isoformat(), "reason": "not_yet"},  # 未来
+    ],
+)
+def test_223_ac1_missing_or_invalid_record_is_unchecked(tmp_path, monkeypatch, children, document):
+    _indexed(tmp_path, monkeypatch)
+    if document is not None:
+        (tmp_path / _CHECK).write_text(document if isinstance(document, str) else json.dumps(document), "utf-8")
+    scans = _scans(monkeypatch)
+    code, payload = _invoke(tmp_path, "--due")
+    assert code == 0 and payload["reason"] == "not_yet" and scans
+    assert payload["checked_at"] == _NOW.isoformat()
+    assert _check(tmp_path) == {"format": 1, "checked_at": _NOW.isoformat(), "reason": "not_yet"}
+    if document is not None:
+        logs = (tmp_path / ".doggies/logs/doberman").glob("*-patrol-due*/events.jsonl")
+        assert any("patrol_check_unreadable" in log.read_text(encoding="utf-8") for log in logs)
+
+
+def test_223_ac2_unchanged_project_is_not_scanned_again_within_an_hour(tmp_path, monkeypatch, children):
+    _indexed(tmp_path, monkeypatch)
+    other = tmp_path / "other"
+    _indexed(other, monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
+    scans = _scans(monkeypatch)
+    _at(monkeypatch, minutes=59, seconds=59)
+    code, payload = _invoke(tmp_path, "--due")
+    assert (code, payload["due"], payload["reason"]) == (0, False, "recently_checked")
+    assert scans == [] and payload["checked_at"] == _NOW.isoformat()
+    assert _check(tmp_path)["checked_at"] == _NOW.isoformat()  # 省いた到達では時刻を延ばさない
+    assert _invoke(other, "--due")[1]["reason"] == "not_yet" and scans  # 別案件は自分の記録で決まる
+    scans.clear()
+    _at(monkeypatch, minutes=60)
+    code, payload = _invoke(tmp_path, "--due")
+    assert payload["reason"] == "not_yet" and scans
+    later = (_NOW + timedelta(minutes=60)).isoformat()
+    assert payload["checked_at"] == later and _check(tmp_path)["checked_at"] == later
+
+
+def test_223_ac3_changed_check_does_not_hold_back_the_run_or_its_retry(tmp_path, monkeypatch, children):
+    _indexed(tmp_path, monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
+    _seed(tmp_path, works=1)
+    _at(monkeypatch, minutes=59)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"  # 60 分未満の変更は次の確認で拾う
+    _at(monkeypatch, minutes=60)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "changed"
+    assert _check(tmp_path)["reason"] == "changed"
+    # --auto が起動できなかった: 次の到達でも調べ直して時期と答える
+    scans = _scans(monkeypatch)
+    _at(monkeypatch, minutes=61)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "changed" and scans
+    children.clear()
+    assert _invoke(tmp_path, "--auto")[0] == 0
+    assert children == ["work"]
+
+
+def test_223_ac3_ac4_resume_is_not_skipped_by_a_recent_check(tmp_path, monkeypatch, children):
+    _indexed(tmp_path, monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
+    targets = {target: patrol_all._fresh() | {"state": "done"} for target in patrol_all.TARGETS}
+    targets["minutes"]["state"] = "halted"
+    _put_ledger(tmp_path, outcome="unfinished", targets=targets)
+    _at(monkeypatch, minutes=5)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "resume"
+
+
+def test_223_ac4_held_answers_and_broken_checks_do_not_advance_the_time(tmp_path, monkeypatch, children):
+    _indexed(tmp_path, monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
+    recorded = _check(tmp_path)
+    _at(monkeypatch, hours=2)
+    with patrol_all.acquire_patrol_lock(tmp_path):
+        assert _invoke(tmp_path, "--due")[1] | {"last": None} == {
+            "due": False, "reason": "running", "last": None, "checked_at": _NOW.isoformat()
+        }  # fmt: skip
+    CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "false"])
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "disabled"
+    CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "true"])
+    assert _check(tmp_path) == recorded
+    # 読めない入力があった確認は正常な確認にしない（要否の判定は従来どおり）
+    original = patrol_sources.snapshot
+    monkeypatch.setattr(
+        patrol_sources, "snapshot", lambda project, target: original(project, target) | {"x": patrol_sources.UNREADABLE}
+    )
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "changed"
+    assert _check(tmp_path) == recorded
+    assert _due_events(tmp_path)[-1]["payload"]["unreadable"] == sorted(patrol_all.TARGETS)
+    monkeypatch.setattr(patrol_sources, "snapshot", original)
+    # 台帳が読めなければ、直近の確認があっても調べ直す
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
+    _at(monkeypatch, hours=2, minutes=1)
+    (tmp_path / _LEDGER).write_text("{", encoding="utf-8")
+    scans = _scans(monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet" and scans
+
+
+def test_223_ac4_auto_and_manual_runs_ignore_the_recent_check(tmp_path, monkeypatch, children):
+    _indexed(tmp_path, monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
+    _seed(tmp_path, works=1)
+    _at(monkeypatch, minutes=1)
+    children.clear()
+    assert _invoke(tmp_path, "--auto")[0] == 0 and children == ["work"]
+    _seed(tmp_path, data=1)
+    children.clear()
+    assert _invoke(tmp_path, "--all")[0] == 0 and "data" in children
+
+
+def test_223_ac5_logs_and_doctor_tell_skipped_from_unchanged(tmp_path, monkeypatch, children, capsys):
+    _seed(tmp_path)
+    assert _invoke(tmp_path, "--due")[1] == {
+        "due": False,
+        "reason": "not_yet",
+        "last": None,
+        "checked_at": _NOW.isoformat(),
+    }
+    _at(monkeypatch, minutes=30)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
+    unchanged, skipped = (event["payload"] for event in _due_events(tmp_path))
+    assert (unchanged["reason"], unchanged["recorded"], unchanged["checked_age_s"]) == ("not_yet", True, None)
+    assert (skipped["reason"], skipped["recorded"]) == ("recently_checked", False)
+    assert (skipped["previous_reason"], skipped["checked_age_s"]) == ("not_yet", 1800)
+    capsys.readouterr()
+    run_doctor(str(tmp_path), limit=10, json_output=True)
+    # 新しい順。直近の 1 件（省いた到達）は計測が無くても出る
+    due = next(run for run in json.loads(capsys.readouterr().out)["runs"] if run["run_kind"] == "patrol-due")
+    [event] = [event for event in due["events"] if event["event"] == "patrol_due_checked"]
+    expected = {"reason": "recently_checked", "recorded": False, "previous_reason": "not_yet", "checked_age_s": 1800}
+    assert {key: event.get(key) for key in expected} == expected
