@@ -32,8 +32,10 @@ JSON の行（envelope）で返す。最後の ``mention_answered``（``answer``
 ``auto`` に理由を書く。
 
 - 確認モードの間に受け取った物は送らない（``not_instant``。画面には出さない）
-- 切り替えた後、connector ごとに最初に受け取った回の物は送らない（閉じていた間・切り替える前の分。端末の時計と
-  チャットの時刻を比べずに分ける。``before_switch``）。その回の宛先の照合値を送る先として控える
+- 切り替える前・閉じていた間の物は送らない（``before_switch``）。即時返答のまま起動した watch の最初の回は全部、
+  切り替えた後の最初の回は、メンションの時刻が切り替えた時刻より前の物（端末の時計のずれが効くのはこの 1 回だけ）。
+  それより後の回は、前の回が切り替えた後に始まっているので時刻を比べない。切り替えた後の最初の回の宛先の照合値を、
+  送る先として控える
 - 控えた宛先と違う宛先で受け取った回、続きから受け取れなかった回（しおりが無い・読めない・宛先が変わった）の物は
   送らない（``connection_changed``）。送るときも、そのときの設定が控えた宛先と同じか確かめる
 - 受け取ってから送るまでに、モードを切り替えた（``mode_changed``）・止めた（``stopped``）物は送らない
@@ -205,6 +207,8 @@ class _Placed:
     epoch: int
     held: str | None
     connection: str
+    #: 切り替えた直後の回に受け取った物だけ、切り替えた時刻。メンションの時刻がこれより前なら送らない。
+    after: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -239,6 +243,10 @@ class _Watch:
     _mode_epoch: int = 0
     #: 即時返答にした後、connector ごとに最初に受け取った回の宛先の照合値（送る先として控える）。切り替えたら捨てる。
     _pinned: dict[str, str] = field(default_factory=dict)
+    #: 即時返答にした時刻（切り替えた直後の 1 回の判定に使う）。
+    _switched_at: datetime | None = None
+    #: この watch で一度でも受け取れた connector（起動して最初の回は、閉じていた間の分を含む）。
+    _seen: set[str] = field(default_factory=set)
     #: 即時返答の間にこの watch が受け取った物（置き場のパス → :class:`_Placed`）。
     _placed: dict[Path, _Placed] = field(default_factory=dict)
     #: 送ってよさそうな下書き（置き場のパス → :class:`_Pending`）。犬から受け取った文を送り、ファイルを読み直さない。
@@ -281,6 +289,7 @@ class _Watch:
                 self.instant = instant
                 self._mode_epoch += 1
                 self._pinned.clear()
+                self._switched_at = datetime.now(UTC) if instant else None
         if changed:
             self._event("react_watch", status="mode", instant=instant)
         self.emit("react_mode", {"instant": instant})
@@ -396,21 +405,30 @@ class _Watch:
         }
         with self._lock:
             if self.instant:
-                held = self._hold_round(entry.name, received.start, received.connection)
+                held, after = self._hold_round(entry.name, received.start, received.connection)
                 epoch, pinned = self._mode_epoch, self._pinned[entry.name]
-                self._placed |= {f.path: _Placed(f.sha256, epoch, held, pinned) for f in received.placed}
+                self._placed |= {f.path: _Placed(f.sha256, epoch, held, pinned, after) for f in received.placed}
+            self._seen.add(entry.name)
         if received.placed:
             self.emit("react_received", {"connector": entry.name, "received": len(received.placed)})
         return result
 
-    def _hold_round(self, connector: str, start: str, connection: str) -> str | None:
-        """即時返答の間の 1 回の受け取りで、置いた物を送らない理由。``_lock`` を持って呼ぶ。"""
-        if connector not in self._pinned:
-            self._pinned[connector] = connection  # 切り替えた後の最初の回。閉じていた間・切り替える前の分を含む
-            return "before_switch"
+    def _hold_round(self, connector: str, start: str, connection: str) -> tuple[str | None, datetime | None]:
+        """即時返答の間の 1 回の受け取りで、置いた物を送らない理由と、時刻で分ける境目。``_lock`` を持って呼ぶ。
+
+        - この watch で最初の回（即時返答のまま起動した）：閉じていた間の分なので全部送らない
+        - 切り替えた後の最初の回：前の回は切り替える前に始まったので、切り替えの前後が混ざる。この回だけはメンションの
+          時刻と切り替えた時刻を比べる（端末の時計のずれが効くのは、この 1 回に限られる）
+        - それより後の回：前の回が切り替えた後に始まっているので、時刻を比べずに切り替えた後の物とみなす
+        """
+        first_after_switch = connector not in self._pinned
+        if first_after_switch:
+            self._pinned[connector] = connection
+        if connector not in self._seen:
+            return "before_switch", None
         if start != "continued" or connection != self._pinned[connector]:
-            return "connection_changed"
-        return None
+            return "connection_changed", None
+        return None, (self._switched_at if first_after_switch else None)
 
     # --- 1 件 ---
 
@@ -491,6 +509,8 @@ class _Watch:
             record["auto"] = "not_instant"
             return draft
         reason = placed.held or self._changed_since(placed)
+        if reason is None and placed.after is not None and datetime.fromisoformat(mention["at"]) < placed.after:
+            reason = "before_switch"
         if reason is None and datetime.now(UTC) - datetime.fromisoformat(mention["at"]) > INSTANT_LIMIT:
             reason = "too_late"
         if reason is not None:

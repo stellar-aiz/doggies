@@ -506,13 +506,41 @@ def test_two_watches_of_the_same_project_send_once(desk: Desk) -> None:
 
 
 def test_what_the_first_look_after_the_switch_finds_stays_a_draft(desk: Desk) -> None:
-    """閉じていた間の分は、端末の時計とチャットの時刻を比べずに、切り替えた後の最初の回で分ける。"""
+    """即時返答のまま起動した watch の最初の回（閉じていた間の分）は、時刻を比べずに全部送らない。"""
     before, clock_ahead = _mention("m1", at=_at(minutes=1)), _mention("m2", at=_at(seconds=-30))
     desk.chat.reply([before, clock_ahead])
     desk.watch(ticks=2, instant=True)
     assert desk.posts() == []
     assert [(desk.answer(i)["status"], desk.answer(i)["auto"]) for i in range(2)] == [("draft", "before_switch")] * 2
     assert [a["auto"] for a in _answers(desk)] == ["before_switch"] * 2
+
+
+def _switch_then(desk: Desk, stdin: OpenStdin, mention: dict[str, Any]) -> Callable[[], None]:
+    """確認モードで動いている watch を、次の回の前に即時返答へ切り替え、メンションを 1 件届ける。"""
+
+    def later() -> None:
+        stdin.lines.put(json.dumps({"command": "mode", "instant": True}) + "\n")
+        time.sleep(0.3)  # 読み手のスレッドが切り替えを通すのを待つ
+        desk.chat.reply([mention])
+
+    return later
+
+
+def test_a_mention_sent_right_after_switching_is_sent_on_the_next_look(desk: Desk) -> None:
+    """実機（12/15）：確認モードで動いている間に切り替え、すぐ投稿した物が、切り替えた後の最初の回で確認に回っていた。"""
+    desk.chat.reply([])
+    stdin = OpenStdin()
+    desk.watch(ticks=2, instant=False, stdin=stdin, later=_switch_then(desk, stdin, _mention(at=_at(seconds=-30))))
+    assert len(desk.posts()) == 1
+    assert (desk.answer()["status"], desk.answer()["auto"]) == ("sent", "sent")
+
+
+def test_the_first_look_after_switching_keeps_what_was_sent_before_the_switch(desk: Desk) -> None:
+    desk.chat.reply([])
+    stdin = OpenStdin()
+    desk.watch(ticks=2, instant=False, stdin=stdin, later=_switch_then(desk, stdin, _mention(at=_at(seconds=5))))
+    assert desk.posts() == []
+    assert (desk.answer()["status"], desk.answer()["auto"]) == ("draft", "before_switch")
 
 
 def test_the_confirm_mode_never_sends_and_records_why(desk: Desk) -> None:
