@@ -41,6 +41,7 @@ const bridges = {
 }
 
 const repoRoot = path.resolve('..')
+const KEYS = ['llm.claude_base_url', 'llm.claude_proxy']
 
 export default defineConfig({
   plugins: [
@@ -61,6 +62,11 @@ export default defineConfig({
           const args = ['run', 'doggies', 'settings', query.get('op'), '--json', query.get('key')]
           if (query.get('op') === 'set') args.push(query.get('value') ?? '')
           res.setHeader('Content-Type', 'application/json')
+          // 検証に要る 2 つの操作と 2 つのキーだけを通す。
+          if (!['get', 'set'].includes(query.get('op')) || !KEYS.includes(query.get('key'))) {
+            res.end(JSON.stringify({ event: 'error', payload: { message: 'not allowed in this fixture' } }))
+            return
+          }
           if (!home) {
             res.end(JSON.stringify({ event: 'error', payload: { message: 'UAT_HOME is not set' } }))
             return

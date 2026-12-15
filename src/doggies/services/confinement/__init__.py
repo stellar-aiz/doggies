@@ -517,8 +517,7 @@ def child_env(overrides: Mapping[str, str], backend_name: str = "claude") -> dic
         # host env にあっても保存先にあっても載せない（``claude_endpoint`` の不変則）。
         from doggies.services.llm import claude_endpoint
 
-        if not claude_endpoint.configured_base_url():
-            kept.update(claude_oauth_token_env())
+        kept.update(claude_oauth_token_env())
         claude_endpoint.apply(kept)
     else:
         kept.update(codex_api_key_env())

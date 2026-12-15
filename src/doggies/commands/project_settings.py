@@ -132,17 +132,19 @@ def _set_llm_backend(s: Settings, value: str) -> None:
 _AUTO_PATROL = ("doberman", "auto_patrol")
 
 
-def _set_claude_endpoint(s: Settings, attr: str, value: str) -> None:
-    from doggies.services.llm import claude_endpoint
+def _claude_endpoint_field(attr: str, validator_name: str) -> _FieldSpec:
+    """Claude の base URL / プロキシ（#242）。user 層だけに置き、保存時に検査し、空文字で削除する。"""
 
-    value = value.strip()
-    if value:
-        validate = claude_endpoint.validate_base_url if attr == "claude_base_url" else claude_endpoint.validate_proxy
+    def save(settings: Settings, value: str) -> None:
+        from doggies.services.llm import claude_endpoint
+
+        value = value.strip()
         try:
-            validate(value)
+            setattr(settings.llm, attr, getattr(claude_endpoint, validator_name)(value) if value else "")
         except ValueError as exc:
             raise SettingsKeyError(str(exc)) from None
-    setattr(s.llm, attr, value)
+
+    return _FieldSpec(get=lambda s: getattr(s.llm, attr) or None, set=save, default_layer="user", user_only=True)
 
 
 def _get_auto_patrol(s: Settings) -> str | None:
@@ -211,18 +213,8 @@ FIELDS: dict[str, _FieldSpec] = {
     ),
     # Claude の base URL とプロキシ（#242）。プロンプトと API キーの送り先を決めるので、LLM が書ける
     # project 層には置かせない（user 層だけ）。空文字で削除。資格情報入りの URL は検査で断るので secret ではない。
-    "llm.claude_base_url": _FieldSpec(
-        get=lambda s: s.llm.claude_base_url or None,
-        set=lambda s, v: _set_claude_endpoint(s, "claude_base_url", v),
-        default_layer="user",
-        user_only=True,
-    ),
-    "llm.claude_proxy": _FieldSpec(
-        get=lambda s: s.llm.claude_proxy or None,
-        set=lambda s, v: _set_claude_endpoint(s, "claude_proxy", v),
-        default_layer="user",
-        user_only=True,
-    ),
+    "llm.claude_base_url": _claude_endpoint_field("claude_base_url", "validate_base_url"),
+    "llm.claude_proxy": _claude_endpoint_field("claude_proxy", "validate_proxy"),
 }
 
 

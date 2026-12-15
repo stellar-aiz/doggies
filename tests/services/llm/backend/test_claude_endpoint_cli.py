@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from doggies.models.settings import Settings
-from doggies.services.llm import claude_credentials
+from doggies.services.llm import claude_credentials, claude_endpoint
 from doggies.services.llm.backend.claude import ClaudeBackend
 from doggies.services.runlog import RunLog
 from tests.services.llm.backend.test_claude_auth_retry_cli import _sse
@@ -62,7 +62,9 @@ async def test_bundled_cli_sends_only_the_api_key_to_the_configured_base_url(tmp
     path.write_text(json.dumps({"llm": {"claude_base_url": base}}), encoding="utf-8")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-gateway-probe")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-must-not-leave")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "bearer-must-not-leave")
     monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    monkeypatch.setattr(claude_endpoint, "_recorded_runs", set())  # run_id は秒単位で、ほかのテストと重なる
     config = tmp_path / "config"
     work = tmp_path / "work"
     config.mkdir()
@@ -79,10 +81,9 @@ async def test_bundled_cli_sends_only_the_api_key_to_the_configured_base_url(tmp
             )
     finally:
         path.unlink(missing_ok=True)
-    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
-    # SDK は os.environ の上に env を重ねる。host の経路では host env の長命トークンを外せないので、
-    # ここでは host env からも外して「製品が組んだ env だけ」で CLI を動かす。
-    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN")
+    # host env の長命トークンと Bearer は残したまま CLI を起動する（SDK は os.environ の上に env を重ねる）。
+    # 製品が空の値で上書きしているので、base URL へは出ていかない。
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "" and env["ANTHROPIC_AUTH_TOKEN"] == ""
     options = ClaudeAgentOptions(
         cwd=str(work), env=env, permission_mode="bypassPermissions", model="claude-sonnet-4-5", setting_sources=[]
     )
@@ -100,7 +101,7 @@ async def test_bundled_cli_sends_only_the_api_key_to_the_configured_base_url(tmp
     assert seen, "依頼が個人設定の base URL へ届いていない"
     for headers in seen:
         assert headers.get("x-api-key") == "sk-gateway-probe"
-        assert "sk-ant-oat01" not in headers.get("authorization", "")
+        assert "must-not-leave" not in json.dumps(headers)
     rows = [json.loads(line) for line in runlog.events_path.read_text(encoding="utf-8").splitlines()]
     resolved = [row["payload"] for row in rows if row["event"] == "claude_endpoint_resolved"]
     assert resolved and resolved[0]["base_url_host"] == "127.0.0.1"

@@ -327,6 +327,12 @@ def claude_oauth_token_env() -> dict[str, str]:
     host 上の doctor の診断ターンは ``ClaudeBackend._merge_env`` でも解決する。
     ``os.environ`` 全体へ焼かず、git・docker・ffmpeg 等の子へ既定で秘密を渡さない。
     """
+    # 個人設定で base URL を指定しているあいだ、送る認証は API キーだけ（#242）。長命トークンは Anthropic の
+    # ためのもので、別の送り先へは載せない。規則をここに置くので、呼び手は増えても同じ扱いになる。
+    from doggies.services.llm import claude_endpoint
+
+    if claude_endpoint.configured_base_url():
+        return {}
     token, _ = _resolve_claude_oauth_token()
     return {CLAUDE_OAUTH_TOKEN_ENV: token} if token else {}
 

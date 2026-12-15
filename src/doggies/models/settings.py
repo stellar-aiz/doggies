@@ -252,7 +252,7 @@ def _parse_llm(data: dict) -> LlmConfig:
 
 
 def _setting_text(value: object) -> str:
-    return "" if value is None else value.strip() if isinstance(value, str) else str(value)
+    return "" if value is None else str(value).strip()
 
 
 def valid_model(value: str) -> bool:

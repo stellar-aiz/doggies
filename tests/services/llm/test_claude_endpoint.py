@@ -34,6 +34,8 @@ def clean_env(monkeypatch):
     for name in ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "NO_PROXY", *PROXY_NAMES):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv(confinement.IN_CONTAINER_ENV, raising=False)
+    # run_id は秒単位なので、同じ秒に始まった別のテストの run と重なる。記録済みの印を毎回消す。
+    monkeypatch.setattr(claude_endpoint, "_recorded_runs", set())
     # テストの HOME はセッションで共有されるので、個人設定は自分で片付ける。
     Settings.user_path().unlink(missing_ok=True)
     yield
@@ -115,7 +117,7 @@ def test_child_env_sends_only_the_api_key_to_the_base_url(monkeypatch, tmp_path)
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="lead") as runlog:
         env = confinement.child_env({})
 
-    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env and "ANTHROPIC_AUTH_TOKEN" not in env
     text = runlog.events_path.read_text(encoding="utf-8")
     rows = [json.loads(line) for line in text.splitlines()]
     resolved = [r["payload"] for r in rows if r["event"] == "claude_endpoint_resolved"]
@@ -195,7 +197,28 @@ def test_merge_env_applies_the_settings_and_skips_the_saved_token(monkeypatch):
 
     assert env["ANTHROPIC_BASE_URL"] == GATEWAY
     assert env["HTTPS_PROXY"] == PROXY and env["HTTP_PROXY"] == PROXY
-    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
+    assert not env.get("CLAUDE_CODE_OAUTH_TOKEN")
+
+
+def test_merge_env_blanks_the_host_credentials_that_must_not_reach_the_base_url(monkeypatch, tmp_path):
+    """host の経路は os.environ を引き継ぐ（Windows の transport は起動直前にも引き継ぎ直す）。
+
+    外しただけでは戻ってくるので、空の値で上書きして渡す。落としたことは名前で残す。
+    """
+    _write_user({"claude_base_url": GATEWAY})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-gateway")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-from-env")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "bearer-from-env")
+
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="doctor") as runlog:
+        env = claude_backend.ClaudeBackend._merge_env({})  # noqa: SLF001
+
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "" and env["ANTHROPIC_AUTH_TOKEN"] == ""
+    assert env["ANTHROPIC_API_KEY"] == "sk-gateway"
+    text = runlog.events_path.read_text(encoding="utf-8")
+    resolved = [json.loads(line) for line in text.splitlines() if '"claude_endpoint_resolved"' in line]
+    assert resolved[0]["payload"]["dropped"] == ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"]
+    assert "sk-ant-oat01" not in text and "bearer-from-env" not in text
 
 
 def test_the_confined_child_uses_what_the_host_delivered(monkeypatch):
@@ -239,7 +262,7 @@ async def test_available_models_use_the_same_destination(monkeypatch):
     env = _upper(_FakeClient.seen[0])
     assert env["ANTHROPIC_BASE_URL"] == GATEWAY
     assert env["HTTPS_PROXY"] == PROXY
-    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
+    assert not env.get("CLAUDE_CODE_OAUTH_TOKEN")
 
 
 async def test_available_models_do_not_launch_without_the_api_key(monkeypatch):
@@ -272,6 +295,9 @@ def test_models_available_command_reports_no_candidates_without_the_api_key(monk
 
 def test_the_auth_remedy_does_not_recommend_the_long_lived_token():
     """AC-22。base URL を設定した利用者は API キーで動く。"""
+    assert claude_endpoint.auth_remedy("default") == "default"
+    _write_user({"claude_base_url": GATEWAY})
+    assert claude_endpoint.auth_remedy("default") == claude_endpoint.AUTH_REMEDY
     assert "Anthropic API Key" in claude_endpoint.AUTH_REMEDY
     assert "接続先 URL" in claude_endpoint.AUTH_REMEDY
     assert "長命トークン" not in claude_endpoint.AUTH_REMEDY

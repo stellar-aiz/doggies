@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 import click
 
 from doggies.models.settings import Settings
+from doggies.services.llm.auth import CLAUDE_OAUTH_TOKEN_ENV
 from doggies.services.runlog import current_runlog
 
 BASE_URL_KEY = "llm.claude_base_url"
@@ -31,7 +32,10 @@ PROXY_KEY = "llm.claude_proxy"
 
 BASE_URL_ENV = "ANTHROPIC_BASE_URL"
 API_KEY_ENV = "ANTHROPIC_API_KEY"
-OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+#: base URL へ送らない認証の名前。長命トークンと、CLI が Bearer として送る ``ANTHROPIC_AUTH_TOKEN``。
+#: host の経路は ``os.environ`` を丸ごと引き継ぐ（Windows の transport は起動直前にも引き継ぎ直す）ので、
+#: 取り除くのではなく**空の値で上書き**して渡す。同梱 CLI は空の値を未設定として扱う。
+FOREIGN_AUTH_ENV: tuple[str, ...] = (CLAUDE_OAUTH_TOKEN_ENV, "ANTHROPIC_AUTH_TOKEN")
 #: プロキシの値を載せる名前。``ALL_PROXY`` / ``NO_PROXY`` は host env のまま（利用者の例外指定を保つ）。
 PROXY_ENV: tuple[str, ...] = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
 
@@ -48,36 +52,32 @@ _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _recorded_runs: set[str] = set()
 
 
-def _split(value: str, label: str, start: str):  # noqa: ANN202 - SplitResult
-    if "://" not in value:
-        raise ValueError(f"{label} は {start} で始まるアドレスを指定してください")
+def _checked_url(value: str, label: str, start: str, *, loopback_http_only: bool) -> str:
+    """URL の検査。通らなければ利用者向けの文面で ``ValueError``。"""
     try:
         parts = urlsplit(value)
         parts.port  # noqa: B018 - 不正な port はここで ValueError
     except ValueError:
         raise ValueError(f"{label} を URL として読めません") from None
+    plain_ok = parts.scheme == "http" and (not loopback_http_only or parts.hostname in _LOOPBACK_HOSTS)
+    if "://" not in value or not (parts.scheme == "https" or plain_ok):
+        raise ValueError(f"{label} は {start} で始まるアドレスを指定してください")
     if not parts.hostname:
         raise ValueError(f"{label} にはホスト名が要ります（例: https://llm-gateway.example.com）")
     if parts.username is not None or parts.password is not None:
         # 個人設定のファイルと settings コマンドの出力に資格情報を載せない。
         raise ValueError(f"{label} に資格情報（user:pass@）を含む URL は使えません")
-    return parts
+    return value
 
 
 def validate_base_url(value: str) -> str:
-    """``llm.claude_base_url`` の検査。通らなければ利用者向けの文面で ``ValueError``。"""
-    parts = _split(value, "Claude の接続先 URL", "https://")
-    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in _LOOPBACK_HOSTS):
-        raise ValueError("Claude の接続先 URL は https:// で始まるアドレスを指定してください")
-    return value
+    """``llm.claude_base_url`` の検査。``http`` は自分の PC 宛て（検証用）だけ。API キーを平文で送らない。"""
+    return _checked_url(value, "Claude の接続先 URL", "https://", loopback_http_only=True)
 
 
 def validate_proxy(value: str) -> str:
     """``llm.claude_proxy`` の検査。資格情報入りのプロキシは OS の環境変数で指定する。"""
-    parts = _split(value, "Claude のプロキシ", "http:// か https://")
-    if parts.scheme not in ("http", "https"):
-        raise ValueError("Claude のプロキシは http:// か https:// で始まるアドレスを指定してください")
-    return value
+    return _checked_url(value, "Claude のプロキシ", "http:// か https://", loopback_http_only=False)
 
 
 def configured_base_url() -> str:
@@ -87,6 +87,11 @@ def configured_base_url() -> str:
     if confinement.is_confined():
         return os.environ.get(BASE_URL_ENV, "")
     return Settings.load_user().llm.claude_base_url
+
+
+def auth_remedy(default: str) -> str:
+    """認証エラーの案内。base URL を設定した利用者は API キーで動くので、長命トークンの案内を出さない。"""
+    return AUTH_REMEDY if configured_base_url() else default
 
 
 def _checked(key: str, value: str, validate) -> str:  # noqa: ANN001
@@ -119,22 +124,27 @@ def resolve(env: Mapping[str, str]) -> dict[str, str]:
             "Claude は起動していません。"
         )
     env_proxy = next((env[name] for name in PROXY_ENV if env.get(name)), "")
-    _record(base_url, proxy, env_proxy, oauth_dropped=bool(base_url and env.get(OAUTH_TOKEN_ENV)))
-    added = {BASE_URL_ENV: base_url} if base_url else {}
+    dropped = [name for name in FOREIGN_AUTH_ENV if base_url and env.get(name)]
+    _record(base_url, proxy, env_proxy, dropped)
+    added: dict[str, str] = {}
+    if base_url:
+        added = {BASE_URL_ENV: base_url, **dict.fromkeys(FOREIGN_AUTH_ENV, "")}
     if proxy:
         added.update(dict.fromkeys(PROXY_ENV, proxy))
     return added
 
 
 def apply(env: MutableMapping[str, str]) -> None:
-    """``resolve`` の結果を ``env`` に載せ、base URL があるあいだは長命トークンを外す（その場で書き換える）。"""
-    added = resolve(env)
-    env.update(added)
-    if BASE_URL_ENV in added:
-        env.pop(OAUTH_TOKEN_ENV, None)
+    """``resolve`` の結果を ``env`` に載せる（その場で書き換える）。空で上書きした名前は ``env`` から外す。
+
+    allowlist で組んだ env（``child_env``）向け。子は ``env`` だけを受け取るので、外せば届かない。
+    """
+    env.update(resolve(env))
+    for name in [name for name, value in env.items() if name in FOREIGN_AUTH_ENV and not value]:
+        del env[name]
 
 
-def _record(base_url: str, proxy: str, env_proxy: str, oauth_dropped: bool) -> None:
+def _record(base_url: str, proxy: str, env_proxy: str, dropped: list[str]) -> None:
     """この run の送り先を RunLog へ 1 行残す（``claude_endpoint_resolved``）。ホスト名だけで、値は載せない。
 
     残すのは「設定を渡した」ことまで。実際にプロキシを通ったかは CLI の側の事実で、ここでは分からない。
@@ -151,7 +161,7 @@ def _record(base_url: str, proxy: str, env_proxy: str, oauth_dropped: bool) -> N
         base_url_source="user" if base_url else "default",
         proxy_host=host(effective_proxy) if effective_proxy else None,
         proxy_source="user" if proxy else "env" if env_proxy else "none",
-        dropped=[OAUTH_TOKEN_ENV] if oauth_dropped else [],
+        dropped=dropped,
     )
 
 
