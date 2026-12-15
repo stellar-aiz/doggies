@@ -108,6 +108,7 @@ const ONE_SHOT_HELPERS = [
   "runActivationStatus", // Promise<ActivationStatus>（利用の許諾を確かめる。fat だけ。LLM 不使用）
   "runDobermanGroomApply", // Promise<DobermanGroomReport>（選んだ候補だけを消す。LLM 不使用。#3209）
   "runDobermanGroomPlan", // Promise<DobermanGroomPlan>（容量を減らせる候補を調べる。LLM 不使用。#3209）
+  "runDobermanOverview", // Promise<DobermanOverview>（doberman overview: 整備欄を資料を数えずに読む。LLM 不使用。#237）
   "runDobermanMaintenanceInitApply", // Promise<DobermanMaintenanceInitReport>（無い対象にだけ標準の整理ルールを置く。LLM 不使用。#9）
   "runDobermanMaintenanceInitPlan", // Promise<DobermanMaintenanceInitReport>（置く予定の対象と標準の内容を調べる。LLM 不使用。#9）
   "runDobermanListChats", // Promise<DobermanHistory>（保存済み会話の一覧。本文なし。LLM 不使用。#2633・#183）
@@ -116,7 +117,6 @@ const ONE_SHOT_HELPERS = [
   "runDobermanDismissProposal", // Promise<DobermanProposalDismiss>（整備カードの「提案を見送る」。台帳だけを更新し LLM 不使用。Issue #120）
   "runDobermanPatrolDue", // Promise<{ due, reason }>（自動整備の時期か。台帳と設定だけを読む。LLM 不使用。#3489）
   "runDobermanPatrolStopped", // Promise<boolean>（止めた自動整備を利用者の停止として台帳に残す。LLM 不使用。#3489）
-  "runDobermanSniff", // Promise<DobermanMinutesStatus>（doberman sniff: 未反映の議事録を数える。LLM 不使用。#2583）
   "runProjectMemory", // Promise<ProjectMemoryResult>（共有メモリの 1 操作。LLM 不使用。#3079）
   "runRosterImport", // Promise<RosterImport>（名簿から team.md を作る・一覧を読む。LLM 不使用。#3621）
 ]

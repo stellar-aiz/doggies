@@ -299,42 +299,8 @@ export type DoggiesEnvelope =
         continuation_ready?: boolean
       }
     }
-  | {
-      // doberman sniff（調べるだけ。未反映の議事録、LLM 不使用、#2583・#3399）。unreviewed は古い順。
-      // 対象別の整備の完了は patrol_completed（#3399 で sniff_completed から改名）で、これとは別（Desktop は受け取らない、#236）。
-      event: 'sniff_completed'
-      ts: string
-      level: 'info'
-      stage: null
-      // sniff は対象ごとの未整備の件数（#3208）。
-      payload: import('./doberman').DobermanMinutesStatus & { waiting?: import('./doberman').DobermanWaiting[]; proposal_check_failed?: boolean }
-    }
-  | {
-      // doberman sniff --json --progress の途中経過（#3434）。未反映の議事録と、これから数える対象。
-      event: 'sniff_unreviewed'
-      ts: string
-      level: 'info'
-      stage: null
-      payload: {
-        waiting?: import('./doberman').DobermanWaiting[]
-        proposal_check_failed?: boolean
-        unreviewed: import('./doberman').DobermanMinutesStatus['unreviewed']
-        targets: import('./doberman').DobermanSniffTarget[]
-        indexes?: import('./doberman').DobermanMinutesStatus['indexes']
-        key_context?: import('./doberman').DobermanKeyContextSize
-      }
-    }
-  | {
-      // 同じく途中経過（#3434）。1 対象の件数で、sniff_completed の sniff.{target} と同じ形（数えられなければ { error }）。
-      event: 'sniff_counted'
-      ts: string
-      level: 'info'
-      stage: null
-      payload: {
-        target: import('./doberman').DobermanSniffTarget
-        counts: NonNullable<import('./doberman').DobermanMinutesStatus['sniff']>[import('./doberman').DobermanSniffTarget]
-      }
-    }
+  // doberman overview（整備欄の読み取り。資料を数えず LLM も使わない、#237）。表示のための sniff は起動しない。
+  | { event: 'overview_completed'; ts: string; level: 'info'; stage: null; payload: import('./doberman').DobermanOverview }
   // doberman patrol --due・--all・--stopped（#3489）: 時期の判定・自動整備の終わり（未了なら level は error）・利用者の停止の記録。
   | { event: 'context_proposal_started'; ts: string; level: 'info'; stage: null; payload: import("./doberman").DobermanProposalStart }
   // doberman context-proposal --dismiss（Issue #120）: 整備カードの「提案を見送る」の結果。
