@@ -9,8 +9,9 @@ import { useWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { useDobermanChat } from "@/hooks/useDobermanChat"
 import { applyLanguage } from "@/lib/i18n"
+import { dobermanPatrolAllResult } from "@/lib/doberman"
 import type {
-  DobermanPatrolAllResult,
+  DobermanPatrolAllPayload, DobermanPatrolAllResult,
   DobermanDataSniffCounts, DobermanDataPatrolResult, DobermanMinutesPatrolResult, DobermanMinutesStatus, DobermanPatrolResult, DobermanProposalLedger,
   DobermanSniffMaintenance, DobermanSniffTarget, DobermanWorkSniffCounts, DobermanWorkPatrolResult,
 } from "@/lib/doberman"
@@ -1455,7 +1456,7 @@ describe("今すぐ整備する（#226）", () => {
     mock.status = { unreviewed: [], sniff: { minutes: { ...counts(0, "current").sniff.minutes, maintenance: standardRules("minutes") } } }
   }
   const press = async () => fireEvent.click(await screen.findByRole("button", { name: "今すぐ整備する" }))
-  const finish = (result: DobermanPatrolAllResult) => act(() => { mock.autoPatrols[0].onResult(result); mock.autoPatrols[0].onClose() })
+  const finish = (result: DobermanPatrolAllPayload) => act(() => { mock.autoPatrols[0].onResult(dobermanPatrolAllResult(result)); mock.autoPatrols[0].onClose() })
 
   it("AC-5: 未整備が無くても対象・AI の利用・ファイルの移動を常に示し、1 回押すと確認なしで全対象の整備を始める", async () => {
     nothingToDo()
@@ -1490,7 +1491,7 @@ describe("今すぐ整備する（#226）", () => {
     mount()
     await press()
     const before = mock.statusCalls
-    finish({ outcome: "done", reason: null, targets: { minutes: { state: "done" }, work: { state: "done" }, data: { state: "done" } } })
+    finish({ outcome: "done", reason: null, run_id: "r", targets: { minutes: { state: "done" }, work: { state: "done" }, data: { state: "done" } } })
     expect(await screen.findByText("まとめて整備しました。")).toBeTruthy()
     await waitFor(() => expect(mock.statusCalls).toBe(before + 1))
     expect((screen.getByRole("button", { name: "今すぐ整備する" }) as HTMLButtonElement).disabled).toBe(false)
@@ -1500,13 +1501,13 @@ describe("今すぐ整備する（#226）", () => {
     nothingToDo()
     mount()
     await press()
-    finish({ outcome: "done", reason: null, targets: { minutes: { state: "left", reason: "tried_this_run" }, work: { state: "done" }, data: { state: "rejected" } } })
+    finish({ outcome: "done", reason: null, run_id: "r", targets: { minutes: { state: "left", reason: "tried_this_run" }, work: { state: "done" }, data: { state: "rejected" } } })
     expect(await screen.findByText("整備は終わりましたが、整備しきれなかった対象があります: 議事録（残りあり） / データ（整理ルールが受け付けない）")).toBeTruthy()
     expect(screen.queryByText("まとめて整備しました。")).toBeNull()
   })
 
   it.each([
-    ["未完了", { outcome: "unfinished", reason: "provider_limit", targets: { minutes: { state: "done" }, work: { state: "halted" }, data: { state: "pending" } } },
+    ["未完了", { outcome: "unfinished", reason: "provider_limit", run_id: "r", targets: { minutes: { state: "done" }, work: { state: "halted" }, data: { state: "pending" } } },
       "整備を最後まで終えられませんでした（provider_limit）。もう一度押すと続きから整備します。 対象: 作業（途中で停止）"],
     ["実行中で始めなかった", { outcome: "done", reason: "running" }, "ほかの整備が実行中のため、始めませんでした。"],
   ] as const)("AC-3: %s は成功として出さず、もう一度押せる", async (_name, result, text) => {

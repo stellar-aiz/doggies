@@ -185,7 +185,7 @@ describe("整備の helper（#3208）", () => {
     const onResult = vi.fn()
     runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", onResult, onClose: vi.fn(), onError: vi.fn() })
     // 整備を終えたときに CLI が添える確認日時も渡す（#225）
-    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ outcome: "done", checked_at: "2026-12-15T10:00:00+09:00" })))
+    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ outcome: "done", checkedAt: "2026-12-15T10:00:00+09:00" })))
     expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "patrol", "--backend", "codex", "--auto", "--json", "--", "/project"])
   })
 
@@ -282,11 +282,11 @@ describe("一括整備の記録を、開いたときと終えたときで同じ�
   const TARGET_KEYS: Record<keyof DobermanPatrolTargetRun, true> = {
     state: true, reason: true, batches: true, processed: true, written: true, failed: true, remaining: true,
   }
-  const finishWith = async (...envelopes: DoggiesEnvelope[]) => {
-    emits(...envelopes)
+  const finishWith = async (item: DoggiesEnvelope, manual = true) => {
+    emits(item)
     const onResult = vi.fn<(result: DobermanPatrolAllResult) => void>()
     const onClose = vi.fn()
-    runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", manual: true, onResult, onClose, onError: vi.fn() })
+    runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", manual, onResult, onClose, onError: vi.fn() })
     await vi.waitFor(() => expect(onClose).toHaveBeenCalled())
     return onResult.mock.calls.at(-1)?.[0]
   }
@@ -298,10 +298,12 @@ describe("一括整備の記録を、開いたときと終えたときで同じ�
   })
 
   it("AC-2: 実際の出力で、終了の知らせと次に開いたときの last が同じ実行・同じ対象別の結果になる。欄は型と一致する", async () => {
+    // 受け取り口が渡す run を、そのまま次に開いたときの last と比べる（画面が受け取る形）
     const completed = await finishWith(completedLine)
     const opened = await due(dueLine.payload)
-    const fromCompleted = dobermanPatrolRun(completed)
-    expect(fromCompleted).not.toBeNull()
+    const fromCompleted = completed?.run
+    expect(fromCompleted).toBeTruthy()
+    expect(completed).toMatchObject({ outcome: "unfinished", reason: "failures_left", checkedAt: undefined })
     expect(opened.last).toEqual(fromCompleted)
     expect(opened.last?.trigger).toBe("manual")
     expect(Object.keys(fromCompleted!).every(key => key in RUN_KEYS)).toBe(true)
@@ -314,10 +316,9 @@ describe("一括整備の記録を、開いたときと終えたときで同じ�
   })
 
   it("AC-2: 自動整備の知らせは確認日時を記録とは別に持ち、記録には混ぜない", async () => {
-    const completed = await finishWith(envelope("patrol_all_completed", { ...run(), checked_at: "2026-12-15T08:59:00+09:00" }))
-    expect(completed?.checked_at).toBe("2026-12-15T08:59:00+09:00")
-    expect(dobermanPatrolRun(completed)).toEqual(run())
-    expect((await due({ due: false, reason: "not_yet", last: run() })).last).toEqual(run())
+    const completed = await finishWith(envelope("patrol_all_completed", { ...run(), checked_at: "2026-12-15T08:59:00+09:00" }), false)
+    expect(completed).toEqual({ outcome: "done", reason: null, checkedAt: "2026-12-15T08:59:00+09:00", run: run() })
+    expect((await due({ due: false, reason: "not_yet", last: run() })).last).toEqual(completed?.run)
   })
 
   it("AC-1: 調べ直さなかった到達（recently_checked）でも前回の結果が取れ、今回の判定と前回の実行が混ざらない", async () => {
@@ -358,8 +359,7 @@ describe("一括整備の記録を、開いたときと終えたときで同じ�
 
   it("AC-4: 競合や時期でないため始めなかった知らせは実行の記録なしとし、始めなかった理由を保持する", async () => {
     const skipped = await finishWith(envelope("patrol_all_completed", { outcome: "done", reason: "running" }))
-    expect(skipped).toEqual({ outcome: "done", reason: "running" })
-    expect(dobermanPatrolRun(skipped)).toBeNull()
+    expect(skipped).toEqual({ outcome: "done", reason: "running", checkedAt: undefined, run: null })
     expect(dobermanPatrolRun({ outcome: "done", reason: "not_yet", run_id: "r" })).toBeNull()
     expect(dobermanPatrolRun({ outcome: "done", run_id: "r", targets: [] as unknown as DobermanPatrolRun["targets"] })).toBeNull()
   })

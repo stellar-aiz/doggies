@@ -395,31 +395,49 @@ export type DobermanPatrolRun = {
 }
 
 /**
- * 一括整備の終了の知らせ（`patrol_all_completed` の payload）。実行したなら {@link DobermanPatrolRun} の欄を持つ。実行中の
+ * CLI の終了の知らせ（`patrol_all_completed` の payload）。実行したなら {@link DobermanPatrolRun} の欄を持つ。実行中の
  * 整備がある・時期でないなどで始めなかったときは outcome done と始めなかった理由 reason だけで、run_id と targets が
- * 無い（実行の記録としては {@link dobermanPatrolRun} が null を返す）。checked_at は自動整備を終えて確認が片付いたとき
- * だけ CLI が添える確認日時（#225。送られなければ undefined、null は記録なし）。
+ * 無い。checked_at は自動整備を終えて確認が片付いたときだけ CLI が添える確認日時（#225）。画面はこれを直接読まず、
+ * 受け取り口が {@link DobermanPatrolAllResult} に直して渡す（#233）。
  */
-export type DobermanPatrolAllResult = Omit<Partial<DobermanPatrolRun>, 'outcome'> & {
+export type DobermanPatrolAllPayload = Omit<Partial<DobermanPatrolRun>, 'outcome'> & {
   outcome: string
   checked_at?: string | null
+}
+
+/**
+ * 一括整備の終わり（{@link runDobermanAutoPatrol} の onResult）。outcome・reason は知らせのままで、始めなかったときの
+ * reason は始めなかった理由（running など）。run は実行の記録で、案件を開いたときの {@link DobermanPatrolDue} の last と
+ * 同じ形（始めなかったときは outcome done でも null、#233）。checkedAt は確認が片付いたときだけ届く日時（送られなければ
+ * undefined、null は記録なし、#225）。
+ */
+export type DobermanPatrolAllResult = {
+  outcome: string
+  reason: string | null
+  checkedAt?: string | null
+  run: DobermanPatrolRun | null
 }
 
 /**
  * 案件を開いたときの `patrol_due.last` と、終了の知らせ `patrol_all_completed` を、同じ一括整備の記録として読む（#233）。
  * run_id と対象の表が無いもの（台帳なし・始めなかった知らせ）は実行の記録ではないので null。
  */
-export function dobermanPatrolRun(value: DobermanPatrolAllResult | null | undefined): DobermanPatrolRun | null {
+export function dobermanPatrolRun(value: DobermanPatrolAllPayload | null | undefined): DobermanPatrolRun | null {
   if (!value || !str(value.run_id) || !isRecord(value.targets)) return null
   const run = { ...value }
   delete run.checked_at  // 終了の知らせだけが添える確認日時で、実行の記録ではない
   return run as DobermanPatrolRun
 }
 
+/** 終了の知らせを画面向けの形に直す（{@link runDobermanAutoPatrol} の受け取り口が使う、#233）。 */
+export function dobermanPatrolAllResult(payload: DobermanPatrolAllPayload): DobermanPatrolAllResult {
+  return { outcome: payload.outcome, reason: payload.reason ?? null, checkedAt: payload.checked_at, run: dobermanPatrolRun(payload) }
+}
+
 /**
  * 一括整備。既定は自動整備（`doberman patrol --auto --json`、#3489）で必要な対象だけ、manual なら利用者が押した
  * 手動の一括整備（`--all`、#226）で全対象を整備する。未整備が無くなるまで CLI が繰り返す。onResult は最後の
- * `patrol_all_completed` の payload。`cancel()` は patrol と同じくプロセスツリーごと落とす。
+ * `patrol_all_completed` を {@link DobermanPatrolAllResult} に直したもの（#233）。`cancel()` は patrol と同じくプロセスツリーごと落とす。
  */
 export function runDobermanAutoPatrol(options: {
   repoRoot: string
@@ -436,7 +454,7 @@ export function runDobermanAutoPatrol(options: {
     projectDir: options.projectDir,
     args: ['doberman', 'patrol', options.manual ? '--all' : '--auto', '--json', '--', options.projectDir],
     onEvent: (envelope) => {
-      if (envelope.event === 'patrol_all_completed') options.onResult(envelope.payload)
+      if (envelope.event === 'patrol_all_completed') options.onResult(dobermanPatrolAllResult(envelope.payload))
       if (envelope.event === 'error') options.onError(new Error(envelope.payload.message))
     },
     onClose: options.onClose,

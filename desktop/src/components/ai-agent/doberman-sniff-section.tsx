@@ -727,7 +727,7 @@ function manualPatrolNote(manual: DobermanManualPatrol): { tone: 'muted' | 'erro
     left: () => uiT("残りあり"), rejected: () => uiT("整理ルールが受け付けない"), halted: () => uiT("途中で停止"),
   }
   const issues = TARGET_ROWS.flatMap(({ target, label }) => {
-    const state = manual.result?.targets?.[target]?.state
+    const state = manual.result?.run?.targets[target]?.state
     return state && states[state] ? [`${label()}（${states[state]()}）`] : []
   }).join(" / ")
   const reason = manual.result?.reason ?? manual.result?.outcome ?? manual.error ?? ""
