@@ -491,6 +491,8 @@ def child_env(overrides: Mapping[str, str], backend_name: str = "claude") -> dic
     Claude 実行では **``CLAUDE_CODE_OAUTH_TOKEN`` が host env に無くても載る**（#2006）。doggies が所有する
     長命トークン（desktop の設定欄と同じ Keychain エントリ）を、非 confined な broker のここで
     解決して子へ渡す — 子自身は Keychain へ到達できないので、渡せるのはここだけである。
+    個人設定の base URL とプロキシ（``llm.claude_base_url`` / ``llm.claude_proxy``。#242）も同じ理由でここが
+    足す。host env の ``ANTHROPIC_BASE_URL`` は allowlist に無いので子へ届かない（入口は個人設定の 1 か所）。
     ``PASSTHROUGH_ENV`` の定義は**変えない**: allowlist は「host env から名前で引き継ぐもの」の
     宣言で、これはその外側から doggies 自身が足す値だから（allowlist を「値の出どころ」の一覧に
     してしまうと、#1598 が確立した「``os.environ`` を起点に引き算しない」形が濁る）。
@@ -511,7 +513,13 @@ def child_env(overrides: Mapping[str, str], backend_name: str = "claude") -> dic
     allowed = set(PASSTHROUGH_ENV) - set(LLM_AUTH_ENV) | set(provider_auth)
     kept = {name: os.environ[name] for name in PASSTHROUGH_ENV if name in allowed and name in os.environ}
     if backend_name == "claude":
-        kept.update(claude_oauth_token_env())
+        # 個人設定の base URL とプロキシ（#242）。base URL があるあいだは API キーだけを渡し、長命トークンは
+        # host env にあっても保存先にあっても載せない（``claude_endpoint`` の不変則）。
+        from doggies.services.llm import claude_endpoint
+
+        if not claude_endpoint.configured_base_url():
+            kept.update(claude_oauth_token_env())
+        claude_endpoint.apply(kept)
     else:
         kept.update(codex_api_key_env())
     from doggies.services.llm.model_settings import child_models

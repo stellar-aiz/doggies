@@ -1,0 +1,15 @@
+### Claude が社内の LLM ゲートウェイへ届かない・送り先が意図と違う
+- `claude_endpoint_resolved` — その run の Claude の送り先（#242）。run ごとに 1 行で、host 側に RunLog がある経路（`shepherd listen` など）に出る。値は載せず、ホスト名だけを残す。
+  - `base_url_source` は `user`（個人設定の `llm.claude_base_url`）か `default`（Anthropic へ直接）。`base_url_host` は `user` のときのホスト名。
+  - `proxy_source` は `user`（個人設定の `llm.claude_proxy`）、`env`（OS の環境変数）、`none`。`proxy_host` はそのホスト名。**残すのは「この設定を Claude に渡した」ことまで**で、実際にプロキシを通ったかは分からない。通信の成否は `turn_error_result` と CLI の debug ログで読む。
+  - `dropped` に `CLAUDE_CODE_OAUTH_TOKEN` があれば、base URL を設定しているので長命トークンを渡さなかった。
+- 設定は「設定 → AIプロバイダー → 高度な設定 → 接続設定」の 2 欄。読むのは個人設定だけで、project の `settings.json` に書いても効かない。確かめるなら `doggies settings get llm.claude_base_url` と `doggies settings get llm.claude_proxy`。
+- base URL を設定しているあいだ、送る認証は `ANTHROPIC_API_KEY` だけ。次のときは Claude を起動せずに止まり、この行も出ない。
+  - 「Claude の接続先 URL を設定しているあいだは、Anthropic API Key が要ります」— キーが無い。設定 → シークレット設定 → Anthropic API Key に、その接続先のキーを保存する。
+  - 「（個人設定の llm.claude_base_url）」「（個人設定の llm.claude_proxy）」を含む文面 — 値が検査に通らない（`https://` でない、ホスト名が無い、`user:pass@` を含む）。設定画面で直すか、`doggies settings set <キー> ""` で削除する。既定の Anthropic へは送り直さない。
+- 「Claude の接続先が認証を受け付けませんでした」— 接続先が 401 などを返した。保存されているキーがその接続先のキーか、URL が正しいかを確かめる。**長命トークンの設定では直らない**（base URL を設定しているあいだは使わない）。
+- 接続先が `Invalid API key` を返して止まるときも同じで、キーと URL の組を確かめる。base URL が未設定（`base_url_source=default`）なのに接続先のキーが保存されていると、Anthropic がそのキーを断る。
+- `ECONNREFUSED` で再試行を繰り返す — 送り先へ届いていない。社内 LAN ではプロキシが要ることがある。`proxy_source` が `none` なら「Claude のプロキシ」を設定する。
+- モデル候補の一覧が出ない（「候補を取得できません。直接入力できます。」）— desktop からの候補の取得には保存済みのキーが渡らないので、base URL を設定していると Claude を起動しない。モデル名は直接入力できる。
+- `doggies doctor env` の `llm.claude_base_url_host` は設定中の base URL のホスト名。設定しているあいだ、`claude_auth_ok` は `ANTHROPIC_API_KEY` の有無だけで決まる。
+- Husky の調査用の取得ツールは、プロキシの環境変数があると公開ページの取得を断る（`Public destination verification is unavailable through the configured proxy`）。「Claude のプロキシ」を設定した利用者でも同じ。

@@ -10,7 +10,7 @@ kind: guide
 
 1. **doggies は利用者の PC 上だけで動く。ステラアイズが運用するサーバは経路上に存在しない。** バックエンドサーバ・テレメトリ・自動更新の問い合わせは実装されていない。
 2. **成果物は OneDrive / Box 等のローカル同期フォルダに置かれる。** doggies は通常のローカルファイルとして読み書きするだけで、同期・権限管理・監査は貴社が既に審査済みの同期クライアントとテナントが担う。
-3. **外部通信は LLM プロバイダ（Anthropic / OpenAI）が中心で、認証は利用者自身の資格情報を使う。** ステラアイズが API を仲介・代理することはない。OpenAI 経路は `OPENAI_BASE_URL` で社内プロキシへ向けられる。
+3. **外部通信は LLM プロバイダ（Anthropic / OpenAI）が中心で、認証は利用者自身の資格情報を使う。** ステラアイズが API を仲介・代理することはない。OpenAI 経路は `OPENAI_BASE_URL` で社内プロキシへ向けられる。 Claude 経路は、利用者が個人設定で指定した URL（社内の LLM ゲートウェイ等）へ向けられる（6 章）。
 4. **エージェントのファイルアクセスは OS ネイティブの sandbox で作業プロジェクトに閉じ込められる（macOS / Linux）。** 同じ同期フォルダに並ぶ他クライアントのフォルダ、`~/` 全体、資格情報ディレクトリは読み取り不可。**Windows は tool 層のゲートによる制限**で、OS レベルの隔離ではない。Windows の Codex は自前の sandbox を使わず、利用者本人の権限で動く（§4）。
 5. **子へ渡す資格情報は、選択した接続先の LLM 認証に限る。** 子プロセスの環境変数は allowlist で構成し、Slack / GitHub / AWS 等のトークンは環境変数としては構造的に届かない。macOS / Linux では資格情報のディレクトリも読めない。Windows ではシェルや任意コードからファイル経由で読みうる（§4）。
 
@@ -205,6 +205,13 @@ sequenceDiagram
 | GitHub Releases | なし（doggies 配布物の受信のみ） | 導入時 | 事前配布 |
 
 **認証はすべて利用者自身の資格情報で行う。** LLM の認証には利用者の `ANTHROPIC_API_KEY`（従量）または `CLAUDE_CODE_OAUTH_TOKEN`（サブスクリプション）、OpenAI 経路では Codex のログイン状態または `OPENAI_API_KEY` を用いる。`OPENAI_BASE_URL` を指定すれば、社内プロキシや Azure OpenAI 等の審査済みエンドポイントへ向けられる。
+
+**Claude の送り先は、利用者が個人設定で変えられる**（#242）。設定の「AIプロバイダー → 高度な設定 → 接続設定」の「Claude の接続先 URL」（`llm.claude_base_url`）に、Anthropic の Messages API と同じ形で応答する社内の LLM ゲートウェイ等を指定すると、上の表で「Anthropic API」へ送るもの（プロンプトと `ANTHROPIC_API_KEY`）が、その URL へ送られる。「Claude のプロキシ」（`llm.claude_proxy`）は、Claude の通信に使うプロキシを指定する。
+
+- 読むのは個人設定（`~/.doggies/config/settings.json`）だけで、project と組織の設定からは読まない。project の設定は LLM が書き換えられるため、送り先を決めさせない。OS の環境変数 `ANTHROPIC_BASE_URL` も、隔離した子へは渡さない。
+- URL を設定しているあいだ、送る認証は `ANTHROPIC_API_KEY` だけである。`CLAUDE_CODE_OAUTH_TOKEN` と通常ログインの資格情報は送らない。キーが無いときは Claude を起動しない。
+- 受け付けるのは `https://` の URL（自分の PC 宛ての `localhost` / `127.0.0.1` / `::1` だけ `http://` も可）で、資格情報（`user:pass@`）を含む URL は 2 欄とも断る。値が検査に通らないときは Claude を起動せず、既定の Anthropic へも送らない。
+- host 上で動く経路（セットアップ診断の診断ターンとモデル候補の取得）は OS の環境変数を引き継ぐため、OS の環境変数にある `ANTHROPIC_BASE_URL` と `CLAUDE_CODE_OAUTH_TOKEN` を渡さない保証は、隔離した子に限る。
 
 ## 7. 本書が保証しないこと
 
