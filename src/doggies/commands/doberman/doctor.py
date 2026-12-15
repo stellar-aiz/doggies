@@ -127,7 +127,7 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する
 ・``due … checked_at=… last=<id>|none``（``-`` は前回のまま、#225）・``due skipped=busy``・``due_failed``・``started
 trigger=auto|manual``・``manual skipped=busy``（#226）・``stop_requested``・``finished [trigger=manual status=…]
 outcome=… checked_at=…``・``stop_recorded``・``stop_record_failed``・``context_tidy_start_failed``（#3735）・``last
-skipped=stale``。末尾に ``project=``。``arrival_sniff skipped=recently_checked``（#224）は 60 分未満で数え直さなかった。
+skipped=stale``。末尾に ``project=``。
 Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[doberman-history]`` を確認する（#189）。
 ``started reason=first``（初回・失敗後）・``started reason=retry``（再試行）・``started reason=unlisted``
 （一覧に無い終了済みの会話を選んだ）・``reused``（取得済みの一覧を使い回した）・``skipped=loading``（取得中）・
@@ -135,15 +135,11 @@ Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[dobe
 次に選ぶと本文だけ読み直す）。
 同じ起動中のタブ切替では取り直さないので、一覧が古いと言われたら ``reused`` と最後の ``started`` を見る。
 各行の末尾に ``project=`` が付く。
-Desktop の件数の数え直し（``sniff``）の起動判断は applog の ``[doberman-sniff]`` を確認する（#209）。
-同じ案件では同時に 1 本だけ動かし、途中の要求は終わった後の 1 回にまとめる。``seq`` は案件ごとの要求の通し番号。
-``started seq=…``（動いていなかったので起動した）・``coalesced seq=… running_from=… rerun_from=…``（動いている
-実行（``running_from`` の要求から）があるので起動せず、終わった後の取り直し（``rerun_from`` の要求から）にまとめた）・
-``completed from=… duration_ms=…``・``failed from=… duration_ms=… detail=…``（その実行が終わった。所要時間はミリ秒）・
-``rerun from=…``（終わった実行の途中に要求があったので 1 回だけ取り直した。成功・失敗のどちらの後でも出る）。
-``coalesced`` が続くのにその後の ``completed``・``failed`` が無ければ、1 本の数え直しが終わっていない。重いと
-言われたら ``duration_ms`` と、案件の RunLog の ``*-sniff``（1 回の実行ごとに 1 つ）を突き合わせる。
-各行の末尾に ``project=`` が付く。
+Desktop の整備欄の読み取り（``overview``、#237）は資料を数えず、目次（``target_index_listed``）・対象ごとの
+フォルダの有無と整理ルール（``overview_target``）・字数（``key_context_size``）を残す。``sniff`` と同じく失敗を含む run
+と時間を計測した直近の 1 件を出す。起動は applog の ``[doberman-overview]``（``started gen=…``・``completed gen=…
+duration_ms=…``・``failed gen=… detail=…``・``stale gen=… latest=…`` は後の読み取りや提案の公開・解決で採らなかった
+応答、末尾に ``project=``）。#237 より前の ``[doberman-sniff]``・``arrival_sniff`` は古い applog にだけ残る。
 
 整備カードの「提案を見送る」（Issue #120、``doberman context-proposal --dismiss``）は、実行の種類
 ``context-proposal-dismiss`` として読む。会話も LLM も使わない。``context_proposal_dismiss`` の ``outcome`` が結果で、
@@ -212,6 +208,7 @@ _RUN_KINDS = (
     "chat-interactive",
     "reframe",
     "sniff",
+    "overview",
     "list-chats",
     "chat-turns",
     "delete-chat",
@@ -491,6 +488,8 @@ for _event in (*(f"{target}_sniffed" for target in _SNIFF_TARGETS), "sniff_statu
     _VOCABULARY[_event] = _SNIFF_COUNTED
 _VOCABULARY["target_index_listed"] = (("target",), (), ("refused",), False)
 _VOCABULARY["target_index_list_failed"] = (("target", "reason"), (), (), True)
+# 数えない読み取り（``doberman overview``、#237）の対象ごとの結果。拒否は整備の失敗ではないので数えない。
+_VOCABULARY["overview_target"] = (("target", "outcome", "reason"), (), (), False)
 for _event in (*(f"{target}_sniff_failed" for target in _SNIFF_TARGETS), "sniff_status_failed"):
     _VOCABULARY[_event] = (("target", "reason"), ("elapsed_ms",), (), True)
 # work_scan_truncated は上限で走査を止めた作業の場所と採用件数（作業の古い形の TAG.md の走査、patrol_sources）。
@@ -1043,7 +1042,7 @@ def _recent_reports(project: Path, limit: int) -> list[dict]:
         skipped = any(entry["event"] == "patrol_source_skipped" for entry in events)
         first_due = kind == "patrol-due" and latest_due
         if (
-            kind not in ("sniff", "patrol-due")
+            kind not in ("sniff", "overview", "patrol-due")
             or result["failures"]
             or skipped
             or first_due

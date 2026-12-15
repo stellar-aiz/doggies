@@ -7,10 +7,10 @@ const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }))
 vi.mock("./doggies", () => ({ spawnDoggies: spawnMock }))
 vi.mock("./project-settings", () => ({ getProjectSetting: async () => "codex" }))
 
-import { dobermanPatrolRun, runDobermanAutoPatrol, runDobermanGroomApply, runDobermanGroomPlan, runDobermanPatrolDue, runDobermanSniff } from "./doberman"
-import type { DobermanBrokenLink, DobermanDuplicateId, DobermanMinutesStatus, DobermanMismatchedTag, DobermanPatrolAllResult, DobermanPatrolRun, DobermanPatrolTargetRun, DobermanWorkSniffCounts } from "./doberman"
+import { dobermanPatrolRun, runDobermanAutoPatrol, runDobermanGroomApply, runDobermanGroomPlan, runDobermanOverview, runDobermanPatrolDue } from "./doberman"
+import type { DobermanBrokenLink, DobermanDuplicateId, DobermanMismatchedTag, DobermanOverview, DobermanPatrolAllResult, DobermanPatrolRun, DobermanPatrolTargetRun, DobermanTagProblems } from "./doberman"
 import patrolOutput from "./doberman-patrol-output.fixture.jsonl?raw"
-import sniffOutput from "./doberman-sniff-output.fixture.jsonl?raw"
+import overviewOutput from "./doberman-overview-output.fixture.jsonl?raw"
 
 const envelope = (event: string, payload: unknown, level = "info") => ({ ts: "t", level, stage: null, event, payload }) as DoggiesEnvelope
 /** spawn されたら、渡した envelope を順に流してから閉じる。 */
@@ -87,95 +87,19 @@ describe("groom の helper（#3209）", () => {
   })
 })
 
-describe("調べるだけの helper（doberman sniff、#3399）", () => {
-  it("doberman sniff を起動し、sniff_completed の未反映の議事録と件数を返す", async () => {
-    const counts = { minutes: { incomplete: 1, complete: 0, unsupported: 0, index: "stale", movable: 1 } }
-    const unreviewed = [{ path: "1_Communication/Minutes/a.md", kind: "new" }]
-    emits(envelope("sniff_completed", { unreviewed, sniff: counts }))
-    await expect(runDobermanSniff({ repoRoot: "/repo", projectDir: "/project" })).resolves.toEqual({ unreviewed, sniff: counts })
-    expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "sniff", "--json", "--", "/project"])
+describe("整備欄の読み取り（doberman overview、#237）", () => {
+  it("doberman overview を 1 回起動し、overview_completed の内容を返す。sniff は起動しない", async () => {
+    const overview = { indexes: [], targets: { minutes: { folder: true } }, key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: [] }
+    emits(envelope("stream_started", {}), envelope("overview_completed", overview))
+    await expect(runDobermanOverview({ repoRoot: "/repo", projectDir: "/project" })).resolves.toEqual(overview)
+    expect(spawnMock.mock.calls.map(([options]) => options.args)).toEqual([["doberman", "overview", "--json", "--", "/project"]])
   })
 
-  it("#3434: onProgress を渡すと --progress を付け、確定した分を組み立てて順に渡し、結果は完了の内容にする", async () => {
-    const unreviewed = [{ path: "1_Communication/Minutes/a.md", kind: "new" }]
-    const minutes = { incomplete: 1, complete: 0, unsupported: 0, index: "stale", movable: 1 }
-    const work = { error: "PermissionError" }
-    const indexes = [{ target: "work", pages: [".doggies/index/work/ALL_INDEX.md"] }]
-    const completed = { unreviewed, indexes, sniff: { minutes, work } }
-    emits(
-      envelope("stream_started", {}),
-      envelope("sniff_unreviewed", { unreviewed, indexes, targets: ["minutes", "work"] }),
-      envelope("sniff_counted", { target: "minutes", counts: minutes }),
-      envelope("sniff_counted", { target: "work", counts: work }),
-      envelope("sniff_completed", completed),
-    )
-    const onProgress = vi.fn()
-    await expect(runDobermanSniff({ repoRoot: "/repo", projectDir: "/project", onProgress })).resolves.toEqual(completed)
-    expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "sniff", "--json", "--progress", "--", "/project"])
-    expect(onProgress.mock.calls.map(([status]) => status)).toEqual([
-      { unreviewed, indexes, sniff: {}, pending: ["minutes", "work"] },
-      { unreviewed, indexes, sniff: { minutes }, pending: ["work"] },
-      { unreviewed, indexes, sniff: { minutes, work }, pending: [] },
-    ])
-    // AC-2: 途中経過の最終値は完了の内容と同じ。
-    const last = onProgress.mock.calls.at(-1)![0]
-    expect({ unreviewed: last.unreviewed, indexes: last.indexes, sniff: last.sniff }).toEqual(completed)
-  })
-
-  it("#3677: 基本文脈の字数 key_context を途中経過と完了結果の両方で渡す", async () => {
-    const unreviewed: [] = []
-    const key_context = { files: { "charter.md": 4001, "stakeholders.md": 1000 }, total: 5001, limit: 5000, over: true, unreadable: [] }
-    const completed = { unreviewed, key_context, sniff: {} }
-    emits(
-      envelope("sniff_unreviewed", { unreviewed, key_context, targets: [] }),
-      envelope("sniff_completed", completed),
-    )
-    const onProgress = vi.fn()
-    await expect(runDobermanSniff({ repoRoot: "/repo", projectDir: "/project", onProgress })).resolves.toEqual(completed)
-    expect(onProgress.mock.calls[0][0].key_context).toEqual(key_context)
-  })
-
-  it("提案台帳の状態を整備件数とは別に渡す", async () => {
-    const unreviewed: [] = []
-    const ledger = { waiting: [{ kind: "proposal", chat_key: "sk1-pending", consent: "apply" }], proposal_check_failed: true }
-    const completed = { unreviewed, sniff: {} }
-    emits(
-      envelope("sniff_unreviewed", { unreviewed, targets: [], ...ledger }),
-      envelope("sniff_completed", { ...completed, ...ledger }),
-    )
-    const onProgress = vi.fn()
-    const onProposalLedger = vi.fn()
-    await expect(runDobermanSniff({ repoRoot: "/repo", projectDir: "/project", onProgress, onProposalLedger }))
-      .resolves.toEqual(completed)
-    expect(onProgress).toHaveBeenCalledWith({ ...completed, pending: [] })
-    expect(onProposalLedger.mock.calls).toEqual([
-      [{ waiting: [{ kind: "proposal", chat_key: "sk1-pending", consent: "apply" }], checkFailed: true }],
-      [{ waiting: [{ kind: "proposal", chat_key: "sk1-pending", consent: "apply" }], checkFailed: true }],
-    ])
-  })
-
-  it("Issue #113: 古い CLI が track を返しても、途中経過にも結果にも項目を作らない", async () => {
-    const unreviewed: never[] = []
-    emits(
-      envelope("sniff_unreviewed", { unreviewed, targets: ["minutes"], track: { candidates: 2 } }),
-      envelope("sniff_completed", { unreviewed, sniff: {}, track: { candidates: 2 } }),
-    )
-    const onProgress = vi.fn()
-    const status = await runDobermanSniff({ repoRoot: "/repo", projectDir: "/project", onProgress })
-    expect(Object.hasOwn(status, "track")).toBe(false)
-    expect(onProgress.mock.calls.every(([progress]) => !Object.hasOwn(progress, "track"))).toBe(true)
-  })
-
-  it("#3434: 途中経過の後に完了せず閉じたら失敗にする（途中経過は渡し済み）", async () => {
-    emits(envelope("sniff_unreviewed", { unreviewed: [], targets: ["minutes"] }))
-    const onProgress = vi.fn()
-    await expect(runDobermanSniff({ repoRoot: "/repo", projectDir: "/project", onProgress })).rejects.toThrow("closed without emitting a result")
-    expect(onProgress).toHaveBeenCalledTimes(1)
-  })
-
-  it("整備の完了 patrol_completed は、調べた結果として受け取らない", async () => {
-    emits(envelope("patrol_completed", { target: "minutes" }))
-    await expect(runDobermanSniff({ repoRoot: "/repo", projectDir: "/project" })).rejects.toThrow()
+  it("完了せずに閉じた・error の envelope は失敗にする", async () => {
+    emits()
+    await expect(runDobermanOverview({ repoRoot: "/repo", projectDir: "/project" })).rejects.toThrow("closed without emitting a result")
+    emits(envelope("error", { message: "RuntimeError: boom" }, "error"))
+    await expect(runDobermanOverview({ repoRoot: "/repo", projectDir: "/project" })).rejects.toThrow("boom")
   })
 })
 
@@ -219,35 +143,31 @@ describe("整備の helper（#3208）", () => {
   })
 })
 
-// Issue #94 AC-8: 実際の `doberman sniff --json --progress` の出力（scripts/uat_fixture_tag_problems.py の案件で実行し、
-// 案件のパスだけを /project に置き換えて保存したもの）を、画面と同じ読み方で読み、型の欄と過不足が無いことを確かめる。
-// 型の欄の一覧は Record<keyof …, true> で書くので、型に欄を足し引きすると、この表も直さないとコンパイルが通らない。
-
-const SNIFF_COUNT_KEYS: Record<keyof DobermanWorkSniffCounts, true> = {
-  incomplete: true, absent: true, complete: true, tagged: true, mismatched: true, unreadable: true, index: true,
-  mismatched_items: true, duplicates: true, duplicates_total: true, broken_links: true, broken_links_total: true,
-  movable: true, maintenance: true, bury: true,
-}
+// 型の欄の一覧は Record<keyof …, true> で書くので、型に欄を足し引きすると、表も直さないとコンパイルが通らない（Issue #94 AC-8）。
 const keysOf = (value: object) => Object.keys(value).sort()
 
-describe("sniff --json の実際の出力を型どおりに読む（Issue #94 AC-8）", () => {
-  it("途中経過と完了のどちらでも、対象ごとの欄が型の欄と一致し、一覧の要素も型の形をしている", async () => {
-    const envelopes = sniffOutput.trim().split("\n").map(line => JSON.parse(line) as DoggiesEnvelope)
-    expect(envelopes.map(e => e.event)).toEqual(["sniff_unreviewed", "sniff_counted", "sniff_counted", "sniff_counted", "sniff_completed"])
-    emits(...envelopes)
-    const progress: DobermanMinutesStatus[] = []
-    const status = await runDobermanSniff({ repoRoot: "/repo", projectDir: "/project", onProgress: p => progress.push(p) })
-    for (const read of [...progress.slice(1), status]) {
-      for (const counts of Object.values(read.sniff ?? {})) {
-        expect(counts && "error" in counts).toBe(false)
-        for (const key of keysOf(counts!)) expect(SNIFF_COUNT_KEYS, key).toHaveProperty(key)
-      }
-    }
-    const work = status.sniff!.work as DobermanWorkSniffCounts
+// #237: fixture は uat の tag_problems の案件の写しで実行した `doberman patrol --all --json` の終了の知らせと、続く
+// `doberman overview --json` の実際の出力（LLM は呼ばれない）。
+describe("整備では直らない問題と整備欄の読み取りの実際の出力を型どおりに読む（#237）", () => {
+  const [completedLine, overviewLine] = overviewOutput.trim().split("\n").map(line => JSON.parse(line) as DoggiesEnvelope)
+  const PROBLEM_KEYS: Record<keyof DobermanTagProblems, true> = {
+    mismatched: true, unreadable: true, mismatched_items: true, duplicates: true, duplicates_total: true, broken_links: true, broken_links_total: true,
+  }
+
+  it("一括整備の記録の対象ごとの problems が型の欄と一致し、一覧の要素も型の形をしている", async () => {
+    expect([completedLine.event, overviewLine.event]).toEqual(["patrol_all_completed", "overview_completed"])
+    emits(completedLine)
+    const onResult = vi.fn<(result: DobermanPatrolAllResult) => void>()
+    const onClose = vi.fn()
+    runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", manual: true, onResult, onClose, onError: vi.fn() })
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalled())
+    const run = onResult.mock.calls[0][0].run!
+    for (const entry of Object.values(run.targets)) expect(keysOf(entry!.problems!)).toEqual(keysOf(PROBLEM_KEYS))
+    const work = run.targets.work!.problems!
     expect(work.mismatched).toBe(1)
     const mismatched: DobermanMismatchedTag = work.mismatched_items![0]
     expect(keysOf(mismatched)).toEqual(["path", "reasons"])
-    expect(mismatched).toEqual({ path: "3_Work/20261102_1000_古い形/", reasons: ["unknown_key"] })
+    expect(mismatched.reasons).toEqual(["unknown_key"])
     const duplicate: DobermanDuplicateId = work.duplicates![0]
     expect(keysOf(duplicate)).toEqual(["id", "paths"])
     expect(duplicate.paths).toEqual(["3_Work/20261202_1000_元/", "3_Work/20261202_1000_写し/"])
@@ -255,7 +175,15 @@ describe("sniff --json の実際の出力を型どおりに読む（Issue #94 AC
     expect(keysOf(broken)).toEqual(["field", "path", "target"])
     expect(broken.field).toBe("routine")
     expect([work.duplicates_total, work.broken_links_total]).toEqual([1, 1])
-    expect(status.indexes).toContainEqual({ target: "routine", pages: [".doggies/index/routine/ALL_INDEX.md"] })
+  })
+
+  it("読み取りの結果は型の欄だけで、目次はルーチンを含み、対象ごとにフォルダの有無を持つ", async () => {
+    emits(overviewLine)
+    const overview: DobermanOverview = await runDobermanOverview({ repoRoot: "/repo", projectDir: "/project" })
+    expect(keysOf(overview)).toEqual(["indexes", "key_context", "targets", "waiting"])
+    expect(overview.indexes).toContainEqual({ target: "routine", pages: [".doggies/index/routine/ALL_INDEX.md"] })
+    for (const value of Object.values(overview.targets)) expect(keysOf(value!).every(key => key === "folder" || key === "maintenance")).toBe(true)
+    expect(overview.targets.work).toEqual({ folder: true })
   })
 })
 
@@ -269,7 +197,7 @@ describe("一括整備の記録を、開いたときと終えたときで同じ�
     auto_stopped_at: true, targets: true,
   }
   const TARGET_KEYS: Record<keyof DobermanPatrolTargetRun, true> = {
-    state: true, reason: true, batches: true, processed: true, written: true, failed: true, remaining: true,
+    state: true, reason: true, batches: true, processed: true, written: true, failed: true, remaining: true, problems: true,
   }
   const finishWith = async (item: DoggiesEnvelope, manual = true) => {
     emits(item)

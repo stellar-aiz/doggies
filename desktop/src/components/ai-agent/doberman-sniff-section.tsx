@@ -2,9 +2,10 @@ import { useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { pendingRequests, useDobermanChat, type DobermanLastPatrol, type DobermanPatrolCheck } from "@/hooks/useDobermanChat"
+import type { DobermanOverviewView } from "@/hooks/use-doberman-view"
 import {
-  isCounted, type DobermanMinutesSniffCounts, type DobermanMinutesStatus, type DobermanSniffMaintenance, type DobermanBrokenLink,
-  type DobermanDuplicateId, type DobermanMismatchedTag, type DobermanPatrolRun, type DobermanPatrolTargetRun, type DobermanSniffTarget,
+  type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
+  type DobermanPatrolRun, type DobermanPatrolTargetRun, type DobermanSniffTarget, type DobermanTagProblems,
 } from "@/lib/doberman"
 import { Button } from "@/components/ui/button"
 import { StatusNote } from "@/components/ai-agent/status-note"
@@ -13,8 +14,8 @@ import { MarkdownPreviewDialog } from "@/components/markdown-preview-dialog"
 import { DobermanMaintenanceInitDialog } from "@/components/ai-agent/doberman-maintenance-init-dialog"
 
 // 「整備」の欄（#3208・#3250）。手動の整備の入口は「今すぐ整備する」（一括の `doberman patrol --all`）1 つで（#236）、
-// 直近の一括整備の結果（#235。台帳の記録で、未整備の件数の数え直しには依らない）と、対象ごとの整備では直らない物・
-// 目次を出す。実行の寿命は DobermanChatProvider が持ち、この欄は表示と開始・停止の操作だけ（画面を閉じても実行は
+// 直近の一括整備の結果（#235。台帳の記録で、未整備の件数の数え直しには依らない）と、対象ごとの整備では直らない物
+// （直近の一括整備の記録、#237）・目次と整理ルール（資料を数えない読み取り `doberman overview`、#237）を出す。実行の寿命は DobermanChatProvider が持ち、この欄は表示と開始・停止の操作だけ（画面を閉じても実行は
 // 止まらない）。同じプロジェクトで走らせる整備は 1 本だけにする（LLM の呼び出しを並べすぎない、#3250）。
 // 対象を足すときは TARGET_ROWS と RETAG に 1 行ずつ足す。
 
@@ -91,7 +92,7 @@ function reasonText(reason: string): string {
 }
 
 /**
- * 目次の全ページを表示専用で開くボタン（#3608）。場所は CLI（`sniff --json` の `indexes`）が返した物を
+ * 目次の全ページを表示専用で開くボタン（#3608）。場所は CLI（`overview --json` の `indexes`、#237）が返した物を
  * そのまま使い、画面では組み立てない。2 枚以上なら、枚ごとに「（n/全体）」を添えて並べる。
  */
 function IndexPages({ projectDir, label, pages }: { projectDir: string; label: string; pages: string[] }) {
@@ -230,8 +231,7 @@ function maintenanceReasonText({ reason, keyword, reserved_folder_name }: Doberm
  * MAINTENANCE.md が拒否されていれば、その通知（patrol はその対象で何もしない）。
  * 有効な整理ルールに合うフォルダがない項目は、個別の判断結果（undecided）として扱い、整備は続ける。
  */
-function rejectionOf(value: { maintenance?: DobermanSniffMaintenance }): ReactNode {
-  const { maintenance } = value
+function rejectionOf(maintenance: DobermanSniffMaintenance | undefined): ReactNode {
   if (maintenance?.outcome === "rejected") return <RejectedNote title={uiT("整理ルール（MAINTENANCE.md）を使えないため、この対象を整備できません。")}
     path={maintenance.path} reason={maintenanceReasonText(maintenance)} location={maintenance.location}
     fix={maintenance.reason === "reserved_folder"
@@ -240,11 +240,7 @@ function rejectionOf(value: { maintenance?: DobermanSniffMaintenance }): ReactNo
   return null
 }
 
-/** 整備では直らない物を数える欄（Issue #94）。どの対象も同じ形。 */
-type TagProblemCounts = Pick<DobermanMinutesSniffCounts, "mismatched" | "unreadable" | "mismatched_items" | "duplicates"
-  | "duplicates_total" | "broken_links" | "broken_links_total">
-
-const hasTagProblems = (counts: TagProblemCounts) =>
+const hasTagProblems = (counts: DobermanTagProblems) =>
   counts.mismatched + counts.unreadable + (counts.duplicates_total ?? 0) + (counts.broken_links_total ?? 0) > 0
 
 /** 場所の一覧と、出しきれなかった件数（CLI は一覧を先頭 20 件までにし、総数を別に返す）。 */
@@ -292,7 +288,7 @@ function MismatchedList({ items, total }: { items: DobermanMismatchedTag[]; tota
  * 付け直すか（retag、対象ごと）を見出しのすぐ下に添える。決められない重複・切れた参照は場所だけを出す（直す操作は
  * 画面に置かない）。タグを読めない物は、CLI が場所を返さないので件数だけ。理由と Property は名前を出さず説明に直す。
  */
-function TagProblems({ counts, retag }: { counts: TagProblemCounts; retag: string }) {
+function TagProblems({ counts, retag }: { counts: DobermanTagProblems; retag: string }) {
   const mismatched: DobermanMismatchedTag[] = counts.mismatched_items ?? []
   const duplicates: DobermanDuplicateId[] = counts.duplicates ?? []
   const broken: DobermanBrokenLink[] = counts.broken_links ?? []
@@ -313,15 +309,11 @@ function TagProblems({ counts, retag }: { counts: TagProblemCounts; retag: strin
   </>
 }
 
-type SniffCounts = NonNullable<DobermanMinutesStatus["sniff"]>
-
-/** 整理ルール（MAINTENANCE.md）の無い対象（#9）。数えられて、対象フォルダがあり、maintenance の欄が無いもの。 */
-function rowsWithoutMaintenance(counts: SniffCounts) {
+/** 整理ルール（MAINTENANCE.md）の無い対象（#9）。対象フォルダがあり、maintenance の欄が無いもの（#237）。 */
+function rowsWithoutMaintenance(overview: DobermanOverviewView | undefined) {
   return TARGET_ROWS.filter(({ target }) => {
-    const value = counts[target]
-    if (!value || "error" in value) return false
-    if (!isCounted(value)) return false
-    return value.maintenance === undefined
+    const value = overview?.targets[target]
+    return value?.folder === true && value.maintenance === undefined
   })
 }
 
@@ -342,18 +334,24 @@ const RETAG: Record<DobermanSniffTarget, () => string> = {
   data: () => uiT("データのフォルダの TAG.md を直すか消すと、次の整備で付け直します。"),
 }
 
-/** 数えられた対象の描き方。数えていない・数えられなかったら undefined。 */
-function viewOf(target: DobermanSniffTarget, counts: SniffCounts): RowView | undefined {
-  const value = counts[target]
-  if (!value || "error" in value) return undefined
-  return { attention: hasTagProblems(value), rejected: rejectionOf(value), problems: <TagProblems counts={value} retag={RETAG[target]()} /> }
+/**
+ * 対象の描き方。整理ルールを使えない旨は整備欄の読み取り（#237）から、整備では直らない物は直近の一括整備の記録の
+ * problems（#237）から出す。記録が無ければ問題は出さない（推測で埋めない）。
+ */
+function viewOf(target: DobermanSniffTarget, overview: DobermanOverviewView | undefined, run: DobermanPatrolRun | null | undefined): RowView {
+  const problems = run?.targets[target]?.problems
+  return {
+    attention: problems !== undefined && hasTagProblems(problems),
+    rejected: rejectionOf(overview?.targets[target]?.maintenance),
+    problems: problems && <TagProblems counts={problems} retag={RETAG[target]()} />,
+  }
 }
 
 /** 対象ごとの行。整備では直らない物・整理ルールを使えない旨・目次への入口だけを出す（#236）。 */
 function SniffRow({ projectDir, label, view, pages }: {
   projectDir: string
   label: string
-  view: RowView | undefined
+  view: RowView
   /** 目次の実在する全ページ（#3608）。あれば「目次を開く」を出す。 */
   pages: string[]
 }) {
@@ -361,10 +359,10 @@ function SniffRow({ projectDir, label, view, pages }: {
     <li className="space-y-2 rounded-xl border px-3 py-2.5" aria-label={label}>
       <div className="min-w-0 text-xs text-muted-foreground">
         <p className="text-sm font-medium text-foreground">{label}</p>
-        {view?.problems}
+        {view.problems}
         <IndexPages projectDir={projectDir} label={uiT("目次を開く")} pages={pages} />
       </div>
-      {view?.rejected}
+      {view.rejected}
     </li>
   )
 }
@@ -516,11 +514,11 @@ function ManualPatrolRow({ busy, last, running, onStart }: { busy: boolean; last
  * 整備では直らない物（Issue #94）も MAINTENANCE.md の問題も目次も無い対象の行は出さない（未整備があるだけでは
  * 出さない。整備は「今すぐ整備する」が全対象をまとめて行う、#236）。目次がある対象の行には「目次を開く」を出す。ルーチンの目次（Issue #94。整備の対象では
  * ない）はルーチンの行にまとめる（#3608）。対象の行が 1 つも無くても、「今すぐ整備する」と直近の一括整備の結果（#226・
- * #235）があるので欄は出す。未整備の件数・数えている途中・数えられなかったことは出さない（#235）。
+ * #235）があるので欄は出す。未整備の件数は出さず、表示のために資料を数え直さない（#235・#237）。
  */
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { minutes, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrolBusy = {}, patrolChecks = {}, lastPatrols = {}, select, proposalStatus, refreshMinutes, dismissProposal, tidyStatus = {} } = useDobermanChat()
+  const { overviews = {}, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrolBusy = {}, patrolChecks = {}, lastPatrols = {}, select, proposalStatus, refreshOverview, dismissProposal, tidyStatus = {} } = useDobermanChat()
   // 「提案を見送る」（Issue #120）の実行中と、見送れなかったときの知らせ。
   const [dismissing, setDismissing] = useState(false)
   const [dismissFailure, setDismissFailure] = useState<{ tone: 'muted' | 'error'; text: string } | null>(null)
@@ -533,11 +531,11 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
       setDismissFailure({ tone: 'error', text: uiT("提案を見送れませんでした: {{reason}}", { reason: error instanceof Error ? error.message : String(error) }) })
     }).finally(() => setDismissing(false))
   }
-  // 「標準のルールを置く」を押したときの行の対象。開いている間は、件数が数え直されても入れ替えない。
+  // 「標準のルールを置く」を押したときの行の対象。開いている間は、整備欄が読み直されても入れ替えない。
   const [maintenanceTargets, setMaintenanceTargets] = useState<DobermanSniffTarget[] | null>(null)
   // 自動整備（#3489）の間は手動の整備を押せない。止めるのは「作業」の一覧の行から来るこの欄で。
   const autoPatrol = autoPatrols[projectDir]
-  const status = minutes[projectDir]
+  const overview = overviews[projectDir]
   const proposal = proposalStatus[projectDir]
   const tidy = tidyStatus[projectDir]
   const requests = pendingRequests(proposal, tidy)
@@ -550,17 +548,15 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
     : uiT("更新提案はありません")
   // 文字数上限を超えた版の整理の提案（#3735）。あるときは「更新提案はありません」を出さない（警告と食い違って見えるため）
   const quiet = !proposal || proposal.status === 'no_proposal'
-  const counts = status?.sniff ?? {}
-  // 数え終えていない間は、整理ルールの有無が確定していない（#9）。件数や数えている途中であることは出さない（#235）。
-  const counting = (status?.pending ?? []).length > 0 && !status?.failed
-  const indexes = status?.indexes ?? []
+  const indexes = overview?.indexes ?? []
+  const lastRun = lastPatrols[projectDir]?.run
   const rows = TARGET_ROWS.map(row => {
-    const pages = indexes.find(index => "target" in index && index.target === row.target)?.pages ?? []
-    return { ...row, view: viewOf(row.target, counts), pages }
-  }).filter(row => row.view?.attention || row.view?.rejected || row.pages.length > 0)
-  const routinePages = indexes.find(index => "target" in index && index.target === "routine")?.pages ?? []
-  // 整理ルールの無い対象（#9）。数えている途中は確定していないので出さない。
-  const withoutMaintenance = counting ? [] : rowsWithoutMaintenance(counts)
+    const pages = indexes.find(index => index.target === row.target)?.pages ?? []
+    return { ...row, view: viewOf(row.target, overview, lastRun), pages }
+  }).filter(row => row.view.attention || row.view.rejected || row.pages.length > 0)
+  const routinePages = indexes.find(index => index.target === "routine")?.pages ?? []
+  // 整理ルールの無い対象（#9）。読み取りが届くまでは確定していないので出さない。
+  const withoutMaintenance = rowsWithoutMaintenance(overview)
   const check = patrolChecks[projectDir]
   return (
     <section aria-label={uiT("整備")}>
@@ -617,7 +613,7 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
         </li>}
       </ul>
       {maintenanceTargets && <DobermanMaintenanceInitDialog projectDir={projectDir} targets={maintenanceTargets} onClose={() => setMaintenanceTargets(null)}
-        onApplied={() => refreshMinutes(projectDir)} />}
+        onApplied={() => refreshOverview(projectDir)} />}
     </section>
   )
 }

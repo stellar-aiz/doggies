@@ -20,8 +20,8 @@ const mock = vi.hoisted(() => ({
   autoPatrols: [] as { options: AutoPatrolHandlers; cancel: ReturnType<typeof vi.fn> }[],
   stopped: [] as string[],
   log: [] as string[],
-  sniffs: [] as string[],
-  status: { unreviewed: [] } as { unreviewed: string[] },
+  reads: [] as string[],
+  indexes: [] as { target: "work"; pages: string[] }[],
 }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }))
 vi.mock("@/hooks/useListenSession", () => ({ useListenSession: () => ({ sessions: {} }) }))
@@ -29,7 +29,10 @@ vi.mock("@/hooks/useMinutesJob", () => ({ useMinutesJob: () => ({ results: {} })
 vi.mock("@/lib/app-log", () => ({ appendAppLog: async (line: string) => { mock.log.push(line) } }))
 vi.mock("@/lib/doberman", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/doberman")>(),
-  runDobermanSniff: async ({ projectDir }: { projectDir: string }) => { mock.sniffs.push(projectDir); return structuredClone(mock.status) },
+  runDobermanOverview: async ({ projectDir }: { projectDir: string }) => {
+    mock.reads.push(projectDir)
+    return { indexes: structuredClone(mock.indexes), targets: {}, key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: [] }
+  },
   runDobermanListChats: async () => ({ conversations: [], invalid: [] }),
   runDobermanPatrolDue: async ({ projectDir }: { projectDir: string }) => {
     mock.dueCalls.push(projectDir)
@@ -63,8 +66,8 @@ beforeEach(() => {
   mock.autoPatrols = []
   mock.stopped = []
   mock.log = []
-  mock.sniffs = []
-  mock.status = { unreviewed: [] }
+  mock.reads = []
+  mock.indexes = []
 })
 afterEach(cleanup)
 
@@ -93,15 +96,15 @@ describe("自動整備のきっかけ（#3489）", () => {
     ]))
   })
 
-  it("#221 AC-4: Doberman を開かずに着いても自動整備が走り、終わったら件数を取り直して案件ごとに保持する", async () => {
+  it("#221 AC-4・#237: Doberman を開かずに着いても自動整備が走り、終わったら整備欄を読み直して案件ごとに保持する（件数は数えない）", async () => {
     mount()
     arrive("/a")
     await waitFor(() => expect(mock.autoPatrols).toHaveLength(1))
-    const before = mock.sniffs.length
-    mock.status = { unreviewed: ["1_Communication/Minutes/after.md"] }
+    const before = mock.reads.length
+    mock.indexes = [{ target: "work", pages: [".doggies/index/work/ALL_INDEX.md"] }]
     act(() => { mock.autoPatrols[0].options.onResult(dobermanPatrolAllResult({ outcome: "done" })); mock.autoPatrols[0].options.onClose() })
-    await waitFor(() => expect(doberman().minutes["/a"]?.unreviewed).toEqual(["1_Communication/Minutes/after.md"]))
-    expect(mock.sniffs.slice(before)).toEqual(["/a"])
+    await waitFor(() => expect(doberman().overviews["/a"]?.indexes).toEqual(mock.indexes))
+    expect(mock.reads.slice(before)).toEqual(["/a"])
   })
 
   it("時期でなければ起動しない。判断は CLI の due だけで、理由は applog に残すだけ", async () => {
@@ -219,7 +222,7 @@ describe("最終確認日時（#225）", () => {
     expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(9))
   })
 
-  it("AC-5: 変更ありなら実行中は前回の日時のまま、成功の知らせで確認した日時に替える。--due・sniff は増やさない", async () => {
+  it("AC-5: 変更ありなら実行中は前回の日時のまま、成功の知らせで確認した日時に替える。--due・読み取りは増やさない", async () => {
     mock.due["/a"] = { due: false, reason: "not_yet", checkedAt: at(8) }
     mount()
     arrive("/a")
@@ -229,13 +232,13 @@ describe("最終確認日時（#225）", () => {
     await waitFor(() => expect(mock.autoPatrols.filter(run => run.options.projectDir === "/a")).toHaveLength(1))
     expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(8))
     const run = mock.autoPatrols.find(run => run.options.projectDir === "/a")!
-    const [dues, sniffs] = [mock.dueCalls.length, mock.sniffs.length]
+    const [dues, reads] = [mock.dueCalls.length, mock.reads.length]
     act(() => run.options.onResult(dobermanPatrolAllResult({ outcome: "done", checked_at: at(10) })))
     expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(10))
     act(() => { run.options.onClose() })
     await act(async () => {})
     expect(mock.dueCalls).toHaveLength(dues)
-    expect(mock.sniffs.length - sniffs).toBeLessThanOrEqual(1) // 整備の後の数え直し（#221）だけ。日時のための取得は無い
+    expect(mock.reads.length - reads).toBeLessThanOrEqual(1) // 整備の後の読み直し（#237）だけ。日時のための取得は無い
     expect(mock.log).toContain(`[doberman-auto-patrol] finished outcome=done checked_at=${at(10)} project=/a`)
   })
 
@@ -335,12 +338,12 @@ describe("今すぐ整備する（#226）", () => {
     ["完了", { outcome: "done", run_id: "r", targets: { minutes: { state: "done" } } }, "completed"],
     ["未完了", { outcome: "unfinished", reason: "provider_limit", run_id: "r", targets: { minutes: { state: "halted" } } }, "unfinished"],
     ["結果なしで終了", undefined, "failed"],
-  ] as const)("AC-3: %s の後に件数を数え直し、結果は直近の一括整備に残す（手動だけの結果は持たない、#235）。もう一度押せる", async (_name, result, status) => {
+  ] as const)("AC-3: %s の後に整備欄を読み直し、結果は直近の一括整備に残す（手動だけの結果は持たない、#235）。もう一度押せる", async (_name, result, status) => {
     mount()
     act(() => doberman().startManualPatrol("/a"))
-    const before = mock.sniffs.length
+    const before = mock.reads.length
     finishWith(result)
-    await waitFor(() => expect(mock.sniffs.slice(before)).toEqual(["/a"]))
+    await waitFor(() => expect(mock.reads.slice(before)).toEqual(["/a"]))
     expect(doberman().lastPatrols["/a"]).toEqual(result
       ? { run: dobermanPatrolAllResult(result).run }
       : { ended: { status: "failed", error: "closed_without_result" } })

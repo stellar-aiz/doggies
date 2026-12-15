@@ -6,7 +6,9 @@ import { DobermanChatProvider } from '@/hooks/doberman-chat-provider'
 import { useDobermanChat, useDobermanTabNotice } from '@/hooks/useDobermanChat'
 import { DobermanPane } from './doberman-pane'
 import type { DobermanJob } from '@/lib/doberman-jobs'
-import type { DobermanConversation, DobermanHistory, DobermanMinutesStatus, DobermanProposalLedger, DobermanSavedTurn } from '@/lib/doberman'
+import type { DobermanConversation, DobermanHistory, DobermanIndex, DobermanKeyContextSize, DobermanOverview, DobermanProposalLedger, DobermanSavedTurn } from '@/lib/doberman'
+/** 整備欄の読み取り（`doberman overview`、#237）に返す中身。unreviewed は古い答えの名残で、読み取りは運ばない。 */
+type PaneStatus = { unreviewed?: unknown[]; key_context?: DobermanKeyContextSize; indexes?: DobermanIndex[] }
 // テストの保存済み会話は本文も持つ。一覧（list-chats）は本文を外し、本文は chat-turns で返す（#183）。
 type SavedConversation = Omit<DobermanConversation, 'started_at' | 'turn_count' | 'last_run_id'> & Partial<DobermanConversation> & { turns: DobermanSavedTurn[] }
 type TestHistory = Omit<DobermanHistory, 'conversations'> & { conversations: SavedConversation[] }
@@ -14,7 +16,7 @@ import type { FocusRequest } from '@/hooks/useWorkspaceFocus'
 import { importedPrompt } from '@/lib/chat-attachments'
 import { i18n } from '@/lib/i18n'
 import { useRegisterViewedWork } from '@/hooks/useCompletionNotifications'
-const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: { conversations: [], invalid: [] } as TestHistory, turnsCalls: [] as string[], turnsGate: undefined as Promise<void> | undefined, turnsError: undefined as Error | undefined, turnsIncomplete: undefined as string | undefined, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as DobermanMinutesStatus, refreshTree: vi.fn(), patrol: null as null | { manual?: boolean; onClose: () => void }, due: false, statusCalls: 0, ledger: undefined as DobermanProposalLedger | undefined, sniffGate: undefined as Promise<void> | undefined, listCalls: 0, listGate: undefined as Promise<void> | undefined, listError: undefined as Error | undefined, listProjects: [] as string[], dueReason: undefined as string | undefined }))
+const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: { conversations: [], invalid: [] } as TestHistory, turnsCalls: [] as string[], turnsGate: undefined as Promise<void> | undefined, turnsError: undefined as Error | undefined, turnsIncomplete: undefined as string | undefined, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as PaneStatus, refreshTree: vi.fn(), patrol: null as null | { manual?: boolean; onClose: () => void }, due: false, statusCalls: 0, ledger: undefined as DobermanProposalLedger | undefined, sniffGate: undefined as Promise<void> | undefined, listCalls: 0, listGate: undefined as Promise<void> | undefined, listError: undefined as Error | undefined, listProjects: [] as string[], dueReason: undefined as string | undefined }))
 const focus = vi.hoisted(() => ({ request: null as FocusRequest | null, projectPath: null as string | null, startProposal: vi.fn(), dismissProposal: vi.fn() }))
 vi.mock('@/hooks/useWorkspaceFocus', () => ({ useOptionalWorkspaceFocus: () => ({ focusRequest: focus.request, projectPath: focus.projectPath }) }))
 vi.mock('@/hooks/useCompletionNotifications', () => ({ useRegisterViewedWork: vi.fn() }))
@@ -33,22 +35,18 @@ vi.mock('@/components/ai-agent/project-memory-section', () => ({ ProjectMemorySe
 vi.mock('@/components/markdown-preview-dialog', () => ({ MarkdownPreviewDialog: ({ relPath }: { relPath: string }) => <div role="dialog" aria-label={relPath} /> }))
 vi.mock('@/components/ai-agent/agent-avatar-image', () => ({ AgentAvatarImage: () => null }))
 vi.mock('@/components/ai-agent/turn-error-notice', () => ({ TurnReply: ({ text }: { text: string }) => { mock.reply(text); return <p>{text}</p> } }))
-vi.mock('@/lib/doberman', async (importOriginal) => ({
-  // 件数だけから決まる計算は本物を使う（CLI は呼ばない）。
-  isCounted: (await importOriginal<typeof import('@/lib/doberman')>()).isCounted,
+vi.mock('@/lib/doberman', () => ({
   runDobermanContextProposalStart: (...args: unknown[]) => focus.startProposal(...args),
   runDobermanDismissProposal: (...args: unknown[]) => focus.dismissProposal(...args),
   runDobermanPatrolDue: async () => ({ due: mock.due, reason: mock.dueReason }),
-  DOBERMAN_RECENTLY_CHECKED: 'recently_checked',
-  DOBERMAN_SNIFF_TARGETS: ['minutes', 'data', 'work'],
-  runDobermanSniff: async ({ onProposalLedger }: { onProposalLedger: (ledger: DobermanProposalLedger | undefined) => void }) => {
+  runDobermanOverview: async (): Promise<DobermanOverview> => {
     mock.statusCalls++
     const gate = mock.sniffGate
     mock.sniffGate = undefined
     const ledger = structuredClone(mock.ledger)
+    const status = structuredClone(mock.status)
     if (gate) await gate
-    onProposalLedger(ledger)
-    return structuredClone(mock.status)
+    return { indexes: status.indexes ?? [], targets: {}, key_context: status.key_context as DobermanKeyContextSize, waiting: ledger?.waiting ?? null }
   },
   runDobermanListChats: async ({ projectDir }: { projectDir: string }) => {
     mock.listCalls++
@@ -318,8 +316,8 @@ it('refreshes to the latest proposal and asks to review it again when the shown 
 })
 it('keeps the proposal row, conversation badge and reply revision consistent across delayed ledger reads', async () => {
   function RefreshStatus() {
-    const { refreshMinutes } = useDobermanChat()
-    return <button onClick={() => refreshMinutes('/project')}>状態を読取</button>
+    const { refreshOverview } = useDobermanChat()
+    return <button onClick={() => refreshOverview('/project')}>状態を読取</button>
   }
   let releaseBeforePublish = () => {}
   mock.sniffGate = new Promise<void>(resolve => { releaseBeforePublish = resolve })
@@ -963,7 +961,7 @@ it.each([
   }
 })
 it('探し方の目次を作る入口も候補の一覧も出さない。古い CLI が track を返しても読まない（Issue #113 AC-7）', async () => {
-  mock.status = { unreviewed: [], track: { count: 2, proposals: [{ id: 't1', kind: 'candidate', title: '定例会の決定事項', request: '会議', count: 3 }] } } as unknown as DobermanMinutesStatus
+  mock.status = { unreviewed: [], track: { count: 2, proposals: [{ id: 't1', kind: 'candidate', title: '定例会の決定事項', request: '会議', count: 3 }] } } as unknown as PaneStatus
   mount()
   await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
   expect(await screen.findByRole('button', { name: /フォルダの整理のしかたを決める/ })).toBeTruthy()
@@ -978,9 +976,9 @@ it('おすすめ操作の「容量を減らす」でダイアログを開き、�
   fireEvent.click(within(dialog).getAllByRole('button', { name: '閉じる' }).at(-1)!)
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
-const WORK_STALE = { unreviewed: [], sniff: { work: { incomplete: 2, absent: 2, complete: 0, tagged: 0, mismatched: 0, unreadable: 0, index: 'stale' } } } as DobermanMinutesStatus
+const WORK_STALE = { unreviewed: [], sniff: { work: { incomplete: 2, absent: 2, complete: 0, tagged: 0, mismatched: 0, unreadable: 0, index: 'stale' } } } as PaneStatus
 // 数えた結果が届いたことを「作業」の行で見るための件数。未整備があるだけでは行は出ない（#236）ので、目次を添える。
-const WORK_INDEXED = { ...WORK_STALE, indexes: [{ target: 'work', pages: ['3_Work/ALL_INDEX.md'] }] } as DobermanMinutesStatus
+const WORK_INDEXED = { ...WORK_STALE, indexes: [{ target: 'work', pages: ['3_Work/ALL_INDEX.md'] }] } as PaneStatus
 it('実行中の整備は会話中には出さず、「戻る」で戻ったホームで止められる（#3384・#236）', async () => {
   withTurns()
   mount()
@@ -1170,9 +1168,9 @@ it('文字数上限を超えた版の整理の提案を、開いたときに裏�
   fireEvent.click(screen.getByRole('button', { name: '整理の提案を見る' }))
   expect(await screen.findByText('整理の案です')).toBeTruthy()
 })
-it('確認済みの案件に戻って数え直しを省いても、整備の件数は 0 件と出さず、判定が数えた字数と返事待ちの提案を出す（#224 AC-2・AC-3）', async () => {
+it('確認済みの案件に戻っても、整備の件数は 0 件と出さず、判定が数えた字数と返事待ちの提案を出す（#224 AC-2・AC-3、#237）', async () => {
   mock.dueReason = 'recently_checked'
-  mock.status = { unreviewed: [], sniff: { minutes: { incomplete: 9 } } } as unknown as DobermanMinutesStatus
+  mock.status = { unreviewed: [], sniff: { minutes: { incomplete: 9 } } } as unknown as PaneStatus
   focus.startProposal.mockResolvedValue({
     status: 'no_proposal', waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'r1' }],
     key_context: { files: { 'charter.md': 5200 }, total: 5200, limit: 5000, over: true, unreadable: [] },
@@ -1182,7 +1180,9 @@ it('確認済みの案件に戻って数え直しを省いても、整備の件�
   expect(screen.getByText(/文字数上限を超えています/)).toBeTruthy()
   expect(await screen.findByText('返事待ち')).toBeTruthy()
   await act(async () => {})
-  expect(mock.statusCalls).toBe(0)
+  // 整備欄は資料を数えない読み取りで 1 回だけ読む（#237）。字数は読み取りが運ばないので判定の字数が残る。
+  expect(mock.statusCalls).toBe(1)
+  expect(screen.getByText('2 ファイルの合計 5,200 字（文字数上限 5,000 字）')).toBeTruthy()
   const section = screen.getByRole('region', { name: '整備' })
   expect(within(section).queryByText('議事録')).toBeNull()
   expect(within(section).queryByText(/0 件|0件/)).toBeNull()
@@ -1218,11 +1218,11 @@ it('整理の提案には、返事をすると Doberman が書き換えると添
 // タブの数字は、整備の「キーコンテクスト」から開ける返事待ちの依頼の件数（Issue #121）。
 // タブの組み方と説明の出方はパネルのテスト（ai-agent-panel.presentation.test.tsx）が持つ。ここは件数と文言だけを見る。
 function TabWithBadge() {
-  const { refreshMinutes } = useDobermanChat()
+  const { refreshOverview } = useDobermanChat()
   const notice = useDobermanTabNotice('/project')
   return <>
     {notice.count > 0 && <span aria-label={notice.label}>{notice.count}</span>}
-    <button onClick={() => refreshMinutes('/project')}>状態を読取</button>
+    <button onClick={() => refreshOverview('/project')}>状態を読取</button>
   </>
 }
 const mountWithTab = () => render(<DobermanChatProvider><TabWithBadge /><DobermanPane /></DobermanChatProvider>)
@@ -1560,20 +1560,26 @@ it('#221 AC-2: 案件に着いたときの数え直しの途中にタブを 3 �
   await flush()
   expect(mock.statusCalls).toBe(1)
 })
-it('#209 AC-1: 件数を取り直す操作を数え直しの途中に 3 回しても、同じ案件の数え直しは同時に 1 本で、終わった後に 1 回だけ取り直す', async () => {
+it('#237: 取り直す操作を読み取りの途中に 3 回しても予約の取り直しは無く、最後の読み取りの結果だけを使う', async () => {
   mount()
   await waitFor(() => expect(mock.statusCalls).toBe(1))
   await flush()
   let release = () => {}
   mock.sniffGate = new Promise<void>(resolve => { release = resolve })
   const save = screen.getByRole('button', { name: '保存 0_KeyContext/charter.md' })
-  fireEvent.click(save); fireEvent.click(save); fireEvent.click(save)
+  // 1 回目の読み取りは止めたまま、古い字数を返す。後の 2 回が新しい字数を返す。
+  mock.status = { unreviewed: [], key_context: { files: { 'charter.md': 100 }, total: 100, limit: 5000, over: false, unreadable: [] } }
+  fireEvent.click(save)
+  mock.status = { unreviewed: [], key_context: { files: { 'charter.md': 300 }, total: 300, limit: 5000, over: false, unreadable: [] } }
+  fireEvent.click(save); fireEvent.click(save)
   await act(async () => {})
-  expect(mock.statusCalls).toBe(2)
+  expect(mock.statusCalls).toBe(4)
+  expect(await screen.findByText('2 ファイルの合計 300 字（文字数上限 5,000 字）')).toBeTruthy()
   await act(async () => release())
-  await waitFor(() => expect(mock.statusCalls).toBe(3))
   await flush()
-  expect(mock.statusCalls).toBe(3)
+  expect(mock.statusCalls).toBe(4)
+  expect(screen.getByText('2 ファイルの合計 300 字（文字数上限 5,000 字）')).toBeTruthy()
+  expect(screen.queryByText('2 ファイルの合計 100 字（文字数上限 5,000 字）')).toBeNull()
 })
 it('#221 AC-3: 数えた案件 A は保持した件数を出し、まだ数えていない案件 B には A の件数も未確認の 0 件も出さない', async () => {
   mock.status = WORK_INDEXED

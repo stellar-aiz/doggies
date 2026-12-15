@@ -19,7 +19,7 @@
 - 整備では直らない物（Issue #94）: 形の合わないタグ ``mismatched_items``（``[{path, reasons}]``、
   ``Found.mismatched``）、元を決められない同じ ID ``duplicates``（``[{id, paths}]``）、指す先の無い参照
   ``broken_links``（``[{path, field, target}]``）。どれも ``patrol --json`` と同じ名前と形で、同じ関数
-  （``tags.settle_ids``）で求める。一覧は先頭 ``_SHOWN_ITEMS`` 件までで、総数は ``mismatched``・
+  （``tags.settle_ids``）で求める。一覧は先頭 ``tags.SHOWN_PROBLEMS`` 件までで、総数は ``mismatched``・
   ``duplicates_total``・``broken_links_total``。作業の参照は ``patrol`` と同じくルーチンの目次に載る ID と照らす
   （ルーチンは読むだけ）。``{対象}_sniffed`` には総数だけを残し、1 件ずつは ``{頭}_tag_mismatched``・
   ``{頭}_tag_id_duplicate``・``{対象}_index_link_broken`` が残す
@@ -53,6 +53,15 @@ RunLog に残す。
 ``chat_key``・合意の仕方 ``consent``（``apply``・``reply``）で並べ、``proposal_check_failed`` に
 更新案の確認の失敗を載せる。
 
+数えない読み取り（``doberman overview``、#237）: Desktop が画面のために読むのはこちらで、``run_overview`` が
+目次の一覧（全対象とルーチン）、対象ごとの対象フォルダの有無と ``MAINTENANCE.md`` の要約
+（``maintenance.read``。拒否でも run を失敗にしない）、基本文脈の字数、返事待ちの会話
+（台帳が無ければ ``null``）だけを返す。
+タグの走査・しまう予定の試算・未反映の議事録の判定（``collect``・``unconsidered``）は呼ばない。
+RunLog は ``run_kind`` が ``overview`` で、
+``target_index_listed``・``key_context_size`` と、対象ごとの ``overview_target``（``folder``・``outcome``・拒否の
+``reason``）を残す。
+
 途中経過（``--json --progress``、#3434）: desktop が確定した分から表示できるよう、``sniff_completed`` の前に
 ``sniff_unreviewed`` と対象ごとの ``sniff_counted`` を出す（``run_sniff``）。付けなければ出力は変わらない。
 """
@@ -80,7 +89,7 @@ from doggies.commands.doberman import (
     work_tags,
 )
 from doggies.commands.doberman import maintenance as layouts
-from doggies.commands.doberman.context_proposals import sniff_status, unconsidered
+from doggies.commands.doberman.context_proposals import overview_status, sniff_status, unconsidered
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _emit, _project
 from doggies.commands.doberman.context_files import key_context_size, log_size
 from doggies.commands.doberman.chat_lock import SessionLockError
@@ -90,8 +99,8 @@ from doggies.services.runlog import RunLog
 _STAGE = "sniff"
 #: 人向けの表示で、しまう予定の行き先を出す件数の上限（残りは件数だけ）。
 _SHOWN_MOVES = 5
-#: ``--json`` に載せる、形の合わないタグ・決められない重複・切れた参照の一覧の上限（超えた分は件数だけ、Issue #94）。
-_SHOWN_ITEMS = 20
+#: 対象ごとの対象フォルダ（各対象の数え方と ``overview`` が有無を見る）。
+_TARGET_DIRS = {"minutes": MINUTES_RELDIR, "work": work_bury.WORK_RELDIR, "data": data_scan.DATA_RELDIR}
 
 
 def _counted(
@@ -100,13 +109,7 @@ def _counted(
     tags.log_found(kind, found, log)
     counts = found.counts()
     _, extra = tags.settle_ids(project, kind, found, log, known=known)
-    problems = {
-        "mismatched_items": found.mismatched[:_SHOWN_ITEMS],
-        "duplicates": extra["duplicates"][:_SHOWN_ITEMS],
-        "duplicates_total": len(extra["duplicates"]),
-        "broken_links": extra["broken_links"][:_SHOWN_ITEMS],
-        "broken_links_total": len(extra["broken_links"]),
-    }
+    problems = tags.problem_lists(found.mismatched, extra["duplicates"], extra["broken_links"])
     return counts | problems | {"index": tags.index_state(project, kind, found)}
 
 
@@ -128,7 +131,7 @@ def _minutes(project: Path, log: RunLog) -> dict:
     layout, extra = _layout(project, "minutes", log)
     if layout.rejection is not None:
         return _ZERO | extra | {"index": "skipped"}
-    if not (project / MINUTES_RELDIR).is_dir():
+    if not (project / _TARGET_DIRS["minutes"]).is_dir():
         return _ZERO | {"index": "minutes_dir_missing"}
     counted = _counted(minutes_tags.KIND, project, minutes_tags.scan(project), log)
     return counted | _buried(_planned(project, log, layout)) | extra
@@ -146,7 +149,7 @@ def _work(project: Path, log: RunLog) -> dict:
     layout, extra = _layout(project, "work", log)
     if layout.rejection is not None:
         return _ZERO | extra | {"index": "skipped"}
-    if not (project / work_bury.WORK_RELDIR).is_dir():
+    if not (project / _TARGET_DIRS["work"]).is_dir():
         return _ZERO | {"index": "work_dir_missing"}
     # 使ったルーチンは、patrol と同じくルーチンの目次に載る ID と照らす（読むだけ。0 件でも空の集合で照らす）。
     _, routine_ids = routine_tags.scan_known(project, log)
@@ -162,7 +165,7 @@ def _data(project: Path, log: RunLog) -> dict:
     layout, extra = _layout(project, "data", log)
     if layout.rejection is not None:
         return _ZERO | extra | {"index": "skipped"}
-    if not (project / data_scan.DATA_RELDIR).is_dir():
+    if not (project / _TARGET_DIRS["data"]).is_dir():
         return _ZERO | {"index": "data_dir_missing"}
     found = data_tags.units(project, data_scan.scan(project, log))
     report, _ = data_bury.bury_data(
@@ -309,6 +312,37 @@ def run_sniff(dir: str, *, target: str | None = None, json_output: bool = False,
     printers = {"minutes": _print_minutes, "work": _print_work, "data": _print_data}
     for name in targets:
         printers[name](console, counts[name])
+
+
+def run_overview(dir: str, *, json_output: bool = False) -> None:
+    """資料を数えずに、画面が出す目次・整理ルール・基本文脈の字数・返事待ちの会話を返す（#237）。"""
+    project = _project(dir, json_output)
+    with RunLog(cwd=project, dog="doberman", run_kind="overview") as log:
+        indexes = list_indexes(project, tuple(_TARGETS), log)
+        targets: dict[str, dict] = {}
+        for target in _TARGETS:
+            folder = (project / _TARGET_DIRS[target]).is_dir()
+            loaded = layouts.read(project, target)
+            reason = loaded.rejection.reason if loaded.rejection is not None else None
+            log.event_sync(
+                "overview_target", stage=_STAGE, target=target, folder=folder, outcome=loaded.outcome, reason=reason
+            )
+            rule = {"maintenance": loaded.summary()} if loaded.outcome != "absent" else {}
+            targets[target] = {"folder": folder} | rule
+        key_context, waiting = overview_status(project)
+        log_size(log, _STAGE, key_context)
+    payload = {"indexes": indexes, "targets": targets, "key_context": key_context, "waiting": waiting}
+    if json_output:
+        _emit("overview_completed", payload, json_output=True)
+        return
+    console = Console(highlight=False, markup=False)
+    console.print(f"基本文脈の字数: 合計 {key_context['total']:,} 字（文字数上限は {key_context['limit']:,} 字）")
+    for target, value in targets.items():
+        rule = value.get("maintenance", {}).get("outcome", "absent")
+        console.print(f"{target}: フォルダ {'あり' if value['folder'] else 'なし'}・整理ルール {rule}")
+    for index in indexes:
+        console.print(f"目次（{index['target']}）: {'、'.join(index['pages'])}")
+    console.print(f"返事待ちの会話: {len(waiting or [])} 件")
 
 
 def _print_moves(console: Console, label: str, counts: dict) -> None:

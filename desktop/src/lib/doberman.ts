@@ -6,10 +6,8 @@ import { spawnDoggies, type DoggiesEnvelope, type DoggiesHandle } from './doggie
 import { isRecord, str } from './json-guards'
 import { spawnLlmDoggies } from './llm-backend'
 
-/** 整備の対象。CLI の `--target` の選択肢の鏡（#3208・#3250）。Desktop は数える・結果を読むだけで、対象別には起動しない（#236）。 */
+/** 整備の対象。CLI の `--target` の選択肢の鏡（#3208・#3250）。Desktop は結果を読むだけで、対象別には起動しない（#236）。 */
 export type DobermanSniffTarget = 'minutes' | 'work' | 'data'
-/** `doberman sniff` が `--target` 無しで数える対象（`sniff._TARGETS` の順）。 */
-export const DOBERMAN_SNIFF_TARGETS: readonly DobermanSniffTarget[] = ['minutes', 'work', 'data']
 
 /** 形の合わないタグ（書き換えない。消せば次の整備が付け直す）。reasons は理由の名前（画面が説明に直す）。 */
 export type DobermanMismatchedTag = { path: string; reasons: string[] }
@@ -19,59 +17,30 @@ export type DobermanDuplicateId = { id: string; paths: string[] }
 export type DobermanBrokenLink = { path: string; field: string; target: string }
 
 /**
- * `sniff --json` の対象ごとの件数（`commands/doberman/sniff.py` が正本。数え方は patrol と同じ関数、Issue #90・#94）。
- * incomplete はタグを書く物（タグの無い物と欠けたタグ）、absent はそのうちタグの無い物。tagged は型の定義に合うタグの
- * 付いた物（揃ったタグと欠けたタグ。目次の行ではなくタグを数えるので、目次が古くても今の数、Issue #115）。mismatched は
- * 形の合わないタグ、unreadable はタグを読めない物。どちらも整備では直らない。
+ * 整備では直らないタグの問題（Issue #94・#115）。一括整備が台帳の対象ごとの記録に残す（`patrol_all.py` の `_problems`、
+ * #237。形は `sniff --json` の対象ごとの欄と同じ）。mismatched は形の合わないタグ、unreadable はタグを読めない物の件数。
  * 一覧（mismatched_items・duplicates・broken_links）は先頭 20 件までで、総数は mismatched・duplicates_total・
- * broken_links_total。数えていない（対象フォルダが無い・整理ルールが拒否された）ときは一覧の欄ごと無い。
- * movable は移す予定の件数（`patrol --dry-run` と同じ判定）。行き先は bury.layout で決まる。
- * index: current = 最新 / stale = 作り直せば変わる / unmarked = 人が書いた目次（上書きしない）/
- * {対象}_dir_missing / skipped = MAINTENANCE.md が拒否されたので数えていない（件数は 0）。
+ * broken_links_total。
  */
-type DobermanTagSniffCounts<Target extends string> = {
-  incomplete: number
-  absent: number
-  complete: number
-  tagged: number
+export type DobermanTagProblems = {
   mismatched: number
   unreadable: number
-  index: 'current' | 'stale' | 'unmarked' | `${Target}_dir_missing` | 'skipped'
   mismatched_items?: DobermanMismatchedTag[]
   duplicates?: DobermanDuplicateId[]
   duplicates_total?: number
   broken_links?: DobermanBrokenLink[]
   broken_links_total?: number
-  movable?: number
-  maintenance?: DobermanSniffMaintenance
-  bury?: DobermanSniffBuryPlan
 }
 
 /**
- * その対象を数えたか。対象フォルダが無い（{対象}_dir_missing）・整理ルールが拒否された（skipped）ときは数えておらず、
- * 件数は 0 が入っているだけ。
- */
-export function isCounted(counts: Pick<DobermanTagSniffCounts<string>, 'index'>): boolean {
-  return counts.index !== 'skipped' && !counts.index.endsWith('_dir_missing')
-}
-
-export type DobermanMinutesSniffCounts = DobermanTagSniffCounts<'minutes'>
-export type DobermanWorkSniffCounts = DobermanTagSniffCounts<'work'>
-/** データは、bury.layout が maintenance のときだけ movable を画面に出す（1 件ずつのフォルダへの移動は出さない）。 */
-export type DobermanDataSniffCounts = DobermanTagSniffCounts<'data'>
-
-/** 数えられなかった対象は `{ error }` だけになる。 */
-type DobermanSniffCountsError = { error: string }
-
-/**
- * CLI が列挙した目次。pages はプロジェクト相対パス。target の routine はルーチンの目次で、作業を調べたときだけ
- * 並ぶ（Issue #94。ルーチンは整備の対象ではない）。
+ * CLI が列挙した目次。pages はプロジェクト相対パス。target の routine はルーチンの目次（Issue #94。ルーチンは整備の
+ * 対象ではない）。
  */
 export type DobermanIndex = { target: DobermanSniffTarget | 'routine'; pages: string[] }
 
 /**
- * 案件のフォルダ構成 MAINTENANCE.md の要約（`patrol --json` と `sniff --json` の `maintenance`、#3393・#3613。
- * `commands/doberman/maintenance.py` の summary が正本）。無ければ欄ごと無い。説明と基準の本文は含まない。
+ * 案件のフォルダ構成 MAINTENANCE.md の要約（`patrol --json`・`sniff --json`・`overview --json` の `maintenance`、#3393・
+ * #3613。`commands/doberman/maintenance.py` の summary が正本）。無ければ欄ごと無い。説明と基準の本文は含まない。
  * rejected なら patrol はその対象の処理全体を止める。reason は理由の名前（schema なら keyword も）、location は場所。
  * CLI の message は日本語だけなので、画面は reason・keyword から説明を引く。
  */
@@ -86,19 +55,7 @@ export type DobermanSniffMaintenance = {
   location: string | null
 }
 
-/** 移動の段の行き先の種類（`bury.Report` の layout）。無ければ日付の整理。 */
-export type DobermanBuryLayout = 'maintenance' | 'folder'
-
-/**
- * しまう予定（`sniff --json` の `bury`）のうち画面が使う欄。layout が maintenance なら MAINTENANCE.md の一覧へ
- * 振り分ける（判断の無いものの数が judge.remaining）。folder はデータを 1 件ずつのフォルダへ移す。無ければ日付の整理。
- */
-export type DobermanSniffBuryPlan = {
-  layout?: DobermanBuryLayout
-  judge?: { remaining: number }
-}
-
-/** `sniff --json` の `key_context`（#3677。`context_files.key_context_size` が正本で、会話の前置と同じ数）。 */
+/** 基本文脈の字数（#3677。`context_files.key_context_size` が正本で、会話の前置と同じ数）。 */
 export type DobermanKeyContextSize = {
   files: Record<string, number>
   total: number
@@ -108,38 +65,30 @@ export type DobermanKeyContextSize = {
 }
 
 /**
- * `doberman sniff --json` の結果（調べるだけ。何も書き換えず LLM も呼ばない、#3399）。unreviewed は古い順。
- * sniff は対象ごとの未整備の件数（#3208）。しまう予定 `bury` は、行き先と判断を待つ件数だけを使う（#3393）。
+ * 整備欄が出すもの（`doberman overview --json`、#237）。資料を数えず、目次の場所、対象ごとの対象フォルダの有無と
+ * 整理ルールの要約（無ければ maintenance が無い）、基本文脈の字数、返事待ちの会話（台帳が無ければ null）だけを読む。未整備の件数と
+ * 整備では直らない問題は含まない（問題は直近の一括整備の記録 {@link DobermanPatrolTargetRun} の problems）。
  */
-export type DobermanMinutesStatus = {
-  unreviewed: { path: string; kind: 'new' | 'revised' }[]
-  /** 基本文脈（charter.md・stakeholders.md）の字数（#3677）。数えるのは CLI で、画面は数えない。旧 CLI は返さない。 */
-  key_context?: DobermanKeyContextSize
-  sniff?: {
-    minutes?: DobermanMinutesSniffCounts | DobermanSniffCountsError
-    work?: DobermanWorkSniffCounts | DobermanSniffCountsError
-    data?: DobermanDataSniffCounts | DobermanSniffCountsError
-  }
-  indexes?: DobermanIndex[]
-  /** 途中経過（#3434）: まだ数え終えていない対象。無い・空なら、数える対象はすべて確定している。 */
-  pending?: DobermanSniffTarget[]
-  /**
-   * 実行が完了せずに終わった（#3434。画面だけの状態で CLI は出さない）。previous なら、この実行からは何も届かず、
-   * 表示しているのは前回数えた結果。pending の対象は数えられていない。
-   */
-  failed?: { reason: string; previous: boolean }
+export type DobermanOverview = {
+  indexes: DobermanIndex[]
+  targets: Partial<Record<DobermanSniffTarget, { folder: boolean; maintenance?: DobermanSniffMaintenance }>>
+  key_context: DobermanKeyContextSize
+  waiting: DobermanWaiting[] | null
 }
 
-/** `patrol --due` が、変更なしを確認してから 60 分未満なので入力を調べ直さなかったと答える理由（#223）。 */
-export const DOBERMAN_RECENTLY_CHECKED = 'recently_checked'
+/** 整備欄の読み取り（`doberman overview`。読むだけで LLM も資料の走査も無い、#237）。 */
+export function runDobermanOverview(options: { repoRoot: string; projectDir: string }): Promise<DobermanOverview> {
+  return runOneShot(options.repoRoot, ['doberman', 'overview', '--json', '--', options.projectDir], (envelope) =>
+    envelope.event === 'overview_completed' ? envelope.payload : undefined
+  )
+}
 
 /** `patrol --due` の答え（{@link runDobermanPatrolDue}）。 */
 export type DobermanPatrolDue = { due: boolean; reason: string; checkedAt?: string | null; last: DobermanPatrolRun | null }
 
 /**
  * 自動整備の時期か（`doberman patrol --due`、#3489）。判断は CLI が持ち、画面は due と確認日時を見る
- * （reason は applog に残す）。例外は reason が {@link DOBERMAN_RECENTLY_CHECKED} のときで、到達による件数の
- * 数え直しを省く（#224）。checkedAt は片付いた確認の日時（ISO 8601、記録が無ければ null）で、まだ片付いていない
+ * （reason は applog に残すだけで、画面の読み取りの要否には使わない、#237）。checkedAt は片付いた確認の日時（ISO 8601、記録が無ければ null）で、まだ片付いていない
  * 確認しか無ければ CLI は送らず undefined（画面は前回の日時のまま、#225）。last は台帳の直近の一括整備の記録
  * （{@link dobermanPatrolRun}。台帳が無ければ null、#233）。reason・checkedAt は今回の判定で、last の reason・日時は前回の
  * 実行のもの。実行中の判定（reason running）でも last は書き始める前の前回の記録でありうるので、互いに読み替えない。
@@ -217,6 +166,8 @@ export type DobermanPatrolTargetRun = {
   written?: number
   failed?: number
   remaining?: number | null
+  /** 整備では直らないタグの問題（#237）。古い台帳・目次を作り直さなかった対象（整理ルールの拒否など）には無い。 */
+  problems?: DobermanTagProblems
 }
 
 /**
@@ -377,43 +328,6 @@ export function runDobermanChatTurns(options: { repoRoot: string; projectDir: st
   return runOneShot(options.repoRoot, ['doberman', 'chat-turns', '--chat-key', options.chatKey, '--json', '--', options.projectDir], (envelope) =>
     envelope.event === 'saved_turns_listed' && envelope.payload.chat_key === options.chatKey ? { turns: envelope.payload.turns, complete: envelope.payload.complete === true } : undefined
   )
-}
-
-/**
- * 未反映の議事録と未整備の件数を数える（`doberman sniff`。読むだけ。#2583・#3399）。整備の完了 `patrol_completed` とは別。
- * onProgress を渡すと `--progress` を付け、確定した分（未反映の議事録、対象ごとの件数）を組み立てて順に渡す（#3434）。
- * 結果は最後の `sniff_completed` の内容で、途中経過の組み立てではない。
- */
-export function runDobermanSniff(options: {
-  repoRoot: string
-  projectDir: string
-  onProgress?: (status: DobermanMinutesStatus) => void
-  onProposalLedger?: (ledger: DobermanProposalLedger | undefined) => void
-}): Promise<DobermanMinutesStatus> {
-  const { onProgress, onProposalLedger } = options
-  const args = ['doberman', 'sniff', '--json', ...(onProgress ? ['--progress'] : []), '--', options.projectDir]
-  let partial: DobermanMinutesStatus | undefined
-  return runOneShot(options.repoRoot, args, (envelope) => {
-    if (envelope.event === 'sniff_completed' || envelope.event === 'sniff_unreviewed') {
-      const { waiting, proposal_check_failed } = envelope.payload
-      onProposalLedger?.(waiting === undefined ? undefined : { waiting, checkFailed: proposal_check_failed === true })
-    }
-    if (envelope.event === 'sniff_completed') {
-      const { unreviewed, sniff, indexes, key_context } = envelope.payload
-      return { unreviewed, sniff, ...(key_context && { key_context }), ...(indexes && { indexes }) }
-    }
-    if (!onProgress) return undefined
-    if (envelope.event === 'sniff_unreviewed') {
-      const { unreviewed, targets, indexes, key_context } = envelope.payload
-      partial = { unreviewed, sniff: {}, ...(key_context && { key_context }), ...(indexes && { indexes }), pending: targets }
-      onProgress(partial)
-    } else if (envelope.event === 'sniff_counted' && partial) {
-      const { target, counts } = envelope.payload
-      partial = { ...partial, sniff: { ...partial.sniff, [target]: counts }, pending: partial.pending?.filter(t => t !== target) }
-      onProgress(partial)
-    }
-    return undefined
-  })
 }
 
 /** `doberman groom --json` の候補 1 件（#3203）。`reason_text` / `loses` は CLI の日本語（画面は rule で引く）。 */

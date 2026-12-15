@@ -427,8 +427,69 @@ def test_94_the_routine_index_is_listed_only_with_work(project):
 
 
 def test_94_lists_are_capped_and_the_totals_are_kept(project, monkeypatch):
-    monkeypatch.setattr("doggies.commands.doberman.sniff._SHOWN_ITEMS", 2)
+    monkeypatch.setattr("doggies.commands.doberman.tags.SHOWN_PROBLEMS", 2)
     for n in range(3):
         _work_tag(project, f"2025110{n}_0900_古い{n}", "---\nsummary: x\n---\n")
     work = _sniff(project, "--target", "work")["sniff"]["work"]
     assert work["mismatched"] == 3 and len(work["mismatched_items"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# #237: 数えない読み取り（``doberman overview``）
+# ---------------------------------------------------------------------------
+
+
+def _overview(project: Path) -> dict:
+    result = CliRunner().invoke(cli, ["doberman", "overview", str(project), "--json"])
+    assert result.exit_code == 0, result.output
+    (envelope,) = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
+    assert envelope["event"] == "overview_completed"
+    return envelope["payload"]
+
+
+def test_237_overview_reads_indexes_rules_and_sizes_without_counting(project, monkeypatch):
+    """AC-4: 件数を数えずに、目次・整理ルールの有無と拒否・対象フォルダの有無・字数を返し、何も書き換えない。"""
+    from doggies.commands.doberman import context_proposals, sniff
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("overview must not scan the sources")
+
+    monkeypatch.setattr(sniff, "collect", forbidden)
+    monkeypatch.setattr(sniff, "unconsidered", forbidden)
+    monkeypatch.setattr(context_proposals, "_unconsidered", forbidden)
+    for module in (minutes_tags, work_tags, data_tags):
+        monkeypatch.setattr(module, "scan", forbidden, raising=False)
+    _forbid_llm(monkeypatch)
+    _tag_problems(project)
+    _write_pages(project, _INDEX / "minutes", "ALL_INDEX.md")
+    _layout(project, _DATA, "---\norganize: nothing\n---\n")
+    before = _snapshot(project)
+    payload = _overview(project)
+    assert _snapshot(project) == before
+    assert payload["indexes"] == [
+        {"target": "minutes", "pages": [".doggies/index/minutes/ALL_INDEX.md"]},
+        {"target": "routine", "pages": [".doggies/index/routine/ALL_INDEX.md"]},
+    ]
+    targets = payload["targets"]
+    assert targets["minutes"] == {"folder": True} and targets["work"] == {"folder": True}
+    assert targets["data"]["folder"] is True
+    rule = targets["data"]["maintenance"]
+    assert (rule["outcome"], rule["reason"]) == ("rejected", "schema")
+    assert payload["key_context"]["total"] == 0 and payload["waiting"] is None
+    # 拒否でも読み取りの run は失敗にしない。対象ごとの結果は doctor の語彙で読める。
+    from doggies.commands.doberman import doctor
+
+    (run,) = sorted((project / ".doggies/logs/doberman").glob("*-overview*"))
+    summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    assert summary["status"] != "failed"
+    events = [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    data = next(e["payload"] for e in events if e["event"] == "overview_target" and e["payload"]["target"] == "data")
+    entry = doctor._vocabulary_entry("overview_target", data)
+    assert (entry["target"], entry["outcome"], entry["reason"]) == ("data", "rejected", "schema")
+    assert doctor.inspect_run(project, run)["run_kind"] == "overview"
+
+
+def test_237_overview_without_folders_or_rules(tmp_path):
+    payload = _overview(tmp_path)
+    assert payload["targets"] == {target: {"folder": False} for target in ("minutes", "work", "data")}
+    assert payload["indexes"] == []

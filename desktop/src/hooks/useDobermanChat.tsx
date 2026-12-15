@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect } from 'react'
 import { translate as uiT } from '@/lib/i18n'
-import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolRun, DobermanProposalCheck, DobermanProposalDismiss, DobermanWaiting } from '@/lib/doberman'
+import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanSavedTurn, DobermanPatrolRun, DobermanProposalCheck, DobermanProposalDismiss, DobermanWaiting } from '@/lib/doberman'
+import type { DobermanOverviewView } from '@/hooks/use-doberman-view'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
  * 一括整備（`patrol --auto`・`--all`、#3489）の 1 実行。終わったら消える（「作業」の一覧では終了の行に移る）。
@@ -64,10 +65,14 @@ export type DobermanChatContextType = {
   savedTurnsOf: (projectDir: string, conversation: DobermanConversation) => DobermanSavedTurnsEntry | undefined
   /** 一覧の 1 行の本文を読む。`useSavedTurns` が呼ぶ。 */
   loadSavedTurns: (projectDir: string, conversation: DobermanConversation) => void
-  minutes: Record<string, DobermanMinutesStatus>
   /**
-   * 案件ごとの基本文脈の字数（#224）。件数の数え直し（sniff）と開いたときの判定のうち、後に届いた方の値。
-   * 数え直しを省いた案件でも、判定が数えた字数を出せる。
+   * 案件ごとの整備欄の読み取り（`doberman overview`、#237）。目次・整理ルール・対象フォルダの有無で、未整備の件数は無い。
+   * 表示のために資料を数え直さない。
+   */
+  overviews: Record<string, DobermanOverviewView>
+  /**
+   * 案件ごとの基本文脈の字数（#224）。整備欄の読み取りと開いたときの判定のうち、後に始まった方の値（#237。古い応答は
+   * 採らない）。
    */
   keyContexts: Partial<Record<string, DobermanKeyContextSize>>
   proposalStatus: Partial<Record<string, DobermanProposalStatus>>
@@ -77,7 +82,8 @@ export type DobermanChatContextType = {
    * 未取得・失敗だけのときに取る。`retry`（再試行）と `unlisted`（一覧に無い終了済みの会話を選んだ）は取り直す。
    */
   refreshHistory: (projectDir: string, reason?: HistoryRefreshReason) => void
-  refreshMinutes: (projectDir: string) => void
+  /** 整備欄を読み直す（#237）。重ねて頼まれても毎回起動し、最後に頼んだ分の応答だけを採る。 */
+  refreshOverview: (projectDir: string) => void
   /**
    * 返事待ちの更新案を、会話を開かずに見送る（Issue #120）。表示していた案の版を渡し、終わったら台帳を読み直す。
    * 起動に失敗したら reject する。

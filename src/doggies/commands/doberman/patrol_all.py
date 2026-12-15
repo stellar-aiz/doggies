@@ -339,7 +339,23 @@ def _batch(result: dict) -> dict:
         "remaining": tag.get("remaining"),
         "worked": tag.get("processed", 0) + tag.get("files_asked", 0) + len(judge.get("results", [])),
         "rejected": rejected,
+        "problems": _problems(result),
     }
+
+
+def _problems(result: dict) -> dict | None:
+    """整備では直らないタグの問題（#237）。目次を作り直したまとまりの結果から写すだけで、走査はしない。
+
+    形は ``sniff --json`` の対象ごとの欄と同じ（件数と、一覧は先頭 :data:`tags.SHOWN_PROBLEMS` 件・総数）。
+    目次を作り直していない（整理ルールの拒否・対象フォルダが無い）なら ``None``。
+    """
+    index = result.get("index") or {}
+    duplicates, broken = index.get("duplicates"), index.get("broken_links")
+    if not isinstance(duplicates, list) or not isinstance(broken, list):
+        return None
+    mismatched = (result.get("tag") or {}).get("mismatched_items") or []
+    counts = {"mismatched": index.get("mismatched", 0), "unreadable": index.get("unreadable", 0)}
+    return counts | patrol.tags.problem_lists(mismatched, duplicates, broken)
 
 
 def _index_failed(index: dict) -> bool:
@@ -351,6 +367,8 @@ def _fold(entry: dict, batch: dict) -> None:
     for key in ("processed", "written", "failed"):
         entry[key] += batch[key]
     entry["remaining"] = batch["remaining"]
+    if batch["problems"] is not None:  # 加算せず、最後に目次を作り直したまとまりの観測にする
+        entry["problems"] = batch["problems"]
 
 
 def _finish(entry: dict, state: str) -> None:
