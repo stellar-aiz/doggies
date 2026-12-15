@@ -46,12 +46,12 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any
 
 from rich.console import Console
 from rich.markup import escape
@@ -116,7 +116,7 @@ def run_watch(
     known: tuple[str, ...],
     json_output: bool,
     arrivals: Arrivals | None = None,
-    stdin: TextIO | None = None,
+    stdin: Iterable[str] | None = None,
 ) -> int:
     """標準入力が閉じるまで動く。``responders`` は応えられる犬、``known`` は犬の名前の全部。"""
     project = Path(dir).resolve()
@@ -156,7 +156,7 @@ class _Watch:
 
     # --- 標準入力 ---
 
-    def read_commands(self, stdin: TextIO) -> None:
+    def read_commands(self, stdin: Iterable[str]) -> None:
         """標準入力の指示を読む。閉じたら止める。"""
         try:
             for line in stdin:
