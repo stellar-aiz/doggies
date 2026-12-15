@@ -163,12 +163,15 @@ def _settled_check(check: _Check | None, last: dict | None) -> dict[str, str | N
     """
     if check is None:
         return {"checked_at": None}
-    started = (last or {}).get("started_at")
+    last = last or {}
+    started = last.get("started_at")
     try:
-        cleared = (last or {}).get("outcome") == "done" and datetime.fromisoformat(started) >= datetime.fromisoformat(
-            check.checked_at
+        cleared = (
+            last.get("outcome") == "done"
+            and isinstance(started, str)
+            and datetime.fromisoformat(started) >= datetime.fromisoformat(check.checked_at)
         )
-    except (TypeError, ValueError):
+    except ValueError:
         cleared = False
     return {"checked_at": check.checked_at} if check.reason == "not_yet" or cleared else {}
 
