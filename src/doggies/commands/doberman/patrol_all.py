@@ -49,8 +49,6 @@ FAILURES_LEFT = "failures_left"
 LEFT = "left"
 TRIED_THIS_RUN = "tried_this_run"
 SETTLED = ("done", "rejected", LEFT)
-#: 台帳の ``problems`` に載せる一覧の上限（``sniff`` の ``_SHOWN_ITEMS`` と同じ。超えた分は総数だけ、#237）。
-SHOWN_PROBLEMS = 20
 
 
 def _now() -> datetime:
@@ -348,23 +346,16 @@ def _batch(result: dict) -> dict:
 def _problems(result: dict) -> dict | None:
     """整備では直らないタグの問題（#237）。目次を作り直したまとまりの結果から写すだけで、走査はしない。
 
-    形は ``sniff --json`` の対象ごとの欄と同じ（件数と、一覧は先頭 :data:`SHOWN_PROBLEMS` 件・総数）。目次を作り直して
-    いない（整理ルールの拒否・対象フォルダが無い）なら ``None``。
+    形は ``sniff --json`` の対象ごとの欄と同じ（件数と、一覧は先頭 :data:`tags.SHOWN_PROBLEMS` 件・総数）。
+    目次を作り直していない（整理ルールの拒否・対象フォルダが無い）なら ``None``。
     """
     index = result.get("index") or {}
     duplicates, broken = index.get("duplicates"), index.get("broken_links")
     if not isinstance(duplicates, list) or not isinstance(broken, list):
         return None
     mismatched = (result.get("tag") or {}).get("mismatched_items") or []
-    return {
-        "mismatched": index.get("mismatched", 0),
-        "unreadable": index.get("unreadable", 0),
-        "mismatched_items": mismatched[:SHOWN_PROBLEMS],
-        "duplicates": duplicates[:SHOWN_PROBLEMS],
-        "duplicates_total": len(duplicates),
-        "broken_links": broken[:SHOWN_PROBLEMS],
-        "broken_links_total": len(broken),
-    }
+    counts = {"mismatched": index.get("mismatched", 0), "unreadable": index.get("unreadable", 0)}
+    return counts | patrol.tags.problem_lists(mismatched, duplicates, broken)
 
 
 def _index_failed(index: dict) -> bool:

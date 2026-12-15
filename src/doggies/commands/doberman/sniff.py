@@ -19,7 +19,7 @@
 - 整備では直らない物（Issue #94）: 形の合わないタグ ``mismatched_items``（``[{path, reasons}]``、
   ``Found.mismatched``）、元を決められない同じ ID ``duplicates``（``[{id, paths}]``）、指す先の無い参照
   ``broken_links``（``[{path, field, target}]``）。どれも ``patrol --json`` と同じ名前と形で、同じ関数
-  （``tags.settle_ids``）で求める。一覧は先頭 ``_SHOWN_ITEMS`` 件までで、総数は ``mismatched``・
+  （``tags.settle_ids``）で求める。一覧は先頭 ``tags.SHOWN_PROBLEMS`` 件までで、総数は ``mismatched``・
   ``duplicates_total``・``broken_links_total``。作業の参照は ``patrol`` と同じくルーチンの目次に載る ID と照らす
   （ルーチンは読むだけ）。``{対象}_sniffed`` には総数だけを残し、1 件ずつは ``{頭}_tag_mismatched``・
   ``{頭}_tag_id_duplicate``・``{対象}_index_link_broken`` が残す
@@ -99,8 +99,8 @@ from doggies.services.runlog import RunLog
 _STAGE = "sniff"
 #: 人向けの表示で、しまう予定の行き先を出す件数の上限（残りは件数だけ）。
 _SHOWN_MOVES = 5
-#: ``--json`` に載せる、形の合わないタグ・決められない重複・切れた参照の一覧の上限（超えた分は件数だけ、Issue #94）。
-_SHOWN_ITEMS = 20
+#: 対象ごとの対象フォルダ（各対象の数え方と ``overview`` が有無を見る）。
+_TARGET_DIRS = {"minutes": MINUTES_RELDIR, "work": work_bury.WORK_RELDIR, "data": data_scan.DATA_RELDIR}
 
 
 def _counted(
@@ -109,13 +109,7 @@ def _counted(
     tags.log_found(kind, found, log)
     counts = found.counts()
     _, extra = tags.settle_ids(project, kind, found, log, known=known)
-    problems = {
-        "mismatched_items": found.mismatched[:_SHOWN_ITEMS],
-        "duplicates": extra["duplicates"][:_SHOWN_ITEMS],
-        "duplicates_total": len(extra["duplicates"]),
-        "broken_links": extra["broken_links"][:_SHOWN_ITEMS],
-        "broken_links_total": len(extra["broken_links"]),
-    }
+    problems = tags.problem_lists(found.mismatched, extra["duplicates"], extra["broken_links"])
     return counts | problems | {"index": tags.index_state(project, kind, found)}
 
 
@@ -137,7 +131,7 @@ def _minutes(project: Path, log: RunLog) -> dict:
     layout, extra = _layout(project, "minutes", log)
     if layout.rejection is not None:
         return _ZERO | extra | {"index": "skipped"}
-    if not (project / MINUTES_RELDIR).is_dir():
+    if not (project / _TARGET_DIRS["minutes"]).is_dir():
         return _ZERO | {"index": "minutes_dir_missing"}
     counted = _counted(minutes_tags.KIND, project, minutes_tags.scan(project), log)
     return counted | _buried(_planned(project, log, layout)) | extra
@@ -155,7 +149,7 @@ def _work(project: Path, log: RunLog) -> dict:
     layout, extra = _layout(project, "work", log)
     if layout.rejection is not None:
         return _ZERO | extra | {"index": "skipped"}
-    if not (project / work_bury.WORK_RELDIR).is_dir():
+    if not (project / _TARGET_DIRS["work"]).is_dir():
         return _ZERO | {"index": "work_dir_missing"}
     # 使ったルーチンは、patrol と同じくルーチンの目次に載る ID と照らす（読むだけ。0 件でも空の集合で照らす）。
     _, routine_ids = routine_tags.scan_known(project, log)
@@ -171,7 +165,7 @@ def _data(project: Path, log: RunLog) -> dict:
     layout, extra = _layout(project, "data", log)
     if layout.rejection is not None:
         return _ZERO | extra | {"index": "skipped"}
-    if not (project / data_scan.DATA_RELDIR).is_dir():
+    if not (project / _TARGET_DIRS["data"]).is_dir():
         return _ZERO | {"index": "data_dir_missing"}
     found = data_tags.units(project, data_scan.scan(project, log))
     report, _ = data_bury.bury_data(
@@ -318,10 +312,6 @@ def run_sniff(dir: str, *, target: str | None = None, json_output: bool = False,
     printers = {"minutes": _print_minutes, "work": _print_work, "data": _print_data}
     for name in targets:
         printers[name](console, counts[name])
-
-
-#: 対象ごとの対象フォルダ（``overview`` が有無を返す。``_TARGETS`` の各関数が見るものと同じ）。
-_TARGET_DIRS = {"minutes": MINUTES_RELDIR, "work": work_bury.WORK_RELDIR, "data": data_scan.DATA_RELDIR}
 
 
 def run_overview(dir: str, *, json_output: bool = False) -> None:

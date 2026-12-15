@@ -1125,7 +1125,7 @@ def test_237_the_ledger_keeps_what_patrol_cannot_fix(tmp_path, monkeypatch, chil
     """#237: 整備では直らないタグの問題は、整備の結果から台帳の対象ごとの記録に写す（画面は件数を数え直さない）。"""
     _seed(tmp_path, minutes=1)
     _write(tmp_path / _WORK / "20261101_0900_古い形" / "TAG.md", "---\nsummary: 古い要約\n---\n")
-    monkeypatch.setattr(patrol_all, "SHOWN_PROBLEMS", 0)
+    monkeypatch.setattr(patrol_all.patrol.tags, "SHOWN_PROBLEMS", 0)
     _use(_Fake(), monkeypatch)
     code, payload = _invoke(tmp_path, "--all")
     assert code == 0
@@ -1134,7 +1134,7 @@ def test_237_the_ledger_keeps_what_patrol_cannot_fix(tmp_path, monkeypatch, chil
     assert (work["duplicates_total"], work["broken_links_total"], work["unreadable"]) == (0, 0, 0)
     assert payload["targets"]["work"]["problems"] == work
     assert _ledger(tmp_path)["targets"]["minutes"]["problems"]["mismatched"] == 0
-    monkeypatch.setattr(patrol_all, "SHOWN_PROBLEMS", 20)
+    monkeypatch.setattr(patrol_all.patrol.tags, "SHOWN_PROBLEMS", 20)
     _invoke(tmp_path, "--all")
     assert _ledger(tmp_path)["targets"]["work"]["problems"]["mismatched_items"] == [
         {"path": "3_Work/20261101_0900_古い形/", "reasons": ["unknown_key"]}

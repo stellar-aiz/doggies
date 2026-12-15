@@ -427,7 +427,7 @@ def test_94_the_routine_index_is_listed_only_with_work(project):
 
 
 def test_94_lists_are_capped_and_the_totals_are_kept(project, monkeypatch):
-    monkeypatch.setattr("doggies.commands.doberman.sniff._SHOWN_ITEMS", 2)
+    monkeypatch.setattr("doggies.commands.doberman.tags.SHOWN_PROBLEMS", 2)
     for n in range(3):
         _work_tag(project, f"2025110{n}_0900_古い{n}", "---\nsummary: x\n---\n")
     work = _sniff(project, "--target", "work")["sniff"]["work"]

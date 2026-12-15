@@ -517,6 +517,21 @@ def settle_ids(
     return rows, extra
 
 
+#: 形の合わないタグ・決められない重複・切れた参照の一覧に載せる上限（超えた分は件数だけ、Issue #94）。
+SHOWN_PROBLEMS = 20
+
+
+def problem_lists(mismatched_items: list, duplicates: list, broken_links: list) -> dict:
+    """整備では直らない物の一覧（先頭 :data:`SHOWN_PROBLEMS` 件と総数）。``sniff --json`` と台帳が同じ形で使う。"""
+    return {
+        "mismatched_items": mismatched_items[:SHOWN_PROBLEMS],
+        "duplicates": duplicates[:SHOWN_PROBLEMS],
+        "duplicates_total": len(duplicates),
+        "broken_links": broken_links[:SHOWN_PROBLEMS],
+        "broken_links_total": len(broken_links),
+    }
+
+
 def index_bytes(kind: Kind, rows: list[Row]) -> bytes:
     return index_page.render(kind.type, rows, kind.page.title, kind.page.intro)
 
