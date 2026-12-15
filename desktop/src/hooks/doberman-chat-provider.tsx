@@ -250,15 +250,14 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
         updateProposal(job.projectDir, { tidyRunning: null })
       }
       const resolved = turn?.result?.proposal_outcome
-      const answered = resolved === 'applied' || resolved === 'dismissed' ? resolved : turn?.result?.tidy_outcome === 'answered' ? 'tidy_answered' : undefined
       let resolvedNow = false
-      if (turn && !jobRunning(job) && answered && !resolvedTurns.current.has(turn.turnKey)) {
+      if (turn && !jobRunning(job) && (resolved === 'applied' || resolved === 'dismissed' || resolved === 'tidy_answered') && !resolvedTurns.current.has(turn.turnKey)) {
         // 返事で更新案が終わった・整理案に最初の返事をした。開き直しを待たずに、待たせていた議事録と字数を判定する（#258）
         resolvedTurns.current.add(turn.turnKey)
         resolvedNow = true
         const projectDir = job.projectDir
-        if (answered !== 'tidy_answered') proposalResolved(projectDir)
-        void replyCheck.current(projectDir, answered).then(() => refreshOverview(projectDir))
+        if (resolved !== 'tidy_answered') proposalResolved(projectDir)
+        void replyCheck.current(projectDir, resolved).then(() => refreshOverview(projectDir))
       }
       // 閉じた会話の保存済みのターンを、一覧の行（ターン数と最後のターン）へ反映する。行の印が変わるので、次にその会話を
       // 選んだときに本文だけを読み直す。Rust が job を手放した後の再開でも、再開後に足したターンが消えない（#189）。
@@ -385,8 +384,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 提案の判定を単独で起動する（`doberman context-proposal`）。手動の「今すぐ整備する」と、返事待ちの案への回答の後
   // （reply）が使う。判定は到達と同じで、何を作るかは CLI だけが決める（#249・#258）。生成中の会話があれば判定せず、
   // 予約もしない（未処理の議事録は次の判定で拾う）。返す Promise は失敗しない。
-  const checkProposals = useCallback((projectPath: string, trigger: 'manual' | 'reply', reason?: ReplyReason): Promise<void> => {
+  const checkProposals = useCallback((projectPath: string, reason?: ReplyReason): Promise<void> => {
     const log = autoPatrolLog(projectPath)
+    const trigger = reason ? 'reply' : 'manual'
     const label = `trigger=${trigger}${reason ? ` reason=${reason}` : ""}`
     if (proposalRuns.current.has(projectPath) || tidyRuns.current.has(projectPath)) {
       log(`context_proposal ${label} skipped=running`)
@@ -401,12 +401,12 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
         log(`context_proposal_check_failed ${label} detail=${errorText(error)}`)
       })
   }, [applyProposal, updateProposal, checkStarted])
-  replyCheck.current = (projectPath, reason) => checkProposals(projectPath, 'reply', reason)
+  replyCheck.current = checkProposals
   // 「今すぐ整備する」（#226）。時期・件数・自動整備の設定を問わず全対象を整備し、提案の要否も 1 回判定する（#249）。
   // 整備を始めなかった（同じ案件で処理中）ときは判定もしない。自動整備の設定・当日停止・確認の時刻は変えない。
   // 整備欄の読み直しは整備の終わりの 1 回だけ（#237）。返事待ちと字数は判定の答えが運ぶ。
   const startManualPatrol = useCallback((projectDir: string) => {
-    if (startAutoPatrol(projectDir, true)) void checkProposals(projectDir, 'manual')
+    if (startAutoPatrol(projectDir, true)) void checkProposals(projectDir)
   }, [startAutoPatrol, checkProposals])
   /**
    * プロジェクトに到達した。動いている整備が無ければ時期を尋ね、時期なら 1 つ起動する。同じ案件で重ねて尋ねない。
@@ -474,15 +474,12 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const dismissProposal = useCallback(async (projectDir: string) => {
     const proposal = proposalStatus[projectDir]
     if (proposal?.status !== 'reply_pending') throw new Error('no proposal is waiting for a reply')
-    let dismissed = false
-    try {
-      const result = await runDobermanDismissProposal({ repoRoot: REPO_ROOT, projectDir, chatKey: proposal.chatKey, revision: proposal.revision })
-      if (result.outcome === 'dismissed') { dismissed = true; proposalResolved(projectDir) }
-      return result
-    } finally {
-      if (dismissed) void checkProposals(projectDir, 'reply', 'dismiss_button').then(() => refreshOverview(projectDir))
-      else refreshOverview(projectDir)
-    }
+    const result = await runDobermanDismissProposal({ repoRoot: REPO_ROOT, projectDir, chatKey: proposal.chatKey, revision: proposal.revision })
+      .catch((error: unknown) => { refreshOverview(projectDir); throw error })
+    if (result.outcome !== 'dismissed') { refreshOverview(projectDir); return result }
+    proposalResolved(projectDir)
+    void checkProposals(projectDir, 'dismiss_button').then(() => refreshOverview(projectDir))
+    return result
   }, [proposalStatus, refreshOverview, proposalResolved, checkProposals])
   // 表示する履歴は、開いた時点の一覧から削除した会話を除いたもの。削除の前に始まった読み取りが後から届いても戻らない（#180）。
   const visibleHistories = useMemo(() => deletedKeys.size === 0 ? histories : Object.fromEntries(Object.entries(histories).map(([dir, entry]) =>

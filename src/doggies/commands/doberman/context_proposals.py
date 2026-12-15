@@ -255,6 +255,19 @@ def _waiting(state: dict, version: str) -> list[dict]:
     return rows
 
 
+def _blocked(project: Path, state: dict, version: str | None = None) -> bool:
+    """返事待ちの案（更新案・いまの版の整理案）があるか。あれば新しい案を割り当て・生成・公開しない（#258）。
+
+    整理案は出し終えて返事の無い記録があるときだけ、``version`` が無ければ基本文脈を読んで版を照らす。
+    """
+    if _pending(state) is not None:
+        return True
+    tidy = _arrival(state, "tidy")
+    if not (tidy and tidy["proposed"] and tidy["chat_key"] is not None and tidy["turns"] < 2):
+        return False
+    return _tidy_waiting(state, version or _key_context(project)[1]) is not None
+
+
 def start(project: Path) -> dict:
     """Establish the baseline or assign a restricted chat to new input, then decide on a tidy chat (#3735).
 
@@ -283,7 +296,7 @@ def start(project: Path) -> dict:
                 # 始まらなかった割り当ては残さない（残すと次の到達が 60 分を待たずに調べ直し続ける、#249）
                 state["chats"].pop(previous["chat_key"], None)
                 state["arrivals"].pop("proposal")
-            if _waiting(state, version):
+            if _blocked(project, state, version):
                 result["status"] = "waiting"
             elif not _unconsidered(project, state):
                 result["status"] = "no_proposal"
@@ -356,15 +369,18 @@ def _tidy_chat(state: dict | None, chat_key: str | None) -> dict | None:
     return tidy if tidy and chat_key is not None and tidy["chat_key"] == chat_key else None
 
 
-def _update_tidy(project: Path, chat_key: str, change: Callable[[dict], None]) -> dict | None:
-    """整理の会話の記録を、台帳の鍵を取って書き換える。整理の会話でなければ何もしない。"""
+def _update_tidy(project: Path, chat_key: str, change: Callable[[dict, dict], bool]) -> dict | None:
+    """整理の会話の記録を、台帳の鍵を取って書き換える。整理の会話でなければ何もしない。
+
+    ``change(state, tidy)`` が False を返したら書き戻さない。
+    """
     with acquire_context_lock(project):
         state = _load(project)
         tidy = _tidy_chat(state, chat_key)
         if state is None or tidy is None:
             return None
-        change(tidy)
-        _save(project, state)
+        if change(state, tidy):
+            _save(project, state)
         return tidy
 
 
@@ -381,14 +397,20 @@ def restriction(project: Path, chat_key: str | None) -> str | None:
     return "tidy" if tidy is not None and tidy["turns"] < 2 else None
 
 
-def tidy_turn(project: Path, chat_key: str) -> int | None:
-    """整理の会話のターンを数え、何番目に始まったかを返す。1 は無人の ``opening``、2 からは利用者の返事 ``answer``
-    （2 が返事待ちの案への最初の返事、#258）。整理の会話でなければ None。"""
-    tidy = _update_tidy(project, chat_key, lambda tidy: tidy.update(turns=tidy["turns"] + 1))
+def tidy_turn(project: Path, chat_key: str) -> str | None:
+    """整理の会話のターンを数え、その役割を返す。最初に始まったターンは無人の ``opening``、次は返事待ちの案への
+    最初の返事 ``first_answer``（#258）、以降は ``answer``。整理の会話でなければ None。記録の ``role`` は
+    ``opening``・``answer`` の 2 つ。"""
+
+    def count(_state: dict, tidy: dict) -> bool:
+        tidy["turns"] += 1
+        return True
+
+    tidy = _update_tidy(project, chat_key, count)
     if tidy is None:
         return None
     event("context_tidy_turn", role="opening" if tidy["turns"] == 1 else "answer", chat_key=chat_key)
-    return tidy["turns"]
+    return {1: "opening", 2: "first_answer"}.get(tidy["turns"], "answer")
 
 
 def tidy_proposed(project: Path, chat_key: str) -> None:
@@ -397,17 +419,16 @@ def tidy_proposed(project: Path, chat_key: str) -> None:
     その間に更新案が返事待ちになっていたら、返事待ちにしない（返事待ちの案は 1 つ、#258）。記録は始まったまま残り、
     次の判定が同じ版に割り当て直す。
     """
-    with acquire_context_lock(project):
-        state = _load(project)
-        tidy = _tidy_chat(state, chat_key)
-        if state is None or tidy is None:
-            return
-        if _pending(state):
-            event("context_tidy_proposed", outcome="proposal_waiting", chat_key=chat_key)
-            return
-        tidy["proposed"] = True
-        _save(project, state)
-    event("context_tidy_proposed", outcome="proposed", chat_key=chat_key)
+    outcome = None
+
+    def mark(state: dict, tidy: dict) -> bool:
+        nonlocal outcome
+        outcome = "proposal_waiting" if _blocked(project, state) else "proposed"
+        tidy["proposed"] = outcome == "proposed"
+        return tidy["proposed"]
+
+    if _update_tidy(project, chat_key, mark) is not None:
+        event("context_tidy_proposed", outcome=outcome, chat_key=chat_key)
 
 
 def managed(project: Path, chat_key: str | None) -> bool:
@@ -429,7 +450,7 @@ def begin_generation(project: Path, chat_key: str) -> list[minutes_ledger.Minute
         state = _load(project)
         if state is None or chat_key not in state["chats"]:
             raise ValueError("context_proposal_chat_not_reserved")
-        if _waiting(state, _key_context(project)[1]):
+        if _blocked(project, state):
             # 割り当ての後に別の案が返事待ちになった。その案を守り、入力は回答の後の判定に委ねる（#258）
             raise ValueError("context_proposal_waiting")
         selected = _unconsidered(project, state)
@@ -601,7 +622,7 @@ def publish(
             current = {item.sha256 for item in minutes_ledger.current_bodies(project)}
             if any(item.sha256 not in current for item in minutes):
                 raise ValueError("context_proposal_minutes_changed")
-            if previous is not None or _tidy_waiting(state, _key_context(project)[1]):
+            if _blocked(project, state):
                 # 遅れて終わった生成。返事待ちの案を差し替えず、入力も処理済みにしない（#258）
                 raise ValueError("context_proposal_waiting")
             if revision.no_change and not changes:

@@ -125,18 +125,18 @@ export type DobermanWaiting = {
 export type DobermanProposalLedger = { waiting: DobermanWaiting[] }
 
 /**
- * 提案の判定の状態。waiting は返事待ちの案（更新案・いまの版の整理案）があるので新しい案を作らなかった（#258）。
- * failed は `patrol --due` の中の判定の失敗（reason は例外の型）か、画面が判定・会話の起動に失敗したこと。
- * 同じ入力の試行回数の上限は無い（#249）。
+ * 提案の判定の状態。failed は `patrol --due` の中の判定の失敗（reason は例外の型）か、画面が判定・会話の起動に
+ * 失敗したこと。同じ入力の試行回数の上限は無い（#249）。
  */
-export type DobermanProposalCheck = 'checking' | 'baseline' | 'no_proposal' | 'waiting' | 'failed'
+export type DobermanProposalCheck = 'checking' | 'baseline' | 'no_proposal' | 'failed'
 /** tidy_start は、開いたときに割り当てた整理の会話。裏で起動して text を送る（#3735）。 */
 export type DobermanTidyStart = { chat_key: string; text: string }
 /** key_context は判定のときに数えた基本文脈の字数で、sniff と同じ形（#224）。旧 CLI は返さない。 */
 /** reason は判定の失敗（failed）の理由で、例外の型の名前（#249）。 */
 export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: DobermanTidyStart; key_context?: DobermanKeyContextSize; reason?: string } & (
   | { status: 'checking'; chat_key: string; title: string }
-  | { status: Exclude<DobermanProposalCheck, 'checking'> }
+  // waiting は返事待ちの案（更新案・いまの版の整理案）があるので新しい案を作らなかった（#258）。状態には no_proposal で持つ
+  | { status: Exclude<DobermanProposalCheck, 'checking'> | 'waiting' }
 )
 
 /**

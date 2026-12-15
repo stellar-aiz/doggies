@@ -155,7 +155,7 @@ def test_ac5_waiting_tidy_blocks_new_proposals_until_first_answer(tmp_path: Path
     """
     _charter(tmp_path, "あ" * 6000)
     tidy = context_proposals.start(tmp_path)["tidy_start"]["chat_key"]
-    assert context_proposals.tidy_turn(tmp_path, tidy) == 1
+    assert context_proposals.tidy_turn(tmp_path, tidy) == "opening"
     context_proposals.tidy_proposed(tmp_path, tidy)
     _minutes(tmp_path, "20261202_B.md", "B の議事\n")
     blocked = context_proposals.start(tmp_path)
@@ -168,7 +168,7 @@ def test_ac5_waiting_tidy_blocks_new_proposals_until_first_answer(tmp_path: Path
     with pytest.raises(ValueError, match="context_proposal_waiting"):
         context_proposals.begin_generation(tmp_path, late)
 
-    assert context_proposals.tidy_turn(tmp_path, tidy) == 2  # 最初の返事
+    assert context_proposals.tidy_turn(tmp_path, tidy) == "first_answer"
     started = context_proposals.start(tmp_path)
     assert started["status"] == "checking" and "tidy_start" not in started
     assert _names(context_proposals.begin_generation(tmp_path, started["chat_key"])) == ["20261202_B.md"]
@@ -226,7 +226,7 @@ def test_ac6_no_change_lets_the_next_check_offer_tidy_without_rereading(tmp_path
 
 @pytest.mark.asyncio
 async def test_ac5_only_the_first_tidy_answer_asks_for_a_new_check(tmp_path, monkeypatch, capsys):
-    """AC-5: 整理案への最初の返事が正常に終わったターンだけが ``tidy_outcome: answered`` を持つ。
+    """AC-5: 整理案への最初の返事が正常に終わったターンだけが ``proposal_outcome: tidy_answered`` を持つ。
 
     初回生成・その後の雑談は持たない。
     """
@@ -237,4 +237,4 @@ async def test_ac5_only_the_first_tidy_answer_asks_for_a_new_check(tmp_path, mon
     for text, existing in ((context_proposals.TIDY_PROMPT, False), ("それで進めて", True), ("ありがとう", True)):
         await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt(text)), require_existing=existing)
         results.append(next(row["payload"] for row in events(capsys) if row["event"] == "turn_completed"))
-    assert [result.get("tidy_outcome") for result in results] == [None, "answered", None]
+    assert [result.get("proposal_outcome") for result in results] == [None, "tidy_answered", None]

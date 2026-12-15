@@ -126,7 +126,7 @@ def test_write_denied_until_the_first_answer(tmp_path: Path):
     """AC-11: 返事の前は書く命令を拒み、RunLog に残す。返事のターンの後は書ける。"""
     _context(tmp_path, 6000)
     key = _assigned(context_proposals.start(tmp_path))
-    assert context_proposals.tidy_turn(tmp_path, key) == 1  # 無人の最初のターン
+    assert context_proposals.tidy_turn(tmp_path, key) == "opening"
     tools = DobermanTools(tmp_path, key)
     current = tools.call("context_file", {"command": "read", "path": "charter.md"})
     assert current["ok"]
@@ -141,7 +141,7 @@ def test_write_denied_until_the_first_answer(tmp_path: Path):
     assert denied == ["context_file", "memory"]
     assert {e["event"] for e in doctor.inspect_run(tmp_path, log.dir)["events"]} >= {"context_tidy_write_denied"}
 
-    assert context_proposals.tidy_turn(tmp_path, key) == 2  # 利用者の最初の返事
+    assert context_proposals.tidy_turn(tmp_path, key) == "first_answer"
     assert tools.call("context_file", write)["ok"]
     assert context_proposals.restriction(tmp_path, key) is None
 

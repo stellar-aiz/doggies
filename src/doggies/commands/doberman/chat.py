@@ -122,8 +122,8 @@ class Chat(ConversationHost):
         self._proposal_turn = False
         self._proposal_answer: str | None = None
         self._proposal_lock = None
-        # 整理の会話で、このターンが何番目に始まったか（1 は無人の最初のターン、2 は利用者の最初の返事、#258）
-        self._tidy_turn: int | None = None
+        # 整理の会話のこのターンの役割（opening・first_answer・answer、#258）
+        self._tidy_role: str | None = None
 
     def observe(self, record: dict) -> None:
         if record.get("stage") == "reframe" and record.get("event") == "tool_use":
@@ -165,8 +165,8 @@ class Chat(ConversationHost):
         if self._proposal_turn:
             self._proposal_lock = acquire_chat_lock(self.project, context_proposals.PROPOSAL_LOCK_KEY)
             return await self.prepare_proposal(turn, resume)
-        self._tidy_turn = context_proposals.tidy_turn(self.project, self.key)
-        if self._tidy_turn == 1 and self.record.get("title") is None:
+        self._tidy_role = context_proposals.tidy_turn(self.project, self.key)
+        if self._tidy_role == "opening" and self.record.get("title") is None:
             self.record["title"] = context_proposals.TIDY_TITLE
         digests = None
         if turn.review_minutes:
@@ -216,7 +216,7 @@ class Chat(ConversationHost):
         return self.save()
 
     def after_result(self, turn: Turn, outcome: str) -> None:
-        if outcome == "completed" and self._tidy_turn == 1:
+        if outcome == "completed" and self._tidy_role == "opening":
             context_proposals.tidy_proposed(self.project, self.key)
         if outcome == "completed" and self._reviewed:
             minutes_ledger.record_reviewed(self.project, self._reviewed, self.log)
@@ -254,9 +254,9 @@ class Chat(ConversationHost):
         if resolved := context_proposals.RESOLVED.get(self._proposal_answer or ""):
             # 返事で更新案が終わった。desktop はすぐ提案の要否を判定し直す（#258）
             return {"proposal_outcome": resolved}
-        if outcome == "completed" and self._tidy_turn == 2:
+        if outcome == "completed" and self._tidy_role == "first_answer":
             # 返事待ちの整理案への最初の返事が終わった。desktop は同じく 1 回判定し直す（#258）
-            return {"tidy_outcome": "answered"}
+            return {"proposal_outcome": "tidy_answered"}
         return {}
 
     def _save_turn_result(

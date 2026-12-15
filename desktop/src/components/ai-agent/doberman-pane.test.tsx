@@ -1227,7 +1227,7 @@ it('整理案への最初の返事が終わったら 1 回だけ判定し直す�
   failed.turns = [turn('tk1-failed', { history_persisted: true })]  // 書き込みに失敗・版の不一致は proposal_outcome を持たない
   mock.jobs.push(failed)
   const tidy = makeJob('sk1-tidy')
-  tidy.turns = [turn('tk1-tidy', { history_persisted: true, tidy_outcome: 'answered' })]
+  tidy.turns = [turn('tk1-tidy', { history_persisted: true, proposal_outcome: 'tidy_answered' })]
   mock.jobs.push(tidy)
   await waitFor(() => expect(focus.startProposal).toHaveBeenCalledTimes(2))
   expect(focus.startProposal.mock.calls[1][0]).toMatchObject({ projectDir: '/project', trigger: 'reply' })
