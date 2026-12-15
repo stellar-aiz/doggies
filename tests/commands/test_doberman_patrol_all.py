@@ -1601,8 +1601,6 @@ def test_249_ac6_failed_or_unlaunched_checks_are_checked_again(tmp_path, monkeyp
 
 
 def test_249_ac7_failed_generations_wait_for_the_next_check(tmp_path, monkeypatch, children):
-    from doggies.commands.doberman import context_proposals
-
     _indexed(tmp_path, monkeypatch)
     assert _invoke(tmp_path, "--due")[1]["proposal"]["status"] == "baseline"
     _seed(tmp_path, minutes=2)
@@ -1622,8 +1620,8 @@ def test_249_ac7_failed_generations_wait_for_the_next_check(tmp_path, monkeypatc
     _at(monkeypatch, minutes=180)
     assert _invoke(tmp_path, "--due")[1]["proposal"]["status"] == "checking"  # 60 分後に 3 回目
     assert _proposal_cli(tmp_path)["status"] == "checking"  # 手動の整備でも試せる
-    assert all(len(record) == 2 for record in [_proposals(tmp_path)["arrivals"]["proposal"]])
-    assert "attempts" not in context_proposals._load(tmp_path)
+    saved = _proposals(tmp_path)
+    assert "attempts" not in saved and set(saved["arrivals"]["proposal"]) == {"chat_key", "launched"}
 
 
 def test_249_unlaunched_records_do_not_keep_forcing_rechecks(tmp_path, monkeypatch, children):
