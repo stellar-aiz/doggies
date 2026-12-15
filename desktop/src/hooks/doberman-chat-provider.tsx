@@ -11,7 +11,7 @@ import { useMinutesJob } from "@/hooks/useMinutesJob"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { appendAppLog } from "@/lib/app-log"
 import { REPO_ROOT } from "@/lib/repoRoot"
-import { DobermanChatContext, savedBodyReady, type DobermanChatContextType, type DobermanLastPatrol, type DobermanManualPatrol, type DobermanPatrolCheck, type DobermanPatrolJob, type DobermanProposalStatus, type DobermanTidyStatus, type DobermanSavedTurnsEntry, type HistoryRefreshReason } from "@/hooks/useDobermanChat"
+import { DobermanChatContext, savedBodyReady, type DobermanChatContextType, type DobermanLastPatrol, type DobermanPatrolCheck, type DobermanPatrolJob, type DobermanProposalStatus, type DobermanTidyStatus, type DobermanSavedTurnsEntry, type HistoryRefreshReason } from "@/hooks/useDobermanChat"
 
 type SavedTurnsState = { stamp: string; loading: boolean; turns?: DobermanSavedTurn[]; complete?: boolean; error?: string }
 
@@ -258,7 +258,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 自動整備（`patrol --auto`、#3489）。時期・繰り返し・止める条件は CLI が持つ。ここは尋ねて、起動して、止めたら記録を頼むだけ。
   const [autoPatrols, setAutoPatrols] = useState<DobermanChatContextType["autoPatrols"]>({})
   // 手動の一括整備（#226）の終わり方。次に押すまで残す。
-  const [manualPatrols, setManualPatrols] = useState<DobermanChatContextType["manualPatrols"]>({})
+  const [manualPatrolBusy, setManualPatrolBusy] = useState<DobermanChatContextType["manualPatrolBusy"]>({})
   // 案件ごとの最終確認日時（#225）。到達時の判定と自動整備の完了の知らせが運ぶ値だけを使い、日時のための取得はしない。
   const [patrolChecks, setPatrolChecks] = useState<DobermanChatContextType["patrolChecks"]>({})
   const updatePatrolCheck = useCallback((projectDir: string, patch: DobermanPatrolCheck) => {
@@ -314,7 +314,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       delete autoPatrolRuns.current[projectDir]
       setAutoPatrols(prev => { const next = { ...prev }; delete next[projectDir]; return next })
       const status = manual ? manualStatusOf(run.stopRequested, result, error) : undefined
-      if (status) setManualPatrols(prev => ({ ...prev, [projectDir]: { status, finishedAt: Date.now(), result, error } }))
+      if (status === "busy") setManualPatrolBusy(prev => ({ ...prev, [projectDir]: true }))
       const checked = checkedAt === undefined ? "-" : checkedAt ?? "none"
       log(`finished${status ? ` trigger=manual status=${status}` : ""} outcome=${run.stopRequested ? "stopped" : outcome} checked_at=${checked}`)
       refreshMinutes(projectDir)
@@ -337,7 +337,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 「今すぐ整備する」（#226）。時期・件数・自動整備の設定を問わず全対象を整備する。動いている整備があれば始めない。
   const startManualPatrol = useCallback((projectDir: string) => {
     if (busy(projectDir)) { autoPatrolLog(projectDir)("manual skipped=busy"); return }
-    setManualPatrols(prev => { const next = { ...prev }; delete next[projectDir]; return next })
+    setManualPatrolBusy(prev => { const next = { ...prev }; delete next[projectDir]; return next })
     startAutoPatrol(projectDir, true)
   }, [busy, startAutoPatrol])
   const stopAutoPatrol = useCallback((projectDir: string) => {
@@ -613,7 +613,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 表示する履歴は、開いた時点の一覧から削除した会話を除いたもの。削除の前に始まった読み取りが後から届いても戻らない（#180）。
   const visibleHistories = useMemo(() => deletedKeys.size === 0 ? histories : Object.fromEntries(Object.entries(histories).map(([dir, entry]) =>
     [dir, entry.data ? { ...entry, data: { ...entry.data, conversations: entry.data.conversations.filter(c => !deletedKeys.has(c.id)) } } : entry])), [histories, deletedKeys])
-  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, savedTurnsOf, loadSavedTurns, minutes, keyContexts, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol, startManualPatrol, manualPatrols, patrolChecks, lastPatrols }
+  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, savedTurnsOf, loadSavedTurns, minutes, keyContexts, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol, startManualPatrol, manualPatrolBusy, patrolChecks, lastPatrols }
   return <DobermanChatContext.Provider value={value}>{children}</DobermanChatContext.Provider>
 }
 
@@ -625,10 +625,10 @@ function projectLog(topic: string, projectDir: string) {
 const autoPatrolLog = (projectDir: string) => projectLog("doberman-auto-patrol", projectDir)
 
 /**
- * 手動の一括整備（#226）の終わり方。CLI は実行中の整備があると reason running で答える（整備した実行の reason は
+ * 手動の一括整備（#226）の終わり方。終了のログに書き、busy だけを画面の知らせに残す（結果は lastPatrols、#235）。CLI は実行中の整備があると reason running で答える（整備した実行の reason は
  * 完了なら無く、未完了なら止まった理由）。完了（done）でも対象の left・rejected は画面が対象ごとに示す。
  */
-function manualStatusOf(stopped: boolean, result: DobermanPatrolAllResult | undefined, error: string | undefined): DobermanManualPatrol["status"] {
+function manualStatusOf(stopped: boolean, result: DobermanPatrolAllResult | undefined, error: string | undefined) {
   if (stopped) return "stopped"
   if (error || !result) return "failed"
   if (result.reason === "running") return "busy"

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect } from 'react'
 import { translate as uiT } from '@/lib/i18n'
-import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolAllResult, DobermanPatrolLimit, DobermanPatrolResult, DobermanPatrolRun, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
+import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolLimit, DobermanPatrolResult, DobermanPatrolRun, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
  * 整備（`patrol`、#3208）の 1 実行。結果は次の実行を始めるまで残す。
@@ -22,16 +22,6 @@ export type DobermanPatrolJob = {
  * manual は利用者が「今すぐ整備する」で始めた手動の実行（#226）。自動と同じく案件ごとに 1 本で、ほかの整備と重ねない。
  */
 export type DobermanAutoPatrolJob = { status: 'running' | 'stopping'; startedAt: number; manual?: boolean }
-/**
- * 手動の一括整備（#226）の終わり方。次に押すまで残す。completed は CLI が完了と答えた（対象に left・rejected が
- * 残りうる）、unfinished は止まった対象がある、busy はほかの整備が動いていて始めなかった。
- */
-export type DobermanManualPatrol = {
-  status: 'completed' | 'unfinished' | 'stopped' | 'failed' | 'busy'
-  finishedAt: number
-  result?: DobermanPatrolAllResult
-  error?: string
-}
 /**
  * 案件の最終確認日時（#225）。checkedAt は変更の有無を最後に正常に確かめた日時（ISO 8601）で、null は記録なし（未確認）、
  * undefined はまだ受け取っていない。取得の失敗は {@link DobermanLastPatrol} の failed に出す（同じ問い合わせなので、#235）。
@@ -131,7 +121,11 @@ export type DobermanChatContextType = {
   stopAutoPatrol: (projectDir: string) => void
   /** 「今すぐ整備する」（#226）。動いている整備があれば始めない。止めるのは stopAutoPatrol。 */
   startManualPatrol: (projectDir: string) => void
-  manualPatrols: Record<string, DobermanManualPatrol>
+  /**
+   * 手動の一括整備（#226）がほかの整備と重なって始まらなかった案件。次に押すまで残す。結果・停止・失敗は自動と
+   * 同じく {@link DobermanLastPatrol} に出し、手動だけの結果は持たない（#235）。
+   */
+  manualPatrolBusy: Record<string, true>
   /** projectDir → 最終確認日時（#225）。到達時の判定と自動整備の完了の知らせから得る。 */
   patrolChecks: Record<string, DobermanPatrolCheck>
   /**

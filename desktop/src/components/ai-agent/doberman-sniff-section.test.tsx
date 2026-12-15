@@ -1454,6 +1454,27 @@ describe("今すぐ整備する（#226）", () => {
     expect((screen.getByRole("button", { name: "今すぐ整備する" }) as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it("#235 AC-2・AC-4: 直近の結果がある状態で始まらなかったら、結果と始めなかった知らせを両方出し、次に押した後は知らせを残さない", async () => {
+    nothingToDo()
+    mount()
+    const finishAt = (index: number, result: DobermanPatrolAllPayload) => act(() => {
+      mock.autoPatrols[index].onResult(dobermanPatrolAllResult(result)); mock.autoPatrols[index].onClose()
+    })
+    const done = { outcome: "done", reason: null, run_id: "r", targets: { minutes: { state: "done" }, work: { state: "done" }, data: { state: "done" } } } as const
+    await press()
+    finishAt(0, done)
+    await screen.findByRole("group", { name: "直近の一括整備" })
+    await press()
+    finishAt(1, { outcome: "done", reason: "running" })
+    expect(await screen.findByText("ほかの整備が実行中のため、始めませんでした。")).toBeTruthy()
+    expect(within(screen.getByRole("group", { name: "直近の一括整備" })).getAllByText("完了")).toHaveLength(3)
+    await press()
+    expect(screen.queryByText("ほかの整備が実行中のため、始めませんでした。")).toBeNull()
+    finishAt(2, { ...done, run_id: "r2" })
+    await screen.findByRole("group", { name: "直近の一括整備" })
+    expect(screen.queryByText("ほかの整備が実行中のため、始めませんでした。")).toBeNull()
+  })
+
   it("AC-6: 停止したら停止したことを出す", async () => {
     nothingToDo()
     mount()

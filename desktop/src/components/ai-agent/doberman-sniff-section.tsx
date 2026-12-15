@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { pendingRequests, useDobermanChat, type DobermanLastPatrol, type DobermanManualPatrol, type DobermanPatrolCheck, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
+import { pendingRequests, useDobermanChat, type DobermanLastPatrol, type DobermanPatrolCheck, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
 import {
   DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, isCounted, type DobermanPatrolLimit,
   type DobermanDataSniffCounts, type DobermanDataPatrolResult, type DobermanMinutesSniffCounts, type DobermanMinutesPatrolResult,
@@ -789,7 +789,7 @@ function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
  * 押す前から常に書いておく。ほかの整備が動いている間は押せない。整備中は結果を出さず、終わったら新しい結果に替える。
  * 手動の終わり方の知らせは、結果に出ない「始めなかった」（busy）だけ出す（自動と手動で結果を二重に出さない）。
  */
-function ManualPatrolRow({ manual, last, running, disabled, onStart }: { manual?: DobermanManualPatrol; last?: DobermanLastPatrol; running: boolean; disabled: boolean; onStart: () => void }) {
+function ManualPatrolRow({ busy, last, running, disabled, onStart }: { busy: boolean; last?: DobermanLastPatrol; running: boolean; disabled: boolean; onStart: () => void }) {
   return <li className="space-y-2 rounded-xl border px-3 py-2.5" aria-label={uiT("まとめて整備")}>
     <div className="flex items-center justify-between gap-2">
       <div>
@@ -798,7 +798,7 @@ function ManualPatrolRow({ manual, last, running, disabled, onStart }: { manual?
       </div>
       <Button size="sm" variant="outline" className="shrink-0" disabled={disabled} onClick={onStart}>{uiT("今すぐ整備する")}</Button>
     </div>
-    {!running && manual?.status === "busy" && <StatusNote tone="muted" role="status">{uiT("ほかの整備が実行中のため、始めませんでした。")}</StatusNote>}
+    {!running && busy && <StatusNote tone="muted" role="status">{uiT("ほかの整備が実行中のため、始めませんでした。")}</StatusNote>}
     {!running && last && <LastPatrolNotes last={last} />}
   </li>
 }
@@ -811,7 +811,7 @@ function ManualPatrolRow({ manual, last, running, disabled, onStart }: { manual?
  */
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrols, patrolChecks = {}, lastPatrols = {}, select, proposalStatus, refreshMinutes, dismissProposal, tidyStatus = {} } = useDobermanChat()
+  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrolBusy = {}, patrolChecks = {}, lastPatrols = {}, select, proposalStatus, refreshMinutes, dismissProposal, tidyStatus = {} } = useDobermanChat()
   // 「提案を見送る」（Issue #120）の実行中と、見送れなかったときの知らせ。
   const [dismissing, setDismissing] = useState(false)
   const [dismissFailure, setDismissFailure] = useState<{ tone: 'muted' | 'error'; text: string } | null>(null)
@@ -872,7 +872,7 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
           {autoPatrol.status === "stopping" ? uiT("停止中…") : uiT("停止")}</Button>
       </div>}
       <ul className="space-y-2">
-        <ManualPatrolRow manual={manualPatrols[projectDir]} last={lastPatrols[projectDir]} running={autoPatrol !== undefined}
+        <ManualPatrolRow busy={manualPatrolBusy[projectDir] === true} last={lastPatrols[projectDir]} running={autoPatrol !== undefined}
           disabled={autoPatrol !== undefined || runningTarget !== undefined}
           onStart={() => startManualPatrol(projectDir)} />
         {(proposal || tidy) && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5">

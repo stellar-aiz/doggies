@@ -344,27 +344,43 @@ describe("今すぐ整備する（#226）", () => {
   it.each([
     ["完了", { outcome: "done", run_id: "r", targets: { minutes: { state: "done" } } }, "completed"],
     ["未完了", { outcome: "unfinished", reason: "provider_limit", run_id: "r", targets: { minutes: { state: "halted" } } }, "unfinished"],
-    ["実行中で始めなかった", { outcome: "done", reason: "running" }, "busy"],
     ["結果なしで終了", undefined, "failed"],
-  ] as const)("AC-3: %s の後に件数を数え直し、状態を残す。もう一度押せる", async (_name, result, status) => {
+  ] as const)("AC-3: %s の後に件数を数え直し、結果は直近の一括整備に残す（手動だけの結果は持たない、#235）。もう一度押せる", async (_name, result, status) => {
     mount()
     act(() => doberman().startManualPatrol("/a"))
     const before = mock.sniffs.length
     finishWith(result)
     await waitFor(() => expect(mock.sniffs.slice(before)).toEqual(["/a"]))
-    expect(doberman().manualPatrols["/a"]).toEqual(expect.objectContaining({ status, result: result && dobermanPatrolAllResult(result) }))
+    expect(doberman().lastPatrols["/a"]).toEqual(result
+      ? { run: dobermanPatrolAllResult(result).run }
+      : { ended: { status: "failed", error: "closed_without_result" } })
+    expect(doberman().manualPatrolBusy["/a"]).toBeUndefined()
     expect(doberman().autoPatrols["/a"]).toBeUndefined()
     expect(mock.log.some(line => line.startsWith(`[doberman-auto-patrol] finished trigger=manual status=${status} `))).toBe(true)
     act(() => doberman().startManualPatrol("/a"))
     expect(manualRuns()).toHaveLength(2)
-    expect(doberman().manualPatrols["/a"]).toBeUndefined()
+  })
+
+  it("AC-3・#235: ほかの整備と重なって始まらなければ、直近の結果を残して知らせを出し、次に押すと知らせを消す", async () => {
+    mount()
+    act(() => doberman().startManualPatrol("/a"))
+    finishWith({ outcome: "done", run_id: "r", targets: { minutes: { state: "done" } } })
+    await waitFor(() => expect(doberman().lastPatrols["/a"]?.run?.run_id).toBe("r"))
+    act(() => doberman().startManualPatrol("/a"))
+    act(() => { manualRuns()[1].options.onResult(dobermanPatrolAllResult({ outcome: "done", reason: "running" })); manualRuns()[1].options.onClose() })
+    await waitFor(() => expect(doberman().manualPatrolBusy["/a"]).toBe(true))
+    expect(doberman().lastPatrols["/a"]?.run?.run_id).toBe("r")
+    expect(mock.log.some(line => line.startsWith("[doberman-auto-patrol] finished trigger=manual status=busy "))).toBe(true)
+    act(() => doberman().startManualPatrol("/a"))
+    expect(manualRuns()).toHaveLength(3)
+    expect(doberman().manualPatrolBusy["/a"]).toBeUndefined()
   })
 
   it("AC-3: 起動に失敗したら失敗として理由を残す", async () => {
     mount()
     act(() => doberman().startManualPatrol("/a"))
     act(() => manualRuns()[0].options.onError(new Error("spawn failed")))
-    await waitFor(() => expect(doberman().manualPatrols["/a"]).toMatchObject({ status: "failed", error: "spawn failed" }))
+    await waitFor(() => expect(doberman().lastPatrols["/a"]).toEqual({ ended: { status: "failed", error: "spawn failed" } }))
   })
 
   it("AC-6: 手動の停止も落とした後に記録を頼む（当日停止にしないかは CLI が台帳の trigger で決める）", async () => {
@@ -374,7 +390,7 @@ describe("今すぐ整備する（#226）", () => {
     expect(manualRuns()[0].cancel).toHaveBeenCalledTimes(1)
     expect(doberman().autoPatrols["/a"]).toMatchObject({ status: "stopping", manual: true })
     await act(async () => { manualRuns()[0].options.onClose() })
-    await waitFor(() => expect(doberman().manualPatrols["/a"]).toMatchObject({ status: "stopped" }))
+    await waitFor(() => expect(doberman().lastPatrols["/a"]?.ended).toMatchObject({ status: "stopped" }))
     expect(mock.stopped).toEqual(["/a"])
   })
 })
