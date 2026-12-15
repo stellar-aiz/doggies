@@ -132,9 +132,10 @@ export type DobermanProposalCheck = 'checking' | 'baseline' | 'no_proposal' | 't
 /** tidy_start は、開いたときに割り当てた整理の会話。裏で起動して text を送る（#3735）。 */
 export type DobermanTidyStart = { chat_key: string; text: string }
 /** key_context は判定のときに数えた基本文脈の字数で、sniff と同じ形（#224）。旧 CLI は返さない。 */
-export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: DobermanTidyStart; key_context?: DobermanKeyContextSize } & (
+/** reason は判定の失敗（failed）の理由で、例外の型の名前（#249）。 */
+export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: DobermanTidyStart; key_context?: DobermanKeyContextSize; reason?: string } & (
   | { status: 'checking'; chat_key: string; title: string }
-  | { status: Exclude<DobermanProposalCheck, 'checking'>; reason?: string }
+  | { status: Exclude<DobermanProposalCheck, 'checking'> }
 )
 
 /**

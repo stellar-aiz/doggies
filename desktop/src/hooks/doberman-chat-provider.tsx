@@ -50,7 +50,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 整備欄が出す値（目次・整理ルール・字数・返事待ち）と、どの応答を採るかは useDobermanView が持つ（#237）。
   const { overviews, keyContexts, ledgers, latest, readStarted, readFinished, checkStarted, checkFinished, proposalPublished, proposalResolved } = useDobermanView()
   const [proposals, setProposals] = useState<Record<string, ProposalState>>({})
-  const proposalRuns = useRef(new Map<string, string | null>())
+  const proposalRuns = useRef(new Map<string, string>())
   const updateProposal = useCallback((dir: string, patch: ProposalState) => {
     setProposals(prev => ({ ...prev, [dir]: { ...prev[dir], ...patch } }))
   }, [])
@@ -348,7 +348,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 同じ案件で生成中の会話があれば、新しく割り当てられた会話は起動しない（重ねない・予約しない）。
   const applyProposal = useCallback((projectPath: string, proposal: DobermanProposalStart, startGen: number | undefined) => {
     const log = autoPatrolLog(projectPath)
-    log(`context_proposal status=${proposal.status}${'reason' in proposal && proposal.reason ? ` reason=${proposal.reason}` : ""}`)
+    log(`context_proposal status=${proposal.status}${proposal.reason ? ` reason=${proposal.reason}` : ""}`)
     if (proposal.status === 'failed') { updateProposal(projectPath, { check: 'failed' }); return }
     // 判定の間に読み取りや更新案の公開・解決があれば、台帳と字数は採らない（useDobermanView が決める、#237）。
     // 判定の状態と整理の会話の開始は、古くても続ける。
@@ -369,7 +369,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     if (proposal.status === 'tidy_only') return
     if (proposal.status !== 'checking') { updateProposal(projectPath, { check: proposal.status }); return }
     const { chat_key: chatKey, title } = proposal
-    if (proposalRuns.current.get(projectPath)) { log(`context_proposal_start skipped=running chat=${chatKey}`); return }
+    if (proposalRuns.current.has(projectPath)) { log(`context_proposal_start skipped=running chat=${chatKey}`); return }
     updateProposal(projectPath, { check: 'checking' })
     proposalRuns.current.set(projectPath, chatKey)
     void launchBackground(projectPath, chatKey, job => sendDobermanContextProposal(job, title)).then(launched => {

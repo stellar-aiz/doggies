@@ -279,12 +279,15 @@ def start(project: Path, *, tidy_only: bool = False) -> dict:
                 state["pending"] = None
             result = {}
             signature = _new_input_signature(state, _unconsidered(project, state))
+            if (previous := _arrival(state, "proposal")) and not previous["launched"]:
+                # 始まらなかった割り当ては残さない（残すと次の到達が 60 分を待たずに調べ直し続ける、#249）
+                state["chats"].pop(previous["chat_key"], None)
+                state["arrivals"].pop("proposal")
             if not signature:
                 result["status"] = "no_proposal"
             else:
                 chat_key = f"sk1-{uuid4().hex}"
                 state["chats"][chat_key] = _new_draft()
-                _arrival(state, "proposal")
                 state["arrivals"]["proposal"] = {"chat_key": chat_key, "launched": False}
                 result |= {"status": "checking", "chat_key": chat_key, "title": TITLE}
         tidy, version = _tidy_start(project, state, proposal_started=result["status"] == "checking")
@@ -325,6 +328,10 @@ def _tidy_start(project: Path, state: dict, *, proposal_started: bool) -> tuple[
     current = tidy if tidy and tidy["key"] == version else None
     sizes = {"total": measured["total"], "limit": measured["limit"]}
     measured_result = {"key_context": measured}
+    if tidy and tidy["chat_key"] is not None and tidy["turns"] == 0 and not tidy["proposed"]:
+        # 始まらなかった割り当ては外す。割り当て直すなら下で作り直す（残すと調べ直しが続く、#249）
+        state["arrivals"].pop("tidy")
+        tidy = current = None
     if not measured["over"]:
         outcome = "within"
     elif proposal_started:

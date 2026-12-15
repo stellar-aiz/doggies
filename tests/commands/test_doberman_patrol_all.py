@@ -1624,3 +1624,19 @@ def test_249_ac7_failed_generations_wait_for_the_next_check(tmp_path, monkeypatc
     assert _proposal_cli(tmp_path)["status"] == "checking"  # 手動の整備でも試せる
     assert all(len(record) == 2 for record in [_proposals(tmp_path)["arrivals"]["proposal"]])
     assert "attempts" not in context_proposals._load(tmp_path)
+
+
+def test_249_unlaunched_records_do_not_keep_forcing_rechecks(tmp_path, monkeypatch, children):
+    """始まらなかった割り当ては、次の判定で提案が不要になったら外し、60 分の省略を取り戻す。"""
+    from doggies.commands.doberman import context_proposals
+
+    _indexed(tmp_path, monkeypatch)
+    _key_context(tmp_path, 6000)
+    assert _invoke(tmp_path, "--due")[1]["proposal"]["tidy_start"]  # 割り当てたが起動しなかった
+    _key_context(tmp_path, 100)  # 上限以下に直した
+    _at(monkeypatch, minutes=5)
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload["reason"] == "not_yet" and "tidy_start" not in payload["proposal"]
+    assert context_proposals.unlaunched(tmp_path) == []
+    _at(monkeypatch, minutes=10)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
