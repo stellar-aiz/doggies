@@ -14,7 +14,6 @@ const {
   getProjectTypeMock,
   listConnectorsMock,
   diagnosticMock,
-  getPluginActionsMock,
 } = vi.hoisted(() => ({
   getProjectSettingMock: vi.fn(),
   setProjectSettingMock: vi.fn(),
@@ -23,7 +22,6 @@ const {
   getProjectTypeMock: vi.fn(),
   listConnectorsMock: vi.fn(),
   diagnosticMock: vi.fn(),
-  getPluginActionsMock: vi.fn(),
 }))
 
 vi.mock("@/lib/project-settings", () => ({
@@ -39,11 +37,6 @@ vi.mock("@/lib/connectors", async (importOriginal) => ({
   listConnectors: listConnectorsMock,
 }))
 
-vi.mock("@/lib/plugins", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/plugins")>()),
-  getPluginActions: getPluginActionsMock,
-}))
-
 vi.mock("@/lib/app-log", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/app-log")>()),
   recordAppDiagnostic: diagnosticMock,
@@ -52,6 +45,8 @@ vi.mock("@/lib/app-log", async (importOriginal) => ({
 import { ProjectSettingsDialog } from "./project-settings-dialog"
 import { ProjectTypeProvider } from "@/hooks/project-type-provider"
 import { useProjectType } from "@/hooks/use-project-type"
+import { PluginSuggestionsContext } from "@/hooks/usePluginSuggestions"
+import type { PluginAction } from "@/lib/plugins"
 
 const DIR = "/org/proj"
 
@@ -74,7 +69,6 @@ function stubSettings(projectType: string | null) {
   setProjectSettingMock.mockResolvedValue(undefined)
   listConnectorsMock.mockResolvedValue([])
   listProjectSettingsMock.mockResolvedValue({ settings: {}, legacySources: {}, installHints: [] })
-  getPluginActionsMock.mockResolvedValue([])
 }
 
 afterEach(() => {
@@ -294,8 +288,21 @@ describe("ProjectSettingsDialog 通知先", () => {
 })
 
 describe("plugin の入口（#2716）", () => {
-  it("actions を宣言した plugin が無ければ節を出さない（AC-6）", async () => {
+  // 入口は PluginSuggestionsProvider が持つ一覧から読む（#74）。ここでは context に値を直接入れる。
+  const withActions = (actions: PluginAction[]) => (
+    <PluginSuggestionsContext.Provider value={{ suggestions: [], actions, isLoading: false }}>
+      <ProjectTypeProvider><Harness /></ProjectTypeProvider>
+    </PluginSuggestionsContext.Provider>
+  )
+  const repoAction: PluginAction = { plugin: "fx", title: "開発 repo", hint: "", run: "r", input: { label: "X", placeholder: "" }, grant: null }
+
+  it("actions を宣言した plugin が無ければ節を出さない（AC-6）。provider の外でも出さない", async () => {
     stubSettings("strategy")
+    const { unmount } = render(withActions([]))
+    await screen.findByText("プロジェクト種別")
+    expect(screen.queryByTestId("plugin-actions")).toBeNull()
+    unmount()
+
     render(<ProjectTypeProvider><Harness /></ProjectTypeProvider>)
     await screen.findByText("プロジェクト種別")
     expect(screen.queryByTestId("plugin-actions")).toBeNull()
@@ -303,12 +310,18 @@ describe("plugin の入口（#2716）", () => {
 
   it("宣言があれば節を出す（title は plugin の文字列のまま）", async () => {
     stubSettings("strategy")
-    getPluginActionsMock.mockResolvedValue([
-      { plugin: "fx", title: "開発 repo", hint: "", run: "r", input: { label: "X", placeholder: "" }, grant: null },
-    ])
-    render(<ProjectTypeProvider><Harness /></ProjectTypeProvider>)
+    render(withActions([repoAction]))
     expect(await screen.findByTestId("plugin-actions")).toBeTruthy()
     expect(screen.getByText("開発 repo")).toBeTruthy()
+  })
+
+  it("#74: provider が一覧を読み直したら、開いたままのダイアログにも新しい入口が出る", async () => {
+    stubSettings("strategy")
+    const { rerender } = render(withActions([]))
+    await screen.findByText("プロジェクト種別")
+    expect(screen.queryByTestId("plugin-actions")).toBeNull()
+    rerender(withActions([repoAction]))
+    expect(await screen.findByTestId("plugin-actions")).toBeTruthy()
   })
 })
 

@@ -83,3 +83,18 @@ desktop の「AI のセットアップ」や設定画面の「ファイルから
   spawn の失敗（診断情報の `error.source`）があれば従来どおり始められず、ペインに「音声認識アセットのセットアップに
   失敗しました」が出る。設定画面の「ファイルから入れる」は、モデルを実際に写したとき（`setup_pack_asset_download_completed`
   がモデルのアセットに出たとき）だけ「音声認識モデルを入れました。」を出す。揃っていた・plugin だけを入れ直した run では出ない。
+- 入れた plugin がハスキーのおすすめ操作に出ないとき（#74）。desktop は取り込みが終わると（成否にかかわらず）、plugin の
+  一覧を読み直すよう全ウィンドウに知らせる。再起動しなくても、次に開く新しい会話に出る。プロジェクト設定の plugin の入口
+  （`actions.project_settings`）も同じ一覧から出るので、出ないときは同じ行を読む。desktop の applog（`[plugins]`）を読む。
+  取り込みの直後（1〜2 秒のうち）に、次の 3 行が出る。初めの 2 行はふつう `reloading` → `announced` の順になる（`announced` は
+  送り終えてから書くので、その間に受け手が先に書く）。この 2 行の前後は、読み直しの成否に関係しない。
+  - `[plugins] plugins changed, reloading husky suggestions` → main が受けて読み直し始めた。
+  - `[plugins] announced plugins changed` → 取り込みを走らせたウィンドウが知らせ終えた。
+    `[plugins] announce plugins changed failed detail=…` なら知らせられなかった（main のおすすめ操作と入口は古いまま。再起動で出る）。
+  - 続く
+    `[plugins] listed husky suggestions=<plugin>.<family>=<prompt>,…` が読み直した結果（無ければ `-`）。ここに plugin が無ければ、
+    入っていない（上の `setup_pack_plugin_refused`）か、読める状態でない（`doctor env` の plugins 節）。
+    `[plugins] plugin suggestions failed detail=…` は `plugin list` が失敗した（同時に `desktop_lifecycle` の
+    `{"event":"plugin_action","action":"list_failed"}` も残る。おすすめ操作も入口も前の一覧のまま）。
+  - `[plugins] plugins changed listener failed detail=…` → main が合図を受け取る登録に失敗した。起動からやり直すまで読み直さない。
+  - CLI の `plugin add` / `remove` / `update` は desktop に知らせない。desktop を再起動すると出る。

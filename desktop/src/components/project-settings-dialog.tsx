@@ -32,7 +32,7 @@ import {
   setProjectSettingFromStdin,
   type ProjectSettingsListing,
 } from "@/lib/project-settings"
-import { getPluginActions, type PluginAction } from "@/lib/plugins"
+import { usePluginSuggestions } from "@/hooks/usePluginSuggestions"
 import { PROJECT_TYPES, type ProjectType } from "@/lib/projects"
 import { REPO_ROOT } from "@/lib/repoRoot"
 import { PluginActionsSection } from "@/components/plugin-actions-section"
@@ -49,7 +49,8 @@ import { PluginActionsSection } from "@/components/plugin-actions-section"
 // 途中まで書かれる保存を作らない。
 //
 // plugin が `actions.project_settings` に宣言した入口（#2716）は PluginActionsSection が出す。宣言を持つ plugin が
-// 1 つも無ければ節ごと出さない。読めなかったときも種別と通知先の編集は止めない。
+// 1 つも無ければ節ごと出さない。入口は PluginSuggestionsProvider が持つ一覧から読み（#74。plugin の入れ替えの後も
+// 読み直された一覧になる）、provider の外では出さない。読めなかったときも種別と通知先の編集は止めない。
 
 const PROJECT_TYPE_KEY = "project.type"
 /** Doberman の自動整備（#3489）。`false` のときだけ止まる（未設定は有効）。 */
@@ -96,8 +97,8 @@ export function ProjectSettingsDialog({
   const [error, setError] = useState<UiMessage | string | null>(null)
   // null = 未ロード。
   const [notify, setNotify] = useState<NotifyState | null>(null)
-  // plugin の入口（#2716）。読めなければ空。
-  const [actions, setActions] = useState<PluginAction[]>([])
+  // plugin の入口（#2716）。PluginSuggestionsProvider の一覧から作る（#74）。読めなければ空。
+  const { actions } = usePluginSuggestions()
   const refreshProjectType = useRefreshProjectType()
   const orgNote = orgId
     ? uiT("組織（org）に保存します。同じ組織の他のプロジェクトにも効きます。")
@@ -119,9 +120,6 @@ export function ProjectSettingsDialog({
         recordAppDiagnostic({ event: "connector_settings", settings_action: "load_failed" })
         return { error: errorUiMessage(e) }
       })
-    void getPluginActions(REPO_ROOT)
-      .then(setActions)
-      .catch(() => recordAppDiagnostic({ event: "plugin_action", action: "list_failed" }))
     void Promise.all([
       getProjectSetting(REPO_ROOT, projectDir, PROJECT_TYPE_KEY), notifyLoad, getProjectSetting(REPO_ROOT, projectDir, AUTO_PATROL_KEY),
     ])
@@ -146,7 +144,6 @@ export function ProjectSettingsDialog({
       setForm(null)
       setError(null)
       setNotify(null)
-      setActions([])
       setSaving(false)
     }
     onOpenChange(next)

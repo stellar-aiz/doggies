@@ -45,7 +45,7 @@ const acmePlugin: PluginSuggestionGroup = { plugin: "acme", families: [{ name: "
 
 const mount = (suggestions: PluginSuggestionGroup[]) =>
   render(
-    <PluginSuggestionsContext.Provider value={{ suggestions, isLoading: false }}>
+    <PluginSuggestionsContext.Provider value={{ suggestions, actions: [], isLoading: false }}>
       <WorkspaceFocusProvider>
         <AiAgentPanel />
       </WorkspaceFocusProvider>
