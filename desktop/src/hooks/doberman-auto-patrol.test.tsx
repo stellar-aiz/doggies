@@ -10,7 +10,7 @@ import { dobermanPatrolAllResult, type DobermanPatrolAllPayload, type DobermanPa
 import { useWorkspaceFocus, type WorkspaceFocusContextType } from "@/hooks/useWorkspaceFocus"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 
-type DueAnswer = { due: boolean; reason: string; checkedAt?: string | null; checkId?: string }
+type DueAnswer = { due: boolean; reason: string; checkId?: string }
 type AutoPatrolHandlers = { projectDir: string; manual?: boolean; checkId?: string; onResult: (result: DobermanPatrolAllResult) => void; onClose: () => void; onError: (e: unknown) => void }
 const mock = vi.hoisted(() => ({
   due: {} as Record<string, DueAnswer | Error | Promise<DueAnswer>>,
@@ -88,9 +88,9 @@ describe("自動整備のきっかけ（#3489）", () => {
     expect(doberman().autoPatrols["/a"]).toBeUndefined()
     expect(mock.log).toEqual(expect.arrayContaining([
       "[doberman-auto-patrol] arrived project=/a",
-      "[doberman-auto-patrol] due due=true reason=first checked_at=- check_id=- last=none project=/a",
+      "[doberman-auto-patrol] due due=true reason=first check_id=- last=none project=/a",
       "[doberman-auto-patrol] started trigger=auto check_id=- project=/a",
-      "[doberman-auto-patrol] finished outcome=done checked_at=- project=/a",
+      "[doberman-auto-patrol] finished outcome=done project=/a",
     ]))
   })
 
@@ -102,7 +102,7 @@ describe("自動整備のきっかけ（#3489）", () => {
     expect(mock.autoPatrols[0].options).toMatchObject({ projectDir: "/a", checkId: "0f1e" })
     expect(mock.autoPatrols[0].options.manual).toBeFalsy()
     expect(mock.log).toEqual(expect.arrayContaining([
-      "[doberman-auto-patrol] due due=true reason=changed checked_at=- check_id=0f1e last=none project=/a",
+      "[doberman-auto-patrol] due due=true reason=changed check_id=0f1e last=none project=/a",
       "[doberman-auto-patrol] started trigger=auto check_id=0f1e project=/a",
     ]))
     act(() => { mock.autoPatrols[0].options.onResult(dobermanPatrolAllResult({ outcome: "done" })); mock.autoPatrols[0].options.onClose() })
@@ -119,7 +119,7 @@ describe("自動整備のきっかけ（#3489）", () => {
   it("#238 AC-5: 同じ案件に 60 分以上いるだけでは尋ねも起動もしない（時計は CLI の確認時刻だけが持つ）", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
-      mock.due["/a"] = { due: false, reason: "recently_checked", checkedAt: "2026-12-15T10:00:00+09:00" }
+      mock.due["/a"] = { due: false, reason: "recently_checked" }
       mount()
       arrive("/a")
       await waitFor(() => expect(mock.dueCalls).toEqual(["/a"]))
@@ -146,7 +146,7 @@ describe("自動整備のきっかけ（#3489）", () => {
     mock.due["/a"] = { due: false, reason: "not_yet" }
     mount()
     arrive("/a")
-    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=not_yet checked_at=- check_id=- last=none project=/a"))
+    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=not_yet check_id=- last=none project=/a"))
     expect(mock.autoPatrols).toHaveLength(0)
   })
 
@@ -198,7 +198,7 @@ describe("自動整備のきっかけ（#3489）", () => {
     await waitFor(() => expect(mock.stopped).toEqual(["/a"]))
     expect(doberman().autoPatrols["/a"]).toBeUndefined()
     await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] stop_recorded recorded=true project=/a"))
-    expect(mock.log).toContain("[doberman-auto-patrol] finished outcome=stopped checked_at=- project=/a")
+    expect(mock.log).toContain("[doberman-auto-patrol] finished outcome=stopped project=/a")
   })
 
   it("時期の判定に失敗しても起動せず、理由を applog に残す", async () => {
@@ -211,53 +211,42 @@ describe("自動整備のきっかけ（#3489）", () => {
   })
 })
 
-describe("確認日時は applog だけに残す（#248）", () => {
-  const at = (hour: number, minute = 0) => `2026-12-15T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00+09:00`
-
-  it("AC-3: 確認日時を表示用の状態として持たない。A → B → A で A の応答が遅れても、各案件の確認日時は applog にだけ残り、追加の CLI 呼び出しは無い", async () => {
+describe("確認日時は Desktop で扱わない（#248）", () => {
+  it("AC-3: 確認日時を状態にも applog にも持たない。A → B → A で A の応答が遅れても混ざらず、追加の CLI 呼び出しは無い", async () => {
     let answerA!: (value: DueAnswer) => void
     mock.due["/a"] = new Promise(resolve => { answerA = resolve })
-    mock.due["/b"] = { due: false, reason: "not_yet", checkedAt: null }
+    mock.due["/b"] = { due: false, reason: "not_yet" }
     mount()
     expect("patrolChecks" in doberman()).toBe(false)
     arrive("/a")
     arrive("/b")
-    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=not_yet checked_at=none check_id=- last=none project=/b"))
+    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=not_yet check_id=- last=none project=/b"))
     arrive("/a")
-    await act(async () => { answerA({ due: false, reason: "recently_checked", checkedAt: at(9) }) })
-    expect(mock.log).toContain(`[doberman-auto-patrol] due due=false reason=recently_checked checked_at=${at(9)} check_id=- last=none project=/a`)
+    await act(async () => { answerA({ due: false, reason: "recently_checked" }) })
+    expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=recently_checked check_id=- last=none project=/a")
     expect(mock.dueCalls).toEqual(["/a", "/b"])
     expect(mock.autoPatrols).toHaveLength(0)
-    expect("patrolChecks" in doberman()).toBe(false)
+    expect(mock.log.some(line => line.includes("checked_at"))).toBe(false)
   })
 
-  it("AC-4: 変更ありの自動整備の終わりに届く確認日時は applog の finished に残す。--due・読み取りは増やさない", async () => {
-    mock.due["/a"] = { due: true, reason: "changed", checkId: "0f1e" } // 片付いていない確認の日時は CLI が送らない
+  it.each(["done", "unfinished", "error", "stop"] as const)("AC-4: 自動整備の終わり方が %s でも finished に確認日時を書かず、--due・読み取りを増やさない", async (end) => {
+    mock.due["/a"] = { due: true, reason: "changed", checkId: "0f1e" }
     mount()
     arrive("/a")
     await waitFor(() => expect(mock.autoPatrols).toHaveLength(1))
     const run = mock.autoPatrols[0]
     expect(run.options.checkId).toBe("0f1e")
     const [dues, reads] = [mock.dueCalls.length, mock.reads.length]
-    act(() => run.options.onResult(dobermanPatrolAllResult({ outcome: "done", checked_at: at(10) })))
-    act(() => { run.options.onClose() })
-    await act(async () => {})
-    expect(mock.dueCalls).toHaveLength(dues)
-    expect(mock.reads.length - reads).toBeLessThanOrEqual(1) // 整備の後の読み直し（#237）だけ。日時のための取得は無い
-    expect(mock.log).toContain(`[doberman-auto-patrol] finished outcome=done checked_at=${at(10)} project=/a`)
-  })
-
-  it.each(["unfinished", "error", "stop"] as const)("AC-4: 終わり方が %s で確認日時が届かなければ、finished の checked_at は - のまま", async (end) => {
-    mock.due["/a"] = { due: true, reason: "changed" }
-    mount()
-    arrive("/a")
-    await waitFor(() => expect(mock.autoPatrols).toHaveLength(1))
-    const run = mock.autoPatrols[0]
-    if (end === "unfinished") act(() => { run.options.onResult(dobermanPatrolAllResult({ outcome: "unfinished" })); run.options.onClose() })
+    if (end === "done" || end === "unfinished") act(() => { run.options.onResult(dobermanPatrolAllResult({ outcome: end })); run.options.onClose() })
     if (end === "error") act(() => { run.options.onError(new Error("spawn failed")) })
     if (end === "stop") { act(() => doberman().stopAutoPatrol("/a")); act(() => { run.options.onClose() }) }
     await waitFor(() => expect(doberman().autoPatrols["/a"]).toBeUndefined())
-    expect(mock.log.some(line => line.startsWith("[doberman-auto-patrol] finished ") && line.includes(" checked_at=- "))).toBe(true)
+    await act(async () => {})
+    expect(mock.dueCalls).toHaveLength(dues)
+    expect(mock.reads.length - reads).toBeLessThanOrEqual(1) // 整備の後の読み直し（#237）だけ
+    const finished = mock.log.filter(line => line.startsWith("[doberman-auto-patrol] finished "))
+    expect(finished).toHaveLength(1)
+    expect(finished[0]).not.toContain("checked_at")
   })
 })
 

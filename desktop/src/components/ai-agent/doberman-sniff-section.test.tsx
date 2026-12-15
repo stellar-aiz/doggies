@@ -17,7 +17,7 @@ import type {
 } from "@/lib/doberman"
 import { DobermanSniffSection } from "./doberman-sniff-section"
 
-type DueAnswer = { due: boolean; reason: string; checkedAt?: string | null; last?: DobermanPatrolRun | null }
+type DueAnswer = { due: boolean; reason: string; last?: DobermanPatrolRun | null }
 const mock = vi.hoisted(() => ({
   overview: undefined as unknown as DobermanOverview,
   /** 整備欄の読み取り（`doberman overview`）を起動した回数。 */
@@ -611,16 +611,12 @@ describe("直近の一括整備の結果（#235）", () => {
   const targetRow = (group: HTMLElement, name: string) => within(group).getByRole("listitem", { name })
   const finishAuto = (payload: DobermanPatrolAllPayload, index = 0) =>
     act(() => { mock.autoPatrols[index].onResult(dobermanPatrolAllResult(payload)); mock.autoPatrols[index].onClose() })
-  const notDue = (last: DobermanPatrolRun | null | undefined, checkedAt: string | null = "2026-12-15T11:00:00+09:00") => ({ due: false, reason: "not_yet", checkedAt, last })
+  const notDue = (last: DobermanPatrolRun | null | undefined) => ({ due: false, reason: "not_yet", last })
 
-  // #248: 整備欄の日時は直近の一括整備の開始日時（最終実行）だけ。変更の確認の日時は出さず、実行日時の代わりにも使わない。
-  it.each([
-    ["異なる日時", "2026-12-15T11:00:00+09:00"],
-    ["記録なし（null）", null],
-    ["未通知", undefined],
-  ] as const)("#248 AC-1/AC-2: 確認日時が%sでも「最終確認」を出さず、最終実行は当該実行の started_at のまま", async (_, checkedAt) => {
+  // #248: 整備欄の日時は直近の一括整備の開始日時（最終実行）だけ。確認日時は CLI の RunLog だけに残り、画面には届かない。
+  it.each(["not_yet", "recently_checked"])("#248 AC-1/AC-2: 判定が %s でも「最終確認」を出さず、最終実行は当該実行の started_at のまま", async (reason) => {
     for (const trigger of ["auto", "manual"] as const) {
-      mock.due = { due: false, reason: "not_yet", checkedAt, last: runOf({ trigger }) }
+      mock.due = { due: false, reason, last: runOf({ trigger }) }
       mountArrived()
       await arrive()
       const group = await lastGroup()
@@ -633,7 +629,7 @@ describe("直近の一括整備の結果（#235）", () => {
   })
 
   it("#248 AC-2: 実行記録が無ければ確認日時を実行日時の代わりに使わず、取得失敗とも区別する", async () => {
-    mock.due = notDue(null, "2026-12-15T11:00:00+09:00")
+    mock.due = notDue(null)
     mountArrived()
     await arrive()
     expect(await screen.findByText("整備記録を確認できません")).toBeTruthy()
@@ -649,7 +645,7 @@ describe("直近の一括整備の結果（#235）", () => {
 
   it("#248: 英語表示でも Last checked を出さない", async () => {
     applyLanguage("en")
-    mock.due = notDue(runOf(), null)
+    mock.due = notDue(runOf())
     mountArrived()
     await arrive()
     expect(await screen.findByRole("group", { name: "Latest tidy-up of everything" })).toBeTruthy()
@@ -692,7 +688,7 @@ describe("直近の一括整備の結果（#235）", () => {
     mountArrived()
     await arrive()
     await waitFor(() => expect(mock.autoPatrols).toHaveLength(1))
-    finishAuto({ ...runOf(), checked_at: "2026-12-15T10:40:00+09:00" })
+    finishAuto(runOf())
     expect((await lastGroup()).textContent).toBe(onArrival)
     // 手動の終了の知らせ（同じ記録で trigger だけ違う）。結果は 1 つだけで、古い手動の知らせと並べない。
     fireEvent.click(screen.getByRole("button", { name: "今すぐ整備する" }))
@@ -700,7 +696,7 @@ describe("直近の一括整備の結果（#235）", () => {
     await waitFor(async () => expect((await lastGroup()).textContent).toBe(onArrival!.replace("（自動）", "（手動）")))
     expect(screen.getAllByRole("group", { name: "直近の一括整備" })).toHaveLength(1)
     // 後の確認（変更なし）だけでは実行日時を進めない。
-    mock.due = notDue(runOf({ trigger: "manual" }), "2026-12-15T12:00:00+09:00")
+    mock.due = { due: false, reason: "recently_checked", last: runOf({ trigger: "manual" }) }
     await reArrive()
     expect(within(await lastGroup()).getByText(`最終実行: ${localAt}（手動）`)).toBeTruthy()
   })

@@ -199,9 +199,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       setAutoPatrols(prev => { const next = { ...prev }; delete next[projectDir]; return next })
       const status = manual ? manualStatusOf(run.stopRequested, result, error) : undefined
       if (status === "busy") setManualPatrolBusy(prev => ({ ...prev, [projectDir]: true }))
-      // CLI は確認が片付いたときだけ日時を添える（手動の整備では添えない）。applog に残すだけで、画面には出さない（#248）
-      const checked = result?.checkedAt === undefined ? "-" : result.checkedAt ?? "none"
-      log(`finished${status ? ` trigger=manual status=${status}` : ""} outcome=${run.stopRequested ? "stopped" : outcome} checked_at=${checked}`)
+      log(`finished${status ? ` trigger=manual status=${status}` : ""} outcome=${run.stopRequested ? "stopped" : outcome}`)
       // 整備で目次ができる・変わるので読み直す（問題は終了の知らせの記録が運ぶ、#237）。
       refreshOverview(projectDir)
     }
@@ -232,8 +230,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     if (asking.current.has(projectDir)) return
     log("arrived")
     const since = lastPatrolSeq.current[projectDir] ?? 0
-    void runDobermanPatrolDue({ repoRoot: REPO_ROOT, projectDir }).then(({ due, reason, checkedAt, checkId, last }) => {
-      log(`due due=${due} reason=${reason} checked_at=${checkedAt === undefined ? "-" : checkedAt ?? "none"} check_id=${checkId ?? "-"} last=${last?.run_id ?? "none"}`)
+    void runDobermanPatrolDue({ repoRoot: REPO_ROOT, projectDir }).then(({ due, reason, checkId, last }) => {
+      log(`due due=${due} reason=${reason} check_id=${checkId ?? "-"} last=${last?.run_id ?? "none"}`)
       // 前回の一括整備の記録（#235）。尋ねている間に整備が終わって新しい記録を受け取っていたら、こちらは古いので使わない。
       if (!putLastPatrol(projectDir, () => ({ run: last }), since)) log("last skipped=stale")
       // 判定から起こす自動整備へ同じ確認の識別子を渡す。正常に終えたかの判定は CLI が持つ（#238）

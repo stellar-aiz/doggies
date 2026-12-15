@@ -105,11 +105,10 @@ describe("整備欄の読み取り（doberman overview、#237）", () => {
 
 describe("整備の helper（#3208）", () => {
   it("案件を開くと差分整備を起動し、完了状態を受け取る", async () => {
-    emits(envelope("patrol_all_completed", { outcome: "done", checked_at: "2026-12-15T10:00:00+09:00" }))
+    emits(envelope("patrol_all_completed", { outcome: "done" }))
     const onResult = vi.fn()
     runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", onResult, onClose: vi.fn(), onError: vi.fn() })
-    // 整備を終えたときに CLI が添える確認日時も渡す（#225）
-    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ outcome: "done", checkedAt: "2026-12-15T10:00:00+09:00" })))
+    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith({ outcome: "done", reason: null, run: null }))
     expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "patrol", "--backend", "codex", "--auto", "--json", "--", "/project"])
   })
 
@@ -234,7 +233,8 @@ describe("一括整備の記録を、開いたときと終えたときで同じ�
     const opened = await due(dueLine.payload)
     const fromCompleted = completed?.run
     expect(fromCompleted).toBeTruthy()
-    expect(completed).toMatchObject({ outcome: "unfinished", reason: "failures_left", checkedAt: undefined })
+    expect(completed).toMatchObject({ outcome: "unfinished", reason: "failures_left" })
+    expect(completed && "checkedAt" in completed).toBe(false)  // 確認日時は CLI の RunLog だけ（#248）
     expect(opened.last).toEqual(fromCompleted)
     expect(opened.last?.trigger).toBe("manual")
     expect(Object.keys(fromCompleted!).every(key => key in RUN_KEYS)).toBe(true)
@@ -246,15 +246,15 @@ describe("一括整備の記録を、開いたときと終えたときで同じ�
     expect(fromCompleted!.targets.minutes?.reason).toBeUndefined()
   })
 
-  it("AC-2: 自動整備の知らせは確認日時を記録とは別に持ち、記録には混ぜない", async () => {
-    const completed = await finishWith(envelope("patrol_all_completed", { ...run(), checked_at: "2026-12-15T08:59:00+09:00" }), false)
-    expect(completed).toEqual({ outcome: "done", reason: null, checkedAt: "2026-12-15T08:59:00+09:00", run: run() })
+  it("AC-2: 自動整備の知らせは記録だけを運び、次に開いたときの last と同じになる（確認日時は持たない、#248）", async () => {
+    const completed = await finishWith(envelope("patrol_all_completed", run()), false)
+    expect(completed).toEqual({ outcome: "done", reason: null, run: run() })
     expect((await due({ due: false, reason: "not_yet", last: run() })).last).toEqual(completed?.run)
   })
 
   it("AC-1: 調べ直さなかった到達（recently_checked）でも前回の結果が取れ、今回の判定と前回の実行が混ざらない", async () => {
-    const opened = await due({ due: false, reason: "recently_checked", checked_at: "2026-12-15T10:00:00+09:00", last: run() })
-    expect(opened).toEqual({ due: false, reason: "recently_checked", checkedAt: "2026-12-15T10:00:00+09:00", last: run() })
+    const opened = await due({ due: false, reason: "recently_checked", last: run() })
+    expect(opened).toEqual({ due: false, reason: "recently_checked", last: run() })
     expect(opened.last?.reason).toBeNull()
     expect(opened.last?.started_at).toBe("2026-12-15T09:00:00+09:00")
   })
@@ -281,7 +281,7 @@ describe("一括整備の記録を、開いたときと終えたときで同じ�
     expect(old).toEqual(legacy)
     expect(old?.trigger).toBeUndefined()
     const running = run({ outcome: "running", finished_at: null, targets: { minutes: { state: "running", batches: 0, processed: 0, written: 0, failed: 0, remaining: null } } })
-    expect(await due({ due: false, reason: "running", last: running })).toEqual({ due: false, reason: "running", checkedAt: undefined, last: running })
+    expect(await due({ due: false, reason: "running", last: running })).toEqual({ due: false, reason: "running", last: running })
     const unfinished = run({ outcome: "unfinished", reason: "provider_limit", targets: { minutes: { state: "halted", batches: 1, processed: 1, written: 0, failed: 1, remaining: 4 } } })
     expect((await due({ due: true, reason: "resume", last: unfinished })).last).toEqual(unfinished)
     const stopped = run({ outcome: "stopped_by_user", reason: "user_stop", stopped_at: "2026-12-15T09:03:00+09:00", finished_at: "2026-12-15T09:03:00+09:00" })
@@ -290,7 +290,7 @@ describe("一括整備の記録を、開いたときと終えたときで同じ�
 
   it("AC-4: 競合や時期でないため始めなかった知らせは実行の記録なしとし、始めなかった理由を保持する", async () => {
     const skipped = await finishWith(envelope("patrol_all_completed", { outcome: "done", reason: "running" }))
-    expect(skipped).toEqual({ outcome: "done", reason: "running", checkedAt: undefined, run: null })
+    expect(skipped).toEqual({ outcome: "done", reason: "running", run: null })
     expect(dobermanPatrolRun({ outcome: "done", reason: "not_yet", run_id: "r" })).toBeNull()
     expect(dobermanPatrolRun({ outcome: "done", run_id: "r", targets: [] as unknown as DobermanPatrolRun["targets"] })).toBeNull()
   })
