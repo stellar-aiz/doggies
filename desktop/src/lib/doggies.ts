@@ -347,8 +347,9 @@ export type DoggiesEnvelope =
   | { event: 'context_proposal_started'; ts: string; level: 'info'; stage: null; payload: import("./doberman").DobermanProposalStart }
   // doberman context-proposal --dismiss（Issue #120）: 整備カードの「提案を見送る」の結果。
   | { event: 'context_proposal_dismissed'; ts: string; level: 'info'; stage: null; payload: import("./doberman").DobermanProposalDismiss }
-  | { event: 'patrol_due'; ts: string; level: 'info'; stage: null; payload: { due: boolean; reason: string; checked_at?: string | null } }
-  | { event: 'patrol_all_completed'; ts: string; level: 'info' | 'error'; stage: null; payload: { outcome: string; checked_at?: string | null } }
+  // last は台帳の直近の一括整備の記録で、patrol_all_completed の本体と同じ形（台帳が無ければ null、#233）。
+  | { event: 'patrol_due'; ts: string; level: 'info'; stage: null; payload: { due: boolean; reason: string; checked_at?: string | null; last?: import('./doberman').DobermanPatrolRun | null } }
+  | { event: 'patrol_all_completed'; ts: string; level: 'info' | 'error'; stage: null; payload: import('./doberman').DobermanPatrolAllResult }
   | { event: 'patrol_stopped'; ts: string; level: 'info'; stage: null; payload: { recorded: boolean } }
   | { event: 'orgs_listed'; ts: string; level: 'info'; stage: null; payload: { orgs: DoggiesOrg[] } }
   | { event: 'roster_imported'; ts: string; level: 'info'; stage: null; payload: RosterImport }
