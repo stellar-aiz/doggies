@@ -280,7 +280,7 @@ describe("提案の判定の契機（#249）", () => {
     expect(doberman().proposalStatus["/a"]?.status).toBe("reply_pending")
   })
 
-  it("AC-3・AC-7: 生成中の会話があれば、手動の整備は他の整備だけを進め、提案を判定・起動・予約しない", async () => {
+  it("AC-3・AC-7・#257: 到達で起動した会話の生成中は今回の整備の途中なので、手動の整備を受け付けず、判定も予約しない", async () => {
     let release!: () => void
     mock.chatGate = new Promise(resolve => { release = resolve })
     mount()
@@ -288,11 +288,11 @@ describe("提案の判定の契機（#249）", () => {
     await answerProposal("/a", "ok", CHECKING)
     expect(doberman().proposalStatus["/a"]?.status).toBe("checking")
     act(() => doberman().startManualPatrol("/a"))
-    expect(mock.helpers.filter(name => name === "runDobermanAutoPatrol")).toHaveLength(1)
+    expect(mock.helpers.filter(name => name === "runDobermanAutoPatrol")).toHaveLength(0)
     expect(mock.proposals).toEqual([])
-    expect(mock.log).toContain("[doberman-auto-patrol] context_proposal trigger=manual skipped=running project=/a")
+    expect(mock.log).toContain("[doberman-auto-patrol] manual skipped=busy reason=running project=/a")
     await act(async () => { release() })
     await settle()
-    expect(mock.proposals).toEqual([]) // 生成が終わっても、止めた判定を後から起動しない
+    expect(mock.proposals).toEqual([]) // 生成が終わっても、断った判定を後から起動しない
   })
 })

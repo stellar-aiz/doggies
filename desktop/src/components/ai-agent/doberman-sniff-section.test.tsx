@@ -62,6 +62,8 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
     if (mock.stopRecorded instanceof Error) throw mock.stopRecorded
     return mock.stopRecorded
   },
+  // 手動の整備が 1 回判定する提案の要否（#249）。提案なしで答え、整備の終わりを本体だけで決める（#257）。
+  runDobermanContextProposalStart: async () => ({ status: "no_proposal", waiting: [] }),
   runDobermanMaintenanceInitPlan: (options: { targets: DobermanSniffTarget[] }) => {
     mock.maintenanceInitTargets.push(options.targets)
     return new Promise(() => {})
@@ -815,7 +817,7 @@ describe("直近の一括整備の結果（#235）", () => {
     expect(screen.queryByText(/^停止しました。/)).toBeNull()
   })
 
-  it("AC-5: 案件を切り替えても表示が混ざらず、同じ案件の古い答えが遅れて届いても直近の結果を戻さない", async () => {
+  it("AC-5・#257: 案件を切り替えても表示が混ざらず、判定を待っている間の手動は受け付けないので古い答えが新しい結果を戻さない", async () => {
     let answerOld: (answer: DueAnswer) => void = () => {}
     mock.dueFor["/other"] = notDue(runOf({ run_id: "other", started_at: "2026-12-01T09:00:00+09:00" }))
     mock.dueFor["/project"] = new Promise<DueAnswer>(resolve => { answerOld = resolve })
@@ -823,16 +825,16 @@ describe("直近の一括整備の結果（#235）", () => {
     go("go-other")
     go("go-project")
     await waitFor(() => expect(mock.dueCalls).toEqual(["/other", "/project"]))
-    // /project の判定を待っている間に手動の整備が終わった（新しい記録）。
+    // /project の判定を待っている間に押しても始めない（#257）。
     const project = screen.getAllByRole("region", { name: "整備" })[0]
+    fireEvent.click(within(project).getByRole("button", { name: "今すぐ整備する" }))
+    expect(mock.autoPatrols).toEqual([])
+    // 先に尋ねていた判定の答え（前回の記録）が届き、その後に押した手動の整備が終わる（新しい記録）。
+    await act(async () => answerOld(notDue(runOf({ run_id: "old", started_at: "2026-12-10T09:00:00+09:00" }))))
     fireEvent.click(within(project).getByRole("button", { name: "今すぐ整備する" }))
     finishAuto(runOf({ run_id: "new", trigger: "manual", started_at: "2026-12-15T14:00:00+09:00" }))
     const newest = `最終実行: ${localOf("2026-12-15T14:00:00+09:00")}（手動）`
-    expect(within(within(project).getByRole("group", { name: "直近の一括整備" })).getByText(newest)).toBeTruthy()
-    // 先に尋ねていた判定の答え（古い記録）が遅れて届く。
-    await act(async () => answerOld(notDue(runOf({ run_id: "old", started_at: "2026-12-10T09:00:00+09:00" }))))
-    expect(within(within(project).getByRole("group", { name: "直近の一括整備" })).getByText(newest)).toBeTruthy()
-    expect(mock.log).toContain("[doberman-auto-patrol] last skipped=stale project=/project")
+    expect(await within(project).findByText(newest)).toBeTruthy()
     // 別の案件の欄には、その案件の記録だけ。
     const other = within(screen.getByTestId("other")).getByRole("group", { name: "直近の一括整備" })
     expect(within(other).getByText(`最終実行: ${localOf("2026-12-01T09:00:00+09:00")}（自動）`)).toBeTruthy()

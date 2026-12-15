@@ -561,7 +561,7 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
           {autoPatrol.status === "stopping" ? uiT("停止中…") : uiT("停止")}</Button>
       </div>}
       <ul className="space-y-2">
-        <ManualPatrolRow busy={manualPatrolBusy[projectDir] === true} last={lastPatrols[projectDir]} running={autoPatrol !== undefined}
+        <ManualPatrolRow busy={manualPatrolBusy[projectDir] !== undefined} last={lastPatrols[projectDir]} running={autoPatrol !== undefined}
           onStart={() => startManualPatrol(projectDir)} />
         {(proposal || tidy) && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5">
           <div>
