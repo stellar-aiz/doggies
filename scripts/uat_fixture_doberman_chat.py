@@ -90,7 +90,7 @@ def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
                 context_proposals.begin_generation(project, context_proposals.start(project)["chat_key"])
         elif scenario == "pending":
             key = context_proposals.start(project)["chat_key"]
-            targets, _ = context_proposals.begin_generation(project, key)
+            targets = context_proposals.begin_generation(project, key)
             before = context_files.operate(project, command="read", path="charter.md")
             context_proposals.stage(project, key, "charter.md", before["version"], "# 方針\n相談受付を改善する。\n")
             revision = context_proposals.revision(project, key, f"tk1-{'a' * 32}")

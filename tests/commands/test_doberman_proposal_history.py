@@ -31,7 +31,7 @@ def chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str, li
     (tmp_path / MINUTES_RELDIR).mkdir(parents=True)
     (tmp_path / MINUTES_RELDIR / "20261202_new.md").write_text("目的を B に変える", encoding="utf-8")
     key = context_proposals.start(tmp_path)["chat_key"]
-    targets, _ = context_proposals.begin_generation(tmp_path, key)
+    targets = context_proposals.begin_generation(tmp_path, key)
     return tmp_path, key, targets, DobermanTools(tmp_path, key)
 
 

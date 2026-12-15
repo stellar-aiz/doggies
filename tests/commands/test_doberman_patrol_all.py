@@ -1582,13 +1582,30 @@ def test_249_ac3_disabled_stopped_and_running_start_no_proposal_check(tmp_path, 
     assert _invoke(tmp_path, "--due")[1]["reason"] == "disabled"
 
 
-def test_249_ac5_reply_check_decides_tidy_without_reading_minutes(tmp_path, monkeypatch, children):
+def test_258_ac7_reply_check_reads_new_minutes_regardless_of_hour_setting_and_stop(tmp_path, monkeypatch, children):
+    """#258 AC-7: 回答の後の判定は 60 分以内・自動整備の無効・当日停止でも、手動と同じ判定で新しい議事録を拾う。
+
+    設定・当日停止・確認の記録は変えず、起動の理由は RunLog の trigger で分ける（#249 の整理だけの判定を置き換える）。
+    """
     _indexed(tmp_path, monkeypatch)
     assert _invoke(tmp_path, "--due")[1]["proposal"]["status"] == "baseline"
-    _key_context(tmp_path, 6000)  # 反映で上限を超えた
+    _write(tmp_path / _MINUTES / "20261111_0900_新着.md", "# 新着\n方針を決めた\n")  # 回答を待つ間に届いた
+    _key_context(tmp_path, 6000)  # 文字数上限も超えている
+    CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "false"])
+    _put_ledger(tmp_path, outcome="stopped_by_user", stopped_at=_ago(minutes=5), auto_stopped_at=_ago(minutes=5))
+    ledger = (tmp_path / _LEDGER).read_text(encoding="utf-8")
+    check = (tmp_path / _CHECK).read_text(encoding="utf-8") if (tmp_path / _CHECK).exists() else None
     bodies = _bodies(monkeypatch)
-    reply = _proposal_cli(tmp_path, "--tidy")
-    assert reply["status"] == "tidy_only" and reply["tidy_start"] and bodies == []
+    reply = _proposal_cli(tmp_path, "--trigger", "reply")
+    # 更新案を先に割り当て、整理案は作らない（#258 AC-6）
+    assert reply["status"] == "checking" and "tidy_start" not in reply and bodies
+    assert (tmp_path / _LEDGER).read_text(encoding="utf-8") == ledger
+    assert ((tmp_path / _CHECK).read_text(encoding="utf-8") if (tmp_path / _CHECK).exists() else None) == check
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "disabled"
+    [run] = (tmp_path / ".doggies/logs/doberman").glob("*-context-proposal-check")
+    events = [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    triggers = [e["payload"]["trigger"] for e in events if e["event"] == "context_proposal_check"]
+    assert triggers == ["reply"]
 
 
 def test_249_ac6_failed_or_unlaunched_checks_are_checked_again(tmp_path, monkeypatch, children):

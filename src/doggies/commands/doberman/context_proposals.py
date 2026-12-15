@@ -31,9 +31,15 @@ DIRECTORY = Path(".doggies/doberman")
 NAME = "context-proposals.json"
 PROPOSAL_DIAGNOSTICS = {
     "context_proposal_generation": (("chat_key",), ("count",), (), False),
-    # 開いたときの判定の結果（status: baseline・no_proposal・checking・tidy_only）と、何から呼ばれたか
-    # （trigger: due は案件に着いたときの ``patrol --due``、manual は「今すぐ整備する」、reply は更新案への返事の後の
-    # 整理だけの判定、#249）。
+    # 開いたときの判定の結果（status: baseline・no_proposal・checking・waiting）と、何から呼ばれたか
+    # （trigger: due は案件に着いたときの ``patrol --due``、manual は「今すぐ整備する」、reply は返事待ちの案への
+    # 回答の後、#249・#258）。waiting は返事待ちの案（更新案・いまの版の整理案）があるので、議事録を読まず
+    # 新しい案を作らなかった。
+    # 回答の後の判定（#258）は Desktop の applog ``[doberman-auto-patrol]`` の
+    # ``context_proposal trigger=reply reason=…`` で起こした経路を読む: 会話の返事の applied・dismissed、整備カードの
+    # 見送りの dismiss_button、整理案への最初の返事の
+    # tidy_answered。``started`` は判定を起動した、``skipped=running`` は生成中の会話があるので起動も予約もしなかった
+    # （未処理の議事録は次の判定が拾う）。CLI 側はこの行の trigger が reply になる。
     "context_proposal_check": (("status", "trigger"), (), (), False),
     "context_proposal_no_change": (("chat_key",), ("count",), (), False),
     "context_proposal_baseline": ((), ("count",), (), False),
@@ -50,6 +56,8 @@ PROPOSAL_DIAGNOSTICS = {
     # 調べ直しを省かない（#249）。
     "context_proposal_ledger_unreadable": (("reason",), (), (), False),
     "context_proposal_write_failed": (("reason", "path"), (), (), True),
+    # reason context_proposal_waiting は、割り当ての後に別の案が返事待ちになったので公開しなかった（返事待ちの案も
+    # 議事録の処理済みも変えない、#258）。同じ理由で生成を始めなかったターンは turn_failed の reason に出る。
     "context_proposal_publish_failed": (("reason",), (), (), True),
     "context_proposal_write_denied": (("tool",), (), (), False),
     "context_proposal_unexpected_write": (("reason",), (), (), True),
@@ -68,12 +76,15 @@ PROPOSAL_DIAGNOSTICS = {
     # 以前の形（直下にファイル名と印が並ぶ）の作業中の案を捨てた（#3732）。案は作り直しになる。値は残さない。
     "context_proposal_draft_discarded": (("reason", "chat_key", "fields"), (), (), False),
     # 開いたときの整理の提案（#3735）。outcome は assigned（会話を割り当てた）・within（文字数上限以下）・
+    # waiting（返事待ちの案があるので作らない、#258）・
     # proposal_started（更新案を起動したので作らない）・already_proposed（同じ版に出し終えた）。同じ版の試行回数の上限は
     # 持たない（#249。失敗したら次の整備の機会に割り当て直す）。
     # role は opening（無人の最初のターン）・answer（利用者の返事）。返事の前の書く命令は context_tidy_write_denied。
     "context_tidy_check": (("outcome", "chat_key"), ("total", "limit"), (), False),
     "context_tidy_turn": (("role", "chat_key"), (), (), False),
-    "context_tidy_proposed": (("chat_key",), (), (), False),
+    # 整理の会話の最初のターンを終えた。outcome は proposed（返事待ちにした）・proposal_waiting（その間に更新案が
+    # 返事待ちになったので返事待ちにしない。次の判定で割り当て直す、#258）。outcome の無い行は #258 より前の proposed。
+    "context_tidy_proposed": (("outcome", "chat_key"), (), (), False),
     "context_tidy_write_denied": (("tool",), (), (), False),
 }
 
@@ -104,7 +115,7 @@ TIDY_PROMPT = "キーコンテクストが文字数上限を超えています�
 PROMPT = "未考慮の議事録からキーコンテクストの更新案を作って"
 APPLIED = "合意した変更を反映しました。"
 DISMISSED = "更新案を見送りました。"
-#: 返事で終わった更新案の結果（ターンの proposal_outcome）。desktop はこれを受けて、すぐ整理を判定し直す（#3735）。
+#: 返事で終わった更新案の結果（ターンの proposal_outcome）。desktop はこれを受けて、すぐ提案の要否を判定し直す（#258）。
 RESOLVED = {APPLIED: "applied", DISMISSED: "dismissed"}
 #: 開いたときに Doberman が無人で始める会話の種類と、利用者の合意の仕方（#3735）。
 #: apply は「反映して」で機械が案の全文を書く。reply は利用者の返事のあと Doberman が合意した分を書く。
@@ -121,7 +132,7 @@ propose の結果の size_after が文字数上限を超えるなら、案の中
 修正版では、含めたい変更すべてについて propose（と history の append）を実行する。質問には既存の案の説明だけを返す。
 差分のある案を提示したら「反映して」または「見送る」とチャットで返信できることを案内する。
 自動確認で、新たに判断する議事録に基づく変更が不要だと確認できた場合は、
-context_file の no_change を呼び、その理由を説明する。以前の案が回答待ちならそのまま残す。
+context_file の no_change を呼び、その理由を説明する。
 確認が不完全な場合や提案ツールが失敗した場合は no_change を呼ばない。"""
 
 
@@ -189,16 +200,6 @@ def overview_status(project: Path) -> tuple[dict, list[dict] | None]:
     return size, (_waiting(state, version) if state is not None else None)
 
 
-def _new_input(state: dict, minutes: list[minutes_ledger.Minutes]) -> list[minutes_ledger.Minutes]:
-    pending = _pending(state)
-    covered = {item["sha256"] for item in pending["minutes"]} if pending else set()
-    return [item for item in minutes if item.sha256 not in covered]
-
-
-def _new_input_signature(state: dict, minutes: list[minutes_ledger.Minutes]) -> str:
-    return ",".join(sorted({item.sha256 for item in _new_input(state, minutes)}))
-
-
 def _arrival(state: dict, kind: str) -> dict | None:
     """開いたときの会話の記録 ``state["arrivals"][kind]``（#3735）。
 
@@ -254,43 +255,44 @@ def _waiting(state: dict, version: str) -> list[dict]:
     return rows
 
 
-def start(project: Path, *, tidy_only: bool = False) -> dict:
+def start(project: Path) -> dict:
     """Establish the baseline or assign a restricted chat to new input, then decide on a tidy chat (#3735).
 
-    同じ入力の試行回数の上限は持たない。生成に失敗した入力は、次の判定（60 分後の到達・手動の整備）で割り当て直す
-    （#249）。``tidy_only`` は更新案への返事の後の判定で、議事録を読まずに整理の会話だけを決める
-    （status ``tidy_only``）。
+    到達（``patrol --due``）・手動の整備・返事待ちの案への回答の後が、同じこの判定を使う（#258）。返事待ちの案
+    （更新案・いまの版の整理案）があれば、議事録を読まず、どちらの案も新しく作らない（status ``waiting``）。無ければ
+    新しい議事録の更新案を、文字数上限を超えた版の整理案より先に割り当てる。同じ入力の試行回数の上限は持たない。
+    生成に失敗した入力は、次の判定で割り当て直す（#249）。
     """
     with acquire_context_lock(project):
         state = _load(project)
         saved = json.dumps(state)
-        if tidy_only and state is not None:
-            result: dict = {"status": "tidy_only"}
-        elif state is None:
+        measured, version = _key_context(project)
+        if state is None:
             baseline = {
                 item.sha256: {"path": item.path, "outcome": "baseline"}
                 for item in minutes_ledger.current_bodies(project)
             }
             state = {"considered": baseline, "pending": None, "chats": {}}
             event("context_proposal_baseline", count=len(baseline))
-            result = {"status": "baseline"}
+            result: dict = {"status": "baseline"}
         else:
             if state["pending"] and not _pending(state):
                 state["pending"] = None
             result = {}
-            signature = _new_input_signature(state, _unconsidered(project, state))
             if (previous := _arrival(state, "proposal")) and not previous["launched"]:
                 # 始まらなかった割り当ては残さない（残すと次の到達が 60 分を待たずに調べ直し続ける、#249）
                 state["chats"].pop(previous["chat_key"], None)
                 state["arrivals"].pop("proposal")
-            if not signature:
+            if _waiting(state, version):
+                result["status"] = "waiting"
+            elif not _unconsidered(project, state):
                 result["status"] = "no_proposal"
             else:
                 chat_key = f"sk1-{uuid4().hex}"
                 state["chats"][chat_key] = _new_draft()
                 state["arrivals"]["proposal"] = {"chat_key": chat_key, "launched": False}
                 result |= {"status": "checking", "chat_key": chat_key, "title": TITLE}
-        tidy, version = _tidy_start(project, state, proposal_started=result["status"] == "checking")
+        tidy = _tidy_start(state, measured, version, blocked=result["status"])
         result |= tidy | {"waiting": _waiting(state, version)}
         if json.dumps(state) != saved:
             _save(project, state)
@@ -314,16 +316,16 @@ def _tidy_waiting(state: dict, version: str) -> str | None:
     return None
 
 
-def _tidy_start(project: Path, state: dict, *, proposal_started: bool) -> tuple[dict, str]:
-    """文字数上限を超えた版に、整理の会話を割り当てる（#3735）。更新案を起動する開き方では作らない。
+def _tidy_start(state: dict, measured: dict, version: str, *, blocked: str) -> dict:
+    """文字数上限を超えた版に、整理の会話を割り当てる（#3735）。更新案を起動する開き方（``blocked`` が
+    ``checking``）と、返事待ちの案がある開き方（``waiting``、#258）では作らない。
 
     記録は ``state["arrivals"]["tidy"]`` で、最新の版だけを覚える: 版（``key``）・会話の鍵（会話を
     消したら None）・始まったターンの数（``turns``。1 つ目は無人、2 つ目からは利用者の返事）・最初のターンを
     終えたか（``proposed``）。同じ版でも、出し終えず会話も残っていれば次の判定で割り当て直す（回数の上限なし、
-    #249）。返すのは起動の結果に足す値と、いまの版。足す値には数えた字数 ``key_context`` を、
-    ``sniff --json`` と同じ形で必ず載せる。案件に戻っただけで全件を数え直さずに字数を出すため（#224）。
+    #249）。返すのは起動の結果に足す値で、数えた字数 ``key_context`` を、``sniff --json`` と同じ形で必ず載せる。
+    案件に戻っただけで全件を数え直さずに字数を出すため（#224）。
     """
-    measured, version = _key_context(project)
     tidy = _arrival(state, "tidy")
     current = tidy if tidy and tidy["key"] == version else None
     sizes = {"total": measured["total"], "limit": measured["limit"]}
@@ -334,7 +336,9 @@ def _tidy_start(project: Path, state: dict, *, proposal_started: bool) -> tuple[
         tidy = current = None
     if not measured["over"]:
         outcome = "within"
-    elif proposal_started:
+    elif blocked == "waiting":
+        outcome = "waiting"
+    elif blocked == "checking":
         outcome = "proposal_started"
     elif current and (current["proposed"] or current["chat_key"] is None):
         outcome = "already_proposed"
@@ -342,9 +346,9 @@ def _tidy_start(project: Path, state: dict, *, proposal_started: bool) -> tuple[
         chat_key = f"sk1-{uuid4().hex}"
         state["arrivals"]["tidy"] = {"key": version, "chat_key": chat_key, "turns": 0, "proposed": False}
         event("context_tidy_check", outcome="assigned", chat_key=chat_key, **sizes)
-        return measured_result | {"tidy_start": {"chat_key": chat_key, "text": TIDY_PROMPT}}, version
+        return measured_result | {"tidy_start": {"chat_key": chat_key, "text": TIDY_PROMPT}}
     event("context_tidy_check", outcome=outcome, **sizes)
-    return measured_result, version
+    return measured_result
 
 
 def _tidy_chat(state: dict | None, chat_key: str | None) -> dict | None:
@@ -377,20 +381,33 @@ def restriction(project: Path, chat_key: str | None) -> str | None:
     return "tidy" if tidy is not None and tidy["turns"] < 2 else None
 
 
-def tidy_turn(project: Path, chat_key: str) -> str | None:
-    """整理の会話のターンを数える。最初に始まったターンは ``opening``、以降は利用者の返事 ``answer``。"""
+def tidy_turn(project: Path, chat_key: str) -> int | None:
+    """整理の会話のターンを数え、何番目に始まったかを返す。1 は無人の ``opening``、2 からは利用者の返事 ``answer``
+    （2 が返事待ちの案への最初の返事、#258）。整理の会話でなければ None。"""
     tidy = _update_tidy(project, chat_key, lambda tidy: tidy.update(turns=tidy["turns"] + 1))
     if tidy is None:
         return None
-    role = "opening" if tidy["turns"] == 1 else "answer"
-    event("context_tidy_turn", role=role, chat_key=chat_key)
-    return role
+    event("context_tidy_turn", role="opening" if tidy["turns"] == 1 else "answer", chat_key=chat_key)
+    return tidy["turns"]
 
 
 def tidy_proposed(project: Path, chat_key: str) -> None:
-    """整理の会話の最初のターンを終えた。ホームに「整理の提案があります」を出す。"""
-    if _update_tidy(project, chat_key, lambda tidy: tidy.update(proposed=True)) is not None:
-        event("context_tidy_proposed", chat_key=chat_key)
+    """整理の会話の最初のターンを終えた。ホームに「整理の提案があります」を出す。
+
+    その間に更新案が返事待ちになっていたら、返事待ちにしない（返事待ちの案は 1 つ、#258）。記録は始まったまま残り、
+    次の判定が同じ版に割り当て直す。
+    """
+    with acquire_context_lock(project):
+        state = _load(project)
+        tidy = _tidy_chat(state, chat_key)
+        if state is None or tidy is None:
+            return
+        if _pending(state):
+            event("context_tidy_proposed", outcome="proposal_waiting", chat_key=chat_key)
+            return
+        tidy["proposed"] = True
+        _save(project, state)
+    event("context_tidy_proposed", outcome="proposed", chat_key=chat_key)
 
 
 def managed(project: Path, chat_key: str | None) -> bool:
@@ -406,20 +423,24 @@ def begin_revision(project: Path, chat_key: str) -> None:
         _save(project, state)
 
 
-def begin_generation(project: Path, chat_key: str) -> tuple[list[minutes_ledger.Minutes], list[minutes_ledger.Minutes]]:
+def begin_generation(project: Path, chat_key: str) -> list[minutes_ledger.Minutes]:
+    """更新案の生成を始め、判断する議事録を返す。返事待ちの案があれば始めない（生成は返事待ちの案が無いときだけ、#258）。"""
     with acquire_context_lock(project):
         state = _load(project)
         if state is None or chat_key not in state["chats"]:
             raise ValueError("context_proposal_chat_not_reserved")
+        if _waiting(state, _key_context(project)[1]):
+            # 割り当ての後に別の案が返事待ちになった。その案を守り、入力は回答の後の判定に委ねる（#258）
+            raise ValueError("context_proposal_waiting")
         selected = _unconsidered(project, state)
-        if not _new_input_signature(state, selected):
+        if not selected:
             raise ValueError("context_proposal_not_due")
         if (record := _arrival(state, "proposal")) and record["chat_key"] == chat_key:
             record["launched"] = True  # 会話は起動できた。生成の成否は次の判定を早めない（#249）
         state["chats"][chat_key] = _new_draft()
         _save(project, state)
         event("context_proposal_generation", count=len(selected), chat_key=chat_key)
-        return selected, _new_input(state, selected)
+        return selected
 
 
 def stage(project: Path, chat_key: str, path: str, expected: str, text: str) -> dict:
@@ -580,19 +601,18 @@ def publish(
             current = {item.sha256 for item in minutes_ledger.current_bodies(project)}
             if any(item.sha256 not in current for item in minutes):
                 raise ValueError("context_proposal_minutes_changed")
+            if previous is not None or _tidy_waiting(state, _key_context(project)[1]):
+                # 遅れて終わった生成。返事待ちの案を差し替えず、入力も処理済みにしない（#258）
+                raise ValueError("context_proposal_waiting")
             if revision.no_change and not changes:
-                checked = _new_input(state, minutes)
-                for item in checked:
+                for item in minutes:
                     state["considered"][item.sha256] = {"path": item.path, "outcome": "no_change"}
                 state["chats"][chat_key] = _new_draft()
                 _save(project, state)
-                event("context_proposal_no_change", count=len(checked), chat_key=chat_key)
+                event("context_proposal_no_change", count=len(minutes), chat_key=chat_key)
                 return "no_change"
             if revision.no_change or not changes:
                 raise ValueError("context_proposal_no_valid_result")
-            required = {item["sha256"] for item in previous["minutes"]} & current if previous else set()
-            if not required <= {item.sha256 for item in minutes}:
-                raise ValueError("context_proposal_previous_targets_missing")
             state["pending"] = {
                 "chat_key": chat_key,
                 "minutes": [asdict(item) for item in minutes],
@@ -736,17 +756,17 @@ def run_dismiss(directory: str, chat_key: str, revision: str) -> None:
     _emit("context_proposal_dismissed", result, json_output=True)
 
 
-def run_start(directory: str, *, tidy_only: bool = False) -> None:
-    """``doberman context-proposal``: 手動の整備のときの判定と、返事の後の整理だけの判定（``--tidy``）。
+def run_start(directory: str, *, trigger: str = "manual") -> None:
+    """``doberman context-proposal``: 手動の整備のときと、返事待ちの案への回答の後（``--trigger reply``）の判定。
 
-    案件に着いたときの判定は ``patrol --due`` が同じ :func:`start` を呼ぶ（#249）。ここは 60 分・自動整備の設定を
-    見ない。
+    案件に着いたときの判定は ``patrol --due`` が同じ :func:`start` を呼ぶ（#249）。ここは 60 分・自動整備の設定・
+    当日停止を見ず、確認の時刻も記録しない。``trigger`` はログで起動の理由を分けるだけで、判定は変えない（#258）。
     """
     from doggies.commands.doberman.minutes_ledger import _emit, _project
     from doggies.services.runlog import RunLog
 
     project = _project(directory, True)
     with RunLog(cwd=project, dog="doberman", run_kind="context-proposal-check"):
-        result = start(project, tidy_only=tidy_only)
-        event("context_proposal_check", status=result["status"], trigger="reply" if tidy_only else "manual")
+        result = start(project)
+        event("context_proposal_check", status=result["status"], trigger=trigger)
         _emit("context_proposal_started", result, json_output=True)
