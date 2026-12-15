@@ -476,44 +476,6 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
   })
 })
 
-describe("整備の欄の最終確認日時（#225）", () => {
-  const mountArrived = () => render(<WorkspaceFocusProvider><DobermanChatProvider><Arrive /><Harness /></DobermanChatProvider></WorkspaceFocusProvider>)
-  const checkedAt = "2026-12-15T10:05:00+09:00"
-  const local = new Date(checkedAt).toLocaleString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
-
-  it("AC-4: 未整備の対象が無くても欄を残し、最終確認の年月日と時分を端末のローカル時刻で出す", async () => {
-    mock.due = { due: false, reason: "not_yet", checkedAt }
-    mountArrived()
-    expect(await screen.findByText(`最終確認: ${local}`)).toBeTruthy()
-    expect(local).toMatch(/^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/)
-    expect(screen.getByRole("region", { name: "整備" })).toBeTruthy()
-  })
-
-  it("AC-2: 記録なしは「未確認」と出す", async () => {
-    mock.due = { due: false, reason: "not_yet", checkedAt: null }
-    mountArrived()
-    expect(await screen.findByText("最終確認: 未確認")).toBeTruthy()
-  })
-
-  it("AC-2: 取得に失敗したら失敗を示す（同じ問い合わせが運ぶ整備結果の取得の失敗として 1 回だけ、#235）", async () => {
-    mock.due = new Error("spawn failed")
-    mountArrived()
-    expect((await screen.findByRole("alert")).textContent).toBe("整備結果の取得に失敗しました（spawn failed）。")
-    expect(screen.getAllByRole("alert")).toHaveLength(1)
-  })
-
-  it("英語表示では Last checked と出す", async () => {
-    mock.due = { due: false, reason: "not_yet", checkedAt: null }
-    applyLanguage("en")
-    try {
-      mountArrived()
-      expect(await screen.findByText("Last checked: Not checked yet")).toBeTruthy()
-    } finally {
-      applyLanguage("ja")
-    }
-  })
-})
-
 /** 整備の欄の行の名前（#226 で「まとめて整備」の行は常にある）。直近の一括整備の欄の対象の結果は数えない。 */
 function rowNames() {
   return screen.queryAllByRole("listitem").filter(item => !item.closest('[role="group"]')).map(item => item.getAttribute("aria-label"))
@@ -649,7 +611,50 @@ describe("直近の一括整備の結果（#235）", () => {
   const targetRow = (group: HTMLElement, name: string) => within(group).getByRole("listitem", { name })
   const finishAuto = (payload: DobermanPatrolAllPayload, index = 0) =>
     act(() => { mock.autoPatrols[index].onResult(dobermanPatrolAllResult(payload)); mock.autoPatrols[index].onClose() })
-  const notDue = (last: DobermanPatrolRun | null | undefined, checkedAt = "2026-12-15T11:00:00+09:00") => ({ due: false, reason: "not_yet", checkedAt, last })
+  const notDue = (last: DobermanPatrolRun | null | undefined, checkedAt: string | null = "2026-12-15T11:00:00+09:00") => ({ due: false, reason: "not_yet", checkedAt, last })
+
+  // #248: 整備欄の日時は直近の一括整備の開始日時（最終実行）だけ。変更の確認の日時は出さず、実行日時の代わりにも使わない。
+  it.each([
+    ["異なる日時", "2026-12-15T11:00:00+09:00"],
+    ["記録なし（null）", null],
+    ["未通知", undefined],
+  ] as const)("#248 AC-1/AC-2: 確認日時が%sでも「最終確認」を出さず、最終実行は当該実行の started_at のまま", async (_, checkedAt) => {
+    for (const trigger of ["auto", "manual"] as const) {
+      mock.due = { due: false, reason: "not_yet", checkedAt, last: runOf({ trigger }) }
+      mountArrived()
+      await arrive()
+      const group = await lastGroup()
+      expect(within(group).getByText(`最終実行: ${localAt}（${trigger === "auto" ? "自動" : "手動"}）`)).toBeTruthy()
+      expect(within(targetRow(group, "議事録")).getByText("完了")).toBeTruthy()
+      expect(screen.getByRole("button", { name: "今すぐ整備する" })).toBeTruthy()
+      expect(screen.queryByText(/最終確認|未確認/)).toBeNull()
+      cleanup()
+    }
+  })
+
+  it("#248 AC-2: 実行記録が無ければ確認日時を実行日時の代わりに使わず、取得失敗とも区別する", async () => {
+    mock.due = notDue(null, "2026-12-15T11:00:00+09:00")
+    mountArrived()
+    await arrive()
+    expect(await screen.findByText("整備記録を確認できません")).toBeTruthy()
+    expect(screen.queryByText(/最終実行|最終確認/)).toBeNull()
+    cleanup()
+    mock.due = new Error("spawn failed")
+    mountArrived()
+    await arrive()
+    expect((await screen.findByRole("alert")).textContent).toBe("整備結果の取得に失敗しました（spawn failed）。")
+    expect(screen.getAllByRole("alert")).toHaveLength(1)
+    expect(screen.queryByText(/最終確認|未確認|整備記録を確認できません/)).toBeNull()
+  })
+
+  it("#248: 英語表示でも Last checked を出さない", async () => {
+    applyLanguage("en")
+    mock.due = notDue(runOf(), null)
+    mountArrived()
+    await arrive()
+    expect(await screen.findByRole("group", { name: "Latest tidy-up of everything" })).toBeTruthy()
+    expect(screen.queryByText(/Last checked|Not checked yet/)).toBeNull()
+  })
 
   it("AC-1: 開き直すと最終実行・自動の区別・対象別の結果と「今すぐ整備する」を出し、未整備の件数と数えている途中は出さない", async () => {
     mock.manual = true  // 整備欄の読み取りは終わらない
