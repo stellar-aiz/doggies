@@ -173,15 +173,15 @@ def sniff_status(project: Path, found: list[minutes_ledger.Minutes] | None = Non
     }
 
 
-def overview_status(project: Path) -> tuple[dict, list[dict]]:
+def overview_status(project: Path) -> tuple[dict, list[dict] | None]:
     """基本文脈の字数と、その版で照らした返事待ちの会話（``doberman overview``、#237）。
 
     台帳と基本文脈だけを読み、議事録は読まない（未反映の議事録と確認の失敗 ``proposal_check_failed`` は返さない）。
-    台帳は書き戻さない。
+    台帳は書き戻さない。台帳が無ければ返事待ちは ``None``（``sniff`` が ``waiting`` を載せないのと同じ）。
     """
     size, version = _key_context(project)
     state = _load(project)
-    return size, (_waiting(state, version) if state is not None else [])
+    return size, (_waiting(state, version) if state is not None else None)
 
 
 def _new_input(state: dict, minutes: list[minutes_ledger.Minutes]) -> list[minutes_ledger.Minutes]:

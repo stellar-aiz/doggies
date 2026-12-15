@@ -475,7 +475,7 @@ def test_237_overview_reads_indexes_rules_and_sizes_without_counting(project, mo
     assert targets["data"]["folder"] is True
     rule = targets["data"]["maintenance"]
     assert (rule["outcome"], rule["reason"]) == ("rejected", "schema")
-    assert payload["key_context"]["total"] == 0 and payload["waiting"] == []
+    assert payload["key_context"]["total"] == 0 and payload["waiting"] is None
     # 拒否でも読み取りの run は失敗にしない。対象ごとの結果は doctor の語彙で読める。
     from doggies.commands.doberman import doctor
 

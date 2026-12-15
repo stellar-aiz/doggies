@@ -54,9 +54,11 @@ RunLog に残す。
 更新案の確認の失敗を載せる。
 
 数えない読み取り（``doberman overview``、#237）: Desktop が画面のために読むのはこちらで、``run_overview`` が
-目次の一覧（全対象とルーチン）、対象ごとの対象フォルダの有無と ``MAINTENANCE.md`` の要約（``maintenance.read``。
-拒否でも run を失敗にしない）、基本文脈の字数、返事待ちの会話だけを返す。タグの走査・しまう予定の試算・未反映の
-議事録の判定（``collect``・``unconsidered``）は呼ばない。RunLog は ``run_kind`` が ``overview`` で、
+目次の一覧（全対象とルーチン）、対象ごとの対象フォルダの有無と ``MAINTENANCE.md`` の要約
+（``maintenance.read``。拒否でも run を失敗にしない）、基本文脈の字数、返事待ちの会話
+（台帳が無ければ ``null``）だけを返す。
+タグの走査・しまう予定の試算・未反映の議事録の判定（``collect``・``unconsidered``）は呼ばない。
+RunLog は ``run_kind`` が ``overview`` で、
 ``target_index_listed``・``key_context_size`` と、対象ごとの ``overview_target``（``folder``・``outcome``・拒否の
 ``reason``）を残す。
 
@@ -350,7 +352,7 @@ def run_overview(dir: str, *, json_output: bool = False) -> None:
         console.print(f"{target}: フォルダ {'あり' if value['folder'] else 'なし'}・整理ルール {rule}")
     for index in indexes:
         console.print(f"目次（{index['target']}）: {'、'.join(index['pages'])}")
-    console.print(f"返事待ちの会話: {len(waiting)} 件")
+    console.print(f"返事待ちの会話: {len(waiting or [])} 件")
 
 
 def _print_moves(console: Console, label: str, counts: dict) -> None:
