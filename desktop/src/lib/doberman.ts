@@ -83,8 +83,11 @@ export function runDobermanOverview(options: { repoRoot: string; projectDir: str
   )
 }
 
-/** `patrol --due` の答え（{@link runDobermanPatrolDue}）。 */
-export type DobermanPatrolDue = { due: boolean; reason: string; checkId?: string; last: DobermanPatrolRun | null }
+/**
+ * `patrol --due` の答え（{@link runDobermanPatrolDue}）。proposal は、資料を調べ直した確認でだけ載るキーコンテクストの
+ * 提案の判定（{@link runDobermanContextProposalStart} と同じ形、#249）。載らなければ画面は提案の判定も会話の起動もしない。
+ */
+export type DobermanPatrolDue = { due: boolean; reason: string; checkId?: string; last: DobermanPatrolRun | null; proposal?: DobermanProposalStart }
 
 /**
  * 自動整備の時期か（`doberman patrol --due`、#3489）。判断は CLI が持ち、画面は due を見る
@@ -101,6 +104,7 @@ export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: st
           due: envelope.payload.due === true,
           reason: envelope.payload.reason,
           ...(envelope.payload.check_id ? { checkId: envelope.payload.check_id } : {}),
+          ...(envelope.payload.proposal ? { proposal: envelope.payload.proposal } : {}),
           last: dobermanPatrolRun(envelope.payload.last),
         }
       : undefined
@@ -118,13 +122,18 @@ export type DobermanWaiting = {
   /** 更新案の版（案を出したターンの鍵）。整備カードの見送りで台帳の案と照合する（Issue #120）。旧形式の案は null。 */
   revision?: string | null
 }
-export type DobermanProposalLedger = { waiting: DobermanWaiting[]; checkFailed: boolean }
+export type DobermanProposalLedger = { waiting: DobermanWaiting[] }
 
-export type DobermanProposalCheck = 'checking' | 'baseline' | 'no_proposal' | 'failed'
+/**
+ * 提案の判定の状態。tidy_only は返事の後の整理だけの判定（議事録を読まない）。failed は `patrol --due` の中の判定の
+ * 失敗（reason は例外の型）か、画面が判定・会話の起動に失敗したこと。同じ入力の試行回数の上限は無い（#249）。
+ */
+export type DobermanProposalCheck = 'checking' | 'baseline' | 'no_proposal' | 'tidy_only' | 'failed'
 /** tidy_start は、開いたときに割り当てた整理の会話。裏で起動して text を送る（#3735）。 */
 export type DobermanTidyStart = { chat_key: string; text: string }
 /** key_context は判定のときに数えた基本文脈の字数で、sniff と同じ形（#224）。旧 CLI は返さない。 */
-export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: DobermanTidyStart; key_context?: DobermanKeyContextSize } & (
+/** reason は判定の失敗（failed）の理由で、例外の型の名前（#249）。 */
+export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: DobermanTidyStart; key_context?: DobermanKeyContextSize; reason?: string } & (
   | { status: 'checking'; chat_key: string; title: string }
   | { status: Exclude<DobermanProposalCheck, 'checking'> }
 )
@@ -147,8 +156,12 @@ export function runDobermanDismissProposal(options: { repoRoot: string; projectD
   )
 }
 
-export function runDobermanContextProposalStart(options: { repoRoot: string; projectDir: string }): Promise<DobermanProposalStart> {
-  return runOneShot(options.repoRoot, ['doberman', 'context-proposal', '--', options.projectDir], envelope =>
+/**
+ * 提案の判定を単独で起動する（`doberman context-proposal`）。案件に着いたときは {@link runDobermanPatrolDue} が同じ判定を
+ * 行うので、ここは手動の「今すぐ整備する」と、更新案への返事の後の整理だけの判定（tidyOnly、議事録を読まない）に使う（#249）。
+ */
+export function runDobermanContextProposalStart(options: { repoRoot: string; projectDir: string; tidyOnly?: boolean }): Promise<DobermanProposalStart> {
+  return runOneShot(options.repoRoot, ['doberman', 'context-proposal', ...(options.tidyOnly ? ['--tidy'] : []), '--', options.projectDir], envelope =>
     envelope.event === 'context_proposal_started' ? envelope.payload : undefined
   )
 }

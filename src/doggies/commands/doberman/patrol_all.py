@@ -9,6 +9,11 @@ Arriving at a project (``--due``) records when the sources were last checked in 
 clean check that found nothing changed, the next arrival answers without scanning the sources again (#223). A check
 that found changes gets an id, which Desktop hands to the ``--auto`` run it starts; when that run settles every target
 cleanly, it marks the same check as settled, and the hour applies to it too (#238).
+
+The same arrival check also decides on new key-context proposals (``context_proposals.start``), so they follow the
+hour, the setting and the day's stop of the automatic runs (#249). A check whose proposal decision failed is not
+recorded, and a recent check is not trusted while a conversation it assigned has not started, so the next arrival
+checks again.
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from doggies.commands.doberman import event_handlers, patrol, patrol_sources, records, tagging
+from doggies.commands.doberman import context_proposals, event_handlers, patrol, patrol_sources, records, tagging
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.commands.doberman.minutes_ledger import _project
 from doggies.commands.session_lock import SessionBusy, acquire_patrol_lock
@@ -47,8 +52,11 @@ RECENTLY_CHECKED = "recently_checked"
 #: 確認の診断の語彙（``doberman doctor`` が読む。形は ``(名前の欄, 数の欄, パスの欄, 失敗か)``）。
 CHECK_DIAGNOSTICS = {
     # 案件に戻ったときの判定（#223）。check_id は変更ありの確認の識別子（#238）。previous_settled は真偽で写す。
+    # proposal は同じ判定でのキーコンテクストの提案の判定の結果（判定しなければ None。failed なら確認を記録せず、
+    # 理由は context_proposal_check_failed）。unlaunched は割り当てたのに始まっていない会話の種類で、
+    # あれば 60 分以内でも調べ直す（#249）。
     "patrol_due_checked": (
-        ("reason", "last_outcome", "previous_reason", "unreadable", "check_id"),
+        ("reason", "last_outcome", "previous_reason", "unreadable", "check_id", "proposal", "unlaunched"),
         ("checked_age_s",),
         (),
         False,
@@ -152,7 +160,10 @@ class _Observation:
     ここだけが持つ。``--auto`` は記録を読まない観測（省かず、記録もしない）を渡す。
     """
 
-    def __init__(self, project: Path, log: RunLog, previous: _Check | None = None, *, recent: bool = False) -> None:
+    def __init__(
+        self, project: Path, log: RunLog, previous: _Check | None = None, *, recent: bool = False,
+        unlaunched: tuple[str, ...] = (),
+    ) -> None:  # fmt: skip
         self.project = project
         self.log = log
         #: 直近の正常な確認（無い・読めないなら ``None``）。
@@ -161,11 +172,14 @@ class _Observation:
         self.recent = recent
         #: 調べた入力に読めないものがあった対象。
         self.unreadable: set[str] = set()
+        #: 割り当てたのに始まっていない、開いたときの会話の種類（#249）。
+        self.unlaunched = unlaunched
 
     @classmethod
     def load(cls, project: Path, log: RunLog, now: datetime, *, ledger_readable: bool) -> _Observation:
         """直近の確認を読む。省けるのは、台帳が読めて、片付いた確認（変更なし、または対応する自動整備が全対象を
-        正常に終えた変更あり、#238）から :data:`RECHECK` 未満のときだけ。期限は確認の時刻から測る。"""
+        正常に終えた変更あり、#238）から :data:`RECHECK` 未満で、その確認が割り当てた会話がすべて始まっている
+        （#249）ときだけ。期限は確認の時刻から測る。"""
         previous = _read_check(project, log, now)
         recent = (
             ledger_readable
@@ -173,7 +187,8 @@ class _Observation:
             and (previous.reason == "not_yet" or previous.settled)
             and previous.age < RECHECK
         )
-        return cls(project, log, previous, recent=recent)
+        unlaunched = _unlaunched(project, log) if recent else ()
+        return cls(project, log, previous, recent=recent and not unlaunched, unlaunched=unlaunched)
 
     def changed(self, target: str) -> bool:
         """対象の入力が前回の整備から変わったか。読めない入力があれば覚えておく。"""
@@ -193,6 +208,29 @@ class _Observation:
         check_id = uuid.uuid4().hex if reason in DUE_REASONS else None
         check = _Check(_stamp(now), reason, timedelta(0), check_id)
         return check if _publish_check(self.project, self.log, check) else None
+
+
+def _unlaunched(project: Path, log: RunLog) -> tuple[str, ...]:
+    """割り当てたのに始まっていない会話の種類（:func:`context_proposals.unlaunched`）。読めなければ ``unreadable``。"""
+    try:
+        return tuple(context_proposals.unlaunched(project))
+    except Exception as exc:  # 台帳を読めない: 省かずに調べ直す（理由は型の名前で残す）
+        log.event_sync("context_proposal_ledger_unreadable", stage=_STAGE, level="warning", reason=type(exc).__name__)
+        return ("unreadable",)
+
+
+def _check_proposals(project: Path, log: RunLog) -> dict:
+    """案件に着いたときのキーコンテクストの提案の判定（#249）。失敗は ``{"status": "failed", "reason": 型の名前}``。
+
+    判定の後の会話の起動は Desktop が行い、始まったかは次の到達で :func:`_unlaunched` が見る。
+    """
+    try:
+        result = context_proposals.start(project)
+    except Exception as exc:  # 判定の失敗で整備の要否の答えを止めない。確認を記録せず、次の到達で調べ直す
+        result = {"status": "failed", "reason": type(exc).__name__}
+        log.event_sync("context_proposal_check_failed", stage="ledger", level="error", reason=result["reason"])
+    context_proposals.event("context_proposal_check", status=result["status"], trigger="due")
+    return result
 
 
 def _publish_check(project: Path, log: RunLog, check: _Check) -> bool:
@@ -322,23 +360,28 @@ def _plan(project: Path, log: RunLog, last: dict | None, observation: _Observati
 
 
 def run_due(dir: str, *, json_output: bool) -> int:
-    """Check for maintenance without opening source documents.
+    """Check for maintenance, and decide on new key-context proposals when the sources are checked (#249).
 
     The sources are not scanned again within :data:`RECHECK` of a clean check that found nothing changed (#223), or
     of a check that found changes which the automatic run it started then settled cleanly (#238).
-    A clean check is recorded whatever it found. Disabled, stopped today, resumable targets and an unreadable ledger
-    are decided before the recent check is used.
+    A clean check is recorded whatever it found, unless its proposal decision failed. Disabled, stopped today,
+    resumable targets and an unreadable ledger are decided before the recent check is used. Only a check that
+    scans the sources reads the minutes for proposals; the answer carries that decision as ``proposal``.
     """
     project = _project(dir, json_output)
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-due") as log:
         now = _now()
         recorded: _Check | None = None
+        proposal: dict | None = None
         try:
             with acquire_patrol_lock(project):
                 last, readable = _read_state(project, log)
                 observation = _Observation.load(project, log, now, ledger_readable=readable)
                 reason, _ = _plan(project, log, last, observation)
-                recorded = observation.record(now, reason)
+                if reason in CHECKED_REASONS:
+                    proposal = _check_proposals(project, log)
+                if proposal is None or proposal["status"] != "failed":
+                    recorded = observation.record(now, reason)
         except SessionBusy:
             last = _read(project, log)
             observation = _Observation.load(project, log, now, ledger_readable=False)
@@ -358,12 +401,16 @@ def run_due(dir: str, *, json_output: bool) -> int:
             check_id=recorded.check_id if recorded else None,
             checked_age_s=int(previous.age.total_seconds()) if previous else None,
             unreadable=sorted(observation.unreadable),
+            proposal=proposal["status"] if proposal else None,
+            unlaunched=list(observation.unlaunched),
             # 直近の正常な確認の日時（無ければ None）。確認日時は CLI の RunLog だけに残し、知らせには載せない（#248）
             checked_at=current.checked_at if current else None,
         )
     payload = {"due": due, "reason": reason, "last": last}
     if recorded and recorded.check_id:  # 自動整備に渡す確認の識別子（#238）
         payload["check_id"] = recorded.check_id
+    if proposal is not None:  # 提案の判定（``doberman context-proposal`` と同じ形、#249）
+        payload["proposal"] = proposal
     if json_output:
         event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope("patrol_due", payload))
     else:

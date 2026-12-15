@@ -1577,8 +1577,20 @@ def doberman_overview(dir: str, json_output: bool) -> None:
     help="返事待ちの更新案をこの会話の鍵で見送る（会話・LLM を使わない。Issue #120）。",
 )
 @click.option("--revision", default=None, help="--dismiss に必須。表示していた案の版（旧形式の版の無い案は空文字）。")
-def doberman_context_proposal(dir: str, dismiss_chat_key: str | None, revision: str | None) -> None:
-    """Reserve a new proposal conversation when its project needs one, or dismiss the waiting one."""
+@click.option(
+    "--tidy",
+    "tidy_only",
+    is_flag=True,
+    default=False,
+    help="議事録を読まず、整理の会話の要否だけを判定する（更新案への返事の後、#249）。",
+)
+def doberman_context_proposal(dir: str, dismiss_chat_key: str | None, revision: str | None, tidy_only: bool) -> None:
+    """Reserve a new proposal conversation when its project needs one, or dismiss the waiting one.
+
+    案件に着いたときの判定は ``patrol --due`` が行う（#249）。これは手動の整備と返事の後（``--tidy``）に使う。
+    """
+    if tidy_only and dismiss_chat_key is not None:
+        raise click.UsageError("--tidy と --dismiss は同時に使えません。")
     if revision is not None and dismiss_chat_key is None:
         raise click.UsageError("--revision は --dismiss と併せて使います。")
     if dismiss_chat_key is not None and revision is None:
@@ -1588,7 +1600,7 @@ def doberman_context_proposal(dir: str, dismiss_chat_key: str | None, revision: 
     if dismiss_chat_key is not None and revision is not None:
         run_dismiss(dir, dismiss_chat_key, revision)
     else:
-        run_start(dir)
+        run_start(dir, tidy_only=tidy_only)
 
 
 @doberman.command("list-chats", cls=WireErrorCommand)
@@ -1718,7 +1730,8 @@ def doberman_patrol(
     --all は議事録・作業・データの未整備を、無くなるまで 200 件ずつ整備し、前回の結果を .doggies/doberman/patrol.json
     に残す（#3489）。手動の --all は自動整備の当日停止と確認の記録を変えない（#226）。
     --due は資料の差分から整備の要否を返す（変更なしを確認してから 60 分未満なら
-    資料を調べ直さず recently_checked と答える。#223。確認日時は RunLog にだけ残す、#248）。変更ありの確認には
+    資料を調べ直さず recently_checked と答える。#223。確認日時は RunLog にだけ残す、#248）。資料を調べ直したときは
+    キーコンテクストの提案の要否も判定して proposal に載せる（#249）。変更ありの確認には
     check_id を返し、それを受け取った --auto が全対象を正常に終えたら、その確認から 60 分未満も同じく省く（#238）。
     --auto は必要な対象だけを処理する。
     --stopped は実行中の自動整備を利用者が止めたと残す。

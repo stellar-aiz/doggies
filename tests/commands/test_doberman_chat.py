@@ -1177,8 +1177,9 @@ async def test_automatic_check_completes_only_with_a_valid_result(tmp_path, monk
         assert context_proposals.start(tmp_path)["status"] == "checking"
     else:
         assert result["proposal_outcome"] == "failed"
-        assert status["proposal_check_failed"]
+        assert "proposal_check_failed" not in status
         assert len(context_proposals.unconsidered(tmp_path)) == 1
+        # #249 AC-7: 同じ入力で 2 回失敗しても、次の判定で 3 回目を割り当てる
         retry = context_proposals.start(tmp_path)
         context_proposals.begin_generation(tmp_path, retry["chat_key"])
-        assert context_proposals.start(tmp_path)["status"] == "failed"
+        assert context_proposals.start(tmp_path)["status"] == "checking"
