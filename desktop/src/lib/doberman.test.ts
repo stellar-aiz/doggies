@@ -113,6 +113,20 @@ describe("整備の helper（#3208）", () => {
     expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "patrol", "--backend", "codex", "--auto", "--json", "--", "/project"])
   })
 
+  it("#238 AC-8: 判定の確認の識別子を --check-id で自動整備に返し、手動の --all には付けない", async () => {
+    emits(envelope("patrol_due", { due: true, reason: "changed", check_id: "0f1e", last: null }))
+    expect(await runDobermanPatrolDue({ repoRoot: "/repo", projectDir: "/project" })).toMatchObject({ due: true, checkId: "0f1e" })
+    emits(envelope("patrol_all_completed", { outcome: "done" }))
+    runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", checkId: "0f1e", onResult: vi.fn(), onClose: vi.fn(), onError: vi.fn() })
+    await vi.waitFor(() => expect(spawnMock.mock.calls).toHaveLength(2))
+    expect(spawnMock.mock.calls.at(-1)?.[0].args).toEqual(["doberman", "patrol", "--backend", "codex", "--auto", "--check-id", "0f1e", "--json", "--", "/project"])
+    emits(envelope("patrol_all_completed", { outcome: "done" }))
+    runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", manual: true, checkId: "0f1e", onResult: vi.fn(), onClose: vi.fn(), onError: vi.fn() })
+    await vi.waitFor(() => expect(spawnMock.mock.calls).toHaveLength(3))
+    expect(spawnMock.mock.calls.at(-1)?.[0].args).toContain("--all")
+    expect(spawnMock.mock.calls.at(-1)?.[0].args).not.toContain("--check-id")
+  })
+
   // 手動の整備も一括（`--all`）だけ（#236）。対象別の `--target` は Desktop から起動しない。
   const start = () => {
     const handlers = { onResult: vi.fn(), onClose: vi.fn(), onError: vi.fn() }

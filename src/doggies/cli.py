@@ -1676,6 +1676,8 @@ def doberman_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
 @click.option("--bury-run", "bury_run", default=None, hidden=True)
 # --all の host が対象ごとに confined の子を起こすときに付ける（利用者は使わない、#3489）。
 @click.option("--all-target", "all_target", type=click.Choice(["minutes", "work", "data"]), default=None, hidden=True)
+# Desktop が --due の返した変更ありの確認の識別子を --auto に渡す（利用者は使わない、#238）。
+@click.option("--check-id", "check_id", default=None, hidden=True)
 @click.pass_context
 def doberman_patrol(
     ctx: click.Context,
@@ -1692,6 +1694,7 @@ def doberman_patrol(
     stopped: bool,
     bury_run: str | None,
     all_target: str | None,
+    check_id: str | None,
 ) -> None:
     """議事録を月別・年別のフォルダへ移し、タグを補い、目次 .doggies/index/minutes/ALL_INDEX.md を作り直す
     （#3204、#3205、#3206、#3493）。
@@ -1715,7 +1718,8 @@ def doberman_patrol(
     --all は議事録・作業・データの未整備を、無くなるまで 200 件ずつ整備し、前回の結果を .doggies/doberman/patrol.json
     に残す（#3489）。手動の --all は自動整備の当日停止と確認の記録を変えない（#226）。
     --due は資料の差分から整備の要否を返す（変更なしを確認してから 60 分未満なら
-    資料を調べ直さず recently_checked と答え、直近の確認日時を checked_at で返す。#223）。
+    資料を調べ直さず recently_checked と答え、直近の確認日時を checked_at で返す。#223）。変更ありの確認には
+    check_id を返し、それを受け取った --auto が全対象を正常に終えたら、その確認から 60 分未満も同じく省く（#238）。
     --auto は必要な対象だけを処理する。
     --stopped は実行中の自動整備を利用者が止めたと残す。
     プロジェクト設定 doberman.auto_patrol を false にすると、--due は時期ではないと答える。
@@ -1743,6 +1747,8 @@ def doberman_patrol(
         ]
         if given:
             raise click.UsageError(f"{modes[0]} と {'・'.join(given)} は併せて使えません。")
+    if check_id is not None and not auto:
+        raise click.UsageError("--check-id は --auto と併せて使います。")
     if due:
         raise SystemExit(patrol_all.run_due(dir, json_output=json_output))
     if stopped:
@@ -1753,7 +1759,11 @@ def doberman_patrol(
     if all_targets or auto:
         raise SystemExit(
             patrol_all.run_all(
-                dir, backend_name=_resolve_backend(backend_name, dir), json_output=json_output, auto=auto
+                dir,
+                backend_name=_resolve_backend(backend_name, dir),
+                json_output=json_output,
+                auto=auto,
+                check_id=check_id,
             )
         )
     if target is None:
