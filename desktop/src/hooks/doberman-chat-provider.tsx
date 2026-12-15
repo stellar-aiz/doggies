@@ -223,11 +223,17 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 尋ねている最中の案件と、その答え（reason。尋ねなかった・失敗したら undefined）。同じ案件で重ねて尋ねない。
   const asking = useRef(new Map<string, Promise<string | undefined>>())
   const busy = useCallback((projectDir: string) => Boolean(autoPatrolRuns.current[projectDir]), [])
-  /** 一括整備を起動する。manual は「今すぐ整備する」（#226。`--all`）、それ以外は到達時の自動整備（`--auto`）。 */
+  /**
+   * 一括整備を起動する。manual は「今すぐ整備する」（#226。`--all`）、それ以外は到達時の自動整備（`--auto`）。
+   * 同じ案件で動いている整備があれば始めない。判定と登録をここで同期に続けて行い、連打や遅れて届く自動判定でも 1 本に保つ（#236）。
+   */
   const startAutoPatrol = useCallback((projectDir: string, manual = false) => {
     const log = autoPatrolLog(projectDir)
+    if (busy(projectDir)) { log(`${manual ? "manual" : "due"} skipped=busy`); return }
     const run = { cancel: () => {}, stopRequested: false, manual }
     autoPatrolRuns.current[projectDir] = run
+    // 手動の前回の競合の知らせは、起動を受け付けたときだけ消す。
+    if (manual) setManualPatrolBusy(prev => { const next = { ...prev }; delete next[projectDir]; return next })
     setAutoPatrols(prev => ({ ...prev, [projectDir]: { status: "running", startedAt: Date.now(), manual } }))
     log(`started trigger=${manual ? "manual" : "auto"}`)
     let outcome = "closed_without_result"
@@ -277,13 +283,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       onClose: finish,
       onError: failure => { error = errorText(failure); outcome = `failed detail=${error}`; finish() },
     }).cancel
-  }, [refreshMinutes, updatePatrolCheck, putLastPatrol])
-  // 「今すぐ整備する」（#226）。時期・件数・自動整備の設定を問わず全対象を整備する。動いている整備があれば始めない。
-  const startManualPatrol = useCallback((projectDir: string) => {
-    if (busy(projectDir)) { autoPatrolLog(projectDir)("manual skipped=busy"); return }
-    setManualPatrolBusy(prev => { const next = { ...prev }; delete next[projectDir]; return next })
-    startAutoPatrol(projectDir, true)
-  }, [busy, startAutoPatrol])
+  }, [busy, refreshMinutes, updatePatrolCheck, putLastPatrol])
+  // 「今すぐ整備する」（#226）。時期・件数・自動整備の設定を問わず全対象を整備する。
+  const startManualPatrol = useCallback((projectDir: string) => startAutoPatrol(projectDir, true), [startAutoPatrol])
   const stopAutoPatrol = useCallback((projectDir: string) => {
     const run = autoPatrolRuns.current[projectDir]
     if (!run || run.stopRequested) return
@@ -309,8 +311,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       updatePatrolCheck(projectDir, checkedAt === undefined ? {} : { checkedAt })
       // 前回の一括整備の記録（#235）。尋ねている間に整備が終わって新しい記録を受け取っていたら、こちらは古いので使わない。
       if (!putLastPatrol(projectDir, () => ({ run: last }), since)) log("last skipped=stale")
-      if (due && busy(projectDir)) log("due skipped=busy")
-      else if (due) startAutoPatrol(projectDir)
+      if (due) startAutoPatrol(projectDir)
       return reason
     }, (error: unknown) => {
       const detail = errorText(error)

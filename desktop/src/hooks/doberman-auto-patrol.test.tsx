@@ -366,6 +366,19 @@ describe("今すぐ整備する（#226）", () => {
     expect(doberman().manualPatrolBusy["/a"]).toBeUndefined()
   })
 
+  it("AC-2・#236: 自動整備が動いている間に押しても受け付けず、前回の重なりの知らせも消さない", async () => {
+    mount()
+    act(() => doberman().startManualPatrol("/a"))
+    act(() => { manualRuns()[0].options.onResult(dobermanPatrolAllResult({ outcome: "done", reason: "running" })); manualRuns()[0].options.onClose() })
+    await waitFor(() => expect(doberman().manualPatrolBusy["/a"]).toBe(true))
+    arrive("/a")
+    await waitFor(() => expect(mock.autoPatrols.filter(run => !run.options.manual)).toHaveLength(1))
+    act(() => doberman().startManualPatrol("/a"))
+    expect(manualRuns()).toHaveLength(1)
+    expect(mock.log).toContain("[doberman-auto-patrol] manual skipped=busy project=/a")
+    expect(doberman().manualPatrolBusy["/a"]).toBe(true)
+  })
+
   it("AC-3: 起動に失敗したら失敗として理由を残す", async () => {
     mount()
     act(() => doberman().startManualPatrol("/a"))
