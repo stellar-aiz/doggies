@@ -16,7 +16,7 @@ type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (
 
 const mock = vi.hoisted(() => ({
   due: [] as { projectDir: string; answer: Deferred<DobermanPatrolDue> }[],
-  proposals: [] as { projectDir: string; tidyOnly?: boolean; answer: Deferred<DobermanProposalStart> }[],
+  proposals: [] as { projectDir: string; trigger: "manual" | "reply"; answer: Deferred<DobermanProposalStart> }[],
   overviews: [] as { projectDir: string; answer: Deferred<DobermanOverview> }[],
   dismissals: [] as { projectDir: string; answer: Deferred<DobermanProposalDismiss> }[],
   helpers: [] as string[],
@@ -52,10 +52,10 @@ vi.mock("@/lib/doberman", async (importOriginal) => {
       mock.due.push({ projectDir, answer })
       return answer.promise
     },
-    runDobermanContextProposalStart: ({ projectDir, tidyOnly }: { projectDir: string; tidyOnly?: boolean }) => {
+    runDobermanContextProposalStart: ({ projectDir, trigger }: { projectDir: string; trigger: "manual" | "reply" }) => {
       mock.helpers.push("runDobermanContextProposalStart")
       const answer = later<DobermanProposalStart>()
-      mock.proposals.push({ projectDir, tidyOnly, answer })
+      mock.proposals.push({ projectDir, trigger, answer })
       return answer.promise
     },
     runDobermanOverview: ({ projectDir }: { projectDir: string }) => {
@@ -136,7 +136,7 @@ describe("到達と再訪（#237 AC-1）", () => {
   it("整備中（時期を尋ねない）・無効設定（due=false）では提案を判定せず、表示のための読み取りは 1 回で、sniff は起動しない", async () => {
     mount()
     act(() => doberman().startManualPatrol("/a")) // 手動の整備は提案の要否を 1 回判定する（#249 AC-3）
-    expect(mock.proposals.map(({ projectDir, tidyOnly }) => [projectDir, tidyOnly])).toEqual([["/a", false]])
+    expect(mock.proposals.map(({ projectDir, trigger }) => [projectDir, trigger])).toEqual([["/a", "manual"]])
     arrive("/a")
     expect(mock.due).toHaveLength(0)
     await waitFor(() => expect(readsOf("/a")).toHaveLength(1)) // 到達の読み取り（整備中は時期を尋ねない）
@@ -219,6 +219,8 @@ describe("重なりと遅れて届く応答（#237 AC-2・AC-3）", () => {
     await act(async () => { lastOf(mock.dismissals, "/a").answer.resolve({ outcome: "dismissed", chat_key: PROPOSAL.chat_key, message: "" }) })
     await dismissed
     expect(doberman().proposalStatus["/a"]?.status).toBe("no_proposal")
+    // 見送れたら提案の判定を 1 回走らせ、その後に読み直す（#258 AC-3）
+    await act(async () => { lastOf(mock.proposals, "/a").answer.resolve(proposalOf("ok")) })
     await answerRead(before, overview({ waiting: [PROPOSAL], key_context: size(900) }))
     expect(doberman().proposalStatus["/a"]?.status).toBe("no_proposal")
     expect(doberman().keyContexts["/a"]).not.toEqual(size(900))
@@ -294,5 +296,50 @@ describe("提案の判定の契機（#249）", () => {
     await act(async () => { release() })
     await settle()
     expect(mock.proposals).toEqual([]) // 生成が終わっても、止めた判定を後から起動しない
+  })
+})
+
+describe("回答の後の判定（#258）", () => {
+  const dismissWith = async (outcome: DobermanProposalDismiss["outcome"]) => {
+    let dismissed!: Promise<DobermanProposalDismiss>
+    act(() => { dismissed = doberman().dismissProposal("/a") })
+    await act(async () => { lastOf(mock.dismissals, "/a").answer.resolve({ outcome, chat_key: PROPOSAL.chat_key, message: "" }) })
+    await dismissed
+    await settle()
+  }
+
+  it("AC-3: カードで見送れたら、手動と同じ判定を reply として 1 回起動し、理由を applog に残す", async () => {
+    mount()
+    arrive("/a")
+    await answerProposal("/a", "ok", { waiting: [PROPOSAL] })
+    const reads = readsOf("/a").length
+    await dismissWith("dismissed")
+    expect(mock.proposals.map(({ projectDir, trigger }) => [projectDir, trigger])).toEqual([["/a", "reply"]])
+    expect(mock.log).toContain("[doberman-auto-patrol] context_proposal trigger=reply reason=dismiss_button started project=/a")
+    expect(readsOf("/a")).toHaveLength(reads) // 判定が台帳に書き終えるまでは読まない
+    await act(async () => { lastOf(mock.proposals, "/a").answer.resolve(proposalOf("ok")) })
+    await waitFor(() => expect(readsOf("/a")).toHaveLength(reads + 1))
+  })
+
+  for (const outcome of ["revision_mismatch", "not_pending", "busy"] as const) {
+    it(`AC-3: 見送りが ${outcome} なら判定を起動せず、台帳を読み直すだけ`, async () => {
+      mount()
+      arrive("/a")
+      await answerProposal("/a", "ok", { waiting: [PROPOSAL] })
+      const reads = readsOf("/a").length
+      await dismissWith(outcome)
+      expect(mock.proposals).toEqual([])
+      expect(readsOf("/a")).toHaveLength(reads + 1)
+    })
+  }
+
+  it("AC-7: 生成中の会話があれば、見送りの後の判定も起動・予約せず、次の判定に委ねる", async () => {
+    mock.chatGate = new Promise(() => {})
+    mount()
+    arrive("/a")
+    await answerProposal("/a", "ok", { status: "checking", chat_key: "sk1-new", title: "キーコンテクストの更新案", waiting: [PROPOSAL] })
+    await dismissWith("dismissed")
+    expect(mock.proposals).toEqual([])
+    expect(mock.log).toContain("[doberman-auto-patrol] context_proposal trigger=reply reason=dismiss_button skipped=running project=/a")
   })
 })

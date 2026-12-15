@@ -1195,7 +1195,7 @@ it('整理の提案が無いとき、文字数上限を超えた警告は新し�
   mount()
   expect(await screen.findByText(/新しい会話で依頼すると、ドーベルマンが最初の返事で整理を提案します/)).toBeTruthy()
 })
-it('更新案に「反映して」と返したら、開き直さずに整理を判定し直し、整理の会話を始める（#3735 B）', async () => {
+it('更新案に「反映して」と返したら、開き直さずに提案の要否を 1 回判定し直し、整理の会話を始める（#3735 B・#258 AC-3）', async () => {
   focus.projectPath = '/project'
   focus.startProposal
     .mockResolvedValueOnce({ status: 'no_proposal', waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply' }] })
@@ -1209,9 +1209,32 @@ it('更新案に「反映して」と返したら、開き直さずに整理を�
   mock.jobs.push(answered)
   mock.ledger = { waiting: [] }
   await waitFor(() => expect(focus.startProposal).toHaveBeenCalledTimes(2))
-  // 返事の後は整理だけを判定し、議事録を読み直さない（#249 AC-5）
-  expect(focus.startProposal.mock.calls[1][0]).toMatchObject({ projectDir: '/project', tidyOnly: true })
+  // 返事の後は手動と同じ判定（議事録も読む）で、起動の理由だけを reply として渡す（#258。#249 の整理だけの判定を置き換え）
+  expect(focus.startProposal.mock.calls[1][0]).toEqual({ repoRoot: expect.anything(), projectDir: '/project', trigger: 'reply' })
   await waitFor(() => expect(sentTexts()).toContain('整理の案を示してください'))
+  // 同じターンの snapshot が届き直しても重ねて判定しない
+  answered.revision++
+  await act(async () => {})
+  expect(focus.startProposal).toHaveBeenCalledTimes(2)
+})
+it('整理案への最初の返事が終わったら 1 回だけ判定し直す。失敗した返事・反映できなかった返事では判定しない（#258 AC-3・AC-5）', async () => {
+  focus.projectPath = '/project'
+  mount()
+  await waitFor(() => expect(focus.startProposal).toHaveBeenCalledTimes(1))
+  const turn = (turnKey: string, result: NonNullable<DobermanJob['turns'][number]['result']>) =>
+    ({ turnKey, prompt: '返事', text: '', status: 'completed' as const, startedAt: 1, receivedAt: 1, sent: true, stopRequested: false, result })
+  const failed = makeJob('sk1-proposal')
+  failed.turns = [turn('tk1-failed', { history_persisted: true })]  // 書き込みに失敗・版の不一致は proposal_outcome を持たない
+  mock.jobs.push(failed)
+  const tidy = makeJob('sk1-tidy')
+  tidy.turns = [turn('tk1-tidy', { history_persisted: true, tidy_outcome: 'answered' })]
+  mock.jobs.push(tidy)
+  await waitFor(() => expect(focus.startProposal).toHaveBeenCalledTimes(2))
+  expect(focus.startProposal.mock.calls[1][0]).toMatchObject({ projectDir: '/project', trigger: 'reply' })
+  tidy.turns.push(turn('tk1-chat', { history_persisted: true }))  // その後の雑談
+  tidy.revision++
+  await act(async () => {})
+  expect(focus.startProposal).toHaveBeenCalledTimes(2)
 })
 it('整理の提案には、返事をすると Doberman が書き換えると添える（#3735）', async () => {
   mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }] }
