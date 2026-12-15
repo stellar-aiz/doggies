@@ -975,3 +975,32 @@ def test_223_ac5_logs_and_doctor_tell_skipped_from_unchanged(tmp_path, monkeypat
     [event] = [event for event in due["events"] if event["event"] == "patrol_due_checked"]
     expected = {"reason": "recently_checked", "recorded": False, "previous_reason": "not_yet", "checked_age_s": 1800}
     assert {key: event.get(key) for key in expected} == expected
+
+
+# ---------------------------------------------------------------------------
+# Issue #225: 自動整備の完了の知らせに、直近の正常な確認日時を添える
+# ---------------------------------------------------------------------------
+
+
+def test_225_ac5_auto_success_reports_the_check_time_not_the_finish_time(tmp_path, monkeypatch, children):
+    _indexed(tmp_path, monkeypatch)
+    _seed(tmp_path, works=1)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "changed"  # 10 時に変更を確認
+    _at(monkeypatch, minutes=20)  # 10 時 20 分に整備が終わる
+    code, payload = _invoke(tmp_path, "--auto")
+    assert code == 0 and payload["outcome"] == "done"
+    assert payload["checked_at"] == _NOW.isoformat()
+
+
+def test_225_ac5_unfinished_skipped_and_manual_runs_report_no_check_time(tmp_path, monkeypatch, children):
+    _indexed(tmp_path, monkeypatch)
+    _seed(tmp_path, works=1)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "changed"
+    _use(_Fake(ok=0), monkeypatch)
+    code, payload = _invoke(tmp_path, "--auto")  # 途中で止まった
+    assert code != 0 and payload["outcome"] == "unfinished" and "checked_at" not in payload
+    _use(_Fake(), monkeypatch)
+    code, payload = _invoke(tmp_path, "--all")  # 手動の整備
+    assert code == 0 and payload["outcome"] == "done" and "checked_at" not in payload
+    code, payload = _invoke(tmp_path, "--auto")  # 時期ではない（読み飛ばし）
+    assert code == 0 and payload["reason"] == "not_yet" and "checked_at" not in payload

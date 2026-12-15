@@ -427,7 +427,7 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
                 reason, targets = _plan(project, log, _read(project, log), _Observation(project, log))
                 if reason not in DUE_REASONS:
                     return _skip(reason, json_output)
-            return _run(project, log, targets, backend_name, json_output)
+            return _run(project, log, targets, backend_name, json_output, auto=auto)
 
 
 def _skip(reason: str, json_output: bool) -> int:
@@ -438,7 +438,14 @@ def _skip(reason: str, json_output: bool) -> int:
     return 0
 
 
-def _run(project: Path, log: RunLog, targets: list[str], backend_name: str, json_output: bool) -> int:
+def _run(
+    project: Path, log: RunLog, targets: list[str], backend_name: str, json_output: bool, *, auto: bool = False
+) -> int:
+    """整備を実行する。自動整備が終えたら、完了の知らせに直近の正常な確認日時を添える（#225）。
+
+    変更ありの確認は ``--due`` が記録済みなので、成功の知らせで Desktop はその日時を表示できる。失敗・未了・手動の
+    整備では添えない（Desktop は表示中の日時を進めない）。
+    """
     log.event_sync("patrol_all_started", stage=_STAGE, role="host", backend=backend_name, batch=BATCH)
     last: dict = {
         "run_id": log.run_id,
@@ -467,7 +474,11 @@ def _run(project: Path, log: RunLog, targets: list[str], backend_name: str, json
     _write(project, log, last)
     if json_output:
         level = "info" if finished else "error"
-        envelope = event_handlers.envelope("patrol_all_completed", last, level=level)
+        payload = last
+        if auto and finished:
+            check = _read_check(project, log, _now())
+            payload = last | {"checked_at": check.checked_at if check else None}
+        envelope = event_handlers.envelope("patrol_all_completed", payload, level=level)
         event_handlers.write_jsonl_line(sys.stdout, envelope)
     else:
         print(f"自動整備: {last['outcome']}" + (f"（{last['reason']}）" if last["reason"] else ""), flush=True)
