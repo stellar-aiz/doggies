@@ -11,7 +11,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(spawnDoggies).mockImplementation(async (args) => {
     callbacks = args
-    return { kill: vi.fn(), terminate: vi.fn() }
+    return { kill: vi.fn(), terminate: vi.fn(), writeLine: vi.fn() }
   })
 })
 function terminal(payload: unknown = { chat_key: options.chatKey }) {

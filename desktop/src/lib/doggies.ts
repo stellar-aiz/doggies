@@ -786,6 +786,11 @@ export interface DoggiesHandle {
    * 猶予内に落ちない場合の強制終了は `kill` へエスカレーションする（呼び出し元の責務）。
    */
   terminate: () => Promise<void>
+  /**
+   * 子の標準入力へ JSON の 1 行を書く（末尾の改行はここで足す）。標準入力を開いたまま指示を送る、長く動く子のため
+   * （`react watch` のモードの切り替えと停止。#177）。`stdinLine` と同じく、改行を含む値は書かずに reject する。
+   */
+  writeLine: (line: string) => Promise<void>
 }
 
 export interface SpawnDoggiesOptions {
@@ -1022,6 +1027,10 @@ export async function spawnDoggies(options: SpawnDoggiesOptions): Promise<Doggie
   return {
     kill: () => { diagnose('child_kill'); return invoke('kill_process_tree', { pid: child.pid }) },
     terminate: () => { diagnose('child_terminate'); return invoke('terminate_process', { pid: child.pid }) },
+    writeLine: async (line: string) => {
+      if (/[\r\n]/.test(line)) throw new Error('writeLine must be a single JSON line')
+      await child.write(line + '\n')
+    },
   }
 }
 

@@ -10,7 +10,7 @@ vi.mock("@/lib/setup", async (importOriginal) => {
   return { ...actual, runShepherdSetup: vi.fn() }
 })
 
-const handle = { kill: async () => {}, terminate: async () => {} }
+const handle = { kill: async () => {}, terminate: async () => {}, writeLine: async () => {} }
 
 function StateProbe() {
   const { states } = useSetupState()
