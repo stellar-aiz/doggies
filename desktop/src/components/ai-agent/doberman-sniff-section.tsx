@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { pendingRequests, useDobermanChat, type DobermanLastPatrol, type DobermanPatrolCheck } from "@/hooks/useDobermanChat"
+import { pendingRequests, useDobermanChat, type DobermanLastPatrol } from "@/hooks/useDobermanChat"
 import type { DobermanOverviewView } from "@/hooks/use-doberman-view"
 import {
   type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
@@ -19,18 +19,9 @@ import { DobermanMaintenanceInitDialog } from "@/components/ai-agent/doberman-ma
 // 止まらない）。同じプロジェクトで走らせる整備は 1 本だけにする（LLM の呼び出しを並べすぎない、#3250）。
 // 対象を足すときは TARGET_ROWS と RETAG に 1 行ずつ足す。
 
-/** 端末のローカル時刻の年月日と時分（#225）。表示言語によらず 2026/12/15 10:05 の形にする。 */
-const CHECKED_FORMAT = new Intl.DateTimeFormat("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
-const checkedDate = (at: string) => CHECKED_FORMAT.format(new Date(at))
-
-/**
- * 最終確認日時の行（#225）。変更の有無を最後に正常に確かめた日時で、整備の実行日時や件数を数えた時刻とは別。
- * 取得できなかったことは、同じ問い合わせが運ぶ直近の一括整備の欄（{@link LastPatrolNotes}）に出す（#235）。
- */
-function PatrolCheckNote({ check }: { check: DobermanPatrolCheck }) {
-  const known = check.checkedAt ? checkedDate(check.checkedAt) : check.checkedAt === null ? uiT("未確認") : undefined
-  return known ? <p role="status" className="px-2 pb-2 text-xs text-muted-foreground">{uiT("最終確認: {{at}}", { at: known })}</p> : null
-}
+/** 端末のローカル時刻の年月日と時分（#225）。表示言語によらず 2026/12/15 10:05 の形にする。直近の一括整備の開始日時に使う（#248）。 */
+const LOCAL_DATE_FORMAT = new Intl.DateTimeFormat("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+const localDate = (at: string) => LOCAL_DATE_FORMAT.format(new Date(at))
 
 /** 対象ごとの行。表示名は描画のたびに引く（言語の切り替えに追随する）。 */
 const TARGET_ROWS: { target: DobermanSniffTarget; label: () => string }[] = [
@@ -450,7 +441,7 @@ function runOutcomeNote(run: DobermanPatrolRun): { tone: "muted" | "error"; text
  * 「対象外」とし、別の回の結果で埋めない。結果は実行時点の記録で、今もすべて整備済みとは言わない。
  */
 function LastPatrolRun({ run }: { run: DobermanPatrolRun }) {
-  const at = run.started_at ? checkedDate(run.started_at) : uiT("日時不明")
+  const at = run.started_at ? localDate(run.started_at) : uiT("日時不明")
   const trigger = run.trigger === "auto" ? uiT("自動") : run.trigger === "manual" ? uiT("手動") : null
   const outcome = runOutcomeNote(run)
   return (
@@ -518,7 +509,7 @@ function ManualPatrolRow({ busy, last, running, onStart }: { busy: boolean; last
  */
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { overviews = {}, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrolBusy = {}, patrolChecks = {}, lastPatrols = {}, select, proposalStatus, refreshOverview, dismissProposal, tidyStatus = {} } = useDobermanChat()
+  const { overviews = {}, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrolBusy = {}, lastPatrols = {}, select, proposalStatus, refreshOverview, dismissProposal, tidyStatus = {} } = useDobermanChat()
   // 「提案を見送る」（Issue #120）の実行中と、見送れなかったときの知らせ。
   const [dismissing, setDismissing] = useState(false)
   const [dismissFailure, setDismissFailure] = useState<{ tone: 'muted' | 'error'; text: string } | null>(null)
@@ -557,11 +548,9 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   const routinePages = indexes.find(index => index.target === "routine")?.pages ?? []
   // 整理ルールの無い対象（#9）。読み取りが届くまでは確定していないので出さない。
   const withoutMaintenance = rowsWithoutMaintenance(overview)
-  const check = patrolChecks[projectDir]
   return (
     <section aria-label={uiT("整備")}>
       <h3 className="px-2 pb-2 text-sm font-medium">{uiT("整備")}</h3>
-      {check && <PatrolCheckNote check={check} />}
       {autoPatrol && <div className="mb-2 flex items-center justify-between gap-2 px-2">
         <div className="flex items-baseline gap-1">
           <p role="status" className="text-xs">{autoPatrol.status === "stopping" ? uiT("停止中…")

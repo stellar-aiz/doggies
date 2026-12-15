@@ -10,11 +10,6 @@ import type { DobermanJob } from '@/lib/doberman-jobs'
  */
 export type DobermanAutoPatrolJob = { status: 'running' | 'stopping'; startedAt: number; manual?: boolean }
 /**
- * 案件の最終確認日時（#225）。checkedAt は変更の有無を最後に正常に確かめた日時（ISO 8601）で、null は記録なし（未確認）、
- * undefined はまだ受け取っていない。取得の失敗は {@link DobermanLastPatrol} の failed に出す（同じ問い合わせなので、#235）。
- */
-export type DobermanPatrolCheck = { checkedAt?: string | null }
-/**
  * 案件の直近の一括整備（#235）。整備欄はこれだけで結果を描き、件数の数え直しには依らない。
  * run は台帳の `last`（案件を開いたときの判定）か終了の知らせの記録で、どちらも同じ形（#233）。null は記録を確認できない
  * （台帳なし・読めない。未実行とは断定しない）、undefined はまだ受け取っていない。failed は問い合わせ自体の失敗で、既知の
@@ -113,8 +108,6 @@ export type DobermanChatContextType = {
    * 同じく {@link DobermanLastPatrol} に出し、手動だけの結果は持たない（#235）。
    */
   manualPatrolBusy: Record<string, true>
-  /** projectDir → 最終確認日時（#225）。到達時の判定と自動整備の完了の知らせから得る。 */
-  patrolChecks: Record<string, DobermanPatrolCheck>
   /**
    * projectDir → 直近の一括整備（#235）。到達時の判定（`patrol --due` の last）と一括整備の終わりから得る。後から届いた
    * 古い判定の答えでは、それより新しい記録を戻さない。

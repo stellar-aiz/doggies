@@ -87,9 +87,9 @@ export function runDobermanOverview(options: { repoRoot: string; projectDir: str
 export type DobermanPatrolDue = { due: boolean; reason: string; checkedAt?: string | null; checkId?: string; last: DobermanPatrolRun | null }
 
 /**
- * 自動整備の時期か（`doberman patrol --due`、#3489）。判断は CLI が持ち、画面は due と確認日時を見る
+ * 自動整備の時期か（`doberman patrol --due`、#3489）。判断は CLI が持ち、画面は due を見る
  * （reason は applog に残すだけで、画面の読み取りの要否には使わない、#237）。checkedAt は片付いた確認の日時（ISO 8601、記録が無ければ null）で、まだ片付いていない
- * 確認しか無ければ CLI は送らず undefined（画面は前回の日時のまま、#225）。last は台帳の直近の一括整備の記録
+ * 確認しか無ければ CLI は送らず undefined。確認日時は applog に残すだけで画面には出さない（#248）。last は台帳の直近の一括整備の記録
  * （{@link dobermanPatrolRun}。台帳が無ければ null、#233）。reason・checkedAt は今回の判定で、last の reason・日時は前回の
  * 実行のもの。実行中の判定（reason running）でも last は書き始める前の前回の記録でありうるので、互いに読み替えない。
  * checkId は変更ありの確認の識別子で、画面は中身を読まずに自動整備へそのまま渡す（{@link runDobermanAutoPatrol}、#238）。
