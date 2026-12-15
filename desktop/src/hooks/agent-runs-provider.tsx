@@ -44,7 +44,6 @@ const EMPTY_LEDGER: Ledger = { live: {}, finished: [] }
 /** 整備の実行を持たない Doberman の context（会話だけを差し替えたテスト等）の受け皿。 */
 const NO_AUTO_PATROLS: DobermanChatContextType["autoPatrols"] = {}
 
-
 /** live 集合が実質変わったか。detail の変化も終了行のツールチップに出るため署名に含める。 */
 const signature = (runs: Record<string, AgentRunInput>) =>
   Object.keys(runs)

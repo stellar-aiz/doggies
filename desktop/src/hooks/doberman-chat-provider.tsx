@@ -140,7 +140,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     })
   }, [updateProposal, putKeyContext])
   // 数え直しを頼む。同じ案件の数え直しが動いていれば起動せず、終わった後の 1 回にまとめる（#209。何度頼まれても 1 回）。
-  // 番号は要求ごとに進め、整備の countSeq と開いたときの判定（判定中に別の読み取りが頼まれたか）が使う。
+  // 番号は要求ごとに進め、開いたときの判定（判定中に別の読み取りが頼まれたか）が使う。
   const refreshMinutes = useCallback((projectDir: string) => {
     const seq = (statusSeqRef.current[projectDir] ?? 0) + 1
     statusSeqRef.current[projectDir] = seq
