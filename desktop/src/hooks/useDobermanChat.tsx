@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect } from 'react'
 import { translate as uiT } from '@/lib/i18n'
-import type { DobermanConversation, DobermanHistory, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
+import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
  * 整備（`patrol`、#3208）の 1 実行。結果は次の実行を始めるまで残す。
@@ -59,6 +59,11 @@ export type DobermanChatContextType = {
   /** 一覧の 1 行の本文を読む。`useSavedTurns` が呼ぶ。 */
   loadSavedTurns: (projectDir: string, conversation: DobermanConversation) => void
   minutes: Record<string, DobermanMinutesStatus>
+  /**
+   * 案件ごとの基本文脈の字数（#224）。件数の数え直し（sniff）と開いたときの判定のうち、後に届いた方の値。
+   * 数え直しを省いた案件でも、判定が数えた字数を出せる。
+   */
+  keyContexts: Partial<Record<string, DobermanKeyContextSize>>
   proposalStatus: Partial<Record<string, DobermanProposalStatus>>
   tidyStatus: Partial<Record<string, DobermanTidyStatus>>
   /**

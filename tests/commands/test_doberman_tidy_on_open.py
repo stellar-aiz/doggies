@@ -67,6 +67,27 @@ def test_assigned_once_per_version(tmp_path: Path):
     assert _tidy_key(within) is None and waiting_key(within, "tidy") is None
 
 
+def test_start_returns_key_context_in_sniff_shape(tmp_path: Path):
+    """#224 AC-3: 開いたときの判定は、sniff の ``key_context`` と同じ形・同じ数の字数を返す。
+
+    全件を数え直さずに出すため。台帳を作る初回・更新案の起動のどちらでも載る。
+    """
+    from doggies.commands.doberman.context_files import key_context_size
+
+    _context(tmp_path, 4001, 1000)
+    first = context_proposals.start(tmp_path)
+    assert first["status"] == "baseline" and _tidy_key(first)
+    assert first["key_context"] == key_context_size(tmp_path)
+    assert first["key_context"]["total"] == 5001 and first["key_context"]["over"] is True
+
+    _context(tmp_path, 3000)
+    _minutes(tmp_path, "20261201_1000_定例.md")
+    checking = context_proposals.start(tmp_path)
+    assert checking["status"] == "checking"
+    assert checking["key_context"] == key_context_size(tmp_path)
+    assert checking["key_context"]["total"] == 3000 and checking["key_context"]["over"] is False
+
+
 def test_unfinished_assignment_retries_twice(tmp_path: Path):
     """同じ版で出し終えなかった割り当ては、2 回で打ち切る。"""
     _context(tmp_path, 6000)

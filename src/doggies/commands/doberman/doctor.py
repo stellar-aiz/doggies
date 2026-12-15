@@ -119,7 +119,11 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する
 ``arrived``（到達）・``skipped=busy``（整備中）・``due due=… reason=…``（CLI の答え）・``due skipped=busy``・
 ``due_failed detail=…``・``started``・``stop_requested``・``finished outcome=…``（``done``・``unfinished``・
 ``stopped``・``closed_without_result``・``failed detail=…``）・``stop_recorded recorded=…``・
-``stop_record_failed detail=…``・``context_tidy_start_failed chat=…``（#3735）。各行の末尾に ``project=`` が付く。
+``stop_record_failed detail=…``・``context_tidy_start_failed chat=…``（#3735）・
+``arrival_sniff skipped=recently_checked``（#224。到達での判定の後の数え直しを、CLI が変更なしを確認してから
+60 分未満と答えたので頼まなかった。このとき到達による ``[doberman-sniff]`` の ``started``・``coalesced`` は出ない。
+判定に失敗した・尋ねなかった（``skipped=busy``）・``due_failed`` の到達では従来どおり数え直す）。
+各行の末尾に ``project=`` が付く。
 Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[doberman-history]`` を確認する（#189）。
 ``started reason=first``（初回・失敗後）・``started reason=retry``（再試行）・``started reason=unlisted``
 （一覧に無い終了済みの会話を選んだ）・``reused``（取得済みの一覧を使い回した）・``skipped=loading``（取得中）・

@@ -14,7 +14,7 @@ import type { FocusRequest } from '@/hooks/useWorkspaceFocus'
 import { importedPrompt } from '@/lib/chat-attachments'
 import { i18n } from '@/lib/i18n'
 import { useRegisterViewedWork } from '@/hooks/useCompletionNotifications'
-const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: { conversations: [], invalid: [] } as TestHistory, turnsCalls: [] as string[], turnsGate: undefined as Promise<void> | undefined, turnsError: undefined as Error | undefined, turnsIncomplete: undefined as string | undefined, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as DobermanMinutesStatus, refreshTree: vi.fn(), patrol: null as null | { onError: (e: unknown) => void }, statusCalls: 0, ledger: undefined as DobermanProposalLedger | undefined, sniffGate: undefined as Promise<void> | undefined, listCalls: 0, listGate: undefined as Promise<void> | undefined, listError: undefined as Error | undefined, listProjects: [] as string[] }))
+const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: { conversations: [], invalid: [] } as TestHistory, turnsCalls: [] as string[], turnsGate: undefined as Promise<void> | undefined, turnsError: undefined as Error | undefined, turnsIncomplete: undefined as string | undefined, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as DobermanMinutesStatus, refreshTree: vi.fn(), patrol: null as null | { onError: (e: unknown) => void }, statusCalls: 0, ledger: undefined as DobermanProposalLedger | undefined, sniffGate: undefined as Promise<void> | undefined, listCalls: 0, listGate: undefined as Promise<void> | undefined, listError: undefined as Error | undefined, listProjects: [] as string[], dueReason: undefined as string | undefined }))
 const focus = vi.hoisted(() => ({ request: null as FocusRequest | null, projectPath: null as string | null, startProposal: vi.fn(), dismissProposal: vi.fn() }))
 vi.mock('@/hooks/useWorkspaceFocus', () => ({ useOptionalWorkspaceFocus: () => ({ focusRequest: focus.request, projectPath: focus.projectPath }) }))
 vi.mock('@/hooks/useCompletionNotifications', () => ({ useRegisterViewedWork: vi.fn() }))
@@ -38,7 +38,8 @@ vi.mock('@/lib/doberman', async (importOriginal) => ({
   isCounted: (await importOriginal<typeof import('@/lib/doberman')>()).isCounted,
   runDobermanContextProposalStart: (...args: unknown[]) => focus.startProposal(...args),
   runDobermanDismissProposal: (...args: unknown[]) => focus.dismissProposal(...args),
-  runDobermanPatrolDue: async () => ({ due: false }),
+  runDobermanPatrolDue: async () => ({ due: false, reason: mock.dueReason }),
+  DOBERMAN_RECENTLY_CHECKED: 'recently_checked',
   DOBERMAN_SNIFF_TARGETS: ['minutes', 'data', 'work'],
   runDobermanSniff: async ({ onProposalLedger }: { onProposalLedger: (ledger: DobermanProposalLedger | undefined) => void }) => {
     mock.statusCalls++
@@ -102,7 +103,7 @@ beforeEach(() => {
   mock.del.mockReset().mockImplementation(async ({ chatKey }: { chatKey: string }) => {
     mock.history.conversations = mock.history.conversations.filter(c => c.id !== chatKey)
   })
-  mock.ledger = undefined; mock.sniffGate = undefined; mock.statusCalls = 0; mock.listCalls = 0; mock.listGate = undefined; mock.listError = undefined; mock.listProjects = []; mock.turnsCalls = []; mock.turnsGate = undefined; mock.turnsError = undefined; mock.turnsIncomplete = undefined
+  mock.ledger = undefined; mock.sniffGate = undefined; mock.statusCalls = 0; mock.listCalls = 0; mock.listGate = undefined; mock.listError = undefined; mock.listProjects = []; mock.dueReason = undefined; mock.turnsCalls = []; mock.turnsGate = undefined; mock.turnsError = undefined; mock.turnsIncomplete = undefined
   mock.jobs = []; mock.history = { conversations: [], invalid: [] }; mock.project = '/project'; mock.status = { unreviewed: [] }; focus.request = null
   // 案件に着いたときの判定（checkArrival）が件数を取る。タブの表示では数え直さない（#221）ので、既定で案件に着いておく。
   focus.projectPath = '/project'; focus.startProposal.mockReset().mockResolvedValue({ status: 'no_proposal' })
@@ -1184,6 +1185,23 @@ it('文字数上限を超えた版の整理の提案を、開いたときに裏�
   expect(screen.queryByText('更新提案はありません')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '整理の提案を見る' }))
   expect(await screen.findByText('整理の案です')).toBeTruthy()
+})
+it('確認済みの案件に戻って数え直しを省いても、整備の件数は 0 件と出さず、判定が数えた字数と返事待ちの提案を出す（#224 AC-2・AC-3）', async () => {
+  mock.dueReason = 'recently_checked'
+  mock.status = { unreviewed: [], sniff: { minutes: { incomplete: 9 } } } as unknown as DobermanMinutesStatus
+  focus.startProposal.mockResolvedValue({
+    status: 'no_proposal', waiting: [{ kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'r1' }],
+    key_context: { files: { 'charter.md': 5200 }, total: 5200, limit: 5000, over: true, unreadable: [] },
+  })
+  mount()
+  expect(await screen.findByText('2 ファイルの合計 5,200 字（文字数上限 5,000 字）')).toBeTruthy()
+  expect(screen.getByText(/文字数上限を超えています/)).toBeTruthy()
+  expect(await screen.findByText('返事待ち')).toBeTruthy()
+  await act(async () => {})
+  expect(mock.statusCalls).toBe(0)
+  const section = screen.getByRole('region', { name: '整備' })
+  expect(within(section).queryByText('議事録')).toBeNull()
+  expect(within(section).queryByText(/0 件|0件/)).toBeNull()
 })
 it('整理の提案が無いとき、文字数上限を超えた警告は新しい会話で提案されると案内する（#3735）', async () => {
   mock.status = { unreviewed: [], key_context: { files: { 'charter.md': 6000 }, total: 6000, limit: 5000, over: true, unreadable: [] } }
