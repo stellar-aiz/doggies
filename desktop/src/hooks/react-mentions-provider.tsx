@@ -13,15 +13,17 @@ import { REPO_ROOT } from "@/lib/repoRoot"
 import { errorUiMessage, uiMessage, type UiText } from "@/lib/ui-message"
 
 const STOPPED_KEY = "doggies.react-mentions.stopped"
+const INSTANT_KEY = "doggies.react-mentions.instant"
 const EMPTY: ProjectMentions = { watch: null, mentions: [], unreadable: false, errors: {} }
 /** 予定外に終わった watch を起動し直すまでの間。1 回だけ。 */
 export const RESTART_MS = 60_000
 const FAILED = uiMessage("メンションを受け取れませんでした。")
 const NOT_FINISHED = uiMessage("処理が最後まで進みませんでした。状態を確かめてください。")
 
-function readStopped(): string[] {
+/** 端末に覚えた案件の一覧（止めた案件・即時返答の案件）。 */
+function readDirs(key: string): string[] {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(STOPPED_KEY) ?? "[]")
+    const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "[]")
     return Array.isArray(saved) ? saved.filter((v): v is string => typeof v === "string") : []
   } catch { return [] }
 }
@@ -67,9 +69,11 @@ type Slot = {
  */
 export function ReactMentionsProvider({ children }: { children: ReactNode }) {
   const [projects, setProjects] = useState<Record<string, ProjectMentions>>({})
+  // 即時返答の案件。端末の側に置き、案件のフォルダからは変えられない。watch に伝えるのは第 5 段の実装で足す
+  const [instant, setInstantDirs] = useState<string[]>(() => readDirs(INSTANT_KEY))
   const slots = useRef(new Map<string, Slot>())
   const stopped = useRef<Set<string> | null>(null)
-  const isStopped = (dir: string) => (stopped.current ??= new Set(readStopped())).has(dir)
+  const isStopped = (dir: string) => (stopped.current ??= new Set(readDirs(STOPPED_KEY))).has(dir)
   const registered = useProjects().projects
   const registeredRef = useRef(registered)
   useEffect(() => { registeredRef.current = registered }, [registered])
@@ -317,7 +321,17 @@ export function ReactMentionsProvider({ children }: { children: ReactNode }) {
     }
   }, [stopWatch])
 
-  const value = useMemo<ReactMentionsContextType>(() => ({ projects, open, setStopped, act }), [projects, open, setStopped, act])
+  const setInstant = useCallback((dir: string, on: boolean) => {
+    setInstantDirs((prev) => {
+      const next = on ? [...new Set([...prev, dir])] : prev.filter((d) => d !== dir)
+      try { localStorage.setItem(INSTANT_KEY, JSON.stringify(next)) }
+      catch { recordAppDiagnostic({ event: "react_mentions", mention_action: "save_failed" }) }
+      return next
+    })
+  }, [])
+
+  const value = useMemo<ReactMentionsContextType>(
+    () => ({ projects, instant, open, setStopped, setInstant, act }), [projects, instant, open, setStopped, setInstant, act])
   return <ReactMentionsContext.Provider value={value}>{children}</ReactMentionsContext.Provider>
 }
 

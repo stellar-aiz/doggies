@@ -69,7 +69,7 @@ import { useReactMentions, type ReactMentionsContextType } from "@/hooks/useReac
 const row = (more: Partial<Mention> = {}): Mention => ({
   id: "m1", connector: "any-chat", sha256: "aa", at: new Date().toISOString(), text: "<@U1> 期限はいつ？", request: "期限はいつ？",
   dog: "shepherd", route: "default", thread_messages: 3, status: "draft", question: "期限はいつか", thread_notes: [],
-  answer: "14 日です。", sent_text: null, sources: [], reason: null, ...more,
+  answer: "14 日です。", sent_text: null, sources: [], reason: null, auto: null, ...more,
 })
 
 let ctx: ReactMentionsContextType

@@ -1,15 +1,21 @@
-import { ArrowRight, AtSign, Check, CircleHelp, CircleSlash, FileText, Loader2, Send, TriangleAlert, X } from "lucide-react"
+import { useState } from "react"
+import { ArrowRight, AtSign, Check, CircleHelp, CircleSlash, FileText, Loader2, Send, TriangleAlert, X, Zap } from "lucide-react"
 
 import { AGENTS } from "@/components/ai-agent/agents"
 import { Notice } from "@/components/ai-agent/notice"
 import { StatusNote } from "@/components/ai-agent/status-note"
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import type { MentionWatch } from "@/hooks/useReactMentions"
-import { mentionText, needsUser, type Mention, type MentionAction, type MentionStatus } from "@/lib/react-mentions"
+import { mentionText, needsUser, type Mention, type MentionAction, type MentionAuto, type MentionStatus } from "@/lib/react-mentions"
 import { renderUiMessage, translate as uiT } from "@/lib/i18n"
 import type { UiMessageKey, UiText } from "@/lib/ui-message"
 import { cn } from "@/lib/utils"
@@ -27,12 +33,61 @@ const STATUS_LABEL: Record<MentionStatus, UiMessageKey> = {
   discarded: "返信しない",
 }
 
+/** 即時返答にしていたが、自動では送らずに確認に回した理由。 */
+const HELD_REASON: Record<Exclude<MentionAuto, "sent">, UiMessageKey> = {
+  before_switch: "すぐ返信にする前か、doggies を閉じていた間に届いたメンションです。",
+  too_late: "メンションから 10 分を過ぎてから、下書きができました。",
+  connection_changed: "受け取った後に、チャットの宛先の設定が変わりました。",
+  checks_failed: "送る前の検査で止めました。下書きの文を確かめてください。",
+}
+const isHeld = (m: Mention): boolean => m.status === "draft" && m.auto !== null && m.auto !== "sent"
+const statusLabel = (m: Mention): UiMessageKey =>
+  m.status === "sent" && m.auto === "sent" ? "自動で送信済み" : isHeld(m) ? "確認に回しました" : STATUS_LABEL[m.status]
+
 const timeOf = (at: string) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
 const firstLine = (m: Mention) => mentionText(m).split("\n")[0]
 
-/** watch が動いているかと、止める・再開する操作。 */
-export function MentionWatchBar({ watch, onStop, onResume, className }: {
+/** 返し方の切り替え。すぐ返信にするときだけ、何が起きるかを示してもう一度押してもらう。戻すときは聞かない。 */
+function ReplyModeSwitch({ instant, onChange }: { instant: boolean; onChange: (instant: boolean) => void }) {
+  const [asking, setAsking] = useState(false)
+  return (
+    <>
+      <Tabs value={instant ? "instant" : "confirm"} activationMode="manual"
+        onValueChange={(next) => (next === "instant" ? setAsking(true) : onChange(false))}>
+        <TabsList aria-label={uiT("返し方")} className="h-8">
+          <TabsTrigger value="confirm" className="px-3 text-xs">{uiT("確かめてから送る")}</TabsTrigger>
+          <TabsTrigger value="instant" className="px-3 text-xs">{uiT("すぐ返信する")}</TabsTrigger>
+        </TabsList>
+      </Tabs>
+      <AlertDialog open={asking} onOpenChange={setAsking}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{uiT("確かめずに、すぐ返信しますか？")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {uiT("自分がメンションすると、doggies が作った答えを確かめずにスレッドへ送ります。案件の資料の内容が、チャンネルの全員に見えます。社外の人がいるチャンネルでも同じです。")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <ul className="list-disc space-y-1.5 pl-5 text-sm text-muted-foreground">
+            <li>{uiT("送るのは、切り替えた後に届いたメンションだけです。それより前や、doggies を閉じていた間・止めていた間のメンションは、下書きにして確認を待ちます。")}</li>
+            <li>{uiT("メンションから 10 分を過ぎた物と、送る前の検査で止めた物も、送らずに下書きにします。")}</li>
+            <li>{uiT("この端末の、この案件だけに効きます。")}</li>
+          </ul>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{uiT("キャンセル")}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => onChange(true)}>{uiT("すぐ返信にする")}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  )
+}
+
+/** watch が動いているかと、止める・再開する操作、返し方の切り替え（`onInstantChange` を渡したときだけ）。 */
+export function MentionWatchBar({ watch, instant = false, onInstantChange, onStop, onResume, className }: {
   watch: MentionWatch
+  /** 即時返答（確かめずに送る）にしている。 */
+  instant?: boolean
+  onInstantChange?: (instant: boolean) => void
   onStop: () => void
   onResume: () => void
   className?: string
@@ -47,7 +102,7 @@ export function MentionWatchBar({ watch, onStop, onResume, className }: {
       case "blocked": return uiT("設定が足りないので、メンションを見られません")
       case "retrying": return uiT("メンションを受け取れませんでした")
       case "exited": return uiT(watch.restarting ? "メンションの見張りが止まりました" : "メンションの見張りが続けて止まりました")
-      default: return uiT("メンションを見ています")
+      default: return uiT(instant ? "メンションにすぐ返信しています" : "メンションを見ています")
     }
   })()
   const hint = (() => {
@@ -56,7 +111,9 @@ export function MentionWatchBar({ watch, onStop, onResume, className }: {
       case "busy": return uiT("そちらが終わると、ここで見始めます。")
       case "retrying": return uiT("間隔を空けて、自動でもう一度試します。")
       case "exited": return uiT(watch.restarting ? "1 分後に、もう一度起動します。" : "「再開」を押すと、もう一度起動します。")
-      case "watching": return uiT("自分が送ったメンションに返信の下書きを作ります。「スレッドに送る」を押すまで投稿しません。")
+      case "watching": return uiT(instant
+        ? "自分が送ったメンションに、確かめずにスレッドへ返信します。チャンネルの全員に見えます。"
+        : "自分が送ったメンションに返信の下書きを作ります。「スレッドに送る」を押すまで投稿しません。")
       default: return null
     }
   })()
@@ -65,7 +122,9 @@ export function MentionWatchBar({ watch, onStop, onResume, className }: {
       <div className="flex items-start gap-2">
         {watch.state === "exited" || watch.state === "retrying" || watch.state === "blocked"
           ? <TriangleAlert className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-          : <AtSign className="mt-0.5 size-4 shrink-0 text-muted-foreground" />}
+          : instant && watch.state === "watching"
+            ? <Zap className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            : <AtSign className="mt-0.5 size-4 shrink-0 text-muted-foreground" />}
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium">{title}</p>
           {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
@@ -79,6 +138,7 @@ export function MentionWatchBar({ watch, onStop, onResume, className }: {
           <Notice role="alert">{renderUiMessage(watch.message)}</Notice>
         </div>
       )}
+      {onInstantChange && <div className="pt-2 pl-6"><ReplyModeSwitch instant={instant} onChange={onInstantChange} /></div>}
     </section>
   )
 }
@@ -136,7 +196,7 @@ export function MentionList({ mentions, unreadable = false, selectedId, onSelect
                 <span className="min-w-0 flex-1">
                   <span className={cn("block truncate", needsUser(m) && "font-medium text-foreground")}>{firstLine(m)}</span>
                   <span className="block truncate text-[11px]">
-                    {timeOf(m.at)}・<span className={cn(m.status === "unconfirmed" && "text-destructive")}>{uiT(STATUS_LABEL[m.status])}</span>
+                    {timeOf(m.at)}・<span className={cn(m.status === "unconfirmed" && "text-destructive")}>{uiT(statusLabel(m))}</span>
                   </span>
                 </span>
               </button>
@@ -212,6 +272,11 @@ export function MentionReview({ mention, text, onTextChange, error, onAction, on
             </p>
           )}
           {status === "failed" && <Notice>{uiT("下書きを作れませんでした。チャットで直接返信してください。")}</Notice>}
+          {isHeld(mention) && (
+            <StatusNote tone="muted" role="status">
+              {uiT("自動では送らず、確認に回しました。")}{uiT(HELD_REASON[mention.auto as Exclude<MentionAuto, "sent">])}
+            </StatusNote>
+          )}
 
           {mention.question && (
             <section className="space-y-1.5">
@@ -236,7 +301,7 @@ export function MentionReview({ mention, text, onTextChange, error, onAction, on
             </section>
           ) : shown && (
             <section className="space-y-1.5">
-              <h3 className={LABEL}>{uiT(status === "sent" ? "送った返信" : status === "discarded" ? "送らなかった下書き" : status === "sending" ? "送っている返信" : "送ろうとした返信")}</h3>
+              <h3 className={LABEL}>{uiT(status === "sent" ? (mention.auto === "sent" ? "自動で送った返信" : "送った返信") : status === "discarded" ? "送らなかった下書き" : status === "sending" ? "送っている返信" : "送ろうとした返信")}</h3>
               <p className="rounded-xl border border-border px-4 py-3 text-sm whitespace-pre-wrap wrap-anywhere">{shown}</p>
             </section>
           )}

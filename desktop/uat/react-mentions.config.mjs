@@ -3,7 +3,8 @@
 // （CLI・LLM・チャットは起動しない）。メンションの行は react list --json の 1 行と同じ形。
 //
 // 起動: npm run dev -- --config uat/react-mentions.config.mjs --port <endpoints.desktop_dev の port>
-// 画面: /uat/react-mentions.html?s=standby|live|review&lang=ja|en&theme=light|dark
+// 画面: /uat/react-mentions.html?s=standby|live|review|instant|instant-ask|instant-review&lang=ja|en&theme=light|dark
+//   instant は即時返答にした案件、instant-ask は切り替えの確認、instant-review は確認に回した下書きを開く（第 5 段）。
 //   review は live の画面で「確認待ちのメンション」の 1 行を押すと開く（ページが自動で押す）。
 import path from 'node:path'
 import { defineConfig } from 'vite'
@@ -116,7 +117,7 @@ export const canReceiveMentions=()=>true;
 const PROJECT={name:'サンプル案件',path:'/tmp/react-mentions-uat/sample'};
 export function useProjects(){return {projects:[PROJECT]}}
 const at=(t)=>'2026-12-15T'+t+':00+09:00';
-const base={connector:'slack',sha256:'x',request:'',dog:null,route:null,thread_messages:1,question:null,thread_notes:[],answer:null,sent_text:null,sources:[],reason:null};
+const base={connector:'slack',sha256:'x',request:'',dog:null,route:null,thread_messages:1,question:null,thread_notes:[],answer:null,sent_text:null,sources:[],reason:null,auto:null};
 const ROWS=[
   {...base,id:'1',at:at('16:43'),text:'<@U1> 初稿の期限はいつ？',request:'初稿の期限はいつ？',status:'draft',dog:'shepherd',route:'default',thread_messages:4,
     question:'初稿の期限はいつですか？',thread_notes:['初稿は 15 日までという発言がある'],
@@ -130,7 +131,20 @@ export function runReactWatch({onEvent,onStarted}){
   setTimeout(()=>{onStarted?.('claude');onEvent({event:'react_status',payload:{state:'watching',detail_code:null,message:null}})},30);
   return {stop(){}};
 }
-export async function listMentions(){return {mentions:ROWS,unreadable:new URLSearchParams(location.search).has('unreadable')}}
+// 即時返答（第 5 段）の場面の行：自動で送った物・作っている物・確認に回した物（10 分超え・切り替え前）・要確認
+const INSTANT_ROWS=[
+  {...base,id:'7',at:at('16:52'),text:'<@U1> 次回の定例はいつ？',request:'次回の定例はいつ？',status:'answering',dog:'shepherd',route:'default'},
+  {...base,id:'1',at:at('16:43'),text:'<@U1> 初稿の期限はいつ？',request:'初稿の期限はいつ？',status:'sent',auto:'sent',dog:'shepherd',route:'default',thread_messages:4,
+    question:'初稿の期限はいつですか？',thread_notes:['初稿は 15 日までという発言がある'],
+    answer:'初稿の期限は 12/14 です。12/13 の議事録で 1 日前倒しになっています。',sent_text:'初稿の期限は 12/14 です。12/13 の議事録で 1 日前倒しになっています。',
+    sources:['1_Communication/Minutes/20261213_チャット.md']},
+  {...base,id:'2',at:at('16:20'),text:'<@U1> 先方の窓口は誰になった？',request:'先方の窓口は誰になった？',status:'draft',auto:'too_late',dog:'shepherd',route:'default',thread_messages:2,
+    question:'先方の窓口は誰になりましたか？',answer:'先方の窓口は、12/10 のキックオフから営業企画部の山田さんです。',sources:['1_Communication/Minutes/20261210_キックオフ.md']},
+  {...base,id:'3',at:at('14:05'),text:'<@U1> /shepherd 会場はどこに決まった？',request:'会場はどこに決まった？',status:'unconfirmed',dog:'shepherd',route:'named',answer:'会場は本社 3 階です。',sent_text:'会場は本社 3 階です。'},
+  {...base,id:'6',at:at('09:10'),text:'<@U1> 予算の上限はいくら？',request:'予算の上限はいくら？',status:'draft',auto:'before_switch',dog:'shepherd',route:'default',
+    question:'予算の上限はいくらですか？',answer:'予算の上限は 1,200 万円です。',sources:['1_Communication/Minutes/20261212_チャット.md']},
+];
+export async function listMentions(){return {mentions:scene==='instant'||scene==='instant-review'?INSTANT_ROWS:ROWS,unreadable:new URLSearchParams(location.search).has('unreadable')}}
 export async function replyMention(){return {status:'sent',reason:null,message:null}}
 `
 

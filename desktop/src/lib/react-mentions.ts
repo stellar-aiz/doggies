@@ -29,7 +29,14 @@ export type Mention = {
   sent_text: string | null
   sources: string[]
   reason: string | null
+  /**
+   * 即時返答（#177 第 5 段）の結果。`sent` は確かめずに自動で送った。ほかは即時返答にしていたが自動では送らず、確認に回した
+   * 理由（`react watch` が決める）。即時返答にしていなかったときと、利用者がもう片付けていたときは null。
+   */
+  auto: MentionAuto | null
 }
+export type MentionAuto = 'sent' | 'before_switch' | 'too_late' | 'connection_changed' | 'checks_failed'
+
 export type MentionAction = 'send' | 'resend' | 'delivered' | 'discard'
 
 /** 利用者の確認を待っている状態。タブと一覧の数字はこれを数える。 */

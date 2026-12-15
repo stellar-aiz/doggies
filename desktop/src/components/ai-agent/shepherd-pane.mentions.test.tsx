@@ -96,7 +96,7 @@ const row = (more: Partial<Mention> = {}): Mention => ({
   id: "m1", connector: "any-chat", sha256: "aa", at: "2026-12-15T16:43:00+09:00", text: "<@U1> 初稿の期限はいつ？", request: "初稿の期限はいつ？",
   dog: "shepherd", route: "default", thread_messages: 4, status: "draft", question: "初稿の期限はいつですか？",
   thread_notes: ["初稿は 15 日までという発言がある"], answer: "初稿の期限は 12/14 です。", sent_text: null,
-  sources: ["1_Communication/Minutes/a.md"], reason: null, ...more,
+  sources: ["1_Communication/Minutes/a.md"], reason: null, auto: null, ...more,
 })
 const meeting = (phase: ListenSession["phase"]): ListenSession => ({
   id: "listen-1", projectDir: PROJECT, projectName: "ProjA", phase, liveStatus: "listening",
