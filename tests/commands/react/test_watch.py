@@ -38,6 +38,8 @@ if plan.get("crash"):
     sys.stderr.write("Traceback: boom\n")
     sys.exit(3)
 print("not json")
+if plan.get("flood"):
+    sys.stdout.write("x" * plan["flood"] + "\n")
 event = "mention_not_answered" if "not_answered" in plan else "mention_answered"
 payload = plan.get("not_answered") or {"answer": plan.get("answer", "15 日です。"), **plan.get("extra", {})}
 print(json.dumps({"event": event, "payload": payload}, ensure_ascii=False))
@@ -407,3 +409,21 @@ def test_check_on_stdin_nudges_the_arrivals(desk: Desk) -> None:
     stdin.close()
     thread.join(10)
     assert watch.stopping
+
+
+def test_a_dog_that_prints_a_lot_is_read_only_up_to_the_limit(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """犬の出力は末尾の上限までしか持たない。結果の行は最後なので、それでも下書きになる。"""
+    monkeypatch.setattr(watch_module, "_MAX_OUTPUT", 4096)
+    desk.dog(flood=200_000)
+    desk.watch()
+    assert desk.answer()["status"] == "draft"
+    (answered,) = [e["payload"] for e in desk.logs()[1] if e["event"] == "react_answer"]
+    assert answered["stdout_dropped"] >= 200_000 - 4096
+
+
+def test_tail_keeps_only_the_last_bytes() -> None:
+    import io
+
+    tail = watch_module._Tail(5)
+    tail.drain(io.BufferedReader(io.BytesIO(b"0123456789abc")))
+    assert (tail.data(), tail.dropped) == (b"89abc", 8)

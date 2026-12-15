@@ -83,8 +83,10 @@ LOCK_KIND = "react"
 WATCH_KEY = "watch"
 #: 犬 1 回の上限（秒）。過ぎたら止めて失敗にする。
 CHILD_TIMEOUT = 15 * 60.0
-#: 犬の標準出力の上限（バイト）。
+#: 犬の標準出力のうち、読んで持つ末尾の大きさ（バイト）。結果の行は最後に出るので、前は捨てる。
 _MAX_OUTPUT = 1024 * 1024
+#: 標準エラーのうち持つ末尾の大きさ（バイト）。例外の名前を拾うだけ。
+_MAX_STDERR = 8192
 #: 設定を直すまで、何度見に行っても同じ結果になる失敗。ほか（通信・時間切れなど）は間隔を延ばして続ける。
 NEEDS_SETUP = frozenset(
     {
@@ -357,29 +359,24 @@ class _Watch:
             record["error"] = type(exc).__name__
             return {"status": "failed", "reason": "spawn_failed"}
         child = self._child
+        pipes = _Pipes(child, (json.dumps({"request": decision.body}, ensure_ascii=False) + "\n").encode("utf-8"))
         try:
             try:
-                out, err = child.communicate(
-                    (json.dumps({"request": decision.body}, ensure_ascii=False) + "\n").encode("utf-8"),
-                    timeout=CHILD_TIMEOUT,
-                )
-            except (subprocess.TimeoutExpired, OSError) as exc:
+                child.wait(timeout=CHILD_TIMEOUT)
+            except subprocess.TimeoutExpired as exc:
                 record |= {"error": type(exc).__name__, "killed": kill_tree(child.pid, posix=os.name != "nt")}
-                try:
-                    child.communicate(timeout=30)
-                except subprocess.TimeoutExpired:
+                if not pipes.join(30):
                     record["pipes_left_open"] = True  # 孫が出力を握ったまま。待たずに進む
-                return {
-                    "status": "failed",
-                    "reason": "timeout" if isinstance(exc, subprocess.TimeoutExpired) else "io_failed",
-                }
+                return {"status": "failed", "reason": "timeout"}
         finally:
             with self._lock:
                 self._child = None
-        record["returncode"] = child.returncode
+        if not pipes.join(30):
+            record["pipes_left_open"] = True  # 犬は終わったが、孫が出力を握ったまま。読めた分で判断する
+        record |= {"returncode": child.returncode, "stdout_dropped": pipes.out.dropped or None}
         if self.stopping:
             return {"status": "stopped", "reason": "stopped"}
-        return _read_result(out, err, record)
+        return _read_result(pipes.out.data(), pipes.err, record)
 
     # --- 記録と状態 ---
 
@@ -407,10 +404,70 @@ def _spawn(argv: list[str]) -> subprocess.Popen[bytes]:
     )
 
 
-def _read_result(out: bytes, err: bytes, record: dict[str, Any]) -> dict[str, Any]:
+class _Tail:
+    """読んだバイト列の末尾 ``limit`` バイトだけを持つ（犬の出力が大きくても、メモリに全部は載せない）。"""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.buffer = bytearray()
+        self.dropped = 0
+
+    def drain(self, stream: Any) -> None:
+        try:
+            while chunk := stream.read1(65536) if hasattr(stream, "read1") else stream.read(65536):
+                self.buffer += chunk
+                if (over := len(self.buffer) - self.limit) > 0:
+                    del self.buffer[:over]
+                    self.dropped += over
+        except (OSError, ValueError):
+            pass  # 閉じられた・壊れた。読めた分で判断する
+        finally:
+            stream.close()
+
+    def data(self) -> bytes:
+        return bytes(self.buffer)
+
+
+class _Pipes:
+    """犬の標準入力に書いて閉じ、標準出力と標準エラーを上限付きで読み続ける。
+
+    ``communicate`` は出力を全部メモリに読むので使わない。"""
+
+    def __init__(self, child: subprocess.Popen[bytes], data: bytes) -> None:
+        self.out = _Tail(_MAX_OUTPUT)
+        self.err = _Tail(_MAX_STDERR)
+        self.threads = [
+            threading.Thread(target=self._write, args=(child.stdin, data), daemon=True),
+            threading.Thread(target=self.out.drain, args=(child.stdout,), daemon=True),
+            threading.Thread(target=self.err.drain, args=(child.stderr,), daemon=True),
+        ]
+        for thread in self.threads:
+            thread.start()
+
+    @staticmethod
+    def _write(stdin: Any, data: bytes) -> None:
+        try:
+            stdin.write(data)
+        except OSError:
+            pass  # 犬が読まずに終わった。結果の行が無ければ no_result になる
+        finally:
+            try:
+                stdin.close()
+            except OSError:
+                pass
+
+    def join(self, timeout: float) -> bool:
+        """読み終わるまで最大 ``timeout`` 秒待つ。読み終えたら真。"""
+        deadline = time.monotonic() + timeout
+        for thread in self.threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        return not any(thread.is_alive() for thread in self.threads)
+
+
+def _read_result(out: bytes, err: _Tail, record: dict[str, Any]) -> dict[str, Any]:
     """犬の標準出力の最後の結果の行。"""
     result: dict[str, Any] | None = None
-    for line in out[-_MAX_OUTPUT:].decode("utf-8", "replace").splitlines():
+    for line in out.decode("utf-8", "replace").splitlines():
         try:
             row = json.loads(line)
         except ValueError:
@@ -419,7 +476,7 @@ def _read_result(out: bytes, err: bytes, record: dict[str, Any]) -> dict[str, An
             result = row
     if result is None or not isinstance(result.get("payload"), dict):
         # 犬が結果を返さずに終わった。本文が混ざりうるので、traceback の例外の名前と大きさだけを残す
-        record |= {"stderr_bytes": len(err), "exception": _exception_name(err)}
+        record |= {"stderr_bytes": len(err.buffer) + err.dropped, "exception": _exception_name(err.data())}
         return {"status": "failed", "reason": "no_result"}
     payload = result["payload"]
     if result["event"] == "mention_not_answered":
@@ -451,7 +508,7 @@ def _strings(value: object, limit: int) -> list[str]:
 
 def _exception_name(err: bytes) -> str | None:
     """標準エラーの最後の ``SomeError: …`` の、例外の名前だけ。"""
-    for line in reversed(err[-8192:].decode("utf-8", "replace").splitlines()):
+    for line in reversed(err.decode("utf-8", "replace").splitlines()):
         name = line.split(":", 1)[0].strip()
         if name.endswith(("Error", "Exception", "Interrupt", "Exit")) and name.replace(".", "").isidentifier():
             return name
