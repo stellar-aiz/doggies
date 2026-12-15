@@ -124,10 +124,10 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 止めた後に始めなかった 1 件は ``*_failed`` の理由 ``halted``、利用上限で落ちた 1 件は理由 ``provider_limit``、
 提供元の混雑で落ちた 1 件は理由 ``provider_rate_limited`` で出る。
 Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する（doctor は読まない）。
-``arrived``（到達）・``skipped=busy``（整備中）・``due due=… reason=…``（CLI の答え）・``due skipped=busy``・
-``due_failed detail=…``・``started``・``stop_requested``・``finished outcome=…``（``done``・``unfinished``・
-``stopped``・``closed_without_result``・``failed detail=…``）・``stop_recorded recorded=…``・
-``stop_record_failed detail=…``・``context_tidy_start_failed chat=…``（#3735）。各行の末尾に ``project=`` が付く。
+``arrived``・``skipped=busy``・``due due=… reason=…``・``due skipped=busy``・``due_failed detail=…``・
+``started trigger=auto|manual``・``manual skipped=busy``（#226）・``stop_requested``・``finished outcome=…``（手動は
+``trigger=manual status=…`` が前に付く。``done``・``unfinished``・``stopped``・``closed_without_result``・``failed``）・
+``stop_recorded``（自動だけ）・``stop_record_failed``・``context_tidy_start_failed``（#3735）。末尾に ``project=``。
 Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[doberman-history]`` を確認する（#189）。
 ``started reason=first``（初回・失敗後）・``started reason=retry``（再試行）・``started reason=unlisted``
 （一覧に無い終了済みの会話を選んだ）・``reused``（取得済みの一覧を使い回した）・``skipped=loading``（取得中）・

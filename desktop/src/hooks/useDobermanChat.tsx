@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect } from 'react'
 import { translate as uiT } from '@/lib/i18n'
-import type { DobermanConversation, DobermanHistory, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
+import type { DobermanConversation, DobermanHistory, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolAllResult, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
  * 整備（`patrol`、#3208）の 1 実行。結果は次の実行を始めるまで残す。
@@ -17,8 +17,21 @@ export type DobermanPatrolJob = {
   result?: DobermanPatrolResult
   error?: string
 }
-/** 自動整備（`patrol --all`、#3489）の 1 実行。終わったら消える（「作業」の一覧では終了の行に移る）。 */
-export type DobermanAutoPatrolJob = { status: 'running' | 'stopping'; startedAt: number }
+/**
+ * 一括整備（`patrol --auto`・`--all`、#3489）の 1 実行。終わったら消える（「作業」の一覧では終了の行に移る）。
+ * manual は利用者が「今すぐ整備する」で始めた手動の実行（#226）。自動と同じく案件ごとに 1 本で、ほかの整備と重ねない。
+ */
+export type DobermanAutoPatrolJob = { status: 'running' | 'stopping'; startedAt: number; manual?: boolean }
+/**
+ * 手動の一括整備（#226）の終わり方。次に押すまで残す。completed は CLI が完了と答えた（対象に left・rejected が
+ * 残りうる）、unfinished は止まった対象がある、busy はほかの整備が動いていて始めなかった。
+ */
+export type DobermanManualPatrol = {
+  status: 'completed' | 'unfinished' | 'stopped' | 'failed' | 'busy'
+  finishedAt: number
+  result?: DobermanPatrolAllResult
+  error?: string
+}
 export type DobermanProposalStatus =
   | { status: DobermanProposalCheck }
   | { status: 'reply_pending'; chatKey: string; consent: DobermanWaiting['consent']; revision?: string | null }
@@ -94,6 +107,9 @@ export type DobermanChatContextType = {
    */
   autoPatrols: Record<string, DobermanAutoPatrolJob>
   stopAutoPatrol: (projectDir: string) => void
+  /** 「今すぐ整備する」（#226）。動いている整備があれば始めない。止めるのは stopAutoPatrol。 */
+  startManualPatrol: (projectDir: string) => void
+  manualPatrols: Record<string, DobermanManualPatrol>
 }
 /** 保存済みの本文の 1 件（#183）。 */
 export type DobermanSavedTurnsEntry = { fresh: boolean; loading: boolean; turns?: DobermanSavedTurn[]; complete: boolean; error?: string }

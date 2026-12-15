@@ -183,7 +183,7 @@ describe("整備の helper（#3208）", () => {
     emits(envelope("patrol_all_completed", { outcome: "done" }))
     const onResult = vi.fn()
     runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", onResult, onClose: vi.fn(), onError: vi.fn() })
-    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith("done"))
+    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith({ outcome: "done" }))
     expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "patrol", "--backend", "codex", "--auto", "--json", "--", "/project"])
   })
 
