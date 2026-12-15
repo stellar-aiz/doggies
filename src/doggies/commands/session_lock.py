@@ -380,6 +380,8 @@ _SESSION_KINDS: dict[str, tuple[re.Pattern[str], Path, str]] = {
     "doberman-context": (re.compile(r"context-files\Z"), Path(".doggies/chat/doberman/session-locks"), "doberman"),
     "doberman-patrol": (re.compile(r"patrol\Z"), Path(".doggies/doberman"), "doberman"),
     "shepherd": (re.compile(r"[0-9]{8}-[0-9]{6}\Z"), Path(".doggies/shepherd/session-locks"), "shepherd"),
+    # Chat mentions (#177): one per mention (``sk1-…``) and one watch per project (``watch``). Not a dog.
+    "react": (re.compile(r"sk1-[0-9a-f]{32}\Z|watch\Z"), Path(".doggies/react/session-locks"), "react"),
 }
 
 

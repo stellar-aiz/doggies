@@ -85,6 +85,20 @@ def test_shared_modules_do_not_import_dogs() -> None:
     assert offenders == [], "共有モジュールが犬へ依存している:\n" + "\n".join(offenders)
 
 
+def test_react_imports_no_dog() -> None:
+    """メンションに応える共通部分 ``commands/react/``（#177）は、どの犬も import しない。
+
+    犬はコマンドとして起動する。
+    """
+    offenders = [
+        f"{path.name} -> {module}"
+        for path in sorted((COMMANDS_ROOT / "react").rglob("*.py"))
+        for module in _imported_modules(path)
+        if _dog_of(module) is not None
+    ]
+    assert offenders == [], "react が犬へ依存している:\n" + "\n".join(offenders)
+
+
 def test_work_tools_import_only_doberman_records() -> None:
     """犬の名前を持たない ``commands/work/``（#3699）が import する犬は、Doberman の安全な読み書き ``records`` だけ。"""
     imported = set()

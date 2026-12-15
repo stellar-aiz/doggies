@@ -1,0 +1,450 @@
+"""``doggies react watch``: メンションを受け取り、渡す先を決め、犬に答えを作らせ、下書きとして置き続ける（#177）。
+
+利用者が Desktop で案件を開いている間、Desktop が 1 つ起動する。**標準入力が閉じたら終わる**（Desktop が落ちても
+残らない）。終わるときは、答えを作っている犬のプロセスも止める。送信はしない（送るのは ``react reply``）。
+
+**流れ**（1 回の「見に行く」ごと。いつ見に行くかは ``arrivals``）:
+
+1. メンションの能力を持つ connector ごとに、新しいメンションを受け取る（``services/connector_mentions``）
+2. 置き場から、まだ応えていない本人のメンションを古い順に拾う
+3. 依頼から渡す先を決める（``routing.route``）。案内になれば、犬を起動せずにその文を下書きにする
+4. 犬のコマンドを別のプロセスで起動し、答えを受け取る（下の「犬との約束」）。答えを検査し（``outgoing``）、下書きに
+   する。答え作りは 1 件ずつ
+
+**犬との約束**: react は犬のコードを import しない。応えられる犬の表（``routing.Responder``）の ``argv`` に
+``<案件> --mention <案件からの相対パス>:<sha256> --json`` を足して起動し、標準入力に ``{"request": 依頼}`` の 1 行を
+渡して閉じる（依頼は ``/名前`` を除いた残り）。犬は、react が確かめたメンションのファイルを読み、答えを標準出力の
+JSON の行（envelope）で返す。最後の ``mention_answered``（``answer``、任意で ``sources``・``question``・
+``thread_notes``）か ``mention_not_answered``（``reason``、任意で ``not_started``）を使う。犬は答えのファイルを
+書かない。
+**状態を書くのは react だけ**。
+
+**標準入力**（JSON の 1 行ずつ）: ``{"command": "check"}`` で待たずに見に行く。ほかは記録して無視する。
+
+**標準出力**（``--json``。envelope の 1 行ずつ）: ``react_status``（``state``: ``watching`` / ``busy``（同じ案件の
+watch がほかで動いている）/ ``not_configured`` / ``blocked``（設定を直すまで同じ結果）/ ``retrying``。変わった
+ときだけ）、
+``react_received``（新しく受け取った）、``react_answering``、``react_drafted``（``status``: ``draft`` / ``failed``）、
+``react_stopped``。メンションの本文と答えの文は出さない（一覧は ``react list`` で読む）。
+
+**二重に作らない**: 同じ端末で同じ案件の watch は 1 つだけ（鍵 ``watch``）。メンションごとにも鍵を取り
+（``react reply`` と同じ鍵）、犬を起動する前に ``failed``（``interrupted``）と書いておく。途中で落ちても数えられ、
+:data:`~doggies.services.connector_mentions.MAX_ATTEMPTS` 回で打ち切る。LLM につながらなかった失敗
+（``not_started``）と、watch を止めた回は数えない。
+
+**記録**: 動いている間で 1 つの RunLog（``.doggies/logs/react/<時刻>-watch/``）。受け取りの記録
+（``connector_mentions``・``connector_call``）は回ごとに残る。react の記録は ``react_watch``（始まり・終わり・状態の
+変化）、``react_round``（受け取った・拾った数があった回だけ）、``react_answer``（1 件ごと。渡した先・決め方・結果）。
+本文・名前・ID は残さない。語彙の手引きは ``core/doctor/shared/react.md``。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, TextIO
+
+from rich.console import Console
+from rich.markup import escape
+
+from doggies.commands.console_encoding import MARK_NG, MARK_OK
+from doggies.commands.conversation_screen import kill_tree
+from doggies.commands.jsonl_wire import write_utf8_line
+from doggies.commands.react.arrivals import Arrivals, Polling
+from doggies.commands.react.outgoing import ANSWER_LIMIT, rejection, visible
+from doggies.commands.react.routing import Guide, Responder, Route, route
+from doggies.commands.session_lock import SessionBusy, SessionLock, SessionLockError, acquire_session_lock
+from doggies.services.connector_mentions import (
+    Found,
+    answer_path,
+    answer_state,
+    find_unanswered,
+    read_checked,
+    receive_mentions,
+    write_answer,
+)
+from doggies.services.connector_store import MENTIONS, ConnectorEntry, ConnectorError, providers
+from doggies.services.jsonl_envelope import envelope
+from doggies.services.runlog import RunLog
+
+console = Console(highlight=False, stderr=True)
+_STAGE = "react"
+#: 鍵の種類（``session_lock._SESSION_KINDS``）。
+LOCK_KIND = "react"
+WATCH_KEY = "watch"
+#: 犬 1 回の上限（秒）。過ぎたら止めて失敗にする。
+CHILD_TIMEOUT = 15 * 60.0
+#: 犬の標準出力の上限（バイト）。
+_MAX_OUTPUT = 1024 * 1024
+#: 設定を直すまで、何度見に行っても同じ結果になる失敗。ほか（通信・時間切れなど）は間隔を延ばして続ける。
+NEEDS_SETUP = frozenset(
+    {
+        *("no_user_id", "user_id_undeclared", "missing_settings", "settings_unreadable", "invalid"),
+        *("no_capability", "unsafe_path", "auth_failed", "permission_denied", "destination_not_found"),
+        *("unsupported", "invalid_request"),
+    }
+)
+#: この端末でチャットの設定をしていない。画面には出さない。
+_NOT_CONFIGURED = frozenset({"missing_settings", "no_connector"})
+#: 犬が返す理由の名前の形。
+_REASON_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_")
+
+Emit = Callable[[str, dict[str, Any]], None]
+
+
+def mention_key(mention: Path) -> str:
+    """メンション 1 件の鍵の名前（``react reply`` と同じ）。"""
+    return f"sk1-{mention.stem}"
+
+
+def run_watch(
+    dir: str,
+    *,
+    responders: Mapping[str, Responder],
+    default: str,
+    known: tuple[str, ...],
+    json_output: bool,
+    arrivals: Arrivals | None = None,
+    stdin: TextIO | None = None,
+) -> int:
+    """標準入力が閉じるまで動く。``responders`` は応えられる犬、``known`` は犬の名前の全部。"""
+    project = Path(dir).resolve()
+    if not project.is_dir():
+        console.print(f"[red]フォルダがありません: {escape(dir)}[/]")
+        return 1
+    watch = _Watch(project, dict(responders), default, known, arrivals or Polling(), _emitter(json_output))
+    with RunLog(cwd=project, dog="react", run_kind="watch") as runlog:
+        watch.runlog = runlog
+        reader = threading.Thread(target=watch.read_commands, args=(stdin or sys.stdin,), daemon=True)
+        reader.start()
+        watch.run()
+    return 0
+
+
+def _emitter(json_output: bool) -> Emit:
+    if not json_output:
+        return lambda _event, _payload: None
+    return lambda event, payload: write_utf8_line(sys.stdout, json.dumps(envelope(event, payload), ensure_ascii=False))
+
+
+@dataclass
+class _Watch:
+    project: Path
+    responders: dict[str, Responder]
+    default: str
+    known: tuple[str, ...]
+    arrivals: Arrivals
+    emit: Emit
+    runlog: RunLog | None = None
+    stopping: bool = False
+    rounds: int = 0
+    quiet_rounds: int = 0
+    _status: tuple[str, str | None] | None = None
+    _child: subprocess.Popen[bytes] | None = None
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    # --- 標準入力 ---
+
+    def read_commands(self, stdin: TextIO) -> None:
+        """標準入力の指示を読む。閉じたら止める。"""
+        try:
+            for line in stdin:
+                try:
+                    command = json.loads(line).get("command")
+                except (ValueError, AttributeError):
+                    command = None
+                if command == "check":
+                    self.arrivals.nudge()
+                else:
+                    self._event("react_watch", status="command_ignored", level="warn")
+        except (OSError, ValueError):
+            pass  # 読めなくなったら、閉じたのと同じに扱う
+        self.stop("stdin_closed")
+
+    def stop(self, reason: str) -> None:
+        """止める。答えを作っている犬がいれば、そのプロセスも止める。"""
+        with self._lock:
+            if self.stopping:
+                return
+            self.stopping = True
+            child = self._child
+        self._event("react_watch", status="stopping", reason=reason)
+        self.arrivals.close()
+        if child is not None and child.poll() is None:
+            self._event("react_watch", status="child_killed", **kill_tree(child.pid, posix=os.name != "nt"))
+
+    # --- 本体 ---
+
+    def run(self) -> None:
+        self._event("react_watch", status="started", responders=sorted(self.responders), default=self.default)
+        with self._watch_lock() as held:
+            if held:
+                # 状態は 1 回見に行った結果から出す（設定の無い案件で、一瞬「見ている」と出さない）
+                while self.arrivals.wait():
+                    ok = self._round()
+                    self.arrivals.settled(ok)
+        self._event("react_watch", status="stopped", rounds=self.rounds, quiet_rounds=self.quiet_rounds)
+        self.emit("react_stopped", {"rounds": self.rounds})
+
+    @contextmanager
+    def _watch_lock(self) -> Iterator[bool]:
+        """同じ案件の watch を 1 つにする。ほかで動いていれば知らせて、空くまで待つ。取れずに終われば偽。"""
+        lock: SessionLock | None = None
+        while lock is None:
+            try:
+                lock = acquire_session_lock(self.project, WATCH_KEY, dog=LOCK_KIND)
+            except SessionBusy:
+                self._set_status("busy")
+            except SessionLockError as exc:
+                self._set_status("blocked", str(exc), "同じ案件の見張りを 1 つにする鍵を取れません")
+            if lock is None and not self.arrivals.wait():
+                yield False
+                return
+        try:
+            yield True
+        finally:
+            lock.release()
+
+    def _round(self) -> bool:
+        """1 回見に行く。受け取りに失敗した connector があれば偽。"""
+        self.rounds += 1
+        entries = providers(MENTIONS)
+        if not entries:
+            self._set_status("not_configured", "no_connector")
+            self.quiet_rounds += 1
+            return True
+        ok, notable, failure = True, False, None
+        counts: dict[str, dict[str, Any]] = {}
+        found: list[tuple[ConnectorEntry, Found]] = []
+        for entry in entries:
+            received = self._receive(entry)
+            counts[entry.name] = received
+            ok = ok and received["ok"]
+            if not received["ok"]:
+                failure = failure or received
+            notable = notable or any(received.get(key) for key in ("received", "others", "expired", "duplicates"))
+            try:
+                unanswered = find_unanswered(self.project, entry)
+            except ConnectorError as exc:
+                counts[entry.name] |= {"ok": False, "detail_code": exc.detail_code}
+                failure = failure or {"detail_code": exc.detail_code, "message": exc.message}
+                ok = False
+                continue
+            counts[entry.name] |= {"found": len(unanswered.mentions), "skipped": unanswered.skipped}
+            found += [(entry, item) for item in unanswered.mentions]
+            notable = notable or bool(unanswered.mentions)
+        self._set_status(*self._judge(failure, counts))
+        if notable or not ok:
+            self._event("react_round", round=self.rounds, connectors=counts, level="info" if ok else "warn")
+        else:
+            self.quiet_rounds += 1
+        for entry, item in found:
+            # LLM につながらないなら、残りもつながらない。次の回に古い順から続ける
+            if self.stopping or self._answer(entry, item) == "not_started":
+                break
+        return ok
+
+    def _judge(self, failure: dict[str, Any] | None, counts: dict[str, dict[str, Any]]) -> tuple[str, ...]:
+        """状態と、その理由・文。全部の connector が同じ設定の不足なら ``not_configured`` / ``blocked``。"""
+        if failure is None:
+            return ("watching",)
+        codes = [c.get("detail_code") for c in counts.values() if not c.get("ok")]
+        message = str(failure.get("message") or "")
+        if len(codes) == len(counts) and all(code in _NOT_CONFIGURED for code in codes):
+            return ("not_configured", str(codes[0]))
+        if len(codes) == len(counts) and all(code in NEEDS_SETUP for code in codes):
+            return ("blocked", str(codes[0]), message)
+        return ("retrying", str(failure.get("detail_code")), message)
+
+    def _receive(self, entry: ConnectorEntry) -> dict[str, Any]:
+        try:
+            received = receive_mentions(self.project, entry, dog=_STAGE)
+        except ConnectorError as exc:
+            return {"ok": False, "detail_code": exc.detail_code, "message": exc.message}
+        result = {
+            "ok": True,
+            "received": len(received.placed),
+            "others": received.others,
+            "expired": received.expired,
+            "duplicates": received.duplicates,
+            "start": received.start,
+        }
+        if received.placed:
+            self.emit("react_received", {"connector": entry.name, "received": len(received.placed)})
+        return result
+
+    # --- 1 件 ---
+
+    def _answer(self, entry: ConnectorEntry, item: Found) -> str:
+        """1 件に答え、結果の名前（:meth:`_answer_locked`。鍵が空かなければ ``busy``）を返す。"""
+        started = time.monotonic()
+        target = answer_path(item.path)
+        record: dict[str, Any] = {"connector": entry.name, "mention": item.path.stem}
+        try:
+            with acquire_session_lock(self.project, mention_key(item.path), dog=LOCK_KIND):
+                outcome = self._answer_locked(item, target, record)
+        except SessionBusy:
+            outcome = "busy"
+        except (SessionLockError, OSError) as exc:
+            outcome = "failed"
+            record |= {"reason": "store_failed", "error": type(exc).__name__}
+        record |= {"outcome": outcome, "elapsed_ms": int((time.monotonic() - started) * 1000)}
+        failed = outcome == "failed"
+        self._event("react_answer", level="error" if failed else "info", **record)
+        if outcome in ("draft", "failed"):
+            payload = {"id": item.path.stem, "connector": entry.name, "dog": record.get("dog"), "status": outcome}
+            self.emit("react_drafted", {**payload, "reason": record.get("reason")})
+            told = (
+                "答えの下書きを作りました"
+                if outcome == "draft"
+                else f"答えを作れませんでした（{record.get('reason')}）"
+            )
+            console.print(f"{MARK_NG if failed else MARK_OK} {escape(told)}")
+        return outcome
+
+    def _answer_locked(self, item: Found, target: Path, record: dict[str, Any]) -> str:
+        """鍵を持って 1 件に答え、結果の名前を返す。``draft`` / ``failed`` / ``answered``（ほかが先に扱った）/
+        ``not_started`` / ``stopped``。"""
+        done, attempts = answer_state(target)
+        if done is not None:
+            record["reason"] = done
+            return "answered"
+        try:
+            mention = read_checked(item.path, item.sha256)
+        except (OSError, ValueError):
+            record["reason"] = "mention_changed"
+            write_answer(target, _failed(attempts + 1, "mention_changed"))
+            return "failed"
+        decision = route(mention["request"], self.responders, default=self.default, known=self.known)
+        if isinstance(decision, Guide):
+            record |= {"route": decision.reason, "dog": None}
+            write_answer(target, {**_base("draft", attempts + 1, None, decision.reason), "answer": decision.text})
+            return "draft"
+        kind = "named" if decision.named else "default"
+        record |= {"route": kind, "dog": decision.responder.name, "request_chars": len(decision.body)}
+        self.emit("react_answering", {"id": item.path.stem, "dog": decision.responder.name})
+        write_answer(target, _failed(attempts + 1, "interrupted", decision.responder.name, kind))
+        result = self._ask(decision, item, record)
+        if result.get("status") == "draft":
+            write_answer(target, {**_base("draft", attempts + 1, decision.responder.name, kind), **result["fields"]})
+            return "draft"
+        reason = str(result["reason"])
+        record["reason"] = reason
+        counted = attempts + (0 if result["status"] in ("not_started", "stopped") else 1)
+        write_answer(target, _failed(counted, reason, decision.responder.name, kind))
+        return "failed" if result["status"] == "failed" else str(result["status"])
+
+    def _ask(self, decision: Route, item: Found, record: dict[str, Any]) -> dict[str, Any]:
+        """犬を起動して答えを受け取る。``{"status": "draft", "fields": …}`` か ``{"status": …, "reason": …}``。"""
+        relative = item.path.relative_to(self.project).as_posix()
+        argv = [*decision.responder.argv, str(self.project), "--mention", f"{relative}:{item.sha256}", "--json"]
+        try:
+            with self._lock:
+                if self.stopping:
+                    return {"status": "stopped", "reason": "stopped"}
+                self._child = _spawn(argv)
+            child = self._child
+            try:
+                out, err = child.communicate(
+                    (json.dumps({"request": decision.body}, ensure_ascii=False) + "\n").encode("utf-8"),
+                    timeout=CHILD_TIMEOUT,
+                )
+            except subprocess.TimeoutExpired:
+                record["killed"] = kill_tree(child.pid, posix=os.name != "nt")
+                child.communicate()
+                return {"status": "failed", "reason": "timeout"}
+        except OSError as exc:
+            record["error"] = type(exc).__name__
+            return {"status": "failed", "reason": "spawn_failed"}
+        finally:
+            with self._lock:
+                self._child = None
+        record["returncode"] = child.returncode
+        if self.stopping:
+            return {"status": "stopped", "reason": "stopped"}
+        return _read_result(out, err, record)
+
+    # --- 記録と状態 ---
+
+    def _set_status(self, state: str, detail_code: str | None = None, message: str = "") -> None:
+        if self._status == (state, detail_code):
+            return
+        self._status = (state, detail_code)
+        self._event("react_watch", status="state", state=state, detail_code=detail_code)
+        self.emit("react_status", {"state": state, "detail_code": detail_code, "message": message or None})
+
+    def _event(self, event: str, *, level: str = "info", **fields: Any) -> None:
+        if self.runlog is not None:
+            self.runlog.event_sync(event, stage=_STAGE, level=level, **fields)
+
+
+def _spawn(argv: list[str]) -> subprocess.Popen[bytes]:
+    """犬を自分のプロセスグループで起動する（止めるときに、その子孫ごと止める）。"""
+    return subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=os.name != "nt",
+        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+    )
+
+
+def _read_result(out: bytes, err: bytes, record: dict[str, Any]) -> dict[str, Any]:
+    """犬の標準出力の最後の結果の行。"""
+    result: dict[str, Any] | None = None
+    for line in out[-_MAX_OUTPUT:].decode("utf-8", "replace").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("event") in ("mention_answered", "mention_not_answered"):
+            result = row
+    if result is None or not isinstance(result.get("payload"), dict):
+        # 犬が結果を返さずに終わった。stderr の終わり（多くは traceback）だけを残す
+        record["stderr_tail"] = err.decode("utf-8", "replace")[-1000:]
+        return {"status": "failed", "reason": "no_result"}
+    payload = result["payload"]
+    if result["event"] == "mention_not_answered":
+        reason = payload.get("reason")
+        named = isinstance(reason, str) and 0 < len(reason) <= 40 and set(reason) <= _REASON_CHARS
+        status = "not_started" if payload.get("not_started") is True else "failed"
+        return {"status": status, "reason": reason if named else "invalid_reason"}
+    answer = payload.get("answer")
+    if not isinstance(answer, str):
+        return {"status": "failed", "reason": "invalid_result"}
+    text = visible(answer)
+    if (problem := rejection(text, limit=ANSWER_LIMIT)) is not None:
+        return {"status": "failed", "reason": f"answer_{problem}"}
+    fields: dict[str, Any] = {"answer": text, "sources": _strings(payload.get("sources"))}
+    if isinstance(payload.get("question"), str):
+        fields["question"] = payload["question"]
+    if "thread_notes" in payload:
+        fields["thread_notes"] = _strings(payload["thread_notes"])
+    record |= {"answer_chars": len(text), "sources": len(fields["sources"])}
+    return {"status": "draft", "fields": fields}
+
+
+def _strings(value: object) -> list[str]:
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _base(status: str, attempts: int, dog: str | None, route_kind: str) -> dict[str, Any]:
+    return {"status": status, "attempts": attempts, "made_at": _now(), "dog": dog, "route": route_kind}
+
+
+def _failed(attempts: int, reason: str, dog: str | None = None, route_kind: str | None = None) -> dict[str, Any]:
+    return {**_base("failed", attempts, dog, route_kind or ""), "reason": reason}
+
+
+def _now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")

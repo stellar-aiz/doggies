@@ -926,6 +926,76 @@ def index_check_cmd() -> None:
     run("check")
 
 
+# メンションに応えられる犬（#177）。名前 → 答えを作るコマンド（``<犬> answer-mention``）。犬を足すときは 1 行足す。
+# 約束は ``commands/react/watch.py``。
+REACT_RESPONDERS: dict[str, tuple[str, ...]] = {}
+# 犬の指定が無いメンションを渡す先。
+REACT_DEFAULT = "shepherd"
+# 犬の名前の全部（まだ応えられない犬を、知らない名前と分けて案内するため）。
+REACT_KNOWN = ("shepherd", "husky", "doberman")
+
+
+@cli.group("react")
+def react_group() -> None:
+    """チャットのメンションに応える（#177）。受け取り、渡す先を決め、答えの下書きを作り、確かめた文を送る。
+
+    自分のチャットの ID を、設定 connectors.<name>.user_id に入れておく。
+    """
+
+
+@react_group.command("watch", cls=WireErrorCommand)
+@click.argument("dir", default=".", type=click.Path(exists=True, file_okay=False))
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit JSON Lines events on stdout.")
+def react_watch_cmd(dir: str, json_output: bool) -> None:
+    """標準入力が閉じるまで、新しいメンションを受け取り、答えの下書きを作り続ける。送信はしない。
+
+    標準入力に {"command": "check"} の 1 行を書くと、待たずに見に行く。
+    """
+    from doggies import paths
+    from doggies.commands.react.routing import Responder
+    from doggies.commands.react.watch import run_watch
+
+    responders = {name: Responder(name, (paths.own_binary(), *argv)) for name, argv in REACT_RESPONDERS.items()}
+    raise SystemExit(
+        run_watch(dir, responders=responders, default=REACT_DEFAULT, known=REACT_KNOWN, json_output=json_output)
+    )
+
+
+@react_group.command("list", cls=WireErrorCommand)
+@click.argument("dir", default=".", type=click.Path(exists=True, file_okay=False))
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit JSON Lines events on stdout.")
+def react_list_cmd(dir: str, json_output: bool) -> None:
+    """24 時間以内に受け取った自分のメンションと、答えの下書きの状態を並べる。"""
+    from doggies.commands.react.reply import run_list
+
+    raise SystemExit(run_list(dir, json_output=json_output))
+
+
+@react_group.command("reply", cls=WireErrorCommand)
+@click.argument("dir", type=click.Path(exists=True, file_okay=False))
+@click.argument("mention_id")
+@click.option("--connector", required=True, help="メンションを受け取った connector の名前。")
+@click.option("--sha256", required=True, help="一覧（react list --json）に出た値。変わっていれば送らない。")
+@click.option(
+    "--action",
+    type=click.Choice(["send", "resend", "delivered", "discard"]),
+    default="send",
+    show_default=True,
+    help="send: 送る。resend: 届いていないと確かめたので送る。delivered: 届いていた。discard: 捨てる。",
+)
+@click.option("--json", "json_output", is_flag=True, default=False, help="Emit JSON Lines events on stdout.")
+def react_reply_cmd(dir: str, mention_id: str, connector: str, sha256: str, action: str, json_output: bool) -> None:
+    """標準入力の文を、メンションのスレッドに 1 回だけ送る。チャンネルの全員に見える。
+
+    --json のときの標準入力は {"text": "送る文"} の 1 行。
+    """
+    from doggies.commands.react.reply import run_reply
+
+    raise SystemExit(
+        run_reply(dir, mention_id, connector=connector, sha256=sha256, action=action, json_output=json_output)
+    )
+
+
 @cli.group("work")
 def work_group() -> None:
     """案件の作業を探す。"""
