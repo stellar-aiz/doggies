@@ -84,7 +84,7 @@ export function runDobermanOverview(options: { repoRoot: string; projectDir: str
 }
 
 /** `patrol --due` の答え（{@link runDobermanPatrolDue}）。 */
-export type DobermanPatrolDue = { due: boolean; reason: string; checkedAt?: string | null; last: DobermanPatrolRun | null }
+export type DobermanPatrolDue = { due: boolean; reason: string; checkedAt?: string | null; checkId?: string; last: DobermanPatrolRun | null }
 
 /**
  * 自動整備の時期か（`doberman patrol --due`、#3489）。判断は CLI が持ち、画面は due と確認日時を見る
@@ -92,6 +92,7 @@ export type DobermanPatrolDue = { due: boolean; reason: string; checkedAt?: stri
  * 確認しか無ければ CLI は送らず undefined（画面は前回の日時のまま、#225）。last は台帳の直近の一括整備の記録
  * （{@link dobermanPatrolRun}。台帳が無ければ null、#233）。reason・checkedAt は今回の判定で、last の reason・日時は前回の
  * 実行のもの。実行中の判定（reason running）でも last は書き始める前の前回の記録でありうるので、互いに読み替えない。
+ * checkId は変更ありの確認の識別子で、画面は中身を読まずに自動整備へそのまま渡す（{@link runDobermanAutoPatrol}、#238）。
  */
 export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: string }): Promise<DobermanPatrolDue> {
   return runOneShot(options.repoRoot, ['doberman', 'patrol', '--due', '--json', '--', options.projectDir], (envelope) =>
@@ -100,6 +101,7 @@ export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: st
           due: envelope.payload.due === true,
           reason: envelope.payload.reason,
           checkedAt: envelope.payload.checked_at,
+          ...(envelope.payload.check_id ? { checkId: envelope.payload.check_id } : {}),
           last: dobermanPatrolRun(envelope.payload.last),
         }
       : undefined
@@ -232,11 +234,14 @@ export function dobermanPatrolAllResult(payload: DobermanPatrolAllPayload): Dobe
  * 一括整備。既定は自動整備（`doberman patrol --auto --json`、#3489）で必要な対象だけ、manual なら利用者が押した
  * 手動の一括整備（`--all`、#226）で全対象を整備する。未整備が無くなるまで CLI が繰り返す。onResult は最後の
  * `patrol_all_completed` を {@link DobermanPatrolAllResult} に直したもの（#233）。`cancel()` は patrol と同じくプロセスツリーごと落とす。
+ * checkId は自動整備を起こした `--due` の確認の識別子で、`--check-id` で CLI に返す。全対象を正常に終えたかと、それが
+ * 最新の確認かの判定は CLI が持つ（#238）。手動の整備には渡さない。
  */
 export function runDobermanAutoPatrol(options: {
   repoRoot: string
   projectDir: string
   manual?: boolean
+  checkId?: string
   onResult: (result: DobermanPatrolAllResult) => void
   onClose: () => void
   onError: (error: unknown) => void
@@ -246,7 +251,10 @@ export function runDobermanAutoPatrol(options: {
   spawnLlmDoggies({
     repoRoot: options.repoRoot,
     projectDir: options.projectDir,
-    args: ['doberman', 'patrol', options.manual ? '--all' : '--auto', '--json', '--', options.projectDir],
+    args: [
+      'doberman', 'patrol', ...(options.manual ? ['--all'] : ['--auto', ...(options.checkId ? ['--check-id', options.checkId] : [])]),
+      '--json', '--', options.projectDir,
+    ],
     onEvent: (envelope) => {
       if (envelope.event === 'patrol_all_completed') options.onResult(dobermanPatrolAllResult(envelope.payload))
       if (envelope.event === 'error') options.onError(new Error(envelope.payload.message))
