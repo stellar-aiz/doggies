@@ -674,10 +674,13 @@ function dismissNote(outcome: 'revision_mismatch' | 'not_pending' | 'busy'): str
   }
 }
 
+/** 記録上の失敗があるか（呼び出しの失敗の集計で、ファイル数ではない）。 */
+const hasFailures = (entry: DobermanPatrolTargetRun) => (entry.failed ?? 0) > 0
+
 /** 台帳の対象の状態の説明（#235。語彙は CLI の `patrol_all.py` の `_fresh`・`_finish` が正本）。 */
 function targetStateText(entry: DobermanPatrolTargetRun): string {
   switch (entry.state) {
-    case "done": return (entry.failed ?? 0) > 0 ? uiT("一部を整備できませんでした") : uiT("完了")
+    case "done": return hasFailures(entry) ? uiT("一部を整備できませんでした") : uiT("完了")
     case "left": return uiT("残りがあります")
     case "rejected": return uiT("整理ルールを使えないため、整備しませんでした")
     case "halted": return uiT("途中で止まりました")
@@ -702,7 +705,7 @@ function runReasonText(reason: string): string {
 }
 
 /** 対象が整備しきれたとは言えないか（done でも記録上の失敗があれば問題とする）。 */
-const targetProblem = (entry: DobermanPatrolTargetRun) => entry.state !== "done" || (entry.failed ?? 0) > 0
+const targetProblem = (entry: DobermanPatrolTargetRun) => entry.state !== "done" || hasFailures(entry)
 
 /**
  * 問題のあった対象の詳細（#235）。記録された理由・失敗件数・残り件数と、次にできること。失敗件数は呼び出しの集計で
@@ -715,7 +718,7 @@ function TargetDetail({ entry }: { entry: DobermanPatrolTargetRun }) {
     <details className="pl-2">
       <summary className="cursor-pointer">{uiT("詳細を見る")}</summary>
       <p>{entry.reason ? uiT("理由: {{reason}}", { reason: targetReasonText(entry.reason) }) : uiT("理由は記録されていません")}</p>
-      {(entry.failed ?? 0) > 0 && <p>{uiT("記録上の失敗: {{count}} 件（処理の回数で、ファイルの数とは限りません）", { count: entry.failed })}</p>}
+      {hasFailures(entry) && <p>{uiT("記録上の失敗: {{count}} 件（処理の回数で、ファイルの数とは限りません）", { count: entry.failed })}</p>}
       {typeof entry.remaining === "number" && entry.remaining > 0 && <p>{uiT("記録上の残り: {{count}} 件", { count: entry.remaining })}</p>}
       {entry.remaining === null && entry.state !== "done" && <p>{uiT("残りの件数は記録されていません")}</p>}
       <p>{next}</p>
@@ -750,11 +753,12 @@ function LastPatrolRun({ run }: { run: DobermanPatrolRun }) {
       <ul className="space-y-0.5">
         {TARGET_ROWS.map(({ target, label }) => {
           const entry = run.targets[target]
+          const problem = entry !== undefined && targetProblem(entry)
           return <li key={target} aria-label={label()}>
             <span className="inline-block w-16 text-muted-foreground">{label()}</span>
-            {entry ? <span className={targetProblem(entry) ? "text-destructive" : undefined}>{targetStateText(entry)}</span>
+            {entry ? <span className={problem ? "text-destructive" : undefined}>{targetStateText(entry)}</span>
               : <span className="text-muted-foreground">{uiT("この回は対象外")}</span>}
-            {entry && targetProblem(entry) && <TargetDetail entry={entry} />}
+            {entry && problem && <TargetDetail entry={entry} />}
           </li>
         })}
       </ul>
@@ -775,8 +779,8 @@ function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
         : ended.recorded === false ? uiT("停止の記録を確認できません。")
         : uiT("停止の記録に失敗しました。")}</StatusNote>}
     {ended?.status === "failed" && <StatusNote tone="error" role="alert">{uiT("整備が完了しませんでした（{{reason}}）。", { reason: ended.error })}</StatusNote>}
-    {run === null && !ended && <p role="status" className="text-xs text-muted-foreground">{uiT("整備記録を確認できません")}</p>}
-    {run && !ended && <LastPatrolRun run={run} />}
+    {run === null && <p role="status" className="text-xs text-muted-foreground">{uiT("整備記録を確認できません")}</p>}
+    {run && <LastPatrolRun run={run} />}
   </>
 }
 
@@ -794,7 +798,7 @@ function ManualPatrolRow({ manual, last, running, disabled, onStart }: { manual?
       </div>
       <Button size="sm" variant="outline" className="shrink-0" disabled={disabled} onClick={onStart}>{uiT("今すぐ整備する")}</Button>
     </div>
-    {manual?.status === "busy" && <StatusNote tone="muted" role="status">{uiT("ほかの整備が実行中のため、始めませんでした。")}</StatusNote>}
+    {!running && manual?.status === "busy" && <StatusNote tone="muted" role="status">{uiT("ほかの整備が実行中のため、始めませんでした。")}</StatusNote>}
     {!running && last && <LastPatrolNotes last={last} />}
   </li>
 }
@@ -868,7 +872,7 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
           {autoPatrol.status === "stopping" ? uiT("停止中…") : uiT("停止")}</Button>
       </div>}
       <ul className="space-y-2">
-        <ManualPatrolRow manual={autoPatrol ? undefined : manualPatrols[projectDir]} last={lastPatrols[projectDir]} running={autoPatrol !== undefined}
+        <ManualPatrolRow manual={manualPatrols[projectDir]} last={lastPatrols[projectDir]} running={autoPatrol !== undefined}
           disabled={autoPatrol !== undefined || runningTarget !== undefined}
           onStart={() => startManualPatrol(projectDir)} />
         {(proposal || tidy) && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5">

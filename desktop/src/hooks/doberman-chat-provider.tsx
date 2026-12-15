@@ -307,11 +307,10 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       }
       // 直近の一括整備（#235）。記録が届けばそれに替え、届かずに止めた・失敗したなら前回の記録を今回の結果として見せない。
       // 始めなかった知らせ（記録なし）では変えない。停止の後の対象ごとの結果は、次に開いたときの判定の last が運ぶ。
-      const ended: DobermanLastPatrol["ended"] = result?.run ? undefined
-        : run.stopRequested ? { status: "stopped", recorded: stopRecorded }
-        : result ? undefined : { status: "failed", error: error ?? "closed_without_result" }
-      if (result?.run) putLastPatrol(projectDir, () => ({ run: result!.run }))
-      else if (ended) putLastPatrol(projectDir, () => ({ ended }))
+      const last: DobermanLastPatrol | undefined = result?.run ? { run: result.run }
+        : run.stopRequested ? { ended: { status: "stopped", recorded: stopRecorded } }
+        : result ? undefined : { ended: { status: "failed", error: error ?? "closed_without_result" } }
+      if (last) putLastPatrol(projectDir, () => last)
       delete autoPatrolRuns.current[projectDir]
       setAutoPatrols(prev => { const next = { ...prev }; delete next[projectDir]; return next })
       const status = manual ? manualStatusOf(run.stopRequested, result, error) : undefined
