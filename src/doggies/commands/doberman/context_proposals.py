@@ -234,7 +234,7 @@ def unlaunched(project: Path) -> list[str]:
     return kinds
 
 
-def _waiting(state: dict, version: str) -> list[dict]:
+def _waiting(state: dict, version: str | Callable[[], str]) -> list[dict]:
     """返事を待っている、開いたときの会話（種類・会話の鍵・合意の仕方）。ホームの「キーコンテクスト」の行に出す。
 
     更新案の行には案の版 ``revision``（案を出したターンの鍵。旧形式の案は None）を載せる。整備カードの見送りは、
@@ -256,16 +256,11 @@ def _waiting(state: dict, version: str) -> list[dict]:
 
 
 def _blocked(project: Path, state: dict, version: str | None = None) -> bool:
-    """返事待ちの案（更新案・いまの版の整理案）があるか。あれば新しい案を割り当て・生成・公開しない（#258）。
+    """返事待ちの案（:func:`_waiting` の行）があるか。あれば新しい案を割り当て・生成・公開しない（#258）。
 
-    整理案は出し終えて返事の無い記録があるときだけ、``version`` が無ければ基本文脈を読んで版を照らす。
+    ホームに出す返事待ちと同じ定義を使う。``version`` が無ければ、版を照らす必要があるときだけ基本文脈を読む。
     """
-    if _pending(state) is not None:
-        return True
-    tidy = _arrival(state, "tidy")
-    if not (tidy and tidy["proposed"] and tidy["chat_key"] is not None and tidy["turns"] < 2):
-        return False
-    return _tidy_waiting(state, version or _key_context(project)[1]) is not None
+    return bool(_waiting(state, version or (lambda: _key_context(project)[1])))
 
 
 def start(project: Path) -> dict:
@@ -321,12 +316,15 @@ def _key_context(project: Path) -> tuple[dict, str]:
     return context_files.size(own, unreadable), version.hexdigest()
 
 
-def _tidy_waiting(state: dict, version: str) -> str | None:
-    """いまの版に出し終えて、まだ返事のない整理の会話（ホームの「整理の提案があります」）。"""
+def _tidy_waiting(state: dict, version: str | Callable[[], str]) -> str | None:
+    """いまの版に出し終えて、まだ返事のない整理の会話（ホームの「整理の提案があります」）。
+
+    ``version`` は版か、版を返す関数。関数なら、出し終えて返事の無い記録があるときだけ呼ぶ（#258）。
+    """
     tidy = _arrival(state, "tidy")
-    if tidy and tidy["key"] == version and tidy["proposed"] and tidy["turns"] < 2:
-        return tidy["chat_key"]
-    return None
+    if not (tidy and tidy["proposed"] and tidy["chat_key"] is not None and tidy["turns"] < 2):
+        return None
+    return tidy["chat_key"] if tidy["key"] == (version() if callable(version) else version) else None
 
 
 def _tidy_start(state: dict, measured: dict, version: str, *, blocked: str) -> dict:
