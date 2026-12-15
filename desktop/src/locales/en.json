@@ -1182,8 +1182,6 @@
   "議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。": "Tidies up minutes, work and data together. Uses AI and may move files according to the tidying rules.",
   "今すぐ整備する": "Tidy up now",
   "まとめて整備しています": "Tidying up everything",
-  "未確認": "Not checked yet",
-  "最終確認: {{at}}": "Last checked: {{at}}",
   "一部を整備できませんでした": "Some items could not be tidied up",
   "完了": "Done",
   "残りがあります": "Items remain",
