@@ -100,15 +100,21 @@ def _read_state(project: Path, log: RunLog) -> tuple[dict | None, bool]:
 
 
 class _Check(NamedTuple):
-    """直近の正常な確認（#223）。"""
+    """直近の正常な確認（#223）。読み書きの両方に使い、保存の形は :func:`_publish_check` だけが決める。"""
 
     checked_at: str
     reason: str
+    #: 読んだときの経過時間（保存しない）。
     age: timedelta
     #: 変更ありの確認の識別子（``--auto`` の ``--check-id`` で受け取り、片付けた確認を照合する、#238）。
     check_id: str | None = None
-    #: この確認に対応する自動整備が全対象を正常に終えたか（#238）。
-    settled: bool = False
+    #: この確認を片付けた自動整備の実行識別子（#238）。
+    settled_by: str | None = None
+
+    @property
+    def settled(self) -> bool:
+        """対応する自動整備が全対象を正常に終えたか（識別子と片付けた実行がそろっている、#238）。"""
+        return self.check_id is not None and self.settled_by is not None
 
 
 def _read_check(project: Path, log: RunLog, now: datetime) -> _Check | None:
@@ -130,9 +136,10 @@ def _read_check(project: Path, log: RunLog, now: datetime) -> _Check | None:
     elif now < moment:
         invalid = "future"
     else:
-        check_id = document.get("check_id") if isinstance(document.get("check_id"), str) else None
-        settled = check_id is not None and isinstance(document.get("settled_by"), str)
-        return _Check(document["checked_at"], reason, now - moment, check_id, settled)
+        check_id, settled_by = (
+            value if isinstance(value := document.get(key), str) else None for key in ("check_id", "settled_by")
+        )
+        return _Check(document["checked_at"], reason, now - moment, check_id, settled_by)
     log.event_sync("patrol_check_unreadable", stage=_STAGE, level="warning", reason=invalid)
     return None
 
@@ -154,8 +161,6 @@ class _Observation:
         self.recent = recent
         #: 調べた入力に読めないものがあった対象。
         self.unreadable: set[str] = set()
-        #: 今回記録した変更ありの確認の識別子（#238）。
-        self.check_id: str | None = None
 
     @classmethod
     def load(cls, project: Path, log: RunLog, now: datetime, *, ledger_readable: bool) -> _Observation:
@@ -177,22 +182,23 @@ class _Observation:
             self.unreadable.add(target)
         return _changed(self.project, self.log, target, current)
 
-    def record(self, now: datetime, reason: str) -> bool:
-        """入力を調べ終え、読めないものが無かった判定だけを記録する。書けなくても判定は返す（次の到達で調べ直すだけ）。"""
+    def record(self, now: datetime, reason: str) -> _Check | None:
+        """入力を調べ終え、読めないものが無かった判定だけを記録し、記録した確認を返す（しなければ ``None``）。
+
+        書けなくても判定は返す（次の到達で調べ直すだけ）。変更ありの確認には識別子を付け、それを受け取った自動整備
+        だけが片付けを記録できる（#238）。
+        """
         if reason not in CHECKED_REASONS or self.unreadable:
-            return False
-        document = {"format": 1, "checked_at": _stamp(now), "reason": reason}
-        # 変更ありの確認には識別子を付け、それを受け取った自動整備だけが片付けを記録できる（#238）
-        if reason in DUE_REASONS:
-            document["check_id"] = uuid.uuid4().hex
-        if not _publish_check(self.project, self.log, document):
-            return False
-        self.check_id = document.get("check_id")
-        return True
+            return None
+        check_id = uuid.uuid4().hex if reason in DUE_REASONS else None
+        check = _Check(_stamp(now), reason, timedelta(0), check_id)
+        return check if _publish_check(self.project, self.log, check) else None
 
 
-def _publish_check(project: Path, log: RunLog, document: dict) -> bool:
-    """確認の記録を書く。書けなければ理由を残して ``False``（次の到達で調べ直すだけ）。"""
+def _publish_check(project: Path, log: RunLog, check: _Check) -> bool:
+    """確認を記録の形にして書く（``age`` は保存しない）。書けなければ理由を残して ``False``。"""
+    document = {"format": 1, "checked_at": check.checked_at, "reason": check.reason}
+    document |= {key: value for key in ("check_id", "settled_by") if (value := getattr(check, key)) is not None}
     try:
         records.publish_document(project, LEDGER_RELDIR, CHECK_NAME, document)
     except (OSError, SessionLockError, records.JournalError) as exc:
@@ -238,8 +244,7 @@ def _settle_reason(project: Path, log: RunLog, last: dict, check_id: str | None)
         return "check_unreadable"
     if check.check_id != check_id:
         return "check_mismatch"
-    document = {"format": 1, "checked_at": check.checked_at, "reason": check.reason, "check_id": check_id}
-    if not _publish_check(project, log, document | {"settled_by": last["run_id"]}):
+    if not _publish_check(project, log, check._replace(settled_by=last["run_id"])):
         return "write_failed"
     return None
 
@@ -349,7 +354,7 @@ def run_due(dir: str, *, json_output: bool) -> int:
     project = _project(dir, json_output)
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-due") as log:
         now = _now()
-        recorded = False
+        recorded: _Check | None = None
         try:
             with acquire_patrol_lock(project):
                 last, readable = _read_state(project, log)
@@ -362,7 +367,7 @@ def run_due(dir: str, *, json_output: bool) -> int:
             reason = "running"
         due = reason in DUE_REASONS
         previous = observation.previous
-        current = _Check(_stamp(now), reason, timedelta(0)) if recorded else previous
+        current = recorded or previous
         settled = _settled_check(current, last)
         log.event_sync(
             "patrol_due_checked",
@@ -370,17 +375,17 @@ def run_due(dir: str, *, json_output: bool) -> int:
             due=due,
             reason=reason,
             last_outcome=(last or {}).get("outcome"),
-            recorded=recorded,
+            recorded=recorded is not None,
             previous_reason=previous.reason if previous else None,
             previous_settled=previous.settled if previous else None,
-            check_id=observation.check_id,
+            check_id=recorded.check_id if recorded else None,
             checked_age_s=int(previous.age.total_seconds()) if previous else None,
             unreadable=sorted(observation.unreadable),
             settled="checked_at" in settled,
         )
     payload = {"due": due, "reason": reason, "last": last} | settled
-    if observation.check_id:  # 自動整備に渡す確認の識別子（#238）
-        payload["check_id"] = observation.check_id
+    if recorded and recorded.check_id:  # 自動整備に渡す確認の識別子（#238）
+        payload["check_id"] = recorded.check_id
     if json_output:
         event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope("patrol_due", payload))
     else:
