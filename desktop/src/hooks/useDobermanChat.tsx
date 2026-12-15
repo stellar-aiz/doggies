@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect } from 'react'
 import { translate as uiT } from '@/lib/i18n'
-import type { DobermanConversation, DobermanHistory, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolAllResult, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
+import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolAllResult, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
  * 整備（`patrol`、#3208）の 1 実行。結果は次の実行を始めるまで残す。
@@ -32,6 +32,11 @@ export type DobermanManualPatrol = {
   result?: DobermanPatrolAllResult
   error?: string
 }
+/**
+ * 案件の最終確認日時（#225）。checkedAt は変更の有無を最後に正常に確かめた日時（ISO 8601）で、null は記録なし（未確認）、
+ * undefined はまだ受け取っていない。failed は日時を取得できなかった理由で、次に取得できたら消す（既知の日時は残す）。
+ */
+export type DobermanPatrolCheck = { checkedAt?: string | null; failed?: string }
 export type DobermanProposalStatus =
   | { status: DobermanProposalCheck }
   | { status: 'reply_pending'; chatKey: string; consent: DobermanWaiting['consent']; revision?: string | null }
@@ -72,6 +77,11 @@ export type DobermanChatContextType = {
   /** 一覧の 1 行の本文を読む。`useSavedTurns` が呼ぶ。 */
   loadSavedTurns: (projectDir: string, conversation: DobermanConversation) => void
   minutes: Record<string, DobermanMinutesStatus>
+  /**
+   * 案件ごとの基本文脈の字数（#224）。件数の数え直し（sniff）と開いたときの判定のうち、後に届いた方の値。
+   * 数え直しを省いた案件でも、判定が数えた字数を出せる。
+   */
+  keyContexts: Partial<Record<string, DobermanKeyContextSize>>
   proposalStatus: Partial<Record<string, DobermanProposalStatus>>
   tidyStatus: Partial<Record<string, DobermanTidyStatus>>
   /**
@@ -110,6 +120,8 @@ export type DobermanChatContextType = {
   /** 「今すぐ整備する」（#226）。動いている整備があれば始めない。止めるのは stopAutoPatrol。 */
   startManualPatrol: (projectDir: string) => void
   manualPatrols: Record<string, DobermanManualPatrol>
+  /** projectDir → 最終確認日時（#225）。到達時の判定と自動整備の完了の知らせから得る。 */
+  patrolChecks: Record<string, DobermanPatrolCheck>
 }
 /** 保存済みの本文の 1 件（#183）。 */
 export type DobermanSavedTurnsEntry = { fresh: boolean; loading: boolean; turns?: DobermanSavedTurn[]; complete: boolean; error?: string }

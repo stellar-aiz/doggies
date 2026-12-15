@@ -90,11 +90,11 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   useUiTranslation()
   const projectDir = useActiveProject()?.path
   const state = useDobermanChat()
-  const { jobs, selected, histories, drafts, pending, errors, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, newChat, select } = state
+  const { jobs, selected, histories, drafts, pending, errors, keyContexts, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, newChat, select } = state
   const key = projectDir ? selected[projectDir] : undefined
   const proposal = projectDir ? proposalStatus[projectDir] : undefined
   const proposalChatKey = proposal?.status === 'reply_pending' ? proposal.chatKey : undefined
-  const keyContext = projectDir ? minutes[projectDir]?.key_context : undefined
+  const keyContext = projectDir ? keyContexts[projectDir] : undefined
   const job = key ? jobs[key] : undefined
   const history = projectDir ? histories[projectDir] : undefined
   const focusRequest = useOptionalWorkspaceFocus()?.focusRequest

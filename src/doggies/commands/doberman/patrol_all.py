@@ -156,6 +156,27 @@ class _Observation:
         return True
 
 
+def _settled_check(check: _Check | None, last: dict | None) -> dict[str, str | None]:
+    """画面に出してよい確認日時を、知らせに足す欄として返す（#225）。
+
+    記録が無ければ ``None``（未確認）。確認が片付いている（変更なし、または確認の後に始めた整備が終わった）ときだけ
+    その日時を返し、変更が見つかったまま片付いていなければ欄を足さない（画面は前回の日時のまま）。
+    """
+    if check is None:
+        return {"checked_at": None}
+    last = last or {}
+    started = last.get("started_at")
+    try:
+        cleared = (
+            last.get("outcome") == "done"
+            and isinstance(started, str)
+            and datetime.fromisoformat(started) >= datetime.fromisoformat(check.checked_at)
+        )
+    except ValueError:
+        cleared = False
+    return {"checked_at": check.checked_at} if check.reason == "not_yet" or cleared else {}
+
+
 def _write(project: Path, log: RunLog, last: dict) -> None:
     try:
         records.publish_document(project, LEDGER_RELDIR, LEDGER_NAME, {"format": 1, "last": last})
@@ -251,7 +272,8 @@ def run_due(dir: str, *, json_output: bool) -> int:
             reason = "running"
         due = reason in DUE_REASONS
         previous = observation.previous
-        checked_at = _stamp(now) if recorded else (previous.checked_at if previous else None)
+        current = _Check(_stamp(now), reason, timedelta(0)) if recorded else previous
+        settled = _settled_check(current, last)
         log.event_sync(
             "patrol_due_checked",
             stage=_STAGE,
@@ -262,8 +284,9 @@ def run_due(dir: str, *, json_output: bool) -> int:
             previous_reason=previous.reason if previous else None,
             checked_age_s=int(previous.age.total_seconds()) if previous else None,
             unreadable=sorted(observation.unreadable),
+            settled="checked_at" in settled,
         )
-    payload = {"due": due, "reason": reason, "last": last, "checked_at": checked_at}
+    payload = {"due": due, "reason": reason, "last": last} | settled
     if json_output:
         event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope("patrol_due", payload))
     else:
@@ -448,8 +471,7 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
                 reason, targets = _plan(project, log, previous, _Observation(project, log))
                 if reason not in DUE_REASONS:
                     return _skip(reason, json_output)
-            trigger = "auto" if auto else "manual"
-            return _run(project, log, targets, backend_name, json_output, trigger=trigger, previous=previous)
+            return _run(project, log, targets, backend_name, json_output, auto=auto, previous=previous)
 
 
 def _skip(reason: str, json_output: bool) -> int:
@@ -461,10 +483,15 @@ def _skip(reason: str, json_output: bool) -> int:
 
 
 def _run(
-    project: Path, log: RunLog, targets: list[str], backend_name: str, json_output: bool, *, trigger: str,
-    previous: dict | None,
+    project: Path, log: RunLog, targets: list[str], backend_name: str, json_output: bool, *, auto: bool = False,
+    previous: dict | None = None,
 ) -> int:  # fmt: skip
-    """台帳を作り直して対象を順に整備する。自動整備の当日停止（:func:`_auto_stopped_at`）は引き継ぐ（#226）。"""
+    """整備を実行する。自動整備が終えたら、完了の知らせに片付いた確認の日時（:func:`_settled_check`）を添える（#225）。
+
+    ``--due`` が記録した変更ありの確認は、この整備が終わって片付く。未了・手動の整備では添えない。台帳は作り直すが、
+    自動整備の当日停止（:func:`_auto_stopped_at`）は引き継ぎ、手動か自動かを ``trigger`` に残す（#226）。
+    """
+    trigger = "auto" if auto else "manual"
     auto_stopped_at = _auto_stopped_at(previous)
     log.event_sync(
         "patrol_all_started", stage=_STAGE, role="host", trigger=trigger, backend=backend_name, batch=BATCH,
@@ -499,7 +526,10 @@ def _run(
     _write(project, log, last)
     if json_output:
         level = "info" if finished else "error"
-        envelope = event_handlers.envelope("patrol_all_completed", last, level=level)
+        payload = last
+        if auto and finished:
+            payload = last | _settled_check(_read_check(project, log, _now()), last)
+        envelope = event_handlers.envelope("patrol_all_completed", payload, level=level)
         event_handlers.write_jsonl_line(sys.stdout, envelope)
     else:
         print(f"自動整備: {last['outcome']}" + (f"（{last['reason']}）" if last["reason"] else ""), flush=True)

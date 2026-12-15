@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
-  DOBERMAN_SNIFF_TARGETS, deleteDobermanChat, runDobermanAutoPatrol, runDobermanContextProposalStart,
+  DOBERMAN_RECENTLY_CHECKED, DOBERMAN_SNIFF_TARGETS, deleteDobermanChat, runDobermanAutoPatrol, runDobermanContextProposalStart,
   runDobermanChatTurns, runDobermanDismissProposal, runDobermanListChats, runDobermanPatrol, runDobermanPatrolDue, runDobermanPatrolStopped, runDobermanSniff,
-  type DobermanConversation, type DobermanHistory, type DobermanSavedTurn, type DobermanMinutesStatus, type DobermanPatrolAllResult, type DobermanPatrolLimit, type DobermanPatrolResult,
+  type DobermanConversation, type DobermanHistory, type DobermanKeyContextSize, type DobermanSavedTurn, type DobermanMinutesStatus, type DobermanPatrolAllResult, type DobermanPatrolLimit, type DobermanPatrolResult,
   type DobermanProposalCheck, type DobermanProposalLedger, type DobermanSniffTarget,
 } from "@/lib/doberman"
 import { closeDobermanChat, forgetDobermanChat, jobRunning, listDobermanJobs, mergeSnapshot, newKey, sendDobermanContextProposal, sendDobermanPrompt, startDobermanChat, stopDobermanTurn, type DobermanJob } from "@/lib/doberman-jobs"
@@ -11,7 +11,7 @@ import { useMinutesJob } from "@/hooks/useMinutesJob"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { appendAppLog } from "@/lib/app-log"
 import { REPO_ROOT } from "@/lib/repoRoot"
-import { DobermanChatContext, savedBodyReady, type DobermanChatContextType, type DobermanManualPatrol, type DobermanPatrolJob, type DobermanProposalStatus, type DobermanTidyStatus, type DobermanSavedTurnsEntry, type HistoryRefreshReason } from "@/hooks/useDobermanChat"
+import { DobermanChatContext, savedBodyReady, type DobermanChatContextType, type DobermanManualPatrol, type DobermanPatrolCheck, type DobermanPatrolJob, type DobermanProposalStatus, type DobermanTidyStatus, type DobermanSavedTurnsEntry, type HistoryRefreshReason } from "@/hooks/useDobermanChat"
 
 type SavedTurnsState = { stamp: string; loading: boolean; turns?: DobermanSavedTurn[]; complete?: boolean; error?: string }
 
@@ -51,6 +51,11 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const deleted = useRef(new Set<string>())
   const [deletedKeys, setDeletedKeys] = useState<ReadonlySet<string>>(() => new Set())
   const [minutes, setMinutes] = useState<Record<string, DobermanMinutesStatus>>({})
+  // 基本文脈の字数は、数え直しと開いたときの判定のうち後に届いた方を案件ごとに出す（#224）。
+  const [keyContexts, setKeyContexts] = useState<DobermanChatContextType["keyContexts"]>({})
+  const putKeyContext = useCallback((projectDir: string, size: DobermanKeyContextSize | undefined) => {
+    if (size) setKeyContexts(prev => ({ ...prev, [projectDir]: size }))
+  }, [])
   const [proposals, setProposals] = useState<Record<string, ProposalState>>({})
   const proposalRuns = useRef(new Map<string, string | null>())
   const updateProposal = useCallback((dir: string, patch: ProposalState) => {
@@ -62,7 +67,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     Object.fromEntries(Object.entries(proposals).map(([dir, proposal]) => [dir, tidyStatusOf(proposal)])), [proposals])
   const tidyRuns = useRef(new Map<string, string>())
   // 更新案に返事が届いたら、開いたときと同じ判定をすぐ走らせる（#3735 B）。判定の関数は下で決まるので ref で渡す。
-  const arrivalCheck = useRef<(projectDir: string) => void>(() => {})
+  const arrivalCheck = useRef<(projectDir: string) => Promise<void>>(async () => {})
   const resolvedTurns = useRef(new Set<string>())
   const markProposalWaiting = useCallback((dir: string, chatKey: string, revision?: string) => {
     setProposals(prev => {
@@ -107,6 +112,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (latest === undefined) measure("doberman-sniff-first-result")
       latest = status
       setMinutes(prev => ({ ...prev, [projectDir]: status }))
+      putKeyContext(projectDir, status.key_context)
     }
     const finish = (outcome: string, detail = "") => {
       log(`${outcome} from=${from} duration_ms=${Math.round(performance.now() - startedAt)}${detail}`)
@@ -144,7 +150,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       })
       finish("failed", ` detail=${reason}`)
     })
-  }, [updateProposal])
+  }, [updateProposal, putKeyContext])
   // 数え直しを頼む。同じ案件の数え直しが動いていれば起動せず、終わった後の 1 回にまとめる（#209。何度頼まれても 1 回）。
   // 番号は要求ごとに進め、整備の countSeq と開いたときの判定（判定中に別の読み取りが頼まれたか）が使う。
   const refreshMinutes = useCallback((projectDir: string) => {
@@ -253,7 +259,14 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const [autoPatrols, setAutoPatrols] = useState<DobermanChatContextType["autoPatrols"]>({})
   // 手動の一括整備（#226）の終わり方。次に押すまで残す。
   const [manualPatrols, setManualPatrols] = useState<DobermanChatContextType["manualPatrols"]>({})
-  const asking = useRef(new Set<string>())
+  // 案件ごとの最終確認日時（#225）。到達時の判定と自動整備の完了の知らせが運ぶ値だけを使い、日時のための取得はしない。
+  const [patrolChecks, setPatrolChecks] = useState<DobermanChatContextType["patrolChecks"]>({})
+  // 取得できたら失敗の表示を消す（patch が failed を持つときだけ残す）。
+  const updatePatrolCheck = useCallback((projectDir: string, patch: DobermanPatrolCheck) => {
+    setPatrolChecks(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], failed: undefined, ...patch } }))
+  }, [])
+  // 尋ねている最中の案件と、その答え（reason。尋ねなかった・失敗したら undefined）。同じ案件で重ねて尋ねない。
+  const asking = useRef(new Map<string, Promise<string | undefined>>())
   const busy = useCallback((projectDir: string) => Boolean(autoPatrolRuns.current[projectDir]) ||
     Object.keys(patrolRuns.current).some(key => key.startsWith(`${projectDir}::`)), [])
   /** 一括整備を起動する。manual は「今すぐ整備する」（#226。`--all`）、それ以外は到達時の自動整備（`--auto`）。 */
@@ -266,6 +279,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     let outcome = "closed_without_result"
     let result: DobermanPatrolAllResult | undefined
     let error: string | undefined
+    let checkedAt: string | null | undefined
     // プロセスが終わってから片付ける（利用者の停止は、落とした後に記録する）。
     let finishing = false
     const finish = async () => {
@@ -284,16 +298,25 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       setAutoPatrols(prev => { const next = { ...prev }; delete next[projectDir]; return next })
       const status = manual ? manualStatusOf(run.stopRequested, result, error) : undefined
       if (status) setManualPatrols(prev => ({ ...prev, [projectDir]: { status, finishedAt: Date.now(), result, error } }))
-      log(`finished${status ? ` trigger=manual status=${status}` : ""} outcome=${run.stopRequested ? "stopped" : outcome}`)
+      const checked = checkedAt === undefined ? "-" : checkedAt ?? "none"
+      log(`finished${status ? ` trigger=manual status=${status}` : ""} outcome=${run.stopRequested ? "stopped" : outcome} checked_at=${checked}`)
       refreshMinutes(projectDir)
     }
     run.cancel = runDobermanAutoPatrol({
       repoRoot: REPO_ROOT, projectDir, manual,
-      onResult: next => { result = next; outcome = next.reason ? `${next.outcome} reason=${next.reason}` : next.outcome },
+      onResult: next => {
+        result = next
+        outcome = next.reason ? `${next.outcome} reason=${next.reason}` : next.outcome
+        // CLI は確認が片付いたときだけ日時を添える（手動の整備では添えない）。届いたらその場で置き換える（#225）
+        if (next.checked_at !== undefined) {
+          checkedAt = next.checked_at
+          updatePatrolCheck(projectDir, { checkedAt })
+        }
+      },
       onClose: finish,
       onError: failure => { error = errorText(failure); outcome = `failed detail=${error}`; finish() },
     }).cancel
-  }, [refreshMinutes])
+  }, [refreshMinutes, updatePatrolCheck])
   // 「今すぐ整備する」（#226）。時期・件数・自動整備の設定を問わず全対象を整備する。動いている整備があれば始めない。
   const startManualPatrol = useCallback((projectDir: string) => {
     if (busy(projectDir)) { autoPatrolLog(projectDir)("manual skipped=busy"); return }
@@ -308,27 +331,33 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     autoPatrolLog(projectDir)("stop_requested")
     run.cancel()
   }, [])
-  /** プロジェクトに到達した。動いている整備が無ければ時期を尋ね、時期なら 1 つ起動する。 */
-  const arrive = useCallback((projectDir: string) => {
+  /**
+   * プロジェクトに到達した。動いている整備が無ければ時期を尋ね、時期なら 1 つ起動する。CLI の答えの reason で解決し、
+   * 尋ねなかった・失敗したときは undefined（到達による数え直しを省くかの判断に使う、#224）。
+   */
+  const arrive = useCallback((projectDir: string): Promise<string | undefined> => {
     const log = autoPatrolLog(projectDir)
-    if (busy(projectDir)) { log("arrived skipped=busy"); return }
-    if (asking.current.has(projectDir)) return
-    asking.current.add(projectDir)
+    if (busy(projectDir)) { log("arrived skipped=busy"); return Promise.resolve(undefined) }
+    const inFlight = asking.current.get(projectDir)
+    if (inFlight) return inFlight
     log("arrived")
-    runDobermanPatrolDue({ repoRoot: REPO_ROOT, projectDir }).then(({ due, reason }) => {
-      log(`due due=${due} reason=${reason}`)
-      if (!due) return
-      if (busy(projectDir)) { log("due skipped=busy"); return }
-      startAutoPatrol(projectDir)
-    }).catch((error: unknown) => log(`due_failed detail=${errorText(error)}`))
-      .finally(() => asking.current.delete(projectDir))
-  }, [busy, startAutoPatrol])
-  // きっかけは選択中のプロジェクトが変わったときだけ（起動時に開くプロジェクトを含む）。タブの切り替え・同じ案件の
-  // 選び直しでは projectPath が変わらないので尋ねない（#2584・#2623 の再発を避ける）。
+    const answer = runDobermanPatrolDue({ repoRoot: REPO_ROOT, projectDir }).then(({ due, reason, checkedAt }) => {
+      log(`due due=${due} reason=${reason} checked_at=${checkedAt === undefined ? "-" : checkedAt ?? "none"}`)
+      // CLI は片付いた確認の日時だけを送る。届いたら置き換え、届かなければ前回の日時のまま（#225）。
+      updatePatrolCheck(projectDir, checkedAt === undefined ? {} : { checkedAt })
+      if (due && busy(projectDir)) log("due skipped=busy")
+      else if (due) startAutoPatrol(projectDir)
+      return reason
+    }, (error: unknown) => {
+      const detail = errorText(error)
+      log(`due_failed detail=${detail}`)
+      updatePatrolCheck(projectDir, { failed: detail })
+      return undefined
+    }).finally(() => asking.current.delete(projectDir))
+    asking.current.set(projectDir, answer)
+    return answer
+  }, [busy, startAutoPatrol, updatePatrolCheck])
   const projectPath = useOptionalWorkspaceFocus()?.projectPath ?? null
-  useEffect(() => {
-    if (projectPath) arrive(projectPath)
-  }, [projectPath, arrive])
   const accept = useCallback((snapshots: DobermanJob[]) => {
     if (snapshots.length === 0) return
     const next = { ...jobsRef.current }
@@ -356,7 +385,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (turn && !jobRunning(job) && (resolved === 'applied' || resolved === 'dismissed') && !resolvedTurns.current.has(turn.turnKey)) {
         // 返事で更新案が終わった。反映で基本文脈が変わり、まだ上限を超えていれば、開き直しを待たずに整理の提案を作る
         resolvedTurns.current.add(turn.turnKey)
-        arrivalCheck.current(job.projectDir)
+        const projectDir = job.projectDir
+        void arrivalCheck.current(projectDir).then(() => refreshMinutes(projectDir))
       }
       // 閉じた会話の保存済みのターンを、一覧の行（ターン数と最後のターン）へ反映する。行の印が変わるので、次にその会話を
       // 選んだときに本文だけを読み直す。Rust が job を手放した後の再開でも、再開後に足したターンが消えない（#189）。
@@ -443,8 +473,10 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (cancelled.current.has(chatKey)) await stopDobermanTurn(sent)
     }), [perform, accept])
   // 開いたときの判定（`doberman context-proposal`）。新しい議事録の更新案と、文字数上限を超えた版の整理の会話を起動する。
-  const checkArrival = useCallback((projectPath: string) => {
-    if (proposalRuns.current.has(projectPath)) return
+  // 返す Promise は判定の結果（または判定の失敗）を反映し終えたら解決し、失敗しない。判定の後の数え直しは呼び出し元
+  // （到達・返事）が 1 回だけ決める（#224）。続く会話の起動の成否は判定の状態にだけ出し、数え直しを頼み直さない。
+  const checkArrival = useCallback((projectPath: string): Promise<void> => {
+    if (proposalRuns.current.has(projectPath)) return Promise.resolve()
     proposalRuns.current.set(projectPath, null)
     updateProposal(projectPath, { check: 'checking' })
     const startSeq = statusSeqRef.current[projectPath]
@@ -452,9 +484,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       proposalRuns.current.delete(projectPath)
       updateProposal(projectPath, { check: 'failed' })
       autoPatrolLog(projectPath)(`context_proposal_start_failed detail=${errorText(error)}`)
-      refreshMinutes(projectPath)
     }
-    void runDobermanContextProposalStart({ repoRoot: REPO_ROOT, projectDir: projectPath }).then(async proposal => {
+    return runDobermanContextProposalStart({ repoRoot: REPO_ROOT, projectDir: projectPath }).then(proposal => {
       // If another read started while start was in flight, only the next sniff may update the ledger.
       const ledger = { waiting: proposal.waiting ?? [], checkFailed: proposal.status === 'failed' }
       const tidy = proposal.tidy_start
@@ -463,7 +494,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
         ...(statusSeqRef.current[projectPath] === startSeq && { ledger }),
         ...(tidy && { tidyRunning: tidy.chat_key }),
       })
-      refreshMinutes(projectPath)
+      putKeyContext(projectPath, proposal.key_context)
       // 文字数上限を超えた版の整理の提案（#3735）。更新案と同じく裏で起動し、最初のターンは CLI が読むだけにする
       if (tidy) {
         tidyRuns.current.set(projectPath, tidy.chat_key)
@@ -480,17 +511,29 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       }
       const { chat_key: chatKey, title } = proposal
       proposalRuns.current.set(projectPath, chatKey)
-      const launched = await launchBackground(projectPath, chatKey, job => sendDobermanContextProposal(job, title))
-      if (!launched && proposalRuns.current.get(projectPath) === chatKey) fail('proposal turn did not start')
+      void launchBackground(projectPath, chatKey, job => sendDobermanContextProposal(job, title)).then(launched => {
+        if (!launched && proposalRuns.current.get(projectPath) === chatKey) fail('proposal turn did not start')
+      })
     }).catch(fail)
-  }, [refreshMinutes, launchBackground, updateProposal])
+  }, [launchBackground, updateProposal, putKeyContext])
   arrivalCheck.current = checkArrival
+  // 案件に着いたとき。時期の問い合わせと判定を並べて走らせ、両方の答えがそろってから数え直しを 1 回だけ決める（#224）。
+  // 変更なしを確認してから 60 分未満（recently_checked）なら頼まない。時期の判定の失敗・答え無し（整備中）を含む
+  // それ以外は従来どおり数え直す。
+  const onArrival = useCallback((projectPath: string) => {
+    void Promise.all([arrive(projectPath), checkArrival(projectPath)]).then(([reason]) => {
+      if (reason === DOBERMAN_RECENTLY_CHECKED) autoPatrolLog(projectPath)(`arrival_sniff skipped=${reason}`)
+      else refreshMinutes(projectPath)
+    })
+  }, [arrive, checkArrival, refreshMinutes])
+  // きっかけは選択中のプロジェクトが変わったときだけ（起動時に開くプロジェクトを含む）。タブの切り替え・同じ案件の
+  // 選び直しでは projectPath が変わらないので尋ねない（#2584・#2623 の再発を避ける）。
   const projectArrival = useRef<string | null>(null)
   useEffect(() => {
     if (projectArrival.current === projectPath) return
     projectArrival.current = projectPath
-    if (projectPath) checkArrival(projectPath)
-  }, [projectPath, checkArrival])
+    if (projectPath) onArrival(projectPath)
+  }, [projectPath, onArrival])
 
   const cancelPending = useCallback((key: string) => { cancelled.current.add(key) }, [])
   const cancel = useCallback(async (job: DobermanJob) => {
@@ -532,14 +575,16 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     for (const [projectDir, r] of Object.entries(results)) add(projectDir, `job:${r.version}`)
     return Object.fromEntries(Object.entries(marks).map(([dir, list]) => [dir, list.sort().join("|")]))
   }, [sessions, results])
-  const seenMarksRef = useRef<Record<string, string>>({})
+  // 最初に見た印は、この provider ができる前からある結果なので数え直さない（生成の完了ではない）。その後に現れた・
+  // 変わった印は、数えたことの無い案件でも数え直す（到達で数え直しを省いた案件で、最初の議事録ができたとき、#224）。
+  const seenMarksRef = useRef<Record<string, string> | null>(null)
   useEffect(() => {
+    const initial = seenMarksRef.current === null
+    const seenMarks = seenMarksRef.current ??= {}
     for (const [projectDir, mark] of Object.entries(minutesMarks)) {
-      const seen = seenMarksRef.current[projectDir]
-      seenMarksRef.current[projectDir] = mark
-      if (seen !== undefined && seen !== mark) refreshMinutes(projectDir)
-      // 初めて見る議事録の処理も、まだ数えていないプロジェクトでなければ数え直す。
-      else if (seen === undefined && statusSeqRef.current[projectDir]) refreshMinutes(projectDir)
+      const seen = seenMarks[projectDir]
+      seenMarks[projectDir] = mark
+      if (!initial && seen !== mark) refreshMinutes(projectDir)
     }
   }, [minutesMarks, refreshMinutes])
 
@@ -547,7 +592,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 表示する履歴は、開いた時点の一覧から削除した会話を除いたもの。削除の前に始まった読み取りが後から届いても戻らない（#180）。
   const visibleHistories = useMemo(() => deletedKeys.size === 0 ? histories : Object.fromEntries(Object.entries(histories).map(([dir, entry]) =>
     [dir, entry.data ? { ...entry, data: { ...entry.data, conversations: entry.data.conversations.filter(c => !deletedKeys.has(c.id)) } } : entry])), [histories, deletedKeys])
-  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, savedTurnsOf, loadSavedTurns, minutes, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol, startManualPatrol, manualPatrols }
+  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, savedTurnsOf, loadSavedTurns, minutes, keyContexts, proposalStatus, tidyStatus, refreshHistory, refreshMinutes, dismissProposal, select, newChat, setDraft, send, cancelPending, cancel, remove, patrols, startPatrol, stopPatrol, autoPatrols, stopAutoPatrol, startManualPatrol, manualPatrols, patrolChecks }
   return <DobermanChatContext.Provider value={value}>{children}</DobermanChatContext.Provider>
 }
 

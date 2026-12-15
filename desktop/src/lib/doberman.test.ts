@@ -180,10 +180,11 @@ describe("調べるだけの helper（doberman sniff、#3399）", () => {
 
 describe("整備の helper（#3208）", () => {
   it("案件を開くと差分整備を起動し、完了状態を受け取る", async () => {
-    emits(envelope("patrol_all_completed", { outcome: "done" }))
+    emits(envelope("patrol_all_completed", { outcome: "done", checked_at: "2026-12-15T10:00:00+09:00" }))
     const onResult = vi.fn()
     runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", onResult, onClose: vi.fn(), onError: vi.fn() })
-    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith({ outcome: "done" }))
+    // 整備を終えたときに CLI が添える確認日時も渡す（#225）
+    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ outcome: "done", checked_at: "2026-12-15T10:00:00+09:00" })))
     expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "patrol", "--backend", "codex", "--auto", "--json", "--", "/project"])
   })
 
