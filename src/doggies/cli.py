@@ -1703,7 +1703,9 @@ def doberman_patrol(
     聞く。--dry-run と --limit 0 は中身を読まない。
 
     --all は議事録・作業・データの未整備を、無くなるまで 200 件ずつ整備し、前回の結果を .doggies/doberman/patrol.json
-    に残す（#3489）。--due は資料の差分から整備の要否を返す。--auto は必要な対象だけを処理する。
+    に残す（#3489）。--due は資料の差分から整備の要否を返す（変更なしを確認してから 60 分未満なら
+    資料を調べ直さず recently_checked と答え、直近の確認日時を checked_at で返す。#223）。
+    --auto は必要な対象だけを処理する。
     --stopped は実行中の自動整備を利用者が止めたと残す。
     プロジェクト設定 doberman.auto_patrol を false にすると、--due は時期ではないと答える。
     --all・--auto・--due・--stopped は 1 つだけ、--target・--limit・--judge-limit・--dry-run と併せずに使う。
