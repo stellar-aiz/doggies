@@ -138,6 +138,7 @@ def load_stage_manifest(agent_id: str) -> StageSpec:
         requires_claude_code_settings_hooks=_get_requires(meta, "claude_code_settings_hooks"),
         requires_claude_code_env_vars=_get_requires(meta, "claude_code_env_vars"),
         requires_custom_tools=_get_requires(meta, "custom_tools"),
+        requires_exact_tools=_get_requires(meta, "exact_tools"),
         system_prompt=body,
     )
 
