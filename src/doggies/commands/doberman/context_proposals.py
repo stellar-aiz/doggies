@@ -30,8 +30,11 @@ from doggies.services.runlog import current_runlog
 DIRECTORY = Path(".doggies/doberman")
 NAME = "context-proposals.json"
 PROPOSAL_DIAGNOSTICS = {
-    "context_proposal_generation": (("chat_key",), ("count", "attempt"), (), False),
-    "context_proposal_check": (("status",), (), (), False),
+    "context_proposal_generation": (("chat_key",), ("count",), (), False),
+    # 開いたときの判定の結果（status: baseline・no_proposal・checking・tidy_only）と、何から呼ばれたか
+    # （trigger: due は案件に着いたときの ``patrol --due``、manual は「今すぐ整備する」、reply は更新案への返事の後の
+    # 整理だけの判定、#249）。
+    "context_proposal_check": (("status", "trigger"), (), (), False),
     "context_proposal_no_change": (("chat_key",), ("count",), (), False),
     "context_proposal_baseline": ((), ("count",), (), False),
     "context_proposal_published": (("chat_key",), ("count",), (), False),
@@ -41,6 +44,11 @@ PROPOSAL_DIAGNOSTICS = {
     # not_pending（返事待ちの案が無いか別の会話の案）・busy（生成・修正中で提案のロックを取れない）。
     # dismissed 以外は台帳を変えない。利用者の操作の行き違いなので失敗に数えない。
     "context_proposal_dismiss": (("outcome", "chat_key", "revision", "current_revision"), (), (), False),
+    # ``patrol --due`` の中の提案の判定の失敗（reason は例外の型）。確認を記録しないので次の到達で調べ直す（#249）。
+    "context_proposal_check_failed": (("reason",), (), (), True),
+    # ``patrol --due`` が提案の台帳を読めず、割り当てた会話が始まったか分からない（reason は例外の型）。
+    # 調べ直しを省かない（#249）。
+    "context_proposal_ledger_unreadable": (("reason",), (), (), False),
     "context_proposal_write_failed": (("reason", "path"), (), (), True),
     "context_proposal_publish_failed": (("reason",), (), (), True),
     "context_proposal_write_denied": (("tool",), (), (), False),
@@ -60,9 +68,10 @@ PROPOSAL_DIAGNOSTICS = {
     # 以前の形（直下にファイル名と印が並ぶ）の作業中の案を捨てた（#3732）。案は作り直しになる。値は残さない。
     "context_proposal_draft_discarded": (("reason", "chat_key", "fields"), (), (), False),
     # 開いたときの整理の提案（#3735）。outcome は assigned（会話を割り当てた）・within（文字数上限以下）・
-    # proposal_started（更新案を起動したので作らない）・already_proposed（同じ版に出し終えた）・attempts_exhausted。
+    # proposal_started（更新案を起動したので作らない）・already_proposed（同じ版に出し終えた）。同じ版の試行回数の上限は
+    # 持たない（#249。失敗したら次の整備の機会に割り当て直す）。
     # role は opening（無人の最初のターン）・answer（利用者の返事）。返事の前の書く命令は context_tidy_write_denied。
-    "context_tidy_check": (("outcome", "chat_key"), ("attempt", "total", "limit"), (), False),
+    "context_tidy_check": (("outcome", "chat_key"), ("total", "limit"), (), False),
     "context_tidy_turn": (("role", "chat_key"), (), (), False),
     "context_tidy_proposed": (("chat_key",), (), (), False),
     "context_tidy_write_denied": (("tool",), (), (), False),
@@ -162,21 +171,17 @@ def _pending(state: dict) -> dict | None:
     return None
 
 
-def sniff_status(project: Path, found: list[minutes_ledger.Minutes] | None = None) -> dict:
+def sniff_status(project: Path) -> dict:
     state = _load(project)
     if state is None:
         return {}
-    signature = _new_input_signature(state, _unconsidered(project, state) if found is None else found)
-    return {
-        "waiting": _waiting(state, _key_context(project)[1]),
-        "proposal_check_failed": bool(signature and _attempts(state, "proposal", signature)),
-    }
+    return {"waiting": _waiting(state, _key_context(project)[1])}
 
 
 def overview_status(project: Path) -> tuple[dict, list[dict] | None]:
     """基本文脈の字数と、その版で照らした返事待ちの会話（``doberman overview``、#237）。
 
-    台帳と基本文脈だけを読み、議事録は読まない（未反映の議事録と確認の失敗 ``proposal_check_failed`` は返さない）。
+    台帳と基本文脈だけを読み、議事録は読まない（未反映の議事録は返さない）。
     台帳は書き戻さない。台帳が無ければ返事待ちは ``None``（``sniff`` が ``waiting`` を載せないのと同じ）。
     """
     size, version = _key_context(project)
@@ -195,26 +200,37 @@ def _new_input_signature(state: dict, minutes: list[minutes_ledger.Minutes]) -> 
 
 
 def _arrival(state: dict, kind: str) -> dict | None:
-    """開いたときの会話の記録 ``state["arrivals"][kind]``（#3735）。一度だけ作る鍵 ``key`` と試みた回数 ``attempts``。
+    """開いたときの会話の記録 ``state["arrivals"][kind]``（#3735）。
 
-    更新案の鍵は新しい議事録の署名、整理の鍵は基本文脈の版。以前の形（直下の ``attempts``）は読み替える。
+    更新案は割り当てた会話の鍵 ``chat_key`` と、その最初のターンが始まったか ``launched``。整理は版 ``key`` ほか
+    （:func:`_tidy_start`）。試行回数（以前の直下の ``attempts`` と記録の ``attempts``）は読まずに捨てる（#249）。
     """
     arrivals = state.setdefault("arrivals", {})
-    if "attempts" in state:
-        old = state.pop("attempts")
-        arrivals["proposal"] = {"key": old.get("signature", ""), "attempts": old.get("count", 0)}
-    return arrivals.get(kind)
+    state.pop("attempts", None)
+    record = arrivals.get(kind)
+    if kind == "proposal" and record is not None and "chat_key" not in record:
+        arrivals.pop(kind)  # 試行回数だけの以前の記録
+        return None
+    return record
 
 
-def _attempts(state: dict, kind: str, key: str) -> int:
-    record = _arrival(state, kind)
-    return record["attempts"] if record and record["key"] == key else 0
+def unlaunched(project: Path) -> list[str]:
+    """割り当てたのに最初のターンが始まっていない、開いたときの会話の種類（``proposal``・``tidy``、#249）。
 
-
-def _count_attempt(state: dict, kind: str, key: str, **fields: Any) -> int:
-    attempt = _attempts(state, kind, key) + 1
-    state["arrivals"][kind] = {"key": key, "attempts": attempt, **fields}
-    return attempt
+    台帳だけを読み、議事録は読まない。``patrol --due`` は、これがあれば 60 分以内でも調べ直しを省かない（判定の後の
+    会話の起動に失敗・中断したら、次の到達で通常の判定に戻す）。台帳が無ければ空。
+    """
+    state = _load(project)
+    if state is None:
+        return []
+    kinds = []
+    proposal = _arrival(state, "proposal")
+    if proposal and not proposal["launched"] and proposal["chat_key"] in state["chats"]:
+        kinds.append("proposal")
+    tidy = _arrival(state, "tidy")
+    if tidy and tidy["chat_key"] is not None and tidy["turns"] == 0:
+        kinds.append("tidy")
+    return kinds
 
 
 def _waiting(state: dict, version: str) -> list[dict]:
@@ -238,19 +254,26 @@ def _waiting(state: dict, version: str) -> list[dict]:
     return rows
 
 
-def start(project: Path) -> dict:
-    """Establish the baseline or assign a restricted chat to new input, then decide on a tidy chat (#3735)."""
+def start(project: Path, *, tidy_only: bool = False) -> dict:
+    """Establish the baseline or assign a restricted chat to new input, then decide on a tidy chat (#3735).
+
+    同じ入力の試行回数の上限は持たない。生成に失敗した入力は、次の判定（60 分後の到達・手動の整備）で割り当て直す
+    （#249）。``tidy_only`` は更新案への返事の後の判定で、議事録を読まずに整理の会話だけを決める
+    （status ``tidy_only``）。
+    """
     with acquire_context_lock(project):
         state = _load(project)
         saved = json.dumps(state)
-        if state is None:
+        if tidy_only and state is not None:
+            result: dict = {"status": "tidy_only"}
+        elif state is None:
             baseline = {
                 item.sha256: {"path": item.path, "outcome": "baseline"}
                 for item in minutes_ledger.current_bodies(project)
             }
             state = {"considered": baseline, "pending": None, "chats": {}}
             event("context_proposal_baseline", count=len(baseline))
-            result: dict = {"status": "baseline"}
+            result = {"status": "baseline"}
         else:
             if state["pending"] and not _pending(state):
                 state["pending"] = None
@@ -258,11 +281,11 @@ def start(project: Path) -> dict:
             signature = _new_input_signature(state, _unconsidered(project, state))
             if not signature:
                 result["status"] = "no_proposal"
-            elif _attempts(state, "proposal", signature) >= 2:
-                result["status"] = "failed"
             else:
                 chat_key = f"sk1-{uuid4().hex}"
                 state["chats"][chat_key] = _new_draft()
+                _arrival(state, "proposal")
+                state["arrivals"]["proposal"] = {"chat_key": chat_key, "launched": False}
                 result |= {"status": "checking", "chat_key": chat_key, "title": TITLE}
         tidy, version = _tidy_start(project, state, proposal_started=result["status"] == "checking")
         result |= tidy | {"waiting": _waiting(state, version)}
@@ -289,11 +312,12 @@ def _tidy_waiting(state: dict, version: str) -> str | None:
 
 
 def _tidy_start(project: Path, state: dict, *, proposal_started: bool) -> tuple[dict, str]:
-    """文字数上限を超えた版ごとに 1 回、整理の会話を割り当てる（#3735）。更新案を起動する開き方では作らない。
+    """文字数上限を超えた版に、整理の会話を割り当てる（#3735）。更新案を起動する開き方では作らない。
 
-    記録は ``state["arrivals"]["tidy"]`` で、最新の版だけを覚える: 版（``key``）・割り当てた回数・会話の鍵（会話を
+    記録は ``state["arrivals"]["tidy"]`` で、最新の版だけを覚える: 版（``key``）・会話の鍵（会話を
     消したら None）・始まったターンの数（``turns``。1 つ目は無人、2 つ目からは利用者の返事）・最初のターンを
-    終えたか（``proposed``）。返すのは起動の結果に足す値と、いまの版。足す値には数えた字数 ``key_context`` を、
+    終えたか（``proposed``）。同じ版でも、出し終えず会話も残っていれば次の判定で割り当て直す（回数の上限なし、
+    #249）。返すのは起動の結果に足す値と、いまの版。足す値には数えた字数 ``key_context`` を、
     ``sniff --json`` と同じ形で必ず載せる。案件に戻っただけで全件を数え直さずに字数を出すため（#224）。
     """
     measured, version = _key_context(project)
@@ -307,12 +331,10 @@ def _tidy_start(project: Path, state: dict, *, proposal_started: bool) -> tuple[
         outcome = "proposal_started"
     elif current and (current["proposed"] or current["chat_key"] is None):
         outcome = "already_proposed"
-    elif current and current["attempts"] >= 2:
-        outcome = "attempts_exhausted"
     else:
         chat_key = f"sk1-{uuid4().hex}"
-        attempt = _count_attempt(state, "tidy", version, chat_key=chat_key, turns=0, proposed=False)
-        event("context_tidy_check", outcome="assigned", chat_key=chat_key, attempt=attempt, **sizes)
+        state["arrivals"]["tidy"] = {"key": version, "chat_key": chat_key, "turns": 0, "proposed": False}
+        event("context_tidy_check", outcome="assigned", chat_key=chat_key, **sizes)
         return measured_result | {"tidy_start": {"chat_key": chat_key, "text": TIDY_PROMPT}}, version
     event("context_tidy_check", outcome=outcome, **sizes)
     return measured_result, version
@@ -383,13 +405,13 @@ def begin_generation(project: Path, chat_key: str) -> tuple[list[minutes_ledger.
         if state is None or chat_key not in state["chats"]:
             raise ValueError("context_proposal_chat_not_reserved")
         selected = _unconsidered(project, state)
-        signature = _new_input_signature(state, selected)
-        if not signature or _attempts(state, "proposal", signature) >= 2:
+        if not _new_input_signature(state, selected):
             raise ValueError("context_proposal_not_due")
-        attempt = _count_attempt(state, "proposal", signature)
+        if (record := _arrival(state, "proposal")) and record["chat_key"] == chat_key:
+            record["launched"] = True  # 会話は起動できた。生成の成否は次の判定を早めない（#249）
         state["chats"][chat_key] = _new_draft()
         _save(project, state)
-        event("context_proposal_generation", count=len(selected), attempt=attempt, chat_key=chat_key)
+        event("context_proposal_generation", count=len(selected), chat_key=chat_key)
         return selected, _new_input(state, selected)
 
 
@@ -555,7 +577,6 @@ def publish(
                 checked = _new_input(state, minutes)
                 for item in checked:
                     state["considered"][item.sha256] = {"path": item.path, "outcome": "no_change"}
-                state.pop("attempts", None)
                 state["chats"][chat_key] = _new_draft()
                 _save(project, state)
                 event("context_proposal_no_change", count=len(checked), chat_key=chat_key)
@@ -572,7 +593,6 @@ def publish(
                 "history": revision.history,
                 "turn_key": revision.turn_key,
             }
-            state.pop("attempts", None)
         elif previous and previous["chat_key"] == chat_key and changes:
             previous.update(changes=changes, history=revision.history, turn_key=revision.turn_key)
         else:
@@ -709,12 +729,17 @@ def run_dismiss(directory: str, chat_key: str, revision: str) -> None:
     _emit("context_proposal_dismissed", result, json_output=True)
 
 
-def run_start(directory: str) -> None:
+def run_start(directory: str, *, tidy_only: bool = False) -> None:
+    """``doberman context-proposal``: 手動の整備のときの判定と、返事の後の整理だけの判定（``--tidy``）。
+
+    案件に着いたときの判定は ``patrol --due`` が同じ :func:`start` を呼ぶ（#249）。ここは 60 分・自動整備の設定を
+    見ない。
+    """
     from doggies.commands.doberman.minutes_ledger import _emit, _project
     from doggies.services.runlog import RunLog
 
     project = _project(directory, True)
     with RunLog(cwd=project, dog="doberman", run_kind="context-proposal-check"):
-        result = start(project)
-        event("context_proposal_check", status=result["status"])
+        result = start(project, tidy_only=tidy_only)
+        event("context_proposal_check", status=result["status"], trigger="reply" if tidy_only else "manual")
         _emit("context_proposal_started", result, json_output=True)

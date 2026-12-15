@@ -88,12 +88,11 @@ def test_start_returns_key_context_in_sniff_shape(tmp_path: Path):
     assert checking["key_context"]["total"] == 3000 and checking["key_context"]["over"] is False
 
 
-def test_unfinished_assignment_retries_twice(tmp_path: Path):
-    """同じ版で出し終えなかった割り当ては、2 回で打ち切る。"""
+def test_unfinished_assignment_is_retried_without_a_cap(tmp_path: Path):
+    """#249 AC-7: 同じ版で出し終えなかった割り当ては、判定のたびに割り当て直す（回数の上限なし）。"""
     _context(tmp_path, 6000)
-    assert _tidy_key(context_proposals.start(tmp_path))
-    assert _tidy_key(context_proposals.start(tmp_path))
-    assert _tidy_key(context_proposals.start(tmp_path)) is None
+    keys = [_tidy_key(context_proposals.start(tmp_path)) for _ in range(3)]
+    assert all(keys) and len(set(keys)) == 3
 
 
 def test_new_minutes_proposal_comes_first(tmp_path: Path):
@@ -209,8 +208,9 @@ def test_waiting_lists_each_kind_with_its_consent(tmp_path: Path):
     assert set(state["arrivals"]) == {"tidy"} and "tidy" not in state and "attempts" not in state
 
 
-def test_legacy_attempts_are_read_as_the_proposal_record(tmp_path: Path):
-    """以前の形（直下の attempts）は、更新案の記録として読み替え、試みた回数を引き継ぐ。"""
+@pytest.mark.parametrize("legacy", ["top_level", "arrival_record"])
+def test_legacy_attempts_are_ignored(tmp_path: Path, legacy: str):
+    """#249 AC-7: 以前の試行回数（直下の attempts・記録の attempts）が 2 回でも無視して割り当てる。"""
     _minutes(tmp_path, "20261201_old.md")
     context_proposals.start(tmp_path)
     _minutes(tmp_path, "20261202_new.md", "新しい議事\n")
@@ -218,10 +218,16 @@ def test_legacy_attempts_are_read_as_the_proposal_record(tmp_path: Path):
     state = json.loads(path.read_text(encoding="utf-8"))
     signature = context_proposals._new_input_signature(state, context_proposals.unconsidered(tmp_path))
     state.pop("arrivals", None)
-    state["attempts"] = {"signature": signature, "count": 2}
+    if legacy == "top_level":
+        state["attempts"] = {"signature": signature, "count": 2}
+    else:
+        state["arrivals"] = {"proposal": {"key": signature, "attempts": 2}}
     path.write_text(json.dumps(state), encoding="utf-8")
-    assert context_proposals.start(tmp_path)["status"] == "failed"
-    assert json.loads(path.read_text(encoding="utf-8"))["arrivals"]["proposal"] == {"key": signature, "attempts": 2}
+    started = context_proposals.start(tmp_path)
+    assert started["status"] == "checking"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert "attempts" not in saved
+    assert saved["arrivals"]["proposal"] == {"chat_key": started["chat_key"], "launched": False}
 
 
 def test_over_limit_proposal_says_tidy_follows_applying():

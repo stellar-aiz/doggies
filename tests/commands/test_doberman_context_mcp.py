@@ -470,7 +470,7 @@ def test_key_context_retains_real_changes_and_preserves_pending_on_no_change(tmp
     failed_key = context_proposals.start(tmp_path)["chat_key"]
     context_proposals.begin_generation(tmp_path, failed_key)
     status = context_proposals.sniff_status(tmp_path)
-    assert waiting_key(status, "proposal") == key and status["proposal_check_failed"]
+    assert waiting_key(status, "proposal") == key and "proposal_check_failed" not in status
     assert waiting_key(status, "tidy") is None
 
     new_key = context_proposals.start(tmp_path)["chat_key"]

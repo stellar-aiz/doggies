@@ -50,8 +50,8 @@ RunLog に残す。
 名前 ``unreadable`` を載せる。途中経過と完了結果の両方に載せ、RunLog には ``key_context_size`` を残す。
 
 開いたときの会話（#3735）: ``waiting`` に、返事を待っている会話を種類 ``kind``（``proposal``・``tidy``）・会話の鍵
-``chat_key``・合意の仕方 ``consent``（``apply``・``reply``）で並べ、``proposal_check_failed`` に
-更新案の確認の失敗を載せる。
+``chat_key``・合意の仕方 ``consent``（``apply``・``reply``）で並べる（同じ入力の試行回数の上限を撤廃したので、確認の
+失敗 ``proposal_check_failed`` は載せない、#249）。
 
 数えない読み取り（``doberman overview``、#237）: Desktop が画面のために読むのはこちらで、``run_overview`` が
 目次の一覧（全対象とルーチン）、対象ごとの対象フォルダの有無と ``MAINTENANCE.md`` の要約
@@ -266,7 +266,7 @@ def run_sniff(dir: str, *, target: str | None = None, json_output: bool = False,
     streaming = json_output and progress
     with RunLog(cwd=project, dog="doberman", run_kind="sniff") as log:
         found = unconsidered(project)
-        proposal_status = sniff_status(project, found)
+        proposal_status = sniff_status(project)
         kinds = [minutes.kind for minutes in found]
         log.event_sync("minutes_status", stage="ledger", new=kinds.count("new"), revised=kinds.count("revised"))
         listed = [{"path": minutes.path, "kind": minutes.kind} for minutes in found]
