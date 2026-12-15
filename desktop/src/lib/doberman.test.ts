@@ -361,6 +361,7 @@ describe("一括整備の記録を、開いたときと終えたときで同じ�
     expect(skipped).toEqual({ outcome: "done", reason: "running" })
     expect(dobermanPatrolRun(skipped)).toBeNull()
     expect(dobermanPatrolRun({ outcome: "done", reason: "not_yet", run_id: "r" })).toBeNull()
+    expect(dobermanPatrolRun({ outcome: "done", run_id: "r", targets: [] as unknown as DobermanPatrolRun["targets"] })).toBeNull()
   })
 
   it("AC-5: 結果を得るのに既存のコマンド以外を呼ばない（開いたときは --due 1 回、終えたときは一括整備 1 回）", async () => {

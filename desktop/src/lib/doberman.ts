@@ -3,6 +3,7 @@
 // Conversation transport is owned by doberman-jobs.ts. These are finite host commands.
 
 import { spawnDoggies, type DoggiesEnvelope, type DoggiesHandle } from './doggies'
+import { isRecord, str } from './json-guards'
 import { spawnLlmDoggies } from './llm-backend'
 
 /** 整備（`doberman patrol --target`）の対象。CLI の `--target` の選択肢の鏡（#3208・#3250）。 */
@@ -289,6 +290,9 @@ export function runDobermanPatrol(options: {
 /** `patrol --due` が、変更なしを確認してから 60 分未満なので入力を調べ直さなかったと答える理由（#223）。 */
 export const DOBERMAN_RECENTLY_CHECKED = 'recently_checked'
 
+/** `patrol --due` の答え（{@link runDobermanPatrolDue}）。 */
+export type DobermanPatrolDue = { due: boolean; reason: string; checkedAt?: string | null; last: DobermanPatrolRun | null }
+
 /**
  * 自動整備の時期か（`doberman patrol --due`、#3489）。判断は CLI が持ち、画面は due と確認日時を見る
  * （reason は applog に残す）。例外は reason が {@link DOBERMAN_RECENTLY_CHECKED} のときで、到達による件数の
@@ -309,8 +313,6 @@ export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: st
       : undefined
   )
 }
-
-export type DobermanPatrolDue = { due: boolean; reason: string; checkedAt?: string | null; last: DobermanPatrolRun | null }
 
 /**
  * 開いたときに Doberman が無人で始め、返事を待っている会話（#3735）。consent は合意の仕方で、apply は「反映して」で
@@ -407,9 +409,9 @@ export type DobermanPatrolAllResult = Omit<Partial<DobermanPatrolRun>, 'outcome'
  * 案件を開いたときの `patrol_due.last` と、終了の知らせ `patrol_all_completed` を、同じ一括整備の記録として読む（#233）。
  * run_id と対象の表が無いもの（台帳なし・始めなかった知らせ）は実行の記録ではないので null。
  */
-export function dobermanPatrolRun(value: DobermanPatrolAllResult | DobermanPatrolRun | null | undefined): DobermanPatrolRun | null {
-  if (!value || typeof value.run_id !== 'string' || !value.targets || typeof value.targets !== 'object') return null
-  const run = { ...value } as DobermanPatrolAllResult
+export function dobermanPatrolRun(value: DobermanPatrolAllResult | null | undefined): DobermanPatrolRun | null {
+  if (!value || !str(value.run_id) || !isRecord(value.targets)) return null
+  const run = { ...value }
   delete run.checked_at  // 終了の知らせだけが添える確認日時で、実行の記録ではない
   return run as DobermanPatrolRun
 }
