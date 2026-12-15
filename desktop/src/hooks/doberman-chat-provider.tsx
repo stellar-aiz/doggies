@@ -21,19 +21,18 @@ type Generating = Partial<Record<GenerationKind, string>>
 /**
  * 案件ごとの 1 回の整備（#257）。自動は到達時の時期の問い合わせから、手動は「今すぐ整備する」から始まり、今回の本体・
  * 提案の判定・裏で起動した会話（更新案・整理）がすべて終わるまで続く。重複の防止・完了・停止はこれだけを見る。
- * pending は終わっていない処理（`due` 問い合わせ・`body` 本体・`check` 判定・`chat:<鍵>` 生成）、tasks は今回始めた問い合わせ
- * 以外の処理の全部、failed は失敗で終わった処理。cancelBody は本体が動いている間だけ持つ。返事待ち・返信後の整理・通常の
- * 会話は含めない。
+ * pending は終わっていない処理（`due` 問い合わせ・`body` 本体・`check` 判定・`chat:<鍵>` 生成）とその止め方（止める手段が
+ * 無い処理は持たない）、tasks は今回始めた問い合わせ以外の処理の全部、failed は失敗で終わった処理。返事待ち・返信後の整理・
+ * 通常の会話は含めない。
  */
 type PatrolRun = {
   projectDir: string; manual: boolean; startedAt: number; stopRequested: boolean
-  pending: Set<string>; tasks: Set<string>; failed: Set<string>
-  cancelBody?: () => void
+  pending: Map<string, (() => void) | undefined>; tasks: Set<string>; failed: Set<string>
 }
 /** 問い合わせ以外の処理を始めたか。始めていなければ画面には出さず、手動を断る理由は checking になる。 */
 const working = (run: PatrolRun) => run.tasks.size > 0
 function registerRun(runs: Record<string, PatrolRun>, projectDir: string, manual: boolean): PatrolRun {
-  const run: PatrolRun = { projectDir, manual, startedAt: Date.now(), stopRequested: false, pending: new Set(), tasks: new Set(), failed: new Set() }
+  const run: PatrolRun = { projectDir, manual, startedAt: Date.now(), stopRequested: false, pending: new Map(), tasks: new Set(), failed: new Set() }
   runs[projectDir] = run
   return run
 }
@@ -186,8 +185,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       return next
     })
   }, [])
-  const hold = useCallback((run: PatrolRun, task: string) => {
-    run.pending.add(task)
+  /** 処理の始まり。stop は今回の整備を止めるときに呼ぶ、その処理の止め方。 */
+  const hold = useCallback((run: PatrolRun, task: string, stop?: () => void) => {
+    run.pending.set(task, stop)
     run.tasks.add(task)
     viewRun(run.projectDir)
   }, [viewRun])
@@ -216,19 +216,20 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const startBody = useCallback((run: PatrolRun, checkId?: string) => {
     const { projectDir, manual } = run
     const log = autoPatrolLog(projectDir)
-    hold(run, "body")
+    // 本体はプロセスを落として止める。片付けを始めた後は落とさない（終わった後の停止は本体の記録を変えない、#257）。
+    // 起動より先に登録する（起動がすぐ失敗して片付けても、登録が後から残らない）。止められるのは起動の後なので cancel は決まっている。
+    let finishing = false
+    hold(run, "body", () => { if (!finishing) cancel() })
     log(`started trigger=${manual ? "manual" : "auto"}${manual ? "" : ` check_id=${checkId ?? "-"}`}`)
     let outcome = "closed_without_result"
     let result: DobermanPatrolAllResult | undefined
     let error: string | undefined
     // プロセスが終わってから片付ける（利用者の停止は、落とした後に記録する）。
-    let finishing = false
     const finish = async () => {
       if (finishing) return
       finishing = true
       // 本体が終わる前に止められたか。終わった後の停止は本体の記録を変えない（#257）。
       const stopped = run.stopRequested
-      run.cancelBody = undefined
       // 手動の停止を自動整備の当日停止にしないのは CLI が台帳の trigger で決める（#226）。
       let stopRecorded: boolean | 'error' = 'error'
       if (stopped) {
@@ -248,7 +249,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       refreshOverview(projectDir)
       release(run, "body", !stopped && (error !== undefined || !result))
     }
-    run.cancelBody = runDobermanAutoPatrol({
+    const { cancel } = runDobermanAutoPatrol({
       repoRoot: REPO_ROOT, projectDir, manual, checkId,
       onResult: next => {
         result = next
@@ -256,11 +257,11 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       },
       onClose: finish,
       onError: failure => { error = errorText(failure); outcome = `failed detail=${error}`; finish() },
-    }).cancel
+    })
   }, [hold, release, refreshOverview, putLastPatrol])
   /**
-   * 今回の整備を 1 回の操作で止める（#257）。本体はプロセスを落とし、生成中の会話は止め、起動中の会話は送る前後で止めさせる。
-   * 問い合わせと判定には止める手段が無いので答えを待ち、その後の起動だけを抑える。止めた処理がすべて終わるまで整備は続く。
+   * 今回の整備を 1 回の操作で止める（#257）。終わっていない処理を、始めた側が登録した止め方で止める。問い合わせと判定には
+   * 止める手段が無いので答えを待ち、その後の起動だけを抑える。止めた処理がすべて終わるまで整備は続く。
    */
   const stopAutoPatrol = useCallback((projectDir: string) => {
     const run = patrolRuns.current[projectDir]
@@ -268,15 +269,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     run.stopRequested = true
     viewRun(projectDir)
     const log = autoPatrolLog(projectDir)
-    log(`stop_requested pending=${[...run.pending].join(",")}`)
-    run.cancelBody?.()
-    for (const task of run.pending) {
-      if (!task.startsWith("chat:")) continue
-      const chatKey = task.slice("chat:".length)
-      cancelled.current.add(chatKey)
-      const job = jobsRef.current[chatKey]
-      if (job && jobRunning(job)) stopDobermanTurn(job).catch(error => log(`stop_chat_failed chat=${chatKey} detail=${errorText(error)}`))
-    }
+    log(`stop_requested pending=${[...run.pending.keys()].join(",")}`)
+    for (const stop of [...run.pending.values()]) stop?.()
   }, [viewRun])
   /** 整備が起動した会話の最初のターンが終わった（起動できなかったを含む）。整備に属さない会話では何もしない。 */
   const endRunChat = useCallback((projectDir: string, chatKey: string, failed: boolean) => {
@@ -412,7 +406,12 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     if (generatingRef.current[projectDir]?.[kind]) { log(`${name} skipped=running chat=${chatKey}`); return }
     if (run?.stopRequested) { log(`${name} skipped=stopped chat=${chatKey}`); return }
     putGenerating(projectDir, kind, chatKey, true)
-    if (run) hold(run, `chat:${chatKey}`)
+    // 生成中の会話は止め、起動中の会話は送る前後で止めさせる（launchBackground が cancelled を見る）。
+    if (run) hold(run, `chat:${chatKey}`, () => {
+      cancelled.current.add(chatKey)
+      const job = jobsRef.current[chatKey]
+      if (job && jobRunning(job)) stopDobermanTurn(job).catch(error => log(`stop_chat_failed chat=${chatKey} detail=${errorText(error)}`))
+    })
     void launchBackground(projectDir, chatKey, sendFirst).then(launched => {
       if (launched) return
       if (putGenerating(projectDir, kind, chatKey, false) && kind === 'proposal') setCheck(projectDir, 'failed')
@@ -494,7 +493,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     if (patrolRuns.current[projectDir]) { log("arrived skipped=busy"); return Promise.resolve() }
     log("arrived")
     const run = registerRun(patrolRuns.current, projectDir, false)
-    run.pending.add("due") // 問い合わせだけの間は画面に出さない（tasks に入れない）
+    run.pending.set("due", undefined) // 止める手段は無い。問い合わせだけの間は画面に出さない（tasks に入れない）
     const startGen = checkStarted(projectDir)
     return runDobermanPatrolDue({ repoRoot: REPO_ROOT, projectDir }).then(({ due, reason, checkId, last, proposal }) => {
       log(`due due=${due} reason=${reason} check_id=${checkId ?? "-"} last=${last?.run_id ?? "none"} proposal=${proposal?.status ?? "-"}`)
