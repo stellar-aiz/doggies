@@ -6,12 +6,15 @@ Manual --all still sweeps every target. It carries over the day's stop of the au
 them by ``trigger`` (#226).
 
 Arriving at a project (``--due``) records when the sources were last checked in its own document. Within an hour of a
-clean check that found nothing changed, the next arrival answers without scanning the sources again (#223).
+clean check that found nothing changed, the next arrival answers without scanning the sources again (#223). A check
+that found changes gets an id, which Desktop hands to the ``--auto`` run it starts; when that run settles every target
+cleanly, it marks the same check as settled, and the hour applies to it too (#238).
 """
 
 from __future__ import annotations
 
 import sys
+import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -37,9 +40,27 @@ DUE_REASONS = frozenset(("first", "changed", "resume"))
 CHECK_NAME = "patrol-check.json"
 #: 変更なしを確認してから、戻っても入力を調べ直さない間隔（#223）。
 RECHECK = timedelta(minutes=60)
-#: 入力を調べ終えた判定の理由。どれでも確認日時を記録し、``not_yet`` のときだけ次の到達で調べ直しを省く。
+#: 入力を調べ終えた判定の理由。どれでも確認日時を記録し、``not_yet`` か、変更ありの確認を自動整備が片付けた
+#: （``settled_by`` がある）ときだけ次の到達で調べ直しを省く（#238）。
 CHECKED_REASONS = frozenset(("not_yet", *DUE_REASONS))
 RECENTLY_CHECKED = "recently_checked"
+#: 確認の診断の語彙（``doberman doctor`` が読む。形は ``(名前の欄, 数の欄, パスの欄, 失敗か)``）。
+CHECK_DIAGNOSTICS = {
+    # 案件に戻ったときの判定（#223）。check_id は変更ありの確認の識別子（#238）。previous_settled は真偽で写す。
+    "patrol_due_checked": (
+        ("reason", "last_outcome", "previous_reason", "unreadable", "check_id"),
+        ("checked_age_s",),
+        (),
+        False,
+    ),
+    # 確認の記録 patrol-check.json の読み書き（#223）。
+    "patrol_check_unreadable": (("reason",), (), (), False),
+    "patrol_check_write_failed": (("reason",), (), (), True),
+    # 自動整備が受け取った変更ありの確認に片付けを記録したか（#238）。しなかった理由は no_check_id（識別子なし）・
+    # not_clean（未了、または対象に left・rejected・失敗・残り）・check_mismatch（最新の確認と識別子が違う）・
+    # check_unreadable・write_failed。
+    "patrol_check_settled": (("reason", "check_id"), (), (), False),
+}
 _STAGE = "patrol"
 #: 子が止まったときの終了コード（台帳に理由がある）。
 _HALTED = 3
@@ -84,6 +105,10 @@ class _Check(NamedTuple):
     checked_at: str
     reason: str
     age: timedelta
+    #: 変更ありの確認の識別子（``--auto`` の ``--check-id`` で受け取り、片付けた確認を照合する、#238）。
+    check_id: str | None = None
+    #: この確認に対応する自動整備が全対象を正常に終えたか（#238）。
+    settled: bool = False
 
 
 def _read_check(project: Path, log: RunLog, now: datetime) -> _Check | None:
@@ -105,7 +130,9 @@ def _read_check(project: Path, log: RunLog, now: datetime) -> _Check | None:
     elif now < moment:
         invalid = "future"
     else:
-        return _Check(document["checked_at"], reason, now - moment)
+        check_id = document.get("check_id") if isinstance(document.get("check_id"), str) else None
+        settled = check_id is not None and reason in DUE_REASONS and isinstance(document.get("settled_by"), str)
+        return _Check(document["checked_at"], reason, now - moment, check_id, settled)
     log.event_sync("patrol_check_unreadable", stage=_STAGE, level="warning", reason=invalid)
     return None
 
@@ -127,12 +154,20 @@ class _Observation:
         self.recent = recent
         #: 調べた入力に読めないものがあった対象。
         self.unreadable: set[str] = set()
+        #: 今回記録した変更ありの確認の識別子（#238）。
+        self.check_id: str | None = None
 
     @classmethod
     def load(cls, project: Path, log: RunLog, now: datetime, *, ledger_readable: bool) -> _Observation:
-        """直近の確認を読む。省けるのは、台帳が読めて、変更なしの確認から :data:`RECHECK` 未満のときだけ。"""
+        """直近の確認を読む。省けるのは、台帳が読めて、片付いた確認（変更なし、または対応する自動整備が全対象を
+        正常に終えた変更あり、#238）から :data:`RECHECK` 未満のときだけ。期限は確認の時刻から測る。"""
         previous = _read_check(project, log, now)
-        recent = ledger_readable and previous is not None and previous.reason == "not_yet" and previous.age < RECHECK
+        recent = (
+            ledger_readable
+            and previous is not None
+            and (previous.reason == "not_yet" or previous.settled)
+            and previous.age < RECHECK
+        )
         return cls(project, log, previous, recent=recent)
 
     def changed(self, target: str) -> bool:
@@ -146,14 +181,60 @@ class _Observation:
         """入力を調べ終え、読めないものが無かった判定だけを記録する。書けなくても判定は返す（次の到達で調べ直すだけ）。"""
         if reason not in CHECKED_REASONS or self.unreadable:
             return False
+        document = {"format": 1, "checked_at": _stamp(now), "reason": reason}
+        # 変更ありの確認には識別子を付け、それを受け取った自動整備だけが片付けを記録できる（#238）
+        check_id = uuid.uuid4().hex if reason in DUE_REASONS else None
+        if check_id:
+            document["check_id"] = check_id
         try:
-            records.publish_document(
-                self.project, LEDGER_RELDIR, CHECK_NAME, {"format": 1, "checked_at": _stamp(now), "reason": reason}
-            )
+            records.publish_document(self.project, LEDGER_RELDIR, CHECK_NAME, document)
         except (OSError, SessionLockError, records.JournalError) as exc:
             self.log.event_sync("patrol_check_write_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
             return False
+        self.check_id = check_id
         return True
+
+
+def _clean(last: dict) -> bool:
+    """実行全体が ``done`` で、対象があり、どの対象も ``done``・失敗 0・残りなしで終えたか（#238）。"""
+    targets = last.get("targets") or {}
+    return (
+        last.get("outcome") == "done"
+        and bool(targets)
+        and all(
+            entry.get("state") == "done" and not entry.get("failed") and not entry.get("remaining")
+            for entry in targets.values()
+        )
+    )
+
+
+def _settle_check(project: Path, log: RunLog, last: dict, check_id: str | None) -> None:
+    """自動整備が全対象を正常に終えたら、受け取った識別子の確認に片付けを記録する（#238）。
+
+    案件のロックの中で呼ぶ。識別子が無い・最新の確認と違う・正常に終えていない・書けないときは記録せず、次の
+    到達は従来どおり調べ直す。``checked_at`` は変えない（60 分は確認の時刻から測る）。入力は調べない。
+    """
+    reason: str | None = None
+    if check_id is None:
+        reason = "no_check_id"
+    elif not _clean(last):
+        reason = "not_clean"
+    else:
+        try:
+            document = records.read_document(project, LEDGER_RELDIR, CHECK_NAME)
+        except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
+            log.event_sync("patrol_check_unreadable", stage=_STAGE, level="warning", reason=type(exc).__name__)
+            document, reason = None, "check_unreadable"
+        if reason is None and not (isinstance(document, dict) and document.get("check_id") == check_id):
+            reason = "check_mismatch"
+        if reason is None:
+            assert document is not None
+            try:
+                records.publish_document(project, LEDGER_RELDIR, CHECK_NAME, document | {"settled_by": last["run_id"]})
+            except (OSError, SessionLockError, records.JournalError) as exc:
+                log.event_sync("patrol_check_write_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
+                reason = "write_failed"
+    log.event_sync("patrol_check_settled", stage=_STAGE, settled=reason is None, reason=reason, check_id=check_id)
 
 
 def _settled_check(check: _Check | None, last: dict | None) -> dict[str, str | None]:
@@ -252,7 +333,8 @@ def _plan(project: Path, log: RunLog, last: dict | None, observation: _Observati
 def run_due(dir: str, *, json_output: bool) -> int:
     """Check for maintenance without opening source documents.
 
-    The sources are not scanned again within :data:`RECHECK` of a clean check that found nothing changed (#223).
+    The sources are not scanned again within :data:`RECHECK` of a clean check that found nothing changed (#223), or
+    of a check that found changes which the automatic run it started then settled cleanly (#238).
     A clean check is recorded whatever it found. Disabled, stopped today, resumable targets and an unreadable ledger
     are decided before the recent check is used.
     """
@@ -282,11 +364,15 @@ def run_due(dir: str, *, json_output: bool) -> int:
             last_outcome=(last or {}).get("outcome"),
             recorded=recorded,
             previous_reason=previous.reason if previous else None,
+            previous_settled=previous.settled if previous else None,
+            check_id=observation.check_id,
             checked_age_s=int(previous.age.total_seconds()) if previous else None,
             unreadable=sorted(observation.unreadable),
             settled="checked_at" in settled,
         )
     payload = {"due": due, "reason": reason, "last": last} | settled
+    if observation.check_id:  # 自動整備に渡す確認の識別子（#238）
+        payload["check_id"] = observation.check_id
     if json_output:
         event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope("patrol_due", payload))
     else:
@@ -475,7 +561,8 @@ def _settle_target(
     _settled(log, target, entry)
 
 
-def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = False) -> int:
+def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = False, check_id: str | None = None) -> int:
+    """一括整備。``auto`` なら必要な対象だけ。``check_id`` は ``--due`` が返した変更ありの確認の識別子（#238）。"""
     project = _project(dir, json_output)
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
         try:
@@ -489,7 +576,9 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
                 reason, targets = _plan(project, log, previous, _Observation(project, log))
                 if reason not in DUE_REASONS:
                     return _skip(reason, json_output)
-            return _run(project, log, targets, backend_name, json_output, auto=auto, previous=previous)
+            return _run(
+                project, log, targets, backend_name, json_output, auto=auto, previous=previous, check_id=check_id
+            )
 
 
 def _skip(reason: str, json_output: bool) -> int:
@@ -502,11 +591,12 @@ def _skip(reason: str, json_output: bool) -> int:
 
 def _run(
     project: Path, log: RunLog, targets: list[str], backend_name: str, json_output: bool, *, auto: bool = False,
-    previous: dict | None = None,
+    previous: dict | None = None, check_id: str | None = None,
 ) -> int:  # fmt: skip
     """整備を実行する。自動整備が終えたら、完了の知らせに片付いた確認の日時（:func:`_settled_check`）を添える（#225）。
 
-    ``--due`` が記録した変更ありの確認は、この整備が終わって片付く。未了・手動の整備では添えない。台帳は作り直すが、
+    ``--due`` が記録した変更ありの確認は、この整備が終わって片付く。未了・手動の整備では添えない。自動整備は
+    受け取った確認に片付けを記録する（:func:`_settle_check`、#238）。台帳は作り直すが、
     自動整備の当日停止（:func:`_auto_stopped_at`）は引き継ぎ、手動か自動かを ``trigger`` に残す（#226）。
     """
     trigger = "auto" if auto else "manual"
@@ -542,6 +632,8 @@ def _run(
     if not finished:
         log.mark_failed("patrol_all_unfinished", cause=last["reason"])
     _write(project, log, last)
+    if auto:
+        _settle_check(project, log, last, check_id)
     if json_output:
         level = "info" if finished else "error"
         payload = last

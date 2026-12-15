@@ -35,6 +35,7 @@ from doggies.commands.doberman import (
 from doggies.commands.doberman.doctor import run_doctor
 from doggies.domain.common.ports import TurnMetrics, TurnResult
 from doggies.services import confinement
+from doggies.services.runlog import RunLog
 from doggies.services.llm.backend import REASON_PROVIDER_ERROR, BackendFailure, ProviderSpendLimit
 
 _MINUTES = Path("1_Communication/Minutes")
@@ -279,7 +280,9 @@ def test_ac7_all_calls_failing_is_not_done_and_resumes_without_waiting_a_week(tm
     assert (data["state"], data["failed"], data["remaining"]) == ("halted", 3, 3)
     assert len(fake.asked) == 3  # 失敗した 1 件は同じ実行で聞き直さない
     # 再開する対象が残る確認は片付いていないので、確認日時を送らない（画面は前回の日時のまま、#225）
-    assert _invoke(tmp_path, "--due")[1] == {"due": True, "reason": "resume", "last": last}
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload.pop("check_id")  # 自動整備に渡す確認の識別子（#238）
+    assert payload == {"due": True, "reason": "resume", "last": last}
 
     # AC-8: 答えるようになれば、続きから進めて完了にする
     _use(_Fake(), monkeypatch)
@@ -1148,3 +1151,262 @@ def test_237_no_problems_are_recorded_for_a_rejected_rule(tmp_path, monkeypatch,
     _invoke(tmp_path, "--all")
     entry = _ledger(tmp_path)["targets"]["work"]
     assert entry["state"] == "rejected" and "problems" not in entry
+
+
+# ---------------------------------------------------------------------------
+# Issue #238: 変更ありの確認に対応する自動整備が全対象を正常に終えたら、その確認から 60 分未満も調べ直さない
+# ---------------------------------------------------------------------------
+
+
+def _changed_check(project: Path, monkeypatch, **seed: int) -> str:
+    """整備済みの案件に変更を足し、10 時の ``--due`` で変更ありを確認する。返す値は確認の識別子。"""
+    _indexed(project, monkeypatch)
+    _seed(project, **seed)
+    _at(monkeypatch)
+    payload = _invoke(project, "--due")[1]
+    assert payload["due"] is True and payload["reason"] == "changed"
+    assert payload["check_id"] == _check(project)["check_id"]
+    return payload["check_id"]
+
+
+def _auto(project: Path, check_id: str | None) -> tuple[int, dict]:
+    return _invoke(project, "--auto", *(("--check-id", check_id) if check_id else ()))
+
+
+def _settles(project: Path) -> list[dict]:
+    runs = sorted((project / ".doggies/logs/doberman").glob("*-patrol-all*"))
+    events = [json.loads(line) for run in runs for line in (run / "events.jsonl").read_text("utf-8").splitlines()]
+    return [e["payload"] for e in events if e["event"] == "patrol_check_settled"]
+
+
+@pytest.mark.parametrize("seed", [{"data": 1}, {}], ids=["changed", "unchanged"])
+def test_238_ac1_settled_check_is_not_scanned_again_within_the_hour(tmp_path, monkeypatch, children, seed):
+    if seed:
+        check_id = _changed_check(tmp_path, monkeypatch, **seed)
+        _at(monkeypatch, minutes=20)
+        children.clear()
+        code, payload = _auto(tmp_path, check_id)
+        assert code == 0 and payload["outcome"] == "done" and children == ["data"]
+        assert list(_ledger(tmp_path)["targets"]) == ["data"]  # 議事録・作業が実行記録に無くても省ける
+        assert _check(tmp_path)["settled_by"] == payload["run_id"]
+    else:
+        _indexed(tmp_path, monkeypatch)
+        assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
+    scans = _scans(monkeypatch)
+    for minutes, seconds in ((25, 0), (59, 59)):
+        _at(monkeypatch, minutes=minutes, seconds=seconds)
+        payload = _invoke(tmp_path, "--due")[1]
+        assert (payload["due"], payload["reason"]) == (False, "recently_checked") and scans == []
+        assert _check(tmp_path)["checked_at"] == _NOW.isoformat()  # 省いても起点を延ばさない
+    _at(monkeypatch, minutes=60)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet" and scans
+
+
+def test_238_ac2_the_run_after_a_changed_check_and_its_retry_are_not_held_back(tmp_path, monkeypatch, children):
+    check_id = _changed_check(tmp_path, monkeypatch, minutes=2)
+    # 起動しなかった: 期限内でも調べ直して時期と答える
+    _at(monkeypatch, minutes=5)
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload["reason"] == "changed"
+    check_id = payload["check_id"]
+    # 起動した整備は抑えない。途中で止まれば片付けにせず、期限内でも再開する
+    _use(_Fake(ok=0), monkeypatch)
+    children.clear()
+    code, payload = _auto(tmp_path, check_id)
+    assert code != 0 and payload["outcome"] == "unfinished" and children == ["minutes"]
+    assert "settled_by" not in _check(tmp_path)
+    assert _settles(tmp_path)[-1] | {"check_id": None} == {"settled": False, "reason": "not_clean", "check_id": None}
+    _at(monkeypatch, minutes=10)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "resume"
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"state": "left", "reason": "tried_this_run", "remaining": 1},
+        {"state": "rejected"},
+        {"state": "done", "failed": 1},
+        {"state": "done", "remaining": 3},
+        {"state": "halted"},
+        {"state": "pending"},
+        {"state": "running"},
+        None,  # 対象が空
+    ],
+)
+def test_238_ac3_a_done_run_with_leftovers_does_not_settle_the_check(tmp_path, monkeypatch, children, entry):
+    check_id = _changed_check(tmp_path, monkeypatch, works=1)
+    targets = {} if entry is None else {"work": patrol_all._fresh() | entry}
+    last = {"run_id": "r", "outcome": "done", "targets": targets}
+    with RunLog(cwd=tmp_path, dog="doberman", run_kind="patrol-all") as log:
+        patrol_all._settle_check(tmp_path, log, last, check_id)
+    assert "settled_by" not in _check(tmp_path)
+    assert _settles(tmp_path)[-1] == {"settled": False, "reason": "not_clean", "check_id": check_id}
+    _at(monkeypatch, minutes=5)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "changed"
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        {"format": 1, "checked_at": _ago(minutes=5), "reason": "changed", "settled_by": "r"},  # 識別子の無い旧記録
+        {"format": 1, "checked_at": _ago(minutes=5), "reason": "changed", "check_id": 1, "settled_by": "r"},
+        {"format": 1, "checked_at": _ago(minutes=5), "reason": "changed", "check_id": "a", "settled_by": None},
+        {
+            "format": 1,
+            "checked_at": (_NOW + timedelta(minutes=1)).isoformat(),
+            "reason": "changed",
+            "check_id": "a",
+            "settled_by": "r",
+        },  # 未来  # fmt: skip
+        {"format": 1, "checked_at": _ago(minutes=5), "reason": "skipped", "check_id": "a", "settled_by": "r"},
+    ],
+)
+def test_238_ac3_broken_or_legacy_settled_records_are_not_trusted(tmp_path, monkeypatch, children, document):
+    _indexed(tmp_path, monkeypatch)
+    (tmp_path / _CHECK).write_text(json.dumps(document), "utf-8")
+    scans = _scans(monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet" and scans
+
+
+def test_238_ac4_other_projects_and_manual_runs(tmp_path, monkeypatch, children):
+    check_id = _changed_check(tmp_path, monkeypatch, works=1)
+    other = tmp_path / "other"
+    other_id = _changed_check(other, monkeypatch, works=1)
+    _at(monkeypatch, minutes=10)
+    assert _auto(tmp_path, check_id)[1]["outcome"] == "done"
+    # 別案件の確認には効かない（識別子も記録も案件ごと）
+    assert _auto(other, check_id)[1]["outcome"] == "done"
+    assert "settled_by" not in _check(other) and _settles(other)[-1]["reason"] == "check_mismatch"
+    _at(monkeypatch, minutes=15)
+    assert _invoke(other, "--due")[1]["reason"] == "not_yet"  # 調べ直した（変更は整備済み）
+    assert other_id != check_id
+    # 手動の --all は期限内でも実行でき、確認の時刻も片付けも変えない
+    before = (tmp_path / _CHECK).read_bytes()
+    _seed(tmp_path, data=1)
+    children.clear()
+    assert _invoke(tmp_path, "--all")[0] == 0 and "data" in children
+    assert (tmp_path / _CHECK).read_bytes() == before
+    # 手動にだけ識別子を渡すことはできない
+    result = CliRunner().invoke(cli, ["doberman", "patrol", str(tmp_path), "--all", "--check-id", check_id])
+    assert result.exit_code == 2 and "--check-id" in result.output
+
+
+def test_238_ac4_a_manual_success_alone_does_not_settle_a_changed_check(tmp_path, monkeypatch, children):
+    _changed_check(tmp_path, monkeypatch, works=1)
+    _at(monkeypatch, minutes=10)
+    assert _invoke(tmp_path, "--all")[1]["outcome"] == "done"
+    assert "settled_by" not in _check(tmp_path)
+    scans = _scans(monkeypatch)
+    _at(monkeypatch, minutes=20)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet" and scans
+
+
+def test_238_ac5_disabled_stopped_and_busy_come_before_a_settled_check(tmp_path, monkeypatch, children):
+    check_id = _changed_check(tmp_path, monkeypatch, works=1)
+    _at(monkeypatch, minutes=10)
+    assert _auto(tmp_path, check_id)[1]["outcome"] == "done"
+    _at(monkeypatch, minutes=20)
+    with patrol_all.acquire_patrol_lock(tmp_path):
+        assert _invoke(tmp_path, "--due")[1]["reason"] == "running"
+    CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "false"])
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "disabled"
+    CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "true"])
+    ledger = _ledger(tmp_path)
+    _put_ledger(tmp_path, **(ledger | {"auto_stopped_at": _ago(minutes=-15)}))
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "stopped_today"
+
+
+def test_238_ac6_logs_and_doctor_tell_why_a_scan_was_skipped(tmp_path, monkeypatch, children, capsys):
+    check_id = _changed_check(tmp_path, monkeypatch, works=1)
+    _at(monkeypatch, minutes=10)
+    _auto(tmp_path, check_id)
+    assert _settles(tmp_path)[-1] == {"settled": True, "reason": None, "check_id": check_id}
+    _at(monkeypatch, minutes=30)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
+    changed, skipped = (event["payload"] for event in _due_events(tmp_path)[-2:])
+    assert (changed["reason"], changed["check_id"], changed["recorded"]) == ("changed", check_id, True)
+    expected = {"reason": "recently_checked", "previous_reason": "changed", "previous_settled": True,
+                "checked_age_s": 1800, "check_id": None}  # fmt: skip
+    assert {key: skipped.get(key) for key in expected} == expected
+    capsys.readouterr()
+    run_doctor(str(tmp_path), limit=20, json_output=True)
+    runs = json.loads(capsys.readouterr().out)["runs"]
+    due = next(run for run in runs if run["run_kind"] == "patrol-due")
+    [event] = [event for event in due["events"] if event["event"] == "patrol_due_checked"]
+    assert (event["reason"], event["previous_settled"]) == ("recently_checked", True)
+    settled = [e for run in runs for e in run["events"] if e["event"] == "patrol_check_settled"]
+    assert settled and settled[0]["settled"] is True and settled[0]["check_id"] == check_id
+
+
+def test_238_ac7_a_later_manual_run_keeps_the_settled_check_and_its_deadline(tmp_path, monkeypatch, children):
+    check_id = _changed_check(tmp_path, monkeypatch, works=1)
+    _at(monkeypatch, minutes=10)
+    assert _auto(tmp_path, check_id)[1]["outcome"] == "done"
+    _seed(tmp_path, data=1)
+    _at(monkeypatch, minutes=20)
+    assert _invoke(tmp_path, "--all")[1]["outcome"] == "done"
+    scans = _scans(monkeypatch)
+    _at(monkeypatch, minutes=30)  # CLI は毎回別のプロセスなので、再起動後と同じく記録だけで決まる
+    payload = _invoke(tmp_path, "--due")[1]
+    assert (payload["due"], payload["reason"], scans) == (False, "recently_checked", [])
+    assert payload["last"]["trigger"] == "manual" and _check(tmp_path)["checked_at"] == _NOW.isoformat()
+    _at(monkeypatch, minutes=60)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet" and scans
+    # 手動の整備が途中で止まり再開する対象があれば、期限内でも再開を妨げない
+    check_id = _changed_check(tmp_path / "again", monkeypatch, works=1)
+    again = tmp_path / "again"
+    _at(monkeypatch, minutes=10)
+    assert _auto(again, check_id)[1]["outcome"] == "done"
+    _seed(again, minutes=2)
+    _use(_Fake(ok=0), monkeypatch)
+    assert _invoke(again, "--all")[1]["outcome"] == "unfinished"
+    _at(monkeypatch, minutes=20)
+    assert _invoke(again, "--due")[1]["reason"] == "resume"
+
+
+def test_238_ac8_only_the_latest_changed_check_with_its_own_id_is_settled(tmp_path, monkeypatch, children):
+    first = _changed_check(tmp_path, monkeypatch, works=1)
+    # 識別子なしの自動整備（旧 Desktop）は片付けにしない
+    _at(monkeypatch, minutes=1)
+    assert _auto(tmp_path, None)[1]["outcome"] == "done"
+    assert "settled_by" not in _check(tmp_path) and _settles(tmp_path)[-1]["reason"] == "no_check_id"
+    # 確認 A の後に確認 B が入ってから A の成功が届いても、B を片付けにしない
+    _seed(tmp_path, data=1)
+    _at(monkeypatch, minutes=2)
+    second = _invoke(tmp_path, "--due")[1]["check_id"]
+    assert second and second != first
+    assert _auto(tmp_path, first)[1]["outcome"] == "done"
+    assert "settled_by" not in _check(tmp_path) and _settles(tmp_path)[-1]["reason"] == "check_mismatch"
+    _at(monkeypatch, minutes=3)
+    scans = _scans(monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet" and scans
+
+
+def test_238_ac8_a_failed_write_does_not_settle_and_settling_scans_nothing(tmp_path, monkeypatch, children):
+    check_id = _changed_check(tmp_path, monkeypatch, works=1)
+    scans = _scans(monkeypatch)
+    during: list[int] = []
+    original = patrol_all._settle_check
+
+    def counted(project, log, last, check_id):
+        before = len(scans)
+        original(project, log, last, check_id)
+        during.append(len(scans) - before)
+
+    monkeypatch.setattr(patrol_all, "_settle_check", counted)
+    publish = patrol_all.records.publish_document
+
+    def refuse(project, reldir, name, document):
+        if name == patrol_all.CHECK_NAME:
+            raise OSError("disk full")
+        return publish(project, reldir, name, document)
+
+    monkeypatch.setattr(patrol_all.records, "publish_document", refuse)
+    _at(monkeypatch, minutes=10)
+    assert _auto(tmp_path, check_id)[1]["outcome"] == "done"
+    assert during == [0]
+    assert "settled_by" not in _check(tmp_path) and _settles(tmp_path)[-1]["reason"] == "write_failed"
+    monkeypatch.setattr(patrol_all.records, "publish_document", publish)
+    _at(monkeypatch, minutes=20)
+    scans.clear()
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet" and scans

@@ -112,7 +112,10 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 ``.doggies/doberman/patrol-check.json`` に記録したか。調べ直した run で ``recorded`` が false なら、``unreadable``
 （読めない入力があった対象）か ``patrol_check_write_failed``（記録の書き込みの失敗）を見る。無効設定（``disabled``）・
 当日停止（``stopped_today``）・実行中（``running``）は調べず記録もしない。再開する対象か台帳の読取異常があれば、
-60 分未満でも調べ直しを省かない。``settled`` は片付いた確認の日時を送ったか（#225）。
+60 分未満でも調べ直しを省かない。``settled`` は片付いた確認の日時を送ったか（#225）。``previous_settled`` が true
+なら、直近の確認は変更ありだが、その ``check_id`` を受け取った自動整備が全対象を正常に終えたので省いた（#238）。
+自動整備の ``patrol_check_settled`` は片付けを記録したか（``settled``）と、しなかった理由を出す（理由の一覧は
+``patrol_all.CHECK_DIAGNOSTICS``）。記録しなければ次の到達は従来どおり調べ直す。手動の ``--all`` は記録しない。
 ``patrol_check_unreadable`` は記録が読めない（``invalid_shape``・未来の時刻の ``future``・例外の型）ので未確認とした。
 対象が ``left``（``tried_this_run``）なら残りがあり実行は ``done``。
 入力の印から外したもの（#3667）は ``patrol_source_skipped`` の対象・project からの相対パス・理由（``link``・
@@ -163,6 +166,7 @@ from pathlib import Path
 from rich.console import Console
 
 from doggies.commands.doberman.context_proposals import PROPOSAL_DIAGNOSTICS
+from doggies.commands.doberman.patrol_all import CHECK_DIAGNOSTICS
 from doggies.commands.doberman import doctor_data
 from doggies.paths import WORK_DIR
 from doggies.services.runlog import RunLog
@@ -406,15 +410,7 @@ _VOCABULARY["patrol_ledger_written"] = (("outcome", "reason"), (), (), False)
 _VOCABULARY["patrol_ledger_unreadable"] = (("reason",), (), (), False)
 _VOCABULARY["patrol_ledger_write_failed"] = (("reason",), (), (), True)
 _VOCABULARY.update(PROPOSAL_DIAGNOSTICS)
-_VOCABULARY["patrol_due_checked"] = (
-    ("reason", "last_outcome", "previous_reason", "unreadable"),
-    ("checked_age_s",),
-    (),
-    False,
-)
-# 案件に戻ったときの確認の記録 patrol-check.json の読み書き（#223）。
-_VOCABULARY["patrol_check_unreadable"] = (("reason",), (), (), False)
-_VOCABULARY["patrol_check_write_failed"] = (("reason",), (), (), True)
+_VOCABULARY.update(CHECK_DIAGNOSTICS)
 _VOCABULARY["patrol_source_skipped"] = (("target", "reason", "error"), ("errno", "winerror"), (), False)
 _VOCABULARY["patrol_sources_scanned"] = (("target",), ("entries", "skipped", "elapsed_ms"), (), False)
 _VOCABULARY["patrol_stop_recorded"] = (("outcome", "trigger"), (), (), False)
@@ -865,9 +861,10 @@ def _vocabulary_entry(event: str, payload: dict) -> dict:
         "codex_mcp_scope": ("inherited_user_mcp",),
         "cli_ask_resolved": ("confined",),
         "chat_turns_read": ("complete",),  # 1 会話の本文を欠けなく返せたか（#183）
+        "patrol_check_settled": ("settled",),  # 自動整備が確認に片付けを記録したか（#238）
     }.get(event, ())
     entry |= {flag: payload[flag] for flag in flags if type(payload.get(flag)) is bool}
-    for flag in ("due", "recorded", "settled"):  # 自動整備の時期の判定と停止の記録（#3489）・確認の記録（#223）
+    for flag in ("due", "recorded", "settled", "previous_settled"):  # 時期の判定と停止・確認の記録（#3489、#223、#238）
         if event in ("patrol_due_checked", "patrol_stop_recorded") and type(payload.get(flag)) is bool:
             entry[flag] = payload[flag]
     if event == "backend_failure" and isinstance(payload.get("stderr_tail"), str):
