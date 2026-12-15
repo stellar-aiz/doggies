@@ -278,12 +278,8 @@ def test_ac7_all_calls_failing_is_not_done_and_resumes_without_waiting_a_week(tm
     data = last["targets"]["data"]
     assert (data["state"], data["failed"], data["remaining"]) == ("halted", 3, 3)
     assert len(fake.asked) == 3  # 失敗した 1 件は同じ実行で聞き直さない
-    assert _invoke(tmp_path, "--due")[1] == {
-        "due": True,
-        "reason": "resume",
-        "last": last,
-        "checked_at": _NOW.isoformat(),
-    }
+    # 再開する対象が残る確認は片付いていないので、確認日時を送らない（画面は前回の日時のまま、#225）
+    assert _invoke(tmp_path, "--due")[1] == {"due": True, "reason": "resume", "last": last}
 
     # AC-8: 答えるようになれば、続きから進めて完了にする
     _use(_Fake(), monkeypatch)
@@ -1004,3 +1000,25 @@ def test_225_ac5_unfinished_skipped_and_manual_runs_report_no_check_time(tmp_pat
     assert code == 0 and payload["outcome"] == "done" and "checked_at" not in payload
     code, payload = _invoke(tmp_path, "--auto")  # 時期ではない（読み飛ばし）
     assert code == 0 and payload["reason"] == "not_yet" and "checked_at" not in payload
+
+
+def test_225_due_sends_only_settled_check_times(tmp_path, monkeypatch, children):
+    """変更なしは送る。変更あり・整備中（running）・無効は、片付くまで送らない。整備を終えた後の到達は送る。"""
+    _indexed(tmp_path, monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["checked_at"] == _NOW.isoformat()  # 変更なし
+    _seed(tmp_path, works=1)
+    _at(monkeypatch, minutes=60)
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload["reason"] == "changed" and "checked_at" not in payload
+    with patrol_all.acquire_patrol_lock(tmp_path):  # ほかのプロセスが整備中
+        payload = _invoke(tmp_path, "--due")[1]
+    assert payload["reason"] == "running" and "checked_at" not in payload
+    CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "false"])
+    payload = _invoke(tmp_path, "--due")[1]
+    assert payload["reason"] == "disabled" and "checked_at" not in payload
+    CliRunner().invoke(cli, ["project", "settings", "set", str(tmp_path), "doberman.auto_patrol", "true"])
+    _at(monkeypatch, minutes=80)
+    assert _invoke(tmp_path, "--auto")[1]["checked_at"] == (_NOW + timedelta(minutes=60)).isoformat()
+    _at(monkeypatch, minutes=90)  # 整備の後の到達は変更なしで、その日時を送る
+    assert _invoke(tmp_path, "--due")[1]["checked_at"] == (_NOW + timedelta(minutes=90)).isoformat()
+    assert [event["payload"]["settled"] for event in _due_events(tmp_path)] == [True, False, False, False, True]

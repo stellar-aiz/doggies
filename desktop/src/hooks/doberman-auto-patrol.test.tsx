@@ -88,9 +88,9 @@ describe("自動整備のきっかけ（#3489）", () => {
     expect(doberman().autoPatrols["/a"]).toBeUndefined()
     expect(mock.log).toEqual(expect.arrayContaining([
       "[doberman-auto-patrol] arrived project=/a",
-      "[doberman-auto-patrol] due due=true reason=first checked_at=none project=/a",
+      "[doberman-auto-patrol] due due=true reason=first checked_at=- project=/a",
       "[doberman-auto-patrol] started project=/a",
-      "[doberman-auto-patrol] finished outcome=done checked_at=none project=/a",
+      "[doberman-auto-patrol] finished outcome=done checked_at=- project=/a",
     ]))
   })
 
@@ -109,7 +109,7 @@ describe("自動整備のきっかけ（#3489）", () => {
     mock.due["/a"] = { due: false, reason: "not_yet" }
     mount()
     arrive("/a")
-    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=not_yet checked_at=none project=/a"))
+    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=not_yet checked_at=- project=/a"))
     expect(mock.autoPatrols).toHaveLength(0)
   })
 
@@ -161,7 +161,7 @@ describe("自動整備のきっかけ（#3489）", () => {
     await waitFor(() => expect(mock.stopped).toEqual(["/a"]))
     expect(doberman().autoPatrols["/a"]).toBeUndefined()
     await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] stop_recorded recorded=true project=/a"))
-    expect(mock.log).toContain("[doberman-auto-patrol] finished outcome=stopped checked_at=none project=/a")
+    expect(mock.log).toContain("[doberman-auto-patrol] finished outcome=stopped checked_at=- project=/a")
   })
 
   it("時期の判定に失敗しても起動せず、理由を applog に残す", async () => {
@@ -224,7 +224,7 @@ describe("最終確認日時（#225）", () => {
     mount()
     arrive("/a")
     await waitFor(() => expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(8)))
-    mock.due["/a"] = { due: true, reason: "changed", checkedAt: at(10) }
+    mock.due["/a"] = { due: true, reason: "changed" } // 片付いていない確認の日時は CLI が送らない
     reArrive("/a")
     await waitFor(() => expect(mock.autoPatrols.filter(run => run.options.projectDir === "/a")).toHaveLength(1))
     expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(8))
@@ -239,12 +239,23 @@ describe("最終確認日時（#225）", () => {
     expect(mock.log).toContain(`[doberman-auto-patrol] finished outcome=done checked_at=${at(10)} project=/a`)
   })
 
+  it("レビュー: ほかのプロセスが整備中（running）で日時が送られなければ、前回の日時のまま", async () => {
+    mock.due["/a"] = { due: false, reason: "not_yet", checkedAt: at(8) }
+    mount()
+    arrive("/a")
+    await waitFor(() => expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(8)))
+    mock.due["/a"] = { due: false, reason: "running" }
+    reArrive("/a")
+    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=running checked_at=- project=/a"))
+    expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(8))
+  })
+
   it.each(["unfinished", "error", "stop"] as const)("AC-5: 終わり方が %s なら日時を進めない", async (end) => {
     mock.due["/a"] = { due: false, reason: "not_yet", checkedAt: at(8) }
     mount()
     arrive("/a")
     await waitFor(() => expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(8)))
-    mock.due["/a"] = { due: true, reason: "changed", checkedAt: at(10) }
+    mock.due["/a"] = { due: true, reason: "changed" } // 片付いていない確認の日時は CLI が送らない
     mock.due["/b"] = { due: false, reason: "not_yet", checkedAt: null }
     reArrive("/a")
     await waitFor(() => expect(mock.autoPatrols).toHaveLength(1))

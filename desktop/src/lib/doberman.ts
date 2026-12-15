@@ -286,14 +286,19 @@ export function runDobermanPatrol(options: {
   }
 }
 
+/** `patrol --due` が、変更なしを確認してから 60 分未満なので入力を調べ直さなかったと答える理由（#223）。 */
+export const DOBERMAN_RECENTLY_CHECKED = 'recently_checked'
+
 /**
  * 自動整備の時期か（`doberman patrol --due`、#3489）。判断は CLI が持ち、画面は due と確認日時を見る
- * （reason は applog に残すだけ）。checkedAt は直近の正常な確認日時（ISO 8601、記録が無ければ null、#225）。
+ * （reason は applog に残す）。例外は reason が {@link DOBERMAN_RECENTLY_CHECKED} のときで、到達による件数の
+ * 数え直しを省く（#224）。checkedAt は片付いた確認の日時（ISO 8601、記録が無ければ null）で、まだ片付いていない
+ * 確認しか無ければ CLI は送らず undefined（画面は前回の日時のまま、#225）。
  */
-export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: string }): Promise<{ due: boolean; reason: string; checkedAt: string | null }> {
+export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: string }): Promise<{ due: boolean; reason: string; checkedAt?: string | null }> {
   return runOneShot(options.repoRoot, ['doberman', 'patrol', '--due', '--json', '--', options.projectDir], (envelope) =>
     envelope.event === 'patrol_due'
-      ? { due: envelope.payload.due === true, reason: envelope.payload.reason, checkedAt: envelope.payload.checked_at ?? null }
+      ? { due: envelope.payload.due === true, reason: envelope.payload.reason, checkedAt: envelope.payload.checked_at }
       : undefined
   )
 }
@@ -314,7 +319,8 @@ export type DobermanProposalLedger = { waiting: DobermanWaiting[]; checkFailed: 
 export type DobermanProposalCheck = 'checking' | 'baseline' | 'no_proposal' | 'failed'
 /** tidy_start は、開いたときに割り当てた整理の会話。裏で起動して text を送る（#3735）。 */
 export type DobermanTidyStart = { chat_key: string; text: string }
-export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: DobermanTidyStart } & (
+/** key_context は判定のときに数えた基本文脈の字数で、sniff と同じ形（#224）。旧 CLI は返さない。 */
+export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: DobermanTidyStart; key_context?: DobermanKeyContextSize } & (
   | { status: 'checking'; chat_key: string; title: string }
   | { status: Exclude<DobermanProposalCheck, 'checking'> }
 )
@@ -345,7 +351,7 @@ export function runDobermanContextProposalStart(options: { repoRoot: string; pro
 
 /**
  * 自動整備（`doberman patrol --auto --json`、#3489）。未整備が無くなるまで CLI が繰り返す。onResult は最後の `patrol_all_completed` の
- * outcome（記録用）と、整備を終えたときだけ CLI が添える直近の正常な確認日時（#225。無ければ undefined）。`cancel()` は patrol と同じくプロセスツリーごと落とす。
+ * outcome（記録用）と、整備を終えて確認が片付いたときだけ CLI が添える確認日時（#225。送られなければ undefined）。`cancel()` は patrol と同じくプロセスツリーごと落とす。
  */
 export function runDobermanAutoPatrol(options: {
   repoRoot: string
