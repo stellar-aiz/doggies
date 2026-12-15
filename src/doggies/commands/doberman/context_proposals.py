@@ -253,9 +253,8 @@ def start(project: Path) -> dict:
                 chat_key = f"sk1-{uuid4().hex}"
                 state["chats"][chat_key] = _new_draft()
                 result |= {"status": "checking", "chat_key": chat_key, "title": TITLE}
-        tidy, version, measured = _tidy_start(project, state, proposal_started=result["status"] == "checking")
-        # 字数は ``sniff --json`` の ``key_context`` と同じ形で返す。戻っただけで全件を数え直さずに出すため（#224）。
-        result |= tidy | {"waiting": _waiting(state, version), "key_context": measured}
+        tidy, version = _tidy_start(project, state, proposal_started=result["status"] == "checking")
+        result |= tidy | {"waiting": _waiting(state, version)}
         if json.dumps(state) != saved:
             _save(project, state)
         return result
@@ -278,17 +277,19 @@ def _tidy_waiting(state: dict, version: str) -> str | None:
     return None
 
 
-def _tidy_start(project: Path, state: dict, *, proposal_started: bool) -> tuple[dict, str, dict]:
+def _tidy_start(project: Path, state: dict, *, proposal_started: bool) -> tuple[dict, str]:
     """文字数上限を超えた版ごとに 1 回、整理の会話を割り当てる（#3735）。更新案を起動する開き方では作らない。
 
     記録は ``state["arrivals"]["tidy"]`` で、最新の版だけを覚える: 版（``key``）・割り当てた回数・会話の鍵（会話を
     消したら None）・始まったターンの数（``turns``。1 つ目は無人、2 つ目からは利用者の返事）・最初のターンを
-    終えたか（``proposed``）。返すのは起動の結果に足す値と、いまの版と、数えた字数。
+    終えたか（``proposed``）。返すのは起動の結果に足す値と、いまの版。足す値には数えた字数 ``key_context`` を、
+    ``sniff --json`` と同じ形で必ず載せる。案件に戻っただけで全件を数え直さずに字数を出すため（#224）。
     """
     measured, version = _key_context(project)
     tidy = _arrival(state, "tidy")
     current = tidy if tidy and tidy["key"] == version else None
     sizes = {"total": measured["total"], "limit": measured["limit"]}
+    measured_result = {"key_context": measured}
     if not measured["over"]:
         outcome = "within"
     elif proposal_started:
@@ -301,9 +302,9 @@ def _tidy_start(project: Path, state: dict, *, proposal_started: bool) -> tuple[
         chat_key = f"sk1-{uuid4().hex}"
         attempt = _count_attempt(state, "tidy", version, chat_key=chat_key, turns=0, proposed=False)
         event("context_tidy_check", outcome="assigned", chat_key=chat_key, attempt=attempt, **sizes)
-        return {"tidy_start": {"chat_key": chat_key, "text": TIDY_PROMPT}}, version, measured
+        return measured_result | {"tidy_start": {"chat_key": chat_key, "text": TIDY_PROMPT}}, version
     event("context_tidy_check", outcome=outcome, **sizes)
-    return {}, version, measured
+    return measured_result, version
 
 
 def _tidy_chat(state: dict | None, chat_key: str | None) -> dict | None:
