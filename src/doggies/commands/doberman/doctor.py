@@ -123,11 +123,11 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 ``elapsed_ms`` は印を作った時間をミリ秒で表す。``{対象}_sniffed``・``{対象}_sniff_failed`` では対象の確認全体を計る。
 止めた後に始めなかった 1 件は ``*_failed`` の理由 ``halted``、利用上限で落ちた 1 件は理由 ``provider_limit``、
 提供元の混雑で落ちた 1 件は理由 ``provider_rate_limited`` で出る。
-Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する（doctor は読まない）。
-``arrived``・``skipped=busy``・``due … checked_at=…``（``-`` は前回のまま、#225）・``due skipped=busy``・``due_failed``
-・``started trigger=auto|manual``・``manual skipped=busy``（#226）・``stop_requested``・``finished [trigger=manual
-status=…] outcome=… checked_at=…``・``stop_recorded``・``stop_record_failed``・``context_tidy_start_failed``（#3735）。
-末尾に ``project=``。``arrival_sniff skipped=recently_checked``（#224）は 60 分未満なので数え直しを頼まなかった。
+Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する（doctor は読まない）。``arrived``・``skipped=busy``
+・``due … checked_at=… last=<id>|none``（``-`` は前回のまま、#225）・``due skipped=busy``・``due_failed``・``started
+trigger=auto|manual``・``manual skipped=busy``（#226）・``stop_requested``・``finished [trigger=manual status=…]
+outcome=… checked_at=…``・``stop_recorded``・``stop_record_failed``・``context_tidy_start_failed``（#3735）・``last
+skipped=stale``。末尾に ``project=``。``arrival_sniff skipped=recently_checked``（#224）は 60 分未満で数え直さなかった。
 Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[doberman-history]`` を確認する（#189）。
 ``started reason=first``（初回・失敗後）・``started reason=retry``（再試行）・``started reason=unlisted``
 （一覧に無い終了済みの会話を選んだ）・``reused``（取得済みの一覧を使い回した）・``skipped=loading``（取得中）・

@@ -93,7 +93,7 @@ describe("自動整備のきっかけ（#3489）", () => {
     expect(doberman().autoPatrols["/a"]).toBeUndefined()
     expect(mock.log).toEqual(expect.arrayContaining([
       "[doberman-auto-patrol] arrived project=/a",
-      "[doberman-auto-patrol] due due=true reason=first checked_at=- project=/a",
+      "[doberman-auto-patrol] due due=true reason=first checked_at=- last=none project=/a",
       "[doberman-auto-patrol] started trigger=auto project=/a",
       "[doberman-auto-patrol] finished outcome=done checked_at=- project=/a",
     ]))
@@ -114,7 +114,7 @@ describe("自動整備のきっかけ（#3489）", () => {
     mock.due["/a"] = { due: false, reason: "not_yet" }
     mount()
     arrive("/a")
-    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=not_yet checked_at=- project=/a"))
+    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=not_yet checked_at=- last=none project=/a"))
     expect(mock.autoPatrols).toHaveLength(0)
   })
 
@@ -216,11 +216,12 @@ describe("最終確認日時（#225）", () => {
     await waitFor(() => expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(9)))
     mock.due["/a"] = new Error("spawn failed")
     reArrive("/a")
-    await waitFor(() => expect(doberman().patrolChecks["/a"]?.failed).toContain("spawn failed"))
+    // 取得の失敗は同じ問い合わせが運ぶ直近の一括整備の欄に出す（#235）。
+    await waitFor(() => expect(doberman().lastPatrols["/a"]?.failed).toContain("spawn failed"))
     expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(9))
     mock.due["/a"] = { due: false, reason: "recently_checked", checkedAt: at(9) }
     reArrive("/a")
-    await waitFor(() => expect(doberman().patrolChecks["/a"]?.failed).toBeUndefined())
+    await waitFor(() => expect(doberman().lastPatrols["/a"]?.failed).toBeUndefined())
     expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(9))
   })
 
@@ -251,7 +252,7 @@ describe("最終確認日時（#225）", () => {
     await waitFor(() => expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(8)))
     mock.due["/a"] = { due: false, reason: "running" }
     reArrive("/a")
-    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=running checked_at=- project=/a"))
+    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=running checked_at=- last=none project=/a"))
     expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(8))
   })
 

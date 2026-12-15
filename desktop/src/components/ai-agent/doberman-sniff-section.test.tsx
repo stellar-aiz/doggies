@@ -3,7 +3,7 @@
 // 実行の寿命は DobermanChatProvider が持つので、本物の provider に載せ、CLI の helper だけを差し替える。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { useEffect } from "react"
+import { useEffect, type ReactNode } from "react"
 import { DobermanChatProvider } from "@/hooks/doberman-chat-provider"
 import { useWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
@@ -13,10 +13,11 @@ import { dobermanPatrolAllResult } from "@/lib/doberman"
 import type {
   DobermanPatrolAllPayload, DobermanPatrolAllResult,
   DobermanDataSniffCounts, DobermanDataPatrolResult, DobermanMinutesPatrolResult, DobermanMinutesStatus, DobermanPatrolResult, DobermanProposalLedger,
-  DobermanSniffMaintenance, DobermanSniffTarget, DobermanWorkSniffCounts, DobermanWorkPatrolResult,
+  DobermanSniffMaintenance, DobermanSniffTarget, DobermanWorkSniffCounts, DobermanWorkPatrolResult, DobermanPatrolRun,
 } from "@/lib/doberman"
 import { DobermanSniffSection } from "./doberman-sniff-section"
 
+type DueAnswer = { due: boolean; reason: string; checkedAt?: string | null; last?: DobermanPatrolRun | null }
 type PatrolHandlers = { target: string; limit?: number; onResult: (r: DobermanPatrolResult) => void; onClose: () => void; onError: (e: unknown) => void }
 /** 手で進める sniff の 1 実行（#3434）。途中経過を流し、完了・失敗させる。 */
 type SniffRun = {
@@ -36,7 +37,12 @@ const mock = vi.hoisted(() => ({
   sniffRuns: [] as SniffRun[],
   autoPatrols: [] as { onClose: () => void; cancel: ReturnType<typeof vi.fn>; manual?: boolean; onResult: (result: DobermanPatrolAllResult) => void }[],
   log: [] as string[],
-  due: { due: true, reason: "first" } as { due: boolean; reason: string; checkedAt?: string | null } | Error,
+  due: { due: true, reason: "first" } as DueAnswer | Error | Promise<DueAnswer | Error>,
+  /** 案件ごとの答え（#235 AC-5。無ければ due）。 */
+  dueFor: {} as Record<string, DueAnswer | Error | Promise<DueAnswer | Error>>,
+  dueCalls: [] as string[],
+  /** 停止の記録（`--stopped`）の答え（#235 AC-4）。Error なら記録の失敗。 */
+  stopRecorded: true as boolean | Error,
 }))
 vi.mock("@/lib/app-log", () => ({ appendAppLog: async (line: string) => { mock.log.push(line) } }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }))
@@ -52,16 +58,21 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
     return new Promise<DobermanMinutesStatus>((resolve, reject) => mock.sniffRuns.push({ projectDir, onProgress, onProposalLedger, resolve, reject }))
   },
   runDobermanListChats: async () => ({ conversations: [], invalid: [] }),
-  runDobermanPatrolDue: async () => {
-    if (mock.due instanceof Error) throw mock.due
-    return mock.due
+  runDobermanPatrolDue: async ({ projectDir }: { projectDir: string }) => {
+    mock.dueCalls.push(projectDir)
+    const answer = await (mock.dueFor[projectDir] ?? mock.due)
+    if (answer instanceof Error) throw answer
+    return answer
   },
   runDobermanAutoPatrol: (options: { onClose: () => void; manual?: boolean; onResult: (result: DobermanPatrolAllResult) => void }) => {
     const cancel = vi.fn()
     mock.autoPatrols.push({ onClose: options.onClose, cancel, manual: options.manual, onResult: options.onResult })
     return { cancel }
   },
-  runDobermanPatrolStopped: async () => true,
+  runDobermanPatrolStopped: async () => {
+    if (mock.stopRecorded instanceof Error) throw mock.stopRecorded
+    return mock.stopRecorded
+  },
   runDobermanMaintenanceInitPlan: (options: { targets: DobermanSniffTarget[] }) => {
     mock.maintenanceInitTargets.push(options.targets)
     return new Promise(() => {})
@@ -96,6 +107,9 @@ const result = (tag: Partial<DobermanMinutesPatrolResult["tag"]>, index: Partial
 
 beforeEach(() => {
   mock.due = { due: true, reason: "first" }
+  mock.dueFor = {}
+  mock.dueCalls = []
+  mock.stopRecorded = true
   mock.status = counts(3, "stale", 3)
   mock.statusCalls = 0
   mock.maintenanceInitTargets = []
@@ -112,12 +126,12 @@ afterEach(() => {
 })
 
 describe("整備の欄（#3208）", () => {
-  it("AC-3: 未整備の件数と、LLM を使うことを押す前に示し、押すと議事録を対象に整備を始める", async () => {
+  it("AC-3: LLM を使うことを押す前に示し、押すと議事録を対象に整備を始める。未整備の件数は出さない（#235）", async () => {
     mount()
-    expect(await screen.findByText("タグの無い・欠けている議事録 3 件。整備するとタグを付けます")).toBeTruthy()
-    expect(screen.getByText("目次が古くなっています")).toBeTruthy()
-    expect(screen.getByText("月別フォルダへ移せる議事録 3 件")).toBeTruthy()
-    expect(screen.getByText("先月までの議事録 3 件を月別フォルダへ移します。")).toBeTruthy()
+    expect(await screen.findByText("先月までの議事録 3 件を月別フォルダへ移します。")).toBeTruthy()
+    expect(screen.queryByText(/タグの無い・欠けている議事録/)).toBeNull()
+    expect(screen.queryByText("目次が古くなっています")).toBeNull()
+    expect(screen.queryByText(/月別フォルダへ移せる議事録/)).toBeNull()
     expect(screen.getByText(/LLM で古い順に最大 20 件/)).toBeTruthy()
     expect(screen.getByText("目次を作り直します。")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "整備する" }))
@@ -158,9 +172,8 @@ describe("整備の欄（#3208）", () => {
     expect(screen.queryByText(/^a\.md/)).toBeNull()
     expect(screen.getByText("目次を更新しました")).toBeTruthy()
     await waitFor(() => expect(mock.statusCalls).toBe(2))
-    expect(await screen.findByText("タグの無い・欠けている議事録 1 件。整備するとタグを付けます")).toBeTruthy()
     // 開くのは取り直した件数の目次のページ（#3608）。結果の表示には開く操作を重ねない。
-    fireEvent.click(screen.getByRole("button", { name: "目次を開く" }))
+    fireEvent.click(await screen.findByRole("button", { name: "目次を開く" }))
     expect(screen.getByRole("dialog", { name: ".doggies/index/minutes/ALL_INDEX.md" })).toBeTruthy()
   })
 
@@ -209,27 +222,26 @@ describe("整備の欄（#3208）", () => {
     expect(rowNames()).toEqual(["まとめて整備"])
   })
 
-  it("数えられなかったら理由を出し、整備は押せない", async () => {
+  it("数えられなかった対象は行を出さず、整備は押せない。数えられなかったことも出さない（#235）", async () => {
     mock.status = { unreviewed: [], sniff: { minutes: { error: "PermissionError" } } }
     mount()
-    expect(await screen.findByText("未整備の件数を数えられませんでした（PermissionError）")).toBeTruthy()
+    await waitFor(() => expect(mock.statusCalls).toBe(1))
+    expect(screen.queryByText(/PermissionError/)).toBeNull()
     expect(screen.queryByRole("button", { name: "整備する" })).toBeNull()
+    expect(rowNames()).toEqual(["まとめて整備"])
   })
 
   it("英語表示の議事録の件数は、1 件のとき単数形になる（#3258 AC-5）", async () => {
     applyLanguage("en")
     mock.status = counts(1, "current", 1)
     mount()
-    expect(await screen.findByText("1 minutes file with missing or incomplete tags. Tidying up adds the tags.")).toBeTruthy()
-    expect(screen.getByText("1 file to move into a monthly folder")).toBeTruthy()
-    expect(screen.getByText("Moves 1 file from an earlier month into its monthly folder.")).toBeTruthy()
+    expect(await screen.findByText("Moves 1 file from an earlier month into its monthly folder.")).toBeTruthy()
   })
 
   it("AC-8: 英語表示では欄の文言が英語になる", async () => {
     applyLanguage("en")
     mount()
-    expect(await screen.findByText("3 minutes files with missing or incomplete tags. Tidying up adds the tags.")).toBeTruthy()
-    expect(screen.getByText("3 files to move into monthly folders")).toBeTruthy()
+    expect(await screen.findByText("Moves 3 files from earlier months into monthly folders.")).toBeTruthy()
     expect(screen.getByText("Maintenance")).toBeTruthy()
     expect(screen.getByText("Minutes")).toBeTruthy()
     expect(screen.getByText(/Uses the LLM to fill in tags .* up to 20 of the oldest minutes/)).toBeTruthy()
@@ -306,23 +318,21 @@ describe("自動整備の間の整備の欄（#3489）", () => {
 })
 
 describe("整備の欄の作業とデータの行（#3250）", () => {
-  it("AC-1: 作業の行に、タグが欠けている件数・目次の状態と、押す前の案内を出す（退避はしない、Issue #94）", async () => {
+  it("AC-1: 作業の行に、押す前の案内を出す（退避はしない、Issue #94。件数は出さない、#235）", async () => {
     mock.status = { unreviewed: [], sniff: { minutes: tidyMinutes, work: workCounts() } }
     mount()
     const row = await screen.findByRole("listitem", { name: "作業" })
-    expect(within(row).getByText("タグの無い・欠けている作業 3 件。整備するとタグを付けます")).toBeTruthy()
-    expect(within(row).getByText("目次が古くなっています")).toBeTruthy()
+    expect(within(row).queryByText(/タグの無い・欠けている作業/)).toBeNull()
     expect(within(row).getByText(/LLM で新しい順に最大 20 件、タグの空の項目を補います。値のある項目は書き換えません。/)).toBeTruthy()
     expect(within(row).queryByText(/退避/)).toBeNull()
     expect(screen.queryByRole("listitem", { name: "議事録" })).toBeNull()
   })
 
-  it("AC-2: データの行に、タグの無い・欠けているデータの件数・目次の状態と、中身を読む旨の案内を出す", async () => {
+  it("AC-2: データの行に、中身を読む旨の案内を出す（件数は出さない、#235）", async () => {
     mock.status = { unreviewed: [], sniff: { minutes: tidyMinutes, data: dataCounts() } }
     mount()
     const row = await screen.findByRole("listitem", { name: "データ" })
-    expect(within(row).getByText("タグの無い・欠けているデータ 2 件。整備するとタグを付けます")).toBeTruthy()
-    expect(within(row).getByText("目次が古くなっています")).toBeTruthy()
+    expect(within(row).queryByText(/タグの無い・欠けているデータ/)).toBeNull()
     expect(within(row).getByText(/ファイルの中身を読みます（同期フォルダでは、そのときにダウンロードされます）/)).toBeTruthy()
     expect(within(row).getByText("目次を作り直します。")).toBeTruthy()
   })
@@ -431,13 +441,13 @@ describe("整備の欄の作業とデータの行（#3250）", () => {
     expect(within(row).getByText("目次を作り直します（LLM は使いません）。")).toBeTruthy()
   })
 
-  it("数えられなかった対象は、その行に理由を出す（ほかの行は影響を受けない）", async () => {
+  it("数えられなかった対象は行を出さず、ほかの行は影響を受けない（#235）", async () => {
     mock.status = { unreviewed: [], sniff: { minutes: tidyMinutes, work: { error: "PermissionError" }, data: dataCounts() } }
     mount()
-    const row = await screen.findByRole("listitem", { name: "作業" })
-    expect(within(row).getByText("未整備の件数を数えられませんでした（PermissionError）")).toBeTruthy()
-    expect(within(row).queryByRole("button", { name: "整備する" })).toBeNull()
-    expect(within(screen.getByRole("listitem", { name: "データ" })).getByRole("button", { name: "整備する" })).toBeTruthy()
+    const row = await screen.findByRole("listitem", { name: "データ" })
+    expect(within(row).getByRole("button", { name: "整備する" })).toBeTruthy()
+    expect(screen.queryByRole("listitem", { name: "作業" })).toBeNull()
+    expect(screen.queryByText(/PermissionError/)).toBeNull()
   })
 
   it("AC-11: 英語表示では、行と結果の文言が英語になり、1 件のときは単数形になる", async () => {
@@ -445,9 +455,7 @@ describe("整備の欄の作業とデータの行（#3250）", () => {
     mock.status = { unreviewed: [], sniff: { work: workCounts({ incomplete: 1 }), data: dataCounts({ incomplete: 1 }) } }
     mount()
     const workRow = await screen.findByRole("listitem", { name: "Work" })
-    expect(within(workRow).getByText("1 work folder with missing or incomplete tags. Tidying up adds the tags.")).toBeTruthy()
     const dataRow = screen.getByRole("listitem", { name: "Data" })
-    expect(within(dataRow).getByText("1 data folder with missing or incomplete tags. Tidying up adds the tags.")).toBeTruthy()
     fireEvent.click(within(workRow).getByRole("button", { name: "Tidy up" }))
     const dataButton = within(dataRow).getByRole("button", { name: "Tidy up" }) as HTMLButtonElement
     expect(dataButton.title).toBe("Available when the other tidy-up finishes")
@@ -462,8 +470,7 @@ it("データのタグの結果を英語でも出す（#3501）", async () => {
   applyLanguage("en")
   mock.status = { unreviewed: [], sniff: { data: dataCounts({ incomplete: 1, index: "current" }) } }
   mount()
-  expect(await screen.findByText("1 data folder with missing or incomplete tags. Tidying up adds the tags.")).toBeTruthy()
-  fireEvent.click(screen.getByRole("button", { name: "Tidy up" }))
+  fireEvent.click(await screen.findByRole("button", { name: "Tidy up" }))
   act(() => mock.runs[0].options.onResult(dataResult({ written: 1, processed: 1, remaining: 0 })))
   expect(screen.getByText("Folders tagged: 1 (LLM calls: 1)")).toBeTruthy()
 })
@@ -474,7 +481,6 @@ describe("作業の移動（#3308）", () => {
     mock.status = { unreviewed: [], sniff: { work: workCounts({ incomplete: 0, index: "current", movable: 2 }) } }
     mount()
     const row = await screen.findByRole("listitem", { name: "作業" })
-    expect(within(row).getByText("月・年のフォルダへ移せる作業 2 件")).toBeTruthy()
     expect(within(row).getByText("先月までの作業 2 件を月・年のフォルダへ移します（名前は変えません）。")).toBeTruthy()
     expect(within(row).getByText("目次を作り直します（LLM は使いません）。")).toBeTruthy()
     fireEvent.click(within(row).getByRole("button", { name: "整備する" }))
@@ -515,7 +521,6 @@ describe("作業の移動（#3308）", () => {
     mock.status = { unreviewed: [], sniff: { work: workCounts({ incomplete: 0, index: "current", movable: 1 }) } }
     mount()
     const row = await screen.findByRole("listitem", { name: "Work" })
-    expect(within(row).getByText("1 work folder to move into a month or year folder")).toBeTruthy()
     fireEvent.click(within(row).getByRole("button", { name: "Tidy up" }))
     act(() => mock.runs[0].options.onResult(workResult({ outcome: "nothing_to_do", processed: 0, written: 0, failed: 0, remaining: 0 }, {}, {
       moved: [{ kind: "work", from: "a", to: "202610/a" }],
@@ -527,13 +532,17 @@ describe("作業の移動（#3308）", () => {
   })
 })
 
-describe("件数を確定した分から出す（#3434）", () => {
-  const tidyMinutes = { incomplete: 0, absent: 0, complete: 1, tagged: 1, mismatched: 0, unreadable: 0, index: "current" as const, movable: 0 }
+// 件数を確定した分から受け取るのは provider の仕事（#3434）。整備欄は数えている途中・数えられなかったことを出さない（#235）。
+describe("件数を確定した分から受け取る（#3434）", () => {
   const unreviewed = [{ path: "1_Communication/Minutes/a.md", kind: "new" as const }]
-  /** 未反映の議事録の件数を読む。 */
-  function Unreviewed() {
-    const count = useDobermanChat().minutes["/project"]?.unreviewed.length
-    return <p data-testid="unreviewed">{count ?? "none"}</p>
+  /** 未反映の議事録の件数と、議事録のタグの欠けた件数を読む。 */
+  function Probe() {
+    const status = useDobermanChat().minutes["/project"]
+    const minutes = status?.sniff?.minutes
+    return <>
+      <p data-testid="unreviewed">{status?.unreviewed.length ?? "none"}</p>
+      <p data-testid="incomplete">{minutes && "incomplete" in minutes ? minutes.incomplete : "none"}</p>
+    </>
   }
   function Refresh() {
     const { refreshMinutes } = useDobermanChat()
@@ -541,7 +550,7 @@ describe("件数を確定した分から出す（#3434）", () => {
   }
   const mountManual = async () => {
     mock.manual = true
-    render(<DobermanChatProvider><Harness /><Unreviewed /><Refresh /></DobermanChatProvider>)
+    render(<DobermanChatProvider><Harness /><Probe /><Refresh /></DobermanChatProvider>)
     await waitFor(() => expect(mock.sniffRuns).toHaveLength(1))
     return mock.sniffRuns[0]
   }
@@ -551,40 +560,21 @@ describe("件数を確定した分から出す（#3434）", () => {
     await waitFor(() => expect(mock.sniffRuns).toHaveLength(before + 1))
     return mock.sniffRuns[before]
   }
-  const row = (name: string) => screen.getByRole("listitem", { name })
+  const incomplete = () => screen.getByTestId("incomplete").textContent
 
-  it("AC-1: 未反映の議事録と確定した件数を先に出し、確定していない行は確認中、確定した 0 件は未整備なしと区別する", async () => {
+  it("AC-1・#235 AC-1: 途中経過は受け取るが、整備欄には確認中・未整備なしを出さない", async () => {
     const run = await mountManual()
-    expect(run.onProgress).toBeTypeOf("function")
     act(() => run.onProgress!({ unreviewed, sniff: {}, pending: ["minutes", "work", "data"] }))
     expect(screen.getByTestId("unreviewed").textContent).toBe("1")
-    for (const name of ["議事録", "作業", "データ"]) expect(within(row(name)).getByText("確認中…")).toBeTruthy()
-
-    act(() => run.onProgress!({ unreviewed, sniff: { minutes: tidyMinutes, work: workCounts() }, pending: ["data"] }))
-    expect(within(row("議事録")).getByText("未整備はありません")).toBeTruthy()
-    expect(within(row("議事録")).queryByText("確認中…")).toBeNull()
-    expect(within(row("作業")).getByText("タグの無い・欠けている作業 3 件。整備するとタグを付けます")).toBeTruthy()
-    expect(within(row("データ")).getByText("確認中…")).toBeTruthy()
-
-    // 完了したら完了の結果で置き換え、未整備の無い行は今までどおり出さない。
-    await act(async () => run.resolve({ unreviewed, sniff: {
-      minutes: tidyMinutes, work: workCounts(), data: dataCounts({ incomplete: 0, index: "current" }),
-    } }))
+    expect(rowNames()).toEqual(["まとめて整備"])
+    act(() => run.onProgress!({ unreviewed, sniff: { minutes: counts(2).sniff.minutes }, pending: ["work", "data"] }))
+    expect(incomplete()).toBe("2")
     expect(screen.queryByText("確認中…")).toBeNull()
-    expect(screen.queryByRole("listitem", { name: "議事録" })).toBeNull()
-    expect(screen.queryByRole("listitem", { name: "データ" })).toBeNull()
-    expect(row("作業")).toBeTruthy()
+    expect(screen.queryByText("未整備はありません")).toBeNull()
+    expect(screen.queryByText(/タグの無い・欠けている議事録/)).toBeNull()
   })
 
-  it("AC-2: ある対象を数えられなくても、確定したほかの対象の件数は残る", async () => {
-    const run = await mountManual()
-    act(() => run.onProgress!({ unreviewed, sniff: { minutes: counts(2).sniff.minutes, work: { error: "PermissionError" } }, pending: ["data"] }))
-    expect(within(row("議事録")).getByText("タグの無い・欠けている議事録 2 件。整備するとタグを付けます")).toBeTruthy()
-    expect(within(row("作業")).getByText("未整備の件数を数えられませんでした（PermissionError）")).toBeTruthy()
-    expect(within(row("データ")).getByText("確認中…")).toBeTruthy()
-  })
-
-  it("AC-3: 取り直しの実行が始まった後に旧実行の途中経過が遅れて届いても、今の表示に混ざらない（#209 で先行実行の終了を待つ）", async () => {
+  it("AC-3: 取り直しの実行が始まった後に旧実行の途中経過が遅れて届いても、今の値に混ざらない（#209 で先行実行の終了を待つ）", async () => {
     const old = await mountManual()
     fireEvent.click(screen.getByRole("button", { name: "refresh" }))
     expect(mock.sniffRuns).toHaveLength(1)
@@ -594,11 +584,9 @@ describe("件数を確定した分から出す（#3434）", () => {
     act(() => now.onProgress!({ unreviewed: [], sniff: {}, pending: ["minutes", "work", "data"] }))
     act(() => old.onProgress!({ unreviewed, sniff: { minutes: counts(9).sniff.minutes }, pending: ["work", "data"] }))
     expect(screen.getByTestId("unreviewed").textContent).toBe("0")
-    expect(screen.queryByText("タグの無い・欠けている議事録 9 件。整備するとタグを付けます")).toBeNull()
-    expect(within(row("議事録")).getByText("確認中…")).toBeTruthy()
-
+    expect(incomplete()).toBe("none")
     await act(async () => now.resolve(counts(1)))
-    expect(screen.getByText("タグの無い・欠けている議事録 1 件。整備するとタグを付けます")).toBeTruthy()
+    expect(incomplete()).toBe("1")
   })
 
   it("AC-3: 旧実行が失敗した後に取り直しが成功すれば、今の結果に失敗を付けない", async () => {
@@ -608,45 +596,18 @@ describe("件数を確定した分から出す（#3434）", () => {
     await waitFor(() => expect(mock.sniffRuns).toHaveLength(2))
     await act(async () => mock.sniffRuns[1].resolve(counts(1)))
     act(() => old.onProgress!({ unreviewed, sniff: { minutes: counts(9).sniff.minutes }, pending: ["work", "data"] }))
-    expect(screen.getByText("タグの無い・欠けている議事録 1 件。整備するとタグを付けます")).toBeTruthy()
+    expect(incomplete()).toBe("1")
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
-  it("途中で終わったら、数えていない対象を数えられなかったとし、完了しなかったことを出す", async () => {
-    const run = await mountManual()
-    act(() => run.onProgress!({ unreviewed, sniff: { minutes: counts(2).sniff.minutes }, pending: ["work", "data"] }))
-    await act(async () => run.reject(new Error("doggies doberman sniff closed without emitting a result")))
-    expect(screen.getByRole("alert").textContent).toBe("件数を数え終えられませんでした（doggies doberman sniff closed without emitting a result）。")
-    expect(within(row("議事録")).getByText("タグの無い・欠けている議事録 2 件。整備するとタグを付けます")).toBeTruthy()
-    expect(within(row("作業")).getByText(/未整備の件数を数えられませんでした/)).toBeTruthy()
-    expect(within(row("データ")).getByText(/未整備の件数を数えられませんでした/)).toBeTruthy()
-    expect(screen.queryByText("確認中…")).toBeNull()
-    expect(screen.getByTestId("unreviewed").textContent).toBe("1")
-  })
-
-  it("何も届かずに失敗したら、前回の件数を残したまま、数え直せなかったことを出す", async () => {
+  it("#235 AC-1: 数え終えられなかった・数え直せなかったことは整備欄に出さず、前回の値は残す", async () => {
     const first = await mountManual()
     await act(async () => first.resolve(counts(4)))
     const again = await refresh()
     await act(async () => again.reject(new Error("spawn failed")))
-    expect(screen.getByRole("alert").textContent).toBe("件数を数え直せませんでした（spawn failed）。前回数えた件数を表示しています。")
-    expect(screen.getByText("タグの無い・欠けている議事録 4 件。整備するとタグを付けます")).toBeTruthy()
-  })
-
-  it("最初の実行が何も返さずに失敗しても、黙らずに対象ごとに数えられなかったと出す", async () => {
-    const run = await mountManual()
-    await act(async () => run.reject(new Error("spawn failed")))
-    expect(screen.getByRole("alert").textContent).toBe("件数を数え終えられませんでした（spawn failed）。")
-    expect(within(row("議事録")).getByText("未整備の件数を数えられませんでした（spawn failed）")).toBeTruthy()
-    expect(screen.getByTestId("unreviewed").textContent).toBe("0")
-  })
-
-  it("英語表示では、確認中と未整備なしも英語になる", async () => {
-    applyLanguage("en")
-    const run = await mountManual()
-    act(() => run.onProgress!({ unreviewed: [], sniff: { minutes: tidyMinutes }, pending: ["work", "data"] }))
-    expect(screen.getByText("Nothing to tidy up")).toBeTruthy()
-    expect(screen.getAllByText("Checking…")).toHaveLength(2)
+    expect(incomplete()).toBe("4")
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.queryByText(/spawn failed/)).toBeNull()
   })
 })
 
@@ -658,6 +619,8 @@ describe("同じ案件の数え直しを重ねない（#209）", () => {
     const proposal = proposalStatus["/project"]
     return <>
       <p data-testid="unreviewed">{minutes["/project"]?.unreviewed.length ?? "none"}</p>
+      <p data-testid="incomplete">{(() => { const value = minutes["/project"]?.sniff?.minutes; return value && "incomplete" in value ? value.incomplete : "none" })()}</p>
+      <p data-testid="sniff-failed">{minutes["/project"]?.failed?.reason ?? "none"}</p>
       <p data-testid="proposal">{proposal ? `${proposal.status}${"chatKey" in proposal ? `:${proposal.chatKey}` : ""}` : "none"}</p>
       <button onClick={() => refreshMinutes("/project")}>refresh</button>
       <button onClick={() => refreshMinutes("/project-b")}>refresh-b</button>
@@ -678,7 +641,8 @@ describe("同じ案件の数え直しを重ねない（#209）", () => {
     return mock.sniffRuns[n - 1]
   }
   const sniffLog = () => mock.log.filter(line => line.startsWith("[doberman-sniff]"))
-  const text = (n: number) => `タグの無い・欠けている議事録 ${n} 件。整備するとタグを付けます`
+  /** 受け取った議事録のタグの欠けた件数（整備欄は件数を出さないので、provider の値を読む、#235）。 */
+  const shown = (n: number) => expect(screen.getByTestId("incomplete").textContent).toBe(String(n))
 
   it("AC-1・AC-6: 数え直しの途中に 3 回頼まれても同時には 1 本で、終わった後に 1 回だけ取り直す。判断は applog に残る", async () => {
     const first = await mountManual()
@@ -689,7 +653,7 @@ describe("同じ案件の数え直しを重ねない（#209）", () => {
     await settle(rerun, counts(1))
     await act(async () => {})
     expect(mock.sniffRuns).toHaveLength(2)
-    expect(screen.getByText(text(1))).toBeTruthy()
+    shown(1)
     expect(sniffLog()).toEqual([
       "[doberman-sniff] started seq=1 project=/project",
       "[doberman-sniff] coalesced seq=2 running_from=1 rerun_from=2 project=/project",
@@ -707,7 +671,7 @@ describe("同じ案件の数え直しを重ねない（#209）", () => {
     for (let n = 2; n <= 4; n++) {
       request()
       await settle(await nth(n), counts(n))
-      expect(screen.getByText(text(n))).toBeTruthy()
+      shown(n)
     }
     expect(sniffLog().filter(line => line.includes(" coalesced "))).toEqual([])
   })
@@ -723,11 +687,11 @@ describe("同じ案件の数え直しを重ねない（#209）", () => {
     expect(mock.sniffRuns).toHaveLength(2)
     // 整備の前に始まった数え直しの結果は出すが、整備は「前回の結果」にしない。
     await settle(running, counts(9))
-    expect(screen.getByText(text(9))).toBeTruthy()
+    shown(9)
     expect(screen.queryByRole("group", { name: "前回の結果" })).toBeNull()
     const rerun = await nth(3)
     await settle(rerun, counts(1))
-    expect(screen.getByText(text(1))).toBeTruthy()
+    shown(1)
     expect(screen.queryByRole("group", { name: "前回の結果" })).toBeNull()
     // その後の独立した数え直しが成功したら、従来どおり「前回の結果」にする。
     request()
@@ -746,12 +710,12 @@ describe("同じ案件の数え直しを重ねない（#209）", () => {
     const first = await mountManual()
     request()
     await settle(first, new Error("spawn failed"))
-    expect(screen.getByRole("alert").textContent).toContain("spawn failed")
+    expect(screen.getByTestId("sniff-failed").textContent).toContain("spawn failed")
     const rerun = await nth(2)
     await settle(rerun, new Error("closed again"))
     await act(async () => {})
     expect(mock.sniffRuns).toHaveLength(2)
-    expect(screen.getByRole("alert").textContent).toContain("closed again")
+    expect(screen.getByTestId("sniff-failed").textContent).toContain("closed again")
     expect(sniffLog()).toEqual(expect.arrayContaining([
       expect.stringMatching(/^\[doberman-sniff\] failed from=1 duration_ms=\d+ detail=spawn failed project=\/project$/),
       "[doberman-sniff] rerun from=2 project=/project",
@@ -767,17 +731,17 @@ describe("同じ案件の数え直しを重ねない（#209）", () => {
     act(() => first.onProgress!({ unreviewed, sniff: { minutes: counts(4).sniff.minutes }, pending: ["work", "data"] }))
     act(() => first.onProposalLedger!(waiting("resolved")))
     expect(screen.getByTestId("unreviewed").textContent).toBe("1")
-    expect(screen.getByText(text(4))).toBeTruthy()
+    shown(4)
     expect(screen.getByTestId("proposal").textContent).toBe("no_proposal")
     await settle(first, counts(4))
     const rerun = await nth(2)
     act(() => first.onProgress!({ unreviewed: [], sniff: { minutes: counts(8).sniff.minutes }, pending: [] }))
     act(() => first.onProposalLedger!(waiting("late")))
-    expect(screen.getByText(text(4))).toBeTruthy()
+    shown(4)
     expect(screen.getByTestId("proposal").textContent).toBe("no_proposal")
     act(() => rerun.onProposalLedger!(waiting("latest")))
     await settle(rerun, counts(1))
-    expect(screen.getByText(text(1))).toBeTruthy()
+    shown(1)
     expect(screen.getByTestId("proposal").textContent).toBe("reply_pending:latest")
   })
 
@@ -907,7 +871,6 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
     mock.status = { unreviewed: [], sniff: { work: tidyWork({ maintenance: loaded(), bury: sorting(3) }) } }
     mount()
     const row = await screen.findByRole("listitem", { name: "作業" })
-    expect(within(row).getByText("保存先のフォルダがまだ決まっていない作業が 3 件あります。")).toBeTruthy()
     expect(within(row).getByText("「整備する」を押すと、ドーベルマンが整理ルールに沿って、AI で最大 20 件の作業の保存先を選びます。合うフォルダがない作業は、今の場所に残します。")).toBeTruthy()
     expect(within(row).getByText("目次を作り直します。")).toBeTruthy()
     // 判断の件数は選べない（#3433）。TAG.md を補う段が無ければ件数の選択を出さない
@@ -920,7 +883,6 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
     mock.status = { unreviewed: [], sniff: { minutes: { ...tidyMinutes, maintenance: loaded(), bury: sorting(3) } } }
     mount()
     const row = await screen.findByRole("listitem", { name: "議事録" })
-    expect(within(row).getByText("保存先のフォルダがまだ決まっていない議事録が 3 件あります。")).toBeTruthy()
     expect(within(row).getByText("「整備する」を押すと、ドーベルマンが整理ルールに沿って、AI で最大 20 件の議事録の保存先を選びます。合うフォルダがない議事録は、今の場所に残します。")).toBeTruthy()
   })
 
@@ -932,15 +894,12 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
     } }
     mount()
     const work = await screen.findByRole("listitem", { name: "作業" })
-    expect(within(work).getByText("MAINTENANCE.md のフォルダへ移せる作業 2 件")).toBeTruthy()
     expect(within(work).getByText("作業 2 件を MAINTENANCE.md のフォルダへ移します（名前は変えません）。")).toBeTruthy()
     expect(within(work).getByText("目次を作り直します（LLM は使いません）。")).toBeTruthy()
     const minutes = screen.getByRole("listitem", { name: "議事録" })
-    expect(within(minutes).getByText("MAINTENANCE.md のフォルダへ移せる議事録 1 件")).toBeTruthy()
     expect(within(minutes).getByText("議事録 1 件を MAINTENANCE.md のフォルダへ移します。")).toBeTruthy()
     const data = screen.getByRole("listitem", { name: "データ" })
     // データは一覧のフォルダか 1 件ずつのフォルダへ移すので、行き先を MAINTENANCE.md のフォルダとは言わない
-    expect(within(data).getByText("フォルダへ移せるデータ 4 件")).toBeTruthy()
     expect(within(data).getByText("データ 4 件を、MAINTENANCE.md の一覧のフォルダか、1 件ずつ日付と短い名前のフォルダへ移します。")).toBeTruthy()
     expect(within(data).getByRole("button", { name: "整備する" })).toBeTruthy()
     expect(screen.queryByText(/月別フォルダ|月・年のフォルダ/)).toBeNull()
@@ -955,8 +914,8 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
     } }
     mount()
     const work = await screen.findByRole("listitem", { name: "作業" })
-    expect(within(work).getByText("月・年のフォルダへ移せる作業 2 件")).toBeTruthy()
-    expect(within(screen.getByRole("listitem", { name: "議事録" })).getByText("月別フォルダへ移せる議事録 1 件")).toBeTruthy()
+    expect(within(work).getByText("先月までの作業 2 件を月・年のフォルダへ移します（名前は変えません）。")).toBeTruthy()
+    expect(within(screen.getByRole("listitem", { name: "議事録" })).getByText("先月までの議事録 1 件を月別フォルダへ移します。")).toBeTruthy()
     expect(screen.queryByText(/MAINTENANCE.md/)).toBeNull()
   })
 
@@ -999,7 +958,6 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
     mock.status = { unreviewed: [], sniff: { data: tidyData({ maintenance: loaded(".doggies/maintenance/data/MAINTENANCE.md"), bury: sorting(2) }) } }
     mount()
     const row = await screen.findByRole("listitem", { name: "データ" })
-    expect(within(row).getByText("保存先のフォルダがまだ決まっていないデータが 2 件あります。")).toBeTruthy()
     expect(within(row).getByText(/合うフォルダがないデータは、.*1 件ずつ移します。.*年月のフォルダの下/)).toBeTruthy()
     expect(within(row).queryByText(/今の場所に残します/)).toBeNull()
   })
@@ -1009,7 +967,6 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
     mock.status = { unreviewed: [], sniff: { data: tidyData({ movable: 1, maintenance: loaded(".doggies/maintenance/data/MAINTENANCE.md"), bury: sorting(1) }) } }
     mount()
     const row = await screen.findByRole("listitem", { name: "Data" })
-    expect(within(row).getByText("1 data item to move into a folder")).toBeTruthy()
     expect(within(row).getByText(/After examining data that fits no folder, Doberman moves each item into its own folder/)).toBeTruthy()
     fireEvent.click(within(row).getByRole("button", { name: "Tidy up" }))
     act(() => mock.runs[0].options.onResult({
@@ -1062,8 +1019,6 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
     expect(within(minutes).getByText("Location: secret")).toBeTruthy()
     expect(within(minutes).getByText("Fix MAINTENANCE.md, then reopen this panel.")).toBeTruthy()
     const work = screen.getByRole("listitem", { name: "Work" })
-    expect(within(work).getByText("1 work folder to move into a MAINTENANCE.md folder")).toBeTruthy()
-    expect(within(work).getByText("1 work folder still needs a folder to be saved in.")).toBeTruthy()
     expect(within(work).getByText("When you select “Tidy up”, Doberman uses AI and your organization rules to choose where to save up to 20 work folders. If no folder fits, Doberman leaves the work folder where it is.")).toBeTruthy()
     fireEvent.click(within(work).getByRole("button", { name: "Tidy up" }))
     act(() => mock.runs[0].options.onResult(workResult({ outcome: "nothing_to_do", processed: 0, written: 0, failed: 0, remaining: 0 }, {}, {
@@ -1125,15 +1080,15 @@ describe("目次を開く（#3608）", () => {
   it("AC-3: 古い CLI で pages が無い・数えられなかった対象も、開く操作を出さない", async () => {
     mock.status = { unreviewed: [], sniff: { minutes: tidyMinutes, work: { error: "PermissionError" } } }
     mount()
-    expect(await screen.findByText("未整備の件数を数えられませんでした（PermissionError）")).toBeTruthy()
+    await waitFor(() => expect(mock.statusCalls).toBe(1))
     expect(screen.queryByRole("button", { name: /目次を開く/ })).toBeNull()
   })
 
-  it("件数の集計が失敗しても同じ行から既存の目次を開ける", async () => {
+  it("件数の集計が失敗しても同じ行から既存の目次を開ける（失敗は出さない、#235）", async () => {
     mock.status = { ...withPages([], [WORK_INDEX], []), sniff: { work: { error: "PermissionError" } } }
     mount()
     const row = await screen.findByRole("listitem", { name: "作業" })
-    expect(within(row).getByText(/PermissionError/)).toBeTruthy()
+    expect(within(row).queryByText(/PermissionError/)).toBeNull()
     fireEvent.click(within(row).getByRole("button", { name: "目次を開く" }))
     expect(screen.getByRole("dialog", { name: WORK_INDEX })).toBeTruthy()
   })
@@ -1245,40 +1200,17 @@ describe("整理ルールの無い対象と「標準のルールを置く」（#
 
 // Issue #115: 対象ごとの欄の 1 段目（タグの付いた物の件数）。
 describe("タグの付いた件数（Issue #115）", () => {
-  const INDEX = [{ target: "work" as const, pages: [".doggies/index/work/ALL_INDEX.md"] }]
-  const rules = { maintenance: standardRules("work") }
-
-  // 数え方（揃ったタグと欠けたタグを足し、形式の違うタグは数えない）は CLI の tags.Found.counts が正本で、
-  // tests/commands/test_doberman_tags.py が確かめる。画面は CLI の tagged をそのまま出す（0 件も出す）。
-  it.each([12, 4, 0])("AC-8: CLI の tagged %i を「タグの付いた作業」の件数として、欄の最初に出す", async (tagged) => {
-    mock.status = { unreviewed: [], sniff: { work: workCounts({ index: "current", ...rules, tagged, mismatched: 2 }) }, indexes: INDEX }
-    mount()
-    const row = await screen.findByRole("listitem", { name: "作業" })
-    const status = within(row).getByText(`タグの付いた作業 ${tagged} 件`)
-    // 対象の名前のすぐ下（件数・問題・目次の状態より前）。
-    expect(status.previousElementSibling?.textContent).toBe("作業")
-  })
-
-  it("AC-1: 問題が無ければ、状態だけを出して問題の見出しは出さない。議事録・データも同じ形", async () => {
+  // 件数は整備欄に出さない（#235。結果は直近の一括整備の記録で示す）。整備では直らない物の見出しだけが残る。
+  it("#235 AC-1: タグの付いた件数・欠けた件数は出さず、問題が無ければ問題の見出しも出さない", async () => {
     mock.status = { unreviewed: [], sniff: {
-      minutes: { ...tidyMinutes, complete: 7, tagged: 7 }, work: workCounts({ complete: 1, tagged: 1, incomplete: 0, absent: 0, index: "current", ...rules }),
+      minutes: { ...tidyMinutes, complete: 7, tagged: 7 }, work: workCounts({ complete: 1, tagged: 1, incomplete: 0, absent: 0, index: "current", maintenance: standardRules("work") }),
       data: dataCounts({ complete: 3, tagged: 4, incomplete: 1, absent: 0 }),
-    }, indexes: [...INDEX, { target: "minutes", pages: [".doggies/index/minutes/ALL_INDEX.md"] }] }
+    }, indexes: [{ target: "work", pages: [".doggies/index/work/ALL_INDEX.md"] }, { target: "minutes", pages: [".doggies/index/minutes/ALL_INDEX.md"] }] }
     mount()
-    expect(within(await screen.findByRole("listitem", { name: "議事録" })).getByText("タグの付いた議事録 7 件")).toBeTruthy()
-    expect(within(screen.getByRole("listitem", { name: "作業" })).getByText("タグの付いた作業 1 件")).toBeTruthy()
-    const data = screen.getByRole("listitem", { name: "データ" })
-    expect(within(data).getByText("タグの付いたデータ 4 件")).toBeTruthy()
-    expect(within(data).getByText("タグの無い・欠けているデータ 1 件。整備するとタグを付けます")).toBeTruthy()
+    expect(await screen.findByRole("listitem", { name: "データ" })).toBeTruthy()
+    expect(screen.queryByText(/タグの付いた/)).toBeNull()
+    expect(screen.queryByText(/タグの無い・欠けている/)).toBeNull()
     expect(screen.queryByText(/形式の違うタグ|タグを読めないもの|決められないもの|見つからない参照|場所を見る/)).toBeNull()
-  })
-
-  it("数えていない対象（整理ルールが拒否された）には、0 件と出さない", async () => {
-    mock.status = { unreviewed: [], sniff: { work: workCounts({ complete: 0, tagged: 0, incomplete: 0, absent: 0, index: "skipped",
-      maintenance: { ...standardRules("work"), outcome: "rejected", reason: "invalid_yaml" } }) } }
-    mount()
-    const row = await screen.findByRole("listitem", { name: "作業" })
-    expect(within(row).queryByText(/タグの付いた作業/)).toBeNull()
   })
 })
 
@@ -1390,7 +1322,6 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
     mock.status = { unreviewed: [], sniff: { ...tidy, work: problems() }, indexes: [{ target: "routine", pages: [ROUTINE_INDEX] }] }
     mount()
     const row = await screen.findByRole("listitem", { name: "Work" })
-    expect(within(row).getByText("2 work folders with a tag")).toBeTruthy()
     expect(within(row).getByText("1 tag in a different format (not listed in the index)")).toBeTruthy()
     expect(within(row).getAllByText("Show locations")).toHaveLength(3)
     expect(within(row).getByText("Reason: It has a field the current tag does not have")).toBeTruthy()
@@ -1426,11 +1357,12 @@ describe("整備の欄の最終確認日時（#225）", () => {
     expect(await screen.findByText("最終確認: 未確認")).toBeTruthy()
   })
 
-  it("AC-2: 取得に失敗したら失敗を示す", async () => {
+  it("AC-2: 取得に失敗したら失敗を示す（同じ問い合わせが運ぶ整備結果の取得の失敗として 1 回だけ、#235）", async () => {
     mock.status = tidy()
     mock.due = new Error("spawn failed")
     mountArrived()
-    expect((await screen.findByRole("alert")).textContent).toContain("最終確認日時を取得できませんでした")
+    expect((await screen.findByRole("alert")).textContent).toBe("整備結果の取得に失敗しました（spawn failed）。")
+    expect(screen.getAllByRole("alert")).toHaveLength(1)
   })
 
   it("英語表示では Last checked と出す", async () => {
@@ -1492,7 +1424,8 @@ describe("今すぐ整備する（#226）", () => {
     await press()
     const before = mock.statusCalls
     finish({ outcome: "done", reason: null, run_id: "r", targets: { minutes: { state: "done" }, work: { state: "done" }, data: { state: "done" } } })
-    expect(await screen.findByText("まとめて整備しました。")).toBeTruthy()
+    // 終わり方は直近の一括整備の結果として出す（自動と同じ表示、#235）。
+    expect(within(await screen.findByRole("group", { name: "直近の一括整備" })).getAllByText("完了")).toHaveLength(3)
     await waitFor(() => expect(mock.statusCalls).toBe(before + 1))
     expect((screen.getByRole("button", { name: "今すぐ整備する" }) as HTMLButtonElement).disabled).toBe(false)
   })
@@ -1502,13 +1435,15 @@ describe("今すぐ整備する（#226）", () => {
     mount()
     await press()
     finish({ outcome: "done", reason: null, run_id: "r", targets: { minutes: { state: "left", reason: "tried_this_run" }, work: { state: "done" }, data: { state: "rejected" } } })
-    expect(await screen.findByText("整備は終わりましたが、整備しきれなかった対象があります: 議事録（残りあり） / データ（整理ルールが受け付けない）")).toBeTruthy()
-    expect(screen.queryByText("まとめて整備しました。")).toBeNull()
+    const group = await screen.findByRole("group", { name: "直近の一括整備" })
+    expect(within(within(group).getByRole("listitem", { name: "議事録" })).getByText("残りがあります")).toBeTruthy()
+    expect(within(within(group).getByRole("listitem", { name: "データ" })).getByText("整理ルールを使えないため、整備しませんでした")).toBeTruthy()
+    expect(within(group).getAllByText("完了")).toHaveLength(1)
   })
 
   it.each([
     ["未完了", { outcome: "unfinished", reason: "provider_limit", run_id: "r", targets: { minutes: { state: "done" }, work: { state: "halted" }, data: { state: "pending" } } },
-      "整備を最後まで終えられませんでした（provider_limit）。もう一度押すと続きから整備します。 対象: 作業（途中で停止）"],
+      "この回は最後まで終えられませんでした（provider_limit）。"],
     ["実行中で始めなかった", { outcome: "done", reason: "running" }, "ほかの整備が実行中のため、始めませんでした。"],
   ] as const)("AC-3: %s は成功として出さず、もう一度押せる", async (_name, result, text) => {
     nothingToDo()
@@ -1516,7 +1451,6 @@ describe("今すぐ整備する（#226）", () => {
     await press()
     finish(result)
     expect(await screen.findByText(text)).toBeTruthy()
-    expect(screen.queryByText("まとめて整備しました。")).toBeNull()
     expect((screen.getByRole("button", { name: "今すぐ整備する" }) as HTMLButtonElement).disabled).toBe(false)
   })
 
@@ -1526,7 +1460,7 @@ describe("今すぐ整備する（#226）", () => {
     await press()
     fireEvent.click(screen.getByRole("button", { name: "停止" }))
     await act(async () => { mock.autoPatrols[0].onClose() })
-    expect(await screen.findByText("停止しました。整備済みの分は残ります。もう一度押すと続きから整備します。")).toBeTruthy()
+    expect(await screen.findByText("停止しました。整備済みの分は残ります。対象ごとの結果は、次に案件を開いたときに表示します。")).toBeTruthy()
   })
 
   it("英語表示では説明とボタンが英語になる", async () => {
@@ -1535,5 +1469,236 @@ describe("今すぐ整備する（#226）", () => {
     mount()
     expect(await screen.findByRole("button", { name: "Tidy up now" })).toBeTruthy()
     expect(screen.getByText("Tidies up minutes, work and data together. Uses AI and may move files according to the tidying rules.")).toBeTruthy()
+  })
+})
+
+// 直近の一括整備の結果（#235）。到達時の判定の last と終了の知らせの記録を同じ表示で出し、件数の数え直しには依らない。
+describe("直近の一括整備の結果（#235）", () => {
+  const startedAt = "2026-12-15T10:32:00+09:00"
+  const localAt = new Date(startedAt).toLocaleString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+  const done = { state: "done" as const, failed: 0, remaining: 0 }
+  const runOf = (over: Partial<DobermanPatrolRun> = {}): DobermanPatrolRun => ({
+    run_id: "run-1", trigger: "auto", outcome: "done", reason: null, started_at: startedAt, finished_at: "2026-12-15T10:40:00+09:00",
+    targets: { minutes: done, work: done, data: { state: "done", failed: 2, remaining: 0 } }, ...over,
+  })
+  /** 案件を選び直す（同じ案件の選び直しでは尋ねないので、別の案件を経て戻る）。 */
+  function Navigator() {
+    const { selectProject } = useWorkspaceFocus()
+    return <>
+      <button onClick={() => selectProject("/project")}>go-project</button>
+      <button onClick={() => selectProject("/other")}>go-other</button>
+    </>
+  }
+  const mountArrived = (extra?: ReactNode) => render(<WorkspaceFocusProvider><DobermanChatProvider>
+    <Navigator /><Harness />{extra}</DobermanChatProvider></WorkspaceFocusProvider>)
+  const go = (name: "go-project" | "go-other") => fireEvent.click(screen.getByRole("button", { name }))
+  const arrive = async () => { go("go-project"); await waitFor(() => expect(mock.dueCalls.length).toBeGreaterThan(0)) }
+  const reArrive = async () => { const before = mock.dueCalls.length; go("go-other"); go("go-project"); await waitFor(() => expect(mock.dueCalls.length).toBe(before + 2)) }
+  const lastGroup = () => screen.findByRole("group", { name: "直近の一括整備" })
+  const targetRow = (group: HTMLElement, name: string) => within(group).getByRole("listitem", { name })
+  const finishAuto = (payload: DobermanPatrolAllPayload, index = 0) =>
+    act(() => { mock.autoPatrols[index].onResult(dobermanPatrolAllResult(payload)); mock.autoPatrols[index].onClose() })
+  const notDue = (last: DobermanPatrolRun | null | undefined, checkedAt = "2026-12-15T11:00:00+09:00") => ({ due: false, reason: "not_yet", checkedAt, last })
+
+  it("AC-1: 開き直すと最終実行・自動の区別・対象別の結果と「今すぐ整備する」を出し、未整備の件数と数えている途中は出さない", async () => {
+    mock.manual = true  // 件数の数え直しは終わらない（集計待ちのまま）
+    mock.due = notDue(runOf())
+    mountArrived()
+    await arrive()
+    const group = await lastGroup()
+    expect(within(group).getByText(`最終実行: ${localAt}（自動）`)).toBeTruthy()
+    expect(within(targetRow(group, "議事録")).getByText("完了")).toBeTruthy()
+    expect(within(targetRow(group, "作業")).getByText("完了")).toBeTruthy()
+    expect(within(targetRow(group, "データ")).getByText("一部を整備できませんでした")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "今すぐ整備する" })).toBeTruthy()
+    expect(screen.queryByText(/タグの無い・欠けている|確認中|未整備はありません|数えられませんでした|数え終えられ/)).toBeNull()
+    expect(screen.queryByText(/整備済みです|すべて整備/)).toBeNull()
+  })
+
+  it("AC-1: last が null なら「整備記録を確認できません」と出し、未実行とも完了とも言わない", async () => {
+    mock.due = notDue(null)
+    mountArrived()
+    await arrive()
+    expect(await screen.findByText("整備記録を確認できません")).toBeTruthy()
+    expect(screen.queryByRole("group", { name: "直近の一括整備" })).toBeNull()
+    expect(screen.queryByText(/完了|未実行|まだ整備/)).toBeNull()
+  })
+
+  it("AC-2: 自動・手動の終了直後と、同じ記録を開いたときに受け取った場合で、同じ結果を出す。後の確認だけでは実行日時は変わらない", async () => {
+    // 開いたときに受け取る
+    mock.due = notDue(runOf())
+    mountArrived()
+    await arrive()
+    const onArrival = (await lastGroup()).textContent
+    cleanup()
+    // 自動の終了の知らせで受け取る
+    mock.due = { due: true, reason: "changed", last: null }
+    mountArrived()
+    await arrive()
+    await waitFor(() => expect(mock.autoPatrols).toHaveLength(1))
+    finishAuto({ ...runOf(), checked_at: "2026-12-15T10:40:00+09:00" })
+    expect((await lastGroup()).textContent).toBe(onArrival)
+    // 手動の終了の知らせ（同じ記録で trigger だけ違う）。結果は 1 つだけで、古い手動の知らせと並べない。
+    fireEvent.click(screen.getByRole("button", { name: "今すぐ整備する" }))
+    finishAuto(runOf({ trigger: "manual" }), 1)
+    await waitFor(async () => expect((await lastGroup()).textContent).toBe(onArrival!.replace("（自動）", "（手動）")))
+    expect(screen.getAllByRole("group", { name: "直近の一括整備" })).toHaveLength(1)
+    // 後の確認（変更なし）だけでは実行日時を進めない。
+    mock.due = notDue(runOf({ trigger: "manual" }), "2026-12-15T12:00:00+09:00")
+    await reArrive()
+    expect(within(await lastGroup()).getByText(`最終実行: ${localAt}（手動）`)).toBeTruthy()
+  })
+
+  it("AC-3: 全体が done でも left・rejected・失敗件数のある対象は、対象と記録された問題を読める。対象外・理由不明・件数不明を成功や 0 件にしない", async () => {
+    mock.due = notDue(runOf({ targets: {
+      minutes: { state: "left", reason: "tried_this_run", failed: 0, remaining: null },
+      data: { state: "rejected", failed: 0, remaining: null },
+      work: { state: "done", failed: 3, remaining: 0 },
+    } }))
+    mountArrived()
+    await arrive()
+    const group = await lastGroup()
+    const minutes = targetRow(group, "議事録")
+    expect(within(minutes).getByText("残りがあります")).toBeTruthy()
+    expect(within(minutes).getByText("理由: 今回調べられる分は調べ終えましたが、残りがあります")).toBeTruthy()
+    expect(within(minutes).getByText("残りの件数は記録されていません")).toBeTruthy()
+    expect(within(minutes).getByText("「今すぐ整備する」を押すと、続きから整備します。")).toBeTruthy()
+    const data = targetRow(group, "データ")
+    expect(within(data).getByText("整理ルールを使えないため、整備しませんでした")).toBeTruthy()
+    expect(within(data).getByText("理由は記録されていません")).toBeTruthy()
+    expect(within(data).getByText("整理ルール（MAINTENANCE.md）を直してから、「今すぐ整備する」を押してください。")).toBeTruthy()
+    const work = targetRow(group, "作業")
+    expect(within(work).getByText("一部を整備できませんでした")).toBeTruthy()
+    expect(within(work).getByText("記録上の失敗: 3 件（処理の回数で、ファイルの数とは限りません）")).toBeTruthy()
+    expect(within(group).queryByText("完了")).toBeNull()
+    expect(within(group).getAllByText("詳細を見る")).toHaveLength(3)
+    // 記録に無い対象は対象外とし、別の回の結果で埋めない。
+    cleanup()
+    mock.due = notDue(runOf({ targets: { data: done } }))
+    mountArrived()
+    await arrive()
+    const only = await lastGroup()
+    expect(within(targetRow(only, "議事録")).getByText("この回は対象外")).toBeTruthy()
+    expect(within(targetRow(only, "作業")).getByText("この回は対象外")).toBeTruthy()
+    expect(within(targetRow(only, "データ")).getByText("完了")).toBeTruthy()
+  })
+
+  it("AC-4: 実行中は進捗と停止を出して結果を隠し、終わると結果に替わる。記録だけの実行中には停止を出さない", async () => {
+    mock.due = { due: true, reason: "changed", last: runOf({ run_id: "old" }) }
+    mountArrived()
+    await arrive()
+    expect(await screen.findByText("自動で整備しています")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "停止" })).toBeTruthy()
+    expect(screen.queryByRole("group", { name: "直近の一括整備" })).toBeNull()
+    finishAuto(runOf({ run_id: "new", started_at: "2026-12-15T13:00:00+09:00" }))
+    const group = await lastGroup()
+    expect(within(group).getByText(/^最終実行: .*13:00（自動）$/)).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "停止" })).toBeNull()
+    // 台帳が実行中のまま（落ちた・別のプロセス）でも、画面が動かしていない実行には停止を出さない。
+    cleanup()
+    mock.due = notDue(runOf({ outcome: "running", finished_at: null, targets: { minutes: { state: "running" } } }))
+    mountArrived()
+    await arrive()
+    expect(within(await lastGroup()).getByText("この回は終わりの記録がありません。整備中か、途中で終わった可能性があります。")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "停止" })).toBeNull()
+    expect(screen.queryByText("完了")).toBeNull()
+  })
+
+  it("AC-4: 未完了は正常完了と分け、問い合わせの失敗と last: null を別の表示にする", async () => {
+    mock.due = notDue(runOf({ outcome: "unfinished", reason: "failures_left", targets: { minutes: done, work: { state: "halted", failed: 1, remaining: 4 } } }))
+    mountArrived()
+    await arrive()
+    const group = await lastGroup()
+    expect(within(group).getByText("この回は最後まで終えられませんでした（整備できなかったものが残りました）。")).toBeTruthy()
+    expect(within(targetRow(group, "作業")).getByText("途中で止まりました")).toBeTruthy()
+    expect(within(targetRow(group, "作業")).getByText("記録上の残り: 4 件")).toBeTruthy()
+    cleanup()
+    mock.due = new Error("spawn failed")
+    mountArrived()
+    await arrive()
+    expect(await screen.findByText("整備結果の取得に失敗しました（spawn failed）。")).toBeTruthy()
+    expect(screen.queryByText("整備記録を確認できません")).toBeNull()
+  })
+
+  it.each([
+    ["自動", false, true, "停止しました。整備済みの分は残ります。対象ごとの結果は、次に案件を開いたときに表示します。"],
+    ["自動", false, false, "停止の記録を確認できません。"],
+    ["自動", false, new Error("ledger locked"), "停止の記録に失敗しました。"],
+    ["手動", true, true, "停止しました。整備済みの分は残ります。対象ごとの結果は、次に案件を開いたときに表示します。"],
+    ["手動", true, false, "停止の記録を確認できません。"],
+    ["手動", true, new Error("ledger locked"), "停止の記録に失敗しました。"],
+  ] as const)("AC-4: %s の整備を終わりの記録なしで止めたら停止の記録の状況を出し、前回の成功を今回の結果として出さない（記録 %#）", async (_name, manual, recorded, text) => {
+    mock.stopRecorded = recorded
+    mock.due = manual ? notDue(runOf()) : { due: true, reason: "changed", last: runOf() }
+    mountArrived()
+    await arrive()
+    if (manual) {
+      await lastGroup()
+      fireEvent.click(screen.getByRole("button", { name: "今すぐ整備する" }))
+    }
+    await waitFor(() => expect(mock.autoPatrols).toHaveLength(1))
+    fireEvent.click(screen.getByRole("button", { name: "停止" }))
+    await act(async () => { mock.autoPatrols[0].onClose() })
+    expect(await screen.findByText(text)).toBeTruthy()
+    expect(screen.queryByRole("group", { name: "直近の一括整備" })).toBeNull()
+    expect(screen.queryByText("完了")).toBeNull()
+  })
+
+  it("AC-4: 停止の後に開き直して停止済みの記録を受け取れば、その対象別の結果を出す", async () => {
+    mock.due = { due: true, reason: "changed", last: runOf() }
+    mountArrived()
+    await arrive()
+    await waitFor(() => expect(mock.autoPatrols).toHaveLength(1))
+    fireEvent.click(screen.getByRole("button", { name: "停止" }))
+    await act(async () => { mock.autoPatrols[0].onClose() })
+    await screen.findByText(/^停止しました。/)
+    mock.due = notDue(runOf({ run_id: "stopped", outcome: "stopped_by_user", reason: "user_stop",
+      targets: { minutes: done, work: { state: "running", failed: 0, remaining: null } } }))
+    await reArrive()
+    const group = await lastGroup()
+    expect(within(group).getByText("この回は利用者が停止しました。整備済みの分は残ります。")).toBeTruthy()
+    expect(within(targetRow(group, "議事録")).getByText("完了")).toBeTruthy()
+    expect(within(targetRow(group, "作業")).getByText("整備中のまま、終わりの記録がありません")).toBeTruthy()
+    expect(within(targetRow(group, "データ")).getByText("この回は対象外")).toBeTruthy()
+    expect(screen.queryByText(/^停止しました。/)).toBeNull()
+  })
+
+  it("AC-5: 案件を切り替えても表示が混ざらず、同じ案件の古い答えが遅れて届いても直近の結果を戻さない", async () => {
+    let answerOld: (answer: DueAnswer) => void = () => {}
+    mock.dueFor["/other"] = notDue(runOf({ run_id: "other", started_at: "2026-12-01T09:00:00+09:00" }))
+    mock.dueFor["/project"] = new Promise<DueAnswer>(resolve => { answerOld = resolve })
+    mountArrived(<div data-testid="other"><DobermanSniffSection projectDir="/other" /></div>)
+    go("go-other")
+    go("go-project")
+    await waitFor(() => expect(mock.dueCalls).toEqual(["/other", "/project"]))
+    // /project の判定を待っている間に手動の整備が終わった（新しい記録）。
+    const project = screen.getAllByRole("region", { name: "整備" })[0]
+    fireEvent.click(within(project).getByRole("button", { name: "今すぐ整備する" }))
+    finishAuto(runOf({ run_id: "new", trigger: "manual", started_at: "2026-12-15T14:00:00+09:00" }))
+    expect(within(within(project).getByRole("group", { name: "直近の一括整備" })).getByText(/14:00（手動）$/)).toBeTruthy()
+    // 先に尋ねていた判定の答え（古い記録）が遅れて届く。
+    await act(async () => answerOld(notDue(runOf({ run_id: "old", started_at: "2026-12-10T09:00:00+09:00" }))))
+    expect(within(within(project).getByRole("group", { name: "直近の一括整備" })).getByText(/14:00（手動）$/)).toBeTruthy()
+    expect(mock.log).toContain("[doberman-auto-patrol] last skipped=stale project=/project")
+    // 別の案件の欄には、その案件の記録だけ。
+    const other = within(screen.getByTestId("other")).getByRole("group", { name: "直近の一括整備" })
+    expect(within(other).getByText(/2026\/12\/01 09:00（自動）$/)).toBeTruthy()
+    expect(within(other).queryByText(/14:00|2026\/12\/10/)).toBeNull()
+  })
+
+  it("AC-6: 件数の数え直しの結果が無くても一括整備の結果を出し、表示のための呼び出しを増やさない", async () => {
+    mock.manual = true  // 数え直しは何も返さない
+    mock.due = notDue(null)
+    mountArrived()
+    await arrive()
+    await screen.findByText("整備記録を確認できません")
+    fireEvent.click(screen.getByRole("button", { name: "今すぐ整備する" }))
+    const [dues, sniffs] = [mock.dueCalls.length, mock.statusCalls]
+    finishAuto(runOf({ trigger: "manual" }))
+    expect(within(await lastGroup()).getByText(`最終実行: ${localAt}（手動）`)).toBeTruthy()
+    await act(async () => {})
+    expect(mock.dueCalls.length).toBe(dues)
+    // 終わった後の数え直しは既存の 1 回だけ（#4 段階で外す）。表示のための追加はない。
+    expect(mock.statusCalls - sniffs).toBeLessThanOrEqual(1)
   })
 })
