@@ -2,7 +2,8 @@
 
 A project lock covers the host and its confined children. Completed targets checkpoint
 the sources observed while rendering the INDEX, allowing the next open to resume.
-Manual --all still sweeps every target.
+Manual --all still sweeps every target. It carries over the day's stop of the automatic runs and is told apart from
+them by ``trigger`` (#226).
 
 Arriving at a project (``--due``) records when the sources were last checked in its own document. Within an hour of a
 clean check that found nothing changed, the next arrival answers without scanning the sources again (#223).
@@ -184,6 +185,18 @@ def _changed(project: Path, log: RunLog, target: str, current: dict) -> bool:
     return current != previous
 
 
+def _auto_stopped_at(last: dict | None) -> str | None:
+    """自動整備を利用者が止めた日時（当日はもう自動で始めない）。
+
+    ``--stopped`` が ``auto_stopped_at`` に書き、手動の ``--all`` は作り直す台帳に引き継ぐ（#226）。無い古い台帳は
+    利用者の停止の ``stopped_at`` を読む。
+    """
+    last = last or {}
+    if "auto_stopped_at" in last:
+        return last["auto_stopped_at"]
+    return last.get("stopped_at") if last.get("outcome") == "stopped_by_user" else None
+
+
 def _plan(project: Path, log: RunLog, last: dict | None, observation: _Observation) -> tuple[str, list[str]]:
     """整備の要否と対象。
 
@@ -195,14 +208,13 @@ def _plan(project: Path, log: RunLog, last: dict | None, observation: _Observati
         return "disabled", []
     last = last or {}
     outcome = last.get("outcome")
-    if outcome == "stopped_by_user":
-        try:
-            stopped = datetime.fromisoformat(last["stopped_at"]).astimezone(now.tzinfo)
-        except (KeyError, ValueError, TypeError):
-            pass
-        else:
-            if stopped.date() == now.date():
-                return "stopped_today", []
+    try:
+        stopped = datetime.fromisoformat(_auto_stopped_at(last)).astimezone(now.tzinfo)  # type: ignore[arg-type]
+    except (ValueError, TypeError):
+        pass
+    else:
+        if stopped.date() == now.date():
+            return "stopped_today", []
     pending = last.get("targets", {}) if outcome in ("running", "unfinished", "stopped_by_user") else {}
     resumed = [target for target in TARGETS if pending.get(target, {}).get("state") in ("pending", "running", "halted")]
     if observation.recent and not resumed:
@@ -267,7 +279,10 @@ def run_stopped(dir: str, *, json_output: bool) -> int:
         if recorded:
             assert last is not None
             now = _stamp(_now())
-            last |= {"outcome": "stopped_by_user", "reason": "user_stop", "stopped_at": now, "finished_at": now}
+            last |= {
+                "outcome": "stopped_by_user", "reason": "user_stop", "stopped_at": now, "finished_at": now,
+                "auto_stopped_at": now,
+            }  # fmt: skip
             _write(project, log, last)
         previous = None if last is None else last.get("outcome")
         log.event_sync("patrol_stop_recorded", stage=_STAGE, recorded=recorded, outcome=previous)
@@ -422,12 +437,14 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
         except SessionBusy:
             return _skip("running", json_output)
         with lock:
+            previous = _read(project, log)
             targets: list[str] = list(TARGETS)
             if auto:
-                reason, targets = _plan(project, log, _read(project, log), _Observation(project, log))
+                reason, targets = _plan(project, log, previous, _Observation(project, log))
                 if reason not in DUE_REASONS:
                     return _skip(reason, json_output)
-            return _run(project, log, targets, backend_name, json_output)
+            trigger = "auto" if auto else "manual"
+            return _run(project, log, targets, backend_name, json_output, trigger=trigger, previous=previous)
 
 
 def _skip(reason: str, json_output: bool) -> int:
@@ -438,15 +455,25 @@ def _skip(reason: str, json_output: bool) -> int:
     return 0
 
 
-def _run(project: Path, log: RunLog, targets: list[str], backend_name: str, json_output: bool) -> int:
-    log.event_sync("patrol_all_started", stage=_STAGE, role="host", backend=backend_name, batch=BATCH)
+def _run(
+    project: Path, log: RunLog, targets: list[str], backend_name: str, json_output: bool, *, trigger: str,
+    previous: dict | None,
+) -> int:  # fmt: skip
+    """台帳を作り直して対象を順に整備する。自動整備の当日停止（:func:`_auto_stopped_at`）は引き継ぐ（#226）。"""
+    auto_stopped_at = _auto_stopped_at(previous)
+    log.event_sync(
+        "patrol_all_started", stage=_STAGE, role="host", trigger=trigger, backend=backend_name, batch=BATCH,
+        auto_stopped_at=auto_stopped_at,
+    )  # fmt: skip
     last: dict = {
         "run_id": log.run_id,
+        "trigger": trigger,
         "started_at": _stamp(_now()),
         "finished_at": None,
         "outcome": "running",
         "reason": None,
         "stopped_at": None,
+        "auto_stopped_at": auto_stopped_at,
         "targets": {target: _fresh() for target in targets},
     }
     _write(project, log, last)
@@ -461,7 +488,7 @@ def _run(project: Path, log: RunLog, targets: list[str], backend_name: str, json
     last |= {"outcome": "done" if finished else "unfinished", "finished_at": _stamp(_now())}
     if finished:
         last["reason"] = None
-    log.event_sync("patrol_all_settled", stage=_STAGE, outcome=last["outcome"], reason=last["reason"])
+    log.event_sync("patrol_all_settled", stage=_STAGE, trigger=trigger, outcome=last["outcome"], reason=last["reason"])
     if not finished:
         log.mark_failed("patrol_all_unfinished", cause=last["reason"])
     _write(project, log, last)
