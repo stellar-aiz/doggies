@@ -65,8 +65,8 @@ CHECK_DIAGNOSTICS = {
     "patrol_check_unreadable": (("reason",), (), (), False),
     "patrol_check_write_failed": (("reason",), (), (), True),
     # 自動整備が受け取った変更ありの確認に片付けを記録したか（#238）。しなかった理由は no_check_id（識別子なし）・
-    # not_clean（未了、または対象に left・rejected・失敗・残り）・check_mismatch（最新の確認と識別子が違う）・
-    # check_unreadable・write_failed。
+    # not_clean（未了、または対象に left・rejected・失敗・残り、失敗・残りの件数不明〈#246〉）・check_mismatch（最新の
+    # 確認と識別子が違う）・check_unreadable・write_failed。
     "patrol_check_settled": (("reason", "check_id"), (), (), False),
 }
 _STAGE = "patrol"
@@ -246,19 +246,25 @@ def _publish_check(project: Path, log: RunLog, check: _Check) -> bool:
 
 
 def _clean(last: dict) -> bool:
-    """実行全体が ``done`` で、対象があり、どの対象も ``done``・失敗 0・残りなしで終えたか（#238）。
+    """実行全体が ``done`` で、対象があり、どの対象も ``done``・失敗 0・残り 0 で終えたか（#238）。
 
-    実行の完了（:data:`SETTLED`）より厳しく、``left``・``rejected`` や失敗の残る対象があれば片付けにしない。
+    実行の完了（:data:`SETTLED`）より厳しく、``left``・``rejected`` や失敗の残る対象があれば片付けにしない。件数は
+    整数の 0 と記録されたときだけ認め、欠落・``None``・``False`` などを 0 に補わない（件数不明は片付けにしない、#246）。
     """
     targets = last.get("targets") or {}
     return (
         last.get("outcome") == "done"
         and bool(targets)
         and all(
-            entry.get("state") == "done" and not entry.get("failed") and not entry.get("remaining")
+            entry.get("state") == "done" and _zero(entry.get("failed")) and _zero(entry.get("remaining"))
             for entry in targets.values()
         )
     )
+
+
+def _zero(count: object) -> bool:
+    """整数の 0 と記録されているか（``False`` は ``0`` と等しいが件数ではない）。"""
+    return type(count) is int and count == 0
 
 
 def _settle_check(project: Path, log: RunLog, last: dict, check_id: str | None) -> None:

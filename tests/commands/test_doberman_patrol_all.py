@@ -1234,6 +1234,7 @@ def test_238_ac2_the_run_after_a_changed_check_and_its_retry_are_not_held_back(t
         {"state": "rejected"},
         {"state": "done", "failed": 1},
         {"state": "done", "remaining": 3},
+        {"state": "done", "remaining": None},  # 件数不明（#246）
         {"state": "halted"},
         {"state": "pending"},
         {"state": "running"},
@@ -1250,6 +1251,48 @@ def test_238_ac3_a_done_run_with_leftovers_does_not_settle_the_check(tmp_path, m
     assert _settles(tmp_path)[-1] == {"settled": False, "reason": "not_clean", "check_id": check_id}
     _at(monkeypatch, minutes=5)
     assert _invoke(tmp_path, "--due")[1]["reason"] == "changed"
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"state": "done"},
+        {"state": "done", "failed": 0},
+        {"state": "done", "failed": 0, "remaining": None},
+        {"state": "done", "failed": 0, "remaining": False},
+        {"state": "done", "failed": 0, "remaining": ""},
+        {"state": "done", "failed": 0, "remaining": 1},
+        {"state": "done", "remaining": 0},
+        {"state": "done", "remaining": 0, "failed": None},
+        {"state": "done", "remaining": 0, "failed": False},
+        {"state": "done", "remaining": 0, "failed": ""},
+        {"state": "done", "remaining": 0, "failed": 1},
+    ],
+)
+def test_246_ac1_unknown_counts_are_not_clean(entry):
+    # 初期値を合成せず、対象の辞書をそのまま渡す（欠落を再現する）
+    clean = {"state": "done", "failed": 0, "remaining": 0}
+    assert patrol_all._clean({"outcome": "done", "targets": {"work": clean}}) is True
+    for targets in ({"work": entry}, {"minutes": clean, "work": entry}):  # 正常な対象と混在しても同じ
+        assert patrol_all._clean({"outcome": "done", "targets": targets}) is False
+
+
+def test_246_ac3_a_clean_work_only_run_holds_the_check_for_the_hour(tmp_path, monkeypatch, children):
+    check_id = _changed_check(tmp_path, monkeypatch, works=1)
+    _at(monkeypatch, minutes=10)
+    children.clear()
+    code, payload = _auto(tmp_path, check_id)
+    assert code == 0 and payload["outcome"] == "done"
+    targets = _ledger(tmp_path)["targets"]
+    assert list(targets) == ["work"]  # 他の対象は実行記録に無い
+    entry = targets["work"]
+    assert (entry["state"], entry["failed"], entry["remaining"]) == ("done", 0, 0)
+    assert _check(tmp_path)["settled_by"] == payload["run_id"]
+    scans = _scans(monkeypatch)
+    _at(monkeypatch, minutes=59, seconds=59)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked" and scans == []
+    _at(monkeypatch, minutes=60)
+    assert _invoke(tmp_path, "--due")[1]["reason"] != "recently_checked" and scans
 
 
 @pytest.mark.parametrize(
