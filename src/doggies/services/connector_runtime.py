@@ -16,7 +16,9 @@
 投稿した犬（表示名やアイコンへの変換は connector が持つ）。操作と ``args``:
 
 - ``post`` {text} / ``post_card`` {card} — 親メッセージを投稿し、空でない ``ref`` を返す
-- ``say`` {parent, card, broadcast} / ``announce`` {parent, text} — 親への返信。空でない ``ref`` を返す
+- ``say`` {parent, card, broadcast} / ``announce`` {parent, text} — 親への返信。空でない ``ref`` を返す。``say`` に
+  ``to``（発言者の ID。``mentions`` や ``fetch`` の ``author.id`` と同じ値）があれば、その人への呼びかけを本文の先頭に
+  付ける。呼びかけられないサービスと、この欄を知らない版は、無視して本文だけを送る
 - ``update_card`` {ref, card} / ``delete`` {ref}
 - ``upload`` {path, comment, parent} — ``path`` は送る 1 ファイルの絶対パス。``parent`` が空なら親なし
 - ``test`` {post} — 疎通の確認（``doggies connector test``）。``post`` が真ならテスト投稿もする
@@ -564,8 +566,10 @@ class ConnectorChannel:
     def delete(self, ref: Ref) -> None:
         self._call("delete", {"ref": ref})
 
-    def say(self, parent: Ref, card: Card, *, broadcast: bool = False) -> Ref:
-        return self._call("say", {"parent": parent, "card": _card(card), "broadcast": broadcast})
+    def say(self, parent: Ref, card: Card, *, broadcast: bool = False, to: str = "") -> Ref:
+        """``to`` は呼びかける人の ID。本文に書いた宛先は解釈されないので、別の欄で渡す。"""
+        args = {"parent": parent, "card": _card(card), "broadcast": broadcast}
+        return self._call("say", {**args, "to": to} if to else args)
 
     def post_card(self, card: Card) -> Ref:
         return self._call("post_card", {"card": _card(card)})
