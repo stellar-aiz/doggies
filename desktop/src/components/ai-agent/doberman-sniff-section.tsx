@@ -22,9 +22,13 @@ import { DobermanMaintenanceInitDialog } from "@/components/ai-agent/doberman-ma
 // 対象を足すときは TARGET_ROWS に 1 行と、view に件数・案内・結果の描き方を足す（数える対象の一覧
 // DOBERMAN_SNIFF_TARGETS にも足す。何も届かずに失敗したとき、数えられなかった行として出す）。
 
-/** 端末のローカル日時で年月日と時分（#225）。 */
-const checkedDate = (at: string) =>
-  new Date(at).toLocaleString("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+/** 端末のローカル時刻の年月日と時分（#225）。表示言語によらず 2026/12/15 10:05 の形にする。 */
+const CHECKED_FORMAT = new Intl.DateTimeFormat("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+const checkedDate = (at: string) => CHECKED_FORMAT.format(new Date(at))
+
+/** 最終確認日時の行に出すものがあるか（まだ受け取っていない案件では出さない）。 */
+const hasCheck = (check?: DobermanPatrolCheck): check is DobermanPatrolCheck =>
+  check?.checkedAt !== undefined || check?.failed !== undefined
 
 /**
  * 最終確認日時の行（#225）。変更の有無を最後に正常に確かめた日時で、整備の完了や件数を数えた時刻とは別。
@@ -775,12 +779,11 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   // 整理ルールの無い対象（#9）。数えている途中は確定していないので出さない。
   const withoutMaintenance = counting ? [] : rowsWithoutMaintenance(counts)
   const check = patrolChecks[projectDir]
-  const showCheck = check !== undefined && (check.checkedAt !== undefined || check.failed !== undefined)
-  if (rows.length === 0 && routinePages.length === 0 && !failed && !autoPatrol && !proposal && !tidy && withoutMaintenance.length === 0 && !maintenanceTargets && !showCheck) return null
+  if (rows.length === 0 && routinePages.length === 0 && !failed && !autoPatrol && !proposal && !tidy && withoutMaintenance.length === 0 && !maintenanceTargets && !hasCheck(check)) return null
   return (
     <section aria-label={uiT("整備")}>
       <h3 className="px-2 pb-2 text-sm font-medium">{uiT("整備")}</h3>
-      {showCheck && <PatrolCheckNote check={check} />}
+      {hasCheck(check) && <PatrolCheckNote check={check} />}
       {failed && <StatusNote tone="error" role="alert">{failed.previous
         ? uiT("件数を数え直せませんでした（{{reason}}）。前回数えた件数を表示しています。", { reason: failed.reason })
         : uiT("件数を数え終えられませんでした（{{reason}}）。", { reason: failed.reason })}</StatusNote>}

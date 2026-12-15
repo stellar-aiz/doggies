@@ -253,8 +253,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const [autoPatrols, setAutoPatrols] = useState<DobermanChatContextType["autoPatrols"]>({})
   // 案件ごとの最終確認日時（#225）。到達時の判定と自動整備の完了の知らせが運ぶ値だけを使い、日時のための取得はしない。
   const [patrolChecks, setPatrolChecks] = useState<DobermanChatContextType["patrolChecks"]>({})
+  // 取得できたら失敗の表示を消す（patch が failed を持つときだけ残す）。
   const updatePatrolCheck = useCallback((projectDir: string, patch: DobermanPatrolCheck) => {
-    setPatrolChecks(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], ...patch } }))
+    setPatrolChecks(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], failed: undefined, ...patch } }))
   }, [])
   const asking = useRef(new Set<string>())
   const busy = useCallback((projectDir: string) => Boolean(autoPatrolRuns.current[projectDir]) ||
@@ -266,7 +267,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     setAutoPatrols(prev => ({ ...prev, [projectDir]: { status: "running", startedAt: Date.now() } }))
     log("started")
     let outcome = "closed_without_result"
-    let checked = ""
+    let checkedAt: string | undefined
     // プロセスが終わってから片付ける（利用者の停止は、落とした後に記録する）。
     let finishing = false
     const finish = async () => {
@@ -282,17 +283,17 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       }
       delete autoPatrolRuns.current[projectDir]
       setAutoPatrols(prev => { const next = { ...prev }; delete next[projectDir]; return next })
-      log(`finished outcome=${run.stopRequested ? "stopped" : outcome}${checked}`)
+      log(`finished outcome=${run.stopRequested ? "stopped" : outcome} checked_at=${checkedAt ?? "none"}`)
       refreshMinutes(projectDir)
     }
     run.cancel = runDobermanAutoPatrol({
       repoRoot: REPO_ROOT, projectDir,
-      onResult: (result, checkedAt) => {
+      onResult: (result, checked) => {
         outcome = result
         // 整備を終えたときだけ CLI が確認日時を添える。届いたらその場で出す（失敗・停止では前回の日時のまま、#225）
-        if (result === "done" && checkedAt) {
-          checked = ` checked_at=${checkedAt}`
-          updatePatrolCheck(projectDir, { checkedAt, failed: undefined })
+        if (result === "done" && checked) {
+          checkedAt = checked
+          updatePatrolCheck(projectDir, { checkedAt })
         }
       },
       onClose: finish,
@@ -317,7 +318,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     runDobermanPatrolDue({ repoRoot: REPO_ROOT, projectDir }).then(({ due, reason, checkedAt }) => {
       log(`due due=${due} reason=${reason} checked_at=${checkedAt ?? "none"}`)
       // 時期なら、変更を確認した日時は整備を終えるまで出さない（完了の知らせで受け取る、#225）。
-      updatePatrolCheck(projectDir, due ? { failed: undefined } : { checkedAt, failed: undefined })
+      updatePatrolCheck(projectDir, due ? {} : { checkedAt })
       if (!due) return
       if (busy(projectDir)) { log("due skipped=busy"); return }
       startAutoPatrol(projectDir)

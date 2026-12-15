@@ -1417,12 +1417,15 @@ describe("整備の欄の最終確認日時（#225）", () => {
     expect(screen.getByRole("region", { name: "整備" })).toBeTruthy()
   })
 
-  it("AC-2: 記録なしは「未確認」。取得に失敗したら失敗を示す", async () => {
+  it("AC-2: 記録なしは「未確認」と出す", async () => {
     mock.status = tidy()
     mock.due = { due: false, reason: "not_yet", checkedAt: null }
     mountArrived()
     expect(await screen.findByText("最終確認: 未確認")).toBeTruthy()
-    cleanup()
+  })
+
+  it("AC-2: 取得に失敗したら失敗を示す", async () => {
+    mock.status = tidy()
     mock.due = new Error("spawn failed")
     mountArrived()
     expect((await screen.findByRole("alert")).textContent).toContain("最終確認日時を取得できませんでした")
