@@ -308,8 +308,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
         result = next
         outcome = next.reason ? `${next.outcome} reason=${next.reason}` : next.outcome
         // CLI は確認が片付いたときだけ日時を添える（手動の整備では添えない）。届いたらその場で置き換える（#225）
-        if (next.checked_at !== undefined) {
-          checkedAt = next.checked_at
+        if (next.checkedAt !== undefined) {
+          checkedAt = next.checkedAt
           updatePatrolCheck(projectDir, { checkedAt })
         }
       },

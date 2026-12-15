@@ -3,6 +3,7 @@
 // Conversation transport is owned by doberman-jobs.ts. These are finite host commands.
 
 import { spawnDoggies, type DoggiesEnvelope, type DoggiesHandle } from './doggies'
+import { isRecord, str } from './json-guards'
 import { spawnLlmDoggies } from './llm-backend'
 
 /** 整備（`doberman patrol --target`）の対象。CLI の `--target` の選択肢の鏡（#3208・#3250）。 */
@@ -289,16 +290,26 @@ export function runDobermanPatrol(options: {
 /** `patrol --due` が、変更なしを確認してから 60 分未満なので入力を調べ直さなかったと答える理由（#223）。 */
 export const DOBERMAN_RECENTLY_CHECKED = 'recently_checked'
 
+/** `patrol --due` の答え（{@link runDobermanPatrolDue}）。 */
+export type DobermanPatrolDue = { due: boolean; reason: string; checkedAt?: string | null; last: DobermanPatrolRun | null }
+
 /**
  * 自動整備の時期か（`doberman patrol --due`、#3489）。判断は CLI が持ち、画面は due と確認日時を見る
  * （reason は applog に残す）。例外は reason が {@link DOBERMAN_RECENTLY_CHECKED} のときで、到達による件数の
  * 数え直しを省く（#224）。checkedAt は片付いた確認の日時（ISO 8601、記録が無ければ null）で、まだ片付いていない
- * 確認しか無ければ CLI は送らず undefined（画面は前回の日時のまま、#225）。
+ * 確認しか無ければ CLI は送らず undefined（画面は前回の日時のまま、#225）。last は台帳の直近の一括整備の記録
+ * （{@link dobermanPatrolRun}。台帳が無ければ null、#233）。reason・checkedAt は今回の判定で、last の reason・日時は前回の
+ * 実行のもの。実行中の判定（reason running）でも last は書き始める前の前回の記録でありうるので、互いに読み替えない。
  */
-export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: string }): Promise<{ due: boolean; reason: string; checkedAt?: string | null }> {
+export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: string }): Promise<DobermanPatrolDue> {
   return runOneShot(options.repoRoot, ['doberman', 'patrol', '--due', '--json', '--', options.projectDir], (envelope) =>
     envelope.event === 'patrol_due'
-      ? { due: envelope.payload.due === true, reason: envelope.payload.reason, checkedAt: envelope.payload.checked_at }
+      ? {
+          due: envelope.payload.due === true,
+          reason: envelope.payload.reason,
+          checkedAt: envelope.payload.checked_at,
+          last: dobermanPatrolRun(envelope.payload.last),
+        }
       : undefined
   )
 }
@@ -350,22 +361,83 @@ export function runDobermanContextProposalStart(options: { repoRoot: string; pro
 }
 
 /**
- * 一括整備の結果（`patrol_all_completed` の payload。台帳 patrol.json の `last` と同じ形）。outcome が done でも、対象の
- * state が left（聞き終えても残りがある）・rejected（整理ルールが拒否された）なら整備しきれていない（#226）。checked_at は
- * 自動整備を終えて確認が片付いたときだけ CLI が添える確認日時（#225。送られなければ undefined、null は記録なし）。
- * 実行中の整備があって始めなかったときは outcome done・reason running で targets が無い。
+ * 一括整備 1 回の対象ごとの結果（台帳 patrol.json の `last.targets` の 1 件。`commands/doberman/patrol_all.py` の
+ * `_fresh`・`_finish` が正本）。left は聞き終えても残りがある、rejected は整理ルールが拒否した、halted は止まった
+ * （止めた理由は対象ではなく実行の reason にある）。failed は呼び出しの失敗の集計でファイル数とは限らない。
+ * remaining の null は数えていない（不明）で、0 とは別。古い台帳で欠けた欄は欠けたまま（推測で埋めない、#233）。
+ */
+export type DobermanPatrolTargetRun = {
+  state: 'pending' | 'running' | 'done' | 'rejected' | 'left' | 'halted'
+  reason?: string | null
+  batches?: number
+  processed?: number
+  written?: number
+  failed?: number
+  remaining?: number | null
+}
+
+/**
+ * 直近の一括整備 1 回の記録（台帳 patrol.json の `last`。`patrol --due` の `last` と `patrol_all_completed` の本体は
+ * 同じ形、#233）。outcome が done でも、対象の state が left・rejected なら整備しきれていない（#226）。running は
+ * 実行中か落ちて終わらなかった、stopped_by_user は利用者の停止（`--stopped` が書く）。trigger は手動か自動か（#226。
+ * 古い台帳には無い）。started_at・finished_at は実行の日時で、変更の有無を確かめた日時（checked_at）とは別。
+ */
+export type DobermanPatrolRun = {
+  run_id: string
+  trigger?: 'auto' | 'manual'
+  outcome: 'running' | 'done' | 'unfinished' | 'stopped_by_user'
+  reason?: string | null
+  started_at?: string | null
+  finished_at?: string | null
+  stopped_at?: string | null
+  auto_stopped_at?: string | null
+  targets: Partial<Record<DobermanSniffTarget, DobermanPatrolTargetRun>>
+}
+
+/**
+ * CLI の終了の知らせ（`patrol_all_completed` の payload）。実行したなら {@link DobermanPatrolRun} の欄を持つ。実行中の
+ * 整備がある・時期でないなどで始めなかったときは outcome done と始めなかった理由 reason だけで、run_id と targets が
+ * 無い。checked_at は自動整備を終えて確認が片付いたときだけ CLI が添える確認日時（#225）。画面はこれを直接読まず、
+ * 受け取り口が {@link DobermanPatrolAllResult} に直して渡す（#233）。
+ */
+export type DobermanPatrolAllPayload = Omit<Partial<DobermanPatrolRun>, 'outcome'> & {
+  outcome: string
+  checked_at?: string | null
+}
+
+/**
+ * 一括整備の終わり（{@link runDobermanAutoPatrol} の onResult）。outcome・reason は知らせのままで、始めなかったときの
+ * reason は始めなかった理由（running など）。run は実行の記録で、案件を開いたときの {@link DobermanPatrolDue} の last と
+ * 同じ形（始めなかったときは outcome done でも null、#233）。checkedAt は確認が片付いたときだけ届く日時（送られなければ
+ * undefined、null は記録なし、#225）。
  */
 export type DobermanPatrolAllResult = {
   outcome: string
-  reason?: string | null
-  targets?: Partial<Record<DobermanSniffTarget, { state: string; reason?: string | null; remaining?: number | null }>>
-  checked_at?: string | null
+  reason: string | null
+  checkedAt?: string | null
+  run: DobermanPatrolRun | null
+}
+
+/**
+ * 案件を開いたときの `patrol_due.last` と、終了の知らせ `patrol_all_completed` を、同じ一括整備の記録として読む（#233）。
+ * run_id と対象の表が無いもの（台帳なし・始めなかった知らせ）は実行の記録ではないので null。
+ */
+export function dobermanPatrolRun(value: DobermanPatrolAllPayload | null | undefined): DobermanPatrolRun | null {
+  if (!value || !str(value.run_id) || !isRecord(value.targets)) return null
+  const run = { ...value }
+  delete run.checked_at  // 終了の知らせだけが添える確認日時で、実行の記録ではない
+  return run as DobermanPatrolRun
+}
+
+/** 終了の知らせを画面向けの形に直す（{@link runDobermanAutoPatrol} の受け取り口が使う、#233）。 */
+export function dobermanPatrolAllResult(payload: DobermanPatrolAllPayload): DobermanPatrolAllResult {
+  return { outcome: payload.outcome, reason: payload.reason ?? null, checkedAt: payload.checked_at, run: dobermanPatrolRun(payload) }
 }
 
 /**
  * 一括整備。既定は自動整備（`doberman patrol --auto --json`、#3489）で必要な対象だけ、manual なら利用者が押した
  * 手動の一括整備（`--all`、#226）で全対象を整備する。未整備が無くなるまで CLI が繰り返す。onResult は最後の
- * `patrol_all_completed` の payload。`cancel()` は patrol と同じくプロセスツリーごと落とす。
+ * `patrol_all_completed` を {@link DobermanPatrolAllResult} に直したもの（#233）。`cancel()` は patrol と同じくプロセスツリーごと落とす。
  */
 export function runDobermanAutoPatrol(options: {
   repoRoot: string
@@ -382,7 +454,7 @@ export function runDobermanAutoPatrol(options: {
     projectDir: options.projectDir,
     args: ['doberman', 'patrol', options.manual ? '--all' : '--auto', '--json', '--', options.projectDir],
     onEvent: (envelope) => {
-      if (envelope.event === 'patrol_all_completed') options.onResult(envelope.payload)
+      if (envelope.event === 'patrol_all_completed') options.onResult(dobermanPatrolAllResult(envelope.payload))
       if (envelope.event === 'error') options.onError(new Error(envelope.payload.message))
     },
     onClose: options.onClose,

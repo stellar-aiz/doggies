@@ -6,7 +6,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { DobermanChatProvider } from "@/hooks/doberman-chat-provider"
 import { useDobermanChat, type DobermanChatContextType } from "@/hooks/useDobermanChat"
-import type { DobermanPatrolAllResult } from "@/lib/doberman"
+import { dobermanPatrolAllResult, type DobermanPatrolAllPayload, type DobermanPatrolAllResult } from "@/lib/doberman"
 import { useWorkspaceFocus, type WorkspaceFocusContextType } from "@/hooks/useWorkspaceFocus"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 
@@ -89,7 +89,7 @@ describe("自動整備のきっかけ（#3489）", () => {
     expect(mock.dueCalls).toEqual(["/a"])
     expect(mock.autoPatrols).toHaveLength(1)
     // 終わると消える（「作業」の一覧では終了の行に移る）。
-    act(() => { mock.autoPatrols[0].options.onResult({ outcome: "done" }); mock.autoPatrols[0].options.onClose() })
+    act(() => { mock.autoPatrols[0].options.onResult(dobermanPatrolAllResult({ outcome: "done" })); mock.autoPatrols[0].options.onClose() })
     expect(doberman().autoPatrols["/a"]).toBeUndefined()
     expect(mock.log).toEqual(expect.arrayContaining([
       "[doberman-auto-patrol] arrived project=/a",
@@ -105,7 +105,7 @@ describe("自動整備のきっかけ（#3489）", () => {
     await waitFor(() => expect(mock.autoPatrols).toHaveLength(1))
     const before = mock.sniffs.length
     mock.status = { unreviewed: ["1_Communication/Minutes/after.md"] }
-    act(() => { mock.autoPatrols[0].options.onResult({ outcome: "done" }); mock.autoPatrols[0].options.onClose() })
+    act(() => { mock.autoPatrols[0].options.onResult(dobermanPatrolAllResult({ outcome: "done" })); mock.autoPatrols[0].options.onClose() })
     await waitFor(() => expect(doberman().minutes["/a"]?.unreviewed).toEqual(["1_Communication/Minutes/after.md"]))
     expect(mock.sniffs.slice(before)).toEqual(["/a"])
   })
@@ -235,7 +235,7 @@ describe("最終確認日時（#225）", () => {
     expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(8))
     const run = mock.autoPatrols.find(run => run.options.projectDir === "/a")!
     const [dues, sniffs] = [mock.dueCalls.length, mock.sniffs.length]
-    act(() => run.options.onResult({ outcome: "done", checked_at: at(10) }))
+    act(() => run.options.onResult(dobermanPatrolAllResult({ outcome: "done", checked_at: at(10) })))
     expect(doberman().patrolChecks["/a"]?.checkedAt).toBe(at(10))
     act(() => { run.options.onClose() })
     await act(async () => {})
@@ -265,7 +265,7 @@ describe("最終確認日時（#225）", () => {
     reArrive("/a")
     await waitFor(() => expect(mock.autoPatrols).toHaveLength(1))
     const run = mock.autoPatrols[0]
-    if (end === "unfinished") act(() => { run.options.onResult({ outcome: "unfinished" }); run.options.onClose() })
+    if (end === "unfinished") act(() => { run.options.onResult(dobermanPatrolAllResult({ outcome: "unfinished" })); run.options.onClose() })
     if (end === "error") act(() => { run.options.onError(new Error("spawn failed")) })
     if (end === "stop") { act(() => doberman().stopAutoPatrol("/a")); act(() => { run.options.onClose() }) }
     await waitFor(() => expect(doberman().autoPatrols["/a"]).toBeUndefined())
@@ -275,8 +275,8 @@ describe("最終確認日時（#225）", () => {
 
 describe("今すぐ整備する（#226）", () => {
   const manualRuns = () => mock.autoPatrols.filter(run => run.options.manual)
-  const finishWith = (result?: DobermanPatrolAllResult) => act(() => {
-    if (result) manualRuns()[0].options.onResult(result)
+  const finishWith = (result?: DobermanPatrolAllPayload) => act(() => {
+    if (result) manualRuns()[0].options.onResult(dobermanPatrolAllResult(result))
     manualRuns()[0].options.onClose()
   })
 
@@ -341,8 +341,8 @@ describe("今すぐ整備する（#226）", () => {
   })
 
   it.each([
-    ["完了", { outcome: "done", targets: { minutes: { state: "done" } } }, "completed"],
-    ["未完了", { outcome: "unfinished", reason: "provider_limit", targets: { minutes: { state: "halted" } } }, "unfinished"],
+    ["完了", { outcome: "done", run_id: "r", targets: { minutes: { state: "done" } } }, "completed"],
+    ["未完了", { outcome: "unfinished", reason: "provider_limit", run_id: "r", targets: { minutes: { state: "halted" } } }, "unfinished"],
     ["実行中で始めなかった", { outcome: "done", reason: "running" }, "busy"],
     ["結果なしで終了", undefined, "failed"],
   ] as const)("AC-3: %s の後に件数を数え直し、状態を残す。もう一度押せる", async (_name, result, status) => {
@@ -351,7 +351,7 @@ describe("今すぐ整備する（#226）", () => {
     const before = mock.sniffs.length
     finishWith(result)
     await waitFor(() => expect(mock.sniffs.slice(before)).toEqual(["/a"]))
-    expect(doberman().manualPatrols["/a"]).toMatchObject({ status, result })
+    expect(doberman().manualPatrols["/a"]).toEqual(expect.objectContaining({ status, result: result && dobermanPatrolAllResult(result) }))
     expect(doberman().autoPatrols["/a"]).toBeUndefined()
     expect(mock.log.some(line => line.startsWith(`[doberman-auto-patrol] finished trigger=manual status=${status} `))).toBe(true)
     act(() => doberman().startManualPatrol("/a"))

@@ -7,8 +7,9 @@ const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }))
 vi.mock("./doggies", () => ({ spawnDoggies: spawnMock }))
 vi.mock("./project-settings", () => ({ getProjectSetting: async () => "codex" }))
 
-import { runDobermanAutoPatrol, runDobermanGroomApply, runDobermanGroomPlan, runDobermanPatrol, runDobermanSniff } from "./doberman"
-import type { DobermanBrokenLink, DobermanDuplicateId, DobermanMinutesStatus, DobermanMismatchedTag, DobermanWorkSniffCounts } from "./doberman"
+import { dobermanPatrolRun, runDobermanAutoPatrol, runDobermanGroomApply, runDobermanGroomPlan, runDobermanPatrol, runDobermanPatrolDue, runDobermanSniff } from "./doberman"
+import type { DobermanBrokenLink, DobermanDuplicateId, DobermanMinutesStatus, DobermanMismatchedTag, DobermanPatrolAllResult, DobermanPatrolRun, DobermanPatrolTargetRun, DobermanWorkSniffCounts } from "./doberman"
+import patrolOutput from "./doberman-patrol-output.fixture.jsonl?raw"
 import sniffOutput from "./doberman-sniff-output.fixture.jsonl?raw"
 
 const envelope = (event: string, payload: unknown, level = "info") => ({ ts: "t", level, stage: null, event, payload }) as DoggiesEnvelope
@@ -184,7 +185,7 @@ describe("整備の helper（#3208）", () => {
     const onResult = vi.fn()
     runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", onResult, onClose: vi.fn(), onError: vi.fn() })
     // 整備を終えたときに CLI が添える確認日時も渡す（#225）
-    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ outcome: "done", checked_at: "2026-12-15T10:00:00+09:00" })))
+    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ outcome: "done", checkedAt: "2026-12-15T10:00:00+09:00" })))
     expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "patrol", "--backend", "codex", "--auto", "--json", "--", "/project"])
   })
 
@@ -266,5 +267,108 @@ describe("sniff --json の実際の出力を型どおりに読む（Issue #94 AC
     expect(broken.field).toBe("routine")
     expect([work.duplicates_total, work.broken_links_total]).toEqual([1, 1])
     expect(status.indexes).toContainEqual({ target: "routine", pages: [".doggies/index/routine/ALL_INDEX.md"] })
+  })
+})
+
+// Issue #233: 案件を開いたときの `patrol --due` の last と、一括整備の終了の知らせ patrol_all_completed を、同じ一括整備の
+// 記録として読む。fixture は実際の `doberman patrol --all --json` と続く `patrol --due --json` の出力（uat の sniff-rows の
+// データが拒否される案件の写しで実行。議事録は LLM に届かず呼び出しの失敗が残った）。
+describe("一括整備の記録を、開いたときと終えたときで同じに読む（Issue #233）", () => {
+  const [completedLine, dueLine] = patrolOutput.trim().split("\n").map(line => JSON.parse(line) as DoggiesEnvelope)
+  const RUN_KEYS: Record<keyof DobermanPatrolRun, true> = {
+    run_id: true, trigger: true, outcome: true, reason: true, started_at: true, finished_at: true, stopped_at: true,
+    auto_stopped_at: true, targets: true,
+  }
+  const TARGET_KEYS: Record<keyof DobermanPatrolTargetRun, true> = {
+    state: true, reason: true, batches: true, processed: true, written: true, failed: true, remaining: true,
+  }
+  const finishWith = async (item: DoggiesEnvelope, manual = true) => {
+    emits(item)
+    const onResult = vi.fn<(result: DobermanPatrolAllResult) => void>()
+    const onClose = vi.fn()
+    runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", manual, onResult, onClose, onError: vi.fn() })
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalled())
+    return onResult.mock.calls.at(-1)?.[0]
+  }
+  const due = (payload: unknown) => { emits(envelope("patrol_due", payload)); return runDobermanPatrolDue({ repoRoot: "/repo", projectDir: "/project" }) }
+  const run = (over: Partial<DobermanPatrolRun> = {}): DobermanPatrolRun => ({
+    run_id: "20261215-090000-patrol-all", trigger: "auto", outcome: "done", reason: null,
+    started_at: "2026-12-15T09:00:00+09:00", finished_at: "2026-12-15T09:05:00+09:00", stopped_at: null, auto_stopped_at: null,
+    targets: { data: { state: "done", batches: 1, processed: 2, written: 2, failed: 0, remaining: 0 } }, ...over,
+  })
+
+  it("AC-2: 実際の出力で、終了の知らせと次に開いたときの last が同じ実行・同じ対象別の結果になる。欄は型と一致する", async () => {
+    // 受け取り口が渡す run を、そのまま次に開いたときの last と比べる（画面が受け取る形）
+    const completed = await finishWith(completedLine)
+    const opened = await due(dueLine.payload)
+    const fromCompleted = completed?.run
+    expect(fromCompleted).toBeTruthy()
+    expect(completed).toMatchObject({ outcome: "unfinished", reason: "failures_left", checkedAt: undefined })
+    expect(opened.last).toEqual(fromCompleted)
+    expect(opened.last?.trigger).toBe("manual")
+    expect(Object.keys(fromCompleted!).every(key => key in RUN_KEYS)).toBe(true)
+    for (const entry of Object.values(fromCompleted!.targets)) expect(Object.keys(entry!).every(key => key in TARGET_KEYS)).toBe(true)
+    // 呼び出しの失敗が残った議事録は止まり、件数と残りを持つ。止めた理由は対象ではなく実行の reason にある
+    expect(fromCompleted!.outcome).toBe("unfinished")
+    expect(fromCompleted!.reason).toBe("failures_left")
+    expect(fromCompleted!.targets.minutes).toEqual({ state: "halted", batches: 2, processed: 1, written: 0, failed: 1, remaining: 1 })
+    expect(fromCompleted!.targets.minutes?.reason).toBeUndefined()
+  })
+
+  it("AC-2: 自動整備の知らせは確認日時を記録とは別に持ち、記録には混ぜない", async () => {
+    const completed = await finishWith(envelope("patrol_all_completed", { ...run(), checked_at: "2026-12-15T08:59:00+09:00" }), false)
+    expect(completed).toEqual({ outcome: "done", reason: null, checkedAt: "2026-12-15T08:59:00+09:00", run: run() })
+    expect((await due({ due: false, reason: "not_yet", last: run() })).last).toEqual(completed?.run)
+  })
+
+  it("AC-1: 調べ直さなかった到達（recently_checked）でも前回の結果が取れ、今回の判定と前回の実行が混ざらない", async () => {
+    const opened = await due({ due: false, reason: "recently_checked", checked_at: "2026-12-15T10:00:00+09:00", last: run() })
+    expect(opened).toEqual({ due: false, reason: "recently_checked", checkedAt: "2026-12-15T10:00:00+09:00", last: run() })
+    expect(opened.last?.reason).toBeNull()
+    expect(opened.last?.started_at).toBe("2026-12-15T09:00:00+09:00")
+  })
+
+  it("AC-3: データだけ・対象が left / rejected・失敗件数ありを、成功で補わずそのまま保持する。残り不明と 0 件は別", async () => {
+    const targets: DobermanPatrolRun["targets"] = {
+      data: { state: "rejected", batches: 1, processed: 0, written: 0, failed: 0, remaining: null },
+      work: { state: "left", reason: "tried_this_run", batches: 3, processed: 9, written: 6, failed: 3, remaining: 3 },
+    }
+    const opened = await due({ due: false, reason: "not_yet", last: run({ targets }) })
+    expect(opened.last?.outcome).toBe("done")
+    expect(opened.last?.targets).toEqual(targets)
+    expect(opened.last?.targets.minutes).toBeUndefined()
+    expect(opened.last?.targets.data?.remaining).toBeNull()
+    expect(Object.keys((await due({ due: false, reason: "not_yet", last: run() })).last!.targets)).toEqual(["data"])
+    expect((await due({ due: false, reason: "not_yet", last: run() })).last?.targets.data?.remaining).toBe(0)
+  })
+
+  it("AC-4: 台帳なし・起動種別の無い旧台帳・実行中・未完了・利用者停止を、読める欄だけで返し正常終了にしない", async () => {
+    expect((await due({ due: true, reason: "first", last: null })).last).toBeNull()
+    const legacy: Partial<DobermanPatrolRun> = run()
+    delete legacy.trigger
+    const old = (await due({ due: false, reason: "not_yet", last: legacy })).last
+    expect(old).toEqual(legacy)
+    expect(old?.trigger).toBeUndefined()
+    const running = run({ outcome: "running", finished_at: null, targets: { minutes: { state: "running", batches: 0, processed: 0, written: 0, failed: 0, remaining: null } } })
+    expect(await due({ due: false, reason: "running", last: running })).toEqual({ due: false, reason: "running", checkedAt: undefined, last: running })
+    const unfinished = run({ outcome: "unfinished", reason: "provider_limit", targets: { minutes: { state: "halted", batches: 1, processed: 1, written: 0, failed: 1, remaining: 4 } } })
+    expect((await due({ due: true, reason: "resume", last: unfinished })).last).toEqual(unfinished)
+    const stopped = run({ outcome: "stopped_by_user", reason: "user_stop", stopped_at: "2026-12-15T09:03:00+09:00", finished_at: "2026-12-15T09:03:00+09:00" })
+    expect((await due({ due: false, reason: "stopped_today", last: stopped })).last).toEqual(stopped)
+  })
+
+  it("AC-4: 競合や時期でないため始めなかった知らせは実行の記録なしとし、始めなかった理由を保持する", async () => {
+    const skipped = await finishWith(envelope("patrol_all_completed", { outcome: "done", reason: "running" }))
+    expect(skipped).toEqual({ outcome: "done", reason: "running", checkedAt: undefined, run: null })
+    expect(dobermanPatrolRun({ outcome: "done", reason: "not_yet", run_id: "r" })).toBeNull()
+    expect(dobermanPatrolRun({ outcome: "done", run_id: "r", targets: [] as unknown as DobermanPatrolRun["targets"] })).toBeNull()
+  })
+
+  it("AC-5: 結果を得るのに既存のコマンド以外を呼ばない（開いたときは --due 1 回、終えたときは一括整備 1 回）", async () => {
+    await due(dueLine.payload)
+    expect(spawnMock.mock.calls.map(call => call[0].args)).toEqual([["doberman", "patrol", "--due", "--json", "--", "/project"]])
+    spawnMock.mockClear()
+    await finishWith(completedLine)
+    expect(spawnMock.mock.calls.map(call => call[0].args)).toEqual([["doberman", "patrol", "--backend", "codex", "--all", "--json", "--", "/project"]])
   })
 })
