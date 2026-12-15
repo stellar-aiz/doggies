@@ -118,6 +118,21 @@ describe("自動整備のきっかけ（#3489）", () => {
     expect(mock.autoPatrols[2].options).toMatchObject({ manual: true, checkId: undefined })
   })
 
+  it("#238 AC-5: 同じ案件に 60 分以上いるだけでは尋ねも起動もしない（時計は CLI の確認時刻だけが持つ）", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      mock.due["/a"] = { due: false, reason: "recently_checked", checkedAt: "2026-12-15T10:00:00+09:00" }
+      mount()
+      arrive("/a")
+      await waitFor(() => expect(mock.dueCalls).toEqual(["/a"]))
+      await act(async () => { await vi.advanceTimersByTimeAsync(61 * 60 * 1000) })
+      expect(mock.dueCalls).toEqual(["/a"])
+      expect(mock.autoPatrols).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("#221 AC-4・#237: Doberman を開かずに着いても自動整備が走り、終わったら整備欄を読み直して案件ごとに保持する（件数は数えない）", async () => {
     mount()
     arrive("/a")
