@@ -150,6 +150,12 @@ LLM_ENTRYPOINTS: dict[str, Entrypoint] = {
         "session tmp（``$CLAUDE_CONFIG_DIR``）を使う。edit_turn は本体ターンの**前**に直列、"
         "session は最初の答えの**後**に並走（別 session_id なので会話には混ざらない）",
     ),
+    "shepherd/mention_answer.py": Entrypoint(
+        "always",
+        "メンション 1 件の依頼への答え（#177）。react が起動し、``run_answer_mention`` が ``reexec_confined`` で"
+        "自分自身を再実行し、LLM は子の中でしか走らない。host は檻に入り直すだけで、依頼も子が標準入力から読む。"
+        "渡す道具は案件を読むだけのもので、シェル・Web・利用者の設定は切る",
+    ),
     "project_restructure.py": Entrypoint(
         "always",
         "``project import --restructure`` の整理プラン生成（#1906）。``run_plan`` が "
@@ -263,6 +269,11 @@ CONFINEMENT_GATEWAYS: dict[str, str] = {
     "doberman/index_proposal.py": (
         "個人索引は reexec_confined で提案だけを子に依頼する。利用者の確認と公開はホストで行う。"
     ),
+    "shepherd/mention_answer.py": (
+        "``run_answer_mention`` が ``reexec_confined`` で自分自身を再実行する（#177）。一発実行なので "
+        "``conversation_id`` は渡さない。子には react が確かめたメンションの場所と sha256 を渡し、檻に入れるのはその "
+        "1 件と資料だけ。答えは子が標準出力で react へ返し、案件には RunLog のほかは書かない"
+    ),
     "shepherd/chat_minutes.py": (
         "``run_chat_minutes`` が ``reexec_confined`` で自分自身を再実行する（#161）。一発実行なので "
         "``conversation_id`` は渡さない。読む会話も書く議事録・状態も project(rw) の内側"
@@ -303,6 +314,7 @@ GATEWAY_SMOKES: dict[str, int | tuple[Literal["pending", "accepted"], str]] = {
     "shepherd/post_meeting.py": _SMOKE_PENDING,
     "shepherd/post_meeting_diagram.py": _SMOKE_PENDING,
     "shepherd/chat_minutes.py": _SMOKE_PENDING,
+    "shepherd/mention_answer.py": _SMOKE_PENDING,
     "doberman/chat.py": _SMOKE_PENDING,
     "project_restructure.py": _SMOKE_PENDING,
     "doberman/index_proposal.py": _SMOKE_PENDING,
