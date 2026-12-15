@@ -543,6 +543,48 @@ def test_the_first_look_after_switching_keeps_what_was_sent_before_the_switch(de
     assert (desk.answer()["status"], desk.answer()["auto"]) == ("draft", "before_switch")
 
 
+class _Steps(Ticks):
+    """回ごとに、その回の前に手順を 1 つ流す届き方。"""
+
+    def __init__(self, steps: list[Callable[[], None]]) -> None:
+        super().__init__(len(steps))
+        self.steps = list(steps)
+
+    def wait(self) -> bool:
+        if self.steps and not self.closed.is_set():
+            self.steps.pop(0)()
+        return super().wait()
+
+
+def test_a_mention_sent_before_the_switch_but_seen_late_is_not_sent(desk: Desk) -> None:
+    """チャットの側で遅れて見え、切り替えた後の 2 回目に届いた、切り替える前の投稿は送らない。"""
+    desk.chat.reply([])
+    stdin = OpenStdin()
+    late = _mention(at=_at(seconds=20))  # 切り替える前の投稿
+
+    def switch() -> None:
+        stdin.lines.put(json.dumps({"command": "mode", "instant": True}) + "\n")
+        time.sleep(0.3)
+
+    timer = threading.Timer(60, stdin.close)
+    timer.start()
+    try:
+        run_watch(
+            str(desk.chat.project),
+            responders=desk.responders,
+            default="shepherd",
+            known=("shepherd",),
+            json_output=False,
+            arrivals=_Steps([lambda: None, switch, lambda: desk.chat.reply([late])]),
+            stdin=stdin,
+        )
+    finally:
+        timer.cancel()
+        stdin.close()
+    assert desk.posts() == []
+    assert (desk.answer()["status"], desk.answer()["auto"]) == ("draft", "before_switch")
+
+
 def test_the_confirm_mode_never_sends_and_records_why(desk: Desk) -> None:
     desk.mention_now()
     desk.watch(ticks=2, instant=False)
