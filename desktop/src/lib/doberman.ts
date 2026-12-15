@@ -6,7 +6,7 @@ import { spawnDoggies, type DoggiesEnvelope, type DoggiesHandle } from './doggie
 import { isRecord, str } from './json-guards'
 import { spawnLlmDoggies } from './llm-backend'
 
-/** 整備（`doberman patrol --target`）の対象。CLI の `--target` の選択肢の鏡（#3208・#3250）。 */
+/** 整備の対象。CLI の `--target` の選択肢の鏡（#3208・#3250）。Desktop は数える・結果を読むだけで、対象別には起動しない（#236）。 */
 export type DobermanSniffTarget = 'minutes' | 'work' | 'data'
 /** `doberman sniff` が `--target` 無しで数える対象（`sniff._TARGETS` の順）。 */
 export const DOBERMAN_SNIFF_TARGETS: readonly DobermanSniffTarget[] = ['minutes', 'work', 'data']
@@ -98,24 +98,6 @@ export type DobermanSniffBuryPlan = {
   judge?: { remaining: number }
 }
 
-/**
- * 移動の段（bury。議事録は #3205、作業は #3308）の 1 件。`kind: folder` は月のフォルダごとの移動、`work` は作業の
- * フォルダ 1 つ。
- */
-type DobermanBuryMove = { kind: 'file' | 'folder' | 'work'; from: string; to: string; with?: string[] }
-
-/** 移動の段の結果（議事録と作業で同じ形）。kept の理由・failed の理由は CLI の名前のまま（画面が説明に直す）。 */
-export type DobermanSniffMoveReport = {
-  /** maintenance = MAINTENANCE.md のフォルダへの振り分け（#3393）、folder = データの 1 件ずつのフォルダ。無ければ日付の整理。 */
-  layout?: DobermanBuryLayout
-  moved: DobermanBuryMove[]
-  kept: { path: string; reason: string }[]
-  failed: (DobermanBuryMove & { reason: string })[]
-  /** 当月なので動かさなかった数。移動の段を走らせなかった（整備定義の拒否など）ときは null（#3257）。 */
-  stayed_current_month: number | null
-  unavailable?: string
-}
-
 /** `sniff --json` の `key_context`（#3677。`context_files.key_context_size` が正本で、会話の前置と同じ数）。 */
 export type DobermanKeyContextSize = {
   files: Record<string, number>
@@ -146,145 +128,6 @@ export type DobermanMinutesStatus = {
    * 表示しているのは前回数えた結果。pending の対象は数えられていない。
    */
   failed?: { reason: string; previous: boolean }
-}
-
-/** 1 回の整備で LLM に読ませる件数の上限の既定。画面の案内と実際の処理をずらさないよう、CLI へ明示して渡す。 */
-export const DOBERMAN_PATROL_LIMIT = 20
-/** 利用者が選べる件数（#3433）。まとまった滞留は 50 件で片付ける。 */
-export const DOBERMAN_PATROL_LIMITS = [DOBERMAN_PATROL_LIMIT, 50] as const
-export type DobermanPatrolLimit = (typeof DOBERMAN_PATROL_LIMITS)[number]
-/** MAINTENANCE.md でしまう先を LLM に判断させる件数。選んだ件数によらず既定のまま（#3433）。 */
-export const DOBERMAN_JUDGE_LIMIT = DOBERMAN_PATROL_LIMIT
-
-/** `doberman patrol --json` の `patrol_completed` の payload。対象で形が違う。 */
-export type DobermanPatrolResult = DobermanMinutesPatrolResult | DobermanWorkPatrolResult | DobermanDataPatrolResult
-
-/**
- * `patrol --target work` の結果（#3210。`commands/doberman/work_tags.py` が正本）。理由（reason）は CLI の名前のまま
- * （画面が説明に直す）。
- */
-export type DobermanWorkPatrolResult = {
-  target: 'work'
-  /** MAINTENANCE.md が拒否されたら、移動も TAG.md も目次もしていない（tag.outcome は maintenance_rejected、#3393）。 */
-  maintenance?: DobermanSniffMaintenance
-  /** 移動の段（月・年のフォルダ #3308、MAINTENANCE.md のフォルダ #3393）。 */
-  bury: DobermanSniffMoveReport
-  tag: {
-    outcome: 'processed' | 'limit_zero' | 'nothing_to_do' | 'work_dir_missing' | 'maintenance_rejected'
-    processed: number
-    written: number
-    failed: number
-    /** 補いきれなかった（TAG.md が無い・欠けている・読めない）作業の数。 */
-    remaining: number
-    results: { path: string; outcome: 'written' | 'changed' | 'skipped' | 'failed'; reason: string | null }[]
-  }
-  index: {
-    path: string
-    outcome: 'written' | 'unchanged' | 'refused_unmarked' | 'write_failed' | 'work_dir_missing' | 'skipped'
-    reason: string | null
-    listed: number
-  }
-}
-
-/**
- * `patrol --target data` の結果（#3501。`commands/doberman/data_tags.py` が正本）。タグはフォルダごとの TAG.md、
- * 目次は `.doggies/index/data/ALL_INDEX.md`。理由（reason）は CLI の名前のまま（画面が説明に直す）。
- */
-export type DobermanDataPatrolResult = {
-  target: 'data'
-  /** MAINTENANCE.md が拒否されたら、移動もタグも目次もしていない（tag.outcome は maintenance_rejected、#3393）。 */
-  maintenance?: DobermanSniffMaintenance
-  /** 直置きのファイルをしまう段（#3501）。画面は layout が maintenance のときだけ出す。 */
-  bury?: DobermanSniffMoveReport
-  tag: {
-    outcome: 'processed' | 'limit_zero' | 'nothing_to_do' | 'data_dir_missing' | 'maintenance_rejected'
-    /** LLM に聞いた回数（ファイル 1 件ごとと、フォルダごと）。 */
-    processed: number
-    /** 書いた TAG.md の数。 */
-    written: number
-    failed: number
-    /** タグを作る・直すフォルダ、案件の項目が欠けているフォルダ、まだ調べていないデータの合計。 */
-    remaining: number
-    /** 1 回に調べる量の上限（件数 files・合計バイト数 bytes）に達して止めたか（達しなければ null）。 */
-    budget: 'files' | 'bytes' | null
-    results: { path: string; outcome: 'written' | 'unchanged' | 'changed' | 'failed'; reason: string | null }[]
-  }
-  index: {
-    path: string
-    outcome: 'written' | 'unchanged' | 'data_dir_missing' | 'refused_unmarked' | 'write_failed' | 'skipped'
-    reason: string | null
-    /** 載せたフォルダの数。 */
-    listed: number
-  }
-}
-
-/** `patrol --target minutes` の結果（#3204・#3205・#3206）。 */
-export type DobermanMinutesPatrolResult = {
-  target: 'minutes'
-  /** MAINTENANCE.md が拒否されたら、移動・補完・目次のどれもしていない（tag.outcome は maintenance_rejected、#3393）。 */
-  maintenance?: DobermanSniffMaintenance
-  /** 移動の段。 */
-  bury: DobermanSniffMoveReport
-  tag: {
-    outcome: 'processed' | 'limit_zero' | 'nothing_to_do' | 'minutes_dir_missing' | 'maintenance_rejected'
-    limit: number
-    incomplete?: number
-    processed: number
-    written?: number
-    changed?: number
-    failed: number
-    remaining: number
-    unsupported?: { path: string; reason: string }[]
-    results?: { path: string; outcome: 'written' | 'changed' | 'failed'; reason: string | null }[]
-  }
-  index: {
-    path: string
-    outcome: 'written' | 'unchanged' | 'refused_unmarked' | 'write_failed' | 'minutes_dir_missing' | 'skipped'
-    reason: string | null
-    listed: number
-  }
-}
-
-/**
- * 対象を整備する（`doberman patrol --json`、#3208）。タグの補完に LLM を使うので、backend はプロジェクトの
- * 設定で起動する。結果は最後の 1 行だけで、途中経過は出ない。`cancel()` はプロセスツリーごと落とす
- * （書き終えた議事録はそのまま残り、次の実行は残りから続く）。
- */
-export function runDobermanPatrol(options: {
-  repoRoot: string
-  projectDir: string
-  target: DobermanSniffTarget
-  limit?: DobermanPatrolLimit
-  onResult: (result: DobermanPatrolResult) => void
-  onClose: () => void
-  onError: (error: unknown) => void
-}): { cancel: () => void } {
-  let handle: DoggiesHandle | null = null
-  let killRequested = false
-  const limit = String(options.limit ?? DOBERMAN_PATROL_LIMIT)
-  spawnLlmDoggies({
-    repoRoot: options.repoRoot,
-    projectDir: options.projectDir,
-    args: ['doberman', 'patrol', '--json', '--target', options.target, '--limit', limit,
-      '--judge-limit', String(DOBERMAN_JUDGE_LIMIT), '--', options.projectDir],
-    onEvent: (envelope) => {
-      if (envelope.event === 'patrol_completed') options.onResult(envelope.payload)
-      if (envelope.event === 'error') options.onError(new Error(envelope.payload.message))
-    },
-    onClose: options.onClose,
-    onError: options.onError,
-  })
-    .then((h) => {
-      handle = h
-      if (killRequested) void h.kill().catch(() => {})
-    })
-    .catch((e: unknown) => options.onError(e))
-  return {
-    cancel: () => {
-      killRequested = true
-      void handle?.kill().catch(() => {})
-    },
-  }
 }
 
 /** `patrol --due` が、変更なしを確認してから 60 分未満なので入力を調べ直さなかったと答える理由（#223）。 */

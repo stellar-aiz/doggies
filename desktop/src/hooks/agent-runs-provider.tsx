@@ -6,8 +6,7 @@ import { usePostMeetingExtras } from "@/hooks/usePostMeetingExtras"
 import { useDobermanChat, type DobermanChatContextType } from "@/hooks/useDobermanChat"
 import { useMinutesCorrectChat } from "@/hooks/useMinutesCorrectChat"
 import { useProjects } from "@/hooks/useProjects"
-import { AgentRunsContext, type AgentRun, type AgentRunActivity, type AgentRunInput, type AgentRunTarget, type AgentRunsContextType } from "@/hooks/useAgentRuns"
-import type { DobermanSniffTarget } from "@/lib/doberman"
+import { AgentRunsContext, type AgentRun, type AgentRunInput, type AgentRunTarget, type AgentRunsContextType } from "@/hooks/useAgentRuns"
 import { basename, minutesRelPathIn } from "@/lib/utils"
 import { sendCompletionNotification, useCompletionNotifications } from "@/hooks/useCompletionNotifications"
 
@@ -43,11 +42,7 @@ type Ledger = {
 const EMPTY_LEDGER: Ledger = { live: {}, finished: [] }
 
 /** 整備の実行を持たない Doberman の context（会話だけを差し替えたテスト等）の受け皿。 */
-const NO_PATROLS: DobermanChatContextType["patrols"] = {}
 const NO_AUTO_PATROLS: DobermanChatContextType["autoPatrols"] = {}
-
-/** 整備の対象ごとの作業の事実。対象を足したら型がここへの追加を求める。 */
-const PATROL_ACTIVITY: Record<DobermanSniffTarget, AgentRunActivity> = { minutes: "tidying-minutes", work: "tidying-work", data: "tidying-data" }
 
 /** live 集合が実質変わったか。detail の変化も終了行のツールチップに出るため署名に含める。 */
 const signature = (runs: Record<string, AgentRunInput>) =>
@@ -82,7 +77,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
   const { sessions } = useListenSession()
   const { jobs: minutesJobs } = useMinutesJob()
   const { extras: meetingExtras } = usePostMeetingExtras()
-  const { jobs: dobermanChats, patrols: dobermanPatrols = NO_PATROLS, autoPatrols: dobermanAutoPatrols = NO_AUTO_PATROLS } = useDobermanChat()
+  const { jobs: dobermanChats, autoPatrols: dobermanAutoPatrols = NO_AUTO_PATROLS } = useDobermanChat()
   const { chats: correctChats } = useMinutesCorrectChat()
   const { projects } = useProjects()
   const { enabled: notificationsEnabled } = useCompletionNotifications()
@@ -191,23 +186,8 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
         startedAt: chat.turns.at(-1)?.startedAt ?? 0,
       })
     }
-    // 整備（ドーベルマン `patrol`、#3208）。停止を待っている間も走っている。
+    // 一括整備（ドーベルマン `patrol --auto`・`--all`、#3489・#226）。停止を待っている間も走っている。
     // 整備の様子と停止の操作はホームの「整備」の欄にしかないので、遷移先はホーム（#3435）。
-    for (const [projectPath, byTarget] of Object.entries(dobermanPatrols)) {
-      for (const target of Object.keys(byTarget) as DobermanSniffTarget[]) {
-        const patrol = byTarget[target]
-        if (patrol?.status !== "running" && patrol?.status !== "stopping") continue
-        out.push({
-          id: `${projectPath}::plan::patrol-${target}`,
-          projectPath,
-          agent: "plan",
-          target: { kind: "home" },
-          activity: PATROL_ACTIVITY[target],
-          startedAt: patrol.startedAt,
-        })
-      }
-    }
-    // 自動整備（ドーベルマン `patrol --all`、#3489）。止めるのも手動の整備と同じくホームの「整備」の欄から。
     for (const [projectPath, autoPatrol] of Object.entries(dobermanAutoPatrols)) {
       out.push({
         id: `${projectPath}::plan::auto-patrol`,
@@ -239,7 +219,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
       })
     }
     return { derived: out, completedTargets }
-  }, [sessions, minutesJobs, meetingExtras, dobermanChats, dobermanPatrols, dobermanAutoPatrols, correctChats])
+  }, [sessions, minutesJobs, meetingExtras, dobermanChats, dobermanAutoPatrols, correctChats])
 
   // 導出 + 登録をマージした「いま走っている集合」。id 衝突（同じ実行を 2 系統から拾う等）は
   // 先勝ちで畳み、一覧に同じ行が二重に出ないようにする。

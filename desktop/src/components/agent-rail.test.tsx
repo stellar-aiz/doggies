@@ -226,9 +226,6 @@ describe("稼働事実と表示文言の分離", () => {
     ["maintaining-context", "文脈をメンテ中", "Maintaining context"],
     ["correcting-minutes", "議事録を修正中", "Revising minutes"],
     ["preparing-meeting", "次回会議の準備中", "Preparing the next meeting"],
-    ["tidying-minutes", "議事録を整備中", "Tidying up minutes"],
-    ["tidying-work", "作業を整備中", "Tidying up work"],
-    ["tidying-data", "データを整備中", "Tidying up data"],
   ] as const)("%s の事実を保持したまま表示だけ切り替える", (activity, ja, en) => {
     const state = run({ activity })
     runsMock.current = [state]

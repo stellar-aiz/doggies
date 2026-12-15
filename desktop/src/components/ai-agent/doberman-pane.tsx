@@ -122,9 +122,8 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const [freeUpOpen, setFreeUpOpen] = useState(false)
   // 年月のまとまりの開閉。プロジェクトごとに画面を開いている間だけ覚える。既定は当月と日付不明だけを開く（#183）。
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
-  // 整備が走っているか（対象を問わない。到着時の自動整備も含む #3636）。終わったときのツリーの読み直しに使う（#3258）。
-  const patrolRunning = Object.values(projectDir ? state.patrols[projectDir] ?? {} : {}).some(j => j?.status === 'running' || j?.status === 'stopping') ||
-    (!!projectDir && !!state.autoPatrols?.[projectDir])
+  // 一括整備が走っているか（到着時の自動整備 #3636 と「今すぐ整備する」の手動、#236）。終わったときのツリーの読み直しに使う（#3258）。
+  const patrolRunning = !!projectDir && !!state.autoPatrols?.[projectDir]
   const { paths: selectedPaths, toggle: togglePath, clear: clearPaths, refreshTree } = useSelectedPaths()
   const wasPatrolling = useRef(false)
   // 整備はファイルを動かし・書くので、終わったら右のツリーを読み直させる（#3258）。

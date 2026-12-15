@@ -364,7 +364,7 @@ describe("AppSidebar — 作業行からの遷移（#3126）", () => {
 
   it("#3435: 整備の作業行は、その project の Doberman のホームを遷移先に渡す", async () => {
     projectsMock.current = [PROJECT]
-    runsMock.current = [{ ...run(PROJECT.path), id: `${PROJECT.path}::plan::patrol-minutes`, target: { kind: "home" }, activity: "tidying-minutes" }]
+    runsMock.current = [{ ...run(PROJECT.path), id: `${PROJECT.path}::plan::auto-patrol`, target: { kind: "home" }, activity: "tidying-all" }]
     const onSelectProject = vi.fn().mockResolvedValue(true)
     wrap(<AppSidebar activeProject={PROJECT} onSelectProject={onSelectProject} />)
 
