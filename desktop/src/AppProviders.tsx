@@ -10,6 +10,7 @@ import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { AgentRunsProvider } from "@/hooks/agent-runs-provider"
 import { ProjectTypeProvider } from "@/hooks/project-type-provider"
 import { PluginSuggestionsProvider } from "@/hooks/plugin-suggestions-provider"
+import { ReactMentionsProvider } from "@/hooks/react-mentions-provider"
 
 /**
  * Main renderer's process-lifetime state graph. App owns layout and display preferences.
@@ -17,6 +18,7 @@ import { PluginSuggestionsProvider } from "@/hooks/plugin-suggestions-provider"
  * AgentRuns derives from the execution providers above it; never reorder it outside them.
  * PostMeetingExtras reads ListenSession and MinutesJob, so it sits below both (#2544).
  * WorkspaceFocus sits above DobermanChat, which starts the weekly tidy-up on reaching a project (#3489).
+ * ReactMentions reads the registered projects, so it sits below ProjectsProvider (#177).
  * ProjectType/Suggestions are shared by dialogs and the central pane.
  * Settings owns its smaller graph in SettingsApp, without execution providers.
  */
@@ -30,11 +32,13 @@ export function AppProviders({ children }: { children: ReactNode }) {
               <WorkspaceFocusProvider>
                 <DobermanChatProvider>
                   <MinutesCorrectChatProvider>
-                    <AgentRunsProvider>
-                      <PluginSuggestionsProvider>
-                        <ProjectTypeProvider>{children}</ProjectTypeProvider>
-                      </PluginSuggestionsProvider>
-                    </AgentRunsProvider>
+                    <ReactMentionsProvider>
+                      <AgentRunsProvider>
+                        <PluginSuggestionsProvider>
+                          <ProjectTypeProvider>{children}</ProjectTypeProvider>
+                        </PluginSuggestionsProvider>
+                      </AgentRunsProvider>
+                    </ReactMentionsProvider>
                   </MinutesCorrectChatProvider>
                 </DobermanChatProvider>
               </WorkspaceFocusProvider>

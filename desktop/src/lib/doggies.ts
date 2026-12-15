@@ -509,6 +509,27 @@ export type DoggiesEnvelope =
       stage: null
       payload: { status: 'completed' | 'nothing_new' | 'failed'; reason: string | null }
     }
+  // チャットのメンション（#177）。react watch --json は状態の変化・受け取り・答え始め・下書きの結果・終わり。本文は出さない
+  // ので、一覧は react list --json（listed）で読み直す。replied は react reply --json。
+  | { event: 'react_status'; ts: string; level: 'info'; stage: null; payload: import('./react-mentions').ReactStatus }
+  | { event: 'react_received'; ts: string; level: 'info'; stage: null; payload: { connector: string; received: number } }
+  | { event: 'react_answering'; ts: string; level: 'info'; stage: null; payload: { id: string; dog: string } }
+  | {
+      event: 'react_drafted'
+      ts: string
+      level: 'info'
+      stage: null
+      payload: { id: string; connector: string; dog: string | null; status: 'draft' | 'failed'; reason: string | null }
+    }
+  | { event: 'react_stopped'; ts: string; level: 'info'; stage: null; payload: { rounds: number } }
+  | {
+      event: 'react_listed'
+      ts: string
+      level: 'info'
+      stage: null
+      payload: { mentions: import('./react-mentions').Mention[]; errors: { connector: string; detail_code: string; message: string }[] }
+    }
+  | { event: 'react_replied'; ts: string; level: 'info'; stage: null; payload: { id: string } & import('./react-mentions').MentionReply }
   // ingest --scan --dry-run の候補 1 件（#1553）。path は project 相対・NFC 正規化済みで、
   // 選択後に --only へそのまま渡し返せる表現。
   | {

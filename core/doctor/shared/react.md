@@ -31,6 +31,19 @@
 | `blocked` | 設定を直すまで同じ結果（`no_user_id`・`auth_failed` など） | `detail_code`、[connector](connector.md) |
 | `retrying` | 通信・時間切れなど。失敗が続く間は見に行く間隔を倍に延ばす（1 分から 15 分まで） | `connector_call` の `code` |
 
+#### Desktop の記録（アプリログの `desktop_lifecycle` の `event=react_mentions`）
+
+Desktop は、起動してから一度でも開いた案件で、メンションの能力（`provides` に `mentions`）を持つ connector が入っていて、利用者が止めていなければ、案件ごとに watch を 1 つ起動する（Shepherd の画面）。回ごとの記録は上の RunLog にあり、アプリログには起動・終わり・操作だけを残す。本文・名前・ID・connector 名・失敗の文は載せない。watch の標準エラーは `[react watch]` で始まる行、一覧と送信は `[react list]`・`[react reply]` で始まる行としてアプリログに残る。
+
+- `mention_action=started`：watch を起動した。`llm_backend` = 渡した LLM の鍵、`auto_restart=true` = 予定外に終わった 1 分後の起動し直し。`started` が無いまま `exited` だけがあれば、起動できなかった（LLM の設定を読めない・鍵が無いなど。`code=null` で、プロセスが起動していなければ stderr の行も無い）
+- `mention_action=exited`：watch が終わった。`expected=true` = Desktop が止めた（「止める」・登録の解除・LLM の設定の変更・アプリの終了）。`false` = 予定外。`state` = 最後に受けた状態（上の表）、`code`（止めたときと起動できなかったときは null）、`duration_ms`、`received_count`（受け取った件数）・`drafted_count`・`failed_count`（下書きを作れた・作れなかった件数）
+  - 予定外に終わったら 1 分後に 1 回だけ起動し直す（`started` の `auto_restart=true`）。続けて予定外に終わったら、利用者が「再開」を押すか LLM の設定を変えるまで起動しない（画面は「メンションの見張りが続けて止まりました」）。理由は watch の RunLog の終わりと、`[react watch]` の stderr の行を見る
+- `mention_action=stopped` / `resumed`：利用者が「止める」・「再開」を押した。止めた案件は端末の localStorage（`doggies.react-mentions.stopped`）に覚え、開き直しても起動しない。`save_failed` は覚えられなかった（次に Desktop を開くと、また起動する）
+- `mention_action=list_failed`：`react list` を読めなかった（チャットの設定をしていない connector は失敗に数えない）。画面は前の一覧のまま。`connectors_failed`：`connector list` を読めず、watch を起動するかを決められなかった（次に案件を開いたときに確かめ直す）
+- `mention_action=replied`：「スレッドに送る」・「返信しない」などを押した結果。`reply_action`（`send` / `resend` / `delivered` / `discard`）、`ok`（CLI が行った）、`duration_ms`。断られた理由と送れたかは `react_reply`（上）を見る
+
+画面に何も出ない：`started` が無ければ connector が無いか（`doggies connector list --json` の `provides`）、止めてある。`started` があって帯も無いなら、watch の状態が `not_configured`。
+
 #### よくある症状
 
 - **メンションしたのに下書きができない**：`react_round` が無ければ connector が見つけていない（[connector](connector.md)）。`skipped.others` なら `user_id` の値が違う。`react_answer` の `outcome` と `reason` を見る。`route=not_ready` / `unknown` なら、案内の文が下書きになっている
