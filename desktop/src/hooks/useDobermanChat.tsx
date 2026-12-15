@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect } from 'react'
 import { translate as uiT } from '@/lib/i18n'
-import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolAllResult, DobermanPatrolLimit, DobermanPatrolResult, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
+import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanMinutesStatus, DobermanSavedTurn, DobermanPatrolLimit, DobermanPatrolResult, DobermanPatrolRun, DobermanProposalCheck, DobermanProposalDismiss, DobermanSniffTarget, DobermanWaiting } from '@/lib/doberman'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
  * 整備（`patrol`、#3208）の 1 実行。結果は次の実行を始めるまで残す。
@@ -23,20 +23,22 @@ export type DobermanPatrolJob = {
  */
 export type DobermanAutoPatrolJob = { status: 'running' | 'stopping'; startedAt: number; manual?: boolean }
 /**
- * 手動の一括整備（#226）の終わり方。次に押すまで残す。completed は CLI が完了と答えた（対象に left・rejected が
- * 残りうる）、unfinished は止まった対象がある、busy はほかの整備が動いていて始めなかった。
- */
-export type DobermanManualPatrol = {
-  status: 'completed' | 'unfinished' | 'stopped' | 'failed' | 'busy'
-  finishedAt: number
-  result?: DobermanPatrolAllResult
-  error?: string
-}
-/**
  * 案件の最終確認日時（#225）。checkedAt は変更の有無を最後に正常に確かめた日時（ISO 8601）で、null は記録なし（未確認）、
- * undefined はまだ受け取っていない。failed は日時を取得できなかった理由で、次に取得できたら消す（既知の日時は残す）。
+ * undefined はまだ受け取っていない。取得の失敗は {@link DobermanLastPatrol} の failed に出す（同じ問い合わせなので、#235）。
  */
-export type DobermanPatrolCheck = { checkedAt?: string | null; failed?: string }
+export type DobermanPatrolCheck = { checkedAt?: string | null }
+/**
+ * 案件の直近の一括整備（#235）。整備欄はこれだけで結果を描き、件数の数え直しには依らない。
+ * run は台帳の `last`（案件を開いたときの判定）か終了の知らせの記録で、どちらも同じ形（#233）。null は記録を確認できない
+ * （台帳なし・読めない。未実行とは断定しない）、undefined はまだ受け取っていない。failed は問い合わせ自体の失敗で、既知の
+ * run は残す。ended は今回の実行が終わりの記録なしで終わったこと（利用者の停止・起動の失敗）で、そのときは前回の run を
+ * 今回の結果として見せないよう run を持たない。停止の recorded は CLI の `--stopped` の答え（記録できたか）、error はその失敗。
+ */
+export type DobermanLastPatrol = {
+  run?: DobermanPatrolRun | null
+  failed?: string
+  ended?: { status: 'stopped'; recorded: boolean | 'error' } | { status: 'failed'; error: string }
+}
 export type DobermanProposalStatus =
   | { status: DobermanProposalCheck }
   | { status: 'reply_pending'; chatKey: string; consent: DobermanWaiting['consent']; revision?: string | null }
@@ -119,9 +121,18 @@ export type DobermanChatContextType = {
   stopAutoPatrol: (projectDir: string) => void
   /** 「今すぐ整備する」（#226）。動いている整備があれば始めない。止めるのは stopAutoPatrol。 */
   startManualPatrol: (projectDir: string) => void
-  manualPatrols: Record<string, DobermanManualPatrol>
+  /**
+   * 手動の一括整備（#226）がほかの整備と重なって始まらなかった案件。次に押すまで残す。結果・停止・失敗は自動と
+   * 同じく {@link DobermanLastPatrol} に出し、手動だけの結果は持たない（#235）。
+   */
+  manualPatrolBusy: Record<string, true>
   /** projectDir → 最終確認日時（#225）。到達時の判定と自動整備の完了の知らせから得る。 */
   patrolChecks: Record<string, DobermanPatrolCheck>
+  /**
+   * projectDir → 直近の一括整備（#235）。到達時の判定（`patrol --due` の last）と一括整備の終わりから得る。後から届いた
+   * 古い判定の答えでは、それより新しい記録を戻さない。
+   */
+  lastPatrols: Record<string, DobermanLastPatrol>
 }
 /** 保存済みの本文の 1 件（#183）。 */
 export type DobermanSavedTurnsEntry = { fresh: boolean; loading: boolean; turns?: DobermanSavedTurn[]; complete: boolean; error?: string }

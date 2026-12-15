@@ -1,12 +1,12 @@
 import { useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { pendingRequests, useDobermanChat, type DobermanManualPatrol, type DobermanPatrolCheck, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
+import { pendingRequests, useDobermanChat, type DobermanLastPatrol, type DobermanPatrolCheck, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
 import {
   DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, isCounted, type DobermanPatrolLimit,
   type DobermanDataSniffCounts, type DobermanDataPatrolResult, type DobermanMinutesSniffCounts, type DobermanMinutesPatrolResult,
   type DobermanMinutesStatus, type DobermanSniffBuryPlan, type DobermanSniffMaintenance, type DobermanBrokenLink,
-  type DobermanDuplicateId, type DobermanMismatchedTag,
+  type DobermanDuplicateId, type DobermanMismatchedTag, type DobermanPatrolRun, type DobermanPatrolTargetRun,
   type DobermanSniffMoveReport, type DobermanSniffTarget, type DobermanWorkSniffCounts, type DobermanWorkPatrolResult,
 } from "@/lib/doberman"
 import { Button } from "@/components/ui/button"
@@ -15,31 +15,23 @@ import { ThinkingIndicator } from "@/components/ai-agent/thinking-indicator"
 import { MarkdownPreviewDialog } from "@/components/markdown-preview-dialog"
 import { DobermanMaintenanceInitDialog } from "@/components/ai-agent/doberman-maintenance-init-dialog"
 
-// 「整備」の欄（#3208・#3250）。status が数えた対象（議事録・作業・データ）ごとの未整備の件数と、
-// 整備（`doberman patrol`）の入口・実行中・結果を出す。実行の寿命は DobermanChatProvider が持ち、この欄は表示と
-// 開始・停止の操作だけ（画面を閉じても実行は止まらない）。同じプロジェクトで走らせる整備は 1 本だけにする
-// （LLM の呼び出しを並べすぎない、#3250）。
-// 対象を足すときは TARGET_ROWS に 1 行と、view に件数・案内・結果の描き方を足す（数える対象の一覧
-// DOBERMAN_SNIFF_TARGETS にも足す。何も届かずに失敗したとき、数えられなかった行として出す）。
+// 「整備」の欄（#3208・#3250）。直近の一括整備の結果（#235。台帳の記録で、未整備の件数の数え直しには依らない）と、
+// 対象ごとの整備（`doberman patrol`）の入口・実行中・結果、整備では直らない物を出す。実行の寿命は DobermanChatProvider
+// が持ち、この欄は表示と開始・停止の操作だけ（画面を閉じても実行は止まらない）。同じプロジェクトで走らせる整備は 1 本
+// だけにする（LLM の呼び出しを並べすぎない、#3250）。
+// 対象を足すときは TARGET_ROWS に 1 行と、view に案内・結果の描き方を足す。
 
 /** 端末のローカル時刻の年月日と時分（#225）。表示言語によらず 2026/12/15 10:05 の形にする。 */
 const CHECKED_FORMAT = new Intl.DateTimeFormat("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
 const checkedDate = (at: string) => CHECKED_FORMAT.format(new Date(at))
 
-/** 最終確認日時の行に出すものがあるか（まだ受け取っていない案件では出さない）。 */
-const hasCheck = (check?: DobermanPatrolCheck): check is DobermanPatrolCheck =>
-  check?.checkedAt !== undefined || check?.failed !== undefined
-
 /**
- * 最終確認日時の行（#225）。変更の有無を最後に正常に確かめた日時で、整備の完了や件数を数えた時刻とは別。
- * 取得できなかったときは失敗を示し、その案件の既知の日時があれば併記する。
+ * 最終確認日時の行（#225）。変更の有無を最後に正常に確かめた日時で、整備の実行日時や件数を数えた時刻とは別。
+ * 取得できなかったことは、同じ問い合わせが運ぶ直近の一括整備の欄（{@link LastPatrolNotes}）に出す（#235）。
  */
 function PatrolCheckNote({ check }: { check: DobermanPatrolCheck }) {
   const known = check.checkedAt ? checkedDate(check.checkedAt) : check.checkedAt === null ? uiT("未確認") : undefined
-  return <>
-    {known && <p role="status" className="px-2 pb-2 text-xs text-muted-foreground">{uiT("最終確認: {{at}}", { at: known })}</p>}
-    {check.failed && <StatusNote tone="error" role="alert">{uiT("最終確認日時を取得できませんでした（{{reason}}）。", { reason: check.failed })}</StatusNote>}
-  </>
+  return known ? <p role="status" className="px-2 pb-2 text-xs text-muted-foreground">{uiT("最終確認: {{at}}", { at: known })}</p> : null
 }
 
 /** 対象ごとの行。表示名と停止の文は描画のたびに引く（言語の切り替えに追随する）。 */
@@ -466,9 +458,9 @@ function TagProblems({ counts, retag }: { counts: TagProblemCounts; retag: strin
 }
 
 /**
- * 1 行の描き方。件数（counts）と押す前の案内（plan）を、数えた件数と選んだ件数（limit）から対象ごとに決める。
- * counts は、状態（タグの付いた件数 `tagged`。数えた対象なら 0 件でも出す）→ これからやること（移す・タグを付ける）→ 整備では直らない物の
- * 順に並べる（Issue #115）。
+ * 1 行の描き方。整備では直らない物（problems、Issue #94・#115）と押す前の案内（plan）を、数えた件数と選んだ件数
+ * （limit）から対象ごとに決める。未整備の件数そのものは出さない（結果は直近の一括整備の記録で示す、#235）。
+ * 対象ごとの「整備する」と案内は #236 で外すまで残す。
  * tagging は LLM でタグを補う段があるか（あるときだけ件数を選べる、#3433）。attention は整備では直らない物が
  * あるか（行は出すが「整備する」は出さない、Issue #94）。
  */
@@ -478,7 +470,7 @@ type RowView = {
   tagging: boolean
   /** MAINTENANCE.md を使えない旨の通知（`rejectionOf`）。あれば押せない（viewOf が付ける）。 */
   rejected: ReactNode
-  counts: ReactNode
+  problems: ReactNode
   plan: ReactNode
 }
 
@@ -508,20 +500,10 @@ function burial(counts: { movable?: number; bury?: DobermanSniffBuryPlan }) {
 
 function minutesView(counts: DobermanMinutesSniffCounts, limit: DobermanPatrolLimit): CountsView {
   const { sorting, movable, waiting } = burial(counts)
-  const tagged = isCounted(counts) ? counts.tagged : null
   return {
     needsWork: counts.incomplete > 0 || counts.index === "stale" || movable > 0 || waiting > 0,
     tagging: counts.incomplete > 0,
-    counts: <>
-      {tagged !== null && <p>{uiT("タグの付いた議事録 {{count}} 件", { count: tagged })}</p>}
-      {movable > 0 && <p>{sorting
-        ? uiT("MAINTENANCE.md のフォルダへ移せる議事録 {{count}} 件", { count: movable })
-        : uiT("月別フォルダへ移せる議事録 {{count}} 件", { count: movable })}</p>}
-      {waiting > 0 && <p>{uiT("保存先のフォルダがまだ決まっていない議事録が {{count}} 件あります。", { count: waiting })}</p>}
-      {counts.incomplete > 0 && <p>{uiT("タグの無い・欠けている議事録 {{count}} 件。整備するとタグを付けます", { count: counts.incomplete })}</p>}
-      <TagProblems counts={counts} retag={uiT("議事録の先頭のタグ（--- で囲んだ部分）を直すか消すと、次の整備で付け直します。")} />
-      {counts.index === "stale" && <p>{uiT("目次が古くなっています")}</p>}
-    </>,
+    problems: <TagProblems counts={counts} retag={uiT("議事録の先頭のタグ（--- で囲んだ部分）を直すか消すと、次の整備で付け直します。")} />,
     plan: <Plan llm={counts.incomplete > 0 || waiting > 0}>
       {movable > 0 && <li>{sorting
         ? uiT("議事録 {{count}} 件を MAINTENANCE.md のフォルダへ移します。", { count: movable })
@@ -537,20 +519,10 @@ function minutesView(counts: DobermanMinutesSniffCounts, limit: DobermanPatrolLi
 // 目次の状態では分からない）。
 function workView(counts: DobermanWorkSniffCounts, limit: DobermanPatrolLimit): CountsView {
   const { sorting, movable, waiting } = burial(counts)
-  const tagged = isCounted(counts) ? counts.tagged : null
   return {
     needsWork: counts.incomplete > 0 || counts.index === "stale" || movable > 0 || waiting > 0,
     tagging: counts.incomplete > 0,
-    counts: <>
-      {tagged !== null && <p>{uiT("タグの付いた作業 {{count}} 件", { count: tagged })}</p>}
-      {movable > 0 && <p>{sorting
-        ? uiT("MAINTENANCE.md のフォルダへ移せる作業 {{count}} 件", { count: movable })
-        : uiT("月・年のフォルダへ移せる作業 {{count}} 件", { count: movable })}</p>}
-      {waiting > 0 && <p>{uiT("保存先のフォルダがまだ決まっていない作業が {{count}} 件あります。", { count: waiting })}</p>}
-      {counts.incomplete > 0 && <p>{uiT("タグの無い・欠けている作業 {{count}} 件。整備するとタグを付けます", { count: counts.incomplete })}</p>}
-      <TagProblems counts={counts} retag={uiT("作業フォルダの TAG.md を直すか消すと、次の整備で付け直します。")} />
-      {counts.index === "stale" && <p>{uiT("目次が古くなっています")}</p>}
-    </>,
+    problems: <TagProblems counts={counts} retag={uiT("作業フォルダの TAG.md を直すか消すと、次の整備で付け直します。")} />,
     plan: <Plan llm={counts.incomplete > 0 || waiting > 0}>
       {movable > 0 && <li>{sorting
         ? uiT("作業 {{count}} 件を MAINTENANCE.md のフォルダへ移します（名前は変えません）。", { count: movable })
@@ -567,18 +539,10 @@ function dataView(counts: DobermanDataSniffCounts, limit: DobermanPatrolLimit): 
   const llm = counts.incomplete > 0
   const { sorting, waiting } = burial(counts)
   const movable = sorting ? counts.movable ?? 0 : 0
-  const tagged = isCounted(counts) ? counts.tagged : null
   return {
     needsWork: llm || counts.index === "stale" || movable > 0 || waiting > 0,
     tagging: llm,
-    counts: <>
-      {tagged !== null && <p>{uiT("タグの付いたデータ {{count}} 件", { count: tagged })}</p>}
-      {movable > 0 && <p>{uiT("フォルダへ移せるデータ {{count}} 件", { count: movable })}</p>}
-      {waiting > 0 && <p>{uiT("保存先のフォルダがまだ決まっていないデータが {{count}} 件あります。", { count: waiting })}</p>}
-      {counts.incomplete > 0 && <p>{uiT("タグの無い・欠けているデータ {{count}} 件。整備するとタグを付けます", { count: counts.incomplete })}</p>}
-      <TagProblems counts={counts} retag={uiT("データのフォルダの TAG.md を直すか消すと、次の整備で付け直します。")} />
-      {counts.index === "stale" && <p>{uiT("目次が古くなっています")}</p>}
-    </>,
+    problems: <TagProblems counts={counts} retag={uiT("データのフォルダの TAG.md を直すか消すと、次の整備で付け直します。")} />,
     plan: <Plan llm={llm || waiting > 0}>
       {movable > 0 && <li>{uiT("データ {{count}} 件を、MAINTENANCE.md の一覧のフォルダか、1 件ずつ日付と短い名前のフォルダへ移します。", { count: movable })}</li>}
       {waiting > 0 && <li>{uiT("「整備する」を押すと、ドーベルマンが整理ルールに沿って、AI で最大 {{limit}} 件のデータの保存先を選びます。合うフォルダがないデータは、中身を調べたあと、日付と短い名前を付けたフォルダに 1 件ずつ移します。月ごとに整理する設定なら、年月のフォルダの下に作ります。", { limit: DOBERMAN_JUDGE_LIMIT })}</li>}
@@ -647,18 +611,13 @@ function PreviousFrame({ job, children }: { job: DobermanPatrolJob; children: Re
   )
 }
 
-function SniffRow({ projectDir, label, stopped, view, pages, error, checking, settledEarly, job, otherRunning, limit, onLimit, onStart, onStop }: {
+function SniffRow({ projectDir, label, stopped, view, pages, job, otherRunning, limit, onLimit, onStart, onStop }: {
   projectDir: string
   label: string
   stopped: string
   view: RowView | undefined
   /** 目次の実在する全ページ（#3608）。整備の結果の有無に依らず、あれば「目次を開く」を出す。 */
   pages: string[]
-  error: string | undefined
-  /** まだ数え終えていない（#3434）。確定した 0 件と区別して「確認中」と出す。 */
-  checking: boolean
-  /** ほかの対象を数えている間に、この対象は確定した（#3434）。未整備が無ければそう書く。 */
-  settledEarly: boolean
   job: DobermanPatrolJob | undefined
   /** 同じプロジェクトでほかの対象の整備が走っている（終わるまで押せない）。 */
   otherRunning: boolean
@@ -674,10 +633,7 @@ function SniffRow({ projectDir, label, stopped, view, pages, error, checking, se
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 text-xs text-muted-foreground">
           <p className="text-sm font-medium text-foreground">{label}</p>
-          {view?.counts}
-          {checking && <p role="status">{uiT("確認中…")}</p>}
-          {settledEarly && view && !view.needsWork && !view.attention && !view.rejected && <p>{uiT("未整備はありません")}</p>}
-          {error && <p className="text-destructive">{uiT("未整備の件数を数えられませんでした（{{value0}}）", { value0: error })}</p>}
+          {view?.problems}
           <IndexPages projectDir={projectDir} label={uiT("目次を開く")} pages={pages} />
         </div>
         {running
@@ -718,57 +674,144 @@ function dismissNote(outcome: 'revision_mismatch' | 'not_pending' | 'busy'): str
   }
 }
 
-/**
- * 手動の一括整備の終わり方の知らせ（#226）。完了でも残り（left）・拒否（rejected）・途中で止まった（halted）対象は
- * 対象ごとに名前を出し、すべて整備したとは言わない。
- */
-function manualPatrolNote(manual: DobermanManualPatrol): { tone: 'muted' | 'error'; text: string } {
-  const states: Record<string, () => string> = {
-    left: () => uiT("残りあり"), rejected: () => uiT("整理ルールが受け付けない"), halted: () => uiT("途中で停止"),
+/** 記録上の失敗があるか（呼び出しの失敗の集計で、ファイル数ではない）。 */
+const hasFailures = (entry: DobermanPatrolTargetRun) => (entry.failed ?? 0) > 0
+
+/** 台帳の対象の状態の説明（#235。語彙は CLI の `patrol_all.py` の `_fresh`・`_finish` が正本）。 */
+function targetStateText(entry: DobermanPatrolTargetRun): string {
+  switch (entry.state) {
+    case "done": return hasFailures(entry) ? uiT("一部を整備できませんでした") : uiT("完了")
+    case "left": return uiT("残りがあります")
+    case "rejected": return uiT("整理ルールを使えないため、整備しませんでした")
+    case "halted": return uiT("途中で止まりました")
+    case "pending": return uiT("始める前に終わりました")
+    case "running": return uiT("整備中のまま、終わりの記録がありません")
+    default: return entry.state
   }
-  const issues = TARGET_ROWS.flatMap(({ target, label }) => {
-    const state = manual.result?.run?.targets[target]?.state
-    return state && states[state] ? [`${label()}（${states[state]()}）`] : []
-  }).join(" / ")
-  const reason = manual.result?.reason ?? manual.result?.outcome ?? manual.error ?? ""
-  switch (manual.status) {
-    case "busy": return { tone: 'muted', text: uiT("ほかの整備が実行中のため、始めませんでした。") }
-    case "stopped": return { tone: 'muted', text: uiT("停止しました。整備済みの分は残ります。もう一度押すと続きから整備します。") }
-    case "failed": return { tone: 'error', text: uiT("整備を実行できませんでした（{{reason}}）。もう一度押すとやり直します。", { reason }) }
-    case "unfinished": return { tone: 'error', text: uiT("整備を最後まで終えられませんでした（{{reason}}）。もう一度押すと続きから整備します。", { reason })
-      + (issues ? ` ${uiT("対象: {{targets}}", { targets: issues })}` : "") }
-    case "completed": return issues
-      ? { tone: 'error', text: uiT("整備は終わりましたが、整備しきれなかった対象があります: {{targets}}", { targets: issues }) }
-      : { tone: 'muted', text: uiT("まとめて整備しました。") }
+}
+
+/** 対象の理由（台帳の `targets.*.reason`）。台帳に無ければ推測しない（呼び出し側が「記録されていません」とする）。 */
+function targetReasonText(reason: string): string {
+  return reason === "tried_this_run" ? uiT("今回調べられる分は調べ終えましたが、残りがあります") : reasonText(reason)
+}
+
+/** 実行全体の理由（台帳の `last.reason`）。failures_left は失敗が残った対象があること。ほかは止まった理由の名前。 */
+function runReasonText(reason: string): string {
+  switch (reason) {
+    case "failures_left": return uiT("整備できなかったものが残りました")
+    case "user_stop": return uiT("利用者が停止しました")
+    default: return reasonText(reason)
+  }
+}
+
+/** 対象が整備しきれたとは言えないか（done でも記録上の失敗があれば問題とする）。 */
+const targetProblem = (entry: DobermanPatrolTargetRun) => entry.state !== "done" || hasFailures(entry)
+
+/**
+ * 問題のあった対象の詳細（#235）。記録された理由・失敗件数・残り件数と、次にできること。失敗件数は呼び出しの集計で
+ * ファイル数や今の未整備の件数ではない。残りの null（数えていない）は 0 と別に「記録されていません」とする。
+ */
+function TargetDetail({ entry }: { entry: DobermanPatrolTargetRun }) {
+  const next = entry.state === "rejected" ? uiT("整理ルール（MAINTENANCE.md）を直してから、「今すぐ整備する」を押してください。")
+    : uiT("「今すぐ整備する」を押すと、続きから整備します。")
+  return (
+    <details className="pl-2">
+      <summary className="cursor-pointer">{uiT("詳細を見る")}</summary>
+      <p>{entry.reason ? uiT("理由: {{reason}}", { reason: targetReasonText(entry.reason) }) : uiT("理由は記録されていません")}</p>
+      {hasFailures(entry) && <p>{uiT("記録上の失敗: {{count}} 件（処理の回数で、ファイルの数とは限りません）", { count: entry.failed })}</p>}
+      {typeof entry.remaining === "number" && entry.remaining > 0 && <p>{uiT("記録上の残り: {{count}} 件", { count: entry.remaining })}</p>}
+      {entry.remaining === null && entry.state !== "done" && <p>{uiT("残りの件数は記録されていません")}</p>}
+      <p>{next}</p>
+    </details>
+  )
+}
+
+/** 実行全体の終わり方。完了は対象の行が示すので出さない。running は実行中でない（画面が動かしていない）ときだけ届く。 */
+function runOutcomeNote(run: DobermanPatrolRun): { tone: "muted" | "error"; text: string } | null {
+  const reason = run.reason ? runReasonText(run.reason) : uiT("理由は記録されていません")
+  switch (run.outcome) {
+    case "done": return null
+    case "stopped_by_user": return { tone: "muted", text: uiT("この回は利用者が停止しました。整備済みの分は残ります。") }
+    case "unfinished": return { tone: "error", text: uiT("この回は最後まで終えられませんでした（{{reason}}）。", { reason }) }
+    case "running": return { tone: "error", text: uiT("この回は終わりの記録がありません。整備中か、途中で終わった可能性があります。") }
+    default: return { tone: "error", text: uiT("この回の終わり方を読めませんでした（{{outcome}}）。", { outcome: String(run.outcome) }) }
   }
 }
 
 /**
- * 「今すぐ整備する」（#226）。時期・件数・自動整備の設定を問わず、押すと確認なしで全対象を整備する。何をするかは
- * 押す前から常に書いておく。ほかの整備が動いている間は押せない。
+ * 直近の一括整備 1 回の記録（#235）。開始日時（端末のローカル時刻）と自動・手動、対象ごとの結果を出す。記録に無い対象は
+ * 「対象外」とし、別の回の結果で埋めない。結果は実行時点の記録で、今もすべて整備済みとは言わない。
  */
-function ManualPatrolRow({ manual, disabled, onStart }: { manual?: DobermanManualPatrol; disabled: boolean; onStart: () => void }) {
-  const note = manual && manualPatrolNote(manual)
-  return <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5" aria-label={uiT("まとめて整備")}>
-    <div>
-      <p className="text-sm font-medium">{uiT("まとめて整備")}</p>
-      <p className="text-xs text-muted-foreground">{uiT("議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。")}</p>
-      {note && <StatusNote tone={note.tone} role={note.tone === 'error' ? 'alert' : 'status'}>{note.text}</StatusNote>}
+function LastPatrolRun({ run }: { run: DobermanPatrolRun }) {
+  const at = run.started_at ? checkedDate(run.started_at) : uiT("日時不明")
+  const trigger = run.trigger === "auto" ? uiT("自動") : run.trigger === "manual" ? uiT("手動") : null
+  const outcome = runOutcomeNote(run)
+  return (
+    <div className="space-y-1 text-xs" role="group" aria-label={uiT("直近の一括整備")}>
+      <p className="text-muted-foreground">{trigger ? uiT("最終実行: {{at}}（{{trigger}}）", { at, trigger }) : uiT("最終実行: {{at}}", { at })}</p>
+      {outcome && <StatusNote tone={outcome.tone} role={outcome.tone === "error" ? "alert" : "status"}>{outcome.text}</StatusNote>}
+      <ul className="space-y-0.5">
+        {TARGET_ROWS.map(({ target, label }) => {
+          const entry = run.targets[target]
+          const problem = entry !== undefined && targetProblem(entry)
+          return <li key={target} aria-label={label()}>
+            <span className="inline-block w-16 text-muted-foreground">{label()}</span>
+            {entry ? <span className={problem ? "text-destructive" : undefined}>{targetStateText(entry)}</span>
+              : <span className="text-muted-foreground">{uiT("この回は対象外")}</span>}
+            {entry && problem && <TargetDetail entry={entry} />}
+          </li>
+        })}
+      </ul>
     </div>
-    <Button size="sm" variant="outline" className="shrink-0" disabled={disabled} onClick={onStart}>{uiT("今すぐ整備する")}</Button>
+  )
+}
+
+/**
+ * 直近の一括整備の欄の中身（#235）。終わりの記録なしで終わった今回の実行（停止・失敗）は、前回の記録を今回の結果として
+ * 見せずに、その旨だけを出す。記録が空（null）は未実行とも完了とも言わず、問い合わせの失敗とは分けて出す。
+ */
+function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
+  const { run, failed, ended } = last
+  return <>
+    {failed && <StatusNote tone="error" role="alert">{uiT("整備結果の取得に失敗しました（{{reason}}）。", { reason: failed })}</StatusNote>}
+    {ended?.status === "stopped" && <StatusNote tone={ended.recorded === true ? "muted" : "error"} role={ended.recorded === true ? "status" : "alert"}>
+      {ended.recorded === true ? uiT("停止しました。整備済みの分は残ります。対象ごとの結果は、次に案件を開いたときに表示します。")
+        : ended.recorded === false ? uiT("停止の記録を確認できません。")
+        : uiT("停止の記録に失敗しました。")}</StatusNote>}
+    {ended?.status === "failed" && <StatusNote tone="error" role="alert">{uiT("整備が完了しませんでした（{{reason}}）。", { reason: ended.error })}</StatusNote>}
+    {run === null && <p role="status" className="text-xs text-muted-foreground">{uiT("整備記録を確認できません")}</p>}
+    {run && <LastPatrolRun run={run} />}
+  </>
+}
+
+/**
+ * 「今すぐ整備する」（#226）と、直近の一括整備の結果（#235）。押すと確認なしで全対象を整備する。何をするかは
+ * 押す前から常に書いておく。ほかの整備が動いている間は押せない。整備中は結果を出さず、終わったら新しい結果に替える。
+ * 手動の終わり方の知らせは、結果に出ない「始めなかった」（busy）だけ出す（自動と手動で結果を二重に出さない）。
+ */
+function ManualPatrolRow({ busy, last, running, disabled, onStart }: { busy: boolean; last?: DobermanLastPatrol; running: boolean; disabled: boolean; onStart: () => void }) {
+  return <li className="space-y-2 rounded-xl border px-3 py-2.5" aria-label={uiT("まとめて整備")}>
+    <div className="flex items-center justify-between gap-2">
+      <div>
+        <p className="text-sm font-medium">{uiT("まとめて整備")}</p>
+        <p className="text-xs text-muted-foreground">{uiT("議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。")}</p>
+      </div>
+      <Button size="sm" variant="outline" className="shrink-0" disabled={disabled} onClick={onStart}>{uiT("今すぐ整備する")}</Button>
+    </div>
+    {!running && busy && <StatusNote tone="muted" role="status">{uiT("ほかの整備が実行中のため、始めませんでした。")}</StatusNote>}
+    {!running && last && <LastPatrolNotes last={last} />}
   </li>
 }
 
 /**
- * 未整備が無く、整備では直らない物（Issue #94）も MAINTENANCE.md の問題も実行も結果も目次も無い対象の行は出さない。
+ * 整備では直らない物（Issue #94）も MAINTENANCE.md の問題も実行も結果も目次も無い対象の行は出さない。
  * 目次がある対象の行には、整備の結果の有無に依らず「目次を開く」を出す。ルーチンの目次（Issue #94。整備の対象では
- * ない）はルーチンの行にまとめる（#3608）。対象の行が 1 つも無くても、「今すぐ整備する」（#226）があるので欄は出す。
- * 数えている途中（#3434）は全対象の行を出し、確定していない行は「確認中」、確定して未整備の無い行は「未整備はありません」。
- * 実行が完了しなかったら、数えていない対象を数えられなかったとし、欄の頭にそのことを出す。
+ * ない）はルーチンの行にまとめる（#3608）。対象の行が 1 つも無くても、「今すぐ整備する」と直近の一括整備の結果（#226・
+ * #235）があるので欄は出す。未整備の件数・数えている途中・数えられなかったことは出さない（#235）。
  */
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrols, patrolChecks = {}, select, proposalStatus, refreshMinutes, dismissProposal, tidyStatus = {} } = useDobermanChat()
+  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrolBusy = {}, patrolChecks = {}, lastPatrols = {}, select, proposalStatus, refreshMinutes, dismissProposal, tidyStatus = {} } = useDobermanChat()
   // 「提案を見送る」（Issue #120）の実行中と、見送れなかったときの知らせ。
   const [dismissing, setDismissing] = useState(false)
   const [dismissFailure, setDismissFailure] = useState<{ tone: 'muted' | 'error'; text: string } | null>(null)
@@ -801,21 +844,16 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   // 文字数上限を超えた版の整理の提案（#3735）。あるときは「更新提案はありません」を出さない（警告と食い違って見えるため）
   const quiet = !proposal || proposal.status === 'no_proposal'
   const counts = status?.sniff ?? {}
-  const failed = status?.failed
-  const pending = new Set(status?.pending ?? [])
-  // 完了しなかった実行では、数えていない対象は「確認中」ではなく「数えられなかった」。
-  const counting = pending.size > 0 && !failed
+  // 数え終えていない間は、整理ルールの有無が確定していない（#9）。件数や数えている途中であることは出さない（#235）。
+  const counting = (status?.pending ?? []).length > 0 && !status?.failed
   const jobs = patrols[projectDir] ?? {}
   const runningTarget = TARGET_ROWS.find(({ target }) => isRunning(jobs[target]))?.target
   const indexes = status?.indexes ?? []
   const rows = TARGET_ROWS.map(row => {
-    const value = counts[row.target]
     const limit = limits[row.target] ?? DOBERMAN_PATROL_LIMIT
-    const unsettled = pending.has(row.target)
-    const error = value && "error" in value ? value.error : unsettled ? failed?.reason : undefined
     const pages = indexes.find(index => "target" in index && index.target === row.target)?.pages ?? []
-    return { ...row, limit, view: viewOf(row.target, counts, limit), pages, error, checking: unsettled && counting, job: jobs[row.target] }
-  }).filter(row => row.view?.needsWork || row.view?.attention || row.view?.rejected || row.error || row.job || row.pages.length > 0 || counting)
+    return { ...row, limit, view: viewOf(row.target, counts, limit), pages, job: jobs[row.target] }
+  }).filter(row => row.view?.needsWork || row.view?.attention || row.view?.rejected || row.job || row.pages.length > 0)
   const routinePages = indexes.find(index => "target" in index && index.target === "routine")?.pages ?? []
   // 整理ルールの無い対象（#9）。数えている途中は確定していないので出さない。
   const withoutMaintenance = counting ? [] : rowsWithoutMaintenance(counts)
@@ -823,10 +861,7 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   return (
     <section aria-label={uiT("整備")}>
       <h3 className="px-2 pb-2 text-sm font-medium">{uiT("整備")}</h3>
-      {hasCheck(check) && <PatrolCheckNote check={check} />}
-      {failed && <StatusNote tone="error" role="alert">{failed.previous
-        ? uiT("件数を数え直せませんでした（{{reason}}）。前回数えた件数を表示しています。", { reason: failed.reason })
-        : uiT("件数を数え終えられませんでした（{{reason}}）。", { reason: failed.reason })}</StatusNote>}
+      {check && <PatrolCheckNote check={check} />}
       {autoPatrol && <div className="mb-2 flex items-center justify-between gap-2 px-2">
         <div className="flex items-baseline gap-1">
           <p role="status" className="text-xs">{autoPatrol.status === "stopping" ? uiT("停止中…")
@@ -837,7 +872,8 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
           {autoPatrol.status === "stopping" ? uiT("停止中…") : uiT("停止")}</Button>
       </div>}
       <ul className="space-y-2">
-        <ManualPatrolRow manual={autoPatrol ? undefined : manualPatrols[projectDir]} disabled={autoPatrol !== undefined || runningTarget !== undefined}
+        <ManualPatrolRow busy={manualPatrolBusy[projectDir] === true} last={lastPatrols[projectDir]} running={autoPatrol !== undefined}
+          disabled={autoPatrol !== undefined || runningTarget !== undefined}
           onStart={() => startManualPatrol(projectDir)} />
         {(proposal || tidy) && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5">
           <div>
@@ -871,8 +907,8 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
           </div>
           <Button size="sm" variant="outline" onClick={() => setMaintenanceTargets(withoutMaintenance.map(row => row.target))}>{uiT("標準のルールを置く")}</Button>
         </li>}
-        {rows.map(({ target, label, stopped, limit, view, pages, error, checking, job }) => <SniffRow key={target} projectDir={projectDir} label={label()} stopped={stopped()}
-          view={view} pages={pages} error={error} checking={checking} settledEarly={counting} job={job} otherRunning={autoPatrol !== undefined || (runningTarget !== undefined && runningTarget !== target)}
+        {rows.map(({ target, label, stopped, limit, view, pages, job }) => <SniffRow key={target} projectDir={projectDir} label={label()} stopped={stopped()}
+          view={view} pages={pages} job={job} otherRunning={autoPatrol !== undefined || (runningTarget !== undefined && runningTarget !== target)}
           limit={limit} onLimit={next => setLimits(prev => ({ ...prev, [target]: next }))}
           onStart={() => startPatrol(projectDir, target, limit)} onStop={() => stopPatrol(projectDir, target)} />)}
         {routinePages.length > 0 && <li className="space-y-1 rounded-xl border px-3 py-2.5" aria-label={uiT("ルーチン")}>
