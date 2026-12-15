@@ -52,7 +52,7 @@ def _mention(name: str = "m1", author: str = ME, **fields: Any) -> dict[str, Any
             _message(name, author, BODY, reply=True),
         ],
     }
-    return {"id": name, "ref": f"t-{name}", "at": _at(minutes=1), "thread": thread, **fields}
+    return {"id": name, "ref": f"t-{name}", "at": _at(minutes=1), "request": BODY, "thread": thread, **fields}
 
 
 class Chat:
@@ -154,7 +154,7 @@ def test_own_mention_is_stored_with_its_thread_and_the_next_call_continues(chat)
     assert code == 0, payload
     assert payload["received"] == 1 and payload["start"] == "first"
     (stored,) = chat.stored()
-    assert stored["id"] == "m1" and stored["ref"] == "t-m1"
+    assert stored["id"] == "m1" and stored["ref"] == "t-m1" and stored["request"] == BODY
     assert [message["text"] for message in stored["thread"]["messages"]] == ["初稿は 15 日まで", BODY]
     assert [json.loads(Path(path).read_text(encoding="utf-8")) for path in payload["paths"]] == [stored]
     chat.reply([], cursor="bookmark-two")
@@ -282,6 +282,8 @@ def test_linked_place_is_refused_before_calling(chat, tmp_path, place):
 
 _BAD_THREAD = _mention()
 del _BAD_THREAD["thread"]["messages"][0]["text"]
+_NO_REQUEST = _mention()
+del _NO_REQUEST["request"]
 
 
 @pytest.mark.parametrize(
@@ -290,6 +292,8 @@ del _BAD_THREAD["thread"]["messages"][0]["text"]
         ([_BAD_THREAD], None),
         ([_mention(id="not-in-thread")], None),
         ([_mention(ref="")], None),
+        ([_NO_REQUEST], None),
+        ([_mention(request=None)], None),
         ([_mention(at="2026-12-13")], None),
         ([_mention(at="2026-12-13T10:00:00")], None),  # 時差が無い
         ([_mention(at="2026-13-40T10:00:00Z")], None),
