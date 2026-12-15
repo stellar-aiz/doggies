@@ -1057,3 +1057,18 @@ def test_226_ac7_left_and_rejected_are_named_per_target_in_a_done_run(tmp_path, 
     code, payload = _invoke(tmp_path, "--all")
     assert (code, payload["outcome"]) == (0, "done")
     assert payload["targets"]["minutes"]["state"] == "left"
+
+
+def test_226_ac6_stopping_a_manual_run_stops_only_that_run(tmp_path, monkeypatch, children):
+    _seed(tmp_path, minutes=1)
+    _put_ledger(tmp_path, outcome="running", finished_at=None, reason=None, trigger="manual", auto_stopped_at=None)
+    assert _invoke(tmp_path, "--stopped")[1] == {"recorded": True}
+    last = _ledger(tmp_path)
+    assert (last["outcome"], last["stopped_at"], last["auto_stopped_at"]) == ("stopped_by_user", _NOW.isoformat(), None)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "resume"
+    # 実行前からの当日停止は手動の停止でも残る
+    earlier = _ago(hours=1)
+    _put_ledger(tmp_path, outcome="running", finished_at=None, reason=None, trigger="manual", auto_stopped_at=earlier)
+    _invoke(tmp_path, "--stopped")
+    assert _ledger(tmp_path)["auto_stopped_at"] == earlier
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "stopped_today"

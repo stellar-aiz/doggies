@@ -208,13 +208,14 @@ def _plan(project: Path, log: RunLog, last: dict | None, observation: _Observati
         return "disabled", []
     last = last or {}
     outcome = last.get("outcome")
-    try:
-        stopped = datetime.fromisoformat(_auto_stopped_at(last)).astimezone(now.tzinfo)  # type: ignore[arg-type]
-    except (ValueError, TypeError):
-        pass
-    else:
-        if stopped.date() == now.date():
-            return "stopped_today", []
+    if (stopped_at := _auto_stopped_at(last)) is not None:
+        try:
+            stopped = datetime.fromisoformat(stopped_at).astimezone(now.tzinfo)
+        except (ValueError, TypeError):
+            pass
+        else:
+            if stopped.date() == now.date():
+                return "stopped_today", []
     pending = last.get("targets", {}) if outcome in ("running", "unfinished", "stopped_by_user") else {}
     resumed = [target for target in TARGETS if pending.get(target, {}).get("state") in ("pending", "running", "halted")]
     if observation.recent and not resumed:
@@ -271,7 +272,11 @@ def run_due(dir: str, *, json_output: bool) -> int:
 
 
 def run_stopped(dir: str, *, json_output: bool) -> int:
-    """``patrol --stopped``: 実行中の台帳を利用者の停止にする（Desktop が停止の後に呼ぶ）。"""
+    """``patrol --stopped``: 実行中の台帳を利用者の停止にする（Desktop が停止の後に呼ぶ）。
+
+    自動整備の当日停止（``auto_stopped_at``）にするのは自動の実行だけで、手動の ``--all`` の停止はその実行だけを
+    止める（#226）。
+    """
     project = _project(dir, json_output)
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-stop") as log:
         last = _read(project, log)
@@ -279,13 +284,13 @@ def run_stopped(dir: str, *, json_output: bool) -> int:
         if recorded:
             assert last is not None
             now = _stamp(_now())
-            last |= {
-                "outcome": "stopped_by_user", "reason": "user_stop", "stopped_at": now, "finished_at": now,
-                "auto_stopped_at": now,
-            }  # fmt: skip
+            last |= {"outcome": "stopped_by_user", "reason": "user_stop", "stopped_at": now, "finished_at": now}
+            if last.get("trigger") != "manual":
+                last["auto_stopped_at"] = now
             _write(project, log, last)
         previous = None if last is None else last.get("outcome")
-        log.event_sync("patrol_stop_recorded", stage=_STAGE, recorded=recorded, outcome=previous)
+        trigger = None if last is None else last.get("trigger")
+        log.event_sync("patrol_stop_recorded", stage=_STAGE, recorded=recorded, outcome=previous, trigger=trigger)
     if json_output:
         event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope("patrol_stopped", {"recorded": recorded}))
     else:

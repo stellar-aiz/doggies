@@ -420,7 +420,7 @@ _VOCABULARY["patrol_check_unreadable"] = (("reason",), (), (), False)
 _VOCABULARY["patrol_check_write_failed"] = (("reason",), (), (), True)
 _VOCABULARY["patrol_source_skipped"] = (("target", "reason", "error"), ("errno", "winerror"), (), False)
 _VOCABULARY["patrol_sources_scanned"] = (("target",), ("entries", "skipped", "elapsed_ms"), (), False)
-_VOCABULARY["patrol_stop_recorded"] = (("outcome",), (), (), False)
+_VOCABULARY["patrol_stop_recorded"] = (("outcome", "trigger"), (), (), False)
 # 議事録の月・年フォルダへの移動（bury、#3205）。移動先のフォルダは to_year / to_month。元と先のパスは project からの
 # 相対で写す（_RELATIVE_PATHS、#3257）。一緒に動いた PDF（with）は名前だけ。
 # LLM を呼ぶ実行では、移動は host の RunLog に残る。confined の子の RunLog は minutes_bury_carried で

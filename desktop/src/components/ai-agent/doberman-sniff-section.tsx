@@ -748,7 +748,7 @@ function ManualPatrolRow({ manual, disabled, onStart }: { manual?: DobermanManua
  */
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrols = {}, select, proposalStatus, refreshMinutes, dismissProposal, tidyStatus = {} } = useDobermanChat()
+  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrols, select, proposalStatus, refreshMinutes, dismissProposal, tidyStatus = {} } = useDobermanChat()
   // 「提案を見送る」（Issue #120）の実行中と、見送れなかったときの知らせ。
   const [dismissing, setDismissing] = useState(false)
   const [dismissFailure, setDismissFailure] = useState<{ tone: 'muted' | 'error'; text: string } | null>(null)

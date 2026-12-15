@@ -261,7 +261,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     const log = autoPatrolLog(projectDir)
     const run = { cancel: () => {}, stopRequested: false, manual }
     autoPatrolRuns.current[projectDir] = run
-    setAutoPatrols(prev => ({ ...prev, [projectDir]: { status: "running", startedAt: Date.now(), ...(manual && { manual }) } }))
+    setAutoPatrols(prev => ({ ...prev, [projectDir]: { status: "running", startedAt: Date.now(), manual } }))
     log(`started trigger=${manual ? "manual" : "auto"}`)
     let outcome = "closed_without_result"
     let result: DobermanPatrolAllResult | undefined
@@ -271,8 +271,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     const finish = async () => {
       if (finishing || autoPatrolRuns.current[projectDir] !== run) return
       finishing = true
-      // 手動の停止は今回の実行だけを止め、自動整備の当日停止にしない（#226）。
-      if (run.stopRequested && !manual) {
+      // 手動の停止を自動整備の当日停止にしないのは CLI が台帳の trigger で決める（#226）。
+      if (run.stopRequested) {
         try {
           const recorded = await runDobermanPatrolStopped({ repoRoot: REPO_ROOT, projectDir })
           log(`stop_recorded recorded=${recorded}`)
@@ -282,13 +282,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       }
       delete autoPatrolRuns.current[projectDir]
       setAutoPatrols(prev => { const next = { ...prev }; delete next[projectDir]; return next })
-      if (manual) {
-        const status = manualStatusOf(run.stopRequested, result, error)
-        setManualPatrols(prev => ({ ...prev, [projectDir]: { status, finishedAt: Date.now(), result, error } }))
-        log(`finished trigger=manual status=${status} outcome=${run.stopRequested ? "stopped" : outcome}`)
-      } else {
-        log(`finished outcome=${run.stopRequested ? "stopped" : outcome}`)
-      }
+      const status = manual ? manualStatusOf(run.stopRequested, result, error) : undefined
+      if (status) setManualPatrols(prev => ({ ...prev, [projectDir]: { status, finishedAt: Date.now(), result, error } }))
+      log(`finished${status ? ` trigger=manual status=${status}` : ""} outcome=${run.stopRequested ? "stopped" : outcome}`)
       refreshMinutes(projectDir)
     }
     run.cancel = runDobermanAutoPatrol({
@@ -563,13 +559,13 @@ function projectLog(topic: string, projectDir: string) {
 const autoPatrolLog = (projectDir: string) => projectLog("doberman-auto-patrol", projectDir)
 
 /**
- * 手動の一括整備（#226）の終わり方。CLI は実行中の整備があると outcome done・reason running・対象なしで答える。
- * 完了（done）でも対象の left・rejected は画面が対象ごとに示す。
+ * 手動の一括整備（#226）の終わり方。CLI は実行中の整備があると reason running で答える（整備した実行の reason は
+ * 完了なら無く、未完了なら止まった理由）。完了（done）でも対象の left・rejected は画面が対象ごとに示す。
  */
 function manualStatusOf(stopped: boolean, result: DobermanPatrolAllResult | undefined, error: string | undefined): DobermanManualPatrol["status"] {
   if (stopped) return "stopped"
   if (error || !result) return "failed"
-  if (result.outcome === "done" && result.reason === "running" && !result.targets) return "busy"
+  if (result.reason === "running") return "busy"
   return result.outcome === "done" ? "completed" : "unfinished"
 }
 

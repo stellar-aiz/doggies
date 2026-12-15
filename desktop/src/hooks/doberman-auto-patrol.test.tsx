@@ -267,7 +267,7 @@ describe("今すぐ整備する（#226）", () => {
     await waitFor(() => expect(doberman().manualPatrols["/a"]).toMatchObject({ status: "failed", error: "spawn failed" }))
   })
 
-  it("AC-6: 手動の停止は今回の実行だけを止め、自動整備の当日停止を記録しない", async () => {
+  it("AC-6: 手動の停止も落とした後に記録を頼む（当日停止にしないかは CLI が台帳の trigger で決める）", async () => {
     mount()
     act(() => doberman().startManualPatrol("/a"))
     act(() => doberman().stopAutoPatrol("/a"))
@@ -275,6 +275,6 @@ describe("今すぐ整備する（#226）", () => {
     expect(doberman().autoPatrols["/a"]).toMatchObject({ status: "stopping", manual: true })
     await act(async () => { manualRuns()[0].options.onClose() })
     await waitFor(() => expect(doberman().manualPatrols["/a"]).toMatchObject({ status: "stopped" }))
-    expect(mock.stopped).toEqual([])
+    expect(mock.stopped).toEqual(["/a"])
   })
 })
