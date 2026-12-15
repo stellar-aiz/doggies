@@ -13,3 +13,5 @@
 - モデル候補の一覧が出ない（「候補を取得できません。直接入力できます。」）— desktop からの候補の取得には保存済みのキーが渡らないので、base URL を設定していると Claude を起動しない。モデル名は直接入力できる。
 - `doggies doctor env` の `llm.claude_base_url_host` は設定中の base URL のホスト名。設定しているあいだ、`claude_auth_ok` は `ANTHROPIC_API_KEY` の有無だけで決まる。
 - Husky の調査用の取得ツールは、プロキシの環境変数があると公開ページの取得を断る（`Public destination verification is unavailable through the configured proxy`）。「Claude のプロキシ」を設定した利用者でも同じ。
+- base URL を設定している run には `claude_auth_resolved` が出ない（長命トークンを解決しないため）。認証の経路は、この `claude_endpoint_resolved` の `base_url_source=user`（＝API キーだけを送った）で読む。
+- 「Claude のプロキシ」の値は、隔離した子の環境変数（`HTTPS_PROXY`・`HTTP_PROXY`）として渡る。Claude の通信のほか、子の中で動くツール（シェル、Web の取得）もこの値を見る。
