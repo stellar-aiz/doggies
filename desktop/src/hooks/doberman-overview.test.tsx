@@ -233,4 +233,15 @@ describe("重なりと遅れて届く応答（#237 AC-2・AC-3）", () => {
     expect(doberman().proposalStatus["/a"]?.status).toBe("reply_pending")
     expect(doberman().keyContexts["/a"]).toEqual(size(4100))
   })
+
+  it("古くなった判定でも、整理の会話の開始（tidy_start）は続ける（台帳と字数だけを採らない）", async () => {
+    mount()
+    arrive("/a")
+    act(() => doberman().refreshOverview("/a"))
+    await answerProposal("/a", "ok", { key_context: size(6000), tidy_start: { chat_key: "sk1-tidy", text: "整理の案を示してください" } })
+    await settle()
+    expect(doberman().keyContexts["/a"]).toBeUndefined()
+    // 会話の起動はテストダブルで失敗させてある。起動を試みたことが記録に残る。
+    expect(mock.log.some(line => line.includes("context_tidy_start_failed chat=sk1-tidy"))).toBe(true)
+  })
 })

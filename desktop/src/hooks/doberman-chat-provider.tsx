@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   deleteDobermanChat, runDobermanAutoPatrol, runDobermanContextProposalStart,
   runDobermanChatTurns, runDobermanDismissProposal, runDobermanListChats, runDobermanOverview, runDobermanPatrolDue, runDobermanPatrolStopped,
-  type DobermanConversation, type DobermanHistory, type DobermanKeyContextSize, type DobermanSavedTurn, type DobermanOverview, type DobermanPatrolAllResult,
+  type DobermanConversation, type DobermanHistory, type DobermanSavedTurn, type DobermanPatrolAllResult,
   type DobermanProposalCheck, type DobermanProposalLedger,
 } from "@/lib/doberman"
 import { closeDobermanChat, forgetDobermanChat, jobRunning, listDobermanJobs, mergeSnapshot, newKey, sendDobermanContextProposal, sendDobermanPrompt, startDobermanChat, stopDobermanTurn, type DobermanJob } from "@/lib/doberman-jobs"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
+import { useDobermanView } from "@/hooks/use-doberman-view"
 import { appendAppLog } from "@/lib/app-log"
 import { REPO_ROOT } from "@/lib/repoRoot"
 import { DobermanChatContext, pendingRequests, savedBodyReady, type DobermanChatContextType, type DobermanLastPatrol, type DobermanPatrolCheck, type DobermanProposalStatus, type DobermanTidyStatus, type DobermanSavedTurnsEntry, type HistoryRefreshReason } from "@/hooks/useDobermanChat"
@@ -15,9 +16,9 @@ type SavedTurnsState = { stamp: string; loading: boolean; turns?: DobermanSavedT
 
 /** tidyRunning は、開いたときに裏で起動した整理の会話で、最初のターンが終わるまでの鍵（#3735）。 */
 type HistoryEntry = { loading: boolean; data?: DobermanHistory; error?: string }
-type ProposalState = { check?: DobermanProposalCheck; ledger?: DobermanProposalLedger; tidyRunning?: string | null }
+type ProposalState = { check?: DobermanProposalCheck; tidyRunning?: string | null }
 
-function tidyStatusOf({ ledger, tidyRunning }: ProposalState): DobermanTidyStatus | undefined {
+function tidyStatusOf({ tidyRunning }: ProposalState, ledger: DobermanProposalLedger | undefined): DobermanTidyStatus | undefined {
   if (tidyRunning) return { status: 'checking' }
   const waiting = waitingOf(ledger, 'tidy')
   if (waiting) return { status: 'proposed', chatKey: waiting.chat_key, consent: waiting.consent }
@@ -25,7 +26,7 @@ function tidyStatusOf({ ledger, tidyRunning }: ProposalState): DobermanTidyStatu
 
 const waitingOf = (ledger: DobermanProposalLedger | undefined, kind: 'proposal' | 'tidy') => ledger?.waiting.find(row => row.kind === kind)
 
-function proposalStatusOf({ check, ledger }: ProposalState): DobermanProposalStatus | undefined {
+function proposalStatusOf({ check }: ProposalState, ledger: DobermanProposalLedger | undefined): DobermanProposalStatus | undefined {
   const waiting = waitingOf(ledger, 'proposal')
   if (waiting) return { status: 'reply_pending', chatKey: waiting.chat_key, consent: waiting.consent, revision: waiting.revision }
   if (check) return { status: check }
@@ -46,45 +47,22 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 削除した会話の鍵。job の取り込み（accept）は ref で、表示は state で除く（#180。一覧の全件は読み直さない）。
   const deleted = useRef(new Set<string>())
   const [deletedKeys, setDeletedKeys] = useState<ReadonlySet<string>>(() => new Set())
-  const [overviews, setOverviews] = useState<Record<string, DobermanOverview>>({})
-  // 基本文脈の字数は、整備欄の読み取りと開いたときの判定のうち、古くない方を案件ごとに出す（#224・#237）。
-  const [keyContexts, setKeyContexts] = useState<DobermanChatContextType["keyContexts"]>({})
-  const putKeyContext = useCallback((projectDir: string, size: DobermanKeyContextSize | undefined) => {
-    if (size) setKeyContexts(prev => ({ ...prev, [projectDir]: size }))
-  }, [])
-  // 案件ごとの世代番号（#237）。整備欄の読み取りを始めたときと、更新案の公開・解決を画面が知ったときに進める。読み取りと
-  // 開いたときの判定の応答は、始めたときの世代がまだ最新のときだけ採る（返事済みの案や古い字数を後着の応答で戻さない）。
-  const overviewGen = useRef<Record<string, number>>({})
-  const advanceGen = useCallback((projectDir: string) => (overviewGen.current[projectDir] = (overviewGen.current[projectDir] ?? 0) + 1), [])
+  // 整備欄が出す値（目次・整理ルール・字数・返事待ち）と、どの応答を採るかは useDobermanView が持つ（#237）。
+  const { overviews, keyContexts, ledgers, latest, readStarted, readFinished, checkStarted, checkFinished, proposalPublished, proposalResolved } = useDobermanView()
   const [proposals, setProposals] = useState<Record<string, ProposalState>>({})
   const proposalRuns = useRef(new Map<string, string | null>())
   const updateProposal = useCallback((dir: string, patch: ProposalState) => {
     setProposals(prev => ({ ...prev, [dir]: { ...prev[dir], ...patch } }))
   }, [])
+  const statusDirs = useMemo(() => [...new Set([...Object.keys(proposals), ...Object.keys(ledgers)])], [proposals, ledgers])
   const proposalStatus = useMemo<DobermanChatContextType["proposalStatus"]>(() =>
-    Object.fromEntries(Object.entries(proposals).map(([dir, proposal]) => [dir, proposalStatusOf(proposal)])), [proposals])
+    Object.fromEntries(statusDirs.map(dir => [dir, proposalStatusOf(proposals[dir] ?? {}, ledgers[dir])])), [statusDirs, proposals, ledgers])
   const tidyStatus = useMemo<DobermanChatContextType["tidyStatus"]>(() =>
-    Object.fromEntries(Object.entries(proposals).map(([dir, proposal]) => [dir, tidyStatusOf(proposal)])), [proposals])
+    Object.fromEntries(statusDirs.map(dir => [dir, tidyStatusOf(proposals[dir] ?? {}, ledgers[dir])])), [statusDirs, proposals, ledgers])
   const tidyRuns = useRef(new Map<string, string>())
   // 更新案に返事が届いたら、開いたときと同じ判定をすぐ走らせる（#3735 B）。判定の関数は下で決まるので ref で渡す。
   const arrivalCheck = useRef<(projectDir: string) => Promise<void>>(async () => {})
   const resolvedTurns = useRef(new Set<string>())
-  const markProposalWaiting = useCallback((dir: string, chatKey: string, revision?: string) => {
-    advanceGen(dir)
-    setProposals(prev => {
-      const waiting = (prev[dir]?.ledger?.waiting ?? []).filter(row => row.kind !== 'proposal')
-      return { ...prev, [dir]: { ...prev[dir], ledger: { waiting: [...waiting, { kind: 'proposal', chat_key: chatKey, consent: 'apply', revision }], checkFailed: false } } }
-    })
-  }, [advanceGen])
-  // 更新案が返事で終わった（反映・見送り）。読み直しを待たずに返事待ちから外し、それより前に始めた応答を採らない。
-  const markProposalResolved = useCallback((dir: string) => {
-    advanceGen(dir)
-    setProposals(prev => {
-      const ledger = prev[dir]?.ledger
-      if (!ledger) return prev
-      return { ...prev, [dir]: { ...prev[dir], ledger: { ...ledger, waiting: ledger.waiting.filter(row => row.kind !== 'proposal') } } }
-    })
-  }, [advanceGen])
   const [histories, setHistories] = useState<Record<string, HistoryEntry>>({})
   // 一覧の取得状態の正本。CLI を起動する前に同期で読み書きし、同じ案件の取得を重ねない（#189）。state は描画用の写しで、
   // 書くのは putHistory だけにする。
@@ -98,27 +76,21 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const [savedTurns, setSavedTurns] = useState<Record<string, SavedTurnsState>>({})
   const savedTurnsSeq = useRef<Record<string, number>>({})
   // 整備欄の読み取り（`doberman overview`、#237）。資料を数えないので重ねて起動してよく、単一化も終了後の予約も持たない。
-  // 最後に始めた読み取りの応答だけを採り、返事待ちの会話は台帳の答えに替える（確認の失敗は開いたときの判定のまま）。
+  // 応答を採るかは useDobermanView が決め、ここは起動と記録だけを持つ。
   const refreshOverview = useCallback((projectDir: string) => {
-    const gen = advanceGen(projectDir)
+    const gen = readStarted(projectDir)
     const log = projectLog("doberman-overview", projectDir)
     const startedAt = performance.now()
     const elapsed = () => Math.round(performance.now() - startedAt)
     log(`started gen=${gen}`)
     runDobermanOverview({ repoRoot: REPO_ROOT, projectDir }).then(overview => {
-      const latest = overviewGen.current[projectDir]
-      if (latest !== gen) return log(`stale gen=${gen} latest=${latest} duration_ms=${elapsed()}`)
-      log(`completed gen=${gen} duration_ms=${elapsed()}`)
-      setOverviews(prev => ({ ...prev, [projectDir]: overview }))
-      putKeyContext(projectDir, overview.key_context)
-      // 台帳が無い（null）なら返事待ちの行を作らない（キーコンテクストの行は開いたときの判定が出す）。
-      const { waiting } = overview
-      if (waiting) setProposals(prev => ({ ...prev, [projectDir]: { ...prev[projectDir], ledger: { waiting, checkFailed: prev[projectDir]?.ledger?.checkFailed ?? false } } }))
+      if (readFinished(projectDir, gen, overview)) log(`completed gen=${gen} duration_ms=${elapsed()}`)
+      else log(`stale gen=${gen} latest=${latest(projectDir)} duration_ms=${elapsed()}`)
     }).catch((error: unknown) => {
       // 前回の読み取りの結果は消さない（目次・整理ルールは前回のまま出す）。
       log(`failed gen=${gen} duration_ms=${elapsed()} detail=${errorText(error)}`)
     })
-  }, [advanceGen, putKeyContext])
+  }, [readStarted, readFinished, latest])
   // 一括整備（自動 #3489・手動 #226）の実行。案件ごとに 1 本で、手動の整備もこれだけ（対象別の実行は #236 で撤去）。
   // 起動前に同期で登録するので、連打や遅れて届く自動判定でも重ねて起動しない。
   const autoPatrolRuns = useRef<Record<string, { cancel: () => void; stopRequested: boolean; manual: boolean }>>({})
@@ -298,7 +270,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
         proposalRuns.current.delete(job.projectDir)
         const outcome = turn.result?.proposal_outcome
         updateProposal(job.projectDir, { check: outcome === 'published' || outcome === 'no_change' ? 'no_proposal' : 'failed' })
-        if (outcome === 'published') markProposalWaiting(job.projectDir, job.chatKey, turn.result?.proposal_revision)
+        if (outcome === 'published') proposalPublished(job.projectDir, job.chatKey, turn.result?.proposal_revision)
         if (outcome === 'no_change') void closeDobermanChat(job).catch(error => {
           autoPatrolLog(job.projectDir)(`context_proposal_close_failed detail=${errorText(error)}`)
         })
@@ -315,7 +287,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
         resolvedTurns.current.add(turn.turnKey)
         resolvedNow = true
         const projectDir = job.projectDir
-        markProposalResolved(projectDir)
+        proposalResolved(projectDir)
         void arrivalCheck.current(projectDir).then(() => refreshOverview(projectDir))
       }
       // 閉じた会話の保存済みのターンを、一覧の行（ターン数と最後のターン）へ反映する。行の印が変わるので、次にその会話を
@@ -336,7 +308,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     }
     jobsRef.current = next
     setJobs(next)
-  }, [refreshOverview, updateProposal, markProposalWaiting, markProposalResolved, advanceHistoryRow])
+  }, [refreshOverview, updateProposal, proposalPublished, proposalResolved, advanceHistoryRow])
   useEffect(() => {
     let disposed = false
     let timer: ReturnType<typeof setTimeout>
@@ -410,23 +382,19 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     if (proposalRuns.current.has(projectPath)) return Promise.resolve()
     proposalRuns.current.set(projectPath, null)
     updateProposal(projectPath, { check: 'checking' })
-    const startGen = overviewGen.current[projectPath]
+    const startGen = checkStarted(projectPath)
     const fail = (error: unknown) => {
       proposalRuns.current.delete(projectPath)
       updateProposal(projectPath, { check: 'failed' })
       autoPatrolLog(projectPath)(`context_proposal_start_failed detail=${errorText(error)}`)
     }
     return runDobermanContextProposalStart({ repoRoot: REPO_ROOT, projectDir: projectPath }).then(proposal => {
-      // 判定の間に読み取りや更新案の公開・解決があれば、この台帳と字数は古いので採らない（それらが新しい値を出す、#237）。
-      const current = overviewGen.current[projectPath] === startGen
+      // 判定の間に読み取りや更新案の公開・解決があれば、台帳と字数は採らない（useDobermanView が決める、#237）。
+      // 判定の状態と整理の会話の開始は、古くても続ける。
       const ledger = { waiting: proposal.waiting ?? [], checkFailed: proposal.status === 'failed' }
+      checkFinished(projectPath, startGen, ledger, proposal.key_context)
       const tidy = proposal.tidy_start
-      updateProposal(projectPath, {
-        check: proposal.status,
-        ...(current && { ledger }),
-        ...(tidy && { tidyRunning: tidy.chat_key }),
-      })
-      if (current) putKeyContext(projectPath, proposal.key_context)
+      updateProposal(projectPath, { check: proposal.status, ...(tidy && { tidyRunning: tidy.chat_key }) })
       // 文字数上限を超えた版の整理の提案（#3735）。更新案と同じく裏で起動し、最初のターンは CLI が読むだけにする
       if (tidy) {
         tidyRuns.current.set(projectPath, tidy.chat_key)
@@ -447,7 +415,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
         if (!launched && proposalRuns.current.get(projectPath) === chatKey) fail('proposal turn did not start')
       })
     }).catch(fail)
-  }, [launchBackground, updateProposal, putKeyContext])
+  }, [launchBackground, updateProposal, checkStarted, checkFinished])
   arrivalCheck.current = checkArrival
   // 案件に着いたとき。時期の問い合わせと判定を並べて走らせる。整備欄の読み取りは時期の答えを待たず、判定が台帳に
   // 書き終えてから 1 回だけ行う（#237。表示のために資料を数えない）。
@@ -490,12 +458,12 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     if (proposal?.status !== 'reply_pending') throw new Error('no proposal is waiting for a reply')
     try {
       const result = await runDobermanDismissProposal({ repoRoot: REPO_ROOT, projectDir, chatKey: proposal.chatKey, revision: proposal.revision })
-      if (result.outcome === 'dismissed') markProposalResolved(projectDir)
+      if (result.outcome === 'dismissed') proposalResolved(projectDir)
       return result
     } finally {
       refreshOverview(projectDir)
     }
-  }, [proposalStatus, refreshOverview, markProposalResolved])
+  }, [proposalStatus, refreshOverview, proposalResolved])
   // 表示する履歴は、開いた時点の一覧から削除した会話を除いたもの。削除の前に始まった読み取りが後から届いても戻らない（#180）。
   const visibleHistories = useMemo(() => deletedKeys.size === 0 ? histories : Object.fromEntries(Object.entries(histories).map(([dir, entry]) =>
     [dir, entry.data ? { ...entry, data: { ...entry.data, conversations: entry.data.conversations.filter(c => !deletedKeys.has(c.id)) } } : entry])), [histories, deletedKeys])

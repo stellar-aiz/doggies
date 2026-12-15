@@ -2,8 +2,9 @@ import { useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { pendingRequests, useDobermanChat, type DobermanLastPatrol, type DobermanPatrolCheck } from "@/hooks/useDobermanChat"
+import type { DobermanOverviewView } from "@/hooks/use-doberman-view"
 import {
-  type DobermanOverview, type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
+  type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
   type DobermanPatrolRun, type DobermanPatrolTargetRun, type DobermanSniffTarget, type DobermanTagProblems,
 } from "@/lib/doberman"
 import { Button } from "@/components/ui/button"
@@ -309,7 +310,7 @@ function TagProblems({ counts, retag }: { counts: DobermanTagProblems; retag: st
 }
 
 /** 整理ルール（MAINTENANCE.md）の無い対象（#9）。対象フォルダがあり、maintenance の欄が無いもの（#237）。 */
-function rowsWithoutMaintenance(overview: DobermanOverview | undefined) {
+function rowsWithoutMaintenance(overview: DobermanOverviewView | undefined) {
   return TARGET_ROWS.filter(({ target }) => {
     const value = overview?.targets[target]
     return value?.folder === true && value.maintenance === undefined
@@ -337,7 +338,7 @@ const RETAG: Record<DobermanSniffTarget, () => string> = {
  * 対象の描き方。整理ルールを使えない旨は整備欄の読み取り（#237）から、整備では直らない物は直近の一括整備の記録の
  * problems（#237）から出す。記録が無ければ問題は出さない（推測で埋めない）。
  */
-function viewOf(target: DobermanSniffTarget, overview: DobermanOverview | undefined, run: DobermanPatrolRun | null | undefined): RowView {
+function viewOf(target: DobermanSniffTarget, overview: DobermanOverviewView | undefined, run: DobermanPatrolRun | null | undefined): RowView {
   const problems = run?.targets[target]?.problems
   return {
     attention: problems !== undefined && hasTagProblems(problems),
