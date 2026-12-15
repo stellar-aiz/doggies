@@ -211,7 +211,7 @@ sequenceDiagram
 - 読むのは個人設定（`~/.doggies/config/settings.json`）だけで、project と組織の設定からは読まない。project の設定は LLM が書き換えられるため、送り先を決めさせない。OS の環境変数 `ANTHROPIC_BASE_URL` も、隔離した子へは渡さない。
 - URL を設定しているあいだ、送る認証は `ANTHROPIC_API_KEY` だけである。`CLAUDE_CODE_OAUTH_TOKEN` と通常ログインの資格情報は送らない。キーが無いときは Claude を起動しない。
 - 受け付けるのは `https://` の URL（自分の PC 宛ての `localhost` / `127.0.0.1` / `::1` だけ `http://` も可）で、資格情報（`user:pass@`）を含む URL は 2 欄とも断る。値が検査に通らないときは Claude を起動せず、既定の Anthropic へも送らない。
-- host 上で動く経路（セットアップ診断の診断ターンとモデル候補の取得）は OS の環境変数を引き継ぐため、OS の環境変数にある `ANTHROPIC_BASE_URL` と `CLAUDE_CODE_OAUTH_TOKEN` を渡さない保証は、隔離した子に限る。
+- host 上で動く経路（セットアップ診断の診断ターンとモデル候補の取得）は OS の環境変数を引き継ぐ。URL を設定しているあいだは、`CLAUDE_CODE_OAUTH_TOKEN` と `ANTHROPIC_AUTH_TOKEN` を空の値で上書きして Claude に渡す（引き継いだ値を使わせない）。個人設定に URL が無いときに、OS の環境変数の `ANTHROPIC_BASE_URL` を渡さない保証は、隔離した子に限る。
 
 ## 7. 本書が保証しないこと
 

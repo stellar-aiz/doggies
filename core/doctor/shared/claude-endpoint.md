@@ -2,7 +2,7 @@
 - `claude_endpoint_resolved` — その run の Claude の送り先（#242）。run ごとに 1 行で、host 側に RunLog がある経路（`shepherd listen` など）に出る。値は載せず、ホスト名だけを残す。
   - `base_url_source` は `user`（個人設定の `llm.claude_base_url`）か `default`（Anthropic へ直接）。`base_url_host` は `user` のときのホスト名。
   - `proxy_source` は `user`（個人設定の `llm.claude_proxy`）、`env`（OS の環境変数）、`none`。`proxy_host` はそのホスト名。**残すのは「この設定を Claude に渡した」ことまで**で、実際にプロキシを通ったかは分からない。通信の成否は `turn_error_result` と CLI の debug ログで読む。
-  - `dropped` に `CLAUDE_CODE_OAUTH_TOKEN` があれば、base URL を設定しているので長命トークンを渡さなかった。
+  - `dropped` は、base URL を設定しているので渡さなかった認証の名前（`CLAUDE_CODE_OAUTH_TOKEN`・`ANTHROPIC_AUTH_TOKEN`）。OS の環境変数にあったものだけが載る。隔離した子には渡さず、host 上の経路では空の値で上書きして渡す。
 - 設定は「設定 → AIプロバイダー → 高度な設定 → 接続設定」の 2 欄。読むのは個人設定だけで、project の `settings.json` に書いても効かない。確かめるなら `doggies settings get llm.claude_base_url` と `doggies settings get llm.claude_proxy`。
 - base URL を設定しているあいだ、送る認証は `ANTHROPIC_API_KEY` だけ。次のときは Claude を起動せずに止まり、この行も出ない。
   - 「Claude の接続先 URL を設定しているあいだは、Anthropic API Key が要ります」— キーが無い。設定 → シークレット設定 → Anthropic API Key に、その接続先のキーを保存する。
