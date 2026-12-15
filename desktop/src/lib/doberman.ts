@@ -350,13 +350,28 @@ export function runDobermanContextProposalStart(options: { repoRoot: string; pro
 }
 
 /**
- * 自動整備（`doberman patrol --auto --json`、#3489）。未整備が無くなるまで CLI が繰り返す。onResult は最後の `patrol_all_completed` の
- * outcome（記録用）と、整備を終えて確認が片付いたときだけ CLI が添える確認日時（#225。送られなければ undefined）。`cancel()` は patrol と同じくプロセスツリーごと落とす。
+ * 一括整備の結果（`patrol_all_completed` の payload。台帳 patrol.json の `last` と同じ形）。outcome が done でも、対象の
+ * state が left（聞き終えても残りがある）・rejected（整理ルールが拒否された）なら整備しきれていない（#226）。checked_at は
+ * 自動整備を終えて確認が片付いたときだけ CLI が添える確認日時（#225。送られなければ undefined、null は記録なし）。
+ * 実行中の整備があって始めなかったときは outcome done・reason running で targets が無い。
+ */
+export type DobermanPatrolAllResult = {
+  outcome: string
+  reason?: string | null
+  targets?: Partial<Record<DobermanSniffTarget, { state: string; reason?: string | null; remaining?: number | null }>>
+  checked_at?: string | null
+}
+
+/**
+ * 一括整備。既定は自動整備（`doberman patrol --auto --json`、#3489）で必要な対象だけ、manual なら利用者が押した
+ * 手動の一括整備（`--all`、#226）で全対象を整備する。未整備が無くなるまで CLI が繰り返す。onResult は最後の
+ * `patrol_all_completed` の payload。`cancel()` は patrol と同じくプロセスツリーごと落とす。
  */
 export function runDobermanAutoPatrol(options: {
   repoRoot: string
   projectDir: string
-  onResult: (outcome: string, checkedAt?: string | null) => void
+  manual?: boolean
+  onResult: (result: DobermanPatrolAllResult) => void
   onClose: () => void
   onError: (error: unknown) => void
 }): { cancel: () => void } {
@@ -365,9 +380,9 @@ export function runDobermanAutoPatrol(options: {
   spawnLlmDoggies({
     repoRoot: options.repoRoot,
     projectDir: options.projectDir,
-    args: ['doberman', 'patrol', '--auto', '--json', '--', options.projectDir],
+    args: ['doberman', 'patrol', options.manual ? '--all' : '--auto', '--json', '--', options.projectDir],
     onEvent: (envelope) => {
-      if (envelope.event === 'patrol_all_completed') options.onResult(envelope.payload.outcome, envelope.payload.checked_at)
+      if (envelope.event === 'patrol_all_completed') options.onResult(envelope.payload)
       if (envelope.event === 'error') options.onError(new Error(envelope.payload.message))
     },
     onClose: options.onClose,

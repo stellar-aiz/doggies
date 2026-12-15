@@ -184,7 +184,7 @@ describe("整備の helper（#3208）", () => {
     const onResult = vi.fn()
     runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", onResult, onClose: vi.fn(), onError: vi.fn() })
     // 整備を終えたときに CLI が添える確認日時も渡す（#225）
-    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith("done", "2026-12-15T10:00:00+09:00"))
+    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ outcome: "done", checked_at: "2026-12-15T10:00:00+09:00" })))
     expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "patrol", "--backend", "codex", "--auto", "--json", "--", "/project"])
   })
 

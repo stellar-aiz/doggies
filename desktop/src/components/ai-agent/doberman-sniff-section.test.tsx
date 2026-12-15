@@ -10,6 +10,7 @@ import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { useDobermanChat } from "@/hooks/useDobermanChat"
 import { applyLanguage } from "@/lib/i18n"
 import type {
+  DobermanPatrolAllResult,
   DobermanDataSniffCounts, DobermanDataPatrolResult, DobermanMinutesPatrolResult, DobermanMinutesStatus, DobermanPatrolResult, DobermanProposalLedger,
   DobermanSniffMaintenance, DobermanSniffTarget, DobermanWorkSniffCounts, DobermanWorkPatrolResult,
 } from "@/lib/doberman"
@@ -32,7 +33,7 @@ const mock = vi.hoisted(() => ({
   /** true なら sniff はすぐ返さず、sniffRuns に積む。 */
   manual: false,
   sniffRuns: [] as SniffRun[],
-  autoPatrols: [] as { onClose: () => void; cancel: ReturnType<typeof vi.fn> }[],
+  autoPatrols: [] as { onClose: () => void; cancel: ReturnType<typeof vi.fn>; manual?: boolean; onResult: (result: DobermanPatrolAllResult) => void }[],
   log: [] as string[],
   due: { due: true, reason: "first" } as { due: boolean; reason: string; checkedAt?: string | null } | Error,
 }))
@@ -54,9 +55,9 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
     if (mock.due instanceof Error) throw mock.due
     return mock.due
   },
-  runDobermanAutoPatrol: (options: { onClose: () => void }) => {
+  runDobermanAutoPatrol: (options: { onClose: () => void; manual?: boolean; onResult: (result: DobermanPatrolAllResult) => void }) => {
     const cancel = vi.fn()
-    mock.autoPatrols.push({ onClose: options.onClose, cancel })
+    mock.autoPatrols.push({ onClose: options.onClose, cancel, manual: options.manual, onResult: options.onResult })
     return { cancel }
   },
   runDobermanPatrolStopped: async () => true,
@@ -200,11 +201,11 @@ describe("整備の欄（#3208）", () => {
     expect(screen.getByRole("button", { name: "整備する" })).toBeTruthy()
   })
 
-  it("AC-6: 未整備が無く目次も最新で、整理ルールもあれば、欄ごと出さない", async () => {
+  it("AC-6: 未整備が無く目次も最新で、整理ルールもあれば、対象の行を出さない（「今すぐ整備する」だけが残る、#226）", async () => {
     mock.status = { unreviewed: [], sniff: { minutes: { ...counts(0, "current").sniff.minutes, maintenance: standardRules("minutes") } } }
-    const { container } = mount()
+    mount()
     await waitFor(() => expect(mock.statusCalls).toBe(1))
-    expect(container.textContent).toBe("")
+    expect(rowNames()).toEqual(["まとめて整備"])
   })
 
   it("数えられなかったら理由を出し、整備は押せない", async () => {
@@ -415,9 +416,9 @@ describe("整備の欄の作業とデータの行（#3250）", () => {
       work: { ...workCounts({ incomplete: 0, index: "unmarked" }), maintenance: standardRules("work") },
       data: { ...dataCounts({ incomplete: 0, index: "current" }), maintenance: standardRules("data") },
     } }
-    const { container } = mount()
+    mount()
     await waitFor(() => expect(mock.statusCalls).toBe(1))
-    expect(container.textContent).toBe("")
+    expect(rowNames()).toEqual(["まとめて整備"])
   })
 
   it("AC-7: 未整備が 1 つの対象だけなら、その行だけを出す", async () => {
@@ -1156,11 +1157,11 @@ describe("目次を開く（#3608）", () => {
     expect(screen.queryByRole("button", { name: "cost" })).toBeNull()
   })
 
-  it("目次が無い・読めなかったときは、欄ごと出さない", async () => {
+  it("目次が無い・読めなかったときは、対象の行を出さない", async () => {
     mock.status = { unreviewed: [], indexes: [] }
     mount()
     await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
-    expect(screen.queryByRole("region", { name: "整備" })).toBeNull()
+    expect(rowNames()).toEqual(["まとめて整備"])
   })
 
   it("英語の表示: 目次を開くボタンを英語で出す", async () => {
@@ -1441,5 +1442,97 @@ describe("整備の欄の最終確認日時（#225）", () => {
     } finally {
       applyLanguage("ja")
     }
+  })
+})
+
+/** 整備の欄の行の名前（#226 で「まとめて整備」の行は常にある）。 */
+function rowNames() {
+  return screen.queryAllByRole("listitem").map(item => item.getAttribute("aria-label"))
+}
+
+describe("今すぐ整備する（#226）", () => {
+  const nothingToDo = () => {
+    mock.status = { unreviewed: [], sniff: { minutes: { ...counts(0, "current").sniff.minutes, maintenance: standardRules("minutes") } } }
+  }
+  const press = async () => fireEvent.click(await screen.findByRole("button", { name: "今すぐ整備する" }))
+  const finish = (result: DobermanPatrolAllResult) => act(() => { mock.autoPatrols[0].onResult(result); mock.autoPatrols[0].onClose() })
+
+  it("AC-5: 未整備が無くても対象・AI の利用・ファイルの移動を常に示し、1 回押すと確認なしで全対象の整備を始める", async () => {
+    nothingToDo()
+    mount()
+    await waitFor(() => expect(mock.statusCalls).toBe(1))
+    const row = screen.getByRole("listitem", { name: "まとめて整備" })
+    expect(within(row).getByText("議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。")).toBeTruthy()
+    await press()
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(mock.autoPatrols.map(run => run.manual)).toEqual([true])
+    expect(screen.getByText("まとめて整備しています")).toBeTruthy()
+    expect((screen.getByRole("button", { name: "今すぐ整備する" }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole("button", { name: "停止" }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it("AC-4: 欄を開くだけでは手動の整備を始めない", async () => {
+    nothingToDo()
+    mount()
+    await waitFor(() => expect(mock.statusCalls).toBe(1))
+    await act(async () => {})
+    expect(mock.autoPatrols).toEqual([])
+  })
+
+  it("AC-2: 対象別の整備中は押せない", async () => {
+    mount()
+    fireEvent.click(await screen.findByRole("button", { name: "整備する" }))
+    expect((screen.getByRole("button", { name: "今すぐ整備する" }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it("AC-3: 完了したら件数を数え直し、終わったことを出す", async () => {
+    nothingToDo()
+    mount()
+    await press()
+    const before = mock.statusCalls
+    finish({ outcome: "done", reason: null, targets: { minutes: { state: "done" }, work: { state: "done" }, data: { state: "done" } } })
+    expect(await screen.findByText("まとめて整備しました。")).toBeTruthy()
+    await waitFor(() => expect(mock.statusCalls).toBe(before + 1))
+    expect((screen.getByRole("button", { name: "今すぐ整備する" }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it("AC-7: 完了でも残り・拒否のある対象は対象ごとに示し、すべて整備したとは言わない", async () => {
+    nothingToDo()
+    mount()
+    await press()
+    finish({ outcome: "done", reason: null, targets: { minutes: { state: "left", reason: "tried_this_run" }, work: { state: "done" }, data: { state: "rejected" } } })
+    expect(await screen.findByText("整備は終わりましたが、整備しきれなかった対象があります: 議事録（残りあり） / データ（整理ルールが受け付けない）")).toBeTruthy()
+    expect(screen.queryByText("まとめて整備しました。")).toBeNull()
+  })
+
+  it.each([
+    ["未完了", { outcome: "unfinished", reason: "provider_limit", targets: { minutes: { state: "done" }, work: { state: "halted" }, data: { state: "pending" } } },
+      "整備を最後まで終えられませんでした（provider_limit）。もう一度押すと続きから整備します。 対象: 作業（途中で停止）"],
+    ["実行中で始めなかった", { outcome: "done", reason: "running" }, "ほかの整備が実行中のため、始めませんでした。"],
+  ] as const)("AC-3: %s は成功として出さず、もう一度押せる", async (_name, result, text) => {
+    nothingToDo()
+    mount()
+    await press()
+    finish(result)
+    expect(await screen.findByText(text)).toBeTruthy()
+    expect(screen.queryByText("まとめて整備しました。")).toBeNull()
+    expect((screen.getByRole("button", { name: "今すぐ整備する" }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it("AC-6: 停止したら停止したことを出す", async () => {
+    nothingToDo()
+    mount()
+    await press()
+    fireEvent.click(screen.getByRole("button", { name: "停止" }))
+    await act(async () => { mock.autoPatrols[0].onClose() })
+    expect(await screen.findByText("停止しました。整備済みの分は残ります。もう一度押すと続きから整備します。")).toBeTruthy()
+  })
+
+  it("英語表示では説明とボタンが英語になる", async () => {
+    applyLanguage("en")
+    nothingToDo()
+    mount()
+    expect(await screen.findByRole("button", { name: "Tidy up now" })).toBeTruthy()
+    expect(screen.getByText("Tidies up minutes, work and data together. Uses AI and may move files according to the tidying rules.")).toBeTruthy()
   })
 })

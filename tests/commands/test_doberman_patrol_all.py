@@ -1022,3 +1022,100 @@ def test_225_due_sends_only_settled_check_times(tmp_path, monkeypatch, children)
     _at(monkeypatch, minutes=90)  # 整備の後の到達は変更なしで、その日時を送る
     assert _invoke(tmp_path, "--due")[1]["checked_at"] == (_NOW + timedelta(minutes=90)).isoformat()
     assert [event["payload"]["settled"] for event in _due_events(tmp_path)] == [True, False, False, False, True]
+
+
+# ---------------------------------------------------------------------------
+# #226: 手動の --all は自動整備の当日停止と確認の記録を変えず、手動と自動をログで分ける
+# ---------------------------------------------------------------------------
+
+
+def _started(project: Path) -> list[dict]:
+    """host の ``patrol_all_started`` の payload（実行の順）。"""
+    runs = sorted((project / ".doggies/logs/doberman").glob("*-patrol-all*"))
+    events = [json.loads(line) for run in runs for line in (run / "events.jsonl").read_text("utf-8").splitlines()]
+    return [e["payload"] for e in events if e["event"] == "patrol_all_started" and e["payload"].get("role") == "host"]
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["done", "unfinished"])
+def test_226_ac6_manual_run_keeps_the_day_stop_of_the_automatic_runs(tmp_path, monkeypatch, children, fails):
+    _seed(tmp_path, minutes=3)
+    _put_ledger(tmp_path, outcome="running", finished_at=None, reason=None)
+    assert _invoke(tmp_path, "--stopped")[1] == {"recorded": True}
+    _use(_Fake(ok=1) if fails else _Fake(), monkeypatch)
+    code, payload = _invoke(tmp_path, "--all")
+    assert (code, payload["outcome"]) == ((1, "unfinished") if fails else (0, "done"))
+    assert (payload["trigger"], payload["auto_stopped_at"]) == ("manual", _NOW.isoformat())
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "stopped_today"
+    # 2 回目の手動も引き継ぎ、翌日には止めない
+    _invoke(tmp_path, "--all")
+    assert _ledger(tmp_path)["auto_stopped_at"] == _NOW.isoformat()
+    _at(monkeypatch, days=1)
+    assert _invoke(tmp_path, "--due")[1]["reason"] != "stopped_today"
+
+
+def test_226_ac6_manual_run_without_a_stop_and_with_a_legacy_stop(tmp_path, monkeypatch, children):
+    _seed(tmp_path, minutes=1)
+    _use(_Fake(), monkeypatch)
+    _invoke(tmp_path, "--all")
+    assert _ledger(tmp_path)["auto_stopped_at"] is None
+    _seed(tmp_path, minutes=2)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "changed"
+    # auto_stopped_at の無い古い台帳の停止も引き継ぐ
+    _put_ledger(tmp_path, outcome="stopped_by_user", stopped_at=_ago(hours=1))
+    _invoke(tmp_path, "--all")
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "stopped_today"
+
+
+def test_226_ac3_manual_run_does_not_touch_the_check_record(tmp_path, monkeypatch, children):
+    _indexed(tmp_path, monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
+    before = (tmp_path / _CHECK).read_bytes()
+    _seed(tmp_path, works=1)
+    _at(monkeypatch, minutes=5)
+    assert _invoke(tmp_path, "--all")[0] == 0
+    assert (tmp_path / _CHECK).read_bytes() == before
+    # 未確認なら未確認のまま
+    other = tmp_path / "other"
+    _seed(other, minutes=1)
+    assert _invoke(other, "--all")[0] == 0
+    assert not (other / _CHECK).exists()
+
+
+def test_226_logs_and_ledger_tell_manual_from_auto(tmp_path, monkeypatch, children, capsys):
+    _seed(tmp_path, minutes=1)
+    _use(_Fake(), monkeypatch)
+    _invoke(tmp_path, "--all")
+    _seed(tmp_path, works=1)
+    _at(monkeypatch, minutes=1)
+    _invoke(tmp_path, "--auto")
+    assert [p["trigger"] for p in _started(tmp_path)] == ["manual", "auto"]
+    assert _ledger(tmp_path)["trigger"] == "auto"
+    capsys.readouterr()
+    run_doctor(str(tmp_path), limit=20, json_output=True)
+    runs = json.loads(capsys.readouterr().out)["runs"]
+    events = [event for run in runs for event in run["events"]]
+    started = [e for e in events if e["event"] == "patrol_all_started" and e.get("role") == "host"]
+    assert sorted(e.get("trigger") for e in started) == ["auto", "manual"]
+
+
+def test_226_ac7_left_and_rejected_are_named_per_target_in_a_done_run(tmp_path, monkeypatch, children):
+    _seed(tmp_path, minutes=3)
+    _use(_Fake(invalid=frozenset({"0"})), monkeypatch)
+    code, payload = _invoke(tmp_path, "--all")
+    assert (code, payload["outcome"]) == (0, "done")
+    assert payload["targets"]["minutes"]["state"] == "left"
+
+
+def test_226_ac6_stopping_a_manual_run_stops_only_that_run(tmp_path, monkeypatch, children):
+    _seed(tmp_path, minutes=1)
+    _put_ledger(tmp_path, outcome="running", finished_at=None, reason=None, trigger="manual", auto_stopped_at=None)
+    assert _invoke(tmp_path, "--stopped")[1] == {"recorded": True}
+    last = _ledger(tmp_path)
+    assert (last["outcome"], last["stopped_at"], last["auto_stopped_at"]) == ("stopped_by_user", _NOW.isoformat(), None)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "resume"
+    # 実行前からの当日停止は手動の停止でも残る
+    earlier = _ago(hours=1)
+    _put_ledger(tmp_path, outcome="running", finished_at=None, reason=None, trigger="manual", auto_stopped_at=earlier)
+    _invoke(tmp_path, "--stopped")
+    assert _ledger(tmp_path)["auto_stopped_at"] == earlier
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "stopped_today"

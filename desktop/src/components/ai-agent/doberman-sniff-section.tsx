@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { pendingRequests, useDobermanChat, type DobermanPatrolCheck, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
+import { pendingRequests, useDobermanChat, type DobermanManualPatrol, type DobermanPatrolCheck, type DobermanPatrolJob } from "@/hooks/useDobermanChat"
 import {
   DOBERMAN_JUDGE_LIMIT, DOBERMAN_PATROL_LIMIT, DOBERMAN_PATROL_LIMITS, isCounted, type DobermanPatrolLimit,
   type DobermanDataSniffCounts, type DobermanDataPatrolResult, type DobermanMinutesSniffCounts, type DobermanMinutesPatrolResult,
@@ -719,15 +719,56 @@ function dismissNote(outcome: 'revision_mismatch' | 'not_pending' | 'busy'): str
 }
 
 /**
+ * 手動の一括整備の終わり方の知らせ（#226）。完了でも残り（left）・拒否（rejected）・途中で止まった（halted）対象は
+ * 対象ごとに名前を出し、すべて整備したとは言わない。
+ */
+function manualPatrolNote(manual: DobermanManualPatrol): { tone: 'muted' | 'error'; text: string } {
+  const states: Record<string, () => string> = {
+    left: () => uiT("残りあり"), rejected: () => uiT("整理ルールが受け付けない"), halted: () => uiT("途中で停止"),
+  }
+  const issues = TARGET_ROWS.flatMap(({ target, label }) => {
+    const state = manual.result?.targets?.[target]?.state
+    return state && states[state] ? [`${label()}（${states[state]()}）`] : []
+  }).join(" / ")
+  const reason = manual.result?.reason ?? manual.result?.outcome ?? manual.error ?? ""
+  switch (manual.status) {
+    case "busy": return { tone: 'muted', text: uiT("ほかの整備が実行中のため、始めませんでした。") }
+    case "stopped": return { tone: 'muted', text: uiT("停止しました。整備済みの分は残ります。もう一度押すと続きから整備します。") }
+    case "failed": return { tone: 'error', text: uiT("整備を実行できませんでした（{{reason}}）。もう一度押すとやり直します。", { reason }) }
+    case "unfinished": return { tone: 'error', text: uiT("整備を最後まで終えられませんでした（{{reason}}）。もう一度押すと続きから整備します。", { reason })
+      + (issues ? ` ${uiT("対象: {{targets}}", { targets: issues })}` : "") }
+    case "completed": return issues
+      ? { tone: 'error', text: uiT("整備は終わりましたが、整備しきれなかった対象があります: {{targets}}", { targets: issues }) }
+      : { tone: 'muted', text: uiT("まとめて整備しました。") }
+  }
+}
+
+/**
+ * 「今すぐ整備する」（#226）。時期・件数・自動整備の設定を問わず、押すと確認なしで全対象を整備する。何をするかは
+ * 押す前から常に書いておく。ほかの整備が動いている間は押せない。
+ */
+function ManualPatrolRow({ manual, disabled, onStart }: { manual?: DobermanManualPatrol; disabled: boolean; onStart: () => void }) {
+  const note = manual && manualPatrolNote(manual)
+  return <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5" aria-label={uiT("まとめて整備")}>
+    <div>
+      <p className="text-sm font-medium">{uiT("まとめて整備")}</p>
+      <p className="text-xs text-muted-foreground">{uiT("議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。")}</p>
+      {note && <StatusNote tone={note.tone} role={note.tone === 'error' ? 'alert' : 'status'}>{note.text}</StatusNote>}
+    </div>
+    <Button size="sm" variant="outline" className="shrink-0" disabled={disabled} onClick={onStart}>{uiT("今すぐ整備する")}</Button>
+  </li>
+}
+
+/**
  * 未整備が無く、整備では直らない物（Issue #94）も MAINTENANCE.md の問題も実行も結果も目次も無い対象の行は出さない。
  * 目次がある対象の行には、整備の結果の有無に依らず「目次を開く」を出す。ルーチンの目次（Issue #94。整備の対象では
- * ない）はルーチンの行にまとめる（#3608）。行が 1 つも無ければ欄ごと出さない。
+ * ない）はルーチンの行にまとめる（#3608）。対象の行が 1 つも無くても、「今すぐ整備する」（#226）があるので欄は出す。
  * 数えている途中（#3434）は全対象の行を出し、確定していない行は「確認中」、確定して未整備の無い行は「未整備はありません」。
  * 実行が完了しなかったら、数えていない対象を数えられなかったとし、欄の頭にそのことを出す。
  */
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, patrolChecks = {}, select, proposalStatus, refreshMinutes, dismissProposal, tidyStatus = {} } = useDobermanChat()
+  const { minutes, patrols, startPatrol, stopPatrol, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrols, patrolChecks = {}, select, proposalStatus, refreshMinutes, dismissProposal, tidyStatus = {} } = useDobermanChat()
   // 「提案を見送る」（Issue #120）の実行中と、見送れなかったときの知らせ。
   const [dismissing, setDismissing] = useState(false)
   const [dismissFailure, setDismissFailure] = useState<{ tone: 'muted' | 'error'; text: string } | null>(null)
@@ -779,7 +820,6 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   // 整理ルールの無い対象（#9）。数えている途中は確定していないので出さない。
   const withoutMaintenance = counting ? [] : rowsWithoutMaintenance(counts)
   const check = patrolChecks[projectDir]
-  if (rows.length === 0 && routinePages.length === 0 && !failed && !autoPatrol && !proposal && !tidy && withoutMaintenance.length === 0 && !maintenanceTargets && !hasCheck(check)) return null
   return (
     <section aria-label={uiT("整備")}>
       <h3 className="px-2 pb-2 text-sm font-medium">{uiT("整備")}</h3>
@@ -789,13 +829,16 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
         : uiT("件数を数え終えられませんでした（{{reason}}）。", { reason: failed.reason })}</StatusNote>}
       {autoPatrol && <div className="mb-2 flex items-center justify-between gap-2 px-2">
         <div className="flex items-baseline gap-1">
-          <p role="status" className="text-xs">{autoPatrol.status === "stopping" ? uiT("停止中…") : uiT("自動で整備しています")}</p>
+          <p role="status" className="text-xs">{autoPatrol.status === "stopping" ? uiT("停止中…")
+            : autoPatrol.manual ? uiT("まとめて整備しています") : uiT("自動で整備しています")}</p>
           <ThinkingIndicator startedAt={autoPatrol.startedAt} />
         </div>
         <Button variant="outline" size="sm" disabled={autoPatrol.status === "stopping"} onClick={() => stopAutoPatrol(projectDir)}>
           {autoPatrol.status === "stopping" ? uiT("停止中…") : uiT("停止")}</Button>
       </div>}
       <ul className="space-y-2">
+        <ManualPatrolRow manual={autoPatrol ? undefined : manualPatrols[projectDir]} disabled={autoPatrol !== undefined || runningTarget !== undefined}
+          onStart={() => startManualPatrol(projectDir)} />
         {(proposal || tidy) && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5">
           <div>
             <p className="text-sm font-medium">{uiT("キーコンテクスト")}</p>

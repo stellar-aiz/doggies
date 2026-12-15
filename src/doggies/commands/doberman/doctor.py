@@ -102,10 +102,10 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
   ``_LEGACY_REASONS``）。イベントから数えた失敗と同じ 1 件が 2 つの名前で並ばない。表に無い名前は書かれたまま出す
 自動整備（``patrol --auto``・``--due``・``--stopped``）は、実行の種類 ``patrol-all``（host と子）・``patrol-due``
 （時期の判定。失敗か ``patrol_source_skipped`` を含む run と、時間を計測した直近の 1 件と、直近の 1 件）・
-``patrol-stop``（利用者の停止の記録）として読む。対象ごと・まとまりごとの件数、止めた理由
-（``consecutive_failures``・``provider_limit``・提供元の混雑（HTTP 429）の ``provider_rate_limited``（#32）・
-子が台帳を書かずに終わった ``child_exit``・呼び出しの失敗が残った ``failures_left``。最後のものだけは後の対象を
-続ける、#3531）、子の終了コード、台帳の読み書きの結果、時期の判定の理由を出す。
+``patrol-stop``（利用者の停止の記録）として読む。``trigger`` で手動と自動を分ける（#226）。対象ごと・まとまりごとの
+件数、止めた理由（``consecutive_failures``・``provider_limit``・提供元の混雑（HTTP 429）の ``provider_rate_limited``
+（#32）・子が台帳を書かずに終わった ``child_exit``・呼び出しの失敗が残った ``failures_left``。最後のものだけは後の
+対象を続ける、#3531）、子の終了コード、台帳の読み書きの結果、時期の判定の理由を出す。
 案件に戻ったときの確認（#223）は ``patrol_due_checked`` で読む。``reason`` が ``recently_checked`` なら、変更なしを
 確認してから 60 分未満なので入力を調べ直さなかった（``patrol_sources_scanned`` が無い）。``checked_age_s`` は直近の
 正常な確認からの経過秒、``previous_reason`` はその確認の判定、``recorded`` は今回の確認を
@@ -124,11 +124,10 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 止めた後に始めなかった 1 件は ``*_failed`` の理由 ``halted``、利用上限で落ちた 1 件は理由 ``provider_limit``、
 提供元の混雑で落ちた 1 件は理由 ``provider_rate_limited`` で出る。
 Desktop の自動整備は applog の ``[doberman-auto-patrol]`` を確認する（doctor は読まない）。
-``arrived``（到達）・``skipped=busy``（整備中）・``due due=… reason=… checked_at=…``（``-`` は前回のまま、#225）・
-``due skipped=busy``・``due_failed detail=…``・``started``・``stop_requested``・``finished outcome=… checked_at=…``（
-``done``・``unfinished``・``stopped``・``closed_without_result``・``failed detail=…``）・``stop_recorded recorded=…``・
-``stop_record_failed detail=…``・``context_tidy_start_failed chat=…``（#3735）・各行の末尾に ``project=`` が付く。
-``arrival_sniff skipped=recently_checked``（#224）は CLI が 60 分未満と答えたので到達での数え直しを頼まなかった。
+``arrived``・``skipped=busy``・``due … checked_at=…``（``-`` は前回のまま、#225）・``due skipped=busy``・``due_failed``
+・``started trigger=auto|manual``・``manual skipped=busy``（#226）・``stop_requested``・``finished [trigger=manual
+status=…] outcome=… checked_at=…``・``stop_recorded``・``stop_record_failed``・``context_tidy_start_failed``（#3735）。
+末尾に ``project=``。``arrival_sniff skipped=recently_checked``（#224）は 60 分未満なので数え直しを頼まなかった。
 Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[doberman-history]`` を確認する（#189）。
 ``started reason=first``（初回・失敗後）・``started reason=retry``（再試行）・``started reason=unlisted``
 （一覧に無い終了済みの会話を選んだ）・``reused``（取得済みの一覧を使い回した）・``skipped=loading``（取得中）・
@@ -396,15 +395,16 @@ for _event in ("patrol_started", "tag_started", "bury_started"):
     _VOCABULARY[_event] = (("target", "role", "mode", "backend", "bury_run"), ("limit", "judge_limit"), (), False)
 # 自動整備（patrol --all、#3489）。始まり（host か子か・対象・まとまりの件数）、まとまりごとと対象ごとの件数、止めた理由
 # （consecutive_failures・provider_limit・provider_rate_limited（#32）・failures_left、#3531）、子の終了、
-# 台帳の読み書き、時期の判定と利用者の停止の記録。
+# 台帳の読み書き、時期の判定と利用者の停止の記録。trigger は手動か自動か、auto_stopped_at は引き継いだ当日停止（#226）。
 # 止めた後に始めなかった 1 件は、各対象の *_failed の理由 halted で出る。
 _PATROL_ALL_COUNTS = ("batch", "batches", "processed", "written", "failed", "remaining", "worked")
-_VOCABULARY["patrol_all_started"] = (("role", "target", "backend", "bury_run"), ("batch",), (), False)
+_PATROL_ALL_STARTED = ("role", "trigger", "target", "backend", "bury_run", "auto_stopped_at")
+_VOCABULARY["patrol_all_started"] = (_PATROL_ALL_STARTED, ("batch",), (), False)
 _VOCABULARY["patrol_all_batch_settled"] = (("target",), _PATROL_ALL_COUNTS, (), False)
 _VOCABULARY["patrol_all_target_settled"] = (("target", "state", "reason"), _PATROL_ALL_COUNTS, (), False)
 _VOCABULARY["patrol_all_halted"] = (("target", "reason"), (), (), True)
 _VOCABULARY["patrol_all_child_exited"] = (("target", "error"), ("rc",), (), False)
-_VOCABULARY["patrol_all_settled"] = (("outcome", "reason"), (), (), False)
+_VOCABULARY["patrol_all_settled"] = (("trigger", "outcome", "reason"), (), (), False)
 _VOCABULARY["patrol_ledger_written"] = (("outcome", "reason"), (), (), False)
 _VOCABULARY["patrol_ledger_unreadable"] = (("reason",), (), (), False)
 _VOCABULARY["patrol_ledger_write_failed"] = (("reason",), (), (), True)
@@ -420,7 +420,7 @@ _VOCABULARY["patrol_check_unreadable"] = (("reason",), (), (), False)
 _VOCABULARY["patrol_check_write_failed"] = (("reason",), (), (), True)
 _VOCABULARY["patrol_source_skipped"] = (("target", "reason", "error"), ("errno", "winerror"), (), False)
 _VOCABULARY["patrol_sources_scanned"] = (("target",), ("entries", "skipped", "elapsed_ms"), (), False)
-_VOCABULARY["patrol_stop_recorded"] = (("outcome",), (), (), False)
+_VOCABULARY["patrol_stop_recorded"] = (("outcome", "trigger"), (), (), False)
 # 議事録の月・年フォルダへの移動（bury、#3205）。移動先のフォルダは to_year / to_month。元と先のパスは project からの
 # 相対で写す（_RELATIVE_PATHS、#3257）。一緒に動いた PDF（with）は名前だけ。
 # LLM を呼ぶ実行では、移動は host の RunLog に残る。confined の子の RunLog は minutes_bury_carried で
