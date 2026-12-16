@@ -30,7 +30,7 @@ import { pendingRequests, useDobermanChat, useSavedTurns, type DobermanTidyStatu
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { useRegisterViewedWork } from "@/hooks/useCompletionNotifications"
 import { useStopOnEscape } from "@/hooks/use-stop-on-escape"
-import { jobRunning, type DobermanTurn } from "@/lib/doberman-jobs"
+import { jobRunning, proposalBusy, type DobermanTurn } from "@/lib/doberman-jobs"
 import type { DobermanKeyContextSize } from "@/lib/doberman"
 import { importedPrompt, promptWithAttachments, splitAttachmentPrompt } from "@/lib/chat-attachments"
 
@@ -257,7 +257,8 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const currentMonth = monthKey(now.getFullYear(), now.getMonth() + 1)
   const { waiting, pinned, historyGroups } = useMemo(() => {
     const rows = new Map<string, Row>((conversations ?? []).map(c => [c.id, { key: c.id, title: c.title, running: false, deletable: true, startedAt: c.started_at }]))
-    for (const current of Object.values(jobs).filter(j => j.projectDir === projectDir && j.turns[0]?.result?.proposal_outcome !== 'no_change')) rows.set(current.chatKey, { ...rows.get(current.chatKey), key: current.chatKey, title: current.title || rows.get(current.chatKey)?.title || (current.turns[0] && splitAttachmentPrompt(current.turns[0].prompt).text) || uiT('新しい会話'), running: jobRunning(current), deletable: true })
+    // 案の無かった生成と、提案のロックを取れず始まらなかった生成（#259）の会話は一覧に出さない
+    for (const current of Object.values(jobs).filter(j => j.projectDir === projectDir && j.turns[0]?.result?.proposal_outcome !== 'no_change' && !(j.turns.length > 0 && j.turns.every(proposalBusy)))) rows.set(current.chatKey, { ...rows.get(current.chatKey), key: current.chatKey, title: current.title || rows.get(current.chatKey)?.title || (current.turns[0] && splitAttachmentPrompt(current.turns[0].prompt).text) || uiT('新しい会話'), running: jobRunning(current), deletable: true })
     // 送信準備中で job がまだ無い会話も一覧に残し、戻った後でも開き直せるようにする（#3384）。
     for (const [pendingKey, dir] of Object.entries(pending)) if (dir === projectDir && !rows.has(pendingKey)) rows.set(pendingKey, { key: pendingKey, title: uiT('会話を準備中…'), running: true, deletable: false })
     if (key && !rows.has(key)) rows.set(key, { key, title: uiT('新しい会話'), running: false, deletable: false })
@@ -378,6 +379,8 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         {thinking && turns.length === 0 && <ThinkingIndicator activity={turn?.stopRequested ? uiT('停止中…') : turn?.activity?.input_hint || turn?.activity?.tool} startedAt={turn?.startedAt} />}
         {(job?.connection === 'starting' || (working && (!job || closed))) && <StatusNote tone="muted" role="status">{uiT('会話を準備中…')}</StatusNote>}
         {job?.connection === 'closing' && <StatusNote tone="muted" role="status">{uiT('会話の終了を確認中…')}</StatusNote>}
+        {/* 返信が提案のロックを取れず始まらなかった（#259）。未送信の行は出さないので理由と次の操作をここで示す。入力は欄に戻る */}
+        {proposalBusy(turn) && <StatusNote tone="caution" role="status">{uiT('提案を作成・修正中のため返信を開始できませんでした。終了後に最新案と入力を確認して再送してください。')}</StatusNote>}
         {(job?.error || (key && errors[key]) || errors.transport) && <StatusNote tone="error">{job?.error || (key && errors[key]) || errors.transport}</StatusNote>}
         {notResumable && <p role="alert">{uiT('この会話を再開できません')}: {saved.resume_reason}</p>}
       </div></ScrollViewport>

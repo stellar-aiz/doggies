@@ -735,6 +735,7 @@
   "会話を始められません。プロジェクトのパスが長すぎます（Windows の 260 文字の上限）。プロジェクトを浅い場所へ移してください。": "The conversation cannot start because the project path is too long (Windows limits paths to 260 characters). Move the project to a shallower folder.",
   "{{label}}: ファイルの変更を確認しました": "{{label}}: File changes observed",
   "{{label}}: ファイルの変更はありません": "{{label}}: No file changes",
+  "提案を作成・修正中のため返信を開始できませんでした。終了後に最新案と入力を確認して再送してください。": "Doberman is creating or revising a proposal, so your reply was not started. When it finishes, check the latest proposal and your message, then send again.",
   "停止しました。途中の回答を保持しています。": "Stopped. The partial response has been kept.",
   "実行時間の上限に達したため停止しました。": "Stopped after reaching the request time limit.",
   "親子の応答回数の上限に達したため停止しました。": "Stopped after the root and child agents reached their combined response limit.",

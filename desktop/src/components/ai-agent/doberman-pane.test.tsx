@@ -409,6 +409,48 @@ it('returns not_sent to the draft and discards stale revisions', async () => {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 160)) })
   expect(screen.queryByRole('button', { name: '生成を停止' })).toBeNull()
 })
+const BUSY_NOTE = '提案を作成・修正中のため返信を開始できませんでした。終了後に最新案と入力を確認して再送してください。'
+const busy = (turn: DobermanJob['turns'][number]) => { turn.status = 'not_sent'; turn.result = { proposal_outcome: 'busy', history_persisted: false } }
+it('#259 AC-2: 送信の応答より先に busy が届いても、理由を示し、送信文を入力欄に一度だけ戻し、自動では送らない', async () => {
+  const original = mock.invoke.getMockImplementation()!
+  mock.invoke.mockImplementation(async (command: string, args?: { request: { chatKey: string; turnKey: string; text: string } }) => {
+    const result = await original(command, args)
+    if (command === 'send_doberman_prompt' && sends().length === 1) {
+      // CLI は提案のロックを取れずにすぐ未送信で返す。poll がこれを先に取り込む
+      busy(mock.jobs[0].turns.at(-1)!); mock.jobs[0].revision++
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
+    return result
+  })
+  mount()
+  typeDraft('反映して')
+  fireEvent.click(sendButton())
+  expect(await screen.findByText(BUSY_NOTE)).toBeTruthy()
+  await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('反映して'))
+  mock.jobs[0].revision++ // 結果を取り直しても重ねて戻さない
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('反映して')
+  expect(sends()).toHaveLength(1)
+  fireEvent.click(sendButton())
+  await waitFor(() => expect(sends()).toHaveLength(2))
+  expect(sends()[1][1]).toMatchObject({ request: { text: '反映して' } })
+  await waitFor(() => expect(screen.queryByText(BUSY_NOTE)).toBeNull())
+})
+it('#259 AC-7: 結果待ちの間に入力した文と、添付参照込みの送信文が一度ずつ残る', async () => {
+  const sentText = importedPrompt('資料を見て', [], [{ relPath: '2_Data/notes.md' } as never])
+  mount()
+  typeDraft(sentText)
+  fireEvent.click(sendButton())
+  await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(''))
+  typeDraft('追記')
+  busy(mock.jobs[0].turns.at(-1)!); mock.jobs[0].revision++
+  await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(`追記\n${sentText}`))
+  mock.jobs[0].revision++
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(`追記\n${sentText}`)
+  expect(screen.getByText(BUSY_NOTE)).toBeTruthy()
+  expect(sends()).toHaveLength(1)
+})
 it('offers another conversation while one is running and keeps the stop target distinct', async () => {
   mount(); await send()
   fireEvent.click(screen.getByRole('button', { name: '新しい会話' }))
