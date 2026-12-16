@@ -11,10 +11,10 @@ import type { DobermanJob } from '@/lib/doberman-jobs'
  */
 export type DobermanAutoPatrolJob = { status: 'running' | 'stopping'; startedAt: number; manual?: boolean }
 /**
- * 手動の整備を受け付けなかった理由（#257）。checking は到達時の時期の問い合わせ中、running は同じ案件の整備の途中、
- * cli_running は CLI がほかの整備の実行中と答えた。retry はもう一度押せる時点で、どれも今の整備が終わった後。
+ * 手動の整備を受け付けなかった理由（#257）。checking は到達時の時期の問い合わせ中、running は同じ案件の整備の途中。
+ * retry はもう一度押せる時点で、どれも今の整備が終わった後。画面は押す前から同じ理由で止める（#260）。
  */
-export type DobermanManualRejection = { reason: 'checking' | 'running' | 'cli_running'; retry: 'after_finish' }
+export type DobermanManualRejection = { reason: 'checking' | 'running'; retry: 'after_finish' }
 export type DobermanManualStart = { accepted: true } | ({ accepted: false } & DobermanManualRejection)
 /**
  * 案件の直近の一括整備（#235）。整備欄はこれだけで結果を描き、件数の数え直しには依らない。
@@ -22,24 +22,35 @@ export type DobermanManualStart = { accepted: true } | ({ accepted: false } & Do
  * （台帳なし・読めない。未実行とは断定しない）、undefined はまだ受け取っていない。failed は問い合わせ自体の失敗で、既知の
  * run は残す。ended は今回の実行が終わりの記録なしで終わったこと（利用者の停止・起動の失敗）で、そのときは前回の run を
  * 今回の結果として見せないよう run を持たない。停止の recorded は CLI の `--stopped` の答え（記録できたか）、error はその失敗。
+ * checking は到達時の問い合わせの答えを待っていること、external は別のプロセスが整備中だと CLI が答えたこと（#260。この
+ * 画面からは終わりを知れない）。どちらも次の問い合わせ・整備の答えで置き換わる。
+ * 持つのは本体の結果だけで、更新案・整理案の終わり方は proposalStatus・tidyStatus が持つ（#260）。ended は案件を開き直しても
+ * 残し、その本体の開始（startedAt）以降に始まった記録が台帳に載ったら、その記録に替える。
  */
 export type DobermanLastPatrol = {
+  checking?: true
+  external?: true
   run?: DobermanPatrolRun | null
   failed?: string
-  ended?: { status: 'stopped'; recorded: boolean | 'error' } | { status: 'failed'; error: string }
+  ended?: { startedAt: number } & ({ status: 'stopped'; recorded: boolean | 'error' } | { status: 'failed'; error: string })
 }
 export type DobermanProposalStatus =
   | { status: DobermanProposalCheck }
   | { status: 'reply_pending'; chatKey: string; consent: DobermanWaiting['consent']; revision?: string | null }
-/** 開いたときの整理の提案（#3735）。checking は裏で作成中、proposed は出し終えて返事を待っている。 */
-export type DobermanTidyStatus = { status: 'checking' } | { status: 'proposed'; chatKey: string; consent: DobermanWaiting['consent'] }
-type DobermanPendingRequest = {
+/** 整理案を作れずに終わった理由。 */
+export type DobermanTidyEnd = 'failed' | 'stopped'
+/**
+ * 裏で作る整理の提案（#3735）。checking は作成中、proposed は出し終えて返事を待っている。failed・stopped は作れずに終わった
+ * こと（#260）で、次の判定が成功するまで残る。
+ */
+export type DobermanTidyStatus = { status: 'checking' | DobermanTidyEnd } | { status: 'proposed'; chatKey: string; consent: DobermanWaiting['consent'] }
+export type DobermanPendingRequest = {
   kind: DobermanWaiting['kind']
   chatKey: string
   consent: DobermanWaiting['consent']
 }
 
-/** 整備の「キーコンテクスト」から開いて返事ができる依頼を、カードの表示順で返す（Issue #121）。 */
+/** 整備の欄から開いて返事ができる依頼を、表示順で返す（Issue #121）。 */
 export function pendingRequests(proposal?: DobermanProposalStatus, tidy?: DobermanTidyStatus): DobermanPendingRequest[] {
   const requests: DobermanPendingRequest[] = []
   if (proposal?.status === 'reply_pending') {
@@ -79,6 +90,10 @@ export type DobermanChatContextType = {
   keyContexts: Partial<Record<string, DobermanKeyContextSize>>
   proposalStatus: Partial<Record<string, DobermanProposalStatus>>
   tidyStatus: Partial<Record<string, DobermanTidyStatus>>
+  /** 裏で生成中の会話（更新案・整理）の鍵。最初のターンが終わるまで持つ（#257）。 */
+  generating: Record<string, { proposal?: string; tidy?: string }>
+  /** 更新案の見送りを処理中の案件（#260。カードと会話の両方が読む）。 */
+  dismissing: Record<string, boolean>
   /**
    * 案件の会話一覧を取る（#189）。取得中なら何もしない。`first`（パネルを表示した）は取得済みの一覧を使い回し、
    * 未取得・失敗だけのときに取る。`retry`（再試行）と `unlisted`（一覧に無い終了済みの会話を選んだ）は取り直す。
@@ -117,11 +132,6 @@ export type DobermanChatContextType = {
    * （予約しない、#257）。止めるのは stopAutoPatrol。
    */
   startManualPatrol: (projectDir: string) => DobermanManualStart
-  /**
-   * 手動の一括整備（#226）を受け付けなかった、または CLI がほかの整備と重なって始めなかった案件と理由（#257）。次に
-   * 受け付けるまで残す。結果・停止・失敗は自動と同じく {@link DobermanLastPatrol} に出し、手動だけの結果は持たない（#235）。
-   */
-  manualPatrolBusy: Record<string, DobermanManualRejection>
   /**
    * projectDir → 直近の一括整備（#235）。到達時の判定（`patrol --due` の last）と一括整備の終わりから得る。判定は同じ
    * 案件の整備の 1 回目の処理なので（#257）、後から届いた判定の答えが新しい記録を戻すことはない。

@@ -327,18 +327,18 @@ describe("今すぐ整備する（#226）", () => {
     const before = mock.reads.length
     finishWith(result)
     await waitFor(() => expect(mock.reads.slice(before)).toEqual(["/a"]))
-    expect(doberman().lastPatrols["/a"]).toEqual(result
-      ? { run: dobermanPatrolAllResult(result).run }
-      : { ended: { status: "failed", error: "closed_without_result" } })
-    expect(doberman().manualPatrolBusy["/a"]).toBeUndefined()
     // 整備は本体と提案の判定の両方が終わってから終わる（#257）
     await waitFor(() => expect(doberman().autoPatrols["/a"]).toBeUndefined())
+    expect(doberman().lastPatrols["/a"]).toEqual(result
+      ? { run: dobermanPatrolAllResult(result).run }
+      : { ended: { startedAt: expect.any(Number) as number, status: "failed", error: "closed_without_result" } })
+    expect(doberman().lastPatrols["/a"]?.external).toBeUndefined()
     expect(mock.log.some(line => line.startsWith(`[doberman-auto-patrol] finished trigger=manual status=${status} `))).toBe(true)
     act(() => doberman().startManualPatrol("/a"))
     expect(manualRuns()).toHaveLength(2)
   })
 
-  it("AC-3・#235: ほかの整備と重なって始まらなければ、直近の結果を残して知らせを出し、次に押すと知らせを消す", async () => {
+  it("AC-3・#235: ほかの整備と重なって始まらなければ、直近の結果を残して知らせを出し、次の整備の結果で知らせを消す", async () => {
     mount()
     act(() => doberman().startManualPatrol("/a"))
     finishWith({ outcome: "done", run_id: "r", targets: { minutes: { state: "done" } } })
@@ -346,34 +346,38 @@ describe("今すぐ整備する（#226）", () => {
     await waitFor(() => expect(doberman().autoPatrols["/a"]).toBeUndefined())
     act(() => doberman().startManualPatrol("/a"))
     act(() => { manualRuns()[1].options.onResult(dobermanPatrolAllResult({ outcome: "done", reason: "running" })); manualRuns()[1].options.onClose() })
-    await waitFor(() => expect(doberman().manualPatrolBusy["/a"]).toEqual({ reason: "cli_running", retry: "after_finish" }))
+    await waitFor(() => expect(doberman().lastPatrols["/a"]?.external).toBe(true))
     expect(doberman().lastPatrols["/a"]?.run?.run_id).toBe("r")
     expect(mock.log.some(line => line.startsWith("[doberman-auto-patrol] finished trigger=manual status=busy "))).toBe(true)
     await waitFor(() => expect(doberman().autoPatrols["/a"]).toBeUndefined())
     act(() => doberman().startManualPatrol("/a"))
     expect(manualRuns()).toHaveLength(3)
-    expect(doberman().manualPatrolBusy["/a"]).toBeUndefined()
+    act(() => { manualRuns()[2].options.onResult(dobermanPatrolAllResult({ outcome: "done", run_id: "r2", targets: {} })); manualRuns()[2].options.onClose() })
+    await waitFor(() => expect(doberman().lastPatrols["/a"]).toEqual({ run: expect.objectContaining({ run_id: "r2" }) }))
   })
 
-  it("AC-2・#236・#257: 自動整備が動いている間に押しても受け付けず、知らせを今回の理由に替える", async () => {
+  it("AC-2・#236・#257: 自動整備が動いている間に押しても受け付けず、理由を返す。前回の知らせは到達の答えで消える", async () => {
     mount()
     act(() => doberman().startManualPatrol("/a"))
     act(() => { manualRuns()[0].options.onResult(dobermanPatrolAllResult({ outcome: "done", reason: "running" })); manualRuns()[0].options.onClose() })
-    await waitFor(() => expect(doberman().manualPatrolBusy["/a"]).toEqual({ reason: "cli_running", retry: "after_finish" }))
+    await waitFor(() => expect(doberman().lastPatrols["/a"]?.external).toBe(true))
     await waitFor(() => expect(doberman().autoPatrols["/a"]).toBeUndefined())
     arrive("/a")
     await waitFor(() => expect(mock.autoPatrols.filter(run => !run.options.manual)).toHaveLength(1))
-    act(() => doberman().startManualPatrol("/a"))
+    // 問い合わせが「実行中」でないと答えたので、前回の知らせは消えている（#260）
+    expect(doberman().lastPatrols["/a"]?.external).toBeUndefined()
+    let started: unknown
+    act(() => { started = doberman().startManualPatrol("/a") })
+    expect(started).toEqual({ accepted: false, reason: "running", retry: "after_finish" })
     expect(manualRuns()).toHaveLength(1)
     expect(mock.log).toContain("[doberman-auto-patrol] manual skipped=busy reason=running project=/a")
-    expect(doberman().manualPatrolBusy["/a"]).toEqual({ reason: "running", retry: "after_finish" })
   })
 
   it("AC-3: 起動に失敗したら失敗として理由を残す", async () => {
     mount()
     act(() => doberman().startManualPatrol("/a"))
     act(() => manualRuns()[0].options.onError(new Error("spawn failed")))
-    await waitFor(() => expect(doberman().lastPatrols["/a"]).toEqual({ ended: { status: "failed", error: "spawn failed" } }))
+    await waitFor(() => expect(doberman().lastPatrols["/a"]).toEqual({ ended: { startedAt: expect.any(Number) as number, status: "failed", error: "spawn failed" } }))
   })
 
   it("AC-6: 手動の停止も落とした後に記録を頼む（当日停止にしないかは CLI が台帳の trigger で決める）", async () => {

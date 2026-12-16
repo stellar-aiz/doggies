@@ -17,6 +17,7 @@ import { ChangeNote, PreflightNote, StatusNote } from "@/components/ai-agent/sta
 import { ChatDeleteAction } from "@/components/ai-agent/chat-delete-action"
 import { ChatDeleteDialog } from "@/components/ai-agent/chat-delete-dialog"
 import { ProjectFileDoc } from "@/components/ai-agent/project-file-doc"
+import { useDobermanSituation } from "@/hooks/use-doberman-view"
 import { DobermanFreeUpDialog } from "@/components/ai-agent/doberman-free-up-dialog"
 import { DobermanSniffSection } from "@/components/ai-agent/doberman-sniff-section"
 import { ProjectMemorySection } from "@/components/ai-agent/project-memory-section"
@@ -30,7 +31,7 @@ import { pendingRequests, useDobermanChat, useSavedTurns, type DobermanTidyStatu
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { useRegisterViewedWork } from "@/hooks/useCompletionNotifications"
 import { useStopOnEscape } from "@/hooks/use-stop-on-escape"
-import { jobRunning, proposalBusy, type DobermanTurn } from "@/lib/doberman-jobs"
+import { jobRunning, proposalBusy, proposalRevisionOf, type DobermanTurn } from "@/lib/doberman-jobs"
 import type { DobermanKeyContextSize } from "@/lib/doberman"
 import { importedPrompt, promptWithAttachments, splitAttachmentPrompt } from "@/lib/chat-attachments"
 
@@ -65,7 +66,7 @@ function ContextChangeNote({ label, changed }: { label: string; changed: boolean
 
 /**
  * 2 ファイルの合計の字数と、文字数上限（#3677）。会話の最初に犬が受け取る量を見せ、AI の挙動を理解できるようにする。
- * 数えるのは CLI（overview・開いたときの判定、#237）。文字数上限を超えたら、開いたときにドーベルマンが整理の案を作り、整備の「キーコンテクスト」に出す（#3735）。
+ * 数えるのは CLI（overview・開いたときの判定、#237）。文字数上限を超えたら、開いたときにドーベルマンが整理の案を作り、整備の欄に出す（#3735）。
  * 作らなかったとき（返事済み・更新案を先に作った等）は、新しい会話の最初の返事で整理を提案する。
  */
 function KeyContextSize({ size, tidy }: { size: DobermanKeyContextSize; tidy?: DobermanTidyStatus }) {
@@ -74,8 +75,8 @@ function KeyContextSize({ size, tidy }: { size: DobermanKeyContextSize; tidy?: D
   return (
     <div className="-mt-2 space-y-0.5">
       <StatusNote tone="muted" role="status">{text}</StatusNote>
-      {size.over && <StatusNote tone="caution" role="status">{tidy
-        ? uiT("文字数上限を超えています（保存はできます）。ドーベルマンの整理の提案は、下の整備の「キーコンテクスト」から見られます。")
+      {size.over && <StatusNote tone="caution" role="status">{tidy?.status === 'checking' || tidy?.status === 'proposed'
+        ? uiT("文字数上限を超えています（保存はできます）。ドーベルマンの整理の提案は、下の「整備」から見られます。")
         : uiT("文字数上限を超えています（保存はできます）。新しい会話で依頼すると、ドーベルマンが最初の返事で整理を提案します。")}</StatusNote>}
       {size.unreadable.length > 0 && <StatusNote tone="caution" role="status">{uiT("読めなかったファイル: {{files}}", { files: size.unreadable.join("・") })}</StatusNote>}
     </div>
@@ -123,7 +124,8 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   // 年月のまとまりの開閉。プロジェクトごとに画面を開いている間だけ覚える。既定は当月と日付不明だけを開く（#183）。
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
   // 一括整備が走っているか（到着時の自動整備 #3636 と「今すぐ整備する」の手動、#236）。終わったときのツリーの読み直しに使う（#3258）。
-  const patrolRunning = !!projectDir && !!state.autoPatrols?.[projectDir]
+  const situation = useDobermanSituation(projectDir)
+  const patrolRunning = situation.headline === 'maintaining'
   const { paths: selectedPaths, toggle: togglePath, clear: clearPaths, refreshTree } = useSelectedPaths()
   const wasPatrolling = useRef(false)
   // 整備はファイルを動かし・書くので、終わったら右のツリーを読み直させる（#3258）。
@@ -223,6 +225,8 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
     })
     return () => cancelAnimationFrame(frame)
   }, [turn?.receivedAt, turn?.turnKey])
+  // 提案のロックをほかの会話・見送りが使っている間だけ送らせない。下書き・閲覧と通常の会話は止めない（#260）。
+  const replyBlock = key ? situation.replyBlock(key, turns) : undefined
   const input = key ? drafts[key] ?? '' : ''
   // 添付の下書きは project と会話ごとに分ける（#3357）。
   const attachmentKey = `${projectDir ?? ''}::${key ?? ''}`
@@ -231,10 +235,9 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const savedAttachments = attachments.entries.flatMap(entry => entry.saved ? [entry.saved] : [])
   // 定型の依頼（更新案・再検討）はここから送る。右ツリーの選択も添付も混ぜない（#3357）。
   const submit = (text: string, reviewMinutes = false, preserveDraft = false, onSent?: () => void) => {
-    if (projectDir && key && text.trim() && !thinking && !working && !notResumable && bodyReady) {
+    if (projectDir && key && text.trim() && !thinking && !working && !notResumable && bodyReady && !replyBlock) {
       submittedConversation.current = conversationKey
-      const revision = [...turns].reverse().find(turn => turn.result?.proposal_revision)?.result?.proposal_revision
-      const visibleRevision = revision ?? (proposalChatKey === key ? "" : undefined)
+      const visibleRevision = proposalRevisionOf(turns) ?? (proposalChatKey === key ? "" : undefined)
       void state.send(projectDir, key, text.trim(), reviewMinutes, preserveDraft, onSent, visibleRevision)
     }
   }
@@ -392,11 +395,14 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           onStop={stop}
           onPaste={event => pasteAttachments(event, attachments.addFiles)}
           header={<>
+            {replyBlock && <StatusNote tone="muted" role="status" className="px-3 pt-1 pb-2">{replyBlock === 'dismissing'
+          ? uiT('提案を見送り中です。終わってから送信してください。入力は残ります。')
+          : uiT('ドーベルマンが提案を作成・修正中です。終わってから送信してください。入力は残ります。')}</StatusNote>}
             {selectedPaths.length > 0 && <SelectedPathChips paths={selectedPaths} onRemove={togglePath} removeLabel="添付から外す" className="px-3 pt-1 pb-2" />}
             <ChatAttachmentChips controls={attachments} />
           </>}
           leading={<ChatAttachmentPicker controls={attachments} />}
-          sendDisabled={(!input.trim() && savedAttachments.length === 0) || attachments.unready || !projectDir || working || notResumable || !bodyReady || (!closed && job?.canSend === false) || job?.connection === 'closing'} />
+          sendDisabled={(!input.trim() && savedAttachments.length === 0) || attachments.unready || !projectDir || working || notResumable || !bodyReady || !!replyBlock || (!closed && job?.canSend === false) || job?.connection === 'closing'} />
         </ChatAttachmentDropZone>
       </div></div>
     </div>

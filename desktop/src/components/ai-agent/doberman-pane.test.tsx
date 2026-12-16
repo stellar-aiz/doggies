@@ -436,6 +436,69 @@ it('#259 AC-2: 送信の応答より先に busy が届いても、理由を示�
   expect(sends()[1][1]).toMatchObject({ request: { text: '反映して' } })
   await waitFor(() => expect(screen.queryByText(BUSY_NOTE)).toBeNull())
 })
+// 提案のロックの取り合い（#260 AC-2）。該当する提案の会話だけを、理由を示して止める。
+const PENDING = { kind: 'proposal', chat_key: 'sk1-proposal', consent: 'apply', revision: 'tk1-shown' } as const
+const savedProposal = () => ({ ...saved('sk1-proposal', '更新案'), turns: [savedTurn('r', '議事録を確認', '提案の内容', 'tk1-shown')] })
+it('#260 AC-2: 見送りの処理中は、その案の会話だけ送信を止めて理由を出す。下書き・閲覧・通常の会話は使え、解除後も自動では送らない', async () => {
+  let finish = () => {}
+  mock.ledger = { waiting: [PENDING] }
+  mock.history.conversations = [savedProposal()]
+  focus.dismissProposal.mockReset().mockImplementation(() => new Promise(resolve => { finish = () => resolve({ outcome: 'busy', chat_key: 'sk1-proposal', message: '' }) }))
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: '提案を見送る' }))
+  expect((screen.getByRole('button', { name: '見送り中…' }) as HTMLButtonElement).disabled).toBe(true)
+  // 通常の会話（ホームの新しい会話）は止めない
+  typeDraft('質問')
+  expect((sendButton() as HTMLButtonElement).disabled).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: '提案を見る' }))
+  expect(await screen.findByText('提案の内容')).toBeTruthy()
+  typeDraft('反映して')
+  expect(screen.getByText('提案を見送り中です。終わってから送信してください。入力は残ります。')).toBeTruthy()
+  expect((sendButton() as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+  await act(async () => finish())
+  await waitFor(() => expect((sendButton() as HTMLButtonElement).disabled).toBe(false))
+  expect(screen.queryByText(/提案を見送り中です/)).toBeNull()
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('反映して')
+  expect(sends()).toHaveLength(0)
+})
+it('#260 AC-2: 返信の処理中はカードの見送りを理由付きで止める。整備の本体だけの実行中は返信できる', async () => {
+  focus.startProposal.mockResolvedValue({ status: 'waiting', waiting: [PENDING] })
+  mock.ledger = { waiting: [PENDING] }
+  mock.history.conversations = [savedProposal()]
+  const job = makeJob('sk1-proposal')
+  job.turns = [{ turnKey: 'tk1-fix', prompt: '直して', text: '', status: 'streaming', startedAt: 1, receivedAt: 0, sent: true, stopRequested: false }]
+  mock.jobs = [job]
+  mount()
+  expect(await screen.findByText('ドーベルマンが提案を作成・修正中です。終わってからもう一度お試しください。')).toBeTruthy()
+  expect((screen.getByRole('button', { name: '提案を見送る' }) as HTMLButtonElement).disabled).toBe(true)
+  job.turns[0] = { ...job.turns[0], status: 'completed', result: { history_persisted: true } }; job.revision++
+  await waitFor(() => expect((screen.getByRole('button', { name: '提案を見送る' }) as HTMLButtonElement).disabled).toBe(false))
+  fireEvent.click(screen.getByRole('button', { name: '今すぐ整備する' }))
+  await waitFor(() => expect(screen.getByText('整備中')).toBeTruthy())
+  fireEvent.click(screen.getByRole('button', { name: '提案を見る' }))
+  await screen.findByText('直して')
+  typeDraft('反映して')
+  await waitFor(() => expect((sendButton() as HTMLButtonElement).disabled).toBe(false))
+})
+it('#260 AC-6: 回答の後の確認が遅れている間は提案欄だけで案内し、案なしとも整備中とも言わない', async () => {
+  let answer: (value: unknown) => void = () => {}
+  focus.startProposal
+    .mockResolvedValueOnce({ status: 'no_proposal', waiting: [PENDING] })
+    .mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+  focus.dismissProposal.mockReset().mockImplementation(async () => {
+    mock.ledger = { waiting: [] }
+    return { outcome: 'dismissed', chat_key: 'sk1-proposal', message: '' }
+  })
+  mock.ledger = { waiting: [PENDING] }
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: '提案を見送る' }))
+  expect(await screen.findByText('議事録を確認中…')).toBeTruthy()
+  for (const text of ['更新提案はありません', '整備中', '整備済み', '確認待ち']) expect(screen.queryByText(text)).toBeNull()
+  await act(async () => answer({ status: 'no_proposal', waiting: [] }))
+  expect(await screen.findByText('更新提案はありません')).toBeTruthy()
+  expect(screen.queryByText('議事録を確認中…')).toBeNull()
+})
 it('#259 AC-7: 結果待ちの間に入力した文と、添付参照込みの送信文が一度ずつ残る', async () => {
   const sentText = importedPrompt('資料を見て', [], [{ relPath: '2_Data/notes.md' } as never])
   mount()
@@ -1034,7 +1097,7 @@ it('実行中の整備は会話中には出さず、「戻る」で戻ったホ�
   expect(screen.queryByRole('button', { name: '今すぐ整備する' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '戻る' }))
   const section = await screen.findByRole('region', { name: '整備' })
-  expect(within(section).getByText('まとめて整備しています')).toBeTruthy()
+  expect(within(section).getByText('整備中')).toBeTruthy()
   fireEvent.click(within(section).getByRole('button', { name: '停止' }))
   expect(within(section).getAllByText('停止中…').length).toBeGreaterThan(0)
 })
@@ -1201,17 +1264,32 @@ it('文字数上限を超えた版の整理の提案を、開いたときに裏�
   const sent = mock.invoke.mock.calls.find(c => c[0] === 'send_doberman_prompt')![1] as { request: { contextProposal?: boolean } }
   expect(sent.request.contextProposal).toBeUndefined()  // 更新案ではなく、ふつうの会話のターン
   expect(screen.queryByText('更新提案はありません')).toBeNull()
-  expect(screen.getByText(/ドーベルマンの整理の提案は、下の整備の「キーコンテクスト」から見られます/)).toBeTruthy()
+  expect(screen.getByText(/ドーベルマンの整理の提案は、下の「整備」から見られます/)).toBeTruthy()
 
   mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }] }
   const job = mock.jobs[0]
   job.turns[0] = { ...job.turns[0], text: '整理の案です', status: 'completed', sent: true, result: { history_persisted: true } }
   job.revision++
-  expect(await screen.findByText('整理の提案があります')).toBeTruthy()
+  expect(await screen.findByText('確認待ち')).toBeTruthy()
   expect(screen.queryByText('整理の案を作成中…')).toBeNull()
   expect(screen.queryByText('更新提案はありません')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '整理の提案を見る' }))
   expect(await screen.findByText('整理の案です')).toBeTruthy()
+})
+it('整理案を作れなかったら、字数の案内は整備欄の案を見るよう勧めず、新しい会話での依頼を勧める（#260）', async () => {
+  mock.status = { unreviewed: [], key_context: { files: { 'charter.md': 6000 }, total: 6000, limit: 5000, over: true, unreadable: [] } }
+  mock.ledger = { waiting: [] }
+  focus.projectPath = '/project'
+  focus.startProposal.mockResolvedValue({ status: 'no_proposal', waiting: [], tidy_start: { chat_key: 'sk1-tidy', text: '整理して' } })
+  mount()
+  expect(await screen.findByText(/下の「整備」から見られます/)).toBeTruthy()
+  await waitFor(() => expect(sentTexts()).toEqual(['整理して']))
+  const job = mock.jobs[0]
+  job.turns[0] = { ...job.turns[0], status: 'failed' }
+  job.revision++
+  expect(await screen.findByText(/整理の案を作成できませんでした/)).toBeTruthy()
+  expect(screen.queryByText(/下の「整備」から見られます/)).toBeNull()
+  expect(screen.getByText(/新しい会話で依頼すると/)).toBeTruthy()
 })
 it('確認済みの案件に戻っても、整備の件数は 0 件と出さず、判定が数えた字数と返事待ちの提案を出す（#224 AC-2・AC-3、#237）', async () => {
   mock.dueReason = 'recently_checked'
@@ -1223,7 +1301,7 @@ it('確認済みの案件に戻っても、整備の件数は 0 件と出さず�
   mount()
   expect(await screen.findByText('2 ファイルの合計 5,200 字（文字数上限 5,000 字）')).toBeTruthy()
   expect(screen.getByText(/文字数上限を超えています/)).toBeTruthy()
-  expect(await screen.findByText('返事待ち')).toBeTruthy()
+  expect(await screen.findByText('確認待ち')).toBeTruthy()
   await act(async () => {})
   // 整備欄は資料を数えない読み取りで 1 回だけ読む（#237）。字数は読み取りが運ばないので判定の字数が残る。
   expect(mock.statusCalls).toBe(1)
@@ -1281,7 +1359,7 @@ it('整理案への最初の返事が終わったら 1 回だけ判定し直す�
 it('整理の提案には、返事をすると Doberman が書き換えると添える（#3735）', async () => {
   mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }] }
   mount()
-  expect(await screen.findByText('整理の提案があります')).toBeTruthy()
+  expect(await screen.findByText('確認待ち')).toBeTruthy()
   expect(screen.getByText('返事をすると、ドーベルマンが合意した分だけ書き換えます')).toBeTruthy()
 })
 
