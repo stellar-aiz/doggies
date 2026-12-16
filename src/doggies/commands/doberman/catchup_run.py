@@ -202,11 +202,12 @@ def review(project: Path, backend_name: str, log: RunLog, *, followup_limit: int
         log.mark_failed("generation_failed")
         errors.print(f"\n生成失敗: {_failure_text(exc)}。提案はありません。")
         return Review("generation_failed")
-    followup = None
     failure = None
+    unread_minutes = selection.status == "partially_unreadable"
     if followup_limit:
         followup = _follow_up(project, unread, result, sources, context, limit=followup_limit, log=log)
         _print_followup(console, followup)
+        unread_minutes = unread_minutes or followup.unreadable
         if followup.added:
             # 選定と同じ並び（日付、ファイル名、パス）に戻す。
             merged = sorted([*sources, *followup.added], key=lambda s: (s.date, Path(s.path).name, s.path))
@@ -225,9 +226,8 @@ def review(project: Path, backend_name: str, log: RunLog, *, followup_limit: int
         console.print(f"\n警告: 追加調査は未完了です。{_failure_text(failure)}。議事録を加える前の結果を示します。")
     _print_stale(console, stale)
     _print_result(console, result)
-    unread_followup = followup is not None and any(item.reason == "unreadable" for item in followup.skipped)
     gaps = {
-        "unread_minutes": selection.status == "partially_unreadable" or unread_followup,
+        "unread_minutes": unread_minutes,
         "unverified_context": bool(unreadable),
         "input_changed": bool(stale),
         "followup_failed": failure is not None,
@@ -285,7 +285,11 @@ def _print_selection(console: Console, selection: catchup_minutes.Selection) -> 
     reasons = [item.reason for item in selection.not_selected]
     if excluded := [f"{text} {reasons.count(key)} 件" for key, text in _EXCLUDED_TEXT.items() if key in reasons]:
         console.print(f"検討しない議事録: {'、'.join(excluded)}")
-    for item in selection.not_selected:
+    _print_unreadable(console, selection.not_selected)
+
+
+def _print_unreadable(console: Console, items: Sequence[catchup_minutes.NotSelected]) -> None:
+    for item in items:
         if text := _UNREADABLE_TEXT.get(item.reason):
             console.print(f"警告: 未検討（{text}）: {item.path}（{item.detail}）")
 
@@ -294,9 +298,7 @@ def _print_followup(console: Console, followup: catchup_followup.Followup) -> No
     """未読の議事録か確認事項が無く、探さなかったときは何も出さない。"""
     if followup.outcome in ("no_candidates", "no_questions"):
         return
-    for item in followup.skipped:
-        if item.reason == "unreadable":
-            console.print(f"警告: 未検討（{_UNREADABLE_TEXT[item.reason]}）: {item.path}（{item.detail}）")
+    _print_unreadable(console, followup.skipped)
     reasons = [item.reason for item in followup.skipped]
     if left := [f"{text} {reasons.count(key)} 件" for key, text in _LEFT_TEXT.items() if key in reasons]:
         console.print(f"追加調査: 確認事項に関係しそうでも加えない議事録: {'、'.join(left)}")

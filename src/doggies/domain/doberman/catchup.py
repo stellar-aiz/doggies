@@ -70,7 +70,7 @@ class Item:
     text: str
     evidence: tuple[Evidence, ...]
     kind: str | None = None  # 確認事項だけ（QUESTION_KINDS）
-    search_terms: tuple[str, ...] = field(default=(), repr=False)  # 確認事項だけ。未読の議事録を探す語
+    search_terms: tuple[str, ...] = ()  # 確認事項だけ。未読の議事録を探す語
 
 
 @dataclass(frozen=True)

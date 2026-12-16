@@ -29,10 +29,14 @@ TERMS = 3
 @dataclass(frozen=True)
 class Followup:
     #: ``added``・``no_terms``（使える検索語が無い）・``no_match``（一致なし）・``too_large``（一致したが、どれも
-    #: 入力の上限に収まらない）
+    #: 入力の上限に収まらない）。探す前に終わった理由（no_candidates・no_questions）は呼び出し側が置く
     outcome: str
     added: tuple[Source, ...] = ()  # 採った順
     skipped: tuple[NotSelected, ...] = ()  # reason は over_limit・too_large・unreadable
+
+    @property
+    def unreadable(self) -> bool:
+        return any(item.reason == "unreadable" for item in self.skipped)
 
 
 def candidates(selection: Selection) -> list[str]:
