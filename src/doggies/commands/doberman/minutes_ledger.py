@@ -176,12 +176,21 @@ def current_bodies(project: Path) -> list[Minutes]:
     return found
 
 
-def read_source(project: Path, relative: str) -> dict:
+class SourceUnreadable(Exception):
+    """議事録の原文を読めない。``reason`` は理由の名前（パスや内容は含めない）。"""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def source_bytes(project: Path, relative: str) -> bytes:
+    """議事録の原文を、場所・リンク・大きさ（128 KiB まで）を確かめて読む。読めなければ ``SourceUnreadable``。"""
     path = Path(relative)
     if not path.is_relative_to(MINUTES_RELDIR) or ".." in path.parts:
-        return {"ok": False, "reason": "path_outside_minutes"}
+        raise SourceUnreadable("path_outside_minutes")
     if path.suffix != ".md" or is_maintenance_file(path.name):
-        return {"ok": False, "reason": "not_minutes"}
+        raise SourceUnreadable("not_minutes")
     try:
         with pinned_directory(project, path.parent) as (directory, fd):
             # Existing minutes names may be Japanese. The filename is a single
@@ -190,19 +199,31 @@ def read_source(project: Path, relative: str) -> dict:
                 records._open_file(directory, fd, path.name, os.O_RDONLY, check=lambda _: None), "rb"
             ) as stream:
                 data = stream.read(128 * 1024 + 1)
-        if len(data) > 128 * 1024:
-            return {"ok": False, "reason": "minutes_too_large"}
-        return {"ok": True, "path": relative, "text": data.decode("utf-8-sig")}
     except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
+        raise SourceUnreadable(type(exc).__name__) from exc
+    if len(data) > 128 * 1024:
+        raise SourceUnreadable("minutes_too_large")
+    return data
+
+
+def read_source(project: Path, relative: str) -> dict:
+    try:
+        return {"ok": True, "path": relative, "text": source_bytes(project, relative).decode("utf-8-sig")}
+    except SourceUnreadable as exc:
+        return {"ok": False, "reason": exc.reason}
+    except UnicodeDecodeError as exc:
         return {"ok": False, "reason": type(exc).__name__}
 
 
-def body_digest(path: Path) -> str:
+def body_version(data: bytes) -> str:
     """議事録の本文（先頭のタグの塊を除く。塊の境は共有の ``read_tag``）のハッシュ。タグを書いても変わらない。"""
-    data = path.read_bytes()
     head_end = read_tag(data, bundled_object_types(), "minutes").head_end
     body = data[head_end:].decode("utf-8").removeprefix("\ufeff")
     return sha256(body.encode("utf-8")).hexdigest()
+
+
+def body_digest(path: Path) -> str:
+    return body_version(path.read_bytes())
 
 
 def is_current(project: Path, minutes: Minutes) -> bool:
