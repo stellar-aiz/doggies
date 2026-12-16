@@ -1183,3 +1183,217 @@ async def test_automatic_check_completes_only_with_a_valid_result(tmp_path, monk
         retry = context_proposals.start(tmp_path)
         context_proposals.begin_generation(tmp_path, retry["chat_key"])
         assert context_proposals.start(tmp_path)["status"] == "checking"
+
+
+_HOLD_PROPOSAL_LOCK = """
+import sys
+from pathlib import Path
+from doggies.commands.doberman.chat_lock import acquire_chat_lock
+from doggies.commands.doberman.context_proposals import PROPOSAL_LOCK_KEY
+with acquire_chat_lock(Path(sys.argv[1]), PROPOSAL_LOCK_KEY):
+    print("held", flush=True)
+    sys.stdin.read()
+"""
+
+
+class _HeldProposalLock:
+    """別のプロセスが提案のロックを持つ（生成・修正・見送りの最中、#259）。"""
+
+    def __init__(self, project: Path):
+        import subprocess
+
+        self.proc = subprocess.Popen(
+            [sys.executable, "-c", _HOLD_PROPOSAL_LOCK, str(project)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+
+    def __enter__(self):
+        assert self.proc.stdout is not None and self.proc.stdout.readline().strip() == "held"
+        return self
+
+    def __exit__(self, *_args):
+        assert self.proc.stdin is not None
+        if not self.proc.stdin.closed:
+            self.proc.stdin.close()
+        assert self.proc.wait(timeout=30) == 0
+
+
+def _proposal_events(capsys) -> list[dict]:
+    return [row for row in events(capsys) if row["event"] in {"turn_completed", "turn_stopped", "turn_failed"}]
+
+
+def _ledger_events(project: Path, name: str) -> list[dict]:
+    rows = [
+        json.loads(line)
+        for run in (project / ".doggies/logs/doberman").glob("*-chat")
+        if (run / "events.jsonl").exists()
+        for line in (run / "events.jsonl").read_text().splitlines()
+    ]
+    return [row for row in rows if row.get("event") == name]
+
+
+def _assert_not_started(project: Path, capsys, trigger: str) -> dict:
+    """#259 AC-1: 提案のロックを取れなかったターンは busy で未開始。失敗にも成功にも数えず、会話は閉じない。"""
+    rows = events(capsys)
+    terminal = [row for row in rows if row["event"] in {"turn_completed", "turn_stopped", "turn_failed"}]
+    assert [row["event"] for row in terminal] == ["turn_stopped"]
+    result = terminal[0]["payload"]
+    assert result["outcome"] == "not_sent" and result["proposal_outcome"] == "busy"
+    assert result["history_persisted"] is False and result["sent"] is False
+    ended = next(row["payload"] for row in rows if row["event"] == "chat_ended")
+    assert ended["reason"] != "turn_failed"
+    busy = _ledger_events(project, "context_proposal_busy")
+    assert [(row["payload"]["trigger"], row["payload"]["turn_key"]) for row in busy] == [(trigger, result["turn_key"])]
+    run = next(
+        run
+        for run in (project / ".doggies/logs/doberman").glob("*-chat")
+        if "context_proposal_busy" in (run / "events.jsonl").read_text()
+    )
+    report = doctor.inspect_run(project, run)
+    names = [entry["event"] for entry in report["events"]]
+    assert "context_proposal_busy" in names and "turn_failed" not in names
+    stopped = next(entry for entry in report["events"] if entry["event"] == "turn_stopped")
+    assert stopped["proposal_outcome"] == "busy"
+    return result
+
+
+@pytest.mark.asyncio
+async def test_generation_without_the_proposal_lock_does_not_start(tmp_path, monkeypatch, capsys):
+    """#259 AC-1・AC-5: 整備からの生成は LLM も議事録の確認も始めず、案・台帳・履歴を変えない。"""
+    from doggies.commands.doberman import context_proposals
+    from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
+
+    folder = tmp_path / MINUTES_RELDIR
+    folder.mkdir(parents=True)
+    (folder / "20261201_existing.md").write_text("old")
+    assert context_proposals.start(tmp_path)["status"] == "baseline"
+    (folder / "20261202_new.md").write_text("new")
+    key = context_proposals.start(tmp_path)["chat_key"]
+    before = (tmp_path / context_proposals.DIRECTORY / context_proposals.NAME).read_bytes()
+
+    async def no_digest(*_args, **_kwargs):
+        raise AssertionError("busy generation must not read minutes")
+
+    monkeypatch.setattr(digest, "write_digests", no_digest)
+    backend = Backend()
+    _install_fakes(monkeypatch, backend=backend)
+    with _HeldProposalLock(tmp_path):
+        await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("確認", context_proposal=True)))
+    _assert_not_started(tmp_path, capsys, "generation")
+    assert backend.prompts == []
+    assert (tmp_path / context_proposals.DIRECTORY / context_proposals.NAME).read_bytes() == before
+    assert len(context_proposals.unconsidered(tmp_path)) == 1
+    assert journal.turns_of(tmp_path, key) == []
+
+
+@pytest.mark.asyncio
+async def test_reply_without_the_proposal_lock_does_not_start_and_keeps_the_chat_open(tmp_path, monkeypatch, capsys):
+    """#259 AC-1・AC-2: 返信は未開始で、案を反映せず、同じ会話で解除後の手動の再送が 1 回で通る。"""
+    from doggies.commands.doberman import context_files, context_proposals
+    from doggies.commands.doberman.context_mcp import DobermanTools
+    from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
+
+    assert context_proposals.start(tmp_path)["status"] == "baseline"
+    minutes = tmp_path / MINUTES_RELDIR
+    minutes.mkdir(parents=True)
+    (minutes / "20261201_meeting.md").write_text("new direction\n")
+    key = context_proposals.start(tmp_path)["chat_key"]
+
+    async def write_digests(_project, targets, **_kwargs):
+        return digest.Digests("new direction", targets, [])
+
+    class ProposalBackend(Backend):
+        async def turn(self, text):
+            if "propose" in text:
+                current = context_files.operate(tmp_path, command="read", path="charter.md")
+                assert DobermanTools(tmp_path, key).call(
+                    "context_file",
+                    {"command": "propose", "path": "charter.md", "expected": current["version"], "text": "approved\n"},
+                )["ok"]
+            return await super().turn(text)
+
+    monkeypatch.setattr(digest, "write_digests", write_digests)
+    backend = ProposalBackend()
+    _install_fakes(monkeypatch, backend=backend)
+    await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("確認", context_proposal=True)))
+    revision = journal.turns_of(tmp_path, key)[0]["proposal_revision"]
+    events(capsys)
+    asked = len(backend.prompts)
+
+    busy, retry = prompt("反映して", proposal_revision=revision), prompt("反映して", proposal_revision=revision)
+    held = _HeldProposalLock(tmp_path)
+
+    async def inputs():
+        yield busy
+        # 未開始の結果が出てからロックを放し、同じ会話で手で送り直す。会話は閉じていない
+        for _ in range(500):
+            if _ledger_events(tmp_path, "context_proposal_busy"):
+                break
+            await asyncio.sleep(0.01)
+        held.__exit__()
+        yield retry
+
+    with held:
+        await chat.run(tmp_path, key, backend_name="claude", commands=inputs(), require_existing=True)
+    rows = events(capsys)
+    terminal = [row["payload"] for row in rows if row["event"] in {"turn_completed", "turn_stopped", "turn_failed"}]
+    assert [(row["turn_key"], row["outcome"], row.get("proposal_outcome")) for row in terminal] == [
+        (busy["turn_key"], "not_sent", "busy"),
+        (retry["turn_key"], "completed", "applied"),
+    ]
+    assert len(backend.prompts) == asked  # 返事は LLM を使わない
+    assert [turn["run_id"] for turn in journal.turns_of(tmp_path, key)][1:] == [retry["turn_key"]]
+    assert (tmp_path / "0_KeyContext/charter.md").read_text() == "approved\n"
+    assert "turn_failed" not in [row["event"] for row in rows]
+
+
+@pytest.mark.asyncio
+async def test_lock_failures_other_than_busy_and_llm_failures_stay_failures(tmp_path, monkeypatch, capsys):
+    """#259 AC-3: ロックの I/O 障害と LLM の障害は busy に読み替えず、理由で追える。"""
+    from doggies.commands.doberman import context_proposals
+    from doggies.commands.doberman.chat_lock import SessionLockError
+    from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
+
+    folder = tmp_path / MINUTES_RELDIR
+    folder.mkdir(parents=True)
+    (folder / "20261201_existing.md").write_text("old")
+    assert context_proposals.start(tmp_path)["status"] == "baseline"
+    (folder / "20261202_new.md").write_text("new")
+    key = context_proposals.start(tmp_path)["chat_key"]
+
+    real_lock = chat.acquire_chat_lock
+
+    def io_failure(project, lock_key):
+        if lock_key != context_proposals.PROPOSAL_LOCK_KEY:
+            return real_lock(project, lock_key)
+        raise SessionLockError("lock_io_failed")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(chat, "acquire_chat_lock", io_failure)
+        _install_fakes(patched, backend=Backend())
+        with pytest.raises(click.ClickException, match="turn_failed"):
+            await chat.run(
+                tmp_path, key, backend_name="claude", commands=commands(prompt("確認", context_proposal=True))
+            )
+    result = _proposal_events(capsys)[-1]["payload"]
+    assert result["outcome"] == "not_sent" and result["reason"] == "SessionLockError"
+    assert result["proposal_outcome"] == "failed"
+    assert _ledger_events(tmp_path, "context_proposal_busy") == []
+
+    async def write_digests(_project, targets, **_kwargs):
+        return digest.Digests("new", targets, [])
+
+    class FailingBackend(Backend):
+        async def turn(self, text):
+            raise RuntimeError("provider down")
+
+    monkeypatch.setattr(digest, "write_digests", write_digests)
+    _install_fakes(monkeypatch, backend=FailingBackend())
+    with pytest.raises(click.ClickException, match="turn_failed"):
+        await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("確認", context_proposal=True)))
+    result = _proposal_events(capsys)[-1]["payload"]
+    assert result["outcome"] == "failed" and result["reason"] == "RuntimeError"
+    assert result["proposal_outcome"] == "failed"
+    assert _ledger_events(tmp_path, "context_proposal_busy") == []

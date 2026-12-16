@@ -5,7 +5,7 @@ import {
   type DobermanConversation, type DobermanHistory, type DobermanSavedTurn, type DobermanPatrolAllResult,
   type DobermanProposalCheck, type DobermanProposalLedger, type DobermanProposalStart,
 } from "@/lib/doberman"
-import { closeDobermanChat, forgetDobermanChat, jobRunning, listDobermanJobs, mergeSnapshot, newKey, sendDobermanContextProposal, sendDobermanPrompt, startDobermanChat, stopDobermanTurn, type DobermanJob } from "@/lib/doberman-jobs"
+import { closeDobermanChat, forgetDobermanChat, jobRunning, listDobermanJobs, mergeSnapshot, newKey, proposalBusy, sendDobermanContextProposal, sendDobermanPrompt, startDobermanChat, stopDobermanTurn, type DobermanJob } from "@/lib/doberman-jobs"
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { useDobermanView } from "@/hooks/use-doberman-view"
 import { appendAppLog } from "@/lib/app-log"
@@ -22,17 +22,19 @@ type Generating = Partial<Record<GenerationKind, string>>
  * 案件ごとの 1 回の整備（#257）。自動は到達時の時期の問い合わせから、手動は「今すぐ整備する」から始まり、今回の本体・
  * 提案の判定・裏で起動した会話（更新案・整理）がすべて終わるまで続く。重複の防止・完了・停止はこれだけを見る。
  * pending は終わっていない処理（`due` 問い合わせ・`body` 本体・`check` 判定・`chat:<鍵>` 生成）とその止め方（止める手段が
- * 無い処理は持たない）、tasks は今回始めた問い合わせ以外の処理の全部、failed は失敗で終わった処理。返事待ち・返信後の整理・
- * 通常の会話は含めない。
+ * 無い処理は持たない）、tasks は今回始めた問い合わせ以外の処理の全部、failed は失敗で終わった処理、notStarted は提案のロックを
+ * 取れず始まらなかった生成（#259。成功にも失敗にも数えない）。返事待ち・返信後の整理・通常の会話は含めない。
  */
 type PatrolRun = {
   projectDir: string; manual: boolean; startedAt: number; stopRequested: boolean
-  pending: Map<string, (() => void) | undefined>; tasks: Set<string>; failed: Set<string>
+  pending: Map<string, (() => void) | undefined>; tasks: Set<string>; failed: Set<string>; notStarted: Set<string>
 }
+/** 処理の終わり方。true は失敗、not_started は始まらなかった（#259）。 */
+type TaskEnd = boolean | 'not_started'
 /** 問い合わせ以外の処理を始めたか。始めていなければ画面には出さず、手動を断る理由は checking になる。 */
 const working = (run: PatrolRun) => run.tasks.size > 0
 function registerRun(runs: Record<string, PatrolRun>, projectDir: string, manual: boolean): PatrolRun {
-  const run: PatrolRun = { projectDir, manual, startedAt: Date.now(), stopRequested: false, pending: new Map(), tasks: new Set(), failed: new Set() }
+  const run: PatrolRun = { projectDir, manual, startedAt: Date.now(), stopRequested: false, pending: new Map(), tasks: new Set(), failed: new Set(), notStarted: new Set() }
   runs[projectDir] = run
   return run
 }
@@ -66,6 +68,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   const requests = useRef(new Set<string>())
   const cancelled = useRef(new Set<string>())
   const restored = useRef(new Set<string>())
+  // 送信中（送信の応答を待つ間）のターンの鍵。未送信の結果が先に届いても、入力欄を空けるまで下書きに戻さない（#259）。
+  const sending = useRef(new Set<string>())
   // 削除した会話の鍵。job の取り込み（accept）は ref で、表示は state で除く（#180。一覧の全件は読み直さない）。
   const deleted = useRef(new Set<string>())
   const [deletedKeys, setDeletedKeys] = useState<ReadonlySet<string>>(() => new Set())
@@ -194,14 +198,15 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     viewRun(run.projectDir)
   }, [viewRun])
   /** 処理の終わり。最後の処理が終わったら整備を終える。持っていない処理（重ねて届いた知らせ）は何もしない。 */
-  const release = useCallback((run: PatrolRun, task: string, failed = false) => {
+  const release = useCallback((run: PatrolRun, task: string, end: TaskEnd = false) => {
     if (!run.pending.delete(task)) return
-    if (failed) run.failed.add(task)
+    if (end === 'not_started') run.notStarted.add(task)
+    else if (end) run.failed.add(task)
     if (run.pending.size > 0) return
     if (patrolRuns.current[run.projectDir] === run) delete patrolRuns.current[run.projectDir]
     viewRun(run.projectDir)
-    const outcome = run.stopRequested ? "stopped" : run.failed.size > 0 ? "failed" : working(run) ? "done" : "idle"
-    autoPatrolLog(run.projectDir)(`run_finished trigger=${run.manual ? "manual" : "auto"} outcome=${outcome} tasks=${[...run.tasks].join(",") || "-"}${run.failed.size ? ` failed=${[...run.failed].join(",")}` : ""}`)
+    const outcome = run.stopRequested ? "stopped" : run.failed.size > 0 ? "failed" : run.notStarted.size > 0 ? "not_started" : working(run) ? "done" : "idle"
+    autoPatrolLog(run.projectDir)(`run_finished trigger=${run.manual ? "manual" : "auto"} outcome=${outcome} tasks=${[...run.tasks].join(",") || "-"}${run.failed.size ? ` failed=${[...run.failed].join(",")}` : ""}${run.notStarted.size ? ` not_started=${[...run.notStarted].join(",")}` : ""}`)
   }, [viewRun])
   // 手動の整備（#226）を受け付けなかった知らせ（#257）。次に受け付けるまで残す。
   const [manualPatrolBusy, setManualPatrolBusy] = useState<DobermanChatContextType["manualPatrolBusy"]>({})
@@ -275,9 +280,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     for (const stop of [...run.pending.values()]) stop?.()
   }, [viewRun])
   /** 整備が起動した会話の最初のターンが終わった（起動できなかったを含む）。整備に属さない会話では何もしない。 */
-  const endRunChat = useCallback((projectDir: string, chatKey: string, failed: boolean) => {
+  const endRunChat = useCallback((projectDir: string, chatKey: string, end: TaskEnd) => {
     const run = patrolRuns.current[projectDir]
-    if (run) release(run, `chat:${chatKey}`, failed)
+    if (run) release(run, `chat:${chatKey}`, end)
   }, [release])
   const projectPath = useOptionalWorkspaceFocus()?.projectPath ?? null
   const accept = useCallback((snapshots: DobermanJob[]) => {
@@ -292,12 +297,19 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (turn && !jobRunning(job) && putGenerating(job.projectDir, 'proposal', job.chatKey, false)) {
         const outcome = turn.result?.proposal_outcome
         const ok = outcome === 'published' || outcome === 'no_change'
-        setCheck(job.projectDir, ok ? 'no_proposal' : 'failed')
+        const busy = proposalBusy(turn)
+        if (busy) {
+          // 提案のロックを取れず始まらなかった（#259）。成功にも失敗にもせず、判定の答えは台帳に任せる。生成の依頼文は
+          // 下書きに戻さず、解除後に再実行も予約しない（未処理の議事録は次の判定が拾う）
+          restored.current.add(turn.turnKey)
+          setChecks(prev => { const next = { ...prev }; delete next[job.projectDir]; return next })
+          autoPatrolLog(job.projectDir)(`context_proposal_start not_started=busy chat=${job.chatKey}`)
+        } else setCheck(job.projectDir, ok ? 'no_proposal' : 'failed')
         if (outcome === 'published') proposalPublished(job.projectDir, job.chatKey, turn.result?.proposal_revision)
-        if (outcome === 'no_change') void closeDobermanChat(job).catch(error => {
+        if (outcome === 'no_change' || busy) void closeDobermanChat(job).catch(error => {
           autoPatrolLog(job.projectDir)(`context_proposal_close_failed detail=${errorText(error)}`)
         })
-        endRunChat(job.projectDir, job.chatKey, !ok)
+        endRunChat(job.projectDir, job.chatKey, busy ? 'not_started' : !ok)
       }
       if (turn && !jobRunning(job) && putGenerating(job.projectDir, 'tidy', job.chatKey, false)) {
         // 最初のターンが終わった。出し終えたかは CLI の台帳が正で、下の読み直し（overview）で行に載る
@@ -323,7 +335,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
         refreshOverview(job.projectDir)
       }
       for (const turn of job.turns) {
-        if (turn.status === 'not_sent' && !restored.current.has(turn.turnKey)) {
+        // 送信中のターンは、送れて入力欄を空けた後に戻す（先に戻すと空ける処理が戻した文を消す、#259）
+        if (turn.status === 'not_sent' && !restored.current.has(turn.turnKey) && !sending.current.has(turn.turnKey)) {
           restored.current.add(turn.turnKey)
           setDrafts(prev => ({ ...prev, [job.chatKey]: [prev[job.chatKey], turn.prompt].filter(Boolean).join('\n') }))
         }
@@ -383,8 +396,14 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     }
     if (cancelled.current.has(key)) return
     if (!bodyReady()) throw new Error(notReady)
-    const sent = await sendDobermanPrompt(job, text, reviewMinutes, proposalRevision)
-    if (!reviewMinutes && !preserveDraft) { setDraft(key, ''); onSent?.() }
+    const turnKey = newKey('tk1')
+    sending.current.add(turnKey)
+    let sent: DobermanJob
+    try {
+      sent = await sendDobermanPrompt(job, text, reviewMinutes, proposalRevision, turnKey)
+      if (!reviewMinutes && !preserveDraft) { setDraft(key, ''); onSent?.() }
+    } finally { sending.current.delete(turnKey) }
+    // 未送信（提案の作成・修正中の busy など）で先に終わっていれば、取り込み済みの新しい job から空けた入力欄へ一度だけ戻る
     accept([sent])
     if (cancelled.current.has(key)) await stopDobermanTurn(sent)
   }), [perform, accept, setDraft])

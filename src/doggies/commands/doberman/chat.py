@@ -25,6 +25,7 @@ from uuid import uuid4
 import click
 from doggies.commands import conversation_folders, chat_shutdown, chat_title
 from doggies.commands.conversation_host import ConversationHost, LocalReply, Turn
+from doggies.commands.turn_control import BeforeSendStopped
 from doggies.commands.doberman import (
     context_mcp,
     context_proposals,
@@ -36,7 +37,7 @@ from doggies.commands.doberman import (
     shutdown,
     stages,
 )
-from doggies.commands.doberman.chat_lock import SessionLockError, acquire_chat_lock, validate_chat_key
+from doggies.commands.doberman.chat_lock import SessionBusy, SessionLockError, acquire_chat_lock, validate_chat_key
 from doggies.commands.doberman.stage_context import StageContext
 from doggies.commands.doberman.turn_context import _build_turn_prompt, _select_review_targets, _snapshot
 from doggies.paths import KEY_CONTEXT_DIR
@@ -122,6 +123,8 @@ class Chat(ConversationHost):
         self._proposal_turn = False
         self._proposal_answer: str | None = None
         self._proposal_lock = None
+        # このターンは提案のロックを取れず始まらなかった（#259）
+        self._proposal_busy = False
         # 整理の会話のこのターンの役割（opening・first_answer・answer、#258）
         self._tidy_role: str | None = None
 
@@ -161,9 +164,22 @@ class Chat(ConversationHost):
         self._reviewed = []
         self._proposal_targets = []
         self._proposal_answer = None
+        self._proposal_busy = False
         self._proposal_turn = turn.context_proposal or context_proposals.managed(self.project, self.key)
         if self._proposal_turn:
-            self._proposal_lock = acquire_chat_lock(self.project, context_proposals.PROPOSAL_LOCK_KEY)
+            try:
+                self._proposal_lock = acquire_chat_lock(self.project, context_proposals.PROPOSAL_LOCK_KEY)
+            except SessionBusy:
+                # 別の生成・修正・見送りが提案を扱っている。返信も整備からの生成もここで「未開始」と決め（#259）、
+                # LLM も台帳も触らずに未送信で返す。会話は閉じない。再送・再実行は予約しない。
+                self._proposal_busy = True
+                context_proposals.event(
+                    "context_proposal_busy",
+                    chat_key=self.key,
+                    turn_key=turn.key,
+                    trigger="generation" if turn.context_proposal else "reply",
+                )
+                raise BeforeSendStopped() from None
             return await self.prepare_proposal(turn, resume)
         self._tidy_role = context_proposals.tidy_turn(self.project, self.key)
         if self._tidy_role == "opening" and self.record.get("title") is None:
@@ -249,6 +265,9 @@ class Chat(ConversationHost):
 
     def _arrival_outcome(self, turn: Turn, outcome: str, proposal_outcome: str | None) -> dict:
         """開いたときの会話（更新案・整理）のターンの結果。desktop はこれで公開・回答を知る。"""
+        if self._proposal_busy:
+            # 提案のロックを取れず始まらなかった（#259）。返信は案内と下書きの復元、生成は整備の未実施に使う
+            return {"proposal_outcome": "busy"}
         if turn.context_proposal:
             return {"proposal_outcome": proposal_outcome or "failed"}
         if resolved := context_proposals.RESOLVED.get(self._proposal_answer or ""):
