@@ -97,6 +97,9 @@ ONBOARD = Path(".doggies/doberman/onboard.json")
 
 def test_onboard_shows_once_and_does_not_affect_manual_catchup(project, run):
     _write(project, Path(".doggies/doberman/context-proposals.json"), '{"pending": "keep"}')
+    # OS によりロックが案件内に残る。初回取得後を基準に、既存ファイルも含めて比較する。
+    with acquire_patrol_lock(project):
+        pass
     before = _files(project)
     result, backend = run({"proposals": [PROPOSAL], "questions": []}, command="onboard")
     assert result.exit_code == 0, (result.output, result.exception)
