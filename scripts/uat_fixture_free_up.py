@@ -1,7 +1,8 @@
 """Projects with and without free-up candidates for desktop UAT (#3209).
 
-``doggies doberman groom`` の規則 1〜4 の候補が並ぶプロジェクトと、候補が 1 件も無いプロジェクトを作る。
-日時は「今」からの相対で、UAT が実際にファイルを消すので、provision のたびにこの 2 つのフォルダだけを作り直す。
+``doggies doberman groom`` の規則 1〜4 の候補が並ぶプロジェクトと、候補が 1 件も無いプロジェクト、規則 4 の候補だけが
+1,063 件並ぶプロジェクト（Issue #281）を作る。
+日時は「今」からの相対で、UAT が実際にファイルを消すので、provision のたびにこの 3 つのフォルダだけを作り直す。
 LLM は使わない。
 
 規則 5（#3364）の会話用フォルダは、fixture HOME の中の専用の一時領域（``free-up-temp``）にだけ作る。利用者の
@@ -25,6 +26,8 @@ from doggies.paths import user_config_dir
 
 PROJECT = "20260101_free-up"
 EMPTY = "20260101_free-up-empty"
+MANY = "20260101_free-up-many"
+MANY_CANDIDATES = 1_063  # 1,062 件を選ぶと、id を引数に並べる渡し方では Windows の上限を超える（Issue #281）
 RATE = 16000
 CONVERSATION_TEMP = "free-up-temp"
 
@@ -172,9 +175,12 @@ def seed(home: Path) -> Path:
     _session(empty, _ts(now, 5), minutes=False, audio_seconds=2, transcription=False)
     _runs(empty, "husky", now, range(1, 4))
 
+    many = _fresh(home, MANY)
+    many_runs = _runs(many, "husky", now, range(31, 31 + 20 + MANY_CANDIDATES))
+
     registry = user_config_dir(home) / "projects.json"
     data = json.loads(registry.read_text(encoding="utf-8"))
-    for path, label in ((project, "free-up"), (empty, "free-up-empty")):
+    for path, label in ((project, "free-up"), (empty, "free-up-empty"), (many, "free-up-many")):
         if not any(Path(row["path"]).resolve() == path.resolve() for row in data["projects"]):
             data["projects"].append({"path": str(path), "name": label})
     registry.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -183,6 +189,7 @@ def seed(home: Path) -> Path:
     payload = {
         "project": str(project),
         "empty_project": str(empty),
+        "many": {"project": str(many), "candidates": MANY_CANDIDATES, "newest_runs": many_runs[:20]},
         "expected_candidates": sorted(
             [
                 f"r1:{e}:onsite.wav",
