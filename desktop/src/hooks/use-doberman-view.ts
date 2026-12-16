@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react"
-import { targetProblem, type DobermanKeyContextSize, type DobermanOverview, type DobermanProposalLedger } from "@/lib/doberman"
+import { targetProblem, type DobermanKeyContextSize, type DobermanOverview, type DobermanProposalCheck, type DobermanProposalLedger } from "@/lib/doberman"
 import { jobRunning, proposalRevisionOf, type DobermanJob, type DobermanTurn } from "@/lib/doberman-jobs"
 import { pendingRequests, useDobermanChat, type DobermanChatContextType, type DobermanPendingRequest } from "@/hooks/useDobermanChat"
 
@@ -70,6 +70,8 @@ export function useDobermanView() {
 /** 提案のロックを使っている処理。working は案の作成・修正（返信の処理）、dismissing は見送り。 */
 type DobermanProposalBlock = "working" | "dismissing"
 
+export type DobermanProposalNote = "tidying" | "tidy_failed" | "tidy_stopped" | "none" | Exclude<DobermanProposalCheck, "no_proposal">
+
 /**
  * 案件の今の状況と、できる操作（#260）。整備欄と提案チャットはどちらもこれを読み、画面では判断し直さない。
  * 保存する状態ではなく、実行中の整備・直近の記録・台帳・会話の job から毎回導出する。
@@ -83,10 +85,10 @@ export type DobermanSituation = {
   /** 返事待ちの案。先頭が主操作の相手。 */
   requests: DobermanPendingRequest[]
   /**
-   * 提案の判定と作成の案内。返事待ちの案は requests が示すので含めない。none（案なし）は、判定がそう答え、ほかの案も
-   * 到達時の問い合わせも残っていないときだけ。整備済みなら言い直さず、問い合わせの失敗・整備の未完了では言い切らない。
+   * 提案の判定と作成の案内（整理案 → 更新案の順）。返事待ちの案は requests が示すので含めない。none（案なし）は、判定がそう答え、ほかの案も
+   * 到達時の問い合わせも残っていないときだけ。整備済みなら言い直さず、問い合わせや本体が失敗・停止で終わったときは言い切らない。
    */
-  proposalNote?: "tidying" | "checking" | "baseline" | "failed" | "none"
+  proposalNotes: DobermanProposalNote[]
   /** 到達時の問い合わせ中。前回の記録を今の結果として見せず、手動の整備も受け付けない（終われば押せる）。 */
   checking: boolean
   /** 更新案を見送れない理由。 */
@@ -113,20 +115,26 @@ export function situationOf(facts: SituationFacts, dir: string): DobermanSituati
     ?? (pendingKey && facts.pending[pendingKey] ? pendingKey : Object.values(facts.jobs).find(replying)?.chatKey)
   const dismissBlock = facts.dismissing[dir] ? "dismissing" : worker ? "working" : undefined
 
-  const note = tidy?.status === "checking" ? "tidying"
-    : !proposal || proposal.status === "reply_pending" ? undefined
-    : proposal.status !== "no_proposal" ? proposal.status
-    : tidy || checking ? undefined : "none"
+  // 整備済みは、本体・更新案・整理案の 3 つの終わり方に問題が無く、確認待ちの案も無いと分かるときだけ。
   const targets = last?.run?.outcome === "done" ? Object.values(last.run.targets) : []
-  const incomplete = !!last?.failed || (last?.outcome !== undefined && last.outcome !== "done")
-  const succeeded = !checking && !incomplete && !last?.external && targets.length > 0 && !targets.some(targetProblem)
-  // 確認待ちの案が無いと言えるのは、判定がそう答えたか、判定は無いが台帳を読み終えたとき。
-  const settled = note === "none" || note === "baseline" || (!proposal && !tidy && !!facts.overviews[dir])
-  const headline = facts.autoPatrols[dir] ? "maintaining" : requests.length > 0 ? "awaiting" : succeeded && settled ? "maintained" : undefined
+  const bodyDone = !checking && !last?.failed && !last?.external && targets.length > 0 && !targets.some(targetProblem)
+  // 更新案が無いと言えるのは、判定がそう答えたか、判定は無いが台帳を読み終えたとき。整理案は、あれば値がある。
+  const proposalDone = proposal ? proposal.status === "no_proposal" || proposal.status === "baseline" : !!facts.overviews[dir]
+  const headline = facts.autoPatrols[dir] ? "maintaining" : requests.length > 0 ? "awaiting" : bodyDone && proposalDone && !tidy ? "maintained" : undefined
+
+  const proposalNotes: DobermanProposalNote[] = []
+  if (tidy?.status === "checking") proposalNotes.push("tidying")
+  else {
+    if (tidy?.status === "failed") proposalNotes.push("tidy_failed")
+    if (tidy?.status === "stopped") proposalNotes.push("tidy_stopped")
+    if (proposal?.status === "no_proposal") {
+      if (!tidy && !checking && !last?.failed && !last?.ended && headline !== "maintained") proposalNotes.push("none")
+    } else if (proposal && proposal.status !== "reply_pending") proposalNotes.push(proposal.status)
+  }
   return {
     headline,
     requests,
-    proposalNote: note === "none" && (headline === "maintained" || incomplete) ? undefined : note,
+    proposalNotes,
     checking,
     dismissBlock,
     replyBlock: (chatKey, turns) => {

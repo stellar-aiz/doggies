@@ -2,12 +2,13 @@ import { useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useDobermanChat, type DobermanLastPatrol, type DobermanPendingRequest } from "@/hooks/useDobermanChat"
-import { useDobermanSituation, type DobermanOverviewView, type DobermanSituation } from "@/hooks/use-doberman-view"
+import { useDobermanSituation, type DobermanOverviewView, type DobermanProposalNote } from "@/hooks/use-doberman-view"
 import {
   hasFailures, targetProblem, type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
   type DobermanPatrolRun, type DobermanPatrolTargetRun, type DobermanSniffTarget, type DobermanTagProblems,
 } from "@/lib/doberman"
 import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 import { StatusNote } from "@/components/ai-agent/status-note"
 import { ThinkingIndicator } from "@/components/ai-agent/thinking-indicator"
 import { MarkdownPreviewDialog } from "@/components/markdown-preview-dialog"
@@ -466,27 +467,13 @@ function runProblemNote(run: DobermanPatrolRun): { tone: "muted" | "error"; text
 }
 
 /**
- * 本体の外（提案の判定・案の作成）で整備全体が終わらなかったこと（#260）。問い合わせの失敗・本体の停止と失敗は、それぞれの
- * 知らせが示すので重ねない。
- */
-function runIncompleteNote({ outcome, failed, ended, run }: DobermanLastPatrol): { tone: "muted" | "error"; text: string } | null {
-  if (failed || ended) return null
-  switch (outcome) {
-    case "failed": return { tone: "error", text: uiT("整備の一部が終わりませんでした。「今すぐ整備する」で、もう一度整備できます。") }
-    case "stopped": return run?.outcome === "stopped_by_user" ? null : { tone: "muted", text: uiT("整備を途中で停止しました。整備済みの分は残ります。") }
-    case "not_started": return { tone: "muted", text: uiT("ほかの提案の処理と重なり、更新案の作成を始められませんでした。「今すぐ整備する」で、もう一度整備できます。") }
-    default: return null
-  }
-}
-
-/**
  * 直近の一括整備（#235）の補足。問題だけを 1 行で出し、対象ごとの内訳は「直近の結果」に畳む（#260）。終わりの記録なしで
  * 終わった今回の実行（停止・失敗）は、前回の記録を今回の結果として見せずに、その旨だけを出す。記録が空（null）は
  * 未実行とも完了とも言わず、問い合わせの失敗とは分けて出す。
  */
 function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
   const { run, failed, ended } = last
-  const notes = [runIncompleteNote(last), run ? runProblemNote(run) : null].filter(note => note !== null)
+  const problem = run && runProblemNote(run)
   return <>
     {failed && <StatusNote tone="error" role="alert">{uiT("整備結果の取得に失敗しました（{{reason}}）。", { reason: failed })}</StatusNote>}
     {ended?.status === "stopped" && <StatusNote tone={ended.recorded === true ? "muted" : "error"} role={ended.recorded === true ? "status" : "alert"}>
@@ -495,7 +482,7 @@ function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
         : uiT("停止の記録に失敗しました。")}</StatusNote>}
     {ended?.status === "failed" && <StatusNote tone="error" role="alert">{uiT("整備が完了しませんでした（{{reason}}）。", { reason: ended.error })}</StatusNote>}
     {run === null && <p role="status" className="text-xs text-muted-foreground">{uiT("整備記録を確認できません")}</p>}
-    {notes.map(({ tone, text }) => <StatusNote key={text} tone={tone} role={tone === "error" ? "alert" : "status"}>{text}</StatusNote>)}
+    {problem && <StatusNote tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>{problem.text}</StatusNote>}
     {run && <details className="text-xs">
       <summary className="cursor-pointer text-muted-foreground">{uiT("直近の結果")}</summary>
       <LastPatrolRun run={run} />
@@ -562,11 +549,15 @@ function StatusCard({ projectDir }: { projectDir: string }) {
 }
 
 /** 提案の判定と作成の案内の文言（#260。どれを出すかは useDobermanSituation が決める）。 */
-const PROPOSAL_NOTE: Record<NonNullable<DobermanSituation["proposalNote"]>, () => string> = {
+const PROPOSAL_NOTE: Record<DobermanProposalNote, () => string> = {
   tidying: () => uiT("整理の案を作成中…"),
   checking: () => uiT("議事録を確認中…"),
   baseline: () => uiT("次回から、追加・変更された議事録を確認します"),
   failed: () => uiT("議事録を確認できませんでした"),
+  stopped: () => uiT("更新案の処理を停止しました。「今すぐ整備する」で、もう一度整備できます。"),
+  not_started: () => uiT("ほかの提案の処理と重なり、更新案の作成を始められませんでした。「今すぐ整備する」で、もう一度整備できます。"),
+  tidy_failed: () => uiT("整理の案を作成できませんでした。「今すぐ整備する」で、もう一度整備できます。"),
+  tidy_stopped: () => uiT("整理の案の作成を停止しました。「今すぐ整備する」で、もう一度整備できます。"),
   none: () => uiT("更新提案はありません"),
 }
 
@@ -579,7 +570,7 @@ const PROPOSAL_NOTE: Record<NonNullable<DobermanSituation["proposalNote"]>, () =
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
   const { overviews, lastPatrols, refreshOverview } = useDobermanChat()
-  const { proposalNote } = useDobermanSituation(projectDir)
+  const { proposalNotes } = useDobermanSituation(projectDir)
   // 「標準のルールを置く」を押したときの行の対象。開いている間は、整備欄が読み直されても入れ替えない。
   const [maintenanceTargets, setMaintenanceTargets] = useState<DobermanSniffTarget[] | null>(null)
   const overview = overviews[projectDir]
@@ -597,9 +588,9 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
       <h3 className="px-2 pb-2 text-sm font-medium">{uiT("整備")}</h3>
       <ul className="space-y-2">
         <StatusCard key={projectDir} projectDir={projectDir} />
-        {proposalNote && <li className="rounded-xl border px-3 py-2.5">
+        {proposalNotes.length > 0 && <li className="rounded-xl border px-3 py-2.5">
           <p className="text-sm font-medium">{uiT("キーコンテクスト")}</p>
-          <p role="status" className="text-xs text-muted-foreground">{PROPOSAL_NOTE[proposalNote]()}</p>
+          {proposalNotes.map(note => <p key={note} role="status" className={cn("text-xs", note === "failed" || note === "tidy_failed" ? "text-destructive" : "text-muted-foreground")}>{PROPOSAL_NOTE[note]()}</p>)}
         </li>}
         {withoutMaintenance.length > 0 && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5" aria-label={uiT("整理ルール")}>
           <div>

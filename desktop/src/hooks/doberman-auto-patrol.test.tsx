@@ -327,11 +327,11 @@ describe("今すぐ整備する（#226）", () => {
     const before = mock.reads.length
     finishWith(result)
     await waitFor(() => expect(mock.reads.slice(before)).toEqual(["/a"]))
-    // 整備は本体と提案の判定の両方が終わってから終わる（#257）。全体の終わり方も残す（#260。未完了は本体の記録が示す）
+    // 整備は本体と提案の判定の両方が終わってから終わる（#257）
     await waitFor(() => expect(doberman().autoPatrols["/a"]).toBeUndefined())
     expect(doberman().lastPatrols["/a"]).toEqual(result
-      ? { run: dobermanPatrolAllResult(result).run, outcome: "done" }
-      : { ended: { status: "failed", error: "closed_without_result" }, outcome: "failed" })
+      ? { run: dobermanPatrolAllResult(result).run }
+      : { ended: { startedAt: expect.any(Number) as number, status: "failed", error: "closed_without_result" } })
     expect(doberman().lastPatrols["/a"]?.external).toBeUndefined()
     expect(mock.log.some(line => line.startsWith(`[doberman-auto-patrol] finished trigger=manual status=${status} `))).toBe(true)
     act(() => doberman().startManualPatrol("/a"))
@@ -377,7 +377,7 @@ describe("今すぐ整備する（#226）", () => {
     mount()
     act(() => doberman().startManualPatrol("/a"))
     act(() => manualRuns()[0].options.onError(new Error("spawn failed")))
-    await waitFor(() => expect(doberman().lastPatrols["/a"]).toEqual({ ended: { status: "failed", error: "spawn failed" } }))
+    await waitFor(() => expect(doberman().lastPatrols["/a"]).toEqual({ ended: { startedAt: expect.any(Number) as number, status: "failed", error: "spawn failed" } }))
   })
 
   it("AC-6: 手動の停止も落とした後に記録を頼む（当日停止にしないかは CLI が台帳の trigger で決める）", async () => {

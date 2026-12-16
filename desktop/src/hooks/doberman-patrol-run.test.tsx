@@ -10,7 +10,7 @@ import { useDobermanChat, type DobermanChatContextType } from "@/hooks/useDoberm
 import { DobermanSniffSection } from "@/components/ai-agent/doberman-sniff-section"
 import { useWorkspaceFocus, type WorkspaceFocusContextType } from "@/hooks/useWorkspaceFocus"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
-import { dobermanPatrolAllResult, type DobermanPatrolAllResult, type DobermanPatrolDue, type DobermanProposalStart } from "@/lib/doberman"
+import { dobermanPatrolAllResult, type DobermanPatrolAllResult, type DobermanPatrolDue, type DobermanPatrolRun, type DobermanProposalStart } from "@/lib/doberman"
 import type { DobermanJob, DobermanTurn } from "@/lib/doberman-jobs"
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void }
@@ -260,7 +260,7 @@ describe("失敗しても残りを追う（#257 AC-3）", () => {
     mount()
     act(() => { doberman().startManualPatrol("/a") })
     act(() => lastOf(mock.bodies, "/a").onError(new Error("spawn failed")))
-    await waitFor(() => expect(doberman().lastPatrols["/a"]).toEqual({ ended: { status: "failed", error: "spawn failed" } }))
+    await waitFor(() => expect(doberman().lastPatrols["/a"]).toEqual({ ended: { startedAt: expect.any(Number) as number, status: "failed", error: "spawn failed" } }))
     expect(doberman().autoPatrols["/a"]).toMatchObject({ status: "running" })
     await act(async () => { lastOf(mock.proposals, "/a").answer.reject(new Error("closed")) })
     expect(doberman().autoPatrols["/a"]).toBeUndefined()
@@ -307,7 +307,7 @@ describe("提案のロックを取れず始まらなかった生成は未実施�
     expect(mock.starts).toEqual(["sk1-proposal"]) // 解除後の自動の再実行はしない
     expect(mock.sends).toEqual(["sk1-proposal"])
     expect(doberman().drafts["sk1-proposal"]).toBeUndefined() // 生成の依頼文を下書きに戻さない
-    expect(doberman().proposalStatus["/a"]?.status).toBe("no_proposal") // 失敗とは出さず、台帳の答えに任せる
+    expect(doberman().proposalStatus["/a"]?.status).toBe("not_started") // 失敗とも案なしとも出さない
   })
 
   it("手動・残処理なし: 最後の生成が始まらずに終わったら整備中が解け、次の手動を受け付ける", async () => {
@@ -348,7 +348,8 @@ describe("一度の停止で今回の整備を止める（#257 AC-5・AC-6）", 
     expect(mock.bodies).toHaveLength(0)
     expect(mock.starts).toEqual([])
     expect(mock.stopped).toEqual([])
-    expect(doberman().lastPatrols["/a"]).toEqual({ run: null, outcome: "stopped" })
+    expect(doberman().lastPatrols["/a"]).toEqual({ run: null })
+    expect([doberman().proposalStatus["/a"]?.status, doberman().tidyStatus["/a"]?.status]).toEqual(["stopped", "stopped"])
     expect(mock.log).toEqual(expect.arrayContaining([
       "[doberman-auto-patrol] due skipped=stopped project=/a",
       "[doberman-auto-patrol] context_tidy_start skipped=stopped chat=sk1-tidy project=/a",
@@ -405,7 +406,8 @@ describe("一度の停止で今回の整備を止める（#257 AC-5・AC-6）", 
     expect(doberman().autoPatrols["/a"]).toMatchObject({ status: "stopping" })
     await finishChat("sk1-proposal", "stopped", "failed")
     expect(doberman().autoPatrols["/a"]).toBeUndefined()
-    expect(doberman().lastPatrols["/a"]).toEqual({ ...last, outcome: "stopped" }) // 完成済みの成果は残し、全体は中断とする
+    expect(doberman().lastPatrols["/a"]).toEqual(last) // 完成済みの成果は残す
+    expect(doberman().proposalStatus["/a"]?.status).toBe("stopped")
     expect(mock.stops).toEqual(["sk1-proposal"]) // 通常の会話は止めない
     expect(doberman().jobs["sk1-user"]?.turns.at(-1)?.status).toBe("streaming") // 終わりを待たない
     expect(runFinished("/a")[0]).toContain("outcome=stopped")
@@ -444,11 +446,10 @@ describe("一度の停止で今回の整備を止める（#257 AC-5・AC-6）", 
   })
 })
 
-// 主表示は本体だけでなく、提案の処理まで含めた整備全体の終わり方で決める（#260）。整備欄を同じ provider に載せて確かめる。
+// 主表示は本体・更新案・整理案の 3 つの終わり方で決める（#260）。整備欄を同じ provider に載せて確かめる。
 describe("整備全体が成功していなければ整備済みと出さない（#260）", () => {
   const NOT_STARTED = /更新案の作成を始められませんでした/
-  const FAILED = /整備の一部が終わりませんでした/
-  const STOPPED = /整備を途中で停止しました/
+  const FAILED = /整理の案を作成できませんでした/
   const NO_PROPOSAL: DobermanProposalStart = { status: "no_proposal", waiting: [] }
   const mountCard = () => {
     view = renderHook(() => ({ focus: useWorkspaceFocus(), doberman: useDobermanChat() }), { wrapper: ({ children }: { children: ReactNode }) =>
@@ -463,12 +464,12 @@ describe("整備全体が成功していなければ整備済みと出さない�
   const manual = () => act(() => { doberman().startManualPatrol("/a") })
   const maintained = () => screen.queryByText("整備済み") !== null
   const noProposal = () => screen.queryByText("更新提案はありません") !== null
-  const arriveAgain = async (proposal?: DobermanProposalStart) => {
+  const arriveAgain = async (proposal?: DobermanProposalStart, last: DobermanPatrolRun = RECORD) => {
     const asked = mock.due.filter(row => row.projectDir === "/a").length
     arrive("/b")
     arrive("/a")
     await waitFor(() => expect(mock.due.filter(row => row.projectDir === "/a")).toHaveLength(asked + 1))
-    await act(async () => { lastOf(mock.due, "/a").answer.resolve({ due: false, reason: "not_yet", last: RECORD, ...(proposal && { proposal }) }) })
+    await act(async () => { lastOf(mock.due, "/a").answer.resolve({ due: false, reason: "not_yet", last, ...(proposal && { proposal }) }) })
     await settle()
   }
   const busyRun = async () => {
@@ -492,7 +493,6 @@ describe("整備全体が成功していなければ整備済みと出さない�
 
   it("更新案がロックの競合で未開始なら未実施と案内する。判定を省いた開き直しでは戻らず、判定し直せば戻る", async () => {
     await busyRun()
-    expect(doberman().proposalStatus["/a"]?.status).toBe("no_proposal") // 正常な「案なし」と提案の状態は同じ
     expect([maintained(), noProposal()]).toEqual([false, false])
     expect(screen.getByText(NOT_STARTED)).toBeTruthy()
     await arriveAgain()
@@ -511,7 +511,7 @@ describe("整備全体が成功していなければ整備済みと出さない�
     await waitFor(() => expect(maintained()).toBe(true))
   })
 
-  it("本体の成功後に整理案の生成が失敗したら、整備の一部が終わらなかったと案内する", async () => {
+  it("本体の成功後に整理案の生成が失敗したら、整理案を作れなかったと案内する", async () => {
     mountCard()
     manual()
     await bodyDone()
@@ -523,8 +523,8 @@ describe("整備全体が成功していなければ整備済みと出さない�
     expect(screen.getByText(FAILED)).toBeTruthy()
   })
 
-  it.each([["整理案", { ...NO_PROPOSAL, tidy_start: TIDY }, "sk1-tidy"], ["更新案", PROPOSAL, "sk1-proposal"]] as const)(
-    "本体の成功後に残った%sの処理を止めたら、中断と案内する", async (_name, answer, chatKey) => {
+  it.each([["整理案", { ...NO_PROPOSAL, tidy_start: TIDY }, "sk1-tidy", /整理の案の作成を停止しました/], ["更新案", PROPOSAL, "sk1-proposal", /更新案の処理を停止しました/]] as const)(
+    "本体の成功後に残った%sの処理を止めたら、中断と案内する", async (_name, answer, chatKey, text) => {
       mountCard()
       manual()
       await bodyDone()
@@ -534,7 +534,7 @@ describe("整備全体が成功していなければ整備済みと出さない�
       await finishChat(chatKey, "stopped", "failed")
       await settle()
       expect([maintained(), noProposal()]).toEqual([false, false])
-      expect(screen.getByText(STOPPED)).toBeTruthy()
+      expect(screen.getByText(text)).toBeTruthy()
     })
 
   it.each([["整備の後", false], ["次の手動の整備の途中", true]] as const)(
@@ -554,6 +554,59 @@ describe("整備全体が成功していなければ整備済みと出さない�
       expect(maintained()).toBe(false)
       expect(screen.getByText(FAILED)).toBeTruthy()
     })
+
+  it("本体が記録を残さず失敗したら、開き直して案なしと判定されても、前回の成功から整備済みに戻さない", async () => {
+    mountCard()
+    manual()
+    act(() => lastOf(mock.bodies, "/a").onError(new Error("spawn failed")))
+    await answerCheck("/a", NO_PROPOSAL)
+    await settle()
+    expect(screen.getByText(/整備が完了しませんでした（spawn failed）/)).toBeTruthy()
+    await arriveAgain(NO_PROPOSAL)
+    expect([maintained(), noProposal()]).toEqual([false, false])
+    expect(screen.getByText(/整備が完了しませんでした（spawn failed）/)).toBeTruthy()
+    // 別の画面・CLI の後の整備が成功していれば、その記録に替わる
+    await arriveAgain(NO_PROPOSAL, { ...RECORD, run_id: "later", started_at: new Date(Date.now() + 60_000).toISOString() })
+    expect(maintained()).toBe(true)
+  })
+
+  it("判定の途中で止めたら、作る案が無くても整備済みと出さない", async () => {
+    mountCard()
+    manual()
+    await bodyDone()
+    act(() => doberman().stopAutoPatrol("/a"))
+    await answerCheck("/a", NO_PROPOSAL)
+    await settle()
+    expect([maintained(), noProposal()]).toEqual([false, false])
+    expect(screen.getByText(/更新案の処理を停止しました/)).toBeTruthy()
+  })
+
+  it("止めた本体から完了の記録が届いても、整備済みではなく停止と示す", async () => {
+    mountCard()
+    manual()
+    await answerCheck("/a", NO_PROPOSAL)
+    act(() => doberman().stopAutoPatrol("/a"))
+    await bodyDone()
+    await waitFor(() => expect(doberman().autoPatrols["/a"]).toBeUndefined())
+    expect(maintained()).toBe(false)
+    expect(screen.getByText(/停止しました。整備済みの分は残ります/)).toBeTruthy()
+  })
+
+  it("整理案と更新案が両方終わらなければ、それぞれを言い分け、一方のやり直しで本体の結果は変わらない", async () => {
+    mountCard()
+    manual()
+    await bodyDone()
+    await answerCheck("/a", { ...PROPOSAL, tidy_start: TIDY })
+    await generating("sk1-proposal")
+    await generating("sk1-tidy")
+    await finishChat("sk1-proposal", "not_sent", "busy")
+    await finishChat("sk1-tidy", "failed")
+    await settle()
+    expect([screen.queryByText(NOT_STARTED), screen.queryByText(FAILED)].every(Boolean)).toBe(true)
+    expect(doberman().lastPatrols["/a"]?.run?.outcome).toBe("done")
+    await arriveAgain(NO_PROPOSAL)
+    expect(maintained()).toBe(true)
+  })
 
   it("問い合わせに失敗したら、更新提案はありませんと言い切らない", async () => {
     mountCard()

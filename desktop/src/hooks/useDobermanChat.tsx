@@ -24,23 +24,26 @@ export type DobermanManualStart = { accepted: true } | ({ accepted: false } & Do
  * 今回の結果として見せないよう run を持たない。停止の recorded は CLI の `--stopped` の答え（記録できたか）、error はその失敗。
  * checking は到達時の問い合わせの答えを待っていること、external は別のプロセスが整備中だと CLI が答えたこと（#260。この
  * 画面からは終わりを知れない）。どちらも次の問い合わせ・整備の答えで置き換わる。
- * outcome は本体だけでなく、提案の判定と裏で作る案（更新案・整理）まで含めた整備全体の終わり方（#257）。案への回答の後に作る
- * 案の失敗・未実施もここに載せる。無いのは、まだ画面が追った整備が無いか、その後の判定がやり直したとき。問い合わせだけで
- * 終わった到達では変えない。
+ * 持つのは本体の結果だけで、更新案・整理案の終わり方は proposalStatus・tidyStatus が持つ（#260）。ended は案件を開き直しても
+ * 残し、その本体の開始（startedAt）以降に始まった記録が台帳に載ったら、その記録に替える。
  */
 export type DobermanLastPatrol = {
   checking?: true
   external?: true
-  outcome?: 'done' | 'failed' | 'stopped' | 'not_started'
   run?: DobermanPatrolRun | null
   failed?: string
-  ended?: { status: 'stopped'; recorded: boolean | 'error' } | { status: 'failed'; error: string }
+  ended?: { startedAt: number } & ({ status: 'stopped'; recorded: boolean | 'error' } | { status: 'failed'; error: string })
 }
 export type DobermanProposalStatus =
   | { status: DobermanProposalCheck }
   | { status: 'reply_pending'; chatKey: string; consent: DobermanWaiting['consent']; revision?: string | null }
-/** 開いたときの整理の提案（#3735）。checking は裏で作成中、proposed は出し終えて返事を待っている。 */
-export type DobermanTidyStatus = { status: 'checking' } | { status: 'proposed'; chatKey: string; consent: DobermanWaiting['consent'] }
+/** 整理案を作れずに終わった理由。 */
+export type DobermanTidyEnd = 'failed' | 'stopped'
+/**
+ * 裏で作る整理の提案（#3735）。checking は作成中、proposed は出し終えて返事を待っている。failed・stopped は作れずに終わった
+ * こと（#260）で、次の判定が成功するまで残る。
+ */
+export type DobermanTidyStatus = { status: 'checking' | DobermanTidyEnd } | { status: 'proposed'; chatKey: string; consent: DobermanWaiting['consent'] }
 export type DobermanPendingRequest = {
   kind: DobermanWaiting['kind']
   chatKey: string

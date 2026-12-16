@@ -1276,6 +1276,21 @@ it('文字数上限を超えた版の整理の提案を、開いたときに裏�
   fireEvent.click(screen.getByRole('button', { name: '整理の提案を見る' }))
   expect(await screen.findByText('整理の案です')).toBeTruthy()
 })
+it('整理案を作れなかったら、字数の案内は整備欄の案を見るよう勧めず、新しい会話での依頼を勧める（#260）', async () => {
+  mock.status = { unreviewed: [], key_context: { files: { 'charter.md': 6000 }, total: 6000, limit: 5000, over: true, unreadable: [] } }
+  mock.ledger = { waiting: [] }
+  focus.projectPath = '/project'
+  focus.startProposal.mockResolvedValue({ status: 'no_proposal', waiting: [], tidy_start: { chat_key: 'sk1-tidy', text: '整理して' } })
+  mount()
+  expect(await screen.findByText(/下の「整備」から見られます/)).toBeTruthy()
+  await waitFor(() => expect(sentTexts()).toEqual(['整理して']))
+  const job = mock.jobs[0]
+  job.turns[0] = { ...job.turns[0], status: 'failed' }
+  job.revision++
+  expect(await screen.findByText(/整理の案を作成できませんでした/)).toBeTruthy()
+  expect(screen.queryByText(/下の「整備」から見られます/)).toBeNull()
+  expect(screen.getByText(/新しい会話で依頼すると/)).toBeTruthy()
+})
 it('確認済みの案件に戻っても、整備の件数は 0 件と出さず、判定が数えた字数と返事待ちの提案を出す（#224 AC-2・AC-3、#237）', async () => {
   mock.dueReason = 'recently_checked'
   mock.status = { unreviewed: [], sniff: { minutes: { incomplete: 9 } } } as unknown as PaneStatus

@@ -75,7 +75,7 @@ function KeyContextSize({ size, tidy }: { size: DobermanKeyContextSize; tidy?: D
   return (
     <div className="-mt-2 space-y-0.5">
       <StatusNote tone="muted" role="status">{text}</StatusNote>
-      {size.over && <StatusNote tone="caution" role="status">{tidy
+      {size.over && <StatusNote tone="caution" role="status">{tidy?.status === 'checking' || tidy?.status === 'proposed'
         ? uiT("文字数上限を超えています（保存はできます）。ドーベルマンの整理の提案は、下の「整備」から見られます。")
         : uiT("文字数上限を超えています（保存はできます）。新しい会話で依頼すると、ドーベルマンが最初の返事で整理を提案します。")}</StatusNote>}
       {size.unreadable.length > 0 && <StatusNote tone="caution" role="status">{uiT("読めなかったファイル: {{files}}", { files: size.unreadable.join("・") })}</StatusNote>}
