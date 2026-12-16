@@ -32,7 +32,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from doggies.commands.doberman import records
-from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
+from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.commands.project_maintenance import config_dir
 from doggies.domain.doberman import definition

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from doggies.commands.doberman import minutes_ledger
+from doggies.commands.doberman import minutes_files
 from doggies.domain.doberman.tag import date_from_name
 
 
@@ -26,14 +26,14 @@ from doggies.domain.doberman.tag import date_from_name
 class SelectedMinutes:
     path: str  # project 相対（posix）
     date: str  # YYYY-MM-DD[THH:MM]
-    sha256: str  # 本文の版（minutes_ledger.body_version）
+    sha256: str  # 本文の版（minutes_files.body_version）
 
 
 @dataclass(frozen=True)
 class NotSelected:
     path: str
     reason: str  # "undated" | "out_of_range" | "over_limit" | "unreadable"
-    detail: str | None = None  # unreadable の理由の名前（minutes_ledger.SourceUnreadable）
+    detail: str | None = None  # unreadable の理由の名前（minutes_files.SourceUnreadable）
 
 
 @dataclass(frozen=True)
@@ -92,7 +92,7 @@ def select(project: Path, *, days: int, limit: int) -> Selection:
 def _candidates(project: Path) -> tuple[list[_Candidate], tuple[NotSelected, ...]]:
     """名前に日付のある議事録（時系列順）と、日付の無いもの。"""
     dated, undated = [], []
-    for file in minutes_ledger._minutes_files(project / minutes_ledger.MINUTES_RELDIR, project):
+    for file in minutes_files.find_minutes(project / minutes_files.MINUTES_RELDIR, project):
         path = file.relative_to(project).as_posix()
         if stamp := date_from_name(file.name):
             dated.append(_Candidate(stamp, file.name, path))
@@ -107,8 +107,8 @@ def _read(project: Path, items: list[_Candidate]) -> tuple[dict[_Candidate, str]
     unreadable: dict[_Candidate, str] = {}
     for item in items:
         try:
-            _, versions[item] = minutes_ledger.read_checked(project, item.path)
-        except minutes_ledger.SourceUnreadable as exc:
+            _, versions[item] = minutes_files.read_checked(project, item.path)
+        except minutes_files.SourceUnreadable as exc:
             unreadable[item] = exc.reason
     return versions, unreadable
 

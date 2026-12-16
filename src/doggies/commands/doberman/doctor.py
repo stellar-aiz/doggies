@@ -678,7 +678,7 @@ def _files(value: object) -> str | list[str] | None:
     return _file(value)
 
 
-# RunLog の議事録・データのパスの起点（``minutes_ledger.MINUTES_RELDIR``・``data_scan.DATA_RELDIR``）。
+# RunLog の議事録・データのパスの起点（``minutes_files.MINUTES_RELDIR``・``data_scan.DATA_RELDIR``）。
 # data_scan・data_tags は LLM の部品まで読み込むので import しない。
 _MINUTES = "1_Communication/Minutes/"
 _DATA = "2_Data/"
