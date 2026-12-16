@@ -370,10 +370,11 @@ class ConversationHost:
                 )
             if not self.closing or self.closing == "stdin_closed":
                 self.after_result(turn, outcome)
-        except BeforeSendStopped:
+        except BeforeSendStopped as exc:
             outcome = "not_sent"
-            reason = turn.control.reason if turn.control.reason == "max_duration_seconds" else None
-            turn.limit_name = reason
+            limit = turn.control.reason if turn.control.reason == "max_duration_seconds" else None
+            turn.limit_name = limit
+            reason = limit or exc.reason
         except TurnBudgetExhausted as exc:
             outcome, text, reason = "stopped", exc.partial_text, "budget_exhausted"
             shutdown_unverified = exc.raw_message.startswith("shutdown_unverified:")

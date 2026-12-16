@@ -116,7 +116,9 @@ const generating = (chatKey: string) => waitFor(() => expect(doberman().jobs[cha
 /** 会話の最初のターンを終える。poll が取り込むまで待つ。 */
 const finishChat = async (chatKey: string, status: DobermanTurn["status"] = "completed", outcome: "published" | "no_change" | "failed" | "busy" = "no_change") => {
   const job = mock.jobs[chatKey]
-  mock.jobs[chatKey] = jobOf(job.projectDir, chatKey, job.revision + 1, [turnOf(status, { proposal_outcome: outcome })])
+  // busy は提案のロックを取れず始まらなかったターン。提案の結果は無く、理由は会話ホストの reason で届く（#259）
+  const result = outcome === "busy" ? { reason: "proposal_busy" } : { proposal_outcome: outcome }
+  mock.jobs[chatKey] = jobOf(job.projectDir, chatKey, job.revision + 1, [turnOf(status, result)])
   await waitFor(() => expect(doberman().jobs[chatKey]?.turns.at(-1)?.status).toBe(status))
 }
 const runFinished = (projectDir: string) => mock.log.filter(line => line.startsWith("[doberman-auto-patrol] run_finished ") && line.endsWith(`project=${projectDir}`))

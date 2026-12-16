@@ -8,7 +8,15 @@ from doggies.services.runlog import current_runlog
 
 
 class BeforeSendStopped(asyncio.CancelledError):
-    """The main conversation prompt has not been submitted."""
+    """The main conversation prompt has not been submitted.
+
+    ``reason`` names why the host stopped before sending (e.g. a dog's lock was busy). The conversation host
+    records it as the ``reason`` of ``turn_stopped``; a user stop carries none.
+    """
+
+    def __init__(self, reason: str | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass

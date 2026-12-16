@@ -410,7 +410,7 @@ it('returns not_sent to the draft and discards stale revisions', async () => {
   expect(screen.queryByRole('button', { name: '生成を停止' })).toBeNull()
 })
 const BUSY_NOTE = '提案を作成・修正中のため返信を開始できませんでした。終了後に最新案と入力を確認して再送してください。'
-const busy = (turn: DobermanJob['turns'][number]) => { turn.status = 'not_sent'; turn.result = { proposal_outcome: 'busy', history_persisted: false } }
+const busy = (turn: DobermanJob['turns'][number]) => { turn.status = 'not_sent'; turn.result = { reason: 'proposal_busy', history_persisted: false } }
 it('#259 AC-2: 送信の応答より先に busy が届いても、理由を示し、送信文を入力欄に一度だけ戻し、自動では送らない', async () => {
   const original = mock.invoke.getMockImplementation()!
   mock.invoke.mockImplementation(async (command: string, args?: { request: { chatKey: string; turnKey: string; text: string } }) => {

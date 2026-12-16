@@ -8,6 +8,7 @@ from collections.abc import Callable
 import pytest
 
 from doggies.commands.conversation_host import ConversationHost, Turn
+from doggies.commands.turn_control import BeforeSendStopped
 from doggies.domain.common.ports import TurnResult
 from doggies.services.llm.backend import TurnBudgetExhausted
 
@@ -118,3 +119,21 @@ async def test_deadline_stops_active_turn_and_preserves_first_reason():
     assert requested[0]["observed"] >= 1800
     terminal = [e for e in log.events if e["name"] == "turn_completed"][0]
     assert terminal["stop_result"] == "limit"
+
+
+class _StoppedHost(_Host):
+    async def prepare_turn(self, turn, resume):
+        raise BeforeSendStopped("lock_busy")
+
+
+@pytest.mark.asyncio
+async def test_stop_before_send_carries_its_reason_without_failing_the_conversation():
+    """犬が送る前に止めた理由は turn_stopped の reason に載る。上限の停止とは区別し、会話は閉じない（#259）。"""
+    host = _StoppedHost(_Log())
+    backend = _Backend()
+    turn = Turn("tk1-" + "3" * 32, "依頼")
+    await host.run_turn(backend, turn)
+    assert not backend.started.is_set()
+    assert host.settled == [("not_sent", "", "lock_busy")]
+    assert turn.limit_name is None
+    assert host.closing is None

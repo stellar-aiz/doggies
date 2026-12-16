@@ -51,7 +51,7 @@ PROPOSAL_DIAGNOSTICS = {
     # dismissed 以外は台帳を変えない。利用者の操作の行き違いなので失敗に数えない。
     "context_proposal_dismiss": (("outcome", "chat_key", "revision", "current_revision"), (), (), False),
     # 会話のターン（返信は trigger reply、整備からの生成は generation）が提案のロックを取れず始まらなかった（#259）。
-    # 同じターンは chat-host の turn_stopped（outcome not_sent、proposal_outcome busy）で終わる。LLM・台帳・履歴は
+    # 同じターンは chat-host の turn_stopped（outcome not_sent、reason proposal_busy）で終わる。LLM・台帳・履歴は
     # 変えず、会話も閉じない。利用者の操作・整備の行き違いなので失敗に数えない。再送・再実行は予約しない。
     "context_proposal_busy": (("chat_key", "turn_key", "trigger"), (), (), False),
     # ``patrol --due`` の中の提案の判定の失敗（reason は例外の型）。確認を記録しないので次の到達で調べ直す（#249）。
@@ -113,6 +113,8 @@ def _draft(state: dict, chat_key: str) -> dict:
 
 #: 更新案の生成・修正と、整備カードからの見送りを直列化する、案件で 1 つのロックの鍵（Issue #120）。
 PROPOSAL_LOCK_KEY = "sk1-00000000000000000000000000000000"
+# 提案のロックを取れず始まらなかったターンの、会話ホストの turn_stopped の reason（#259）
+PROPOSAL_BUSY = "proposal_busy"
 TITLE = "キーコンテクストの更新案"
 TIDY_TITLE = "キーコンテクストの整理"
 TIDY_PROMPT = "キーコンテクストが文字数上限を超えています。整理の案を示してください"

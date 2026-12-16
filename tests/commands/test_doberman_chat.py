@@ -1240,7 +1240,8 @@ def _assert_not_started(project: Path, capsys, trigger: str) -> dict:
     terminal = [row for row in rows if row["event"] in {"turn_completed", "turn_stopped", "turn_failed"}]
     assert [row["event"] for row in terminal] == ["turn_stopped"]
     result = terminal[0]["payload"]
-    assert result["outcome"] == "not_sent" and result["proposal_outcome"] == "busy"
+    assert result["outcome"] == "not_sent" and result["reason"] == "proposal_busy"
+    assert "proposal_outcome" not in result  # 実行していないので提案の結果は無い
     assert result["history_persisted"] is False and result["sent"] is False
     ended = next(row["payload"] for row in rows if row["event"] == "chat_ended")
     assert ended["reason"] != "turn_failed"
@@ -1255,7 +1256,7 @@ def _assert_not_started(project: Path, capsys, trigger: str) -> dict:
     names = [entry["event"] for entry in report["events"]]
     assert "context_proposal_busy" in names and "turn_failed" not in names
     stopped = next(entry for entry in report["events"] if entry["event"] == "turn_stopped")
-    assert stopped["proposal_outcome"] == "busy"
+    assert stopped["reason"] == "proposal_busy"
     return result
 
 
@@ -1339,9 +1340,9 @@ async def test_reply_without_the_proposal_lock_does_not_start_and_keeps_the_chat
         await chat.run(tmp_path, key, backend_name="claude", commands=inputs(), require_existing=True)
     rows = events(capsys)
     terminal = [row["payload"] for row in rows if row["event"] in {"turn_completed", "turn_stopped", "turn_failed"}]
-    assert [(row["turn_key"], row["outcome"], row.get("proposal_outcome")) for row in terminal] == [
-        (busy["turn_key"], "not_sent", "busy"),
-        (retry["turn_key"], "completed", "applied"),
+    assert [(row["turn_key"], row["outcome"], row.get("reason"), row.get("proposal_outcome")) for row in terminal] == [
+        (busy["turn_key"], "not_sent", "proposal_busy", None),
+        (retry["turn_key"], "completed", None, "applied"),
     ]
     assert len(backend.prompts) == asked  # 返事は LLM を使わない
     assert [turn["run_id"] for turn in journal.turns_of(tmp_path, key)][1:] == [retry["turn_key"]]
