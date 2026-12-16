@@ -57,7 +57,7 @@ _FAILURE_TEXT = tagging.REASON_TEXT | {
     "call_failed": "AI の呼び出しに失敗しました",
     "timeout": "AI の応答が決まった時間内にありませんでした",
 }
-_REJECTED_TEXT = "AI の答えが検証を通りませんでした（引用が原文と一致しないなど）"
+_REJECTED_TEXT = "AI の答えが検証を通りませんでした（根拠に指定した行が議事録に無いなど）"
 
 
 def _read_context(project: Path) -> tuple[dict[str, str], list[str]]:

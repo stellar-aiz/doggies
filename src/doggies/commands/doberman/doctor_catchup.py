@@ -12,7 +12,11 @@
   ``questions``・``stale``（変わった資料）を持つ。``no_minutes`` は資料なし。``all_unreadable`` と
   ``generation_failed`` は失敗に数える。生成の失敗の ``reason`` は ``input_too_large``（``input_bytes`` と
   ``limit_bytes``）・``timeout``・``call_failed``（``detail`` は例外の型）・``provider_limit``・
-  ``provider_rate_limited`` と、応答の不採用（``quote_mismatch`` など。破れた場所は ``place``）
+  ``provider_rate_limited`` と、応答の不採用（破れた場所は ``place``）。根拠の指定の誤りは
+  ``unknown_source``（その番号の議事録が無い）・``line_out_of_range``（行が議事録の外）・``reversed_lines``（開始が終了より
+  後）・``blank_quote``（空白だけの行）で、AI が指定した ``source``・``start_line``・``end_line`` と、その議事録の行数
+  ``line_count`` を持つ（``source`` は ``catchup_selected`` の ``paths`` の何番目か）。ほかは ``missing_evidence``
+  （根拠が足りない）・``current_mismatch``（今の記述が基本文脈に無い）・``blank_text``・``invalid_output``（形の誤り）
 
 ``catchup_finished`` が無ければ途中で止まっている。LLM の応答は原文の引用を含むので ``events.jsonl`` にも書かず、
 落とした欄の名前だけが ``omitted`` に残る。
@@ -28,7 +32,19 @@ VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], b
     "catchup_input_changed": (("reason",), (), (), False),
     "catchup_finished": (
         ("outcome", "reason", "detail"),
-        ("proposals", "questions", "stale", "input_bytes", "limit_bytes", "waited_seconds", "limit_seconds"),
+        (
+            "proposals",
+            "questions",
+            "stale",
+            "input_bytes",
+            "limit_bytes",
+            "waited_seconds",
+            "limit_seconds",
+            "source",
+            "start_line",
+            "end_line",
+            "line_count",
+        ),
         (),
         False,
     ),

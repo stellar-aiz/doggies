@@ -28,9 +28,9 @@ PROPOSAL = {
     "field": "scope",
     "current": CURRENT,
     "text": "- 対象は関東の店舗",
-    "evidence": [{"source": 2, "quote": QUOTE}],
+    "evidence": [{"source": 2, "start_line": 1, "end_line": 1}],
 }
-MISQUOTED = PROPOSAL | {"evidence": [{"source": 1, "quote": QUOTE}]}  # 別の議事録の文
+MISCITED = PROPOSAL | {"evidence": [{"source": 1, "start_line": 1, "end_line": 2}]}  # 2 行目は無い
 QUESTION = {
     "kind": "missing_information",
     "field": "period",
@@ -122,7 +122,7 @@ def test_result_is_shown_with_its_grounds(project, run):
     assert "検討する議事録: 2 件（2026-04-01 10:00 〜 2026-06-01）" in out
     assert "結果: 提案あり（提案 1 件、要確認 1 件）" in out
     assert f"今の記述:\n    {CURRENT}\n" in out
-    assert f"根拠 2026-06-01 {SCOPE.as_posix()}:\n    {QUOTE}\n" in out
+    assert f"根拠 2026-06-01 {SCOPE.as_posix()}:\n    {QUOTE}。\n" in out
     assert "要確認 1［期間］情報不足" in out
     assert "警告" not in result.output
 
@@ -184,7 +184,7 @@ def test_all_unreadable_ends_without_calling_the_llm(project, run):
 @pytest.mark.parametrize(
     ("reply", "error", "reason"),
     [
-        ({"proposals": [MISQUOTED], "questions": []}, None, "quote_mismatch"),
+        ({"proposals": [MISCITED], "questions": []}, None, "line_out_of_range"),
         (NO_CHANGE, RuntimeError("down"), "call_failed"),
     ],
 )
@@ -276,7 +276,7 @@ def test_log_tells_the_run_without_quotes(project, run):
     for day in range(1, 13):
         _write(project, MINUTES / f"202604{day + 1:02}_m.md", "定例")
     _write(project, MINUTES / "20260501_late.md", "定例")
-    run({"proposals": [PROPOSAL | {"evidence": [{"source": 11, "quote": QUOTE}]}], "questions": []},
+    run({"proposals": [PROPOSAL | {"evidence": [{"source": 11, "start_line": 1, "end_line": 1}]}], "questions": []},
         during=lambda: _write(project, CHARTER, "別"))  # fmt: skip
     recorded = json.dumps(_events(project), ensure_ascii=False)
     assert QUOTE not in recorded and CURRENT not in recorded and PROPOSAL["text"] not in recorded
@@ -295,9 +295,11 @@ def test_log_tells_the_run_without_quotes(project, run):
 
 def test_doctor_names_the_failure_and_its_place(project, run):
     """AC-4"""
-    run({"proposals": [MISQUOTED], "questions": []})
+    run({"proposals": [PROPOSAL, MISCITED], "questions": []})
     response = CliRunner().invoke(cli, ["doctor", "doberman", str(project), "--json"])
     (report,) = json.loads(response.output)["runs"]
     finished = report["events"][-1]
     assert report["failures"] == ["generation_failed"]
-    assert (finished["reason"], finished["place"]) == ("quote_mismatch", "proposals[0].evidence[0]")
+    assert (finished["reason"], finished["place"]) == ("line_out_of_range", "proposals[1].evidence[0]")
+    assert [finished[key] for key in ("source", "start_line", "end_line", "line_count")] == [1, 1, 2, 1]
+    assert QUOTE not in json.dumps(_events(project), ensure_ascii=False)
