@@ -5,9 +5,13 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
+import sys
+import threading
 import wave
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -991,3 +995,134 @@ def test_os_refusal_becomes_a_named_reason_with_stage_entry_and_numbers(tmp_path
         "PermissionError",
     )
     assert {k: record[k] for k in ("errno", "winerror") if k in record} == number
+
+
+# ---------------------------------------------------------------------------
+# 標準入力で渡す選択（Issue #281）
+# ---------------------------------------------------------------------------
+
+
+def _groom_stdin(project: Path, line: bytes, *extra: str):
+    return CliRunner().invoke(cli, ["doberman", "groom", str(project), "--json", "--only-stdin", *extra], input=line)
+
+
+def _old_runs(project: Path, count: int) -> list[str]:
+    """規則 4 の候補になる古い実行 ``count`` 件と、残る新しい 20 件を作り、候補の id を返す。"""
+    now = datetime.now()
+    names = [f"{_ts(now, 31 + i)}-status" for i in range(groom.KEEP_NEWEST_RUNS + count)]
+    for name in names:
+        (project / LOGS_DIR / "husky" / name).mkdir(parents=True)
+        (project / LOGS_DIR / "husky" / name / "summary.json").write_text("{}", encoding="utf-8")
+    return [f"r4:husky:{name}" for name in names[groom.KEEP_NEWEST_RUNS :]]
+
+
+def test_stdin_selection_over_the_windows_limit_is_applied_without_eof(tmp_path):
+    """AC-2: 引数なら 32,767 文字を超える選択を、1 回の起動で消せる。標準入力は開いたままで、EOF を待たない。"""
+    project = _project(tmp_path)
+    ids = _old_runs(project, 1_063)
+    chosen, left = ids[:-1], ids[-1]
+    _groom(project)
+    command = [sys.executable, "-c", "from doggies.cli import cli; cli()", "doberman", "groom", str(project), "--json"]
+    old_way = [*command, *(arg for ident in chosen for arg in ("--only", ident))]
+    assert len(subprocess.list2cmdline(old_way)) > 32_767
+    if os.name == "nt":  # 旧方式は起動そのものが WinError 206 で失敗する（1 件も消えない）。
+        with pytest.raises(OSError) as refused:
+            subprocess.run(old_way, check=False)
+        assert refused.value.winerror == 206  # type: ignore[attr-defined]
+    args = [*command, "--only-stdin"]
+    assert not any("r4:" in arg for arg in args)
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        assert proc.stdin is not None and proc.stdout is not None
+        watchdog = threading.Timer(120, proc.kill)  # EOF を待つ退行なら、ここで止めて失敗にする
+        watchdog.start()
+        try:
+            proc.stdin.write(json.dumps(chosen).encode() + b"\n")
+            proc.stdin.flush()
+            report = json.loads(proc.stdout.readline())["payload"]
+            assert proc.wait() == 0
+        finally:
+            watchdog.cancel()
+    assert {item["id"] for item in report["deleted"]} == set(chosen)
+    assert report["failed"] == []
+    assert [item["id"] for item in report["kept"]] == [left]
+    assert len(list((project / LOGS_DIR / "husky").iterdir())) == groom.KEEP_NEWEST_RUNS + 1
+    received = [e["payload"] for e in _events(project) if e["event"] == "groom_selection_received"]
+    assert [(e["selected"], e["unique"]) for e in received] == [(1_062, 1_062)]
+    assert received[0]["args_chars"] < 1_000 < 32_767 < received[0]["stdin_bytes"]
+
+
+@pytest.mark.parametrize(
+    ("line", "reason"),
+    [
+        (b"", "selection_missing"),
+        (b"\n", "selection_missing"),
+        (b"[]\n", "selection_empty"),
+        (b'["r3:a:audio.wav"\n', "selection_not_json"),
+        (b'["\xff"]\n', "selection_not_json"),
+        (b'{"ids": []}\n', "selection_not_list"),
+        (b'["SELECTED", ""]\n', "selection_invalid_id"),
+        (b'["SELECTED", 1]\n', "selection_invalid_id"),
+    ],
+)
+def test_broken_stdin_selection_deletes_nothing_and_keeps_the_plan(tmp_path, line, reason):
+    """AC-3・AC-5: 入力が壊れていれば全件を中止し、調べ直さず、プランも変えない。診断には大きさだけが残る。"""
+    project, ts = _fixture(tmp_path, datetime.now())
+    _groom(project)
+    plan = project / groom.PLAN_RELDIR / groom.PLAN_NAME
+    before, files = plan.read_bytes(), _files(project)
+    selected = f"r3:{ts['a']}:audio.wav"
+    result = _groom_stdin(project, line.replace(b"SELECTED", selected.encode()))
+    assert result.exit_code == 1
+    envelope = json.loads(result.stdout.strip().splitlines()[-1])
+    assert (envelope["event"], envelope["payload"]["reason"]) == ("error", reason)
+    assert plan.read_bytes() == before and _files(project) == files
+    events = _events(project)
+    assert not {"groom_scanned", "groom_planned", "groom_deleted"} & {e["event"] for e in events}
+    assert selected not in json.dumps(events, ensure_ascii=False)
+    doctor = CliRunner().invoke(cli, ["doctor", "doberman", str(project), "--json"])
+    refused = [e for run in json.loads(doctor.output)["runs"] for e in run["events"] if e["event"] == "groom_refused"]
+    assert [(e["reason"], e["source"], e["stdin_bytes"] > 0) for e in refused] == [(reason, "stdin", line != b"")]
+    assert refused[0]["args_chars"] > 0
+
+
+@pytest.mark.parametrize("extra", [("--only", "r3:a:audio.wav"), ("--progress",)])
+def test_stdin_selection_is_not_combined_with_other_modes(tmp_path, extra):
+    """AC-3: ``--only`` や ``--progress`` とは併用できず、何も始めない。"""
+    project, _ = _fixture(tmp_path, datetime.now())
+    _groom(project)
+    plan = project / groom.PLAN_RELDIR / groom.PLAN_NAME
+    before, files = plan.read_bytes(), _files(project)
+    result = _groom_stdin(project, b'["r3:a:audio.wav"]\n', *extra)
+    assert result.exit_code != 0
+    assert plan.read_bytes() == before and _files(project) == files
+
+
+def test_unreadable_stdin_selection_names_the_os_error(tmp_path, monkeypatch):
+    """AC-5: 標準入力を読めないときは、OS の番号が残る。"""
+    project, _ = _fixture(tmp_path, datetime.now())
+
+    class Broken:
+        def readline(self) -> bytes:
+            raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(groom.sys, "stdin", SimpleNamespace(buffer=Broken()))
+    assert groom.run_groom(str(project), only=(), only_stdin=True, json_output=False) == 1
+    refused = [e["payload"] for e in _events(project) if e["event"] == "groom_refused"]
+    assert [(e["reason"], e["errno"]) for e in refused] == [("selection_unreadable", 5)]
+
+
+def test_stdin_selection_deletes_duplicates_once_and_keeps_unknown_ids(tmp_path):
+    """AC-4: 重複は 1 回だけ消し、プランに無い id は保留にする。プランに無い id だけなら何も消さない。"""
+    project, ts = _fixture(tmp_path, datetime.now())
+    _groom(project)
+    audio, unknown = f"r3:{ts['a']}:audio.wav", "r3:20000101-000000:audio.wav"
+    files = _files(project)
+    result = _groom_stdin(project, json.dumps([unknown]).encode() + b"\n")
+    report = json.loads(result.stdout.strip().splitlines()[-1])["payload"]
+    assert result.exit_code == 1 and report["deleted"] == [] and _files(project) == files
+    result = _groom_stdin(project, json.dumps([audio, audio, unknown]).encode() + b"\r\n")
+    report = json.loads(result.stdout.strip().splitlines()[-1])["payload"]
+    assert result.exit_code == 1
+    assert [item["id"] for item in report["deleted"]] == [audio]
+    assert {"id": unknown, "reason": "not_in_plan"} in report["kept"]
+    assert files - _files(project) == {f".doggies/sessions/{ts['a']}/audio.wav"}

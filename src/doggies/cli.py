@@ -1903,6 +1903,12 @@ def doberman_catchup(dir: str, backend_name: str | None) -> None:
     metavar="ID",
     help="保存済みプランのうち、この id の候補だけを削除する（繰り返し可）。付けなければ何も消さない。",
 )
+@click.option(
+    "--only-stdin",
+    is_flag=True,
+    default=False,
+    help="削除する候補の id を、標準入力の 1 行（JSON の配列）で渡す（件数が多いとき用。--only とは併用しない）。",
+)
 @click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
 @click.option(
     "--progress",
@@ -1910,8 +1916,8 @@ def doberman_catchup(dir: str, backend_name: str | None) -> None:
     default=False,
     help="--json と併せて、調べ終えた種類から途中経過の行を出す（最後の groom_planned は同じ）。",
 )
-def doberman_groom(dir: str, only: tuple[str, ...], json_output: bool, progress: bool) -> None:
-    """容量を減らせる候補を一覧にし、--only で選んだものだけを削除する（LLM 不使用、#3203）。
+def doberman_groom(dir: str, only: tuple[str, ...], only_stdin: bool, json_output: bool, progress: bool) -> None:
+    """容量を減らせる候補を一覧にし、--only か --only-stdin で選んだものだけを削除する（LLM 不使用、#3203）。
 
     削除は元に戻せません。OneDrive などの同期フォルダでは、共有している全員から消えます。
     サイズは論理サイズで、手元に実体が無いファイルは消しても手元の空きは増えません。
@@ -1919,11 +1925,13 @@ def doberman_groom(dir: str, only: tuple[str, ...], json_output: bool, progress:
     """
     if progress and not json_output:
         raise click.UsageError("--progress は --json と併せて使います。")
-    if progress and only:
-        raise click.UsageError("--progress は候補を調べるとき（--only なし）だけ使います。")
+    if only and only_stdin:
+        raise click.UsageError("--only と --only-stdin は併用できません。")
+    if progress and (only or only_stdin):
+        raise click.UsageError("--progress は候補を調べるとき（--only・--only-stdin なし）だけ使います。")
     from doggies.commands.doberman.groom import run_groom
 
-    raise SystemExit(run_groom(dir, only=only, json_output=json_output, progress=progress))
+    raise SystemExit(run_groom(dir, only=only, json_output=json_output, progress=progress, only_stdin=only_stdin))
 
 
 @doberman.command("maintenance-init", cls=WireErrorCommand)

@@ -9,6 +9,8 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
 - ``groom DIR`` — 候補を調べて ``.doggies/doberman/groom/plan.json`` に保存するだけ。何も消さない
 - ``groom DIR --only <id>...`` — 保存済みプランから、選ばれた候補だけを消す。``--only`` が無ければ消さない。
   全件を消す近道は持たない
+- ``groom DIR --only-stdin`` — ``--only`` と同じ適用を、標準入力の 1 行（id の JSON 配列、UTF-8）で選ぶ。件数が引数の
+  長さの上限（Windows は 1 回の起動で 32,767 文字）に縛られない（Issue #281）。改行まで読み、EOF は待たない
 - ``groom DIR --json --progress`` — 同じくプランを作る。走査は 3 つの単位（会議フォルダ・実行ログ・会話用フォルダ）を
   並行に進め、終わった単位から ``groom_scanned`` を 1 行ずつ出す（#3607）。どれかが失敗すればプランを作らない
 
@@ -55,6 +57,20 @@ Shepherd のコードは import せず、このファイルを自分で読む（
 選んだものが 1 件でも消えなかったとき（プランに無い id・プランの後の変化・削除の失敗）は、終了コードは 1 で、
 RunLog の summary も failed にする。消せた分は消したまま（#3256）。
 
+``--only-stdin`` の入力が、空でない文字列だけの空でない JSON 配列でないときは、何も消さず、候補も調べ直さず、
+保存済みプランも変えずに終了コード 1 にする（``groom_refused``、理由 ``selection_*``）。届いた入力は RunLog に写さない。
+
+## 診断（画面からの削除、Issue #281）
+
+選択を受け取れば ``groom_selection_received``（件数 ``selected``・重複を除いた ``unique``・引数の長さ ``args_chars``・
+入力のバイト数 ``stdin_bytes``）を残す。起動の前後は Desktop の applog の ``[doberman-groom]``（doctor は読まない。
+末尾に ``project=``）に ``apply_started``・``apply_failed stage=… os_error=…`` が、選択の件数と大きさつきで残る。
+``stage`` は ``start``（起動か選択の送信。この groom の run が無ければ起動）・``process``（起動後の異常）・
+``cli``（CLI が断った。``reason=`` が付く）・``closed``（結果を出さずに終了）。``os_error=206`` は Windows で引数か
+パスが長すぎる失敗で、``args_chars`` が 32,767 より十分小さければパスの長さを疑う。
+
+## プランの保存の失敗
+
 プランの保存が Windows の共有違反（winerror 32、ほかのプロセスが ``plan.json`` を開いている）で失敗したときは、
 ``groom_plan_save_failed``（理由 ``plan_in_use``）を RunLog に残し、``error`` の envelope で「待ってから
 もう一度」を伝えて終了コード 1 にする。前のプランは残り、一時ファイルは残さない（#3455）。ほかの失敗は上げる。
@@ -69,6 +85,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import time
 import wave
@@ -935,6 +952,51 @@ def _run_plan(project: Path, log: RunLog, *, json_output: bool, progress: bool =
     return 0
 
 
+def _refuse(log: RunLog, reason: str, message: str, *, json_output: bool, **fields: object) -> int:
+    """何も消さずに断る。理由は RunLog と利用者の両方へ出す。"""
+    log.event_sync("groom_refused", stage=_STAGE, level="error", reason=reason, **fields)
+    log.mark_failed(reason)
+    if json_output:
+        _emit("error", {"message": message, "reason": reason}, level="error")
+    else:
+        Console(stderr=True, highlight=False).print(message)
+    return 1
+
+
+def _parse_selection(line: bytes) -> tuple[str, ...]:
+    """標準入力の 1 行を選択の id にする。形が違えば理由の名前を持つ ``GroomError``。"""
+    if not line.strip():
+        raise GroomError("selection_missing")
+    try:
+        ids = json.loads(line.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise GroomError("selection_not_json") from exc
+    if not isinstance(ids, list):
+        raise GroomError("selection_not_list")
+    if not ids:
+        raise GroomError("selection_empty")
+    if not all(isinstance(item, str) and item for item in ids):
+        raise GroomError("selection_invalid_id")
+    return tuple(ids)
+
+
+def _run_apply_stdin(project: Path, log: RunLog, *, json_output: bool) -> int:
+    """標準入力の 1 行で選ばれた候補を消す（Issue #281）。入力が不正なら、プランを読む前に断る。"""
+    # 引数の長さは Windows の上限と比べるための値。引数そのものは残さない。
+    facts: dict[str, object] = {"source": "stdin", "args_chars": len(subprocess.list2cmdline(sys.argv))}
+    try:
+        line = sys.stdin.buffer.readline()
+        facts["stdin_bytes"] = len(line)
+        only = _parse_selection(line)
+    except (GroomError, OSError) as exc:
+        reason = str(exc) if isinstance(exc, GroomError) else "selection_unreadable"
+        numbers = {name: value for name in ("errno", "winerror") if (value := getattr(exc, name, None)) is not None}
+        message = f"選択した候補を受け取れませんでした（{reason}）。何も削除していません。"
+        return _refuse(log, reason, message, json_output=json_output, **facts, **numbers)
+    log.event_sync("groom_selection_received", stage=_STAGE, selected=len(only), unique=len(set(only)), **facts)
+    return _run_apply(project, only, log, json_output=json_output)
+
+
 def _run_apply(project: Path, only: tuple[str, ...], log: RunLog, *, json_output: bool) -> int:
     try:
         plan = _load_plan(project)
@@ -942,14 +1004,8 @@ def _run_apply(project: Path, only: tuple[str, ...], log: RunLog, *, json_output
     except (OSError, ValueError, RuntimeError):
         plan, reason = None, "plan_invalid"
     if plan is None:
-        log.event_sync("groom_refused", stage=_STAGE, level="error", reason=reason)
-        log.mark_failed(reason)
         message = f"保存済みのプランを読めません（{reason}）。先に --only を付けずに実行してください。"
-        if json_output:
-            _emit("error", {"message": message, "reason": reason}, level="error")
-        else:
-            Console(stderr=True, highlight=False).print(message)
-        return 1
+        return _refuse(log, reason, message, json_output=json_output)
     report = apply(project, plan, only, log=log)
     counts = {key: len(report[key]) for key in ("deleted", "kept", "failed")}
     not_deleted = [item for item in report["kept"] if item["reason"] != "not_selected"]
@@ -988,7 +1044,9 @@ def _print_applied(report: dict, not_deleted: list[dict]) -> None:
         console.print(f"[red]削除に失敗しました: {item['id']}（{item['reason']}）[/]")
 
 
-def run_groom(dir: str, *, only: tuple[str, ...], json_output: bool, progress: bool = False) -> int:
+def run_groom(
+    dir: str, *, only: tuple[str, ...], json_output: bool, progress: bool = False, only_stdin: bool = False
+) -> int:
     """``progress``（``--json`` と併せる、#3607）なら、プランの前に走査の単位が終わった順に ``groom_scanned``
     （``unit``・``rules``・その単位の候補・``total_bytes``）を 1 行ずつ出す。付けなければ出力は今までどおり。
     最後の ``groom_planned`` は ``plan.json`` を保存した後にだけ出て、中身は ``progress`` によらず同じ。
@@ -997,6 +1055,8 @@ def run_groom(dir: str, *, only: tuple[str, ...], json_output: bool, progress: b
     if not project.is_dir():
         raise ValueError("project_directory_missing")
     with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
+        if only_stdin:
+            return _run_apply_stdin(project, log, json_output=json_output)
         if only:
             return _run_apply(project, only, log, json_output=json_output)
         return _run_plan(project, log, json_output=json_output, progress=progress)

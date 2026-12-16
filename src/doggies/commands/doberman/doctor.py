@@ -310,7 +310,6 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
         (),
         False,
     ),
-    # 走査の単位（sessions / logs / conversations、#3607）ごとの件数とかかった時間。どれかが失敗したらプランを作らない。
     "groom_scanned": (("unit",), ("candidates", "excluded", "elapsed_ms"), (), False),
     "groom_scan_failed": (("unit", "reason"), ("elapsed_ms",), (), True),
     "groom_planned": ((), ("candidates", "total_bytes"), (), False),
@@ -325,8 +324,9 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     ),
     # not_deleted は選んだのに消さなかった件数。1 件以上なら summary の groom_not_deleted で失敗に数える（#3256）。
     "groom_applied": ((), ("deleted", "kept", "failed", "not_deleted", "freed_bytes"), (), False),
-    "groom_refused": (("reason",), (), (), True),
-    # プランを保存できなかった（#3455）。reason は plan_in_use（Windows の共有違反）で、OS の番号を写す。
+    # 標準入力の選択（Issue #281）。selection_* は入力の不備、plan_* はプランの問題。読み方は groom.py の「診断」。
+    "groom_selection_received": (("source",), ("selected", "unique", "args_chars", "stdin_bytes"), (), False),
+    "groom_refused": (("reason", "source"), ("args_chars", "stdin_bytes", "errno", "winerror"), (), True),
     "groom_plan_save_failed": (("reason",), ("errno", "winerror", "candidates"), ("file",), True),
 }
 
