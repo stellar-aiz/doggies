@@ -1,6 +1,7 @@
 """Doberman domain: design principles for project context maintenance.
 
-The initial onboard workflow runs catchup without file maintenance. Its record
+The initial onboard workflow runs catchup without file maintenance and lets it
+search the unread minutes once for answers to its questions (Issue #289). Its record
 tracks presentation only. Routine updates and user dialogue belong to reframe.
 
 File maintenance has five operations (#3399): sniff reports

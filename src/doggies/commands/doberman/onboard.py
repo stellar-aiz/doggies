@@ -1,6 +1,7 @@
 """``doberman onboard``: 初回の案件調査を一度だけ行い、結果を表示した事実を記録する（Issue #287）。
 
-調査は ``catchup_run.review`` に任せる。ここが決めるのは初回の扱いだけで、ファイル整備（sniff・bury・tag）も、基本文脈
+調査は ``catchup_run.review`` に任せ、確認事項の答えを未読の議事録から探すことを ``FOLLOWUP_LIMIT`` 件まで許す
+（Issue #289）。ここが決めるのは初回の扱いだけで、ファイル整備（sniff・bury・tag）も、基本文脈
 への反映も、patrol への引き継ぎも行わない。
 
 - 記録は ``.doggies/doberman/onboard.json``。表示した事実だけを持ち、反映や引き継ぎの完了を意味しない。形が違う・
@@ -25,6 +26,8 @@ from doggies.services import confinement
 from doggies.services.llm.runlog_bridge import omit_response_text
 from doggies.services.runlog import RunLog
 
+#: 確認事項の答えを探して加える、未読の議事録の件数の上限。初期値で、実案件で効果と負担を見て決め直す（Issue #289）。
+FOLLOWUP_LIMIT = 3
 _STAGE = "onboard"
 _RELDIR = Path(".doggies") / "doberman"
 _NAME = "onboard.json"
@@ -66,7 +69,7 @@ def _review_once(project: Path, backend_name: str, log: RunLog) -> int:
         console.print("初回調査の結果は表示済みです。再調査には doberman catchup を使ってください。")
         return 0
 
-    review = catchup_run.review(project, backend_name, log)
+    review = catchup_run.review(project, backend_name, log, followup_limit=FOLLOWUP_LIMIT)
     if review.shown and not review.gaps:
         try:
             records.publish_document(project, _RELDIR, _NAME, _SHOWN)
