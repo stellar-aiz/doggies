@@ -167,7 +167,7 @@ def current_bodies(project: Path) -> list[Minutes]:
     found: list[Minutes] = []
     for path in sorted(_minutes_files(root, project), key=lambda p: (order_key(p.name), p.as_posix())):
         try:
-            fingerprint = body_digest(path)
+            fingerprint = body_version(path.read_bytes())
         except (OSError, UnicodeError):
             if (log := current_runlog()) is not None:
                 log.event_sync("minutes_unreadable", stage="ledger", level="warning", files=[path.name])
@@ -184,8 +184,11 @@ class SourceUnreadable(Exception):
         self.reason = reason
 
 
-def source_bytes(project: Path, relative: str) -> bytes:
-    """議事録の原文を、場所・リンク・大きさ（128 KiB まで）を確かめて読む。読めなければ ``SourceUnreadable``。"""
+def read_checked(project: Path, relative: str) -> tuple[str, str]:
+    """議事録の原文と本文の版を、同じ 1 回の読み取りから返す。
+
+    場所・リンク・大きさ（128 KiB まで）・文字コードを確かめ、読めなければ ``SourceUnreadable``。
+    """
     path = Path(relative)
     if not path.is_relative_to(MINUTES_RELDIR) or ".." in path.parts:
         raise SourceUnreadable("path_outside_minutes")
@@ -199,20 +202,19 @@ def source_bytes(project: Path, relative: str) -> bytes:
                 records._open_file(directory, fd, path.name, os.O_RDONLY, check=lambda _: None), "rb"
             ) as stream:
                 data = stream.read(128 * 1024 + 1)
+        if len(data) > 128 * 1024:
+            raise SourceUnreadable("minutes_too_large")
+        return data.decode("utf-8-sig"), body_version(data)
     except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
         raise SourceUnreadable(type(exc).__name__) from exc
-    if len(data) > 128 * 1024:
-        raise SourceUnreadable("minutes_too_large")
-    return data
 
 
 def read_source(project: Path, relative: str) -> dict:
     try:
-        return {"ok": True, "path": relative, "text": source_bytes(project, relative).decode("utf-8-sig")}
+        text, _ = read_checked(project, relative)
     except SourceUnreadable as exc:
         return {"ok": False, "reason": exc.reason}
-    except UnicodeDecodeError as exc:
-        return {"ok": False, "reason": type(exc).__name__}
+    return {"ok": True, "path": relative, "text": text}
 
 
 def body_version(data: bytes) -> str:
@@ -220,10 +222,6 @@ def body_version(data: bytes) -> str:
     head_end = read_tag(data, bundled_object_types(), "minutes").head_end
     body = data[head_end:].decode("utf-8").removeprefix("\ufeff")
     return sha256(body.encode("utf-8")).hexdigest()
-
-
-def body_digest(path: Path) -> str:
-    return body_version(path.read_bytes())
 
 
 def is_current(project: Path, minutes: Minutes) -> bool:

@@ -8,7 +8,8 @@
 - 読めた候補が ``limit`` 件以下なら全件。超えるなら最初と最後を確保し、その間を日数で等分した地点に最も近い
   未選定の 1 件を古い順に採る（等距離なら先のもの）。期間の間で枠を融通しない
 - 並びは日付、時刻（無いものが先）、ファイル名、project 相対パスの順
-- 選ばなかった資料は、理由の名前（``NotSelected.reason``）と一緒にすべて返す
+- 選ばなかった資料は、理由の名前（``NotSelected.reason``）と一緒にすべて返す。ログには書かない（呼び出し側が
+  戻り値から残す）
 """
 
 from __future__ import annotations
@@ -19,7 +20,6 @@ from pathlib import Path
 
 from doggies.commands.doberman import minutes_ledger
 from doggies.domain.doberman.tag import date_from_name
-from doggies.services.runlog import current_runlog
 
 
 @dataclass(frozen=True)
@@ -107,13 +107,9 @@ def _read(project: Path, items: list[_Candidate]) -> tuple[dict[_Candidate, str]
     unreadable: dict[_Candidate, str] = {}
     for item in items:
         try:
-            versions[item] = minutes_ledger.body_version(minutes_ledger.source_bytes(project, item.path))
+            _, versions[item] = minutes_ledger.read_checked(project, item.path)
         except minutes_ledger.SourceUnreadable as exc:
             unreadable[item] = exc.reason
-        except UnicodeDecodeError as exc:
-            unreadable[item] = type(exc).__name__
-    if unreadable and (log := current_runlog()) is not None:
-        log.event_sync("minutes_unreadable", stage="ledger", level="warning", files=[item.name for item in unreadable])
     return versions, unreadable
 
 
