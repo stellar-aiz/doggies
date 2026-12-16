@@ -62,7 +62,8 @@ RunLog の summary も failed にする。消せた分は消したまま（#3256
 
 一括削除の入力は ``groom_selection_read`` または ``groom_refused``（``selection_input_invalid``）で診断する。
 ``selected_count`` は配列の項目数（配列を読めなければ ``--only`` の個数）、``argv_chars`` は引数を空白で結んだ長さ。
-Desktop の起動・送信失敗は applog の ``operation=doberman_groom``、``child_error`` を確認する。
+Desktop の起動・送信失敗は ``doggies doctor env`` の ``desktop_lifecycle`` で
+``operation=doberman_groom`` の ``child_error`` を確認する。
 ``failure_stage`` が ``spawn`` なら起動、``stdin_write`` なら送信の失敗。``os_error`` は取得できた OS エラー番号。
 Desktop 側の件数は送信前の選択数で、引数長は開発時の uv の引数も含む。選択の JSON は記録しない。
 """

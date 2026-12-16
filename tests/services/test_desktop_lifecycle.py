@@ -104,6 +104,47 @@ def test_shepherd_credential_rejection_is_readable_by_doctor(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        (
+            {"failure_stage": "spawn", "selected_count": 1062, "argv_chars": 40000, "os_error": 206},
+            {"failure_stage": "spawn", "selected_count": 1062, "argv_chars": 40000, "os_error": 206},
+        ),
+        (
+            {"failure_stage": "stdin_write", "selected_count": 1, "argv_chars": 130},
+            {"failure_stage": "stdin_write", "selected_count": 1, "argv_chars": 130},
+        ),
+        ({"failure_stage": "secret-stage", "selected_count": True, "argv_chars": -1, "os_error": 2**32}, {}),
+    ],
+)
+def test_doberman_groom_failure_keeps_only_safe_diagnostics_in_doctor(tmp_path, fields, expected):
+    (tmp_path / "doggies-desktop.log").write_text(
+        event(
+            1,
+            "a",
+            "child_error",
+            source="renderer",
+            operation="doberman_groom",
+            child_id="child-1",
+            ids=["fixture-id"],
+            **fields,
+        )
+    )
+    report = probe_lifecycle(tmp_path)
+    record = report["instances"][0]["events"][0]
+    row = next(value for name, value in lifecycle_rows(report) if name == "child_error")
+    assert record["child_id"] == "child-1"
+    assert "ids" not in record
+    assert record["operation"] == "doberman_groom"
+    assert "operation=doberman_groom" in row
+    assert {key: record[key] for key in fields if key in record} == expected
+    for key, value in expected.items():
+        assert f"{key}={value}" in row
+    for key in fields.keys() - expected.keys():
+        assert f"{key}=" not in row
+
+
+@pytest.mark.parametrize(
     "outcome",
     [
         "ipc_failed",
