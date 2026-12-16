@@ -10,6 +10,7 @@
 - 並びは日付、時刻（無いものが先）、ファイル名、project 相対パスの順
 - 中を一覧できないフォルダがあれば、その中の日付は分からないので、期間の起点も確かでない。読めた範囲で選び、
   ``unreadable_folder`` として返す
+- 選んだ議事録は、原文と本文の版を同じ 1 回の読み取りから ``Source`` で返す（``catchup.generate`` にそのまま渡す）
 - 選ばなかった資料は、理由の名前（``NotSelected.reason``）と一緒にすべて返す。ログには書かない（呼び出し側が
   戻り値から残す）
 """
@@ -21,14 +22,8 @@ from datetime import date
 from pathlib import Path
 
 from doggies.commands.doberman import minutes_files
+from doggies.domain.doberman.catchup import Source
 from doggies.domain.doberman.tag import date_from_name
-
-
-@dataclass(frozen=True)
-class SelectedMinutes:
-    path: str  # project 相対（posix）
-    date: str  # YYYY-MM-DD[THH:MM]
-    sha256: str  # 本文の版（minutes_files.body_version）
 
 
 @dataclass(frozen=True)
@@ -40,7 +35,7 @@ class NotSelected:
 
 @dataclass(frozen=True)
 class Selection:
-    selected: tuple[SelectedMinutes, ...]
+    selected: tuple[Source, ...]  # 古い順
     not_selected: tuple[NotSelected, ...]
 
     @property
@@ -77,8 +72,8 @@ def select(project: Path, *, days: int, limit: int) -> Selection:
         [item for item in candidates if (last - item.day).days < days],
     )
     in_range = {*windows[0], *windows[1]}
-    versions, unreadable = _read(project, [item for item in candidates if item in in_range])
-    chosen = {item for window in windows for item in _spread([item for item in window if item in versions], limit)}
+    sources, unreadable = _read(project, [item for item in candidates if item in in_range])
+    chosen = {item for window in windows for item in _spread([item for item in window if item in sources], limit)}
 
     def not_selected(item: _Candidate) -> NotSelected:
         if item in unreadable:
@@ -86,7 +81,7 @@ def select(project: Path, *, days: int, limit: int) -> Selection:
         return NotSelected(item.path, "over_limit" if item in in_range else "out_of_range")
 
     return Selection(
-        tuple(SelectedMinutes(item.path, item.date, versions[item]) for item in candidates if item in chosen),
+        tuple(sources[item] for item in candidates if item in chosen),
         (*(not_selected(item) for item in candidates if item not in chosen), *others),
     )
 
@@ -112,16 +107,18 @@ def _candidates(project: Path) -> tuple[list[_Candidate], tuple[NotSelected, ...
     return sorted(dated), tuple(sorted(others, key=lambda item: item.path))
 
 
-def _read(project: Path, items: list[_Candidate]) -> tuple[dict[_Candidate, str], dict[_Candidate, str]]:
-    """読めた議事録の本文の版と、読めなかった理由の名前。1 件で全体を止めない。"""
-    versions: dict[_Candidate, str] = {}
+def _read(project: Path, items: list[_Candidate]) -> tuple[dict[_Candidate, Source], dict[_Candidate, str]]:
+    """読めた議事録と、読めなかった理由の名前。1 件で全体を止めない。"""
+    sources: dict[_Candidate, Source] = {}
     unreadable: dict[_Candidate, str] = {}
     for item in items:
         try:
-            _, versions[item] = minutes_files.read_checked(project, item.path)
+            text, version = minutes_files.read_checked(project, item.path)
         except minutes_files.SourceUnreadable as exc:
             unreadable[item] = exc.reason
-    return versions, unreadable
+            continue
+        sources[item] = Source(item.path, item.date, text, version)
+    return sources, unreadable
 
 
 def _spread(items: list[_Candidate], limit: int) -> list[_Candidate]:

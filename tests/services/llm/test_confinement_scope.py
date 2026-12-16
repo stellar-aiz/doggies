@@ -166,6 +166,11 @@ LLM_ENTRYPOINTS: dict[str, Entrypoint] = {
         "呼ばれ、``run_reframe`` が ``reexec_confined`` で再実行した子の中でしか走らない。ツールを持たない "
         "stage で、本体ターンの**前**に束ごとの CLI を並列に立てる",
     ),
+    "doberman/catchup.py": Entrypoint(
+        "always",
+        "議事録からの案件理解（Issue #273）。``generate`` は ``is_confined`` でなければ LLM を呼ばずに例外にする。"
+        "confined の子を起こすのは CLI の入口（Issue #274）。ツールを持たない stage を 1 回だけ呼ぶ",
+    ),
     "doberman/minutes_tags.py": Entrypoint(
         "always",
         "議事録のメタデータの補完（#3206）。``run_tags`` は ``run_patrol`` を入口とするコマンド（``patrol``・``tag``）"

@@ -16,6 +16,7 @@
 - ``minutes_ledger.py`` — 議事録の確認台帳（LLM 不使用。#2583）
 - ``sniff.py``          — ``doberman sniff``: 調べるだけ。未反映の議事録・未整備の件数・しまう予定（#3399）
 - ``digest.py``         — 未確認の議事録を束に分けて要点を書き出す（``prompt.review_minutes`` の前段。#2669）
+- ``catchup.py``        — 議事録の原文を基本文脈と照合し、根拠つきの提案と確認事項を作る（読み取り専用。Issue #273）
 - ``journal.py``        — 文脈メンテの会話記録（#2591）
 - ``doctor.py``         — ``doctor doberman`` の診断（既存 RunLog だけを読む、LLM 不使用。#2590）
 - ``groom.py``          — ``doberman groom`` の容量の整理（規則で候補を出し、選んだものだけ消す。LLM 不使用。#3203）
