@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { useDobermanChat, type DobermanLastPatrol, type DobermanPendingRequest, type DobermanProposalStatus, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
-import { targetProblem, useDobermanSituation, type DobermanOverviewView } from "@/hooks/use-doberman-view"
+import { useDobermanChat, type DobermanLastPatrol, type DobermanPendingRequest } from "@/hooks/useDobermanChat"
+import { useDobermanSituation, type DobermanOverviewView, type DobermanSituation } from "@/hooks/use-doberman-view"
 import {
-  type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
+  hasFailures, targetProblem, type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
   type DobermanPatrolRun, type DobermanPatrolTargetRun, type DobermanSniffTarget, type DobermanTagProblems,
 } from "@/lib/doberman"
 import { Button } from "@/components/ui/button"
@@ -373,9 +373,6 @@ function dismissNote(outcome: 'revision_mismatch' | 'not_pending' | 'busy'): str
   }
 }
 
-/** 記録上の失敗があるか（呼び出しの失敗の集計で、ファイル数ではない）。 */
-const hasFailures = (entry: DobermanPatrolTargetRun) => (entry.failed ?? 0) > 0
-
 /** 台帳の対象の状態の説明（#235。語彙は CLI の `patrol_all.py` の `_fresh`・`_finish` が正本）。 */
 function targetStateText(entry: DobermanPatrolTargetRun): string {
   switch (entry.state) {
@@ -500,7 +497,7 @@ const openLabel = (kind: DobermanPendingRequest["kind"]) => kind === "proposal" 
  * する。手動の整備は押すと確認なしで全対象を整備するので、何をするかを押す前から書いておく（#226）。
  */
 function StatusCard({ projectDir }: { projectDir: string }) {
-  const { autoPatrols, externalPatrols, lastPatrols, stopAutoPatrol, startManualPatrol, select, dismissProposal } = useDobermanChat()
+  const { autoPatrols, lastPatrols, stopAutoPatrol, startManualPatrol, select, dismissProposal } = useDobermanChat()
   const { headline, requests, checking, dismissBlock } = useDobermanSituation(projectDir)
   // 見送れなかったときの知らせ（Issue #120）。
   const [dismissFailure, setDismissFailure] = useState<{ tone: "muted" | "error"; text: string } | null>(null)
@@ -545,24 +542,18 @@ function StatusCard({ projectDir }: { projectDir: string }) {
         <Button size="sm" variant="outline" className="shrink-0" disabled={checking} onClick={() => startManualPatrol(projectDir)}>{uiT("今すぐ整備する")}</Button>
       </div>
       {checking ? <StatusNote tone="muted" role="status">{uiT("整備の状況を確認しています。終わると「今すぐ整備する」を押せます。")}</StatusNote>
-        : externalPatrols[projectDir] && <StatusNote tone="muted" role="status">{uiT("ほかの整備が実行中のため、始めていません。終わってから、もう一度「今すぐ整備する」を押してください。")}</StatusNote>}
+        : last?.external && <StatusNote tone="muted" role="status">{uiT("ほかの整備が実行中のため、始めていません。終わってから、もう一度「今すぐ整備する」を押してください。")}</StatusNote>}
     </>}
   </li>
 }
 
-/**
- * 提案の判定と作成の案内（#260）。返事待ちの案は先頭の状況が示すので、ここには出さない。案が無いと言うのは、判定が
- * そう答え、ほかの案（整理）も到達時の問い合わせも残っていないときだけ。
- */
-function proposalNote(proposal: DobermanProposalStatus | undefined, tidy: DobermanTidyStatus | undefined, checking: boolean): string | null {
-  if (tidy?.status === "checking") return uiT("整理の案を作成中…")
-  switch (proposal?.status) {
-    case "checking": return uiT("議事録を確認中…")
-    case "baseline": return uiT("次回から、追加・変更された議事録を確認します")
-    case "failed": return uiT("議事録を確認できませんでした")
-    case "no_proposal": return tidy || checking ? null : uiT("更新提案はありません")
-    default: return null
-  }
+/** 提案の判定と作成の案内の文言（#260。どれを出すかは useDobermanSituation が決める）。 */
+const PROPOSAL_NOTE: Record<NonNullable<DobermanSituation["proposalNote"]>, () => string> = {
+  tidying: () => uiT("整理の案を作成中…"),
+  checking: () => uiT("議事録を確認中…"),
+  baseline: () => uiT("次回から、追加・変更された議事録を確認します"),
+  failed: () => uiT("議事録を確認できませんでした"),
+  none: () => uiT("更新提案はありません"),
 }
 
 /**
@@ -573,12 +564,11 @@ function proposalNote(proposal: DobermanProposalStatus | undefined, tidy: Doberm
  */
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { overviews, lastPatrols, proposalStatus, tidyStatus, refreshOverview } = useDobermanChat()
-  const { checking } = useDobermanSituation(projectDir)
+  const { overviews, lastPatrols, refreshOverview } = useDobermanChat()
+  const { proposalNote } = useDobermanSituation(projectDir)
   // 「標準のルールを置く」を押したときの行の対象。開いている間は、整備欄が読み直されても入れ替えない。
   const [maintenanceTargets, setMaintenanceTargets] = useState<DobermanSniffTarget[] | null>(null)
   const overview = overviews[projectDir]
-  const note = proposalNote(proposalStatus[projectDir], tidyStatus[projectDir], checking)
   const indexes = overview?.indexes ?? []
   const lastRun = lastPatrols[projectDir]?.run
   const rows = TARGET_ROWS.map(row => {
@@ -593,9 +583,9 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
       <h3 className="px-2 pb-2 text-sm font-medium">{uiT("整備")}</h3>
       <ul className="space-y-2">
         <StatusCard key={projectDir} projectDir={projectDir} />
-        {note && <li className="rounded-xl border px-3 py-2.5">
+        {proposalNote && <li className="rounded-xl border px-3 py-2.5">
           <p className="text-sm font-medium">{uiT("キーコンテクスト")}</p>
-          <p role="status" className="text-xs text-muted-foreground">{note}</p>
+          <p role="status" className="text-xs text-muted-foreground">{PROPOSAL_NOTE[proposalNote]()}</p>
         </li>}
         {withoutMaintenance.length > 0 && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5" aria-label={uiT("整理ルール")}>
           <div>

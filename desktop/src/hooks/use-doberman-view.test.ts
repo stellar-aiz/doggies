@@ -66,7 +66,7 @@ describe("useDobermanView", () => {
 describe("situationOf", () => {
   type Facts = Parameters<typeof situationOf>[0]
   const facts = (over: Partial<Facts> = {}): Facts => ({
-    jobs: {}, pending: {}, generating: {}, dismissing: {}, tidyStatus: {}, autoPatrols: {}, externalPatrols: {}, overviews: {},
+    jobs: {}, pending: {}, generating: {}, dismissing: {}, tidyStatus: {}, autoPatrols: {}, overviews: {},
     proposalStatus: { [DIR]: { status: "no_proposal" } },
     lastPatrols: { [DIR]: { run: { run_id: "r", outcome: "done", targets: { work: { state: "done" } } } } }, ...over,
   })
@@ -82,7 +82,7 @@ describe("situationOf", () => {
     expect(headline({ proposalStatus: {}, overviews: { [DIR]: { indexes: [], targets: {} } } })).toBe("maintained")
     for (const status of ["checking", "failed"] as const) expect(headline({ proposalStatus: { [DIR]: { status } } })).toBeUndefined()
     expect(headline({ tidyStatus: { [DIR]: { status: "checking" } } })).toBeUndefined()
-    expect(headline({ externalPatrols: { [DIR]: true } })).toBeUndefined()
+    expect(headline({ lastPatrols: { [DIR]: { external: true, run: { run_id: "r", outcome: "done", targets: { work: { state: "done" } } } } } })).toBeUndefined()
     expect(headline({ lastPatrols: { [DIR]: { run: { run_id: "r", outcome: "done", targets: {} } } } })).toBeUndefined()
     expect(headline({ proposalStatus: pending })).toBe("awaiting")
     expect(headline({ proposalStatus: pending, autoPatrols: { [DIR]: { status: "running", startedAt: 1 } } })).toBe("maintaining")

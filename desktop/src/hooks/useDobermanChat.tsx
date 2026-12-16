@@ -22,10 +22,12 @@ export type DobermanManualStart = { accepted: true } | ({ accepted: false } & Do
  * （台帳なし・読めない。未実行とは断定しない）、undefined はまだ受け取っていない。failed は問い合わせ自体の失敗で、既知の
  * run は残す。ended は今回の実行が終わりの記録なしで終わったこと（利用者の停止・起動の失敗）で、そのときは前回の run を
  * 今回の結果として見せないよう run を持たない。停止の recorded は CLI の `--stopped` の答え（記録できたか）、error はその失敗。
- * checking は到達時の問い合わせの答えを待っていること（#260）。答えか失敗で置き換わる。
+ * checking は到達時の問い合わせの答えを待っていること、external は別のプロセスが整備中だと CLI が答えたこと（#260。この
+ * 画面からは終わりを知れない）。どちらも次の問い合わせ・整備の答えで置き換わる。
  */
 export type DobermanLastPatrol = {
   checking?: true
+  external?: true
   run?: DobermanPatrolRun | null
   failed?: string
   ended?: { status: 'stopped'; recorded: boolean | 'error' } | { status: 'failed'; error: string }
@@ -123,11 +125,6 @@ export type DobermanChatContextType = {
    * （予約しない、#257）。止めるのは stopAutoPatrol。
    */
   startManualPatrol: (projectDir: string) => DobermanManualStart
-  /**
-   * 別のプロセス（別の画面・CLI）が整備中だと CLI が答えた案件（#260）。この画面からは終わりを知れないので、次に手動を
-   * 受け付けるか、到達時の問い合わせが違う答えを返すまで残す。この画面の整備・問い合わせ中は autoPatrols・lastPatrols から分かる。
-   */
-  externalPatrols: Record<string, boolean>
   /**
    * projectDir → 直近の一括整備（#235）。到達時の判定（`patrol --due` の last）と一括整備の終わりから得る。判定は同じ
    * 案件の整備の 1 回目の処理なので（#257）、後から届いた判定の答えが新しい記録を戻すことはない。

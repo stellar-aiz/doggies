@@ -210,10 +210,6 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     const outcome = run.stopRequested ? "stopped" : run.failed.size > 0 ? "failed" : run.notStarted.size > 0 ? "not_started" : working(run) ? "done" : "idle"
     autoPatrolLog(run.projectDir)(`run_finished trigger=${run.manual ? "manual" : "auto"} outcome=${outcome} tasks=${[...run.tasks].join(",") || "-"}${run.failed.size ? ` failed=${[...run.failed].join(",")}` : ""}${run.notStarted.size ? ` not_started=${[...run.notStarted].join(",")}` : ""}`)
   }, [viewRun])
-  // 別のプロセスが整備中だと CLI が答えた案件（#260）。
-  const [externalPatrols, setExternalPatrols] = useState<DobermanChatContextType["externalPatrols"]>({})
-  const putExternalPatrol = useCallback((projectDir: string, running: boolean) =>
-    setExternalPatrols(prev => (prev[projectDir] ?? false) === running ? prev : { ...prev, [projectDir]: running }), [])
   // 案件ごとの直近の一括整備（#235）。書くのは整備の問い合わせと本体の終わりだけで、同じ案件の整備は重ならないので
   // （#257）、先に尋ねた答えが後の本体の記録を戻すことはない。
   const [lastPatrols, setLastPatrols] = useState<DobermanChatContextType["lastPatrols"]>({})
@@ -254,7 +250,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       const last = lastPatrolOf(result, stopped, stopRecorded, error)
       if (last) putLastPatrol(projectDir, () => last)
       const status = manual ? manualStatusOf(stopped, result, error) : undefined
-      if (status === "busy") putExternalPatrol(projectDir, true)
+      if (status === "busy") putLastPatrol(projectDir, prev => ({ ...prev, external: true }))
       log(`finished${status ? ` trigger=manual status=${status}` : ""} outcome=${stopped ? "stopped" : outcome}`)
       // 整備で目次ができる・変わるので読み直す（問題は終了の知らせの記録が運ぶ、#237）。
       refreshOverview(projectDir)
@@ -269,7 +265,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       onClose: finish,
       onError: failure => { error = errorText(failure); outcome = `failed detail=${error}`; finish() },
     })
-  }, [hold, release, refreshOverview, putLastPatrol, putExternalPatrol])
+  }, [hold, release, refreshOverview, putLastPatrol])
   /**
    * 今回の整備を 1 回の操作で止める（#257）。終わっていない処理を、始めた側が登録した止め方で止める。問い合わせと判定には
    * 止める手段が無いので答えを待ち、その後の起動だけを抑える。止めた処理がすべて終わるまで整備は続く。
@@ -508,12 +504,11 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       autoPatrolLog(projectDir)(`manual skipped=busy reason=${rejection.reason}`)
       return { accepted: false, ...rejection }
     }
-    putExternalPatrol(projectDir, false)
     const run = registerRun(patrolRuns.current, projectDir, true)
     startBody(run)
     void checkProposals(projectDir, undefined, run)
     return { accepted: true }
-  }, [startBody, checkProposals, putExternalPatrol])
+  }, [startBody, checkProposals])
   /**
    * プロジェクトに到達した。整備が終わっていなければ尋ねない。尋ねている間も整備の 1 回として登録し、同じ案件で重ねない
    * （手動も受け付けない、#257）。時期なら本体を起動し、答えに提案の判定（proposal）が載っていれば反映して会話を起動する。
@@ -531,8 +526,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     return runDobermanPatrolDue({ repoRoot: REPO_ROOT, projectDir }).then(({ due, reason, checkId, last, proposal }) => {
       log(`due due=${due} reason=${reason} check_id=${checkId ?? "-"} last=${last?.run_id ?? "none"} proposal=${proposal?.status ?? "-"}`)
       // 前回の一括整備の記録（#235）。
-      putLastPatrol(projectDir, () => ({ run: last }))
-      putExternalPatrol(projectDir, reason === "running")
+      putLastPatrol(projectDir, () => ({ run: last, ...(reason === "running" && { external: true }) }))
       // 判定から起こす自動整備へ同じ確認の識別子を渡す。正常に終えたかの判定は CLI が持つ（#238）。止められていたら起動しない
       if (due && run.stopRequested) log("due skipped=stopped")
       else if (due) startBody(run, checkId)
@@ -544,7 +538,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       putLastPatrol(projectDir, prev => ({ run: prev?.run, failed: detail }))
       release(run, "due", true)
     })
-  }, [release, startBody, putLastPatrol, putExternalPatrol, applyProposal, checkStarted])
+  }, [release, startBody, putLastPatrol, applyProposal, checkStarted])
   // 案件に着いたとき。時期の問い合わせ（提案の判定を含む、#249）の後に、整備欄の読み取りを 1 回だけ行う（#237。表示の
   // ために資料を数えない）。判定を省いた到達でも、返事待ちと字数はこの読み取りで出る。
   const onArrival = useCallback((projectPath: string) => {
@@ -597,7 +591,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 表示する履歴は、開いた時点の一覧から削除した会話を除いたもの。削除の前に始まった読み取りが後から届いても戻らない（#180）。
   const visibleHistories = useMemo(() => deletedKeys.size === 0 ? histories : Object.fromEntries(Object.entries(histories).map(([dir, entry]) =>
     [dir, entry.data ? { ...entry, data: { ...entry.data, conversations: entry.data.conversations.filter(c => !deletedKeys.has(c.id)) } } : entry])), [histories, deletedKeys])
-  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, savedTurnsOf, loadSavedTurns, overviews, keyContexts, proposalStatus, tidyStatus, generating, dismissing, refreshHistory, refreshOverview, dismissProposal, select, newChat, setDraft, send, cancelPending, cancel, remove, autoPatrols, stopAutoPatrol, startManualPatrol, externalPatrols, lastPatrols }
+  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, savedTurnsOf, loadSavedTurns, overviews, keyContexts, proposalStatus, tidyStatus, generating, dismissing, refreshHistory, refreshOverview, dismissProposal, select, newChat, setDraft, send, cancelPending, cancel, remove, autoPatrols, stopAutoPatrol, startManualPatrol, lastPatrols }
   return <DobermanChatContext.Provider value={value}>{children}</DobermanChatContext.Provider>
 }
 
@@ -609,7 +603,7 @@ function projectLog(topic: string, projectDir: string) {
 const autoPatrolLog = (projectDir: string) => projectLog("doberman-auto-patrol", projectDir)
 
 /**
- * 手動の一括整備（#226）の終わり方。終了のログに書き、busy だけを externalPatrols に残す（結果は lastPatrols、#235）。CLI は実行中の整備があると reason running で答える（整備した実行の reason は
+ * 手動の一括整備（#226）の終わり方。終了のログに書き、busy だけを lastPatrols の external に残す（結果は lastPatrols、#235）。CLI は実行中の整備があると reason running で答える（整備した実行の reason は
  * 完了なら無く、未完了なら止まった理由）。完了（done）でも対象の left・rejected は画面が対象ごとに示す。
  */
 function manualStatusOf(stopped: boolean, result: DobermanPatrolAllResult | undefined, error: string | undefined) {

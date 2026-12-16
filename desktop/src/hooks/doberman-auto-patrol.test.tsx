@@ -330,7 +330,7 @@ describe("今すぐ整備する（#226）", () => {
     expect(doberman().lastPatrols["/a"]).toEqual(result
       ? { run: dobermanPatrolAllResult(result).run }
       : { ended: { status: "failed", error: "closed_without_result" } })
-    expect(doberman().externalPatrols["/a"]).toBeFalsy()
+    expect(doberman().lastPatrols["/a"]?.external).toBeUndefined()
     // 整備は本体と提案の判定の両方が終わってから終わる（#257）
     await waitFor(() => expect(doberman().autoPatrols["/a"]).toBeUndefined())
     expect(mock.log.some(line => line.startsWith(`[doberman-auto-patrol] finished trigger=manual status=${status} `))).toBe(true)
@@ -338,7 +338,7 @@ describe("今すぐ整備する（#226）", () => {
     expect(manualRuns()).toHaveLength(2)
   })
 
-  it("AC-3・#235: ほかの整備と重なって始まらなければ、直近の結果を残して知らせを出し、次に押すと知らせを消す", async () => {
+  it("AC-3・#235: ほかの整備と重なって始まらなければ、直近の結果を残して知らせを出し、次の整備の結果で知らせを消す", async () => {
     mount()
     act(() => doberman().startManualPatrol("/a"))
     finishWith({ outcome: "done", run_id: "r", targets: { minutes: { state: "done" } } })
@@ -346,25 +346,26 @@ describe("今すぐ整備する（#226）", () => {
     await waitFor(() => expect(doberman().autoPatrols["/a"]).toBeUndefined())
     act(() => doberman().startManualPatrol("/a"))
     act(() => { manualRuns()[1].options.onResult(dobermanPatrolAllResult({ outcome: "done", reason: "running" })); manualRuns()[1].options.onClose() })
-    await waitFor(() => expect(doberman().externalPatrols["/a"]).toBe(true))
+    await waitFor(() => expect(doberman().lastPatrols["/a"]?.external).toBe(true))
     expect(doberman().lastPatrols["/a"]?.run?.run_id).toBe("r")
     expect(mock.log.some(line => line.startsWith("[doberman-auto-patrol] finished trigger=manual status=busy "))).toBe(true)
     await waitFor(() => expect(doberman().autoPatrols["/a"]).toBeUndefined())
     act(() => doberman().startManualPatrol("/a"))
     expect(manualRuns()).toHaveLength(3)
-    expect(doberman().externalPatrols["/a"]).toBeFalsy()
+    act(() => { manualRuns()[2].options.onResult(dobermanPatrolAllResult({ outcome: "done", run_id: "r2", targets: {} })); manualRuns()[2].options.onClose() })
+    await waitFor(() => expect(doberman().lastPatrols["/a"]).toEqual({ run: expect.objectContaining({ run_id: "r2" }) }))
   })
 
   it("AC-2・#236・#257: 自動整備が動いている間に押しても受け付けず、理由を返す。前回の知らせは到達の答えで消える", async () => {
     mount()
     act(() => doberman().startManualPatrol("/a"))
     act(() => { manualRuns()[0].options.onResult(dobermanPatrolAllResult({ outcome: "done", reason: "running" })); manualRuns()[0].options.onClose() })
-    await waitFor(() => expect(doberman().externalPatrols["/a"]).toBe(true))
+    await waitFor(() => expect(doberman().lastPatrols["/a"]?.external).toBe(true))
     await waitFor(() => expect(doberman().autoPatrols["/a"]).toBeUndefined())
     arrive("/a")
     await waitFor(() => expect(mock.autoPatrols.filter(run => !run.options.manual)).toHaveLength(1))
     // 問い合わせが「実行中」でないと答えたので、前回の知らせは消えている（#260）
-    expect(doberman().externalPatrols["/a"]).toBe(false)
+    expect(doberman().lastPatrols["/a"]?.external).toBeUndefined()
     let started: unknown
     act(() => { started = doberman().startManualPatrol("/a") })
     expect(started).toEqual({ accepted: false, reason: "running", retry: "after_finish" })

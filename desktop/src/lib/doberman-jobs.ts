@@ -17,6 +17,8 @@ export type DobermanJob = {
   backend?: 'claude' | 'codex' | null
 }
 export const newKey = (prefix: 'sk1' | 'tk1') => `${prefix}-${crypto.randomUUID().replaceAll('-', '')}`
+/** 会話が最後に示した更新案の版。あれば更新案の会話で、返信は提案のロックを取る（#259）。 */
+export const proposalRevisionOf = (turns: readonly DobermanTurn[]) => [...turns].reverse().find(turn => turn.result?.proposal_revision)?.result?.proposal_revision
 export const turnRunning = (turn?: DobermanTurn) => turn?.status === 'submitted' || turn?.status === 'streaming'
 export const jobRunning = (job: DobermanJob) => turnRunning(job.turns.at(-1))
 export function mergeSnapshot(previous: DobermanJob | undefined, next: DobermanJob): DobermanJob {

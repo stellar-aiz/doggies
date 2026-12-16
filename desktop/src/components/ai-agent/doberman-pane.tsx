@@ -31,7 +31,7 @@ import { pendingRequests, useDobermanChat, useSavedTurns, type DobermanTidyStatu
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { useRegisterViewedWork } from "@/hooks/useCompletionNotifications"
 import { useStopOnEscape } from "@/hooks/use-stop-on-escape"
-import { jobRunning, proposalBusy, type DobermanTurn } from "@/lib/doberman-jobs"
+import { jobRunning, proposalBusy, proposalRevisionOf, type DobermanTurn } from "@/lib/doberman-jobs"
 import type { DobermanKeyContextSize } from "@/lib/doberman"
 import { importedPrompt, promptWithAttachments, splitAttachmentPrompt } from "@/lib/chat-attachments"
 
@@ -237,8 +237,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const submit = (text: string, reviewMinutes = false, preserveDraft = false, onSent?: () => void) => {
     if (projectDir && key && text.trim() && !thinking && !working && !notResumable && bodyReady && !replyBlock) {
       submittedConversation.current = conversationKey
-      const revision = [...turns].reverse().find(turn => turn.result?.proposal_revision)?.result?.proposal_revision
-      const visibleRevision = revision ?? (proposalChatKey === key ? "" : undefined)
+      const visibleRevision = proposalRevisionOf(turns) ?? (proposalChatKey === key ? "" : undefined)
       void state.send(projectDir, key, text.trim(), reviewMinutes, preserveDraft, onSent, visibleRevision)
     }
   }

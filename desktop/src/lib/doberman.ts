@@ -224,6 +224,12 @@ export type DobermanPatrolAllResult = {
   run: DobermanPatrolRun | null
 }
 
+/** 記録上の失敗があるか（呼び出しの失敗の集計で、ファイル数ではない）。 */
+export const hasFailures = (entry: DobermanPatrolTargetRun) => (entry.failed ?? 0) > 0
+
+/** 対象が整備しきれたとは言えないか（done でも記録上の失敗があれば問題とする）。 */
+export const targetProblem = (entry: DobermanPatrolTargetRun) => entry.state !== 'done' || hasFailures(entry)
+
 /**
  * 案件を開いたときの `patrol_due.last` と、終了の知らせ `patrol_all_completed` を、同じ一括整備の記録として読む（#233）。
  * run_id と対象の表が無いもの（台帳なし・始めなかった知らせ）は実行の記録ではないので null。
