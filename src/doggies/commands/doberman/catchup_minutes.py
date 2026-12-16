@@ -8,6 +8,8 @@
 - 読めた候補が ``limit`` 件以下なら全件。超えるなら最初と最後を確保し、その間を日数で等分した地点に最も近い
   未選定の 1 件を古い順に採る（等距離なら先のもの）。期間の間で枠を融通しない
 - 並びは日付、時刻（無いものが先）、ファイル名、project 相対パスの順
+- 中を一覧できないフォルダがあれば、その中の日付は分からないので、期間の起点も確かでない。読めた範囲で選び、
+  ``unreadable_folder`` として返す
 - 選ばなかった資料は、理由の名前（``NotSelected.reason``）と一緒にすべて返す。ログには書かない（呼び出し側が
   戻り値から残す）
 """
@@ -31,9 +33,9 @@ class SelectedMinutes:
 
 @dataclass(frozen=True)
 class NotSelected:
-    path: str
-    reason: str  # "undated" | "out_of_range" | "over_limit" | "unreadable"
-    detail: str | None = None  # unreadable の理由の名前（minutes_files.SourceUnreadable）
+    path: str  # project 相対（posix）。unreadable_folder はフォルダ
+    reason: str  # "undated" | "out_of_range" | "over_limit" | "unreadable" | "unreadable_folder"
+    detail: str | None = None  # unreadable（minutes_files.SourceUnreadable）・unreadable_folder の理由の名前
 
 
 @dataclass(frozen=True)
@@ -44,7 +46,7 @@ class Selection:
     @property
     def status(self) -> str:
         """``no_minutes``（日付のある議事録が無い）・``all_unreadable``・``partially_unreadable``・``ok``。"""
-        unreadable = any(item.reason == "unreadable" for item in self.not_selected)
+        unreadable = any(item.reason in ("unreadable", "unreadable_folder") for item in self.not_selected)
         if not self.selected:
             return "all_unreadable" if unreadable else "no_minutes"
         return "partially_unreadable" if unreadable else "ok"
@@ -66,9 +68,9 @@ def select(project: Path, *, days: int, limit: int) -> Selection:
     """最初と最後の ``days`` 日間から、それぞれ最大 ``limit`` 件を時系列順で返す。"""
     if days < 1 or limit < 2:
         raise ValueError("days must be at least 1 and limit at least 2")
-    candidates, undated = _candidates(project)
+    candidates, others = _candidates(project)
     if not candidates:
-        return Selection((), undated)
+        return Selection((), others)
     first, last = candidates[0].day, candidates[-1].day
     windows = (
         [item for item in candidates if (item.day - first).days < days],
@@ -85,20 +87,29 @@ def select(project: Path, *, days: int, limit: int) -> Selection:
 
     return Selection(
         tuple(SelectedMinutes(item.path, item.date, versions[item]) for item in candidates if item in chosen),
-        (*(not_selected(item) for item in candidates if item not in chosen), *undated),
+        (*(not_selected(item) for item in candidates if item not in chosen), *others),
     )
 
 
 def _candidates(project: Path) -> tuple[list[_Candidate], tuple[NotSelected, ...]]:
-    """名前に日付のある議事録（時系列順）と、日付の無いもの。"""
-    dated, undated = [], []
-    for file in minutes_files.find_minutes(project / minutes_files.MINUTES_RELDIR, project):
+    """名前に日付のある議事録（時系列順）と、日付の無いもの・中を一覧できないフォルダ。"""
+    root = project / minutes_files.MINUTES_RELDIR
+    dated: list[_Candidate] = []
+    others: list[NotSelected] = []
+
+    def on_error(error: OSError) -> None:
+        folder = Path(error.filename)
+        if folder == root and isinstance(error, FileNotFoundError):
+            return  # 議事録のフォルダがまだ無い案件は、資料なし
+        others.append(NotSelected(folder.relative_to(project).as_posix(), "unreadable_folder", type(error).__name__))
+
+    for file in minutes_files.find_minutes(root, project, on_error):
         path = file.relative_to(project).as_posix()
         if stamp := date_from_name(file.name):
             dated.append(_Candidate(stamp, file.name, path))
         else:
-            undated.append(path)
-    return sorted(dated), tuple(NotSelected(path, "undated") for path in sorted(undated))
+            others.append(NotSelected(path, "undated"))
+    return sorted(dated), tuple(sorted(others, key=lambda item: item.path))
 
 
 def _read(project: Path, items: list[_Candidate]) -> tuple[dict[_Candidate, str], dict[_Candidate, str]]:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 
@@ -48,11 +49,14 @@ def minutes_exclusion(name: str, *, top: bool) -> str | None:
     return None if name.endswith(".md") else "not_minutes"
 
 
-def find_minutes(root: Path, project: Path):
-    """Discover archived minutes, pruning hidden directories, directory links and MAINTENANCE.md."""
+def find_minutes(root: Path, project: Path, on_error: Callable[[OSError], None] | None = None):
+    """Discover archived minutes, pruning hidden directories, directory links and MAINTENANCE.md.
+
+    中を一覧できないフォルダは飛ばし、``on_error`` があれば渡す（``Path.walk`` と同じ。``root`` が無い場合も渡す）。
+    """
     if not root.resolve().is_relative_to(project.resolve()):
         return
-    for directory, folders, names in root.walk():
+    for directory, folders, names in root.walk(on_error=on_error):
         folders[:] = [name for name in folders if not name.startswith(".") and not is_link(directory / name)]
         for name in names:
             path = directory / name

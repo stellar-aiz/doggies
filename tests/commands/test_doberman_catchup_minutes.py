@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from doggies.commands.doberman import catchup_minutes, context_proposals, minutes_ledger
-from doggies.commands.doberman.catchup_minutes import Selection
+from doggies.commands.doberman.catchup_minutes import NotSelected, Selection
 
 _MINUTES = Path("1_Communication/Minutes")
 _START = date(2026, 1, 1)
@@ -142,6 +142,37 @@ def test_ac5_no_minutes_and_all_unreadable_are_distinguished(tmp_path):
         path.write_bytes(b"\xff")
     selection = _select(tmp_path)
     assert (selection.selected, selection.status) == ((), "all_unreadable")
+
+
+def _deny_listing(monkeypatch, folder: Path) -> None:
+    """``folder`` の一覧だけを権限エラーにする（Windows でも同じに再現するため、権限は変えない）。"""
+    real = os.scandir
+
+    def scandir(path="."):
+        if Path(path) == folder:
+            raise PermissionError(13, "denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+
+def test_ac5_unreadable_folder_is_reported(tmp_path, monkeypatch):
+    """過去の月のフォルダを一覧できないときは、全部読めたことにしない。"""
+    _write(tmp_path, "202601/20260105_開始.md", "20260601_最新.md")
+    _deny_listing(monkeypatch, tmp_path / _MINUTES / "202601")
+    selection = _select(tmp_path)
+    assert (_names(selection), selection.status) == (["20260601_最新.md"], "partially_unreadable")
+    assert selection.not_selected == (
+        NotSelected(f"{_MINUTES.as_posix()}/202601", "unreadable_folder", "PermissionError"),
+    )
+
+
+def test_ac5_unreadable_minutes_folder_is_not_no_minutes(tmp_path, monkeypatch):
+    _write(tmp_path, _day(1))
+    _deny_listing(monkeypatch, tmp_path / _MINUTES)
+    selection = _select(tmp_path)
+    assert (selection.selected, selection.status) == ((), "all_unreadable")
+    assert [item.path for item in selection.not_selected] == [_MINUTES.as_posix()]
 
 
 def test_ac5_exactly_128_kib_is_readable(tmp_path):
