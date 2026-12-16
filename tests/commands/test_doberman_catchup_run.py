@@ -46,7 +46,10 @@ needs_permissions = pytest.mark.skipif(
 
 
 class _Backend:
-    """応答を返す前に ``during`` を実行する。実際の backend と同じく、応答の本文をイベントに残す。"""
+    """応答を返す前に ``during`` を実行する。``reply`` がリストなら呼び出しごとに 1 つ使い、例外なら投げる。
+
+    実際の backend と同じく、応答の本文をイベントに残す。
+    """
 
     def __init__(self, reply: object, during: Callable[[], object] | None, error: Exception | None) -> None:
         self.reply, self.during, self.error = reply, during, error
@@ -64,11 +67,14 @@ class _Backend:
             self.during()
         if self.error:
             raise self.error
+        reply = self.reply[len(self.prompts) - 1] if isinstance(self.reply, list) else self.reply
+        if isinstance(reply, Exception):
+            raise reply
         log = current_runlog()
         assert log is not None
         log.event_sync("assistant_text", stage="catchup", text=QUOTE)
-        log.event_sync("tool_use", stage="catchup", tool="StructuredOutput", input=self.reply, input_hint=QUOTE)
-        return TurnResult(text="", session_id="catchup", structured_output=self.reply)
+        log.event_sync("tool_use", stage="catchup", tool="StructuredOutput", input=reply, input_hint=QUOTE)
+        return TurnResult(text="", session_id="catchup", structured_output=reply)
 
 
 @pytest.fixture
@@ -189,6 +195,109 @@ def test_onboard_during_patrol_does_not_start_or_mark_shown(project, run):
     assert "ロック" in result.output
     retry, backend = run(command="onboard")
     assert retry.exit_code == 0 and len(backend.prompts) == 1
+
+
+OWNER = MINUTES / "20260501_owner.md"  # 最初と最後の 30 日のどちらにも入らない
+ANSWER = "佐藤さんは営業企画部に所属する"
+ASK = QUESTION | {"field": "stakeholders", "text": "佐藤さんの所属はどこですか。", "search_terms": ["佐藤"]}
+ASKED: dict = {"proposals": [], "questions": [ASK]}
+ANSWERED = {
+    "proposals": [
+        PROPOSAL
+        | {"field": "stakeholders", "current": None, "text": "- 佐藤さん（営業企画部）",
+           "evidence": [{"source": 3, "start_line": 1, "end_line": 1}]}
+    ],
+    "questions": [],
+}  # fmt: skip
+
+
+def _onboard_report(project: Path) -> dict:
+    response = CliRunner().invoke(cli, ["doctor", "doberman", str(project), "--json"])
+    (report,) = json.loads(response.output)["runs"]
+    return {entry["event"]: entry for entry in report["events"]} | {"failures": report["failures"]}
+
+
+def test_onboard_reads_unread_minutes_once_for_its_questions(project, run):
+    """Issue #289 AC-2: 期間外の議事録から答えを探し、時系列に加えて一度だけ生成し直す。"""
+    _write(project, OWNER, f"{ANSWER}。\n")
+    result, backend = run([ASKED, ANSWERED], command="onboard")
+    assert result.exit_code == 0, (result.output, result.exception)
+    first, second = backend.prompts
+    assert "search_terms" in first and ANSWER not in first
+    assert "search_terms" not in second
+    assert second.index("全国の店舗とする") < second.index(ANSWER) < second.index(QUOTE)
+    assert f"根拠 2026-05-01 {OWNER.as_posix()}:\n    {ANSWER}。\n" in result.stdout
+    assert "要確認 0 件" in result.stdout and (project / ONBOARD).exists()
+    found = _onboard_report(project)["catchup_followup"]
+    assert (found["outcome"], found["candidates"], found["questions"], found["count"]) == ("added", 1, 1, 1)
+    assert found["paths"] == [OWNER.as_posix()]
+
+
+@pytest.mark.parametrize(
+    ("unread", "reply", "outcome"),
+    [
+        (None, {"proposals": [], "questions": [QUESTION]}, "no_candidates"),
+        (ANSWER, NO_CHANGE, "no_questions"),
+        ("別の話題", ASKED, "no_match"),
+        (ANSWER, {"proposals": [], "questions": [ASK | {"search_terms": ["佐", " "]}]}, "no_terms"),
+    ],
+)
+def test_onboard_does_not_generate_again_without_a_lead(project, run, unread, reply, outcome):
+    """Issue #289 AC-1"""
+    if unread:
+        _write(project, OWNER, unread)
+    result, backend = run(reply, command="onboard")
+    assert result.exit_code == 0 and len(backend.prompts) == 1, result.output
+    assert (project / ONBOARD).exists()
+    assert _onboard_report(project)["catchup_followup"]["outcome"] == outcome
+
+
+def test_manual_catchup_does_not_search_unread_minutes(project, run):
+    """Issue #289 AC-1"""
+    _write(project, OWNER, ANSWER)
+    result, backend = run({"proposals": [], "questions": [QUESTION]})
+    assert result.exit_code == 0 and len(backend.prompts) == 1
+    assert "search_terms" not in backend.prompts[0] and "追加調査" not in result.output
+    assert _payloads(project, "catchup_followup") == []
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("down"), {"proposals": [MISCITED], "questions": []}])
+def test_onboard_shows_the_first_result_when_the_second_generation_fails(project, run, failure):
+    """Issue #289 AC-3"""
+    _write(project, OWNER, ANSWER)
+    result, _ = run([ASKED, failure], command="onboard")
+    assert result.exit_code == 1 and not (project / ONBOARD).exists()
+    warning, shown = result.stdout.split("結果: 要確認")
+    assert "追加調査は未完了" in warning and ASK["text"] in shown
+    report = _onboard_report(project)
+    assert report["onboard_finished"]["gaps"] == ["followup_failed"]
+    reason = "call_failed" if isinstance(failure, Exception) else "line_out_of_range"
+    assert report["catchup_followup_failed"]["reason"] == reason
+    retry, _ = run([ASKED, ANSWERED], command="onboard")
+    assert retry.exit_code == 0 and (project / ONBOARD).exists()
+
+
+def test_onboard_is_incomplete_when_unread_minutes_cannot_be_searched(project, run):
+    """Issue #289 AC-3"""
+    (project / OWNER).write_bytes(b"\xff")
+    result, backend = run(ASKED, command="onboard")
+    assert result.exit_code == 1 and len(backend.prompts) == 1 and not (project / ONBOARD).exists()
+    assert f"未検討（読めない議事録）: {OWNER.as_posix()}" in result.stdout
+    report = _onboard_report(project)
+    assert report["onboard_finished"]["gaps"] == ["unread_minutes"]
+    assert report["catchup_followup_skipped"]["reason"] == "unreadable"
+
+
+def test_onboard_rechecks_added_minutes_and_logs_no_content(project, run):
+    """Issue #289 AC-3"""
+    _write(project, OWNER, ANSWER)
+    edits = iter([lambda: None, lambda: _write(project, OWNER, "別の本文")])
+    result, _ = run([ASKED, ANSWERED], command="onboard", during=lambda: next(edits)())
+    assert result.exit_code == 1 and not (project / ONBOARD).exists()
+    assert f"{OWNER.as_posix()}（変更あり" in result.stdout and ANSWER in result.stdout
+    (folder,) = (project / ".doggies/logs/doberman").glob("*-onboard*")
+    recorded = "".join(path.read_text(encoding="utf-8") for path in folder.rglob("*") if path.is_file())
+    assert OWNER.name in recorded and "佐藤" not in recorded and "営業企画部" not in recorded
 
 
 def _write(project: Path, relative: Path, text: str) -> None:

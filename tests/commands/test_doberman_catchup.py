@@ -306,3 +306,13 @@ def test_no_llm_call_outside_the_confined_child(tmp_path, monkeypatch):
     monkeypatch.delenv(IN_CONTAINER_ENV, raising=False)
     with RunLog(cwd=tmp_path, dog="doberman", run_kind="catchup") as log, pytest.raises(RuntimeError):
         asyncio.run(catchup.generate(tmp_path, SOURCES, CONTEXT, backend_name="claude", log=log))
+
+
+@pytest.mark.parametrize("margin", [0, -1])
+def test_fits_counts_the_same_bytes_as_generation(monkeypatch, margin):
+    """行番号と指示文を含めて数える。"""
+    source = Source("a.md", "2026-05-01", "一行目\n二行目\n", "0")
+    prompt = catchup.rules.build_prompt([source], {})
+    size = len((prompt + catchup.stages.DOBERMAN_CATCHUP.system_prompt).encode("utf-8"))
+    monkeypatch.setattr(digest, "INPUT_LIMIT_BYTES", size + margin)
+    assert catchup.fits([source], {}) is (margin == 0)
