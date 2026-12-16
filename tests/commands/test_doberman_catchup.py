@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 from pathlib import Path
 
 import pytest
@@ -91,7 +90,7 @@ def test_valid_quotes_are_returned_with_their_date_and_path(tmp_path, monkeypatc
 def test_one_broken_item_rejects_the_whole_output(tmp_path, monkeypatch, change, reason):
     """AC-3: 正しい提案が混在しても全体を生成失敗にし、理由と場所を残す。"""
     with pytest.raises(tagging.Failed) as failed:
-        _generate(tmp_path, monkeypatch, _Backend(_output(PROPOSAL, copy.deepcopy(PROPOSAL) | change)))
+        _generate(tmp_path, monkeypatch, _Backend(_output(PROPOSAL, PROPOSAL | change)))
     assert failed.value.reason == reason
     assert "proposals[1]" in str(failed.value.fields["place"])
 
