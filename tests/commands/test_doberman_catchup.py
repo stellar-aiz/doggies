@@ -25,13 +25,15 @@ SOURCES = (
     ),
 )
 CONTEXT = {"charter.md": "# 範囲\n- 対象は全国の店舗\n", "stakeholders.md": ""}
+#: 番号は charter.md・stakeholders.md・議事録 2 件の順。
+CURRENT = {"source": 1, "start_line": 2, "end_line": 2}
 PROPOSAL = {
     "field": "scope",
-    "current": "- 対象は全国の店舗",
+    "current": CURRENT,
     "text": "- 対象は関東の店舗",
     "evidence": [
-        {"source": 1, "start_line": 1, "end_line": 1},
-        {"source": 2, "start_line": 1, "end_line": 1},
+        {"source": 3, "start_line": 1, "end_line": 1},
+        {"source": 4, "start_line": 1, "end_line": 1},
     ],
 }
 QUESTION = {
@@ -41,8 +43,8 @@ QUESTION = {
     "text": "終了の時期はいつですか。",
     "evidence": [],
 }
-FIRST = {"source": 1, "start_line": 1, "end_line": 1}
-SECOND = {"source": 2, "start_line": 1, "end_line": 1}
+FIRST = {"source": 3, "start_line": 1, "end_line": 1}
+SECOND = {"source": 4, "start_line": 1, "end_line": 1}
 CONFLICT = QUESTION | {"kind": "conflict", "field": "scope", "text": "対象は全国と関東のどちらですか。"}
 
 
@@ -83,6 +85,7 @@ def test_cited_lines_are_returned_with_their_date_and_path(tmp_path, monkeypatch
         Evidence(SOURCES[0].path, "2026-04-01T10:00", "対象は全国の店舗とする。"),
         Evidence(SOURCES[1].path, "2026-06-01", SOURCES[1].text),
     )
+    assert result.proposals[0].current == "- 対象は全国の店舗"
     assert result.questions[0].evidence == ()
     assert result.status == "proposed"
 
@@ -101,7 +104,7 @@ def test_selected_minutes_are_passed_as_they_are(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
-        ({"evidence": [FIRST | {"source": 3}]}, "unknown_source"),
+        ({"evidence": [FIRST | {"source": 5}]}, "unknown_source"),
         ({"evidence": [FIRST | {"source": 0}]}, "unknown_source"),
         ({"evidence": [FIRST | {"source": -1}]}, "unknown_source"),
         ({"evidence": [FIRST | {"start_line": 0}]}, "line_out_of_range"),
@@ -110,7 +113,13 @@ def test_selected_minutes_are_passed_as_they_are(tmp_path, monkeypatch):
         ({"evidence": [FIRST | {"start_line": 2}]}, "reversed_lines"),
         ({"evidence": [FIRST | {"quote": "対象は全国の店舗とする。"}]}, "invalid_output"),
         ({"evidence": []}, "missing_evidence"),
-        ({"current": "- 対象は全店舗"}, "current_mismatch"),
+        ({"evidence": [CURRENT]}, "wrong_source"),  # 基本文脈は根拠にならない
+        ({"current": FIRST}, "wrong_source"),  # 議事録は今の記述にならない
+        ({"current": CURRENT | {"source": 2}}, "wrong_source"),  # ほかの項目のファイル
+        ({"current": CURRENT | {"source": 9}}, "unknown_source"),
+        ({"current": CURRENT | {"end_line": 3}}, "line_out_of_range"),
+        ({"current": CURRENT | {"end_line": 1}}, "reversed_lines"),
+        ({"current": "- 対象は全国の店舗"}, "invalid_output"),
         ({"text": " "}, "blank_text"),
         ({"field": "budget"}, "invalid_output"),
     ],
@@ -130,7 +139,8 @@ def test_a_broken_citation_in_a_question_is_rejected_with_its_numbers(tmp_path, 
         _generate(tmp_path, monkeypatch, _Backend(_output(PROPOSAL, questions=(broken,))))
     assert failed.value.reason == "line_out_of_range"
     assert failed.value.fields == {
-        "place": "questions[0].evidence[1]", "source": 1, "start_line": 1, "end_line": 9, "line_count": 2,
+        "place": "questions[0].evidence[1]", "source": 3, "start_line": 1, "end_line": 9, "line_count": 2,
+        "path": SOURCES[0].path,
     }  # fmt: skip
 
 
@@ -153,7 +163,7 @@ def test_quote_is_cut_from_the_original_lines(tmp_path, monkeypatch, newline, en
     """Issue #279 AC-1・AC-2: 見せた行番号のとおりに原文を取り出し、最後の行の改行だけを除く。"""
     text = (TAGGED if ending else TAGGED.removesuffix("\n")).replace("\n", newline)
     sources = (SOURCES[0], Source("m/2.md", "2026-06-02", text, "v"))
-    backend = _Backend(_output(PROPOSAL | {"evidence": [{"source": 2, "start_line": start, "end_line": end}]}))
+    backend = _Backend(_output(PROPOSAL | {"evidence": [{"source": 4, "start_line": start, "end_line": end}]}))
     result = _generate(tmp_path, monkeypatch, backend, sources)
     assert result.proposals[0].evidence == (Evidence("m/2.md", "2026-06-02", quote.replace("\n", newline)),)
     assert f">>>\n1: ---{newline}2: id: x{newline}3: ---{newline}4: {newline}5:  対象は" in backend.prompts[0]
@@ -164,7 +174,7 @@ def test_quote_is_cut_from_the_original_lines(tmp_path, monkeypatch, newline, en
 def test_blank_lines_are_not_evidence(tmp_path, monkeypatch, start, end):
     """Issue #279 AC-3"""
     sources = (Source("m/1.md", "2026-06-01", "決定\n\n \u3000\n", "v"),)
-    evidence = [{"source": 1, "start_line": start, "end_line": end}]
+    evidence = [{"source": 3, "start_line": start, "end_line": end}]
     with pytest.raises(tagging.Failed) as failed:
         _generate(tmp_path, monkeypatch, _Backend(_output(PROPOSAL | {"evidence": evidence})), sources)
     assert failed.value.reason == "blank_quote"
@@ -173,7 +183,7 @@ def test_blank_lines_are_not_evidence(tmp_path, monkeypatch, start, end):
 def test_the_same_sentence_on_two_lines_is_one_side_of_a_conflict(tmp_path, monkeypatch):
     """Issue #279 AC-4: 行が違っても、同じ資料の同じ引用は 1 件と数える。"""
     sources = (Source("m/1.md", "2026-06-01", "対象は全国\n対象は全国\n", "v"),)
-    evidence = [{"source": 1, "start_line": line, "end_line": line} for line in (1, 2)]
+    evidence = [{"source": 3, "start_line": line, "end_line": line} for line in (1, 2)]
     with pytest.raises(tagging.Failed) as failed:
         _generate(tmp_path, monkeypatch, _Backend(_output(questions=(CONFLICT | {"evidence": evidence},))), sources)
     assert failed.value.reason == "missing_evidence"
@@ -185,9 +195,9 @@ def test_the_same_sentence_on_two_lines_is_one_side_of_a_conflict(tmp_path, monk
         ({}, False),
         ({"evidence": [FIRST]}, False),
         ({"evidence": [FIRST, FIRST]}, False),  # 同じ引用の繰り返しは対比にならない
-        ({"current": "- 対象は全国の店舗"}, False),  # 議事録の引用が無い
+        ({"current": CURRENT}, False),  # 議事録の引用が無い
         ({"evidence": [FIRST, SECOND]}, True),
-        ({"current": "- 対象は全国の店舗", "evidence": [SECOND]}, True),
+        ({"current": CURRENT, "evidence": [SECOND]}, True),
     ],
 )
 def test_a_conflict_question_needs_both_sides(tmp_path, monkeypatch, change, accepted):
@@ -203,29 +213,38 @@ def test_a_conflict_question_needs_both_sides(tmp_path, monkeypatch, change, acc
 
 
 @pytest.mark.parametrize(
-    ("field", "current", "accepted"),
+    ("field", "source", "quote"),
     [
-        ("scope", "Alice", False),
-        ("stakeholders", "全国の店舗", False),
-        ("scope", "全国の店舗", True),
-        ("stakeholders", "Alice", True),
+        ("scope", 1, "対象:  「全国」\r\nの店舗 "),
+        ("stakeholders", 2, "Alice"),
+        ("scope", 2, None),
+        ("stakeholders", 1, None),
     ],
 )
-def test_current_is_looked_up_in_the_file_of_its_field(tmp_path, monkeypatch, field, current, accepted):
-    """今の記述は、その項目のファイルにだけ照合する（前置と同じ名前の揺れを含む）。"""
-    context = {"Charter.md": "全国の店舗", "Stakeholders.md": "Alice"}
+def test_current_is_cut_from_the_file_of_its_field(tmp_path, monkeypatch, field, source, quote):
+    """今の記述も原文から取り出す。指せるのはその項目のファイルだけ（前置と同じ名前の揺れを含む）。"""
+    context = {"Charter.md": "# 範囲\r\n対象:  「全国」\r\nの店舗 \r\n", "Stakeholders.md": "# 関係者\nAlice"}
+    current = {"source": source, "start_line": 2, "end_line": 3 if source == 1 else 2}
     backend = _Backend(_output(PROPOSAL | {"field": field, "current": current}))
-    if accepted:
-        assert _generate(tmp_path, monkeypatch, backend, context=context).proposals[0].current == current
+    if quote is not None:
+        assert _generate(tmp_path, monkeypatch, backend, context=context).proposals[0].current == quote
         return
     with pytest.raises(tagging.Failed) as failed:
         _generate(tmp_path, monkeypatch, backend, context=context)
-    assert failed.value.reason == "current_mismatch"
+    assert (failed.value.reason, failed.value.fields["place"]) == ("wrong_source", "proposals[0].current")
+    assert failed.value.fields["path"] == f"0_KeyContext/{list(context)[source - 1]}"
+
+
+def test_without_context_files_the_minutes_start_at_one(tmp_path, monkeypatch):
+    """基本文脈が無い案件では、議事録が 1 から始まる。"""
+    proposal = PROPOSAL | {"current": None, "evidence": [FIRST | {"source": 1}]}
+    result = _generate(tmp_path, monkeypatch, _Backend(_output(proposal)), context={})
+    assert result.proposals[0].evidence[0].path == SOURCES[0].path
 
 
 def test_a_whole_number_written_as_a_float_is_a_source_number(tmp_path, monkeypatch):
     """JSON Schema は 1.0 も整数として通す。"""
-    output = _output(PROPOSAL | {"evidence": [{"source": 1.0, "start_line": 1.0, "end_line": 1.0}]})
+    output = _output(PROPOSAL | {"evidence": [{"source": 3.0, "start_line": 1.0, "end_line": 1.0}]})
     assert _generate(tmp_path, monkeypatch, _Backend(output)).proposals[0].evidence[0].path == SOURCES[0].path
 
 
@@ -243,7 +262,7 @@ def test_twenty_minutes_are_sent_whole_in_one_call(tmp_path, monkeypatch):
     (prompt,) = backend.prompts
     places = [prompt.index(source.text) for source in sources]
     assert places == sorted(places)
-    assert all(text in prompt for text in CONTEXT.values())
+    assert "\n1: # 範囲\n2: - 対象は全国の店舗\n<<</基本文脈 1 " in prompt
 
 
 def test_input_over_the_limit_fails_without_a_call(tmp_path, monkeypatch):

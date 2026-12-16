@@ -7,7 +7,7 @@
 
 失敗はどれも ``tagging.Failed``（``reason`` は理由の名前）にし、一部だけの結果は返さない。入力が上限を超えた
 ``input_too_large``、呼び出しの失敗（``tagging.call`` の理由）、応答の不採用（``catchup.Rejected`` の理由。``place`` は
-破れた場所。根拠の指定の誤りは、その番号と行も持つ）。件数と終了理由は、呼び出し側が戻り値と例外から RunLog に残す。
+破れた場所。行の指定の誤りは、指した資料と行も持つ）。件数と終了理由は、呼び出し側が戻り値と例外から RunLog に残す。
 ここが残すのは ``turn_metrics`` だけ。
 """
 
@@ -52,4 +52,4 @@ async def generate(
     try:
         return rules.check_output(tagging.structured(turn), sources, context)
     except rules.Rejected as exc:
-        raise tagging.Failed(exc.reason, place=exc.place, **exc.numbers) from exc
+        raise tagging.Failed(exc.reason, place=exc.place, **exc.found) from exc

@@ -26,11 +26,11 @@ QUOTE = "対象は関東の店舗に絞ると決定した"
 CURRENT = "- 対象は全国の店舗"
 PROPOSAL = {
     "field": "scope",
-    "current": CURRENT,
+    "current": {"source": 1, "start_line": 2, "end_line": 2},  # charter.md
     "text": "- 対象は関東の店舗",
-    "evidence": [{"source": 2, "start_line": 1, "end_line": 1}],
+    "evidence": [{"source": 3, "start_line": 1, "end_line": 1}],
 }
-MISCITED = PROPOSAL | {"evidence": [{"source": 1, "start_line": 1, "end_line": 2}]}  # 2 行目は無い
+MISCITED = PROPOSAL | {"evidence": [{"source": 2, "start_line": 1, "end_line": 2}]}  # 2 行目は無い
 QUESTION = {
     "kind": "missing_information",
     "field": "period",
@@ -140,6 +140,8 @@ def test_nothing_but_the_run_log_is_written(project, run, context):
         (project / CHARTER).unlink()
         if context == "empty":
             _write(project, CHARTER, "")
+        else:
+            proposal = proposal | {"evidence": [{"source": 2, "start_line": 1, "end_line": 1}]}
     before = _files(project)
     result, _ = run({"proposals": [proposal], "questions": []})
     assert result.exit_code == 0, result.output
@@ -276,7 +278,7 @@ def test_log_tells_the_run_without_quotes(project, run):
     for day in range(1, 13):
         _write(project, MINUTES / f"202604{day + 1:02}_m.md", "定例")
     _write(project, MINUTES / "20260501_late.md", "定例")
-    run({"proposals": [PROPOSAL | {"evidence": [{"source": 11, "start_line": 1, "end_line": 1}]}], "questions": []},
+    run({"proposals": [PROPOSAL | {"evidence": [{"source": 12, "start_line": 1, "end_line": 1}]}], "questions": []},
         during=lambda: _write(project, CHARTER, "別"))  # fmt: skip
     recorded = json.dumps(_events(project), ensure_ascii=False)
     assert QUOTE not in recorded and CURRENT not in recorded and PROPOSAL["text"] not in recorded
@@ -301,5 +303,6 @@ def test_doctor_names_the_failure_and_its_place(project, run):
     finished = report["events"][-1]
     assert report["failures"] == ["generation_failed"]
     assert (finished["reason"], finished["place"]) == ("line_out_of_range", "proposals[1].evidence[0]")
-    assert [finished[key] for key in ("source", "start_line", "end_line", "line_count")] == [1, 1, 2, 1]
+    assert [finished[key] for key in ("source", "start_line", "end_line", "line_count")] == [2, 1, 2, 1]
+    assert finished["path"] == KICKOFF.as_posix()
     assert QUOTE not in json.dumps(_events(project), ensure_ascii=False)

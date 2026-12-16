@@ -46,8 +46,8 @@ naming a loose file and the mail headers).
 definition.py validates the untrusted definition documents that remain
 (MAINTENANCE.md read through read_document, #3207).
 catchup.py (Issue #273) holds the output rules of the read-only comparison of minutes with the key
-context: every proposal cites a source number and a line range, the machine takes the quote, date and
-path from the input (Issue #279), and one broken citation rejects the whole output. The catchup
+context: the current text and every piece of evidence are a source number and a line range, the machine
+takes the text, date and path from the input (Issue #279), and one broken citation rejects the whole output. The catchup
 verb (Issue #274) only shows the result: it writes nothing to the project and calls no other verb.
 maintenance.py validates a project's folder layout (MAINTENANCE.md under
 .doggies/maintenance/{target}/ or directly under the target folder, #3393, #3613): an
