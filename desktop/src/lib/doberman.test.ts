@@ -2,9 +2,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { DoggiesEnvelope } from "./doggies"
 
-type SpawnOptions = { args: string[]; onEvent: (envelope: DoggiesEnvelope) => void; onClose: () => void }
-const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }))
+type SpawnOptions = { args: string[]; stdinLine?: string; onEvent: (envelope: DoggiesEnvelope) => void; onClose: () => void }
+const { spawnMock, appLogMock } = vi.hoisted(() => ({ spawnMock: vi.fn(), appLogMock: vi.fn<(line: string) => Promise<void>>(async () => {}) }))
 vi.mock("./doggies", () => ({ spawnDoggies: spawnMock }))
+vi.mock("./app-log", () => ({ appendAppLog: appLogMock }))
 vi.mock("./project-settings", () => ({ getProjectSetting: async () => "codex" }))
 
 import { dobermanPatrolRun, runDobermanAutoPatrol, runDobermanGroomApply, runDobermanGroomPlan, runDobermanOverview, runDobermanPatrolDue } from "./doberman"
@@ -21,7 +22,7 @@ const emits = (...envelopes: DoggiesEnvelope[]) =>
     return {}
   })
 
-beforeEach(() => { spawnMock.mockReset() })
+beforeEach(() => { spawnMock.mockReset(); appLogMock.mockClear() })
 
 describe("groom の helper（#3209）", () => {
   it("プラン作成は --only を付けず、groom_planned の payload を返す", async () => {
@@ -58,13 +59,40 @@ describe("groom の helper（#3209）", () => {
     await expect(runDobermanGroomPlan({ repoRoot: "/repo", projectDir: "/project", onProgress: vi.fn() })).rejects.toThrow("boom")
   })
 
-  it("適用は選んだ id を --only で並べ、プロジェクトの前の -- より前に置く", async () => {
+  it("適用は選んだ id を引数に載せず、標準入力の JSON 1 行で渡す（Issue #281）", async () => {
     const report = { deleted: [], kept: [], failed: [{ id: "a", rule: 1, path: "x", reason: "PermissionError" }], freed_bytes: 0 }
     emits(envelope("groom_applied", report))
     await expect(runDobermanGroomApply({ repoRoot: "/repo", projectDir: "/project", ids: ["r1:a:onsite.wav", "r4:husky:b"] })).resolves.toEqual(report)
-    expect(spawnMock.mock.calls[0][0].args).toEqual([
-      "doberman", "groom", "--json", "--only", "r1:a:onsite.wav", "--only", "r4:husky:b", "--", "/project",
+    expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "groom", "--json", "--only-stdin", "--", "/project"])
+    expect(spawnMock.mock.calls[0][0].stdinLine).toBe('["r1:a:onsite.wav","r4:husky:b"]')
+  })
+
+  it("1,062 件でも起動は 1 回で、引数の長さは件数によらない（Issue #281）", async () => {
+    const ids = Array.from({ length: 1062 }, (_, i) => `r4:husky:20260101-${String(i).padStart(6, "0")}-status`)
+    const report = { deleted: ids.map((id) => ({ id, rule: 4, path: "p", size_bytes: 1 })), kept: [], failed: [], freed_bytes: 1062 }
+    emits(envelope("groom_applied", report))
+    await expect(runDobermanGroomApply({ repoRoot: "/repo", projectDir: "/project", ids })).resolves.toEqual(report)
+    expect(spawnMock).toHaveBeenCalledTimes(1)
+    expect(spawnMock.mock.calls[0][0].args.join(" ")).not.toContain("r4:")
+    expect(JSON.parse(spawnMock.mock.calls[0][0].stdinLine)).toEqual(ids)
+    expect(appLogMock.mock.calls.map(([line]) => line)).toEqual([
+      expect.stringMatching(/^\[doberman-groom\] apply_started selected=1062 args_chars=46 stdin_bytes=\d+ project=\/project$/),
     ])
+  })
+
+  it.each([
+    ["start", "206", async () => { throw "The filename or extension is too long. (os error 206)" }, "too long"],
+    ["start", "none", async () => { throw new Error("program not found") }, "not found"],
+    ["process", "none", async (o: SpawnOptions & { onError: (e: unknown) => void }) => { o.onError("invalid utf-8"); o.onClose(); return {} }, "invalid utf-8"],
+    ["closed", "none", async (o: SpawnOptions) => { o.onClose(); return {} }, "closed without"],
+    ["cli", "none reason=selection_not_json", async (o: SpawnOptions) => { o.onEvent(envelope("error", { message: "受け取れません", reason: "selection_not_json" }, "error")); o.onClose(); return {} }, "受け取れません"],
+  ])("失敗の段階 %s と OS の番号を 1 回だけ applog に残し、id は残さない（Issue #281）", async (stage, osError, spawn, message) => {
+    spawnMock.mockImplementation(spawn)
+    await expect(runDobermanGroomApply({ repoRoot: "/repo", projectDir: "/project", ids: ["r4:husky:secret-run"] })).rejects.toThrow(message)
+    const lines = appLogMock.mock.calls.map(([line]) => line)
+    expect(lines).toHaveLength(2)
+    expect(lines[1]).toMatch(new RegExp(`^\\[doberman-groom\\] apply_failed stage=${stage} os_error=${osError} selected=1 args_chars=46 stdin_bytes=\\d+ project=/project$`))
+    expect(lines.join("\n")).not.toContain("secret-run")
   })
 
   it("一部が消えなかった（level は error、終了コード 1）ときも、結果の内訳を返す（#3256）", async () => {

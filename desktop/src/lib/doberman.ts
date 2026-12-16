@@ -2,6 +2,7 @@
 //
 // Conversation transport is owned by doberman-jobs.ts. These are finite host commands.
 
+import { appendAppLog } from './app-log'
 import { spawnDoggies, type DoggiesEnvelope, type DoggiesHandle } from './doggies'
 import { isRecord, str } from './json-guards'
 import { spawnLlmDoggies } from './llm-backend'
@@ -431,13 +432,23 @@ export function runDobermanGroomPlan(options: {
 /**
  * 保存済みプランのうち、選んだ id だけを消す（LLM 不使用。#3209）。選んだものが 1 件でも消えなければ終了コードは 1
  * だが、この結果は同じく出る（消さなかったものは kept[]、消せなかったものは failed[]。#3256）。
+ * 選択は標準入力の 1 行で渡す。引数に並べると、件数が多いとき Windows の引数の長さの上限を超えて起動できない（Issue #281）。
  */
 export function runDobermanGroomApply(options: { repoRoot: string; projectDir: string; ids: string[] }): Promise<DobermanGroomReport> {
   if (options.ids.length === 0) return Promise.reject(new Error('groom: no candidate selected'))
-  const only = options.ids.flatMap((id) => ['--only', id])
-  return runOneShot(options.repoRoot, ['doberman', 'groom', '--json', ...only, '--', options.projectDir], (envelope) =>
-    envelope.event === 'groom_applied' ? envelope.payload : undefined
-  )
+  const args = ['doberman', 'groom', '--json', '--only-stdin', '--', options.projectDir]
+  const stdinLine = JSON.stringify(options.ids)
+  // 件数と大きさだけを残す。id の一覧と失敗の文言は載せない。読み方は `commands/doberman/groom.py` の「診断」。
+  const size = `selected=${options.ids.length} args_chars=${args.join(' ').length} stdin_bytes=${new TextEncoder().encode(stdinLine).length + 1}`
+  const log = (message: string) => { void appendAppLog(`[doberman-groom] ${message} ${size} project=${options.projectDir}`).catch(() => {}) }
+  log('apply_started')
+  return runOneShot(options.repoRoot, args, (envelope) => (envelope.event === 'groom_applied' ? envelope.payload : undefined), {
+    stdinLine,
+    onFailure: ({ stage, error, reason }) => {
+      const osError = /\(os error (\d+)\)/.exec(String(error))?.[1] ?? 'none'
+      log(`apply_failed stage=${stage} os_error=${osError}${reason ? ` reason=${reason}` : ''}`)
+    },
+  })
 }
 
 /** 標準の MAINTENANCE.md を置けなかった理由（`maintenance_init.py` の結果の名前）。 */
@@ -476,21 +487,43 @@ function runMaintenanceInit(options: { repoRoot: string; projectDir: string; tar
   )
 }
 
-function runOneShot<T>(repoRoot: string, args: string[], pick: (envelope: DoggiesEnvelope) => T | undefined): Promise<T> {
+/** 失敗した段階。start は起動か標準入力への送信、process は起動後の異常、cli は CLI の error、closed は結果なしの終了。 */
+type OneShotFailure = { stage: 'start' | 'process' | 'cli' | 'closed'; error: unknown; reason?: string }
+
+/** `onFailure` は、結果を返せなかった最初の原因で 1 回だけ呼ぶ。 */
+function runOneShot<T>(
+  repoRoot: string,
+  args: string[],
+  pick: (envelope: DoggiesEnvelope) => T | undefined,
+  options: { stdinLine?: string; onFailure?: (failure: OneShotFailure) => void } = {},
+): Promise<T> {
   return new Promise((resolve, reject) => {
-    const fail = (error: unknown) => reject(error instanceof Error ? error : new Error(String(error)))
+    let settled = false
+    const fail = (failure: OneShotFailure) => {
+      if (settled) return
+      settled = true
+      options.onFailure?.(failure)
+      reject(failure.error instanceof Error ? failure.error : new Error(String(failure.error)))
+    }
     spawnDoggies({
       repoRoot,
       args,
+      stdinLine: options.stdinLine,
       secretCapabilities: [],
       onEvent: (envelope) => {
         const value = pick(envelope)
-        if (value !== undefined) resolve(value)
-        if (envelope.event === 'error') fail(new Error(envelope.payload.message))
+        if (value !== undefined) {
+          settled = true
+          resolve(value)
+        }
+        if (envelope.event === 'error') {
+          const { message, reason } = envelope.payload as { message: string; reason?: string }
+          fail({ stage: 'cli', error: new Error(message), reason })
+        }
       },
-      onClose: () => reject(new Error(`doggies ${args.slice(0, 2).join(' ')} closed without emitting a result`)),
-      onError: fail,
-    }).catch(fail)
+      onClose: () => fail({ stage: 'closed', error: new Error(`doggies ${args.slice(0, 2).join(' ')} closed without emitting a result`) }),
+      onError: (error) => fail({ stage: 'process', error }),
+    }).catch((error: unknown) => fail({ stage: 'start', error }))
   })
 }
 
