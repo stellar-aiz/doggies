@@ -7,8 +7,9 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
 ``project import --restructure`` と同じ形を採る。
 
 - ``groom DIR`` — 候補を調べて ``.doggies/doberman/groom/plan.json`` に保存するだけ。何も消さない
-- ``groom DIR --only <id>...`` — 保存済みプランから、選ばれた候補だけを消す。``--only`` が無ければ消さない。
-  全件を消す近道は持たない
+- ``groom DIR --only <id>...`` — 保存済みプランから、選ばれた候補だけを消す
+- ``groom DIR --only-stdin`` — 選択 ID を UTF-8 の JSON 配列 1 行で受け取り、同じ適用処理を使う（#281）。
+  空・不正入力・``--only`` との併用は終了コード 2 で拒否し、プランを更新しない
 - ``groom DIR --json --progress`` — 同じくプランを作る。走査は 3 つの単位（会議フォルダ・実行ログ・会話用フォルダ）を
   並行に進め、終わった単位から ``groom_scanned`` を 1 行ずつ出す（#3607）。どれかが失敗すればプランを作らない
 
@@ -58,6 +59,13 @@ RunLog の summary も failed にする。消せた分は消したまま（#3256
 プランの保存が Windows の共有違反（winerror 32、ほかのプロセスが ``plan.json`` を開いている）で失敗したときは、
 ``groom_plan_save_failed``（理由 ``plan_in_use``）を RunLog に残し、``error`` の envelope で「待ってから
 もう一度」を伝えて終了コード 1 にする。前のプランは残り、一時ファイルは残さない（#3455）。ほかの失敗は上げる。
+
+一括削除の入力は ``groom_selection_read`` または ``groom_refused``（``selection_input_invalid``）で診断する。
+``selected_count`` は配列の項目数（配列を読めなければ ``--only`` の個数）、``argv_chars`` は引数を空白で結んだ長さ。
+Desktop の起動・送信失敗は ``doggies doctor env`` の ``desktop_lifecycle`` で
+``operation=doberman_groom`` の ``child_error`` を確認する。
+``failure_stage`` が ``spawn`` なら起動、``stdin_write`` なら送信の失敗。``os_error`` は取得できた OS エラー番号。
+Desktop 側の件数は送信前の選択数で、引数長は開発時の uv の引数も含む。選択の JSON は記録しない。
 """
 
 from __future__ import annotations
@@ -944,7 +952,7 @@ def _run_apply(project: Path, only: tuple[str, ...], log: RunLog, *, json_output
     if plan is None:
         log.event_sync("groom_refused", stage=_STAGE, level="error", reason=reason)
         log.mark_failed(reason)
-        message = f"保存済みのプランを読めません（{reason}）。先に --only を付けずに実行してください。"
+        message = f"保存済みのプランを読めません（{reason}）。先に削除する ID を指定せず実行してください。"
         if json_output:
             _emit("error", {"message": message, "reason": reason}, level="error")
         else:
@@ -988,7 +996,47 @@ def _print_applied(report: dict, not_deleted: list[dict]) -> None:
         console.print(f"[red]削除に失敗しました: {item['id']}（{item['reason']}）[/]")
 
 
-def run_groom(dir: str, *, only: tuple[str, ...], json_output: bool, progress: bool = False) -> int:
+def _read_selection(only: tuple[str, ...], log: RunLog) -> tuple[str, ...]:
+    """標準入力は改行で区切る。空選択をプラン作成へ渡さない。"""
+    count = len(only)
+    argv_chars = len(" ".join(sys.argv[1:]))
+    try:
+        if only:
+            raise click.UsageError("--only と --only-stdin は併用できません。")
+        line = sys.stdin.buffer.readline()
+        if not line.endswith(b"\n"):
+            raise click.UsageError("--only-stdin には改行で終わる JSON 1 行が必要です。")
+        ids = json.loads(line.decode("utf-8"))
+        if isinstance(ids, list):
+            count = len(ids)
+            if ids and all(isinstance(item, str) and item for item in ids):
+                log.event_sync("groom_selection_read", stage=_STAGE, selected_count=count, argv_chars=argv_chars)
+                return tuple(ids)
+        raise click.UsageError("--only-stdin には空でない文字列だけを含む空でない配列が必要です。")
+    except (ValueError, RecursionError):
+        message = "--only-stdin の UTF-8 JSON を読めません。"
+        err = None
+    except (click.UsageError, OSError) as exc:
+        message = exc.message if isinstance(exc, click.UsageError) else "--only-stdin を読み取れません。"
+        err = exc
+    log.event_sync(
+        "groom_refused",
+        stage=_STAGE,
+        level="error",
+        reason="selection_input_invalid",
+        selected_count=count,
+        argv_chars=argv_chars,
+        failure_stage="input",
+        errno=getattr(err, "errno", None),
+        winerror=getattr(err, "winerror", None),
+    )
+    log.mark_failed("selection_input_invalid")
+    raise click.UsageError(message)
+
+
+def run_groom(
+    dir: str, *, only: tuple[str, ...], only_stdin: bool = False, json_output: bool, progress: bool = False
+) -> int:
     """``progress``（``--json`` と併せる、#3607）なら、プランの前に走査の単位が終わった順に ``groom_scanned``
     （``unit``・``rules``・その単位の候補・``total_bytes``）を 1 行ずつ出す。付けなければ出力は今までどおり。
     最後の ``groom_planned`` は ``plan.json`` を保存した後にだけ出て、中身は ``progress`` によらず同じ。
@@ -997,6 +1045,8 @@ def run_groom(dir: str, *, only: tuple[str, ...], json_output: bool, progress: b
     if not project.is_dir():
         raise ValueError("project_directory_missing")
     with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
+        if only_stdin:
+            only = _read_selection(only, log)
         if only:
             return _run_apply(project, only, log, json_output=json_output)
         return _run_plan(project, log, json_output=json_output, progress=progress)

@@ -221,7 +221,9 @@ _ENUM_FIELDS = {
         "shepherd_regenerate_minutes",
         "shepherd_ingest",
         "shepherd_post_meeting_extras",
+        "doberman_groom",
     },
+    "failure_stage": {"spawn", "stdin_write"},
     "reason": {
         "end_button",
         "stop_and_start",
@@ -274,6 +276,7 @@ _INT_BOUNDS = (
     | {"error_code": (-(2**63), 2**63 - 1)}
     | {key: (0, 1_000) for key in ("connector_count", "changed_count", "failed_count")}
     | {"duration_ms": (0, 1_000_000)}
+    | dict.fromkeys(("selected_count", "argv_chars", "os_error"), (0, 2**32 - 1))
 )
 # 遅いタブ切替えの初期基準（Issue #213）。ちょうどは遅延に含めない。
 AGENT_TAB_SLOW_MS = 300
@@ -520,6 +523,10 @@ def lifecycle_rows(report: dict[str, Any]) -> list[tuple[str, str]]:
                         "llm_backend",
                         "secrets_requested",
                         "operation",
+                        "failure_stage",
+                        "selected_count",
+                        "argv_chars",
+                        "os_error",
                         "error_kind",
                         "permission",
                         "outcome",

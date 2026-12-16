@@ -1,7 +1,7 @@
 """Projects with and without free-up candidates for desktop UAT (#3209).
 
 ``doggies doberman groom`` の規則 1〜4 の候補が並ぶプロジェクトと、候補が 1 件も無いプロジェクトを作る。
-日時は「今」からの相対で、UAT が実際にファイルを消すので、provision のたびにこの 2 つのフォルダだけを作り直す。
+日時は「今」からの相対で、UAT が実際にファイルを消すので、provision のたびにこの fixture のフォルダだけを作り直す。
 LLM は使わない。
 
 規則 5（#3364）の会話用フォルダは、fixture HOME の中の専用の一時領域（``free-up-temp``）にだけ作る。利用者の
@@ -16,6 +16,7 @@ import os
 import shutil
 import tempfile
 import wave
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -25,6 +26,8 @@ from doggies.paths import user_config_dir
 
 PROJECT = "20260101_free-up"
 EMPTY = "20260101_free-up-empty"
+BULK = "20260101_free-up-bulk"
+BULK_DOG = "uat-groom"
 RATE = 16000
 CONVERSATION_TEMP = "free-up-temp"
 
@@ -61,10 +64,10 @@ def _session(project: Path, ts: str, *, minutes: bool, audio_seconds: float, tra
     return folder
 
 
-def _runs(project: Path, dog: str, now: datetime, days: range) -> list[str]:
+def _runs(project: Path, dates: Iterable[datetime], *, dog: str = "husky") -> list[str]:
     names = []
-    for day in days:
-        name = f"{_ts(now, day)}-status"
+    for at in dates:
+        name = at.strftime("%Y%m%d-%H%M%S") + "-status"
         _write(project / ".doggies/logs" / dog / name / "summary.json", '{"status": "completed"}\n')
         names.append(name)
     return names
@@ -165,16 +168,20 @@ def seed(home: Path) -> Path:
     folder_e = _session(project, e, minutes=False, audio_seconds=2, transcription=False)  # 規則 1
     _wav(folder_e / "onsite.wav", 5)
     _wav(folder_e / "remote.wav", 5)
-    runs = _runs(project, "husky", now, range(31, 53))  # 22 件。新しい 20 件を超える 2 件が規則 4
+    runs = _runs(project, (now - timedelta(days=day) for day in range(31, 53)))  # 規則 4 の候補 2 件
     conversation_temp, conversations = _conversations(home, project.resolve(), now)  # 規則 5
 
     empty = _fresh(home, EMPTY)
     _session(empty, _ts(now, 5), minutes=False, audio_seconds=2, transcription=False)
-    _runs(empty, "husky", now, range(1, 4))
+    _runs(empty, (now - timedelta(days=day) for day in range(1, 4)))
+
+    bulk = _fresh(home, BULK)
+    # Desktop の起動処理が順位に影響しないよう、検証専用の犬名で同じ犬の 1,083 件を揃える。
+    bulk_runs = _runs(bulk, (now - timedelta(days=31, seconds=offset) for offset in range(1083)), dog=BULK_DOG)
 
     registry = user_config_dir(home) / "projects.json"
     data = json.loads(registry.read_text(encoding="utf-8"))
-    for path, label in ((project, "free-up"), (empty, "free-up-empty")):
+    for path, label in ((project, "free-up"), (empty, "free-up-empty"), (bulk, "free-up-bulk")):
         if not any(Path(row["path"]).resolve() == path.resolve() for row in data["projects"]):
             data["projects"].append({"path": str(path), "name": label})
     registry.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -183,6 +190,9 @@ def seed(home: Path) -> Path:
     payload = {
         "project": str(project),
         "empty_project": str(empty),
+        "bulk_project": str(bulk),
+        "bulk_candidates": [f"r4:{BULK_DOG}:{name}" for name in bulk_runs[20:]],
+        "bulk_protected_runs": bulk_runs[:20],
         "expected_candidates": sorted(
             [
                 f"r1:{e}:onsite.wav",
