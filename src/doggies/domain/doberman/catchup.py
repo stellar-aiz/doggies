@@ -17,7 +17,7 @@ LLM は、渡された議事録を基本文脈（charter・stakeholders）と照
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 
 import jsonschema
@@ -36,11 +36,12 @@ QUESTION_KINDS = ("missing_information", "conflict")
 
 @dataclass(frozen=True)
 class Source:
-    """検討する議事録 1 件。``text`` は版を照合済みの原文。"""
+    """検討する議事録 1 件。``text`` と ``sha256`` は同じ 1 回の読み取りのもの（``catchup_minutes.select``）。"""
 
     path: str  # project 相対（posix）
     date: str  # YYYY-MM-DD[THH:MM]
-    text: str
+    text: str = field(repr=False)  # 原文。機密なので、丸ごとログや例外に出しても載らないようにする
+    sha256: str  # 本文の版（minutes_files.body_version）
 
 
 @dataclass(frozen=True)

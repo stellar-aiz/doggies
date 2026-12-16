@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from doggies.commands.doberman import catchup_minutes, context_proposals, minutes_ledger
+from doggies.commands.doberman import catchup_minutes, context_proposals, minutes_files, minutes_ledger
 from doggies.commands.doberman.catchup_minutes import NotSelected, Selection
 
 _MINUTES = Path("1_Communication/Minutes")
@@ -190,6 +190,18 @@ def test_ac6_version_follows_the_body_only(tmp_path):
     assert _select(tmp_path).selected[0].sha256 == before
     path.write_text(f"---\ntopics: []\n---\n{body}追記\n", encoding="utf-8")
     assert _select(tmp_path).selected[0].sha256 != before
+
+
+def test_selected_minutes_carry_the_text_they_were_versioned_from(tmp_path):
+    """原文（先頭の管理情報を含む）を版と一緒に返し、表示には載せない（Issue #273）。"""
+    _write(tmp_path, _day(1), text="社外秘の決定\n")
+    path = tmp_path / _MINUTES / _day(1)
+    path.write_text(f"---\ntopics: []\n---\n{path.read_text(encoding='utf-8')}", encoding="utf-8")
+    selection = _select(tmp_path)
+    (source,) = selection.selected
+    assert (source.text, source.sha256) == minutes_files.read_checked(tmp_path, source.path)
+    assert source.text.startswith("---\ntopics: []") and "社外秘の決定" in source.text
+    assert "社外秘の決定" not in repr(selection)
 
 
 @pytest.mark.parametrize(("days", "limit"), [(0, 10), (30, 1)])

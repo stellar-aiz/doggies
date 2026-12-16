@@ -7,15 +7,22 @@ from pathlib import Path
 
 import pytest
 
-from doggies.commands.doberman import catchup, digest, tagging
+from doggies.commands.doberman import catchup, catchup_minutes, digest, tagging
 from doggies.domain.common.ports import TurnResult
 from doggies.domain.doberman.catchup import Catchup, Evidence, Source
 from doggies.services.confinement import IN_CONTAINER_ENV
 from doggies.services.runlog import RunLog
 
 SOURCES = (
-    Source("1_Communication/Minutes/20260401_1000_kickoff.md", "2026-04-01T10:00", "対象は全国の店舗とする。\n以上"),
-    Source("1_Communication/Minutes/20260601_scope.md", "2026-06-01", "全国展開は撤回し、関東の店舗に絞ると決定した。"),
+    Source(
+        "1_Communication/Minutes/20260401_1000_kickoff.md", "2026-04-01T10:00", "対象は全国の店舗とする。\n以上", "v1"
+    ),
+    Source(
+        "1_Communication/Minutes/20260601_scope.md",
+        "2026-06-01",
+        "全国展開は撤回し、関東の店舗に絞ると決定した。",
+        "v2",
+    ),
 )
 CONTEXT = {"charter.md": "# 範囲\n- 対象は全国の店舗\n", "stakeholders.md": ""}
 PROPOSAL = {
@@ -78,6 +85,17 @@ def test_valid_quotes_are_returned_with_their_date_and_path(tmp_path, monkeypatc
     )
     assert result.questions[0].evidence == ()
     assert result.status == "proposed"
+
+
+def test_selected_minutes_are_passed_as_they_are(tmp_path, monkeypatch):
+    """``select`` の結果を、読み直さずに渡せる。"""
+    folder = tmp_path / "1_Communication/Minutes"
+    folder.mkdir(parents=True)
+    for source in SOURCES:
+        (folder / Path(source.path).name).write_text(source.text, encoding="utf-8")
+    selected = catchup_minutes.select(tmp_path, days=30, limit=10).selected
+    result = _generate(tmp_path, monkeypatch, _Backend(_output(PROPOSAL)), sources=selected)
+    assert [(e.path, e.date) for e in result.proposals[0].evidence] == [(s.path, s.date) for s in SOURCES]
 
 
 @pytest.mark.parametrize(
@@ -170,7 +188,9 @@ def test_status_without_proposals(tmp_path, monkeypatch, questions, status):
 
 def test_twenty_minutes_are_sent_whole_in_one_call(tmp_path, monkeypatch):
     """AC-6: 20 件の原文を、省かず古い順のまま 1 回で渡す。"""
-    sources = [Source(f"m/{i}.md", f"2026-04-{i:02d}", f"議題 {i}\n" + f"発言{i}。" * 5_000) for i in range(1, 21)]
+    sources = [
+        Source(f"m/{i}.md", f"2026-04-{i:02d}", f"議題 {i}\n" + f"発言{i}。" * 5_000, f"v{i}") for i in range(1, 21)
+    ]
     backend = _Backend(_output())
     _generate(tmp_path, monkeypatch, backend, sources)
     (prompt,) = backend.prompts
