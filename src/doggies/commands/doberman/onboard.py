@@ -144,9 +144,11 @@ def _create(
                 console.print(f"\n作成できません: {path}。{why}（{reason}）。")
         else:
             console.print(f"\n作成していません: {path}。確証のある情報がありません。資料が増えたら、また調査します。")
+        if any(reasons.values()):
+            console.print()
         for number, held in reasons.items():
             if held:
-                console.print(f"  保留: 提案 {number}（{_HOLD_TEXT[held]}）")
+                console.print(f"保留: 提案 {number}（{_HOLD_TEXT[held]}）")
         held_counts = Counter(held for held in reasons.values() if held)
         log.event_sync(
             "onboard_file", stage=_STAGE, path=path, outcome=outcome, reason=reason, confirmed=len(confirmed),
