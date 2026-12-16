@@ -77,14 +77,14 @@ type DobermanProposalBlock = "working" | "dismissing"
 export type DobermanSituation = {
   /**
    * 主表示。maintaining（整備中）→ awaiting（確認待ち）→ maintained（整備済み）の順に優先する。maintained は直近の
-   * 整備の成功と、確認待ちの案が無いことの両方を確かめられたときだけ。どれでもなければ無く、画面は状況だけを示す。
+   * 整備が提案の処理まで含めて成功し、確認待ちの案が無いことを確かめられたときだけ。どれでもなければ無く、画面は状況だけを示す。
    */
   headline?: "maintaining" | "awaiting" | "maintained"
   /** 返事待ちの案。先頭が主操作の相手。 */
   requests: DobermanPendingRequest[]
   /**
    * 提案の判定と作成の案内。返事待ちの案は requests が示すので含めない。none（案なし）は、判定がそう答え、ほかの案も
-   * 到達時の問い合わせも残っていないときだけ。
+   * 到達時の問い合わせも残っていないときだけ。整備済みなら言い直さず、問い合わせの失敗・整備の未完了では言い切らない。
    */
   proposalNote?: "tidying" | "checking" | "baseline" | "failed" | "none"
   /** 到達時の問い合わせ中。前回の記録を今の結果として見せず、手動の整備も受け付けない（終われば押せる）。 */
@@ -113,18 +113,20 @@ export function situationOf(facts: SituationFacts, dir: string): DobermanSituati
     ?? (pendingKey && facts.pending[pendingKey] ? pendingKey : Object.values(facts.jobs).find(replying)?.chatKey)
   const dismissBlock = facts.dismissing[dir] ? "dismissing" : worker ? "working" : undefined
 
-  const proposalNote = tidy?.status === "checking" ? "tidying"
+  const note = tidy?.status === "checking" ? "tidying"
     : !proposal || proposal.status === "reply_pending" ? undefined
     : proposal.status !== "no_proposal" ? proposal.status
     : tidy || checking ? undefined : "none"
   const targets = last?.run?.outcome === "done" ? Object.values(last.run.targets) : []
-  const succeeded = !checking && !last?.failed && !last?.external && targets.length > 0 && !targets.some(targetProblem)
+  const incomplete = !!last?.failed || (last?.outcome !== undefined && last.outcome !== "done")
+  const succeeded = !checking && !incomplete && !last?.external && targets.length > 0 && !targets.some(targetProblem)
   // 確認待ちの案が無いと言えるのは、判定がそう答えたか、判定は無いが台帳を読み終えたとき。
-  const settled = proposalNote === "none" || proposalNote === "baseline" || (!proposal && !tidy && !!facts.overviews[dir])
+  const settled = note === "none" || note === "baseline" || (!proposal && !tidy && !!facts.overviews[dir])
+  const headline = facts.autoPatrols[dir] ? "maintaining" : requests.length > 0 ? "awaiting" : succeeded && settled ? "maintained" : undefined
   return {
-    headline: facts.autoPatrols[dir] ? "maintaining" : requests.length > 0 ? "awaiting" : succeeded && settled ? "maintained" : undefined,
+    headline,
     requests,
-    proposalNote,
+    proposalNote: note === "none" && (headline === "maintained" || incomplete) ? undefined : note,
     checking,
     dismissBlock,
     replyBlock: (chatKey, turns) => {

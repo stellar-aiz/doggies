@@ -327,12 +327,12 @@ describe("今すぐ整備する（#226）", () => {
     const before = mock.reads.length
     finishWith(result)
     await waitFor(() => expect(mock.reads.slice(before)).toEqual(["/a"]))
-    expect(doberman().lastPatrols["/a"]).toEqual(result
-      ? { run: dobermanPatrolAllResult(result).run }
-      : { ended: { status: "failed", error: "closed_without_result" } })
-    expect(doberman().lastPatrols["/a"]?.external).toBeUndefined()
-    // 整備は本体と提案の判定の両方が終わってから終わる（#257）
+    // 整備は本体と提案の判定の両方が終わってから終わる（#257）。全体の終わり方も残す（#260。未完了は本体の記録が示す）
     await waitFor(() => expect(doberman().autoPatrols["/a"]).toBeUndefined())
+    expect(doberman().lastPatrols["/a"]).toEqual(result
+      ? { run: dobermanPatrolAllResult(result).run, outcome: "done" }
+      : { ended: { status: "failed", error: "closed_without_result" }, outcome: "failed" })
+    expect(doberman().lastPatrols["/a"]?.external).toBeUndefined()
     expect(mock.log.some(line => line.startsWith(`[doberman-auto-patrol] finished trigger=manual status=${status} `))).toBe(true)
     act(() => doberman().startManualPatrol("/a"))
     expect(manualRuns()).toHaveLength(2)

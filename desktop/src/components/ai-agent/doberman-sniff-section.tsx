@@ -466,13 +466,27 @@ function runProblemNote(run: DobermanPatrolRun): { tone: "muted" | "error"; text
 }
 
 /**
+ * 本体の外（提案の判定・案の作成）で整備全体が終わらなかったこと（#260）。問い合わせの失敗・本体の停止と失敗は、それぞれの
+ * 知らせが示すので重ねない。
+ */
+function runIncompleteNote({ outcome, failed, ended, run }: DobermanLastPatrol): { tone: "muted" | "error"; text: string } | null {
+  if (failed || ended) return null
+  switch (outcome) {
+    case "failed": return { tone: "error", text: uiT("整備の一部が終わりませんでした。「今すぐ整備する」で、もう一度整備できます。") }
+    case "stopped": return run?.outcome === "stopped_by_user" ? null : { tone: "muted", text: uiT("整備を途中で停止しました。整備済みの分は残ります。") }
+    case "not_started": return { tone: "muted", text: uiT("ほかの提案の処理と重なり、更新案の作成を始められませんでした。「今すぐ整備する」で、もう一度整備できます。") }
+    default: return null
+  }
+}
+
+/**
  * 直近の一括整備（#235）の補足。問題だけを 1 行で出し、対象ごとの内訳は「直近の結果」に畳む（#260）。終わりの記録なしで
  * 終わった今回の実行（停止・失敗）は、前回の記録を今回の結果として見せずに、その旨だけを出す。記録が空（null）は
  * 未実行とも完了とも言わず、問い合わせの失敗とは分けて出す。
  */
 function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
   const { run, failed, ended } = last
-  const problem = run && runProblemNote(run)
+  const notes = [runIncompleteNote(last), run ? runProblemNote(run) : null].filter(note => note !== null)
   return <>
     {failed && <StatusNote tone="error" role="alert">{uiT("整備結果の取得に失敗しました（{{reason}}）。", { reason: failed })}</StatusNote>}
     {ended?.status === "stopped" && <StatusNote tone={ended.recorded === true ? "muted" : "error"} role={ended.recorded === true ? "status" : "alert"}>
@@ -481,7 +495,7 @@ function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
         : uiT("停止の記録に失敗しました。")}</StatusNote>}
     {ended?.status === "failed" && <StatusNote tone="error" role="alert">{uiT("整備が完了しませんでした（{{reason}}）。", { reason: ended.error })}</StatusNote>}
     {run === null && <p role="status" className="text-xs text-muted-foreground">{uiT("整備記録を確認できません")}</p>}
-    {problem && <StatusNote tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>{problem.text}</StatusNote>}
+    {notes.map(({ tone, text }) => <StatusNote key={text} tone={tone} role={tone === "error" ? "alert" : "status"}>{text}</StatusNote>)}
     {run && <details className="text-xs">
       <summary className="cursor-pointer text-muted-foreground">{uiT("直近の結果")}</summary>
       <LastPatrolRun run={run} />
