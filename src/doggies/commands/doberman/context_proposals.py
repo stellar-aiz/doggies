@@ -50,6 +50,10 @@ PROPOSAL_DIAGNOSTICS = {
     # not_pending（返事待ちの案が無いか別の会話の案）・busy（生成・修正中で提案のロックを取れない）。
     # dismissed 以外は台帳を変えない。利用者の操作の行き違いなので失敗に数えない。
     "context_proposal_dismiss": (("outcome", "chat_key", "revision", "current_revision"), (), (), False),
+    # 会話のターン（返信は trigger reply、整備からの生成は generation）が提案のロックを取れず始まらなかった（#259）。
+    # 同じターンは chat-host の turn_stopped（outcome not_sent、proposal_outcome busy）で終わる。LLM・台帳・履歴は
+    # 変えず、会話も閉じない。利用者の操作・整備の行き違いなので失敗に数えない。再送・再実行は予約しない。
+    "context_proposal_busy": (("chat_key", "turn_key", "trigger"), (), (), False),
     # ``patrol --due`` の中の提案の判定の失敗（reason は例外の型）。確認を記録しないので次の到達で調べ直す（#249）。
     "context_proposal_check_failed": (("reason",), (), (), True),
     # ``patrol --due`` が提案の台帳を読めず、割り当てた会話が始まったか分からない（reason は例外の型）。
