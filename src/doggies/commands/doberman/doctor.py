@@ -314,6 +314,7 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     "groom_scanned": (("unit",), ("candidates", "excluded", "elapsed_ms"), (), False),
     "groom_scan_failed": (("unit", "reason"), ("elapsed_ms",), (), True),
     "groom_planned": ((), ("candidates", "total_bytes"), (), False),
+    "groom_selection_read": ((), ("selected_count", "argv_chars"), (), False),
     "groom_deleted": (("id", "session", "dog", "run", "conversation"), ("rule", "size_bytes"), ("path",), False),
     "groom_kept": (("id", "reason", "dog", "conversation"), ("rule",), (), False),
     # 失敗の段階・パス（entry）・OS の番号・元の型名（error）。reason は access_denied / in_use / os_error（#39）。
@@ -323,9 +324,8 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
         ("path", "entry"),
         True,
     ),
-    # not_deleted は選んだのに消さなかった件数。1 件以上なら summary の groom_not_deleted で失敗に数える（#3256）。
     "groom_applied": ((), ("deleted", "kept", "failed", "not_deleted", "freed_bytes"), (), False),
-    "groom_refused": (("reason",), (), (), True),
+    "groom_refused": (("reason", "failure_stage"), ("selected_count", "argv_chars", "errno", "winerror"), (), True),
     # プランを保存できなかった（#3455）。reason は plan_in_use（Windows の共有違反）で、OS の番号を写す。
     "groom_plan_save_failed": (("reason",), ("errno", "winerror", "candidates"), ("file",), True),
 }

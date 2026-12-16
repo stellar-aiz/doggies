@@ -748,6 +748,8 @@ export interface SpawnDoggiesOptions {
   args: string[]
   /** 改行なしの JSON 1 行。本文を argv / applog に載せず子へ渡す。 */
   stdinLine?: string
+  /** 標準入力の項目数を、内容を含めず起動診断に残すときに指定する。 */
+  stdinItemCount?: number
   /**
    * 子の作業ディレクトリ（絶対パス）。cwd が project であることを要求する verb（`doggies tool <plugin>:<name>`。
    * #2441 意思決定 1）に使う。dev 実行では相対の repoRoot を先に絶対パスへ直す（cwd を移しても同じ repo を指す）。
@@ -871,8 +873,24 @@ export async function spawnDoggies(options: SpawnDoggiesOptions): Promise<Doggie
   const observed = args[0] === 'shepherd' && ['listen', 'join', 'stop', 'regenerate-minutes'].includes(args[1])
   const childId = options.diagnosticId ?? crypto.randomUUID()
   let childPid: number | undefined = undefined
-  const diagnose = (event: 'child_spawn' | 'child_close' | 'child_error' | 'child_kill' | 'child_terminate', result: { code?: number | null; signal?: number | null } = {}) => {
-    if (observed) recordAppDiagnostic({ event, operation: invocation.replace(' ', '_'), child_id: childId, child_pid: childPid, session: options.diagnosticSession, ...result })
+  const commandArgs = import.meta.env.DEV ? ['run', '--project', options.cwd ? await absoluteRepoRoot(repoRoot) : repoRoot, 'doggies', ...args] : args
+  const inputDiagnostic = options.stdinItemCount === undefined ? undefined : {
+    selected_count: options.stdinItemCount,
+    argv_chars: commandArgs.join(' ').length,
+  }
+  const diagnose = (
+    event: 'child_spawn' | 'child_close' | 'child_error' | 'child_kill' | 'child_terminate',
+    result: { code?: number | null; signal?: number | null; failure_stage?: 'spawn' | 'stdin_write'; os_error?: number } = {},
+  ) => {
+    if (observed || inputDiagnostic) recordAppDiagnostic({
+      event, operation: invocation.replace(' ', '_'), child_id: childId, child_pid: childPid,
+      session: options.diagnosticSession, ...inputDiagnostic, ...result,
+    })
+  }
+  const diagnoseInputFailure = (failure_stage: 'spawn' | 'stdin_write', error: unknown) => {
+    // plugin-shell は Rust の OS エラーを文字列で返す。ログには数値だけを残す。
+    const code = /\(os error (\d+)\)/.exec(String(error))?.[1]
+    diagnose('child_error', inputDiagnostic ? { failure_stage, os_error: code ? Number(code) : undefined } : {})
   }
   const capabilities = options.secretCapabilities
   const secretEnv = capabilities.length > 0
@@ -894,12 +912,11 @@ export async function spawnDoggies(options: SpawnDoggiesOptions): Promise<Doggie
     ...(Object.keys(env).length ? { env } : {}),
     ...(options.cwd ? { cwd: options.cwd } : {}),
   }
-  const projectRoot = options.cwd && import.meta.env.DEV ? await absoluteRepoRoot(repoRoot) : repoRoot
   // シェル文字列を組んで `sh -c` へ渡さない（org_root 等ユーザー選択パスを
   // そのまま argv 要素として渡すことでシェルメタ文字の解釈自体を発生させない）。
   const command = import.meta.env.DEV
-    ? Command.create('exec-doggies', ['run', '--project', projectRoot, 'doggies', ...args], spawnOptions)
-    : Command.create(BUNDLED_CORE_COMMAND, args, spawnOptions)
+    ? Command.create('exec-doggies', commandArgs, spawnOptions)
+    : Command.create(BUNDLED_CORE_COMMAND, commandArgs, spawnOptions)
 
   const buffer = new LineBuffer()
   const handleLine = (line: string): void => {
@@ -940,13 +957,14 @@ export async function spawnDoggies(options: SpawnDoggiesOptions): Promise<Doggie
   command.on('error', (error) => { diagnose('child_error'); onError?.(error) })
 
   if (options.stdinLine?.includes('\n')) throw new Error('stdinLine must be a single JSON line')
-  const child = await command.spawn().catch((error: unknown) => { diagnose('child_error'); throw error })
+  const child = await command.spawn().catch((error: unknown) => { diagnoseInputFailure('spawn', error); throw error })
   childPid = child.pid
   diagnose('child_spawn')
   if (options.stdinLine !== undefined) {
     try {
       await child.write(options.stdinLine + '\n')
     } catch (error) {
+      if (inputDiagnostic) diagnoseInputFailure('stdin_write', error)
       await invoke('kill_process_tree', { pid: child.pid })
       throw error
     }

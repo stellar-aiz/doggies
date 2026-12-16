@@ -6,6 +6,7 @@
 // 1 行も書かれないので、「アプリログを開く」ボタンが指す先がここになる。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
+import { Command } from '@tauri-apps/plugin-shell'
 import { spawnDoggies } from './doggies'
 
 vi.mock('./secrets', () => ({ resolveSecretEnv: vi.fn().mockResolvedValue({}) }))
@@ -120,5 +121,27 @@ describe('spawnDoggies の stderr → アプリログ', () => {
     await spawnChat()
 
     expect(() => stderrHandler?.('なにか\n')).not.toThrow()
+  })
+
+  it('一括削除の起動失敗を件数・引数長・OS エラー番号で診断できる', async () => {
+    const args = ['doberman', 'groom', '--json', '--only-stdin', '--', '/proj']
+    const stdinLine = '["r4:husky:fixture-only"]'
+    const create = vi.mocked(Command.create)
+    const command = create.getMockImplementation()?.('exec-doggies', args)
+    if (!command) throw new Error('missing mock command')
+    vi.mocked(command.spawn).mockRejectedValueOnce('The filename or extension is too long. (os error 206)')
+
+    await expect(spawnDoggies({
+      repoRoot: '/repo', args, secretCapabilities: [], stdinLine, stdinItemCount: 1, onEvent: vi.fn(),
+    })).rejects.toContain('os error 206')
+
+    const [message] = loggedMessages()
+    expect(JSON.parse(message.slice('desktop_lifecycle '.length))).toMatchObject({
+      event: 'child_error', operation: 'doberman_groom', selected_count: 1,
+      argv_chars: ['run', '--project', '/repo', 'doggies', ...args].join(' ').length,
+      failure_stage: 'spawn', os_error: 206,
+    })
+    expect(message).not.toContain('fixture-only')
+    expect(message).not.toContain('/proj')
   })
 })

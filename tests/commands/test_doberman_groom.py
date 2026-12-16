@@ -383,6 +383,42 @@ def test_only_without_a_plan_refuses(tmp_path):
     assert refused == [{"reason": "plan_missing"}]
 
 
+@pytest.mark.parametrize(
+    ("line", "with_only"),
+    [(b"", False), (b"[]\n", False), (b"[\n", False), (b'["", 1]\n', False), (b'["x"]', False), (b'["x"]\n', True)],
+)
+def test_invalid_stdin_selection_never_replans_or_deletes(tmp_path, line, with_only):
+    project, _ = _fixture(tmp_path, datetime.now())
+    _, plan = _groom(project)
+    saved = project / plan["plan_path"]
+    before = saved.read_bytes(), saved.stat().st_mtime_ns, _files(project)
+    args = ["doberman", "groom", str(project), "--json", "--only-stdin"]
+    if with_only:
+        args += ["--only", plan["candidates"][0]["id"]]
+
+    result = CliRunner().invoke(cli, args, input=line)
+
+    assert result.exit_code == 2
+    assert json.loads(result.stdout)["event"] == "error"
+    assert (saved.read_bytes(), saved.stat().st_mtime_ns, _files(project)) == before
+
+
+def test_stdin_selection_applies_once_per_id_and_keeps_unknown(tmp_path):
+    project, _ = _fixture(tmp_path, datetime.now())
+    _, plan = _groom(project)
+    ident = plan["candidates"][0]["id"]
+    unknown = "r4:husky:未登録"
+    line = json.dumps([ident, ident, unknown], ensure_ascii=False).encode("utf-8") + b"\n"
+
+    result = CliRunner().invoke(cli, ["doberman", "groom", str(project), "--json", "--only-stdin"], input=line)
+
+    assert result.exit_code == 1
+    report = json.loads(result.stdout)["payload"]
+    assert [item["id"] for item in report["deleted"]] == [ident]
+    assert {"id": unknown, "reason": "not_in_plan"} in report["kept"]
+    assert report["failed"] == []
+
+
 def test_unknown_id_deletes_nothing_and_exits_one(tmp_path):
     """#3256 AC-2: プランに無い id だけを選ぶと、何も消さず、理由を出し、終了コードは 1。"""
     project, _ = _fixture(tmp_path, datetime.now())

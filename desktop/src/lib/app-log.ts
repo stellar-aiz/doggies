@@ -77,6 +77,10 @@ export type AppDiagnostic = {
   container_width?: number
   visible?: boolean
   operation?: string
+  selected_count?: number
+  argv_chars?: number
+  failure_stage?: 'spawn' | 'stdin_write'
+  os_error?: number
   error_kind?: 'credential'
   child_id?: string
   child_pid?: number

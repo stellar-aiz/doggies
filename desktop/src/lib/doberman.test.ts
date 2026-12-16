@@ -58,13 +58,15 @@ describe("groom の helper（#3209）", () => {
     await expect(runDobermanGroomPlan({ repoRoot: "/repo", projectDir: "/project", onProgress: vi.fn() })).rejects.toThrow("boom")
   })
 
-  it("適用は選んだ id を --only で並べ、プロジェクトの前の -- より前に置く", async () => {
+  it("適用は全 ID を JSON 1 行で標準入力に渡し、起動は 1 回だけ", async () => {
     const report = { deleted: [], kept: [], failed: [{ id: "a", rule: 1, path: "x", reason: "PermissionError" }], freed_bytes: 0 }
     emits(envelope("groom_applied", report))
     await expect(runDobermanGroomApply({ repoRoot: "/repo", projectDir: "/project", ids: ["r1:a:onsite.wav", "r4:husky:b"] })).resolves.toEqual(report)
-    expect(spawnMock.mock.calls[0][0].args).toEqual([
-      "doberman", "groom", "--json", "--only", "r1:a:onsite.wav", "--only", "r4:husky:b", "--", "/project",
-    ])
+    expect(spawnMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      args: ["doberman", "groom", "--json", "--only-stdin", "--", "/project"],
+      stdinLine: JSON.stringify(["r1:a:onsite.wav", "r4:husky:b"]),
+      stdinItemCount: 2,
+    }))
   })
 
   it("一部が消えなかった（level は error、終了コード 1）ときも、結果の内訳を返す（#3256）", async () => {

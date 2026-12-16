@@ -317,6 +317,7 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                         | "shepherd_regenerate_minutes"
                         | "shepherd_ingest"
                         | "shepherd_post_meeting_extras"
+                        | "doberman_groom"
                 )
             }),
             "llm_backend" => value
@@ -324,6 +325,12 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                 .is_some_and(|s| matches!(s, "claude" | "codex")),
             "secrets_requested" => value.is_boolean(),
             "error_kind" => value.as_str().is_some_and(|s| s == "credential"),
+            "failure_stage" => value
+                .as_str()
+                .is_some_and(|s| matches!(s, "spawn" | "stdin_write")),
+            "selected_count" | "argv_chars" | "os_error" => {
+                value.as_u64().is_some_and(|n| n <= u32::MAX.into())
+            }
             "reason" => value.as_str().is_some_and(|s| {
                 matches!(
                     s,
@@ -487,6 +494,10 @@ mod tests {
         assert_eq!(
             renderer_fields(json!({"event":"shepherd_backend", "operation":"shepherd_ingest", "llm_backend":"codex", "secrets_requested":false, "project":"/client", "secret":"token"})).unwrap(),
             json!({"event":"shepherd_backend", "operation":"shepherd_ingest", "llm_backend":"codex", "secrets_requested":false})
+        );
+        assert_eq!(
+            renderer_fields(json!({"event":"child_error", "operation":"doberman_groom", "failure_stage":"spawn", "selected_count":1062, "argv_chars":40000, "os_error":206, "ids":["selected"]})).unwrap(),
+            json!({"event":"child_error", "operation":"doberman_groom", "failure_stage":"spawn", "selected_count":1062, "argv_chars":40000, "os_error":206})
         );
         for outcome in [
             "activation_opened",

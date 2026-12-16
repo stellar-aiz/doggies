@@ -434,9 +434,10 @@ export function runDobermanGroomPlan(options: {
  */
 export function runDobermanGroomApply(options: { repoRoot: string; projectDir: string; ids: string[] }): Promise<DobermanGroomReport> {
   if (options.ids.length === 0) return Promise.reject(new Error('groom: no candidate selected'))
-  const only = options.ids.flatMap((id) => ['--only', id])
-  return runOneShot(options.repoRoot, ['doberman', 'groom', '--json', ...only, '--', options.projectDir], (envelope) =>
-    envelope.event === 'groom_applied' ? envelope.payload : undefined
+  return runOneShot(
+    options.repoRoot, ['doberman', 'groom', '--json', '--only-stdin', '--', options.projectDir],
+    (envelope) => envelope.event === 'groom_applied' ? envelope.payload : undefined,
+    { stdinLine: JSON.stringify(options.ids), stdinItemCount: options.ids.length },
   )
 }
 
@@ -476,12 +477,18 @@ function runMaintenanceInit(options: { repoRoot: string; projectDir: string; tar
   )
 }
 
-function runOneShot<T>(repoRoot: string, args: string[], pick: (envelope: DoggiesEnvelope) => T | undefined): Promise<T> {
+function runOneShot<T>(
+  repoRoot: string,
+  args: string[],
+  pick: (envelope: DoggiesEnvelope) => T | undefined,
+  input?: { stdinLine: string; stdinItemCount: number },
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const fail = (error: unknown) => reject(error instanceof Error ? error : new Error(String(error)))
     spawnDoggies({
       repoRoot,
       args,
+      ...input,
       secretCapabilities: [],
       onEvent: (envelope) => {
         const value = pick(envelope)
