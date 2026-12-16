@@ -517,7 +517,7 @@ function runOneShot<T>(
           resolve(value)
         }
         if (envelope.event === 'error') {
-          const { message, reason } = envelope.payload as { message: string; reason?: string }
+          const { message, reason } = envelope.payload
           fail({ stage: 'cli', error: new Error(message), reason })
         }
       },

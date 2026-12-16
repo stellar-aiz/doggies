@@ -93,6 +93,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import click
 from rich.console import Console
@@ -952,7 +953,7 @@ def _run_plan(project: Path, log: RunLog, *, json_output: bool, progress: bool =
     return 0
 
 
-def _refuse(log: RunLog, reason: str, message: str, *, json_output: bool, **fields: object) -> int:
+def _refuse(log: RunLog, reason: str, message: str, *, json_output: bool, **fields: Any) -> int:
     """何も消さずに断る。理由は RunLog と利用者の両方へ出す。"""
     log.event_sync("groom_refused", stage=_STAGE, level="error", reason=reason, **fields)
     log.mark_failed(reason)
@@ -983,7 +984,7 @@ def _parse_selection(line: bytes) -> tuple[str, ...]:
 def _run_apply_stdin(project: Path, log: RunLog, *, json_output: bool) -> int:
     """標準入力の 1 行で選ばれた候補を消す（Issue #281）。入力が不正なら、プランを読む前に断る。"""
     # 引数の長さは Windows の上限と比べるための値。引数そのものは残さない。
-    facts: dict[str, object] = {"source": "stdin", "args_chars": len(subprocess.list2cmdline(sys.argv))}
+    facts: dict[str, Any] = {"source": "stdin", "args_chars": len(subprocess.list2cmdline(sys.argv))}
     try:
         line = sys.stdin.buffer.readline()
         facts["stdin_bytes"] = len(line)
