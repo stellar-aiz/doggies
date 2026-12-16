@@ -278,8 +278,8 @@ CONFINEMENT_GATEWAYS: dict[str, str] = {
     ),
     "doberman/onboard.py": (
         "``run_onboard`` が ``reexec_confined`` で自分自身を再実行する（Issue #287）。一発実行なので "
-        "``conversation_id`` は渡さない。巡回との排他・``catchup_run.review``・表示済みの記録を子の中で行い、"
-        "書き込み先の ``.doggies/doberman/onboard.json`` は project(rw) の内側"
+        "``conversation_id`` は渡さない。巡回との排他・``catchup_run.review``・基本文脈の作成を子の中で行い、"
+        "書き込み先の ``0_KeyContext/`` は project(rw) の内側"
     ),
 }
 

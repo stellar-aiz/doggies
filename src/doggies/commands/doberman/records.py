@@ -239,6 +239,22 @@ def replace_file(
             pass
 
 
+def create_file(directory: Path, dir_fd: int, name: str, data: bytes) -> None:
+    """固定済みのフォルダ内に新しく作る。同じ名前が既にあれば、置き換えずに ``FileExistsError``（Issue #292）。
+
+    書き込みに失敗したら、途中までのファイルを残さない。
+    """
+    fd = _open_file(directory, dir_fd, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        _discard_temporary(directory, dir_fd, name)
+        raise
+
+
 def unlink(directory: Path, dir_fd: int, name: str) -> None:
     if os.name == "nt":
         (directory / name).unlink()

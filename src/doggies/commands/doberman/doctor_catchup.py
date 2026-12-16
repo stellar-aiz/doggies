@@ -1,11 +1,22 @@
 """``doctor doberman`` の、議事録からの案件理解（``catchup``、Issue #274）の RunLog の読み方。
 
-- ``onboard_finished``: 初回調査の結果。proposed・needs_review・no_change は表示済み、already_shown は省略。
-  no_minutes は資料待ち。incomplete は再試行可で、
+- ``onboard_finished``: 初回調査の結果。created は足りなかった基本文脈をすべて作成、partially_created は一部だけ作成、
+  no_confirmed は確証のある情報が無く未作成（後の 2 つは次の実行で残りを調べ直す）。already_exists は 2 つとも
+  あるので調査を省略。no_minutes は資料待ち。incomplete は何も作らず再試行可で、
   理由は ``gaps``（unread_minutes は未読、unverified_context は未照合、input_changed は入力変更、
   followup_failed は追加調査の生成の失敗）。
   生成・読取失敗は catchup_finished、
-  busy は整備か初回調査と競合、lock_failed は排他失敗、read_failed・write_failed は onboard.json の読取・保存失敗。
+  busy は整備か初回調査と競合、lock_failed は排他失敗、read_failed は既にある基本文脈の読取失敗（理由は
+  context_file_operation）、write_failed は作成の失敗（理由は次の行）。#292 より前の記録は proposed・needs_review・
+  no_change（表示済み）と already_shown（省略）を持ち、read_failed・write_failed は onboard.json のもの。
+- ``onboard_file``: 足りなかったファイル ``path`` ごとの結果。``outcome`` は created・no_confirmed・failed。
+  failed の ``reason`` は conflict（調査の間に手で作られたので残した）か書き込みの失敗の名前。``confirmed`` は自動で
+  書ける提案の件数、``inferred``（推定）・``undecided``（未決）・
+  ``conflict``（食い違いの問いと同じ箇所が根拠）は保留の件数
+- ``onboard_approval``: 作れたファイルについて保留した提案 ``held`` 件の承認。``outcome`` は answered（承認は
+  ``approved`` 件）・not_terminal（端末でないので聞かない）・interrupted（中断。反映なし）・input_changed（聞く間に
+  議事録が変わり反映なし）・write_failed（ファイルが変わったか書けない。理由は context_file_operation）。
+  後の 2 つは失敗の理由が approval_failed になる。行が無ければ聞く提案が無い
 - ``catchup_started``: 期間の日数 ``days``、期間ごとの件数の上限 ``limit``、``backend``
 - ``catchup_selected``: 選んだ件数 ``count`` と場所 ``paths``。``status`` は ``ok``・``partially_unreadable``・
   ``no_minutes``・``all_unreadable``
@@ -54,6 +65,8 @@ _FAILURE_NUMBERS = (
 VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool]] = {
     "catchup_started": (("backend",), ("days", "limit"), (), False),
     "onboard_finished": (("outcome", "detail", "gaps"), (), (), False),
+    "onboard_file": (("outcome", "reason"), ("confirmed", "inferred", "undecided", "conflict"), (), False),
+    "onboard_approval": (("outcome",), ("held", "approved"), (), False),
     "catchup_selected": (("status",), ("count",), (), False),
     "catchup_not_selected": (("reason", "detail"), ("count",), (), False),
     "catchup_input_changed": (("reason",), (), (), False),
@@ -69,6 +82,7 @@ VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], b
 }
 #: project からの相対パスのまま写すフィールド（``doctor._RELATIVE_PATHS`` に足す）。``place`` は応答の中の場所。
 RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "onboard_file": ("", ("path",)),
     "catchup_selected": ("", ("paths",)),
     "catchup_not_selected": ("", ("paths",)),
     "catchup_input_changed": ("", ("path",)),

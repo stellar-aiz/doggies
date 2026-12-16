@@ -18,7 +18,7 @@
 - ``digest.py``         — 未確認の議事録を束に分けて要点を書き出す（``prompt.review_minutes`` の前段。#2669）
 - ``catchup.py``        — 議事録の原文を基本文脈と照合し、根拠つきの提案と確認事項を作る（読み取り専用。Issue #273）
 - ``catchup_run.py``    — ``doberman catchup``: 議事録を選び、照合の結果を表示する（案件の情報は書かない。Issue #274）
-- ``onboard.py``        — ``doberman onboard``: 初回だけ ``catchup`` の調査を行い、表示した事実を記録する（Issue #287）
+- ``onboard.py``        — ``doberman onboard``: 足りない基本文脈を、調査で得た確証のある事実から作る（Issue #292）
 - ``journal.py``        — 文脈メンテの会話記録（#2591）
 - ``doctor.py``         — ``doctor doberman`` の診断（既存 RunLog だけを読む、LLM 不使用。#2590）
 - ``doctor_catchup.py`` — ``doctor doberman`` の、``catchup`` の語彙と読み方（Issue #274）
@@ -54,8 +54,8 @@
 ``tag``（タグだけ）・``bury``（場所だけ）・``patrol``（``bury`` と ``tag`` の合成。合成はこれだけ）・
 ``groom``（選んだものの削除）。目次は ``tag``・``bury``・``patrol`` の後に作り直す派生物。``patrol --all``（#3489）は
 全対象の ``patrol`` を繰り返し、前回の自動整備を台帳 ``.doggies/doberman/patrol.json`` に残す。
-初回の ``onboard`` はファイル整備を行わず、``catchup`` の結果を表示した事実だけを記録する。確認事項の答えを未読の
-議事録から一度だけ探す（Issue #289）。
+初回の ``onboard`` はファイル整備を行わず、``catchup`` の調査から、無い基本文脈だけを作る（Issue #292）。確認事項の
+答えを未読の議事録から一度だけ探す（Issue #289）。
 単独の ``catchup`` は何度でも使え、提案を表示するだけでほかの動詞を呼ばない（Issue #274）。
 新着の議事録と対話による更新は ``reframe`` が担う。
 

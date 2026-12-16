@@ -25,9 +25,11 @@ from doggies.services.runlog import RunLog
 _STAGE = "catchup"
 
 
-def fits(sources: Sequence[rules.Source], context: Mapping[str, str]) -> bool:
+def fits(
+    sources: Sequence[rules.Source], context: Mapping[str, str], *, creation: rules.Creation | None = None
+) -> bool:
     """``generate``（``search`` なし）に渡して、入力の上限を超えないか。"""
-    return _input_bytes(rules.build_prompt(sources, context)) <= digest.INPUT_LIMIT_BYTES
+    return _input_bytes(rules.build_prompt(sources, context, creation=creation)) <= digest.INPUT_LIMIT_BYTES
 
 
 def _input_bytes(prompt: str) -> int:
@@ -42,27 +44,30 @@ async def generate(
     backend_name: str,
     log: RunLog,
     search: bool = False,
+    creation: rules.Creation | None = None,
 ) -> rules.Catchup:
     """古い順の ``sources`` を ``context``（基本文脈のファイルの名前と本文）と照合する。失敗は ``tagging.Failed``。
 
-    ``search`` なら、確認事項ごとに未読の議事録を探す検索語も返させる。
+    ``search`` なら、確認事項ごとに未読の議事録を探す検索語も返させる。``creation`` なら、提案ごとに確かさも返させる。
     """
     if not confinement.is_confined():
         raise RuntimeError("catchup.generate must run in a confined child")
     if not sources:
         raise ValueError("sources must not be empty")
-    prompt = rules.build_prompt(sources, context, search=search)
+    prompt = rules.build_prompt(sources, context, search=search, creation=creation)
     size = _input_bytes(prompt)
     if size > digest.INPUT_LIMIT_BYTES:
         raise tagging.Failed("input_too_large", input_bytes=size, limit_bytes=digest.INPUT_LIMIT_BYTES)
     turn = await tagging.call(
         tagging.ask(
-            resolve, stages.DOBERMAN_CATCHUP, rules.output_schema(search=search), prompt,
+            resolve, stages.DOBERMAN_CATCHUP, rules.output_schema(search=search, creation=creation is not None), prompt,
             project=project, backend_name=backend_name, log=log, stage=_STAGE,
         ),
         limit_seconds=digest.DIGEST_TIMEOUT_SECONDS,
     )  # fmt: skip
     try:
-        return rules.check_output(tagging.structured(turn), sources, context, search=search)
+        return rules.check_output(
+            tagging.structured(turn), sources, context, search=search, creation=creation is not None
+        )
     except rules.Rejected as exc:
         raise tagging.Failed(exc.reason, place=exc.place, **exc.found) from exc

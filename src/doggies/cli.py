@@ -1884,9 +1884,10 @@ def doberman_bury(
 @_BACKEND_OPTION
 @_EFFORT_OPTION
 def doberman_onboard(dir: str, backend_name: str | None) -> None:
-    """初回の議事録調査を行い、案を表示する。ファイル整備や基本文脈への反映は行わない。
+    """議事録を調査し、まだ無い charter.md・stakeholders.md を、確証のある事実だけから作る。
 
-    調査済みなら省略する。結果をもう一度生成するには catchup を使う。
+    両方あれば何もしない。既にあるファイルは変えない。不確かな内容は、端末で承認したものだけを足す。
+    確証のある情報が無ければ作らず、次の実行でまた調査する。
     """
     from doggies.commands.doberman.onboard import run_onboard
 

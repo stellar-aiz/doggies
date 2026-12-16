@@ -14,6 +14,9 @@ LLM は、渡された議事録を基本文脈（charter・stakeholders）と照
 - 引用が主張を裏付けるかは見ない（人が評価する）
 - まだ渡していない議事録があるときだけ（``search``）、確認事項ごとに検索語（``search_terms``）も返させる。語の中身は
   検証せず、使い方は ``commands/doberman/catchup_minutes.py`` が決める（Issue #289）
+- 提案から基本文脈を作るとき（``creation``）だけ、提案ごとに確かさ（``CERTAINTIES``）も返させる。自動で書いてよいのは
+  ``hold_reason`` が ``None`` の提案だけ。確かさの付け方は LLM の判断だが、食い違いの問いが根拠にした箇所に頼る提案は、
+  確定と言われても機械が保留にする（Issue #292）
 
 ファイルを読み書きしない純関数だけを持つ。呼び出しは ``commands/doberman/catchup.py``。
 """
@@ -39,6 +42,8 @@ FIELDS = {
 }
 #: 確認事項の種類。情報が足りないことを尋ねる問いと、記述どうしの食い違いを示す問い。
 QUESTION_KINDS = ("missing_information", "conflict")
+#: 提案の確かさ。原資料に明記された事実・読み取れるが明記は無い推定・まだ決まっていない内容。
+CERTAINTIES = ("confirmed", "inferred", "undecided")
 #: 資料の 1 行（行末の改行を含む）。``splitlines`` は LF のほかに U+2028 なども区切るので使わない。
 _LINE = re.compile(r"[^\n]*\n|[^\n]+")
 _LAST_LINE_END = re.compile(r"\r?\n\Z")
@@ -71,6 +76,15 @@ class Item:
     evidence: tuple[Evidence, ...]
     kind: str | None = None  # 確認事項だけ（QUESTION_KINDS）
     search_terms: tuple[str, ...] = ()  # 確認事項だけ。未読の議事録を探す語
+    certainty: str | None = None  # 提案だけ（CERTAINTIES）。``creation`` のときに入る
+
+
+@dataclass(frozen=True)
+class Creation:
+    """提案から、まだ無い基本文脈のファイルを作ること。字数は既存分の合計と、合計の上限の目安。"""
+
+    used_chars: int
+    limit_chars: int
 
 
 @dataclass(frozen=True)
@@ -84,6 +98,18 @@ class Catchup:
         if self.proposals:
             return "proposed"
         return "needs_review" if self.questions else "no_change"
+
+
+def hold_reason(item: Item, questions: Sequence[Item]) -> str | None:
+    """提案を自動で書かずに保留する理由（``inferred``・``undecided``・``conflict``）。書いてよければ ``None``。"""
+    if item.certainty != "confirmed":
+        return item.certainty or "undecided"
+    disputed = [e for question in questions if question.kind == "conflict" for e in question.evidence]
+    for mine in item.evidence:
+        for other in disputed:
+            if mine.path == other.path and (mine.quote in other.quote or other.quote in mine.quote):
+                return "conflict"
+    return None
 
 
 class Rejected(ValueError):
@@ -114,14 +140,19 @@ _ITEM = {
 }
 _QUESTION = {"kind": {"type": "string", "enum": list(QUESTION_KINDS)}, **_ITEM}
 _SEARCH = {"search_terms": {"type": "array", "items": {"type": "string"}}}
+_CERTAINTY = {"certainty": {"type": "string", "enum": list(CERTAINTIES)}}
 
 
-def output_schema(*, search: bool = False) -> dict:
-    """LLM に渡し、応答の検証にも使う形。``search`` なら確認事項に ``search_terms`` が要る。"""
+def output_schema(*, search: bool = False, creation: bool = False) -> dict:
+    """LLM に渡し、応答の検証にも使う形。
+
+    ``search`` なら確認事項に ``search_terms``、``creation`` なら提案に ``certainty`` が要る。
+    """
     question = _QUESTION | _SEARCH if search else _QUESTION
+    proposal = _ITEM | _CERTAINTY if creation else _ITEM
     return _object(
         {
-            "proposals": {"type": "array", "items": _object(_ITEM)},
+            "proposals": {"type": "array", "items": _object(proposal)},
             "questions": {"type": "array", "items": _object(question)},
         }
     )
@@ -133,7 +164,13 @@ def _numbered(text: str) -> str:
     return _LAST_LINE_END.sub("", lines)
 
 
-def build_prompt(sources: Sequence[Source], context: Mapping[str, str], *, search: bool = False) -> str:
+def build_prompt(
+    sources: Sequence[Source],
+    context: Mapping[str, str],
+    *,
+    search: bool = False,
+    creation: Creation | None = None,
+) -> str:
     """LLM に渡す user prompt。全件の原文を、内容のハッシュから作った境界の行で囲んで、省かずに載せる。
 
     ``context`` は基本文脈のファイルの名前と本文。
@@ -162,6 +199,16 @@ def build_prompt(sources: Sequence[Source], context: Mapping[str, str], *, searc
             *(
                 ["ここに渡していない議事録があります。questions の各項目に search_terms も返してください。"]
                 if search
+                else []
+            ),
+            *(
+                [
+                    "まだ無い基本文脈のファイルを、あなたの提案から作ります。"
+                    "proposals の各項目に certainty も返してください。"
+                    f"基本文脈は、既存の {creation.used_chars:,} 字を含めて合計 {creation.limit_chars:,} 字以内に"
+                    "収まるように、text を簡潔に書いてください。"
+                ]
+                if creation
                 else []
             ),
         ]
@@ -202,11 +249,16 @@ def _enough_evidence(kind: str | None, current: str | None, evidence: tuple[Evid
 
 
 def check_output(
-    raw: object, sources: Sequence[Source], context: Mapping[str, str], *, search: bool = False
+    raw: object,
+    sources: Sequence[Source],
+    context: Mapping[str, str],
+    *,
+    search: bool = False,
+    creation: bool = False,
 ) -> Catchup:
     """LLM の応答を検証し、今の記述と根拠に原文・日付・パスを戻す。1 件でも規則を破れば全体を ``Rejected`` にする。"""
     try:
-        jsonschema.validate(instance=raw, schema=output_schema(search=search))
+        jsonschema.validate(instance=raw, schema=output_schema(search=search, creation=creation))
     except jsonschema.ValidationError as exc:
         raise Rejected("invalid_output", f"{exc.json_path} ({exc.validator})") from exc
     assert isinstance(raw, dict)
@@ -233,7 +285,8 @@ def check_output(
         evidence = tuple(evidence_of(e, f"{place}.evidence[{i}]") for i, e in enumerate(value["evidence"]))
         if not _enough_evidence(kind, current, evidence):
             raise Rejected("missing_evidence", place)
-        return Item(field, current, value["text"], evidence, kind, tuple(value.get("search_terms", ())))
+        terms = tuple(value.get("search_terms", ()))
+        return Item(field, current, value["text"], evidence, kind, terms, value.get("certainty"))
 
     def items(section: str) -> tuple[Item, ...]:
         return tuple(item(value, f"{section}[{index}]") for index, value in enumerate(raw[section]))

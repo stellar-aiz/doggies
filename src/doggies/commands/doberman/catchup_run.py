@@ -2,7 +2,8 @@
 
 ``catchup_minutes.select`` で議事録を選び、読めた基本文脈と一緒に ``catchup.generate`` へ 1 回だけ渡して、結果を端末に
 出す。案件の資料・基本文脈・共有メモリ・提案台帳は書かず、確認台帳も読まない。書くのは RunLog だけ。LLM を呼ぶので
-confined の子で動く。調査の本体 ``review`` は ``onboard`` も使い、事実（``Review``）だけを返す。
+confined の子で動く。調査の本体 ``review`` は ``onboard`` も使い、事実（``Review``）だけを返す。基本文脈を作る
+``onboard``（``creation``）には、固定名のファイルだけを照合させ、提案ごとの確かさも返させる（Issue #292）。
 
 呼び出し側が ``followup_limit`` で許したときだけ、確認事項の答えを未読の議事録から一度だけ探す（Issue #289）。
 検索語は 1 回目の生成で一緒に返させ、``catchup_minutes.search`` が選んだ議事録を元の議事録に加えて、もう 1 回だけ
@@ -26,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -41,7 +42,7 @@ from doggies.commands.doberman import (
     tagging,
 )
 from doggies.commands.doberman.minutes_ledger import _project
-from doggies.domain.doberman.catchup import Catchup, Item, Source
+from doggies.domain.doberman.catchup import Catchup, Creation, Item, Source
 from doggies.paths import KEY_CONTEXT_DIR
 from doggies.services import confinement
 from doggies.services.llm.runlog_bridge import omit_response_text
@@ -53,7 +54,7 @@ LIMIT = 10
 _STAGE = "catchup"
 _CONTEXT = KEY_CONTEXT_DIR.as_posix()
 
-_FIELD_TEXT = {
+FIELD_TEXT = {
     "background": "背景",
     "purpose": "目的",
     "scope": "範囲",
@@ -85,10 +86,21 @@ def _read_context(project: Path) -> tuple[dict[str, str], list[str]]:
     return files, [f"{_CONTEXT}/{name}" for name in unreadable]
 
 
-def _recheck(
-    project: Path, sources: Sequence[Source], context: Mapping[str, str], unreadable: Sequence[str]
-) -> list[tuple[str, str]]:
-    """LLM に渡した後で変わったか読めなくなったものの、パスと理由の名前（変わったものは ``changed``）。"""
+def read_fixed(project: Path) -> tuple[dict[str, str], list[str]]:
+    """``_read_context`` と同じ形で、固定名の 2 つだけを読む。無いファイルは、どちらにも入れない。"""
+    files: dict[str, str] = {}
+    unreadable = []
+    for name in sorted(context_files.WRITABLE):
+        result = context_files.operate(project, command="read", path=name)
+        if not result["ok"]:
+            unreadable.append(f"{_CONTEXT}/{name}")
+        elif result["version"] != "missing":
+            files[name] = result["text"]
+    return files, unreadable
+
+
+def recheck_minutes(project: Path, sources: Sequence[Source]) -> list[tuple[str, str]]:
+    """LLM に渡した後で変わったか読めなくなった議事録の、パスと理由の名前（変わったものは ``changed``）。"""
     found = []
     for source in sources:
         try:
@@ -98,9 +110,21 @@ def _recheck(
             continue
         if version != source.sha256:
             found.append((source.path, "changed"))
+    return found
+
+
+def _recheck(
+    project: Path,
+    sources: Sequence[Source],
+    context: Mapping[str, str],
+    unreadable: Sequence[str],
+    read: Callable[[Path], tuple[dict[str, str], list[str]]],
+) -> list[tuple[str, str]]:
+    """``recheck_minutes`` に、同じ ``read`` で読み直した基本文脈を加えたもの。"""
+    found = recheck_minutes(project, sources)
     if _CONTEXT in unreadable:
         return found
-    now, lost = _read_context(project)
+    now, lost = read(project)
     if _CONTEXT in lost:
         return [*found, (_CONTEXT, "unreadable")]
     before = {f"{_CONTEXT}/{name}": text for name, text in context.items()}
@@ -140,11 +164,8 @@ class Review:
     #: 結果に含められなかった入力の種類: unread_minutes（未検討）・unverified_context（未照合）・
     #: input_changed（入力変更）・followup_failed（追加調査の生成の失敗）
     gaps: tuple[str, ...] = ()
-
-    @property
-    def shown(self) -> bool:
-        """提案・確認事項・変更不要のどれかを、結果として表示したか。"""
-        return self.outcome in ("proposed", "needs_review", "no_change")
+    result: Catchup | None = None  # 表示した結果。表示まで進まなければ無い
+    sources: tuple[Source, ...] = ()  # 結果の元になった議事録
 
     @property
     def failed(self) -> bool:
@@ -166,10 +187,13 @@ def run_catchup(dir: str, *, backend_name: str) -> int:
         return int(review(project, backend_name, log).failed)
 
 
-def review(project: Path, backend_name: str, log: RunLog, *, followup_limit: int = 0) -> Review:
+def review(
+    project: Path, backend_name: str, log: RunLog, *, followup_limit: int = 0, creation: Creation | None = None
+) -> Review:
     """議事録の選定から結果の表示までを 1 回行う。confined の子の中で呼ぶ。
 
     ``followup_limit`` は、確認事項の答えを探して加える未読の議事録の件数の上限（0 なら探さない）。
+    ``creation`` なら、固定名の基本文脈だけを照合し、提案に確かさを付けさせる。
     ``log`` の持ち主が、先に ``disk_event_filter`` へ ``omit_response_text`` を置く。
     """
     # 資料の ``[...]`` を rich の書式として解釈させない。長い行やパスは折り返さない。
@@ -182,14 +206,17 @@ def review(project: Path, backend_name: str, log: RunLog, *, followup_limit: int
     if not selection.selected:
         _without_minutes(log, selection.status, console, errors)
         return Review(selection.status)
-    context, unreadable = _read_context(project)
+    read = read_fixed if creation else _read_context
+    context, unreadable = read(project)
     context_files.log_size(log, _STAGE, context_files.size(context, unreadable))
     _print_unverified(console, unreadable)
     console.print("AI が読んでいます。数分かかることがあります。")
 
     def generate(sources: Sequence[Source], *, search: bool = False) -> Catchup:
         return asyncio.run(
-            catchup.generate(project, sources, context, backend_name=backend_name, log=log, search=search)
+            catchup.generate(
+                project, sources, context, backend_name=backend_name, log=log, search=search, creation=creation
+            )
         )
 
     sources = selection.selected
@@ -202,7 +229,7 @@ def review(project: Path, backend_name: str, log: RunLog, *, followup_limit: int
         return Review("generation_failed")
     failure = None
     if followup_limit:
-        followup = _follow_up(project, selection, result, context, limit=followup_limit, log=log)
+        followup = _follow_up(project, selection, result, context, limit=followup_limit, creation=creation, log=log)
         _print_followup(console, followup)
         selection = followup.selection
         if followup.added:
@@ -214,7 +241,7 @@ def review(project: Path, backend_name: str, log: RunLog, *, followup_limit: int
                 log.event_sync(
                     "catchup_followup_failed", stage=_STAGE, level="warning", reason=exc.reason, **exc.fields
                 )
-    stale = _recheck(project, sources, context, unreadable)
+    stale = _recheck(project, sources, context, unreadable, read)
     for path, reason in stale:
         log.event_sync("catchup_input_changed", stage=_STAGE, level="warning", path=path, reason=reason)
     _finish(log, result.status, proposals=len(result.proposals), questions=len(result.questions), stale=len(stale))
@@ -228,7 +255,7 @@ def review(project: Path, backend_name: str, log: RunLog, *, followup_limit: int
         "input_changed": bool(stale),
         "followup_failed": failure is not None,
     }
-    return Review(result.status, tuple(name for name, found in gaps.items() if found))
+    return Review(result.status, tuple(name for name, found in gaps.items() if found), result, tuple(sources))
 
 
 def _follow_up(
@@ -238,11 +265,16 @@ def _follow_up(
     context: Mapping[str, str],
     *,
     limit: int,
+    creation: Creation | None,
     log: RunLog,
 ) -> catchup_minutes.Followup:
     """確認事項の答えを探す議事録を選び、選び方を件数・理由・パスで残す。検索語と問いは残さない。"""
     found = catchup_minutes.search(
-        project, selection, result.questions, limit=limit, fits=lambda sources: catchup.fits(sources, context)
+        project,
+        selection,
+        result.questions,
+        limit=limit,
+        fits=lambda sources: catchup.fits(sources, context, creation=creation),
     )
     paths = [source.path for source in found.added]
     log.event_sync(
@@ -321,10 +353,10 @@ def _print_result(console: Console, result: Catchup) -> None:
     console.print(f"\n結果: {label}（提案 {len(result.proposals)} 件、要確認 {len(result.questions)} 件）")
     for number, item in enumerate(result.proposals, 1):
         kind = "作成案" if item.current is None else "修正案"
-        _print_item(console, f"提案 {number}［{_FIELD_TEXT[item.field]}］{kind}", "案", item)
+        _print_item(console, f"提案 {number}［{FIELD_TEXT[item.field]}］{kind}", "案", item)
     for number, item in enumerate(result.questions, 1):
         kind = _KIND_TEXT[item.kind or ""]
-        _print_item(console, f"要確認 {number}［{_FIELD_TEXT[item.field]}］{kind}", "問い", item)
+        _print_item(console, f"要確認 {number}［{FIELD_TEXT[item.field]}］{kind}", "問い", item)
 
 
 def _print_item(console: Console, heading: str, label: str, item: Item) -> None:

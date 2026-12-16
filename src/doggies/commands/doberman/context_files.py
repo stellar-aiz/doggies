@@ -30,7 +30,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 
-from doggies.commands.doberman.records import JournalError, _open_file, replace_file
+from doggies.commands.doberman.records import JournalError, _open_file, create_file, replace_file
 from doggies.commands.doberman.chat_lock import SessionLockError, acquire_context_lock, pinned_directory
 from doggies.paths import KEY_CONTEXT_DIR
 from doggies.services.runlog import RunLog, current_runlog
@@ -253,7 +253,13 @@ def _operate_file(project: Path, command: str, name: str, expected: str, text: s
         data = text.encode("utf-8")
         if data == current:
             return {"ok": True, "path": name, "version": version, "changed": False}
-        replace_file(directory, dir_fd, name, data)
+        if current is None:
+            try:
+                create_file(directory, dir_fd, name, data)
+            except FileExistsError:  # 無いと確かめた直後に作られた。置き換えない（Issue #292）
+                return {"ok": False, "reason": "conflict", "path": name}
+        else:
+            replace_file(directory, dir_fd, name, data)
         return {"ok": True, "path": name, "version": hashlib.sha256(data).hexdigest(), "changed": True}
 
 
