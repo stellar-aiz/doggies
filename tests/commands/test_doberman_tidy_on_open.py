@@ -96,7 +96,7 @@ def test_unfinished_assignment_is_retried_without_a_cap(tmp_path: Path):
 
 
 def test_new_minutes_proposal_comes_first(tmp_path: Path):
-    """AC-3: 新しい議事録の更新案を起動する開き方では作らない。返事待ちの更新案は妨げない。"""
+    """AC-3: 新しい議事録の更新案を起動する開き方では作らない。返事待ちの更新案があっても作らない（#258 AC-1）。"""
     _minutes(tmp_path, "20261201_old.md")
     _context(tmp_path, 6000)
     assert _tidy_key(context_proposals.start(tmp_path))  # baseline
@@ -118,8 +118,8 @@ def test_new_minutes_proposal_comes_first(tmp_path: Path):
     state["considered"] |= {item.sha256: {"path": item.path} for item in context_proposals.unconsidered(tmp_path)}
     (tmp_path / context_proposals.DIRECTORY / context_proposals.NAME).write_text(json.dumps(state), encoding="utf-8")
     waiting = context_proposals.start(tmp_path)
-    assert waiting["status"] == "no_proposal" and waiting_key(waiting, "proposal") == started["chat_key"]
-    assert _tidy_key(waiting)
+    assert waiting["status"] == "waiting" and waiting_key(waiting, "proposal") == started["chat_key"]
+    assert _tidy_key(waiting) is None
 
 
 def test_write_denied_until_the_first_answer(tmp_path: Path):
@@ -141,7 +141,7 @@ def test_write_denied_until_the_first_answer(tmp_path: Path):
     assert denied == ["context_file", "memory"]
     assert {e["event"] for e in doctor.inspect_run(tmp_path, log.dir)["events"]} >= {"context_tidy_write_denied"}
 
-    assert context_proposals.tidy_turn(tmp_path, key) == "answer"
+    assert context_proposals.tidy_turn(tmp_path, key) == "first_answer"
     assert tools.call("context_file", write)["ok"]
     assert context_proposals.restriction(tmp_path, key) is None
 
@@ -167,10 +167,11 @@ def test_check_outcomes_are_logged_for_doctor(tmp_path: Path):
         context_proposals.start(tmp_path)
     entries = doctor.inspect_run(tmp_path, log.dir)["events"]
     checks = [e for e in entries if e["event"] == "context_tidy_check"]
-    assert [e["outcome"] for e in checks] == ["assigned", "already_proposed"]
+    assert [e["outcome"] for e in checks] == ["assigned", "waiting"]  # 返事待ちの整理案がある（#258）
     assert checks[0]["chat_key"] == key and checks[0]["total"] == 6000 and checks[0]["limit"] == 5000
     assert [e["role"] for e in entries if e["event"] == "context_tidy_turn"] == ["opening"]
-    assert [e["chat_key"] for e in entries if e["event"] == "context_tidy_proposed"] == [key]
+    proposed = [(e["outcome"], e["chat_key"]) for e in entries if e["event"] == "context_tidy_proposed"]
+    assert proposed == [("proposed", key)]
 
 
 @pytest.mark.asyncio
@@ -216,7 +217,7 @@ def test_legacy_attempts_are_ignored(tmp_path: Path, legacy: str):
     _minutes(tmp_path, "20261202_new.md", "新しい議事\n")
     path = tmp_path / context_proposals.DIRECTORY / context_proposals.NAME
     state = json.loads(path.read_text(encoding="utf-8"))
-    signature = context_proposals._new_input_signature(state, context_proposals.unconsidered(tmp_path))
+    signature = ",".join(sorted(item.sha256 for item in context_proposals.unconsidered(tmp_path)))
     state.pop("arrivals", None)
     if legacy == "top_level":
         state["attempts"] = {"signature": signature, "count": 2}

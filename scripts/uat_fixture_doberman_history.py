@@ -98,7 +98,7 @@ def _seed_waiting_proposal(project: Path, at: datetime) -> str:
     context_proposals.start(project)
     (minutes / "20260102_1000_new.md").write_text("# 新着の議事録\n方針を更新した。\n", encoding="utf-8")
     key = context_proposals.start(project)["chat_key"]
-    targets, _ = context_proposals.begin_generation(project, key)
+    targets = context_proposals.begin_generation(project, key)
     before = context_files.operate(project, command="read", path="charter.md")
     context_proposals.stage(project, key, "charter.md", before["version"], "# 方針\n先々月の更新案。\n")
     revision = context_proposals.revision(project, key, "tk1-" + "8" * 32)

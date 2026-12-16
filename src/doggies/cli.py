@@ -1578,19 +1578,16 @@ def doberman_overview(dir: str, json_output: bool) -> None:
 )
 @click.option("--revision", default=None, help="--dismiss に必須。表示していた案の版（旧形式の版の無い案は空文字）。")
 @click.option(
-    "--tidy",
-    "tidy_only",
-    is_flag=True,
-    default=False,
-    help="議事録を読まず、整理の会話の要否だけを判定する（更新案への返事の後、#249）。",
+    "--trigger",
+    type=click.Choice(["manual", "reply"]),
+    default="manual",
+    help="起動の理由（ログだけを分け、判定は同じ）。reply は返事待ちの案への回答の後（#258）。",
 )
-def doberman_context_proposal(dir: str, dismiss_chat_key: str | None, revision: str | None, tidy_only: bool) -> None:
+def doberman_context_proposal(dir: str, dismiss_chat_key: str | None, revision: str | None, trigger: str) -> None:
     """Reserve a new proposal conversation when its project needs one, or dismiss the waiting one.
 
-    案件に着いたときの判定は ``patrol --due`` が行う（#249）。これは手動の整備と返事の後（``--tidy``）に使う。
+    案件に着いたときの判定は ``patrol --due`` が行う（#249）。これは手動の整備と回答の後（``--trigger reply``）に使う。
     """
-    if tidy_only and dismiss_chat_key is not None:
-        raise click.UsageError("--tidy と --dismiss は同時に使えません。")
     if revision is not None and dismiss_chat_key is None:
         raise click.UsageError("--revision は --dismiss と併せて使います。")
     if dismiss_chat_key is not None and revision is None:
@@ -1600,7 +1597,7 @@ def doberman_context_proposal(dir: str, dismiss_chat_key: str | None, revision: 
     if dismiss_chat_key is not None and revision is not None:
         run_dismiss(dir, dismiss_chat_key, revision)
     else:
-        run_start(dir, tidy_only=tidy_only)
+        run_start(dir, trigger=trigger)
 
 
 @doberman.command("list-chats", cls=WireErrorCommand)

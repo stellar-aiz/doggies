@@ -404,8 +404,7 @@ def test_proposal_writes_exact_reviewed_text_only_after_consent(tmp_path: Path) 
     assert context_proposals.start(tmp_path)["status"] == "no_proposal"
     (minutes / "20261202_new.md").write_text("new discussion\n")
     key = context_proposals.start(tmp_path)["chat_key"]
-    targets, new_targets = context_proposals.begin_generation(tmp_path, key)
-    assert targets == new_targets
+    targets = context_proposals.begin_generation(tmp_path, key)
     assert [item.name for item in targets] == ["20261202_new.md"]
 
     context = tmp_path / "0_KeyContext"
@@ -424,7 +423,7 @@ def test_proposal_writes_exact_reviewed_text_only_after_consent(tmp_path: Path) 
     # Publishing always uses the previewed bytes even if staging changed.
     assert tools.call("context_file", {"command": "propose", **(change | {"text": "different"})})["ok"]
     context_proposals.publish(tmp_path, key, targets, version)
-    assert context_proposals.start(tmp_path)["status"] == "no_proposal"
+    assert context_proposals.start(tmp_path)["status"] == "waiting"
     assert waiting_key(context_proposals.sniff_status(tmp_path), "proposal") == key
     assert context_proposals.answer(tmp_path, key, "なぜですか？") is None
     assert charter.read_text() == "before"
@@ -436,7 +435,7 @@ def test_proposal_writes_exact_reviewed_text_only_after_consent(tmp_path: Path) 
 
 
 @pytest.mark.parametrize(("before", "after"), [(None, ""), ("same line", "same line\n")])
-def test_key_context_retains_real_changes_and_preserves_pending_on_no_change(tmp_path, before, after):
+def test_key_context_retains_real_changes_and_holds_new_minutes_until_answered(tmp_path, before, after):
     from doggies.commands.doberman import context_proposals
     from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 
@@ -449,7 +448,7 @@ def test_key_context_retains_real_changes_and_preserves_pending_on_no_change(tmp
         charter.parent.mkdir()
         charter.write_text(before)
     key = context_proposals.start(tmp_path)["chat_key"]
-    targets, _ = context_proposals.begin_generation(tmp_path, key)
+    targets = context_proposals.begin_generation(tmp_path, key)
     tools = DobermanTools(tmp_path, key)
     expected = tools.call("context_file", {"command": "read", "path": "charter.md"})["version"]
     assert tools.call(
@@ -466,27 +465,29 @@ def test_key_context_retains_real_changes_and_preserves_pending_on_no_change(tmp
     assert "反映して" in revision.preview
     assert context_proposals.publish(tmp_path, key, targets, revision) == "published"
 
+    # 返事待ちの間に届いた議事録は、新しい案を作らず残す（#258）
     (folder / "20261202_second.md").write_text("second")
-    failed_key = context_proposals.start(tmp_path)["chat_key"]
-    context_proposals.begin_generation(tmp_path, failed_key)
-    status = context_proposals.sniff_status(tmp_path)
-    assert waiting_key(status, "proposal") == key and "proposal_check_failed" not in status
-    assert waiting_key(status, "tidy") is None
-
-    new_key = context_proposals.start(tmp_path)["chat_key"]
-    targets, new_targets = context_proposals.begin_generation(tmp_path, new_key)
-    assert [item.name for item in new_targets] == ["20261202_second.md"]
-    assert DobermanTools(tmp_path, new_key).call("context_file", {"command": "no_change"})["ok"]
-    no_change = context_proposals.revision(tmp_path, new_key, "no-change")
-    assert context_proposals.publish(tmp_path, new_key, targets, no_change) == "no_change"
     started = context_proposals.start(tmp_path)
-    assert started["status"] == "no_proposal" and "tidy_start" not in started
+    assert started["status"] == "waiting" and "chat_key" not in started and "tidy_start" not in started
     assert [(row["kind"], row["chat_key"], row["consent"]) for row in started["waiting"]] == [
         ("proposal", key, "apply")
     ]
-    assert [item.name for item in context_proposals.unconsidered(tmp_path)] == ["20261201_first.md"]
+    assert [item.name for item in context_proposals.unconsidered(tmp_path)] == [
+        "20261201_first.md",
+        "20261202_second.md",
+    ]
     assert context_proposals.answer(tmp_path, key, "反映して") == "合意した変更を反映しました。"
     assert charter.read_bytes() == after.encode()
+
+    # 回答の後の判定が、残した議事録だけを 1 回割り当てる
+    new_key = context_proposals.start(tmp_path)["chat_key"]
+    targets = context_proposals.begin_generation(tmp_path, new_key)
+    assert [item.name for item in targets] == ["20261202_second.md"]
+    assert DobermanTools(tmp_path, new_key).call("context_file", {"command": "no_change"})["ok"]
+    no_change = context_proposals.revision(tmp_path, new_key, "no-change")
+    assert context_proposals.publish(tmp_path, new_key, targets, no_change) == "no_change"
+    assert context_proposals.start(tmp_path)["status"] == "no_proposal"
+    assert context_proposals.unconsidered(tmp_path) == []
 
 
 def test_legacy_empty_proposal_rechecks_instead_of_marking_the_minutes_considered(tmp_path):
@@ -500,7 +501,7 @@ def test_legacy_empty_proposal_rechecks_instead_of_marking_the_minutes_considere
     folder.mkdir(parents=True)
     (folder / "20261201_first.md").write_text("new body")
     key = context_proposals.start(tmp_path)["chat_key"]
-    targets, _ = context_proposals.begin_generation(tmp_path, key)
+    targets = context_proposals.begin_generation(tmp_path, key)
     records.publish_document(
         tmp_path,
         context_proposals.DIRECTORY,

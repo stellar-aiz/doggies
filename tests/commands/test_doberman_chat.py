@@ -1090,7 +1090,7 @@ async def test_key_context_proposal_can_be_reopened_and_applied(tmp_path, monkey
         )
         rejected = next(row["payload"] for row in events(capsys) if row["event"] == "turn_completed")
         assert rejected["text"] == "ファイルへの反映に失敗しました。提案は回答待ちです。"
-        assert rejected["history_persisted"]
+        assert rejected["history_persisted"] and "proposal_outcome" not in rejected  # 失敗では判定し直さない
         assert waiting_key(context_proposals.sniff_status(tmp_path), "proposal") == key
 
     await chat.run(
@@ -1105,7 +1105,7 @@ async def test_key_context_proposal_can_be_reopened_and_applied(tmp_path, monkey
     assert context_proposals.unconsidered(tmp_path) == []
     result = next(row["payload"] for row in events(capsys) if row["event"] == "turn_completed")
     assert result["text"] == "合意した変更を反映しました。"
-    assert result["proposal_outcome"] == "applied"  # desktop はこれを受けて、すぐ整理を判定し直す（#3735 B）
+    assert result["proposal_outcome"] == "applied"  # desktop はこれを受けて、すぐ提案の要否を判定し直す（#258）
     assert result["history_persisted"]
     assert result["key_context_changed"]
     assert context_proposals.start(tmp_path)["status"] == "no_proposal"

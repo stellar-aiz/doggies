@@ -34,7 +34,7 @@ def pending(tmp_path: Path) -> tuple[Path, str, list, DobermanTools]:
     (tmp_path / MINUTES_RELDIR).mkdir(parents=True)
     (tmp_path / MINUTES_RELDIR / "20261202_new.md").write_text("目的を B に変える", encoding="utf-8")
     key = context_proposals.start(tmp_path)["chat_key"]
-    targets, _ = context_proposals.begin_generation(tmp_path, key)
+    targets = context_proposals.begin_generation(tmp_path, key)
     tools = DobermanTools(tmp_path, key)
     _propose(tools, "目的: B を目指す\n")
     assert tools.call("history", {"command": "append", "text": _ENTRY})["ok"]

@@ -16,7 +16,7 @@ type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (
 type Body = { projectDir: string; manual?: boolean; onResult: (result: DobermanPatrolAllResult) => void; onClose: () => void; onError: (e: unknown) => void; cancel: ReturnType<typeof vi.fn> }
 const mock = vi.hoisted(() => ({
   due: [] as { projectDir: string; answer: Deferred<DobermanPatrolDue> }[],
-  proposals: [] as { projectDir: string; tidyOnly?: boolean; answer: Deferred<DobermanProposalStart> }[],
+  proposals: [] as { projectDir: string; trigger?: string; answer: Deferred<DobermanProposalStart> }[],
   bodies: [] as Body[],
   stopped: [] as string[],
   log: [] as string[],
@@ -74,9 +74,9 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
     mock.due.push({ projectDir, answer })
     return answer.promise
   },
-  runDobermanContextProposalStart: ({ projectDir, tidyOnly }: { projectDir: string; tidyOnly?: boolean }) => {
+  runDobermanContextProposalStart: ({ projectDir, trigger }: { projectDir: string; trigger?: string }) => {
     const answer = later<DobermanProposalStart>()
-    mock.proposals.push({ projectDir, tidyOnly, answer })
+    mock.proposals.push({ projectDir, trigger, answer })
     return answer.promise
   },
   runDobermanOverview: async () => ({ indexes: [], targets: {}, key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: [] }),
@@ -373,21 +373,21 @@ describe("一度の停止で今回の整備を止める（#257 AC-5・AC-6）", 
     expect(doberman().autoPatrols["/a"]).toBeUndefined()
   })
 
-  it("返信後の整理は整備に含めず、整備の完了を妨げない", async () => {
+  it("返信後の判定と整理は整備に含めず、整備の完了を妨げない", async () => {
     mount()
     arrive("/a")
     await answerDue("/a", false)
-    // 返事で更新案が終わった → 整理だけの判定（整備の外）
+    // 返事で更新案が終わった → 提案の判定を 1 回（整備の外、#258）。新しい議事録は無く、整理を割り当てた
     mock.jobs["sk1-reply"] = jobOf("/a", "sk1-reply", 2, [{ ...turnOf("completed", { proposal_outcome: "applied" }), turnKey: "t-reply" }])
-    await waitFor(() => expect(mock.proposals.some(row => row.tidyOnly)).toBe(true))
-    await answerCheck("/a", { status: "tidy_only", waiting: [], tidy_start: TIDY })
+    await waitFor(() => expect(mock.proposals.some(row => row.trigger === "reply")).toBe(true))
+    await answerCheck("/a", { status: "no_proposal", waiting: [], tidy_start: TIDY })
     await generating("sk1-tidy")
     expect(doberman().autoPatrols["/a"]).toBeUndefined()
     let started: unknown
     act(() => { started = doberman().startManualPatrol("/a") })
     expect(started).toEqual({ accepted: true })
     // 生成中の整理があるので、手動の整備は本体だけを進め、提案を判定しない（#249 AC-7）
-    expect(mock.proposals.filter(row => !row.tidyOnly)).toEqual([])
+    expect(mock.proposals.filter(row => row.trigger !== "reply")).toEqual([])
     expect(mock.log).toContain("[doberman-auto-patrol] context_proposal trigger=manual skipped=running project=/a")
     act(() => doberman().stopAutoPatrol("/a"))
     await settle()

@@ -122,6 +122,7 @@ class Chat(ConversationHost):
         self._proposal_turn = False
         self._proposal_answer: str | None = None
         self._proposal_lock = None
+        # 整理の会話のこのターンの役割（opening・first_answer・answer、#258）
         self._tidy_role: str | None = None
 
     def observe(self, record: dict) -> None:
@@ -192,14 +193,14 @@ class Chat(ConversationHost):
                 return LocalReply(status)
         digests = None
         if turn.context_proposal:
-            targets, new_targets = context_proposals.begin_generation(self.project, self.key)
+            targets = context_proposals.begin_generation(self.project, self.key)
             digests = await digest.write_digests(
                 self.project, targets, backend_name=self.record["backend"], control=turn.control
             )
             if digests.failed or len(digests.reviewed) != len(targets):
                 raise digest.DigestError("proposal_digest_incomplete", "議事録の確認が完了しませんでした。")
             self._proposal_targets = digests.reviewed
-            names = "\n".join(f"- {item.path}" for item in new_targets)
+            names = "\n".join(f"- {item.path}" for item in targets)
             request = f"{context_proposals.PROMPT}。今回新たに判断する議事録は次のとおりです。\n{names}"
         else:
             context_proposals.begin_revision(self.project, self.key)
@@ -241,14 +242,22 @@ class Chat(ConversationHost):
         if self._proposal_lock is not None:
             self._proposal_lock.release()
             self._proposal_lock = None
-        if turn.context_proposal:
-            changes["proposal_outcome"] = proposal_outcome or "failed"
-        elif resolved := context_proposals.RESOLVED.get(self._proposal_answer or ""):
-            # 返事で更新案が終わった。desktop はすぐ整理を判定し直す（#3735）
-            changes["proposal_outcome"] = resolved
+        changes |= self._arrival_outcome(turn, outcome, proposal_outcome)
         if settled_text != text:
             changes["text"] = settled_text
         return persisted, changes
+
+    def _arrival_outcome(self, turn: Turn, outcome: str, proposal_outcome: str | None) -> dict:
+        """開いたときの会話（更新案・整理）のターンの結果。desktop はこれで公開・回答を知る。"""
+        if turn.context_proposal:
+            return {"proposal_outcome": proposal_outcome or "failed"}
+        if resolved := context_proposals.RESOLVED.get(self._proposal_answer or ""):
+            # 返事で更新案が終わった。desktop はすぐ提案の要否を判定し直す（#258）
+            return {"proposal_outcome": resolved}
+        if outcome == "completed" and self._tidy_role == "first_answer":
+            # 返事待ちの整理案への最初の返事が終わった。desktop は同じく 1 回判定し直す（#258）
+            return {"proposal_outcome": "tidy_answered"}
+        return {}
 
     def _save_turn_result(
         self,
