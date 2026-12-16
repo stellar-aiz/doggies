@@ -1888,7 +1888,7 @@ def doberman_onboard(dir: str, backend_name: str | None) -> None:
 
     調査済みなら省略する。結果をもう一度生成するには catchup を使う。
     """
-    from doggies.commands.doberman.catchup_run import run_onboard
+    from doggies.commands.doberman.onboard import run_onboard
 
     raise SystemExit(run_onboard(dir, backend_name=_resolve_backend(backend_name, dir, stages=("doberman-catchup",))))
 

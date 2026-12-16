@@ -1,4 +1,4 @@
-"""``doberman catchup``: 案件を変えずに、検討した範囲と提案を表示する（Issue #274）。"""
+"""``doberman catchup`` と、それを初回だけ使う ``onboard``（Issue #274・#287）。"""
 
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ def project(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def run(project: Path, monkeypatch):
-    """``doberman catchup`` を confined の子として実行し、結果と backend を返す。"""
+    """``doberman catchup``（``command`` で ``onboard``）を confined の子として実行し、結果と backend を返す。"""
 
     def _run(reply: object = NO_CHANGE, *, during=None, error: Exception | None = None, command="catchup"):
         backend = _Backend(reply, during, error)
@@ -136,6 +136,26 @@ def test_onboard_keeps_incomplete_input_retryable(project, run, partial):
     result, backend = run(command="onboard", during=None if partial else lambda: _write(project, SCOPE, "更新"))
     assert result.exit_code == 1 and backend.prompts and "再試行" in result.stdout
     assert not (project / ONBOARD).exists()
+
+
+def test_onboard_log_tells_why_it_is_incomplete_without_quotes(project, run):
+    """未完了の理由が doctor で読め、RunLog に原文や引用が無い。"""
+    (project / KICKOFF).write_bytes(b"\xff")
+    _write(project, Path("0_KeyContext/stakeholders.md"), "")
+    (project / "0_KeyContext/stakeholders.md").write_bytes(b"\xff")
+    proposal = PROPOSAL | {"evidence": [{"source": 2, "start_line": 1, "end_line": 1}]}
+    result, _ = run({"proposals": [proposal], "questions": []}, command="onboard",
+                    during=lambda: _write(project, CHARTER, "別"))  # fmt: skip
+    assert result.exit_code == 1 and "修正案" in result.stdout
+    (folder,) = (project / ".doggies/logs/doberman").glob("*-onboard*")
+    recorded = json.dumps(read_runlog_events(folder), ensure_ascii=False)
+    assert "omitted" in recorded and QUOTE not in recorded and PROPOSAL["text"] not in recorded
+    response = CliRunner().invoke(cli, ["doctor", "doberman", str(project), "--json"])
+    (report,) = json.loads(response.output)["runs"]
+    finished = report["events"][-1]
+    assert (finished["event"], finished["outcome"]) == ("onboard_finished", "incomplete")
+    assert finished["gaps"] == ["unread_minutes", "unverified_context", "input_changed"]
+    assert report["failures"] == ["incomplete"]
 
 
 @pytest.mark.parametrize("bad", ["{", '{"format":true,"initial_review":"shown"}', '{"format":2}'])

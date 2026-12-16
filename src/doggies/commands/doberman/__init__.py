@@ -18,6 +18,7 @@
 - ``digest.py``         — 未確認の議事録を束に分けて要点を書き出す（``prompt.review_minutes`` の前段。#2669）
 - ``catchup.py``        — 議事録の原文を基本文脈と照合し、根拠つきの提案と確認事項を作る（読み取り専用。Issue #273）
 - ``catchup_run.py``    — ``doberman catchup``: 議事録を選び、照合の結果を表示する（案件の情報は書かない。Issue #274）
+- ``onboard.py``        — ``doberman onboard``: 初回だけ ``catchup`` の調査を行い、表示した事実を記録する（Issue #287）
 - ``journal.py``        — 文脈メンテの会話記録（#2591）
 - ``doctor.py``         — ``doctor doberman`` の診断（既存 RunLog だけを読む、LLM 不使用。#2590）
 - ``doctor_catchup.py`` — ``doctor doberman`` の、``catchup`` の語彙と読み方（Issue #274）

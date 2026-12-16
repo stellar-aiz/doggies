@@ -1,11 +1,8 @@
 """``doberman catchup``: 過去の議事録から案件を理解し、提案と確認事項を表示する（Issue #274）。
 
-``onboard`` は同じ調査に初回判定を加える。正常に表示した事実だけを onboard.json に保存する。
-基本文脈への反映や patrol への引き継ぎの完了を意味しない。
-
 ``catchup_minutes.select`` で議事録を選び、読めた基本文脈と一緒に ``catchup.generate`` へ 1 回だけ渡して、結果を端末に
-出す。案件の資料・基本文脈・共有メモリ・提案台帳は書かず、確認台帳も読まない。
-単独の catchup が書くのは RunLog だけ。LLM を呼ぶので confined の子で動く。
+出す。案件の資料・基本文脈・共有メモリ・提案台帳は書かず、確認台帳も読まない。書くのは RunLog だけ。LLM を呼ぶので
+confined の子で動く。調査の本体 ``review`` は ``onboard`` も使い、事実（``Review``）だけを返す。
 
 - 一部が読めなくても、議事録が 1 件でも読めれば続ける。読めない議事録・フォルダは未検討、読めない基本文脈は未照合と、
   結果より前に示す
@@ -25,14 +22,14 @@ import asyncio
 import os
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from rich.console import Console
 
-from doggies.commands.doberman import catchup, catchup_minutes, context_files, minutes_files, records, tagging
+from doggies.commands.doberman import catchup, catchup_minutes, context_files, minutes_files, tagging
 from doggies.commands.doberman.minutes_ledger import _project
-from doggies.commands.session_lock import SessionBusy, SessionLockError, acquire_patrol_lock
 from doggies.domain.doberman.catchup import Catchup, Item, Source
 from doggies.paths import KEY_CONTEXT_DIR
 from doggies.services import confinement
@@ -120,94 +117,55 @@ def _finish(log: RunLog, outcome: str, **fields: Any) -> None:
     log.event_sync("catchup_finished", stage=_STAGE, outcome=outcome, **fields)
 
 
+@dataclass(frozen=True)
+class Review:
+    """調査 1 回の事実。これで足りるか（初回の調査を終えたとみなすかなど）は、呼び出し側が決める。"""
+
+    outcome: str  # ``catchup_finished`` の ``outcome``
+    #: 結果に含められなかった入力の種類: unread_minutes（未検討）・unverified_context（未照合）・
+    #: input_changed（入力変更）
+    gaps: tuple[str, ...] = ()
+
+    @property
+    def shown(self) -> bool:
+        """提案・確認事項・変更不要のどれかを、結果として表示したか。"""
+        return self.outcome in ("proposed", "needs_review", "no_change")
+
+    @property
+    def failed(self) -> bool:
+        return self.outcome in ("all_unreadable", "generation_failed")
+
+
 def run_catchup(dir: str, *, backend_name: str) -> int:
     """議事録を選び、提案と確認事項を表示する。終了コードを返す。"""
-    return _run(dir, backend_name, "catchup")
-
-
-def run_onboard(dir: str, *, backend_name: str) -> int:
-    """初回調査だけを記録する。反映・通常の提案台帳への引き継ぎは行わない。"""
-    return _run(dir, backend_name, "onboard")
-
-
-def _run(dir: str, backend_name: str, command: str) -> int:
     project = _project(dir, False)
     rc = confinement.reexec_confined(
-        ["doberman", command, confinement.PROJECT_PLACEHOLDER, "--backend", backend_name],
+        ["doberman", "catchup", confinement.PROJECT_PLACEHOLDER, "--backend", backend_name],
         project_dir=project,
         backend_name=backend_name,
     )
     if rc is not None:
         return rc
+    with RunLog(cwd=project, dog="doberman", run_kind="catchup") as log:
+        log.disk_event_filter = omit_response_text
+        return int(review(project, backend_name, log).failed)
+
+
+def review(project: Path, backend_name: str, log: RunLog) -> Review:
+    """議事録の選定から結果の表示までを 1 回行う。confined の子の中で呼ぶ。
+
+    ``log`` の持ち主が、先に ``disk_event_filter`` へ ``omit_response_text`` を置く。
+    """
     # 資料の ``[...]`` を rich の書式として解釈させない。長い行やパスは折り返さない。
     console = Console(highlight=False, markup=False, soft_wrap=True)
     errors = Console(stderr=True, highlight=False, markup=False, soft_wrap=True)
-    with RunLog(cwd=project, dog="doberman", run_kind=command) as log:
-        log.disk_event_filter = omit_response_text
-        if command == "onboard":
-            return _onboard(project, backend_name, log, console, errors)
-        outcome = _review(project, backend_name, log, console, errors)
-        return int(outcome in ("generation_failed", "all_unreadable"))
-
-
-_LEDGER = Path(".doggies/doberman")
-_RECORD = "onboard.json"
-_SHOWN = {"format": 1, "initial_review": "shown"}
-
-
-def _onboard(project: Path, backend: str, log: RunLog, console: Console, errors: Console) -> int:
-    # 初回の調査中に patrol が議事録を移動しないよう、既存の巡回と同じ排他を使う。
-    try:
-        lock = acquire_patrol_lock(project)
-    except SessionLockError as exc:
-        reason = "busy" if isinstance(exc, SessionBusy) else "lock_failed"
-        log.event_sync("onboard_finished", stage="onboard", outcome=reason, detail=type(exc).__name__)
-        log.mark_failed(reason)
-        errors.print("初回調査を開始できません。整備や調査の実行状況とロックを確認してください。")
-        return 1
-
-    with lock:
-        try:
-            state = records.read_document(project, _LEDGER, _RECORD)
-            if state is not None:
-                if type(state.get("format")) is not int or state != _SHOWN:
-                    raise records.JournalError("invalid_onboard_record")
-                log.event_sync("onboard_finished", stage="onboard", outcome="already_shown")
-                console.print("初回調査の結果は表示済みです。再調査には doberman catchup を使ってください。")
-                return 0
-        except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
-            return _record_error(log, errors, "read_failed", exc)
-
-        outcome = _review(project, backend, log, console, errors)
-        if outcome in ("proposed", "needs_review", "no_change"):
-            try:
-                records.publish_document(project, _LEDGER, _RECORD, _SHOWN)
-            except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
-                return _record_error(log, errors, "write_failed", exc)
-            console.print("初回調査の結果を表示しました。基本文脈には反映していません。")
-        else:
-            console.print("初回調査は未完了です。資料を確認後、doberman onboard で再試行できます。")
-        log.event_sync("onboard_finished", stage="onboard", outcome=outcome)
-        if outcome == "incomplete":
-            log.mark_failed("incomplete")
-        return int(outcome in ("generation_failed", "all_unreadable", "incomplete"))
-
-
-def _record_error(log: RunLog, errors: Console, reason: str, exc: Exception) -> int:
-    log.event_sync("onboard_finished", stage="onboard", outcome=reason, detail=type(exc).__name__)
-    log.mark_failed(reason)
-    errors.print(f"初回調査の記録を確認・保存できません（{reason}）。")
-    return 1
-
-
-def _review(project: Path, backend_name: str, log: RunLog, console: Console, errors: Console) -> str:
     log.event_sync("catchup_started", stage=_STAGE, backend=backend_name, days=DAYS, limit=LIMIT)
     selection = catchup_minutes.select(project, days=DAYS, limit=LIMIT)
     _log_selection(log, selection)
     _print_selection(console, selection)
     if not selection.selected:
         _without_minutes(log, selection.status, console, errors)
-        return selection.status
+        return Review(selection.status)
     context, unreadable = _read_context(project)
     context_files.log_size(log, _STAGE, context_files.size(context, unreadable))
     _print_unverified(console, unreadable)
@@ -220,14 +178,19 @@ def _review(project: Path, backend_name: str, log: RunLog, console: Console, err
         default = _REJECTED_TEXT if "place" in exc.fields else "AI の結果を得られませんでした"
         text = _FAILURE_TEXT.get(exc.reason, default)
         errors.print(f"\n生成失敗: {text}（{exc.reason}）。提案はありません。")
-        return "generation_failed"
+        return Review("generation_failed")
     stale = _recheck(project, selection.selected, context, unreadable)
     for path, reason in stale:
         log.event_sync("catchup_input_changed", stage=_STAGE, level="warning", path=path, reason=reason)
     _finish(log, result.status, proposals=len(result.proposals), questions=len(result.questions), stale=len(stale))
     _print_stale(console, stale)
     _print_result(console, result)
-    return "incomplete" if stale or unreadable or selection.status != "ok" else result.status
+    gaps = {
+        "unread_minutes": selection.status == "partially_unreadable",
+        "unverified_context": bool(unreadable),
+        "input_changed": bool(stale),
+    }
+    return Review(result.status, tuple(name for name, found in gaps.items() if found))
 
 
 def _without_minutes(log: RunLog, status: str, console: Console, errors: Console) -> None:
