@@ -203,16 +203,19 @@ async def dispatch(turn: Awaitable[_T]) -> _T:
         raise
 
 
-async def call(ask: Awaitable[_T]) -> _T:
+async def call(ask: Awaitable[_T], *, limit_seconds: float | None = None) -> _T:
     """1 件の呼び出しを待つ。時間切れは ``timeout``（待った秒数と上限つき、#3260）、provider の利用上限は
     ``provider_limit``（#3489）、提供元の混雑は ``provider_rate_limited``（#32）、ほかの失敗は ``call_failed``。
-    停止済みなら接続の準備を始めずに ``halted``。"""
+    停止済みなら接続の準備を始めずに ``halted``。
+
+    ``limit_seconds`` は既定（``CALL_TIMEOUT_SECONDS``）と違う上限にするときだけ渡す。
+    """
     sweep = SWEEP.get()
     gate = CALL_GATE.get()
     if gate is not None:
         gate.check(ask)
     try:
-        result = await bounded(ask, CALL_TIMEOUT_SECONDS)
+        result = await bounded(ask, limit_seconds or CALL_TIMEOUT_SECONDS)
     except CallTimeout as exc:
         failure = Failed("timeout", waited_seconds=exc.waited_seconds, limit_seconds=exc.limit_seconds)
         if sweep is not None:

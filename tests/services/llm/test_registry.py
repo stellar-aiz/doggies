@@ -40,12 +40,13 @@ class TestCollect:
         #           + doctor（RunLog 診断 verb）+ doctor-github-issue（診断 context を引き継ぐ起票 stage）。
         # doberman: reframe（#1947 の文脈メンテ継続対話。#1872 では shepherd の stage だった）
         #           + digest（#2669 の議事録の要点の書き出し）
+        #           + catchup（Issue #273 の議事録からの案件理解）
         #           + tag-minutes（#3206 の議事録のメタデータの補完）
         #           + tag-work（#3210 の作業のメタデータ）
         #           + tag-data（#3212 のデータのメタデータ）+ tag-data-folder（#3501 のデータのフォルダのタグ）
         #           + bury（#3393 の MAINTENANCE.md のフォルダへしまう判断）。
         #           track（#3551）は Issue #113 で撤去。
-        assert len(out) == 16
+        assert len(out) == 17
 
     def test_husky_stage_names_present(self):
         out = collect(*ALL_STAGE_MODULES)
@@ -66,6 +67,7 @@ class TestCollect:
         out = collect(*ALL_STAGE_MODULES)
         assert "doberman-reframe" in out
         assert "doberman-digest" in out
+        assert "doberman-catchup" in out
         assert "doberman-tag-minutes" in out
         assert "doberman-tag-work" in out
         assert "doberman-tag-data" in out
