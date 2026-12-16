@@ -9,6 +9,7 @@
   - `unexpected_tools` = LLM に見えている道具が渡した物と違ったので、答える前に止めた（Claude だけ。利用者のコネクタやプラグインが混ざった）。
   - `timeout` = 質問は 90 秒、答えは 300 秒で打ち切った。
   - `connect_failed` / `auth_required` = LLM につながらない。react には `not_started` として返り、回数に数えない。[backend](../shared/backend.md) を見る。
+  - `backend_unavailable` = backend を作れなかった（Codex・Claude に未ログイン、選んだ backend が stage の求めに合わない）。`detail` に理由の文が残る。react には `not_started` として返り、回数に数えない。
   - ほかは例外の名前。
 - RunLog が無い: 檻に入る前に止まった。react の `react_answer` の `reason` が `confinement_failed`（sandbox を適用できない）か `invalid_mention`（置き場の外のファイルを渡された）なら、ここには何も残らない。`no_result` なら react の `exception` を見る。
 - 本文・質問・答えの文・発言者の名前は、上の記録には残さない。LLM の文は、ほかの stage と同じく `assistant_text` に残る。

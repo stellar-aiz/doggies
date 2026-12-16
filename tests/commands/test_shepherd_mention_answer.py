@@ -23,6 +23,7 @@ from doggies import cli as cli_module
 from doggies.cli import cli
 from doggies.commands.shepherd import mention_answer
 from doggies.services.llm.backend import REASON_CONNECT_FAILED, BackendFailure
+from doggies.services.llm.factory import IncompatibleBackendError
 from tests.services.test_connector_mentions import BODY, ME, NAME, OTHER, _mention
 
 REQUEST = "それの期限はいつでしたっけ"
@@ -40,9 +41,12 @@ class Llm:
         self.contexts: list[Any] = []
         self.read: str | None = "0_KeyContext/charter.md"
         self.hang = False
+        self.unavailable: str | None = None
 
     def resolve(self, spec: Any, *, ctx: Any, backend_name: str) -> Any:
         self.contexts.append(ctx)
+        if self.unavailable:
+            raise IncompatibleBackendError(stage=spec.name, backend=backend_name, reason=self.unavailable)
         return _Backend(self, spec, ctx)
 
     def prompts_of(self, step: str) -> list[str]:
@@ -310,6 +314,16 @@ def test_no_connection_is_marked_as_not_started(box: Box, llm: Llm) -> None:
     llm.replies["shepherd-mention-question"] = [BackendFailure("x", reason=REASON_CONNECT_FAILED, phase="connect")]
     assert box.run() == 1
     assert box.result() == {"event": "mention_not_answered", "reason": REASON_CONNECT_FAILED, "not_started": True}
+
+
+def test_a_backend_that_cannot_be_used_is_named_and_not_started(box: Box, llm: Llm) -> None:
+    """未ログインなどで backend を作れない。説明の文は RunLog に残し、react には名前で返す。"""
+    llm.unavailable = "Codex 認証: unauthenticated (not_logged_in)。`codex login` で認証してください"
+    assert box.run() == 1
+    assert box.result() == {"event": "mention_not_answered", "reason": "backend_unavailable", "not_started": True}
+    assert llm.prompts == []
+    [record] = box.events("mention_answer")
+    assert record["reason"] == "backend_unavailable" and "not_logged_in" in record["detail"]
 
 
 def test_a_mention_changed_after_the_check_is_not_sent_to_the_llm(box: Box, llm: Llm) -> None:

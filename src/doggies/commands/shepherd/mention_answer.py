@@ -51,7 +51,7 @@ from doggies.domain.common.ports import EffortLevel, PermissionPolicy, current_e
 from doggies.services import confinement
 from doggies.services.connector_mentions import read_checked
 from doggies.services.jsonl_envelope import envelope
-from doggies.services.llm.factory import resolve
+from doggies.services.llm.factory import IncompatibleBackendError, resolve
 from doggies.services.llm.ports import InProcessTool, StageSpec
 from doggies.services.runlog import RunLog
 
@@ -65,8 +65,8 @@ REQUEST_LIMIT = 4000
 #: LLM の 1 回の応答を待つ秒数。
 _QUESTION_TIMEOUT = 90
 _ANSWER_TIMEOUT = 300
-#: LLM につながらず、費用がかかっていない失敗。
-_NOT_STARTED = ("connect_failed", "auth_required")
+#: LLM につながらず、費用がかかっていない失敗。``backend_unavailable`` は、未ログインなどで backend を作れなかった。
+_NOT_STARTED = ("connect_failed", "auth_required", "backend_unavailable")
 #: 檻の中で読ませるファイル。メンションのファイルは、渡された 1 つも足す。
 _HYDRATE = ("0_KeyContext/**/*.md", "1_Communication/**/*.md", ".doggies/index/**/*.md")
 
@@ -133,6 +133,10 @@ def _answer(project: Path, path: Path, sha256: str, backend_name: str, emit: Emi
             result = asyncio.run(_draft(project, path, sha256, request, backend_name, record, runlog))
         except Exception as exc:  # noqa: BLE001 — 理由の名前にして react へ返す
             reason = str(exc) if isinstance(exc, _Failed) else getattr(exc, "reason", None) or type(exc).__name__
+            if isinstance(exc, IncompatibleBackendError):
+                # reason は利用者向けの文。react には名前で返し、文は RunLog の detail に残す
+                record["detail"] = exc.reason
+                reason = "backend_unavailable"
             record |= {"error": type(exc).__name__, "reason": reason}
         outcome = "draft" if result is not None else "failed"
         record |= {"outcome": outcome, "elapsed_ms": int((time.monotonic() - started) * 1000)}
