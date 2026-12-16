@@ -6,11 +6,7 @@ frontmatter の値は JSON で書き、機械が読み書きする。本文は�
 
 未反映 = ``1_Communication/Minutes/**/*.md`` のうち現在の内容のハッシュが台帳に無いもの。改名だけなら
 ハッシュが同じなので数えない。同じパスに別ハッシュの記録があれば ``revised``、無ければ ``new``。
-目次は ``.doggies/index/minutes/`` にだけ置くので、``Minutes/`` の中の ``.md`` はどの名前でも議事録として数える
-（#3493・#20）。ただし直下の ``MAINTENANCE.md``（大文字と小文字を区別しない）はフォルダ構成で、これも数えない（#3393）。
-先頭の frontmatter（``generated_by`` を含む）でも外さない。消し忘れた以前の目次 ``Minutes/INDEX.md`` も議事録として
-数える（#35）。議事録にしない理由は ``minutes_exclusion`` が 1 か所で決め、移動の側（``minutes_bury``・``bury``）も
-同じ理由を使う。
+議事録として数えるファイルの条件・並び順・原文の読み取りは ``minutes_files.py`` が持つ。
 ``outcome`` が ``skipped`` の記録（#2669 で撤去した起点選択が残したもの）も確認済みとして読む。
 ``patrol`` が確認済みの議事録に frontmatter を足したときは、新しい内容の記録を ``outcome: carried_over`` で
 書き足す（#3206。読み手は ``outcome`` を見ない）。
@@ -32,18 +28,12 @@ from uuid import uuid4
 
 from rich.console import Console
 
-from doggies.commands.doberman import event_handlers, records
-from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
-from doggies.domain.doberman.maintenance import is_file_name as is_maintenance_file
-from doggies.domain.common.object_types import bundled_object_types
-from doggies.domain.common.tags import read_tag
-from doggies.paths import is_link
+from doggies.commands.doberman import event_handlers
+from doggies.commands.doberman.minutes_files import MINUTES_RELDIR, body_version, find_minutes, order_key
 from doggies.services.runlog import RunLog, current_runlog
 
-MINUTES_RELDIR = Path("1_Communication") / "Minutes"
 LEDGER_RELDIR = Path(".doggies") / "doberman" / "minutes-reviewed"
 
-_DATED = re.compile(r"(\d{8})_(?:(\d{4})_)?")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -60,14 +50,6 @@ class Minutes:
     @property
     def kind_label(self) -> str:
         return "修正あり" if self.kind == "revised" else "新規"
-
-
-def order_key(name: str) -> tuple:
-    """古い順の並び。日付・時刻で並べ、時刻の無い旧形式は同日の前、日付の無い名前は最も新しい扱い。"""
-    match = _DATED.match(name)
-    if match is None:
-        return (1, "", "", name)
-    return (0, match[1], match[2] or "", name)
 
 
 def _digest(path: Path) -> str:
@@ -117,7 +99,7 @@ def unreviewed(project: Path) -> list[Minutes]:
     found = []
     skipped: list[str] = []
     minutes_dir = project / MINUTES_RELDIR
-    files = sorted(_minutes_files(minutes_dir, project), key=lambda p: (order_key(p.name), p.as_posix()))
+    files = sorted(find_minutes(minutes_dir, project), key=lambda p: (order_key(p.name), p.as_posix()))
     for path in files:
         if not path.is_file():
             continue
@@ -135,74 +117,19 @@ def unreviewed(project: Path) -> list[Minutes]:
     return found
 
 
-def minutes_exclusion(name: str, *, top: bool) -> str | None:
-    """議事録の候補にしないファイルの理由の名前（``Minutes/`` を歩く側と移動の側が共有する、#29）。候補なら ``None``。
-
-    ``maintenance_file``（直下の ``MAINTENANCE.md``、#3393）・``not_minutes``（``.md`` でない）。名前と中身では
-    外さない（#35）。ドットで始まるもの・リンク・フォルダと、議事録の隣の PDF は、扱いが呼び出し側で違うので
-    先に扱ってから呼ぶ。
-    """
-    if top and is_maintenance_file(name):
-        return "maintenance_file"
-    return None if name.endswith(".md") else "not_minutes"
-
-
-def _minutes_files(root: Path, project: Path):
-    """Discover archived minutes, pruning hidden directories, directory links and MAINTENANCE.md."""
-    if not root.resolve().is_relative_to(project.resolve()):
-        return
-    for directory, folders, names in root.walk():
-        folders[:] = [name for name in folders if not name.startswith(".") and not is_link(directory / name)]
-        for name in names:
-            path = directory / name
-            if name.startswith(".") or not path.resolve().is_relative_to(root.resolve()):
-                continue
-            if minutes_exclusion(name, top=directory == root) is None:
-                yield path
-
-
 def current_bodies(project: Path) -> list[Minutes]:
     """List the versions used for consideration, excluding minutes metadata."""
     root = project / MINUTES_RELDIR
     found: list[Minutes] = []
-    for path in sorted(_minutes_files(root, project), key=lambda p: (order_key(p.name), p.as_posix())):
+    for path in sorted(find_minutes(root, project), key=lambda p: (order_key(p.name), p.as_posix())):
         try:
-            fingerprint = body_digest(path)
+            fingerprint = body_version(path.read_bytes())
         except (OSError, UnicodeError):
             if (log := current_runlog()) is not None:
                 log.event_sync("minutes_unreadable", stage="ledger", level="warning", files=[path.name])
             continue
         found.append(Minutes(path.relative_to(project).as_posix(), fingerprint, "new"))
     return found
-
-
-def read_source(project: Path, relative: str) -> dict:
-    path = Path(relative)
-    if not path.is_relative_to(MINUTES_RELDIR) or ".." in path.parts:
-        return {"ok": False, "reason": "path_outside_minutes"}
-    if path.suffix != ".md" or is_maintenance_file(path.name):
-        return {"ok": False, "reason": "not_minutes"}
-    try:
-        with pinned_directory(project, path.parent) as (directory, fd):
-            # Existing minutes names may be Japanese. The filename is a single
-            # component and the opened file must be regular with no links.
-            with os.fdopen(
-                records._open_file(directory, fd, path.name, os.O_RDONLY, check=lambda _: None), "rb"
-            ) as stream:
-                data = stream.read(128 * 1024 + 1)
-        if len(data) > 128 * 1024:
-            return {"ok": False, "reason": "minutes_too_large"}
-        return {"ok": True, "path": relative, "text": data.decode("utf-8-sig")}
-    except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
-        return {"ok": False, "reason": type(exc).__name__}
-
-
-def body_digest(path: Path) -> str:
-    """議事録の本文（先頭のタグの塊を除く。塊の境は共有の ``read_tag``）のハッシュ。タグを書いても変わらない。"""
-    data = path.read_bytes()
-    head_end = read_tag(data, bundled_object_types(), "minutes").head_end
-    body = data[head_end:].decode("utf-8").removeprefix("\ufeff")
-    return sha256(body.encode("utf-8")).hexdigest()
 
 
 def is_current(project: Path, minutes: Minutes) -> bool:

@@ -12,7 +12,7 @@ import pytest
 
 from doggies.commands.doberman import chat, context_proposals, doctor, procedures
 from doggies.commands.doberman.context_mcp import DobermanTools
-from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
+from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
 from doggies.services.runlog import RunLog
 from tests.commands.doberman_helpers import waiting_key, _install_fakes
 from tests.commands.test_doberman_chat import Backend, commands, prompt

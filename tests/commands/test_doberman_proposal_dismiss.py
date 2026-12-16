@@ -13,7 +13,7 @@ from doggies.commands.doberman import context_files, context_proposals
 from doggies.commands.doberman.chat_lock import acquire_chat_lock
 from doggies.commands.doberman.context_mcp import DobermanTools
 from doggies.commands.doberman.doctor import inspect_run
-from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
+from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
 
 _CHARTER = Path("0_KeyContext/charter.md")
 _HISTORY = Path("0_KeyContext/history.md")
