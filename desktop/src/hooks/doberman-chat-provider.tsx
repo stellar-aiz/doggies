@@ -297,7 +297,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (turn && !jobRunning(job) && putGenerating(job.projectDir, 'proposal', job.chatKey, false)) {
         const outcome = turn.result?.proposal_outcome
         const ok = outcome === 'published' || outcome === 'no_change'
-        if (proposalBusy(turn)) {
+        const busy = proposalBusy(turn)
+        if (busy) {
           // 提案のロックを取れず始まらなかった（#259）。成功にも失敗にもせず、判定の答えは台帳に任せる。生成の依頼文は
           // 下書きに戻さず、解除後に再実行も予約しない（未処理の議事録は次の判定が拾う）
           restored.current.add(turn.turnKey)
@@ -305,10 +306,10 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
           autoPatrolLog(job.projectDir)(`context_proposal_start not_started=busy chat=${job.chatKey}`)
         } else setCheck(job.projectDir, ok ? 'no_proposal' : 'failed')
         if (outcome === 'published') proposalPublished(job.projectDir, job.chatKey, turn.result?.proposal_revision)
-        if (outcome === 'no_change' || proposalBusy(turn)) void closeDobermanChat(job).catch(error => {
+        if (outcome === 'no_change' || busy) void closeDobermanChat(job).catch(error => {
           autoPatrolLog(job.projectDir)(`context_proposal_close_failed detail=${errorText(error)}`)
         })
-        endRunChat(job.projectDir, job.chatKey, proposalBusy(turn) ? 'not_started' : !ok)
+        endRunChat(job.projectDir, job.chatKey, busy ? 'not_started' : !ok)
       }
       if (turn && !jobRunning(job) && putGenerating(job.projectDir, 'tidy', job.chatKey, false)) {
         // 最初のターンが終わった。出し終えたかは CLI の台帳が正で、下の読み直し（overview）で行に載る
