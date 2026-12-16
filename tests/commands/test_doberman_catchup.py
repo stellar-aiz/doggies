@@ -30,8 +30,8 @@ PROPOSAL = {
     "current": "- 対象は全国の店舗",
     "text": "- 対象は関東の店舗",
     "evidence": [
-        {"source": 1, "quote": "対象は全国の店舗とする。"},
-        {"source": 2, "quote": "関東の店舗に絞ると決定した"},
+        {"source": 1, "start_line": 1, "end_line": 1},
+        {"source": 2, "start_line": 1, "end_line": 1},
     ],
 }
 QUESTION = {
@@ -41,8 +41,8 @@ QUESTION = {
     "text": "終了の時期はいつですか。",
     "evidence": [],
 }
-FIRST = {"source": 1, "quote": "対象は全国の店舗とする。"}
-SECOND = {"source": 2, "quote": "関東の店舗に絞ると決定した"}
+FIRST = {"source": 1, "start_line": 1, "end_line": 1}
+SECOND = {"source": 2, "start_line": 1, "end_line": 1}
 CONFLICT = QUESTION | {"kind": "conflict", "field": "scope", "text": "対象は全国と関東のどちらですか。"}
 
 
@@ -76,12 +76,12 @@ def _generate(project: Path, monkeypatch, backend: _Backend, sources=SOURCES, co
         return asyncio.run(catchup.generate(project, sources, context, backend_name="claude", log=log))
 
 
-def test_valid_quotes_are_returned_with_their_date_and_path(tmp_path, monkeypatch):
-    """AC-3: 番号から日付とパスを戻す。"""
+def test_cited_lines_are_returned_with_their_date_and_path(tmp_path, monkeypatch):
+    """番号と行から、引用・日付・パスを戻す。"""
     result = _generate(tmp_path, monkeypatch, _Backend(_output(PROPOSAL, questions=(QUESTION,))))
     assert result.proposals[0].evidence == (
         Evidence(SOURCES[0].path, "2026-04-01T10:00", "対象は全国の店舗とする。"),
-        Evidence(SOURCES[1].path, "2026-06-01", "関東の店舗に絞ると決定した"),
+        Evidence(SOURCES[1].path, "2026-06-01", SOURCES[1].text),
     )
     assert result.questions[0].evidence == ()
     assert result.status == "proposed"
@@ -101,13 +101,14 @@ def test_selected_minutes_are_passed_as_they_are(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
-        ({"evidence": [{"source": 3, "quote": "対象は全国の店舗とする。"}]}, "unknown_source"),
-        ({"evidence": [{"source": 0, "quote": "対象は全国の店舗とする。"}]}, "unknown_source"),
-        ({"evidence": [{"source": 2, "quote": "対象は全国の店舗とする。"}]}, "quote_mismatch"),  # 別の資料の文
-        ({"evidence": [{"source": 1, "quote": "対象は全国の全店舗とする。"}]}, "quote_mismatch"),
-        ({"evidence": [{"source": 2, "quote": "全国展開は撤回…関東の店舗に絞る"}]}, "quote_mismatch"),
-        ({"evidence": [{"source": 1, "quote": "\n"}]}, "blank_quote"),  # 原文に在る空白でも認めない
-        ({"evidence": [{"source": 1, "quote": ""}]}, "blank_quote"),
+        ({"evidence": [FIRST | {"source": 3}]}, "unknown_source"),
+        ({"evidence": [FIRST | {"source": 0}]}, "unknown_source"),
+        ({"evidence": [FIRST | {"source": -1}]}, "unknown_source"),
+        ({"evidence": [FIRST | {"start_line": 0}]}, "line_out_of_range"),
+        ({"evidence": [FIRST | {"start_line": -1}]}, "line_out_of_range"),
+        ({"evidence": [SECOND | {"end_line": 2}]}, "line_out_of_range"),  # 別の資料には在る行
+        ({"evidence": [FIRST | {"start_line": 2}]}, "reversed_lines"),
+        ({"evidence": [FIRST | {"quote": "対象は全国の店舗とする。"}]}, "invalid_output"),
         ({"evidence": []}, "missing_evidence"),
         ({"current": "- 対象は全店舗"}, "current_mismatch"),
         ({"text": " "}, "blank_text"),
@@ -122,12 +123,60 @@ def test_one_broken_item_rejects_the_whole_output(tmp_path, monkeypatch, change,
     assert "proposals[1]" in str(failed.value.fields["place"])
 
 
-def test_a_broken_quote_in_a_question_is_rejected_too(tmp_path, monkeypatch):
-    """AC-3: 確認事項の根拠は任意だが、付けたものは同じ規則で照合する。"""
-    broken = QUESTION | {"evidence": [{"source": 1, "quote": "来年まで"}]}
+def test_a_broken_citation_in_a_question_is_rejected_with_its_numbers(tmp_path, monkeypatch):
+    """Issue #279 AC-3: 確認事項の根拠は任意だが、付けたものは同じ規則で確かめ、指定された番号と行を残す。"""
+    broken = QUESTION | {"evidence": [FIRST, FIRST | {"end_line": 9}]}
     with pytest.raises(tagging.Failed) as failed:
         _generate(tmp_path, monkeypatch, _Backend(_output(PROPOSAL, questions=(broken,))))
-    assert failed.value.reason == "quote_mismatch"
+    assert failed.value.reason == "line_out_of_range"
+    assert failed.value.fields == {
+        "place": "questions[0].evidence[1]", "source": 1, "start_line": 1, "end_line": 9, "line_count": 2,
+    }  # fmt: skip
+
+
+TAGGED = "---\nid: x\n---\n\n 対象は「全国」\u2028の店舗。 \n以上\n"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("ending", [True, False])
+@pytest.mark.parametrize(
+    ("start", "end", "quote"),
+    [
+        (1, 1, "---"),
+        (5, 5, " 対象は「全国」\u2028の店舗。 "),
+        (3, 5, "---\n\n 対象は「全国」\u2028の店舗。 "),
+        (6, 6, "以上"),
+        (1, 6, TAGGED.removesuffix("\n")),
+    ],
+)
+def test_quote_is_cut_from_the_original_lines(tmp_path, monkeypatch, newline, ending, start, end, quote):
+    """Issue #279 AC-1・AC-2: 見せた行番号のとおりに原文を取り出し、最後の行の改行だけを除く。"""
+    text = (TAGGED if ending else TAGGED.removesuffix("\n")).replace("\n", newline)
+    sources = (SOURCES[0], Source("m/2.md", "2026-06-02", text, "v"))
+    backend = _Backend(_output(PROPOSAL | {"evidence": [{"source": 2, "start_line": start, "end_line": end}]}))
+    result = _generate(tmp_path, monkeypatch, backend, sources)
+    assert result.proposals[0].evidence == (Evidence("m/2.md", "2026-06-02", quote.replace("\n", newline)),)
+    assert f">>>\n1: ---{newline}2: id: x{newline}3: ---{newline}4: {newline}5:  対象は" in backend.prompts[0]
+    assert f"{newline}6: 以上\n<<</" in backend.prompts[0]
+
+
+@pytest.mark.parametrize(("start", "end"), [(2, 2), (2, 3)])
+def test_blank_lines_are_not_evidence(tmp_path, monkeypatch, start, end):
+    """Issue #279 AC-3"""
+    sources = (Source("m/1.md", "2026-06-01", "決定\n\n \u3000\n", "v"),)
+    evidence = [{"source": 1, "start_line": start, "end_line": end}]
+    with pytest.raises(tagging.Failed) as failed:
+        _generate(tmp_path, monkeypatch, _Backend(_output(PROPOSAL | {"evidence": evidence})), sources)
+    assert failed.value.reason == "blank_quote"
+
+
+def test_the_same_sentence_on_two_lines_is_one_side_of_a_conflict(tmp_path, monkeypatch):
+    """Issue #279 AC-4: 行が違っても、同じ資料の同じ引用は 1 件と数える。"""
+    sources = (Source("m/1.md", "2026-06-01", "対象は全国\n対象は全国\n", "v"),)
+    evidence = [{"source": 1, "start_line": line, "end_line": line} for line in (1, 2)]
+    with pytest.raises(tagging.Failed) as failed:
+        _generate(tmp_path, monkeypatch, _Backend(_output(questions=(CONFLICT | {"evidence": evidence},))), sources)
+    assert failed.value.reason == "missing_evidence"
 
 
 @pytest.mark.parametrize(
@@ -176,7 +225,7 @@ def test_current_is_looked_up_in_the_file_of_its_field(tmp_path, monkeypatch, fi
 
 def test_a_whole_number_written_as_a_float_is_a_source_number(tmp_path, monkeypatch):
     """JSON Schema は 1.0 も整数として通す。"""
-    output = _output(PROPOSAL | {"evidence": [FIRST | {"source": 1.0}]})
+    output = _output(PROPOSAL | {"evidence": [{"source": 1.0, "start_line": 1.0, "end_line": 1.0}]})
     assert _generate(tmp_path, monkeypatch, _Backend(output)).proposals[0].evidence[0].path == SOURCES[0].path
 
 
@@ -188,9 +237,7 @@ def test_status_without_proposals(tmp_path, monkeypatch, questions, status):
 
 def test_twenty_minutes_are_sent_whole_in_one_call(tmp_path, monkeypatch):
     """AC-6: 20 件の原文を、省かず古い順のまま 1 回で渡す。"""
-    sources = [
-        Source(f"m/{i}.md", f"2026-04-{i:02d}", f"議題 {i}\n" + f"発言{i}。" * 5_000, f"v{i}") for i in range(1, 21)
-    ]
+    sources = [Source(f"m/{i}.md", f"2026-04-{i:02d}", f"発言{i}。" * 5_000, f"v{i}") for i in range(1, 21)]
     backend = _Backend(_output())
     _generate(tmp_path, monkeypatch, backend, sources)
     (prompt,) = backend.prompts
@@ -206,6 +253,22 @@ def test_input_over_the_limit_fails_without_a_call(tmp_path, monkeypatch):
     with pytest.raises(tagging.Failed) as failed:
         _generate(tmp_path, monkeypatch, backend)
     assert failed.value.reason == "input_too_large"
+    assert backend.prompts == []
+
+
+def test_line_numbers_count_toward_the_input_limit(tmp_path, monkeypatch):
+    """Issue #279 AC-5: 行番号を足して上限を超えたら、切り詰めず、呼ばずに失敗する。"""
+    sources = (Source("m/1.md", "2026-06-01", "あ\n" * 1_000, "v"),)
+    accepted = _Backend(_output())
+    _generate(tmp_path, monkeypatch, accepted, sources)
+    system = catchup.stages.DOBERMAN_CATCHUP.system_prompt
+    size = len((accepted.prompts[0] + system).encode("utf-8"))
+    numbers = sum(len(f"{line}: ") for line in range(1, 1_001))
+    monkeypatch.setattr(digest, "INPUT_LIMIT_BYTES", size - numbers)  # 番号が無ければ収まる大きさ
+    backend = _Backend(_output())
+    with pytest.raises(tagging.Failed) as failed:
+        _generate(tmp_path, monkeypatch, backend, sources)
+    assert (failed.value.reason, failed.value.fields["input_bytes"]) == ("input_too_large", size)
     assert backend.prompts == []
 
 
