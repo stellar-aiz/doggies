@@ -2860,6 +2860,31 @@ class TestRecordsFullInputAndAssistantText:
             AgentMessageThreadItem.model_validate({"id": "m2", "type": "agentMessage", "text": "直しました。"}),
         ]
 
+    def test_response_text_can_be_kept_out_of_the_log(self, tmp_path):
+        """応答を残さない run では、この backend が書くどの欄にも応答の文が残らない（Issue #274）。"""
+        from openai_codex.generated.v2_all import AgentMessageThreadItem, CommandExecutionThreadItem
+
+        from doggies.services.llm.runlog_bridge import omit_response_text
+        from doggies.services.runlog import RunLog
+
+        secret = "対象は関東の店舗に絞る"
+        runlog = RunLog(cwd=tmp_path, dog="doberman", run_kind="catchup")
+        runlog.disk_event_filter = omit_response_text
+        command = {"id": "c1", "type": "commandExecution", "command": secret, "aggregatedOutput": secret}
+        items = [
+            AgentMessageThreadItem.model_validate({"id": "m1", "type": "agentMessage", "text": secret}),
+            CommandExecutionThreadItem.model_validate(
+                command | {"commandActions": [], "cwd": "/tmp", "status": "completed", "exitCode": 0}
+            ),
+        ]
+        backend = CodexBackend(spec=_spec(), ctx=_StubContext())
+        for item in items:
+            backend._record_item(item, runlog=runlog, stage="catchup", tool_uses=[], tool_results=[])
+
+        recorded = runlog.events_path.read_text(encoding="utf-8")
+        assert len(recorded.splitlines()) == 3
+        assert secret not in recorded
+
     def test_items_are_recorded_with_full_input(self, tmp_path):
         import json
 
