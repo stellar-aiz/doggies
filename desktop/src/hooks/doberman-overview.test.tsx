@@ -218,8 +218,8 @@ describe("重なりと遅れて届く応答（#237 AC-2・AC-3）", () => {
     act(() => { dismissed = doberman().dismissProposal("/a") })
     await act(async () => { lastOf(mock.dismissals, "/a").answer.resolve({ outcome: "dismissed", chat_key: PROPOSAL.chat_key, message: "" }) })
     await dismissed
-    expect(doberman().proposalStatus["/a"]?.status).toBe("no_proposal")
-    // 見送れたら提案の判定を 1 回走らせ、その後に読み直す（#258 AC-3）
+    // 見送れたら提案の判定を 1 回走らせ、その後に読み直す（#258 AC-3）。答えが出るまで「案なし」とは言わない（#260）
+    expect(doberman().proposalStatus["/a"]?.status).toBe("checking")
     await act(async () => { lastOf(mock.proposals, "/a").answer.resolve(proposalOf("ok")) })
     await answerRead(before, overview({ waiting: [PROPOSAL], key_context: size(900) }))
     expect(doberman().proposalStatus["/a"]?.status).toBe("no_proposal")

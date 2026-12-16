@@ -209,13 +209,13 @@ describe("重ねない（#257 AC-2）", () => {
     let started: unknown
     act(() => { started = doberman().startManualPatrol("/a") })
     expect(started).toEqual({ accepted: false, reason: "checking", retry: "after_finish" })
-    expect(doberman().manualPatrolBusy["/a"]).toEqual({ reason: "checking", retry: "after_finish" })
+    expect(doberman().lastPatrols["/a"]?.checking).toBe(true)
     expect(mock.bodies).toHaveLength(0)
     expect(mock.log).toContain("[doberman-auto-patrol] manual skipped=busy reason=checking project=/a")
     await answerDue("/a", false)
     act(() => { started = doberman().startManualPatrol("/a") })
     expect(started).toEqual({ accepted: true })
-    expect(doberman().manualPatrolBusy["/a"]).toBeUndefined()
+    expect(doberman().lastPatrols["/a"]?.checking).toBeUndefined()
     expect(mock.bodies.map(body => body.manual)).toEqual([true])
   })
 

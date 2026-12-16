@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { pendingRequests, useDobermanChat, type DobermanLastPatrol } from "@/hooks/useDobermanChat"
-import type { DobermanOverviewView } from "@/hooks/use-doberman-view"
+import { useDobermanChat, type DobermanLastPatrol, type DobermanPendingRequest, type DobermanProposalStatus, type DobermanTidyStatus } from "@/hooks/useDobermanChat"
+import { targetProblem, useDobermanSituation, type DobermanOverviewView } from "@/hooks/use-doberman-view"
 import {
   type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
   type DobermanPatrolRun, type DobermanPatrolTargetRun, type DobermanSniffTarget, type DobermanTagProblems,
@@ -13,7 +13,8 @@ import { ThinkingIndicator } from "@/components/ai-agent/thinking-indicator"
 import { MarkdownPreviewDialog } from "@/components/markdown-preview-dialog"
 import { DobermanMaintenanceInitDialog } from "@/components/ai-agent/doberman-maintenance-init-dialog"
 
-// 「整備」の欄（#3208・#3250）。手動の整備の入口は「今すぐ整備する」（一括の `doberman patrol --all`）1 つで（#236）、
+// 「整備」の欄（#3208・#3250）。先頭の 1 枚が今の状況と主操作（多くても 1 つ）を示し（#260。判断は useDobermanSituation）、
+// 手動の整備「今すぐ整備する」（一括の `doberman patrol --all`、#236）・停止・見送りは副操作として添える。ほかに、
 // 直近の一括整備の結果（#235。台帳の記録で、未整備の件数の数え直しには依らない）と、対象ごとの整備では直らない物
 // （直近の一括整備の記録、#237）・目次と整理ルール（資料を数えない読み取り `doberman overview`、#237）を出す。実行の寿命は DobermanChatProvider が持ち、この欄は表示と開始・停止の操作だけ（画面を閉じても実行は
 // 止まらない）。同じプロジェクトで走らせる整備は 1 本だけにする（LLM の呼び出しを並べすぎない、#3250）。
@@ -402,9 +403,6 @@ function runReasonText(reason: string): string {
   }
 }
 
-/** 対象が整備しきれたとは言えないか（done でも記録上の失敗があれば問題とする）。 */
-const targetProblem = (entry: DobermanPatrolTargetRun) => entry.state !== "done" || hasFailures(entry)
-
 /**
  * 問題のあった対象の詳細（#235）。記録された理由・失敗件数・残り件数と、次にできること。失敗件数は呼び出しの集計で
  * ファイル数や今の未整備の件数ではない。残りの null（数えていない）は 0 と別に「記録されていません」とする。
@@ -443,11 +441,9 @@ function runOutcomeNote(run: DobermanPatrolRun): { tone: "muted" | "error"; text
 function LastPatrolRun({ run }: { run: DobermanPatrolRun }) {
   const at = run.started_at ? localDate(run.started_at) : uiT("日時不明")
   const trigger = run.trigger === "auto" ? uiT("自動") : run.trigger === "manual" ? uiT("手動") : null
-  const outcome = runOutcomeNote(run)
   return (
-    <div className="space-y-1 text-xs" role="group" aria-label={uiT("直近の一括整備")}>
+    <div className="space-y-1 pt-1 text-xs" role="group" aria-label={uiT("直近の一括整備")}>
       <p className="text-muted-foreground">{trigger ? uiT("最終実行: {{at}}（{{trigger}}）", { at, trigger }) : uiT("最終実行: {{at}}", { at })}</p>
-      {outcome && <StatusNote tone={outcome.tone} role={outcome.tone === "error" ? "alert" : "status"}>{outcome.text}</StatusNote>}
       <ul className="space-y-0.5">
         {TARGET_ROWS.map(({ target, label }) => {
           const entry = run.targets[target]
@@ -464,12 +460,22 @@ function LastPatrolRun({ run }: { run: DobermanPatrolRun }) {
   )
 }
 
+/** 整備しきれなかったことの 1 行。終わり方に問題が無くても、残り・失敗のある対象があれば名前を出す。 */
+function runProblemNote(run: DobermanPatrolRun): { tone: "muted" | "error"; text: string } | null {
+  const outcome = runOutcomeNote(run)
+  if (outcome) return outcome
+  const targets = TARGET_ROWS.filter(({ target }) => { const entry = run.targets[target]; return entry && targetProblem(entry) })
+  return targets.length > 0 ? { tone: "error", text: uiT("整備しきれなかった対象があります: {{targets}}", { targets: targets.map(row => row.label()).join(" / ") }) } : null
+}
+
 /**
- * 直近の一括整備の欄の中身（#235）。終わりの記録なしで終わった今回の実行（停止・失敗）は、前回の記録を今回の結果として
- * 見せずに、その旨だけを出す。記録が空（null）は未実行とも完了とも言わず、問い合わせの失敗とは分けて出す。
+ * 直近の一括整備（#235）の補足。問題だけを 1 行で出し、対象ごとの内訳は「直近の結果」に畳む（#260）。終わりの記録なしで
+ * 終わった今回の実行（停止・失敗）は、前回の記録を今回の結果として見せずに、その旨だけを出す。記録が空（null）は
+ * 未実行とも完了とも言わず、問い合わせの失敗とは分けて出す。
  */
 function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
   const { run, failed, ended } = last
+  const problem = run && runProblemNote(run)
   return <>
     {failed && <StatusNote tone="error" role="alert">{uiT("整備結果の取得に失敗しました（{{reason}}）。", { reason: failed })}</StatusNote>}
     {ended?.status === "stopped" && <StatusNote tone={ended.recorded === true ? "muted" : "error"} role={ended.recorded === true ? "status" : "alert"}>
@@ -478,27 +484,85 @@ function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
         : uiT("停止の記録に失敗しました。")}</StatusNote>}
     {ended?.status === "failed" && <StatusNote tone="error" role="alert">{uiT("整備が完了しませんでした（{{reason}}）。", { reason: ended.error })}</StatusNote>}
     {run === null && <p role="status" className="text-xs text-muted-foreground">{uiT("整備記録を確認できません")}</p>}
-    {run && <LastPatrolRun run={run} />}
+    {problem && <StatusNote tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>{problem.text}</StatusNote>}
+    {run && <details className="text-xs">
+      <summary className="cursor-pointer text-muted-foreground">{uiT("直近の結果")}</summary>
+      <LastPatrolRun run={run} />
+    </details>}
   </>
 }
 
+/** 返事待ちの案を開くボタンの文言。 */
+const openLabel = (kind: DobermanPendingRequest["kind"]) => kind === "proposal" ? uiT("提案を見る") : uiT("整理の提案を見る")
+
 /**
- * 「今すぐ整備する」（#226）と、直近の一括整備の結果（#235）。手動の整備の入口はこれ 1 つ（#236）。押すと確認なしで
- * 全対象を整備する。何をするかは押す前から常に書いておく。ほかの整備が動いている間は押せない。整備中は結果を出さず、終わったら新しい結果に替える。
- * 手動の終わり方の知らせは、結果に出ない「始めなかった」（busy）だけ出す（自動と手動で結果を二重に出さない）。
+ * 今の状況と、できる操作（#260）。主操作（塗りのボタン）は確認待ちの案を開く 1 つだけで、ほかは弱い見た目の副操作に
+ * する。手動の整備は押すと確認なしで全対象を整備するので、何をするかを押す前から書いておく（#226）。
  */
-function ManualPatrolRow({ busy, last, running, onStart }: { busy: boolean; last?: DobermanLastPatrol; running: boolean; onStart: () => void }) {
-  return <li className="space-y-2 rounded-xl border px-3 py-2.5" aria-label={uiT("まとめて整備")}>
-    <div className="flex items-center justify-between gap-2">
-      <div>
-        <p className="text-sm font-medium">{uiT("まとめて整備")}</p>
-        <p className="text-xs text-muted-foreground">{uiT("議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。")}</p>
+function StatusCard({ projectDir }: { projectDir: string }) {
+  const { autoPatrols, externalPatrols, lastPatrols, stopAutoPatrol, startManualPatrol, select, dismissProposal } = useDobermanChat()
+  const { headline, requests, checking, dismissBlock } = useDobermanSituation(projectDir)
+  // 見送れなかったときの知らせ（Issue #120）。
+  const [dismissFailure, setDismissFailure] = useState<{ tone: "muted" | "error"; text: string } | null>(null)
+  const onDismiss = () => {
+    setDismissFailure(null)
+    dismissProposal(projectDir).then(result => {
+      if (result.outcome !== "dismissed") setDismissFailure({ tone: "muted", text: dismissNote(result.outcome) })
+    }).catch((error: unknown) => {
+      setDismissFailure({ tone: "error", text: uiT("提案を見送れませんでした: {{reason}}", { reason: error instanceof Error ? error.message : String(error) }) })
+    })
+  }
+  const patrol = autoPatrols[projectDir]
+  const last = lastPatrols[projectDir]
+  const stopping = patrol?.status === "stopping"
+  const title = headline === "maintaining" ? (stopping ? uiT("停止中…") : uiT("整備中"))
+    : headline === "awaiting" ? uiT("確認待ち") : headline === "maintained" ? uiT("整備済み") : null
+  return <li className="space-y-2 rounded-xl border px-3 py-2.5" aria-label={uiT("整備の状況")}>
+    {title && <div className="flex items-center justify-between gap-2">
+      <div className="flex items-baseline gap-1">
+        <p role="status" className="text-sm font-medium">{title}</p>
+        {patrol && <ThinkingIndicator startedAt={patrol.startedAt} />}
       </div>
-      <Button size="sm" variant="outline" className="shrink-0" disabled={running} onClick={onStart}>{uiT("今すぐ整備する")}</Button>
-    </div>
-    {!running && busy && <StatusNote tone="muted" role="status">{uiT("ほかの整備が実行中のため、始めませんでした。")}</StatusNote>}
-    {!running && last && <LastPatrolNotes last={last} />}
+      {patrol && !stopping && <Button variant="ghost" size="sm" onClick={() => stopAutoPatrol(projectDir)}>{uiT("停止")}</Button>}
+    </div>}
+    {requests.map(({ kind, chatKey, consent }, i) => patrol
+      ? <Button key={kind} variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => select(projectDir, chatKey)}>{openLabel(kind)}</Button>
+      : <div key={kind} className="flex items-center justify-between gap-2">
+        <ConsentNote consent={consent} />
+        <div className="flex shrink-0 gap-1">
+          {/* 見送れるのは更新案だけ（Issue #120）。 */}
+          {kind === "proposal" && <Button size="sm" variant="ghost" disabled={dismissBlock !== undefined} onClick={onDismiss}>
+            {dismissBlock === "dismissing" ? uiT("見送り中…") : uiT("提案を見送る")}</Button>}
+          <Button size="sm" variant={i === 0 ? "default" : "outline"} onClick={() => select(projectDir, chatKey)}>{openLabel(kind)}</Button>
+        </div>
+      </div>)}
+    {!patrol && requests.some(({ kind }) => kind === "proposal") && dismissBlock === "working" && <StatusNote tone="muted" role="status">{dismissNote("busy")}</StatusNote>}
+    {dismissFailure && <StatusNote tone={dismissFailure.tone} role={dismissFailure.tone === "error" ? "alert" : "status"}>{dismissFailure.text}</StatusNote>}
+    {!patrol && <>
+      {last && !checking && <LastPatrolNotes last={last} />}
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">{uiT("議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。")}</p>
+        <Button size="sm" variant="outline" className="shrink-0" disabled={checking} onClick={() => startManualPatrol(projectDir)}>{uiT("今すぐ整備する")}</Button>
+      </div>
+      {checking ? <StatusNote tone="muted" role="status">{uiT("整備の状況を確認しています。終わると「今すぐ整備する」を押せます。")}</StatusNote>
+        : externalPatrols[projectDir] && <StatusNote tone="muted" role="status">{uiT("ほかの整備が実行中のため、始めていません。終わってから、もう一度「今すぐ整備する」を押してください。")}</StatusNote>}
+    </>}
   </li>
+}
+
+/**
+ * 提案の判定と作成の案内（#260）。返事待ちの案は先頭の状況が示すので、ここには出さない。案が無いと言うのは、判定が
+ * そう答え、ほかの案（整理）も到達時の問い合わせも残っていないときだけ。
+ */
+function proposalNote(proposal: DobermanProposalStatus | undefined, tidy: DobermanTidyStatus | undefined, checking: boolean): string | null {
+  if (tidy?.status === "checking") return uiT("整理の案を作成中…")
+  switch (proposal?.status) {
+    case "checking": return uiT("議事録を確認中…")
+    case "baseline": return uiT("次回から、追加・変更された議事録を確認します")
+    case "failed": return uiT("議事録を確認できませんでした")
+    case "no_proposal": return tidy || checking ? null : uiT("更新提案はありません")
+    default: return null
+  }
 }
 
 /**
@@ -509,36 +573,12 @@ function ManualPatrolRow({ busy, last, running, onStart }: { busy: boolean; last
  */
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { overviews = {}, autoPatrols = {}, stopAutoPatrol, startManualPatrol, manualPatrolBusy = {}, lastPatrols = {}, select, proposalStatus, refreshOverview, dismissProposal, tidyStatus = {} } = useDobermanChat()
-  // 「提案を見送る」（Issue #120）の実行中と、見送れなかったときの知らせ。
-  const [dismissing, setDismissing] = useState(false)
-  const [dismissFailure, setDismissFailure] = useState<{ tone: 'muted' | 'error'; text: string } | null>(null)
-  const onDismiss = () => {
-    setDismissing(true)
-    setDismissFailure(null)
-    dismissProposal(projectDir).then(result => {
-      if (result.outcome !== 'dismissed') setDismissFailure({ tone: 'muted', text: dismissNote(result.outcome) })
-    }).catch((error: unknown) => {
-      setDismissFailure({ tone: 'error', text: uiT("提案を見送れませんでした: {{reason}}", { reason: error instanceof Error ? error.message : String(error) }) })
-    }).finally(() => setDismissing(false))
-  }
+  const { overviews, lastPatrols, proposalStatus, tidyStatus, refreshOverview } = useDobermanChat()
+  const { checking } = useDobermanSituation(projectDir)
   // 「標準のルールを置く」を押したときの行の対象。開いている間は、整備欄が読み直されても入れ替えない。
   const [maintenanceTargets, setMaintenanceTargets] = useState<DobermanSniffTarget[] | null>(null)
-  // 自動整備（#3489）の間は手動の整備を押せない。止めるのは「作業」の一覧の行から来るこの欄で。
-  const autoPatrol = autoPatrols[projectDir]
   const overview = overviews[projectDir]
-  const proposal = proposalStatus[projectDir]
-  const tidy = tidyStatus[projectDir]
-  const requests = pendingRequests(proposal, tidy)
-  const pendingProposal = requests.find(({ kind }) => kind === 'proposal')
-  const pendingTidy = requests.find(({ kind }) => kind === 'tidy')
-  const proposalMessage = pendingProposal ? uiT("返事待ち")
-    : proposal?.status === 'checking' ? uiT("議事録を確認中…")
-    : proposal?.status === 'baseline' ? uiT("次回から、追加・変更された議事録を確認します")
-    : proposal?.status === 'failed' ? uiT("議事録を確認できませんでした")
-    : uiT("更新提案はありません")
-  // 文字数上限を超えた版の整理の提案（#3735）。あるときは「更新提案はありません」を出さない（警告と食い違って見えるため）
-  const quiet = !proposal || proposal.status === 'no_proposal'
+  const note = proposalNote(proposalStatus[projectDir], tidyStatus[projectDir], checking)
   const indexes = overview?.indexes ?? []
   const lastRun = lastPatrols[projectDir]?.run
   const rows = TARGET_ROWS.map(row => {
@@ -551,40 +591,11 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   return (
     <section aria-label={uiT("整備")}>
       <h3 className="px-2 pb-2 text-sm font-medium">{uiT("整備")}</h3>
-      {autoPatrol && <div className="mb-2 flex items-center justify-between gap-2 px-2">
-        <div className="flex items-baseline gap-1">
-          <p role="status" className="text-xs">{autoPatrol.status === "stopping" ? uiT("停止中…")
-            : autoPatrol.manual ? uiT("まとめて整備しています") : uiT("自動で整備しています")}</p>
-          <ThinkingIndicator startedAt={autoPatrol.startedAt} />
-        </div>
-        <Button variant="outline" size="sm" disabled={autoPatrol.status === "stopping"} onClick={() => stopAutoPatrol(projectDir)}>
-          {autoPatrol.status === "stopping" ? uiT("停止中…") : uiT("停止")}</Button>
-      </div>}
       <ul className="space-y-2">
-        <ManualPatrolRow busy={manualPatrolBusy[projectDir] !== undefined} last={lastPatrols[projectDir]} running={autoPatrol !== undefined}
-          onStart={() => startManualPatrol(projectDir)} />
-        {(proposal || tidy) && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5">
-          <div>
-            <p className="text-sm font-medium">{uiT("キーコンテクスト")}</p>
-            {!(tidy && quiet) && <p role="status" className="text-xs text-muted-foreground">{proposalMessage}</p>}
-            {pendingProposal && <ConsentNote consent={pendingProposal.consent} />}
-            {tidy && <p role="status" className="text-xs text-muted-foreground">
-              {tidy.status === 'checking' ? uiT("整理の案を作成中…") : uiT("整理の提案があります")}</p>}
-            {pendingTidy && <ConsentNote consent={pendingTidy.consent} />}
-            {dismissFailure && <StatusNote tone={dismissFailure.tone} role={dismissFailure.tone === 'error' ? 'alert' : 'status'}>{dismissFailure.text}</StatusNote>}
-          </div>
-          <div className="flex shrink-0 flex-col items-end gap-1">
-            {requests.map(({ kind, chatKey }) => {
-              const open = <Button key={kind} size="sm" onClick={() => select(projectDir, chatKey)}>
-                {kind === 'proposal' ? uiT("提案を見る") : uiT("整理の提案を見る")}
-              </Button>
-              // 見送れるのは更新案だけ（Issue #120）。
-              return kind === 'proposal' ? <div key={kind} className="flex gap-1">
-                <Button size="sm" variant="outline" disabled={dismissing} onClick={onDismiss}>{dismissing ? uiT("見送り中…") : uiT("提案を見送る")}</Button>
-                {open}
-              </div> : open
-            })}
-          </div>
+        <StatusCard key={projectDir} projectDir={projectDir} />
+        {note && <li className="rounded-xl border px-3 py-2.5">
+          <p className="text-sm font-medium">{uiT("キーコンテクスト")}</p>
+          <p role="status" className="text-xs text-muted-foreground">{note}</p>
         </li>}
         {withoutMaintenance.length > 0 && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5" aria-label={uiT("整理ルール")}>
           <div>
