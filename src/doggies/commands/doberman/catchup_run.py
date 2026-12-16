@@ -13,7 +13,7 @@ confined の子で動く。
   ``generation_failed``（理由は ``tagging.Failed``）。``all_unreadable`` と ``generation_failed`` は終了コード 1
 
 RunLog には件数・選定と除外の理由・警告・終了理由を、名前とパスと数で残す。backend が残すイベントは LLM の応答
-（原文の引用を含む）を持つので、その欄だけを書く前に落とし、落とした欄の名前を ``omitted`` に残す（``_omit_text``）。
+（原文の引用を含む）を持つので、その欄だけを書く前に落とす（``runlog_bridge.omit_response_text``）。
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from doggies.commands.doberman.minutes_ledger import _project
 from doggies.domain.doberman.catchup import Catchup, Item, Source
 from doggies.paths import KEY_CONTEXT_DIR
 from doggies.services import confinement
+from doggies.services.llm.runlog_bridge import omit_response_text
 from doggies.services.runlog import RunLog
 
 #: 最初と最後の期間の日数と、それぞれから選ぶ件数の上限。
@@ -39,8 +40,6 @@ DAYS = 30
 LIMIT = 10
 _STAGE = "catchup"
 _CONTEXT = KEY_CONTEXT_DIR.as_posix()
-#: backend のイベントのうち、LLM の応答か、その一部を持つ欄。
-_TEXT_FIELDS = frozenset({"text", "input", "input_hint", "content_preview", "result"})
 
 _FIELD_TEXT = {
     "background": "背景",
@@ -59,16 +58,6 @@ _FAILURE_TEXT = tagging.REASON_TEXT | {
     "timeout": "AI の応答が決まった時間内にありませんでした",
 }
 _REJECTED_TEXT = "AI の答えが検証を通りませんでした（引用が原文と一致しないなど）"
-
-
-def _omit_text(record: dict) -> dict:
-    """LLM の応答を持つ欄を ``events.jsonl`` に書かない。落とした欄の名前だけを残す。"""
-    payload = record["payload"]
-    omitted = sorted(_TEXT_FIELDS & payload.keys())
-    if not omitted:
-        return record
-    kept = {key: value for key, value in payload.items() if key not in _TEXT_FIELDS}
-    return {**record, "payload": kept | {"omitted": omitted}}
 
 
 def _read_context(project: Path) -> tuple[dict[str, str], list[str]]:
@@ -141,7 +130,7 @@ def run_catchup(dir: str, *, backend_name: str) -> int:
     console = Console(highlight=False, markup=False, soft_wrap=True)
     errors = Console(stderr=True, highlight=False, markup=False, soft_wrap=True)
     with RunLog(cwd=project, dog="doberman", run_kind="catchup") as log:
-        log.disk_event_filter = _omit_text
+        log.disk_event_filter = omit_response_text
         log.event_sync("catchup_started", stage=_STAGE, backend=backend_name, days=DAYS, limit=LIMIT)
         selection = catchup_minutes.select(project, days=DAYS, limit=LIMIT)
         _log_selection(log, selection)
