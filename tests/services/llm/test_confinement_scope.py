@@ -276,6 +276,11 @@ CONFINEMENT_GATEWAYS: dict[str, str] = {
         "``run_catchup`` が ``reexec_confined`` で自分自身を再実行する（Issue #274）。一発実行なので "
         "``conversation_id`` は渡さない。議事録の選定から表示まで子の中で行い、project に書くのは RunLog だけ"
     ),
+    "doberman/onboard.py": (
+        "``run_onboard`` が ``reexec_confined`` で自分自身を再実行する（Issue #287）。一発実行なので "
+        "``conversation_id`` は渡さない。巡回との排他・``catchup_run.review``・表示済みの記録を子の中で行い、"
+        "書き込み先の ``.doggies/doberman/onboard.json`` は project(rw) の内側"
+    ),
 }
 
 
@@ -305,6 +310,7 @@ GATEWAY_SMOKES: dict[str, int | tuple[Literal["pending", "accepted"], str]] = {
     "doberman/patrol.py": _SMOKE_PENDING,
     "doberman/patrol_all.py": _SMOKE_PENDING,
     "doberman/catchup_run.py": _SMOKE_PENDING,
+    "doberman/onboard.py": _SMOKE_PENDING,
 }
 
 MACOS_CI_WORKFLOW = PACKAGE_ROOT.parents[1] / ".github" / "workflows" / "macos-ci.yml"

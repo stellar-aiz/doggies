@@ -154,9 +154,8 @@ duration_ms=…``・``failed gen=… detail=…``・``stale gen=… latest=…``
 ``revision_mismatch``（カードが表示していた案の版 ``revision`` と台帳の版 ``current_revision`` が違う。別の画面で案が
 差し替わった）・``not_pending``（返事待ちの案が無いか、別の会話の案。見送り済みの再送もこれ）・``busy``（生成・修正中で
 提案のロックを取れなかった）。``dismissed`` 以外は台帳を変えない。どれも利用者の操作の行き違いなので失敗に数えない。
-``revision`` が空文字なら、カードは版の無い旧形式の案を表示していた。照合は会話の「見送る」と同じで、台帳の案に版が
-あるときだけ一致を求める。
-``catchup``（Issue #274）は ``doctor_catchup``。語彙を足したら ``_VOCABULARY`` に行を足す（憲章 5）。
+空の ``revision`` は版のない旧形式。会話の「見送る」と同じく台帳に版があるときだけ一致を求める。
+``catchup`` と ``onboard`` は ``doctor_catchup``。語彙を足したら ``_VOCABULARY`` に行を足す（憲章 5）。
 """
 
 from __future__ import annotations
@@ -231,6 +230,7 @@ _RUN_KINDS = (
     "patrol-stop",
     "maintenance-init",
     "catchup",
+    "onboard",
 )
 _RUN = re.compile(r"(\d{8}-\d{6})-(" + "|".join((*_RUN_KINDS, *_LEGACY_RUN_KINDS)) + r")(?:-(\d+))?\Z")
 _NAME = re.compile(r"[A-Za-z0-9_.:-]{1,100}\Z")

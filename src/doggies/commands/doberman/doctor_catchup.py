@@ -1,5 +1,10 @@
 """``doctor doberman`` の、議事録からの案件理解（``catchup``、Issue #274）の RunLog の読み方。
 
+- ``onboard_finished``: 初回調査の結果。proposed・needs_review・no_change は表示済み、already_shown は省略。
+  no_minutes は資料待ち。incomplete は再試行可で、
+  理由は ``gaps``（unread_minutes は未読、unverified_context は未照合、input_changed は入力変更）。
+  生成・読取失敗は catchup_finished、
+  busy は整備か初回調査と競合、lock_failed は排他失敗、read_failed・write_failed は onboard.json の読取・保存失敗。
 - ``catchup_started``: 期間の日数 ``days``、期間ごとの件数の上限 ``limit``、``backend``
 - ``catchup_selected``: 選んだ件数 ``count`` と場所 ``paths``。``status`` は ``ok``・``partially_unreadable``・
   ``no_minutes``・``all_unreadable``
@@ -28,6 +33,7 @@ from __future__ import annotations
 # 形は ``doctor._VOCABULARY`` と同じ。失敗は ``mark_failed`` の理由で数えるので、ここでは数えない。
 VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool]] = {
     "catchup_started": (("backend",), ("days", "limit"), (), False),
+    "onboard_finished": (("outcome", "detail", "gaps"), (), (), False),
     "catchup_selected": (("status",), ("count",), (), False),
     "catchup_not_selected": (("reason", "detail"), ("count",), (), False),
     "catchup_input_changed": (("reason",), (), (), False),

@@ -2,7 +2,7 @@
 
 ``catchup_minutes.select`` で議事録を選び、読めた基本文脈と一緒に ``catchup.generate`` へ 1 回だけ渡して、結果を端末に
 出す。案件の資料・基本文脈・共有メモリ・提案台帳は書かず、確認台帳も読まない。書くのは RunLog だけ。LLM を呼ぶので
-confined の子で動く。
+confined の子で動く。調査の本体 ``review`` は ``onboard`` も使い、事実（``Review``）だけを返す。
 
 - 一部が読めなくても、議事録が 1 件でも読めれば続ける。読めない議事録・フォルダは未検討、読めない基本文脈は未照合と、
   結果より前に示す
@@ -22,6 +22,7 @@ import asyncio
 import os
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -116,6 +117,25 @@ def _finish(log: RunLog, outcome: str, **fields: Any) -> None:
     log.event_sync("catchup_finished", stage=_STAGE, outcome=outcome, **fields)
 
 
+@dataclass(frozen=True)
+class Review:
+    """調査 1 回の事実。これで足りるか（初回の調査を終えたとみなすかなど）は、呼び出し側が決める。"""
+
+    outcome: str  # ``catchup_finished`` の ``outcome``
+    #: 結果に含められなかった入力の種類: unread_minutes（未検討）・unverified_context（未照合）・
+    #: input_changed（入力変更）
+    gaps: tuple[str, ...] = ()
+
+    @property
+    def shown(self) -> bool:
+        """提案・確認事項・変更不要のどれかを、結果として表示したか。"""
+        return self.outcome in ("proposed", "needs_review", "no_change")
+
+    @property
+    def failed(self) -> bool:
+        return self.outcome in ("all_unreadable", "generation_failed")
+
+
 def run_catchup(dir: str, *, backend_name: str) -> int:
     """議事録を選び、提案と確認事項を表示する。終了コードを返す。"""
     project = _project(dir, False)
@@ -126,49 +146,60 @@ def run_catchup(dir: str, *, backend_name: str) -> int:
     )
     if rc is not None:
         return rc
+    with RunLog(cwd=project, dog="doberman", run_kind="catchup") as log:
+        log.disk_event_filter = omit_response_text
+        return int(review(project, backend_name, log).failed)
+
+
+def review(project: Path, backend_name: str, log: RunLog) -> Review:
+    """議事録の選定から結果の表示までを 1 回行う。confined の子の中で呼ぶ。
+
+    ``log`` の持ち主が、先に ``disk_event_filter`` へ ``omit_response_text`` を置く。
+    """
     # 資料の ``[...]`` を rich の書式として解釈させない。長い行やパスは折り返さない。
     console = Console(highlight=False, markup=False, soft_wrap=True)
     errors = Console(stderr=True, highlight=False, markup=False, soft_wrap=True)
-    with RunLog(cwd=project, dog="doberman", run_kind="catchup") as log:
-        log.disk_event_filter = omit_response_text
-        log.event_sync("catchup_started", stage=_STAGE, backend=backend_name, days=DAYS, limit=LIMIT)
-        selection = catchup_minutes.select(project, days=DAYS, limit=LIMIT)
-        _log_selection(log, selection)
-        _print_selection(console, selection)
-        if not selection.selected:
-            return _without_minutes(log, selection.status, console, errors)
-        context, unreadable = _read_context(project)
-        context_files.log_size(log, _STAGE, context_files.size(context, unreadable))
-        _print_unverified(console, unreadable)
-        console.print("AI が読んでいます。数分かかることがあります。")
-        try:
-            result = asyncio.run(
-                catchup.generate(project, selection.selected, context, backend_name=backend_name, log=log)
-            )
-        except tagging.Failed as exc:
-            _finish(log, "generation_failed", reason=exc.reason, **exc.fields)
-            log.mark_failed("generation_failed")
-            default = _REJECTED_TEXT if "place" in exc.fields else "AI の結果を得られませんでした"
-            text = _FAILURE_TEXT.get(exc.reason, default)
-            errors.print(f"\n生成失敗: {text}（{exc.reason}）。提案はありません。")
-            return 1
-        stale = _recheck(project, selection.selected, context, unreadable)
-        for path, reason in stale:
-            log.event_sync("catchup_input_changed", stage=_STAGE, level="warning", path=path, reason=reason)
-        _finish(log, result.status, proposals=len(result.proposals), questions=len(result.questions), stale=len(stale))
-        _print_stale(console, stale)
-        _print_result(console, result)
-    return 0
+    log.event_sync("catchup_started", stage=_STAGE, backend=backend_name, days=DAYS, limit=LIMIT)
+    selection = catchup_minutes.select(project, days=DAYS, limit=LIMIT)
+    _log_selection(log, selection)
+    _print_selection(console, selection)
+    if not selection.selected:
+        _without_minutes(log, selection.status, console, errors)
+        return Review(selection.status)
+    context, unreadable = _read_context(project)
+    context_files.log_size(log, _STAGE, context_files.size(context, unreadable))
+    _print_unverified(console, unreadable)
+    console.print("AI が読んでいます。数分かかることがあります。")
+    try:
+        result = asyncio.run(catchup.generate(project, selection.selected, context, backend_name=backend_name, log=log))
+    except tagging.Failed as exc:
+        _finish(log, "generation_failed", reason=exc.reason, **exc.fields)
+        log.mark_failed("generation_failed")
+        default = _REJECTED_TEXT if "place" in exc.fields else "AI の結果を得られませんでした"
+        text = _FAILURE_TEXT.get(exc.reason, default)
+        errors.print(f"\n生成失敗: {text}（{exc.reason}）。提案はありません。")
+        return Review("generation_failed")
+    stale = _recheck(project, selection.selected, context, unreadable)
+    for path, reason in stale:
+        log.event_sync("catchup_input_changed", stage=_STAGE, level="warning", path=path, reason=reason)
+    _finish(log, result.status, proposals=len(result.proposals), questions=len(result.questions), stale=len(stale))
+    _print_stale(console, stale)
+    _print_result(console, result)
+    gaps = {
+        "unread_minutes": selection.status == "partially_unreadable",
+        "unverified_context": bool(unreadable),
+        "input_changed": bool(stale),
+    }
+    return Review(result.status, tuple(name for name, found in gaps.items() if found))
 
 
-def _without_minutes(log: RunLog, status: str, console: Console, errors: Console) -> int:
+def _without_minutes(log: RunLog, status: str, console: Console, errors: Console) -> None:
     _finish(log, status)
     if status == "no_minutes":
         console.print("\n資料なし: 名前に日付のある議事録がありません。提案は作っていません。")
-        return 0
+        return
     log.mark_failed(status)
     errors.print("\n読取失敗: 読める議事録がありません。提案は作っていません。")
-    return 1
 
 
 def _print_selection(console: Console, selection: catchup_minutes.Selection) -> None:
