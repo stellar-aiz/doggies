@@ -1,6 +1,9 @@
 """Doberman domain: design principles for project context maintenance.
 
-The project work has five verbs, one kind of change each (#3399): sniff reports
+The initial onboard workflow runs catchup without file maintenance. Its record
+tracks presentation only. Routine updates and user dialogue belong to reframe.
+
+File maintenance has five operations (#3399): sniff reports
 and writes nothing; tag fills missing metadata and never rewrites a value; bury
 moves files into folders (by date, or by MAINTENANCE.md) and never overwrites or
 deletes; patrol is the only composite (bury and tag in a fixed order); groom

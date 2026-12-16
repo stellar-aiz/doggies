@@ -13,6 +13,7 @@ from click.testing import CliRunner
 
 from doggies.cli import cli
 from doggies.commands.doberman import catchup, digest
+from doggies.commands.session_lock import acquire_patrol_lock
 from doggies.domain.common.ports import TurnResult
 from doggies.services.confinement import IN_CONTAINER_ENV
 from doggies.services.runlog import current_runlog
@@ -82,13 +83,87 @@ def project(tmp_path: Path) -> Path:
 def run(project: Path, monkeypatch):
     """``doberman catchup`` を confined の子として実行し、結果と backend を返す。"""
 
-    def _run(reply: object = NO_CHANGE, *, during=None, error: Exception | None = None):
+    def _run(reply: object = NO_CHANGE, *, during=None, error: Exception | None = None, command="catchup"):
         backend = _Backend(reply, during, error)
         monkeypatch.setenv(IN_CONTAINER_ENV, "1")
         monkeypatch.setattr(catchup, "resolve", lambda spec, *, ctx, backend_name: backend)
-        return CliRunner().invoke(cli, ["doberman", "catchup", str(project), "--backend", "claude"]), backend
+        return CliRunner().invoke(cli, ["doberman", command, str(project), "--backend", "claude"]), backend
 
     return _run
+
+
+ONBOARD = Path(".doggies/doberman/onboard.json")
+
+
+def test_onboard_shows_once_and_does_not_affect_manual_catchup(project, run):
+    _write(project, Path(".doggies/doberman/context-proposals.json"), '{"pending": "keep"}')
+    before = _files(project)
+    result, backend = run({"proposals": [PROPOSAL], "questions": []}, command="onboard")
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert len(backend.prompts) == 1 and "修正案" in result.stdout
+    after = _files(project)
+    assert json.loads(after.pop(ONBOARD.as_posix())) == {"format": 1, "initial_review": "shown"}
+    assert after == before
+    again, backend = run(command="onboard")
+    assert again.exit_code == 0 and "表示済み" in again.stdout and not backend.prompts
+    manual, backend = run()
+    assert manual.exit_code == 0 and len(backend.prompts) == 1
+
+
+def test_onboard_waits_for_minutes_and_retries_after_failure(project, run):
+    for path in (KICKOFF, SCOPE, CHARTER):
+        (project / path).unlink()
+    result, backend = run(command="onboard")
+    assert result.exit_code == 0 and not backend.prompts and "資料なし" in result.stdout
+    assert not (project / ONBOARD).exists()
+    _write(project, KICKOFF, "初回")
+    failed, _ = run({}, command="onboard")
+    assert failed.exit_code == 1 and not (project / ONBOARD).exists()
+    retry, backend = run(command="onboard")
+    assert retry.exit_code == 0 and backend.prompts and (project / ONBOARD).exists()
+    assert not (project / CHARTER).exists()
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_onboard_keeps_incomplete_input_retryable(project, run, partial):
+    if partial:
+        (project / SCOPE).write_bytes(b"\xff")
+    result, backend = run(command="onboard", during=None if partial else lambda: _write(project, SCOPE, "更新"))
+    assert result.exit_code == 1 and backend.prompts and "再試行" in result.stdout
+    assert not (project / ONBOARD).exists()
+
+
+@pytest.mark.parametrize("bad", ["{", '{"format":true,"initial_review":"shown"}', '{"format":2}'])
+def test_onboard_refuses_bad_record(project, run, bad):
+    _write(project, ONBOARD, bad)
+    result, backend = run(command="onboard")
+    assert result.exit_code == 1 and "read_failed" in result.output and not backend.prompts
+    assert (project / ONBOARD).read_bytes() == bad.encode()
+    response = CliRunner().invoke(cli, ["doctor", "doberman", str(project), "--json"])
+    (report,) = json.loads(response.output)["runs"]
+    assert report["events"][-1]["outcome"] == "read_failed"
+
+
+def test_onboard_retries_if_record_cannot_be_saved(project, run, monkeypatch):
+    def denied(*args, **kwargs):
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr("doggies.commands.doberman.records.publish_document", denied)
+        result, backend = run(command="onboard")
+    assert result.exit_code == 1 and backend.prompts and "write_failed" in result.output
+    assert not (project / ONBOARD).exists()
+    retry, backend = run(command="onboard")
+    assert retry.exit_code == 0 and backend.prompts
+
+
+def test_onboard_during_patrol_does_not_start_or_mark_shown(project, run):
+    with acquire_patrol_lock(project):
+        result, backend = run(command="onboard")
+    assert result.exit_code == 1 and not backend.prompts and not (project / ONBOARD).exists()
+    assert "ロック" in result.output
+    retry, backend = run(command="onboard")
+    assert retry.exit_code == 0 and len(backend.prompts) == 1
 
 
 def _write(project: Path, relative: Path, text: str) -> None:

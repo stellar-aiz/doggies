@@ -1879,6 +1879,20 @@ def doberman_bury(
     )
 
 
+@doberman.command("onboard")
+@click.argument("dir", default=".")
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+def doberman_onboard(dir: str, backend_name: str | None) -> None:
+    """初回の議事録調査を行い、案を表示する。ファイル整備や基本文脈への反映は行わない。
+
+    調査済みなら省略する。結果をもう一度生成するには catchup を使う。
+    """
+    from doggies.commands.doberman.catchup_run import run_onboard
+
+    raise SystemExit(run_onboard(dir, backend_name=_resolve_backend(backend_name, dir, stages=("doberman-catchup",))))
+
+
 @doberman.command("catchup")
 @click.argument("dir", default=".")
 @_BACKEND_OPTION
