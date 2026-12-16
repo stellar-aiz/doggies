@@ -1,0 +1,42 @@
+"""``doctor doberman`` の、議事録からの案件理解（``catchup``、Issue #274）の RunLog の読み方。
+
+- ``catchup_started``: 期間の日数 ``days``、期間ごとの件数の上限 ``limit``、``backend``
+- ``catchup_selected``: 選んだ件数 ``count`` と場所 ``paths``。``status`` は ``ok``・``partially_unreadable``・
+  ``no_minutes``・``all_unreadable``
+- ``catchup_not_selected``: 選ばなかったものを理由ごとに 1 行。``reason`` は ``out_of_range``（期間の外）・
+  ``over_limit``（件数の上限）・``undated``（名前に日付が無い）・``unreadable``（読めない議事録）・
+  ``unreadable_folder``（中を一覧できないフォルダ）。読めなかった理由は ``detail``（例外の型か ``minutes_too_large``）
+- ``key_context_size``: 照合した基本文脈。``unreadable`` があれば未照合のまま続けた
+- ``catchup_input_changed``: 生成の間に変わった（``reason`` が ``changed``）か、読み直せなかった資料。作り直さない
+- ``catchup_finished``: 終わり方 ``outcome``。``proposed``・``needs_review``・``no_change`` は件数 ``proposals``・
+  ``questions``・``stale``（変わった資料）を持つ。``no_minutes`` は資料なし。``all_unreadable`` と
+  ``generation_failed`` は失敗に数える。生成の失敗の ``reason`` は ``input_too_large``（``input_bytes`` と
+  ``limit_bytes``）・``timeout``・``call_failed``（``detail`` は例外の型）・``provider_limit``・
+  ``provider_rate_limited`` と、応答の不採用（``quote_mismatch`` など。破れた場所は ``place``）
+
+``catchup_finished`` が無ければ途中で止まっている。LLM の応答は原文の引用を含むので ``events.jsonl`` にも書かず、
+落とした欄の名前だけが ``omitted`` に残る。
+"""
+
+from __future__ import annotations
+
+# 形は ``doctor._VOCABULARY`` と同じ。失敗は ``mark_failed`` の理由で数えるので、ここでは数えない。
+VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool]] = {
+    "catchup_started": (("backend",), ("days", "limit"), (), False),
+    "catchup_selected": (("status",), ("count",), (), False),
+    "catchup_not_selected": (("reason", "detail"), ("count",), (), False),
+    "catchup_input_changed": (("reason",), (), (), False),
+    "catchup_finished": (
+        ("outcome", "reason", "detail"),
+        ("proposals", "questions", "stale", "input_bytes", "limit_bytes", "waited_seconds", "limit_seconds"),
+        (),
+        False,
+    ),
+}
+#: project からの相対パスのまま写すフィールド（``doctor._RELATIVE_PATHS`` に足す）。``place`` は応答の中の場所。
+RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "catchup_selected": ("", ("paths",)),
+    "catchup_not_selected": ("", ("paths",)),
+    "catchup_input_changed": ("", ("path",)),
+    "catchup_finished": ("", ("place",)),
+}

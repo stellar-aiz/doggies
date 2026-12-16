@@ -1879,6 +1879,21 @@ def doberman_bury(
     )
 
 
+@doberman.command("catchup")
+@click.argument("dir", default=".")
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+def doberman_catchup(dir: str, backend_name: str | None) -> None:
+    """過去の議事録から案件を理解し、基本文脈への提案と確認事項を表示する（何も書き換えない）。
+
+    最初と最後の各 30 日間から議事録を最大 10 件ずつ選び、charter.md・stakeholders.md と LLM で照合する。
+    提案には根拠の日付・パス・原文の引用を付ける。反映はしない。
+    """
+    from doggies.commands.doberman.catchup_run import run_catchup
+
+    raise SystemExit(run_catchup(dir, backend_name=_resolve_backend(backend_name, dir, stages=("doberman-catchup",))))
+
+
 @doberman.command("groom", cls=WireErrorCommand)
 @click.argument("dir", type=click.Path(exists=True, file_okay=False))
 @click.option(
