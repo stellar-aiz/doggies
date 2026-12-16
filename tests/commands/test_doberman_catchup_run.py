@@ -102,7 +102,9 @@ def test_onboard_shows_once_and_does_not_affect_manual_catchup(project, run):
     assert result.exit_code == 0, (result.output, result.exception)
     assert len(backend.prompts) == 1 and "修正案" in result.stdout
     after = _files(project)
-    assert json.loads(after.pop(ONBOARD.as_posix())) == {"format": 1, "initial_review": "shown"}
+    record = after.pop(ONBOARD.as_posix())
+    assert record is not None
+    assert json.loads(record) == {"format": 1, "initial_review": "shown"}
     assert after == before
     again, backend = run(command="onboard")
     assert again.exit_code == 0 and "表示済み" in again.stdout and not backend.prompts
