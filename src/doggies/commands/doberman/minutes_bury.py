@@ -77,7 +77,7 @@ from rich.console import Console
 
 from doggies.commands import session_lock
 from doggies.commands.doberman import records
-from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files, minutes_exclusion
+from doggies.commands.doberman.minutes_files import MINUTES_RELDIR, find_minutes, minutes_exclusion
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.domain.common.object_types import bundled_object_types
 from doggies.domain.common.tags import read_tag
@@ -469,7 +469,7 @@ def _apply_all(project: Path, root: Path, ready: list[_Move], report: _Report) -
             report.kept(move.source, "still_changing")
             continue
         source = root / move.source
-        paths = list(_minutes_files(source, project)) if move.kind == "folder" else [source]
+        paths = list(find_minutes(source, project)) if move.kind == "folder" else [source]
         with contextlib.ExitStack() as stack:
             if reason := _hold_sessions(stack, project, paths):
                 report.kept(move.source, reason)
@@ -500,7 +500,7 @@ def bury_minutes(project: Path, log: RunLog, *, dry_run: bool) -> dict:
         report.kept(Path("."), "linked_entry")
     else:
         # 同じ名前の数え上げは、フォルダの繰り上げより前の状態で 1 回だけ作る。
-        names = Counter(path.name for path in _minutes_files(root, project))
+        names = Counter(path.name for path in find_minutes(root, project))
         targets = _correction_targets(project, log)
         folders, files, merged = _plan(root, today, report)
         ready: list[_Move] = []

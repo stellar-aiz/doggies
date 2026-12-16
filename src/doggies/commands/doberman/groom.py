@@ -82,7 +82,7 @@ from rich.console import Console
 
 from doggies.commands import conversation_folders, session_lock
 from doggies.commands.doberman import event_handlers, records
-from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files
+from doggies.commands.doberman.minutes_files import MINUTES_RELDIR, find_minutes
 from doggies.commands.doberman.chat_lock import pinned_directory
 from doggies.paths import LOGS_DIR, SESSIONS_DIR, is_reparse_point, is_reparse_stat, long_path
 from doggies.services.runlog import RunLog
@@ -261,7 +261,7 @@ def _minutes_done(project: Path, session: Path) -> bool:
         pass
     # patrol が議事録を月・年のフォルダへ移した（#3205）。Shepherd と同じく、同じ名前がちょうど 1 件なら使う（#3223）。
     name = Path(rel).name
-    return sum(path.name == name for path in _minutes_files(project / MINUTES_RELDIR, project)) == 1
+    return sum(path.name == name for path in find_minutes(project / MINUTES_RELDIR, project)) == 1
 
 
 def _transcript_present(session: Path) -> bool:

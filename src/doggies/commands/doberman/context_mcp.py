@@ -20,7 +20,7 @@ from doggies.commands.doberman import (
     context_files,
     context_proposals,
     maintenance_files,
-    minutes_ledger,
+    minutes_files,
     procedures,
 )
 from doggies.commands.doberman.maintenance import TARGET_DIRS
@@ -167,7 +167,7 @@ def _required(name: str) -> list[str]:
 
 #: 更新案の会話で、書かずに案へ預ける（または読む）呼び出し → (引数の名前, 処理)。#3732 で history の append を足した。
 _PROPOSAL_CALLS: dict[tuple[str, Any], tuple[set[str], Callable[[Path, str, dict], dict]]] = {
-    ("minutes_read", None): ({"path"}, lambda project, _key, args: minutes_ledger.read_source(project, args["path"])),
+    ("minutes_read", None): ({"path"}, lambda project, _key, args: minutes_files.read_source(project, args["path"])),
     ("context_file", "no_change"): (
         {"command"},
         lambda project, key, _args: context_proposals.stage_no_change(project, key),
@@ -252,7 +252,7 @@ class DobermanTools:
 
 def _search(project: Path, name: str, args: dict) -> dict:
     if name == "minutes_read":
-        return minutes_ledger.read_source(project, args["path"])
+        return minutes_files.read_source(project, args["path"])
     try:
         return {"ok": True, "candidates": find_work_candidates(project, args["kind"], args["query"])}
     except ValueError:

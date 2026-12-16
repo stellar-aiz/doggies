@@ -11,7 +11,7 @@ import pytest
 from click.testing import CliRunner
 
 from doggies.cli import cli
-from doggies.commands.doberman import digest, minutes_ledger
+from doggies.commands.doberman import digest, minutes_files, minutes_ledger
 from doggies.utils.object_id import new_id
 from tests.commands.doberman_helpers import run_one
 import click
@@ -304,7 +304,7 @@ def test_minutes_changed_during_turn_are_not_recorded(tmp_path, monkeypatch):
 
 def test_order_key_puts_legacy_before_timed_and_undated_last():
     names = ["memo.md", "20261001_0900_b.md", "20261001_a.md", "20260930_1800_c.md"]
-    assert sorted(names, key=minutes_ledger.order_key) == [
+    assert sorted(names, key=minutes_files.order_key) == [
         "20260930_1800_c.md",
         "20261001_a.md",
         "20261001_0900_b.md",
@@ -348,9 +348,9 @@ def test_issue35_read_source_reads_generated_files(tmp_path):
     (root / "INDEX.md").write_text("﻿---\r\ngenerated_by: doggies doberman\r\n---\r\n# 目次\r\n", encoding="utf-8")
     (root / "202610").mkdir()
     (root / "202610" / "INDEX.md").write_text("# 人が置いた議事録\n", encoding="utf-8")
-    marked = minutes_ledger.read_source(tmp_path, "1_Communication/Minutes/INDEX.md")
+    marked = minutes_files.read_source(tmp_path, "1_Communication/Minutes/INDEX.md")
     assert marked["ok"] and marked["text"] == "---\r\ngenerated_by: doggies doberman\r\n---\r\n# 目次\r\n"
-    read = minutes_ledger.read_source(tmp_path, "1_Communication/Minutes/202610/INDEX.md")
+    read = minutes_files.read_source(tmp_path, "1_Communication/Minutes/202610/INDEX.md")
     assert read["ok"] and read["text"] == "# 人が置いた議事録\n"
     assert sorted(m.path for m in minutes_ledger.unreviewed(tmp_path)) == [
         "1_Communication/Minutes/202610/INDEX.md",
