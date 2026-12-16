@@ -27,7 +27,16 @@ PROPOSAL = {
         {"source": 2, "quote": "関東の店舗に絞ると決定した"},
     ],
 }
-QUESTION = {"field": "period", "current": None, "text": "終了の時期はいつですか。", "evidence": []}
+QUESTION = {
+    "kind": "missing_information",
+    "field": "period",
+    "current": None,
+    "text": "終了の時期はいつですか。",
+    "evidence": [],
+}
+FIRST = {"source": 1, "quote": "対象は全国の店舗とする。"}
+SECOND = {"source": 2, "quote": "関東の店舗に絞ると決定した"}
+CONFLICT = QUESTION | {"kind": "conflict", "field": "scope", "text": "対象は全国と関東のどちらですか。"}
 
 
 class _Backend:
@@ -101,6 +110,56 @@ def test_a_broken_quote_in_a_question_is_rejected_too(tmp_path, monkeypatch):
     with pytest.raises(tagging.Failed) as failed:
         _generate(tmp_path, monkeypatch, _Backend(_output(PROPOSAL, questions=(broken,))))
     assert failed.value.reason == "quote_mismatch"
+
+
+@pytest.mark.parametrize(
+    ("change", "accepted"),
+    [
+        ({}, False),
+        ({"evidence": [FIRST]}, False),
+        ({"evidence": [FIRST, FIRST]}, False),  # 同じ引用の繰り返しは対比にならない
+        ({"current": "- 対象は全国の店舗"}, False),  # 議事録の引用が無い
+        ({"evidence": [FIRST, SECOND]}, True),
+        ({"current": "- 対象は全国の店舗", "evidence": [SECOND]}, True),
+    ],
+)
+def test_a_conflict_question_needs_both_sides(tmp_path, monkeypatch, change, accepted):
+    """AC-3・AC-5: 食い違いを示す問いは、議事録の引用を含む 2 つの記述が要る。"""
+    backend = _Backend(_output(PROPOSAL, questions=(CONFLICT | change,)))
+    if accepted:
+        assert _generate(tmp_path, monkeypatch, backend).questions[0].kind == "conflict"
+        return
+    with pytest.raises(tagging.Failed) as failed:
+        _generate(tmp_path, monkeypatch, backend)
+    assert failed.value.reason == "missing_evidence"
+    assert failed.value.fields["place"] == "questions[0]"
+
+
+@pytest.mark.parametrize(
+    ("field", "current", "accepted"),
+    [
+        ("scope", "Alice", False),
+        ("stakeholders", "全国の店舗", False),
+        ("scope", "全国の店舗", True),
+        ("stakeholders", "Alice", True),
+    ],
+)
+def test_current_is_looked_up_in_the_file_of_its_field(tmp_path, monkeypatch, field, current, accepted):
+    """今の記述は、その項目のファイルにだけ照合する（前置と同じ名前の揺れを含む）。"""
+    context = {"Charter.md": "全国の店舗", "Stakeholders.md": "Alice"}
+    backend = _Backend(_output(PROPOSAL | {"field": field, "current": current}))
+    if accepted:
+        assert _generate(tmp_path, monkeypatch, backend, context=context).proposals[0].current == current
+        return
+    with pytest.raises(tagging.Failed) as failed:
+        _generate(tmp_path, monkeypatch, backend, context=context)
+    assert failed.value.reason == "current_mismatch"
+
+
+def test_a_whole_number_written_as_a_float_is_a_source_number(tmp_path, monkeypatch):
+    """JSON Schema は 1.0 も整数として通す。"""
+    output = _output(PROPOSAL | {"evidence": [FIRST | {"source": 1.0}]})
+    assert _generate(tmp_path, monkeypatch, _Backend(output)).proposals[0].evidence[0].path == SOURCES[0].path
 
 
 @pytest.mark.parametrize(("questions", "status"), [((QUESTION,), "needs_review"), ((), "no_change")])
