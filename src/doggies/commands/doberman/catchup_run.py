@@ -5,7 +5,7 @@
 confined の子で動く。調査の本体 ``review`` は ``onboard`` も使い、事実（``Review``）だけを返す。
 
 呼び出し側が ``followup_limit`` で許したときだけ、確認事項の答えを未読の議事録から一度だけ探す（Issue #289）。
-検索語は 1 回目の生成で一緒に返させ、``catchup_followup.search`` が選んだ議事録を元の議事録に加えて、もう 1 回だけ
+検索語は 1 回目の生成で一緒に返させ、``catchup_minutes.search`` が選んだ議事録を元の議事録に加えて、もう 1 回だけ
 生成する。未読の議事録・確認事項・一致のどれかが無ければ生成は 1 回で終わる。2 回目に失敗したら、1 回目の結果を
 警告付きで出す。
 
@@ -35,7 +35,6 @@ from rich.console import Console
 
 from doggies.commands.doberman import (
     catchup,
-    catchup_followup,
     catchup_minutes,
     context_files,
     minutes_files,
@@ -187,7 +186,6 @@ def review(project: Path, backend_name: str, log: RunLog, *, followup_limit: int
     context_files.log_size(log, _STAGE, context_files.size(context, unreadable))
     _print_unverified(console, unreadable)
     console.print("AI が読んでいます。数分かかることがあります。")
-    unread = catchup_followup.candidates(selection) if followup_limit else []
 
     def generate(sources: Sequence[Source], *, search: bool = False) -> Catchup:
         return asyncio.run(
@@ -196,23 +194,21 @@ def review(project: Path, backend_name: str, log: RunLog, *, followup_limit: int
 
     sources = selection.selected
     try:
-        result = generate(sources, search=bool(unread))
+        result = generate(sources, search=bool(followup_limit and selection.unread))
     except tagging.Failed as exc:
         _finish(log, "generation_failed", reason=exc.reason, **exc.fields)
         log.mark_failed("generation_failed")
         errors.print(f"\n生成失敗: {_failure_text(exc)}。提案はありません。")
         return Review("generation_failed")
     failure = None
-    unread_minutes = selection.status == "partially_unreadable"
     if followup_limit:
-        followup = _follow_up(project, unread, result, sources, context, limit=followup_limit, log=log)
+        followup = _follow_up(project, selection, result, context, limit=followup_limit, log=log)
         _print_followup(console, followup)
-        unread_minutes = unread_minutes or followup.unreadable
+        selection = followup.selection
         if followup.added:
-            # 選定と同じ並び（日付、ファイル名、パス）に戻す。
-            merged = sorted([*sources, *followup.added], key=lambda s: (s.date, Path(s.path).name, s.path))
             try:
-                result, sources = generate(merged), tuple(merged)
+                # 失敗したら sources は 1 回目のまま。表示する結果の元になった議事録を再確認するため。
+                result, sources = generate(selection.selected), selection.selected
             except tagging.Failed as exc:
                 failure = exc
                 log.event_sync(
@@ -227,7 +223,7 @@ def review(project: Path, backend_name: str, log: RunLog, *, followup_limit: int
     _print_stale(console, stale)
     _print_result(console, result)
     gaps = {
-        "unread_minutes": unread_minutes,
+        "unread_minutes": selection.status == "partially_unreadable",
         "unverified_context": bool(unreadable),
         "input_changed": bool(stale),
         "followup_failed": failure is not None,
@@ -237,26 +233,20 @@ def review(project: Path, backend_name: str, log: RunLog, *, followup_limit: int
 
 def _follow_up(
     project: Path,
-    unread: Sequence[str],
+    selection: catchup_minutes.Selection,
     result: Catchup,
-    sources: Sequence[Source],
     context: Mapping[str, str],
     *,
     limit: int,
     log: RunLog,
-) -> catchup_followup.Followup:
+) -> catchup_minutes.Followup:
     """確認事項の答えを探す議事録を選び、選び方を件数・理由・パスで残す。検索語と問いは残さない。"""
-    if not unread:
-        found = catchup_followup.Followup("no_candidates")
-    elif not result.questions:
-        found = catchup_followup.Followup("no_questions")
-    else:
-        found = catchup_followup.search(
-            project, unread, result.questions, limit=limit, fits=lambda added: catchup.fits([*sources, *added], context)
-        )
+    found = catchup_minutes.search(
+        project, selection, result.questions, limit=limit, fits=lambda sources: catchup.fits(sources, context)
+    )
     paths = [source.path for source in found.added]
     log.event_sync(
-        "catchup_followup", stage=_STAGE, outcome=found.outcome, limit=limit, candidates=len(unread),
+        "catchup_followup", stage=_STAGE, outcome=found.outcome, limit=limit, candidates=len(selection.unread),
         proposals=len(result.proposals), questions=len(result.questions), count=len(paths), paths=paths,
     )  # fmt: skip
     _log_excluded(log, "catchup_followup_skipped", found.skipped)
@@ -294,7 +284,7 @@ def _print_unreadable(console: Console, items: Sequence[catchup_minutes.NotSelec
             console.print(f"警告: 未検討（{text}）: {item.path}（{item.detail}）")
 
 
-def _print_followup(console: Console, followup: catchup_followup.Followup) -> None:
+def _print_followup(console: Console, followup: catchup_minutes.Followup) -> None:
     """未読の議事録か確認事項が無く、探さなかったときは何も出さない。"""
     if followup.outcome in ("no_candidates", "no_questions"):
         return

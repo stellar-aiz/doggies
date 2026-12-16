@@ -13,7 +13,7 @@ LLM は、渡された議事録を基本文脈（charter・stakeholders）と照
 - 1 件でも破れたら全体を ``Rejected`` にする。正しい提案だけを残すと、落ちた分に気付けない
 - 引用が主張を裏付けるかは見ない（人が評価する）
 - まだ渡していない議事録があるときだけ（``search``）、確認事項ごとに検索語（``search_terms``）も返させる。語の中身は
-  検証せず、使い方は ``commands/doberman/catchup_followup.py`` が決める（Issue #289）
+  検証せず、使い方は ``commands/doberman/catchup_minutes.py`` が決める（Issue #289）
 
 ファイルを読み書きしない純関数だけを持つ。呼び出しは ``commands/doberman/catchup.py``。
 """

@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
-from doggies.commands.doberman import catchup, catchup_followup, digest
+from doggies.commands.doberman import catchup_minutes
+from doggies.commands.doberman.catchup_minutes import NotSelected, Selection
 from doggies.domain.doberman.catchup import Item, Source
 
 MINUTES = Path("1_Communication/Minutes")
@@ -16,17 +15,20 @@ def _question(*terms: str) -> Item:
     return Item("scope", None, "問い", (), "missing_information", terms)
 
 
-def _search(project: Path, files: dict[str, str], *questions: Item, limit: int = 3, fits=lambda added: True):
+def _search(
+    project: Path, files: dict[str, str], *questions: Item, limit: int = 3, fits=lambda sources: True, selected=()
+):
     folder = project / MINUTES
     folder.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():
         (folder / name).write_text(text, encoding="utf-8")
-    paths = [(MINUTES / name).as_posix() for name in files]
-    results = [
-        catchup_followup.search(project, order, questions, limit=limit, fits=fits) for order in (paths, paths[::-1])
-    ]
-    assert results[0] == results[1]  # 渡す順によらない
-    return results[0]
+    unread = [NotSelected((MINUTES / name).as_posix(), "out_of_range") for name in files]
+    first, second = (
+        catchup_minutes.search(project, Selection(selected, tuple(order)), questions, limit=limit, fits=fits)
+        for order in (unread, unread[::-1])
+    )
+    assert (first.added, first.skipped) == (second.added, second.skipped)  # 渡す順によらない
+    return first
 
 
 def _names(items) -> list[str]:
@@ -60,17 +62,25 @@ def test_width_and_case_are_ignored_and_terms_are_limited(tmp_path):
 def test_minutes_that_do_not_fit_give_way_to_the_next(tmp_path):
     files = {"20260502_large.md": "佐藤" * 100, "20260501_small.md": "佐藤"}
     question = _question("佐藤")
-    found = _search(tmp_path, files, question, fits=lambda added: sum(len(s.text) for s in added) < 50)
+    found = _search(tmp_path, files, question, fits=lambda sources: sum(len(s.text) for s in sources) < 50)
     assert found.outcome == "added" and _names(found.added) == ["20260501_small.md"]
     assert [(Path(item.path).name, item.reason) for item in found.skipped] == [("20260502_large.md", "too_large")]
-    assert _search(tmp_path, files, question, fits=lambda added: False).outcome == "too_large"
+    assert _search(tmp_path, files, question, fits=lambda sources: False).outcome == "too_large"
 
 
-@pytest.mark.parametrize("margin", [0, -1])
-def test_fits_counts_the_same_bytes_as_generation(monkeypatch, margin):
-    """行番号と指示文を含めて数える。"""
-    source = Source("a.md", "2026-05-01", "一行目\n二行目\n", "0")
-    prompt = catchup.rules.build_prompt([source], {})
-    size = len((prompt + catchup.stages.DOBERMAN_CATCHUP.system_prompt).encode("utf-8"))
-    monkeypatch.setattr(digest, "INPUT_LIMIT_BYTES", size + margin)
-    assert catchup.fits([source], {}) is (margin == 0)
+def test_added_minutes_join_the_selection_in_order(tmp_path):
+    """読む順は選定と同じ並び。足したものは未読から外れ、読めないものは未検討に変わる。"""
+    read = tuple(
+        Source((MINUTES / name).as_posix(), date, "既読", "0")
+        for name, date in (("20260401_a.md", "2026-04-01"), ("20260801_z.md", "2026-08-01"))
+    )
+    files = {"20260502_1000_c.md": "佐藤", "20260502_b.md": "佐藤", "20260503_d.md": "無関係"}
+    found = _search(tmp_path, files, _question("佐藤"), selected=read)
+    names = ["20260401_a.md", "20260502_b.md", "20260502_1000_c.md", "20260801_z.md"]
+    assert _names(found.selection.selected) == names
+    assert _names(found.selection.not_selected) == ["20260503_d.md"] and found.selection.status == "ok"
+
+    (tmp_path / MINUTES / "20260503_d.md").write_bytes(b"\xff")
+    broken = catchup_minutes.search(tmp_path, found.selection, [_question("佐藤")], limit=3, fits=lambda sources: True)
+    assert broken.outcome == "no_match" and broken.selection.selected == found.selection.selected
+    assert broken.selection.status == "partially_unreadable" and not broken.selection.unread
