@@ -27,6 +27,7 @@ from doggies.paths import user_config_dir
 PROJECT = "20260101_free-up"
 EMPTY = "20260101_free-up-empty"
 BULK = "20260101_free-up-bulk"
+BULK_DOG = "uat-groom"
 RATE = 16000
 CONVERSATION_TEMP = "free-up-temp"
 
@@ -63,11 +64,11 @@ def _session(project: Path, ts: str, *, minutes: bool, audio_seconds: float, tra
     return folder
 
 
-def _runs(project: Path, dates: Iterable[datetime]) -> list[str]:
+def _runs(project: Path, dates: Iterable[datetime], *, dog: str = "husky") -> list[str]:
     names = []
     for at in dates:
         name = at.strftime("%Y%m%d-%H%M%S") + "-status"
-        _write(project / ".doggies/logs/husky" / name / "summary.json", '{"status": "completed"}\n')
+        _write(project / ".doggies/logs" / dog / name / "summary.json", '{"status": "completed"}\n')
         names.append(name)
     return names
 
@@ -175,8 +176,8 @@ def seed(home: Path) -> Path:
     _runs(empty, (now - timedelta(days=day) for day in range(1, 4)))
 
     bulk = _fresh(home, BULK)
-    # 全件 30 日以上前。同じ犬の最新 20 件だけが件数の規則で保護される。
-    bulk_runs = _runs(bulk, (now - timedelta(days=31, seconds=offset) for offset in range(1083)))
+    # Desktop の起動処理が順位に影響しないよう、検証専用の犬名で同じ犬の 1,083 件を揃える。
+    bulk_runs = _runs(bulk, (now - timedelta(days=31, seconds=offset) for offset in range(1083)), dog=BULK_DOG)
 
     registry = user_config_dir(home) / "projects.json"
     data = json.loads(registry.read_text(encoding="utf-8"))
@@ -190,7 +191,7 @@ def seed(home: Path) -> Path:
         "project": str(project),
         "empty_project": str(empty),
         "bulk_project": str(bulk),
-        "bulk_candidates": [f"r4:husky:{name}" for name in bulk_runs[20:]],
+        "bulk_candidates": [f"r4:{BULK_DOG}:{name}" for name in bulk_runs[20:]],
         "bulk_protected_runs": bulk_runs[:20],
         "expected_candidates": sorted(
             [
