@@ -4,11 +4,18 @@ import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, Dob
 import type { DobermanOverviewView } from '@/hooks/use-doberman-view'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
- * 一括整備（`patrol --auto`・`--all`、#3489）の 1 実行。終わったら消える（「作業」の一覧では終了の行に移る）。
- * manual は利用者が「今すぐ整備する」で始めた手動の実行（#226。手動の整備はこれだけ、#236）。自動と同じく案件ごとに 1 本で、
- * ほかの整備と重ねない。
+ * 案件の 1 回の整備（`patrol --auto`・`--all`、#3489）。本体だけでなく、今回の提案の判定と裏で起動した更新案・整理の
+ * 会話の最初のターンがすべて終わるまで続き、終わったら消える（#257。「作業」の一覧では終了の行に移る）。時期の問い合わせ
+ * だけの間は出さない。manual は利用者が「今すぐ整備する」で始めた手動の実行（#226。手動の整備はこれだけ、#236）。
+ * 自動と同じく案件ごとに 1 本で、ほかの整備と重ねない。
  */
 export type DobermanAutoPatrolJob = { status: 'running' | 'stopping'; startedAt: number; manual?: boolean }
+/**
+ * 手動の整備を受け付けなかった理由（#257）。checking は到達時の時期の問い合わせ中、running は同じ案件の整備の途中、
+ * cli_running は CLI がほかの整備の実行中と答えた。retry はもう一度押せる時点で、どれも今の整備が終わった後。
+ */
+export type DobermanManualRejection = { reason: 'checking' | 'running' | 'cli_running'; retry: 'after_finish' }
+export type DobermanManualStart = { accepted: true } | ({ accepted: false } & DobermanManualRejection)
 /**
  * 案件の直近の一括整備（#235）。整備欄はこれだけで結果を描き、件数の数え直しには依らない。
  * run は台帳の `last`（案件を開いたときの判定）か終了の知らせの記録で、どちらも同じ形（#233）。null は記録を確認できない
@@ -100,17 +107,24 @@ export type DobermanChatContextType = {
    * 持ち、プロジェクトやタブを離れても止めない。動いている間は同じプロジェクトの手動の整備を始めない。
    */
   autoPatrols: Record<string, DobermanAutoPatrolJob>
-  stopAutoPatrol: (projectDir: string) => void
-  /** 「今すぐ整備する」（#226）。動いている整備があれば始めない。止めるのは stopAutoPatrol。 */
-  startManualPatrol: (projectDir: string) => void
   /**
-   * 手動の一括整備（#226）がほかの整備と重なって始まらなかった案件。次に押すまで残す。結果・停止・失敗は自動と
-   * 同じく {@link DobermanLastPatrol} に出し、手動だけの結果は持たない（#235）。
+   * 今回の整備を 1 回で止める（#257）。本体・生成中の会話を止め、問い合わせ・判定は答えを待って後続を起動しない。止めた
+   * 処理がすべて終わるまで autoPatrols は stopping で残る。返事待ち・返信後の整理・通常の会話は止めない。
    */
-  manualPatrolBusy: Record<string, true>
+  stopAutoPatrol: (projectDir: string) => void
   /**
-   * projectDir → 直近の一括整備（#235）。到達時の判定（`patrol --due` の last）と一括整備の終わりから得る。後から届いた
-   * 古い判定の答えでは、それより新しい記録を戻さない。
+   * 「今すぐ整備する」（#226）。同じ案件の整備（時期の問い合わせ中を含む）が終わっていなければ受け付けず、理由を返す
+   * （予約しない、#257）。止めるのは stopAutoPatrol。
+   */
+  startManualPatrol: (projectDir: string) => DobermanManualStart
+  /**
+   * 手動の一括整備（#226）を受け付けなかった、または CLI がほかの整備と重なって始めなかった案件と理由（#257）。次に
+   * 受け付けるまで残す。結果・停止・失敗は自動と同じく {@link DobermanLastPatrol} に出し、手動だけの結果は持たない（#235）。
+   */
+  manualPatrolBusy: Record<string, DobermanManualRejection>
+  /**
+   * projectDir → 直近の一括整備（#235）。到達時の判定（`patrol --due` の last）と一括整備の終わりから得る。判定は同じ
+   * 案件の整備の 1 回目の処理なので（#257）、後から届いた判定の答えが新しい記録を戻すことはない。
    */
   lastPatrols: Record<string, DobermanLastPatrol>
 }
