@@ -125,7 +125,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
   // 一括整備が走っているか（到着時の自動整備 #3636 と「今すぐ整備する」の手動、#236）。終わったときのツリーの読み直しに使う（#3258）。
   const situation = useDobermanSituation(projectDir)
-  const patrolRunning = situation.headline === 'maintaining'
+  const patrolRunning = !!projectDir && !!state.autoPatrols[projectDir]
   const { paths: selectedPaths, toggle: togglePath, clear: clearPaths, refreshTree } = useSelectedPaths()
   const wasPatrolling = useRef(false)
   // 整備はファイルを動かし・書くので、終わったら右のツリーを読み直させる（#3258）。
@@ -350,17 +350,22 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         </div>}
         {/* ホームは hidden で隠すだけにする。外すと開いている文書・記憶のダイアログが閉じて未保存の編集が消える。 */}
         {projectDir && <div hidden={conversing} className="flex flex-col gap-4">
-          {/* 最も重要な前提の文書を最上部に置く（#3487）。おすすめ操作の表示条件の外なので返答待ちでも出る。 */}
-          {CONTEXT_FILES.map(rel => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty onSaved={() => refreshOverview(projectDir)} />)}
-          {keyContext && <KeyContextSize size={keyContext} tidy={projectDir ? tidyStatus?.[projectDir] : undefined} />}
-          <ProjectFileDoc key={`${projectDir}::${HISTORY_FILE}`} projectDir={projectDir} relPath={HISTORY_FILE} filename={HISTORY_FILE.split('/').pop()!} reloadKey={thinking} missingAsEmpty />
-          {!thinking && !closed && <SuggestionSection>
-            <li><SkillLaunchButton icon={FolderTree} title={uiT("フォルダの整理のしかたを決める")} hint={uiT("議事録・データ・作業をどこにしまうか、ドーベルマンと相談します")} onClick={() => submit(uiT("フォルダの整理のしかたを相談したい。まず、どのフォルダを変えたいか聞いて。"), false, true)} /></li>
-            {/* 容量を減らす（#3209、LLM 不使用）。「整備」の欄は未整備が無いと隠れる（#3208）ので、いつでも押せるここに置く。 */}
-            <li><SkillLaunchButton icon={HardDrive} title={uiT("容量を減らす")} hint={uiT("消してよい録音や古い実行ログを選んで削除します")} onClick={() => setFreeUpOpen(true)} /></li>
-          </SuggestionSection>}
-          <DobermanSniffSection projectDir={projectDir} />
-          <ProjectMemorySection key={projectDir} projectDir={projectDir} reloadKey={thinking} />
+          <DobermanSniffSection key={projectDir} projectDir={projectDir}
+            context={<>
+              {CONTEXT_FILES.map(rel => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty onSaved={() => refreshOverview(projectDir)} />)}
+              {keyContext && <KeyContextSize size={keyContext} tidy={projectDir ? tidyStatus?.[projectDir] : undefined} />}
+            </>}
+            organize={!thinking && !closed && <SuggestionSection>
+              <li><SkillLaunchButton icon={FolderTree} title={uiT("フォルダの整理のしかたを決める")} hint={uiT("議事録・データ・作業をどこにしまうか、ドーベルマンと相談します")} onClick={() => submit(uiT("フォルダの整理のしかたを相談したい。まず、どのフォルダを変えたいか聞いて。"), false, true)} /></li>
+            </SuggestionSection>}
+            freeUp={!thinking && !closed && <SuggestionSection>
+              <li><SkillLaunchButton icon={HardDrive} title={uiT("容量を減らす")} hint={uiT("消してよい録音や古い実行ログを選んで削除します")} onClick={() => setFreeUpOpen(true)} /></li>
+            </SuggestionSection>}
+            records={<>
+              <ProjectFileDoc key={`${projectDir}::${HISTORY_FILE}`} projectDir={projectDir} relPath={HISTORY_FILE} filename={HISTORY_FILE.split('/').pop()!} reloadKey={thinking} missingAsEmpty />
+              <ProjectMemorySection key={projectDir} projectDir={projectDir} reloadKey={thinking} />
+            </>}
+          />
         </div>}
         {turns.map(item => { const sent = splitAttachmentPrompt(item.prompt); return <div ref={item.turnKey === latestTurnKey ? turnRef : undefined}
           style={item.turnKey === latestTurnKey && turnMinHeight !== undefined ? { minHeight: turnMinHeight } : undefined}

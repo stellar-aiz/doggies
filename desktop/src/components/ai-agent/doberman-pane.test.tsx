@@ -980,17 +980,19 @@ it('ホームに文書カード・記憶・おすすめ操作を出し、「戻�
   expect(screen.getByRole('heading', { name: /ドーベルマン/ })).toBeTruthy()
   expect(screen.queryByRole('button', { name: '戻る' })).toBeNull()
 })
-it('ホームは charter.md・stakeholders.md・history.md の順に文書カードを最上部へ置き、その下におすすめ操作を出す（#3487、#3731）', async () => {
+it('#317 返事待ちのないホームには閉じた4分類を置き、確認依頼と総合判定を出さない', async () => {
   mount()
-  const charter = await screen.findByRole('button', { name: 'カード 0_KeyContext/charter.md' })
-  const stakeholders = screen.getByRole('button', { name: 'カード 0_KeyContext/stakeholders.md' })
-  const suggestions = screen.getByRole('heading', { name: 'おすすめ操作' })
-  expect(charter.compareDocumentPosition(stakeholders) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(stakeholders.compareDocumentPosition(suggestions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  // 経緯の置き場（#3731）も同じ部品で並べ、おすすめ操作より上に置く
-  const history = screen.getByRole('button', { name: 'カード 0_KeyContext/history.md' })
-  expect(stakeholders.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(history.compareDocumentPosition(suggestions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  await screen.findByRole('button', { name: 'カード 0_KeyContext/charter.md' })
+  for (const label of ['プロジェクト', '資料', '作業', '記録']) {
+    const group = screen.getByText(label, { selector: 'summary' }).closest('details')!
+    expect(group.open).toBe(false)
+    fireEvent.click(group.querySelector('summary')!)
+    expect(group.open).toBe(true)
+  }
+  expect(screen.queryByText('確認依頼')).toBeNull()
+  expect(screen.queryByText('整備済み')).toBeNull()
+  expect(screen.getByText('提案を確認する').closest('details')?.querySelector('summary')?.textContent).toBe('プロジェクト')
+  expect(screen.getByText('今すぐ整備する').closest('details')?.querySelector('summary')?.textContent).toBe('作業')
 })
 it('会話中は固定の段を出さず、「戻る」でホームへ戻っても実行中の会話は止めず一覧から開き直せる（#3384）', async () => {
   mount(); await send()
@@ -1270,7 +1272,7 @@ it('文字数上限を超えた版の整理の提案を、開いたときに裏�
   const job = mock.jobs[0]
   job.turns[0] = { ...job.turns[0], text: '整理の案です', status: 'completed', sent: true, result: { history_persisted: true } }
   job.revision++
-  expect(await screen.findByText('確認待ち')).toBeTruthy()
+  expect(await screen.findByText('確認依頼')).toBeTruthy()
   expect(screen.queryByText('整理の案を作成中…')).toBeNull()
   expect(screen.queryByText('更新提案はありません')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '整理の提案を見る' }))
@@ -1301,7 +1303,7 @@ it('確認済みの案件に戻っても、整備の件数は 0 件と出さず�
   mount()
   expect(await screen.findByText('2 ファイルの合計 5,200 字（文字数上限 5,000 字）')).toBeTruthy()
   expect(screen.getByText(/文字数上限を超えています/)).toBeTruthy()
-  expect(await screen.findByText('確認待ち')).toBeTruthy()
+  expect(await screen.findByText('確認依頼')).toBeTruthy()
   await act(async () => {})
   // 整備欄は資料を数えない読み取りで 1 回だけ読む（#237）。字数は読み取りが運ばないので判定の字数が残る。
   expect(mock.statusCalls).toBe(1)
@@ -1359,7 +1361,7 @@ it('整理案への最初の返事が終わったら 1 回だけ判定し直す�
 it('整理の提案には、返事をすると Doberman が書き換えると添える（#3735）', async () => {
   mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }] }
   mount()
-  expect(await screen.findByText('確認待ち')).toBeTruthy()
+  expect(await screen.findByText('確認依頼')).toBeTruthy()
   expect(screen.getByText('返事をすると、ドーベルマンが合意した分だけ書き換えます')).toBeTruthy()
 })
 

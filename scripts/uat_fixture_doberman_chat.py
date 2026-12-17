@@ -53,9 +53,56 @@ def _seed_context_corpus(project: Path, suffix: str) -> None:
             )
 
 
+def _seed_patrol_failure(project: Path) -> None:
+    # #317 自動整備で上書きせず、直近の一括整備で残った失敗を確認する。
+    fixture = Path(__file__).resolve().parents[1] / "desktop/src/lib/doberman-patrol-output.fixture.jsonl"
+    last = json.loads(fixture.read_text(encoding="utf-8").splitlines()[0])["payload"]
+    root = project / ".doggies"
+    (root / "doberman").mkdir(parents=True, exist_ok=True)
+    (root / "settings.json").write_text('{"doberman":{"auto_patrol":false}}\n', encoding="utf-8")
+    (root / "doberman/patrol.json").write_text(json.dumps({"format": 1, "last": last}) + "\n", encoding="utf-8")
+
+
+def _seed_tidy_request(project: Path) -> None:
+    # #317 更新案・整理案が同時に返事待ちになった案件を再現する。
+    tidy = f"sk1-{'b' * 32}"
+    records.write(
+        project,
+        {
+            "version": 1,
+            "session_key": tidy,
+            "backend": "claude",
+            "session_id": None,
+            "sent": False,
+            "title": "基本文脈の整理案",
+        },
+    )
+    journal.write_turn(
+        project,
+        f"tk1-{'c' * 32}",
+        {
+            "at": journal.now(),
+            "author": "fixture",
+            "prompt": "基本文脈を整理してください。",
+            "session_key": tidy,
+            "outcome": "completed",
+        },
+        "検証の進捗を履歴に移しますか？",
+    )
+    state = context_proposals._load(project)
+    assert state is not None
+    state.setdefault("arrivals", {})["tidy"] = {
+        "key": context_proposals._key_context(project)[1],
+        "chat_key": tidy,
+        "turns": 1,
+        "proposed": True,
+    }
+    context_proposals._save(project, state)
+
+
 def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
     scenarios = {}
-    for scenario in ("first", "due", "pending", "exhausted", "tidy"):
+    for scenario in ("first", "due", "pending", "both", "failure", "exhausted", "tidy"):
         name = f"key-context-{scenario}"
         project = home / "projects" / name
         folder = project / MINUTES_RELDIR
@@ -65,6 +112,9 @@ def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
         if folder.exists():
             continue
         folder.mkdir(parents=True)
+        if scenario == "failure":
+            _seed_patrol_failure(project)
+            continue
         (folder / "20261024_0900_existing.md").write_text("# 既存の定例会\n現行方針を確認した。\n", encoding="utf-8")
         if scenario == "tidy":
             # 線（5,000 字）を超える基本文脈で、新しい議事録はない。開くと整理の提案が作られる（#3735）
@@ -88,38 +138,44 @@ def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
         if scenario == "exhausted":
             for _ in range(2):
                 context_proposals.begin_generation(project, context_proposals.start(project)["chat_key"])
-        elif scenario == "pending":
-            key = context_proposals.start(project)["chat_key"]
-            targets = context_proposals.begin_generation(project, key)
-            before = context_files.operate(project, command="read", path="charter.md")
-            context_proposals.stage(project, key, "charter.md", before["version"], "# 方針\n相談受付を改善する。\n")
-            revision = context_proposals.revision(project, key, f"tk1-{'a' * 32}")
-            records.write(
-                project,
-                {
-                    "version": 1,
-                    "session_key": key,
-                    "backend": "claude",
-                    "session_id": None,
-                    "sent": False,
-                    "title": context_proposals.TITLE,
-                },
-            )
-            journal.write_turn(
-                project,
-                revision.turn_key,
-                {
-                    "at": journal.now(),
-                    "author": "fixture",
-                    "prompt": context_proposals.PROMPT,
-                    "session_key": key,
-                    "outcome": "completed",
-                    "proposal_revision": revision.turn_key,
-                },
-                "議事録に基づく更新案です。" + revision.preview,
-            )
-            context_proposals.publish(project, key, targets, revision)
+        elif scenario in ("pending", "both"):
+            _seed_update_request(project, with_tidy=scenario == "both")
     return scenarios
+
+
+def _seed_update_request(project: Path, *, with_tidy: bool) -> None:
+    key = context_proposals.start(project)["chat_key"]
+    targets = context_proposals.begin_generation(project, key)
+    before = context_files.operate(project, command="read", path="charter.md")
+    context_proposals.stage(project, key, "charter.md", before["version"], "# 方針\n相談受付を改善する。\n")
+    revision = context_proposals.revision(project, key, f"tk1-{'a' * 32}")
+    records.write(
+        project,
+        {
+            "version": 1,
+            "session_key": key,
+            "backend": "claude",
+            "session_id": None,
+            "sent": False,
+            "title": context_proposals.TITLE,
+        },
+    )
+    journal.write_turn(
+        project,
+        revision.turn_key,
+        {
+            "at": journal.now(),
+            "author": "fixture",
+            "prompt": context_proposals.PROMPT,
+            "session_key": key,
+            "outcome": "completed",
+            "proposal_revision": revision.turn_key,
+        },
+        "議事録に基づく更新案です。" + revision.preview,
+    )
+    context_proposals.publish(project, key, targets, revision)
+    if with_tidy:
+        _seed_tidy_request(project)
 
 
 def seed(home: Path) -> Path:

@@ -575,14 +575,14 @@ describe("整備全体が成功していなければ整備済みと出さない�
     expect(mock.bodies).toEqual([])
   })
 
-  it("全部が終わって案が無ければ整備済みで、更新提案はありませんとは重ねて言わない", async () => {
+  it("案が無ければ提案確認の結果だけを表示する", async () => {
     mountCard()
     manual()
     await bodyDone()
     check("/a")
     await answerCheck("/a", NO_PROPOSAL)
-    await waitFor(() => expect(maintained()).toBe(true))
-    expect(noProposal()).toBe(false)
+    await waitFor(() => expect(noProposal()).toBe(true))
+    expect(maintained()).toBe(false)
   })
 
   it("更新案がロックの競合で未開始なら未実施と案内する。判定を省いた開き直しでは戻らず、判定し直せば戻る", async () => {
@@ -593,11 +593,11 @@ describe("整備全体が成功していなければ整備済みと出さない�
     expect(maintained()).toBe(false)
     expect(screen.getByText(NOT_STARTED)).toBeTruthy()
     await arriveAgain(NO_PROPOSAL)
-    expect(maintained()).toBe(true)
+    expect(noProposal()).toBe(true)
     expect(screen.queryByText(NOT_STARTED)).toBeNull()
   })
 
-  it("未実施の後は、手動の整備では戻らず、提案を確認し直して成功すれば整備済みになる（Issue #315）", async () => {
+  it("未実施の後は、手動の整備では戻らず、提案を確認し直して成功すれば案なしになる（Issue #315）", async () => {
     await busyRun()
     manual()
     await bodyDone()
@@ -607,7 +607,7 @@ describe("整備全体が成功していなければ整備済みと出さない�
     expect(mock.proposals).toHaveLength(1)
     check("/a")
     await answerCheck("/a", NO_PROPOSAL)
-    await waitFor(() => expect(maintained()).toBe(true))
+    await waitFor(() => expect(noProposal()).toBe(true))
   })
 
   it("本体の成功後に整理案の生成が失敗したら、整理案を作れなかったと案内する", async () => {
@@ -640,7 +640,7 @@ describe("整備全体が成功していなければ整備済みと出さない�
       mountCard()
       arrive("/a")
       await act(async () => { lastOf(mock.due, "/a").answer.resolve({ due: false, reason: "not_yet", last: RECORD, proposal: NO_PROPOSAL }) })
-      await waitFor(() => expect(maintained()).toBe(true))
+      await waitFor(() => expect(noProposal()).toBe(true))
       mock.jobs["sk1-reply"] = jobOf("/a", "sk1-reply", 2, [{ ...turnOf("completed", { proposal_outcome: "applied" }), turnKey: "t-reply" }])
       await waitFor(() => expect(mock.proposals.some(row => row.trigger === "reply")).toBe(true))
       await answerCheck("/a", { ...NO_PROPOSAL, tidy_start: TIDY })
@@ -664,7 +664,7 @@ describe("整備全体が成功していなければ整備済みと出さない�
     expect(screen.getByText(/整備が完了しませんでした（spawn failed）/)).toBeTruthy()
     // 別の画面・CLI の後の整備が成功していれば、その記録に替わる
     await arriveAgain(NO_PROPOSAL, { ...RECORD, run_id: "later", started_at: new Date(Date.now() + 60_000).toISOString() })
-    expect(maintained()).toBe(true)
+    expect(noProposal()).toBe(true)
   })
 
   it("到達時の判定の途中で止めたら、作る案が無くても整備済みと出さない", async () => {
@@ -702,7 +702,7 @@ describe("整備全体が成功していなければ整備済みと出さない�
     expect([screen.queryByText(NOT_STARTED), screen.queryByText(FAILED)].every(Boolean)).toBe(true)
     expect(doberman().lastPatrols["/a"]?.run?.outcome).toBe("done")
     await arriveAgain(NO_PROPOSAL)
-    expect(maintained()).toBe(true)
+    expect(noProposal()).toBe(true)
   })
 
   it("問い合わせに失敗したら、更新提案はありませんと言い切らない", async () => {
