@@ -92,6 +92,7 @@ function bodyOf(path: string): string {
  * lib に新しい run* が生えたら、どちらかに分類するまで下の網羅性テストが落ちる。
  */
 const SPAWN_HELPERS = [
+  "runReactWatch", // { stop }（チャットのメンションの見張り。答えを作る犬が LLM を使う。寿命は ReactMentionsProvider。#177）
   "runDobermanAutoPatrol", // { cancel }（自動整備。未整備が無くなるまで LLM で整備する。寿命は DobermanChatProvider。#3489）
   "runChatMinutes", // { cancel }（チャットの取り込みと日ごとの議事録。寿命は MinutesJobProvider。#164）
   "runIngest",

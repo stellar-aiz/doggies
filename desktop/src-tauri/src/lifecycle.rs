@@ -216,6 +216,7 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
             | "shepherd_backend"
             | "regenerate_requested"
             | "chat_minutes"
+            | "react_mentions"
             | "network_status"
             | "agent_tab"
     ) {
@@ -247,7 +248,14 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
             "agent" | "from" | "to" => value
                 .as_str()
                 .is_some_and(|s| matches!(s, "meeting" | "work" | "dev" | "plan")),
-            "duration_ms" => value.as_u64().is_some_and(|n| n <= 1_000_000),
+            // A mention watch (#177) runs as long as the app is open, so its lifetime may reach weeks.
+            "duration_ms" => value.as_u64().is_some_and(|n| {
+                n <= if event == "react_mentions" {
+                    2_592_000_000
+                } else {
+                    1_000_000
+                }
+            }),
             "pane_mode" => value
                 .as_str()
                 .is_some_and(|s| matches!(s, "desktop" | "mobile")),
@@ -286,7 +294,9 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                 )
             }),
             "connector_count" | "changed_count" | "failed_count" | "fetched_count"
-            | "fetch_failed_count" | "made_count" => value.as_u64().is_some_and(|n| n <= 1_000),
+            | "fetch_failed_count" | "made_count" | "received_count" | "drafted_count" => {
+                value.as_u64().is_some_and(|n| n <= 1_000)
+            }
             // Minutes from chat (#164): what happened and how many, never dates, connector
             // names or failure text (those are in the project RunLog).
             "chat_action" => value
@@ -298,6 +308,35 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                     "completed" | "nothing_new" | "failed" | "stopped" | "no_result"
                 )
             }),
+            // Chat mentions (#177): the watch's start and end, the user's operations and how many,
+            // never text, names, ids, connector names or failure text (those are in the RunLog).
+            "mention_action" => event == "react_mentions"
+                && value.as_str().is_some_and(|s| {
+                    matches!(
+                        s,
+                        "started"
+                            | "exited"
+                            | "stopped"
+                            | "resumed"
+                            | "save_failed"
+                            | "list_failed"
+                            | "list_partial"
+                            | "connectors_failed"
+                            | "replied"
+                    )
+                }),
+            "state" => event == "react_mentions"
+                && value.as_str().is_some_and(|s| {
+                    matches!(
+                        s,
+                        "watching" | "busy" | "not_configured" | "blocked" | "retrying"
+                    )
+                }),
+            "reply_action" => event == "react_mentions"
+                && value
+                    .as_str()
+                    .is_some_and(|s| matches!(s, "send" | "resend" | "delivered" | "discard")),
+            "ok" | "expected" | "auto_restart" => event == "react_mentions" && value.is_boolean(),
             "scroll_x" | "scroll_y" => value
                 .as_i64()
                 .is_some_and(|n| (-1_000_000..=1_000_000).contains(&n)),
@@ -497,6 +536,38 @@ mod tests {
         }
         let backend = json!({"event":"shepherd_backend", "operation":"shepherd_chat_minutes", "llm_backend":"claude", "secrets_requested":true});
         assert_eq!(renderer_fields(backend.clone()).unwrap(), backend);
+    }
+
+    #[test]
+    fn react_mentions_keep_actions_states_counts_and_time_only() {
+        for state in ["watching", "busy", "not_configured", "blocked", "retrying"] {
+            let sent = json!({"event":"react_mentions", "mention_action":"exited", "expected":false, "state":state, "code":1, "duration_ms":2_592_000_000_u64, "received_count":3, "drafted_count":2, "failed_count":1});
+            assert_eq!(renderer_fields(sent.clone()).unwrap(), sent);
+        }
+        let started = json!({"event":"react_mentions", "mention_action":"started", "llm_backend":"codex", "auto_restart":true});
+        assert_eq!(renderer_fields(started.clone()).unwrap(), started);
+        for action in ["stopped", "resumed", "save_failed", "list_failed", "list_partial", "connectors_failed"] {
+            let sent = json!({"event":"react_mentions", "mention_action":action});
+            assert_eq!(renderer_fields(sent.clone()).unwrap(), sent);
+        }
+        for reply in ["send", "resend", "delivered", "discard"] {
+            let kept = json!({"event":"react_mentions", "mention_action":"replied", "reply_action":reply, "ok":true, "duration_ms":900});
+            let mut sent = kept.clone();
+            sent["text"] = json!("secret");
+            sent["connector"] = json!("secret");
+            sent["id"] = json!("secret");
+            sent["message"] = json!("secret");
+            assert_eq!(renderer_fields(sent).unwrap(), kept);
+        }
+        // Unknown words, a lifetime over 30 days and the mention words on other events are dropped.
+        assert_eq!(
+            renderer_fields(json!({"event":"react_mentions", "mention_action":"checked", "state":"secret", "reply_action":"post", "duration_ms":2_592_000_001_u64})).unwrap(),
+            json!({"event":"react_mentions"})
+        );
+        assert_eq!(
+            renderer_fields(json!({"event":"agent_tab", "mention_action":"started", "state":"watching", "ok":true, "duration_ms":1_000_001})).unwrap(),
+            json!({"event":"agent_tab"})
+        );
     }
 
     #[test]

@@ -71,6 +71,11 @@ vi.mock("@/hooks/secrets-provider", () => ({
   SecretsProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }))
 
+// メンションの watch（#177）も LLM の設定の変更を聞くが、ここで数えるのは App 自身の listener。
+vi.mock("@/hooks/react-mentions-provider", () => ({
+  ReactMentionsProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
+}))
+
 vi.mock("@/components/layout", () => ({
   Layout: ({ children, title }: { children: ReactNode; title?: string }) => <div data-testid="app-shell" data-title={title}>{children}</div>,
 }))

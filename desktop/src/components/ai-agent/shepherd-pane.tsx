@@ -83,6 +83,8 @@ import { Notice } from "@/components/ai-agent/notice"
 import { ChatMinutesReport } from "@/components/ai-agent/chat-minutes-report"
 import { canFetchConversations, listConnectors } from "@/lib/connectors"
 import { ShepherdTranscriptionSetting } from "@/components/ai-agent/shepherd-transcription-setting"
+import { MentionList, MentionPendingLine, MentionReview, MentionReviewDialog, MentionWatchBar } from "@/components/ai-agent/react-mentions"
+import { useReactMentions } from "@/hooks/useReactMentions"
 
 // シェパードの中央ペイン（#1045）。チャットではなく「会議コックピット」の 3 状態表示:
 //   standby（会議前: Listen 即起動 / URL + Join / lead / 過去の議事録）
@@ -762,6 +764,23 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
 
   const projectPath = activeProject?.path
 
+  // チャットのメンション（#177）。watch は provider が持ち、ここは開いた案件を知らせて一覧と確認を描くだけ。
+  // 確認は今の画面に重ねて開くので、会議中に開いても録音を止めない（AC-16）。
+  const reactMentions = useReactMentions()
+  const openMentions = reactMentions?.open
+  useEffect(() => {
+    if (projectPath) openMentions?.(projectPath)
+  }, [projectPath, openMentions])
+  const projectMentions = projectPath ? reactMentions?.projects[projectPath] : undefined
+  const mentions = projectMentions?.mentions ?? []
+  const [reviewing, setReviewing] = useState<{ project: string; id: string } | null>(null)
+  const reviewOpen = projectPath != null && reviewing?.project === projectPath
+  const reviewMention = reviewOpen ? mentions.find((m) => m.id === reviewing.id) : undefined
+  const openReview = (id: string) => projectPath && setReviewing({ project: projectPath, id })
+  // 直しかけの文は、確認を閉じても案件を切り替えても残す。
+  const [mentionEdits, setMentionEdits] = useState<Record<string, string>>({})
+  const [mentionSource, setMentionSource] = useState<string | null>(null)
+
   // このプロジェクトの議事録化ジョブと生成結果（#1655）。進捗・失敗・停止導線はすべてここから導出し、
   // ペイン側に実行状態を持たない。
   const minutesJob = projectPath ? minutesJobs[projectPath] : undefined
@@ -1072,6 +1091,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             <PaneViewport as="nav" paneId="minutes-list" aria-label={uiT("議事録・記録一覧")} className="px-2 pb-2">
               {/* 横スクロール（#1731）: 右ペインツリー（#1039）と同じ overflow-auto + min-w-max。
                 レール幅を超える名称を truncate で諦めず、レール内の横スクロールで全文まで読む。 */}
+              <MentionList mentions={mentions} unreadable={projectMentions?.unreadable} onSelect={openReview} />
+              {(mentions.length > 0 || projectMentions?.unreadable) && <h3 className="px-2 py-1 text-xs font-medium">{uiT("議事録")}</h3>}
               <MinutesRailDir
                 tree={minutesTree}
                 relPath={MINUTES_ROOT}
@@ -1395,6 +1416,12 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                 <ShepherdTranscriptionSetting repoRoot={REPO_ROOT} onBusyChange={setDelayedSettingBusy} />
               </div>
 
+              {projectPath && reactMentions && projectMentions?.watch && (
+                <MentionWatchBar watch={projectMentions.watch}
+                  onStop={() => reactMentions.setStopped(projectPath, true)}
+                  onResume={() => reactMentions.setStopped(projectPath, false)} />
+              )}
+
               {/* 補助アクション（過去の議事録は左レールへ移設済み） */}
               <section aria-labelledby="shepherd-suggestions-heading">
                 <h3 id="shepherd-suggestions-heading" className="px-2 pb-2 text-sm font-medium">
@@ -1493,8 +1520,9 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   // --- post-meeting ----------------------------------------------------------
   if (session.phase === "post") {
     return (
-      <div className="relative h-full min-h-0 w-full">
-      <ScrollViewport className="flex h-full min-h-0 w-full flex-col items-center px-6 py-6">
+      <div className="relative flex h-full min-h-0 w-full flex-col">
+      <MentionPendingLine mentions={mentions} onOpen={openReview} />
+      <ScrollViewport className="flex min-h-0 w-full flex-1 flex-col items-center px-6 py-6">
         <div className="flex w-full max-w-2xl flex-col gap-4">
           <div className="rounded-md border border-border bg-muted/40 px-3 py-3 text-sm">
             <p className="font-medium">{uiT('会議後の処理')}</p>
@@ -1629,6 +1657,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
         )}
       </div>
 
+      <MentionPendingLine mentions={mentions} onOpen={openReview} />
+
       {otherSessions.length > 0 && (
         <div className="shrink-0 border-b border-border px-4 py-2">
           <BackgroundMeetings meetings={otherSessions} onOpen={setOpenedMeetingId} />
@@ -1705,6 +1735,22 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   return (
     <>
       {phaseContent}
+      {projectPath && reactMentions && (
+        <MentionReviewDialog open={reviewOpen} onOpenChange={(open) => { if (!open) setReviewing(null) }}
+          recording={session?.phase === "live"} mentions={mentions} unreadable={projectMentions?.unreadable} selectedId={reviewMention?.id} onSelect={openReview}>
+          {reviewMention && (
+            <MentionReview key={reviewMention.id} mention={reviewMention} error={projectMentions?.errors[reviewMention.id]}
+              text={mentionEdits[`${projectPath}::${reviewMention.id}`] ?? reviewMention.answer ?? ""}
+              onTextChange={(text) => setMentionEdits((prev) => ({ ...prev, [`${projectPath}::${reviewMention.id}`]: text }))}
+              onAction={(action, text) => reactMentions.act(projectPath, reviewMention, action, text)}
+              onOpenSource={setMentionSource} />
+          )}
+        </MentionReviewDialog>
+      )}
+      {projectPath && mentionSource && (
+        <MarkdownPreviewDialog projectDir={projectPath} relPath={mentionSource} open readOnly source="mention-source"
+          onOpenChange={(open) => { if (!open) setMentionSource(null) }} />
+      )}
       {preview && (
         <MarkdownPreviewDialog
           projectDir={preview.projectDir}

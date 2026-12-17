@@ -34,6 +34,8 @@ import { reduceLaunch, type Launch, type LaunchEvent } from "@/components/ai-age
 import { deriveBackendBlocks } from "@/components/ai-agent/backend-blocks"
 import { DobermanPane } from "@/components/ai-agent/doberman-pane"
 import { useDobermanTabNotice } from "@/hooks/useDobermanChat"
+import { useReactMentions } from "@/hooks/useReactMentions"
+import { needsUser } from "@/lib/react-mentions"
 import { useAgentTabTiming } from "@/hooks/use-agent-tab-timing"
 import {
   AGENTS,
@@ -353,6 +355,9 @@ export function AiAgentPanel() {
   const projectKey = activeProject?.path ?? ""
   // タブで知らせる件数と文言は犬が決める。いまは Doberman だけが持つ（Issue #121）。
   const planNotice = useDobermanTabNotice(projectKey)
+  // シェパードのタブは、確認待ちのメンションの件数を知らせる（#177）。
+  const mentionsTodo = useReactMentions()?.projects[projectKey]?.mentions.filter(needsUser).length ?? 0
+  const meetingNotice = { count: mentionsTodo, label: uiT("確認待ちのメンション {{count}} 件", { count: mentionsTodo }) }
   useEffect(() => {
     if (!projectKey || agent !== "work") return
     let cancelled = false
@@ -1150,7 +1155,7 @@ export function AiAgentPanel() {
           <TabsList className="w-full">
             {/* 全部の犬のタブを同じ組み方で並べる（AgentTab、Issue #124 / Issue #148）。 */}
             {visibleAgents.map((a) => (
-              <AgentTab key={a.kind} kind={a.kind} notice={a.kind === "plan" ? planNotice : undefined} />
+              <AgentTab key={a.kind} kind={a.kind} notice={a.kind === "plan" ? planNotice : a.kind === "meeting" ? meetingNotice : undefined} />
             ))}
           </TabsList>
         </Tabs>

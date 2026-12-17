@@ -19,7 +19,7 @@
 - [Claude の送り先とプロキシ・claude_endpoint_resolved](shared/claude-endpoint.md)
 - [Codex API キー・codex_auth_resolved](shared/codex-key.md)
 - [外部通知部品・connector_call / notification_delivery・会話の取り込み connector_fetch・メンションの受け取り connector_mentions](shared/connector.md)
-- [チャットのメンションへの応答・react_watch / react_round / react_answer / react_reply](shared/react.md)
+- [チャットのメンションへの応答・react_watch / react_round / react_answer / react_reply・アプリログの react_mentions](shared/react.md)
 - [檻の子の版違い・confined_entrypoint](shared/confined-build.md)
 - [LLM が書いた内容・文脈の圧縮・tool_use / assistant_text / context_compacted](shared/turn-activity.md)
 - [スキルが見つからない・Unknown skill](shared/skill-missing.md)
