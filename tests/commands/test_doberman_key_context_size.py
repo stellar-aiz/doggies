@@ -93,10 +93,13 @@ def test_runlog_and_doctor_know_the_sizes(tmp_path: Path):
     assert {key: entry[key] for key in expected} == expected
 
 
-def test_reframe_prompt_grows_at_most_400(tmp_path: Path):
-    """AC-10: 指示文の増分は着手時点の main（2,477 字）から 400 字以内。"""
+def test_reframe_prompt_grows_at_most_460(tmp_path: Path):
+    """AC-10: 指示文の増分は着手時点の main（2,477 字）から 460 字以内。
+
+    上限は 400 字だったが、Issue #283 で予定・決定・実績を分ける規則に 62 字を足した（重複する言い回しは削った）。
+    """
     (reframe,) = [spec for spec in ALL_STAGES if spec.name == "doberman-reframe"]
-    assert count(reframe.system_prompt) - 2477 <= 400
+    assert count(reframe.system_prompt) - 2477 <= 460
 
 
 def test_proposal_turn_shows_sizes_without_tidy(tmp_path: Path):
