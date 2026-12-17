@@ -586,3 +586,20 @@ def acquire_context_lock(project_dir: Path) -> SessionLock:
 def acquire_patrol_lock(project_dir: Path) -> SessionLock:
     """Hold one project's patrol for the lifetime of the host process."""
     return acquire_session_lock(project_dir, "patrol", dog="doberman-patrol")
+
+
+def acquire_index_lock(project: Path, owner: str) -> SessionLock:
+    """同一端末・同一利用者の索引更新を直列化する。同期先に鍵を置かない。"""
+    from doggies.paths import DOGGIES_HOME_REL
+
+    if os.name == "nt":
+        with contextlib.ExitStack() as held:
+            fd, identity = _project_identity(project)
+            held.callback(os.close, fd)
+            name = hashlib.sha256(owner.encode()).hexdigest() + ".lock"
+            lock = _acquire(_local_area_root(), name, _LOCAL_AREA_RELDIR / identity / "index", location="local_area")
+            lock._directories.push(held.pop_all())
+            return lock
+    info = project.stat()
+    key = hashlib.sha256(f"{info.st_dev}:{info.st_ino}:{owner}".encode()).hexdigest()
+    return _acquire(Path.home(), key + ".lock", DOGGIES_HOME_REL / "session-locks/index", location="local_area")
