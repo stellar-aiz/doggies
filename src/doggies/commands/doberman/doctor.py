@@ -1,18 +1,12 @@
 """ドーベルマンの文脈メンテ・確認台帳の実行を既存 RunLog から診断する（LLM 不使用、#2590）。
 
 会話（``chat``）は終端記録と会話ロックから稼働中・終了・中断を区別する。読めない状態は未確認。
-旧one-shot runはsummary.jsonで判定する。本文・provider tokenは出力へ複製しない。
-
-``status`` で決める（完了イベントは RunLog に無い）。``running`` の
-まま、または ``summary.json`` が無い run は ``interrupted`` とする。診断中に実行中の run も
-``interrupted`` に見える。RunLog を作る前に終わった実行（ディレクトリや空の依頼の検査）は対象外。
-``interrupted`` の run には、最後に残ったイベントの名前（``last_event``）を添える。desktop の「停止」でプロセスごと
-止めた実行は、``summary.json`` が ``running`` のまま（``summary_status_running``）か、無い（``summary_missing``）
-ので、どちらも ``interrupted`` として出る（#3257）。``patrol`` は ``patrol_started`` で対象を読める。段を 1 つだけ
-行う ``tag``・``bury``（#3399）も実行の種類として読み、``tag_started``・``bury_started`` で対象を読める（段の
-イベントは ``patrol`` と同じ名前で、``stage`` も ``patrol`` のまま。何を行ったかは実行の種類で分かる）。
-データの直置きのファイルを 1 件ずつのフォルダへ移したこと（``layout`` が ``folder``）と、移さなかった理由も
-同じ形で出る（#3501）。
+単発実行は ``summary.json`` の状態で判定する。ログ作成前の終了は対象外。
+``running``（``summary_status_running``）と概要なし（``summary_missing``）は実行中も含めて
+``interrupted`` とし、``last_event`` で停止位置を示す（#3257）。
+``patrol``・``tag``・``bury`` は各 ``*_started`` に対象を残す。段のイベントは共通（#3399）。
+直置きのデータは ``layout`` が ``folder`` の移動と見送り理由を出す（#3501）。
+個人索引は ``index_finished`` に結果と理由を出す。入力上限は ``input_limit``、AI 上限は ``ai_limit``。
 
 ``sniff``（#2583 の ``status``、#3399）はタブ表示のたびに走るので、失敗を含む run と、時間を計測した直近の 1 件を
 対象にする。改名前の ``status`` の RunLog も ``sniff`` として読む。
@@ -230,6 +224,7 @@ _RUN_KINDS = (
     "context-proposal-check",
     "context-proposal-dismiss",
     "patrol-stop",
+    "index",
     "maintenance-init",
 )
 _RUN = re.compile(r"(\d{8}-\d{6})-(" + "|".join((*_RUN_KINDS, *_LEGACY_RUN_KINDS)) + r")(?:-(\d+))?\Z")
@@ -242,6 +237,9 @@ _TOOL_NOT_FOUND = re.compile(r"Error: No such tool available: ([^\s<]+)")
 # event → (写す名前のフィールド, 写す数値のフィールド, 写すファイル名のフィールド, 失敗に数えるか)。
 # ``turn_error_result.result`` / ``turn_process_error.errors`` は本文や任意の文字列になりうるので写さない。
 _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool]] = {
+    "index_error": (("error_type",), ("errno",), (), False),
+    "index_proposed": ((), ("sources", "rows", "input_bytes"), (), False),
+    "index_finished": (("outcome", "reason"), (), (), False),
     "context_file_operation": (("command", "reason"), (), ("path",), False),
     "history_operation": (("command", "reason"), (), (), False),
     "codex_mcp_scope": ((), (), (), False),

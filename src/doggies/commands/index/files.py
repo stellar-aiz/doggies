@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import socket
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path, PureWindowsPath
 
@@ -72,12 +73,30 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _source(project: Path, path: str) -> tuple[str, str, str, str | None]:
+def _parts(path: str) -> list[str]:
     parts = path.split("/")
     for part in parts:
         _component(part)
     if parts[0].casefold() == ".doggies":
         raise Refused("unsafe_path")
+    return parts
+
+
+def read_source(project: Path, path: str, limit: int) -> bytes:
+    """索引に登録できる案件内の原本だけを上限つきで読む。"""
+    parts = _parts(path)
+    try:
+        with pinned_directory(project, Path(*parts[:-1])) as (directory, fd):
+            data = _read(directory, fd, parts[-1], limit)
+    except FileNotFoundError:
+        data = None
+    if data is None:
+        raise Refused("source_missing")
+    return data
+
+
+def _source(project: Path, path: str) -> tuple[str, str, str, str | None]:
+    parts = _parts(path)
     try:
         with pinned_directory(project, Path(*parts[:-1])) as (directory, fd):
             with _open(directory, fd, parts[-1]) as stream:
@@ -117,7 +136,24 @@ def published(project: Path, owner: str) -> bytes | None:
         return None
 
 
-def apply(project: Path, owner: str, request: dict) -> str:
+def read_guide(project: Path, owner: str) -> bytes | None:
+    try:
+        with pinned_directory(project, ROOT / owner) as (directory, fd):
+            return _read(directory, fd, GUIDE, database.MAX_BYTES)
+    except FileNotFoundError:
+        return None
+
+
+@dataclass(frozen=True)
+class Publication:
+    """利用者が確認した手順と、抽出時の原本の版。手順だけ先に反映された場合は DB のハッシュと異なる。"""
+
+    previous: bytes | None
+    guide: bytes
+    digests: dict[str, str]
+
+
+def apply(project: Path, owner: str, request: dict, *, publication: Publication | None = None) -> str:
     if not isinstance(request, dict) or set(request) != {"expected", "sql", "catalog"}:
         raise Refused("invalid_input")
     with acquire_index_lock(project, owner), pinned_directory(project, ROOT / owner, create=True) as (directory, fd):
@@ -128,9 +164,21 @@ def apply(project: Path, owner: str, request: dict) -> str:
         def source(path: str) -> tuple:
             return _source(project, path)
 
-        maintenance = _digest(guide) if guide is not None else None
+        if publication and publication.previous != guide:
+            raise Refused("version_conflict")
+        applied = publication.guide if publication else guide
+        if applied is not None and len(applied) > database.MAX_BYTES:
+            raise Refused("size_limit")
+        maintenance = _digest(applied) if applied is not None else None
         image, version = database.prepare_update(before, owner, request, source, maintenance)
+        if publication:
+            for path, digest in publication.digests.items():
+                if source(path)[2] != digest or _source(project, path)[2] != digest:
+                    raise Refused("source_changed")
         if _read(directory, fd, GUIDE, database.MAX_BYTES) != guide or _snapshot(directory, fd) != before:
             raise Refused("version_conflict")
+        # 手順を先に置く。DB の置換失敗時は旧版を保ち、手順のハッシュ差で未反映と分かる。
+        if publication and publication.guide != guide:
+            records.replace_file(directory, fd, GUIDE, publication.guide)
         records.replace_file(directory, fd, DB_NAME, image, check=_component)
         return version

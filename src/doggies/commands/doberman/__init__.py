@@ -12,6 +12,7 @@
 - ``chat.py``           — ``doberman chat`` の継続会話（confined・逐次表示・停止）
   端末で ``--json`` 無しに呼ぶと、Husky と共通の会話の画面（``commands/conversation_screen.py``）を開く（#3424）
 - ``minutes_ledger.py`` — 議事録の確認台帳（LLM 不使用。#2583）
+- ``personal_index.py`` — ``doberman index`` は目的と原本を指定して採用する手動操作。巡回では起動しない。
 - ``sniff.py``          — ``doberman sniff``: 調べるだけ。未反映の議事録・未整備の件数・しまう予定（#3399）
 - ``digest.py``         — 未確認の議事録を束に分けて要点を書き出す（``prompt.review_minutes`` の前段。#2669）
 - ``journal.py``        — 文脈メンテの会話記録（#2591）

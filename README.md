@@ -34,6 +34,25 @@ doggies doctor shepherd                     # うまく動かないとき
 
 詳細は各 `--help`。設定は [docs/cli-settings.md](docs/cli-settings.md)。
 
+### 個人索引を作る
+
+案件のルートで、調べたいことと、AI に渡してよい原本を指定します。
+議事録と試算を結ぶ場合は「旧版.xlsx を使用した。」のように、使用したファイル名を
+同じ行で明記した原文が必要です。提案の分類・単位・位置と値を確認して採用します。
+既存の用途は `doggies doberman index` で確認できます。
+
+```sh
+doggies doberman index "承認時の試算を調べたい" --source 1_Communication/Minutes/会議.md --source 2_Data/旧版.xlsx
+doggies index query "SELECT source, position, book, cell, amount FROM personal_links"
+doggies doberman index --rebuild
+```
+
+手動で整備するのは1用途です。UTF-8 の md・txt・csv と xlsx の保存済みの値を扱います。
+資料は32件・合計8 MiB、抽出入力は180,000バイトまでです。
+`--rebuild` は個人の `MAINTENANCE.md` の宣言と同じ版の原本から読み直します。
+手書きの追記は残り、抽出条件には自動で入りません。未反映の表示や失敗があれば
+`doggies doctor doberman` で確認してください。
+
 ## 開発
 
 開発ルールと憲章は [AGENTS.md](AGENTS.md)。lint は `make lint`（push 前に hook が実行）、テストは CI。依存の更新は `make update-deps PKG=<名前>==<版>`（手順の決まりは `Makefile` のコメント）。

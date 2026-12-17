@@ -45,7 +45,7 @@ class TestCollect:
         #           + tag-data（#3212 のデータのメタデータ）+ tag-data-folder（#3501 のデータのフォルダのタグ）
         #           + bury（#3393 の MAINTENANCE.md のフォルダへしまう判断）。
         #           track（#3551）は Issue #113 で撤去。
-        assert len(out) == 16
+        assert len(out) == 17  # 個人索引の提案を含む
 
     def test_husky_stage_names_present(self):
         out = collect(*ALL_STAGE_MODULES)
@@ -71,6 +71,7 @@ class TestCollect:
         assert "doberman-tag-data" in out
         assert "doberman-tag-data-folder" in out
         assert "doberman-tag-data-bundle" not in out  # 束の説明は Issue #90 で撤去
+        assert "doberman-index" in out
         assert "doberman-bury" in out
         assert "doberman-track" not in out  # 探し方の候補の段は Issue #113 で撤去
 
