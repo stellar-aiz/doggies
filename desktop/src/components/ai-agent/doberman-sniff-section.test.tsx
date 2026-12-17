@@ -20,7 +20,7 @@ import { DobermanSniffSection } from "./doberman-sniff-section"
 
 type DueAnswer = { due: boolean; reason: string; last?: DobermanPatrolRun | null }
 const mock = vi.hoisted(() => ({
-  overview: undefined as unknown as HomeFixture,
+  homeFixture: undefined as unknown as HomeFixture,
   /** 整備欄の読み取り（`doberman context-proposal --status`）を起動した回数。 */
   statusCalls: 0,
   maintenanceInitTargets: [] as DobermanSniffTarget[][],
@@ -39,7 +39,7 @@ vi.mock("@/lib/app-log", () => ({ appendAppLog: async (line: string) => { mock.l
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }))
 vi.mock("@/lib/project-files", () => ({
   readProjectFileForEdit: vi.fn(async (_dir: string, path: string) =>
-    mock.overview.indexes.some(index => index.pages.includes(path)) ? { status: "ready", text: "index" } : { status: "missing" }),
+    mock.homeFixture.indexes.some(index => index.pages.includes(path)) ? { status: "ready", text: "index" } : { status: "missing" }),
 }))
 vi.mock("@/hooks/useListenSession", () => ({ useListenSession: () => ({ sessions: {} }) }))
 vi.mock("@/hooks/useMinutesJob", () => ({ useMinutesJob: () => ({ results: {} }) }))
@@ -49,7 +49,7 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
   runDobermanContextStatus: async () => {
     mock.statusCalls++
     if (mock.manual) return new Promise(() => {})
-    return structuredClone({ key_context: mock.overview.key_context, waiting: mock.overview.waiting })
+    return structuredClone({ key_context: mock.homeFixture.key_context, waiting: mock.homeFixture.waiting })
   },
   runDobermanListChats: async () => ({ conversations: [], invalid: [] }),
   runDobermanPatrolDue: async ({ projectDir }: { projectDir: string }) => {
@@ -71,7 +71,7 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
   runDobermanContextProposalStart: async () => ({ status: "no_proposal", waiting: [] }),
   runDobermanMaintenanceInitPlan: (options: { targets: DobermanSniffTarget[] }) => {
     mock.maintenanceInitTargets.push(options.targets)
-    const entries = options.targets.map(target => ({ target, folders: [], ...mock.overview.targets[target] }))
+    const entries = options.targets.map(target => ({ target, folders: [], ...mock.homeFixture.targets[target] }))
     return Promise.resolve({
       placed: [], reason: null,
       planned: entries.filter(item => item.folder && !item.maintenance),
@@ -93,7 +93,7 @@ const TARGETS: DobermanSniffTarget[] = ["minutes", "work", "data"]
  * 整備欄の読み取りの答え。folders に無い対象はフォルダが無い。rules に無い対象は整理ルールが無い（既定は 3 対象とも
  * フォルダと標準のルールあり）。
  */
-function overviewOf({ indexes = [], folders, rules }: {
+function homeFixtureOf({ indexes = [], folders, rules }: {
   indexes?: DobermanIndex[]
   folders?: DobermanSniffTarget[]
   rules?: Partial<Record<DobermanSniffTarget, DobermanSniffMaintenance | null>>
@@ -135,7 +135,7 @@ beforeEach(() => {
   mock.dueFor = {}
   mock.dueCalls = []
   mock.stopRecorded = true
-  mock.overview = overviewOf()
+  mock.homeFixture = homeFixtureOf()
   mock.statusCalls = 0
   mock.maintenanceInitTargets = []
   mock.manual = false
@@ -150,10 +150,10 @@ afterEach(() => {
 
 describe("整備の欄（#3208）。手動の入口は「今すぐ整備する」1 つ（#236）", () => {
   it.each([
-    ["整理ルールの無い・目次のある案件", () => overviewOf({ rules: { minutes: null, work: null }, indexes: [{ target: "work", pages: [".doggies/index/work/ALL_INDEX.md"] }] })],
-    ["整備済みの案件", () => overviewOf()],
-  ])("#236 AC-1: %sでも手動の起動は「今すぐ整備する」1 つで、対象別の「整備する」・件数の選択・対象ごとの案内を出さない", async (_name, overview) => {
-    mock.overview = overview()
+    ["整理ルールの無い・目次のある案件", () => homeFixtureOf({ rules: { minutes: null, work: null }, indexes: [{ target: "work", pages: [".doggies/index/work/ALL_INDEX.md"] }] })],
+    ["整備済みの案件", () => homeFixtureOf()],
+  ])("#236 AC-1: %sでも手動の起動は「今すぐ整備する」1 つで、対象別の「整備する」・件数の選択・対象ごとの案内を出さない", async (_name, homeFixture) => {
+    mock.homeFixture = homeFixture()
     mount()
     await waitFor(() => expect(mock.statusCalls).toBe(1))
     const section = screen.getByRole("region", { name: "整備" })
@@ -203,7 +203,7 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
   const RESERVED = "「_draft」は予約された名前なので、保存先に指定できません。"
 
   it("AC-1: 拒否されたら作業の行を出し、理由と場所を出して「整備する」を出さない", async () => {
-    mock.overview = overviewOf({ rules: { work: rejected() } })
+    mock.homeFixture = homeFixtureOf({ rules: { work: rejected() } })
     mount()
     fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     const row = await screen.findByRole("listitem", { name: "作業" })
@@ -216,7 +216,7 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
   })
 
   it("AC-1: 議事録とデータでも、拒否されたら行を出して「整備する」を出さない", async () => {
-    mock.overview = overviewOf({ rules: {
+    mock.homeFixture = homeFixtureOf({ rules: {
       minutes: rejected({ path: "1_Communication/Minutes/MAINTENANCE.md" }),
       data: rejected({ path: ".doggies/maintenance/data/MAINTENANCE.md", reason: "duplicate_location", location: null }),
     } })
@@ -231,7 +231,7 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
   })
 
   it("AC-2: schema の拒否は organize を含めて説明し、対応の無い名前はそのまま出す", async () => {
-    mock.overview = overviewOf({ rules: {
+    mock.homeFixture = homeFixtureOf({ rules: {
       work: rejected({ reason: "schema", keyword: "additionalProperties", location: "secret" }),
       data: rejected({ path: "2_Data/MAINTENANCE.md", reason: "some_new_reason", location: null }),
     } })
@@ -245,7 +245,7 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
 
   it("AC-7: 英語表示でも、拒否を英語で出す", async () => {
     applyLanguage("en")
-    mock.overview = overviewOf({ rules: {
+    mock.homeFixture = homeFixtureOf({ rules: {
       minutes: rejected({ path: "1_Communication/Minutes/MAINTENANCE.md", reason: "schema", keyword: "additionalProperties", location: "secret" }),
     } })
     mount()
@@ -262,7 +262,7 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
 const MINUTES_ALL_INDEX = ".doggies/index/minutes/ALL_INDEX.md"
 const WORK_INDEX = ".doggies/index/work/ALL_INDEX.md"
 const DATA_INDEX = ".doggies/index/data/ALL_INDEX.md"
-const withPages = (minutes: string[], work: string[], data: string[]): HomeFixture => overviewOf({
+const withPages = (minutes: string[], work: string[], data: string[]): HomeFixture => homeFixtureOf({
   indexes: [{ target: "minutes", pages: minutes }, { target: "work", pages: work }, { target: "data", pages: data }],
 })
 
@@ -278,7 +278,7 @@ describe("目次を開く（#3608）", () => {
     expect(mock.maintenanceInitTargets).toEqual([])
     fireEvent.click(toggle)
     fireEvent.click(toggle)
-    mock.overview = withPages([], [WORK_INDEX], [])
+    mock.homeFixture = withPages([], [WORK_INDEX], [])
     fireEvent.click(toggle)
     fireEvent.click(screen.getByRole("button", { name: "整理ルール" }))
     await screen.findByRole("button", { name: "目次を開く" })
@@ -288,7 +288,7 @@ describe("目次を開く（#3608）", () => {
   })
 
   it("AC-1: 目次があれば、整備をしていなくても 3 つの対象の行に「目次を開く」があり、押すと目次を表示専用で開く", async () => {
-    mock.overview = withPages([MINUTES_ALL_INDEX], [WORK_INDEX], [DATA_INDEX])
+    mock.homeFixture = withPages([MINUTES_ALL_INDEX], [WORK_INDEX], [DATA_INDEX])
     mount()
     fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     for (const [label, path] of [["議事録", MINUTES_ALL_INDEX], ["作業", WORK_INDEX], ["データ", DATA_INDEX]]) {
@@ -304,7 +304,7 @@ describe("目次を開く（#3608）", () => {
     render(<WorkspaceFocusProvider><DobermanChatProvider><Arrive /><Harness /></DobermanChatProvider></WorkspaceFocusProvider>)
     expect(await screen.findByText("整備中")).toBeTruthy()
     expect(screen.queryByRole("button", { name: "目次を開く" })).toBeNull()
-    mock.overview = withPages([MINUTES_ALL_INDEX], [WORK_INDEX], [DATA_INDEX])
+    mock.homeFixture = withPages([MINUTES_ALL_INDEX], [WORK_INDEX], [DATA_INDEX])
     await act(async () => { mock.autoPatrols[0].onClose() })
     fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     await waitFor(() => expect(screen.getAllByRole("button", { name: "目次を開く" })).toHaveLength(3))
@@ -312,7 +312,7 @@ describe("目次を開く（#3608）", () => {
   })
 
   it("AC-3: 目次が無い対象には「目次を開く」を出さない（直らない物で行があっても）", async () => {
-    mock.overview = withPages([MINUTES_ALL_INDEX], [], [])
+    mock.homeFixture = withPages([MINUTES_ALL_INDEX], [], [])
     mountWithProblems({ work: { mismatched: 1, unreadable: 0 } })
     fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     const work = await findRow("作業")
@@ -322,7 +322,7 @@ describe("目次を開く（#3608）", () => {
   })
 
   it("AC-4: 目次は対象ごとに 1 ファイル（#11）。ボタン 1 つで開ける", async () => {
-    mock.overview = withPages([MINUTES_ALL_INDEX], [], [])
+    mock.homeFixture = withPages([MINUTES_ALL_INDEX], [], [])
     mount()
     fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     const row = await screen.findByRole("listitem", { name: "議事録" })
@@ -331,7 +331,7 @@ describe("目次を開く（#3608）", () => {
   })
 
   it("目次が無い・読めなかったときは、対象の行を出さない", async () => {
-    mock.overview = overviewOf({ indexes: [] })
+    mock.homeFixture = homeFixtureOf({ indexes: [] })
     mount()
     fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
@@ -340,7 +340,7 @@ describe("目次を開く（#3608）", () => {
 
   it("英語の表示: 目次を開くボタンを英語で出す", async () => {
     applyLanguage("en")
-    mock.overview = withPages([MINUTES_ALL_INDEX], [], [])
+    mock.homeFixture = withPages([MINUTES_ALL_INDEX], [], [])
     mount()
     fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     expect(await screen.findByRole("button", { name: "Open index" })).toBeTruthy()
@@ -352,7 +352,7 @@ describe("整理ルールの無い対象と「標準のルールを置く」（#
   const ROW = { name: "整理ルール" }
 
   it("AC-8: 整理ルールの無い対象があれば、行と「標準のルールを置く」を出す", async () => {
-    mock.overview = overviewOf({ rules: { work: null, data: null } })
+    mock.homeFixture = homeFixtureOf({ rules: { work: null, data: null } })
     mount()
     fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     const row = await screen.findByRole("listitem", ROW)
@@ -361,7 +361,7 @@ describe("整理ルールの無い対象と「標準のルールを置く」（#
   })
 
   it("AC-8: 対象フォルダの無い対象・整理ルールが拒否されている対象は数えない", async () => {
-    mock.overview = overviewOf({
+    mock.homeFixture = homeFixtureOf({
       folders: ["minutes", "data"],
       rules: { minutes: { ...standardRules("minutes"), outcome: "rejected", reason: "invalid_yaml" }, work: null },
     })
@@ -379,7 +379,7 @@ describe("整理ルールの無い対象と「標準のルールを置く」（#
   })
 
   it("AC-9: ボタンで確認のダイアログを開く", async () => {
-    mock.overview = overviewOf({ rules: { minutes: null } })
+    mock.homeFixture = homeFixtureOf({ rules: { minutes: null } })
     mount()
     fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     fireEvent.click(within(await screen.findByRole("listitem", ROW)).getByRole("button", { name: "標準のルールを置く" }))
@@ -387,7 +387,7 @@ describe("整理ルールの無い対象と「標準のルールを置く」（#
   })
 
   it("AC-9: ダイアログが調べる対象は行に出た対象と同じ（対象フォルダの無い対象は足さない）", async () => {
-    mock.overview = overviewOf({ folders: ["minutes", "work"], rules: { minutes: null, data: null } })
+    mock.homeFixture = homeFixtureOf({ folders: ["minutes", "work"], rules: { minutes: null, data: null } })
     mount()
     fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     const row = await screen.findByRole("listitem", ROW)
@@ -399,7 +399,7 @@ describe("整理ルールの無い対象と「標準のルールを置く」（#
 
   it("英語表示", async () => {
     applyLanguage("en")
-    mock.overview = overviewOf({ rules: { minutes: null } })
+    mock.homeFixture = homeFixtureOf({ rules: { minutes: null } })
     mount()
     fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     const row = await screen.findByRole("listitem", { name: "Organizing rules" })
@@ -498,7 +498,7 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
   })
 
   it("AC-6: ルーチンの目次があればルーチンの行から開け、無ければ行を出さない", async () => {
-    mock.overview = overviewOf({ indexes: [{ target: "routine", pages: [ROUTINE_INDEX] }] })
+    mock.homeFixture = homeFixtureOf({ indexes: [{ target: "routine", pages: [ROUTINE_INDEX] }] })
     mount()
     fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     const row = await screen.findByRole("listitem", { name: "ルーチン" })
@@ -506,7 +506,7 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
     fireEvent.click(within(row).getByRole("button", { name: "目次を開く" }))
     expect(screen.getByRole("dialog", { name: ROUTINE_INDEX })).toBeTruthy()
     cleanup()
-    mock.overview = overviewOf()
+    mock.homeFixture = homeFixtureOf()
     mountWithProblems({ work: problems() })
     fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     await findRow("作業")
@@ -515,7 +515,7 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
 
   it("AC-7: 英語表示では理由・Property・案内が英語になり、名前をそのまま出さない", async () => {
     applyLanguage("en")
-    mock.overview = overviewOf({ indexes: [{ target: "routine", pages: [ROUTINE_INDEX] }] })
+    mock.homeFixture = homeFixtureOf({ indexes: [{ target: "routine", pages: [ROUTINE_INDEX] }] })
     mountWithProblems({ work: problems() })
     fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     const row = await findRow("Work")
@@ -538,7 +538,7 @@ function rowNames() {
 }
 
 describe("今すぐ整備する（#226）", () => {
-  const nothingToDo = () => { mock.overview = overviewOf() }
+  const nothingToDo = () => { mock.homeFixture = homeFixtureOf() }
   const press = async () => fireEvent.click(await screen.findByRole("button", { name: "今すぐ整備する" }))
   const finish = (result: DobermanPatrolAllPayload) => act(() => { mock.autoPatrols[0].onResult(dobermanPatrolAllResult(result)); mock.autoPatrols[0].onClose() })
 
@@ -881,7 +881,7 @@ describe("直近の一括整備の結果（#235）", () => {
 
   it("#317 整備中も両案を開け、完了後も総合判定は出さない", async () => {
     mock.due = { due: true, reason: "changed", last: runOf({ targets: allDone }) }
-    mock.overview = { ...overviewOf(), waiting: waitingFor("proposal", "tidy") }
+    mock.homeFixture = { ...homeFixtureOf(), waiting: waitingFor("proposal", "tidy") }
     mountArrived()
     await arrive()
     expect(await screen.findByRole("button", { name: "提案を見る" })).toBeTruthy()
@@ -896,7 +896,7 @@ describe("直近の一括整備の結果（#235）", () => {
     expect((screen.getByRole("button", { name: "今すぐ整備する" }) as HTMLButtonElement).disabled).toBe(false)
     cleanup()
     mock.due = notDue(runOf({ targets: allDone }))
-    mock.overview = overviewOf()
+    mock.homeFixture = homeFixtureOf()
     mountArrived()
     await arrive()
     await waitFor(() => expect(screen.getByRole("button", { name: "今すぐ整備する" }).hasAttribute("disabled")).toBe(false))
@@ -945,7 +945,7 @@ describe("直近の一括整備の結果（#235）", () => {
 
   it("#260 AC-3: 確認待ちと部分失敗が重なると、案を主操作にし、失敗の内訳も読める", async () => {
     mock.due = notDue(runOf())
-    mock.overview = { ...overviewOf(), waiting: waitingFor("proposal") }
+    mock.homeFixture = { ...homeFixtureOf(), waiting: waitingFor("proposal") }
     mountArrived()
     await arrive()
     await waitFor(() => expect(primary()).toEqual(["提案を見る"]))
