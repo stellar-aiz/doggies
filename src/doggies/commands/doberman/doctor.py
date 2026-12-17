@@ -135,7 +135,7 @@ Desktop の自動整備は applog の ``[doberman-auto-patrol]``（doctor は読
 ``stop_recorded``・``stop_record_failed``・``stop_chat_failed``・``context_proposal …``（#315: PROPOSAL_DIAGNOSTICS）
 ・``*_start_failed``。1 回の整備（#257）は ``run_finished outcome=done|idle|failed|stopped|not_started tasks=…
 failed=… not_started=…``（#259: 提案のロックで始まらなかった生成。成否に数えない。CLI は ``context_proposal_busy``）。
-重ねた到達・手動は ``skipped=busy [reason=checking|running]``、重ねた判定は ``skipped=judging``・``waited=judging``、
+重ねた到達・手動は ``skipped=busy [reason=checking|running]``、重ねた判定の 2 つ目の会話は ``*_start skipped=running``、
 停止は ``stop_requested``、後続は ``skipped=stopped``。
 Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[doberman-history]``（#189。末尾に ``project=``）。
 ``started reason=first``（初回・失敗後）・``started reason=retry``（再試行）・``started reason=unlisted``（一覧に

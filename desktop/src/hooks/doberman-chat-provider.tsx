@@ -421,7 +421,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 開いたときに裏で起動する会話（更新案・整理）。最初のターンを送り、送った後に止められていたら止める。
   const launchBackground = useCallback((projectDir: string, chatKey: string, sendFirst: (job: DobermanJob) => Promise<DobermanJob>) =>
     perform(projectDir, chatKey, async () => {
-      const job = await startDobermanChat(projectDir, chatKey, false, REPO_ROOT)
+      // 起動できなかった割り当ては、次の判定が同じ鍵で答え直す（Issue #315）。開いたことのある鍵は記録の backend で開く
+      const backend = jobsRef.current[chatKey]?.backend ?? historiesRef.current[projectDir]?.data?.conversations.find(c => c.id === chatKey)?.backend
+      const job = await startDobermanChat(projectDir, chatKey, false, REPO_ROOT, backend)
       accept([job])
       if (cancelled.current.has(chatKey)) throw new Error('cancelled before sending')
       const sent = await sendFirst(job)
@@ -480,46 +482,28 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     launchGeneration(projectPath, 'proposal', proposal.chat_key, job => sendDobermanContextProposal(job, title), run)
     return false
   }, [launchGeneration, setCheck, checkFinished])
-  // 案件ごとの、途中の提案の判定（Issue #315）。判定の開始から、答えを反映して割り当てた会話の起動を始めるまで持つ。
-  // 次の判定は、最初のターンが始まっていない割り当てを台帳から外すので、この間に重ねると先に割り当てた会話を失う。
-  // 起動を始めた後は generatingRef が重複を防ぐ。
-  const judging = useRef<Record<string, Promise<void>>>({})
-  /** 判定を始め、終わるまで途中として持つ。判定がどう終わっても外す（残すと次の判定と到達が止まったままになる）。 */
-  const judge = useCallback((projectDir: string, judgment: Promise<void>) => {
-    const settled: Promise<void> = judgment.catch(() => {}).then(() => { if (judging.current[projectDir] === settled) delete judging.current[projectDir] })
-    judging.current[projectDir] = settled
-    return settled
-  }, [])
-  /** 途中の判定が終わるのを待つ。待つたびに onWait を呼ぶ。途中の判定が無いときは呼ばない（同期で進める）。 */
-  const judged = useCallback(async (projectDir: string, onWait: () => void) => {
-    while (judging.current[projectDir]) { onWait(); await judging.current[projectDir] }
-  }, [])
   // 提案の判定を単独で起動する（`doberman context-proposal`）。「提案を確認する」（manual）と、返事待ちの案への回答の後
   // （reply）が使い、どちらも整備の 1 回に含めない（Issue #315）。判定は到達と同じで、何を作るかは CLI だけが決める
-  // （#249・#258）。途中の判定があれば、manual は判定せず（利用者が押し直せる）、reply は終わるのを待ってから判定する
-  // （回答の後の整理の判定を落とさない）。生成中の会話があれば判定せず、予約もしない（未処理の議事録は次の判定で拾う）。
+  // （#249・#258）。生成中の会話があれば判定せず、予約もしない（未処理の議事録は次の判定で拾う）。判定を重ねても、
+  // 始まっていない割り当てには CLI が同じ会話を答え、launchGeneration が 2 つ目を起動しない（台帳の整合は CLI が持つ）。
   // 返す Promise は失敗しない。
-  const checkProposals = useCallback(async (projectPath: string, reason?: ReplyReason): Promise<void> => {
+  const checkProposals = useCallback((projectPath: string, reason?: ReplyReason): Promise<void> => {
     const log = autoPatrolLog(projectPath)
     const trigger = reason ? 'reply' : 'manual'
     const label = `trigger=${trigger}${reason ? ` reason=${reason}` : ""}`
-    if (judging.current[projectPath]) {
-      if (!reason) { log(`context_proposal ${label} skipped=judging`); return }
-      await judged(projectPath, () => log(`context_proposal ${label} waited=judging`))
-    }
     const running = generatingRef.current[projectPath]
-    if (running?.proposal || running?.tidy) { log(`context_proposal ${label} skipped=running`); return }
+    if (running?.proposal || running?.tidy) { log(`context_proposal ${label} skipped=running`); return Promise.resolve() }
     log(`context_proposal ${label} started`)
     // 答えが出るまで「提案はありません」と言わない（#260）。答え・失敗・生成の終わりのどれかが必ず置き換える。
     setCheck(projectPath, { proposal: 'checking' })
     const startGen = checkStarted(projectPath)
-    return judge(projectPath, runDobermanContextProposalStart({ repoRoot: REPO_ROOT, projectDir: projectPath, trigger })
+    return runDobermanContextProposalStart({ repoRoot: REPO_ROOT, projectDir: projectPath, trigger })
       .then(proposal => { applyProposal(projectPath, proposal, startGen) })
       .catch((error: unknown) => {
         setCheck(projectPath, { proposal: 'failed' })
         log(`context_proposal_check_failed ${label} detail=${errorText(error)}`)
-      }))
-  }, [applyProposal, setCheck, checkStarted, judge, judged])
+      })
+  }, [applyProposal, setCheck, checkStarted])
   replyCheck.current = checkProposals
   /** 「提案を確認する」（Issue #315）。資料の整備は起動せず、自動整備の設定・当日停止・確認の時刻も変えない。 */
   const startProposalCheck = useCallback((projectDir: string) => { void checkProposals(projectDir) }, [checkProposals])
@@ -543,20 +527,18 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   /**
    * プロジェクトに到達した。整備が終わっていなければ尋ねない。尋ねている間も整備の 1 回として登録し、同じ案件で重ねない
    * （手動も受け付けない、#257）。時期なら本体を起動し、答えに提案の判定（proposal）が載っていれば反映して会話を起動する。
-   * 載せるか（60 分・自動整備の設定・当日停止・処理中）は CLI だけが決める（#249）。途中の提案の判定があれば、終わるのを
-   * 待ってから尋ねる（Issue #315。到達を落とすと自動整備の確認ごと飛ぶ）。返す Promise は答え（または失敗）を
+   * 載せるか（60 分・自動整備の設定・当日停止・処理中）は CLI だけが決める（#249）。返す Promise は答え（または失敗）を
    * 反映し終えたら解決し、失敗しない。
    */
-  const arrive = useCallback(async (projectDir: string): Promise<void> => {
+  const arrive = useCallback((projectDir: string): Promise<void> => {
     const log = autoPatrolLog(projectDir)
-    if (!patrolRuns.current[projectDir] && judging.current[projectDir]) await judged(projectDir, () => log("arrived waited=judging"))
-    if (patrolRuns.current[projectDir]) { log("arrived skipped=busy"); return }
+    if (patrolRuns.current[projectDir]) { log("arrived skipped=busy"); return Promise.resolve() }
     log("arrived")
     const run = registerRun(patrolRuns.current, projectDir, false)
     run.pending.set("due", undefined) // 止める手段は無い。問い合わせだけの間は画面に出さない（tasks に入れない）
     putLastPatrol(projectDir, prev => ({ run: prev?.run, ended: prev?.ended, checking: true }))
     const startGen = checkStarted(projectDir)
-    return judge(projectDir, runDobermanPatrolDue({ repoRoot: REPO_ROOT, projectDir }).then(({ due, reason, checkId, last, proposal }) => {
+    return runDobermanPatrolDue({ repoRoot: REPO_ROOT, projectDir }).then(({ due, reason, checkId, last, proposal }) => {
       log(`due due=${due} reason=${reason} check_id=${checkId ?? "-"} last=${last?.run_id ?? "none"} proposal=${proposal?.status ?? "-"}`)
       // 前回の一括整備の記録（#235）。
       putLastPatrol(projectDir, prev => ({ ...arrivedPatrolOf(prev?.ended, last), ...(reason === "running" && { external: true }) }))
@@ -570,8 +552,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       // 問い合わせの失敗。知っている記録は残し、取得できなかったことを添える（#235）。
       putLastPatrol(projectDir, prev => ({ run: prev?.run, ended: prev?.ended, failed: detail }))
       release(run, "due", true)
-    }))
-  }, [release, startBody, putLastPatrol, applyProposal, checkStarted, judge, judged])
+    })
+  }, [release, startBody, putLastPatrol, applyProposal, checkStarted])
   // 案件に着いたとき。時期の問い合わせ（提案の判定を含む、#249）の後に、整備欄の読み取りを 1 回だけ行う（#237。表示の
   // ために資料を数えない）。判定を省いた到達でも、返事待ちと字数はこの読み取りで出る。
   const onArrival = useCallback((projectPath: string) => {

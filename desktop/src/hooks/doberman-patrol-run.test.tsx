@@ -472,31 +472,34 @@ describe("一度の停止で今回の整備を止める（#257 AC-5・AC-6）", 
   })
 })
 
-// 次の判定は、最初のターンが始まっていない割り当てを台帳から外す。判定の開始から会話の起動まで、同じ案件で重ねない。
-describe("提案の判定を重ねない（Issue #315 AC-4）", () => {
-  it("答えを待つ間の「提案を確認する」は受け付けず、先に割り当てた会話を起動する", async () => {
+// 判定は重ねてよい。最初のターンが始まっていない割り当てには CLI が同じ会話を答え直すので（context_proposals.start）、
+// Desktop は同じ種類の会話を 2 つ起動しないことだけを守る。
+describe("提案の判定が重なっても、割り当てた会話を 1 つだけ起動する（Issue #315 AC-4）", () => {
+  it("答えを待つ間に重ねた確認が同じ会話を答えても、起動は 1 回", async () => {
     mount()
     check("/a")
-    check("/a")
-    expect(mock.proposals).toHaveLength(1)
-    expect(mock.log).toContain("[doberman-auto-patrol] context_proposal trigger=manual skipped=judging project=/a")
-    await answerCheck("/a", PROPOSAL)
+    await waitFor(() => expect(mock.proposals).toHaveLength(1))
+    // 画面のボタンは判定中は押せない（canCheckProposals）。回答の後の判定が重なる
+    mock.jobs["sk1-reply"] = jobOf("/a", "sk1-reply", 2, [{ ...turnOf("completed", { proposal_outcome: "applied" }), turnKey: "t-reply" }])
+    await waitFor(() => expect(mock.proposals.map(row => row.trigger)).toEqual(["manual", "reply"]))
+    await act(async () => { for (const row of mock.proposals) row.answer.resolve(PROPOSAL) })
     await generating("sk1-proposal")
-    check("/a") // 起動した後は生成中として断る
-    expect(mock.proposals).toHaveLength(1)
     expect(mock.starts).toEqual(["sk1-proposal"])
-    expect(mock.log).toContain("[doberman-auto-patrol] context_proposal trigger=manual skipped=running project=/a")
+    expect(mock.log).toContain("[doberman-auto-patrol] context_proposal_start skipped=running chat=sk1-proposal project=/a")
   })
 
-  it("到達時の問い合わせ中の「提案を確認する」は受け付けない。答えの後は受け付ける", async () => {
+  it("会話の起動の途中に到達の判定が同じ会話を答えても、起動し直さない", async () => {
     mount()
+    check("/a")
+    await answerCheck("/a", PROPOSAL) // 起動を始めた。最初のターンはまだ始まっていない
     arrive("/a")
-    check("/a")
-    expect(mock.proposals).toEqual([])
-    expect(mock.log).toContain("[doberman-auto-patrol] context_proposal trigger=manual skipped=judging project=/a")
-    await answerDue("/a", false, { status: "no_proposal", waiting: [] })
-    check("/a")
+    await answerDue("/a", false, PROPOSAL)
+    await generating("sk1-proposal")
+    expect(mock.starts).toEqual(["sk1-proposal"])
+    expect(mock.log).toContain("[doberman-auto-patrol] context_proposal_start skipped=running chat=sk1-proposal project=/a")
+    check("/a") // 生成中は判定しない
     expect(mock.proposals).toHaveLength(1)
+    expect(mock.log).toContain("[doberman-auto-patrol] context_proposal trigger=manual skipped=running project=/a")
   })
 
   it("返事待ちの案があれば、確認しても CLI が新しい案を作らず、返事待ちの案を保つ", async () => {
@@ -507,27 +510,6 @@ describe("提案の判定を重ねない（Issue #315 AC-4）", () => {
     await settle()
     expect(mock.starts).toEqual([])
     expect(doberman().proposalStatus["/a"]).toMatchObject({ status: "reply_pending", chatKey: "sk1-waiting" })
-  })
-
-  it("回答の後の判定は、途中の判定が終わるのを待ってから起動する（落とさない）", async () => {
-    mount()
-    check("/a")
-    mock.jobs["sk1-reply"] = jobOf("/a", "sk1-reply", 2, [{ ...turnOf("completed", { proposal_outcome: "applied" }), turnKey: "t-reply" }])
-    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] context_proposal trigger=reply reason=applied waited=judging project=/a"))
-    expect(mock.proposals.map(row => row.trigger)).toEqual(["manual"])
-    await answerCheck("/a", { status: "no_proposal", waiting: [] })
-    await waitFor(() => expect(mock.proposals.map(row => row.trigger)).toEqual(["manual", "reply"]))
-  })
-
-  it("到達は、途中の判定が終わるのを待ってから尋ねる（自動整備の確認を落とさない）", async () => {
-    mount()
-    check("/a")
-    arrive("/a")
-    await settle()
-    expect(mock.due).toEqual([])
-    expect(mock.log).toContain("[doberman-auto-patrol] arrived waited=judging project=/a")
-    await answerCheck("/a", { status: "no_proposal", waiting: [] })
-    await waitFor(() => expect(mock.due.map(row => row.projectDir)).toEqual(["/a"]))
   })
 })
 
