@@ -73,14 +73,19 @@ pub fn read_project_file(project_dir: String, rel_path: String) -> Result<String
     Ok(text)
 }
 
-/// 編集用の読み取りは、最終ファイルだけの不在を明示する。その他の失敗を空本文にしない。
+/// クラウド上の目次や文書の取得中もウィンドウを操作できるよう、同期 I/O を別スレッドに渡す。
+/// 不在と読み取り失敗は区別し、失敗を空本文にしない。
 #[tauri::command]
-pub fn read_project_file_for_edit(
+pub async fn read_project_file_for_edit(
     project_dir: String,
     rel_path: String,
 ) -> Result<EditRead, FileFailure> {
-    let result = read_project_file_for_edit_inner(&project_dir, &rel_path);
     let target = target_label(&rel_path);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        read_project_file_for_edit_inner(&project_dir, &rel_path)
+    })
+    .await
+    .unwrap_or_else(|e| Err(FileFailure::new("read", e)));
     match &result {
         Ok(EditRead::Ready { .. }) => log::info!(
             "project_file action=read outcome=ready target={target} entry=desktop_editor"
@@ -748,6 +753,10 @@ pub fn canonicalize_project_dir(project_dir: String) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    fn read_for_edit(project_dir: String, rel_path: String) -> Result<EditRead, FileFailure> {
+        tauri::async_runtime::block_on(read_project_file_for_edit(project_dir, rel_path))
+    }
+
     #[test]
     fn reads_file_inside_project() {
         let dir = std::env::temp_dir().join(format!("fsread-test-{}", std::process::id()));
@@ -901,12 +910,12 @@ mod tests {
         let root = dir.to_string_lossy().into_owned();
         let rel = "0_KeyContext/charter.md".to_string();
         assert!(matches!(
-            read_project_file_for_edit(root.clone(), rel.clone()),
+            read_for_edit(root.clone(), rel.clone()),
             Ok(EditRead::Missing)
         ));
         fs::write(dir.join(&rel), b"\xff").unwrap();
         assert_eq!(
-            read_project_file_for_edit(root.clone(), rel.clone())
+            read_for_edit(root.clone(), rel.clone())
                 .unwrap_err()
                 .kind,
             "encoding"
@@ -938,10 +947,10 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let root = dir.to_string_lossy().into_owned();
         let err =
-            read_project_file_for_edit(root.clone(), "0_KeyContext/charter.md".into()).unwrap_err();
+            read_for_edit(root.clone(), "0_KeyContext/charter.md".into()).unwrap_err();
         assert_eq!(err.kind, "parent");
         fs::remove_dir_all(&dir).unwrap();
-        let err = read_project_file_for_edit(root, "0_KeyContext/charter.md".into()).unwrap_err();
+        let err = read_for_edit(root, "0_KeyContext/charter.md".into()).unwrap_err();
         assert_eq!(err.kind, "path");
     }
 
@@ -1256,7 +1265,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("README.md"), "root document").unwrap();
         let result =
-            read_project_file_for_edit(dir.to_string_lossy().into_owned(), "README.md".to_string())
+            read_for_edit(dir.to_string_lossy().into_owned(), "README.md".to_string())
                 .unwrap();
         assert!(matches!(result, EditRead::Ready { text } if text == "root document"));
         fs::remove_dir_all(dir).unwrap();
@@ -1310,9 +1319,9 @@ mod tests {
         let folder = root.join(".doggies/index");
         fs::create_dir_all(&folder).unwrap();
         let read = || {
-            read_project_file_for_edit_inner(
-                root.to_str().unwrap(),
-                ".doggies/index/work/ALL_INDEX.md",
+            read_for_edit(
+                root.to_string_lossy().into_owned(),
+                ".doggies/index/work/ALL_INDEX.md".into(),
             )
         };
         assert!(matches!(read(), Ok(EditRead::Missing)));
