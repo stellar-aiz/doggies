@@ -60,12 +60,18 @@ export type AppDiagnostic = {
   // チャットのメンションの見張り（react watch）と返信（#177）。started / exited = watch の起動と終わり（expected は
   // こちらが止めた、auto_restart は予定外の終わりの 1 分後の起動し直し）、state は終わる前の最後の状態。件数と所要時間
   // だけで、本文・名前・ID・connector 名・失敗の文は載せない（それらは watch・reply の RunLog）。list_failed は一覧を読めなかった、
-  // list_partial は読めなかった connector がある（読めた行は出した）。手引きは core/doctor/shared/react.md。
-  mention_action?: 'started' | 'exited' | 'stopped' | 'resumed' | 'save_failed' | 'list_failed' | 'list_partial' | 'connectors_failed' | 'replied'
+  // list_partial は読めなかった connector がある（読めた行は出した）。instant_on / instant_off は利用者が即時返答を切り替えた、
+  // instant_save_failed はその切り替えを端末に覚えられなかった（save_failed は止めた案件の一覧）。started の instant は
+  // 起動したときのモード。mode_lost は watch のモードを確かめられなかったので止めた（mode_reason が理由。確認モードで起動
+  // し直す）。手引きは core/doctor/shared/react.md。
+  mention_action?: 'started' | 'exited' | 'stopped' | 'resumed' | 'save_failed' | 'list_failed' | 'list_partial' | 'connectors_failed'
+    | 'replied' | 'instant_on' | 'instant_off' | 'instant_save_failed' | 'mode_lost'
+  mode_reason?: 'write_failed' | 'no_reply' | 'mismatch'
   state?: 'watching' | 'busy' | 'not_configured' | 'blocked' | 'retrying'
   reply_action?: 'send' | 'resend' | 'delivered' | 'discard'
   expected?: boolean
   auto_restart?: boolean
+  instant?: boolean
   received_count?: number
   drafted_count?: number
   // plugin の入口（#2716）。plugin 名と動作と件数だけ。入力値・引数・パスは載せない。

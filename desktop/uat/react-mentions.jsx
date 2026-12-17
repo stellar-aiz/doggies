@@ -24,6 +24,15 @@ applyLanguage(params.get('lang') === 'en' ? 'en' : 'ja')
 if (params.get('theme') === 'dark') document.documentElement.classList.add('dark')
 document.head.insertAdjacentHTML('beforeend', '<style>*,*::before,*::after{animation:none!important;transition:none!important}</style>')
 const PROJECT = '/tmp/react-mentions-uat/sample'
+// 即時返答の場面は、端末に覚えたモードから描く（provider が読む localStorage）
+if (scene === 'instant' || scene === 'instant-review') localStorage.setItem('doggies.react-mentions.instant', JSON.stringify([PROJECT]))
+else localStorage.removeItem('doggies.react-mentions.instant')
+localStorage.removeItem('doggies.react-mentions.stopped')
+/** ボタンが出るまで待って押す。Radix の Tabs は mousedown で切り替わる。 */
+const pressWhenReady = (find, press = (el) => el.click()) => {
+  const timer = setInterval(() => { const el = find(); if (el) { clearInterval(timer); press(el) } }, 100)
+  return () => clearInterval(timer)
+}
 
 function Header() {
   const todo = useReactMentions()?.projects[PROJECT]?.mentions.filter(needsUser).length ?? 0
@@ -42,7 +51,14 @@ function Header() {
 function Scene() {
   const { start } = useListenSession()
   useEffect(() => {
-    if (scene === 'standby') return
+    if (scene === 'instant-ask') {
+      return pressWhenReady(() => [...document.querySelectorAll('[role="tab"]')].find((b) => b.textContent === uiT('すぐ返信する')),
+        (el) => el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })))
+    }
+    if (scene === 'instant-review') {
+      return pressWhenReady(() => [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('予算の上限はいくら？')))
+    }
+    if (scene === 'standby' || scene === 'instant') return
     start({ repoRoot: '.', projectDir: PROJECT, projectName: 'サンプル案件', language: 'ja' })
     if (scene !== 'review') return
     const timer = setInterval(() => {

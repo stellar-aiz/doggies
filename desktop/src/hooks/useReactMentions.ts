@@ -28,6 +28,9 @@ export type ProjectMentions = {
 
 export type ReactMentionsContextType = {
   projects: Record<string, ProjectMentions>
+  /** 即時返答（確かめずに送る）にしている案件。この端末の案件ごとに覚える。 */
+  instant: readonly string[]
+  setInstant: (projectDir: string, instant: boolean) => void
   /** 案件を開いた。起動してから一度でも開いた案件の watch を起動し、一覧を読み直す。 */
   open: (projectDir: string) => void
   /** 止める・再開する。この端末の案件ごとに覚える。再開は、続けて落ちて止まった watch の起動し直しも兼ねる。 */

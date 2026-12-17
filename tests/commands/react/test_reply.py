@@ -130,7 +130,7 @@ def test_two_sends_at_once_post_once(desk: Desk) -> None:
         record: dict[str, Any] = {}
         try:
             return mention_reply._act(desk.chat.project, "chat", desk.path.stem, row["sha256"], "send", DRAFT, record)
-        except mention_reply._Refused as exc:
+        except mention_reply.Refused as exc:
             return exc.reason
 
     with ThreadPoolExecutor(4) as pool:

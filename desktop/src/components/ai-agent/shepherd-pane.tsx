@@ -1418,6 +1418,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
 
               {projectPath && reactMentions && projectMentions?.watch && (
                 <MentionWatchBar watch={projectMentions.watch}
+                  instant={reactMentions.instant.includes(projectPath)}
+                  onInstantChange={(on) => reactMentions.setInstant(projectPath, on)}
                   onStop={() => reactMentions.setStopped(projectPath, true)}
                   onResume={() => reactMentions.setStopped(projectPath, false)} />
               )}

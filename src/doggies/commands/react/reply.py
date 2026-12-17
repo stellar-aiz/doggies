@@ -31,7 +31,7 @@ from rich.markup import escape
 from doggies.commands.console_encoding import MARK_NG, MARK_OK, pin_utf8_streams
 from doggies.commands.jsonl_wire import write_utf8_line
 from doggies.commands.react.outgoing import ANSWER_LIMIT, rejection, visible
-from doggies.commands.react.watch import LOCK_KIND, mention_key
+from doggies.commands.react.watch import LOCK_KIND, SHOWN_HELD, mention_key
 from doggies.commands.session_lock import SessionBusy, SessionLockError, acquire_session_lock
 from doggies.services.connector_mentions import (
     MAX_ATTEMPTS,
@@ -81,7 +81,7 @@ _TOLD = {
 }
 
 
-class _Refused(Exception):
+class Refused(Exception):
     """行わなかった理由の名前（:data:`_TOLD` のキーか connector の分類）。``told`` は画面の文。"""
 
     def __init__(self, reason: str, told: str = "") -> None:
@@ -148,6 +148,8 @@ def _row(project: Path, entry: ConnectorEntry, item: Stored) -> dict[str, Any] |
         "sent_text": _str(answer.get("sent_text")),
         "sources": _strings(answer.get("sources")),
         "reason": _str(answer.get("reason")),
+        # 即時返答：sent = 確かめずに送った、ほかは送らずに確認に回した理由（watch の SHOWN_HELD）
+        "auto": auto if (auto := answer.get("auto")) == "sent" or auto in SHOWN_HELD else None,
     }
 
 
@@ -203,14 +205,14 @@ def run_reply(
     text = _read_text(json_output) if action in ("send", "resend") else ""
     record: dict[str, Any] = {"connector": connector, "mention": mention_id, "action": action, "auto": False}
     started = time.monotonic()
-    refused: _Refused | None = None
+    refused: Refused | None = None
     status = None
     with RunLog(cwd=project, dog="react", run_kind="reply") as runlog:
         try:
             status = _act(project, connector, mention_id, sha256, action, text, record)
             if status == "unconfirmed":
-                refused = _Refused("unconfirmed")
-        except _Refused as exc:
+                refused = Refused("unconfirmed")
+        except Refused as exc:
             refused = exc
         record |= {
             "status": status,
@@ -257,55 +259,72 @@ def _act(
     record: dict[str, Any],
     connection: str | None = None,
 ) -> str:
-    """操作を 1 つ行い、行った後の状態を返す。行わなかったときは :class:`_Refused`。
-
-    ``connection`` は人が確かめずに送るときだけ渡す、受け取ったときの宛先の照合値（宛先が変わっていれば送らない）。
-    """
+    """操作を 1 つ行い、行った後の状態を返す。行わなかったときは :class:`Refused`。"""
     entry, item = _find(project, connector, mention_id, sha256)
+    try:
+        with acquire_session_lock(project, _lock_key(item.found.path), dog=LOCK_KIND):
+            return act_locked(project, entry, item, action, text, record, connection)
+    except SessionBusy as exc:
+        raise Refused("busy") from exc
+    except SessionLockError as exc:
+        raise Refused("lock_failed", f"メンションの鍵を取れません（{exc}）") from exc
+
+
+def act_locked(
+    project: Path,
+    entry: ConnectorEntry,
+    item: Stored,
+    action: str,
+    text: str,
+    record: dict[str, Any],
+    connection: str | None = None,
+    dog: str | None = None,
+) -> str:
+    """メンションの鍵を持った呼び手が、操作を 1 つ行う。
+
+    ``react watch`` の即時返答は、下書きを書いてから送るまで鍵を放さないので、これを直接呼ぶ。
+
+    ``connection`` は人が確かめずに送るときだけ渡す、送る先として控えた宛先の照合値（宛先が変わっていれば送らない）。
+    ``dog`` は投稿に出す答えた犬（即時返答で渡す。案内なら空。省けば答えのファイルの ``dog``）。
+    """
     sending = action in ("send", "resend")
     text = visible(text)
     if sending:
         if action == "send" and item.expired:
-            raise _Refused("expired")
+            raise Refused("expired")
         if (reason := rejection(text, limit=ANSWER_LIMIT)) is not None:
-            raise _Refused(reason)
+            raise Refused(reason)
     target = answer_path(item.found.path)
 
     def store(answer: dict[str, Any], **fields: Any) -> None:
         write_answer(target, {**answer, **fields})
 
-    try:
-        with acquire_session_lock(project, _lock_key(item.found.path), dog=LOCK_KIND):
-            answer = _answer_for(target, action)
-            record["edited"] = sending and text != answer.get("answer")
-            if not sending:
-                status = "sent" if action == "delivered" else "discarded"
-                _before(store, answer, status=status, handled_at=_now())
-                return status
-            _before(store, answer, status="sending", sent_text=text, auto=record.get("auto", False), handled_at=_now())
-            # 確かめ直して送り、また届かなかったときは、一覧から消えないように元の状態に戻す
-            undone = "draft" if action == "send" else "unconfirmed"
-            return _send(project, entry, item, text, {**answer, "status": undone}, store, record, connection)
-    except SessionBusy as exc:
-        raise _Refused("busy") from exc
-    except SessionLockError as exc:
-        raise _Refused("lock_failed", f"メンションの鍵を取れません（{exc}）") from exc
+    answer = _answer_for(target, action)
+    record["edited"] = sending and text != answer.get("answer")
+    if not sending:
+        status = "sent" if action == "delivered" else "discarded"
+        _before(store, answer, status=status, handled_at=_now())
+        return status
+    _before(store, answer, status="sending", sent_text=text, auto=record.get("auto", False), handled_at=_now())
+    # 確かめ直して送り、また届かなかったときは、一覧から消えないように元の状態に戻す
+    undone = "draft" if action == "send" else "unconfirmed"
+    return _send(project, entry, item, text, {**answer, "status": undone}, store, record, connection, dog)
 
 
 def _find(project: Path, connector: str, mention_id: str, sha256: str) -> tuple[ConnectorEntry, Stored]:
     """一覧に出したときと同じ中身のメンション。"""
     entry = next((e for e in providers(MENTIONS) if e.name == connector), None)
     if entry is None:
-        raise _Refused("no_connector", f"{connector} が入っていません")
+        raise Refused("no_connector", f"{connector} が入っていません")
     try:
         stored = list_mentions(project, entry)
     except ConnectorError as exc:
-        raise _Refused(exc.detail_code, exc.message) from exc
+        raise Refused(exc.detail_code, exc.message) from exc
     item = next((s for s in stored if s.found.path.stem == mention_id), None)
     if item is None:
-        raise _Refused("not_found")
+        raise Refused("not_found")
     if item.found.sha256 != sha256:
-        raise _Refused("mention_changed")
+        raise Refused("mention_changed")
     return entry, item
 
 
@@ -314,12 +333,12 @@ def _answer_for(target: Path, action: str) -> dict[str, Any]:
     try:
         answer = read_answer(target)
     except ValueError as exc:
-        raise _Refused("already_handled") from exc
+        raise Refused("already_handled") from exc
     status = (answer or {}).get("status")
     if answer is None or ("unconfirmed" if status == "sending" else status) not in _ALLOWED[action]:
-        raise _Refused("already_handled")
+        raise Refused("already_handled")
     if action == "discard" and status == "failed" and _attempts(answer) < MAX_ATTEMPTS:
-        raise _Refused("already_handled")  # まだ答えを作り直す
+        raise Refused("already_handled")  # まだ答えを作り直す
     return answer
 
 
@@ -327,7 +346,7 @@ def _before(store: Any, answer: dict[str, Any], **fields: Any) -> None:
     try:
         store(answer, **fields)
     except Exception as exc:  # noqa: BLE001 — 書けないまま送ると、二重の返事を防げない
-        raise _Refused("store_failed") from exc
+        raise Refused("store_failed") from exc
 
 
 def _send(
@@ -339,6 +358,7 @@ def _send(
     store: Any,
     record: dict,
     connection: str | None,
+    dog: str | None = None,
 ) -> str:
     """1 回だけ送る。``undone`` は、届いていないと分かったときに書き戻す答え。"""
 
@@ -353,16 +373,17 @@ def _send(
 
     auto = record.get("auto", False)
     try:
-        dog = undone.get("dog")
-        dog = dog if isinstance(dog, str) else ""
+        if dog is None:
+            stored = undone.get("dog")
+            dog = stored if isinstance(stored, str) else ""
         ref = send_reply(project, entry, item.mention, text, dog=dog, connection=connection)
     except ConnectorError as exc:  # connector を起動する前の失敗
         settle(undone)
-        raise _Refused(exc.detail_code, exc.message) from exc
+        raise Refused(exc.detail_code, exc.message) from exc
     except ConnectorCallError as exc:
         if exc.code in _NOT_DELIVERED:
             settle(undone)
-            raise _Refused(exc.code, f"送れませんでした。{exc.message}") from exc
+            raise Refused(exc.code, f"送れませんでした。{exc.message}") from exc
         record["error"] = exc.code
         settle(undone, status="unconfirmed", sent_text=text, auto=auto, handled_at=_now())
         return "unconfirmed"
