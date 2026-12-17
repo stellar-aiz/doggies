@@ -9,6 +9,9 @@ entrypoint は標準ライブラリだけを使い、要求の ``args.text``（`
 ``grandchild.pid`` に書く）。無ければ ``session.json`` を書いて成功する。``meeting_session`` は ``session.json`` を
 返し、無ければ ``login_required``。``session_mode`` が ``missing`` なら session を付けずに成功し、``not_object`` なら
 JSON のオブジェクトでない文字列を返す。
+
+``fetch``（#151）は ``settings.plan`` が指す JSON で挙動を変える: ``raw`` を ``out_dir/threads.jsonl`` にそのまま書き、
+``response`` を応答にする。``sleep`` / ``exit`` があれば、書いた後に待つ / その終了コードで終わる。
 """
 
 from __future__ import annotations
@@ -73,6 +76,17 @@ if req["operation"] == "meeting_session":
     else:
         reply(ok=True, ref=None, session=stored, message="session " + stored)
     sys.exit(0)
+
+
+if req["operation"] == "fetch":
+    with open(settings["plan"], encoding="utf-8") as fh:
+        plan = json.load(fh)
+    if plan.get("raw") is not None:
+        with open(os.path.join(args["out_dir"], "threads.jsonl"), "w", encoding="utf-8", newline="") as fh:
+            fh.write(plan["raw"])
+    time.sleep(plan.get("sleep", 0))
+    reply(**plan["response"])
+    sys.exit(plan.get("exit", 0))
 
 
 if mode == "timeout":

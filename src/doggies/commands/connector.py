@@ -1,4 +1,4 @@
-"""``doggies connector add / list``（#2495）。
+"""``doggies connector add / list / test / setup / fetch``（#2495 / #151）。
 
 - **置き場**は ``~/.doggies/connectors/<name>/``（``services/connector_store``）。git clone して、解決した
   commit に detached で置いた作業ツリー。初期版は update / remove を持たず、導入した commit に固定する。
@@ -10,6 +10,9 @@
 ``connector test`` だけは connector を 1 回起動する（``services/connector_runtime``）。通知と同じ設定の解決を使い、
 指定した 1 つにだけ ``test`` 操作を送る（他の宛先・内蔵 Slack には送らない）。檻の中からは動かさない。
 記録は ``.doggies/logs/connector/<時刻>-test-<name>/`` の RunLog に残る。
+
+``connector fetch`` は、指定した 1 つから前回の続きの会話を取り込む（窓口は ``services/connector_conversations``）。
+記録は ``.doggies/logs/connector/<時刻>-fetch-<name>/``。
 
 出力は ``plugin`` と同じ形: ``--json`` なら stdout に 1 envelope、``connector_lifecycle`` の記録は 1 record = 1 行の
 JSON として stderr に出す（人間向けの実行では failed / skipped だけ）。desktop 経由なら applog に残る。
@@ -314,6 +317,51 @@ def run_test(name: str, project: Path, *, post: bool, json_output: bool) -> int:
         json_output=json_output,
         human=f"[green]{escape(name)} の疎通確認に成功しました[/]" + (f"（{escape(message)}）" if message else ""),
     )
+    return 0
+
+
+#: 前に取り込んだことがあるのに、続きからではなく初回として取った理由。
+_RESTARTED = {
+    "connection_changed": "connector の設定か org が前回と違うので、初回として取りました",
+    "unreadable": "前回どこまで取ったかの記録を読めないので、初回として取りました",
+}
+
+
+def run_fetch(name: str, project: Path, *, json_output: bool) -> int:
+    """``name`` の connector から、前回の続きから今までに増えた会話を ``project`` に取り込む（#151）。"""
+    from doggies.services.connector_conversations import fetch_conversations
+    from doggies.services.runlog import RunLog
+
+    try:
+        entry = _installed_entry(name)
+    except ConnectorError as exc:
+        return report_error(exc, json_output=json_output)
+    with RunLog(cwd=project, dog="connector", run_kind=f"fetch-{name}") as runlog:
+        try:
+            fetched = fetch_conversations(project, entry, dog="connector")
+        except ConnectorError as exc:
+            runlog.mark_failed(exc.detail_code)
+            return report_error(exc, json_output=json_output)
+    span = f"{fetched.range['from']}〜{fetched.range['to']}"
+    if fetched.path is None:
+        human = f"[green]{escape(name)} に増えた会話はありませんでした[/]（{span}）"
+    else:
+        human = (
+            f"[green]{escape(name)} から {fetched.threads} スレッド（{fetched.messages} 件）を取り込みました[/]"
+            f"（{span}）\n{escape(str(fetched.path))}"
+        )
+    if fetched.start in _RESTARTED:
+        human += f"\n[yellow]{_RESTARTED[fetched.start]}。これより前の会話は抜けていることがあります[/]"
+    payload = {
+        "connector": name,
+        "project": str(project),
+        "start": fetched.start,
+        "threads": fetched.threads,
+        "messages": fetched.messages,
+        "range": fetched.range,
+        "path": str(fetched.path) if fetched.path is not None else None,
+    }
+    _emit("connector_fetched", payload, json_output=json_output, human=human)
     return 0
 
 
