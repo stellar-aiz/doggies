@@ -135,7 +135,9 @@ describe("到達と再訪（#237 AC-1）", () => {
 
   it("整備中（時期を尋ねない）・無効設定（due=false）では提案を判定せず、表示のための読み取りは 1 回で、sniff は起動しない", async () => {
     mount()
-    act(() => doberman().startManualPatrol("/a")) // 手動の整備は提案の要否を 1 回判定する（#249 AC-3）
+    act(() => { doberman().startManualPatrol("/a") }) // 手動の整備は提案を判定しない（Issue #315）
+    expect(mock.proposals).toEqual([])
+    act(() => doberman().startProposalCheck("/a")) // 提案だけの確認は 1 回判定する
     expect(mock.proposals.map(({ projectDir, trigger }) => [projectDir, trigger])).toEqual([["/a", "manual"]])
     arrive("/a")
     expect(mock.due).toHaveLength(0)
@@ -143,7 +145,7 @@ describe("到達と再訪（#237 AC-1）", () => {
     expect(mock.proposals).toHaveLength(1)
     await act(async () => { lastOf(mock.proposals, "/a").answer.resolve(proposalOf("ok")) })
     await settle()
-    expect(readsOf("/a")).toHaveLength(1) // 手動の判定は読み直しを足さない（整備の終わりに 1 回、#237）
+    expect(readsOf("/a")).toHaveLength(1) // 提案の確認は読み直しを足さない（答えが返事待ちと字数を運ぶ、#237）
     arrive("/b")
     await answerDue("/b", "disabled")
     await waitFor(() => expect(readsOf("/b")).toHaveLength(1))

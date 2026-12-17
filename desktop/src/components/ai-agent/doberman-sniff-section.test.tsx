@@ -153,17 +153,17 @@ describe("整備の欄（#3208）。手動の入口は「今すぐ整備する�
     expect(screen.getByText("議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。")).toBeTruthy()
   })
 
-  it("AC-6: 目次も問題も無く、整理ルールもあれば、対象の行を出さない（「今すぐ整備する」だけが残る、#226）", async () => {
+  it("AC-6: 目次も問題も無く、整理ルールもあれば、対象の行を出さない（「今すぐ整備する」と「提案を確認する」だけが残る、#226・Issue #315）", async () => {
     mount()
     await waitFor(() => expect(mock.statusCalls).toBe(1))
-    expect(rowNames()).toEqual(["整備の状況"])
+    expect(rowNames()).toEqual(["整備の状況", "キーコンテクスト"])
   })
 
   it("#237 AC-5: 読み取りが届かないうちは対象の行・整理ルールの行を出さない", async () => {
     mock.manual = true
     mount()
     await waitFor(() => expect(mock.statusCalls).toBe(1))
-    expect(rowNames()).toEqual(["整備の状況"])
+    expect(rowNames()).toEqual(["整備の状況", "キーコンテクスト"])
   })
 })
 
@@ -292,7 +292,7 @@ describe("目次を開く（#3608）", () => {
     mock.overview = overviewOf({ indexes: [] })
     mount()
     await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
-    expect(rowNames()).toEqual(["整備の状況"])
+    expect(rowNames()).toEqual(["整備の状況", "キーコンテクスト"])
   })
 
   it("英語の表示: 目次を開くボタンを英語で出す", async () => {

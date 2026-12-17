@@ -133,6 +133,11 @@ export type DobermanChatContextType = {
    */
   startManualPatrol: (projectDir: string) => DobermanManualStart
   /**
+   * 「提案を確認する」（Issue #315）。基本文脈の更新・整理の提案が要るかを 1 回判定し、要れば裏で作る。資料の整備は
+   * 起動せず、整備の 1 回にも含めない（stopAutoPatrol では止まらない）。判定の途中・生成中なら何もしない（予約しない）。
+   */
+  startProposalCheck: (projectDir: string) => void
+  /**
    * projectDir → 直近の一括整備（#235）。到達時の判定（`patrol --due` の last）と一括整備の終わりから得る。判定は同じ
    * 案件の整備の 1 回目の処理なので（#257）、後から届いた判定の答えが新しい記録を戻すことはない。
    */

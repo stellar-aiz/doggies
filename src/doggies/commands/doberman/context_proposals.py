@@ -32,14 +32,18 @@ NAME = "context-proposals.json"
 PROPOSAL_DIAGNOSTICS = {
     "context_proposal_generation": (("chat_key",), ("count",), (), False),
     # 開いたときの判定の結果（status: baseline・no_proposal・checking・waiting）と、何から呼ばれたか
-    # （trigger: due は案件に着いたときの ``patrol --due``、manual は「今すぐ整備する」、reply は返事待ちの案への
-    # 回答の後、#249・#258）。waiting は返事待ちの案（更新案・いまの版の整理案）があるので、議事録を読まず
+    # （trigger: due は案件に着いたときの ``patrol --due``、manual は利用者が押した「提案を確認する」（Issue #315。
+    # 「今すぐ整備する」は提案を判定しない）、reply は返事待ちの案への回答の後、#249・#258）。
+    # waiting は返事待ちの案（更新案・いまの版の整理案）があるので、議事録を読まず
     # 新しい案を作らなかった。
     # 回答の後の判定（#258）は Desktop の applog ``[doberman-auto-patrol]`` の
     # ``context_proposal trigger=reply reason=…`` で起こした経路を読む: 会話の返事の applied・dismissed、整備カードの
     # 見送りの dismiss_button、整理案への最初の返事の
     # tidy_answered。``started`` は判定を起動した、``skipped=running`` は生成中の会話があるので起動も予約もしなかった
     # （未処理の議事録は次の判定が拾う）。CLI 側はこの行の trigger が reply になる。
+    # 「提案を確認する」は同じ applog の ``context_proposal trigger=manual …``（Issue #315）。途中の判定（判定の開始から
+    # 割り当てた会話の起動まで）があるとき、manual は ``skipped=judging`` で起動せず、reply と到達（``arrived``）は
+    # ``waited=judging`` を残して終わるのを待ってから起動する（重ねると先に割り当てた会話が台帳から外れる）。
     "context_proposal_check": (("status", "trigger"), (), (), False),
     "context_proposal_no_change": (("chat_key",), ("count",), (), False),
     "context_proposal_baseline": ((), ("count",), (), False),
@@ -270,7 +274,7 @@ def _blocked(project: Path, state: dict, version: str | None = None) -> bool:
 def start(project: Path) -> dict:
     """Establish the baseline or assign a restricted chat to new input, then decide on a tidy chat (#3735).
 
-    到達（``patrol --due``）・手動の整備・返事待ちの案への回答の後が、同じこの判定を使う（#258）。返事待ちの案
+    到達（``patrol --due``）・「提案を確認する」・返事待ちの案への回答の後が、同じこの判定を使う（#258）。返事待ちの案
     （更新案・いまの版の整理案）があれば、議事録を読まず、どちらの案も新しく作らない（status ``waiting``）。無ければ
     新しい議事録の更新案を、文字数上限を超えた版の整理案より先に割り当てる。同じ入力の試行回数の上限は持たない。
     生成に失敗した入力は、次の判定で割り当て直す（#249）。
@@ -780,7 +784,7 @@ def run_dismiss(directory: str, chat_key: str, revision: str) -> None:
 
 
 def run_start(directory: str, *, trigger: str = "manual") -> None:
-    """``doberman context-proposal``: 手動の整備のときと、返事待ちの案への回答の後（``--trigger reply``）の判定。
+    """``doberman context-proposal``: 「提案を確認する」と、返事待ちの案への回答の後（``--trigger reply``）の判定。
 
     案件に着いたときの判定は ``patrol --due`` が同じ :func:`start` を呼ぶ（#249）。ここは 60 分・自動整備の設定・
     当日停止を見ず、確認の時刻も記録しない。``trigger`` はログで起動の理由を分けるだけで、判定は変えない（#258）。

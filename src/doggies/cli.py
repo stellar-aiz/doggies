@@ -1641,7 +1641,7 @@ def doberman_overview(dir: str, json_output: bool) -> None:
     "--trigger",
     type=click.Choice(["manual", "reply"]),
     default="manual",
-    help="起動の理由（ログだけを分け、判定は同じ）。reply は返事待ちの案への回答の後（#258）。",
+    help="起動の理由（ログだけを分け、判定は同じ）。manual は「提案を確認する」、reply は返事待ちの案への回答の後。",
 )
 def doberman_context_proposal(dir: str, dismiss_chat_key: str | None, revision: str | None, trigger: str) -> None:
     """Reserve a new proposal conversation when its project needs one, or dismiss the waiting one.
