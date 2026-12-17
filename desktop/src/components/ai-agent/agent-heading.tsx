@@ -25,11 +25,11 @@ export function AgentHeading({ agent, className }: { agent: AgentKind; className
 }
 
 /** 「おすすめ操作」の見出し（#2271）と一覧の枠。中身（行）と表示条件は画面が決める。 */
-export function SuggestionSection({ headingRef, className, children }: { headingRef?: Ref<HTMLHeadingElement>; className?: string; children: ReactNode }) {
+export function SuggestionSection({ headingRef, className, children, showHeading = true }: { showHeading?: boolean; headingRef?: Ref<HTMLHeadingElement>; className?: string; children: ReactNode }) {
   useUiTranslation()
   return (
     <>
-      <h3 ref={headingRef} tabIndex={-1} className="px-2 pb-2 text-sm font-medium">{uiT("おすすめ操作")}</h3>
+      {showHeading && <h3 ref={headingRef} tabIndex={-1} className="px-2 pb-2 text-sm font-medium">{uiT("おすすめ操作")}</h3>}
       <ul aria-label={uiT("おすすめ操作一覧")} className={className}>{children}</ul>
     </>
   )

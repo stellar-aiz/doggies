@@ -144,26 +144,26 @@ describe("整備の欄（#3208）。手動の入口は「今すぐ整備する�
     await waitFor(() => expect(mock.statusCalls).toBe(1))
     const section = screen.getByRole("region", { name: "整備" })
     // 起動の操作は「今すぐ整備する」だけ（キーコンテクスト・整理ルールの操作は起動ではない）。
-    expect(within(section).getAllByRole("button").map(button => button.textContent).filter(text => /整備/.test(text ?? ""))).toEqual(["今すぐ整備する"])
+    expect(within(section).getAllByRole("button").map(button => button.getAttribute("aria-label") ?? button.textContent).filter(text => /整備/.test(text ?? ""))).toEqual(["今すぐ整備する"])
     expect(screen.queryByRole("button", { name: "整備する" })).toBeNull()
     expect(screen.queryByRole("group", { name: "1 回の件数" })).toBeNull()
     expect(screen.queryByText(/最大 \d+ 件/)).toBeNull()
     expect(screen.queryByText(/目次を作り直します/)).toBeNull()
     // 押す前に、対象・AI の利用・ファイルの移動を読める。
-    expect(screen.getByText("議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。")).toBeTruthy()
+    expect(screen.getByText("AI が議事録・作業・データを整備します。整理ルールに沿ってファイルを移動する場合があります。")).toBeTruthy()
   })
 
   it("AC-6: 目次も問題も無く、整理ルールもあれば、対象の行を出さない（「今すぐ整備する」と「提案を確認する」だけが残る、#226・Issue #315）", async () => {
     mount()
     await waitFor(() => expect(mock.statusCalls).toBe(1))
-    expect(rowNames()).toEqual(["整備の状況", "キーコンテクスト"])
+    expect(rowNames()).toEqual([])
   })
 
   it("#237 AC-5: 読み取りが届かないうちは対象の行・整理ルールの行を出さない", async () => {
     mock.manual = true
     mount()
     await waitFor(() => expect(mock.statusCalls).toBe(1))
-    expect(rowNames()).toEqual(["整備の状況", "キーコンテクスト"])
+    expect(rowNames()).toEqual([])
   })
 })
 
@@ -195,7 +195,7 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
     expect(within(row).getByText("整理ルール（MAINTENANCE.md）を使えないため、この対象を整備できません。")).toBeTruthy()
     expect(within(row).getByText(`${WORK_MAINTENANCE}（${RESERVED}）`)).toBeTruthy()
     expect(within(row).getByText("場所: folders.1.name")).toBeTruthy()
-    expect(within(row).getByText("別のフォルダ名は、おすすめ操作の「フォルダの整理のしかたを決める」からドーベルマンに相談できます。")).toBeTruthy()
+    expect(within(row).getByText("別のフォルダ名は、「資料」の「フォルダの整理のしかたを決める」からドーベルマンに相談できます。")).toBeTruthy()
     expect(within(row).queryByRole("button", { name: "整備する" })).toBeNull()
     expect(screen.queryByRole("listitem", { name: "議事録" })).toBeNull()
   })
@@ -292,7 +292,7 @@ describe("目次を開く（#3608）", () => {
     mock.overview = overviewOf({ indexes: [] })
     mount()
     await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
-    expect(rowNames()).toEqual(["整備の状況", "キーコンテクスト"])
+    expect(rowNames()).toEqual([])
   })
 
   it("英語の表示: 目次を開くボタンを英語で出す", async () => {
@@ -479,7 +479,7 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
   })
 })
 
-/** 整備の欄の行の名前（#226 で「整備の状況」の行は常にある）。直近の一括整備の欄の対象の結果は数えない。 */
+/** 整備の欄の行の名前。直近の一括整備の欄の対象の結果は数えない。 */
 function rowNames() {
   return screen.queryAllByRole("listitem").filter(item => !item.closest('[role="group"]')).map(item => item.getAttribute("aria-label"))
 }
@@ -493,8 +493,8 @@ describe("今すぐ整備する（#226）", () => {
     nothingToDo()
     mount()
     await waitFor(() => expect(mock.statusCalls).toBe(1))
-    const row = screen.getByRole("listitem", { name: "整備の状況" })
-    expect(within(row).getByText("議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。")).toBeTruthy()
+    const row = screen.getByRole("region", { name: "整備" })
+    expect(within(row).getByText("AI が議事録・作業・データを整備します。整理ルールに沿ってファイルを移動する場合があります。")).toBeTruthy()
     await press()
     expect(screen.queryByRole("dialog")).toBeNull()
     expect(mock.autoPatrols.map(run => run.manual)).toEqual([true])
@@ -826,7 +826,7 @@ describe("直近の一括整備の結果（#235）", () => {
   /** 例外で出てよいのは「整備済み」を含まない主表示だけ。 */
   const headline = () => ["整備中", "停止中…", "確認待ち", "整備済み"].filter(text => screen.queryByText(text))
 
-  it("#260 AC-1: 整備中 → 確認待ち → 整備済みの順に優先し、主操作は最大 1 つ。終了後は案か手動整備へ進める", async () => {
+  it("#317 整備中も両案を開け、完了後も総合判定は出さない", async () => {
     mock.due = { due: true, reason: "changed", last: runOf({ targets: allDone }) }
     mock.overview = { ...overviewOf(), waiting: waitingFor("proposal", "tidy") }
     mountArrived()
@@ -836,7 +836,8 @@ describe("直近の一括整備の結果（#235）", () => {
     expect(primary().filter(text => text !== "go-project" && text !== "go-other")).toEqual([])
     expect(screen.queryByRole("button", { name: "提案を見送る" })).toBeNull()
     finishAuto(runOf({ targets: allDone }))
-    await waitFor(() => expect(headline()).toEqual(["確認待ち"]))
+    await waitFor(() => expect(primary()).toEqual(["提案を見る"]))
+    expect(screen.getByText("確認依頼")).toBeTruthy()
     expect(primary()).toEqual(["提案を見る"])
     expect(screen.getByRole("button", { name: "整理の提案を見る" })).toBeTruthy()
     expect((screen.getByRole("button", { name: "今すぐ整備する" }) as HTMLButtonElement).disabled).toBe(false)
@@ -845,7 +846,8 @@ describe("直近の一括整備の結果（#235）", () => {
     mock.overview = overviewOf()
     mountArrived()
     await arrive()
-    await waitFor(() => expect(headline()).toEqual(["整備済み"]))
+    await waitFor(() => expect(screen.getByRole("button", { name: "今すぐ整備する" }).hasAttribute("disabled")).toBe(false))
+    expect(headline()).toEqual([])
     expect(primary()).toEqual([])
     expect(screen.getByRole("button", { name: "今すぐ整備する" })).toBeTruthy()
     expect((await lastGroup()).closest("details")!.open).toBe(false)
@@ -872,7 +874,8 @@ describe("直近の一括整備の結果（#235）", () => {
     mock.due = notDue(runOf({ targets: allDone }))
     mountArrived()
     await arrive()
-    await waitFor(() => expect(headline()).toEqual(["整備済み"]))
+    await waitFor(() => expect(screen.getByRole("button", { name: "今すぐ整備する" }).hasAttribute("disabled")).toBe(false))
+    expect(headline()).toEqual([])
     let answer: (value: DueAnswer) => void = () => {}
     mock.due = new Promise<DueAnswer>(resolve => { answer = resolve })
     mock.dueFor["/other"] = notDue(null)
@@ -881,7 +884,8 @@ describe("直近の一括整備の結果（#235）", () => {
     expect(screen.getByText("整備の状況を確認しています。終わると「今すぐ整備する」を押せます。")).toBeTruthy()
     expect((screen.getByRole("button", { name: "今すぐ整備する" }) as HTMLButtonElement).disabled).toBe(true)
     await act(async () => answer(notDue(runOf({ targets: allDone }))))
-    await waitFor(() => expect(headline()).toEqual(["整備済み"]))
+    await waitFor(() => expect(screen.getByRole("button", { name: "今すぐ整備する" }).hasAttribute("disabled")).toBe(false))
+    expect(headline()).toEqual([])
     fireEvent.click(screen.getByRole("button", { name: "今すぐ整備する" }))
     expect(headline()).toEqual(["整備中"])
   })

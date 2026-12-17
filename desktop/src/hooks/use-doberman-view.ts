@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react"
-import { targetProblem, type DobermanKeyContextSize, type DobermanOverview, type DobermanProposalCheck, type DobermanProposalLedger } from "@/lib/doberman"
+import type { DobermanKeyContextSize, DobermanOverview, DobermanProposalCheck, DobermanProposalLedger } from "@/lib/doberman"
 import { jobRunning, proposalRevisionOf, type DobermanJob, type DobermanTurn } from "@/lib/doberman-jobs"
 import { pendingRequests, useDobermanChat, type DobermanChatContextType, type DobermanPendingRequest } from "@/hooks/useDobermanChat"
 
@@ -77,20 +77,13 @@ export type DobermanProposalNote = "tidying" | "tidy_failed" | "tidy_stopped" | 
  * 保存する状態ではなく、実行中の整備・直近の記録・台帳・会話の job から毎回導出する。
  */
 export type DobermanSituation = {
-  /**
-   * 主表示。maintaining（整備中）→ awaiting（確認待ち）→ maintained（整備済み）の順に優先する。maintained は直近の
-   * 整備が提案の処理まで含めて成功し、確認待ちの案が無いことを確かめられたときだけ。どれでもなければ無く、画面は状況だけを示す。
-   */
-  headline?: "maintaining" | "awaiting" | "maintained"
   /** 返事待ちの案。先頭が主操作の相手。 */
   requests: DobermanPendingRequest[]
   /**
    * 提案の判定と作成の案内（整理案 → 更新案の順）。返事待ちの案は requests が示すので含めない。none（案なし）は、判定がそう答え、ほかの案も
-   * 到達時の問い合わせも残っていないときだけ。整備済みなら言い直さず、問い合わせや本体が失敗・停止で終わったときは言い切らない。
+   * 到達時の問い合わせも残っていないときだけ。
    */
   proposalNotes: DobermanProposalNote[]
-  /** 到達時の問い合わせ中。前回の記録を今の結果として見せず、手動の整備も受け付けない（終われば押せる）。 */
-  checking: boolean
   /**
    * 「提案を確認する」を押せるか（Issue #315）。到達時の問い合わせ中・提案の判定中・案の作成中・返事待ちの案があるときは
    * 押せない（返事待ちがあれば CLI は新しい案を作らない）。資料の整備中かは見ない。
@@ -103,7 +96,7 @@ export type DobermanSituation = {
 }
 
 type SituationFacts = Pick<DobermanChatContextType,
-  "jobs" | "pending" | "generating" | "dismissing" | "proposalStatus" | "tidyStatus" | "autoPatrols" | "lastPatrols" | "overviews">
+  "jobs" | "pending" | "generating" | "dismissing" | "proposalStatus" | "tidyStatus" | "lastPatrols">
 
 export function situationOf(facts: SituationFacts, dir: string): DobermanSituation {
   const proposal = facts.proposalStatus[dir]
@@ -120,27 +113,18 @@ export function situationOf(facts: SituationFacts, dir: string): DobermanSituati
     ?? (pendingKey && facts.pending[pendingKey] ? pendingKey : Object.values(facts.jobs).find(replying)?.chatKey)
   const dismissBlock = facts.dismissing[dir] ? "dismissing" : worker ? "working" : undefined
 
-  // 整備済みは、本体・更新案・整理案の 3 つの終わり方に問題が無く、確認待ちの案も無いと分かるときだけ。
-  const targets = last?.run?.outcome === "done" ? Object.values(last.run.targets) : []
-  const bodyDone = !checking && !last?.failed && !last?.external && targets.length > 0 && !targets.some(targetProblem)
-  // 更新案が無いと言えるのは、判定がそう答えたか、判定は無いが台帳を読み終えたとき。整理案は、あれば値がある。
-  const proposalDone = proposal ? proposal.status === "no_proposal" || proposal.status === "baseline" : !!facts.overviews[dir]
-  const headline = facts.autoPatrols[dir] ? "maintaining" : requests.length > 0 ? "awaiting" : bodyDone && proposalDone && !tidy ? "maintained" : undefined
-
   const proposalNotes: DobermanProposalNote[] = []
   if (tidy?.status === "checking") proposalNotes.push("tidying")
   else {
     if (tidy?.status === "failed") proposalNotes.push("tidy_failed")
     if (tidy?.status === "stopped") proposalNotes.push("tidy_stopped")
     if (proposal?.status === "no_proposal") {
-      if (!tidy && !checking && !last?.failed && !last?.ended && headline !== "maintained") proposalNotes.push("none")
+      if (!tidy && !checking && !last?.failed && !last?.ended) proposalNotes.push("none")
     } else if (proposal && proposal.status !== "reply_pending") proposalNotes.push(proposal.status)
   }
   return {
-    headline,
     requests,
     proposalNotes,
-    checking,
     canCheckProposals: !checking && requests.length === 0 && proposal?.status !== "checking" && tidy?.status !== "checking",
     dismissBlock,
     replyBlock: (chatKey, turns) => {
