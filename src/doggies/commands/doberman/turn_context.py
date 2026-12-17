@@ -36,19 +36,33 @@ def _review_section(digests: digest.Digests) -> str:
     return section
 
 
+# 最初のターンに前置する手順。鍵は RunLog の ``key_context_size`` の ``procedure`` に残る名前。
+_PROCEDURES = {"tidy": procedures.TIDY_KEY_CONTEXT, "create": procedures.CREATE_KEY_CONTEXT}
+
+
+def _procedure(over: bool, missing: bool, allowed: bool) -> str:
+    """前置する手順の名前（無ければ ``none``）。1 ターンに 1 つで、上限を超えていれば整理を先にする。"""
+    if not allowed:
+        return "none"
+    if over:
+        return "tidy"
+    return "create" if missing else "none"
+
+
 def _build_turn_prompt(
     prompt: str,
     project_dir: Path,
     resume_session_id: str | None,
     digests: digest.Digests | None = None,
     *,
-    tidy: bool = True,
+    with_procedures: bool = True,
 ) -> str:
     """基本文脈は初回のみ、メモリの入口と未確認議事録の要点は継続会話でも前置する。
 
     メモリ本文は必要時にモデルが読む。未作成の基本文脈は従来どおり省略する。
-    字数と文字数上限は毎ターン前置し、最初のターンで上限を超えていて ``tidy`` なら整理の手順も前置する（#3677）。
-    自動の更新案は ``tidy=False`` で、字数だけを受け取る（#3732）。
+    字数と文字数上限は毎ターン前置し、最初のターンで上限を超えていれば整理の手順も前置する（#3677）。
+    超えておらず、charter・stakeholder のどちらかが無ければ、新しく作るときの決まりを前置する（Issue #296）。
+    自動の更新案は ``with_procedures=False`` で、字数だけを受け取る（#3732）。
     """
     memory = discovery(project_dir)
     if memory:
@@ -56,18 +70,18 @@ def _build_turn_prompt(
     sections = []
     own, unreadable = context_files.read_own(project_dir)
     files = own | context_files.read_files(project_dir, _TEAM_GLOBS)[0]
+    measured = context_files.size(own, unreadable)
+    first = resume_session_id is None
+    procedure = _procedure(measured["over"], context_files.missing_own(own, unreadable), with_procedures and first)
     if files or unreadable:
-        measured = context_files.size(own, unreadable)
-        first = resume_session_id is None
-        tidy = tidy and first and measured["over"]
         if first and files:
             sections.append(f"# プロジェクト文脈（{KEY_CONTEXT_DIR.as_posix()}/）\n{_join(files)}")
         sections.append(_size_section(measured))
-        if tidy:
-            sections.append(procedures.TIDY_KEY_CONTEXT)
-        if (log := current_runlog()) is not None:
-            turn = {"turn": "first" if first else "continued", "procedure": "tidy" if tidy else "none"}
-            context_files.log_size(log, "reframe", measured, **turn)
+    if procedure != "none":
+        sections.append(_PROCEDURES[procedure])
+    if (log := current_runlog()) is not None:
+        turn = "first" if first else "continued"
+        context_files.log_size(log, "reframe", measured, turn=turn, procedure=procedure)
     if digests is not None:
         sections.append(_review_section(digests))
     if not sections:
