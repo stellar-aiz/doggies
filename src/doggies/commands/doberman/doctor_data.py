@@ -43,8 +43,8 @@ Outlook のメール（``.msg``）は ``outlook`` で、本文の出どころが
 project からの相対パス（``file``）・形式・結果（``outcome``: ``ok`` か理由の名前。``excerpt`` の ``problem`` のほか、
 ファイルが無い ``not_found``、文字が 1 字も取れなかった ``no_text``）・字数・読めた範囲（``basis``: 全部なら
 ``read``、一部だけなら ``partial``、読めなければ ``name_only``・``unopened``。``truncated`` は RunLog にだけ残る）・
-全体からの取り方（``sampling``・``sampling_error``。意味は ``data_tag_excerpted`` と同じ）・例外のクラス名
-（``error``）。本文は出さない。読めなかったのは資料の状態なので失敗に数えない。場所で拒んだものは
+全体からの取り方（``sampling``・``sampling_error``）・例外のクラス名（``error``）と抜粋の件数（意味は
+``data_tag_excerpted`` と同じ）。本文は出さない。読めなかったのは資料の状態なので失敗に数えない。場所で拒んだものは
 ``context_tool_rejected`` の ``tool`` が ``data_read`` で、``reason`` は ``path_outside_data``（絶対パス・``.``・
 ``..``・空の成分・``2_Data/`` の外）・``not_a_file``・``unsafe_entry``（途中か末尾のリンク・ハードリンク・
 通常ファイルでない）。
@@ -274,8 +274,8 @@ VOCABULARY["data_index_written"] = (
 VOCABULARY["context_procedure_sent"] = (("procedure",), (), (), False)
 # 会話で指定されたデータの抜粋（Issue #304）。意味は上の docstring。
 VOCABULARY["context_data_read"] = (
-    ("format", "outcome", "basis", "sampling", "sampling_error", "error"),
-    ("chars", "elapsed_ms"),
+    ("format", "outcome", "basis", "body", "error", "sampling", "sampling_error"),
+    VOCABULARY["data_tag_excerpted"][1],  # 抜粋の数値は巡回の抜粋と同じ
     ("file",),
     False,
 )

@@ -14,7 +14,7 @@ from pptx import Presentation
 from reportlab.pdfgen import canvas
 
 from doggies.commands.doberman import context_proposals, data_read, excerpt
-from doggies.commands.doberman.context_mcp import DobermanTools, _dispatch
+from doggies.commands.doberman.context_mcp import DobermanTools, _dispatch, build_tools
 from doggies.commands.doberman.doctor import inspect_run
 from doggies.services.runlog import RunLog
 
@@ -86,7 +86,7 @@ def test_ac2_office_and_pdf_files_give_known_text_and_stay_unchanged(tmp_path, n
     assert result["ok"], result
     assert known in result["text"]
     assert result["path"] == f"2_Data/会社紹介/{name}"
-    assert result["truncated"] is False and result["sampling"] == "same_as_head"
+    assert result["truncated"] is False and result["details"]["sampling"] == "same_as_head"
     assert (_digest(target), target.stat().st_mtime_ns) == before
 
 
@@ -122,7 +122,7 @@ def test_ac3_a_long_file_is_a_partial_excerpt_with_its_sampling(tmp_path) -> Non
         "</w:body></w:document>",
     )
     result = DobermanTools(project).call("data_read", {"path": "2_Data/long.docx"})
-    assert result["ok"] and result["truncated"] is True and result["sampling"] == "head_and_windows"
+    assert result["ok"] and result["truncated"] is True and result["details"]["sampling"] == "head_and_windows"
     assert len(result["text"]) <= excerpt.MAX_CHARS
 
 
@@ -196,3 +196,12 @@ def test_proposal_and_tidy_conversations_cannot_read_data(tmp_path, monkeypatch,
     monkeypatch.setattr(context_proposals, "restriction", lambda *_: mode)
     result = DobermanTools(project, "key").call("data_read", {"path": "2_Data/a.docx"})
     assert result == {"ok": False, "reason": f"{mode}_read_only"}
+
+
+@pytest.mark.asyncio
+async def test_claude_in_process_tool_reads_data(tmp_path) -> None:
+    project = _project(tmp_path)
+    _docx(project / "2_Data/a.docx")
+    (tool,) = [tool for tool in build_tools(project) if tool.name == "data_read"]
+    result = await tool.handler({"path": "2_Data/a.docx"})
+    assert not result["is_error"] and "営業本部長" in json.loads(result["content"][0]["text"])["text"]

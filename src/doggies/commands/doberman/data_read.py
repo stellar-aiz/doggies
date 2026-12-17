@@ -15,7 +15,6 @@ Word・Excel・PowerPoint・PDF は Read では読めないので、巡回のタ
 
 from __future__ import annotations
 
-import errno
 import os
 import shutil
 import tempfile
@@ -23,36 +22,22 @@ import time
 from pathlib import Path
 
 from doggies.commands.doberman import excerpt, records
+from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.commands.doberman.data_scan import DATA_RELDIR
-from doggies.commands.session_lock import SessionLockError, pinned_directory
+from doggies.commands.doberman.maintenance_files import refusal
 from doggies.domain.doberman import data_tag
 from doggies.services.runlog import current_runlog
 
 #: 写す前に断る大きさ。形式ごとの上限で最も大きい PDF に合わせる（それより小さい形式は抜粋処理が自分で断る）。
 MAX_BYTES = excerpt.PDF_MAX_BYTES
-#: 抜粋の ``details`` のうち、会話に返す件数（ページ数・シート数など）。
-_RETURNED_DETAILS = (
-    "pages",
-    "sheets",
-    "slides",
-    "pages_read",
-    "positions",
-    "whole_chars",
-    "slides_shown",
-    "sheets_shown",
-)
 
 
 def read(project: Path, relative: str) -> dict:
     """``relative``（プロジェクト相対）の抜粋。読めなければ ``ok`` が false で ``reason`` に理由の名前。"""
-    # Path は ``./`` や重なった区切りを黙って畳むので、書かれたままの成分で確かめる
+    # Path は ``./`` や重なった区切りを黙って畳むので、書かれたままの成分で確かめる。絶対パスは先頭が空か
+    # ドライブになるのでここで落ちる
     parts = relative.replace("\\", "/").split("/")
-    if (
-        Path(relative).is_absolute()
-        or Path(relative).drive
-        or parts[0] != DATA_RELDIR.name
-        or {"", ".", ".."} & set(parts)
-    ):
+    if parts[0] != DATA_RELDIR.name or {"", ".", ".."} & set(parts):
         return _rejected("path_outside_data")
     if len(parts) < 2:
         return _rejected("not_a_file")
@@ -61,12 +46,11 @@ def read(project: Path, relative: str) -> dict:
     try:
         found = _excerpt_copy(project, path)
     except FileNotFoundError:
-        found = excerpt.Excerpt(excerpt.format_of(path.name), "", False, problem="not_found")
+        found = _failed(path, "not_found")
     except (SessionLockError, records.JournalError, OSError) as exc:
-        if isinstance(exc, (SessionLockError, records.JournalError)) or getattr(exc, "errno", None) in _LINK_ERRNOS:
+        if refusal(exc).reason == "unsafe_entry":
             return _rejected("unsafe_entry")
-        error = {"error": type(exc).__name__}
-        found = excerpt.Excerpt(excerpt.format_of(path.name), "", False, details=error, problem="unreadable")
+        found = _failed(path, "unreadable", error=type(exc).__name__)
     problem = found.problem or (None if found.text.strip() else "no_text")
     if (log := current_runlog()) is not None:
         log.event_sync(
@@ -79,40 +63,31 @@ def read(project: Path, relative: str) -> dict:
             chars=len(found.text),
             truncated=found.truncated,
             basis=data_tag.basis_of(problem, found.truncated),
-            **{key: found.details[key] for key in ("sampling", "sampling_error", "error") if key in found.details},
+            **{key: found.details[key] for key in excerpt.LOGGED_DETAILS if key in found.details},
             elapsed_ms=int((time.monotonic() - started) * 1000),
         )
-    base = {"path": relative, "format": excerpt.FORMAT_LABELS[found.format]}
+    result = {"ok": not problem, "path": relative, "format": excerpt.FORMAT_LABELS[found.format]}
     if problem:
-        return {"ok": False, "reason": problem} | base
-    details = {key: found.details[key] for key in _RETURNED_DETAILS if key in found.details}
-    return {
-        "ok": True,
-        **base,
-        "truncated": found.truncated,
-        "sampling": found.details.get("sampling"),
-        **({"sampling_error": found.details["sampling_error"]} if "sampling_error" in found.details else {}),
-        **({"details": details} if details else {}),
-        "text": found.text,
-    }
-
-
-#: リンクを辿らずに開いたときの errno。末尾のリンクは ELOOP（FreeBSD 系は EMLINK）、途中のフォルダのリンクは
-#: ``O_DIRECTORY`` で ENOTDIR。
-_LINK_ERRNOS = {errno.ELOOP, errno.EMLINK, errno.ENOTDIR}
+        return result | {"reason": problem}
+    return result | {"truncated": found.truncated, "details": found.details, "text": found.text}
 
 
 def _excerpt_copy(project: Path, path: Path) -> excerpt.Excerpt:
     with pinned_directory(project, path.parent) as (directory, fd):
         source = os.fdopen(records._open_file(directory, fd, path.name, os.O_RDONLY, check=lambda _: None), "rb")
-    with source, tempfile.TemporaryDirectory(prefix="doberman-data-read-") as scratch:
+    with source:
         if os.fstat(source.fileno()).st_size > MAX_BYTES:
-            return excerpt.Excerpt(excerpt.format_of(path.name), "", False, problem="too_large_to_excerpt")
-        # 名前は拡張子だけを残す（形式は拡張子で決まる。日本語や長い名前を一時フォルダに持ち込まない）
-        copy = Path(scratch) / f"source{path.suffix.lower()}"
-        with copy.open("wb") as target:
-            shutil.copyfileobj(source, target)
-        return excerpt.excerpt(copy, images=False, whole=True)
+            return _failed(path, "too_large_to_excerpt")
+        with tempfile.TemporaryDirectory(prefix="doberman-data-read-") as scratch:
+            # 名前は拡張子だけを残す（形式は拡張子で決まる。日本語や長い名前を一時フォルダに持ち込まない）
+            copy = Path(scratch) / f"source{path.suffix.lower()}"
+            with copy.open("wb") as target:
+                shutil.copyfileobj(source, target)
+            return excerpt.excerpt(copy, images=False, whole=True)
+
+
+def _failed(path: Path, problem: str, **details: str) -> excerpt.Excerpt:
+    return excerpt.Excerpt(excerpt.format_of(path.name), "", False, details=details, problem=problem)
 
 
 def _rejected(reason: str) -> dict:
