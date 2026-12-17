@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from doggies.cli import cli
+from doggies.cli import cli, doberman
 from doggies.commands.doberman import bury, data_tags, minutes_bury, minutes_tags, work_tags
 from tests.commands.test_doberman_patrol_maintenance import _DATA, _MINUTES, _layout, _minutes_text, _write_store
 
@@ -460,4 +460,4 @@ def test_proposal_status_only_reads_context_and_ledger(project, monkeypatch):
 
 
 def test_overview_is_not_registered():
-    assert "overview" not in cli.commands["doberman"].commands
+    assert "overview" not in doberman.commands
