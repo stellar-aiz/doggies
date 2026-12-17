@@ -557,12 +557,6 @@ describe("整備全体が成功していなければ整備済みと出さない�
     await act(async () => { lastOf(mock.due, "/a").answer.resolve({ due: false, reason: "not_yet", last, ...(proposal && { proposal }) }) })
     await settle()
   }
-  /** 到達時の整備（資料は時期でない）に提案の判定を載せる。止められるのは整備に属する提案の作成だけ（Issue #315）。 */
-  const arriveWith = async (proposal: DobermanProposalStart) => {
-    arrive("/a")
-    await waitFor(() => expect(mock.due.some(row => row.projectDir === "/a")).toBe(true))
-    await act(async () => { lastOf(mock.due, "/a").answer.resolve({ due: false, reason: "not_yet", last: RECORD, proposal }) })
-  }
   const busyRun = async () => {
     mountCard()
     manual()
@@ -650,7 +644,7 @@ describe("整備全体が成功していなければ整備済みと出さない�
   it.each([["整理案", { ...NO_PROPOSAL, tidy_start: TIDY }, "sk1-tidy", /整理の案の作成を停止しました/], ["更新案", PROPOSAL, "sk1-proposal", /更新案の処理を停止しました/]] as const)(
     "到達時の整備に残った%sの処理を止めたら、中断と案内する", async (_name, answer, chatKey, text) => {
       mountCard()
-      await arriveWith(answer)
+      await arriveAgain(answer) // 止められるのは、到達時の整備に属する提案の作成だけ（Issue #315）
       await generating(chatKey)
       act(() => doberman().stopAutoPatrol("/a"))
       await finishChat(chatKey, "stopped", "failed")

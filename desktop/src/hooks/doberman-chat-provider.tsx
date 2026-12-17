@@ -484,10 +484,15 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 次の判定は、最初のターンが始まっていない割り当てを台帳から外すので、この間に重ねると先に割り当てた会話を失う。
   // 起動を始めた後は generatingRef が重複を防ぐ。
   const judging = useRef<Record<string, Promise<void>>>({})
-  /** 判定を始め、終わるまで途中として持つ。judgment は失敗しない Promise。 */
+  /** 判定を始め、終わるまで途中として持つ。判定がどう終わっても外す（残すと次の判定と到達が止まったままになる）。 */
   const judge = useCallback((projectDir: string, judgment: Promise<void>) => {
-    judging.current[projectDir] = judgment
-    return judgment.then(() => { if (judging.current[projectDir] === judgment) delete judging.current[projectDir] })
+    const settled: Promise<void> = judgment.catch(() => {}).then(() => { if (judging.current[projectDir] === settled) delete judging.current[projectDir] })
+    judging.current[projectDir] = settled
+    return settled
+  }, [])
+  /** 途中の判定が終わるのを待つ。待つたびに onWait を呼ぶ。途中の判定が無いときは呼ばない（同期で進める）。 */
+  const judged = useCallback(async (projectDir: string, onWait: () => void) => {
+    while (judging.current[projectDir]) { onWait(); await judging.current[projectDir] }
   }, [])
   // 提案の判定を単独で起動する（`doberman context-proposal`）。「提案を確認する」（manual）と、返事待ちの案への回答の後
   // （reply）が使い、どちらも整備の 1 回に含めない（Issue #315）。判定は到達と同じで、何を作るかは CLI だけが決める
@@ -498,13 +503,12 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     const log = autoPatrolLog(projectPath)
     const trigger = reason ? 'reply' : 'manual'
     const label = `trigger=${trigger}${reason ? ` reason=${reason}` : ""}`
-    for (let prior = judging.current[projectPath]; prior; prior = judging.current[projectPath]) {
-      if (!reason) return log(`context_proposal ${label} skipped=judging`)
-      log(`context_proposal ${label} waited=judging`)
-      await prior
+    if (judging.current[projectPath]) {
+      if (!reason) { log(`context_proposal ${label} skipped=judging`); return }
+      await judged(projectPath, () => log(`context_proposal ${label} waited=judging`))
     }
     const running = generatingRef.current[projectPath]
-    if (running?.proposal || running?.tidy) return log(`context_proposal ${label} skipped=running`)
+    if (running?.proposal || running?.tidy) { log(`context_proposal ${label} skipped=running`); return }
     log(`context_proposal ${label} started`)
     // 答えが出るまで「提案はありません」と言わない（#260）。答え・失敗・生成の終わりのどれかが必ず置き換える。
     setCheck(projectPath, { proposal: 'checking' })
@@ -515,7 +519,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
         setCheck(projectPath, { proposal: 'failed' })
         log(`context_proposal_check_failed ${label} detail=${errorText(error)}`)
       }))
-  }, [applyProposal, setCheck, checkStarted, judge])
+  }, [applyProposal, setCheck, checkStarted, judge, judged])
   replyCheck.current = checkProposals
   /** 「提案を確認する」（Issue #315）。資料の整備は起動せず、自動整備の設定・当日停止・確認の時刻も変えない。 */
   const startProposalCheck = useCallback((projectDir: string) => { void checkProposals(projectDir) }, [checkProposals])
@@ -545,11 +549,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
    */
   const arrive = useCallback(async (projectDir: string): Promise<void> => {
     const log = autoPatrolLog(projectDir)
-    for (let prior = judging.current[projectDir]; prior && !patrolRuns.current[projectDir]; prior = judging.current[projectDir]) {
-      log("arrived waited=judging")
-      await prior
-    }
-    if (patrolRuns.current[projectDir]) return log("arrived skipped=busy")
+    if (!patrolRuns.current[projectDir] && judging.current[projectDir]) await judged(projectDir, () => log("arrived waited=judging"))
+    if (patrolRuns.current[projectDir]) { log("arrived skipped=busy"); return }
     log("arrived")
     const run = registerRun(patrolRuns.current, projectDir, false)
     run.pending.set("due", undefined) // 止める手段は無い。問い合わせだけの間は画面に出さない（tasks に入れない）
@@ -570,7 +571,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       putLastPatrol(projectDir, prev => ({ run: prev?.run, ended: prev?.ended, failed: detail }))
       release(run, "due", true)
     }))
-  }, [release, startBody, putLastPatrol, applyProposal, checkStarted, judge])
+  }, [release, startBody, putLastPatrol, applyProposal, checkStarted, judge, judged])
   // 案件に着いたとき。時期の問い合わせ（提案の判定を含む、#249）の後に、整備欄の読み取りを 1 回だけ行う（#237。表示の
   // ために資料を数えない）。判定を省いた到達でも、返事待ちと字数はこの読み取りで出る。
   const onArrival = useCallback((projectPath: string) => {
