@@ -121,6 +121,22 @@ doggies shepherd chat-minutes
 - 以前のスレッドに返信が付いたら、返信の日の議事録にそれまでの経緯も書く。以前の日の議事録は変えない。
 - 決定も依頼も無い日は作らない。
 
+## メンションの受け取り（connector）
+
+メンションの受け取り（能力 `mentions`）に対応した connector なら、チャットで doggies にメンションした内容を、スレッドの流れごと案件に受け取れる。返事はまだしない。
+
+```sh
+# 自分のチャットの ID を、token と同じ層に入れる（token が org 層なら --layer user を外す）
+doggies project settings set /path/to/project connectors.slack.user_id U0123456789 --layer user
+# project のフォルダで実行する
+doggies connector mentions slack
+```
+
+- 受け取るのは**自分のメンションだけ**。ほかの人のメンションは数だけを記録する。ID が未設定なら何もしない。
+- 1 回で、前回から今までに増えた分を受け取る。24 時間より前のものは受け取らない。
+- 置き場所は案件の `.doggies/connector/<name>/mentions/`。案件フォルダを共有していても、利用者ごとに分かれる。
+- 会話の取り込みとは別に続きを覚えるので、どちらを先に実行してもよい。
+
 ## org 層
 
 org は**利用者の所属**であり、クライアントではない。クライアント情報は案件内に置く。

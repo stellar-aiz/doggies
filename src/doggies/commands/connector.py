@@ -1,4 +1,4 @@
-"""``doggies connector add / list / test / setup / fetch``（#2495 / #151）。
+"""``doggies connector add / list / test / setup / fetch / mentions``（#2495 / #151 / #177）。
 
 - **置き場**は ``~/.doggies/connectors/<name>/``（``services/connector_store``）。git clone して、解決した
   commit に detached で置いた作業ツリー。初期版は update / remove を持たず、導入した commit に固定する。
@@ -13,6 +13,9 @@
 
 ``connector fetch`` は、指定した 1 つから前回の続きの会話を取り込む（窓口は ``services/connector_conversations``）。
 記録は ``.doggies/logs/connector/<時刻>-fetch-<name>/``。
+
+``connector mentions`` は、指定した 1 つから前回の続きの、本人のメンションを受け取る（窓口は
+``services/connector_mentions``）。記録は ``.doggies/logs/connector/<時刻>-mentions-<name>/``。
 
 出力は ``plugin`` と同じ形: ``--json`` なら stdout に 1 envelope、``connector_lifecycle`` の記録は 1 record = 1 行の
 JSON として stderr に出す（人間向けの実行では failed / skipped だけ）。desktop 経由なら applog に残る。
@@ -367,6 +370,41 @@ def run_fetch(name: str, project: Path, *, json_output: bool) -> int:
         "path": str(fetched.path) if fetched.path is not None else None,
     }
     _emit("connector_fetched", payload, json_output=json_output, human=human)
+    return 0
+
+
+def run_mentions(name: str, project: Path, *, json_output: bool) -> int:
+    """``name`` の connector から、前回から今までに増えた本人のメンションを ``project`` に受け取る（#177）。"""
+    from doggies.services.connector_mentions import receive_mentions
+    from doggies.services.runlog import RunLog
+
+    try:
+        entry = _installed_entry(name)
+        with RunLog(cwd=project, dog="connector", run_kind=f"mentions-{name}") as runlog:
+            try:
+                received = receive_mentions(project, entry, dog="connector")
+            except ConnectorError as exc:
+                runlog.mark_failed(exc.detail_code)
+                raise
+    except ConnectorError as exc:
+        return report_error(exc, json_output=json_output)
+    count = len(received.paths)
+    payload = {
+        "connector": name,
+        "project": str(project),
+        "start": received.start,
+        "received": count,
+        "others": received.others,
+        "expired": received.expired,
+        "duplicates": received.duplicates,
+        "paths": [str(path) for path in received.paths],
+    }
+    human = f"[green]{escape(name)} から新しいメンションを {count} 件受け取りました[/]" + "".join(
+        f"\n{escape(str(path))}" for path in received.paths
+    )
+    if received.start in RESTARTED:
+        human += f"\n[yellow]{RESTARTED[received.start]}[/]"
+    _emit("connector_mentions_received", payload, json_output=json_output, human=human)
     return 0
 
 

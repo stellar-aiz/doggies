@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "doggies connector mention",
+  "description": "能力 mentions の操作 mentions が out_dir/mentions.jsonl に書く 1 行（bot へのメンション 1 件。#177）。誰のメンションでも書き、本人のものかは本体が決める。未知のキーは拒否する。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "ref",
+    "at",
+    "request",
+    "thread"
+  ],
+  "properties": {
+    "id": {
+      "description": "メンションの識別。thread.messages の中の 1 件の id と同じ値。同じメンションはいつ取っても同じ値で、別のメンションとは、宛先の設定を変えた後でも重ならない値（連番のように宛先ごとに重なりうる ID なら、宛先の ID を付ける）。",
+      "type": "string",
+      "minLength": 1
+    },
+    "ref": {
+      "description": "このメンションに返信するとき、操作 announce の parent に渡す値。",
+      "type": "string",
+      "minLength": 1
+    },
+    "at": {
+      "description": "メンションした時刻。時差つきの ISO 8601（例 2026-12-13T10:00:00+09:00）。",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "request": {
+      "description": "メンションの本文のうち、doggies へのメンションより後ろの文をそのまま（前後の空白は除いてよい）。何も書かれていなければ空文字。先頭の `/名前` などの意味は connector では解釈せず、本体が決める。",
+      "type": "string"
+    },
+    "thread": {
+      "description": "メンションのあるスレッド。親と返信を全部含める。形は connector_thread.schema.json。",
+      "type": "object"
+    }
+  }
+}

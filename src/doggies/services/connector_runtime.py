@@ -35,6 +35,14 @@
   本文や表示名を入れない（それ以外の形は、記録にも画面にも出さない）。どこまで遡るかと拾えない物は、connector の
   README に書く
 
+- ``mentions`` {cursor, out_dir} — 能力 ``mentions`` の約束（#177）。``cursor`` の時点から今までに増えた、bot への
+  メンションを、``out_dir`` の ``mentions.jsonl`` に 1 行 1 件で書く（``core/schema/connector_mention.schema.json``。
+  スレッドの流れは ``fetch`` と同じ形で丸ごと入れる）。成功の応答は ``cursor`` と ``mentions``（書いた件数）。
+  **誰のメンションでも返す**。本人のものかは本体が設定 ``user_id`` と比べて決めるので、connector は絞らない。
+  初回（``cursor`` が ``null``）は 24 時間前からでよく、それより古いものは返さなくてよい。しおりと、失敗の
+  ``message`` の約束は ``fetch`` と同じ。しおりは ``fetch`` と共有しない。待ち時間の上限は 60 秒なので、間に合わない
+  ときは取れた所までを返す
+
 ``login`` と ``meeting_session`` と ``test`` の要求には ``data_dir``（:func:`paths.connector_data_dir`。connector が
 自分で持つ物の置き場で、どの檻にも開けない。作るのは ``login`` のときだけ）も入る。中に何をどう置くかは connector が
 決め、本体は読まない。``session`` の値は記録・表示しない。
@@ -87,7 +95,7 @@ from typing import IO, Any
 from doggies import paths
 from doggies.paths import own_binary
 from doggies.services.ca_bundle import ca_bundle_env
-from doggies.services.connector_settings import Resolution
+from doggies.services.connector_settings import USER_ID, Resolution
 from doggies.services.connector_store import CONNECTOR_API_VERSION, ConnectorEntry
 from doggies.services.notifications.protocol import Card, DeliveryError, Ref, UnsupportedOperation
 from doggies.services.runlog import current_runlog
@@ -104,7 +112,11 @@ OPERATIONS = (
     "login",
     "meeting_session",
     "fetch",
+    "mentions",
 )
+
+#: 前回の続きを取ってくる操作。しおりと人の発言を扱うので、失敗の ``message`` は理由の名前だけを残す。
+PULL_OPERATIONS = frozenset({"fetch", "mentions"})
 
 #: 通知の操作（``connector_call`` を ``stage=notification`` で記録する）。それ以外は ``stage=connector``。
 NOTIFICATION_OPERATIONS = frozenset({"post", "announce", "delete", "say", "post_card", "update_card", "upload", "test"})
@@ -142,7 +154,9 @@ DEFAULT_TIMEOUT_S = 30.0
 UPLOAD_TIMEOUT_S = 120.0
 #: 会話の取り込みは、スレッドの数だけ相手を呼ぶ（#151）。
 FETCH_TIMEOUT_S = 300.0
-_TIMEOUTS = {"upload": UPLOAD_TIMEOUT_S, "fetch": FETCH_TIMEOUT_S}
+#: 1 分ごとに見に行くので、次の回と重ならない長さにする（#177）。
+MENTIONS_TIMEOUT_S = 60.0
+_TIMEOUTS = {"upload": UPLOAD_TIMEOUT_S, "fetch": FETCH_TIMEOUT_S, "mentions": MENTIONS_TIMEOUT_S}
 MAX_RESPONSE_BYTES = 1 << 20
 MAX_MESSAGE_CHARS = 300
 
@@ -186,7 +200,7 @@ _TOKENISH_RE = re.compile(r"[A-Za-z0-9_\-+/=.:]{32,}")
 _ERROR_NAME_RE = re.compile(r"[A-Za-z]+(?:_[A-Za-z]+)+")
 
 
-#: ``fetch`` の失敗の ``message`` に残してよい形（理由の名前。#151）。
+#: :data:`PULL_OPERATIONS` の失敗の ``message`` に残してよい形（理由の名前。#151）。
 _REASON_RE = re.compile(r"[A-Za-z0-9_]+")
 
 
@@ -251,27 +265,26 @@ def _is_date(value: object) -> bool:
     return True
 
 
-def _fetch_result(data: dict[str, Any]) -> dict[str, Any]:
-    """``fetch`` の成功の応答を検査する（``threads.jsonl`` の中身は ``connector_conversations`` が検査する）。"""
+def _pull_result(operation: str, data: dict[str, Any]) -> dict[str, Any]:
+    """:data:`PULL_OPERATIONS` の成功の応答を検査する（``out_dir`` に書いた中身は、それぞれの窓口が検査する）。"""
+    counts = ("threads", "messages") if operation == "fetch" else ("mentions",)
     if not is_cursor(data.get("cursor")):
-        raise ConnectorCallError("invalid_response", "fetch の成功に cursor がありません")
-    for key in ("threads", "messages"):
+        raise ConnectorCallError("invalid_response", f"{operation} の成功に cursor がありません")
+    for key in counts:
         if type(data.get(key)) is not int or data[key] < 0:
-            raise ConnectorCallError("invalid_response", f"fetch の成功の {key} が 0 以上の整数ではありません")
+            raise ConnectorCallError("invalid_response", f"{operation} の成功の {key} が 0 以上の整数ではありません")
+    result = {key: data[key] for key in ("cursor", *counts)}
+    if operation != "fetch":
+        return result
     found = data.get("range")
     if not isinstance(found, dict) or not _is_date(found.get("from")) or not _is_date(found.get("to")):
         raise ConnectorCallError("invalid_response", "fetch の成功の range が日付（from / to）ではありません")
-    return {
-        "cursor": data["cursor"],
-        "threads": data["threads"],
-        "messages": data["messages"],
-        "range": {"from": found["from"], "to": found["to"]},
-    }
+    return {**result, "range": {"from": found["from"], "to": found["to"]}}
 
 
 def _failure_message(operation: str, text: object, secrets: list[str]) -> str:
     message = clean_message(text, secrets)
-    if operation == "fetch" and message and not _REASON_RE.fullmatch(message):
+    if operation in PULL_OPERATIONS and message and not _REASON_RE.fullmatch(message):
         return "connector の説明は、会話の中身を含みうるので出しません"
     return message
 
@@ -297,8 +310,8 @@ def _parse(stdout: bytes, request_id: str, operation: str, secrets: list[str]) -
                 raise ConnectorCallError("invalid_response", "meeting_session の成功に session がありません")
             result["session"] = session
             secrets = [*secrets, session]
-        if operation == "fetch":
-            return {**result, **_fetch_result(data), "message": ""}
+        if operation in PULL_OPERATIONS:
+            return {**result, **_pull_result(operation, data), "message": ""}
         result["message"] = clean_message(data.get("message"), secrets)
         return result
     error = data.get("error")
@@ -361,10 +374,11 @@ def invoke(
         "timeout_s": limit,
     }
     secrets = resolution.secrets
-    if operation == "fetch":
+    if operation in PULL_OPERATIONS:
         record["cursor_updated"] = False
-        # 失敗の message にしおりを写されても残さない。短いしおりは状態コードなどと偶然重なるので比べない。
-        secrets = [*secrets, *(c for c in [args.get("cursor")] if c and len(c) >= 8)]
+        # 失敗の message にしおりや本人の ID を写されても残さない。短い値は状態コードなどと偶然重なるので比べない。
+        hidden = [args.get("cursor"), resolution.values.get(USER_ID)]
+        secrets = [*secrets, *(value for value in hidden if isinstance(value, str) and len(value) >= 8)]
     workdir = Path(tempfile.mkdtemp(prefix="doggies-connector-"))
     try:
         run = _run(entrypoint, workdir, json.dumps(request, ensure_ascii=False).encode("utf-8"), limit)

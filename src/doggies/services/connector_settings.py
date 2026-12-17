@@ -50,6 +50,9 @@ STATUS_MISSING = "missing_settings"
 STATUS_UNREADABLE = "settings_unreadable"
 STATUS_INVALID = "invalid"
 
+#: 能力 ``mentions`` の connector が宣言する、この端末の利用者のチャット上の ID のキー（org 層・任意。#177）。
+USER_ID = "user_id"
+
 
 @dataclass(frozen=True)
 class SettingSpec:

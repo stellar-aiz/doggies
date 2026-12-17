@@ -1,0 +1,232 @@
+"""能力「メンションの受け取り」（``mentions``）の窓口（#177）。
+
+呼び手は :func:`receive_mentions` だけを呼ぶ。1 回で「前回から今までに増えた、bot へのメンション」を受け取り、
+**この端末の利用者本人の、24 時間以内のものだけ**を案件に置く。答えを作ることと送ることは、ここでは行わない。
+
+**本人だけ**: 発言者の ID を connector の設定 ``user_id``（``connector_settings.USER_ID``）と比べる。表示名は
+使わない。ほかの人のメンションに応えると、案件の中身を引き出され、同じ案件を開いている人の doggies と返事が重なる。
+未設定なら connector を呼ばない。ID は端末の側（org 層か user 層）だけに置く。共有される案件フォルダの層で宣言した
+connector は使わない。
+
+**置き場は利用者ごと**: ``<project>/.doggies/connector/<name>/mentions/<user_id の sha256 の先頭 16 字>/``。
+案件フォルダは同期で共有されうる。しおりを 1 つにすると、先に見に行った人がほかの人の分まで読み進め、その人に
+届かなくなる。
+
+- ``state.json``: しおりと宛先の照合値。会話の取り込みの ``fetch.json`` とは別（共有すると、互いに取りこぼす）
+- ``<id の sha256 の先頭 32 字>.json``: 受け取ったメンション 1 件（``connector_mention.schema.json``）。同じ ID が
+  もう一度来ても置き直さない。しおりより先に置くので、途中で強制終了されると、どの回の結果にも数えられずに残りうる。
+  まだ応えていないものは、:class:`Received` ではなく置き場から拾う
+
+しおり・検査・一時フォルダの扱いは会話の取り込みと同じ（``connector_conversations``）。
+
+記録は ``connector_mentions``（始める前の判定）と ``connector_call``（件数と、残さなかった数）。本文・名前・ID・しおりは
+残さない。
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import json
+import shutil
+import tempfile
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from doggies import paths
+from doggies.services.connector_conversations import (
+    OUT_DIR_PREFIX,
+    checked_dir,
+    connection_of,
+    invalid_result,
+    not_ready,
+    parse_rows,
+    read_cursor,
+    read_result,
+    remove_leftovers,
+    schema_error,
+    thread_error,
+    write_file,
+)
+from doggies.services.connector_runtime import ConnectorCallError, invoke
+from doggies.services.connector_settings import USER_ID, Resolution, declared_settings, resolve
+from doggies.services.connector_store import MENTIONS, ConnectorEntry, ConnectorError
+from doggies.services.runlog import current_runlog
+
+MENTIONS_NAME = "mentions.jsonl"
+STATE_NAME = "state.json"
+#: これより前のメンションには応えない（Desktop を閉じていた間の分をさかのぼる長さ）。
+KEEP_FOR = timedelta(hours=24)
+
+
+@dataclass(frozen=True)
+class Received:
+    """1 回の受け取りの結果。
+
+    ``paths`` は新しく置いたメンション。ほかは残さなかった数（``others`` = ほかの人、``expired`` = 24 時間より前、
+    ``duplicates`` = 前に置いてある）。``start`` はどこから取ったか（:func:`connector_conversations.read_cursor`）。
+    """
+
+    paths: list[Path]
+    others: int
+    expired: int
+    duplicates: int
+    start: str
+
+
+@functools.lru_cache(maxsize=1)
+def _validator() -> Any:
+    import jsonschema
+
+    from doggies.assets import SCHEMA_DIR
+
+    schema = json.loads((SCHEMA_DIR / "connector_mention.schema.json").read_text(encoding="utf-8"))
+    return jsonschema.Draft202012Validator(schema)
+
+
+def _mention_error(row: Any) -> str | None:
+    """メンションの形の不備（値は入れない）。適合なら ``None``。"""
+    error = schema_error(_validator(), row)
+    if error is not None:
+        return error
+    error = thread_error(row["thread"])
+    if error is not None:
+        return f"thread の {error}"
+    try:
+        datetime.fromisoformat(row["at"])
+    except ValueError:
+        return "$.at: 時刻として読めません"
+    if all(message["id"] != row["id"] for message in row["thread"]["messages"]):
+        return "$.id: thread の中にありません"
+    return None
+
+
+def _author_id(mention: dict[str, Any]) -> str:
+    return next(m["author"]["id"] for m in mention["thread"]["messages"] if m["id"] == mention["id"])
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _store(base: Path, mentions: list[dict[str, Any]], state: dict[str, str]) -> tuple[list[Path], int]:
+    """初めて見るメンションを置いてから、しおりを更新する。``(置いた物, 前に置いてあった数)``。
+
+    しおりを書けなければ置いた物を消す（次に同じ所から取り直すため）。
+    """
+    placed: list[Path] = []
+    duplicates = 0
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        for mention in mentions:
+            # 宛先は混ぜない（設定を変えた後に同じメンションを置き直すと、返事が二重になる）。全部の桁を使わないのは、
+            # Windows のパスの長さの上限に、深い案件フォルダでも収めるため。
+            target = base / f"{_digest(mention['id'])[:32]}.json"
+            if paths.is_link(target) or target.exists():
+                duplicates += 1
+                continue
+            write_file(target, json.dumps(mention, indent=2).encode("ascii"))
+            placed.append(target)
+        write_file(base / STATE_NAME, json.dumps(state, indent=2).encode("ascii"))
+    except OSError as exc:
+        for path in placed:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass  # 残っても、次の回に「前に置いてある」として数える
+        raise ConnectorCallError("store_failed", f"メンションを案件に置けません（{type(exc).__name__}）") from exc
+    return placed, duplicates
+
+
+def _record(status: str, entry: ConnectorEntry, resolution: Resolution, **fields: Any) -> None:
+    runlog = current_runlog()
+    if runlog is not None:
+        runlog.event_sync(
+            "connector_mentions",
+            stage="connector",
+            level="info" if status == "ready" else "warn",
+            connector=entry.name,
+            **{**resolution.log_fields(), "status": status},
+            **fields,
+        )
+
+
+def _own_id(entry: ConnectorEntry, resolution: Resolution) -> str:
+    """この端末の利用者の ID。宣言か値が無ければ :class:`ConnectorError`。"""
+    spec = next((s for s in declared_settings(entry) if s.key == USER_ID), None)
+    if spec is None or spec.layer != "org" or spec.type != "string":
+        raise ConnectorError(
+            "user_id_undeclared",
+            f"{entry.name} の connector.json に、利用者の ID を入れる設定 {USER_ID}（layer が org の string）が"
+            "ありません。何も呼んでいません",
+        )
+    value = str(resolution.values.get(USER_ID, "")).strip()
+    if not value:
+        layer = " --layer user" if resolution.org_group == "user" else ""
+        raise ConnectorError(
+            "no_user_id",
+            f"自分のチャットの ID が未設定なので、誰のメンションかを決められません。何も呼んでいません。"
+            f"`doggies project settings set <project> {spec.dotted} <自分の ID>{layer}` で入れられます",
+        )
+    return value
+
+
+def receive_mentions(project: Path, entry: ConnectorEntry, *, dog: str) -> Received:
+    """``entry`` の宛先から、前回から今までに増えた本人のメンションを受け取る。失敗は :class:`ConnectorError`。"""
+    resolution = resolve(project, entry)
+    if entry.status == "installed" and not entry.provides(MENTIONS):
+        _record("no_capability", entry, resolution)
+        raise ConnectorError(
+            "no_capability",
+            f"{entry.name} はメンションの受け取り（能力 {MENTIONS}）を提供していません。何も呼んでいません",
+        )
+    if not resolution.ready:
+        _record(resolution.status, entry, resolution)
+        raise not_ready(entry, resolution)
+    try:
+        own_id = _own_id(entry, resolution)
+        base = checked_dir(project, entry.name, MENTIONS, _digest(own_id)[:16])
+    except ConnectorError as exc:
+        _record(exc.detail_code, entry, resolution)
+        raise
+    connection = connection_of(project, entry, resolution)
+    cursor, start = read_cursor(base / STATE_NAME, connection)
+    _record("ready", entry, resolution, cursor=start, **remove_leftovers())
+
+    out_dir = Path(tempfile.mkdtemp(prefix=OUT_DIR_PREFIX))
+    received: list[Received] = []
+
+    def accept(result: dict[str, Any]) -> dict[str, Any]:
+        try:
+            rows = parse_rows(read_result(out_dir, MENTIONS_NAME), MENTIONS_NAME, _mention_error, key="id")
+        except OSError as exc:
+            raise invalid_result(f"{MENTIONS_NAME} を読めません（{type(exc).__name__}）") from exc
+        if len(rows) != result["mentions"]:
+            raise invalid_result(f"件数が合いません（応答: {result['mentions']} 件、実際: {len(rows)} 件）")
+        mine = [row for row in rows if _author_id(row) == own_id]
+        oldest = datetime.now(UTC) - KEEP_FOR
+        recent = [row for row in mine if datetime.fromisoformat(row["at"]) >= oldest]
+        placed, duplicates = _store(base, recent, {"connection": connection, "cursor": result["cursor"]})
+        done = Received(placed, len(rows) - len(mine), len(mine) - len(recent), duplicates, start)
+        received.append(done)
+        return {
+            "mentions": len(rows),
+            "received": len(placed),
+            "others": done.others,
+            "expired": done.expired,
+            "duplicates": duplicates,
+            "cursor_updated": True,
+        }
+
+    try:
+        invoke(entry, resolution, "mentions", {"cursor": cursor, "out_dir": str(out_dir)}, dog=dog, accept=accept)
+    except ConnectorCallError as exc:
+        hint = "次の実行で同じところから取り直します"
+        if exc.code == "invalid_cursor":
+            hint = f"前回の続きから取れません。{base / STATE_NAME} を消すと、次の実行で初回として取り直します"
+        raise ConnectorError(exc.code, f"{entry.name} からメンションを受け取れませんでした: {exc}。{hint}") from exc
+    finally:
+        shutil.rmtree(out_dir, ignore_errors=True)
+    return received[0]
