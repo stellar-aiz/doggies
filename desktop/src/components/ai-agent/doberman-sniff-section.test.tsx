@@ -144,13 +144,13 @@ describe("整備の欄（#3208）。手動の入口は「今すぐ整備する�
     await waitFor(() => expect(mock.statusCalls).toBe(1))
     const section = screen.getByRole("region", { name: "整備" })
     // 起動の操作は「今すぐ整備する」だけ（キーコンテクスト・整理ルールの操作は起動ではない）。
-    expect(within(section).getAllByRole("button").map(button => button.textContent).filter(text => /整備/.test(text ?? ""))).toEqual(["今すぐ整備する"])
+    expect(within(section).getAllByRole("button").map(button => button.getAttribute("aria-label") ?? button.textContent).filter(text => /整備/.test(text ?? ""))).toEqual(["今すぐ整備する"])
     expect(screen.queryByRole("button", { name: "整備する" })).toBeNull()
     expect(screen.queryByRole("group", { name: "1 回の件数" })).toBeNull()
     expect(screen.queryByText(/最大 \d+ 件/)).toBeNull()
     expect(screen.queryByText(/目次を作り直します/)).toBeNull()
     // 押す前に、対象・AI の利用・ファイルの移動を読める。
-    expect(screen.getByText("議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。")).toBeTruthy()
+    expect(screen.getByText("AI が議事録・作業・データを整備します。整理ルールに沿ってファイルを移動する場合があります。")).toBeTruthy()
   })
 
   it("AC-6: 目次も問題も無く、整理ルールもあれば、対象の行を出さない（「今すぐ整備する」と「提案を確認する」だけが残る、#226・Issue #315）", async () => {
@@ -195,7 +195,7 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
     expect(within(row).getByText("整理ルール（MAINTENANCE.md）を使えないため、この対象を整備できません。")).toBeTruthy()
     expect(within(row).getByText(`${WORK_MAINTENANCE}（${RESERVED}）`)).toBeTruthy()
     expect(within(row).getByText("場所: folders.1.name")).toBeTruthy()
-    expect(within(row).getByText("別のフォルダ名は、おすすめ操作の「フォルダの整理のしかたを決める」からドーベルマンに相談できます。")).toBeTruthy()
+    expect(within(row).getByText("別のフォルダ名は、「資料」の「フォルダの整理のしかたを決める」からドーベルマンに相談できます。")).toBeTruthy()
     expect(within(row).queryByRole("button", { name: "整備する" })).toBeNull()
     expect(screen.queryByRole("listitem", { name: "議事録" })).toBeNull()
   })
@@ -494,7 +494,7 @@ describe("今すぐ整備する（#226）", () => {
     mount()
     await waitFor(() => expect(mock.statusCalls).toBe(1))
     const row = screen.getByRole("region", { name: "整備" })
-    expect(within(row).getByText("議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。")).toBeTruthy()
+    expect(within(row).getByText("AI が議事録・作業・データを整備します。整理ルールに沿ってファイルを移動する場合があります。")).toBeTruthy()
     await press()
     expect(screen.queryByRole("dialog")).toBeNull()
     expect(mock.autoPatrols.map(run => run.manual)).toEqual([true])

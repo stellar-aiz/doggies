@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
+/** ホームに戻ったら先頭の操作を表示する。会話の末尾追従は登録しない。 */
+function showHomeStart(viewport: HTMLDivElement | null) {
+  if (viewport) viewport.scrollTop = 0
+}
+
 /** 送信時の着地点。表示時は全サーフェスで末尾を見せる（#2878）。 */
 export type ChatSurfaceAnchor = "turn-start" | "bottom"
 const NEAR_BOTTOM_PX = 96
@@ -136,7 +141,7 @@ export function useChatSurface({ anchor, conversationKey }: { anchor: ChatSurfac
     return () => { cancelAnimationFrame(frame); cancelAnimationFrame(settleFrame) }
   }, [turnNonce, anchor, conversationKey, followBottom])
 
-  return { scrollRef, anchorRef, turnRef,
+  return { scrollRef, homeRef: showHomeStart, anchorRef, turnRef,
     turnMinHeight: reservation?.key === conversationKey ? reservation?.height : undefined,
     beginTurn }
 }

@@ -1,3 +1,5 @@
+import { ChevronRight, ClipboardCheck, Wrench } from "lucide-react"
+import { SkillLaunchButton } from "@/components/ai-agent/skill-launch-button"
 import { useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
@@ -224,7 +226,7 @@ function rejectionOf(maintenance: DobermanSniffMaintenance | undefined): ReactNo
   if (maintenance?.outcome === "rejected") return <RejectedNote title={uiT("整理ルール（MAINTENANCE.md）を使えないため、この対象を整備できません。")}
     path={maintenance.path} reason={maintenanceReasonText(maintenance)} location={maintenance.location}
     fix={maintenance.reason === "reserved_folder"
-      ? uiT("別のフォルダ名は、おすすめ操作の「フォルダの整理のしかたを決める」からドーベルマンに相談できます。")
+      ? uiT("別のフォルダ名は、「資料」の「フォルダの整理のしかたを決める」からドーベルマンに相談できます。")
       : uiT("MAINTENANCE.md を直してから、パネルを開き直してください。")} />
   return null
 }
@@ -345,7 +347,7 @@ function SniffRow({ projectDir, label, view, pages }: {
   pages: string[]
 }) {
   return (
-    <li className="space-y-2 rounded-xl border px-3 py-2.5" aria-label={label}>
+    <li className="space-y-2 px-1 py-1.5" aria-label={label}>
       <div className="min-w-0 text-xs text-muted-foreground">
         <p className="text-sm font-medium text-foreground">{label}</p>
         {view.problems}
@@ -477,11 +479,14 @@ function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
         : ended.recorded === false ? uiT("停止の記録を確認できません。")
         : uiT("停止の記録に失敗しました。")}</StatusNote>}
     {ended?.status === "failed" && <StatusNote tone="error" role="alert">{uiT("整備が完了しませんでした（{{reason}}）。", { reason: ended.error })}</StatusNote>}
-    {run === null && <p role="status" className="text-xs text-muted-foreground">{uiT("整備記録を確認できません")}</p>}
-    {problem && <StatusNote tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>{problem.text}</StatusNote>}
-    {run && <details className="text-xs">
-      <summary className="cursor-pointer text-muted-foreground">{uiT("直近の結果")}</summary>
-      <LastPatrolRun run={run} />
+    {run !== undefined && <details className="group/result ml-8 text-xs">
+      <summary className="flex cursor-pointer items-center text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+        <ChevronRight aria-hidden="true" className="-ml-4 mr-1 size-3 group-open/result:rotate-90" />
+        {uiT("直近の結果")}
+      </summary>
+      {problem && <StatusNote tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>{problem.text}</StatusNote>}
+      {run ? <LastPatrolRun run={run} />
+        : <p role="status" className="text-muted-foreground">{uiT("整備記録を確認できません")}</p>}
     </details>}
   </>
 }
@@ -514,7 +519,7 @@ function PendingRequests({ projectDir }: { projectDir: string }) {
           {/* 見送れるのは更新案だけ（Issue #120）。 */}
           {kind === "proposal" && <Button size="sm" variant="ghost" disabled={dismissBlock !== undefined} onClick={onDismiss}>
             {dismissBlock === "dismissing" ? uiT("見送り中…") : uiT("提案を見送る")}</Button>}
-          <Button size="sm" variant={i === 0 ? "default" : "outline"} onClick={() => select(projectDir, chatKey)}>{openLabel(kind)}</Button>
+          <Button size="sm" variant={i === 0 ? "default" : "ghost"} onClick={() => select(projectDir, chatKey)}>{openLabel(kind)}</Button>
         </div>
       </div>)}
     {!patrol && requests.some(({ kind }) => kind === "proposal") && dismissBlock === "working" && <StatusNote tone="muted" role="status">{dismissNote("busy")}</StatusNote>}
@@ -528,7 +533,7 @@ function Patrol({ projectDir }: { projectDir: string }) {
   const last = lastPatrols[projectDir]
   const checking = last?.checking
   const stopping = patrol?.status === "stopping"
-  return <section aria-label={uiT("整備")} className="space-y-2">
+  return <section aria-label={uiT("整備")} className="space-y-1">
     {patrol ? <div className="flex items-center justify-between gap-2">
       <div className="flex items-center gap-1">
         <p role="status">{stopping ? uiT("停止中…") : uiT("整備中")}</p>
@@ -536,11 +541,10 @@ function Patrol({ projectDir }: { projectDir: string }) {
       </div>
       {!stopping && <Button variant="ghost" size="sm" onClick={() => stopAutoPatrol(projectDir)}>{uiT("停止")}</Button>}
     </div> : <>
+      <SkillLaunchButton icon={Wrench} className="min-h-9 gap-0 px-0 py-1" title={uiT("今すぐ整備する")}
+        hint={uiT("AI が議事録・作業・データを整備します。整理ルールに沿ってファイルを移動する場合があります。")}
+        disabled={checking} onClick={() => startManualPatrol(projectDir)} />
       {last && !checking && <LastPatrolNotes last={last} />}
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">{uiT("議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。")}</p>
-        <Button size="sm" variant="outline" className="shrink-0" disabled={checking} onClick={() => startManualPatrol(projectDir)}>{uiT("今すぐ整備する")}</Button>
-      </div>
       {checking ? <StatusNote tone="muted" role="status">{uiT("整備の状況を確認しています。終わると「今すぐ整備する」を押せます。")}</StatusNote>
         : last?.external && <StatusNote tone="muted" role="status">{uiT("ほかの整備が実行中のため、始めていません。終わってから、もう一度「今すぐ整備する」を押してください。")}</StatusNote>}
     </>}
@@ -559,6 +563,8 @@ const PROPOSAL_NOTE: Record<DobermanProposalNote, () => string> = {
   tidy_stopped: () => uiT("整理の案の作成を停止しました。「提案を確認する」で、もう一度確認できます。"),
   none: () => uiT("更新提案はありません"),
 }
+
+const headingClass = "flex items-center gap-3 text-sm font-semibold after:h-px after:flex-1 after:bg-border"
 
 type HomeProps = {
   projectDir: string
@@ -587,47 +593,45 @@ export function DobermanSniffSection({ projectDir, context, organize, freeUp, re
   return (
     <>
       <PendingRequests projectDir={projectDir} />
-      <details className="space-y-2">
-        <summary className="cursor-pointer rounded-md px-2 py-1.5 text-sm font-medium hover:bg-muted">{uiT("プロジェクト")}</summary>
+      <section className="space-y-1">
+        <h3 className={headingClass}>{uiT("プロジェクト")}</h3>
         {context}
         <div className="space-y-1" aria-label={uiT("キーコンテクスト")}>
-          <p className="text-sm font-medium">{uiT("キーコンテクスト")}</p>
+          <SkillLaunchButton icon={ClipboardCheck} className="min-h-9 gap-0 px-0 py-1" title={uiT("提案を確認する")}
+            hint={uiT("AI が議事録から基本文脈の更新・整理が必要か確認します。資料は変更しません。")}
+            disabled={!canCheckProposals} onClick={() => startProposalCheck(projectDir)} />
           {proposalNotes.map(note => <p key={note} role="status" className={cn("text-xs", note === "failed" || note === "tidy_failed" ? "text-destructive" : "text-muted-foreground")}>{PROPOSAL_NOTE[note]()}</p>)}
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs text-muted-foreground">{uiT("議事録を確認し、基本文脈の更新・整理の提案が要るかを AI で判定します。資料の整備は行いません。")}</p>
-            <Button size="sm" variant="outline" className="shrink-0" disabled={!canCheckProposals} onClick={() => startProposalCheck(projectDir)}>{uiT("提案を確認する")}</Button>
-          </div>
         </div>
-      </details>
-      <details className="space-y-2">
-        <summary className="cursor-pointer rounded-md px-2 py-1.5 text-sm font-medium hover:bg-muted">{uiT("資料")}</summary>
+      </section>
+      <section className="space-y-1">
+        <h3 className={headingClass}>{uiT("資料")}</h3>
         {organize}
         <ul className="space-y-2">
-          {withoutMaintenance.length > 0 && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5" aria-label={uiT("整理ルール")}>
+          {withoutMaintenance.length > 0 && <li className="flex items-center justify-between gap-2 px-1 py-1.5" aria-label={uiT("整理ルール")}>
             <div>
               <p className="text-sm font-medium">{uiT("整理ルール")}</p>
               <p role="status" className="text-xs text-muted-foreground">{uiT("整理ルールがありません: {{targets}}", {
                 targets: withoutMaintenance.map(row => row.label()).join(" / "),
               })}</p>
             </div>
-            <Button size="sm" variant="outline" onClick={() => setMaintenanceTargets(withoutMaintenance.map(row => row.target))}>{uiT("標準のルールを置く")}</Button>
+            <Button size="sm" variant="link" onClick={() => setMaintenanceTargets(withoutMaintenance.map(row => row.target))}>{uiT("標準のルールを置く")}</Button>
           </li>}
           {rows.map(({ target, label, view, pages }) => <SniffRow key={target} projectDir={projectDir} label={label()} view={view} pages={pages} />)}
-          {routinePages.length > 0 && <li className="space-y-1 rounded-xl border px-3 py-2.5" aria-label={uiT("ルーチン")}>
+          {routinePages.length > 0 && <li className="space-y-1 px-1 py-1.5" aria-label={uiT("ルーチン")}>
             <p className="text-sm font-medium">{uiT("ルーチン")}</p>
             <IndexPages projectDir={projectDir} label={uiT("目次を開く")} pages={routinePages} />
           </li>}
         </ul>
-      </details>
-      <details className="space-y-2">
-        <summary className="cursor-pointer rounded-md px-2 py-1.5 text-sm font-medium hover:bg-muted">{uiT("作業")}</summary>
+      </section>
+      <section className="space-y-1">
+        <h3 className={headingClass}>{uiT("作業")}</h3>
         <Patrol projectDir={projectDir} />
         {freeUp}
-      </details>
-      <details className="space-y-2">
-        <summary className="cursor-pointer rounded-md px-2 py-1.5 text-sm font-medium hover:bg-muted">{uiT("記録")}</summary>
+      </section>
+      <section className="space-y-1">
+        <h3 className={headingClass}>{uiT("記録")}</h3>
         {records}
-      </details>
+      </section>
       {maintenanceTargets && <DobermanMaintenanceInitDialog projectDir={projectDir} targets={maintenanceTargets} onClose={() => setMaintenanceTargets(null)}
         onApplied={() => refreshOverview(projectDir)} />}
     </>

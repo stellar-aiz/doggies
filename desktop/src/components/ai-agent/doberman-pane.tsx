@@ -73,10 +73,10 @@ function KeyContextSize({ size, tidy }: { size: DobermanKeyContextSize; tidy?: D
   useUiTranslation()
   const text = uiT("2 ファイルの合計 {{total}} 字（文字数上限 {{limit}} 字）", { total: size.total.toLocaleString("ja-JP"), limit: size.limit.toLocaleString("ja-JP") })
   return (
-    <div className="-mt-2 space-y-0.5">
+    <div className="space-y-0.5">
       <StatusNote tone="muted" role="status">{text}</StatusNote>
       {size.over && <StatusNote tone="caution" role="status">{tidy?.status === 'checking' || tidy?.status === 'proposed'
-        ? uiT("文字数上限を超えています（保存はできます）。ドーベルマンの整理の提案は、下の「整備」から見られます。")
+        ? uiT("文字数上限を超えています（保存はできます）。ドーベルマンの整理の提案は、「確認依頼」から見られます。")
         : uiT("文字数上限を超えています（保存はできます）。新しい会話で依頼すると、ドーベルマンが最初の返事で整理を提案します。")}</StatusNote>}
       {size.unreadable.length > 0 && <StatusNote tone="caution" role="status">{uiT("読めなかったファイル: {{files}}", { files: size.unreadable.join("・") })}</StatusNote>}
     </div>
@@ -142,7 +142,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
     `${projectDir ?? ""}:${key ?? ""}:${turn?.turnKey ?? ""}`,
   )
   const conversationKey = `${projectDir ?? ''}:${key ?? ''}`
-  const { scrollRef, anchorRef, turnRef, turnMinHeight, beginTurn } = useChatSurface({ anchor: 'turn-start', conversationKey })
+  const { scrollRef, homeRef, anchorRef, turnRef, turnMinHeight, beginTurn } = useChatSurface({ anchor: 'turn-start', conversationKey })
   const previousConversation = useRef<string | undefined>(undefined)
   const previousTurn = useRef<string | undefined>(undefined)
   const submittedConversation = useRef<string | undefined>(undefined)
@@ -327,7 +327,8 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           <ChevronLeft className="h-4 w-4" />
           {uiT("戻る")}</Button>
       </div>}
-      <ScrollViewport ref={scrollRef} className="min-h-0 flex-1 px-4 py-4"><div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+      {/* ホームでは確認依頼と操作を先頭から見せ、会話だけ末尾に追従する。 */}
+      <ScrollViewport ref={atHome ? homeRef : scrollRef} className="min-h-0 flex-1 px-4 py-4"><div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
         {/* 予告は会話の先頭に置き、会話と一緒に流す。入力欄の上を占め続けない（#3124）。 */}
         {!!job?.warnings?.length && <div className="space-y-1">
           {job.warnings.map((warning, index) => <PreflightNote key={`${warning.key}-${index}`} warning={warning} />)}
@@ -349,17 +350,19 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           <Button size="sm" variant="outline" onClick={savedBody.retry}>{uiT('再試行')}</Button>
         </div>}
         {/* ホームは hidden で隠すだけにする。外すと開いている文書・記憶のダイアログが閉じて未保存の編集が消える。 */}
-        {projectDir && <div hidden={conversing} className="flex flex-col gap-4">
+        {projectDir && <div hidden={conversing} className="flex flex-col gap-3">
           <DobermanSniffSection key={projectDir} projectDir={projectDir}
             context={<>
-              {CONTEXT_FILES.map(rel => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty onSaved={() => refreshOverview(projectDir)} />)}
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-2">
+                {CONTEXT_FILES.map(rel => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty onSaved={() => refreshOverview(projectDir)} />)}
+              </div>
               {keyContext && <KeyContextSize size={keyContext} tidy={projectDir ? tidyStatus?.[projectDir] : undefined} />}
             </>}
-            organize={!thinking && !closed && <SuggestionSection>
-              <li><SkillLaunchButton icon={FolderTree} title={uiT("フォルダの整理のしかたを決める")} hint={uiT("議事録・データ・作業をどこにしまうか、ドーベルマンと相談します")} onClick={() => submit(uiT("フォルダの整理のしかたを相談したい。まず、どのフォルダを変えたいか聞いて。"), false, true)} /></li>
+            organize={!thinking && !closed && <SuggestionSection showHeading={false}>
+              <li><SkillLaunchButton className="min-h-9 gap-0 px-0 py-1" icon={FolderTree} title={uiT("フォルダの整理のしかたを決める")} hint={uiT("議事録・データ・作業をどこにしまうか、ドーベルマンと相談します")} onClick={() => submit(uiT("フォルダの整理のしかたを相談したい。まず、どのフォルダを変えたいか聞いて。"), false, true)} /></li>
             </SuggestionSection>}
-            freeUp={!thinking && !closed && <SuggestionSection>
-              <li><SkillLaunchButton icon={HardDrive} title={uiT("容量を減らす")} hint={uiT("消してよい録音や古い実行ログを選んで削除します")} onClick={() => setFreeUpOpen(true)} /></li>
+            freeUp={!thinking && !closed && <SuggestionSection showHeading={false}>
+              <li><SkillLaunchButton className="min-h-9 gap-0 px-0 py-1" icon={HardDrive} title={uiT("容量を減らす")} hint={uiT("消してよい録音や古い実行ログを選んで削除します")} onClick={() => setFreeUpOpen(true)} /></li>
             </SuggestionSection>}
             records={<>
               <ProjectFileDoc key={`${projectDir}::${HISTORY_FILE}`} projectDir={projectDir} relPath={HISTORY_FILE} filename={HISTORY_FILE.split('/').pop()!} reloadKey={thinking} missingAsEmpty />

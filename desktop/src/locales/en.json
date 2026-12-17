@@ -1022,7 +1022,7 @@
   "長すぎます（名前は 60 字、説明は 200 字まで）": "It is too long (names up to 60 characters, descriptions up to 200)",
   "フォルダの名前に使えない文字があります。区切り文字・Windows で使えない文字・改行、「.」「..」、末尾のドットと空白は使えません": "A folder name has characters that are not allowed. Path separators, characters Windows does not allow, line breaks, \".\" and \"..\", and trailing dots and spaces are not allowed",
   "「{{name}}」は予約された名前なので、保存先に指定できません。": "“{{name}}” is reserved and cannot be used as a destination folder.",
-  "別のフォルダ名は、おすすめ操作の「フォルダの整理のしかたを決める」からドーベルマンに相談できます。": "Under Suggested actions, select “Set folder organization rules” to ask Doberman about another folder name.",
+  "別のフォルダ名は、「資料」の「フォルダの整理のしかたを決める」からドーベルマンに相談できます。": "Under Materials, select “Set folder organization rules” to ask Doberman about another folder name.",
   "本体が使う名前です。ドット・_ で始まる名前、4 桁・6 桁の数字、Routine・ChatAttachments・MAINTENANCE.md・TAG.md、Windows の装置名は使えません": "This name is reserved by Doggies. Names starting with a dot or _, 4- or 6-digit numbers, Routine, ChatAttachments, MAINTENANCE.md, TAG.md and Windows device names are not allowed",
   "大文字と小文字だけが違う名前を含め、同じ名前のフォルダが 2 つあります": "Two folders have the same name (including names that differ only in case)",
   "大文字と小文字だけが違う名前の MAINTENANCE.md が 2 つあります。1 つにしてください": "There are two MAINTENANCE.md files whose names differ only in case. Keep only one",
@@ -1178,10 +1178,10 @@
   "会話の内容を読み込めませんでした": "Could not load this conversation",
   "会話を読み込み中…": "Loading conversation…",
   "保存済みの会話の一覧にこの会話が見つかりません。過去の本文を確かめるまで、再開・送信できません": "This conversation is not in the saved conversation list. You can't resume or send until its earlier turns are confirmed.",
-  "議事録・作業・データをまとめて整備します。AI を使い、整理ルールに従ってファイルを移動することがあります。": "Tidies up minutes, work and data together. Uses AI and may move files according to the tidying rules.",
+  "AI が議事録・作業・データを整備します。整理ルールに沿ってファイルを移動する場合があります。": "Tidies up minutes, work and data together. Uses AI and may move files according to the tidying rules.",
   "今すぐ整備する": "Tidy up now",
   "提案を確認する": "Check for proposals",
-  "議事録を確認し、基本文脈の更新・整理の提案が要るかを AI で判定します。資料の整備は行いません。": "Checks the meeting minutes and uses AI to decide whether the key context needs an update or tidy-up proposal. It does not tidy up materials.",
+  "AI が議事録から基本文脈の更新・整理が必要か確認します。資料は変更しません。": "Checks the meeting minutes and uses AI to decide whether the key context needs an update or tidy-up proposal. It does not tidy up materials.",
   "一部を整備できませんでした": "Some items could not be tidied up",
   "完了": "Done",
   "残りがあります": "Items remain",
@@ -1235,5 +1235,5 @@
   "ほかの整備が実行中のため、始めていません。終わってから、もう一度「今すぐ整備する」を押してください。": "Another tidy-up is running, so this one has not started. When it finishes, press \"Tidy up now\" again.",
   "提案を見送り中です。終わってから送信してください。入力は残ります。": "The proposal is being skipped. Send when that finishes. Your message is kept.",
   "ドーベルマンが提案を作成・修正中です。終わってから送信してください。入力は残ります。": "Doberman is preparing or revising a proposal. Send when it finishes. Your message is kept.",
-  "文字数上限を超えています（保存はできます）。ドーベルマンの整理の提案は、下の「整備」から見られます。": "Over the character limit (you can still save). Doberman's cleanup proposal is under Maintenance below."
+  "文字数上限を超えています（保存はできます）。ドーベルマンの整理の提案は、「確認依頼」から見られます。": "Over the character limit (you can still save). Doberman's cleanup proposal is under Requests."
 }

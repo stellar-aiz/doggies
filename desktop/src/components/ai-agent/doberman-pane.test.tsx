@@ -980,19 +980,18 @@ it('ホームに文書カード・記憶・おすすめ操作を出し、「戻�
   expect(screen.getByRole('heading', { name: /ドーベルマン/ })).toBeTruthy()
   expect(screen.queryByRole('button', { name: '戻る' })).toBeNull()
 })
-it('#317 返事待ちのないホームには閉じた4分類を置き、確認依頼と総合判定を出さない', async () => {
+it('#317 返事待ちのないホームには4分類の操作を最初から表示し、確認依頼と総合判定を出さない', async () => {
   mount()
   await screen.findByRole('button', { name: 'カード 0_KeyContext/charter.md' })
-  for (const label of ['プロジェクト', '資料', '作業', '記録']) {
-    const group = screen.getByText(label, { selector: 'summary' }).closest('details')!
-    expect(group.open).toBe(false)
-    fireEvent.click(group.querySelector('summary')!)
-    expect(group.open).toBe(true)
+  for (const [label, action] of [
+    ['プロジェクト', '提案を確認する'], ['資料', 'フォルダの整理のしかたを決める'],
+    ['作業', '今すぐ整備する'], ['記録', 'カード 0_KeyContext/history.md'],
+  ]) {
+    const section = screen.getByRole('heading', { name: label }).closest('section')!
+    expect(within(section).getByText(action).closest('details')).toBeNull()
   }
   expect(screen.queryByText('確認依頼')).toBeNull()
   expect(screen.queryByText('整備済み')).toBeNull()
-  expect(screen.getByText('提案を確認する').closest('details')?.querySelector('summary')?.textContent).toBe('プロジェクト')
-  expect(screen.getByText('今すぐ整備する').closest('details')?.querySelector('summary')?.textContent).toBe('作業')
 })
 it('会話中は固定の段を出さず、「戻る」でホームへ戻っても実行中の会話は止めず一覧から開き直せる（#3384）', async () => {
   mount(); await send()
@@ -1266,7 +1265,7 @@ it('文字数上限を超えた版の整理の提案を、開いたときに裏�
   const sent = mock.invoke.mock.calls.find(c => c[0] === 'send_doberman_prompt')![1] as { request: { contextProposal?: boolean } }
   expect(sent.request.contextProposal).toBeUndefined()  // 更新案ではなく、ふつうの会話のターン
   expect(screen.queryByText('更新提案はありません')).toBeNull()
-  expect(screen.getByText(/ドーベルマンの整理の提案は、下の「整備」から見られます/)).toBeTruthy()
+  expect(screen.getByText(/ドーベルマンの整理の提案は、「確認依頼」から見られます/)).toBeTruthy()
 
   mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }] }
   const job = mock.jobs[0]
@@ -1284,13 +1283,13 @@ it('整理案を作れなかったら、字数の案内は整備欄の案を見�
   focus.projectPath = '/project'
   focus.startProposal.mockResolvedValue({ status: 'no_proposal', waiting: [], tidy_start: { chat_key: 'sk1-tidy', text: '整理して' } })
   mount()
-  expect(await screen.findByText(/下の「整備」から見られます/)).toBeTruthy()
+  expect(await screen.findByText(/「確認依頼」から見られます/)).toBeTruthy()
   await waitFor(() => expect(sentTexts()).toEqual(['整理して']))
   const job = mock.jobs[0]
   job.turns[0] = { ...job.turns[0], status: 'failed' }
   job.revision++
   expect(await screen.findByText(/整理の案を作成できませんでした/)).toBeTruthy()
-  expect(screen.queryByText(/下の「整備」から見られます/)).toBeNull()
+  expect(screen.queryByText(/「確認依頼」から見られます/)).toBeNull()
   expect(screen.getByText(/新しい会話で依頼すると/)).toBeTruthy()
 })
 it('確認済みの案件に戻っても、整備の件数は 0 件と出さず、判定が数えた字数と返事待ちの提案を出す（#224 AC-2・AC-3、#237）', async () => {
