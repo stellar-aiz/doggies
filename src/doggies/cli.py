@@ -828,6 +828,66 @@ def list_tree_cmd(project_dir: str, json_output: bool) -> None:
     run_list_tree(project_dir, json_output=json_output)
 
 
+@cli.group("index")
+def index_group() -> None:
+    """現在の案件の個人索引を更新・検索する。出力は JSON。"""
+
+
+@index_group.command("list")
+def index_list_cmd() -> None:
+    """利用できる自分の公開版を一覧にする。"""
+    from doggies.commands.index import run
+
+    run("list")
+
+
+@index_group.command("catalog")
+def index_catalog_cmd() -> None:
+    """表とビューの用途・使い方を表示する。"""
+    from doggies.commands.index import run
+
+    run("catalog")
+
+
+@index_group.command("schema")
+@click.argument("name", required=False)
+def index_schema_cmd(name: str | None) -> None:
+    """指定した表・ビューの定義を表示する。省略時は全件。"""
+    from doggies.commands.index import run
+
+    run("schema", name)
+
+
+@index_group.command("query")
+@click.argument("sql")
+def index_query_cmd(sql: str) -> None:
+    """読み取り専用で SQL を1文実行する。"""
+    from doggies.commands.index import run
+
+    run("query", sql)
+
+
+@index_group.command("apply")
+def index_apply_cmd() -> None:
+    """標準入力の JSON（expected、sql、catalog）をまとめて適用する。
+
+    expected は初回だけ missing。以後は list で確認した version を渡す。
+    sql は1文ずつの配列。catalog には作成・変更する表とビューごとに
+    description（用途）、documentation（使い方）、sources（案件相対の資料パスの配列）を置く。
+    """
+    from doggies.commands.index import run
+
+    run("apply")
+
+
+@index_group.command("check")
+def index_check_cmd() -> None:
+    """公開版を開き直して管理情報と整合性を検査する。"""
+    from doggies.commands.index import run
+
+    run("check")
+
+
 @cli.group("work")
 def work_group() -> None:
     """案件の作業を探す。"""

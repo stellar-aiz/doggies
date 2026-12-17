@@ -1,0 +1,223 @@
+"""個人索引の SQLite 操作。公開ファイルを SQLite に渡さず、上限付きのメモリ内で完結する。"""
+
+from __future__ import annotations
+
+import json
+import sqlite3 as sql
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+
+MAX_DB = 64 * 1024 * 1024
+MAX_BYTES = 1024 * 1024
+MAX_ROWS = 1000
+SECONDS = 5
+
+# 更新していない表の根拠は古い版のまま残せるよう、資料は版を含むキーで参照する。
+_TABLES = {
+    "_meta": "(owner TEXT, format INTEGER, version TEXT, updated_at TEXT, maintenance_sha256 TEXT)",
+    "_catalog": "(name TEXT PRIMARY KEY, description TEXT, documentation TEXT, updated_at TEXT)",
+    "_sources": "(id TEXT PRIMARY KEY, path TEXT, sha256 TEXT, object_id TEXT)",
+    "_dependencies": "(name TEXT REFERENCES _catalog ON DELETE CASCADE, "
+    "source_id TEXT REFERENCES _sources, PRIMARY KEY(name, source_id))",
+}
+_SCHEMA = {name: f"CREATE TABLE {name}{columns}" for name, columns in _TABLES.items()}
+
+
+class Refused(Exception):
+    """引数はログに出せる理由の名前のみ。"""
+
+
+def encode(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+@contextmanager
+def connection(image: bytes | None) -> Iterator[sql.Connection]:
+    if image is not None and (len(image) < 100 or image[:16] != b"SQLite format 3\x00" or image[18:20] != b"\x01\x01"):
+        raise Refused("invalid_database")
+    with closing(sql.connect(":memory:", cached_statements=0)) as db:
+        if image is not None:
+            db.deserialize(image)
+        db.setconfig(sql.SQLITE_DBCONFIG_DEFENSIVE, True)
+        db.setconfig(sql.SQLITE_DBCONFIG_TRUSTED_SCHEMA, False)
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA temp_store=MEMORY")
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        db.execute(f"PRAGMA max_page_count={MAX_DB // page_size}")
+        db.setlimit(sql.SQLITE_LIMIT_LENGTH, MAX_BYTES)
+        db.setlimit(sql.SQLITE_LIMIT_SQL_LENGTH, MAX_BYTES)
+        db.setlimit(sql.SQLITE_LIMIT_COLUMN, 256)
+        db.setlimit(sql.SQLITE_LIMIT_ATTACHED, 0)
+        db.setlimit(sql.SQLITE_LIMIT_EXPR_DEPTH, 100)
+        deadline = time.monotonic() + SECONDS
+        db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+        if image is None:
+            for statement in _SCHEMA.values():
+                db.execute(statement)
+        yield db
+
+
+def objects(db: sql.Connection) -> dict[str, str]:
+    """管理表のすり替え、トリガー、仮想表を含む版を受け入れない。"""
+    managed = {}
+    result = {}
+    for kind, name, table, ddl in db.execute("SELECT type, name, tbl_name, sql FROM sqlite_schema"):
+        if name in _SCHEMA:
+            managed[name] = ddl
+        elif kind == "index" and (ddl is None or not table.startswith("_")):
+            continue
+        elif kind == "table" and name == "sqlite_sequence":
+            continue
+        elif kind in ("table", "view") and not name.startswith("_") and ddl.startswith("CREATE " + kind.upper() + " "):
+            result[name] = ddl
+        else:
+            raise Refused("invalid_schema")
+    if managed != _SCHEMA:
+        raise Refused("invalid_schema")
+    return result
+
+
+def validate(db: sql.Connection, owner: str, *, check: bool = False) -> str:
+    names = objects(db)
+    meta = db.execute("SELECT owner,format,version FROM _meta").fetchmany(2)
+    if len(meta) != 1 or meta[0][:2] != (owner, 1) or not isinstance(meta[0][2], str):
+        raise Refused("owner_or_format_mismatch")
+    if set(names) != {row[0] for row in db.execute("SELECT name FROM _catalog")}:
+        raise Refused("catalog_mismatch")
+    if check:
+        if db.execute("SELECT name FROM _catalog EXCEPT SELECT name FROM _dependencies").fetchone():
+            raise Refused("catalog_mismatch")
+        if (
+            db.execute("PRAGMA integrity_check").fetchone() != ("ok",)
+            or db.execute("PRAGMA foreign_key_check").fetchone()
+        ):
+            raise Refused("integrity_failed")
+        # 参照先を失ったビューは整合性検査だけでは検出できない。
+        for name in names:
+            db.execute('SELECT * FROM "' + name.replace('"', '""') + '" LIMIT 0')
+    return meta[0][2]
+
+
+# SQLite が DDL 実行中に行うスキーマ操作は許可する。直接編集は defensive と PRAGMA 拒否で防ぐ。
+_READ = {sql.SQLITE_SELECT, sql.SQLITE_READ, sql.SQLITE_RECURSIVE}
+_CHANGE = {
+    sql.SQLITE_INSERT,
+    sql.SQLITE_DELETE,
+    sql.SQLITE_UPDATE,
+    sql.SQLITE_CREATE_TABLE,
+    sql.SQLITE_DROP_TABLE,
+    sql.SQLITE_CREATE_VIEW,
+    sql.SQLITE_DROP_VIEW,
+}
+_SECOND_ARG = {sql.SQLITE_CREATE_INDEX, sql.SQLITE_DROP_INDEX, sql.SQLITE_ALTER_TABLE}
+_CHANGES = _CHANGE | _SECOND_ARG
+
+
+@contextmanager
+def restricted(db: sql.Connection, changed: set[str] | None = None) -> Iterator[None]:
+    """既定は拒否。SQL 本文の文字列判定に依存しない。"""
+    denied = False
+
+    def authorize(action: int, first: str | None, second: str | None, schema: str | None, via: str | None) -> int:
+        nonlocal denied
+        if action in _READ or (changed is not None and action == sql.SQLITE_REINDEX):
+            return sql.SQLITE_OK
+        if action == sql.SQLITE_FUNCTION and (second or "").lower() not in ("load_extension", "readfile", "writefile"):
+            return sql.SQLITE_OK
+        if changed is not None and action in _CHANGES:
+            name = (second if action in _SECOND_ARG else first) or ""
+            if name and not name.startswith("_"):
+                if action in _CHANGE or action == sql.SQLITE_ALTER_TABLE:
+                    changed.add(name)
+                return sql.SQLITE_OK
+        denied = True
+        return sql.SQLITE_DENY
+
+    db.set_authorizer(authorize)
+    try:
+        yield
+    except sql.Error as exc:
+        if denied:
+            raise Refused("sql_denied") from exc
+        raise
+    finally:
+        db.set_authorizer(None)
+
+
+def query(db: sql.Connection, statement: str) -> dict:
+    db.execute("PRAGMA query_only=ON")
+    with restricted(db):
+        cursor = db.execute(statement)
+        if not cursor.description:
+            raise Refused("not_query")
+        columns = [field[0] for field in cursor.description]
+        rows = []
+        size = len(encode(columns).encode())
+        for row in cursor:
+            size += len(encode(row).encode()) + 1
+            if len(rows) >= MAX_ROWS or size > MAX_BYTES:
+                raise Refused("result_limit")
+            rows.append(row)
+        return {"columns": columns, "rows": rows}
+
+
+def _declare(db: sql.Connection, name: str, entry: dict, now: str, source: Callable[[str], tuple]) -> None:
+    if not isinstance(entry, dict) or set(entry) != {"description", "documentation", "sources"}:
+        raise Refused("invalid_declaration")
+    description, documentation, paths = entry["description"], entry["documentation"], entry["sources"]
+    if not all(isinstance(s, str) and s.strip() for s in (description, documentation)):
+        raise Refused("invalid_declaration")
+    if not isinstance(paths, list) or not paths or not all(isinstance(path, str) for path in paths):
+        raise Refused("invalid_declaration")
+    db.execute("DELETE FROM _catalog WHERE name=?", (name,))
+    db.execute("INSERT INTO _catalog VALUES (?,?,?,?)", (name, description, documentation, now))
+    for path in paths:
+        record = source(path)
+        db.execute("INSERT OR IGNORE INTO _sources VALUES (?,?,?,?)", record)
+        db.execute("INSERT INTO _dependencies VALUES (?,?)", (name, record[0]))
+
+
+def _check_references(db: sql.Connection, names: dict[str, str]) -> None:
+    # 管理表の更新が外部キーの連鎖を介して業務データを書き換えないようにする。
+    for name in names:
+        references = db.execute('PRAGMA foreign_key_list("' + name.replace('"', '""') + '")')
+        if any(row[2].startswith("_") for row in references):
+            raise Refused("invalid_schema")
+
+
+def update(
+    db: sql.Connection, owner: str, request: dict, source: Callable[[str], tuple], maintenance: str | None
+) -> bytes:
+    catalog, statements = request["catalog"], request["sql"]
+    if not isinstance(catalog, dict) or not isinstance(statements, list) or len(statements) > 1000:
+        raise Refused("invalid_input")
+    before = objects(db)
+    db.execute("BEGIN")
+    changed: set[str] = set()
+    with restricted(db, changed):
+        for statement in statements:
+            if not isinstance(statement, str) or not statement.strip():
+                raise Refused("invalid_input")
+            if db.execute(statement).description:
+                raise Refused("unexpected_result")
+    after = objects(db)
+    _check_references(db, after)
+    needed = {name for name in after if name in changed or before.get(name) != after[name]}
+    if not needed <= catalog.keys() <= after.keys():
+        raise Refused("catalog_mismatch")
+    now = datetime.now(UTC).isoformat()
+    for name in before.keys() - after.keys():
+        db.execute("DELETE FROM _catalog WHERE name=?", (name,))
+    for name, entry in catalog.items():
+        _declare(db, name, entry, now, source)
+    db.execute("DELETE FROM _sources WHERE id NOT IN (SELECT source_id FROM _dependencies)")
+    db.execute("DELETE FROM _meta")
+    db.execute("INSERT INTO _meta VALUES (?,1,?,?,?)", (owner, uuid.uuid4().hex, now, maintenance))
+    db.commit()
+    result = db.serialize()
+    if len(result) > MAX_DB:
+        raise Refused("database_limit")
+    return result
