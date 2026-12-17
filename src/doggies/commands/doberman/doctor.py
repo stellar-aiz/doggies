@@ -7,6 +7,8 @@
 ``patrol``・``tag``・``bury`` は各 ``*_started`` に対象を残す。段のイベントは共通（#3399）。
 直置きのデータは ``layout`` が ``folder`` の移動と見送り理由を出す（#3501）。
 個人索引は ``index_finished`` に結果と理由を出す。入力上限は ``input_limit``、AI 上限は ``ai_limit``。
+提案の不備は ``invalid_proposal``、位置不正・キー重複は ``invalid_location``、使用の根拠不足は ``unconfirmed_link``。
+手順の不備は ``invalid_guide``、既存定義との衝突は ``name_conflict``。手順書だけ反映済みなら版を確認して再構築する。
 
 ``sniff``（#2583 の ``status``、#3399）はタブ表示のたびに走るので、失敗を含む run と、時間を計測した直近の 1 件を
 対象にする。改名前の ``status`` の RunLog も ``sniff`` として読む。

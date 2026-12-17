@@ -1,43 +1,47 @@
-"""1用途の根拠表。AI は原本の位置を選び、値・版・表とビューの定義は機械が決める。"""
+"""個人索引の提案。採用した列の意味と原本の位置から、表示・手順・公開内容を決める。"""
 
 from __future__ import annotations
 
 import json
 import re
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import PurePosixPath
 
-_FIELDS = ("source", "position", "label", "unit", "book", "cell")
-SCHEMA = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "example": {"type": "string"},
-        "rule": {"type": "string"},
-        "rows": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {key: {"type": "string"} for key in _FIELDS},
-                "required": list(_FIELDS),
-            },
-        },
-    },
-    "required": ["example", "rule", "rows"],
-}
+from jsonschema import Draft202012Validator
+
 TABLE = "personal_evidence"
 VIEW = "personal_links"
-_MARK = "<!-- doggies:index:1 -->"
-_COLUMNS = ("source", "position", "label", "unit", "value", "sha256", "book", "cell", "amount", "book_sha256")
+_MARK = "<!-- doggies:index:2 -->"
+_ORIGIN = {"source": "案件相対パス", "position": "行番号またはシート!セル", "sha256": "原本の版"}
+_KINDS = ("value", "label", "unit", "book", "cell", "amount")
+_VIEWS = {"all": "全件", "book": "使用したファイルが明記された行", "cell": "使用したセルまで明記された行"}
+_STRING = {"type": "string"}
 
 
-DEFINITIONS = {
-    TABLE: f"CREATE TABLE {TABLE} ("
-    + ", ".join(f"{name} TEXT" for name in _COLUMNS)
-    + ", PRIMARY KEY(source, position))",
-    VIEW: f"CREATE VIEW {VIEW} AS SELECT * FROM {TABLE} WHERE book <> ''",
-}
+def _object(**fields: dict) -> dict:
+    return {"type": "object", "additionalProperties": False, "properties": fields, "required": list(fields)}
+
+
+_ROW = dict(source=_STRING, position=_STRING, label=_STRING, unit=_STRING)
+_DEFINITION = _object(
+    grain=_STRING,
+    columns={
+        "type": "array",
+        "items": _object(kind={"type": "string", "enum": list(_KINDS)}, name=_STRING, meaning=_STRING),
+    },
+    key={"type": "array", "items": _STRING},
+    view={"type": "string", "enum": list(_VIEWS)},
+)
+SCHEMA = _object(
+    example=_STRING,
+    rule=_STRING,
+    definition=_DEFINITION,
+    rows={
+        "type": "array",
+        "items": {"anyOf": [_object(**_ROW), _object(book=_STRING, cell=_STRING, **_ROW)]},
+    },
+)
 
 
 class Invalid(ValueError):
@@ -53,13 +57,70 @@ def text(value: object) -> str:
 
 
 def _explicit(line: str, book: str, cell: str, paths: dict[str, str]) -> bool:
-    """試算の名前が一意で、同じ行に使用を明記した場合だけ対応を認める。"""
+    """ファイルの使用とセルの使用は区別し、同名ファイルや別セルを推測で結ばない。"""
     name = PurePosixPath(book).name
     if sum(PurePosixPath(path).name == name for path in paths) != 1:
         return False
-    # 別版の名前の末尾だけが一致する場合、否定や予定、他のセルを指す場合は採らない。
-    pattern = rf"(?:^|[\s「、。:：]){re.escape(name)}[」]?(?:[（(]{re.escape(cell)}[）)])?\s*を(使用|採用|参照)"
+    locator = rf"[（(]{re.escape(cell)}[）)]" if cell else r"(?:[（(][^（）()]+![A-Z]+[1-9][0-9]*[）)])?"
+    pattern = rf"(?:^|[\s「、。:：]){re.escape(name)}[」]?{locator}\s*を(使用|採用|参照)"
     return bool(re.search(pattern + r"(?:した|しました)?\s*(?:[。、]|$)", line))
+
+
+@dataclass(frozen=True)
+class Definition:
+    """原本の位置と版は必須。用途別の列は取得方法ごとに最大1つ選べる。"""
+
+    spec: dict
+    names: dict[str, str]
+    meanings: dict[str, str]
+    key: tuple[str, ...]
+    view: str
+
+    @classmethod
+    def parse(cls, spec: dict) -> Definition:
+        names = {kind: kind for kind in _ORIGIN}
+        meanings = dict(_ORIGIN)
+        for column in spec["columns"]:
+            kind, name = column["kind"], column["name"]
+            if (
+                not re.fullmatch("[a-z][a-z0-9_]{0,47}", name)
+                or name in {"rowid", "oid", "book_sha256"}
+                or (name in _KINDS and name != kind)
+                or name in names.values()
+                or kind in names
+            ):
+                raise Invalid("invalid_proposal")
+            names[kind] = name
+            meanings[name] = text(column["meaning"])
+        if "book" in names:
+            names["book_sha256"] = "book_sha256"
+            meanings["book_sha256"] = "使用したファイルの版"
+        key = tuple(spec["key"])
+        view = spec["view"]
+        if (
+            key not in (("source",), ("source", "position"))
+            or (view != "all" and view not in names)
+            or ("amount" in names and "cell" not in names)
+            or ("cell" in names and "book" not in names)
+        ):
+            raise Invalid("invalid_proposal")
+        text(spec["grain"])
+        return cls(spec, names, meanings, key, view)
+
+    def describe(self) -> str:
+        fields = "、".join(f"{name}（{self.meanings[name]}、{kind}）" for kind, name in self.names.items())
+        return (
+            f"{TABLE} は1行につき{self.spec['grain']}。キーは {', '.join(self.key)}。列は {fields}。"
+            f"{VIEW} は{_VIEWS[self.view]}。"
+        )
+
+    def schema(self) -> dict[str, str]:
+        columns = ", ".join(f'"{name}" TEXT' for name in self.names.values())
+        where = "" if self.view == "all" else f""" WHERE "{self.names[self.view]}" <> ''"""
+        return {
+            TABLE: f"CREATE TABLE {TABLE} ({columns}, PRIMARY KEY({', '.join(self.key)}))",
+            VIEW: f"CREATE VIEW {VIEW} AS SELECT * FROM {TABLE}{where}",
+        }
 
 
 @dataclass(frozen=True)
@@ -67,17 +128,37 @@ class Plan:
     purpose: str
     digests: dict[str, str]
     proposal: dict
+    replaces: dict | None = None
 
-    def guide(self) -> bytes:
-        """手で書き足す部分と、再構築に使う宣言を区別する。原文・値・実行文は保存しない。"""
-        declaration = json.dumps(vars(self), ensure_ascii=False, separators=(",", ":"))
+    @cached_property
+    def definition(self) -> Definition:
+        if not Draft202012Validator(SCHEMA).is_valid(self.proposal):
+            raise Invalid("invalid_proposal")
+        text(self.proposal["example"])
+        text(self.proposal["rule"])
+        if not 1 <= len(self.proposal["rows"]) <= 500:
+            raise Invalid("invalid_proposal")
+        return Definition.parse(self.proposal["definition"])
+
+    def published_definition(self, version: str) -> Definition:
+        """手順書だけが先に置換された場合に限り、置換対象だった版の定義と照合する。"""
+        if self.replaces is not None and self.replaces.get("version") == version:
+            old = self.replaces.get("definition")
+            if not isinstance(old, dict) or not Draft202012Validator(_DEFINITION).is_valid(old):
+                raise Invalid("invalid_guide")
+            return Definition.parse(old)
+        return self.definition
+
+    def guide(self, version: str, previous: Definition | None) -> bytes:
+        """再構築用の宣言には原文・値・実行文を含めず、手書きの追記とは区別する。"""
+        spec = {"purpose": self.purpose, "digests": self.digests, "proposal": self.proposal}
+        if previous and previous.schema() != self.definition.schema():
+            spec["replaces"] = {"version": version, "definition": previous.spec}
+        declaration = json.dumps(spec, ensure_ascii=False, separators=(",", ":"))
         return (
             f"# {self.purpose}\n\n"
             f"抽出方法　{self.proposal['rule']}\n\n"
-            f"{TABLE} は原本の1行または1セルを1件とし、source（案件相対パス）と position（行番号またはシート!セル）"
-            "をキーにする。value は原文、sha256 は内容の版、label は分類、unit は単位。\n"
-            f"{VIEW} は使用の明記がある行に限る。book と cell で試算を引き、amount と book_sha256 を原本で照合する。"
-            "明記のない対応は未確認。訂正版と当時の版を区別する。\n\n"
+            f"{self.definition.describe()}\n\n"
             "## 更新と再構築\n\n"
             "原本と下の版を照合して指定位置を読み直す。訂正は原本や共有メモリにも残し、"
             "原本が変わった場合は対象を再指定して提案を確認する。旧版がない場合は復元できない。\n"
@@ -93,49 +174,62 @@ class Plan:
             purpose, digests = text(spec["purpose"]), spec["digests"]
             if not isinstance(digests, dict) or not digests:
                 raise Invalid("invalid_guide")
-            return cls(purpose, digests, spec["proposal"])
+            if "replaces" in spec and not isinstance(spec["replaces"], dict):
+                raise Invalid("invalid_guide")
+            plan = cls(purpose, digests, spec["proposal"], spec.get("replaces"))
+            _ = plan.definition
+            return plan
         except (ValueError, KeyError, TypeError, RecursionError) as exc:
             raise Invalid("invalid_guide") from exc
 
-    def evidence(self, sources: dict[str, dict[str, str]]) -> list[tuple[str, ...]]:
-        plan = self.proposal
-        if not isinstance(plan, dict) or set(plan) != {"example", "rule", "rows"}:
+    def _link(self, row: dict, line: str, sources: dict[str, dict[str, str]]) -> dict[str, str]:
+        book, cell = row.get("book", ""), row.get("cell", "")
+        if not book and not cell:
+            return dict(book="", cell="", amount="", book_sha256="")
+        if "book" not in self.definition.names or (cell and "cell" not in self.definition.names):
             raise Invalid("invalid_proposal")
-        text(plan["example"])
-        text(plan["rule"])
-        rows = plan["rows"]
-        if not isinstance(rows, list) or not rows or len(rows) > 500:
-            raise Invalid("invalid_proposal")
+        if not text(book).lower().endswith(".xlsx") or book not in sources:
+            raise Invalid("invalid_location")
+        if cell and text(cell) not in sources[book]:
+            raise Invalid("invalid_location")
+        if row["source"].lower().endswith(".xlsx") or not _explicit(line, book, cell, self.digests):
+            raise Invalid("unconfirmed_link")
+        return dict(book=book, cell=cell, amount=sources[book][cell] if cell else "", book_sha256=self.digests[book])
+
+    def evidence(self, sources: dict[str, dict[str, str]]) -> list[dict[str, str]]:
+        definition = self.definition
         result = []
         seen = set()
-        for row in rows:
-            if not isinstance(row, dict) or row.keys() != set(_FIELDS):
-                raise Invalid("invalid_proposal")
-            path, pos, label, unit = (text(row[k]) for k in _FIELDS[:4])
+        for row in self.proposal["rows"]:
+            path, pos = text(row["source"]), text(row["position"])
             value = sources.get(path, {}).get(pos)
-            if value is None or (path, pos) in seen:
+            key = tuple(row[k] for k in definition.key)
+            if value is None or key in seen:
                 raise Invalid("invalid_location")
-            seen.add((path, pos))
-            book, cell = row["book"], row["cell"]
-            amount = digest = ""
-            if book != "" or cell != "":
-                if not text(book).lower().endswith(".xlsx") or text(cell) not in sources.get(book, {}):
-                    raise Invalid("invalid_location")
-                if path.lower().endswith(".xlsx") or not _explicit(value, book, cell, self.digests):
-                    raise Invalid("unconfirmed_link")
-                amount, digest = sources[book][cell], self.digests[book]
-            result.append((path, pos, label, unit, value, self.digests[path], book, cell, amount, digest))
+            seen.add(key)
+            fields = dict(source=path, position=pos, value=value, sha256=self.digests[path])
+            for kind in ("label", "unit"):
+                if kind in definition.names:
+                    fields[kind] = text(row[kind])
+            fields.update(self._link(row, value, sources))
+            result.append({name: fields[kind] for kind, name in definition.names.items()})
         return result
 
-    def request(self, version: str, rows: list[tuple[str, ...]], *, replace: bool) -> dict:
-        """SQL の構造と識別子は固定。原本からの値は文字列リテラルとして渡す。"""
-        statements = [f"DELETE FROM {TABLE}"] if replace else list(DEFINITIONS.values())
+    def request(self, version: str, rows: list[dict[str, str]], *, previous: Definition | None) -> dict:
+        """列名とビュー条件を検証した定義から生成し、原本からの値はリテラルで渡す。"""
+        definition = self.definition
+        schema = definition.schema()
+        if previous and previous.schema() == schema:
+            statements = [f"DELETE FROM {TABLE}"]
+        else:
+            statements = [f"DROP VIEW {VIEW}", f"DROP TABLE {TABLE}"] if previous else []
+            statements.extend(schema.values())
         for row in rows:
-            values = ",".join("'" + value.replace("'", "''") + "'" for value in row)
+            values = ",".join("'" + row[name].replace("'", "''") + "'" for name in definition.names.values())
             statements.append(f"INSERT INTO {TABLE} VALUES ({values})")
-        docs = self.proposal["rule"] + "。1行1根拠。単位は unit、版は sha256。試算との対応は book・cell・book_sha256。"
+        docs = self.proposal["rule"] + "。" + definition.describe()
         catalog = {
             name: {"description": self.purpose + suffix, "documentation": docs, "sources": list(self.digests)}
-            for name, suffix in ((TABLE, ""), (VIEW, "（試算との対応を明記した行）"))
+            for name, suffix in ((TABLE, ""), (VIEW, f"（{_VIEWS[definition.view]}）"))
         }
         return {"expected": version, "sql": statements, "catalog": catalog}

@@ -43,6 +43,7 @@ def write_book(path, value):
     assert sheet is not None
     sheet.title = "試算"
     sheet["B2"] = value
+    sheet["C3"] = 999
     book.save(path)
     book.close()
 
@@ -53,13 +54,29 @@ def project(tmp_path, monkeypatch):
     monkeypatch.setattr(files, "owner_name", lambda: "tester@local")
     monkeypatch.setattr(approval, "stdin_is_tty", lambda: True)
     Path(MINUTES).parent.mkdir(parents=True)
-    Path(MINUTES).write_text("4月 提案 A's\n5月 承認 旧版.xlsx を使用した。\n6月 延期\n", encoding="utf8")
+    Path(MINUTES).write_text("4月 提案 A's\n5月 承認 旧版.xlsx（試算!B2）を使用した。\n6月 延期\n", encoding="utf8")
     Path(OLD).parent.mkdir()
     write_book(OLD, 120)
     write_book(NEW, 135)
     proposal = dict(
         example="5月の承認では旧版の120円を使用",
         rule="原本の行と試算の対象セルを選び、訂正は別に扱う",
+        definition=dict(
+            grain="議事録の記述または試算の訂正",
+            columns=[
+                dict(kind=k, name=k, meaning=m)
+                for k, m in [
+                    ("label", "判断"),
+                    ("unit", "単位"),
+                    ("value", "原文"),
+                    ("book", "試算表"),
+                    ("cell", "使用したセル"),
+                    ("amount", "採用金額"),
+                ]
+            ],
+            key=["source", "position"],
+            view="cell",
+        ),
         rows=[
             dict(source=MINUTES, position="L1", label="提案", unit="なし", book="", cell=""),
             dict(source=MINUTES, position="L2", label="承認", unit="円", book=OLD, cell="試算!B2"),
@@ -103,6 +120,7 @@ def test_ac2_adopt_only_after_review(project, monkeypatch):
         ("position", "L4", "invalid_location"),
         ("cell", "不存在!B2", "invalid_location"),
         ("cell", "試算!B3", "invalid_location"),
+        ("cell", "試算!C3", "unconfirmed_link"),
         ("book", NEW, "unconfirmed_link"),
         ("position", "L3", "unconfirmed_link"),
     ],
@@ -221,3 +239,133 @@ def test_reject_outside_and_hidden_worker(project):
     assert "unsafe_path" in invoke("目的", "--source", ".doggies/a.md", ok=False)
     assert CliRunner().invoke(cli, ["doberman", "index", "--worker", "--backend", "claude"]).exit_code == 2
     assert not FOLDER.exists()
+
+
+def location_proposal():
+    return dict(
+        example="提案資料は会議.md にあります",
+        rule="資料ごとに提案の最初の記述を採ります",
+        definition=dict(
+            grain="提案資料1件",
+            columns=[dict(kind="value", name="title", meaning="提案の見出し")],
+            key=["source"],
+            view="all",
+        ),
+        rows=[dict(source=MINUTES, position="L1", label="", unit="")],
+    )
+
+
+def test_ac2_ac4_location_definition_and_rebuild(project, monkeypatch):
+    project.update(location_proposal())
+    preview = invoke("資料の所在", "--source", MINUTES)
+    assert "提案の見出し" in preview and "title" in preview
+    assert "試算" not in preview and "book" not in preview
+    guide = GUIDE.read_bytes()
+    assert "試算" not in guide.decode() and "提案の見出し" in guide.decode()
+    ddl = query("SELECT sql FROM sqlite_schema WHERE name='personal_evidence'")
+    assert "PRIMARY KEY" in ddl[0][0] and "book" not in ddl[0][0]
+    expected = [[MINUTES, "L1", sha256(Path(MINUTES).read_bytes()).hexdigest(), "4月 提案 A's"]]
+    assert query("SELECT * FROM personal_links") == expected
+    assert "提案の見出し" in query("SELECT documentation FROM _catalog WHERE name='personal_links'")[0][0]
+    DB.unlink()
+    monkeypatch.setattr(index_proposal, "propose", lambda *a: pytest.fail("再推論した"))
+    invoke("--rebuild")
+    assert GUIDE.read_bytes() == guide
+    assert query("SELECT sql FROM sqlite_schema WHERE name='personal_evidence'") == ddl
+    assert query("SELECT * FROM personal_links") == expected
+
+
+def test_ac3_book_is_not_evidence_of_a_cell(project):
+    Path(MINUTES).write_text("提案\n5月 承認 旧版.xlsx を使用した。\n延期", encoding="utf8")
+    for cell in ["試算!B2", "試算!C3"]:
+        project["rows"][1]["cell"] = cell
+        assert "unconfirmed_link" in invoke(*ARGS, ok=False)
+        assert not FOLDER.exists()
+    project["rows"][1]["cell"] = ""
+    project["rows"][1]["unit"] = "なし"
+    project["example"] = "旧版を使用、金額は未確認"
+    project["definition"]["columns"] = project["definition"]["columns"][:4]
+    project["definition"]["view"] = "book"
+    invoke(*ARGS)
+    assert query("SELECT book,book_sha256 FROM personal_links") == [[OLD, sha256(Path(OLD).read_bytes()).hexdigest()]]
+    assert "amount" not in query("SELECT sql FROM sqlite_schema WHERE name='personal_evidence'")[0][0]
+
+
+def test_approved_switch_of_definition(project):
+    invoke(*ARGS)
+    before = DB.read_bytes(), GUIDE.read_bytes()
+    project.update(location_proposal())
+    args = ["資料の所在", "--source", MINUTES]
+    assert "見送り" in invoke(*args, answers="y\ny\nn\n")
+    assert before == (DB.read_bytes(), GUIDE.read_bytes())
+    invoke(*args, answers="y\ny\ny\n")
+    assert query("SELECT title FROM personal_links") == [["4月 提案 A's"]]
+    invoke("--rebuild")
+    assert query("SELECT title FROM personal_links") == [["4月 提案 A's"]]
+
+
+@pytest.mark.parametrize("name", ["source", "sha256", "bad name", "x); DROP TABLE data", "book", "rowid"])
+def test_invalid_column_is_never_sql(project, name):
+    project.update(location_proposal())
+    project["definition"]["columns"][0]["name"] = name
+    assert "invalid_proposal" in invoke(*ARGS, ok=False)
+    assert not FOLDER.exists()
+
+
+def test_recover_interrupted_change_of_definition(project, monkeypatch):
+    invoke(*ARGS)
+    old = DB.read_bytes()
+    project.update(location_proposal())
+    replace = files.records.replace_file
+
+    def fail(directory, fd, name, data, **kwargs):
+        if name == files.DB_NAME:
+            raise PermissionError()
+        replace(directory, fd, name, data, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files.records, "replace_file", fail)
+        assert "index_failed" in invoke("資料の所在", "--source", MINUTES, answers="y\ny\ny\n", ok=False)
+    assert DB.read_bytes() == old and "未反映" in invoke()
+    invoke("--rebuild")
+    assert "未反映" not in invoke()
+    assert query("SELECT title FROM personal_links") == [["4月 提案 A's"]]
+
+
+@pytest.mark.parametrize(
+    "key,view", [(["source"], "all"), (["source", "unknown"], "all"), (["source", "position"], "other")]
+)
+def test_reject_duplicate_key_and_unknown_definition(project, key, view):
+    project["definition"].update(key=key, view=view)
+    invoke(*ARGS, ok=False)
+    assert not FOLDER.exists()
+
+
+def test_revalidate_saved_definition_before_rebuild(project):
+    invoke(*ARGS)
+    old = DB.read_bytes()
+    data = GUIDE.read_bytes().replace(b'"name":"label"', b'"name":"source"')
+    assert data != GUIDE.read_bytes()
+    GUIDE.write_bytes(data)
+    assert "invalid_guide" in invoke("--rebuild", ok=False)
+    assert DB.read_bytes() == old and GUIDE.read_bytes() == data
+
+
+def test_view_uses_the_approved_column_names(project):
+    for column in project["definition"]["columns"]:
+        column["name"] = "approved_" + column["kind"]
+    invoke(*ARGS)
+    assert query("SELECT approved_book, approved_cell, approved_amount FROM personal_links") == [
+        [OLD, "試算!B2", "120"]
+    ]
+    assert query("SELECT count(*) FROM personal_evidence") == [[4]]
+
+
+def test_guide_cannot_replace_an_unrelated_schema(project):
+    invoke(*ARGS)
+    before = DB.read_bytes()
+    changed = GUIDE.read_bytes().replace(b'"name":"amount"', b'"name":"price"')
+    assert changed != GUIDE.read_bytes()
+    GUIDE.write_bytes(changed)
+    assert "name_conflict" in invoke("--rebuild", ok=False)
+    assert DB.read_bytes() == before and GUIDE.read_bytes() == changed

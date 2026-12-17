@@ -37,20 +37,29 @@ doggies doctor shepherd                     # うまく動かないとき
 ### 個人索引を作る
 
 案件のルートで、調べたいことと、AI に渡してよい原本を指定します。
-議事録と試算を結ぶ場合は「旧版.xlsx を使用した。」のように、使用したファイル名を
-同じ行で明記した原文が必要です。提案の分類・単位・位置と値を確認して採用します。
+Doberman が1行の意味、列、キー、ビューの条件、出典を提案します。
+資料の所在だけなら、資料ごとに1行とし、見出しを選べます。
+原本のパス・位置・版はどの用途にも付きます。
+
+議事録に「旧版.xlsx を使用した。」とあれば、使ったファイルを記録できます。
+金額も結び付けるには「旧版.xlsx（試算!B2）を使用した。」のように
+使用したセルまで同じ行で明記した原文が必要です。
+提案の定義と値を確認して採用し、実際の列名を確認してから検索します。
 既存の用途は `doggies doberman index` で確認できます。
 
 ```sh
 doggies doberman index "承認時の試算を調べたい" --source 1_Communication/Minutes/会議.md --source 2_Data/旧版.xlsx
-doggies index query "SELECT source, position, book, cell, amount FROM personal_links"
+doggies index schema personal_evidence
+doggies index query "SELECT * FROM personal_links LIMIT 10"
 doggies doberman index --rebuild
 ```
 
 手動で整備するのは1用途です。UTF-8 の md・txt・csv と xlsx の保存済みの値を扱います。
 資料は32件・合計8 MiB、抽出入力は180,000バイトまでです。
 `--rebuild` は個人の `MAINTENANCE.md` の宣言と同じ版の原本から読み直します。
-手書きの追記は残り、抽出条件には自動で入りません。未反映の表示や失敗があれば
+手書きの追記は残り、抽出条件には自動で入りません。
+別の用途を採用すると確認後に表・ビューと手順書を置き換えます。
+未反映の表示や失敗があれば
 `doggies doctor doberman` で確認してください。
 
 ## 開発

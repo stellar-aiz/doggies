@@ -12,7 +12,7 @@ from doggies.commands import approval
 from doggies.commands.doberman import index_proposal, records, tagging
 from doggies.commands.index import database, files
 from doggies.commands.session_lock import SessionBusy, SessionLockError
-from doggies.domain.doberman.personal_index import DEFINITIONS, Invalid, Plan, TABLE, VIEW, text
+from doggies.domain.doberman.personal_index import Definition, Invalid, Plan, TABLE, VIEW, text
 from doggies.services import confinement
 from doggies.services.runlog import RunLog
 
@@ -20,8 +20,9 @@ _MESSAGES = {
     **tagging.REASON_TEXT,
     "invalid_sources": "対象を --source で1〜32件指定してください。",
     "unsupported_source": "UTF-8 の md・txt・csv または xlsx を指定してください。",
-    "invalid_location": "根拠の位置が原本にありません。",
-    "unconfirmed_link": "試算を使った記載を確認できません。対応は未確認です。",
+    "invalid_location": "根拠の位置が原本にないか、提案のキーが重複しています。",
+    "unconfirmed_link": "原文にファイルまたは指定セルの使用が明記されていません。対応は未確認です。",
+    "invalid_proposal": "提案の定義または根拠が不正です。用途と原本を確認してください。",
     "unrecoverable": "指定した版の原本がなく、復元できません。",
     "invalid_guide": "再構築の宣言を読み取れません。手順書を確認してください。",
     "source_changed": "抽出後に原本が変わりました。提案からやり直してください。",
@@ -70,11 +71,12 @@ def _design(project: Path, purpose: str, paths: tuple[str, ...], backend: str, l
     return Plan(purpose, digests, proposal), sources
 
 
-def _confirm(plan: Plan, rows: list[tuple[str, ...]], guide: bytes | None, *, replace: bool, rebuild: bool) -> None:
+def _confirm(plan: Plan, rows: list[dict[str, str]], guide: bytes | None, *, replace: bool, rebuild: bool) -> None:
     click.echo(f"目的　{plan.purpose}\n回答例　{plan.proposal['example']}\n抽出　{plan.proposal['rule']}")
     click.echo("対象と版　" + database.encode(plan.digests))
-    for path, pos, label, unit, value, _, book, cell, amount, _ in rows:
-        click.echo(database.encode([path, pos, label, unit, value, book, cell, amount]))
+    click.echo(plan.definition.describe())
+    for row in rows:
+        click.echo(database.encode(row))
     if replace:
         click.echo(f"{TABLE} と {VIEW} を作り直します。表の手修正は原本や共有メモリにも残してください。")
     if guide is not None and not rebuild:
@@ -86,14 +88,16 @@ def _confirm(plan: Plan, rows: list[tuple[str, ...]], guide: bytes | None, *, re
     approval.obtain_approval("この範囲と定義を採用して公開しますか？", yes=False)
 
 
-def _can_replace(image: bytes | None, owner: str, names: set[str], guide: bytes | None) -> bool:
+def _can_replace(image: bytes | None, owner: str, names: set[str], guide: bytes | None) -> Definition | None:
     if not {TABLE, VIEW} & names:
-        return False
-    schema = database.read(image, owner, "schema")["schema"]
-    if guide is None or any(schema.get(name) != ddl for name, ddl in DEFINITIONS.items()):
+        return None
+    snapshot = database.read(image, owner, "schema")
+    if guide is None:
         raise Invalid("name_conflict")
-    Plan.restore(guide)
-    return True
+    previous = Plan.restore(guide).published_definition(snapshot["version"])
+    if any(snapshot["schema"].get(name) != ddl for name, ddl in previous.schema().items()):
+        raise Invalid("name_conflict")
+    return previous
 
 
 def _execute(
@@ -110,7 +114,7 @@ def _execute(
         if not paths:
             return "catalog"
         approval.obtain_approval("不足分について新しい提案を受け取りますか？", yes=False)
-    replace = _can_replace(image, owner, names, guide)
+    previous = _can_replace(image, owner, names, guide)
 
     if rebuild:
         plan, sources = _restore(project, guide)
@@ -126,11 +130,13 @@ def _execute(
         rows=len(rows),
         input_bytes=len(database.encode(sources).encode()),
     )
-    _confirm(plan, rows, guide, replace=replace, rebuild=rebuild)
-    request = plan.request(version, rows, replace=replace)
+    _confirm(plan, rows, guide, replace=previous is not None, rebuild=rebuild)
+    request = plan.request(version, rows, previous=previous)
     if len(database.encode(request).encode()) > database.MAX_BYTES:
         raise Invalid("input_limit")
-    publication = files.Publication(guide, guide if rebuild and guide is not None else plan.guide(), plan.digests)
+    publication = files.Publication(
+        guide, guide if rebuild and guide is not None else plan.guide(version, previous), plan.digests
+    )
     new = files.apply(project, owner, request, publication=publication)
     click.echo(f"公開しました。版 {new}。doggies index schema {TABLE} で定義を確認できます。")
     return "published"
