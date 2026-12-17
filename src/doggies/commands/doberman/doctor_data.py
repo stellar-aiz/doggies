@@ -41,10 +41,9 @@ Outlook のメール（``.msg``）は ``outlook`` で、本文の出どころが
 
 基本文脈の字数（#3677）: ``key_context_size`` に、数えたファイルの名前（``files``）と同じ順の字数（``chars``）、合計
 （``total``）、文字数上限（``limit``。以前の RunLog は ``line``）、上限との関係（``state``: ``over``・``within``）、
-読めなかったファイル（``unreadable``。合計に含めず、名前だけ残す）を出す。会話ではファイルが
-1 つも無くても毎ターン残り、最初のターンか（``turn``: ``first``・``continued``）と、前置した手順
-（``procedure``: 整理は ``tidy``、charter・stakeholder のどちらかが無いときの新規作成の決まりは ``create``
-（Issue #296）、前置なしは ``none``。自動の更新案では常に ``none``）も出す。
+読めなかったファイル（``unreadable``。合計に含めず、名前だけ残す）を出す。会話では毎ターン残り、
+最初のターンか（``turn``: ``first``・``continued``）と、整理の手順を前置したか
+（``procedure``: ``tidy``・``none``。自動の更新案では常に ``none``）も出す。
 ``sniff`` でも同じ名前で残る（``turn``・``procedure`` は無い）。上限を超えても書き込みは拒まないので、失敗に数えない。
 
 標準の MAINTENANCE.md を置く ``maintenance-init``（#9、実行の種類も同じ名前）は、置いた対象を ``maintenance_seeded``

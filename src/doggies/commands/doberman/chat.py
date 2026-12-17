@@ -222,7 +222,7 @@ class Chat(ConversationHost):
             context_proposals.begin_revision(self.project, self.key)
             request = turn.text
         prompt = _build_turn_prompt(
-            request + "\n\n" + context_proposals.INSTRUCTIONS, self.project, resume, digests, with_procedures=False
+            request + "\n\n" + context_proposals.INSTRUCTIONS, self.project, resume, digests, tidy=False
         )
         digest.check_input(prompt, reason="review_prompt_too_large")
         return prompt

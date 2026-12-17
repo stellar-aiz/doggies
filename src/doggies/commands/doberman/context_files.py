@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import codecs
 import datetime
-import fnmatch
 import hashlib
 import os
 import re
@@ -80,12 +79,6 @@ def read_files(project: Path, globs: tuple[str, ...]) -> tuple[dict[str, str], l
 def read_own(project: Path) -> tuple[dict[str, str], list[str]]:
     """Doberman が持つ charter・stakeholder を、会話に前置する範囲（大文字小文字と別名の揺れを含む）で読む。"""
     return read_files(project, _OWN_GLOBS)
-
-
-def missing_own(files: dict[str, str], unreadable: list[str]) -> bool:
-    """charter・stakeholder のどちらかがまだ無いか（``read_own`` の結果で見る）。読めないファイルは「有る」と扱う。"""
-    names = [*files, *unreadable]
-    return any(not any(fnmatch.fnmatchcase(name, pattern) for name in names) for pattern in _OWN_GLOBS)
 
 
 def size(files: dict[str, str], unreadable: list[str]) -> dict:

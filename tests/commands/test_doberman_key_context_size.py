@@ -21,7 +21,6 @@ from doggies.services.runlog import RunLog
 from tests.prompt_length import count
 
 _TIDY = procedures.TIDY_KEY_CONTEXT.splitlines()[0]
-_CREATE = procedures.CREATE_KEY_CONTEXT.splitlines()[0]
 _OVER = "文字数上限を超えています"
 
 
@@ -102,7 +101,7 @@ def test_reframe_prompt_grows_at_most_400(tmp_path: Path):
 
 def test_proposal_turn_shows_sizes_without_tidy(tmp_path: Path):
     """AC-17: 自動の更新案のターンでは、5,001 字でも字数と超過の表示だけで、整理の手順は無い。"""
-    prompt = _build_turn_prompt("案", _project(tmp_path, 4001, 1000), None, with_procedures=False)
+    prompt = _build_turn_prompt("案", _project(tmp_path, 4001, 1000), None, tidy=False)
     assert "合計 5,001 字" in prompt and _OVER in prompt
     assert _TIDY not in prompt
 
@@ -142,49 +141,3 @@ def test_sniff_reports_the_same_sizes(tmp_path: Path, charter: int, over: bool):
         "unreadable": [],
     }
     assert f"合計 {charter + 1000:,} 字" in _build_turn_prompt("依頼", project, None)
-
-
-@pytest.mark.parametrize(
-    ("present", "expected"),
-    [
-        ((), "create"),
-        (("charter.md",), "create"),
-        (("stakeholders.md",), "create"),
-        (("team.md",), "create"),
-        (("charter.md", "stakeholders.md"), "none"),
-        (("Charter.md", "Stakeholder一覧.md"), "none"),
-    ],
-    ids=["none", "charter_only", "stakeholders_only", "team_only", "both", "aliases"],
-)
-def test_create_rules_only_when_a_file_is_missing(tmp_path: Path, present: tuple[str, ...], expected: str):
-    """Issue #296: 新規作成の決まりは、片方でも無い会話の最初のターンにだけ載り、RunLog と doctor に残る。"""
-    (tmp_path / "0_KeyContext").mkdir()
-    for name in present:
-        (tmp_path / "0_KeyContext" / name).write_text("本文\n", encoding="utf-8")
-    with RunLog(cwd=tmp_path, dog="doberman", run_kind="chat") as log:
-        prompt = _build_turn_prompt("依頼", tmp_path, None)
-    assert (_CREATE in prompt) is (expected == "create")
-    assert prompt.endswith("# 依頼\n依頼")
-    (entry,) = [e for e in doctor.inspect_run(tmp_path, log.dir)["events"] if e["event"] == "key_context_size"]
-    assert (entry["turn"], entry["procedure"]) == ("first", expected)
-
-
-def test_create_rules_stay_out_of_other_turns(tmp_path: Path):
-    """Issue #296: ファイルが無くても、続きのターンと自動の更新案には新規作成の決まりを載せない。"""
-    assert _build_turn_prompt("続き", tmp_path, "session-1") == "続き"
-    assert _build_turn_prompt("案", tmp_path, None, with_procedures=False) == "案"
-
-
-def test_unreadable_file_is_not_missing(tmp_path: Path):
-    """Issue #296: 読めないだけのファイルを「まだ無い」と扱って、作り直しを促さない。"""
-    project = _project(tmp_path, 100, 0)
-    (project / "0_KeyContext" / "stakeholders.md").write_bytes(b"\xff\xfe\xfa")
-    assert _CREATE not in _build_turn_prompt("依頼", project, None)
-
-
-def test_tidy_comes_before_create(tmp_path: Path):
-    """Issue #296: 上限を超え、もう片方が無いときは、整理の手順だけを載せる。"""
-    project = _project(tmp_path, 5001)
-    (project / "0_KeyContext" / "stakeholders.md").unlink()
-    prompt = _build_turn_prompt("依頼", project, None)
-    assert _TIDY in prompt and _CREATE not in prompt
