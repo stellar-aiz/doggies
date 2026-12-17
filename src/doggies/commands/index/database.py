@@ -35,7 +35,10 @@ def encode(value: object) -> str:
 
 
 @contextmanager
-def connection(image: bytes | None) -> Iterator[sql.Connection]:
+def _connection(
+    image: bytes | None, owner: str, *, check: bool
+) -> Iterator[tuple[sql.Connection, str, dict[str, str]]]:
+    """既存の版は検査してから接続・版番号・表とビューの定義を渡す。初回作成だけ空から始める。"""
     if image is not None and (len(image) < 100 or image[:16] != b"SQLite format 3\x00" or image[18:20] != b"\x01\x01"):
         raise Refused("invalid_database")
     with closing(sql.connect(":memory:", cached_statements=0)) as db:
@@ -57,10 +60,14 @@ def connection(image: bytes | None) -> Iterator[sql.Connection]:
         if image is None:
             for statement in _SCHEMA.values():
                 db.execute(statement)
-        yield db
+            yield db, "missing", {}
+        else:
+            schema = _objects(db)
+            version = _validate(db, owner, schema, check=check)
+            yield db, version, schema
 
 
-def objects(db: sql.Connection) -> dict[str, str]:
+def _objects(db: sql.Connection) -> dict[str, str]:
     """管理表のすり替え、トリガー、仮想表を含む版を受け入れない。"""
     managed = {}
     result = {}
@@ -80,8 +87,7 @@ def objects(db: sql.Connection) -> dict[str, str]:
     return result
 
 
-def validate(db: sql.Connection, owner: str, *, check: bool = False) -> str:
-    names = objects(db)
+def _validate(db: sql.Connection, owner: str, names: dict[str, str], *, check: bool) -> str:
     meta = db.execute("SELECT owner,format,version FROM _meta").fetchmany(2)
     if len(meta) != 1 or meta[0][:2] != (owner, 1) or not isinstance(meta[0][2], str):
         raise Refused("owner_or_format_mismatch")
@@ -117,7 +123,7 @@ _CHANGES = _CHANGE | _SECOND_ARG
 
 
 @contextmanager
-def restricted(db: sql.Connection, changed: set[str] | None = None) -> Iterator[None]:
+def _restricted(db: sql.Connection, changed: set[str] | None = None) -> Iterator[None]:
     """既定は拒否。SQL 本文の文字列判定に依存しない。"""
     denied = False
 
@@ -147,9 +153,9 @@ def restricted(db: sql.Connection, changed: set[str] | None = None) -> Iterator[
         db.set_authorizer(None)
 
 
-def query(db: sql.Connection, statement: str) -> dict:
+def _query(db: sql.Connection, statement: str) -> dict:
     db.execute("PRAGMA query_only=ON")
-    with restricted(db):
+    with _restricted(db):
         cursor = db.execute(statement)
         if not cursor.description:
             raise Refused("not_query")
@@ -162,6 +168,30 @@ def query(db: sql.Connection, statement: str) -> dict:
                 raise Refused("result_limit")
             rows.append(row)
         return {"columns": columns, "rows": rows}
+
+
+def read(image: bytes | None, owner: str, operation: str, argument: str | None = None) -> dict:
+    """公開版を読み取る。全体の整合性検査は check のときだけ行う。"""
+    if image is None:
+        if operation == "list":
+            return {"databases": []}
+        raise Refused("missing")
+    with _connection(image, owner, check=operation == "check") as (db, version, schema):
+        meta = {"owner": owner, "version": version}
+        if operation == "list":
+            return {"databases": [meta]}
+        if operation == "check":
+            return meta
+        if operation == "schema":
+            if argument is not None:
+                if argument not in schema:
+                    raise Refused("not_found")
+                schema = {argument: schema[argument]}
+            return {**meta, "schema": schema}
+        statement = "SELECT * FROM _catalog ORDER BY name" if operation == "catalog" else argument
+        if not statement or not statement.strip():
+            raise Refused("invalid_input")
+        return {**meta, **_query(db, statement)}
 
 
 def _declare(db: sql.Connection, name: str, entry: dict, now: str, source: Callable[[str], tuple]) -> None:
@@ -188,22 +218,26 @@ def _check_references(db: sql.Connection, names: dict[str, str]) -> None:
             raise Refused("invalid_schema")
 
 
-def update(
-    db: sql.Connection, owner: str, request: dict, source: Callable[[str], tuple], maintenance: str | None
+def _update(
+    db: sql.Connection,
+    before: dict[str, str],
+    owner: str,
+    request: dict,
+    source: Callable[[str], tuple],
+    maintenance: str | None,
 ) -> bytes:
     catalog, statements = request["catalog"], request["sql"]
     if not isinstance(catalog, dict) or not isinstance(statements, list) or len(statements) > 1000:
         raise Refused("invalid_input")
-    before = objects(db)
     db.execute("BEGIN")
     changed: set[str] = set()
-    with restricted(db, changed):
+    with _restricted(db, changed):
         for statement in statements:
             if not isinstance(statement, str) or not statement.strip():
                 raise Refused("invalid_input")
             if db.execute(statement).description:
                 raise Refused("unexpected_result")
-    after = objects(db)
+    after = _objects(db)
     _check_references(db, after)
     needed = {name for name in after if name in changed or before.get(name) != after[name]}
     if not needed <= catalog.keys() <= after.keys():
@@ -221,3 +255,15 @@ def update(
     if len(result) > MAX_DB:
         raise Refused("database_limit")
     return result
+
+
+def prepare_update(
+    before: bytes | None, owner: str, request: dict, source: Callable[[str], tuple], maintenance: str | None
+) -> tuple[bytes, str]:
+    """旧版を検査して更新し、単独で開き直して検査を通った新版とその版番号を返す。"""
+    with _connection(before, owner, check=True) as (db, version, schema):
+        if request["expected"] != version:
+            raise Refused("version_conflict")
+        image = _update(db, schema, owner, request, source, maintenance)
+    with _connection(image, owner, check=True) as (_, version, _schema):
+        return image, version

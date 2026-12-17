@@ -3,6 +3,8 @@
 import hashlib
 import json
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -129,18 +131,36 @@ def test_ac3_rollback(project, monkeypatch):
     assert list(project.parent.iterdir()) == [project]
 
 
-def test_ac3_competing_publication(project, monkeypatch):
+@pytest.mark.parametrize("target", [files.DB_NAME, files.GUIDE])
+def test_ac3_competing_publication(project, monkeypatch, target):
     v = create()
-    update = database.update
+    before = project.read_bytes()
+    prepare = database.prepare_update
+    changed = project.with_name(target)
 
     def compete(*args):
-        image = update(*args)
-        project.write_bytes(b"another writer")
-        return image
+        result = prepare(*args)
+        changed.write_bytes(b"another writer")
+        return result
 
-    monkeypatch.setattr(database, "update", compete)
+    monkeypatch.setattr(database, "prepare_update", compete)
     assert invoke("apply", data=request(v, [], []), ok=False)["reason"] == "version_conflict"
-    assert project.read_bytes() == b"another writer"
+    assert changed.read_bytes() == b"another writer"
+    if changed != project:
+        assert project.read_bytes() == before
+
+
+def test_ac3_check_and_apply_require_complete_dependencies(project):
+    v = create()
+    with closing(sqlite3.connect(project)) as db:
+        db.execute("DELETE FROM _dependencies WHERE name='sales'")
+        db.commit()
+    before = project.read_bytes()
+    # 通常の読み取りは全件検査を省く。更新で依存関係が復元される場合も、旧版の不整合で中止する。
+    assert rows("select total from totals") == [[250]]
+    assert invoke("check", ok=False)["reason"] == "catalog_mismatch"
+    assert invoke("apply", data=request(v, [], ["sales"]), ok=False)["reason"] == "catalog_mismatch"
+    assert project.read_bytes() == before
 
 
 @pytest.mark.parametrize(

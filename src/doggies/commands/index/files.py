@@ -128,13 +128,8 @@ def apply(project: Path, owner: str, request: dict) -> str:
         def source(path: str) -> tuple:
             return _source(project, path)
 
-        with database.connection(before) as db:
-            version = "missing" if before is None else database.validate(db, owner, check=True)
-            if request["expected"] != version:
-                raise Refused("version_conflict")
-            image = database.update(db, owner, request, source, _digest(guide) if guide is not None else None)
-        with database.connection(image) as reopened:
-            version = database.validate(reopened, owner, check=True)
+        maintenance = _digest(guide) if guide is not None else None
+        image, version = database.prepare_update(before, owner, request, source, maintenance)
         if _read(directory, fd, GUIDE, database.MAX_BYTES) != guide or _snapshot(directory, fd) != before:
             raise Refused("version_conflict")
         records.replace_file(directory, fd, DB_NAME, image, check=_component)

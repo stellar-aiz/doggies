@@ -33,29 +33,7 @@ def _run(project: Path, operation: str, argument: str | None) -> dict:
     owner = files.owner_name()
     if operation == "apply":
         return {"owner": owner, "version": files.apply(project, owner, _input())}
-    image = files.published(project, owner)
-    if image is None:
-        if operation == "list":
-            return {"databases": []}
-        raise Refused("missing")
-    with database.connection(image) as db:
-        version = database.validate(db, owner, check=operation == "check")
-        meta = {"owner": owner, "version": version}
-        if operation == "list":
-            return {"databases": [meta]}
-        if operation == "check":
-            return meta
-        if operation == "schema":
-            schema = database.objects(db)
-            if argument is not None:
-                if argument not in schema:
-                    raise Refused("not_found")
-                schema = {argument: schema[argument]}
-            return {**meta, "schema": schema}
-        statement = "SELECT * FROM _catalog ORDER BY name" if operation == "catalog" else argument
-        if not statement or not statement.strip():
-            raise Refused("invalid_input")
-        return {**meta, **database.query(db, statement)}
+    return database.read(files.published(project, owner), owner, operation, argument)
 
 
 def _reason(exc: Exception) -> str:
