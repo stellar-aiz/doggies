@@ -197,8 +197,8 @@ def sniff_status(project: Path) -> dict:
     return {"waiting": _waiting(state, _key_context(project)[1])}
 
 
-def overview_status(project: Path) -> tuple[dict, list[dict] | None]:
-    """基本文脈の字数と、その版で照らした返事待ちの会話（``doberman overview``、#237）。
+def _context_status(project: Path) -> tuple[dict, list[dict] | None]:
+    """基本文脈の字数と、その版で照らした返事待ちの会話（``doberman context-proposal --status``、#237）。
 
     台帳と基本文脈だけを読み、議事録は読まない（未反映の議事録は返さない）。
     台帳は書き戻さない。台帳が無ければ返事待ちは ``None``（``sniff`` が ``waiting`` を載せないのと同じ）。
@@ -789,7 +789,7 @@ def run_status(directory: str) -> None:
 
     project = _project(directory, True)
     with RunLog(cwd=project, dog="doberman", run_kind="context-proposal-status") as log:
-        size, waiting = overview_status(project)
+        size, waiting = _context_status(project)
         context_files.log_size(log, "context-proposal", size)
     _emit("context_proposal_status", {"key_context": size, "waiting": waiting}, json_output=True)
 

@@ -53,15 +53,6 @@ RunLog に残す。
 ``chat_key``・合意の仕方 ``consent``（``apply``・``reply``）で並べる（同じ入力の試行回数の上限を撤廃したので、確認の
 失敗 ``proposal_check_failed`` は載せない、#249）。
 
-数えない読み取り（``doberman overview``、#237）: Desktop が画面のために読むのはこちらで、``run_overview`` が
-目次の一覧（全対象とルーチン）、対象ごとの対象フォルダの有無と ``MAINTENANCE.md`` の要約
-（``maintenance.read``。拒否でも run を失敗にしない）、基本文脈の字数、返事待ちの会話
-（台帳が無ければ ``null``）だけを返す。
-タグの走査・しまう予定の試算・未反映の議事録の判定（``collect``・``unconsidered``）は呼ばない。
-RunLog は ``run_kind`` が ``overview`` で、
-``target_index_listed``・``key_context_size`` と、対象ごとの ``overview_target``（``folder``・``outcome``・拒否の
-``reason``）を残す。
-
 途中経過（``--json --progress``、#3434）: desktop が確定した分から表示できるよう、``sniff_completed`` の前に
 ``sniff_unreviewed`` と対象ごとの ``sniff_counted`` を出す（``run_sniff``）。付けなければ出力は変わらない。
 """
@@ -89,7 +80,7 @@ from doggies.commands.doberman import (
     work_tags,
 )
 from doggies.commands.doberman import maintenance as layouts
-from doggies.commands.doberman.context_proposals import overview_status, sniff_status, unconsidered
+from doggies.commands.doberman.context_proposals import sniff_status, unconsidered
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _emit, _project
 from doggies.commands.doberman.context_files import key_context_size, log_size
 from doggies.commands.doberman.chat_lock import SessionLockError
@@ -99,7 +90,7 @@ from doggies.services.runlog import RunLog
 _STAGE = "sniff"
 #: 人向けの表示で、しまう予定の行き先を出す件数の上限（残りは件数だけ）。
 _SHOWN_MOVES = 5
-#: 対象ごとの対象フォルダ（各対象の数え方と ``overview`` が有無を見る）。
+#: 対象ごとの対象フォルダ。
 _TARGET_DIRS = {"minutes": MINUTES_RELDIR, "work": work_bury.WORK_RELDIR, "data": data_scan.DATA_RELDIR}
 
 
@@ -312,37 +303,6 @@ def run_sniff(dir: str, *, target: str | None = None, json_output: bool = False,
     printers = {"minutes": _print_minutes, "work": _print_work, "data": _print_data}
     for name in targets:
         printers[name](console, counts[name])
-
-
-def run_overview(dir: str, *, json_output: bool = False) -> None:
-    """資料を数えずに、画面が出す目次・整理ルール・基本文脈の字数・返事待ちの会話を返す（#237）。"""
-    project = _project(dir, json_output)
-    with RunLog(cwd=project, dog="doberman", run_kind="overview") as log:
-        indexes = list_indexes(project, tuple(_TARGETS), log)
-        targets: dict[str, dict] = {}
-        for target in _TARGETS:
-            folder = (project / _TARGET_DIRS[target]).is_dir()
-            loaded = layouts.read(project, target)
-            reason = loaded.rejection.reason if loaded.rejection is not None else None
-            log.event_sync(
-                "overview_target", stage=_STAGE, target=target, folder=folder, outcome=loaded.outcome, reason=reason
-            )
-            rule = {"maintenance": loaded.summary()} if loaded.outcome != "absent" else {}
-            targets[target] = {"folder": folder} | rule
-        key_context, waiting = overview_status(project)
-        log_size(log, _STAGE, key_context)
-    payload = {"indexes": indexes, "targets": targets, "key_context": key_context, "waiting": waiting}
-    if json_output:
-        _emit("overview_completed", payload, json_output=True)
-        return
-    console = Console(highlight=False, markup=False)
-    console.print(f"基本文脈の字数: 合計 {key_context['total']:,} 字（文字数上限は {key_context['limit']:,} 字）")
-    for target, value in targets.items():
-        rule = value.get("maintenance", {}).get("outcome", "absent")
-        console.print(f"{target}: フォルダ {'あり' if value['folder'] else 'なし'}・整理ルール {rule}")
-    for index in indexes:
-        console.print(f"目次（{index['target']}）: {'、'.join(index['pages'])}")
-    console.print(f"返事待ちの会話: {len(waiting or [])} 件")
 
 
 def _print_moves(console: Console, label: str, counts: dict) -> None:

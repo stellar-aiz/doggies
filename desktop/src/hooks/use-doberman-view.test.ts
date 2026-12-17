@@ -8,7 +8,7 @@ import { situationOf, useDobermanView } from "./use-doberman-view"
 
 const DIR = "/project"
 const size = (total: number): DobermanKeyContextSize => ({ files: { "charter.md": total }, total, limit: 5000, over: false, unreadable: [] })
-const overviewOf = (over: Partial<DobermanContextStatus> = {}): DobermanContextStatus => ({
+const contextStatusOf = (over: Partial<DobermanContextStatus> = {}): DobermanContextStatus => ({
   key_context: size(100), waiting: [], ...over,
 })
 const TIDY: DobermanProposalLedger["waiting"][number] = { kind: "tidy", chat_key: "sk1-tidy", consent: "reply" }
@@ -16,7 +16,7 @@ const TIDY: DobermanProposalLedger["waiting"][number] = { kind: "tidy", chat_key
 describe("useDobermanView", () => {
   it("読み取りの応答は字数・返事待ちをそれぞれ 1 か所に置き、応答そのものは持たない", () => {
     const { result } = renderHook(() => useDobermanView())
-    act(() => { result.current.readFinished(DIR, result.current.readStarted(DIR), overviewOf({ waiting: [TIDY] })) })
+    act(() => { result.current.readFinished(DIR, result.current.readStarted(DIR), contextStatusOf({ waiting: [TIDY] })) })
     expect(result.current.keyContexts[DIR]?.total).toBe(100)
     expect(result.current.ledgers[DIR]).toEqual({ waiting: [TIDY] })
   })
@@ -28,10 +28,10 @@ describe("useDobermanView", () => {
     act(() => { old = result.current.readStarted(DIR) })
     const latest = result.current.readStarted(DIR)
     let adopted = true
-    act(() => { adopted = result.current.readFinished(DIR, old, overviewOf({ key_context: size(999), waiting: [] })) })
+    act(() => { adopted = result.current.readFinished(DIR, old, contextStatusOf({ key_context: size(999), waiting: [] })) })
     expect(adopted).toBe(false)
     expect(result.current.keyContexts[DIR]?.total).toBe(50)
-    act(() => { adopted = result.current.readFinished(DIR, latest, overviewOf({ waiting: null })) })
+    act(() => { adopted = result.current.readFinished(DIR, latest, contextStatusOf({ waiting: null })) })
     expect(adopted).toBe(true)
     expect(result.current.ledgers[DIR]).toEqual({ waiting: [TIDY] })
     expect(result.current.keyContexts[DIR]?.total).toBe(100)
@@ -54,7 +54,7 @@ describe("useDobermanView", () => {
     const gen = result.current.readStarted(DIR)
     act(() => { result.current.checkFinished(DIR, result.current.checkStarted(DIR), { waiting: [] }, size(10)) })
     let adopted = false
-    act(() => { adopted = result.current.readFinished(DIR, gen, overviewOf()) })
+    act(() => { adopted = result.current.readFinished(DIR, gen, contextStatusOf()) })
     expect(adopted).toBe(true)
   })
 })

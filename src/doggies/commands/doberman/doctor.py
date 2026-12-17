@@ -138,8 +138,7 @@ Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[dobe
 無い終了済みの会話を選んだ）・``reused``（取得済みの一覧を使い回した）・``skipped=loading``（取得中）・
 ``failed detail=…``・``row_advanced added=…``（閉じた会話の保存済みのターンを一覧の行へ足した。次に選ぶと本文だけ
 読み直す）。同じ起動中のタブ切替では取り直さないので、一覧が古いと言われたら ``reused`` と最後の ``started`` を見る。
-旧 overview の目次は target_index_listed、フォルダ・整理ルールは overview_target。字数は新旧とも key_context_size。
-字数と返事待ちの照会は context-proposal-status と applog の [doberman-context-status]（末尾は project=）。
+字数と返事待ちの照会は context-proposal-status の key_context_size と applog の [doberman-context-status]。
 started gen=…、completed gen=… duration_ms=…、failed gen=… detail=…、stale gen=… latest=…（後の照会や
 提案の公開・解決で不採用）。[doberman-sniff]・arrival_sniff は #237 より前の記録。
 
@@ -211,7 +210,6 @@ _RUN_KINDS = (
     "chat-interactive",
     "reframe",
     "sniff",
-    "overview",
     "context-proposal-status",
     "list-chats",
     "chat-turns",
@@ -488,8 +486,6 @@ for _event in (*(f"{target}_sniffed" for target in _SNIFF_TARGETS), "sniff_statu
     _VOCABULARY[_event] = _SNIFF_COUNTED
 _VOCABULARY["target_index_listed"] = (("target",), (), ("refused",), False)
 _VOCABULARY["target_index_list_failed"] = (("target", "reason"), (), (), True)
-# 数えない読み取り（``doberman overview``、#237）の対象ごとの結果。拒否は整備の失敗ではないので数えない。
-_VOCABULARY["overview_target"] = (("target", "outcome", "reason"), (), (), False)
 for _event in (*(f"{target}_sniff_failed" for target in _SNIFF_TARGETS), "sniff_status_failed"):
     _VOCABULARY[_event] = (("target", "reason"), ("elapsed_ms",), (), True)
 # work_scan_truncated は上限で走査を止めた作業の場所と採用件数（作業の古い形の TAG.md の走査、patrol_sources）。
@@ -1043,7 +1039,7 @@ def _recent_reports(project: Path, limit: int) -> list[dict]:
         skipped = any(entry["event"] == "patrol_source_skipped" for entry in events)
         first_due = kind == "patrol-due" and latest_due
         if (
-            kind not in ("sniff", "overview", "context-proposal-status", "patrol-due")
+            kind not in ("sniff", "context-proposal-status", "patrol-due")
             or result["failures"]
             or skipped
             or first_due

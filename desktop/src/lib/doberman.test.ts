@@ -10,7 +10,7 @@ vi.mock("./project-settings", () => ({ getProjectSetting: async () => "codex" })
 import { dobermanPatrolRun, runDobermanAutoPatrol, runDobermanGroomApply, runDobermanGroomPlan, runDobermanContextStatus, runDobermanPatrolDue } from "./doberman"
 import type { DobermanBrokenLink, DobermanDuplicateId, DobermanMismatchedTag, DobermanContextStatus, DobermanPatrolAllResult, DobermanPatrolRun, DobermanPatrolTargetRun, DobermanTagProblems } from "./doberman"
 import patrolOutput from "./doberman-patrol-output.fixture.jsonl?raw"
-import overviewOutput from "./doberman-overview-output.fixture.jsonl?raw"
+import contextStatusOutput from "./doberman-context-status-output.fixture.jsonl?raw"
 
 const envelope = (event: string, payload: unknown, level = "info") => ({ ts: "t", level, stage: null, event, payload }) as DoggiesEnvelope
 /** spawn されたら、渡した envelope を順に流してから閉じる。 */
@@ -91,9 +91,9 @@ describe("groom の helper（#3209）", () => {
 
 describe("整備欄の読み取り（doberman context-proposal --status、#237）", () => {
   it("doberman context-proposal --status を 1 回起動し、context_proposal_status の内容を返す。sniff は起動しない", async () => {
-    const overview = { key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: [] }
-    emits(envelope("stream_started", {}), envelope("context_proposal_status", overview))
-    await expect(runDobermanContextStatus({ repoRoot: "/repo", projectDir: "/project" })).resolves.toEqual(overview)
+    const contextStatus = { key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: [] }
+    emits(envelope("stream_started", {}), envelope("context_proposal_status", contextStatus))
+    await expect(runDobermanContextStatus({ repoRoot: "/repo", projectDir: "/project" })).resolves.toEqual(contextStatus)
     expect(spawnMock.mock.calls.map(([options]) => options.args)).toEqual([["doberman", "context-proposal", "--status", "--", "/project"]])
   })
 
@@ -164,13 +164,13 @@ const keysOf = (value: object) => Object.keys(value).sort()
 // #237: fixture は uat の tag_problems の案件の写しで実行した `doberman patrol --all --json` の終了の知らせと、uat-dummy の
 // `doberman context-proposal --status` の実際の出力（LLM は呼ばれない）。
 describe("整備では直らない問題と整備欄の読み取りの実際の出力を型どおりに読む（#237）", () => {
-  const [completedLine, overviewLine] = overviewOutput.trim().split("\n").map(line => JSON.parse(line) as DoggiesEnvelope)
+  const [completedLine, contextStatusLine] = contextStatusOutput.trim().split("\n").map(line => JSON.parse(line) as DoggiesEnvelope)
   const PROBLEM_KEYS: Record<keyof DobermanTagProblems, true> = {
     mismatched: true, unreadable: true, mismatched_items: true, duplicates: true, duplicates_total: true, broken_links: true, broken_links_total: true,
   }
 
   it("一括整備の記録の対象ごとの problems が型の欄と一致し、一覧の要素も型の形をしている", async () => {
-    expect([completedLine.event, overviewLine.event]).toEqual(["patrol_all_completed", "context_proposal_status"])
+    expect([completedLine.event, contextStatusLine.event]).toEqual(["patrol_all_completed", "context_proposal_status"])
     emits(completedLine)
     const onResult = vi.fn<(result: DobermanPatrolAllResult) => void>()
     const onClose = vi.fn()
@@ -193,9 +193,9 @@ describe("整備では直らない問題と整備欄の読み取りの実際の�
   })
 
   it("提案の照会は字数と返事待ちだけを返す", async () => {
-    emits(overviewLine)
-    const overview: DobermanContextStatus = await runDobermanContextStatus({ repoRoot: "/repo", projectDir: "/project" })
-    expect(keysOf(overview)).toEqual(["key_context", "waiting"])
+    emits(contextStatusLine)
+    const contextStatus: DobermanContextStatus = await runDobermanContextStatus({ repoRoot: "/repo", projectDir: "/project" })
+    expect(keysOf(contextStatus)).toEqual(["key_context", "waiting"])
   })
 })
 

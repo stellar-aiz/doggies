@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import argparse
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -123,7 +124,8 @@ def _seed_on_demand(home: Path, projects: list[dict]) -> str:
 
 def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
     scenarios = {}
-    for scenario in ("first", "due", "pending", "both", "failure", "exhausted", "tidy"):
+    restore = ("disabled", "stopped_today", "recently_checked")
+    for scenario in ("first", "due", "pending", "both", "failure", "exhausted", "tidy", *restore):
         name = f"key-context-{scenario}"
         project = home / "projects" / name
         folder = project / MINUTES_RELDIR
@@ -159,9 +161,28 @@ def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
         if scenario == "exhausted":
             for _ in range(2):
                 context_proposals.begin_generation(project, context_proposals.start(project)["chat_key"])
-        elif scenario in ("pending", "both"):
+        elif scenario in ("pending", "both", *restore):
             _seed_update_request(project, with_tidy=scenario == "both")
+            _seed_skipped_check(project, scenario)
     return scenarios
+
+
+def _seed_skipped_check(project: Path, reason: str) -> None:
+    """#322 新しい提案を判定しない案件にも、前回の未回答案がある。"""
+    root = project / ".doggies"
+    now = datetime.now().astimezone().isoformat()
+    if reason == "disabled":
+        path = root / "settings.json"
+        document = {"doberman": {"auto_patrol": False}}
+    elif reason == "stopped_today":
+        path = root / "doberman/patrol.json"
+        document = {"format": 1, "last": {"targets": {}, "outcome": "stopped_by_user", "stopped_at": now}}
+    elif reason == "recently_checked":
+        path = root / "doberman/patrol-check.json"
+        document = {"format": 1, "reason": "not_yet", "checked_at": now}
+    else:
+        return
+    path.write_text(json.dumps(document) + "\n", encoding="utf-8")
 
 
 def _seed_update_request(project: Path, *, with_tidy: bool) -> None:
