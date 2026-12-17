@@ -12,6 +12,7 @@ from doggies.commands.doberman.records import JournalError
 from doggies.commands.index import database, files
 from doggies.commands.index.database import Refused
 from doggies.commands.session_lock import SessionBusy, SessionLockError
+from doggies.services import confinement
 from doggies.services.runlog import RunLog
 
 
@@ -30,6 +31,8 @@ def _input() -> dict:
 
 
 def _run(project: Path, operation: str, argument: str | None) -> dict:
+    if operation == "apply" and confinement.is_confined():
+        raise Refused("host_only")
     owner = files.owner_name()
     if operation == "apply":
         return {"owner": owner, "version": files.apply(project, owner, _input())}

@@ -13,6 +13,7 @@ from click.testing import CliRunner
 from doggies.cli import cli
 from doggies.commands.index import database, files
 from doggies.commands.session_lock import acquire_index_lock
+from doggies.services import confinement
 from doggies.utils.object_id import new_id
 
 SOURCE = "2_Data/価格/改定.csv"
@@ -275,3 +276,34 @@ def test_no_cascade_from_management(project):
     sql = "create table bad(ref text references _catalog(name) on delete cascade)"
     assert invoke("apply", data=request(v, [sql], ["bad"]), ok=False)["reason"] == "invalid_schema"
     assert invoke("check")["version"] == v
+
+
+def test_confined_reader_can_search_but_cannot_apply(project, monkeypatch):
+    guide = project.with_name(files.GUIDE)
+    guide.parent.mkdir(parents=True)
+    guide.write_bytes(b"guide")
+    version = create()
+    before = project.read_bytes(), guide.read_bytes()
+    with monkeypatch.context() as child:
+        child.setenv(confinement.IN_CONTAINER_ENV, "1")
+        assert invoke("catalog")["version"] == invoke("schema", "sales")["version"] == version
+        assert rows("select total from totals") == [[250]]
+        assert invoke("query", "delete from sales", ok=False)["reason"] == "sql_denied"
+        secret = "private_300"
+        update = request(version, [f"delete from sales where '{secret}' <> ''"])
+        assert invoke("apply", data=update, ok=False)["reason"] == "host_only"
+        # 入力のない場合も JSON の解析や更新に進まない。
+        assert invoke("apply", ok=False)["reason"] == "host_only"
+    assert before == (project.read_bytes(), guide.read_bytes())
+    events = [
+        json.loads(line)
+        for path in Path(".doggies/logs/index").glob("*/events.jsonl")
+        for line in path.read_text(encoding="utf8").splitlines()
+    ]
+    assert any(
+        e["event"] == "index_refused" and e["payload"]["operation"] == "apply" and e["payload"]["reason"] == "host_only"
+        for e in events
+    )
+    assert secret not in json.dumps(events)
+    assert invoke("apply", data=request(version, ["insert into sales values(5)"]))["version"] != version
+    assert rows("select total from totals") == [[255]]
