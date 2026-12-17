@@ -2362,31 +2362,6 @@ class TestRecordsFullInputAndAssistantText:
         assert [e["event"] for e in events] == ["assistant_text", "tool_use"]
         assert "内部の思考" not in str(events)
 
-    def test_response_text_can_be_kept_out_of_the_log(self, tmp_path: Path):
-        """応答を残さない run では、この backend が書くどの欄にも応答の文が残らない（Issue #274）。"""
-        from doggies.services.llm.runlog_bridge import omit_response_text
-        from doggies.services.runlog import RunLog
-
-        secret = "対象は関東の店舗に絞る"
-        runlog = RunLog(cwd=tmp_path, dog="doberman", run_kind="catchup")
-        runlog.disk_event_filter = omit_response_text
-        backend = ClaudeBackend(spec=_spec(), ctx=_CtxStub())
-        for message in (
-            self._assistant(
-                TextBlock(text=secret), ToolUseBlock(id="tu_1", name="StructuredOutput", input={"command": secret})
-            ),
-            UserMessage(content=[ToolResultBlock(tool_use_id="tu_1", content=secret, is_error=True)]),
-        ):
-            backend._record_message_blocks(
-                message, runlog=runlog, stage="catchup", tool_uses=[], skill_tool_use_ids=set(), tool_results=[]
-            )
-        error = ResultError("CLI failed", data={"subtype": "error_during_execution", "errors": [secret]}, exit_code=1)
-        backend._augment_process_error(error, runlog=runlog)
-
-        recorded = runlog.events_path.read_text(encoding="utf-8")
-        assert len(recorded.splitlines()) == 4
-        assert secret not in recorded
-
     def test_image_read_keeps_path_and_result_stays_a_preview(self, tmp_path: Path):
         """AC-10: 画像の Read は ``input.file_path`` を持ち、``tool_result`` は 120 文字のプレビューだけ。"""
         image_block = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "A" * 50_000}}]

@@ -23,7 +23,6 @@ const stageLabels: Record<string, string> = {
   "husky-chat": "チャット",
   "doberman-reframe": "文脈メンテ",
   "doberman-digest": "議事録の要約",
-  "doberman-catchup": "議事録からの案件理解",
   "doberman-tag-minutes": "議事録のタグ付け",
   "doberman-tag-work": "作業のタグ付け",
   "doberman-tag-data": "データのタグ付け",

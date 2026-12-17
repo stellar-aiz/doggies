@@ -29,7 +29,7 @@ from uat_fixture_paths import fixture_home, fresh_project
 
 
 from doggies.commands.doberman import minutes_tags, work_tags
-from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
+from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.paths import user_config_dir
 from doggies.services.runlog import RunLog
 from doggies.domain.common.object_types import bundled_object_types

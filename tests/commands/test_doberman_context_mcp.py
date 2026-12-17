@@ -393,7 +393,7 @@ class TestReframeToolScope:
 
 def test_proposal_writes_exact_reviewed_text_only_after_consent(tmp_path: Path) -> None:
     from doggies.commands.doberman import context_proposals
-    from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
+    from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 
     minutes = tmp_path / MINUTES_RELDIR
     minutes.mkdir(parents=True)
@@ -437,7 +437,7 @@ def test_proposal_writes_exact_reviewed_text_only_after_consent(tmp_path: Path) 
 @pytest.mark.parametrize(("before", "after"), [(None, ""), ("same line", "same line\n")])
 def test_key_context_retains_real_changes_and_holds_new_minutes_until_answered(tmp_path, before, after):
     from doggies.commands.doberman import context_proposals
-    from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
+    from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 
     context_proposals.start(tmp_path)
     folder = tmp_path / MINUTES_RELDIR
@@ -494,7 +494,7 @@ def test_legacy_empty_proposal_rechecks_instead_of_marking_the_minutes_considere
     from dataclasses import asdict
 
     from doggies.commands.doberman import context_proposals, records
-    from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
+    from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 
     context_proposals.start(tmp_path)
     folder = tmp_path / MINUTES_RELDIR

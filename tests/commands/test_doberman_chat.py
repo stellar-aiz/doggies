@@ -1022,7 +1022,7 @@ async def test_doctor_shows_no_opening_for_a_chat(tmp_path, monkeypatch):
 async def test_key_context_proposal_can_be_reopened_and_applied(tmp_path, monkeypatch, capsys, provider):
     from doggies.commands.doberman import context_files, context_proposals
     from doggies.commands.doberman.context_mcp import DobermanTools
-    from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
+    from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 
     assert context_proposals.start(tmp_path)["status"] == "baseline"
     minutes = tmp_path / MINUTES_RELDIR
@@ -1116,7 +1116,7 @@ async def test_key_context_proposal_can_be_reopened_and_applied(tmp_path, monkey
 async def test_automatic_check_completes_only_with_a_valid_result(tmp_path, monkeypatch, capsys, outcome):
     from doggies.commands.doberman import context_proposals
     from doggies.commands.doberman.context_mcp import DobermanTools
-    from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
+    from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 
     folder = tmp_path / MINUTES_RELDIR
     folder.mkdir(parents=True)
@@ -1263,7 +1263,7 @@ def _assert_not_started(project: Path, capsys, trigger: str) -> dict:
 async def test_generation_without_the_proposal_lock_does_not_start(tmp_path, monkeypatch, capsys):
     """#259 AC-1・AC-5: 整備からの生成は LLM も議事録の確認も始めず、案・台帳・履歴を変えない。"""
     from doggies.commands.doberman import context_proposals
-    from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
+    from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 
     folder = tmp_path / MINUTES_RELDIR
     folder.mkdir(parents=True)
@@ -1293,7 +1293,7 @@ async def test_reply_without_the_proposal_lock_does_not_start_and_keeps_the_chat
     """#259 AC-1・AC-2: 返信は未開始で、案を反映せず、同じ会話で解除後の手動の再送が 1 回で通る。"""
     from doggies.commands.doberman import context_files, context_proposals
     from doggies.commands.doberman.context_mcp import DobermanTools
-    from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
+    from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 
     assert context_proposals.start(tmp_path)["status"] == "baseline"
     minutes = tmp_path / MINUTES_RELDIR
@@ -1354,7 +1354,7 @@ async def test_lock_failures_other_than_busy_and_llm_failures_stay_failures(tmp_
     """#259 AC-3: ロックの I/O 障害と LLM の障害は busy に読み替えず、理由で追える。"""
     from doggies.commands.doberman import context_proposals
     from doggies.commands.doberman.chat_lock import SessionLockError
-    from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
+    from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 
     folder = tmp_path / MINUTES_RELDIR
     folder.mkdir(parents=True)

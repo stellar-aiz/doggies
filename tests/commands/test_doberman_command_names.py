@@ -76,7 +76,7 @@ def test_doberman_help_lists_sniff_and_patrol_and_not_status():
 def test_ac1_doberman_help_lists_the_five_verbs_and_chat_verbs_only():
     """AC-1（全体、#3399 6/6）: 5 つの動詞と会話の一覧・削除が出て、古い名前は出ない（入口は #3461 で ``chat``）。"""
     names = _listed_commands("doberman")
-    assert {"sniff", "tag", "bury", "patrol", "groom", "catchup", "list-chats", "delete-chat", "chat"} <= names
+    assert {"sniff", "tag", "bury", "patrol", "groom", "list-chats", "delete-chat", "chat"} <= names
     assert not {"status", "free-up", "list-turns", "delete-conversation", *OLD_COMMANDS} & names
 
 

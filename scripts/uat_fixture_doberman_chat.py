@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 from doggies.commands.doberman import context_files, context_proposals, journal, records
-from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
+from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.paths import user_config_dir
 
 
