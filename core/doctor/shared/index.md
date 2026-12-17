@@ -1,4 +1,4 @@
-# 個人索引の確認と復旧
+## 個人索引の確認と復旧
 
 案件のルートから `doggies index list` で自分の公開版を確認する。
 `databases` が空なら未作成。壊れている場合は失敗を返す。
@@ -6,7 +6,7 @@
 `catalog` は用途、`schema [名前]` は表・ビューの定義、
 `query "SELECT ..."` は読み取り専用の検索。結果は UTF-8 の JSON。
 
-## 更新例
+### 更新例
 
 試験案件に `2_Data/売上.csv` がある場合、次の JSON を
 `doggies index apply` の標準入力から渡す。実行用のファイルを案件に置く必要はない。
@@ -30,7 +30,7 @@
 資料の版はファイル単位で、タグの ID があれば `object_id` として併記する。
 フォルダの ID と各ファイルの版を混同しない。内容の正しさは原資料で確かめる。
 
-## 診断
+### 診断
 
 `.doggies/logs/index/<実行ID>/events.jsonl` の `index_completed` に操作名・返却量・行数、
 `index_refused` に操作名と理由がある。失敗時は同じ実行の `summary.json` も確認する。
