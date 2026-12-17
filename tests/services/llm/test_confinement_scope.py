@@ -160,6 +160,10 @@ LLM_ENTRYPOINTS: dict[str, Entrypoint] = {
         "だけを内部サブコマンドへ切り出してある。適用相（承認済み項目の rename）は LLM を呼ばない"
         "純 Python なので host で走る",
     ),
+    "doberman/index_proposal.py": Entrypoint(
+        "always",
+        "個人索引の位置を選ぶ処理（#299）。隔離済みの子だけがツールなしでモデルを呼ぶ。",
+    ),
     "doberman/digest.py": Entrypoint(
         "always",
         "未確認議事録の要点の書き出し（#2669）。``write_digests`` は ``reframe`` の ``turn_prompt`` からだけ"
@@ -256,6 +260,9 @@ CONFINEMENT_GATEWAYS: dict[str, str] = {
         "（``post-meeting-diagram``）へ出し、子の入口 ``run_post_meeting_diagram`` は host で直接叩かれても "
         "``reexec_confined`` で檻の中へ入り直す（#2995 で ``post_meeting.py`` から分離）"
     ),
+    "doberman/index_proposal.py": (
+        "個人索引は reexec_confined で提案だけを子に依頼する。利用者の確認と公開はホストで行う。"
+    ),
     "doberman/patrol.py": (
         "``run_patrol`` が ``reexec_confined`` で自分自身を再実行する（#3206）。一発実行なので "
         "``conversation_id`` は渡さない。補完する議事録が無い・``--limit 0`` のときは子を起こさず host で目次だけを"
@@ -293,6 +300,7 @@ GATEWAY_SMOKES: dict[str, int | tuple[Literal["pending", "accepted"], str]] = {
     "shepherd/post_meeting_diagram.py": _SMOKE_PENDING,
     "doberman/chat.py": _SMOKE_PENDING,
     "project_restructure.py": _SMOKE_PENDING,
+    "doberman/index_proposal.py": _SMOKE_PENDING,
     "doberman/patrol.py": _SMOKE_PENDING,
     "doberman/patrol_all.py": _SMOKE_PENDING,
 }

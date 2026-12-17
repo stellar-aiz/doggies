@@ -1590,6 +1590,31 @@ def doberman_chat(
     _doberman_chat(dir, chat_key, require_existing, backend_name, json_output, owner_pid, close_on_eof)
 
 
+@doberman.command("index")
+@click.argument("purpose", required=False)
+@click.option("--source", "paths", multiple=True, help="原本の案件相対パス。複数回指定できます。")
+@click.option("--rebuild", is_flag=True, help="手順書と同じ版の原本から再構築します。")
+@click.option("--worker", is_flag=True, hidden=True)
+@_BACKEND_OPTION
+@_EFFORT_OPTION
+def doberman_index(
+    purpose: str | None, paths: tuple[str, ...], rebuild: bool, worker: bool, backend_name: str | None
+) -> None:
+    """現在の案件で目的と対象を指定し、提案を確認して個人索引を作ります。"""
+    from doggies.commands.doberman import index_proposal, personal_index
+
+    if rebuild and (purpose or paths):
+        raise click.UsageError("--rebuild と目的・原本の再指定は併用できません。")
+    if worker:
+        from doggies.services import confinement
+
+        if not confinement.is_confined() or not backend_name:
+            raise click.UsageError("内部処理は隔離した子でのみ実行できます。")
+        index_proposal.child(Path.cwd(), backend_name)
+        return
+    personal_index.run(purpose, paths, rebuild, _resolve_backend(backend_name))
+
+
 @doberman.command("sniff", cls=WireErrorCommand)
 @click.argument("dir", default=".")
 @click.option(
