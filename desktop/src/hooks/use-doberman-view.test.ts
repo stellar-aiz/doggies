@@ -88,6 +88,21 @@ describe("situationOf", () => {
     expect(headline({ proposalStatus: pending, autoPatrols: { [DIR]: { status: "running", startedAt: 1 } } })).toBe("maintaining")
   })
 
+  it("「提案を確認する」を押せないのは、到達時の問い合わせ中・判定中・作成中・返事待ちの案があるときだけ（Issue #315）", () => {
+    const can = (over?: Partial<Facts>) => situationOf(facts(over), DIR).canCheckProposals
+    expect(can()).toBe(true)
+    expect(can({ proposalStatus: {} })).toBe(true) // 判定したことが無くても押せる（自動整備を止めていても起こせる）
+    for (const status of ["failed", "stopped", "not_started", "baseline"] as const) expect(can({ proposalStatus: { [DIR]: { status } } })).toBe(true)
+    for (const status of ["failed", "stopped"] as const) expect(can({ tidyStatus: { [DIR]: { status } } })).toBe(true)
+    // 資料の整備中かは見ない
+    expect(can({ autoPatrols: { [DIR]: { status: "running", startedAt: 1, manual: true } } })).toBe(true)
+    expect(can({ proposalStatus: { [DIR]: { status: "checking" } } })).toBe(false)
+    expect(can({ tidyStatus: { [DIR]: { status: "checking" } } })).toBe(false)
+    expect(can({ proposalStatus: pending })).toBe(false)
+    expect(can({ tidyStatus: { [DIR]: { status: "proposed", chatKey: "sk1-t", consent: "reply" } } })).toBe(false)
+    expect(can({ lastPatrols: { [DIR]: { checking: true } } })).toBe(false)
+  })
+
   it("送信を止めるのは、ほかの処理が提案のロックを使う間の提案の会話だけ", () => {
     const generating = situationOf(facts({ generating: { [DIR]: { proposal: "sk1-new" } } }), DIR)
     expect(generating.replyBlock("sk1-old", revised)).toBe("working")

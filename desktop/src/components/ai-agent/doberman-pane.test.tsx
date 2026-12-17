@@ -272,7 +272,7 @@ it.each(['no_change', 'failed'] as const)('shows the outcome of an automatic che
   const job = mock.jobs[0]
   job.turns[0] = { ...job.turns[0], status: 'completed', result: { proposal_outcome: outcome } }
   job.revision++
-  expect(await screen.findByText(outcome === 'no_change' ? '更新提案はありません' : '議事録を確認できませんでした')).toBeTruthy()
+  expect(await screen.findByText(outcome === 'no_change' ? '更新提案はありません' : '議事録を確認できませんでした。「提案を確認する」で、もう一度確認できます。')).toBeTruthy()
   expect(screen.queryByRole('button', { name: '提案を見る' })).toBeNull()
   if (outcome === 'no_change') expect(screen.queryByRole('button', { name: '会話A' })).toBeNull()
 })

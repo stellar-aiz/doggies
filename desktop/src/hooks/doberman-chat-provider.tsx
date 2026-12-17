@@ -19,11 +19,12 @@ type HistoryEntry = { loading: boolean; data?: DobermanHistory; error?: string }
 type GenerationKind = 'proposal' | 'tidy'
 type Generating = Partial<Record<GenerationKind, string>>
 /**
- * 案件ごとの 1 回の整備（#257）。自動は到達時の時期の問い合わせから、手動は「今すぐ整備する」から始まり、今回の本体・
- * 提案の判定・裏で起動した会話（更新案・整理）がすべて終わるまで続く。重複の防止・完了・停止はこれだけを見る。
- * pending は終わっていない処理（`due` 問い合わせ・`body` 本体・`check` 判定・`chat:<鍵>` 生成）とその止め方（止める手段が
+ * 案件ごとの 1 回の整備（#257）。自動は到達時の時期の問い合わせから始まり、今回の本体・問い合わせに載った提案の判定が
+ * 裏で起動した会話（更新案・整理）がすべて終わるまで続く。手動は「今すぐ整備する」から始まり、本体だけを持つ（Issue #315）。
+ * 重複の防止・完了・停止はこれだけを見る。
+ * pending は終わっていない処理（`due` 問い合わせ・`body` 本体・`chat:<鍵>` 生成）とその止め方（止める手段が
  * 無い処理は持たない）、tasks は今回始めた問い合わせ以外の処理の全部、failed は失敗で終わった処理、notStarted は提案のロックを
- * 取れず始まらなかった生成（#259。成功にも失敗にも数えない）。返事待ち・返信後の整理・通常の会話は含めない。
+ * 取れず始まらなかった生成（#259。成功にも失敗にも数えない）。返事待ち・返信後の整理・「提案を確認する」・通常の会話は含めない。
  */
 type PatrolRun = {
   projectDir: string; manual: boolean; startedAt: number; stopRequested: boolean
@@ -420,7 +421,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 開いたときに裏で起動する会話（更新案・整理）。最初のターンを送り、送った後に止められていたら止める。
   const launchBackground = useCallback((projectDir: string, chatKey: string, sendFirst: (job: DobermanJob) => Promise<DobermanJob>) =>
     perform(projectDir, chatKey, async () => {
-      const job = await startDobermanChat(projectDir, chatKey, false, REPO_ROOT)
+      // 起動できなかった割り当ては、次の判定が同じ鍵で答え直す（Issue #315）。開いたことのある鍵は記録の backend で開く
+      const backend = jobsRef.current[chatKey]?.backend ?? historiesRef.current[projectDir]?.data?.conversations.find(c => c.id === chatKey)?.backend
+      const job = await startDobermanChat(projectDir, chatKey, false, REPO_ROOT, backend)
       accept([job])
       if (cancelled.current.has(chatKey)) throw new Error('cancelled before sending')
       const sent = await sendFirst(job)
@@ -479,36 +482,34 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     launchGeneration(projectPath, 'proposal', proposal.chat_key, job => sendDobermanContextProposal(job, title), run)
     return false
   }, [launchGeneration, setCheck, checkFinished])
-  // 提案の判定を単独で起動する（`doberman context-proposal`）。手動の「今すぐ整備する」（全体。run の処理として追う）と、
-  // 返事待ちの案への回答の後（reply。整備に含めない）が使う。判定は到達と同じで、何を作るかは CLI だけが決める
-  // （#249・#257・#258）。生成中の会話があれば判定せず、予約もしない（未処理の議事録は次の判定で拾う）。
+  // 提案の判定を単独で起動する（`doberman context-proposal`）。「提案を確認する」（manual）と、返事待ちの案への回答の後
+  // （reply）が使い、どちらも整備の 1 回に含めない（Issue #315）。判定は到達と同じで、何を作るかは CLI だけが決める
+  // （#249・#258）。生成中の会話があれば判定せず、予約もしない（未処理の議事録は次の判定で拾う）。判定を重ねても、
+  // 始まっていない割り当てには CLI が同じ会話を答え、launchGeneration が 2 つ目を起動しない（台帳の整合は CLI が持つ）。
   // 返す Promise は失敗しない。
-  const checkProposals = useCallback((projectPath: string, reason?: ReplyReason, run?: PatrolRun): Promise<void> => {
+  const checkProposals = useCallback((projectPath: string, reason?: ReplyReason): Promise<void> => {
     const log = autoPatrolLog(projectPath)
     const trigger = reason ? 'reply' : 'manual'
     const label = `trigger=${trigger}${reason ? ` reason=${reason}` : ""}`
     const running = generatingRef.current[projectPath]
-    if (running?.proposal || running?.tidy) {
-      log(`context_proposal ${label} skipped=running`)
-      return Promise.resolve()
-    }
+    if (running?.proposal || running?.tidy) { log(`context_proposal ${label} skipped=running`); return Promise.resolve() }
     log(`context_proposal ${label} started`)
     // 答えが出るまで「提案はありません」と言わない（#260）。答え・失敗・生成の終わりのどれかが必ず置き換える。
     setCheck(projectPath, { proposal: 'checking' })
-    if (run) hold(run, "check")
     const startGen = checkStarted(projectPath)
     return runDobermanContextProposalStart({ repoRoot: REPO_ROOT, projectDir: projectPath, trigger })
-      .then(proposal => applyProposal(projectPath, proposal, startGen, run))
+      .then(proposal => { applyProposal(projectPath, proposal, startGen) })
       .catch((error: unknown) => {
         setCheck(projectPath, { proposal: 'failed' })
         log(`context_proposal_check_failed ${label} detail=${errorText(error)}`)
-        return true
       })
-      .then(failed => { if (run) release(run, "check", failed) })
-  }, [applyProposal, setCheck, checkStarted, hold, release])
+  }, [applyProposal, setCheck, checkStarted])
   replyCheck.current = checkProposals
+  /** 「提案を確認する」（Issue #315）。資料の整備は起動せず、自動整備の設定・当日停止・確認の時刻も変えない。 */
+  const startProposalCheck = useCallback((projectDir: string) => { void checkProposals(projectDir) }, [checkProposals])
   /**
-   * 「今すぐ整備する」（#226）。時期・件数・自動整備の設定を問わず全対象を整備し、提案の要否も 1 回判定する（#249）。
+   * 「今すぐ整備する」（#226）。時期・件数・自動整備の設定を問わず全対象を整備する。提案の要否は判定しない（Issue #315。
+   * 「提案を確認する」が持つ）。
    * 同じ案件の整備（自動の問い合わせ中を含む）が終わっていなければ受け付けず、理由と再操作できる時点を返す（予約しない、#257）。
    * 自動整備の設定・当日停止・確認の時刻は変えない。整備欄の読み直しは本体の終わりの 1 回だけ（#237）。
    */
@@ -521,9 +522,8 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     }
     const run = registerRun(patrolRuns.current, projectDir, true)
     startBody(run)
-    void checkProposals(projectDir, undefined, run)
     return { accepted: true }
-  }, [startBody, checkProposals])
+  }, [startBody])
   /**
    * プロジェクトに到達した。整備が終わっていなければ尋ねない。尋ねている間も整備の 1 回として登録し、同じ案件で重ねない
    * （手動も受け付けない、#257）。時期なら本体を起動し、答えに提案の判定（proposal）が載っていれば反映して会話を起動する。
@@ -606,7 +606,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
   // 表示する履歴は、開いた時点の一覧から削除した会話を除いたもの。削除の前に始まった読み取りが後から届いても戻らない（#180）。
   const visibleHistories = useMemo(() => deletedKeys.size === 0 ? histories : Object.fromEntries(Object.entries(histories).map(([dir, entry]) =>
     [dir, entry.data ? { ...entry, data: { ...entry.data, conversations: entry.data.conversations.filter(c => !deletedKeys.has(c.id)) } } : entry])), [histories, deletedKeys])
-  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, savedTurnsOf, loadSavedTurns, overviews, keyContexts, proposalStatus, tidyStatus, generating, dismissing, refreshHistory, refreshOverview, dismissProposal, select, newChat, setDraft, send, cancelPending, cancel, remove, autoPatrols, stopAutoPatrol, startManualPatrol, lastPatrols }
+  const value = { jobs, selected, drafts, errors, pending, histories: visibleHistories, savedTurnsOf, loadSavedTurns, overviews, keyContexts, proposalStatus, tidyStatus, generating, dismissing, refreshHistory, refreshOverview, dismissProposal, select, newChat, setDraft, send, cancelPending, cancel, remove, autoPatrols, stopAutoPatrol, startManualPatrol, startProposalCheck, lastPatrols }
   return <DobermanChatContext.Provider value={value}>{children}</DobermanChatContext.Provider>
 }
 

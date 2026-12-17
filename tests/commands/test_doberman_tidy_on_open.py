@@ -89,10 +89,37 @@ def test_start_returns_key_context_in_sniff_shape(tmp_path: Path):
 
 
 def test_unfinished_assignment_is_retried_without_a_cap(tmp_path: Path):
-    """#249 AC-7: 同じ版で出し終えなかった割り当ては、判定のたびに割り当て直す（回数の上限なし）。"""
+    """#249 AC-7: 出し終えなかった割り当ては、判定のたびに割り当て直す（回数の上限なし）。
+
+    最初のターンが始まる前の判定には同じ会話を答え直す（Issue #315 AC-4。起動の途中に判定が重なっても失わない）。
+    始まったのに出し終えなかった会話は、新しい会話に替える。
+    """
     _context(tmp_path, 6000)
-    keys = [_tidy_key(context_proposals.start(tmp_path)) for _ in range(3)]
-    assert all(keys) and len(set(keys)) == 3
+    keys = [_assigned(context_proposals.start(tmp_path)) for _ in range(3)]
+    assert len(set(keys)) == 1
+    context_proposals.tidy_turn(tmp_path, keys[0])  # 始まったが、出し終えなかった
+    assert _assigned(context_proposals.start(tmp_path)) != keys[0]
+
+
+def test_315_ac4_unlaunched_proposal_keeps_its_chat_across_checks(tmp_path: Path):
+    """Issue #315 AC-4: 更新案の会話が始まる前に判定が重なっても、同じ会話を答え、先の割り当てを失わない。"""
+    _minutes(tmp_path, "20261201_old.md")
+    assert context_proposals.start(tmp_path)["status"] == "baseline"
+    _minutes(tmp_path, "20261202_new.md", "体制の変更\n")
+    first = context_proposals.start(tmp_path)
+    again = context_proposals.start(tmp_path)  # 起動の途中の到達・回答の後の判定
+    assert first["status"] == again["status"] == "checking" and again["chat_key"] == first["chat_key"]
+    assert context_proposals.unlaunched(tmp_path) == ["proposal"]
+    assert context_proposals.begin_generation(tmp_path, first["chat_key"])  # 先に起動した会話が始められる
+    assert context_proposals.unlaunched(tmp_path) == []
+    # 始まった後（生成に失敗した入力）は、次の判定で新しい会話に割り当て直す（#249）
+    retried = context_proposals.start(tmp_path)
+    assert retried["status"] == "checking" and retried["chat_key"] != first["chat_key"]
+    # 提案が要らなくなったら、始まっていない割り当てを残さない（#249）
+    (tmp_path / "1_Communication" / "Minutes" / "20261202_new.md").unlink()
+    assert context_proposals.start(tmp_path)["status"] == "no_proposal"
+    assert context_proposals.unlaunched(tmp_path) == []
+    assert retried["chat_key"] not in (context_proposals._load(tmp_path) or {})["chats"]
 
 
 def test_new_minutes_proposal_comes_first(tmp_path: Path):

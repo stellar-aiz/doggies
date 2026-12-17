@@ -160,7 +160,7 @@ export function runDobermanDismissProposal(options: { repoRoot: string; projectD
 
 /**
  * 提案の判定を単独で起動する（`doberman context-proposal`）。案件に着いたときは {@link runDobermanPatrolDue} が同じ判定を
- * 行うので、ここは手動の「今すぐ整備する」（manual）と、返事待ちの案への回答の後（reply）に使う（#249・#258）。
+ * 行うので、ここは「提案を確認する」（manual、Issue #315）と、返事待ちの案への回答の後（reply）に使う（#249・#258）。
  * trigger は CLI の RunLog で起動の理由を分けるだけで、判定は同じ。
  */
 export function runDobermanContextProposalStart(options: { repoRoot: string; projectDir: string; trigger: 'manual' | 'reply' }): Promise<DobermanProposalStart> {

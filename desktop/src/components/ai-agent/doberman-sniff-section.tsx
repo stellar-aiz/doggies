@@ -15,7 +15,8 @@ import { MarkdownPreviewDialog } from "@/components/markdown-preview-dialog"
 import { DobermanMaintenanceInitDialog } from "@/components/ai-agent/doberman-maintenance-init-dialog"
 
 // 「整備」の欄（#3208・#3250）。先頭の 1 枚が今の状況と主操作（多くても 1 つ）を示し（#260。判断は useDobermanSituation）、
-// 手動の整備「今すぐ整備する」（一括の `doberman patrol --all`、#236）・停止・見送りは副操作として添える。ほかに、
+// 手動の整備「今すぐ整備する」（一括の `doberman patrol --all`、#236）・停止・見送りは副操作として添える。提案だけの確認
+// 「提案を確認する」（`doberman context-proposal`、Issue #315）は「キーコンテクスト」の枠に常に置く。ほかに、
 // 直近の一括整備の結果（#235。台帳の記録で、未整備の件数の数え直しには依らない）と、対象ごとの整備では直らない物
 // （直近の一括整備の記録、#237）・目次と整理ルール（資料を数えない読み取り `doberman overview`、#237）を出す。実行の寿命は DobermanChatProvider が持ち、この欄は表示と開始・停止の操作だけ（画面を閉じても実行は
 // 止まらない）。同じプロジェクトで走らせる整備は 1 本だけにする（LLM の呼び出しを並べすぎない、#3250）。
@@ -553,11 +554,11 @@ const PROPOSAL_NOTE: Record<DobermanProposalNote, () => string> = {
   tidying: () => uiT("整理の案を作成中…"),
   checking: () => uiT("議事録を確認中…"),
   baseline: () => uiT("次回から、追加・変更された議事録を確認します"),
-  failed: () => uiT("議事録を確認できませんでした"),
-  stopped: () => uiT("更新案の処理を停止しました。「今すぐ整備する」で、もう一度整備できます。"),
-  not_started: () => uiT("ほかの提案の処理と重なり、更新案の作成を始められませんでした。「今すぐ整備する」で、もう一度整備できます。"),
-  tidy_failed: () => uiT("整理の案を作成できませんでした。「今すぐ整備する」で、もう一度整備できます。"),
-  tidy_stopped: () => uiT("整理の案の作成を停止しました。「今すぐ整備する」で、もう一度整備できます。"),
+  failed: () => uiT("議事録を確認できませんでした。「提案を確認する」で、もう一度確認できます。"),
+  stopped: () => uiT("更新案の処理を停止しました。「提案を確認する」で、もう一度確認できます。"),
+  not_started: () => uiT("ほかの提案の処理と重なり、更新案の作成を始められませんでした。「提案を確認する」で、もう一度確認できます。"),
+  tidy_failed: () => uiT("整理の案を作成できませんでした。「提案を確認する」で、もう一度確認できます。"),
+  tidy_stopped: () => uiT("整理の案の作成を停止しました。「提案を確認する」で、もう一度確認できます。"),
   none: () => uiT("更新提案はありません"),
 }
 
@@ -565,12 +566,12 @@ const PROPOSAL_NOTE: Record<DobermanProposalNote, () => string> = {
  * 整備では直らない物（Issue #94）も MAINTENANCE.md の問題も目次も無い対象の行は出さない（未整備があるだけでは
  * 出さない。整備は「今すぐ整備する」が全対象をまとめて行う、#236）。目次がある対象の行には「目次を開く」を出す。ルーチンの目次（Issue #94。整備の対象では
  * ない）はルーチンの行にまとめる（#3608）。対象の行が 1 つも無くても、「今すぐ整備する」と直近の一括整備の結果（#226・
- * #235）があるので欄は出す。未整備の件数は出さず、表示のために資料を数え直さない（#235・#237）。
+ * #235）、「提案を確認する」（Issue #315）があるので欄は出す。未整備の件数は出さず、表示のために資料を数え直さない（#235・#237）。
  */
 export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { overviews, lastPatrols, refreshOverview } = useDobermanChat()
-  const { proposalNotes } = useDobermanSituation(projectDir)
+  const { overviews, lastPatrols, refreshOverview, startProposalCheck } = useDobermanChat()
+  const { proposalNotes, canCheckProposals } = useDobermanSituation(projectDir)
   // 「標準のルールを置く」を押したときの行の対象。開いている間は、整備欄が読み直されても入れ替えない。
   const [maintenanceTargets, setMaintenanceTargets] = useState<DobermanSniffTarget[] | null>(null)
   const overview = overviews[projectDir]
@@ -588,10 +589,15 @@ export function DobermanSniffSection({ projectDir }: { projectDir: string }) {
       <h3 className="px-2 pb-2 text-sm font-medium">{uiT("整備")}</h3>
       <ul className="space-y-2">
         <StatusCard key={projectDir} projectDir={projectDir} />
-        {proposalNotes.length > 0 && <li className="rounded-xl border px-3 py-2.5">
+        {/* 提案だけの確認は、案内の有無によらず常に置く（Issue #315。自動整備を止めていても提案を起こせる）。 */}
+        <li className="space-y-1 rounded-xl border px-3 py-2.5" aria-label={uiT("キーコンテクスト")}>
           <p className="text-sm font-medium">{uiT("キーコンテクスト")}</p>
           {proposalNotes.map(note => <p key={note} role="status" className={cn("text-xs", note === "failed" || note === "tidy_failed" ? "text-destructive" : "text-muted-foreground")}>{PROPOSAL_NOTE[note]()}</p>)}
-        </li>}
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">{uiT("議事録を確認し、基本文脈の更新・整理の提案が要るかを AI で判定します。資料の整備は行いません。")}</p>
+            <Button size="sm" variant="outline" className="shrink-0" disabled={!canCheckProposals} onClick={() => startProposalCheck(projectDir)}>{uiT("提案を確認する")}</Button>
+          </div>
+        </li>
         {withoutMaintenance.length > 0 && <li className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5" aria-label={uiT("整理ルール")}>
           <div>
             <p className="text-sm font-medium">{uiT("整理ルール")}</p>

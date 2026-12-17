@@ -91,6 +91,11 @@ export type DobermanSituation = {
   proposalNotes: DobermanProposalNote[]
   /** 到達時の問い合わせ中。前回の記録を今の結果として見せず、手動の整備も受け付けない（終われば押せる）。 */
   checking: boolean
+  /**
+   * 「提案を確認する」を押せるか（Issue #315）。到達時の問い合わせ中・提案の判定中・案の作成中・返事待ちの案があるときは
+   * 押せない（返事待ちがあれば CLI は新しい案を作らない）。資料の整備中かは見ない。
+   */
+  canCheckProposals: boolean
   /** 更新案を見送れない理由。 */
   dismissBlock?: DobermanProposalBlock
   /** この会話から送れない理由。提案の会話が、ほかの会話・見送りとロックを取り合うときだけ（通常の会話は止めない）。 */
@@ -136,6 +141,7 @@ export function situationOf(facts: SituationFacts, dir: string): DobermanSituati
     requests,
     proposalNotes,
     checking,
+    canCheckProposals: !checking && requests.length === 0 && proposal?.status !== "checking" && tidy?.status !== "checking",
     dismissBlock,
     replyBlock: (chatKey, turns) => {
       const ownReply = dismissBlock === "working" && worker === chatKey // 自分の処理は入力欄の実行中が示す
