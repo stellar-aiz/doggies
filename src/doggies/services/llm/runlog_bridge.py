@@ -24,9 +24,6 @@ uniform:
   （#1568 の AC-7 が禁じている「片方だけの実装」の再発形）。判定・イベント発行・
   summary への記録を 1 関数に閉じ、backend は観測点から呼ぶだけにする。
 
-- LLM の応答を持つ欄の一覧（``RESPONSE_TEXT_FIELDS``）もここが正本。応答をログに残せない run は
-  ``omit_response_text`` を ``RunLog.disk_event_filter`` に置く。残すかどうかは run の持ち主が決める。
-
 The bridge records only stable RunLog fields; SDK notification interpretation
 stays in each backend. ``synth_tool_call_id`` remains a stable symbol for the
 factory and registry.
@@ -56,21 +53,6 @@ def split_spec_name(name: str) -> tuple[str, str]:
     """Return the dog and stage parts of a declared stage name."""
     head, _, tail = name.partition("-")
     return head or name, tail or ""
-
-
-#: backend が書くイベントのうち、LLM の応答か、その一部を持ちうる欄。応答を新しい欄に書くときは、ここにも足す。
-#: ``result`` と ``errors`` は CLI の説明も持つが、応答やツールの結果が混ざりうる。
-RESPONSE_TEXT_FIELDS = frozenset({"text", "input", "input_hint", "content_preview", "result", "errors"})
-
-
-def omit_response_text(record: dict[str, Any]) -> dict[str, Any]:
-    """LLM の応答を持つ欄を落とした record を返す。落とした欄の名前だけを ``omitted`` に残す。"""
-    payload = record["payload"]
-    omitted = sorted(RESPONSE_TEXT_FIELDS & payload.keys())
-    if not omitted:
-        return record
-    kept = {key: value for key, value in payload.items() if key not in RESPONSE_TEXT_FIELDS}
-    return {**record, "payload": kept | {"omitted": omitted}}
 
 
 def record_turn_interrupted(runlog: RunLog | None, *, stage: str, provider: str, **fields: Any) -> None:
