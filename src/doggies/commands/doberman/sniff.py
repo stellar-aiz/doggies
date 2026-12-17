@@ -90,8 +90,7 @@ from doggies.commands.doberman import (
 )
 from doggies.commands.doberman import maintenance as layouts
 from doggies.commands.doberman.context_proposals import overview_status, sniff_status, unconsidered
-from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
-from doggies.commands.doberman.minutes_ledger import _emit, _project
+from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _emit, _project
 from doggies.commands.doberman.context_files import key_context_size, log_size
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.domain.doberman import index_page

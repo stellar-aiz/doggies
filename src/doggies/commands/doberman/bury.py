@@ -101,7 +101,7 @@ from pathlib import Path
 from rich.console import Console
 
 from doggies.commands.doberman import minutes_bury, records, stages, tagging
-from doggies.commands.doberman.minutes_files import MINUTES_RELDIR, find_minutes, minutes_exclusion
+from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files, minutes_exclusion
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.domain.doberman import data_tag
 from doggies.domain.doberman import maintenance as rules
@@ -492,7 +492,7 @@ def bury_minutes(
     )
     moves = decide(candidates, store, report)
     if moves:
-        names = Counter(path.name for path in find_minutes(root, project))
+        names = Counter(path.name for path in _minutes_files(root, project))
         targets = minutes_bury._correction_targets(project, log)
         ready = []
         for candidate, folder in moves:

@@ -21,7 +21,7 @@ from hashlib import sha256
 from pathlib import Path, PurePosixPath
 
 from doggies.commands.doberman import minutes_ledger, records, stages, tags
-from doggies.commands.doberman.minutes_files import MINUTES_RELDIR, find_minutes, order_key
+from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files, order_key
 from doggies.domain.doberman import tag as rules
 from doggies.services.llm.factory import resolve
 from doggies.services.runlog import RunLog
@@ -74,7 +74,7 @@ def scan(project: Path) -> tags.Found:
     unreadable: list[dict] = []
     if not root.is_dir():
         return tags.Found(units, unreadable)
-    for path in sorted(find_minutes(root, project), key=lambda p: (order_key(p.name), p.as_posix())):
+    for path in sorted(_minutes_files(root, project), key=lambda p: (order_key(p.name), p.as_posix())):
         rel = path.relative_to(project).as_posix()
         data, reason = tags.read_file(path)
         if reason is None and data is None:

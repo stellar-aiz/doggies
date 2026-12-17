@@ -1,10 +1,6 @@
 """Doberman domain: design principles for project context maintenance.
 
-The initial onboard workflow runs catchup without file maintenance and lets it
-search the unread minutes once for answers to its questions (Issue #289). Its record
-tracks presentation only. Routine updates and user dialogue belong to reframe.
-
-File maintenance has five operations (#3399): sniff reports
+The project work has five verbs, one kind of change each (#3399): sniff reports
 and writes nothing; tag fills missing metadata and never rewrites a value; bury
 moves files into folders (by date, or by MAINTENANCE.md) and never overwrites or
 deletes; patrol is the only composite (bury and tag in a fixed order); groom
@@ -49,10 +45,6 @@ the parts of the former data tag that bury still uses (the per-file questions fo
 naming a loose file and the mail headers).
 definition.py validates the untrusted definition documents that remain
 (MAINTENANCE.md read through read_document, #3207).
-catchup.py (Issue #273) holds the output rules of the read-only comparison of minutes with the key
-context: the current text and every piece of evidence are a source number and a line range, the machine
-takes the text, date and path from the input (Issue #279), and one broken citation rejects the whole output. The catchup
-verb (Issue #274) only shows the result: it writes nothing to the project and calls no other verb.
 maintenance.py validates a project's folder layout (MAINTENANCE.md under
 .doggies/maintenance/{target}/ or directly under the target folder, #3393, #3613): an
 organize method (month: Python files by year/month), a list of first-level folders and

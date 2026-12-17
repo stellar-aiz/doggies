@@ -154,8 +154,10 @@ duration_ms=…``・``failed gen=… detail=…``・``stale gen=… latest=…``
 ``revision_mismatch``（カードが表示していた案の版 ``revision`` と台帳の版 ``current_revision`` が違う。別の画面で案が
 差し替わった）・``not_pending``（返事待ちの案が無いか、別の会話の案。見送り済みの再送もこれ）・``busy``（生成・修正中で
 提案のロックを取れなかった）。``dismissed`` 以外は台帳を変えない。どれも利用者の操作の行き違いなので失敗に数えない。
-空の ``revision`` は版のない旧形式。会話の「見送る」と同じく台帳に版があるときだけ一致を求める。
-``catchup`` と ``onboard`` は ``doctor_catchup``。語彙を足したら ``_VOCABULARY`` に行を足す（憲章 5）。
+``revision`` が空文字なら、カードは版の無い旧形式の案を表示していた。照合は会話の「見送る」と同じで、台帳の案に版が
+あるときだけ一致を求める。
+
+語彙を足したら ``_VOCABULARY`` に行を足す（憲章 5）。
 """
 
 from __future__ import annotations
@@ -169,7 +171,7 @@ from rich.console import Console
 
 from doggies.commands.doberman.context_proposals import PROPOSAL_DIAGNOSTICS
 from doggies.commands.doberman.patrol_all import CHECK_DIAGNOSTICS
-from doggies.commands.doberman import doctor_catchup, doctor_data
+from doggies.commands.doberman import doctor_data
 from doggies.paths import WORK_DIR
 from doggies.services.runlog import RunLog
 
@@ -229,8 +231,6 @@ _RUN_KINDS = (
     "context-proposal-dismiss",
     "patrol-stop",
     "maintenance-init",
-    "catchup",
-    "onboard",
 )
 _RUN = re.compile(r"(\d{8}-\d{6})-(" + "|".join((*_RUN_KINDS, *_LEGACY_RUN_KINDS)) + r")(?:-(\d+))?\Z")
 _NAME = re.compile(r"[A-Za-z0-9_.:-]{1,100}\Z")
@@ -494,7 +494,7 @@ for _event in (*(f"{target}_sniff_failed" for target in _SNIFF_TARGETS), "sniff_
     _VOCABULARY[_event] = (("target", "reason"), ("elapsed_ms",), (), True)
 # work_scan_truncated は上限で走査を止めた作業の場所と採用件数（作業の古い形の TAG.md の走査、patrol_sources）。
 _VOCABULARY["work_scan_truncated"] = ((), ("listed",), ("file",), False)
-_VOCABULARY.update(doctor_data.VOCABULARY | doctor_catchup.VOCABULARY)  # データのタグと目次、catchup
+_VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doctor_data.py）
 # タグと 4 つの目次（Issue #90、commands/doberman/tags.py。読み書きは共有の domain/common/tags.py、検査は型の定義
 # core/object_types.yaml）。{頭} は minutes・work・data_folders（データのフォルダのタグ。data_tag*・data_folder_* と
 # 分ける）・routine（集めるだけで書かないので mismatched・unreadable・id_duplicate だけが出る）、{対象} は minutes・
@@ -678,7 +678,7 @@ def _files(value: object) -> str | list[str] | None:
     return _file(value)
 
 
-# RunLog の議事録・データのパスの起点（``minutes_files.MINUTES_RELDIR``・``data_scan.DATA_RELDIR``）。
+# RunLog の議事録・データのパスの起点（``minutes_ledger.MINUTES_RELDIR``・``data_scan.DATA_RELDIR``）。
 # data_scan・data_tags は LLM の部品まで読み込むので import しない。
 _MINUTES = "1_Communication/Minutes/"
 _DATA = "2_Data/"
@@ -713,7 +713,7 @@ _RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
         for event in ("index_link_broken", "index_line_truncated")
     },
     "data_folders_state_written": ("", ("file",)),
-    **doctor_data.RELATIVE_PATHS | doctor_catchup.RELATIVE_PATHS,  # 整理ルールの保存・maintenance-init と catchup
+    **doctor_data.RELATIVE_PATHS,  # 整理ルールの保存と、標準の MAINTENANCE.md を置く maintenance-init（#9）
     "patrol_source_skipped": ("", ("path",)),
     "maintenance_rule_rejected": ("", ("path", "location")),
     "minutes_buried": (_MINUTES, _BURY_MOVE),

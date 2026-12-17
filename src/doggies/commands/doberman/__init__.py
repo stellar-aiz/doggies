@@ -11,17 +11,11 @@
 
 - ``chat.py``           — ``doberman chat`` の継続会話（confined・逐次表示・停止）
   端末で ``--json`` 無しに呼ぶと、Husky と共通の会話の画面（``commands/conversation_screen.py``）を開く（#3424）
-- ``minutes_files.py``  — 議事録ファイルの列挙・並び順・原文の読み取り・本文の版（LLM 不使用）
-- ``catchup_minutes.py`` — 最初と最後の期間か、検索語で議事録を選ぶ（LLM 不使用・読み取り専用。Issue #272・#289）
 - ``minutes_ledger.py`` — 議事録の確認台帳（LLM 不使用。#2583）
 - ``sniff.py``          — ``doberman sniff``: 調べるだけ。未反映の議事録・未整備の件数・しまう予定（#3399）
 - ``digest.py``         — 未確認の議事録を束に分けて要点を書き出す（``prompt.review_minutes`` の前段。#2669）
-- ``catchup.py``        — 議事録の原文を基本文脈と照合し、根拠つきの提案と確認事項を作る（読み取り専用。Issue #273）
-- ``catchup_run.py``    — ``doberman catchup``: 議事録を選び、照合の結果を表示する（案件の情報は書かない。Issue #274）
-- ``onboard.py``        — ``doberman onboard``: 初回だけ ``catchup`` の調査を行い、表示した事実を記録する（Issue #287）
 - ``journal.py``        — 文脈メンテの会話記録（#2591）
 - ``doctor.py``         — ``doctor doberman`` の診断（既存 RunLog だけを読む、LLM 不使用。#2590）
-- ``doctor_catchup.py`` — ``doctor doberman`` の、``catchup`` の語彙と読み方（Issue #274）
 - ``groom.py``          — ``doberman groom`` の容量の整理（規則で候補を出し、選んだものだけ消す。LLM 不使用。#3203）
 - ``stages.py``         — ``core/dogs/doberman/*.md`` 由来の ``StageSpec`` カタログ
 - ``event_handlers.py`` — JSONL wire 契約（envelope 形状・``PROTOCOL_VERSION``）
@@ -50,14 +44,10 @@
 - 作業フォルダの規則（版・作業フォルダの判定・``TAG.md`` の読み取り）と ``doggies work find``・``work start`` は、
   犬の名前を持たない ``commands/work/`` にある。Doberman はそこを使う側（#3699）
 
-整備の動詞は 5 つで、動詞 1 つが書き換えるものの種類 1 つに当たる（#3399）: ``sniff``（調べるだけ。何も書かない）・
+仕事の動詞は 5 つで、動詞 1 つが書き換えるものの種類 1 つに当たる（#3399）: ``sniff``（調べるだけ。何も書かない）・
 ``tag``（タグだけ）・``bury``（場所だけ）・``patrol``（``bury`` と ``tag`` の合成。合成はこれだけ）・
 ``groom``（選んだものの削除）。目次は ``tag``・``bury``・``patrol`` の後に作り直す派生物。``patrol --all``（#3489）は
 全対象の ``patrol`` を繰り返し、前回の自動整備を台帳 ``.doggies/doberman/patrol.json`` に残す。
-初回の ``onboard`` はファイル整備を行わず、``catchup`` の結果を表示した事実だけを記録する。確認事項の答えを未読の
-議事録から一度だけ探す（Issue #289）。
-単独の ``catchup`` は何度でも使え、提案を表示するだけでほかの動詞を呼ばない（Issue #274）。
-新着の議事録と対話による更新は ``reframe`` が担う。
 
 設計原則（#1947。#1870 の「汚さ」4 点を塞ぐ）:
 

@@ -102,7 +102,7 @@ def test_ac6_codex_stdio_keeps_one_tool_set_and_logs_per_call(project, monkeypat
 
 def test_proposal_conversation_allows_reads_but_not_writes(project):
     from doggies.commands.doberman import context_proposals
-    from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
+    from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 
     minutes = project / MINUTES_RELDIR
     minutes.mkdir(parents=True)

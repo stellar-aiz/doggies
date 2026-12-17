@@ -8,7 +8,6 @@ from doggies.services.llm.ports import StageSpec
 
 DOBERMAN_REFRAME = load_stage_manifest("doberman-reframe")
 DOBERMAN_DIGEST = load_stage_manifest("doberman-digest")
-DOBERMAN_CATCHUP = load_stage_manifest("doberman-catchup")
 DOBERMAN_TAG_MINUTES = load_stage_manifest("doberman-tag-minutes")
 DOBERMAN_TAG_WORK = load_stage_manifest("doberman-tag-work")
 DOBERMAN_TAG_DATA = load_stage_manifest("doberman-tag-data")
@@ -19,7 +18,6 @@ DOBERMAN_BURY = load_stage_manifest("doberman-bury")
 ALL_STAGES: tuple[StageSpec, ...] = (
     DOBERMAN_REFRAME,
     DOBERMAN_DIGEST,
-    DOBERMAN_CATCHUP,
     DOBERMAN_TAG_MINUTES,
     DOBERMAN_TAG_WORK,
     DOBERMAN_TAG_DATA,

@@ -9,7 +9,7 @@ import pytest
 from doggies.commands.doberman import context_files, context_proposals
 from doggies.commands.doberman.context_mcp import DobermanTools
 from doggies.commands.doberman.doctor import inspect_run
-from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
+from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.services.runlog import RunLog
 from tests.commands.doberman_helpers import waiting_key
 

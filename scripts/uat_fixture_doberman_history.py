@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 
 from doggies.commands.doberman import context_files, context_proposals
 from doggies.commands.doberman import records as chat_records
-from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
+from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.commands.doberman.journal import TURNS_RELDIR, write_turn
 from doggies.paths import user_config_dir
 

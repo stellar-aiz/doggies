@@ -76,8 +76,7 @@ from doggies.commands.doberman import (
     work_tags,
 )
 from doggies.commands.doberman import maintenance as layouts
-from doggies.commands.doberman.minutes_files import MINUTES_RELDIR
-from doggies.commands.doberman.minutes_ledger import _project
+from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _project
 from doggies.domain.doberman.maintenance import Maintenance
 from doggies.services import confinement
 from doggies.services.runlog import RunLog
