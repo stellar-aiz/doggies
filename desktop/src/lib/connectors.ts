@@ -23,6 +23,8 @@ export type ConnectorInfo = {
   /** installed 以外は導入に失敗している（detailCode が理由）。宣言は空。 */
   installed: boolean
   detailCode: string | null
+  /** 宣言した能力（connector.json の `provides`）。desktop はサービス名ではなく、これで使える操作を決める（#164）。 */
+  provides: string[]
   settings: ConnectorSettingSpec[]
 }
 
@@ -53,6 +55,7 @@ export function parseConnectors(connectors: unknown): ConnectorInfo[] {
       name: item.name,
       installed,
       detailCode: typeof item.detail_code === 'string' ? item.detail_code : null,
+      provides: installed && Array.isArray(item.provides) ? item.provides.filter((v): v is string => typeof v === 'string') : [],
       settings: declared.map(parseSpec).filter((spec): spec is ConnectorSettingSpec => spec !== null),
     })
   }
@@ -67,6 +70,10 @@ export function listConnectors(repoRoot: string): Promise<ConnectorInfo[]> {
     (envelope) => (envelope.event === 'connectors_listed' ? { value: parseConnectors(envelope.payload.connectors) } : undefined),
   )
 }
+
+/** 会話を取り込める connector が 1 つでも入っているか（#164）。 */
+export const canFetchConversations = (connectors: ConnectorInfo[]): boolean =>
+  connectors.some((c) => c.installed && c.provides.includes('conversations'))
 
 /** 入力欄の初期値。string は現在値、boolean はチェック、secret は常に ""（＝変更なし。現在値は伏せ字で別に出す）。 */
 export function initialConnectorSettings(

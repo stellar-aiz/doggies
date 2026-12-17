@@ -1,12 +1,12 @@
 import { jobRunning } from "@/lib/doberman-jobs"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useListenSession } from "@/hooks/useListenSession"
-import { useMinutesJob } from "@/hooks/useMinutesJob"
+import { useMinutesJob, type MinutesJobTarget } from "@/hooks/useMinutesJob"
 import { usePostMeetingExtras } from "@/hooks/usePostMeetingExtras"
 import { useDobermanChat, type DobermanChatContextType } from "@/hooks/useDobermanChat"
 import { useMinutesCorrectChat } from "@/hooks/useMinutesCorrectChat"
 import { useProjects } from "@/hooks/useProjects"
-import { AgentRunsContext, type AgentRun, type AgentRunInput, type AgentRunTarget, type AgentRunsContextType } from "@/hooks/useAgentRuns"
+import { AgentRunsContext, type AgentRun, type AgentRunActivity, type AgentRunInput, type AgentRunTarget, type AgentRunsContextType } from "@/hooks/useAgentRuns"
 import { basename, minutesRelPathIn } from "@/lib/utils"
 import { sendCompletionNotification, useCompletionNotifications } from "@/hooks/useCompletionNotifications"
 
@@ -43,6 +43,11 @@ const EMPTY_LEDGER: Ledger = { live: {}, finished: [] }
 
 /** 整備の実行を持たない Doberman の context（会話だけを差し替えたテスト等）の受け皿。 */
 const NO_AUTO_PATROLS: DobermanChatContextType["autoPatrols"] = {}
+
+/** 議事録化ジョブの種類ごとの作業の事実。 */
+const MINUTES_JOB_ACTIVITY: Record<MinutesJobTarget["kind"], AgentRunActivity> = {
+  import: "importing-minutes", regenerate: "regenerating-minutes", chat: "making-chat-minutes",
+}
 
 /** live 集合が実質変わったか。detail の変化も終了行のツールチップに出るため署名に含める。 */
 const signature = (runs: Record<string, AgentRunInput>) =>
@@ -154,7 +159,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
         id: `${projectPath}::meeting::${job.target.kind}`,
         projectPath,
         agent: "meeting",
-        activity: job.target.kind === "import" ? "importing-minutes" : "regenerating-minutes",
+        activity: MINUTES_JOB_ACTIVITY[job.target.kind],
         startedAt: job.startedAt,
       })
     }

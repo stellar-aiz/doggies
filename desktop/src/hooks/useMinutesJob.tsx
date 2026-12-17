@@ -2,6 +2,8 @@ import type { UiText } from "@/lib/ui-message"
 import { createContext, useContext } from "react"
 
 import type { PostMeetingStepWarning } from "@/hooks/useListenSession"
+import type { ChatMinutesOutcome } from "@/lib/app-log"
+import type { ChatMinutesDay, ChatMinutesFetch } from "@/lib/doggies"
 
 // 議事録化ジョブ（外部記録の取り込み #1294 / 未議事録の再議事録化 #1105）の共有 state 型（#1655）。
 // どちらも wire が同一（post_meeting_started / minutes_written / post_meeting_failed）なので
@@ -16,6 +18,7 @@ import type { PostMeetingStepWarning } from "@/hooks/useListenSession"
 export type MinutesJobTarget =
   | { kind: "import"; filePath: string }
   | { kind: "regenerate"; sessionTs: string }
+  | { kind: "chat" }
 
 type MinutesJobBase = {
   target: MinutesJobTarget
@@ -36,6 +39,22 @@ export type MinutesJob =
 /** 生成された議事録。中央プレビューに載せるのに要る最小限だけを運ぶ。 */
 export type GeneratedMinutes = { name: string; relPath: string }
 
+/**
+ * チャットから議事録を作る実行 1 回の進み具合と結果（#164）。日ごとに複数できるので、議事録が 1 つの前提の
+ * `results` とは別に持つ。動いている間は `jobs` にも種類 `chat` のジョブがあり、終わると `end` が入る。
+ */
+export type ChatMinutesRun = {
+  startedAt: number
+  fetches: ChatMinutesFetch[]
+  /** 議事録を作る日。取り込みが終わるまでは null。 */
+  pending: string[] | null
+  /** 読めずに飛ばした取り込みの回の数。 */
+  skippedRuns: number
+  days: ChatMinutesDay[]
+  /** error は、日ごと・connector ごとの失敗では言い表せない理由だけ。 */
+  end: { outcome: ChatMinutesOutcome; error: UiText | null } | null
+}
+
 export type StartMinutesJobOptions = {
   repoRoot: string
   projectDir: string
@@ -49,11 +68,13 @@ export type MinutesJobContextType = {
    *  ペインが「まだ中央へ載せていない生成結果」を判定するために使う（#1084 の results と同型）。
    *  warnings は完了直前までにジョブが積んでいた成果物ステップの soft-fail（#2204）。 */
   results: Record<string, { minutes: GeneratedMinutes; version: number; warnings: PostMeetingStepWarning[]; sessionTs?: string | null }>
+  /** チャットの議事録の直近の実行（projectDir → 実行）。閉じる（dismiss）まで残る。 */
+  chats: Record<string, ChatMinutesRun>
   start: (options: StartMinutesJobOptions) => void
   /** 実行中ジョブを明示停止して畳む（進捗ビューの停止ボタン）。停止手段はこれだけ。 */
   cancel: (projectDir: string) => void
-  /** 失敗したジョブを畳む（ユーザーが読んで閉じた）。実行中には効かない。 */
-  dismiss: (projectDir: string) => void
+  /** 読み終えた表示を畳む。import は失敗したジョブ、chat は終わった結果だけを消す。実行中には効かない。 */
+  dismiss: (projectDir: string, view: "import" | "chat") => void
 }
 
 // MinutesJobProvider は minutes-job-provider.tsx に分離（コンポーネントと非コンポーネントの

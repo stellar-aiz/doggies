@@ -1,5 +1,5 @@
 ### チャットの議事録が無い・古い・二重にある（#161）
-`doggies shepherd chat-minutes` は、`doggies connector fetch` が取り込んだ会話から 1 日 1 つの議事録を作る。記録は `.doggies/logs/shepherd/<時刻>-chat-minutes/`。会話を取ってくる側の失敗はここに出ないので、共有の手引きの connector の節を見る。
+`doggies shepherd chat-minutes` は、`doggies connector fetch` が取り込んだ会話から 1 日 1 つの議事録を作る。記録は `.doggies/logs/shepherd/<時刻>-chat-minutes/`。`--fetch` を付けた実行（Desktop のボタンもこれ）は、その前に会話を取り込む。取り込みの記録は `.doggies/logs/connector/<時刻>-fetch-<名前>/` に分かれ、失敗してもここには出ないので、共有の手引きの connector の節を見る。
 - `chat_minutes_input`（1 行。level warn は `skipped_runs` か `state=unreadable` があるとき。状態を開けずに止めたときは出ず、`chat_minutes_state_blocked` が出る）: `connectors`・`threads`・`runs`（読めた回の数）・`pending`（作る日）・`unchanged`（前に作ったときから発言が変わっていない日の数）。
   - `threads=0`: 取り込んだ会話が無い。先に `connector fetch` を実行する。
   - 期待した日が `pending` に無い: 発言が変わっていないので作らない（仕様）。その日の会話が取り込まれていないこともある。
@@ -21,3 +21,7 @@
 - 議事録を複製すると ID も同じになる。作り直すのは最後に書いた場所にある方で、控えは変えない。
 - 議事録の場所は ID で探すので、利用者の改名や、整理による移動の後も同じファイルを作り直す。タグの `id` を消したか、ファイルを消した後に発言が増えると、新しく作る。`20261210_チャット_2.md` のような番号は、同じ名前の、自動で作った物でないファイルがあったとき。
 - 取り込んだ会話の本文と発言者の名前は、上の記録には残さない。LLM が書いた議事録の文は、ほかの stage と同じく `assistant_text` に残る。
+- Desktop の「チャットから議事録を作成」（#164）は、アプリログに `desktop_lifecycle` の `event=chat_minutes` を残す。日付・connector 名・失敗の文は載せないので、中身は上の RunLog を見る。
+  - 項目が出ない: `conversations` を宣言した connector が入っていない（何も残らない。`doggies connector list --json` の `provides` を見る）。`chat_action=list_failed` があれば、その一覧を読めなかった（同じ時刻の `[connector list]` で始まる stderr の行を見る）。
+  - `chat_action=requested` = 押した。続く `shepherd_backend`（`operation=shepherd_chat_minutes`）が起動した記録。`requested` だけなら、別の議事録の作成が動いていたか、起動の前に止まった。
+  - `chat_action=finished`: `fetched_count` / `fetch_failed_count`（取り込めた・取り込めなかった connector の数）、`made_count` / `failed_count`（作った・失敗した日の数）、`code`（終了コード。止めたときと起動できなかったときは無い）と `chat_outcome`。`completed`・`nothing_new`・`failed`（1 日か 1 つの取り込みでも失敗）・`stopped`（停止を押した）・`no_result` = 終わりの行が来ないままプロセスが終わったか、起動できなかったか、檻に入る前に止まった（ログインの準備・sandbox の適用など。画面にはその理由が出る。同じ時刻の `[shepherd chat-minutes]` で始まる stderr の行を見る）。

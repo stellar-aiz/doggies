@@ -115,6 +115,7 @@ doggies connector fetch slack
 doggies shepherd chat-minutes
 ```
 
+- `--fetch` を付けると、先に会話の取り込みも行う。会話を取り込める connector が複数あれば、全部から取り込む。
 - 置き場所は `1_Communication/Minutes/YYYYMMDD_チャット.md`。話題ごとに決定・依頼・未決を書く。
 - まだ議事録の無い日と、発言が変わった日だけを作る。**作り直すと、書き足した内容は消える。** 改名や移動はそのままでよい。
 - 以前のスレッドに返信が付いたら、返信の日の議事録にそれまでの経緯も書く。以前の日の議事録は変えない。
