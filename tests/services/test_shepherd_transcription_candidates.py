@@ -109,3 +109,9 @@ def test_malformed_complete_record_falls_back_without_raising(recorded, field, v
     row[field] = value
     path.write_text(json.dumps(row))
     assert candidates.Candidates(directory, plan).match(0, 320000, pcm) is None
+
+
+def test_same_interval_with_shifted_loudness_is_not_reused(recorded):
+    directory, pcm, plan, _ = recorded
+    shifted = np.roll(np.frombuffer(pcm, dtype="<i2"), 10400)
+    assert candidates.Candidates(directory, plan).match(0, 320000, shifted.tobytes()) is None

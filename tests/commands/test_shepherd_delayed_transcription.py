@@ -73,9 +73,9 @@ def test_delay_includes_lookahead_and_written_extent(tmp_path):
     plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[1],), (), ())
     snapshot["now"] = 1000 + 480 + 25
     assert delayed.next_interval(tmp_path, snapshot, plan, 0, 8) is None
-    snapshot["now"] += 1
+    snapshot["now"] += 15
     assert delayed.next_interval(tmp_path, snapshot, plan, 0, 8) is not None
-    snapshot["sources"]["remote"]["written_frames"] = 24 * 16000
+    snapshot["sources"]["remote"]["written_frames"] = 39 * 16000
     assert delayed.next_interval(tmp_path, snapshot, plan, 0, 8) is None
     # まだ始まっていない音源は、その時点では無い音源として扱い、もう片方だけで進める（#3505）。
     snapshot["sources"]["remote"].update(started_at=None, incomplete=False)
@@ -138,7 +138,7 @@ async def test_hung_child_is_forcibly_reaped_and_records_abnormal_exit(tmp_path,
 @pytest.mark.parametrize("ending", ["forced", "abnormal"])
 async def test_interrupted_child_keeps_completed_interval_and_recognizes_only_the_rest(tmp_path, monkeypatch, ending):
     """実際の子を2区間目で止める。認識だけを代替し、保存・回収・照合・全文確定は製品の処理を使う。"""
-    snapshot = make_recording(tmp_path, 41)
+    snapshot = make_recording(tmp_path, 49)
     plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[0],), (), ())
     script = """
 import os, sys, time
@@ -196,8 +196,8 @@ delayed.run_child(directory, args['--run-id'], int(args['--minutes']), args['--p
         assert audio is not None
         result = await transcription.transcribe_session_audio(audio)
     assert result.complete
-    assert result.text.splitlines() == ["先行結果です", "会議後 320000-640000", "会議後 640000-656000"]
-    assert recognized == ["320000-640000.wav", "640000-656000.wav"]
+    assert result.text.splitlines() == ["先行結果です", "会議後 320000-640000", "会議後 640000-784000"]
+    assert recognized == ["320000-640000.wav", "640000-784000.wav"]
     assert (tmp_path / "transcript.txt").read_text(encoding="utf-8") == result.text
     for name, content in raw.items():
         assert (tmp_path / f"{name}.wav").read_bytes() == content

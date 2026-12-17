@@ -15,7 +15,7 @@ import wave
 from pathlib import Path
 from typing import Any
 
-from doggies.commands.shepherd.audio_mix import read_mixed_interval
+from doggies.commands.shepherd.audio_mix import mix_end, read_mixed_interval
 from doggies.models.transcription import (
     QUIET_SMOOTH_FRAMES,
     frame_loudness,
@@ -348,7 +348,7 @@ class DelayedProcess:
 
 
 def next_interval(directory: Path, snapshot: dict, plan, start: int, minutes: int):
-    """必要な前後の音と1秒混合窓まで書き出され、遅延を満たした区間だけ返す。"""
+    """補正に必要な前後の音まで書き出され、遅延を満たした区間だけ返す。"""
     timing = snapshot["sources"]
     sources = candidates.source_identity(directory, timing)
     active = [info for info in timing.values() if info.get("started_at") is not None]
@@ -359,13 +359,14 @@ def next_interval(directory: Path, snapshot: dict, plan, start: int, minutes: in
     cap = plan.chunking.seconds * RATE
     lookahead = frame * (QUIET_SMOOTH_FRAMES // 2 + 1) if plan.chunking.kind != "fixed" else 0
     end_read = math.ceil((start + cap + lookahead) / RATE) * RATE
-    if origin + end_read / RATE > snapshot["now"] - minutes * 60:
+    required = mix_end(end_read) if len(active) == 2 else end_read
+    if origin + required / RATE > snapshot["now"] - minutes * 60:
         return None
     for info in active:
         # ended_atは書き出し済み範囲へ補正された時刻。取得済みframesでは資格を判定しない。
         nominal = info["written_frames"] / RATE
         duration = min(nominal * 1.001, max(nominal * 0.999, info["ended_at"] - info["started_at"]))
-        if info["started_at"] + duration < origin + end_read / RATE:
+        if info["started_at"] + duration < origin + required / RATE:
             return None
     context_start = max(0, start // frame * frame - frame * (QUIET_SMOOTH_FRAMES // 2 + 1))
     pcm, read_info = read_mixed_interval(directory, timing, context_start, end_read)
