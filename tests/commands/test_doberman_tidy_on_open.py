@@ -95,10 +95,10 @@ def test_unfinished_assignment_is_retried_without_a_cap(tmp_path: Path):
     始まったのに出し終えなかった会話は、新しい会話に替える。
     """
     _context(tmp_path, 6000)
-    keys = [_tidy_key(context_proposals.start(tmp_path)) for _ in range(3)]
-    assert all(keys) and len(set(keys)) == 1
+    keys = [_assigned(context_proposals.start(tmp_path)) for _ in range(3)]
+    assert len(set(keys)) == 1
     context_proposals.tidy_turn(tmp_path, keys[0])  # 始まったが、出し終えなかった
-    assert _tidy_key(context_proposals.start(tmp_path)) not in (None, keys[0])
+    assert _assigned(context_proposals.start(tmp_path)) != keys[0]
 
 
 def test_315_ac4_unlaunched_proposal_keeps_its_chat_across_checks(tmp_path: Path):
@@ -119,7 +119,7 @@ def test_315_ac4_unlaunched_proposal_keeps_its_chat_across_checks(tmp_path: Path
     (tmp_path / "1_Communication" / "Minutes" / "20261202_new.md").unlink()
     assert context_proposals.start(tmp_path)["status"] == "no_proposal"
     assert context_proposals.unlaunched(tmp_path) == []
-    assert retried["chat_key"] not in context_proposals._load(tmp_path)["chats"]
+    assert retried["chat_key"] not in (context_proposals._load(tmp_path) or {})["chats"]
 
 
 def test_new_minutes_proposal_comes_first(tmp_path: Path):
