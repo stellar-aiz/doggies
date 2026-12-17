@@ -35,30 +35,32 @@ async function openFirst() {
   memory.list.mockResolvedValue(ENTRIES)
   memory.read.mockResolvedValue({ text: "---\ndescription: 山田部長への報告は結論から\nsensitive: true\n---\n本文", version: "v1" })
   render(<ProjectMemorySection projectDir="C:/p" />)
-  fireEvent.click(await screen.findByRole("button", { name: "記憶 3 件" }))
-  fireEvent.click(screen.getByRole("button", { name: /山田部長への報告は結論から/ }))
+  fireEvent.click(await screen.findByRole("button", { name: "記憶" }))
+  fireEvent.click(await screen.findByRole("button", { name: /山田部長への報告は結論から/ }))
   await screen.findByRole("button", { name: "編集" })
 }
 
 describe("ProjectMemorySection（#3079）", () => {
-  it("[AC-1] 畳んだ件数を出し、開くと説明と更新日時だけを並べる（path は出さない）", async () => {
+  it("[AC-1] 展開までは読み込まず、開くと説明と更新日時だけを並べる（path は出さない）", async () => {
     memory.list.mockResolvedValue(ENTRIES)
     const { container } = render(<ProjectMemorySection projectDir="C:/p" />)
-    const toggle = await screen.findByRole("button", { name: "記憶 3 件" })
+    const toggle = await screen.findByRole("button", { name: "記憶" })
     expect(toggle.getAttribute("aria-expanded")).toBe("false")
     expect(screen.queryByText("売上定義")).toBeNull()
+    expect(memory.list).not.toHaveBeenCalled()
     fireEvent.click(toggle)
+    await screen.findByText("売上定義")
     for (const entry of ENTRIES) expect(screen.getByText(entry.description)).toBeTruthy()
     expect(screen.getByText(new Date(ENTRIES[0].updatedAt).toLocaleString("ja-JP"))).toBeTruthy()
     expect(container.textContent).not.toMatch(/\.md|\.doggies|people\//)
   })
 
-  it("[AC-2] 0 件なら何も出さない", async () => {
+  it("[AC-2] 0 件でも入口と空の表示を残す", async () => {
     memory.list.mockResolvedValue([])
     const { container } = render(<ProjectMemorySection projectDir="C:/p" />)
-    await waitFor(() => expect(memory.list).toHaveBeenCalled())
-    await Promise.resolve()
-    expect(container.textContent).toBe("")
+    fireEvent.click(screen.getByRole("button", { name: "記憶" }))
+    await screen.findByText("記憶はありません")
+    expect(container.textContent).toContain("記憶")
   })
 
   it.each([
@@ -69,16 +71,17 @@ describe("ProjectMemorySection（#3079）", () => {
     if (kind === "error") memory.read.mockRejectedValue(new ProjectMemoryError("invalid_encoding"))
     else memory.read.mockResolvedValue({ text: "", version: "missing" })
     render(<ProjectMemorySection projectDir="C:/p" />)
-    fireEvent.click(await screen.findByRole("button", { name: "記憶 3 件" }))
-    fireEvent.click(screen.getByRole("button", { name: /山田部長への報告は結論から/ }))
+    fireEvent.click(await screen.findByRole("button", { name: "記憶" }))
+    fireEvent.click(await screen.findByRole("button", { name: /山田部長への報告は結論から/ }))
     expect(await screen.findByText(message)).toBeTruthy()
   })
 
   it("[AC-7] 旧配置が残る project は移行が必要な旨だけを出し、操作を出さない", async () => {
     memory.list.mockRejectedValue(new ProjectMemoryError("migration_required"))
     render(<ProjectMemorySection projectDir="C:/p" />)
+    fireEvent.click(screen.getByRole("button", { name: "記憶" }))
     expect(await screen.findByText("記憶の保存場所の移行が必要なため、記憶を表示できません。")).toBeTruthy()
-    expect(screen.queryByRole("button")).toBeNull()
+    expect(screen.getAllByRole("button")).toHaveLength(1)
   })
 
   it("[AC-3] 直して保存すると読んだ版つきで書き、閉じると一覧を読み直す", async () => {

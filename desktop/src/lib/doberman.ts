@@ -33,13 +33,7 @@ export type DobermanTagProblems = {
 }
 
 /**
- * CLI が列挙した目次。pages はプロジェクト相対パス。target の routine はルーチンの目次（Issue #94。ルーチンは整備の
- * 対象ではない）。
- */
-export type DobermanIndex = { target: DobermanSniffTarget | 'routine'; pages: string[] }
-
-/**
- * 案件のフォルダ構成 MAINTENANCE.md の要約（`patrol --json`・`sniff --json`・`overview --json` の `maintenance`、#3393・
+ * 案件のフォルダ構成 MAINTENANCE.md の要約（`patrol --json`・`sniff --json`・`maintenance-init --dry-run --json` の `maintenance`、#3393・
  * #3613。`commands/doberman/maintenance.py` の summary が正本）。無ければ欄ごと無い。説明と基準の本文は含まない。
  * rejected なら patrol はその対象の処理全体を止める。reason は理由の名前（schema なら keyword も）、location は場所。
  * CLI の message は日本語だけなので、画面は reason・keyword から説明を引く。
@@ -64,22 +58,16 @@ export type DobermanKeyContextSize = {
   unreadable: string[]
 }
 
-/**
- * 整備欄が出すもの（`doberman overview --json`、#237）。資料を数えず、目次の場所、対象ごとの対象フォルダの有無と
- * 整理ルールの要約（無ければ maintenance が無い）、基本文脈の字数、返事待ちの会話（台帳が無ければ null）だけを読む。未整備の件数と
- * 整備では直らない問題は含まない（問題は直近の一括整備の記録 {@link DobermanPatrolTargetRun} の problems）。
- */
-export type DobermanOverview = {
-  indexes: DobermanIndex[]
-  targets: Partial<Record<DobermanSniffTarget, { folder: boolean; maintenance?: DobermanSniffMaintenance }>>
+/** 同じ版で測った基本文脈の字数と返事待ち。台帳が無ければ null。 */
+export type DobermanContextStatus = {
   key_context: DobermanKeyContextSize
   waiting: DobermanWaiting[] | null
 }
 
-/** 整備欄の読み取り（`doberman overview`。読むだけで LLM も資料の走査も無い、#237）。 */
-export function runDobermanOverview(options: { repoRoot: string; projectDir: string }): Promise<DobermanOverview> {
-  return runOneShot(options.repoRoot, ['doberman', 'overview', '--json', '--', options.projectDir], (envelope) =>
-    envelope.event === 'overview_completed' ? envelope.payload : undefined
+/** 整備欄の読み取り（`doberman context-proposal --status`。読むだけで LLM も資料の走査も無い、#237）。 */
+export function runDobermanContextStatus(options: { repoRoot: string; projectDir: string }): Promise<DobermanContextStatus> {
+  return runOneShot(options.repoRoot, ['doberman', 'context-proposal', '--status', '--', options.projectDir], (envelope) =>
+    envelope.event === 'context_proposal_status' ? envelope.payload : undefined
   )
 }
 
@@ -454,7 +442,7 @@ export type DobermanMaintenanceInitReport = {
   dry_run: boolean
   planned: { target: DobermanSniffTarget; path: string; organize: string | null; folders: { name: string; description: string }[] }[]
   placed: { target: DobermanSniffTarget; path: string }[]
-  skipped: { target: DobermanSniffTarget; reason: DobermanMaintenanceInitReason | string; path: string }[]
+  skipped: { target: DobermanSniffTarget; reason: DobermanMaintenanceInitReason | string; path: string; maintenance?: DobermanSniffMaintenance }[]
   reason: DobermanMaintenanceInitReason | null
 }
 

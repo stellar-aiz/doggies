@@ -100,6 +100,27 @@ def _seed_tidy_request(project: Path) -> None:
     context_proposals._save(project, state)
 
 
+def _seed_on_demand(home: Path, projects: list[dict]) -> str:
+    """#321 保存前だけ整理案が現在の基本文脈と一致する。"""
+    project = home / "projects" / "key-context-on-demand"
+    if not any(row["path"] == str(project) for row in projects):
+        projects.append({"path": str(project), "name": project.name})
+    if project.exists():
+        return str(project)
+    (project / MINUTES_RELDIR).mkdir(parents=True)
+    for path, text in {
+        "0_KeyContext/charter.md": "# 相談受付の改善",
+        "0_KeyContext/stakeholders.md": "# 関係者",
+        ".doggies/index/work/ALL_INDEX.md": "# 作業の目次",
+        ".doggies/memories/report.md": "---\ndescription: 週次報告の形式\n---\n結論から報告する。",
+    }.items():
+        (project / path).parent.mkdir(parents=True, exist_ok=True)
+        (project / path).write_text(text, encoding="utf-8")
+    context_proposals.start(project)
+    _seed_tidy_request(project)
+    return str(project)
+
+
 def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
     scenarios = {}
     for scenario in ("first", "due", "pending", "both", "failure", "exhausted", "tidy"):
@@ -234,6 +255,7 @@ def seed(home: Path) -> Path:
         if suffix == "a":
             _seed_removed_feature_files(project)
     context_checks = _seed_context_checks(home, data["projects"])
+    context_checks["on-demand"] = _seed_on_demand(home, data["projects"])
     registry.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
     manifest = home / "doberman-chat.json"
     manifest.write_text(

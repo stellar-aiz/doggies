@@ -138,11 +138,10 @@ Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[dobe
 無い終了済みの会話を選んだ）・``reused``（取得済みの一覧を使い回した）・``skipped=loading``（取得中）・
 ``failed detail=…``・``row_advanced added=…``（閉じた会話の保存済みのターンを一覧の行へ足した。次に選ぶと本文だけ
 読み直す）。同じ起動中のタブ切替では取り直さないので、一覧が古いと言われたら ``reused`` と最後の ``started`` を見る。
-Desktop の整備欄の読み取り（``overview``、#237）は資料を数えず、目次（``target_index_listed``）・対象ごとの
-フォルダの有無と整理ルール（``overview_target``）・字数（``key_context_size``）を残す。``sniff`` と同じく失敗を含む run
-と時間を計測した直近の 1 件を出す。起動は applog の ``[doberman-overview]``（``started gen=…``・``completed gen=…
-duration_ms=…``・``failed gen=… detail=…``・``stale gen=… latest=…`` は後の読み取りや提案の公開・解決で採らなかった
-応答、末尾に ``project=``）。#237 より前の ``[doberman-sniff]``・``arrival_sniff`` は古い applog にだけ残る。
+旧 overview の目次は target_index_listed、フォルダ・整理ルールは overview_target。字数は新旧とも key_context_size。
+字数と返事待ちの照会は context-proposal-status と applog の [doberman-context-status]（末尾は project=）。
+started gen=…、completed gen=… duration_ms=…、failed gen=… detail=…、stale gen=… latest=…（後の照会や
+提案の公開・解決で不採用）。[doberman-sniff]・arrival_sniff は #237 より前の記録。
 
 整備カードの「提案を見送る」（Issue #120、``doberman context-proposal --dismiss``）は、実行の種類
 ``context-proposal-dismiss`` として読む。会話も LLM も使わない。``context_proposal_dismiss`` の ``outcome`` が結果で、
@@ -213,6 +212,7 @@ _RUN_KINDS = (
     "reframe",
     "sniff",
     "overview",
+    "context-proposal-status",
     "list-chats",
     "chat-turns",
     "delete-chat",
@@ -1043,7 +1043,7 @@ def _recent_reports(project: Path, limit: int) -> list[dict]:
         skipped = any(entry["event"] == "patrol_source_skipped" for entry in events)
         first_due = kind == "patrol-due" and latest_due
         if (
-            kind not in ("sniff", "overview", "patrol-due")
+            kind not in ("sniff", "overview", "context-proposal-status", "patrol-due")
             or result["failures"]
             or skipped
             or first_due

@@ -108,7 +108,7 @@ const ONE_SHOT_HELPERS = [
   "runActivationStatus", // Promise<ActivationStatus>（利用の許諾を確かめる。fat だけ。LLM 不使用）
   "runDobermanGroomApply", // Promise<DobermanGroomReport>（選んだ候補だけを消す。LLM 不使用。#3209）
   "runDobermanGroomPlan", // Promise<DobermanGroomPlan>（容量を減らせる候補を調べる。LLM 不使用。#3209）
-  "runDobermanOverview", // Promise<DobermanOverview>（doberman overview: 整備欄を資料を数えずに読む。LLM 不使用。#237）
+  "runDobermanContextStatus", // Promise<DobermanContextStatus>（doberman context-proposal --status: 整備欄を資料を数えずに読む。LLM 不使用。#237）
   "runDobermanMaintenanceInitApply", // Promise<DobermanMaintenanceInitReport>（無い対象にだけ標準の整理ルールを置く。LLM 不使用。#9）
   "runDobermanMaintenanceInitPlan", // Promise<DobermanMaintenanceInitReport>（置く予定の対象と標準の内容を調べる。LLM 不使用。#9）
   "runDobermanListChats", // Promise<DobermanHistory>（保存済み会話の一覧。本文なし。LLM 不使用。#2633・#183）

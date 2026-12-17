@@ -1,15 +1,9 @@
 import { useCallback, useRef, useState } from "react"
-import type { DobermanKeyContextSize, DobermanOverview, DobermanProposalCheck, DobermanProposalLedger } from "@/lib/doberman"
+import type { DobermanKeyContextSize, DobermanContextStatus, DobermanProposalCheck, DobermanProposalLedger } from "@/lib/doberman"
 import { jobRunning, proposalRevisionOf, type DobermanJob, type DobermanTurn } from "@/lib/doberman-jobs"
 import { pendingRequests, useDobermanChat, type DobermanChatContextType, type DobermanPendingRequest } from "@/hooks/useDobermanChat"
 
-/** 整備欄の目次と整理ルール（`doberman overview` の応答のうち、ほかに持ち主の無いもの）。 */
-export type DobermanOverviewView = Pick<DobermanOverview, "indexes" | "targets">
-
 /**
- * Doberman の整備欄が出す値（目次・整理ルール・基本文脈の字数・返事待ち）を案件ごとに 1 つずつ持ち、どの応答を採るかを
- * 決める（#237）。処理の起動は DobermanChatProvider が持ち、ここへは始まり・終わりと利用者の操作を知らせるだけにする。
- *
  * 案件ごとの番号は、整備欄の読み取りを始めたときと、更新案の公開・解決を画面が知ったときに進める。古い応答の扱いは
  * 応答の種類で違う。
  * - 整備欄の読み取り: 古い応答は全体を捨てる。最新でも返事待ちが `null`（台帳が無い）なら、今の返事待ちを保つ。
@@ -17,7 +11,6 @@ export type DobermanOverviewView = Pick<DobermanOverview, "indexes" | "targets">
  */
 export function useDobermanView() {
   const gens = useRef<Record<string, number>>({})
-  const [overviews, setOverviews] = useState<Record<string, DobermanOverviewView>>({})
   const [keyContexts, setKeyContexts] = useState<Partial<Record<string, DobermanKeyContextSize>>>({})
   const [ledgers, setLedgers] = useState<Record<string, DobermanProposalLedger>>({})
   const advance = useCallback((dir: string) => (gens.current[dir] = (gens.current[dir] ?? 0) + 1), [])
@@ -29,11 +22,10 @@ export function useDobermanView() {
   /** 整備欄の読み取りを始めた。返す番号を終わりの知らせに添える。 */
   const readStarted = advance
   /** 整備欄の読み取りが終わった。この番号がまだ最新なら採って true を返す。 */
-  const readFinished = useCallback((dir: string, gen: number, overview: DobermanOverview) => {
+  const readFinished = useCallback((dir: string, gen: number, status: DobermanContextStatus) => {
     if (gens.current[dir] !== gen) return false
-    setOverviews(prev => ({ ...prev, [dir]: { indexes: overview.indexes, targets: overview.targets } }))
-    putKeyContext(dir, overview.key_context)
-    const { waiting } = overview
+    putKeyContext(dir, status.key_context)
+    const { waiting } = status
     if (waiting) setLedgers(prev => ({ ...prev, [dir]: { waiting } }))
     return true
   }, [putKeyContext])
@@ -64,7 +56,7 @@ export function useDobermanView() {
     })
   }, [advance])
 
-  return { overviews, keyContexts, ledgers, latest, readStarted, readFinished, checkStarted, checkFinished, proposalPublished, proposalResolved }
+  return { keyContexts, ledgers, latest, readStarted, readFinished, checkStarted, checkFinished, proposalPublished, proposalResolved }
 }
 
 /** 提案のロックを使っている処理。working は案の作成・修正（返信の処理）、dismissing は見送り。 */

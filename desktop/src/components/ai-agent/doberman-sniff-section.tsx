@@ -1,12 +1,15 @@
+import { HomeDisclosure } from "./home-disclosure"
+import { readProjectFileForEdit, type EditRead } from "@/lib/project-files"
+import { REPO_ROOT } from "@/lib/repoRoot"
 import { ChevronRight, ClipboardCheck, Wrench } from "lucide-react"
 import { SkillLaunchButton } from "@/components/ai-agent/skill-launch-button"
-import { useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useDobermanChat, type DobermanLastPatrol, type DobermanPendingRequest } from "@/hooks/useDobermanChat"
-import { useDobermanSituation, type DobermanOverviewView, type DobermanProposalNote } from "@/hooks/use-doberman-view"
+import { useDobermanSituation, type DobermanProposalNote } from "@/hooks/use-doberman-view"
 import {
-  hasFailures, targetProblem, type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
+  runDobermanMaintenanceInitPlan, type DobermanMaintenanceInitReport, hasFailures, targetProblem, type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
   type DobermanPatrolRun, type DobermanPatrolTargetRun, type DobermanSniffTarget, type DobermanTagProblems,
 } from "@/lib/doberman"
 import { Button } from "@/components/ui/button"
@@ -82,23 +85,37 @@ function reasonText(reason: string): string {
   }
 }
 
-/**
- * 目次の全ページを表示専用で開くボタン（#3608）。場所は CLI（`overview --json` の `indexes`、#237）が返した物を
- * そのまま使い、画面では組み立てない。2 枚以上なら、枚ごとに「（n/全体）」を添えて並べる。
- */
-function IndexPages({ projectDir, label, pages }: { projectDir: string; label: string; pages: string[] }) {
-  const [open, setOpen] = useState<string | null>(null)
-  if (pages.length === 0) return null
-  return (
-    <div className="flex flex-wrap gap-x-3">
-      {pages.map((page, i) => (
-        <Button key={page} variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => setOpen(page)}>
-          {pages.length > 1 ? uiT("{{label}}（{{page}}/{{total}}）", { label, page: i + 1, total: pages.length }) : label}
-        </Button>
-      ))}
-      {open && <MarkdownPreviewDialog projectDir={projectDir} relPath={open} open onOpenChange={next => { if (!next) setOpen(null) }} readOnly source="document-card" />}
-    </div>
-  )
+const INDEX_ROWS = [...TARGET_ROWS, { target: "routine", label: () => uiT("ルーチン") }]
+  .map(({ target, label }) => ({ target, label, path: `.doggies/index/${target}/ALL_INDEX.md` }))
+
+function IndexList({ projectDir }: { projectDir: string }) {
+  const [pages, setPages] = useState<Record<string, EditRead | null>>({})
+  const [open, setOpen] = useState<{ path: string; text: string } | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    for (const { path } of INDEX_ROWS) {
+      const put = (value: EditRead | null) => {
+        if (!cancelled) setPages(prev => ({ ...prev, [path]: value }))
+      }
+      readProjectFileForEdit(projectDir, path).then(put, () => put(null))
+    }
+    return () => { cancelled = true }
+  }, [projectDir])
+  const values = Object.values(pages)
+  if (values.length === INDEX_ROWS.length && values.every(page => page?.status === "missing")) return <p role="status">{uiT("目次はありません")}</p>
+  return <>
+    {values.length < INDEX_ROWS.length && <p role="status">{uiT("読み込み中…")}</p>}
+    <ul>{INDEX_ROWS.map(({ target, label, path }) => {
+      const page = pages[path]
+      if (page === undefined || page?.status === "missing") return null
+      return <li key={target} aria-label={label()} className="flex items-center gap-2 text-sm">
+        {label()}
+        {page === null ? <span role="alert">{uiT("目次を読み込めませんでした")}</span> :
+          <Button variant="link" size="sm" onClick={() => setOpen({ path, text: page.text })}>{uiT("目次を開く")}</Button>}
+      </li>
+    })}</ul>
+    {open && <MarkdownPreviewDialog projectDir={projectDir} relPath={open.path} content={open.text} open onOpenChange={next => { if (!next) setOpen(null) }} readOnly source="document-card" />}
+  </>
 }
 
 /**
@@ -300,22 +317,49 @@ function TagProblems({ counts, retag }: { counts: DobermanTagProblems; retag: st
   </>
 }
 
-/** 整理ルール（MAINTENANCE.md）の無い対象（#9）。対象フォルダがあり、maintenance の欄が無いもの（#237）。 */
-function rowsWithoutMaintenance(overview: DobermanOverviewView | undefined) {
-  return TARGET_ROWS.filter(({ target }) => {
-    const value = overview?.targets[target]
-    return value?.folder === true && value.maintenance === undefined
-  })
-}
-
-/**
- * 対象の行に出すもの。整備では直らない物（problems、Issue #94・#115）と、MAINTENANCE.md を使えない旨（rejected）。
- * 整備の開始・件数・押す前の案内は「今すぐ整備する」に一本化した（#236）ので、行には置かない。
- */
-type RowView = {
-  attention: boolean
-  rejected: ReactNode
-  problems: ReactNode
+function MaintenanceList({ projectDir }: { projectDir: string }) {
+  const [plan, setPlan] = useState<DobermanMaintenanceInitReport | null>()
+  const [targets, setTargets] = useState<DobermanSniffTarget[] | null>(null)
+  const [revision, setRevision] = useState(0)
+  const [applied, setApplied] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    runDobermanMaintenanceInitPlan({ repoRoot: REPO_ROOT, projectDir, targets: TARGET_ROWS.map(row => row.target) }).then(
+      report => { if (!cancelled) setPlan(report) },
+      () => { if (!cancelled) setPlan(null) },
+    )
+    return () => { cancelled = true }
+  }, [projectDir, revision])
+  if (plan === undefined) return <p role="status">{uiT("読み込み中…")}</p>
+  if (!plan || plan.reason) return <p role="alert">{uiT("整理ルールを読み込めませんでした")}</p>
+  const missing = TARGET_ROWS.filter(row => plan.planned.some(item => item.target === row.target))
+  const skipped = plan.skipped.filter(item => item.reason !== "missing_target")
+  if (!missing.length && !skipped.length) return <p role="status">{uiT("整理ルールの対象はありません")}</p>
+  return <>
+    <ul className="space-y-2">
+      {missing.length > 0 && <li aria-label={uiT("整理ルール")}>
+        <p role="status" className="text-xs text-muted-foreground">{uiT("整理ルールがありません: {{targets}}", {
+          targets: missing.map(row => row.label()).join(" / "),
+        })}</p>
+        <Button size="sm" variant="link" onClick={() => setTargets(missing.map(row => row.target))}>{uiT("標準のルールを置く")}</Button>
+      </li>}
+      {skipped.map(item => {
+        const label = TARGET_ROWS.find(row => row.target === item.target)!.label()
+        return <li key={item.target} aria-label={label} className="text-sm">
+          {label} {item.reason === "exists" ? uiT("設定済み") : rejectionOf(item.maintenance) ?? <span role="alert">{uiT("整理ルールを読み込めませんでした")}</span>}
+        </li>
+      })}
+    </ul>
+    {targets && <DobermanMaintenanceInitDialog projectDir={projectDir} targets={targets} onApplied={() => setApplied(true)}
+      onClose={() => {
+        setTargets(null)
+        if (applied) {
+          setApplied(false)
+          setPlan(undefined)
+          setRevision(n => n + 1)
+        }
+      }} />}
+  </>
 }
 
 /** 形の違うタグの直し方（対象ごと）。 */
@@ -323,39 +367,6 @@ const RETAG: Record<DobermanSniffTarget, () => string> = {
   minutes: () => uiT("議事録の先頭のタグ（--- で囲んだ部分）を直すか消すと、次の整備で付け直します。"),
   work: () => uiT("作業フォルダの TAG.md を直すか消すと、次の整備で付け直します。"),
   data: () => uiT("データのフォルダの TAG.md を直すか消すと、次の整備で付け直します。"),
-}
-
-/**
- * 対象の描き方。整理ルールを使えない旨は整備欄の読み取り（#237）から、整備では直らない物は直近の一括整備の記録の
- * problems（#237）から出す。記録が無ければ問題は出さない（推測で埋めない）。
- */
-function viewOf(target: DobermanSniffTarget, overview: DobermanOverviewView | undefined, run: DobermanPatrolRun | null | undefined): RowView {
-  const problems = run?.targets[target]?.problems
-  return {
-    attention: problems !== undefined && hasTagProblems(problems),
-    rejected: rejectionOf(overview?.targets[target]?.maintenance),
-    problems: problems && <TagProblems counts={problems} retag={RETAG[target]()} />,
-  }
-}
-
-/** 対象ごとの行。整備では直らない物・整理ルールを使えない旨・目次への入口だけを出す（#236）。 */
-function SniffRow({ projectDir, label, view, pages }: {
-  projectDir: string
-  label: string
-  view: RowView
-  /** 目次の実在する全ページ（#3608）。あれば「目次を開く」を出す。 */
-  pages: string[]
-}) {
-  return (
-    <li className="space-y-2 px-1 py-1.5" aria-label={label}>
-      <div className="min-w-0 text-xs text-muted-foreground">
-        <p className="text-sm font-medium text-foreground">{label}</p>
-        {view.problems}
-        <IndexPages projectDir={projectDir} label={uiT("目次を開く")} pages={pages} />
-      </div>
-      {view.rejected}
-    </li>
-  )
 }
 
 /** 開いたときの会話の合意の仕方（#3735）。何をすると基本文脈が書き換わるかを、提案ごとに見せる。 */
@@ -576,20 +587,9 @@ type HomeProps = {
 
 export function DobermanSniffSection({ projectDir, context, organize, freeUp, records }: HomeProps) {
   useUiTranslation()
-  const { overviews, lastPatrols, refreshOverview, startProposalCheck } = useDobermanChat()
+  const { lastPatrols, startProposalCheck } = useDobermanChat()
   const { proposalNotes, canCheckProposals } = useDobermanSituation(projectDir)
-  // 「標準のルールを置く」を押したときの行の対象。開いている間は、整備欄が読み直されても入れ替えない。
-  const [maintenanceTargets, setMaintenanceTargets] = useState<DobermanSniffTarget[] | null>(null)
-  const overview = overviews[projectDir]
-  const indexes = overview?.indexes ?? []
   const lastRun = lastPatrols[projectDir]?.run
-  const rows = TARGET_ROWS.map(row => {
-    const pages = indexes.find(index => index.target === row.target)?.pages ?? []
-    return { ...row, view: viewOf(row.target, overview, lastRun), pages }
-  }).filter(row => row.view.attention || row.view.rejected || row.pages.length > 0)
-  const routinePages = indexes.find(index => index.target === "routine")?.pages ?? []
-  // 整理ルールの無い対象（#9）。読み取りが届くまでは確定していないので出さない。
-  const withoutMaintenance = rowsWithoutMaintenance(overview)
   return (
     <>
       <PendingRequests projectDir={projectDir} />
@@ -606,22 +606,15 @@ export function DobermanSniffSection({ projectDir, context, organize, freeUp, re
       <section className="space-y-1">
         <h3 className={headingClass}>{uiT("資料")}</h3>
         {organize}
-        <ul className="space-y-2">
-          {withoutMaintenance.length > 0 && <li className="flex items-center justify-between gap-2 px-1 py-1.5" aria-label={uiT("整理ルール")}>
-            <div>
-              <p className="text-sm font-medium">{uiT("整理ルール")}</p>
-              <p role="status" className="text-xs text-muted-foreground">{uiT("整理ルールがありません: {{targets}}", {
-                targets: withoutMaintenance.map(row => row.label()).join(" / "),
-              })}</p>
-            </div>
-            <Button size="sm" variant="link" onClick={() => setMaintenanceTargets(withoutMaintenance.map(row => row.target))}>{uiT("標準のルールを置く")}</Button>
-          </li>}
-          {rows.map(({ target, label, view, pages }) => <SniffRow key={target} projectDir={projectDir} label={label()} view={view} pages={pages} />)}
-          {routinePages.length > 0 && <li className="space-y-1 px-1 py-1.5" aria-label={uiT("ルーチン")}>
-            <p className="text-sm font-medium">{uiT("ルーチン")}</p>
-            <IndexPages projectDir={projectDir} label={uiT("目次を開く")} pages={routinePages} />
-          </li>}
-        </ul>
+        <HomeDisclosure label={uiT("目次")}><IndexList key={lastRun?.run_id} projectDir={projectDir} /></HomeDisclosure>
+        <HomeDisclosure label={uiT("整理ルール")}><MaintenanceList projectDir={projectDir} /></HomeDisclosure>
+        <ul className="space-y-2">{TARGET_ROWS.map(({ target, label }) => {
+          const problems = lastRun?.targets[target]?.problems
+          return problems && hasTagProblems(problems) && <li key={target} aria-label={label()} className="text-xs text-muted-foreground">
+            <p className="text-sm font-medium text-foreground">{label()}</p>
+            <TagProblems counts={problems} retag={RETAG[target]()} />
+          </li>
+        })}</ul>
       </section>
       <section className="space-y-1">
         <h3 className={headingClass}>{uiT("作業")}</h3>
@@ -632,8 +625,6 @@ export function DobermanSniffSection({ projectDir, context, organize, freeUp, re
         <h3 className={headingClass}>{uiT("記録")}</h3>
         {records}
       </section>
-      {maintenanceTargets && <DobermanMaintenanceInitDialog projectDir={projectDir} targets={maintenanceTargets} onClose={() => setMaintenanceTargets(null)}
-        onApplied={() => refreshOverview(projectDir)} />}
     </>
   )
 }

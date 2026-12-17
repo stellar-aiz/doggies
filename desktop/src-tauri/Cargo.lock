@@ -988,6 +988,7 @@ version = "0.25.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
+ "cap-primitives",
  "cap-std",
  "flate2",
  "keyring",

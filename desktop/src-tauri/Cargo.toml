@@ -30,6 +30,7 @@ tauri-plugin-dialog = "2"
 keyring = "4"
 tauri-plugin-opener = "2"
 cap-std = "3.4.4"
+cap-primitives = "3.4.6"
 base64 = "0.22"
 # PDF の中の圧縮されたストリームを展開して「動くもの」を探す（#3140 / #3337。pdf_guard.rs）。
 # Cargo.lock には tauri のビルド時の依存として既にあり、SBOM（Cargo.lock 全部を数える）も変わらない。

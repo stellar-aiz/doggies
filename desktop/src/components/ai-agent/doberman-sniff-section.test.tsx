@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // 「整備」の欄（#3208）: 手動の入口「今すぐ整備する」（#226・#236）と直近の一括整備の結果（#235）、対象ごとの直らない物
-// （直近の一括整備の記録、#237）・整理ルール・目次（資料を数えない読み取り `doberman overview`、#237）、英語表示。
+// （直近の一括整備の記録、#237）・整理ルール・目次（展開時にだけ読む、#321）、英語表示。
 // 実行の寿命は DobermanChatProvider が持つので、本物の provider に載せ、CLI の helper だけを差し替える。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
@@ -9,18 +9,19 @@ import { DobermanChatProvider } from "@/hooks/doberman-chat-provider"
 import { useWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { useDobermanChat } from "@/hooks/useDobermanChat"
+import { readProjectFileForEdit } from "@/lib/project-files"
 import { applyLanguage } from "@/lib/i18n"
 import { dobermanPatrolAllResult } from "@/lib/doberman"
 import type {
-  DobermanIndex, DobermanOverview, DobermanPatrolAllPayload, DobermanPatrolAllResult, DobermanPatrolRun,
+  DobermanContextStatus, DobermanPatrolAllPayload, DobermanPatrolAllResult, DobermanPatrolRun,
   DobermanSniffMaintenance, DobermanSniffTarget, DobermanTagProblems,
 } from "@/lib/doberman"
 import { DobermanSniffSection } from "./doberman-sniff-section"
 
 type DueAnswer = { due: boolean; reason: string; last?: DobermanPatrolRun | null }
 const mock = vi.hoisted(() => ({
-  overview: undefined as unknown as DobermanOverview,
-  /** 整備欄の読み取り（`doberman overview`）を起動した回数。 */
+  overview: undefined as unknown as HomeFixture,
+  /** 整備欄の読み取り（`doberman context-proposal --status`）を起動した回数。 */
   statusCalls: 0,
   maintenanceInitTargets: [] as DobermanSniffTarget[][],
   /** true なら読み取りは返らない。 */
@@ -36,15 +37,19 @@ const mock = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/app-log", () => ({ appendAppLog: async (line: string) => { mock.log.push(line) } }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }))
+vi.mock("@/lib/project-files", () => ({
+  readProjectFileForEdit: vi.fn(async (_dir: string, path: string) =>
+    mock.overview.indexes.some(index => index.pages.includes(path)) ? { status: "ready", text: "index" } : { status: "missing" }),
+}))
 vi.mock("@/hooks/useListenSession", () => ({ useListenSession: () => ({ sessions: {} }) }))
 vi.mock("@/hooks/useMinutesJob", () => ({ useMinutesJob: () => ({ results: {} }) }))
 vi.mock("@/components/markdown-preview-dialog", () => ({ MarkdownPreviewDialog: ({ relPath }: { relPath: string }) => <div role="dialog" aria-label={relPath} /> }))
 vi.mock("@/lib/doberman", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/doberman")>(),
-  runDobermanOverview: async () => {
+  runDobermanContextStatus: async () => {
     mock.statusCalls++
     if (mock.manual) return new Promise(() => {})
-    return structuredClone(mock.overview)
+    return structuredClone({ key_context: mock.overview.key_context, waiting: mock.overview.waiting })
   },
   runDobermanListChats: async () => ({ conversations: [], invalid: [] }),
   runDobermanPatrolDue: async ({ projectDir }: { projectDir: string }) => {
@@ -66,13 +71,22 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
   runDobermanContextProposalStart: async () => ({ status: "no_proposal", waiting: [] }),
   runDobermanMaintenanceInitPlan: (options: { targets: DobermanSniffTarget[] }) => {
     mock.maintenanceInitTargets.push(options.targets)
-    return new Promise(() => {})
+    const entries = options.targets.map(target => ({ target, folders: [], ...mock.overview.targets[target] }))
+    return Promise.resolve({
+      placed: [], reason: null,
+      planned: entries.filter(item => item.folder && !item.maintenance),
+      skipped: entries.filter(item => item.folder && item.maintenance).map(item => ({
+        ...item, reason: item.maintenance?.outcome === "rejected" ? "rejected" : "exists",
+      })),
+    })
   },
 }))
 
 /** 標準の整理ルールが置かれている対象の要約（#9。無ければ「整理ルール」の行が出る）。 */
 const standardRules = (target: string): DobermanSniffMaintenance =>
   ({ path: `.doggies/maintenance/${target}/MAINTENANCE.md`, outcome: "loaded", organize: "month", folders: [], reason: null, keyword: null, location: null })
+type DobermanIndex = { target: DobermanSniffTarget | 'routine'; pages: string[] }
+type HomeFixture = DobermanContextStatus & { indexes: DobermanIndex[]; targets: Partial<Record<DobermanSniffTarget, { folder: boolean; maintenance?: DobermanSniffMaintenance }>> }
 const TARGETS: DobermanSniffTarget[] = ["minutes", "work", "data"]
 
 /**
@@ -83,7 +97,7 @@ function overviewOf({ indexes = [], folders, rules }: {
   indexes?: DobermanIndex[]
   folders?: DobermanSniffTarget[]
   rules?: Partial<Record<DobermanSniffTarget, DobermanSniffMaintenance | null>>
-} = {}): DobermanOverview {
+} = {}): HomeFixture {
   const targets = Object.fromEntries(TARGETS.map(target => {
     const rule = rules && target in rules ? rules[target] : standardRules(target)
     return [target, { folder: (folders ?? TARGETS).includes(target), ...(rule && { maintenance: rule }) }]
@@ -92,8 +106,8 @@ function overviewOf({ indexes = [], folders, rules }: {
 }
 
 function Harness() {
-  const { refreshOverview } = useDobermanChat()
-  useEffect(() => refreshOverview("/project"), [refreshOverview])
+  const { refreshContextStatus } = useDobermanChat()
+  useEffect(() => refreshContextStatus("/project"), [refreshContextStatus])
   return <DobermanSniffSection projectDir="/project" />
 }
 const mount = () => render(<DobermanChatProvider><Harness /></DobermanChatProvider>)
@@ -191,13 +205,14 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
   it("AC-1: 拒否されたら作業の行を出し、理由と場所を出して「整備する」を出さない", async () => {
     mock.overview = overviewOf({ rules: { work: rejected() } })
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     const row = await screen.findByRole("listitem", { name: "作業" })
     expect(within(row).getByText("整理ルール（MAINTENANCE.md）を使えないため、この対象を整備できません。")).toBeTruthy()
     expect(within(row).getByText(`${WORK_MAINTENANCE}（${RESERVED}）`)).toBeTruthy()
     expect(within(row).getByText("場所: folders.1.name")).toBeTruthy()
     expect(within(row).getByText("別のフォルダ名は、「資料」の「フォルダの整理のしかたを決める」からドーベルマンに相談できます。")).toBeTruthy()
     expect(within(row).queryByRole("button", { name: "整備する" })).toBeNull()
-    expect(screen.queryByRole("listitem", { name: "議事録" })).toBeNull()
+    expect(screen.getByRole("listitem", { name: "議事録" }).textContent).toContain("設定済み")
   })
 
   it("AC-1: 議事録とデータでも、拒否されたら行を出して「整備する」を出さない", async () => {
@@ -206,6 +221,7 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
       data: rejected({ path: ".doggies/maintenance/data/MAINTENANCE.md", reason: "duplicate_location", location: null }),
     } })
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     const minutes = await screen.findByRole("listitem", { name: "議事録" })
     expect(within(minutes).getByText(`1_Communication/Minutes/MAINTENANCE.md（${RESERVED}）`)).toBeTruthy()
     expect(within(minutes).queryByRole("button", { name: "整備する" })).toBeNull()
@@ -220,6 +236,7 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
       data: rejected({ path: "2_Data/MAINTENANCE.md", reason: "some_new_reason", location: null }),
     } })
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     const work = await screen.findByRole("listitem", { name: "作業" })
     expect(within(work).getByText(`${WORK_MAINTENANCE}（書けないキーがあります。書けるのは organize・folders と、フォルダの name・description だけです）`)).toBeTruthy()
     expect(within(work).getByText("場所: secret")).toBeTruthy()
@@ -232,6 +249,7 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
       minutes: rejected({ path: "1_Communication/Minutes/MAINTENANCE.md", reason: "schema", keyword: "additionalProperties", location: "secret" }),
     } })
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     const minutes = await screen.findByRole("listitem", { name: "Minutes" })
     expect(within(minutes).getByText("Doberman cannot tidy up these items because it cannot use the organization rules in MAINTENANCE.md.")).toBeTruthy()
     expect(within(minutes).getByText("1_Communication/Minutes/MAINTENANCE.md (It has a key that is not allowed. Only organize, folders, and name and description in each folder are allowed)")).toBeTruthy()
@@ -240,18 +258,39 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
   })
 })
 
-// 目次を開く（#3608）。場所と枚数は overview --json の indexes（CLI が正本、#237）をそのまま使う。
+// 目次を開く（#3608）。対象ごとに 1 ファイルを開く。
 const MINUTES_ALL_INDEX = ".doggies/index/minutes/ALL_INDEX.md"
 const WORK_INDEX = ".doggies/index/work/ALL_INDEX.md"
 const DATA_INDEX = ".doggies/index/data/ALL_INDEX.md"
-const withPages = (minutes: string[], work: string[], data: string[]): DobermanOverview => overviewOf({
+const withPages = (minutes: string[], work: string[], data: string[]): HomeFixture => overviewOf({
   indexes: [{ target: "minutes", pages: minutes }, { target: "work", pages: work }, { target: "data", pages: data }],
 })
 
 describe("目次を開く（#3608）", () => {
+  it("#321 閉じる前の応答は再展開後の結果を上書きせず、整理ルールの展開は目次を止めない", async () => {
+    const read = vi.mocked(readProjectFileForEdit)
+    read.mockClear()
+    let release!: () => void
+    read.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ status: "ready", text: "古い目次" }) }))
+    mount()
+    const toggle = screen.getByRole("button", { name: "目次" })
+    expect(read).not.toHaveBeenCalled()
+    expect(mock.maintenanceInitTargets).toEqual([])
+    fireEvent.click(toggle)
+    fireEvent.click(toggle)
+    mock.overview = withPages([], [WORK_INDEX], [])
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByRole("button", { name: "整理ルール" }))
+    await screen.findByRole("button", { name: "目次を開く" })
+    await act(async () => release())
+    expect(screen.getAllByRole("button", { name: "目次を開く" })).toHaveLength(1)
+    expect(read).toHaveBeenCalledTimes(8)
+  })
+
   it("AC-1: 目次があれば、整備をしていなくても 3 つの対象の行に「目次を開く」があり、押すと目次を表示専用で開く", async () => {
     mock.overview = withPages([MINUTES_ALL_INDEX], [WORK_INDEX], [DATA_INDEX])
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     for (const [label, path] of [["議事録", MINUTES_ALL_INDEX], ["作業", WORK_INDEX], ["データ", DATA_INDEX]]) {
       const row = await screen.findByRole("listitem", { name: label })
       expect(within(row).queryByRole("button", { name: "整備する" })).toBeNull()
@@ -267,6 +306,7 @@ describe("目次を開く（#3608）", () => {
     expect(screen.queryByRole("button", { name: "目次を開く" })).toBeNull()
     mock.overview = withPages([MINUTES_ALL_INDEX], [WORK_INDEX], [DATA_INDEX])
     await act(async () => { mock.autoPatrols[0].onClose() })
+    fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     await waitFor(() => expect(screen.getAllByRole("button", { name: "目次を開く" })).toHaveLength(3))
     expect(mock.autoPatrols).toHaveLength(1)
   })
@@ -274,6 +314,7 @@ describe("目次を開く（#3608）", () => {
   it("AC-3: 目次が無い対象には「目次を開く」を出さない（直らない物で行があっても）", async () => {
     mock.overview = withPages([MINUTES_ALL_INDEX], [], [])
     mountWithProblems({ work: { mismatched: 1, unreadable: 0 } })
+    fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     const work = await findRow("作業")
     expect(within(work).queryByRole("button", { name: "目次を開く" })).toBeNull()
     expect(within(await findRow("議事録")).getByRole("button", { name: "目次を開く" })).toBeTruthy()
@@ -283,6 +324,7 @@ describe("目次を開く（#3608）", () => {
   it("AC-4: 目次は対象ごとに 1 ファイル（#11）。ボタン 1 つで開ける", async () => {
     mock.overview = withPages([MINUTES_ALL_INDEX], [], [])
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     const row = await screen.findByRole("listitem", { name: "議事録" })
     fireEvent.click(within(row).getByRole("button", { name: "目次を開く" }))
     expect(screen.getByRole("dialog", { name: MINUTES_ALL_INDEX })).toBeTruthy()
@@ -291,6 +333,7 @@ describe("目次を開く（#3608）", () => {
   it("目次が無い・読めなかったときは、対象の行を出さない", async () => {
     mock.overview = overviewOf({ indexes: [] })
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     await waitFor(() => expect(mock.statusCalls).toBeGreaterThan(0))
     expect(rowNames()).toEqual([])
   })
@@ -299,6 +342,7 @@ describe("目次を開く（#3608）", () => {
     applyLanguage("en")
     mock.overview = withPages([MINUTES_ALL_INDEX], [], [])
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     expect(await screen.findByRole("button", { name: "Open index" })).toBeTruthy()
     expect(screen.queryByText("Indexes by search pattern")).toBeNull()
   })
@@ -310,6 +354,7 @@ describe("整理ルールの無い対象と「標準のルールを置く」（#
   it("AC-8: 整理ルールの無い対象があれば、行と「標準のルールを置く」を出す", async () => {
     mock.overview = overviewOf({ rules: { work: null, data: null } })
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     const row = await screen.findByRole("listitem", ROW)
     expect(within(row).getByText("整理ルールがありません: 作業 / データ")).toBeTruthy()
     expect(within(row).getByRole("button", { name: "標準のルールを置く" })).toBeTruthy()
@@ -321,12 +366,14 @@ describe("整理ルールの無い対象と「標準のルールを置く」（#
       rules: { minutes: { ...standardRules("minutes"), outcome: "rejected", reason: "invalid_yaml" }, work: null },
     })
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     await screen.findByText("整理ルール（MAINTENANCE.md）を使えないため、この対象を整備できません。")
     expect(screen.queryByRole("listitem", ROW)).toBeNull()
   })
 
   it("AC-8: 3 対象とも整理ルールがあれば行を出さない", async () => {
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     await waitFor(() => expect(mock.statusCalls).toBe(1))
     expect(screen.queryByRole("listitem", ROW)).toBeNull()
   })
@@ -334,6 +381,7 @@ describe("整理ルールの無い対象と「標準のルールを置く」（#
   it("AC-9: ボタンで確認のダイアログを開く", async () => {
     mock.overview = overviewOf({ rules: { minutes: null } })
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     fireEvent.click(within(await screen.findByRole("listitem", ROW)).getByRole("button", { name: "標準のルールを置く" }))
     expect(await screen.findByRole("dialog", { name: "標準の整理ルールを置く" })).toBeTruthy()
   })
@@ -341,17 +389,19 @@ describe("整理ルールの無い対象と「標準のルールを置く」（#
   it("AC-9: ダイアログが調べる対象は行に出た対象と同じ（対象フォルダの無い対象は足さない）", async () => {
     mock.overview = overviewOf({ folders: ["minutes", "work"], rules: { minutes: null, data: null } })
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     const row = await screen.findByRole("listitem", ROW)
     expect(within(row).getByText("整理ルールがありません: 議事録")).toBeTruthy()
     fireEvent.click(within(row).getByRole("button", { name: "標準のルールを置く" }))
     await screen.findByRole("dialog", { name: "標準の整理ルールを置く" })
-    await waitFor(() => expect(mock.maintenanceInitTargets).toEqual([["minutes"]]))
+    await waitFor(() => expect(mock.maintenanceInitTargets).toEqual([TARGETS, ["minutes"]]))
   })
 
   it("英語表示", async () => {
     applyLanguage("en")
     mock.overview = overviewOf({ rules: { minutes: null } })
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(整理ルール|Organizing rules)$/ }))
     const row = await screen.findByRole("listitem", { name: "Organizing rules" })
     expect(within(row).getByText("No organizing rules: Minutes")).toBeTruthy()
     expect(within(row).getByRole("button", { name: "Add the standard rules" })).toBeTruthy()
@@ -450,6 +500,7 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
   it("AC-6: ルーチンの目次があればルーチンの行から開け、無ければ行を出さない", async () => {
     mock.overview = overviewOf({ indexes: [{ target: "routine", pages: [ROUTINE_INDEX] }] })
     mount()
+    fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     const row = await screen.findByRole("listitem", { name: "ルーチン" })
     expect(within(row).queryByRole("button", { name: "整備する" })).toBeNull()
     fireEvent.click(within(row).getByRole("button", { name: "目次を開く" }))
@@ -457,6 +508,7 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
     cleanup()
     mock.overview = overviewOf()
     mountWithProblems({ work: problems() })
+    fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     await findRow("作業")
     expect(screen.queryByRole("listitem", { name: "ルーチン" })).toBeNull()
   })
@@ -465,6 +517,7 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
     applyLanguage("en")
     mock.overview = overviewOf({ indexes: [{ target: "routine", pages: [ROUTINE_INDEX] }] })
     mountWithProblems({ work: problems() })
+    fireEvent.click(screen.getByRole("button", { name: /^(目次|Indexes)$/ }))
     const row = await findRow("Work")
     expect(within(row).getByText("1 tag in a different format (not listed in the index)")).toBeTruthy()
     expect(within(row).getAllByText("Show locations")).toHaveLength(3)
@@ -475,7 +528,7 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
     expect(within(row).getByText("1 reference whose target cannot be found")).toBeTruthy()
     expect(within(row).getByText("routine used in 3_Work/20261203_結果/")).toBeTruthy()
     expect(row.textContent).not.toMatch(/unknown_key|routine_01|件|形式の違う|old-format/)
-    expect(screen.getByRole("listitem", { name: "Routines" })).toBeTruthy()
+    expect(await screen.findByRole("listitem", { name: "Routines" })).toBeTruthy()
   })
 })
 

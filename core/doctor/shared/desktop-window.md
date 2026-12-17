@@ -46,5 +46,5 @@ confined なこの stage から project 外の applog / OS log を直接読ま�
   `遅い切替えなし（…）` は計測したが 300ms 超が無い、`計測記録なし` は検査できたが有効な記録が 0 件
   （古い desktop か、まだ切り替えていない）。`lifecycle 未検査` はログ自体を読めていない。
 - 遅い切替えがあれば、その行の時刻の前後に裏の処理が動いていないかを、同じ applog の
-  `[doberman-overview]`（Doberman の整備欄の読み取り。#237 より前は `[doberman-sniff]` の数え直し。読み方は `doggies doctor doberman`）と時刻で並べて
+  `[doberman-context-status]`（Doberman の字数・返事待ちの照会。旧版は `[doberman-overview]`。#237 より前は `[doberman-sniff]` の数え直し。読み方は `doggies doctor doberman`）と時刻で並べて
   人が照合する。自動では突き合わせず、同時刻であることを因果の証明とは扱わない。

@@ -81,7 +81,7 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
     mock.proposals.push({ projectDir, trigger, answer })
     return answer.promise
   },
-  runDobermanOverview: async () => ({ indexes: [], targets: {}, key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: [] }),
+  runDobermanContextStatus: async () => ({ key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: [] }),
   runDobermanListChats: async () => ({ conversations: [], invalid: [] }),
   runDobermanAutoPatrol: (options: Omit<Body, "cancel">) => {
     const cancel = vi.fn()

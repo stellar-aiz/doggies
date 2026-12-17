@@ -176,13 +176,6 @@ def write_rule(project: Path, target: str, expected: str, data: bytes) -> tuple[
     return path, version, True
 
 
-def check_rule(project: Path, target: str, expected: str) -> str:
-    """``write_rule`` が書く前に確かめることだけを確かめる（書かない・ロックも取らない）。場所を返す。"""
-    with target_folder(project, target):
-        rel, _, _ = _snapshot(project, target, expected=expected)
-    return rel.as_posix()
-
-
 def _save(
     project: Path, log: RunLog, target: str, expected: str, organize: object, folders: object, criteria: str
 ) -> dict:

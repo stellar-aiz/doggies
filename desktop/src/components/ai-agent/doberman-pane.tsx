@@ -1,7 +1,7 @@
 import { ScrollViewport } from "@/components/ui/pane"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { memo, useEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ChevronLeft, FolderTree, HardDrive } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { usePaneLayout } from "@/hooks/pane-layout-provider"
@@ -66,7 +66,7 @@ function ContextChangeNote({ label, changed }: { label: string; changed: boolean
 
 /**
  * 2 ファイルの合計の字数と、文字数上限（#3677）。会話の最初に犬が受け取る量を見せ、AI の挙動を理解できるようにする。
- * 数えるのは CLI（overview・開いたときの判定、#237）。文字数上限を超えたら、開いたときにドーベルマンが整理の案を作り、整備の欄に出す（#3735）。
+ * 数えるのは CLI（context-proposal --status・開いたときの判定、#237）。文字数上限を超えたら、開いたときにドーベルマンが整理の案を作り、整備の欄に出す（#3735）。
  * 作らなかったとき（返事済み・更新案を先に作った等）は、新しい会話の最初の返事で整理を提案する。
  */
 function KeyContextSize({ size, tidy }: { size: DobermanKeyContextSize; tidy?: DobermanTidyStatus }) {
@@ -91,7 +91,11 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   useUiTranslation()
   const projectDir = useActiveProject()?.path
   const state = useDobermanChat()
-  const { jobs, selected, histories, drafts, pending, errors, keyContexts, proposalStatus, tidyStatus, refreshHistory, refreshOverview, newChat, select } = state
+  const { jobs, selected, histories, drafts, pending, errors, keyContexts, proposalStatus, tidyStatus, refreshHistory, refreshContextStatus, newChat, select } = state
+  // 保存済みのダイアログを再描画しても保存通知を繰り返さない。
+  const onContextSaved = useCallback(() => {
+    if (projectDir) refreshContextStatus(projectDir)
+  }, [projectDir, refreshContextStatus])
   const key = projectDir ? selected[projectDir] : undefined
   const proposal = projectDir ? proposalStatus[projectDir] : undefined
   const proposalChatKey = proposal?.status === 'reply_pending' ? proposal.chatKey : undefined
@@ -134,7 +138,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
     wasPatrolling.current = patrolRunning
   }, [patrolRunning, refreshTree])
   // 退避・削除の後は、ツリーと整備の件数を取り直す（#3258）。
-  const afterApply = () => { refreshTree(); if (projectDir) refreshOverview(projectDir) }
+  const afterApply = () => { refreshTree(); if (projectDir) refreshContextStatus(projectDir) }
   const stop = () => { if (working && key) state.cancelPending(key); if (job && thinking) void state.cancel(job) }
   useStopOnEscape(
     avatarActive && canStop && !deleteTarget,
@@ -354,7 +358,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           <DobermanSniffSection key={projectDir} projectDir={projectDir}
             context={<>
               <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-2">
-                {CONTEXT_FILES.map(rel => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty onSaved={() => refreshOverview(projectDir)} />)}
+                {CONTEXT_FILES.map(rel => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty onSaved={onContextSaved} />)}
               </div>
               {keyContext && <KeyContextSize size={keyContext} tidy={projectDir ? tidyStatus?.[projectDir] : undefined} />}
             </>}

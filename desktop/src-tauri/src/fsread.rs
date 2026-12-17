@@ -73,14 +73,19 @@ pub fn read_project_file(project_dir: String, rel_path: String) -> Result<String
     Ok(text)
 }
 
-/// 編集用の読み取りは、最終ファイルだけの不在を明示する。その他の失敗を空本文にしない。
+/// クラウド上の目次や文書の取得中もウィンドウを操作できるよう、同期 I/O を別スレッドに渡す。
+/// 不在と読み取り失敗は区別し、失敗を空本文にしない。
 #[tauri::command]
-pub fn read_project_file_for_edit(
+pub async fn read_project_file_for_edit(
     project_dir: String,
     rel_path: String,
 ) -> Result<EditRead, FileFailure> {
-    let result = read_project_file_for_edit_inner(&project_dir, &rel_path);
     let target = target_label(&rel_path);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        read_project_file_for_edit_inner(&project_dir, &rel_path)
+    })
+    .await
+    .unwrap_or_else(|e| Err(FileFailure::new("read", e)));
     match &result {
         Ok(EditRead::Ready { .. }) => log::info!(
             "project_file action=read outcome=ready target={target} entry=desktop_editor"
@@ -100,7 +105,30 @@ fn read_project_file_for_edit_inner(
     project_dir: &str,
     rel_path: &str,
 ) -> Result<EditRead, FileFailure> {
-    let (parent, name) = edit_parent(project_dir, rel_path)?;
+    // Generated indexes have optional parent directories. Pin each component
+    // without following links, just as Doberman does when listing pages.
+    let rel = Path::new(rel_path);
+    let (parent, name) = if rel.starts_with(".doggies/index") {
+        let name = rel
+            .file_name()
+            .ok_or_else(|| FileFailure::new("path", "invalid index path"))?;
+        let mut dir = Dir::open_ambient_dir(project_dir, ambient_authority())
+            .map_err(|e| FileFailure::new("path", e))?
+            .into_std_file();
+        for component in rel.parent().unwrap().components() {
+            let std::path::Component::Normal(name) = component else {
+                return Err(FileFailure::new("path", "invalid index path"));
+            };
+            dir = match cap_primitives::fs::open_dir_nofollow(&dir, Path::new(name)) {
+                Ok(next) => next,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(EditRead::Missing),
+                Err(e) => return Err(FileFailure::new("parent", e)),
+            };
+        }
+        (Dir::from_std_file(dir), name.to_os_string())
+    } else {
+        edit_parent(project_dir, rel_path)?
+    };
     read_existing(&parent, &name).map(|text| match text {
         Some(text) => EditRead::Ready { text },
         None => EditRead::Missing,
@@ -725,6 +753,10 @@ pub fn canonicalize_project_dir(project_dir: String) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    fn read_for_edit(project_dir: String, rel_path: String) -> Result<EditRead, FileFailure> {
+        tauri::async_runtime::block_on(read_project_file_for_edit(project_dir, rel_path))
+    }
+
     #[test]
     fn reads_file_inside_project() {
         let dir = std::env::temp_dir().join(format!("fsread-test-{}", std::process::id()));
@@ -878,12 +910,12 @@ mod tests {
         let root = dir.to_string_lossy().into_owned();
         let rel = "0_KeyContext/charter.md".to_string();
         assert!(matches!(
-            read_project_file_for_edit(root.clone(), rel.clone()),
+            read_for_edit(root.clone(), rel.clone()),
             Ok(EditRead::Missing)
         ));
         fs::write(dir.join(&rel), b"\xff").unwrap();
         assert_eq!(
-            read_project_file_for_edit(root.clone(), rel.clone())
+            read_for_edit(root.clone(), rel.clone())
                 .unwrap_err()
                 .kind,
             "encoding"
@@ -915,10 +947,10 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let root = dir.to_string_lossy().into_owned();
         let err =
-            read_project_file_for_edit(root.clone(), "0_KeyContext/charter.md".into()).unwrap_err();
+            read_for_edit(root.clone(), "0_KeyContext/charter.md".into()).unwrap_err();
         assert_eq!(err.kind, "parent");
         fs::remove_dir_all(&dir).unwrap();
-        let err = read_project_file_for_edit(root, "0_KeyContext/charter.md".into()).unwrap_err();
+        let err = read_for_edit(root, "0_KeyContext/charter.md".into()).unwrap_err();
         assert_eq!(err.kind, "path");
     }
 
@@ -1233,7 +1265,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("README.md"), "root document").unwrap();
         let result =
-            read_project_file_for_edit(dir.to_string_lossy().into_owned(), "README.md".to_string())
+            read_for_edit(dir.to_string_lossy().into_owned(), "README.md".to_string())
                 .unwrap();
         assert!(matches!(result, EditRead::Ready { text } if text == "root document"));
         fs::remove_dir_all(dir).unwrap();
@@ -1278,6 +1310,38 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "updated");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn index_rejects_linked_directories_and_pages() {
+        let root = std::env::temp_dir().join(format!("index-links-{}", std::process::id()));
+        let folder = root.join(".doggies/index");
+        fs::create_dir_all(&folder).unwrap();
+        let read = || {
+            read_for_edit(
+                root.to_string_lossy().into_owned(),
+                ".doggies/index/work/ALL_INDEX.md".into(),
+            )
+        };
+        assert!(matches!(read(), Ok(EditRead::Missing)));
+        let page = folder.join("ALL_INDEX.md");
+        fs::write(&page, "index").unwrap();
+        let work = folder.join("work");
+        std::os::unix::fs::symlink(".", &work).unwrap();
+        assert!(read().is_err());
+        fs::remove_file(&work).unwrap();
+        fs::create_dir(&work).unwrap();
+        let file = work.join("ALL_INDEX.md");
+        fs::hard_link(&page, &file).unwrap();
+        assert!(read().is_err());
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&page, &file).unwrap();
+        assert!(read().is_err());
+        fs::remove_file(&file).unwrap();
+        fs::rename(&page, &file).unwrap();
+        assert!(matches!(read(), Ok(EditRead::Ready { .. })));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
