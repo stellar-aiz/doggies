@@ -1,6 +1,6 @@
 """テスト用の fake connector（#2495 PR2）。core のコードを足さずに、宣言の違う connector をいくつでも置ける。
 
-entrypoint は標準ライブラリだけを使い、要求の ``args.text``（``post`` 以外は ``args`` の中身）で挙動を変える。
+entrypoint は標準ライブラリだけを使い、要求の ``args.text``（カードなら ``fallback``）で挙動を変える。
 ``settings.record`` があれば、受け取った要求・argv・env の名前・cwd をそのファイルへ 1 行ずつ追記する
 （テストで受け渡しを検査するため。本物の connector は要求をファイルに書いてはいけない）。
 
@@ -31,7 +31,7 @@ import time
 req = json.load(sys.stdin)
 args = req["args"]
 settings = req["settings"]
-mode = args.get("text") or ""
+mode = args.get("text") or (args.get("card") or {}).get("fallback") or ""
 if settings.get("record"):
     with open(settings["record"], "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"request": req, "argv": sys.argv, "env": sorted(os.environ), "cwd": os.getcwd()}) + "\n")

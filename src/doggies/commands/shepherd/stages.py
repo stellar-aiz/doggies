@@ -16,6 +16,8 @@ conversation。会議中の助言の stage（``shepherd-in-meeting``）は #3185
 ``shepherd-chat-minutes`` は取り込んだチャットの 1 日分の会話から議事録の本文を書く one-shot stage（#161）。
 ``shepherd-correct``（議事録メンテ、#1277）は継続対話の 1 ターンを担い、``commands/edit_turn.py``
 の共有ランナーで動く（文脈メンテ reframe は #1947 で doberman へ移った）。
+``shepherd-mention-question`` / ``shepherd-mention-answer`` は、チャットのメンションに答える 2 段（#177）。スレッドを
+読む役と案件を読む役を分けるため、1 つの stage にしない（``mention_answer``）。
 """
 
 from __future__ import annotations
@@ -29,6 +31,8 @@ SHEPHERD_BACKYARD_CHAT = load_stage_manifest("shepherd-backyard-chat")
 SHEPHERD_POST_MEETING = load_stage_manifest("shepherd-post-meeting")
 SHEPHERD_MEETING_DIAGRAM = load_stage_manifest("shepherd-meeting-diagram")
 SHEPHERD_CHAT_MINUTES = load_stage_manifest("shepherd-chat-minutes")
+SHEPHERD_MENTION_QUESTION = load_stage_manifest("shepherd-mention-question")
+SHEPHERD_MENTION_ANSWER = load_stage_manifest("shepherd-mention-answer")
 SHEPHERD_LEAD = load_stage_manifest("shepherd-lead")
 SHEPHERD_CORRECT = load_stage_manifest("shepherd-correct")
 SHEPHERD_DOCTOR = load_stage_manifest("shepherd-doctor")
@@ -41,6 +45,8 @@ ALL_STAGES: tuple[StageSpec, ...] = (
     SHEPHERD_POST_MEETING,
     SHEPHERD_MEETING_DIAGRAM,
     SHEPHERD_CHAT_MINUTES,
+    SHEPHERD_MENTION_QUESTION,
+    SHEPHERD_MENTION_ANSWER,
     SHEPHERD_LEAD,
     SHEPHERD_CORRECT,
     SHEPHERD_DOCTOR,

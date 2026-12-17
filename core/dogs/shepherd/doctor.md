@@ -47,6 +47,7 @@ doggies 側の不具合や観測性の穴が疑われるときだけ、報告の
 - [左の議事録一覧・list_project_dir](shepherd/desktop-minutes-list.md)
 - [議事録の旧形式・prompt_sent / skill_unresolved](shepherd/minutes-format.md)
 - [チャットの議事録・chat_minutes_input / chat_minutes_day](shepherd/chat-minutes.md)
+- [チャットのメンションへの答え・mention_answer](shepherd/mention-answer.md)
 - [会議中の個人チャット・chat_available / chat_message](shepherd/private-chat.md)
 - [原音の保存不足・audio_recording_incomplete / audio_wav_saved](shepherd/recording.md)
 - [会議後の全文認識・transcription / diarization](shepherd/transcription.md)

@@ -238,6 +238,13 @@ class StageSpec:
     rejected by the factory at startup (silent tool loss would otherwise
     surface as broken behaviour at runtime)."""
 
+    requires_exact_tools: bool = False
+    """見えている道具が渡した物と違えば、応答を受け取る前に止める（#177）。宣言外の道具の呼び出しは、この指定が
+    無くても実行前に断る。これは、道具の名前や説明が見えること自体も許さない stage のための二重の確認。
+
+    利用者のコネクタが見えるだけでも止まるので、利用者の設定を切る stage だけが指定する。確かめられるのは道具の一覧を
+    知らせる Claude だけ。Codex は知らせないので、確かめずに動く（渡す設定の側で絞る）。"""
+
     system_prompt: str = ""
     """Persona body of the stage's ``core/dogs/{dog}/{stage}.md`` (YAML
     frontmatter stripped). ``load_stage_manifest`` reads the .md once and
