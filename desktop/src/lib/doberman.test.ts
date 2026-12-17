@@ -7,8 +7,8 @@ const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }))
 vi.mock("./doggies", () => ({ spawnDoggies: spawnMock }))
 vi.mock("./project-settings", () => ({ getProjectSetting: async () => "codex" }))
 
-import { dobermanPatrolRun, runDobermanAutoPatrol, runDobermanGroomApply, runDobermanGroomPlan, runDobermanOverview, runDobermanPatrolDue } from "./doberman"
-import type { DobermanBrokenLink, DobermanDuplicateId, DobermanMismatchedTag, DobermanOverview, DobermanPatrolAllResult, DobermanPatrolRun, DobermanPatrolTargetRun, DobermanTagProblems } from "./doberman"
+import { dobermanPatrolRun, runDobermanAutoPatrol, runDobermanGroomApply, runDobermanGroomPlan, runDobermanContextStatus, runDobermanPatrolDue } from "./doberman"
+import type { DobermanBrokenLink, DobermanDuplicateId, DobermanMismatchedTag, DobermanContextStatus, DobermanPatrolAllResult, DobermanPatrolRun, DobermanPatrolTargetRun, DobermanTagProblems } from "./doberman"
 import patrolOutput from "./doberman-patrol-output.fixture.jsonl?raw"
 import overviewOutput from "./doberman-overview-output.fixture.jsonl?raw"
 
@@ -89,19 +89,19 @@ describe("groom の helper（#3209）", () => {
   })
 })
 
-describe("整備欄の読み取り（doberman overview、#237）", () => {
-  it("doberman overview を 1 回起動し、overview_completed の内容を返す。sniff は起動しない", async () => {
-    const overview = { indexes: [], targets: { minutes: { folder: true } }, key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: [] }
-    emits(envelope("stream_started", {}), envelope("overview_completed", overview))
-    await expect(runDobermanOverview({ repoRoot: "/repo", projectDir: "/project" })).resolves.toEqual(overview)
-    expect(spawnMock.mock.calls.map(([options]) => options.args)).toEqual([["doberman", "overview", "--json", "--", "/project"]])
+describe("整備欄の読み取り（doberman context-proposal --status、#237）", () => {
+  it("doberman context-proposal --status を 1 回起動し、context_proposal_status の内容を返す。sniff は起動しない", async () => {
+    const overview = { key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: [] }
+    emits(envelope("stream_started", {}), envelope("context_proposal_status", overview))
+    await expect(runDobermanContextStatus({ repoRoot: "/repo", projectDir: "/project" })).resolves.toEqual(overview)
+    expect(spawnMock.mock.calls.map(([options]) => options.args)).toEqual([["doberman", "context-proposal", "--status", "--", "/project"]])
   })
 
   it("完了せずに閉じた・error の envelope は失敗にする", async () => {
     emits()
-    await expect(runDobermanOverview({ repoRoot: "/repo", projectDir: "/project" })).rejects.toThrow("closed without emitting a result")
+    await expect(runDobermanContextStatus({ repoRoot: "/repo", projectDir: "/project" })).rejects.toThrow("closed without emitting a result")
     emits(envelope("error", { message: "RuntimeError: boom" }, "error"))
-    await expect(runDobermanOverview({ repoRoot: "/repo", projectDir: "/project" })).rejects.toThrow("boom")
+    await expect(runDobermanContextStatus({ repoRoot: "/repo", projectDir: "/project" })).rejects.toThrow("boom")
   })
 })
 
@@ -161,8 +161,8 @@ describe("整備の helper（#3208）", () => {
 // 型の欄の一覧は Record<keyof …, true> で書くので、型に欄を足し引きすると、表も直さないとコンパイルが通らない（Issue #94 AC-8）。
 const keysOf = (value: object) => Object.keys(value).sort()
 
-// #237: fixture は uat の tag_problems の案件の写しで実行した `doberman patrol --all --json` の終了の知らせと、続く
-// `doberman overview --json` の実際の出力（LLM は呼ばれない）。
+// #237: fixture は uat の tag_problems の案件の写しで実行した `doberman patrol --all --json` の終了の知らせと、uat-dummy の
+// `doberman context-proposal --status` の実際の出力（LLM は呼ばれない）。
 describe("整備では直らない問題と整備欄の読み取りの実際の出力を型どおりに読む（#237）", () => {
   const [completedLine, overviewLine] = overviewOutput.trim().split("\n").map(line => JSON.parse(line) as DoggiesEnvelope)
   const PROBLEM_KEYS: Record<keyof DobermanTagProblems, true> = {
@@ -170,7 +170,7 @@ describe("整備では直らない問題と整備欄の読み取りの実際の�
   }
 
   it("一括整備の記録の対象ごとの problems が型の欄と一致し、一覧の要素も型の形をしている", async () => {
-    expect([completedLine.event, overviewLine.event]).toEqual(["patrol_all_completed", "overview_completed"])
+    expect([completedLine.event, overviewLine.event]).toEqual(["patrol_all_completed", "context_proposal_status"])
     emits(completedLine)
     const onResult = vi.fn<(result: DobermanPatrolAllResult) => void>()
     const onClose = vi.fn()
@@ -192,13 +192,10 @@ describe("整備では直らない問題と整備欄の読み取りの実際の�
     expect([work.duplicates_total, work.broken_links_total]).toEqual([1, 1])
   })
 
-  it("読み取りの結果は型の欄だけで、目次はルーチンを含み、対象ごとにフォルダの有無を持つ", async () => {
+  it("提案の照会は字数と返事待ちだけを返す", async () => {
     emits(overviewLine)
-    const overview: DobermanOverview = await runDobermanOverview({ repoRoot: "/repo", projectDir: "/project" })
-    expect(keysOf(overview)).toEqual(["indexes", "key_context", "targets", "waiting"])
-    expect(overview.indexes).toContainEqual({ target: "routine", pages: [".doggies/index/routine/ALL_INDEX.md"] })
-    for (const value of Object.values(overview.targets)) expect(keysOf(value!).every(key => key === "folder" || key === "maintenance")).toBe(true)
-    expect(overview.targets.work).toEqual({ folder: true })
+    const overview: DobermanContextStatus = await runDobermanContextStatus({ repoRoot: "/repo", projectDir: "/project" })
+    expect(keysOf(overview)).toEqual(["key_context", "waiting"])
   })
 })
 

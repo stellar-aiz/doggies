@@ -782,6 +782,18 @@ def forget_chat(project: Path, chat_key: str) -> None:
         _save(project, state)
 
 
+def run_status(directory: str) -> None:
+    """提案を開始せず、同じ版の基本文脈で字数と返事待ちを確認する。"""
+    from doggies.commands.doberman.minutes_ledger import _emit, _project
+    from doggies.services.runlog import RunLog
+
+    project = _project(directory, True)
+    with RunLog(cwd=project, dog="doberman", run_kind="context-proposal-status") as log:
+        size, waiting = overview_status(project)
+        context_files.log_size(log, "context-proposal", size)
+    _emit("context_proposal_status", {"key_context": size, "waiting": waiting}, json_output=True)
+
+
 def run_dismiss(directory: str, chat_key: str, revision: str) -> None:
     """``doberman context-proposal --dismiss`` の 1 実行 = 1 RunLog（Issue #120）。結果は 1 行の JSON で返す。"""
     from doggies.commands.doberman.minutes_ledger import _emit, _project

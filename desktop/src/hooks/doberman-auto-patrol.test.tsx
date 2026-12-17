@@ -21,7 +21,6 @@ const mock = vi.hoisted(() => ({
   stopped: [] as string[],
   log: [] as string[],
   reads: [] as string[],
-  indexes: [] as { target: "work"; pages: string[] }[],
 }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }))
 vi.mock("@/hooks/useListenSession", () => ({ useListenSession: () => ({ sessions: {} }) }))
@@ -29,9 +28,9 @@ vi.mock("@/hooks/useMinutesJob", () => ({ useMinutesJob: () => ({ results: {} })
 vi.mock("@/lib/app-log", () => ({ appendAppLog: async (line: string) => { mock.log.push(line) } }))
 vi.mock("@/lib/doberman", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/doberman")>(),
-  runDobermanOverview: async ({ projectDir }: { projectDir: string }) => {
+  runDobermanContextStatus: async ({ projectDir }: { projectDir: string }) => {
     mock.reads.push(projectDir)
-    return { indexes: structuredClone(mock.indexes), targets: {}, key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: [] }
+    return { key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: [] }
   },
   runDobermanListChats: async () => ({ conversations: [], invalid: [] }),
   runDobermanPatrolDue: async ({ projectDir }: { projectDir: string }) => {
@@ -67,7 +66,6 @@ beforeEach(() => {
   mock.stopped = []
   mock.log = []
   mock.reads = []
-  mock.indexes = []
 })
 afterEach(cleanup)
 
@@ -138,9 +136,7 @@ describe("自動整備のきっかけ（#3489）", () => {
     arrive("/a")
     await waitFor(() => expect(mock.autoPatrols).toHaveLength(1))
     const before = mock.reads.length
-    mock.indexes = [{ target: "work", pages: [".doggies/index/work/ALL_INDEX.md"] }]
     act(() => { mock.autoPatrols[0].options.onResult(dobermanPatrolAllResult({ outcome: "done" })); mock.autoPatrols[0].options.onClose() })
-    await waitFor(() => expect(doberman().overviews["/a"]?.indexes).toEqual(mock.indexes))
     expect(mock.reads.slice(before)).toEqual(["/a"])
   })
 

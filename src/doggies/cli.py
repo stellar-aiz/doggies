@@ -1655,6 +1655,7 @@ def doberman_overview(dir: str, json_output: bool) -> None:
 
 @doberman.command("context-proposal", cls=WireErrorCommand, hidden=True)
 @click.argument("dir", default=".")
+@click.option("--status", is_flag=True, help="提案を開始せず、基本文脈の字数と返事待ちを JSON で確認する。")
 @click.option(
     "--dismiss",
     "dismiss_chat_key",
@@ -1668,11 +1669,20 @@ def doberman_overview(dir: str, json_output: bool) -> None:
     default="manual",
     help="起動の理由（ログだけを分け、判定は同じ）。manual は「提案を確認する」、reply は返事待ちの案への回答の後。",
 )
-def doberman_context_proposal(dir: str, dismiss_chat_key: str | None, revision: str | None, trigger: str) -> None:
+def doberman_context_proposal(
+    dir: str, status: bool, dismiss_chat_key: str | None, revision: str | None, trigger: str
+) -> None:
     """Reserve a new proposal conversation when its project needs one, or dismiss the waiting one.
 
     案件に着いたときの判定は ``patrol --due`` が行う（#249）。これは手動の整備と回答の後（``--trigger reply``）に使う。
     """
+    if status:
+        if dismiss_chat_key is not None or revision is not None or trigger != "manual":
+            raise click.UsageError("--status は提案の開始・見送りと併用できません。")
+        from doggies.commands.doberman.context_proposals import run_status
+
+        run_status(dir)
+        return
     if revision is not None and dismiss_chat_key is None:
         raise click.UsageError("--revision は --dismiss と併せて使います。")
     if dismiss_chat_key is not None and revision is None:

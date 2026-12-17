@@ -100,7 +100,30 @@ fn read_project_file_for_edit_inner(
     project_dir: &str,
     rel_path: &str,
 ) -> Result<EditRead, FileFailure> {
-    let (parent, name) = edit_parent(project_dir, rel_path)?;
+    // Generated indexes have optional parent directories. Pin each component
+    // without following links, just as Doberman does when listing pages.
+    let rel = Path::new(rel_path);
+    let (parent, name) = if rel.starts_with(".doggies/index") {
+        let name = rel
+            .file_name()
+            .ok_or_else(|| FileFailure::new("path", "invalid index path"))?;
+        let mut dir = Dir::open_ambient_dir(project_dir, ambient_authority())
+            .map_err(|e| FileFailure::new("path", e))?
+            .into_std_file();
+        for component in rel.parent().unwrap().components() {
+            let std::path::Component::Normal(name) = component else {
+                return Err(FileFailure::new("path", "invalid index path"));
+            };
+            dir = match cap_primitives::fs::open_dir_nofollow(&dir, Path::new(name)) {
+                Ok(next) => next,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(EditRead::Missing),
+                Err(e) => return Err(FileFailure::new("parent", e)),
+            };
+        }
+        (Dir::from_std_file(dir), name.to_os_string())
+    } else {
+        edit_parent(project_dir, rel_path)?
+    };
     read_existing(&parent, &name).map(|text| match text {
         Some(text) => EditRead::Ready { text },
         None => EditRead::Missing,
@@ -1278,6 +1301,38 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "updated");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn index_rejects_linked_directories_and_pages() {
+        let root = std::env::temp_dir().join(format!("index-links-{}", std::process::id()));
+        let folder = root.join(".doggies/index");
+        fs::create_dir_all(&folder).unwrap();
+        let read = || {
+            read_project_file_for_edit_inner(
+                root.to_str().unwrap(),
+                ".doggies/index/work/ALL_INDEX.md",
+            )
+        };
+        assert!(matches!(read(), Ok(EditRead::Missing)));
+        let page = folder.join("ALL_INDEX.md");
+        fs::write(&page, "index").unwrap();
+        let work = folder.join("work");
+        std::os::unix::fs::symlink(".", &work).unwrap();
+        assert!(read().is_err());
+        fs::remove_file(&work).unwrap();
+        fs::create_dir(&work).unwrap();
+        let file = work.join("ALL_INDEX.md");
+        fs::hard_link(&page, &file).unwrap();
+        assert!(read().is_err());
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&page, &file).unwrap();
+        assert!(read().is_err());
+        fs::remove_file(&file).unwrap();
+        fs::rename(&page, &file).unwrap();
+        assert!(matches!(read(), Ok(EditRead::Ready { .. })));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

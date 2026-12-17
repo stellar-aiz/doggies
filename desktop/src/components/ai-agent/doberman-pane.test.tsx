@@ -6,9 +6,9 @@ import { DobermanChatProvider } from '@/hooks/doberman-chat-provider'
 import { useDobermanChat, useDobermanTabNotice } from '@/hooks/useDobermanChat'
 import { DobermanPane } from './doberman-pane'
 import type { DobermanJob } from '@/lib/doberman-jobs'
-import type { DobermanConversation, DobermanHistory, DobermanIndex, DobermanKeyContextSize, DobermanOverview, DobermanProposalLedger, DobermanSavedTurn } from '@/lib/doberman'
-/** 整備欄の読み取り（`doberman overview`、#237）に返す中身。unreviewed は古い答えの名残で、読み取りは運ばない。 */
-type PaneStatus = { unreviewed?: unknown[]; key_context?: DobermanKeyContextSize; indexes?: DobermanIndex[] }
+import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanContextStatus, DobermanProposalLedger, DobermanSavedTurn } from '@/lib/doberman'
+/** 整備欄の読み取り（`doberman context-proposal --status`、#237）に返す中身。unreviewed は古い答えの名残で、読み取りは運ばない。 */
+type PaneStatus = { unreviewed?: unknown[]; key_context?: DobermanKeyContextSize }
 // テストの保存済み会話は本文も持つ。一覧（list-chats）は本文を外し、本文は chat-turns で返す（#183）。
 type SavedConversation = Omit<DobermanConversation, 'started_at' | 'turn_count' | 'last_run_id'> & Partial<DobermanConversation> & { turns: DobermanSavedTurn[] }
 type TestHistory = Omit<DobermanHistory, 'conversations'> & { conversations: SavedConversation[] }
@@ -40,14 +40,14 @@ vi.mock('@/lib/doberman', () => ({
   runDobermanDismissProposal: (...args: unknown[]) => focus.dismissProposal(...args),
   // 案件に着いたときの提案の判定は時期の答えに載る（#249）。テストは focus.startProposal で両方の判定を差し替える。
   runDobermanPatrolDue: async (...args: unknown[]) => ({ due: mock.due, reason: mock.dueReason, last: null, proposal: await focus.startProposal(...args) }),
-  runDobermanOverview: async (): Promise<DobermanOverview> => {
+  runDobermanContextStatus: async (): Promise<DobermanContextStatus> => {
     mock.statusCalls++
     const gate = mock.sniffGate
     mock.sniffGate = undefined
     const ledger = structuredClone(mock.ledger)
     const status = structuredClone(mock.status)
     if (gate) await gate
-    return { indexes: status.indexes ?? [], targets: {}, key_context: status.key_context as DobermanKeyContextSize, waiting: ledger?.waiting ?? null }
+    return { key_context: status.key_context as DobermanKeyContextSize, waiting: ledger?.waiting ?? null }
   },
   runDobermanListChats: async ({ projectDir }: { projectDir: string }) => {
     mock.listCalls++
@@ -319,8 +319,8 @@ it('refreshes to the latest proposal and asks to review it again when the shown 
 })
 it('keeps the proposal row, conversation badge and reply revision consistent across delayed ledger reads', async () => {
   function RefreshStatus() {
-    const { refreshOverview } = useDobermanChat()
-    return <button onClick={() => refreshOverview('/project')}>状態を読取</button>
+    const { refreshContextStatus } = useDobermanChat()
+    return <button onClick={() => refreshContextStatus('/project')}>状態を読取</button>
   }
   let releaseBeforePublish = () => {}
   mock.sniffGate = new Promise<void>(resolve => { releaseBeforePublish = resolve })
@@ -1085,9 +1085,7 @@ it('おすすめ操作の「容量を減らす」でダイアログを開き、�
   fireEvent.click(within(dialog).getAllByRole('button', { name: '閉じる' }).at(-1)!)
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
-const WORK_STALE = { unreviewed: [], sniff: { work: { incomplete: 2, absent: 2, complete: 0, tagged: 0, mismatched: 0, unreadable: 0, index: 'stale' } } } as PaneStatus
-// 数えた結果が届いたことを「作業」の行で見るための件数。未整備があるだけでは行は出ない（#236）ので、目次を添える。
-const WORK_INDEXED = { ...WORK_STALE, indexes: [{ target: 'work', pages: ['3_Work/ALL_INDEX.md'] }] } as PaneStatus
+const CONTEXT_MEASURED = { key_context: { files: {}, total: 123, limit: 5000, over: false, unreadable: [] } }
 it('実行中の整備は会話中には出さず、「戻る」で戻ったホームで止められる（#3384・#236）', async () => {
   withTurns()
   mount()
@@ -1367,11 +1365,11 @@ it('整理の提案には、返事をすると Doberman が書き換えると添
 // タブの数字は、整備の「キーコンテクスト」から開ける返事待ちの依頼の件数（Issue #121）。
 // タブの組み方と説明の出方はパネルのテスト（ai-agent-panel.presentation.test.tsx）が持つ。ここは件数と文言だけを見る。
 function TabWithBadge() {
-  const { refreshOverview } = useDobermanChat()
+  const { refreshContextStatus } = useDobermanChat()
   const notice = useDobermanTabNotice('/project')
   return <>
     {notice.count > 0 && <span aria-label={notice.label}>{notice.count}</span>}
-    <button onClick={() => refreshOverview('/project')}>状態を読取</button>
+    <button onClick={() => refreshContextStatus('/project')}>状態を読取</button>
   </>
 }
 const mountWithTab = () => render(<DobermanChatProvider><TabWithBadge /><DobermanPane /></DobermanChatProvider>)
@@ -1698,14 +1696,14 @@ it('#189 AC-1・#221 AC-1: 最初の表示で 1 回だけ一覧を取り、タ�
 it('#221 AC-2: 案件に着いたときの数え直しの途中にタブを 3 往復しても追加の実行は無く、途中経過と結果は反映される', async () => {
   let release = () => {}
   mock.sniffGate = new Promise<void>(resolve => { release = resolve })
-  mock.status = WORK_INDEXED
+  mock.status = CONTEXT_MEASURED
   const view = mount()
   await waitFor(() => expect(mock.statusCalls).toBe(1))
   bounce(view, 3)
   await act(async () => {})
   expect(mock.statusCalls).toBe(1)
   await act(async () => release())
-  expect(await screen.findByRole('listitem', { name: '作業' })).toBeTruthy()
+  expect(await screen.findByText(/合計 123 字/)).toBeTruthy()
   await flush()
   expect(mock.statusCalls).toBe(1)
 })
@@ -1730,10 +1728,10 @@ it('#237: 取り直す操作を読み取りの途中に 3 回しても予約の�
   expect(screen.getByText('2 ファイルの合計 300 字（文字数上限 5,000 字）')).toBeTruthy()
   expect(screen.queryByText('2 ファイルの合計 100 字（文字数上限 5,000 字）')).toBeNull()
 })
-it('#221 AC-3: 数えた案件 A は保持した件数を出し、まだ数えていない案件 B には A の件数も未確認の 0 件も出さない', async () => {
-  mock.status = WORK_INDEXED
+it('#221 AC-3: 数えた案件 A は保持した字数を出し、まだ数えていない案件 B には A の字数も未確認の 0 件も出さない', async () => {
+  mock.status = CONTEXT_MEASURED
   const view = mount()
-  expect(await screen.findByRole('listitem', { name: '作業' })).toBeTruthy()
+  expect(await screen.findByText(/合計 123 字/)).toBeTruthy()
   await flush()
   const sniffs = mock.statusCalls
   // B に着いたが、B の判定はまだ終わっていない（数えていない）。
@@ -1742,12 +1740,12 @@ it('#221 AC-3: 数えた案件 A は保持した件数を出し、まだ数え�
   show(view, true)
   await flush()
   expect(mock.statusCalls).toBe(sniffs)
-  expect(screen.queryByRole('listitem', { name: '作業' })).toBeNull()
+  expect(screen.queryByText(/合計 123 字/)).toBeNull()
   expect(screen.queryByText('未整備はありません')).toBeNull()
-  // A へ戻ると、保持していた A の件数がすぐ出る（タブの表示では数え直さない）。
+  // A へ戻ると、保持していた A の字数がすぐ出る（タブの表示では数え直さない）。
   mock.project = '/project'; focus.projectPath = '/project'
   show(view, true)
-  expect(screen.getByRole('listitem', { name: '作業' })).toBeTruthy()
+  expect(screen.getByText(/合計 123 字/)).toBeTruthy()
   await flush()
   expect(mock.statusCalls).toBe(sniffs)
 })

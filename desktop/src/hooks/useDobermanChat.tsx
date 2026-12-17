@@ -1,7 +1,6 @@
 import { createContext, useContext, useEffect } from 'react'
 import { translate as uiT } from '@/lib/i18n'
 import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanSavedTurn, DobermanPatrolRun, DobermanProposalCheck, DobermanProposalDismiss, DobermanWaiting } from '@/lib/doberman'
-import type { DobermanOverviewView } from '@/hooks/use-doberman-view'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
  * 案件の 1 回の整備（`patrol --auto`・`--all`、#3489）。本体だけでなく、今回の提案の判定と裏で起動した更新案・整理の
@@ -79,11 +78,6 @@ export type DobermanChatContextType = {
   /** 一覧の 1 行の本文を読む。`useSavedTurns` が呼ぶ。 */
   loadSavedTurns: (projectDir: string, conversation: DobermanConversation) => void
   /**
-   * 案件ごとの整備欄の読み取り（`doberman overview`、#237）。目次・整理ルール・対象フォルダの有無で、未整備の件数は無い。
-   * 表示のために資料を数え直さない。
-   */
-  overviews: Record<string, DobermanOverviewView>
-  /**
    * 案件ごとの基本文脈の字数（#224）。整備欄の読み取りと開いたときの判定のうち、後に始まった方の値（#237。古い応答は
    * 採らない）。
    */
@@ -100,7 +94,7 @@ export type DobermanChatContextType = {
    */
   refreshHistory: (projectDir: string, reason?: HistoryRefreshReason) => void
   /** 整備欄を読み直す（#237）。重ねて頼まれても毎回起動し、最後に頼んだ分の応答だけを採る。 */
-  refreshOverview: (projectDir: string) => void
+  refreshContextStatus: (projectDir: string) => void
   /**
    * 返事待ちの更新案を、会話を開かずに見送る（Issue #120）。表示していた案の版を渡し、終わったら台帳を読み直す。
    * 起動に失敗したら reject する。

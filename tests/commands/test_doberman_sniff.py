@@ -447,6 +447,26 @@ def _overview(project: Path) -> dict:
     return envelope["payload"]
 
 
+def test_proposal_status_only_reads_context_and_ledger(project, monkeypatch):
+    from doggies.commands.doberman import context_proposals, doctor, maintenance, sniff
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("unexpected scan, rule read or proposal")
+
+    monkeypatch.setattr(sniff, "list_indexes", unexpected)
+    monkeypatch.setattr(maintenance, "read", unexpected)
+    monkeypatch.setattr(context_proposals, "start", unexpected)
+    result = CliRunner().invoke(cli, ["doberman", "context-proposal", "--status", str(project)])
+    assert result.exit_code == 0, result.output
+    envelope = json.loads(result.output)
+    assert envelope["event"] == "context_proposal_status"
+    size, waiting = context_proposals.overview_status(project)
+    assert envelope["payload"] == {"key_context": size, "waiting": waiting}
+    assert waiting is None
+    (run,) = (project / ".doggies/logs/doberman").glob("*-context-proposal-status*")
+    assert doctor.inspect_run(project, run)["run_kind"] == "context-proposal-status"
+
+
 def test_237_overview_reads_indexes_rules_and_sizes_without_counting(project, monkeypatch):
     """AC-4: 件数を数えずに、目次・整理ルールの有無と拒否・対象フォルダの有無・字数を返し、何も書き換えない。"""
     from doggies.commands.doberman import context_proposals, sniff

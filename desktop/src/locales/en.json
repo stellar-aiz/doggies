@@ -1,4 +1,10 @@
 {
+  "記憶はありません": "No memories",
+  "整理ルールの対象はありません": "No folders to organize",
+  "整理ルールを読み込めませんでした": "Could not load organizing rules",
+  "目次を読み込めませんでした": "Could not load indexes",
+  "目次はありません": "No indexes",
+  "目次": "Indexes",
   "資料": "Materials",
   "記録": "Records",
   "確認依頼": "Requests",

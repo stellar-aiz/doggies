@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
-import { ChevronRight, Trash2 } from "lucide-react"
+import { HomeDisclosure } from "./home-disclosure"
+import { Trash2 } from "lucide-react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useProjectMemory } from "@/hooks/use-project-memory"
@@ -15,7 +16,7 @@ import {
 
 // ドーベルマンのタブで共有メモリを確かめて直す入口（#3079）。AI の前提と利用者の認識が
 // 食い違ったときのためのもので、Charter / Stakeholders より目立たせない: 普段は畳み、
-// 記憶が 0 件なら何も出さない。ファイル名・保存先は見せず、説明と更新日時だけを並べる
+// ファイル名・保存先は見せず、説明と更新日時だけを並べる
 // （#2537 の「内部管理を意識させない」）。新規作成は会話で頼む。
 
 type Listing = { status: "loading" } | { status: "ready"; entries: ProjectMemoryEntry[] } | { status: "error"; reason: string }
@@ -73,8 +74,13 @@ function MemoryDialog({ projectDir, entry, onClose }: { projectDir: string; entr
 /** `reloadKey` が変わると一覧を読み直す（犬のターンが記憶を書き換えたかもしれない）。 */
 export function ProjectMemorySection({ projectDir, reloadKey }: { projectDir: string; reloadKey?: unknown }) {
   useUiTranslation()
+  return <HomeDisclosure label={uiT("記憶")}>
+    <MemoryList projectDir={projectDir} reloadKey={reloadKey} />
+  </HomeDisclosure>
+}
+
+function MemoryList({ projectDir, reloadKey }: { projectDir: string; reloadKey?: unknown }) {
   const [listing, setListing] = useState<Listing>({ status: "loading" })
-  const [expanded, setExpanded] = useState(false)
   const [opened, setOpened] = useState<ProjectMemoryEntry | null>(null)
   const [reloads, setReloads] = useState(0)
 
@@ -88,34 +94,27 @@ export function ProjectMemorySection({ projectDir, reloadKey }: { projectDir: st
     return () => { cancelled = true }
   }, [projectDir, reloadKey, reloads])
 
-  if (listing.status === "loading") return null
+  if (listing.status === "loading") return <Notice role="status">{uiT("読み込み中…")}</Notice>
   if (listing.status === "error") {
     return listing.reason === "migration_required"
       ? <Notice role="status">{uiT("記憶の保存場所の移行が必要なため、記憶を表示できません。")}</Notice>
       : <Notice role="status">{uiT("記憶を読み込めませんでした（{{reason}}）", { reason: listing.reason })}</Notice>
   }
-  const count = listing.entries.length
-  if (count === 0) return null
+  if (!listing.entries.length) return <Notice role="status">{uiT("記憶はありません")}</Notice>
   return (
-    <section aria-label={uiT("記憶")}>
-      <Button variant="ghost" size="sm" className="-ml-2 text-muted-foreground" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-        <ChevronRight className={expanded ? "rotate-90 transition-transform" : "transition-transform"} />
-        {uiT("記憶 {{count}} 件", { count })}
-      </Button>
-      {expanded && <>
-        <p className="mt-1 text-xs text-muted-foreground">{uiT("AI がこのプロジェクトについて覚えていることです。認識が違うときは開いて直せます。")}</p>
-        <ul className="mt-2 divide-y rounded-md border">
-          {listing.entries.map((entry) => (
-            <li key={entry.path}>
-              <button type="button" className="flex w-full items-baseline gap-3 px-3 py-2 text-left text-sm hover:bg-muted/50" onClick={() => setOpened(entry)}>
-                <span className="min-w-0 flex-1 truncate">{entry.description || uiT("（説明なし）")}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">{updatedDate(entry.updatedAt)}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </>}
+    <>
+      <p className="mt-1 text-xs text-muted-foreground">{uiT("AI がこのプロジェクトについて覚えていることです。認識が違うときは開いて直せます。")}</p>
+      <ul className="mt-2 divide-y rounded-md border">
+        {listing.entries.map((entry) => (
+          <li key={entry.path}>
+            <button type="button" className="flex w-full items-baseline gap-3 px-3 py-2 text-left text-sm hover:bg-muted/50" onClick={() => setOpened(entry)}>
+              <span className="min-w-0 flex-1 truncate">{entry.description || uiT("（説明なし）")}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">{updatedDate(entry.updatedAt)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
       {opened && <MemoryDialog projectDir={projectDir} entry={opened} onClose={() => { setOpened(null); setReloads((n) => n + 1) }} />}
-    </section>
+    </>
   )
 }

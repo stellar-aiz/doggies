@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// 整備欄の読み取り（#237）: 表示のために資料を数える sniff は起動せず、資料を数えない `doberman overview` を契機ごとに
+// 整備欄の読み取り（#237）: 表示のために資料を数える sniff は起動せず、資料を数えない `doberman context-proposal --status` を契機ごとに
 // 1 回起動する。重なっても単一化・終了後の予約はせず、最後に始めた読み取りの応答だけを採る。返事済みの提案や古い字数を、
 // 後から届いた古い応答で戻さない。本物の WorkspaceFocusProvider と DobermanChatProvider に載せ、CLI の helper と applog
 // だけを差し替える。
@@ -10,14 +10,14 @@ import { DobermanChatProvider } from "@/hooks/doberman-chat-provider"
 import { useDobermanChat, type DobermanChatContextType } from "@/hooks/useDobermanChat"
 import { useWorkspaceFocus, type WorkspaceFocusContextType } from "@/hooks/useWorkspaceFocus"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
-import type { DobermanKeyContextSize, DobermanOverview, DobermanPatrolDue, DobermanProposalDismiss, DobermanProposalStart, DobermanWaiting } from "@/lib/doberman"
+import type { DobermanKeyContextSize, DobermanContextStatus, DobermanPatrolDue, DobermanProposalDismiss, DobermanProposalStart, DobermanWaiting } from "@/lib/doberman"
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void }
 
 const mock = vi.hoisted(() => ({
   due: [] as { projectDir: string; answer: Deferred<DobermanPatrolDue> }[],
   proposals: [] as { projectDir: string; trigger: "manual" | "reply"; answer: Deferred<DobermanProposalStart> }[],
-  overviews: [] as { projectDir: string; answer: Deferred<DobermanOverview> }[],
+  overviews: [] as { projectDir: string; answer: Deferred<DobermanContextStatus> }[],
   dismissals: [] as { projectDir: string; answer: Deferred<DobermanProposalDismiss> }[],
   helpers: [] as string[],
   log: [] as string[],
@@ -58,9 +58,9 @@ vi.mock("@/lib/doberman", async (importOriginal) => {
       mock.proposals.push({ projectDir, trigger, answer })
       return answer.promise
     },
-    runDobermanOverview: ({ projectDir }: { projectDir: string }) => {
-      mock.helpers.push("runDobermanOverview")
-      const answer = later<DobermanOverview>()
+    runDobermanContextStatus: ({ projectDir }: { projectDir: string }) => {
+      mock.helpers.push("runDobermanContextStatus")
+      const answer = later<DobermanContextStatus>()
       mock.overviews.push({ projectDir, answer })
       return answer.promise
     },
@@ -86,10 +86,10 @@ const size = (total: number): DobermanKeyContextSize => ({ files: { "charter.md"
 const lastOf = <T extends { projectDir: string }>(list: T[], projectDir: string) => list.filter(row => row.projectDir === projectDir).at(-1)!
 const readsOf = (projectDir: string) => mock.overviews.filter(row => row.projectDir === projectDir)
 const PROPOSAL: DobermanWaiting = { kind: "proposal", chat_key: "sk1-pending", consent: "apply", revision: "r1" }
-const overview = (over: Partial<DobermanOverview> = {}): DobermanOverview => ({
-  indexes: [], targets: { minutes: { folder: true } }, key_context: size(0), waiting: [], ...over,
+const overview = (over: Partial<DobermanContextStatus> = {}): DobermanContextStatus => ({
+  key_context: size(0), waiting: [], ...over,
 })
-const answerRead = (read: { answer: Deferred<DobermanOverview> }, value: DobermanOverview) => act(async () => { read.answer.resolve(value) })
+const answerRead = (read: { answer: Deferred<DobermanContextStatus> }, value: DobermanContextStatus) => act(async () => { read.answer.resolve(value) })
 // 時期の答え。提案の判定は、資料を調べ直した確認の答えにだけ載る（#249）。
 const answerDue = (projectDir: string, reason: string, proposal?: DobermanProposalStart) => act(async () => {
   lastOf(mock.due, projectDir).answer.resolve({ due: false, reason, last: null, ...(proposal && { proposal }) })
@@ -177,20 +177,19 @@ describe("到達と再訪（#237 AC-1）", () => {
     mount()
     arrive("/a")
     await answerProposal("/a", "ok")
-    const indexes = [{ target: "work" as const, pages: [".doggies/index/work/ALL_INDEX.md"] }]
-    await answerRead(readsOf("/a")[0], overview({ indexes }))
-    expect(doberman().overviews["/a"].indexes).toEqual(indexes)
-    act(() => doberman().refreshOverview("/a"))
+    await answerRead(readsOf("/a")[0], overview({ key_context: size(42) }))
+    expect(doberman().keyContexts["/a"]).toEqual(size(42))
+    act(() => doberman().refreshContextStatus("/a"))
     await act(async () => { readsOf("/a")[1].answer.reject(new Error("closed")) })
-    expect(doberman().overviews["/a"].indexes).toEqual(indexes)
-    expect(mock.log.some(line => line.startsWith("[doberman-overview] failed gen=") && line.includes("detail=closed") && line.endsWith("project=/a"))).toBe(true)
+    expect(doberman().keyContexts["/a"]).toEqual(size(42))
+    expect(mock.log.some(line => line.startsWith("[doberman-context-status] failed gen=") && line.includes("detail=closed") && line.endsWith("project=/a"))).toBe(true)
   })
 })
 
 describe("重なりと遅れて届く応答（#237 AC-2・AC-3）", () => {
   it("続けて頼まれたら毎回起動し、予約しない。後から届いた古い応答は採らず、ログに残す", async () => {
     mount()
-    act(() => { doberman().refreshOverview("/a"); doberman().refreshOverview("/a") })
+    act(() => { doberman().refreshContextStatus("/a"); doberman().refreshContextStatus("/a") })
     const [first, second] = readsOf("/a")
     expect(readsOf("/a")).toHaveLength(2)
     await answerRead(second, overview({ key_context: size(300) }))
@@ -198,7 +197,7 @@ describe("重なりと遅れて届く応答（#237 AC-2・AC-3）", () => {
     expect(doberman().keyContexts["/a"]).toEqual(size(300))
     await settle()
     expect(readsOf("/a")).toHaveLength(2) // 終わった後に取り直さない
-    expect(mock.log.filter(line => line.startsWith("[doberman-overview] stale gen=1 latest=2"))).toHaveLength(1)
+    expect(mock.log.filter(line => line.startsWith("[doberman-context-status] stale gen=1 latest=2"))).toHaveLength(1)
   })
 
   it("議事録の生成は契機にしない（未反映の件数は画面で使わない）", async () => {
@@ -237,7 +236,7 @@ describe("重なりと遅れて届く応答（#237 AC-2・AC-3）", () => {
   it("判定の間に読み取りが始まったら、判定の台帳と字数は採らず、読み取りの答えを出す", async () => {
     mount()
     arrive("/a")
-    act(() => doberman().refreshOverview("/a"))
+    act(() => doberman().refreshContextStatus("/a"))
     await answerProposal("/a", "ok", { waiting: [PROPOSAL], key_context: size(4000) })
     expect(doberman().proposalStatus["/a"]?.status).toBe("no_proposal")
     expect(doberman().keyContexts["/a"]).toBeUndefined()
@@ -249,7 +248,7 @@ describe("重なりと遅れて届く応答（#237 AC-2・AC-3）", () => {
   it("古くなった判定でも、整理の会話の開始（tidy_start）は続ける（台帳と字数だけを採らない）", async () => {
     mount()
     arrive("/a")
-    act(() => doberman().refreshOverview("/a"))
+    act(() => doberman().refreshContextStatus("/a"))
     await answerProposal("/a", "ok", { key_context: size(6000), tidy_start: { chat_key: "sk1-tidy", text: "整理の案を示してください" } })
     await settle()
     expect(doberman().keyContexts["/a"]).toBeUndefined()

@@ -2,23 +2,21 @@
 // 整備欄の表示値と応答の採否（#237）。読み取りと開いたときの判定で、古い応答の扱いが違うことを確かめる。
 import { describe, expect, it } from "vitest"
 import { act, renderHook } from "@testing-library/react"
-import type { DobermanKeyContextSize, DobermanOverview, DobermanProposalLedger } from "@/lib/doberman"
+import type { DobermanKeyContextSize, DobermanContextStatus, DobermanProposalLedger } from "@/lib/doberman"
 import type { DobermanJob, DobermanTurn } from "@/lib/doberman-jobs"
 import { situationOf, useDobermanView } from "./use-doberman-view"
 
 const DIR = "/project"
 const size = (total: number): DobermanKeyContextSize => ({ files: { "charter.md": total }, total, limit: 5000, over: false, unreadable: [] })
-const overviewOf = (over: Partial<DobermanOverview> = {}): DobermanOverview => ({
-  indexes: [{ target: "work", pages: [".doggies/index/work/ALL_INDEX.md"] }], targets: { work: { folder: true } },
+const overviewOf = (over: Partial<DobermanContextStatus> = {}): DobermanContextStatus => ({
   key_context: size(100), waiting: [], ...over,
 })
 const TIDY: DobermanProposalLedger["waiting"][number] = { kind: "tidy", chat_key: "sk1-tidy", consent: "reply" }
 
 describe("useDobermanView", () => {
-  it("読み取りの応答は目次・整理ルール・字数・返事待ちをそれぞれ 1 か所に置き、応答そのものは持たない", () => {
+  it("読み取りの応答は字数・返事待ちをそれぞれ 1 か所に置き、応答そのものは持たない", () => {
     const { result } = renderHook(() => useDobermanView())
     act(() => { result.current.readFinished(DIR, result.current.readStarted(DIR), overviewOf({ waiting: [TIDY] })) })
-    expect(result.current.overviews[DIR]).toEqual({ indexes: overviewOf().indexes, targets: overviewOf().targets })
     expect(result.current.keyContexts[DIR]?.total).toBe(100)
     expect(result.current.ledgers[DIR]).toEqual({ waiting: [TIDY] })
   })
@@ -33,7 +31,6 @@ describe("useDobermanView", () => {
     act(() => { adopted = result.current.readFinished(DIR, old, overviewOf({ key_context: size(999), waiting: [] })) })
     expect(adopted).toBe(false)
     expect(result.current.keyContexts[DIR]?.total).toBe(50)
-    expect(result.current.overviews[DIR]).toBeUndefined()
     act(() => { adopted = result.current.readFinished(DIR, latest, overviewOf({ waiting: null })) })
     expect(adopted).toBe(true)
     expect(result.current.ledgers[DIR]).toEqual({ waiting: [TIDY] })

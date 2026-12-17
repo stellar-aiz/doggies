@@ -299,8 +299,8 @@ export type DoggiesEnvelope =
         continuation_ready?: boolean
       }
     }
-  // doberman overview（整備欄の読み取り。資料を数えず LLM も使わない、#237）。表示のための sniff は起動しない。
-  | { event: 'overview_completed'; ts: string; level: 'info'; stage: null; payload: import('./doberman').DobermanOverview }
+  // doberman context-proposal --status（整備欄の読み取り。資料を数えず LLM も使わない、#237）。表示のための sniff は起動しない。
+  | { event: 'context_proposal_status'; ts: string; level: 'info'; stage: null; payload: import('./doberman').DobermanContextStatus }
   // doberman patrol --due・--all・--stopped（#3489）: 時期の判定・自動整備の終わり（未了なら level は error）・利用者の停止の記録。
   | { event: 'context_proposal_started'; ts: string; level: 'info'; stage: null; payload: import("./doberman").DobermanProposalStart }
   // doberman context-proposal --dismiss（Issue #120）: 整備カードの「提案を見送る」の結果。

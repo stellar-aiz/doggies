@@ -96,6 +96,10 @@ def test_rejected_file_is_not_touched(tmp_path):
     code, report = run(project)
     assert code == 0
     assert skipped(report) == {"work": "rejected"}
+    code, plan = run(project, "--dry-run")
+    assert code == 0
+    work = next(item for item in plan["skipped"] if item["target"] == "work")
+    assert work["maintenance"] == maintenance.read(project, "work").summary()
     assert broken.read_text(encoding="utf-8") == "---\nunknown: 1\n---\n"
     assert not (project / config_dir("work")).exists()
 
