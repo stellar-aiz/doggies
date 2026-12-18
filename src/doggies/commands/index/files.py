@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import socket
@@ -20,6 +21,7 @@ from doggies.domain.common.tags import read_tag
 
 DB_NAME = "main.sqlite3"
 GUIDE = "MAINTENANCE.md"
+_RECOVERY = "index-recovery.json"
 ROOT = Path(".doggies/index")
 
 
@@ -105,12 +107,15 @@ def read_source(project: Path, path: str, limit: int, *, expected_id: str | None
     return data
 
 
-def _source(project: Path, path: str) -> tuple[str, str, str, str | None]:
+def source_version(project: Path, path: str, stamps: dict | None = None) -> tuple[str, str, str, str | None]:
     parts = _parts(path)
     try:
         with pinned_directory(project, Path(*parts[:-1])) as (directory, fd):
             with _open(directory, fd, parts[-1]) as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if stamps is not None:
+                    info = os.fstat(stream.fileno())
+                    stamps[path] = [info.st_mode, info.st_size, info.st_mtime_ns]
                 object_id = None
                 if parts[:2] == ["1_Communication", "Minutes"] and path.endswith(".md"):
                     stream.seek(0)
@@ -196,6 +201,81 @@ class Publication:
     previous: bytes | None
     guide: bytes
     digests: dict[str, str]
+    scope: tuple[str, ...] = ()
+    expected_stamps: dict | None = None
+    rows_hash: str | None = None
+    expected_image: bytes | None = None
+    versions: dict | None = None
+
+    def verify(self, project: Path, stamps: dict, source) -> None:
+        if self.expected_stamps is not None and stamps != self.expected_stamps:
+            raise Refused("source_changed")
+        for path, digest in self.digests.items():
+            if (
+                self.versions
+                and path in self.versions
+                and self.versions[path][1]
+                and self.versions[path][1] != source(path)[3]
+            ):
+                raise Refused("source_changed")
+            if source(path)[2] != digest or source_version(project, path) != source(path):
+                raise Refused("source_changed")
+
+
+def recover_guide(project: Path, owner: str, image: bytes, approved: str) -> bytes | None:
+    """自動更新中断時だけ旧手順に戻す。手書きの変更や別の公開版には触れない。"""
+    with acquire_index_lock(project, owner), pinned_directory(project, ROOT / owner) as (directory, fd):
+        guide = _read(directory, fd, GUIDE, database.MAX_BYTES)
+        journal = _read(directory, fd, _RECOVERY, 2 * database.MAX_BYTES)
+        if not journal or not guide:
+            return guide
+        entry = json.loads(journal)
+        if not isinstance(entry, dict) or not isinstance(entry.get("previous"), str):
+            raise Refused("version_conflict")
+        if entry.get("image") != _digest(image):
+            return guide
+        previous = entry["previous"].encode()
+        if entry.get("next") != _digest(guide) or _digest(previous) != approved:
+            return guide
+        if _snapshot(directory, fd) != image or _read(directory, fd, GUIDE, database.MAX_BYTES) != guide:
+            raise Refused("version_conflict")
+        records.replace_file(directory, fd, GUIDE, previous)
+        records.unlink(directory, fd, _RECOVERY)
+        return previous
+
+
+def _publish(
+    directory: Path, fd: int, before: bytes | None, guide: bytes | None, publication: Publication | None, image: bytes
+) -> None:
+    # 自動更新では DB が確定するまで旧手順を残す。手動提案では従来どおり新手順から再構築できる。
+    automatic = publication is not None and publication.expected_image is not None
+    if not publication or publication.guide == guide:
+        records.replace_file(directory, fd, DB_NAME, image, check=_component)
+        return
+    if automatic and guide is not None and before is not None:
+        journal = database.encode(
+            {"image": _digest(before), "previous": guide.decode(), "next": _digest(publication.guide)}
+        ).encode()
+        records.replace_file(directory, fd, _RECOVERY, journal)
+    records.replace_file(directory, fd, GUIDE, publication.guide)
+    try:
+        records.replace_file(directory, fd, DB_NAME, image, check=_component)
+    except Exception:
+        if (
+            automatic
+            and guide is not None
+            and _snapshot(directory, fd) == before
+            and _read(directory, fd, GUIDE, database.MAX_BYTES) == publication.guide
+        ):
+            records.replace_file(directory, fd, GUIDE, guide)
+            records.unlink(directory, fd, _RECOVERY)
+        raise
+    if automatic and guide is not None:
+        # すでに公開済み。掃除の失敗で公開失敗とはしない。
+        try:
+            records.unlink(directory, fd, _RECOVERY)
+        except OSError:
+            pass
 
 
 def apply(project: Path, owner: str, request: dict, *, publication: Publication | None = None) -> str:
@@ -205,25 +285,31 @@ def apply(project: Path, owner: str, request: dict, *, publication: Publication 
         before = _snapshot(directory, fd)
         guide = _read(directory, fd, GUIDE, database.MAX_BYTES)
 
+        stamps: dict = {}
+
         @cache
         def source(path: str) -> tuple:
-            return _source(project, path)
+            return source_version(project, path, stamps)
 
+        if publication and publication.expected_image is not None and publication.expected_image != before:
+            raise Refused("version_conflict")
         if publication and publication.previous != guide:
             raise Refused("version_conflict")
         applied = publication.guide if publication else guide
         if applied is not None and len(applied) > database.MAX_BYTES:
             raise Refused("size_limit")
         maintenance = _digest(applied) if applied is not None else None
-        image, version = database.prepare_update(before, owner, request, source, maintenance)
+
+        def tracking_state(name: str) -> dict:
+            state: dict = {"stamps": {p: stamps[p] for p in request["catalog"][name]["sources"]}}
+            if publication and publication.scope:
+                state.update(scope=publication.scope, approved=maintenance, rows_hash=publication.rows_hash)
+            return state
+
+        image, version = database.prepare_update(before, owner, request, source, maintenance, tracking_state)
         if publication:
-            for path, digest in publication.digests.items():
-                if source(path)[2] != digest or _source(project, path)[2] != digest:
-                    raise Refused("source_changed")
+            publication.verify(project, stamps, source)
         if _read(directory, fd, GUIDE, database.MAX_BYTES) != guide or _snapshot(directory, fd) != before:
             raise Refused("version_conflict")
-        # 手順を先に置く。DB の置換失敗時は旧版を保ち、手順のハッシュ差で未反映と分かる。
-        if publication and publication.guide != guide:
-            records.replace_file(directory, fd, GUIDE, publication.guide)
-        records.replace_file(directory, fd, DB_NAME, image, check=_component)
+        _publish(directory, fd, before, guide, publication, image)
         return version

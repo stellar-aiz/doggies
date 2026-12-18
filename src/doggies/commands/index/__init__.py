@@ -9,7 +9,7 @@ from pathlib import Path
 import click
 
 from doggies.commands.doberman.records import JournalError
-from doggies.commands.index import database, files
+from doggies.commands.index import database, files, freshness
 from doggies.commands.index.database import Refused
 from doggies.commands.session_lock import SessionBusy, SessionLockError
 from doggies.domain.common import index_evidence
@@ -39,7 +39,11 @@ def _run(project: Path, operation: str, argument: str | None, **options: str) ->
         return files.cite(project, owner, **options)
     if operation == "apply":
         return {"owner": owner, "version": files.apply(project, owner, _input())}
-    return database.read(files.published(project, owner), owner, operation, argument)
+    image = files.published(project, owner)
+    result = database.read(image, owner, operation, argument)
+    if image and operation in ("catalog", "query", "schema"):
+        result["tables"] = freshness.describe(project, database.tracking(image, owner))
+    return result
 
 
 def _reason(exc: Exception) -> str:

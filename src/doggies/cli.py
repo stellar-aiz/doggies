@@ -1610,17 +1610,27 @@ def doberman_chat(
 @doberman.command("index")
 @click.argument("purpose", required=False)
 @click.option("--source", "paths", multiple=True, help="原本の案件相対パス。複数回指定できます。")
+@click.option("--scope", multiple=True, help="自動更新する案件相対フォルダ。配下の指定原本と同じ拡張子を対象にします。")
+@click.option("--refresh", is_flag=True, help="保存済みの巡回結果で自動更新を再試行します。")
 @click.option("--rebuild", is_flag=True, help="手順書と同じ版の原本から再構築します。")
 @click.option("--worker", is_flag=True, hidden=True)
 @_BACKEND_OPTION
 @_EFFORT_OPTION
 def doberman_index(
-    purpose: str | None, paths: tuple[str, ...], rebuild: bool, worker: bool, backend_name: str | None
+    purpose: str | None,
+    paths: tuple[str, ...],
+    scope: tuple[str, ...],
+    refresh: bool,
+    rebuild: bool,
+    worker: bool,
+    backend_name: str | None,
 ) -> None:
     """現在の案件で目的と対象を指定し、提案を確認して個人索引を作ります。"""
     from doggies.commands.doberman import index_proposal, personal_index
 
-    if rebuild and (purpose or paths):
+    if refresh and (rebuild or purpose or paths or scope or worker):
+        raise click.UsageError("--refresh は単独で指定してください。")
+    if rebuild and (purpose or paths or scope):
         raise click.UsageError("--rebuild と目的・原本の再指定は併用できません。")
     if worker:
         from doggies.services import confinement
@@ -1629,7 +1639,7 @@ def doberman_index(
             raise click.UsageError("内部処理は隔離した子でのみ実行できます。")
         index_proposal.child(Path.cwd(), backend_name)
         return
-    personal_index.run(purpose, paths, rebuild, _resolve_backend(backend_name))
+    personal_index.run(purpose, paths, rebuild, _resolve_backend(backend_name), scope, refresh)
 
 
 @doberman.command("sniff", cls=WireErrorCommand)
@@ -1960,7 +1970,9 @@ def doberman_patrol(
             )
         )
     if due:
-        raise SystemExit(patrol_all.run_due(dir, json_output=json_output))
+        raise SystemExit(
+            patrol_all.run_due(dir, json_output=json_output, backend_name=_resolve_backend(backend_name, dir))
+        )
     if stopped:
         raise SystemExit(patrol_all.run_stopped(dir, json_output=json_output))
     if all_target is not None:

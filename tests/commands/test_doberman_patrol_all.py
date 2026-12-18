@@ -858,7 +858,9 @@ def test_223_ac1_missing_or_invalid_record_is_unchecked(tmp_path, monkeypatch, c
     code, payload = _invoke(tmp_path, "--due")
     assert code == 0 and payload["reason"] == "not_yet" and scans
     assert "checked_at" not in payload and _due_events(tmp_path)[-1]["payload"]["checked_at"] == _NOW.isoformat()
-    assert _check(tmp_path) == {"format": 1, "checked_at": _NOW.isoformat(), "reason": "not_yet"}
+    check = _check(tmp_path)
+    assert check.pop("observation_id")
+    assert check == {"format": 1, "checked_at": _NOW.isoformat(), "reason": "not_yet"}
     if document is not None:
         logs = (tmp_path / ".doggies/logs/doberman").glob("*-patrol-due*/events.jsonl")
         assert any("patrol_check_unreadable" in log.read_text(encoding="utf-8") for log in logs)

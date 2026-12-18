@@ -1,4 +1,4 @@
-"""利用者が指定した1用途の提案・採否・再構築。通常の巡回・対話からは起動しない。"""
+"""利用者が指定した1用途の提案・採否・再構築。巡回時は合意済みの範囲だけを更新する。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 import click
 
 from doggies.commands import approval
-from doggies.commands.doberman import index_proposal, records, tagging
+from doggies.commands.doberman import index_proposal, index_refresh, records, tagging
 from doggies.commands.index import database, files
 from doggies.commands.session_lock import SessionBusy, SessionLockError
 from doggies.domain.doberman.personal_index import Definition, Invalid, Plan, TABLE, VIEW, text
@@ -18,6 +18,8 @@ from doggies.services.runlog import RunLog
 
 _MESSAGES = {
     **tagging.REASON_TEXT,
+    "invalid_scope": "巡回対象のフォルダを指定し、各範囲に原本を含めてください。",
+    "unconfirmed_source": "原本の移動・未同期・削除を確認できません。巡回後に再試行するか、対象を再指定してください。",
     "invalid_sources": "対象を --source で1〜32件指定してください。",
     "unsupported_source": "UTF-8 の md・txt・csv または xlsx を指定してください。",
     "invalid_location": "根拠の位置が原本にないか、提案のキーが重複しています。",
@@ -53,7 +55,20 @@ def _restore(project: Path, guide: bytes | None) -> tuple[Plan, dict]:
         raise Invalid("invalid_guide")
     plan = Plan.restore(guide)
     try:
-        sources, digests = index_proposal.collect(project, tuple(plan.digests))
+        if plan.scope and "book" not in plan.definition.names:
+            # 差分追加を重ねた用途は原本ごとに指定位置だけを復元する。
+            positions: dict = {path: set() for path in plan.digests}
+            for row in plan.proposal["rows"]:
+                if row["source"] not in positions:
+                    raise Invalid("invalid_location")
+                positions[row["source"]].add(row["position"])
+            sources, digests = {}, {}
+            for path, selected in positions.items():
+                values, hashes = index_proposal.collect(project, (path,))
+                digests.update(hashes)
+                sources[path] = {k: v for k, v in values[path].items() if k in selected}
+        else:
+            sources, digests = index_proposal.collect(project, tuple(plan.digests))
     except database.Refused as exc:
         if str(exc) == "source_missing":
             raise Invalid("unrecoverable") from exc
@@ -74,6 +89,7 @@ def _design(project: Path, purpose: str, paths: tuple[str, ...], backend: str, l
 def _confirm(plan: Plan, rows: list[dict[str, str]], guide: bytes | None, *, replace: bool, rebuild: bool) -> None:
     click.echo(f"目的　{plan.purpose}\n回答例　{plan.proposal['example']}\n抽出　{plan.proposal['rule']}")
     click.echo("対象と版　" + database.encode(plan.digests))
+    click.echo(plan.scope_text())
     click.echo(plan.definition.describe())
     for row in rows:
         click.echo(database.encode(row))
@@ -101,7 +117,13 @@ def _can_replace(image: bytes | None, owner: str, names: set[str], guide: bytes 
 
 
 def _execute(
-    project: Path, purpose: str | None, paths: tuple[str, ...], rebuild: bool, backend: str, log: RunLog
+    project: Path,
+    purpose: str | None,
+    paths: tuple[str, ...],
+    rebuild: bool,
+    backend: str,
+    log: RunLog,
+    scope: tuple[str, ...],
 ) -> str:
     if confinement.is_confined():
         raise Invalid("host_only")
@@ -122,6 +144,8 @@ def _execute(
         if not purpose:
             raise Invalid("invalid_purpose")
         plan, sources = _design(project, purpose, paths, backend, log)
+        plan = Plan(plan.purpose, plan.digests, plan.proposal, scope=scope)
+    index_refresh.validate_scope(plan)
     rows = plan.evidence(sources)
     log.event_sync(
         "index_proposed",
@@ -131,23 +155,34 @@ def _execute(
         input_bytes=len(database.encode(sources).encode()),
     )
     _confirm(plan, rows, guide, replace=previous is not None, rebuild=rebuild)
-    request = plan.request(version, rows, previous=previous)
-    if len(database.encode(request).encode()) > database.MAX_BYTES:
-        raise Invalid("input_limit")
-    publication = files.Publication(
-        guide, guide if rebuild and guide is not None else plan.guide(version, previous), plan.digests
-    )
-    new = files.apply(project, owner, request, publication=publication)
+    new = index_refresh.publish(project, owner, plan, version, rows, previous, guide, rebuild=rebuild)
     click.echo(f"公開しました。版 {new}。doggies index schema {TABLE} で定義を確認できます。")
     return "published"
 
 
-def run(purpose: str | None, paths: tuple[str, ...], rebuild: bool, backend: str) -> None:
+def run(
+    purpose: str | None,
+    paths: tuple[str, ...],
+    rebuild: bool,
+    backend: str,
+    scope: tuple[str, ...] = (),
+    refresh: bool = False,
+) -> None:
     project = Path.cwd()
     with RunLog(cwd=project, dog="doberman", run_kind="index") as log:
         reason = None
         try:
-            outcome = _execute(project, purpose, paths, rebuild, backend, log)
+            if refresh:
+                outcome = index_refresh.refresh(project, backend, log)
+                click.echo(
+                    {
+                        "manual": "自動更新の範囲が未設定です。",
+                        "published": "公開しました。",
+                        "unchanged": "変更はありません。",
+                    }[outcome]
+                )
+            else:
+                outcome = _execute(project, purpose, paths, rebuild, backend, log, scope)
         except approval.ApprovalRefused as exc:
             outcome = exc.reason
             if outcome == "declined":

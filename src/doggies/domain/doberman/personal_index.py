@@ -116,6 +116,7 @@ class Plan:
     digests: dict[str, str]
     proposal: dict
     replaces: dict | None = None
+    scope: tuple[str, ...] = ()
 
     @cached_property
     def definition(self) -> Definition:
@@ -136,19 +137,29 @@ class Plan:
             return Definition.parse(old)
         return self.definition
 
+    def scope_text(self) -> str:
+        if not self.scope:
+            return "手動更新"
+        return "巡回時に自動更新（各配下で指定原本と同じ拡張子の新規・訂正資料を含めて AI に渡す）　" + "、".join(
+            self.scope
+        )
+
     def guide(self, version: str, previous: Definition | None) -> bytes:
         """再構築用の宣言には原文・値・実行文を含めず、手書きの追記とは区別する。"""
         spec = {"purpose": self.purpose, "digests": self.digests, "proposal": self.proposal}
+        if self.scope:
+            spec["scope"] = list(self.scope)
         if previous and previous.schema() != self.definition.schema():
             spec["replaces"] = {"version": version, "definition": previous.spec}
         declaration = json.dumps(spec, ensure_ascii=False, separators=(",", ":"))
         return (
             f"# {self.purpose}\n\n"
             f"抽出方法　{self.proposal['rule']}\n\n"
+            f"{self.scope_text()}\n\n"
             f"{self.definition.describe()}\n\n"
             "## 更新と再構築\n\n"
             "原本と下の版を照合して指定位置を読み直す。訂正は原本や共有メモリにも残し、"
-            "原本が変わった場合は対象を再指定して提案を確認する。旧版がない場合は復元できない。\n"
+            "更新範囲や定義を変える場合は対象を再指定して提案を確認する。旧版がない場合は復元できない。\n"
             "同じ版からの再構築には次の1行を使う。追記はこの行の外に残す。\n\n"
             f"{_MARK}\n{declaration}\n"
         ).encode()
@@ -163,7 +174,7 @@ class Plan:
                 raise Invalid("invalid_guide")
             if "replaces" in spec and not isinstance(spec["replaces"], dict):
                 raise Invalid("invalid_guide")
-            plan = cls(purpose, digests, spec["proposal"], spec.get("replaces"))
+            plan = cls(purpose, digests, spec["proposal"], spec.get("replaces"), tuple(spec.get("scope", [])))
             _ = plan.definition
             return plan
         except (ValueError, KeyError, TypeError, RecursionError) as exc:
