@@ -12,3 +12,17 @@
 - `audio_rtp_stats`（`source="webrtc"`、info、#2264）→ 同じ間隔の、受信・デコード段の統計（ブラウザの `inbound-rtp` の区間差分、受信トラックごと）。`total_samples_received`（デコードしたサンプル数。48 kHz なら 48000 で 1 秒）/ `concealed_samples`（欠けを埋めた合成サンプル）/ `packets_lost` / `jitter_buffer_delay` / `track_id` / `wall_seconds`。
 - 録音が会議の時間より短い run は、段ごとに**観測**を書く: `total_samples_received` が `wall_seconds` に見合わない → 受信・デコード段で足りていない / 受信は足りているが `produced_seconds` が `wall_seconds` に足りない → 取り出し段で足りていない（`method="script_processor"` なら描画の時計の遅れ）。CPU の枯渇などの**原因は断定しない**（受信トラックがページで再生されていないときもデコード量は 0 になる）。取り出し段の不足は録音の `incomplete` を変えず、`dropped_seconds` にも入らない（それらは送信の失敗と上限超過だけを表す）。
 - `audio_hook_recovered`（`source="webrtc"`）→ 失敗していた送信が通った。`attempts` が試した回数、`seconds` がその批量の長さ。`audio_hook_error`（`send`）の後にこれが無く `audio_input_status` が途絶え `idle_exit_warning` → `auto_exit_idle` に至った run は「転送が死んだまま戻らなかった」で、無音ではない。
+- `audio_input_device`（`source=onsite`、info、#345）→ listen の開始時に、マイクとして開いた入力機器。`device` に
+  `name` / `index` / `hostapi` / `default_samplerate` / `max_input_channels`、取れなければ `error` に理由。Windows では
+  `microphone_consent` に、マイクのプライバシー設定の値（`Allow` / `Deny`）を取得元（`hive` と `key`）ごとにそのまま
+  載せる（読めなかった取得元は `error` に例外の名前）。値から実際に許可されていたかまでは判定していない。`Deny` が
+  あれば事実として書き、Windows の「設定 → プライバシーとセキュリティ → マイク」を案内する。macOS / Linux では `null`。
+- `audio_input_status` の `peak` は、直近約 1 秒の窓に入ったすべての塊の最大振幅（#345 より前の listen は、1 秒に 1 つの
+  塊だけを見ていた）。
+- `audio_inputs_silent`（`level=warn`、#345）→ マイクにも PC 音声にも `threshold_s`（60）秒続けて音が無く、会議中の
+  画面に「マイクにもPC音声にも音が届いていません」の案内を出した記録。同じ無音の間には 1 回だけ。`ever_active` は
+  それまでにどれかの音源に音があったか、`failed` は取得に失敗していた音源。
+- `audio_recording_all_silent`（`level=warn`、#345）→ 録音全体を通して、どの音源にも音（`peak >= 0.002`）が無かった。
+  議事録は作られるが中身は無い。`sources` の音源ごとに `max_peak` / `frames` / `incomplete` / `failed` がある。
+  `frames` があり `failed=false` なら「無音で録れた」、`failed=true` か `frames=0` なら「録れなかった」で、別の原因。
+  Windows では `shepherd/windows-audio.md` の「無音だった録音の切り分け」で、機器・アプリ・packet の記録から原因を読む。

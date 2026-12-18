@@ -139,6 +139,20 @@ it("#45 録っている対象を音源ごとに持ち、届いていないこと
   expect(result.current.sessions['listen-1'].audioInputs?.remote).toBe('failed')
 })
 
+it("#345 両方の無音の案内は後続の info で消えず、どれかの音源に音が戻ったら下がる", () => {
+  const { result } = renderHook(() => useListenSession(), { wrapper })
+  act(() => result.current.start(startOptions))
+  const event = (kind: string, payload: object, level = 'info') => captured.options!.onEvent({
+    event: kind, payload, ts: 'now', level, stage: null,
+  } as DoggiesEnvelope)
+  act(() => event('audio_inputs_silent', { silent_for_s: 60 }, 'warning'))
+  act(() => event('info', { message: 'audio source: ready' }))
+  act(() => event('audio_input_status', { source: 'onsite', state: 'silent' }))
+  expect(result.current.sessions['listen-1'].audioInputsSilent).toBe(true)
+  act(() => event('audio_input_status', { source: 'remote', state: 'active' }))
+  expect(result.current.sessions['listen-1'].audioInputsSilent).toBe(false)
+})
+
 describe("ListenSessionProvider handleClose", () => {
   it.each([{ code: 7, signal: null }, { code: null, signal: 9 }, { code: null, signal: null }])(
     "#2414 abnormal/unknown close %j retains a failed session even without an error event", (close) => {

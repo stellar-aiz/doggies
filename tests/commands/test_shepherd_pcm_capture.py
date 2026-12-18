@@ -560,3 +560,131 @@ async def test_remote_audio_captured_counts_frames_after_resampling(tmp_path):
     captured, _ = _captured_events(runlog)
     assert sum(c["frames"] for c in captured) == capture.frames == 10100 * 48000 // 44100
     assert captured[-1]["sample_rate"] == 44100
+
+
+@pytest.mark.asyncio
+async def test_signal_meter_reports_the_loudest_chunk_between_reports(monkeypatch):
+    """#345 AC-1: 報告の間の塊だけに音があっても active になり、録音全体の最大振幅にも入る。 # [LOGIC]"""
+    from doggies.commands.shepherd import pcm_capture
+
+    clock = [100.0]
+    monkeypatch.setattr(pcm_capture.time, "monotonic", lambda: clock[0])
+    states: list[tuple[str, float]] = []
+
+    async def on_status(state, peak):
+        states.append((state, peak))
+
+    meter = pcm_capture._SignalMeter(on_status)
+    quiet = struct.pack("<480f", *([0.0] * 480))
+    loud = struct.pack("<480f", *([0.0] * 479 + [0.5]))
+    await meter.add(quiet)  # 最初の塊はすぐ報告する
+    clock[0] = 100.5
+    await meter.add(loud)  # 1 秒たっていないので報告しないが、窓には入る
+    clock[0] = 101.1
+    await meter.add(quiet)
+    assert states == [("silent", 0.0), ("active", pytest.approx(0.5))]
+    assert meter.max_peak == pytest.approx(0.5)
+
+
+class _FakeSoundDevice:
+    def query_devices(self, kind=None):
+        assert kind == "input"
+        return {
+            "name": "マイク配列 (Realtek)",
+            "index": 1,
+            "hostapi": 0,
+            "default_samplerate": 44100.0,
+            "max_input_channels": 2,
+        }
+
+    def query_hostapis(self, index):
+        return {"name": "MME"}
+
+
+class _BrokenSoundDevice:
+    def query_devices(self, kind=None):
+        raise RuntimeError("Error querying device -1")
+
+
+def _runlog_events(run_dir, name):
+    return [
+        json.loads(line)
+        for line in (run_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["event"] == name
+    ]
+
+
+@pytest.mark.parametrize(
+    ("sd", "expected"),
+    [
+        (
+            _FakeSoundDevice(),
+            {
+                "name": "マイク配列 (Realtek)",
+                "index": 1,
+                "hostapi": "MME",
+                "default_samplerate": 44100.0,
+                "max_input_channels": 2,
+            },
+        ),
+        (_BrokenSoundDevice(), {"error": "RuntimeError: Error querying device -1"}),
+    ],
+)
+def test_input_device_is_recorded_or_why_it_could_not_be(tmp_path, monkeypatch, sd, expected):
+    """#345 AC-2: マイクとして開く機器の名前・番号・ホスト API を残す。取れなければ理由を残す。 # [LOGIC]"""
+    from doggies.commands.shepherd import pcm_capture
+
+    consent = [{"hive": "HKCU", "key": "k", "value": "Allow"}]
+    monkeypatch.setattr(pcm_capture, "microphone_consent", lambda: consent)
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
+        pcm_capture._record_input_device(sd)
+    [event] = _runlog_events(runlog.dir, "audio_input_device")
+    assert event["payload"] == {"source": "onsite", "device": expected, "microphone_consent": consent}
+
+
+class _FakeKey:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+class _FakeWinreg:
+    HKEY_LOCAL_MACHINE = "HKLM"
+    HKEY_CURRENT_USER = "HKCU"
+
+    def __init__(self, values):
+        self._values = values
+
+    def OpenKey(self, hive, key):  # noqa: N802 - winreg と同じ名前
+        if (hive, key) not in self._values:
+            raise FileNotFoundError(key)
+        self._current = (hive, key)
+        return _FakeKey()
+
+    def QueryValueEx(self, _handle, name):  # noqa: N802 - winreg と同じ名前
+        assert name == "Value"
+        return self._values[self._current], 1
+
+
+def test_microphone_consent_keeps_each_value_and_source_or_why_it_was_unreadable(monkeypatch):
+    """#345 AC-3: Windows のマイク許可の値を取得元ごとに残し、読めない取得元は理由を残す。判定はしない。 # [LOGIC]"""
+    from doggies.commands.shepherd import pcm_capture
+
+    key = pcm_capture._CONSENT_KEY
+    fake = _FakeWinreg({("HKLM", key): "Allow", ("HKCU", key + r"\NonPackaged"): "Deny"})
+    monkeypatch.setattr(pcm_capture.sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "winreg", fake)
+    assert pcm_capture.microphone_consent() == [
+        {"hive": "HKLM", "key": key, "value": "Allow"},
+        {"hive": "HKCU", "key": key, "error": "FileNotFoundError"},
+        {"hive": "HKCU", "key": key + r"\NonPackaged", "value": "Deny"},
+    ]
+
+
+def test_microphone_consent_is_not_read_off_windows(monkeypatch):
+    from doggies.commands.shepherd import pcm_capture
+
+    monkeypatch.setattr(pcm_capture.sys, "platform", "darwin")
+    assert pcm_capture.microphone_consent() is None

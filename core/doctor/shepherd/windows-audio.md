@@ -8,7 +8,8 @@ Windows の `remote.wav` は、packet を QPC 時刻で壁時計上に置き、�
   （`mode` / `name`）で会議中画面の「PC音声」の横に出る。
   - `mode=process scope=all_apps exclude_pid=N` → プロセス単位のループバック。systap 自身（PID N）以外の
     すべてのアプリの音を、どの再生先に出ていても録る。機器を録らないので、下の `selected` / `switched` /
-    `invalidated` / `switch_failed` は出ず、既定先が変わっても `default_changed` が記録として残るだけ。
+    `invalidated` / `switch_failed` / `default_changed` は出ない（既定先の監視はこの方式では動かない）。
+    既定先の変化は、下の `[systap:sessions]` のまとまりに残る（#345）。
     `[systap:stats] buffer` の `actual_frames=unknown` と `default_period_ms=0.0` はこの方式では取れない値で、異常ではない。
   - `mode=device role=Communications name=… fallback_reason=…` → プロセス単位を開けず（Windows 10 build 20348 より
     前など）、通話用の既定先 1 台を録る方式に戻した。`fallback_reason` が開けなかった理由。この方式では会議アプリが
@@ -105,3 +106,35 @@ Windows の `remote.wav` は、packet を QPC 時刻で壁時計上に置き、�
     `stalls` は滞った回数、`max_deferred_frames` は滞った間にまとめて持った無音の最大の長さ。
 - #3185 より前の run で会議中の文字起こしが ON のとき、文字起こし用 systap の stderr は RunLog に残らない（起動失敗時の末尾だけ）。
   `buffer fallback` などはこの経路では見えないので、保存用（`systap-pcm`）の行で判断する。
+
+### 無音だった録音の切り分け（#345）
+
+マイクも PC 音声も無音だったとき、利用者に機器や設定を聞かずに、次の記録で原因を切り分ける。
+ログで確かめられたことと、ほかの証拠が要ることは分けて書く。
+
+- `audio_capture_diagnostic`（`source=remote`）の `[systap:device] default role=Console|Communications id=… name=…` は、
+  開始時の Windows の既定の再生先とその名前（#345 より前の run は `id` だけ）。
+- `[systap:sessions] at_unix=… defaults=N sessions=N audible=N errors=N` で始まるまとまりは、Windows の既定の機器と、
+  アプリの音のセッションの様子。録音の開始時に 1 回、その後は 30 秒ごとに見て、前回と変わったときだけ出る。
+  録音の終わりにも、変わっていれば 1 回出る。まとまりの中の行は次のとおり。
+  - `[systap:device] default role=… id=… name=… muted=… volume=…` は既定の再生先、`default_input role=…` は既定の録音先
+    （マイク）。`muted=true` や `volume=0.000` はそのままミュート・音量 0 を表す。読めなかった値は `*_error=` に理由が入る。
+  - `[systap:sessions] session process=… pid=… state=active|inactive|expired device=… muted=… volume=… peak=… audible=…`
+    は、どのアプリがどの再生先に音を出していたか。`peak` はその 30 秒の間に 1 秒ごとに読んだメーターの最大値で、
+    `audible=true` は 0.002 以上（`input_state_of` と同じ閾値）。`process_error="system sounds (no process)"` は pid 0 の
+    システム音。
+  - `[systap:sessions] error=…` は、列挙や読み取りに失敗した箇所と理由。失敗した部分は空になるので、無いことを
+    「音が出ていなかった」と読まない。
+- 終了時の `[systap:stats] packets silent_flag=N zero=N nonzero=N` は、WASAPI から受け取った packet を、モノラルにする前に
+  分けた数。`silent_flag` は `AUDCLNT_BUFFERFLAGS_SILENT` 付き、`zero` はフラグなしで全標本が 0、`nonzero` はそれ以外。
+- 切り分けの読み方（`shepherd/audio.md` の `audio_recording_all_silent` から来たときもここを使う）:
+  - 会議アプリ（`ms-teams.exe` など）の `session` が `audible=true` で、その `device` が `default` と違う名前（例:
+    ヘッドセット）→ 会議の音はその機器から出ていた。`mode=process` なら PC 音声に入るはずなので、次の項目を見る。
+    マイクが無音なのは、スピーカーの音をマイクが拾えない状態（ヘッドセットで聞いていた）と読める。
+  - 会議アプリの `session` が `audible=true` なのに `packets` が `zero` と `silent_flag` だけ（`nonzero=0`）→ アプリは音を
+    出していたが、プロセス単位のループバックには 0 で届いた。Windows 側の制約やセキュリティ製品による遮断の疑いが
+    あるが、ログだけでは原因を断定しない。事実として書き、別の Issue で扱う。
+  - 会議アプリの `session` が無い、または `audible=false` のまま → 会議アプリが音を出していなかった（ミュート・音量 0・
+    通話が無い）。`session` の `muted` / `volume` を添える。
+  - `default_input` が `muted=true` または `volume=0.000` → マイクのミュート・音量 0。`audio_input_device`
+    （`shepherd/audio.md`）の機器名と同じ機器かを名前で確かめる（MME の名前は 31 文字で切れる）。

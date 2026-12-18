@@ -6,6 +6,7 @@ import asyncio
 import queue as threadqueue
 import re
 import struct
+import sys
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
@@ -25,6 +26,33 @@ def peak_level(pcm: bytes) -> float:
     if not usable:
         return 0.0
     return float(np.abs(np.frombuffer(pcm, dtype=np.float32, count=usable // 4)).max())
+
+
+class _SignalMeter:
+    """塊ごとの最大振幅を集め、約 1 秒ごとに直近の最大を報告する（#345）。
+
+    報告は約 1 秒に 1 回だが、最大振幅はすべての塊から取る（報告の間の塊だけに音があっても ``active`` に
+    なる）。``join`` の集計（``domain/shepherd/session.py`` の ``_audio_activity_callback``）と同じ考え方。
+    ``max_peak`` は録音全体の最大振幅で、終了時の全編無音の判定（``listen_audio``）に使う。
+    """
+
+    def __init__(self, on_status: Callable[[AudioInputState, float], Awaitable[None]] | None) -> None:
+        self._on_status = on_status
+        self._reported_at: float | None = None
+        self._window = 0.0
+        self.max_peak = 0.0
+
+    async def add(self, pcm: bytes) -> None:
+        peak = peak_level(pcm)
+        self.max_peak = max(self.max_peak, peak)
+        self._window = max(self._window, peak)
+        if self._on_status is None:
+            return
+        now = time.monotonic()
+        if self._reported_at is not None and now - self._reported_at < 1:
+            return
+        window, self._window, self._reported_at = self._window, 0.0, now
+        await self._on_status(input_state_of(window), window)
 
 
 class _CapturedLog:
@@ -73,13 +101,77 @@ class _CapturedLog:
         self._chunks = 0
 
 
+# Windows のマイクのプライバシー設定（「デスクトップ アプリがマイクにアクセスできるようにする」など、#345）。
+# 値（``Allow`` / ``Deny``）と取得元をそのまま残し、実際に許可されているかの判定まではしない。
+_CONSENT_KEY = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+_CONSENT_SOURCES = (
+    ("HKLM", _CONSENT_KEY),
+    ("HKCU", _CONSENT_KEY),
+    ("HKCU", _CONSENT_KEY + r"\NonPackaged"),
+)
+
+
+def microphone_consent() -> list[dict[str, str]] | None:
+    """Windows のマイク許可の値を取得元ごとに返す。Windows 以外は ``None``。
+
+    読めなかった取得元は ``error`` に例外の名前を入れる（キーが無い既定の PC もある）。
+    """
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    hives = {"HKLM": winreg.HKEY_LOCAL_MACHINE, "HKCU": winreg.HKEY_CURRENT_USER}
+    entries: list[dict[str, str]] = []
+    for hive, key in _CONSENT_SOURCES:
+        entry = {"hive": hive, "key": key}
+        try:
+            with winreg.OpenKey(hives[hive], key) as handle:
+                entry["value"] = str(winreg.QueryValueEx(handle, "Value")[0])
+        except OSError as exc:
+            entry["error"] = type(exc).__name__
+        entries.append(entry)
+    return entries
+
+
+def describe_input_device(sd: Any) -> dict[str, Any]:
+    """``sounddevice`` が開く入力機器（既定の入力）の名前・番号・ホスト API・既定の標本化周波数（#345）。"""
+    try:
+        device = sd.query_devices(kind="input")
+        hostapi = sd.query_hostapis(device["hostapi"])["name"]
+        return {
+            "name": device["name"],
+            "index": device["index"],
+            "hostapi": hostapi,
+            "default_samplerate": device["default_samplerate"],
+            "max_input_channels": device["max_input_channels"],
+        }
+    except Exception as exc:  # 観測が録音を止めない。取れなかったことと理由を残す
+        return {"error": f"{type(exc).__name__}: {exc}".rstrip(": ")}
+
+
+def _record_input_device(sd: Any) -> None:
+    """マイクとして開く機器と、Windows のマイク許可の値を RunLog に 1 件残す（#345）。"""
+    runlog = current_runlog()
+    if runlog is None:
+        return
+    try:
+        consent: Any = microphone_consent()
+    except Exception as exc:  # winreg の想定外の失敗も録音は止めない
+        consent = {"error": f"{type(exc).__name__}: {exc}".rstrip(": ")}
+    runlog.event_sync(
+        "audio_input_device",
+        stage="listen",
+        source="onsite",
+        device=describe_input_device(sd),
+        microphone_consent=consent,
+    )
+
+
 class MicrophoneCapture:
     """PortAudio callback は小さな有界キューだけに書き、モデルの処理を待たない。"""
 
     def __init__(self, on_status: Callable[[AudioInputState, float], Awaitable[None]] | None = None) -> None:
-        self._on_status = on_status
-        self._last_status_at = 0.0
-        self._last_status: AudioInputState | None = None
+        self._meter = _SignalMeter(on_status)
         self.started_at: float | None = None
         self.ended_at: float | None = None
         self.frames = 0
@@ -90,6 +182,7 @@ class MicrophoneCapture:
     async def stream(self, queue, stop, ready_event=None):
         import sounddevice as sd
 
+        _record_input_device(sd)
         pending: threadqueue.Queue[tuple[bytes, float]] = threadqueue.Queue(maxsize=50)
         problems: set[str] = set()
 
@@ -138,18 +231,13 @@ class MicrophoneCapture:
             self.ended_at = ended_at
             self._captured.add(self.frames, count, ended_at)
             self.frames += count
-            await self._report_signal(pcm)
+            await self._meter.add(pcm)
             await output.put(pcm)
 
-    async def _report_signal(self, pcm: bytes) -> None:
-        now = time.monotonic()
-        if self._on_status is None or (self._last_status is not None and now - self._last_status_at < 1):
-            return
-        peak = peak_level(pcm)
-        state = input_state_of(peak)
-        self._last_status_at = now
-        self._last_status = state
-        await self._on_status(state, peak)
+    @property
+    def max_peak(self) -> float:
+        """録音全体の最大振幅（#345）。"""
+        return self._meter.max_peak
 
 
 # ``[systap]`` の行のうち録音を不完全にする語と、その行の RunLog の level。欠落・失敗を表す他の
@@ -190,10 +278,8 @@ class SystemPCMCapture:
         on_status: Callable[[AudioInputState, float], Awaitable[None]] | None = None,
         on_target: Callable[[AudioCaptureMode, str | None], None] | None = None,
     ) -> None:
-        self._on_status = on_status
+        self._meter = _SignalMeter(on_status)
         self._on_target = on_target
-        self._last_status_at = 0.0
-        self._last_status: AudioInputState | None = None
         self.started_at: float | None = None
         self.ended_at: float | None = None
         self.frames = 0
@@ -317,7 +403,7 @@ class SystemPCMCapture:
                 if self.started_at is None:
                     self.started_at = timestamp - count / rate
                 self.ended_at = timestamp
-                await self._report_signal(data)
+                await self._meter.add(data)
                 if rate != 48000:
                     samples = struct.unpack(f"<{count}f", data)
                     end = (input_frames + count) * 48000 // rate
@@ -335,12 +421,7 @@ class SystemPCMCapture:
         finally:
             self._captured.flush()  # 停止・エラー・取り消しでも書きかけの区間を残す（#101）
 
-    async def _report_signal(self, pcm: bytes) -> None:
-        now = time.monotonic()
-        if self._on_status is None or (self._last_status is not None and now - self._last_status_at < 1):
-            return
-        peak = peak_level(pcm)
-        state = input_state_of(peak)
-        self._last_status_at = now
-        self._last_status = state
-        await self._on_status(state, peak)
+    @property
+    def max_peak(self) -> float:
+        """録音全体の最大振幅（#345）。"""
+        return self._meter.max_peak

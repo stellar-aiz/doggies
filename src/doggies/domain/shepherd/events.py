@@ -374,6 +374,23 @@ class RemoteAudioMissing:
     silent_for_s: float
 
 
+@dataclass
+class AudioInputsSilent:
+    """マイクにも PC 音声にも、``silent_for_s`` 秒続けて音が無い（#345）。
+
+    ヘッドセットで聞いている・マイクがミュート・会議の音が録れていない疑いを会議中に知らせる。
+    どちらかに音が戻るまで、同じ無音の間には 1 回だけ出す。
+    """
+
+    silent_for_s: float
+
+
+AUDIO_INPUTS_SILENT_MESSAGE = (
+    "マイクにもPC音声にも音が届いていません。マイクのミュートと、会議の音がこの PC から出ているか"
+    "（ヘッドセットで聞いていないか）を確認してください"
+)
+
+
 def audio_capture_target_label(mode: AudioCaptureMode, name: str | None) -> str:
     """録っている対象の表示名（TUI 用。desktop の ``audioTargetLabel`` と同じ語）。"""
     if mode == "process":
@@ -496,6 +513,7 @@ ShepherdEvent = Union[
     AudioCaptureFailed,
     AudioCaptureTarget,
     RemoteAudioMissing,
+    AudioInputsSilent,
 ]
 
 
