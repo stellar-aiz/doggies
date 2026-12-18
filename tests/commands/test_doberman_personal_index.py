@@ -656,3 +656,85 @@ def test_301_ac6_manual_edit_during_extraction(project, monkeypatch):
     monkeypatch.setattr(index_proposal, "propose", edit)
     assert "version_conflict" in invoke("--refresh", ok=False)
     assert query("SELECT DISTINCT label FROM personal_evidence") == [["手修正"]]
+
+
+def test_301_observation_write_failure(project, tmp_path, monkeypatch):
+    from doggies.commands.doberman import patrol_all
+    from doggies.commands.index import freshness
+    from tests.commands.test_doberman_patrol_all import _invoke
+
+    invoke(*ARGS, *SCOPE)
+    observe()
+    before = DB.read_bytes()
+    original = files.records.publish_document
+
+    def fail(root, folder, name, value, **kwargs):
+        if name == freshness.OBSERVATION:
+            raise PermissionError()
+        original(root, folder, name, value, **kwargs)
+
+    monkeypatch.setattr(files.records, "publish_document", fail)
+    monkeypatch.setattr(patrol_all, "_changed", lambda *a: False)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
+    assert tables()["personal_evidence"]["freshness"] == "unknown"
+    assert "unconfirmed_source" in invoke("--refresh", ok=False)
+    assert DB.read_bytes() == before
+
+
+def test_301_incremental_after_32_sources(project, monkeypatch):
+    project.update(location_proposal())
+    args = ["資料の所在", "--scope", "1_Communication/Minutes", "--source", MINUTES]
+    for n in range(31):
+        path = f"1_Communication/Minutes/{n}.md"
+        Path(path).write_text(f"提案 {n}")
+        project["rows"].append(dict(source=path, position="L1", label="", unit=""))
+        args.extend(["--source", path])
+    invoke(*args)
+    new = "1_Communication/Minutes/追加.md"
+    Path(new).write_text("追加の提案")
+    observe()
+    calls = []
+
+    def propose(root, backend, prompt, log):
+        calls.append(json.loads(prompt))
+        return {**project, "rows": [dict(source=new, position="L1", label="", unit="")]}
+
+    monkeypatch.setattr(index_proposal, "propose", propose)
+    invoke("--refresh")
+    assert len(calls) == 1 and list(calls[0]["資料"]) == [new] and "前回" not in calls[0]
+    rows = query("SELECT * FROM personal_evidence ORDER BY source")
+    assert len(rows) == 33
+    DB.unlink()
+    invoke("--rebuild")
+    assert query("SELECT * FROM personal_evidence ORDER BY source") == rows
+
+
+@pytest.mark.parametrize("manual", [True, False])
+def test_301_interrupted_guide(project, monkeypatch, manual):
+    invoke(*ARGS, *SCOPE)
+    old = DB.read_bytes()
+    write_book(NEW, 188)
+    observe()
+    original = files.records.replace_file
+
+    def crash(directory, fd, name, data, **kwargs):
+        if name == files.DB_NAME:
+            raise SystemExit(77)
+        original(directory, fd, name, data, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files.records, "replace_file", crash)
+        result = CliRunner().invoke(cli, ["doberman", "index", "--refresh"])
+        assert result.exit_code == 77
+    assert DB.read_bytes() == old and "未反映" in invoke()
+    if manual:
+        edited = GUIDE.read_bytes() + b"\n# note"
+        GUIDE.write_bytes(edited)
+        assert "name_conflict" in invoke("--refresh", ok=False)
+        assert GUIDE.read_bytes() == edited and DB.read_bytes() == old
+    else:
+        invoke("--refresh")
+        assert query("SELECT value FROM personal_evidence WHERE label='訂正'") == [["188"]]
+        assert "未反映" not in invoke()
+        assert not (FOLDER / "index-recovery.json").exists()

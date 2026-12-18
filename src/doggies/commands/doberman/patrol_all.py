@@ -51,7 +51,7 @@ LEDGER_RELDIR = Path(".doggies") / "doberman"
 LEDGER_NAME = "patrol.json"
 DUE_REASONS = frozenset(("first", "changed", "resume"))
 #: 案件に戻ったときの確認の記録（#223）。整備の台帳 ``patrol.json`` は実行ごとに作り直し子も丸ごと書くので、別に置く。
-CHECK_NAME = "patrol-check.json"
+CHECK_NAME = freshness.CHECK
 #: 変更なしを確認してから、戻っても入力を調べ直さない間隔（#223）。
 RECHECK = timedelta(minutes=60)
 #: 入力を調べ終えた判定の理由。どれでも確認日時を記録し、``not_yet`` か、変更ありの確認を自動整備が片付けた
@@ -208,14 +208,17 @@ class _Observation:
             self.unreadable.add(target)
         return _changed(self.project, self.log, target, current)
 
-    def save_files(self, when: str) -> bool:
+    def save_files(self, when: str, *, ready: bool) -> bool:
         """変更検知用の前回成功分とは別に、読取不能も含む今回の観測を共有する。"""
         try:
+            check = records.read_document(self.project, LEDGER_RELDIR, CHECK_NAME) or {}
             records.publish_document(
                 self.project,
                 LEDGER_RELDIR,
                 freshness.OBSERVATION,
                 {
+                    "observation_id": check.get("observation_id"),
+                    "ready": ready,
                     "checked_at": when,
                     "files": {
                         p: v
@@ -226,7 +229,7 @@ class _Observation:
                 },
             )
             return True
-        except (OSError, SessionLockError, records.JournalError) as exc:
+        except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
             self.log.event_sync("index_finished", stage="index", outcome="refused", reason=type(exc).__name__)
             return False
 
@@ -268,7 +271,8 @@ def _check_proposals(project: Path, log: RunLog) -> dict:
 
 def _publish_check(project: Path, log: RunLog, check: _Check) -> bool:
     """確認を記録の形にして書く（``age`` は保存しない）。書けなければ理由を残して ``False``。"""
-    document = {"format": 1, "checked_at": check.checked_at, "reason": check.reason}
+    # 同じ秒に再確認しても、前回の観測を今回の結果として使わない。
+    document = {"format": 1, "checked_at": check.checked_at, "reason": check.reason, "observation_id": uuid.uuid4().hex}
     document |= {key: value for key in ("check_id", "settled_by") if (value := getattr(check, key)) is not None}
     try:
         records.publish_document(project, LEDGER_RELDIR, CHECK_NAME, document)
@@ -419,10 +423,11 @@ def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
                 reason, _ = _plan(project, log, last, observation)
                 saved = reason == RECENTLY_CHECKED
                 if reason in CHECKED_REASONS:
-                    saved = observation.save_files(_stamp(now))
                     proposal = _check_proposals(project, log)
                 if proposal is None or proposal["status"] != "failed":
                     recorded = observation.record(now, reason)
+                if reason in CHECKED_REASONS:
+                    saved = observation.save_files(_stamp(now), ready=bool(recorded and reason == "not_yet"))
         except SessionBusy:
             last = _read(project, log)
             observation = _Observation.load(project, log, now, ledger_readable=False)
@@ -684,11 +689,11 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
                     if snapshot is not None:
                         observation.snapshots[target] = snapshot
                 clean = (
-                    observation.save_files(when)
-                    and readable
+                    readable
                     and not observation.unreadable
                     and all(patrol_sources.UNREADABLE not in snap.values() for snap in observation.snapshots.values())
                 )
+                clean = observation.save_files(when, ready=clean) and clean
         if auto and clean:
             index_refresh.automatic(project, backend_name, log)
         return result

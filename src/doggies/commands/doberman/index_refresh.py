@@ -42,6 +42,7 @@ def publish(
     rebuild: bool = False,
     stamps: dict | None = None,
     image: bytes | None = None,
+    versions: dict | None = None,
 ) -> str:
     request = plan.request(version, rows, previous=previous)
     if len(database.encode(request).encode()) > database.MAX_BYTES:
@@ -55,6 +56,7 @@ def publish(
         stamps,
         signature,
         image,
+        versions,
     )
     return files.apply(project, owner, request, publication=publication)
 
@@ -88,6 +90,22 @@ def _relocate(project: Path, plan: Plan, versions: dict, digests: dict) -> Plan:
     )
 
 
+def _propose(project: Path, backend: str, log: RunLog, plan: Plan, sources: dict, *, additions: bool) -> dict:
+    prompt = database.encode(
+        {
+            "目的": plan.purpose,
+            "資料": sources,
+            "固定定義": plan.proposal["definition"],
+            "固定条件": plan.proposal["rule"],
+            **({"追加分のみ": True} if additions else {"前回": plan.proposal["rows"]}),
+        }
+    ).encode()
+    proposal = index_proposal.propose(project, backend, prompt, log)
+    if any(proposal.get(k) != plan.proposal[k] for k in ("rule", "definition")):
+        raise Invalid("name_conflict")
+    return proposal
+
+
 def _extract(project: Path, backend: str, log: RunLog, plan: Plan, sources: dict, digests: dict) -> Plan:
     if plan.digests == digests:
         return plan
@@ -95,18 +113,7 @@ def _extract(project: Path, backend: str, log: RunLog, plan: Plan, sources: dict
     for row in old_rows:
         if (book := row.get("book")) and plan.digests[book] != digests[book]:
             raise Invalid("unrecoverable")
-    prompt = database.encode(
-        {
-            "目的": plan.purpose,
-            "資料": sources,
-            "固定定義": plan.proposal["definition"],
-            "固定条件": plan.proposal["rule"],
-            "前回": old_rows,
-        }
-    ).encode()
-    proposal = index_proposal.propose(project, backend, prompt, log)
-    if any(proposal.get(k) != plan.proposal[k] for k in ("rule", "definition")):
-        raise Invalid("name_conflict")
+    proposal = _propose(project, backend, log, plan, sources, additions=False)
     updated = replace(plan, proposal=proposal, digests=digests)
     _ = updated.definition
 
@@ -124,17 +131,57 @@ def _extract(project: Path, backend: str, log: RunLog, plan: Plan, sources: dict
     return updated
 
 
-def _verify(image: bytes, owner: str, plan: Plan, state: dict) -> tuple[str, dict]:
+def _verify(image: bytes, owner: str, plan: Plan, state: dict) -> tuple[str, dict, list]:
     snapshot = database.read(image, owner, "schema")
     if any(snapshot["schema"].get(k) != v for k, v in plan.definition.schema().items()):
         raise Invalid("name_conflict")
-    if _hash(database.read(image, owner, "query", f"SELECT * FROM {TABLE}")["rows"]) != state["rows_hash"]:
+    current = database.read(image, owner, "query", f"SELECT * FROM {TABLE}")
+    if _hash(current["rows"]) != state["rows_hash"]:
         raise Invalid("name_conflict")
     version = snapshot["version"]
     versions = database.source_versions(image, owner, TABLE, version)
     if plan.digests != {p: v[0] for p, v in versions.items()}:
         raise Invalid("name_conflict")
-    return version, versions
+    return version, versions, [dict(zip(current["columns"], row, strict=True)) for row in current["rows"]]
+
+
+def _update_rows(
+    project: Path, backend: str, log: RunLog, plan: Plan, diff: freshness.Difference, versions: dict, previous: list
+) -> tuple[Plan, list]:
+    """単独の資料で完結する追加だけを分ける。既存の出典・タグ・版も公開前に照合する。"""
+    if "book" not in plan.definition.names and not diff.missing and plan.digests.keys().isdisjoint(diff.pending):
+        sources, added = index_proposal.collect(project, tuple(diff.pending))
+        proposal = _propose(project, backend, log, plan, sources, additions=True)
+        delta = replace(plan, digests=added, proposal=proposal)
+        rows = delta.evidence(sources)
+        combined = {**plan.proposal, "rows": plan.proposal["rows"] + proposal["rows"]}
+        return replace(plan, proposal=combined, digests=plan.digests | added), previous + rows
+    sources, digests = index_proposal.collect(project, tuple(sorted(diff.current)))
+    moved = _relocate(project, plan, versions, digests)
+    updated = _extract(project, backend, log, moved, sources, digests)
+    return updated, updated.evidence(sources)
+
+
+def _approved_plan(states: dict, guide: bytes | None) -> Plan | None:
+    state = states.get(TABLE, {})
+    if not guide and state.get("scope"):
+        raise Invalid("name_conflict")
+    if not guide or not state.get("scope"):
+        if guide and TABLE in states and Plan.restore(guide).scope:
+            raise Invalid("name_conflict")
+        return None
+    if state["approved"] != sha256(guide).hexdigest() or states.get(VIEW) != state:
+        raise Invalid("name_conflict")
+    plan = Plan.restore(guide)
+    validate_scope(plan)
+    canonical = (
+        plan.guide("", None)
+        if not plan.replaces
+        else plan.guide(plan.replaces["version"], plan.published_definition(plan.replaces["version"]))
+    )
+    if list(plan.scope) != state["scope"] or canonical != guide:
+        raise Invalid("name_conflict")
+    return plan
 
 
 def refresh(project: Path, backend: str, log: RunLog) -> str:
@@ -147,34 +194,31 @@ def refresh(project: Path, backend: str, log: RunLog) -> str:
     states = database.tracking(image, owner)
     state = states.get(TABLE, {})
     guide = files.read_guide(project, owner)
-    if not guide and state.get("scope"):
-        raise Invalid("name_conflict")
-    if not guide or not state.get("scope"):
-        if guide and TABLE in states and Plan.restore(guide).scope:
-            raise Invalid("name_conflict")
+    if guide and state.get("approved") and state["approved"] != sha256(guide).hexdigest():
+        guide = files.recover_guide(project, owner, image, state["approved"])
+    plan = _approved_plan(states, guide)
+    if plan is None:
         return "manual"
-    if state["approved"] != sha256(guide).hexdigest() or states.get(VIEW) != state:
-        raise Invalid("name_conflict")
-    plan = Plan.restore(guide)
-    validate_scope(plan)
-    canonical = (
-        plan.guide("", None)
-        if not plan.replaces
-        else plan.guide(plan.replaces["version"], plan.published_definition(plan.replaces["version"]))
-    )
-    if list(plan.scope) != state["scope"] or canonical != guide:
-        raise Invalid("name_conflict")
-    diff = freshness.compare(state, freshness.load(project))
-    if diff.incomplete or (diff.missing and not diff.pending):
+    observation = freshness.load(project)
+    diff = freshness.compare(state, observation)
+    if not observation.get("ready", True) or diff.incomplete or (diff.missing and not diff.pending):
         raise Invalid("unconfirmed_source")
     if not diff.pending:
         return "unchanged"
-    version, versions = _verify(image, owner, plan, state)
-    sources, digests = index_proposal.collect(project, tuple(sorted(diff.current)))
-    moved = _relocate(project, plan, versions, digests)
-    updated = _extract(project, backend, log, moved, sources, digests)
-    rows = updated.evidence(sources)
-    publish(project, owner, updated, version, rows, plan.definition, guide, stamps=diff.current, image=image)
+    version, versions, previous = _verify(image, owner, plan, state)
+    updated, rows = _update_rows(project, backend, log, plan, diff, versions, previous)
+    publish(
+        project,
+        owner,
+        updated,
+        version,
+        rows,
+        plan.definition,
+        guide,
+        stamps=diff.current,
+        image=image,
+        versions=versions,
+    )
     return "published"
 
 

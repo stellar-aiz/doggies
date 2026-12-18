@@ -9,6 +9,7 @@ from doggies.commands.doberman import records
 from doggies.commands.session_lock import SessionLockError
 
 DIRECTORY = Path(".doggies/doberman")
+CHECK = "patrol-check.json"
 OBSERVATION = "index-observation.json"
 
 
@@ -16,7 +17,11 @@ def load(project: Path) -> dict:
     try:
         data = records.read_document(project, DIRECTORY, OBSERVATION)
         if data and isinstance(data.get("checked_at"), str) and isinstance(data.get("files"), dict):
-            return data
+            check = records.read_document(project, DIRECTORY, CHECK) or {}
+            if check and not check.get("observation_id"):
+                return {}
+            if data.get("observation_id") == check.get("observation_id"):
+                return data
     except (ValueError, OSError, SessionLockError, records.JournalError):
         pass
     return {}

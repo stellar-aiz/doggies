@@ -55,7 +55,20 @@ def _restore(project: Path, guide: bytes | None) -> tuple[Plan, dict]:
         raise Invalid("invalid_guide")
     plan = Plan.restore(guide)
     try:
-        sources, digests = index_proposal.collect(project, tuple(plan.digests))
+        if plan.scope and "book" not in plan.definition.names:
+            # 差分追加を重ねた用途は原本ごとに指定位置だけを復元する。
+            positions: dict = {path: set() for path in plan.digests}
+            for row in plan.proposal["rows"]:
+                if row["source"] not in positions:
+                    raise Invalid("invalid_location")
+                positions[row["source"]].add(row["position"])
+            sources, digests = {}, {}
+            for path, selected in positions.items():
+                values, hashes = index_proposal.collect(project, (path,))
+                digests.update(hashes)
+                sources[path] = {k: v for k, v in values[path].items() if k in selected}
+        else:
+            sources, digests = index_proposal.collect(project, tuple(plan.digests))
     except database.Refused as exc:
         if str(exc) == "source_missing":
             raise Invalid("unrecoverable") from exc
