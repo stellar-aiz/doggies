@@ -70,7 +70,7 @@ def test_stdio_mcp_and_inprocess_operations_share_scope(tmp_path: Path) -> None:
         "minutes_read",
         "memory",
         "work_find",
-        "data_read",
+        "document_read",
         "maintenance",
     }
     denied = _dispatch(
@@ -97,7 +97,7 @@ def test_stdio_mcp_and_inprocess_operations_share_scope(tmp_path: Path) -> None:
         "minutes_read",
         "memory",
         "work_find",
-        "data_read",
+        "document_read",
         "maintenance",
     ]
     assert [tool.name for tool in build_tools(tmp_path)] == [
@@ -106,7 +106,7 @@ def test_stdio_mcp_and_inprocess_operations_share_scope(tmp_path: Path) -> None:
         "minutes_read",
         "memory",
         "work_find",
-        "data_read",
+        "document_read",
         "maintenance",
     ]
 
