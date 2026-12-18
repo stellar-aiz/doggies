@@ -48,11 +48,15 @@ impl PacketKinds {
 fn all_zero(raw: &[u8], encoding: Encoding) -> bool {
     match encoding {
         Encoding::F32 => raw
-            .chunks_exact(4)
-            .all(|s| f32::from_le_bytes([s[0], s[1], s[2], s[3]]) == 0.0),
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|s| f32::from_le_bytes(*s) == 0.0),
         Encoding::I16 => raw
-            .chunks_exact(2)
-            .all(|s| i16::from_le_bytes([s[0], s[1]]) == 0),
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|s| i16::from_le_bytes(*s) == 0),
     }
 }
 
