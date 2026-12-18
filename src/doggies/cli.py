@@ -1738,7 +1738,7 @@ def doberman_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
 
 
 #: ``patrol`` の実行内容を決める指定（1 つだけ）→ 併せて使える指定（Issue #334）。ここに無い組み合わせは何も
-#: 書く前に拒否する。``--check-id`` は ``--auto`` だけ（下で別に見る）。
+#: 書く前に拒否する（``_patrol_mode``）。``--check-id`` は ``--auto`` だけ。
 _PATROL_MODES: dict[str, tuple[str, ...]] = {
     "--all": (),
     "--sniff": ("--target", "--progress"),

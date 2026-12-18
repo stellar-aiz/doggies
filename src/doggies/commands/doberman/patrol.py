@@ -59,8 +59,8 @@ host で動き、子を起こさない）。host が子の前に移して ``--bu
 行う ``patrol_target``（Desktop が使ってきた ``tag --limit 0`` と同じ処理）を呼ぶので、移動もタグの補完もせず、LLM も
 子も起こさない。タグに書くのは、写しに残った同じ ID の付け直し（``tags.reissue_ids``）だけ。これを省くと、作り直した
 目次に同じ ID が 2 か所載り、次からどちらが元かを決められなくなる。``MAINTENANCE.md`` の拒否・対象フォルダが無い
-ときの扱いは整備と同じ。1 つの目次を書けなくても
-例外が出ても残りを続け、目次ごとの結果（``failed`` 付き）を 1 行の ``patrol_index_completed`` で返す。ルーチンの
+ときの扱いは整備と同じ。1 つの目次を書けなくても、例外が出ても残りを続け、目次ごとの結果（``failed`` 付き）を
+1 行の ``patrol_index_completed`` で返す。ルーチンの
 目次は作業の回が作るが、作業の目次を作れなかったときは単独で作り直す。``--all`` の案件のロックは取らない
 （1 対象の ``patrol``・``tag``・``bury`` と同じ。目次は派生物で、置き換えは 1 ファイルずつ）。run_kind は
 ``patrol-index`` で、``patrol_index_started``・``patrol_index_target_failed``・``patrol_index_completed`` を残す。
@@ -519,15 +519,15 @@ def run_index(dir: str, *, json_output: bool = False) -> int:
                     )
                 settle("routine", routines)
         failed = [item["target"] for item in indexes if item["failed"]]
+        level = "error" if failed else "info"
         log.event_sync(
             "patrol_index_completed",
             stage="patrol",
-            level="error" if failed else "info",
+            level=level,
             failed=failed,
             outcomes=[f"{item['target']}:{item['outcome']}" for item in indexes],
         )
     if json_output:
-        level = "error" if failed else "info"
         envelope = event_handlers.envelope("patrol_index_completed", {"indexes": indexes}, level=level)
         event_handlers.write_jsonl_line(sys.stdout, envelope)
         return int(bool(failed))
