@@ -160,3 +160,23 @@ describe("ShepherdPane の PC音声の録音対象と案内（#45）", () => {
     expect(screen.queryByRole("alert")).toBeNull()
   })
 })
+
+describe("ShepherdPane の両方の無音の案内（#345）", () => {
+  it("マイクにも PC 音声にも音が無いとき、ミュートとヘッドセットを確かめる案内を出し、statusLine があっても残す", () => {
+    sessionMock.current = liveSession({
+      audioInputs: { onsite: "silent", remote: "silent" },
+      audioInputsSilent: true,
+      statusLine: "audio source: ready",
+    })
+    renderPane()
+    expect(screen.getByTestId("audio-inputs-silent").textContent).toBe(
+      "マイクにもPC音声にも音が届いていません。マイクのミュートと、会議の音がこの PC から出ているか（ヘッドセットで聞いていないか）を確認してください"
+    )
+  })
+
+  it("案内が下がっていれば何も出さない", () => {
+    sessionMock.current = liveSession({ audioInputs: { onsite: "active", remote: "silent" }, audioInputsSilent: false })
+    renderPane()
+    expect(screen.queryByTestId("audio-inputs-silent")).toBeNull()
+  })
+})

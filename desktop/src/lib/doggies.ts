@@ -440,6 +440,8 @@ export type DoggiesEnvelope =
   // マイクに音があるのに PC 音声が届かないときの案内。
   | { event: 'audio_capture_target'; ts: string; level: 'info'; stage: null; payload: AudioCaptureTarget & { source: string } }
   | { event: 'remote_audio_missing'; ts: string; level: 'warning'; stage: null; payload: AudioCaptureTarget & { source: string; silent_for_s: number } }
+  // #345（PROTOCOL_VERSION 9）: マイクにも PC 音声にも、続けて音が無い。
+  | { event: 'audio_inputs_silent'; ts: string; level: 'warning'; stage: null; payload: { silent_for_s: number } }
   | { event: 'spine_failed'; ts: string; level: 'warning'; stage: null; payload: { spine: string; error: string } }
   | { event: 'bot_joined'; ts: string; level: 'info'; stage: null; payload: { provider: string } }
   // session_ts は議事録のあとに post-meeting-extras を起動するときの鍵（#2544）。

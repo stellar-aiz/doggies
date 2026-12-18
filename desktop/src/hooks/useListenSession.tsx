@@ -44,6 +44,8 @@ export type ListenSession = {
   audioFailures?: Record<string, string>
   /** 音源ごとに録っている対象（#45。Windows の PC 音声だけが届く）。 */
   audioTargets?: Record<string, AudioCaptureTarget>
+  /** マイクにも PC 音声にも続けて音が無い（#345）。どれかの音源に音が戻るまで出す。 */
+  audioInputsSilent?: boolean
   liveRecognition?: 'waiting' | 'receiving' | 'failed'
   liveRecognitionFailedSource?: string | null
   postStep?: 'recording' | 'transcription' | 'minutes' | 'done'

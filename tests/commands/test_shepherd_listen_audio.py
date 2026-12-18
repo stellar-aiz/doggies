@@ -406,3 +406,106 @@ async def test_listen_stop_with_remote_backlog_marks_remote_incomplete_and_mixes
     (dropped,) = [e["payload"] for e in events if e["event"] == "audio_queue_dropped"]
     assert dropped["path"] == str(tmp_path / "remote.wav")
     assert dropped["dropped"] > 0
+
+
+@pytest.mark.parametrize(
+    ("now", "active_at", "expected"),
+    [
+        (1060.0, None, 60.0),  # 録音を始めてから 60 秒、どの音源にも音が無い
+        (1059.0, None, None),  # まだ 60 秒たっていない
+        (1100.0, 1050.0, None),  # 50 秒前にどれかの音源に音があった
+        (1110.0, 1050.0, 60.0),  # 最後に音があってから 60 秒
+    ],
+)
+def test_inputs_silent_counts_from_the_last_audio_or_the_start(now, active_at, expected):
+    """#345 AC-6: どの音源にも 60 秒続けて音が無いときだけ案内に当たる。 # [LOGIC]"""
+    assert la.inputs_silent_for(now, 1000.0, active_at) == expected
+
+
+@pytest.mark.asyncio
+async def test_inputs_silent_is_reported_once_per_silent_stretch_and_logged(tmp_path, monkeypatch):
+    """#345 AC-6: 両方の無音の案内は無音の間ごとに 1 回出て RunLog に 1 件残る。音が戻ると次に備える。 # [LOGIC]"""
+    import json
+
+    from doggies.domain.shepherd import events as ev
+
+    events: asyncio.Queue = asyncio.Queue()
+    source = la.ListenAudioSource(tmp_path, events=events)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(la.time, "monotonic", lambda: clock["now"])
+
+    async def settle():
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
+        watcher = asyncio.create_task(source._watch_silence(1000.0, interval_s=0))
+        try:
+            clock["now"] = 1030.0
+            await source._report("onsite", "silent", 0.0)
+            await settle()
+            clock["now"] = 1061.0
+            await settle()
+            clock["now"] = 1090.0  # 同じ無音の間なので 2 回目は出ない
+            await settle()
+            await source._report("remote", "active", 0.3)  # PC 音声に音が戻った
+            await settle()
+            clock["now"] = 1120.0  # 戻ってから 30 秒は出ない
+            await settle()
+            clock["now"] = 1150.0
+            await settle()
+        finally:
+            watcher.cancel()
+    seen = []
+    while not events.empty():
+        seen.append(events.get_nowait())
+    assert [e for e in seen if isinstance(e, ev.AudioInputsSilent)] == [
+        ev.AudioInputsSilent(silent_for_s=61.0),
+        ev.AudioInputsSilent(silent_for_s=60.0),
+    ]
+    logged = [
+        json.loads(raw)
+        for raw in runlog.events_path.read_text(encoding="utf-8").splitlines()
+        if json.loads(raw)["event"] == "audio_inputs_silent"
+    ]
+    assert [e["level"] for e in logged] == ["warn", "warn"]
+    assert logged[0]["payload"] == {"silent_for_s": 61.0, "threshold_s": 60.0, "ever_active": False, "failed": []}
+    assert logged[1]["payload"]["ever_active"] is True
+
+
+class _PeakCapture:
+    def __init__(self, max_peak, frames=48000, incomplete=False):
+        self.max_peak = max_peak
+        self.frames = frames
+        self.incomplete = incomplete
+
+
+@pytest.mark.parametrize(
+    ("onsite", "remote", "logged"),
+    [
+        (0.00009, 0.0, True),  # 両方とも全編で無音（今回の PC A の形）
+        (0.3, 0.0, False),  # マイクには音がある
+        (0.0, 0.01, False),  # PC 音声には音がある
+    ],
+)
+def test_recording_all_silent_is_logged_only_when_no_source_ever_had_audio(tmp_path, onsite, remote, logged):
+    """#345 AC-6: 全編を通してどの音源にも音が無いときだけ警告を 1 件残す。音源ごとの状態を添える。 # [LOGIC]"""
+    import json
+
+    source = la.ListenAudioSource(tmp_path)
+    source._captures = {"onsite": _PeakCapture(onsite), "remote": _PeakCapture(remote, incomplete=True)}
+    source._failed.add("remote")
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
+        source._record_all_silent()
+    path = runlog.events_path
+    records = [json.loads(raw) for raw in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+    silent = [e for e in records if e["event"] == "audio_recording_all_silent"]
+    if not logged:
+        assert silent == []
+        return
+    [event] = silent
+    assert event["level"] == "warn"
+    assert event["payload"]["sources"] == {
+        "onsite": {"max_peak": 9e-05, "frames": 48000, "incomplete": False, "failed": False},
+        "remote": {"max_peak": 0.0, "frames": 48000, "incomplete": True, "failed": True},
+    }

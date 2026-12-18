@@ -1574,6 +1574,12 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
               {renderUiMessage(uiMessage("{{value0}}を取得できていません: {{value1}}", { value0: uiT(audioSourceLabel(source)), value1: reason }))}
             </Notice>
           ))}
+          {/* マイクにも PC 音声にも続けて音が無い（#345）。文言は Core の AUDIO_INPUTS_SILENT_MESSAGE と同じ。 */}
+          {session.audioInputsSilent && (
+            <div data-testid="audio-inputs-silent">
+              <Notice role="alert">{uiT("マイクにもPC音声にも音が届いていません。マイクのミュートと、会議の音がこの PC から出ているか（ヘッドセットで聞いていないか）を確認してください")}</Notice>
+            </div>
+          )}
           {audioIndicators.filter(({ state }) => state === 'missing').map(({ source }) => (
             <div key={`missing-${source}`} data-testid={`audio-missing-${source}`}>
               <Notice role="alert">{renderUiMessage(audioMissingMessage(session.audioTargets?.[source] ?? { mode: 'process', name: null }))}</Notice>

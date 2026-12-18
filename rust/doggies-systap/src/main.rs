@@ -28,6 +28,12 @@ mod follow;
 // Portable on purpose (no WASAPI) so it is unit-tested on any host; only
 // `capture` (Windows) uses it.
 mod timeline;
+// The lines that say why a recording was silent (#345): packet kinds, apps'
+// sessions, default devices. Portable like `timeline`; `capture` and
+// `endpoints` (Windows) use it.
+#[cfg(windows)]
+mod endpoints;
+mod inspect;
 // Writes PCM1 on a thread of its own so the capture thread never waits for the
 // reader (#2493). Portable like `timeline`; only `capture` (Windows) uses it.
 mod pcm_out;

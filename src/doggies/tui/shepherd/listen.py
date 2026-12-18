@@ -66,6 +66,10 @@ _AUDIO_STALLED = ("入力が途切れています", "bold yellow")
 AUDIO_STALL_AFTER_S = 5.0
 
 
+# 両方の音源が無音の警告を固定領域に置くときの鍵（#345）。
+_INPUTS_SILENT_KEY = "audio_inputs_silent"
+
+
 class ListenTUI:
     """Mutable state container for the listen TUI（表示 API は #1352 と同一）。"""
 
@@ -224,6 +228,13 @@ class ListenTUI:
         if source not in self._audio_sources:
             self._audio_sources.append(source)
         self._audio_inputs[source] = (state, self._clock())
+        if state == "active":
+            self._pinned_warnings.pop(_INPUTS_SILENT_KEY, None)  # 音が戻ったら無音の警告を下げる（#345）
+
+    def set_audio_inputs_silent(self, message: str) -> None:
+        """マイクにも PC 音声にも音が続けて無い（``AudioInputsSilent``、#345）。status 行は後続に押し出される
+        ので固定領域に常設し、どちらかの音源が ``active`` になったら消す。"""
+        self.pin_warning(_INPUTS_SILENT_KEY, message)
 
     def set_audio_missing(self, source: str, message: str) -> None:
         """PC 音声が届いていない（``RemoteAudioMissing``、#45）。status 行は後続に押し出されるので、

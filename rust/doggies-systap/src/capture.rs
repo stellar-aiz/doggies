@@ -23,10 +23,12 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use wasapi::{DeviceEnumerator, Direction, Role, SampleType, StreamMode, WaveFormat};
 
 use crate::audio::{decode_to_mono, Encoding, RateConverter};
+use crate::endpoints::Inspector;
 use crate::follow::{
     invalidated_line, is_device_invalidated, position_at_rate, switched_line, target_line, Follow,
     Switch, Target,
 };
+use crate::inspect::PacketKinds;
 use crate::pcm_out::{self, placement_outs, Finished, OutLimits, Outbox};
 use crate::timeline::{stats_line, verdict_line, Calibration, Limits, Packet, Timeline};
 
@@ -94,6 +96,11 @@ fn capture_packets(
         saving.then(|| Outbox::start(std::io::stdout(), stream_rate, OutLimits::default()));
     let mut busy = BusyStats::default();
     let mut waits = WaitStats::default();
+    // What the packets held, and which apps played what to which device, so
+    // the RunLog alone can say why a recording was silent (#345). Dropped
+    // (and so stopped) when the capture returns.
+    let mut kinds = PacketKinds::default();
+    let _inspector = saving.then(Inspector::start).flatten();
     if let Some((_, width_100ns)) = calibration {
         eprintln!("{}", loopback.client.buffer_stats());
         eprintln!(
@@ -244,6 +251,13 @@ fn capture_packets(
                 if queue.is_empty() {
                     continue;
                 }
+                if saving {
+                    kinds.record(
+                        info.flags.silent,
+                        queue.make_contiguous(),
+                        source.client.encoding,
+                    );
+                }
                 let mut mono = decode_to_mono(
                     queue.make_contiguous(),
                     source.client.encoding,
@@ -307,6 +321,7 @@ fn capture_packets(
         if writer_gone {
             if let Some(outbox) = outbox.take() {
                 eprintln!("{}", busy.line());
+                eprintln!("{}", kinds.line());
                 finish_outbox(outbox);
             }
             return;
@@ -317,6 +332,7 @@ fn capture_packets(
                 // what reached the reader.
                 eprintln!("{}", stats_line(&timeline));
                 eprintln!("{}", busy.line());
+                eprintln!("{}", kinds.line());
                 eprintln!("{}", waits.line());
                 finish_outbox(outbox);
             }
@@ -811,7 +827,7 @@ fn setup(saving: bool) -> Result<Started, String> {
         match Loopback::open_process(exclude_pid) {
             Ok(loopback) => {
                 eprintln!("{}", target_line(&Target::Process { exclude_pid }));
-                log_defaults(&console_id, &communications_id);
+                log_defaults(&enumerator, &console_id, &communications_id);
                 if let Some(line) = &loopback.client.buffer_fallback {
                     eprintln!("{line}");
                 }
@@ -850,7 +866,7 @@ fn setup(saving: bool) -> Result<Started, String> {
             })
         );
     }
-    log_defaults(&console_id, &communications_id);
+    log_defaults(&enumerator, &console_id, &communications_id);
     let loopback = Loopback::open(&device, None)?;
     if let Some(line) = &loopback.client.buffer_fallback {
         eprintln!("{line}");
@@ -869,15 +885,27 @@ fn setup(saving: bool) -> Result<Started, String> {
     })
 }
 
-/// Windows' console and communications defaults at start, for the log.
-fn log_defaults(console_id: &Result<String, String>, communications_id: &Result<String, String>) {
+/// Windows' console and communications defaults at start, for the log, with
+/// their names (#345: an id alone cannot tell a headset from the speakers).
+fn log_defaults(
+    enumerator: &DeviceEnumerator,
+    console_id: &Result<String, String>,
+    communications_id: &Result<String, String>,
+) {
     for (role, id) in [
         (Role::Console, console_id),
         (Role::Communications, communications_id),
     ] {
+        let name = id.clone().and_then(|id| {
+            enumerator
+                .get_device(&id)
+                .and_then(|device| device.get_friendlyname())
+                .map_err(|e| e.to_string())
+        });
         eprintln!(
-            "[systap:device] default role={role} {}",
-            diagnostic_field("id", id)
+            "[systap:device] default role={role} {} {}",
+            diagnostic_field("id", id),
+            diagnostic_field("name", &name)
         );
     }
 }

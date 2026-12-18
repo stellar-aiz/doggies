@@ -1099,6 +1099,7 @@
   "録音対象": "Recording",
   "PC音声が届いていません。会議アプリのスピーカーと Windows の出力先（{{value0}}）が違う可能性があります。Teams の設定 → デバイス → スピーカーを {{value0}} にそろえてください": "No PC audio is coming in. The meeting app's speaker may differ from the Windows output ({{value0}}). In Teams, go to Settings → Devices → Speaker and choose {{value0}}.",
   "PC音声が届いていません。会議アプリの音が出ているか（ミュート・音量）を確認してください": "No PC audio is coming in. Check that the meeting app is playing sound (mute and volume).",
+  "マイクにもPC音声にも音が届いていません。マイクのミュートと、会議の音がこの PC から出ているか（ヘッドセットで聞いていないか）を確認してください": "No sound is reaching the microphone or PC audio. Check that the microphone is not muted and that the meeting sound is playing from this PC (not only in a headset).",
   "UTF-8 で読めません": "Cannot be read as UTF-8",
   "先頭に --- で囲んだタグがありません": "There is no tag enclosed in --- at the top",
   "TAG.md が大きすぎます（256 KiB まで）": "TAG.md is too large (up to 256 KiB)",

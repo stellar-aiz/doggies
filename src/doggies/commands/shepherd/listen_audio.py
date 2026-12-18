@@ -20,13 +20,29 @@ from doggies.domain.shepherd.events import (
     AudioCaptureTarget,
     AudioInputState,
     AudioInputStatus,
+    AudioInputsSilent,
     RemoteAudioMissing,
     ShepherdEvent,
     Warning,
+    input_state_of,
 )
 
 #: PC 音声の packet がこの秒数届かず、マイクにはこの秒数以内に音があったら案内する（#45）。
 REMOTE_MISSING_AFTER_S = 30.0
+#: マイクにも PC 音声にもこの秒数続けて音が無ければ案内する（#345）。
+INPUTS_SILENT_AFTER_S = 60.0
+
+
+def inputs_silent_for(
+    now: float, started_at: float, active_at: float | None, *, after_s: float = INPUTS_SILENT_AFTER_S
+) -> float | None:
+    """どの音源にも音が無い秒数が ``after_s`` 以上ならその秒数、そうでなければ ``None``（#345）。
+
+    数え始めは、最後にどれかの音源に音があった時刻。まだ一度も無ければ録音を始めた時刻。
+    時刻はすべて ``time.monotonic()``。
+    """
+    silent_for = now - (active_at if active_at is not None else started_at)
+    return silent_for if silent_for >= after_s else None
 
 
 def remote_missing_for(
@@ -65,8 +81,13 @@ class ListenAudioSource:
             self._delayed_minutes, self._delayed_invalid = 0, type(exc).__name__
 
         self._mic_active_at: float | None = None
+        # どれかの音源に最後に音があった時刻（#345。両方の無音の案内に使う）と、取得に失敗した音源。
+        self._any_active_at: float | None = None
+        self._failed: set[str] = set()
 
         async def report(source: str, state: AudioInputState, peak: float | None = None) -> None:
+            if state == "active":
+                self._any_active_at = time.monotonic()
             if source == "onsite" and state == "active":
                 self._mic_active_at = time.monotonic()
             if self._events is not None:
@@ -131,6 +152,58 @@ class ListenAudioSource:
                     threshold_s=REMOTE_MISSING_AFTER_S,
                 )
 
+    async def _watch_silence(self, started_at: float, interval_s: float = 1.0) -> None:
+        """マイクにも PC 音声にも音が続けて無い状態を見張り、案内を出す（#345）。
+
+        同じ無音の間（最後に音があった時刻が同じ間）には 1 回だけ出す。音が戻れば次の間に備える。
+        """
+        reported_since: float | None = None
+        while True:
+            await asyncio.sleep(interval_s)
+            since = self._any_active_at if self._any_active_at is not None else started_at
+            if since == reported_since:
+                continue
+            silent_for = inputs_silent_for(time.monotonic(), started_at, self._any_active_at)
+            if silent_for is None:
+                continue
+            reported_since = since
+            if self._events is not None:
+                await self._events.put(AudioInputsSilent(silent_for_s=silent_for))
+            runlog = current_runlog()
+            if runlog is not None:
+                runlog.event_sync(
+                    "audio_inputs_silent",
+                    stage="listen",
+                    level="warn",
+                    silent_for_s=round(silent_for, 1),
+                    threshold_s=INPUTS_SILENT_AFTER_S,
+                    ever_active=self._any_active_at is not None,
+                    failed=sorted(self._failed),
+                )
+
+    def _record_all_silent(self) -> None:
+        """録音全体を通して、どの音源にも音が無かったら警告を 1 件残す（#345）。議事録はそのまま作る。
+
+        音源ごとに最大振幅・フレーム数・不完全・取得失敗を添え、「無音で録れた」と「録れなかった」を見分けられる
+        ようにする。最大振幅を持たない取り込み口（テストの偽物など）は判定から外す。
+        """
+        sources = {}
+        for name, capture in self._captures.items():
+            peak = getattr(capture, "max_peak", None)
+            if not isinstance(peak, float):
+                return
+            sources[name] = {
+                "max_peak": float(f"{peak:.3g}"),
+                "frames": capture.frames,
+                "incomplete": capture.incomplete,
+                "failed": name in self._failed,
+            }
+        if any(input_state_of(info["max_peak"]) == "active" for info in sources.values()):
+            return
+        runlog = current_runlog()
+        if runlog is not None:
+            runlog.event_sync("audio_recording_all_silent", stage="listen", level="warn", sources=sources)
+
     def _snapshot(self):
         timing = {}
         for name, capture in self._captures.items():
@@ -176,6 +249,7 @@ class ListenAudioSource:
                 capture = self._captures[name]
                 capture.incomplete = True
                 failures.append(name)
+                self._failed.add(name)
                 # 片方だけの失敗では止めずに続ける（#2570 の決定）。代わりに理由つきで 1 回知らせる。
                 reason = capture.last_error or f"{type(exc).__name__}: {exc}".rstrip(": ")
                 at_startup = capture.started_at is None
@@ -196,6 +270,7 @@ class ListenAudioSource:
 
         tasks = []
         watcher = asyncio.create_task(self._watch_remote())
+        silence = asyncio.create_task(self._watch_silence(time.monotonic()))
         try:
             if delayed is not None:
                 await delayed.start()
@@ -206,6 +281,7 @@ class ListenAudioSource:
         finally:
             # 見張りは待たずに止める（ここで待つと、二度目の取消で下の回収を飛ばしてしまう）。
             watcher.cancel()
+            silence.cancel()
             # 子の受付停止・回収と、原音の書き切りを同時に開始する。二度の取消でも最後まで回収する。
             cleanup = asyncio.create_task(self._finish(tasks, delayed))
             await _wait_task_shielded(cleanup)
@@ -227,6 +303,7 @@ class ListenAudioSource:
                 }
                 for name, capture in self._captures.items()
             }
+            self._record_all_silent()
             # 欠測を既知の無音と取り違えないよう、収音の状態を session の manifest に残してから統合する。
             await asyncio.to_thread(shepherd_session_manifest.update, self._directory, sources=timing)
             if stop is not None:

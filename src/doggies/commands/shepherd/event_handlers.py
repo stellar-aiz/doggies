@@ -63,7 +63,9 @@ if TYPE_CHECKING:
 #     マイクに音があるのに PC 音声が届かないときの案内。
 #     #50 で会議中の文字起こしの失敗を知らせる語彙を外した（会議中は録音だけで、文字起こしの段が無い）。
 #     語彙の削除だが、消費者の desktop を同じ変更で直したので、バージョンは据え置く。
-PROTOCOL_VERSION = 8
+# v9: #345 で audio_inputs_silent（silent_for_s、level=warning）を追加（additive）。マイクにも PC 音声にも
+#     音が続けて無いときの案内。
+PROTOCOL_VERSION = 9
 
 
 def envelope(event: str, payload: dict, *, level: str = "info") -> dict:
@@ -231,6 +233,9 @@ _WIRE_HANDLERS: dict[type, Callable[..., dict | None]] = {
         {"source": e.source, "mode": e.mode, "name": e.name, "silent_for_s": round(e.silent_for_s, 1)},
         level="warning",
     ),
+    ev.AudioInputsSilent: lambda e: envelope(
+        "audio_inputs_silent", {"silent_for_s": round(e.silent_for_s, 1)}, level="warning"
+    ),
     ev.IdleExitWarning: lambda e: _warning(f"無音が続いています。あと {int(e.remaining_s)}s で自動退出します"),
     ev.AutoExitIdle: lambda e: _warning(f"会議に音声が {int(e.idle_s)}s 来ないため自動退出します"),
     ev.AutoExitMaxDuration: lambda e: _warning(f"会議時間が上限に達したため自動退出します ({int(e.elapsed_s)}s)"),
@@ -331,6 +336,7 @@ _HANDLERS: dict = {
     ev.RemoteAudioMissing: lambda e, tui: tui.set_audio_missing(
         e.source, ev.remote_audio_missing_message(e.mode, e.name)
     ),
+    ev.AudioInputsSilent: lambda _e, tui: tui.set_audio_inputs_silent(ev.AUDIO_INPUTS_SILENT_MESSAGE),
 }
 
 

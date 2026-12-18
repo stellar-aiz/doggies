@@ -6,8 +6,17 @@ edition = "2021"
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.23"
 # The same `windows` that wasapi already pulls in, for QueryPerformanceCounter
-# (packet times from capture time, #2493). Adds a feature, not a crate.
-windows = { version = "0.62", features = ["Win32_System_Performance"] }
+# (packet times from capture time, #2493), and for the default devices' mute
+# and volume and the apps' audio sessions in the log (#345). Adds features,
+# not a crate.
+windows = { version = "0.62", features = [
+    "Win32_System_Performance",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+] }
 
 [profile.release]
 opt-level = 2

@@ -69,6 +69,8 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
             liveStatus: cur.liveStatus === 'starting' ? 'listening' : cur.liveStatus,
             audioInputs: { ...cur.audioInputs, [envelope.payload.source]: envelope.payload.state },
             audioInputAt: { ...cur.audioInputAt, [envelope.payload.source]: Date.now() },
+            // どれかの音源に音が戻ったら、両方の無音の案内（#345）を下げる。
+            audioInputsSilent: envelope.payload.state === 'active' ? false : cur.audioInputsSilent,
           }))
           break
         case "audio_capture_target": {
@@ -87,6 +89,10 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
           }))
           break
         }
+        case "audio_inputs_silent":
+          // statusLine は後続の info に上書きされるので使わない。専用の欄に、音が戻るまで残す（#345）。
+          patch(id, { audioInputsSilent: true })
+          break
         case "audio_capture_failed":
           // statusLine は後続の info に上書きされるので使わない。専用の欄に会議終了まで残す（#2570）。
           patch(id, (cur) => ({

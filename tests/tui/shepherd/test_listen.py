@@ -742,3 +742,28 @@ def test_missing_audio_message_depends_on_what_is_recorded():
     process = ev.remote_audio_missing_message("process", None)
     assert "ミュート・音量" in process
     assert "スピーカー" not in process
+
+
+def test_inputs_silent_wire_envelope():
+    """#345 AC-6: 両方の無音の案内を Desktop へ audio_inputs_silent（level=warning）として渡す。 # [LOGIC]"""
+    from doggies.commands.shepherd.event_handlers import _WIRE_HANDLERS
+
+    record = _WIRE_HANDLERS[ev.AudioInputsSilent](ev.AudioInputsSilent(60.04))
+    assert record is not None
+    assert record["event"] == "audio_inputs_silent"
+    assert record["level"] == "warning"
+    assert record["payload"] == {"silent_for_s": 60.0}
+
+
+def test_inputs_silent_stays_pinned_until_a_source_has_audio():
+    """#345 AC-6: 両方の無音の案内は固定領域に残り、どちらかの音源に音が戻ったら消える。 # [LOGIC]"""
+    tui = ListenTUI(project_name="doggies", session_ts="20261019_1200", clock=_Clock())
+    _dispatch(ev.SessionStarted("doggies", "20261019_1200"), tui)
+    _dispatch(ev.AudioInputsSilent(60.0), tui)
+    for _ in range(10):
+        tui.append_status("後から来た通知")
+    assert "マイクにもPC音声にも音が届いていません" in "\n".join(_rendered_lines(tui.render_meta()))
+    _dispatch(ev.AudioInputStatus("onsite", "silent"), tui)
+    assert "マイクにもPC音声にも音が届いていません" in "\n".join(_rendered_lines(tui.render_meta()))
+    _dispatch(ev.AudioInputStatus("onsite", "active"), tui)
+    assert "マイクにもPC音声にも音が届いていません" not in "\n".join(_rendered_lines(tui.render_meta()))
