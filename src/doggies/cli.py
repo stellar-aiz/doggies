@@ -835,36 +835,42 @@ def index_group() -> None:
 
 @index_group.command("list")
 def index_list_cmd() -> None:
-    """利用できる自分の公開版を一覧にする。"""
+    """案件の公開版と取得できなかった対象を一覧にする。"""
     from doggies.commands.index import run
 
     run("list")
 
 
 @index_group.command("catalog")
-def index_catalog_cmd() -> None:
+@click.option("--owner", help="書き手（利用者名@端末名）。省略時は本人。")
+def index_catalog_cmd(owner: str | None) -> None:
     """表とビューの用途・使い方を表示する。"""
     from doggies.commands.index import run
 
-    run("catalog")
+    run("catalog", owner=owner)
 
 
 @index_group.command("schema")
 @click.argument("name", required=False)
-def index_schema_cmd(name: str | None) -> None:
+@click.option("--owner", help="書き手（利用者名@端末名）。省略時は本人。")
+def index_schema_cmd(name: str | None, owner: str | None) -> None:
     """指定した表・ビューの定義を表示する。省略時は全件。"""
     from doggies.commands.index import run
 
-    run("schema", name)
+    run("schema", name, owner=owner)
 
 
 @index_group.command("query")
 @click.argument("sql")
-def index_query_cmd(sql: str) -> None:
+@click.option(
+    "--attach", "attachments", multiple=True, help="利用者名@端末名=別名。案件内の公開版を読み取り専用で接続。"
+)
+@click.option("--join-key", "keys", multiple=True, help="明細側の別名.表.列=参照側の別名.表.列。重複と件数を検証。")
+def index_query_cmd(sql: str, attachments: tuple[str, ...], keys: tuple[str, ...]) -> None:
     """読み取り専用で SQL を1文実行する。"""
     from doggies.commands.index import run
 
-    run("query", sql)
+    run("query", sql, attachments=attachments, keys=keys)
 
 
 @index_group.command("cite")
@@ -874,14 +880,26 @@ def index_query_cmd(sql: str) -> None:
 @click.argument("position")
 @click.option("--book", default="", help="原文に使用が明記された試算表の案件相対パス。")
 @click.option("--cell", default="", help="原文に使用が明記されたシート!セル。--book と一緒に指定。")
-def index_cite_cmd(**options: str) -> None:
+@click.option("--owner", help="検索で使用した書き手（利用者名@端末名）。省略時は本人。")
+def index_cite_cmd(
+    table: str, version: str, source: str, position: str, book: str, cell: str, owner: str | None
+) -> None:
     """検索した表・公開版・案件相対パス・位置（L2 や 試算!B2）を原本で照合する。
 
     議事録の行を指定し、--book と --cell の両方を照合できたときだけ amount を返す。
     """
     from doggies.commands.index import run
 
-    run("cite", **options)
+    run("cite", owner=owner, table=table, version=version, source=source, position=position, book=book, cell=cell)
+
+
+@index_group.command("claim")
+@click.argument("version")
+def index_claim_cmd(version: str) -> None:
+    """旧端末の更新を止めてから、自分の公開版の書き手をこの端末に引き継ぐ。"""
+    from doggies.commands.index import run
+
+    run("claim", version)
 
 
 @index_group.command("apply")

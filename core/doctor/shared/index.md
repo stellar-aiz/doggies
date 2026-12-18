@@ -1,7 +1,8 @@
 ## 個人索引の確認と復旧
 
-案件のルートから `doggies index list` で自分の公開版を確認する。
-`databases` が空なら未作成。壊れている場合は失敗を返す。
+案件のルートから `doggies index list` で公開版を確認する。
+`owner` は自分の名前。`databases` は検査に通った版、`unavailable` は取得できなかった対象。
+自分の公開版が壊れており読める版がなければ失敗を返す。
 `check` は公開版を変更せずに整合性を検査する。
 `catalog` は用途、`schema [名前]` は表・ビューの定義、
 `query "SELECT ..."` は読み取り専用の検索。結果は UTF-8 の JSON。
@@ -88,3 +89,25 @@ SQL 本文、入力値、検索結果をログに残さない。
 次回の実走査を待つ。再走査を省略しても過去の観測で自動更新しない。
 自動更新中の `index-recovery.json` は旧手順と版の照合に使う。
 中断後は `doggies doberman index --refresh` を試し、手修正がある場合は本人と確認する。
+
+### 横断検索と同名端末の復旧
+
+- 全員の閲覧権限が同じ案件に限る。権限差がある、または不明なら共有公開も検索も止める。
+- `catalog`・`schema`・`cite` の `--owner` は一覧の書き手名。横断検索は
+  `query --attach 利用者@端末=別名`。別名は英字始まりの英数字と下線で31字まで、
+  大小を区別せず `main`・`temp`・重複を拒否する（`invalid_alias`）。
+- `attach_limit` は追加4件、`total_size_limit` は本人込み128 MiB の上限。
+  各 DB は64 MiB、SQL 実行は5秒、結果は1,000行・1 MiB まで。対象を絞る場合は別検索と明示する。
+- `incomplete` なら `databases` の版と各失敗理由、ログの `index_refused` の `causes` を見る。
+  `missing` は不在。未同期と削除は断定しない。`io_error` は取得失敗。
+  `invalid_database`・`integrity_failed`・`sidecar_present` は同期完了後に再取得し、
+  読めなければ書き手が原本から再構築する。他人の DB や付随ファイルを消さない。
+- `missing_table` は版と表名を確認。`join_key_required`・`invalid_join_key` は
+  SQL と同じ `--join-key a.sales.customer=b.customers.id` を指定する。
+  `duplicate_join_key` は参照キーの重複・NULL、`join_mismatch` は欠落・件数不一致。
+  集計を保留し、単位・粒度と双方の出典を確認する。他端末との時刻・モード差だけなら鮮度は未確認。
+- `writer_conflict` は識別子不一致または旧版。旧端末の更新停止と同期を確認し、
+  `index check` の版が本人の引き継ぎ元ならホストの端末で `doggies index claim 版` を実行する。
+  `invalid_writer` は端末記録または DB の識別子の異常。バックアップと原本を確認し、
+  正常な記録を復元する。端末の `index-device.json` は Windows のローカルアプリデータ、
+  それ以外ではホーム直下の `.doggies/config/` に置く。この場所を同期しない。

@@ -449,9 +449,9 @@ def test_301_ac1_recent(project, monkeypatch, tmp_path):
 
     invoke(*ARGS, *SCOPE)
     with monkeypatch.context() as patch:
-        patch.setattr(files, "owner_name", lambda: "other")
+        patch.setattr(files, "owner_name", lambda: "other@local")
         invoke(*ARGS, *SCOPE)
-        other = files.ROOT / "other" / files.DB_NAME
+        other = files.ROOT / "other@local" / files.DB_NAME
         write_book(NEW, 151)
         for target in patrol_all.TARGETS:
             files.records.publish_document(
@@ -742,3 +742,20 @@ def test_301_interrupted_guide(project, monkeypatch, manual):
         assert query("SELECT value FROM personal_evidence WHERE label='訂正'") == [["188"]]
         assert "未反映" not in invoke()
         assert not (FOLDER / "index-recovery.json").exists()
+
+
+def test_302_rebuild_without_peer(project, monkeypatch):
+    invoke(*ARGS)
+    before = query("select * from personal_evidence")
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "owner_name", lambda: "peer@local")
+        invoke(*ARGS)
+    peer = files.ROOT / "peer@local" / files.DB_NAME
+    sql = ["index", "query", "--attach", "peer@local=p", "select * from p.personal_evidence"]
+    assert CliRunner().invoke(cli, sql).exit_code == 0
+    peer.rename(peer.with_suffix(".bak"))
+    DB.unlink()
+    invoke("--rebuild")
+    assert query("select * from personal_evidence") == before
+    failure = CliRunner().invoke(cli, sql)
+    assert failure.exit_code == 1 and json.loads(failure.output)["databases"][1]["reason"] == "missing"

@@ -84,9 +84,17 @@ def compare(state: dict, observation: dict) -> Difference:
     return Difference(current, pending, sorted(before.keys() - current.keys()), incomplete)
 
 
-def describe(project: Path, states: dict) -> dict:
-    observation = load(project)
-    return {
-        name: compare(state, observation).describe(observation.get("checked_at"), state["updated_at"])
-        for name, state in states.items()
-    }
+def describe(project: Path, states: dict, *, remote: bool = False, observation: dict | None = None) -> dict:
+    if observation is None:
+        observation = load(project)
+    result = {}
+    for name, state in states.items():
+        diff = compare(state, observation)
+        if remote:
+            # モード・更新時刻だけの違いは他端末での変更を示すとは限らない。
+            before = state.get("stamps", {})
+            pending = [p for p in diff.pending if p not in before or diff.current[p][1] != before[p][1]]
+            uncertain = sorted(set(diff.pending) - set(pending))
+            diff = Difference(diff.current, pending, diff.missing + uncertain, diff.incomplete)
+        result[name] = diff.describe(observation.get("checked_at"), state["updated_at"])
+    return result

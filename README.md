@@ -80,6 +80,36 @@ AI に渡すのは追加分だけです。既存資料も公開時に版を照�
 手修正や移動先、旧版を確認できない場合は自動更新を止めます。
 削除や範囲変更は対象を再指定し、提案を確認して採用してください。
 
+#### 同じ案件の索引を横断する
+
+原資料・索引・手順書を参加者全員が同じ範囲で閲覧できることを、共有前に確認してください。
+権限が異なる場合や不明な場合は、共有場所への公開・横断利用を見合わせます。
+doggies は同期サービス上の閲覧権限を確認しません。権限変更後も公開済みの値は残ります。
+
+自分の索引がない人も参加できます。以下は売上明細と顧客表を照合する例です。
+表名・列名・単位・粒度は実際のカタログと定義に合わせてください。
+
+```sh
+doggies index list
+doggies index catalog --owner sales@one
+doggies index schema customers --owner customers@two
+doggies index query --attach sales@one=a --attach customers@two=b \
+  --join-key a.sales.customer=b.customers.id \
+  'SELECT c.name, sum(s.amount) FROM a.sales s JOIN b.customers c ON s.customer=c.id GROUP BY c.id,c.name'
+```
+
+`main` は本人です。表名には別名を付けます。集計では SQL と同じ等値結合を
+`--join-key 明細側=参照側` で指定します。検査は指定した表全体に対して行い、
+参照キーの重複・欠落と明細件数の変化を検出します。任意の SQL と宣言の同値性や
+単位の一致までは保証しません。異なる解釈を合算せず、双方の原本を確認します。
+`databases` の書き手と版を使い、`doggies index cite 表 版 パス 位置 --owner 書き手`
+で照合します。同期先で同時に切り替わった保証はありません。
+
+更新は各自の端末だけで行います。従来の DB や同名の新端末では、まず旧端末の更新を
+止め、同期を完了し、自分の公開版を確認します。`doggies index claim 版` で引き継ぎを
+承認してから更新してください。識別子は本人認証には使えません。同名端末での同期前の
+同時初回作成や、外部からの直接変更は防げません。端末名が重複しないようにしてください。
+
 ## 開発
 
 開発ルールと憲章は [AGENTS.md](AGENTS.md)。lint は `make lint`（push 前に hook が実行）、テストは CI。依存の更新は `make update-deps PKG=<名前>==<版>`（手順の決まりは `Makefile` のコメント）。

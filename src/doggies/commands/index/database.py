@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3 as sql
 import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
+from dataclasses import dataclass, field
 
 MAX_DB = 64 * 1024 * 1024
 MAX_BYTES = 1024 * 1024
@@ -26,6 +28,7 @@ _TABLES = {
 _SCHEMA = {name: f"CREATE TABLE {name}{columns}" for name, columns in _TABLES.items()}
 
 
+_WRITER = "CREATE TABLE _writer(device TEXT NOT NULL)"
 _TRACKING = "CREATE TABLE _tracking(name TEXT PRIMARY KEY REFERENCES _catalog ON DELETE CASCADE, state TEXT)"
 
 
@@ -75,6 +78,8 @@ def _objects(db: sql.Connection) -> dict[str, str]:
     managed = {}
     result = {}
     for kind, name, table, ddl in db.execute("SELECT type, name, tbl_name, sql FROM sqlite_schema"):
+        if name == "_writer" and ddl == _WRITER:
+            continue
         if name == "_tracking" and ddl == _TRACKING:
             continue  # 旧版にはなく、初回の更新時に追加する。
         if name in _SCHEMA:
@@ -99,6 +104,7 @@ def _validate(db: sql.Connection, owner: str, names: dict[str, str], *, check: b
     if set(names) != {row[0] for row in db.execute("SELECT name FROM _catalog")}:
         raise Refused("catalog_mismatch")
     if check:
+        _writer(db)
         if db.execute("SELECT name FROM _catalog EXCEPT SELECT name FROM _dependencies").fetchone():
             raise Refused("catalog_mismatch")
         if (
@@ -127,13 +133,45 @@ _SECOND_ARG = {sql.SQLITE_CREATE_INDEX, sql.SQLITE_DROP_INDEX, sql.SQLITE_ALTER_
 _CHANGES = _CHANGE | _SECOND_ARG
 
 
+@dataclass
+class _SharedReads:
+    """SQLite が実際に解決した表を記録する。SQL の字面から接続先を推測しない。"""
+
+    tables: set[tuple[str, str]] = field(default_factory=set)
+    aggregate: bool = False
+
+    def observe(self, action: int, table: str | None, name: str | None, schema: str | None) -> bool:
+        if action == sql.SQLITE_FUNCTION and (name or "").lower() in {
+            "sum",
+            "avg",
+            "total",
+            "count",
+            "min",
+            "max",
+            "group_concat",
+            "string_agg",
+        }:
+            self.aggregate = True
+        if action == sql.SQLITE_READ and table:
+            if table.lower().startswith(("_", "sqlite_", "pragma_")):
+                return False
+            if schema:
+                self.tables.add((schema.lower(), table.lower()))
+        return True
+
+
 @contextmanager
-def _restricted(db: sql.Connection, changed: set[str] | None = None) -> Iterator[None]:
+def _restricted(
+    db: sql.Connection, changed: set[str] | None = None, *, shared: _SharedReads | None = None
+) -> Iterator[None]:
     """既定は拒否。SQL 本文の文字列判定に依存しない。"""
     denied = False
 
     def authorize(action: int, first: str | None, second: str | None, schema: str | None, via: str | None) -> int:
         nonlocal denied
+        if shared and not shared.observe(action, first, second, schema):
+            denied = True
+            return sql.SQLITE_DENY
         if action in _READ or (changed is not None and action == sql.SQLITE_REINDEX):
             return sql.SQLITE_OK
         if action == sql.SQLITE_FUNCTION and (second or "").lower() not in ("load_extension", "readfile", "writefile"):
@@ -158,9 +196,11 @@ def _restricted(db: sql.Connection, changed: set[str] | None = None) -> Iterator
         db.set_authorizer(None)
 
 
-def _query(db: sql.Connection, statement: str, params: tuple[str, ...] = ()) -> dict:
+def _query(
+    db: sql.Connection, statement: str, params: tuple[str, ...] = (), *, shared: _SharedReads | None = None
+) -> dict:
     db.execute("PRAGMA query_only=ON")
-    with _restricted(db):
+    with _restricted(db, shared=shared):
         cursor = db.execute(statement, params)
         if not cursor.description:
             raise Refused("not_query")
@@ -308,18 +348,102 @@ def _update(
     return result
 
 
+def _writer(db: sql.Connection) -> str | None:
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='_writer'").fetchone():
+        return None
+    rows = db.execute("SELECT device FROM _writer").fetchmany(2)
+    if len(rows) != 1 or not isinstance(rows[0][0], str) or not re.fullmatch("[0-9a-f]{32}", rows[0][0]):
+        raise Refused("invalid_writer")
+    return rows[0][0]
+
+
+def check_writer(image: bytes, owner: str, device: str) -> None:
+    with _connection(image, owner, check=False) as (db, _, _schema):
+        if _writer(db) != device:
+            raise Refused("writer_conflict")
+
+
 def prepare_update(
     before: bytes | None,
     owner: str,
     request: dict,
     source: Callable[[str], tuple],
     maintenance: str | None,
-    tracking_state: Callable[[str], dict] | None = None,
+    tracking_state: Callable[[str], dict] | None,
+    *,
+    device: str,
+    takeover: bool = False,
 ) -> tuple[bytes, str]:
     """旧版を検査して更新し、単独で開き直して検査を通った新版とその版番号を返す。"""
     with _connection(before, owner, check=True) as (db, version, schema):
         if request["expected"] != version:
             raise Refused("version_conflict")
+        registered = _writer(db)
+        if before is not None and device != registered and not takeover:
+            raise Refused("writer_conflict")
+        if takeover:
+            # 引き継ぎだけで手順書への追記を反映済み扱いにしない。
+            maintenance = db.execute("SELECT maintenance_sha256 FROM _meta").fetchone()[0]
+        if registered is None:
+            db.execute(_WRITER)
+        if registered != device:
+            db.execute("DELETE FROM _writer")
+            db.execute("INSERT INTO _writer VALUES (?)", (device,))
+            db.commit()
         image = _update(db, schema, owner, request, source, maintenance, tracking_state)
     with _connection(image, owner, check=True) as (_, version, _schema):
         return image, version
+
+
+def _join_side(value: str, names: set[str]) -> tuple[str, str]:
+    parts = value.split(".")
+    if len(parts) != 3 or parts[0] not in names or not all(re.fullmatch("[a-zA-Z][a-zA-Z0-9_]*", p) for p in parts):
+        raise Refused("invalid_join_key")
+    alias, table, column = parts
+    # 二重引用符が文字列として解釈される列名の誤記を防ぐため、列も表別名で修飾する。
+    return f'"{alias}"."{table}"', f'"{column}"'
+
+
+def _check_join(db: sql.Connection, key: str, aliases: set[str]) -> dict:
+    """指定された明細→参照表の等値結合を検査する。欠落と重複が相殺する場合も拒否する。"""
+    left, _, right = key.partition("=")
+    details, foreign = _join_side(left, aliases)
+    lookup, primary = _join_side(right, aliases)
+    with _restricted(db, shared=_SharedReads()):
+        count = db.execute(f"SELECT count(*) FROM {details}").fetchone()[0]
+        duplicate = db.execute(
+            f"SELECT 1 FROM {lookup} r GROUP BY r.{primary} HAVING r.{primary} IS NULL OR count(*) > 1 LIMIT 1"
+        ).fetchone()
+        if duplicate:
+            raise Refused("duplicate_join_key")
+        joined, matched = db.execute(
+            f"SELECT count(*), count(r.{primary}) FROM {details} l LEFT JOIN {lookup} r ON l.{foreign}=r.{primary}"
+        ).fetchone()
+    if count != joined or count != matched:
+        raise Refused("join_mismatch")
+    return {"before": count, "after": matched}
+
+
+def cross_query(images: dict[str, bytes], owner: str, statement: str, keys: tuple[str, ...]) -> dict:
+    """検査済みのバイト列だけを接続し、利用者の SQL を実行する前に接続を再禁止する。"""
+    with _connection(images.get("main"), owner, check=False) as (db, _, _schema):
+        db.setlimit(sql.SQLITE_LIMIT_ATTACHED, len(images))
+        for alias, image in images.items():
+            if alias != "main":
+                db.execute("ATTACH DATABASE ':memory:' AS ?", (alias,))
+                db.deserialize(image, name=alias)
+        db.setlimit(sql.SQLITE_LIMIT_ATTACHED, 0)
+        db.execute("PRAGMA query_only=ON")
+        checks = [_check_join(db, key, set(images)) for key in keys]
+        reads = _SharedReads()
+        result = _query(db, statement, shared=reads)
+        if reads.aggregate and len({schema for schema, _ in reads.tables}) > 1:
+            covered = {
+                (schema, table)
+                for key in keys
+                for side in key.lower().split("=")
+                for schema, table, _ in [side.split(".")]
+            }
+            if not reads.tables <= covered:
+                raise Refused("join_key_required")
+        return {**result, "joins": checks}

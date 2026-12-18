@@ -8,8 +8,9 @@ from pathlib import Path
 
 import click
 
+from doggies.commands import approval
 from doggies.commands.doberman.records import JournalError
-from doggies.commands.index import database, files, freshness
+from doggies.commands.index import database, files, freshness, shared
 from doggies.commands.index.database import Refused
 from doggies.commands.session_lock import SessionBusy, SessionLockError
 from doggies.domain.common import index_evidence
@@ -31,18 +32,49 @@ def _input() -> dict:
     return json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
 
 
-def _run(project: Path, operation: str, argument: str | None, **options: str) -> dict:
-    if operation == "apply" and confinement.is_confined():
+def _claim(project: Path, owner: str, version: str | None) -> dict:
+    if not version or version == "missing":
+        raise Refused("invalid_input")
+    try:
+        approval.obtain_approval("旧端末の更新停止と引き継ぎ元の版を確認しましたか？", yes=False)
+    except approval.ApprovalRefused as exc:
+        raise Refused(exc.reason) from exc
+    request = {"expected": version, "sql": [], "catalog": {}}
+    return {"owner": owner, "version": files.apply(project, owner, request, takeover=True)}
+
+
+def _run(
+    project: Path,
+    operation: str,
+    argument: str | None,
+    *,
+    owner: str | None = None,
+    attachments: tuple[str, ...] = (),
+    keys: tuple[str, ...] = (),
+    **options: str,
+) -> dict:
+    if operation in ("apply", "claim") and confinement.is_confined():
         raise Refused("host_only")
-    owner = files.owner_name()
-    if operation == "cite":
-        return files.cite(project, owner, **options)
+    me = files.owner_name()
+    if operation == "list":
+        return shared.listing(project, me)
+    if operation == "query" and attachments:
+        return shared.query(project, me, argument or "", attachments, keys)
+    if keys or (owner is not None and operation not in ("catalog", "schema", "cite")):
+        raise Refused("invalid_input")
+    if operation == "claim":
+        return _claim(project, me, argument)
+    owner = me if owner is None else owner
     if operation == "apply":
         return {"owner": owner, "version": files.apply(project, owner, _input())}
     image = files.published(project, owner)
+    if owner != me:
+        database.read(image, owner, "check")
+    if operation == "cite":
+        return files.cite(project, owner, image=image, **options)
     result = database.read(image, owner, operation, argument)
     if image and operation in ("catalog", "query", "schema"):
-        result["tables"] = freshness.describe(project, database.tracking(image, owner))
+        result["tables"] = freshness.describe(project, database.tracking(image, owner), remote=owner != me)
     return result
 
 
@@ -60,11 +92,19 @@ def _reason(exc: Exception) -> str:
     return "invalid_input"
 
 
-def run(operation: str, argument: str | None = None, **options: str) -> None:
+def run(
+    operation: str,
+    argument: str | None = None,
+    *,
+    owner: str | None = None,
+    attachments: tuple[str, ...] = (),
+    keys: tuple[str, ...] = (),
+    **options: str,
+) -> None:
     project = Path.cwd()
     with RunLog(cwd=project, dog="index", run_kind=operation) as log:
         try:
-            result = _run(project, operation, argument, **options)
+            result = _run(project, operation, argument, owner=owner, attachments=attachments, keys=keys, **options)
             data = database.encode({"ok": True, **result}).encode()
             if len(data) > database.MAX_BYTES:
                 raise Refused("result_limit")
@@ -79,16 +119,25 @@ def run(operation: str, argument: str | None = None, **options: str) -> None:
             RecursionError,
         ) as exc:
             reason = _reason(exc)
+            causes = (
+                [entry["reason"] for entry in exc.databases if "reason" in entry]
+                if isinstance(exc, shared.Incomplete)
+                else []
+            )
             log.event_sync(
                 "index_refused",
                 stage="index",
                 operation=operation,
                 reason=reason,
+                causes=causes,
                 error_type=type(exc).__name__,
                 errno=getattr(exc, "errno", None),
             )
             log.mark_failed(reason)
-            data = database.encode({"ok": False, "reason": reason}).encode()
+            failure: dict = {"ok": False, "reason": reason}
+            if isinstance(exc, shared.Incomplete):
+                failure["databases"] = [{k: v for k, v in entry.items() if k != "tables"} for entry in exc.databases]
+            data = database.encode(failure).encode()
             failed = True
         else:
             failed = False
