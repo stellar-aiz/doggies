@@ -50,6 +50,20 @@ host で動き、子を起こさない）。host が子の前に移して ``--bu
 （対象・host か子か・``--dry-run`` か・件数・backend・host の run_id）を残し、途中で止められた実行も ``doctor`` で
 何だったかを読めるようにする（#3257）。完了の envelope は ``{動詞}_completed``。
 段のイベントの ``stage`` は、どの動詞でも ``patrol`` のまま。
+
+工程を 1 つだけ頼む入口は ``patrol --bury``・``patrol --tag``（Issue #334）で、旧動詞 ``bury``・``tag`` と同じ
+``run_patrol(verb=…)`` を通る（run_kind と開始・完了のイベントも同じ）。LLM のために自分を confined で再実行する
+ときの子は、どちらの入口から始めても ``patrol --bury``・``patrol --tag`` で起こす（``_STEP_FLAG``）。
+
+``patrol --index``（``run_index``、Issue #334）は全対象の目次だけを作り直す。対象ごとに、タグの段を補完の上限 0 で
+行う ``patrol_target``（Desktop が使ってきた ``tag --limit 0`` と同じ処理）を呼ぶので、移動もタグの補完もせず、LLM も
+子も起こさない。タグに書くのは、写しに残った同じ ID の付け直し（``tags.reissue_ids``）だけ。これを省くと、作り直した
+目次に同じ ID が 2 か所載り、次からどちらが元かを決められなくなる。``MAINTENANCE.md`` の拒否・対象フォルダが無い
+ときの扱いは整備と同じ。1 つの目次を書けなくても
+例外が出ても残りを続け、目次ごとの結果（``failed`` 付き）を 1 行の ``patrol_index_completed`` で返す。ルーチンの
+目次は作業の回が作るが、作業の目次を作れなかったときは単独で作り直す。``--all`` の案件のロックは取らない
+（1 対象の ``patrol``・``tag``・``bury`` と同じ。目次は派生物で、置き換えは 1 ファイルずつ）。run_kind は
+``patrol-index`` で、``patrol_index_started``・``patrol_index_target_failed``・``patrol_index_completed`` を残す。
 """
 
 from __future__ import annotations
@@ -70,6 +84,7 @@ from doggies.commands.doberman import (
     minutes_bury,
     minutes_tags,
     patrol_sources,
+    routine_tags,
     tagging,
     tags,
     work_bury,
@@ -104,6 +119,8 @@ STEPS: dict[str, frozenset[str]] = {
     "bury": frozenset({"bury"}),
 }
 _BOTH = STEPS["patrol"]
+#: confined の子を起こすときに ``patrol`` へ足す指定（Issue #334）。旧動詞から始めた実行も同じ子を起こす。
+_STEP_FLAG: dict[str, list[str]] = {"patrol": [], "tag": ["--tag"], "bury": ["--bury"]}
 
 
 def _patrol_minutes(
@@ -372,7 +389,8 @@ def run_patrol(
         by_date = dates_on_host(project, target)
         bury_run = bury_on_host(project, target) if by_date and steps == _BOTH else None
         bury_args = ["--bury-run", bury_run] if bury_run else []
-        argv = ["doberman", verb, confinement.PROJECT_PLACEHOLDER, "--target", target, "--limit", str(limit)]
+        argv = ["doberman", "patrol", confinement.PROJECT_PLACEHOLDER, *_STEP_FLAG[verb]]
+        argv += ["--target", target, "--limit", str(limit)]
         # 判断の上限は、--limit と別に指定されたときだけ子へ渡す（--judge-limit を持つのは patrol だけ）。
         judge_args = ["--judge-limit", str(judge_limit)] if judge_limit is not None else []
         rc = confinement.reexec_confined(
@@ -428,6 +446,99 @@ def run_patrol(
     errors = Console(stderr=True, highlight=False, markup=False, soft_wrap=True)
     _print_target(target, result, console, errors)
     return int(failed)
+
+
+#: ``patrol --index``（run_kind ``patrol-index``、Issue #334）の診断の語彙（``doberman doctor`` が読む。形は
+#: ``(名前の欄, 数の欄, パスの欄, 失敗か)``）。始まりは作り直す目次の名前 ``targets``。例外で作れなかった目次は
+#: ``target`` と例外の型の名前 ``reason``（失敗に数える。残りの目次は続ける）。終わりは、作れなかった目次の名前
+#: ``failed`` と、目次ごとの結果 ``outcomes``（「名前:結果」）。書けなかった目次の理由は、各対象の
+#: ``{対象}_index_written`` に出る。同じ ID を付け直したタグは ``{頭}_tag_id_reissued`` に出る。
+INDEX_DIAGNOSTICS = {
+    "patrol_index_started": (("targets",), (), (), False),
+    "patrol_index_target_failed": (("target", "reason"), (), (), True),
+    "patrol_index_completed": (("failed", "outcomes"), (), (), False),
+}
+#: ``patrol --index`` が作り直す目次（返す順）と、その場所・人向けの呼び名。
+_INDEXES: dict[str, tuple[str, str]] = {
+    "minutes": (minutes_tags.INDEX_PATH, "議事録"),
+    "work": (work_tags.INDEX_PATH, "作業"),
+    "routine": (routine_tags.INDEX_PATH, "ルーチン"),
+    "data": (data_tags.INDEX_PATH, "データ"),
+}
+
+
+def _index_only(project: Path, log: RunLog, name: str, regenerate: Callable[[], dict]) -> dict:
+    """目次を 1 つ作り直す。例外は残りの目次を止めず、``outcome`` を ``error``（``reason`` は型の名前）にする。"""
+    try:
+        return regenerate()
+    except Exception as exc:  # 1 つの失敗で残りの目次の結果まで失わない
+        reason = type(exc).__name__
+        log.event_sync("patrol_index_target_failed", stage="patrol", level="error", target=name, reason=reason)
+        log.mark_failed("patrol_index_target_failed", target=name)
+        return {"path": _INDEXES[name][0], "outcome": "error", "reason": reason}
+
+
+def _index_of(result: dict) -> dict:
+    """タグの段を上限 0 で行った結果から、目次の結果と、付け直した ID（``reissued``）を取り出す。"""
+    return result["index"] | {"reissued": (result.get("tag") or {}).get("reissued", [])}
+
+
+def run_index(dir: str, *, json_output: bool = False) -> int:
+    """全対象の目次だけを作り直し、終了コードを返す（0 = どれも問題なし、1 = 作れなかった目次がある。Issue #334）。
+
+    ``--json`` の ``patrol_index_completed`` は ``indexes`` に、議事録・作業・ルーチン・データの順で目次ごとの
+    ``target``・``path``・``outcome``・``reason``・``failed`` と、``patrol --json`` の ``index`` と同じ件数を持つ。
+    議事録・作業・データは、同じ ID を付け直したタグ ``reissued``（``tag`` と同じ形）も持つ。
+    ``failed`` は、書けなかった（``tags.FAILED``）・例外（``error``）・``MAINTENANCE.md`` の拒否のどれか。
+    """
+    project = _project(dir, json_output)
+    indexes: list[dict] = []
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-index") as log:
+        log.event_sync("patrol_index_started", stage="patrol", targets=list(_INDEXES))
+
+        def settle(name: str, index: dict) -> None:
+            failed = index["outcome"] in (*_FAILED, "error") or index.get("reason") == "maintenance_rejected"
+            indexes.append({"target": name, "path": _INDEXES[name][0]} | index | {"failed": failed})
+
+        for target in ("minutes", "work", "data"):
+            index = _index_only(
+                project,
+                log,
+                target,
+                lambda target=target: _index_of(
+                    patrol_target(project, log, target, limit=0, judge_limit=0, backend_name="", steps=STEPS["tag"])
+                ),
+            )
+            routines = index.pop("routines", None)
+            settle(target, index)
+            if target == "work":
+                # 作業の目次を作れなかった（拒否・フォルダが無い・例外）ときも、ルーチンの目次は単独で作り直す。
+                if routines is None:
+                    routines = _index_only(
+                        project, log, "routine", lambda: routine_tags.regenerate_index(project, log)[0]
+                    )
+                settle("routine", routines)
+        failed = [item["target"] for item in indexes if item["failed"]]
+        log.event_sync(
+            "patrol_index_completed",
+            stage="patrol",
+            level="error" if failed else "info",
+            failed=failed,
+            outcomes=[f"{item['target']}:{item['outcome']}" for item in indexes],
+        )
+    if json_output:
+        level = "error" if failed else "info"
+        envelope = event_handlers.envelope("patrol_index_completed", {"indexes": indexes}, level=level)
+        event_handlers.write_jsonl_line(sys.stdout, envelope)
+        return int(bool(failed))
+    console = Console(highlight=False, markup=False, soft_wrap=True)
+    errors = Console(stderr=True, highlight=False, markup=False, soft_wrap=True)
+    for item in indexes:
+        console.print(f"{_INDEXES[item['target']][1]}の目次:")
+        if item["outcome"] == "skipped":
+            errors.print("フォルダ構成（MAINTENANCE.md）を読めなかったので、作り直しませんでした。")
+        tags.print_index(item, console, errors)
+    return int(bool(failed))
 
 
 class _Print(NamedTuple):

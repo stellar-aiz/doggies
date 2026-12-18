@@ -662,7 +662,7 @@ def print_tag(tag: dict | None, index: dict, label: str, console, errors) -> Non
             console.print(
                 f"- 複製されたタグに新しい ID を付けました: {item['path']}（{item['old_id']} → {item['new_id']}）"
             )
-    _print_index(index, console, errors)
+    print_index(index, console, errors)
 
 
 def _print_outcome(tag: dict, label: str, console) -> None:  # noqa: ANN001
@@ -686,7 +686,8 @@ def _print_outcome(tag: dict, label: str, console) -> None:  # noqa: ANN001
             console.print("続きは同じコマンドをもう一度実行してください。")
 
 
-def _print_index(index: dict, console, errors) -> None:  # noqa: ANN001
+def print_index(index: dict, console, errors) -> None:  # noqa: ANN001
+    """目次の結果（``patrol --index`` は目次ごとにこれだけを出す、Issue #334）。"""
     outcome = index["outcome"]
     if outcome == "dry_run":
         return
@@ -701,8 +702,10 @@ def _print_index(index: dict, console, errors) -> None:  # noqa: ANN001
             f"{index['path'].rsplit('/', 1)[0]} に doggies が作ったものではないファイルがあるので、書きませんでした。"
         ),
         "write_failed": f"{index['path']} を書き込めませんでした（{index['reason']}）。元の内容は残っています。",
+        "no_routines": "ルーチンがありません。目次は作りませんでした。",
+        "error": f"{index['path']} を作り直せませんでした（{index['reason']}）。",
     }
-    (errors if outcome in FAILED else console).print(messages[outcome])
+    (errors if outcome in (*FAILED, "error") else console).print(messages[outcome])
     for item in index.get("duplicates", []):
         console.print(
             f"- 同じ ID のタグが複数あります（どれが元か決められないので、どれも書き換えていません）: {item['id']}"

@@ -1737,13 +1737,53 @@ def doberman_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
     run_delete(dir, chat_key, json_output=json_output)
 
 
+#: ``patrol`` の実行内容を決める指定（1 つだけ）→ 併せて使える指定（Issue #334）。ここに無い組み合わせは何も
+#: 書く前に拒否する。``--check-id`` は ``--auto`` だけ（下で別に見る）。
+_PATROL_MODES: dict[str, tuple[str, ...]] = {
+    "--all": (),
+    "--sniff": ("--target", "--progress"),
+    "--bury": ("--target", "--limit"),
+    "--tag": ("--target", "--limit"),
+    "--index": (),
+    "--auto": (),
+    "--due": (),
+    "--stopped": (),
+}
+
+
+def _patrol_mode(flags: dict[str, bool], given: dict[str, bool], *, json_output: bool) -> str | None:
+    """``patrol`` の実行内容を決める指定を 1 つに決める（無ければ ``None`` = 旧来の 1 対象の整備）。
+
+    ``flags`` は実行内容を決める指定、``given`` は併せて付けられた指定。矛盾は、何も書く前に使い方の誤りにする。
+    """
+    modes = [name for name, on in flags.items() if on]
+    if len(modes) > 1:
+        raise click.UsageError(f"{' と '.join(modes)} は同時に使えません。")
+    mode = modes[0] if modes else None
+    if given["--check-id"] and mode != "--auto":
+        raise click.UsageError("--check-id は --auto と併せて使います。")
+    if mode is None:
+        if given["--progress"]:
+            raise click.UsageError("--progress は --sniff --json と併せて使います。")
+        return None
+    allowed = (*_PATROL_MODES[mode], "--check-id")
+    refused = [name for name, on in given.items() if on and name not in allowed]
+    if refused:
+        raise click.UsageError(f"{mode} と {'・'.join(refused)} は併せて使えません。")
+    if mode in ("--bury", "--tag") and not given["--target"]:
+        raise click.UsageError(f"{mode} には --target を指定してください。")
+    if given["--progress"] and not json_output:
+        raise click.UsageError("--progress は --json と併せて使います。")
+    return mode
+
+
 @doberman.command("patrol", cls=WireErrorCommand)
 @click.argument("dir", default=".")
 @click.option(
     "--target",
     type=click.Choice(["minutes", "work", "data"]),
     default=None,
-    help="What to tidy up. --all・--due・--stopped のときは付けない。",
+    help="対象。--bury・--tag には必須、--sniff は付けなければ全対象。ほかの指定のときは付けない。",
 )
 @click.option(
     "--limit",
@@ -1752,7 +1792,8 @@ def doberman_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
     show_default=True,
     help=(
         "1 回の実行で LLM に読ませる議事録・作業・データの上限。0 なら LLM を使わず、"
-        "移動（議事録と作業）と目次の作り直しだけをする。"
+        "移動（議事録と作業）と目次の作り直しだけをする。--tag ではタグを補う件数の上限、--bury では "
+        "MAINTENANCE.md でしまう先を選ぶ件数の上限（日付の整理には効かない）。"
     ),
 )
 @click.option(
@@ -1780,6 +1821,31 @@ def doberman_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
     default=False,
     help="議事録・作業・データの未整備を、無くなるまで 200 件ずつ整備し、台帳に残す（自動整備、#3489）。",
 )
+@click.option(
+    "--sniff",
+    is_flag=True,
+    default=False,
+    help="調べるだけ。未整備の件数・しまう予定・整備では直らない問題を出す（何も書き換えず、LLM も呼ばない）。",
+)
+@click.option(
+    "--bury", "bury_step", is_flag=True, default=False, help="しまう工程だけを行い、目次を作り直す（タグは書かない）。"
+)
+@click.option(
+    "--tag", "tag_step", is_flag=True, default=False, help="タグを補う工程だけを行い、目次を作り直す（移動しない）。"
+)
+@click.option(
+    "--index",
+    "index_only",
+    is_flag=True,
+    default=False,
+    help="全対象の目次だけを作り直す（移動もタグの補完もせず、LLM も呼ばない）。",
+)
+@click.option(
+    "--progress",
+    is_flag=True,
+    default=False,
+    help="--sniff --json と併せて、確定した分から途中経過の行を出す（最後の sniff_completed は同じ）。",
+)
 @click.option("--auto", is_flag=True, help="プロジェクトで変更のある対象だけを自動整備する。")
 @click.option("--due", is_flag=True, default=False, help="資料の差分から整備の要否を確認する。")
 @click.option("--stopped", is_flag=True, default=False, help="実行中の自動整備を、利用者が止めたと台帳に残す。")
@@ -1800,6 +1866,11 @@ def doberman_patrol(
     json_output: bool,
     dry_run: bool,
     all_targets: bool,
+    sniff: bool,
+    bury_step: bool,
+    tag_step: bool,
+    index_only: bool,
+    progress: bool,
     auto: bool,
     due: bool,
     stopped: bool,
@@ -1835,32 +1906,59 @@ def doberman_patrol(
     --auto は必要な対象だけを処理する。
     --stopped は実行中の自動整備を利用者が止めたと残す。
     プロジェクト設定 doberman.auto_patrol を false にすると、--due は時期ではないと答える。
-    --all・--auto・--due・--stopped は 1 つだけ、--target・--limit・--judge-limit・--dry-run と併せずに使う。
+
+    整備の一部だけを頼むときは、次のどれか 1 つを付ける（Issue #334）。
+    --sniff は調べるだけ（何も書き換えず、LLM も呼ばない。--target を付けなければ全対象）。
+    --bury --target <対象> はしまう工程だけ、--tag --target <対象> はタグを補う工程だけを行い、目次を作り直す。
+    --index は全対象（議事録・作業・ルーチン・データ）の目次だけを作り直す。移動もタグの補完もせず、LLM も
+    呼ばない（写しに残った同じ ID の付け直しだけは行う）。1 つ書けなくても残りを続け、目次ごとの結果を返す。
+
+    --all・--sniff・--bury・--tag・--index・--auto・--due・--stopped は 1 つだけ使う。--target は --sniff・--bury・
+    --tag、--limit は --bury・--tag、--progress は --sniff とだけ併せられ、--judge-limit・--dry-run とは併せられない。
     """
     from doggies.commands.doberman import patrol_all
-    from doggies.commands.doberman.patrol import run_patrol
+    from doggies.commands.doberman.patrol import run_index, run_patrol
 
-    modes = [
-        name for name, on in (("--all", all_targets), ("--auto", auto), ("--due", due), ("--stopped", stopped)) if on
-    ]
-    if len(modes) > 1:
-        raise click.UsageError(f"{' と '.join(modes)} は同時に使えません。")
-    if modes:
-        explicit = ctx.get_parameter_source("limit") is not click.core.ParameterSource.DEFAULT
-        given = [
-            name
-            for name, on in (
-                ("--target", target is not None),
-                ("--limit", explicit),
-                ("--judge-limit", judge_limit is not None),
-                ("--dry-run", dry_run),
+    flags = {
+        "--all": all_targets,
+        "--sniff": sniff,
+        "--bury": bury_step,
+        "--tag": tag_step,
+        "--index": index_only,
+        "--auto": auto,
+        "--due": due,
+        "--stopped": stopped,
+    }
+    given = {
+        "--target": target is not None,
+        "--limit": ctx.get_parameter_source("limit") is not click.core.ParameterSource.DEFAULT,
+        "--judge-limit": judge_limit is not None,
+        "--dry-run": dry_run,
+        "--progress": progress,
+        "--all-target": all_target is not None,
+        "--bury-run": bury_run is not None,
+        "--check-id": check_id is not None,
+    }
+    mode = _patrol_mode(flags, given, json_output=json_output)
+    if mode == "--sniff":
+        from doggies.commands.doberman.sniff import run_sniff
+
+        run_sniff(dir, target=target, json_output=json_output, progress=progress)
+        return
+    if mode == "--index":
+        raise SystemExit(run_index(dir, json_output=json_output))
+    if mode in ("--bury", "--tag"):
+        assert target is not None  # _patrol_mode が確かめた
+        raise SystemExit(
+            run_patrol(
+                dir,
+                target=target,
+                limit=limit,
+                backend_name=_resolve_backend(backend_name, dir),
+                json_output=json_output,
+                verb=mode.removeprefix("--"),
             )
-            if on
-        ]
-        if given:
-            raise click.UsageError(f"{modes[0]} と {'・'.join(given)} は併せて使えません。")
-    if check_id is not None and not auto:
-        raise click.UsageError("--check-id は --auto と併せて使います。")
+        )
     if due:
         raise SystemExit(patrol_all.run_due(dir, json_output=json_output))
     if stopped:
@@ -1868,7 +1966,7 @@ def doberman_patrol(
     if all_target is not None:
         resolved = _resolve_backend(backend_name, dir)
         raise SystemExit(patrol_all.run_child(dir, target=all_target, backend_name=resolved, bury_run=bury_run))
-    if all_targets or auto:
+    if mode in ("--all", "--auto"):
         raise SystemExit(
             patrol_all.run_all(
                 dir,
@@ -1879,7 +1977,10 @@ def doberman_patrol(
             )
         )
     if target is None:
-        raise click.UsageError("--target を指定してください（全対象を整備するときは --all）。")
+        raise click.UsageError(
+            "--target を指定してください（全対象を整備するときは --all、調べるだけなら --sniff、"
+            "目次だけを作り直すなら --index）。"
+        )
     raise SystemExit(
         run_patrol(
             dir,

@@ -69,6 +69,8 @@ MAINTENANCE.md のフォルダへしまう bury（利用者向けの言葉は「
 ``target`` が ``work`` で、今日の作業を動かさなかったこと（``current_day``）も理由として出す。
 Codex を起動するときに切った機能（``codex_features_disabled``、#3325）は、機能の名前（``features``）を出す。
 改名（#3399）の前の版が作った RunLog も、今の名前で読む。
+``patrol --sniff``・``--bury``・``--tag``（Issue #334）は旧動詞と同じ実行の種類で読む。目次だけを作り直す
+``patrol --index`` は実行の種類 ``patrol-index`` で、語彙と読み方は ``patrol.INDEX_DIAGNOSTICS`` にある。
 端末の会話の画面（``doberman chat`` を端末で開いたとき、#3424）は、実行の種類 ``chat-interactive`` として読む。
 子の起動・入力・終了・kill の出来事（``chat_spawned``・``chat_exited`` など）の名前と数、子の RunLog の
 フォルダの名前を出す。子を起動できない・入力を送れない・子を kill した・wire を読めないときは失敗に数える。
@@ -164,6 +166,7 @@ from pathlib import Path
 from rich.console import Console
 
 from doggies.commands.doberman.context_proposals import PROPOSAL_DIAGNOSTICS
+from doggies.commands.doberman.patrol import INDEX_DIAGNOSTICS
 from doggies.commands.doberman.patrol_all import CHECK_DIAGNOSTICS
 from doggies.commands.doberman import doctor_data
 from doggies.paths import WORK_DIR
@@ -220,6 +223,7 @@ _RUN_KINDS = (
     "bury",
     "groom",
     "patrol-all",
+    "patrol-index",
     "patrol-due",
     "context-proposal-check",
     "context-proposal-dismiss",
@@ -412,7 +416,7 @@ _VOCABULARY["patrol_ledger_written"] = (("outcome", "reason"), (), (), False)
 _VOCABULARY["patrol_ledger_unreadable"] = (("reason",), (), (), False)
 _VOCABULARY["patrol_ledger_write_failed"] = (("reason",), (), (), True)
 _VOCABULARY.update(PROPOSAL_DIAGNOSTICS)
-_VOCABULARY.update(CHECK_DIAGNOSTICS)
+_VOCABULARY.update(CHECK_DIAGNOSTICS | INDEX_DIAGNOSTICS)
 _VOCABULARY["patrol_source_skipped"] = (("target", "reason", "error"), ("errno", "winerror"), (), False)
 _VOCABULARY["patrol_sources_scanned"] = (("target",), ("entries", "skipped", "elapsed_ms"), (), False)
 _VOCABULARY["patrol_stop_recorded"] = (("outcome", "trigger"), (), (), False)
