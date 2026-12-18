@@ -1252,5 +1252,6 @@
   "索引を作り直します。ファイルは移動せず、AI も使いません。": "Rebuilds the indexes. No files are moved and no AI is used.",
   "索引を作り直し中…": "Rebuilding indexes…",
   "索引を作り直しました": "Indexes rebuilt",
-  "作り直せなかった索引があります: {{items}}": "Some indexes could not be rebuilt: {{items}}"
+  "作り直せなかった索引があります: {{items}}": "Some indexes could not be rebuilt: {{items}}",
+  "索引を作り直せませんでした（{{reason}}）": "Could not rebuild the indexes ({{reason}})"
 }

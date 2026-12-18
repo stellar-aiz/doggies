@@ -7,7 +7,7 @@ const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }))
 vi.mock("./doggies", () => ({ spawnDoggies: spawnMock }))
 vi.mock("./project-settings", () => ({ getProjectSetting: async () => "codex" }))
 
-import { dobermanPatrolRun, runDobermanAutoPatrol, runDobermanGroomApply, runDobermanGroomPlan, runDobermanContextStatus, runDobermanPatrolDue } from "./doberman"
+import { dobermanPatrolRun, runDobermanAutoPatrol, runDobermanRebuildIndexes, runDobermanGroomApply, runDobermanGroomPlan, runDobermanContextStatus, runDobermanPatrolDue } from "./doberman"
 import type { DobermanBrokenLink, DobermanDuplicateId, DobermanMismatchedTag, DobermanContextStatus, DobermanPatrolAllResult, DobermanPatrolRun, DobermanPatrolTargetRun, DobermanTagProblems } from "./doberman"
 import patrolOutput from "./doberman-patrol-output.fixture.jsonl?raw"
 import contextStatusOutput from "./doberman-context-status-output.fixture.jsonl?raw"
@@ -163,6 +163,38 @@ const keysOf = (value: object) => Object.keys(value).sort()
 
 // #237: fixture は uat の tag_problems の案件の写しで実行した `doberman patrol --all --json` の終了の知らせと、uat-dummy の
 // `doberman context-proposal --status` の実際の出力（LLM は呼ばれない）。
+describe("索引の作り直しの helper（Issue #335）", () => {
+  // `doggies doberman patrol --index --json` の実際の出力の形（fixture: tag_problems）。件数の欄は省いてある。
+  const index = (target: string, over: object = {}) => ({ target, path: `.doggies/index/${target}/ALL_INDEX.md`, outcome: "written", reason: null, listed: 1, failed: false, ...over })
+  const run = () => runDobermanRebuildIndexes({ repoRoot: "/repo", projectDir: "/project" })
+
+  it("AC-1: patrol --index を 1 回だけ起動し、議事録・作業・ルーチン・データの結果を受け取る。旧動詞も対象別の反復も無い", async () => {
+    emits(envelope("patrol_index_completed", { indexes: ["minutes", "work", "routine", "data"].map(target => index(target)) }))
+    expect((await run()).map(item => [item.target, item.outcome, item.failed])).toEqual([
+      ["minutes", "written", false], ["work", "written", false], ["routine", "written", false], ["data", "written", false],
+    ])
+    expect(spawnMock.mock.calls.map(call => call[0].args)).toEqual([["doberman", "patrol", "--index", "--json", "--", "/project"]])
+  })
+
+  it("AC-1: 作り直せなかった索引があっても（level は error・終了コード 1）、成功した索引の結果と一緒に返る", async () => {
+    emits(envelope("patrol_index_completed", { indexes: [
+      index("minutes"), index("work", { outcome: "reissue_failed", reason: "tag_id_reissue_failed", listed: 0, failed: true }), index("routine", { outcome: "unchanged" }), index("data"),
+    ] }, "error"))
+    const results = await run()
+    expect(results.filter(item => item.failed)).toMatchObject([{ target: "work", outcome: "reissue_failed", reason: "tag_id_reissue_failed" }])
+    expect(results.filter(item => !item.failed).map(item => item.target)).toEqual(["minutes", "routine", "data"])
+  })
+
+  it("AC-1: CLI が結果を返さずに終わる・エラーを返す・起動できないときは reject し、索引ごとの失敗と区別できる", async () => {
+    emits()
+    await expect(run()).rejects.toThrow("closed without emitting a result")
+    emits(envelope("error", { message: "not a project" }, "error"))
+    await expect(run()).rejects.toThrow("not a project")
+    spawnMock.mockRejectedValue(new Error("spawn failed"))
+    await expect(run()).rejects.toThrow("spawn failed")
+  })
+})
+
 describe("整備では直らない問題と整備欄の読み取りの実際の出力を型どおりに読む（#237）", () => {
   const [completedLine, contextStatusLine] = contextStatusOutput.trim().split("\n").map(line => JSON.parse(line) as DoggiesEnvelope)
   const PROBLEM_KEYS: Record<keyof DobermanTagProblems, true> = {

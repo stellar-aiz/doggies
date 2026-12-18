@@ -27,9 +27,9 @@ const mock = vi.hoisted(() => ({
   /** 整備欄の読み取り（`doberman context-proposal --status`）を起動した回数。 */
   statusCalls: 0,
   maintenanceInitTargets: [] as DobermanSniffTarget[][],
-  /** 索引の作り直しを起動した対象と、その答え（Issue #329）。 */
-  rebuildTargets: [] as DobermanSniffTarget[][],
-  rebuildResults: [] as DobermanIndexRebuild[],
+  /** 索引の作り直しを起動した回数と、その答え（Issue #329・Issue #335）。Error なら CLI を起動できなかった。 */
+  rebuildCalls: 0,
+  rebuildResults: [] as DobermanIndexRebuild[] | Error,
   /** true なら読み取りは返らない。 */
   manual: false,
   autoPatrols: [] as { onClose: () => void; cancel: ReturnType<typeof vi.fn>; manual?: boolean; onResult: (result: DobermanPatrolAllResult) => void }[],
@@ -75,8 +75,9 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
   },
   // 手動の整備が 1 回判定する提案の要否（#249）。提案なしで答え、整備の終わりを本体だけで決める（#257）。
   runDobermanContextProposalStart: async () => ({ status: "no_proposal", waiting: [] }),
-  runDobermanRebuildIndexes: async (options: { targets: DobermanSniffTarget[] }) => {
-    mock.rebuildTargets.push(options.targets)
+  runDobermanRebuildIndexes: async () => {
+    mock.rebuildCalls += 1
+    if (mock.rebuildResults instanceof Error) throw mock.rebuildResults
     return mock.rebuildResults
   },
   runDobermanMaintenanceInitPlan: (options: { targets: DobermanSniffTarget[] }) => {
@@ -184,8 +185,8 @@ beforeEach(() => {
   mock.homeFixture = homeFixtureOf()
   mock.statusCalls = 0
   mock.maintenanceInitTargets = []
-  mock.rebuildTargets = []
   mock.rebuildResults = []
+  mock.rebuildCalls = 0
   mock.manual = false
   mock.autoPatrols = []
   mock.log = []
@@ -445,7 +446,7 @@ describe("整理ルールの無い対象と「標準のルールを置く」（#
 describe("索引を作り直す（Issue #329）", () => {
   const press = async () => fireEvent.click(await screen.findByRole("button", { name: "今すぐ作り直す" }))
 
-  it("AC-10: 「今すぐ作り直す」は 3 対象の索引を作り直し、終わったら開いている索引の一覧を読み直す。整備は始めない", async () => {
+  it("AC-10: 「今すぐ作り直す」は索引の作り直しを 1 回だけ頼み、終わったら開いている索引の一覧を読み直す。整備は始めない", async () => {
     const read = vi.mocked(readProjectFileForEdit)
     mock.homeFixture = withPages([MINUTES_ALL_INDEX], [], [])
     mount()
@@ -456,7 +457,7 @@ describe("索引を作り直す（Issue #329）", () => {
     mock.homeFixture = withPages([MINUTES_ALL_INDEX], [WORK_INDEX], [])
     await press()
     expect(await screen.findByText("索引を作り直しました")).toBeTruthy()
-    expect(mock.rebuildTargets).toEqual([TARGETS])
+    expect(mock.rebuildCalls).toBe(1)
     expect(await within(indexes()).findByRole("listitem", { name: "作業" })).toBeTruthy()
     expect(read).toHaveBeenCalledTimes(4)
     expect(mock.autoPatrols).toEqual([])
@@ -464,15 +465,35 @@ describe("索引を作り直す（Issue #329）", () => {
 
   it("AC-10: 書けなかった索引は名前と理由を出し、成功と言わない", async () => {
     mock.rebuildResults = [
-      { target: "minutes", outcome: "written", reason: null },
-      { target: "work", outcome: "write_failed", reason: "disk full" },
-      { target: "routine", outcome: "refused_unmarked", reason: null },
-      { target: "data", outcome: "error", reason: "spawn failed" },
+      { target: "minutes", outcome: "written", reason: null, failed: false },
+      { target: "work", outcome: "write_failed", reason: "disk full", failed: true },
+      { target: "routine", outcome: "refused_unmarked", reason: null, failed: true },
+      { target: "data", outcome: "reissue_failed", reason: "tag_id_reissue_failed", failed: true },
     ]
     mount()
     await press()
-    expect((await screen.findByRole("alert")).textContent).toBe("作り直せなかった索引があります: 作業（disk full） / ルーチン（refused_unmarked） / データ（spawn failed）")
+    expect((await screen.findByRole("alert")).textContent).toBe("作り直せなかった索引があります: 作業（disk full） / ルーチン（refused_unmarked） / データ（tag_id_reissue_failed）")
     expect(screen.queryByText("索引を作り直しました")).toBeNull()
+  })
+
+  it("Issue #335 AC-1: 失敗かどうかは CLI の failed で決め、結果の名前からは決めない", async () => {
+    mock.rebuildResults = [
+      { target: "minutes", outcome: "skipped", reason: "maintenance_rejected", failed: true },
+      { target: "work", outcome: "write_failed", reason: null, failed: false },
+    ]
+    mount()
+    await press()
+    expect((await screen.findByRole("alert")).textContent).toBe("作り直せなかった索引があります: 議事録（maintenance_rejected）")
+  })
+
+  it("Issue #335 AC-1: CLI を起動できなかったときは、索引ごとの失敗と分けて理由を出し、もう一度押せる", async () => {
+    mock.rebuildResults = new Error("spawn failed")
+    mount()
+    await press()
+    expect((await screen.findByRole("alert")).textContent).toBe("索引を作り直せませんでした（spawn failed）")
+    expect(screen.queryByText(/作り直せなかった索引があります/)).toBeNull()
+    expect(screen.queryByText("索引を作り直しました")).toBeNull()
+    expect((screen.getByRole("button", { name: "今すぐ作り直す" }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it("整備中は押せない", async () => {
