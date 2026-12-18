@@ -47,7 +47,9 @@ _HISTORY_MAX_BYTES = 8 * 1024 * 1024
 _ERRORS = (OSError, UnicodeError, ValueError, SessionLockError, JournalError)
 _HEADING = re.compile(rb"^## (\d{4}-\d{2}-\d{2})\r?$", re.MULTILINE)
 # 読んで前置し、字数を数える範囲。書き込み先（WRITABLE）より広く、大文字小文字と別名の揺れを含む。
-_OWN_GLOBS = ("[Cc]harter.md", "[Ss]takeholder*")
+#: 書き込み先の文書ごとの、その範囲（自動反映が「本文があるか」を見る、Issue #312）。
+OWN_GLOBS = {"charter.md": "[Cc]harter.md", "stakeholders.md": "[Ss]takeholder*"}
+_OWN_GLOBS = tuple(OWN_GLOBS.values())
 #: 2 ファイルの合計の字数の文字数上限（#3677）。超えたら整理を提案する。書き込みは拒まない。
 SIZE_LIMIT = 5000
 # 数え方は指示文の字数と同じ（tests/prompt_length.py）。
@@ -102,10 +104,10 @@ def key_context_size(project: Path) -> dict:
     return size(*read_own(project))
 
 
-def log_size(log: RunLog, stage: str, measured: dict, event: str = "key_context_size", **names: str) -> None:
-    """RunLog の ``key_context_size``（更新案の反映後は ``context_proposal_size``、#3732）。名前と数だけの形。"""
+def log_size(log: RunLog, stage: str, measured: dict, **names: str) -> None:
+    """RunLog の ``key_context_size``。名前と数だけの形。"""
     log.event_sync(
-        event,
+        "key_context_size",
         stage=stage,
         files=list(measured["files"]),
         chars=list(measured["files"].values()),
@@ -173,7 +175,7 @@ def append_history(project: Path, text: str, *, lock_held: bool = False) -> dict
     ``empty_entry`` = 空の 1 件 / ``entry_too_long`` = 1 件が 2,000 字を超えた（短くして送り直す）/
     ``file_too_large`` = history.md が 8MiB を超えた。``changed`` が false なら、先頭の日付に同じ 1 件があったので
     足していない（やり直し）。read が 128KiB を超えると先頭だけを返し ``truncated`` が true になる（失敗ではない）。
-    ``lock_held`` は、更新案の承認（#3732）のように呼び出し側がロックを持っているとき。
+    ``lock_held`` は、議事録で確定した事実の自動反映（Issue #312）のように呼び出し側がロックを持っているとき。
     """
 
     def append() -> dict:

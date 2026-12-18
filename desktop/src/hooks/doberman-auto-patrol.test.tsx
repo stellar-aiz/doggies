@@ -10,7 +10,7 @@ import { dobermanPatrolAllResult, type DobermanPatrolAllPayload, type DobermanPa
 import { useWorkspaceFocus, type WorkspaceFocusContextType } from "@/hooks/useWorkspaceFocus"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 
-type DueAnswer = { due: boolean; reason: string; checkId?: string }
+type DueAnswer = { due: boolean; reason: string; checkId?: string; context?: import("@/lib/doberman").DobermanContextCheck }
 type AutoPatrolHandlers = { projectDir: string; manual?: boolean; checkId?: string; onResult: (result: DobermanPatrolAllResult) => void; onClose: () => void; onError: (e: unknown) => void }
 const mock = vi.hoisted(() => ({
   due: {} as Record<string, DueAnswer | Error | Promise<DueAnswer>>,
@@ -46,8 +46,6 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
     return { cancel }
   },
   runDobermanPatrolStopped: async ({ projectDir }: { projectDir: string }) => { mock.stopped.push(projectDir); return true },
-  // 手動の整備が 1 回判定する提案の要否（#249）。提案なしで答え、整備の終わりを本体だけで決める（#257）。
-  runDobermanContextProposalStart: async () => ({ status: "no_proposal", waiting: [] }),
 }))
 
 const wrapper = ({ children }: { children: ReactNode }) =>
@@ -88,7 +86,7 @@ describe("自動整備のきっかけ（#3489）", () => {
     expect(doberman().autoPatrols["/a"]).toBeUndefined()
     expect(mock.log).toEqual(expect.arrayContaining([
       "[doberman-auto-patrol] arrived project=/a",
-      "[doberman-auto-patrol] due due=true reason=first check_id=- last=none proposal=- project=/a",
+      "[doberman-auto-patrol] due due=true reason=first check_id=- last=none context=- project=/a",
       "[doberman-auto-patrol] started trigger=auto check_id=- project=/a",
       "[doberman-auto-patrol] finished outcome=done project=/a",
     ]))
@@ -102,7 +100,7 @@ describe("自動整備のきっかけ（#3489）", () => {
     expect(mock.autoPatrols[0].options).toMatchObject({ projectDir: "/a", checkId: "0f1e" })
     expect(mock.autoPatrols[0].options.manual).toBeFalsy()
     expect(mock.log).toEqual(expect.arrayContaining([
-      "[doberman-auto-patrol] due due=true reason=changed check_id=0f1e last=none proposal=- project=/a",
+      "[doberman-auto-patrol] due due=true reason=changed check_id=0f1e last=none context=- project=/a",
       "[doberman-auto-patrol] started trigger=auto check_id=0f1e project=/a",
     ]))
     act(() => { mock.autoPatrols[0].options.onResult(dobermanPatrolAllResult({ outcome: "done" })); mock.autoPatrols[0].options.onClose() })
@@ -144,8 +142,33 @@ describe("自動整備のきっかけ（#3489）", () => {
     mock.due["/a"] = { due: false, reason: "not_yet" }
     mount()
     arrive("/a")
-    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=not_yet check_id=- last=none proposal=- project=/a"))
+    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=not_yet check_id=- last=none context=- project=/a"))
     expect(mock.autoPatrols).toHaveLength(0)
+  })
+
+  it("Issue #312: フォルダの整備が要らなくても、キーコンテクストの自動反映が要れば本体を 1 つ起動する。会話は作らない", async () => {
+    const keyContext = { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }
+    mock.due["/a"] = { due: false, reason: "not_yet", context: { status: "due", waiting: [], key_context: keyContext } }
+    mock.due["/b"] = { due: false, reason: "not_yet", context: { status: "none", waiting: [], key_context: keyContext } }
+    mock.due["/c"] = { due: false, reason: "not_yet", context: { status: "failed", reason: "OSError" } }
+    mount()
+    arrive("/a")
+    await waitFor(() => expect(mock.autoPatrols).toHaveLength(1))
+    expect(mock.autoPatrols[0].options).toMatchObject({ projectDir: "/a", manual: false })
+    expect(mock.autoPatrols[0].options.checkId).toBeUndefined()
+    expect(doberman().autoPatrols["/a"]).toMatchObject({ status: "running", manual: false })
+    expect(mock.log).toContain("[doberman-auto-patrol] context status=due project=/a")
+    expect(doberman().tidyStatus["/a"]).toBeUndefined()
+    expect(doberman().jobs).toEqual({})
+    act(() => { mock.autoPatrols[0].options.onResult(dobermanPatrolAllResult({ outcome: "done", reason: "not_yet" })); mock.autoPatrols[0].options.onClose() })
+    expect(doberman().autoPatrols["/a"]).toBeUndefined()
+    // 反映が要らない・判定に失敗した案件では起動しない。失敗は今回の整備の失敗として残す
+    arrive("/b")
+    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] context status=none project=/b"))
+    arrive("/c")
+    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] context status=failed reason=OSError project=/c"))
+    expect(mock.log).toContain("[doberman-auto-patrol] run_finished trigger=auto outcome=failed tasks=- failed=due project=/c")
+    expect(mock.autoPatrols).toHaveLength(1)
   })
 
   it("AC-10: 設定で止めた案件（CLI が due=false の disabled を返す）は起動しない", async () => {
@@ -218,10 +241,10 @@ describe("確認日時は Desktop で扱わない（#248）", () => {
     expect("patrolChecks" in doberman()).toBe(false)
     arrive("/a")
     arrive("/b")
-    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=not_yet check_id=- last=none proposal=- project=/b"))
+    await waitFor(() => expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=not_yet check_id=- last=none context=- project=/b"))
     arrive("/a")
     await act(async () => { answerA({ due: false, reason: "recently_checked" }) })
-    expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=recently_checked check_id=- last=none proposal=- project=/a")
+    expect(mock.log).toContain("[doberman-auto-patrol] due due=false reason=recently_checked check_id=- last=none context=- project=/a")
     expect(mock.dueCalls).toEqual(["/a", "/b"])
     expect(mock.autoPatrols).toHaveLength(0)
     expect(mock.log.some(line => line.includes("checked_at"))).toBe(false)

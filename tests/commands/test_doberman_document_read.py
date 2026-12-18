@@ -240,6 +240,9 @@ def test_ac6_every_conversation_can_read_documents_and_still_cannot_write(tmp_pa
     _formula_book(project / "2_Data/calc.xlsx")
     monkeypatch.setattr(context_proposals, "restriction", lambda *_: mode)
     tools = DobermanTools(project, "key")
+    if mode == "proposal":  # 利用者の居ない自動反映は、渡した 3 つの道具のほかを読むだけでも通さない（Issue #312）
+        assert tools.call("document_read", {"path": "2_Data/a.docx"}) == {"ok": False, "reason": "proposal_read_only"}
+        return
     assert "営業本部長" in tools.call("document_read", {"path": "2_Data/a.docx"})["text"]
     assert tools.call("document_read", {"path": "2_Data/calc.xlsx", "command": "sheets"})["sheets"] == ["計算", "別"]
     assert tools.call("document_read", {"path": "2_Data/calc.xlsx", "sheet": "計算", "range": "A1"})["ok"]

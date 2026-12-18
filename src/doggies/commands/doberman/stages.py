@@ -1,4 +1,7 @@
-"""Doberman stages: chat uses reframe; digest is its tool-free auxiliary stage."""
+"""Doberman stages: chat uses reframe, digest is its tool-free auxiliary stage.
+
+The patrol's automatic reflection reuses reframe with narrowed permissions (``context_reflect._SPEC``).
+"""
 
 from __future__ import annotations
 

@@ -4,7 +4,7 @@
 会話記録（再開情報）の欠けた会話を A に置く（#180）。旧形式は一覧に出ず、ファイルは残る。
 
 #183 の年月まとめ用に、provision した日を基準に当月・先月・前年・月越しの会話と、先々月に始まって返事待ちの
-更新案を置く project（months）と、性能比較用の 300 会話・3,000 ターンの project（large）を足す。
+整理の提案を置く project（months）と、性能比較用の 300 会話・3,000 ターンの project（large）を足す。
 """
 
 from __future__ import annotations
@@ -17,9 +17,8 @@ from uat_fixture_paths import fixture_home
 
 from datetime import datetime, timedelta
 
-from doggies.commands.doberman import context_files, context_proposals
+from doggies.commands.doberman import context_proposals
 from doggies.commands.doberman import records as chat_records
-from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.commands.doberman.journal import TURNS_RELDIR, write_turn
 from doggies.paths import user_config_dir
 
@@ -87,33 +86,33 @@ def _month_start(today: datetime, back: int) -> datetime:
     return today.replace(year=months // 12, month=months % 12 + 1, day=1, hour=10, minute=0, second=0, microsecond=0)
 
 
-def _seed_waiting_proposal(project: Path, at: datetime) -> str:
-    """返事待ちの更新案を 1 件置き、その会話の鍵を返す。既にあればそれを返す（#183）。"""
-    waiting = [row for row in context_proposals.sniff_status(project).get("waiting", []) if row["kind"] == "proposal"]
+def _seed_waiting_tidy(project: Path, at: datetime) -> str:
+    """返事待ちの整理の提案を 1 件置き、その会話の鍵を返す。既にあればそれを返す（#183）。
+
+    返事を待つ会話は整理の提案だけ（Issue #312。議事録の確定事項は自動整備が反映し、会話を作らない）。
+    """
+    waiting = [row for row in context_proposals.sniff_status(project).get("waiting", []) if row["kind"] == "tidy"]
     if waiting:
         return waiting[0]["chat_key"]
-    minutes = project / MINUTES_RELDIR
-    minutes.mkdir(parents=True, exist_ok=True)
-    (minutes / "20260101_0900_existing.md").write_text("# 既存の定例会\n現行方針を確認した。\n", encoding="utf-8")
-    context_proposals.start(project)
-    (minutes / "20260102_1000_new.md").write_text("# 新着の議事録\n方針を更新した。\n", encoding="utf-8")
-    key = context_proposals.start(project)["chat_key"]
-    targets = context_proposals.begin_generation(project, key)
-    before = context_files.operate(project, command="read", path="charter.md")
-    context_proposals.stage(project, key, "charter.md", before["version"], "# 方針\n先々月の更新案。\n")
-    revision = context_proposals.revision(project, key, "tk1-" + "8" * 32)
+    progress = "\n".join(f"- 第 {week} 週の検証の進捗を記録した。対象と結果を確認した。" for week in range(1, 251))
+    context = project / "0_KeyContext"
+    context.mkdir(parents=True, exist_ok=True)
+    (context / "charter.md").write_text(f"# 方針\n\n## 検証の進捗\n{progress}\n", encoding="utf-8")
+    (context / "stakeholders.md").write_text("# 関係者\n- 窓口: 架空の担当者\n", encoding="utf-8")
+    key = context_proposals.plan(project)["tidy_start"]["chat_key"]
+    context_proposals.tidy_turn(project, key)
     record = {"version": 1, "session_key": key, "backend": "claude", "session_id": None, "sent": False}
-    chat_records.write(project, record | {"title": context_proposals.TITLE})
+    chat_records.write(project, record | {"title": "基本文脈の整理案"})
     fields: dict[str, object] = {"at": at.isoformat(timespec="seconds"), "author": "fixture"}
-    fields["prompt"] = context_proposals.PROMPT
-    fields |= {"session_key": key, "outcome": "completed", "proposal_revision": revision.turn_key}
-    write_turn(project, revision.turn_key, fields, "議事録に基づく更新案です。" + revision.preview)
-    context_proposals.publish(project, key, targets, revision)
+    fields |= {"prompt": context_proposals.TIDY_PROMPT, "session_key": key, "outcome": "completed"}
+    # 発言の鍵は Issue #312 より前の版が置いた更新案の発言（tk1-888…）と分ける。古い home に重ねても作れる
+    write_turn(project, "tk1-8" + "1" * 31, fields, "検証の進捗を経緯に移しますか？")
+    context_proposals.tidy_proposed(project, key)
     return key
 
 
 def _seed_months(project: Path, today: datetime) -> dict[str, str]:
-    """当月・先月・前年・月越し（先月末に始まり当月に続く）の会話と、先々月に始まった返事待ちの更新案（#183）。"""
+    """当月・先月・前年・月越し（先月末に始まり当月に続く）の会話と、先々月に始まった返事待ちの整理の提案（#183）。"""
     this_month = _month_start(today, 0)
     keys = {"current": "4", "last_month": "5", "last_year": "6", "crossing": "7"}
     keys = {name: "sk1-" + digit * 32 for name, digit in keys.items()}
@@ -126,7 +125,7 @@ def _seed_months(project: Path, today: datetime) -> dict[str, str]:
     _save(project, keys["crossing"], "tk1-7" + "0" * 31, month_end, "月末の依頼", "月末の回答", title="月越しの会話")
     next_day = this_month + timedelta(hours=1)
     _save(project, keys["crossing"], "tk1-7" + "1" * 31, next_day, "翌月の続き", "翌月の回答", title="月越しの会話")
-    keys["waiting"] = _seed_waiting_proposal(project, _month_start(today, 2) + timedelta(days=4))
+    keys["waiting"] = _seed_waiting_tidy(project, _month_start(today, 2) + timedelta(days=4))
     return keys
 
 

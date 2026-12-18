@@ -72,10 +72,10 @@ export function runDobermanContextStatus(options: { repoRoot: string; projectDir
 }
 
 /**
- * `patrol --due` の答え（{@link runDobermanPatrolDue}）。proposal は、資料を調べ直した確認でだけ載るキーコンテクストの
- * 提案の判定（{@link runDobermanContextProposalStart} と同じ形、#249）。載らなければ画面は提案の判定も会話の起動もしない。
+ * `patrol --due` の答え（{@link runDobermanPatrolDue}）。context は、資料を調べ直した確認でだけ載るキーコンテクストの
+ * 判定（#249、Issue #312）。載らなければ画面は自動反映も整理の会話も起動しない。
  */
-export type DobermanPatrolDue = { due: boolean; reason: string; checkId?: string; last: DobermanPatrolRun | null; proposal?: DobermanProposalStart }
+export type DobermanPatrolDue = { due: boolean; reason: string; checkId?: string; last: DobermanPatrolRun | null; context?: DobermanContextCheck }
 
 /**
  * 自動整備の時期か（`doberman patrol --due`、#3489）。判断は CLI が持ち、画面は due を見る
@@ -92,7 +92,7 @@ export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: st
           due: envelope.payload.due === true,
           reason: envelope.payload.reason,
           ...(envelope.payload.check_id ? { checkId: envelope.payload.check_id } : {}),
-          ...(envelope.payload.proposal ? { proposal: envelope.payload.proposal } : {}),
+          ...(envelope.payload.context ? { context: envelope.payload.context } : {}),
           last: dobermanPatrolRun(envelope.payload.last),
         }
       : undefined
@@ -100,61 +100,29 @@ export function runDobermanPatrolDue(options: { repoRoot: string; projectDir: st
 }
 
 /**
- * 開いたときに Doberman が無人で始め、返事を待っている会話（#3735）。consent は合意の仕方で、apply は「反映して」で
- * 機械が案の全文を書き、reply は返事のあと Doberman が合意した分を書く。
+ * 開いたときに Doberman が無人で始め、返事を待っている会話（#3735）。いまは整理の提案だけで、返事のあと Doberman が
+ * 合意した分を書く（Issue #312。議事録で確定した事実は自動整備が反映し、返事を待つ会話を作らない）。
  */
 export type DobermanWaiting = {
-  kind: 'proposal' | 'tidy'
+  kind: 'tidy'
   chat_key: string
-  consent: 'apply' | 'reply'
-  /** 更新案の版（案を出したターンの鍵）。整備カードの見送りで台帳の案と照合する（Issue #120）。旧形式の案は null。 */
-  revision?: string | null
+  consent: 'reply'
 }
 export type DobermanProposalLedger = { waiting: DobermanWaiting[] }
 
-/**
- * 更新案の判定と作成の最後の答え。failed は `patrol --due` の中の判定の失敗（reason は例外の型）か、画面が判定・会話の
- * 起動に失敗したこと。stopped は利用者が止めた、not_started は提案のロックを取れず作り始められなかった（#259）で、画面だけが
- * 使う（#260）。同じ入力の試行回数の上限は無い（#249）。
- */
-export type DobermanProposalCheck = 'checking' | 'baseline' | 'no_proposal' | 'failed' | 'stopped' | 'not_started'
 /** tidy_start は、開いたときに割り当てた整理の会話。裏で起動して text を送る（#3735）。 */
 export type DobermanTidyStart = { chat_key: string; text: string }
-/** key_context は判定のときに数えた基本文脈の字数で、`patrol --sniff` と同じ形（#224）。旧 CLI は返さない。 */
-/** reason は判定の失敗（failed）の理由で、例外の型の名前（#249）。 */
-export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: DobermanTidyStart; key_context?: DobermanKeyContextSize; reason?: string } & (
-  | { status: 'checking'; chat_key: string; title: string }
-  // waiting は返事待ちの案（更新案・いまの版の整理案）があるので新しい案を作らなかった（#258）。状態には no_proposal で持つ
-  | { status: 'baseline' | 'no_proposal' | 'failed' | 'waiting' }
-)
-
 /**
- * 整備カードの「提案を見送る」の結果（`doberman context-proposal --dismiss`、Issue #120）。会話も LLM も使わない。
- * dismissed 以外は台帳を変えない: revision_mismatch は別の画面で案が差し替わった、not_pending は返事待ちの案が無い、
- * busy は生成・修正中。
+ * キーコンテクストの判定（Issue #312）。due は、議事録で確定した事実の自動反映が要る（フォルダの整備が要らなくても
+ * 自動整備を起動する）。failed は判定の失敗で、reason は例外の型の名前（#249）。key_context は判定のときに数えた
+ * 基本文脈の字数で、`patrol --sniff` と同じ形（#224）。
  */
-export type DobermanProposalDismiss = {
-  outcome: 'dismissed' | 'revision_mismatch' | 'not_pending' | 'busy'
-  chat_key: string
-  message: string
-}
-
-export function runDobermanDismissProposal(options: { repoRoot: string; projectDir: string; chatKey: string; revision?: string | null }): Promise<DobermanProposalDismiss> {
-  // 版の無い旧形式の案は空文字で渡す。会話の返事（doberman-pane の submit）と同じ取り決めで、照合は台帳の側で 1 つ。
-  return runOneShot(options.repoRoot, ['doberman', 'context-proposal', '--dismiss', options.chatKey, '--revision', options.revision ?? '', '--', options.projectDir], envelope =>
-    envelope.event === 'context_proposal_dismissed' ? envelope.payload : undefined
-  )
-}
-
-/**
- * 提案の判定を単独で起動する（`doberman context-proposal`）。案件に着いたときは {@link runDobermanPatrolDue} が同じ判定を
- * 行うので、ここは「提案を確認する」（manual、Issue #315）と、返事待ちの案への回答の後（reply）に使う（#249・#258）。
- * trigger は CLI の RunLog で起動の理由を分けるだけで、判定は同じ。
- */
-export function runDobermanContextProposalStart(options: { repoRoot: string; projectDir: string; trigger: 'manual' | 'reply' }): Promise<DobermanProposalStart> {
-  return runOneShot(options.repoRoot, ['doberman', 'context-proposal', '--trigger', options.trigger, '--', options.projectDir], envelope =>
-    envelope.event === 'context_proposal_started' ? envelope.payload : undefined
-  )
+export type DobermanContextCheck = {
+  status: 'due' | 'none' | 'failed'
+  waiting?: DobermanWaiting[]
+  tidy_start?: DobermanTidyStart
+  key_context?: DobermanKeyContextSize
+  reason?: string
 }
 
 /**
@@ -295,7 +263,6 @@ export type DobermanSavedTurn = {
   resume_session_id: string | null
   prompt: string
   reply: string
-  proposal_revision?: string
   key_context_changed: boolean | null
   memory_changed: boolean | null
 }

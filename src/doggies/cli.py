@@ -1644,44 +1644,21 @@ def doberman_index(
 
 @doberman.command("context-proposal", cls=WireErrorCommand, hidden=True)
 @click.argument("dir", default=".")
-@click.option("--status", is_flag=True, help="提案を開始せず、基本文脈の字数と返事待ちを JSON で確認する。")
-@click.option(
-    "--dismiss",
-    "dismiss_chat_key",
-    default=None,
-    help="返事待ちの更新案をこの会話の鍵で見送る（会話・LLM を使わない。Issue #120）。",
-)
-@click.option("--revision", default=None, help="--dismiss に必須。表示していた案の版（旧形式の版の無い案は空文字）。")
-@click.option(
-    "--trigger",
-    type=click.Choice(["manual", "reply"]),
-    default="manual",
-    help="起動の理由（ログだけを分け、判定は同じ）。manual は「提案を確認する」、reply は返事待ちの案への回答の後。",
-)
-def doberman_context_proposal(
-    dir: str, status: bool, dismiss_chat_key: str | None, revision: str | None, trigger: str
-) -> None:
-    """Reserve a new proposal conversation when its project needs one, or dismiss the waiting one.
+@click.option("--status", is_flag=True, help="基本文脈の字数と、返事待ちの整理の提案を JSON で確認する。")
+def doberman_context_proposal(dir: str, status: bool) -> None:
+    """Read the key-context size and the tidy conversation waiting for a reply (Desktop の整備欄が読む、#237).
 
-    案件に着いたときの判定は ``patrol --due`` が行う（#249）。これは手動の整備と回答の後（``--trigger reply``）に使う。
+    読むだけで、何も始めない。キーコンテクストの更新は、自動巡回（``patrol --auto``）が議事録で確定した事実だけを
+    反映し、判断が要ることは通常の会話で相談する（Issue #312。更新案の作成・見送りの指定は無くした）。
     """
-    if status:
-        if dismiss_chat_key is not None or revision is not None or trigger != "manual":
-            raise click.UsageError("--status は提案の開始・見送りと併用できません。")
-        from doggies.commands.doberman.context_proposals import run_status
+    if not status:
+        raise click.UsageError(
+            "--status を指定してください。更新案の作成・見送りは無くなりました"
+            "（確定した事実は自動巡回が反映し、ほかは会話で相談します）。"
+        )
+    from doggies.commands.doberman.context_proposals import run_status
 
-        run_status(dir)
-        return
-    if revision is not None and dismiss_chat_key is None:
-        raise click.UsageError("--revision は --dismiss と併せて使います。")
-    if dismiss_chat_key is not None and revision is None:
-        raise click.UsageError("--dismiss には --revision が必要です（版の無い案は空文字）。")
-    from doggies.commands.doberman.context_proposals import run_dismiss, run_start
-
-    if dismiss_chat_key is not None and revision is not None:
-        run_dismiss(dir, dismiss_chat_key, revision)
-    else:
-        run_start(dir, trigger=trigger)
+    run_status(dir)
 
 
 @doberman.command("list-chats", cls=WireErrorCommand)
@@ -1831,7 +1808,10 @@ def _patrol_mode(flags: dict[str, bool], given: dict[str, bool], *, json_output:
 # host が移動を済ませてから confined の子を起こすときに付ける（利用者は使わない、#3205）。
 @click.option("--bury-run", "bury_run", default=None, hidden=True)
 # --all の host が対象ごとに confined の子を起こすときに付ける（利用者は使わない、#3489）。
-@click.option("--all-target", "all_target", type=click.Choice(["minutes", "work", "data"]), default=None, hidden=True)
+# context はフォルダの対象ではなく、--auto の host が起こすキーコンテクストの自動反映（Issue #312）。
+@click.option(
+    "--all-target", "all_target", type=click.Choice(["minutes", "work", "data", "context"]), default=None, hidden=True
+)
 # Desktop が --due の返した変更ありの確認の識別子を --auto に渡す（利用者は使わない、#238）。
 @click.option("--check-id", "check_id", default=None, hidden=True)
 @click.pass_context
@@ -1879,9 +1859,11 @@ def doberman_patrol(
     に残す（#3489）。手動の --all は自動整備の当日停止と確認の記録を変えない（#226）。
     --due は資料の差分から整備の要否を返す（変更なしを確認してから 60 分未満なら
     資料を調べ直さず recently_checked と答える。#223。確認日時は RunLog にだけ残す、#248）。資料を調べ直したときは
-    キーコンテクストの提案の要否も判定して proposal に載せる（#249）。変更ありの確認には
+    キーコンテクストの自動反映の要否も判定して context に載せる（#249、Issue #312）。変更ありの確認には
     check_id を返し、それを受け取った --auto が全対象を正常に終えたら、その確認から 60 分未満も同じく省く（#238）。
-    --auto は必要な対象だけを処理する。
+    --auto は必要な対象だけを処理し、その後に、議事録で確定した事実・決定だけをキーコンテクスト（0_KeyContext/ の
+    charter.md・stakeholders.md）へ反映する（Issue #312。利用者の返事を待たない。曖昧・矛盾・根拠不足は見送り、
+    置き換わった記述は history.md に残す）。手動の --all は反映しない。
     --stopped は実行中の自動整備を利用者が止めたと残す。
     プロジェクト設定 doberman.auto_patrol を false にすると、--due は時期ではないと答える。
 

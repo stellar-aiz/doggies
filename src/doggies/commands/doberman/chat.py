@@ -25,7 +25,6 @@ from uuid import uuid4
 import click
 from doggies.commands import conversation_folders, chat_shutdown, chat_title
 from doggies.commands.conversation_host import ConversationHost, LocalReply, Turn
-from doggies.commands.turn_control import BeforeSendStopped
 from doggies.commands.doberman import (
     context_mcp,
     context_proposals,
@@ -37,7 +36,7 @@ from doggies.commands.doberman import (
     shutdown,
     stages,
 )
-from doggies.commands.doberman.chat_lock import SessionBusy, SessionLockError, acquire_chat_lock, validate_chat_key
+from doggies.commands.doberman.chat_lock import SessionLockError, acquire_chat_lock, validate_chat_key
 from doggies.commands.doberman.stage_context import StageContext
 from doggies.commands.doberman.turn_context import _build_turn_prompt, _select_review_targets, _snapshot
 from doggies.paths import KEY_CONTEXT_DIR
@@ -119,13 +118,7 @@ class Chat(ConversationHost):
         self.title_task: asyncio.Task | None = None
         self._before: dict = {}
         self._reviewed: list[minutes_ledger.Minutes] = []
-        self._proposal_targets: list[minutes_ledger.Minutes] = []
-        self._proposal_turn = False
-        self._proposal_answer: str | None = None
-        self._proposal_lock = None
-        # このターンは提案のロックを取れず始まらなかった（#259）
-        self._proposal_busy = False
-        # 整理の会話のこのターンの役割（opening・first_answer・answer、#258）
+        # 整理の会話のこのターンの役割（opening・answer、#3735）
         self._tidy_role: str | None = None
 
     def observe(self, record: dict) -> None:
@@ -153,34 +146,14 @@ class Chat(ConversationHost):
         return key == self.record.get("last_turn_key") or (self.project / journal.TURNS_RELDIR / f"{key}.md").exists()
 
     def validate_business(self, command: dict) -> str | None:
-        if command.get("proposal_revision") is not None and not isinstance(command["proposal_revision"], str):
-            return "invalid_proposal_revision"
-        if type(command.get("context_proposal", False)) is not bool:
+        if command.get("context_proposal", False) is not False:
+            # 更新案の会話は無くした（Issue #312）。会話から、合意なしに書く経路は開かない
             return "invalid_context_proposal"
         return "invalid_review_minutes" if type(command.get("review_minutes", False)) is not bool else None
 
     async def prepare_turn(self, turn: Turn, resume: str | None) -> str | LocalReply:
         self._before = {rel: _snapshot(self.project, rel) for rel in (KEY_CONTEXT_DIR, MEMORY_DIR)}
         self._reviewed = []
-        self._proposal_targets = []
-        self._proposal_answer = None
-        self._proposal_busy = False
-        self._proposal_turn = turn.context_proposal or context_proposals.managed(self.project, self.key)
-        if self._proposal_turn:
-            try:
-                self._proposal_lock = acquire_chat_lock(self.project, context_proposals.PROPOSAL_LOCK_KEY)
-            except SessionBusy:
-                # 別の生成・修正・見送りが提案を扱っている。返信も整備からの生成もここで「未開始」と決め（#259）、
-                # LLM も台帳も触らずに未送信で返す。会話は閉じない。再送・再実行は予約しない。
-                self._proposal_busy = True
-                context_proposals.event(
-                    "context_proposal_busy",
-                    chat_key=self.key,
-                    turn_key=turn.key,
-                    trigger="generation" if turn.context_proposal else "reply",
-                )
-                raise BeforeSendStopped() from None
-            return await self.prepare_proposal(turn, resume)
         self._tidy_role = context_proposals.tidy_turn(self.project, self.key)
         if self._tidy_role == "opening" and self.record.get("title") is None:
             self.record["title"] = context_proposals.TIDY_TITLE
@@ -197,34 +170,6 @@ class Chat(ConversationHost):
             self.event(
                 "minutes_review_prompt", input_bytes=size, reviewed=len(digests.reviewed), failed=len(digests.failed)
             )
-        return prompt
-
-    async def prepare_proposal(self, turn: Turn, resume: str | None) -> str | LocalReply:
-        if not turn.context_proposal:
-            status = context_proposals.answer(
-                self.project, self.key, turn.text, expected_revision=turn.proposal_revision
-            )
-            if status is not None:
-                self._proposal_answer = status
-                return LocalReply(status)
-        digests = None
-        if turn.context_proposal:
-            targets = context_proposals.begin_generation(self.project, self.key)
-            digests = await digest.write_digests(
-                self.project, targets, backend_name=self.record["backend"], control=turn.control
-            )
-            if digests.failed or len(digests.reviewed) != len(targets):
-                raise digest.DigestError("proposal_digest_incomplete", "議事録の確認が完了しませんでした。")
-            self._proposal_targets = digests.reviewed
-            names = "\n".join(f"- {item.path}" for item in targets)
-            request = f"{context_proposals.PROMPT}。今回新たに判断する議事録は次のとおりです。\n{names}"
-        else:
-            context_proposals.begin_revision(self.project, self.key)
-            request = turn.text
-        prompt = _build_turn_prompt(
-            request + "\n\n" + context_proposals.INSTRUCTIONS, self.project, resume, digests, tidy=False
-        )
-        digest.check_input(prompt, reason="review_prompt_too_large")
         return prompt
 
     def persist_send_intent(self, turn: Turn, session_id: str) -> bool:
@@ -247,51 +192,14 @@ class Chat(ConversationHost):
         self.event("changes_observed", turn_key=turn.key, exclusive_attribution=False, **changes)
         for change, value in changes.items():
             self.log.event_sync(change, stage="chat-host", turn_key=turn.key, changed=value)
-        settled_text, revision = self._prepare_proposal_reply(turn, outcome, self._proposal_answer or text, changes)
-        if revision is not None and revision.changes:
-            changes["proposal_revision"] = turn.key
-        persisted, proposal_outcome = self._save_turn_result(turn, resume, outcome, settled_text, changes, revision)
+        persisted = self._save_turn_result(turn, resume, outcome, text, changes)
         if outcome != "not_sent":
             self._title_from_first_prompt(turn, persisted)
-        if proposal_outcome == "no_change":
-            settled_text = "議事録を確認しました。更新提案はありません。"
-        if self._proposal_lock is not None:
-            self._proposal_lock.release()
-            self._proposal_lock = None
-        changes |= self._arrival_outcome(turn, outcome, proposal_outcome)
-        if settled_text != text:
-            changes["text"] = settled_text
         return persisted, changes
 
-    def _arrival_outcome(self, turn: Turn, outcome: str, proposal_outcome: str | None) -> dict:
-        """開いたときの会話（更新案・整理）のターンの結果。desktop はこれで公開・回答を知る。"""
-        if self._proposal_busy:
-            # 提案のロックを取れず始まらなかった（#259）。返信は案内と下書きの復元、生成は整備の未実施に使う
-            return {"proposal_outcome": "busy"}
-        if turn.context_proposal:
-            return {"proposal_outcome": proposal_outcome or "failed"}
-        if resolved := context_proposals.RESOLVED.get(self._proposal_answer or ""):
-            # 返事で更新案が終わった。desktop はすぐ提案の要否を判定し直す（#258）
-            return {"proposal_outcome": resolved}
-        if outcome == "completed" and self._tidy_role == "first_answer":
-            # 返事待ちの整理案への最初の返事が終わった。desktop は同じく 1 回判定し直す（#258）
-            return {"proposal_outcome": "tidy_answered"}
-        return {}
-
-    def _save_turn_result(
-        self,
-        turn: Turn,
-        resume: str | None,
-        outcome: str,
-        text: str,
-        changes: dict,
-        revision: context_proposals.ProposalRevision | None,
-    ) -> tuple[bool, str | None]:
-        if turn.context_proposal and revision is not None and revision.no_change:
-            # No proposal chat needs to be displayed or reopened for this result.
-            return False, self._publish_proposal(revision)
+    def _save_turn_result(self, turn: Turn, resume: str | None, outcome: str, text: str, changes: dict) -> bool:
         if outcome == "not_sent":
-            return False, None
+            return False
         try:
             journal.write_turn(
                 self.project,
@@ -311,53 +219,18 @@ class Chat(ConversationHost):
             self.event("journal_written", turn_key=turn.key)
         except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
             self.event("journal_write_failed", turn_key=turn.key, reason=type(exc).__name__, level="warning")
-            return False, None
-        return True, self._publish_proposal(revision) if revision is not None else None
-
-    def _prepare_proposal_reply(
-        self, turn: Turn, outcome: str, text: str, changes: dict
-    ) -> tuple[str, context_proposals.ProposalRevision | None]:
-        if not self._proposal_turn or self._proposal_answer is not None or outcome != "completed":
-            return text, None
-        if any(value is not False for value in changes.values()):
-            context_proposals.event("context_proposal_unexpected_write", reason="protected_content_changed")
-            return "提案中にファイルが変更されたため、提案を保存できませんでした。", None
-        try:
-            revision = context_proposals.revision(self.project, self.key, turn.key)
-            if turn.context_proposal and (not text.strip() or revision.no_change == bool(revision.changes)):
-                raise ValueError("context_proposal_no_valid_result")
-            return text + revision.preview, revision
-        except (ValueError, OSError, records.JournalError, SessionLockError) as exc:
-            context_proposals.event(
-                "context_proposal_publish_failed",
-                reason=str(exc) if isinstance(exc, ValueError) else type(exc).__name__,
-            )
-            return "提案の差分を確認できなかったため、提案を保存できませんでした。", None
-
-    def _publish_proposal(self, revision: context_proposals.ProposalRevision) -> str | None:
-        try:
-            result = context_proposals.publish(self.project, self.key, self._proposal_targets, revision)
-        except (ValueError, OSError, records.JournalError, SessionLockError) as exc:
-            context_proposals.event(
-                "context_proposal_publish_failed",
-                reason=str(exc) if isinstance(exc, ValueError) else type(exc).__name__,
-            )
-            return None
-        if result == "published" and self.record.get("title") is None:
-            self.record["title"] = context_proposals.TITLE
-            if self.save():
-                self.event("chat_titled", turn_key=revision.turn_key, title=self.record["title"])
-        return result
+            return False
+        return True
 
     def _title_from_first_prompt(self, turn: Turn, persisted: bool) -> None:
         """最初の依頼から題名を一度だけ決める処理を裏で始める（#180）。回答の表示も次の入力も待たせない。
 
-        停止・失敗でも、そのターンが履歴に残れば決める。提案・整理の会話は専用の題名を持つので決めない。
+        停止・失敗でも、そのターンが履歴に残れば決める。整理の会話は専用の題名を持つので決めない。
         """
         if not self._titles_first_prompt:
             return
         self._titles_first_prompt = False
-        if not persisted or self._proposal_turn or self.record.get("title") is not None:
+        if not persisted or self.record.get("title") is not None:
             return
         self.title_task = chat_title.generate_in_background(
             turn.text,
@@ -370,7 +243,7 @@ class Chat(ConversationHost):
     def _save_title(self, turn_key: str, title: str, source: str) -> None:
         """決まった題名を保存してから ``chat_titled`` を出す。保存できなければ無題のまま残す。
 
-        画面と記録を食い違わせない。要約の間に提案の題名が先に付いていたら上書きしない。
+        画面と記録を食い違わせない。要約の間に題名が先に付いていたら上書きしない。
         """
         if self.record.get("title") is None:
             self.record["title"] = title
@@ -463,7 +336,7 @@ async def run(
                 wire.write_jsonl_line(sys.stdout, wire.stream_started_envelope(runlog_dir=str(log.dir)))
             chat.event("chat_started", project_dir=str(project), resume_session_id=record.get("session_id"))
             _warn_missing_long_lived_token(chat, backend_name)
-            # 更新案の会話と、利用者が返事をする前の整理の会話（#3735）には実行環境を渡さない
+            # 利用者が返事をする前の整理の会話（#3735）には実行環境を渡さない
             managed = context_proposals.restriction(project, key) is not None
             ctx = StageContext(
                 cwd=project,

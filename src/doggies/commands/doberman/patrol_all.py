@@ -10,10 +10,14 @@ clean check that found nothing changed, the next arrival answers without scannin
 that found changes gets an id, which Desktop hands to the ``--auto`` run it starts; when that run settles every target
 cleanly, it marks the same check as settled, and the hour applies to it too (#238).
 
-The same arrival check also decides on new key-context proposals (``context_proposals.start``), so they follow the
-hour, the setting and the day's stop of the automatic runs (#249). A check whose proposal decision failed is not
-recorded, and a recent check is not trusted while a conversation it assigned has not started, so the next arrival
-checks again.
+The same arrival check also decides whether the key context needs the automatic reflection of the minutes and assigns
+the tidy conversation (``context_proposals.plan``), so they follow the hour, the setting and the day's stop of the
+automatic runs (#249). A check whose decision failed is not recorded, and a recent check is not trusted while what it
+asked for has not started, so the next arrival checks again.
+
+The automatic run (``--auto``) reflects the confirmed facts of the minutes into the key context after the folder
+targets, in a confined child (``context_reflect``, Issue #312). It runs even when no folder target is due. The manual
+``--all`` never does.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from typing import NamedTuple
 
 from doggies.commands.doberman import (
     context_proposals,
+    context_reflect,
     event_handlers,
     index_refresh,
     patrol,
@@ -45,6 +50,10 @@ from doggies.services.runlog import RunLog
 
 BATCH = 200
 TARGETS = ("minutes", "work", "data")
+#: 檻の子に渡す、キーコンテクストの自動反映の名前（``--all-target context``。フォルダの対象ではない、Issue #312）。
+CONTEXT = "context"
+#: 自動反映の子が読むファイル（議事録と基本文脈）。
+CONTEXT_HYDRATE = ((patrol.MINUTES_RELDIR / "**" / "*.md").as_posix(), "0_KeyContext/*.md")
 #: プロジェクト設定の鍵。``false`` なら自動整備を止める（無ければ有効）。
 SETTING = "doberman.auto_patrol"
 LEDGER_RELDIR = Path(".doggies") / "doberman"
@@ -61,11 +70,11 @@ RECENTLY_CHECKED = "recently_checked"
 #: 確認の診断の語彙（``doberman doctor`` が読む。形は ``(名前の欄, 数の欄, パスの欄, 失敗か)``）。
 CHECK_DIAGNOSTICS = {
     # 案件に戻ったときの判定（#223）。check_id は変更ありの確認の識別子（#238）。previous_settled は真偽で写す。
-    # proposal は同じ判定でのキーコンテクストの提案の判定の結果（判定しなければ None。failed なら確認を記録せず、
-    # 理由は context_proposal_check_failed）。unlaunched は割り当てたのに始まっていない会話の種類で、
-    # あれば 60 分以内でも調べ直す（#249）。
+    # context は同じ判定でのキーコンテクストの自動反映の要否（due・none。判定しなければ None。failed なら確認を
+    # 記録せず、理由は context_check_failed。Issue #312 より前の run は proposal）。unlaunched は要ると判定したのに
+    # 始まっていない処理の種類（reflect・tidy）で、あれば 60 分以内でも調べ直す（#249）。
     "patrol_due_checked": (
-        ("reason", "last_outcome", "previous_reason", "unreadable", "check_id", "proposal", "unlaunched"),
+        ("reason", "last_outcome", "previous_reason", "unreadable", "check_id", "context", "proposal", "unlaunched"),
         ("checked_age_s",),
         (),
         False,
@@ -77,6 +86,16 @@ CHECK_DIAGNOSTICS = {
     # not_clean（未了、または対象に left・rejected・失敗・残り、失敗・残りの件数不明〈#246〉）・check_mismatch（最新の
     # 確認と識別子が違う）・check_unreadable・write_failed。
     "patrol_check_settled": (("reason", "check_id"), (), (), False),
+    # ``patrol --due`` の中のキーコンテクストの判定の失敗（reason は例外の型）。確認を記録しないので次の到達で
+    # 調べ直す。
+    "context_check_failed": (("reason",), (), (), True),
+    # ``patrol --due`` が台帳を読めず、要ると判定した処理が始まったか分からない（reason は例外の型）。
+    # 調べ直しを省かない。
+    "context_ledger_unreadable": (("reason",), (), (), False),
+    # 自動整備がキーコンテクストの自動反映を行ったか（Issue #312）。outcome は ran（檻の子を起こした。結果は子の run の
+    # context_reflect_*）・not_due（することが無い）・failed（要否を確かめられない・檻を起こせない）。
+    # reason は型の名前。rc は子の終了コードで、1 は判断済みにできなかった（次の確認で調べ直す）。
+    "patrol_context_reflect": (("outcome", "reason"), ("rc",), (), False),
 }
 _STAGE = "patrol"
 #: 子が止まったときの終了コード（台帳に理由がある）。
@@ -182,13 +201,13 @@ class _Observation:
         #: 調べた入力に読めないものがあった対象。
         self.unreadable: set[str] = set()
         self.snapshots: dict[str, dict] = {}
-        #: 割り当てたのに始まっていない、開いたときの会話の種類（#249）。
+        #: 要ると判定したのに始まっていない処理の種類（#249）。
         self.unlaunched = unlaunched
 
     @classmethod
     def load(cls, project: Path, log: RunLog, now: datetime, *, ledger_readable: bool) -> _Observation:
         """直近の確認を読む。省けるのは、台帳が読めて、片付いた確認（変更なし、または対応する自動整備が全対象を
-        正常に終えた変更あり、#238）から :data:`RECHECK` 未満で、その確認が割り当てた会話がすべて始まっている
+        正常に終えた変更あり、#238）から :data:`RECHECK` 未満で、その確認が要ると判定した処理がすべて始まっている
         （#249）ときだけ。期限は確認の時刻から測る。"""
         previous = _read_check(project, log, now)
         recent = (
@@ -247,26 +266,56 @@ class _Observation:
 
 
 def _unlaunched(project: Path, log: RunLog) -> tuple[str, ...]:
-    """割り当てたのに始まっていない会話の種類（:func:`context_proposals.unlaunched`）。読めなければ ``unreadable``。"""
+    """要ると判定したのに始まっていない処理の種類（:func:`context_proposals.unlaunched`）。読めなければ
+    ``unreadable``。"""
     try:
         return tuple(context_proposals.unlaunched(project))
     except Exception as exc:  # 台帳を読めない: 省かずに調べ直す（理由は型の名前で残す）
-        log.event_sync("context_proposal_ledger_unreadable", stage=_STAGE, level="warning", reason=type(exc).__name__)
+        log.event_sync("context_ledger_unreadable", stage=_STAGE, level="warning", reason=type(exc).__name__)
         return ("unreadable",)
 
 
-def _check_proposals(project: Path, log: RunLog) -> dict:
-    """案件に着いたときのキーコンテクストの提案の判定（#249）。失敗は ``{"status": "failed", "reason": 型の名前}``。
+def _check_context(project: Path, log: RunLog) -> dict:
+    """案件に着いたときのキーコンテクストの判定（#249、Issue #312）。失敗は
+    ``{"status": "failed", "reason": 型の名前}``。
 
-    判定の後の会話の起動は Desktop が行い、始まったかは次の到達で :func:`_unlaunched` が見る。
+    LLM は呼ばない。自動反映（``status`` が ``due``）と整理の会話の起動は Desktop が行い、始まったかは次の到達で
+    :func:`_unlaunched` が見る。
     """
     try:
-        result = context_proposals.start(project)
+        return context_proposals.plan(project)
     except Exception as exc:  # 判定の失敗で整備の要否の答えを止めない。確認を記録せず、次の到達で調べ直す
-        result = {"status": "failed", "reason": type(exc).__name__}
-        log.event_sync("context_proposal_check_failed", stage="ledger", level="error", reason=result["reason"])
-    context_proposals.event("context_proposal_check", status=result["status"], trigger="due")
-    return result
+        log.event_sync("context_check_failed", stage="ledger", level="error", reason=type(exc).__name__)
+        return {"status": "failed", "reason": type(exc).__name__}
+
+
+def _reflect_context(project: Path, log: RunLog, backend_name: str, *, auto: bool) -> None:
+    """自動整備の中で、議事録で確定した事実をキーコンテクストへ反映する（Issue #312）。整備のロックの中で呼ぶ。
+
+    手動の ``--all`` では何もしない。することがあるときだけ檻の子を起こす（LLM を呼ぶのは子）。失敗しても整備の結果は
+    変えない。
+    """
+    if not auto:
+        return
+    rc = reason = None
+    try:
+        if not context_proposals.reflect_due(project):
+            outcome = "not_due"
+        else:
+            argv = ["doberman", "patrol", confinement.PROJECT_PLACEHOLDER, "--all-target", CONTEXT]
+            rc = confinement.reexec_confined(
+                [*argv, "--backend", backend_name],
+                project_dir=project,
+                backend_name=backend_name,
+                hydrate_globs=CONTEXT_HYDRATE,
+            )
+            if rc is None:  # すでに檻の中（host の RunLog を閉じずに、子として同じ処理をする）
+                rc = context_reflect.run_child(str(project), backend_name=backend_name)
+            outcome = "ran"
+    except Exception as exc:
+        outcome, reason = "failed", type(exc).__name__
+    level = "error" if outcome == "failed" else "info"
+    log.event_sync("patrol_context_reflect", stage=_STAGE, level=level, outcome=outcome, reason=reason, rc=rc)
 
 
 def _publish_check(project: Path, log: RunLog, check: _Check) -> bool:
@@ -407,15 +456,16 @@ def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
 
     The sources are not scanned again within :data:`RECHECK` of a clean check that found nothing changed (#223), or
     of a check that found changes which the automatic run it started then settled cleanly (#238).
-    A clean check is recorded whatever it found, unless its proposal decision failed. Disabled, stopped today,
+    A clean check is recorded whatever it found, unless its key-context decision failed. Disabled, stopped today,
     resumable targets and an unreadable ledger are decided before the recent check is used. Only a check that
-    scans the sources reads the minutes for proposals; the answer carries that decision as ``proposal``.
+    scans the sources reads the minutes for the key context; the answer carries that decision as ``context``. When
+    its status is ``due`` the caller starts ``--auto`` even if ``due`` is false (Issue #312).
     """
     project = _project(dir, json_output)
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-due") as log:
         now = _now()
         recorded: _Check | None = None
-        proposal: dict | None = None
+        context: dict | None = None
         try:
             with acquire_patrol_lock(project):
                 last, readable = _read_state(project, log)
@@ -423,8 +473,8 @@ def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
                 reason, _ = _plan(project, log, last, observation)
                 saved = reason == RECENTLY_CHECKED
                 if reason in CHECKED_REASONS:
-                    proposal = _check_proposals(project, log)
-                if proposal is None or proposal["status"] != "failed":
+                    context = _check_context(project, log)
+                if context is None or context["status"] != "failed":
                     recorded = observation.record(now, reason)
                 if reason in CHECKED_REASONS:
                     saved = observation.save_files(_stamp(now), ready=bool(recorded and reason == "not_yet"))
@@ -455,7 +505,7 @@ def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
             check_id=recorded.check_id if recorded else None,
             checked_age_s=int(previous.age.total_seconds()) if previous else None,
             unreadable=sorted(observation.unreadable),
-            proposal=proposal["status"] if proposal else None,
+            context=context["status"] if context else None,
             unlaunched=list(observation.unlaunched),
             # 直近の正常な確認の日時（無ければ None）。確認日時は CLI の RunLog だけに残し、知らせには載せない（#248）
             checked_at=current.checked_at if current else None,
@@ -463,8 +513,8 @@ def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
     payload = {"due": due, "reason": reason, "last": last}
     if recorded and recorded.check_id:  # 自動整備に渡す確認の識別子（#238）
         payload["check_id"] = recorded.check_id
-    if proposal is not None:  # 提案の判定（``doberman context-proposal`` と同じ形、#249）
-        payload["proposal"] = proposal
+    if context is not None:  # キーコンテクストの判定（自動反映の要否と、割り当てた整理の会話、#249・Issue #312）
+        payload["context"] = context
     if json_output:
         event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope("patrol_due", payload))
     else:
@@ -476,7 +526,8 @@ def run_stopped(dir: str, *, json_output: bool) -> int:
     """``patrol --stopped``: 実行中の台帳を利用者の停止にする（Desktop が停止の後に呼ぶ）。
 
     自動整備の当日停止（``auto_stopped_at``）にするのは自動の実行だけで、手動の ``--all`` の停止はその実行だけを
-    止める（#226）。
+    止める（#226）。フォルダの対象を終えた後（または対象が無い）の自動反映の途中で止めたときも、当日停止にする
+    （Issue #312。台帳の実行の結果は変えない）。
     """
     project = _project(dir, json_output)
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-stop") as log:
@@ -489,6 +540,10 @@ def run_stopped(dir: str, *, json_output: bool) -> int:
             if last.get("trigger") != "manual":
                 last["auto_stopped_at"] = now
             _write(project, log, last)
+        elif last is not None and context_proposals.reflect_stopped(project):
+            last["auto_stopped_at"] = _stamp(_now())
+            _write(project, log, last)
+            recorded = True
         previous = None if last is None else last.get("outcome")
         trigger = None if last is None else last.get("trigger")
         log.event_sync("patrol_stop_recorded", stage=_STAGE, recorded=recorded, outcome=previous, trigger=trigger)
@@ -612,7 +667,9 @@ def _sweep(
 
 
 def run_child(dir: str, *, target: str, backend_name: str, bury_run: str | None) -> int:
-    """confined の子: 1 対象のまとまりを繰り返し、台帳のその対象の欄を書く。"""
+    """confined の子: 1 対象のまとまりを繰り返し、台帳のその対象の欄を書く。``context`` は自動反映（Issue #312）。"""
+    if target == CONTEXT:
+        return context_reflect.run_child(dir, backend_name=backend_name)
     project = Path(dir).resolve()
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
         log.event_sync(
@@ -650,7 +707,11 @@ def _settle_target(
 
 
 def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = False, check_id: str | None = None) -> int:
-    """一括整備。``auto`` なら必要な対象だけ。``check_id`` は ``--due`` が返した変更ありの確認の識別子（#238）。"""
+    """一括整備。``auto`` なら必要な対象だけ。``check_id`` は ``--due`` が返した変更ありの確認の識別子（#238）。
+
+    ``auto`` は、フォルダの対象の後にキーコンテクストの自動反映も行う（対象が無くても行う、Issue #312）。
+    無効・当日停止・実行中なら何もしない。手動の ``--all`` は自動反映をしない。
+    """
     project = _project(dir, json_output)
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
         try:
@@ -675,6 +736,7 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
             else:
                 result = _skip("not_yet", json_output)
                 clean = not previous or _clean(previous)
+            _reflect_context(project, log, backend_name, auto=auto)
             if auto and clean:
                 for target in targets:
                     try:
