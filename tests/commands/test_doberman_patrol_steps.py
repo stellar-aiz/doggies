@@ -260,6 +260,57 @@ def test_ac3_index_rebuilds_every_index_and_nothing_else(tmp_path, monkeypatch):
     assert indexes["work"]["reissued"] == []
 
 
+def test_ac3_index_keeps_the_old_index_when_an_id_cannot_be_reissued(tmp_path, monkeypatch):
+    """同じ ID を付け直せなかった目次は書き直さない（前の目次で、次の実行でも元を決められる）。残りは続ける。"""
+    project = _build(tmp_path)
+    _with_llm(monkeypatch)
+    for target in ("minutes", "work", "data"):
+        assert _patrol(project, "--tag", "--target", target)[0] == 0
+    copy = _copied_work(project)
+    copied = f"{_WORK.as_posix()}/{copy.name}/"
+    index = project / _INDEX / "work/ALL_INDEX.md"
+    before, tag = index.read_bytes(), (copy / "TAG.md").read_bytes()
+    monkeypatch.delenv(confinement.IN_CONTAINER_ENV)
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("denied")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(work_tags.tags, "_write", denied)
+        code, indexes = _index(project)
+        shown, _, output = _invoke(project, "patrol", "--index")
+
+    assert code == 1 and shown == 1 and "新しい ID を付けられなかった" in output
+    work = indexes["work"]
+    assert work["outcome"] == "reissue_failed" and work["failed"] and work["reason"] == "tag_id_reissue_failed"
+    assert [item["path"] for item in work["reissue_failed"]] == [copied] and work["reissued"] == []
+    assert index.read_bytes() == before and (copy / "TAG.md").read_bytes() == tag
+    assert not any(indexes[name]["failed"] for name in ("minutes", "routine", "data"))
+    names = [event["event"] for event in _events(project, "patrol-index")]
+    assert "work_tag_id_reissue_failed" in names and "data_index_written" in names
+
+    code, indexes = _index(project)  # 書けるようになれば、前の目次と照らして写しだけを付け直す
+    assert code == 0 and [item["path"] for item in indexes["work"]["reissued"]] == [copied]
+    assert indexes["work"]["duplicates"] == []
+
+
+def test_a_failed_reissue_fails_the_tag_step_too(tmp_path, monkeypatch):
+    project = _build(tmp_path)
+    _with_llm(monkeypatch)
+    assert _patrol(project, "--tag", "--target", "work")[0] == 0
+    _copied_work(project)
+    before = (project / _INDEX / "work/ALL_INDEX.md").read_bytes()
+    original = work_tags.tags._reissue
+    monkeypatch.setattr(work_tags.tags, "_reissue", lambda *_a, **_k: None)
+
+    code, envelope = _patrol(project, "--tag", "--target", "work")
+
+    assert code == 1 and envelope["payload"]["index"]["outcome"] == "reissue_failed"
+    assert (project / _INDEX / "work/ALL_INDEX.md").read_bytes() == before
+    monkeypatch.setattr(work_tags.tags, "_reissue", original)
+    assert _patrol(project, "--tag", "--target", "work")[0] == 0
+
+
 def test_ac3_index_keeps_going_when_one_index_cannot_be_written(tmp_path):
     project = _build(tmp_path)
     mine = project / _INDEX / "minutes/ALL_INDEX.md"

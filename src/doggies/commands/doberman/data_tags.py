@@ -305,7 +305,9 @@ def regenerate_index(project: Path, log: RunLog, *, reissue: bool = False) -> di
     ID を付け直す。"""
     found = scan(project)
     settled = units(project, found)
-    reissued = tags.reissue_ids(project, KIND, settled, log) if reissue else []
+    reissued, failed = tags.reissue_ids(project, KIND, settled, log) if reissue else ([], [])
+    if failed:
+        return tags.unsettled(KIND, log, reissued, failed)
     if reissued:
         found = scan(project)
         settled = units(project, found)

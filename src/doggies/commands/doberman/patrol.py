@@ -207,13 +207,20 @@ def _bury_by_layout(
     # タグを判断より前に書く（判断の資料はタグを書いた後の議事録）。``--json`` のキーの並びは日付の整理とそろえる。
     tag = minutes_tags.run_tags(project, log, limit=limit, backend_name=backend_name) if "tag" in steps else None
     # 振り分けで場所が変わると、前の目次の場所と照らして元を決められなくなるので、同じ ID は移動の前にも付け直す。
-    reissued = tags.reissue_ids(project, minutes_tags.KIND, minutes_tags.scan(project), log) if steps == _BOTH else []
-    if "bury" in steps:
+    # 付け直せなかったら、移動も目次の書き直しもしない（前の目次と場所を残し、次の実行で元を決められるようにする）。
+    reissued, unsettled = (
+        tags.reissue_ids(project, minutes_tags.KIND, minutes_tags.scan(project), log) if steps == _BOTH else ([], [])
+    )
+    if unsettled:
+        result["bury"] = minutes_bury.empty_report(dry_run=False)
+    elif "bury" in steps:
         result["bury"] = bury.bury_minutes(
             project, log, maintenance, limit=judge_limit, backend_name=backend_name, dry_run=False
         )
     if tag is not None:
         result["tag"] = tag
+    if unsettled:
+        return result | {"index": index | tags.unsettled(minutes_tags.KIND, log, reissued, unsettled)}
     index |= _write_index(project, log, tags.reissues(steps))
     return result | {"index": index | {"reissued": reissued + index["reissued"]}}
 

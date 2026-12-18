@@ -519,7 +519,7 @@ _VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doct
 #   どれも動いた。ルーチンは常にこれ）。どれも書き換えず、目次には両方載る
 # - {対象}_index_link_broken: id の Property（field。previous_work・routine）の指す ID（target）が指す先の目次に無い
 # - {対象}_index_written: listed は載せた行、not_listed は ID の無いタグ・形の合わないタグなど、duplicates・
-#   broken_links は件数。ルーチンの outcome no_routines はルーチンも目次も無いので作らなかった。行は JSON の 1 行
+#   broken_links は件数。outcome no_routines はルーチンも目次も無い、reissue_failed は ID を付け直せず未記入。行は JSON
 #   （- {"id": …, "path": …}）で日時の新しい順、最新の印・切り詰めは無い。_index_line_truncated・reissued は以前の版だけ
 # - data_folders_state_written / _removed / _failed: データのフォルダの管理用の値
 #   .doggies/doberman/tag-state/{ID}.json（指紋・件数・実行番号）を書いた・どのタグにも無い ID の物を消した・失敗した

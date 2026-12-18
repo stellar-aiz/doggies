@@ -15,7 +15,8 @@
   この段だけなので、目次だけを作り直す ``patrol --index`` もタグの段を通らない（Issue #334）
   - **ID を付け直す**（``reissue_ids``）: 同じ ID が 2 か所にあれば、書き換える前の目次（``index_rows`` で読んだ
     ID と場所）と照らして元を決め、ほかに新しい ID を付け直す（``replace_id``。``{kind}_tag_id_reissued``）。
-    ``bury`` だけの実行（``reissues``）・``--dry-run``・``sniff``・対象のフォルダが無いとき・ルーチンは付け直さない
+    ``bury`` だけの実行（``reissues``）・``--dry-run``・``sniff``・対象のフォルダが無いとき・ルーチンは付け直さない。
+    1 つでも付け直せなければ目次を書かない（``unsettled``。前の目次を残し、次の実行でも元を決められるようにする）
   - **目次を書く**（``write_index``）: ID を持つ型の定義に合うタグだけを 1 行ずつ載せる。タグは書き換えない。
   元を決められない同じ ID は ``{kind}_tag_id_duplicate``、値の形 ``id`` の Property（前の作業・使ったルーチン）の
   指す先がその型の目次に無ければ ``{kind}_index_link_broken``
@@ -466,8 +467,9 @@ def _reissue(project: Path, kind: Kind, unit: Unit, log: RunLog) -> str | None:
     return fresh
 
 
-def reissue_ids(project: Path, kind: Kind, found: Found, log: RunLog) -> list[dict]:
-    """同じ ID のタグのうち、元でない側に新しい ID を付け直し、付け直した ``{"path", "old_id", "new_id"}`` を返す。
+def reissue_ids(project: Path, kind: Kind, found: Found, log: RunLog) -> tuple[list[dict], list[dict]]:
+    """同じ ID のタグのうち、元でない側に新しい ID を付け直す。付け直した ``{"path", "old_id", "new_id"}`` と、
+    付け直せなかった ``{"path", "id"}``（理由は ``{kind}_tag_id_reissue_failed``）を返す。
 
     目次を作り直す段（``regenerate_index``）が、目次を書く前の走査（``found``）で呼ぶ。元は書き換える前の目次
     （``previous_places``）と照らして
@@ -476,10 +478,13 @@ def reissue_ids(project: Path, kind: Kind, found: Found, log: RunLog) -> list[di
     to_reissue, _ = index_page.duplicates(rows_of(found), previous_places(project, kind))
     by_place = {unit.location: unit for unit in found.units}
     reissued: list[dict] = []
+    failed: list[dict] = []
     for place, old in sorted(to_reissue.items()):
         if (fresh := _reissue(project, kind, by_place[place], log)) is not None:
             reissued.append({"path": place, "old_id": old, "new_id": fresh})
-    return reissued
+        else:
+            failed.append({"path": place, "id": old})
+    return reissued, failed
 
 
 def settle_ids(
@@ -538,7 +543,11 @@ def index_bytes(kind: Kind, rows: list[Row]) -> bytes:
 
 
 #: 目次を書けなかった outcome → ``mark_failed`` の名前。
-FAILED = {"refused_unmarked": "index_unmarked", "write_failed": "index_write_failed"}
+FAILED = {
+    "refused_unmarked": "index_unmarked",
+    "write_failed": "index_write_failed",
+    "reissue_failed": "index_reissue_failed",
+}
 
 
 def write_index(
@@ -602,12 +611,38 @@ def regenerate_index(
     """同じ ID を付け直してから（``reissue``）目次を作り直し、``--json`` の ``index`` を返す。
 
     付け直したタグは ``reissued``（``{"path", "old_id", "new_id"}``）。付け直したら、走査し直してから目次を書く。
+    付け直せないタグがあれば書かない（``unsettled``）。
     """
     found = scan()
-    reissued = reissue_ids(project, kind, found, log) if reissue else []
+    reissued, failed = reissue_ids(project, kind, found, log) if reissue else ([], [])
+    if failed:
+        return unsettled(kind, log, reissued, failed)
     if reissued:
         found = scan()
     return write_index(project, kind, found, log, known=known) | {"reissued": reissued}
+
+
+def unsettled(kind: Kind, log: RunLog, reissued: list[dict], failed: list[dict]) -> dict:
+    """同じ ID を付け直せなかったので目次を書かなかった、という ``index``（``outcome`` は ``reissue_failed``）。
+
+    同じ ID が 2 か所に残ったまま目次を書き直すと、次からどちらが元かを決められなくなる。前の目次を残す。
+    付け直せなかったタグは ``reissue_failed``（``{"path", "id"}``）。
+    """
+    reason = "tag_id_reissue_failed"
+    log.event_sync(
+        f"{kind.kind}_index_written", stage="patrol", level="error", outcome="reissue_failed", reason=reason, listed=0
+    )
+    log.mark_failed(FAILED["reissue_failed"], path=index_path(kind), count=len(failed))
+    return {
+        "path": index_path(kind),
+        "outcome": "reissue_failed",
+        "reason": reason,
+        "listed": 0,
+        "duplicates": [],
+        "broken_links": [],
+        "reissued": reissued,
+        "reissue_failed": failed,
+    }
 
 
 def index_state(project: Path, kind: Kind, found: Found) -> str:
@@ -733,10 +768,16 @@ def print_index(index: dict, console, errors) -> None:  # noqa: ANN001
             f"{index['path'].rsplit('/', 1)[0]} に doggies が作ったものではないファイルがあるので、書きませんでした。"
         ),
         "write_failed": f"{index['path']} を書き込めませんでした（{index['reason']}）。元の内容は残っています。",
+        "reissue_failed": (
+            f"同じ ID のタグに新しい ID を付けられなかったので、{index['path']} は書きませんでした。"
+            "元の内容は残っています。"
+        ),
         "no_routines": "ルーチンがありません。目次は作りませんでした。",
         "error": f"{index['path']} を作り直せませんでした（{index['reason']}）。",
     }
     (errors if outcome in (*FAILED, "error") else console).print(messages[outcome])
+    for item in index.get("reissue_failed", []):
+        errors.print(f"- 新しい ID を付けられなかったタグ: {item['path']}（{item['id']}）")
     for item in index.get("duplicates", []):
         console.print(
             f"- 同じ ID のタグが複数あります（どれが元か決められないので、どれも書き換えていません）: {item['id']}"
