@@ -1207,7 +1207,6 @@
   "日時不明": "Unknown time",
   "自動": "automatic",
   "手動": "manual",
-  "直近の一括整備": "Latest tidy-up of everything",
   "最終実行: {{at}}（{{trigger}}）": "Last run: {{at}} ({{trigger}})",
   "最終実行: {{at}}": "Last run: {{at}}",
   "この回は対象外": "Not included in this run",

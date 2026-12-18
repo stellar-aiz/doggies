@@ -141,10 +141,10 @@ export function MarkdownDoc({
             <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
           )}
           <FileText className="size-4 shrink-0 text-muted-foreground" />
-          {caption ? <span className="flex min-w-0 flex-col">
+          <span className="flex min-w-0 flex-col">
             <span className="truncate">{filename}</span>
-            <span className="truncate text-xs font-normal text-muted-foreground">{caption}</span>
-          </span> : <span className="truncate">{filename}</span>}
+            {caption && <span className="truncate text-xs font-normal text-muted-foreground">{caption}</span>}
+          </span>
         </button>
         <div className="flex shrink-0 items-center gap-1.5">
           {!onOpen && onSave && editing && (

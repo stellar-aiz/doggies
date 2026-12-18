@@ -33,6 +33,7 @@ import { useRegisterViewedWork } from "@/hooks/useCompletionNotifications"
 import { useStopOnEscape } from "@/hooks/use-stop-on-escape"
 import { jobRunning, proposalBusy, proposalRevisionOf, type DobermanTurn } from "@/lib/doberman-jobs"
 import type { DobermanKeyContextSize } from "@/lib/doberman"
+import { basename } from "@/lib/utils"
 import { importedPrompt, promptWithAttachments, splitAttachmentPrompt } from "@/lib/chat-attachments"
 
 // Doberman displays conversation snapshots; Rust owns process lifetime.
@@ -44,10 +45,10 @@ export const CONTEXT_FILES = ["0_KeyContext/charter.md", "0_KeyContext/stakehold
 /** もう有効でない経緯の置き場（#3731）。犬は追記だけで、利用者は手で直せる。字数の合計には含めない。 */
 export const HISTORY_FILE = "0_KeyContext/history.md"
 /** ホームの文書カード（Issue #329）。呼び名で並べ、ファイル名を添える。表示名は描画のたびに引く（言語の切り替えに追随する）。 */
-const CONTEXT_CARDS: { rel: string; label: () => string }[] = [
-  { rel: CONTEXT_FILES[0], label: () => uiT("仕事の目的と範囲") },
-  { rel: CONTEXT_FILES[1], label: () => uiT("関係者") },
-  { rel: HISTORY_FILE, label: () => uiT("以前の経緯") },
+const CONTEXT_CARDS: { rel: string; label: () => string; counted: boolean }[] = [
+  { rel: "0_KeyContext/charter.md", label: () => uiT("仕事の目的と範囲"), counted: true },
+  { rel: "0_KeyContext/stakeholders.md", label: () => uiT("関係者"), counted: true },
+  { rel: HISTORY_FILE, label: () => uiT("以前の経緯"), counted: false },
 ]
 
 const COMPOSER_PLACEHOLDER = "ドーベルマンに文脈の更新を依頼… (Enter で送信)"
@@ -365,8 +366,8 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           <DobermanSniffSection key={projectDir} projectDir={projectDir}
             context={<>
               <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2">
-                {CONTEXT_CARDS.map(({ rel, label }) => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={label()} caption={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty
-                  onSaved={rel === HISTORY_FILE ? undefined : onContextSaved} />)}
+                {CONTEXT_CARDS.map(({ rel, label, counted }) => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={label()} caption={basename(rel)} reloadKey={thinking} missingAsEmpty
+                  onSaved={counted ? onContextSaved : undefined} />)}
               </div>
               {keyContext && <KeyContextSize size={keyContext} tidy={projectDir ? tidyStatus?.[projectDir] : undefined} />}
             </>}

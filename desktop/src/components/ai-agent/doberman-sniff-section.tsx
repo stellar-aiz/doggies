@@ -304,13 +304,12 @@ function MismatchedList({ items, total }: { items: DobermanMismatchedTag[]; tota
  * 付け直すか（retag、対象ごと）を見出しのすぐ下に添える。決められない重複・切れた参照は場所だけを出す（直す操作は
  * 画面に置かない）。タグを読めない物は、CLI が場所を返さないので件数だけ。理由と Property は名前を出さず説明に直す。
  */
-function TagProblems({ counts, retag }: { counts: DobermanTagProblems; retag: string }) {
+function TagProblems({ counts, titles, retag }: { counts: DobermanTagProblems; titles: ReturnType<typeof tagProblemTitles>; retag: string }) {
   const mismatched: DobermanMismatchedTag[] = counts.mismatched_items ?? []
   const duplicates: DobermanDuplicateId[] = counts.duplicates ?? []
   const broken: DobermanBrokenLink[] = counts.broken_links ?? []
   const duplicateTotal = counts.duplicates_total ?? 0
   const brokenTotal = counts.broken_links_total ?? 0
-  const titles = tagProblemTitles(counts)
   return <>
     {titles.mismatched && <Problem title={titles.mismatched} fix={retag}>
       {mismatched.length > 0 && <MismatchedList items={mismatched} total={counts.mismatched} />}
@@ -344,8 +343,8 @@ function RuleLine({ projectDir, target, label }: { projectDir: string; target: D
   }, [projectDir, target, revision])
   if (plan === undefined) return <p role="status">{uiT("読み込み中…")}</p>
   if (!plan || plan.reason) return <p role="alert">{uiT("整理ルールを読み込めませんでした")}</p>
-  const skipped = plan.skipped.find(item => item.target === target && item.reason !== "missing_target")
-  if (plan.planned.some(item => item.target === target)) return <>
+  const skipped = plan.skipped.find(item => item.reason !== "missing_target")
+  if (plan.planned.length > 0) return <>
     <p role="status">{uiT("整理ルールがありません: {{targets}}", { targets: label })} <Button size="sm" variant="link" className="h-auto p-0" onClick={() => setPlacing(true)}>{uiT("標準のルールを置く")}</Button></p>
     {placing && <DobermanMaintenanceInitDialog projectDir={projectDir} targets={[target]} onApplied={() => setApplied(true)}
       onClose={() => {
@@ -457,17 +456,18 @@ function TargetRow({ projectDir, target, label, run }: { projectDir: string; tar
   const entry = run?.targets[target]
   const problem = entry !== undefined && targetProblem(entry)
   const tagProblems = entry?.problems
-  const titles = tagProblems ? Object.values(tagProblemTitles(tagProblems)).filter(title => title !== null) : []
+  const titles = tagProblems && tagProblemTitles(tagProblems)
+  const shown = titles ? Object.values(titles).filter(title => title !== null) : []
   const summary = run ? <>
     {entry ? <span className={problem ? "text-destructive" : undefined}>{targetStateText(entry)}</span> : uiT("この回は対象外")}
-    {titles.map(title => <span key={title} className="block text-destructive">{title}</span>)}
+    {shown.map(title => <span key={title} className="block text-destructive">{title}</span>)}
   </> : undefined
   return <li aria-label={label}>
     <HomeDisclosure label={label} summary={summary}>
       <RuleLine projectDir={projectDir} target={target} label={label} />
       {run && <p className="text-muted-foreground">{lastRunText(run)}</p>}
       {entry && problem && <TargetDetail entry={entry} />}
-      {tagProblems && titles.length > 0 && <TagProblems counts={tagProblems} retag={RETAG[target]()} />}
+      {tagProblems && titles && shown.length > 0 && <TagProblems counts={tagProblems} titles={titles} retag={RETAG[target]()} />}
     </HomeDisclosure>
   </li>
 }
