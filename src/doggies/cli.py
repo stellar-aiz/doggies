@@ -867,6 +867,23 @@ def index_query_cmd(sql: str) -> None:
     run("query", sql)
 
 
+@index_group.command("cite")
+@click.argument("table")
+@click.argument("version")
+@click.argument("source")
+@click.argument("position")
+@click.option("--book", default="", help="原文に使用が明記された試算表の案件相対パス。")
+@click.option("--cell", default="", help="原文に使用が明記されたシート!セル。--book と一緒に指定。")
+def index_cite_cmd(**options: str) -> None:
+    """検索した表・公開版・案件相対パス・位置（L2 や 試算!B2）を原本で照合する。
+
+    議事録の行を指定し、--book と --cell の両方を照合できたときだけ amount を返す。
+    """
+    from doggies.commands.index import run
+
+    run("cite", **options)
+
+
 @index_group.command("apply")
 def index_apply_cmd() -> None:
     """標準入力の JSON（expected、sql、catalog）をまとめて適用する。

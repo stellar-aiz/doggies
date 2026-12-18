@@ -14,6 +14,7 @@ from doggies.commands.doberman import records
 from doggies.commands.index import database
 from doggies.commands.index.database import Refused
 from doggies.commands.session_lock import acquire_index_lock, pinned_directory
+from doggies.domain.common import index_evidence
 from doggies.domain.common.object_types import bundled_object_types
 from doggies.domain.common.tags import read_tag
 
@@ -82,11 +83,20 @@ def _parts(path: str) -> list[str]:
     return parts
 
 
-def read_source(project: Path, path: str, limit: int) -> bytes:
+def _folder_id(directory: Path, fd: int, kind: str) -> str | None:
+    tag = _read(directory, fd, "TAG.md", database.MAX_BYTES)
+    return read_tag(tag, bundled_object_types(), kind).id
+
+
+def read_source(project: Path, path: str, limit: int, *, expected_id: str | None = None) -> bytes:
     """索引に登録できる案件内の原本だけを上限つきで読む。"""
     parts = _parts(path)
     try:
         with pinned_directory(project, Path(*parts[:-1])) as (directory, fd):
+            if parts[0] == "2_Data":
+                current_id = _folder_id(directory, fd, "data")
+                if expected_id is not None and current_id != expected_id:
+                    raise Refused("source_changed")
             data = _read(directory, fd, parts[-1], limit)
     except FileNotFoundError:
         data = None
@@ -109,8 +119,7 @@ def _source(project: Path, path: str) -> tuple[str, str, str, str | None]:
                 kind = "data" if parts[0] == "2_Data" else "work"
                 if parts[:2] == ["3_Work", "Routine"]:
                     kind = "routine"
-                tag = _read(directory, fd, "TAG.md", database.MAX_BYTES)
-                object_id = read_tag(tag, bundled_object_types(), kind).id
+                object_id = _folder_id(directory, fd, kind)
     except FileNotFoundError as exc:
         raise Refused("source_missing") from exc
     # 同じフォルダの別ファイル、同じパスの別版は別の根拠。
@@ -134,6 +143,42 @@ def published(project: Path, owner: str) -> bytes | None:
             return _snapshot(directory, fd)
     except FileNotFoundError:
         return None
+
+
+def _verified_positions(project: Path, path: str, sources: dict[str, tuple[str, str | None]]) -> dict[str, str]:
+    if path not in sources:
+        raise Refused("undeclared_source")
+    digest, object_id = sources[path]
+    data = read_source(project, path, index_evidence.MAX_SOURCE, expected_id=object_id)
+    if _digest(data) != digest:
+        raise Refused("source_changed")
+    return index_evidence.positions(path, data)
+
+
+def cite(
+    project: Path, owner: str, *, table: str, version: str, source: str, position: str, book: str, cell: str
+) -> dict:
+    """表の出典と指定位置を原本で照合する。業務列や索引の値から採用額を推定しない。"""
+    if cell and not book:
+        raise Refused("invalid_input")
+    sources = database.source_versions(published(project, owner), owner, table, version)
+
+    value = _verified_positions(project, source, sources).get(position)
+    if value is None:
+        raise Refused("invalid_location")
+    result = dict(owner=owner, version=version, table=table, source=source, position=position, value=value)
+    if book:
+        if source.lower().endswith(".xlsx") or not book.lower().endswith(".xlsx"):
+            raise Refused("invalid_location")
+        if not index_evidence.explicit_use(value, book, cell, sources):
+            raise Refused("unconfirmed_link")
+        cells = _verified_positions(project, book, sources)
+        result["book"] = book
+        if cell:
+            if cell not in cells:
+                raise Refused("invalid_location")
+            result.update(cell=cell, amount=cells[cell])
+    return result
 
 
 def read_guide(project: Path, owner: str) -> bytes | None:

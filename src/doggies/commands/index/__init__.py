@@ -12,6 +12,8 @@ from doggies.commands.doberman.records import JournalError
 from doggies.commands.index import database, files
 from doggies.commands.index.database import Refused
 from doggies.commands.session_lock import SessionBusy, SessionLockError
+from doggies.domain.common import index_evidence
+from doggies.services import confinement
 from doggies.services.runlog import RunLog
 
 
@@ -29,15 +31,19 @@ def _input() -> dict:
     return json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
 
 
-def _run(project: Path, operation: str, argument: str | None) -> dict:
+def _run(project: Path, operation: str, argument: str | None, **options: str) -> dict:
+    if operation == "apply" and confinement.is_confined():
+        raise Refused("host_only")
     owner = files.owner_name()
+    if operation == "cite":
+        return files.cite(project, owner, **options)
     if operation == "apply":
         return {"owner": owner, "version": files.apply(project, owner, _input())}
     return database.read(files.published(project, owner), owner, operation, argument)
 
 
 def _reason(exc: Exception) -> str:
-    if isinstance(exc, Refused):
+    if isinstance(exc, (Refused, index_evidence.Invalid)):
         return str(exc)
     if isinstance(exc, SessionBusy):
         return "busy"
@@ -50,11 +56,11 @@ def _reason(exc: Exception) -> str:
     return "invalid_input"
 
 
-def run(operation: str, argument: str | None = None) -> None:
+def run(operation: str, argument: str | None = None, **options: str) -> None:
     project = Path.cwd()
     with RunLog(cwd=project, dog="index", run_kind=operation) as log:
         try:
-            result = _run(project, operation, argument)
+            result = _run(project, operation, argument, **options)
             data = database.encode({"ok": True, **result}).encode()
             if len(data) > database.MAX_BYTES:
                 raise Refused("result_limit")
