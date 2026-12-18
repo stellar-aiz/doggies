@@ -42,9 +42,14 @@ TIDY_KEY_CONTEXT = (
 
 DOCUMENT_READ = (
     "Excel のシート・範囲の読み方（command が sheets・range のとき）:\n"
-    "- range の cells は空でないセルだけで、行順・列順。cells に無い座標は空\n"
+    "- range の cells は空でないセルだけで、行順・列順。今回の読み始め（start。無ければ範囲の左上）から "
+    "read_through までの間で cells に無い座標は空。それより後ろの座標は未確認で、空とは言わない\n"
     "- value は保存されている値、formula は数式。value_saved が false の数式は計算結果が保存されていないので、"
     "値は不明と伝えて式だけを示す（自分で計算した値を資料の値として示さない）\n"
+    "- data_table のセルは Excel のデータテーブル（感度分析の表）の左上で、通常の数式では表せない。"
+    "range が表の範囲、input_cells が代入先のセル（layout が row_input なら行、column_input なら列の代入。"
+    "two_inputs は 2 つとも）。表の中のほかのセルは、この表が計算した値。formula_unreadable の数式は式を"
+    "読めていないと伝える\n"
     "- omitted のセルは長すぎて中身を返していない。そのことを伝える\n"
     "- complete が false なら read_through までしか読めていない。同じ sheet・range に start として next を渡して"
     "続きを読む\n"

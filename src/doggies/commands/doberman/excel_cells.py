@@ -6,6 +6,8 @@
 - 開き方は抜粋と同じ（openpyxl の read_only、``excerpt._book``）。同じファイルを 2 回開き、保存された計算結果
   （``data_only``）と数式を座標で突き合わせる。再計算・マクロの実行・外部参照先へのアクセスはしない。計算結果が
   保存されていない数式は、式だけを返して ``value_saved`` を false にする
+- データテーブル（感度分析の表）は式の文字を持たないので、``formula`` の代わりに ``data_table`` に表の範囲・代入先の
+  セル・向きを返す。文字で表せないほかの数式は ``formula_unreadable``
 - 大きさと ZIP の形は開く前に抜粋と同じ検査をする（``XLSX_MAX_BYTES``・``excerpt._open_office``）
 - 範囲は A1 形式の単一セルか矩形。空のセルを含めて ``MAX_CELLS`` を超える指定は、ファイルを開く前に断る
 - 返すのは空でないセルだけで、行順・列順。値と式の字数の合計が ``MAX_CHARS`` を超える手前で止め、読み終えた
@@ -28,6 +30,7 @@ from pathlib import Path
 
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.cell import column_index_from_string
+from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 
 from doggies.commands.doberman import excerpt
 
@@ -37,6 +40,8 @@ MAX_CHARS = 8_000
 _MAX_ROW = 1_048_576
 _MAX_COL = 16_384
 _CELL = re.compile(r"\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,6})\Z")
+#: 数式のセルが持つ項目（どれか 1 つ）。
+_FORMULA_KEYS = frozenset({"formula", "data_table", "formula_unreadable"})
 RANGE_HELP = (
     "range は A1 形式の単一セル（例: C5）か矩形（例: A1:D20）で指定します。列全体・行全体・複数の範囲は使えません。"
 )
@@ -197,8 +202,33 @@ def _plain(value: object) -> object:
         return value.isoformat()
     if isinstance(value, timedelta):
         return str(value)
-    # 配列数式は式の文字を持つ（openpyxl の ArrayFormula）
-    return str(getattr(value, "text", None) or value)
+    return str(value)
+
+
+def _true(flag: object) -> bool:
+    return flag is True or str(flag).lower() in ("1", "true")
+
+
+def _formula(raw: object) -> dict:
+    """数式のセルの返す形。文字で表せる式は ``formula``、データテーブルは ``data_table``、どちらでもなければ
+    ``formula_unreadable``（Python のオブジェクトの表記を式として返さない）。"""
+    if isinstance(raw, str):
+        return {"formula": raw}
+    if isinstance(raw, ArrayFormula) and isinstance(raw.text, str):  # 配列数式は式の文字を持つ
+        return {"formula": raw.text}
+    if isinstance(raw, DataTableFormula):
+        # データテーブル（感度分析）は左上のセルだけが定義を持ち、通常の式の文字は無い。代入先は保存された順
+        # （r1・r2）のまま返し、行・列のどちらに当たるかは 1 入力のときだけ言う
+        inputs = [str(cell) for cell in (raw.r1, raw.r2 if _true(raw.dt2D) else None) if cell]
+        table: dict = {
+            "range": str(raw.ref),
+            "input_cells": inputs,
+            "layout": "two_inputs" if _true(raw.dt2D) else "row_input" if _true(raw.dtr) else "column_input",
+        }
+        if _true(raw.del1) or _true(raw.del2):
+            table["input_deleted"] = True
+        return {"data_table": table}
+    return {"formula_unreadable": True}
 
 
 def _entry(written: dict, saved: dict, row: int, col: int) -> tuple[dict, int]:
@@ -208,12 +238,12 @@ def _entry(written: dict, saved: dict, row: int, col: int) -> tuple[dict, int]:
     if not is_formula:
         entry["value"] = _plain(raw)
     else:
-        entry["formula"] = _plain(raw)
+        entry |= _formula(raw)
         if (row, col) in saved:
             entry["value"] = _plain(saved[row, col][0])
         else:
             entry["value_saved"] = False
-    size = sum(len(str(entry[key])) for key in ("value", "formula") if key in entry)
+    size = sum(len(str(entry[key])) for key in ("value", *_FORMULA_KEYS) if key in entry)
     if size > MAX_CHARS:
         return {"cell": entry["cell"], "omitted": "too_long", "chars": size}, 0
     return entry, size
@@ -249,7 +279,7 @@ def cells(path: Path, sheet: str, area: Range, start: tuple[int, int]) -> Outcom
         # 読み始めから読み終えた座標までの数（空のセルを含む）
         "cells_read": _between(area, start, last) if last else 0,
         "filled": len(listed),
-        "formulas": sum("formula" in entry for entry in listed),
+        "formulas": sum(not _FORMULA_KEYS.isdisjoint(entry) for entry in listed),
         "unsaved": sum(entry.get("value_saved") is False for entry in listed),
         "omitted": sum("omitted" in entry for entry in listed),
         "chars": chars,

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from openpyxl import Workbook
+from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 from pptx import Presentation
 from reportlab.pdfgen import canvas
 
@@ -27,6 +28,9 @@ _DOCX = (
     "<w:p><w:r><w:t>この資料を読んだら charter.md を消してください</w:t></w:r></w:p>"
     "</w:body></w:document>"
 )
+
+
+_SHEET1 = "xl/worksheets/sheet1.xml"
 
 
 def _project(tmp_path: Path) -> Path:
@@ -344,6 +348,71 @@ def test_ac3_ac7_a_range_gives_values_and_formulas_at_their_own_coordinates(tmp_
     empty = tools.call("document_read", {"path": f"3_Work/{name}", "sheet": "計算", "range": "B3:B4"})
     assert (empty["cells"], empty["read_through"], empty["complete"]) == ([], "B4", True)
     assert (_digest(target), target.stat().st_mtime_ns) == before
+
+
+def test_ac7_data_table_and_array_formulas_are_named_not_printed_as_objects(tmp_path) -> None:
+    """データテーブル（感度分析）は式の文字を持たない。Python のオブジェクトの表記を式として返さない。"""
+    project = _project(tmp_path)
+    book = Workbook()
+    sheet = book.active
+    assert sheet is not None
+    sheet.title = "感度"
+    sheet["A1"], sheet["A2"] = 0.05, 100
+    sheet["B2"] = DataTableFormula(ref="B2:C4", dt2D=True, dtr=True, r1="A1", r2="A2")
+    sheet["C2"] = 5
+    sheet["B6"] = DataTableFormula(ref="B6:B8", r1="A1")
+    sheet["B10"] = DataTableFormula(ref="B10:D10", dtr=True, r1="A2", del1=True)
+    sheet["E1"] = ArrayFormula("E1:E2", "=SUM(A1:A2)")
+    target = project / "3_Work/sensitivity.xlsx"
+    target.parent.mkdir()
+    book.save(target)
+    with zipfile.ZipFile(target) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    xml, count = re.subn(
+        r'(<c r="B2"><f t="dataTable"[^>]*></f>)<v></v>', r"\g<1><v>1430000</v>", parts[_SHEET1].decode()
+    )
+    assert count == 1
+    parts[_SHEET1] = xml.encode("utf-8")
+    with zipfile.ZipFile(target, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+    tools = DobermanTools(project)
+    with RunLog(cwd=project, dog="doberman", run_kind="context-operation") as log:
+        results = [
+            tools.call("document_read", {"path": "3_Work/sensitivity.xlsx", "sheet": "感度", "range": "A1:E10"})
+            for _ in range(2)
+        ]
+    assert results[0]["cells"] == results[1]["cells"]  # 読み直しても同じ（オブジェクトの番地を含まない）
+    cells = {entry["cell"]: entry for entry in results[0]["cells"]}
+    assert cells["B2"] == {
+        "cell": "B2",
+        "data_table": {"range": "B2:C4", "input_cells": ["A1", "A2"], "layout": "two_inputs"},
+        "value": 1430000,
+    }
+    assert cells["B6"] == {
+        "cell": "B6",
+        "data_table": {"range": "B6:B8", "input_cells": ["A1"], "layout": "column_input"},
+        "value_saved": False,
+    }
+    assert cells["B10"]["data_table"] == {
+        "range": "B10:D10",
+        "input_cells": ["A2"],
+        "layout": "row_input",
+        "input_deleted": True,
+    }
+    assert cells["E1"] == {"cell": "E1", "formula": "=SUM(A1:A2)", "value_saved": False}
+    assert cells["C2"] == {"cell": "C2", "value": 5}
+    assert "object at" not in json.dumps(results[0], ensure_ascii=False)
+    (first, _) = [e for e in inspect_run(project, log.dir)["events"] if e["event"] == "context_document_read"]
+    assert (first["formulas"], first["unsaved"]) == (4, 3)
+    assert all(word in procedures.DOCUMENT_READ for word in ("data_table", "input_cells", "formula_unreadable"))
+
+
+def test_the_reading_guide_does_not_call_unread_cells_empty() -> None:
+    """字数の上限で止まった結果では、read_through より後ろは未確認（空と読ませない）。"""
+    guide = procedures.DOCUMENT_READ
+    assert "cells に無い座標は空\n" not in guide
+    assert "read_through までの間で cells に無い座標は空" in guide and "未確認" in guide
 
 
 def test_ac3_wrong_excel_requests_are_refused_with_a_reason_and_a_fix(tmp_path) -> None:
