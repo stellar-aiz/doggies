@@ -1825,6 +1825,9 @@ def _patrol_mode(flags: dict[str, bool], given: dict[str, bool], *, json_output:
 @click.option("--auto", is_flag=True, help="プロジェクトで変更のある対象だけを自動整備する。")
 @click.option("--due", is_flag=True, default=False, help="資料の差分から整備の要否を確認する。")
 @click.option("--stopped", is_flag=True, default=False, help="実行中の自動整備を、利用者が止めたと台帳に残す。")
+# Issue #336 で無くした指定。受け取るのは、何も始める前に移行先を案内して断るためだけ（残さないと click が、
+# 似た名前の内部用の --bury-run を候補に出す）。
+@click.option("--dry-run", "dry_run", is_flag=True, default=False, hidden=True)
 # host が移動を済ませてから confined の子を起こすときに付ける（利用者は使わない、#3205）。
 @click.option("--bury-run", "bury_run", default=None, hidden=True)
 # --all の host が対象ごとに confined の子を起こすときに付ける（利用者は使わない、#3489）。
@@ -1840,6 +1843,7 @@ def doberman_patrol(
     judge_limit: int | None,
     backend_name: str | None,
     json_output: bool,
+    dry_run: bool,
     all_targets: bool,
     sniff: bool,
     bury_step: bool,
@@ -1898,6 +1902,11 @@ def doberman_patrol(
     目次だけを作り直す tag --target <対象> --limit 0 → patrol --index（全対象を 1 回で作り直す）
     --dry-run（patrol・tag・bury）→ patrol --sniff --target <対象>（結果は sniff の形で、しまう予定は bury に入る）
     """
+    if dry_run:
+        raise click.UsageError(
+            "--dry-run は無くなりました。何も変えずに調べるときは "
+            "doggies doberman patrol --sniff [--target <対象>] を使います。"
+        )
     from doggies.commands.doberman import patrol_all
     from doggies.commands.doberman.patrol import run_index, run_patrol
 

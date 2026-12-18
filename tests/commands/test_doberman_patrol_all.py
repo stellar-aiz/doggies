@@ -528,7 +528,7 @@ def test_ac10_doctor_reads_failures_left(tmp_path, monkeypatch, children, capsys
         (["--all", "--target", "minutes"], "--all と --target は併せて使えません"),
         (["--all", "--limit", "50"], "--all と --limit は併せて使えません"),
         (["--all", "--judge-limit", "5"], "--all と --judge-limit は併せて使えません"),
-        (["--due", "--dry-run"], "No such option: --dry-run"),  # Issue #336 で無くした
+        (["--due", "--dry-run"], "--dry-run は無くなりました"),  # Issue #336
         ([], "--target を指定してください"),
     ],
 )

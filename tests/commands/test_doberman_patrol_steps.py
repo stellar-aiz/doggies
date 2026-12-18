@@ -99,11 +99,11 @@ def _index(project: Path) -> tuple[int, dict[str, dict]]:
         (["--index", "--progress"], "--index と --progress は併せて使えません"),
         (["--index", "--all-target", "work"], "--index と --all-target は併せて使えません"),
         (["--sniff", "--limit", "5"], "--sniff と --limit は併せて使えません"),
-        (["--sniff", "--dry-run"], "No such option: --dry-run"),
+        (["--sniff", "--dry-run"], "--dry-run は無くなりました"),
         (["--sniff", "--progress"], "--progress は --json と併せて使います"),
-        (["--tag", "--target", "minutes", "--dry-run"], "No such option: --dry-run"),
-        (["--target", "minutes", "--dry-run"], "No such option: --dry-run"),
-        (["--target", "minutes", "--dry-run", "--json"], "No such option: --dry-run"),
+        (["--tag", "--target", "minutes", "--dry-run"], "--dry-run は無くなりました"),
+        (["--target", "minutes", "--dry-run"], "--dry-run は無くなりました"),
+        (["--target", "minutes", "--dry-run", "--json"], "--dry-run は無くなりました"),
         (["--target", "minutes", "--unknown"], "No such option: --unknown"),
         (["--tag", "--target", "minutes", "--progress"], "--tag と --progress は併せて使えません"),
         (["--tag", "--target", "minutes", "--bury-run", "x"], "--tag と --bury-run は併せて使えません"),
@@ -123,6 +123,17 @@ def test_ac1_contradictory_options_are_refused_before_anything_is_written(tmp_pa
     code, _, output = _invoke(project, "patrol", *args)
     assert code == 2, output
     assert message in output
+    assert _files(project) == before and not (project / ".doggies").exists()
+
+
+def test_ac2_dry_run_is_refused_with_the_way_to_sniff_instead(tmp_path, monkeypatch):
+    """無くした ``--dry-run`` は整備を始めず、調べるだけの指定を案内する。``--json`` なら同じ文を error の行で返す。"""
+    project = _build(tmp_path)
+    before = _files(project)
+    _forbid_llm(monkeypatch)
+    code, lines, output = _invoke(project, "patrol", "--target", "minutes", "--dry-run", "--json")
+    assert code == 2 and "patrol --sniff [--target <対象>]" in output and "--bury-run" not in output
+    assert [line["event"] for line in lines] == ["error"]
     assert _files(project) == before and not (project / ".doggies").exists()
 
 
