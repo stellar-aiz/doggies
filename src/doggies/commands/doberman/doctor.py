@@ -14,8 +14,7 @@ unrecoverable は承認時の版がない。invalid_scope は巡回対象と指�
 name_conflict では手修正と定義を本人に確認する。公開失敗時は doberman index --refresh で再試行。
 手順の不備は ``invalid_guide``、既存定義との衝突は ``name_conflict``。手順書だけ反映済みなら版を確認して再構築する。
 
-``sniff``（#2583 の ``status``、#3399）はタブ表示のたびに走るので、失敗を含む run と、時間を計測した直近の 1 件を
-対象にする。改名前の ``status`` の RunLog も ``sniff`` として読む。
+``sniff``（``patrol --sniff``。改名前の ``status`` も同じに読む）は、失敗を含む run と時間を計測した直近の 1 件を読む。
 
 会話の一覧（``list-chats``）と 1 会話の本文（``chat-turns``、#183）は ``journal_index_ready`` で索引の状態を出す。
 ``mode`` は ``initial``（索引が無かった）・``rebuild``（読めない・形が違うので作り直した。理由は ``rebuild_reason``）・
@@ -54,9 +53,8 @@ Issue #90 より前の形の ``data_folder_*`` と分ける）、ルーチンが
 ``{対象}_sniff_failed`` の理由の名前を出す。整備では直らない物（Issue #94）は総数 ``mismatched``・
 ``duplicates_total``・``broken_links_total`` だけを写し、場所は ``{頭}_tag_mismatched``・``{頭}_tag_id_duplicate``・
 ``{対象}_index_link_broken`` に出る（作業を調べるとルーチンも読む。目次は ``target_index_listed`` の ``routine``）。
-しまう予定は ``patrol --dry-run`` と同じ ``*_bury_planned`` で出る。
 対象別の目次は *_index_listed にページと除外名、*_index_list_failed に失敗理由が残る（#3608）。
-Outlook メールの抜粋は本文の出どころ ``body`` と失敗の内訳 ``error`` を出す。
+しまう予定は ``*_bury_planned`` で出る。Outlook メールの抜粋は本文の出どころ ``body`` と失敗の内訳 ``error`` を出す。
 画像を渡せなかった理由は ``image_unsupported``・``image_rejected``。詳細は ``doctor_data``。
 1 件ずつの呼び出しの時間切れ（#3260）は、理由 ``timeout``（要点の書き出しは ``digest_timeout``）と、対象の名前、
 待った秒数（``waited_seconds``）と上限（``limit_seconds``）を出す。
@@ -72,9 +70,8 @@ MAINTENANCE.md のフォルダへしまう bury（利用者向けの言葉は「
 理由・件数を出す（説明と基準の本文、判断の資料は出さない）。作業（``3_Work/MAINTENANCE.md``、#3574）は
 ``target`` が ``work`` で、今日の作業を動かさなかったこと（``current_day``）も理由として出す。
 Codex を起動するときに切った機能（``codex_features_disabled``、#3325）は、機能の名前（``features``）を出す。
-改名（#3399）の前の版が作った RunLog も、今の名前で読む。
-``patrol --sniff``・``--bury``・``--tag``（Issue #334）は旧動詞と同じ実行の種類で読む。目次だけを作り直す
-``patrol --index`` は実行の種類 ``patrol-index`` で、語彙と読み方は ``patrol.INDEX_DIAGNOSTICS`` にある。
+改名（#3399）の前の RunLog も今の名前で読む。``patrol --sniff``・``--bury``・``--tag`` は ``sniff``・``bury``・``tag``。
+目次だけを作り直す ``patrol --index`` は種類 ``patrol-index`` で、語彙と読み方は ``patrol.INDEX_DIAGNOSTICS`` にある。
 端末の会話の画面（``doberman chat`` を端末で開いたとき、#3424）は、実行の種類 ``chat-interactive`` として読む。
 子の起動・入力・終了・kill の出来事（``chat_spawned``・``chat_exited`` など）の名前と数、子の RunLog の
 フォルダの名前を出す。子を起動できない・入力を送れない・子を kill した・wire を読めないときは失敗に数える。
@@ -399,9 +396,8 @@ _VOCABULARY["turn_retrying"] = (
     (),
     False,
 )
-# patrol の始まり（#3257）。対象・host か子か（role）・dry_run か（mode）・件数・backend・host の run_id。
-# 段を 1 つだけ行う tag・bury（#3399）も、同じ項目の {動詞}_started を残す。judge_limit は MAINTENANCE.md の
-# 判断の上限（#3433。省略時は limit と同じ値。host が日付で移す実行の始まりには無い）。
+# patrol・tag・bury の始まり（#3257、#3399）。対象・role（host か子か）・mode（今は apply だけ）・件数・backend。
+# judge_limit は MAINTENANCE.md の判断の上限（#3433。省略時は limit と同じ値。host が日付で移す実行の始まりには無い）。
 for _event in ("patrol_started", "tag_started", "bury_started"):
     _VOCABULARY[_event] = (("target", "role", "mode", "backend", "bury_run"), ("limit", "judge_limit"), (), False)
 # 自動整備（patrol --all、#3489）。始まり（host か子か・対象・まとまりの件数）、まとまりごとと対象ごとの件数、止めた理由

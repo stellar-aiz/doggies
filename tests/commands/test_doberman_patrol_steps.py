@@ -1,8 +1,9 @@
-"""``doberman patrol`` の工程の指定 ``--sniff``・``--bury``・``--tag``・``--index``（Issue #334）。
+"""``doberman patrol`` の工程の指定 ``--sniff``・``--bury``・``--tag``・``--index``（Issue #334、Issue #336）。
 
-実 LLM は呼ばない（``test_doberman_tag_bury`` の偽の backend と案件の作り方を使う）。新しい指定は旧動詞と同じ処理を
-同じ結果で行い、矛盾した指定は何も書く前に拒否する。``--index`` は全対象の目次だけを作り直し、1 つ作れなくても残りの
-結果を返す。旧入口（``sniff``・``tag``・``bury``・``patrol --target``）の挙動は、それぞれの既存のテストが固定している。
+実 LLM は呼ばない（``test_doberman_tag_bury`` の偽の backend と案件の作り方を使う）。矛盾した指定と、Issue #336 で
+無くした入口（独立した動詞 ``sniff``・``tag``・``bury`` と ``--dry-run``）は、何も書く前に拒否する。``--index`` は
+全対象の目次だけを作り直し、1 つ作れなくても残りの結果を返す。工程ごとの細かい挙動は ``test_doberman_sniff``・
+``test_doberman_tag_bury`` と、``patrol --target`` の各テストが固定している。
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ from doggies.commands.session_lock import acquire_patrol_lock
 from doggies.services import confinement
 from tests.commands.test_doberman_sniff import _tag_problems
 from tests.commands.test_doberman_tag_bury import _MINUTES, _WORK, _build, _events, _Fake, _files, _host, _runs
-from tests.commands.test_doberman_tag_bury import _work as _user_files
 
 _INDEX = Path(".doggies/index")
 _STATE = Path(".doggies/doberman")
@@ -99,9 +99,12 @@ def _index(project: Path) -> tuple[int, dict[str, dict]]:
         (["--index", "--progress"], "--index と --progress は併せて使えません"),
         (["--index", "--all-target", "work"], "--index と --all-target は併せて使えません"),
         (["--sniff", "--limit", "5"], "--sniff と --limit は併せて使えません"),
-        (["--sniff", "--dry-run"], "--sniff と --dry-run は併せて使えません"),
+        (["--sniff", "--dry-run"], "No such option: --dry-run"),
         (["--sniff", "--progress"], "--progress は --json と併せて使います"),
-        (["--tag", "--target", "minutes", "--dry-run"], "--tag と --dry-run は併せて使えません"),
+        (["--tag", "--target", "minutes", "--dry-run"], "No such option: --dry-run"),
+        (["--target", "minutes", "--dry-run"], "No such option: --dry-run"),
+        (["--target", "minutes", "--dry-run", "--json"], "No such option: --dry-run"),
+        (["--target", "minutes", "--unknown"], "No such option: --unknown"),
         (["--tag", "--target", "minutes", "--progress"], "--tag と --progress は併せて使えません"),
         (["--tag", "--target", "minutes", "--bury-run", "x"], "--tag と --bury-run は併せて使えません"),
         (["--bury", "--target", "minutes", "--judge-limit", "3"], "--bury と --judge-limit は併せて使えません"),
@@ -126,18 +129,51 @@ def test_ac1_contradictory_options_are_refused_before_anything_is_written(tmp_pa
 def test_ac1_help_lists_the_step_options():
     result = CliRunner().invoke(cli, ["doberman", "patrol", "--help"])
     assert result.exit_code == 0, result.output
+    options = result.output.split("Options:")[1]
     for option in ("--sniff", "--bury", "--tag", "--index", "--all", "--due", "--auto", "--stopped"):
-        assert option in result.output
-    assert "--bury-run" not in result.output and "--all-target" not in result.output
+        assert option in options
+    assert "--bury-run" not in options and "--all-target" not in options
+    assert "--dry-run" not in options  # Issue #336: 調べるだけは --sniff に一本化した
+    # 以前の書き方の直し方を、1 行ずつ読める形で出す
+    assert "doberman sniff [--target <対象>] → patrol --sniff [--target <対象>]\n" in result.output
+    assert "doberman tag --target <対象> → patrol --tag --target <対象>\n" in result.output
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["sniff"],
+        ["sniff", "--json"],
+        ["sniff", "--target", "minutes", "--json", "--progress"],
+        ["tag", "--target", "minutes"],
+        ["tag", "--target", "minutes", "--limit", "0", "--json"],
+        ["tag", "--target", "work", "--dry-run"],
+        ["bury", "--target", "minutes"],
+        ["bury", "--target", "data", "--limit", "5", "--backend", "claude", "--json"],
+        ["bury", "--target", "minutes", "--dry-run"],
+    ],
+    ids=lambda args: " ".join(args),
+)
+def test_ac2_removed_verbs_are_refused_before_anything_is_written(tmp_path, monkeypatch, args):
+    """Issue #336 AC-2: 無くした動詞は別名も残さない。整備にも調査にも読み替えず、何も書かずに止まる。"""
+    project = _build(tmp_path)
+    before = _files(project)
+    monkeypatch.delenv(confinement.IN_CONTAINER_ENV)
+    _forbid_child(monkeypatch)
+    _forbid_llm(monkeypatch)
+    code, lines, output = _invoke(project, *args)
+    assert code == 2, output
+    assert f"No such command '{args[0]}'" in output and lines == []
+    assert _files(project) == before and not (project / ".doggies").exists()
 
 
 # ---------------------------------------------------------------------------
-# AC-2: --sniff は旧 sniff と同じ調査で、RunLog のほかに何も書かない
+# AC-2: --sniff は調べるだけで、RunLog のほかに何も書かない
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("extra", [[], ["--target", "work"]], ids=["all", "one_target"])
-def test_ac2_sniff_option_reports_what_the_sniff_verb_reports_and_writes_nothing(tmp_path, monkeypatch, extra):
+def test_ac2_sniff_option_reports_plans_and_problems_and_writes_nothing(tmp_path, monkeypatch, extra):
     project = _build(tmp_path)
     ids = _tag_problems(project)
     shutil.rmtree(project / ".doggies/logs")
@@ -145,22 +181,19 @@ def test_ac2_sniff_option_reports_what_the_sniff_verb_reports_and_writes_nothing
     monkeypatch.delenv(confinement.IN_CONTAINER_ENV)
     _forbid_child(monkeypatch)
     _forbid_llm(monkeypatch)
-    code, lines, output = _invoke(project, "sniff", "--json", *extra)
-    assert code == 0, output
-    old = lines[-1]
     code, new = _patrol(project, "--sniff", *extra)
     assert code == 0 and new["event"] == "sniff_completed"
-    assert new["payload"] == old["payload"]
+    assert set(new["payload"]["sniff"]) == ({"work"} if extra else {"minutes", "work", "data"})
     work = new["payload"]["sniff"]["work"]
     assert work["movable"] >= 1 and work["incomplete"] >= 1  # しまう予定と未整備の件数
     assert work["mismatched"] == 1 and work["duplicates"][0]["id"] == ids["dup"]
     assert work["broken_links"][0]["target"] == ids["gone"]
     assert _files(project) == before  # 台帳・確認の記録・目次・タグのどれも書かない
     assert not (project / _STATE / "patrol.json").exists() and not (project / _STATE / "patrol-check.json").exists()
-    assert len(_runs(project, "sniff")) == 2 and not _runs(project, "patrol")
+    assert len(_runs(project, "sniff")) == 1 and not _runs(project, "patrol")
 
 
-def test_ac2_sniff_option_streams_progress_like_the_verb(tmp_path):
+def test_ac2_sniff_option_streams_progress(tmp_path):
     project = _build(tmp_path)
     code, lines, output = _invoke(project, "patrol", "--sniff", "--json", "--progress")
     assert code == 0, output
@@ -180,18 +213,16 @@ def test_ac2_sniff_option_streams_progress_like_the_verb(tmp_path):
 
 @pytest.mark.parametrize("target", ["minutes", "work", "data"])
 @pytest.mark.parametrize("verb", ["bury", "tag"])
-def test_ac3_step_option_ends_where_the_verb_ends(tmp_path, monkeypatch, verb, target):
-    """同じ初期状態から旧動詞と新しい指定を実行すると、利用者のファイルと結果の形が一致する。"""
-    old, new = _build(tmp_path / "old"), _build(tmp_path / "new")
+def test_ac3_step_option_reports_its_step_and_keeps_the_step_name_in_the_runlog(tmp_path, monkeypatch, verb, target):
+    """工程の指定は、その工程と目次だけを結果に持つ。完了のイベントと実行の種類は工程の名前のまま（Issue #336）。"""
+    project = _build(tmp_path)
     _with_llm(monkeypatch)
-    code, lines, output = _invoke(old, verb, "--target", target, "--json")
-    assert code == 0, output
-    expected = lines[-1]
-    code, envelope = _patrol(new, f"--{verb}", "--target", target)
-    assert code == 0 and envelope["event"] == expected["event"] == f"{verb}_completed"
-    assert set(envelope["payload"]) == set(expected["payload"]) == {"target", verb, "index"}
-    assert _user_files(new) == _user_files(old)
-    assert len(_runs(new, verb)) == 1 and not _runs(new, "patrol")
+    code, envelope = _patrol(project, f"--{verb}", "--target", target)
+    assert code == 0 and envelope["event"] == f"{verb}_completed"
+    assert set(envelope["payload"]) == {"target", verb, "index"}
+    assert len(_runs(project, verb)) == 1 and not _runs(project, "patrol")
+    started = [e["payload"] for e in _events(project, verb) if e["event"] == f"{verb}_started"]
+    assert started and started[0] | {"target": target, "mode": "apply"} == started[0]
 
 
 def test_ac3_bury_moves_without_tags_and_tag_tags_without_moving(tmp_path, monkeypatch):
@@ -395,12 +426,11 @@ def test_ac3_index_reports_missing_folders_without_failing(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("entry", [["tag"], ["patrol", "--tag"]], ids=["verb", "option"])
-def test_ac4_both_entries_start_the_same_confined_child(tmp_path, monkeypatch, entry):
+def test_ac4_the_step_option_starts_a_confined_child_with_the_same_option(tmp_path, monkeypatch):
     project = _build(tmp_path)
     before = _files(project)
     calls = _host(monkeypatch)
-    args = [*entry, "--target", "minutes", "--limit", "5", "--backend", "codex", "--json"]
+    args = ["patrol", "--tag", "--target", "minutes", "--limit", "5", "--backend", "codex", "--json"]
     code, _, output = _invoke(project, *args)
     assert code == 0, output
     assert calls == [

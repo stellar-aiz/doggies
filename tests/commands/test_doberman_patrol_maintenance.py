@@ -155,6 +155,13 @@ def _patrol(project: Path, fake: _Fake, monkeypatch, target: str, *args: str) ->
     return result.exit_code, lines[-1]["payload"] if lines else {}
 
 
+def _plan(project: Path, target: str) -> dict:
+    """何も変えずに調べた結果（``patrol --sniff``）。しまう予定は ``bury`` に入る。"""
+    result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--sniff", "--target", target, "--json"])
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output.splitlines()[-1])["payload"]["sniff"][target]
+
+
 def _events(project: Path) -> list[dict]:
     run = sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))[-1]
     return [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -183,17 +190,16 @@ def _tree(root: Path) -> set[str]:
 
 
 def test_ac1_without_maintenance_keys_and_moves_are_as_before(project, monkeypatch):
-    code, payload = _patrol(project, _Forbidden(), monkeypatch, "minutes", "--dry-run")
-    assert code == 0
-    assert set(payload) == {"target", "bury", "tag", "index"}
-    assert {"layout", "judge"}.isdisjoint(payload["bury"])
-    assert {item["to"] for item in payload["bury"]["planned"]} == {
+    found = _plan(project, "minutes")
+    assert "maintenance" not in found and {"layout", "judge"}.isdisjoint(found["bury"])
+    assert {item["to"] for item in found["bury"]["planned"]} == {
         "202510/20251010_0900_営業会議.md",
         "202510/20251011_0900_効率化会議.md",
         "202510/20251012_0900_雑談.md",
     }
     code, payload = _patrol(project, _Forbidden(), monkeypatch, "minutes", "--limit", "0")
     assert code == 0 and "maintenance" not in payload
+    assert set(payload) == {"target", "bury", "tag", "index"}
     assert (project / _MINUTES / "202510/20251010_0900_営業会議.pdf").is_file()
     assert _named(project, "maintenance_loaded")[0]["outcome"] == "absent"
     # 日付の移動のイベントには layout が無い（layout が無ければ日付の整理）
@@ -274,7 +280,7 @@ def test_a_copy_gets_a_new_id_even_when_the_original_is_moved_in_the_same_run(pr
     """振り分けで元の場所が変わる実行でも、前の目次の場所と照らして元を決め、写しだけに新しい ID を付ける。"""
     _layout(project, _MINUTES)
     monkeypatch.setattr(minutes_tags, "resolve", _Fake().resolve)
-    made = CliRunner().invoke(cli, ["doberman", "tag", str(project), "--target", "minutes", "--json"])
+    made = CliRunner().invoke(cli, ["doberman", "patrol", "--tag", str(project), "--target", "minutes", "--json"])
     assert made.exit_code == 0, made.output  # 動かす前の場所で目次を作る
     minutes = project / _MINUTES
     original = (minutes / "20251010_0900_営業会議.md").read_text(encoding="utf-8")
@@ -294,7 +300,12 @@ def test_nothing_is_moved_or_indexed_when_a_copy_cannot_get_a_new_id(project, mo
     """付け直せなかったら、振り分けも目次の書き直しもしない（次の実行で、前の目次の場所と照らして元を決められる）。"""
     _layout(project, _MINUTES)
     monkeypatch.setattr(minutes_tags, "resolve", _Fake().resolve)
-    assert CliRunner().invoke(cli, ["doberman", "tag", str(project), "--target", "minutes", "--json"]).exit_code == 0
+    assert (
+        CliRunner()
+        .invoke(cli, ["doberman", "patrol", "--tag", str(project), "--target", "minutes", "--json"])
+        .exit_code
+        == 0
+    )
     minutes = project / _MINUTES
     original = (minutes / "20251010_0900_営業会議.md").read_text(encoding="utf-8")
     (minutes / "20251013_0900_営業会議の写し.md").write_text(original, encoding="utf-8")
@@ -528,20 +539,21 @@ def test_ac10_data_destination_exists_is_kept(project, monkeypatch):
     assert (project / _DATA / "営業_売上.csv").is_file()
 
 
-def test_ac11_dry_run_reports_the_plan_and_changes_nothing(project, monkeypatch):
+def test_ac11_sniff_reports_the_plan_and_changes_nothing(project, monkeypatch):
     _layout(project, _MINUTES)
+    monkeypatch.setattr(bury, "resolve", _Forbidden().resolve)
     before = _files(project)
-    code, payload = _patrol(project, _Forbidden(), monkeypatch, "minutes", "--dry-run")
-    assert code == 0 and _files(project) == before
+    payload = _plan(project, "minutes")
+    assert _files(project) == before
     assert {item["reason"] for item in payload["bury"]["kept"] if item["path"].endswith(".md")} >= {
         "awaiting_judgement"
     }
     assert payload["bury"]["judge"]["remaining"] == 4
-    # 判断を記録した後の --dry-run は、どれをどこへ移すかの予定を返す
+    # 判断を記録した後の調査は、どれをどこへ移すかの予定を返す
     _write_store(project, "minutes")
     before = _files(project)
-    code, payload = _patrol(project, _Forbidden(), monkeypatch, "minutes", "--dry-run")
-    assert code == 0 and _files(project) == before
+    payload = _plan(project, "minutes")
+    assert _files(project) == before
     assert {(item["from"], item["to"]) for item in payload["bury"]["planned"]} == {
         ("20251010_0900_営業会議.md", "WS1_営業/20251010_0900_営業会議.md")
     }

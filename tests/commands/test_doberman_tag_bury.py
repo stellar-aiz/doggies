@@ -98,7 +98,19 @@ def _build(root: Path, *, layout: bool = False) -> Path:
 def _run(project: Path, verb: str, target: str, monkeypatch, fake: _Fake, *args: str) -> tuple[int, dict]:
     for module in (minutes_tags, work_tags, data_tags, bury):
         monkeypatch.setattr(module, "resolve", fake.resolve)
-    result = CliRunner().invoke(cli, ["doberman", verb, str(project), "--target", target, "--json", *args])
+    result = CliRunner().invoke(
+        cli,
+        [
+            "doberman",
+            "patrol",
+            str(project),
+            *([] if verb == "patrol" else [f"--{verb}"]),
+            "--target",
+            target,
+            "--json",
+            *args,
+        ],
+    )
     lines = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
     return result.exit_code, lines[-1] if lines else {}
 
@@ -339,7 +351,7 @@ def test_bury_data_without_layout_leaves_files_without_values_in_place(tmp_path,
     assert set(payload) == {"target", "bury", "index"} and payload["bury"]["layout"] == "folder"
     kept = {item["path"]: item["reason"] for item in payload["bury"]["kept"]}
     assert kept["営業_売上.csv"] == kept["効率化_工数.txt"] == "awaiting_metadata"
-    result = CliRunner().invoke(cli, ["doberman", "bury", str(project), "--target", "data"])
+    result = CliRunner().invoke(cli, ["doberman", "patrol", "--bury", str(project), "--target", "data"])
     assert result.exit_code == 0 and "直置きのデータを、1 件ずつ日付と短い名前のフォルダへ移しました" in result.output
 
 
@@ -427,22 +439,8 @@ def test_steps_in_patrol_order_end_where_patrol_ends(tmp_path, monkeypatch, targ
 
 
 # ---------------------------------------------------------------------------
-# --dry-run と拒否
+# 拒否
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("layout", [False, True], ids=["by-date", "by-layout"])
-@pytest.mark.parametrize("verb", ["tag", "bury"])
-@pytest.mark.parametrize("target", ["minutes", "work", "data"])
-def test_dry_run_writes_nothing(tmp_path, monkeypatch, verb, target, layout):
-    project = _build(tmp_path, layout=layout)
-    before = _files(project)
-    code, envelope = _run(project, verb, target, monkeypatch, fake := _Fake(), "--dry-run")
-    assert code == 0 and fake.specs == []
-    assert _files(project) == before
-    payload = envelope["payload"]
-    assert payload["index"]["outcome"] == "dry_run"
-    assert set(payload) & _STEP_KEYS == {verb}
 
 
 @pytest.mark.parametrize("verb", ["patrol", "tag", "bury"])
@@ -467,7 +465,9 @@ def test_rejected_layout_writes_nothing_and_fails(tmp_path, monkeypatch, verb, t
     code, envelope = _run(project, verb, target, monkeypatch, fake := _Fake())
     assert code == 1 and fake.specs == [] and _files(project) == before
     assert envelope["payload"]["maintenance"]["outcome"] == "rejected"
-    result = CliRunner().invoke(cli, ["doberman", verb, str(project), "--target", target])
+    result = CliRunner().invoke(
+        cli, ["doberman", "patrol", str(project), *([] if verb == "patrol" else [f"--{verb}"]), "--target", target]
+    )
     assert result.exit_code == 1 and "MAINTENANCE.md を使えません" in result.output
 
 
@@ -482,7 +482,9 @@ def test_human_output_shows_only_the_step_done(tmp_path, monkeypatch, verb, targ
     project = _build(tmp_path, layout=target == "data")
     for module in (minutes_tags, work_tags, data_tags, bury):
         monkeypatch.setattr(module, "resolve", _Fake().resolve)
-    result = CliRunner().invoke(cli, ["doberman", verb, str(project), "--target", target])
+    result = CliRunner().invoke(
+        cli, ["doberman", "patrol", str(project), *([] if verb == "patrol" else [f"--{verb}"]), "--target", target]
+    )
     assert result.exit_code == 0, result.output
     assert "目次を書き込みました" in result.output
     assert ("移動しました" in result.output) == (verb == "bury" and target != "data")

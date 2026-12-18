@@ -129,7 +129,7 @@ def _snapshot(root: Path) -> dict[str, bytes | None]:
 
 
 def _sniff(project: Path) -> dict:
-    result = CliRunner().invoke(cli, ["doberman", "sniff", "--json", str(project)])
+    result = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", "--json", str(project)])
     assert result.exit_code == 0
     return json.loads(result.output.splitlines()[-1])["payload"]["sniff"]["work"]
 
@@ -248,7 +248,7 @@ def test_host_reexecs_only_when_llm_is_needed_and_limit_zero_only_indexes(projec
     assert not any(_tag_path(project, name).exists() for name in _ALL)
 
 
-def test_dry_run_and_sniff_count_without_changing_anything(project, monkeypatch):
+def test_sniff_counts_without_changing_anything(project, monkeypatch):
     _tag_path(project, _DECK).write_text(f"---\nid: {new_id('work')}\ntopics: [資料]\n---\n", encoding="utf-8")
     _tag_path(project, _OLD).write_bytes(b"---\nsummary: s\nstatus: x\n---\n")  # 古い形のタグ
     before = _snapshot(project / _WORK)
@@ -256,14 +256,6 @@ def test_dry_run_and_sniff_count_without_changing_anything(project, monkeypatch)
     assert {key: status[key] for key in ("incomplete", "absent", "complete", "mismatched", "index", "movable")} == {
         "incomplete": 2, "absent": 2, "complete": 1, "mismatched": 1, "index": "stale", "movable": 0,
     }  # fmt: skip
-    monkeypatch.delenv(confinement.IN_CONTAINER_ENV)
-    calls: list = []
-    monkeypatch.setattr(confinement, "reexec_confined", lambda *a, **k: calls.append(a) or 0)
-    code, payload = _patrol(project, fake := _Fake(), monkeypatch, "--dry-run")
-    assert code == 0 and fake.prompts == [] and calls == []
-    expected = {"outcome": "dry_run", "incomplete": 2, "absent": 2, "complete": 1, "mismatched": 1, "processed": 0}
-    assert payload["tag"] | expected == payload["tag"]
-    assert payload["index"]["outcome"] == "dry_run" and payload["bury"]["dry_run"] is True
     assert _snapshot(project / _WORK) == before
     assert not (project / ".doggies/doberman").exists()
 

@@ -148,7 +148,7 @@ def test_minutes_with_common_frontmatter_count_once_in_doberman_sniff(tmp_path):
     from doggies.domain.shepherd.session import _write_minutes_md
 
     def status() -> list[dict]:
-        result = CliRunner().invoke(cli, ["doberman", "sniff", "--json", str(tmp_path)])
+        result = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", "--json", str(tmp_path)])
         assert result.exit_code == 0, result.output
         lines = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
         return lines[-1]["payload"]["unreviewed"]

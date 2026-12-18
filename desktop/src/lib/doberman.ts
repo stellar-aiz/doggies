@@ -18,7 +18,7 @@ export type DobermanBrokenLink = { path: string; field: string; target: string }
 
 /**
  * 整備では直らないタグの問題（Issue #94・#115）。一括整備が台帳の対象ごとの記録に残す（`patrol_all.py` の `_problems`、
- * #237。形は `sniff --json` の対象ごとの欄と同じ）。mismatched は形の合わないタグ、unreadable はタグを読めない物の件数。
+ * #237。形は `patrol --sniff --json` の対象ごとの欄と同じ）。mismatched は形の合わないタグ、unreadable はタグを読めない物の件数。
  * 一覧（mismatched_items・duplicates・broken_links）は先頭 20 件までで、総数は mismatched・duplicates_total・
  * broken_links_total。
  */
@@ -33,7 +33,7 @@ export type DobermanTagProblems = {
 }
 
 /**
- * 案件のフォルダ構成 MAINTENANCE.md の要約（`patrol --json`・`sniff --json`・`maintenance-init --dry-run --json` の `maintenance`、#3393・
+ * 案件のフォルダ構成 MAINTENANCE.md の要約（`patrol --json`・`patrol --sniff --json`・`maintenance-init --dry-run --json` の `maintenance`、#3393・
  * #3613。`commands/doberman/maintenance.py` の summary が正本）。無ければ欄ごと無い。説明と基準の本文は含まない。
  * rejected なら patrol はその対象の処理全体を止める。reason は理由の名前（schema なら keyword も）、location は場所。
  * CLI の message は日本語だけなので、画面は reason・keyword から説明を引く。
@@ -120,7 +120,7 @@ export type DobermanProposalLedger = { waiting: DobermanWaiting[] }
 export type DobermanProposalCheck = 'checking' | 'baseline' | 'no_proposal' | 'failed' | 'stopped' | 'not_started'
 /** tidy_start は、開いたときに割り当てた整理の会話。裏で起動して text を送る（#3735）。 */
 export type DobermanTidyStart = { chat_key: string; text: string }
-/** key_context は判定のときに数えた基本文脈の字数で、sniff と同じ形（#224）。旧 CLI は返さない。 */
+/** key_context は判定のときに数えた基本文脈の字数で、`patrol --sniff` と同じ形（#224）。旧 CLI は返さない。 */
 /** reason は判定の失敗（failed）の理由で、例外の型の名前（#249）。 */
 export type DobermanProposalStart = { waiting?: DobermanWaiting[]; tidy_start?: DobermanTidyStart; key_context?: DobermanKeyContextSize; reason?: string } & (
   | { status: 'checking'; chat_key: string; title: string }

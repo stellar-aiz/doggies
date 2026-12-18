@@ -1,4 +1,4 @@
-"""``doberman sniff``: 嗅いで調べる。何も書き換えず、LLM も呼ばない（#2583、#3208、#3399）。
+"""``doberman patrol --sniff``: 嗅いで調べる。何も書き換えず、LLM も呼ばない（#2583、#3208、#3399、Issue #336）。
 
 未反映の議事録（更新案の台帳、``context_proposals.unconsidered``）と、対象ごとの未整備の件数、しまう予定を返す。
 ``patrol`` を実行する前に、何がどれだけ未整備かを数える。数え方は ``patrol`` と同じ関数を使い、
@@ -6,7 +6,7 @@
 ``--target`` を付ければその対象だけを調べる。未反映の
 議事録はチャットの入力で整備の対象ではないので、``--target`` によらず常に返す。
 
-- しまう予定 ``bury``: ``patrol --target … --dry-run`` の ``bury`` と同じ関数・同じ形（議事録は
+- しまう予定 ``bury``: 整備の ``bury`` の段と同じ関数・同じ形を、何も変えない ``dry_run=True`` で呼ぶ（議事録は
   ``minutes_bury.bury_minutes(dry_run=True)``、フォルダ構成があれば ``bury.bury_minutes(dry_run=True)``）。
   ``movable`` はその ``planned`` の件数
 - タグの件数: 対象ごとの走査（``minutes_tags.scan``・``work_tags.scan``・``data_tags.units``）の ``Found.counts``
@@ -115,7 +115,7 @@ def _layout(project: Path, target: str, log: RunLog) -> tuple[layouts.Loaded, di
 
 
 def _buried(report: dict) -> dict:
-    """しまう予定（``patrol --dry-run`` の ``bury``）と、その件数 ``movable``。"""
+    """しまう予定（``bury`` の段を ``dry_run=True`` で呼んだ結果）と、その件数 ``movable``。"""
     return {"movable": len(report["planned"]), "bury": report}
 
 
@@ -137,7 +137,7 @@ def _planned(project: Path, log: RunLog, layout: layouts.Loaded) -> dict:
 
 
 def _work(project: Path, log: RunLog) -> dict:
-    """作業の ``TAG.md``（#3210）。``patrol --target work --dry-run`` と同じ走査と数え方。"""
+    """作業の ``TAG.md``（#3210）。``patrol --target work`` と同じ走査と数え方。"""
     layout, extra = _layout(project, "work", log)
     if layout.rejection is not None:
         return _ZERO | extra | {"index": "skipped"}
@@ -153,7 +153,7 @@ def _work(project: Path, log: RunLog) -> dict:
 
 
 def _data(project: Path, log: RunLog) -> dict:
-    """データのタグ（#3501）。``patrol --target data --dry-run`` と同じ走査と数え方で、中身は読まない。"""
+    """データのタグ（#3501）。``patrol --target data`` と同じ走査と数え方で、中身は読まない。"""
     layout, extra = _layout(project, "data", log)
     if layout.rejection is not None:
         return _ZERO | extra | {"index": "skipped"}

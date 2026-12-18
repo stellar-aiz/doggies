@@ -324,12 +324,11 @@ def patrol_data(
     limit: int,
     judge_limit: int,
     backend_name: str,
-    dry_run: bool = False,
     steps: frozenset[str] = frozenset({"bury", "tag"}),
 ) -> dict:
     """``patrol --target data`` の段: フォルダ構成 → 直置きのファイルをしまう → タグ → 目次（#3501）。
 
-    ``dry_run`` なら中身も読まず何も書かない。タグは ``limit`` 件まで（直置きのファイルに聞いた回数を差し引く）、
+    タグは ``limit`` 件まで（直置きのファイルに聞いた回数を差し引く）、
     しまう先の判断は ``judge_limit`` 件まで（#3433）。``2_Data/MAINTENANCE.md``（#3393）は段の最初に読み、拒否されたら
     何もしない（``tag.outcome`` は ``maintenance_rejected``、終了コード 1）。
 
@@ -348,7 +347,7 @@ def patrol_data(
         return summary | {"tag": tags.idle("maintenance_rejected", limit, None), "index": index | skipped}
     if not (project / DATA_RELDIR).is_dir():
         missing = {"outcome": "data_dir_missing", "reason": None, "listed": 0}
-        if not dry_run and (project / INDEX_PATH).is_file():
+        if (project / INDEX_PATH).is_file():
             missing = regenerate_index(project, log)
         else:
             log.event_sync("data_index_written", stage="patrol", outcome="data_dir_missing", listed=0)
@@ -358,14 +357,8 @@ def patrol_data(
     if "bury" in steps:
         result["bury"], loose = data_bury.bury_data(
             project, log, layout.maintenance, limit=limit if "tag" in steps else 0, judge_limit=judge_limit,
-            backend_name=backend_name, dry_run=dry_run,
+            backend_name=backend_name, dry_run=False,
         )  # fmt: skip
-    if dry_run:
-        if "tag" in steps:
-            settled = units(project, scan(project, log))
-            tags.log_found(KIND, settled, log)
-            result["tag"] = tags.idle("dry_run", limit, settled)
-        return result | {"index": index | {"outcome": "dry_run", "reason": None}}
     if "tag" in steps:
         settled = units(project, scan(project, log))
         tags.log_found(KIND, settled, log)

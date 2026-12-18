@@ -318,7 +318,9 @@ def test_ac7_missing_or_unknown_target_is_a_usage_error(project, args):
 @pytest.mark.parametrize("verb", ["sniff", "patrol", "tag", "bury"])
 def test_old_task_target_is_a_usage_error(project, verb):
     """#3482 AC-13: 改名前の ``--target task`` は受け付けず、何も実行しない。"""
-    result = CliRunner().invoke(cli, ["doberman", verb, str(project), "--target", "task"])
+    result = CliRunner().invoke(
+        cli, ["doberman", "patrol", str(project), *([] if verb == "patrol" else [f"--{verb}"]), "--target", "task"]
+    )
     assert result.exit_code == 2
     assert not (project / ".doggies").exists()
 
@@ -335,7 +337,7 @@ def test_ac8_index_md_is_counted_as_minutes_like_any_other_file(project):
 
 
 def _sniff_payload(project: Path) -> dict:
-    result = CliRunner().invoke(cli, ["doberman", "sniff", "--json", str(project)])
+    result = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", "--json", str(project)])
     assert result.exit_code == 0
     return json.loads(result.output.splitlines()[-1])["payload"]
 
@@ -358,17 +360,15 @@ def test_sniff_compares_only_the_index_under_doggies_index(project):
 
 
 def test_sniff_counts_match_what_patrol_does(project):
-    """#3208 AC-2: sniff の件数は ``patrol --dry-run`` の予定と、未整備の件数・目次の状態は patrol の結果と合う。"""
+    """#3208 AC-2: sniff のしまう予定の件数・未整備の件数・目次の状態は、その後の patrol の結果と合う。"""
     (project / _MINUTES / "20261020_1000_先月の会議.md").write_text("# 先月の会議\n", encoding="utf-8")
     before = _sniff(project)
-    code, dry = _patrol(project, "--target", "minutes", "--dry-run", "--json")
-    assert code == 0
-    assert before["movable"] == len(dry["payload"]["bury"]["planned"]) == 1
-    assert before["incomplete"] == dry["payload"]["tag"]["incomplete"] == 1
-    assert before["mismatched"] == dry["payload"]["tag"]["mismatched"] == 1
+    assert before["movable"] == len(before["bury"]["planned"]) == 1
     code, envelope = _patrol(project, "--target", "minutes", "--json")
     assert code == 0
-    assert len(envelope["payload"]["bury"]["moved"]) == 1
+    assert len(envelope["payload"]["bury"]["moved"]) == before["movable"]
+    assert envelope["payload"]["tag"]["incomplete"] == before["incomplete"] == 1
+    assert envelope["payload"]["tag"]["mismatched"] == before["mismatched"] == 1
     assert (before["index"], envelope["payload"]["index"]["outcome"]) == ("stale", "written")
     after = _sniff(project)
     _, envelope = _patrol(project, "--target", "minutes", "--json")

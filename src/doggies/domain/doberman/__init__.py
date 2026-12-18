@@ -1,13 +1,18 @@
 """Doberman domain: design principles for project context maintenance.
 
-The project work has five verbs, one kind of change each (#3399): sniff reports
-and writes nothing; tag fills missing metadata and never rewrites a value; bury
-moves files into folders (by date, or by MAINTENANCE.md) and never overwrites or
-deletes; patrol is the only composite (bury and tag in a fixed order); groom
-deletes only what the user selects. The indexes are derived and rebuilt after
-tag, bury and patrol. Every verb applies to minutes, work folders and data alike.
-patrol --all (#3489) repeats patrol over every target until nothing is left to ask
-and keeps the last run in a ledger (.doggies/doberman/patrol.json).
+A verb is one job the user asks for (Epic #333, Issue #336). Keeping the project
+context in order is one job, so it has one verb, patrol, and its steps are chosen
+by one option at a time, never freely combined: --sniff reports and writes
+nothing; --tag fills missing metadata and never rewrites a value; --bury moves
+files into folders (by date, or by MAINTENANCE.md) and never overwrites or
+deletes; --index rebuilds the indexes only; --target alone runs bury and tag for
+one target in a fixed order; --all (#3489) repeats that over every target until
+nothing is left to ask and keeps the last run in a ledger
+(.doggies/doberman/patrol.json). The indexes are derived and rebuilt after every
+tag and bury step. Every step applies to minutes, work folders and data alike.
+The step names sniff, tag, bury and patrol remain as internal stages and as the
+run kinds and event names in RunLog. groom is a separate job with its own verb
+and deletes only what the user selects.
 
 Conversation lifecycle and OS exclusion belong to the dog-neutral
 commands/conversation_host.py and commands/session_lock.py. Doberman owns

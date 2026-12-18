@@ -1,6 +1,7 @@
-"""``doberman patrol``・``tag``・``bury``: 蓄積した情報を整備する（#3204、#3206、#3399）。
+"""``doberman patrol``: 蓄積した情報を整備する（#3204、#3206、#3399、Issue #336）。
 
-``patrol`` は bury（しまう）と tag（タグを補う）を決まった順に行い、目次を作り直す。``tag`` と ``bury``（#3399）
+``patrol`` は bury（しまう）と tag（タグを補う）を決まった順に行い、目次を作り直す。工程の指定 ``--tag`` と
+``--bury``（以下 ``tag``・``bury``。#3399 の動詞を Issue #336 で ``patrol`` の指定にした）
 は、同じ関数・同じ順で段を 1 つだけ行い（``STEPS``。合成の関数に ``steps`` を渡す）、目次を作り直す。``tag`` は移動
 しない。``bury`` はタグを書かず、LLM を呼ぶのは ``MAINTENANCE.md`` でしまう先を選ぶときだけ（日付の整理は
 host で動き、子を起こさない）。host が子の前に移して ``--bury-run`` で渡すのは、両方の段を行う ``patrol`` だけ。
@@ -28,7 +29,8 @@ host で動き、子を起こさない）。host が子の前に移して ``--bu
 ``minutes_bury.hand_off``（作業は ``work_bury.hand_off``）で渡してから ``--bury-run <host の run_id>`` を付けて
 再実行する。子は移動せず、渡された結果を
 ``--json`` の ``bury`` に載せる。子を起こさないときは、1 つの RunLog の中で移動から目次まで行う。
-``--dry-run`` は何も変更しない（移動・LLM の呼び出し・子の起動・目次の書き込みをしない）。予定の一覧だけを返す。
+何も変更せずに予定の一覧を見るのは ``patrol --sniff``（``sniff.py``）で、この経路は必ず書き込む（``--dry-run`` は
+Issue #336 で無くした。開始のイベントの ``mode`` は ``apply`` だけ。旧い RunLog の ``dry_run`` は ``doctor`` が読む）。
 
 タグの Property は同梱の型の定義（``core/object_types.yaml``）だけで決まる。案件ごとの整備定義
 （``.doggies/doberman/definitions/``）は読まない（Issue #87・#90。置いてあっても無視する）。
@@ -46,14 +48,15 @@ host で動き、子を起こさない）。host が子の前に移して ``--bu
 
 議事録の目次 ``.doggies/index/minutes/ALL_INDEX.md``（#3493、``tags.write_index``）は派生物で、生成の印がある既存の
 目次だけを置き換える（1 ファイル、#11）。内容が同じなら書かない。置き換えに失敗しても元の目次は残る（#3019）。
-1 実行 = 1 RunLog（``run_kind`` はコマンドの動詞 ``patrol``・``tag``・``bury``）。RunLog の最初に ``{動詞}_started``
-（対象・host か子か・``--dry-run`` か・件数・backend・host の run_id）を残し、途中で止められた実行も ``doctor`` で
-何だったかを読めるようにする（#3257）。完了の envelope は ``{動詞}_completed``。
-段のイベントの ``stage`` は、どの動詞でも ``patrol`` のまま。
+1 実行 = 1 RunLog（``run_kind`` は工程の名前 ``patrol``・``tag``・``bury``。入口が ``patrol`` の指定になっても
+変えない）。RunLog の最初に ``{工程}_started``（対象・host か子か・``mode``・件数・backend・host の run_id）を残し、
+途中で止められた実行も ``doctor`` で
+何だったかを読めるようにする（#3257）。完了の envelope は ``{工程}_completed``。
+段のイベントの ``stage`` は、どの工程でも ``patrol`` のまま。
 
-工程を 1 つだけ頼む入口は ``patrol --bury``・``patrol --tag``（Issue #334）で、旧動詞 ``bury``・``tag`` と同じ
-``run_patrol(verb=…)`` を通る（run_kind と開始・完了のイベントも同じ）。LLM のために自分を confined で再実行する
-ときの子は、どちらの入口から始めても ``patrol --bury``・``patrol --tag`` で起こす（``_STEP_FLAG``）。
+工程を 1 つだけ頼む入口は ``patrol --bury``・``patrol --tag``（Issue #334）だけで、``run_patrol(verb=…)`` を通る
+（独立した動詞 ``bury``・``tag`` は Issue #336 で無くした）。LLM のために自分を confined で再実行するときの子も
+``patrol --bury``・``patrol --tag`` で起こす（``_STEP_FLAG``）。
 
 ``patrol --index``（``run_index``、Issue #334）は全対象の目次だけを作り直す。移動の段もタグの段も行わない
 ``patrol_target``（``STEPS["index"]``）を目次ごとに呼ぶので、移動もタグの補完もせず、LLM も子も起こさない。タグに
@@ -102,14 +105,15 @@ def _write_index(project: Path, log: RunLog, reissue: bool = False) -> dict:
     return minutes_tags.regenerate_index(project, log, reissue=reissue)
 
 
-def _missing_minutes_index(project: Path, log: RunLog, dry_run: bool) -> dict:
-    if not dry_run and (project / minutes_tags.INDEX_PATH).is_file():
+def _missing_minutes_index(project: Path, log: RunLog) -> dict:
+    if (project / minutes_tags.INDEX_PATH).is_file():
         return _write_index(project, log)
     log.event_sync("minutes_index_written", stage="patrol", outcome="minutes_dir_missing", listed=0)
     return {"outcome": "minutes_dir_missing", "reason": None, "listed": 0}
 
 
-#: コマンドの動詞 → 行う段（#3399）。``patrol`` は両方を決まった順に、``tag``・``bury`` は片方だけを行う。
+#: 工程の名前（``run_patrol`` の ``verb``）→ 行う段（#3399）。``patrol`` は両方を決まった順に、``tag``・``bury`` は
+#: 片方だけを行う。
 #: ``index`` はどちらも行わず、目次の段だけを行う（``patrol --index``、Issue #334）。
 STEPS: dict[str, frozenset[str]] = {
     "patrol": frozenset({"bury", "tag"}),
@@ -118,7 +122,7 @@ STEPS: dict[str, frozenset[str]] = {
     "index": frozenset(),
 }
 _BOTH = STEPS["patrol"]
-#: confined の子を起こすときに ``patrol`` へ足す指定（Issue #334）。旧動詞から始めた実行も同じ子を起こす。
+#: confined の子を起こすときに ``patrol`` へ足す指定（Issue #334）。
 _STEP_FLAG: dict[str, list[str]] = {"patrol": [], "tag": ["--tag"], "bury": ["--bury"]}
 
 
@@ -129,7 +133,6 @@ def _patrol_minutes(
     limit: int,
     judge_limit: int,
     backend_name: str,
-    dry_run: bool = False,
     bury_run: str | None = None,
     steps: frozenset[str] = _BOTH,
 ) -> dict:
@@ -139,18 +142,16 @@ def _patrol_minutes(
     summary = {"maintenance": layout.summary()} if layout.outcome != "absent" else {}
     if layout.rejection is not None:
         return summary | {
-            "bury": minutes_bury.empty_report(dry_run=dry_run),
+            "bury": minutes_bury.empty_report(dry_run=False),
             "tag": tags.idle("maintenance_rejected", limit, None),
             "index": index | {"outcome": "skipped", "reason": "maintenance_rejected", "listed": 0},
         }
     if layout.classifier is not None:
-        return _bury_by_layout(
-            project, log, summary, layout.classifier, limit, judge_limit, backend_name, dry_run, steps
-        )
+        return _bury_by_layout(project, log, summary, layout.classifier, limit, judge_limit, backend_name, steps)
     if not (project / MINUTES_RELDIR).is_dir():
-        missing = _missing_minutes_index(project, log, dry_run)
+        missing = _missing_minutes_index(project, log)
         return summary | {
-            "bury": minutes_bury.empty_report(dry_run=dry_run),
+            "bury": minutes_bury.empty_report(dry_run=False),
             "tag": tags.idle("minutes_dir_missing", limit, None),
             "index": index | missing,
         }
@@ -159,24 +160,13 @@ def _patrol_minutes(
     result: dict = dict(summary)
     if "bury" in steps:
         if bury_run is None:
-            result["bury"] = minutes_bury.bury_minutes(project, log, dry_run=dry_run)
+            result["bury"] = minutes_bury.bury_minutes(project, log, dry_run=False)
         else:
             result["bury"] = minutes_bury.carried(project, log, bury_run)
-    if dry_run:
-        if "tag" in steps:
-            result["tag"] = _dry_tag(project, log, limit)
-        return result | {"index": index | {"outcome": "dry_run", "reason": None}}
     if "tag" in steps:
         result["tag"] = minutes_tags.run_tags(project, log, limit=limit, backend_name=backend_name)
     index |= _write_index(project, log, tags.reissues(steps))
     return result | {"index": index}
-
-
-def _dry_tag(project: Path, log: RunLog, limit: int) -> dict:
-    """``--dry-run`` の ``tag``: 件数だけ（LLM を呼ばず、何も書かない）。"""
-    found = minutes_tags.scan(project)
-    tags.log_found(minutes_tags.KIND, found, log)
-    return tags.idle("dry_run", limit, found)
 
 
 def _bury_by_layout(
@@ -187,7 +177,6 @@ def _bury_by_layout(
     limit: int,
     judge_limit: int,
     backend_name: str,
-    dry_run: bool,
     steps: frozenset[str] = _BOTH,
 ) -> dict:
     """``MAINTENANCE.md`` のある議事録の段: タグ → bury（判断と移動）→ 目次。日付の規則では移さない（#3393）。
@@ -196,14 +185,6 @@ def _bury_by_layout(
     """
     index: dict = {"path": minutes_tags.INDEX_PATH}
     result = dict(summary)
-    if dry_run:
-        if "bury" in steps:
-            result["bury"] = bury.bury_minutes(
-                project, log, maintenance, limit=judge_limit, backend_name=backend_name, dry_run=True
-            )
-        if "tag" in steps:
-            result["tag"] = _dry_tag(project, log, limit)
-        return result | {"index": index | {"outcome": "dry_run", "reason": None}}
     # タグを判断より前に書く（判断の資料はタグを書いた後の議事録）。``--json`` のキーの並びは日付の整理とそろえる。
     tag = minutes_tags.run_tags(project, log, limit=limit, backend_name=backend_name) if "tag" in steps else None
     # 振り分けで場所が変わると、前の目次の場所と照らして元を決められなくなるので、同じ ID は移動の前にも付け直す。
@@ -316,7 +297,6 @@ def patrol_target(
     limit: int,
     judge_limit: int,
     backend_name: str,
-    dry_run: bool = False,
     bury_run: str | None = None,
     steps: frozenset[str] = _BOTH,
     routine_ids: set[str] | None = None,
@@ -327,7 +307,7 @@ def patrol_target(
     """
     patrol_sources.observe(project, target)  # 定義の拒否で目次の走査に入らない場合の印
     return _patrol_one(
-        project, log, target, limit=limit, judge_limit=judge_limit, backend_name=backend_name, dry_run=dry_run,
+        project, log, target, limit=limit, judge_limit=judge_limit, backend_name=backend_name,
         bury_run=bury_run, steps=steps, routine_ids=routine_ids,
     )  # fmt: skip
 
@@ -340,14 +320,13 @@ def _patrol_one(
     limit: int,
     judge_limit: int,
     backend_name: str,
-    dry_run: bool,
     bury_run: str | None,
     steps: frozenset[str],
     routine_ids: set[str] | None = None,
 ) -> dict:
     if target == "data":
         return data_tags.patrol_data(
-            project, log, limit=limit, judge_limit=judge_limit, backend_name=backend_name, dry_run=dry_run, steps=steps
+            project, log, limit=limit, judge_limit=judge_limit, backend_name=backend_name, steps=steps
         )
     if target == "work":
         # 判断（judge_limit）は 3_Work/MAINTENANCE.md の振り分けだけが使う（#3574）。
@@ -357,7 +336,6 @@ def _patrol_one(
             limit=limit,
             judge_limit=judge_limit,
             backend_name=backend_name,
-            dry_run=dry_run,
             bury_run=bury_run,
             steps=steps,
             routine_ids=routine_ids,
@@ -368,7 +346,6 @@ def _patrol_one(
         limit=limit,
         judge_limit=judge_limit,
         backend_name=backend_name,
-        dry_run=dry_run,
         bury_run=bury_run,
         steps=steps,
     )
@@ -382,20 +359,20 @@ def run_patrol(
     judge_limit: int | None = None,
     backend_name: str = "claude",
     json_output: bool = False,
-    dry_run: bool = False,
     bury_run: str | None = None,
     verb: str = "patrol",
 ) -> int:
     """対象を整備し、終了コードを返す（0 = 問題なし、1 = 動かせなかった・補完に失敗した・目次を書けなかった）。
 
-    ``verb`` はコマンドの動詞（``patrol``・``tag``・``bury``、#3399）で、行う段（``STEPS``）と run_kind・開始と完了の
+    ``verb`` は工程の名前（``patrol``・``tag``・``bury``、#3399。CLI の ``patrol``・``patrol --tag``・
+    ``patrol --bury``）で、行う段（``STEPS``）と run_kind・開始と完了の
     イベントの名前を決める。``tag``・``bury`` は ``patrol`` の段を 1 つだけ、同じ順・同じ関数で行い、目次を作り直す。
     ``judge_limit`` は ``MAINTENANCE.md`` の判断の上限で、``None`` なら ``limit`` と同じ（#3433）。
     """
     steps = STEPS[verb]
     project = _project(dir, json_output)
     judge = limit if judge_limit is None else judge_limit
-    if not dry_run and not confinement.is_confined() and needs_llm(project, target, limit, judge, steps):
+    if not confinement.is_confined() and needs_llm(project, target, limit, judge, steps):
         # 日付の移動は議事録と作業の段で、host が子を起こす前に行う。data は日付で移動しないので --bury-run を
         # 渡さない。MAINTENANCE.md の読めた議事録は、子が判断の後に振り分ける（host は移動しない、#3393）。
         # host が移すのは、移動と LLM の段の両方を行う patrol だけ（bury だけで LLM が要るのは MAINTENANCE.md の
@@ -422,7 +399,7 @@ def run_patrol(
             stage="patrol",
             target=target,
             role="child" if confinement.is_confined() else "host",
-            mode="dry_run" if dry_run else "apply",
+            mode="apply",
             limit=limit,
             judge_limit=judge,
             backend=backend_name,
@@ -441,7 +418,6 @@ def run_patrol(
                 limit=limit,
                 judge_limit=judge,
                 backend_name=backend_name,
-                dry_run=dry_run,
                 bury_run=bury_run,
                 steps=steps,
             )

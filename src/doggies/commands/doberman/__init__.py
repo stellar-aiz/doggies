@@ -13,7 +13,7 @@
   端末で ``--json`` 無しに呼ぶと、Husky と共通の会話の画面（``commands/conversation_screen.py``）を開く（#3424）
 - ``minutes_ledger.py`` — 議事録の確認台帳（LLM 不使用。#2583）
 - ``personal_index.py`` — ``doberman index`` は目的と原本を指定して採用する手動操作。巡回では起動しない。
-- ``sniff.py``          — ``doberman sniff``: 調べるだけ。未反映の議事録・未整備の件数・しまう予定（#3399）
+- ``sniff.py``          — ``patrol --sniff``: 調べるだけ。未反映の議事録・未整備の件数・しまう予定（#3399）
 - ``digest.py``         — 未確認の議事録を束に分けて要点を書き出す（``prompt.review_minutes`` の前段。#2669）
 - ``journal.py``        — 文脈メンテの会話記録（#2591）
 - ``doctor.py``         — ``doctor doberman`` の診断（既存 RunLog だけを読む、LLM 不使用。#2590）
@@ -21,8 +21,8 @@
 - ``stages.py``         — ``core/dogs/doberman/*.md`` 由来の ``StageSpec`` カタログ
 - ``event_handlers.py`` — JSONL wire 契約（envelope 形状・``PROTOCOL_VERSION``）
 - ``context_files.py`` / ``context_mcp.py`` — Claude/Codex 共通の対象限定・版照合済み文脈更新
-- ``patrol.py``          — ``doberman patrol``・``tag``・``bury``: しまう（bury）・タグを補う（tag）の段を
-  ``patrol`` は両方、``tag``・``bury`` は片方だけ行い、目次を作り直す（#3204、#3399）
+- ``patrol.py``          — ``doberman patrol``: しまう（bury）・タグを補う（tag）の段を、工程の指定が無ければ両方、
+  ``--tag``・``--bury`` は片方だけ行い、目次を作り直す。``--index`` は目次だけ（#3204、#3399、Issue #336）
 - ``tags.py``           — タグの段の共通の手順（Issue #90）: 走査の結果から欠けたタグを書き、同じ ID を決め、目次
   ``.doggies/index/{minutes,work,data,routine}/ALL_INDEX.md`` を作る。対象ごとのモジュールは場所の見つけ方と
   資料だけを持つ
@@ -45,15 +45,25 @@
 - 作業フォルダの規則（版・作業フォルダの判定・``TAG.md`` の読み取り）と ``doggies work find``・``work start`` は、
   犬の名前を持たない ``commands/work/`` にある。Doberman はそこを使う側（#3699）
 
-仕事の動詞は 5 つで、動詞 1 つが書き換えるものの種類 1 つに当たる（#3399）: ``sniff``（調べるだけ。何も書かない）・
-``tag``（タグだけ）・``bury``（場所だけ）・``patrol``（``bury`` と ``tag`` の合成。合成はこれだけ）・
-``groom``（選んだものの削除）。目次は ``tag``・``bury``・``patrol`` の後に作り直す派生物。``patrol --all``（#3489）は
-全対象の ``patrol`` を繰り返し、前回の自動整備を台帳 ``.doggies/doberman/patrol.json`` に残す。
+動詞は、利用者が依頼する仕事の単位に合わせる（Epic #333、Issue #336）。文脈の整備は 1 つの仕事で、入口は
+``patrol`` だけ。その工程を ``patrol`` の指定で選ぶ: ``--sniff``（調べるだけ。何も書かない）・``--tag``（タグだけ）・
+``--bury``（場所だけ）・``--index``（目次だけ）・指定なしの ``--target``（1 対象の ``bury`` と ``tag``）・``--all``
+（全対象を繰り返し、前回の整備を台帳 ``.doggies/doberman/patrol.json`` に残す、#3489）。``--auto``・``--due``・
+``--stopped`` を含め、指定は 1 つだけで、組み合わせの可否は CLI の入口（``cli._PATROL_MODES``）が決める。工程を
+利用者が自由に組み合わせる形にはしない。目次は ``tag``・``bury`` の後に必ず作り直す派生物。``groom``（選んだものの
+削除）は別の仕事で、別の動詞のまま。
 
-整備の入口は ``patrol`` に集める途中にある（Epic #333、Issue #334）: ``patrol --sniff``・``--bury``・``--tag`` は
-同じ名前の動詞と同じ処理を行い、``patrol --index`` は全対象の目次だけを作り直す。``--all``・``--auto``・``--due``・
-``--stopped`` を含め、指定は 1 つだけで、組み合わせの可否は CLI の入口（``cli._PATROL_MODES``）が決める。
-動詞 ``sniff``・``tag``・``bury`` は、Desktop の移行が終わるまで残す。
+工程の名前 ``sniff``・``tag``・``bury``・``patrol`` は、内部の段と RunLog の実行の種類・イベント名として残る
+（``doctor`` は新旧の記録を同じ名前で読む）。独立した動詞 ``doberman sniff``・``tag``・``bury`` と ``patrol`` の
+``--dry-run`` は Issue #336 で無くした。以前の書き方の直し方:
+
+- ``doberman sniff [--target X]`` → ``doberman patrol --sniff [--target X]``
+- ``doberman tag --target X`` → ``doberman patrol --tag --target X``
+- ``doberman bury --target X`` → ``doberman patrol --bury --target X``
+- 目次だけを作り直す ``tag --target X --limit 0`` → ``doberman patrol --index``（全対象を 1 回で作り直す）
+- ``--dry-run``（``patrol``・``tag``・``bury``）→ ``doberman patrol --sniff --target X``（結果は
+  ``sniff_completed`` の形で、しまう予定は ``sniff.X.bury`` に入る。
+  ``--limit 0`` は移動と目次の書き込みを行うので、代わりにならない）
 
 設計原則（#1947。#1870 の「汚さ」4 点を塞ぐ）:
 

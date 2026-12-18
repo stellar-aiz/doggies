@@ -1,4 +1,4 @@
-"""議事録の確認台帳（LLM 不使用、#2583）。未反映の議事録は ``doberman sniff``（``sniff.py``）が返す。
+"""議事録の確認台帳（LLM 不使用、#2583）。未反映の議事録は ``patrol --sniff``（``sniff.py``）が返す。
 
 確認した議事録の内容 1 件につき 1 ファイル（``<sha256>.md``）を ``.doggies/doberman/minutes-reviewed/``
 に置く。OneDrive の書き込み競合を避けるため 1 記録 = 1 ファイルにする（``services/inflight.py`` と同じ）。

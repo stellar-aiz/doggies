@@ -15,7 +15,7 @@
   この段だけなので、目次だけを作り直す ``patrol --index`` もタグの段を通らない（Issue #334）
   - **ID を付け直す**（``reissue_ids``）: 同じ ID が 2 か所にあれば、書き換える前の目次（``index_rows`` で読んだ
     ID と場所）と照らして元を決め、ほかに新しい ID を付け直す（``replace_id``。``{kind}_tag_id_reissued``）。
-    ``bury`` だけの実行（``reissues``）・``--dry-run``・``sniff``・対象のフォルダが無いとき・ルーチンは付け直さない。
+    ``bury`` だけの実行（``reissues``）・``sniff``・対象のフォルダが無いとき・ルーチンは付け直さない。
     1 つでも付け直せなければ目次を書かない（``unsettled``。前の目次を残し、次の実行でも元を決められるようにする）
   - **目次を書く**（``write_index``）: ID を持つ型の定義に合うタグだけを 1 行ずつ載せる。タグは書き換えない。
   元を決められない同じ ID は ``{kind}_tag_id_duplicate``、値の形 ``id`` の Property（前の作業・使ったルーチン）の
@@ -360,7 +360,7 @@ async def _tag_all(
 
 
 def idle(outcome: str, limit: int, found: Found | None) -> dict:
-    """タグを書かなかった実行の ``tag``（``dry_run``・``limit_zero``・``nothing_to_do``・対象のフォルダが無い）。"""
+    """タグを書かなかった実行の ``tag``（``limit_zero``・``nothing_to_do``・対象のフォルダが無い）。"""
     found = found or Found([])
     zero = dict.fromkeys(("processed", "written", "changed", "failed"), 0)
     return {
@@ -729,13 +729,7 @@ def print_tag(tag: dict | None, index: dict, label: str, console, errors) -> Non
 
 def _print_outcome(tag: dict, label: str, console) -> None:  # noqa: ANN001
     outcome, pending = tag["outcome"], tag["incomplete"]
-    if outcome == "dry_run":
-        console.print(
-            f"何も変更していません（--dry-run）。LLM も呼んでいません（タグを書く{label} {pending} 件"
-            f"（うちタグの無いもの {tag['absent']} 件）、整ったタグ {tag['complete']} 件、"
-            f"形の合わないタグ {tag['mismatched']} 件）。"
-        )
-    elif outcome == "nothing_to_do":
+    if outcome == "nothing_to_do":
         console.print(f"タグを書く必要のある{label}はありません。")
     elif outcome == "limit_zero":
         console.print(f"--limit 0 のため、タグを書きませんでした（タグの無い・欠けた{label} {pending} 件）。")
@@ -755,8 +749,6 @@ def print_index(index: dict, console, errors) -> None:  # noqa: ANN001
         console.print(
             f"- 複製されたタグに新しい ID を付けました: {item['path']}（{item['old_id']} → {item['new_id']}）"
         )
-    if outcome == "dry_run":
-        return
     if outcome == "skipped" or outcome.endswith("_dir_missing"):
         if outcome != "skipped":
             console.print("対象のフォルダがありません。目次は作りませんでした。")

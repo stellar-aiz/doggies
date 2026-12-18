@@ -65,17 +65,11 @@ def _snapshot(root: Path) -> dict[str, str]:
 
 
 def _sniff(project: Path, *args: str) -> dict:
-    result = CliRunner().invoke(cli, ["doberman", "sniff", str(project), "--json", *args])
+    result = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", str(project), "--json", *args])
     assert result.exit_code == 0, result.output
     (envelope,) = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
     assert envelope["event"] == "sniff_completed"
     return envelope["payload"]
-
-
-def _dry_run(project: Path, target: str) -> dict:
-    result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", target, "--dry-run", "--json"])
-    assert result.exit_code == 0, result.output
-    return json.loads(result.output.splitlines()[-1])["payload"]
 
 
 def _sniff_runs(project: Path) -> list[Path]:
@@ -134,25 +128,6 @@ def test_ac2_sniff_reports_counts_and_plans_and_writes_nothing_but_the_runlog(pr
         assert "minutes_status" in events
 
 
-@pytest.mark.parametrize("layout", [False, True], ids=["by_date", "maintenance"])
-def test_sniff_plans_match_patrol_dry_run(project, monkeypatch, layout):
-    """sniff が返すしまう予定は、同じプロジェクトでの ``patrol --dry-run`` の予定と一致する。"""
-    _with_works_and_meeting(project)
-    if layout:
-        _layout(project, _MINUTES)
-        _layout(project, _DATA)
-        _write_store(project, "minutes")
-    _forbid_llm(monkeypatch)
-    found = _sniff(project)["sniff"]
-    for target in ("minutes", "work", "data"):
-        dry = _dry_run(project, target)
-        if "bury" not in dry:
-            assert "bury" not in found[target]
-            continue
-        assert found[target]["bury"]["planned"] == dry["bury"]["planned"]
-        assert found[target]["bury"]["kept"] == dry["bury"]["kept"]
-
-
 def test_sniff_events_name_each_target(project):
     """RunLog: 対象ごとに ``{対象}_sniffed``、数えられなければ ``{対象}_sniff_failed``（stage は sniff）。"""
     _sniff(project)
@@ -166,17 +141,17 @@ def test_sniff_events_name_each_target(project):
 def test_human_output_shows_the_planned_moves_briefly(project):
     """人向けの表示: 今までの件数の行に、しまう予定の件数と最初の数件の行き先を足す。"""
     _with_works_and_meeting(project)
-    output = CliRunner().invoke(cli, ["doberman", "sniff", str(project)]).output
+    output = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", str(project)]).output
     assert "未反映の議事録:" in output
     assert "月別フォルダへ移す予定の議事録: 4 件" in output
     assert "- 20251020_0900_定例.md → 202510/20251020_0900_定例.md" in output
     assert "しまう予定の作業: 1 件" in output
-    only = CliRunner().invoke(cli, ["doberman", "sniff", str(project), "--target", "work"]).output
+    only = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", str(project), "--target", "work"]).output
     assert "しまう予定の作業: 1 件" in only and "議事録:" not in only.replace("未反映の議事録:", "")
 
 
 def _sniff_progress(project: Path, *args: str) -> list[dict]:
-    result = CliRunner().invoke(cli, ["doberman", "sniff", str(project), "--json", "--progress", *args])
+    result = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", str(project), "--json", "--progress", *args])
     assert result.exit_code == 0, result.output
     return [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
 
@@ -238,7 +213,7 @@ def test_ac2_progress_keeps_counted_targets_when_one_target_fails(project, monke
 
 def test_progress_requires_json(project):
     """``--progress`` は機械向けの行なので、人向けの表示と一緒には使えない。"""
-    result = CliRunner().invoke(cli, ["doberman", "sniff", str(project), "--progress"])
+    result = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", str(project), "--progress"])
     assert result.exit_code != 0
     assert "--json" in result.output
 

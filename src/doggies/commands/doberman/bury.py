@@ -13,8 +13,8 @@ bury（しまう）は日付の移動（``minutes_bury.py``）と同じ犬の動
 無い作業は名前と成果物のファイル名で判断する（#3574）。移動は、判断をしたのと同じプロセスで、判断の後に 1 回だけ
 行う。LLM を呼ぶ実行では confined の子の中で移動する（日付の移動は host が子を起こす前に行うが、こちらは判断が子の
 中で決まるため。子は project を書けるので、移動に使う操作と関門は日付の移動と同じ）。LLM を呼ばない実行
-（``--limit 0``・判断の要るものが無い）は host で、記録済みの判断だけを移す。``--dry-run`` は LLM を呼ばず、何も
-書かず、記録済みの判断による移動の予定と、まだ判断していないもの（``awaiting_judgement``）を返す。
+（``--limit 0``・判断の要るものが無い）は host で、記録済みの判断だけを移す。``patrol --sniff``（``dry_run``）は
+LLM を呼ばず、何も書かず、記録済みの判断による移動の予定と、まだ判断していないもの（``awaiting_judgement``）を返す。
 
 ## 判断の記録
 
@@ -70,7 +70,7 @@ bury（しまう）は日付の移動（``minutes_bury.py``）と同じ犬の動
 | 理由 | 意味 |
 |---|---|
 | ``undecided`` | LLM が、どのフォルダにも当てはまらないと判断した |
-| ``awaiting_judgement`` | まだ判断していない（``--dry-run``・``--limit 0``・今回の上限を超えた・判断に失敗した） |
+| ``awaiting_judgement`` | まだ判断していない（``patrol --sniff``・``--limit 0``・今回の上限を超えた・判断に失敗した） |
 | ``awaiting_metadata`` | データの値（種類・概要・短い名前）がまだ無い（判断と移す先の名前の資料にする） |
 | ``path_too_long`` | 移した後のフルパスが 260 文字以上になる（データ、#3501） |
 | ``listed_folder`` | 一覧にあるフォルダ（中は動かさない） |
@@ -535,11 +535,9 @@ def print_result(result: dict, console: Console, errors: Console, *, reasons: di
     if not report or (judged := report.get("judge")) is None:
         return False
     if report.get("layout") == "folder":
-        verb = "移す予定です（何も変更していません）" if report["dry_run"] else "移しました"
-        console.print(f"直置きのデータを、1 件ずつ日付と短い名前のフォルダへ{verb}。")
+        console.print("直置きのデータを、1 件ずつ日付と短い名前のフォルダへ移しました。")
     else:
-        verb = "振り分ける予定です（何も変更していません）" if report["dry_run"] else "振り分けました"
-        console.print(f"フォルダ構成 {result['maintenance']['path']} に従って{verb}。")
+        console.print(f"フォルダ構成 {result['maintenance']['path']} に従って振り分けました。")
     if judged["judged"]:
         console.print(
             f"振り分け先を {judged['judged']} 件判断しました（どれにも当てはまらないもの {judged['undecided']} 件）。"
