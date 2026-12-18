@@ -100,7 +100,7 @@ def test_ac6_codex_stdio_keeps_one_tool_set_and_logs_per_call(project, monkeypat
     assert len(runs) == 2 and sent == ["maintenance"]
 
 
-def test_automatic_reflection_allows_reads_but_not_writes(project):
+def test_automatic_reflection_refuses_the_maintenance_tool(project):
     from doggies.commands.doberman import context_proposals
     from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 
@@ -111,7 +111,7 @@ def test_automatic_reflection_allows_reads_but_not_writes(project):
     assert isinstance(begun, tuple)
     key = begun[0]
     tools = DobermanTools(project, key)
-    assert tools.call("maintenance", {"command": "read", "target": "data"})["ok"]
-    tools = DobermanTools(project, key)
+    # 渡していない道具は、読むだけの命令でも通さない
+    assert tools.call("maintenance", {"command": "read", "target": "data"})["reason"] == "proposal_read_only"
     denied = tools.call("maintenance", {"command": "save", "target": "data", "expected": "missing"})
     assert denied["reason"] == "proposal_read_only" and "procedure" not in denied

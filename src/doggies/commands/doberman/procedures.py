@@ -1,8 +1,9 @@
 """文脈メンテで、めったに使わない手順（#3714、#3677）。
 
-指示文に置くと会話のたびに読み込まれるので、``context_mcp`` の ``maintenance`` が、その道具を
-最初に使ったときにだけ結果に添える。道具では確かめられない決まり（認める前に保存しない・提案したときの版で
-保存する）は指示文にも残す。基本文脈の整理（``TIDY_KEY_CONTEXT``）は、合計の字数が文字数上限を超えた会話の最初の
+指示文に置くと会話のたびに読み込まれるので、``context_mcp`` の ``maintenance`` と ``document_read`` が、
+その道具を最初に使ったときにだけ結果に添える（``document_read`` は Excel のシート・範囲の結果の読み方で、
+最初のシート・範囲の結果に添える。Issue #341）。道具では確かめられない決まり（認める前に保存しない・
+提案したときの版で保存する）は指示文にも残す。基本文脈の整理（``TIDY_KEY_CONTEXT``）は、合計の字数が文字数上限を超えた会話の最初の
 ターンにだけ ``turn_context`` が前置する。
 """
 
@@ -39,5 +40,23 @@ TIDY_KEY_CONTEXT = (
     "共有メモリへ移した内容も消す"
 )
 
+DOCUMENT_READ = (
+    "Excel のシート・範囲の読み方（command が sheets・range のとき）:\n"
+    "- range の cells は空でないセルだけで、行順・列順。今回の読み始め（start。無ければ範囲の左上）から "
+    "read_through までの間で cells に無い座標は空。それより後ろの座標は未確認で、空とは言わない\n"
+    "- value は保存されている値、formula は数式。value_saved が false の数式は計算結果が保存されていないので、"
+    "値は不明と伝えて式だけを示す（自分で計算した値を資料の値として示さない）\n"
+    "- data_table のセルは Excel のデータテーブル（感度分析の表）の左上で、通常の数式では表せない。"
+    "range が表の範囲、input_cells が代入先のセル（layout が row_input なら行、column_input なら列の代入。"
+    "two_inputs は 2 つとも）。表の中のほかのセルは、この表が計算した値。formula_unreadable の数式は式を"
+    "読めていないと伝える\n"
+    "- omitted のセルは長すぎて中身を返していない。そのことを伝える\n"
+    "- complete が false なら read_through までしか読めていない。同じ sheet・range に start として next を渡して"
+    "続きを読む\n"
+    "- 1 回の range は空のセルを含めて 1,000 セルまで。超えるなら範囲を分ける\n"
+    "- sheets は 50 件ずつ。next_offset があれば offset に渡して続きを読む\n"
+    "- 出典はファイル名・シート名・セルで示す"
+)
+
 #: 道具の名前 → その道具を最初に使ったときに添える手順。
-BY_TOOL: dict[str, str] = {"maintenance": MAINTENANCE}
+BY_TOOL: dict[str, str] = {"maintenance": MAINTENANCE, "document_read": DOCUMENT_READ}

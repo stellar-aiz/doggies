@@ -218,13 +218,14 @@ def _row_text(row: tuple) -> str:
 
 
 @contextmanager
-def _book(path: Path) -> Iterator:
-    """openpyxl の read_only で開く（警告は出さない）。保存された計算結果だけを読む。"""
+def _book(path: Path, *, formulas: bool = False) -> Iterator:
+    """openpyxl の read_only で開く（警告は出さない）。保存された計算結果だけを読む。``formulas`` なら計算結果の
+    代わりに数式の文字を読む（``excel_cells``、Issue #341）。どちらも計算・マクロ・外部リンクの解決はしない。"""
     from openpyxl import load_workbook
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        book = load_workbook(path, read_only=True, data_only=True, keep_vba=False, keep_links=False)
+        book = load_workbook(path, read_only=True, data_only=not formulas, keep_vba=False, keep_links=False)
         try:
             yield book
         finally:

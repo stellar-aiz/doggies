@@ -272,7 +272,8 @@ def test_ac3_only_the_two_documents_can_be_staged_and_nothing_else_is_written(tm
         refused["parent"] = tools.call("context_file", {"command": "propose", "path": "../outside.md", **text})
         refused["write"] = tools.call("context_file", {"command": "write", "path": "charter.md", **text})
         refused["memory"] = tools.call("memory", {"command": "create", "path": "a.md", "text": "x"})
-        refused["data"] = tools.call("data_read", {"path": "2_Data/sales.csv"})
+        refused["data"] = tools.call("document_read", {"path": "2_Data/sales.csv"})
+        refused["work"] = tools.call("work_find", {"kind": "text", "query": "x"})
         refused["rule"] = tools.call("maintenance", {"command": "save", "target": "data", "expected": "missing"})
 
     rc, events, _ = _run(tmp_path, out_of_scope, monkeypatch)

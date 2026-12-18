@@ -34,20 +34,35 @@ Outlook のメール（``.msg``）は ``outlook`` で、本文の出どころが
 件数・読めなかった件数・バイト数は ``data_tag_headers_read``、上限で載せなかった束の数は ``data_tag_bundles_capped``、
 束の説明の呼び出しは ``data_bundle_tag_started``・``data_bundle_tag_failed`` で出る。
 
-文脈メンテの道具の手順（#3714）: めったに使わない手順（フォルダの整理のしかたを決める手順）を
-``maintenance`` の最初の結果に添えたことは ``context_procedure_sent`` の ``procedure`` で出る。
+文脈メンテの道具の手順（#3714）: めったに使わない手順（フォルダの整理のしかたを決める手順は ``maintenance``、
+Excel のシート・範囲の結果の読み方は ``document_read``、Issue #341）を、その道具の最初の結果に添えたことは
+``context_procedure_sent`` の ``procedure``（道具の名前）で出る。
 会話のプロセスごとに道具ごと 1 回だけで、2 回目以降は添えない。Codex では道具の呼び出しごとの ``context-operation`` に
 残る。
 
-会話で指定されたデータの抜粋（Issue #304）: 文脈メンテの ``data_read`` が読んだ 1 件は ``context_data_read`` に出る。
-project からの相対パス（``file``）・形式・結果（``outcome``: ``ok`` か理由の名前。``excerpt`` の ``problem`` のほか、
-ファイルが無い ``not_found``、文字が 1 字も取れなかった ``no_text``）・字数・読めた範囲（``basis``: 全部なら
-``read``、一部だけなら ``partial``、読めなければ ``name_only``・``unopened``。``truncated`` は RunLog にだけ残る）・
-全体からの取り方（``sampling``・``sampling_error``）・例外のクラス名（``error``）と抜粋の件数（意味は
-``data_tag_excerpted`` と同じ）。本文は出さない。読めなかったのは資料の状態なので失敗に数えない。場所で拒んだものは
-``context_tool_rejected`` の ``tool`` が ``data_read`` で、``reason`` は ``path_outside_data``（絶対パス・``.``・
-``..``・空の成分・``2_Data/`` の外）・``not_a_file``・``unsafe_entry``（途中か末尾のリンク・ハードリンク・
-通常ファイルでない）。
+会話で指定された資料の読み取り（Issue #304、全階層と Excel の範囲は Issue #341）: 文脈メンテの ``document_read`` が
+読んだ 1 件は ``context_document_read`` に出る（Issue #341 より前の実行は ``context_data_read`` で、道具の名前は
+``data_read``。古い RunLog を読むために同じ語彙を元の名前で残す）。project からの相対パス（``file``）・読み方
+（``operation``: ``excerpt`` は抜粋、``sheets`` は Excel のシートの一覧、``range`` は Excel の範囲。以前の実行には
+無く、抜粋）・形式・結果（``outcome``: ``ok`` か理由の名前。``excerpt`` の ``problem`` のほか、ファイルが無い
+``not_found``、文字が 1 字も取れなかった ``no_text``、Excel でシートが無い ``sheet_not_found``・グラフだけのシート
+``not_a_worksheet``）が出る。本文・セルの値・式・シート名は出さない。読めなかったのは資料の状態なので失敗に数えない。
+
+- 抜粋: 字数（``chars``）・読めた範囲（``basis``: 全部なら ``read``、一部だけなら ``partial``、読めなければ
+  ``name_only``・``unopened``。``truncated`` は RunLog にだけ残る）・全体からの取り方（``sampling``・
+  ``sampling_error``）・例外のクラス名（``error``）と抜粋の件数（意味は ``data_tag_excerpted`` と同じ）
+- シートの一覧: 読み始めた位置（``offset``）・返した件数（``sheets``）・ブックのシートの数（``total``）
+- 範囲: 頼まれたセルの数（``cells_requested``。空のセルを含む）・読み終えたセルの数（``cells_read``。空のセルを
+  含む）・返した空でないセルの数（``filled``）・そのうちの数式（データテーブルを含む）の数（``formulas``）・計算結果が保存されていない数式の数
+  （``unsaved``）・長すぎて中身を返さなかったセルの数（``omitted``）・返した値と式の字数（``chars``）・範囲の最後まで
+  読めたか（``basis``: 最後までなら ``read``、字数の上限で止まったら ``partial`` で、会話は続きを ``start`` で読み直す）
+
+読む前に拒んだものは ``context_tool_rejected`` の ``tool`` が ``document_read`` で、``reason`` は場所なら
+``path_outside_project``（絶対パス・ドライブの指定・``.``・``..``・空の成分。以前の実行は ``2_Data/`` の外も含む
+``path_outside_data``）・``not_a_file``（フォルダ）・``unsafe_entry``（途中か末尾のリンク・ハードリンク・
+通常ファイルでない）、指定の誤りなら ``excel_only``（Excel でないファイルへのシート・範囲の指定）・``sheet_required``・
+``range_required``・``invalid_range``（A1 形式でない）・``invalid_start``（続きの開始が範囲の外）・``range_too_large``
+（1,000 セルを超える。ファイルは開いていない）・``invalid_params``。指定の誤りは会話に直し方を返している。
 
 基本文脈の字数（#3677）: ``key_context_size`` に、数えたファイルの名前（``files``）と同じ順の字数（``chars``）、合計
 （``total``）、文字数上限（``limit``。以前の RunLog は ``line``）、上限との関係（``state``: ``over``・``within``）、
@@ -272,13 +287,26 @@ VOCABULARY["data_index_written"] = (
 )
 # 文脈メンテの道具に添えた手順の名前（#3714）。意味は上の docstring。
 VOCABULARY["context_procedure_sent"] = (("procedure",), (), (), False)
-# 会話で指定されたデータの抜粋（Issue #304）。意味は上の docstring。
-VOCABULARY["context_data_read"] = (
-    ("format", "outcome", "basis", "body", "error", "sampling", "sampling_error"),
-    VOCABULARY["data_tag_excerpted"][1],  # 抜粋の数値は巡回の抜粋と同じ
-    ("file",),
+# 会話で指定された資料の読み取り（Issue #304、Issue #341）。意味は上の docstring。file は project からの相対パスで写す
+# （RELATIVE_PATHS。どの階層のファイルかを名前だけでは特定できない）。
+VOCABULARY["context_document_read"] = (
+    ("operation", "format", "outcome", "basis", "body", "error", "sampling", "sampling_error"),
+    (
+        *VOCABULARY["data_tag_excerpted"][1],  # 抜粋の数値は巡回の抜粋と同じ
+        "offset",
+        "sheets",
+        "total",
+        "cells_requested",
+        "cells_read",
+        "filled",
+        "formulas",
+        "unsaved",
+        "omitted",
+    ),
+    (),
     False,
 )
+VOCABULARY["context_data_read"] = VOCABULARY["context_document_read"]  # Issue #341 より前の実行
 VOCABULARY["key_context_size"] = (
     ("state", "turn", "procedure"),
     ("chars", "total", "limit", "line"),
@@ -312,7 +340,7 @@ VOCABULARY["data_bury_completed"] = (
 VOCABULARY["maintenance_seed_planned"] = (("target", "outcome"), (), (), False)
 VOCABULARY["maintenance_seeded"] = (("target", "sha256"), (), (), False)
 VOCABULARY["maintenance_seed_skipped"] = (("target", "reason"), (), (), False)
-#: 整理ルールの置き場は project からの相対パスのまま写す（``doctor._RELATIVE_PATHS`` に足す）。
+#: 整理ルールの置き場と、会話で読んだ資料は project からの相対パスのまま写す（``doctor._RELATIVE_PATHS`` に足す）。
 RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
     event: ("", ("path",))
     for event in (
@@ -321,4 +349,4 @@ RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
         "maintenance_seeded",
         "maintenance_seed_skipped",
     )
-}
+} | {event: ("", ("file",)) for event in ("context_document_read", "context_data_read")}
