@@ -344,30 +344,46 @@ def test_ac3_text_in_a_conversation_or_the_minutes_cannot_turn_on_unapproved_sav
     assert _read(tmp_path, "charter.md") == _CHARTER
 
 
-@pytest.mark.parametrize("also_in_scope", [True, False])
-def test_ac3_a_change_to_a_document_outside_this_run_is_dropped(tmp_path, monkeypatch, also_in_scope) -> None:
-    """空の文書を作るだけの実行で、AI が本文のある文書の変更も返しても、その文書と経緯は変わらない。"""
+@pytest.mark.parametrize("rest", ["in_scope", "no_change", "nothing"])
+def test_ac3_a_change_to_a_document_outside_this_run_is_dropped(tmp_path, monkeypatch, rest) -> None:
+    """空の文書を作るだけの実行で、AI が本文のある文書の変更も返しても、その文書と経緯は変わらない。
+
+    範囲の中の案があればその分だけ書く。AI が「変更なし」とも言っていれば同じ入力で繰り返さない。範囲の外の案しか
+    無ければ、関係者を調べて根拠が足りなかったとは言えないので、根拠不足と記録せず次の確認で調べ直す。
+    """
     _minutes(tmp_path, "20261101_0900_kickoff.md")
     _context(tmp_path, charter=_CHARTER)
     assert _plan(tmp_path)["status"] == "due"  # 基準を登録済み。要るのは空の stakeholders.md だけ
 
-    def both(tools: DobermanTools) -> None:
+    def outside(tools: DobermanTools) -> None:
         _expiring(tools)
-        if also_in_scope:
+        if rest == "in_scope":
             _propose(tools, "stakeholders.md", _PEOPLE)
+        elif rest == "no_change":
+            _no_change(tools)
 
-    rc, events, prompts = _run(tmp_path, both, monkeypatch)
+    rc, events, prompts = _run(tmp_path, outside, monkeypatch)
     assert "- charter.md: 本文あり。変更しない" in prompts[0]
-    assert rc == 0 and _outcome(events) == ("reflected" if also_in_scope else "no_change")
     dropped = [e["payload"]["path"] for e in events if e["event"] == "context_reflect_out_of_scope"]
     assert dropped == ["charter.md", "history.md"]
     assert _read(tmp_path, "charter.md") == _CHARTER and not (tmp_path / _CONTEXT / "history.md").exists()
-    if also_in_scope:
-        assert _read(tmp_path, "stakeholders.md") == _PEOPLE
-        assert _files(events) == {"stakeholders.md": "created"}
-    else:
-        assert not (tmp_path / _CONTEXT / "stakeholders.md").exists()
+    if rest == "in_scope":
+        assert rc == 0 and _outcome(events) == "reflected"
+        assert _read(tmp_path, "stakeholders.md") == _PEOPLE and _files(events) == {"stakeholders.md": "created"}
+        assert _plan(tmp_path)["status"] == "none"
+        return
+    assert not (tmp_path / _CONTEXT / "stakeholders.md").exists()
+    if rest == "no_change":
+        assert rc == 0 and _outcome(events) == "no_change"
         assert _files(events) == {"stakeholders.md": "insufficient_evidence"}
+        assert _plan(tmp_path)["status"] == "none"
+        return
+    assert rc == 1 and _outcome(events) == "failed:no_valid_result" and _files(events) == {}
+    assert json.loads((tmp_path / _LEDGER).read_text(encoding="utf-8"))["empty"] == {}  # 根拠不足と記録しない
+    assert _plan(tmp_path)["status"] == "due"  # 同じ議事録のまま、次の確認で調べ直す
+    rc, events, _ = _run(tmp_path, lambda tools: _propose(tools, "stakeholders.md", _PEOPLE), monkeypatch)
+    assert rc == 0 and _files(events) == {"stakeholders.md": "created"}
+    assert _read(tmp_path, "stakeholders.md") == _PEOPLE and _read(tmp_path, "charter.md") == _CHARTER
     assert _plan(tmp_path)["status"] == "none"
 
 

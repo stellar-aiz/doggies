@@ -98,7 +98,8 @@ def test_reframe_prompt_grows_at_most_510(tmp_path: Path):
 
     上限は 400 字だったが、Issue #283 で予定・決定・実績を分ける規則に 62 字を足した（重複する言い回しは削った）。
     Issue #312 で、自動反映の指示文（reflect.md）を無くし、そこにだけあった決まり（検討中の案を確定にしない・決定は
-    実施の証拠ではない・変更が決まったと明記されていなければ既存の記述を残す）をここへ 47 字で寄せた。
+    実施の証拠ではない・変更が決まったと明記されていなければ既存の記述を残す）と、合意が要るのは対話だけで自動巡回は
+    確定分を預けて判断が要る箇所を見送ること、をここへ寄せた（重複する言い回しを削り、増分は 50 字）。
     """
     (reframe,) = [spec for spec in ALL_STAGES if spec.name == "doberman-reframe"]
     assert count(reframe.system_prompt) - 2477 <= 510

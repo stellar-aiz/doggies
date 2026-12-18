@@ -11,7 +11,8 @@
   対象（2 つの文書だけ）・入力の版（議事録が変わっていない）・保存先の版（読んだときのまま）を確かめてから書く
   （:func:`settle`）
 - 今回変えてよい文書は選んだ入力から決まり（空の文書と、新着・訂正があるときの本文のある文書）、ほかの文書への案は
-  書く前に捨てる。残りの案は書く
+  書く前に捨てる。残りの案は書く。残りが無く、AI が「変更なし」とも言っていなければ失敗として次の確認で調べ直す
+  （範囲の中の文書を調べて根拠が足りなかった、とは言えない）
 - 確かめた案は、書く前に台帳の ``applying`` に置く。途中で止まっても、次の実行が同じ案を続きから書く（追記は
   「先頭の日付に同じ本文があれば足さない」、文書は「版が案と同じなら書かない」ので二重にならない）。案の全文を
   残すのは、経緯の追記を文書より先に書くから。文書の保存に失敗した後に AI に判断し直させると、言い回しの違う
@@ -61,7 +62,8 @@ PROPOSAL_DIAGNOSTICS = {
     # 文書ごとの結果。outcome は created（空の文書を作った）・updated（本文を改めた）・insufficient_evidence（根拠が
     # 足りず空のまま。同じ入力では調べ直さない）。added・removed は変わった行の数（本文は残さない）。
     "context_reflect_file": (("outcome",), ("added", "removed"), ("path",), False),
-    # AI が、今回変えてよい範囲の外の文書への案を預けたので捨てた（残りの案は書く）。範囲は、空の文書と、新着・訂正が
+    # AI が、今回変えてよい範囲の外の文書への案を預けたので捨てた（残りの案は書く。残りも「変更なし」も無ければ
+    # no_valid_result で終え、根拠不足とは記録しない）。範囲は、空の文書と、新着・訂正が
     # あるときの本文のある文書。path が history.md なら、その変更に付いていた経緯の追記も捨てた。
     "context_reflect_out_of_scope": ((), (), ("path",), False),
     # 自動反映の終わり。outcome は reflected（書いた）・no_change（反映することが無い）・conflict（調べている間に文書が
@@ -627,11 +629,11 @@ def _in_scope(draft: dict, selection: Selection) -> dict:
     if dropped:
         # 範囲の外になるのは、新着が無いときの本文のある文書だけ。経緯の追記はその置き換えの記録なので一緒に捨てる
         # （残るのは空の文書の作成で、置き換えた記述が無い）
+        # 範囲の中の案が残らなくても、機械は「変更なし」にしない。AI が範囲の中の文書を調べたとは言えないので、
+        # AI 自身が no_change を預けていなければ no_valid_result で終え、次の確認で調べ直す
         if draft["history"] is not None:
             dropped.append(context_files.HISTORY)
             draft["history"] = None
-        if not changes:
-            draft["no_change"] = True  # 範囲の中の文書には、反映することが無かった
     for name in dropped:
         event("context_reflect_out_of_scope", path=name)
     return changes
