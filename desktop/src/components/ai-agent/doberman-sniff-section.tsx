@@ -19,8 +19,8 @@ import { ThinkingIndicator } from "@/components/ai-agent/thinking-indicator"
 import { MarkdownPreviewDialog } from "@/components/markdown-preview-dialog"
 import { DobermanMaintenanceInitDialog } from "@/components/ai-agent/doberman-maintenance-init-dialog"
 
-// ホームを利用者のやりたいこと 4 つ（鍵となる文脈を最新にする・フォルダを整える・索引を作る・容量を空ける）に分け、
-// 返事待ちをその上に出す（Issue #329）。議事録・作業・データの状況は対象 1 行にまとめる。閉じた行は直近の一括整備の
+// ホームの 4 つのセクションに置く部品（Issue #329）。セクションの並びは doberman-pane.tsx が決め、ここは中身だけを出す:
+// 返事待ちの確認依頼・提案の確認・対象ごとの状況と整備・索引。議事録・作業・データの状況は対象 1 行にまとめる。閉じた行は直近の一括整備の
 // 記録だけで出し、整理ルールと索引は開いたときに読む（#237・#321）。実行の寿命は DobermanChatProvider が持つ。
 // 対象を足すときは TARGET_ROWS と RETAG に 1 行ずつ足す。
 
@@ -503,7 +503,8 @@ function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
 /** 返事待ちの案を開くボタンの文言。 */
 const openLabel = (kind: DobermanPendingRequest["kind"]) => kind === "proposal" ? uiT("提案を見る") : uiT("整理の提案を見る")
 
-function PendingRequests({ projectDir }: { projectDir: string }) {
+export function DobermanPendingRequests({ projectDir }: { projectDir: string }) {
+  useUiTranslation()
   const { autoPatrols, select, dismissProposal } = useDobermanChat()
   const { requests, dismissBlock } = useDobermanSituation(projectDir)
   // 見送れなかったときの知らせ（Issue #120）。
@@ -599,65 +600,48 @@ function IndexRebuild({ projectDir, disabled, onDone }: { projectDir: string; di
   </>
 }
 
-/** やりたいこと 1 つ分のセクション。見出しの下に、何のための場所かを 1 文で書く（Issue #329）。 */
-function Job({ title, intro, children }: { title: string; intro: string; children: ReactNode }) {
-  return <section aria-label={title} className="space-y-3">
-    <header className="space-y-0.5 border-b pb-2">
-      <h3 className="text-base font-semibold">{title}</h3>
-      <p className="text-xs text-muted-foreground">{intro}</p>
-    </header>
-    {children}
-  </section>
-}
-
-type HomeProps = {
-  projectDir: string
-  /** 鍵となる文脈の文書カードと字数。 */
-  context?: ReactNode
-  /** 記憶の入口。 */
-  memory?: ReactNode
-  organize?: ReactNode
-  freeUp?: ReactNode
-}
-
-export function DobermanSniffSection({ projectDir, context, memory, organize, freeUp }: HomeProps) {
-  useUiTranslation()
-  const { autoPatrols, lastPatrols, startProposalCheck } = useDobermanChat()
-  const { proposalNotes, canCheckProposals } = useDobermanSituation(projectDir)
-  const [rebuilds, setRebuilds] = useState(0)
+/** 整備中・状況の確認中は、前の回の記録を今の状況として見せない（#235・#260）。 */
+function usePatrolState(projectDir: string) {
+  const { autoPatrols, lastPatrols } = useDobermanChat()
   const last = lastPatrols[projectDir]
-  // 整備中・状況の確認中は、前の回の記録を今の状況として見せない（#235・#260）。
-  const busy = !!autoPatrols[projectDir] || !!last?.checking
+  return { last, busy: !!autoPatrols[projectDir] || !!last?.checking }
+}
+
+/** 「提案を確認する」と、判定・作成の案内（#260）。 */
+export function DobermanProposalCheck({ projectDir }: { projectDir: string }) {
+  useUiTranslation()
+  const { startProposalCheck } = useDobermanChat()
+  const { proposalNotes, canCheckProposals } = useDobermanSituation(projectDir)
+  return <div className="space-y-1" aria-label={uiT("キーコンテクスト")}>
+    <SkillLaunchButton icon={ClipboardCheck} className="min-h-9 gap-0 px-0 py-1" title={uiT("提案を確認する")}
+      hint={uiT("AI が議事録から基本文脈の更新・整理が必要か確認します。資料は変更しません。")}
+      disabled={!canCheckProposals} onClick={() => startProposalCheck(projectDir)} />
+    {proposalNotes.map(note => <p key={note} role="status" className={cn("text-xs", note === "failed" || note === "tidy_failed" ? "text-destructive" : "text-muted-foreground")}>{PROPOSAL_NOTE[note]()}</p>)}
+  </div>
+}
+
+/** 議事録・作業・データの対象 1 行ずつと、「今すぐ整備する」。 */
+export function DobermanOrganizeStatus({ projectDir }: { projectDir: string }) {
+  useUiTranslation()
+  const { last, busy } = usePatrolState(projectDir)
   const shownRun = busy ? undefined : last?.run
-  return (
-    <>
-      <PendingRequests projectDir={projectDir} />
-      <Job title={uiT("鍵となる文脈を最新にする")} intro={uiT("会話のたびに AI が最初に読む文書です。ここが古いと、どの犬の答えもずれます。")}>
-        {context}
-        <div className="space-y-1" aria-label={uiT("キーコンテクスト")}>
-          <SkillLaunchButton icon={ClipboardCheck} className="min-h-9 gap-0 px-0 py-1" title={uiT("提案を確認する")}
-            hint={uiT("AI が議事録から基本文脈の更新・整理が必要か確認します。資料は変更しません。")}
-            disabled={!canCheckProposals} onClick={() => startProposalCheck(projectDir)} />
-          {proposalNotes.map(note => <p key={note} role="status" className={cn("text-xs", note === "failed" || note === "tidy_failed" ? "text-destructive" : "text-muted-foreground")}>{PROPOSAL_NOTE[note]()}</p>)}
-        </div>
-        {memory}
-      </Job>
-      <Job title={uiT("フォルダを整える")} intro={uiT("議事録・作業・データを決まった場所にしまい、タグを補います。")}>
-        <ul className="divide-y border-b">
-          {TARGET_ROWS.map(({ target, label }) => <TargetRow key={target} projectDir={projectDir} target={target} label={label()} run={shownRun} />)}
-        </ul>
-        <Patrol projectDir={projectDir} />
-        {organize}
-      </Job>
-      <Job title={uiT("索引を作る")} intro={uiT("どこに何があるかの一覧です。整備のたびにドーベルマンが作り直し、AI はここから資料を探します。")}>
-        <HomeDisclosure label={uiT("索引を見る")} summary={INDEX_ROWS.map(row => row.label()).join(uiT("、"))}>
-          <IndexList key={`${last?.run?.run_id}:${rebuilds}`} projectDir={projectDir} />
-        </HomeDisclosure>
-        <IndexRebuild projectDir={projectDir} disabled={busy} onDone={() => setRebuilds(n => n + 1)} />
-      </Job>
-      <Job title={uiT("容量を空ける")} intro={uiT("選んだものだけを削除します。最初は何も選ばれていません。")}>
-        {freeUp}
-      </Job>
-    </>
-  )
+  return <>
+    <ul className="divide-y border-b">
+      {TARGET_ROWS.map(({ target, label }) => <TargetRow key={target} projectDir={projectDir} target={target} label={label()} run={shownRun} />)}
+    </ul>
+    <Patrol projectDir={projectDir} />
+  </>
+}
+
+/** 「索引を見る」と「今すぐ作り直す」。整備か作り直しが終わるたびに、開いている索引の一覧を読み直す。 */
+export function DobermanIndexes({ projectDir }: { projectDir: string }) {
+  useUiTranslation()
+  const { last, busy } = usePatrolState(projectDir)
+  const [rebuilds, setRebuilds] = useState(0)
+  return <>
+    <HomeDisclosure label={uiT("索引を見る")} summary={INDEX_ROWS.map(row => row.label()).join(uiT("、"))}>
+      <IndexList key={`${last?.run?.run_id}:${rebuilds}`} projectDir={projectDir} />
+    </HomeDisclosure>
+    <IndexRebuild projectDir={projectDir} disabled={busy} onDone={() => setRebuilds(n => n + 1)} />
+  </>
 }

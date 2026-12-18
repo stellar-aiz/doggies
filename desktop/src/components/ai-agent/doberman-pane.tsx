@@ -19,7 +19,8 @@ import { ChatDeleteDialog } from "@/components/ai-agent/chat-delete-dialog"
 import { ProjectFileDoc } from "@/components/ai-agent/project-file-doc"
 import { useDobermanSituation } from "@/hooks/use-doberman-view"
 import { DobermanFreeUpDialog } from "@/components/ai-agent/doberman-free-up-dialog"
-import { DobermanSniffSection } from "@/components/ai-agent/doberman-sniff-section"
+import { DobermanIndexes, DobermanOrganizeStatus, DobermanPendingRequests, DobermanProposalCheck } from "@/components/ai-agent/doberman-sniff-section"
+import { HomeJob, HomeJobs } from "@/components/ai-agent/home-disclosure"
 import { ProjectMemorySection } from "@/components/ai-agent/project-memory-section"
 import { ThinkingIndicator } from "@/components/ai-agent/thinking-indicator"
 import { SkillLaunchButton } from "@/components/ai-agent/skill-launch-button"
@@ -361,25 +362,32 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           <Button size="sm" variant="outline" onClick={savedBody.retry}>{uiT('再試行')}</Button>
         </div>}
         {/* ホームは hidden で隠すだけにする。外すと開いている文書・記憶のダイアログが閉じて未保存の編集が消える。 */}
-        {/* セクションの間隔（gap-8）は、セクション内の間隔（space-y-3）の 2 倍以上にする（Issue #329）。 */}
-        {projectDir && <div hidden={conversing} className="flex flex-col gap-8">
-          <DobermanSniffSection key={projectDir} projectDir={projectDir}
-            context={<>
-              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2">
-                {CONTEXT_CARDS.map(({ rel, label, counted }) => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={label()} caption={basename(rel)} reloadKey={thinking} missingAsEmpty
-                  onSaved={counted ? onContextSaved : undefined} />)}
-              </div>
-              {keyContext && <KeyContextSize size={keyContext} tidy={projectDir ? tidyStatus?.[projectDir] : undefined} />}
-            </>}
-            organize={!thinking && !closed && <SuggestionSection showHeading={false}>
+        {projectDir && <HomeJobs key={projectDir} hidden={conversing}>
+          <DobermanPendingRequests projectDir={projectDir} />
+          <HomeJob title={uiT("鍵となる文脈を最新にする")} intro={uiT("会話のたびに AI が最初に読む文書です。ここが古いと、どの犬の答えもずれます。")}>
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2">
+              {CONTEXT_CARDS.map(({ rel, label, counted }) => <ProjectFileDoc key={rel} projectDir={projectDir} relPath={rel} filename={label()} caption={basename(rel)} reloadKey={thinking} missingAsEmpty
+                onSaved={counted ? onContextSaved : undefined} />)}
+            </div>
+            {keyContext && <KeyContextSize size={keyContext} tidy={tidyStatus?.[projectDir]} />}
+            <DobermanProposalCheck projectDir={projectDir} />
+            <ProjectMemorySection projectDir={projectDir} reloadKey={thinking} />
+          </HomeJob>
+          <HomeJob title={uiT("フォルダを整える")} intro={uiT("議事録・作業・データを決まった場所にしまい、タグを補います。")}>
+            <DobermanOrganizeStatus projectDir={projectDir} />
+            {!thinking && !closed && <SuggestionSection showHeading={false}>
               <li><SkillLaunchButton className="min-h-9 gap-0 px-0 py-1" icon={FolderTree} title={uiT("フォルダの整理のしかたを決める")} hint={uiT("議事録・データ・作業をどこにしまうか、ドーベルマンと相談します")} onClick={() => submit(uiT("フォルダの整理のしかたを相談したい。まず、どのフォルダを変えたいか聞いて。"), false, true)} /></li>
             </SuggestionSection>}
-            freeUp={!thinking && !closed && <SuggestionSection showHeading={false}>
+          </HomeJob>
+          <HomeJob title={uiT("索引を作る")} intro={uiT("どこに何があるかの一覧です。整備のたびにドーベルマンが作り直し、AI はここから資料を探します。")}>
+            <DobermanIndexes projectDir={projectDir} />
+          </HomeJob>
+          <HomeJob title={uiT("容量を空ける")} intro={uiT("選んだものだけを削除します。最初は何も選ばれていません。")}>
+            {!thinking && !closed && <SuggestionSection showHeading={false}>
               <li><SkillLaunchButton className="min-h-9 gap-0 px-0 py-1" icon={HardDrive} title={uiT("容量を減らす")} hint={uiT("消してよい録音や古い実行ログを選んで削除します")} onClick={() => setFreeUpOpen(true)} /></li>
             </SuggestionSection>}
-            memory={<ProjectMemorySection key={projectDir} projectDir={projectDir} reloadKey={thinking} />}
-          />
-        </div>}
+          </HomeJob>
+        </HomeJobs>}
         {turns.map(item => { const sent = splitAttachmentPrompt(item.prompt); return <div ref={item.turnKey === latestTurnKey ? turnRef : undefined}
           style={item.turnKey === latestTurnKey && turnMinHeight !== undefined ? { minHeight: turnMinHeight } : undefined}
           key={item.turnKey} data-turn-key={item.turnKey} className="space-y-3">

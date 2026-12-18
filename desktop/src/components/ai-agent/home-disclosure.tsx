@@ -18,3 +18,19 @@ export function HomeDisclosure({ label, summary, children }: { label: string; su
     {expanded && <div className="mb-2 ml-2 space-y-2 border-l-2 pl-4 text-sm">{children}</div>}
   </section>
 }
+
+/** ホームのセクションを縦に並べる。セクションの間隔（gap-8）は、セクション内の間隔（HomeJob の space-y-3）の 2 倍以上にする（Issue #329）。 */
+export function HomeJobs({ hidden, children }: { hidden?: boolean; children: ReactNode }) {
+  return <div hidden={hidden} className="flex flex-col gap-8">{children}</div>
+}
+
+/** やりたいこと 1 つ分のセクション。見出しの下に、何のための場所かを 1 文で書く（Issue #329）。 */
+export function HomeJob({ title, intro, children }: { title: string; intro: string; children: ReactNode }) {
+  return <section aria-label={title} className="space-y-3">
+    <header className="space-y-0.5 border-b pb-2">
+      <h3 className="text-base font-semibold">{title}</h3>
+      <p className="text-xs text-muted-foreground">{intro}</p>
+    </header>
+    {children}
+  </section>
+}

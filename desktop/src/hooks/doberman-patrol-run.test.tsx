@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, renderHook, screen, waitFor } from "@testing-l
 import type { ReactNode } from "react"
 import { DobermanChatProvider } from "@/hooks/doberman-chat-provider"
 import { useDobermanChat, type DobermanChatContextType } from "@/hooks/useDobermanChat"
-import { DobermanSniffSection } from "@/components/ai-agent/doberman-sniff-section"
+import { DobermanOrganizeStatus, DobermanPendingRequests, DobermanProposalCheck } from "@/components/ai-agent/doberman-sniff-section"
 import { useWorkspaceFocus, type WorkspaceFocusContextType } from "@/hooks/useWorkspaceFocus"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { dobermanPatrolAllResult, type DobermanPatrolAllResult, type DobermanPatrolDue, type DobermanPatrolRun, type DobermanProposalStart } from "@/lib/doberman"
@@ -520,7 +520,7 @@ describe("整備全体が成功していなければ整備済みと出さない�
   const NO_PROPOSAL: DobermanProposalStart = { status: "no_proposal", waiting: [] }
   const mountCard = () => {
     view = renderHook(() => ({ focus: useWorkspaceFocus(), doberman: useDobermanChat() }), { wrapper: ({ children }: { children: ReactNode }) =>
-      <WorkspaceFocusProvider><DobermanChatProvider>{children}<DobermanSniffSection projectDir="/a" /></DobermanChatProvider></WorkspaceFocusProvider> })
+      <WorkspaceFocusProvider><DobermanChatProvider>{children}<DobermanPendingRequests projectDir="/a" /><DobermanProposalCheck projectDir="/a" /><DobermanOrganizeStatus projectDir="/a" /></DobermanChatProvider></WorkspaceFocusProvider> })
   }
   const RECORD = { run_id: "r", outcome: "done" as const, targets: { work: { state: "done" as const } } }
   const bodyDone = () => act(async () => {

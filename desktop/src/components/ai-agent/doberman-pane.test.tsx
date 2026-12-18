@@ -992,6 +992,10 @@ it('Issue #329 返事待ちのないホームには、やりたいこと 4 つ�
     const section = screen.getByRole('heading', { name: label }).closest('section')!
     for (const action of actions) expect(within(section).getByText(action)).toBeTruthy()
   }
+  // 見出しはやりたいこと 4 つの順に並び、それぞれの下に 1 文の説明がある。置き場の名前の見出しは無い（AC-1）。
+  const headings = screen.getAllByRole('heading', { level: 3 })
+  expect(headings.map(heading => heading.textContent)).toEqual(['鍵となる文脈を最新にする', 'フォルダを整える', '索引を作る', '容量を空ける'])
+  for (const heading of headings) expect(heading.nextElementSibling?.textContent).toMatch(/。$/)
   expect(screen.queryByText('確認依頼')).toBeNull()
   expect(screen.queryByText('整備済み')).toBeNull()
 })

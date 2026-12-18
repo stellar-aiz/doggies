@@ -11,14 +11,15 @@ import { useWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { useDobermanChat } from "@/hooks/useDobermanChat"
 import { readProjectFileForEdit } from "@/lib/project-files"
-import { applyLanguage } from "@/lib/i18n"
+import { applyLanguage, translate as uiT } from "@/lib/i18n"
 import { dobermanPatrolAllResult } from "@/lib/doberman"
 import type {
   DobermanIndexRebuild,
   DobermanContextStatus, DobermanPatrolAllPayload, DobermanPatrolAllResult, DobermanPatrolRun,
   DobermanSniffMaintenance, DobermanSniffTarget, DobermanTagProblems,
 } from "@/lib/doberman"
-import { DobermanSniffSection } from "./doberman-sniff-section"
+import { DobermanIndexes, DobermanOrganizeStatus, DobermanPendingRequests, DobermanProposalCheck } from "./doberman-sniff-section"
+import { HomeJob } from "./home-disclosure"
 
 type DueAnswer = { due: boolean; reason: string; last?: DobermanPatrolRun | null }
 const mock = vi.hoisted(() => ({
@@ -114,6 +115,16 @@ function homeFixtureOf({ indexes = [], folders, rules }: {
   return { indexes, targets, key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: null }
 }
 
+/** ホームの部品を、doberman-pane.tsx と同じ順に並べる（並びそのものは doberman-pane.test.tsx が確かめる）。 */
+function DobermanSniffSection({ projectDir }: { projectDir: string }) {
+  return <>
+    <DobermanPendingRequests projectDir={projectDir} />
+    <HomeJob title={uiT("鍵となる文脈を最新にする")} intro=""><DobermanProposalCheck projectDir={projectDir} /></HomeJob>
+    <HomeJob title={uiT("フォルダを整える")} intro=""><DobermanOrganizeStatus projectDir={projectDir} /></HomeJob>
+    <HomeJob title={uiT("索引を作る")} intro=""><DobermanIndexes projectDir={projectDir} /></HomeJob>
+  </>
+}
+
 function Harness() {
   const { refreshContextStatus } = useDobermanChat()
   useEffect(() => refreshContextStatus("/project"), [refreshContextStatus])
@@ -202,13 +213,6 @@ describe("整備の欄（#3208）。手動の入口は「今すぐ整備する�
     expect(screen.queryByText(/目次を作り直します/)).toBeNull()
     // 押す前に、対象・AI の利用・ファイルの移動を読める。
     expect(screen.getByText("AI が議事録・作業・データを整備します。整理ルールに沿ってファイルを移動する場合があります。")).toBeTruthy()
-  })
-
-  it("Issue #329 AC-1: 見出しはやりたいこと 4 つの順に並び、それぞれの下に 1 文の説明がある。置き場の名前の見出しは無い", async () => {
-    mount()
-    await waitFor(() => expect(mock.statusCalls).toBe(1))
-    expect(screen.getAllByRole("heading", { level: 3 }).map(heading => heading.textContent)).toEqual(["鍵となる文脈を最新にする", "フォルダを整える", "索引を作る", "容量を空ける"])
-    for (const heading of screen.getAllByRole("heading", { level: 3 })) expect(heading.nextElementSibling?.textContent).toMatch(/。$/)
   })
 
   it("Issue #329 AC-4・AC-5: 対象は 1 行ずつ並び、開閉する項目は最初すべて閉じていて、開くまで整理ルールも索引も読まない", async () => {
