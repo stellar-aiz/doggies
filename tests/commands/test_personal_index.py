@@ -44,7 +44,7 @@ def invoke(*args, data=None, ok=True):
     return output
 
 
-def request(version="missing", statements=None, tables=("sales", "totals"), source=SOURCE):
+def request(version="missing", statements=None, tables=("sales", "totals"), source=SOURCE) -> dict:
     return dict(
         expected=version,
         sql=TABLES if statements is None else statements,
@@ -58,6 +58,78 @@ def create():
 
 def rows(statement):
     return invoke("query", statement)["rows"]
+
+
+def test_cite_uses_only_the_requested_tables_source_version(project, monkeypatch):
+    old = create()
+    Path(SOURCE).write_text("訂正\n", encoding="utf8")
+    # 同じパスでも、宣言を更新しなかったビューの根拠は旧版のまま。
+    version = invoke("apply", data=request(old, [], ["sales"]))["version"]
+    before = project.read_bytes()
+    monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
+    assert invoke("cite", "sales", version, SOURCE, "L1")["value"] == "訂正"
+    assert invoke("cite", "totals", version, SOURCE, "L1", ok=False)["reason"] == "source_changed"
+    assert invoke("cite", "sales", version, SOURCE, "L2", ok=False)["reason"] == "invalid_location"
+    monkeypatch.setattr(files, "read_source", lambda *a: pytest.fail("未登録の出典や旧版を開いた"))
+    assert invoke("cite", "sales", old, SOURCE, "L1", ok=False)["reason"] == "version_conflict"
+    assert invoke("cite", "missing", version, SOURCE, "L1", ok=False)["reason"] == "not_found"
+    for path in ("../other.md", ".doggies/settings.json", "2_Data/別の原本.md"):
+        assert invoke("cite", "sales", version, path, "L1", ok=False)["reason"] == "undeclared_source"
+    assert project.read_bytes() == before
+
+
+def test_cite_checks_data_tag_before_opening_source(project, monkeypatch):
+    tag = Path(SOURCE).with_name("TAG.md")
+    tag.write_text(f"---\nid: {new_id('data')}\n---\n", encoding="utf8")
+    version = create()
+    args = ("cite", "sales", version, SOURCE, "L1")
+    assert invoke(*args)["value"] == "120"
+    original = files._read
+
+    def read(directory, fd, name, limit):
+        assert name != Path(SOURCE).name, "フォルダ ID が一致しないのに原本を開いた"
+        return original(directory, fd, name, limit)
+
+    monkeypatch.setattr(files, "_read", read)
+    tag.write_text(f"---\nid: {new_id('data')}\n---\n", encoding="utf8")
+    assert invoke(*args, ok=False)["reason"] == "source_changed"
+    tag.unlink()
+    assert invoke(*args, ok=False)["reason"] == "source_changed"
+
+
+def test_cite_logs_reason_without_source_or_text(project):
+    secret = "private_327"
+    Path(SOURCE).write_text(secret, encoding="utf8")
+    version = create()
+    args = ("cite", "sales", version, SOURCE, "L1")
+    assert invoke(*args)["value"] == secret
+    Path(SOURCE).unlink()
+    assert invoke(*args, ok=False) == {"ok": False, "reason": "source_missing"}
+    events = "".join(p.read_text(encoding="utf8") for p in Path(".doggies/logs/index").glob("*/events.jsonl"))
+    assert "source_missing" in events and "cite" in events
+    assert secret not in events and SOURCE not in events
+
+
+@pytest.mark.parametrize(
+    "path,reason",
+    [("2_Data/空.xlsx", "invalid_source"), ("2_Data/添付.bin", "unsupported_source")],
+)
+def test_cite_reports_unreadable_source(project, path, reason):
+    Path(path).write_bytes(b"")
+    version = invoke("apply", data=request(source=path))["version"]
+    assert invoke("cite", "sales", version, path, "L1", ok=False) == {"ok": False, "reason": reason}
+
+
+def test_cite_does_not_guess_when_book_names_collide(project):
+    Path(SOURCE).write_text("初版.xlsx（試算!B2）を使用した。", encoding="utf8")
+    books = ["2_Data/初版.xlsx", "2_Data/価格/初版.xlsx"]
+    for path in books:
+        Path(path).write_bytes(b"")
+    req = request()
+    req["catalog"]["sales"]["sources"].extend(books)
+    version = invoke("apply", data=req)["version"]
+    args = ("cite", "sales", version, SOURCE, "L1", "--book", books[0], "--cell", "試算!B2")
+    assert invoke(*args, ok=False)["reason"] == "unconfirmed_link"
 
 
 def test_ac1_publication_and_provenance(project):

@@ -153,10 +153,10 @@ def _restricted(db: sql.Connection, changed: set[str] | None = None) -> Iterator
         db.set_authorizer(None)
 
 
-def _query(db: sql.Connection, statement: str) -> dict:
+def _query(db: sql.Connection, statement: str, params: tuple[str, ...] = ()) -> dict:
     db.execute("PRAGMA query_only=ON")
     with _restricted(db):
-        cursor = db.execute(statement)
+        cursor = db.execute(statement, params)
         if not cursor.description:
             raise Refused("not_query")
         columns = [field[0] for field in cursor.description]
@@ -192,6 +192,31 @@ def read(image: bytes | None, owner: str, operation: str, argument: str | None =
         if not statement or not statement.strip():
             raise Refused("invalid_input")
         return {**meta, **_query(db, statement)}
+
+
+def source_versions(image: bytes | None, owner: str, table: str, version: str) -> dict[str, tuple[str, str | None]]:
+    """指定した公開版の表に宣言された出典だけを返す。他の表に同じパスの別版があり得る。"""
+    if image is None:
+        raise Refused("missing")
+    with _connection(image, owner, check=False) as (db, current, schema):
+        if current != version:
+            raise Refused("version_conflict")
+        if table not in schema:
+            raise Refused("not_found")
+        rows = _query(
+            db,
+            "SELECT s.path, s.sha256, s.object_id FROM _dependencies d "
+            "LEFT JOIN _sources s ON d.source_id=s.id WHERE d.name=?",
+            (table,),
+        )["rows"]
+        sources = {}
+        for path, digest, object_id in rows:
+            if not isinstance(path, str) or not isinstance(digest, str) or path in sources:
+                raise Refused("catalog_mismatch")
+            if object_id is not None and not isinstance(object_id, str):
+                raise Refused("catalog_mismatch")
+            sources[path] = digest, object_id
+        return sources
 
 
 def _declare(db: sql.Connection, name: str, entry: dict, now: str, source: Callable[[str], tuple]) -> None:

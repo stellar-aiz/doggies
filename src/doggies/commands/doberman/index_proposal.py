@@ -8,13 +8,12 @@ import os
 import shutil
 from dataclasses import asdict
 from hashlib import sha256
-from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
-from zipfile import ZipFile
 
 from doggies.commands.doberman import stages, tagging
 from doggies.commands.index import database, files
+from doggies.domain.common.index_evidence import MAX_INPUT, MAX_SOURCE, positions
 from doggies.domain.common.ports import TurnMetrics, TurnResult
 from doggies.domain.common.telemetry import record_turn_metrics
 from doggies.domain.doberman.personal_index import Invalid, SCHEMA, text
@@ -22,54 +21,8 @@ from doggies.services import confinement
 from doggies.services.llm.factory import resolve
 from doggies.services.runlog import RunLog
 
-MAX_SOURCE = 8 * 1024 * 1024
-MAX_INPUT = 180_000
 MAX_TOKENS = 100_000
 _STAGE = stages.DOBERMAN_INDEX
-
-
-def _cells(data: bytes) -> dict[str, str]:
-    from openpyxl import load_workbook
-
-    with ZipFile(BytesIO(data)) as archive:
-        if sum(info.file_size for info in archive.infolist()) > 4 * MAX_SOURCE:
-            raise Invalid("input_limit")
-    book = load_workbook(BytesIO(data), read_only=True, data_only=True, keep_links=False)
-    cells = {}
-    remaining = MAX_INPUT
-    try:
-        for sheet in book.worksheets:
-            if (sheet.max_row or 0) > 10000 or (sheet.max_column or 0) > 256:
-                raise Invalid("input_limit")
-            # 作成アプリの自己申告より実際のセルが多い場合も切り捨てない。
-            sheet.reset_dimensions()
-            for row in sheet.iter_rows():
-                remaining -= max(1, len(row))
-                if remaining < 0:
-                    raise Invalid("input_limit")
-                for cell in row:
-                    if cell.value is not None:
-                        value = str(cell.value)
-                        remaining -= len(value.encode())
-                        cells[f"{sheet.title}!{cell.coordinate}"] = value
-    finally:
-        book.close()
-    return cells
-
-
-def _positions(path: str, data: bytes) -> dict[str, str]:
-    try:
-        if path.lower().endswith(".xlsx"):
-            return _cells(data)
-        if path.lower().endswith((".md", ".txt", ".csv")):
-            if len(data) > MAX_INPUT:
-                raise Invalid("input_limit")
-            return {f"L{i}": line for i, line in enumerate(data.decode("utf-8-sig").splitlines(), 1) if line.strip()}
-    except Invalid:
-        raise
-    except Exception as exc:
-        raise Invalid("invalid_source") from exc
-    raise Invalid("unsupported_source")
 
 
 def collect(project: Path, paths: tuple[str, ...]) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
@@ -81,11 +34,11 @@ def collect(project: Path, paths: tuple[str, ...]) -> tuple[dict[str, dict[str, 
     for path in paths:
         data = files.read_source(project, text(path), remaining)
         remaining -= len(data)
-        positions = _positions(path, data)
-        budget -= len(database.encode(positions).encode())
+        values = positions(path, data)
+        budget -= len(database.encode(values).encode())
         if budget < 0:
             raise Invalid("input_limit")
-        sources[path] = positions
+        sources[path] = values
         digests[path] = sha256(data).hexdigest()
     return sources, digests
 

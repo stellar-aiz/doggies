@@ -6,9 +6,10 @@ import json
 import re
 from dataclasses import dataclass
 from functools import cached_property
-from pathlib import PurePosixPath
 
 from jsonschema import Draft202012Validator
+
+from doggies.domain.common.index_evidence import Invalid, explicit_use
 
 TABLE = "personal_evidence"
 VIEW = "personal_links"
@@ -44,26 +45,12 @@ SCHEMA = _object(
 )
 
 
-class Invalid(ValueError):
-    """診断に使える固定の理由名だけを持つ。"""
-
-
 def text(value: object) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > 500:
         raise Invalid("invalid_proposal")
     if not value.replace("　", " ").isprintable():
         raise Invalid("invalid_proposal")
     return value
-
-
-def _explicit(line: str, book: str, cell: str, paths: dict[str, str]) -> bool:
-    """ファイルの使用とセルの使用は区別し、同名ファイルや別セルを推測で結ばない。"""
-    name = PurePosixPath(book).name
-    if sum(PurePosixPath(path).name == name for path in paths) != 1:
-        return False
-    locator = rf"[（(]{re.escape(cell)}[）)]" if cell else r"(?:[（(][^（）()]+![A-Z]+[1-9][0-9]*[）)])?"
-    pattern = rf"(?:^|[\s「、。:：]){re.escape(name)}[」]?{locator}\s*を(使用|採用|参照)"
-    return bool(re.search(pattern + r"(?:した|しました)?\s*(?:[。、]|$)", line))
 
 
 @dataclass(frozen=True)
@@ -192,7 +179,7 @@ class Plan:
             raise Invalid("invalid_location")
         if cell and text(cell) not in sources[book]:
             raise Invalid("invalid_location")
-        if row["source"].lower().endswith(".xlsx") or not _explicit(line, book, cell, self.digests):
+        if row["source"].lower().endswith(".xlsx") or not explicit_use(line, book, cell, self.digests):
             raise Invalid("unconfirmed_link")
         return dict(book=book, cell=cell, amount=sources[book][cell] if cell else "", book_sha256=self.digests[book])
 

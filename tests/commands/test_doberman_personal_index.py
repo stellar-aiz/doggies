@@ -146,6 +146,54 @@ def test_ac3_changed_source(project, monkeypatch):
     assert before == (DB.read_bytes(), GUIDE.read_bytes())
 
 
+def cite(table, source, position, *options, reason=None):
+    version = query("select version from _meta")[0][0]
+    args = ["index", "cite", table, version, source, position, *options]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == (1 if reason else 0), (result.output, result.exception)
+    response = json.loads(result.stdout)
+    if reason:
+        assert response == {"ok": False, "reason": reason}
+    else:
+        assert response["ok"] and response["version"] == version
+    return response
+
+
+def test_cite_confirms_the_original_cell_and_ignores_other_books(project, monkeypatch):
+    # 列名は用途ごとに異なる。検索結果の値は引用に使わない。
+    project["definition"]["columns"][-1]["name"] = "price"
+    invoke(*ARGS)
+    before = DB.read_bytes(), GUIDE.read_bytes()
+    monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
+    direct = cite("personal_evidence", NEW, "試算!B2")
+    assert direct["value"] == "135" and "amount" not in direct
+    Path(NEW).unlink()
+    args = ("personal_links", MINUTES, "L2", "--book", OLD, "--cell")
+    response = cite(*args, "試算!B2")
+    assert response["amount"] == "120" and response["book"] == OLD
+    assert "承認" in response["value"]
+    cite(*args, "試算!C3", reason="unconfirmed_link")
+    cite("personal_links", MINUTES, "L2", "--cell", "試算!B2", reason="invalid_input")
+    write_book(Path(OLD), 999)
+    cite(*args, "試算!B2", reason="source_changed")
+    Path(OLD).unlink()
+    cite(*args, "試算!B2", reason="source_missing")
+    assert before == (DB.read_bytes(), GUIDE.read_bytes())
+
+
+def test_cite_book_without_cell_never_confirms_amount(project):
+    Path(MINUTES).write_text("提案\n承認 旧版.xlsx を使用した。\n延期\n", encoding="utf8")
+    project["rows"][1]["cell"] = ""
+    invoke(*ARGS)
+    args = ("personal_evidence", MINUTES, "L2", "--book", OLD)
+    book_only = cite(*args)
+    assert book_only["book"] == OLD and "amount" not in book_only
+    cite(*args, "--cell", "試算!B2", reason="unconfirmed_link")
+    cite("personal_evidence", MINUTES, "L1", "--book", OLD, reason="unconfirmed_link")
+    Path(MINUTES).write_text("提案\n承認\n延期\n", encoding="utf8")
+    cite(*args, reason="source_changed")
+
+
 def test_ac4_rebuild(project, monkeypatch):
     invoke(*ARGS)
     rows = query("select * from personal_links")
