@@ -10,8 +10,13 @@
 - AI は変更後の全文を ``propose`` で預けるだけで、書かない。機械が、預かった案の経路（この実行が割り当てた鍵）・
   対象（2 つの文書だけ）・入力の版（議事録が変わっていない）・保存先の版（読んだときのまま）を確かめてから書く
   （:func:`settle`）
+- 今回変えてよい文書は選んだ入力から決まり（空の文書と、新着・訂正があるときの本文のある文書）、ほかの文書への案は
+  書く前に捨てる。残りの案は書く
 - 確かめた案は、書く前に台帳の ``applying`` に置く。途中で止まっても、次の実行が同じ案を続きから書く（追記は
-  「先頭の日付に同じ本文があれば足さない」、文書は「版が案と同じなら書かない」ので二重にならない）
+  「先頭の日付に同じ本文があれば足さない」、文書は「版が案と同じなら書かない」ので二重にならない）。案の全文を
+  残すのは、経緯の追記を文書より先に書くから。文書の保存に失敗した後に AI に判断し直させると、言い回しの違う
+  追記がもう 1 件足され、機械の照合では防げない。続きを書く前に根拠の議事録の版を確かめ、止まっている間に訂正・
+  削除されていたら残りを書かずに案を捨てる（書き終えた分は残り、次の確認が今の議事録で調べ直す）
 - 根拠が足りず空のままの文書は、そのときの議事録の集まりの印を ``empty`` に残し、同じ入力では調べ直さない。議事録の
   追加・訂正で印が変わると調べ直す
 
@@ -56,9 +61,13 @@ PROPOSAL_DIAGNOSTICS = {
     # 文書ごとの結果。outcome は created（空の文書を作った）・updated（本文を改めた）・insufficient_evidence（根拠が
     # 足りず空のまま。同じ入力では調べ直さない）。added・removed は変わった行の数（本文は残さない）。
     "context_reflect_file": (("outcome",), ("added", "removed"), ("path",), False),
+    # AI が、今回変えてよい範囲の外の文書への案を預けたので捨てた（残りの案は書く）。範囲は、空の文書と、新着・訂正が
+    # あるときの本文のある文書。path が history.md なら、その変更に付いていた経緯の追記も捨てた。
+    "context_reflect_out_of_scope": ((), (), ("path",), False),
     # 自動反映の終わり。outcome は reflected（書いた）・no_change（反映することが無い）・conflict（調べている間に文書が
     # 変わったので書かなかった）・minutes_changed（調べている間に議事録が変わった・消えた）。conflict と minutes_changed
-    # は判断済みにせず、次の確認で調べ直す。resumed は前の実行が途中まで書いた案の続きだったか。
+    # は判断済みにせず、次の確認で調べ直す。resumed は前の実行が途中まで書いた案の続きだったか（yes の
+    # minutes_changed は、止まっている間に根拠の議事録が変わったので、残りを書かずに案を捨てた）。
     "context_reflect_finished": (("outcome", "resumed"), ("minutes",), (), False),
     # 自動反映の失敗。判断済みにせず、次の確認で調べ直す。reason: digest_incomplete（要点を書けない議事録があった）・
     # timeout・turn_failed（AI の呼び出しの失敗）・protected_content_changed（AI の実行中に基本文脈か共有メモリが
@@ -602,10 +611,36 @@ def abandon(project: Path, chat_key: str, reason: str, **fields: Any) -> dict:
     return {"outcome": "failed", "reason": reason}
 
 
+def _in_scope(draft: dict, selection: Selection) -> dict:
+    """預かった案のうち、今回変えてよい文書への変更（版が変わるものだけ）。範囲の外の案は ``draft`` から捨てる。
+
+    変えてよい文書は選んだ入力から決まる: 空の文書と、新着・訂正があるときの本文のある文書。新着が無いのに本文の
+    ある文書を書き換えさせない。
+    """
+    allowed = {*selection.empty, *(selection.filled if selection.new else ())}
+    dropped = sorted(set(draft["changes"]) - allowed)
+    changes = {
+        name: change
+        for name, change in draft["changes"].items()
+        if name in allowed and _proposed_version(change) != change["expected"]
+    }
+    if dropped:
+        # 範囲の外になるのは、新着が無いときの本文のある文書だけ。経緯の追記はその置き換えの記録なので一緒に捨てる
+        # （残るのは空の文書の作成で、置き換えた記述が無い）
+        if draft["history"] is not None:
+            dropped.append(context_files.HISTORY)
+            draft["history"] = None
+        if not changes:
+            draft["no_change"] = True  # 範囲の中の文書には、反映することが無かった
+    for name in dropped:
+        event("context_reflect_out_of_scope", path=name)
+    return changes
+
+
 def settle(project: Path, chat_key: str, selection: Selection) -> dict:
-    """AI が預けた案を確かめて書く。確かめるのは、経路（この実行が割り当てた鍵）・入力の版（議事録が選んだときの
-    まま）・案の形（変更か「変更なし」のどちらか 1 つ。空の本文にしない）・保存先の版（読んだときのまま。
-    :func:`_apply`）。
+    """AI が預けた案を確かめて書く。確かめるのは、経路（この実行が割り当てた鍵）・対象（:func:`_in_scope`）・
+    案の形（変更か「変更なし」のどちらか 1 つ。空の本文にしない）・入力の版（議事録が選んだときのまま）・保存先の版
+    （読んだときのまま。後の 2 つは :func:`_apply`）。
     """
     with acquire_context_lock(project):
         state = _load(project)
@@ -613,20 +648,7 @@ def settle(project: Path, chat_key: str, selection: Selection) -> dict:
             failure = "not_reserved"
         else:
             draft = _draft(state, chat_key)
-            changes = {
-                name: change
-                for name, change in draft["changes"].items()
-                if _proposed_version(change) != change["expected"]
-            }
-            current = {item.sha256 for item in minutes_ledger.current_bodies(project)}
-            if any(item.sha256 not in current for item in selection.minutes):
-                # 調べている間に議事録が変わった・消えた。古い本文からの案は書かず、判断済みにもしない
-                state["chats"].pop(chat_key)
-                state["arrivals"].pop("reflect", None)
-                _save(project, state)
-                count = len(selection.minutes)
-                event("context_reflect_finished", outcome="minutes_changed", resumed="no", minutes=count)
-                return {"outcome": "minutes_changed"}
+            changes = _in_scope(draft, selection)
             if draft["stage_failed"]:
                 failure = "stage_failed"
             elif draft["no_change"] == bool(changes):
@@ -652,11 +674,22 @@ def settle(project: Path, chat_key: str, selection: Selection) -> dict:
 def _apply(project: Path, state: dict, *, resumed: bool) -> dict:
     """確かめた案（``applying``）を書き、議事録を判断済みにする。台帳のロックの中で呼ぶ。
 
-    保存先の版が読んだときから変わっていたら書かず、案を捨てる（議事録は判断済みにしない。次の確認が今の本文で調べ直す）。
+    根拠の議事録か保存先の版が、案を作ったときから変わっていたら書かず、案を捨てる（議事録は判断済みにしない。
+    次の確認が今の本文で調べ直す）。
     書き込みに失敗したら案を残し、次の実行が続きから書く。
     """
     applying = state["applying"]
     changes, history = applying["changes"], applying["history"]
+    label = "yes" if resumed else "no"
+    current = {item.sha256 for item in minutes_ledger.current_bodies(project)}
+    if any(item["sha256"] not in current for item in applying["minutes"]):
+        # 根拠の議事録が、調べている間か、前の実行が止まった後に、訂正された・消えた。古い本文からの案は書かず、
+        # 判断済みにもしない（書き終えていた分はそのまま残り、次の確認が今の議事録と今の本文で調べ直す）
+        del state["applying"]
+        state["arrivals"].pop("reflect", None)
+        _save(project, state)
+        event("context_reflect_finished", outcome="minutes_changed", resumed=label, minutes=len(applying["minutes"]))
+        return {"outcome": "minutes_changed"}
     lines = _line_changes(project, changes)
     error = _apply_changes(project, changes, history)
     if error is not None and error != "conflict":
@@ -666,7 +699,6 @@ def _apply(project: Path, state: dict, *, resumed: bool) -> dict:
         return {"outcome": "failed", "reason": error}
     del state["applying"]
     state["arrivals"].pop("reflect", None)
-    label = "yes" if resumed else "no"
     if error == "conflict":
         _save(project, state)
         event("context_reflect_finished", outcome="conflict", resumed=label, minutes=len(applying["minutes"]))

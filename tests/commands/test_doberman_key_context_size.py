@@ -93,13 +93,15 @@ def test_runlog_and_doctor_know_the_sizes(tmp_path: Path):
     assert {key: entry[key] for key in expected} == expected
 
 
-def test_reframe_prompt_grows_at_most_460(tmp_path: Path):
-    """AC-10: 指示文の増分は着手時点の main（2,477 字）から 460 字以内。
+def test_reframe_prompt_grows_at_most_510(tmp_path: Path):
+    """AC-10: 指示文の増分は着手時点の main（2,477 字）から 510 字以内。
 
     上限は 400 字だったが、Issue #283 で予定・決定・実績を分ける規則に 62 字を足した（重複する言い回しは削った）。
+    Issue #312 で、自動反映の指示文（reflect.md）を無くし、そこにだけあった決まり（検討中の案を確定にしない・決定は
+    実施の証拠ではない・変更が決まったと明記されていなければ既存の記述を残す）をここへ 47 字で寄せた。
     """
     (reframe,) = [spec for spec in ALL_STAGES if spec.name == "doberman-reframe"]
-    assert count(reframe.system_prompt) - 2477 <= 460
+    assert count(reframe.system_prompt) - 2477 <= 510
 
 
 def test_continued_turn_shows_sizes_only(tmp_path: Path):

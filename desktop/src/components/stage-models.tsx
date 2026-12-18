@@ -28,7 +28,6 @@ const stageLabels: Record<string, string> = {
   "doberman-tag-data": "データのタグ付け",
   "doberman-tag-data-folder": "フォルダーのタグ付け",
   "doberman-bury": "整理先の判定",
-  "doberman-reflect": "議事録で確定した内容の反映",
   "project-restructure": "プロジェクトの再構成",
   "chat-title": "会話の題名生成"
 }
