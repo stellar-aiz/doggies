@@ -465,6 +465,38 @@ function runMaintenanceInit(options: { repoRoot: string; projectDir: string; tar
   )
 }
 
+/** `doberman tag --json` の結果のうち、索引の欄（`tags.py` の `write_index` が正本。outcome は written・unchanged・refused_unmarked・write_failed など）。 */
+export type DobermanTagCompleted = {
+  target: DobermanSniffTarget
+  index: { path: string; outcome: string; reason: string | null; routines?: { path: string; outcome: string; reason: string | null } }
+}
+
+/** 索引の作り直しの、索引ごとの結果。outcome は CLI の名前で、起動や応答の失敗は `error`（reason に内容）。 */
+export type DobermanIndexRebuild = { target: DobermanSniffTarget | 'routine'; outcome: string; reason: string | null }
+
+/** 索引を書けなかった結果か（CLI の `tags.FAILED` の鏡と、起動・応答の失敗）。 */
+export const indexRebuildFailed = (item: DobermanIndexRebuild) => ['refused_unmarked', 'write_failed', 'error'].includes(item.outcome)
+
+/**
+ * 索引だけを作り直す（`doberman tag --target <対象> --limit 0 --json`。LLM 不使用で、ファイルは移動しない。Issue #329）。
+ * CLI は対象ごとの実行が必須なので、対象を順に呼ぶ。ルーチンの索引は work の回が作り直す。1 つ失敗しても残りを続ける。
+ */
+export async function runDobermanRebuildIndexes(options: { repoRoot: string; projectDir: string; targets: DobermanSniffTarget[] }): Promise<DobermanIndexRebuild[]> {
+  const results: DobermanIndexRebuild[] = []
+  for (const target of options.targets) {
+    try {
+      const { index } = await runOneShot(options.repoRoot, ['doberman', 'tag', '--target', target, '--limit', '0', '--json', '--', options.projectDir], (envelope) =>
+        envelope.event === 'tag_completed' ? envelope.payload : undefined
+      )
+      results.push({ target, outcome: index.outcome, reason: index.reason })
+      if (index.routines) results.push({ target: 'routine', outcome: index.routines.outcome, reason: index.routines.reason })
+    } catch (error) {
+      results.push({ target, outcome: 'error', reason: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  return results
+}
+
 function runOneShot<T>(
   repoRoot: string,
   args: string[],

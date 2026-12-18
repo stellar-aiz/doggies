@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react"
-import { HomeDisclosure } from "./home-disclosure"
-import { Trash2 } from "lucide-react"
+import { BookOpen, Trash2 } from "lucide-react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useProjectMemory } from "@/hooks/use-project-memory"
@@ -9,15 +8,17 @@ import { REPO_ROOT } from "@/lib/repoRoot"
 import { Button } from "@/components/ui/button"
 import { MarkdownPreviewDialog } from "@/components/markdown-preview-dialog"
 import { Notice } from "@/components/ai-agent/notice"
+import { SkillLaunchButton } from "@/components/ai-agent/skill-launch-button"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 
 // ドーベルマンのタブで共有メモリを確かめて直す入口（#3079）。AI の前提と利用者の認識が
-// 食い違ったときのためのもので、Charter / Stakeholders より目立たせない: 普段は畳み、
-// ファイル名・保存先は見せず、説明と更新日時だけを並べる
-// （#2537 の「内部管理を意識させない」）。新規作成は会話で頼む。
+// 食い違ったときのためのもので、Charter / Stakeholders より目立たせない: 件数が多いのでホームには
+// 並べず、ボタンで開く別の面に一覧を出す（Issue #329）。ファイル名・保存先は見せず、説明と更新日時だけを
+// 並べる（#2537 の「内部管理を意識させない」）。新規作成は会話で頼む。
 
 type Listing = { status: "loading" } | { status: "ready"; entries: ProjectMemoryEntry[] } | { status: "error"; reason: string }
 
@@ -71,12 +72,26 @@ function MemoryDialog({ projectDir, entry, onClose }: { projectDir: string; entr
   )
 }
 
-/** `reloadKey` が変わると一覧を読み直す（犬のターンが記憶を書き換えたかもしれない）。 */
+/**
+ * 記憶の入口。一覧は開いている間だけマウントするので、読み込みはボタンを押したときに始まる（Issue #329）。
+ * `reloadKey` が変わると一覧を読み直す（犬のターンが記憶を書き換えたかもしれない）。
+ */
 export function ProjectMemorySection({ projectDir, reloadKey }: { projectDir: string; reloadKey?: unknown }) {
   useUiTranslation()
-  return <HomeDisclosure label={uiT("記憶")}>
-    <MemoryList projectDir={projectDir} reloadKey={reloadKey} />
-  </HomeDisclosure>
+  const [open, setOpen] = useState(false)
+  const hint = uiT("AI がこのプロジェクトについて覚えていることです。認識が違うときは開いて直せます。")
+  return <>
+    <SkillLaunchButton icon={BookOpen} className="min-h-9 gap-0 px-0 py-1" title={uiT("記憶")} hint={hint} onClick={() => setOpen(true)} />
+    {open && <Dialog open onOpenChange={setOpen}>
+      <DialogContent className="max-w-xl">
+        <DialogHeader>
+          <DialogTitle>{uiT("記憶")}</DialogTitle>
+          <DialogDescription>{hint}</DialogDescription>
+        </DialogHeader>
+        <MemoryList projectDir={projectDir} reloadKey={reloadKey} />
+      </DialogContent>
+    </Dialog>}
+  </>
 }
 
 function MemoryList({ projectDir, reloadKey }: { projectDir: string; reloadKey?: unknown }) {
@@ -103,8 +118,7 @@ function MemoryList({ projectDir, reloadKey }: { projectDir: string; reloadKey?:
   if (!listing.entries.length) return <Notice role="status">{uiT("記憶はありません")}</Notice>
   return (
     <>
-      <p className="mt-1 text-xs text-muted-foreground">{uiT("AI がこのプロジェクトについて覚えていることです。認識が違うときは開いて直せます。")}</p>
-      <ul className="mt-2 divide-y rounded-md border">
+      <ul className="divide-y rounded-md border">
         {listing.entries.map((entry) => (
           <li key={entry.path}>
             <button type="button" className="flex w-full items-baseline gap-3 px-3 py-2 text-left text-sm hover:bg-muted/50" onClick={() => setOpened(entry)}>

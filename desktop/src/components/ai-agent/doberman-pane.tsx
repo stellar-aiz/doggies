@@ -19,7 +19,8 @@ import { ChatDeleteDialog } from "@/components/ai-agent/chat-delete-dialog"
 import { ProjectFileDoc } from "@/components/ai-agent/project-file-doc"
 import { useDobermanSituation } from "@/hooks/use-doberman-view"
 import { DobermanFreeUpDialog } from "@/components/ai-agent/doberman-free-up-dialog"
-import { DobermanSniffSection } from "@/components/ai-agent/doberman-sniff-section"
+import { DobermanIndexes, DobermanOrganizeStatus, DobermanPendingRequests, DobermanProposalCheck } from "@/components/ai-agent/doberman-sniff-section"
+import { HomeJob, HomeJobs } from "@/components/ai-agent/home-disclosure"
 import { ProjectMemorySection } from "@/components/ai-agent/project-memory-section"
 import { ThinkingIndicator } from "@/components/ai-agent/thinking-indicator"
 import { SkillLaunchButton } from "@/components/ai-agent/skill-launch-button"
@@ -33,6 +34,7 @@ import { useRegisterViewedWork } from "@/hooks/useCompletionNotifications"
 import { useStopOnEscape } from "@/hooks/use-stop-on-escape"
 import { jobRunning, proposalBusy, proposalRevisionOf, type DobermanTurn } from "@/lib/doberman-jobs"
 import type { DobermanKeyContextSize } from "@/lib/doberman"
+import { basename } from "@/lib/utils"
 import { importedPrompt, promptWithAttachments, splitAttachmentPrompt } from "@/lib/chat-attachments"
 
 // Doberman displays conversation snapshots; Rust owns process lifetime.
@@ -41,8 +43,14 @@ import { importedPrompt, promptWithAttachments, splitAttachmentPrompt } from "@/
 
 /** 常時表示する文脈ファイル（0_KeyContext/ 配下。#1109 で確定）。stage 定義の対象ファイル表と対にする。 */
 export const CONTEXT_FILES = ["0_KeyContext/charter.md", "0_KeyContext/stakeholders.md"] as const
-/** もう有効でない経緯の置き場（#3731）。犬は追記だけで、利用者は手で直せる。字数の合計には含めないので、字数の注記の下に置く。 */
+/** もう有効でない経緯の置き場（#3731）。犬は追記だけで、利用者は手で直せる。字数の合計には含めない。 */
 export const HISTORY_FILE = "0_KeyContext/history.md"
+/** ホームの文書カード（Issue #329）。呼び名で並べ、ファイル名を添える。表示名は描画のたびに引く（言語の切り替えに追随する）。 */
+const CONTEXT_CARDS: { rel: string; label: () => string; counted: boolean }[] = [
+  { rel: "0_KeyContext/charter.md", label: () => uiT("仕事の目的と範囲"), counted: true },
+  { rel: "0_KeyContext/stakeholders.md", label: () => uiT("関係者"), counted: true },
+  { rel: HISTORY_FILE, label: () => uiT("以前の経緯"), counted: false },
+]
 
 const COMPOSER_PLACEHOLDER = "ドーベルマンに文脈の更新を依頼… (Enter で送信)"
 const historyDate = (at: string) => new Date(at).toLocaleString("ja-JP")
@@ -354,26 +362,32 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           <Button size="sm" variant="outline" onClick={savedBody.retry}>{uiT('再試行')}</Button>
         </div>}
         {/* ホームは hidden で隠すだけにする。外すと開いている文書・記憶のダイアログが閉じて未保存の編集が消える。 */}
-        {projectDir && <div hidden={conversing} className="flex flex-col gap-3">
-          <DobermanSniffSection key={projectDir} projectDir={projectDir}
-            context={<>
-              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-2">
-                {CONTEXT_FILES.map(rel => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty onSaved={onContextSaved} />)}
-              </div>
-              {keyContext && <KeyContextSize size={keyContext} tidy={projectDir ? tidyStatus?.[projectDir] : undefined} />}
-            </>}
-            organize={!thinking && !closed && <SuggestionSection showHeading={false}>
+        {projectDir && <HomeJobs key={projectDir} hidden={conversing}>
+          <DobermanPendingRequests projectDir={projectDir} />
+          <HomeJob title={uiT("鍵となる文脈を最新にする")} intro={uiT("会話のたびに AI が最初に読む文書です。ここが古いと、どの犬の答えもずれます。")}>
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2">
+              {CONTEXT_CARDS.map(({ rel, label, counted }) => <ProjectFileDoc key={rel} projectDir={projectDir} relPath={rel} filename={label()} caption={basename(rel)} reloadKey={thinking} missingAsEmpty
+                onSaved={counted ? onContextSaved : undefined} />)}
+            </div>
+            {keyContext && <KeyContextSize size={keyContext} tidy={tidyStatus?.[projectDir]} />}
+            <DobermanProposalCheck projectDir={projectDir} />
+            <ProjectMemorySection projectDir={projectDir} reloadKey={thinking} />
+          </HomeJob>
+          <HomeJob title={uiT("フォルダを整える")} intro={uiT("議事録・作業・データを決まった場所にしまい、タグを補います。")}>
+            <DobermanOrganizeStatus projectDir={projectDir} />
+            {!thinking && !closed && <SuggestionSection showHeading={false}>
               <li><SkillLaunchButton className="min-h-9 gap-0 px-0 py-1" icon={FolderTree} title={uiT("フォルダの整理のしかたを決める")} hint={uiT("議事録・データ・作業をどこにしまうか、ドーベルマンと相談します")} onClick={() => submit(uiT("フォルダの整理のしかたを相談したい。まず、どのフォルダを変えたいか聞いて。"), false, true)} /></li>
             </SuggestionSection>}
-            freeUp={!thinking && !closed && <SuggestionSection showHeading={false}>
+          </HomeJob>
+          <HomeJob title={uiT("索引を作る")} intro={uiT("どこに何があるかの一覧です。整備のたびにドーベルマンが作り直し、AI はここから資料を探します。")}>
+            <DobermanIndexes projectDir={projectDir} />
+          </HomeJob>
+          <HomeJob title={uiT("容量を空ける")} intro={uiT("選んだものだけを削除します。最初は何も選ばれていません。")}>
+            {!thinking && !closed && <SuggestionSection showHeading={false}>
               <li><SkillLaunchButton className="min-h-9 gap-0 px-0 py-1" icon={HardDrive} title={uiT("容量を減らす")} hint={uiT("消してよい録音や古い実行ログを選んで削除します")} onClick={() => setFreeUpOpen(true)} /></li>
             </SuggestionSection>}
-            records={<>
-              <ProjectFileDoc key={`${projectDir}::${HISTORY_FILE}`} projectDir={projectDir} relPath={HISTORY_FILE} filename={HISTORY_FILE.split('/').pop()!} reloadKey={thinking} missingAsEmpty />
-              <ProjectMemorySection key={projectDir} projectDir={projectDir} reloadKey={thinking} />
-            </>}
-          />
-        </div>}
+          </HomeJob>
+        </HomeJobs>}
         {turns.map(item => { const sent = splitAttachmentPrompt(item.prompt); return <div ref={item.turnKey === latestTurnKey ? turnRef : undefined}
           style={item.turnKey === latestTurnKey && turnMinHeight !== undefined ? { minHeight: turnMinHeight } : undefined}
           key={item.turnKey} data-turn-key={item.turnKey} className="space-y-3">

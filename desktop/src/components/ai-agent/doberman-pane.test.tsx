@@ -980,16 +980,22 @@ it('ホームに文書カード・記憶・おすすめ操作を出し、「戻�
   expect(screen.getByRole('heading', { name: /ドーベルマン/ })).toBeTruthy()
   expect(screen.queryByRole('button', { name: '戻る' })).toBeNull()
 })
-it('#317 返事待ちのないホームには4分類の操作を最初から表示し、確認依頼と総合判定を出さない', async () => {
+it('Issue #329 返事待ちのないホームには、やりたいこと 4 つの操作を最初から表示し、確認依頼と総合判定を出さない', async () => {
   mount()
   await screen.findByRole('button', { name: 'カード 0_KeyContext/charter.md' })
-  for (const [label, action] of [
-    ['プロジェクト', '提案を確認する'], ['資料', 'フォルダの整理のしかたを決める'],
-    ['作業', '今すぐ整備する'], ['記録', 'カード 0_KeyContext/history.md'],
-  ]) {
+  for (const [label, actions] of [
+    ['鍵となる文脈を最新にする', ['カード 0_KeyContext/charter.md', 'カード 0_KeyContext/stakeholders.md', 'カード 0_KeyContext/history.md', '提案を確認する', '記憶']],
+    ['フォルダを整える', ['今すぐ整備する', 'フォルダの整理のしかたを決める']],
+    ['索引を作る', ['今すぐ作り直す']],
+    ['容量を空ける', ['容量を減らす']],
+  ] as const) {
     const section = screen.getByRole('heading', { name: label }).closest('section')!
-    expect(within(section).getByText(action).closest('details')).toBeNull()
+    for (const action of actions) expect(within(section).getByText(action)).toBeTruthy()
   }
+  // 見出しはやりたいこと 4 つの順に並び、それぞれの下に 1 文の説明がある。置き場の名前の見出しは無い（AC-1）。
+  const headings = screen.getAllByRole('heading', { level: 3 })
+  expect(headings.map(heading => heading.textContent)).toEqual(['鍵となる文脈を最新にする', 'フォルダを整える', '索引を作る', '容量を空ける'])
+  for (const heading of headings) expect(heading.nextElementSibling?.textContent).toMatch(/。$/)
   expect(screen.queryByText('確認依頼')).toBeNull()
   expect(screen.queryByText('整備済み')).toBeNull()
 })

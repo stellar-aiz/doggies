@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-// #3079: ドーベルマンのタブの共有メモリ一覧。普段は畳み、0 件なら出さず、path を見せない。
+// #3079: ドーベルマンのタブの共有メモリ一覧。ホームには入口だけを置き、ボタンで別の面に開く（Issue #329）。path を見せない。
 // 保存・削除は読んだ版つきで共通の保存処理へ渡し、拒否理由を利用者の言葉で出す。
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 vi.mock("@/components/markdown-text", () => ({
   MarkdownText: ({ children }: { children?: string }) => <div>{children}</div>,
@@ -41,18 +41,19 @@ async function openFirst() {
 }
 
 describe("ProjectMemorySection（#3079）", () => {
-  it("[AC-1] 展開までは読み込まず、開くと説明と更新日時だけを並べる（path は出さない）", async () => {
+  it("[AC-1・Issue #329 AC-3] ボタンを押すまでは読み込まず、押すと別の面に説明と更新日時だけを並べる（path は出さない）", async () => {
     memory.list.mockResolvedValue(ENTRIES)
-    const { container } = render(<ProjectMemorySection projectDir="C:/p" />)
-    const toggle = await screen.findByRole("button", { name: "記憶" })
-    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    render(<ProjectMemorySection projectDir="C:/p" />)
+    const open = await screen.findByRole("button", { name: "記憶" })
+    expect(screen.queryByRole("dialog")).toBeNull()
     expect(screen.queryByText("売上定義")).toBeNull()
     expect(memory.list).not.toHaveBeenCalled()
-    fireEvent.click(toggle)
-    await screen.findByText("売上定義")
-    for (const entry of ENTRIES) expect(screen.getByText(entry.description)).toBeTruthy()
-    expect(screen.getByText(new Date(ENTRIES[0].updatedAt).toLocaleString("ja-JP"))).toBeTruthy()
-    expect(container.textContent).not.toMatch(/\.md|\.doggies|people\//)
+    fireEvent.click(open)
+    const dialog = await screen.findByRole("dialog", { name: "記憶" })
+    await within(dialog).findByText("売上定義")
+    for (const entry of ENTRIES) expect(within(dialog).getByText(entry.description)).toBeTruthy()
+    expect(within(dialog).getByText(new Date(ENTRIES[0].updatedAt).toLocaleString("ja-JP"))).toBeTruthy()
+    expect(dialog.textContent).not.toMatch(/\.md|\.doggies|people\//)
   })
 
   it("[AC-2] 0 件でも入口と空の表示を残す", async () => {

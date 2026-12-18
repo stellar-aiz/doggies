@@ -93,6 +93,7 @@ function LineNumberedEditor({ value, onChange }: { value: string; onChange: (md:
 
 export function MarkdownDoc({
   filename,
+  caption,
   value,
   onChange,
   onSave,
@@ -101,6 +102,8 @@ export function MarkdownDoc({
   onOpen,
 }: {
   filename: string
+  /** 名前の下に小さく添える 1 行（呼び名で並べるカードの、実際のファイル名など）。 */
+  caption?: string
   value: string
   /** 編集させるなら必須（onSave と対で渡す）。表示専用のカードは省略できる。 */
   onChange?: (md: string) => void
@@ -138,7 +141,10 @@ export function MarkdownDoc({
             <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
           )}
           <FileText className="size-4 shrink-0 text-muted-foreground" />
-          <span className="truncate">{filename}</span>
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate">{filename}</span>
+            {caption && <span className="truncate text-xs font-normal text-muted-foreground">{caption}</span>}
+          </span>
         </button>
         <div className="flex shrink-0 items-center gap-1.5">
           {!onOpen && onSave && editing && (

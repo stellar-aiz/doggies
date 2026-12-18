@@ -1,7 +1,7 @@
 import { HomeDisclosure } from "./home-disclosure"
 import { readProjectFileForEdit, type EditRead } from "@/lib/project-files"
 import { REPO_ROOT } from "@/lib/repoRoot"
-import { ChevronRight, ClipboardCheck, Wrench } from "lucide-react"
+import { ClipboardCheck, RefreshCw, Wrench } from "lucide-react"
 import { SkillLaunchButton } from "@/components/ai-agent/skill-launch-button"
 import { useEffect, useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
@@ -9,7 +9,7 @@ import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useDobermanChat, type DobermanLastPatrol, type DobermanPendingRequest } from "@/hooks/useDobermanChat"
 import { useDobermanSituation, type DobermanProposalNote } from "@/hooks/use-doberman-view"
 import {
-  runDobermanMaintenanceInitPlan, type DobermanMaintenanceInitReport, hasFailures, targetProblem, type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
+  runDobermanMaintenanceInitPlan, runDobermanRebuildIndexes, indexRebuildFailed, type DobermanIndexRebuild, type DobermanMaintenanceInitReport, hasFailures, targetProblem, type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
   type DobermanPatrolRun, type DobermanPatrolTargetRun, type DobermanSniffTarget, type DobermanTagProblems,
 } from "@/lib/doberman"
 import { Button } from "@/components/ui/button"
@@ -19,7 +19,9 @@ import { ThinkingIndicator } from "@/components/ai-agent/thinking-indicator"
 import { MarkdownPreviewDialog } from "@/components/markdown-preview-dialog"
 import { DobermanMaintenanceInitDialog } from "@/components/ai-agent/doberman-maintenance-init-dialog"
 
-// #317 返事待ちと、提案確認・資料・一括整備の操作を別々に表示する。実行の寿命は DobermanChatProvider が持つ。
+// ホームの 4 つのセクションに置く部品（Issue #329）。セクションの並びは doberman-pane.tsx が決め、ここは中身だけを出す:
+// 返事待ちの確認依頼・提案の確認・対象ごとの状況と整備・索引。議事録・作業・データの状況は対象 1 行にまとめる。閉じた行は直近の一括整備の
+// 記録だけで出し、整理ルールと索引は開いたときに読む（#237・#321）。実行の寿命は DobermanChatProvider が持つ。
 // 対象を足すときは TARGET_ROWS と RETAG に 1 行ずつ足す。
 
 /** 端末のローカル時刻の年月日と時分（#225）。表示言語によらず 2026/12/15 10:05 の形にする。直近の一括整備の開始日時に使う（#248）。 */
@@ -102,7 +104,7 @@ function IndexList({ projectDir }: { projectDir: string }) {
     return () => { cancelled = true }
   }, [projectDir])
   const values = Object.values(pages)
-  if (values.length === INDEX_ROWS.length && values.every(page => page?.status === "missing")) return <p role="status">{uiT("目次はありません")}</p>
+  if (values.length === INDEX_ROWS.length && values.every(page => page?.status === "missing")) return <p role="status">{uiT("索引はありません")}</p>
   return <>
     {values.length < INDEX_ROWS.length && <p role="status">{uiT("読み込み中…")}</p>}
     <ul>{INDEX_ROWS.map(({ target, label, path }) => {
@@ -110,8 +112,8 @@ function IndexList({ projectDir }: { projectDir: string }) {
       if (page === undefined || page?.status === "missing") return null
       return <li key={target} aria-label={label()} className="flex items-center gap-2 text-sm">
         {label()}
-        {page === null ? <span role="alert">{uiT("目次を読み込めませんでした")}</span> :
-          <Button variant="link" size="sm" onClick={() => setOpen({ path, text: page.text })}>{uiT("目次を開く")}</Button>}
+        {page === null ? <span role="alert">{uiT("索引を読み込めませんでした")}</span> :
+          <Button variant="link" size="sm" onClick={() => setOpen({ path, text: page.text })}>{uiT("索引を開く")}</Button>}
       </li>
     })}</ul>
     {open && <MarkdownPreviewDialog projectDir={projectDir} relPath={open.path} content={open.text} open onOpenChange={next => { if (!next) setOpen(null) }} readOnly source="document-card" />}
@@ -243,13 +245,22 @@ function rejectionOf(maintenance: DobermanSniffMaintenance | undefined): ReactNo
   if (maintenance?.outcome === "rejected") return <RejectedNote title={uiT("整理ルール（MAINTENANCE.md）を使えないため、この対象を整備できません。")}
     path={maintenance.path} reason={maintenanceReasonText(maintenance)} location={maintenance.location}
     fix={maintenance.reason === "reserved_folder"
-      ? uiT("別のフォルダ名は、「資料」の「フォルダの整理のしかたを決める」からドーベルマンに相談できます。")
+      ? uiT("別のフォルダ名は、「フォルダを整える」の「フォルダの整理のしかたを決める」からドーベルマンに相談できます。")
       : uiT("MAINTENANCE.md を直してから、パネルを開き直してください。")} />
   return null
 }
 
-const hasTagProblems = (counts: DobermanTagProblems) =>
-  counts.mismatched + counts.unreadable + (counts.duplicates_total ?? 0) + (counts.broken_links_total ?? 0) > 0
+/** 整備では直らない物の、種類ごとの件数の見出し（無い種類は null）。閉じた行と開いた中身で同じ文を使う。 */
+function tagProblemTitles(counts: DobermanTagProblems) {
+  const duplicates = counts.duplicates_total ?? 0
+  const broken = counts.broken_links_total ?? 0
+  return {
+    mismatched: counts.mismatched > 0 ? uiT("形式の違うタグ {{count}} 件（索引に載っていません）", { count: counts.mismatched }) : null,
+    unreadable: counts.unreadable > 0 ? uiT("タグを読めないもの {{count}} 件", { count: counts.unreadable }) : null,
+    duplicates: duplicates > 0 ? uiT("同じ ID のタグが複数あり、どれが元か決められないもの {{count}} 組（どれも書き換えません）", { count: duplicates }) : null,
+    broken: broken > 0 ? uiT("指す先が見つからない参照 {{count}} 件", { count: broken }) : null,
+  }
+}
 
 /** 場所の一覧と、出しきれなかった件数（CLI は一覧を先頭 20 件までにし、総数を別に返す）。 */
 function ProblemList({ items, total }: { items: { key: string; text: string }[]; total: number }) {
@@ -267,13 +278,10 @@ function ProblemList({ items, total }: { items: { key: string; text: string }[];
  */
 function Problem({ title, fix, children }: { title: string; fix?: string; children?: ReactNode }) {
   return (
-    <div className="mt-1">
-      <p>{title}</p>
+    <div>
+      <p className="text-destructive">{title}</p>
       {fix && <p>{fix}</p>}
-      {children && <details>
-        <summary className="cursor-pointer">{uiT("場所を見る")}</summary>
-        {children}
-      </details>}
+      {children && <HomeDisclosure label={uiT("場所を見る")}>{children}</HomeDisclosure>}
     </div>
   )
 }
@@ -296,63 +304,51 @@ function MismatchedList({ items, total }: { items: DobermanMismatchedTag[]; tota
  * 付け直すか（retag、対象ごと）を見出しのすぐ下に添える。決められない重複・切れた参照は場所だけを出す（直す操作は
  * 画面に置かない）。タグを読めない物は、CLI が場所を返さないので件数だけ。理由と Property は名前を出さず説明に直す。
  */
-function TagProblems({ counts, retag }: { counts: DobermanTagProblems; retag: string }) {
+function TagProblems({ counts, titles, retag }: { counts: DobermanTagProblems; titles: ReturnType<typeof tagProblemTitles>; retag: string }) {
   const mismatched: DobermanMismatchedTag[] = counts.mismatched_items ?? []
   const duplicates: DobermanDuplicateId[] = counts.duplicates ?? []
   const broken: DobermanBrokenLink[] = counts.broken_links ?? []
   const duplicateTotal = counts.duplicates_total ?? 0
   const brokenTotal = counts.broken_links_total ?? 0
   return <>
-    {counts.mismatched > 0 && <Problem title={uiT("形式の違うタグ {{count}} 件（目次に載っていません）", { count: counts.mismatched })} fix={retag}>
+    {titles.mismatched && <Problem title={titles.mismatched} fix={retag}>
       {mismatched.length > 0 && <MismatchedList items={mismatched} total={counts.mismatched} />}
     </Problem>}
-    {counts.unreadable > 0 && <Problem title={uiT("タグを読めないもの {{count}} 件", { count: counts.unreadable })} />}
-    {duplicateTotal > 0 && <Problem title={uiT("同じ ID のタグが複数あり、どれが元か決められないもの {{count}} 組（どれも書き換えません）", { count: duplicateTotal })}>
+    {titles.unreadable && <Problem title={titles.unreadable} />}
+    {titles.duplicates && <Problem title={titles.duplicates}>
       {duplicates.length > 0 && <ProblemList total={duplicateTotal} items={duplicates.map(item => ({ key: item.id, text: item.paths.join(uiT("、")) }))} />}
     </Problem>}
-    {brokenTotal > 0 && <Problem title={uiT("指す先が見つからない参照 {{count}} 件", { count: brokenTotal })}>
+    {titles.broken && <Problem title={titles.broken}>
       {broken.length > 0 && <ProblemList total={brokenTotal} items={broken.map(item => ({ key: `${item.path}:${item.field}`,
         text: uiT("{{path}} の{{field}}", { path: item.path, field: linkFieldText(item.field) }) }))} />}
     </Problem>}
   </>
 }
 
-function MaintenanceList({ projectDir }: { projectDir: string }) {
+/**
+ * 対象 1 つの整理ルールの状況と「標準のルールを置く」（#9）。行を開いたときに、その対象だけを調べる（#321）。
+ */
+function RuleLine({ projectDir, target, label }: { projectDir: string; target: DobermanSniffTarget; label: string }) {
   const [plan, setPlan] = useState<DobermanMaintenanceInitReport | null>()
-  const [targets, setTargets] = useState<DobermanSniffTarget[] | null>(null)
+  const [placing, setPlacing] = useState(false)
   const [revision, setRevision] = useState(0)
   const [applied, setApplied] = useState(false)
   useEffect(() => {
     let cancelled = false
-    runDobermanMaintenanceInitPlan({ repoRoot: REPO_ROOT, projectDir, targets: TARGET_ROWS.map(row => row.target) }).then(
+    runDobermanMaintenanceInitPlan({ repoRoot: REPO_ROOT, projectDir, targets: [target] }).then(
       report => { if (!cancelled) setPlan(report) },
       () => { if (!cancelled) setPlan(null) },
     )
     return () => { cancelled = true }
-  }, [projectDir, revision])
+  }, [projectDir, target, revision])
   if (plan === undefined) return <p role="status">{uiT("読み込み中…")}</p>
   if (!plan || plan.reason) return <p role="alert">{uiT("整理ルールを読み込めませんでした")}</p>
-  const missing = TARGET_ROWS.filter(row => plan.planned.some(item => item.target === row.target))
-  const skipped = plan.skipped.filter(item => item.reason !== "missing_target")
-  if (!missing.length && !skipped.length) return <p role="status">{uiT("整理ルールの対象はありません")}</p>
-  return <>
-    <ul className="space-y-2">
-      {missing.length > 0 && <li aria-label={uiT("整理ルール")}>
-        <p role="status" className="text-xs text-muted-foreground">{uiT("整理ルールがありません: {{targets}}", {
-          targets: missing.map(row => row.label()).join(" / "),
-        })}</p>
-        <Button size="sm" variant="link" onClick={() => setTargets(missing.map(row => row.target))}>{uiT("標準のルールを置く")}</Button>
-      </li>}
-      {skipped.map(item => {
-        const label = TARGET_ROWS.find(row => row.target === item.target)!.label()
-        return <li key={item.target} aria-label={label} className="text-sm">
-          {label} {item.reason === "exists" ? uiT("設定済み") : rejectionOf(item.maintenance) ?? <span role="alert">{uiT("整理ルールを読み込めませんでした")}</span>}
-        </li>
-      })}
-    </ul>
-    {targets && <DobermanMaintenanceInitDialog projectDir={projectDir} targets={targets} onApplied={() => setApplied(true)}
+  const skipped = plan.skipped.find(item => item.reason !== "missing_target")
+  if (plan.planned.length > 0) return <>
+    <p role="status">{uiT("整理ルールがありません: {{targets}}", { targets: label })} <Button size="sm" variant="link" className="h-auto p-0" onClick={() => setPlacing(true)}>{uiT("標準のルールを置く")}</Button></p>
+    {placing && <DobermanMaintenanceInitDialog projectDir={projectDir} targets={[target]} onApplied={() => setApplied(true)}
       onClose={() => {
-        setTargets(null)
+        setPlacing(false)
         if (applied) {
           setApplied(false)
           setPlan(undefined)
@@ -360,6 +356,9 @@ function MaintenanceList({ projectDir }: { projectDir: string }) {
         }
       }} />}
   </>
+  if (!skipped) return <p role="status">{uiT("整理ルールの対象はありません")}</p>
+  if (skipped.reason === "exists") return <p><span className="text-muted-foreground">{uiT("整理ルール")}</span> {uiT("設定済み")}</p>
+  return rejectionOf(skipped.maintenance) ?? <p role="alert">{uiT("整理ルールを読み込めませんでした")}</p>
 }
 
 /** 形の違うタグの直し方（対象ごと）。 */
@@ -418,14 +417,13 @@ function TargetDetail({ entry }: { entry: DobermanPatrolTargetRun }) {
   const next = entry.state === "rejected" ? uiT("整理ルール（MAINTENANCE.md）を直してから、「今すぐ整備する」を押してください。")
     : uiT("「今すぐ整備する」を押すと、続きから整備します。")
   return (
-    <details className="pl-2">
-      <summary className="cursor-pointer">{uiT("詳細を見る")}</summary>
+    <>
       <p>{entry.reason ? uiT("理由: {{reason}}", { reason: targetReasonText(entry.reason) }) : uiT("理由は記録されていません")}</p>
       {hasFailures(entry) && <p>{uiT("記録上の失敗: {{count}} 件（処理の回数で、ファイルの数とは限りません）", { count: entry.failed })}</p>}
       {typeof entry.remaining === "number" && entry.remaining > 0 && <p>{uiT("記録上の残り: {{count}} 件", { count: entry.remaining })}</p>}
       {entry.remaining === null && entry.state !== "done" && <p>{uiT("残りの件数は記録されていません")}</p>}
-      <p>{next}</p>
-    </details>
+      <p className="text-muted-foreground">{next}</p>
+    </>
   )
 }
 
@@ -441,30 +439,37 @@ function runOutcomeNote(run: DobermanPatrolRun): { tone: "muted" | "error"; text
   }
 }
 
-/**
- * 直近の一括整備 1 回の記録（#235）。開始日時（端末のローカル時刻）と自動・手動、対象ごとの結果を出す。記録に無い対象は
- * 「対象外」とし、別の回の結果で埋めない。結果は実行時点の記録で、今もすべて整備済みとは言わない。
- */
-function LastPatrolRun({ run }: { run: DobermanPatrolRun }) {
+/** 直近の一括整備の開始日時（端末のローカル時刻）と自動・手動（#235）。 */
+function lastRunText(run: DobermanPatrolRun): string {
   const at = run.started_at ? localDate(run.started_at) : uiT("日時不明")
   const trigger = run.trigger === "auto" ? uiT("自動") : run.trigger === "manual" ? uiT("手動") : null
-  return (
-    <div className="space-y-1 pt-1 text-xs" role="group" aria-label={uiT("直近の一括整備")}>
-      <p className="text-muted-foreground">{trigger ? uiT("最終実行: {{at}}（{{trigger}}）", { at, trigger }) : uiT("最終実行: {{at}}", { at })}</p>
-      <ul className="space-y-0.5">
-        {TARGET_ROWS.map(({ target, label }) => {
-          const entry = run.targets[target]
-          const problem = entry !== undefined && targetProblem(entry)
-          return <li key={target} aria-label={label()}>
-            <span className="inline-block w-16 text-muted-foreground">{label()}</span>
-            {entry ? <span className={problem ? "text-destructive" : undefined}>{targetStateText(entry)}</span>
-              : <span className="text-muted-foreground">{uiT("この回は対象外")}</span>}
-            {entry && problem && <TargetDetail entry={entry} />}
-          </li>
-        })}
-      </ul>
-    </div>
-  )
+  return trigger ? uiT("最終実行: {{at}}（{{trigger}}）", { at, trigger }) : uiT("最終実行: {{at}}", { at })
+}
+
+/**
+ * 対象 1 行（Issue #329）。閉じた行の右端は直近の一括整備の記録（#235）だけで出し、いまの件数は数え直さない（#237）。
+ * 記録に無い対象は「対象外」とし、別の回の結果で埋めない。結果は実行時点の記録で、今もすべて整備済みとは言わない。
+ * 開くと整理ルール（開いたときに読む）・最終実行・記録された理由・整備では直らない物を出す。
+ * run は見せてよい記録だけを受け取る（整備中・確認中は呼び出し側が渡さない）。
+ */
+function TargetRow({ projectDir, target, label, run }: { projectDir: string; target: DobermanSniffTarget; label: string; run: DobermanPatrolRun | null | undefined }) {
+  const entry = run?.targets[target]
+  const problem = entry !== undefined && targetProblem(entry)
+  const tagProblems = entry?.problems
+  const titles = tagProblems && tagProblemTitles(tagProblems)
+  const shown = titles ? Object.values(titles).filter(title => title !== null) : []
+  const summary = run ? <>
+    {entry ? <span className={problem ? "text-destructive" : undefined}>{targetStateText(entry)}</span> : uiT("この回は対象外")}
+    {shown.map(title => <span key={title} className="block text-destructive">{title}</span>)}
+  </> : undefined
+  return <li aria-label={label}>
+    <HomeDisclosure label={label} summary={summary}>
+      <RuleLine projectDir={projectDir} target={target} label={label} />
+      {run && <p className="text-muted-foreground">{lastRunText(run)}</p>}
+      {entry && problem && <TargetDetail entry={entry} />}
+      {tagProblems && titles && shown.length > 0 && <TagProblems counts={tagProblems} titles={titles} retag={RETAG[target]()} />}
+    </HomeDisclosure>
+  </li>
 }
 
 /** 整備しきれなかったことの 1 行。終わり方に問題が無くても、残り・失敗のある対象があれば名前を出す。 */
@@ -476,7 +481,7 @@ function runProblemNote(run: DobermanPatrolRun): { tone: "muted" | "error"; text
 }
 
 /**
- * 直近の一括整備（#235）の補足。問題だけを 1 行で出し、対象ごとの内訳は「直近の結果」に畳む（#260）。終わりの記録なしで
+ * 直近の一括整備（#235）の補足。問題だけを 1 行で出し、対象ごとの内訳は対象の行に出す（#260・Issue #329）。終わりの記録なしで
  * 終わった今回の実行（停止・失敗）は、前回の記録を今回の結果として見せずに、その旨だけを出す。記録が空（null）は
  * 未実行とも完了とも言わず、問い合わせの失敗とは分けて出す。
  */
@@ -490,22 +495,16 @@ function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
         : ended.recorded === false ? uiT("停止の記録を確認できません。")
         : uiT("停止の記録に失敗しました。")}</StatusNote>}
     {ended?.status === "failed" && <StatusNote tone="error" role="alert">{uiT("整備が完了しませんでした（{{reason}}）。", { reason: ended.error })}</StatusNote>}
-    {run !== undefined && <details className="group/result ml-8 text-xs">
-      <summary className="flex cursor-pointer items-center text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-        <ChevronRight aria-hidden="true" className="-ml-4 mr-1 size-3 group-open/result:rotate-90" />
-        {uiT("直近の結果")}
-      </summary>
-      {problem && <StatusNote tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>{problem.text}</StatusNote>}
-      {run ? <LastPatrolRun run={run} />
-        : <p role="status" className="text-muted-foreground">{uiT("整備記録を確認できません")}</p>}
-    </details>}
+    {problem && <StatusNote tone={problem.tone} role={problem.tone === "error" ? "alert" : "status"}>{problem.text}</StatusNote>}
+    {run === null && <StatusNote tone="muted" role="status">{uiT("整備記録を確認できません")}</StatusNote>}
   </>
 }
 
 /** 返事待ちの案を開くボタンの文言。 */
 const openLabel = (kind: DobermanPendingRequest["kind"]) => kind === "proposal" ? uiT("提案を見る") : uiT("整理の提案を見る")
 
-function PendingRequests({ projectDir }: { projectDir: string }) {
+export function DobermanPendingRequests({ projectDir }: { projectDir: string }) {
+  useUiTranslation()
   const { autoPatrols, select, dismissProposal } = useDobermanChat()
   const { requests, dismissBlock } = useDobermanSituation(projectDir)
   // 見送れなかったときの知らせ（Issue #120）。
@@ -521,7 +520,7 @@ function PendingRequests({ projectDir }: { projectDir: string }) {
   const patrol = autoPatrols[projectDir]
   if (!requests.length) return null
   return <section className="space-y-2" aria-label={uiT("確認依頼")}>
-    <h3 className="text-sm font-medium">{uiT("確認依頼")}</h3>
+    <h3 className="text-sm font-semibold text-destructive">{uiT("確認依頼")}</h3>
     {requests.map(({ kind, chatKey, consent }, i) => patrol
       ? <Button key={kind} variant="link" size="sm" className="flex h-auto p-0 text-xs" onClick={() => select(projectDir, chatKey)}>{openLabel(kind)}</Button>
       : <div key={kind} className="flex items-center justify-between gap-2">
@@ -575,56 +574,74 @@ const PROPOSAL_NOTE: Record<DobermanProposalNote, () => string> = {
   none: () => uiT("更新提案はありません"),
 }
 
-const headingClass = "flex items-center gap-3 text-sm font-semibold after:h-px after:flex-1 after:bg-border"
-
-type HomeProps = {
-  projectDir: string
-  context?: ReactNode
-  organize?: ReactNode
-  freeUp?: ReactNode
-  records?: ReactNode
+/**
+ * 手動の「今すぐ作り直す」（Issue #329）。LLM を使わず索引だけを作り直す。終わったら onDone で、開いている索引の一覧を読み直させる。
+ * 書けなかった索引は名前と理由を出し、成功に丸めない。
+ */
+function IndexRebuild({ projectDir, disabled, onDone }: { projectDir: string; disabled: boolean; onDone: () => void }) {
+  const [state, setState] = useState<{ status: "idle" | "running" } | { status: "done"; failed: DobermanIndexRebuild[] }>({ status: "idle" })
+  const start = () => {
+    setState({ status: "running" })
+    void runDobermanRebuildIndexes({ repoRoot: REPO_ROOT, projectDir, targets: TARGET_ROWS.map(row => row.target) }).then(results => {
+      setState({ status: "done", failed: results.filter(indexRebuildFailed) })
+      onDone()
+    })
+  }
+  return <>
+    <SkillLaunchButton icon={RefreshCw} className="min-h-9 gap-0 px-0 py-1" title={uiT("今すぐ作り直す")}
+      hint={uiT("索引を作り直します。ファイルは移動せず、AI も使いません。")}
+      disabled={disabled || state.status === "running"} onClick={start} />
+    {state.status === "running" && <StatusNote tone="muted" role="status">{uiT("索引を作り直し中…")}</StatusNote>}
+    {state.status === "done" && (state.failed.length === 0
+      ? <StatusNote tone="muted" role="status">{uiT("索引を作り直しました")}</StatusNote>
+      : <StatusNote tone="error" role="alert">{uiT("作り直せなかった索引があります: {{items}}", {
+        items: state.failed.map(item => `${INDEX_ROWS.find(row => row.target === item.target)!.label()}（${item.reason ?? item.outcome}）`).join(" / "),
+      })}</StatusNote>)}
+  </>
 }
 
-export function DobermanSniffSection({ projectDir, context, organize, freeUp, records }: HomeProps) {
+/** 整備中・状況の確認中は、前の回の記録を今の状況として見せない（#235・#260）。 */
+function usePatrolState(projectDir: string) {
+  const { autoPatrols, lastPatrols } = useDobermanChat()
+  const last = lastPatrols[projectDir]
+  return { last, busy: !!autoPatrols[projectDir] || !!last?.checking }
+}
+
+/** 「提案を確認する」と、判定・作成の案内（#260）。 */
+export function DobermanProposalCheck({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { lastPatrols, startProposalCheck } = useDobermanChat()
+  const { startProposalCheck } = useDobermanChat()
   const { proposalNotes, canCheckProposals } = useDobermanSituation(projectDir)
-  const lastRun = lastPatrols[projectDir]?.run
-  return (
-    <>
-      <PendingRequests projectDir={projectDir} />
-      <section className="space-y-1">
-        <h3 className={headingClass}>{uiT("プロジェクト")}</h3>
-        {context}
-        <div className="space-y-1" aria-label={uiT("キーコンテクスト")}>
-          <SkillLaunchButton icon={ClipboardCheck} className="min-h-9 gap-0 px-0 py-1" title={uiT("提案を確認する")}
-            hint={uiT("AI が議事録から基本文脈の更新・整理が必要か確認します。資料は変更しません。")}
-            disabled={!canCheckProposals} onClick={() => startProposalCheck(projectDir)} />
-          {proposalNotes.map(note => <p key={note} role="status" className={cn("text-xs", note === "failed" || note === "tidy_failed" ? "text-destructive" : "text-muted-foreground")}>{PROPOSAL_NOTE[note]()}</p>)}
-        </div>
-      </section>
-      <section className="space-y-1">
-        <h3 className={headingClass}>{uiT("資料")}</h3>
-        {organize}
-        <HomeDisclosure label={uiT("目次")}><IndexList key={lastRun?.run_id} projectDir={projectDir} /></HomeDisclosure>
-        <HomeDisclosure label={uiT("整理ルール")}><MaintenanceList projectDir={projectDir} /></HomeDisclosure>
-        <ul className="space-y-2">{TARGET_ROWS.map(({ target, label }) => {
-          const problems = lastRun?.targets[target]?.problems
-          return problems && hasTagProblems(problems) && <li key={target} aria-label={label()} className="text-xs text-muted-foreground">
-            <p className="text-sm font-medium text-foreground">{label()}</p>
-            <TagProblems counts={problems} retag={RETAG[target]()} />
-          </li>
-        })}</ul>
-      </section>
-      <section className="space-y-1">
-        <h3 className={headingClass}>{uiT("作業")}</h3>
-        <Patrol projectDir={projectDir} />
-        {freeUp}
-      </section>
-      <section className="space-y-1">
-        <h3 className={headingClass}>{uiT("記録")}</h3>
-        {records}
-      </section>
-    </>
-  )
+  return <div className="space-y-1" aria-label={uiT("キーコンテクスト")}>
+    <SkillLaunchButton icon={ClipboardCheck} className="min-h-9 gap-0 px-0 py-1" title={uiT("提案を確認する")}
+      hint={uiT("AI が議事録から基本文脈の更新・整理が必要か確認します。資料は変更しません。")}
+      disabled={!canCheckProposals} onClick={() => startProposalCheck(projectDir)} />
+    {proposalNotes.map(note => <p key={note} role="status" className={cn("text-xs", note === "failed" || note === "tidy_failed" ? "text-destructive" : "text-muted-foreground")}>{PROPOSAL_NOTE[note]()}</p>)}
+  </div>
+}
+
+/** 議事録・作業・データの対象 1 行ずつと、「今すぐ整備する」。 */
+export function DobermanOrganizeStatus({ projectDir }: { projectDir: string }) {
+  useUiTranslation()
+  const { last, busy } = usePatrolState(projectDir)
+  const shownRun = busy ? undefined : last?.run
+  return <>
+    <ul className="divide-y border-b">
+      {TARGET_ROWS.map(({ target, label }) => <TargetRow key={target} projectDir={projectDir} target={target} label={label()} run={shownRun} />)}
+    </ul>
+    <Patrol projectDir={projectDir} />
+  </>
+}
+
+/** 「索引を見る」と「今すぐ作り直す」。整備か作り直しが終わるたびに、開いている索引の一覧を読み直す。 */
+export function DobermanIndexes({ projectDir }: { projectDir: string }) {
+  useUiTranslation()
+  const { last, busy } = usePatrolState(projectDir)
+  const [rebuilds, setRebuilds] = useState(0)
+  return <>
+    <HomeDisclosure label={uiT("索引を見る")} summary={INDEX_ROWS.map(row => row.label()).join(uiT("、"))}>
+      <IndexList key={`${last?.run?.run_id}:${rebuilds}`} projectDir={projectDir} />
+    </HomeDisclosure>
+    <IndexRebuild projectDir={projectDir} disabled={busy} onDone={() => setRebuilds(n => n + 1)} />
+  </>
 }
