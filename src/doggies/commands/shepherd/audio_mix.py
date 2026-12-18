@@ -14,9 +14,13 @@ _BLOCK = 8 * _RATE
 _MAX_SHIFT = 2 * _RATE
 
 
-def mix_end(end: int) -> int:
-    """境界の補正に使う次の推定窓まで待つ。"""
-    return ((end - 1) // _BLOCK + 2) * _BLOCK
+def mix_extent(source_count: int, start: int, end: int) -> tuple[int, int]:
+    """合成に必要な原音の範囲をサンプル単位で返す。二音源では前後の推定窓も含める。"""
+    if source_count == 1:
+        return start, end
+    first = max(0, (start // _BLOCK - 1) * _BLOCK)
+    last = ((end - 1) // _BLOCK + 2) * _BLOCK
+    return first, last
 
 
 def mix_recordings(directory: Path, timing: dict[str, dict]) -> Path | None:
@@ -72,19 +76,13 @@ def read_mixed_interval(directory: Path, timing: dict, start: int, end: int) -> 
         if not inputs:
             raise EOFError("書き出し済みの原音がありません")
         origin = min(t for _, t, _, _ in inputs.values())
-        first, last = _extent(inputs, start, end)
+        first, last = mix_extent(len(inputs), start, end)
         ranges = []
         for _, t, duration, frames in inputs.values():
             lo = math.floor((first / _RATE - (t - origin)) * frames / duration) if duration else 0
             hi = math.floor(((last - 1) / _RATE - (t - origin)) * frames / duration) + 1 if duration else 0
             ranges.append({"started_at": t, "first": min(frames, max(0, lo)), "last": min(frames, max(0, hi))})
         return b"".join(_mix(inputs, origin, start, end)), {"origin": origin, "ranges": ranges}
-
-
-def _extent(inputs, start, end):
-    if len(inputs) == 1:
-        return start, end
-    return max(0, (start // _BLOCK - 1) * _BLOCK), mix_end(end)
 
 
 def _aligned(source, start, duration, offset, size, frames):
@@ -150,7 +148,7 @@ def _retime(previous, current, following):
 
 def _mix(inputs, origin, start, end):
     """録音開始に固定した窓を前後一つずつ参照。全編をメモリに載せない。"""
-    first, last = _extent(inputs, start, end)
+    first, last = mix_extent(len(inputs), start, end)
     total = math.ceil(max(t - origin + duration for _, t, duration, _ in inputs.values()) * _RATE)
 
     def windows(name):

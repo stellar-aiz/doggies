@@ -73,10 +73,13 @@ def test_delay_includes_lookahead_and_written_extent(tmp_path):
     plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[1],), (), ())
     snapshot["now"] = 1000 + 480 + 25
     assert delayed.next_interval(tmp_path, snapshot, plan, 0, 8) is None
-    snapshot["now"] += 15
+    snapshot["now"] = 1000 + 480 + 39
+    assert delayed.next_interval(tmp_path, snapshot, plan, 0, 8) is None
+    snapshot["now"] = 1000 + 480 + 40
     assert delayed.next_interval(tmp_path, snapshot, plan, 0, 8) is not None
     snapshot["sources"]["remote"]["written_frames"] = 39 * 16000
     assert delayed.next_interval(tmp_path, snapshot, plan, 0, 8) is None
+    snapshot["now"] = 1000 + 480 + 39
     # まだ始まっていない音源は、その時点では無い音源として扱い、もう片方だけで進める（#3505）。
     snapshot["sources"]["remote"].update(started_at=None, incomplete=False)
     assert delayed.next_interval(tmp_path, snapshot, plan, 0, 8) is not None

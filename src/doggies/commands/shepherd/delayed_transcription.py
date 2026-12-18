@@ -15,7 +15,7 @@ import wave
 from pathlib import Path
 from typing import Any
 
-from doggies.commands.shepherd.audio_mix import mix_end, read_mixed_interval
+from doggies.commands.shepherd.audio_mix import mix_extent, read_mixed_interval
 from doggies.models.transcription import (
     QUIET_SMOOTH_FRAMES,
     frame_loudness,
@@ -359,7 +359,8 @@ def next_interval(directory: Path, snapshot: dict, plan, start: int, minutes: in
     cap = plan.chunking.seconds * RATE
     lookahead = frame * (QUIET_SMOOTH_FRAMES // 2 + 1) if plan.chunking.kind != "fixed" else 0
     end_read = math.ceil((start + cap + lookahead) / RATE) * RATE
-    required = mix_end(end_read) if len(active) == 2 else end_read
+    context_start = max(0, start // frame * frame - frame * (QUIET_SMOOTH_FRAMES // 2 + 1))
+    _, required = mix_extent(len(active), context_start, end_read)
     if origin + required / RATE > snapshot["now"] - minutes * 60:
         return None
     for info in active:
@@ -368,7 +369,6 @@ def next_interval(directory: Path, snapshot: dict, plan, start: int, minutes: in
         duration = min(nominal * 1.001, max(nominal * 0.999, info["ended_at"] - info["started_at"]))
         if info["started_at"] + duration < origin + required / RATE:
             return None
-    context_start = max(0, start // frame * frame - frame * (QUIET_SMOOTH_FRAMES // 2 + 1))
     pcm, read_info = read_mixed_interval(directory, timing, context_start, end_read)
     if plan.chunking.kind == "fixed":
         end = start + cap
