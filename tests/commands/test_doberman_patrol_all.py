@@ -1528,10 +1528,13 @@ def _reflector(monkeypatch, text: str | None = "# 既存\n- 反映した決定\n
 
 def _reflect_events(project: Path) -> list[tuple[str, str | None]]:
     """自動整備の host が残した ``patrol_context_reflect`` を、実行の順に。"""
-    runs = sorted(
-        (project / ".doggies/logs/doberman").glob("*-patrol-all*"),
-        key=lambda run: (doctor._RUN.fullmatch(run.name)[1], int(doctor._RUN.fullmatch(run.name)[3] or 1)),
-    )
+
+    def order(run: Path) -> tuple[str, int]:
+        match = doctor._RUN.fullmatch(run.name)
+        assert match
+        return match[1], int(match[3] or 1)
+
+    runs = sorted((project / ".doggies/logs/doberman").glob("*-patrol-all*"), key=order)
     return [
         (event["payload"]["outcome"], event["payload"]["reason"])
         for run in runs

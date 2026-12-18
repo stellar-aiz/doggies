@@ -31,7 +31,9 @@ def reflect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Reflect:
     assert context_proposals.plan(tmp_path)["status"] == "none"
     (tmp_path / MINUTES_RELDIR).mkdir(parents=True)
     (tmp_path / MINUTES_RELDIR / "20261202_new.md").write_text("目的を B に変える", encoding="utf-8")
-    key, selection = context_proposals.begin(tmp_path, "run")
+    begun = context_proposals.begin(tmp_path, "run")
+    assert isinstance(begun, tuple)
+    key, selection = begun
     return tmp_path, key, selection, DobermanTools(tmp_path, key)
 
 
@@ -90,7 +92,8 @@ def test_retry_after_both_files_written_skips_and_logs(reflect: Reflect, monkeyp
     monkeypatch.setattr(context_proposals, "_save", real_save)
 
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all"):
-        assert context_proposals.begin(project, "run-2")["outcome"] == "reflected"
+        resumed = context_proposals.begin(project, "run-2")
+        assert isinstance(resumed, dict) and resumed["outcome"] == "reflected"
     assert (project / _HISTORY).read_text().count(_ENTRY) == 1
     report = inspect_run(project, next((project / ".doggies/logs/doberman").glob("*-patrol-all")))
     skipped = [e for e in report["events"] if e["event"] == "context_proposal_write_skipped"]

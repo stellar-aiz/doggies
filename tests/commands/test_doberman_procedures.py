@@ -107,7 +107,9 @@ def test_automatic_reflection_allows_reads_but_not_writes(project):
     minutes = project / MINUTES_RELDIR
     minutes.mkdir(parents=True)
     (minutes / "20261202_new.md").write_text("new discussion\n")
-    key = context_proposals.begin(project, "run")[0]
+    begun = context_proposals.begin(project, "run")
+    assert isinstance(begun, tuple)
+    key = begun[0]
     tools = DobermanTools(project, key)
     assert tools.call("maintenance", {"command": "read", "target": "data"})["ok"]
     tools = DobermanTools(project, key)

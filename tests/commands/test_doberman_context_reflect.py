@@ -24,7 +24,7 @@ _CONTEXT = Path("0_KeyContext")
 _LEDGER = Path(".doggies/doberman/context-proposals.json")
 _CHARTER = "# 案件\n- 納期: 3月末\n- 体制は週次で確認する\n"
 _PEOPLE = "# 関係者\n- 窓口: 佐藤\n"
-Script = Callable[[DobermanTools], None]
+Script = Callable[[DobermanTools], object]
 
 
 @pytest.fixture(autouse=True)
@@ -297,7 +297,9 @@ def test_ac3_a_conversation_cannot_stage_or_get_the_machine_to_write(tmp_path) -
     """通常の会話の鍵は台帳に載らないので、案を預けられない。自動反映の実行中でも、ほかの鍵は使えない。"""
     _minutes(tmp_path, "20261101_0900_kickoff.md")
     chat_key = "sk1-" + "c" * 32
-    reserved, selection = context_proposals.begin(tmp_path, "run")
+    begun = context_proposals.begin(tmp_path, "run")
+    assert isinstance(begun, tuple)
+    reserved, selection = begun
     chat = DobermanTools(tmp_path, chat_key)
     assert context_proposals.restriction(tmp_path, chat_key) is None
     assert chat.call("context_file", {"command": "no_change"})["ok"] is False
