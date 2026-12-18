@@ -353,6 +353,14 @@ export type DoggiesEnvelope =
       payload: import('./doberman').DobermanMaintenanceInitReport
     }
   | {
+      // doberman tag の結果（Issue #329。Desktop は --limit 0 で索引の作り直しだけに使う）。索引を書けなければ level は error。
+      event: 'tag_completed'
+      ts: string
+      level: 'info' | 'error'
+      stage: null
+      payload: import('./doberman').DobermanTagCompleted
+    }
+  | {
       event: 'turns_listed'
       ts: string
       level: 'info'

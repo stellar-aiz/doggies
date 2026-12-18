@@ -41,8 +41,14 @@ import { importedPrompt, promptWithAttachments, splitAttachmentPrompt } from "@/
 
 /** 常時表示する文脈ファイル（0_KeyContext/ 配下。#1109 で確定）。stage 定義の対象ファイル表と対にする。 */
 export const CONTEXT_FILES = ["0_KeyContext/charter.md", "0_KeyContext/stakeholders.md"] as const
-/** もう有効でない経緯の置き場（#3731）。犬は追記だけで、利用者は手で直せる。字数の合計には含めないので、字数の注記の下に置く。 */
+/** もう有効でない経緯の置き場（#3731）。犬は追記だけで、利用者は手で直せる。字数の合計には含めない。 */
 export const HISTORY_FILE = "0_KeyContext/history.md"
+/** ホームの文書カード（Issue #329）。呼び名で並べ、ファイル名を添える。表示名は描画のたびに引く（言語の切り替えに追随する）。 */
+const CONTEXT_CARDS: { rel: string; label: () => string }[] = [
+  { rel: CONTEXT_FILES[0], label: () => uiT("仕事の目的と範囲") },
+  { rel: CONTEXT_FILES[1], label: () => uiT("関係者") },
+  { rel: HISTORY_FILE, label: () => uiT("以前の経緯") },
+]
 
 const COMPOSER_PLACEHOLDER = "ドーベルマンに文脈の更新を依頼… (Enter で送信)"
 const historyDate = (at: string) => new Date(at).toLocaleString("ja-JP")
@@ -354,11 +360,13 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           <Button size="sm" variant="outline" onClick={savedBody.retry}>{uiT('再試行')}</Button>
         </div>}
         {/* ホームは hidden で隠すだけにする。外すと開いている文書・記憶のダイアログが閉じて未保存の編集が消える。 */}
-        {projectDir && <div hidden={conversing} className="flex flex-col gap-3">
+        {/* セクションの間隔（gap-8）は、セクション内の間隔（space-y-3）の 2 倍以上にする（Issue #329）。 */}
+        {projectDir && <div hidden={conversing} className="flex flex-col gap-8">
           <DobermanSniffSection key={projectDir} projectDir={projectDir}
             context={<>
-              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-2">
-                {CONTEXT_FILES.map(rel => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty onSaved={onContextSaved} />)}
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2">
+                {CONTEXT_CARDS.map(({ rel, label }) => <ProjectFileDoc key={`${projectDir}::${rel}`} projectDir={projectDir} relPath={rel} filename={label()} caption={rel.split('/').pop()!} reloadKey={thinking} missingAsEmpty
+                  onSaved={rel === HISTORY_FILE ? undefined : onContextSaved} />)}
               </div>
               {keyContext && <KeyContextSize size={keyContext} tidy={projectDir ? tidyStatus?.[projectDir] : undefined} />}
             </>}
@@ -368,10 +376,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
             freeUp={!thinking && !closed && <SuggestionSection showHeading={false}>
               <li><SkillLaunchButton className="min-h-9 gap-0 px-0 py-1" icon={HardDrive} title={uiT("容量を減らす")} hint={uiT("消してよい録音や古い実行ログを選んで削除します")} onClick={() => setFreeUpOpen(true)} /></li>
             </SuggestionSection>}
-            records={<>
-              <ProjectFileDoc key={`${projectDir}::${HISTORY_FILE}`} projectDir={projectDir} relPath={HISTORY_FILE} filename={HISTORY_FILE.split('/').pop()!} reloadKey={thinking} missingAsEmpty />
-              <ProjectMemorySection key={projectDir} projectDir={projectDir} reloadKey={thinking} />
-            </>}
+            memory={<ProjectMemorySection key={projectDir} projectDir={projectDir} reloadKey={thinking} />}
           />
         </div>}
         {turns.map(item => { const sent = splitAttachmentPrompt(item.prompt); return <div ref={item.turnKey === latestTurnKey ? turnRef : undefined}

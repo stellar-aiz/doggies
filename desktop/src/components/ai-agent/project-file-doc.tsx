@@ -7,6 +7,7 @@ export function ProjectFileDoc({
   projectDir,
   relPath,
   filename,
+  caption,
   reloadKey,
   missingAsEmpty = false,
   onSaved,
@@ -14,6 +15,8 @@ export function ProjectFileDoc({
   projectDir: string | undefined
   relPath: string | undefined
   filename: string
+  /** カードの名前の下に添える 1 行（呼び名で並べるときのファイル名）。 */
+  caption?: string
   /** 「外から書き換わったかもしれない」の合図。値が変わると読み直す（useProjectFile の契約）。 */
   reloadKey?: unknown
   /**
@@ -28,7 +31,7 @@ export function ProjectFileDoc({
   if (!projectDir || !relPath) return null
   return (
     <>
-      <MarkdownDoc filename={filename} value="" onOpen={() => setOpen(true)} />
+      <MarkdownDoc filename={filename} caption={caption} value="" onOpen={() => setOpen(true)} />
       {open && (
         <MarkdownPreviewDialog projectDir={projectDir} relPath={relPath} open onOpenChange={setOpen}
           reloadKey={reloadKey} missingAsEmpty={missingAsEmpty} source="document-card" onSaved={onSaved} />
