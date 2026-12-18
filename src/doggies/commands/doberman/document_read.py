@@ -162,14 +162,17 @@ def _excel(project: Path, target: Path, read_copy: Callable[[Path], dict | str])
     """Excel の写しを検査してから読む。読めなければ理由の名前と、記録に足す細目。"""
 
     def checked(copy: Path) -> dict | str:
-        return excel_cells.problem(copy) or read_copy(copy)
+        try:
+            return excel_cells.problem(copy) or read_copy(copy)
+        except OSError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- 壊れたブックは openpyxl・zipfile・XML で例外の型が違う（抜粋と同じ扱い）
+            raise _Unread("broken", error=type(exc).__name__) from exc
 
     try:
         return _on_copy(project, target, excerpt.XLSX_MAX_BYTES, checked), {}
     except _Unread as exc:
         return exc.problem, exc.details
-    except Exception as exc:  # noqa: BLE001 -- 壊れたブックは openpyxl・zipfile・XML で例外の型が違う（抜粋と同じ扱い）
-        return "broken", {"error": type(exc).__name__}
 
 
 def _unread(relative: str, problem: str) -> dict:
@@ -193,9 +196,9 @@ def _on_copy(project: Path, target: Path, max_bytes: int, read_copy: Callable[[P
                 if os.path.isdir(directory / target.name) and not os.path.islink(directory / target.name):
                     raise IsADirectoryError(target.name) from None
                 raise
-    except (FileNotFoundError, IsADirectoryError) as exc:
-        if isinstance(exc, IsADirectoryError):
-            raise
+    except IsADirectoryError:
+        raise
+    except FileNotFoundError as exc:
         raise _Unread("not_found") from exc
     except OSError as exc:
         if refusal(exc).reason == "unsafe_entry":

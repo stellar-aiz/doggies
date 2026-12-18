@@ -139,6 +139,8 @@ def test_ac2_paths_outside_the_project_and_links_are_rejected(tmp_path) -> None:
     outside.mkdir()
     _docx(outside / "client.docx")
     make_symlink(project / "2_Data/link.docx", outside / "client.docx")
+    _formula_book(outside / "calc.xlsx")
+    make_symlink(project / "2_Data/link.xlsx", outside / "calc.xlsx")
     make_dir_link(project / "linked", outside)
     os.link(outside / "client.docx", project / "2_Data/hard.docx")
     tools = DobermanTools(project)
@@ -163,6 +165,11 @@ def test_ac2_paths_outside_the_project_and_links_are_rejected(tmp_path) -> None:
         results = {path: tools.call("document_read", {"path": path}) for path in cases}
     assert {path: r.get("reason") for path, r in results.items()} == cases
     assert all("text" not in r for r in results.values())
+    for excel in ({"command": "sheets"}, {"sheet": "計算", "range": "A1"}):  # Excel の読み方でも同じ検査を通る
+        for path in ("2_Data/link.xlsx", "linked/calc.xlsx", "2_Data"):
+            refused = DobermanTools(project).call("document_read", {"path": path} | excel)
+            assert refused["reason"] in ("unsafe_entry", "excel_only") and not {"sheets", "cells"} & set(refused)
+            assert (refused["reason"] == "excel_only") == (path == "2_Data")
     report = inspect_run(project, log.dir)
     rejected = [e for e in report["events"] if e["event"] == "context_tool_rejected"]
     assert [(e["tool"], e["reason"]) for e in rejected] == [("document_read", reason) for reason in cases.values()]
