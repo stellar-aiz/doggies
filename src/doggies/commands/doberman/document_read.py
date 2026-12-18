@@ -11,6 +11,9 @@ Word・Excel・PowerPoint・PDF は Read では読めないので、巡回のタ
 実体を一時フォルダへ写してその写しを読む（検査の後に差し替えられても、檻の外や別のファイルを読まない）。入力の
 ファイルは変えない。
 
+読み方（抜粋・シートの一覧・範囲）はどれも、写しを受け取って同じ形（``Outcome``）を返す。ここは読み方を選び、
+写しを渡し、結果を 1 回記録するだけで、Excel の指定の検査と件数は ``excel_cells`` が持つ。
+
 記録: 場所か指定の誤りで拒んだら ``context_tool_rejected``（tool は ``document_read``、reason は理由の名前）。読んだら
 ``context_document_read`` に読み方（``operation``）・形式・結果と、抜粋なら字数・切り詰め・全体からの取り方、Excel の
 範囲なら頼まれたセル数・読んだセル数・式の数などの件数と最後まで読めたかを出す。本文・セルの値・式・シート名は記録しない。語彙の意味は
@@ -40,6 +43,8 @@ _EXCEL_ONLY = (
     "sheets・range と sheet・range・start・offset は Excel（.xlsx・.xlsm）だけで使えます。"
     "path だけで呼ぶと抜粋を読めます。"
 )
+#: 読み方が返す形: 会話に返す中身・記録する項目（中身は入れない）・読めなかった理由（読めたら ``None``）。
+Outcome = excel_cells.Outcome
 _T = TypeVar("_T")
 
 
@@ -70,113 +75,61 @@ def read(
     # sheet・range があれば範囲の読み取りとみなす（command の書き忘れを、欠けた指定の案内につなげる）
     operation = command or ("range" if sheet is not None or range is not None else "excerpt")
     try:
-        reader = _reader(target, operation, sheet, range, start, offset)
+        max_bytes, read_copy, unread = _reading(target, operation, sheet, range, start, offset)
     except excel_cells.Refused as exc:
         return _rejected(exc.reason, exc.message)
     started = time.monotonic()
     try:
-        return reader(project, target, path, started)
+        payload, fields, problem = _on_copy(project, target, max_bytes, read_copy)
+    except _Unread as exc:
+        payload, fields, problem = unread(exc)
     except IsADirectoryError:
         return _rejected("not_a_file")
     except (SessionLockError, records.JournalError, OSError):
-        # 読めた・読めなかったは reader が記録する。ここへ来るのは場所の検査で拒んだものだけ
+        # ここへ来るのは場所の検査で拒んだものだけ（読めなかった資料は ``_Unread``）
         return _rejected("unsafe_entry")
+    fields = {"format": "excel"} | fields
+    _log(relative=path, started=started, operation=operation, problem=problem, **fields)
+    result = {"ok": not problem, "path": path, "format": excerpt.FORMAT_LABELS[fields["format"]]}
+    return result | ({"reason": problem} if problem else payload)
 
 
-def _reader(
+def _reading(
     target: Path, operation: str, sheet: str | None, area: str | None, start: str | None, offset: int | None
-) -> Callable[[Path, Path, str, float], dict]:
-    """指定を確かめて、読む処理を返す。ファイルには触れない（誤った指定は開く前に断る）。"""
+) -> tuple[int, Callable[[Path], Outcome], Callable[[_Unread], Outcome]]:
+    """読み方を選ぶ: 写す前に断る大きさ・写しを読む処理・写しを作れなかったときの結果。ファイルには触れない。"""
     if operation not in COMMANDS:
         raise excel_cells.Refused("invalid_params", f"command は {'・'.join(COMMANDS)} のどれかです。")
-    excel_arguments = sheet is not None or area is not None or start is not None or offset is not None
     if operation == "excerpt":
-        if excel_arguments:
+        if sheet is not None or area is not None or start is not None or offset is not None:
             raise excel_cells.Refused("invalid_params", "抜粋（excerpt）は path だけで呼びます。")
-        return _excerpt
+        kind = excerpt.format_of(target.name)
+        return (
+            MAX_BYTES,
+            _excerpt,
+            lambda exc: _outcome(excerpt.Excerpt(kind, "", False, details=exc.details, problem=exc.problem)),
+        )
     if target.suffix.lower() not in excerpt.EXCEL_SUFFIXES:
         raise excel_cells.Refused("excel_only", _EXCEL_ONLY)
-    if operation == "sheets":
-        if sheet is not None or area is not None or start is not None or (offset or 0) < 0:
-            raise excel_cells.Refused(
-                "invalid_params", "sheets は path と、続きを読むときの offset（0 以上）だけで呼びます。"
-            )
-        return lambda *call: _sheets(*call, offset=offset or 0)
-    if offset is not None:
-        raise excel_cells.Refused("invalid_params", "offset は sheets だけで使います。")
-    if not sheet:
-        raise excel_cells.Refused(
-            "sheet_required", "sheet にシート名を指定します。シート名は command を sheets にして確かめられます。"
-        )
-    if not area:
-        raise excel_cells.Refused("range_required", excel_cells.RANGE_HELP)
-    found, first = excel_cells.parse_range(area, start)
-    return lambda *call: _range(*call, sheet=sheet, area=found, first=first)
+    read_copy, requested = excel_cells.reader(operation, sheet, area, start, offset)
+    return excerpt.XLSX_MAX_BYTES, read_copy, lambda exc: ({}, requested | exc.details, exc.problem)
 
 
-def _excerpt(project: Path, target: Path, relative: str, started: float) -> dict:
-    try:
-        found = _on_copy(project, target, MAX_BYTES, lambda copy: excerpt.excerpt(copy, images=False, whole=True))
-    except _Unread as exc:
-        found = excerpt.Excerpt(excerpt.format_of(target.name), "", False, details=exc.details, problem=exc.problem)
+def _excerpt(copy: Path) -> Outcome:
+    return _outcome(excerpt.excerpt(copy, images=False, whole=True))
+
+
+def _outcome(found: excerpt.Excerpt) -> Outcome:
+    """抜粋を、ほかの読み方と同じ形（会話に返す中身・記録する項目・読めなかった理由）にする。"""
     problem = found.problem or (None if found.text.strip() else "no_text")
-    _log(
-        relative,
-        started,
-        "excerpt",
-        found.format,
-        problem,
-        chars=len(found.text),
-        truncated=found.truncated,
-        basis=data_tag.basis_of(problem, found.truncated),
+    fields = {
+        "format": found.format,
+        "chars": len(found.text),
+        "truncated": found.truncated,
+        "basis": data_tag.basis_of(problem, found.truncated),
         **{key: found.details[key] for key in excerpt.LOGGED_DETAILS if key in found.details},
-    )
-    result = {"ok": not problem, "path": relative, "format": excerpt.FORMAT_LABELS[found.format]}
-    if problem:
-        return result | {"reason": problem}
-    return result | {"truncated": found.truncated, "details": found.details, "text": found.text}
-
-
-def _sheets(project: Path, target: Path, relative: str, started: float, *, offset: int) -> dict:
-    found, details = _excel(project, target, lambda copy: excel_cells.sheets(copy, offset))
-    if isinstance(found, str):
-        _log(relative, started, "sheets", "excel", found, **details)
-        return _unread(relative, found)
-    _log(relative, started, "sheets", "excel", None, offset=offset, sheets=len(found["sheets"]), total=found["total"])
-    return {"ok": True, "path": relative, "format": excerpt.FORMAT_LABELS["excel"]} | found
-
-
-def _range(
-    project: Path, target: Path, relative: str, started: float, *, sheet: str, area: excel_cells.Range, first: tuple
-) -> dict:
-    found, details = _excel(project, target, lambda copy: excel_cells.cells(copy, sheet, area, first))
-    if isinstance(found, str):
-        _log(relative, started, "range", "excel", found, cells_requested=area.cells, **details)
-        return _unread(relative, found)
-    counts = found.pop("counts")
-    _log(relative, started, "range", "excel", None, basis="read" if found["complete"] else "partial", **counts)
-    return {"ok": True, "path": relative, "format": excerpt.FORMAT_LABELS["excel"]} | found
-
-
-def _excel(project: Path, target: Path, read_copy: Callable[[Path], dict | str]) -> tuple[dict | str, dict]:
-    """Excel の写しを検査してから読む。読めなければ理由の名前と、記録に足す細目。"""
-
-    def checked(copy: Path) -> dict | str:
-        try:
-            return excel_cells.problem(copy) or read_copy(copy)
-        except OSError:
-            raise
-        except Exception as exc:  # noqa: BLE001 -- 壊れたブックは openpyxl・zipfile・XML で例外の型が違う（抜粋と同じ扱い）
-            raise _Unread("broken", error=type(exc).__name__) from exc
-
-    try:
-        return _on_copy(project, target, excerpt.XLSX_MAX_BYTES, checked), {}
-    except _Unread as exc:
-        return exc.problem, exc.details
-
-
-def _unread(relative: str, problem: str) -> dict:
-    return {"ok": False, "path": relative, "format": excerpt.FORMAT_LABELS["excel"], "reason": problem}
+    }
+    return {"truncated": found.truncated, "details": found.details, "text": found.text}, fields, problem
 
 
 def _on_copy(project: Path, target: Path, max_bytes: int, read_copy: Callable[[Path], _T]) -> _T:
@@ -218,7 +171,7 @@ def _on_copy(project: Path, target: Path, max_bytes: int, read_copy: Callable[[P
             raise _Unread("unreadable", error=type(exc).__name__) from exc
 
 
-def _log(relative: str, started: float, operation: str, kind: str, problem: str | None, **fields: object) -> None:
+def _log(*, relative: str, started: float, operation: str, problem: str | None, format: str, **fields: object) -> None:  # noqa: A002
     if (log := current_runlog()) is not None:
         log.event_sync(
             "context_document_read",
@@ -226,7 +179,7 @@ def _log(relative: str, started: float, operation: str, kind: str, problem: str 
             level="warning" if problem else "info",
             file=relative,
             operation=operation,
-            format=kind,
+            format=format,
             outcome=problem or "ok",
             **fields,
             elapsed_ms=int((time.monotonic() - started) * 1000),

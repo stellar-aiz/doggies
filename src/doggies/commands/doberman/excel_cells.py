@@ -13,13 +13,15 @@
   ``omitted`` と字数だけを返して次へ進む（そこで止まり続けない）
 - シートの一覧はブックの順に ``SHEETS_PAGE`` 件ずつ。続きがあれば ``next_offset``
 
-指定の誤り（``Refused``）と資料の状態（``problem``）を分ける。前者は呼び出し側が ``context_tool_rejected`` に、
+指定の検査（``reader``）から件数の集計までをここが持ち、読んだ結果は ``Outcome`` の形で返す。
+指定の誤り（``Refused``）と資料の状態（``Outcome`` の理由）を分ける。前者は呼び出し側が ``context_tool_rejected`` に、
 後者は ``context_document_read`` の ``outcome`` に残す。語彙の意味は ``doctor_data`` の docstring。
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -38,6 +40,10 @@ _CELL = re.compile(r"\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,6})\Z")
 RANGE_HELP = (
     "range は A1 形式の単一セル（例: C5）か矩形（例: A1:D20）で指定します。列全体・行全体・複数の範囲は使えません。"
 )
+
+
+#: 読み方が返す形: 会話に返す中身・記録する項目（中身は入れない）・読めなかった理由（読めたら ``None``）。
+Outcome = tuple[dict, dict, str | None]
 
 
 class Refused(Exception):
@@ -99,6 +105,46 @@ def parse_range(text: str, start: str | None = None) -> tuple[Range, tuple[int, 
     return found, first
 
 
+def reader(
+    command: str, sheet: str | None, area: str | None, start: str | None, offset: int | None
+) -> tuple[Callable[[Path], Outcome], dict]:
+    """指定を確かめて、写しを読む処理と、読めなくても記録する指定の件数を返す。ファイルには触れない。
+
+    ``command`` は ``sheets`` か ``range``。誤った指定は ``Refused``（開く前に断る）。
+    """
+    if command == "sheets":
+        if sheet is not None or area is not None or start is not None or (offset or 0) < 0:
+            raise Refused("invalid_params", "sheets は path と、続きを読むときの offset（0 以上）だけで呼びます。")
+        return _checked(lambda copy: sheets(copy, offset or 0), {}), {}
+    if offset is not None:
+        raise Refused("invalid_params", "offset は sheets だけで使います。")
+    if not sheet:
+        raise Refused(
+            "sheet_required", "sheet にシート名を指定します。シート名は command を sheets にして確かめられます。"
+        )
+    if not area:
+        raise Refused("range_required", RANGE_HELP)
+    found, first = parse_range(area, start)
+    requested = {"cells_requested": found.cells}
+    return _checked(lambda copy: cells(copy, sheet, found, first), requested), requested
+
+
+def _checked(read_copy: Callable[[Path], Outcome], requested: dict) -> Callable[[Path], Outcome]:
+    """開く前の検査をしてから読む。壊れたブックは資料の状態として返す。"""
+
+    def run(copy: Path) -> Outcome:
+        try:
+            if (found := problem(copy)) is not None:
+                return {}, requested, found
+            return read_copy(copy)
+        except OSError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- 壊れたブックは openpyxl・zipfile・XML で例外の型が違う（抜粋と同じ扱い）
+            return {}, requested | {"error": type(exc).__name__}, "broken"
+
+    return run
+
+
 def problem(path: Path) -> str | None:
     """開く前の検査（抜粋と同じ）。開けるなら ``None``。"""
     if path.stat().st_size > excerpt.XLSX_MAX_BYTES:
@@ -110,18 +156,19 @@ def problem(path: Path) -> str | None:
     return None
 
 
-def sheets(path: Path, offset: int) -> dict:
+def sheets(path: Path, offset: int) -> Outcome:
     """シート名をブックの順に ``SHEETS_PAGE`` 件。"""
     with excerpt._book(path) as book:
         names = list(book.sheetnames)
     page = names[offset : offset + SHEETS_PAGE]
     following = offset + len(page)
-    return {
+    payload = {
         "sheets": page,
         "total": len(names),
         "offset": offset,
         "next_offset": following if page and following < len(names) else None,
     }
+    return payload, {"offset": offset, "sheets": len(page), "total": len(names)}, None
 
 
 def _filled(path: Path, sheet: str, area: Range, *, formulas: bool) -> dict[tuple[int, int], tuple[object, bool]] | str:
@@ -172,17 +219,14 @@ def _entry(written: dict, saved: dict, row: int, col: int) -> tuple[dict, int]:
     return entry, size
 
 
-def cells(path: Path, sheet: str, area: Range, start: tuple[int, int]) -> dict | str:
-    """``start`` から行順・列順に、空でないセルの値と式。読めなければ理由の名前。
-
-    返す ``counts`` は記録用の件数（中身は入れない）。
-    """
+def cells(path: Path, sheet: str, area: Range, start: tuple[int, int]) -> Outcome:
+    """``start`` から行順・列順に、空でないセルの値と式。記録する項目は件数だけ（中身は入れない）。"""
     written = _filled(path, sheet, area, formulas=True)
     if isinstance(written, str):
-        return written
+        return {}, {"cells_requested": area.cells}, written
     saved = _filled(path, sheet, area, formulas=False)
     if isinstance(saved, str):
-        return saved
+        return {}, {"cells_requested": area.cells}, saved
     listed: list[dict] = []
     chars = 0
     last = following = None
@@ -210,15 +254,15 @@ def cells(path: Path, sheet: str, area: Range, start: tuple[int, int]) -> dict |
         "omitted": sum("omitted" in entry for entry in listed),
         "chars": chars,
     }
-    return {
+    payload = {
         "sheet": sheet,
         "range": str(area),
         "cells": listed,
         "read_through": _name(*last) if last else None,
         "complete": following is None,
         "next": _name(*following) if following else None,
-        "counts": counts,
     }
+    return payload, {"basis": "read" if following is None else "partial", **counts}, None
 
 
 def _between(area: Range, first: tuple[int, int], last: tuple[int, int]) -> int:
