@@ -421,7 +421,7 @@ def test_proposal_status_only_reads_context_and_ledger(project, monkeypatch):
     monkeypatch.setattr(sniff, "unconsidered", unexpected)
     monkeypatch.setattr(sniff, "list_indexes", unexpected)
     monkeypatch.setattr(maintenance, "read", unexpected)
-    monkeypatch.setattr(context_proposals, "start", unexpected)
+    monkeypatch.setattr(context_proposals, "plan", unexpected)
     result = CliRunner().invoke(cli, ["doberman", "context-proposal", "--status", str(project)])
     assert result.exit_code == 0, result.output
     envelope = json.loads(result.output)

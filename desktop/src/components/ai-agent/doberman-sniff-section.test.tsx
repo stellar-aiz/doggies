@@ -18,7 +18,7 @@ import type {
   DobermanContextStatus, DobermanPatrolAllPayload, DobermanPatrolAllResult, DobermanPatrolRun,
   DobermanSniffMaintenance, DobermanSniffTarget, DobermanTagProblems,
 } from "@/lib/doberman"
-import { DobermanIndexes, DobermanOrganizeStatus, DobermanPendingRequests, DobermanProposalCheck } from "./doberman-sniff-section"
+import { DobermanIndexes, DobermanKeyContextNotes, DobermanOrganizeStatus, DobermanPendingRequests } from "./doberman-sniff-section"
 import { HomeJob } from "./home-disclosure"
 
 type DueAnswer = { due: boolean; reason: string; last?: DobermanPatrolRun | null }
@@ -73,8 +73,6 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
     if (mock.stopRecorded instanceof Error) throw mock.stopRecorded
     return mock.stopRecorded
   },
-  // 手動の整備が 1 回判定する提案の要否（#249）。提案なしで答え、整備の終わりを本体だけで決める（#257）。
-  runDobermanContextProposalStart: async () => ({ status: "no_proposal", waiting: [] }),
   runDobermanRebuildIndexes: async () => {
     mock.rebuildCalls += 1
     if (mock.rebuildResults instanceof Error) throw mock.rebuildResults
@@ -120,7 +118,7 @@ function homeFixtureOf({ indexes = [], folders, rules }: {
 function DobermanSniffSection({ projectDir }: { projectDir: string }) {
   return <>
     <DobermanPendingRequests projectDir={projectDir} />
-    <HomeJob title={uiT("鍵となる文脈を最新にする")} intro=""><DobermanProposalCheck projectDir={projectDir} /></HomeJob>
+    <HomeJob title={uiT("鍵となる文脈を最新にする")} intro=""><DobermanKeyContextNotes projectDir={projectDir} /></HomeJob>
     <HomeJob title={uiT("フォルダを整える")} intro=""><DobermanOrganizeStatus projectDir={projectDir} /></HomeJob>
     <HomeJob title={uiT("索引を作る")} intro=""><DobermanIndexes projectDir={projectDir} /></HomeJob>
   </>
@@ -982,28 +980,27 @@ describe("直近の一括整備の結果（#235）", () => {
 
   // 主表示と主操作（#260）。主操作は塗りのボタンで、多くても 1 つ。
   const primary = () => screen.getAllByRole("button").filter(button => button.getAttribute("data-variant") === "default").map(button => button.textContent)
-  const waitingFor = (...kinds: ("proposal" | "tidy")[]) => kinds.map(kind => ({ kind, chat_key: `sk1-${kind}`, consent: kind === "proposal" ? "apply" as const : "reply" as const }))
+  const WAITING_TIDY = [{ kind: "tidy" as const, chat_key: "sk1-tidy", consent: "reply" as const }]
   const allDone = { minutes: done, work: done, data: done }
   /** 例外で出てよいのは「整備済み」を含まない主表示だけ。 */
   const headline = () => ["整備中", "停止中…", "確認待ち", "整備済み"].filter(text => screen.queryByText(text))
 
-  it("#317 整備中も両案を開け、完了後も総合判定は出さない", async () => {
+  it("#317 整備中も整理の案を開け、完了後も総合判定は出さない。更新案の確認・見送りは出さない（Issue #312 AC-5）", async () => {
     mock.due = { due: true, reason: "changed", last: runOf({ targets: allDone }) }
-    mock.homeFixture = { ...homeFixtureOf(), waiting: waitingFor("proposal", "tidy") }
+    mock.homeFixture = { ...homeFixtureOf(), waiting: WAITING_TIDY }
     mountArrived()
     await arrive()
-    expect(await screen.findByRole("button", { name: "提案を見る" })).toBeTruthy()
+    expect(await screen.findByRole("button", { name: "整理の提案を見る" })).toBeTruthy()
     expect(headline()).toEqual(["整備中"])
     expect(primary().filter(text => text !== "go-project" && text !== "go-other")).toEqual([])
-    expect(screen.queryByRole("button", { name: "提案を見送る" })).toBeNull()
+    for (const name of ["提案を見る", "提案を見送る", "提案を確認する"]) expect(screen.queryByRole("button", { name })).toBeNull()
+    expect(screen.getByText("議事録で確定した内容は、自動整備が反映します。ほかの変更は、会話で依頼すると内容を確認してから保存します。")).toBeTruthy()
     finishAuto(runOf({ targets: allDone }))
-    await waitFor(() => expect(primary()).toEqual(["提案を見る"]))
+    await waitFor(() => expect(primary()).toEqual(["整理の提案を見る"]))
     // 確認依頼は見出しより上に出て、赤文字の見出しだけで知らせる（Issue #329 AC-8）。
     expect(screen.getAllByRole("heading", { level: 3 })[0].textContent).toBe("確認依頼")
     expect(screen.getByText("確認依頼").className).toContain("text-destructive")
     expect(screen.getByRole("region", { name: "確認依頼" }).className).not.toMatch(/\b(border|bg-)/)
-    expect(primary()).toEqual(["提案を見る"])
-    expect(screen.getByRole("button", { name: "整理の提案を見る" })).toBeTruthy()
     expect((screen.getByRole("button", { name: "今すぐ整備する" }) as HTMLButtonElement).disabled).toBe(false)
     cleanup()
     mock.due = notDue(runOf({ targets: allDone }))
@@ -1055,10 +1052,10 @@ describe("直近の一括整備の結果（#235）", () => {
 
   it("#260 AC-3: 確認待ちと部分失敗が重なると、案を主操作にし、失敗の内訳も読める", async () => {
     mock.due = notDue(runOf())
-    mock.homeFixture = { ...homeFixtureOf(), waiting: waitingFor("proposal") }
+    mock.homeFixture = { ...homeFixtureOf(), waiting: WAITING_TIDY }
     mountArrived()
     await arrive()
-    await waitFor(() => expect(primary()).toEqual(["提案を見る"]))
+    await waitFor(() => expect(primary()).toEqual(["整理の提案を見る"]))
     expect(screen.getByText("整備しきれなかった対象があります: データ")).toBeTruthy()
     expect(within(targetRow(await lastGroup(), "データ")).getByText("記録上の失敗: 2 件（処理の回数で、ファイルの数とは限りません）")).toBeTruthy()
   })

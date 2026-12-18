@@ -17,9 +17,8 @@ import { ChangeNote, PreflightNote, StatusNote } from "@/components/ai-agent/sta
 import { ChatDeleteAction } from "@/components/ai-agent/chat-delete-action"
 import { ChatDeleteDialog } from "@/components/ai-agent/chat-delete-dialog"
 import { ProjectFileDoc } from "@/components/ai-agent/project-file-doc"
-import { useDobermanSituation } from "@/hooks/use-doberman-view"
 import { DobermanFreeUpDialog } from "@/components/ai-agent/doberman-free-up-dialog"
-import { DobermanIndexes, DobermanOrganizeStatus, DobermanPendingRequests, DobermanProposalCheck } from "@/components/ai-agent/doberman-sniff-section"
+import { DobermanIndexes, DobermanOrganizeStatus, DobermanPendingRequests, DobermanKeyContextNotes } from "@/components/ai-agent/doberman-sniff-section"
 import { HomeJob, HomeJobs } from "@/components/ai-agent/home-disclosure"
 import { ProjectMemorySection } from "@/components/ai-agent/project-memory-section"
 import { ThinkingIndicator } from "@/components/ai-agent/thinking-indicator"
@@ -32,7 +31,7 @@ import { pendingRequests, useDobermanChat, useSavedTurns, type DobermanTidyStatu
 import { useOptionalWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { useRegisterViewedWork } from "@/hooks/useCompletionNotifications"
 import { useStopOnEscape } from "@/hooks/use-stop-on-escape"
-import { jobRunning, proposalBusy, proposalRevisionOf, type DobermanTurn } from "@/lib/doberman-jobs"
+import { jobRunning, type DobermanTurn } from "@/lib/doberman-jobs"
 import type { DobermanKeyContextSize } from "@/lib/doberman"
 import { basename } from "@/lib/utils"
 import { importedPrompt, promptWithAttachments, splitAttachmentPrompt } from "@/lib/chat-attachments"
@@ -75,7 +74,7 @@ function ContextChangeNote({ label, changed }: { label: string; changed: boolean
 /**
  * 2 ファイルの合計の字数と、文字数上限（#3677）。会話の最初に犬が受け取る量を見せ、AI の挙動を理解できるようにする。
  * 数えるのは CLI（context-proposal --status・開いたときの判定、#237）。文字数上限を超えたら、開いたときにドーベルマンが整理の案を作り、整備の欄に出す（#3735）。
- * 作らなかったとき（返事済み・更新案を先に作った等）は、新しい会話の最初の返事で整理を提案する。
+ * 作らなかったとき（返事済み・自動反映が先だった等）は、新しい会話の最初の返事で整理を提案する。
  */
 function KeyContextSize({ size, tidy }: { size: DobermanKeyContextSize; tidy?: DobermanTidyStatus }) {
   useUiTranslation()
@@ -99,14 +98,12 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   useUiTranslation()
   const projectDir = useActiveProject()?.path
   const state = useDobermanChat()
-  const { jobs, selected, histories, drafts, pending, errors, keyContexts, proposalStatus, tidyStatus, refreshHistory, refreshContextStatus, newChat, select } = state
+  const { jobs, selected, histories, drafts, pending, errors, keyContexts, tidyStatus, refreshHistory, refreshContextStatus, newChat, select } = state
   // 保存済みのダイアログを再描画しても保存通知を繰り返さない。
   const onContextSaved = useCallback(() => {
     if (projectDir) refreshContextStatus(projectDir)
   }, [projectDir, refreshContextStatus])
   const key = projectDir ? selected[projectDir] : undefined
-  const proposal = projectDir ? proposalStatus[projectDir] : undefined
-  const proposalChatKey = proposal?.status === 'reply_pending' ? proposal.chatKey : undefined
   const keyContext = projectDir ? keyContexts[projectDir] : undefined
   const job = key ? jobs[key] : undefined
   const history = projectDir ? histories[projectDir] : undefined
@@ -136,7 +133,6 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   // 年月のまとまりの開閉。プロジェクトごとに画面を開いている間だけ覚える。既定は当月と日付不明だけを開く（#183）。
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
   // 一括整備が走っているか（到着時の自動整備 #3636 と「今すぐ整備する」の手動、#236）。終わったときのツリーの読み直しに使う（#3258）。
-  const situation = useDobermanSituation(projectDir)
   const patrolRunning = !!projectDir && !!state.autoPatrols[projectDir]
   const { paths: selectedPaths, toggle: togglePath, clear: clearPaths, refreshTree } = useSelectedPaths()
   const wasPatrolling = useRef(false)
@@ -167,7 +163,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
       turnKey: item.run_id, prompt: item.prompt, text: item.reply,
       startedAt: Date.parse(item.at), receivedAt: 0, sent: true, stopRequested: false,
       status: (item.outcome ?? 'completed') as DobermanTurn['status'],
-      result: { history_persisted: true, key_context_changed: item.key_context_changed, memory_changed: item.memory_changed, proposal_revision: item.proposal_revision },
+      result: { history_persisted: true, key_context_changed: item.key_context_changed, memory_changed: item.memory_changed },
     })
     for (const item of job?.turns ?? []) result.set(item.turnKey, item)
     // An unjournaled interrupted turn may exist only in the supervisor.
@@ -237,8 +233,6 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
     })
     return () => cancelAnimationFrame(frame)
   }, [turn?.receivedAt, turn?.turnKey])
-  // 提案のロックをほかの会話・見送りが使っている間だけ送らせない。下書き・閲覧と通常の会話は止めない（#260）。
-  const replyBlock = key ? situation.replyBlock(key, turns) : undefined
   const input = key ? drafts[key] ?? '' : ''
   // 添付の下書きは project と会話ごとに分ける（#3357）。
   const attachmentKey = `${projectDir ?? ''}::${key ?? ''}`
@@ -247,10 +241,9 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const savedAttachments = attachments.entries.flatMap(entry => entry.saved ? [entry.saved] : [])
   // 定型の依頼（更新案・再検討）はここから送る。右ツリーの選択も添付も混ぜない（#3357）。
   const submit = (text: string, reviewMinutes = false, preserveDraft = false, onSent?: () => void) => {
-    if (projectDir && key && text.trim() && !thinking && !working && !notResumable && bodyReady && !replyBlock) {
+    if (projectDir && key && text.trim() && !thinking && !working && !notResumable && bodyReady) {
       submittedConversation.current = conversationKey
-      const visibleRevision = proposalRevisionOf(turns) ?? (proposalChatKey === key ? "" : undefined)
-      void state.send(projectDir, key, text.trim(), reviewMinutes, preserveDraft, onSent, visibleRevision)
+      void state.send(projectDir, key, text.trim(), reviewMinutes, preserveDraft, onSent)
     }
   }
   // 入力欄からの送信だけが右ツリーの選択と取り込んだ添付を依頼文に組み込む。消すのは実際に送れたとき。
@@ -272,19 +265,18 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const currentMonth = monthKey(now.getFullYear(), now.getMonth() + 1)
   const { waiting, pinned, historyGroups } = useMemo(() => {
     const rows = new Map<string, Row>((conversations ?? []).map(c => [c.id, { key: c.id, title: c.title, running: false, deletable: true, startedAt: c.started_at }]))
-    // 案の無かった生成と、提案のロックを取れず始まらなかった生成（#259）の会話は一覧に出さない
-    for (const current of Object.values(jobs).filter(j => j.projectDir === projectDir && j.turns[0]?.result?.proposal_outcome !== 'no_change' && !proposalBusy(j.turns[0]))) rows.set(current.chatKey, { ...rows.get(current.chatKey), key: current.chatKey, title: current.title || rows.get(current.chatKey)?.title || (current.turns[0] && splitAttachmentPrompt(current.turns[0].prompt).text) || uiT('新しい会話'), running: jobRunning(current), deletable: true })
+    for (const current of Object.values(jobs).filter(j => j.projectDir === projectDir)) rows.set(current.chatKey, { ...rows.get(current.chatKey), key: current.chatKey, title: current.title || rows.get(current.chatKey)?.title || (current.turns[0] && splitAttachmentPrompt(current.turns[0].prompt).text) || uiT('新しい会話'), running: jobRunning(current), deletable: true })
     // 送信準備中で job がまだ無い会話も一覧に残し、戻った後でも開き直せるようにする（#3384）。
     for (const [pendingKey, dir] of Object.entries(pending)) if (dir === projectDir && !rows.has(pendingKey)) rows.set(pendingKey, { key: pendingKey, title: uiT('会話を準備中…'), running: true, deletable: false })
     if (key && !rows.has(key)) rows.set(key, { key, title: uiT('新しい会話'), running: false, deletable: false })
-    // 実行中・返事待ち（更新案と整理の提案）・保存前の会話は、年月にかかわらず上に 1 度だけ出す。状態が解けたら開始月へ戻る。
-    const waiting = new Set(pendingRequests(proposal, tidy).map(request => request.chatKey))
+    // 実行中・返事待ち（整理の提案）・保存前の会話は、年月にかかわらず上に 1 度だけ出す。状態が解けたら開始月へ戻る。
+    const waiting = new Set(pendingRequests(tidy).map(request => request.chatKey))
     const pinned: Row[] = []
     const rest: Row[] = []
     for (const row of rows.values()) (row.running || !!pending[row.key] || waiting.has(row.key) || !row.startedAt ? pinned : rest).push(row)
     const [year, month] = currentMonth.split("-").map(Number)
     return { waiting, pinned, historyGroups: groupByStartMonth(rest, row => row.startedAt ?? "", new Date(year, month - 1, 1)) }
-  }, [conversations, jobs, pending, key, projectDir, proposal, tidy, currentMonth])
+  }, [conversations, jobs, pending, key, projectDir, tidy, currentMonth])
   const groupKey = (group: string) => `${projectDir ?? ""}::${group}`
   // 畳んだまとまりの行は作らない（開いたときだけ描く）。
   const groupProps = (group: string) => {
@@ -370,7 +362,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
                 onSaved={counted ? onContextSaved : undefined} />)}
             </div>
             {keyContext && <KeyContextSize size={keyContext} tidy={tidyStatus?.[projectDir]} />}
-            <DobermanProposalCheck projectDir={projectDir} />
+            <DobermanKeyContextNotes projectDir={projectDir} />
             <ProjectMemorySection projectDir={projectDir} reloadKey={thinking} />
           </HomeJob>
           <HomeJob title={uiT("フォルダを整える")} intro={uiT("議事録・作業・データを決まった場所にしまい、タグを補います。")}>
@@ -408,8 +400,6 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         {thinking && turns.length === 0 && <ThinkingIndicator activity={turn?.stopRequested ? uiT('停止中…') : turn?.activity?.input_hint || turn?.activity?.tool} startedAt={turn?.startedAt} />}
         {(job?.connection === 'starting' || (working && (!job || closed))) && <StatusNote tone="muted" role="status">{uiT('会話を準備中…')}</StatusNote>}
         {job?.connection === 'closing' && <StatusNote tone="muted" role="status">{uiT('会話の終了を確認中…')}</StatusNote>}
-        {/* 返信が提案のロックを取れず始まらなかった（#259）。未送信の行は出さないので理由と次の操作をここで示す。入力は欄に戻る */}
-        {proposalBusy(turn) && <StatusNote tone="caution" role="status">{uiT('提案を作成・修正中のため返信を開始できませんでした。終了後に最新案と入力を確認して再送してください。')}</StatusNote>}
         {(job?.error || (key && errors[key]) || errors.transport) && <StatusNote tone="error">{job?.error || (key && errors[key]) || errors.transport}</StatusNote>}
         {notResumable && <p role="alert">{uiT('この会話を再開できません')}: {saved.resume_reason}</p>}
       </div></ScrollViewport>
@@ -421,14 +411,11 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           onStop={stop}
           onPaste={event => pasteAttachments(event, attachments.addFiles)}
           header={<>
-            {replyBlock && <StatusNote tone="muted" role="status" className="px-3 pt-1 pb-2">{replyBlock === 'dismissing'
-          ? uiT('提案を見送り中です。終わってから送信してください。入力は残ります。')
-          : uiT('ドーベルマンが提案を作成・修正中です。終わってから送信してください。入力は残ります。')}</StatusNote>}
             {selectedPaths.length > 0 && <SelectedPathChips paths={selectedPaths} onRemove={togglePath} removeLabel="添付から外す" className="px-3 pt-1 pb-2" />}
             <ChatAttachmentChips controls={attachments} />
           </>}
           leading={<ChatAttachmentPicker controls={attachments} />}
-          sendDisabled={(!input.trim() && savedAttachments.length === 0) || attachments.unready || !projectDir || working || notResumable || !bodyReady || !!replyBlock || (!closed && job?.canSend === false) || job?.connection === 'closing'} />
+          sendDisabled={(!input.trim() && savedAttachments.length === 0) || attachments.unready || !projectDir || working || notResumable || !bodyReady || (!closed && job?.canSend === false) || job?.connection === 'closing'} />
         </ChatAttachmentDropZone>
       </div></div>
     </div>

@@ -115,8 +115,9 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 ``patrol_due_checked`` の ``checked_at``（直近の正常な確認の日時。無ければ null）にだけ残す（#248）。要約では
 ``checked_age_s`` と run の時刻で読む（``settled`` は #248 より前の run だけが持つ、片付いた確認の日時を送ったか）。
 ``previous_settled`` が true なら、直近の確認は変更ありだが、その ``check_id`` を受け取った自動整備が全対象を
-正常に終えたので省いた（#238）。提案の判定（#249）は ``proposal``（調べ直した run だけ）と
-``unlaunched``（始まっていない会話。あれば 60 分以内でも調べ直す）で読む（``patrol_all.CHECK_DIAGNOSTICS``）。
+正常に終えたので省いた（#238）。キーコンテクストの判定（#249、Issue #312）は ``context``（調べ直した run だけ。
+自動反映が要れば ``due``）と ``unlaunched``（要ると判定したのに始まっていない処理 ``reflect``・``tidy``。あれば
+60 分以内でも調べ直す）で読む（``patrol_all.CHECK_DIAGNOSTICS``）。
 自動整備の ``patrol_check_settled`` は片付けを記録したか（``settled``）と、しなかった理由を出す（理由の一覧は
 ``patrol_all.CHECK_DIAGNOSTICS``）。記録しなければ次の到達は従来どおり調べ直す。手動の ``--all`` は記録しない。
 ``patrol_check_unreadable`` は記録が読めない（``invalid_shape``・未来の時刻の ``future``・例外の型）ので未確認とした。
@@ -131,9 +132,9 @@ Codex を起動するときに切った機能（``codex_features_disabled``、#3
 提供元の混雑で落ちた 1 件は理由 ``provider_rate_limited`` で出る。
 Desktop の自動整備は applog の ``[doberman-auto-patrol]``（doctor は読まない。末尾に ``project=``）。``arrived``・
 ``due due=… reason=… check_id=… last=<id>|none``・``due_failed``・``started trigger=…``・``finished outcome=…``・
-``stop_recorded``・``stop_record_failed``・``stop_chat_failed``・``context_proposal …``（#315: PROPOSAL_DIAGNOSTICS）
-・``*_start_failed``。1 回の整備（#257）は ``run_finished outcome=done|idle|failed|stopped|not_started tasks=…
-failed=… not_started=…``（#259: 提案のロックで始まらなかった生成。成否に数えない。CLI は ``context_proposal_busy``）。
+``stop_recorded``・``stop_record_failed``・``stop_chat_failed``・``context status=due|none|failed``（キーコンテクストの
+判定。``due`` ならフォルダの整備が要らなくても本体を起動する、Issue #312）・``*_start_failed``。1 回の整備（#257）は
+``run_finished outcome=done|idle|failed|stopped tasks=… failed=…``。
 重ねた到達・手動は ``skipped=busy [reason=checking|running]``、重ねた判定の 2 つ目の会話は ``*_start skipped=running``、
 停止は ``stop_requested``、後続は ``skipped=stopped``。
 Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[doberman-history]``（#189。末尾に ``project=``）。
@@ -142,17 +143,16 @@ Desktop の会話一覧（``list-chats``）の取得判断は applog の ``[dobe
 ``failed detail=…``・``row_advanced added=…``（閉じた会話の保存済みのターンを一覧の行へ足した。次に選ぶと本文だけ
 読み直す）。同じ起動中のタブ切替では取り直さないので、一覧が古いと言われたら ``reused`` と最後の ``started`` を見る。
 字数と返事待ちの照会は context-proposal-status の key_context_size と applog の [doberman-context-status]。
-started gen=…、completed gen=… duration_ms=…、failed gen=… detail=…、stale gen=… latest=…（後の照会や
-提案の公開・解決で不採用）。[doberman-sniff]・arrival_sniff は #237 より前の記録。
+started gen=…、completed gen=… duration_ms=…、failed gen=… detail=…、stale gen=… latest=…（後の照会で不採用）。
+[doberman-sniff]・arrival_sniff は #237 より前の記録。
 
-整備カードの「提案を見送る」（Issue #120、``doberman context-proposal --dismiss``）は、実行の種類
-``context-proposal-dismiss`` として読む。会話も LLM も使わない。``context_proposal_dismiss`` の ``outcome`` が結果で、
-``dismissed``（見送った。同じ run に ``context_proposal_finished`` の ``outcome: dismissed`` も残る）・
-``revision_mismatch``（カードが表示していた案の版 ``revision`` と台帳の版 ``current_revision`` が違う。別の画面で案が
-差し替わった）・``not_pending``（返事待ちの案が無いか、別の会話の案。見送り済みの再送もこれ）・``busy``（生成・修正中で
-提案のロックを取れなかった）。``dismissed`` 以外は台帳を変えない。どれも利用者の操作の行き違いなので失敗に数えない。
-``revision`` が空文字なら、カードは版の無い旧形式の案を表示していた。照合は会話の「見送る」と同じで、台帳の案に版が
-あるときだけ一致を求める。
+キーコンテクストの自動反映（Issue #312）: 自動整備（``patrol --auto``）が議事録で確定した事実だけを ``charter.md``・
+``stakeholders.md`` へ書く（返事を待たず、会話も作らない）。値の意味は ``PROPOSAL_DIAGNOSTICS``・``CHECK_DIAGNOSTICS``。
+- 要否は ``patrol-due`` の ``context_reflect_check``、実行は ``patrol-all`` の host の ``patrol_context_reflect``
+- 結果は子（``target`` が ``context``）の ``context_reflect_finished`` と文書ごとの ``context_reflect_file``（行数だけ）
+- ``context_reflect_failed``・``conflict``・``minutes_changed`` は議事録を判断済みにせず、次の確認が調べ直す
+- 「反映されない」は、AI の見送り（``no_change``。会話で相談する）か、当日停止・無効・60 分以内で未判定かを見る
+- ``context_proposal_retired`` は Issue #312 より前の返事待ちの案を捨てた記録（反映しない。会話の履歴は残る）
 
 語彙を足したら ``_VOCABULARY`` に行を足す（憲章 5）。
 """

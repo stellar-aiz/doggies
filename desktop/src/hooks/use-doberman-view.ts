@@ -1,11 +1,9 @@
 import { useCallback, useRef, useState } from "react"
-import type { DobermanKeyContextSize, DobermanContextStatus, DobermanProposalCheck, DobermanProposalLedger } from "@/lib/doberman"
-import { jobRunning, proposalRevisionOf, type DobermanJob, type DobermanTurn } from "@/lib/doberman-jobs"
+import type { DobermanKeyContextSize, DobermanContextStatus, DobermanProposalLedger } from "@/lib/doberman"
 import { pendingRequests, useDobermanChat, type DobermanChatContextType, type DobermanPendingRequest } from "@/hooks/useDobermanChat"
 
 /**
- * 案件ごとの番号は、整備欄の読み取りを始めたときと、更新案の公開・解決を画面が知ったときに進める。古い応答の扱いは
- * 応答の種類で違う。
+ * 案件ごとの番号は、整備欄の読み取りを始めたときに進める。古い応答の扱いは応答の種類で違う。
  * - 整備欄の読み取り: 古い応答は全体を捨てる。最新でも返事待ちが `null`（台帳が無い）なら、今の返事待ちを保つ。
  * - 開いたときの判定: 古い応答からは台帳と字数を採らない（判定の状態と整理の会話の開始は呼び出し元が続ける）。
  */
@@ -38,95 +36,35 @@ export function useDobermanView() {
     putKeyContext(dir, keyContext)
     return true
   }, [putKeyContext])
-  /** 更新案を公開したと画面が知った。読み直しを待たずに返事待ちへ載せる。 */
-  const proposalPublished = useCallback((dir: string, chatKey: string, revision?: string) => {
-    advance(dir)
-    setLedgers(prev => {
-      const waiting = (prev[dir]?.waiting ?? []).filter(row => row.kind !== "proposal")
-      return { ...prev, [dir]: { waiting: [...waiting, { kind: "proposal", chat_key: chatKey, consent: "apply", revision }] } }
-    })
-  }, [advance])
-  /** 更新案が返事で終わった（反映・見送り）と画面が知った。読み直しを待たずに返事待ちから外す。 */
-  const proposalResolved = useCallback((dir: string) => {
-    advance(dir)
-    setLedgers(prev => {
-      const ledger = prev[dir]
-      if (!ledger) return prev
-      return { ...prev, [dir]: { ...ledger, waiting: ledger.waiting.filter(row => row.kind !== "proposal") } }
-    })
-  }, [advance])
 
-  return { keyContexts, ledgers, latest, readStarted, readFinished, checkStarted, checkFinished, proposalPublished, proposalResolved }
+  return { keyContexts, ledgers, latest, readStarted, readFinished, checkStarted, checkFinished }
 }
 
-/** 提案のロックを使っている処理。working は案の作成・修正（返信の処理）、dismissing は見送り。 */
-type DobermanProposalBlock = "working" | "dismissing"
-
-export type DobermanProposalNote = "tidying" | "tidy_failed" | "tidy_stopped" | "none" | Exclude<DobermanProposalCheck, "no_proposal">
+/** 整理案の作成の案内。返事待ちの案は requests が示すので含めない。 */
+export type DobermanTidyNote = "tidying" | "tidy_failed" | "tidy_stopped"
 
 /**
- * 案件の今の状況と、できる操作（#260）。整備欄と提案チャットはどちらもこれを読み、画面では判断し直さない。
- * 保存する状態ではなく、実行中の整備・直近の記録・台帳・会話の job から毎回導出する。
+ * 案件の今の状況（#260）。整備欄はこれを読み、画面では判断し直さない。保存する状態ではなく、台帳と会話の job から毎回
+ * 導出する。議事録で確定した事実は自動整備が反映するので、返事を待つのは整理の提案だけ（Issue #312）。
  */
 export type DobermanSituation = {
   /** 返事待ちの案。先頭が主操作の相手。 */
   requests: DobermanPendingRequest[]
-  /**
-   * 提案の判定と作成の案内（整理案 → 更新案の順）。返事待ちの案は requests が示すので含めない。none（案なし）は、判定がそう答え、ほかの案も
-   * 到達時の問い合わせも残っていないときだけ。
-   */
-  proposalNotes: DobermanProposalNote[]
-  /**
-   * 「提案を確認する」を押せるか（Issue #315）。到達時の問い合わせ中・提案の判定中・案の作成中・返事待ちの案があるときは
-   * 押せない（返事待ちがあれば CLI は新しい案を作らない）。資料の整備中かは見ない。
-   */
-  canCheckProposals: boolean
-  /** 更新案を見送れない理由。 */
-  dismissBlock?: DobermanProposalBlock
-  /** この会話から送れない理由。提案の会話が、ほかの会話・見送りとロックを取り合うときだけ（通常の会話は止めない）。 */
-  replyBlock: (chatKey: string, turns: readonly DobermanTurn[]) => DobermanProposalBlock | undefined
+  tidyNotes: DobermanTidyNote[]
 }
 
-type SituationFacts = Pick<DobermanChatContextType,
-  "jobs" | "pending" | "generating" | "dismissing" | "proposalStatus" | "tidyStatus" | "lastPatrols">
+type SituationFacts = Pick<DobermanChatContextType, "tidyStatus">
 
 export function situationOf(facts: SituationFacts, dir: string): DobermanSituation {
-  const proposal = facts.proposalStatus[dir]
   const tidy = facts.tidyStatus[dir]
-  const last = facts.lastPatrols[dir]
-  const requests = pendingRequests(proposal, tidy)
-  const checking = last?.checking === true
-
-  const pendingKey = proposal?.status === "reply_pending" ? proposal.chatKey : undefined
-  const isProposalChat = (chatKey: string, turns: readonly DobermanTurn[]) =>
-    chatKey === pendingKey || proposalRevisionOf(turns) !== undefined
-  const replying = (job: DobermanJob) => job.projectDir === dir && jobRunning(job) && isProposalChat(job.chatKey, job.turns)
-  const worker = facts.generating[dir]?.proposal
-    ?? (pendingKey && facts.pending[pendingKey] ? pendingKey : Object.values(facts.jobs).find(replying)?.chatKey)
-  const dismissBlock = facts.dismissing[dir] ? "dismissing" : worker ? "working" : undefined
-
-  const proposalNotes: DobermanProposalNote[] = []
-  if (tidy?.status === "checking") proposalNotes.push("tidying")
-  else {
-    if (tidy?.status === "failed") proposalNotes.push("tidy_failed")
-    if (tidy?.status === "stopped") proposalNotes.push("tidy_stopped")
-    if (proposal?.status === "no_proposal") {
-      if (!tidy && !checking && !last?.failed && !last?.ended) proposalNotes.push("none")
-    } else if (proposal && proposal.status !== "reply_pending") proposalNotes.push(proposal.status)
-  }
-  return {
-    requests,
-    proposalNotes,
-    canCheckProposals: !checking && requests.length === 0 && proposal?.status !== "checking" && tidy?.status !== "checking",
-    dismissBlock,
-    replyBlock: (chatKey, turns) => {
-      const ownReply = dismissBlock === "working" && worker === chatKey // 自分の処理は入力欄の実行中が示す
-      return !ownReply && isProposalChat(chatKey, turns) ? dismissBlock : undefined
-    },
-  }
+  const tidyNotes: DobermanTidyNote[] = []
+  if (tidy?.status === "checking") tidyNotes.push("tidying")
+  if (tidy?.status === "failed") tidyNotes.push("tidy_failed")
+  if (tidy?.status === "stopped") tidyNotes.push("tidy_stopped")
+  return { requests: pendingRequests(tidy), tidyNotes }
 }
 
-/** 整備欄と提案チャットが共有する、案件の今の状況（#260）。 */
+/** 整備欄が読む、案件の今の状況（#260）。 */
 export function useDobermanSituation(projectDir: string | undefined): DobermanSituation {
   return situationOf(useDobermanChat(), projectDir ?? "")
 }

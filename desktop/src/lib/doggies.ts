@@ -302,11 +302,8 @@ export type DoggiesEnvelope =
   // doberman context-proposal --status（整備欄の読み取り。資料を数えず LLM も使わない、#237）。表示のための sniff は起動しない。
   | { event: 'context_proposal_status'; ts: string; level: 'info'; stage: null; payload: import('./doberman').DobermanContextStatus }
   // doberman patrol --due・--all・--stopped（#3489）: 時期の判定・自動整備の終わり（未了なら level は error）・利用者の停止の記録。
-  | { event: 'context_proposal_started'; ts: string; level: 'info'; stage: null; payload: import("./doberman").DobermanProposalStart }
-  // doberman context-proposal --dismiss（Issue #120）: 整備カードの「提案を見送る」の結果。
-  | { event: 'context_proposal_dismissed'; ts: string; level: 'info'; stage: null; payload: import("./doberman").DobermanProposalDismiss }
   // last は台帳の直近の一括整備の記録で、patrol_all_completed の本体と同じ形（台帳が無ければ null、#233）。
-  | { event: 'patrol_due'; ts: string; level: 'info'; stage: null; payload: { due: boolean; reason: string; check_id?: string; last?: import('./doberman').DobermanPatrolRun | null; proposal?: import('./doberman').DobermanProposalStart } }
+  | { event: 'patrol_due'; ts: string; level: 'info'; stage: null; payload: { due: boolean; reason: string; check_id?: string; last?: import('./doberman').DobermanPatrolRun | null; context?: import('./doberman').DobermanContextCheck } }
   | { event: 'patrol_all_completed'; ts: string; level: 'info' | 'error'; stage: null; payload: import('./doberman').DobermanPatrolAllPayload }
   | { event: 'patrol_stopped'; ts: string; level: 'info'; stage: null; payload: { recorded: boolean } }
   | { event: 'orgs_listed'; ts: string; level: 'info'; stage: null; payload: { orgs: DoggiesOrg[] } }

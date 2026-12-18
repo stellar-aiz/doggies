@@ -170,6 +170,12 @@ LLM_ENTRYPOINTS: dict[str, Entrypoint] = {
         "呼ばれ、``run_reframe`` が ``reexec_confined`` で再実行した子の中でしか走らない。ツールを持たない "
         "stage で、本体ターンの**前**に束ごとの CLI を並列に立てる",
     ),
+    "doberman/context_reflect.py": Entrypoint(
+        "always",
+        "キーコンテクストの自動反映（Issue #312）。``run_child`` は ``patrol --all-target context`` からだけ呼ばれ、"
+        "``patrol_all.run_all`` の自動整備が ``reexec_confined`` で再実行した子の中でしか走らない。AI に渡す道具は"
+        "基本文脈・経緯・議事録の 3 つで、案を預けるだけ。保存は機械が版を照合して行う",
+    ),
     "doberman/minutes_tags.py": Entrypoint(
         "always",
         "議事録のメタデータの補完（#3206）。``run_tags`` は ``run_patrol`` を入口とするコマンド（``patrol``・``tag``）"

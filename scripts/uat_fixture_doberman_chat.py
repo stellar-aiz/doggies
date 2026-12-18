@@ -65,7 +65,7 @@ def _seed_patrol_failure(project: Path) -> None:
 
 
 def _seed_tidy_request(project: Path) -> None:
-    # #317 更新案・整理案が同時に返事待ちになった案件を再現する。
+    # 整理案が返事待ちになった案件を再現する（#317）。
     tidy = f"sk1-{'b' * 32}"
     records.write(
         project,
@@ -117,15 +117,30 @@ def _seed_on_demand(home: Path, projects: list[dict]) -> str:
     }.items():
         (project / path).parent.mkdir(parents=True, exist_ok=True)
         (project / path).write_text(text, encoding="utf-8")
-    context_proposals.start(project)
+    context_proposals.plan(project)
     _seed_tidy_request(project)
     return str(project)
 
 
+_FILLED_CONTEXT = {
+    "charter.md": "# 相談受付の改善\n- 納期: 3月末\n- 体制は週次の定例で確認する。\n",
+    "stakeholders.md": "# 関係者\n- 窓口: 架空の担当者\n",
+}
+
+
 def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
+    """キーコンテクストの自動反映（Issue #312）と整理の提案を確かめる案件。すべて架空の内容。
+
+    - ``first``: 議事録だけがあり、基本文脈は未作成（既存の議事録から作る）
+    - ``due``: 基本文脈に本文があり、判断していない議事録が 1 件ある（納期は検討中・担当者は決定）
+    - ``pending``・``both``・``disabled``・``stopped_today``・``recently_checked``: Issue #312 より前の版が残した
+      返事待ちの更新案（``both`` は整理案も）がある。古い案は反映せず、新着の議事録だけを対象にする
+    - ``tidy``: 文字数上限を超える基本文脈で、新しい議事録は無い
+    - ``failure``: 直近の一括整備に失敗が残っている（自動整備は無効）
+    """
     scenarios = {}
     restore = ("disabled", "stopped_today", "recently_checked")
-    for scenario in ("first", "due", "pending", "both", "failure", "exhausted", "tidy", *restore):
+    for scenario in ("first", "due", "pending", "both", "failure", "tidy", *restore):
         name = f"key-context-{scenario}"
         project = home / "projects" / name
         folder = project / MINUTES_RELDIR
@@ -138,10 +153,13 @@ def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
         if scenario == "failure":
             _seed_patrol_failure(project)
             continue
-        (folder / "20261024_0900_existing.md").write_text("# 既存の定例会\n現行方針を確認した。\n", encoding="utf-8")
+        existing = "# 既存の定例会\n現行方針を確認した。\n"
+        if scenario == "first":
+            existing = "# キックオフ\n相談受付の待ち時間を減らすことを目的とすると決定した。\n"
+        (folder / "20261024_0900_existing.md").write_text(existing, encoding="utf-8")
+        context = project / "0_KeyContext"
         if scenario == "tidy":
             # 線（5,000 字）を超える基本文脈で、新しい議事録はない。開くと整理の提案が作られる（#3735）
-            context = project / "0_KeyContext"
             context.mkdir()
             progress = "\n".join(
                 f"- 第 {week} 週の検証の進捗を記録した。対象の画面と結果を確認した。" for week in range(1, 201)
@@ -154,16 +172,18 @@ def _seed_context_checks(home: Path, projects: list[dict]) -> dict[str, str]:
             continue
         if scenario == "first":
             continue
-        context_proposals.start(project)
-        (folder / "20261109_1000_new.md").write_text(
-            "# 新着の議事録\n相談受付を改善する方針を決めた。\n", encoding="utf-8"
-        )
-        if scenario == "exhausted":
-            for _ in range(2):
-                context_proposals.begin_generation(project, context_proposals.start(project)["chat_key"])
-        elif scenario in ("pending", "both", *restore):
-            _seed_update_request(project, with_tidy=scenario == "both")
+        context.mkdir()
+        for file, text in _FILLED_CONTEXT.items():
+            (context / file).write_text(text, encoding="utf-8")
+        if scenario == "due":
+            context_proposals.plan(project)  # 既存の議事録を判断済みの基準にする
+        else:
+            _seed_legacy_update_request(project, with_tidy=scenario == "both")
             _seed_skipped_check(project, scenario)
+        (folder / "20261109_1000_new.md").write_text(
+            "# 新着の議事録\n納期を6月末へ延ばす案を検討した（結論は次回）。\n田中氏が担当に就くことを決定した。\n",
+            encoding="utf-8",
+        )
     return scenarios
 
 
@@ -185,12 +205,31 @@ def _seed_skipped_check(project: Path, reason: str) -> None:
     path.write_text(json.dumps(document) + "\n", encoding="utf-8")
 
 
-def _seed_update_request(project: Path, *, with_tidy: bool) -> None:
-    key = context_proposals.start(project)["chat_key"]
-    targets = context_proposals.begin_generation(project, key)
+def _seed_legacy_update_request(project: Path, *, with_tidy: bool) -> None:
+    """Issue #312 より前の版が残した、返事待ちの更新案（台帳・会話・発言の記録）を再現する。
+
+    今の doggies はこの形を作らないので、当時の台帳の形をそのまま書く。古い案の対象は既存の議事録で、案の全文は
+    今の本文と違う（反映されたら見分けられる）。
+    """
+    key, turn = f"sk1-{'a' * 32}", f"tk1-{'a' * 32}"
+    [old] = context_proposals.minutes_ledger.current_bodies(project)
     before = context_files.operate(project, command="read", path="charter.md")
-    context_proposals.stage(project, key, "charter.md", before["version"], "# 方針\n相談受付を改善する。\n")
-    revision = context_proposals.revision(project, key, f"tk1-{'a' * 32}")
+    change = {"expected": before["version"], "text": "# 方針\n古い更新案の全文（反映しない）。\n"}
+    state = {
+        "considered": {},
+        "pending": {
+            "chat_key": key,
+            "minutes": [{"path": old.path, "sha256": old.sha256, "kind": "new"}],
+            "changes": {"charter.md": change},
+            "history": None,
+            "turn_key": turn,
+        },
+        "chats": {key: {"changes": {}, "history": None, "no_change": False, "stage_failed": False}},
+        "arrivals": {"proposal": {"chat_key": key, "launched": True}},
+    }
+    path = project / context_proposals.DIRECTORY / context_proposals.NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, ensure_ascii=False) + "\n", encoding="utf-8")
     records.write(
         project,
         {
@@ -199,23 +238,24 @@ def _seed_update_request(project: Path, *, with_tidy: bool) -> None:
             "backend": "claude",
             "session_id": None,
             "sent": False,
-            "title": context_proposals.TITLE,
+            "title": "議事録からの更新案",
         },
     )
     journal.write_turn(
         project,
-        revision.turn_key,
+        turn,
         {
             "at": journal.now(),
             "author": "fixture",
-            "prompt": context_proposals.PROMPT,
+            "prompt": "未確認の議事録から、基本文脈の更新案を作ってください。",
             "session_key": key,
             "outcome": "completed",
-            "proposal_revision": revision.turn_key,
+            "proposal_revision": turn,
+            "key_context_changed": False,
+            "memory_changed": False,
         },
-        "議事録に基づく更新案です。" + revision.preview,
+        "議事録に基づく更新案です。\n\n## charter.md\n# 方針\n古い更新案の全文（反映しない）。\n",
     )
-    context_proposals.publish(project, key, targets, revision)
     if with_tidy:
         _seed_tidy_request(project)
 

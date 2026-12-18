@@ -53,7 +53,7 @@ project からの相対パス（``file``）・形式・結果（``outcome``: ``o
 （``total``）、文字数上限（``limit``。以前の RunLog は ``line``）、上限との関係（``state``: ``over``・``within``）、
 読めなかったファイル（``unreadable``。合計に含めず、名前だけ残す）を出す。会話では毎ターン残り、
 最初のターンか（``turn``: ``first``・``continued``）と、整理の手順を前置したか
-（``procedure``: ``tidy``・``none``。自動の更新案では常に ``none``）も出す。
+（``procedure``: ``tidy``・``none``）も出す。
 ``sniff`` でも同じ名前で残る（``turn``・``procedure`` は無い）。上限を超えても書き込みは拒まないので、失敗に数えない。
 
 標準の MAINTENANCE.md を置く ``maintenance-init``（#9、実行の種類も同じ名前）は、置いた対象を ``maintenance_seeded``

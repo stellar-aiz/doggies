@@ -114,8 +114,6 @@ const ONE_SHOT_HELPERS = [
   "runDobermanRebuildIndexes", // Promise<DobermanIndexRebuild[]>（doberman patrol --index: 索引だけを作り直す。LLM 不使用。Issue #329・Issue #335）
   "runDobermanListChats", // Promise<DobermanHistory>（保存済み会話の一覧。本文なし。LLM 不使用。#2633・#183）
   "runDobermanChatTurns", // Promise<DobermanSavedTurn[]>（1 会話の保存済み本文。LLM 不使用。#183）
-  "runDobermanContextProposalStart", // プロジェクトを開いたときの更新案の要否。
-  "runDobermanDismissProposal", // Promise<DobermanProposalDismiss>（整備カードの「提案を見送る」。台帳だけを更新し LLM 不使用。Issue #120）
   "runDobermanPatrolDue", // Promise<{ due, reason }>（自動整備の時期か。台帳と設定だけを読む。LLM 不使用。#3489）
   "runDobermanPatrolStopped", // Promise<boolean>（止めた自動整備を利用者の停止として台帳に残す。LLM 不使用。#3489）
   "runProjectMemory", // Promise<ProjectMemoryResult>（共有メモリの 1 操作。LLM 不使用。#3079）

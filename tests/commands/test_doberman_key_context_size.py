@@ -102,13 +102,6 @@ def test_reframe_prompt_grows_at_most_460(tmp_path: Path):
     assert count(reframe.system_prompt) - 2477 <= 460
 
 
-def test_proposal_turn_shows_sizes_without_tidy(tmp_path: Path):
-    """AC-17: 自動の更新案のターンでは、5,001 字でも字数と超過の表示だけで、整理の手順は無い。"""
-    prompt = _build_turn_prompt("案", _project(tmp_path, 4001, 1000), None, tidy=False)
-    assert "合計 5,001 字" in prompt and _OVER in prompt
-    assert _TIDY not in prompt
-
-
 def test_continued_turn_shows_sizes_only(tmp_path: Path):
     """続きのターンは本文と手順を前置せず、書き換えた後の字数だけを受け取る（意思決定 #2）。"""
     prompt = _build_turn_prompt("続き", _project(tmp_path, 4001, 1000), "session-1")

@@ -41,14 +41,11 @@ def _build_turn_prompt(
     project_dir: Path,
     resume_session_id: str | None,
     digests: digest.Digests | None = None,
-    *,
-    tidy: bool = True,
 ) -> str:
     """基本文脈は初回のみ、メモリの入口と未確認議事録の要点は継続会話でも前置する。
 
     メモリ本文は必要時にモデルが読む。未作成の基本文脈は従来どおり省略する。
-    字数と文字数上限は毎ターン前置し、最初のターンで上限を超えていて ``tidy`` なら整理の手順も前置する（#3677）。
-    自動の更新案は ``tidy=False`` で、字数だけを受け取る（#3732）。
+    字数と文字数上限は毎ターン前置し、最初のターンで上限を超えていれば整理の手順も前置する（#3677）。
     """
     memory = discovery(project_dir)
     if memory:
@@ -59,7 +56,7 @@ def _build_turn_prompt(
     if files or unreadable:
         measured = context_files.size(own, unreadable)
         first = resume_session_id is None
-        tidy = tidy and first and measured["over"]
+        tidy = first and measured["over"]
         if first and files:
             sections.append(f"# プロジェクト文脈（{KEY_CONTEXT_DIR.as_posix()}/）\n{_join(files)}")
         sections.append(_size_section(measured))

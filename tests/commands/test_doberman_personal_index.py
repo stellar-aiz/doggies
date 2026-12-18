@@ -53,6 +53,10 @@ def project(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(files, "owner_name", lambda: "tester@local")
     monkeypatch.setattr(approval, "stdin_is_tty", lambda: True)
+    # キーコンテクストに本文があり、自動反映は要らない（Issue #312。時期の判定だけを見る）
+    Path("0_KeyContext").mkdir()
+    for name in ("charter.md", "stakeholders.md"):
+        Path("0_KeyContext", name).write_text("# 既存\n", encoding="utf8")
     Path(MINUTES).parent.mkdir(parents=True)
     Path(MINUTES).write_text("4月 提案 A's\n5月 承認 旧版.xlsx（試算!B2）を使用した。\n6月 延期\n", encoding="utf8")
     Path(OLD).parent.mkdir()

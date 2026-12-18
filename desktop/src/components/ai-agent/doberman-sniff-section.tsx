@@ -1,13 +1,13 @@
 import { HomeDisclosure } from "./home-disclosure"
 import { readProjectFileForEdit, type EditRead } from "@/lib/project-files"
 import { REPO_ROOT } from "@/lib/repoRoot"
-import { ClipboardCheck, RefreshCw, Wrench } from "lucide-react"
+import { RefreshCw, Wrench } from "lucide-react"
 import { SkillLaunchButton } from "@/components/ai-agent/skill-launch-button"
 import { useEffect, useState, type ReactNode } from "react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { useDobermanChat, type DobermanLastPatrol, type DobermanPendingRequest } from "@/hooks/useDobermanChat"
-import { useDobermanSituation, type DobermanProposalNote } from "@/hooks/use-doberman-view"
+import { useDobermanChat, type DobermanLastPatrol } from "@/hooks/useDobermanChat"
+import { useDobermanSituation, type DobermanTidyNote } from "@/hooks/use-doberman-view"
 import {
   runDobermanMaintenanceInitPlan, runDobermanRebuildIndexes, type DobermanIndexRebuild, type DobermanMaintenanceInitReport, hasFailures, targetProblem, type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
   type DobermanPatrolRun, type DobermanPatrolTargetRun, type DobermanSniffTarget, type DobermanTagProblems,
@@ -368,19 +368,6 @@ const RETAG: Record<DobermanSniffTarget, () => string> = {
   data: () => uiT("データのフォルダの TAG.md を直すか消すと、次の整備で付け直します。"),
 }
 
-/** 開いたときの会話の合意の仕方（#3735）。何をすると基本文脈が書き換わるかを、提案ごとに見せる。 */
-function ConsentNote({ consent }: { consent: 'apply' | 'reply' }) {
-  return <p className="text-xs text-muted-foreground">{consent === 'apply' ? uiT("「反映して」と返すと、この案のとおりに書き換えます") : uiT("返事をすると、ドーベルマンが合意した分だけ書き換えます")}</p>
-}
-
-/** 「提案を見送る」の結果のうち、見送れなかったときにカードへ出す文言（Issue #120）。表示は最新の台帳に取り直す。 */
-function dismissNote(outcome: 'revision_mismatch' | 'not_pending' | 'busy'): string {
-  switch (outcome) {
-    case 'revision_mismatch': return uiT("提案の内容が変わりました。最新の提案を確認してください。")
-    case 'not_pending': return uiT("この提案はもう返事待ちではありません。表示を更新しました。")
-    case 'busy': return uiT("ドーベルマンが提案を作成・修正中です。終わってからもう一度お試しください。")
-  }
-}
 
 /** 台帳の対象の状態の説明（#235。語彙は CLI の `patrol_all.py` の `_fresh`・`_finish` が正本）。 */
 function targetStateText(entry: DobermanPatrolTargetRun): string {
@@ -500,40 +487,21 @@ function LastPatrolNotes({ last }: { last: DobermanLastPatrol }) {
   </>
 }
 
-/** 返事待ちの案を開くボタンの文言。 */
-const openLabel = (kind: DobermanPendingRequest["kind"]) => kind === "proposal" ? uiT("提案を見る") : uiT("整理の提案を見る")
-
+/** 返事待ちの整理の提案（#3735）。返事をすると、ドーベルマンが合意した分だけ基本文脈を書き換える。 */
 export function DobermanPendingRequests({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { autoPatrols, select, dismissProposal } = useDobermanChat()
-  const { requests, dismissBlock } = useDobermanSituation(projectDir)
-  // 見送れなかったときの知らせ（Issue #120）。
-  const [dismissFailure, setDismissFailure] = useState<{ tone: "muted" | "error"; text: string } | null>(null)
-  const onDismiss = () => {
-    setDismissFailure(null)
-    dismissProposal(projectDir).then(result => {
-      if (result.outcome !== "dismissed") setDismissFailure({ tone: "muted", text: dismissNote(result.outcome) })
-    }).catch((error: unknown) => {
-      setDismissFailure({ tone: "error", text: uiT("提案を見送れませんでした: {{reason}}", { reason: error instanceof Error ? error.message : String(error) }) })
-    })
-  }
+  const { autoPatrols, select } = useDobermanChat()
+  const { requests } = useDobermanSituation(projectDir)
   const patrol = autoPatrols[projectDir]
   if (!requests.length) return null
   return <section className="space-y-2" aria-label={uiT("確認依頼")}>
     <h3 className="text-sm font-semibold text-destructive">{uiT("確認依頼")}</h3>
-    {requests.map(({ kind, chatKey, consent }, i) => patrol
-      ? <Button key={kind} variant="link" size="sm" className="flex h-auto p-0 text-xs" onClick={() => select(projectDir, chatKey)}>{openLabel(kind)}</Button>
+    {requests.map(({ kind, chatKey }) => patrol
+      ? <Button key={kind} variant="link" size="sm" className="flex h-auto p-0 text-xs" onClick={() => select(projectDir, chatKey)}>{uiT("整理の提案を見る")}</Button>
       : <div key={kind} className="flex items-center justify-between gap-2">
-        <ConsentNote consent={consent} />
-        <div className="flex shrink-0 gap-1">
-          {/* 見送れるのは更新案だけ（Issue #120）。 */}
-          {kind === "proposal" && <Button size="sm" variant="ghost" disabled={dismissBlock !== undefined} onClick={onDismiss}>
-            {dismissBlock === "dismissing" ? uiT("見送り中…") : uiT("提案を見送る")}</Button>}
-          <Button size="sm" variant={i === 0 ? "default" : "ghost"} onClick={() => select(projectDir, chatKey)}>{openLabel(kind)}</Button>
-        </div>
+        <p className="text-xs text-muted-foreground">{uiT("返事をすると、ドーベルマンが合意した分だけ書き換えます")}</p>
+        <Button size="sm" className="shrink-0" onClick={() => select(projectDir, chatKey)}>{uiT("整理の提案を見る")}</Button>
       </div>)}
-    {!patrol && requests.some(({ kind }) => kind === "proposal") && dismissBlock === "working" && <StatusNote tone="muted" role="status">{dismissNote("busy")}</StatusNote>}
-    {dismissFailure && <StatusNote tone={dismissFailure.tone} role={dismissFailure.tone === "error" ? "alert" : "status"}>{dismissFailure.text}</StatusNote>}
   </section>
 }
 
@@ -561,17 +529,11 @@ function Patrol({ projectDir }: { projectDir: string }) {
   </section>
 }
 
-/** 提案の判定と作成の案内の文言（#260。どれを出すかは useDobermanSituation が決める）。 */
-const PROPOSAL_NOTE: Record<DobermanProposalNote, () => string> = {
+/** 整理案の作成の案内の文言（#260。どれを出すかは useDobermanSituation が決める）。 */
+const TIDY_NOTE: Record<DobermanTidyNote, () => string> = {
   tidying: () => uiT("整理の案を作成中…"),
-  checking: () => uiT("議事録を確認中…"),
-  baseline: () => uiT("次回から、追加・変更された議事録を確認します"),
-  failed: () => uiT("議事録を確認できませんでした。「提案を確認する」で、もう一度確認できます。"),
-  stopped: () => uiT("更新案の処理を停止しました。「提案を確認する」で、もう一度確認できます。"),
-  not_started: () => uiT("ほかの提案の処理と重なり、更新案の作成を始められませんでした。「提案を確認する」で、もう一度確認できます。"),
-  tidy_failed: () => uiT("整理の案を作成できませんでした。「提案を確認する」で、もう一度確認できます。"),
-  tidy_stopped: () => uiT("整理の案の作成を停止しました。「提案を確認する」で、もう一度確認できます。"),
-  none: () => uiT("更新提案はありません"),
+  tidy_failed: () => uiT("整理の案を作成できませんでした。次に整備の状況を確認するときに、もう一度作成します。"),
+  tidy_stopped: () => uiT("整理の案の作成を停止しました。次に整備の状況を確認するときに、もう一度作成します。"),
 }
 
 /**
@@ -608,16 +570,16 @@ function usePatrolState(projectDir: string) {
   return { last, busy: !!autoPatrols[projectDir] || !!last?.checking }
 }
 
-/** 「提案を確認する」と、判定・作成の案内（#260）。 */
-export function DobermanProposalCheck({ projectDir }: { projectDir: string }) {
+/**
+ * キーコンテクストの更新のしかたの案内（Issue #312）と、整理案の作成の案内（#260）。議事録で確定した内容は自動整備が
+ * 反映し、判断が要る変更は会話で合意してから保存する。
+ */
+export function DobermanKeyContextNotes({ projectDir }: { projectDir: string }) {
   useUiTranslation()
-  const { startProposalCheck } = useDobermanChat()
-  const { proposalNotes, canCheckProposals } = useDobermanSituation(projectDir)
+  const { tidyNotes } = useDobermanSituation(projectDir)
   return <div className="space-y-1" aria-label={uiT("キーコンテクスト")}>
-    <SkillLaunchButton icon={ClipboardCheck} className="min-h-9 gap-0 px-0 py-1" title={uiT("提案を確認する")}
-      hint={uiT("AI が議事録から基本文脈の更新・整理が必要か確認します。資料は変更しません。")}
-      disabled={!canCheckProposals} onClick={() => startProposalCheck(projectDir)} />
-    {proposalNotes.map(note => <p key={note} role="status" className={cn("text-xs", note === "failed" || note === "tidy_failed" ? "text-destructive" : "text-muted-foreground")}>{PROPOSAL_NOTE[note]()}</p>)}
+    <p className="text-xs text-muted-foreground">{uiT("議事録で確定した内容は、自動整備が反映します。ほかの変更は、会話で依頼すると内容を確認してから保存します。")}</p>
+    {tidyNotes.map(note => <p key={note} role="status" className={cn("text-xs", note === "tidy_failed" ? "text-destructive" : "text-muted-foreground")}>{TIDY_NOTE[note]()}</p>)}
   </div>
 }
 

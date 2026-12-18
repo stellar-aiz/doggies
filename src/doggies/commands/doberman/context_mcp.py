@@ -101,9 +101,9 @@ _CONTEXT_FILE_DESCRIPTION = (
     "プロジェクト基本文脈の charter.md・stakeholders.md の 2 ファイルだけを read / write する。"
     "write は、合意した部分だけを改めた全文を text に、直前の read の version を expected に渡す。"
     "conflict が返ったら読み直し、今の内容に合わせて提案し直す。"
-    "propose と no_change は、依頼に添えた指示で使うよう求められた自動の更新案の会話でだけ使う"
-    "（ほかの会話では受け付けない）。"
-    "その会話では write せず、propose に expected と提案する全文を渡し、更新不要と確認できた場合だけ no_change を使う。"
+    "propose と no_change は、利用者の居ない自動反映でだけ使う（会話では受け付けない）。"
+    "自動反映では write せず、propose に expected と変更後の全文を渡し、反映することが無いと確認できた場合だけ "
+    "no_change を使う。"
 )
 
 
@@ -134,9 +134,10 @@ _TOOLS = {
             "required": ["path"],
             "additionalProperties": False,
         },
-        "更新案の根拠となる議事録を、プロジェクト相対パスで読む。",
+        "根拠となる議事録を、プロジェクト相対パスで読む。",
     ),
-    # 更新案の会話では書き込みを断る決まりがあるので、共有メモリの道具を自分で持つ（#3682）。説明と入力の形は共有のもの
+    # 返事の前の整理の会話では書き込みを断る決まりがあるので、共有メモリの道具を自分で持つ（#3682）。
+    # 説明と入力の形は共有のもの
     "memory": _ToolDefinition(MEMORY_SCHEMA, usage(writable=True)),
     "work_find": _ToolDefinition(WORK_FIND_SCHEMA, _WORK_FIND_DESCRIPTION),
     "data_read": _ToolDefinition(
@@ -150,14 +151,16 @@ _TOOLS = {
     ),
     "maintenance": _ToolDefinition(MAINTENANCE_SCHEMA, _MAINTENANCE_DESCRIPTION),
 }
-#: 更新案の会話でも使える読むだけの命令。
+#: 自動反映と、返事の前の整理の会話でも使える読むだけの命令。
 _READ_ONLY_COMMANDS = ("read", "list", "search")
 #: 会話に出す道具の名前（Claude の許可ツールと Codex の enabled_tools の正）。
 TOOL_NAMES: tuple[str, ...] = tuple(_TOOLS)
+#: 利用者の居ない自動反映に出す道具（Issue #312）。基本文脈・経緯・議事録だけで、データや共有メモリは渡さない。
+REFLECT_TOOL_NAMES: tuple[str, ...] = ("context_file", "history", "minutes_read")
 _TYPES: dict[str, type] = {"limit": int}
 
 
-def codex_config(project: Path, chat_key: str | None = None) -> dict:
+def codex_config(project: Path, chat_key: str | None = None, names: tuple[str, ...] = TOOL_NAMES) -> dict:
     args = (
         ["tool", "doberman-context-mcp"]
         if getattr(sys, "frozen", False)
@@ -171,7 +174,7 @@ def codex_config(project: Path, chat_key: str | None = None) -> dict:
                 "command": sys.executable,
                 "args": args,
                 "cwd": str(project.resolve()),
-                "enabled_tools": list(TOOL_NAMES),
+                "enabled_tools": list(names),
             }
         }
     }
@@ -184,7 +187,7 @@ def _required(name: str) -> list[str]:
     return list(_TOOLS[name].schema["required"])
 
 
-#: 更新案の会話で、書かずに案へ預ける（または読む）呼び出し → (引数の名前, 処理)。#3732 で history の append を足した。
+#: 自動反映で、書かずに案へ預ける（または読む）呼び出し → (引数の名前, 処理)。#3732 で history の append を足した。
 _PROPOSAL_CALLS: dict[tuple[str, Any], tuple[set[str], Callable[[Path, str, dict], dict]]] = {
     ("minutes_read", None): ({"path"}, lambda project, _key, args: minutes_ledger.read_source(project, args["path"])),
     ("context_file", "no_change"): (
@@ -211,7 +214,7 @@ class DobermanTools:
         self.procedures_sent: set[str] = set()
 
     def _restricted_operation(self, name: str, args: dict[str, Any]) -> dict | None:
-        """更新案の会話と、返事の前の整理の会話（#3735）は書く命令を拒む。台帳は 1 回だけ読む。"""
+        """自動反映（Issue #312）と、返事の前の整理の会話（#3735）は書く命令を拒む。台帳は 1 回だけ読む。"""
         mode = context_proposals.restriction(self.project, self.chat_key)
         if mode is None:
             return None
@@ -223,7 +226,7 @@ class DobermanTools:
         return None
 
     def _proposal_operation(self, name: str, args: dict[str, Any]) -> dict | None:
-        """更新案の会話だけの命令（議事録を読む・案を置く・変更なし）。"""
+        """自動反映だけの命令（議事録を読む・案を置く・変更なし）。"""
         chat_key = str(self.chat_key)
         command = args.get("command")
         if (staging := _PROPOSAL_CALLS.get((name, command))) is not None:
@@ -236,7 +239,7 @@ class DobermanTools:
     def call(self, name: str, args: dict[str, Any]) -> dict:
         result = self._call(name, args)
         procedure = procedures.BY_TOOL.get(name)
-        # 断られた結果には添えない（更新案の会話の拒否・引数の誤りで 1 回きりを使わない）
+        # 断られた結果には添えない（拒否・引数の誤りで 1 回きりを使わない）
         if procedure is None or name in self.procedures_sent or not result["ok"]:
             return result
         self.procedures_sent.add(name)
@@ -316,7 +319,7 @@ def _invalid_params(name: str, message: str | None = None) -> dict:
     return {"ok": False, "reason": "invalid_params"} | ({"message": message} if message else {})
 
 
-def build_tools(project: Path, chat_key: str | None = None) -> list[InProcessTool]:
+def build_tools(project: Path, chat_key: str | None = None, names: tuple[str, ...] = TOOL_NAMES) -> list[InProcessTool]:
     operations = DobermanTools(project, chat_key)
 
     def handler(name: str):
@@ -330,6 +333,7 @@ def build_tools(project: Path, chat_key: str | None = None) -> list[InProcessToo
     return [
         InProcessTool("doberman_context", name, tool.description, tool.schema, handler(name))
         for name, tool in _TOOLS.items()
+        if name in names
     ]
 
 

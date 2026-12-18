@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from doggies.commands import conversation_folders, session_lock
-from doggies.commands.doberman import context_files, context_proposals, conversations, doctor, patrol_all
+from doggies.commands.doberman import context_files, conversations, doctor, patrol_all
 from doggies.commands.doberman.chat_lock import SessionBusy, SessionLockError, acquire_chat_lock
 from doggies.services.runlog import RunLog
 from tests.commands.conftest import read_runlog_events
@@ -73,17 +73,16 @@ def _lock_events(log_dir: Path) -> list[dict]:
 
 
 def test_every_lock_sits_in_the_local_area(tmp_path, local):
-    """AC-7 の機械の部分: 会話・提案・context・Patrol のどれを持っても project にロックを作らない。"""
+    """AC-7 の機械の部分: 会話・context・Patrol のどれを持っても project にロックを作らない。"""
     project = _project(tmp_path)
     with (
         acquire_chat_lock(project, KEY),
-        acquire_chat_lock(project, context_proposals.PROPOSAL_LOCK_KEY),
         session_lock.acquire_context_lock(project),
         session_lock.acquire_patrol_lock(project),
     ):
         assert _locks(project) == []
     names = {p.name for p in _area_of(local, project).iterdir()}
-    assert names == {f"{KEY}.lock", f"{context_proposals.PROPOSAL_LOCK_KEY}.lock", "context-files.lock", "patrol.lock"}
+    assert names == {f"{KEY}.lock", "context-files.lock", "patrol.lock"}
 
 
 def test_running_conversation_refuses_delete_but_not_another_conversation(tmp_path, local):
@@ -99,16 +98,6 @@ def test_running_conversation_refuses_delete_but_not_another_conversation(tmp_pa
         with acquire_chat_lock(project, OTHER):
             pass
     assert conversations.delete(project, KEY) == 0
-    assert _locks(project) == []
-
-
-def test_proposal_lock_refuses_a_competing_update_until_released(tmp_path, local):
-    """AC-2: 提案の固定キーを持つ間は同じ提案の更新（見送り）を断り、解放後は通る。"""
-    project = _project(tmp_path)
-    with RunLog(cwd=tmp_path / "logs", dog="doberman", run_kind="lock-test"):
-        with acquire_chat_lock(project, context_proposals.PROPOSAL_LOCK_KEY):
-            assert context_proposals.dismiss(project, KEY, "")["outcome"] == "busy"
-        assert context_proposals.dismiss(project, KEY, "")["outcome"] != "busy"
     assert _locks(project) == []
 
 
@@ -166,7 +155,7 @@ _HOLDER = textwrap.dedent(
 )
 
 
-@pytest.mark.parametrize("kind", ["patrol", "context", KEY, context_proposals.PROPOSAL_LOCK_KEY])
+@pytest.mark.parametrize("kind", ["patrol", "context", KEY])
 def test_killed_holder_releases_without_manual_cleanup(tmp_path, local, kind):
     """AC-5（と AC-2 の別プロセス）: 別プロセスが持つ間は断られ、異常終了後は消さずに取り直せる。"""
     project = _project(tmp_path)
@@ -185,9 +174,6 @@ def test_killed_holder_releases_without_manual_cleanup(tmp_path, local, kind):
 
         with pytest.raises(SessionBusy):
             take()
-        if kind == context_proposals.PROPOSAL_LOCK_KEY:
-            with RunLog(cwd=tmp_path / "logs", dog="doberman", run_kind="lock-test"):
-                assert context_proposals.dismiss(project, KEY, "")["outcome"] == "busy"
     finally:
         holder.kill()
         holder.wait(30)
@@ -196,7 +182,7 @@ def test_killed_holder_releases_without_manual_cleanup(tmp_path, local, kind):
     assert _locks(project) == []
 
 
-@pytest.mark.parametrize("kind", ["chat", "proposal", "context", "patrol"])
+@pytest.mark.parametrize("kind", ["chat", "context", "patrol"])
 def test_denied_local_area_refuses_without_touching_the_project(tmp_path, local, monkeypatch, kind):
     """AC-6: 端末内の領域に書けなければ断り、project に代わりのロックを作らず、理由を RunLog に名前で残す。"""
     project = _project(tmp_path)
@@ -210,7 +196,6 @@ def test_denied_local_area_refuses_without_touching_the_project(tmp_path, local,
     monkeypatch.setattr(session_lock, "_mkdir_pinned", deny)
     take = {
         "chat": lambda: acquire_chat_lock(project, KEY),
-        "proposal": lambda: acquire_chat_lock(project, context_proposals.PROPOSAL_LOCK_KEY),
         "context": lambda: session_lock.acquire_context_lock(project),
         "patrol": lambda: session_lock.acquire_patrol_lock(project),
     }[kind]

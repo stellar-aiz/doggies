@@ -237,6 +237,7 @@ class TestSkillNames:
 #: 全 stage の ``permission_mode`` の解決結果（#2320 で導き方を足す前に採った）。導き方を変えても値は変わらない。
 _PERMISSION_MODES = {
     "doberman-digest": "default",
+    "doberman-reflect": "default",
     "doberman-reframe": "acceptEdits",
     "doberman-tag-minutes": "default",
     "doberman-tag-work": "default",

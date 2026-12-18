@@ -3,7 +3,6 @@
 import { describe, expect, it } from "vitest"
 import { act, renderHook } from "@testing-library/react"
 import type { DobermanKeyContextSize, DobermanContextStatus, DobermanProposalLedger } from "@/lib/doberman"
-import type { DobermanJob, DobermanTurn } from "@/lib/doberman-jobs"
 import { situationOf, useDobermanView } from "./use-doberman-view"
 
 const DIR = "/project"
@@ -37,15 +36,14 @@ describe("useDobermanView", () => {
     expect(result.current.keyContexts[DIR]?.total).toBe(100)
   })
 
-  it("判定の間に更新案が公開・解決されたら、判定の台帳と字数を採らない", () => {
+  it("判定の間に整備欄を読み直していたら、判定の台帳と字数を採らない", () => {
     const { result } = renderHook(() => useDobermanView())
     const started = result.current.checkStarted(DIR)
-    act(() => { result.current.proposalPublished(DIR, "sk1-proposal", "r1") })
-    act(() => { result.current.proposalResolved(DIR) })
+    act(() => { result.current.readStarted(DIR) })
     let adopted = true
-    act(() => { adopted = result.current.checkFinished(DIR, started, { waiting: [{ kind: "proposal", chat_key: "sk1-proposal", consent: "apply" }] }, size(70)) })
+    act(() => { adopted = result.current.checkFinished(DIR, started, { waiting: [TIDY] }, size(70)) })
     expect(adopted).toBe(false)
-    expect(result.current.ledgers[DIR]?.waiting).toEqual([])
+    expect(result.current.ledgers[DIR]).toBeUndefined()
     expect(result.current.keyContexts[DIR]).toBeUndefined()
   })
 
@@ -59,44 +57,17 @@ describe("useDobermanView", () => {
   })
 })
 
-// 整備欄と提案チャットが共有する判断（#260）。画面を介さず、提案確認と送信の制限の範囲だけを確かめる。
+// 整備欄が読む判断（#260）。返事を待つのは整理の提案だけ（Issue #312）。
 describe("situationOf", () => {
-  type Facts = Parameters<typeof situationOf>[0]
-  const facts = (over: Partial<Facts> = {}): Facts => ({
-    jobs: {}, pending: {}, generating: {}, dismissing: {}, tidyStatus: {},
-    proposalStatus: { [DIR]: { status: "no_proposal" } },
-    lastPatrols: { [DIR]: { run: { run_id: "r", outcome: "done", targets: { work: { state: "done" } } } } }, ...over,
-  })
-  const pending = { [DIR]: { status: "reply_pending", chatKey: "sk1-p", consent: "apply" } } as const
-  const revised = [{ result: { proposal_revision: "tk1-old" } }] as DobermanTurn[]
-  const running = (chatKey: string, projectDir = DIR) =>
-    ({ [chatKey]: { projectDir, chatKey, turns: [{ status: "streaming" }] } as unknown as DobermanJob })
+  const of = (tidy?: Parameters<typeof situationOf>[0]["tidyStatus"][string]) => situationOf({ tidyStatus: tidy ? { [DIR]: tidy } : {} }, DIR)
 
-  it("「提案を確認する」を押せないのは、到達時の問い合わせ中・判定中・作成中・返事待ちの案があるときだけ（Issue #315）", () => {
-    const can = (over?: Partial<Facts>) => situationOf(facts(over), DIR).canCheckProposals
-    expect(can()).toBe(true)
-    expect(can({ proposalStatus: {} })).toBe(true) // 判定したことが無くても押せる（自動整備を止めていても起こせる）
-    for (const status of ["failed", "stopped", "not_started", "baseline"] as const) expect(can({ proposalStatus: { [DIR]: { status } } })).toBe(true)
-    for (const status of ["failed", "stopped"] as const) expect(can({ tidyStatus: { [DIR]: { status } } })).toBe(true)
-    expect(can({ proposalStatus: { [DIR]: { status: "checking" } } })).toBe(false)
-    expect(can({ tidyStatus: { [DIR]: { status: "checking" } } })).toBe(false)
-    expect(can({ proposalStatus: pending })).toBe(false)
-    expect(can({ tidyStatus: { [DIR]: { status: "proposed", chatKey: "sk1-t", consent: "reply" } } })).toBe(false)
-    expect(can({ lastPatrols: { [DIR]: { checking: true } } })).toBe(false)
-  })
-
-  it("送信を止めるのは、ほかの処理が提案のロックを使う間の提案の会話だけ", () => {
-    const generating = situationOf(facts({ generating: { [DIR]: { proposal: "sk1-new" } } }), DIR)
-    expect(generating.replyBlock("sk1-old", revised)).toBe("working")
-    expect(generating.replyBlock("sk1-chat", [])).toBeUndefined()
-    const replying = situationOf(facts({ proposalStatus: pending, jobs: running("sk1-p") }), DIR)
-    expect(replying.dismissBlock).toBe("working")
-    expect(replying.replyBlock("sk1-p", [])).toBeUndefined() // 自分の返信の処理は、入力欄の実行中が示す
-    expect(replying.replyBlock("sk1-old", revised)).toBe("working")
-    expect(situationOf(facts({ proposalStatus: pending, dismissing: { [DIR]: true } }), DIR).replyBlock("sk1-p", [])).toBe("dismissing")
-    // 通常の会話・別の案件の返信・整理案の作成は、提案のロックを使わない
-    for (const over of [{ jobs: running("sk1-chat") }, { jobs: running("sk1-p", "/other") }, { generating: { [DIR]: { tidy: "sk1-t" } } }]) {
-      expect(situationOf(facts({ proposalStatus: pending, ...over }), DIR).dismissBlock).toBeUndefined()
-    }
+  it("返事待ちに並ぶのは出し終えた整理の提案だけで、作成の途中と作れなかった理由は案内に出す", () => {
+    expect(of()).toEqual({ requests: [], tidyNotes: [] })
+    expect(of({ status: "proposed", chatKey: "sk1-t", consent: "reply" })).toEqual({
+      requests: [{ kind: "tidy", chatKey: "sk1-t", consent: "reply" }], tidyNotes: [],
+    })
+    expect(of({ status: "checking" }).tidyNotes).toEqual(["tidying"])
+    expect(of({ status: "failed" }).tidyNotes).toEqual(["tidy_failed"])
+    expect(of({ status: "stopped" }).tidyNotes).toEqual(["tidy_stopped"])
   })
 })

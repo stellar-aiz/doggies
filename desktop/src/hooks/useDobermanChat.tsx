@@ -1,9 +1,9 @@
 import { createContext, useContext, useEffect } from 'react'
 import { translate as uiT } from '@/lib/i18n'
-import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanSavedTurn, DobermanPatrolRun, DobermanProposalCheck, DobermanProposalDismiss, DobermanWaiting } from '@/lib/doberman'
+import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanSavedTurn, DobermanPatrolRun, DobermanWaiting } from '@/lib/doberman'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
- * 案件の 1 回の整備（`patrol --auto`・`--all`、#3489）。本体だけでなく、今回の提案の判定と裏で起動した更新案・整理の
+ * 案件の 1 回の整備（`patrol --auto`・`--all`、#3489）。本体（フォルダの整備と、議事録で確定した内容の自動反映、Issue #312）だけでなく、裏で起動した整理の
  * 会話の最初のターンがすべて終わるまで続き、終わったら消える（#257。「作業」の一覧では終了の行に移る）。時期の問い合わせ
  * だけの間は出さない。manual は利用者が「今すぐ整備する」で始めた手動の実行（#226。手動の整備はこれだけ、#236）。
  * 自動と同じく案件ごとに 1 本で、ほかの整備と重ねない。
@@ -23,7 +23,7 @@ export type DobermanManualStart = { accepted: true } | ({ accepted: false } & Do
  * 今回の結果として見せないよう run を持たない。停止の recorded は CLI の `--stopped` の答え（記録できたか）、error はその失敗。
  * checking は到達時の問い合わせの答えを待っていること、external は別のプロセスが整備中だと CLI が答えたこと（#260。この
  * 画面からは終わりを知れない）。どちらも次の問い合わせ・整備の答えで置き換わる。
- * 持つのは本体の結果だけで、更新案・整理案の終わり方は proposalStatus・tidyStatus が持つ（#260）。ended は案件を開き直しても
+ * 持つのは本体の結果だけで、整理案の終わり方は tidyStatus が持つ（#260）。ended は案件を開き直しても
  * 残し、その本体の開始（startedAt）以降に始まった記録が台帳に載ったら、その記録に替える。
  */
 export type DobermanLastPatrol = {
@@ -33,9 +33,6 @@ export type DobermanLastPatrol = {
   failed?: string
   ended?: { startedAt: number } & ({ status: 'stopped'; recorded: boolean | 'error' } | { status: 'failed'; error: string })
 }
-export type DobermanProposalStatus =
-  | { status: DobermanProposalCheck }
-  | { status: 'reply_pending'; chatKey: string; consent: DobermanWaiting['consent']; revision?: string | null }
 /** 整理案を作れずに終わった理由。 */
 export type DobermanTidyEnd = 'failed' | 'stopped'
 /**
@@ -50,11 +47,8 @@ export type DobermanPendingRequest = {
 }
 
 /** 整備の欄から開いて返事ができる依頼を、表示順で返す（Issue #121）。 */
-export function pendingRequests(proposal?: DobermanProposalStatus, tidy?: DobermanTidyStatus): DobermanPendingRequest[] {
+export function pendingRequests(tidy?: DobermanTidyStatus): DobermanPendingRequest[] {
   const requests: DobermanPendingRequest[] = []
-  if (proposal?.status === 'reply_pending') {
-    requests.push({ kind: 'proposal', chatKey: proposal.chatKey, consent: proposal.consent })
-  }
   if (tidy?.status === 'proposed') {
     requests.push({ kind: 'tidy', chatKey: tidy.chatKey, consent: tidy.consent })
   }
@@ -82,12 +76,9 @@ export type DobermanChatContextType = {
    * 採らない）。
    */
   keyContexts: Partial<Record<string, DobermanKeyContextSize>>
-  proposalStatus: Partial<Record<string, DobermanProposalStatus>>
   tidyStatus: Partial<Record<string, DobermanTidyStatus>>
-  /** 裏で生成中の会話（更新案・整理）の鍵。最初のターンが終わるまで持つ（#257）。 */
-  generating: Record<string, { proposal?: string; tidy?: string }>
-  /** 更新案の見送りを処理中の案件（#260。カードと会話の両方が読む）。 */
-  dismissing: Record<string, boolean>
+  /** 裏で生成中の整理の会話の鍵。最初のターンが終わるまで持つ（#257）。 */
+  generating: Record<string, { tidy?: string }>
   /**
    * 案件の会話一覧を取る（#189）。取得中なら何もしない。`first`（パネルを表示した）は取得済みの一覧を使い回し、
    * 未取得・失敗だけのときに取る。`retry`（再試行）と `unlisted`（一覧に無い終了済みの会話を選んだ）は取り直す。
@@ -95,11 +86,6 @@ export type DobermanChatContextType = {
   refreshHistory: (projectDir: string, reason?: HistoryRefreshReason) => void
   /** 整備欄を読み直す（#237）。重ねて頼まれても毎回起動し、最後に頼んだ分の応答だけを採る。 */
   refreshContextStatus: (projectDir: string) => void
-  /**
-   * 返事待ちの更新案を、会話を開かずに見送る（Issue #120）。表示していた案の版を渡し、終わったら台帳を読み直す。
-   * 起動に失敗したら reject する。
-   */
-  dismissProposal: (projectDir: string) => Promise<DobermanProposalDismiss>
   select: (projectDir: string, key: string) => void
   newChat: (projectDir: string) => void
   setDraft: (key: string, text: string) => void
@@ -107,7 +93,7 @@ export type DobermanChatContextType = {
    * onSent は入力欄の下書きを消すのと同じ時点（実際に送れたとき）に呼ぶ。添付の下書きを消すのに使う（#3357）。
    * 保存済み・終了済みの会話は、同じ鍵と保存された backend で再開してから送る（#188）。
    */
-  send: (projectDir: string, key: string, text: string, reviewMinutes?: boolean, preserveDraft?: boolean, onSent?: () => void, proposalRevision?: string) => Promise<boolean>
+  send: (projectDir: string, key: string, text: string, reviewMinutes?: boolean, preserveDraft?: boolean, onSent?: () => void) => Promise<boolean>
   cancelPending: (key: string) => void
   cancel: (job: DobermanJob) => Promise<void>
   remove: (projectDir: string, key: string) => Promise<boolean>
@@ -117,7 +103,8 @@ export type DobermanChatContextType = {
    */
   autoPatrols: Record<string, DobermanAutoPatrolJob>
   /**
-   * 今回の整備を 1 回で止める（#257）。本体・生成中の会話を止め、問い合わせ・判定は答えを待って後続を起動しない。止めた
+   * 今回の整備を 1 回で止める（#257）。本体（キーコンテクストの自動反映を含む、Issue #312）・生成中の会話を止め、
+   * 問い合わせ・判定は答えを待って後続を起動しない。止めた
    * 処理がすべて終わるまで autoPatrols は stopping で残る。返事待ち・返信後の整理・通常の会話は止めない。
    */
   stopAutoPatrol: (projectDir: string) => void
@@ -126,11 +113,6 @@ export type DobermanChatContextType = {
    * （予約しない、#257）。止めるのは stopAutoPatrol。
    */
   startManualPatrol: (projectDir: string) => DobermanManualStart
-  /**
-   * 「提案を確認する」（Issue #315）。基本文脈の更新・整理の提案が要るかを 1 回判定し、要れば裏で作る。資料の整備は
-   * 起動せず、整備の 1 回にも含めない（stopAutoPatrol では止まらない）。判定の途中・生成中なら何もしない（予約しない）。
-   */
-  startProposalCheck: (projectDir: string) => void
   /**
    * projectDir → 直近の一括整備（#235）。到達時の判定（`patrol --due` の last）と一括整備の終わりから得る。判定は同じ
    * 案件の整備の 1 回目の処理なので（#257）、後から届いた判定の答えが新しい記録を戻すことはない。
@@ -182,7 +164,7 @@ export function useSavedTurns(projectDir: string | undefined, conversation: Dobe
  * 言語の切り替えで文言を描き直すのは、呼ぶ側の `useUiTranslation()` に任せる。
  */
 export function useDobermanTabNotice(projectDir: string): { count: number; label: string } {
-  const { proposalStatus, tidyStatus } = useDobermanChat()
-  const count = pendingRequests(proposalStatus[projectDir], tidyStatus[projectDir]).length
+  const { tidyStatus } = useDobermanChat()
+  const count = pendingRequests(tidyStatus[projectDir]).length
   return { count, label: uiT('確認待ちの依頼 {{count}} 件', { count }) }
 }

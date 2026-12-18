@@ -100,16 +100,14 @@ def test_ac6_codex_stdio_keeps_one_tool_set_and_logs_per_call(project, monkeypat
     assert len(runs) == 2 and sent == ["maintenance"]
 
 
-def test_proposal_conversation_allows_reads_but_not_writes(project):
+def test_automatic_reflection_allows_reads_but_not_writes(project):
     from doggies.commands.doberman import context_proposals
     from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 
     minutes = project / MINUTES_RELDIR
     minutes.mkdir(parents=True)
-    (minutes / "20261201_original.md").write_text("original\n")
-    context_proposals.start(project)
     (minutes / "20261202_new.md").write_text("new discussion\n")
-    key = context_proposals.start(project)["chat_key"]
+    key = context_proposals.begin(project, "run")[0]
     tools = DobermanTools(project, key)
     assert tools.call("maintenance", {"command": "read", "target": "data"})["ok"]
     tools = DobermanTools(project, key)
