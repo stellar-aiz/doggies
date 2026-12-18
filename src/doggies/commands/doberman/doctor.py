@@ -41,7 +41,7 @@
 Issue #90 より前の形の ``data_folder_*`` と分ける）、ルーチンが ``routine``（Doberman は集めるだけで書かない）。
 ``{頭}_tagged`` は ID・新しく書いたか書き足したか（``mode``）・足したキーと聞いた Property の名前、``{頭}_tag_failed``
 は理由、``{頭}_tag_mismatched`` は形の合わないタグ（古い形は ``unknown_key``。書き換えない）の場所と理由の名前、
-``{頭}_tag_unreadable`` は読めなかったタグ、``{頭}_tag_id_reissued`` は写したタグにタグの段で付け直した新旧の ID、
+``{頭}_tag_unreadable`` は読めなかったタグ、``{頭}_tag_id_reissued`` は写したタグに目次の段で付け直した新旧の ID、
 ``{頭}_tag_id_duplicate`` は決められない同じ ID の場所の一覧を出す（値は出さない）。目次（``{対象}_index_written``。
 議事録・作業・データ・ルーチン）は載せた数・載せなかった数と、切れた参照（``{対象}_index_link_broken``。前の作業と
 使ったルーチン）を出す。データの管理用の値は ``data_folders_state_written``・``_removed``・``_failed``。案件の整備定義
@@ -69,6 +69,8 @@ MAINTENANCE.md のフォルダへしまう bury（利用者向けの言葉は「
 ``target`` が ``work`` で、今日の作業を動かさなかったこと（``current_day``）も理由として出す。
 Codex を起動するときに切った機能（``codex_features_disabled``、#3325）は、機能の名前（``features``）を出す。
 改名（#3399）の前の版が作った RunLog も、今の名前で読む。
+``patrol --sniff``・``--bury``・``--tag``（Issue #334）は旧動詞と同じ実行の種類で読む。目次だけを作り直す
+``patrol --index`` は実行の種類 ``patrol-index`` で、語彙と読み方は ``patrol.INDEX_DIAGNOSTICS`` にある。
 端末の会話の画面（``doberman chat`` を端末で開いたとき、#3424）は、実行の種類 ``chat-interactive`` として読む。
 子の起動・入力・終了・kill の出来事（``chat_spawned``・``chat_exited`` など）の名前と数、子の RunLog の
 フォルダの名前を出す。子を起動できない・入力を送れない・子を kill した・wire を読めないときは失敗に数える。
@@ -164,6 +166,7 @@ from pathlib import Path
 from rich.console import Console
 
 from doggies.commands.doberman.context_proposals import PROPOSAL_DIAGNOSTICS
+from doggies.commands.doberman.patrol import INDEX_DIAGNOSTICS
 from doggies.commands.doberman.patrol_all import CHECK_DIAGNOSTICS
 from doggies.commands.doberman import doctor_data
 from doggies.paths import WORK_DIR
@@ -220,6 +223,7 @@ _RUN_KINDS = (
     "bury",
     "groom",
     "patrol-all",
+    "patrol-index",
     "patrol-due",
     "context-proposal-check",
     "context-proposal-dismiss",
@@ -412,7 +416,7 @@ _VOCABULARY["patrol_ledger_written"] = (("outcome", "reason"), (), (), False)
 _VOCABULARY["patrol_ledger_unreadable"] = (("reason",), (), (), False)
 _VOCABULARY["patrol_ledger_write_failed"] = (("reason",), (), (), True)
 _VOCABULARY.update(PROPOSAL_DIAGNOSTICS)
-_VOCABULARY.update(CHECK_DIAGNOSTICS)
+_VOCABULARY.update(CHECK_DIAGNOSTICS | INDEX_DIAGNOSTICS)
 _VOCABULARY["patrol_source_skipped"] = (("target", "reason", "error"), ("errno", "winerror"), (), False)
 _VOCABULARY["patrol_sources_scanned"] = (("target",), ("entries", "skipped", "elapsed_ms"), (), False)
 _VOCABULARY["patrol_stop_recorded"] = (("outcome", "trigger"), (), (), False)
@@ -515,7 +519,7 @@ _VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doct
 #   どれも動いた。ルーチンは常にこれ）。どれも書き換えず、目次には両方載る
 # - {対象}_index_link_broken: id の Property（field。previous_work・routine）の指す ID（target）が指す先の目次に無い
 # - {対象}_index_written: listed は載せた行、not_listed は ID の無いタグ・形の合わないタグなど、duplicates・
-#   broken_links は件数。ルーチンの outcome no_routines はルーチンも目次も無いので作らなかった。行は JSON の 1 行
+#   broken_links は件数。outcome no_routines はルーチンも目次も無い、reissue_failed は ID を付け直せず未記入。行は JSON
 #   （- {"id": …, "path": …}）で日時の新しい順、最新の印・切り詰めは無い。_index_line_truncated・reissued は以前の版だけ
 # - data_folders_state_written / _removed / _failed: データのフォルダの管理用の値
 #   .doggies/doberman/tag-state/{ID}.json（指紋・件数・実行番号）を書いた・どのタグにも無い ID の物を消した・失敗した

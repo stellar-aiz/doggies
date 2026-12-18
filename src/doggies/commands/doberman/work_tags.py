@@ -198,23 +198,37 @@ def needs_llm(project: Path, limit: int, layout: Maintenance | None = None) -> b
 
 
 def run_tags(project: Path, log: RunLog, *, limit: int, backend_name: str, layout: Maintenance | None = None) -> dict:
-    """タグの無い・欠けた作業を新しい順に ``limit`` 件まで書き、同じ ID の複製に新しい ID を付け直して、
-    ``--json`` の ``tag`` を返す。"""
+    """タグの無い・欠けた作業を新しい順に ``limit`` 件まで書き、``--json`` の ``tag`` を返す。"""
     found = scan(project, log, layout)
-    tag = tags.tag_units(project, KIND, found, log, limit=limit, backend_name=backend_name)
-    return tag | {"reissued": tags.reissue_ids(project, KIND, scan(project, layout=layout), log)}
+    return tags.tag_units(project, KIND, found, log, limit=limit, backend_name=backend_name)
 
 
-def regenerate_index(project: Path, log: RunLog, layout: Maintenance | None = None) -> dict:
-    """ルーチンの目次を作り直し、その ID と照らして作業の目次を作り直す（タグは書き換えない）。
+def regenerate_index(
+    project: Path,
+    log: RunLog,
+    layout: Maintenance | None = None,
+    *,
+    reissue: bool = False,
+    routine_ids: set[str] | None = None,
+) -> dict:
+    """ルーチンの ID と照らして作業の目次を作り直す。``reissue`` なら、先に同じ ID の複製に新しい ID を付け直す。
 
-    ``index.routines`` にルーチンの目次の結果を載せる。
+    ``routine_ids`` が無ければルーチンの目次もここで作り直し、その結果を ``index.routines`` に載せる。呼ぶ側が
+    ルーチンの目次を作り直して ID を渡したとき（``patrol --index``）は、作業の目次だけを作る。
     """
     patrol_sources.observe(project, "work")
-    routines, routine_ids = routine_tags.regenerate_index(project, log)
-    found = scan(project, layout=layout)
-    index = tags.write_index(project, KIND, found, log, known={routine_tags.KIND.kind: routine_ids})
-    return index | {"routines": routines}
+    routines = None
+    if routine_ids is None:
+        routines, routine_ids = routine_tags.regenerate_index(project, log)
+    index = tags.regenerate_index(
+        project,
+        KIND,
+        lambda: scan(project, layout=layout),
+        log,
+        reissue=reissue,
+        known={routine_tags.KIND.kind: routine_ids},
+    )
+    return index if routines is None else index | {"routines": routines}
 
 
 def patrol_work(
@@ -227,13 +241,15 @@ def patrol_work(
     bury_run: str | None = None,
     steps: frozenset[str] = frozenset({"bury", "tag"}),
     judge_limit: int | None = None,
+    routine_ids: set[str] | None = None,
 ) -> dict:
     """``patrol --target work`` の段: フォルダ構成 → 移動 → タグ → 目次。``dry_run`` なら何も変えない。
 
     ``bury_run`` は host が移動を済ませた実行の run_id（confined の子だけ）。``steps`` は行う段（#3399）。
     フォルダ構成 ``3_Work/MAINTENANCE.md``（#3574）が拒否されたら移動・タグ・目次のどれもしない
     （``maintenance_rejected``）。読めたら日付の移動の代わりに振り分け（判断は ``judge_limit`` 件まで。``None`` なら
-    ``limit``）、走査は一覧のフォルダの中も読む。同じ ID のタグを付け直すのは ``tag`` の段（``run_tags``）だけ。
+    ``limit``）、走査は一覧のフォルダの中も読む。同じ ID のタグは目次の段が付け直す（``bury`` だけの実行は
+    付け直さない、``tags.reissues``）。``routine_ids`` は ``regenerate_index`` へ渡す。
     """
     index: dict = {"path": INDEX_PATH}
     summary: dict = {}
@@ -264,10 +280,11 @@ def patrol_work(
     if not (project / WORK_RELDIR).is_dir():
         missing = {"outcome": "work_dir_missing", "reason": None, "listed": 0}
         if (project / INDEX_PATH).is_file():
-            missing = regenerate_index(project, log, layout)
+            missing = regenerate_index(project, log, layout, routine_ids=routine_ids)
         else:
             log.event_sync("work_index_written", stage="patrol", outcome="work_dir_missing", listed=0)
         return result | {"tag": tags.idle("work_dir_missing", limit, None), "index": index | missing}
     if "tag" in steps:
         result["tag"] = run_tags(project, log, limit=limit, backend_name=backend_name, layout=layout)
-    return result | {"index": index | regenerate_index(project, log, layout)}
+    made = regenerate_index(project, log, layout, reissue=tags.reissues(steps), routine_ids=routine_ids)
+    return result | {"index": index | made}

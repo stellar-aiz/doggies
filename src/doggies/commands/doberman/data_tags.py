@@ -300,12 +300,19 @@ def write_states(project: Path, found: Scan, settled: tags.Found, log: RunLog) -
     return {"state_written": written, "state_removed": removed}
 
 
-def regenerate_index(project: Path, log: RunLog) -> dict:
-    """フォルダを走査し直して目次を作り直し、管理用の値を揃える（タグは書き換えない）。"""
+def regenerate_index(project: Path, log: RunLog, *, reissue: bool = False) -> dict:
+    """フォルダを走査し直して目次を作り直し、管理用の値を揃える。``reissue`` なら、先に同じ ID の複製に新しい
+    ID を付け直す。"""
     found = scan(project)
     settled = units(project, found)
-    index = tags.write_index(project, KIND, settled, log)
-    if index["outcome"] in tags.FAILED:
+    reissued, failed = tags.reissue_ids(project, KIND, settled, log) if reissue else ([], [])
+    if failed:
+        return tags.unsettled(KIND, log, reissued, failed)
+    if reissued:
+        found = scan(project)
+        settled = units(project, found)
+    index = tags.write_index(project, KIND, settled, log) | {"reissued": reissued}
+    if tags.index_failed(index):
         return index
     return index | write_states(project, found, settled, log)
 
@@ -369,6 +376,5 @@ def patrol_data(
             log.mark_failed("data_tag_failed", count=failed)
         tag |= {"limit": limit, "files_asked": len(asked), "files_failed": failed}
         tag["failed"] += failed
-        tag["reissued"] = tags.reissue_ids(project, KIND, units(project, scan(project)), log)
         result["tag"] = tag
-    return result | {"index": index | regenerate_index(project, log)}
+    return result | {"index": index | regenerate_index(project, log, reissue=tags.reissues(steps))}

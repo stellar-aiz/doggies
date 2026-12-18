@@ -270,6 +270,49 @@ def test_ac3_minutes_go_to_listed_folders_with_their_pdf_and_no_month_folders(pr
     assert all("file" not in event for event in _named(project, "minutes_bury_judge_started"))
 
 
+def test_a_copy_gets_a_new_id_even_when_the_original_is_moved_in_the_same_run(project, monkeypatch):
+    """振り分けで元の場所が変わる実行でも、前の目次の場所と照らして元を決め、写しだけに新しい ID を付ける。"""
+    _layout(project, _MINUTES)
+    monkeypatch.setattr(minutes_tags, "resolve", _Fake().resolve)
+    made = CliRunner().invoke(cli, ["doberman", "tag", str(project), "--target", "minutes", "--json"])
+    assert made.exit_code == 0, made.output  # 動かす前の場所で目次を作る
+    minutes = project / _MINUTES
+    original = (minutes / "20251010_0900_営業会議.md").read_text(encoding="utf-8")
+    (minutes / "20251013_0900_営業会議の写し.md").write_text(original, encoding="utf-8")
+
+    code, payload = _patrol(project, _Fake(), monkeypatch, "minutes")
+
+    assert code == 0, payload
+    assert (minutes / "WS1_営業/20251010_0900_営業会議.md").read_text(encoding="utf-8") == original
+    [reissued] = payload["index"]["reissued"]
+    assert reissued["path"].endswith("20251013_0900_営業会議の写し.md")
+    assert reissued["old_id"] in original and reissued["new_id"] not in original
+    assert payload["index"]["duplicates"] == []
+
+
+def test_nothing_is_moved_or_indexed_when_a_copy_cannot_get_a_new_id(project, monkeypatch):
+    """付け直せなかったら、振り分けも目次の書き直しもしない（次の実行で、前の目次の場所と照らして元を決められる）。"""
+    _layout(project, _MINUTES)
+    monkeypatch.setattr(minutes_tags, "resolve", _Fake().resolve)
+    assert CliRunner().invoke(cli, ["doberman", "tag", str(project), "--target", "minutes", "--json"]).exit_code == 0
+    minutes = project / _MINUTES
+    original = (minutes / "20251010_0900_営業会議.md").read_text(encoding="utf-8")
+    (minutes / "20251013_0900_営業会議の写し.md").write_text(original, encoding="utf-8")
+    index = (project / ".doggies/index/minutes/ALL_INDEX.md").read_bytes()
+
+    with monkeypatch.context() as fault:
+        fault.setattr(patrol.tags, "_reissue", lambda *_a, **_k: None)
+        code, payload = _patrol(project, _Fake(), fault, "minutes")
+
+    assert code == 1 and payload["index"]["outcome"] == "reissue_failed" and payload["bury"]["moved"] == []
+    assert (minutes / "20251010_0900_営業会議.md").is_file() and not (
+        minutes / "WS1_営業/20251010_0900_営業会議.md"
+    ).exists()
+    assert (project / ".doggies/index/minutes/ALL_INDEX.md").read_bytes() == index
+    code, payload = _patrol(project, _Fake(), monkeypatch, "minutes")
+    assert code == 0 and len(payload["index"]["reissued"]) == 1 and payload["index"]["duplicates"] == []
+
+
 def test_second_run_uses_the_recorded_judgement_without_llm(project, monkeypatch):
     _layout(project, _MINUTES)
     _patrol(project, _Fake(), monkeypatch, "minutes")

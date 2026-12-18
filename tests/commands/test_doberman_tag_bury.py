@@ -361,7 +361,8 @@ def test_tag_on_host_neither_moves_nor_hands_off(tmp_path, monkeypatch):
     calls = _host(monkeypatch)
     code, _ = _run(project, "tag", "minutes", monkeypatch, _Fake())
     assert code == 0 and len(calls) == 1
-    assert calls[0][:2] == ["doberman", "tag"] and "--bury-run" not in calls[0]
+    # 子は新入口 patrol --tag で起こす（旧動詞から始めても同じ、Issue #334）。
+    assert calls[0][:2] == ["doberman", "patrol"] and calls[0][3] == "--tag" and "--bury-run" not in calls[0]
     assert _files(project) == before  # host は何も動かさず、受け渡しのファイルも作らない
     assert not (project / _HANDOFF).exists() and not (project / ".doggies/logs").exists()
 
@@ -391,7 +392,7 @@ def test_bury_by_layout_on_host_reexecs_bury_without_moving(tmp_path, monkeypatc
     calls = _host(monkeypatch)
     code, _ = _run(project, "bury", "minutes", monkeypatch, _Fake())
     assert code == 0 and len(calls) == 1
-    assert calls[0][:2] == ["doberman", "bury"] and "--bury-run" not in calls[0]
+    assert calls[0][:2] == ["doberman", "patrol"] and calls[0][3] == "--bury" and "--bury-run" not in calls[0]
     assert _files(project) == before and not (project / _HANDOFF).exists()
 
 

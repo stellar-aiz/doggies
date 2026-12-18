@@ -488,10 +488,6 @@ def _problems(result: dict) -> dict | None:
     return counts | patrol.tags.problem_lists(mismatched, duplicates, broken)
 
 
-def _index_failed(index: dict) -> bool:
-    return index["outcome"] in patrol.tags.FAILED
-
-
 def _fold(entry: dict, batch: dict) -> None:
     entry["batches"] += 1
     for key in ("processed", "written", "failed"):
@@ -549,7 +545,7 @@ def _sweep(
                 batch=entry["batches"],
                 **{key: batch[key] for key in ("processed", "written", "failed", "remaining", "worked")},
             )
-            if _index_failed(result["index"]):
+            if patrol.tags.index_failed(result["index"]):
                 return "index_failed"
             if batch["rejected"]:
                 return "rejected"
@@ -693,7 +689,7 @@ def _run_host_target(project: Path, log: RunLog, last: dict, target: str, backen
         result = patrol.patrol_target(project, log, target, limit=BATCH, judge_limit=BATCH, backend_name=backend_name)
     batch = _batch(result)
     _fold(entry, batch)
-    if _index_failed(result["index"]):
+    if patrol.tags.index_failed(result["index"]):
         state = "index_failed"
     else:
         state = "rejected" if batch["rejected"] else "done"

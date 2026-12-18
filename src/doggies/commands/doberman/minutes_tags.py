@@ -99,14 +99,12 @@ def scan(project: Path) -> tags.Found:
 
 
 def run_tags(project: Path, log: RunLog, *, limit: int, backend_name: str) -> dict:
-    """タグの無い・欠けた議事録を ``limit`` 件まで書き、同じ ID の複製に新しい ID を付け直して、``--json`` の
-    ``tag`` を返す。"""
+    """タグの無い・欠けた議事録を ``limit`` 件まで書き、``--json`` の ``tag`` を返す。"""
     found = scan(project)
     tags.log_found(KIND, found, log)
-    tag = tags.tag_units(project, KIND, found, log, limit=limit, backend_name=backend_name)
-    return tag | {"reissued": tags.reissue_ids(project, KIND, scan(project), log)}
+    return tags.tag_units(project, KIND, found, log, limit=limit, backend_name=backend_name)
 
 
-def regenerate_index(project: Path, log: RunLog) -> dict:
-    """今の場所で議事録を走査し、目次を作り直す（タグは書き換えない）。"""
-    return tags.write_index(project, KIND, scan(project), log)
+def regenerate_index(project: Path, log: RunLog, *, reissue: bool = False) -> dict:
+    """今の場所で議事録を走査し、目次を作り直す。``reissue`` なら、先に同じ ID の複製に新しい ID を付け直す。"""
+    return tags.regenerate_index(project, KIND, lambda: scan(project), log, reissue=reissue)

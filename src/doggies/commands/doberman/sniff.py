@@ -73,6 +73,7 @@ from doggies.commands.doberman import (
     data_tags,
     minutes_bury,
     minutes_tags,
+    patrol,
     records,
     routine_tags,
     tags,
@@ -166,13 +167,6 @@ def _data(project: Path, log: RunLog) -> dict:
 
 
 _TARGETS = {"minutes": _minutes, "work": _work, "data": _data}
-#: 対象ごとの目次のフォルダ（#3608）。
-_INDEX_DIRS = {
-    "minutes": Path(minutes_tags.KIND.index_reldir),
-    "work": Path(work_tags.KIND.index_reldir),
-    "data": Path(data_tags.KIND.index_reldir),
-    "routine": Path(routine_tags.KIND.index_reldir),
-}
 
 
 #: 対象ごとの目次の名前（1 ファイル、#11）。以前の続きのページは並べない（patrol が消し、残っていれば ``stale``）。
@@ -185,7 +179,7 @@ def list_indexes(project: Path, targets: tuple[str, ...], log: RunLog) -> list[d
     # ルーチンの目次は作業の整備が作る（``work_tags.write_index``）ので、作業を調べるときに並べる（Issue #94）。
     for target in (*targets, "routine") if "work" in targets else targets:
         try:
-            found, refused = records.list_pages(project, _INDEX_DIRS[target], _INDEX_NAME)
+            found, refused = records.list_pages(project, Path(patrol.INDEXES[target][0]).parent, _INDEX_NAME)
         except (OSError, SessionLockError, records.JournalError) as exc:
             log.event_sync(
                 "target_index_list_failed", stage=_STAGE, level="error", target=target, reason=type(exc).__name__

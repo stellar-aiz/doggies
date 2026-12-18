@@ -50,6 +50,11 @@
 ``groom``（選んだものの削除）。目次は ``tag``・``bury``・``patrol`` の後に作り直す派生物。``patrol --all``（#3489）は
 全対象の ``patrol`` を繰り返し、前回の自動整備を台帳 ``.doggies/doberman/patrol.json`` に残す。
 
+整備の入口は ``patrol`` に集める途中にある（Epic #333、Issue #334）: ``patrol --sniff``・``--bury``・``--tag`` は
+同じ名前の動詞と同じ処理を行い、``patrol --index`` は全対象の目次だけを作り直す。``--all``・``--auto``・``--due``・
+``--stopped`` を含め、指定は 1 つだけで、組み合わせの可否は CLI の入口（``cli._PATROL_MODES``）が決める。
+動詞 ``sniff``・``tag``・``bury`` は、Desktop の移行が終わるまで残す。
+
 設計原則（#1947。#1870 の「汚さ」4 点を塞ぐ）:
 
 1. 犬同士は project ディレクトリのファイルだけで結合する。shepherd の議事録を読み、``0_KeyContext/``
