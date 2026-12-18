@@ -211,8 +211,8 @@ def test_ac3_competing_publication(project, monkeypatch, target):
     prepare = database.prepare_update
     changed = project.with_name(target)
 
-    def compete(*args):
-        result = prepare(*args)
+    def compete(*args, **kwargs):
+        result = prepare(*args, **kwargs)
         changed.write_bytes(b"another writer")
         return result
 
@@ -379,3 +379,253 @@ def test_confined_reader_can_search_but_cannot_apply(project, monkeypatch):
     assert secret not in json.dumps(events)
     assert invoke("apply", data=request(version, ["insert into sales values(5)"]))["version"] != version
     assert rows("select total from totals") == [[255]]
+
+
+A = "sales@one"
+B = "customers@two"
+ATTACH = ("--attach", f"{A}=a", "--attach", f"{B}=b")
+KEY = ("--join-key", "a.sales.customer=b.customers.id")
+SUM = ("--sum", "a.sales.amount", "--group-by", "b.customers.name")
+TOTAL = (
+    "SELECT c.name, sum(s.amount) FROM a.sales s JOIN b.customers c ON s.customer=c.id "
+    "GROUP BY c.id,c.name ORDER BY c.name"
+)
+
+
+@pytest.fixture
+def peers(project, monkeypatch):
+    versions = {}
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "owner_name", lambda: A)
+        versions[A] = invoke(
+            "apply",
+            data=request(
+                statements=["create table sales(customer, amount)", "insert into sales values (1,120),(1,130),(2,400)"],
+                tables=["sales"],
+            ),
+        )["version"]
+        patch.setattr(files, "owner_name", lambda: B)
+        versions[B] = invoke(
+            "apply",
+            data=request(
+                statements=["create table customers(id, name)", "insert into customers values (1,'甲'),(2,'乙')"],
+                tables=["customers"],
+            ),
+        )["version"]
+    return versions
+
+
+def test_302_read_without_own_index(project, peers, monkeypatch):
+    monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
+    assert {e["owner"] for e in invoke("list")["databases"]} == {A, B}
+    assert invoke("catalog", "--owner", A)["rows"][0][0] == "sales"
+    assert "customers" in invoke("schema", "customers", "--owner", B)["schema"]
+    result = invoke("query", *ATTACH, *KEY, *SUM)
+    assert result["rows"] == [["乙", 400], ["甲", 250]]
+    assert result["joins"] == [dict(before=3, after=3)]
+    main, a, b = result["databases"]
+    assert main["empty"] and [a["version"], b["version"]] == [peers[A], peers[B]]
+    assert a["tables"]["sales"]["freshness"] == "unknown"
+    assert invoke("cite", "sales", peers[A], SOURCE, "L1", "--owner", A)["value"] == "120"
+    assert invoke("cite", "sales", peers[B], SOURCE, "L1", "--owner", A, ok=False)["reason"] == "version_conflict"
+    assert not project.parent.exists()
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ("insert into customers values (2,'別名')", "duplicate_join_key"),
+        ("delete from customers where id=2", "join_mismatch"),
+        ("update customers set id=2 where id=1", "duplicate_join_key"),
+    ],
+)
+def test_302_bad_join(project, peers, monkeypatch, change, reason):
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "owner_name", lambda: B)
+        invoke("apply", data=request(peers[B], [change], ["customers"]))
+    result = invoke("query", *ATTACH, *KEY, *SUM, ok=False)
+    assert result["reason"] == reason and "rows" not in result
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "select * from a._meta",
+        "select count(*) from a._sources",
+        "select * from b.sqlite_schema",
+        "delete from a.sales",
+        "pragma database_list",
+        "attach database 'tmp.db' as extra",
+        "select * from b._writer",
+        "select * from a._tracking",
+        "select * from a._catalog",
+    ],
+)
+def test_302_denied(project, peers, statement):
+    db = project.parent.with_name(A) / files.DB_NAME
+    before = db.read_bytes()
+    assert invoke("query", *ATTACH, statement, ok=False)["reason"] == "sql_denied"
+    assert db.read_bytes() == before and not Path("tmp.db").exists()
+
+
+@pytest.mark.parametrize("target", [f"{A}=temp", f"{A}=main", f"{A}=a.b", "../bad@one=a", "a@../x=a", f"{B}=A"])
+def test_302_invalid_attach(project, peers, target):
+    invoke("query", "--attach", f"{A}=a", "--attach", target, "SELECT 1", ok=False)
+
+
+def test_302_partial_failure(project, peers, monkeypatch):
+    from doggies.commands.index import shared
+
+    db = project.parent.with_name(B) / files.DB_NAME
+    assert invoke("query", *ATTACH, "select * from b.absent", ok=False)["reason"] == "missing_table"
+    with monkeypatch.context() as patch:
+        patch.setattr(shared, "MAX_TOTAL", 1)
+        assert invoke("query", *ATTACH, TOTAL, ok=False)["databases"][1]["reason"] == "total_size_limit"
+    db.rename(db.with_suffix(".bak"))
+    for reason in ("missing", "invalid_database"):
+        result = invoke("query", *ATTACH, "select * from a.sales", ok=False)
+        assert result["databases"][1]["version"] == peers[A] and result["databases"][2]["reason"] == reason
+        assert "rows" not in result
+        assert invoke("list")["unavailable"][0]["reason"] == reason
+        db.write_bytes(b"broken")
+
+
+def test_302_own_main_and_legacy_takeover(project, peers, monkeypatch):
+    from doggies.commands import approval
+
+    version = create()
+    assert invoke("query", *ATTACH, "select total from main.totals")["rows"] == [[250]]
+    initial = project.read_bytes()
+    monkeypatch.setattr(files, "device_id", lambda: "1" * 32)
+    assert invoke("apply", data=request(version, [], []), ok=False)["reason"] == "writer_conflict"
+    assert invoke("claim", version, ok=False)["reason"] == "approval_unavailable"
+    assert project.read_bytes() == initial
+    monkeypatch.setattr(approval, "stdin_is_tty", lambda: True)
+    result = CliRunner().invoke(cli, ["index", "claim", version], input="y\n")
+    assert result.exit_code == 0, result.output
+    current = invoke("check")["version"]
+    assert current != version
+    with closing(sqlite3.connect(project)) as db:
+        db.execute("drop table _writer")
+        db.commit()
+    assert rows("select total from totals") == [[250]]
+    assert invoke("apply", data=request(current, [], []), ok=False)["reason"] == "writer_conflict"
+
+
+def test_302_require_keys_for_cross_totals(project, peers):
+    assert invoke("query", *ATTACH, TOTAL, ok=False)["reason"] == "join_key_required"
+    assert invoke("query", *ATTACH, "select * from a.sales")["rows"][0] == [1, 120]
+    assert (
+        invoke("query", *ATTACH, "--join-key", "a.sales.customer=b.customers.bad", *SUM, ok=False)["reason"]
+        == "SQLITE_ERROR"
+    )
+    assert (
+        invoke("query", *ATTACH, "--join-key", "a.sales.customer=b.customers.id;", *SUM, ok=False)["reason"]
+        == "invalid_join_key"
+    )
+
+
+def test_302_recheck_integrity_and_snapshot(project, peers, monkeypatch):
+    peer = project.parent.with_name(B) / files.DB_NAME
+    original = peer.read_bytes()
+    published = files.published
+    seen = []
+
+    def switch(root, owner):
+        image = published(root, owner)
+        seen.append(owner)
+        if owner == B:
+            peer.write_bytes(b"another version")
+        return image
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "published", switch)
+        assert invoke("query", *ATTACH, *KEY, *SUM)["rows"] == [["乙", 400], ["甲", 250]]
+        assert seen == [OWNER, A, B]
+    peer.write_bytes(original)
+    with closing(sqlite3.connect(peer)) as db:
+        db.execute("delete from _dependencies")
+        db.commit()
+    assert invoke("query", *ATTACH, *KEY, *SUM, ok=False)["databases"][2]["reason"] == "catalog_mismatch"
+
+
+def test_302_remote_attribute_uncertainty(project, peers):
+    from doggies.commands.index import freshness
+    from doggies.commands.doberman import records
+
+    stat = Path(SOURCE).stat()
+    for size, status in [(stat.st_size, "unknown"), (stat.st_size + 1, "stale")]:
+        records.publish_document(
+            Path.cwd(),
+            freshness.DIRECTORY,
+            freshness.OBSERVATION,
+            {"checked_at": "2026-12-18T10:00:00+09:00", "files": {SOURCE: [stat.st_mode, size, 1]}},
+        )
+        assert invoke("catalog", "--owner", A)["tables"]["sales"]["freshness"] == status
+
+
+def test_302_confined_cannot_claim_or_change_owner(project, peers, monkeypatch):
+    monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
+    assert invoke("claim", peers[A], ok=False)["reason"] == "host_only"
+    assert invoke("query", *ATTACH, *KEY, *SUM)["joins"] == [{"before": 3, "after": 3}]
+    assert invoke("catalog", "--owner", "../bad@local", ok=False)["reason"] == "unsafe_path"
+
+
+def test_302_invalid_writer(project, peers):
+    with closing(sqlite3.connect(project.parent.with_name(B) / files.DB_NAME)) as db:
+        db.execute("delete from _writer")
+        db.commit()
+    assert invoke("query", *ATTACH, *KEY, *SUM, ok=False)["databases"][2]["reason"] == "invalid_writer"
+
+
+@pytest.mark.parametrize("condition", ["1=1", "s.customer=c.id OR c.id=2", "s.customer=c.id"])
+def test_302_no_second_join_condition(project, peers, condition):
+    sql = TOTAL.replace("s.customer=c.id", condition)
+    result = invoke("query", *ATTACH, *KEY, sql, ok=False)
+    assert result["reason"] == "invalid_input" and "rows" not in result
+
+
+def test_302_checked_sum(project, peers):
+    result = invoke("query", *ATTACH, *KEY, "--sum", "a.sales.amount")
+    assert result["rows"] == [[650]] and result["columns"] == ["total"]
+    grouped = invoke("query", *ATTACH, *KEY, "--group-by", "b.customers.id", *SUM)
+    assert grouped["rows"] == [[1, "甲", 250], [2, "乙", 400]]
+    assert grouped["joins"] == [{"before": 3, "after": 3}]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        KEY,
+        SUM,
+        (*KEY, *SUM, "select 1"),
+        (*KEY, "--sum", "b.customers.id"),
+        (*KEY, "--sum", "a.sales.amount) FROM a.sales --"),
+        (*KEY, *SUM, "--group-by", "b.customers.name;"),
+        (*KEY, *KEY, *SUM),
+        (*KEY, "--sum", "a.sales.unknown"),
+        (*KEY, *SUM, "--group-by", "a.other.id"),
+        (*KEY, *SUM, "--group-by", "b.customers.absent"),
+    ],
+)
+def test_302_invalid_aggregate(project, peers, args):
+    result = invoke("query", *ATTACH, *args, ok=False)
+    assert "rows" not in result and result["reason"] in {"invalid_input", "invalid_join_key", "SQLITE_ERROR"}
+
+
+def test_302_checked_chain(project, peers):
+    invoke(
+        "apply",
+        data=request(
+            statements=["create table regions(id, area)", "insert into regions values (1,'東'),(2,'西')"],
+            tables=["regions"],
+        ),
+    )
+    args = (*ATTACH, *KEY, "--join-key", "b.customers.id=main.regions.id", "--sum", "a.sales.amount")
+    result = invoke("query", *args, "--group-by", "main.regions.area")
+    assert result["rows"] == [["東", 250], ["西", 400]]
+    assert result["joins"] == [{"before": 3, "after": 3}] * 2
+    version = invoke("check")["version"]
+    invoke("apply", data=request(version, ["delete from regions where id=1"], ["regions"]))
+    failed = invoke("query", *args, ok=False)
+    assert failed["reason"] == "join_mismatch" and "rows" not in failed

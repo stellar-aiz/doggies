@@ -7,10 +7,12 @@ import json
 import os
 import re
 import socket
+import uuid
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path, PureWindowsPath
 
+from doggies.commands import session_lock
 from doggies.commands.doberman import records
 from doggies.commands.index import database
 from doggies.commands.index.database import Refused
@@ -52,6 +54,40 @@ def owner_name() -> str:
     if "@" in user or "@" in host:
         raise Refused("invalid_owner")
     return f"{user}@{host}"
+
+
+def validate_owner(owner: str) -> None:
+    if owner.count("@") != 1:
+        raise Refused("invalid_owner")
+    for part in owner.split("@"):
+        _component(part)
+
+
+def owners(project: Path) -> list[str]:
+    """既存の共通目次を除き、公開候補の直下だけを列挙する。個々の読み取りで再度固定する。"""
+    try:
+        with pinned_directory(project, ROOT) as (directory, fd):
+            return sorted(n for n in os.listdir(directory if os.name == "nt" else fd) if "@" in n)
+    except FileNotFoundError:
+        return []
+
+
+def device_id() -> str:
+    """端末内の識別子。同期先には公開版の照合用の値だけを残す。本人認証には使わない。"""
+    base = session_lock._local_area_root() if os.name == "nt" else Path.home()
+    folder = Path(".doggies/config")
+    name = "index-device.json"
+    data = records.read_document(base, folder, name)
+    if data is None:
+        try:
+            records.publish_document(base, folder, name, {"id": uuid.uuid4().hex}, exclusive=True)
+        except FileExistsError:
+            pass
+        data = records.read_document(base, folder, name)
+    value = (data or {}).get("id")
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{32}", value):
+        raise Refused("invalid_writer")
+    return value
 
 
 def _open(directory: Path, fd: int, name: str):
@@ -143,6 +179,7 @@ def _snapshot(directory: Path, fd: int) -> bytes | None:
 
 
 def published(project: Path, owner: str) -> bytes | None:
+    validate_owner(owner)
     try:
         with pinned_directory(project, ROOT / owner) as (directory, fd):
             return _snapshot(directory, fd)
@@ -161,12 +198,21 @@ def _verified_positions(project: Path, path: str, sources: dict[str, tuple[str, 
 
 
 def cite(
-    project: Path, owner: str, *, table: str, version: str, source: str, position: str, book: str, cell: str
+    project: Path,
+    owner: str,
+    *,
+    table: str,
+    version: str,
+    source: str,
+    position: str,
+    book: str,
+    cell: str,
+    image: bytes | None = None,
 ) -> dict:
     """表の出典と指定位置を原本で照合する。業務列や索引の値から採用額を推定しない。"""
     if cell and not book:
         raise Refused("invalid_input")
-    sources = database.source_versions(published(project, owner), owner, table, version)
+    sources = database.source_versions(image if image is not None else published(project, owner), owner, table, version)
 
     value = _verified_positions(project, source, sources).get(position)
     if value is None:
@@ -224,6 +270,7 @@ class Publication:
 
 def recover_guide(project: Path, owner: str, image: bytes, approved: str) -> bytes | None:
     """自動更新中断時だけ旧手順に戻す。手書きの変更や別の公開版には触れない。"""
+    database.check_writer(image, owner, device_id())
     with acquire_index_lock(project, owner), pinned_directory(project, ROOT / owner) as (directory, fd):
         guide = _read(directory, fd, GUIDE, database.MAX_BYTES)
         journal = _read(directory, fd, _RECOVERY, 2 * database.MAX_BYTES)
@@ -278,9 +325,12 @@ def _publish(
             pass
 
 
-def apply(project: Path, owner: str, request: dict, *, publication: Publication | None = None) -> str:
+def apply(
+    project: Path, owner: str, request: dict, *, publication: Publication | None = None, takeover: bool = False
+) -> str:
     if not isinstance(request, dict) or set(request) != {"expected", "sql", "catalog"}:
         raise Refused("invalid_input")
+    validate_owner(owner)
     with acquire_index_lock(project, owner), pinned_directory(project, ROOT / owner, create=True) as (directory, fd):
         before = _snapshot(directory, fd)
         guide = _read(directory, fd, GUIDE, database.MAX_BYTES)
@@ -306,7 +356,9 @@ def apply(project: Path, owner: str, request: dict, *, publication: Publication 
                 state.update(scope=publication.scope, approved=maintenance, rows_hash=publication.rows_hash)
             return state
 
-        image, version = database.prepare_update(before, owner, request, source, maintenance, tracking_state)
+        image, version = database.prepare_update(
+            before, owner, request, source, maintenance, tracking_state, device=device_id(), takeover=takeover
+        )
         if publication:
             publication.verify(project, stamps, source)
         if _read(directory, fd, GUIDE, database.MAX_BYTES) != guide or _snapshot(directory, fd) != before:

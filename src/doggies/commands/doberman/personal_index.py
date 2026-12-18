@@ -18,6 +18,7 @@ from doggies.services.runlog import RunLog
 
 _MESSAGES = {
     **tagging.REASON_TEXT,
+    "writer_conflict": "書き手が異なるか未登録です。旧端末の停止と版を確認し、index claim で引き継いでください。",
     "invalid_scope": "巡回対象のフォルダを指定し、各範囲に原本を含めてください。",
     "unconfirmed_source": "原本の移動・未同期・削除を確認できません。巡回後に再試行するか、対象を再指定してください。",
     "invalid_sources": "対象を --source で1〜32件指定してください。",
