@@ -41,7 +41,7 @@
 Issue #90 より前の形の ``data_folder_*`` と分ける）、ルーチンが ``routine``（Doberman は集めるだけで書かない）。
 ``{頭}_tagged`` は ID・新しく書いたか書き足したか（``mode``）・足したキーと聞いた Property の名前、``{頭}_tag_failed``
 は理由、``{頭}_tag_mismatched`` は形の合わないタグ（古い形は ``unknown_key``。書き換えない）の場所と理由の名前、
-``{頭}_tag_unreadable`` は読めなかったタグ、``{頭}_tag_id_reissued`` は写したタグにタグの段で付け直した新旧の ID、
+``{頭}_tag_unreadable`` は読めなかったタグ、``{頭}_tag_id_reissued`` は写したタグに目次の段で付け直した新旧の ID、
 ``{頭}_tag_id_duplicate`` は決められない同じ ID の場所の一覧を出す（値は出さない）。目次（``{対象}_index_written``。
 議事録・作業・データ・ルーチン）は載せた数・載せなかった数と、切れた参照（``{対象}_index_link_broken``。前の作業と
 使ったルーチン）を出す。データの管理用の値は ``data_folders_state_written``・``_removed``・``_failed``。案件の整備定義

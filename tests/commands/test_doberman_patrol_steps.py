@@ -232,6 +232,8 @@ def test_ac3_index_rebuilds_every_index_and_nothing_else(tmp_path, monkeypatch):
     _forbid_child(monkeypatch)
     _forbid_llm(monkeypatch)
     monkeypatch.setattr(sniff, "collect", lambda *_a, **_k: pytest.fail("no full sniff before a step"))
+    # 目次だけの依頼は、タグの段を通らない（同じ ID の付け直しは目次の段が行う）。
+    monkeypatch.setattr(work_tags.tags, "tag_units", lambda *_a, **_k: pytest.fail("no tag step for --index"))
 
     code, indexes = _index(project)
 

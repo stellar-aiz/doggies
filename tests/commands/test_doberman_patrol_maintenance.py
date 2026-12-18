@@ -270,6 +270,26 @@ def test_ac3_minutes_go_to_listed_folders_with_their_pdf_and_no_month_folders(pr
     assert all("file" not in event for event in _named(project, "minutes_bury_judge_started"))
 
 
+def test_a_copy_gets_a_new_id_even_when_the_original_is_moved_in_the_same_run(project, monkeypatch):
+    """振り分けで元の場所が変わる実行でも、前の目次の場所と照らして元を決め、写しだけに新しい ID を付ける。"""
+    _layout(project, _MINUTES)
+    monkeypatch.setattr(minutes_tags, "resolve", _Fake().resolve)
+    made = CliRunner().invoke(cli, ["doberman", "tag", str(project), "--target", "minutes", "--json"])
+    assert made.exit_code == 0, made.output  # 動かす前の場所で目次を作る
+    minutes = project / _MINUTES
+    original = (minutes / "20251010_0900_営業会議.md").read_text(encoding="utf-8")
+    (minutes / "20251013_0900_営業会議の写し.md").write_text(original, encoding="utf-8")
+
+    code, payload = _patrol(project, _Fake(), monkeypatch, "minutes")
+
+    assert code == 0, payload
+    assert (minutes / "WS1_営業/20251010_0900_営業会議.md").read_text(encoding="utf-8") == original
+    [reissued] = payload["index"]["reissued"]
+    assert reissued["path"].endswith("20251013_0900_営業会議の写し.md")
+    assert reissued["old_id"] in original and reissued["new_id"] not in original
+    assert payload["index"]["duplicates"] == []
+
+
 def test_second_run_uses_the_recorded_judgement_without_llm(project, monkeypatch):
     _layout(project, _MINUTES)
     _patrol(project, _Fake(), monkeypatch, "minutes")

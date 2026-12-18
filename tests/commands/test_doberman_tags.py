@@ -175,10 +175,12 @@ def test_a_copied_work_gets_a_new_id_and_the_original_keeps_it(tmp_path: Path, m
     assert copied != original and copied.startswith("work_")
     [event] = _events(tmp_path, "work_tag_id_reissued")
     assert event["payload"]["old_id"] == original and event["payload"]["new_id"] == copied
-    assert payload["tag"]["reissued"] == [{"path": "3_Work/20261201_1000_写し/", "old_id": original, "new_id": copied}]
-    assert "reissued" not in payload["index"]
+    assert payload["index"]["reissued"] == [
+        {"path": "3_Work/20261201_1000_写し/", "old_id": original, "new_id": copied}
+    ]
+    assert "reissued" not in payload["tag"]
     assert len(_index(tmp_path, "work")) == 2
-    # 付け直しはタグの段の中で、目次を書く前に済んでいる
+    # 付け直しは目次の段の中で、目次を書く前に済んでいる
     [run] = [
         path for path in (tmp_path / ".doggies").rglob("events.jsonl") if "work_tag_id_reissued" in path.read_text()
     ]
