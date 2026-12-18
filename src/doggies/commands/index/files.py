@@ -105,12 +105,15 @@ def read_source(project: Path, path: str, limit: int, *, expected_id: str | None
     return data
 
 
-def _source(project: Path, path: str) -> tuple[str, str, str, str | None]:
+def source_version(project: Path, path: str, stamps: dict | None = None) -> tuple[str, str, str, str | None]:
     parts = _parts(path)
     try:
         with pinned_directory(project, Path(*parts[:-1])) as (directory, fd):
             with _open(directory, fd, parts[-1]) as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if stamps is not None:
+                    info = os.fstat(stream.fileno())
+                    stamps[path] = [info.st_mode, info.st_size, info.st_mtime_ns]
                 object_id = None
                 if parts[:2] == ["1_Communication", "Minutes"] and path.endswith(".md"):
                     stream.seek(0)
@@ -196,6 +199,37 @@ class Publication:
     previous: bytes | None
     guide: bytes
     digests: dict[str, str]
+    scope: tuple[str, ...] = ()
+    expected_stamps: dict | None = None
+    rows_hash: str | None = None
+    expected_image: bytes | None = None
+
+    def verify(self, project: Path, stamps: dict, source) -> None:
+        if self.expected_stamps is not None and stamps != self.expected_stamps:
+            raise Refused("source_changed")
+        for path, digest in self.digests.items():
+            if source(path)[2] != digest or source_version(project, path) != source(path):
+                raise Refused("source_changed")
+
+
+def _publish(
+    directory: Path, fd: int, before: bytes | None, guide: bytes | None, publication: Publication | None, image: bytes
+) -> None:
+    # 手順を先に置く。DB の置換失敗時は旧版を保ち、手順のハッシュ差で未反映と分かる。
+    if publication and publication.guide != guide:
+        records.replace_file(directory, fd, GUIDE, publication.guide)
+    try:
+        records.replace_file(directory, fd, DB_NAME, image, check=_component)
+    except Exception:
+        if (
+            publication
+            and publication.expected_stamps is not None
+            and guide is not None
+            and _snapshot(directory, fd) == before
+            and _read(directory, fd, GUIDE, database.MAX_BYTES) == publication.guide
+        ):
+            records.replace_file(directory, fd, GUIDE, guide)
+        raise
 
 
 def apply(project: Path, owner: str, request: dict, *, publication: Publication | None = None) -> str:
@@ -205,25 +239,31 @@ def apply(project: Path, owner: str, request: dict, *, publication: Publication 
         before = _snapshot(directory, fd)
         guide = _read(directory, fd, GUIDE, database.MAX_BYTES)
 
+        stamps: dict = {}
+
         @cache
         def source(path: str) -> tuple:
-            return _source(project, path)
+            return source_version(project, path, stamps)
 
+        if publication and publication.expected_image is not None and publication.expected_image != before:
+            raise Refused("version_conflict")
         if publication and publication.previous != guide:
             raise Refused("version_conflict")
         applied = publication.guide if publication else guide
         if applied is not None and len(applied) > database.MAX_BYTES:
             raise Refused("size_limit")
         maintenance = _digest(applied) if applied is not None else None
-        image, version = database.prepare_update(before, owner, request, source, maintenance)
+
+        def tracking_state(name: str) -> dict:
+            state: dict = {"stamps": {p: stamps[p] for p in request["catalog"][name]["sources"]}}
+            if publication and publication.scope:
+                state.update(scope=publication.scope, approved=maintenance, rows_hash=publication.rows_hash)
+            return state
+
+        image, version = database.prepare_update(before, owner, request, source, maintenance, tracking_state)
         if publication:
-            for path, digest in publication.digests.items():
-                if source(path)[2] != digest or _source(project, path)[2] != digest:
-                    raise Refused("source_changed")
+            publication.verify(project, stamps, source)
         if _read(directory, fd, GUIDE, database.MAX_BYTES) != guide or _snapshot(directory, fd) != before:
             raise Refused("version_conflict")
-        # 手順を先に置く。DB の置換失敗時は旧版を保ち、手順のハッシュ差で未反映と分かる。
-        if publication and publication.guide != guide:
-            records.replace_file(directory, fd, GUIDE, publication.guide)
-        records.replace_file(directory, fd, DB_NAME, image, check=_component)
+        _publish(directory, fd, before, guide, publication, image)
         return version

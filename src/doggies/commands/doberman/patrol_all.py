@@ -25,9 +25,18 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from doggies.commands.doberman import context_proposals, event_handlers, patrol, patrol_sources, records, tagging
+from doggies.commands.doberman import (
+    context_proposals,
+    event_handlers,
+    index_refresh,
+    patrol,
+    patrol_sources,
+    records,
+    tagging,
+)
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.commands.doberman.minutes_ledger import _project
+from doggies.commands.index import freshness
 from doggies.commands.session_lock import SessionBusy, acquire_patrol_lock
 from doggies.domain.doberman import index_page
 from doggies.services import confinement
@@ -172,6 +181,7 @@ class _Observation:
         self.recent = recent
         #: 調べた入力に読めないものがあった対象。
         self.unreadable: set[str] = set()
+        self.snapshots: dict[str, dict] = {}
         #: 割り当てたのに始まっていない、開いたときの会話の種類（#249）。
         self.unlaunched = unlaunched
 
@@ -193,9 +203,32 @@ class _Observation:
     def changed(self, target: str) -> bool:
         """対象の入力が前回の整備から変わったか。読めない入力があれば覚えておく。"""
         current = patrol_sources.snapshot(self.project, target)
+        self.snapshots[target] = current
         if patrol_sources.UNREADABLE in current.values():
             self.unreadable.add(target)
         return _changed(self.project, self.log, target, current)
+
+    def save_files(self, when: str) -> bool:
+        """変更検知用の前回成功分とは別に、読取不能も含む今回の観測を共有する。"""
+        try:
+            records.publish_document(
+                self.project,
+                LEDGER_RELDIR,
+                freshness.OBSERVATION,
+                {
+                    "checked_at": when,
+                    "files": {
+                        p: v
+                        for snap in self.snapshots.values()
+                        for p, v in snap.items()
+                        if v or p.lower().endswith((".md", ".txt", ".csv", ".xlsx"))
+                    },
+                },
+            )
+            return True
+        except (OSError, SessionLockError, records.JournalError) as exc:
+            self.log.event_sync("index_finished", stage="index", outcome="refused", reason=type(exc).__name__)
+            return False
 
     def record(self, now: datetime, reason: str) -> _Check | None:
         """入力を調べ終え、読めないものが無かった判定だけを記録し、記録した確認を返す（しなければ ``None``）。
@@ -365,7 +398,7 @@ def _plan(project: Path, log: RunLog, last: dict | None, observation: _Observati
     return "first" if not last else "changed", changed
 
 
-def run_due(dir: str, *, json_output: bool) -> int:
+def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
     """Check for maintenance, and decide on new key-context proposals when the sources are checked (#249).
 
     The sources are not scanned again within :data:`RECHECK` of a clean check that found nothing changed (#223), or
@@ -384,7 +417,9 @@ def run_due(dir: str, *, json_output: bool) -> int:
                 last, readable = _read_state(project, log)
                 observation = _Observation.load(project, log, now, ledger_readable=readable)
                 reason, _ = _plan(project, log, last, observation)
+                saved = reason == RECENTLY_CHECKED
                 if reason in CHECKED_REASONS:
+                    saved = observation.save_files(_stamp(now))
                     proposal = _check_proposals(project, log)
                 if proposal is None or proposal["status"] != "failed":
                     recorded = observation.record(now, reason)
@@ -392,6 +427,14 @@ def run_due(dir: str, *, json_output: bool) -> int:
             last = _read(project, log)
             observation = _Observation.load(project, log, now, ledger_readable=False)
             reason = "running"
+        if (
+            reason in ("not_yet", RECENTLY_CHECKED)
+            and saved
+            and readable
+            and (not last or _clean(last))
+            and (recorded or reason == RECENTLY_CHECKED)
+        ):
+            index_refresh.automatic(project, backend_name, log)
         due = reason in DUE_REASONS
         previous = observation.previous
         current = recorded or previous
@@ -614,15 +657,41 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
         except SessionBusy:
             return _skip("running", json_output)
         with lock:
-            previous = _read(project, log)
+            previous, readable = _read_state(project, log)
             targets: list[str] = list(TARGETS)
+            observation = _Observation(project, log)
+            when = _stamp(_now())
             if auto:
-                reason, targets = _plan(project, log, previous, _Observation(project, log))
-                if reason not in DUE_REASONS:
+                reason, targets = _plan(project, log, previous, observation)
+                if reason not in DUE_REASONS and reason != "not_yet":
                     return _skip(reason, json_output)
-            return _run(
-                project, log, targets, backend_name, json_output, auto=auto, previous=previous, check_id=check_id
-            )
+            if targets:
+                result = _run(
+                    project, log, targets, backend_name, json_output, auto=auto, previous=previous, check_id=check_id
+                )
+                last = _read(project, log) if auto else None
+                clean = bool(last and _clean(last))
+            else:
+                result = _skip("not_yet", json_output)
+                clean = not previous or _clean(previous)
+            if auto and clean:
+                for target in targets:
+                    try:
+                        snapshot = records.read_document(project, LEDGER_RELDIR / "patrol-sources", target + ".json")
+                    except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
+                        log.event_sync("index_finished", stage="index", outcome="refused", reason=type(exc).__name__)
+                        return result
+                    if snapshot is not None:
+                        observation.snapshots[target] = snapshot
+                clean = (
+                    observation.save_files(when)
+                    and readable
+                    and not observation.unreadable
+                    and all(patrol_sources.UNREADABLE not in snap.values() for snap in observation.snapshots.values())
+                )
+        if auto and clean:
+            index_refresh.automatic(project, backend_name, log)
+        return result
 
 
 def _skip(reason: str, json_output: bool) -> int:

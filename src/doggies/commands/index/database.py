@@ -26,6 +26,9 @@ _TABLES = {
 _SCHEMA = {name: f"CREATE TABLE {name}{columns}" for name, columns in _TABLES.items()}
 
 
+_TRACKING = "CREATE TABLE _tracking(name TEXT PRIMARY KEY REFERENCES _catalog ON DELETE CASCADE, state TEXT)"
+
+
 class Refused(Exception):
     """引数はログに出せる理由の名前のみ。"""
 
@@ -72,6 +75,8 @@ def _objects(db: sql.Connection) -> dict[str, str]:
     managed = {}
     result = {}
     for kind, name, table, ddl in db.execute("SELECT type, name, tbl_name, sql FROM sqlite_schema"):
+        if name == "_tracking" and ddl == _TRACKING:
+            continue  # 旧版にはなく、初回の更新時に追加する。
         if name in _SCHEMA:
             managed[name] = ddl
         elif kind == "index" and (ddl is None or not table.startswith("_")):
@@ -194,6 +199,18 @@ def read(image: bytes | None, owner: str, operation: str, argument: str | None =
         return {**meta, **_query(db, statement)}
 
 
+def tracking(image: bytes, owner: str) -> dict[str, dict]:
+    """公開版と一緒に確定した反映状況。未対応の旧版にも表の更新日時はある。"""
+    with _connection(image, owner, check=False) as (db, _, _schema):
+        states = {}
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='_tracking'").fetchone():
+            states = {name: json.loads(data) for name, data in db.execute("SELECT * FROM _tracking")}
+        return {
+            name: dict(states.get(name, {}), updated_at=when)
+            for name, when in db.execute("SELECT name, updated_at FROM _catalog")
+        }
+
+
 def source_versions(image: bytes | None, owner: str, table: str, version: str) -> dict[str, tuple[str, str | None]]:
     """指定した公開版の表に宣言された出典だけを返す。他の表に同じパスの別版があり得る。"""
     if image is None:
@@ -243,6 +260,15 @@ def _check_references(db: sql.Connection, names: dict[str, str]) -> None:
             raise Refused("invalid_schema")
 
 
+def _declare_tables(db, catalog, now, source, tracking_state) -> None:
+    if tracking_state and not db.execute("SELECT 1 FROM sqlite_schema WHERE name='_tracking'").fetchone():
+        db.execute(_TRACKING)
+    for name, entry in catalog.items():
+        _declare(db, name, entry, now, source)
+        if tracking_state:
+            db.execute("INSERT INTO _tracking VALUES (?,?)", (name, encode(tracking_state(name))))
+
+
 def _update(
     db: sql.Connection,
     before: dict[str, str],
@@ -250,6 +276,7 @@ def _update(
     request: dict,
     source: Callable[[str], tuple],
     maintenance: str | None,
+    tracking_state: Callable[[str], dict] | None,
 ) -> bytes:
     catalog, statements = request["catalog"], request["sql"]
     if not isinstance(catalog, dict) or not isinstance(statements, list) or len(statements) > 1000:
@@ -270,8 +297,7 @@ def _update(
     now = datetime.now(UTC).isoformat()
     for name in before.keys() - after.keys():
         db.execute("DELETE FROM _catalog WHERE name=?", (name,))
-    for name, entry in catalog.items():
-        _declare(db, name, entry, now, source)
+    _declare_tables(db, catalog, now, source, tracking_state)
     db.execute("DELETE FROM _sources WHERE id NOT IN (SELECT source_id FROM _dependencies)")
     db.execute("DELETE FROM _meta")
     db.execute("INSERT INTO _meta VALUES (?,1,?,?,?)", (owner, uuid.uuid4().hex, now, maintenance))
@@ -283,12 +309,17 @@ def _update(
 
 
 def prepare_update(
-    before: bytes | None, owner: str, request: dict, source: Callable[[str], tuple], maintenance: str | None
+    before: bytes | None,
+    owner: str,
+    request: dict,
+    source: Callable[[str], tuple],
+    maintenance: str | None,
+    tracking_state: Callable[[str], dict] | None = None,
 ) -> tuple[bytes, str]:
     """旧版を検査して更新し、単独で開き直して検査を通った新版とその版番号を返す。"""
     with _connection(before, owner, check=True) as (db, version, schema):
         if request["expected"] != version:
             raise Refused("version_conflict")
-        image = _update(db, schema, owner, request, source, maintenance)
+        image = _update(db, schema, owner, request, source, maintenance, tracking_state)
     with _connection(image, owner, check=True) as (_, version, _schema):
         return image, version

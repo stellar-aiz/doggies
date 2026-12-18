@@ -74,3 +74,12 @@ SQL 本文、入力値、検索結果をログに残さない。
 | `SQLITE_INTERRUPT`・`result_limit`・`SQLITE_TOOBIG` | SQL の実行予算は接続あたり約5秒、返却は最大1,000行・1 MiB。条件と列を絞る。 |
 | `size_limit`・`database_limit`・`SQLITE_FULL` | 入力と手順は各1 MiB、SQL は1,000文、DB は64 MiB まで。格納範囲を見直す。 |
 | `sidecar_present`・`invalid_database`・`integrity_failed`・`SQLITE_CORRUPT` | 同期と書き手の状態を確認する。補助ファイルを勝手に消さず、既存目次と原資料へ戻る。 |
+
+### 検索結果の鮮度
+
+`catalog`・`query`・`schema` の `tables` に表・ビューごとの状態がある。
+`checked_at` は案件の観測時刻、`updated_at` はその表の公開時刻。
+`pending` は追加・変更を観測した未反映のパスで、1件でもあれば `stale`。
+`unconfirmed` は以前の出典で今回の属性を確認できないもの。削除とは断定できない。
+未反映がなくても、観測が浅い場合や記録がない旧版は `unknown` になる。
+`fresh` は巡回時の属性と一致したという意味で、原本の版は引き続き `cite` で照合する。

@@ -417,3 +417,242 @@ def test_guide_cannot_replace_an_unrelated_schema(project):
     GUIDE.write_bytes(changed)
     assert "name_conflict" in invoke("--rebuild", ok=False)
     assert DB.read_bytes() == before and GUIDE.read_bytes() == changed
+
+
+SCOPE = ["--scope", "1_Communication/Minutes", "--scope", "2_Data"]
+
+
+def observe() -> dict:
+    from doggies.commands.doberman import patrol_sources
+    from doggies.commands.index import freshness
+
+    stamps = patrol_sources.snapshot(Path.cwd(), "minutes") | patrol_sources.snapshot(Path.cwd(), "data")
+    document = dict(checked_at="2026-12-18T11:00:00+09:00", files=stamps)
+    files.records.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, document)
+    return document
+
+
+def tables():
+    result = CliRunner().invoke(cli, ["index", "query", "SELECT 1"])
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output)["tables"]
+
+
+def test_301_ac1_recent(project, monkeypatch, tmp_path):
+    from doggies.commands.doberman import patrol_sources, patrol_all
+    from doggies.commands.session_lock import acquire_patrol_lock
+    from tests.commands.test_doberman_patrol_all import _invoke
+
+    invoke(*ARGS, *SCOPE)
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "owner_name", lambda: "other")
+        invoke(*ARGS, *SCOPE)
+        other = files.ROOT / "other" / files.DB_NAME
+        write_book(NEW, 151)
+        for target in patrol_all.TARGETS:
+            files.records.publish_document(
+                tmp_path,
+                patrol_all.LEDGER_RELDIR / "patrol-sources",
+                target + ".json",
+                patrol_sources.snapshot(tmp_path, target),
+            )
+        assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
+        assert query("SELECT value FROM personal_evidence WHERE label='訂正'") == [["151"]]
+        before = other.read_bytes()
+    calls = []
+
+    def propose(*args):
+        with acquire_patrol_lock(tmp_path):
+            calls.append(1)
+            return project
+
+    monkeypatch.setattr(index_proposal, "propose", propose)
+    monkeypatch.setattr(patrol_sources, "snapshot", lambda *args: pytest.fail("再走査"))
+    assert tables()["personal_evidence"]["pending"] == [NEW]
+    when = tables()["personal_evidence"]["checked_at"]
+    for _ in range(2):
+        assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
+        assert query("SELECT value FROM personal_evidence WHERE label='訂正'") == [["151"]]
+        assert tables()["personal_evidence"]["checked_at"] == when
+    assert calls == [1] and other.read_bytes() == before
+
+
+def test_301_ac2_ac6(project, monkeypatch):
+    invoke(*ARGS, *SCOPE)
+    new = "2_Data/翌月.xlsx"
+    write_book(new, 222)
+    write_book(NEW, 160)
+    Path("2_Data/外部.txt").write_text("対象外")
+    project["rows"].append(dict(source=new, position="試算!B2", label="実績", unit="円"))
+    observe()
+    invoke("--refresh")
+    assert query("SELECT value FROM personal_evidence WHERE label='実績'") == [["222"]]
+    assert query("SELECT amount FROM personal_links") == [["120"]]
+    assert query("SELECT value FROM personal_evidence WHERE label='訂正'") == [["160"]]
+    assert query("SELECT value FROM personal_evidence WHERE label='延期'") == [["6月 延期"]]
+    assert "外部.txt" not in GUIDE.read_text()
+    rows = query("SELECT * FROM personal_evidence")
+    DB.unlink()
+    invoke("--rebuild")
+    assert query("SELECT * FROM personal_evidence") == rows
+    assert tables()["personal_links"]["freshness"] == "fresh"
+
+
+def test_301_ac3(project, monkeypatch):
+    from doggies.commands.index import freshness
+
+    invoke(*ARGS, *SCOPE)
+    assert tables()["personal_evidence"]["freshness"] == "unknown"
+    doc = observe()
+    assert tables()["personal_evidence"]["freshness"] == "fresh"
+    old = tables()["personal_evidence"]["updated_at"]
+    monkeypatch.setattr(files, "read_source", lambda *a: pytest.fail("原本の読み直し"))
+    for stamp in ([], [-1]):
+        doc["files"][OLD] = stamp
+        files.records.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
+        assert tables()["personal_evidence"]["freshness"] == "unknown"
+    doc["files"][NEW][1] += 1
+    files.records.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
+    assert tables()["personal_evidence"] == dict(
+        freshness="stale", checked_at=doc["checked_at"], updated_at=old, pending=[NEW], unconfirmed=[OLD]
+    )
+
+
+def test_301_ac4(project, monkeypatch):
+    invoke(*ARGS, *SCOPE)
+    before = DB.read_bytes(), GUIDE.read_bytes()
+    write_book(NEW, 111)
+    doc = observe()
+    original = files.records.replace_file
+
+    def fail(directory, fd, name, data, **kwargs):
+        if name == files.DB_NAME:
+            raise PermissionError()
+        original(directory, fd, name, data, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(files.records, "replace_file", fail)
+        assert "index_failed" in invoke("--refresh", ok=False)
+    assert (DB.read_bytes(), GUIDE.read_bytes()) == before
+    assert tables()["personal_evidence"]["pending"] == [NEW]
+    invoke("--refresh")
+    assert tables()["personal_evidence"]["freshness"] == "fresh"
+    assert query("SELECT value FROM personal_evidence WHERE label='訂正'") == [["111"]]
+    from doggies.commands.index import freshness
+
+    assert freshness.load(Path.cwd()) == doc
+
+
+@pytest.mark.parametrize("case", ["手動", "定義", "追記", "表", "上限", "旧版", "削除"])
+def test_301_ac5_ac6_ac7(project, case):
+    import sqlite3
+
+    invoke(*ARGS, *([] if case == "手動" else SCOPE))
+    write_book(NEW, 999)
+    if case == "定義":
+        project["definition"]["grain"] = "勝手な変更"
+    if case == "追記":
+        GUIDE.write_text(GUIDE.read_text() + "追記")
+    if case == "表":
+        with sqlite3.connect(DB) as db:
+            db.execute("UPDATE personal_evidence SET label='手修正'")
+        db.close()
+    if case == "上限":
+        for n in range(32):
+            Path(f"2_Data/{n}.xlsx").touch()
+    if case == "旧版":
+        write_book(OLD, 200)
+    if case == "削除":
+        Path(OLD).unlink()
+    before = DB.read_bytes(), GUIDE.read_bytes()
+    observe()
+    invoke("--refresh", ok=case == "手動")
+    assert (DB.read_bytes(), GUIDE.read_bytes()) == before
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_301_ac7_move(project, count):
+    from doggies.utils.object_id import new_id
+
+    tag = f"---\nid: {new_id('data')}\n---\n"
+    Path("2_Data/TAG.md").write_text(tag)
+    invoke(*ARGS, *SCOPE)
+    before = DB.read_bytes()
+    for n in range(count):
+        folder = Path(f"2_Data/{n}")
+        folder.mkdir()
+        (folder / "TAG.md").write_text(tag)
+        (folder / Path(NEW).name).write_bytes(Path(NEW).read_bytes())
+    Path(NEW).unlink()
+    observe()
+    invoke("--refresh", ok=count == 1)
+    if count == 1:
+        assert query("SELECT source FROM personal_evidence WHERE label='訂正'") == [["2_Data/0/訂正版.xlsx"]]
+    else:
+        assert DB.read_bytes() == before
+
+
+@pytest.mark.parametrize("outcome", ["done", "unfinished", "failed", "rejected"])
+def test_301_ac1_ac5_completion(project, tmp_path, monkeypatch, outcome):
+    from doggies.commands.doberman import patrol_all
+
+    invoke(*ARGS, *SCOPE)
+    before = DB.read_bytes()
+    write_book(NEW, 155)
+
+    def finish(root, log, targets, *args, **kwargs):
+        entry = dict(
+            state="rejected" if outcome == "rejected" else "done", remaining=0, failed=int(outcome == "failed")
+        )
+        patrol_all._write(
+            root,
+            log,
+            dict(outcome="unfinished" if outcome == "unfinished" else "done", targets={t: entry for t in targets}),
+        )
+        return int(outcome == "unfinished")
+
+    monkeypatch.setattr(patrol_all, "_run", finish)
+    assert patrol_all.run_all(str(tmp_path), auto=True, backend_name="claude", json_output=True) == int(
+        outcome == "unfinished"
+    )
+    assert (DB.read_bytes() != before) == (outcome == "done")
+
+
+def test_301_ac3_independent_tables(project):
+    from doggies.commands.index import freshness
+
+    invoke(*ARGS, *SCOPE)
+    sources = {"minutes": MINUTES, "approved": OLD, "revised": NEW}
+    files.apply(
+        Path.cwd(),
+        files.owner_name(),
+        dict(
+            expected=query("SELECT version FROM _meta")[0][0],
+            sql=[f"CREATE TABLE {name}(v)" for name in sources],
+            catalog={n: dict(description=n, documentation=n, sources=[p]) for n, p in sources.items()},
+        ),
+    )
+    doc = observe()
+    doc["files"][NEW][1] += 1
+    doc["files"][OLD] = [-1]
+    files.records.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
+    result = tables()
+    assert [result[n]["freshness"] for n in sources] == ["fresh", "unknown", "stale"]
+
+
+def test_301_ac6_manual_edit_during_extraction(project, monkeypatch):
+    import sqlite3
+
+    invoke(*ARGS, *SCOPE)
+    write_book(NEW, 999)
+    observe()
+
+    def edit(*args):
+        with sqlite3.connect(DB) as db:
+            db.execute("UPDATE personal_evidence SET label='手修正'")
+        db.close()
+        return project
+
+    monkeypatch.setattr(index_proposal, "propose", edit)
+    assert "version_conflict" in invoke("--refresh", ok=False)
+    assert query("SELECT DISTINCT label FROM personal_evidence") == [["手修正"]]
