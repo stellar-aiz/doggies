@@ -111,7 +111,7 @@ const ONE_SHOT_HELPERS = [
   "runDobermanContextStatus", // Promise<DobermanContextStatus>（doberman context-proposal --status: 整備欄を資料を数えずに読む。LLM 不使用。#237）
   "runDobermanMaintenanceInitApply", // Promise<DobermanMaintenanceInitReport>（無い対象にだけ標準の整理ルールを置く。LLM 不使用。#9）
   "runDobermanMaintenanceInitPlan", // Promise<DobermanMaintenanceInitReport>（置く予定の対象と標準の内容を調べる。LLM 不使用。#9）
-  "runDobermanRebuildIndexes", // Promise<DobermanIndexRebuild[]>（doberman tag --limit 0: 索引だけを作り直す。LLM 不使用。Issue #329）
+  "runDobermanRebuildIndexes", // Promise<DobermanIndexRebuild[]>（doberman patrol --index: 索引だけを作り直す。LLM 不使用。Issue #329・Issue #335）
   "runDobermanListChats", // Promise<DobermanHistory>（保存済み会話の一覧。本文なし。LLM 不使用。#2633・#183）
   "runDobermanChatTurns", // Promise<DobermanSavedTurn[]>（1 会話の保存済み本文。LLM 不使用。#183）
   "runDobermanContextProposalStart", // プロジェクトを開いたときの更新案の要否。

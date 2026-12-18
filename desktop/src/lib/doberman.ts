@@ -465,36 +465,21 @@ function runMaintenanceInit(options: { repoRoot: string; projectDir: string; tar
   )
 }
 
-/** `doberman tag --json` の結果のうち、索引の欄（`tags.py` の `write_index` が正本。outcome は written・unchanged・refused_unmarked・write_failed など）。 */
-export type DobermanTagCompleted = {
-  target: DobermanSniffTarget
-  index: { path: string; outcome: string; reason: string | null; routines?: { path: string; outcome: string; reason: string | null } }
-}
-
-/** 索引の作り直しの、索引ごとの結果。outcome は CLI の名前で、起動や応答の失敗は `error`（reason に内容）。 */
-export type DobermanIndexRebuild = { target: DobermanSniffTarget | 'routine'; outcome: string; reason: string | null }
-
-/** 索引を書けなかった結果か（CLI の `tags.FAILED` の鏡と、起動・応答の失敗）。 */
-export const indexRebuildFailed = (item: DobermanIndexRebuild) => ['refused_unmarked', 'write_failed', 'error'].includes(item.outcome)
+/**
+ * 索引の作り直しの、索引ごとの結果（`doberman patrol --index --json` の `indexes` の 1 件。`patrol.py` の `run_index` が正本）。
+ * failed は作り直せなかったかどうかの CLI の判定で、Desktop は outcome の名前から判定し直さない（Issue #335）。
+ */
+export type DobermanIndexRebuild = { target: DobermanSniffTarget | 'routine'; outcome: string; reason: string | null; failed: boolean }
 
 /**
- * 索引だけを作り直す（`doberman tag --target <対象> --limit 0 --json`。LLM 不使用で、ファイルは移動しない。Issue #329）。
- * CLI は対象ごとの実行が必須なので、対象を順に呼ぶ。ルーチンの索引は work の回が作り直す。1 つ失敗しても残りを続ける。
+ * 索引だけを作り直す（`doberman patrol --index --json`。LLM 不使用で、ファイルは移動しない。Issue #329・Issue #335）。
+ * 対象と順番は CLI が決め、議事録・作業・ルーチン・データの結果を 1 回で返す。作り直せなかった索引があっても（終了コード 1）
+ * 残りの結果と一緒に返る。CLI を起動できない・結果が返らないときだけ reject する。
  */
-export async function runDobermanRebuildIndexes(options: { repoRoot: string; projectDir: string; targets: DobermanSniffTarget[] }): Promise<DobermanIndexRebuild[]> {
-  const results: DobermanIndexRebuild[] = []
-  for (const target of options.targets) {
-    try {
-      const { index } = await runOneShot(options.repoRoot, ['doberman', 'tag', '--target', target, '--limit', '0', '--json', '--', options.projectDir], (envelope) =>
-        envelope.event === 'tag_completed' ? envelope.payload : undefined
-      )
-      results.push({ target, outcome: index.outcome, reason: index.reason })
-      if (index.routines) results.push({ target: 'routine', outcome: index.routines.outcome, reason: index.routines.reason })
-    } catch (error) {
-      results.push({ target, outcome: 'error', reason: error instanceof Error ? error.message : String(error) })
-    }
-  }
-  return results
+export function runDobermanRebuildIndexes(options: { repoRoot: string; projectDir: string }): Promise<DobermanIndexRebuild[]> {
+  return runOneShot(options.repoRoot, ['doberman', 'patrol', '--index', '--json', '--', options.projectDir], (envelope) =>
+    envelope.event === 'patrol_index_completed' ? envelope.payload.indexes : undefined
+  )
 }
 
 function runOneShot<T>(

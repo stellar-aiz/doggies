@@ -9,7 +9,7 @@ import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useDobermanChat, type DobermanLastPatrol, type DobermanPendingRequest } from "@/hooks/useDobermanChat"
 import { useDobermanSituation, type DobermanProposalNote } from "@/hooks/use-doberman-view"
 import {
-  runDobermanMaintenanceInitPlan, runDobermanRebuildIndexes, indexRebuildFailed, type DobermanIndexRebuild, type DobermanMaintenanceInitReport, hasFailures, targetProblem, type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
+  runDobermanMaintenanceInitPlan, runDobermanRebuildIndexes, type DobermanIndexRebuild, type DobermanMaintenanceInitReport, hasFailures, targetProblem, type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
   type DobermanPatrolRun, type DobermanPatrolTargetRun, type DobermanSniffTarget, type DobermanTagProblems,
 } from "@/lib/doberman"
 import { Button } from "@/components/ui/button"
@@ -576,16 +576,16 @@ const PROPOSAL_NOTE: Record<DobermanProposalNote, () => string> = {
 
 /**
  * 手動の「今すぐ作り直す」（Issue #329）。LLM を使わず索引だけを作り直す。終わったら onDone で、開いている索引の一覧を読み直させる。
- * 書けなかった索引は名前と理由を出し、成功に丸めない。
+ * 書けなかった索引は名前と理由を出し、成功に丸めない。CLI を起動できなかったときは、索引ごとの失敗と分けて出す（Issue #335）。
  */
 function IndexRebuild({ projectDir, disabled, onDone }: { projectDir: string; disabled: boolean; onDone: () => void }) {
-  const [state, setState] = useState<{ status: "idle" | "running" } | { status: "done"; failed: DobermanIndexRebuild[] }>({ status: "idle" })
+  const [state, setState] = useState<{ status: "idle" | "running" } | { status: "done"; failed: DobermanIndexRebuild[] } | { status: "not_run"; reason: string }>({ status: "idle" })
   const start = () => {
     setState({ status: "running" })
-    void runDobermanRebuildIndexes({ repoRoot: REPO_ROOT, projectDir, targets: TARGET_ROWS.map(row => row.target) }).then(results => {
-      setState({ status: "done", failed: results.filter(indexRebuildFailed) })
+    void runDobermanRebuildIndexes({ repoRoot: REPO_ROOT, projectDir }).then(results => {
+      setState({ status: "done", failed: results.filter(item => item.failed) })
       onDone()
-    })
+    }, (error: Error) => setState({ status: "not_run", reason: error.message }))
   }
   return <>
     <SkillLaunchButton icon={RefreshCw} className="min-h-9 gap-0 px-0 py-1" title={uiT("今すぐ作り直す")}
@@ -597,6 +597,7 @@ function IndexRebuild({ projectDir, disabled, onDone }: { projectDir: string; di
       : <StatusNote tone="error" role="alert">{uiT("作り直せなかった索引があります: {{items}}", {
         items: state.failed.map(item => `${INDEX_ROWS.find(row => row.target === item.target)!.label()}（${item.reason ?? item.outcome}）`).join(" / "),
       })}</StatusNote>)}
+    {state.status === "not_run" && <StatusNote tone="error" role="alert">{uiT("索引を作り直せませんでした（{{reason}}）", { reason: state.reason })}</StatusNote>}
   </>
 }
 
