@@ -404,13 +404,15 @@ def test_stopped_patrol_is_interrupted_with_target_and_last_event(tmp_path):
 
 
 def test_patrol_records_what_it_was_at_the_start(tmp_path):
-    """#3257: patrol は RunLog の最初に、対象と dry_run かを残す。"""
-    response = CliRunner().invoke(cli, ["doberman", "patrol", str(tmp_path), "--target", "work", "--dry-run", "--json"])
+    """#3257: patrol は RunLog の最初に、対象と ``mode`` を残す（Issue #336 から ``apply`` だけ）。"""
+    response = CliRunner().invoke(
+        cli, ["doberman", "patrol", str(tmp_path), "--target", "work", "--limit", "0", "--json"]
+    )
     assert response.exit_code == 0
     (run,) = (tmp_path / ".doggies/logs/doberman").glob("*-patrol*")
     first = json.loads((run / "events.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert first["event"] == "patrol_started"
-    assert first["payload"] | {"target": "work", "role": "host", "mode": "dry_run"} == first["payload"]
+    assert first["payload"] | {"target": "work", "role": "host", "mode": "apply"} == first["payload"]
 
 
 def test_patrol_run_made_before_the_rename_is_read_as_patrol_with_the_new_event_name(tmp_path):
@@ -502,7 +504,7 @@ def test_new_sniff_never_writes_the_old_patrol_start_event(tmp_path):
     """#3399: 今の sniff は ``sniff_started``・``patrol_started`` を出さず、doctor は sniff と見分ける。"""
     (tmp_path / "1_Communication/Minutes").mkdir(parents=True)
     for args in ((), ("--target", "work")):
-        response = CliRunner().invoke(cli, ["doberman", "sniff", str(tmp_path), "--json", *args])
+        response = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", str(tmp_path), "--json", *args])
         assert response.exit_code == 0, response.output
     runs = sorted((tmp_path / ".doggies/logs/doberman").glob("*-sniff*"))
     assert len(runs) == 2

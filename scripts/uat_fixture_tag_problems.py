@@ -1,8 +1,8 @@
 """Projects for the tag problems shown in Doberman's "整備" section in desktop UAT (Issue #94, Issue #115).
 
 整備では直らない物（形の合わないタグ・元を決められない同じ ID・指す先の無い参照）とルーチンの目次を、整備の欄で
-見るための 3 つのプロジェクトを作る。LLM は使わない。UAT は ``sniff`` だけを呼ぶが、手で書き換えても戻せるよう、
-provision のたびに作り直す。
+見るための 3 つのプロジェクトを作る。LLM は使わない。UAT は ``patrol --sniff`` だけを呼ぶが、手で書き換えても
+戻せるよう、provision のたびに作り直す。
 
 - ``20260101_tag-problems``: 新しい形のタグを持つ議事録・作業・データが 1 件ずつ、古い形の ``TAG.md``
   （``summary``）を持つ作業 1 件、タグごと複製した作業 2 件（作業の目次が無いので元を決められない）、消した
@@ -10,7 +10,7 @@ provision のたびに作り直す。
   合わないタグ 1 件・決められない重複 1 組・切れた参照 1 件が出て、「ルーチン」の行から目次を開ける
 - ``20260101_tag-problems-none``: 新しい形のタグを持つ作業 1 件だけ（ルーチンも目次も無い）。ルーチンの行は出ない
 - ``20260101_tag-problems-many``: 同じ理由（型の定義に無いキー）で形の合わない ``TAG.md`` を持つ作業 22 件だけ
-  （Issue #115）。タグの付いた作業は 0 件で、``sniff --json`` の一覧は先頭 20 件なので「ほか 2 件」が出る
+  （Issue #115）。タグの付いた作業は 0 件で、``patrol --sniff --json`` の一覧は先頭 20 件なので「ほか 2 件」が出る
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from doggies.utils.object_id import new_id
 PROBLEMS = "20260101_tag-problems"
 NONE = "20260101_tag-problems-none"
 MANY = "20260101_tag-problems-many"
-#: 形の合わないタグの件数。``sniff --json`` の一覧の上限（20 件）を超える数にする。
+#: 形の合わないタグの件数。``patrol --sniff --json`` の一覧の上限（20 件）を超える数にする。
 MANY_MISMATCHED = 22
 
 

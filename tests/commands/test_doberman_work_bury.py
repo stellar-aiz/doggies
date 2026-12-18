@@ -264,9 +264,9 @@ def test_doctor_reads_work_buries_and_reasons(tmp_path):
 def test_ac8_the_approved_bury_command_is_gone(tmp_path):
     """承認つきの退避（``doberman bury``、#3211）は #3308 で取り除いた。
 
-    #3399 で ``bury`` は「しまう」段だけのコマンドとして戻った（``--target`` が必須）。改名前の承認つきの退避の
-    呼び方（対象なし）は、使い方の誤りで止まり、何も作らない。
+    #3399 で戻った「しまう」段だけの動詞 ``bury`` も Issue #336 で無くした（``patrol --bury --target <対象>``）。
+    改名前の承認つきの退避の呼び方は、使い方の誤りで止まり、何も作らない。
     """
     result = CliRunner().invoke(cli, ["doberman", "bury", str(tmp_path)])
-    assert result.exit_code == 2 and "Missing option '--target'" in result.output
+    assert result.exit_code == 2 and "No such command" in result.output
     assert not (tmp_path / ".doggies").exists()

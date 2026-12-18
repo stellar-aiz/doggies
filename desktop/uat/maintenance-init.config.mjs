@@ -1,6 +1,7 @@
 // Doberman の「整備」欄の「標準のルールを置く」と確認ダイアログ（#9）の専用検証エントリ。production config から参照しない。
-// roster-import.config.mjs（#3621）と同じ仕組みで、起動を許す verb を整備欄が呼ぶ `doberman sniff` と
-// `doberman maintenance-init` だけにしたもの（LLM を使う patrol などは通さない）。
+// roster-import.config.mjs（#3621）と同じ仕組みで、起動を許す verb を `doberman maintenance-init` だけにしたもの
+// （LLM を使う patrol などは通さない。調べるだけの `doberman sniff` は Issue #336 で無くなったので外した）。
+// 注意: 入口の maintenance-init.jsx は PR #332 で無くなった部品を読み込んでいて、今は開けない（直すのは別件）。
 // 実ダイアログを描画し、doggies の起動（lib/doggies.ts の spawnDoggies）だけを dev server 経由の実 CLI に
 // 差し替える。CLI は worktree の .venv の doggies を、VITE_DOGGIES_FIXTURE_HOME の HOME で起動する
 // （利用者の ~/.doggies/config には触れない）。Tauri の IPC は entry 側の mockIPC で null を返す。
@@ -24,7 +25,7 @@ const doggiesModule = path.resolve('src/lib/doggies.ts')
 // 別のページから dev server へ POST されても doggies を起動させない（CSRF）。起動ごとの乱数を shim に埋め、
 // ヘッダーで照合する。Origin はこの dev server 自身だけ、起動できるのはダイアログが実際に呼ぶ verb だけ。
 const token = randomBytes(32).toString('hex')
-const ALLOWED_VERBS = new Set(['doberman sniff', 'doberman maintenance-init'])
+const ALLOWED_VERBS = new Set(['doberman maintenance-init'])
 // 子に渡す env は doggies（uv の venv）の起動に要るものだけ。HOME は fixture に差し替える。
 const CHILD_ENV_KEYS = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'SHELL', 'USER', 'LOGNAME', 'TZ']
 

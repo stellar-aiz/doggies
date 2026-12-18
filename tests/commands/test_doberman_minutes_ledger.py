@@ -38,7 +38,7 @@ def _cli(project: Path, *args: str) -> tuple[int, dict]:
 
 
 def _sniff(project: Path) -> dict:
-    code, payload = _cli(project, "sniff")
+    code, payload = _cli(project, "patrol", "--sniff")
     assert code == 0
     return payload
 

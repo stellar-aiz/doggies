@@ -61,7 +61,18 @@ def _patrol(project: Path, monkeypatch, target: str, fake: _Fake | None = None, 
     fake = fake or _Fake()
     for module in (minutes_tags, work_tags, data_tags):
         monkeypatch.setattr(module, "resolve", fake.resolve)
-    result = CliRunner().invoke(cli, ["doberman", verb, str(project), "--target", target, "--json"])
+    result = CliRunner().invoke(
+        cli,
+        [
+            "doberman",
+            "patrol",
+            str(project),
+            *([] if verb == "patrol" else [f"--{verb}"]),
+            "--target",
+            target,
+            "--json",
+        ],
+    )
     lines = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
     return lines[-1]["payload"] | {"exit_code": result.exit_code}
 
@@ -501,18 +512,14 @@ def test_empty_topics_written_by_the_maker_are_filled(tmp_path: Path, monkeypatc
     assert tag.read_bytes().decode() == expected
 
 
-def test_dry_run_and_sniff_count_without_writing(tmp_path: Path, monkeypatch) -> None:
+def test_sniff_counts_without_writing(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / _MINUTES).mkdir(parents=True)
     (tmp_path / _MINUTES / "a.md").write_text("# a\n", encoding="utf-8")
     (tmp_path / _MINUTES / "b.md").write_text("---\nstarted_at: x\n---\n", encoding="utf-8")
-    args = ["doberman", "patrol", str(tmp_path), "--target", "minutes", "--dry-run", "--json"]
-    result = CliRunner().invoke(cli, args)
-    payload = json.loads(result.output.splitlines()[-1])["payload"]
-    assert payload["tag"]["incomplete"] == 1 and payload["tag"]["mismatched"] == 1
-    assert (tmp_path / _MINUTES / "a.md").read_text(encoding="utf-8") == "# a\n"
-    result = CliRunner().invoke(cli, ["doberman", "sniff", str(tmp_path), "--target", "minutes", "--json"])
+    result = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", str(tmp_path), "--target", "minutes", "--json"])
     counts = json.loads(result.output.splitlines()[-1])["payload"]["sniff"]["minutes"]
     assert counts["incomplete"] == 1 and counts["absent"] == 1 and counts["mismatched"] == 1
+    assert (tmp_path / _MINUTES / "a.md").read_text(encoding="utf-8") == "# a\n"
 
 
 # ---------------------------------------------------------------------------
@@ -584,7 +591,7 @@ def test_115_sniff_counts_the_tagged_things_as_complete_and_incomplete_tags(tmp_
     _work(tmp_path, "20261202_1000_欠けた", f'---\nid: "{new_id("work")}"\ntopics: []\n---\n')
     _work(tmp_path, "20261203_1000_無い")
     _work(tmp_path, "20261204_1000_違う", "---\nsummary: 前の要約\n---\n")
-    result = CliRunner().invoke(cli, ["doberman", "sniff", str(tmp_path), "--json"])
+    result = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", str(tmp_path), "--json"])
     sniff = json.loads(result.output.splitlines()[-1])["payload"]["sniff"]
     work = sniff["work"]
     assert {key: work[key] for key in ("complete", "incomplete", "absent", "mismatched", "tagged")} == {

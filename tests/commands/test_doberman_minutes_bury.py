@@ -49,6 +49,13 @@ def _patrol(project: Path, *args: str, limit: str = "0") -> tuple[int, dict]:
     return result.exit_code, lines[-1]["payload"] if lines else {}
 
 
+def _plan(project: Path) -> dict:
+    """何も変えずに調べた結果（``patrol --sniff``）。しまう予定は ``bury`` に入る。"""
+    result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--sniff", "--target", "minutes", "--json"])
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output.splitlines()[-1])["payload"]["sniff"]["minutes"]
+
+
 def _runs(project: Path) -> list[Path]:
     return sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))
 
@@ -253,12 +260,11 @@ def test_ac8_second_run_moves_nothing_and_keeps_the_index(tmp_path, monkeypatch)
     assert (tmp_path / _INDEX).read_bytes() == before
 
 
-def test_ac9_dry_run_lists_plans_and_changes_nothing(tmp_path, monkeypatch):
+def test_ac9_sniff_lists_plans_and_changes_nothing(tmp_path, monkeypatch):
     _today(monkeypatch, date(2027, 1, 15))
     _new_year(tmp_path)
     before = _tree(tmp_path)
-    code, payload = _patrol(tmp_path, "--dry-run")
-    assert code == 0
+    payload = _plan(tmp_path)
     assert _tree(tmp_path) == before
     assert not (tmp_path / _MINUTES / "2026").exists()
     assert payload["bury"]["moved"] == []
@@ -266,7 +272,7 @@ def test_ac9_dry_run_lists_plans_and_changes_nothing(tmp_path, monkeypatch):
         {"kind": "folder", "from": "202610", "to": "2026/202610"},
         {"kind": "file", "from": "20261205_1000_年末.md", "to": "2026/202612/20261205_1000_年末.md"},
     ]
-    assert payload["index"]["outcome"] == "dry_run"
+    assert payload["movable"] == 2 and not _runs(tmp_path)
 
 
 def test_ac10_reviewed_minutes_stay_reviewed_after_the_move(tmp_path, monkeypatch):
@@ -276,7 +282,7 @@ def test_ac10_reviewed_minutes_stay_reviewed_after_the_move(tmp_path, monkeypatc
     write_record(tmp_path, found, run_id="test")
     _patrol(tmp_path)
     assert "202610/20261014_1030_定例.md" in _tree(tmp_path)
-    result = CliRunner().invoke(cli, ["doberman", "sniff", "--json", str(tmp_path)])
+    result = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", "--json", str(tmp_path)])
     assert result.exit_code == 0
     assert json.loads(result.output.splitlines()[-1])["payload"]["unreviewed"] == []
 
@@ -465,13 +471,14 @@ def test_human_output_names_unknown_reasons_as_is(capsys):
     assert "移動 0 件、動かさなかったもの 1 件。" in out
 
 
-def test_human_dry_run_lists_plans(tmp_path, monkeypatch):
+def test_human_sniff_lists_plans(tmp_path, monkeypatch):
     _today(monkeypatch, date(2026, 11, 14))
     _write(tmp_path, "20261014_1030_定例.md")
-    output = _human(tmp_path, "--dry-run")
-    assert "移動する予定です: 20261014_1030_定例.md → 202610/20261014_1030_定例.md" in output
-    assert "移動の予定 1 件、動かさなかったもの 0 件。" in output
-    assert "何も変更していません（--dry-run）。LLM も呼んでいません" in output
+    result = CliRunner().invoke(cli, ["doberman", "patrol", str(tmp_path), "--sniff", "--target", "minutes"])
+    assert result.exit_code == 0, result.output
+    assert "月別フォルダへ移す予定の議事録: 1 件" in result.output
+    assert "- 20261014_1030_定例.md → 202610/20261014_1030_定例.md" in result.output
+    assert _tree(tmp_path) == ["20261014_1030_定例.md"]
 
 
 # ---------------------------------------------------------------------------
@@ -532,7 +539,7 @@ def test_host_buries_once_then_child_tags_and_reports_the_bury(tmp_path, monkeyp
     assert carried == [{"host_run_id": host_run.name, "outcome": "read", "handoff": "removed"}]
 
 
-def test_dry_run_moves_nothing_calls_no_llm_and_writes_no_index(tmp_path, monkeypatch):
+def test_sniff_moves_nothing_calls_no_llm_and_writes_no_index(tmp_path, monkeypatch):
     from doggies.commands.doberman import minutes_tags
     from doggies.services import confinement
 
@@ -541,14 +548,11 @@ def test_dry_run_moves_nothing_calls_no_llm_and_writes_no_index(tmp_path, monkey
     monkeypatch.delenv(confinement.IN_CONTAINER_ENV, raising=False)
     monkeypatch.setattr(confinement, "reexec_confined", lambda *a, **k: pytest.fail("must not start the child"))
     monkeypatch.setattr(minutes_tags, "resolve", lambda *a, **k: pytest.fail("must not call the LLM"))
-    for limit in ("20", "0"):
-        code, payload = _patrol(tmp_path, "--dry-run", limit=limit)
-        assert code == 0
-        assert set(payload) == {"target", "bury", "tag", "index"}
-        assert payload["tag"] | {"outcome": "dry_run", "incomplete": 1, "processed": 0} == payload["tag"]
-        assert payload["index"]["outcome"] == "dry_run"
-        assert payload["bury"]["planned"][0]["to"] == "202610/20261014_1030_定例.md"
-        assert _tree(tmp_path) == ["20261014_1030_定例.md"]
+    payload = _plan(tmp_path)
+    assert payload | {"incomplete": 1, "movable": 1, "index": "stale"} == payload
+    assert payload["bury"]["planned"][0]["to"] == "202610/20261014_1030_定例.md"
+    assert _tree(tmp_path) == ["20261014_1030_定例.md"]
+    assert not (tmp_path / ".doggies/index").exists()
 
 
 def test_limit_zero_moves_and_rebuilds_the_index_without_llm(tmp_path, monkeypatch):

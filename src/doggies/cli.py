@@ -1642,34 +1642,6 @@ def doberman_index(
     personal_index.run(purpose, paths, rebuild, _resolve_backend(backend_name), scope, refresh)
 
 
-@doberman.command("sniff", cls=WireErrorCommand)
-@click.argument("dir", default=".")
-@click.option(
-    "--target",
-    type=click.Choice(["minutes", "work", "data"]),
-    default=None,
-    help="調べる対象。付けなければ全対象。",
-)
-@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
-@click.option(
-    "--progress",
-    is_flag=True,
-    default=False,
-    help="--json と併せて、確定した分から途中経過の行を出す（最後の sniff_completed は同じ）。",
-)
-def doberman_sniff(dir: str, target: str | None, json_output: bool, progress: bool) -> None:
-    """調べるだけ（何も書き換えず、LLM も呼ばない。#3399）。
-
-    未反映の議事録と、対象ごとの未整備の件数、しまう予定（patrol --dry-run と同じ）を出す。
-    整備するのは patrol。
-    """
-    if progress and not json_output:
-        raise click.UsageError("--progress は --json と併せて使います。")
-    from doggies.commands.doberman.sniff import run_sniff
-
-    run_sniff(dir, target=target, json_output=json_output, progress=progress)
-
-
 @doberman.command("context-proposal", cls=WireErrorCommand, hidden=True)
 @click.argument("dir", default=".")
 @click.option("--status", is_flag=True, help="提案を開始せず、基本文脈の字数と返事待ちを JSON で確認する。")
@@ -1819,12 +1791,6 @@ def _patrol_mode(flags: dict[str, bool], given: dict[str, bool], *, json_output:
 @_EFFORT_OPTION
 @click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
 @click.option(
-    "--dry-run",
-    is_flag=True,
-    default=False,
-    help="何も変更しない。動かす予定の一覧だけを出す（移動も LLM の呼び出しも目次の書き込みもしない）。",
-)
-@click.option(
     "--all",
     "all_targets",
     is_flag=True,
@@ -1859,6 +1825,9 @@ def _patrol_mode(flags: dict[str, bool], given: dict[str, bool], *, json_output:
 @click.option("--auto", is_flag=True, help="プロジェクトで変更のある対象だけを自動整備する。")
 @click.option("--due", is_flag=True, default=False, help="資料の差分から整備の要否を確認する。")
 @click.option("--stopped", is_flag=True, default=False, help="実行中の自動整備を、利用者が止めたと台帳に残す。")
+# Issue #336 で無くした指定。受け取るのは、何も始める前に移行先を案内して断るためだけ（残さないと click が、
+# 似た名前の内部用の --bury-run を候補に出す）。
+@click.option("--dry-run", "dry_run", is_flag=True, default=False, hidden=True)
 # host が移動を済ませてから confined の子を起こすときに付ける（利用者は使わない、#3205）。
 @click.option("--bury-run", "bury_run", default=None, hidden=True)
 # --all の host が対象ごとに confined の子を起こすときに付ける（利用者は使わない、#3489）。
@@ -1899,13 +1868,12 @@ def doberman_patrol(
     --target work は、先月以前の作業フォルダを同じ名前のまま 3_Work/YYYYMM/（今年）・3_Work/YYYY/YYYYMM/
     （去年以前）へ移し（LLM なし、#3308）、作業フォルダごとにタグ（直下の TAG.md。概要・前の作業）の欠けた項目を
     埋め、目次 .doggies/index/work/ALL_INDEX.md を作り直す（#3210、#3569）。タグが無い・欠けている・
-    読めない作業だけを新しい順に --limit 件まで LLM に読ませる。値のある項目は書き換えない。--dry-run なら
-    移す予定と未整備の件数だけを出す。
+    読めない作業だけを新しい順に --limit 件まで LLM に読ませる。値のある項目は書き換えない。
 
     --target data は、2_Data/ 直下のファイルをフォルダへ移し、ファイルを直接持つフォルダごとにタグ（TAG.md。概要・
     話題・受領元と、中のファイルの 1 件 1 行）を作り、目次 .doggies/index/data/ALL_INDEX.md を作り直す（#3501）。
     まだ調べていないデータを 1 件ずつ調べ（中身を読む）、行の無いファイルとフォルダを、合わせて --limit 回まで LLM に
-    聞く。--dry-run と --limit 0 は中身を読まない。
+    聞く。--limit 0 は中身を読まない。
 
     --all は議事録・作業・データの未整備を、無くなるまで 200 件ずつ整備し、前回の結果を .doggies/doberman/patrol.json
     に残す（#3489）。手動の --all は自動整備の当日停止と確認の記録を変えない（#226）。
@@ -1924,8 +1892,21 @@ def doberman_patrol(
     呼ばない（写しに残った同じ ID の付け直しだけは行う）。1 つ書けなくても残りを続け、目次ごとの結果を返す。
 
     --all・--sniff・--bury・--tag・--index・--auto・--due・--stopped は 1 つだけ使う。--target は --sniff・--bury・
-    --tag、--limit は --bury・--tag、--progress は --sniff とだけ併せられ、--judge-limit・--dry-run とは併せられない。
+    --tag、--limit は --bury・--tag、--progress は --sniff とだけ併せられ、--judge-limit とは併せられない。
+
+    \b
+    整備の入口はこの patrol だけ（Issue #336）。以前の書き方は次のように直す。
+    doberman sniff [--target <対象>] → patrol --sniff [--target <対象>]
+    doberman tag --target <対象> → patrol --tag --target <対象>
+    doberman bury --target <対象> → patrol --bury --target <対象>
+    目次だけを作り直す tag --target <対象> --limit 0 → patrol --index（全対象を 1 回で作り直す）
+    --dry-run（patrol・tag・bury）→ patrol --sniff --target <対象>（結果は sniff の形で、しまう予定は bury に入る）
     """
+    if dry_run:
+        raise click.UsageError(
+            "--dry-run は無くなりました。何も変えずに調べるときは "
+            "doggies doberman patrol --sniff [--target <対象>] を使います。"
+        )
     from doggies.commands.doberman import patrol_all
     from doggies.commands.doberman.patrol import run_index, run_patrol
 
@@ -1943,7 +1924,6 @@ def doberman_patrol(
         "--target": target is not None,
         "--limit": ctx.get_parameter_source("limit") is not click.core.ParameterSource.DEFAULT,
         "--judge-limit": judge_limit is not None,
-        "--dry-run": dry_run,
         "--progress": progress,
         "--all-target": all_target is not None,
         "--bury-run": bury_run is not None,
@@ -2001,95 +1981,7 @@ def doberman_patrol(
             judge_limit=judge_limit,
             backend_name=_resolve_backend(backend_name, dir),
             json_output=json_output,
-            dry_run=dry_run,
             bury_run=bury_run,
-        )
-    )
-
-
-@doberman.command("tag", cls=WireErrorCommand)
-@click.argument("dir", default=".")
-@click.option("--target", type=click.Choice(["minutes", "work", "data"]), required=True, help="What to tag.")
-@click.option(
-    "--limit",
-    type=click.IntRange(min=0),
-    default=20,
-    show_default=True,
-    help="1 回の実行で LLM に読ませる議事録・作業・データの上限。0 なら LLM を使わず、目次の作り直しだけをする。",
-)
-@_BACKEND_OPTION
-@_EFFORT_OPTION
-@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
-@click.option(
-    "--dry-run",
-    is_flag=True,
-    default=False,
-    help="何も変更しない。未整備の件数だけを出す（LLM の呼び出しも目次の書き込みもしない）。",
-)
-def doberman_tag(dir: str, target: str, limit: int, backend_name: str | None, json_output: bool, dry_run: bool) -> None:
-    """タグの欠けたものを 1 件ずつ LLM に読ませて補い、目次を作り直す（#3399）。ファイルは移動しない。
-
-    patrol の tag の段だけを行う。値のある項目は書き換えない。議事録は先頭、作業は TAG.md、データは
-    フォルダごとの TAG.md のタグを補う（直置きのファイルは移さない）。
-    """
-    from doggies.commands.doberman.patrol import run_patrol
-
-    raise SystemExit(
-        run_patrol(
-            dir,
-            target=target,
-            limit=limit,
-            backend_name=_resolve_backend(backend_name, dir),
-            json_output=json_output,
-            dry_run=dry_run,
-            verb="tag",
-        )
-    )
-
-
-@doberman.command("bury", cls=WireErrorCommand)
-@click.argument("dir", default=".")
-@click.option("--target", type=click.Choice(["minutes", "work", "data"]), required=True, help="What to put away.")
-@click.option(
-    "--limit",
-    type=click.IntRange(min=0),
-    default=20,
-    show_default=True,
-    help=(
-        "MAINTENANCE.md でしまう先を選ぶ件数（LLM に判断させる上限）。日付の整理には効かない。"
-        "0 なら判断せず、記録済みの判断だけで移す。"
-    ),
-)
-@_BACKEND_OPTION
-@_EFFORT_OPTION
-@click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
-@click.option(
-    "--dry-run",
-    is_flag=True,
-    default=False,
-    help="何も変更しない。しまう予定の一覧だけを出す（移動も LLM の呼び出しも目次の書き込みもしない）。",
-)
-def doberman_bury(
-    dir: str, target: str, limit: int, backend_name: str | None, json_output: bool, dry_run: bool
-) -> None:
-    """フォルダへしまい、目次を作り直す（#3399）。タグは書かない。上書きも削除もしない。
-
-    patrol の bury の段だけを行う。対象フォルダの直下に MAINTENANCE.md があれば、その一覧のどのフォルダへしまうかを
-    LLM が選び、機械が移す。無ければ議事録と作業は日付で月・年のフォルダへ移す（LLM なし）。データには日付の整理が
-    無いので、MAINTENANCE.md が無ければ何も動かさない。タグの無いデータは判断の資料が無いので見送る
-    （先に tag を実行する。patrol はこの順で行う）。
-    """
-    from doggies.commands.doberman.patrol import run_patrol
-
-    raise SystemExit(
-        run_patrol(
-            dir,
-            target=target,
-            limit=limit,
-            backend_name=_resolve_backend(backend_name, dir),
-            json_output=json_output,
-            dry_run=dry_run,
-            verb="bury",
         )
     )
 

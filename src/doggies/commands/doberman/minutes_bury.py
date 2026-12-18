@@ -620,11 +620,12 @@ def _line(verb: str, item: dict) -> str:
 
 
 def print_report(bury: dict, console: Console, errors: Console, *, reasons: dict[str, str] = _REASON_TEXT) -> None:
-    """移動の結果を人向けに出す。理由は日本語の説明（``reasons``）にし、対応の無い理由は名前のまま出す。"""
+    """移動の結果を人向けに出す。理由は日本語の説明（``reasons``）にし、対応の無い理由は名前のまま出す。
+
+    整備（必ず移す実行）の結果だけを出す。移す予定（``planned``）は ``patrol --sniff`` が自分で出す。
+    """
     for item in bury["moved"]:
         console.print(_line("移動しました", item))
-    for item in bury["planned"]:
-        console.print(_line("移動する予定です", item))
     shown = [item for item in bury["kept"] if item["reason"] not in _QUIET]
     for item in shown:
         console.print(f"動かしませんでした: {item['path']}（{reasons.get(item['reason'], item['reason'])}）")
@@ -632,8 +633,7 @@ def print_report(bury: dict, console: Console, errors: Console, *, reasons: dict
         errors.print(_line("移動できませんでした", item) + f"（{item['reason']}）。元の場所にあります。")
     if bury.get("unavailable"):
         errors.print("移動の結果を読めませんでした（RunLog を確かめてください）。")
-    moved = f"移動の予定 {len(bury['planned'])} 件" if bury["dry_run"] else f"移動 {len(bury['moved'])} 件"
-    summary = f"{moved}、動かさなかったもの {len(shown)} 件"
+    summary = f"移動 {len(bury['moved'])} 件、動かさなかったもの {len(shown)} 件"
     if bury["failed"]:
         summary += f"、移動できなかったもの {len(bury['failed'])} 件"
     if bury["stayed_current_month"]:

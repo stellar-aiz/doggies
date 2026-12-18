@@ -66,17 +66,20 @@ def test_husky_chat_help_works():
     assert "--chat-key" in result.output
 
 
-def test_doberman_help_lists_sniff_and_patrol_and_not_status():
-    """AC-1（一部）: 調べるだけは sniff、整備は patrol。``status`` は残さない（#3399 5/6）。"""
+def test_doberman_help_lists_patrol_and_not_the_old_maintenance_verbs():
+    """Issue #336 AC-1: 整備の入口は patrol だけ。独立した ``sniff``・``tag``・``bury`` と ``status`` は残さない。"""
     names = _listed_commands("doberman")
-    assert {"sniff", "patrol"} <= names
-    assert "status" not in names
+    assert "patrol" in names
+    assert not {"sniff", "tag", "bury", "status"} & names
 
 
-def test_ac1_doberman_help_lists_the_five_verbs_and_chat_verbs_only():
-    """AC-1（全体、#3399 6/6）: 5 つの動詞と会話の一覧・削除が出て、古い名前は出ない（入口は #3461 で ``chat``）。"""
+def test_ac1_doberman_help_lists_the_maintenance_and_chat_verbs_only():
+    """整備（``patrol``）・削除（``groom``）と会話の一覧・削除が出て、古い名前は出ない（入口は #3461 で ``chat``）。
+
+    整備以外の操作（``groom``・``maintenance-init``・``index``・会話）は Issue #336 の後も残る。
+    """
     names = _listed_commands("doberman")
-    assert {"sniff", "tag", "bury", "patrol", "groom", "list-chats", "delete-chat", "chat"} <= names
+    assert {"patrol", "groom", "maintenance-init", "index", "list-chats", "delete-chat", "chat"} <= names
     assert not {"status", "free-up", "list-turns", "delete-conversation", *OLD_COMMANDS} & names
 
 
@@ -90,12 +93,12 @@ def test_doberman_status_is_gone():
     [
         ("--target", "minutes", "--limit", "5"),  # 改名前の整備の手順
         ("--target", "minutes", "--dry-run"),
-        ("--backend", "claude"),
+        ("--target", "minutes", "--judge-limit", "5"),
     ],
 )
 def test_old_patrol_options_on_sniff_are_a_usage_error(tmp_path, options):
-    """改名前の ``sniff --target minutes --limit 5`` が、黙って「調べるだけ」として通らず、使い方の誤りで止まる。"""
-    result = CliRunner().invoke(cli, ["doberman", "sniff", str(tmp_path), *options])
+    """整備の指定（``--limit`` など）を付けた ``--sniff`` は、「調べるだけ」として通らず、使い方の誤りで止まる。"""
+    result = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", str(tmp_path), *options])
     assert result.exit_code == 2
     assert not (tmp_path / ".doggies").exists()
 

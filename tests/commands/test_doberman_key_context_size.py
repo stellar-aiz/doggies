@@ -132,7 +132,7 @@ def test_unreadable_file_is_named_not_counted(tmp_path: Path):
 def test_sniff_reports_the_same_sizes(tmp_path: Path, charter: int, over: bool):
     """AC-18: sniff --json にファイル別の字数・合計・文字数上限が載り、超過は 5,000 字で偽・5,001 字で真。"""
     project = _project(tmp_path, charter, 1000, team="い" * 300)
-    result = CliRunner().invoke(cli, ["doberman", "sniff", str(project), "--json"])
+    result = CliRunner().invoke(cli, ["doberman", "patrol", "--sniff", str(project), "--json"])
     assert result.exit_code == 0, result.output
     (envelope,) = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
     sized = envelope["payload"]["key_context"]

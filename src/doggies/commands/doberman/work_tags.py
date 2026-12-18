@@ -237,13 +237,12 @@ def patrol_work(
     *,
     limit: int,
     backend_name: str,
-    dry_run: bool = False,
     bury_run: str | None = None,
     steps: frozenset[str] = frozenset({"bury", "tag"}),
     judge_limit: int | None = None,
     routine_ids: set[str] | None = None,
 ) -> dict:
-    """``patrol --target work`` の段: フォルダ構成 → 移動 → タグ → 目次。``dry_run`` なら何も変えない。
+    """``patrol --target work`` の段: フォルダ構成 → 移動 → タグ → 目次。
 
     ``bury_run`` は host が移動を済ませた実行の run_id（confined の子だけ）。``steps`` は行う段（#3399）。
     フォルダ構成 ``3_Work/MAINTENANCE.md``（#3574）が拒否されたら移動・タグ・目次のどれもしない
@@ -257,7 +256,7 @@ def patrol_work(
     if found_layout.outcome != "absent":
         summary["maintenance"] = found_layout.summary()
     if found_layout.rejection is not None:
-        moved = work_bury.carried(project, log, bury_run) if bury_run else minutes_bury.empty_report(dry_run=dry_run)
+        moved = work_bury.carried(project, log, bury_run) if bury_run else minutes_bury.empty_report(dry_run=False)
         skipped = {"outcome": "skipped", "reason": "maintenance_rejected", "listed": 0}
         tag = tags.idle("maintenance_rejected", limit, None)
         return summary | {"bury": moved, "tag": tag, "index": index | skipped}
@@ -265,18 +264,12 @@ def patrol_work(
     judge = limit if judge_limit is None else judge_limit
     moved = (
         work_bury.run(
-            project, log, layout, judge_limit=judge, backend_name=backend_name, dry_run=dry_run, bury_run=bury_run
+            project, log, layout, judge_limit=judge, backend_name=backend_name, dry_run=False, bury_run=bury_run
         )
         if "bury" in steps
         else None
     )
     result = summary | ({"bury": moved} if moved is not None else {})
-    if dry_run:
-        found = scan(project, log if "tag" in steps else None, layout)
-        if "tag" in steps:
-            result["tag"] = tags.idle("dry_run", limit, found)
-        dry = {"outcome": "dry_run", "reason": None, "listed": len(tags.rows_of(found))}
-        return result | {"index": index | dry}
     if not (project / WORK_RELDIR).is_dir():
         missing = {"outcome": "work_dir_missing", "reason": None, "listed": 0}
         if (project / INDEX_PATH).is_file():

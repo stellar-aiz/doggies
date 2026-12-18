@@ -136,7 +136,19 @@ def _layout(project: Path, text: str = _LAYOUT) -> None:
 def _patrol(project: Path, fake: _Fake, monkeypatch, *args: str, verb: str = "patrol") -> tuple[int, dict]:
     monkeypatch.setattr(bury, "resolve", fake.resolve)
     monkeypatch.setattr(work_tags, "resolve", _Forbidden().resolve)
-    result = CliRunner().invoke(cli, ["doberman", verb, str(project), "--target", "work", "--json", *args])
+    result = CliRunner().invoke(
+        cli,
+        [
+            "doberman",
+            "patrol",
+            str(project),
+            *([] if verb == "patrol" else [f"--{verb}"]),
+            "--target",
+            "work",
+            "--json",
+            *args,
+        ],
+    )
     lines = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
     return result.exit_code, lines[-1]["payload"] if lines else {}
 
@@ -447,12 +459,13 @@ def test_host_asks_child_and_does_not_move_by_date(project, monkeypatch):
     assert not (project / ".doggies/doberman/patrol/work-bury.json").exists()
 
 
-def test_dry_run_changes_nothing_and_plans_recorded_judgements(project, monkeypatch):
+def test_sniff_changes_nothing_and_reports_what_awaits_judgement(project, monkeypatch):
     _layout(project)
-    _patrol(project, _Fake(), monkeypatch, "--dry-run", *_JUDGE)  # dry-run は LLM を呼ばない
+    monkeypatch.setattr(bury, "resolve", _Forbidden().resolve)  # 調べるだけの実行は LLM を呼ばない
     before = _files(project)
-    code, payload = _patrol(project, _Forbidden(), monkeypatch, "--dry-run", *_JUDGE)
-    assert code == 0
+    result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--sniff", "--target", "work", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output.splitlines()[-1])["payload"]["sniff"]["work"]
     assert payload["bury"]["dry_run"] and payload["bury"]["planned"] == []
     assert _kept(payload)["20251110_0900_売上分析"] == "awaiting_judgement"
     assert _files(project) == before
