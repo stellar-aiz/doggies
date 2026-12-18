@@ -50,7 +50,7 @@ def _run(
     *,
     owner: str | None = None,
     attachments: tuple[str, ...] = (),
-    keys: tuple[str, ...] = (),
+    aggregate: database.Aggregate | None = None,
     **options: str,
 ) -> dict:
     if operation in ("apply", "claim") and confinement.is_confined():
@@ -59,8 +59,8 @@ def _run(
     if operation == "list":
         return shared.listing(project, me)
     if operation == "query" and attachments:
-        return shared.query(project, me, argument or "", attachments, keys)
-    if keys or (owner is not None and operation not in ("catalog", "schema", "cite")):
+        return shared.query(project, me, argument, attachments, aggregate)
+    if aggregate is not None or (owner is not None and operation not in ("catalog", "schema", "cite")):
         raise Refused("invalid_input")
     if operation == "claim":
         return _claim(project, me, argument)
@@ -98,13 +98,15 @@ def run(
     *,
     owner: str | None = None,
     attachments: tuple[str, ...] = (),
-    keys: tuple[str, ...] = (),
+    aggregate: database.Aggregate | None = None,
     **options: str,
 ) -> None:
     project = Path.cwd()
     with RunLog(cwd=project, dog="index", run_kind=operation) as log:
         try:
-            result = _run(project, operation, argument, owner=owner, attachments=attachments, keys=keys, **options)
+            result = _run(
+                project, operation, argument, owner=owner, attachments=attachments, aggregate=aggregate, **options
+            )
             data = database.encode({"ok": True, **result}).encode()
             if len(data) > database.MAX_BYTES:
                 raise Refused("result_limit")

@@ -861,16 +861,21 @@ def index_schema_cmd(name: str | None, owner: str | None) -> None:
 
 
 @index_group.command("query")
-@click.argument("sql")
+@click.argument("sql", required=False)
 @click.option(
     "--attach", "attachments", multiple=True, help="利用者名@端末名=別名。案件内の公開版を読み取り専用で接続。"
 )
 @click.option("--join-key", "keys", multiple=True, help="明細側の別名.表.列=参照側の別名.表.列。重複と件数を検証。")
-def index_query_cmd(sql: str, attachments: tuple[str, ...], keys: tuple[str, ...]) -> None:
-    """読み取り専用で SQL を1文実行する。"""
-    from doggies.commands.index import run
+@click.option("--sum", "amount", help="明細の合計対象列（別名.表.列）。SQL との併用不可。")
+@click.option("--group-by", "groups", multiple=True, help="集計単位の列（別名.表.列）。複数指定可。")
+def index_query_cmd(
+    sql: str | None, attachments: tuple[str, ...], keys: tuple[str, ...], amount: str | None, groups: tuple[str, ...]
+) -> None:
+    """読み取り専用で SQL を実行するか、結合を検査して明細を合計する。"""
+    from doggies.commands.index import database, run
 
-    run("query", sql, attachments=attachments, keys=keys)
+    aggregate = database.Aggregate(keys, amount, groups) if keys or amount is not None or groups else None
+    run("query", sql, attachments=attachments, aggregate=aggregate)
 
 
 @index_group.command("cite")

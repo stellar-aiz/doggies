@@ -70,7 +70,20 @@ def _targets(owner: str, attachments: tuple[str, ...]) -> dict[str, str]:
     return targets
 
 
-def query(project: Path, owner: str, statement: str, attachments: tuple[str, ...], keys: tuple[str, ...]) -> dict:
+def _query_input(statement: str | None, aggregate: database.Aggregate | None) -> str | database.Aggregate:
+    if aggregate is not None:
+        if statement is not None or not aggregate.keys or not aggregate.amount:
+            raise Refused("invalid_input")
+        return aggregate
+    if not statement or not statement.strip():
+        raise Refused("invalid_input")
+    return statement
+
+
+def query(
+    project: Path, owner: str, statement: str | None, attachments: tuple[str, ...], aggregate: database.Aggregate | None
+) -> dict:
+    request = _query_input(statement, aggregate)
     images: dict[str, bytes] = {}
     databases = []
     remaining = MAX_TOTAL
@@ -98,7 +111,7 @@ def query(project: Path, owner: str, statement: str, attachments: tuple[str, ...
     if any("reason" in item for item in databases):
         raise Incomplete("incomplete", databases)
     try:
-        result = database.cross_query(images, owner, statement, keys)
+        result = database.cross_query(images, owner, request)
     except _ERRORS as exc:
         raise Incomplete(_reason(exc), databases) from exc
     return {"databases": databases, **result}

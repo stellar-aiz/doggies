@@ -137,7 +137,7 @@ _CHANGES = _CHANGE | _SECOND_ARG
 class _SharedReads:
     """SQLite が実際に解決した表を記録する。SQL の字面から接続先を推測しない。"""
 
-    tables: set[tuple[str, str]] = field(default_factory=set)
+    schemas: set[str] = field(default_factory=set)
     aggregate: bool = False
 
     def observe(self, action: int, table: str | None, name: str | None, schema: str | None) -> bool:
@@ -150,13 +150,17 @@ class _SharedReads:
             "max",
             "group_concat",
             "string_agg",
+            "json_group_array",
+            "json_group_object",
+            "jsonb_group_array",
+            "jsonb_group_object",
         }:
             self.aggregate = True
         if action == sql.SQLITE_READ and table:
             if table.lower().startswith(("_", "sqlite_", "pragma_")):
                 return False
             if schema:
-                self.tables.add((schema.lower(), table.lower()))
+                self.schemas.add(schema.lower())
         return True
 
 
@@ -404,27 +408,75 @@ def _join_side(value: str, names: set[str]) -> tuple[str, str]:
     return f'"{alias}"."{table}"', f'"{column}"'
 
 
-def _check_join(db: sql.Connection, key: str, aliases: set[str]) -> dict:
-    """指定された明細→参照表の等値結合を検査する。欠落と重複が相殺する場合も拒否する。"""
-    left, _, right = key.partition("=")
-    details, foreign = _join_side(left, aliases)
-    lookup, primary = _join_side(right, aliases)
+@dataclass(frozen=True)
+class Aggregate:
+    keys: tuple[str, ...]
+    amount: str | None
+    groups: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class JoinKey:
+    details: str
+    foreign: str
+    lookup: str
+    primary: str
+
+    @classmethod
+    def parse(cls, value: str, aliases: set[str]) -> JoinKey:
+        left, _, right = value.partition("=")
+        return cls(*_join_side(left, aliases), *_join_side(right, aliases))
+
+    def join(self, source: str) -> str:
+        return f"{source} LEFT JOIN {self.lookup} ON {self.details}.{self.foreign}={self.lookup}.{self.primary}"
+
+
+def _check_join(db: sql.Connection, key: JoinKey, source: str, count: int) -> dict:
+    """集計と同じ結合で、参照キーの重複・欠落と明細件数の変化を検査する。"""
+    primary = f"{key.lookup}.{key.primary}"
     with _restricted(db, shared=_SharedReads()):
-        count = db.execute(f"SELECT count(*) FROM {details}").fetchone()[0]
         duplicate = db.execute(
-            f"SELECT 1 FROM {lookup} r GROUP BY r.{primary} HAVING r.{primary} IS NULL OR count(*) > 1 LIMIT 1"
+            f"SELECT 1 FROM {key.lookup} GROUP BY {primary} HAVING {primary} IS NULL OR count(*) > 1 LIMIT 1"
         ).fetchone()
         if duplicate:
             raise Refused("duplicate_join_key")
-        joined, matched = db.execute(
-            f"SELECT count(*), count(r.{primary}) FROM {details} l LEFT JOIN {lookup} r ON l.{foreign}=r.{primary}"
-        ).fetchone()
+        joined, matched = db.execute(f"SELECT count(*), count({primary}) FROM {source}").fetchone()
     if count != joined or count != matched:
         raise Refused("join_mismatch")
     return {"before": count, "after": matched}
 
 
-def cross_query(images: dict[str, bytes], owner: str, statement: str, keys: tuple[str, ...]) -> dict:
+def _aggregate(db: sql.Connection, spec: Aggregate, aliases: set[str]) -> dict:
+    keys = [JoinKey.parse(value, aliases) for value in spec.keys]
+    source = keys[0].details
+    table, column = _join_side(spec.amount or "", aliases)
+    if table != source:
+        raise Refused("invalid_join_key")
+    tables = {source}
+    checks = []
+    with _restricted(db, shared=_SharedReads()):
+        count = db.execute(f"SELECT count(*) FROM {source}").fetchone()[0]
+    for key in keys:
+        if key.details not in tables or key.lookup in tables:
+            raise Refused("invalid_join_key")
+        source = key.join(source)
+        checks.append(_check_join(db, key, source, count))
+        tables.add(key.lookup)
+    groups = []
+    for value in spec.groups:
+        group_table, group_column = _join_side(value, aliases)
+        if group_table not in tables:
+            raise Refused("invalid_join_key")
+        groups.append(f"{group_table}.{group_column}")
+    fields = ", ".join([*groups, f"sum({table}.{column}) AS total"])
+    statement = f"SELECT {fields} FROM {source}"
+    if groups:
+        by = ", ".join(groups)
+        statement += f" GROUP BY {by} ORDER BY {by}"
+    return {**_query(db, statement, shared=_SharedReads()), "joins": checks}
+
+
+def cross_query(images: dict[str, bytes], owner: str, statement: str | Aggregate) -> dict:
     """検査済みのバイト列だけを接続し、利用者の SQL を実行する前に接続を再禁止する。"""
     with _connection(images.get("main"), owner, check=False) as (db, _, _schema):
         db.setlimit(sql.SQLITE_LIMIT_ATTACHED, len(images))
@@ -434,16 +486,10 @@ def cross_query(images: dict[str, bytes], owner: str, statement: str, keys: tupl
                 db.deserialize(image, name=alias)
         db.setlimit(sql.SQLITE_LIMIT_ATTACHED, 0)
         db.execute("PRAGMA query_only=ON")
-        checks = [_check_join(db, key, set(images)) for key in keys]
+        if isinstance(statement, Aggregate):
+            return _aggregate(db, statement, set(images))
         reads = _SharedReads()
         result = _query(db, statement, shared=reads)
-        if reads.aggregate and len({schema for schema, _ in reads.tables}) > 1:
-            covered = {
-                (schema, table)
-                for key in keys
-                for side in key.lower().split("=")
-                for schema, table, _ in [side.split(".")]
-            }
-            if not reads.tables <= covered:
-                raise Refused("join_key_required")
-        return {**result, "joins": checks}
+        if reads.aggregate and len(reads.schemas) > 1:
+            raise Refused("join_key_required")
+        return {**result, "joins": []}

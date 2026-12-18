@@ -103,7 +103,9 @@ SQL 本文、入力値、検索結果をログに残さない。
   `invalid_database`・`integrity_failed`・`sidecar_present` は同期完了後に再取得し、
   読めなければ書き手が原本から再構築する。他人の DB や付随ファイルを消さない。
 - `missing_table` は版と表名を確認。`join_key_required`・`invalid_join_key` は
-  SQL と同じ `--join-key a.sales.customer=b.customers.id` を指定する。
+  SQL を外し、`--join-key a.sales.customer=b.customers.id --sum a.sales.amount` と
+  必要な `--group-by` を指定する。合計列は最初の明細表に限る。参照先は毎回新しい表にする。
+  SQL と集計指定の併用やキー・合計列の片方だけの指定は `invalid_input`。
   `duplicate_join_key` は参照キーの重複・NULL、`join_mismatch` は欠落・件数不一致。
   集計を保留し、単位・粒度と双方の出典を確認する。他端末との時刻・モード差だけなら鮮度は未確認。
 - `writer_conflict` は識別子不一致または旧版。旧端末の更新停止と同期を確認し、

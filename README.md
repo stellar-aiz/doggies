@@ -95,13 +95,16 @@ doggies index catalog --owner sales@one
 doggies index schema customers --owner customers@two
 doggies index query --attach sales@one=a --attach customers@two=b \
   --join-key a.sales.customer=b.customers.id \
-  'SELECT c.name, sum(s.amount) FROM a.sales s JOIN b.customers c ON s.customer=c.id GROUP BY c.id,c.name'
+  --sum a.sales.amount --group-by b.customers.id --group-by b.customers.name
 ```
 
-`main` は本人です。表名には別名を付けます。集計では SQL と同じ等値結合を
-`--join-key 明細側=参照側` で指定します。検査は指定した表全体に対して行い、
-参照キーの重複・欠落と明細件数の変化を検出します。任意の SQL と宣言の同値性や
-単位の一致までは保証しません。異なる解釈を合算せず、双方の原本を確認します。
+`main` は本人です。通常の検索には SQL を指定します。横断合計では SQL を渡さず、
+`--join-key 明細側=参照側` と `--sum 明細の列` を指定します。
+`--group-by` は複数指定でき、省略すると全明細の合計を返します。
+同名の顧客を区別するには顧客 ID も指定してください。
+複数の参照表を使う場合は、結合済みの表から新しい表へ順にキーを指定します。
+各結合で参照キーの重複・欠落と明細件数の変化を検査し、同じ条件で集計します。
+単位の一致は保証しません。異なる解釈を合算せず、双方の原本を確認します。
 `databases` の書き手と版を使い、`doggies index cite 表 版 パス 位置 --owner 書き手`
 で照合します。同期先で同時に切り替わった保証はありません。
 

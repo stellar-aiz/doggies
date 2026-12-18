@@ -385,6 +385,7 @@ A = "sales@one"
 B = "customers@two"
 ATTACH = ("--attach", f"{A}=a", "--attach", f"{B}=b")
 KEY = ("--join-key", "a.sales.customer=b.customers.id")
+SUM = ("--sum", "a.sales.amount", "--group-by", "b.customers.name")
 TOTAL = (
     "SELECT c.name, sum(s.amount) FROM a.sales s JOIN b.customers c ON s.customer=c.id "
     "GROUP BY c.id,c.name ORDER BY c.name"
@@ -419,7 +420,7 @@ def test_302_read_without_own_index(project, peers, monkeypatch):
     assert {e["owner"] for e in invoke("list")["databases"]} == {A, B}
     assert invoke("catalog", "--owner", A)["rows"][0][0] == "sales"
     assert "customers" in invoke("schema", "customers", "--owner", B)["schema"]
-    result = invoke("query", *ATTACH, *KEY, TOTAL)
+    result = invoke("query", *ATTACH, *KEY, *SUM)
     assert result["rows"] == [["乙", 400], ["甲", 250]]
     assert result["joins"] == [dict(before=3, after=3)]
     main, a, b = result["databases"]
@@ -442,7 +443,7 @@ def test_302_bad_join(project, peers, monkeypatch, change, reason):
     with monkeypatch.context() as patch:
         patch.setattr(files, "owner_name", lambda: B)
         invoke("apply", data=request(peers[B], [change], ["customers"]))
-    result = invoke("query", *ATTACH, *KEY, TOTAL, ok=False)
+    result = invoke("query", *ATTACH, *KEY, *SUM, ok=False)
     assert result["reason"] == reason and "rows" not in result
 
 
@@ -515,11 +516,11 @@ def test_302_require_keys_for_cross_totals(project, peers):
     assert invoke("query", *ATTACH, TOTAL, ok=False)["reason"] == "join_key_required"
     assert invoke("query", *ATTACH, "select * from a.sales")["rows"][0] == [1, 120]
     assert (
-        invoke("query", *ATTACH, "--join-key", "a.sales.customer=b.customers.bad", TOTAL, ok=False)["reason"]
+        invoke("query", *ATTACH, "--join-key", "a.sales.customer=b.customers.bad", *SUM, ok=False)["reason"]
         == "SQLITE_ERROR"
     )
     assert (
-        invoke("query", *ATTACH, "--join-key", "a.sales.customer=b.customers.id;", "select 1", ok=False)["reason"]
+        invoke("query", *ATTACH, "--join-key", "a.sales.customer=b.customers.id;", *SUM, ok=False)["reason"]
         == "invalid_join_key"
     )
 
@@ -539,13 +540,13 @@ def test_302_recheck_integrity_and_snapshot(project, peers, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(files, "published", switch)
-        assert invoke("query", *ATTACH, *KEY, TOTAL)["rows"] == [["乙", 400], ["甲", 250]]
+        assert invoke("query", *ATTACH, *KEY, *SUM)["rows"] == [["乙", 400], ["甲", 250]]
         assert seen == [OWNER, A, B]
     peer.write_bytes(original)
     with closing(sqlite3.connect(peer)) as db:
         db.execute("delete from _dependencies")
         db.commit()
-    assert invoke("query", *ATTACH, *KEY, TOTAL, ok=False)["databases"][2]["reason"] == "catalog_mismatch"
+    assert invoke("query", *ATTACH, *KEY, *SUM, ok=False)["databases"][2]["reason"] == "catalog_mismatch"
 
 
 def test_302_remote_attribute_uncertainty(project, peers):
@@ -566,7 +567,7 @@ def test_302_remote_attribute_uncertainty(project, peers):
 def test_302_confined_cannot_claim_or_change_owner(project, peers, monkeypatch):
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
     assert invoke("claim", peers[A], ok=False)["reason"] == "host_only"
-    assert invoke("query", *ATTACH, *KEY, TOTAL)["joins"] == [{"before": 3, "after": 3}]
+    assert invoke("query", *ATTACH, *KEY, *SUM)["joins"] == [{"before": 3, "after": 3}]
     assert invoke("catalog", "--owner", "../bad@local", ok=False)["reason"] == "unsafe_path"
 
 
@@ -574,4 +575,57 @@ def test_302_invalid_writer(project, peers):
     with closing(sqlite3.connect(project.parent.with_name(B) / files.DB_NAME)) as db:
         db.execute("delete from _writer")
         db.commit()
-    assert invoke("query", *ATTACH, *KEY, TOTAL, ok=False)["databases"][2]["reason"] == "invalid_writer"
+    assert invoke("query", *ATTACH, *KEY, *SUM, ok=False)["databases"][2]["reason"] == "invalid_writer"
+
+
+@pytest.mark.parametrize("condition", ["1=1", "s.customer=c.id OR c.id=2", "s.customer=c.id"])
+def test_302_no_second_join_condition(project, peers, condition):
+    sql = TOTAL.replace("s.customer=c.id", condition)
+    result = invoke("query", *ATTACH, *KEY, sql, ok=False)
+    assert result["reason"] == "invalid_input" and "rows" not in result
+
+
+def test_302_checked_sum(project, peers):
+    result = invoke("query", *ATTACH, *KEY, "--sum", "a.sales.amount")
+    assert result["rows"] == [[650]] and result["columns"] == ["total"]
+    grouped = invoke("query", *ATTACH, *KEY, "--group-by", "b.customers.id", *SUM)
+    assert grouped["rows"] == [[1, "甲", 250], [2, "乙", 400]]
+    assert grouped["joins"] == [{"before": 3, "after": 3}]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        KEY,
+        SUM,
+        (*KEY, *SUM, "select 1"),
+        (*KEY, "--sum", "b.customers.id"),
+        (*KEY, "--sum", "a.sales.amount) FROM a.sales --"),
+        (*KEY, *SUM, "--group-by", "b.customers.name;"),
+        (*KEY, *KEY, *SUM),
+        (*KEY, "--sum", "a.sales.unknown"),
+        (*KEY, *SUM, "--group-by", "a.other.id"),
+        (*KEY, *SUM, "--group-by", "b.customers.absent"),
+    ],
+)
+def test_302_invalid_aggregate(project, peers, args):
+    result = invoke("query", *ATTACH, *args, ok=False)
+    assert "rows" not in result and result["reason"] in {"invalid_input", "invalid_join_key", "SQLITE_ERROR"}
+
+
+def test_302_checked_chain(project, peers):
+    invoke(
+        "apply",
+        data=request(
+            statements=["create table regions(id, area)", "insert into regions values (1,'東'),(2,'西')"],
+            tables=["regions"],
+        ),
+    )
+    args = (*ATTACH, *KEY, "--join-key", "b.customers.id=main.regions.id", "--sum", "a.sales.amount")
+    result = invoke("query", *args, "--group-by", "main.regions.area")
+    assert result["rows"] == [["東", 250], ["西", 400]]
+    assert result["joins"] == [{"before": 3, "after": 3}] * 2
+    version = invoke("check")["version"]
+    invoke("apply", data=request(version, ["delete from regions where id=1"], ["regions"]))
+    failed = invoke("query", *args, ok=False)
+    assert failed["reason"] == "join_mismatch" and "rows" not in failed
