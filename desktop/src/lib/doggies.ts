@@ -318,7 +318,7 @@ export type DoggiesEnvelope =
       payload: ProjectMemoryResult
     }
   | {
-      // doberman groom --progress の途中経過（#3607）。走査の単位 1 つ分の候補で、プランはまだ保存されていない。
+      // doberman groom --progress の途中経過（#3607）。走査の単位 1 つ分の候補で、ほかの単位を待たずに消せる（Issue #350）。
       event: 'groom_scanned'
       ts: string
       level: 'info'
@@ -326,10 +326,11 @@ export type DoggiesEnvelope =
       payload: import('./doberman').DobermanGroomScanned
     }
   | {
-      // doberman groom のプラン作成（LLM 不使用、#3203）。何も消していない。
+      // doberman groom の候補の調査（LLM 不使用、#3203）。何も消さず、何も保存しない。調べられなかった単位があれば
+      // level は error・終了コードは 1 で、ほかの単位の候補は出る（Issue #350）。
       event: 'groom_planned'
       ts: string
-      level: 'info'
+      level: 'info' | 'error'
       stage: null
       payload: import('./doberman').DobermanGroomPlan
     }

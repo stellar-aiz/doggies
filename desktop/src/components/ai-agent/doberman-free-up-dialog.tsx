@@ -9,8 +9,12 @@
 // CLI は選んだものが 1 件でも消えなければ終了コード 1 を返すが、結果の 1 行は同じく出るので、その結果を読んで
 // 消した分と消さなかった分の両方を出す（「失敗しました」だけにしない、#3256）。
 // 候補は `--progress` で調べ終えた単位（会議フォルダ・実行ログ・会話用フォルダ）から出し、すぐ開いて選べる（#3607）。
-// 調べ終えていない規則は「調査中」。確認へ進めるのは、CLI がプランを保存した後（groom_planned を受けた後）だけで、
-// 確認と削除に使う候補は保存したプランのもの。調べ直すまで開閉と選択は保ち、調べ直したら古い実行の応答は捨てる。
+// 調べ終えていない規則は「調査中」。選んだ候補が 1 件でもあれば、ほかの単位を調べている間でも確認へ進める
+// （候補の一覧は保存しない。CLI が id から場所を組み立て直し、条件を調べ直して消す。Issue #350）。確認へ進んだ時点の
+// 選んだ候補を固定し、確認・削除・結果の表示はその候補で行う（確認中に調査が終わっても落ちても変わらない）。
+// 調べられなかった単位の規則は「調べられませんでした」で、ほかの単位の候補は選べる。全単位が調べられなかったときと、
+// CLI を起動できない・結果が返らないときだけ「候補を調べられませんでした」と「再試行」を出す。
+// 調べ直すまで開閉と選択は保ち、調べ直したら古い実行の応答は捨てる。
 // 文言は CLI の日本語（reason_text / loses / notice）ではなく画面の辞書から出す（英語表示のため）。
 
 import { useEffect, useState } from "react"
@@ -59,7 +63,6 @@ const losesOf = (item: { rule: number; continuation?: string }) =>
 
 /** 消さなかった・消せなかった理由名の表示。未知の名前は原文のまま出す（黙らせない）。 */
 const REASON_LABELS: Record<string, string> = {
-  not_in_plan: "候補の一覧が新しくなっていたため",
   missing: "ファイルが見つからなかったため",
   minutes_missing: "議事録が見つからなくなったため",
   too_recent: "まだ 30 日経っていないため",
@@ -72,7 +75,6 @@ const REASON_LABELS: Record<string, string> = {
   session_lock_unavailable: "会議のロックを確かめられなかったため",
   within_newest: "新しい 20 件に入ったため",
   path_not_allowed: "削除してよい場所ではないため",
-  plan_entry_mismatch: "候補の内容が一致しなかったため",
   conversation_busy: "その会話を使っているため",
   conversation_lock_unavailable: "会話のロックを確かめられなかったため",
   conversation_record_missing: "会話の記録が見つからなくなったため",
@@ -151,24 +153,26 @@ function CandidateRow({ item, checked, onChange }: {
 
 /**
  * 規則 1 つ分のアコーディオン（#3607）。閉じていても理由・件数・合計サイズが分かる。
- * `pending` は調べ終えていない規則で、開けず選べない。`selected` / `onToggle` を渡すと（候補の段）、規則ごとと
- * 1 件ごとに選べる。チェックボックスは開閉のボタンの外に置く（ボタンの中にボタンを入れない）。
+ * `state` が `pending` は調べ終えていない規則、`failed` は調べられなかった規則（Issue #350）で、どちらも開けず選べない。
+ * `selected` / `onToggle` を渡すと（候補の段）、規則ごとと 1 件ごとに選べる。チェックボックスは開閉のボタンの外に
+ * 置く（ボタンの中にボタンを入れない）。
  */
-function RuleGroup({ rule, items, pending = false, selected, onToggle }: {
+function RuleGroup({ rule, items, state = "ready", selected, onToggle }: {
   rule: number
   items: DobermanGroomCandidate[]
-  pending?: boolean
+  state?: RuleState
   selected?: string[]
   onToggle?: (ids: string[], checked: boolean) => void
 }) {
   useUiTranslation()
   const [reason, loses] = RULE_TEXT[rule] ?? [items[0]?.reason_text ?? String(rule), items[0]?.loses ?? ""]
   const ids = items.map((item) => item.id)
+  const ready = state === "ready"
   return (
-    <AccordionItem value={String(rule)} disabled={pending} role="group" aria-label={uiT(reason)}
+    <AccordionItem value={String(rule)} disabled={!ready} role="group" aria-label={uiT(reason)}
       className="rounded-md border px-3 last:border-b">
       <div className="flex items-start gap-2">
-        {selected && onToggle && !pending && (
+        {selected && onToggle && ready && (
           <Checkbox
             aria-label={uiT("{{value0}}: すべて選ぶ", { value0: uiT(reason) })}
             className="mt-2.5"
@@ -182,8 +186,10 @@ function RuleGroup({ rule, items, pending = false, selected, onToggle }: {
           <span className="min-w-0 flex-1">
             <span className="flex justify-between gap-2">
               <span>{uiT(reason)}</span>
-              <span className="shrink-0 tabular-nums text-muted-foreground">
-                {pending ? uiT("調査中") : uiT("{{count}} 件・{{size}}", { count: items.length, size: formatBytes(sizeOf(items)) })}
+              <span className={state === "failed" ? "shrink-0 text-destructive" : "shrink-0 tabular-nums text-muted-foreground"}>
+                {state === "pending" && uiT("調査中")}
+                {state === "failed" && uiT("調べられませんでした")}
+                {ready && uiT("{{count}} 件・{{size}}", { count: items.length, size: formatBytes(sizeOf(items)) })}
               </span>
             </span>
             {loses && <span className="block text-xs font-normal text-muted-foreground">{uiT("消すと失うもの: {{value0}}", { value0: uiT(loses) })}</span>}
@@ -201,11 +207,17 @@ function RuleGroup({ rule, items, pending = false, selected, onToggle }: {
   )
 }
 
-/** 規則ごとに分ける（規則の順）。`pending` の規則は候補が無くても見出しを出す。 */
-function groupByRule(items: DobermanGroomCandidate[], pending: number[] = []) {
-  return [...new Set([...items.map((item) => item.rule), ...pending])]
+type RuleState = "ready" | "pending" | "failed"
+
+/** 規則ごとに分ける（規則の順）。`pending`・`failed` の規則は候補が無くても見出しを出す。 */
+function groupByRule(items: DobermanGroomCandidate[], pending: number[] = [], failed: number[] = []) {
+  return [...new Set([...items.map((item) => item.rule), ...pending, ...failed])]
     .sort((a, b) => a - b)
-    .map((rule) => ({ rule, items: items.filter((item) => item.rule === rule), pending: pending.includes(rule) }))
+    .map((rule) => ({
+      rule,
+      items: items.filter((item) => item.rule === rule),
+      state: (failed.includes(rule) ? "failed" : pending.includes(rule) ? "pending" : "ready") as RuleState,
+    }))
 }
 
 /** 理由つきの 1 行（消さなかったもの・消せなかったもの）。候補が引ければ何であるかも出す。 */
@@ -224,6 +236,9 @@ type GroomScan =
   | { status: "ready"; plan: DobermanGroomPlan }
   | { status: "failed"; error: string }
 
+/** 走査の単位の数（会議フォルダ・実行ログ・会話用フォルダ）。全部が調べられなかったら候補の段は失敗にする。 */
+const UNIT_COUNT = 3
+
 const initialScan: GroomScan = { status: "scanning", progress: { scannedRules: [], candidates: [] } }
 
 /**
@@ -237,17 +252,17 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
   const [openConfirmRules, setOpenConfirmRules] = useState<string[]>([])
   const [reloads, setReloads] = useState(0)
   const [selected, setSelected] = useState<string[]>([])
-  const [confirming, setConfirming] = useState(false)
+  // 確認へ進んだ時点の選んだ候補（Issue #350）。確認・削除・結果はこれを使い、調査の状態が変わっても動かさない。
+  const [confirmed, setConfirmed] = useState<DobermanGroomCandidate[] | null>(null)
   const [applying, setApplying] = useState(false)
   const [applyError, setApplyError] = useState<string | null>(null)
   const [report, setReport] = useState<DobermanGroomReport | null>(null)
 
-  const step: "plan" | "confirm" | "result" = report ? "result" : confirming ? "confirm" : "plan"
+  const step: "plan" | "confirm" | "result" = report ? "result" : confirmed ? "confirm" : "plan"
 
-  // 候補は開くたび・調べ直すたびに取り直す（CLI のプランも毎回上書きされる）。古い応答は捨てる。
+  // 候補は開くたび・調べ直すたびに取り直す。古い応答は捨てる。
   // CLI の起動は microtask まで遅らせ、それまでに片付けられた effect からは起動しない。StrictMode の
-  // 開発時は effect が「実行 → 片付け → 実行」と続くので、すぐ起動すると groom が 2 本同時に走り、
-  // Windows では同じ plan.json の置き換えがぶつかって片方が失敗した（#3455）。
+  // 開発時は effect が「実行 → 片付け → 実行」と続くので、すぐ起動すると groom の調査が 2 本同時に走る（#3455）。
   useEffect(() => {
     let current = true
     queueMicrotask(() => {
@@ -257,21 +272,28 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
         projectDir,
         onProgress: (next) => { if (current) setScan({ status: "scanning", progress: next }) },
       }).then(
-        (next) => { if (current) setScan({ status: "ready", plan: next }) },
-        // 失敗したらプランは無い。途中まで届いた候補も消せないので出さない（fail-closed）。
+        (next) => {
+          if (!current) return
+          // 全単位が調べられなかったときだけ、候補の段を失敗にする（1 つでも調べられた単位があれば選べる。Issue #350）。
+          if (next.failed_units.length >= UNIT_COUNT) {
+            setScan({ status: "failed", error: next.failed_units.map((item) => item.reason).join(", ") })
+          } else {
+            setScan({ status: "ready", plan: next })
+          }
+        },
         (e: unknown) => { if (current) setScan({ status: "failed", error: messageOf(e) }) },
       )
     })
     return () => { current = false }
   }, [projectDir, reloads])
 
-  /** 調べ直す。古いプランの id は持ち越さない（選択も開閉も空に戻す）。 */
+  /** 調べ直す。古い調査の id は持ち越さない（選択も開閉も空に戻す）。 */
   const reload = () => {
     setScan(initialScan)
     setSelected([])
     setOpenRules([])
     setOpenConfirmRules([])
-    setConfirming(false)
+    setConfirmed(null)
     setApplyError(null)
     setReloads((n) => n + 1)
   }
@@ -280,13 +302,14 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
     if (!next && !applying) onClose()
   }
 
-  // 保存したプランが届けばそれだけを使う。届くまでは途中経過の候補を出す（選べるが、確認へは進めない）。
+  // 最後の結果が届けばそれを使う。届くまでは途中経過の候補を出す（どちらも選んで確認へ進める）。
   const candidates = scan.status === "scanning" ? scan.progress.candidates : scan.status === "ready" ? scan.plan.candidates : []
   const pendingRules = scan.status === "scanning" ? RULES.filter((rule) => !scan.progress.scannedRules.includes(rule)) : []
-  const chosen = candidates.filter((item) => selected.includes(item.id))
+  const failedRules = scan.status === "ready" ? scan.plan.failed_units.flatMap((item) => item.rules) : []
+  const chosen = confirmed ?? candidates.filter((item) => selected.includes(item.id))
   const chosenBytes = sizeOf(chosen)
-  const groups = groupByRule(candidates, pendingRules)
-  const canConfirm = scan.status === "ready" && chosen.length > 0
+  const groups = groupByRule(candidates, pendingRules, failedRules)
+  const canConfirm = chosen.length > 0
 
   const toggle = (ids: string[], checked: boolean) =>
     setSelected((prev) => (checked ? [...new Set([...prev, ...ids])] : prev.filter((id) => !ids.includes(id))))
@@ -306,8 +329,9 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
     }
   }
 
-  const byId = new Map(candidates.map((item) => [item.id, item]))
-  const kept = report?.kept.filter((item) => item.reason !== "not_selected") ?? []
+  // 結果の行は、確認へ進んだときの候補から何であるかを補う。
+  const byId = new Map(chosen.map((item) => [item.id, item]))
+  const kept = report?.kept ?? []
 
   // 候補の段の説明は、候補があると分かってから出す（0 件のときは「見つかりませんでした」だけにする。#3258）。
   const described = step !== "plan" || candidates.length > 0
@@ -338,12 +362,12 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
                 {uiT("候補を調べられませんでした: {{value0}}", { value0: scan.error })}
               </Notice>
             )}
-            {scan.status === "ready" && candidates.length === 0 && <EmptyNote>{uiT("消してよい候補は見つかりませんでした。")}</EmptyNote>}
+            {scan.status === "ready" && candidates.length === 0 && failedRules.length === 0 && <EmptyNote>{uiT("消してよい候補は見つかりませんでした。")}</EmptyNote>}
             {groups.length > 0 && (
               <Accordion type="multiple" value={openRules} onValueChange={setOpenRules}
                 className="max-h-[50vh] space-y-2 overflow-y-auto pr-1">
-                {groups.map(({ rule, items, pending }) => (
-                  <RuleGroup key={rule} rule={rule} items={items} pending={pending} selected={selected} onToggle={toggle} />
+                {groups.map(({ rule, items, state }) => (
+                  <RuleGroup key={rule} rule={rule} items={items} state={state} selected={selected} onToggle={toggle} />
                 ))}
               </Accordion>
             )}
@@ -351,9 +375,6 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
               <p className="text-sm" role="status">
                 {uiT("選択: {{count}} 件・{{size}}", { count: chosen.length, size: formatBytes(chosenBytes) })}
               </p>
-            )}
-            {scan.status === "scanning" && candidates.length > 0 && (
-              <p className="text-xs text-muted-foreground">{uiT("すべての種類を調べ終えると、削除の確認へ進めます。")}</p>
             )}
           </div>
         )}
@@ -398,7 +419,7 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
                 <p className="text-xs text-muted-foreground">{uiT("削除したものはありません。")}</p>
               ) : (
                 <div className="max-h-48 overflow-y-auto pr-1">
-                  {/* 結果の行は id・パス・サイズしか持たないので、会話の最後に使った日時などはプランの候補から補う（#3364） */}
+                  {/* 結果の行は id・パス・サイズしか持たないので、会話の最後に使った日時などは確認した候補から補う（#3364） */}
                   {report.deleted.map((item) => (
                     <CandidateRow key={item.id} item={{ ...byId.get(item.id), ...item }} />
                   ))}
@@ -430,7 +451,7 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
                 {candidates.length > 0 ? uiT("キャンセル") : uiT("閉じる")}
               </Button>
               {candidates.length > 0 && (
-                <Button onClick={() => setConfirming(true)} disabled={!canConfirm}>{uiT("削除の確認へ進む")}</Button>
+                <Button onClick={() => setConfirmed(chosen)} disabled={!canConfirm}>{uiT("削除の確認へ進む")}</Button>
               )}
             </>
           )}
@@ -439,7 +460,7 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
               {applyError ? (
                 <Button variant="outline" onClick={reload}>{uiT("候補を調べ直す")}</Button>
               ) : (
-                <Button variant="outline" onClick={() => setConfirming(false)} disabled={applying}>{uiT("戻る")}</Button>
+                <Button variant="outline" onClick={() => setConfirmed(null)} disabled={applying}>{uiT("戻る")}</Button>
               )}
               <Button variant="destructive" onClick={handleApply} disabled={applying || !!applyError || chosen.length === 0}>
                 {applying ? uiT("削除しています…") : uiT("削除する")}

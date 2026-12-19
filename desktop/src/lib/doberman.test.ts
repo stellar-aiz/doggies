@@ -24,8 +24,8 @@ const emits = (...envelopes: DoggiesEnvelope[]) =>
 beforeEach(() => { spawnMock.mockReset() })
 
 describe("groom の helper（#3209）", () => {
-  it("プラン作成は --only を付けず、groom_planned の payload を返す", async () => {
-    const plan = { candidates: [], excluded: [], total_bytes: 0, plan_path: "p", notice: "n" }
+  it("候補の調査は --only を付けず、groom_planned の payload を返す", async () => {
+    const plan = { candidates: [], excluded: [], total_bytes: 0, failed_units: [], notice: "n" }
     emits(envelope("stream_started", {}), envelope("groom_planned", plan))
     await expect(runDobermanGroomPlan({ repoRoot: "/repo", projectDir: "/project" })).resolves.toEqual(plan)
     expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "groom", "--json", "--", "/project"])
@@ -33,7 +33,7 @@ describe("groom の helper（#3209）", () => {
 
   it("onProgress を渡すと --progress を付け、届いた単位を規則の順に組み立てて渡す。結果は groom_planned（#3607）", async () => {
     const item = (rule: number, path: string) => ({ id: `r${rule}:${path}`, rule, path, kind: "file", size_bytes: 1, reason: "x", reason_text: "", loses: "" })
-    const plan = { candidates: [item(1, "a"), item(4, "b"), item(5, "c")], excluded: [], total_bytes: 3, plan_path: "p", notice: "n" }
+    const plan = { candidates: [item(1, "a"), item(4, "b"), item(5, "c")], excluded: [], total_bytes: 3, failed_units: [], notice: "n" }
     emits(
       envelope("groom_scanned", { unit: "conversations", rules: [5], candidates: [item(5, "c")], total_bytes: 1 }),
       envelope("groom_scanned", { unit: "logs", rules: [4], candidates: [item(4, "b")], total_bytes: 1 }),
@@ -50,7 +50,16 @@ describe("groom の helper（#3209）", () => {
     expect(onProgress).toHaveBeenCalledTimes(3)
   })
 
-  it("途中経過の後でも error の envelope なら失敗にする（プランは無い）", async () => {
+  it("調べられなかった単位があっても（level は error、終了コード 1）、failed_units つきの結果で解決する（Issue #350）", async () => {
+    const plan = { candidates: [], excluded: [], total_bytes: 0, failed_units: [{ unit: "logs", rules: [4], reason: "RuntimeError" }], notice: "n" }
+    emits(
+      envelope("groom_scanned", { unit: "sessions", rules: [1, 2, 3], candidates: [], total_bytes: 0 }),
+      envelope("groom_planned", plan, "error"),
+    )
+    await expect(runDobermanGroomPlan({ repoRoot: "/repo", projectDir: "/project", onProgress: vi.fn() })).resolves.toEqual(plan)
+  })
+
+  it("途中経過の後でも error の envelope なら失敗にする（CLI を起動できない・結果が返らないとき）", async () => {
     emits(
       envelope("groom_scanned", { unit: "logs", rules: [4], candidates: [], total_bytes: 0 }),
       envelope("error", { message: "RuntimeError: boom" }, "error"),
@@ -72,7 +81,7 @@ describe("groom の helper（#3209）", () => {
   it("一部が消えなかった（level は error、終了コード 1）ときも、結果の内訳を返す（#3256）", async () => {
     const report = {
       deleted: [{ id: "r3:a:audio.wav", rule: 3, path: "p", size_bytes: 10 }],
-      kept: [{ id: "r3:x:audio.wav", reason: "not_in_plan" }], failed: [], freed_bytes: 10,
+      kept: [{ id: "r3:x:audio.wav", rule: 3, reason: "path_not_allowed" }], failed: [], freed_bytes: 10,
     }
     emits(envelope("groom_applied", report, "error"))
     await expect(runDobermanGroomApply({ repoRoot: "/repo", projectDir: "/project", ids: ["r3:a:audio.wav", "r3:x:audio.wav"] })).resolves.toEqual(report)
