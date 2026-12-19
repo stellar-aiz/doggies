@@ -46,7 +46,7 @@ function Workspace() {
       <SidebarContent>{rows}</SidebarContent>
       <SidebarFooter>左フッター</SidebarFooter>
     </Sidebar>
-    <SidebarInset className="min-h-0" style={{ minWidth: minimumCenterWidth(layout.visible) }}>
+    <SidebarInset className="min-h-0" style={{ minWidth: minimumCenterWidth(layout.visible, layout.strip) }}>
       <header className="flex shrink-0 items-center gap-3 border-b p-2">
         <PaneToggle paneId="project-navigation" title="左の開閉" />
         {['本文', '会話'].map(label => <button key={label} onClick={() => setMode(label)}>{label}</button>)}

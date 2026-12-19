@@ -524,6 +524,14 @@ describe('Pane layout ownership (#2519)', () => {
       expect(source, path).not.toContain('document.cookie')
     }
   })
+  // Issue #354: what a closed pane keeps is declared once per pane and only PaneFrame acts on it, so callers
+  // always render their pane and never branch on open/closed to keep the strip.
+  it('closed-pane content lifetime is declared in the pane definition and applied only by PaneFrame', () => {
+    expect(sourceFiles().filter(path => bodyOf(path).includes('whileClosed')).sort()).toEqual(['components/ui/pane.tsx', 'lib/pane-layout.ts'])
+    for (const path of ['components/layout.tsx', 'components/ai-agent-panel.tsx', 'components/ai-agent/doberman-pane.tsx', 'components/ai-agent/shepherd-pane.tsx']) {
+      expect(bodyOf(path), path).not.toMatch(/\b(?:treeOpen|chatListOpen|railOpen)\s*(?:&&|\?)|opened\[['"](?:project-tree|session-list|minutes-list)['"]\]\s*(?:&&|\?)/)
+    }
+  })
   it('pane pointers, persistence and measurement have one owner each', () => {
     const owners = {
       'setPointerCapture(': 'components/ui/pane-resize-handle.tsx',

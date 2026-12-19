@@ -379,16 +379,26 @@ const EMPTY_DIRS: Dirs = new Map()
 // 右ペイン: 選択中プロジェクトのフォルダツリー。onClose で最小化できる。
 // ProjectTree は対応する page を持たない右ペインのコントローラのため、CLAUDE.md の
 // layer 例外（panel / response-block 実体に相当）に従い lib の I/O 関数を直接呼ぶ。
-export function ProjectTree({
-  project,
-  refreshSignal = 0,
-  onClose,
-}: {
+type ProjectTreeProps = {
   project: ProjectEntry | null
   /** 外からの読み直しの合図（#3258）。値が変わると、フォーカス復帰と同じく表示を消さずに読み直す。 */
   refreshSignal?: number
   onClose: () => void
-}) {
+}
+
+/**
+ * 右ペインのプロジェクトツリー。枠（PaneFrame）は常に描き、閉じている間は中身（読み取りを含む）を
+ * 描かずに開き直す帯だけを残す（Issue #354）。
+ */
+export function ProjectTree(props: ProjectTreeProps) {
+  return (
+    <PaneFrame paneId="project-tree" className="border-l border-sidebar-border bg-sidebar">
+      <ProjectTreeBody {...props} />
+    </PaneFrame>
+  )
+}
+
+function ProjectTreeBody({ project, refreshSignal = 0, onClose }: ProjectTreeProps) {
   useUiTranslation()
   const projectPath = project?.path ?? null
   // 案件を選ぶたびに session を進める（A → B → A の 2 回目の A も別の session）。描画中に
@@ -656,7 +666,7 @@ export function ProjectTree({
   }
 
   return (
-    <PaneFrame paneId="project-tree" className="border-l border-sidebar-border bg-sidebar">
+    <>
       {/* ヘッダー */}
       <div className="flex h-14 shrink-0 items-center justify-between border-b border-sidebar-border px-4">
         <div className="flex min-w-0 items-center gap-2 text-sidebar-foreground">
@@ -728,6 +738,6 @@ export function ProjectTree({
       <PaneViewport paneId="project-tree" className="@container p-2">
         {body()}
       </PaneViewport>
-    </PaneFrame>
+    </>
   )
 }

@@ -1,6 +1,5 @@
 import { minimumCenterWidth } from "@/lib/pane-layout"
 import { usePaneLayout } from "@/hooks/pane-layout-provider"
-import { PaneToggle } from "@/components/ui/pane"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { createContext, useCallback, useContext, useMemo, useState } from "react"
@@ -60,9 +59,10 @@ type LayoutProps = {
   headerActions?: React.ReactNode
 }
 
-function CollapsedSidebarTrigger() {
-  const { sidebarVisible } = useSidebar()
-  if (sidebarVisible) return null
+// デスクトップ幅では閉じた案件一覧の帯が開き直す入口なので、ヘッダーの入口はモバイル幅だけに出す（Issue #354）。
+export function CollapsedSidebarTrigger() {
+  const { sidebarVisible, isMobile } = useSidebar()
+  if (sidebarVisible || !isMobile) return null
   return (
     <>
       <SidebarTrigger className="-ml-1" />
@@ -85,10 +85,9 @@ export function Layout({ children, title, headerActions }: LayoutProps) {
   // react-hooks/set-state-in-effect（このコードベースが一貫して避けている）を踏まない。
   const { projects } = useProjects()
   const activeProject = projectPath ? (projects.find((p) => p.path === projectPath) ?? null) : null
-  // 右のプロジェクトツリーは開閉できる。閉じるとヘッダーのボタンから再度開ける。
+  // 右のプロジェクトツリーは開閉できる。閉じるとその場所に残る帯から再度開ける（Issue #354）。
   const paneLayout = usePaneLayout()
   const { setOpen: setPaneOpen } = paneLayout
-  const treeOpen = paneLayout.opened["project-tree"]
   const setTreeOpen = useCallback((value: boolean) => setPaneOpen("project-tree", value), [setPaneOpen])
   // 右ツリーで選択中のパス。中央コンポーザの添付チップとして共有する。
   const [selectedPaths, setSelectedPaths] = useState<string[]>([])
@@ -124,7 +123,7 @@ export function Layout({ children, title, headerActions }: LayoutProps) {
      <SelectedPathsContext.Provider value={selectedPathsValue}>
       <SidebarProvider className="min-h-0 flex-1 overflow-hidden">
         <AppSidebar activeProject={activeProject} onSelectProject={selectProject} />
-        <SidebarInset className="min-h-0 flex flex-col" style={{ minWidth: minimumCenterWidth(paneLayout.visible) }}>
+        <SidebarInset className="min-h-0 flex flex-col" style={{ minWidth: minimumCenterWidth(paneLayout.visible, paneLayout.strip) }}>
           <header className="flex h-14 shrink-0 items-center gap-2 border-b border-sidebar-border bg-sidebar px-4 text-sidebar-foreground">
             <CollapsedSidebarTrigger />
             {title && (
@@ -146,10 +145,6 @@ export function Layout({ children, title, headerActions }: LayoutProps) {
                 </RosterImportDialog>
               )}
               {headerActions}
-              {/* プロジェクトツリー起動アイコン。ツリーが閉じている時だけ表示する */}
-              {!treeOpen && (
-                <PaneToggle paneId="project-tree" className="hidden h-8 w-8 md:inline-flex" title={uiT("プロジェクトツリーを開く")} />
-              )}
               {/* プロジェクト設定（#1343）は中央ヘッダーに置かず、左ペインの案件行メニューから開く（#3392）。 */}
             </div>
           </header>
@@ -166,12 +161,11 @@ export function Layout({ children, title, headerActions }: LayoutProps) {
             <div className={cn("flex min-h-0 flex-1 flex-col", activeProject?.missing && "hidden")}>{children}</div>
           </main>
         </SidebarInset>
-        {/* 右ペイン: プロジェクトツリー。SidebarInset の外でフルハイト配置する */}
-        {treeOpen && (
-          // missing のプロジェクトはツリーに渡さない（存在しないパスの list-tree は空を返し、
-          // 「空のプロジェクト」に見えてしまうため未選択と同じ表示に倒す・#1315）
-          <ProjectTree project={activeProject?.missing ? null : activeProject} refreshSignal={treeRefresh} onClose={() => setTreeOpen(false)} />
-        )}
+        {/* 右ペイン: プロジェクトツリー。SidebarInset の外でフルハイト配置する。閉じている間はツリーの中身を
+            描かず（読み直しもしない）、開き直す帯だけを残す。決めるのは PaneFrame（Issue #354） */}
+        {/* missing のプロジェクトはツリーに渡さない（存在しないパスの list-tree は空を返し、
+            「空のプロジェクト」に見えてしまうため未選択と同じ表示に倒す・#1315） */}
+        <ProjectTree project={activeProject?.missing ? null : activeProject} refreshSignal={treeRefresh} onClose={() => setTreeOpen(false)} />
       </SidebarProvider>
      </SelectedPathsContext.Provider>
     </ActiveProjectContext.Provider>

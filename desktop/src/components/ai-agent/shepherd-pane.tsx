@@ -1,4 +1,4 @@
-import { usePaneLayout, usePaneAvailability } from "@/hooks/pane-layout-provider"
+import { usePaneAvailability } from "@/hooks/pane-layout-provider"
 import { PaneFrame, PaneViewport, PaneToggle, ScrollViewport } from "@/components/ui/pane"
 import { renderUiMessage, translate as uiT } from "@/lib/i18n"
 import { errorUiMessage, uiMessage, type UiMessage } from "@/lib/ui-message"
@@ -642,9 +642,6 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   // lead（次回会議の準備）の開始時刻。走行中かどうかと Agent 一覧の経過表示の基点を兼ねる。
   const [leadStartedAt, setLeadStartedAt] = useState<number | null>(null)
   const [leaderDoc, setLeaderDoc] = useState<string | null>(null)
-  // standby の議事録レール（過去の議事録を常設リスト表示）
-  const paneLayout = usePaneLayout()
-  const railOpen = paneLayout.opened["minutes-list"]
   // 未議事録の記録（#1105）: transcript は残っているが議事録化できていない録音。区切り線の下に並べ、
   // 選択 → 中央でプレビュー + 「議事録化を実行」→ regenerate を走らせる。
   const [recordings, setRecordings] = useState<Recording[] | null>(null)
@@ -1003,9 +1000,9 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     if (!session) {
     return (
       <div className="flex h-full min-h-0 w-full">
-        {/* 議事録レール: 過去の議事録を新しい順で常設リスト表示 */}
-        {railOpen && (
-          <PaneFrame paneId="minutes-list" className="border-r border-border">
+        {/* 議事録レール: 過去の議事録を新しい順で常設リスト表示。閉じている間は中身を描かず、開き直す帯だけを
+            残す。決めるのは PaneFrame（Issue #354） */}
+        <PaneFrame paneId="minutes-list" className="border-r border-border">
             <div className="isolate flex items-center gap-1 p-2">
               <Button
                 variant="outline"
@@ -1071,15 +1068,11 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
               ) : null}
             </PaneViewport>
           </PaneFrame>
-        )}
 
         {/* メイン領域: 取り込みビュー / 未議事録ビュー / 議事録ビュー / 会議コックピット（この順で優先） */}
         {importOpen ? (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
-              {!railOpen && (
-                <PaneToggle paneId="minutes-list" className="h-8 w-8 shrink-0" title={uiT("議事録リストを開く")} />
-              )}
               <Button variant="ghost" size="icon-sm" onClick={closeImport} aria-label={uiT("会議コックピットに戻る")}>
                 <ArrowLeft className="size-4" />
               </Button>
@@ -1134,9 +1127,6 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
         ) : selectedRecording ? (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
-              {!railOpen && (
-                <PaneToggle paneId="minutes-list" className="h-8 w-8 shrink-0" title={uiT("議事録リストを開く")} />
-              )}
               <Button variant="ghost" size="icon-sm" onClick={() => setSelectedRecording(null)} aria-label={uiT("会議コックピットに戻る")}>
                 <ArrowLeft className="size-4" />
               </Button>
@@ -1202,9 +1192,6 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
         ) : (
           <ScrollViewport className="flex min-w-0 flex-1 flex-col px-4 py-4">
             <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
-              {!railOpen && (
-                <PaneToggle paneId="minutes-list" className="-mb-1 h-8 w-8 self-start" title={uiT("議事録リストを開く")} />
-              )}
               <div className="flex items-center gap-2">
                 <Avatar className="shrink-0 bg-transparent">
                   <AgentAvatarImage kind="meeting" />

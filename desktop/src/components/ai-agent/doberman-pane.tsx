@@ -4,7 +4,6 @@ import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ChevronLeft, FolderTree, HardDrive } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { usePaneLayout } from "@/hooks/pane-layout-provider"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
 import { ChatGroup, ChatList, ChatRow } from "@/components/ai-agent/chat-list"
 import { groupByStartMonth, monthKey, type MonthGroup } from "@/components/ai-agent/chat-history-groups"
@@ -127,7 +126,6 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const notResumable = closed && saved?.resumable === false
   // 送信の準備中（再開を含む）は、前のターンの停止要求に関わらず止められる。
   const canStop = (thinking || working) && !(thinking && turn?.stopRequested)
-  const paneLayout = usePaneLayout()
   const [deleteTarget, setDeleteTarget] = useState<{ key: string; title: string } | null>(null)
   const [freeUpOpen, setFreeUpOpen] = useState(false)
   // 年月のまとまりの開閉。プロジェクトごとに画面を開いている間だけ覚える。既定は当月と日付不明だけを開く（#183）。
@@ -308,7 +306,8 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         attachmentDrafts.discard(k => k === `${projectDir}::${deleteTarget.key}`)
       }} />}
     {freeUpOpen && projectDir && <DobermanFreeUpDialog key={projectDir} projectDir={projectDir} onClose={() => setFreeUpOpen(false)} onApplied={afterApply} />}
-    {paneLayout.opened['session-list'] && <ChatList createLabel={uiT('新しい会話')} createDisabled={!projectDir} onCreate={() => projectDir && newChat(projectDir)}
+    {/* 閉じている間は一覧を描かず、開き直す帯だけを残す。決めるのは PaneFrame（Issue #354） */}
+    <ChatList createLabel={uiT('新しい会話')} createDisabled={!projectDir} onCreate={() => projectDir && newChat(projectDir)}
       toggleTitle={uiT('会話一覧を閉じる')} navLabel={uiT('会話履歴')}>
       {history?.loading && <p>{uiT('履歴を読み込み中…')}</p>}
       {history?.error && <p role="alert">{history.error}<Button onClick={() => projectDir && refreshHistory(projectDir)}>{uiT('再試行')}</Button></p>}
@@ -323,7 +322,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           {groupProps(group.key).open && group.items.map(chatRow)}
         </ChatGroup>
       ))}
-    </ChatList>}
+    </ChatList>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* 会話からホームへ戻る。実行中の会話は止めず、一覧から開き直せる（#3384）。 */}
       {projectDir && !atHome && <div className="shrink-0 px-4 pt-3">
