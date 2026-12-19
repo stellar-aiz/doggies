@@ -32,6 +32,7 @@ from rich.console import Console
 
 from doggies.assets import effective_project_type, install_user_skills, resolve_project_type, sweep_project_skills
 from doggies.commands.console_encoding import DASH, MARK_NG, MARK_OK, MARK_WARN
+from doggies.commands.shepherd.prompt_context import chat_minutes_to_exclude
 from doggies.commands.shepherd.stages import SHEPHERD_LEAD
 from doggies.domain.common.ports import EffortLevel, PermissionPolicy, TurnResult, current_effort_hint
 from doggies.domain.shepherd.lead import (
@@ -180,6 +181,15 @@ class _CliLeadGateway:
             if last_client_meeting
             else ""
         )
+        # チャットから作った議事録にはクライアントの発言者も載るので、名前や参加者では会議と見分けられない（#161）。
+        chat = sorted(path.relative_to(self._cwd).as_posix() for path in chat_minutes_to_exclude(self._cwd))
+        chat_section = (
+            "\n## チャットから作った議事録\n"
+            "次のファイルは会議ではない。`last_client_meeting` に選ばず、internal として扱うこと。\n"
+            + "".join(f"- `{path}`\n" for path in chat)
+            if chat
+            else ""
+        )
         prompt = (
             "`lead` スキルを実行してください。\n"
             "プロジェクトルート: . (cwd)\n"
@@ -191,7 +201,7 @@ class _CliLeadGateway:
             "- `1_Communication/Minutes/` とその下位フォルダの .md から（ドットで始まるフォルダは除く）、\n"
             "  SKILL.md のルールに従って\n"
             "  「直近の client meeting」と「その以降の internal meetings」を\n"
-            "  あなた自身が特定して読むこと。\n" + override_section
+            "  あなた自身が特定して読むこと。\n" + chat_section + override_section
         )
         return await self._run_one_shot("\n\n".join(filter(None, (memory, prompt))), SHEPHERD_LEAD)
 

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from doggies.commands.shepherd.stages import (
     SHEPHERD_BACKYARD_CHAT,
+    SHEPHERD_CHAT_MINUTES,
     SHEPHERD_MEETING_DIAGRAM,
     SHEPHERD_POST_MEETING,
     SHEPHERD_PRE_MEETING,
@@ -103,6 +104,12 @@ def build_meeting_diagram_backend(cwd: Path, *, backend_name: str = "claude") ->
     """Create the one-shot shepherd meeting-diagram backend（schema なし。HTML は応答本文で受ける。#2540）。"""
     ctx = _ShepherdStageContext(cwd=cwd, spec=SHEPHERD_MEETING_DIAGRAM, backend_name=backend_name)
     return resolve_backend(SHEPHERD_MEETING_DIAGRAM, ctx=ctx, backend_name=backend_name)
+
+
+def build_chat_minutes_backend(cwd: Path, *, backend_name: str = "claude") -> StageBackend:
+    """Create the one-shot shepherd chat-minutes backend（schema なし。本文は応答本文で受ける。#161）。"""
+    ctx = _ShepherdStageContext(cwd=cwd, spec=SHEPHERD_CHAT_MINUTES, backend_name=backend_name)
+    return resolve_backend(SHEPHERD_CHAT_MINUTES, ctx=ctx, backend_name=backend_name)
 
 
 def build_chat_backend(cwd: Path, *, backend_name: str = "claude") -> StageBackend:
