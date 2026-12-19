@@ -14,7 +14,7 @@ from click.testing import CliRunner
 
 from doggies.cli import cli
 from doggies.commands import conversation_folders, session_lock
-from doggies.commands.doberman import groom
+from doggies.commands.doberman import groom, records
 from doggies.commands.husky import journal as husky_journal
 from doggies.paths import LOGS_DIR, long_path
 from doggies.services.runlog import RunLog
@@ -123,7 +123,7 @@ def _ids(payload: dict, rule: int) -> set[str]:
 
 
 def test_plan_lists_candidates_and_deletes_nothing(tmp_path):
-    """AC-1"""
+    """AC-1。Issue #350 AC-1: 候補の一覧は保存せず、最後の envelope に保存先も無い。"""
     project, _ = _fixture(tmp_path, datetime.now())
     before = _files(project)
     code, payload = _groom(project)
@@ -132,8 +132,8 @@ def test_plan_lists_candidates_and_deletes_nothing(tmp_path):
     for item in payload["candidates"]:
         assert {"id", "rule", "path", "size_bytes", "reason", "reason_text", "loses"} <= item.keys()
         assert item["size_bytes"] > 0
-    plan = json.loads((project / ".doggies/doberman/groom/plan.json").read_text(encoding="utf-8"))
-    assert [c["id"] for c in plan["candidates"]] == [c["id"] for c in payload["candidates"]]
+    assert "plan_path" not in payload and payload["failed_units"] == []
+    assert not (project / ".doggies/doberman/groom").exists()
     assert _files(project) == before
 
 
@@ -238,36 +238,64 @@ def test_busy_meeting_is_not_a_candidate(tmp_path):
     }
 
 
-def test_rewritten_plan_paths_are_refused(tmp_path):
-    """AC-10"""
+def test_ids_outside_the_rule_paths_are_refused(tmp_path):
+    """AC-10。Issue #350 AC-3: 規則の形に合わない id は、先に調べていなくても何も消さず path_not_allowed。"""
     project, ts = _fixture(tmp_path, datetime.now())
-    _groom(project)
-    outside = tmp_path / "outside.txt"
-    outside.write_text("外", encoding="utf-8")
-    memory = project / ".doggies/memories/note.md"
-    memory.parent.mkdir(parents=True)
-    memory.write_text("記憶", encoding="utf-8")
-    minutes = f"1_Communication/Minutes/{ts['a']}_会議.md"
-    plan_path = project / ".doggies/doberman/groom/plan.json"
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    targets = {
-        f"r3:{ts['a']}:audio.wav": "../outside.txt",
-        f"r2:{ts['a']}:transcription": minutes,
-        f"r1:{ts['e']}:onsite.wav": ".doggies/memories/note.md",
-    }
-    for item in plan["candidates"]:
-        if item["id"] in targets:
-            item["path"] = targets[item["id"]]
-    plan_path.write_text(json.dumps(plan), encoding="utf-8")
-    code, report = _groom(project, *targets)
+    outside = tmp_path / "x"
+    outside.mkdir()
+    _wav(outside / "onsite.wav")
+    # 形は会議だが日時として読めない名前（調査は unrecognized_name で外す）。中身は規則 1 を満たす。
+    odd = _session(project, "20261399-999999", minutes=False)
+    _wav(odd / "onsite.wav")
+    ids = (
+        "r1:../../x:onsite.wav",
+        f"r3:{ts['a']}:../../../outside.txt",
+        f"r2:{ts['a']}:transcript.txt",
+        "r9:20260101-000000:audio.wav",
+        "r4:../husky:20260101-000000-status",
+        "r1:20261399-999999:onsite.wav",
+        "r5:husky:not-a-key:plain",
+        "garbage",
+    )
+    before = _files(project)
+    code, report = _groom(project, *ids)
     assert code == 1
-    assert report["deleted"] == []
-    assert {(item["id"], item["reason"]) for item in report["kept"] if item["id"] in targets} == {
-        (ident, "path_not_allowed") for ident in targets
-    }
-    assert outside.is_file() and memory.is_file() and (project / minutes).is_file()
+    assert report["deleted"] == [] and report["failed"] == []
+    assert {(item["id"], item["reason"]) for item in report["kept"]} == {(i, "path_not_allowed") for i in ids}
+    assert _files(project) == before and (outside / "onsite.wav").is_file()
     kept = [e["payload"] for e in _events(project) if e["event"] == "groom_kept"]
-    assert sum(item["reason"] == "path_not_allowed" for item in kept) == 3
+    assert sum(item["reason"] == "path_not_allowed" for item in kept) == len(ids)
+
+
+def test_ids_delete_without_a_prior_scan(tmp_path):
+    """Issue #350 AC-2: 一覧を作る実行をせずに、条件を満たす id は消え、満たさない id は今と同じ理由で残る。"""
+    now = datetime.now()
+    project, ts = _fixture(tmp_path, now)
+    busy = _session(project, _ts(now, 43), minutes=True)
+    deletable = (
+        f"r1:{ts['e']}:onsite.wav",
+        f"r2:{ts['a']}:transcription",
+        f"r3:{ts['a']}:audio.wav",
+        f"r4:husky:{_ts(now, 55)}-status",
+    )
+    refused = {
+        f"r3:{ts['b']}:audio.wav": "too_recent",
+        f"r4:husky:{_ts(now, 31)}-status": "within_newest",
+        f"r3:{busy.name}:audio.wav": "session_busy",
+        "r3:20000101-000000:audio.wav": "missing",
+    }
+    with session_lock.acquire_session_lock(project, busy.name, dog="shepherd"):
+        code, report = _groom(project, *deletable, *refused)
+    assert code == 1
+    assert [item["id"] for item in report["deleted"]] == list(deletable)
+    assert {item["id"]: item["reason"] for item in report["kept"]} == refused
+    assert not (project / f".doggies/sessions/{ts['a']}/audio.wav").exists()
+    assert not (project / f".doggies/logs/husky/{_ts(now, 55)}-status").exists()
+    assert (project / f".doggies/sessions/{ts['b']}/audio.wav").is_file()
+    assert (busy / "audio.wav").is_file()
+    # 無い会議の id ではロックを取らない（ロックファイルを残さない）。
+    assert not any("20000101-000000" in path.name for path in project.rglob("*"))
+    assert not (project / ".doggies/doberman/groom").exists()
 
 
 def test_doctor_reads_what_was_deleted(tmp_path):
@@ -325,13 +353,12 @@ def test_doctor_names_meeting_and_dog_run_of_each_deletion(tmp_path):
     assert str(project) not in text and tmp_path.name not in text and ".doggies/" not in text
 
 
-def test_meeting_and_dog_names_stay_out_of_envelope_and_plan(tmp_path):
-    """名前の項目は RunLog にだけ足す。標準出力の envelope と plan.json の形は変えない。"""
+def test_meeting_and_dog_names_stay_out_of_envelope(tmp_path):
+    """名前の項目は RunLog にだけ足す。標準出力の envelope の形は変えない。"""
     project, ts = _fixture(tmp_path, datetime.now())
     _, planned = _groom(project)
-    plan = json.loads((project / ".doggies/doberman/groom/plan.json").read_text(encoding="utf-8"))
     _, applied = _groom(project, f"r3:{ts['a']}:audio.wav", f"r4:husky:{_ts(datetime.now(), 55)}-status")
-    items = planned["candidates"] + plan["candidates"] + applied["deleted"] + applied["kept"] + applied["failed"]
+    items = planned["candidates"] + applied["deleted"] + applied["kept"] + applied["failed"]
     assert items and not any({"session", "dog", "run"} & item.keys() for item in items)
     logged = [e["payload"] for e in _events(project) if e["event"] == "groom_deleted"]
     assert logged and all("session" in p or "dog" in p for p in logged)
@@ -352,7 +379,7 @@ def test_selected_folders_are_removed(tmp_path):
 
 
 def test_linked_folder_is_never_followed(tmp_path):
-    """リンクになった文字起こしの途中経過は候補にならず、プランに書き足しても外は消えない。"""
+    """リンクになった文字起こしの途中経過は候補にならず、id を直に渡しても外は消えない。"""
     project, ts = _fixture(tmp_path, datetime.now())
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -364,34 +391,19 @@ def test_linked_folder_is_never_followed(tmp_path):
     assert {"id": ident, "rule": 2, "path": f".doggies/sessions/{ts['b']}/transcription", "reason": "linked_entry"} in (
         payload["excluded"]
     )
-    plan_path = project / ".doggies/doberman/groom/plan.json"
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    plan["candidates"].append({"id": ident, "rule": 2, "path": f".doggies/sessions/{ts['b']}/transcription"})
-    plan_path.write_text(json.dumps(plan), encoding="utf-8")
     _, report = _groom(project, ident)
     assert {"id": ident, "rule": 2, "reason": "linked_entry"} in report["kept"]
     assert (outside / "keep.txt").is_file()
-
-
-def test_only_without_a_plan_refuses(tmp_path):
-    project = tmp_path / "project"
-    project.mkdir()
-    code, payload = _groom(project, "r3:20260101-000000:audio.wav")
-    assert code == 1
-    assert payload["reason"] == "plan_missing"
-    refused = [e["payload"] for e in _events(project) if e["event"] == "groom_refused"]
-    assert refused == [{"reason": "plan_missing"}]
 
 
 @pytest.mark.parametrize(
     ("line", "with_only"),
     [(b"", False), (b"[]\n", False), (b"[\n", False), (b'["", 1]\n', False), (b'["x"]', False), (b'["x"]\n', True)],
 )
-def test_invalid_stdin_selection_never_replans_or_deletes(tmp_path, line, with_only):
+def test_invalid_stdin_selection_never_scans_or_deletes(tmp_path, line, with_only):
     project, _ = _fixture(tmp_path, datetime.now())
     _, plan = _groom(project)
-    saved = project / plan["plan_path"]
-    before = saved.read_bytes(), saved.stat().st_mtime_ns, _files(project)
+    before = _files(project)
     args = ["doberman", "groom", str(project), "--json", "--only-stdin"]
     if with_only:
         args += ["--only", plan["candidates"][0]["id"]]
@@ -400,7 +412,7 @@ def test_invalid_stdin_selection_never_replans_or_deletes(tmp_path, line, with_o
 
     assert result.exit_code == 2
     assert json.loads(result.stdout)["event"] == "error"
-    assert (saved.read_bytes(), saved.stat().st_mtime_ns, _files(project)) == before
+    assert _files(project) == before
 
 
 def test_stdin_selection_applies_once_per_id_and_keeps_unknown(tmp_path):
@@ -415,12 +427,12 @@ def test_stdin_selection_applies_once_per_id_and_keeps_unknown(tmp_path):
     assert result.exit_code == 1
     report = json.loads(result.stdout)["payload"]
     assert [item["id"] for item in report["deleted"]] == [ident]
-    assert {"id": unknown, "reason": "not_in_plan"} in report["kept"]
+    assert {"id": unknown, "rule": 4, "reason": "path_not_allowed"} in report["kept"]
     assert report["failed"] == []
 
 
 def test_unknown_id_deletes_nothing_and_exits_one(tmp_path):
-    """#3256 AC-2: プランに無い id だけを選ぶと、何も消さず、理由を出し、終了コードは 1。"""
+    """#3256 AC-2: 無い会議の id だけを選ぶと、何も消さず、理由を出し、終了コードは 1。"""
     project, _ = _fixture(tmp_path, datetime.now())
     _groom(project)
     before = _files(project)
@@ -430,19 +442,19 @@ def test_unknown_id_deletes_nothing_and_exits_one(tmp_path):
     envelope = json.loads(result.stdout.strip().splitlines()[-1])
     assert envelope["level"] == "error"
     assert envelope["payload"]["deleted"] == []
-    assert {"id": unknown, "reason": "not_in_plan"} in envelope["payload"]["kept"]
+    assert {"id": unknown, "rule": 3, "reason": "missing"} in envelope["payload"]["kept"]
     summary = _summary(project)
     assert summary["status"] == "failed"
     assert summary["failed_reasons"] == [{"reason": "groom_not_deleted", "count": 1}]
     # --json なしでも、消さなかったものを理由つきで出す。
     result = CliRunner().invoke(cli, ["doberman", "groom", str(project), "--only", unknown])
     assert result.exit_code == 1
-    assert f"消しませんでした: {unknown}（not_in_plan）" in result.output
+    assert f"消しませんでした: {unknown}（missing）" in result.output
     assert _files(project) == before
 
 
 def test_deletable_and_unknown_ids_together_exit_one(tmp_path):
-    """#3256 AC-3: 消せる id とプランに無い id を一緒に選ぶと、消せる方は消え、終了コードは 1。"""
+    """#3256 AC-3: 消せる id と無い会議の id を一緒に選ぶと、消せる方は消え、終了コードは 1。"""
     project, ts = _fixture(tmp_path, datetime.now())
     _groom(project)
     audio = f"r3:{ts['a']}:audio.wav"
@@ -474,7 +486,7 @@ def test_doctor_reads_what_was_not_deleted(tmp_path):
     run = next(r for r in runs if r["run_kind"] == "groom" and "groom_applied" in str(r["events"]))
     assert run["failures"] == ["groom_not_deleted"]
     kept = {(e["id"], e["reason"]) for e in run["events"] if e["event"] == "groom_kept"}
-    assert {(f"r3:{ts['a']}:audio.wav", "minutes_missing"), ("r3:20000101-000000:audio.wav", "not_in_plan")} <= kept
+    assert {(f"r3:{ts['a']}:audio.wav", "minutes_missing"), ("r3:20000101-000000:audio.wav", "missing")} <= kept
     applied = next(e for e in run["events"] if e["event"] == "groom_applied")
     assert applied["not_deleted"] == 2 and applied["deleted"] == 0
 
@@ -484,8 +496,8 @@ def test_age_is_counted_from_the_injected_now(tmp_path):
     now = datetime(2026, 6, 1, 12, 0, 0)
     project, ts = _fixture(tmp_path, now)
     with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
-        early, _ = groom.scan(project, log=log, now=now)
-        later, _ = groom.scan(project, log=log, now=now + timedelta(days=25))
+        early, _, _ = groom.scan(project, log=log, now=now)
+        later, _, _ = groom.scan(project, log=log, now=now + timedelta(days=25))
     assert f"r3:{ts['b']}:audio.wav" not in {item["id"] for item in early}
     assert f"r3:{ts['b']}:audio.wav" in {item["id"] for item in later}
 
@@ -627,14 +639,14 @@ def test_only_deletes_the_selected_conversation_folder(tmp_path, monkeypatch):
 
 
 def test_conversation_conditions_are_checked_again_when_applying(tmp_path, monkeypatch):
-    """プランの後に使った会話・プランのパスを書き換えた候補は消さない。プランのパスでは消さない。"""
+    """Issue #350 AC-4: 調べた後に使った会話・使用中の会話は消さない。id に無いパスの形も消さない。"""
     isolate_temp(monkeypatch, tmp_path)
     now = datetime.now()
     project = _project(tmp_path)
     used = husky_conversation(project, now, 45)
-    rewritten = doberman_conversation(project, now, 45)
+    running = doberman_conversation(project, now, 45)
     used_folder = make_folder("husky", project, used)
-    rewritten_folder = make_folder("doberman", project, rewritten)
+    running_folder = make_folder("doberman", project, running)
     victim = make_folder("husky", project, f"sk1-{'e' * 32}")
     _groom(project)
     husky_journal.write_turn(
@@ -646,20 +658,17 @@ def test_conversation_conditions_are_checked_again_when_applying(tmp_path, monke
         resume_session_id=None,
         chat_key=used,
     )
-    plan_path = project / ".doggies/doberman/groom/plan.json"
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    for item in plan["candidates"]:
-        if item["id"] == _cid("doberman", rewritten):
-            item["path"] = victim.name
-    plan_path.write_text(json.dumps(plan), encoding="utf-8")
-    code, report = _groom(project, _cid("husky", used), _cid("doberman", rewritten))
+    unknown_form = f"r5:husky:sk1-{'e' * 32}:other"
+    with conversation_folders.acquire_lock("doberman", project, running):
+        code, report = _groom(project, _cid("husky", used), _cid("doberman", running), unknown_form)
     assert code == 1
     assert report["deleted"] == []
     assert {(item["id"], item["reason"]) for item in report["kept"]} == {
         (_cid("husky", used), "too_recent"),
-        (_cid("doberman", rewritten), "plan_entry_mismatch"),
+        (_cid("doberman", running), "conversation_busy"),
+        (unknown_form, "path_not_allowed"),
     }
-    assert exists(used_folder) and exists(rewritten_folder) and exists(victim)
+    assert exists(used_folder) and exists(running_folder) and exists(victim)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="拡張長のパスの形・260 文字・読み取り専用の属性は Windows のもの")
@@ -687,68 +696,17 @@ def test_extended_path_folder_with_long_paths_and_read_only_files_is_removed(tmp
     assert list(temp.iterdir()) == []
 
 
-def test_plan_in_use_reports_retry_and_keeps_previous_plan(tmp_path):
-    """#3455: plan.json をほかのプロセスが開いていたら、待ってもう一度と伝えて終了コード 1。前のプランは残り、
-    一時ファイルは残らない。doctor は理由と OS の番号を読める。閉じた後の再実行は候補つきで通る。"""
-    winapi = pytest.importorskip("_winapi", reason="Windows の共有違反（winerror 32）")
-
-    project = tmp_path / "project"
-    meeting = _ts(datetime.now(), 40)
-    session = _session(project, meeting, minutes=True)
-    audio = session / "audio.wav"
-    original_audio = audio.read_bytes()
-    code, first = _groom(project)
-    assert code == 0 and first["candidates"]
-    plan_path = project / ".doggies/doberman/groom/plan.json"
-    before = plan_path.read_bytes()
-
-    handle = winapi.CreateFile(str(plan_path), winapi.GENERIC_READ, 0, 0, winapi.OPEN_EXISTING, 0, 0)
-    try:
-        result = CliRunner().invoke(cli, ["doberman", "groom", str(project), "--json"])
-    finally:
-        winapi.CloseHandle(handle)
-    assert result.exit_code == 1
-    envelope = json.loads(result.stdout.strip().splitlines()[-1])
-    assert (envelope["event"], envelope["level"]) == ("error", "error")
-    assert envelope["payload"]["reason"] == "plan_in_use"
-    assert "plan.json" in envelope["payload"]["message"]
-    assert "もう一度" in envelope["payload"]["message"]
-    assert plan_path.read_bytes() == before
-    assert list(plan_path.parent.glob("*.tmp")) == []
-
-    summary = _summary(project)
-    assert summary["status"] == "failed"
-    assert summary["failed_reasons"] == [{"reason": "plan_in_use", "winerror": 32}]
-    failed = [e for e in _events(project) if e["event"] == "groom_plan_save_failed"]
-    assert len(failed) == 1
-    assert failed[0]["level"] == "error"
-    assert failed[0]["stage"] == "groom"
-    assert {"reason": "plan_in_use", "winerror": 32, "file": "plan.json"}.items() <= failed[0]["payload"].items()
-
-    doctor = CliRunner().invoke(cli, ["doctor", "doberman", str(project), "--json"])
-    runs = json.loads(doctor.output)["runs"]
-    run = next(r for r in runs if r["run_kind"] == "groom" and "groom_plan_save_failed" in str(r["events"]))
-    event = next(e for e in run["events"] if e["event"] == "groom_plan_save_failed")
-    assert (event["reason"], event["winerror"], event["file"]) == ("plan_in_use", 32, "plan.json")
-    assert event["candidates"] == len(first["candidates"])
-    assert "groom_plan_save_failed" in run["failures"]
-
-    # 閉じた後に実行し直すと、候補つきでプランを保存できる。
-    code, retried = _groom(project)
-    assert code == 0
-    assert {item["id"] for item in retried["candidates"]} == {item["id"] for item in first["candidates"]}
-    saved = json.loads(plan_path.read_text(encoding="utf-8"))
-    assert saved["run_id"] != json.loads(before)["run_id"]
-    assert list(plan_path.parent.glob("*.tmp")) == []
-    assert audio.read_bytes() == original_audio
+# 記録の置き換え（``records.publish_document``、#3455）。groom は使わなくなったが、ほかの記録が使う。
+_RELDIR = Path(".doggies") / "doberman" / "records-test"
+_NAME = "document.json"
 
 
 def _publish_fixture(tmp_path: Path) -> tuple[Path, Path, bytes]:
     project = tmp_path / "project"
-    folder = project / groom.PLAN_RELDIR
+    folder = project / _RELDIR
     folder.mkdir(parents=True)
     original = b'{"version": 1}\n'
-    (folder / groom.PLAN_NAME).write_bytes(original)
+    (folder / _NAME).write_bytes(original)
     return project, folder, original
 
 
@@ -762,11 +720,11 @@ def test_failed_replacement_removes_only_its_temporary_and_keeps_the_original(tm
     def refuse(*_args, **_kwargs):
         raise failure
 
-    monkeypatch.setattr(groom.records.os, "replace", refuse)
+    monkeypatch.setattr(records.os, "replace", refuse)
     with pytest.raises(PermissionError) as raised:
-        groom.records.publish_document(project, groom.PLAN_RELDIR, groom.PLAN_NAME, {"version": 2})
+        records.publish_document(project, _RELDIR, _NAME, {"version": 2})
     assert raised.value is failure
-    assert (folder / groom.PLAN_NAME).read_bytes() == original
+    assert (folder / _NAME).read_bytes() == original
     assert list(folder.glob("*.tmp")) == [foreign]
 
 
@@ -775,37 +733,20 @@ def test_temporary_that_could_not_be_created_is_not_removed(tmp_path, monkeypatc
     project, folder, original = _publish_fixture(tmp_path)
     foreign = folder / ".0badc0de.tmp"
     foreign.write_bytes(b"other")
-    monkeypatch.setattr(groom.records, "_temporary_name", lambda: foreign.name)
+    monkeypatch.setattr(records, "_temporary_name", lambda: foreign.name)
     with pytest.raises(FileExistsError):
-        groom.records.publish_document(project, groom.PLAN_RELDIR, groom.PLAN_NAME, {"version": 2})
+        records.publish_document(project, _RELDIR, _NAME, {"version": 2})
     assert foreign.read_bytes() == b"other"
-    assert (folder / groom.PLAN_NAME).read_bytes() == original
+    assert (folder / _NAME).read_bytes() == original
 
 
 def test_exclusive_publication_keeps_an_existing_reservation(tmp_path):
     """#3455: 初回の排他作成は、既にある名前を消さずに失敗する（予約を守る）。"""
     project, folder, original = _publish_fixture(tmp_path)
     with pytest.raises(FileExistsError):
-        groom.records.publish_document(project, groom.PLAN_RELDIR, groom.PLAN_NAME, {"version": 2}, exclusive=True)
-    assert (folder / groom.PLAN_NAME).read_bytes() == original
+        records.publish_document(project, _RELDIR, _NAME, {"version": 2}, exclusive=True)
+    assert (folder / _NAME).read_bytes() == original
     assert list(folder.glob("*.tmp")) == []
-
-
-def test_other_os_errors_on_plan_save_are_not_reported_as_in_use(tmp_path, monkeypatch):
-    """#3455: 共有違反（winerror 32）以外の保存の失敗は、使用中と言い換えずにそのまま上げる。"""
-    project = tmp_path / "project"
-    project.mkdir()
-
-    def refuse(*_args, **_kwargs):
-        raise PermissionError(13, "denied")
-
-    monkeypatch.setattr(groom.records, "publish_document", refuse)
-    result = CliRunner().invoke(cli, ["doberman", "groom", str(project), "--json"])
-    assert result.exit_code != 0
-    assert "plan_in_use" not in result.output
-    assert result.exception is not None
-    assert _summary(project)["status"] == "failed"
-    assert not any(e["event"] == "groom_plan_save_failed" for e in _events(project))
 
 
 # ---------------------------------------------------------------------------
@@ -817,8 +758,8 @@ def _lines(result) -> list[dict]:
     return [json.loads(line) for line in result.stdout.strip().splitlines()]
 
 
-def test_progress_streams_each_unit_then_the_unchanged_final_plan(tmp_path):
-    """#3607: --progress は単位ごとの groom_scanned を出してから、保存したプランと同じ groom_planned を出す。"""
+def test_progress_streams_each_unit_then_the_final_result(tmp_path):
+    """#3607: --progress は単位ごとの groom_scanned を出してから、同じ候補の groom_planned を出す。"""
     project, _ = _fixture(tmp_path, datetime.now())
     result = CliRunner().invoke(cli, ["doberman", "groom", str(project), "--json", "--progress"])
     assert result.exit_code == 0, result.output
@@ -838,9 +779,7 @@ def test_progress_streams_each_unit_then_the_unchanged_final_plan(tmp_path):
         assert {item["rule"] for item in payload["candidates"]} <= set(payload["rules"])
         assert payload["total_bytes"] == sum(item["size_bytes"] for item in payload["candidates"])
         assert all({"reason_text", "loses"} <= item.keys() for item in payload["candidates"])
-    plan = json.loads((project / ".doggies/doberman/groom/plan.json").read_text(encoding="utf-8"))
-    assert [c["id"] for c in plan["candidates"]] == [c["id"] for c in final["payload"]["candidates"]]
-    assert set(final["payload"]) == {"candidates", "excluded", "total_bytes", "plan_path", "notice"}
+    assert set(final["payload"]) == {"candidates", "excluded", "total_bytes", "failed_units", "notice"}
 
 
 def test_without_progress_the_output_is_one_final_line(tmp_path):
@@ -858,7 +797,6 @@ def test_progress_needs_json_and_a_plan_run(tmp_path, extra):
     result = CliRunner().invoke(cli, ["doberman", "groom", str(project), "--progress", *extra])
     assert result.exit_code == 2
     assert "--progress" in result.output
-    assert not (project / ".doggies/doberman/groom/plan.json").exists()
 
 
 def test_slow_unit_does_not_hold_back_the_others_and_order_stays_fixed(tmp_path, monkeypatch):
@@ -868,7 +806,7 @@ def test_slow_unit_does_not_hold_back_the_others_and_order_stays_fixed(tmp_path,
     now = datetime.now()
     project, _ = _fixture(tmp_path, now)
     with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
-        expected, expected_excluded = groom.scan(project, log=log, now=now)
+        expected, expected_excluded, _ = groom.scan(project, log=log, now=now)
 
     others_done = threading.Event()
     original = groom._scan_sessions
@@ -887,9 +825,10 @@ def test_slow_unit_does_not_hold_back_the_others_and_order_stays_fixed(tmp_path,
             others_done.set()
 
     with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
-        candidates, excluded = groom.scan(project, log=log, now=now, on_scanned=on_scanned)
+        candidates, excluded, failed = groom.scan(project, log=log, now=now, on_scanned=on_scanned)
         events_path = log.events_path
     assert arrived[-1] == "sessions" and sorted(arrived) == ["conversations", "logs", "sessions"]
+    assert failed == []
     # 先の scan の RunLog が規則 4 の数に入るので、規則 1〜3 で比べる（会議フォルダの結果は同じになる）。
     assert [c["id"] for c in candidates if c["rule"] <= 3] == [c["id"] for c in expected if c["rule"] <= 3]
     assert candidates == sorted(candidates, key=lambda c: (c["rule"], c["path"]))
@@ -926,38 +865,67 @@ def test_scan_units_each_see_the_callers_contextvars(tmp_path, monkeypatch):
     assert set(seen) == {"sessions", "logs", "conversations"}
 
 
-def test_a_failed_unit_saves_no_plan_and_names_the_unit(tmp_path, monkeypatch):
-    """#3607: 1 単位でも失敗したら、ほかの単位が届いていてもプランを作らない（前のプランは残す）。
-    doctor は単位を読める。"""
+def test_a_failed_unit_keeps_the_other_units_candidates(tmp_path, monkeypatch):
+    """Issue #350 AC-5: 1 単位が失敗しても、ほかの単位の候補は最後の envelope に出る。失敗した単位は
+    groom_scan_failed と failed_units に出て、終了コードは 1。doctor は単位を読める。"""
     project, _ = _fixture(tmp_path, datetime.now())
-    code, first = _groom(project)
-    assert code == 0 and first["candidates"]
-    plan_path = project / ".doggies/doberman/groom/plan.json"
-    before = plan_path.read_bytes()
 
     def broken(*_args):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(groom, "_scan_conversations", broken)
     result = CliRunner().invoke(cli, ["doberman", "groom", str(project), "--json", "--progress"])
-    assert result.exit_code != 0
-    assert "groom_planned" not in result.stdout
-    assert plan_path.read_bytes() == before
-    assert _summary(project)["status"] == "failed"
+    assert result.exit_code == 1
+    lines = _lines(result)
+    assert [line["payload"]["unit"] for line in lines[:-1]] != [] and lines[-1]["event"] == "groom_planned"
+    final = lines[-1]
+    assert final["level"] == "error"
+    assert final["payload"]["failed_units"] == [{"unit": "conversations", "rules": [5], "reason": "RuntimeError"}]
+    assert {item["rule"] for item in final["payload"]["candidates"]} == {1, 2, 3, 4}
+    summary = _summary(project)
+    assert summary["status"] == "failed"
+    assert summary["failed_reasons"] == [{"reason": "groom_scan_failed", "count": 1}]
     events = _events(project)
     failed = [e for e in events if e["event"] == "groom_scan_failed"]
     assert [(e["level"], e["payload"]["unit"], e["payload"]["reason"]) for e in failed] == [
         ("error", "conversations", "RuntimeError")
     ]
     assert sorted(e["payload"]["unit"] for e in events if e["event"] == "groom_scanned") == ["logs", "sessions"]
-    assert not any(e["event"] in ("groom_candidate", "groom_planned") for e in events)
+    planned = next(e for e in events if e["event"] == "groom_planned")
+    assert planned["payload"]["failed_units"] == ["conversations"]
+    assert any(e["event"] == "groom_candidate" for e in events)
 
     doctor = CliRunner().invoke(cli, ["doctor", "doberman", str(project), "--json"])
     runs = json.loads(doctor.output)["runs"]
     run = next(r for r in runs if r["run_kind"] == "groom" and "groom_scan_failed" in str(r["events"]))
     event = next(e for e in run["events"] if e["event"] == "groom_scan_failed")
     assert (event["unit"], event["reason"]) == ("conversations", "RuntimeError")
+    planned = next(e for e in run["events"] if e["event"] == "groom_planned")
+    assert planned["failed_units"] == ["conversations"]
     assert "groom_scan_failed" in run["failures"]
+
+    # --json なしでも、調べられなかった種類と理由を出す。
+    result = CliRunner().invoke(cli, ["doberman", "groom", str(project)])
+    assert result.exit_code == 1
+    assert "調べられなかった種類: conversations（RuntimeError）" in result.output
+
+
+def test_all_units_failing_still_ends_with_the_final_result(tmp_path, monkeypatch):
+    """Issue #350 AC-5: 全部の単位が失敗しても error ではなく、候補 0 件の groom_planned を出し、終了コードは 1。"""
+    project, _ = _fixture(tmp_path, datetime.now())
+
+    def broken(*_args):
+        raise RuntimeError("boom")
+
+    for unit in ("sessions", "logs", "conversations"):
+        monkeypatch.setattr(groom, f"_scan_{unit}", broken)
+    result = CliRunner().invoke(cli, ["doberman", "groom", str(project), "--json", "--progress"])
+    assert result.exit_code == 1
+    lines = _lines(result)
+    assert [line["event"] for line in lines] == ["groom_planned"]
+    payload = lines[0]["payload"]
+    assert payload["candidates"] == []
+    assert [item["unit"] for item in payload["failed_units"]] == ["sessions", "logs", "conversations"]
 
 
 def _read_only(path: Path) -> None:

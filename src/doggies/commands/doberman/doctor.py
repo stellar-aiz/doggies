@@ -31,9 +31,9 @@ name_conflict では手修正と定義を本人に確認する。公開失敗時
 種別ごとの件数で出す。
 候補の走査は単位（``sessions`` は規則 1〜3、``logs`` は規則 4、``conversations`` は規則 5）ごとに並行に進み
 （#3607）、単位ごとの件数とかかった時間（``groom_scanned`` の ``elapsed_ms``）を出す。失敗した単位は
-``groom_scan_failed`` の ``unit`` と例外の型の名前（``reason``）で出し、そのときプランは作らない。
-プランを保存できなかった実行（``groom_plan_save_failed``、#3455）は、理由（``plan_in_use`` はほかのプロセスが
-``plan.json`` を開いていた）と OS の番号（``errno``・``winerror``）を出す。待ってから実行し直せば通る。
+``groom_scan_failed`` の ``unit`` と例外の型の名前（``reason``）で、``groom_planned`` の ``failed_units`` にも出す。
+ほかの単位の候補は出す。一覧は保存せず、形に合わない id は ``path_not_allowed``（Issue #350）。以前の版だけが出す
+``groom_plan_save_failed``（#3455）と理由 ``plan_missing``・``plan_invalid``・``not_in_plan``・``plan_entry_mismatch``。
 作業の月・年フォルダへの移動（``patrol --target work``、#3308）は、議事録の移動と同じ形で、動かした・動かさなかった
 作業の元と先（project からの相対パス）と理由、移動先の年月を出す。理由 ``routine_definitions`` は、
 ``3_Work/Routine/``（ルーチンの定義の置き場、#3380）を移動・``TAG.md`` の補完・目次の対象から外したこと。
@@ -313,10 +313,10 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
         (),
         False,
     ),
-    # 走査の単位（sessions / logs / conversations、#3607）ごとの件数とかかった時間。どれかが失敗したらプランを作らない。
+    # 走査の単位（sessions / logs / conversations、#3607）ごとの件数と時間。失敗した単位は failed_units（Issue #350）。
     "groom_scanned": (("unit",), ("candidates", "excluded", "elapsed_ms"), (), False),
     "groom_scan_failed": (("unit", "reason"), ("elapsed_ms",), (), True),
-    "groom_planned": ((), ("candidates", "total_bytes"), (), False),
+    "groom_planned": (("failed_units",), ("candidates", "total_bytes"), (), False),
     "groom_selection_read": ((), ("selected_count", "argv_chars"), (), False),
     "groom_deleted": (("id", "session", "dog", "run", "conversation"), ("rule", "size_bytes"), ("path",), False),
     "groom_kept": (("id", "reason", "dog", "conversation"), ("rule",), (), False),
@@ -329,7 +329,7 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     ),
     "groom_applied": ((), ("deleted", "kept", "failed", "not_deleted", "freed_bytes"), (), False),
     "groom_refused": (("reason", "failure_stage"), ("selected_count", "argv_chars", "errno", "winerror"), (), True),
-    # プランを保存できなかった（#3455）。reason は plan_in_use（Windows の共有違反）で、OS の番号を写す。
+    # 以前の版だけが出す（plan.json を保存できなかった、#3455。Issue #350 で廃止）。古い RunLog のために残す。
     "groom_plan_save_failed": (("reason",), ("errno", "winerror", "candidates"), ("file",), True),
 }
 

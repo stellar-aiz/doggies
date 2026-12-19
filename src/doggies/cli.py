@@ -1998,7 +1998,7 @@ def doberman_patrol(
     "only",
     multiple=True,
     metavar="ID",
-    help="保存済みプランで指定した ID の候補だけを削除する（繰り返し可）。",
+    help="指定した ID の候補だけを、条件を調べ直してから削除する（繰り返し可。先に調べた一覧は要らない）。",
 )
 @click.option("--only-stdin", is_flag=True, help="削除する ID の配列を UTF-8 の JSON 1 行で標準入力から読む。")
 @click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
@@ -2014,6 +2014,7 @@ def doberman_groom(dir: str, only: tuple[str, ...], only_stdin: bool, json_outpu
     削除は元に戻せません。OneDrive などの同期フォルダでは、共有している全員から消えます。
     サイズは論理サイズで、手元に実体が無いファイルは消しても手元の空きは増えません。
     選んだものが 1 件でも消えなかったら、終了コードは 1（消せた分は消したまま）。
+    調べられなかった種類があれば、ほかの種類の候補は出したうえで終了コードは 1。
     """
     if progress and not json_output:
         raise click.UsageError("--progress は --json と併せて使います。")
