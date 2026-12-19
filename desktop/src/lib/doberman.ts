@@ -324,11 +324,15 @@ export type DobermanGroomCandidate = {
   last_used?: string
 }
 
+/** 調べられなかった走査の単位（Issue #350）。`rules` はその単位が調べるはずだった規則、`reason` は例外の型の名前。 */
+export type DobermanGroomFailedUnit = { unit: DobermanGroomScanned['unit']; rules: number[]; reason: string }
+
+/** `groom_planned`。候補の一覧は保存しない（Issue #350）。調べられなかった単位があっても、ほかの単位の候補は出る。 */
 export type DobermanGroomPlan = {
   candidates: DobermanGroomCandidate[]
   excluded: { id?: string; rule?: number; path: string; reason: string }[]
   total_bytes: number
-  plan_path: string
+  failed_units: DobermanGroomFailedUnit[]
   notice: string
 }
 
@@ -347,13 +351,14 @@ export type DobermanGroomScanned = {
   total_bytes: number
 }
 
-/** 途中経過を組み立てたもの。調べ終えた規則と、その規則の候補（規則の順）。プランはまだ保存されていない。 */
+/** 途中経過を組み立てたもの。調べ終えた規則と、その規則の候補（規則の順）。届いた候補はすぐ消せる（Issue #350）。 */
 export type DobermanGroomProgress = { scannedRules: number[]; candidates: DobermanGroomCandidate[] }
 
 /**
- * 容量を減らせる候補を調べてプランを保存する（何も消さない。LLM 不使用。#3209）。
+ * 容量を減らせる候補を調べる（何も消さず、何も保存しない。LLM 不使用。#3209・Issue #350）。
  * onProgress を渡すと `--progress` を付け、調べ終えた単位から組み立てて順に渡す（#3607）。結果は最後の
- * `groom_planned`（プランを保存した後にだけ出る）の内容で、途中経過の組み立てではない。
+ * `groom_planned`（全単位を調べ終えた後に出る）の内容で、途中経過の組み立てではない。調べられなかった単位が
+ * あっても（終了コード 1）、`failed_units` つきの結果で解決する。
  */
 export function runDobermanGroomPlan(options: {
   repoRoot: string
@@ -384,7 +389,8 @@ export function runDobermanGroomPlan(options: {
 }
 
 /**
- * 保存済みプランのうち、選んだ id だけを消す（LLM 不使用。#3209）。選んだものが 1 件でも消えなければ終了コードは 1
+ * 選んだ id だけを、条件を調べ直してから消す（LLM 不使用。#3209）。調査の完了を待たずに呼べる（Issue #350）。
+ * 選んだものが 1 件でも消えなければ終了コードは 1
  * だが、この結果は同じく出る（消さなかったものは kept[]、消せなかったものは failed[]。#3256）。
  */
 export function runDobermanGroomApply(options: { repoRoot: string; projectDir: string; ids: string[] }): Promise<DobermanGroomReport> {

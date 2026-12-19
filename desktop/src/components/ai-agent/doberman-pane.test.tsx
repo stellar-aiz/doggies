@@ -77,7 +77,7 @@ vi.mock('@/lib/doberman', () => ({
     return incomplete ? { turns: turns.slice(0, -1), complete: false } : { turns, complete: true }
   },
   deleteDobermanChat: (...args: unknown[]) => mock.del(...args),
-  runDobermanGroomPlan: async () => ({ candidates: [], excluded: [], total_bytes: 0, plan_path: '', notice: '' }),
+  runDobermanGroomPlan: async () => ({ candidates: [], excluded: [], total_bytes: 0, failed_units: [], notice: '' }),
   runDobermanGroomApply: async () => ({ deleted: [], kept: [], failed: [], freed_bytes: 0 }),
   // 一括整備（自動・手動）。手動の入口は「今すぐ整備する」だけ（#236）。
   runDobermanAutoPatrol: (options: { manual?: boolean; onClose: () => void }) => { mock.patrol = options; return { cancel: () => {} } },

@@ -563,6 +563,45 @@ def test_groom_run_with_new_events_is_read_as_is(tmp_path):
     assert (code, item["run_kind"], [e["event"] for e in item["events"]]) == (0, "groom", ["groom_planned"])
 
 
+def test_groom_run_from_before_the_plan_was_dropped_is_still_read(tmp_path):
+    """Issue #350 AC-9: 一覧 plan.json があった版の groom_plan_save_failed（#3455）も、未知の語彙にせず読む。"""
+    _run(
+        tmp_path,
+        "groom",
+        events=[
+            (
+                "groom_plan_save_failed",
+                {"reason": "plan_in_use", "errno": 13, "winerror": 32, "file": "plan.json", "candidates": 4},
+            )
+        ],
+    )
+    code, (item,) = _doctor(tmp_path)
+    (event,) = item["events"]
+    assert (event["event"], event["reason"], event["winerror"], event["file"]) == (
+        "groom_plan_save_failed",
+        "plan_in_use",
+        32,
+        "plan.json",
+    )
+    assert code == 1 and item["failures"] == ["groom_plan_save_failed"]
+
+
+def test_groom_run_with_failed_units_names_them(tmp_path):
+    """Issue #350 AC-9: 調べられなかった単位は groom_planned の failed_units で読める。"""
+    _run(
+        tmp_path,
+        "groom",
+        events=[
+            ("groom_scan_failed", {"unit": "logs", "reason": "RuntimeError", "elapsed_ms": 3}),
+            ("groom_planned", {"candidates": 1, "total_bytes": 5, "failed_units": ["logs"]}),
+        ],
+    )
+    code, (item,) = _doctor(tmp_path)
+    planned = next(e for e in item["events"] if e["event"] == "groom_planned")
+    assert planned["failed_units"] == ["logs"]
+    assert code == 1 and item["failures"] == ["groom_scan_failed"]
+
+
 def test_legacy_events_map_onto_the_vocabulary_and_failures_use_the_new_name():
     """旧イベントの読み替え表は、語彙に在る名前だけを指す。失敗の名前も新名になる。"""
     assert set(doctor._LEGACY_EVENTS.values()) <= set(doctor._VOCABULARY)
