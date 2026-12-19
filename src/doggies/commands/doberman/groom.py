@@ -351,16 +351,24 @@ def _dog_runs(project: Path, dog: str, current: tuple[str, str]) -> list[str]:
         for entry in root.iterdir()
         if _RUN_NAME.fullmatch(entry.name)
         and (dog, entry.name) != current
-        and not is_reparse_point(entry)
-        and entry.is_dir()
+        and _live_run(entry)
         and _stamp(entry.name) is not None
     ]
     return sorted(names, reverse=True)
 
 
+def _live_run(path: Path) -> bool:
+    """辿らずに見て、リンクではないフォルダか（数える実行ログの形）。"""
+    return not is_reparse_point(path) and path.is_dir()
+
+
 def _run_state(index: int, name: str, now: datetime) -> str | None:
     if index < KEEP_NEWEST_RUNS:
         return "within_newest"
+    return _age_state(name, now)
+
+
+def _age_state(name: str, now: datetime) -> str | None:
     stamp = _stamp(name)
     if stamp is None or now - stamp < MIN_AGE:
         return "too_recent"
@@ -824,8 +832,7 @@ class _RunRanks:
         runs = self._runs.get(dog)
         if runs is not None and self._beyond_newest(dog, runs, name, now):
             return None
-        root = self._project / LOGS_DIR / dog
-        runs = _dog_runs(self._project, dog, self._current) if root.is_dir() else []
+        runs = _dog_runs(self._project, dog, self._current) if (self._project / LOGS_DIR / dog).is_dir() else []
         self.listed += 1
         self._runs[dog] = runs
         return _run_state(runs.index(name), name, now) if name in runs else "missing"
@@ -834,14 +841,10 @@ class _RunRanks:
         # 名前の比較だけでは大文字小文字を区別しない FS で実名と違う id が通るので、実名に含まれることも見る。
         if len(runs) <= KEEP_NEWEST_RUNS or name >= runs[KEEP_NEWEST_RUNS - 1] or name not in runs:
             return False
-        if _run_state(KEEP_NEWEST_RUNS, name, now) is not None:
+        if _age_state(name, now) is not None:
             return False
         root = self._project / LOGS_DIR / dog
         return all(_live_run(root / run) for run in (*runs[:KEEP_NEWEST_RUNS], name))
-
-
-def _live_run(path: Path) -> bool:
-    return not is_reparse_point(path) and path.is_dir()
 
 
 def _apply_one(project: Path, ident: str, now: datetime, ranks: _RunRanks) -> tuple[str, dict]:
@@ -891,8 +894,8 @@ def apply(project: Path, only: tuple[str, ...], *, log: RunLog, now: datetime | 
         log.event_sync(
             events[outcome], stage=_STAGE, level="error" if outcome == "failed" else "info", **record, **_where(record)
         )
-    freed = sum(item["size_bytes"] for item in report["deleted"])
-    return {**report, "freed_bytes": freed, "logs_listed": ranks.listed}
+    freed_bytes = sum(item["size_bytes"] for item in report["deleted"])
+    return {**report, "freed_bytes": freed_bytes, "logs_listed": ranks.listed}
 
 
 # ---------------------------------------------------------------------------
