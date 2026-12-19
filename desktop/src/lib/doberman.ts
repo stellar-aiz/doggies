@@ -9,8 +9,6 @@ import { spawnLlmDoggies } from './llm-backend'
 /** 整備の対象。CLI の `--target` の選択肢の鏡（#3208・#3250）。Desktop は結果を読むだけで、対象別には起動しない（#236）。 */
 export type DobermanSniffTarget = 'minutes' | 'work' | 'data'
 
-/** 形の合わないタグ（書き換えない。消せば次の整備が付け直す）。reasons は理由の名前（画面が説明に直す）。 */
-export type DobermanMismatchedTag = { path: string; reasons: string[] }
 /** 同じ ID のタグが 2 か所以上にあり、どれが元か決められない（整備はどれも書き換えない）。 */
 export type DobermanDuplicateId = { id: string; paths: string[] }
 /** ID を値に持つ Property（field。previous_work・routine）の指す先（target）が、その型の目次に無い。 */
@@ -18,14 +16,11 @@ export type DobermanBrokenLink = { path: string; field: string; target: string }
 
 /**
  * 整備では直らないタグの問題（Issue #94・#115）。一括整備が台帳の対象ごとの記録に残す（`patrol_all.py` の `_problems`、
- * #237。形は `patrol --sniff --json` の対象ごとの欄と同じ）。mismatched は形の合わないタグ、unreadable はタグを読めない物の件数。
- * 一覧（mismatched_items・duplicates・broken_links）は先頭 20 件までで、総数は mismatched・duplicates_total・
- * broken_links_total。mismatched・mismatched_items は CLI の形の鏡として残し、画面には出さない（Issue #355）。
+ * #237）。unreadable はタグを読めない物の件数。一覧（duplicates・broken_links）は先頭 20 件までで、総数は
+ * duplicates_total・broken_links_total。形の合わないタグは画面から直せないので、台帳に載らない（Issue #355）。
  */
 export type DobermanTagProblems = {
-  mismatched: number
   unreadable: number
-  mismatched_items?: DobermanMismatchedTag[]
   duplicates?: DobermanDuplicateId[]
   duplicates_total?: number
   broken_links?: DobermanBrokenLink[]

@@ -365,7 +365,7 @@ describe("目次を開く（#3608）", () => {
 
   it("AC-3: 目次が無い対象には「目次を開く」を出さない（直らない物で行があっても）", async () => {
     mock.homeFixture = withPages([MINUTES_ALL_INDEX], [], [])
-    mountWithProblems({ work: { mismatched: 1, unreadable: 0 } })
+    mountWithProblems({ work: { unreadable: 1 } })
     fireEvent.click(indexToggle())
     expect(within(await within(indexes()).findByRole("listitem", { name: "議事録" })).getByRole("button", { name: "索引を開く" })).toBeTruthy()
     expect(within(indexes()).getAllByRole("listitem").map(item => item.getAttribute("aria-label"))).toEqual(["議事録"])
@@ -513,12 +513,12 @@ describe("索引を作り直す（Issue #329）", () => {
 describe("整備では直らない物とルーチンの目次（Issue #94）", () => {
   const ROUTINE_INDEX = ".doggies/index/routine/ALL_INDEX.md"
   const problems = (over: Partial<DobermanTagProblems> = {}): DobermanTagProblems => ({
-    mismatched: 1, unreadable: 0, mismatched_items: [{ path: "3_Work/20261102_古い形/", reasons: ["unknown_key"] }],
+    unreadable: 0,
     duplicates: [{ id: "work_01", paths: ["3_Work/20261202_元/", "3_Work/20261202_写し/"] }], duplicates_total: 1,
     broken_links: [{ path: "3_Work/20261203_結果/", field: "routine", target: "routine_01" }], broken_links_total: 1,
     ...over,
   })
-  const none: DobermanTagProblems = { mismatched: 0, unreadable: 0, mismatched_items: [], duplicates: [], duplicates_total: 0, broken_links: [], broken_links_total: 0 }
+  const none: DobermanTagProblems = { unreadable: 0, duplicates: [], duplicates_total: 0, broken_links: [], broken_links_total: 0 }
 
   /** 見出しと同じ塊（直し方と、畳んだ場所の一覧）。 */
   const blockOf = (row: HTMLElement, title: string) => within(row).getByText(title).parentElement!
@@ -544,11 +544,12 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
     expect(targetRow(folders(), "議事録").textContent).not.toMatch(/決められない|参照/)
   })
 
-  // Issue #355: 形式の違うタグは画面からは直せないので、どの対象でも閉じた行にも開いた中身にも出さない。
+  // Issue #355: 形式の違うタグは画面からは直せないので台帳に載らない。それより前の版が書いた台帳には件数と一覧が
+  // 残っているが、どの対象でも閉じた行にも開いた中身にも出さない。
   const MISMATCH_TEXT = /形式の違うタグ|索引に載っていません|付け直します|今のタグに無い項目|古い形/
   const onlyMismatched = (over: Partial<DobermanTagProblems> = {}): DobermanTagProblems =>
-    ({ ...none, mismatched: 1, mismatched_items: [{ path: "3_Work/20261102_古い形/", reasons: ["unknown_key"] }], ...over })
-  it("Issue #355 AC-3: 形式の違うタグしか無い議事録・作業・データの行は、閉じても開いても「完了」だけで警告を出さない", async () => {
+    ({ ...none, mismatched: 1, mismatched_items: [{ path: "3_Work/20261102_古い形/", reasons: ["unknown_key"] }], ...over }) as DobermanTagProblems
+  it("Issue #355 AC-3: 前の版の台帳に形式の違うタグしか無い議事録・作業・データの行は、閉じても開いても「完了」だけで警告を出さない", async () => {
     const mismatched = onlyMismatched()
     mountWithProblems({ minutes: mismatched, work: mismatched, data: mismatched })
     await lastGroup()

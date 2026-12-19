@@ -8,7 +8,7 @@ vi.mock("./doggies", () => ({ spawnDoggies: spawnMock }))
 vi.mock("./project-settings", () => ({ getProjectSetting: async () => "codex" }))
 
 import { dobermanPatrolRun, runDobermanAutoPatrol, runDobermanRebuildIndexes, runDobermanGroomApply, runDobermanGroomPlan, runDobermanContextStatus, runDobermanPatrolDue } from "./doberman"
-import type { DobermanBrokenLink, DobermanDuplicateId, DobermanMismatchedTag, DobermanContextStatus, DobermanPatrolAllResult, DobermanPatrolRun, DobermanPatrolTargetRun, DobermanTagProblems } from "./doberman"
+import type { DobermanBrokenLink, DobermanDuplicateId, DobermanContextStatus, DobermanPatrolAllResult, DobermanPatrolRun, DobermanPatrolTargetRun, DobermanTagProblems } from "./doberman"
 import patrolOutput from "./doberman-patrol-output.fixture.jsonl?raw"
 import contextStatusOutput from "./doberman-context-status-output.fixture.jsonl?raw"
 
@@ -207,7 +207,7 @@ describe("索引の作り直しの helper（Issue #335）", () => {
 describe("整備では直らない問題と整備欄の読み取りの実際の出力を型どおりに読む（#237）", () => {
   const [completedLine, contextStatusLine] = contextStatusOutput.trim().split("\n").map(line => JSON.parse(line) as DoggiesEnvelope)
   const PROBLEM_KEYS: Record<keyof DobermanTagProblems, true> = {
-    mismatched: true, unreadable: true, mismatched_items: true, duplicates: true, duplicates_total: true, broken_links: true, broken_links_total: true,
+    unreadable: true, duplicates: true, duplicates_total: true, broken_links: true, broken_links_total: true,
   }
 
   it("一括整備の記録の対象ごとの problems が型の欄と一致し、一覧の要素も型の形をしている", async () => {
@@ -220,10 +220,6 @@ describe("整備では直らない問題と整備欄の読み取りの実際の�
     const run = onResult.mock.calls[0][0].run!
     for (const entry of Object.values(run.targets)) expect(keysOf(entry!.problems!)).toEqual(keysOf(PROBLEM_KEYS))
     const work = run.targets.work!.problems!
-    expect(work.mismatched).toBe(1)
-    const mismatched: DobermanMismatchedTag = work.mismatched_items![0]
-    expect(keysOf(mismatched)).toEqual(["path", "reasons"])
-    expect(mismatched.reasons).toEqual(["unknown_key"])
     const duplicate: DobermanDuplicateId = work.duplicates![0]
     expect(keysOf(duplicate)).toEqual(["id", "paths"])
     expect(duplicate.paths).toEqual(["3_Work/20261202_1000_元/", "3_Work/20261202_1000_写し/"])

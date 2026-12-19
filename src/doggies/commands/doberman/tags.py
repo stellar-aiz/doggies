@@ -527,10 +527,13 @@ def settle_ids(
 SHOWN_PROBLEMS = 20
 
 
-def problem_lists(mismatched_items: list, duplicates: list, broken_links: list) -> dict:
-    """整備では直らない物の一覧（先頭 :data:`SHOWN_PROBLEMS` 件と総数）。``sniff --json`` と台帳が同じ形で使う。"""
+def problem_lists(duplicates: list, broken_links: list) -> dict:
+    """決められない重複と切れた参照の一覧（先頭 :data:`SHOWN_PROBLEMS` 件と総数）。
+
+    ``sniff --json`` と台帳が同じ形で使う。
+    形の合わないタグの一覧は ``sniff --json`` だけが載せる（台帳は画面に出す物だけを持つ、Issue #355）。
+    """
     return {
-        "mismatched_items": mismatched_items[:SHOWN_PROBLEMS],
         "duplicates": duplicates[:SHOWN_PROBLEMS],
         "duplicates_total": len(duplicates),
         "broken_links": broken_links[:SHOWN_PROBLEMS],

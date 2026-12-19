@@ -218,11 +218,7 @@ function rejectionOf(maintenance: DobermanSniffMaintenance | undefined): ReactNo
   return null
 }
 
-/**
- * 整備では直らない物の、種類ごとの件数の見出し（無い種類は null）。閉じた行と開いた中身で同じ文を使う。
- * 形式の違うタグ（mismatched）は、画面からは直せないので出さない（Issue #355）。索引に載せない扱いと、CLI の件数・
- * 診断の記録はそのまま残る。
- */
+/** 整備では直らない物の、種類ごとの件数の見出し（無い種類は null）。閉じた行と開いた中身で同じ文を使う。 */
 function tagProblemTitles(counts: DobermanTagProblems) {
   const duplicates = counts.duplicates_total ?? 0
   const broken = counts.broken_links_total ?? 0
