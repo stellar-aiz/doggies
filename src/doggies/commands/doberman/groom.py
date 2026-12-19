@@ -225,6 +225,32 @@ def _where(item: dict) -> dict:
     return {"dog": key, "run": name} if rule == 4 else {"session": key}
 
 
+def _target(project: Path, ident: str) -> tuple[int | None, tuple[str, ...] | None]:
+    """id を（規則, 場所を組み立てる部分）に読む。調査が出す id と削除が受け取る id はここだけで決める（Issue #350）。
+
+    部分は、規則 1〜4 が（会議 or 犬, 名前）、規則 5 が（種別, 会話の鍵, パスの形）。規則が読めなければ
+    ``(None, None)``、規則は読めても形に合わなければ部分は ``None``。規則 1〜4 は、組み立てたパスが ``_GRAMMAR`` に
+    合い、組み立て直すと同じ id になるものだけで、会議は日時として読める名前だけ。規則 5 は、いまある種別と
+    このプロジェクトのパスの形だけ。
+    """
+    if ident.startswith(f"r{_CONVERSATION_RULE}:"):
+        match = _CONVERSATION_ID.fullmatch(ident)
+        if (
+            match is None
+            or match[1] not in conversation_folders.kinds()
+            or match[3] not in conversation_folders.project_forms(project)
+        ):
+            return _CONVERSATION_RULE, None
+        return _CONVERSATION_RULE, (match[1], match[2], match[3])
+    match = _PATH_ID.fullmatch(ident)
+    if match is None:
+        return None, None
+    rule, key, name = int(match[1]), match[2], match[3]
+    if _parse(f"{_parent(rule, key).as_posix()}/{name}") != (rule, key, name) or (rule != 4 and _stamp(key) is None):
+        return rule, None
+    return rule, (key, name)
+
+
 def _parent(rule: int, key: str) -> Path:
     return (LOGS_DIR if rule == 4 else SESSIONS_DIR) / key
 
@@ -412,7 +438,8 @@ def _scan_session(project: Path, session: Path, now: datetime) -> tuple[list[dic
     excluded: list[dict] = []
     for rule, name in _session_targets(session):
         path = f"{SESSIONS_DIR.as_posix()}/{session.name}/{name}"
-        if _parse(path) is None:
+        # ロックを取る前に外す（ロックを取るとロックファイルが残るため）。判断は削除と同じ ``_target``。
+        if _target(project, _ident(rule, session.name, name))[1] is None:
             excluded.append({"rule": rule, "path": path, "reason": "unrecognized_name"})
             continue
         state = _session_entry_state(project, rule, session, name, now)
@@ -602,11 +629,26 @@ class _Recorder:
 _Scanned = tuple[list[dict], list[dict]]
 
 
-def _run_unit(scanner: Callable[[], _Scanned]) -> tuple[_Scanned | Exception, int]:
+def _offer(project: Path, scanned: _Scanned) -> _Scanned:
+    """候補は ``_target`` が読める id だけにし、読めないものは外したもの（``unrecognized_name``）へ回す。
+
+    削除は ``_target`` が読めない id を消さないので、調査もその id を候補に出さない（Issue #350）。
+    """
+    found, excluded = scanned
+    offered = [item for item in found if _target(project, item["id"])[1] is not None]
+    dropped = [
+        {"id": item["id"], "rule": item["rule"], "path": item["path"], "reason": "unrecognized_name"}
+        for item in found
+        if item not in offered
+    ]
+    return offered, excluded + dropped
+
+
+def _run_unit(project: Path, scanner: Callable[[], _Scanned]) -> tuple[_Scanned | Exception, int]:
     """1 単位を走査し、（結果か例外, かかった時間 ms）を返す。例外は呼び手が単位の順に扱うので、ここでは上げない。"""
     started = time.monotonic()
     try:
-        outcome: _Scanned | Exception = scanner()
+        outcome: _Scanned | Exception = _offer(project, scanner())
     except Exception as exc:  # noqa: BLE001 — 呼び手がその単位だけを失敗として RunLog と結果に残す（Issue #350）
         outcome = exc
     return outcome, round((time.monotonic() - started) * 1000)
@@ -640,7 +682,9 @@ def scan(
         # ContextVar（RunLog 等）はワーカーへ自動では渡らない。1 つの Context は同時に 2 スレッドで
         # 入れないので、単位ごとに呼び手の文脈のコピーを作って走らせる。
         # stellar:debt(scope) 診断はワーカーから RunLog へ直に追記し直列化しない。upgrade: RunLog の追記に lock
-        futures = {pool.submit(contextvars.copy_context().run, _run_unit, scanners[unit]): unit for unit, _ in _UNITS}
+        futures = {
+            pool.submit(contextvars.copy_context().run, _run_unit, project, scanners[unit]): unit for unit, _ in _UNITS
+        }
         for future in as_completed(futures):
             unit = futures[future]
             outcomes[unit] = future.result()
@@ -717,14 +761,9 @@ def _delete(project: Path, parent: Path, name: str, *, directory: bool) -> int:
     return size
 
 
-def _apply_conversation(project: Path, ident: str, now: datetime) -> tuple[str, dict]:
-    """規則 5 の 1 候補。id から会話を読み直し、引き直したフォルダを消す。"""
-    entry = {"id": ident, "rule": _CONVERSATION_RULE}
-    match = _CONVERSATION_ID.fullmatch(ident)
-    forms = conversation_folders.project_forms(project)
-    if match is None or match[1] not in conversation_folders.kinds() or match[3] not in forms:
-        return "kept", {**entry, "reason": "path_not_allowed"}
-    kind, key, form = match[1], match[2], match[3]
+def _apply_conversation(project: Path, entry: dict, target: tuple[str, ...], now: datetime) -> tuple[str, dict]:
+    """規則 5 の 1 候補（``_target`` が読んだ種別・鍵・パスの形）。会話を読み直し、引き直したフォルダを消す。"""
+    kind, key, form = target
     folders = _folders_before()
     if isinstance(folders, str):
         return "kept", {**entry, "reason": folders}
@@ -764,29 +803,14 @@ def _failed(entry: dict, path: str, exc: BaseException, root: Path) -> tuple[str
     return "failed", {**entry, "path": path, "reason": _failure_reason(exc), **extra}
 
 
-def _path_target(ident: str) -> tuple[int | None, tuple[str, str] | None]:
-    """規則 1〜4 の id の（規則, (会議 or 犬, 名前)）。規則の形に合わなければ名前は ``None``（規則は読めた分だけ）。
-
-    id から組み立てたパスが規則の形（``_GRAMMAR``）に合い、組み立て直すと同じ id になるものだけを通す。会議は
-    日時として読める名前だけ（調査が ``unrecognized_name`` で外す会議を、id を直に渡されても消さない）。
-    """
-    match = _PATH_ID.fullmatch(ident)
-    if match is None:
-        return None, None
-    rule, key, name = int(match[1]), match[2], match[3]
-    if _parse(f"{_parent(rule, key).as_posix()}/{name}") != (rule, key, name) or (rule != 4 and _stamp(key) is None):
-        return rule, None
-    return rule, (key, name)
-
-
 def _apply_one(project: Path, ident: str, now: datetime, current: tuple[str, str]) -> tuple[str, dict]:
     """1 つの id を確かめて消す。``("deleted" | "kept" | "failed", 記録)`` を返す。"""
-    if ident.startswith(f"r{_CONVERSATION_RULE}:"):
-        return _apply_conversation(project, ident, now)
-    rule, target = _path_target(ident)
+    rule, target = _target(project, ident)
     entry: dict = {"id": ident} if rule is None else {"id": ident, "rule": rule}
     if rule is None or target is None:
         return "kept", {**entry, "reason": "path_not_allowed"}
+    if rule == _CONVERSATION_RULE:
+        return _apply_conversation(project, entry, target, now)
     key, name = target
     path = f"{_parent(rule, key).as_posix()}/{name}"
     try:

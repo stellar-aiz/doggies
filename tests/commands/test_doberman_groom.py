@@ -298,6 +298,35 @@ def test_ids_delete_without_a_prior_scan(tmp_path):
     assert not (project / ".doggies/doberman/groom").exists()
 
 
+def test_every_scanned_id_is_one_that_apply_accepts(tmp_path, monkeypatch):
+    """Issue #350: 調査が出す id と削除が受け取る id は同じ ``_target`` で決まる。規則 1〜5 のどの候補も読める。"""
+    isolate_temp(monkeypatch, tmp_path)
+    now = datetime.now()
+    project, _ = _fixture(tmp_path, now)
+    project = project.resolve()
+    key = husky_conversation(project, now, 31)
+    make_folder("husky", project, key)
+    code, payload = _groom(project)
+    assert code == 0
+    assert {item["rule"] for item in payload["candidates"]} == {1, 2, 3, 4, 5}
+    for item in payload["candidates"]:
+        assert groom._target(project, item["id"]) == (item["rule"], tuple(item["id"].split(":")[1:]))
+
+
+def test_a_scanned_id_that_apply_would_refuse_is_not_offered(tmp_path, monkeypatch):
+    """Issue #350: 削除が受け取れない id は候補に出さず unrecognized_name で外す（進捗の行にも出さない）。"""
+    project = _project(tmp_path)
+    bad = {"id": "r4:husky:not-a-run", "rule": 4, "path": ".doggies/logs/husky/not-a-run", "size_bytes": 1}
+    monkeypatch.setattr(groom, "_scan_logs", lambda *_args: ([bad], []))
+    result = CliRunner().invoke(cli, ["doberman", "groom", str(project), "--json", "--progress"])
+    assert result.exit_code == 0
+    lines = _lines(result)
+    assert all(bad["id"] not in json.dumps(line["payload"].get("candidates", [])) for line in lines)
+    assert {"id": bad["id"], "rule": 4, "path": bad["path"], "reason": "unrecognized_name"} in lines[-1]["payload"][
+        "excluded"
+    ]
+
+
 def test_doctor_reads_what_was_deleted(tmp_path):
     """AC-11"""
     project, ts = _fixture(tmp_path, datetime.now())
