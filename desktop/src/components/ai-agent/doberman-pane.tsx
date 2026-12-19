@@ -359,10 +359,11 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
             <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2">
               {CONTEXT_CARDS.map(({ rel, label, counted }) => <ProjectFileDoc key={rel} projectDir={projectDir} relPath={rel} filename={label()} caption={basename(rel)} reloadKey={thinking} missingAsEmpty
                 onSaved={counted ? onContextSaved : undefined} />)}
+              {/* 記憶も文書と同列の文脈なので、同じ並びの 4 枚目に置く（Issue #361）。 */}
+              <ProjectMemorySection projectDir={projectDir} reloadKey={thinking} />
             </div>
             {keyContext && <KeyContextSize size={keyContext} tidy={tidyStatus?.[projectDir]} />}
             <DobermanKeyContextNotes projectDir={projectDir} />
-            <ProjectMemorySection projectDir={projectDir} reloadKey={thinking} />
           </HomeJob>
           <HomeJob title={uiT("フォルダを整える")} intro={uiT("議事録・作業・データを決まった場所にしまい、タグを補います。")}>
             <DobermanOrganizeStatus projectDir={projectDir} />

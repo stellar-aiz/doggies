@@ -1,7 +1,7 @@
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { Fragment, useState } from "react"
-import { Check, ChevronDown, ChevronRight, Eye, FileText, Loader2, Pencil, Save } from "lucide-react"
+import { Check, ChevronDown, ChevronRight, Eye, FileText, Loader2, Pencil, Save, type LucideIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { MarkdownText } from "@/components/markdown-text"
 import { stripFrontmatter } from "@/lib/markdown-frontmatter"
@@ -100,6 +100,7 @@ export function MarkdownDoc({
   saveState = IDLE,
   defaultOpen = false,
   onOpen,
+  icon: Icon = FileText,
 }: {
   filename: string
   /** 名前の下に小さく添える 1 行（呼び名で並べるカードの、実際のファイル名など）。 */
@@ -112,6 +113,8 @@ export function MarkdownDoc({
   defaultOpen?: boolean
   /** 一覧カードでは本文を展開せず、共通プレビューを開く。 */
   onOpen?: () => void
+  /** 名前の左のアイコン。1 ファイルでないもの（記憶の一覧など）だけが差し替える。 */
+  icon?: LucideIcon
 }) {
   useUiTranslation()
   const [open, setOpen] = useState(defaultOpen)
@@ -140,7 +143,7 @@ export function MarkdownDoc({
           ) : (
             <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
           )}
-          <FileText className="size-4 shrink-0 text-muted-foreground" />
+          <Icon className="size-4 shrink-0 text-muted-foreground" />
           <span className="flex min-w-0 flex-col">
             <span className="truncate">{filename}</span>
             {caption && <span className="truncate text-xs font-normal text-muted-foreground">{caption}</span>}

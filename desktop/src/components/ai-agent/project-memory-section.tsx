@@ -8,16 +8,16 @@ import { REPO_ROOT } from "@/lib/repoRoot"
 import { Button } from "@/components/ui/button"
 import { MarkdownPreviewDialog } from "@/components/markdown-preview-dialog"
 import { Notice } from "@/components/ai-agent/notice"
-import { SkillLaunchButton } from "@/components/ai-agent/skill-launch-button"
+import { MarkdownDoc } from "@/components/ai-agent/markdown-doc"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 
-// ドーベルマンのタブで共有メモリを確かめて直す入口（#3079）。AI の前提と利用者の認識が
-// 食い違ったときのためのもので、Charter / Stakeholders より目立たせない: 件数が多いのでホームには
-// 並べず、ボタンで開く別の面に一覧を出す（Issue #329）。ファイル名・保存先は見せず、説明と更新日時だけを
+// ドーベルマンのタブで共有メモリを確かめて直す入口（#3079）。利用者にとっては目的と範囲・関係者・以前の経緯と
+// 同列の「AI が前提にしている文脈」なので、入口は文書カードと同じ形で同じ並びに置く（Issue #361）。件数が多いので
+// 一覧はホームに並べず、カードで開く別の面に出す（Issue #329）。ファイル名・保存先は見せず、説明と更新日時だけを
 // 並べる（#2537 の「内部管理を意識させない」）。新規作成は会話で頼む。
 
 type Listing = { status: "loading" } | { status: "ready"; entries: ProjectMemoryEntry[] } | { status: "error"; reason: string }
@@ -73,7 +73,7 @@ function MemoryDialog({ projectDir, entry, onClose }: { projectDir: string; entr
 }
 
 /**
- * 記憶の入口。一覧は開いている間だけマウントするので、読み込みはボタンを押したときに始まる（Issue #329）。
+ * 記憶の入口（文書カードと同じ形）。一覧は開いている間だけマウントするので、読み込みはカードを押したときに始まる（Issue #329）。
  * `reloadKey` が変わると一覧を読み直す（犬のターンが記憶を書き換えたかもしれない）。
  */
 export function ProjectMemorySection({ projectDir, reloadKey }: { projectDir: string; reloadKey?: unknown }) {
@@ -81,7 +81,7 @@ export function ProjectMemorySection({ projectDir, reloadKey }: { projectDir: st
   const [open, setOpen] = useState(false)
   const hint = uiT("AI がこのプロジェクトについて覚えていることです。認識が違うときは開いて直せます。")
   return <>
-    <SkillLaunchButton icon={BookOpen} className="min-h-9 gap-0 px-0 py-1" title={uiT("記憶")} hint={hint} onClick={() => setOpen(true)} />
+    <MarkdownDoc icon={BookOpen} filename={uiT("記憶")} caption={uiT("AI が覚えていること")} value="" onOpen={() => setOpen(true)} />
     {open && <Dialog open onOpenChange={setOpen}>
       <DialogContent className="max-w-xl">
         <DialogHeader>

@@ -807,6 +807,13 @@ it('Issue #329 返事待ちのないホームには、やりたいこと 4 つ�
   const headings = screen.getAllByRole('heading', { level: 3 })
   expect(headings.map(heading => heading.textContent)).toEqual(['鍵となる文脈を最新にする', 'フォルダを整える', '索引を作る', '容量を空ける'])
   for (const heading of headings) expect(heading.nextElementSibling?.textContent).toMatch(/。$/)
+  // Issue #361: 記憶は文書カード 3 枚と同じ並びの 4 枚目に置き、字数と自動整備の説明はその下に続く。
+  const grid = screen.getByRole('button', { name: 'カード 0_KeyContext/charter.md' }).parentElement!
+  const memory = screen.getByText('記憶')
+  expect(memory.parentElement).toBe(grid)
+  expect(screen.getByRole('button', { name: 'カード 0_KeyContext/history.md' }).compareDocumentPosition(memory) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(grid.contains(screen.getByText(/議事録で確定した内容は/))).toBe(false)
+  expect(memory.compareDocumentPosition(screen.getByText(/議事録で確定した内容は/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(screen.queryByText('確認依頼')).toBeNull()
   expect(screen.queryByText('整備済み')).toBeNull()
 })
