@@ -508,7 +508,7 @@ describe("索引を作り直す（Issue #329）", () => {
   })
 })
 
-// Issue #94: 整備では直らない物（形の合わないタグ・決められない重複・切れた参照）と、ルーチンの目次。問題は直近の
+// Issue #94: 整備では直らない物（決められない重複・切れた参照。形の合わないタグは Issue #355 で出さない）と、ルーチンの目次。問題は直近の
 // 一括整備の記録が運ぶ（#237。表示のために数え直さない）。
 describe("整備では直らない物とルーチンの目次（Issue #94）", () => {
   const ROUTINE_INDEX = ".doggies/index/routine/ALL_INDEX.md"
@@ -530,60 +530,61 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
     return block
   }
 
-  it("AC-2〜AC-4: 直らない物しか無くても作業の行を出し、件数と付け直し方を出して、場所は畳む。「整備する」は出さない", async () => {
+  it("AC-2〜AC-4: 直らない物しか無くても作業の行を出し、件数を出して、場所は畳む。「整備する」は出さない", async () => {
     mountWithProblems({ minutes: none, work: problems() })
     const row = await findRow("作業")
-    const title = within(row).getByText("形式の違うタグ 1 件（索引に載っていません）")
-    // 見出しのすぐ下が直し方で、場所の一覧はその後に閉じて置く（Issue #115）。
-    expect(title.nextElementSibling?.textContent).toBe("作業フォルダの TAG.md を直すか消すと、次の整備で付け直します。")
     // 閉じた行の右端にも、件数を出す（Issue #329）。
-    expect(summaryOf(targetRow(folders(), "作業"))!.textContent).toContain("形式の違うタグ 1 件（索引に載っていません）")
-    expect(within(row).queryByText("3_Work/20261102_古い形/")).toBeNull()
-    const list = openList(blockOf(row, "形式の違うタグ 1 件（索引に載っていません）"))
-    // 全件が同じ理由なら、理由は一覧の上に 1 回だけで、行は場所だけ。
-    expect(within(list).getByText("理由: 今のタグに無い項目があります")).toBeTruthy()
-    expect(within(list).getByText("3_Work/20261102_古い形/")).toBeTruthy()
+    expect(summaryOf(targetRow(folders(), "作業"))!.textContent).toContain("指す先が見つからない参照 1 件")
     const duplicates = openList(blockOf(row, "同じ ID のタグが複数あり、どれが元か決められないもの 1 組（どれも書き換えません）"))
     expect(within(duplicates).getByText("3_Work/20261202_元/、3_Work/20261202_写し/")).toBeTruthy()
     const broken = openList(blockOf(row, "指す先が見つからない参照 1 件"))
     expect(within(broken).getByText("3_Work/20261203_結果/ の使ったルーチン")).toBeTruthy()
     expect(within(row).queryByRole("button", { name: "整備する" })).toBeNull()
     // 問題の無い対象（議事録）の行には、問題を出さない。
-    expect(targetRow(folders(), "議事録").textContent).not.toMatch(/形式の違うタグ|決められない|参照/)
+    expect(targetRow(folders(), "議事録").textContent).not.toMatch(/決められない|参照/)
   })
 
-  it("AC-3: 議事録とデータでは、直す場所の案内が対象ごとに変わる", async () => {
-    const mismatched = { ...none, mismatched: 1, mismatched_items: [{ path: "x", reasons: ["no_tag"] }] }
-    mountWithProblems({ minutes: mismatched, data: mismatched })
-    expect(within(await findRow("議事録")).getByText("議事録の先頭のタグ（--- で囲んだ部分）を直すか消すと、次の整備で付け直します。")).toBeTruthy()
-    expect(within(await findRow("データ")).getByText("データのフォルダの TAG.md を直すか消すと、次の整備で付け直します。")).toBeTruthy()
+  // Issue #355: 形式の違うタグは画面からは直せないので、どの対象でも閉じた行にも開いた中身にも出さない。
+  const MISMATCH_TEXT = /形式の違うタグ|索引に載っていません|付け直します|理由: |古い形/
+  it("Issue #355 AC-3: 形式の違うタグしか無い議事録・作業・データの行は、閉じても開いても「完了」だけで警告を出さない", async () => {
+    const mismatched = problems({ duplicates: [], duplicates_total: 0, broken_links: [], broken_links_total: 0 })
+    mountWithProblems({ minutes: mismatched, work: mismatched, data: mismatched })
+    await lastGroup()
+    for (const name of ["議事録", "作業", "データ"]) {
+      expect(summaryOf(targetRow(folders(), name))!.textContent).toBe("完了")
+      const row = await findRow(name)
+      expect(row.textContent).not.toMatch(MISMATCH_TEXT)
+      expect(row.querySelector(".text-destructive")).toBeNull()
+      expect(within(row).queryByText("場所を見る")).toBeNull()
+      expect(row.textContent).toMatch(/最終実行/)
+    }
   })
 
-  it("一覧に出しきれなかった件数を添え、未知の理由・Property は名前を出さずに汎用の文にする", async () => {
+  it("Issue #355 AC-3: 形式の違うタグに読めないタグや整備の失敗が混じっても、それらは従来どおり出す", async () => {
+    const tags = problems({ unreadable: 2, duplicates: [], duplicates_total: 0, broken_links: [], broken_links_total: 0 })
+    mock.due = { due: false, reason: "not_yet", last: { run_id: "r", trigger: "auto", outcome: "done", targets: {
+      work: { state: "done", failed: 3, remaining: 0, problems: tags },
+    } } }
+    render(<WorkspaceFocusProvider><DobermanChatProvider><Arrive /><Harness /></DobermanChatProvider></WorkspaceFocusProvider>)
+    await lastGroup()
+    const summary = summaryOf(targetRow(folders(), "作業"))!.textContent
+    expect(summary).toContain("一部を整備できませんでした")
+    expect(summary).toContain("タグを読めないもの 2 件")
+    const row = await findRow("作業")
+    expect(within(row).getByText("タグを読めないもの 2 件")).toBeTruthy()
+    expect(within(row).getByText(/記録上の失敗: 3 件/)).toBeTruthy()
+    expect(targetRow(folders(), "作業").textContent).not.toMatch(MISMATCH_TEXT)
+  })
+
+  it("一覧に出しきれなかった件数を添え、未知の Property は名前を出さずに汎用の文にする", async () => {
     mountWithProblems({ work: problems({
-      mismatched: 25, mismatched_items: [{ path: "a/", reasons: ["brand_new_reason"] }],
       broken_links: [{ path: "b/", field: "new_field", target: "x_01" }], broken_links_total: 3,
     }) })
     const row = await findRow("作業")
     showLocations(row)
-    expect(within(row).getByText("理由: タグの形が今の決まりに合いません")).toBeTruthy()
-    expect(within(row).getByText("a/")).toBeTruthy()
-    expect(within(row).getByText("ほか 24 件")).toBeTruthy()
     expect(within(row).getByText("b/ の参照")).toBeTruthy()
     expect(within(row).getByText("ほか 2 件")).toBeTruthy()
-    expect(row.textContent).not.toMatch(/brand_new_reason|new_field/)
-  })
-
-  it("Issue #115 AC-3: 理由の違う物が混じるときは行ごとに理由を添え、括弧を二重にしない", async () => {
-    mountWithProblems({ work: problems({ mismatched: 2, mismatched_items: [
-      { path: "a/", reasons: ["too_large"] }, { path: "b/", reasons: ["duplicate_key", "unknown_key"] },
-    ] }) })
-    const row = await findRow("作業")
-    showLocations(row)
-    expect(within(row).getByText("a/: TAG.md が大きすぎます（256 KiB まで）")).toBeTruthy()
-    expect(within(row).getByText("b/: 同じキーが 2 回あります、今のタグに無い項目があります")).toBeTruthy()
-    expect(within(row).queryByText(/^理由: /)).toBeNull()
-    expect(row.textContent).not.toMatch(/））|（[^）]*（/)
+    expect(row.textContent).not.toMatch(/new_field/)
   })
 
   it("Issue #115: 読めないタグは件数だけを出し、一覧の届かない問題には「場所を見る」を出さない", async () => {
@@ -592,7 +593,6 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
     }) })
     const row = await findRow("作業")
     expect(within(row).getByText("タグを読めないもの 2 件")).toBeTruthy()
-    expect(within(row).getByText("形式の違うタグ 1 件（索引に載っていません）")).toBeTruthy()
     expect(within(row).queryByText("場所を見る")).toBeNull()
   })
 
@@ -620,17 +620,14 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
     expect(screen.queryByRole("listitem", { name: "ルーチン" })).toBeNull()
   })
 
-  it("AC-7: 英語表示では理由・Property・案内が英語になり、名前をそのまま出さない", async () => {
+  it("AC-7: 英語表示では Property・案内が英語になり、名前をそのまま出さない", async () => {
     applyLanguage("en")
     mock.homeFixture = homeFixtureOf({ indexes: [{ target: "routine", pages: [ROUTINE_INDEX] }] })
     mountWithProblems({ work: problems() })
     fireEvent.click(indexToggle())
     const row = await findRow("Work", folders("Organize folders"))
-    expect(within(row).getByText("1 tag in a different format (not listed in the index)")).toBeTruthy()
-    expect(within(row).getAllByText("Show locations")).toHaveLength(3)
+    expect(within(row).getAllByText("Show locations")).toHaveLength(2)
     showLocations(row)
-    expect(within(row).getByText("Reason: It has a field the current tag does not have")).toBeTruthy()
-    expect(within(row).getByText("Fix or delete the TAG.md in the work folder and the next tidy-up adds it again.")).toBeTruthy()
     expect(within(row).getByText("1 set of tags that share an ID, where the original cannot be determined (none are rewritten)")).toBeTruthy()
     expect(within(row).getByText("3_Work/20261202_元/, 3_Work/20261202_写し/")).toBeTruthy()
     expect(within(row).getByText("1 reference whose target cannot be found")).toBeTruthy()
