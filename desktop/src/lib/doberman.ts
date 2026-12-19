@@ -20,7 +20,7 @@ export type DobermanBrokenLink = { path: string; field: string; target: string }
  * 整備では直らないタグの問題（Issue #94・#115）。一括整備が台帳の対象ごとの記録に残す（`patrol_all.py` の `_problems`、
  * #237。形は `patrol --sniff --json` の対象ごとの欄と同じ）。mismatched は形の合わないタグ、unreadable はタグを読めない物の件数。
  * 一覧（mismatched_items・duplicates・broken_links）は先頭 20 件までで、総数は mismatched・duplicates_total・
- * broken_links_total。
+ * broken_links_total。mismatched・mismatched_items は CLI の形の鏡として残し、画面には出さない（Issue #355）。
  */
 export type DobermanTagProblems = {
   mismatched: number

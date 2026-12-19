@@ -508,7 +508,7 @@ describe("索引を作り直す（Issue #329）", () => {
   })
 })
 
-// Issue #94: 整備では直らない物（決められない重複・切れた参照。形の合わないタグは Issue #355 で出さない）と、ルーチンの目次。問題は直近の
+// Issue #94: 整備では直らない物（形の合わないタグ・決められない重複・切れた参照）と、ルーチンの目次。問題は直近の
 // 一括整備の記録が運ぶ（#237。表示のために数え直さない）。
 describe("整備では直らない物とルーチンの目次（Issue #94）", () => {
   const ROUTINE_INDEX = ".doggies/index/routine/ALL_INDEX.md"
@@ -545,9 +545,11 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
   })
 
   // Issue #355: 形式の違うタグは画面からは直せないので、どの対象でも閉じた行にも開いた中身にも出さない。
-  const MISMATCH_TEXT = /形式の違うタグ|索引に載っていません|付け直します|理由: |古い形/
+  const MISMATCH_TEXT = /形式の違うタグ|索引に載っていません|付け直します|今のタグに無い項目|古い形/
+  const onlyMismatched = (over: Partial<DobermanTagProblems> = {}): DobermanTagProblems =>
+    ({ ...none, mismatched: 1, mismatched_items: [{ path: "3_Work/20261102_古い形/", reasons: ["unknown_key"] }], ...over })
   it("Issue #355 AC-3: 形式の違うタグしか無い議事録・作業・データの行は、閉じても開いても「完了」だけで警告を出さない", async () => {
-    const mismatched = problems({ duplicates: [], duplicates_total: 0, broken_links: [], broken_links_total: 0 })
+    const mismatched = onlyMismatched()
     mountWithProblems({ minutes: mismatched, work: mismatched, data: mismatched })
     await lastGroup()
     for (const name of ["議事録", "作業", "データ"]) {
@@ -561,7 +563,7 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
   })
 
   it("Issue #355 AC-3: 形式の違うタグに読めないタグや整備の失敗が混じっても、それらは従来どおり出す", async () => {
-    const tags = problems({ unreadable: 2, duplicates: [], duplicates_total: 0, broken_links: [], broken_links_total: 0 })
+    const tags = onlyMismatched({ unreadable: 2 })
     mock.due = { due: false, reason: "not_yet", last: { run_id: "r", trigger: "auto", outcome: "done", targets: {
       work: { state: "done", failed: 3, remaining: 0, problems: tags },
     } } }
@@ -589,7 +591,7 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
 
   it("Issue #115: 読めないタグは件数だけを出し、一覧の届かない問題には「場所を見る」を出さない", async () => {
     mountWithProblems({ work: problems({
-      unreadable: 2, mismatched_items: undefined, duplicates: undefined, duplicates_total: 0, broken_links: undefined, broken_links_total: 0,
+      unreadable: 2, duplicates: undefined, duplicates_total: 0, broken_links: undefined, broken_links_total: 0,
     }) })
     const row = await findRow("作業")
     expect(within(row).getByText("タグを読めないもの 2 件")).toBeTruthy()
