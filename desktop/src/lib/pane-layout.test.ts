@@ -1,27 +1,30 @@
 import { describe, expect, it } from 'vitest'
 import { calculatePaneLayout, defaultPaneWidths, defaultPaneOpen, parsePaneWidths, serializePaneWidths, paneMaximum, paneKeyboardWidth, minimumCenterWidth, PANE_DEFINITIONS, PANE_IDS, DIALOG_ASIDE, dialogAsideMaximum, parseDialogAsideWidth, serializeDialogAsideWidth } from './pane-layout'
 
+// No closed pane leaves a strip (Issue #354); strip widths are covered in components/ui/pane.test.tsx.
+const none = Object.fromEntries(PANE_IDS.map(id => [id, false])) as Record<(typeof PANE_IDS)[number], boolean>
+
 describe('two-level pane allocation', () => {
   it('shrinks tree, navigation, then inner rail and restores without mutating intent', () => {
     const preferred = defaultPaneWidths()
     const visible = { ...defaultPaneOpen(), 'minutes-list': false }
-    const wide = calculatePaneLayout(1280, preferred, visible)
+    const wide = calculatePaneLayout(1280, preferred, visible, none)
     expect(wide.widths).toEqual({ ...preferred, 'minutes-list': 0 })
-    const narrow = calculatePaneLayout(960, preferred, visible)
+    const narrow = calculatePaneLayout(960, preferred, visible, none)
     expect(narrow.widths).toEqual({ 'project-navigation': 176, 'project-tree': 200, 'session-list': 224, 'minutes-list': 0 })
     expect(narrow.body).toBe(360)
-    expect(calculatePaneLayout(1280, preferred, visible)).toEqual(wide)
+    expect(calculatePaneLayout(1280, preferred, visible, none)).toEqual(wide)
     expect(preferred).toEqual(defaultPaneWidths())
   })
   it('exposes overflow below absolute minima without reserving handle columns', () => {
-    const result = calculatePaneLayout(500, defaultPaneWidths(), { ...defaultPaneOpen(), 'minutes-list': false })
+    const result = calculatePaneLayout(500, defaultPaneWidths(), { ...defaultPaneOpen(), 'minutes-list': false }, none)
     expect(result.total).toBe(880)
     expect(result.body).toBe(360)
   })
   it('covers all visibility combinations and never spends hidden widths', () => {
     for (let mask = 0; mask < 16; mask++) for (const container of [400, 960, 1280, 2000]) {
       const visible = Object.fromEntries(PANE_IDS.map((id, index) => [id, Boolean(mask & (1 << index))])) as ReturnType<typeof defaultPaneOpen>
-      const { widths, body, total } = calculatePaneLayout(container, defaultPaneWidths(), visible)
+      const { widths, body, total } = calculatePaneLayout(container, defaultPaneWidths(), visible, none)
       expect(body).toBeGreaterThanOrEqual(360)
       let occupied = body
       for (const id of PANE_IDS) {
@@ -34,14 +37,14 @@ describe('two-level pane allocation', () => {
   })
   it('caps a gesture at remaining body space without moving neighbours', () => {
     const visible = { ...defaultPaneOpen(), 'minutes-list': false }
-    const { widths } = calculatePaneLayout(1280, defaultPaneWidths(), visible)
-    expect(paneMaximum('project-tree', 1280, widths, visible)).toBe(440)
+    const { widths } = calculatePaneLayout(1280, defaultPaneWidths(), visible, none)
+    expect(paneMaximum('project-tree', 1280, widths, visible, none)).toBe(440)
   })
   it('reserves only visible inner panes and the body in the center', () => {
     const visible = { ...defaultPaneOpen(), 'minutes-list': false }
-    expect(minimumCenterWidth(visible)).toBe(520)
-    expect(minimumCenterWidth({ ...visible, 'session-list': false })).toBe(360)
-    expect(minimumCenterWidth(defaultPaneOpen())).toBe(680)
+    expect(minimumCenterWidth(visible, none)).toBe(520)
+    expect(minimumCenterWidth({ ...visible, 'session-list': false }, none)).toBe(360)
+    expect(minimumCenterWidth(defaultPaneOpen(), none)).toBe(680)
   })
 })
 describe('versioned display preferences', () => {

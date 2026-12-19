@@ -16,7 +16,6 @@ export const PANE_HANDLE_WIDTH = 6
 export const PANE_BODY_MIN = 360
 /** A closed but available pane leaves this strip in its place (Issue #354); it occupies layout space. */
 export const PANE_STRIP_WIDTH = 16
-const NO_STRIPS = Object.fromEntries(PANE_IDS.map(id => [id, false])) as PaneVisibility
 const stripWidth = (strips: PaneVisibility, except?: PaneId) => PANE_IDS.filter(id => id !== except && strips[id]).length * PANE_STRIP_WIDTH
 export const PANE_MOBILE_BREAKPOINT = 768
 export const defaultPaneWidths = (): PaneWidths => Object.fromEntries(PANE_IDS.map(id => [id, PANE_DEFINITIONS[id].initial])) as PaneWidths
@@ -45,7 +44,7 @@ export function serializePaneWidths(widths: PaneWidths): string {
   return JSON.stringify({ version: 1, widths: Object.fromEntries(PANE_IDS.map(id => [id, clampPaneWidth(id, widths[id])])) })
 }
 /** Reserve the active inner rail before shrinking tree, navigation, then that rail. */
-export function calculatePaneLayout(container: number, preferred: PaneWidths, visible: PaneVisibility, strips: PaneVisibility = NO_STRIPS) {
+export function calculatePaneLayout(container: number, preferred: PaneWidths, visible: PaneVisibility, strips: PaneVisibility) {
   const widths = { ...preferred }
   for (const id of PANE_IDS) widths[id] = visible[id] ? clampPaneWidth(id, preferred[id]) : 0
   const reserved = PANE_BODY_MIN + stripWidth(strips)
@@ -60,7 +59,7 @@ export function calculatePaneLayout(container: number, preferred: PaneWidths, vi
   return { widths, body: Math.max(PANE_BODY_MIN, container - occupied), total: Math.max(container, occupied + PANE_BODY_MIN) }
 }
 /** Limits use displayed neighbours; changing this pane never pushes another pane. */
-export function paneMaximum(id: PaneId, container: number, widths: PaneWidths, visible: PaneVisibility, strips: PaneVisibility = NO_STRIPS): number {
+export function paneMaximum(id: PaneId, container: number, widths: PaneWidths, visible: PaneVisibility, strips: PaneVisibility): number {
   const others = PANE_IDS.filter(other => other !== id && visible[other]).reduce((sum, other) => sum + widths[other], 0) + stripWidth(strips, id)
   return Math.max(PANE_DEFINITIONS[id].min, Math.min(PANE_DEFINITIONS[id].max, container - others - PANE_BODY_MIN))
 }
@@ -78,8 +77,9 @@ export function keyboardWidth(definition: { initial: number; min: number; side: 
 }
 
 /** Only the inner rails sit inside the center column; navigation and tree strips sit outside it. */
-export function minimumCenterWidth(visible: PaneVisibility, strips: PaneVisibility = NO_STRIPS): number {
-  return PANE_BODY_MIN + (['session-list', 'minutes-list'] as PaneId[]).reduce((sum, id) => sum + (visible[id] ? PANE_DEFINITIONS[id].min : strips[id] ? PANE_STRIP_WIDTH : 0), 0)
+export function minimumCenterWidth(visible: PaneVisibility, strips: PaneVisibility): number {
+  const inner = (id: PaneId) => visible[id] ? PANE_DEFINITIONS[id].min : strips[id] ? PANE_STRIP_WIDTH : 0
+  return PANE_BODY_MIN + inner('session-list') + inner('minutes-list')
 }
 
 /**

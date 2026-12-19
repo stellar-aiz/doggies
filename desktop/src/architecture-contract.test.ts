@@ -524,6 +524,19 @@ describe('Pane layout ownership (#2519)', () => {
       expect(source, path).not.toContain('document.cookie')
     }
   })
+  // Issue #354: a closed pane leaves a strip, which PaneFrame draws. Callers that drop content while closed
+  // must still render an empty PaneFrame in the closed branch, or the strip silently disappears.
+  it('callers that drop pane content while closed still render an empty PaneFrame', () => {
+    const closedFrames = {
+      'components/layout.tsx': 'project-tree',
+      'components/ai-agent-panel.tsx': 'session-list',
+      'components/ai-agent/doberman-pane.tsx': 'session-list',
+      'components/ai-agent/shepherd-pane.tsx': 'minutes-list',
+    }
+    for (const [path, paneId] of Object.entries(closedFrames)) {
+      expect(bodyOf(path), path).toContain(`: <PaneFrame paneId="${paneId}" />}`)
+    }
+  })
   it('pane pointers, persistence and measurement have one owner each', () => {
     const owners = {
       'setPointerCapture(': 'components/ui/pane-resize-handle.tsx',

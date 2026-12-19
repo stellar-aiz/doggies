@@ -14,7 +14,9 @@ import '../src/globals.css'
 import { applyLanguage } from '../src/lib/i18n'
 import { WindowFrame } from '../src/components/ui/window-frame'
 import { PaneFrame, PaneViewport, PaneToggle } from '../src/components/ui/pane'
-import { SidebarProvider, Sidebar, SidebarHeader, SidebarContent, SidebarInset, SidebarTrigger, useSidebar } from '../src/components/ui/sidebar'
+import { SidebarProvider, Sidebar, SidebarHeader, SidebarContent, SidebarInset, SidebarTrigger } from '../src/components/ui/sidebar'
+// ヘッダーの案件一覧の入口は本番の部品をそのまま使う（モバイル幅で閉じているときだけ出る）。
+import { CollapsedSidebarTrigger } from '../src/components/layout'
 import { PaneLayoutProvider, usePaneAvailability, usePaneLayout } from '../src/hooks/pane-layout-provider'
 import { minimumCenterWidth } from '../src/lib/pane-layout'
 import { ChatList, ChatRow } from '../src/components/ai-agent/chat-list'
@@ -39,11 +41,6 @@ mockIPC(async (cmd, args) => {
 const rows = (label: string) => Array.from({ length: 30 }, (_, i) => <p key={i} className="px-2 py-1 text-sm">{label} {i + 1}</p>)
 const TABS = [['husky', '作業支援AI'], ['doberman', '文脈整備AI'], ['shepherd', '情報収集AI（待機）'], ['meeting', '情報収集AI（会議中）']] as const
 
-// 本番の layout.tsx と同じく、ヘッダーの案件一覧の入口はモバイル幅で閉じているときだけ出す。
-function CollapsedSidebarTrigger() {
-  const { sidebarVisible, isMobile } = useSidebar()
-  return !sidebarVisible && isMobile ? <SidebarTrigger /> : null
-}
 
 function Records() {
   const [, setTick] = useState(0)

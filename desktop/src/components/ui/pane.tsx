@@ -33,8 +33,8 @@ function PaneStrip({ paneId }: { paneId: PaneId }) {
   const label = uiT(PANE_DEFINITIONS[paneId].openLabel)
   const Icon = right ? ChevronLeft : ChevronRight
   return <button type="button" data-pane-strip={paneId} title={label} aria-label={label} aria-expanded={false} onClick={() => setOpen(paneId, true)} style={{ width: PANE_STRIP_WIDTH }}
-    className={cn('group flex shrink-0 cursor-pointer justify-center border-sidebar-border bg-sidebar pt-5 text-muted-foreground/50 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', right ? 'border-l' : 'border-r')}>
-    <Icon className="size-3" />
+    className={cn('group flex shrink-0 cursor-pointer justify-center border-sidebar-border bg-sidebar pt-5 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', right ? 'border-l' : 'border-r')}>
+    <Icon className="size-3.5" />
   </button>
 }
 /** A display boundary, independent of pane width/state and chat following. Ref targets the scroll DOM. */

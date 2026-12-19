@@ -61,7 +61,7 @@ type LayoutProps = {
 }
 
 // デスクトップ幅では閉じた案件一覧の帯が開き直す入口なので、ヘッダーの入口はモバイル幅だけに出す（Issue #354）。
-function CollapsedSidebarTrigger() {
+export function CollapsedSidebarTrigger() {
   const { sidebarVisible, isMobile } = useSidebar()
   if (sidebarVisible || !isMobile) return null
   return (
