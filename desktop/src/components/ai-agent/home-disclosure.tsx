@@ -19,19 +19,21 @@ export function HomeDisclosure({ label, summary, children }: { label: string; su
   </section>
 }
 
-/** ホームのセクションを縦に並べる。セクションの間隔（gap-8）は、セクション内の間隔（HomeJob の space-y-3）の 2 倍以上にする（Issue #329）。 */
-export function HomeJobs({ hidden, children }: { hidden?: boolean; children: ReactNode }) {
-  return <div hidden={hidden} className="flex flex-col gap-8">{children}</div>
+/**
+ * ホームのセクションを縦に並べる。セクションの間隔（32px）は、セクション内の間隔（HomeJob の space-y-3）の 2 倍以上にする（Issue #329）。
+ * 間隔と大項目の区切り線はここだけで決める。lead（確認依頼）は先頭に置いて線を引かず、HomeJob 同士の間だけ、
+ * 余白の中央に本文幅の 1px 線を引く。余白 15.5px・線 1px・余白 15.5px で、間隔を lead との間と同じ 32px に保つ（Issue #363）。
+ */
+export function HomeJobs({ hidden, lead, children }: { hidden?: boolean; lead?: ReactNode; children: ReactNode }) {
+  return <div hidden={hidden} className="flex flex-col gap-8">
+    {lead}
+    <div className="divide-y divide-muted-foreground/50 *:py-[15.5px] *:first:pt-0 *:last:pb-0">{children}</div>
+  </div>
 }
 
-/**
- * やりたいこと 1 つ分のセクション。見出しの下に、何のための場所かを 1 文で書く（Issue #329）。
- * 直前も HomeJob のときだけ、セクション間の余白の中央に本文幅の線を引き、大項目の切れ目を示す。
- * 見出しの下には線を引かず、見出し・説明・中身をひとまとまりに見せる（Issue #363）。
- */
+/** やりたいこと 1 つ分のセクション。見出しの下に、何のための場所かを 1 文で書く（Issue #329）。見出しの下に線は引かない（Issue #363）。 */
 export function HomeJob({ title, intro, children }: { title: string; intro: string; children: ReactNode }) {
-  return <section aria-label={title} data-home-job=""
-    className="relative space-y-3 [[data-home-job]+&]:before:absolute [[data-home-job]+&]:before:inset-x-0 [[data-home-job]+&]:before:-top-4 [[data-home-job]+&]:before:h-px [[data-home-job]+&]:before:-translate-y-1/2 [[data-home-job]+&]:before:bg-muted-foreground/50">
+  return <section aria-label={title} className="space-y-3">
     <header className="space-y-0.5 pb-2">
       <h3 className="text-base font-semibold">{title}</h3>
       <p className="text-xs text-muted-foreground">{intro}</p>

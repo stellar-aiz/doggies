@@ -353,8 +353,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
           <Button size="sm" variant="outline" onClick={savedBody.retry}>{uiT('再試行')}</Button>
         </div>}
         {/* ホームは hidden で隠すだけにする。外すと開いている文書・記憶のダイアログが閉じて未保存の編集が消える。 */}
-        {projectDir && <HomeJobs key={projectDir} hidden={conversing}>
-          <DobermanPendingRequests projectDir={projectDir} />
+        {projectDir && <HomeJobs key={projectDir} hidden={conversing} lead={<DobermanPendingRequests projectDir={projectDir} />}>
           <HomeJob title={uiT("鍵となる文脈を最新にする")} intro={uiT("会話のたびに AI が最初に読む文書です。ここが古いと、どの犬の答えもずれます。")}>
             <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2">
               {CONTEXT_CARDS.map(({ rel, label, counted }) => <ProjectFileDoc key={rel} projectDir={projectDir} relPath={rel} filename={label()} caption={basename(rel)} reloadKey={thinking} missingAsEmpty
