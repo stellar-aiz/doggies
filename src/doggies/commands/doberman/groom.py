@@ -75,6 +75,7 @@ from __future__ import annotations
 
 import contextvars
 import errno as errno_module
+import functools
 import json
 import os
 import re
@@ -83,6 +84,7 @@ import stat
 import sys
 import time
 import wave
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
@@ -275,72 +277,90 @@ def _size(path: Path) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _minutes_done(project: Path, session: Path) -> bool:
-    """``minutes_rel`` を実体解決して、プロジェクト内の通常ファイルを指すか。"""
-    sidecar = session / ".post-meeting-result.json"
-    if is_reparse_point(sidecar) or not sidecar.is_file():
-        return False
-    try:
-        payload = json.loads(sidecar.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    rel = payload.get("minutes_rel") if isinstance(payload, dict) else None
-    if not isinstance(rel, str) or not rel:
-        return False
-    root = project.resolve()
-    target = (root / rel).resolve()
-    try:
-        if target.is_relative_to(root) and stat.S_ISREG(target.stat().st_mode):
-            return True
-    except OSError:
-        pass
-    # patrol が議事録を月・年のフォルダへ移した（#3205）。Shepherd と同じく、同じ名前がちょうど 1 件なら使う（#3223）。
-    name = Path(rel).name
-    return sum(path.name == name for path in _minutes_files(project / MINUTES_RELDIR, project)) == 1
+def _archived_minutes(project: Path) -> Counter[str]:
+    """``Minutes/`` 以下の議事録の名前ごとの件数（patrol が移した議事録を名前で引くため）。"""
+    return Counter(path.name for path in _minutes_files(project / MINUTES_RELDIR, project))
 
 
-def _transcript_present(session: Path) -> bool:
-    path = session / "transcript.txt"
-    if is_reparse_point(path):
-        return False
-    try:
-        return bool(path.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return False
+class _SessionChecks:
+    """1 つの会議の合成録音・議事録・文字起こしを、要ったときに各 1 回だけ確かめる（Issue #365）。
 
+    同期フォルダでは読むたびに取得を待ちうるので、同じ会議の対象どうしで答えを共有する。調査の間だけ持ち、
+    保存しない。適用は対象ごとに新しく作り、会議のロックの下で調べ直す。``archived`` は移した議事録の件数を返す
+    （調査は全体で 1 回だけ数えたものを渡す）。
+    """
 
-def _mixed_audio_state(session: Path) -> str | None:
-    path = session / "audio.wav"
-    if is_reparse_point(path) or not path.is_file():
-        return "mixed_audio_missing"
-    try:
-        with wave.open(str(path), "rb") as source:
-            frames = source.getnframes()
-    except (OSError, wave.Error, EOFError):
-        return "mixed_audio_incomplete"
-    return None if frames > 0 else "mixed_audio_incomplete"
+    def __init__(self, project: Path, session: Path, archived: Callable[[], Counter[str]] | None = None) -> None:
+        self._project, self._session = project, session
+        self._archived = archived or functools.partial(_archived_minutes, project)
 
+    @functools.cached_property
+    def mixed_audio(self) -> str | None:
+        path = self._session / "audio.wav"
+        if is_reparse_point(path) or not path.is_file():
+            return "mixed_audio_missing"
+        try:
+            with wave.open(str(path), "rb") as source:
+                frames = source.getnframes()
+        except (OSError, wave.Error, EOFError):
+            return "mixed_audio_incomplete"
+        return None if frames > 0 else "mixed_audio_incomplete"
 
-def _session_entry_state(project: Path, rule: int, session: Path, name: str, now: datetime) -> str | None:
-    """会議フォルダの 1 エントリが規則 ``rule`` の候補になれるか。なれなければ理由名。"""
-    target = session / name
-    if is_reparse_point(session) or is_reparse_point(target):
-        return "linked_entry"
-    if not target.exists():
-        return "missing"
-    if target.is_dir() != (rule in _DIRECTORY_RULES):
-        return "unexpected_entry_type"
-    if rule == 1:
-        return _mixed_audio_state(session)
-    if not _minutes_done(project, session):
-        return "minutes_missing"
-    if rule == 3:
-        stamp = _stamp(session.name)
-        if stamp is None or now - stamp < MIN_AGE:
-            return "too_recent"
-        if not _transcript_present(session):
+    @functools.cached_property
+    def minutes_done(self) -> bool:
+        """``minutes_rel`` を実体解決して、プロジェクト内の通常ファイルを指すか。"""
+        sidecar = self._session / ".post-meeting-result.json"
+        if is_reparse_point(sidecar) or not sidecar.is_file():
+            return False
+        try:
+            payload = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        rel = payload.get("minutes_rel") if isinstance(payload, dict) else None
+        if not isinstance(rel, str) or not rel:
+            return False
+        root = self._project.resolve()
+        target = (root / rel).resolve()
+        try:
+            if target.is_relative_to(root) and stat.S_ISREG(target.stat().st_mode):
+                return True
+        except OSError:
+            pass
+        # patrol が月・年のフォルダへ移した（#3205）。同じ名前がちょうど 1 件なら使う（Shepherd の #3223 と同じ）。
+        return self._archived()[Path(rel).name] == 1
+
+    @functools.cached_property
+    def transcript_present(self) -> bool:
+        """空白以外の文字があるか。全体を読む（後ろの文字コード異常を見落として候補を広げない）。"""
+        path = self._session / "transcript.txt"
+        if is_reparse_point(path):
+            return False
+        try:
+            return bool(path.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return False
+
+    def state(self, rule: int, name: str, now: datetime) -> str | None:
+        """会議フォルダの 1 エントリが規則 ``rule`` の候補になれるか。なれなければ理由名。規則 3 は日数を先に見る。"""
+        session = self._session
+        target = session / name
+        if is_reparse_point(session) or is_reparse_point(target):
+            return "linked_entry"
+        if not target.exists():
+            return "missing"
+        if target.is_dir() != (rule in _DIRECTORY_RULES):
+            return "unexpected_entry_type"
+        if rule == 1:
+            return self.mixed_audio
+        if rule == 3:
+            stamp = _stamp(session.name)
+            if stamp is None or now - stamp < MIN_AGE:
+                return "too_recent"
+        if not self.minutes_done:
+            return "minutes_missing"
+        if rule == 3 and not self.transcript_present:
             return "transcript_empty"
-    return None
+        return None
 
 
 def _dog_runs(project: Path, dog: str, current: tuple[str, str]) -> list[str]:
@@ -415,6 +435,7 @@ def _scan_sessions(project: Path, now: datetime) -> tuple[list[dict], list[dict]
         return [], [{"path": SESSIONS_DIR.as_posix(), "reason": "linked_entry"}]
     if not root.is_dir():
         return [], []
+    archived = functools.cache(functools.partial(_archived_minutes, project))  # 要ったときに全体で 1 回（Issue #365）
     for session in sorted(root.iterdir()):
         rel = f"{SESSIONS_DIR.as_posix()}/{session.name}"
         if is_reparse_point(session):
@@ -425,7 +446,7 @@ def _scan_sessions(project: Path, now: datetime) -> tuple[list[dict], list[dict]
         if not _SESSION_NAME.fullmatch(session.name) or _stamp(session.name) is None:
             excluded.append({"path": rel, "reason": "unrecognized_name"})
             continue
-        found, skipped = _scan_session(project, session, now)
+        found, skipped = _scan_session(project, session, now, archived)
         excluded += skipped
         # ロックは候補を持つ会議だけ確かめる（確かめるとロックファイルができ、ロックファイルは消さない仕様のため）。
         busy = _session_busy(project, session.name) if found else None
@@ -436,17 +457,20 @@ def _scan_sessions(project: Path, now: datetime) -> tuple[list[dict], list[dict]
     return candidates, excluded
 
 
-def _scan_session(project: Path, session: Path, now: datetime) -> tuple[list[dict], list[dict]]:
+def _scan_session(
+    project: Path, session: Path, now: datetime, archived: Callable[[], Counter[str]]
+) -> tuple[list[dict], list[dict]]:
     """1 つの会議フォルダの候補と、外したもの。"""
     found: list[dict] = []
     excluded: list[dict] = []
+    checks = _SessionChecks(project, session, archived)
     for rule, name in _session_targets(session):
         path = f"{SESSIONS_DIR.as_posix()}/{session.name}/{name}"
         # ロックを取る前に外す（ロックを取るとロックファイルが残るため）。判断は削除と同じ ``_target``。
         if _target(project, _ident(rule, session.name, name))[1] is None:
             excluded.append({"rule": rule, "path": path, "reason": "unrecognized_name"})
             continue
-        state = _session_entry_state(project, rule, session, name, now)
+        state = checks.state(rule, name, now)
         if state is None:
             found.append(_candidate(project, rule, session.name, name))
         else:
@@ -865,7 +889,7 @@ def _apply_one(project: Path, ident: str, now: datetime, ranks: _RunRanks) -> tu
             if not os.path.lexists(project / _parent(rule, key)):
                 return "kept", {**entry, "reason": "missing"}
             with session_lock.acquire_meeting_lock(project, key):
-                state = _session_entry_state(project, rule, project / _parent(rule, key), name, now)
+                state = _SessionChecks(project, project / _parent(rule, key)).state(rule, name, now)
                 if state is not None:
                     return "kept", {**entry, "reason": state}
                 size = _delete(project, _parent(rule, key), name, directory=rule in _DIRECTORY_RULES)
