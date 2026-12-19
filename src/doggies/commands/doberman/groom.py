@@ -351,11 +351,15 @@ def _dog_runs(project: Path, dog: str, current: tuple[str, str]) -> list[str]:
         for entry in root.iterdir()
         if _RUN_NAME.fullmatch(entry.name)
         and (dog, entry.name) != current
-        and not is_reparse_point(entry)
-        and entry.is_dir()
+        and _live_run(entry)
         and _stamp(entry.name) is not None
     ]
     return sorted(names, reverse=True)
+
+
+def _live_run(path: Path) -> bool:
+    """辿らずに見て、リンクではないフォルダか（数える実行ログの形）。"""
+    return not is_reparse_point(path) and path.is_dir()
 
 
 def _run_state(index: int, name: str, now: datetime) -> str | None:
@@ -803,7 +807,42 @@ def _failed(entry: dict, path: str, exc: BaseException, root: Path) -> tuple[str
     return "failed", {**entry, "path": path, "reason": _failure_reason(exc), **extra}
 
 
-def _apply_one(project: Path, ident: str, now: datetime, current: tuple[str, str]) -> tuple[str, dict]:
+class _RunRanks:
+    """規則 4 の適用の間だけ、犬ごとの RunLog の一覧を使い回す（Issue #353）。
+
+    一覧を対象ごとに取り直すと、同じ犬の古いログをまとめて消したときに確認の量が件数の 2 乗で増える。
+    保持した一覧は「消してよい」と言えるときだけ使う。保持した新しい 20 件が今も有効で、対象がその
+    20 件より後ろの実名なら、外で新しいログが増えても対象の順位は下がるだけなので、取り直さずに消せる。
+    言えなければ一覧を取り直して従来どおり判定する（残す理由は取り直した一覧で決める）。``listed`` は全件を
+    数えた回数で、``groom_applied`` に残す（犬の数より多ければ、外で上位が変わったか残す判定が続いた）。
+    """
+
+    def __init__(self, project: Path, current: tuple[str, str]) -> None:
+        self._project = project
+        self._current = current
+        self._runs: dict[str, list[str]] = {}
+        self.listed = 0
+
+    def state(self, dog: str, name: str, now: datetime) -> str | None:
+        """``_run_state`` と同じ答え（消してよければ ``None``、残すなら理由名）。"""
+        runs = self._runs.get(dog)
+        if runs is not None and self._beyond_newest(dog, runs, name, now):
+            return None
+        runs = _dog_runs(self._project, dog, self._current) if (self._project / LOGS_DIR / dog).is_dir() else []
+        self.listed += 1
+        self._runs[dog] = runs
+        return _run_state(runs.index(name), name, now) if name in runs else "missing"
+
+    def _beyond_newest(self, dog: str, runs: list[str], name: str, now: datetime) -> bool:
+        # 実名に完全一致で含まれることを見る（大文字小文字を区別しない FS で、実名と違う id を通さない）。
+        # 残すかどうかは調査と同じ _run_state だけが決める。ここで足すのは、保持した一覧がまだ正しいかの確認だけ。
+        if name not in runs or _run_state(runs.index(name), name, now) is not None:
+            return False
+        root = self._project / LOGS_DIR / dog
+        return all(_live_run(root / run) for run in (*runs[:KEEP_NEWEST_RUNS], name))
+
+
+def _apply_one(project: Path, ident: str, now: datetime, ranks: _RunRanks) -> tuple[str, dict]:
     """1 つの id を確かめて消す。``("deleted" | "kept" | "failed", 記録)`` を返す。"""
     rule, target = _target(project, ident)
     entry: dict = {"id": ident} if rule is None else {"id": ident, "rule": rule}
@@ -817,8 +856,7 @@ def _apply_one(project: Path, ident: str, now: datetime, current: tuple[str, str
         if rule == 4:
             if is_reparse_point(project / LOGS_DIR / key):
                 return "kept", {**entry, "reason": "linked_entry"}
-            runs = _dog_runs(project, key, current) if (project / LOGS_DIR / key).is_dir() else []
-            state = _run_state(runs.index(name), name, now) if name in runs else "missing"
+            state = ranks.state(key, name, now)
             if state is not None:
                 return "kept", {**entry, "reason": state}
             size = _delete(project, _parent(rule, key), name, directory=True)
@@ -843,14 +881,16 @@ def apply(project: Path, only: tuple[str, ...], *, log: RunLog, now: datetime | 
     now = now or datetime.now()
     report: dict[str, list[dict]] = {"deleted": [], "kept": [], "failed": []}
     events = {"deleted": "groom_deleted", "kept": "groom_kept", "failed": "groom_delete_failed"}
+    ranks = _RunRanks(project, (log.dog, log.run_id))
     for ident in dict.fromkeys(only):
-        outcome, record = _apply_one(project, ident, now, (log.dog, log.run_id))
+        outcome, record = _apply_one(project, ident, now, ranks)
         report[outcome].append(record)
         # 会議・犬・実行の名前は RunLog にだけ足す（標準出力の envelope と同じ dict は変えない）。
         log.event_sync(
             events[outcome], stage=_STAGE, level="error" if outcome == "failed" else "info", **record, **_where(record)
         )
-    return {**report, "freed_bytes": sum(item["size_bytes"] for item in report["deleted"])}
+    freed_bytes = sum(item["size_bytes"] for item in report["deleted"])
+    return {**report, "freed_bytes": freed_bytes, "logs_listed": ranks.listed}
 
 
 # ---------------------------------------------------------------------------
@@ -943,6 +983,7 @@ def _print_scanned(candidates: list[dict], failed: list[dict], total: int) -> No
 
 def _run_apply(project: Path, only: tuple[str, ...], log: RunLog, *, json_output: bool) -> int:
     report = apply(project, only, log=log)
+    logs_listed = report.pop("logs_listed")  # RunLog にだけ残す（標準出力の envelope の形は変えない）
     counts = {key: len(report[key]) for key in ("deleted", "kept", "failed")}
     log.event_sync(
         "groom_applied",
@@ -951,6 +992,7 @@ def _run_apply(project: Path, only: tuple[str, ...], log: RunLog, *, json_output
         kept=counts["kept"],
         failed=counts["failed"],
         freed_bytes=report["freed_bytes"],
+        logs_listed=logs_listed,
     )
     log.write_summary(check_type="groom", mode="apply", freed_bytes=report["freed_bytes"], **counts)
     # 選んだものが 1 件でも消えなければ、終了コードと summary を失敗にする（#3256）。
