@@ -365,10 +365,6 @@ def _live_run(path: Path) -> bool:
 def _run_state(index: int, name: str, now: datetime) -> str | None:
     if index < KEEP_NEWEST_RUNS:
         return "within_newest"
-    return _age_state(name, now)
-
-
-def _age_state(name: str, now: datetime) -> str | None:
     stamp = _stamp(name)
     if stamp is None or now - stamp < MIN_AGE:
         return "too_recent"
@@ -838,10 +834,9 @@ class _RunRanks:
         return _run_state(runs.index(name), name, now) if name in runs else "missing"
 
     def _beyond_newest(self, dog: str, runs: list[str], name: str, now: datetime) -> bool:
-        # 名前の比較だけでは大文字小文字を区別しない FS で実名と違う id が通るので、実名に含まれることも見る。
-        if len(runs) <= KEEP_NEWEST_RUNS or name >= runs[KEEP_NEWEST_RUNS - 1] or name not in runs:
-            return False
-        if _age_state(name, now) is not None:
+        # 実名に完全一致で含まれることを見る（大文字小文字を区別しない FS で、実名と違う id を通さない）。
+        # 残すかどうかは調査と同じ _run_state だけが決める。ここで足すのは、保持した一覧がまだ正しいかの確認だけ。
+        if name not in runs or _run_state(runs.index(name), name, now) is not None:
             return False
         root = self._project / LOGS_DIR / dog
         return all(_live_run(root / run) for run in (*runs[:KEEP_NEWEST_RUNS], name))
