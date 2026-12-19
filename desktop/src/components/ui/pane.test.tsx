@@ -5,7 +5,7 @@ import { createRef, useEffect } from 'react'
 import { PaneLayoutProvider, usePaneAvailability, usePaneLayout } from '@/hooks/pane-layout-provider'
 import { ScrollViewport, PaneFrame, PaneToggle, PaneViewport } from './pane'
 import { SidebarProvider, SidebarTrigger } from './sidebar'
-import { PANE_IDS, PANE_STORAGE_KEY, type PaneId } from '@/lib/pane-layout'
+import { calculatePaneLayout, defaultPaneWidths, minimumCenterWidth, paneMaximum, PANE_BODY_MIN, PANE_DEFINITIONS, PANE_IDS, PANE_STORAGE_KEY, PANE_STRIP_WIDTH, type PaneId, type PaneVisibility } from '@/lib/pane-layout'
 const diagnostics = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/app-log', () => ({ recordAppDiagnostic: diagnostics }))
 let layout: ReturnType<typeof usePaneLayout>
@@ -194,4 +194,65 @@ it('scroll boundaries work without a pane provider and forward callback refs to 
   expect(node.className).toContain('overscroll-y-none')
   view.unmount()
   expect(ref.mock.calls.at(-1)?.[0]).toBeNull()
+})
+
+// Issue #354: a closed but available pane leaves a strip in its place to reopen it.
+describe('closed pane strip (Issue #354)', () => {
+  const strip = (id: PaneId) => document.querySelector(`[data-pane-strip="${id}"]`) as HTMLButtonElement | null
+  it.each(PANE_IDS)('closing %s leaves a labelled strip that reopens at the previous width and logs open', id => {
+    render(<PaneLayoutProvider><Harness id={id} /></PaneLayoutProvider>)
+    fireEvent.keyDown(handle(), { key: 'Home' })
+    const before = width()
+    expect(strip(id)).toBeNull()
+    fireEvent.click(screen.getByTitle('toggle'))
+    expect(strip(id)?.getAttribute('aria-label')).toBe(PANE_DEFINITIONS[id].openLabel)
+    expect(strip(id)?.title).toBe(PANE_DEFINITIONS[id].openLabel)
+    diagnostics.mockClear()
+    fireEvent.click(strip(id)!)
+    expect(strip(id)).toBeNull()
+    expect(width()).toBe(before)
+    expect(diagnostics).toHaveBeenCalledWith({ event: 'pane_layout', pane_id: id, pane_mode: 'desktop', pane_action: 'open' })
+  })
+  it('strips are buttons, so keyboard focus plus Enter/Space reopens', () => {
+    render(<PaneLayoutProvider><Harness id="project-tree" /></PaneLayoutProvider>)
+    fireEvent.click(screen.getByTitle('toggle'))
+    expect(strip('project-tree')?.tagName).toBe('BUTTON')
+    expect(strip('project-tree')?.type).toBe('button')
+    expect(strip('project-tree')?.tabIndex).toBe(0)
+  })
+  it('an empty frame still leaves the strip; unavailable panes (e.g. minutes during a meeting) leave none', () => {
+    const view = render(<PaneLayoutProvider><Harness id="minutes-list" mounted={false} /><PaneFrame paneId="minutes-list" /></PaneLayoutProvider>)
+    act(() => layout.setOpen('minutes-list', false))
+    expect(strip('minutes-list')).not.toBeNull()
+    view.rerender(<PaneLayoutProvider><Harness id="minutes-list" mounted={false} available={false} /><PaneFrame paneId="minutes-list" /></PaneLayoutProvider>)
+    expect(strip('minutes-list')).toBeNull()
+    expect(layout.strip['minutes-list']).toBe(false)
+  })
+  it('mobile width shows no strip', () => {
+    let change = () => {}
+    vi.spyOn(window, 'matchMedia').mockImplementation(() => ({ matches: false, media: '', onchange: null, addListener() {}, removeListener() {}, addEventListener: (_type: string, callback: unknown) => { change = callback as () => void }, removeEventListener() {}, dispatchEvent: () => true }))
+    const originalWidth = window.innerWidth
+    render(<PaneLayoutProvider><Harness id="project-tree" /></PaneLayoutProvider>)
+    fireEvent.click(screen.getByTitle('toggle'))
+    expect(strip('project-tree')).not.toBeNull()
+    act(() => { Object.defineProperty(window, 'innerWidth', { configurable: true, value: 700 }); change() })
+    expect(strip('project-tree')).toBeNull()
+    act(() => { Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth }); change() })
+  })
+  const set = (ids: PaneId[]) => Object.fromEntries(PANE_IDS.map(id => [id, ids.includes(id)])) as PaneVisibility
+  it('layout counts strip widths and keeps the center at least PANE_BODY_MIN', () => {
+    const preferred = defaultPaneWidths()
+    const all = calculatePaneLayout(1280, preferred, set([]), set(['project-navigation', 'project-tree', 'session-list', 'minutes-list']))
+    expect(all.body).toBe(1280 - 4 * PANE_STRIP_WIDTH)
+    const some = calculatePaneLayout(1280, preferred, set(['project-navigation', 'session-list']), set(['project-tree']))
+    expect(some.body).toBe(1280 - preferred['project-navigation'] - preferred['session-list'] - PANE_STRIP_WIDTH)
+    expect(some.widths['project-tree']).toBe(0)
+    for (const container of [400, 760, 900]) {
+      const tight = calculatePaneLayout(container, { ...preferred, 'project-tree': 480 }, set(['project-navigation', 'project-tree']), set(['session-list']))
+      expect(tight.body).toBeGreaterThanOrEqual(PANE_BODY_MIN)
+      expect(tight.total - tight.body).toBe(tight.widths['project-navigation'] + tight.widths['project-tree'] + PANE_STRIP_WIDTH)
+    }
+    expect(paneMaximum('project-tree', 1000, preferred, set(['project-tree']), set(['project-navigation', 'session-list']))).toBe(Math.min(480, 1000 - 2 * PANE_STRIP_WIDTH - PANE_BODY_MIN))
+    expect(minimumCenterWidth(set([]), set(['project-navigation', 'project-tree', 'session-list']))).toBe(PANE_BODY_MIN + PANE_STRIP_WIDTH)
+  })
 })

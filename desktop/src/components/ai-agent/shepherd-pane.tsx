@@ -1003,8 +1003,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     if (!session) {
     return (
       <div className="flex h-full min-h-0 w-full">
-        {/* 議事録レール: 過去の議事録を新しい順で常設リスト表示 */}
-        {railOpen && (
+        {/* 議事録レール: 過去の議事録を新しい順で常設リスト表示。閉じている間は開き直す帯だけを残す（Issue #354） */}
+        {railOpen ? (
           <PaneFrame paneId="minutes-list" className="border-r border-border">
             <div className="isolate flex items-center gap-1 p-2">
               <Button
@@ -1071,15 +1071,12 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
               ) : null}
             </PaneViewport>
           </PaneFrame>
-        )}
+        ) : <PaneFrame paneId="minutes-list" />}
 
         {/* メイン領域: 取り込みビュー / 未議事録ビュー / 議事録ビュー / 会議コックピット（この順で優先） */}
         {importOpen ? (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
-              {!railOpen && (
-                <PaneToggle paneId="minutes-list" className="h-8 w-8 shrink-0" title={uiT("議事録リストを開く")} />
-              )}
               <Button variant="ghost" size="icon-sm" onClick={closeImport} aria-label={uiT("会議コックピットに戻る")}>
                 <ArrowLeft className="size-4" />
               </Button>
@@ -1134,9 +1131,6 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
         ) : selectedRecording ? (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
-              {!railOpen && (
-                <PaneToggle paneId="minutes-list" className="h-8 w-8 shrink-0" title={uiT("議事録リストを開く")} />
-              )}
               <Button variant="ghost" size="icon-sm" onClick={() => setSelectedRecording(null)} aria-label={uiT("会議コックピットに戻る")}>
                 <ArrowLeft className="size-4" />
               </Button>
@@ -1202,9 +1196,6 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
         ) : (
           <ScrollViewport className="flex min-w-0 flex-1 flex-col px-4 py-4">
             <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
-              {!railOpen && (
-                <PaneToggle paneId="minutes-list" className="-mb-1 h-8 w-8 self-start" title={uiT("議事録リストを開く")} />
-              )}
               <div className="flex items-center gap-2">
                 <Avatar className="shrink-0 bg-transparent">
                   <AgentAvatarImage kind="meeting" />

@@ -1,24 +1,41 @@
 import type { ComponentProps } from 'react'
-import { PanelLeft, PanelLeftClose, PanelRight, PanelRightClose } from 'lucide-react'
+import { ChevronLeft, ChevronRight, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose } from 'lucide-react'
 import { usePaneLayout } from '@/hooks/pane-layout-provider'
-import { PANE_DEFINITIONS, type PaneId } from '@/lib/pane-layout'
+import { PANE_DEFINITIONS, PANE_STRIP_WIDTH, type PaneId } from '@/lib/pane-layout'
 import { cn } from '@/lib/utils'
 import { translate as uiT } from '@/lib/i18n'
 import { useUiTranslation } from '@/hooks/useUiTranslation'
 import { Button } from '@/components/ui/button'
 import { PaneResizeHandle } from '@/components/ui/pane-resize-handle'
 
-/** Shared column structure; content and its lifetime remain with the caller. */
+/**
+ * Shared column structure; content and its lifetime remain with the caller.
+ * A closed but available pane leaves a strip in its place, so callers that drop content while closed
+ * still render an empty PaneFrame (Issue #354).
+ */
 export function PaneFrame({ paneId, children, className, ...props }: ComponentProps<'div'> & { paneId: PaneId }) {
-  const { widths, visible } = usePaneLayout()
+  const { widths, visible, strip } = usePaneLayout()
   const right = PANE_DEFINITIONS[paneId].side === 'right'
   return <>
+    {strip[paneId] && <PaneStrip paneId={paneId} />}
     {visible[paneId] && right && <PaneResizeHandle paneId={paneId} />}
     <div {...props} id={`pane-${paneId}`} data-pane={paneId} style={{ ...props.style, width: widths[paneId], display: visible[paneId] ? undefined : "none" }} className={cn('flex min-h-0 shrink-0 flex-col overflow-hidden', className)}>
       {children}
     </div>
     {visible[paneId] && !right && <PaneResizeHandle paneId={paneId} />}
   </>
+}
+/** Reopens a closed pane at its previous width; recorded as `open` rather than `toggle`. */
+function PaneStrip({ paneId }: { paneId: PaneId }) {
+  useUiTranslation()
+  const { setOpen } = usePaneLayout()
+  const right = PANE_DEFINITIONS[paneId].side === 'right'
+  const label = uiT(PANE_DEFINITIONS[paneId].openLabel)
+  const Icon = right ? ChevronLeft : ChevronRight
+  return <button type="button" data-pane-strip={paneId} title={label} aria-label={label} aria-expanded={false} onClick={() => setOpen(paneId, true)} style={{ width: PANE_STRIP_WIDTH }}
+    className={cn('group flex shrink-0 cursor-pointer justify-center border-sidebar-border bg-sidebar pt-5 text-muted-foreground/50 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', right ? 'border-l' : 'border-r')}>
+    <Icon className="size-3" />
+  </button>
 }
 /** A display boundary, independent of pane width/state and chat following. Ref targets the scroll DOM. */
 export function ScrollViewport({ as: Tag = 'div', axis = 'y', className, ...props }: ComponentProps<'div'> & { as?: 'div' | 'nav'; axis?: 'x' | 'y' | 'both' }) {

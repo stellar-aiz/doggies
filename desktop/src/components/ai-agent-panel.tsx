@@ -1,6 +1,6 @@
 import { ChatAttachmentDropZone } from "@/components/ai-agent/chat-attachment-drop-zone"
 import { usePaneLayout, usePaneAvailability } from "@/hooks/pane-layout-provider"
-import { PaneToggle, ScrollViewport } from "@/components/ui/pane"
+import { PaneFrame, ScrollViewport } from "@/components/ui/pane"
 import { translate as uiT } from "@/lib/i18n"
 import { uiMessage } from "@/lib/ui-message"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
@@ -1134,14 +1134,6 @@ export function AiAgentPanel() {
         onConfirm={() => requestDelete(deleteTarget.project, deleteTarget.id, true)} />}
       {/* エージェント切り替えトグル */}
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
-        {/* 会話リスト再展開アイコン。折りたたみ中だけ表示する。
-            専用ペインは会話リストを持たないので出さない。 */}
-        {(isThreadsChat || agent === "plan") && !chatListOpen && (
-          <PaneToggle paneId="session-list"
-            className="hidden h-8 w-8 shrink-0 md:inline-flex"
-            title={uiT("会話一覧を開く")}
-          />
-        )}
         <Tabs
           value={agent}
           onValueChange={(v) => onAgentTab(v as WorkspaceAgentKind)}
@@ -1172,7 +1164,8 @@ export function AiAgentPanel() {
           会話リストは折りたたみ可能（#1047） */}
       <div className={cn("min-h-0 flex-1", isThreadsChat ? "flex" : "hidden")}>
         {/* 会話リスト（選択中エージェントの会話のみ）。折りたたみ可能（#1047） */}
-        {chatListOpen && (
+        {/* 閉じている間は一覧を描かず、開き直す帯だけを残す（Issue #354） */}
+        {chatListOpen ? (
           <ChatList createLabel={uiT("新しい会話")} onCreate={newChat} toggleTitle={uiT("会話一覧を閉じる")}>
             {agent === "work" && projectKey && historyByProject[projectKey] !== "loaded" &&
               !(historyByProject[projectKey] === "empty" && chats.some((s) => s.chatKey)) && (
@@ -1194,7 +1187,7 @@ export function AiAgentPanel() {
               </ChatGroup>
             ))}
           </ChatList>
-        )}
+        ) : <PaneFrame paneId="session-list" />}
 
         {/* チャット */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">

@@ -1,10 +1,10 @@
 /** Desktop's four pane definitions and two-level width constraints. No host/UI imports. */
 export const PANE_DEFINITIONS = {
-  'project-navigation': { initial: 256, min: 160, max: 400, side: 'left', label: 'プロジェクト一覧', scroll: 'navigation', defaultOpen: true },
-  'project-tree': { initial: 288, min: 200, max: 480, side: 'right', label: 'プロジェクトツリー', scroll: 'natural', defaultOpen: true },
+  'project-navigation': { initial: 256, min: 160, max: 400, side: 'left', label: 'プロジェクト一覧', openLabel: 'プロジェクト一覧を開く', scroll: 'navigation', defaultOpen: true },
+  'project-tree': { initial: 288, min: 200, max: 480, side: 'right', label: 'プロジェクトツリー', openLabel: 'プロジェクトツリーを開く', scroll: 'natural', defaultOpen: true },
   // 'session-list' は配置の保存（localStorage）の鍵なので、会話の名前を chat にした後も変えない（#3461）。
-  'session-list': { initial: 224, min: 160, max: 400, side: 'left', label: '会話一覧', scroll: 'natural', defaultOpen: true },
-  'minutes-list': { initial: 224, min: 160, max: 400, side: 'left', label: '議事録・記録一覧', scroll: 'natural', defaultOpen: true },
+  'session-list': { initial: 224, min: 160, max: 400, side: 'left', label: '会話一覧', openLabel: '会話一覧を開く', scroll: 'natural', defaultOpen: true },
+  'minutes-list': { initial: 224, min: 160, max: 400, side: 'left', label: '議事録・記録一覧', openLabel: '議事録・記録一覧を開く', scroll: 'natural', defaultOpen: true },
 } as const
 export type PaneId = keyof typeof PANE_DEFINITIONS
 export type PaneWidths = Record<PaneId, number>
@@ -14,6 +14,10 @@ export const PANE_STORAGE_KEY = 'doggies.pane-layout.v1'
 /** Pointer hit width only: handles overlap pane edges and occupy no layout space. */
 export const PANE_HANDLE_WIDTH = 6
 export const PANE_BODY_MIN = 360
+/** A closed but available pane leaves this strip in its place (Issue #354); it occupies layout space. */
+export const PANE_STRIP_WIDTH = 16
+const NO_STRIPS = Object.fromEntries(PANE_IDS.map(id => [id, false])) as PaneVisibility
+const stripWidth = (strips: PaneVisibility, except?: PaneId) => PANE_IDS.filter(id => id !== except && strips[id]).length * PANE_STRIP_WIDTH
 export const PANE_MOBILE_BREAKPOINT = 768
 export const defaultPaneWidths = (): PaneWidths => Object.fromEntries(PANE_IDS.map(id => [id, PANE_DEFINITIONS[id].initial])) as PaneWidths
 export const defaultPaneOpen = (): PaneVisibility => Object.fromEntries(PANE_IDS.map(id => [id, PANE_DEFINITIONS[id].defaultOpen])) as PaneVisibility
@@ -41,22 +45,23 @@ export function serializePaneWidths(widths: PaneWidths): string {
   return JSON.stringify({ version: 1, widths: Object.fromEntries(PANE_IDS.map(id => [id, clampPaneWidth(id, widths[id])])) })
 }
 /** Reserve the active inner rail before shrinking tree, navigation, then that rail. */
-export function calculatePaneLayout(container: number, preferred: PaneWidths, visible: PaneVisibility) {
+export function calculatePaneLayout(container: number, preferred: PaneWidths, visible: PaneVisibility, strips: PaneVisibility = NO_STRIPS) {
   const widths = { ...preferred }
   for (const id of PANE_IDS) widths[id] = visible[id] ? clampPaneWidth(id, preferred[id]) : 0
-  let deficit = Math.max(0, PANE_BODY_MIN + Object.values(widths).reduce((a, b) => a + b, 0) - container)
+  const reserved = PANE_BODY_MIN + stripWidth(strips)
+  let deficit = Math.max(0, reserved + Object.values(widths).reduce((a, b) => a + b, 0) - container)
   for (const id of ['project-tree', 'project-navigation', 'session-list', 'minutes-list'] as PaneId[]) {
     if (!visible[id]) continue
     const reduction = Math.min(deficit, widths[id] - PANE_DEFINITIONS[id].min)
     widths[id] -= reduction
     deficit -= reduction
   }
-  const occupied = Object.values(widths).reduce((a, b) => a + b, 0)
+  const occupied = Object.values(widths).reduce((a, b) => a + b, 0) + stripWidth(strips)
   return { widths, body: Math.max(PANE_BODY_MIN, container - occupied), total: Math.max(container, occupied + PANE_BODY_MIN) }
 }
 /** Limits use displayed neighbours; changing this pane never pushes another pane. */
-export function paneMaximum(id: PaneId, container: number, widths: PaneWidths, visible: PaneVisibility): number {
-  const others = PANE_IDS.filter(other => other !== id && visible[other]).reduce((sum, other) => sum + widths[other], 0)
+export function paneMaximum(id: PaneId, container: number, widths: PaneWidths, visible: PaneVisibility, strips: PaneVisibility = NO_STRIPS): number {
+  const others = PANE_IDS.filter(other => other !== id && visible[other]).reduce((sum, other) => sum + widths[other], 0) + stripWidth(strips, id)
   return Math.max(PANE_DEFINITIONS[id].min, Math.min(PANE_DEFINITIONS[id].max, container - others - PANE_BODY_MIN))
 }
 export function paneKeyboardWidth(id: PaneId, key: string, shift: boolean, width: number, maximum: number): number | null {
@@ -72,8 +77,9 @@ export function keyboardWidth(definition: { initial: number; min: number; side: 
   return Math.max(definition.min, Math.min(maximum, width + direction * (shift ? 40 : 10)))
 }
 
-export function minimumCenterWidth(visible: PaneVisibility): number {
-  return PANE_BODY_MIN + (['session-list', 'minutes-list'] as PaneId[]).reduce((sum, id) => sum + (visible[id] ? PANE_DEFINITIONS[id].min : 0), 0)
+/** Only the inner rails sit inside the center column; navigation and tree strips sit outside it. */
+export function minimumCenterWidth(visible: PaneVisibility, strips: PaneVisibility = NO_STRIPS): number {
+  return PANE_BODY_MIN + (['session-list', 'minutes-list'] as PaneId[]).reduce((sum, id) => sum + (visible[id] ? PANE_DEFINITIONS[id].min : strips[id] ? PANE_STRIP_WIDTH : 0), 0)
 }
 
 /**

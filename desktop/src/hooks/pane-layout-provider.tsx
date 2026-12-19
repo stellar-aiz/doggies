@@ -22,10 +22,12 @@ function usePaneLayoutState() {
   const [container, setContainer] = useState(1280)
   const [drag, setDrag] = useState<{ id: PaneId; before: PaneWidths; fixed: PaneWidths } | null>(null)
   const visible = useMemo(() => Object.fromEntries(PANE_IDS.map(id => [id, !isMobile && opened[id] && available[id]])) as PaneVisibility, [isMobile, opened, available])
-  const calculated = useMemo(() => calculatePaneLayout(container, preferred, visible), [container, preferred, visible])
+  // Available but closed: the pane leaves a strip in its place (Issue #354).
+  const strip = useMemo(() => Object.fromEntries(PANE_IDS.map(id => [id, !isMobile && !opened[id] && available[id]])) as PaneVisibility, [isMobile, opened, available])
+  const calculated = useMemo(() => calculatePaneLayout(container, preferred, visible, strip), [container, preferred, visible, strip])
   // Freeze neighbouring displayed widths throughout a pointer transaction.
-  const widths = drag ? { ...drag.fixed, [drag.id]: Math.min(preferred[drag.id], paneMaximum(drag.id, container, drag.fixed, visible)) } : calculated.widths
-  const maximum = (id: PaneId) => paneMaximum(id, container, widths, visible)
+  const widths = drag ? { ...drag.fixed, [drag.id]: Math.min(preferred[drag.id], paneMaximum(drag.id, container, drag.fixed, visible, strip)) } : calculated.widths
+  const maximum = (id: PaneId) => paneMaximum(id, container, widths, visible, strip)
   const write = useCallback((next: PaneWidths) => {
     preferredRef.current = next
     setPreferred(next)
@@ -62,7 +64,7 @@ function usePaneLayoutState() {
     if (drag) return
     for (const id of PANE_IDS) recordAppDiagnostic({ event: 'pane_layout', pane_id: id, pane_action: calculated.widths[id] && calculated.widths[id] !== preferred[id] ? 'clamp' : 'visibility', visible: visible[id], width: calculated.widths[id], preferred_width: preferred[id], container_width: Math.round(container) })
   }, [visible, calculated.widths, preferred, container, drag])
-  return { preferred, opened, visible, mobileOpen, setMobileOpen, isMobile, setContainer, widths, maximum, setWidth, begin, finish, setOpen, availability }
+  return { preferred, opened, visible, strip, mobileOpen, setMobileOpen, isMobile, setContainer, widths, maximum, setWidth, begin, finish, setOpen, availability }
 }
 export function PaneLayoutProvider({ children }: { children: ReactNode }) {
   const value = usePaneLayoutState()
