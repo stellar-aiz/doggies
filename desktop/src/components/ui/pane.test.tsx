@@ -228,6 +228,21 @@ describe('closed pane strip (Issue #354)', () => {
     expect(strip('minutes-list')).toBeNull()
     expect(layout.strip['minutes-list']).toBe(false)
   })
+  it('PaneFrame drops content of a closed "drop" pane and keeps a closed "keep" pane mounted', () => {
+    const view = render(<PaneLayoutProvider><Harness id="project-tree" /></PaneLayoutProvider>)
+    expect(PANE_DEFINITIONS['project-tree'].whileClosed).toBe('drop')
+    fireEvent.click(screen.getByTitle('toggle'))
+    expect(screen.queryByText('long content')).toBeNull()
+    expect(strip('project-tree')).not.toBeNull()
+    fireEvent.click(strip('project-tree')!)
+    expect(screen.getByText('long content')).toBeTruthy()
+    view.unmount()
+    render(<PaneLayoutProvider><Harness id="project-navigation" /></PaneLayoutProvider>)
+    expect(PANE_DEFINITIONS['project-navigation'].whileClosed).toBe('keep')
+    const node = document.querySelector('[data-pane-viewport="project-navigation"]')
+    fireEvent.click(screen.getByTitle('toggle'))
+    expect(document.querySelector('[data-pane-viewport="project-navigation"]')).toBe(node)
+  })
   it('mobile width shows no strip', () => {
     let change = () => {}
     vi.spyOn(window, 'matchMedia').mockImplementation(() => ({ matches: false, media: '', onchange: null, addListener() {}, removeListener() {}, addEventListener: (_type: string, callback: unknown) => { change = callback as () => void }, removeEventListener() {}, dispatchEvent: () => true }))

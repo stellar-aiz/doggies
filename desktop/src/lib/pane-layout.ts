@@ -1,10 +1,14 @@
-/** Desktop's four pane definitions and two-level width constraints. No host/UI imports. */
+/**
+ * Desktop's four pane definitions and two-level width constraints. No host/UI imports.
+ * `whileClosed`: whether PaneFrame keeps the content mounted (hidden) while the pane is closed, or drops it
+ * (Issue #354). Only the project list keeps it; the others do not read or render while closed.
+ */
 export const PANE_DEFINITIONS = {
-  'project-navigation': { initial: 256, min: 160, max: 400, side: 'left', label: 'プロジェクト一覧', openLabel: 'プロジェクト一覧を開く', scroll: 'navigation', defaultOpen: true },
-  'project-tree': { initial: 288, min: 200, max: 480, side: 'right', label: 'プロジェクトツリー', openLabel: 'プロジェクトツリーを開く', scroll: 'natural', defaultOpen: true },
+  'project-navigation': { initial: 256, min: 160, max: 400, side: 'left', label: 'プロジェクト一覧', openLabel: 'プロジェクト一覧を開く', scroll: 'navigation', defaultOpen: true, whileClosed: 'keep' },
+  'project-tree': { initial: 288, min: 200, max: 480, side: 'right', label: 'プロジェクトツリー', openLabel: 'プロジェクトツリーを開く', scroll: 'natural', defaultOpen: true, whileClosed: 'drop' },
   // 'session-list' は配置の保存（localStorage）の鍵なので、会話の名前を chat にした後も変えない（#3461）。
-  'session-list': { initial: 224, min: 160, max: 400, side: 'left', label: '会話一覧', openLabel: '会話一覧を開く', scroll: 'natural', defaultOpen: true },
-  'minutes-list': { initial: 224, min: 160, max: 400, side: 'left', label: '議事録・記録一覧', openLabel: '議事録・記録一覧を開く', scroll: 'natural', defaultOpen: true },
+  'session-list': { initial: 224, min: 160, max: 400, side: 'left', label: '会話一覧', openLabel: '会話一覧を開く', scroll: 'natural', defaultOpen: true, whileClosed: 'drop' },
+  'minutes-list': { initial: 224, min: 160, max: 400, side: 'left', label: '議事録・記録一覧', openLabel: '議事録・記録一覧を開く', scroll: 'natural', defaultOpen: true, whileClosed: 'drop' },
 } as const
 export type PaneId = keyof typeof PANE_DEFINITIONS
 export type PaneWidths = Record<PaneId, number>

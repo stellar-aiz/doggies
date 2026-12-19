@@ -2,7 +2,6 @@ import { PaneLayoutProvider } from "@/hooks/pane-layout-provider"
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
-import { useEffect } from "react"
 
 vi.mock("@/components/app-sidebar", async () => {
   const { useSidebar } = await vi.importActual<typeof import("@/components/ui/sidebar")>(
@@ -33,14 +32,16 @@ vi.mock("@/lib/roster", async (importOriginal) => ({
   runRosterImport: roster.run,
   rememberedRosterDir: roster.remembered,
 }))
-// ツリーの描画回数と最後の props を見る（Issue #354 の AC-10: 閉じている間に読み直さない）。
-const tree = vi.hoisted(() => ({ renders: [] as Array<{ refreshSignal?: number; onClose: () => void }> }))
-vi.mock("@/components/project-tree", () => ({
-  ProjectTree: (props: { refreshSignal?: number; onClose: () => void }) => { tree.renders.push(props); return null },
-}))
+// ツリーの中身は差し替え、枠（閉じると帯を残す PaneFrame）だけを本物にする。閉じている間に読み直さないこと
+// （Issue #354 の AC-10）は project-tree.test で本物のツリーを使って確かめる。
+const tree = vi.hoisted(() => ({ renders: [] as Array<{ onClose: () => void }> }))
+vi.mock("@/components/project-tree", async () => {
+  const { PaneFrame } = await vi.importActual<typeof import("@/components/ui/pane")>("@/components/ui/pane")
+  return { ProjectTree: (props: { onClose: () => void }) => { tree.renders.push(props); return <PaneFrame paneId="project-tree" /> } }
+})
 vi.mock("@/components/project-missing-notice", () => ({ ProjectMissingNotice: () => null }))
 
-import { Layout as LayoutRaw, useSelectedPaths } from "./layout"
+import { Layout as LayoutRaw } from "./layout"
 const Layout = (props: import("react").ComponentProps<typeof LayoutRaw>) => <PaneLayoutProvider><LayoutRaw {...props} /></PaneLayoutProvider>
 
 const mobile = vi.hoisted(() => ({ on: false }))
@@ -75,23 +76,6 @@ describe("Layout sidebar toggle（#1920 → Issue #354）", () => {
     expect(treeStrip.getAttribute("aria-label")).toBe("プロジェクトツリーを開く")
     fireEvent.click(treeStrip)
     expect(view.container.querySelector('[data-pane-strip="project-tree"]')).toBeNull()
-  })
-
-  it("[AC-10] ツリーを閉じている間は、読み直しの合図を上げてもツリーを描かない（読み取りが起きない）", () => {
-    const signal = { refresh: () => {} }
-    function Refresher() {
-      const { refreshTree } = useSelectedPaths()
-      useEffect(() => { signal.refresh = refreshTree }, [refreshTree])
-      return null
-    }
-    const view = render(<Layout title="プロジェクト"><Refresher /></Layout>)
-    act(() => tree.renders.at(-1)!.onClose())
-    const count = tree.renders.length
-    act(() => signal.refresh())
-    act(() => signal.refresh())
-    expect(tree.renders.length).toBe(count)
-    fireEvent.click(view.container.querySelector('[data-pane-strip="project-tree"]') as HTMLElement)
-    expect(tree.renders.at(-1)!.refreshSignal).toBe(2)
   })
 
   it("[AC-6] モバイル幅では、閉じた案件一覧をヘッダーから開く（帯は出さない）", () => {

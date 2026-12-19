@@ -1,10 +1,11 @@
-import { PaneLayoutProvider } from "@/hooks/pane-layout-provider"
+import { PaneLayoutProvider, usePaneLayout } from "@/hooks/pane-layout-provider"
 // @vitest-environment jsdom
 // #1243: 右ペインツリーのフォルダ行に「Finder / Explorer で開く」ボタンを足した回帰を守る。
 // ① フォルダ行にはボタンが出て、クリックするとプロジェクトと行の絶対パスで openFolderContents を呼ぶ（#3184 でフォルダの中身を開く）
 // ② ファイル行にはボタンを出さない（本 Issue のスコープはフォルダのみ）
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { useEffect } from "react"
 import type { TreeNode } from "@/lib/tree"
 
 const { listTreeMock, listProjectDirMock, recordTreeTimingMock, DirListErrorMock, openFolderContentsMock, focusState, onFocusChangedMock } = vi.hoisted(() => {
@@ -373,6 +374,30 @@ describe("ProjectTree の再取得（#1334・#1656）", () => {
     expect(screen.queryByText("読み込み中…")).toBeNull()
     fireEvent.click(screen.getByText("9_Closed"))
     await screen.findByText("c.md")
+  })
+
+  it("[AC-10] ツリーを閉じている間は、読み直しの合図が変わっても読み取らず、開き直すと読む（Issue #354）", async () => {
+    serveTree(TREE)
+    let close = () => {}
+    let reopen = () => {}
+    function Controls() {
+      const { setOpen } = usePaneLayout()
+      useEffect(() => { close = () => setOpen("project-tree", false); reopen = () => setOpen("project-tree", true) }, [setOpen])
+      return null
+    }
+    const tree = (signal: number) => <PaneLayoutProvider><Controls /><PaneTestProjectTree project={PROJECT} refreshSignal={signal} onClose={() => {}} /></PaneLayoutProvider>
+    const view = render(tree(0))
+    await screen.findByText("2_Data")
+    expect(rootCalls()).toBe(1)
+    act(() => close())
+    expect(document.querySelector('[data-pane-strip="project-tree"]')).not.toBeNull()
+    view.rerender(tree(1))
+    view.rerender(tree(2))
+    await act(async () => {})
+    expect(rootCalls()).toBe(1)
+    act(() => reopen())
+    await screen.findByText("2_Data")
+    expect(rootCalls()).toBe(2)
   })
 
   it("外からの読み直しの合図（refreshSignal）が変わると、表示を消さずに読み直す（#3258）", async () => {

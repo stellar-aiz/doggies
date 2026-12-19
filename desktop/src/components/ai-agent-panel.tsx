@@ -1,6 +1,6 @@
 import { ChatAttachmentDropZone } from "@/components/ai-agent/chat-attachment-drop-zone"
 import { usePaneLayout, usePaneAvailability } from "@/hooks/pane-layout-provider"
-import { PaneFrame, ScrollViewport } from "@/components/ui/pane"
+import { ScrollViewport } from "@/components/ui/pane"
 import { translate as uiT } from "@/lib/i18n"
 import { uiMessage } from "@/lib/ui-message"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
@@ -1164,9 +1164,8 @@ export function AiAgentPanel() {
           会話リストは折りたたみ可能（#1047） */}
       <div className={cn("min-h-0 flex-1", isThreadsChat ? "flex" : "hidden")}>
         {/* 会話リスト（選択中エージェントの会話のみ）。折りたたみ可能（#1047） */}
-        {/* 閉じている間は一覧を描かず、開き直す帯だけを残す（Issue #354） */}
-        {chatListOpen ? (
-          <ChatList createLabel={uiT("新しい会話")} onCreate={newChat} toggleTitle={uiT("会話一覧を閉じる")}>
+        {/* 閉じている間は一覧を描かず、開き直す帯だけを残す。決めるのは PaneFrame（Issue #354） */}
+        <ChatList createLabel={uiT("新しい会話")} onCreate={newChat} toggleTitle={uiT("会話一覧を閉じる")}>
             {agent === "work" && projectKey && historyByProject[projectKey] !== "loaded" &&
               !(historyByProject[projectKey] === "empty" && chats.some((s) => s.chatKey)) && (
               <p className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
@@ -1187,7 +1186,6 @@ export function AiAgentPanel() {
               </ChatGroup>
             ))}
           </ChatList>
-        ) : <PaneFrame paneId="session-list" />}
 
         {/* チャット */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">

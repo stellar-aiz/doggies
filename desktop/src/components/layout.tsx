@@ -1,6 +1,5 @@
 import { minimumCenterWidth } from "@/lib/pane-layout"
 import { usePaneLayout } from "@/hooks/pane-layout-provider"
-import { PaneFrame } from "@/components/ui/pane"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { createContext, useCallback, useContext, useMemo, useState } from "react"
@@ -89,7 +88,6 @@ export function Layout({ children, title, headerActions }: LayoutProps) {
   // 右のプロジェクトツリーは開閉できる。閉じるとその場所に残る帯から再度開ける（Issue #354）。
   const paneLayout = usePaneLayout()
   const { setOpen: setPaneOpen } = paneLayout
-  const treeOpen = paneLayout.opened["project-tree"]
   const setTreeOpen = useCallback((value: boolean) => setPaneOpen("project-tree", value), [setPaneOpen])
   // 右ツリーで選択中のパス。中央コンポーザの添付チップとして共有する。
   const [selectedPaths, setSelectedPaths] = useState<string[]>([])
@@ -163,13 +161,11 @@ export function Layout({ children, title, headerActions }: LayoutProps) {
             <div className={cn("flex min-h-0 flex-1 flex-col", activeProject?.missing && "hidden")}>{children}</div>
           </main>
         </SidebarInset>
-        {/* 右ペイン: プロジェクトツリー。SidebarInset の外でフルハイト配置する。閉じている間はツリーを描かず
-            （読み直しもしない）、開き直す帯だけを残す（Issue #354） */}
-        {treeOpen ? (
-          // missing のプロジェクトはツリーに渡さない（存在しないパスの list-tree は空を返し、
-          // 「空のプロジェクト」に見えてしまうため未選択と同じ表示に倒す・#1315）
-          <ProjectTree project={activeProject?.missing ? null : activeProject} refreshSignal={treeRefresh} onClose={() => setTreeOpen(false)} />
-        ) : <PaneFrame paneId="project-tree" />}
+        {/* 右ペイン: プロジェクトツリー。SidebarInset の外でフルハイト配置する。閉じている間はツリーの中身を
+            描かず（読み直しもしない）、開き直す帯だけを残す。決めるのは PaneFrame（Issue #354） */}
+        {/* missing のプロジェクトはツリーに渡さない（存在しないパスの list-tree は空を返し、
+            「空のプロジェクト」に見えてしまうため未選択と同じ表示に倒す・#1315） */}
+        <ProjectTree project={activeProject?.missing ? null : activeProject} refreshSignal={treeRefresh} onClose={() => setTreeOpen(false)} />
       </SidebarProvider>
      </SelectedPathsContext.Provider>
     </ActiveProjectContext.Provider>

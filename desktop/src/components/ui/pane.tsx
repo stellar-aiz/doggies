@@ -9,18 +9,19 @@ import { Button } from '@/components/ui/button'
 import { PaneResizeHandle } from '@/components/ui/pane-resize-handle'
 
 /**
- * Shared column structure; content and its lifetime remain with the caller.
- * A closed but available pane leaves a strip in its place, so callers that drop content while closed
- * still render an empty PaneFrame (Issue #354).
+ * Shared column structure. Callers always render it; content stays with the caller.
+ * A closed but available pane leaves a strip in its place, and the pane definition's `whileClosed` decides
+ * whether the content stays mounted (hidden) or is not rendered while closed (Issue #354).
  */
 export function PaneFrame({ paneId, children, className, ...props }: ComponentProps<'div'> & { paneId: PaneId }) {
-  const { widths, visible, strip } = usePaneLayout()
+  const { widths, visible, strip, opened } = usePaneLayout()
   const right = PANE_DEFINITIONS[paneId].side === 'right'
+  const mounted = opened[paneId] || PANE_DEFINITIONS[paneId].whileClosed === 'keep'
   return <>
     {strip[paneId] && <PaneStrip paneId={paneId} />}
     {visible[paneId] && right && <PaneResizeHandle paneId={paneId} />}
     <div {...props} id={`pane-${paneId}`} data-pane={paneId} style={{ ...props.style, width: widths[paneId], display: visible[paneId] ? undefined : "none" }} className={cn('flex min-h-0 shrink-0 flex-col overflow-hidden', className)}>
-      {children}
+      {mounted && children}
     </div>
     {visible[paneId] && !right && <PaneResizeHandle paneId={paneId} />}
   </>

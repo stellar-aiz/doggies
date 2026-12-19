@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- Standalone UAT entry point. */
 // 閉じたペインの場所に残る帯（Issue #354）を、本番の部品（PaneFrame / PaneToggle / Sidebar / ChatList）で確かめる検証用ページ。
 // LLM も案件の読み書きも使わない。会話一覧・議事録一覧の出し分けは本番と同じく usePaneAvailability で宣言し、
-// 閉じたら中身を描かずに空の PaneFrame（帯）だけを残す形も本番の呼び出し側と同じにしている。
+// 呼び出し側は開閉で分岐せずに常にペインを描き、閉じたときの中身の扱いと帯は PaneFrame が決める（本番と同じ）。
 //
 // 起動: npm run dev -- --port <endpoints.desktop_dev の port>
 // 画面: /uat/pane-strip.html?tab=husky|doberman|shepherd|meeting&theme=light|dark&lang=ja|en
@@ -68,27 +68,21 @@ function Workspace() {
         {TABS.map(([id, label]) => <button key={id} data-tab={id} aria-pressed={tab === id} className={tab === id ? 'font-semibold underline' : ''} onClick={() => setTab(id)}>{label}</button>)}
       </div>
       <div className="flex min-h-0 flex-1">
-        {sessionTab && (layout.opened['session-list']
-          ? <ChatList createLabel="新しい会話" onCreate={() => {}} toggleTitle="会話一覧を閉じる">
-              {Array.from({ length: 8 }, (_, i) => <ChatRow key={i} title={`会話 ${i + 1}`} selected={i === 0} running={false} onSelect={() => {}} />)}
-            </ChatList>
-          : <PaneFrame paneId="session-list" />)}
-        {tab === 'shepherd' && (layout.opened['minutes-list']
-          ? <PaneFrame paneId="minutes-list" className="border-r border-border">
-              <div className="flex items-center gap-1 p-2"><span className="flex-1 text-xs">議事録</span><PaneToggle paneId="minutes-list" className="h-8 w-8 shrink-0" title="議事録リストを折りたたむ" /></div>
-              <PaneViewport as="nav" paneId="minutes-list" className="px-2 pb-2">{rows('議事録')}</PaneViewport>
-            </PaneFrame>
-          : <PaneFrame paneId="minutes-list" />)}
+        {sessionTab && <ChatList createLabel="新しい会話" onCreate={() => {}} toggleTitle="会話一覧を閉じる">
+          {Array.from({ length: 8 }, (_, i) => <ChatRow key={i} title={`会話 ${i + 1}`} selected={i === 0} running={false} onSelect={() => {}} />)}
+        </ChatList>}
+        {tab === 'shepherd' && <PaneFrame paneId="minutes-list" className="border-r border-border">
+          <div className="flex items-center gap-1 p-2"><span className="flex-1 text-xs">議事録</span><PaneToggle paneId="minutes-list" className="h-8 w-8 shrink-0" title="議事録リストを折りたたむ" /></div>
+          <PaneViewport as="nav" paneId="minutes-list" className="px-2 pb-2">{rows('議事録')}</PaneViewport>
+        </PaneFrame>}
         <div className="min-w-0 flex-1 p-4 text-sm">中央（{TABS.find(([id]) => id === tab)![1]}）</div>
       </div>
       <Records />
     </SidebarInset>
-    {layout.opened['project-tree']
-      ? <PaneFrame paneId="project-tree" className="border-l border-sidebar-border bg-sidebar">
-          <div className="flex h-14 shrink-0 items-center justify-between border-b border-sidebar-border px-4"><span className="font-semibold">empty-chat-a</span><PaneToggle paneId="project-tree" className="h-8 w-8" title="ツリーを閉じる" /></div>
-          <PaneViewport paneId="project-tree" className="p-2">{rows('ファイル')}</PaneViewport>
-        </PaneFrame>
-      : <PaneFrame paneId="project-tree" />}
+    <PaneFrame paneId="project-tree" className="border-l border-sidebar-border bg-sidebar">
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-sidebar-border px-4"><span className="font-semibold">empty-chat-a</span><PaneToggle paneId="project-tree" className="h-8 w-8" title="ツリーを閉じる" /></div>
+      <PaneViewport paneId="project-tree" className="p-2">{rows('ファイル')}</PaneViewport>
+    </PaneFrame>
   </SidebarProvider>
 }
 
