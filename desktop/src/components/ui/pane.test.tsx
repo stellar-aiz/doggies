@@ -213,6 +213,17 @@ describe('closed pane strip (Issue #354)', () => {
     expect(width()).toBe(before)
     expect(diagnostics).toHaveBeenCalledWith({ event: 'pane_layout', pane_id: id, pane_mode: 'desktop', pane_action: 'open' })
   })
+  // Issue #359: the strip keeps the header toggle's closed-state icon at the same size, not a chevron.
+  it.each(PANE_IDS)('the %s strip is 40px and draws the closed-state toggle icon in a 32px frame', id => {
+    render(<PaneLayoutProvider><Harness id={id} /></PaneLayoutProvider>)
+    fireEvent.click(screen.getByTitle('toggle'))
+    expect(strip(id)?.style.width).toBe('40px')
+    const icon = strip(id)!.querySelector('svg')!
+    expect(icon.classList.contains(PANE_DEFINITIONS[id].side === 'right' ? 'lucide-panel-right' : 'lucide-panel-left')).toBe(true)
+    expect(icon.classList.contains('h-4')).toBe(true)
+    expect(icon.parentElement?.classList.contains('size-8')).toBe(true)
+    expect(strip(id)!.querySelector('[class*="lucide-chevron"]')).toBeNull()
+  })
   it('strips are buttons, so keyboard focus plus Enter/Space reopens', () => {
     render(<PaneLayoutProvider><Harness id="project-tree" /></PaneLayoutProvider>)
     fireEvent.click(screen.getByTitle('toggle'))

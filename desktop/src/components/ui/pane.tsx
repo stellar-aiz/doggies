@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react'
-import { ChevronLeft, ChevronRight, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose } from 'lucide-react'
+import { PanelLeft, PanelLeftClose, PanelRight, PanelRightClose } from 'lucide-react'
 import { usePaneLayout } from '@/hooks/pane-layout-provider'
 import { PANE_DEFINITIONS, PANE_STRIP_WIDTH, type PaneId } from '@/lib/pane-layout'
 import { cn } from '@/lib/utils'
@@ -32,12 +32,14 @@ function PaneStrip({ paneId }: { paneId: PaneId }) {
   const { setOpen } = usePaneLayout()
   const right = PANE_DEFINITIONS[paneId].side === 'right'
   const label = uiT(PANE_DEFINITIONS[paneId].openLabel)
-  const Icon = right ? ChevronLeft : ChevronRight
+  const Icon = paneToggleIcon(paneId, false)
   return <button type="button" data-pane-strip={paneId} title={label} aria-label={label} aria-expanded={false} onClick={() => setOpen(paneId, true)} style={{ width: PANE_STRIP_WIDTH }}
-    className={cn('group flex shrink-0 cursor-pointer justify-center border-sidebar-border bg-sidebar pt-5 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', right ? 'border-l' : 'border-r')}>
-    <Icon className="size-3.5" />
+    className={cn('group flex shrink-0 cursor-pointer justify-center border-sidebar-border bg-sidebar pt-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', right ? 'border-l' : 'border-r')}>
+    <span className="flex size-8 items-center justify-center rounded-md transition-colors group-hover:bg-accent group-hover:text-accent-foreground dark:group-hover:bg-accent/50"><Icon className="h-4 w-4" /></span>
   </button>
 }
+/** The header toggle and the closed strip draw the same icon, so closing a pane leaves the icon in place (Issue #359). */
+const paneToggleIcon = (paneId: PaneId, open: boolean) => PANE_DEFINITIONS[paneId].side === 'right' ? open ? PanelRightClose : PanelRight : open ? PanelLeftClose : PanelLeft
 /** A display boundary, independent of pane width/state and chat following. Ref targets the scroll DOM. */
 export function ScrollViewport({ as: Tag = 'div', axis = 'y', className, ...props }: ComponentProps<'div'> & { as?: 'div' | 'nav'; axis?: 'x' | 'y' | 'both' }) {
   return <Tag {...props} data-scroll-viewport={axis} className={cn('min-h-0 min-w-0 flex-1 overscroll-y-none', axis === 'both' ? 'overflow-auto' : axis === 'x' ? 'overflow-x-auto overflow-y-hidden' : 'overflow-x-hidden overflow-y-auto', className)} />
@@ -53,8 +55,7 @@ export function PaneToggle({ paneId, title, onClick, ...props }: ComponentProps<
   const layout = usePaneLayout()
   const mobileNavigation = paneId === 'project-navigation' && layout.isMobile
   const open = mobileNavigation ? layout.mobileOpen : layout.opened[paneId]
-  const right = PANE_DEFINITIONS[paneId].side === 'right'
-  const Icon = right ? open ? PanelRightClose : PanelRight : open ? PanelLeftClose : PanelLeft
+  const Icon = paneToggleIcon(paneId, open)
   const label = title ?? `${uiT(PANE_DEFINITIONS[paneId].label)} ${uiT('Toggle Sidebar')}`
   return <Button variant="ghost" size="icon" {...props} title={label} aria-label={label} aria-expanded={open} aria-controls={`pane-${paneId}`} onClick={event => {
     onClick?.(event)

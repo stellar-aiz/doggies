@@ -18,8 +18,11 @@ export const PANE_STORAGE_KEY = 'doggies.pane-layout.v1'
 /** Pointer hit width only: handles overlap pane edges and occupy no layout space. */
 export const PANE_HANDLE_WIDTH = 6
 export const PANE_BODY_MIN = 360
-/** A closed but available pane leaves this strip in its place (Issue #354); it occupies layout space. */
-export const PANE_STRIP_WIDTH = 16
+/**
+ * A closed but available pane leaves this strip in its place (Issue #354); it occupies layout space.
+ * Wide enough for the header's 32px toggle plus margins, so the same icon stays visible (Issue #359).
+ */
+export const PANE_STRIP_WIDTH = 40
 const stripWidth = (strips: PaneVisibility, except?: PaneId) => PANE_IDS.filter(id => id !== except && strips[id]).length * PANE_STRIP_WIDTH
 export const PANE_MOBILE_BREAKPOINT = 768
 export const defaultPaneWidths = (): PaneWidths => Object.fromEntries(PANE_IDS.map(id => [id, PANE_DEFINITIONS[id].initial])) as PaneWidths
