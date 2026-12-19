@@ -1024,3 +1024,201 @@ def test_os_refusal_becomes_a_named_reason_with_stage_entry_and_numbers(tmp_path
         "PermissionError",
     )
     assert {k: record[k] for k in ("errno", "winerror") if k in record} == number
+
+
+# ---------------------------------------------------------------------------
+# Issue #353: 実行ログの一括削除で、犬ごとの全件列挙を対象の数だけ繰り返さない
+# ---------------------------------------------------------------------------
+
+# 実機の記録（犬, 選んだ件数, 選ばなかった件数）。選ばなかったものは選んだものより新しい。
+_BULK = (("doberman", 58, 554), ("husky", 1, 236), ("memory", 359, 487), ("yorkie", 162, 20))
+_NOW = datetime(2026, 12, 19, 20, 0, 0)
+
+
+def _run(project: Path, dog: str, name: str, size: int = 0) -> Path:
+    folder = project / ".doggies/logs" / dog / name
+    folder.mkdir(parents=True)
+    if size:
+        (folder / "events.jsonl").write_bytes(b"x" * size)
+    return folder
+
+
+def _bulk_project(tmp_path: Path, factor: int = 1) -> tuple[Path, list[str]]:
+    """4 犬分のログ。580 件（factor 倍）を選ぶ。75 件は空、504 件は 1,310 バイト、1 件は 1,410 バイト。"""
+    project = tmp_path / "project"
+    selected: list[str] = []
+    for dog, chosen, others in _BULK:
+        for i in range(others):
+            _run(project, dog, f"{_ts(_NOW, 31, i)}-status")
+        for i in range(chosen * factor):
+            index = len(selected)
+            size = 0 if index < 75 else 1410 if index == 579 else 1310
+            name = f"{_ts(_NOW, 40, i)}-status"
+            _run(project, dog, name, size)
+            selected.append(f"r4:{dog}:{name}")
+    return project, selected
+
+
+def _count_listings(monkeypatch, project: Path) -> dict[str, int]:
+    """犬のフォルダ（``.doggies/logs/<dog>``）を全件列挙した回数。関数名に依らず列挙の入口で数える。"""
+    logs = (project / LOGS_DIR).resolve()
+    counts: dict[str, int] = {}
+    real_listdir, real_scandir = os.listdir, os.scandir
+
+    def note(path) -> None:
+        if isinstance(path, (str, os.PathLike)) and Path(path).resolve().parent == logs:
+            counts[Path(path).name] = counts.get(Path(path).name, 0) + 1
+
+    def listdir(path="."):
+        note(path)
+        return real_listdir(path)
+
+    def scandir(path="."):
+        note(path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    monkeypatch.setattr(os, "scandir", scandir)
+    return counts
+
+
+def _run_events(project: Path, log: RunLog) -> list[dict]:
+    text = (project / ".doggies/logs/doberman" / log.run_id / "events.jsonl").read_text(encoding="utf-8")
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def _apply(project: Path, ids: list[str]) -> dict:
+    with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
+        return groom.apply(project, tuple(ids), log=log, now=_NOW)
+
+
+@pytest.mark.parametrize("factor", [1, 2])
+def test_bulk_log_delete_lists_each_dog_once(tmp_path, monkeypatch, factor):
+    """Issue #353 AC-1: 外部の変更が無ければ、選んだ件数によらず犬ごとの全件列挙は 1 回。"""
+    project, ids = _bulk_project(tmp_path, factor)
+    counts = _count_listings(monkeypatch, project)
+    report = _apply(project, ids)
+    assert [item["id"] for item in report["deleted"]] == ids
+    assert report["kept"] == [] and report["failed"] == []
+    if factor == 1:
+        assert len(ids) == 580 and report["freed_bytes"] == 661_650
+    assert counts == {dog: 1 for dog, _, _ in _BULK}
+    assert report["logs_listed"] == len(_BULK)
+    for dog, _, others in _BULK:
+        assert len(list((project / ".doggies/logs" / dog).iterdir())) == others + (1 if dog == "doberman" else 0)
+
+
+def test_bulk_log_delete_keeps_protected_and_unselected(tmp_path):
+    """Issue #353 AC-2: 最新 20 件・日齢不足・今回の実行・リンク・重複・未選択が混ざっても、適格な id だけ 1 回消す。"""
+    project = tmp_path / "project"
+    newest = [_run(project, "husky", f"{_ts(_NOW, 31, i)}-status").name for i in range(20)]
+    young = _run(project, "husky", f"{_ts(_NOW, 5)}-status").name  # 新しい 20 件の先頭に入り、日齢も足りない
+    old = [_run(project, "husky", f"{_ts(_NOW, 40, i)}-status", 100 + i).name for i in range(6)]
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("外", encoding="utf-8")
+    link = f"{_ts(_NOW, 40, 3)}-link"
+    make_dir_link(project / ".doggies/logs/husky" / link, outside)
+    with RunLog(cwd=project, dog="doberman", run_kind="groom") as log:
+        current = f"r4:doberman:{log.run_id}"
+        ids = (
+            f"r4:husky:{old[0]}",
+            f"r4:husky:{newest[0]}",
+            f"r4:husky:{young}",
+            f"r4:husky:{old[1]}",
+            f"r4:husky:{link}",
+            f"r4:husky:{old[0]}",
+            current,
+            f"r4:husky:{old[2]}",
+        )
+        report = groom.apply(project, ids, log=log, now=_NOW)
+    events = _run_events(project, log)
+    deleted = [f"r4:husky:{name}" for name in (old[0], old[1], old[2])]
+    assert [item["id"] for item in report["deleted"]] == deleted
+    assert report["freed_bytes"] == 100 + 101 + 102
+    assert {item["id"]: item["reason"] for item in report["kept"]} == {
+        f"r4:husky:{newest[0]}": "within_newest",
+        f"r4:husky:{young}": "within_newest",
+        f"r4:husky:{link}": "missing",
+        current: "missing",
+    }
+    assert [e["payload"]["id"] for e in events if e["event"] == "groom_deleted"] == deleted
+    assert len([e for e in events if e["event"] == "groom_kept"]) == 4
+    husky = project / ".doggies/logs/husky"
+    assert all((husky / name).is_dir() for name in (*newest, young, *old[3:]))
+    assert (outside / "keep.txt").is_file()
+
+
+def _change_after_first_delete(monkeypatch, change) -> None:
+    real = groom._delete
+    calls = []
+
+    def delete(*args, **kwargs):
+        size = real(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == 1:
+            change()
+        return size
+
+    monkeypatch.setattr(groom, "_delete", delete)
+
+
+def test_newest_removed_elsewhere_between_deletes_protects_the_next(tmp_path, monkeypatch):
+    """Issue #353 AC-3: 連続削除の途中で上位のログが外で消え、次の対象が新しい 20 件に入ったら消さない。"""
+    project = tmp_path / "project"
+    newest = [_run(project, "husky", f"{_ts(_NOW, 31, i)}-status").name for i in range(20)]
+    first, second = (_run(project, "husky", f"{_ts(_NOW, 40, i)}-status").name for i in range(2))
+    _change_after_first_delete(monkeypatch, lambda: (project / ".doggies/logs/husky" / newest[5]).rmdir())
+    report = _apply(project, [f"r4:husky:{second}", f"r4:husky:{first}"])
+    assert [item["id"] for item in report["deleted"]] == [f"r4:husky:{second}"]
+    assert report["kept"] == [{"id": f"r4:husky:{first}", "rule": 4, "reason": "within_newest"}]
+    assert (project / ".doggies/logs/husky" / first).is_dir()
+    assert report["logs_listed"] == 2  # 初回と、上位が消えて言えなくなったときの 2 回
+
+
+def test_target_turned_into_a_link_between_deletes_is_not_followed(tmp_path, monkeypatch):
+    """Issue #353 AC-3: 連続削除の途中で次の対象がリンクに変わったら、消さずリンク先も変えない。"""
+    project = tmp_path / "project"
+    for i in range(20):
+        _run(project, "husky", f"{_ts(_NOW, 31, i)}-status")
+    first, second = (_run(project, "husky", f"{_ts(_NOW, 40, i)}-status").name for i in range(2))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("外", encoding="utf-8")
+    target = project / ".doggies/logs/husky" / second
+
+    def relink() -> None:
+        target.rmdir()
+        make_dir_link(target, outside)
+
+    _change_after_first_delete(monkeypatch, relink)
+    report = _apply(project, [f"r4:husky:{first}", f"r4:husky:{second}"])
+    assert [item["id"] for item in report["deleted"]] == [f"r4:husky:{first}"]
+    assert report["kept"] == [{"id": f"r4:husky:{second}", "rule": 4, "reason": "missing"}]
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "外"
+
+
+def test_case_variant_id_never_slips_past_the_newest_20(tmp_path):
+    """Issue #353 AC-5: 実名と大文字小文字だけ違う id は、名前順で 20 件の外に見えても消さない。"""
+    project = tmp_path / "project"
+    for i in range(19):
+        _run(project, "husky", f"{_ts(_NOW, 31, i)}-status")
+    twentieth = _run(project, "husky", f"{_ts(_NOW, 32)}-ok").name
+    older = _run(project, "husky", f"{_ts(_NOW, 40)}-status").name
+    variant = twentieth.replace("-ok", "-OK")
+    report = _apply(project, [f"r4:husky:{older}", f"r4:husky:{variant}"])
+    assert [item["id"] for item in report["deleted"]] == [f"r4:husky:{older}"]
+    assert report["kept"] == [{"id": f"r4:husky:{variant}", "rule": 4, "reason": "missing"}]
+    assert (project / ".doggies/logs/husky" / twentieth).is_dir()
+
+
+def test_doctor_reads_how_many_times_logs_were_listed(tmp_path):
+    """Issue #353: 全件を数えた回数は RunLog の groom_applied にだけ残し、標準出力の形は変えない。"""
+    project = tmp_path / "project"
+    for i in range(20):
+        _run(project, "husky", f"{_ts(_NOW, 31, i)}-status")
+    old = [_run(project, "husky", f"{_ts(_NOW, 40, i)}-status").name for i in range(3)]
+    code, report = _groom(project, *(f"r4:husky:{name}" for name in old))
+    assert code == 0 and len(report["deleted"]) == 3 and "logs_listed" not in report
+    applied = [e["payload"] for e in _events(project) if e["event"] == "groom_applied"]
+    assert applied[-1]["logs_listed"] == 1

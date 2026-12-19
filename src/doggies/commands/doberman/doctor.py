@@ -28,7 +28,7 @@ name_conflict では手修正と定義を本人に確認する。公開失敗時
 規則 5 の会話用フォルダ（#3364）は、会話の種別（``dog``）と鍵（``conversation``）、消すと失うもの（``continuation``:
 ``restored`` は次に開くと書き戻す、``lost`` は続きができなくなる）、最後に使った日時（``last_used``）、フォルダの名前
 （``path``）を出す。30 日経っていない・日時が取れない・フォルダが無い会話は ``groom_conversations_scanned`` の
-種別ごとの件数で出す。
+種別ごとの件数で出す。``groom_applied`` の ``logs_listed`` は実行ログを消すとき犬の全件を数えた回数（Issue #353）。
 候補の走査は単位（``sessions`` は規則 1〜3、``logs`` は規則 4、``conversations`` は規則 5）ごとに並行に進み
 （#3607）、単位ごとの件数とかかった時間（``groom_scanned`` の ``elapsed_ms``）を出す。失敗した単位は
 ``groom_scan_failed`` の ``unit`` と例外の型の名前（``reason``）で、``groom_planned`` の ``failed_units`` にも出す。
@@ -327,7 +327,7 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
         ("path", "entry"),
         True,
     ),
-    "groom_applied": ((), ("deleted", "kept", "failed", "not_deleted", "freed_bytes"), (), False),
+    "groom_applied": ((), ("deleted", "kept", "failed", "not_deleted", "freed_bytes", "logs_listed"), (), False),
     "groom_refused": (("reason", "failure_stage"), ("selected_count", "argv_chars", "errno", "winerror"), (), True),
     # 以前の版だけが出す（plan.json を保存できなかった、#3455。Issue #350 で廃止。groom_applied の not_deleted も）。
     "groom_plan_save_failed": (("reason",), ("errno", "winerror", "candidates"), ("file",), True),
