@@ -9,7 +9,7 @@ import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useDobermanChat, type DobermanLastPatrol } from "@/hooks/useDobermanChat"
 import { useDobermanSituation, type DobermanTidyNote } from "@/hooks/use-doberman-view"
 import {
-  runDobermanMaintenanceInitPlan, runDobermanRebuildIndexes, type DobermanIndexRebuild, type DobermanMaintenanceInitReport, hasFailures, targetProblem, type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId, type DobermanMismatchedTag,
+  runDobermanMaintenanceInitPlan, runDobermanRebuildIndexes, type DobermanIndexRebuild, type DobermanMaintenanceInitReport, hasFailures, targetProblem, type DobermanSniffMaintenance, type DobermanBrokenLink, type DobermanDuplicateId,
   type DobermanPatrolRun, type DobermanPatrolTargetRun, type DobermanSniffTarget, type DobermanTagProblems,
 } from "@/lib/doberman"
 import { Button } from "@/components/ui/button"
@@ -22,7 +22,7 @@ import { DobermanMaintenanceInitDialog } from "@/components/ai-agent/doberman-ma
 // ホームの 4 つのセクションに置く部品（Issue #329）。セクションの並びは doberman-pane.tsx が決め、ここは中身だけを出す:
 // 返事待ちの確認依頼・提案の確認・対象ごとの状況と整備・索引。議事録・作業・データの状況は対象 1 行にまとめる。閉じた行は直近の一括整備の
 // 記録だけで出し、整理ルールと索引は開いたときに読む（#237・#321）。実行の寿命は DobermanChatProvider が持つ。
-// 対象を足すときは TARGET_ROWS と RETAG に 1 行ずつ足す。
+// 対象を足すときは TARGET_ROWS に 1 行足す。
 
 /** 端末のローカル時刻の年月日と時分（#225）。表示言語によらず 2026/12/15 10:05 の形にする。直近の一括整備の開始日時に使う（#248）。 */
 const LOCAL_DATE_FORMAT = new Intl.DateTimeFormat("ja-JP", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
@@ -152,38 +152,6 @@ function documentReasonText(reason: string | null, keyword: string | null): stri
   }
 }
 
-/**
- * 形式の違うタグの理由（CLI の `tags.REASON_TEXT` の後半が正本。`domain/common/object_types.py` の check_object、
- * `domain/common/tags.py` の read_tag、`domain/doberman/tag.py` の read）。移動・補完の理由の `reasonText` とは
- * 同じ名前でも意味が違う（too_large は TAG.md の大きさ）ので分ける。対応の無い名前は、名前を出さずに汎用の文にする。
- */
-function mismatchReasonText(reason: string): string {
-  switch (reason) {
-    case "not_utf8": return uiT("UTF-8 で読めません")
-    case "no_tag": return uiT("先頭に --- で囲んだタグがありません")
-    case "too_large": return uiT("TAG.md が大きすぎます（256 KiB まで）")
-    case "invalid_frontmatter": return uiT("先頭の --- が閉じていないか、「名前: 値」の行の形ではありません")
-    case "invalid_yaml": return uiT("タグを YAML として読めません")
-    case "not_mapping": return uiT("タグが「名前: 値」の形ではありません")
-    case "yaml_alias": return uiT("YAML のアンカー・エイリアスは使えません")
-    case "duplicate_key": return uiT("同じキーが 2 回あります")
-    case "unknown_key": return uiT("今のタグに無い項目があります")
-    case "unknown_type": return uiT("型の定義に無い型です")
-    case "missing_id": return uiT("ID がありません")
-    case "bad_id": return uiT("ID の形が違います")
-    case "id_type_mismatch": return uiT("ID の種類がこの対象と合いません")
-    case "target_type_mismatch": return uiT("指す先の ID の種類が合いません")
-    case "not_text": return uiT("1 行の文字ではない値があります")
-    case "not_list": return uiT("一覧であるべき値が一覧ではありません")
-    case "not_one_line": return uiT("改行や制御文字を含む値があります")
-    case "blank": return uiT("空白だけの値があります")
-    case "too_long": return uiT("長すぎる値があります")
-    case "too_many": return uiT("一覧の件数が多すぎます")
-    case "not_datetime": return uiT("日時の形が違う値があります")
-    default: return uiT("タグの形が今の決まりに合いません")
-  }
-}
-
 /** 指す先の無い参照の Property（ID を値に持つもの、`core/object_types.yaml`）。対応の無い名前は汎用の文にする。 */
 function linkFieldText(field: string): string {
   switch (field) {
@@ -255,7 +223,6 @@ function tagProblemTitles(counts: DobermanTagProblems) {
   const duplicates = counts.duplicates_total ?? 0
   const broken = counts.broken_links_total ?? 0
   return {
-    mismatched: counts.mismatched > 0 ? uiT("形式の違うタグ {{count}} 件（索引に載っていません）", { count: counts.mismatched }) : null,
     unreadable: counts.unreadable > 0 ? uiT("タグを読めないもの {{count}} 件", { count: counts.unreadable }) : null,
     duplicates: duplicates > 0 ? uiT("同じ ID のタグが複数あり、どれが元か決められないもの {{count}} 組（どれも書き換えません）", { count: duplicates }) : null,
     broken: broken > 0 ? uiT("指す先が見つからない参照 {{count}} 件", { count: broken }) : null,
@@ -273,47 +240,28 @@ function ProblemList({ items, total }: { items: { key: string; text: string }[];
 }
 
 /**
- * 機械では直せない問題の 1 種類（Issue #115）。件数の見出し、直し方（あれば）、場所の一覧（あれば）の順に出す。
+ * 機械では直せない問題の 1 種類（Issue #115）。件数の見出し、場所の一覧（あれば）の順に出す。
  * 一覧は長いパスが並ぶので、閉じた状態を既定にして、見たいときだけ開く。
  */
-function Problem({ title, fix, children }: { title: string; fix?: string; children?: ReactNode }) {
+function Problem({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <div>
       <p className="text-destructive">{title}</p>
-      {fix && <p>{fix}</p>}
       {children && <HomeDisclosure label={uiT("場所を見る")}>{children}</HomeDisclosure>}
     </div>
   )
 }
 
 /**
- * 形式の違うタグの場所と理由。届いた一覧の全件が同じ理由なら、理由は一覧の上に 1 回だけ書き、行は場所だけにする。
- * 違うときは行ごとに理由を添える（理由の文が括弧を持つので、括弧では包まない）。
+ * 対象ごとの欄の 3 段目。整備では直らない物（Issue #94・#115）。決められない重複・切れた参照は場所だけを出す（直す操作は
+ * 画面に置かない）。タグを読めない物は、CLI が場所を返さないので件数だけ。Property は名前を出さず説明に直す。
  */
-function MismatchedList({ items, total }: { items: DobermanMismatchedTag[]; total: number }) {
-  const rows = items.map(item => ({ path: item.path, reason: item.reasons.map(mismatchReasonText).join(uiT("、")) }))
-  const shared = rows.every(row => row.reason === rows[0].reason) ? rows[0].reason : null
-  return <>
-    {shared !== null && <p>{uiT("理由: {{reason}}", { reason: shared })}</p>}
-    <ProblemList total={total} items={rows.map(row => ({ key: row.path, text: shared !== null ? row.path : `${row.path}: ${row.reason}` }))} />
-  </>
-}
-
-/**
- * 対象ごとの欄の 3 段目。整備では直らない物（Issue #94・#115）。形式の違うタグは書き換えないので、どこを直すか消せば
- * 付け直すか（retag、対象ごと）を見出しのすぐ下に添える。決められない重複・切れた参照は場所だけを出す（直す操作は
- * 画面に置かない）。タグを読めない物は、CLI が場所を返さないので件数だけ。理由と Property は名前を出さず説明に直す。
- */
-function TagProblems({ counts, titles, retag }: { counts: DobermanTagProblems; titles: ReturnType<typeof tagProblemTitles>; retag: string }) {
-  const mismatched: DobermanMismatchedTag[] = counts.mismatched_items ?? []
+function TagProblems({ counts, titles }: { counts: DobermanTagProblems; titles: ReturnType<typeof tagProblemTitles> }) {
   const duplicates: DobermanDuplicateId[] = counts.duplicates ?? []
   const broken: DobermanBrokenLink[] = counts.broken_links ?? []
   const duplicateTotal = counts.duplicates_total ?? 0
   const brokenTotal = counts.broken_links_total ?? 0
   return <>
-    {titles.mismatched && <Problem title={titles.mismatched} fix={retag}>
-      {mismatched.length > 0 && <MismatchedList items={mismatched} total={counts.mismatched} />}
-    </Problem>}
     {titles.unreadable && <Problem title={titles.unreadable} />}
     {titles.duplicates && <Problem title={titles.duplicates}>
       {duplicates.length > 0 && <ProblemList total={duplicateTotal} items={duplicates.map(item => ({ key: item.id, text: item.paths.join(uiT("、")) }))} />}
@@ -360,14 +308,6 @@ function RuleLine({ projectDir, target, label }: { projectDir: string; target: D
   if (skipped.reason === "exists") return <p><span className="text-muted-foreground">{uiT("整理ルール")}</span> {uiT("設定済み")}</p>
   return rejectionOf(skipped.maintenance) ?? <p role="alert">{uiT("整理ルールを読み込めませんでした")}</p>
 }
-
-/** 形の違うタグの直し方（対象ごと）。 */
-const RETAG: Record<DobermanSniffTarget, () => string> = {
-  minutes: () => uiT("議事録の先頭のタグ（--- で囲んだ部分）を直すか消すと、次の整備で付け直します。"),
-  work: () => uiT("作業フォルダの TAG.md を直すか消すと、次の整備で付け直します。"),
-  data: () => uiT("データのフォルダの TAG.md を直すか消すと、次の整備で付け直します。"),
-}
-
 
 /** 台帳の対象の状態の説明（#235。語彙は CLI の `patrol_all.py` の `_fresh`・`_finish` が正本）。 */
 function targetStateText(entry: DobermanPatrolTargetRun): string {
@@ -454,7 +394,7 @@ function TargetRow({ projectDir, target, label, run }: { projectDir: string; tar
       <RuleLine projectDir={projectDir} target={target} label={label} />
       {run && <p className="text-muted-foreground">{lastRunText(run)}</p>}
       {entry && problem && <TargetDetail entry={entry} />}
-      {tagProblems && titles && shown.length > 0 && <TagProblems counts={tagProblems} titles={titles} retag={RETAG[target]()} />}
+      {tagProblems && titles && shown.length > 0 && <TagProblems counts={tagProblems} titles={titles} />}
     </HomeDisclosure>
   </li>
 }

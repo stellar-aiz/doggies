@@ -579,16 +579,16 @@ def _batch(result: dict) -> dict:
 def _problems(result: dict) -> dict | None:
     """整備では直らないタグの問題（#237）。目次を作り直したまとまりの結果から写すだけで、走査はしない。
 
-    形は ``sniff --json`` の対象ごとの欄と同じ（件数と、一覧は先頭 :data:`tags.SHOWN_PROBLEMS` 件・総数）。
-    目次を作り直していない（整理ルールの拒否・対象フォルダが無い）なら ``None``。
+    台帳のこの欄は「フォルダを整える」が出す物だけを持つ: 読めないタグの件数と、決められない重複・切れた参照
+    （``sniff --json`` と同じ形。一覧は先頭 :data:`tags.SHOWN_PROBLEMS` 件・総数）。形の合わないタグは画面から
+    直せないので載せず、RunLog の ``{頭}_tag_mismatched``・``{対象}_index_written`` と ``sniff --json`` に残す
+    （Issue #355）。目次を作り直していない（整理ルールの拒否・対象フォルダが無い）なら ``None``。
     """
     index = result.get("index") or {}
     duplicates, broken = index.get("duplicates"), index.get("broken_links")
     if not isinstance(duplicates, list) or not isinstance(broken, list):
         return None
-    mismatched = (result.get("tag") or {}).get("mismatched_items") or []
-    counts = {"mismatched": index.get("mismatched", 0), "unreadable": index.get("unreadable", 0)}
-    return counts | patrol.tags.problem_lists(mismatched, duplicates, broken)
+    return {"unreadable": index.get("unreadable", 0)} | patrol.tags.problem_lists(duplicates, broken)
 
 
 def _fold(entry: dict, batch: dict) -> None:

@@ -1138,23 +1138,26 @@ def test_226_ac6_stopping_a_manual_run_stops_only_that_run(tmp_path, monkeypatch
 
 
 def test_237_the_ledger_keeps_what_patrol_cannot_fix(tmp_path, monkeypatch, children):
-    """#237: 整備では直らないタグの問題は、整備の結果から台帳の対象ごとの記録に写す（画面は件数を数え直さない）。"""
+    """#237: 整備では直らないタグの問題は、整備の結果から台帳の対象ごとの記録に写す（画面は件数を数え直さない）。
+
+    Issue #355: 画面から直せない形の合わないタグは台帳に載せず、RunLog に残す。
+    """
     _seed(tmp_path, minutes=1)
     _write(tmp_path / _WORK / "20261101_0900_古い形" / "TAG.md", "---\nsummary: 古い要約\n---\n")
-    monkeypatch.setattr(patrol_all.patrol.tags, "SHOWN_PROBLEMS", 0)
     _use(_Fake(), monkeypatch)
     code, payload = _invoke(tmp_path, "--all")
     assert code == 0
     work = _ledger(tmp_path)["targets"]["work"]["problems"]
-    assert (work["mismatched"], work["mismatched_items"]) == (1, [])
-    assert (work["duplicates_total"], work["broken_links_total"], work["unreadable"]) == (0, 0, 0)
+    assert work == {
+        "unreadable": 0,
+        "duplicates": [],
+        "duplicates_total": 0,
+        "broken_links": [],
+        "broken_links_total": 0,
+    }
     assert payload["targets"]["work"]["problems"] == work
-    assert _ledger(tmp_path)["targets"]["minutes"]["problems"]["mismatched"] == 0
-    monkeypatch.setattr(patrol_all.patrol.tags, "SHOWN_PROBLEMS", 20)
-    _invoke(tmp_path, "--all")
-    assert _ledger(tmp_path)["targets"]["work"]["problems"]["mismatched_items"] == [
-        {"path": "3_Work/20261101_0900_古い形/", "reasons": ["unknown_key"]}
-    ]
+    assert "mismatched" not in _ledger(tmp_path)["targets"]["minutes"]["problems"]
+    assert _events_named(tmp_path, "work_tag_mismatched")[0]["reasons"] == ["unknown_key"]
 
 
 def test_237_no_problems_are_recorded_for_a_rejected_rule(tmp_path, monkeypatch, children):

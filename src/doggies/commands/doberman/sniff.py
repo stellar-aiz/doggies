@@ -101,7 +101,9 @@ def _counted(
     tags.log_found(kind, found, log)
     counts = found.counts()
     _, extra = tags.settle_ids(project, kind, found, log, known=known)
-    problems = tags.problem_lists(found.mismatched, extra["duplicates"], extra["broken_links"])
+    problems = {"mismatched_items": found.mismatched[: tags.SHOWN_PROBLEMS]} | tags.problem_lists(
+        extra["duplicates"], extra["broken_links"]
+    )
     return counts | problems | {"index": tags.index_state(project, kind, found)}
 
 
