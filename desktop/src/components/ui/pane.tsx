@@ -5,7 +5,7 @@ import { PANE_DEFINITIONS, PANE_STRIP_WIDTH, type PaneId } from '@/lib/pane-layo
 import { cn } from '@/lib/utils'
 import { translate as uiT } from '@/lib/i18n'
 import { useUiTranslation } from '@/hooks/useUiTranslation'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { PaneResizeHandle } from '@/components/ui/pane-resize-handle'
 
 /**
@@ -34,7 +34,7 @@ function PaneStrip({ paneId }: { paneId: PaneId }) {
   const label = uiT(PANE_DEFINITIONS[paneId].openLabel)
   return <button type="button" data-pane-strip={paneId} title={label} aria-label={label} aria-expanded={false} onClick={() => setOpen(paneId, true)} style={{ width: PANE_STRIP_WIDTH }}
     className={cn('group flex shrink-0 cursor-pointer justify-center border-sidebar-border bg-sidebar pt-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', right ? 'border-l' : 'border-r')}>
-    <span className="flex size-8 items-center justify-center rounded-md transition-colors group-hover:bg-accent group-hover:text-accent-foreground dark:group-hover:bg-accent/50"><PaneToggleIcon paneId={paneId} open={false} /></span>
+    <span className={cn(buttonVariants({ variant: 'ghost', size: 'icon-sm' }), 'group-hover:bg-accent group-hover:text-accent-foreground dark:group-hover:bg-accent/50')}><PaneToggleIcon paneId={paneId} open={false} /></span>
   </button>
 }
 /** The header toggle and the closed strip draw the same icon, so closing a pane leaves the icon in place (Issue #359). */
@@ -52,13 +52,14 @@ export function PaneViewport({ paneId, children, ...props }: ComponentProps<type
     {PANE_DEFINITIONS[paneId].scroll === 'natural' ? <div className="min-w-max space-y-0.5">{children}</div> : children}
   </ScrollViewport>
 }
+/** The header toggle decides its own 32px frame (`icon-sm`); the closed strip draws the same frame (Issue #359). */
 export function PaneToggle({ paneId, title, onClick, ...props }: ComponentProps<typeof Button> & { paneId: PaneId }) {
   useUiTranslation()
   const layout = usePaneLayout()
   const mobileNavigation = paneId === 'project-navigation' && layout.isMobile
   const open = mobileNavigation ? layout.mobileOpen : layout.opened[paneId]
   const label = title ?? `${uiT(PANE_DEFINITIONS[paneId].label)} ${uiT('Toggle Sidebar')}`
-  return <Button variant="ghost" size="icon" {...props} title={label} aria-label={label} aria-expanded={open} aria-controls={`pane-${paneId}`} onClick={event => {
+  return <Button variant="ghost" size="icon-sm" {...props} title={label} aria-label={label} aria-expanded={open} aria-controls={`pane-${paneId}`} onClick={event => {
     onClick?.(event)
     if (event.defaultPrevented) return
     if (mobileNavigation) layout.setMobileOpen(value => !value)

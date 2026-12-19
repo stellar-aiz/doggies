@@ -719,7 +719,7 @@ function ProjectTreeBody({ project, refreshSignal = 0, onClose }: ProjectTreePro
           >
             <ChevronsDownUp className="h-4 w-4" />
           </Button>
-          <PaneToggle paneId="project-tree" onClick={event => { event.preventDefault(); onClose() }} className="h-8 w-8 text-sidebar-foreground hover:bg-sidebar-accent" title={uiT("ツリーを閉じる")} />
+          <PaneToggle paneId="project-tree" onClick={event => { event.preventDefault(); onClose() }} className="text-sidebar-foreground hover:bg-sidebar-accent" title={uiT("ツリーを閉じる")} />
         </div>
       </div>
 

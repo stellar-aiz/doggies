@@ -27,7 +27,7 @@ export function ChatList({ createLabel, onCreate, createDisabled, toggleTitle, n
         <Button variant="outline" size="sm" disabled={createDisabled} onClick={onCreate} className="flex-1 justify-start gap-2 text-xs">
           <Plus className="h-4 w-4" />
           {createLabel}</Button>
-        <PaneToggle paneId="session-list" className="h-8 w-8 shrink-0" title={toggleTitle} />
+        <PaneToggle paneId="session-list" className="shrink-0" title={toggleTitle} />
       </div>
       <PaneViewport paneId="session-list" className="px-2 pb-2" {...(navLabel ? { as: "nav" as const, "aria-label": navLabel } : {})}>
         {children}

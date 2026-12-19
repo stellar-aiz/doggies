@@ -211,7 +211,7 @@ function SidebarTrigger({
   ...props
 }: React.ComponentProps<typeof Button>) {
   useUiTranslation()
-  return <PaneToggle paneId="project-navigation" title={uiT("Toggle Sidebar")} data-sidebar="trigger" data-slot="sidebar-trigger" className={cn("h-8 w-8", className)} onClick={onClick} {...props} />
+  return <PaneToggle paneId="project-navigation" title={uiT("Toggle Sidebar")} data-sidebar="trigger" data-slot="sidebar-trigger" className={className} onClick={onClick} {...props} />
 }
 
 function SidebarRail({ className, ...props }: React.ComponentProps<"button">) {

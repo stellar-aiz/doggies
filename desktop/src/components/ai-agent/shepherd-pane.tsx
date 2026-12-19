@@ -1019,7 +1019,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                 <RefreshCw className="h-4 w-4" />
                 {uiT("更新")}</Button>
               <PaneToggle paneId="minutes-list"
-                className="h-8 w-8 shrink-0"
+                className="shrink-0"
                 title={uiT("議事録リストを折りたたむ")}
              />
             </div>

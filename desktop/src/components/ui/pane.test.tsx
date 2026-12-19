@@ -216,6 +216,8 @@ describe('closed pane strip (Issue #354)', () => {
   // Issue #359: the strip keeps the header toggle's closed-state icon at the same size, not a chevron.
   it.each(PANE_IDS)('the %s strip is 40px and draws the closed-state toggle icon in a 32px frame', id => {
     render(<PaneLayoutProvider><Harness id={id} /></PaneLayoutProvider>)
+    // The header toggle decides its own 32px frame; callers do not pass a size.
+    expect(screen.getByTitle('toggle').classList.contains('size-8')).toBe(true)
     fireEvent.click(screen.getByTitle('toggle'))
     expect(strip(id)?.style.width).toBe('40px')
     const icon = strip(id)!.querySelector('svg')!
