@@ -796,6 +796,7 @@
   "記憶の保存場所の移行が必要なため、記憶を表示できません。": "Memory cannot be shown until its storage location is migrated.",
   "記憶を読み込めませんでした（{{reason}}）": "Could not load memory ({{reason}})",
   "記憶": "Memory",
+  "AI が覚えていること": "What the AI remembers",
   "記憶 {{count}} 件": "Memory ({{count}})",
   "AI がこのプロジェクトについて覚えていることです。認識が違うときは開いて直せます。": "What the AI remembers about this project. Open an item to correct it if it is wrong.",
   "所属（org・任意）": "Affiliation (organization, optional)",
