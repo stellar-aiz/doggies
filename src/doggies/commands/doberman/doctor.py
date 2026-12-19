@@ -329,7 +329,7 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     ),
     "groom_applied": ((), ("deleted", "kept", "failed", "not_deleted", "freed_bytes"), (), False),
     "groom_refused": (("reason", "failure_stage"), ("selected_count", "argv_chars", "errno", "winerror"), (), True),
-    # 以前の版だけが出す（plan.json を保存できなかった、#3455。Issue #350 で廃止）。古い RunLog のために残す。
+    # 以前の版だけが出す（plan.json を保存できなかった、#3455。Issue #350 で廃止。groom_applied の not_deleted も）。
     "groom_plan_save_failed": (("reason",), ("errno", "winerror", "candidates"), ("file",), True),
 }
 

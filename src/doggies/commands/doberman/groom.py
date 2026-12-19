@@ -655,15 +655,16 @@ def scan(
             log.event_sync(event, **fields)
         result, elapsed_ms = outcomes[unit]
         if isinstance(result, Exception):
+            reason = type(result).__name__
             log.event_sync(
                 "groom_scan_failed",
                 stage=_STAGE,
                 level="error",
                 unit=unit,
-                reason=type(result).__name__,
+                reason=reason,
                 elapsed_ms=elapsed_ms,
             )
-            failed.append({"unit": unit, "rules": list(rules[unit]), "reason": type(result).__name__})
+            failed.append({"unit": unit, "rules": list(rules[unit]), "reason": reason})
             continue
         found, skipped = result
         log.event_sync(
@@ -799,10 +800,10 @@ def _apply_one(project: Path, ident: str, now: datetime, current: tuple[str, str
             size = _delete(project, _parent(rule, key), name, directory=True)
         else:
             # 無い会議のロックは取らない（取るとロックファイルが残る。ロックファイルは消さない仕様）。
-            if not os.path.lexists(project / SESSIONS_DIR / key):
+            if not os.path.lexists(project / _parent(rule, key)):
                 return "kept", {**entry, "reason": "missing"}
             with session_lock.acquire_meeting_lock(project, key):
-                state = _session_entry_state(project, rule, project / SESSIONS_DIR / key, name, now)
+                state = _session_entry_state(project, rule, project / _parent(rule, key), name, now)
                 if state is not None:
                     return "kept", {**entry, "reason": state}
                 size = _delete(project, _parent(rule, key), name, directory=rule in _DIRECTORY_RULES)
@@ -865,15 +866,19 @@ def _emit_scanned(unit: str, rules: tuple[int, ...], candidates: list[dict]) -> 
     _emit("groom_scanned", payload)
 
 
-def _run_plan(project: Path, log: RunLog, *, json_output: bool, progress: bool = False) -> int:
+def _run_scan(project: Path, log: RunLog, *, json_output: bool, progress: bool = False) -> int:
     candidates, excluded, failed = scan(
         project, log=log, on_scanned=_emit_scanned if json_output and progress else None
     )
     total = sum(item["size_bytes"] for item in candidates)
+    # 最後の行の名前は今までどおり ``groom_planned``（一覧は保存しないが、desktop と doctor が読む名前）。
     # RunLog には単位の名前だけを残す（理由は単位ごとの ``groom_scan_failed`` にある）。
-    failed_names = [item["unit"] for item in failed]
     log.event_sync(
-        "groom_planned", stage=_STAGE, candidates=len(candidates), total_bytes=total, failed_units=failed_names
+        "groom_planned",
+        stage=_STAGE,
+        candidates=len(candidates),
+        total_bytes=total,
+        failed_units=[item["unit"] for item in failed],
     )
     log.write_summary(
         check_type="groom", mode="plan", candidates=len(candidates), excluded=len(excluded), total_bytes=total
@@ -893,7 +898,13 @@ def _run_plan(project: Path, log: RunLog, *, json_output: bool, progress: bool =
             },
             level="error" if failed else "info",
         )
-        return int(bool(failed))
+    else:
+        _print_scanned(candidates, failed, total)
+    return int(bool(failed))
+
+
+def _print_scanned(candidates: list[dict], failed: list[dict], total: int) -> None:
+    """候補の調査の人向けの表示（``--json`` なし）。"""
     console = Console(highlight=False)
     console.print(f"消してよい候補: {len(candidates)} 件（合計 {_megabytes(total)}）")
     for item in candidates:
@@ -904,7 +915,6 @@ def _run_plan(project: Path, log: RunLog, *, json_output: bool, progress: bool =
         console.print(f"[red]調べられなかった種類: {item['unit']}（{item['reason']}）[/]")
     console.print("消すには --only <id> で候補を選んでください（繰り返し可）。")
     console.print(NOTICE)
-    return int(bool(failed))
 
 
 def _run_apply(project: Path, only: tuple[str, ...], log: RunLog, *, json_output: bool) -> int:
@@ -916,7 +926,6 @@ def _run_apply(project: Path, only: tuple[str, ...], log: RunLog, *, json_output
         deleted=counts["deleted"],
         kept=counts["kept"],
         failed=counts["failed"],
-        not_deleted=counts["kept"],
         freed_bytes=report["freed_bytes"],
     )
     log.write_summary(check_type="groom", mode="apply", freed_bytes=report["freed_bytes"], **counts)
@@ -998,4 +1007,4 @@ def run_groom(
             only = _read_selection(only, log)
         if only:
             return _run_apply(project, only, log, json_output=json_output)
-        return _run_plan(project, log, json_output=json_output, progress=progress)
+        return _run_scan(project, log, json_output=json_output, progress=progress)

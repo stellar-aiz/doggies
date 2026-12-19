@@ -236,9 +236,6 @@ type GroomScan =
   | { status: "ready"; plan: DobermanGroomPlan }
   | { status: "failed"; error: string }
 
-/** 走査の単位の数（会議フォルダ・実行ログ・会話用フォルダ）。全部が調べられなかったら候補の段は失敗にする。 */
-const UNIT_COUNT = 3
-
 const initialScan: GroomScan = { status: "scanning", progress: { scannedRules: [], candidates: [] } }
 
 /**
@@ -274,8 +271,9 @@ export function DobermanFreeUpDialog({ projectDir, onClose, onApplied }: { proje
       }).then(
         (next) => {
           if (!current) return
-          // 全単位が調べられなかったときだけ、候補の段を失敗にする（1 つでも調べられた単位があれば選べる。Issue #350）。
-          if (next.failed_units.length >= UNIT_COUNT) {
+          // どの規則も調べられなかったときだけ、候補の段を失敗にする（1 つでも調べられた単位があれば選べる。Issue #350）。
+          const failed = new Set(next.failed_units.flatMap((item) => item.rules))
+          if (RULES.every((rule) => failed.has(rule))) {
             setScan({ status: "failed", error: next.failed_units.map((item) => item.reason).join(", ") })
           } else {
             setScan({ status: "ready", plan: next })

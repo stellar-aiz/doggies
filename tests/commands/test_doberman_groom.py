@@ -488,7 +488,7 @@ def test_doctor_reads_what_was_not_deleted(tmp_path):
     kept = {(e["id"], e["reason"]) for e in run["events"] if e["event"] == "groom_kept"}
     assert {(f"r3:{ts['a']}:audio.wav", "minutes_missing"), ("r3:20000101-000000:audio.wav", "missing")} <= kept
     applied = next(e for e in run["events"] if e["event"] == "groom_applied")
-    assert applied["not_deleted"] == 2 and applied["deleted"] == 0
+    assert applied["kept"] == 2 and applied["deleted"] == 0 and "not_deleted" not in applied
 
 
 def test_age_is_counted_from_the_injected_now(tmp_path):
