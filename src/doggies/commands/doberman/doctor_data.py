@@ -307,6 +307,17 @@ VOCABULARY["context_document_read"] = (
     False,
 )
 VOCABULARY["context_data_read"] = VOCABULARY["context_document_read"]  # Issue #341 より前の実行
+# 元の会話から分岐した新しい会話（Issue #371）。元の会話の鍵と、渡した最後のターンの鍵・ターン数。本文は写さない。
+# 開けなかった理由は chat_branch_refused の reason（branch_*）。長すぎた履歴は、送らなかったターンの reason が
+# branch_history_too_long。
+VOCABULARY["chat_branch_opened"] = (
+    ("chat_key", "source_chat_key", "source_last_turn_key"),
+    ("source_turn_count",),
+    (),
+    False,
+)
+VOCABULARY["chat_branch_refused"] = (("chat_key", "reason"), (), (), True)
+VOCABULARY["branch_history_prepared"] = (("turn_key",), ("input_bytes", "limit_bytes"), (), False)
 VOCABULARY["key_context_size"] = (
     ("state", "turn", "procedure"),
     ("chars", "total", "limit", "line"),

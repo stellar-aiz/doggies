@@ -257,6 +257,12 @@ def _inspect_user_stop(records: list[dict]) -> list[dict]:
 _CHAT_STAGE = "chat-host"
 _CHAT_EVENTS = {
     "chat_opened": ("chat_key",),
+    # 元の会話から分岐した新しい会話を開いた（Issue #371）。元の会話の鍵と、渡した最後のターンの鍵。本文は写さない。
+    "chat_branch_opened": ("chat_key", "source_chat_key", "source_last_turn_key"),
+    # 開けなかった理由（``branch_*``）。長すぎた履歴は、送らなかったターンの ``reason`` が ``branch_history_too_long``。
+    "chat_branch_refused": ("chat_key", "reason"),
+    # 分岐の最初の依頼に元の会話の履歴を前置した（共通の会話のホストが書く）。
+    "branch_history_prepared": ("turn_key",),
     "preflight_checked": ("check",),
     "preflight_completed": (),
     "backend_opened": (),
@@ -368,6 +374,8 @@ _RECORD_DIAGNOSTICS = frozenset(
         "chat_record_invalid_name",
         "chat_turn_unreadable",
         "chat_turn_write_failed",
+        # 分岐元の会話の履歴に読めないターンがあり、一部だけでは渡さなかった（Issue #371）。
+        "branch_source_unreadable",
         # 会話一覧の索引（#173）。``chat_index_ready`` は ``mode``（``initial`` / ``rebuild`` / ``incremental``）と
         # 読み足した・落とした・読めなかったターンの数を持つ。
         "chat_index_ready",

@@ -20,6 +20,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
+from doggies.commands.conversation_branch import SOURCE_MISSING, SOURCE_UNREADABLE, BranchError, SourceTurn
 from doggies.commands.doberman import event_handlers, records
 from doggies.commands.doberman.records import _open_file
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory, validate_chat_key
@@ -163,6 +164,30 @@ def turns_of(project: Path, key: str) -> list[dict]:
         turn for path in _turn_paths(project) if (turn := _try_read(path, project, [])) and turn["chat_key"] == key
     ]
     return sorted(turns, key=lambda turn: _order(turn["at"], turn["run_id"]))
+
+
+def branch_source_turns(project: Path, key: str) -> list[SourceTurn]:
+    """分岐元の会話の確定したターン（古い順）。読めないターンが 1 件でもあれば止める（Issue #371）。
+
+    どの会話のものか分からない読めないターンは元の会話の欠落かもしれないので、一部だけで渡さない。
+    失敗したターンは除き、停止したターンは途中の応答として渡す。
+    """
+    try:
+        if records.read(project, key) is None:
+            raise BranchError(SOURCE_MISSING)
+        invalid: list[dict] = []
+        turns = [turn for path in _turn_paths(project) if (turn := _try_read(path, project, invalid))]
+    except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
+        raise BranchError(SOURCE_UNREADABLE) from exc
+    if invalid:
+        raise BranchError(SOURCE_UNREADABLE)
+    mine = sorted((t for t in turns if t["chat_key"] == key), key=lambda t: _order(t["at"], t["run_id"]))
+    return [
+        SourceTurn(key=t["run_id"], prompt=t["prompt"], reply=t["reply"], stopped=t["outcome"] == "stopped")
+        for t in mine
+        # 結果の項目が無い古いターンは、応答が残っているものだけ渡す
+        if t["outcome"] in ("completed", "stopped") or (t["outcome"] is None and t["reply"])
+    ]
 
 
 def _valid_entry(name: str, entry: object) -> bool:

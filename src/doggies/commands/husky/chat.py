@@ -47,6 +47,7 @@ from rich.console import Console
 from doggies.assets import install_user_skills, resolve_project_type, sweep_project_skills
 from doggies.commands import chat_shutdown as shutdown
 from doggies.commands import chat_title
+from doggies.commands import conversation_branch
 from doggies.commands.conversation_host import ConversationHost, Turn
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands.tool.plugin_tool import host_relay
@@ -333,6 +334,25 @@ class ChatRecordError(RuntimeError):
     def __init__(self, message: str, *, reason: str) -> None:
         super().__init__(message)
         self.reason = reason
+
+
+def _open_branch(abs_dir: Path, key: str, record: dict, source_key: str, runlog: RunLog) -> conversation_branch.Branch:
+    """元の会話から分岐する新しい会話を開く（Issue #371）。元の会話の記録・履歴は読むだけで変えない。
+
+    分岐先はまだ一度も送っていない会話に限る（履歴を二重に渡さない）。止めた理由は名前だけ RunLog に残す。
+    """
+    try:
+        if record.get("session_id") or any(e["chat_key"] == key for e in state.turn_index(abs_dir).values()):
+            raise conversation_branch.BranchError(conversation_branch.TARGET_NOT_NEW)
+        source = conversation_branch.branch(source_key, key, state.branch_source_turns(abs_dir, source_key))
+    except conversation_branch.BranchError as exc:
+        runlog.event_sync("chat_branch_refused", stage=STAGE, reason=exc.reason, chat_key=key)
+        raise click.ClickException(str(exc)) from exc
+    last = source.marker["last_turn_key"]
+    runlog.event_sync(
+        "chat_branch_opened", stage=STAGE, chat_key=key, source_chat_key=source_key, source_last_turn_key=last
+    )
+    return source
 
 
 def _new_session_id() -> str:
@@ -665,6 +685,7 @@ class _Chat(ConversationHost):
             chat_key=self.key,
             stopped=outcome == "stopped",
             stop_reason=turn.limit_name if outcome == "stopped" else None,
+            branched_from=self.branched_from(resume),
         )
         if self.session_id and outcome in ("completed", "stopped"):
             try:
@@ -730,6 +751,7 @@ def _confined_chat_argv(
     bind_resolution: str,
     require_existing: bool = False,
     owner_pid: int,
+    branch_from: str | None = None,
 ) -> list[str]:
     """confined 子として起動する ``husky chat`` の argv。"""
     argv = [
@@ -750,6 +772,8 @@ def _confined_chat_argv(
     ]
     if require_existing:
         argv.append("--require-existing")
+    if branch_from is not None:
+        argv += ["--branch-from", branch_from]
     if json_output:
         argv.append("--json")
     return argv
@@ -778,6 +802,7 @@ def run_chat(
     plugin_delivery: str | None = None,
     bind_resolution: str | None = None,
     owner_pid: int | None = None,
+    branch_from: str | None = None,
 ) -> None:
     """``husky chat`` のエントリ。host は preflight → 檻へ再実行、子は会話を 1 本回して終わる。"""
     if json_output:
@@ -786,8 +811,10 @@ def run_chat(
     dir_path = validate_entry(dir, None)
     try:
         key = validate_chat_key(chat_key) if chat_key else state.new_chat_key()
+        if branch_from is not None:
+            validate_chat_key(branch_from)
     except SessionLockError as exc:
-        raise click.ClickException(f"--chat-key の形が不正です（{exc}）") from exc
+        raise click.ClickException(f"--chat-key / --branch-from の形が不正です（{exc}）") from exc
     owner_pid = shutdown.isolate_process(owner_pid if confinement.is_confined() else None)
 
     agent_id = stages.HUSKY_CHAT.agent_id
@@ -816,6 +843,7 @@ def run_chat(
                 plugin_delivery=plugin_skills.encode(plugin_report),
                 bind_resolution=bind_consent.encode(binds),
                 owner_pid=owner_pid,
+                branch_from=branch_from,
             ),
             project_dir=dir_path,
             backend_name=backend_name,
@@ -840,6 +868,7 @@ def run_chat(
                 commands=_stdin_commands(),
                 require_existing=require_existing,
                 force=lambda: shutdown.kill_tree(owner_pid),
+                branch_from=branch_from,
             )
         )
     except (SessionBusy, MemoryOperationError) as exc:
@@ -860,6 +889,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
     commands: AsyncIterator[dict],
     require_existing: bool = False,
     force: Callable = shutdown.unmanaged_force,
+    branch_from: str | None = None,
 ) -> None:
     """檻の子の本体。1 RunLog = 1 会話。鍵を取れなければ ``SessionBusy`` のまま呼び手へ返す。"""
     with RunLog(cwd=abs_dir, dog="husky", run_kind="chat") as runlog:
@@ -898,6 +928,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                         else "chat_record_unreadable",
                     )
                     raise click.ClickException(f"会話の記録を読めません（sessions/{key}.json: {exc}）") from exc
+                source = _open_branch(abs_dir, key, record, branch_from, runlog) if branch_from else None
                 if not record:
                     try:
                         write_chat_record(abs_dir, chat_key=key, session_id=None, title=None, backend=backend_name)
@@ -933,6 +964,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     title=record.get("title"),
                     force=force,
                 )
+                chat.branch = source
                 # 判定は鍵を取った後の最新の記録で行う。画面が一覧を読んだ後に再開 ID が消えても送らない。
                 if record and not record.get("session_id"):
                     chat.history_without_resume = any(

@@ -1572,6 +1572,12 @@ def _doberman_chat_options(command):
             click.option(
                 "--require-existing", is_flag=True, help="Refuse a missing conversation instead of creating one."
             ),
+            click.option(
+                "--branch-from",
+                "branch_from",
+                default=None,
+                help="Source conversation key. Start a new conversation seeded with its turns (use with --json).",
+            ),
             click.option("--backend", "backend_name", default=None),
             click.option("--json", "json_output", is_flag=True, help="Emit JSONL conversation events."),
         )
@@ -1588,11 +1594,14 @@ def _doberman_chat(
     json_output: bool,
     owner_pid: int | None,
     close_on_eof: bool,
+    branch_from: str | None = None,
 ) -> None:
     from doggies.commands.doberman.chat import run_interactive, run_chat
 
     resolved_backend = _resolve_backend(backend_name, dir, stages=("doberman-reframe", "doberman-digest"))
     if not json_output and owner_pid is None and _stdio_is_tty():
+        if branch_from is not None:
+            raise click.UsageError("--branch-from は --json と一緒に使います。")
         run_interactive(dir, backend_name=resolved_backend, chat_key=chat_key, require_existing=require_existing)
         return
     run_chat(
@@ -1603,6 +1612,7 @@ def _doberman_chat(
         json_output=json_output,
         owner_pid=owner_pid,
         close_on_eof=close_on_eof,
+        branch_from=branch_from,
     )
 
 
@@ -1616,6 +1626,7 @@ def doberman_chat(
     json_output: bool,
     owner_pid: int | None,
     close_on_eof: bool,
+    branch_from: str | None,
 ) -> None:
     """Dobermanと会話する。端末では会話の画面を開き、--jsonではJSON Linesでやり取りする。
 
@@ -1627,7 +1638,7 @@ def doberman_chat(
     stdin の prompt/stop/close の JSON の行を読む（desktop が起動する口）。host が confined 子へ渡す
     ``--owner-pid`` が付いた呼び出しは画面を開かない。
     """
-    _doberman_chat(dir, chat_key, require_existing, backend_name, json_output, owner_pid, close_on_eof)
+    _doberman_chat(dir, chat_key, require_existing, backend_name, json_output, owner_pid, close_on_eof, branch_from)
 
 
 @doberman.command("index")
@@ -2142,6 +2153,12 @@ def _stdio_is_tty() -> bool:
 @_BACKEND_OPTION
 @_EFFORT_OPTION
 @click.option(
+    "--branch-from",
+    "branch_from",
+    default=None,
+    help="元の会話の鍵。元の会話には追記せず、その発言を最初の依頼に添えた新しい会話を始める（--json と使う）。",
+)
+@click.option(
     "--json",
     "json_output",
     is_flag=True,
@@ -2161,6 +2178,7 @@ def husky_chat(
     plugin_delivery: str | None,
     bind_resolution: str | None,
     owner_pid: int | None,
+    branch_from: str | None,
 ) -> None:
     """Huskyと会話する。端末では会話の画面を開き、--jsonではJSON Linesでやり取りする。
 
@@ -2177,6 +2195,8 @@ def husky_chat(
     resolved_backend = _resolve_backend(backend_name, dir, stages=("husky-chat",))
     host_handoff = plugin_delivery is not None or bind_resolution is not None or owner_pid is not None
     if not json_output and not host_handoff and _stdio_is_tty():
+        if branch_from is not None:
+            raise click.UsageError("--branch-from は --json と一緒に使います。")
         from doggies.commands.husky.interactive import run_interactive
 
         run_interactive(dir, backend_name=resolved_backend, chat_key=chat_key, require_existing=require_existing)
@@ -2192,6 +2212,7 @@ def husky_chat(
         plugin_delivery=plugin_delivery,
         bind_resolution=bind_resolution,
         owner_pid=owner_pid,
+        branch_from=branch_from,
     )
 
 

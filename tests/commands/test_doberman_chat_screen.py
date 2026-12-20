@@ -168,6 +168,7 @@ class TestEntry:
             "json_output": "--json" in extra,
             "owner_pid": 123 if "--owner-pid" in extra else None,
             "close_on_eof": "--close-on-eof" in extra,
+            "branch_from": None,
         }
 
     def test_json_path_does_not_load_the_screen(self):

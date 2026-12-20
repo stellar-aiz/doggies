@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from uuid import uuid4
 
 from doggies.commands.turn_control import BeforeSendStopped, TurnControl
+from doggies.commands import conversation_branch
 from doggies.commands import chat_shutdown as shutdown
 from doggies.domain.common.ports import EVENT_PROMPT_SENT, EVENT_SESSION_ID, StageBackend
 from doggies.domain.common.telemetry import record_turn_metrics
@@ -85,6 +86,8 @@ class ConversationHost:
         self.background: set[asyncio.Task] = set()
         self.loop = asyncio.get_running_loop()
         self.max_duration_seconds = max_duration_seconds
+        # 元の会話から分岐した新しい会話（Issue #371）。会話を始める最初の依頼にだけ元の履歴を前置する。
+        self.branch: conversation_branch.Branch | None = None
 
         def force_with_log() -> None:
             self.log.event_sync("shutdown_forced", stage="chat-host", reason="cleanup_deadline")
@@ -305,6 +308,10 @@ class ConversationHost:
     def after_result(self, turn: Turn, outcome: str) -> None:
         pass
 
+    def branched_from(self, resume: str | None) -> dict[str, str] | None:
+        """このターンで元の会話の履歴を前置したなら、ターンの記録に残す目印（Issue #371）。"""
+        return self.branch.marker if resume is None and self.branch is not None else None
+
     def mismatch_error(self, response_id: str) -> BaseException:
         return ValueError(f"session_id_mismatch:{self.session_id}:{response_id}")
 
@@ -325,6 +332,17 @@ class ConversationHost:
             if isinstance(prompt, LocalReply):
                 outcome, text = "completed", prompt.text
                 return
+            if resume is None and self.branch is not None:
+                prompt = conversation_branch.prepend(self.branch, prompt)
+                size = len(prompt.encode("utf-8"))
+                self.log.event_sync(
+                    "branch_history_prepared",
+                    stage="chat-host",
+                    chat_key=self.key,
+                    turn_key=turn.key,
+                    input_bytes=size,
+                    limit_bytes=conversation_branch.LIMIT_BYTES,
+                )
             turn.control.check()
             if callable(backend):
                 backend = await backend()

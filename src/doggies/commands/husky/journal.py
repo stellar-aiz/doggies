@@ -33,6 +33,13 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
+from doggies.commands.conversation_branch import (
+    SOURCE_DELETING,
+    SOURCE_MISSING,
+    SOURCE_UNREADABLE,
+    BranchError,
+    SourceTurn,
+)
 from doggies.commands.husky.chat_lock import SessionLockError, pinned_directory, validate_chat_key
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
 
@@ -299,6 +306,7 @@ def write_turn(
     chat_key: str,
     stopped: bool = False,
     stop_reason: str | None = None,
+    branched_from: dict[str, str] | None = None,
 ) -> Path:
     """完了した 1 ターンを ``turns/{run_id}.json`` へ 1 回書く（#1954）。
 
@@ -315,6 +323,9 @@ def write_turn(
             if not re.fullmatch(r"[a-z][a-z_.]{0,63}", stop_reason):
                 raise ValueError("invalid_stop_reason")
             extra["stop_reason"] = stop_reason
+    if branched_from is not None:
+        # 元の会話の履歴を前置して送った最初のターン。元の会話と渡した最後のターン（Issue #371）
+        extra["branched_from"] = branched_from
     validate_chat_key(chat_key)
     validate_turn_key(run_id)
     value = {
@@ -343,6 +354,7 @@ def write_turn_best_effort(
     chat_key: str,
     stopped: bool = False,
     stop_reason: str | None = None,
+    branched_from: dict[str, str] | None = None,
 ) -> bool:
     """journal は補助永続化。書き込み失敗を警告に落とし、turn を失敗させない。
 
@@ -359,6 +371,7 @@ def write_turn_best_effort(
             chat_key=chat_key,
             stopped=stopped,
             stop_reason=stop_reason,
+            branched_from=branched_from,
         )
         return True
     except Exception as e:  # noqa: BLE001 — 失敗種別を問わず turn の成功を優先する
@@ -390,6 +403,42 @@ def _read_turn(project_dir: Path, name: str) -> dict | None:
     if turn.get("run_id") != Path(name).stem or not fields_ok:
         raise ValueError("invalid_turn_record")
     return turn
+
+
+def branch_source_turns(project_dir: Path, chat_key: str) -> list[SourceTurn]:
+    """分岐元の会話の確定したターン（古い順）。表示用と違い、読めないターンを飛ばさない（Issue #371）。
+
+    どの会話のものか分からない読めないターンが 1 件でもあれば止める（元の会話の欠落かもしれない）。
+    失敗したターン（応答が空で停止でもない）は除き、停止したターンは途中の応答として渡す。
+    """
+    try:
+        record = read_chat_record(project_dir, chat_key)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise BranchError(SOURCE_UNREADABLE) from exc
+    if record is None:
+        raise BranchError(SOURCE_MISSING)
+    if record.get("deleting"):
+        raise BranchError(SOURCE_DELETING)
+    turns = []
+    for name in turn_names(project_dir):
+        try:
+            turn = _read_turn(project_dir, name)
+        except (OSError, ValueError, RuntimeError) as exc:
+            diagnostic(SOURCE_UNREADABLE, chat_key=chat_key, turn_key=Path(name).stem, error_type=type(exc).__name__)
+            raise BranchError(SOURCE_UNREADABLE) from exc
+        if turn is not None and turn["session_key"] == chat_key:
+            turns.append(turn)
+    turns.sort(key=lambda turn: (turn["at"], turn["run_id"]))
+    return [
+        SourceTurn(
+            key=turn["run_id"],
+            prompt=turn.get("display_prompt") or turn["prompt"],
+            reply=turn["reply"],
+            stopped=bool(turn.get("stopped")),
+        )
+        for turn in turns
+        if turn["reply"] or turn.get("stopped")
+    ]
 
 
 def _try_read_turn(project_dir: Path, turn_key: str, *, chat_key: str | None = None) -> dict | None:

@@ -1029,6 +1029,7 @@ class TestEntry:
             "plugin_delivery": None,
             "bind_resolution": None,
             "require_existing": False,
+            "branch_from": None,
         }
 
     def test_confined_argv_carries_the_key_and_host_decisions(self):

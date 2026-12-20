@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import click
-from doggies.commands import conversation_folders, chat_shutdown, chat_title
+from doggies.commands import conversation_branch, conversation_folders, chat_shutdown, chat_title
 from doggies.commands.conversation_host import ConversationHost, LocalReply, Turn
 from doggies.commands.doberman import (
     context_mcp,
@@ -213,6 +213,8 @@ class Chat(ConversationHost):
                     "resume_session_id": resume,
                     "outcome": outcome,
                     **changes,
+                    # 元の会話の履歴を前置して送った最初のターン。元の会話と渡した最後のターン（Issue #371）
+                    **({"branched_from": marker} if (marker := self.branched_from(resume)) else {}),
                 },
                 text,
             )
@@ -301,6 +303,7 @@ async def run(
     json_output: bool = True,
     require_existing: bool = False,
     force=shutdown.unmanaged_force,
+    branch_from: str | None = None,
 ) -> None:
     """Testable confined core. The CLI alone owns OS process-group setup."""
     validate_chat_key(key)
@@ -308,6 +311,7 @@ async def run(
         with acquire_chat_lock(project, key):
             require_current_layout(project)
             record: dict | None = records.read(project, key)
+            source = _open_branch(project, key, record, branch_from, log) if branch_from else None
             if record is None:
                 if require_existing:
                     raise ValueError("chat_record_missing")
@@ -326,6 +330,7 @@ async def run(
             record["run_id"] = log.run_id
             records.write(project, record)
             chat = Chat(project, record, log, json_output=json_output, force=force)
+            chat.branch = source
             new_session_id = (
                 str(uuid4()) if not record.get("session_id") and preallocates_session_id(backend_name) else None
             )
@@ -376,6 +381,34 @@ async def run(
                 await chat.finish_background()
                 chat.finish(chat.closing or "error")
                 log.observer = None
+
+
+def _open_branch(
+    project: Path, key: str, record: dict | None, source_key: str, log: RunLog
+) -> conversation_branch.Branch:
+    """元の会話から分岐する新しい会話を開く（Issue #371）。元の会話の記録・履歴は読むだけで変えない。
+
+    分岐先はまだ一度も送っていない会話に限る（履歴を二重に渡さない）。利用者が返事をする前の整理の会話は
+    実行環境を絞っているので分岐元にしない。止めた理由は名前だけ RunLog に残す。
+    """
+    try:
+        if record is not None and (record.get("sent") or record.get("session_id")):
+            raise conversation_branch.BranchError(conversation_branch.TARGET_NOT_NEW)
+        if context_proposals.restriction(project, source_key) is not None:
+            raise conversation_branch.BranchError(conversation_branch.SOURCE_NOT_ALLOWED)
+        source = conversation_branch.branch(source_key, key, journal.branch_source_turns(project, source_key))
+    except conversation_branch.BranchError as exc:
+        log.event_sync("chat_branch_refused", stage="chat-host", reason=exc.reason, chat_key=key)
+        raise click.ClickException(str(exc)) from exc
+    log.event_sync(
+        "chat_branch_opened",
+        stage="chat-host",
+        chat_key=key,
+        source_chat_key=source_key,
+        source_turn_count=len(source.turns),
+        source_last_turn_key=source.marker["last_turn_key"],
+    )
+    return source
 
 
 def _project_dir(dir: str) -> Path:
@@ -430,9 +463,12 @@ def run_chat(
     require_existing: bool = False,
     owner_pid: int | None = None,
     close_on_eof: bool = False,
+    branch_from: str | None = None,
 ) -> None:
     project = _project_dir(dir)
     key = validate_chat_key(chat_key) if chat_key else f"sk1-{uuid4().hex}"
+    if branch_from is not None:
+        validate_chat_key(branch_from)
     owner_pid = shutdown.isolate_process(owner_pid if confinement.is_confined() else None)
     argv = [
         "doberman",
@@ -452,6 +488,8 @@ def run_chat(
         argv.append("--json")
     if require_existing:
         argv.append("--require-existing")
+    if branch_from is not None:
+        argv += ["--branch-from", branch_from]
     rc = confinement.reexec_confined(
         argv,
         project_dir=project,
@@ -469,6 +507,7 @@ def run_chat(
             json_output=json_output,
             require_existing=require_existing,
             force=lambda: shutdown.kill_tree(owner_pid),
+            branch_from=branch_from,
         )
     )
     # 会話は例外なく閉じ、後始末も済んだ。標準入力が開いたままでも 0 で終える（#3298）。
