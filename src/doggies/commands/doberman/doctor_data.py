@@ -343,7 +343,21 @@ VOCABULARY["maintenance_seed_skipped"] = (("target", "reason"), (), (), False)
 # 会話の作成元（Issue #383）。client_id はこの端末の ID を受け取れたか（available / unavailable）、
 # origin_client は記録に作成元があるか（recorded / absent。旧会話と ID を用意できなかった新しい会話は absent）。
 # 値は名前で、生の ID は出さない。
-VOCABULARY["chat_origin"] = (("chat_key", "client_id", "origin_client"), (), (), False)
+# continuation は元のまま続けてよいか（resume / fork）。fork の理由 fork_reason は origin_absent / client_unavailable /
+# other_client / other_provider。分岐の操作が揃うまでは fork でも続ける。
+VOCABULARY["chat_origin"] = (
+    ("chat_key", "client_id", "origin_client", "continuation", "fork_reason"),
+    (),
+    (),
+    False,
+)
+# 会話 source_key から分岐し、確定した発言をコピーした（fork-chat）。開くと history_rebuild（no_session）。
+# 分岐しなかったら chat_fork_refused（reason は fork_source_missing / history_unreadable / fork_write_failed。
+# 書きかけのターンは消し、新しい会話の記録は作っていない。discarded は消したターンの数）。
+VOCABULARY["chat_forked"] = (("chat_key", "source_key"), ("turn_count",), (), False)
+VOCABULARY["chat_fork_refused"] = (("chat_key", "source_key", "reason", "kind"), ("discarded",), (), True)
+# fork-chat が分岐の手順の前に止まった（元が使用中・分岐先の記録やターンが既にある・同じ鍵など）
+VOCABULARY["conversation_fork_failed"] = (("reason", "kind"), (), (), True)
 # 履歴から再構築した会話（Issue #371）。reason は no_session / local_session_missing / local_session_stale。
 # 再構築できなかったら history_rebuild_refused（reason は history_unreadable、rebuild は再構築しようとした理由）。
 # 上限超過は turn_failed の history_too_long。目印を書けなければ次に開くと再構築になる。

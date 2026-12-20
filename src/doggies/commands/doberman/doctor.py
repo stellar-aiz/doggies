@@ -174,8 +174,7 @@ from doggies.services.runlog import RunLog
 
 # 改名前の版が作った RunLog の run_kind → 今の名前（#3399）。ディレクトリ名は昔のまま残るので、読み替えて出す。
 # 後続の改名の PR は、ここへ行を足す。足し忘れると、その実行が診断から黙って消える（``_RUN`` はここから組み立てる）。
-# 例外: #3461 の改名（session → chat）の前の run（``{時刻}-session`` など）は読み替えず、診断の対象から
-# 外す（Issue で受け入れ済み）。
+# 例外: #3461 の改名より前の run（``{時刻}-session`` など）は読み替えず、診断から外す（受け入れ済み）。
 _LEGACY_RUN_KINDS: dict[str, str] = {
     "list-turns": "list-chats",
     "delete-conversation": "delete-chat",
@@ -217,6 +216,7 @@ _RUN_KINDS = (
     "list-chats",
     "chat-turns",
     "delete-chat",
+    "fork-chat",
     "context-operation",
     "patrol",
     "tag",

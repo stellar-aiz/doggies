@@ -258,8 +258,16 @@ _CHAT_STAGE = "chat-host"
 _CHAT_EVENTS = {
     "chat_opened": ("chat_key",),
     # 会話の作成元（Issue #383）。``client_id``: この端末の ID を受け取れたか（available / unavailable）、
-    # ``origin_client``: 記録に作成元があるか（recorded / absent。旧会話と ID を用意できなかった新しい会話は absent）。
-    "chat_origin": ("chat_key", "client_id", "origin_client"),
+    # ``origin_client``: 記録に作成元があるか（recorded / absent。旧会話と ID を用意できなかった新しい会話は absent）、
+    # ``continuation``: 元のまま続けてよいか（resume / fork）。fork の理由 ``fork_reason`` は origin_absent /
+    # client_unavailable / other_client / other_provider。分岐の操作が揃うまでは fork でも続ける。
+    "chat_origin": ("chat_key", "client_id", "origin_client", "continuation", "fork_reason"),
+    # 会話 ``source_key`` から分岐し、確定した発言をコピーした（``--fork-from``）。
+    # 開くと history_rebuild（no_session）。
+    "chat_forked": ("chat_key", "source_key"),
+    # 分岐しなかった。``reason``: fork_source_missing（元が無い・読めない・削除中）/ history_unreadable /
+    # fork_write_failed。書きかけのターンは消し、新しい会話の記録は作っていない。
+    "chat_fork_refused": ("chat_key", "source_key", "reason", "kind"),
     # 履歴から再構築した（Issue #371）。``reason``: no_session / local_session_missing / local_session_stale。
     "history_rebuild": ("chat_key", "reason"),
     # 再構築できず送らなかった。``reason`` は history_unreadable、``rebuild`` は再構築しようとした理由。
@@ -397,7 +405,7 @@ _RECORD_DIAGNOSTICS = frozenset(
         "chat_delete_completed",
     }
 )
-_RECORD_RUN = re.compile(r"^(\d{8}-\d{6})-(?:list-chats|chat-turns|delete-chat)(?:-(\d+))?$")
+_RECORD_RUN = re.compile(r"^(\d{8}-\d{6})-(?:list-chats|chat-turns|delete-chat|fork-chat)(?:-(\d+))?$")
 
 
 def _inspect_records(records: list[dict]) -> list[dict]:
@@ -409,7 +417,7 @@ def _inspect_records(records: list[dict]) -> list[dict]:
                 _names(payload, ("reason", "chat_key", "turn_key", "error_type", "failure_reason", "mode"))
                 | _numbers(payload, ("turn_count", "read_count", "dropped_count", "unreadable_count"))
             )
-        elif record.get("event") == "error" and record.get("stage") in {"delete-chat", "chat-turns"}:
+        elif record.get("event") == "error" and record.get("stage") in {"delete-chat", "chat-turns", "fork-chat"}:
             steps.append(_names(payload, ("reason", "kind")))
     return steps
 

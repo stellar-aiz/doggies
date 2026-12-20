@@ -322,7 +322,9 @@ async def run(
         with acquire_chat_lock(project, key):
             require_current_layout(project)
             record: dict | None = records.read(project, key)
-            origin = conversation_history.conversation_origin(log, key=key, record=record, client=client_id)
+            origin = conversation_history.conversation_origin(
+                log, key=key, record=record, client=client_id, backend=backend_name
+            )
             if record is None:
                 if require_existing:
                     raise ValueError("chat_record_missing")

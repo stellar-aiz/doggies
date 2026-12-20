@@ -425,10 +425,34 @@ def history_turns(project_dir: Path, chat_key: str) -> tuple[SourceTurn, ...]:
             prompt=turn.get("display_prompt") or turn["prompt"],
             reply=turn["reply"],
             stopped=bool(turn.get("stopped")),
+            at=turn["at"],
         )
         for turn in turns
         if turn["reply"] or turn.get("stopped")
     )
+
+
+def copy_turns(project_dir: Path, chat_key: str, turns: tuple[SourceTurn, ...], written: list[Path]) -> None:
+    """分岐（Issue #383）: 別の会話の確定したターンを、新しい鍵で会話 ``chat_key`` のターンとして書く。
+
+    元の時刻を保って並びを変えない。並びは（時刻, ターン鍵）で決まるので、同じ秒のターンも元の順に読めるよう、
+    新しい鍵を昇順にして渡された順に割り当てる。Provider の識別子は持ち込まない。書いたファイルを ``written`` に
+    足す（途中で失敗したら呼び手が消す）。
+    """
+    for turn, run_id in zip(turns, sorted(new_turn_key() for _ in turns), strict=True):
+        written.append(
+            write_turn(
+                project_dir,
+                run_id=run_id,
+                prompt=turn.prompt,
+                reply=turn.reply,
+                session_id=None,
+                resume_session_id=None,
+                now=datetime.fromisoformat(turn.at),
+                chat_key=chat_key,
+                stopped=turn.stopped,
+            )
+        )
 
 
 def _try_read_turn(project_dir: Path, turn_key: str, *, chat_key: str | None = None) -> dict | None:

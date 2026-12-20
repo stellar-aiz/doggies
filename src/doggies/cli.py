@@ -1737,6 +1737,25 @@ def doberman_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
     run_delete(dir, chat_key, json_output=json_output)
 
 
+@doberman.command("fork-chat", cls=WireErrorCommand)
+@click.argument("dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--from", "source", required=True, help="分岐元の会話の鍵。")
+@click.option("--chat-key", "chat_key", default=None, help="新しい会話の鍵（省略時は払い出す）。")
+@click.option("--backend", "backend_name", default=None)
+@click.option("--json", "json_output", is_flag=True)
+def doberman_fork_chat(
+    dir: str, source: str, chat_key: str | None, backend_name: str | None, json_output: bool
+) -> None:
+    """会話を分岐する。元の会話を変えずに、確定した発言をコピーした新しい会話を作る。
+
+    開くのは doberman chat --chat-key <新しい鍵>。最初の依頼にだけ、コピーした発言を添える。
+    """
+    from doggies.commands.doberman.conversations import run_fork
+
+    resolved_backend = _resolve_backend(backend_name, dir, stages=("doberman-reframe", "doberman-digest"))
+    run_fork(dir, source, chat_key, backend_name=resolved_backend, json_output=json_output)
+
+
 #: ``patrol`` の実行内容を決める指定（1 つだけ）→ 併せて使える指定（Issue #334）。ここに無い組み合わせは何も
 #: 書く前に拒否する（``_patrol_mode``）。``--check-id`` は ``--auto`` だけ。
 _PATROL_MODES: dict[str, tuple[str, ...]] = {
@@ -2228,6 +2247,23 @@ def husky_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
     from doggies.commands.husky.chat_delete import run_delete_chat
 
     run_delete_chat(dir, chat_key=chat_key, json_output=json_output)
+
+
+@husky.command("fork-chat", cls=WireErrorCommand)
+@click.argument("dir", default=".")
+@click.option("--from", "source", required=True, help="分岐元の会話の鍵。")
+@click.option("--chat-key", "chat_key", default=None, help="新しい会話の鍵（省略時は払い出す）。")
+@_BACKEND_OPTION
+@click.option("--json", "json_output", is_flag=True)
+def husky_fork_chat(dir: str, source: str, chat_key: str | None, backend_name: str | None, json_output: bool) -> None:
+    """会話を分岐する。元の会話を変えずに、確定した発言をコピーした新しい会話を作る。
+
+    開くのは husky chat --chat-key <新しい鍵>。最初の依頼にだけ、コピーした発言を添える。
+    """
+    from doggies.commands.husky.chat_delete import run_fork_chat
+
+    resolved_backend = _resolve_backend(backend_name, dir, stages=("husky-chat",))
+    run_fork_chat(dir, source=source, chat_key=chat_key, backend_name=resolved_backend, json_output=json_output)
 
 
 @husky.command("list-chats")
