@@ -434,10 +434,10 @@ def test_run_suffixes_are_included_and_sorted_numerically(tmp_path, capsys):
     assert [report["run"] for report in reports] == ["20261006-150000-chat-10", "20261006-150000-chat-2"]
 
 
-def test_chat_run_names_do_not_swallow_screen_or_cleanup_runs_and_old_runs_are_skipped(tmp_path, capsys):
-    """#3461: ``-chat`` は ``-chat-interactive``・``-chat-cleanup`` に前方一致しない。改名前の run は読まない。"""
+def test_chat_run_names_do_not_swallow_screen_runs_and_old_runs_are_skipped(tmp_path, capsys):
+    """#3461: ``-chat`` は ``-chat-interactive`` に前方一致しない。改名前の run は読まない。"""
     root = tmp_path / ".doggies/logs/husky"
-    names = ("20261006-150000-chat", "20261006-150001-chat-interactive", "20261006-150002-chat-cleanup")
+    names = ("20261006-150000-chat", "20261006-150001-chat-interactive")
     for name in (*names, "20261006-150003-" + "session"):
         run = root / name
         run.mkdir(parents=True)
@@ -449,7 +449,7 @@ def test_chat_run_names_do_not_swallow_screen_or_cleanup_runs_and_old_runs_are_s
     reports = {report["run"]: report for report in json.loads(capsys.readouterr().out)["runs"]}
     assert set(reports) == set(names)
     assert reports[names[0]]["error"] == "chat_run_incomplete"
-    assert reports[names[1]]["error"] == reports[names[2]]["error"] == "run_incomplete"
+    assert reports[names[1]]["error"] == "run_incomplete"
 
 
 def test_summary_names_authority_failure_instead_of_only_exception_class(tmp_path):
@@ -727,37 +727,6 @@ def test_inspect_run_reports_provider_retries_with_time_count_and_cause(tmp_path
         {"cause": "connection"},
     ]
     assert all(isinstance(r["ts"], str) and r["ts"] for r in retries)
-
-
-def test_doctor_reports_removed_and_kept_conversation_tmp(tmp_path, monkeypatch):
-    """#3364 AC-4: host の片付けの run（``chat-cleanup``）から、消した・消さなかった（理由）を読める。"""
-    from doggies.commands.husky import journal, chat_delete
-
-    conversation = tmp_path / "conversation"
-
-    def conversation_tmp(_conversation_id):
-        conversation.mkdir(exist_ok=True)
-        return conversation
-
-    monkeypatch.setattr(chat_delete.confinement, "conversation_session_tmp", conversation_tmp)
-    project = tmp_path / "project"
-    project.mkdir()
-    removed, kept = journal.new_chat_key(), journal.new_chat_key()
-    chat_delete.release_conversation_tmp(project, removed, "claude")  # 依頼を送っていない会話は消す
-    journal.write_chat_record(
-        project, chat_key=kept, session_id="00000000-0000-4000-8000-000000000000", title=None, backend="claude"
-    )
-    chat_delete.release_conversation_tmp(project, kept, "claude")  # 保存が無いので消さない
-
-    response = CliRunner().invoke(cli, ["doctor", "husky", str(project), "--json"])
-    assert response.exit_code == 0, response.output
-    found = [step for run in json.loads(response.output)["runs"] for step in run.get("chat_records", [])]
-    assert sorted((step["chat_key"], step["reason"], step.get("failure_reason")) for step in found) == sorted(
-        [
-            (removed, "conversation_tmp_removed", None),
-            (kept, "conversation_tmp_kept", "resume_snapshot_missing"),
-        ]
-    )
 
 
 def test_memory_mcp_shows_whether_the_last_turn_reached_the_memory_tool(tmp_path):

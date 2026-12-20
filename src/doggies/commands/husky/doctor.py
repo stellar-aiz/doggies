@@ -28,7 +28,7 @@ _CONSULTING_RUN = re.compile(r"(\d{8}-\d{6})-consulting-slides(?:-(\d+))?\Z")
 # 現役の端末対話driverの寿命ログ。
 _INTERACTIVE_RUN = re.compile(r"(\d{8}-\d{6})-chat-interactive(?:-(\d+))?\Z")
 # 会話ごとに 1 本の会話プロセス（#2684。run の種類は ``chat``、#3461）。1 プロセス = 1 run で、ターンは
-# ``turn_key`` で区切る。``-chat-interactive``・``-chat-cleanup`` には一致しない（末尾は通し番号だけを許す）。
+# ``turn_key`` で区切る。``-chat-interactive`` には一致しない（末尾は通し番号だけを許す）。
 # 改名前の ``-session`` の run は読まない（#3461 で受け入れ済み）。
 _CHAT_RUN = re.compile(r"(\d{8}-\d{6})-chat(?:-(\d+))?\Z")
 _STOP_EVENTS = frozenset(
@@ -257,6 +257,16 @@ def _inspect_user_stop(records: list[dict]) -> list[dict]:
 _CHAT_STAGE = "chat-host"
 _CHAT_EVENTS = {
     "chat_opened": ("chat_key",),
+    # 履歴から再構築した（Issue #371）。``reason``: no_session / local_session_missing / local_session_stale。
+    "history_rebuild": ("chat_key", "reason"),
+    # 再構築できず送らなかった。``reason`` は history_unreadable、``rebuild`` は再構築しようとした理由。
+    "history_rebuild_refused": ("chat_key", "reason", "rebuild"),
+    # 新しいセッションの最初の依頼に履歴を添えた。上限超過は ``turn_failed`` の ``history_too_long``。
+    "history_prepared": ("turn_key",),
+    # この端末のセッションの目印を書けなかった。次に開くと再構築になる。
+    "local_session_mark_failed": ("turn_key", "kind"),
+    # Provider がこの端末のセッションを見つけられず、目印を消した。次に開くと履歴から再構築する。
+    "local_session_forgotten": ("turn_key", "reason"),
     "preflight_checked": ("check",),
     "preflight_completed": (),
     "backend_opened": (),
@@ -298,7 +308,7 @@ _ANY_STAGE_FACTS = frozenset(("cli_ask_resolved", "confined_entrypoint", "codex_
 # ``confined_entrypoint`` の ``source`` が ``path``: 子が親と別の実行環境の doggies で動いた（版が違いうる。#3244）。
 CHILD_RUNTIME_DIFFERS = "child_runtime_differs"
 
-_CHAT_FLAGS = ("resumed", "titled", "stopped", "history_persisted", "session_id_present", "confined")
+_CHAT_FLAGS = ("resumed", "rebuilt", "titled", "stopped", "history_persisted", "session_id_present", "confined")
 _CHAT_NUMBERS = (
     "seconds",
     "journal_seconds",
@@ -308,6 +318,9 @@ _CHAT_NUMBERS = (
     "path_chars",
     "path_limit",
     "errno",
+    "turn_count",
+    "input_bytes",
+    "limit_bytes",
 )
 
 
@@ -367,6 +380,8 @@ _RECORD_DIAGNOSTICS = frozenset(
         "chat_record_unreadable",
         "chat_record_invalid_name",
         "chat_turn_unreadable",
+        # 再構築のために読んだ履歴に読めないターンがあった（Issue #371）。
+        "history_unreadable",
         "chat_turn_write_failed",
         # 会話一覧の索引（#173）。``chat_index_ready`` は ``mode``（``initial`` / ``rebuild`` / ``incremental``）と
         # 読み足した・落とした・読めなかったターンの数を持つ。
@@ -377,20 +392,9 @@ _RECORD_DIAGNOSTICS = frozenset(
         "chat_delete_turn",
         "chat_delete_provider",
         "chat_delete_completed",
-        "resume_snapshot_saved",
-        "resume_snapshot_unavailable",
-        "resume_snapshot_write_failed",
-        "resume_snapshot_restored",
-        "resume_snapshot_restore_failed",
-        # 会話のプロセスの終了後に host が会話用フォルダを片付けた結果（#3364、run は ``chat-cleanup``）。
-        # ``conversation_tmp_kept`` は消さなかった理由を ``failure_reason`` に持つ（``chat_busy`` /
-        # ``resume_snapshot_missing`` / ``resume_snapshot_stale`` / ``provider_transcript_missing`` など）。
-        "conversation_tmp_removed",
-        "conversation_tmp_kept",
-        "conversation_tmp_remove_failed",
     }
 )
-_RECORD_RUN = re.compile(r"^(\d{8}-\d{6})-(?:list-chats|chat-turns|delete-chat|chat-cleanup)(?:-(\d+))?$")
+_RECORD_RUN = re.compile(r"^(\d{8}-\d{6})-(?:list-chats|chat-turns|delete-chat)(?:-(\d+))?$")
 
 
 def _inspect_records(records: list[dict]) -> list[dict]:

@@ -247,13 +247,13 @@ describe("確認と実行（#3209 AC-3 / AC-4 / AC-5）", () => {
 
 describe("会話用フォルダ（規則 5、#3364）", () => {
   const KEY = "sk1-" + "a".repeat(32)
-  const conversation = (dog: string, key: string, continuation: "restored" | "lost", size: number): DobermanGroomCandidate => ({
+  const conversation = (dog: string, key: string, size: number): DobermanGroomCandidate => ({
     id: `r5:${dog}:${key}:plain`, rule: 5, path: `doggies-toolgate-conv-${key.slice(4, 20)}`, kind: "directory",
     size_bytes: size, reason: "conversation_unused_30_days", reason_text: "CLI の理由", loses: "CLI の失うもの",
-    continuation, last_used: "2026-10-01T09:30:00",
+    last_used: "2026-10-01T09:30:00",
   })
-  const RESTORED = conversation("husky", KEY, "restored", 14_000_000)
-  const LOST = conversation("doberman", "sk1-" + "b".repeat(32), "lost", 3_000_000)
+  const RESTORED = conversation("husky", KEY, 14_000_000)
+  const LOST = conversation("doberman", "sk1-" + "b".repeat(32), 3_000_000)
 
   async function mountConversations(candidates: DobermanGroomCandidate[]) {
     planMock.mockResolvedValue({ ...PLAN, candidates, total_bytes: sizeOf(candidates) })
@@ -265,30 +265,21 @@ describe("会話用フォルダ（規則 5、#3364）", () => {
   }
   const sizeOf = (items: DobermanGroomCandidate[]) => items.reduce((sum, item) => sum + item.size_bytes, 0)
 
-  it("会話の種別と最後に使った日時で並べ、「消すと失うもの」は 1 件ずつ出す（取り返せないものを「なし」と見せない）", async () => {
+  it("会話の種別と最後に使った日時で並べ、「消すと失うもの」は規則の見出しに 1 回だけ出す（Issue #371）", async () => {
     const { group } = await mountConversations([RESTORED, LOST])
     expect(within(group).getByText("会話 husky · 最後に使った日時 2026-10-01 09:30")).toBeTruthy()
     expect(within(group).getByText("会話 doberman · 最後に使った日時 2026-10-01 09:30")).toBeTruthy()
-    expect(within(group).getByText("消すと失うもの: なし（次に開くと会話の記録から書き戻します）")).toBeTruthy()
-    expect(within(group).getByText("消すと失うもの: この会話の続きができなくなります")).toBeTruthy()
-    // 規則の見出しには「消すと失うもの」を出さない（会話ごとに違うため）。
-    expect(within(group).getAllByText(/^消すと失うもの:/)).toHaveLength(2)
-    expect(document.body.textContent).not.toMatch(/undefined|CLI の/)
+    expect(within(group).getAllByText("消すと失うもの: なし（次に開くと、これまでの発言から会話を作り直します）")).toHaveLength(1)
+    expect(document.body.textContent).not.toMatch(/undefined|CLI の|続きができなくなります/)
   })
 
-  it("continuation が無い・分からない候補は「続きができなくなる」として出す", async () => {
-    const { group } = await mountConversations([{ ...RESTORED, continuation: undefined }])
-    expect(within(group).getByText("消すと失うもの: この会話の続きができなくなります")).toBeTruthy()
-    expect(within(group).queryByText(/なし/)).toBeNull()
-  })
-
-  it("確認の段でも 1 件ずつ「消すと失うもの」を出し、消さなかった理由を会話の言葉で出す", async () => {
+  it("確認の段でも「消すと失うもの」を出し、消さなかった理由を会話の言葉で出す", async () => {
     applyMock.mockResolvedValue({ deleted: [], kept: [{ id: LOST.id, rule: 5, reason: "conversation_busy" }], failed: [], freed_bytes: 0 })
     const { u } = await mountConversations([RESTORED, LOST])
     await u.click(pick(LOST))
     await u.click(next())
     await expandAll(u)
-    expect(screen.getByText("消すと失うもの: この会話の続きができなくなります")).toBeTruthy()
+    expect(screen.getByText("消すと失うもの: なし（次に開くと、これまでの発言から会話を作り直します）")).toBeTruthy()
     await u.click(screen.getByRole("button", { name: "削除する" }))
     await screen.findByText("削除の結果")
     expect(screen.getByText("会話 doberman · 最後に使った日時 2026-10-01 09:30")).toBeTruthy()
@@ -317,7 +308,7 @@ describe("会話用フォルダ（規則 5、#3364）", () => {
     const group = await screen.findByRole("group", { name: "A conversation folder unused for 30 days or more" })
     await expandAll(user())
     expect(within(group).getByText("Conversation husky · last used 2026-10-01 09:30")).toBeTruthy()
-    expect(within(group).getByText("Lost if deleted: You can no longer continue this conversation")).toBeTruthy()
+    expect(within(group).getByText("Lost if deleted: Nothing (the conversation is rebuilt from its messages when you next open it)")).toBeTruthy()
     expect(document.body.textContent).not.toMatch(/[぀-ヿ]/)
   })
 })

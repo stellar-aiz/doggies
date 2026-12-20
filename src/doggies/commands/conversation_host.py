@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from uuid import uuid4
 
 from doggies.commands.turn_control import BeforeSendStopped, TurnControl
+from doggies.commands import conversation_history
 from doggies.commands import chat_shutdown as shutdown
 from doggies.domain.common.ports import EVENT_PROMPT_SENT, EVENT_SESSION_ID, StageBackend
 from doggies.domain.common.telemetry import record_turn_metrics
@@ -85,6 +86,12 @@ class ConversationHost:
         self.background: set[asyncio.Task] = set()
         self.loop = asyncio.get_running_loop()
         self.max_duration_seconds = max_duration_seconds
+        # 開いたときの決定（Issue #371）。各犬が ``conversation_history.open_conversation`` の結果を入れる。
+        self.opening = conversation_history.Opening()
+        # この実行で保存したターン。開いた時点のターンと合わせて目印に残す。
+        self.saved_turns: set[str] = set()
+        # Provider がこの端末のセッションを見つけられず、目印を消した。犬は利用者への案内を差し替える。
+        self.lost_session = False
 
         def force_with_log() -> None:
             self.log.event_sync("shutdown_forced", stage="chat-host", reason="cleanup_deadline")
@@ -305,6 +312,58 @@ class ConversationHost:
     def after_result(self, turn: Turn, outcome: str) -> None:
         pass
 
+    def _remember_session(self, turn: Turn) -> None:
+        """保存したターンまでをこの端末のセッションが知っている、と目印に残す（Issue #371）。"""
+        self.saved_turns.add(turn.key)
+        try:
+            conversation_history.remember(
+                self.opening.folder,
+                backend=self.opening.backend,
+                session_id=self.session_id,
+                turn_keys=self.opening.turn_keys | self.saved_turns,
+            )
+        except OSError as exc:
+            # 書けなければ次に開いたとき履歴から再構築するだけ。理由は名前で残す。
+            self.log.event_sync(
+                "local_session_mark_failed",
+                stage="chat-host",
+                chat_key=self.key,
+                turn_key=turn.key,
+                kind=type(exc).__name__,
+            )
+
+    def forget_lost_session(self, exc: BaseException | None, turn_key: str | None = None) -> bool:
+        """Provider がこの端末のセッションを見つけられなかったなら、目印を消して ``True``（Issue #371）。
+
+        開くとき（``__aenter__``）か最初のターンで ``reason`` が ``resume_state_missing`` になる。送り直さずに止め、
+        次に開くと履歴から一度だけ再構築する。消せなくても目印は書き直さないので、理由は RunLog に残る。
+        """
+        if self.lost_session:
+            return True
+        if getattr(exc, "reason", None) != "resume_state_missing":
+            return False
+        self.lost_session = True
+        try:
+            forgotten = conversation_history.forget(self.opening.folder)
+        except OSError as error:
+            forgotten = False
+            self.log.event_sync(
+                "local_session_mark_failed",
+                stage="chat-host",
+                chat_key=self.key,
+                turn_key=turn_key,
+                kind=type(error).__name__,
+            )
+        self.log.event_sync(
+            "local_session_forgotten",
+            stage="chat-host",
+            chat_key=self.key,
+            turn_key=turn_key,
+            reason="resume_state_missing",
+            forgotten=forgotten,
+        )
+        return True
+
     def mismatch_error(self, response_id: str) -> BaseException:
         return ValueError(f"session_id_mismatch:{self.session_id}:{response_id}")
 
@@ -325,6 +384,17 @@ class ConversationHost:
             if isinstance(prompt, LocalReply):
                 outcome, text = "completed", prompt.text
                 return
+            if resume is None and self.opening.history:
+                prompt = conversation_history.prepend(self.opening.history, prompt)
+                self.log.event_sync(
+                    "history_prepared",
+                    stage="chat-host",
+                    chat_key=self.key,
+                    turn_key=turn.key,
+                    turn_count=len(self.opening.history),
+                    input_bytes=len(prompt.encode("utf-8")),
+                    limit_bytes=conversation_history.LIMIT_BYTES,
+                )
             turn.control.check()
             if callable(backend):
                 backend = await backend()
@@ -425,6 +495,10 @@ class ConversationHost:
                 expiry.cancel()
             await turn.control.settled()
             persisted, extra = self.settle_turn(turn, resume, outcome, text, reason)
+            if reason == "resume_state_missing":
+                self.forget_lost_session(self.last_error, turn.key)
+            elif persisted and self.session_id:
+                self._remember_session(turn)
             terminal = (
                 "turn_stopped" if outcome == "not_sent" else "turn_failed" if outcome == "failed" else "turn_completed"
             )

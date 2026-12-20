@@ -667,25 +667,27 @@ def test_conversations_unused_30_days_are_candidates_with_size_and_loses(tmp_pat
     temp = isolate_temp(monkeypatch, tmp_path)
     now = datetime.now()
     project = _project(tmp_path)
-    saved = husky_conversation(project, now, 30.01)
-    unsaved = husky_conversation(project, now, 30.01, resume=False)
+    first = husky_conversation(project, now, 30.01)
+    second = husky_conversation(project, now, 30.01)
     recent = husky_conversation(project, now, 29)
     doberman = doberman_conversation(project, now, 31)
     folders = {
-        ("husky", saved): make_folder("husky", project, saved, size=1000),
-        ("husky", unsaved): make_folder("husky", project, unsaved, size=2000),
+        ("husky", first): make_folder("husky", project, first, size=1000),
+        ("husky", second): make_folder("husky", project, second, size=2000),
         ("husky", recent): make_folder("husky", project, recent),
         ("doberman", doberman): make_folder("doberman", project, doberman, size=3000),
     }
     code, payload = _groom(project)
     assert code == 0
     found = _rule5(payload)
+    # 消しても次に開くと発言履歴から作り直すので、失うものは無い（Issue #371）。
+    rebuilt = "なし（次に開くと、これまでの発言から会話を作り直します）"
     assert {ident: (item["size_bytes"], item["loses"], item["path"]) for ident, item in found.items()} == {
-        _cid("husky", saved): (1000, "なし（次に開くと会話の記録から書き戻します）", folders[("husky", saved)].name),
-        _cid("husky", unsaved): (2000, "この会話の続きができなくなります", folders[("husky", unsaved)].name),
-        _cid("doberman", doberman): (3000, "この会話の続きができなくなります", folders[("doberman", doberman)].name),
+        _cid("husky", first): (1000, rebuilt, folders[("husky", first)].name),
+        _cid("husky", second): (2000, rebuilt, folders[("husky", second)].name),
+        _cid("doberman", doberman): (3000, rebuilt, folders[("doberman", doberman)].name),
     }
-    assert {item["continuation"] for item in found.values()} == {"restored", "lost"}
+    assert all("continuation" not in item for item in found.values())
     # 何も消さず、引くために作ったフォルダ（もう一方のパスの形・置き場の確かめ用）は残さない。
     assert set(temp.iterdir()) == set(folders.values())
     scanned = {

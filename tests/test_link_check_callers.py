@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import base64
 import errno
 import json
 import logging
@@ -19,14 +18,13 @@ import click
 import pytest
 
 from doggies.commands.connector import _same_source_entry
-from doggies.commands.husky import resume_journal
 from doggies.commands.list_tree import _build_tree
 from doggies.commands.shepherd.listen_ipc import CHAT_READY_FILENAME, request_listen_chat
 from doggies.commands.shepherd.minutes_rename import MinutesRenameError, rename_minutes
 from doggies.domain.shepherd.minutes import iter_minutes
 from doggies.services import tool_relay
 from doggies.services.connector_store import inspect_entry
-from doggies.services.llm.backend import BackendFailure, resume_files
+from doggies.services.llm.backend import BackendFailure
 from doggies.services.llm.backend.codex import _scoped_mcp_client_config
 from doggies.services.runlog import RunLog
 
@@ -192,51 +190,6 @@ def test_listen_chat_appends_to_a_plain_file_and_refuses_a_link(tmp_path):
     assert outside.read_text(encoding="utf-8") == ""
 
 
-# --- provider の記録 ----------------------------------------------------------------------------------------
-
-
-def _transcript(root: Path) -> Path:
-    path = root / "projects" / "p" / f"{_SID}.jsonl"
-    path.parent.mkdir(parents=True)
-    path.write_bytes(b"line\n")  # write_text は Windows で \r\n にする
-    return path
-
-
-@pytest.mark.parametrize("error", _ERRORS, ids=_IDS)
-def test_unsaved_reason_skips_a_record_it_cannot_check_and_logs_it(tmp_path, monkeypatch, error):
-    project = tmp_path / "project"
-    root = tmp_path / "provider"
-    record = _transcript(root)
-    payload = {"path": f"projects/p/{_SID}.jsonl", "content": base64.b64encode(b"line\n").decode("ascii")}
-    monkeypatch.setattr(resume_journal, "head", lambda *_args: ("turn", payload))
-    assert resume_journal.unsaved_reason(project, "k", "claude", _SID, root) is None
-    with RunLog(cwd=project, dog="husky", run_kind="delete-chat") as log:
-        fail_lstat(monkeypatch, error, record)
-        reason = resume_journal.unsaved_reason(project, "k", "claude", _SID, root)
-        monkeypatch.undo()
-    assert reason == "provider_transcript_missing"  # 保存済みと言わない = 会話用フォルダを消さない側
-    assert len(_checks_failed(log.dir)) == 1
-
-
-@pytest.mark.parametrize("error", _ERRORS, ids=_IDS)
-def test_resume_files_find_skips_a_record_it_cannot_check(tmp_path, monkeypatch, error):
-    root = tmp_path / "provider"
-    record = _transcript(root)
-    assert resume_files.find(root / "projects", f"{_SID}.jsonl") == record
-    fail_lstat(monkeypatch, error, record)
-    assert resume_files.find(root / "projects", f"{_SID}.jsonl") is None
-
-
-def test_resume_files_find_results_for_links_and_missing_are_unchanged(tmp_path):
-    root = tmp_path / "provider"
-    (root / "projects").mkdir(parents=True)
-    outside = tmp_path / f"{_SID}.jsonl"
-    outside.write_text("secret\n", encoding="utf-8")
-    make_symlink(root / "projects" / f"{_SID}.jsonl", outside)
-    assert resume_files.find(root / "projects", f"{_SID}.jsonl") is None
-    assert resume_files.find(tmp_path / "missing", f"{_SID}.jsonl") is None
-
-
 @pytest.mark.parametrize("error", _ERRORS, ids=_IDS)
 def test_codex_scoped_home_does_not_copy_auth_it_cannot_check(tmp_path, monkeypatch, error):
     home = tmp_path / "codex-home"
@@ -369,13 +322,6 @@ def test_junctions_are_links_for_the_callers_on_windows(tmp_path):
     junction.parent.mkdir()
     make_dir_link(junction, target)
     assert inspect_entry(junction).detail_code == "not_a_directory"
-    root = tmp_path / "provider"
-    (root / "projects").mkdir(parents=True)
-    make_dir_link(root / "projects" / "p", target)
-    try:  # ジャンクションの下の記録は拾わないか、拾っても resolve の守りで止まる
-        assert resume_files.find(root / "projects", f"{_SID}.jsonl") is None
-    except ValueError as exc:
-        assert str(exc) == "unsafe_provider_transcript"
     session = tmp_path / "session"
     session.mkdir()
     make_dir_link(tool_relay.relay_dir(session), target)

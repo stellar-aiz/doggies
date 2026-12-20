@@ -1,13 +1,8 @@
-"""Delete one new-format conversation under its OS lock, and release its conversation tmp.
+"""Delete one new-format conversation under its OS lock, with its conversation tmp.
 
 The record itself is the deletion barrier. Partial deletion can be retried without
 another receipt store; no process may resume a record marked deleting. Paths come
 from the validated key and the fixed journal roots, never from a request manifest.
-
-``release_conversation_tmp`` は会話のプロセスが終わるたびに host が呼ぶ（#3364）。会話用フォルダ
-（``confinement.conversation_session_tmp``）は、最新のターンまでプロジェクト側（``resume_journal``）へ
-保存できているときだけ消す。次に開くと ``resume_journal.restore`` が書き戻す。消した・消さなかった
-（理由の名前）は host 側の RunLog（``chat-cleanup``）に残す。子の RunLog は子が閉じた後なので書けない。
 """
 
 from __future__ import annotations
@@ -18,13 +13,9 @@ import sys
 from pathlib import Path
 
 from doggies.commands.husky import journal as files
-from doggies.commands.husky import resume_journal
-from doggies.commands.husky.resume_journal import RELDIR as RESUME_RELDIR
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
 from doggies.commands.husky.journal import SESSIONS_RELDIR, TURNS_RELDIR, read_chat_record, turn_names
 from doggies.commands.husky.chat_lock import (
-    SessionBusy,
-    SessionLockError,
     acquire_chat_lock,
     pinned_directory,
     validate_chat_key,
@@ -83,17 +74,6 @@ def _remove_tree(temporary: Path) -> None:
                 pass
 
 
-def _delete_resume_snapshots(project: Path, key: str) -> None:
-    try:
-        with pinned_directory(project, RESUME_RELDIR) as (directory, _fd):
-            snapshots = sorted(path.name for path in directory.glob(f"{key}-tk1-*.json"))
-    except FileNotFoundError:
-        snapshots = []
-    for name in snapshots:
-        files.validate_turn_key(name[len(key) + 1 : -5])
-        _unlink(project, RESUME_RELDIR, name)
-
-
 def delete_chat(project: Path, key: str) -> None:
     validate_chat_key(key)
     with acquire_chat_lock(project, key):
@@ -112,7 +92,6 @@ def delete_chat(project: Path, key: str) -> None:
                 _unlink(project, TURNS_RELDIR, name)
                 removed += 1
                 files.diagnostic("chat_delete_turn", chat_key=key, turn_key=Path(name).stem)
-        _delete_resume_snapshots(project, key)
         temporary = _conversation_tmp(project, key)
         if temporary is not None:
             _remove_tree(temporary)
@@ -135,48 +114,3 @@ def run_delete_chat(project_dir: str, *, chat_key: str, json_output: bool = Fals
             write_jsonl_line(sys.stdout, envelope("chat_deleted", {"chat_key": chat_key}))
         else:
             print("会話を削除しました")
-
-
-def _release(project: Path, key: str, backend: str) -> str | None:
-    """会話用フォルダを消したら ``None``、消さなかったら理由の名前。消している途中の例外はそのまま上げる。"""
-    try:
-        lock = acquire_chat_lock(project, key)
-    except SessionBusy:
-        return "chat_busy"  # 同じ会話を別の処理が使っている（会話用フォルダも使っている）
-    except (SessionLockError, OSError):
-        return "chat_lock_unavailable"
-    with lock:
-        temporary = _conversation_tmp(project, key)
-        if temporary is None:
-            return "conversation_tmp_unavailable"
-        try:
-            record = read_chat_record(project, key) or {}
-        except (OSError, ValueError, files.JournalError):
-            return "chat_record_unreadable"
-        # 記録が無い・依頼をまだ送っていない・削除中の会話は、続けるべき中身を持たない。
-        if record.get("session_id") and not record.get("deleting"):
-            root = Path(long_path(temporary)) if os.name == "nt" else temporary
-            backend = record.get("backend") or backend
-            if reason := resume_journal.unsaved_reason(project, key, backend, record["session_id"], root):
-                return reason
-        _remove_tree(temporary)
-    return None
-
-
-def release_conversation_tmp(project: Path, key: str, backend: str) -> None:
-    """子が終わった後に host が呼ぶ。会話用フォルダは保存済みのときだけ消す（#3364）。"""
-    try:
-        with RunLog(cwd=project, dog="husky", run_kind="chat-cleanup") as log:
-            try:
-                reason = _release(project, key, backend)
-            except (OSError, ValueError, SessionLockError) as exc:
-                files.diagnostic("conversation_tmp_remove_failed", chat_key=key, error_type=type(exc).__name__)
-                log.mark_failed("conversation_tmp_remove_failed")
-                return
-            if reason is None:
-                files.diagnostic("conversation_tmp_removed", chat_key=key)
-            else:
-                files.diagnostic("conversation_tmp_kept", chat_key=key, failure_reason=reason)
-    except OSError as exc:
-        # RunLog を開けないときも会話の終了コードは変えない。理由は stderr（desktop なら applog）に残す。
-        print(f"doggies: 会話用フォルダの片付けを記録できません（{type(exc).__name__}）", file=sys.stderr)

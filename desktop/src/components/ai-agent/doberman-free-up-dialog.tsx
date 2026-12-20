@@ -43,23 +43,11 @@ const RULE_TEXT: Record<number, [string, string]> = {
   2: ["議事録ができています", "文字起こしをやり直すとき、最初からになります"],
   3: ["議事録ができて30日以上経っています", "録音からの議事録の作り直し（文字起こしからの作り直しは残ります）"],
   4: ["30日以上前の実行で、新しい20件に入りません", "doctor が遡れる履歴"],
-  // 規則 5（#3364）の「消すと失うもの」は会話ごとに違うので、規則の見出しには出さず 1 件ずつ出す（LOSES_TEXT）。
-  5: ["30日以上使っていない会話の会話用フォルダです", ""],
+  5: ["30日以上使っていない会話の会話用フォルダです", "なし（次に開くと、これまでの発言から会話を作り直します）"],
 }
 
-/**
- * 規則 5 の会話の「消すと失うもの」（CLI の `_LOSES` と同じ文）。取り返せない `lost` を「なし」と見せないよう、
- * 分からない値も `lost` として出す。
- */
-const LOSES_TEXT: Record<string, string> = {
-  restored: "なし（次に開くと会話の記録から書き戻します）",
-  lost: "この会話の続きができなくなります",
-}
 /** 規則の番号（CLI の 5 つ）。調べ終えるまで、どの規則も「調査中」として見出しだけ出す。 */
 const RULES = Object.keys(RULE_TEXT).map(Number)
-
-const losesOf = (item: { rule: number; continuation?: string }) =>
-  item.rule === 5 ? LOSES_TEXT[item.continuation ?? ""] ?? LOSES_TEXT.lost : null
 
 /** 消さなかった・消せなかった理由名の表示。未知の名前は原文のまま出す（黙らせない）。 */
 const REASON_LABELS: Record<string, string> = {
@@ -122,12 +110,11 @@ const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const sizeOf = (items: { size_bytes: number }[]) => items.reduce((sum, item) => sum + item.size_bytes, 0)
 
 function CandidateRow({ item, checked, onChange }: {
-  item: Labelled & Pick<DobermanGroomCandidate, "size_bytes" | "continuation">
+  item: Labelled & Pick<DobermanGroomCandidate, "size_bytes">
   checked?: boolean
   onChange?: (checked: boolean) => void
 }) {
   useUiTranslation()
-  const loses = losesOf(item)
   return (
     <div className="flex items-start gap-2 border-b py-2 last:border-b-0">
       {onChange && (
@@ -145,7 +132,6 @@ function CandidateRow({ item, checked, onChange }: {
           <span className="shrink-0 tabular-nums text-muted-foreground">{formatBytes(item.size_bytes)}</span>
         </p>
         <p className="truncate font-mono text-xs text-muted-foreground">{item.path}</p>
-        {loses && <p className="text-xs text-muted-foreground">{uiT("消すと失うもの: {{value0}}", { value0: uiT(loses) })}</p>}
       </div>
     </div>
   )

@@ -47,11 +47,11 @@ from rich.console import Console
 from doggies.assets import install_user_skills, resolve_project_type, sweep_project_skills
 from doggies.commands import chat_shutdown as shutdown
 from doggies.commands import chat_title
+from doggies.commands import conversation_history
 from doggies.commands.conversation_host import ConversationHost, Turn
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands.tool.plugin_tool import host_relay
 from doggies.commands.husky import journal as state
-from doggies.commands.husky import resume_journal
 from doggies.commands.husky import chat_delete
 from doggies.commands.husky import stages
 
@@ -114,7 +114,7 @@ PATH_TOO_LONG = "path_too_long"
 #: Windows の通常の綴りで作れるフォルダのフルパスの上限（MAX_PATH の 260 から 8.3 のファイル名の 12 と終端の 1）。
 _WINDOWS_MAX_DIRECTORY = 247
 #: 会話が通常の綴りで固定・作成する記録のフォルダ。
-_RECORD_RELDIRS = (state.SESSIONS_RELDIR, state.TURNS_RELDIR, resume_journal.RELDIR)
+_RECORD_RELDIRS = (state.SESSIONS_RELDIR, state.TURNS_RELDIR)
 #: desktop はこの文をそのまま辞書のキーとして英語へ引く（``desktop/src/locales``）。変えるなら辞書も揃える。
 _PATH_TOO_LONG_MESSAGE = (
     "会話を始められません。プロジェクトのパスが長すぎます（Windows の 260 文字の上限）。"
@@ -320,11 +320,6 @@ def _entry_failure_message(exc: SessionBusy | MemoryOperationError) -> str:
     if exc.reason == "migration_required":
         return _LEGACY_MEMORY_MESSAGE
     raise exc
-
-
-_NOT_RESUMABLE_MESSAGE = (
-    "この会話は再開用の記録が無いため続けられません。本文は読み返せます。続きは新しいチャットで依頼してください。"
-)
 
 
 class ChatRecordError(RuntimeError):
@@ -535,12 +530,9 @@ class _Chat(ConversationHost):
         )
         self.abs_dir, self.runlog, self.spec, self.ctx, self.title = abs_dir, runlog, spec, ctx, title
         self.announced_session_id = ctx.new_session_id
-        self.resume_head: str | None = None
         # 題名を付けるのは開いた時点で再開 ID も題名も無い新規会話だけ。既存の無題会話は無題のまま（#174）。
         self.titles_on_first_prompt = title is None and session_id is None
         self.title_task: asyncio.Task | None = None
-        # 本文があるのに再開 ID の無い既存の会話。続きを provider へ送らず止める（#174 AC-5）。
-        self.history_without_resume = False
         self.codex_auth = "unknown"
         self.codex_quota_stopped = False
 
@@ -611,25 +603,6 @@ class _Chat(ConversationHost):
         return None
 
     async def prepare_turn(self, turn: Turn, resume: str | None) -> str:
-        if resume is None and self.history_without_resume:
-            # 新しい provider 会話として黙って送らない。送る前に止めるので、画面は下書きを戻せる。
-            raise ChatRecordError(_NOT_RESUMABLE_MESSAGE, reason="chat_not_resumable")
-        if resume:
-            try:
-                current, _ = resume_journal.head(self.abs_dir, self.key, self.ctx.backend_name, resume)
-                if current != self.resume_head:
-                    raise ValueError("resume_snapshot_conflict")
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                state.diagnostic(
-                    "resume_snapshot_restore_failed",
-                    chat_key=self.key,
-                    error_type=type(exc).__name__,
-                    failure_reason=resume_journal.failure_reason(exc),
-                )
-                raise ChatRecordError(
-                    "別の環境で会話が更新されたか、引き継ぎ用記録を確認できません。会話を開き直してください。",
-                    reason="resume_snapshot_conflict",
-                ) from exc
         return _build_turn_prompt(
             turn.text,
             self.abs_dir,
@@ -666,23 +639,6 @@ class _Chat(ConversationHost):
             stopped=outcome == "stopped",
             stop_reason=turn.limit_name if outcome == "stopped" else None,
         )
-        if self.session_id and outcome in ("completed", "stopped"):
-            try:
-                previous = self.resume_head
-                self.resume_head = resume_journal.capture(
-                    self.abs_dir, self.key, turn.key, self.ctx.backend_name, self.session_id, previous
-                )
-                reason = "resume_snapshot_saved" if self.resume_head != previous else "resume_snapshot_unavailable"
-                state.diagnostic(reason, chat_key=self.key, turn_key=turn.key)
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                state.diagnostic(
-                    "resume_snapshot_write_failed",
-                    chat_key=self.key,
-                    turn_key=turn.key,
-                    error_type=type(exc).__name__,
-                    failure_reason=resume_journal.failure_reason(exc),
-                )
-                _warn("会話の引き継ぎ用記録を保存できませんでした。")
         self._title_from_first_prompt(turn, persisted)
         journal_seconds = round(time.monotonic() - started, 3)
         if not self.json_output and outcome != "failed":
@@ -730,6 +686,7 @@ def _confined_chat_argv(
     bind_resolution: str,
     require_existing: bool = False,
     owner_pid: int,
+    conversation_folder: Path | None = None,
 ) -> list[str]:
     """confined 子として起動する ``husky chat`` の argv。"""
     argv = [
@@ -752,6 +709,8 @@ def _confined_chat_argv(
         argv.append("--require-existing")
     if json_output:
         argv.append("--json")
+    if conversation_folder is not None:
+        argv += ["--conversation-folder", str(conversation_folder)]
     return argv
 
 
@@ -778,6 +737,7 @@ def run_chat(
     plugin_delivery: str | None = None,
     bind_resolution: str | None = None,
     owner_pid: int | None = None,
+    conversation_folder: str | None = None,
 ) -> None:
     """``husky chat`` のエントリ。host は preflight → 檻へ再実行、子は会話を 1 本回して終わる。"""
     if json_output:
@@ -806,6 +766,8 @@ def run_chat(
     ensure_office_shims()
     # 檻の一時領域は会話ごと（D3）。Claude の記録はこの会話のものだけが同居する。
     conversation_id = chat_delete.conversation_id(dir_path, key)
+    # 檻が会話に使うフォルダ（Issue #371）。子はここに続きに使えるセッションの目印を置く。
+    folder = None if confinement.is_confined() else confinement.conversation_session_tmp(conversation_id)
     with host_relay(dir_path, conversation_id, bound=tuple(binds.opened), warn=lambda m: _warn(f"{MARK_WARN} {m}")):
         rc = confinement.reexec_confined(
             _confined_chat_argv(
@@ -816,6 +778,7 @@ def run_chat(
                 plugin_delivery=plugin_skills.encode(plugin_report),
                 bind_resolution=bind_consent.encode(binds),
                 owner_pid=owner_pid,
+                conversation_folder=folder,
             ),
             project_dir=dir_path,
             backend_name=backend_name,
@@ -824,8 +787,6 @@ def run_chat(
             bind_roots=binds.roots(),
         )
     if rc is not None:
-        # 会話用フォルダは保存済みなら消す。次に開くとプロジェクト側の記録から書き戻す（#3364）。
-        chat_delete.release_conversation_tmp(dir_path, key, backend_name)
         sys.exit(rc)
 
     try:
@@ -840,6 +801,7 @@ def run_chat(
                 commands=_stdin_commands(),
                 require_existing=require_existing,
                 force=lambda: shutdown.kill_tree(owner_pid),
+                conversation_folder=Path(conversation_folder) if conversation_folder else None,
             )
         )
     except (SessionBusy, MemoryOperationError) as exc:
@@ -860,6 +822,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
     commands: AsyncIterator[dict],
     require_existing: bool = False,
     force: Callable = shutdown.unmanaged_force,
+    conversation_folder: Path | None = None,
 ) -> None:
     """檻の子の本体。1 RunLog = 1 会話。鍵を取れなければ ``SessionBusy`` のまま呼び手へ返す。"""
     with RunLog(cwd=abs_dir, dog="husky", run_kind="chat") as runlog:
@@ -906,16 +869,27 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                             "error", stage=STAGE, kind=type(exc).__name__, reason="chat_record_write_failed"
                         )
                         raise click.ClickException(f"会話の記録を書けません（sessions/{key}.json: {exc}）") from exc
+                # 判定は鍵を取った後の最新の記録で行う。新しい会話は履歴を読みに行かない（#174 AC-1）
+                opening = conversation_history.open_conversation(
+                    conversation_folder,
+                    key=key,
+                    backend=backend_name,
+                    session_id=record.get("session_id"),
+                    turn_keys=state.turn_keys(abs_dir, key) if record else set(),
+                    load=lambda: state.history_turns(abs_dir, key),
+                    log=runlog,
+                )
+                session_id = opening.session_id
                 # Claude の新しい会話は ID を先に決め、最初の依頼の直前に記録してから送る（#2709）
                 id_preallocated = preallocates_session_id(backend_name)
-                new_session_id = _new_session_id() if id_preallocated and not record.get("session_id") else None
+                new_session_id = _new_session_id() if id_preallocated and not session_id else None
                 spec = _with_plugin_skills(runlog, plugin_report, backend_name=backend_name)
                 binds = binds if binds is not None else bind_consent.decode(None, project_dir=abs_dir)
                 ctx = _ChatStageContext(
                     cwd=abs_dir,
                     spec=spec,
                     backend_name=backend_name,
-                    resume_session_id=record.get("session_id"),
+                    resume_session_id=session_id,
                     opened_dirs=tuple(binds.opened),
                     chat_key=key,
                     new_session_id=new_session_id,
@@ -929,15 +903,13 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     runlog=runlog,
                     spec=spec,
                     ctx=ctx,
-                    session_id=record.get("session_id"),
+                    session_id=session_id,
                     title=record.get("title"),
                     force=force,
                 )
-                # 判定は鍵を取った後の最新の記録で行う。画面が一覧を読んだ後に再開 ID が消えても送らない。
-                if record and not record.get("session_id"):
-                    chat.history_without_resume = any(
-                        entry["chat_key"] == key for entry in state.turn_index(abs_dir).values()
-                    )
+                chat.opening = opening
+                # 再構築した既存の会話は新規ではない。無題のまま続ける（#174）
+                chat.titles_on_first_prompt = chat.titles_on_first_prompt and opening.history is None
                 if json_output:
                     write_jsonl_line(sys.stdout, stream_started_envelope(runlog_dir=str(runlog.dir)))
                 else:
@@ -952,7 +924,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     chat_key=key,
                     resumed=chat.session_id is not None,
                     titled=chat.title is not None,
-                    history_without_resume=chat.history_without_resume,
+                    rebuilt=opening.history is not None,
                 )
                 _record_binds(runlog, binds, backend_name=backend_name)
                 preflight_started = time.monotonic()
@@ -975,27 +947,6 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                 await asyncio.sleep(0)
                 opened_at = time.monotonic()
                 try:
-                    if chat.session_id:
-                        try:
-                            chat.resume_head = resume_journal.restore(abs_dir, key, backend_name, chat.session_id)
-                            snapshot_reason = (
-                                "resume_snapshot_restored" if chat.resume_head else "resume_snapshot_unavailable"
-                            )
-                            state.diagnostic(snapshot_reason, chat_key=key)
-                        except (OSError, ValueError, KeyError, TypeError) as exc:
-                            if str(exc) == "provider_home_unavailable":
-                                chat.resume_head, _ = resume_journal.head(abs_dir, key, backend_name, chat.session_id)
-                                state.diagnostic("resume_snapshot_unavailable", chat_key=key)
-                            else:
-                                state.diagnostic(
-                                    "resume_snapshot_restore_failed",
-                                    chat_key=key,
-                                    error_type=type(exc).__name__,
-                                    failure_reason=resume_journal.failure_reason(exc),
-                                )
-                                raise click.ClickException(
-                                    "引き継ぎ用記録が競合または破損しているため、会話を続けられません。"
-                                ) from exc
                     async with resolve_backend(spec, ctx=ctx, backend_name=backend_name) as backend:
                         runlog.event_sync(
                             "backend_opened",
@@ -1012,27 +963,9 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                         closing_at = time.monotonic()
                     # SDK の ``close()`` は 5 秒待ちが起きうる（AC-6 で回数を測る）。
                     runlog.event_sync("backend_closed", stage=STAGE, seconds=round(time.monotonic() - closing_at, 3))
-                    if chat.session_id and chat.resume_head:
-                        try:
-                            chat.resume_head = resume_journal.capture(
-                                abs_dir,
-                                key,
-                                state.new_turn_key(),
-                                backend_name,
-                                chat.session_id,
-                                chat.resume_head,
-                            )
-                            state.diagnostic("resume_snapshot_saved", chat_key=key)
-                        except (OSError, ValueError, KeyError, TypeError) as exc:
-                            state.diagnostic(
-                                "resume_snapshot_write_failed",
-                                chat_key=key,
-                                error_type=type(exc).__name__,
-                                failure_reason=resume_journal.failure_reason(exc),
-                            )
-                            _warn("会話の引き継ぎ用記録を保存できませんでした。")
                 except Exception as exc:  # noqa: BLE001 — 失敗種別を問わず wire に error を流して終える
-                    message = chat.user_error_message(exc)
+                    lost = chat.forget_lost_session(exc)
+                    message = conversation_history.LOST_SESSION_MESSAGE if lost else chat.user_error_message(exc)
                     chat.finish("error", error=exc, error_message=message)
                     _console.print(f"[red]error: {message}[/]")
                     raise SystemExit(1) from exc

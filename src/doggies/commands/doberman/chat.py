@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import click
-from doggies.commands import conversation_folders, chat_shutdown, chat_title
+from doggies.commands import conversation_folders, conversation_history, chat_shutdown, chat_title
 from doggies.commands.conversation_host import ConversationHost, LocalReply, Turn
 from doggies.commands.doberman import (
     context_mcp,
@@ -301,6 +301,7 @@ async def run(
     json_output: bool = True,
     require_existing: bool = False,
     force=shutdown.unmanaged_force,
+    conversation_folder: Path | None = None,
 ) -> None:
     """Testable confined core. The CLI alone owns OS process-group setup."""
     validate_chat_key(key)
@@ -323,18 +324,28 @@ async def run(
                 records.write(project, record, exclusive=True)
             if backend_name != record["backend"]:
                 raise ValueError("chat_backend_mismatch")
+            opening = conversation_history.open_conversation(
+                conversation_folder,
+                key=key,
+                backend=record["backend"],
+                session_id=record.get("session_id"),
+                turn_keys={turn["run_id"] for turn in journal.turns_of(project, key)},
+                load=lambda: journal.history_turns(project, key),
+                log=log,
+            )
+            session_id = opening.session_id
             record["run_id"] = log.run_id
             records.write(project, record)
             chat = Chat(project, record, log, json_output=json_output, force=force)
-            new_session_id = (
-                str(uuid4()) if not record.get("session_id") and preallocates_session_id(backend_name) else None
-            )
+            # 再構築するなら記録のセッションは使わず、最初の依頼で新しいセッションを記録する
+            chat.session_id, chat.opening = session_id, opening
+            new_session_id = str(uuid4()) if not session_id and preallocates_session_id(backend_name) else None
             chat.announced_session_id = new_session_id
             chat.owner = asyncio.current_task()
             log.observer = chat.observe
             if json_output:
                 wire.write_jsonl_line(sys.stdout, wire.stream_started_envelope(runlog_dir=str(log.dir)))
-            chat.event("chat_started", project_dir=str(project), resume_session_id=record.get("session_id"))
+            chat.event("chat_started", project_dir=str(project), resume_session_id=session_id)
             _warn_missing_long_lived_token(chat, backend_name)
             # 利用者が返事をする前の整理の会話（#3735）には実行環境を渡さない
             managed = context_proposals.restriction(project, key) is not None
@@ -342,7 +353,7 @@ async def run(
                 cwd=project,
                 spec=stages.DOBERMAN_REFRAME,
                 backend_name=backend_name,
-                resume_session_id=record.get("session_id"),
+                resume_session_id=session_id,
                 requested_session_id=new_session_id,
                 custom_tools=context_mcp.build_tools(project, key),
                 codex_mcp_config=context_mcp.codex_config(project, key),
@@ -358,6 +369,9 @@ async def run(
             except BaseException as exc:
                 log.mark_failed(type(exc).__name__)
                 chat.event("chat_error", reason=type(exc).__name__)
+                # 開くときに Provider がセッションを見つけられなかった（ターン中なら会話の土台が消し済み）
+                if chat.forget_lost_session(exc):
+                    raise click.ClickException(conversation_history.LOST_SESSION_MESSAGE) from exc
                 raise
             finally:
                 while chat.queue:
@@ -430,6 +444,7 @@ def run_chat(
     require_existing: bool = False,
     owner_pid: int | None = None,
     close_on_eof: bool = False,
+    conversation_folder: str | None = None,
 ) -> None:
     project = _project_dir(dir)
     key = validate_chat_key(chat_key) if chat_key else f"sk1-{uuid4().hex}"
@@ -452,11 +467,13 @@ def run_chat(
         argv.append("--json")
     if require_existing:
         argv.append("--require-existing")
+    conversation_id = conversation_folders.conversation_id("doberman", project, key)
+    if not confinement.is_confined():
+        # 檻が会話に使うフォルダ（Issue #371）。子はここに続きに使えるセッションの目印を置く。
+        if (folder := confinement.conversation_session_tmp(conversation_id)) is not None:
+            argv += ["--conversation-folder", str(folder)]
     rc = confinement.reexec_confined(
-        argv,
-        project_dir=project,
-        backend_name=backend_name,
-        conversation_id=conversation_folders.conversation_id("doberman", project, key),
+        argv, project_dir=project, backend_name=backend_name, conversation_id=conversation_id
     )
     if rc is not None:
         raise SystemExit(rc)
@@ -469,6 +486,7 @@ def run_chat(
             json_output=json_output,
             require_existing=require_existing,
             force=lambda: shutdown.kill_tree(owner_pid),
+            conversation_folder=Path(conversation_folder) if conversation_folder else None,
         )
     )
     # 会話は例外なく閉じ、後始末も済んだ。標準入力が開いたままでも 0 で終える（#3298）。

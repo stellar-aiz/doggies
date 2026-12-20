@@ -5,7 +5,7 @@
 記録が残っている会話」から会話用フォルダを引く。フォルダ名からプロジェクトを逆算しない。
 
 犬の名前を持たない ``commands/`` 直下に置くのは、片付ける犬がほかの犬の置き場を名前で知らないため（#3336）。
-種別ごとの事実（記録・ターンの置き場と形、開いた日時の項目、再開用の記録、識別子の接頭辞）はデータで持ち、
+種別ごとの事実（記録・ターンの置き場と形、開いた日時の項目、識別子の接頭辞）はデータで持ち、
 犬のコードは import しない。識別子は会話を始める側（各犬の ``chat``）と同じ文字列でなければならず、
 一致は ``tests/commands/test_conversation_folders.py`` の契約テストで固定する。
 
@@ -13,8 +13,7 @@
   使わない（同期後はあてにならない）。どれも読めなければ ``None``
 - パスの形: 識別子に入るプロジェクトのパスは、会話を始めた経路で形が違う（Windows の desktop は拡張長の形）。
   同じ会話でも形ごとに会話用フォルダが別になるので、片付ける側は ``project_forms`` の全部の形で引く
-- 消すと失うもの（``continuation``）: 再開用の記録を持つ種別で、最新のターンの再開用の記録があれば ``restored``
-  （次に開くと書き戻す）。それ以外は ``lost``（その会話の続きができなくなる）
+- 消しても失うものは無い。次に開くと、各犬が発言履歴から会話を作り直す（Issue #371）
 """
 
 from __future__ import annotations
@@ -31,8 +30,6 @@ from doggies.commands import session_lock
 from doggies.paths import long_path
 from doggies.services import confinement
 
-RESTORED = "restored"
-LOST = "lost"
 # 識別子に入るプロジェクトのパスの形（``project_forms``）。
 PLAIN = "plain"
 EXTENDED = "extended"
@@ -46,7 +43,6 @@ class _Kind:
     turns: Path
     turn_suffix: str  # ``.json``（JSON 1 個）か ``.md``（``---`` で囲んだ ``key: <JSON>`` の行）
     opened: str  # 記録の「開いた日時」の項目。``updated_at`` は ISO 形式、``run_id`` は RunLog の id
-    resume: Path | None  # ターンごとの再開用の記録（``{key}-{turn}.json``）。無い種別は ``None``
     prefix: str
 
 
@@ -59,7 +55,6 @@ _KINDS: dict[str, _Kind] = {
         turns=Path(".doggies/chat/husky/turns"),
         turn_suffix=".json",
         opened="updated_at",
-        resume=Path(".doggies/chat/husky/resume"),
         prefix="husky-session",
     ),
     "doberman": _Kind(
@@ -67,7 +62,6 @@ _KINDS: dict[str, _Kind] = {
         turns=Path(".doggies/chat/doberman/turns"),
         turn_suffix=".md",
         opened="run_id",
-        resume=None,
         prefix="doberman-session",
     ),
 }
@@ -79,7 +73,6 @@ class Conversation:
     key: str
     record: str  # 記録のプロジェクトからの相対パス（POSIX）
     last_used: datetime | None  # 現地時刻（タイムゾーンなし）
-    continuation: str
     state: str | None  # 片付けてはいけない状態の理由名（``conversation_deleting`` など）。無ければ ``None``
 
 
@@ -223,16 +216,11 @@ def _conversation(project: Path, name: str, kind: _Kind, key: str, turns: list[t
     except (OSError, ValueError, UnicodeError):
         value = None
     if not isinstance(value, dict) or value.get("session_key") != key:
-        return Conversation(name, key, record, None, LOST, "conversation_record_unreadable")
+        return Conversation(name, key, record, None, "conversation_record_unreadable")
     opened = _iso(value.get(kind.opened)) if kind.opened == "updated_at" else _run_stamp(value.get(kind.opened))
     stamps = [stamp for stamp in (opened, *(at for at, _ in turns)) if stamp is not None]
-    continuation = LOST
-    if kind.resume is not None and turns:
-        _, latest = max(turns)
-        if os.path.lexists(long_path(project / kind.resume / f"{key}-{latest}.json")):
-            continuation = RESTORED
     state = "conversation_deleting" if value.get("deleting") else None
-    return Conversation(name, key, record, max(stamps, default=None), continuation, state)
+    return Conversation(name, key, record, max(stamps, default=None), state)
 
 
 def list_conversations(project: Path) -> list[Conversation]:

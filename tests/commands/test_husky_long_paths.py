@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from doggies import paths
-from doggies.commands.husky import journal, resume_journal, chat_delete
+from doggies.commands.husky import journal
 from doggies.commands.husky import chat as chat_module
 from doggies.commands.husky.chat_lock import SessionLockError
 from doggies.paths import long_path
@@ -44,10 +44,6 @@ def deep_project(base: Path, length: int) -> Path:
     assert len(path) == length
     os.makedirs(long_path(path), exist_ok=True)
     return Path(path)
-
-
-def _resume_name(key: str) -> str:
-    return f"{key}-tk1-{uuid.uuid4().hex}.json"
 
 
 # --- (1) 拡張長の綴りは、通常の綴りと同じファイルを指す ------------------------------------------------
@@ -91,33 +87,14 @@ def test_records_are_written_and_read_back_in_a_deep_project(tmp_path, length):
         project, run_id=journal.new_turn_key(), prompt="q", reply="a", session_id="sess-1",
         resume_session_id=None, chat_key=key,
     )  # fmt: skip
-    resume = _resume_name(key)
-    journal.publish_document(project, resume_journal.RELDIR, resume, {"key": key}, exclusive=True)
-
     assert (journal.read_chat_record(project, key) or {}).get("session_id") == "sess-1"
-    assert journal.read_document(project, resume_journal.RELDIR, resume) == {"key": key}
     (row,) = journal.list_chats(project)
     assert row["chat_key"] == key and row["title"] == "題" and row["turn_count"] == 1
     assert len(journal.chat_turns_for(project, key)) == 1
     if os.name == "nt":
-        # 置き換えの一時ファイルと再開の記録は、通常の綴りでは開けない長さになっている（直す前は失敗した）。
+        # 置き換えの一時ファイルは、通常の綴りでは開けない長さになっている（直す前は失敗した）。
         chats = project / journal.SESSIONS_RELDIR
         assert len(str(chats / f"{key}.json.{'0' * 32}.tmp")) > 259
-        assert length < 154 or len(str(project / resume_journal.RELDIR / resume)) > 259
-
-
-def test_delete_removes_a_long_resume_snapshot(tmp_path, monkeypatch):
-    project = deep_project(tmp_path, 182)
-    key = journal.new_chat_key()
-    journal.write_chat_record(project, chat_key=key, session_id=None, title=None)
-    resume = _resume_name(key)
-    journal.publish_document(project, resume_journal.RELDIR, resume, {"key": key}, exclusive=True)
-    monkeypatch.setattr(chat_delete.confinement, "conversation_session_tmp", lambda _cid: None)
-
-    chat_delete.delete_chat(project, key)
-
-    assert not os.path.exists(long_path(project / resume_journal.RELDIR / resume))
-    assert journal.list_chats(project) == []
 
 
 def test_old_temporary_files_do_not_break_the_list(tmp_path):
@@ -151,7 +128,7 @@ def test_relative_folders_pointing_elsewhere_are_refused(tmp_path, relative):
 
 
 @windows
-@pytest.mark.parametrize("folder", [journal.SESSIONS_RELDIR, resume_journal.RELDIR])
+@pytest.mark.parametrize("folder", [journal.SESSIONS_RELDIR, journal.TURNS_RELDIR])
 def test_junction_in_a_deep_record_folder_is_refused(tmp_path, folder):
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -287,7 +264,7 @@ def test_length_check_covers_every_record_folder():
     """会話の記録のフォルダを足したら、会話を始める前の長さの検査（``_RECORD_RELDIRS``）にも足す（#201）。"""
     folders = {
         value
-        for module in (journal, resume_journal)
+        for module in (journal,)
         for name, value in vars(module).items()
         if name.endswith("RELDIR") and isinstance(value, Path) and journal.CHAT_RELDIR in value.parents
     }

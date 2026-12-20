@@ -313,8 +313,6 @@ export type DobermanGroomCandidate = {
   reason: string
   reason_text: string
   loses: string
-  /** 規則 5（会話用フォルダ、#3364）だけ: 消すと続きができなくなるか（`lost`）、次に開くと書き戻すか（`restored`）。 */
-  continuation?: 'restored' | 'lost'
   /** 規則 5 だけ: その会話を最後に使った日時（現地時刻、`YYYY-MM-DDTHH:MM:SS`）。 */
   last_used?: string
 }
