@@ -759,3 +759,170 @@ def test_302_rebuild_without_peer(project, monkeypatch):
     assert query("select * from personal_evidence") == before
     failure = CliRunner().invoke(cli, sql)
     assert failure.exit_code == 1 and json.loads(failure.output)["databases"][1]["reason"] == "missing"
+
+
+def _journal(root, now, chat, turn, prompt="売上の推移", **fields):
+    from doggies.commands.doberman import index_candidates as candidates
+
+    key = f"tk1-{turn:032x}"
+    files.records.publish_document(
+        root,
+        candidates.TURNS,
+        key + ".json",
+        dict(
+            run_id=key,
+            session_key=f"sk1-{chat:032x}",
+            at=now.isoformat(),
+            prompt=prompt,
+            reply="犬の返答だけにある秘密",
+            **fields,
+        ),
+    )
+
+
+def _idea(purpose="売上月報", gap="期間が不足", refs=()):
+    return dict(
+        purpose=purpose, turns=[0, 1, 2, 3, 4, 5, 99, -1, 0], tables=list(refs), gap=gap, example="月ごとの合計"
+    )
+
+
+@pytest.fixture
+def discovery(tmp_path, project, monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    from unittest.mock import Mock
+    from doggies.commands.doberman import index_candidates as candidates
+    from doggies.commands.doberman import index_refresh
+
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    log = Mock()
+    calls = []
+    ideas = [_idea()]
+
+    def propose(root, backend, prompt, runlog):
+        data = json.loads(prompt)
+        if "候補探索" in data:
+            calls.append(data)
+            return dict(candidates=ideas)
+        return project
+
+    monkeypatch.setattr(index_proposal, "propose", propose)
+    monkeypatch.setattr(candidates, "_now", lambda: now)
+
+    def patrol():
+        index_refresh.automatic(tmp_path, "claude", log)
+        return candidates._load(tmp_path, files.owner_name())["pending"]
+
+    for i in range(3):
+        _journal(tmp_path, now - timedelta(days=i + 1), i, i, f"機密の調査{i}社")
+    return now, calls, ideas, patrol, log
+
+
+def test_303_distinct_and_filtered(tmp_path, discovery):
+    from datetime import timedelta
+
+    now, calls, ideas, patrol, log = discovery
+    for i in (1, 2):
+        _journal(tmp_path, now, 0, i)
+    _journal(tmp_path, now, 3, 3, "よろしくお願いします")
+    _journal(tmp_path, now, 4, 4, role="assistant")
+    _journal(tmp_path, now - timedelta(days=91), 5, 5)
+    _journal(tmp_path, now + timedelta(days=1), 6, 6)
+    assert not patrol() and not calls
+    _journal(tmp_path, now, 1, 7, "顧客別の売上")
+    _journal(tmp_path, now, 2, 8, "今月の売上順位")
+    ideas[:] = [_idea(str(i)) for i in range(5)]
+    pending = patrol()
+    assert len(pending) == 3 and all(len(item["chats"]) == 3 for item in pending)
+    assert len(calls[0]["候補探索"]) == 5
+    assert "犬の返答" not in str(calls)
+    assert "売上順位" not in str(log.mock_calls)
+    output = invoke(answers="0\n")
+    assert "本人の発言とは限りません" in output and "3会話" in output and "2026-12-20" in output
+    assert not FOLDER.exists()
+
+
+def test_303_catalog_and_missing_peer(tmp_path, discovery, monkeypatch):
+    now, calls, ideas, patrol, log = discovery
+    invoke(*ARGS)
+    with monkeypatch.context() as m:
+        m.setattr(files, "owner_name", lambda: "other@local")
+        invoke(*ARGS)
+    (files.ROOT / "missing@local").mkdir()
+    ideas[:] = [
+        _idea("既存", "", [0]),
+        _idea("組合せ", "", [0, 2]),
+        _idea("部分", "不足あり", [1]),
+        _idea("捏造", "", [99]),
+    ]
+    pending = patrol()
+    assert len(pending) == 3 and len(calls[0]["表"]) == 4
+    output = invoke(answers="0\n")
+    assert "既存の表" in output and "不足あり" in output and "読めなかった索引 1 件" in output
+    assert "other@local" in output and "tester@local" in output and "捏造" not in output
+
+
+def test_303_per_owner_and_waiting(tmp_path, discovery, monkeypatch):
+    from datetime import timedelta
+    from doggies.commands.doberman import index_candidates as candidates
+
+    now, calls, ideas, patrol, log = discovery
+    assert patrol()
+    assert patrol() and len(calls) == 1
+    invoke(answers="1\ny\n")
+    assert not patrol() and len(calls) == 1
+    with monkeypatch.context() as m:
+        m.setattr(files, "owner_name", lambda: "other@local")
+        assert patrol()
+    monkeypatch.setattr(candidates, "_now", lambda: now + timedelta(days=3))
+    for i in (3, 4, 0):
+        _journal(tmp_path, now + timedelta(days=1), i, 10 + i)
+    assert not patrol()
+    _journal(tmp_path, now + timedelta(days=2), 5, 15)
+    with monkeypatch.context() as m:
+        m.setattr(candidates.context_proposals, "sniff_status", lambda p: {"waiting": [{"kind": "tidy"}]})
+        assert not patrol()
+    assert len(patrol()[0]["chats"]) == 3
+    assert not FOLDER.exists()
+
+
+def test_303_edit_and_retry(discovery):
+    from doggies.domain.doberman.personal_index import Plan
+
+    now, calls, ideas, patrol, log = discovery
+    assert patrol()
+    assert "公開しました" in invoke(*ARGS[1:], answers="1\nn\n修正後の用途\ny\n")
+    assert Plan.restore(GUIDE.read_bytes()).purpose == "修正後の用途"
+    before = DB.read_bytes()
+    assert "公開しました" not in invoke(*ARGS[1:], answers="n\n")
+    assert before == DB.read_bytes() and not patrol()
+    assert "機密の調査" not in str(log.mock_calls)
+
+
+def test_303_due_and_chat(discovery, tmp_path, monkeypatch):
+    from doggies.commands.doberman import patrol_sources, patrol_all
+    from tests.commands.test_doberman_patrol_all import _invoke
+
+    _, calls, _, _, _ = discovery
+    for target in patrol_all.TARGETS:
+        files.records.publish_document(
+            tmp_path,
+            patrol_all.LEDGER_RELDIR / "patrol-sources",
+            target + ".json",
+            patrol_sources.snapshot(tmp_path, target),
+        )
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
+    assert len(calls) == 1
+    be = _install_fakes(monkeypatch)
+    run_one(tmp_path, "索引を相談したい")
+    assert be.received_prompt is not None
+    assert "doggies doberman index" in be.received_prompt
+    assert "機密の調査" not in be.received_prompt
+    assert not FOLDER.exists()
+
+
+def test_303_final_decline(discovery):
+    _, _, _, patrol, _ = discovery
+    assert patrol()
+    assert "見送り" in invoke(*ARGS[1:], answers="1\nn\n修正後\nn\n")
+    assert not patrol() and not FOLDER.exists()

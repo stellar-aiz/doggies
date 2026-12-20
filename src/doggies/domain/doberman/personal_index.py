@@ -231,3 +231,13 @@ class Plan:
             for name, suffix in ((TABLE, ""), (VIEW, f"（{_VIEWS[definition.view]}）"))
         }
         return {"expected": version, "sql": statements, "catalog": catalog}
+
+
+# 会話本文は返させず、入力に付けた番号だけを機械が実在する記録に引き直す。
+_NUMBERS = {"type": "array", "items": {"type": "integer"}}
+CANDIDATE_SCHEMA = _object(
+    candidates={
+        "type": "array",
+        "items": _object(purpose=_STRING, turns=_NUMBERS, tables=_NUMBERS, gap=_STRING, example=_STRING),
+    }
+)

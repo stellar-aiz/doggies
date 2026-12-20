@@ -16,7 +16,7 @@ from doggies.commands.index import database, files
 from doggies.domain.common.index_evidence import MAX_INPUT, MAX_SOURCE, positions
 from doggies.domain.common.ports import TurnMetrics, TurnResult
 from doggies.domain.common.telemetry import record_turn_metrics
-from doggies.domain.doberman.personal_index import Invalid, SCHEMA, text
+from doggies.domain.doberman.personal_index import CANDIDATE_SCHEMA, Invalid, SCHEMA, text
 from doggies.services import confinement
 from doggies.services.llm.factory import resolve
 from doggies.services.runlog import RunLog
@@ -45,7 +45,7 @@ def collect(project: Path, paths: tuple[str, ...]) -> tuple[dict[str, dict[str, 
 
 async def _ask(project: Path, backend: str, prompt: str) -> TurnResult:
     ctx = tagging.TagContext(
-        schema=SCHEMA,
+        schema=CANDIDATE_SCHEMA if "候補探索" in json.loads(prompt) else SCHEMA,
         cwd=project,
         spec=_STAGE,
         backend_name=backend,

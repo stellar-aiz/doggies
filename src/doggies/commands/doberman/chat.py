@@ -30,6 +30,7 @@ from doggies.commands.doberman import (
     context_proposals,
     digest,
     event_handlers as wire,
+    index_candidates,
     journal,
     minutes_ledger,
     records,
@@ -165,6 +166,11 @@ class Chat(ConversationHost):
             )
             self._reviewed = digests.reviewed
         prompt = _build_turn_prompt(turn.text, self.project, resume, digests)
+        if not resume and not self._tidy_role and digests is None and index_candidates.available(self.project):
+            prompt = (
+                "案件の調査から索引候補があります。索引の相談なら doggies doberman index での確認を案内し、"
+                "採否は利用者に委ねてください。\n\n" + prompt
+            )
         if digests is not None:
             size = digest.check_input(prompt, reason="review_prompt_too_large")
             self.event(
