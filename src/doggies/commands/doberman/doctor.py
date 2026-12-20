@@ -1,19 +1,18 @@
 """ドーベルマンの文脈メンテ・確認台帳の実行を既存 RunLog から診断する（LLM 不使用、#2590）。
 会話（``chat``）は終端記録と会話ロックから稼働中・終了・中断を区別する。読めない状態は未確認。
 単発実行は ``summary.json`` の状態で判定する。ログ作成前の終了は対象外。
-``running``（``summary_status_running``）と概要なし（``summary_missing``）は実行中も含めて
-``interrupted`` とし、``last_event`` で停止位置を示す（#3257）。
+summary_status_running と summary_missing は interrupted 扱い。last_event で停止位置を示す（#3257）。
 ``patrol``・``tag``・``bury`` は各 ``*_started`` に対象を残す。段のイベントは共通（#3399）。
 直置きのデータは ``layout`` が ``folder`` の移動と見送り理由を出す（#3501）。
 個人索引の writer_conflict は旧版または端末の不一致。更新を停止し、旧端末と公開版を確認して index claim で引き継ぐ。
 個人索引は ``index_finished`` に結果と理由を出す。入力上限は ``input_limit``、AI 上限は ``ai_limit``。
 提案の不備は ``invalid_proposal``、位置不正・キー重複は ``invalid_location``、使用の根拠不足は ``unconfirmed_link``。
 巡回時は manual が範囲未設定、unchanged が差分なし、published が公開済み。
+index_candidates は候補ごとの判定・除外理由・会話数を示す。waiting は回答待ち、partial は照合先の一部が未確認。
 refused は旧版を維持。unconfirmed_source は移動・未同期・削除または観測不足で原本を要確認。
 unrecoverable は承認時の版がない。invalid_scope は巡回対象と指定原本の範囲を要確認。
 name_conflict では手修正と定義を本人に確認する。公開失敗時は doberman index --refresh で再試行。
 手順の不備は ``invalid_guide``、既存定義との衝突は ``name_conflict``。手順書だけ反映済みなら版を確認して再構築する。
-
 ``sniff``（``patrol --sniff``。改名前の ``status`` も同じに読む）は、失敗を含む run と時間を計測した直近の 1 件を読む。
 
 会話の一覧（``list-chats``）と 1 会話の本文（``chat-turns``、#183）は ``journal_index_ready`` で索引の状態を出す。
@@ -242,6 +241,7 @@ _TOOL_NOT_FOUND = re.compile(r"Error: No such tool available: ([^\s<]+)")
 # event → (写す名前のフィールド, 写す数値のフィールド, 写すファイル名のフィールド, 失敗に数えるか)。
 # ``turn_error_result.result`` / ``turn_process_error.errors`` は本文や任意の文字列になりうるので写さない。
 _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool]] = {
+    "index_candidates": (("outcome", "reason"), ("conversations", "excluded", "days"), (), False),
     "index_error": (("error_type",), ("errno",), (), False),
     "index_proposed": ((), ("sources", "rows", "input_bytes"), (), False),
     "index_finished": (("outcome", "reason"), (), (), False),

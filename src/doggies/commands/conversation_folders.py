@@ -66,6 +66,9 @@ _KINDS: dict[str, _Kind] = {
     ),
 }
 
+# 案件の反復調査を判定する依頼の記録。参照側は犬の名前や配置を持たない。
+RESEARCH_TURNS = _KINDS["husky"].turns
+
 
 @dataclass(frozen=True)
 class Conversation:

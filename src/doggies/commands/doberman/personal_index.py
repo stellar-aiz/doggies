@@ -9,7 +9,7 @@ from pathlib import Path
 import click
 
 from doggies.commands import approval
-from doggies.commands.doberman import index_proposal, index_refresh, records, tagging
+from doggies.commands.doberman import index_candidates, index_proposal, index_refresh, records, tagging
 from doggies.commands.index import database, files
 from doggies.commands.session_lock import SessionBusy, SessionLockError
 from doggies.domain.doberman.personal_index import Definition, Invalid, Plan, TABLE, VIEW, text
@@ -132,33 +132,43 @@ def _execute(
     guide = files.read_guide(project, owner)
     image = files.published(project, owner)
     version, names = _catalog(image, owner, guide)
-    if names and not rebuild:
-        click.echo("既存の用途で足りる場合は doggies index schema と query で参照できます。")
-        if not paths:
-            return "catalog"
-        approval.obtain_approval("不足分について新しい提案を受け取りますか？", yes=False)
-    previous = _can_replace(image, owner, names, guide)
 
-    if rebuild:
-        plan, sources = _restore(project, guide)
-    else:
-        if not purpose:
-            raise Invalid("invalid_purpose")
-        plan, sources = _design(project, purpose, paths, backend, log)
-        plan = Plan(plan.purpose, plan.digests, plan.proposal, scope=scope)
-    index_refresh.validate_scope(plan)
-    rows = plan.evidence(sources)
-    log.event_sync(
-        "index_proposed",
-        stage="index",
-        sources=len(sources),
-        rows=len(rows),
-        input_bytes=len(database.encode(sources).encode()),
-    )
-    _confirm(plan, rows, guide, replace=previous is not None, rebuild=rebuild)
-    new = index_refresh.publish(project, owner, plan, version, rows, previous, guide, rebuild=rebuild)
-    click.echo(f"公開しました。版 {new}。doggies index schema {TABLE} で定義を確認できます。")
-    return "published"
+    def build(purpose: str | None) -> str:
+        if names and not rebuild:
+            click.echo("既存の用途で足りる場合は doggies index schema と query で参照できます。")
+            if not paths:
+                return "catalog"
+            approval.obtain_approval("不足分について新しい提案を受け取りますか？", yes=False)
+        previous = _can_replace(image, owner, names, guide)
+
+        if rebuild:
+            plan, sources = _restore(project, guide)
+        else:
+            if not purpose:
+                raise Invalid("invalid_purpose")
+            plan, sources = _design(project, purpose, paths, backend, log)
+            plan = Plan(plan.purpose, plan.digests, plan.proposal, scope=scope)
+        index_refresh.validate_scope(plan)
+        rows = plan.evidence(sources)
+        log.event_sync(
+            "index_proposed",
+            stage="index",
+            sources=len(sources),
+            rows=len(rows),
+            input_bytes=len(database.encode(sources).encode()),
+        )
+        _confirm(plan, rows, guide, replace=previous is not None, rebuild=rebuild)
+        new = index_refresh.publish(project, owner, plan, version, rows, previous, guide, rebuild=rebuild)
+        click.echo(f"公開しました。版 {new}。doggies index schema {TABLE} で定義を確認できます。")
+        return "published"
+
+    if purpose is None and not rebuild:
+        decision = index_candidates.review(project, owner, log, build if paths else None)
+        if decision is not None:
+            return decision
+        if names:
+            return "catalog"
+    return build(purpose)
 
 
 def run(

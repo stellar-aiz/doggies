@@ -6,7 +6,7 @@ from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
-from doggies.commands.doberman import index_proposal, maintenance
+from doggies.commands.doberman import index_candidates, index_proposal, maintenance
 from doggies.commands.index import database, files, freshness
 from doggies.domain.doberman.personal_index import Invalid, Plan, TABLE, VIEW
 from doggies.services import confinement
@@ -230,3 +230,4 @@ def automatic(project: Path, backend: str, log: RunLog) -> None:
         log.event_sync("index_finished", stage="index", outcome="refused", reason=reason)
     else:
         log.event_sync("index_finished", stage="index", outcome=outcome, reason=None)
+    index_candidates.automatic(project, backend, log)
