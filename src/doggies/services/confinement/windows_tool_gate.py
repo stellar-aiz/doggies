@@ -24,7 +24,7 @@ from pathlib import Path
 from doggies.services import confinement
 from doggies.services.confinement import child_stderr
 from doggies.services.llm import auth_relay
-from doggies.services.runlog import record_or_handoff
+from doggies.services.runlog import merge_handoffs, record_or_handoff
 
 log = logging.getLogger(__name__)
 
@@ -153,7 +153,9 @@ def _create_junction(target: Path, link: str) -> None:
     _winapi.CreateJunction(str(target), link)
 
 
-def _bridge_child_skills(config_home: Path, backend_name: str = "claude", *, home: Path | None = None) -> None:
+def _bridge_child_skills(
+    config_home: Path, backend_name: str = "claude", *, home: Path | None = None
+) -> dict[str, list[str]]:
     """host の user scope skills を、Skill ごとの Junction で子の config home へ届ける（#382）。
 
     会話ごとに実体をコピーしない。Skill は host の現行版を読む。``.`` で始まる entry（manifest・
@@ -161,21 +163,23 @@ def _bridge_child_skills(config_home: Path, backend_name: str = "claude", *, hom
     Provider が子側に書く物（Codex の ``.system`` 等）が host に届かないようにする。
     Junction を作れない Skill だけコピーする。前のターンがコピーした同名の Skill は Junction へ
     置き換え、host から消えた Skill の Junction は外す。それ以外の entry には触らない。
+    返り値は RunLog の ``child_skills_bridged`` に載せる Skill 名の内訳。
     """
     source = confinement.user_skills_dir(backend_name, home=home)
-    if not source.is_dir():
-        return
-    names = sorted(e.name for e in os.scandir(source) if e.is_dir() and not e.name.startswith("."))
-    destination = _extended_path(config_home / "skills")
     linked: list[str] = []
     copied: list[str] = []
     unlinked: list[str] = []
+    if not source.is_dir():
+        return {"junction": linked, "copied": copied, "unlinked": unlinked}
+    names = sorted(e.name for e in os.scandir(source) if e.is_dir() and not e.name.startswith("."))
+    destination = _extended_path(config_home / "skills")
     try:
         os.makedirs(destination, exist_ok=True)
-        for entry in os.scandir(destination):
-            if entry.is_junction() and entry.name not in names:
-                os.rmdir(entry.path)  # Junction だけを外す。host の実体には触れない
-                unlinked.append(entry.name)
+        with os.scandir(destination) as entries:
+            stale = [entry for entry in entries if entry.is_junction() and entry.name not in names]
+        for entry in stale:
+            os.rmdir(entry.path)  # Junction だけを外す。host の実体には触れない
+            unlinked.append(entry.name)
         for name in names:
             link = os.path.join(destination, name)
             if os.path.isjunction(link):
@@ -193,19 +197,13 @@ def _bridge_child_skills(config_home: Path, backend_name: str = "claude", *, hom
     except (OSError, shutil.Error):
         log.exception("Failed to bridge user skills while preparing Windows session")
         raise
-    log.info(
-        "windows-tool-gate: skills bridged backend=%s junction=%s copied=%s unlinked=%s",
-        backend_name,
-        linked,
-        copied,
-        unlinked,
-    )
+    return {"junction": linked, "copied": copied, "unlinked": unlinked}
 
 
 def _child_env(session_tmp: Path, backend_name: str = "claude") -> dict[str, str]:
     """子 LLM CLI の env を allowlist と config-home リダイレクトで構築する。
 
-    skills を session_tmp 配下へ Junction で届け、TEMP/TMP もそこへ向ける。
+    config home と TEMP/TMP を session_tmp 配下へ向ける（skills は _prepare が Junction で届ける）。
     Codex の通常ログインは _prepare が認証 relay で配送する。
     Windows の system/profile 変数は CLI 互換のため引き継ぐ。
     """
@@ -216,7 +214,6 @@ def _child_env(session_tmp: Path, backend_name: str = "claude") -> dict[str, str
         config_dir = session_tmp / "doggies-claude-home"
         overrides = {"CLAUDE_CONFIG_DIR": str(config_dir)}
     config_dir.mkdir(parents=True, exist_ok=True)
-    _bridge_child_skills(config_dir, backend_name)
     # 子の一時領域（Bash tool の作業領域含む）も session_tmp 配下へ向ける（#1552 / #1674）。
     overrides["TEMP"] = str(session_tmp)
     overrides["TMP"] = str(session_tmp)
@@ -322,9 +319,9 @@ def _prepare(
 ) -> tuple[list[str], dict[str, str], auth_relay.CredentialRelay | None]:
     """子プロセスの (cmd, env, relay) を組む。``run``（one-shot）と ``launch``（persistent）で共有する。
 
-    共通の _child_env を使う（config-home リダイレクト・skills の
-    Junction 橋渡し・TEMP/TMP・Windows system/profile env の補完・PASSTHROUGH_ENV allowlist・
-    IN_CONTAINER_ENV sentinel）。tool-gate 固有で足すのは roots の直列化 1 行だけ。
+    共通の _child_env を使う（config-home リダイレクト・TEMP/TMP・Windows system/profile env の
+    補完・PASSTHROUGH_ENV allowlist・IN_CONTAINER_ENV sentinel）。ここで足すのは skills の
+    Junction 橋渡しと、その分の読み取り許可を含む roots の直列化。
     ここを 1 箇所にするのは、canary（launch layer）の観測が run 経路で行われるため — 構築が
     分裂すると「run は検査済みなのに launch は別物」という穴が開く。
 
@@ -335,8 +332,14 @@ def _prepare(
     entrypoint, source = _doggies_entrypoint()
     _warn_foreign_entrypoint(entrypoint, source)
     env = _child_env(session_tmp, backend_name)
-    # 子をどの実行ファイルで起動したか（#3244）。host に RunLog が無ければ子の RunLog が書き写す（#3144）。
-    env |= record_or_handoff("confined_entrypoint", enforcement=ENFORCEMENT_NAME, source=source, path=entrypoint[0])
+    config_home = Path(env["CODEX_HOME" if backend_name == "codex" else "CLAUDE_CONFIG_DIR"])
+    skills = _bridge_child_skills(config_home, backend_name)
+    # 子をどの実行ファイルで起動したか（#3244）と、skills をどう届けたか（#382）。
+    # host に RunLog が無ければ子の RunLog が書き写す（#3144）。
+    env |= merge_handoffs(
+        record_or_handoff("confined_entrypoint", enforcement=ENFORCEMENT_NAME, source=source, path=entrypoint[0]),
+        record_or_handoff("child_skills_bridged", backend=backend_name, **skills),
+    )
     # hook は Junction を実体へ解決して判定するので、host の skills を読み取りだけ許す（#382）。
     # 書き込みは許さない。読める範囲はコピーしていたときに子へ見せていた範囲と同じ。
     skills_root = confinement.user_skills_dir(backend_name)

@@ -135,10 +135,17 @@ def test_run_lets_hook_read_but_not_write_host_skills(fx, monkeypatch, tmp_path)
 
     wtg.run(["shepherd", "lead", confinement.PROJECT_PLACEHOLDER], project_dir=fx.project)
 
-    data = json.loads(captured["env"][confinement.TOOL_GATE_ROOTS_ENV])
+    env = captured["env"]
+    data = json.loads(env[confinement.TOOL_GATE_ROOTS_ENV])
     assert str(skills_root) in data["read"]
     assert str(skills_root) not in data["write"]
-    assert captured["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+    # どう届けたかを、confined_entrypoint と並べて子の RunLog へ渡す（host に RunLog が無い経路）。
+    rows = {row["event"]: row["payload"] for row in json.loads(env[HANDOFF_ENV])}
+    assert "confined_entrypoint" in rows
+    bridged = rows["child_skills_bridged"]
+    assert bridged["backend"] == "claude"
+    assert bridged["junction"] + bridged["copied"] == ["alpha"]
 
 
 def test_run_builds_env_with_tool_gate_roots_and_in_container_sentinel(fx, monkeypatch):
@@ -281,7 +288,8 @@ def test_run_launches_the_console_script_of_its_own_runtime(fx, monkeypatch, tmp
     captured = _run_capturing(fx, monkeypatch)
 
     assert captured["cmd"][0] == str(scripts / "doggies.exe")
-    (row,) = json.loads(captured["env"][HANDOFF_ENV])
+    # 2 行目は skills の届け方（child_skills_bridged。#382）。
+    row, _bridged = json.loads(captured["env"][HANDOFF_ENV])
     assert row["event"] == "confined_entrypoint"
     assert row["payload"] == {
         "enforcement": "windows-tool-gate",
