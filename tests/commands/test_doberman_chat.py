@@ -95,12 +95,16 @@ def events(capsys):
 
 
 async def commands(*items):
+    """Each item is a stdin line (dict) or an awaitable to wait on before the next line."""
     for item in items:
-        yield item
+        if isinstance(item, dict):
+            yield item
+        else:
+            await item
 
 
 @pytest.mark.asyncio
-async def test_connection_reused_identity_saved_before_completion_and_resume(tmp_path, monkeypatch, capsys):
+async def test_connection_reused_identity_saved_before_completion_and_resume(tmp_path, monkeypatch, capsys, finished):
     be = Backend(waiting=True)
     _install_fakes(monkeypatch, backend=be)
     key = sk()
@@ -114,6 +118,7 @@ async def test_connection_reused_identity_saved_before_completion_and_resume(tmp
         assert saved["session_id"] == "provider-id"
         assert not journal.has_history(tmp_path, key)
         be.release.set()
+        await finished(1)
         yield second
 
     await chat.run(tmp_path, key, backend_name="claude", commands=inputs())
@@ -182,7 +187,7 @@ async def test_maintenance_answer_is_live_but_not_in_runlog_even_on_resume(tmp_p
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("late", [False, True])
-async def test_stop_race_retains_partial_and_next_turn_is_unaffected(tmp_path, monkeypatch, capsys, late):
+async def test_stop_race_retains_partial_and_next_turn_is_unaffected(tmp_path, monkeypatch, capsys, late, finished):
     be = Backend(waiting=True, completed_race=late)
     _install_fakes(monkeypatch, backend=be)
     first, second = prompt(), prompt("next")
@@ -191,10 +196,17 @@ async def test_stop_race_retains_partial_and_next_turn_is_unaffected(tmp_path, m
         yield first
         await be.entered.wait()
         yield dict(type="stop", turn_key=first["turn_key"])
+        # 停止の結果が出るまで同じ会話に次を送れない。断った依頼は後から実行せず、同じ番号で送り直せる（Issue #386）
+        yield second
+        await finished(1)
         yield second
 
     await chat.run(tmp_path, sk(), backend_name="claude", commands=inputs())
-    done = [r["payload"] for r in events(capsys) if r["event"] == "turn_completed"]
+    rows = events(capsys)
+    rejected = [(r["payload"]["turn_key"], r["payload"]["reason"]) for r in rows if r["event"] == "command_rejected"]
+    assert rejected == [(second["turn_key"], "turn_in_progress")]
+    assert be.prompts == ["hello", "next"]
+    done = [r["payload"] for r in rows if r["event"] == "turn_completed"]
     assert done[0]["outcome"] == ("completed" if late else "stopped")
     assert done[0]["text"] == "partial"
     assert done[1]["outcome"] == "completed" and be.interrupts == 1
@@ -486,18 +498,19 @@ async def test_duplicate_send_rejected_and_other_conversation_lock_independent(t
 
 
 @pytest.mark.asyncio
-async def test_prompt_without_turn_key_gets_one_from_the_conversation(tmp_path, monkeypatch, capsys):
+async def test_prompt_without_turn_key_gets_one_from_the_conversation(tmp_path, monkeypatch, capsys, finished):
     """#3424: ``turn_key`` の無い依頼も受け取り、会話の側が ``tk1-`` + 32 桁の 16 進を作る（Husky と同じ）。"""
     from doggies.commands.conversation_host import TURN_KEY
 
     be = Backend()
     _install_fakes(monkeypatch, backend=be)
-    await chat.run(
-        tmp_path,
-        sk(),
-        backend_name="claude",
-        commands=commands(dict(type="prompt", text="one"), dict(type="prompt", text="two")),
-    )
+
+    async def inputs():
+        yield dict(type="prompt", text="one")
+        await finished(1)
+        yield dict(type="prompt", text="two")
+
+    await chat.run(tmp_path, sk(), backend_name="claude", commands=inputs())
     rows = events(capsys)
     assert not [r for r in rows if r["event"] == "command_rejected"]
     queued = [r["payload"]["turn_key"] for r in rows if r["event"] == "turn_queued"]
@@ -561,7 +574,7 @@ async def test_metadata_failure_blocks_next_send(tmp_path, monkeypatch, capsys):
     assert len(be.prompts) == 0
     rows = events(capsys)
     assert any(r["event"] == "metadata_write_failed" for r in rows)
-    assert any(r["event"] == "turn_rejected" for r in rows)
+    assert [r["payload"]["reason"] for r in rows if r["event"] == "command_rejected"] == ["turn_in_progress"]
 
 
 @pytest.mark.asyncio
@@ -834,7 +847,7 @@ async def test_windows_wire_oserror_after_driver_death_ends_chat_and_releases_lo
 
 
 @pytest.mark.asyncio
-async def test_sdk_compaction_keeps_identity_and_next_turn_on_same_backend(tmp_path, monkeypatch, capsys):
+async def test_sdk_compaction_keeps_identity_and_next_turn_on_same_backend(tmp_path, monkeypatch, capsys, finished):
     """Contract injection only; real SDK compaction needs separate native evidence."""
     be = Backend()
     _install_fakes(monkeypatch, backend=be)
@@ -849,7 +862,7 @@ async def test_sdk_compaction_keeps_identity_and_next_turn_on_same_backend(tmp_p
 
     monkeypatch.setattr(be, "turn", compacted)
     key = sk()
-    await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt(), prompt("continue")))
+    await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt(), finished(1), prompt("continue")))
     rows = events(capsys)
     compacted_rows = [r["payload"] for r in rows if r["event"] == "context_compacted"]
     assert len(compacted_rows) == 2

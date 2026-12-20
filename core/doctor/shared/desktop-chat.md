@@ -7,3 +7,4 @@ desktop の Husky と Doberman の会話では、子プロセスの stdout の�
 - `event=response_finished` / `turn_completed` / `turn_stopped` / `turn_failed` / `turn_rejected` / `command_rejected` の行に `deltas=` が付くのは、かたまりが閉じる前に止まった・失敗したときだけで、まだ数えていない断片の数。
 - `conversation deltas_unlogged dog=<犬> job_id=<id> deltas=<件数>` は、ターンの終わりのイベントが来ないまま子プロセスが終わり、数えていない断片が残っていた。
 - 古いターンや別の会話あての断片は数えず、従来どおり `conversation stale_turn` / `conversation mismatched_chat` の warn が出る。
+- `command_rejected` の `reason=turn_in_progress`（Husky・Doberman 共通。子の RunLog では `stdin_rejected` も並ぶ）は、同じ会話で前の依頼が受理済み・実行中（停止の結果待ちを含む）のうちに届いた依頼を断った。断った依頼は後から実行しない（Issue #386）。Desktop と端末の画面は前の依頼が終わるまで送らないので、出ていれば送り手（生の JSON Lines を書くスクリプトなど）が前の依頼の終わりを待たずに送っている。

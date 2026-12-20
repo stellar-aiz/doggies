@@ -273,6 +273,7 @@ class _Script:
 
     def __init__(self) -> None:
         self.open_gate: asyncio.Event | None = None  # 立っていれば __aenter__ が待つ（ready 前の窓を作る）
+        self.fail_open: Exception | None = None  # 立っていれば __aenter__ が（open_gate の後で）失敗する
         self.hold_turns = False  # turn() を interrupt() まで待たせる（streaming 中の窓を作る）
         self.fail_turn: Exception | None = None
         self.turns: list[str] = []
@@ -301,6 +302,8 @@ class _FakeChatBackend:
     async def __aenter__(self) -> "_FakeChatBackend":
         if self._script.open_gate is not None:
             await self._script.open_gate.wait()
+        if self._script.fail_open is not None:
+            raise self._script.fail_open
         self._script.opened += 1
         for reason in self._script.codex_auth_reasons:
             runlog = current_runlog()
@@ -716,6 +719,33 @@ def test_existing_record_resumes_the_same_conversation(harness):
     assert turn["resume_session_id"] == "sess-old" and turn["session_id"] == "sess-old"
     record = read_chat_record(project, key)
     assert record is not None and record["session_id"] == "sess-old" and record["title"] == "前のタイトル"
+
+
+def test_prompt_accepted_before_a_failed_open_is_rejected_once(harness):
+    """Issue #386: ready 前に受け付けた依頼も、会話が始まらずに終わったら終わりが 1 つ出る。"""
+    project, script, wire = harness
+    script.open_gate = asyncio.Event()
+    script.fail_open = RuntimeError("backend_open_failed")
+    key = state.new_chat_key()
+
+    async def release_backend():
+        await wire.seen("turn_queued")
+        assert script.open_gate is not None
+        script.open_gate.set()
+
+    with pytest.raises(SystemExit):
+        _run(
+            project,
+            key,
+            _commands({"type": "prompt", "text": "始まらない"}, release_backend(), wire.seen("chat_ended")),
+        )
+
+    (rejected,) = wire.events("turn_rejected")
+    assert rejected["reason"] == "chat_ended" and rejected["stop_result"] == "not_sent"
+    assert rejected["turn_key"] == wire.events("turn_queued")[0]["turn_key"]
+    order = [r["event"] for r in wire.records if r["event"] in {"turn_rejected", "chat_ended"}]
+    assert order == ["turn_rejected", "chat_ended"]
+    assert script.turns == []
 
 
 def test_turn_failure_ends_the_chat_with_error(harness):
@@ -1200,15 +1230,20 @@ def test_driver_death_on_windows_oserror_ends_the_chat_and_releases_the_lock(har
     assert step["kind"] == "OSError" and step["errno"] == 22
 
 
-def test_stdin_eof_drains_queued_prompts_before_ending(harness):
-    """``printf '{prompt}\\n' | doggies husky chat`` の one-shot 利用: EOF は捨てずにこなしてから終わる。"""
+def test_stdin_eof_runs_the_accepted_prompt_and_rejects_a_second_sent_meanwhile(harness):
+    """``printf '{prompt}\\n' | doggies husky chat`` の one-shot 利用: EOF は受理済みの依頼をこなしてから終わる。
+
+    同じ会話の依頼は一度に 1 件（Issue #386）。受理済みの依頼があるうちに届いた 2 件目は予約せずに断る。
+    """
     project, script, wire = harness
     key = state.new_chat_key()
     _run(project, key, _commands({"type": "prompt", "text": "一つ目"}, {"type": "prompt", "text": "二つ目"}))
 
-    assert [c["text"] for c in wire.events("turn_completed")] == ["答え 1", "答え 2"]
+    assert [c["text"] for c in wire.events("turn_completed")] == ["答え 1"]
+    assert [c["reason"] for c in wire.events("command_rejected")] == ["turn_in_progress"]
+    assert len(script.turns) == 1
     assert wire.events("turn_stopped") == [] and script.interrupts == 0
-    assert wire.events("chat_ended") == [{"chat_key": key, "reason": "stdin_closed", "turns": 2}]
+    assert wire.events("chat_ended") == [{"chat_key": key, "reason": "stdin_closed", "turns": 1}]
 
 
 @pytest.mark.parametrize("failure", ["missing", "broken", "duplicate_fields", "deleting"])
@@ -1273,10 +1308,13 @@ def test_delayed_interrupt_cannot_reach_the_following_turn(harness, monkeypatch)
             yield {"type": "stop"}
             await interrupt_started.wait()
             finish.set()
-            yield {"type": "prompt", "text": "second"}
+            # 停止の結果が出るまでは同じ会話に次の依頼を送れない（Issue #386）
+            yield {"type": "prompt", "text": "too early"}
             await asyncio.sleep(0.01)
             observed.append(("turns_before_interrupt_finished", len(script.turns)))
             release_interrupt.set()
+            await wire.seen("turn_completed", 1)
+            yield {"type": "prompt", "text": "second"}
             await wire.seen("turn_completed", 2)
             yield {"type": "close"}
 
@@ -1295,6 +1333,7 @@ def test_delayed_interrupt_cannot_reach_the_following_turn(harness, monkeypatch)
 
     asyncio.run(scenario())
     assert observed == [("turns_before_interrupt_finished", 1), ("interrupt_target", 1)]
+    assert [c["reason"] for c in wire.events("command_rejected")] == ["turn_in_progress"]
     assert all(not event["stopped"] for event in wire.events("turn_completed"))
     assert len(script.turns) == 2
 

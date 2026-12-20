@@ -280,7 +280,7 @@ def _last_run(project: Path) -> Path:
 
 
 @pytest.mark.asyncio
-async def test_doberman_reuses_the_local_session_and_rebuilds_without_it(tmp_path, monkeypatch):
+async def test_doberman_reuses_the_local_session_and_rebuilds_without_it(tmp_path, monkeypatch, finished):
     project, folder = tmp_path / "project", tmp_path / "folder"
     project.mkdir()
     folder.mkdir()
@@ -307,7 +307,7 @@ async def test_doberman_reuses_the_local_session_and_rebuilds_without_it(tmp_pat
         project,
         key,
         backend_name="claude",
-        commands=commands(prompt("続きを"), prompt("もう一つ")),
+        commands=commands(prompt("続きを"), finished(3), prompt("もう一つ")),
         conversation_folder=folder,
     )
     assert be.ctx is not None and be.ctx.resume_session_id() is None

@@ -3,6 +3,7 @@
 stdin JSONL: prompt {turn_key?, text, review_minutes?}, stop {turn_key?}, close.
 A prompt without turn_key gets one from the conversation; a driver that supplies its
 own key gets duplicate sends and stale stops rejected (#3424).
+One request at a time: a prompt sent while another runs is rejected (Issue #386).
 EOF drains accepted input; close stops it. A conversation that closed without error
 exits 0 even with stdin still open (#3298). Each accepted turn has exactly one
 terminal event. A killed process has no fabricated terminal or automatic replay.
@@ -392,9 +393,6 @@ async def run(
                     raise click.ClickException(conversation_history.LOST_SESSION_MESSAGE) from exc
                 raise
             finally:
-                while chat.queue:
-                    rejected = chat.queue.popleft()
-                    chat.event("turn_rejected", turn_key=rejected.key, reason="chat_ended", stop_result="not_sent")
                 reader.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await reader

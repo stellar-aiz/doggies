@@ -2213,7 +2213,9 @@ def husky_chat(
     会話ごとに 1 本の confined プロセスとして会話を回す（#2684）。stdin の
     ``{"type": "prompt" | "stop" | "close"}`` の JSON の行を読み、LLM backend をターンを
     またいで開いたままにする。stdout の wire は ``turn_key`` / ``ready`` / ``prompt_sent`` /
-    ``turn_stopped`` を含む。host が confined 子へ渡す隠しの指定が付いた呼び出しは画面を開かない。
+    ``turn_stopped`` を含む。同じ会話の依頼は一度に 1 件で、前の依頼の終わり（``turn_completed`` /
+    ``turn_stopped`` / ``turn_failed``）より前に届いた依頼は ``turn_in_progress`` で断る（Issue #386）。
+    host が confined 子へ渡す隠しの指定が付いた呼び出しは画面を開かない。
     """
     resolved_backend = _resolve_backend(backend_name, dir, stages=("husky-chat",))
     host_handoff = plugin_delivery is not None or bind_resolution is not None or owner_pid is not None
