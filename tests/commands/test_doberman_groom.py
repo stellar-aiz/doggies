@@ -538,13 +538,103 @@ def test_minutes_moved_by_patrol_still_count_as_done(tmp_path):
     minutes = project / "1_Communication/Minutes"
     (minutes / "202610").mkdir()
     (minutes / "20261001-100000_会議.md").rename(minutes / "202610" / "20261001-100000_会議.md")
-    assert groom._minutes_done(project, session)
+    assert groom._SessionChecks(project, session).minutes_done
     (minutes / "メモ").mkdir()
     (minutes / "メモ" / "20261001-100000_会議.md").write_text("同名", encoding="utf-8")
-    assert not groom._minutes_done(project, session)  # 同名が複数あれば選ばない
+    assert not groom._SessionChecks(project, session).minutes_done  # 同名が複数あれば選ばない
     for path in minutes.rglob("20261001-100000_会議.md"):
         path.unlink()
-    assert not groom._minutes_done(project, session)
+    assert not groom._SessionChecks(project, session).minutes_done
+
+
+def _count_checks(monkeypatch) -> dict[str, list[str]]:
+    """会議ごとの読み込み（合成録音・議事録の記録・文字起こし）と、移した議事録の一覧を数える（Issue #365）。"""
+    calls: dict[str, list[str]] = {"mixed_audio": [], "minutes": [], "transcript": [], "archive_walk": []}
+    real_open, real_read, real_files = groom.wave.open, Path.read_text, groom._minutes_files
+
+    def wave_open(path, *args):
+        calls["mixed_audio"].append(Path(path).parent.name)
+        return real_open(path, *args)
+
+    def read_text(self, *args, **kwargs):
+        key = {".post-meeting-result.json": "minutes", "transcript.txt": "transcript"}.get(self.name)
+        if key:
+            calls[key].append(self.parent.name)
+        return real_read(self, *args, **kwargs)
+
+    def walk(*args):
+        calls["archive_walk"].append("")
+        return real_files(*args)
+
+    monkeypatch.setattr(groom.wave, "open", wave_open)
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(groom, "_minutes_files", walk)
+    return calls
+
+
+def _moved_minutes(project: Path, ts: str) -> None:
+    """patrol が議事録を月フォルダへ移した形にする（sidecar の指す先には無い）。"""
+    minutes = project / "1_Communication/Minutes"
+    (minutes / ts[:6]).mkdir(exist_ok=True)
+    (minutes / f"{ts}_会議.md").rename(minutes / ts[:6] / f"{ts}_会議.md")
+
+
+def test_each_meeting_check_runs_at_most_once_per_scan(tmp_path, monkeypatch):
+    """Issue #365 AC-1: 対象が複数ある会議でも、各確認は会議ごとに最大 1 回、移した議事録の一覧は調査全体で 1 回。"""
+    now = datetime.now()
+    project = tmp_path
+    stamps = [_ts(now, 40), _ts(now, 45)]
+    for ts in stamps:
+        folder = _session(project, ts, minutes=True)
+        _wav(folder / "onsite.wav")
+        _wav(folder / "remote.wav")
+        (folder / "transcription").mkdir()
+        (folder / "audio.m4a").write_bytes(b"m4a")
+        _moved_minutes(project, ts)
+    calls = _count_checks(monkeypatch)
+    found, _ = groom._scan_sessions(project, now)
+    for key in ("mixed_audio", "minutes", "transcript"):
+        assert sorted(calls[key]) == sorted(stamps), key
+    assert len(calls["archive_walk"]) == 1
+    assert len(found) == 2 * 5  # onsite・remote・transcription・audio.wav・audio.m4a
+
+
+def test_recent_recording_only_meeting_opens_neither_minutes_nor_transcript(tmp_path, monkeypatch):
+    """Issue #365 AC-2: 30 日未満の audio.wav だけの会議は、議事録も文字起こしも開かない。"""
+    now = datetime.now()
+    _session(tmp_path, _ts(now, 5), minutes=True)
+    calls = _count_checks(monkeypatch)
+    found, excluded = groom._scan_sessions(tmp_path, now)
+    assert found == [] and [item["reason"] for item in excluded] == ["too_recent"]
+    assert calls["minutes"] == calls["transcript"] == calls["archive_walk"] == []
+
+
+def test_shared_archive_count_tells_one_moved_minutes_from_several(tmp_path):
+    """Issue #365 AC-2: 一覧を共有しても、移した同名の議事録が 1 件なら議事録あり、複数なら無しのまま。"""
+    now = datetime.now()
+    one, two = _ts(now, 40), _ts(now, 41)
+    for ts in (one, two):
+        _session(tmp_path, ts, minutes=True)
+        _moved_minutes(tmp_path, ts)
+    (tmp_path / "1_Communication/Minutes/メモ").mkdir()
+    (tmp_path / f"1_Communication/Minutes/メモ/{two}_会議.md").write_text("同名", encoding="utf-8")
+    found, excluded = groom._scan_sessions(tmp_path, now)
+    assert {item["id"] for item in found} == {f"r3:{one}:audio.wav"}
+    assert {"id": f"r3:{two}:audio.wav", "rule": 3, "path": f".doggies/sessions/{two}/audio.wav",
+            "reason": "minutes_missing"} in excluded  # fmt: skip
+
+
+def test_lost_mixed_audio_after_scan_keeps_split_recordings(tmp_path):
+    """Issue #365 AC-4: 候補に出た後に合成録音を失ったら、消すときに元録音を残して理由を返す。"""
+    project, ts = _fixture(tmp_path, datetime.now())
+    _, payload = _groom(project)
+    ident = f"r1:{ts['e']}:onsite.wav"
+    assert ident in _ids(payload, 1)
+    (project / f".doggies/sessions/{ts['e']}/audio.wav").unlink()
+    code, report = _groom(project, ident)
+    assert code == 1 and report["deleted"] == []
+    assert {"id": ident, "rule": 1, "reason": "mixed_audio_missing"} in report["kept"]
+    assert (project / f".doggies/sessions/{ts['e']}/onsite.wav").is_file()
 
 
 # ---------------------------------------------------------------------------
