@@ -629,3 +629,135 @@ def test_302_checked_chain(project, peers):
     invoke("apply", data=request(version, ["delete from regions where id=1"], ["regions"]))
     failed = invoke("query", *args, ok=False)
     assert failed["reason"] == "join_mismatch" and "rows" not in failed
+
+
+@pytest.fixture
+def objects():
+    routine = new_id("routine")
+    return [
+        ("minutes", "1_Communication/Minutes/会議.md", dict(id=new_id("minutes"), title="定例")),
+        ("work", "3_Work/調査", dict(id=new_id("work"), routine=routine, topics=["予算"])),
+        ("data", "2_Data/価格", dict(id=new_id("data"), name="価格")),
+        ("routine", "3_Work/Routine/調査", dict(id=routine)),
+    ]
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_392_refresh(project, objects, existing, peers):
+    peer = project.parents[1] / A / files.DB_NAME
+    other = peer.read_bytes()
+    version = create() if existing else "missing"
+    guide = project.with_name(files.GUIDE)
+    if existing:
+        guide.write_bytes(b"pending")
+        queries = ["select * from " + name for name in ("sales", "_sources", "_dependencies", "_catalog", "_tracking")]
+        queries.append("select maintenance_sha256 from _meta")
+        before = list(map(rows, queries))
+    for _ in range(2):
+        version = files.refresh_objects(Path.cwd(), version, objects)
+        actual = rows("select type,path,id,properties from _objects order by type")
+        assert [(t, p, dict(id=i, **json.loads(v))) for t, p, i, v in actual] == sorted(objects)
+        assert rows("select path from _objects where type='work' and path='3_Work/調査'") == [["3_Work/調査"]]
+    assert rows("select id from _objects where id='" + objects[1][2]["id"] + "'") == [[objects[1][2]["id"]]]
+    assert peer.read_bytes() == other
+    if existing:
+        assert guide.read_bytes() == b"pending"
+        assert list(map(rows, queries)) == before
+    else:
+        assert not guide.exists()
+    files.refresh_objects(Path.cwd(), version, [])
+    assert rows("select * from _objects") == []
+
+
+def test_392_protection(project, objects, monkeypatch):
+    v = files.refresh_objects(Path.cwd(), create(), objects)
+    before = project.read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "device_id", lambda: "0" * 32)
+        with pytest.raises(database.Refused, match="writer_conflict"):
+            files.refresh_objects(Path.cwd(), v, [])
+    for expected, data, reason in [
+        ("missing", objects, "version_conflict"),
+        (v, [("work", "../外", objects[1][2])], "unsafe_path"),
+        (v, [("work", "資料", objects[0][2])], "invalid_object"),
+    ]:
+        with pytest.raises(database.Refused, match=reason):
+            files.refresh_objects(Path.cwd(), expected, data)
+    with pytest.raises(sqlite3.IntegrityError):
+        files.refresh_objects(Path.cwd(), v, objects * 2)
+    # 模擬旧版は _objects の定義を認識しない。
+    monkeypatch.setattr(database, "_OBJECTS", "")
+    for op in ("check", "apply"):
+        assert invoke(op, data=request(v, [], []) if op == "apply" else None, ok=False)["reason"] == "invalid_schema"
+    assert project.read_bytes() == before
+
+
+def test_392_json_and_sql(project, objects):
+    v = files.refresh_objects(Path.cwd(), create(), objects)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.deserialize(project.read_bytes())
+        for value in ("{", "[]", "null", None):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute("update _objects set properties=?", (value,))
+    assert rows("""select sum(amount),json_extract(properties,'$.topics[0]'),json_extract(properties,'$.routine')
+        from sales join _objects on type='work'""") == [[250, "予算", objects[3][2]["id"]]]
+    before = project.read_bytes()
+    for statement in [
+        "insert into _objects select * from _objects",
+        "update _objects set path='x'",
+        "delete from _objects",
+        "alter table _objects rename to other",
+        "drop table _objects",
+        "create table _objects(x)",
+    ]:
+        assert invoke("apply", data=request(v, [statement], []), ok=False)["reason"] == "sql_denied"
+    assert project.read_bytes() == before
+    invoke("apply", data=request(v, ["insert into sales values (100)"], ["sales"]))
+    assert rows("select count(*) from _objects") == [[4]]
+
+
+def test_392_limit(project, objects, monkeypatch):
+    v = create()
+    before = project.read_bytes()
+    assert (database.MAX_DB, database.MAX_ROWS, database.MAX_BYTES, database.SECONDS) == (
+        64 * 1024**2,
+        1000,
+        1024**2,
+        5,
+    )
+    monkeypatch.setattr(database, "MAX_DB", len(before))
+    with pytest.raises(sqlite3.OperationalError) as exc:
+        files.refresh_objects(Path.cwd(), v, objects)
+    assert exc.value.sqlite_errorname == "SQLITE_FULL"
+    assert project.read_bytes() == before
+
+
+def test_claim_changes_only_writer_and_version(project, objects, monkeypatch):
+    """引き継ぎでは旧DBに追跡表を足さず、未参照の出典も掃除しない。"""
+    from doggies.commands import approval
+
+    version = files.refresh_objects(Path.cwd(), create(), objects)
+    with closing(sqlite3.connect(project)) as db:
+        db.execute("drop table _tracking")
+        db.execute("insert into _sources values ('unused','memo.md','digest',NULL)")
+        db.commit()
+    guide = project.with_name(files.GUIDE)
+    guide.write_bytes(b"pending")
+
+    def contents():
+        with closing(sqlite3.connect(project)) as db:
+            return [
+                line for line in db.iterdump() if not line.startswith(('INSERT INTO "_writer"', 'INSERT INTO "_meta"'))
+            ]
+
+    before = contents()
+    previous = rows("select maintenance_sha256 from _meta")
+    monkeypatch.setattr(files, "device_id", lambda: "1" * 32)
+    monkeypatch.setattr(approval, "stdin_is_tty", lambda: True)
+    result = CliRunner().invoke(cli, ["index", "claim", version], input="y\n")
+    assert result.exit_code == 0, result.output
+    assert invoke("check")["version"] != version
+    assert rows("select device from _writer") == [["1" * 32]]
+    assert rows("select maintenance_sha256 from _meta") == previous
+    assert guide.read_bytes() == b"pending"
+    assert contents() == before

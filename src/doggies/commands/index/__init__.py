@@ -39,8 +39,7 @@ def _claim(project: Path, owner: str, version: str | None) -> dict:
         approval.obtain_approval("旧端末の更新停止と引き継ぎ元の版を確認しましたか？", yes=False)
     except approval.ApprovalRefused as exc:
         raise Refused(exc.reason) from exc
-    request = {"expected": version, "sql": [], "catalog": {}}
-    return {"owner": owner, "version": files.apply(project, owner, request, takeover=True)}
+    return {"owner": owner, "version": files.claim(project, owner, version)}
 
 
 def _run(
