@@ -260,9 +260,11 @@ _CHAT_EVENTS = {
     # 会話の作成元（Issue #383）。``client_id``: この端末の ID を受け取れたか（available / unavailable）、
     # ``origin_client``: 記録に作成元があるか（recorded / absent。旧会話と ID を用意できなかった新しい会話は absent）、
     # ``continuation``: 元のまま続けてよいか（resume / fork）。fork の理由 ``fork_reason`` は origin_absent /
-    # client_unavailable / other_client / other_provider。分岐の操作が揃うまでは fork でも続ける。
+    # client_unavailable / other_client / other_provider。fork なら会話を始めずに止める（chat_resume_refused）。
     "chat_origin": ("chat_key", "client_id", "origin_client", "continuation", "fork_reason"),
-    # 会話 ``source_key`` から分岐し、確定した発言をコピーした（``--fork-from``）。
+    # 元の会話へは続けず、fork-chat を案内して止めた（元の会話には何も書いていない）。
+    "chat_resume_refused": ("chat_key", "fork_reason"),
+    # 会話 ``source_key`` から分岐し、確定した発言をコピーした（``fork-chat``）。
     # 開くと history_rebuild（no_session）。
     "chat_forked": ("chat_key", "source_key"),
     # 分岐しなかった。``reason``: fork_source_missing（元が無い・読めない・削除中）/ history_unreadable /

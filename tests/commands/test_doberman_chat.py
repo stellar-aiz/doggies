@@ -28,6 +28,20 @@ def sk():
     return "sk1-" + uuid4().hex
 
 
+# この module のテストは、会話を作った端末で開き直す（Issue #383）。別の端末の会話は test_conversation_history が扱う。
+THIS_CLIENT = "c" * 32
+
+
+@pytest.fixture(autouse=True)
+def _this_client(monkeypatch):
+    original = chat.run
+
+    async def opened_here(*args, client_id: str | None = THIS_CLIENT, **kwargs):
+        return await original(*args, client_id=client_id, **kwargs)
+
+    monkeypatch.setattr(chat, "run", opened_here)
+
+
 def prompt(text="hello", **extra):
     return dict(type="prompt", turn_key="tk1-" + uuid4().hex, text=text, **extra)
 
@@ -358,7 +372,15 @@ async def test_close_leaves_decided_or_old_untitled_conversations_alone(tmp_path
     from doggies.commands import chat_title
 
     key = sk()
-    record = dict(version=1, session_key=key, backend="claude", session_id="provider-id", title=existing, sent=True)
+    record = dict(
+        version=1,
+        session_key=key,
+        backend="claude",
+        session_id="provider-id",
+        title=existing,
+        sent=True,
+        client_id=THIS_CLIENT,
+    )
     records.write(tmp_path, record)
     _install_fakes(monkeypatch, backend=Backend())
     calls = []
@@ -379,7 +401,16 @@ async def test_existing_untitled_conversation_is_not_titled_on_resume(tmp_path, 
     """#180 AC-4: 以前の無題の会話は再開しても題名を決めず、一覧では「無題の会話」と出す。"""
     key = sk()
     records.write(
-        tmp_path, dict(version=1, session_key=key, backend="claude", session_id="provider-id", title=None, sent=True)
+        tmp_path,
+        dict(
+            version=1,
+            session_key=key,
+            backend="claude",
+            session_id="provider-id",
+            title=None,
+            sent=True,
+            client_id=THIS_CLIENT,
+        ),
     )
     _install_fakes(monkeypatch, backend=Backend())
     await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("続き")), require_existing=True)
@@ -720,7 +751,16 @@ async def test_provider_record_missing_is_failure_without_new_conversation(tmp_p
     _install_fakes(monkeypatch, backend=be)
     key = sk()
     records.write(
-        tmp_path, dict(version=1, session_key=key, backend="claude", session_id="missing", title=None, sent=True)
+        tmp_path,
+        dict(
+            version=1,
+            session_key=key,
+            backend="claude",
+            session_id="missing",
+            title=None,
+            sent=True,
+            client_id=THIS_CLIENT,
+        ),
     )
 
     async def missing(prompt):

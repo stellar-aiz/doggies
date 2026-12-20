@@ -861,6 +861,10 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                         raise ValueError("chat_record_missing")
                     if record.get("deleting"):
                         raise ValueError("chat_deleting")
+                    # 別の端末・作成元不明・別の Provider の会話は開かずに止め、分岐を案内する（Issue #383）
+                    origin = conversation_history.conversation_origin(
+                        runlog, dog="husky", key=key, record=record, client=client_id, backend=backend_name
+                    )
                     if record.get("backend") is not None and record["backend"] != backend_name:
                         raise ValueError("chat_backend_mismatch")
                 except (ValueError, OSError, state.JournalError) as exc:
@@ -873,9 +877,6 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                         else "chat_record_unreadable",
                     )
                     raise click.ClickException(f"会話の記録を読めません（sessions/{key}.json: {exc}）") from exc
-                origin = conversation_history.conversation_origin(
-                    runlog, key=key, record=record, client=client_id, backend=backend_name
-                )
                 if not record:
                     try:
                         write_chat_record(
