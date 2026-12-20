@@ -393,9 +393,6 @@ async def run(
                     raise click.ClickException(conversation_history.LOST_SESSION_MESSAGE) from exc
                 raise
             finally:
-                if (rejected := chat.pending) is not None:
-                    chat.pending = None
-                    chat.event("turn_rejected", turn_key=rejected.key, reason="chat_ended", stop_result="not_sent")
                 reader.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await reader

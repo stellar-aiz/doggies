@@ -579,6 +579,10 @@ class ConversationHost:
         if self.ended:
             return
         self.ended = True
+        # 受け付けたが始まらなかった依頼にも終わりを 1 つ出す（Issue #386）。
+        if (rejected := self.pending) is not None:
+            self.pending = None
+            self.event("turn_rejected", turn_key=rejected.key, reason="chat_ended", stop_result="not_sent")
         level = (
             "error"
             if error is not None or reason in ("turn_failed", "stdin_failed", "stop_timeout", "error")

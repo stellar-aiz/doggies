@@ -273,6 +273,7 @@ class _Script:
 
     def __init__(self) -> None:
         self.open_gate: asyncio.Event | None = None  # 立っていれば __aenter__ が待つ（ready 前の窓を作る）
+        self.fail_open: Exception | None = None  # 立っていれば __aenter__ が（open_gate の後で）失敗する
         self.hold_turns = False  # turn() を interrupt() まで待たせる（streaming 中の窓を作る）
         self.fail_turn: Exception | None = None
         self.turns: list[str] = []
@@ -301,6 +302,8 @@ class _FakeChatBackend:
     async def __aenter__(self) -> "_FakeChatBackend":
         if self._script.open_gate is not None:
             await self._script.open_gate.wait()
+        if self._script.fail_open is not None:
+            raise self._script.fail_open
         self._script.opened += 1
         for reason in self._script.codex_auth_reasons:
             runlog = current_runlog()
@@ -716,6 +719,33 @@ def test_existing_record_resumes_the_same_conversation(harness):
     assert turn["resume_session_id"] == "sess-old" and turn["session_id"] == "sess-old"
     record = read_chat_record(project, key)
     assert record is not None and record["session_id"] == "sess-old" and record["title"] == "前のタイトル"
+
+
+def test_prompt_accepted_before_a_failed_open_is_rejected_once(harness):
+    """Issue #386: ready 前に受け付けた依頼も、会話が始まらずに終わったら終わりが 1 つ出る。"""
+    project, script, wire = harness
+    script.open_gate = asyncio.Event()
+    script.fail_open = RuntimeError("backend_open_failed")
+    key = state.new_chat_key()
+
+    async def release_backend():
+        await wire.seen("turn_queued")
+        assert script.open_gate is not None
+        script.open_gate.set()
+
+    with pytest.raises(SystemExit):
+        _run(
+            project,
+            key,
+            _commands({"type": "prompt", "text": "始まらない"}, release_backend(), wire.seen("chat_ended")),
+        )
+
+    (rejected,) = wire.events("turn_rejected")
+    assert rejected["reason"] == "chat_ended" and rejected["stop_result"] == "not_sent"
+    assert rejected["turn_key"] == wire.events("turn_queued")[0]["turn_key"]
+    order = [r["event"] for r in wire.records if r["event"] in {"turn_rejected", "chat_ended"}]
+    assert order == ["turn_rejected", "chat_ended"]
+    assert script.turns == []
 
 
 def test_turn_failure_ends_the_chat_with_error(harness):
