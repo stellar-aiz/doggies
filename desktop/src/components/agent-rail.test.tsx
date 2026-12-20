@@ -251,7 +251,7 @@ describe("AgentRail プロジェクト別の開閉と件数（Issue #153）", ()
   const B = { projectPath: "/proj/b", projectName: "ProjB" }
   const B2 = { projectPath: "/other/b", projectName: "ProjB" }
   const header = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}\\s*実行中`) })
-  const sectionOf = (projectPath: string) => document.querySelector(`[data-project-path="${projectPath}"]`) as HTMLElement
+  const sectionOf = (projectPath: string) => document.querySelector(`[data-group-key="${projectPath}"]`) as HTMLElement
 
   it("交互に始めた作業も所属先の見出しの下に一度だけ並び、片方を閉じても他方は開いたまま", async () => {
     runsMock.current = [
@@ -301,7 +301,7 @@ describe("AgentRail プロジェクト別の開閉と件数（Issue #153）", ()
 
     expect(header("ProjA").getAttribute("aria-expanded")).toBe("false")
     // 終了行が末尾へ回っても、見出しの並び（A → B）は入れ替わらない。
-    expect([...document.querySelectorAll("[data-project-path]")].map((el) => el.getAttribute("data-project-path"))).toEqual(["/proj/a", "/proj/b"])
+    expect([...document.querySelectorAll("[data-group-key]")].map((el) => el.getAttribute("data-group-key"))).toEqual(["/proj/a", "/proj/b"])
     expect(sectionOf("/proj/a").textContent).toContain("実行中 1・終了 2")
     expect(sectionOf("/proj/b").textContent).toContain("実行中 1・終了 0")
   })
@@ -328,6 +328,62 @@ describe("AgentRail プロジェクト別の開閉と件数（Issue #153）", ()
     wrap(<AgentRail onSelect={vi.fn()} />)
     act(() => applyLanguage("en"))
     expect(screen.getByText("1 running · 1 finished")).toBeTruthy()
+  })
+})
+
+describe("AgentRail 自動整備の見出し（Issue #369）", () => {
+  const A = { projectPath: "/proj/a", projectName: "ProjA" }
+  const B = { projectPath: "/proj/b", projectName: "ProjB" }
+  const header = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}\\s*実行中`) })
+  const sectionOf = (key: string) => document.querySelector(`[data-group-key="${key}"]`) as HTMLElement
+  const autoTidy = (p: typeof A, overrides: Partial<AgentRun> = {}) =>
+    run({ ...p, id: `${p.projectPath}::plan::auto-patrol`, agent: "plan", activity: "tidying-all", target: { kind: "home" }, automatic: true, startedAt: STARTED_AT, ...overrides })
+
+  it("AC-1/AC-2: 自動整備は案件をまたいで 1 つの見出しにまとまり、行に案件名が出る。閉じても件数は残り、行から整備画面へ移れる", async () => {
+    const onSelect = vi.fn()
+    runsMock.current = [run({ ...A, id: "/proj/a::work::s1", detail: "A の依頼" }), autoTidy(A), autoTidy(B)]
+    wrap(<AgentRail onSelect={onSelect} />)
+
+    expect(sectionOf("/proj/a").textContent).toContain("A の依頼")
+    expect(sectionOf("/proj/a").textContent).not.toContain("自動で整備中")
+    expect(sectionOf("/proj/b")).toBeNull()
+    const rows = [...sectionOf("auto-tidy").querySelectorAll("li")].slice(1).map((li) => li.textContent)
+    expect(rows).toEqual([expect.stringContaining("ProjA"), expect.stringContaining("ProjB")])
+    expect(screen.getByText("作業 (3)")).toBeTruthy()
+
+    await userEvent.click(header("自動整備"))
+    expect(screen.queryByText("自動で整備中")).toBeNull()
+    expect(screen.getByText("A の依頼")).toBeTruthy()
+    expect(sectionOf("auto-tidy").textContent).toContain("実行中 2・終了 0")
+    expect(screen.getByText("作業 (3)")).toBeTruthy()
+
+    await userEvent.click(header("自動整備"))
+    await userEvent.click(screen.getByText(/ProjB · /))
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ projectPath: "/proj/b", target: { kind: "home" } }))
+  })
+
+  it("AC-3: 手動の整備は案件の見出しに残り、各行は一度だけ数える", () => {
+    runsMock.current = [autoTidy(A), run({ ...B, id: "/proj/b::plan::auto-patrol", agent: "plan", activity: "tidying-all" })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+
+    expect(sectionOf("auto-tidy").textContent).toContain("実行中 1・終了 0")
+    expect(sectionOf("/proj/b").textContent).toContain("実行中 1・終了 0")
+    expect(screen.getAllByText("自動で整備中").length).toBe(2)
+  })
+
+  it("AC-4: 終了した自動整備は同じ見出しで数え直し、最後の行を消すと見出しも消える", () => {
+    runsMock.current = [autoTidy(A), autoTidy(B, { status: "finished", finishedAt: FINISHED_AT })]
+    const { rerender } = wrap(<AgentRail onSelect={vi.fn()} />)
+    expect(sectionOf("auto-tidy").textContent).toContain("実行中 1・終了 1")
+
+    runsMock.current = [autoTidy(A, { status: "finished", finishedAt: FINISHED_AT })]
+    rerender(<SidebarProvider><AgentRail onSelect={vi.fn()} /></SidebarProvider>)
+    expect(sectionOf("auto-tidy").textContent).toContain("実行中 0・終了 1")
+
+    runsMock.current = []
+    rerender(<SidebarProvider><AgentRail onSelect={vi.fn()} /></SidebarProvider>)
+    expect(sectionOf("auto-tidy")).toBeNull()
+    expect(screen.queryByText("自動整備")).toBeNull()
   })
 })
 
@@ -381,7 +437,7 @@ describe("AgentRail 配下の行の字下げと文字サイズ（Issue #171）",
     runsMock.current = [run({ detail: "長い日本語の作業名" })]
     wrap(<AgentRail onSelect={vi.fn()} />)
 
-    const [headerList, runList] = document.querySelectorAll("[data-project-path] > ul")
+    const [headerList, runList] = document.querySelectorAll("[data-group-key] > ul")
     expect(headerList.className).not.toContain("pl-3")
     expect(runList.className).toContain("pl-3")
     expect(runList.textContent).toContain("長い日本語の作業名")

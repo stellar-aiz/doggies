@@ -196,6 +196,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
         target: { kind: "home" },
         activity: "tidying-all",
         startedAt: autoPatrol.startedAt,
+        ...(autoPatrol.manual ? {} : { automatic: true as const }),
       })
     }
     // 議事録メンテ（シェパード correct、#1999）。#1999 以前はチャット component が

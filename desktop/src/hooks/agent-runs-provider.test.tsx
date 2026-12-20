@@ -261,6 +261,21 @@ describe("AgentRunsProvider（#1395）", () => {
     expect(view.result.current.runs.map(r => [r.id, r.status])).toEqual([["/proj/a::plan::auto-patrol", "finished"]])
   })
 
+  it("Issue #369 AC-3/AC-4: 自動整備だけに自動の印が付き、終了行にも残る。手動の整備には付かない", () => {
+    autoPatrolMock.current = {
+      "/proj/a": { status: "running", startedAt: 700 },
+      "/proj/b": { status: "running", startedAt: 800, manual: true },
+    }
+    const view = renderHook(() => useAgentRuns(), { wrapper })
+    expect(view.result.current.runs.map(r => [r.projectPath, r.automatic])).toEqual([["/proj/a", true], ["/proj/b", undefined]])
+    autoPatrolMock.current = { "/proj/b": { status: "running", startedAt: 800, manual: true } }
+    view.rerender()
+    expect(view.result.current.runs.map(r => [r.projectPath, r.status, r.automatic])).toEqual([
+      ["/proj/b", "running", undefined],
+      ["/proj/a", "finished", true],
+    ])
+  })
+
   it("keeps each Doberman conversation destination after completion and in its notification", async () => {
     notification.enabled = true
     const a = { ...dobermanJob('/proj/a', 'streaming'), chatKey: 'a', jobId: 'a' }
