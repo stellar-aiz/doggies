@@ -144,39 +144,104 @@ def test_extended_path_forms(path, expected):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows long path regression")
-def test_bridge_child_skills_copies_and_removes_long_paths(tmp_path):
+def test_bridge_child_skills_links_long_paths_and_removal_keeps_host(tmp_path):
     home = tmp_path / "home"
     source = confinement.user_skills_dir("claude", home=home)
     relative = Path("skill") / ("a" * 100) / ("b" * 100) / "data.txt"
     source_file = Path(wtg._extended_path(source / relative))
     source_file.parent.mkdir(parents=True)
     source_file.write_text("long", encoding="utf-8")
-    (source / "short.txt").write_text("short", encoding="utf-8")
     session = tmp_path / "session"
     config = session / "doggies-claude-home"
 
     wtg._bridge_child_skills(config, home=home)
 
-    copied = config / "skills" / relative
-    assert len(str(copied)) >= 265
-    assert Path(wtg._extended_path(copied)).read_text(encoding="utf-8") == "long"
-    assert (config / "skills" / "short.txt").read_text(encoding="utf-8") == "short"
+    linked = config / "skills" / relative
+    assert len(str(linked)) >= 265
+    assert os.path.isjunction(config / "skills" / "skill")
+    assert Path(wtg._extended_path(linked)).read_text(encoding="utf-8") == "long"
     wtg._remove_session_tmp(session)
     assert not session.exists()
+    assert source_file.read_text(encoding="utf-8") == "long"  # 会話の片付けは host の実体を消さない
     wtg._remove_session_tmp(home)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction")
+def test_bridge_child_skills_links_each_skill_but_not_dot_entries_or_root(tmp_path):
+    """Skill ごとの Junction だけを作り、ルートと ``.`` 始まりは子の物にする（#382）。"""
+    home = tmp_path / "home"
+    source = confinement.user_skills_dir("codex", home=home)
+    (source / "alpha").mkdir(parents=True)
+    (source / "alpha" / "SKILL.md").write_text("alpha", encoding="utf-8")
+    (source / ".doggies").mkdir()
+    (source / "manifest.txt").write_text("root file", encoding="utf-8")
+    config = tmp_path / "config"
+
+    wtg._bridge_child_skills(config, "codex", home=home)
+
+    skills = config / "skills"
+    assert not os.path.isjunction(skills)
+    assert os.path.isjunction(skills / "alpha")
+    assert sorted(p.name for p in skills.iterdir()) == ["alpha"]
+    (skills / ".system").mkdir()  # Provider が子側に作る物
+    assert not (source / ".system").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction")
+def test_bridge_child_skills_replaces_old_copies_and_drops_vanished_links(tmp_path):
+    """既存会話のコピーを Junction へ置き換え、host から消えた Skill の Junction を外す（#382）。"""
+    home = tmp_path / "home"
+    source = confinement.user_skills_dir("claude", home=home)
+    for name in ("alpha", "beta"):
+        (source / name).mkdir(parents=True)
+        (source / name / "SKILL.md").write_text(f"{name} v2", encoding="utf-8")
+    config = tmp_path / "config"
+    old_copy = config / "skills" / "alpha"
+    old_copy.mkdir(parents=True)
+    (old_copy / "SKILL.md").write_text("alpha v1", encoding="utf-8")
+    (config / "skills" / "provider-made").mkdir()
+
+    wtg._bridge_child_skills(config, home=home)
+    assert os.path.isjunction(old_copy)
+    assert (old_copy / "SKILL.md").read_text(encoding="utf-8") == "alpha v2"
+
+    wtg.shutil.rmtree(source / "beta")
+    wtg._bridge_child_skills(config, home=home)
+    assert not os.path.lexists(config / "skills" / "beta")
+    assert (config / "skills" / "provider-made").is_dir()
+    assert (source / "alpha" / "SKILL.md").read_text(encoding="utf-8") == "alpha v2"
+
+
+def test_bridge_child_skills_copies_a_skill_when_junction_fails(tmp_path, monkeypatch, caplog):
+    home = tmp_path / "home"
+    skill = confinement.user_skills_dir("claude", home=home) / "alpha"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("alpha", encoding="utf-8")
+
+    def fail(*args, **kwargs):
+        raise OSError("junction unsupported")
+
+    monkeypatch.setattr(wtg, "_create_junction", fail)
+    wtg._bridge_child_skills(tmp_path / "config", home=home)
+
+    copied = tmp_path / "config" / "skills" / "alpha"
+    assert not os.path.isjunction(copied)
+    assert (copied / "SKILL.md").read_text(encoding="utf-8") == "alpha"
+    assert "junction unsupported" in caplog.text
 
 
 def test_bridge_child_skills_logs_and_propagates_copy_failure(tmp_path, monkeypatch, caplog):
     home = tmp_path / "home"
-    confinement.user_skills_dir("claude", home=home).mkdir(parents=True)
+    (confinement.user_skills_dir("claude", home=home) / "alpha").mkdir(parents=True)
 
     def fail(*args, **kwargs):
         raise PermissionError("access denied")
 
+    monkeypatch.setattr(wtg, "_create_junction", fail)
     monkeypatch.setattr(wtg.shutil, "copytree", fail)
     with pytest.raises(PermissionError, match="access denied"):
         wtg._bridge_child_skills(tmp_path / "config", home=home)
-    assert "Failed to copy user skills while preparing Windows session" in caplog.text
+    assert "Failed to bridge user skills while preparing Windows session" in caplog.text
     assert "access denied" in caplog.text
 
 

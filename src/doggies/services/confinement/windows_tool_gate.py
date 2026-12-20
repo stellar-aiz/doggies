@@ -4,7 +4,7 @@
 検査する。isolation_class="tool-layer"。Bash と任意コード実行は OS で隔離しないため、
 全ファイルアクセスの読み取り隔離を保証しない。採用理由と制限は ADR に記録する。
 
-config home と一時領域を session_tmp へ向け、skills をコピーする。会話では安定した
+config home と一時領域を session_tmp へ向け、skills を Skill ごとの Junction で届ける。会話では安定した
 session_tmp を使い resume 状態を維持する。run と launch は同じ起動準備を共有する。
 """
 
@@ -143,27 +143,69 @@ def _remove_session_tmp(path: Path) -> None:
         log.exception("Failed to remove Windows session temporary directory")
 
 
-def _bridge_child_skills(config_home: Path, backend_name: str = "claude", *, home: Path | None = None) -> None:
-    """host の user scope skills を子の config home へコピーする。
+def _create_junction(target: Path, link: str) -> None:
+    """``link`` に ``target`` への Junction を作る。管理者権限も Developer Mode も要らない（#382）。"""
+    if sys.platform != "win32":
+        raise OSError("Junction は Windows だけで作れる")
+    import _winapi
 
-    Windows の symlink に必要な権限を要求せず、session_tmp 配下で読み込めるようにする。
+    # 長いパス形式（\\?\）は link 側だけに使う。target に使うと読めない Junction になる（#382 実測）。
+    _winapi.CreateJunction(str(target), link)
+
+
+def _bridge_child_skills(config_home: Path, backend_name: str = "claude", *, home: Path | None = None) -> None:
+    """host の user scope skills を、Skill ごとの Junction で子の config home へ届ける（#382）。
+
+    会話ごとに実体をコピーしない。Skill は host の現行版を読む。``.`` で始まる entry（manifest・
+    trash・Provider の生成物）は Skill ではないので渡さない。ルートは子の実ディレクトリのままにし、
+    Provider が子側に書く物（Codex の ``.system`` 等）が host に届かないようにする。
+    Junction を作れない Skill だけコピーする。前のターンがコピーした同名の Skill は Junction へ
+    置き換え、host から消えた Skill の Junction は外す。それ以外の entry には触らない。
     """
     source = confinement.user_skills_dir(backend_name, home=home)
-    extended_source = _extended_path(source)
-    if not os.path.isdir(extended_source):
+    if not source.is_dir():
         return
-    destination = config_home / "skills"
+    names = sorted(e.name for e in os.scandir(source) if e.is_dir() and not e.name.startswith("."))
+    destination = _extended_path(config_home / "skills")
+    linked: list[str] = []
+    copied: list[str] = []
+    unlinked: list[str] = []
     try:
-        shutil.copytree(extended_source, _extended_path(destination), dirs_exist_ok=True)
+        os.makedirs(destination, exist_ok=True)
+        for entry in os.scandir(destination):
+            if entry.is_junction() and entry.name not in names:
+                os.rmdir(entry.path)  # Junction だけを外す。host の実体には触れない
+                unlinked.append(entry.name)
+        for name in names:
+            link = os.path.join(destination, name)
+            if os.path.isjunction(link):
+                linked.append(name)
+                continue
+            if os.path.lexists(link):
+                shutil.rmtree(link)  # 前のターンのコピー（会話内の物）
+            try:
+                _create_junction(source / name, link)
+                linked.append(name)
+            except OSError as exc:
+                log.warning("Skill の Junction を作れないためコピーします: %s (%s)", name, exc)
+                shutil.copytree(_extended_path(source / name), link)
+                copied.append(name)
     except (OSError, shutil.Error):
-        log.exception("Failed to copy user skills while preparing Windows session")
+        log.exception("Failed to bridge user skills while preparing Windows session")
         raise
+    log.info(
+        "windows-tool-gate: skills bridged backend=%s junction=%s copied=%s unlinked=%s",
+        backend_name,
+        linked,
+        copied,
+        unlinked,
+    )
 
 
 def _child_env(session_tmp: Path, backend_name: str = "claude") -> dict[str, str]:
     """子 LLM CLI の env を allowlist と config-home リダイレクトで構築する。
 
-    skills を session_tmp 配下へコピーし、TEMP/TMP もそこへ向ける。
+    skills を session_tmp 配下へ Junction で届け、TEMP/TMP もそこへ向ける。
     Codex の通常ログインは _prepare が認証 relay で配送する。
     Windows の system/profile 変数は CLI 互換のため引き継ぐ。
     """
@@ -178,6 +220,9 @@ def _child_env(session_tmp: Path, backend_name: str = "claude") -> dict[str, str
     # 子の一時領域（Bash tool の作業領域含む）も session_tmp 配下へ向ける（#1552 / #1674）。
     overrides["TEMP"] = str(session_tmp)
     overrides["TMP"] = str(session_tmp)
+    # Skill は host の実体を Junction で読むので、同梱スクリプトの import が host 側に
+    # __pycache__ を作らないようにする（#382）。
+    overrides["PYTHONDONTWRITEBYTECODE"] = "1"
     # Windows の system 環境変数を host から補う。カスタム env ブロックに SystemRoot が無いと
     # CreateProcess が 203（ERROR_ENVVAR_NOT_FOUND）で落ち、DLL ローダも動かない（実機 #1768）。
     # enforcement 固有の性質なので cross-platform の PASSTHROUGH_ENV でなくここで補う（ADR 軸B）。
@@ -278,7 +323,7 @@ def _prepare(
     """子プロセスの (cmd, env, relay) を組む。``run``（one-shot）と ``launch``（persistent）で共有する。
 
     共通の _child_env を使う（config-home リダイレクト・skills の
-    コピー橋渡し・TEMP/TMP・Windows system/profile env の補完・PASSTHROUGH_ENV allowlist・
+    Junction 橋渡し・TEMP/TMP・Windows system/profile env の補完・PASSTHROUGH_ENV allowlist・
     IN_CONTAINER_ENV sentinel）。tool-gate 固有で足すのは roots の直列化 1 行だけ。
     ここを 1 箇所にするのは、canary（launch layer）の観測が run 経路で行われるため — 構築が
     分裂すると「run は検査済みなのに launch は別物」という穴が開く。
@@ -292,9 +337,11 @@ def _prepare(
     env = _child_env(session_tmp, backend_name)
     # 子をどの実行ファイルで起動したか（#3244）。host に RunLog が無ければ子の RunLog が書き写す（#3144）。
     env |= record_or_handoff("confined_entrypoint", enforcement=ENFORCEMENT_NAME, source=source, path=entrypoint[0])
-    env[confinement.TOOL_GATE_ROOTS_ENV] = confinement.serialize_tool_gate_roots(
-        gate_plan.read_roots, gate_plan.write_roots
-    )
+    # hook は Junction を実体へ解決して判定するので、host の skills を読み取りだけ許す（#382）。
+    # 書き込みは許さない。読める範囲はコピーしていたときに子へ見せていた範囲と同じ。
+    skills_root = confinement.user_skills_dir(backend_name)
+    read_roots = (*gate_plan.read_roots, skills_root) if skills_root.is_dir() else gate_plan.read_roots
+    env[confinement.TOOL_GATE_ROOTS_ENV] = confinement.serialize_tool_gate_roots(read_roots, gate_plan.write_roots)
     # Windows の Claude は env で渡す（通常ログインの配送は #2827 で決める）ので、配るのは Codex だけ（#2831）
     relay = confinement.start_auth_relay(env, backend_name, backends=("codex",))
     return [*entrypoint, *translated], env, relay
@@ -406,8 +453,8 @@ def enforcement() -> confinement.Enforcement:
     ``launch``（persistent worker/listen）は #1909 G1 で実装した（``run`` と同じ ``_prepare`` を
     共有し、停止はセンチネル経由。``ToolGateWorker`` 参照）。``child_owns_user_scope`` は
     ``False``: 子は ``_child_env`` の config-home
-    リダイレクトを共有するので、host のユーザープロファイルへは書かない（skills はコピーで
-    橋渡しされる）。``isolation_class="tool-layer"`` が本 enforcement の核心の宣言 —
+    リダイレクトを共有するので、host のユーザープロファイルへは書かない（skills は Skill ごとの
+    Junction で読み取りとして橋渡しされる）。``isolation_class="tool-layer"`` が本 enforcement の核心の宣言 —
     ``"os-kernel"``（既定）ではなく、tool 層（S3 の backend hook）だけが直接ファイルツールを
     gate する弱い分離であることを表す。
     """

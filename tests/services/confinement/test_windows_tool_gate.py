@@ -120,6 +120,27 @@ def test_run_substitutes_project_placeholder_and_spawns_a_plain_subprocess(fx, m
     assert Path(captured["cwd"]) == fx.project.resolve()
 
 
+def test_run_lets_hook_read_but_not_write_host_skills(fx, monkeypatch, tmp_path):
+    """Junction 先の host skills は読み取りだけ許し、子の Python に __pycache__ を書かせない（#382）。"""
+    captured: dict = {}
+    skills_root = (tmp_path / "host-home" / ".claude" / "skills").resolve()
+    (skills_root / "alpha").mkdir(parents=True)
+
+    def _fake_run(cmd, *, cwd, env):
+        captured["env"] = dict(env)
+        return 0
+
+    monkeypatch.setattr(child_stderr, "run_with_stderr_tee", _fake_run)
+    monkeypatch.setattr(confinement, "user_skills_dir", lambda backend_name, home=None: skills_root)
+
+    wtg.run(["shepherd", "lead", confinement.PROJECT_PLACEHOLDER], project_dir=fx.project)
+
+    data = json.loads(captured["env"][confinement.TOOL_GATE_ROOTS_ENV])
+    assert str(skills_root) in data["read"]
+    assert str(skills_root) not in data["write"]
+    assert captured["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
+
+
 def test_run_builds_env_with_tool_gate_roots_and_in_container_sentinel(fx, monkeypatch):
     captured: dict = {}
 
