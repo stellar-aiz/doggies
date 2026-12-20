@@ -114,19 +114,18 @@ def test_bridge_child_skills_noops_when_host_has_no_skills(tmp_path):
     assert not (config_home / "skills").exists()
 
 
-def test_bridge_child_skills_handles_codex_backend(tmp_path):
+def test_bridge_child_skills_places_nothing_for_codex(tmp_path):
+    """Codex は host の ``~/.agents/skills`` を自分で探すので、会話側には何も置かない（#382）。"""
     fake_home = tmp_path / "fake-home"
     source = confinement.user_skills_dir("codex", home=fake_home)
-    skill_dir = source / "some-skill"
-    skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text("hello codex")
-
+    (source / "some-skill").mkdir(parents=True)
+    (source / "some-skill" / "SKILL.md").write_text("hello codex")
     config_home = tmp_path / "config-home"
-    wtg._bridge_child_skills(config_home, "codex", home=fake_home)
 
-    copied = config_home / "skills" / "some-skill" / "SKILL.md"
-    assert copied.is_file()
-    assert copied.read_text() == "hello codex"
+    result = wtg._bridge_child_skills(config_home, "codex", home=fake_home)
+
+    assert result == {"junction": [], "copied": [], "unlinked": []}
+    assert list((config_home / "skills").iterdir()) == []
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows extended paths")
@@ -170,14 +169,14 @@ def test_bridge_child_skills_links_long_paths_and_removal_keeps_host(tmp_path):
 def test_bridge_child_skills_links_each_skill_but_not_dot_entries_or_root(tmp_path):
     """Skill ごとの Junction だけを作り、ルートと ``.`` 始まりは子の物にする（#382）。"""
     home = tmp_path / "home"
-    source = confinement.user_skills_dir("codex", home=home)
+    source = confinement.user_skills_dir("claude", home=home)
     (source / "alpha").mkdir(parents=True)
     (source / "alpha" / "SKILL.md").write_text("alpha", encoding="utf-8")
     (source / ".doggies").mkdir()
     (source / "manifest.txt").write_text("root file", encoding="utf-8")
     config = tmp_path / "config"
 
-    wtg._bridge_child_skills(config, "codex", home=home)
+    wtg._bridge_child_skills(config, home=home)
 
     skills = config / "skills"
     assert not os.path.isjunction(skills)
@@ -210,6 +209,30 @@ def test_bridge_child_skills_replaces_old_copies_and_drops_vanished_links(tmp_pa
     assert not os.path.lexists(config / "skills" / "beta")
     assert (config / "skills" / "provider-made").is_dir()
     assert (source / "alpha" / "SKILL.md").read_text(encoding="utf-8") == "alpha v2"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junction")
+def test_bridge_child_skills_removes_what_doggies_left_in_codex_conversations(tmp_path):
+    """前の版が Codex の会話へ置いた Junction とコピーだけを外し、Provider の物と host は残す（#382）。"""
+    home = tmp_path / "home"
+    source = confinement.user_skills_dir("codex", home=home)
+    for name in ("alpha", "beta"):
+        (source / name).mkdir(parents=True)
+        (source / name / "SKILL.md").write_text(f"{name} v2", encoding="utf-8")
+    skills = tmp_path / "config" / "skills"
+    skills.mkdir(parents=True)
+    wtg._create_junction(source / "alpha", str(skills / "alpha"))
+    (skills / "beta").mkdir()
+    (skills / "beta" / "SKILL.md").write_text("beta v1", encoding="utf-8")
+    (skills / ".system" / "imagegen").mkdir(parents=True)
+    (skills / "provider-made").mkdir()
+
+    result = wtg._bridge_child_skills(tmp_path / "config", "codex", home=home)
+
+    assert result == {"junction": [], "copied": [], "unlinked": ["alpha", "beta"]}
+    assert sorted(p.name for p in skills.iterdir()) == [".system", "provider-made"]
+    assert (source / "alpha" / "SKILL.md").read_text(encoding="utf-8") == "alpha v2"
+    assert (source / "beta" / "SKILL.md").read_text(encoding="utf-8") == "beta v2"
 
 
 def test_bridge_child_skills_copies_a_skill_when_junction_fails(tmp_path, monkeypatch, caplog):
