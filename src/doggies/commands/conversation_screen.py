@@ -144,7 +144,6 @@ class InteractiveHost:
         backend_name: str,
         chat_key: str | None = None,
         require_existing: bool = False,
-        fork_from: str | None = None,
         spawn: Spawn = spawn_child,
         kill: KillTree = kill_tree,
         close_timeout: float = _SHUTDOWN_TIMEOUT_S,
@@ -155,7 +154,6 @@ class InteractiveHost:
         self._close_timeout, self._doggies_bin = close_timeout, doggies_bin
         self.chat_key = chat_key
         self._require_existing = require_existing
-        self._fork_from = fork_from
         self.turn_index = 0
         self._proc: asyncio.subprocess.Process | None = None
         self._spawned, self._done = asyncio.Event(), asyncio.Event()
@@ -187,8 +185,6 @@ class InteractiveHost:
             argv += ["--chat-key", self.chat_key]
         if self._require_existing:
             argv.append("--require-existing")
-        if self._fork_from:
-            argv += ["--fork-from", self._fork_from]
         return argv
 
     async def run(self) -> None:
@@ -418,7 +414,6 @@ def run_screen(
     backend_name: str,
     chat_key: str | None = None,
     require_existing: bool = False,
-    fork_from: str | None = None,
 ) -> None:
     """画面と会話を開き、終了時に続きのコマンドを残す。入口の検査と承認は呼ぶ犬が済ませている。"""
     from doggies.tui.chat import ChatApp, ChatTUI
@@ -441,7 +436,6 @@ def run_screen(
             backend_name=backend_name,
             chat_key=chat_key,
             require_existing=require_existing,
-            fork_from=fork_from,
         )
         app = ChatApp(tui, on_start=host.run, on_submit=host.send, on_stop=host.stop, on_exit=host.shutdown)
         try:

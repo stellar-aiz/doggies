@@ -1566,11 +1566,6 @@ def _doberman_chat_options(command):
             click.option("--owner-pid", type=int, default=None, hidden=True),
             click.option("--conversation-folder", default=None, hidden=True),
             click.option("--client-id", default=None, hidden=True),
-            click.option(
-                "--fork-from",
-                default=None,
-                help="分岐元の会話の鍵。元の会話を変えずに、確定した発言をコピーした新しい会話を始める。",
-            ),
             click.option("--close-on-eof", is_flag=True, help="Close when the Desktop driver disconnects."),
             click.argument("dir", default="."),
             click.option(
@@ -1597,19 +1592,12 @@ def _doberman_chat(
     close_on_eof: bool,
     conversation_folder: str | None = None,
     client_id: str | None = None,
-    fork_from: str | None = None,
 ) -> None:
     from doggies.commands.doberman.chat import run_interactive, run_chat
 
     resolved_backend = _resolve_backend(backend_name, dir, stages=("doberman-reframe", "doberman-digest"))
     if not json_output and owner_pid is None and _stdio_is_tty():
-        run_interactive(
-            dir,
-            backend_name=resolved_backend,
-            chat_key=chat_key,
-            require_existing=require_existing,
-            fork_from=fork_from,
-        )
+        run_interactive(dir, backend_name=resolved_backend, chat_key=chat_key, require_existing=require_existing)
         return
     run_chat(
         dir,
@@ -1621,7 +1609,6 @@ def _doberman_chat(
         close_on_eof=close_on_eof,
         conversation_folder=conversation_folder,
         client_id=client_id,
-        fork_from=fork_from,
     )
 
 
@@ -1636,7 +1623,6 @@ def doberman_chat(
     owner_pid: int | None,
     conversation_folder: str | None,
     client_id: str | None,
-    fork_from: str | None,
     close_on_eof: bool,
 ) -> None:
     """Dobermanと会話する。端末では会話の画面を開き、--jsonではJSON Linesでやり取りする。
@@ -1659,7 +1645,6 @@ def doberman_chat(
         close_on_eof,
         conversation_folder,
         client_id,
-        fork_from,
     )
 
 
@@ -1750,6 +1735,25 @@ def doberman_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
     from doggies.commands.doberman.conversations import run_delete
 
     run_delete(dir, chat_key, json_output=json_output)
+
+
+@doberman.command("fork-chat", cls=WireErrorCommand)
+@click.argument("dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--from", "source", required=True, help="分岐元の会話の鍵。")
+@click.option("--chat-key", "chat_key", default=None, help="新しい会話の鍵（省略時は払い出す）。")
+@click.option("--backend", "backend_name", default=None)
+@click.option("--json", "json_output", is_flag=True)
+def doberman_fork_chat(
+    dir: str, source: str, chat_key: str | None, backend_name: str | None, json_output: bool
+) -> None:
+    """会話を分岐する。元の会話を変えずに、確定した発言をコピーした新しい会話を作る。
+
+    開くのは doberman chat --chat-key <新しい鍵>。最初の依頼にだけ、コピーした発言を添える。
+    """
+    from doggies.commands.doberman.conversations import run_fork
+
+    resolved_backend = _resolve_backend(backend_name, dir, stages=("doberman-reframe", "doberman-digest"))
+    run_fork(dir, source, chat_key, backend_name=resolved_backend, json_output=json_output)
 
 
 #: ``patrol`` の実行内容を決める指定（1 つだけ）→ 併せて使える指定（Issue #334）。ここに無い組み合わせは何も
@@ -2172,11 +2176,6 @@ def _stdio_is_tty() -> bool:
     help="続ける会話の鍵（省略時は新しい会話を払い出し、chat_started に載せる）。",
 )
 @click.option("--require-existing", is_flag=True, help="既存の会話記録が無ければ起動しない。")
-@click.option(
-    "--fork-from",
-    default=None,
-    help="分岐元の会話の鍵。元の会話を変えずに、確定した発言をコピーした新しい会話を始める。",
-)
 @_BACKEND_OPTION
 @_EFFORT_OPTION
 @click.option(
@@ -2203,7 +2202,6 @@ def husky_chat(
     owner_pid: int | None,
     conversation_folder: str | None,
     client_id: str | None,
-    fork_from: str | None,
 ) -> None:
     """Huskyと会話する。端末では会話の画面を開き、--jsonではJSON Linesでやり取りする。
 
@@ -2222,13 +2220,7 @@ def husky_chat(
     if not json_output and not host_handoff and _stdio_is_tty():
         from doggies.commands.husky.interactive import run_interactive
 
-        run_interactive(
-            dir,
-            backend_name=resolved_backend,
-            chat_key=chat_key,
-            require_existing=require_existing,
-            fork_from=fork_from,
-        )
+        run_interactive(dir, backend_name=resolved_backend, chat_key=chat_key, require_existing=require_existing)
         return
     from doggies.commands.husky.chat import run_chat
 
@@ -2243,7 +2235,6 @@ def husky_chat(
         owner_pid=owner_pid,
         conversation_folder=conversation_folder,
         client_id=client_id,
-        fork_from=fork_from,
     )
 
 
@@ -2256,6 +2247,23 @@ def husky_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
     from doggies.commands.husky.chat_delete import run_delete_chat
 
     run_delete_chat(dir, chat_key=chat_key, json_output=json_output)
+
+
+@husky.command("fork-chat", cls=WireErrorCommand)
+@click.argument("dir", default=".")
+@click.option("--from", "source", required=True, help="分岐元の会話の鍵。")
+@click.option("--chat-key", "chat_key", default=None, help="新しい会話の鍵（省略時は払い出す）。")
+@_BACKEND_OPTION
+@click.option("--json", "json_output", is_flag=True)
+def husky_fork_chat(dir: str, source: str, chat_key: str | None, backend_name: str | None, json_output: bool) -> None:
+    """会話を分岐する。元の会話を変えずに、確定した発言をコピーした新しい会話を作る。
+
+    開くのは husky chat --chat-key <新しい鍵>。最初の依頼にだけ、コピーした発言を添える。
+    """
+    from doggies.commands.husky.chat_delete import run_fork_chat
+
+    resolved_backend = _resolve_backend(backend_name, dir, stages=("husky-chat",))
+    run_fork_chat(dir, source=source, chat_key=chat_key, backend_name=resolved_backend, json_output=json_output)
 
 
 @husky.command("list-chats")

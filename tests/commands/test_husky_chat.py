@@ -1036,7 +1036,6 @@ class TestEntry:
             "bind_resolution": None,
             "conversation_folder": None,
             "client_id": None,
-            "fork_from": None,
             "require_existing": False,
         }
 

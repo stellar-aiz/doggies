@@ -690,7 +690,6 @@ def _confined_chat_argv(
     owner_pid: int,
     conversation_folder: Path | None = None,
     client_id: str | None = None,
-    fork_from: str | None = None,
 ) -> list[str]:
     """confined 子として起動する ``husky chat`` の argv。"""
     argv = [
@@ -717,8 +716,6 @@ def _confined_chat_argv(
         argv += ["--conversation-folder", str(conversation_folder)]
     if client_id is not None:
         argv += ["--client-id", client_id]
-    if fork_from is not None:
-        argv += ["--fork-from", fork_from]
     return argv
 
 
@@ -735,30 +732,6 @@ def _report_withdrawn_shims(result: WithdrawnShims) -> None:
         _warn(f"{MARK_WARN} 使わなくなった資料化ツールの shim を消せませんでした: {', '.join(result['failed'])}")
 
 
-def _fork(runlog: RunLog, abs_dir: Path, key: str, source: str, *, backend_name: str, client_id: str | None) -> None:
-    """会話 ``source`` から新しい会話 ``key`` へ分岐する（Issue #383）。``key`` の鍵は呼び手が持っている。
-
-    元の会話の鍵もコピーの間だけ持つ（削除・その会話の実行と重ねない）。題名は元から引き継ぐ。
-    """
-    with acquire_chat_lock(abs_dir, source):
-        conversation_history.fork(
-            runlog,
-            key=key,
-            source=source,
-            read_source=lambda: read_chat_record(abs_dir, source),
-            load=lambda: state.history_turns(abs_dir, source),
-            copy=lambda turns, written: state.copy_turns(abs_dir, key, turns, written),
-            create=lambda record: write_chat_record(
-                abs_dir,
-                chat_key=key,
-                session_id=None,
-                title=record.get("title"),
-                backend=backend_name,
-                client_id=client_id,
-            ),
-        )
-
-
 def run_chat(
     dir: str,
     *,
@@ -771,7 +744,6 @@ def run_chat(
     owner_pid: int | None = None,
     conversation_folder: str | None = None,
     client_id: str | None = None,
-    fork_from: str | None = None,
 ) -> None:
     """``husky chat`` のエントリ。host は preflight → 檻へ再実行、子は会話を 1 本回して終わる。"""
     if json_output:
@@ -782,7 +754,6 @@ def run_chat(
         key = validate_chat_key(chat_key) if chat_key else state.new_chat_key()
     except SessionLockError as exc:
         raise click.ClickException(f"--chat-key の形が不正です（{exc}）") from exc
-    fork_from = conversation_history.checked_fork_from(fork_from, key=key, require_existing=require_existing)
     owner_pid = shutdown.isolate_process(owner_pid if confinement.is_confined() else None)
 
     agent_id = stages.HUSKY_CHAT.agent_id
@@ -818,7 +789,6 @@ def run_chat(
                 owner_pid=owner_pid,
                 conversation_folder=folder,
                 client_id=client,
-                fork_from=fork_from,
             ),
             project_dir=dir_path,
             backend_name=backend_name,
@@ -843,7 +813,6 @@ def run_chat(
                 force=lambda: shutdown.kill_tree(owner_pid),
                 conversation_folder=Path(conversation_folder) if conversation_folder else None,
                 client_id=client,
-                fork_from=fork_from,
             )
         )
     except (SessionBusy, MemoryOperationError) as exc:
@@ -866,7 +835,6 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
     force: Callable = shutdown.unmanaged_force,
     conversation_folder: Path | None = None,
     client_id: str | None = None,
-    fork_from: str | None = None,
 ) -> None:
     """檻の子の本体。1 RunLog = 1 会話。鍵を取れなければ ``SessionBusy`` のまま呼び手へ返す。"""
     with RunLog(cwd=abs_dir, dog="husky", run_kind="chat") as runlog:
@@ -889,8 +857,6 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
             with acquire_chat_lock(abs_dir, key):
                 try:
                     record = read_chat_record(abs_dir, key) or {}
-                    if fork_from is not None and record:
-                        raise ValueError("chat_record_exists")
                     if require_existing and not record:
                         raise ValueError("chat_record_missing")
                     if record.get("deleting"):
@@ -903,13 +869,10 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                         stage=STAGE,
                         kind=type(exc).__name__,
                         reason=str(exc)
-                        if str(exc) in {"chat_record_missing", "chat_deleting", "chat_record_exists"}
+                        if str(exc) in {"chat_record_missing", "chat_deleting"}
                         else "chat_record_unreadable",
                     )
                     raise click.ClickException(f"会話の記録を読めません（sessions/{key}.json: {exc}）") from exc
-                if fork_from is not None:
-                    _fork(runlog, abs_dir, key, fork_from, backend_name=backend_name, client_id=client_id)
-                    record = read_chat_record(abs_dir, key) or {}
                 origin = conversation_history.conversation_origin(
                     runlog, key=key, record=record, client=client_id, backend=backend_name
                 )

@@ -3,6 +3,8 @@
 The same OS lock as the chat process prevents deleting a running conversation. Remove
 metadata last, so partial failures can be retried. Business files, minutes ledger,
 RunLog and persistent lock entries are never deletion targets.
+
+分岐（Issue #383、:func:`fork`）も、削除と同じく会話を開く経路の外で会話を作る操作としてここに置く。
 """
 
 from __future__ import annotations
@@ -10,7 +12,11 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from uuid import uuid4
 
+import click
+
+from doggies.commands import conversation_history
 from doggies.commands.doberman import context_proposals, event_handlers, journal, records
 from doggies.commands.doberman.chat_lock import acquire_chat_lock, pinned_directory, validate_chat_key
 from doggies.services.runlog import RunLog
@@ -58,3 +64,63 @@ def run_delete(dir: str, chat_key: str, *, json_output: bool) -> None:
         event_handlers.write_jsonl_line(
             sys.stdout, event_handlers.envelope("conversation_deleted", {"chat_key": chat_key})
         )
+
+
+def fork(log: RunLog, project: Path, source: str, key: str, *, backend: str, client_id: str | None) -> None:
+    """会話 ``source`` の確定した発言をコピーして、新しい会話 ``key`` を作る（Issue #383）。
+
+    削除と同じく会話を開く経路の外の操作。``key`` の鍵を持って記録が無いことを確かめ、コピーの間は ``source`` の
+    鍵も持つ（削除・その会話の実行と重ねない）。題名は元から引き継ぎ、Provider は ``backend``、作成元はこの端末。
+    """
+    validate_chat_key(key)
+    validate_chat_key(source)
+    if source == key:
+        raise ValueError("fork_into_source")
+    with acquire_chat_lock(project, key):
+        if records.read(project, key) is not None:
+            raise ValueError("chat_record_exists")
+        with acquire_chat_lock(project, source):
+            conversation_history.fork(
+                log,
+                key=key,
+                source=source,
+                read_source=lambda: records.read(project, source),
+                load=lambda: journal.history_turns(project, source),
+                copy=lambda turns, written: journal.copy_turns(project, key, turns, written),
+                create=lambda record: records.write(
+                    project,
+                    {
+                        "version": 1,
+                        "session_key": key,
+                        "backend": backend,
+                        "session_id": None,
+                        "title": record.get("title"),
+                        "sent": False,
+                        **({"client_id": client_id} if client_id is not None else {}),
+                    },
+                    exclusive=True,
+                ),
+            )
+
+
+def run_fork(dir: str, source: str, chat_key: str | None, *, backend_name: str, json_output: bool) -> None:
+    """``doberman fork-chat`` のエントリ。分岐した会話の鍵を返す。開くのは ``doberman chat --chat-key``。"""
+    project = Path(dir).resolve()
+    if not project.is_dir():
+        raise ValueError("project_directory_missing")
+    key = chat_key or f"sk1-{uuid4().hex}"
+    with RunLog(cwd=project, dog="doberman", run_kind="fork-chat") as log:
+        client = conversation_history.host_client_id(lambda m: print(m, file=sys.stderr))
+        try:
+            fork(log, project, source, key, backend=backend_name, client_id=client)
+        except (click.ClickException, OSError, ValueError, RuntimeError) as exc:
+            if not isinstance(exc, click.ClickException):  # 分岐の手順の中の失敗は ``chat_fork_refused`` が残す
+                log.event_sync("conversation_fork_failed", stage="journal", reason=str(exc), kind=type(exc).__name__)
+            log.mark_failed(type(exc).__name__)
+            raise
+    if json_output:
+        event_handlers.write_jsonl_line(
+            sys.stdout, event_handlers.envelope("chat_forked", {"chat_key": key, "source_key": source})
+        )
+    else:
+        print(f"会話を分岐しました。続けるには: doggies doberman chat --chat-key {key}")

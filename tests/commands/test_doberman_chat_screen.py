@@ -140,7 +140,6 @@ class TestEntry:
             "backend_name": "claude",
             "chat_key": CHAT_KEY,
             "require_existing": True,
-            "fork_from": None,
         }
 
     @pytest.mark.parametrize(
@@ -171,7 +170,6 @@ class TestEntry:
             "close_on_eof": "--close-on-eof" in extra,
             "conversation_folder": None,
             "client_id": None,
-            "fork_from": None,
         }
 
     def test_json_path_does_not_load_the_screen(self):

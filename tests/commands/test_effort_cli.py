@@ -42,9 +42,11 @@ def test_every_llm_command_exposes_effort_option():
                 walk(child, (*prefix, name))
             return
         options = {option for param in command.params for option in getattr(param, "opts", ())}
+        # fork-chat の --backend は分岐先の記録の Provider を決めるだけで、LLM を呼ばない（Issue #383）
         if (
             "--backend" in options
-            and prefix not in {("models", "list"), ("models", "available")}
+            and prefix
+            not in {("models", "list"), ("models", "available"), ("husky", "fork-chat"), ("doberman", "fork-chat")}
             and "--effort" not in options
         ):
             missing.append(" ".join(prefix))

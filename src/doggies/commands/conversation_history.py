@@ -19,9 +19,10 @@
 
 続けるか分けるか（Issue #383）: 既存の会話を元のまま続けてよいのは、記録の作成元とこの端末の ID がどちらも有効で
 一致し、Provider も同じときだけ（:func:`fork_reason`）。判定は ``chat_origin`` に名前で残す。分岐の操作が
-Desktop に揃うまでは、判定が分岐でも今の継続は止めない。分岐（:func:`fork`）は新しい会話に、元の確定した発言を
-各犬のターンの記録として独立してコピーする。新しい会話の記録にはセッションが無いので、開くと上の再構築で最初の
-依頼に 1 度だけ添える。祖先はたどらない（元が分岐なら、元にコピー済みの発言をそのままコピーする）。
+Desktop に揃うまでは、判定が分岐でも今の継続は止めない。分岐（:func:`fork`。各犬の ``fork-chat``）は会話を開く経路とは
+別の操作で、新しい会話に元の確定した発言を各犬のターンの記録として独立してコピーする。新しい会話の記録にはセッションが
+無いので、``chat --chat-key`` で開くと上の再構築で最初の依頼に 1 度だけ添える。祖先はたどらない（元が分岐なら、元に
+コピー済みの発言をそのままコピーする）。
 """
 
 from __future__ import annotations
@@ -37,8 +38,6 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import click
-
-from doggies.commands.session_lock import SessionLockError, validate_session_key
 
 if TYPE_CHECKING:
     from doggies.services.runlog import RunLog
@@ -268,21 +267,6 @@ def checked_client_id(value: str | None) -> str | None:
     if value is not None and not CLIENT_ID.fullmatch(value):
         raise click.ClickException("--client-id の形が不正です")
     return value
-
-
-def checked_fork_from(fork_from: str | None, *, key: str, require_existing: bool) -> str | None:
-    """分岐元の鍵（``--fork-from``）を確かめる。分岐先は新しい会話なので ``--require-existing`` とは併用しない。"""
-    if fork_from is None:
-        return None
-    try:
-        validate_session_key(fork_from)
-    except SessionLockError as exc:
-        raise click.ClickException(f"--fork-from の形が不正です（{exc}）") from exc
-    if fork_from == key or require_existing:
-        raise click.ClickException(
-            "--fork-from は新しい会話にだけ使えます（--chat-key に別の鍵、--require-existing なし）"
-        )
-    return fork_from
 
 
 def fork_reason(record: dict | None, *, client: str | None, backend: str) -> str | None:

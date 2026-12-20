@@ -3,6 +3,8 @@
 The record itself is the deletion barrier. Partial deletion can be retried without
 another receipt store; no process may resume a record marked deleting. Paths come
 from the validated key and the fixed journal roots, never from a request manifest.
+
+分岐（Issue #383、:func:`fork_chat`）も、削除と同じく会話を開く経路の外で会話を作る操作としてここに置く。
 """
 
 from __future__ import annotations
@@ -12,6 +14,9 @@ import shutil
 import sys
 from pathlib import Path
 
+import click
+
+from doggies.commands import conversation_history
 from doggies.commands.husky import journal as files
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
 from doggies.commands.husky.journal import SESSIONS_RELDIR, TURNS_RELDIR, read_chat_record, turn_names
@@ -114,3 +119,60 @@ def run_delete_chat(project_dir: str, *, chat_key: str, json_output: bool = Fals
             write_jsonl_line(sys.stdout, envelope("chat_deleted", {"chat_key": chat_key}))
         else:
             print("会話を削除しました")
+
+
+def fork_chat(log: RunLog, project: Path, source: str, key: str, *, backend: str, client_id: str | None) -> None:
+    """会話 ``source`` の確定した発言をコピーして、新しい会話 ``key`` を作る（Issue #383）。
+
+    削除と同じく会話を開く経路の外の操作。``key`` の鍵を持って記録が無いことを確かめ、コピーの間は ``source`` の
+    鍵も持つ（削除・その会話の実行と重ねない）。題名は元から引き継ぎ、Provider は ``backend``、作成元はこの端末。
+    """
+    validate_chat_key(key)
+    validate_chat_key(source)
+    if source == key:
+        raise ValueError("fork_into_source")
+    with acquire_chat_lock(project, key):
+        if read_chat_record(project, key) is not None:
+            raise ValueError("chat_record_exists")
+        with acquire_chat_lock(project, source):
+            conversation_history.fork(
+                log,
+                key=key,
+                source=source,
+                read_source=lambda: read_chat_record(project, source),
+                load=lambda: files.history_turns(project, source),
+                copy=lambda turns, written: files.copy_turns(project, key, turns, written),
+                create=lambda record: files.write_chat_record(
+                    project,
+                    chat_key=key,
+                    session_id=None,
+                    title=record.get("title"),
+                    backend=backend,
+                    client_id=client_id,
+                ),
+            )
+
+
+def run_fork_chat(
+    project_dir: str, *, source: str, chat_key: str | None, backend_name: str, json_output: bool = False
+) -> None:
+    """``husky fork-chat`` のエントリ。分岐した会話の鍵を返す。開くのは ``husky chat --chat-key``。"""
+    project = Path(os.path.abspath(project_dir))
+    key = chat_key or files.new_chat_key()
+    with RunLog(cwd=project, dog="husky", run_kind="fork-chat") as log:
+        client = conversation_history.host_client_id(lambda m: print(m, file=sys.stderr))
+        try:
+            fork_chat(log, project, source, key, backend=backend_name, client_id=client)
+        except (click.ClickException, OSError, ValueError, RuntimeError) as exc:
+            message = exc.message if isinstance(exc, click.ClickException) else str(exc)
+            if not isinstance(exc, click.ClickException):  # 分岐の手順の中の失敗は ``chat_fork_refused`` が残す
+                log.event_sync("error", stage="fork-chat", kind=type(exc).__name__, reason=str(exc))
+            if json_output:
+                write_jsonl_line(sys.stdout, envelope("error", {"message": message}, level="error"))
+            else:
+                print(message, file=sys.stderr)
+            raise SystemExit(1) from exc
+        if json_output:
+            write_jsonl_line(sys.stdout, envelope("chat_forked", {"chat_key": key, "source_key": source}))
+        else:
+            print(f"会話を分岐しました。続けるには: doggies husky chat --chat-key {key}")

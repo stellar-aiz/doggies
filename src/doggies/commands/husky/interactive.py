@@ -51,21 +51,9 @@ def approve_pending_binds(project_dir: Path, *, confirm: Callable[[str], bool] |
 
 
 def run_interactive(
-    dir: str,
-    *,
-    backend_name: str,
-    chat_key: str | None = None,
-    require_existing: bool = False,
-    fork_from: str | None = None,
+    dir: str, *, backend_name: str, chat_key: str | None = None, require_existing: bool = False
 ) -> None:
     """bind 承認後に画面と会話を開き、終了時に続きのコマンドを残す。"""
     project_dir = validate_entry(dir, None)
     approve_pending_binds(project_dir)
-    run_screen(
-        project_dir,
-        HUSKY,
-        backend_name=backend_name,
-        chat_key=chat_key,
-        require_existing=require_existing,
-        fork_from=fork_from,
-    )
+    run_screen(project_dir, HUSKY, backend_name=backend_name, chat_key=chat_key, require_existing=require_existing)

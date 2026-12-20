@@ -405,7 +405,7 @@ _RECORD_DIAGNOSTICS = frozenset(
         "chat_delete_completed",
     }
 )
-_RECORD_RUN = re.compile(r"^(\d{8}-\d{6})-(?:list-chats|chat-turns|delete-chat)(?:-(\d+))?$")
+_RECORD_RUN = re.compile(r"^(\d{8}-\d{6})-(?:list-chats|chat-turns|delete-chat|fork-chat)(?:-(\d+))?$")
 
 
 def _inspect_records(records: list[dict]) -> list[dict]:
@@ -417,7 +417,7 @@ def _inspect_records(records: list[dict]) -> list[dict]:
                 _names(payload, ("reason", "chat_key", "turn_key", "error_type", "failure_reason", "mode"))
                 | _numbers(payload, ("turn_count", "read_count", "dropped_count", "unreadable_count"))
             )
-        elif record.get("event") == "error" and record.get("stage") in {"delete-chat", "chat-turns"}:
+        elif record.get("event") == "error" and record.get("stage") in {"delete-chat", "chat-turns", "fork-chat"}:
             steps.append(_names(payload, ("reason", "kind")))
     return steps
 

@@ -315,14 +315,13 @@ async def run(
     force=shutdown.unmanaged_force,
     conversation_folder: Path | None = None,
     client_id: str | None = None,
-    fork_from: str | None = None,
 ) -> None:
     """Testable confined core. The CLI alone owns OS process-group setup."""
     validate_chat_key(key)
     with RunLog(cwd=project, dog="doberman", run_kind="chat") as log:
         with acquire_chat_lock(project, key):
             require_current_layout(project)
-            record = _read_or_fork(log, project, key, fork_from, backend_name=backend_name, client_id=client_id)
+            record: dict | None = records.read(project, key)
             origin = conversation_history.conversation_origin(
                 log, key=key, record=record, client=client_id, backend=backend_name
             )
@@ -410,48 +409,6 @@ async def run(
                 log.observer = None
 
 
-def _read_or_fork(
-    log: RunLog, project: Path, key: str, fork_from: str | None, *, backend_name: str, client_id: str | None
-) -> dict | None:
-    """会話 ``key`` の記録。``fork_from`` があれば、まだ無い ``key`` をそこから分岐して作ってから読む（Issue #383）。"""
-    record = records.read(project, key)
-    if fork_from is None:
-        return record
-    if record is not None:
-        raise ValueError("chat_record_exists")
-    _fork(log, project, key, fork_from, backend_name=backend_name, client_id=client_id)
-    return records.read(project, key)
-
-
-def _fork(log: RunLog, project: Path, key: str, source: str, *, backend_name: str, client_id: str | None) -> None:
-    """会話 ``source`` から新しい会話 ``key`` へ分岐する（Issue #383）。``key`` の鍵は呼び手が持っている。
-
-    元の会話の鍵もコピーの間だけ持つ（削除・その会話の実行と重ねない）。題名は元から引き継ぐ。
-    """
-    with acquire_chat_lock(project, source):
-        conversation_history.fork(
-            log,
-            key=key,
-            source=source,
-            read_source=lambda: records.read(project, source),
-            load=lambda: journal.history_turns(project, source),
-            copy=lambda turns, written: journal.copy_turns(project, key, turns, written),
-            create=lambda record: records.write(
-                project,
-                {
-                    "version": 1,
-                    "session_key": key,
-                    "backend": backend_name,
-                    "session_id": None,
-                    "title": record.get("title"),
-                    "sent": False,
-                    **({"client_id": client_id} if client_id is not None else {}),
-                },
-                exclusive=True,
-            ),
-        )
-
-
 def _project_dir(dir: str) -> Path:
     project = Path(dir).resolve()
     if not project.is_dir():
@@ -482,7 +439,6 @@ def run_interactive(
     backend_name: str,
     chat_key: str | None = None,
     require_existing: bool = False,
-    fork_from: str | None = None,
 ) -> None:
     """端末で会話の画面を開く（#3424）。画面の部品は ``--json`` の経路で読み込まないよう、ここで読む。"""
     from doggies.commands.conversation_screen import run_screen
@@ -493,7 +449,6 @@ def run_interactive(
         backend_name=backend_name,
         chat_key=chat_key,
         require_existing=require_existing,
-        fork_from=fork_from,
     )
 
 
@@ -508,11 +463,9 @@ def run_chat(
     close_on_eof: bool = False,
     conversation_folder: str | None = None,
     client_id: str | None = None,
-    fork_from: str | None = None,
 ) -> None:
     project = _project_dir(dir)
     key = validate_chat_key(chat_key) if chat_key else f"sk1-{uuid4().hex}"
-    fork_from = conversation_history.checked_fork_from(fork_from, key=key, require_existing=require_existing)
     owner_pid = shutdown.isolate_process(owner_pid if confinement.is_confined() else None)
     argv = [
         "doberman",
@@ -532,8 +485,6 @@ def run_chat(
         argv.append("--json")
     if require_existing:
         argv.append("--require-existing")
-    if fork_from is not None:
-        argv += ["--fork-from", fork_from]
     conversation_id = conversation_folders.conversation_id("doberman", project, key)
     if confinement.is_confined():
         client = conversation_history.checked_client_id(client_id)
@@ -560,7 +511,6 @@ def run_chat(
             force=lambda: shutdown.kill_tree(owner_pid),
             conversation_folder=Path(conversation_folder) if conversation_folder else None,
             client_id=client,
-            fork_from=fork_from,
         )
     )
     # 会話は例外なく閉じ、後始末も済んだ。標準入力が開いたままでも 0 で終える（#3298）。
