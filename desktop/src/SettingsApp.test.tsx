@@ -21,7 +21,7 @@ const state = vi.hoisted(() => ({
 }))
 
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ destroy: state.destroy, onCloseRequested: state.listen }),
+  getCurrentWindow: () => ({ destroy: state.destroy, onCloseRequested: state.listen, scaleFactor: async () => 1 }),
 }))
 vi.mock("@/lib/app-log", () => ({ installRendererDiagnostics: vi.fn(), installNetworkDiagnostics: state.networkDiagnostics,
   recordAppDiagnostic: vi.fn(), appendAppLog: state.appLog }))

@@ -14,6 +14,7 @@ const nativeWindow = vi.hoisted(() => ({
   toggleMaximize: vi.fn(async () => {}),
   close: vi.fn(async () => {}),
   isMaximized: vi.fn(async () => false),
+  scaleFactor: vi.fn(async () => 1),
   resized: undefined as undefined | (() => void),
   stop: vi.fn(),
   onResized: vi.fn(async (handler: () => void) => {
