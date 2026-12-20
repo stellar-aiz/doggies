@@ -144,7 +144,7 @@ def test_husky_rebuilds_from_the_history_once_when_this_machine_has_no_session(h
     assert "失敗した依頼" not in first and first.index("途中まで") < first.index("# 依頼\n続きを")
     assert "120 億円です" not in second
     record = husky_journal.read_chat_record(project, key)
-    assert record is not None and record["session_id"] == "sess-1"
+    assert record is not None and record["session_id"] == "sess-1" and record["title"] == "元"
     saved = [t["prompt"] for t in husky_journal.chat_turn_records(project, key)]
     # 保存するのは入力だけ（同じ秒のターンは記録の並びが決まらないので集合で比べる）
     assert set(saved) == {"売上は？", "失敗した依頼", "内訳を", "続きを", "もう一つ"}
@@ -290,3 +290,18 @@ async def test_doberman_refuses_an_unreadable_history(tmp_path, monkeypatch):
         if e["event"] == "history_rebuild_refused"
     )
     assert refused["reason"] == history.HISTORY_UNREADABLE and refused["rebuild"] == history.LOCAL_SESSION_MISSING
+
+
+def test_husky_rebuilt_untitled_conversation_stays_untitled(harness, tmp_path, title_model):  # noqa: F811
+    """再構築した既存の会話は新規ではないので、最初の依頼から題名を付けない（#174）。"""
+    project, script, wire = harness
+    key, _ = _husky_conversation(project)
+    husky_journal.write_chat_record(project, chat_key=key, session_id="sess-old", title=None, backend="claude")
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    _husky_run(project, key, _two_prompts(wire), folder)
+
+    assert "120 億円です" in script.turns[0]
+    assert title_model.calls == []
+    record = husky_journal.read_chat_record(project, key)
+    assert record is not None and record["title"] is None

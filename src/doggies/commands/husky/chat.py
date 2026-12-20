@@ -968,6 +968,8 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     force=force,
                 )
                 chat.history, chat.folder, chat.turn_count = history, conversation_folder, turn_count
+                # 再構築した既存の会話は新規ではない。無題のまま続ける（#174）
+                chat.titles_on_first_prompt = chat.titles_on_first_prompt and history is None
                 if json_output:
                     write_jsonl_line(sys.stdout, stream_started_envelope(runlog_dir=str(runlog.dir)))
                 else:
