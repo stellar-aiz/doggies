@@ -9,9 +9,13 @@
 と、集合が目印と合わなくなる。Provider がセッションを見つけられなかったら目印を消し、次に開くと再構築になる。
 
 犬に依らない部分（開くときの判定・目印・履歴の文面・上限）を持つ。各犬は開くときに :func:`open_conversation` へ
-自分の記録の読み方（保存済みのターン、確定したターンの集め方）だけを渡す。確定したターンは読めないターンを飛ばさずに
-集め、1 件でも読めなければ :class:`HistoryError` で止める（一部だけで送らない）。目印の更新は会話の土台
-（``ConversationHost``）がターンを保存するたびに行う。
+自分の記録の読み方（保存済みのターンと確定したターン）だけを渡す。履歴に読めない行があれば :class:`HistoryError` で
+止める（一部だけで送らない）。目印の更新は会話の土台（``ConversationHost``）がターンを保存するたびに行う。
+
+履歴の形（Issue #384）: 1 会話 1 JSONL、確定した 1 ターンにつき 1 行。両犬で同じ保存処理（:func:`append_line` /
+:func:`encode_line` / :func:`parse_lines`）だけをここに置き、ファイルの置き場・開き方・行の項目は各犬が持つ。
+保存は末尾への追記だけで、会話の鍵を持つ 1 プロセスだけが書く。末尾に改行の無い断片（書き込みの中断）は読むときに
+除き、追記は拒む（断片に次のターンを連結しない）。改行済みの不正な行があれば、その会話だけ読めない。
 
 会話の作成元（Issue #383）: 端末・OS ユーザーごとのランダムな ID（:func:`client_id`）を個人設定の置き場に一度だけ作り、
 新しい会話の記録に ``client_id`` として残す。host だけが読み、檻の子には起動引数で値だけを渡す。既存の会話に後から
@@ -22,8 +26,8 @@
 行い、``chat_origin`` に名前で残す。分岐なら会話を始めずに止め（:class:`ForkRequired`）、CLI には理由と分岐のしかたを、
 wire の ``error`` には理由の名前 ``fork_reason`` を出す。Desktop はそれを受けて分岐の操作を出す（一覧では判定しない）。
 分岐（:func:`fork`。各犬の ``fork-chat``）は会話を開く経路とは別の操作で、新しい会話に元の確定した発言を
-各犬のターンの記録として独立してコピーする。新しい会話の記録にはセッションが
-無いので、``chat --chat-key`` で開くと上の再構築で最初の依頼に 1 度だけ添える。祖先はたどらない（元が分岐なら、元に
+新しい会話の履歴として独立してコピーする。新しい会話の記録にはセッションが無いので、``chat --chat-key`` で開くと
+上の再構築で最初の依頼に 1 度だけ添える。祖先はたどらない（元が分岐なら、元に
 コピー済みの発言をそのままコピーする）。
 """
 
@@ -33,7 +37,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -131,7 +135,9 @@ class SourceTurn:
     at: str = ""
 
 
-def rebuild_reason(folder: Path | None, *, backend: str, session_id: str | None, turn_keys: set[str]) -> str | None:
+def rebuild_reason(
+    folder: Path | None, *, backend: str, session_id: str | None, turn_keys: AbstractSet[str]
+) -> str | None:
     """この端末のセッションで続けられなければ再構築の理由、続けられる（または発言が無い）なら ``None``。
 
     ``turn_keys`` はその会話の保存済みのターン（成否を問わない）。目印のセッションが知っているターンの集合と
@@ -158,13 +164,11 @@ def rebuild_reason(folder: Path | None, *, backend: str, session_id: str | None,
     return None if fresh else LOCAL_SESSION_STALE
 
 
-def _digest(turn_keys: set[str] | frozenset[str]) -> str:
+def _digest(turn_keys: AbstractSet[str]) -> str:
     return hashlib.sha256("\n".join(sorted(turn_keys)).encode("utf-8")).hexdigest()
 
 
-def remember(
-    folder: Path | None, *, backend: str, session_id: str | None, turn_keys: set[str] | frozenset[str]
-) -> None:
+def remember(folder: Path | None, *, backend: str, session_id: str | None, turn_keys: AbstractSet[str]) -> None:
     """保存したターン ``turn_keys``（その会話の全部）をこの端末のセッションが知っている、と目印に書く。
 
     書けなければ次に開いたとき再構築になるだけ。``turn_count`` は doctor で読むための添え書き。
@@ -221,7 +225,7 @@ def open_conversation(
     except HistoryError as exc:
         log.event_sync("history_rebuild_refused", stage=STAGE, chat_key=key, reason=exc.reason)
         raise click.ClickException(str(exc)) from exc
-    reason = rebuild_reason(folder, backend=backend, session_id=session_id, turn_keys=set(turn_keys))
+    reason = rebuild_reason(folder, backend=backend, session_id=session_id, turn_keys=turn_keys)
     if reason is None:
         return Opening(folder, backend, session_id, None, turn_keys)
     log.event_sync("history_rebuild", stage=STAGE, chat_key=key, reason=reason, turn_count=len(turns))

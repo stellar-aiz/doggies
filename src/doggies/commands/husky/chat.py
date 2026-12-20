@@ -3,7 +3,8 @@
 host（``run_chat``）は起動準備を済ませて自分を檻の中へ再実行する。子は
 会話の鍵（``acquire_session_lock``）を寿命で持ち、起動と同時に backend を開いて ``ready`` を流し、
 stdin の JSONL を読みながら同じ接続で複数ターン回す。会話の記録は Claude の session と
-project 内の ``turns/`` ＋ 会話 1 件の記録（``journal.SESSIONS_RELDIR``）だけ。状態機械・
+project 内の会話ごとの履歴（``journal.HISTORY_RELDIR``、Issue #384）＋ 会話 1 件の記録
+（``journal.SESSIONS_RELDIR``）だけ。状態機械・
 in-flight マーカー・停止ファイル・窓口は使わない。
 
 stdin（driver → 子。1 行 1 JSON）:

@@ -21,6 +21,7 @@ from doggies.commands import approval
 from doggies.commands.conversation_folders import RESEARCH_HISTORY as HISTORY
 from doggies.commands.conversation_history import parse_lines
 from doggies.commands.doberman import context_proposals, index_proposal, records
+from doggies.commands.doberman.journal import HISTORY_NAME, check_history_name
 from doggies.commands.index import database, files
 from doggies.commands.session_lock import SessionLockError, acquire_index_lock, pinned_directory
 from doggies.domain.doberman.personal_index import CANDIDATE_SCHEMA, Invalid, text
@@ -85,14 +86,6 @@ def _load(project: Path, owner: str) -> dict:
     return state
 
 
-_HISTORY_NAME = re.compile(r"sk1-[0-9a-f]{32}\.jsonl")
-
-
-def _check_name(name: str) -> None:
-    if not _HISTORY_NAME.fullmatch(name):
-        raise records.JournalError("invalid_filename")
-
-
 def _turn(entry: dict, key: str, now: datetime) -> dict | None:
     try:
         if entry.get("stopped") or entry.get("role", "user") != "user":
@@ -115,9 +108,9 @@ def _history(project: Path, now: datetime) -> tuple[list[dict], int]:
     turns, total = [], 0
     try:
         with pinned_directory(project, HISTORY) as (folder, fd):
-            for name in sorted(n for n in os.listdir(folder if os.name == "nt" else fd) if _HISTORY_NAME.fullmatch(n)):
+            for name in sorted(n for n in os.listdir(folder if os.name == "nt" else fd) if HISTORY_NAME.fullmatch(n)):
                 try:
-                    rows = parse_lines(records.read_optional(folder, fd, name, check=_check_name) or b"")[0]
+                    rows = parse_lines(records.read_optional(folder, fd, name, check=check_history_name) or b"")[0]
                 except (OSError, ValueError, records.JournalError):
                     continue
                 total += len(rows)

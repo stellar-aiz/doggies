@@ -36,7 +36,8 @@ from doggies.services.runlog import RunLog
 
 CHAT_RELDIR = Path(".doggies") / "chat" / "doberman"
 HISTORY_RELDIR = CHAT_RELDIR / "history"
-_HISTORY_NAME = re.compile(r"sk1-[0-9a-f]{32}\.jsonl")
+# 会話の履歴のファイル名（Doberman と、Husky の履歴を読む索引候補で同じ形）
+HISTORY_NAME = re.compile(r"sk1-[0-9a-f]{32}\.jsonl")
 
 
 def current_author() -> str | None:
@@ -48,7 +49,7 @@ def current_author() -> str | None:
 
 
 def check_history_name(name: str) -> None:
-    if not _HISTORY_NAME.fullmatch(name):
+    if not HISTORY_NAME.fullmatch(name):
         raise records.JournalError("invalid_filename")
 
 
@@ -182,7 +183,7 @@ def copy_turns(project: Path, key: str, turns: tuple[SourceTurn, ...], written: 
 def _history_names(project: Path) -> list[str]:
     try:
         with pinned_directory(project, HISTORY_RELDIR) as (directory, _fd):
-            return sorted(path.name for path in directory.glob("sk1-*.jsonl") if _HISTORY_NAME.fullmatch(path.name))
+            return sorted(path.name for path in directory.glob("sk1-*.jsonl") if HISTORY_NAME.fullmatch(path.name))
     except FileNotFoundError:
         return []
 
@@ -195,6 +196,7 @@ def list_chats(project: Path) -> dict:
     """
     conversations = []
     invalid = []
+    # stellar:debt(perf) 一覧のたびに全会話の履歴を全文読む（索引なし、#384）。upgrade: 行数と先頭・末尾だけ読む
     for name in _history_names(project):
         key = name.removesuffix(".jsonl")
         try:
@@ -241,7 +243,7 @@ def chat_turns(project: Path, key: str) -> dict:
     （Desktop は続きを送らせない）。改行済みの行が読めなければ例外（その会話だけ読めない）。
     """
     turns, torn = read_history(project, key)
-    return {"chat_key": key, "turns": turns, "complete": not torn, "invalid": []}
+    return {"chat_key": key, "turns": turns, "complete": not torn}
 
 
 _FAILURES = (OSError, ValueError, SessionLockError, records.JournalError)
@@ -262,7 +264,7 @@ def _run_read(
             log.event_sync("journal_read_failed", stage="journal", reason=reason)
             log.mark_failed(type(exc).__name__)
             raise
-        for item in result["invalid"]:
+        for item in result.get("invalid", ()):
             log.event_sync("journal_unreadable", stage="journal", file=item["file"], reason=item["reason"])
         event, fields = summary(result)
         log.event_sync(event, stage="journal", **fields)

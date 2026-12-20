@@ -499,6 +499,7 @@ def list_chats(project_dir: Path) -> list[dict]:
         except (OSError, ValueError, RuntimeError) as exc:
             record, error = {}, "chat_record_unreadable"
             diagnostic(error, chat_key=key, error_type=type(exc).__name__)
+        # stellar:debt(perf) 一覧のたびに全会話の履歴を全文読む（索引なし、#384）。upgrade: 行数と先頭だけ読む
         try:
             turns, _torn = read_history(project_dir, key)
         except HistoryError:

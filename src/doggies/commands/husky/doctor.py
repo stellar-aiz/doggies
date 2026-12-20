@@ -412,7 +412,7 @@ def _inspect_records(records: list[dict]) -> list[dict]:
         payload = record.get("payload", {})
         if record.get("event") == "resource" and payload.get("reason") in _RECORD_DIAGNOSTICS:
             steps.append(
-                _names(payload, ("reason", "chat_key", "turn_key", "error_type", "failure_reason", "mode"))
+                _names(payload, ("reason", "chat_key", "turn_key", "error_type", "failure_reason"))
                 | _numbers(payload, ("turn_count",))
             )
         elif record.get("event") == "error" and record.get("stage") in {"delete-chat", "chat-turns", "fork-chat"}:
