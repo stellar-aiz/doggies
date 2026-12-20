@@ -730,3 +730,34 @@ def test_392_limit(project, objects, monkeypatch):
         files.refresh_objects(Path.cwd(), v, objects)
     assert exc.value.sqlite_errorname == "SQLITE_FULL"
     assert project.read_bytes() == before
+
+
+def test_claim_changes_only_writer_and_version(project, objects, monkeypatch):
+    """引き継ぎでは旧DBに追跡表を足さず、未参照の出典も掃除しない。"""
+    from doggies.commands import approval
+
+    version = files.refresh_objects(Path.cwd(), create(), objects)
+    with closing(sqlite3.connect(project)) as db:
+        db.execute("drop table _tracking")
+        db.execute("insert into _sources values ('unused','memo.md','digest',NULL)")
+        db.commit()
+    guide = project.with_name(files.GUIDE)
+    guide.write_bytes(b"pending")
+
+    def contents():
+        with closing(sqlite3.connect(project)) as db:
+            return [
+                line for line in db.iterdump() if not line.startswith(('INSERT INTO "_writer"', 'INSERT INTO "_meta"'))
+            ]
+
+    before = contents()
+    previous = rows("select maintenance_sha256 from _meta")
+    monkeypatch.setattr(files, "device_id", lambda: "1" * 32)
+    monkeypatch.setattr(approval, "stdin_is_tty", lambda: True)
+    result = CliRunner().invoke(cli, ["index", "claim", version], input="y\n")
+    assert result.exit_code == 0, result.output
+    assert invoke("check")["version"] != version
+    assert rows("select device from _writer") == [["1" * 32]]
+    assert rows("select maintenance_sha256 from _meta") == previous
+    assert guide.read_bytes() == b"pending"
+    assert contents() == before

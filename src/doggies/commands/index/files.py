@@ -8,7 +8,7 @@ import os
 import re
 import socket
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path, PureWindowsPath
@@ -338,32 +338,23 @@ def _object_rows(objects: Iterable[tuple[str, str, dict]]) -> Iterator[tuple[str
 
 def refresh_objects(project: Path, expected: str, objects: Iterable[tuple[str, str, dict]]) -> str:
     """本人の全件目録を（種別、案件相対パス、タグの値）の全件で置き換える。"""
-    request = {"expected": expected, "sql": [], "catalog": {}}
-    return _apply(project, owner_name(), request, objects=_object_rows(objects))
+    owner = owner_name()
+
+    def prepare(before: bytes | None, guide: bytes | None) -> tuple[bytes, str]:
+        return database.prepare_objects(before, owner, expected, device_id(), _object_rows(objects))
+
+    return _apply(project, owner, prepare)
 
 
-def apply(
-    project: Path, owner: str, request: dict, *, publication: Publication | None = None, takeover: bool = False
-) -> str:
+def claim(project: Path, owner: str, expected: str) -> str:
+    return _apply(project, owner, lambda before, guide: database.prepare_claim(before, owner, expected, device_id()))
+
+
+def apply(project: Path, owner: str, request: dict, *, publication: Publication | None = None) -> str:
     if not isinstance(request, dict) or set(request) != {"expected", "sql", "catalog"}:
         raise Refused("invalid_input")
-    return _apply(project, owner, request, publication=publication, takeover=takeover)
 
-
-def _apply(
-    project: Path,
-    owner: str,
-    request: dict,
-    *,
-    publication: Publication | None = None,
-    takeover: bool = False,
-    objects: Iterator[tuple[str, str, str, str]] | None = None,
-) -> str:
-    validate_owner(owner)
-    with acquire_index_lock(project, owner), pinned_directory(project, ROOT / owner, create=True) as (directory, fd):
-        before = _snapshot(directory, fd)
-        guide = _read(directory, fd, GUIDE, database.MAX_BYTES)
-
+    def prepare(before: bytes | None, guide: bytes | None) -> tuple[bytes, str]:
         stamps: dict = {}
 
         @cache
@@ -385,19 +376,26 @@ def _apply(
                 state.update(scope=publication.scope, approved=maintenance, rows_hash=publication.rows_hash)
             return state
 
-        image, version = database.prepare_update(
-            before,
-            owner,
-            request,
-            source,
-            maintenance,
-            tracking_state,
-            device=device_id(),
-            takeover=takeover,
-            objects=objects,
-        )
+        result = database.prepare_sql(before, owner, request, device_id(), source, maintenance, tracking_state)
         if publication:
             publication.verify(project, stamps, source)
+        return result
+
+    return _apply(project, owner, prepare, publication)
+
+
+def _apply(
+    project: Path,
+    owner: str,
+    prepare: Callable[[bytes | None, bytes | None], tuple[bytes, str]],
+    publication: Publication | None = None,
+) -> str:
+    """ロック中に新しい版を作り、DB と手順書が変わっていない場合だけ公開する。"""
+    validate_owner(owner)
+    with acquire_index_lock(project, owner), pinned_directory(project, ROOT / owner, create=True) as (directory, fd):
+        before = _snapshot(directory, fd)
+        guide = _read(directory, fd, GUIDE, database.MAX_BYTES)
+        image, version = prepare(before, guide)
         if _read(directory, fd, GUIDE, database.MAX_BYTES) != guide or _snapshot(directory, fd) != before:
             raise Refused("version_conflict")
         _publish(directory, fd, before, guide, publication, image)

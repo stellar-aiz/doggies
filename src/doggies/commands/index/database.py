@@ -311,27 +311,24 @@ def _check_references(db: sql.Connection, names: dict[str, str]) -> None:
 
 
 def _declare_tables(db, catalog, now, source, tracking_state) -> None:
-    if tracking_state and not db.execute("SELECT 1 FROM sqlite_schema WHERE name='_tracking'").fetchone():
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='_tracking'").fetchone():
         db.execute(_TRACKING)
     for name, entry in catalog.items():
         _declare(db, name, entry, now, source)
-        if tracking_state:
-            db.execute("INSERT INTO _tracking VALUES (?,?)", (name, encode(tracking_state(name))))
+        db.execute("INSERT INTO _tracking VALUES (?,?)", (name, encode(tracking_state(name))))
 
 
 def _update(
     db: sql.Connection,
     before: dict[str, str],
-    owner: str,
+    now: str,
     request: dict,
     source: Callable[[str], tuple],
-    maintenance: str | None,
-    tracking_state: Callable[[str], dict] | None,
-) -> bytes:
+    tracking_state: Callable[[str], dict],
+) -> None:
     catalog, statements = request["catalog"], request["sql"]
     if not isinstance(catalog, dict) or not isinstance(statements, list) or len(statements) > 1000:
         raise Refused("invalid_input")
-    db.execute("BEGIN")
     changed: set[str] = set()
     with _restricted(db, changed):
         for statement in statements:
@@ -344,12 +341,10 @@ def _update(
     needed = {name for name in after if name in changed or before.get(name) != after[name]}
     if not needed <= catalog.keys() <= after.keys():
         raise Refused("catalog_mismatch")
-    now = datetime.now(UTC).isoformat()
     for name in before.keys() - after.keys():
         db.execute("DELETE FROM _catalog WHERE name=?", (name,))
     _declare_tables(db, catalog, now, source, tracking_state)
     db.execute("DELETE FROM _sources WHERE id NOT IN (SELECT source_id FROM _dependencies)")
-    return _finish(db, owner, now, maintenance)
 
 
 def _finish(db: sql.Connection, owner: str, now: str, maintenance: str | None) -> bytes:
@@ -377,46 +372,92 @@ def check_writer(image: bytes, owner: str, device: str) -> None:
             raise Refused("writer_conflict")
 
 
+def _previous_maintenance(db: sql.Connection) -> str | None:
+    row = db.execute("SELECT maintenance_sha256 FROM _meta").fetchone()
+    return row[0] if row else None
+
+
+def _claim_writer(db: sql.Connection, device: str) -> None:
+    if _writer(db) is None:
+        db.execute(_WRITER)
+    db.execute("DELETE FROM _writer")
+    db.execute("INSERT INTO _writer VALUES (?)", (device,))
+
+
+def _replace_objects(db: sql.Connection, objects: Iterator[tuple[str, str, str, str]]) -> None:
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='_objects'").fetchone():
+        db.execute(_OBJECTS)
+    db.execute("DELETE FROM _objects")
+    db.executemany("INSERT INTO _objects VALUES (?,?,?,?)", objects)
+
+
 def prepare_update(
     before: bytes | None,
     owner: str,
-    request: dict,
-    source: Callable[[str], tuple],
-    maintenance: str | None,
-    tracking_state: Callable[[str], dict] | None,
-    *,
-    device: str,
-    takeover: bool = False,
-    objects: Iterator[tuple[str, str, str, str]] | None = None,
+    expected: str,
+    change: Callable[[sql.Connection, dict[str, str], str], str | None],
 ) -> tuple[bytes, str]:
-    """旧版を検査して更新し、単独で開き直して検査を通った新版とその版番号を返す。"""
+    """版を検査し、メモリ内で変更した新版を開き直して検査する。
+
+    change は書き手を確認または引き継ぎ、反映済みの手順書のハッシュを返す。
+    """
     with _connection(before, owner, check=True) as (db, version, schema):
-        if request["expected"] != version:
+        if expected != version:
             raise Refused("version_conflict")
-        registered = _writer(db)
-        if before is not None and device != registered and not takeover:
-            raise Refused("writer_conflict")
-        if before is not None and (takeover or objects is not None):
-            # 引き継ぎや目録の更新だけで手順書への追記を反映済み扱いにしない。
-            maintenance = db.execute("SELECT maintenance_sha256 FROM _meta").fetchone()[0]
-        if registered is None:
-            db.execute(_WRITER)
-        if registered != device:
-            db.execute("DELETE FROM _writer")
-            db.execute("INSERT INTO _writer VALUES (?)", (device,))
-            db.commit()
-        if objects is None:
-            image = _update(db, schema, owner, request, source, maintenance, tracking_state)
-        else:
-            # 通常の SQL からは到達しない。空の全件目録と未整備を区別する。
-            _check_references(db, schema)
-            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='_objects'").fetchone():
-                db.execute(_OBJECTS)
-            db.execute("DELETE FROM _objects")
-            db.executemany("INSERT INTO _objects VALUES (?,?,?,?)", objects)
-            image = _finish(db, owner, datetime.now(UTC).isoformat(), maintenance if before else None)
+        _check_references(db, schema)
+        now = datetime.now(UTC).isoformat()
+        db.execute("BEGIN")
+        maintenance = change(db, schema, now)
+        image = _finish(db, owner, now, maintenance)
     with _connection(image, owner, check=True) as (_, version, _schema):
         return image, version
+
+
+def prepare_claim(before: bytes | None, owner: str, expected: str, device: str) -> tuple[bytes, str]:
+    """承認済みの引き継ぎに限り、既存の書き手と異なる端末を登録する。"""
+    if before is None:
+        raise Refused("version_conflict")
+
+    def claim(db: sql.Connection, schema: dict[str, str], now: str) -> str | None:
+        _claim_writer(db, device)
+        return _previous_maintenance(db)
+
+    return prepare_update(before, owner, expected, claim)
+
+
+def _ensure_writer(db: sql.Connection, before: bytes | None, device: str) -> None:
+    if before is None:
+        _claim_writer(db, device)
+    elif _writer(db) != device:
+        raise Refused("writer_conflict")
+
+
+def prepare_objects(
+    before: bytes | None, owner: str, expected: str, device: str, objects: Iterator[tuple[str, str, str, str]]
+) -> tuple[bytes, str]:
+    def replace(db: sql.Connection, schema: dict[str, str], now: str) -> str | None:
+        _ensure_writer(db, before, device)
+        _replace_objects(db, objects)
+        return _previous_maintenance(db)
+
+    return prepare_update(before, owner, expected, replace)
+
+
+def prepare_sql(
+    before: bytes | None,
+    owner: str,
+    request: dict,
+    device: str,
+    source: Callable[[str], tuple],
+    maintenance: str | None,
+    tracking_state: Callable[[str], dict],
+) -> tuple[bytes, str]:
+    def write(db: sql.Connection, schema: dict[str, str], now: str) -> str | None:
+        _ensure_writer(db, before, device)
+        _update(db, schema, now, request, source, tracking_state)
+        return maintenance
+
+    return prepare_update(before, owner, request["expected"], write)
 
 
 def _join_side(value: str, names: set[str]) -> tuple[str, str]:
