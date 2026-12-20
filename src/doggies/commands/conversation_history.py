@@ -16,6 +16,12 @@
 会話の作成元（Issue #383）: 端末・OS ユーザーごとのランダムな ID（:func:`client_id`）を個人設定の置き場に一度だけ作り、
 新しい会話の記録に ``client_id`` として残す。host だけが読み、檻の子には起動引数で値だけを渡す。既存の会話に後から
 付けない（最初に開いた人へ付け替えない）。本人認証やアクセス制御には使わない。
+
+続けるか分けるか（Issue #383）: 既存の会話を元のまま続けてよいのは、記録の作成元とこの端末の ID がどちらも有効で
+一致し、Provider も同じときだけ（:func:`fork_reason`）。判定は ``chat_origin`` に名前で残す。分岐の操作が
+Desktop に揃うまでは、判定が分岐でも今の継続は止めない。分岐（:func:`fork`）は新しい会話に、元の確定した発言を
+各犬のターンの記録として独立してコピーする。新しい会話の記録にはセッションが無いので、開くと上の再構築で最初の
+依頼に 1 度だけ添える。祖先はたどらない（元が分岐なら、元にコピー済みの発言をそのままコピーする）。
 """
 
 from __future__ import annotations
@@ -31,6 +37,8 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import click
+
+from doggies.commands.session_lock import SessionLockError, validate_session_key
 
 if TYPE_CHECKING:
     from doggies.services.runlog import RunLog
@@ -54,6 +62,15 @@ LOCAL_SESSION_STALE = "local_session_stale"  # 目印が記録・ターンと合
 # 送れない理由（``not_sent`` / ``history_rebuild_refused``）。
 HISTORY_UNREADABLE = "history_unreadable"
 HISTORY_TOO_LONG = "history_too_long"
+# 分岐しなかった理由（``chat_fork_refused``）。
+FORK_SOURCE_MISSING = "fork_source_missing"  # 分岐元の記録が無い・読めない・削除中
+FORK_WRITE_FAILED = "fork_write_failed"  # 新しい会話のターンか記録を書けなかった
+
+# 元のまま続けられない理由（``chat_origin`` の ``fork_reason``）。
+ORIGIN_ABSENT = "origin_absent"  # 記録に作成元が無い（旧会話・ID を用意できなかった端末で作った会話）
+CLIENT_UNAVAILABLE = "client_unavailable"  # この端末の ID を用意できなかった
+OTHER_CLIENT = "other_client"  # 別の端末・OS ユーザーが作った会話
+OTHER_PROVIDER = "other_provider"  # 記録と違う Provider を選んだ
 
 # Provider がこの端末のセッションを見つけられず、目印を消したときの案内（``resume_state_missing``）。
 LOST_SESSION_MESSAGE = (
@@ -67,6 +84,8 @@ _MESSAGES = {
         "この会話の履歴が長すぎるため、この端末では続きを始められませんでした。履歴と入力した依頼はそのまま残っています。"
         "必要な内容を選んで、新しい会話に貼り付けて依頼してください。"
     ),
+    FORK_SOURCE_MISSING: "分岐元の会話が見つからない・読めない・削除中のため、新しい会話を作りませんでした。",
+    FORK_WRITE_FAILED: "新しい会話を作れませんでした。元の会話は変わっていません。",
 }
 
 
@@ -80,12 +99,13 @@ class HistoryError(ValueError):
 
 @dataclass(frozen=True)
 class SourceTurn:
-    """確定した 1 ターン。失敗したターンは各犬が除いてから渡す。"""
+    """確定した 1 ターン。失敗したターンは各犬が除いてから渡す。``at`` は記録した時刻（分岐のコピーで並びを保つ）。"""
 
     key: str
     prompt: str
     reply: str
     stopped: bool = False
+    at: str = ""
 
 
 def rebuild_reason(folder: Path | None, *, backend: str, session_id: str | None, turn_keys: set[str]) -> str | None:
@@ -250,18 +270,102 @@ def checked_client_id(value: str | None) -> str | None:
     return value
 
 
-def conversation_origin(log: RunLog, *, key: str, record: dict | None, client: str | None) -> str | None:
+def checked_fork_from(fork_from: str | None, *, key: str, require_existing: bool) -> str | None:
+    """分岐元の鍵（``--fork-from``）を確かめる。分岐先は新しい会話なので ``--require-existing`` とは併用しない。"""
+    if fork_from is None:
+        return None
+    try:
+        validate_session_key(fork_from)
+    except SessionLockError as exc:
+        raise click.ClickException(f"--fork-from の形が不正です（{exc}）") from exc
+    if fork_from == key or require_existing:
+        raise click.ClickException(
+            "--fork-from は新しい会話にだけ使えます（--chat-key に別の鍵、--require-existing なし）"
+        )
+    return fork_from
+
+
+def fork_reason(record: dict | None, *, client: str | None, backend: str) -> str | None:
+    """既存の会話をこの端末・Provider で元のまま続けてよければ ``None``、分岐すべきなら理由（Issue #383）。
+
+    続けてよいのは、記録の作成元とこの端末の ID がどちらも有効で一致し、Provider も同じときだけ。欠けた同士を
+    一致と扱わない。``record`` が空・``None``（新しい会話）は続けてよい。
+    """
+    if not record:
+        return None
+    origin = record.get("client_id")
+    if not origin:
+        return ORIGIN_ABSENT
+    if not client:
+        return CLIENT_UNAVAILABLE
+    if origin != client:
+        return OTHER_CLIENT
+    return OTHER_PROVIDER if record.get("backend") != backend else None
+
+
+def conversation_origin(log: RunLog, *, key: str, record: dict | None, client: str | None, backend: str) -> str | None:
     """会話の作成元。記録があればその作成元（無ければ ``None``）、無ければ（新しい会話）この端末の ID ``client``。
 
     既存の会話に後から付けない（最初に開いた人へ付け替えない）。``record`` は各犬が読んだ記録で、空・``None`` は
-    記録なし。ID を受け取れたか、作成元があるかを名前で残す（``chat_origin``）。生値は出さない。
+    記録なし。ID を受け取れたか、作成元があるか、元のまま続けてよいか（:func:`fork_reason`）を名前で残す
+    （``chat_origin``）。生値は出さない。分岐の操作が揃うまでは、判定が分岐でも継続は止めない。
     """
     origin = record.get("client_id") if record else client
+    reason = fork_reason(record, client=client, backend=backend)
     log.event_sync(
         "chat_origin",
         stage=STAGE,
         chat_key=key,
         client_id="available" if client else "unavailable",
         origin_client="recorded" if origin else "absent",
+        continuation="fork" if reason else "resume",
+        **({"fork_reason": reason} if reason else {}),
     )
     return origin
+
+
+def fork(
+    log: RunLog,
+    *,
+    key: str,
+    source: str,
+    read_source: Callable[[], dict | None],
+    load: Callable[[], tuple[SourceTurn, ...]],
+    copy: Callable[[tuple[SourceTurn, ...], list[Path]], None],
+    create: Callable[[dict], object],
+) -> None:
+    """会話 ``source`` の確定した発言を、新しい会話 ``key`` へ独立してコピーし、記録を作る（Issue #383）。
+
+    各犬が渡すのは、元の記録の読み方 ``read_source``、確定したターンの集め方 ``load``（再構築と同じ）、
+    ターンを ``key`` のものとして書く ``copy``（書いたファイルを ``list`` に足す）、元の記録を受けて新しい記録を
+    作る ``create``。呼び手は ``key`` と ``source`` の鍵を持ち、``key`` の記録が無いことを確かめておく。
+    元の会話は読むだけで変えない。読めない・削除中・書けないときは、書いたターンを消して記録を作らずに止める
+    （欠けた履歴の会話を残さない）。Provider のセッション・成果物はコピーしない。
+    """
+    written: list[Path] = []
+    try:
+        try:
+            record = read_source()
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HistoryError(FORK_SOURCE_MISSING) from exc  # 元の記録が壊れている・読めない
+        if not record or record.get("deleting"):
+            raise HistoryError(FORK_SOURCE_MISSING)
+        turns = load()
+        copy(turns, written)
+        create(record)
+    except (HistoryError, OSError, ValueError, RuntimeError) as exc:
+        reason = exc.reason if isinstance(exc, HistoryError) else FORK_WRITE_FAILED
+        for path in written:
+            path.unlink(missing_ok=True)
+        log.event_sync(
+            "chat_fork_refused",
+            stage=STAGE,
+            level="error",
+            chat_key=key,
+            source_key=source,
+            reason=reason,
+            kind=type(exc.__cause__ or exc).__name__,
+            discarded=len(written),
+        )
+        raise click.ClickException(_MESSAGES[reason]) from exc
+    log.event_sync("chat_forked", stage=STAGE, chat_key=key, source_key=source, turn_count=len(turns))

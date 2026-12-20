@@ -19,6 +19,7 @@ import sys
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 from doggies.commands.conversation_history import HISTORY_UNREADABLE, HistoryError, SourceTurn
 from doggies.commands.doberman import event_handlers, records
@@ -181,11 +182,29 @@ def history_turns(project: Path, key: str) -> tuple[SourceTurn, ...]:
         raise HistoryError(HISTORY_UNREADABLE)
     mine = sorted((t for t in turns if t["chat_key"] == key), key=lambda t: _order(t["at"], t["run_id"]))
     return tuple(
-        SourceTurn(key=t["run_id"], prompt=t["prompt"], reply=t["reply"], stopped=t["outcome"] == "stopped")
+        SourceTurn(key=t["run_id"], prompt=t["prompt"], reply=t["reply"], stopped=t["outcome"] == "stopped", at=t["at"])
         for t in mine
         # 結果の項目が無い古いターンは、応答が残っているものだけ渡す
         if t["outcome"] in ("completed", "stopped") or (t["outcome"] is None and t["reply"])
     )
+
+
+def copy_turns(project: Path, key: str, turns: tuple[SourceTurn, ...], written: list[Path]) -> None:
+    """分岐（Issue #383）: 別の会話の確定したターンを、新しい鍵で会話 ``key`` のターンとして書く。
+
+    元の時刻を保って並びを変えない。Provider の識別子は持ち込まない。書いたファイルを ``written`` に足す
+    （途中で失敗したら呼び手が消す）。
+    """
+    for turn in turns:
+        fields = {
+            "at": turn.at,
+            "prompt": turn.prompt,
+            "session_key": key,  # 保存されるターンの項目名は変えない（#3461）
+            "session_id": None,
+            "resume_session_id": None,
+            "outcome": "stopped" if turn.stopped else "completed",
+        }
+        written.append(write_turn(project, f"tk1-{uuid4().hex}", fields, turn.reply))
 
 
 def _valid_entry(name: str, entry: object) -> bool:

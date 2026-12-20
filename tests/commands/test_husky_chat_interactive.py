@@ -187,6 +187,7 @@ class TestChatOpensTerminalScreen:
             "backend_name": "claude",
             "chat_key": CHAT_KEY,
             "require_existing": False,
+            "fork_from": None,
         }
 
     def test_terminal_passes_require_existing_to_screen(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
