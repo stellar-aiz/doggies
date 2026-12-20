@@ -347,6 +347,8 @@ VOCABULARY["history_rebuild"] = (("chat_key", "reason"), ("turn_count",), (), Fa
 VOCABULARY["history_rebuild_refused"] = (("chat_key", "reason", "rebuild"), (), (), True)
 VOCABULARY["history_prepared"] = (("turn_key",), ("turn_count", "input_bytes", "limit_bytes"), (), False)
 VOCABULARY["local_session_mark_failed"] = (("turn_key", "kind"), (), (), False)
+# Provider がこの端末のセッションを見つけられず、目印を消した。次に開くと履歴から再構築する。
+VOCABULARY["local_session_forgotten"] = (("turn_key", "reason"), (), (), False)
 #: 整理ルールの置き場と、会話で読んだ資料は project からの相対パスのまま写す（``doctor._RELATIVE_PATHS`` に足す）。
 RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
     event: ("", ("path",))

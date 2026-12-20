@@ -4,8 +4,9 @@
 始め、その会話の確定した発言を最初の依頼にだけ添えて送る（再構築）。Provider の会話ファイルは読まない。
 
 続きに使えるかは、会話用フォルダに置く目印（:data:`MARKER`）で判断する。目印は「この端末のこのフォルダの
-セッションが、どのターンまでを知っているか」で、ターンを保存するたびに子が書く。フォルダが消えれば目印も消える
-（片付け・別の端末）。別の端末で会話が進めば、ターンの数が目印と合わなくなる。
+セッションが、その会話のどのターンを知っているか」（保存済みのターンの集合の要約）で、ターンを保存するたびに子が
+書く。フォルダが消えれば目印も消える（片付け・別の端末）。別の端末で会話が進む、同期でターンが欠ける・入れ替わる
+と、集合が目印と合わなくなる。Provider がセッションを見つけられなかったら目印を消し、次に開くと再構築になる。
 
 犬に依らない部分（開くときの判定・目印・履歴の文面・上限）を持つ。各犬は開くときに :func:`open_conversation` へ
 自分の記録の読み方（保存済みのターン、確定したターンの集め方）だけを渡す。確定したターンは読めないターンを飛ばさずに
@@ -15,6 +16,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections.abc import Callable
@@ -44,6 +46,12 @@ LOCAL_SESSION_STALE = "local_session_stale"  # 目印が記録・ターンと合
 # 送れない理由（``not_sent`` / ``history_rebuild_refused``）。
 HISTORY_UNREADABLE = "history_unreadable"
 HISTORY_TOO_LONG = "history_too_long"
+
+# Provider がこの端末のセッションを見つけられず、目印を消したときの案内（``resume_state_missing``）。
+LOST_SESSION_MESSAGE = (
+    "この端末に残っていた会話の続きが見つからなかったため、止めました。"
+    "もう一度開くと、これまでの発言から続きを始めます。"
+)
 
 _MESSAGES = {
     HISTORY_UNREADABLE: "この会話の履歴に読めない記録があるため、一部だけでは続きを始められません。",
@@ -75,8 +83,9 @@ class SourceTurn:
 def rebuild_reason(folder: Path | None, *, backend: str, session_id: str | None, turn_keys: set[str]) -> str | None:
     """この端末のセッションで続けられなければ再構築の理由、続けられる（または発言が無い）なら ``None``。
 
-    ``turn_keys`` はその会話の保存済みのターン（成否を問わない）。目印のセッションが最後に保存したターンを含み、
-    数が同じときだけ続ける。同じ秒のターンの前後は決まらないので、並びではなく集合で比べる。
+    ``turn_keys`` はその会話の保存済みのターン（成否を問わない）。目印のセッションが知っているターンの集合と
+    ちょうど同じときだけ続ける（件数と最後だけでは、A→B→C が A→D→C に入れ替わっても一致してしまう）。
+    同じ秒のターンの前後は決まらないので、並びではなく集合で比べる。
     ``folder`` は会話用フォルダ。持たない実行方式（檻の外）では判断できないので、記録のセッションで続ける。
     """
     if not turn_keys:
@@ -93,37 +102,53 @@ def rebuild_reason(folder: Path | None, *, backend: str, session_id: str | None,
         isinstance(marker, dict)
         and marker.get("backend") == backend
         and marker.get("session_id") == session_id
-        and marker.get("last_turn_key") in turn_keys
-        and marker.get("turn_count") == len(turn_keys)
+        and marker.get("turns") == _digest(turn_keys)
     )
     return None if fresh else LOCAL_SESSION_STALE
 
 
-def remember(folder: Path | None, *, backend: str, session_id: str | None, last_turn_key: str, turn_count: int) -> None:
-    """保存したターンまで（会話のターン数 ``turn_count``）をこの端末のセッションが知っている、と目印に書く。
+def _digest(turn_keys: set[str] | frozenset[str]) -> str:
+    return hashlib.sha256("\n".join(sorted(turn_keys)).encode("utf-8")).hexdigest()
 
-    書けなければ次に開いたとき再構築になるだけ。
+
+def remember(
+    folder: Path | None, *, backend: str, session_id: str | None, turn_keys: set[str] | frozenset[str]
+) -> None:
+    """保存したターン ``turn_keys``（その会話の全部）をこの端末のセッションが知っている、と目印に書く。
+
+    書けなければ次に開いたとき再構築になるだけ。``turn_count`` は doctor で読むための添え書き。
     """
     if folder is None or session_id is None:
         return
-    value = {"backend": backend, "session_id": session_id, "last_turn_key": last_turn_key, "turn_count": turn_count}
+    value = {"backend": backend, "session_id": session_id, "turns": _digest(turn_keys), "turn_count": len(turn_keys)}
     temporary = folder / f".{MARKER}.{uuid4().hex[:8]}"
     temporary.write_text(json.dumps(value), encoding="utf-8")
     os.replace(temporary, folder / MARKER)
+
+
+def forget(folder: Path | None) -> bool:
+    """この端末のセッションは続きに使えない、と目印を消す。消したら ``True``。"""
+    if folder is None:
+        return False
+    try:
+        (folder / MARKER).unlink()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
 class Opening:
     """会話を開いたときの決定。``history`` があれば新しいセッションの最初の依頼にだけ添える。
 
-    ``folder`` と ``backend`` は目印の置き場所と中身、``turn_count`` は開いた時点の保存済みのターンの数。
+    ``folder`` と ``backend`` は目印の置き場所と中身、``turn_keys`` は開いた時点の保存済みのターン。
     """
 
     folder: Path | None = None
     backend: str = ""
     session_id: str | None = None
     history: tuple[SourceTurn, ...] | None = None
-    turn_count: int = 0
+    turn_keys: frozenset[str] = frozenset()
 
 
 def open_conversation(
@@ -148,14 +173,14 @@ def open_conversation(
         if keeps(session_id):
             reason = None
     if reason is None:
-        return Opening(folder, backend, session_id, None, len(turn_keys))
+        return Opening(folder, backend, session_id, None, frozenset(turn_keys))
     try:
         turns = load()
     except HistoryError as exc:
         log.event_sync("history_rebuild_refused", stage=STAGE, chat_key=key, reason=exc.reason, rebuild=reason)
         raise click.ClickException(str(exc)) from exc
     log.event_sync("history_rebuild", stage=STAGE, chat_key=key, reason=reason, turn_count=len(turns))
-    return Opening(folder, backend, None, turns, len(turn_keys))
+    return Opening(folder, backend, None, turns, frozenset(turn_keys))
 
 
 def history(turns: tuple[SourceTurn, ...]) -> str:

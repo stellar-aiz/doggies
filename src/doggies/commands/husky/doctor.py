@@ -265,6 +265,8 @@ _CHAT_EVENTS = {
     "history_prepared": ("turn_key",),
     # この端末のセッションの目印を書けなかった。次に開くと再構築になる。
     "local_session_mark_failed": ("turn_key", "kind"),
+    # Provider がこの端末のセッションを見つけられず、目印を消した。次に開くと履歴から再構築する。
+    "local_session_forgotten": ("turn_key", "reason"),
     "preflight_checked": ("check",),
     "preflight_completed": (),
     "backend_opened": (),

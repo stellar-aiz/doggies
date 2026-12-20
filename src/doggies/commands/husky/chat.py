@@ -851,11 +851,15 @@ def run_chat(
 def _has_legacy_snapshot(abs_dir: Path, key: str, backend: str, session_id: str) -> bool:
     """旧方式の全量保存が残っていれば、従来どおり書き戻して続ける（Issue #371）。
 
+    保存が無いと確かめられたときだけ ``False``（履歴から再構築してよい）。競合・欠落・破損で読めないときは
+    ``True`` にして旧方式の書き戻しに任せる。書き戻しは送る前に ``resume_snapshot_restore_failed`` を残して止め、
+    異なる経緯を 1 つに混ぜて送らない。
     stellar:debt(scope) 移行中だけの確認。upgrade: AC-6 の比較の後、全量保存と一緒に撤去する。
     """
-    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+    try:
         return resume_journal.head(abs_dir, key, backend, session_id)[0] is not None
-    return False
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
 
 
 async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会話 → 終了理由を 1 本の流れで読めるようにしている
@@ -1052,7 +1056,8 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                             )
                             _warn("会話の引き継ぎ用記録を保存できませんでした。")
                 except Exception as exc:  # noqa: BLE001 — 失敗種別を問わず wire に error を流して終える
-                    message = chat.user_error_message(exc)
+                    lost = chat.forget_lost_session(exc)
+                    message = conversation_history.LOST_SESSION_MESSAGE if lost else chat.user_error_message(exc)
                     chat.finish("error", error=exc, error_message=message)
                     _console.print(f"[red]error: {message}[/]")
                     raise SystemExit(1) from exc

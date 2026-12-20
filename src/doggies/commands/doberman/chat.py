@@ -369,6 +369,9 @@ async def run(
             except BaseException as exc:
                 log.mark_failed(type(exc).__name__)
                 chat.event("chat_error", reason=type(exc).__name__)
+                # 開くときに Provider がセッションを見つけられなかった（ターン中なら会話の土台が消し済み）
+                if chat.forget_lost_session(exc):
+                    raise click.ClickException(conversation_history.LOST_SESSION_MESSAGE) from exc
                 raise
             finally:
                 while chat.queue:
