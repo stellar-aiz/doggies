@@ -344,7 +344,7 @@ VOCABULARY["maintenance_seed_skipped"] = (("target", "reason"), (), (), False)
 # origin_client は記録に作成元があるか（recorded / absent。旧会話と ID を用意できなかった新しい会話は absent）。
 # 値は名前で、生の ID は出さない。
 # continuation は元のまま続けてよいか（resume / fork）。fork の理由 fork_reason は origin_absent / client_unavailable /
-# other_client / other_provider。分岐の操作が揃うまでは fork でも続ける。
+# other_client / other_provider。fork なら会話を始めずに止め、wire の error に fork_reason を載せる。
 VOCABULARY["chat_origin"] = (
     ("chat_key", "client_id", "origin_client", "continuation", "fork_reason"),
     (),

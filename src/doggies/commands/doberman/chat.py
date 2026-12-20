@@ -323,7 +323,7 @@ async def run(
             require_current_layout(project)
             record: dict | None = records.read(project, key)
             origin = conversation_history.conversation_origin(
-                log, key=key, record=record, client=client_id, backend=backend_name
+                log, dog="doberman", key=key, record=record, client=client_id, backend=backend_name
             )
             if record is None:
                 if require_existing:

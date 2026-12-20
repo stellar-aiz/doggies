@@ -343,6 +343,20 @@ class _Wire:
         return self.events(name)[count - 1]
 
 
+# この module のテストは、会話を作った端末で開き直す（Issue #383）。別の端末の会話は test_conversation_history が扱う。
+THIS_CLIENT = "c" * 32
+
+
+@pytest.fixture(autouse=True)
+def _this_client(monkeypatch):
+    original = chat_module._chat
+
+    async def opened_here(*args, client_id: str | None = THIS_CLIENT, **kwargs):
+        return await original(*args, client_id=client_id, **kwargs)
+
+    monkeypatch.setattr(chat_module, "_chat", opened_here)
+
+
 @pytest.fixture(autouse=True)
 def _fresh_console(monkeypatch):
     """``run_chat(json_output=True)`` は module の ``_console`` を stderr 用に差し替えて戻さない。どのテストが
@@ -667,7 +681,9 @@ def test_stop_while_idle_and_bad_lines_are_recorded_not_fatal(harness):
 def test_existing_record_resumes_the_same_conversation(harness):
     project, script, wire = harness
     key = state.new_chat_key()
-    write_chat_record(project, chat_key=key, session_id="sess-old", title="前のタイトル")
+    write_chat_record(
+        project, chat_key=key, session_id="sess-old", title="前のタイトル", backend="claude", client_id=THIS_CLIENT
+    )
     _run(
         project,
         key,
@@ -1611,7 +1627,7 @@ def test_existing_untitled_chat_stays_untitled_when_continued(harness):
     """#174 AC-3: 現行形式で無題の会話は、続きを送っても本文から題名を作らず、記録も無題のまま。"""
     project, _script, wire = harness
     key = state.new_chat_key()
-    write_chat_record(project, chat_key=key, session_id="sess-old", title=None)
+    write_chat_record(project, chat_key=key, session_id="sess-old", title=None, backend="claude", client_id=THIS_CLIENT)
     _run(
         project,
         key,
@@ -1877,7 +1893,7 @@ def test_plain_turn_does_not_read_history_to_track_skills(harness, monkeypatch):
 
 
 def test_list_chats_marks_whether_a_chat_can_be_continued(tmp_path):
-    """#174 AC-4/AC-5: 再開 ID の無い会話も一覧に本文付きで残し、続けられるかを添える。"""
+    """#174 / #375: 再開 ID の無い会話も本文付きで残り、履歴から続けられる（判定は開くとき。Issue #383）。"""
     resumable, missing = state.new_chat_key(), state.new_chat_key()
     write_chat_record(tmp_path, chat_key=resumable, session_id="sess-1", title="続けられる")
     write_chat_record(tmp_path, chat_key=missing, session_id=None, title=None)
@@ -1893,7 +1909,7 @@ def test_list_chats_marks_whether_a_chat_can_be_continued(tmp_path):
 
     rows = {row["chat_key"]: row for row in state.list_chats(tmp_path)}
     assert rows[resumable]["resumable"] is True
-    assert rows[missing]["resumable"] is False and rows[missing]["title"] is None
+    assert rows[missing]["resumable"] is True and rows[missing]["title"] is None
     assert rows[missing]["turn_count"] == 1
     assert [t["prompt"] for t in state.chat_turn_records(tmp_path, missing)] == ["読み返すだけの依頼"]
 
@@ -1919,7 +1935,7 @@ def test_chat_with_history_but_no_resume_id_is_rebuilt_from_the_history(harness)
     """Issue #371: 記録に再開 ID が無くても本文があれば、確定した発言を最初の依頼にだけ添えて続ける。"""
     project, script, wire = harness
     key = state.new_chat_key()
-    write_chat_record(project, chat_key=key, session_id=None, title="保存済み")
+    write_chat_record(project, chat_key=key, session_id=None, title="保存済み", backend="claude", client_id=THIS_CLIENT)
     state.write_turn(
         project,
         chat_key=key,
@@ -1959,7 +1975,7 @@ def test_new_empty_chat_record_without_resume_id_still_sends(harness):
     """#174 AC-5: 本文の無い会話（初回送信前に閉じた新規会話）は再開 ID が無くても初回を送れる。"""
     project, script, wire = harness
     key = state.new_chat_key()
-    write_chat_record(project, chat_key=key, session_id=None, title=None)
+    write_chat_record(project, chat_key=key, session_id=None, title=None, backend="claude", client_id=THIS_CLIENT)
     _run(
         project,
         key,

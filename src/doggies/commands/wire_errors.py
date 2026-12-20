@@ -63,7 +63,7 @@ def json_wire_enabled(ctx: click.Context) -> bool:
     return False
 
 
-def emit_wire_error(message: str) -> None:
+def emit_wire_error(message: str, extra: dict | None = None) -> None:
     """``error`` envelope を stdout へ 1 行書いて即 flush する。
 
     envelope 形状 ``{ts, level, stage, event, payload}`` は各犬の ``event_handlers.py``
@@ -76,7 +76,8 @@ def emit_wire_error(message: str) -> None:
     なので、ここが locale 依存のままだと **host 側の失敗を desktop へ届けるための seam が
     ja-JP Windows でだけ落ちる**（#1763 が塞いだ穴が同じ環境で開き直る）。
     """
-    record = envelope("error", {"message": message}, level="error")
+    # ``extra`` は例外が持つ機械向けの項目（``ForkRequired`` の ``fork_reason`` など、Issue #383）。
+    record = envelope("error", {"message": message, **(extra or {})}, level="error")
     write_utf8_line(sys.stdout, json.dumps(record, ensure_ascii=False))
 
 
@@ -93,5 +94,5 @@ class WireErrorCommand(click.Command):
             return super().invoke(ctx)
         except click.ClickException as exc:
             if json_wire_enabled(ctx):
-                emit_wire_error(exc.format_message())
+                emit_wire_error(exc.format_message(), getattr(exc, "wire_payload", None))
             raise

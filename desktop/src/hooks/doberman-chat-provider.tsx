@@ -350,7 +350,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       if (!bodyReady()) throw new Error(notReady)
       // 再開は保存済みか、今回起動して閉じた会話だけ。どちらでもなければ新しい会話を起動する。新規会話に黙って切り替えない。
       const existing = !!(job || saved)
-      job = await startDobermanChat(projectDir, key, existing, REPO_ROOT, existing ? saved?.backend ?? job?.backend : undefined)
+      job = await startDobermanChat(projectDir, key, existing, REPO_ROOT)
       accept([job])
     }
     if (cancelled.current.has(key)) return

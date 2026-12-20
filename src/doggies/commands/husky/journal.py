@@ -578,8 +578,9 @@ def list_chats(project_dir: Path) -> list[dict]:
                 "chat_key": key,
                 "title": record.get("title"),
                 "backend": record.get("backend"),
-                # 閲覧は再開できなくてもよい。続きを送れるかは記録の再開 ID だけで分かる（#174）。
-                "resumable": bool(record.get("session_id")),
+                # 読める記録なら続きを送れる。セッションが無くても発言履歴から再構築する（#375）。
+                # この端末・接続先で元のまま続けられるかは、開いたときに chat が判定する（Issue #383）。
+                "resumable": error is None,
                 "started_at": first["at"] if first else record.get("updated_at", ""),
                 "error": error,
                 "turn_count": len(turns),

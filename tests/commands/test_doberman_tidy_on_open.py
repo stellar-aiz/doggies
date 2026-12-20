@@ -38,6 +38,10 @@ def _tidy_key(result: dict) -> str | None:
     return (result.get("tidy_start") or {}).get("chat_key")
 
 
+# 整理の会話を作った端末で返事をする（Issue #383。別の端末の会話は分岐になる）
+_HERE = "c" * 32
+
+
 def _assigned(result: dict) -> str:
     key = _tidy_key(result)
     assert key is not None
@@ -191,7 +195,9 @@ async def test_opening_turn_is_read_only_and_marks_the_proposal(tmp_path, monkey
     key = _assigned(context_proposals.plan(tmp_path))
     backend = Backend()
     _install_fakes(monkeypatch, backend=backend)
-    await chat.run(tmp_path, key, backend_name=provider, commands=commands(prompt(context_proposals.TIDY_PROMPT)))
+    await chat.run(
+        tmp_path, key, backend_name=provider, commands=commands(prompt(context_proposals.TIDY_PROMPT)), client_id=_HERE
+    )
     assert backend.ctx is not None and backend.ctx.without_execution_environment()
     assert _TIDY in backend.prompts[0]
     assert waiting_key(context_proposals.sniff_status(tmp_path), "tidy") == key
@@ -200,7 +206,12 @@ async def test_opening_turn_is_read_only_and_marks_the_proposal(tmp_path, monkey
     assert sizes[0]["procedure"] == "tidy"
 
     await chat.run(
-        tmp_path, key, backend_name=provider, commands=commands(prompt("それで進めて")), require_existing=True
+        tmp_path,
+        key,
+        backend_name=provider,
+        commands=commands(prompt("それで進めて")),
+        require_existing=True,
+        client_id=_HERE,
     )
     assert waiting_key(context_proposals.sniff_status(tmp_path), "tidy") is None  # 返事をしたら取り下げる
     assert context_proposals.restriction(tmp_path, key) is None

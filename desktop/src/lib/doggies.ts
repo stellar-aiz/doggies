@@ -64,7 +64,7 @@ export type DoggiesJournalChat = {
   started_at: string
   // title は最初の依頼の表示文から一度だけ確定した会話の題名（#174）。無題の会話は null。
   title: string | null
-  // 記録に再開 ID があり、続きを送れるか（#174）。古い CLI は返さない。
+  // 記録が読め、続きを送れるか（#174。セッションが無くても履歴から再構築する #375）。古い CLI は返さない。
   resumable?: boolean
   turn_count: number
 }
@@ -692,6 +692,14 @@ export type DoggiesEnvelope =
       level: 'info'
       stage: null
       payload: { chat_key: string }
+    }
+  | {
+      // `husky|doberman fork-chat`（Issue #383）。元の会話を変えずに、確定した発言をコピーした新しい会話を作った。
+      event: 'chat_forked'
+      ts: string
+      level: 'info'
+      stage: null
+      payload: { chat_key: string; source_key: string; backend: 'claude' | 'codex' }
     }
   | {
       // `doggies project bind list --json`（#2442）。project 設定の plugins.*.bind の判定
