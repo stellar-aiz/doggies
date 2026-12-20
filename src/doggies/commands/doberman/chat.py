@@ -316,7 +316,6 @@ async def run(
     json_output: bool = True,
     require_existing: bool = False,
     force=shutdown.unmanaged_force,
-    conversation_folder: Path | None = None,
     client_id: str | None = None,
 ) -> None:
     """Testable confined core. The CLI alone owns OS process-group setup."""
@@ -345,18 +344,16 @@ async def run(
             if backend_name != record["backend"]:
                 raise ValueError("chat_backend_mismatch")
             opening = conversation_history.open_conversation(
-                conversation_folder,
                 key=key,
-                backend=record["backend"],
                 session_id=record.get("session_id"),
                 load=lambda: journal.history(project, key),
                 log=log,
             )
-            session_id = opening.session_id
+            session_id = record.get("session_id")
             record["run_id"] = log.run_id
             records.write(project, record)
             chat = Chat(project, record, log, json_output=json_output, force=force)
-            # 再構築するなら記録のセッションは使わず、最初の依頼で新しいセッションを記録する
+            # 記録にセッションが無ければ（新しい会話・分岐した直後）、最初の依頼で新しいセッションを記録する
             chat.session_id, chat.opening = session_id, opening
             new_session_id = str(uuid4()) if not session_id and preallocates_session_id(backend_name) else None
             chat.announced_session_id = new_session_id
@@ -388,9 +385,9 @@ async def run(
             except BaseException as exc:
                 log.mark_failed(type(exc).__name__)
                 chat.event("chat_error", reason=type(exc).__name__)
-                # 開くときに Provider がセッションを見つけられなかった（ターン中なら会話の土台が消し済み）
-                if chat.forget_lost_session(exc):
-                    raise click.ClickException(conversation_history.LOST_SESSION_MESSAGE) from exc
+                # Provider が再開先を見つけられなかった。元の会話には送らず、分岐を案内する（Issue #387）
+                if (fork := chat.fork_if_lost(exc, backend=backend_name)) is not exc:
+                    raise fork from exc
                 raise
             finally:
                 reader.cancel()
@@ -460,7 +457,6 @@ def run_chat(
     require_existing: bool = False,
     owner_pid: int | None = None,
     close_on_eof: bool = False,
-    conversation_folder: str | None = None,
     client_id: str | None = None,
 ) -> None:
     project = _project_dir(dir)
@@ -488,9 +484,6 @@ def run_chat(
     if confinement.is_confined():
         client = conversation_history.checked_client_id(client_id)
     else:
-        # 檻が会話に使うフォルダ（Issue #371）。子はここに続きに使えるセッションの目印を置く。
-        if (folder := confinement.conversation_session_tmp(conversation_id)) is not None:
-            argv += ["--conversation-folder", str(folder)]
         # 会話の作成元にするこの端末の ID（Issue #383）。子は個人設定を読まないので値だけを渡す。
         if (client := conversation_history.host_client_id(_warn_host)) is not None:
             argv += ["--client-id", client]
@@ -508,7 +501,6 @@ def run_chat(
             json_output=json_output,
             require_existing=require_existing,
             force=lambda: shutdown.kill_tree(owner_pid),
-            conversation_folder=Path(conversation_folder) if conversation_folder else None,
             client_id=client,
         )
     )

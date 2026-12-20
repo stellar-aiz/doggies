@@ -836,7 +836,7 @@
   "新しい 20 件に入ったため": "It is now among the newest 20",
   "削除してよい場所ではないため": "The location is not allowed to be deleted",
   "30日以上使っていない会話の会話用フォルダです": "A conversation folder unused for 30 days or more",
-  "なし（次に開くと、これまでの発言から会話を作り直します）": "Nothing (the conversation is rebuilt from its messages when you next open it)",
+  "接続先が覚えている会話の続き（続けるには、この会話から新しく始めます）": "What the provider remembers of the chat (to continue, start a new chat from it)",
   "その会話を使っているため": "The conversation is in use",
   "会話のロックを確かめられなかったため": "Could not check the conversation lock",
   "会話の記録が見つからなくなったため": "The conversation record could no longer be found",
@@ -1217,6 +1217,7 @@
   "新しい会話を作れませんでした。元の会話は変わっていません。もう一度お試しください。": "Could not create the new chat. The original chat is unchanged. Please try again.",
   "新しく始める": "Start new chat",
   "この会話は、設定で選んでいる接続先とは別の接続先で作られたため、続けられません。": "This chat was created with a different provider from the one selected in settings, so it cannot be continued.",
+  "この会話の続きが接続先に見つからなかったため、続けられません。": "The provider could not find the rest of this chat, so it cannot be continued.",
   "この会話は別の端末・別の OS ユーザーで作られたか、作成元の記録が無いため、ここからは続けられません。": "This chat was created on another computer or by another OS user, or has no record of where it was created, so it cannot be continued here.",
   "続けるには、この会話から新しく始めてください。元の会話は変更されません。": "To continue, start a new chat from this one. The original chat is not changed."
 }

@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import type { DropdownMenuItem } from "@/components/ui/dropdown-menu"
 import type { ContextMenuItem } from "@/components/ui/context-menu"
 
-// 「この会話から新しく始める」（Issue #383）。両犬の会話で、メニュー・送れなかったときの案内・確認ダイアログを共有する。
+// 「この会話から新しく始める」（Issue #383。接続先に続きが無いときも、Issue #387）。両犬の会話で、メニュー・送れなかったときの案内・確認ダイアログを共有する。
 // 続けてよいかは送ったときに Python が判定し、止めた理由の名前（forkReason）だけが届く。接続先は設定のもの。
 
 const FORK_LABEL = "この会話から新しく始める"
@@ -28,7 +28,9 @@ export function ChatForkNotice({ reason, onFork }: { reason: string; onFork: () 
     <div role="status" className="mx-auto flex max-w-3xl flex-col gap-2 rounded-md border border-border bg-muted/40 px-4 py-3 text-sm">
       <p>{uiT(reason === "other_provider"
         ? "この会話は、設定で選んでいる接続先とは別の接続先で作られたため、続けられません。"
-        : "この会話は別の端末・別の OS ユーザーで作られたか、作成元の記録が無いため、ここからは続けられません。")}</p>
+        : reason === "resume_state_missing"
+          ? "この会話の続きが接続先に見つからなかったため、続けられません。"
+          : "この会話は別の端末・別の OS ユーザーで作られたか、作成元の記録が無いため、ここからは続けられません。")}</p>
       <p className="text-xs text-muted-foreground">{uiT("続けるには、この会話から新しく始めてください。元の会話は変更されません。")}</p>
       <div><Button size="sm" onClick={onFork} className="gap-1.5"><GitBranch className="size-4" />{uiT(FORK_LABEL)}</Button></div>
     </div>

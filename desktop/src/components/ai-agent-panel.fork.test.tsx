@@ -91,6 +91,19 @@ it("一覧では判定せず入力でき、送ったときに止められたら�
   expect(screen.getByText("sk1-otherの回答")).toBeTruthy()
 })
 
+it("接続先に続きが見つからなかった会話も、同じ分岐の操作をその理由の文で出す（Issue #387）", async () => {
+  const refuse = io.send.getMockImplementation()!
+  io.send.mockImplementation(async (r) => {
+    const next = { ...(await refuse(r)), forkReason: "resume_state_missing" }
+    io.jobs.set(r.jobId, next)
+    return next
+  })
+  const user = await openChat("自分の会話")
+  await sendRefused(user)
+  expect(screen.getByText("この会話の続きが接続先に見つからなかったため、続けられません。")).toBeTruthy()
+  expect(screen.queryByPlaceholderText(/メッセージを入力/)).toBeNull()
+})
+
 it("キャンセルでは何も作らない", async () => {
   const user = await openChat("別PCの会話")
   await user.click(await sendRefused(user))

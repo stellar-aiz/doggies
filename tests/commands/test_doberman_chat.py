@@ -784,7 +784,10 @@ async def test_provider_record_missing_is_failure_without_new_conversation(tmp_p
         await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt()), require_existing=True)
     record = records.read(tmp_path, key)
     assert record and record["session_id"] == "missing"
-    assert any(r["event"] == "turn_failed" for r in events(capsys))
+    # 処理されなかった依頼は未送信として返し、元の会話の履歴に残さない（Issue #387）
+    stopped = next(r for r in events(capsys) if r["event"] == "turn_stopped")
+    assert (stopped["payload"]["outcome"], stopped["payload"]["reason"]) == ("not_sent", "resume_state_missing")
+    assert journal.turns_of(tmp_path, key) == []
 
 
 @pytest.mark.asyncio

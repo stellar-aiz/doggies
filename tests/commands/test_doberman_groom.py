@@ -681,7 +681,7 @@ def test_conversations_unused_30_days_are_candidates_with_size_and_loses(tmp_pat
     assert code == 0
     found = _rule5(payload)
     # 消しても次に開くと発言履歴から作り直すので、失うものは無い（Issue #371）。
-    rebuilt = "なし（次に開くと、これまでの発言から会話を作り直します）"
+    rebuilt = "接続先が覚えている会話の続き（続けるには、この会話から新しく始めます）"
     assert {ident: (item["size_bytes"], item["loses"], item["path"]) for ident, item in found.items()} == {
         _cid("husky", first): (1000, rebuilt, folders[("husky", first)].name),
         _cid("husky", second): (2000, rebuilt, folders[("husky", second)].name),

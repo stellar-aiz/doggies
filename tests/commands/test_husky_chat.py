@@ -1093,7 +1093,6 @@ class TestEntry:
             "json_output": True,
             "plugin_delivery": None,
             "bind_resolution": None,
-            "conversation_folder": None,
             "client_id": None,
             "require_existing": False,
         }
