@@ -139,17 +139,18 @@ def has_history(project: Path, key: str) -> bool:
     return (project / HISTORY_RELDIR / history_name(key)).exists()
 
 
-def history(project: Path, key: str) -> tuple[frozenset[str], tuple[SourceTurn, ...]]:
-    """その会話の保存済みのターン（成否を問わない）と確定したターン（保存した順。Issue #371）。
+def history(project: Path, key: str) -> tuple[frozenset[str], tuple[SourceTurn, ...], bool]:
+    """その会話の保存済みのターン（成否を問わない）、確定したターン（保存した順。Issue #371）、末尾の断片の有無。
 
     失敗したターンは除き、停止したターンは途中の応答として渡す。
     """
-    turns = turns_of(project, key)
-    return frozenset(t["run_id"] for t in turns), tuple(
+    turns, torn = read_history(project, key)
+    settled = tuple(
         SourceTurn(key=t["run_id"], prompt=t["prompt"], reply=t["reply"], stopped=t["outcome"] == "stopped", at=t["at"])
         for t in turns
         if t["outcome"] in ("completed", "stopped")
     )
+    return frozenset(t["run_id"] for t in turns), settled, torn
 
 
 def copy_turns(project: Path, key: str, turns: tuple[SourceTurn, ...], written: list[Path]) -> None:

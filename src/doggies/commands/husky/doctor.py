@@ -270,7 +270,8 @@ _CHAT_EVENTS = {
     "chat_fork_refused": ("chat_key", "source_key", "reason", "kind"),
     # 履歴から再構築した（Issue #371）。``reason``: no_session / local_session_missing / local_session_stale。
     "history_rebuild": ("chat_key", "reason"),
-    # 履歴を読めず、会話を始めなかった。``reason`` は history_unreadable（改行済みの行が壊れている。Issue #384）。
+    # 履歴を読めず、会話を始めなかった（Provider は呼んでいない）。``reason`` は history_unreadable（改行済みの行が
+    # 壊れている）/ history_tail_incomplete（末尾に書き込みの中断の断片があり、続きを保存できない。Issue #384）。
     "history_rebuild_refused": ("chat_key", "reason"),
     # 新しいセッションの最初の依頼に履歴を添えた。上限超過は ``turn_failed`` の ``history_too_long``。
     "history_prepared": ("turn_key",),

@@ -18,8 +18,8 @@ name_conflict では手修正と定義を本人に確認する。公開失敗時
 会話の履歴は 1 会話 1 JSONL（Issue #384）。会話の一覧（``list-chats``）は、改行済みの壊れた行がある会話を
 ``journal_unreadable``（``file`` は会話の履歴のファイル名、``reason`` は ``history_unreadable``）で外す。1 会話の本文
 （``chat-turns``、#183）の ``chat_turns_read`` は返したターン数と、末尾に改行の無い断片（書き込みの中断）が無く欠けなく
-返せたか（``complete``）を出す。断片のある会話への保存は ``journal_write_failed``（``history_tail_incomplete``）で
-止める。
+返せたか（``complete``）を出す。断片のある会話は開くときに ``history_rebuild_refused``（``history_tail_incomplete``）
+で止め、Provider を呼ばない。それでも保存に来たら ``journal_write_failed``（同じ理由）で追記しない。
 依頼本文・LLM の応答・メモリ本文・再開 token は出力へ複製しない。失敗理由は名前の形をした値だけを出す。
 議事録のファイル名はメモリ操作のパスと同じく長さ制限つきで出す。
 容量の整理（``groom``、#3203）は、消した・消さなかった候補の id と理由、合計サイズを出す。

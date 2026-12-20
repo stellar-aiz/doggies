@@ -230,6 +230,29 @@ def test_husky_refuses_an_unreadable_history_before_opening_the_backend(harness,
     assert record is not None and record["session_id"] == "sess-old"
 
 
+def _tear(path: Path) -> bytes:
+    """会話の履歴の末尾に改行の無い断片を足す（書き込みの中断。Issue #384）。足した後の中身を返す。"""
+    path.write_bytes(path.read_bytes() + b'{"run_id": "tk1-')
+    return path.read_bytes()
+
+
+def test_husky_refuses_a_torn_history_before_the_provider_and_it_can_still_be_forked(harness, tmp_path, monkeypatch):  # noqa: F811,E501
+    """PR #403: 末尾に断片がある会話へは送らない。Provider を呼ばず、元は変えず、確定した発言から分岐できる。"""
+    project, script, wire = harness
+    key, _ = _husky_conversation(project)
+    path = project / husky_journal.HISTORY_RELDIR / f"{key}.jsonl"
+    torn = _tear(path)
+    with pytest.raises(click.ClickException, match="途中で切れている"):
+        _husky_run(project, key, _commands({"type": "prompt", "text": "続きを"}, {"type": "close"}), tmp_path / "f")
+    assert script.opened == 0 and script.turns == [] and path.read_bytes() == torn
+    refused = next(step for step in _husky_report(project)["chat"] if step["event"] == "history_rebuild_refused")
+    assert refused["reason"] == history.HISTORY_TAIL_INCOMPLETE
+
+    new = _husky_fork(project, monkeypatch, key)
+    assert [t["reply"] for t in _husky_saved(project, new)] == ["120 億円です", "途中まで"]
+    assert path.read_bytes() == torn
+
+
 def test_husky_over_the_limit_is_not_sent(harness, tmp_path, monkeypatch):  # noqa: F811
     project, script, wire = harness
     monkeypatch.setattr(history, "LIMIT_BYTES", 100)
@@ -323,6 +346,34 @@ async def test_doberman_refuses_an_unreadable_history(tmp_path, monkeypatch):
         if e["event"] == "history_rebuild_refused"
     )
     assert refused["reason"] == history.HISTORY_UNREADABLE
+
+
+@pytest.mark.asyncio
+async def test_doberman_refuses_a_torn_history_before_the_provider_and_it_can_still_be_forked(tmp_path, monkeypatch):
+    """PR #403: 末尾に断片がある会話へは送らない。Provider を呼ばず、元は変えず、確定した発言から分岐できる。"""
+    project = tmp_path / "project"
+    project.mkdir()
+    key = sk()
+    _install_fakes(monkeypatch, backend=Backend())
+    await doberman_chat.run(project, key, backend_name="claude", commands=commands(prompt("売上は？")))
+    path = project / doberman_journal.HISTORY_RELDIR / f"{key}.jsonl"
+    torn = _tear(path)
+    be = _install_fakes(monkeypatch, backend=Backend())
+    with pytest.raises(click.ClickException, match="途中で切れている"):
+        await doberman_chat.run(project, key, backend_name="claude", commands=commands(prompt("続きを")))
+    assert be.prompts == [] and be.ctx is None and path.read_bytes() == torn
+    refused = next(
+        e
+        for e in doberman_doctor.inspect_run(project, _last_run(project))["events"]
+        if e["event"] == "history_rebuild_refused"
+    )
+    assert refused["reason"] == history.HISTORY_TAIL_INCOMPLETE
+
+    monkeypatch.setattr(history, "host_client_id", lambda warn: CLIENT)
+    new = sk()
+    conversations.run_fork(str(project), key, new, backend_name="claude", json_output=True)
+    assert [t["prompt"] for t in doberman_journal.turns_of(project, new)] == ["売上は？"]
+    assert path.read_bytes() == torn
 
 
 def test_husky_rebuilt_untitled_conversation_stays_untitled(harness, tmp_path, title_model):  # noqa: F811

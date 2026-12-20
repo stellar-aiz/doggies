@@ -418,13 +418,13 @@ def read_history(project_dir: Path, chat_key: str) -> tuple[list[dict], bool]:
     return turns, torn
 
 
-def history(project_dir: Path, chat_key: str) -> tuple[frozenset[str], tuple[SourceTurn, ...]]:
-    """その会話の保存済みのターン（成否を問わない）と、確定したターン（保存した順。Issue #371）。
+def history(project_dir: Path, chat_key: str) -> tuple[frozenset[str], tuple[SourceTurn, ...], bool]:
+    """その会話の保存済みのターン（成否を問わない）、確定したターン（保存した順。Issue #371）、末尾の断片の有無。
 
     失敗したターン（応答が空で停止でもない）は除き、停止したターンは途中の応答として渡す。
     """
-    turns, _torn = read_history(project_dir, chat_key)
-    return frozenset(turn["run_id"] for turn in turns), tuple(
+    turns, torn = read_history(project_dir, chat_key)
+    settled = tuple(
         SourceTurn(
             key=turn["run_id"],
             prompt=turn.get("display_prompt") or turn["prompt"],
@@ -435,6 +435,7 @@ def history(project_dir: Path, chat_key: str) -> tuple[frozenset[str], tuple[Sou
         for turn in turns
         if turn["reply"] or turn.get("stopped")
     )
+    return frozenset(turn["run_id"] for turn in turns), settled, torn
 
 
 def has_history(project_dir: Path, chat_key: str) -> bool:

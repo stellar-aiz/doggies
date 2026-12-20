@@ -15,7 +15,8 @@
 履歴の形（Issue #384）: 1 会話 1 JSONL、確定した 1 ターンにつき 1 行。両犬で同じ保存処理（:func:`append_line` /
 :func:`encode_line` / :func:`parse_lines`）だけをここに置き、ファイルの置き場・開き方・行の項目は各犬が持つ。
 保存は末尾への追記だけで、会話の鍵を持つ 1 プロセスだけが書く。末尾に改行の無い断片（書き込みの中断）は読むときに
-除き、追記は拒む（断片に次のターンを連結しない）。改行済みの不正な行があれば、その会話だけ読めない。
+除き、その会話は開かずに止め（Provider を呼ばない）、追記も拒む（断片に次のターンを連結しない）。断片までの閲覧と
+分岐はできる。改行済みの不正な行があれば、その会話だけ読めない。
 
 会話の作成元（Issue #383）: 端末・OS ユーザーごとのランダムな ID（:func:`client_id`）を個人設定の置き場に一度だけ作り、
 新しい会話の記録に ``client_id`` として残す。host だけが読み、檻の子には起動引数で値だけを渡す。既存の会話に後から
@@ -67,7 +68,8 @@ LOCAL_SESSION_STALE = "local_session_stale"  # 目印が記録・ターンと合
 # 送れない理由（``not_sent`` / ``history_rebuild_refused``）。
 HISTORY_UNREADABLE = "history_unreadable"
 HISTORY_TOO_LONG = "history_too_long"
-# 追記しなかった理由（各犬の履歴の保存の失敗）。末尾に改行の無い断片が残っている（書き込みの中断、Issue #384）。
+# 末尾に改行の無い断片が残っている（書き込みの中断、Issue #384）。会話を開くときは ``history_rebuild_refused`` で
+# 送らずに止め、それでも保存に来たら追記しない（各犬の履歴の保存の失敗）。
 HISTORY_TAIL_INCOMPLETE = "history_tail_incomplete"
 # 分岐しなかった理由（``chat_fork_refused``）。
 FORK_SOURCE_MISSING = "fork_source_missing"  # 分岐元の記録が無い・読めない・削除中
@@ -212,16 +214,20 @@ def open_conversation(
     key: str,
     backend: str,
     session_id: str | None,
-    load: Callable[[], tuple[frozenset[str], tuple[SourceTurn, ...]]],
+    load: Callable[[], tuple[frozenset[str], tuple[SourceTurn, ...], bool]],
     log: RunLog,
 ) -> Opening:
     """この端末のセッションで続けるか、発言履歴から再構築するかを決める（Issue #371）。
 
     ``load`` は会話の履歴ファイルを 1 度読み、保存済みのターン（成否を問わない）と確定したターンを返す（各犬の記録
-    から）。再構築するなら記録のセッションは使わない。履歴を読めなければ記録して止める。
+    から）と、末尾に断片（書き込みの中断）があるか。再構築するなら記録のセッションは使わない。履歴を読めない、
+    または末尾に断片があれば（続きを保存できない、Issue #384）、Provider を呼ぶ前に記録して止める。断片までの閲覧と
+    分岐は各犬の別の経路で続けられる。
     """
     try:
-        turn_keys, turns = load()
+        turn_keys, turns, torn = load()
+        if torn:
+            raise HistoryError(HISTORY_TAIL_INCOMPLETE)
     except HistoryError as exc:
         log.event_sync("history_rebuild_refused", stage=STAGE, chat_key=key, reason=exc.reason)
         raise click.ClickException(str(exc)) from exc

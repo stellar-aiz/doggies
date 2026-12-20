@@ -359,7 +359,8 @@ VOCABULARY["chat_fork_refused"] = (("chat_key", "source_key", "reason", "kind"),
 # fork-chat が分岐の手順の前に止まった（元が使用中・分岐先の記録やターンが既にある・同じ鍵など）
 VOCABULARY["conversation_fork_failed"] = (("reason", "kind"), (), (), True)
 # 履歴から再構築した会話（Issue #371）。reason は no_session / local_session_missing / local_session_stale。
-# 履歴を読めず会話を始めなかったら history_rebuild_refused（reason は history_unreadable。壊れた行がある、Issue #384）。
+# 履歴を読めず会話を始めなかったら history_rebuild_refused（Provider は呼ばない。reason は history_unreadable＝壊れた
+# 行がある / history_tail_incomplete＝末尾に書き込みの中断の断片があり続きを保存できない、Issue #384）。
 # 上限超過は turn_failed の history_too_long。目印を書けなければ次に開くと再構築になる。
 VOCABULARY["history_rebuild"] = (("chat_key", "reason"), ("turn_count",), (), False)
 VOCABULARY["history_rebuild_refused"] = (("chat_key", "reason"), (), (), True)

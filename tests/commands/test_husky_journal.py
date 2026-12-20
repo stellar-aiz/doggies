@@ -119,8 +119,8 @@ def test_a_torn_tail_is_left_out_and_blocks_appending(tmp_path):
     torn = path.read_bytes()
 
     assert [t["prompt"] for t in journal.chat_turns_for(tmp_path, key)] == ["kept"]
-    keys, turns = journal.history(tmp_path, key)
-    assert len(keys) == 1 and [t.prompt for t in turns] == ["kept"]
+    keys, turns, cut = journal.history(tmp_path, key)
+    assert len(keys) == 1 and [t.prompt for t in turns] == ["kept"] and cut
     with pytest.raises(HistoryError) as raised:
         _turn(tmp_path, key, "next")
     assert raised.value.reason == "history_tail_incomplete"
