@@ -12,6 +12,10 @@
 自分の記録の読み方（保存済みのターン、確定したターンの集め方）だけを渡す。確定したターンは読めないターンを飛ばさずに
 集め、1 件でも読めなければ :class:`HistoryError` で止める（一部だけで送らない）。目印の更新は会話の土台
 （``ConversationHost``）がターンを保存するたびに行う。
+
+会話の作成元（Issue #383）: 端末・OS ユーザーごとのランダムな ID（:func:`client_id`）を個人設定の置き場に一度だけ作り、
+新しい会話の記録に ``client_id`` として残す。host だけが読み、檻の子には起動引数で値だけを渡す。既存の会話に後から
+付けない（最初に開いた人へ付け替えない）。本人認証やアクセス制御には使わない。
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +36,9 @@ if TYPE_CHECKING:
     from doggies.services.runlog import RunLog
 
 MARKER = "doggies-session.json"
+# この端末・OS ユーザーの ID の置き場（個人設定の置き場 ``~/.doggies/config`` の中）と形。
+CLIENT_ID_FILE = "client-id"
+CLIENT_ID = re.compile(r"[0-9a-f]{32}\Z")
 # RunLog の stage。会話の土台（``ConversationHost``）と同じ。
 STAGE = "chat-host"
 
@@ -198,3 +206,62 @@ def prepend(turns: tuple[SourceTurn, ...], prompt: str) -> str:
     if len(text.encode("utf-8")) > LIMIT_BYTES:
         raise HistoryError(HISTORY_TOO_LONG)
     return text
+
+
+def client_id(config_dir: Path) -> str:
+    """この端末・OS ユーザーの ID（Issue #383）。無ければ作る。host だけが呼ぶ。
+
+    一時ファイルに書き切ってから、既に有れば失敗する形（hard link）で公開する。同時に初めて起動しても、負けた側は
+    勝った側の値を読むので 1 つに収束する。中身が壊れていれば作り直さず ``ValueError``（別の端末になるのを避ける）。
+    作れない・読めないときは ``OSError``。
+    """
+    path = config_dir / CLIENT_ID_FILE
+    if not path.exists():
+        config_dir.mkdir(parents=True, exist_ok=True)
+        temporary = config_dir / f".{CLIENT_ID_FILE}.{uuid4().hex[:8]}"
+        temporary.write_text(uuid4().hex, encoding="ascii")
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            pass
+        finally:
+            temporary.unlink(missing_ok=True)
+    value = path.read_text(encoding="ascii", errors="replace").strip()
+    if not CLIENT_ID.fullmatch(value):
+        raise ValueError("client_id_invalid")
+    return value
+
+
+def host_client_id(warn: Callable[[str], None]) -> str | None:
+    """host が子へ渡すこの端末の ID。作れなければ理由を ``warn`` に出して ``None``（会話は止めない）。"""
+    from doggies.paths import user_config_dir
+
+    try:
+        return client_id(user_config_dir())
+    except (OSError, ValueError) as exc:
+        warn(f"この端末の ID を用意できませんでした（{type(exc).__name__}: {exc}）。新しい会話に作成元を残せません。")
+        return None
+
+
+def checked_client_id(value: str | None) -> str | None:
+    """子が起動引数で受けた ID を確かめる。形が違えば起動しない。"""
+    if value is not None and not CLIENT_ID.fullmatch(value):
+        raise click.ClickException("--client-id の形が不正です")
+    return value
+
+
+def conversation_origin(log: RunLog, *, key: str, record: dict | None, client: str | None) -> str | None:
+    """会話の作成元。記録があればその作成元（無ければ ``None``）、無ければ（新しい会話）この端末の ID ``client``。
+
+    既存の会話に後から付けない（最初に開いた人へ付け替えない）。``record`` は各犬が読んだ記録で、空・``None`` は
+    記録なし。ID を受け取れたか、作成元があるかを名前で残す（``chat_origin``）。生値は出さない。
+    """
+    origin = record.get("client_id") if record else client
+    log.event_sync(
+        "chat_origin",
+        stage=STAGE,
+        chat_key=key,
+        client_id="available" if client else "unavailable",
+        origin_client="recorded" if origin else "absent",
+    )
+    return origin

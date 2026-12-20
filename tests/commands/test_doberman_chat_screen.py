@@ -169,6 +169,7 @@ class TestEntry:
             "owner_pid": 123 if "--owner-pid" in extra else None,
             "close_on_eof": "--close-on-eof" in extra,
             "conversation_folder": None,
+            "client_id": None,
         }
 
     def test_json_path_does_not_load_the_screen(self):

@@ -212,6 +212,8 @@ def read_chat_record(project_dir: Path, chat_key: str) -> dict | None:
         and data["deleting"] is not True
         or data.get("backend") is not None
         and data["backend"] not in ("claude", "codex")
+        or data.get("client_id") is not None
+        and not isinstance(data["client_id"], str)
     ):
         raise ValueError("invalid_chat_record")
     return data
@@ -224,12 +226,14 @@ def write_chat_record(
     session_id: str | None,
     title: str | None,
     backend: str | None = None,
+    client_id: str | None = None,
     now: datetime | None = None,
 ) -> Path:
     """会話 1 件の記録を丸ごと原子的に書き直す。
 
     書く主体は鍵（``acquire_session_lock``）を持つセッションプロセス 1 本だけなので、
-    read-modify-write の競合は起きない。戻り値は書いたパス。
+    read-modify-write の競合は起きない。戻り値は書いたパス。``client_id`` は会話の作成元（Issue #383）で、
+    記録済みの値を毎回渡し直す（無い会話には付けない）。
     """
     path = _chat_record_path(project_dir, chat_key)
     publish_document(
@@ -242,6 +246,7 @@ def write_chat_record(
             "title": title,
             "updated_at": (now or datetime.now()).isoformat(timespec="seconds"),
             **({"backend": backend} if backend is not None else {}),
+            **({"client_id": client_id} if client_id is not None else {}),
         },
     )
     return path

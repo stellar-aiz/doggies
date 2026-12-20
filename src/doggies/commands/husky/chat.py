@@ -529,6 +529,7 @@ class _Chat(ConversationHost):
             max_duration_seconds=spec.execution_limits.max_duration_seconds if spec.execution_limits else None,
         )
         self.abs_dir, self.runlog, self.spec, self.ctx, self.title = abs_dir, runlog, spec, ctx, title
+        self.origin_client: str | None = None  # 記録の作成元（Issue #383）。書き直すたびに保つ
         self.announced_session_id = ctx.new_session_id
         # 題名を付けるのは開いた時点で再開 ID も題名も無い新規会話だけ。既存の無題会話は無題のまま（#174）。
         self.titles_on_first_prompt = title is None and session_id is None
@@ -589,6 +590,7 @@ class _Chat(ConversationHost):
                 session_id=session_id or self.session_id,
                 title=self.title,
                 backend=self.ctx.backend_name,
+                client_id=self.origin_client,
             )
         except OSError as exc:
             _warn(f"chat record write failed: {exc}")
@@ -687,6 +689,7 @@ def _confined_chat_argv(
     require_existing: bool = False,
     owner_pid: int,
     conversation_folder: Path | None = None,
+    client_id: str | None = None,
 ) -> list[str]:
     """confined 子として起動する ``husky chat`` の argv。"""
     argv = [
@@ -711,6 +714,8 @@ def _confined_chat_argv(
         argv.append("--json")
     if conversation_folder is not None:
         argv += ["--conversation-folder", str(conversation_folder)]
+    if client_id is not None:
+        argv += ["--client-id", client_id]
     return argv
 
 
@@ -738,6 +743,7 @@ def run_chat(
     bind_resolution: str | None = None,
     owner_pid: int | None = None,
     conversation_folder: str | None = None,
+    client_id: str | None = None,
 ) -> None:
     """``husky chat`` のエントリ。host は preflight → 檻へ再実行、子は会話を 1 本回して終わる。"""
     if json_output:
@@ -758,10 +764,13 @@ def run_chat(
     if confinement.is_confined():
         plugin_report = plugin_skills.decode(plugin_delivery)
         binds = bind_consent.decode(bind_resolution, project_dir=dir_path)
+        client = conversation_history.checked_client_id(client_id)
     else:
         plugin_report = plugin_skills.deliver()
         binds = bind_consent.resolve(dir_path)
         _report_withdrawn_shims(withdraw_legacy_office_shims())
+        # 会話の作成元にするこの端末の ID（Issue #383）。子は個人設定を読まないので値だけを渡す。
+        client = conversation_history.host_client_id(lambda m: _warn(f"{MARK_WARN} {m}"))
 
     ensure_office_shims()
     # 檻の一時領域は会話ごと（D3）。Claude の記録はこの会話のものだけが同居する。
@@ -779,6 +788,7 @@ def run_chat(
                 bind_resolution=bind_consent.encode(binds),
                 owner_pid=owner_pid,
                 conversation_folder=folder,
+                client_id=client,
             ),
             project_dir=dir_path,
             backend_name=backend_name,
@@ -802,6 +812,7 @@ def run_chat(
                 require_existing=require_existing,
                 force=lambda: shutdown.kill_tree(owner_pid),
                 conversation_folder=Path(conversation_folder) if conversation_folder else None,
+                client_id=client,
             )
         )
     except (SessionBusy, MemoryOperationError) as exc:
@@ -823,6 +834,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
     require_existing: bool = False,
     force: Callable = shutdown.unmanaged_force,
     conversation_folder: Path | None = None,
+    client_id: str | None = None,
 ) -> None:
     """檻の子の本体。1 RunLog = 1 会話。鍵を取れなければ ``SessionBusy`` のまま呼び手へ返す。"""
     with RunLog(cwd=abs_dir, dog="husky", run_kind="chat") as runlog:
@@ -861,9 +873,12 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                         else "chat_record_unreadable",
                     )
                     raise click.ClickException(f"会話の記録を読めません（sessions/{key}.json: {exc}）") from exc
+                origin = conversation_history.conversation_origin(runlog, key=key, record=record, client=client_id)
                 if not record:
                     try:
-                        write_chat_record(abs_dir, chat_key=key, session_id=None, title=None, backend=backend_name)
+                        write_chat_record(
+                            abs_dir, chat_key=key, session_id=None, title=None, backend=backend_name, client_id=origin
+                        )
                     except OSError as exc:
                         runlog.event_sync(
                             "error", stage=STAGE, kind=type(exc).__name__, reason="chat_record_write_failed"
@@ -908,6 +923,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     force=force,
                 )
                 chat.opening = opening
+                chat.origin_client = origin
                 # 再構築した既存の会話は新規ではない。無題のまま続ける（#174）
                 chat.titles_on_first_prompt = chat.titles_on_first_prompt and opening.history is None
                 if json_output:

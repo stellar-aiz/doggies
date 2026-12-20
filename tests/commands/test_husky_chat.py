@@ -925,8 +925,14 @@ def test_doctor_reads_the_chat_run(harness):
     report = doctor.inspect_run(project, run)
     assert report["status"] == "completed"
     names = [step["event"] for step in report["chat"]]
-    assert names[:7] == ["chat_opened", *["preflight_checked"] * 4, "preflight_completed", "backend_opened"]
-    assert names[7] == "turn_queued"
+    assert names[:8] == [
+        "chat_origin",
+        "chat_opened",
+        *["preflight_checked"] * 4,
+        "preflight_completed",
+        "backend_opened",
+    ]
+    assert names[8] == "turn_queued"
     assert names[-2:] == ["backend_closed", "chat_ended"]
     # 停止は chat と同じ語彙（``user_stop``）に ``turn_key`` が付いて並ぶ。
     stop = next(step for step in report["user_stop"] if step["event"] == "turn_stop_requested")
@@ -1029,6 +1035,7 @@ class TestEntry:
             "plugin_delivery": None,
             "bind_resolution": None,
             "conversation_folder": None,
+            "client_id": None,
             "require_existing": False,
         }
 
@@ -1792,7 +1799,7 @@ def test_title_write_failure_does_not_announce_an_unsaved_title(harness, title_m
     title_model.result = "保存できない題名"
     original = chat_module.write_chat_record
 
-    def failing(project_dir, *, chat_key, session_id, title, backend=None):
+    def failing(project_dir, *, chat_key, session_id, title, backend=None, client_id=None):
         if title is not None:
             raise OSError("disk full")
         return original(project_dir, chat_key=chat_key, session_id=session_id, title=title, backend=backend)

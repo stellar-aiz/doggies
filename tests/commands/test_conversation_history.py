@@ -381,3 +381,134 @@ async def test_doberman_forgets_a_session_lost_before_the_first_turn(tmp_path, m
     )
     assert be.ctx is not None and be.ctx.resume_session_id() is None
     assert "利用者\n売上は？" in be.prompts[0] and "次は？" not in be.prompts[0]
+
+
+# --- 会話の作成元（Issue #383） ----------------------------------------------------------------------
+
+CLIENT = "0123456789abcdef0123456789abcdef"
+
+
+def test_client_id_is_made_once_and_kept(tmp_path):
+    config = tmp_path / "config"
+    first = history.client_id(config)
+    assert history.CLIENT_ID.fullmatch(first)
+    assert history.client_id(config) == first  # 再起動しても同じ
+    assert [p.name for p in config.iterdir()] == [history.CLIENT_ID_FILE]  # 一時ファイルを残さない
+
+
+def test_client_id_converges_when_started_together(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    config = tmp_path / "config"
+    with ThreadPoolExecutor(8) as pool:
+        ids = set(pool.map(lambda _: history.client_id(config), range(16)))
+    assert len(ids) == 1
+    assert [p.name for p in config.iterdir()] == [history.CLIENT_ID_FILE]
+
+
+def test_broken_client_id_is_not_remade(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / history.CLIENT_ID_FILE).write_text("", "ascii")  # 書き込み途中で止まった旧い形など
+    with pytest.raises(ValueError, match="client_id_invalid"):
+        history.client_id(config)
+    assert (config / history.CLIENT_ID_FILE).read_text("ascii") == ""
+    warnings: list[str] = []
+    import doggies.paths
+
+    original = doggies.paths.user_config_dir
+    try:
+        doggies.paths.user_config_dir = lambda home=None: config  # type: ignore[assignment]
+        assert history.host_client_id(warnings.append) is None
+    finally:
+        doggies.paths.user_config_dir = original  # type: ignore[assignment]
+    assert warnings and "client_id_invalid" in warnings[0]
+
+
+def test_child_refuses_a_malformed_client_id():
+    assert history.checked_client_id(None) is None and history.checked_client_id(CLIENT) == CLIENT
+    with pytest.raises(click.ClickException):
+        history.checked_client_id("../x")
+
+
+def _origin(steps: list[dict]) -> dict:
+    return next(step for step in steps if step["event"] == "chat_origin")
+
+
+def test_husky_records_the_origin_only_on_new_conversations(harness, tmp_path):  # noqa: F811
+    project, script, wire = harness
+    key = husky_journal.new_chat_key()
+    asyncio.run(
+        husky_chat._chat(
+            project,
+            key,
+            backend_name="claude",
+            json_output=True,
+            plugin_report=None,
+            binds=None,
+            commands=_two_prompts(wire),
+            conversation_folder=tmp_path / "folder",
+            client_id=CLIENT,
+        )
+    )
+    record = husky_journal.read_chat_record(project, key)
+    # 送信・題名の保存で記録を書き直しても作成元は消えない
+    assert record is not None and record["client_id"] == CLIENT and record["session_id"] == "sess-1"
+    origin = _origin(_husky_report(project)["chat"])
+    assert (origin["client_id"], origin["origin_client"]) == ("available", "recorded")
+    assert CLIENT not in json.dumps(_husky_report(project), ensure_ascii=False)
+
+    # 作成元の無い旧会話には、開いた端末の ID を付けない。ID が無くても履歴を読んで続けられる
+    old, _ = _husky_conversation(project)
+    folder = tmp_path / "old"
+    folder.mkdir()
+    asyncio.run(
+        husky_chat._chat(
+            project,
+            old,
+            backend_name="claude",
+            json_output=True,
+            plugin_report=None,
+            binds=None,
+            commands=_commands(
+                wire.seen("ready"),
+                {"type": "prompt", "text": "続きを"},
+                wire.seen("turn_completed", 3),
+                {"type": "close"},
+            ),
+            conversation_folder=folder,
+            client_id=CLIENT,
+        )
+    )
+    record = husky_journal.read_chat_record(project, old)
+    assert record is not None and "client_id" not in record and record["session_id"] != "sess-old"
+    origin = _origin(_husky_report(project)["chat"])
+    assert (origin["client_id"], origin["origin_client"]) == ("available", "absent")
+
+
+@pytest.mark.asyncio
+async def test_doberman_records_the_origin_only_on_new_conversations(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    key = sk()
+    _install_fakes(monkeypatch, backend=Backend())
+    await doberman_chat.run(
+        project, key, backend_name="claude", commands=commands(prompt("売上は？")), client_id=CLIENT
+    )
+    record = doberman_chat.records.read(project, key)
+    assert record is not None and record["client_id"] == CLIENT and record["sent"] is True
+    events = doberman_doctor.inspect_run(project, _last_run(project))["events"]
+    origin = next(e for e in events if e["event"] == "chat_origin")
+    assert (origin["client_id"], origin["origin_client"]) == ("available", "recorded")
+
+    # 旧会話（作成元なし）は開いても付かない。ID を受け取れなかった端末でも会話できる
+    old = sk()
+    _install_fakes(monkeypatch, backend=Backend())
+    await doberman_chat.run(project, old, backend_name="claude", commands=commands(prompt("売上は？")))
+    _install_fakes(monkeypatch, backend=Backend())
+    await doberman_chat.run(project, old, backend_name="claude", commands=commands(prompt("次は？")), client_id=CLIENT)
+    record = doberman_chat.records.read(project, old)
+    assert record is not None and "client_id" not in record
+    events = doberman_doctor.inspect_run(project, _last_run(project))["events"]
+    origin = next(e for e in events if e["event"] == "chat_origin")
+    assert (origin["client_id"], origin["origin_client"]) == ("available", "absent")
