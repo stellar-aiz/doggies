@@ -18,9 +18,9 @@
 付けない（最初に開いた人へ付け替えない）。本人認証やアクセス制御には使わない。
 
 続けるか分けるか（Issue #383）: 既存の会話を元のまま続けてよいのは、記録の作成元とこの端末の ID がどちらも有効で
-一致し、Provider も同じときだけ（:func:`fork_reason`）。判定は ``chat_origin`` に名前で残し、分岐なら会話を始めずに
-理由と分岐のしかたを示して止める（``chat_resume_refused``。CLI でも Desktop でも元の会話へ追記しない）。Desktop は
-会話の一覧（各犬の ``list-chats``）の ``fork_reason`` で同じ判定を受け取り、入力欄の代わりに分岐の操作を出す。
+一致し、Provider（利用者が設定で選んだ接続先）も同じときだけ（:func:`fork_reason`）。判定は会話を開くときに 1 度だけ
+行い、``chat_origin`` に名前で残す。分岐なら会話を始めずに止め（:class:`ForkRequired`）、CLI には理由と分岐のしかたを、
+wire の ``error`` には理由の名前 ``fork_reason`` を出す。Desktop はそれを受けて分岐の操作を出す（一覧では判定しない）。
 分岐（:func:`fork`。各犬の ``fork-chat``）は会話を開く経路とは別の操作で、新しい会話に元の確定した発言を
 各犬のターンの記録として独立してコピーする。新しい会話の記録にはセッションが
 無いので、``chat --chat-key`` で開くと上の再構築で最初の依頼に 1 度だけ添える。祖先はたどらない（元が分岐なら、元に
@@ -96,6 +96,15 @@ _MESSAGES = {
     FORK_SOURCE_MISSING: "分岐元の会話が見つからない・読めない・削除中のため、新しい会話を作りませんでした。",
     FORK_WRITE_FAILED: "新しい会話を作れませんでした。元の会話は変わっていません。",
 }
+
+
+class ForkRequired(click.ClickException):
+    """元の会話には続けられない（Issue #383）。``fork_reason`` は wire の ``error`` に名前で載る（Desktop が読む）。"""
+
+    def __init__(self, message: str, fork_reason: str) -> None:
+        super().__init__(message)
+        self.fork_reason = fork_reason
+        self.wire_payload = {"fork_reason": fork_reason}
 
 
 class HistoryError(ValueError):
@@ -297,14 +306,6 @@ def fork_reason(record: dict | None, *, client: str | None, backend: str) -> str
     return OTHER_PROVIDER if record.get("backend") != backend else None
 
 
-def continuation_reason(record: dict | None, *, client: str | None) -> str | None:
-    """会話を、記録した Provider のままこの端末で続けてよければ ``None``、分岐すべきなら理由（会話の一覧が使う）。
-
-    既定の Provider を変えても既存の会話の Provider は変えないので、一覧では記録の Provider で判定する。
-    """
-    return fork_reason(record, client=client, backend=(record or {}).get("backend") or "")
-
-
 def conversation_origin(
     log: RunLog, *, dog: str, key: str, record: dict | None, client: str | None, backend: str
 ) -> str | None:
@@ -312,8 +313,8 @@ def conversation_origin(
 
     既存の会話に後から付けない（最初に開いた人へ付け替えない）。``record`` は各犬が読んだ記録で、空・``None`` は
     記録なし。ID を受け取れたか、作成元があるか、元のまま続けてよいか（:func:`fork_reason`）を名前で残す
-    （``chat_origin``）。生値は出さない。分岐すべきなら ``chat_resume_refused`` を残し、理由と ``{dog} fork-chat``
-    での分岐のしかたを示して止める（元の会話には何も書かない）。
+    （``chat_origin``）。生値は出さない。分岐すべきなら :class:`ForkRequired` で止める（元の会話には何も書かない）。
+    文には理由と ``{dog} fork-chat`` での分岐のしかたを入れる。
     """
     origin = record.get("client_id") if record else client
     reason = fork_reason(record, client=client, backend=backend)
@@ -327,10 +328,10 @@ def conversation_origin(
         **({"fork_reason": reason} if reason else {}),
     )
     if reason:
-        log.event_sync("chat_resume_refused", stage=STAGE, level="error", chat_key=key, fork_reason=reason)
-        raise click.ClickException(
+        raise ForkRequired(
             f"{_FORK_REASONS[reason]}、元の会話には続けられません。元の会話は変わっていません。"
-            f"続けるには、この会話から新しく始めてください: doggies {dog} fork-chat --from {key} --backend {backend}"
+            f"続けるには、この会話から新しく始めてください: doggies {dog} fork-chat --from {key} --backend {backend}",
+            reason,
         )
     return origin
 

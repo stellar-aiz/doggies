@@ -344,14 +344,13 @@ VOCABULARY["maintenance_seed_skipped"] = (("target", "reason"), (), (), False)
 # origin_client は記録に作成元があるか（recorded / absent。旧会話と ID を用意できなかった新しい会話は absent）。
 # 値は名前で、生の ID は出さない。
 # continuation は元のまま続けてよいか（resume / fork）。fork の理由 fork_reason は origin_absent / client_unavailable /
-# other_client / other_provider。fork なら会話を始めずに chat_resume_refused で止め、fork-chat を案内する。
+# other_client / other_provider。fork なら会話を始めずに止め、wire の error に fork_reason を載せる。
 VOCABULARY["chat_origin"] = (
     ("chat_key", "client_id", "origin_client", "continuation", "fork_reason"),
     (),
     (),
     False,
 )
-VOCABULARY["chat_resume_refused"] = (("chat_key", "fork_reason"), (), (), True)
 # 会話 source_key から分岐し、確定した発言をコピーした（fork-chat）。開くと history_rebuild（no_session）。
 # 分岐しなかったら chat_fork_refused（reason は fork_source_missing / history_unreadable / fork_write_failed。
 # 書きかけのターンは消し、新しい会話の記録は作っていない。discarded は消したターンの数）。

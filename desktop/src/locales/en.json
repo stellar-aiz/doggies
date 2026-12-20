@@ -1213,16 +1213,10 @@
   "議事録で確定した内容は、自動整備が反映します。ほかの変更は、会話で依頼すると内容を確認してから保存します。": "Automatic maintenance applies what the meeting minutes confirm. For other changes, ask in a chat; the change is saved after you review it.",
   "自動整備": "Automatic tidy-ups",
   "この会話から新しく始める": "Start a new chat from this one",
-  "この会話は別の端末または別の OS ユーザーが作ったため、ここからは続けられません。": "This chat was created on another computer or by another OS user, so it cannot be continued here.",
-  "この会話には作成元の記録が無いため（以前の版で作られた会話など）、ここからは続けられません。": "This chat has no record of where it was created (for example, it was made by an earlier version), so it cannot be continued here.",
-  "この端末の ID を用意できないため、この会話はここからは続けられません。": "This computer's ID could not be prepared, so this chat cannot be continued here.",
-  "この会話は別の接続先で作られたため、このままでは続けられません。": "This chat was created with another provider, so it cannot be continued as is.",
-  "この会話は、ここからは続けられません。": "This chat cannot be continued here.",
-  "過去の発言は読めます。続けるには、この会話から新しく始めてください。元の会話は変更されません。": "You can still read the earlier messages. To continue, start a new chat from this one. The original chat is not changed.",
-  "元の接続先: {{backend}}": "Original provider: {{backend}}",
   "これまでの発言を引き継ぎます。元の会話は変更されません。": "The messages so far are carried over. The original chat is not changed.",
-  "接続先": "Provider",
   "新しい会話を作れませんでした。元の会話は変わっていません。もう一度お試しください。": "Could not create the new chat. The original chat is unchanged. Please try again.",
   "新しく始める": "Start new chat",
-  "実行中の会話からは新しく始められません": "You cannot start a new chat from a chat that is running"
+  "この会話は、設定で選んでいる接続先とは別の接続先で作られたため、続けられません。": "This chat was created with a different provider from the one selected in settings, so it cannot be continued.",
+  "この会話は別の端末・別の OS ユーザーで作られたか、作成元の記録が無いため、ここからは続けられません。": "This chat was created on another computer or by another OS user, or has no record of where it was created, so it cannot be continued here.",
+  "続けるには、この会話から新しく始めてください。元の会話は変更されません。": "To continue, start a new chat from this one. The original chat is not changed."
 }

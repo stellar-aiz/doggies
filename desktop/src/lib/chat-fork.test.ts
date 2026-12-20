@@ -9,7 +9,7 @@ vi.mock('./app-log', () => ({ appendAppLog: vi.fn().mockResolvedValue(undefined)
 let callbacks: SpawnDoggiesOptions
 const source = 'sk1-' + 'a'.repeat(32)
 const created = 'sk1-' + 'b'.repeat(32)
-const options = { repoRoot: '/repo', projectDir: '/p', dog: 'husky' as const, source, backend: 'codex' as const }
+const options = { repoRoot: '/repo', projectDir: '/p', dog: 'husky' as const, source }
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(spawnDoggies).mockImplementation(async (args) => {
@@ -23,15 +23,15 @@ function terminal(payload: unknown = { chat_key: created, source_key: source, ba
 
 it.each(['husky', 'doberman'] as const)('%s: returns the new key only after a clean close', async (dog) => {
   const promise = forkChat({ ...options, dog })
-  expect(callbacks.args).toEqual([dog, 'fork-chat', '--from', source, '--backend', 'codex', '--json', '--', '/p'])
+  // 接続先は渡さない（設定のものを CLI が使う）
+  expect(callbacks.args).toEqual([dog, 'fork-chat', '--from', source, '--json', '--', '/p'])
   expect(callbacks.secretCapabilities).toEqual([])
   terminal()
   callbacks.onClose?.({ code: 0, signal: null })
   await expect(promise).resolves.toBe(created)
 })
 
-it.each([null, {}, { chat_key: ' ', source_key: source, backend: 'codex' },
-  { chat_key: created, source_key: 'other', backend: 'codex' }, { chat_key: created, source_key: source, backend: 'claude' }])(
+it.each([null, {}, { chat_key: ' ', source_key: source }, { chat_key: created, source_key: 'other' }])(
   'rejects an invalid terminal %j', async (payload) => {
     const promise = forkChat(options)
     terminal(payload)

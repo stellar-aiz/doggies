@@ -12,7 +12,9 @@ export type DobermanJob = {
   jobId: string; projectDir: string; chatKey: string; generation: number; revision: number
   connection: 'starting' | 'ready' | 'closing' | 'closed'; canSend: boolean; ended: boolean
   warnings?: { key: string; title?: string; impact: string; remedy: string }[]
-  turns: DobermanTurn[]; title?: string | null; error?: string | null; runlogDir?: string | null
+  turns: DobermanTurn[]; title?: string | null; error?: string | null
+  /** 元の会話には続けられない理由の名前（Issue #383）。あれば分岐の操作を出す。 */
+  forkReason?: string | null; runlogDir?: string | null
   /** 会話を始めた backend。開いた後に始めた会話を閉じた後で再開するのに使う（#180）。 */
   backend?: 'claude' | 'codex' | null
 }
@@ -23,9 +25,9 @@ export function mergeSnapshot(previous: DobermanJob | undefined, next: DobermanJ
   if (previous && (previous.generation > next.generation || (previous.generation === next.generation && previous.revision >= next.revision))) return previous
   return next
 }
-export async function startDobermanChat(projectDir: string, chatKey: string, requireExisting: boolean, repoRoot: string, savedBackend?: 'claude' | 'codex' | null): Promise<DobermanJob> {
-  if (requireExisting && !savedBackend) throw new Error('保存済み会話の backend を確認できません。')
-  const value = await resolveLlmBackend(repoRoot, projectDir, savedBackend)
+// 利用者の送信では接続先を固定しない（設定のもの）。会話の接続先と違えば、子が止めて forkReason を返す（Issue #383）。
+export async function startDobermanChat(projectDir: string, chatKey: string, requireExisting: boolean, repoRoot: string, pinnedBackend?: 'claude' | 'codex' | null): Promise<DobermanJob> {
+  const value = await resolveLlmBackend(repoRoot, projectDir, pinnedBackend)
   return invoke('start_doberman_chat', { request: { projectDir, chatKey, requireExisting, repoRoot, backend: value, jobId: `${projectDir}::${chatKey}`, fixtureHome: import.meta.env.VITE_DOGGIES_FIXTURE_HOME || undefined } })
 }
 export function sendDobermanPrompt(job: DobermanJob, text: string, reviewMinutes = false, turnKey = newKey('tk1')): Promise<DobermanJob> {

@@ -392,7 +392,7 @@ it('#188 AC-3: 一覧の後で再開情報が欠けたら、送信は理由を�
   expect(starts()[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ requireExisting: true, chatKey: 'sk1-gone' }) }))
   expect(sends()).toHaveLength(0)
 })
-it('#188・#189: 今回始めて閉じた会話は、一覧に載って本文が揃うまで送信でも再開せず、揃ったら保存済みの backend で一度だけ送る', async () => {
+it('#188・#189: 今回始めて閉じた会話は、一覧に載って本文が揃うまで送信でも再開せず、揃ったら設定の接続先で一度だけ送る', async () => {
   const b = { ...makeJob('sk1-new'), title: '新しく始めた会話', connection: 'closed' as const, canSend: false, ended: true, backend: 'codex' as const }
   b.turns = [{ turnKey: 'tk1-new', prompt: '依頼N', text: '回答N', status: 'completed', startedAt: 1000, receivedAt: 0, sent: true, stopRequested: true, result: { history_persisted: true } }]
   mock.jobs = [b]
@@ -408,7 +408,7 @@ it('#188・#189: 今回始めて閉じた会話は、一覧に載って本文が
   fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
   expect(starts()).toHaveLength(0)
   expect(screen.queryByRole('button', { name: 'この会話を再開' })).toBeNull()
-  // 一覧に載ったら本文を読み、揃ってから保存済みの backend で再開して一度だけ送る。
+  // 一覧に載ったら本文を読み、揃ってから設定の接続先で再開して一度だけ送る。
   mock.history.conversations.push({ ...saved('sk1-new', '新しく始めた会話'), backend: 'codex', resumable: true, turns: [savedTurn('tk1-new', '依頼N', '回答N')] })
   expect(notice).toBeTruthy()
   await user.click(screen.getByRole('button', { name: '再試行' }))
@@ -422,7 +422,7 @@ it('#188・#189: 今回始めて閉じた会話は、一覧に載って本文が
   fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
   await waitFor(() => expect(sentTexts()).toEqual(['続きN']))
   expect(starts()).toHaveLength(1)
-  expect(starts()[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ chatKey: 'sk1-new', requireExisting: true, backend: 'codex' }) }))
+  expect(starts()[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ chatKey: 'sk1-new', requireExisting: true, backend: 'claude' }) })) // 接続先は設定のもの（Issue #383。違えば子が止める）
   expect(mock.listCalls).toBe(3)
 })
 it('#189 AC-6・#188: 一覧の取り直しに失敗したら、送信でも再開せず下書きを残し、再試行で本文が揃ってから送れる', async () => {
@@ -487,7 +487,7 @@ it('#189 AC-6・#188: 初回の一覧取得が終わる前・失敗した後も�
   fireEvent.click(sendButton())
   await waitFor(() => expect(sentTexts()).toEqual([importedPrompt('続きN', [], [SAVED])]))
   expect(starts()).toHaveLength(1)
-  expect(starts()[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ chatKey: 'sk1-new', requireExisting: true, backend: 'codex' }) }))
+  expect(starts()[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ chatKey: 'sk1-new', requireExisting: true, backend: 'claude' }) })) // 接続先は設定のもの（Issue #383。違えば子が止める）
 })
 it('#188: 一覧が未取得の間も、保存したことのない新しい会話は最初の依頼を送れる', async () => {
   const releaseList = holdList()
@@ -540,7 +540,7 @@ it('#189・#188: 10 ターンの会話を送信で再開して 3 ターン足し
   for (let i = 0; i < 10; i++) expect(screen.getAllByText(`回答${i}`)).toHaveLength(1)
   for (let i = 0; i < 3; i++) expect(screen.getAllByText(`追加の回答${i}`)).toHaveLength(1)
 })
-it('#188 AC-2: 保存済みの会話は、送信ボタンで同じ鍵と保存された backend で再開して一度だけ送り、接続中は再起動しない', async () => {
+it('#188 AC-2: 保存済みの会話は、送信ボタンで同じ鍵と設定の接続先で再開して一度だけ送り、接続中は再起動しない', async () => {
   mock.history.conversations.push({ ...saved('sk1-ok', '続ける会話'), resumable: true, backend: 'codex' })
   const finish = gateStart()
   mount(); fireEvent.click(await screen.findByRole('button', { name: '続ける会話' }))
@@ -553,7 +553,7 @@ it('#188 AC-2: 保存済みの会話は、送信ボタンで同じ鍵と保存�
   await act(async () => { finish(); await Promise.resolve() })
   await waitFor(() => expect(sentTexts()).toEqual(['続き']))
   expect(starts()).toHaveLength(1)
-  expect(starts()[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ chatKey: 'sk1-ok', requireExisting: true, backend: 'codex' }) }))
+  expect(starts()[0][1]).toEqual(expect.objectContaining({ request: expect.objectContaining({ chatKey: 'sk1-ok', requireExisting: true, backend: 'claude' }) })) // 接続先は設定のもの（Issue #383。違えば子が止める）
   await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(''))
   // 接続中の会話への次の送信は、再起動せずに送る。
   mock.jobs[0].turns[0].status = 'completed'; mock.jobs[0].revision++
@@ -1609,63 +1609,70 @@ it('#189 AC-6: 取り直しても一覧に載らない会話は、タブを戻�
   expect(mock.listCalls).toBe(2)
 })
 
-// Issue #383: 別の端末・作成元不明の会話は読めるが、入力欄の代わりに分岐の操作を出す。分岐は fork-chat を呼び、
-// 一覧を取り直して作った会話を開くだけで、依頼は送らない。
+// Issue #383: 一覧ではどの会話も入力できる。送ったときに子が「元の会話には続けられない」と止めたら（forkReason）、
+// 入力欄の代わりに分岐の操作を出す。分岐は fork-chat を呼び、一覧を取り直して作った会話を開き、下書きを移すだけで送らない。
 const forkMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/chat-fork', () => ({ forkChat: (...args: unknown[]) => forkMock(...args) }))
 describe('Issue #383 この会話から新しく始める', () => {
   beforeEach(() => {
     forkMock.mockReset()
-    Element.prototype.hasPointerCapture = vi.fn(() => false)
-    Element.prototype.setPointerCapture = vi.fn()
-    Element.prototype.releasePointerCapture = vi.fn()
+    const original = mock.invoke.getMockImplementation()!
+    // 子は判定で止め、理由の名前を返して閉じる（Python の ForkRequired → Rust の forkReason）。依頼を読む前に止めたので、
+    // Rust は待っていた依頼を未送信にする。
+    mock.invoke.mockImplementation(async (command: string, args?: { request: { chatKey: string; turnKey: string; text: string; backend?: string } }) => {
+      if (command !== 'send_doberman_prompt') return original(command, args)
+      const job = mock.jobs[0]
+      Object.assign(job, { revision: job.revision + 1, connection: 'closed', canSend: false, error: '別の端末の会話です', forkReason: 'other_client' })
+      job.turns.push({ turnKey: args!.request.turnKey, prompt: args!.request.text, text: '', status: 'not_sent', startedAt: 1, receivedAt: 0, sent: false, stopRequested: false })
+      return structuredClone(job)
+    })
   })
-  const other = () => ({ ...saved('sk1-other', '別PCの会話'), backend: 'codex' as const, fork_reason: 'origin_absent',
-    turns: [savedTurn('tk1-o', '前の質問', '前の回答')] })
+  const other = () => ({ ...saved('sk1-other', '別PCの会話'), backend: 'codex' as const, turns: [savedTurn('tk1-o', '前の質問', '前の回答')] })
+  const sendRefused = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.type(screen.getByRole('textbox'), '続きの依頼')
+    await user.keyboard('{Enter}')
+    return screen.findByRole('button', { name: 'この会話から新しく始める' })
+  }
 
-  it('別の端末の会話は読めるが送れず、キャンセルでは何も作らない', async () => {
+  it('一覧では入力でき、送って止められたら案内を出し、キャンセルでは何も作らない', async () => {
     mock.history.conversations.push(other())
     const user = userEvent.setup()
     mount(); await user.click(await screen.findByRole('button', { name: '別PCの会話' }))
     expect(await screen.findByText('前の回答')).toBeTruthy()
-    expect(screen.getByText(/作成元の記録が無いため/)).toBeTruthy()
-    expect(screen.getByText(/元の接続先: Codex/)).toBeTruthy()
+    await user.click(await sendRefused(user))
+    expect(starts()[0][1].request.backend).toBeDefined() // 接続先は設定のもの（記録の codex に固定しない）
+    expect(screen.getByText(/別の端末・別の OS ユーザーで作られたか/)).toBeTruthy()
+    expect(screen.queryByText('別の端末の会話です')).toBeNull()
     expect(screen.queryByRole('textbox')).toBeNull()
-    await user.click(screen.getByRole('button', { name: 'この会話から新しく始める' }))
-    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'キャンセル' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByRole('combobox')).toBeNull()
+    await user.click(within(dialog).getByRole('button', { name: 'キャンセル' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(forkMock).not.toHaveBeenCalled()
-    expect(starts()).toHaveLength(0)
   })
 
-  it('確定すると選んだ接続先で 1 つだけ作り、その会話を開く。送らない', async () => {
+  it('確定すると 1 つだけ作ってその会話を開き、下書きを移す。送らない', async () => {
     mock.history.conversations.push(other())
     forkMock.mockImplementation(async () => {
-      mock.history.conversations.push({ ...saved('sk1-new', '分岐した会話'), backend: 'claude', fork_reason: null,
-        turns: [savedTurn('tk1-n', '前の質問', '引き継いだ回答')] })
+      mock.history.conversations.push({ ...saved('sk1-new', '分岐した会話'), backend: 'claude', turns: [savedTurn('tk1-n', '前の質問', '引き継いだ回答')] })
       return 'sk1-new'
     })
     const user = userEvent.setup()
     mount(); await user.click(await screen.findByRole('button', { name: '別PCの会話' }))
-    await user.click(await screen.findByRole('button', { name: 'この会話から新しく始める' }))
-    const dialog = await screen.findByRole('dialog')
-    await user.click(within(dialog).getByLabelText('接続先'))
-    await user.click(await screen.findByRole('option', { name: 'Claude' }))
-    await user.click(within(dialog).getByRole('button', { name: '新しく始める' }))
+    await user.click(await sendRefused(user))
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '新しく始める' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(forkMock).toHaveBeenCalledTimes(1)
-    expect(forkMock.mock.calls[0][0]).toMatchObject({ projectDir: '/project', dog: 'doberman', source: 'sk1-other', backend: 'claude' })
+    expect(forkMock.mock.calls[0][0]).toEqual({ repoRoot: expect.any(String), projectDir: '/project', dog: 'doberman', source: 'sk1-other' })
     expect(await screen.findByText('引き継いだ回答')).toBeTruthy()
-    expect(screen.getByRole('textbox')).toBeTruthy()
-    expect(starts()).toHaveLength(0)
-    expect(sends()).toHaveLength(0)
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('続きの依頼')
+    expect(starts()).toHaveLength(1) // 新しい会話は開くだけで、起動も送信もしない
   })
 
-  it('自分の会話は入力でき、メニューからも新しく始められる', async () => {
-    mock.history.conversations.push({ ...saved('sk1-mine', '自分の会話'), backend: 'claude', fork_reason: null })
+  it('自分の会話はメニューからも新しく始められる', async () => {
+    mock.history.conversations.push({ ...saved('sk1-mine', '自分の会話'), backend: 'claude' })
     const user = userEvent.setup()
     mount(); await user.click(await screen.findByRole('button', { name: '自分の会話' }))
-    expect(screen.getByRole('textbox')).toBeTruthy()
     await user.click(await screen.findByRole('button', { name: '自分の会話のメニュー' }))
     await user.click(screen.getByRole('menuitem', { name: 'この会話から新しく始める' }))
     expect(await screen.findByRole('dialog')).toBeTruthy()

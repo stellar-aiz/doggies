@@ -16,7 +16,7 @@ import { ChangeNote, PreflightNote, StatusNote } from "@/components/ai-agent/sta
 import { ChatDeleteAction } from "@/components/ai-agent/chat-delete-action"
 import { ChatDeleteDialog } from "@/components/ai-agent/chat-delete-dialog"
 import { ChatForkAction, ChatForkDialog, ChatForkNotice } from "@/components/ai-agent/chat-fork"
-import { forkChat, type ChatBackend } from "@/lib/chat-fork"
+import { forkChat } from "@/lib/chat-fork"
 import { REPO_ROOT } from "@/lib/repoRoot"
 import { ProjectFileDoc } from "@/components/ai-agent/project-file-doc"
 import { DobermanFreeUpDialog } from "@/components/ai-agent/doberman-free-up-dialog"
@@ -127,12 +127,12 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
   const closed = job?.connection === 'closed' || (!!saved && !job)
   // 送信が再開を兼ねる（#188）。止めるのは一覧で再開できないと分かっている会話だけ。
   const notResumable = closed && saved?.resumable === false
-  // この端末で元のまま続けられない会話（Issue #383。判定は一覧の fork_reason）。送らず、分岐の操作を出す。
-  const forkReason = saved?.fork_reason ?? undefined
+  // 送ったときに元の会話には続けられないと止められた（Issue #383。理由の名前は子が返す）。入力欄の代わりに分岐の操作を出す。
+  const forkReason = job?.forkReason ?? undefined
   // 送信の準備中（再開を含む）は、前のターンの停止要求に関わらず止められる。
   const canStop = (thinking || working) && !(thinking && turn?.stopRequested)
   const [deleteTarget, setDeleteTarget] = useState<{ key: string; title: string } | null>(null)
-  const [forkTarget, setForkTarget] = useState<{ key: string; backend: ChatBackend } | null>(null)
+  const [forkTarget, setForkTarget] = useState<string | null>(null)
   const [freeUpOpen, setFreeUpOpen] = useState(false)
   // 年月のまとまりの開閉。プロジェクトごとに画面を開いている間だけ覚える。既定は当月と日付不明だけを開く（#183）。
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
@@ -291,20 +291,13 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
     const connection = jobs[row.key]?.connection
     return row.running || pending[row.key] || connection === 'starting' || connection === 'closing' ? '実行中の会話は削除できません' : null
   }
-  // 分岐（Issue #383）は保存済みの会話だけ。実行中は元の会話の鍵が取れないので止める（理由は削除と同じ条件）。
-  const requestFork = (chatKey: string) => {
-    const row = conversations?.find(c => c.id === chatKey)
-    if (row && !deleteDisabledReason({ key: chatKey, running: !!jobs[chatKey] && jobRunning(jobs[chatKey]) }))
-      setForkTarget({ key: chatKey, backend: row.backend ?? 'claude' })
-  }
   const chatRow = (row: Row) => {
     const deleteAction = { disabledReason: deleteDisabledReason(row), onSelect: () => setDeleteTarget({ key: row.key, title: row.title }) }
-    const forkDisabled = deleteDisabledReason(row) && '実行中の会話からは新しく始められません'
     return <ChatRow key={row.key} title={row.title} selected={row.key === key} running={row.running}
       statusLabel={waiting.has(row.key) ? uiT("返事待ち") : undefined}
       onSelect={() => projectDir && select(projectDir, row.key)}
       menu={row.deletable ? { items: Item => <>
-        {row.saved && <ChatForkAction Item={Item} disabledReason={forkDisabled} onSelect={() => requestFork(row.key)} />}
+        {row.saved && <ChatForkAction Item={Item} onSelect={() => setForkTarget(row.key)} />}
         <ChatDeleteAction Item={Item} {...deleteAction} />
       </> } : undefined} />
   }
@@ -321,12 +314,14 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         if (!await state.remove(projectDir, deleteTarget.key)) throw new Error('delete failed')
         attachmentDrafts.discard(k => k === `${projectDir}::${deleteTarget.key}`)
       }} />}
-    {/* fork-chat で会話を作り、一覧を取り直してその会話を開く。依頼は送らない（Issue #383）。 */}
-    {forkTarget && projectDir && <ChatForkDialog key={`${projectDir}::doberman::${forkTarget.key}`} defaultBackend={forkTarget.backend}
+    {/* fork-chat で会話を作り、一覧を取り直してその会話を開く。依頼は送らず、送れなかった下書きを移す（Issue #383）。
+        元が実行中なら fork-chat が断り、ダイアログに出る。 */}
+    {forkTarget && projectDir && <ChatForkDialog key={`${projectDir}::doberman::${forkTarget}`}
       onClose={() => setForkTarget(null)}
-      onConfirm={async (backend) => {
-        const created = await forkChat({ repoRoot: REPO_ROOT, projectDir, dog: 'doberman', source: forkTarget.key, backend })
+      onConfirm={async () => {
+        const created = await forkChat({ repoRoot: REPO_ROOT, projectDir, dog: 'doberman', source: forkTarget })
         refreshHistory(projectDir)
+        if (drafts[forkTarget]) state.setDraft(created, drafts[forkTarget])
         select(projectDir, created)
       }} />}
     {freeUpOpen && projectDir && <DobermanFreeUpDialog key={projectDir} projectDir={projectDir} onClose={() => setFreeUpOpen(false)} onApplied={afterApply} />}
@@ -423,13 +418,12 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         {thinking && turns.length === 0 && <ThinkingIndicator activity={turn?.stopRequested ? uiT('停止中…') : turn?.activity?.input_hint || turn?.activity?.tool} startedAt={turn?.startedAt} />}
         {(job?.connection === 'starting' || (working && (!job || closed))) && <StatusNote tone="muted" role="status">{uiT('会話を準備中…')}</StatusNote>}
         {job?.connection === 'closing' && <StatusNote tone="muted" role="status">{uiT('会話の終了を確認中…')}</StatusNote>}
-        {(job?.error || (key && errors[key]) || errors.transport) && <StatusNote tone="error">{job?.error || (key && errors[key]) || errors.transport}</StatusNote>}
+        {!forkReason && (job?.error || (key && errors[key]) || errors.transport) && <StatusNote tone="error">{job?.error || (key && errors[key]) || errors.transport}</StatusNote>}
         {notResumable && <p role="alert">{uiT('この会話を再開できません')}: {saved.resume_reason}</p>}
       </div></ScrollViewport>
       <div className="shrink-0 border-t px-4 py-3">
         {/* 元のまま続けられない会話は、入力欄の代わりに分岐の操作を出す（Issue #383） */}
-        {forkReason && key ? <ChatForkNotice reason={forkReason} backend={saved?.backend}
-          disabled={!!deleteDisabledReason({ key, running: thinking })} onFork={() => requestFork(key)} /> :
+        {forkReason && key ? <ChatForkNotice reason={forkReason} onFork={() => setForkTarget(key)} /> :
         <div className="mx-auto max-w-3xl">
         <ChatAttachmentDropZone key={attachmentKey} controls={projectDir && key ? attachments : undefined}>
         <ChatComposer value={input} onValueChange={v => key && state.setDraft(key, v)} onSubmit={submitComposer} placeholder={uiT(COMPOSER_PLACEHOLDER)} disabled={!projectDir}

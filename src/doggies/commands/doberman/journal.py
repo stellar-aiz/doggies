@@ -21,7 +21,6 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-from doggies.commands import conversation_history
 from doggies.commands.conversation_history import HISTORY_UNREADABLE, HistoryError, SourceTurn
 from doggies.commands.doberman import event_handlers, records
 from doggies.commands.doberman.records import _open_file
@@ -279,7 +278,7 @@ def _update_index(project: Path) -> tuple[dict[str, dict], dict[str, dict], list
     return entries, fresh, invalid, state
 
 
-def list_chats(project: Path, *, client: str | None = None) -> dict:
+def list_chats(project: Path) -> dict:
     """会話の一覧（本文を含まない、#183）。会話はターン記録（の索引）から作り、題名・再開可否は会話の記録で確かめる。
 
     ``started_at`` は先頭ターンの記録日時（応答の保存時刻）、``at`` は最終ターンの記録日時。並びは ``at`` の新しい順。
@@ -303,8 +302,6 @@ def list_chats(project: Path, *, client: str | None = None) -> dict:
             "chat_key": key,
             "resumable": False,
             "resume_reason": None,
-            # この端末で元のまま続けられないなら理由（Issue #383。判定は conversation_history が持つ）。
-            "fork_reason": None,
             "backend": None,
             "started_at": first["at"],
             "at": last[2]["at"],
@@ -318,8 +315,6 @@ def list_chats(project: Path, *, client: str | None = None) -> dict:
             conversation["resumable"] = metadata is not None
             conversation["resume_reason"] = None if metadata else "chat_record_missing"
             conversation["backend"] = metadata["backend"] if metadata else None
-            if metadata:
-                conversation["fork_reason"] = conversation_history.continuation_reason(metadata, client=client)
             if metadata and metadata.get("title"):
                 conversation["title"] = metadata["title"]
         except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
@@ -404,7 +399,7 @@ def run_list_chats(dir: str, *, json_output: bool = False) -> None:
     result = _run_read(
         dir,
         "list-chats",
-        lambda project: list_chats(project, client=conversation_history.host_client_id(_warn)),
+        list_chats,
         lambda result: (
             "journal_listed",
             {
@@ -443,7 +438,3 @@ def run_chat_turns(dir: str, *, chat_key: str, json_output: bool = False) -> Non
     else:
         for turn in result["turns"]:
             print(f"{turn['at']} {turn['run_id']}")
-
-
-def _warn(message: str) -> None:
-    print(message, file=sys.stderr)

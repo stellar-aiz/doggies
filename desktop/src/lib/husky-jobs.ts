@@ -30,6 +30,8 @@ export type HuskyJobSnapshot = {
   title?: string | null
   warnings: { title?: string; impact?: string; remedy?: string }[]
   error?: string | null
+  // 元の会話には続けられない理由の名前（Issue #383）。あれば分岐の操作を出す。
+  forkReason?: string | null
   closedAt?: number | null
   /** 最新の文脈の消費（#136）。会話に 1 つ持ち、次の依頼の間も残る。未受信は null、取得失敗の後は percentage が null。 */
   contextUsage?: { percentage: number | null } | null

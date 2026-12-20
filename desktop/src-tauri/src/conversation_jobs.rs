@@ -82,6 +82,8 @@ struct Job {
     title: Option<String>,
     warnings: Vec<Value>,
     error: Option<String>,
+    /// 元の会話には続けられない理由の名前（Issue #383。子の `error` の `fork_reason`）。画面が分岐の操作を出す。
+    fork_reason: Option<String>,
     closed_at: Option<u64>,
     stdin: Option<mpsc::Sender<Value>>,
     requests: HashSet<String>,
@@ -108,7 +110,7 @@ impl Job {
             "backend": self.backend,
             "revision": self.revision, "chatKey": self.chat_key, "pid": self.pid,
             "runlogDir": self.runlog_dir, "connection": self.connection, "title": self.title,
-            "warnings": self.warnings, "error": self.error, "closedAt": self.closed_at,
+            "warnings": self.warnings, "error": self.error, "forkReason": self.fork_reason, "closedAt": self.closed_at,
             "endReason": self.end_reason, "contextUsage": self.context_usage,
         });
         let mut object = common.as_object().expect("snapshot object").clone();
@@ -475,6 +477,7 @@ fn start(
         stop_at: None,
         unlogged_deltas: 0,
         context_usage: None,
+        fork_reason: None,
     };
     let snapshot = job.snapshot();
     log::info!(
@@ -787,6 +790,18 @@ fn apply_stdout(job: &mut Job, bytes: &[u8]) {
         }
         "error" | "chat_error" => {
             job.can_send = false;
+            job.fork_reason = payload["fork_reason"].as_str().map(String::from);
+            // 子は依頼を読む前に止めた（Issue #383）。待っていた依頼は未送信として、画面が下書きに戻す。
+            if job.fork_reason.is_some() {
+                if let Some(turn) = job
+                    .turns
+                    .last_mut()
+                    .filter(|t| matches!(t.status.as_str(), "submitted" | "streaming"))
+                {
+                    turn.status = "not_sent".into();
+                    turn.result = Some(json!({"outcome": "not_sent", "stop_result": "not_sent"}));
+                }
+            }
             job.error = Some(
                 payload["message"]
                     .as_str()
@@ -1224,6 +1239,7 @@ mod tests {
             stop_at: None,
             unlogged_deltas: 0,
             context_usage: None,
+            fork_reason: None,
         }
     }
     fn turn() -> Turn {
@@ -1440,6 +1456,23 @@ mod tests {
         assert!(husky.snapshot().get("turns").is_none());
         assert_eq!(doberman.snapshot()["turns"][0]["prompt"], "request");
         assert!(doberman.snapshot().get("turn").is_none());
+    }
+    #[test]
+    fn a_refused_open_carries_why_the_conversation_must_fork() {
+        // Issue #383: 子が元の会話への追記を拒んだ理由の名前を、両犬のスナップショットに載せる。
+        for dog in [Dog::Husky, Dog::Doberman] {
+            let mut j = job(dog, "row");
+            j.turns.push(turn());
+            assert!(j.snapshot()["forkReason"].is_null());
+            event(&mut j, "error", json!({"message": "続けられません", "fork_reason": "other_client"}));
+            assert_eq!(j.snapshot()["forkReason"], "other_client");
+            assert_eq!(j.turns[0].status, "not_sent"); // 待っていた依頼は送られていない（下書きに戻る）
+            settle_closed(&mut j);
+            assert_eq!(j.turns[0].status, "not_sent");
+            assert_eq!(j.snapshot()["error"], "続けられません");
+            event(&mut j, "error", json!({"message": "別の失敗"}));
+            assert!(j.snapshot()["forkReason"].is_null());
+        }
     }
     #[test]
     fn retry_shows_until_the_next_response_or_turn_end() {

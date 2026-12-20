@@ -61,7 +61,7 @@ import { loadHuskyChats, loadHuskyChatTurns, type JournalChat, type JournalTurn 
 import { ChatDeleteDialog } from "@/components/ai-agent/chat-delete-dialog"
 import { ChatDeleteAction } from "@/components/ai-agent/chat-delete-action"
 import { ChatForkAction, ChatForkDialog, ChatForkNotice } from "@/components/ai-agent/chat-fork"
-import { forkChat, type ChatBackend } from "@/lib/chat-fork"
+import { forkChat } from "@/lib/chat-fork"
 import { BindApproveDialog } from "@/components/ai-agent/bind-approve-dialog"
 import { approveBind, listBinds } from "@/lib/binds"
 import { deleteHuskyChat } from "@/lib/chat-delete"
@@ -192,7 +192,7 @@ type Chat = {
   recordError?: string
   // 履歴から復元した会話が続きを送れるか（記録が読めるか。#174 / #375）。live の会話は undefined。
   resumable?: boolean
-  // この端末で元のまま続けられない理由（Issue #383。一覧の fork_reason）。あれば入力欄の代わりに分岐の操作を出し、送らない。
+  // 元の会話には続けられない理由（Issue #383。送ったときに子が止めた理由の名前）。あれば入力欄の代わりに分岐の操作を出す。
   forkReason?: string
   draft?: { text: string; attachments?: string[] }
   activity?: string
@@ -258,7 +258,6 @@ function restoreChat(js: JournalChat): Chat {
     // 題名は記録の値だけを使い、本文から導かない（#174）。
     title: js.title ?? (js.error ? "読み取りできない会話" : UNTITLED_CHAT),
     status: js.error ? "error" : "ready", recordError: js.error ?? undefined, resumable: js.resumable,
-    forkReason: js.fork_reason ?? undefined,
     error: js.error === "chat_deleting" ? "削除途中の会話です。削除をやり直してください。"
       : js.error ? "会話の記録を読み取れないため、この会話を続けられません。" : undefined,
     turns: [], startedAt: js.started_at, history: js.turn_count > 0 ? "unloaded" : "loaded",
@@ -310,7 +309,7 @@ export function AiAgentPanel() {
   const [launchAttachmentKeys, setLaunchAttachmentKeys] = useState<Record<string, string>>({})
   const [deleteTarget, setDeleteTarget] = useState<{ project: string; id: string; title: string } | null>(null)
   // 「この会話から新しく始める」の確認中の会話（Issue #383）。
-  const [forkTarget, setForkTarget] = useState<{ project: string; id: string; chatKey: string; backend: ChatBackend } | null>(null)
+  const [forkTarget, setForkTarget] = useState<{ project: string; id: string; chatKey: string } | null>(null)
   const [deletedByProject, setDeletedByProject] = useState<Record<string, { title: string; departed: boolean } | undefined>>({})
   const deleteInFlight = useRef(new Set<string>())
   const latestView = useRef({ project: "", agent: "work" as AgentKind })
@@ -701,7 +700,9 @@ export function AiAgentPanel() {
         generation: job.generation, chatKey: job.chatKey ?? chat.chatKey,
         backend: job.backend ?? chat.backend,
         warnings: job.warnings, connection: job.connection, title: job.title ?? history?.title ?? view?.title ?? chat.title,
-        status: job.error ? "error" : awaitingSend ? chat.status : turn?.status ?? "ready", error: job.error ?? undefined,
+        status: job.error ? "error" : awaitingSend ? chat.status : turn?.status ?? "ready",
+        // 元の会話に続けられないと止められたら、エラーの代わりに分岐の操作を出す（Issue #383）。
+        error: job.forkReason ? undefined : job.error ?? undefined, forkReason: job.forkReason ?? chat.forkReason,
         activity: turn?.activity?.hint ?? turn?.activity?.tool,
         retry: turn?.retry ?? undefined,
         contextUsage: job.contextUsage,
@@ -735,10 +736,10 @@ export function AiAgentPanel() {
     return () => { cancelled = true; clearInterval(timer) }
   }, [projectKey, applySnapshot])
 
+  // 接続先は設定のもの。会話の接続先と違えば、子が止めて forkReason を返す（Issue #383）。
   const ensureChat = useCallback(async (project: string, chat: Chat) => {
     const job = await startHuskyChat({ repoRoot: REPO_ROOT, projectDir: project,
       jobId: chat.jobId ?? `${project}:${chat.id}`, chatKey: chat.chatKey,
-      backend: chat.backend,
       view: { chatId: chat.id, title: chat.title } })
     applySnapshot(project, job)
     return job
@@ -1103,19 +1104,19 @@ export function AiAgentPanel() {
     } finally { deleteInFlight.current.delete(targetId) }
   }
 
-  // 分岐（Issue #383）。保存済みの会話だけが対象。実行中は元の会話の鍵が取れないので止める。
-  const forkDisabledReason = (s: Chat) => isBusy(s) || s.connection === "starting" || s.connection === "closing"
-    ? "実行中の会話からは新しく始められません" : null
+  // 分岐（Issue #383）。保存済みの会話だけが対象。元が実行中なら fork-chat が断り、ダイアログに出る。
   const requestFork = (project: string, s: Chat) => {
-    if (!s.chatKey || forkDisabledReason(s)) return
-    setForkTarget({ project, id: s.id, chatKey: s.chatKey, backend: s.backend ?? "claude" })
+    if (s.chatKey) setForkTarget({ project, id: s.id, chatKey: s.chatKey })
   }
   // fork-chat で会話を作り、既存の一覧の読み込み（list-chats → restoreChat）でその会話を足して開く。依頼は送らない。
-  const confirmFork = async (target: NonNullable<typeof forkTarget>, backend: ChatBackend) => {
-    const chatKey = await forkChat({ repoRoot: REPO_ROOT, projectDir: target.project, dog: "husky", source: target.chatKey, backend })
+  // 元の会話に送れなかった依頼は、新しい会話の下書きに移す（利用者が確かめて送り直す）。
+  const confirmFork = async (target: NonNullable<typeof forkTarget>) => {
+    const chatKey = await forkChat({ repoRoot: REPO_ROOT, projectDir: target.project, dog: "husky", source: target.chatKey })
     const listed = (await loadHuskyChats({ repoRoot: REPO_ROOT, projectDir: target.project })).find((c) => c.chat_key === chatKey)
     if (!listed) throw new Error("forked chat is not listed")
-    const created = restoreChat(listed)
+    // 元の会話に戻した下書き（送れなかった依頼。未送信のターンは既存の処理が下書きに戻している）を引き継ぐ。
+    const draft = latestChats.current[target.project]?.work.find((s) => s.id === target.id)?.draft
+    const created: Chat = { ...restoreChat(listed), ...(draft ? { draft } : {}) }
     setChatsByProject((prev) => {
       const current = prev[target.project] ?? initialChats(initialWorkId)
       if (current.work.some((s) => s.chatKey === chatKey)) return prev
@@ -1141,7 +1142,7 @@ export function AiAgentPanel() {
           onOpenChange: (kind, open) => changeChatMenu(s.id, kind, open),
           items: (Item) => <>
             <Item disabled={!s.jobId || s.connection === "closed" || s.connection === "closing"} onSelect={() => endChat(s)}>{uiT("会話を終了")}</Item>
-            {s.chatKey && <ChatForkAction Item={Item} disabledReason={forkDisabledReason(s)} onSelect={() => requestFork(projectKey, s)} />}
+            {s.chatKey && <ChatForkAction Item={Item} onSelect={() => requestFork(projectKey, s)} />}
             <ChatDeleteAction Item={Item} {...deleteAction} />
           </>,
         }} />
@@ -1164,8 +1165,8 @@ export function AiAgentPanel() {
       {deleteTarget && <ChatDeleteDialog targetId={`${deleteTarget.project}::work::${deleteTarget.id}`}
         targetTitle={deleteTarget.title} onClose={() => setDeleteTarget(null)}
         onConfirm={() => requestDelete(deleteTarget.project, deleteTarget.id, true)} />}
-      {forkTarget && <ChatForkDialog key={`${forkTarget.project}::work::${forkTarget.id}`} defaultBackend={forkTarget.backend}
-        onClose={() => setForkTarget(null)} onConfirm={(backend) => confirmFork(forkTarget, backend)} />}
+      {forkTarget && <ChatForkDialog key={`${forkTarget.project}::work::${forkTarget.id}`}
+        onClose={() => setForkTarget(null)} onConfirm={() => confirmFork(forkTarget)} />}
       {/* エージェント切り替えトグル */}
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
         <Tabs
@@ -1238,7 +1239,7 @@ export function AiAgentPanel() {
                 {uiT("戻る")}</Button>
             </div>
           )}
-          {activeChat?.error && <StatusNote tone="error" className="px-4 pt-3">{uiT(activeChat.error)}</StatusNote>}
+          {activeChat?.error && !activeChat.forkReason && <StatusNote tone="error" className="px-4 pt-3">{uiT(activeChat.error)}</StatusNote>}
           {activeChat?.connection === "starting" && <StatusNote tone="muted" className="px-4 pt-3">{uiT("会話を準備しています…")}</StatusNote>}
           {activeChat && historyPending && (activeChat.history === "error" ? (
             <div className="flex items-center gap-2 px-4 pt-3">
@@ -1306,8 +1307,7 @@ export function AiAgentPanel() {
           {/* 元のまま続けられない会話は、入力欄の代わりに分岐の操作を出す（Issue #383） */}
           {agent === "work" && activeChat?.forkReason && !activeChat.recordError && (
             <div className="w-full shrink-0 px-4 py-3">
-              <ChatForkNotice reason={activeChat.forkReason} backend={activeChat.backend}
-                disabled={forkDisabledReason(activeChat) !== null} onFork={() => requestFork(projectKey, activeChat)} />
+              <ChatForkNotice reason={activeChat.forkReason} onFork={() => requestFork(projectKey, activeChat)} />
             </div>
           )}
           {/* 入力欄 */}

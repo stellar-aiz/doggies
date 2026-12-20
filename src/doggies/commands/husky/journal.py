@@ -33,7 +33,6 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from doggies.commands import conversation_history
 from doggies.commands.conversation_history import HISTORY_UNREADABLE, HistoryError, SourceTurn
 from doggies.commands.husky.chat_lock import SessionLockError, pinned_directory, validate_chat_key
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
@@ -542,7 +541,7 @@ def turn_index(project_dir: Path) -> dict[str, dict]:
     return _update_index(project_dir)[0]
 
 
-def list_chats(project_dir: Path, *, client: str | None = None) -> list[dict]:
+def list_chats(project_dir: Path) -> list[dict]:
     """New-format records own the list; the index supplies start time and turn count only.
 
     A broken record stays visible with an error, never becomes a new conversation.
@@ -580,10 +579,8 @@ def list_chats(project_dir: Path, *, client: str | None = None) -> list[dict]:
                 "title": record.get("title"),
                 "backend": record.get("backend"),
                 # 読める記録なら続きを送れる。セッションが無くても発言履歴から再構築する（#375）。
+                # この端末・接続先で元のまま続けられるかは、開いたときに chat が判定する（Issue #383）。
                 "resumable": error is None,
-                # この端末で元のまま続けられないなら理由（Issue #383。判定は conversation_history が持つ）。
-                # 値があれば Desktop は入力欄の代わりに分岐の操作を出す。
-                "fork_reason": conversation_history.continuation_reason(record, client=client) if record else None,
                 "started_at": first["at"] if first else record.get("updated_at", ""),
                 "error": error,
                 "turn_count": len(turns),
@@ -645,8 +642,7 @@ def run_list_chats(project_dir: str, *, json_output: bool = False) -> None:
     from doggies.services.runlog import RunLog
 
     with RunLog(cwd=abs_dir, dog="husky", run_kind="list-chats"):
-        client = conversation_history.host_client_id(lambda m: print(m, file=sys.stderr))
-        chats = list_chats(abs_dir, client=client)
+        chats = list_chats(abs_dir)
 
     if json_output:
         write_jsonl_line(sys.stdout, envelope("chats_listed", {"chats": chats}))

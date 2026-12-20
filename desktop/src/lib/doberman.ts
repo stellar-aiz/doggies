@@ -267,8 +267,6 @@ export type DobermanConversation = {
   chat_key: string
   resumable?: boolean
   resume_reason?: string | null
-  /** この端末で元のまま続けられない理由（Issue #383）。値があれば入力欄の代わりに分岐の操作を出す。 */
-  fork_reason?: string | null
   backend?: 'claude' | 'codex' | null
   /** 先頭ターンの記録日時（応答の保存時刻）。年月の分類に使う（#183）。 */
   started_at: string

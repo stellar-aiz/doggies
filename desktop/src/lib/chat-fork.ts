@@ -1,13 +1,11 @@
 import { UiError } from "@/lib/ui-message"
 // 会話の分岐（Issue #383）。各犬の `fork-chat` を 1 回呼び、作った会話の鍵を返す。分岐は会話を開かず、
-// LLM も呼ばない（作った会話は既存の経路で開き、最初の依頼は利用者が送る）。続けてよいかの判定は Python が持つ。
+// LLM も呼ばない（作った会話は既存の経路で開き、最初の依頼は利用者が送る）。接続先は設定のもの（CLI が決める）。
 import { spawnDoggies } from './doggies'
 import { appendAppLog } from './app-log'
 
-export type ChatBackend = 'claude' | 'codex'
-
 export function forkChat(options: {
-  repoRoot: string; projectDir: string; dog: 'husky' | 'doberman'; source: string; backend: ChatBackend
+  repoRoot: string; projectDir: string; dog: 'husky' | 'doberman'; source: string
 }): Promise<string> {
   return new Promise((resolve, reject) => {
     let created: string | null = null
@@ -24,13 +22,13 @@ export function forkChat(options: {
     spawnDoggies({
       secretCapabilities: [],
       repoRoot: options.repoRoot,
-      args: [options.dog, 'fork-chat', '--from', options.source, '--backend', options.backend, '--json', '--', options.projectDir],
+      args: [options.dog, 'fork-chat', '--from', options.source, '--json', '--', options.projectDir],
       onEvent: (event) => {
         if (event.event === 'chat_forked') {
           terminals++
           const payload = event.payload as Record<string, unknown> | null
           if (terminals !== 1 || !payload || typeof payload.chat_key !== 'string' || !payload.chat_key.trim() ||
-              payload.source_key !== options.source || payload.backend !== options.backend) fail('invalid-terminal')
+              payload.source_key !== options.source) fail('invalid-terminal')
           else created = payload.chat_key
         } else if (event.event === 'error') fail('error-terminal')
       },

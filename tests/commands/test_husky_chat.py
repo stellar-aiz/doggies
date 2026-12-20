@@ -1893,14 +1893,10 @@ def test_plain_turn_does_not_read_history_to_track_skills(harness, monkeypatch):
 
 
 def test_list_chats_marks_whether_a_chat_can_be_continued(tmp_path):
-    """#174 / #375 / #383: 再開 ID の無い会話も本文付きで残り、履歴から続けられる。この端末で元のまま続けられない
-    会話（作成元の無い旧会話・別の端末の会話）には分岐の理由を添える。"""
-    resumable, missing, other = state.new_chat_key(), state.new_chat_key(), state.new_chat_key()
-    write_chat_record(
-        tmp_path, chat_key=resumable, session_id="sess-1", title="続けられる", backend="claude", client_id=THIS_CLIENT
-    )
+    """#174 / #375: 再開 ID の無い会話も本文付きで残り、履歴から続けられる（判定は開くとき。Issue #383）。"""
+    resumable, missing = state.new_chat_key(), state.new_chat_key()
+    write_chat_record(tmp_path, chat_key=resumable, session_id="sess-1", title="続けられる")
     write_chat_record(tmp_path, chat_key=missing, session_id=None, title=None)
-    write_chat_record(tmp_path, chat_key=other, session_id=None, title=None, backend="claude", client_id="d" * 32)
     state.write_turn(
         tmp_path,
         chat_key=missing,
@@ -1911,11 +1907,9 @@ def test_list_chats_marks_whether_a_chat_can_be_continued(tmp_path):
         resume_session_id=None,
     )
 
-    rows = {row["chat_key"]: row for row in state.list_chats(tmp_path, client=THIS_CLIENT)}
-    assert rows[resumable]["resumable"] is True and rows[resumable]["fork_reason"] is None
+    rows = {row["chat_key"]: row for row in state.list_chats(tmp_path)}
+    assert rows[resumable]["resumable"] is True
     assert rows[missing]["resumable"] is True and rows[missing]["title"] is None
-    assert rows[missing]["fork_reason"] == "origin_absent"
-    assert rows[other]["fork_reason"] == "other_client"
     assert rows[missing]["turn_count"] == 1
     assert [t["prompt"] for t in state.chat_turn_records(tmp_path, missing)] == ["読み返すだけの依頼"]
 

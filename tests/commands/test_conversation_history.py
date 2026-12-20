@@ -497,7 +497,6 @@ def test_husky_records_the_origin_only_on_new_conversations(harness, tmp_path): 
         "absent",
         history.ORIGIN_ABSENT,
     )
-    assert next(s for s in steps if s["event"] == "chat_resume_refused")["fork_reason"] == history.ORIGIN_ABSENT
 
 
 @pytest.mark.asyncio
@@ -528,7 +527,6 @@ async def test_doberman_records_the_origin_only_on_new_conversations(tmp_path, m
     events = doberman_doctor.inspect_run(project, _last_run(project))["events"]
     origin = next(e for e in events if e["event"] == "chat_origin")
     assert (origin["client_id"], origin["origin_client"]) == ("available", "absent")
-    assert next(e for e in events if e["event"] == "chat_resume_refused")["fork_reason"] == history.ORIGIN_ABSENT
 
 
 # --- 続けるか分けるか・分岐（Issue #383） ------------------------------------------------------------
@@ -660,7 +658,9 @@ def test_husky_does_not_append_to_a_conversation_it_would_fork(harness, client, 
     project, script, _wire = harness
     a, turns = _husky_conversation(project)
     before = husky_journal.read_chat_record(project, a)
-    with pytest.raises(click.ClickException, match=f"doggies husky fork-chat --from {a} --backend {backend}"):
+    with pytest.raises(
+        history.ForkRequired, match=f"doggies husky fork-chat --from {a} --backend {backend}"
+    ) as refused:
         asyncio.run(
             husky_chat._chat(
                 project,
@@ -675,9 +675,34 @@ def test_husky_does_not_append_to_a_conversation_it_would_fork(harness, client, 
         )
     assert not script.turns and husky_journal.read_chat_record(project, a) == before
     assert husky_journal.turn_keys(project, a) == set(turns)
+    assert refused.value.wire_payload == {"fork_reason": reason}  # Desktop はこの名前で分岐の操作を出す
     steps = _husky_report(project)["chat"]
     assert (_origin(steps)["continuation"], _origin(steps)["fork_reason"]) == ("fork", reason)
-    assert next(s for s in steps if s["event"] == "chat_resume_refused")["fork_reason"] == reason
+
+
+def test_the_wire_error_names_why_the_conversation_must_fork(tmp_path, monkeypatch, capsys):
+    """CLI の --json は止めた理由の名前を error に載せる（Desktop が読む）。文には分岐のコマンドが入る。"""
+    from click.testing import CliRunner
+
+    from doggies.cli import cli
+
+    project = tmp_path / "project"
+    project.mkdir()
+    key = husky_journal.new_chat_key()
+    husky_journal.write_chat_record(
+        project, chat_key=key, session_id=None, title=None, backend="claude", client_id=OTHER
+    )
+
+    def refuse(*_args, **_kwargs):
+        raise history.ForkRequired("別の端末の会話", history.OTHER_CLIENT)
+
+    monkeypatch.setattr(husky_chat, "run_chat", refuse)
+    result = CliRunner().invoke(
+        cli, ["husky", "chat", str(project), "--chat-key", key, "--backend", "claude", "--json"]
+    )
+    error = next(json.loads(line) for line in result.output.splitlines() if '"event": "error"' in line)
+    assert result.exit_code == 1
+    assert error["payload"] == {"message": "別の端末の会話", "fork_reason": history.OTHER_CLIENT}
 
 
 def test_husky_fork_refuses_a_broken_history_and_leaves_nothing(harness, monkeypatch, capsys):  # noqa: F811
@@ -764,7 +789,6 @@ async def test_doberman_judges_but_keeps_continuing_and_forks_a_chain(tmp_path, 
     events = doberman_doctor.inspect_run(project, _last_run(project))["events"]
     origin = next(e for e in events if e["event"] == "chat_origin")
     assert (origin["continuation"], origin["fork_reason"]) == ("fork", history.OTHER_CLIENT)
-    assert next(e for e in events if e["event"] == "chat_resume_refused")["fork_reason"] == history.OTHER_CLIENT
     assert OTHER not in json.dumps(events, ensure_ascii=False)
     a_turns = doberman_journal.turns_of(project, a)
     a_record = doberman_chat.records.read(project, a)

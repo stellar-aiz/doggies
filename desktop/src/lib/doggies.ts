@@ -66,9 +66,6 @@ export type DoggiesJournalChat = {
   title: string | null
   // 記録が読め、続きを送れるか（#174。セッションが無くても履歴から再構築する #375）。古い CLI は返さない。
   resumable?: boolean
-  // この端末で元のまま続けられない理由（Issue #383。origin_absent / client_unavailable / other_client / other_provider）。
-  // 値があれば入力欄の代わりに「この会話から新しく始める」を出す。判定は Python が持つ。
-  fork_reason?: string | null
   turn_count: number
 }
 

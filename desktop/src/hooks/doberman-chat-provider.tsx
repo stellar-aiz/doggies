@@ -347,12 +347,10 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     const notReady = '会話履歴を確かめています。読み終えてから送ってください。'
     if (resuming) {
       if (saved?.resumable === false) throw new Error(`この会話を再開できません: ${saved.resume_reason}`)
-      // 別の端末・作成元不明の会話へは送らない。分岐は「この会話から新しく始める」で明示的に行う（Issue #383）。
-      if (saved?.fork_reason) throw new Error('この会話はここからは続けられません。この会話から新しく始めてください。')
       if (!bodyReady()) throw new Error(notReady)
       // 再開は保存済みか、今回起動して閉じた会話だけ。どちらでもなければ新しい会話を起動する。新規会話に黙って切り替えない。
       const existing = !!(job || saved)
-      job = await startDobermanChat(projectDir, key, existing, REPO_ROOT, existing ? saved?.backend ?? job?.backend : undefined)
+      job = await startDobermanChat(projectDir, key, existing, REPO_ROOT)
       accept([job])
     }
     if (cancelled.current.has(key)) return
