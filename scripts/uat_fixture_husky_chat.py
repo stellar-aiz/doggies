@@ -7,7 +7,7 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from doggies.commands.husky.journal import SESSIONS_RELDIR, write_chat_record, write_turn
+from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR, write_chat_record, write_turn
 from doggies.paths import user_config_dir
 
 
@@ -50,12 +50,10 @@ def seed(home: Path) -> Path:
         key = "sk1-" + f"{index:032x}"
         keys[label] = key
         path = project / SESSIONS_RELDIR / f"{key}.json"
-        if path.exists():
-            continue
         resumable = label in ("再開可能な会話", "無題の会話")
         session_id = f"00000000-0000-4000-8000-{index:012x}" if resumable else None
-        write_chat_record(project, chat_key=key, session_id=session_id, title=None if label == "無題の会話" else label)
-        if label == "保存済み会話" or resumable:
+        # 記録と履歴を別々に確かめる（履歴の形が変わる前の env でも、会話の履歴を置き直す、Issue #384）
+        if (label == "保存済み会話" or resumable) and not _saved(project, key):
             write_turn(
                 project,
                 chat_key=key,
@@ -65,6 +63,9 @@ def seed(home: Path) -> Path:
                 session_id=session_id,
                 resume_session_id=None,
             )
+        if path.exists():
+            continue
+        write_chat_record(project, chat_key=key, session_id=session_id, title=None if label == "無題の会話" else label)
         if label == "壊れた会話":
             path.write_text("{broken\n")
         if label == "削除中の会話":
@@ -121,9 +122,10 @@ def _seed_history_months(project: Path, now: datetime) -> dict[str, str]:
     for index, (label, title, turns) in enumerate(chats, 173000):
         key = "sk1-" + f"{index:032x}"
         keys[label] = key
-        if (project / SESSIONS_RELDIR / f"{key}.json").exists():
+        if not (project / SESSIONS_RELDIR / f"{key}.json").exists():
+            write_chat_record(project, chat_key=key, session_id=None, title=title)
+        if _saved(project, key):
             continue
-        write_chat_record(project, chat_key=key, session_id=None, title=title)
         for number, (at, prompt) in enumerate(turns):
             write_turn(
                 project,
@@ -136,6 +138,10 @@ def _seed_history_months(project: Path, now: datetime) -> dict[str, str]:
                 now=at,
             )
     return keys
+
+
+def _saved(project: Path, key: str) -> bool:
+    return (project / HISTORY_RELDIR / f"{key}.jsonl").exists()
 
 
 def _seed_old_artifacts(project: Path) -> None:

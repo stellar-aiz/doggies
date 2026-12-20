@@ -290,14 +290,6 @@ def seed(home: Path) -> Path:
                 path.write_text(text, encoding="utf-8")
         if not any(row["path"] == str(project) for row in data["projects"]):
             data["projects"].append({"path": str(project), "name": f"doberman-chat-{suffix}"})
-        old = "20261024-090000-reframe"
-        if not (project / journal.TURNS_RELDIR / f"{old}.md").exists():
-            journal.write_turn(
-                project,
-                old,
-                dict(at=journal.now(), author="fixture", prompt="Legacy view-only conversation"),
-                "Legacy response",
-            )
         for index in (1, 2):
             key = f"sk1-{suffix * 30}{index:02d}"
             if not (project / records.SESSIONS_RELDIR / f"{key}.json").exists():

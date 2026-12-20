@@ -106,7 +106,8 @@ def _open_file(directory: Path, dir_fd: int, name: str, flags: int, *, check: Ca
             0xC0000000 if writing else 0x80000000,
             3,
             None,
-            1 if flags & os.O_EXCL else 3,
+            # CREATE_NEW / OPEN_ALWAYS（会話の履歴への追記は無ければ作る） / OPEN_EXISTING
+            1 if flags & os.O_EXCL else 4 if flags & os.O_CREAT else 3,
             0x00200000,
             None,
         )

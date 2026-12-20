@@ -76,7 +76,8 @@ def _seed_conversations(project: Path) -> None:
             run_id = "tk1-" + f"{287800 + chat * 10 + turn:032x}"
             reply = "\n\n".join(f"{title} / turn {turn + 1} / line {line + 1}" for line in range(35)) + "\n\nLATEST END"
             prompt = f"{title}: request {turn + 1}"
-            if not (project / husky.TURNS_RELDIR / f"{run_id}.json").exists():
+            # 履歴は 1 会話 1 JSONL への追記（Issue #384）。作り直すたびに重ねない
+            if run_id not in {turn["run_id"] for turn in husky.read_history(project, key)[0]}:
                 husky.write_turn(
                     project,
                     run_id=run_id,
@@ -86,7 +87,7 @@ def _seed_conversations(project: Path) -> None:
                     session_id=None,
                     resume_session_id=None,
                 )
-            if not (project / doberman.TURNS_RELDIR / f"{run_id}.md").exists():
+            if run_id not in {turn["run_id"] for turn in doberman.turns_of(project, key)}:
                 doberman.write_turn(
                     project,
                     run_id,

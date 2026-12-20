@@ -266,12 +266,13 @@ _CHAT_EVENTS = {
     # 開くと history_rebuild（no_session）。
     "chat_forked": ("chat_key", "source_key"),
     # 分岐しなかった。``reason``: fork_source_missing（元が無い・読めない・削除中）/ history_unreadable /
-    # fork_write_failed。書きかけのターンは消し、新しい会話の記録は作っていない。
+    # fork_write_failed。書きかけの履歴は消し、新しい会話の記録は作っていない。
     "chat_fork_refused": ("chat_key", "source_key", "reason", "kind"),
     # 履歴から再構築した（Issue #371）。``reason``: no_session / local_session_missing / local_session_stale。
     "history_rebuild": ("chat_key", "reason"),
-    # 再構築できず送らなかった。``reason`` は history_unreadable、``rebuild`` は再構築しようとした理由。
-    "history_rebuild_refused": ("chat_key", "reason", "rebuild"),
+    # 履歴を読めず、会話を始めなかった（Provider は呼んでいない）。``reason`` は history_unreadable（改行済みの行が
+    # 壊れている）/ history_tail_incomplete（末尾に書き込みの中断の断片があり、続きを保存できない。Issue #384）。
+    "history_rebuild_refused": ("chat_key", "reason"),
     # 新しいセッションの最初の依頼に履歴を添えた。上限超過は ``turn_failed`` の ``history_too_long``。
     "history_prepared": ("turn_key",),
     # この端末のセッションの目印を書けなかった。次に開くと再構築になる。
@@ -390,17 +391,15 @@ _RECORD_DIAGNOSTICS = frozenset(
     {
         "chat_record_unreadable",
         "chat_record_invalid_name",
-        "chat_turn_unreadable",
-        # 再構築のために読んだ履歴に読めないターンがあった（Issue #371）。
+        # 会話の履歴（1 会話 1 JSONL、Issue #384）に改行済みの壊れた行があり、その会話を読めなかった。
         "history_unreadable",
+        # 履歴の末尾に改行の無い断片（書き込みの中断）があり、除いて読んだ。``turn_count`` は読めた行の数。
+        "chat_history_tail_incomplete",
+        # ターンを履歴に保存できなかった。``failure_reason`` が history_tail_incomplete なら、末尾の断片のため
+        # 追記しなかった。
         "chat_turn_write_failed",
-        # 会話一覧の索引（#173）。``chat_index_ready`` は ``mode``（``initial`` / ``rebuild`` / ``incremental``）と
-        # 読み足した・落とした・読めなかったターンの数を持つ。
-        "chat_index_ready",
-        "chat_index_unreadable",
-        "chat_index_write_failed",
         "chat_delete_started",
-        "chat_delete_turn",
+        "chat_delete_history",
         "chat_delete_provider",
         "chat_delete_completed",
     }
@@ -414,8 +413,8 @@ def _inspect_records(records: list[dict]) -> list[dict]:
         payload = record.get("payload", {})
         if record.get("event") == "resource" and payload.get("reason") in _RECORD_DIAGNOSTICS:
             steps.append(
-                _names(payload, ("reason", "chat_key", "turn_key", "error_type", "failure_reason", "mode"))
-                | _numbers(payload, ("turn_count", "read_count", "dropped_count", "unreadable_count"))
+                _names(payload, ("reason", "chat_key", "turn_key", "error_type", "failure_reason"))
+                | _numbers(payload, ("turn_count",))
             )
         elif record.get("event") == "error" and record.get("stage") in {"delete-chat", "chat-turns", "fork-chat"}:
             steps.append(_names(payload, ("reason", "kind")))

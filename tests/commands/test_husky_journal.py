@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from doggies.commands.husky.journal import write_turn, list_chats, chat_turns_for
 from doggies.commands.husky import journal
+from doggies.commands.conversation_history import HistoryError
 
 from tests.link_fixtures import make_symlink
 
@@ -67,44 +68,98 @@ def test_record_io_rejects_duplicate_fields_and_links(tmp_path):
     assert outside.read_text() == '{"secret":"unchanged"}'
 
 
-def test_turn_publication_is_exclusive_and_conversations_are_independent(tmp_path):
+def _turn(project, key, prompt, **kwargs):
+    return journal.write_turn(
+        project,
+        chat_key=key,
+        run_id=journal.new_turn_key(),
+        prompt=prompt,
+        reply="reply",
+        session_id=None,
+        resume_session_id=None,
+        **kwargs,
+    )
+
+
+def test_each_conversation_appends_one_line_per_turn_to_its_own_file(tmp_path):
+    """Issue #384 AC-1: 1 会話 1 ファイル、確定したターン数と行数が一致し、追記前の内容は変わらない。"""
     keys = [journal.new_chat_key(), journal.new_chat_key()]
-    turns = [journal.new_turn_key(), journal.new_turn_key()]
-    for key, turn in zip(keys, turns, strict=True):
+    for key in keys:
         journal.write_chat_record(tmp_path, chat_key=key, session_id=None, title=None)
-        journal.write_turn(
-            tmp_path, chat_key=key, run_id=turn, prompt=key, reply="reply", session_id=None, resume_session_id=None
-        )
-    with pytest.raises(FileExistsError):
-        journal.write_turn(
-            tmp_path,
-            chat_key=keys[0],
-            run_id=turns[0],
-            prompt="overwrite",
-            reply="wrong",
-            session_id=None,
-            resume_session_id=None,
-        )
-    assert {row["chat_key"]: row["turn_count"] for row in journal.list_chats(tmp_path)} == {key: 1 for key in keys}
-    assert {key: journal.chat_turn_records(tmp_path, key)[0]["prompt"] for key in keys} == {key: key for key in keys}
+    path = _turn(tmp_path, keys[0], "1")
+    before = path.read_bytes()
+    _turn(tmp_path, keys[1], "other")
+    _turn(tmp_path, keys[0], "2")
+    _turn(tmp_path, keys[0], "3")
+
+    assert sorted(p.name for p in (tmp_path / journal.HISTORY_RELDIR).iterdir()) == sorted(f"{k}.jsonl" for k in keys)
+    data = path.read_bytes()
+    assert data.startswith(before) and data.count(b"\n") == 3 and data.endswith(b"\n")
+    assert {row["chat_key"]: row["turn_count"] for row in journal.list_chats(tmp_path)} == {keys[0]: 3, keys[1]: 1}
+    assert [t["prompt"] for t in journal.chat_turns_for(tmp_path, keys[0])] == ["1", "2", "3"]
 
 
-def test_legacy_artifacts_are_not_opened_and_current_turns_are_ordered(tmp_path, monkeypatch):
+def test_turns_are_read_in_the_order_saved_not_by_time(tmp_path):
     key = journal.new_chat_key()
     journal.write_chat_record(tmp_path, chat_key=key, session_id=None, title=None)
     from datetime import datetime
 
     for i in (2, 1):
-        journal.write_turn(
-            tmp_path,
-            chat_key=key,
-            run_id="tk1-" + str(3 - i) * 32,
-            prompt=str(i),
-            reply="r",
-            session_id=None,
-            resume_session_id=None,
-            now=datetime(2026, 10, 23, 12, i),
-        )
+        _turn(tmp_path, key, str(i), now=datetime(2026, 10, 23, 12, i))
+    assert [t["prompt"] for t in journal.chat_turns_for(tmp_path, key)] == ["2", "1"]
+
+
+def test_a_torn_tail_is_left_out_and_blocks_appending(tmp_path):
+    """Issue #384 AC-3: 末尾に改行の無い断片は除いて読み・分岐でき、元の会話への追記は止める。"""
+    key = journal.new_chat_key()
+    journal.write_chat_record(tmp_path, chat_key=key, session_id=None, title=None)
+    path = _turn(tmp_path, key, "kept")
+    with path.open("ab") as stream:
+        stream.write(b'{"run_id": "tk1-')
+    torn = path.read_bytes()
+
+    assert [t["prompt"] for t in journal.chat_turns_for(tmp_path, key)] == ["kept"]
+    keys, turns, cut = journal.history(tmp_path, key)
+    assert len(keys) == 1 and [t.prompt for t in turns] == ["kept"] and cut
+    with pytest.raises(HistoryError) as raised:
+        _turn(tmp_path, key, "next")
+    assert raised.value.reason == "history_tail_incomplete"
+    warnings = []
+    assert not journal.write_turn_best_effort(
+        tmp_path,
+        warn=warnings.append,
+        run_id=journal.new_turn_key(),
+        prompt="next",
+        reply="r",
+        session_id=None,
+        resume_session_id=None,
+        chat_key=key,
+    )
+    assert warnings and path.read_bytes() == torn  # 断片に次のターンを連結しない
+
+
+def test_a_broken_line_makes_only_that_conversation_unreadable(tmp_path):
+    """Issue #384 AC-3: 改行済みの不正な行はその会話だけエラーにし、他の会話は使える。"""
+    broken, other = journal.new_chat_key(), journal.new_chat_key()
+    for key in (broken, other):
+        journal.write_chat_record(tmp_path, chat_key=key, session_id=None, title=None)
+        _turn(tmp_path, key, key)
+    path = tmp_path / journal.HISTORY_RELDIR / f"{broken}.jsonl"
+    path.write_bytes(b"not json\n" + path.read_bytes())
+
+    rows = {row["chat_key"]: row for row in journal.list_chats(tmp_path)}
+    assert rows[broken]["error"] == "chat_history_unreadable" and rows[other]["error"] is None
+    with pytest.raises(HistoryError):
+        journal.chat_turns_for(tmp_path, broken)
+    with pytest.raises(HistoryError):
+        journal.history(tmp_path, broken)
+    assert [t["prompt"] for t in journal.chat_turns_for(tmp_path, other)] == [other]
+
+
+def test_legacy_turn_files_are_not_read(tmp_path, monkeypatch):
+    key = journal.new_chat_key()
+    journal.write_chat_record(tmp_path, chat_key=key, session_id=None, title=None)
+    _turn(tmp_path, key, "current")
     old = []
     for directory in ("conversations", "titles", "in-flight", "stop", "delete-ops", "turns"):
         path = tmp_path / ".doggies/chat/husky" / directory / "20260101-000000-chat.json"
@@ -118,15 +173,12 @@ def test_legacy_artifacts_are_not_opened_and_current_turns_are_ordered(tmp_path,
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", checked)
-    assert [t["prompt"] for t in journal.chat_turns_for(tmp_path, key)] == ["1", "2"]
-    assert [t["prompt"] for t in journal.chat_turn_records(tmp_path, key)] == ["1", "2"]
+    assert [t["prompt"] for t in journal.chat_turns_for(tmp_path, key)] == ["current"]
+    assert journal.list_chats(tmp_path)[0]["turn_count"] == 1
 
 
-def test_invalid_record_names_and_turns_do_not_hide_valid_conversations(tmp_path):
+def test_invalid_record_names_do_not_hide_valid_conversations(tmp_path):
     key = journal.new_chat_key()
     journal.write_chat_record(tmp_path, chat_key=key, session_id=None, title="kept")
     (tmp_path / journal.SESSIONS_RELDIR / "sk1-invalid.json").write_text("{}")
-    turns = tmp_path / journal.TURNS_RELDIR
-    turns.mkdir()
-    (turns / "tk1-invalid.json").write_text("{}")
     assert [row["chat_key"] for row in journal.list_chats(tmp_path)] == [key]

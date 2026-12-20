@@ -145,7 +145,7 @@ class Chat(ConversationHost):
             return False
 
     def has_turn(self, key: str) -> bool:
-        return key == self.record.get("last_turn_key") or (self.project / journal.TURNS_RELDIR / f"{key}.md").exists()
+        return key == self.record.get("last_turn_key") or super().has_turn(key)
 
     def validate_business(self, command: dict) -> str | None:
         if command.get("context_proposal", False) is not False:
@@ -225,7 +225,9 @@ class Chat(ConversationHost):
             )
             self.event("journal_written", turn_key=turn.key)
         except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
-            self.event("journal_write_failed", turn_key=turn.key, reason=type(exc).__name__, level="warning")
+            # 末尾の断片で追記しなかったときは理由の名前（history_tail_incomplete、Issue #384）
+            reason = exc.reason if isinstance(exc, conversation_history.HistoryError) else type(exc).__name__
+            self.event("journal_write_failed", turn_key=turn.key, reason=reason, level="warning")
             return False
         return True
 
@@ -346,8 +348,7 @@ async def run(
                 key=key,
                 backend=record["backend"],
                 session_id=record.get("session_id"),
-                turn_keys={turn["run_id"] for turn in journal.turns_of(project, key)},
-                load=lambda: journal.history_turns(project, key),
+                load=lambda: journal.history(project, key),
                 log=log,
             )
             session_id = opening.session_id

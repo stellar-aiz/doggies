@@ -19,7 +19,7 @@ import click
 from doggies.commands import conversation_history
 from doggies.commands.husky import journal as files
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
-from doggies.commands.husky.journal import SESSIONS_RELDIR, TURNS_RELDIR, read_chat_record, turn_names
+from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR, history_name, read_chat_record
 from doggies.commands.husky.chat_lock import (
     acquire_chat_lock,
     pinned_directory,
@@ -32,15 +32,15 @@ from doggies.services.runlog import RunLog
 
 
 def _unlink(project: Path, relative: Path, name: str) -> None:
-    with pinned_directory(project, relative) as (directory, fd):
-        if os.name == "nt":
-            # 再開の記録は 260 文字を超えうるので、拡張長の綴りで消す（#3296。指すファイルは同じ）。
-            Path(long_path(directory / name)).unlink(missing_ok=True)
-        else:
-            try:
+    try:
+        with pinned_directory(project, relative) as (directory, fd):
+            if os.name == "nt":
+                # 再開の記録は 260 文字を超えうるので、拡張長の綴りで消す（#3296。指すファイルは同じ）。
+                Path(long_path(directory / name)).unlink(missing_ok=True)
+            else:
                 os.unlink(name, dir_fd=fd)
-            except FileNotFoundError:
-                pass
+    except FileNotFoundError:
+        pass  # 履歴のフォルダもファイルも無い（ターンを保存する前の会話）
 
 
 def conversation_id(project: Path, key: str) -> str:
@@ -87,22 +87,14 @@ def delete_chat(project: Path, key: str) -> None:
             raise ValueError("chat_record_missing")
         files.publish_document(project, SESSIONS_RELDIR, f"{key}.json", {**record, "deleting": True})
         files.diagnostic("chat_delete_started", chat_key=key)
-        removed = 0
-        for name in turn_names(project):
-            files.validate_turn_key(Path(name).stem)
-            turn = files.read_document(project, TURNS_RELDIR, name)
-            if turn is not None and turn.get("session_key") == key:
-                if turn.get("run_id") != Path(name).stem:
-                    raise ValueError("turn_identity_mismatch")
-                _unlink(project, TURNS_RELDIR, name)
-                removed += 1
-                files.diagnostic("chat_delete_turn", chat_key=key, turn_key=Path(name).stem)
+        _unlink(project, HISTORY_RELDIR, history_name(key))
+        files.diagnostic("chat_delete_history", chat_key=key)
         temporary = _conversation_tmp(project, key)
         if temporary is not None:
             _remove_tree(temporary)
             files.diagnostic("chat_delete_provider", chat_key=key)
         _unlink(project, SESSIONS_RELDIR, f"{key}.json")
-        files.diagnostic("chat_delete_completed", chat_key=key, turn_count=removed)
+        files.diagnostic("chat_delete_completed", chat_key=key)
 
 
 def run_delete_chat(project_dir: str, *, chat_key: str, json_output: bool = False) -> None:
@@ -134,8 +126,8 @@ def fork_chat(log: RunLog, project: Path, source: str, key: str, *, backend: str
     with acquire_chat_lock(project, key):
         if read_chat_record(project, key) is not None:
             raise ValueError("chat_record_exists")
-        # 記録が無くても同じ鍵のターンが残っていれば（中断した分岐の再試行など）、混ぜずに止める。消さない
-        if files.turn_keys(project, key):
+        # 記録が無くても同じ鍵の履歴が残っていれば（中断した分岐の再試行など）、混ぜずに止める。消さない
+        if files.has_history(project, key):
             raise ValueError("fork_target_has_turns")
         with acquire_chat_lock(project, source):
             conversation_history.fork(
@@ -143,7 +135,7 @@ def fork_chat(log: RunLog, project: Path, source: str, key: str, *, backend: str
                 key=key,
                 source=source,
                 read_source=lambda: read_chat_record(project, source),
-                load=lambda: files.history_turns(project, source),
+                load=lambda: files.history(project, source)[1],
                 copy=lambda turns, written: files.copy_turns(project, key, turns, written),
                 create=lambda record: files.write_chat_record(
                     project,

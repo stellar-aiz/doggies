@@ -9,9 +9,14 @@
 と、集合が目印と合わなくなる。Provider がセッションを見つけられなかったら目印を消し、次に開くと再構築になる。
 
 犬に依らない部分（開くときの判定・目印・履歴の文面・上限）を持つ。各犬は開くときに :func:`open_conversation` へ
-自分の記録の読み方（保存済みのターン、確定したターンの集め方）だけを渡す。確定したターンは読めないターンを飛ばさずに
-集め、1 件でも読めなければ :class:`HistoryError` で止める（一部だけで送らない）。目印の更新は会話の土台
-（``ConversationHost``）がターンを保存するたびに行う。
+自分の記録の読み方（保存済みのターンと確定したターン）だけを渡す。履歴に読めない行があれば :class:`HistoryError` で
+止める（一部だけで送らない）。目印の更新は会話の土台（``ConversationHost``）がターンを保存するたびに行う。
+
+履歴の形（Issue #384）: 1 会話 1 JSONL、確定した 1 ターンにつき 1 行。両犬で同じ保存処理（:func:`append_line` /
+:func:`encode_line` / :func:`parse_lines`）だけをここに置き、ファイルの置き場・開き方・行の項目は各犬が持つ。
+保存は末尾への追記だけで、会話の鍵を持つ 1 プロセスだけが書く。末尾に改行の無い断片（書き込みの中断）は読むときに
+除き、その会話は開かずに止め（Provider を呼ばない）、追記も拒む（断片に次のターンを連結しない）。断片までの閲覧と
+分岐はできる。改行済みの不正な行があれば、その会話だけ読めない。
 
 会話の作成元（Issue #383）: 端末・OS ユーザーごとのランダムな ID（:func:`client_id`）を個人設定の置き場に一度だけ作り、
 新しい会話の記録に ``client_id`` として残す。host だけが読み、檻の子には起動引数で値だけを渡す。既存の会話に後から
@@ -22,8 +27,8 @@
 行い、``chat_origin`` に名前で残す。分岐なら会話を始めずに止め（:class:`ForkRequired`）、CLI には理由と分岐のしかたを、
 wire の ``error`` には理由の名前 ``fork_reason`` を出す。Desktop はそれを受けて分岐の操作を出す（一覧では判定しない）。
 分岐（:func:`fork`。各犬の ``fork-chat``）は会話を開く経路とは別の操作で、新しい会話に元の確定した発言を
-各犬のターンの記録として独立してコピーする。新しい会話の記録にはセッションが
-無いので、``chat --chat-key`` で開くと上の再構築で最初の依頼に 1 度だけ添える。祖先はたどらない（元が分岐なら、元に
+新しい会話の履歴として独立してコピーする。新しい会話の記録にはセッションが無いので、``chat --chat-key`` で開くと
+上の再構築で最初の依頼に 1 度だけ添える。祖先はたどらない（元が分岐なら、元に
 コピー済みの発言をそのままコピーする）。
 """
 
@@ -33,7 +38,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -63,6 +68,9 @@ LOCAL_SESSION_STALE = "local_session_stale"  # 目印が記録・ターンと合
 # 送れない理由（``not_sent`` / ``history_rebuild_refused``）。
 HISTORY_UNREADABLE = "history_unreadable"
 HISTORY_TOO_LONG = "history_too_long"
+# 末尾に改行の無い断片が残っている（書き込みの中断、Issue #384）。会話を開くときは ``history_rebuild_refused`` で
+# 送らずに止め、それでも保存に来たら追記しない（各犬の履歴の保存の失敗）。
+HISTORY_TAIL_INCOMPLETE = "history_tail_incomplete"
 # 分岐しなかった理由（``chat_fork_refused``）。
 FORK_SOURCE_MISSING = "fork_source_missing"  # 分岐元の記録が無い・読めない・削除中
 FORK_WRITE_FAILED = "fork_write_failed"  # 新しい会話のターンか記録を書けなかった
@@ -92,6 +100,9 @@ _MESSAGES = {
     HISTORY_TOO_LONG: (
         "この会話の履歴が長すぎるため、この端末では続きを始められませんでした。履歴と入力した依頼はそのまま残っています。"
         "必要な内容を選んで、新しい会話に貼り付けて依頼してください。"
+    ),
+    HISTORY_TAIL_INCOMPLETE: (
+        "この会話の履歴の末尾が途中で切れているため、続きを保存できません。この会話から新しく始めてください。"
     ),
     FORK_SOURCE_MISSING: "分岐元の会話が見つからない・読めない・削除中のため、新しい会話を作りませんでした。",
     FORK_WRITE_FAILED: "新しい会話を作れませんでした。元の会話は変わっていません。",
@@ -126,7 +137,9 @@ class SourceTurn:
     at: str = ""
 
 
-def rebuild_reason(folder: Path | None, *, backend: str, session_id: str | None, turn_keys: set[str]) -> str | None:
+def rebuild_reason(
+    folder: Path | None, *, backend: str, session_id: str | None, turn_keys: AbstractSet[str]
+) -> str | None:
     """この端末のセッションで続けられなければ再構築の理由、続けられる（または発言が無い）なら ``None``。
 
     ``turn_keys`` はその会話の保存済みのターン（成否を問わない）。目印のセッションが知っているターンの集合と
@@ -153,13 +166,11 @@ def rebuild_reason(folder: Path | None, *, backend: str, session_id: str | None,
     return None if fresh else LOCAL_SESSION_STALE
 
 
-def _digest(turn_keys: set[str] | frozenset[str]) -> str:
+def _digest(turn_keys: AbstractSet[str]) -> str:
     return hashlib.sha256("\n".join(sorted(turn_keys)).encode("utf-8")).hexdigest()
 
 
-def remember(
-    folder: Path | None, *, backend: str, session_id: str | None, turn_keys: set[str] | frozenset[str]
-) -> None:
+def remember(folder: Path | None, *, backend: str, session_id: str | None, turn_keys: AbstractSet[str]) -> None:
     """保存したターン ``turn_keys``（その会話の全部）をこの端末のセッションが知っている、と目印に書く。
 
     書けなければ次に開いたとき再構築になるだけ。``turn_count`` は doctor で読むための添え書き。
@@ -203,25 +214,28 @@ def open_conversation(
     key: str,
     backend: str,
     session_id: str | None,
-    turn_keys: set[str],
-    load: Callable[[], tuple[SourceTurn, ...]],
+    load: Callable[[], tuple[frozenset[str], tuple[SourceTurn, ...], bool]],
     log: RunLog,
 ) -> Opening:
     """この端末のセッションで続けるか、発言履歴から再構築するかを決める（Issue #371）。
 
-    ``turn_keys`` はその会話の保存済みのターン、``load`` は確定したターンを集める（各犬の記録から）。
-    再構築するなら記録のセッションは使わない。履歴を読めなければ記録して止める。
+    ``load`` は会話の履歴ファイルを 1 度読み、保存済みのターン（成否を問わない）と確定したターンを返す（各犬の記録
+    から）と、末尾に断片（書き込みの中断）があるか。再構築するなら記録のセッションは使わない。履歴を読めない、
+    または末尾に断片があれば（続きを保存できない、Issue #384）、Provider を呼ぶ前に記録して止める。断片までの閲覧と
+    分岐は各犬の別の経路で続けられる。
     """
+    try:
+        turn_keys, turns, torn = load()
+        if torn:
+            raise HistoryError(HISTORY_TAIL_INCOMPLETE)
+    except HistoryError as exc:
+        log.event_sync("history_rebuild_refused", stage=STAGE, chat_key=key, reason=exc.reason)
+        raise click.ClickException(str(exc)) from exc
     reason = rebuild_reason(folder, backend=backend, session_id=session_id, turn_keys=turn_keys)
     if reason is None:
-        return Opening(folder, backend, session_id, None, frozenset(turn_keys))
-    try:
-        turns = load()
-    except HistoryError as exc:
-        log.event_sync("history_rebuild_refused", stage=STAGE, chat_key=key, reason=exc.reason, rebuild=reason)
-        raise click.ClickException(str(exc)) from exc
+        return Opening(folder, backend, session_id, None, turn_keys)
     log.event_sync("history_rebuild", stage=STAGE, chat_key=key, reason=reason, turn_count=len(turns))
-    return Opening(folder, backend, None, turns, frozenset(turn_keys))
+    return Opening(folder, backend, None, turns, turn_keys)
 
 
 def history(turns: tuple[SourceTurn, ...]) -> str:
@@ -244,6 +258,42 @@ def prepend(turns: tuple[SourceTurn, ...], prompt: str) -> str:
     if len(text.encode("utf-8")) > LIMIT_BYTES:
         raise HistoryError(HISTORY_TOO_LONG)
     return text
+
+
+def append_line(fd: int, value: dict) -> None:
+    """会話の履歴（1 会話 1 JSONL、Issue #384）の末尾に、確定した 1 ターンを 1 行で足す。
+
+    ``fd`` は読み書きで開いた履歴ファイル。会話の鍵を持つ 1 プロセスだけが書くので、末尾を確かめてから足す。
+    末尾が改行で終わっていなければ（書き込み途中で止まった断片）足さない（断片に次のターンを連結しない）。
+    """
+    end = os.lseek(fd, 0, os.SEEK_END)
+    if end:
+        os.lseek(fd, end - 1, os.SEEK_SET)
+        if os.read(fd, 1) != b"\n":
+            raise HistoryError(HISTORY_TAIL_INCOMPLETE)
+        os.lseek(fd, end, os.SEEK_SET)
+    data = encode_line(value)
+    while data:
+        data = data[os.write(fd, data) :]
+
+
+def encode_line(value: dict) -> bytes:
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+
+
+def parse_lines(data: bytes) -> tuple[list[dict], bool]:
+    """履歴ファイルの中身を行の順に読む。2 つ目は、改行の無い末尾の断片を除いたか。
+
+    改行で終わった行が JSON の object でなければ ``ValueError``（途中の破損。その会話だけ読めない）。
+    """
+    body, newline, tail = data.rpartition(b"\n")
+    rows = []
+    for line in body.split(b"\n") if newline else ():
+        value = json.loads(line.decode("utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError("invalid_history_line")
+        rows.append(value)
+    return rows, bool(tail)
 
 
 def client_id(config_dir: Path) -> str:
