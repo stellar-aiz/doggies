@@ -18,13 +18,13 @@ import click
 from jsonschema import Draft202012Validator
 
 from doggies.commands import approval
+from doggies.commands.conversation_folders import RESEARCH_TURNS as TURNS
 from doggies.commands.doberman import context_proposals, index_proposal, records
 from doggies.commands.index import database, files
 from doggies.commands.session_lock import SESSION_KEY_RE, SessionLockError, acquire_index_lock, pinned_directory
 from doggies.domain.doberman.personal_index import CANDIDATE_SCHEMA, Invalid, text
 from doggies.services.runlog import RunLog
 
-TURNS = Path(".doggies/chat/husky/turns")
 ROOT = Path(".doggies/doberman/index-candidates")
 DAYS, MIN_CHATS, LIMIT = 90, 3, 3
 _TEMPLATE = re.compile(
