@@ -1200,15 +1200,20 @@ def test_driver_death_on_windows_oserror_ends_the_chat_and_releases_the_lock(har
     assert step["kind"] == "OSError" and step["errno"] == 22
 
 
-def test_stdin_eof_drains_queued_prompts_before_ending(harness):
-    """``printf '{prompt}\\n' | doggies husky chat`` の one-shot 利用: EOF は捨てずにこなしてから終わる。"""
+def test_stdin_eof_runs_the_accepted_prompt_and_rejects_a_second_sent_meanwhile(harness):
+    """``printf '{prompt}\\n' | doggies husky chat`` の one-shot 利用: EOF は受理済みの依頼をこなしてから終わる。
+
+    同じ会話の依頼は一度に 1 件（Issue #386）。受理済みの依頼があるうちに届いた 2 件目は予約せずに断る。
+    """
     project, script, wire = harness
     key = state.new_chat_key()
     _run(project, key, _commands({"type": "prompt", "text": "一つ目"}, {"type": "prompt", "text": "二つ目"}))
 
-    assert [c["text"] for c in wire.events("turn_completed")] == ["答え 1", "答え 2"]
+    assert [c["text"] for c in wire.events("turn_completed")] == ["答え 1"]
+    assert [c["reason"] for c in wire.events("command_rejected")] == ["turn_in_progress"]
+    assert len(script.turns) == 1
     assert wire.events("turn_stopped") == [] and script.interrupts == 0
-    assert wire.events("chat_ended") == [{"chat_key": key, "reason": "stdin_closed", "turns": 2}]
+    assert wire.events("chat_ended") == [{"chat_key": key, "reason": "stdin_closed", "turns": 1}]
 
 
 @pytest.mark.parametrize("failure", ["missing", "broken", "duplicate_fields", "deleting"])
@@ -1273,10 +1278,13 @@ def test_delayed_interrupt_cannot_reach_the_following_turn(harness, monkeypatch)
             yield {"type": "stop"}
             await interrupt_started.wait()
             finish.set()
-            yield {"type": "prompt", "text": "second"}
+            # 停止の結果が出るまでは同じ会話に次の依頼を送れない（Issue #386）
+            yield {"type": "prompt", "text": "too early"}
             await asyncio.sleep(0.01)
             observed.append(("turns_before_interrupt_finished", len(script.turns)))
             release_interrupt.set()
+            await wire.seen("turn_completed", 1)
+            yield {"type": "prompt", "text": "second"}
             await wire.seen("turn_completed", 2)
             yield {"type": "close"}
 
@@ -1295,6 +1303,7 @@ def test_delayed_interrupt_cannot_reach_the_following_turn(harness, monkeypatch)
 
     asyncio.run(scenario())
     assert observed == [("turns_before_interrupt_finished", 1), ("interrupt_target", 1)]
+    assert [c["reason"] for c in wire.events("command_rejected")] == ["turn_in_progress"]
     assert all(not event["stopped"] for event in wire.events("turn_completed"))
     assert len(script.turns) == 2
 

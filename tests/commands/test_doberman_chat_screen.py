@@ -236,6 +236,7 @@ class TestChild:
             conversation = chat.Chat(project, {"session_key": CHAT_KEY}, conversation_log, json_output=False)
             for record in sent:
                 conversation.accept(record)
+                conversation.pending = None  # 画面は前のターンの終わりを待って次を送る（一度に 1 件。Issue #386）
         rows = events(conversation_log)
         names = [e["event"] for e in rows]
         assert "command_rejected" not in names and "stdin_rejected" not in names

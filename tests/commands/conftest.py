@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import sys
@@ -250,3 +251,40 @@ class MissingResumeSDKClient:
             },
             exit_code=1,
         )
+
+
+@pytest.fixture
+def finished(monkeypatch):
+    """``await finished(n)`` waits until ``n`` turns of a conversation host have ended.
+
+    A conversation takes one request at a time (Issue #386), so a test driver sends the next prompt only
+    after the previous turn's terminal event.
+    """
+    from doggies.commands.conversation_host import ConversationHost
+
+    ended: list[str] = []
+    waiters: list[asyncio.Event] = []
+    original = ConversationHost.run_turn
+
+    async def run_turn(self, backend, turn):
+        try:
+            await original(self, backend, turn)
+        finally:
+            ended.append(turn.key)
+            for waiter in waiters:
+                waiter.set()
+
+    monkeypatch.setattr(ConversationHost, "run_turn", run_turn)
+
+    async def wait(n: int) -> None:
+        waiter = asyncio.Event()
+        waiters.append(waiter)
+        try:
+            async with asyncio.timeout(5):
+                while len(ended) < n:
+                    await waiter.wait()
+                    waiter.clear()
+        finally:
+            waiters.remove(waiter)
+
+    return wait

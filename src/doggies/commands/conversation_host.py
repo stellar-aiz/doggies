@@ -1,7 +1,11 @@
 """One confined conversation lifetime for Husky and Doberman (#2743).
 
 Dog chats implement only turn preparation, persistence and business side effects.
-The queue, send boundary, identity, stop, close and terminal state live here.
+The send boundary, identity, stop, close and terminal state live here.
+
+One request at a time per conversation (Issue #386): a prompt that arrives while another is
+accepted or running is rejected (``turn_in_progress``), never held for later. ``pending`` holds
+only the request accepted before ``serve`` picks it up (e.g. sent before ``ready``).
 """
 
 from __future__ import annotations
@@ -10,7 +14,6 @@ import asyncio
 import contextlib
 import re
 import sys
-from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from uuid import uuid4
@@ -71,7 +74,7 @@ class ConversationHost:
         self.backend_stage = backend_stage
         self.envelope = envelope
         self.write_wire = write_wire
-        self.queue: deque[Turn] = deque()
+        self.pending: Turn | None = None
         self.seen: set[str] = set()
         self.active: Turn | None = None
         self.closing: str | None = None
@@ -181,6 +184,8 @@ class ConversationHost:
             reason = "invalid_turn_key"
         elif key in self.seen or self.has_turn(key):
             reason = "duplicate_turn"
+        elif self.pending is not None or self.active is not None:
+            reason = "turn_in_progress"
         elif not isinstance(text, str) or not text.strip():
             reason = "empty_prompt"
         elif self.metadata_failed:
@@ -200,7 +205,7 @@ class ConversationHost:
             context_proposal=command.get("context_proposal", False),
             proposal_revision=command.get("proposal_revision"),
         )
-        self.queue.append(turn)
+        self.pending = turn
         self.event("turn_queued", turn_key=key, prompt_chars=len(text))
         self.wake.set()
 
@@ -241,24 +246,21 @@ class ConversationHost:
             self.owner.cancel()
 
     def stop(self, key: str | None = None) -> None:
-        remaining: deque[Turn] = deque()
         matched = False
-        for turn in self.queue:
-            if key is None or turn.key == key:
-                matched = True
-                self.event("turn_stop_requested", turn_key=turn.key, phase="before_dispatch")
-                self.event(
-                    "turn_stopped",
-                    turn_key=turn.key,
-                    outcome="not_sent",
-                    stop_result="not_sent",
-                    text="",
-                    sent=False,
-                    history_persisted=False,
-                )
-            else:
-                remaining.append(turn)
-        self.queue = remaining
+        turn = self.pending
+        if turn is not None and (key is None or turn.key == key):
+            matched = True
+            self.pending = None
+            self.event("turn_stop_requested", turn_key=turn.key, phase="before_dispatch")
+            self.event(
+                "turn_stopped",
+                turn_key=turn.key,
+                outcome="not_sent",
+                stop_result="not_sent",
+                text="",
+                sent=False,
+                history_persisted=False,
+            )
         if self.active is not None and (key is None or self.active.key == key):
             matched = True
             self.active.control.stop()
@@ -273,24 +275,19 @@ class ConversationHost:
     def close(self, reason: str, *, drain: bool = False) -> None:
         if self.closing and self.closing != "stdin_closed":
             return
-        if not drain and (self.queue or self.active is not None):
+        if not drain and (self.pending is not None or self.active is not None):
             self.stop()
         self.closing = reason
         try:
-            self.event("close_requested", reason=reason, queued=len(self.queue))
+            self.event("close_requested", reason=reason, queued=int(self.pending is not None))
         finally:
             # 記録に失敗しても ``serve`` を起こす。起こさないと会話は鍵を持ったまま待ち続ける（#3464）。
             self.wake.set()
 
     async def serve(self, backend: StageBackend | Callable[[], Awaitable[StageBackend]]) -> None:
         while True:
-            while self.queue:
-                turn = self.queue.popleft()
-                if self.metadata_failed or self.closing == "turn_failed":
-                    self.event(
-                        "turn_rejected", turn_key=turn.key, reason="metadata_unavailable", stop_result="not_sent"
-                    )
-                    continue
+            if (turn := self.pending) is not None:
+                self.pending = None
                 with record_scope({"turn_key": turn.key}):
                     await self.run_turn(backend, turn)
             if self.closing:
