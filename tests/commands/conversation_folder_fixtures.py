@@ -35,8 +35,8 @@ def isolate_temp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return parent
 
 
-def husky_conversation(project: Path, now: datetime, days: float, *, resume: bool = True) -> str:
-    """``days`` 日前に最後のターンがあった会話。``resume`` なら最新のターンの再開用の記録を置く。"""
+def husky_conversation(project: Path, now: datetime, days: float) -> str:
+    """``days`` 日前に最後のターンがあった会話。"""
     key, turn = f"sk1-{uuid4().hex}", f"tk1-{uuid4().hex}"
     at = now - timedelta(days=days)
     husky_journal.write_chat_record(
@@ -45,10 +45,6 @@ def husky_conversation(project: Path, now: datetime, days: float, *, resume: boo
     husky_journal.write_turn(
         project, run_id=turn, prompt="p", reply="r", session_id="sid", resume_session_id=None, now=at, chat_key=key
     )
-    if resume:
-        folder = project / ".doggies/chat/husky/resume"
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"{key}-{turn}.json").write_text("{}", encoding="utf-8")
     return key
 
 

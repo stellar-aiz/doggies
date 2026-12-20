@@ -160,18 +160,13 @@ def open_conversation(
     turn_keys: set[str],
     load: Callable[[], tuple[SourceTurn, ...]],
     log: RunLog,
-    keeps: Callable[[str], bool] | None = None,
 ) -> Opening:
     """この端末のセッションで続けるか、発言履歴から再構築するかを決める（Issue #371）。
 
     ``turn_keys`` はその会話の保存済みのターン、``load`` は確定したターンを集める（各犬の記録から）。
-    ``keeps`` は、目印が無い・古いときに旧方式の全量保存で続けられるかの確認（Husky の移行中だけ）。
     再構築するなら記録のセッションは使わない。履歴を読めなければ記録して止める。
     """
     reason = rebuild_reason(folder, backend=backend, session_id=session_id, turn_keys=turn_keys)
-    if keeps is not None and session_id and reason in (LOCAL_SESSION_MISSING, LOCAL_SESSION_STALE):
-        if keeps(session_id):
-            reason = None
     if reason is None:
         return Opening(folder, backend, session_id, None, frozenset(turn_keys))
     try:

@@ -52,7 +52,6 @@ from doggies.commands.conversation_host import ConversationHost, Turn
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands.tool.plugin_tool import host_relay
 from doggies.commands.husky import journal as state
-from doggies.commands.husky import resume_journal
 from doggies.commands.husky import chat_delete
 from doggies.commands.husky import stages
 
@@ -115,7 +114,7 @@ PATH_TOO_LONG = "path_too_long"
 #: Windows の通常の綴りで作れるフォルダのフルパスの上限（MAX_PATH の 260 から 8.3 のファイル名の 12 と終端の 1）。
 _WINDOWS_MAX_DIRECTORY = 247
 #: 会話が通常の綴りで固定・作成する記録のフォルダ。
-_RECORD_RELDIRS = (state.SESSIONS_RELDIR, state.TURNS_RELDIR, resume_journal.RELDIR)
+_RECORD_RELDIRS = (state.SESSIONS_RELDIR, state.TURNS_RELDIR)
 #: desktop はこの文をそのまま辞書のキーとして英語へ引く（``desktop/src/locales``）。変えるなら辞書も揃える。
 _PATH_TOO_LONG_MESSAGE = (
     "会話を始められません。プロジェクトのパスが長すぎます（Windows の 260 文字の上限）。"
@@ -531,7 +530,6 @@ class _Chat(ConversationHost):
         )
         self.abs_dir, self.runlog, self.spec, self.ctx, self.title = abs_dir, runlog, spec, ctx, title
         self.announced_session_id = ctx.new_session_id
-        self.resume_head: str | None = None
         # 題名を付けるのは開いた時点で再開 ID も題名も無い新規会話だけ。既存の無題会話は無題のまま（#174）。
         self.titles_on_first_prompt = title is None and session_id is None
         self.title_task: asyncio.Task | None = None
@@ -605,22 +603,6 @@ class _Chat(ConversationHost):
         return None
 
     async def prepare_turn(self, turn: Turn, resume: str | None) -> str:
-        if resume:
-            try:
-                current, _ = resume_journal.head(self.abs_dir, self.key, self.ctx.backend_name, resume)
-                if current != self.resume_head:
-                    raise ValueError("resume_snapshot_conflict")
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                state.diagnostic(
-                    "resume_snapshot_restore_failed",
-                    chat_key=self.key,
-                    error_type=type(exc).__name__,
-                    failure_reason=resume_journal.failure_reason(exc),
-                )
-                raise ChatRecordError(
-                    "別の環境で会話が更新されたか、引き継ぎ用記録を確認できません。会話を開き直してください。",
-                    reason="resume_snapshot_conflict",
-                ) from exc
         return _build_turn_prompt(
             turn.text,
             self.abs_dir,
@@ -657,23 +639,6 @@ class _Chat(ConversationHost):
             stopped=outcome == "stopped",
             stop_reason=turn.limit_name if outcome == "stopped" else None,
         )
-        if self.session_id and outcome in ("completed", "stopped"):
-            try:
-                previous = self.resume_head
-                self.resume_head = resume_journal.capture(
-                    self.abs_dir, self.key, turn.key, self.ctx.backend_name, self.session_id, previous
-                )
-                reason = "resume_snapshot_saved" if self.resume_head != previous else "resume_snapshot_unavailable"
-                state.diagnostic(reason, chat_key=self.key, turn_key=turn.key)
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                state.diagnostic(
-                    "resume_snapshot_write_failed",
-                    chat_key=self.key,
-                    turn_key=turn.key,
-                    error_type=type(exc).__name__,
-                    failure_reason=resume_journal.failure_reason(exc),
-                )
-                _warn("会話の引き継ぎ用記録を保存できませんでした。")
         self._title_from_first_prompt(turn, persisted)
         journal_seconds = round(time.monotonic() - started, 3)
         if not self.json_output and outcome != "failed":
@@ -822,8 +787,6 @@ def run_chat(
             bind_roots=binds.roots(),
         )
     if rc is not None:
-        # 会話用フォルダは保存済みなら消す。次に開くとプロジェクト側の記録から書き戻す（#3364）。
-        chat_delete.release_conversation_tmp(dir_path, key, backend_name)
         sys.exit(rc)
 
     try:
@@ -846,20 +809,6 @@ def run_chat(
         raise click.ClickException(_entry_failure_message(exc)) from exc
     # 会話は例外なく閉じ、後始末も済んだ。標準入力が開いたままでも 0 で終える（#3298）。
     shutdown.exit_after_close()
-
-
-def _has_legacy_snapshot(abs_dir: Path, key: str, backend: str, session_id: str) -> bool:
-    """旧方式の全量保存が残っていれば、従来どおり書き戻して続ける（Issue #371）。
-
-    保存が無いと確かめられたときだけ ``False``（履歴から再構築してよい）。競合・欠落・破損で読めないときは
-    ``True`` にして旧方式の書き戻しに任せる。書き戻しは送る前に ``resume_snapshot_restore_failed`` を残して止め、
-    異なる経緯を 1 つに混ぜて送らない。
-    stellar:debt(scope) 移行中だけの確認。upgrade: AC-6 の比較の後、全量保存と一緒に撤去する。
-    """
-    try:
-        return resume_journal.head(abs_dir, key, backend, session_id)[0] is not None
-    except (OSError, ValueError, KeyError, TypeError):
-        return True
 
 
 async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会話 → 終了理由を 1 本の流れで読めるようにしている
@@ -929,7 +878,6 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     turn_keys=state.turn_keys(abs_dir, key) if record else set(),
                     load=lambda: state.history_turns(abs_dir, key),
                     log=runlog,
-                    keeps=lambda sid: _has_legacy_snapshot(abs_dir, key, backend_name, sid),
                 )
                 session_id = opening.session_id
                 # Claude の新しい会話は ID を先に決め、最初の依頼の直前に記録してから送る（#2709）
@@ -999,27 +947,6 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                 await asyncio.sleep(0)
                 opened_at = time.monotonic()
                 try:
-                    if chat.session_id:
-                        try:
-                            chat.resume_head = resume_journal.restore(abs_dir, key, backend_name, chat.session_id)
-                            snapshot_reason = (
-                                "resume_snapshot_restored" if chat.resume_head else "resume_snapshot_unavailable"
-                            )
-                            state.diagnostic(snapshot_reason, chat_key=key)
-                        except (OSError, ValueError, KeyError, TypeError) as exc:
-                            if str(exc) == "provider_home_unavailable":
-                                chat.resume_head, _ = resume_journal.head(abs_dir, key, backend_name, chat.session_id)
-                                state.diagnostic("resume_snapshot_unavailable", chat_key=key)
-                            else:
-                                state.diagnostic(
-                                    "resume_snapshot_restore_failed",
-                                    chat_key=key,
-                                    error_type=type(exc).__name__,
-                                    failure_reason=resume_journal.failure_reason(exc),
-                                )
-                                raise click.ClickException(
-                                    "引き継ぎ用記録が競合または破損しているため、会話を続けられません。"
-                                ) from exc
                     async with resolve_backend(spec, ctx=ctx, backend_name=backend_name) as backend:
                         runlog.event_sync(
                             "backend_opened",
@@ -1036,25 +963,6 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                         closing_at = time.monotonic()
                     # SDK の ``close()`` は 5 秒待ちが起きうる（AC-6 で回数を測る）。
                     runlog.event_sync("backend_closed", stage=STAGE, seconds=round(time.monotonic() - closing_at, 3))
-                    if chat.session_id and chat.resume_head:
-                        try:
-                            chat.resume_head = resume_journal.capture(
-                                abs_dir,
-                                key,
-                                state.new_turn_key(),
-                                backend_name,
-                                chat.session_id,
-                                chat.resume_head,
-                            )
-                            state.diagnostic("resume_snapshot_saved", chat_key=key)
-                        except (OSError, ValueError, KeyError, TypeError) as exc:
-                            state.diagnostic(
-                                "resume_snapshot_write_failed",
-                                chat_key=key,
-                                error_type=type(exc).__name__,
-                                failure_reason=resume_journal.failure_reason(exc),
-                            )
-                            _warn("会話の引き継ぎ用記録を保存できませんでした。")
                 except Exception as exc:  # noqa: BLE001 — 失敗種別を問わず wire に error を流して終える
                     lost = chat.forget_lost_session(exc)
                     message = conversation_history.LOST_SESSION_MESSAGE if lost else chat.user_error_message(exc)

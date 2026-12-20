@@ -22,7 +22,6 @@ from doggies.commands.doberman import journal as doberman_journal
 from doggies.commands.husky import chat as husky_chat
 from doggies.commands.husky import doctor as husky_doctor
 from doggies.commands.husky import journal as husky_journal
-from doggies.commands.husky import resume_journal
 from tests.commands.doberman_helpers import _install_fakes
 from doggies.services.llm.backend import ResumeStateMissing
 from tests.commands.test_doberman_chat import Backend, commands, prompt, sk
@@ -179,37 +178,6 @@ def test_husky_keeps_the_session_this_machine_knows(harness, tmp_path):  # noqa:
     assert script.ctx.resume_session_id() == "sess-old"
     assert not any("120 億円です" in turn for turn in script.turns)
     assert "history_rebuild" not in [step["event"] for step in _husky_report(project)["chat"]]
-
-
-def test_husky_keeps_restoring_a_saved_snapshot_until_it_is_removed(harness, tmp_path, monkeypatch):  # noqa: F811
-    """旧方式の全量保存が残る会話は、目印が無くても従来どおり書き戻して続ける（撤去までの移行）。"""
-    project, script, wire = harness
-    key, _ = _husky_conversation(project)
-    monkeypatch.setattr(resume_journal, "head", lambda *_a: ("digest", None))
-    monkeypatch.setattr(resume_journal, "restore", lambda *_a: "digest")
-    _husky_run(project, key, _two_prompts(wire), tmp_path / "folder")
-
-    assert script.ctx.resume_session_id() == "sess-old"
-    assert not any("120 億円です" in turn for turn in script.turns)
-
-
-def test_husky_conflicting_snapshot_is_not_bypassed_by_a_rebuild(harness, tmp_path, monkeypatch):  # noqa: F811
-    """目印が無く、旧方式の保存が同期で競合している会話は、履歴から再構築せずに送る前に止める（AC-3）。"""
-    project, script, wire = harness
-    key, _ = _husky_conversation(project)
-
-    def conflict(*_a):
-        raise ValueError("resume_snapshot_conflict")
-
-    monkeypatch.setattr(resume_journal, "head", conflict)
-    with pytest.raises(SystemExit):
-        _husky_run(project, key, _commands({"type": "close"}), tmp_path / "folder")
-    assert script.turns == []
-    assert any("競合" in json.dumps(e, ensure_ascii=False) for e in wire.events("error"))
-    steps = [step["event"] for step in _husky_report(project)["chat"]]
-    assert "history_rebuild" not in steps
-    record = husky_journal.read_chat_record(project, key)
-    assert record is not None and record["session_id"] == "sess-old"  # 元の記録は変えない
 
 
 def test_husky_refuses_an_unreadable_history_before_opening_the_backend(harness, tmp_path):  # noqa: F811

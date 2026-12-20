@@ -55,18 +55,14 @@ def test_doberman_identifier_matches_what_doberman_chats_use(tmp_path, monkeypat
     assert seen == [conversation_folders.conversation_id("doberman", project, key)]
 
 
-def test_lists_conversations_with_last_use_and_continuation(tmp_path):
+def test_lists_conversations_with_last_use(tmp_path):
     now = datetime.now().replace(microsecond=0)
     project = _project(tmp_path)
-    saved = husky_conversation(project, now, 40)
-    unsaved = husky_conversation(project, now, 40, resume=False)
+    husky = husky_conversation(project, now, 40)
     doberman = doberman_conversation(project, now, 31)
     found = {(c.kind, c.key): c for c in conversation_folders.list_conversations(project)}
-    assert found[("husky", saved)].continuation == conversation_folders.RESTORED
-    assert found[("husky", unsaved)].continuation == conversation_folders.LOST
-    assert found[("doberman", doberman)].continuation == conversation_folders.LOST
     # 最後に使った日時はターンの日時（記録の日時より新しい）。Doberman のタイムゾーンつきの日時は現地時刻に直す。
-    assert found[("husky", saved)].last_used == now - timedelta(days=40)
+    assert found[("husky", husky)].last_used == now - timedelta(days=40)
     assert found[("doberman", doberman)].last_used == now - timedelta(days=31)
     assert all(c.state is None for c in found.values())
 

@@ -25,10 +25,10 @@ name_conflict では手修正と定義を本人に確認する。公開失敗時
 依頼本文・LLM の応答・メモリ本文・再開 token は出力へ複製しない。失敗理由は名前の形をした値だけを出す。
 議事録のファイル名はメモリ操作のパスと同じく長さ制限つきで出す。
 容量の整理（``groom``、#3203）は、消した・消さなかった候補の id と理由、合計サイズを出す。
-規則 5 の会話用フォルダ（#3364）は、会話の種別（``dog``）と鍵（``conversation``）、消すと失うもの（``continuation``:
-``restored`` は次に開くと書き戻す、``lost`` は続きができなくなる）、最後に使った日時（``last_used``）、フォルダの名前
-（``path``）を出す。30 日経っていない・日時が取れない・フォルダが無い会話は ``groom_conversations_scanned`` の
-種別ごとの件数で出す。``groom_applied`` の ``logs_listed`` は実行ログを消すとき犬の全件を数えた回数（Issue #353）。
+規則 5 の会話用フォルダ（#3364）は、会話の種別（``dog``）と鍵（``conversation``）、最後に使った日時（``last_used``）、
+フォルダの名前（``path``）を出す。30 日経っていない・日時が取れない・フォルダが無い会話は
+``groom_conversations_scanned`` の種別ごとの件数で出す。
+``groom_applied`` の ``logs_listed`` は実行ログを消すとき犬の全件を数えた回数（Issue #353）。
 候補の走査は単位（``sessions`` は規則 1〜3、``logs`` は規則 4、``conversations`` は規則 5）ごとに並行に進み
 （#3607）、単位ごとの件数とかかった時間（``groom_scanned`` の ``elapsed_ms``）を出す。失敗した単位は
 ``groom_scan_failed`` の ``unit`` と例外の型の名前（``reason``）で、``groom_planned`` の ``failed_units`` にも出す。
@@ -300,7 +300,7 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     # 容量の整理（#3203）。パスはファイル名だけを写し、会議は session、犬の実行は dog と run で読む（#3227）。
     # 規則 5（#3364）の会話は dog と conversation で読み、path は会話用フォルダの名前（excluded は会話の記録の名前）。
     "groom_candidate": (
-        ("id", "reason", "session", "dog", "run", "conversation", "continuation", "last_used"),
+        ("id", "reason", "session", "dog", "run", "conversation", "last_used"),
         ("rule", "size_bytes"),
         ("path",),
         False,

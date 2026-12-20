@@ -28,7 +28,7 @@ _CONSULTING_RUN = re.compile(r"(\d{8}-\d{6})-consulting-slides(?:-(\d+))?\Z")
 # 現役の端末対話driverの寿命ログ。
 _INTERACTIVE_RUN = re.compile(r"(\d{8}-\d{6})-chat-interactive(?:-(\d+))?\Z")
 # 会話ごとに 1 本の会話プロセス（#2684。run の種類は ``chat``、#3461）。1 プロセス = 1 run で、ターンは
-# ``turn_key`` で区切る。``-chat-interactive``・``-chat-cleanup`` には一致しない（末尾は通し番号だけを許す）。
+# ``turn_key`` で区切る。``-chat-interactive`` には一致しない（末尾は通し番号だけを許す）。
 # 改名前の ``-session`` の run は読まない（#3461 で受け入れ済み）。
 _CHAT_RUN = re.compile(r"(\d{8}-\d{6})-chat(?:-(\d+))?\Z")
 _STOP_EVENTS = frozenset(
@@ -392,20 +392,9 @@ _RECORD_DIAGNOSTICS = frozenset(
         "chat_delete_turn",
         "chat_delete_provider",
         "chat_delete_completed",
-        "resume_snapshot_saved",
-        "resume_snapshot_unavailable",
-        "resume_snapshot_write_failed",
-        "resume_snapshot_restored",
-        "resume_snapshot_restore_failed",
-        # 会話のプロセスの終了後に host が会話用フォルダを片付けた結果（#3364、run は ``chat-cleanup``）。
-        # ``conversation_tmp_kept`` は消さなかった理由を ``failure_reason`` に持つ（``chat_busy`` /
-        # ``resume_snapshot_missing`` / ``resume_snapshot_stale`` / ``provider_transcript_missing`` など）。
-        "conversation_tmp_removed",
-        "conversation_tmp_kept",
-        "conversation_tmp_remove_failed",
     }
 )
-_RECORD_RUN = re.compile(r"^(\d{8}-\d{6})-(?:list-chats|chat-turns|delete-chat|chat-cleanup)(?:-(\d+))?$")
+_RECORD_RUN = re.compile(r"^(\d{8}-\d{6})-(?:list-chats|chat-turns|delete-chat)(?:-(\d+))?$")
 
 
 def _inspect_records(records: list[dict]) -> list[dict]:

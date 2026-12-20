@@ -30,8 +30,8 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
 対象はプロジェクトの中だけで、プロジェクトの外（一時フォルダを含む）は扱わない。例外は規則 5 の会話用フォルダで、
 プロジェクトの会話の記録から識別子を組み立てて引いたもの（``commands/conversation_folders``）に限る。フォルダ名から
 プロジェクトを逆算しないので、記録の無いフォルダ・ほかのプロジェクトの会話のフォルダは候補にならない。
-「最後に使った日時」は会話の記録とターンの日時で数え、日時が取れない会話は候補にしない。「消すと失うもの」は
-候補ごとに ``continuation`` で持つ（``restored``: 次に開くと書き戻す、``lost``: その会話の続きができなくなる）。
+「最後に使った日時」は会話の記録とターンの日時で数え、日時が取れない会話は候補にしない。消しても会話は続けられる
+（次に開くと発言履歴から作り直す。Issue #371）。
 走査で会話用フォルダを引くと無ければ作られるので、引く前に無かったフォルダは空のまま消し、候補にしない。
 
 「議事録ができている」は会議フォルダの ``.post-meeting-result.json`` の ``minutes_rel`` が、プロジェクト内の
@@ -137,20 +137,15 @@ _REASONS = {
     5: "conversation_unused_30_days",
 }
 # 規則ごとの（理由, 消すと失うもの）。一覧の表示用で、RunLog には規則の番号と理由名だけを残す。
-# 規則 5 の「消すと失うもの」は候補ごとの ``continuation`` で引く（``_LOSES``）。
 _TEXT = {
     1: ("合成済みの録音（audio.wav）があります", "なし"),
     2: ("議事録ができています", "文字起こしをやり直すとき、最初からになります"),
     3: ("議事録ができて30日以上経っています", "録音からの議事録の作り直し（文字起こしからの作り直しは残ります）"),
     4: ("30日以上前の実行で、新しい20件に入りません", "doctor が遡れる履歴"),
-    5: ("30日以上使っていない会話の会話用フォルダです", ""),
+    5: ("30日以上使っていない会話の会話用フォルダです", "なし（次に開くと、これまでの発言から会話を作り直します）"),
 }
 # 規則 5 で外したもののうち、数が多いので種別ごとの件数で残すもの（理由名 → 件数の項目）。
 _COUNTED = {"too_recent": "kept_recent", "last_used_unknown": "last_used_unknown"}
-_LOSES = {
-    conversation_folders.RESTORED: "なし（次に開くと会話の記録から書き戻します）",
-    conversation_folders.LOST: "この会話の続きができなくなります",
-}
 _REASON_NAME = re.compile(r"[a-z]+(?:_[a-z]+)*\Z")
 #: 走査の単位と、その単位が調べる規則（#3607）。会議フォルダは 1 回たどって規則 1〜3 を調べる。並びが結果の順になる。
 _UNITS: tuple[tuple[str, tuple[int, ...]], ...] = (("sessions", (1, 2, 3)), ("logs", (4,)), ("conversations", (5,)))
@@ -563,7 +558,6 @@ def _conversation_candidate(conversation: conversation_folders.Conversation, for
         "kind": "directory",
         "size_bytes": _size(Path(long_path(folder))),
         "reason": _REASONS[_CONVERSATION_RULE],
-        "continuation": conversation.continuation,
         "last_used": conversation.last_used.isoformat(timespec="seconds"),
     }
 
@@ -927,11 +921,8 @@ def _emit(event: str, payload: dict, *, level: str = "info") -> None:
 
 
 def _texts(item: dict) -> tuple[str, str]:
-    """候補の（理由, 消すと失うもの）。規則 5 の「消すと失うもの」は候補ごとの ``continuation`` で決まる。"""
-    reason, loses = _TEXT[item["rule"]]
-    if item["rule"] == _CONVERSATION_RULE:
-        loses = _LOSES[item["continuation"]]
-    return reason, loses
+    """候補の（理由, 消すと失うもの）。"""
+    return _TEXT[item["rule"]]
 
 
 def _with_text(item: dict) -> dict:
