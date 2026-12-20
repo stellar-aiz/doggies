@@ -250,8 +250,13 @@ def checked_client_id(value: str | None) -> str | None:
     return value
 
 
-def log_origin(log: RunLog, *, key: str, client: str | None, origin: str | None) -> None:
-    """この端末の ID を受け取れたか、記録に作成元があるかを名前で残す（``chat_origin``）。生値は出さない。"""
+def conversation_origin(log: RunLog, *, key: str, record: dict | None, client: str | None) -> str | None:
+    """会話の作成元。記録があればその作成元（無ければ ``None``）、無ければ（新しい会話）この端末の ID ``client``。
+
+    既存の会話に後から付けない（最初に開いた人へ付け替えない）。``record`` は各犬が読んだ記録で、空・``None`` は
+    記録なし。ID を受け取れたか、作成元があるかを名前で残す（``chat_origin``）。生値は出さない。
+    """
+    origin = record.get("client_id") if record else client
     log.event_sync(
         "chat_origin",
         stage=STAGE,
@@ -259,3 +264,4 @@ def log_origin(log: RunLog, *, key: str, client: str | None, origin: str | None)
         client_id="available" if client else "unavailable",
         origin_client="recorded" if origin else "absent",
     )
+    return origin

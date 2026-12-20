@@ -873,9 +873,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                         else "chat_record_unreadable",
                     )
                     raise click.ClickException(f"会話の記録を読めません（sessions/{key}.json: {exc}）") from exc
-                # 作成元は新しい会話にだけ付ける。既存の会話（作成元なし）に後から付けない（Issue #383）
-                origin = record.get("client_id") if record else client_id
-                conversation_history.log_origin(runlog, key=key, client=client_id, origin=origin)
+                origin = conversation_history.conversation_origin(runlog, key=key, record=record, client=client_id)
                 if not record:
                     try:
                         write_chat_record(

@@ -322,9 +322,7 @@ async def run(
         with acquire_chat_lock(project, key):
             require_current_layout(project)
             record: dict | None = records.read(project, key)
-            # 作成元は新しい会話にだけ付ける。既存の会話（作成元なし）に後から付けない（Issue #383）
-            origin = record.get("client_id") if record is not None else client_id
-            conversation_history.log_origin(log, key=key, client=client_id, origin=origin)
+            origin = conversation_history.conversation_origin(log, key=key, record=record, client=client_id)
             if record is None:
                 if require_existing:
                     raise ValueError("chat_record_missing")
