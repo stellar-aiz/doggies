@@ -168,7 +168,6 @@ class TestEntry:
             "json_output": "--json" in extra,
             "owner_pid": 123 if "--owner-pid" in extra else None,
             "close_on_eof": "--close-on-eof" in extra,
-            "conversation_folder": None,
             "client_id": None,
         }
 

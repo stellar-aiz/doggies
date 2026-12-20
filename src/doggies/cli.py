@@ -1564,7 +1564,6 @@ def _doberman_chat_options(command):
         (
             _EFFORT_OPTION,
             click.option("--owner-pid", type=int, default=None, hidden=True),
-            click.option("--conversation-folder", default=None, hidden=True),
             click.option("--client-id", default=None, hidden=True),
             click.option("--close-on-eof", is_flag=True, help="Close when the Desktop driver disconnects."),
             click.argument("dir", default="."),
@@ -1590,7 +1589,6 @@ def _doberman_chat(
     json_output: bool,
     owner_pid: int | None,
     close_on_eof: bool,
-    conversation_folder: str | None = None,
     client_id: str | None = None,
 ) -> None:
     from doggies.commands.doberman.chat import run_interactive, run_chat
@@ -1607,7 +1605,6 @@ def _doberman_chat(
         json_output=json_output,
         owner_pid=owner_pid,
         close_on_eof=close_on_eof,
-        conversation_folder=conversation_folder,
         client_id=client_id,
     )
 
@@ -1621,7 +1618,6 @@ def doberman_chat(
     backend_name: str | None,
     json_output: bool,
     owner_pid: int | None,
-    conversation_folder: str | None,
     client_id: str | None,
     close_on_eof: bool,
 ) -> None:
@@ -1643,7 +1639,6 @@ def doberman_chat(
         json_output,
         owner_pid,
         close_on_eof,
-        conversation_folder,
         client_id,
     )
 
@@ -2189,7 +2184,6 @@ def _stdio_is_tty() -> bool:
 @click.option("--plugin-delivery", default=None, hidden=True)
 @click.option("--bind-resolution", default=None, hidden=True)
 @click.option("--owner-pid", type=int, default=None, hidden=True)
-@click.option("--conversation-folder", default=None, hidden=True)
 @click.option("--client-id", default=None, hidden=True)
 def husky_chat(
     dir: str,
@@ -2200,7 +2194,6 @@ def husky_chat(
     plugin_delivery: str | None,
     bind_resolution: str | None,
     owner_pid: int | None,
-    conversation_folder: str | None,
     client_id: str | None,
 ) -> None:
     """Huskyと会話する。端末では会話の画面を開き、--jsonではJSON Linesでやり取りする。
@@ -2235,7 +2228,6 @@ def husky_chat(
         plugin_delivery=plugin_delivery,
         bind_resolution=bind_resolution,
         owner_pid=owner_pid,
-        conversation_folder=conversation_folder,
         client_id=client_id,
     )
 

@@ -16,6 +16,7 @@ import re
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import TypeVar
 from uuid import uuid4
 
 from doggies.commands.turn_control import BeforeSendStopped, TurnControl
@@ -26,6 +27,7 @@ from doggies.domain.common.telemetry import record_turn_metrics
 from doggies.services.llm import TurnBudgetExhausted
 from doggies.services.runlog import RunLog, record_scope
 
+_E = TypeVar("_E", bound=BaseException)
 TURN_KEY = re.compile(r"tk1-[0-9a-f]{32}\Z")
 
 
@@ -91,10 +93,6 @@ class ConversationHost:
         self.max_duration_seconds = max_duration_seconds
         # 開いたときの決定（Issue #371）。各犬が ``conversation_history.open_conversation`` の結果を入れる。
         self.opening = conversation_history.Opening()
-        # この実行で保存したターン。開いた時点のターンと合わせて目印に残す。
-        self.saved_turns: set[str] = set()
-        # Provider がこの端末のセッションを見つけられず、目印を消した。犬は利用者への案内を差し替える。
-        self.lost_session = False
 
         def force_with_log() -> None:
             self.log.event_sync("shutdown_forced", stage="chat-host", reason="cleanup_deadline")
@@ -309,57 +307,24 @@ class ConversationHost:
     def after_result(self, turn: Turn, outcome: str) -> None:
         pass
 
-    def _remember_session(self, turn: Turn) -> None:
-        """保存したターンまでをこの端末のセッションが知っている、と目印に残す（Issue #371）。"""
-        self.saved_turns.add(turn.key)
-        try:
-            conversation_history.remember(
-                self.opening.folder,
-                backend=self.opening.backend,
-                session_id=self.session_id,
-                turn_keys=self.opening.turn_keys | self.saved_turns,
-            )
-        except OSError as exc:
-            # 書けなければ次に開いたとき履歴から再構築するだけ。理由は名前で残す。
-            self.log.event_sync(
-                "local_session_mark_failed",
-                stage="chat-host",
-                chat_key=self.key,
-                turn_key=turn.key,
-                kind=type(exc).__name__,
-            )
+    def fork_if_lost(self, exc: _E, *, backend: str) -> _E | conversation_history.ForkRequired:
+        """Provider が再開先のセッションを見つけられなかったら分岐の案内、違えば ``exc`` をそのまま返す（Issue #387）。
 
-    def forget_lost_session(self, exc: BaseException | None, turn_key: str | None = None) -> bool:
-        """Provider がこの端末のセッションを見つけられなかったなら、目印を消して ``True``（Issue #371）。
-
-        開くとき（``__aenter__``）か最初のターンで ``reason`` が ``resume_state_missing`` になる。送り直さずに止め、
-        次に開くと履歴から一度だけ再構築する。消せなくても目印は書き直さないので、理由は RunLog に残る。
+        開くときの ``exc`` か、ターンの失敗（犬が別の例外に包んでも ``last_error`` に残る）で判断する。犬は返った
+        例外で止める（wire の ``error`` に ``fork_reason``）。自動では作り直さないので、開き直しても同じ Provider の
+        応答で同じ案内になる。
         """
-        if self.lost_session:
-            return True
-        if getattr(exc, "reason", None) != "resume_state_missing":
-            return False
-        self.lost_session = True
-        try:
-            forgotten = conversation_history.forget(self.opening.folder)
-        except OSError as error:
-            forgotten = False
-            self.log.event_sync(
-                "local_session_mark_failed",
-                stage="chat-host",
-                chat_key=self.key,
-                turn_key=turn_key,
-                kind=type(error).__name__,
-            )
+        if not (conversation_history.session_lost(exc) or conversation_history.session_lost(self.last_error)):
+            return exc
+        missing = conversation_history.RESUME_STATE_MISSING
         self.log.event_sync(
-            "local_session_forgotten",
+            "chat_fork_required",
             stage="chat-host",
             chat_key=self.key,
-            turn_key=turn_key,
-            reason="resume_state_missing",
-            forgotten=forgotten,
+            turn_key=self.failed_turn_key,
+            fork_reason=missing,
         )
-        return True
+        return conversation_history.fork_required(missing, dog=self.dog, key=self.key, backend=backend)
 
     def mismatch_error(self, response_id: str) -> BaseException:
         return ValueError(f"session_id_mismatch:{self.session_id}:{response_id}")
@@ -465,7 +430,8 @@ class ConversationHost:
             shutdown_unverified = getattr(exc, "reason", None) == "shutdown_unverified"
             if shutdown_unverified:
                 self.deadline.arm()
-            outcome = "failed" if intent_committed else "not_sent"
+            # Provider が再開先を見つけられなかった依頼は処理されていない。元の会話に残さない（Issue #387）
+            outcome = "failed" if intent_committed and not conversation_history.session_lost(exc) else "not_sent"
             text = turn.partial
             reason = (
                 turn.control.reason
@@ -492,10 +458,6 @@ class ConversationHost:
                 expiry.cancel()
             await turn.control.settled()
             persisted, extra = self.settle_turn(turn, resume, outcome, text, reason)
-            if reason == "resume_state_missing":
-                self.forget_lost_session(self.last_error, turn.key)
-            elif persisted and self.session_id:
-                self._remember_session(turn)
             terminal = (
                 "turn_stopped" if outcome == "not_sent" else "turn_failed" if outcome == "failed" else "turn_completed"
             )
@@ -596,6 +558,8 @@ class ConversationHost:
                     "turn_key": self.failed_turn_key,
                     "message": str(error) if error_message is None else error_message,
                     "kind": type(error).__name__,
+                    # 分岐の案内（``fork_reason``）。Desktop が入力欄の代わりに分岐の操作を出す（Issue #383・#387）
+                    **getattr(error, "wire_payload", {}),
                 },
                 level=level,
             )

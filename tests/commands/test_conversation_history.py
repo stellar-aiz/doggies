@@ -1,8 +1,9 @@
-"""発言履歴から会話を続ける（Issue #371）。
+"""会話の履歴と再開（Issue #371・#383・#387）。
 
-会話の正本は案件内の発言履歴で、Provider のセッションはこの端末のキャッシュ。会話用フォルダの目印が記録と
-保存済みのターンの集合に合えばそのセッションで続け、合わなければ（無い・古い）確定した発言を最初の依頼にだけ添えて
-新しいセッションを始める。読めない履歴・長すぎる履歴では送らない。実 LLM は fake backend に置き換える。
+既存の会話は記録のセッションIDで Provider に再開させ、過去の発言を添えない。履歴を最初の依頼に添えるのは、
+記録にセッションが無いのに発言がある会話（分岐した直後）だけ。Provider が再開先を見つけられなければ、元の会話には
+送らずに分岐を案内し、開き直しても自動では作り直さない。読めない履歴・長すぎる履歴では送らない。
+実 LLM は fake backend に置き換える。
 """
 
 from __future__ import annotations
@@ -54,31 +55,35 @@ def _this_client(monkeypatch):
 # --- 共通の判定と組み立て ---------------------------------------------------------------------------
 
 
-def _mark(folder: Path, session_id: str, turn_keys: set[str]) -> None:
-    folder.mkdir(parents=True, exist_ok=True)
-    history.remember(folder, backend="claude", session_id=session_id, turn_keys=turn_keys)
+class _Log:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict]] = []
+
+    def event_sync(self, name: str, **payload) -> None:
+        self.events.append((name, payload))
 
 
-def test_reason_follows_the_marker(tmp_path):
-    folder = tmp_path / "folder"
-    keys = {"tk1-a", "tk1-b", "tk1-c"}
-    args = {"backend": "claude", "session_id": "s1", "turn_keys": keys}
-    assert history.rebuild_reason(folder, backend="claude", session_id=None, turn_keys=set()) is None
-    assert history.rebuild_reason(folder, backend="claude", session_id=None, turn_keys=keys) == "no_session"
-    assert history.rebuild_reason(None, **args) is None  # 檻の外は記録のセッションで続ける
-    assert history.rebuild_reason(folder, **args) == history.LOCAL_SESSION_MISSING
-    _mark(folder, "s1", {"tk1-a", "tk1-b"})
-    assert history.rebuild_reason(folder, **args) == history.LOCAL_SESSION_STALE  # 別の端末で 1 ターン進んだ
-    _mark(folder, "s1", {"tk1-a", "tk1-d", "tk1-c"})
-    # 件数も最後のターンも同じでも、途中が入れ替わった（A→B→C と A→D→C）なら続けない
-    assert history.rebuild_reason(folder, **args) == history.LOCAL_SESSION_STALE
-    _mark(folder, "s2", keys)
-    assert history.rebuild_reason(folder, **args) == history.LOCAL_SESSION_STALE  # 別の端末のセッション
-    _mark(folder, "s1", keys)
-    assert history.rebuild_reason(folder, **args) is None
-    assert [p.name for p in folder.iterdir()] == [history.MARKER]
-    assert history.forget(folder) is True and history.forget(folder) is False
-    assert history.rebuild_reason(folder, **args) == history.LOCAL_SESSION_MISSING
+def test_history_is_added_only_when_the_record_has_no_session():
+    turn = history.SourceTurn("tk1-a", "売上は？", "120 億円です")
+    log = _Log()
+
+    def opened(session_id, keys, turns=(turn,)):
+        return history.open_conversation(
+            key="sk1-x",
+            session_id=session_id,
+            load=lambda: (frozenset(keys), turns, False),
+            log=log,  # type: ignore[arg-type]
+        )
+
+    assert opened(None, set(), ()) == history.Opening(None, frozenset())  # 新しい会話
+    resumed = opened("s1", {"tk1-a"})  # 既存の会話は Provider の再開に任せる。目印は読まない
+    assert (resumed.history, resumed.turn_keys) == (None, frozenset({"tk1-a"}))
+    assert log.events == []
+    forked = opened(None, {"tk1-a"})  # 分岐した直後の会話
+    assert forked.history == (turn,)
+    assert log.events == [
+        ("history_rebuild", {"stage": "chat-host", "chat_key": "sk1-x", "reason": "no_session", "turn_count": 1})
+    ]
 
 
 def test_history_keeps_speakers_order_and_marks_stopped_replies():
@@ -141,7 +146,7 @@ def _husky_conversation(project: Path, client_id: str | None = CLIENT) -> tuple[
     return key, turns
 
 
-def _husky_run(project: Path, key: str, commands, folder: Path) -> None:
+def _husky_run(project: Path, key: str, commands) -> None:
     asyncio.run(
         husky_chat._chat(
             project,
@@ -151,7 +156,6 @@ def _husky_run(project: Path, key: str, commands, folder: Path) -> None:
             plugin_report=None,
             binds=None,
             commands=commands,
-            conversation_folder=folder,
         )
     )
 
@@ -172,51 +176,19 @@ def _husky_report(project: Path) -> dict:
     return husky_doctor.inspect_run(project, run)
 
 
-@pytest.mark.parametrize("marker", ["missing", "stale"])
-def test_husky_rebuilds_from_the_history_once_when_this_machine_has_no_session(harness, tmp_path, marker):  # noqa: F811
+def test_husky_resumes_the_recorded_session_without_adding_the_history(harness):  # noqa: F811
+    """AC-1: 端末内の目印が無くても、記録のセッションで再開し、過去の発言を添えない（Issue #387）。"""
     project, script, wire = harness
-    key, turns = _husky_conversation(project)
-    folder = tmp_path / "folder"
-    folder.mkdir()  # 会話用フォルダは檻が用意する
-    if marker == "stale":  # 別の端末で会話が進んだ
-        _mark(folder, "sess-old", {turns[0]})
-    _husky_run(project, key, _two_prompts(wire), folder)
-
-    assert script.ctx.resume_session_id() is None  # 記録のセッションでは再開しない
-    first, second = script.turns
-    assert "# この会話のこれまでの履歴" in first and "120 億円です" in first and "途中で停止した" in first
-    assert "失敗した依頼" not in first and first.index("途中まで") < first.index("# 依頼\n続きを")
-    assert "120 億円です" not in second
-    record = husky_journal.read_chat_record(project, key)
-    assert record is not None and record["session_id"] == "sess-1" and record["title"] == "元"
-    saved = [t["prompt"] for t in _husky_saved(project, key)]
-    # 保存するのは入力だけ（同じ秒のターンは記録の並びが決まらないので集合で比べる）
-    assert set(saved) == {"売上は？", "失敗した依頼", "内訳を", "続きを", "もう一つ"}
-    written = json.loads((folder / history.MARKER).read_text("utf-8"))
-    assert {k: written[k] for k in ("backend", "session_id", "turn_count")} == {
-        "backend": "claude",
-        "session_id": "sess-1",
-        "turn_count": 5,
-    }
-    known = set(husky_journal.history(project, key)[0])
-    assert history.rebuild_reason(folder, backend="claude", session_id="sess-1", turn_keys=known) is None
-    steps = _husky_report(project)["chat"]
-    rebuild = next(step for step in steps if step["event"] == "history_rebuild")
-    assert rebuild["reason"] == f"local_session_{marker}"
-    assert [step["event"] for step in steps].count("history_prepared") == 1
-    assert "120 億円" not in json.dumps(steps, ensure_ascii=False)
-
-
-def test_husky_keeps_the_session_this_machine_knows(harness, tmp_path):  # noqa: F811
-    project, script, wire = harness
-    key, turns = _husky_conversation(project)
-    folder = tmp_path / "folder"
-    _mark(folder, "sess-old", set(turns))
-    _husky_run(project, key, _two_prompts(wire), folder)
+    key, _ = _husky_conversation(project)
+    _husky_run(project, key, _two_prompts(wire))
 
     assert script.ctx.resume_session_id() == "sess-old"
-    assert not any("120 億円です" in turn for turn in script.turns)
-    assert "history_rebuild" not in [step["event"] for step in _husky_report(project)["chat"]]
+    assert not any("120 億円です" in turn or "これまでの履歴" in turn for turn in script.turns)
+    saved = [t["prompt"] for t in _husky_saved(project, key)]
+    assert set(saved) == {"売上は？", "失敗した依頼", "内訳を", "続きを", "もう一つ"}
+    steps = [step["event"] for step in _husky_report(project)["chat"]]
+    assert "history_rebuild" not in steps and "history_prepared" not in steps
+    assert not list(project.rglob("doggies-session.json"))
 
 
 def test_husky_refuses_an_unreadable_history_before_opening_the_backend(harness, tmp_path):  # noqa: F811
@@ -224,7 +196,7 @@ def test_husky_refuses_an_unreadable_history_before_opening_the_backend(harness,
     key, _ = _husky_conversation(project)
     _break(project / husky_journal.HISTORY_RELDIR / f"{key}.jsonl")
     with pytest.raises(click.ClickException, match="読めない"):
-        _husky_run(project, key, _commands({"type": "close"}), tmp_path / "folder")
+        _husky_run(project, key, _commands({"type": "close"}))
     assert script.opened == 0 and script.turns == []
     record = husky_journal.read_chat_record(project, key)
     assert record is not None and record["session_id"] == "sess-old"
@@ -243,7 +215,7 @@ def test_husky_refuses_a_torn_history_before_the_provider_and_it_can_still_be_fo
     path = project / husky_journal.HISTORY_RELDIR / f"{key}.jsonl"
     torn = _tear(path)
     with pytest.raises(click.ClickException, match="途中で切れている"):
-        _husky_run(project, key, _commands({"type": "prompt", "text": "続きを"}, {"type": "close"}), tmp_path / "f")
+        _husky_run(project, key, _commands({"type": "prompt", "text": "続きを"}, {"type": "close"}))
     assert script.opened == 0 and script.turns == [] and path.read_bytes() == torn
     refused = next(step for step in _husky_report(project)["chat"] if step["event"] == "history_rebuild_refused")
     assert refused["reason"] == history.HISTORY_TAIL_INCOMPLETE
@@ -257,18 +229,64 @@ def test_husky_over_the_limit_is_not_sent(harness, tmp_path, monkeypatch):  # no
     project, script, wire = harness
     monkeypatch.setattr(history, "LIMIT_BYTES", 100)
     key, _ = _husky_conversation(project)
+    # 履歴を添えるのは、記録にセッションの無い会話（分岐した直後）だけ
+    husky_journal.write_chat_record(
+        project, chat_key=key, session_id=None, title="元", backend="claude", client_id=CLIENT
+    )
     with pytest.raises(SystemExit):
         _husky_run(
             project,
             key,
             _commands(wire.seen("ready"), {"type": "prompt", "text": "続きを"}, wire.seen("turn_stopped")),
-            tmp_path / "folder",
         )
     assert script.turns == []
     stopped = wire.events("turn_stopped")[0]
     assert stopped["outcome"] == "not_sent" and stopped["reason"] == history.HISTORY_TOO_LONG
     record = husky_journal.read_chat_record(project, key)
-    assert record is not None and record["session_id"] == "sess-old"  # 記録は変えない
+    assert record is not None and record["session_id"] is None  # 記録は変えない
+
+
+@pytest.mark.parametrize("when", ["turn", "open"])
+def test_husky_points_to_a_fork_when_the_provider_lost_the_session(harness, when):  # noqa: F811
+    """AC-2: 接続時・初回送信時に消失が判明したら、元の会話に残さず、wire の error で分岐を案内する（Issue #387）。"""
+    project, script, wire = harness
+    key, _ = _husky_conversation(project)
+    saved = _husky_saved(project, key)
+    lost = ResumeStateMissing(session_id="sess-old")
+    if when == "turn":
+        script.fail_turn = lost
+    else:
+        script.fail_open = lost
+    for attempt in range(2):  # 開き直しても自動では作り直さない
+        with pytest.raises(SystemExit):
+            _husky_run(
+                project, key, _commands({"type": "prompt", "text": "続きを"}, wire.seen("chat_ended", attempt + 1))
+            )
+        error = wire.events("error")[-1]
+        assert error["fork_reason"] == "resume_state_missing" and f"fork-chat --from {key}" in error["message"]
+        assert script.ctx.resume_session_id() == "sess-old"
+        assert not any("これまでの履歴" in turn for turn in script.turns)
+        assert _husky_saved(project, key) == saved  # 依頼は元の会話に残さない
+        steps = _husky_report(project)["chat"]
+        assert next(s for s in steps if s["event"] == "chat_fork_required")["fork_reason"] == "resume_state_missing"
+    ended = wire.events("turn_stopped" if when == "turn" else "turn_rejected")
+    assert ended and all((e.get("outcome") or e.get("stop_result")) == "not_sent" for e in ended)
+    assert len(script.turns) == (2 if when == "turn" else 0)
+
+
+def test_husky_does_not_treat_other_failures_as_a_lost_session(harness):  # noqa: F811
+    """AC-2: 通信・認証・上限などの失敗は消失扱いせず、分岐を案内しない。"""
+    project, script, wire = harness
+    key, _ = _husky_conversation(project)
+    script.fail_turn = RuntimeError("provider down")
+    with pytest.raises(SystemExit):
+        _husky_run(
+            project,
+            key,
+            _commands(wire.seen("ready"), {"type": "prompt", "text": "続きを"}, wire.seen("chat_ended")),
+        )
+    assert "fork_reason" not in wire.events("error")[-1]
+    assert "chat_fork_required" not in [s["event"] for s in _husky_report(project)["chat"]]
 
 
 # --- Doberman ---------------------------------------------------------------------------------------
@@ -280,65 +298,35 @@ def _last_run(project: Path) -> Path:
 
 
 @pytest.mark.asyncio
-async def test_doberman_reuses_the_local_session_and_rebuilds_without_it(tmp_path, monkeypatch, finished):
-    project, folder = tmp_path / "project", tmp_path / "folder"
+async def test_doberman_resumes_the_recorded_session_without_adding_the_history(tmp_path, monkeypatch):
+    """AC-1: 開き直しても記録のセッションで再開し、過去の発言を添えない。端末内の目印は作らない（Issue #387）。"""
+    project = tmp_path / "project"
     project.mkdir()
-    folder.mkdir()
     key = sk()
-    be = _install_fakes(monkeypatch, backend=Backend())
-    await doberman_chat.run(
-        project, key, backend_name="claude", commands=commands(prompt("売上は？")), conversation_folder=folder
-    )
-    marker = json.loads((folder / history.MARKER).read_text("utf-8"))
-    assert marker["session_id"] == "provider-id"
+    _install_fakes(monkeypatch, backend=Backend())
+    await doberman_chat.run(project, key, backend_name="claude", commands=commands(prompt("売上は？")))
 
-    # 同じ端末: 目印が合うのでセッションで続け、履歴は添えない
     be = _install_fakes(monkeypatch, backend=Backend())
-    await doberman_chat.run(
-        project, key, backend_name="claude", commands=commands(prompt("次は？")), conversation_folder=folder
-    )
+    await doberman_chat.run(project, key, backend_name="claude", commands=commands(prompt("次は？")))
     assert be.ctx is not None and be.ctx.resume_session_id() == "provider-id"
-    assert "これまでの履歴" not in be.prompts[0]
-
-    # 片付け・別の端末: 目印が無いので履歴から再構築する
-    (folder / history.MARKER).unlink()
-    be = _install_fakes(monkeypatch, backend=Backend())
-    await doberman_chat.run(
-        project,
-        key,
-        backend_name="claude",
-        commands=commands(prompt("続きを"), finished(3), prompt("もう一つ")),
-        conversation_folder=folder,
-    )
-    assert be.ctx is not None and be.ctx.resume_session_id() is None
-    first, second = be.prompts
-    # 同じ秒のターンは記録の並びが決まらないので、2 件とも 1 回ずつ入っていることだけを見る
-    assert "利用者\n売上は？" in first and "利用者\n次は？" in first and "## 3." not in first
-    assert "これまでの履歴" not in second
-    assert {t["prompt"] for t in doberman_journal.turns_of(project, key)} == {
-        "売上は？",
-        "次は？",
-        "続きを",
-        "もう一つ",
-    }
-    events = {e["event"]: e for e in doberman_doctor.inspect_run(project, _last_run(project))["events"]}
-    assert events["history_rebuild"]["reason"] == history.LOCAL_SESSION_MISSING
-    assert events["history_rebuild"]["turn_count"] == 2
-    assert "history_prepared" in events
+    assert "これまでの履歴" not in be.prompts[0] and "売上は？" not in be.prompts[0]
+    assert {t["prompt"] for t in doberman_journal.turns_of(project, key)} == {"売上は？", "次は？"}
+    events = {e["event"] for e in doberman_doctor.inspect_run(project, _last_run(project))["events"]}
+    assert "history_rebuild" not in events and "history_prepared" not in events
+    assert not list(tmp_path.rglob("doggies-session.json"))
 
 
 @pytest.mark.asyncio
 async def test_doberman_refuses_an_unreadable_history(tmp_path, monkeypatch):
-    project, folder = tmp_path / "project", tmp_path / "folder"
+    project = tmp_path / "project"
     project.mkdir()
-    folder.mkdir()
     key = sk()
     _install_fakes(monkeypatch, backend=Backend())
     await doberman_chat.run(project, key, backend_name="claude", commands=commands(prompt("売上は？")))
     _break(project / doberman_journal.HISTORY_RELDIR / f"{key}.jsonl")
     be = _install_fakes(monkeypatch, backend=Backend())
     with pytest.raises(click.ClickException, match="読めない"):
-        await doberman_chat.run(project, key, backend_name="claude", commands=commands(), conversation_folder=folder)
+        await doberman_chat.run(project, key, backend_name="claude", commands=commands())
     assert be.prompts == []
     refused = next(
         e
@@ -377,15 +365,13 @@ async def test_doberman_refuses_a_torn_history_before_the_provider_and_it_can_st
 
 
 def test_husky_rebuilt_untitled_conversation_stays_untitled(harness, tmp_path, title_model):  # noqa: F811
-    """再構築した既存の会話は新規ではないので、最初の依頼から題名を付けない（#174）。"""
+    """履歴を添えて始めた既存の会話（分岐した直後）は新規ではないので、最初の依頼から題名を付けない（#174）。"""
     project, script, wire = harness
     key, _ = _husky_conversation(project)
     husky_journal.write_chat_record(
-        project, chat_key=key, session_id="sess-old", title=None, backend="claude", client_id=CLIENT
+        project, chat_key=key, session_id=None, title=None, backend="claude", client_id=CLIENT
     )
-    folder = tmp_path / "folder"
-    folder.mkdir()
-    _husky_run(project, key, _two_prompts(wire), folder)
+    _husky_run(project, key, _two_prompts(wire))
 
     assert "120 億円です" in script.turns[0]
     assert title_model.calls == []
@@ -401,43 +387,33 @@ class _MissingSession(Backend):
         raise ResumeStateMissing(session_id="provider-id")
 
 
-@pytest.mark.asyncio
-async def test_doberman_forgets_a_session_the_provider_lost_and_rebuilds_next_time(tmp_path, monkeypatch):
-    """目印が合っていても Provider がセッションを見つけられなければ、送り直さずに止め、目印を消す。
+def _fork_required(project: Path) -> dict:
+    events = doberman_doctor.inspect_run(project, _last_run(project))["events"]
+    return next(e for e in events if e["event"] == "chat_fork_required")
 
-    次に開くと履歴から一度だけ再構築する。目印を書き直さないので、同じ失敗を繰り返さない。
+
+@pytest.mark.asyncio
+async def test_doberman_points_to_a_fork_when_the_provider_lost_the_session(tmp_path, monkeypatch):
+    """AC-2: Provider がセッションを見つけられなければ、送り直さずに止めて分岐を案内する（Issue #387）。
+
+    消失が判明した依頼は元の会話に残さない。開き直しても記録のセッションで再開を試し、自動では作り直さない。
     """
-    project, folder = tmp_path / "project", tmp_path / "folder"
+    project = tmp_path / "project"
     project.mkdir()
-    folder.mkdir()
     key = sk()
     _install_fakes(monkeypatch, backend=Backend())
-    await doberman_chat.run(
-        project, key, backend_name="claude", commands=commands(prompt("売上は？")), conversation_folder=folder
-    )
-    assert (folder / history.MARKER).exists()
+    await doberman_chat.run(project, key, backend_name="claude", commands=commands(prompt("売上は？")))
+    saved = doberman_journal.turns_of(project, key)
 
-    lost = _install_fakes(monkeypatch, backend=_MissingSession())
-    with pytest.raises(click.ClickException, match="これまでの発言から続き"):
-        await doberman_chat.run(
-            project, key, backend_name="claude", commands=commands(prompt("次は？")), conversation_folder=folder
-        )
-    assert len(lost.prompts) == 1  # 1 回だけ渡し、送り直さない
-    assert not (folder / history.MARKER).exists()
-    forgotten = next(
-        e
-        for e in doberman_doctor.inspect_run(project, _last_run(project))["events"]
-        if e["event"] == "local_session_forgotten"
-    )
-    assert forgotten["reason"] == "resume_state_missing"
-
-    be = _install_fakes(monkeypatch, backend=Backend())
-    await doberman_chat.run(
-        project, key, backend_name="claude", commands=commands(prompt("続きを")), conversation_folder=folder
-    )
-    assert be.ctx is not None and be.ctx.resume_session_id() is None
-    assert "利用者\n売上は？" in be.prompts[0]
-    assert (folder / history.MARKER).exists()
+    for attempt in range(2):
+        lost = _install_fakes(monkeypatch, backend=_MissingSession())
+        with pytest.raises(history.ForkRequired, match=f"doberman fork-chat --from {key}") as caught:
+            await doberman_chat.run(project, key, backend_name="claude", commands=commands(prompt("次は？")))
+        assert caught.value.wire_payload == {"fork_reason": "resume_state_missing"}
+        assert lost.ctx is not None and lost.ctx.resume_session_id() == "provider-id"
+        assert len(lost.prompts) == 1 and "これまでの履歴" not in lost.prompts[0]  # 履歴は添えず、送り直さない
+        assert doberman_journal.turns_of(project, key) == saved, attempt  # 依頼は元の会話に残さない
+        assert _fork_required(project)["fork_reason"] == "resume_state_missing"
 
 
 class _MissingOnOpen(Backend):
@@ -449,30 +425,18 @@ class _MissingOnOpen(Backend):
 
 
 @pytest.mark.asyncio
-async def test_doberman_forgets_a_session_lost_before_the_first_turn(tmp_path, monkeypatch):
-    project, folder = tmp_path / "project", tmp_path / "folder"
+async def test_doberman_points_to_a_fork_when_the_session_is_lost_on_open(tmp_path, monkeypatch):
+    project = tmp_path / "project"
     project.mkdir()
-    folder.mkdir()
     key = sk()
     _install_fakes(monkeypatch, backend=Backend())
-    await doberman_chat.run(
-        project, key, backend_name="claude", commands=commands(prompt("売上は？")), conversation_folder=folder
-    )
+    await doberman_chat.run(project, key, backend_name="claude", commands=commands(prompt("売上は？")))
     lost = _install_fakes(monkeypatch, backend=_MissingOnOpen())
-    with pytest.raises(click.ClickException, match="これまでの発言から続き"):
-        await doberman_chat.run(
-            project, key, backend_name="claude", commands=commands(prompt("次は？")), conversation_folder=folder
-        )
-    assert lost.prompts == [] and not (folder / history.MARKER).exists()
-    events = [e["event"] for e in doberman_doctor.inspect_run(project, _last_run(project))["events"]]
-    assert events.count("local_session_forgotten") == 1
-
-    be = _install_fakes(monkeypatch, backend=Backend())
-    await doberman_chat.run(
-        project, key, backend_name="claude", commands=commands(prompt("続きを")), conversation_folder=folder
-    )
-    assert be.ctx is not None and be.ctx.resume_session_id() is None
-    assert "利用者\n売上は？" in be.prompts[0] and "次は？" not in be.prompts[0]
+    with pytest.raises(history.ForkRequired, match="続きが見つからなかった") as caught:
+        await doberman_chat.run(project, key, backend_name="claude", commands=commands(prompt("次は？")))
+    assert caught.value.fork_reason == "resume_state_missing"
+    assert lost.prompts == [] and [t["prompt"] for t in doberman_journal.turns_of(project, key)] == ["売上は？"]
+    assert _fork_required(project).get("turn_key") is None  # 依頼を受ける前に判明した
 
 
 # --- 会話の作成元（Issue #383） ----------------------------------------------------------------------
@@ -537,7 +501,6 @@ def test_husky_records_the_origin_only_on_new_conversations(harness, tmp_path): 
             plugin_report=None,
             binds=None,
             commands=_two_prompts(wire),
-            conversation_folder=tmp_path / "folder",
             client_id=CLIENT,
         )
     )
@@ -552,7 +515,7 @@ def test_husky_records_the_origin_only_on_new_conversations(harness, tmp_path): 
     old, _ = _husky_conversation(project, client_id=None)
     before = husky_journal.read_chat_record(project, old)
     with pytest.raises(click.ClickException, match=f"fork-chat --from {old}"):
-        _husky_run(project, old, _commands({"type": "close"}), tmp_path / "old")
+        _husky_run(project, old, _commands({"type": "close"}))
     assert husky_journal.read_chat_record(project, old) == before
     steps = _husky_report(project)["chat"]
     origin = _origin(steps)
@@ -615,7 +578,7 @@ def test_fork_reason(record, client, backend, expected):
     assert history.fork_reason(record, client=client, backend=backend) == expected
 
 
-def _husky_open(project: Path, key: str, wire, folder: Path, text: str, done: int) -> None:
+def _husky_open(project: Path, key: str, wire, text: str, done: int) -> None:
     asyncio.run(
         husky_chat._chat(
             project,
@@ -630,7 +593,6 @@ def _husky_open(project: Path, key: str, wire, folder: Path, text: str, done: in
                 wire.seen("turn_completed", done),
                 {"type": "close"},
             ),
-            conversation_folder=folder,
             client_id=CLIENT,
         )
     )
@@ -663,7 +625,7 @@ def _husky_fork_failure(project: Path) -> dict:
 
 
 def test_husky_fork_chain_reopens_without_its_ancestors(harness, tmp_path, monkeypatch):  # noqa: F811
-    """AC-5: A→B→C と分岐し、A・B と端末のフォルダを消しても C は欠けも重複もなく再構築できる。"""
+    """AC-5: A→B→C と分岐し、各分岐の最初の依頼にだけ履歴を添える。A・B を消しても C は自分のセッションで続く。"""
     project, script, wire = harness
     a, _ = _husky_conversation(project)
     a_before = (husky_journal.read_chat_record(project, a), _husky_saved(project, a))
@@ -677,7 +639,7 @@ def test_husky_fork_chain_reopens_without_its_ancestors(harness, tmp_path, monke
     assert script.opened == 0  # 分岐は LLM を開かない
 
     # 開くのは今の chat --chat-key。確定した発言を話者・順序つきで最初の依頼に 1 度だけ添える。失敗したターンは除く
-    _husky_open(project, b, wire, tmp_path / "b", "B の依頼", 1)
+    _husky_open(project, b, wire, "B の依頼", 1)
     first = script.turns[-1]
     assert first.count("120 億円です") == 1 and "途中で停止した" in first and "失敗した依頼" not in first
     assert script.ctx.resume_session_id() is None
@@ -688,25 +650,24 @@ def test_husky_fork_chain_reopens_without_its_ancestors(harness, tmp_path, monke
     assert (husky_journal.read_chat_record(project, a), _husky_saved(project, a)) == a_before
 
     c = _husky_fork(project, monkeypatch, b)
-    _husky_open(project, c, wire, tmp_path / "c", "C の依頼", 2)
+    _husky_open(project, c, wire, "C の依頼", 2)
     assert script.turns[-1].count("120 億円です") == 1 and script.turns[-1].count("B の依頼") == 1
+
+    c_first = script.turns[-1]
+    # A の発言 → B の依頼 → 今の依頼の順
+    assert c_first.index("売上は？") < c_first.index("内訳を") < c_first.index("B の依頼")
+    assert c_first.index("B の依頼") < c_first.index("# 依頼\nC の依頼")
 
     chat_delete.delete_chat(project, a)
     chat_delete.delete_chat(project, b)
-    folder = tmp_path / "c-again"  # 端末のフォルダも無い
-    folder.mkdir()
-    _husky_open(project, c, wire, folder, "D の依頼", 3)
-    rebuilt = script.turns[-1]
-    for text in ("120 億円です", "途中まで", "B の依頼", "C の依頼"):
-        assert rebuilt.count(text) == 1, text
-    # A の発言 → B・C の依頼 → 今の依頼の順。B と C の依頼は同じ秒に保存されうるので、その 2 つの間の順は問わない
-    a_end = rebuilt.index("内訳を")
-    b_c = [rebuilt.index("B の依頼"), rebuilt.index("C の依頼")]
-    assert rebuilt.index("売上は？") < a_end < min(b_c) and max(b_c) < rebuilt.index("# 依頼\nD の依頼")
+    c_session = husky_journal.read_chat_record(project, c)["session_id"]  # type: ignore[index]
+    _husky_open(project, c, wire, "D の依頼", 3)
+    assert script.ctx.resume_session_id() == c_session  # 以後は通常の再開。履歴は添えない
+    assert "これまでの履歴" not in script.turns[-1] and "120 億円です" not in script.turns[-1]
     steps = _husky_report(project)["chat"]
     origin = _origin(steps)
     assert origin["continuation"] == "resume" and "fork_reason" not in origin
-    assert next(s for s in steps if s["event"] == "history_rebuild")["reason"] == history.LOCAL_SESSION_MISSING
+    assert "history_rebuild" not in [s["event"] for s in steps]
 
 
 @pytest.mark.parametrize(
@@ -885,24 +846,14 @@ async def test_doberman_judges_but_keeps_continuing_and_forks_a_chain(tmp_path, 
     await doberman_chat.run(project, c, backend_name="claude", commands=commands(prompt("C の依頼")), client_id=OTHER)
     conversations.delete(project, a)
     conversations.delete(project, b)
-    folder = tmp_path / "c-again"
-    folder.mkdir()
     be = _install_fakes(monkeypatch, backend=Backend())
-    await doberman_chat.run(
-        project,
-        c,
-        backend_name="claude",
-        commands=commands(prompt("D の依頼")),
-        client_id=OTHER,
-        conversation_folder=folder,
-    )
-    rebuilt = be.prompts[0]
-    for text in ("利用者\n売上は？", "利用者\n次は？", "利用者\nB の依頼", "利用者\nC の依頼"):
-        assert rebuilt.count(text) == 1, text
-    assert "D の依頼" in rebuilt
+    await doberman_chat.run(project, c, backend_name="claude", commands=commands(prompt("D の依頼")), client_id=OTHER)
+    # 分岐の最初の依頼の後は通常の再開。元の会話を消しても、履歴は添えない
+    assert be.ctx is not None and be.ctx.resume_session_id() == "provider-id"
+    assert "これまでの履歴" not in be.prompts[0]
     events = {e["event"]: e for e in doberman_doctor.inspect_run(project, _last_run(project))["events"]}
     assert events["chat_origin"]["continuation"] == "resume"
-    assert events["history_rebuild"]["reason"] == history.LOCAL_SESSION_MISSING
+    assert "history_rebuild" not in events
 
 
 def test_doberman_fork_refuses_a_busy_source_and_names_why(tmp_path, monkeypatch):

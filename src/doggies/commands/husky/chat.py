@@ -686,7 +686,6 @@ def _confined_chat_argv(
     bind_resolution: str,
     require_existing: bool = False,
     owner_pid: int,
-    conversation_folder: Path | None = None,
     client_id: str | None = None,
 ) -> list[str]:
     """confined 子として起動する ``husky chat`` の argv。"""
@@ -710,8 +709,6 @@ def _confined_chat_argv(
         argv.append("--require-existing")
     if json_output:
         argv.append("--json")
-    if conversation_folder is not None:
-        argv += ["--conversation-folder", str(conversation_folder)]
     if client_id is not None:
         argv += ["--client-id", client_id]
     return argv
@@ -740,7 +737,6 @@ def run_chat(
     plugin_delivery: str | None = None,
     bind_resolution: str | None = None,
     owner_pid: int | None = None,
-    conversation_folder: str | None = None,
     client_id: str | None = None,
 ) -> None:
     """``husky chat`` のエントリ。host は preflight → 檻へ再実行、子は会話を 1 本回して終わる。"""
@@ -773,8 +769,6 @@ def run_chat(
     ensure_office_shims()
     # 檻の一時領域は会話ごと（D3）。Claude の記録はこの会話のものだけが同居する。
     conversation_id = chat_delete.conversation_id(dir_path, key)
-    # 檻が会話に使うフォルダ（Issue #371）。子はここに続きに使えるセッションの目印を置く。
-    folder = None if confinement.is_confined() else confinement.conversation_session_tmp(conversation_id)
     with host_relay(dir_path, conversation_id, bound=tuple(binds.opened), warn=lambda m: _warn(f"{MARK_WARN} {m}")):
         rc = confinement.reexec_confined(
             _confined_chat_argv(
@@ -785,7 +779,6 @@ def run_chat(
                 plugin_delivery=plugin_skills.encode(plugin_report),
                 bind_resolution=bind_consent.encode(binds),
                 owner_pid=owner_pid,
-                conversation_folder=folder,
                 client_id=client,
             ),
             project_dir=dir_path,
@@ -809,7 +802,6 @@ def run_chat(
                 commands=_stdin_commands(),
                 require_existing=require_existing,
                 force=lambda: shutdown.kill_tree(owner_pid),
-                conversation_folder=Path(conversation_folder) if conversation_folder else None,
                 client_id=client,
             )
         )
@@ -831,7 +823,6 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
     commands: AsyncIterator[dict],
     require_existing: bool = False,
     force: Callable = shutdown.unmanaged_force,
-    conversation_folder: Path | None = None,
     client_id: str | None = None,
 ) -> None:
     """檻の子の本体。1 RunLog = 1 会話。鍵を取れなければ ``SessionBusy`` のまま呼び手へ返す。"""
@@ -887,14 +878,12 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                         raise click.ClickException(f"会話の記録を書けません（sessions/{key}.json: {exc}）") from exc
                 # 判定は鍵を取った後の最新の記録で行う。新しい会話は履歴を読みに行かない（#174 AC-1）
                 opening = conversation_history.open_conversation(
-                    conversation_folder,
                     key=key,
-                    backend=backend_name,
                     session_id=record.get("session_id"),
                     load=lambda: state.history(abs_dir, key),
                     log=runlog,
                 )
-                session_id = opening.session_id
+                session_id = record.get("session_id")
                 # Claude の新しい会話は ID を先に決め、最初の依頼の直前に記録してから送る（#2709）
                 id_preallocated = preallocates_session_id(backend_name)
                 new_session_id = _new_session_id() if id_preallocated and not session_id else None
@@ -924,7 +913,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                 )
                 chat.opening = opening
                 chat.origin_client = origin
-                # 再構築した既存の会話は新規ではない。無題のまま続ける（#174）
+                # 履歴を添えて始める既存の会話（分岐した直後）は新規ではない。無題のまま続ける（#174）
                 chat.titles_on_first_prompt = chat.titles_on_first_prompt and opening.history is None
                 if json_output:
                     write_jsonl_line(sys.stdout, stream_started_envelope(runlog_dir=str(runlog.dir)))
@@ -980,8 +969,9 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     # SDK の ``close()`` は 5 秒待ちが起きうる（AC-6 で回数を測る）。
                     runlog.event_sync("backend_closed", stage=STAGE, seconds=round(time.monotonic() - closing_at, 3))
                 except Exception as exc:  # noqa: BLE001 — 失敗種別を問わず wire に error を流して終える
-                    lost = chat.forget_lost_session(exc)
-                    message = conversation_history.LOST_SESSION_MESSAGE if lost else chat.user_error_message(exc)
+                    # Provider が再開先を見つけられなかった。元の会話には送らず、分岐を案内する（Issue #387）
+                    exc = chat.fork_if_lost(exc, backend=backend_name)
+                    message = chat.user_error_message(exc)
                     chat.finish("error", error=exc, error_message=message)
                     _console.print(f"[red]error: {message}[/]")
                     raise SystemExit(1) from exc

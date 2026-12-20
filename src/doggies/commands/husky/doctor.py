@@ -262,23 +262,23 @@ _CHAT_EVENTS = {
     # ``continuation``: 元のまま続けてよいか（resume / fork）。fork の理由 ``fork_reason`` は origin_absent /
     # client_unavailable / other_client / other_provider。fork なら会話を始めずに止める（wire の error に名前）。
     "chat_origin": ("chat_key", "client_id", "origin_client", "continuation", "fork_reason"),
+    # Provider が再開先のセッションを見つけられず（``resume_state_missing``）、元の会話には送らずに分岐を案内して
+    # 止めた（Issue #387）。消失が判明した依頼は履歴に書かない（not_sent）。開き直しても自動では作り直さない。
+    "chat_fork_required": ("chat_key", "turn_key", "fork_reason"),
     # 会話 ``source_key`` から分岐し、確定した発言をコピーした（``fork-chat``）。
     # 開くと history_rebuild（no_session）。
     "chat_forked": ("chat_key", "source_key"),
     # 分岐しなかった。``reason``: fork_source_missing（元が無い・読めない・削除中）/ history_unreadable /
     # fork_write_failed。書きかけの履歴は消し、新しい会話の記録は作っていない。
     "chat_fork_refused": ("chat_key", "source_key", "reason", "kind"),
-    # 履歴から再構築した（Issue #371）。``reason``: no_session / local_session_missing / local_session_stale。
+    # 分岐した直後の会話（記録にセッションが無く発言がある）で、最初の依頼に履歴を添える（Issue #371・#387）。
+    # ``reason`` は no_session だけ。セッションのある会話は Provider の再開に任せ、履歴を添えない。
     "history_rebuild": ("chat_key", "reason"),
     # 履歴を読めず、会話を始めなかった（Provider は呼んでいない）。``reason`` は history_unreadable（改行済みの行が
     # 壊れている）/ history_tail_incomplete（末尾に書き込みの中断の断片があり、続きを保存できない。Issue #384）。
     "history_rebuild_refused": ("chat_key", "reason"),
     # 新しいセッションの最初の依頼に履歴を添えた。上限超過は ``turn_failed`` の ``history_too_long``。
     "history_prepared": ("turn_key",),
-    # この端末のセッションの目印を書けなかった。次に開くと再構築になる。
-    "local_session_mark_failed": ("turn_key", "kind"),
-    # Provider がこの端末のセッションを見つけられず、目印を消した。次に開くと履歴から再構築する。
-    "local_session_forgotten": ("turn_key", "reason"),
     "preflight_checked": ("check",),
     "preflight_completed": (),
     "backend_opened": (),
