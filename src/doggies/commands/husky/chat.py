@@ -47,6 +47,7 @@ from rich.console import Console
 from doggies.assets import install_user_skills, resolve_project_type, sweep_project_skills
 from doggies.commands import chat_shutdown as shutdown
 from doggies.commands import chat_title
+from doggies.commands import conversation_history
 from doggies.commands.conversation_host import ConversationHost, Turn
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands.tool.plugin_tool import host_relay
@@ -322,11 +323,6 @@ def _entry_failure_message(exc: SessionBusy | MemoryOperationError) -> str:
     raise exc
 
 
-_NOT_RESUMABLE_MESSAGE = (
-    "この会話は再開用の記録が無いため続けられません。本文は読み返せます。続きは新しいチャットで依頼してください。"
-)
-
-
 class ChatRecordError(RuntimeError):
     """会話 ID の記録を守れないので会話を止める（#2709）。``reason`` は RunLog と doctor に出る。"""
 
@@ -539,8 +535,6 @@ class _Chat(ConversationHost):
         # 題名を付けるのは開いた時点で再開 ID も題名も無い新規会話だけ。既存の無題会話は無題のまま（#174）。
         self.titles_on_first_prompt = title is None and session_id is None
         self.title_task: asyncio.Task | None = None
-        # 本文があるのに再開 ID の無い既存の会話。続きを provider へ送らず止める（#174 AC-5）。
-        self.history_without_resume = False
         self.codex_auth = "unknown"
         self.codex_quota_stopped = False
 
@@ -611,9 +605,6 @@ class _Chat(ConversationHost):
         return None
 
     async def prepare_turn(self, turn: Turn, resume: str | None) -> str:
-        if resume is None and self.history_without_resume:
-            # 新しい provider 会話として黙って送らない。送る前に止めるので、画面は下書きを戻せる。
-            raise ChatRecordError(_NOT_RESUMABLE_MESSAGE, reason="chat_not_resumable")
         if resume:
             try:
                 current, _ = resume_journal.head(self.abs_dir, self.key, self.ctx.backend_name, resume)
@@ -683,6 +674,8 @@ class _Chat(ConversationHost):
                     failure_reason=resume_journal.failure_reason(exc),
                 )
                 _warn("会話の引き継ぎ用記録を保存できませんでした。")
+        if persisted and self.session_id:
+            self.remember_session(turn, self.ctx.backend_name)
         self._title_from_first_prompt(turn, persisted)
         journal_seconds = round(time.monotonic() - started, 3)
         if not self.json_output and outcome != "failed":
@@ -730,6 +723,7 @@ def _confined_chat_argv(
     bind_resolution: str,
     require_existing: bool = False,
     owner_pid: int,
+    conversation_folder: Path | None = None,
 ) -> list[str]:
     """confined 子として起動する ``husky chat`` の argv。"""
     argv = [
@@ -752,6 +746,8 @@ def _confined_chat_argv(
         argv.append("--require-existing")
     if json_output:
         argv.append("--json")
+    if conversation_folder is not None:
+        argv += ["--conversation-folder", str(conversation_folder)]
     return argv
 
 
@@ -778,6 +774,7 @@ def run_chat(
     plugin_delivery: str | None = None,
     bind_resolution: str | None = None,
     owner_pid: int | None = None,
+    conversation_folder: str | None = None,
 ) -> None:
     """``husky chat`` のエントリ。host は preflight → 檻へ再実行、子は会話を 1 本回して終わる。"""
     if json_output:
@@ -806,6 +803,8 @@ def run_chat(
     ensure_office_shims()
     # 檻の一時領域は会話ごと（D3）。Claude の記録はこの会話のものだけが同居する。
     conversation_id = chat_delete.conversation_id(dir_path, key)
+    # 檻が会話に使うフォルダ（Issue #371）。子はここに続きに使えるセッションの目印を置く。
+    folder = None if confinement.is_confined() else confinement.conversation_session_tmp(conversation_id)
     with host_relay(dir_path, conversation_id, bound=tuple(binds.opened), warn=lambda m: _warn(f"{MARK_WARN} {m}")):
         rc = confinement.reexec_confined(
             _confined_chat_argv(
@@ -816,6 +815,7 @@ def run_chat(
                 plugin_delivery=plugin_skills.encode(plugin_report),
                 bind_resolution=bind_consent.encode(binds),
                 owner_pid=owner_pid,
+                conversation_folder=folder,
             ),
             project_dir=dir_path,
             backend_name=backend_name,
@@ -840,6 +840,7 @@ def run_chat(
                 commands=_stdin_commands(),
                 require_existing=require_existing,
                 force=lambda: shutdown.kill_tree(owner_pid),
+                conversation_folder=Path(conversation_folder) if conversation_folder else None,
             )
         )
     except (SessionBusy, MemoryOperationError) as exc:
@@ -847,6 +848,35 @@ def run_chat(
         raise click.ClickException(_entry_failure_message(exc)) from exc
     # 会話は例外なく閉じ、後始末も済んだ。標準入力が開いたままでも 0 で終える（#3298）。
     shutdown.exit_after_close()
+
+
+def _open_history(
+    abs_dir: Path, key: str, record: dict, backend: str, folder: Path | None, runlog: RunLog
+) -> tuple[tuple[conversation_history.SourceTurn, ...] | None, str | None, int]:
+    """この端末のセッションで続けるか、履歴から再構築するか（Issue #371）。返すのは（添える履歴, 再開, ターン数）。
+
+    判定は鍵を取った後の最新の記録で行う。再構築するなら記録のセッションは使わず、新しいセッションを始める。
+    """
+    session_id = record.get("session_id")
+    if not record:
+        return None, None, 0  # 新しい会話。履歴を読みに行かない（#174 AC-1）
+    turn_keys = state.turn_keys(abs_dir, key)
+    reason = conversation_history.rebuild_reason(folder, backend=backend, session_id=session_id, turn_keys=turn_keys)
+    if session_id and reason in (conversation_history.LOCAL_SESSION_MISSING, conversation_history.LOCAL_SESSION_STALE):
+        # stellar:debt(scope) 旧方式の全量保存が残っていれば、従来どおり書き戻して続ける。
+        # upgrade: AC-6 の比較の後、全量保存と一緒にこの分岐を撤去する。
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            if resume_journal.head(abs_dir, key, backend, session_id)[0] is not None:
+                reason = None
+    if reason is None:
+        return None, session_id, len(turn_keys)
+    try:
+        history = state.history_turns(abs_dir, key)
+    except conversation_history.HistoryError as exc:
+        runlog.event_sync("history_rebuild_refused", stage=STAGE, chat_key=key, reason=exc.reason, rebuild=reason)
+        raise click.ClickException(str(exc)) from exc
+    runlog.event_sync("history_rebuild", stage=STAGE, chat_key=key, reason=reason, turn_count=len(history))
+    return history, None, len(turn_keys)
 
 
 async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会話 → 終了理由を 1 本の流れで読めるようにしている
@@ -860,6 +890,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
     commands: AsyncIterator[dict],
     require_existing: bool = False,
     force: Callable = shutdown.unmanaged_force,
+    conversation_folder: Path | None = None,
 ) -> None:
     """檻の子の本体。1 RunLog = 1 会話。鍵を取れなければ ``SessionBusy`` のまま呼び手へ返す。"""
     with RunLog(cwd=abs_dir, dog="husky", run_kind="chat") as runlog:
@@ -906,16 +937,19 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                             "error", stage=STAGE, kind=type(exc).__name__, reason="chat_record_write_failed"
                         )
                         raise click.ClickException(f"会話の記録を書けません（sessions/{key}.json: {exc}）") from exc
+                history, session_id, turn_count = _open_history(
+                    abs_dir, key, record, backend_name, conversation_folder, runlog
+                )
                 # Claude の新しい会話は ID を先に決め、最初の依頼の直前に記録してから送る（#2709）
                 id_preallocated = preallocates_session_id(backend_name)
-                new_session_id = _new_session_id() if id_preallocated and not record.get("session_id") else None
+                new_session_id = _new_session_id() if id_preallocated and not session_id else None
                 spec = _with_plugin_skills(runlog, plugin_report, backend_name=backend_name)
                 binds = binds if binds is not None else bind_consent.decode(None, project_dir=abs_dir)
                 ctx = _ChatStageContext(
                     cwd=abs_dir,
                     spec=spec,
                     backend_name=backend_name,
-                    resume_session_id=record.get("session_id"),
+                    resume_session_id=session_id,
                     opened_dirs=tuple(binds.opened),
                     chat_key=key,
                     new_session_id=new_session_id,
@@ -929,15 +963,11 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     runlog=runlog,
                     spec=spec,
                     ctx=ctx,
-                    session_id=record.get("session_id"),
+                    session_id=session_id,
                     title=record.get("title"),
                     force=force,
                 )
-                # 判定は鍵を取った後の最新の記録で行う。画面が一覧を読んだ後に再開 ID が消えても送らない。
-                if record and not record.get("session_id"):
-                    chat.history_without_resume = any(
-                        entry["chat_key"] == key for entry in state.turn_index(abs_dir).values()
-                    )
+                chat.history, chat.folder, chat.turn_count = history, conversation_folder, turn_count
                 if json_output:
                     write_jsonl_line(sys.stdout, stream_started_envelope(runlog_dir=str(runlog.dir)))
                 else:
@@ -952,7 +982,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     chat_key=key,
                     resumed=chat.session_id is not None,
                     titled=chat.title is not None,
-                    history_without_resume=chat.history_without_resume,
+                    rebuilt=history is not None,
                 )
                 _record_binds(runlog, binds, backend_name=backend_name)
                 preflight_started = time.monotonic()

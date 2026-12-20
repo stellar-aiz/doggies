@@ -33,6 +33,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
+from doggies.commands.conversation_history import HISTORY_UNREADABLE, HistoryError, SourceTurn
 from doggies.commands.husky.chat_lock import SessionLockError, pinned_directory, validate_chat_key
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
 
@@ -390,6 +391,39 @@ def _read_turn(project_dir: Path, name: str) -> dict | None:
     if turn.get("run_id") != Path(name).stem or not fields_ok:
         raise ValueError("invalid_turn_record")
     return turn
+
+
+def turn_keys(project_dir: Path, chat_key: str) -> set[str]:
+    """その会話の保存済みのターン（成否を問わない）。続きに使うセッションの目印と比べる（Issue #371）。"""
+    return {key for key, entry in turn_index(project_dir).items() if entry["chat_key"] == chat_key}
+
+
+def history_turns(project_dir: Path, chat_key: str) -> tuple[SourceTurn, ...]:
+    """その会話の確定したターン（古い順）。表示用と違い、読めないターンを飛ばさない（Issue #371）。
+
+    どの会話のものか分からない読めないターンが 1 件でもあれば止める（この会話の欠落かもしれない）。
+    失敗したターン（応答が空で停止でもない）は除き、停止したターンは途中の応答として渡す。
+    """
+    turns = []
+    for name in turn_names(project_dir):
+        try:
+            turn = _read_turn(project_dir, name)
+        except (OSError, ValueError, RuntimeError) as exc:
+            diagnostic(HISTORY_UNREADABLE, chat_key=chat_key, turn_key=Path(name).stem, error_type=type(exc).__name__)
+            raise HistoryError(HISTORY_UNREADABLE) from exc
+        if turn is not None and turn["session_key"] == chat_key:
+            turns.append(turn)
+    turns.sort(key=lambda turn: (turn["at"], turn["run_id"]))
+    return tuple(
+        SourceTurn(
+            key=turn["run_id"],
+            prompt=turn.get("display_prompt") or turn["prompt"],
+            reply=turn["reply"],
+            stopped=bool(turn.get("stopped")),
+        )
+        for turn in turns
+        if turn["reply"] or turn.get("stopped")
+    )
 
 
 def _try_read_turn(project_dir: Path, turn_key: str, *, chat_key: str | None = None) -> dict | None:

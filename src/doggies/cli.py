@@ -1564,6 +1564,7 @@ def _doberman_chat_options(command):
         (
             _EFFORT_OPTION,
             click.option("--owner-pid", type=int, default=None, hidden=True),
+            click.option("--conversation-folder", default=None, hidden=True),
             click.option("--close-on-eof", is_flag=True, help="Close when the Desktop driver disconnects."),
             click.argument("dir", default="."),
             click.option(
@@ -1588,6 +1589,7 @@ def _doberman_chat(
     json_output: bool,
     owner_pid: int | None,
     close_on_eof: bool,
+    conversation_folder: str | None = None,
 ) -> None:
     from doggies.commands.doberman.chat import run_interactive, run_chat
 
@@ -1603,6 +1605,7 @@ def _doberman_chat(
         json_output=json_output,
         owner_pid=owner_pid,
         close_on_eof=close_on_eof,
+        conversation_folder=conversation_folder,
     )
 
 
@@ -1615,6 +1618,7 @@ def doberman_chat(
     backend_name: str | None,
     json_output: bool,
     owner_pid: int | None,
+    conversation_folder: str | None,
     close_on_eof: bool,
 ) -> None:
     """Dobermanと会話する。端末では会話の画面を開き、--jsonではJSON Linesでやり取りする。
@@ -1627,7 +1631,9 @@ def doberman_chat(
     stdin の prompt/stop/close の JSON の行を読む（desktop が起動する口）。host が confined 子へ渡す
     ``--owner-pid`` が付いた呼び出しは画面を開かない。
     """
-    _doberman_chat(dir, chat_key, require_existing, backend_name, json_output, owner_pid, close_on_eof)
+    _doberman_chat(
+        dir, chat_key, require_existing, backend_name, json_output, owner_pid, close_on_eof, conversation_folder
+    )
 
 
 @doberman.command("index")
@@ -2152,6 +2158,7 @@ def _stdio_is_tty() -> bool:
 @click.option("--plugin-delivery", default=None, hidden=True)
 @click.option("--bind-resolution", default=None, hidden=True)
 @click.option("--owner-pid", type=int, default=None, hidden=True)
+@click.option("--conversation-folder", default=None, hidden=True)
 def husky_chat(
     dir: str,
     chat_key: str | None,
@@ -2161,6 +2168,7 @@ def husky_chat(
     plugin_delivery: str | None,
     bind_resolution: str | None,
     owner_pid: int | None,
+    conversation_folder: str | None,
 ) -> None:
     """Huskyと会話する。端末では会話の画面を開き、--jsonではJSON Linesでやり取りする。
 
@@ -2192,6 +2200,7 @@ def husky_chat(
         plugin_delivery=plugin_delivery,
         bind_resolution=bind_resolution,
         owner_pid=owner_pid,
+        conversation_folder=conversation_folder,
     )
 
 

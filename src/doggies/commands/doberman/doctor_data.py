@@ -340,6 +340,13 @@ VOCABULARY["data_bury_completed"] = (
 VOCABULARY["maintenance_seed_planned"] = (("target", "outcome"), (), (), False)
 VOCABULARY["maintenance_seeded"] = (("target", "sha256"), (), (), False)
 VOCABULARY["maintenance_seed_skipped"] = (("target", "reason"), (), (), False)
+# 履歴から再構築した会話（Issue #371）。reason は no_session / local_session_missing / local_session_stale。
+# 再構築できなかったら history_rebuild_refused（reason は history_unreadable、rebuild は再構築しようとした理由）。
+# 上限超過は turn_failed の history_too_long。目印を書けなければ次に開くと再構築になる。
+VOCABULARY["history_rebuild"] = (("chat_key", "reason"), ("turn_count",), (), False)
+VOCABULARY["history_rebuild_refused"] = (("chat_key", "reason", "rebuild"), (), (), True)
+VOCABULARY["history_prepared"] = (("turn_key",), ("turn_count", "input_bytes", "limit_bytes"), (), False)
+VOCABULARY["local_session_mark_failed"] = (("turn_key", "kind"), (), (), False)
 #: 整理ルールの置き場と、会話で読んだ資料は project からの相対パスのまま写す（``doctor._RELATIVE_PATHS`` に足す）。
 RELATIVE_PATHS: dict[str, tuple[str, tuple[str, ...]]] = {
     event: ("", ("path",))

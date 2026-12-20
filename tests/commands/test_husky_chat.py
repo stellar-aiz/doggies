@@ -1028,6 +1028,7 @@ class TestEntry:
             "json_output": True,
             "plugin_delivery": None,
             "bind_resolution": None,
+            "conversation_folder": None,
             "require_existing": False,
         }
 
@@ -1907,8 +1908,8 @@ def test_list_chats_text_output_labels_untitled_chats_without_reading_the_body(t
     assert state.UNTITLED_CHAT in out and "本文の先頭" not in out
 
 
-def test_chat_with_history_but_no_resume_id_is_not_sent_to_the_provider(harness):
-    """#174 AC-5: 一覧の後に記録の再開 ID だけが消えても、鍵を取った後の最新の記録で判定し、送らずに止める。"""
+def test_chat_with_history_but_no_resume_id_is_rebuilt_from_the_history(harness):
+    """Issue #371: 記録に再開 ID が無くても本文があれば、確定した発言を最初の依頼にだけ添えて続ける。"""
     project, script, wire = harness
     key = state.new_chat_key()
     write_chat_record(project, chat_key=key, session_id=None, title="保存済み")
@@ -1921,18 +1922,30 @@ def test_chat_with_history_but_no_resume_id_is_not_sent_to_the_provider(harness)
         session_id=None,
         resume_session_id=None,
     )
-    with pytest.raises(SystemExit):
-        _run(project, key, _commands(wire.seen("ready"), {"type": "prompt", "text": "続きを"}, wire.seen("chat_ended")))
+    _run(
+        project,
+        key,
+        _commands(
+            wire.seen("ready"),
+            {"type": "prompt", "text": "続きを"},
+            wire.seen("turn_completed", 1),
+            {"type": "prompt", "text": "もう一つ"},
+            wire.seen("turn_completed", 2),
+            {"type": "close"},
+        ),
+    )
 
-    assert script.turns == []
-    stopped = wire.events("turn_stopped")
-    assert [(e["outcome"], e["reason"], e["sent"]) for e in stopped] == [("not_sent", "chat_not_resumable", False)]
-    assert "再開用の記録が無いため続けられません" in wire.events("error")[0]["message"]
+    first, second = script.turns
+    assert "## 1. 利用者\n前の依頼" in first and "## 1. アシスタント\n前の答え" in first
+    assert "前の答え" not in second
     record = read_chat_record(project, key)
-    assert record is not None and record["session_id"] is None and record["title"] == "保存済み"
-    assert [t["prompt"] for t in state.chat_turn_records(project, key)] == ["前の依頼"]
-    opened = next(e for e in _chat_events(project) if e["event"] == "chat_opened")
-    assert opened["payload"]["history_without_resume"] is True
+    assert record is not None and record["session_id"] == "sess-1" and record["title"] == "保存済み"
+    assert {t["prompt"] for t in state.chat_turn_records(project, key)} == {"前の依頼", "続きを", "もう一つ"}
+    events = _chat_events(project)
+    opened = next(e for e in events if e["event"] == "chat_opened")
+    assert opened["payload"]["rebuilt"] is True
+    rebuild = next(e for e in events if e["event"] == "history_rebuild")
+    assert rebuild["payload"]["reason"] == "no_session" and rebuild["payload"]["turn_count"] == 1
 
 
 def test_new_empty_chat_record_without_resume_id_still_sends(harness):

@@ -13,9 +13,11 @@ import sys
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from uuid import uuid4
 
 from doggies.commands.turn_control import BeforeSendStopped, TurnControl
+from doggies.commands import conversation_history
 from doggies.commands import chat_shutdown as shutdown
 from doggies.domain.common.ports import EVENT_PROMPT_SENT, EVENT_SESSION_ID, StageBackend
 from doggies.domain.common.telemetry import record_turn_metrics
@@ -85,6 +87,12 @@ class ConversationHost:
         self.background: set[asyncio.Task] = set()
         self.loop = asyncio.get_running_loop()
         self.max_duration_seconds = max_duration_seconds
+        # 履歴から再構築する会話（Issue #371）。新しいセッションの最初の依頼にだけ確定した発言を添える。
+        self.history: tuple[conversation_history.SourceTurn, ...] | None = None
+        # この端末の会話用フォルダ。続きに使えるセッションの目印を置く。檻の外では ``None``。
+        self.folder: Path | None = None
+        # 保存済みのターンの数。目印に残し、別の端末で会話が進んだかを見分ける。開くときに各犬が入れる。
+        self.turn_count = 0
 
         def force_with_log() -> None:
             self.log.event_sync("shutdown_forced", stage="chat-host", reason="cleanup_deadline")
@@ -305,6 +313,27 @@ class ConversationHost:
     def after_result(self, turn: Turn, outcome: str) -> None:
         pass
 
+    def remember_session(self, turn: Turn, backend: str) -> None:
+        """保存したターンまでをこの端末のセッションが知っている、と目印に残す（Issue #371）。"""
+        try:
+            self.turn_count += 1
+            conversation_history.remember(
+                self.folder,
+                backend=backend,
+                session_id=self.session_id,
+                last_turn_key=turn.key,
+                turn_count=self.turn_count,
+            )
+        except OSError as exc:
+            # 書けなければ次に開いたとき履歴から再構築するだけ。理由は名前で残す。
+            self.log.event_sync(
+                "local_session_mark_failed",
+                stage="chat-host",
+                chat_key=self.key,
+                turn_key=turn.key,
+                kind=type(exc).__name__,
+            )
+
     def mismatch_error(self, response_id: str) -> BaseException:
         return ValueError(f"session_id_mismatch:{self.session_id}:{response_id}")
 
@@ -325,6 +354,17 @@ class ConversationHost:
             if isinstance(prompt, LocalReply):
                 outcome, text = "completed", prompt.text
                 return
+            if resume is None and self.history:
+                prompt = conversation_history.prepend(self.history, prompt)
+                self.log.event_sync(
+                    "history_prepared",
+                    stage="chat-host",
+                    chat_key=self.key,
+                    turn_key=turn.key,
+                    turn_count=len(self.history),
+                    input_bytes=len(prompt.encode("utf-8")),
+                    limit_bytes=conversation_history.LIMIT_BYTES,
+                )
             turn.control.check()
             if callable(backend):
                 backend = await backend()

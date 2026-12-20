@@ -1,0 +1,292 @@
+"""発言履歴から会話を続ける（Issue #371）。
+
+会話の正本は案件内の発言履歴で、Provider のセッションはこの端末のキャッシュ。会話用フォルダの目印が記録と
+最後のターンに合えばそのセッションで続け、合わなければ（無い・古い）確定した発言を最初の依頼にだけ添えて
+新しいセッションを始める。読めない履歴・長すぎる履歴では送らない。実 LLM は fake backend に置き換える。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime
+from pathlib import Path
+
+import click
+import pytest
+
+from doggies.commands import conversation_history as history
+from doggies.commands.doberman import chat as doberman_chat
+from doggies.commands.doberman import doctor as doberman_doctor
+from doggies.commands.doberman import journal as doberman_journal
+from doggies.commands.husky import chat as husky_chat
+from doggies.commands.husky import doctor as husky_doctor
+from doggies.commands.husky import journal as husky_journal
+from doggies.commands.husky import resume_journal
+from tests.commands.doberman_helpers import _install_fakes
+from tests.commands.test_doberman_chat import Backend, commands, prompt, sk
+from tests.commands.test_husky_chat import _commands, harness, title_model  # noqa: F401 — pytest fixtures
+
+# --- 共通の判定と組み立て ---------------------------------------------------------------------------
+
+
+def _mark(folder: Path, **value: object) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / history.MARKER).write_text(json.dumps(value), encoding="utf-8")
+
+
+def test_reason_follows_the_marker(tmp_path):
+    folder = tmp_path / "folder"
+    keys = {"tk1-1", "tk1-2"}
+    args = {"backend": "claude", "session_id": "s1", "turn_keys": keys}
+    assert history.rebuild_reason(folder, backend="claude", session_id=None, turn_keys=set()) is None
+    assert history.rebuild_reason(folder, backend="claude", session_id=None, turn_keys=keys) == "no_session"
+    assert history.rebuild_reason(None, **args) is None  # 檻の外は記録のセッションで続ける
+    assert history.rebuild_reason(folder, **args) == history.LOCAL_SESSION_MISSING
+    _mark(folder, backend="claude", session_id="s1", last_turn_key="tk1-1", turn_count=1)
+    assert history.rebuild_reason(folder, **args) == history.LOCAL_SESSION_STALE  # 別の端末で 1 ターン進んだ
+    history.remember(folder, backend="claude", session_id="s2", last_turn_key="tk1-2", turn_count=2)
+    assert history.rebuild_reason(folder, **args) == history.LOCAL_SESSION_STALE  # 別の端末のセッション
+    history.remember(folder, backend="claude", session_id="s1", last_turn_key="tk1-2", turn_count=2)
+    assert history.rebuild_reason(folder, **args) is None
+    assert [p.name for p in folder.iterdir()] == [history.MARKER]
+
+
+def test_history_keeps_speakers_order_and_marks_stopped_replies():
+    turns = (
+        history.SourceTurn("tk1-1", "売上は？", "120 億円です"),
+        history.SourceTurn("tk1-2", "内訳を", "途中", True),
+    )
+    text = history.prepend(turns, "# 依頼\n続けて")
+    assert text.index("120 億円") < text.index("途中") < text.index("# 依頼\n続けて")
+    assert "## 1. 利用者\n売上は？" in text and "## 2. アシスタント\n途中" in text
+    assert "途中で停止した" in text and "繰り返さない" in text
+
+
+def test_prepend_refuses_over_the_limit(monkeypatch):
+    monkeypatch.setattr(history, "LIMIT_BYTES", 50)
+    with pytest.raises(history.HistoryError) as caught:
+        history.prepend((history.SourceTurn("tk1-1", "q", "a" * 60),), "依頼")
+    assert caught.value.reason == history.HISTORY_TOO_LONG
+
+
+# --- Husky ------------------------------------------------------------------------------------------
+
+
+def _husky_conversation(project: Path) -> tuple[str, list[str]]:
+    """完了・失敗（応答が空）・停止の 3 ターンを持つ、セッション sess-old の会話。"""
+    key = husky_journal.new_chat_key()
+    husky_journal.write_chat_record(project, chat_key=key, session_id="sess-old", title="元", backend="claude")
+    turns = []
+    for minute, (text, reply, stopped) in enumerate(
+        [("売上は？", "120 億円です", False), ("失敗した依頼", "", False), ("内訳を", "途中まで", True)]
+    ):
+        turn = husky_journal.new_turn_key()
+        husky_journal.write_turn(
+            project,
+            run_id=turn,
+            prompt=text,
+            reply=reply,
+            session_id="sess-old",
+            resume_session_id="sess-old",
+            chat_key=key,
+            stopped=stopped,
+            now=datetime(2026, 12, 1, 10, minute),
+        )
+        turns.append(turn)
+    return key, turns
+
+
+def _husky_run(project: Path, key: str, commands, folder: Path) -> None:
+    asyncio.run(
+        husky_chat._chat(
+            project,
+            key,
+            backend_name="claude",
+            json_output=True,
+            plugin_report=None,
+            binds=None,
+            commands=commands,
+            conversation_folder=folder,
+        )
+    )
+
+
+def _two_prompts(wire):
+    return _commands(
+        wire.seen("ready"),
+        {"type": "prompt", "text": "続きを"},
+        wire.seen("turn_completed", 1),
+        {"type": "prompt", "text": "もう一つ"},
+        wire.seen("turn_completed", 2),
+        {"type": "close"},
+    )
+
+
+def _husky_report(project: Path) -> dict:
+    run = max((project / ".doggies/logs/husky").glob("*-chat*"), key=lambda p: (p.stat().st_mtime_ns, p.name))
+    return husky_doctor.inspect_run(project, run)
+
+
+@pytest.mark.parametrize("marker", ["missing", "stale"])
+def test_husky_rebuilds_from_the_history_once_when_this_machine_has_no_session(harness, tmp_path, marker):  # noqa: F811
+    project, script, wire = harness
+    key, turns = _husky_conversation(project)
+    folder = tmp_path / "folder"
+    folder.mkdir()  # 会話用フォルダは檻が用意する
+    if marker == "stale":  # 別の端末で会話が進んだ
+        _mark(folder, backend="claude", session_id="sess-old", last_turn_key=turns[0], turn_count=1)
+    _husky_run(project, key, _two_prompts(wire), folder)
+
+    assert script.ctx.resume_session_id() is None  # 記録のセッションでは再開しない
+    first, second = script.turns
+    assert "# この会話のこれまでの履歴" in first and "120 億円です" in first and "途中で停止した" in first
+    assert "失敗した依頼" not in first and first.index("途中まで") < first.index("# 依頼\n続きを")
+    assert "120 億円です" not in second
+    record = husky_journal.read_chat_record(project, key)
+    assert record is not None and record["session_id"] == "sess-1"
+    saved = [t["prompt"] for t in husky_journal.chat_turn_records(project, key)]
+    # 保存するのは入力だけ（同じ秒のターンは記録の並びが決まらないので集合で比べる）
+    assert set(saved) == {"売上は？", "失敗した依頼", "内訳を", "続きを", "もう一つ"}
+    written = json.loads((folder / history.MARKER).read_text("utf-8"))
+    assert {k: written[k] for k in ("backend", "session_id", "turn_count")} == {
+        "backend": "claude",
+        "session_id": "sess-1",
+        "turn_count": 5,
+    }
+    assert written["last_turn_key"] in husky_journal.turn_keys(project, key)
+    steps = _husky_report(project)["chat"]
+    rebuild = next(step for step in steps if step["event"] == "history_rebuild")
+    assert rebuild["reason"] == f"local_session_{marker}"
+    assert [step["event"] for step in steps].count("history_prepared") == 1
+    assert "120 億円" not in json.dumps(steps, ensure_ascii=False)
+
+
+def test_husky_keeps_the_session_this_machine_knows(harness, tmp_path):  # noqa: F811
+    project, script, wire = harness
+    key, turns = _husky_conversation(project)
+    folder = tmp_path / "folder"
+    _mark(folder, backend="claude", session_id="sess-old", last_turn_key=turns[-1], turn_count=3)
+    _husky_run(project, key, _two_prompts(wire), folder)
+
+    assert script.ctx.resume_session_id() == "sess-old"
+    assert not any("120 億円です" in turn for turn in script.turns)
+    assert "history_rebuild" not in [step["event"] for step in _husky_report(project)["chat"]]
+
+
+def test_husky_keeps_restoring_a_saved_snapshot_until_it_is_removed(harness, tmp_path, monkeypatch):  # noqa: F811
+    """旧方式の全量保存が残る会話は、目印が無くても従来どおり書き戻して続ける（撤去までの移行）。"""
+    project, script, wire = harness
+    key, _ = _husky_conversation(project)
+    monkeypatch.setattr(resume_journal, "head", lambda *_a: ("digest", None))
+    monkeypatch.setattr(resume_journal, "restore", lambda *_a: "digest")
+    _husky_run(project, key, _two_prompts(wire), tmp_path / "folder")
+
+    assert script.ctx.resume_session_id() == "sess-old"
+    assert not any("120 億円です" in turn for turn in script.turns)
+
+
+def test_husky_refuses_an_unreadable_history_before_opening_the_backend(harness, tmp_path):  # noqa: F811
+    project, script, wire = harness
+    key, _ = _husky_conversation(project)
+    (project / husky_journal.TURNS_RELDIR / f"{husky_journal.new_turn_key()}.json").write_text("{", "utf-8")
+    with pytest.raises(click.ClickException, match="読めない"):
+        _husky_run(project, key, _commands({"type": "close"}), tmp_path / "folder")
+    assert script.opened == 0 and script.turns == []
+    record = husky_journal.read_chat_record(project, key)
+    assert record is not None and record["session_id"] == "sess-old"
+
+
+def test_husky_over_the_limit_is_not_sent(harness, tmp_path, monkeypatch):  # noqa: F811
+    project, script, wire = harness
+    monkeypatch.setattr(history, "LIMIT_BYTES", 100)
+    key, _ = _husky_conversation(project)
+    with pytest.raises(SystemExit):
+        _husky_run(
+            project,
+            key,
+            _commands(wire.seen("ready"), {"type": "prompt", "text": "続きを"}, wire.seen("turn_stopped")),
+            tmp_path / "folder",
+        )
+    assert script.turns == []
+    stopped = wire.events("turn_stopped")[0]
+    assert stopped["outcome"] == "not_sent" and stopped["reason"] == history.HISTORY_TOO_LONG
+    record = husky_journal.read_chat_record(project, key)
+    assert record is not None and record["session_id"] == "sess-old"  # 記録は変えない
+
+
+# --- Doberman ---------------------------------------------------------------------------------------
+
+
+def _last_run(project: Path) -> Path:
+    """同じ秒に開いた会話の RunLog は ``-chat-2`` のように番号が付く。最後に開いた会話のものを返す。"""
+    return max((project / ".doggies/logs/doberman").glob("*-chat*"), key=lambda p: (p.stat().st_mtime_ns, p.name))
+
+
+@pytest.mark.asyncio
+async def test_doberman_reuses_the_local_session_and_rebuilds_without_it(tmp_path, monkeypatch):
+    project, folder = tmp_path / "project", tmp_path / "folder"
+    project.mkdir()
+    folder.mkdir()
+    key = sk()
+    be = _install_fakes(monkeypatch, backend=Backend())
+    await doberman_chat.run(
+        project, key, backend_name="claude", commands=commands(prompt("売上は？")), conversation_folder=folder
+    )
+    marker = json.loads((folder / history.MARKER).read_text("utf-8"))
+    assert marker["session_id"] == "provider-id"
+
+    # 同じ端末: 目印が合うのでセッションで続け、履歴は添えない
+    be = _install_fakes(monkeypatch, backend=Backend())
+    await doberman_chat.run(
+        project, key, backend_name="claude", commands=commands(prompt("次は？")), conversation_folder=folder
+    )
+    assert be.ctx is not None and be.ctx.resume_session_id() == "provider-id"
+    assert "これまでの履歴" not in be.prompts[0]
+
+    # 片付け・別の端末: 目印が無いので履歴から再構築する
+    (folder / history.MARKER).unlink()
+    be = _install_fakes(monkeypatch, backend=Backend())
+    await doberman_chat.run(
+        project,
+        key,
+        backend_name="claude",
+        commands=commands(prompt("続きを"), prompt("もう一つ")),
+        conversation_folder=folder,
+    )
+    assert be.ctx is not None and be.ctx.resume_session_id() is None
+    first, second = be.prompts
+    # 同じ秒のターンは記録の並びが決まらないので、2 件とも 1 回ずつ入っていることだけを見る
+    assert "利用者\n売上は？" in first and "利用者\n次は？" in first and "## 3." not in first
+    assert "これまでの履歴" not in second
+    assert {t["prompt"] for t in doberman_journal.turns_of(project, key)} == {
+        "売上は？",
+        "次は？",
+        "続きを",
+        "もう一つ",
+    }
+    events = {e["event"]: e for e in doberman_doctor.inspect_run(project, _last_run(project))["events"]}
+    assert events["history_rebuild"]["reason"] == history.LOCAL_SESSION_MISSING
+    assert events["history_rebuild"]["turn_count"] == 2
+    assert "history_prepared" in events
+
+
+@pytest.mark.asyncio
+async def test_doberman_refuses_an_unreadable_history(tmp_path, monkeypatch):
+    project, folder = tmp_path / "project", tmp_path / "folder"
+    project.mkdir()
+    folder.mkdir()
+    key = sk()
+    _install_fakes(monkeypatch, backend=Backend())
+    await doberman_chat.run(project, key, backend_name="claude", commands=commands(prompt("売上は？")))
+    (project / doberman_journal.TURNS_RELDIR / "tk1-broken.md").write_text("broken", "utf-8")
+    be = _install_fakes(monkeypatch, backend=Backend())
+    with pytest.raises(click.ClickException, match="読めない"):
+        await doberman_chat.run(project, key, backend_name="claude", commands=commands(), conversation_folder=folder)
+    assert be.prompts == []
+    refused = next(
+        e
+        for e in doberman_doctor.inspect_run(project, _last_run(project))["events"]
+        if e["event"] == "history_rebuild_refused"
+    )
+    assert refused["reason"] == history.HISTORY_UNREADABLE and refused["rebuild"] == history.LOCAL_SESSION_MISSING

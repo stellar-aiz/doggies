@@ -257,6 +257,14 @@ def _inspect_user_stop(records: list[dict]) -> list[dict]:
 _CHAT_STAGE = "chat-host"
 _CHAT_EVENTS = {
     "chat_opened": ("chat_key",),
+    # 履歴から再構築した（Issue #371）。``reason``: no_session / local_session_missing / local_session_stale。
+    "history_rebuild": ("chat_key", "reason"),
+    # 再構築できず送らなかった。``reason`` は history_unreadable、``rebuild`` は再構築しようとした理由。
+    "history_rebuild_refused": ("chat_key", "reason", "rebuild"),
+    # 新しいセッションの最初の依頼に履歴を添えた。上限超過は ``turn_failed`` の ``history_too_long``。
+    "history_prepared": ("turn_key",),
+    # この端末のセッションの目印を書けなかった。次に開くと再構築になる。
+    "local_session_mark_failed": ("turn_key", "kind"),
     "preflight_checked": ("check",),
     "preflight_completed": (),
     "backend_opened": (),
@@ -298,7 +306,7 @@ _ANY_STAGE_FACTS = frozenset(("cli_ask_resolved", "confined_entrypoint", "codex_
 # ``confined_entrypoint`` の ``source`` が ``path``: 子が親と別の実行環境の doggies で動いた（版が違いうる。#3244）。
 CHILD_RUNTIME_DIFFERS = "child_runtime_differs"
 
-_CHAT_FLAGS = ("resumed", "titled", "stopped", "history_persisted", "session_id_present", "confined")
+_CHAT_FLAGS = ("resumed", "rebuilt", "titled", "stopped", "history_persisted", "session_id_present", "confined")
 _CHAT_NUMBERS = (
     "seconds",
     "journal_seconds",
@@ -308,6 +316,9 @@ _CHAT_NUMBERS = (
     "path_chars",
     "path_limit",
     "errno",
+    "turn_count",
+    "input_bytes",
+    "limit_bytes",
 )
 
 
@@ -367,6 +378,8 @@ _RECORD_DIAGNOSTICS = frozenset(
         "chat_record_unreadable",
         "chat_record_invalid_name",
         "chat_turn_unreadable",
+        # 再構築のために読んだ履歴に読めないターンがあった（Issue #371）。
+        "history_unreadable",
         "chat_turn_write_failed",
         # 会話一覧の索引（#173）。``chat_index_ready`` は ``mode``（``initial`` / ``rebuild`` / ``incremental``）と
         # 読み足した・落とした・読めなかったターンの数を持つ。
