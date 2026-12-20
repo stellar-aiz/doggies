@@ -28,6 +28,10 @@ _TABLES = {
 _SCHEMA = {name: f"CREATE TABLE {name}{columns}" for name, columns in _TABLES.items()}
 
 
+_OBJECTS = (
+    "CREATE TABLE _objects(id TEXT PRIMARY KEY NOT NULL, type TEXT NOT NULL, path TEXT NOT NULL, "
+    "properties TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(properties) AND json_type(properties) = 'object'))"
+)
 _WRITER = "CREATE TABLE _writer(device TEXT NOT NULL)"
 _TRACKING = "CREATE TABLE _tracking(name TEXT PRIMARY KEY REFERENCES _catalog ON DELETE CASCADE, state TEXT)"
 
@@ -78,6 +82,8 @@ def _objects(db: sql.Connection) -> dict[str, str]:
     managed = {}
     result = {}
     for kind, name, table, ddl in db.execute("SELECT type, name, tbl_name, sql FROM sqlite_schema"):
+        if name == "_objects" and ddl == _OBJECTS:
+            continue
         if name == "_writer" and ddl == _WRITER:
             continue
         if name == "_tracking" and ddl == _TRACKING:
@@ -343,6 +349,10 @@ def _update(
         db.execute("DELETE FROM _catalog WHERE name=?", (name,))
     _declare_tables(db, catalog, now, source, tracking_state)
     db.execute("DELETE FROM _sources WHERE id NOT IN (SELECT source_id FROM _dependencies)")
+    return _finish(db, owner, now, maintenance)
+
+
+def _finish(db: sql.Connection, owner: str, now: str, maintenance: str | None) -> bytes:
     db.execute("DELETE FROM _meta")
     db.execute("INSERT INTO _meta VALUES (?,1,?,?,?)", (owner, uuid.uuid4().hex, now, maintenance))
     db.commit()
@@ -377,6 +387,7 @@ def prepare_update(
     *,
     device: str,
     takeover: bool = False,
+    objects: Iterator[tuple[str, str, str, str]] | None = None,
 ) -> tuple[bytes, str]:
     """旧版を検査して更新し、単独で開き直して検査を通った新版とその版番号を返す。"""
     with _connection(before, owner, check=True) as (db, version, schema):
@@ -385,8 +396,8 @@ def prepare_update(
         registered = _writer(db)
         if before is not None and device != registered and not takeover:
             raise Refused("writer_conflict")
-        if takeover:
-            # 引き継ぎだけで手順書への追記を反映済み扱いにしない。
+        if before is not None and (takeover or objects is not None):
+            # 引き継ぎや目録の更新だけで手順書への追記を反映済み扱いにしない。
             maintenance = db.execute("SELECT maintenance_sha256 FROM _meta").fetchone()[0]
         if registered is None:
             db.execute(_WRITER)
@@ -394,7 +405,16 @@ def prepare_update(
             db.execute("DELETE FROM _writer")
             db.execute("INSERT INTO _writer VALUES (?)", (device,))
             db.commit()
-        image = _update(db, schema, owner, request, source, maintenance, tracking_state)
+        if objects is None:
+            image = _update(db, schema, owner, request, source, maintenance, tracking_state)
+        else:
+            # 通常の SQL からは到達しない。空の全件目録と未整備を区別する。
+            _check_references(db, schema)
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='_objects'").fetchone():
+                db.execute(_OBJECTS)
+            db.execute("DELETE FROM _objects")
+            db.executemany("INSERT INTO _objects VALUES (?,?,?,?)", objects)
+            image = _finish(db, owner, datetime.now(UTC).isoformat(), maintenance if before else None)
     with _connection(image, owner, check=True) as (_, version, _schema):
         return image, version
 

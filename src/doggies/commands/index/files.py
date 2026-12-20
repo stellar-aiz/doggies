@@ -8,6 +8,7 @@ import os
 import re
 import socket
 import uuid
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path, PureWindowsPath
@@ -18,7 +19,7 @@ from doggies.commands.index import database
 from doggies.commands.index.database import Refused
 from doggies.commands.session_lock import acquire_index_lock, pinned_directory
 from doggies.domain.common import index_evidence
-from doggies.domain.common.object_types import bundled_object_types
+from doggies.domain.common.object_types import bundled_object_types, check_object, is_empty
 from doggies.domain.common.tags import read_tag
 
 DB_NAME = "main.sqlite3"
@@ -325,11 +326,39 @@ def _publish(
             pass
 
 
+def _object_rows(objects: Iterable[tuple[str, str, dict]]) -> Iterator[tuple[str, str, str, str]]:
+    types = bundled_object_types()
+    for kind, path, values in objects:
+        _parts(path)
+        if check_object(types, kind, values):
+            raise Refused("invalid_object")
+        properties = {k: values[k] for k in sorted(values) if k != "id" and not is_empty(values[k])}
+        yield values["id"], kind, path, database.encode(properties)
+
+
+def refresh_objects(project: Path, expected: str, objects: Iterable[tuple[str, str, dict]]) -> str:
+    """本人の全件目録を（種別、案件相対パス、タグの値）の全件で置き換える。"""
+    request = {"expected": expected, "sql": [], "catalog": {}}
+    return _apply(project, owner_name(), request, objects=_object_rows(objects))
+
+
 def apply(
     project: Path, owner: str, request: dict, *, publication: Publication | None = None, takeover: bool = False
 ) -> str:
     if not isinstance(request, dict) or set(request) != {"expected", "sql", "catalog"}:
         raise Refused("invalid_input")
+    return _apply(project, owner, request, publication=publication, takeover=takeover)
+
+
+def _apply(
+    project: Path,
+    owner: str,
+    request: dict,
+    *,
+    publication: Publication | None = None,
+    takeover: bool = False,
+    objects: Iterator[tuple[str, str, str, str]] | None = None,
+) -> str:
     validate_owner(owner)
     with acquire_index_lock(project, owner), pinned_directory(project, ROOT / owner, create=True) as (directory, fd):
         before = _snapshot(directory, fd)
@@ -357,7 +386,15 @@ def apply(
             return state
 
         image, version = database.prepare_update(
-            before, owner, request, source, maintenance, tracking_state, device=device_id(), takeover=takeover
+            before,
+            owner,
+            request,
+            source,
+            maintenance,
+            tracking_state,
+            device=device_id(),
+            takeover=takeover,
+            objects=objects,
         )
         if publication:
             publication.verify(project, stamps, source)

@@ -7,6 +7,15 @@
 `catalog` は用途、`schema [名前]` は表・ビューの定義、
 `query "SELECT ..."` は読み取り専用の検索。結果は UTF-8 の JSON。
 
+### 全件目録
+
+初回整備後は `query "SELECT id, type, path, properties FROM _objects LIMIT 10"` で確認する。
+用途別の表との結合も可能。管理表なので用途別の一覧には出ず、通常の SQL では変更できない。
+未整備なら表が存在せず、整備済みで対象がなければ結果が空になる。
+旧版はこの表を含む DB を `invalid_schema` として拒否する。DB を削除せず、端末の版を揃える。
+`invalid_object` はタグの種別・ID・属性を確認する。ID が重複すると
+`SQLITE_CONSTRAINT_PRIMARYKEY` で更新が止まる。元の資料を確認するまで ID を付け替えない。
+
 ### 原本の照合
 
 `doggies index cite 表名 公開版 案件相対パス 位置` に、検索した表かビューの名前、
