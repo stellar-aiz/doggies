@@ -1210,5 +1210,6 @@
   "索引を作り直せませんでした（{{reason}}）": "Could not rebuild the indexes ({{reason}})",
   "整理の案を作成できませんでした。次に整備の状況を確認するときに、もう一度作成します。": "The tidy-up proposal could not be created. It will be created again the next time the maintenance status is checked.",
   "整理の案の作成を停止しました。次に整備の状況を確認するときに、もう一度作成します。": "The tidy-up proposal was stopped. It will be created again the next time the maintenance status is checked.",
-  "議事録で確定した内容は、自動整備が反映します。ほかの変更は、会話で依頼すると内容を確認してから保存します。": "Automatic maintenance applies what the meeting minutes confirm. For other changes, ask in a chat; the change is saved after you review it."
+  "議事録で確定した内容は、自動整備が反映します。ほかの変更は、会話で依頼すると内容を確認してから保存します。": "Automatic maintenance applies what the meeting minutes confirm. For other changes, ask in a chat; the change is saved after you review it.",
+  "自動整備": "Automatic tidy-ups"
 }

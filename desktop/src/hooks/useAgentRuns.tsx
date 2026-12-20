@@ -46,6 +46,11 @@ export type AgentRun = {
   startedAt: number
   /** The view to open. Omitted for work whose destination is its dog tab. */
   target?: AgentRunTarget
+  /**
+   * 利用者が依頼せずに始まった自動整備（ドーベルマン `patrol --auto`）。手動の整備（「今すぐ整備する」）は持たない。
+   * 作業一覧は案件ではなく「自動整備」の見出しにまとめる（Issue #369）。
+   */
+  automatic?: true
   /** 稼働中か、終了して未確認か。provider が live 集合との差分から決める（#1400）。 */
   status: AgentRunStatus
   /** 終了を観測した時刻（Date.now()）。status が finished のときだけ入る。 */

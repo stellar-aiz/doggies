@@ -68,20 +68,27 @@ function tooltipOf(run: AgentRun): string {
   return [detailLabel(run), dogProject(run), timeLabel(run)].filter(Boolean).join(" / ")
 }
 
-type ProjectGroup = { projectPath: string; projectName: string; runs: AgentRun[]; running: number; finished: number; startedAt: number }
+/** 見出しの開閉と識別に使うキー。案件は projectPath（絶対パス）、自動整備はパスになりえない固定値。 */
+const AUTO_TIDY_KEY = "auto-tidy"
+
+type ProjectGroup = { key: string; title: string; runs: AgentRun[]; running: number; finished: number; startedAt: number }
 
 /**
- * runs を projectPath ごとにまとめる。グループ内は provider の並び順を保つ。グループは最も早い
+ * runs を projectPath ごとにまとめる。自動整備だけは案件をまたいで 1 つの見出しにまとめる（Issue #369）。
+ * 案件を往来するたびに走るので、案件ごとに出すと依頼した作業が埋もれる。行の補助行が案件名を出すので、
+ * まとめても対象は分かる。グループ内は provider の並び順を保つ。グループは最も早い
  * 開始時刻の順（同時刻は初出順）。provider の並びは終了行を末尾へ送るので、初出順だと作業が
  * 終わるたびに見出しの位置が入れ替わり、閉じたまま件数を追えなくなる。
  */
 function groupByProject(runs: AgentRun[]): ProjectGroup[] {
   const groups = new Map<string, ProjectGroup>()
   for (const run of runs) {
-    let group = groups.get(run.projectPath)
+    const key = run.automatic ? AUTO_TIDY_KEY : run.projectPath
+    let group = groups.get(key)
     if (!group) {
-      group = { projectPath: run.projectPath, projectName: run.projectName, runs: [], running: 0, finished: 0, startedAt: run.startedAt }
-      groups.set(run.projectPath, group)
+      const title = run.automatic ? uiT("自動整備") : run.projectName
+      group = { key, title, runs: [], running: 0, finished: 0, startedAt: run.startedAt }
+      groups.set(key, group)
     }
     group.runs.push(run)
     group.startedAt = Math.min(group.startedAt, run.startedAt)
@@ -150,12 +157,12 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
 export function AgentRail({ onSelect }: { onSelect: (run: AgentRun) => void }) {
   useUiTranslation()
   const { runs, dismiss } = useAgentRuns()
-  // 閉じたプロジェクトの projectPath。既定は開く（初めて現れた案件の作業を見落とさない）。
+  // 閉じた見出しのキー（案件は projectPath、自動整備は AUTO_TIDY_KEY）。既定は開く（初めて現れた案件の作業を見落とさない）。
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
-  const toggle = (projectPath: string) =>
+  const toggle = (key: string) =>
     setCollapsed((prev) => {
       const next = new Set(prev)
-      if (!next.delete(projectPath)) next.add(projectPath)
+      if (!next.delete(key)) next.add(key)
       return next
     })
 
@@ -168,16 +175,16 @@ export function AgentRail({ onSelect }: { onSelect: (run: AgentRun) => void }) {
           <p className="px-2 py-1.5 text-xs text-muted-foreground">{uiT("稼働中のエージェントはありません")}</p>
         ) : (
           groupByProject(runs).map((group) => {
-            const open = !collapsed.has(group.projectPath)
+            const open = !collapsed.has(group.key)
             const counts = uiT("実行中 {{running}}・終了 {{finished}}", { running: group.running, finished: group.finished })
             return (
-              <section key={group.projectPath} data-project-path={group.projectPath}>
+              <section key={group.key} data-group-key={group.key}>
                 {/* 見出しの読み上げ名は「案件名 + 件数」。開閉は aria-expanded が伝える。 */}
                 <SidebarMenu>
                   <SidebarMenuItem>
-                    <SidebarMenuButton size="sm" onClick={() => toggle(group.projectPath)} aria-expanded={open} title={group.projectPath}>
+                    <SidebarMenuButton size="sm" onClick={() => toggle(group.key)} aria-expanded={open} title={group.key === AUTO_TIDY_KEY ? group.title : group.key}>
                       {open ? <ChevronDown /> : <ChevronRight />}
-                      <span className="min-w-0 flex-1 truncate font-medium">{group.projectName}</span>
+                      <span className="min-w-0 flex-1 truncate font-medium">{group.title}</span>
                       <span className="shrink-0 text-xs text-muted-foreground">{counts}</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
