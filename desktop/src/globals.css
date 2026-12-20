@@ -235,6 +235,7 @@ html, body, #root {
   border-top: 2px solid #a78bca;
 }
 .app-titlebar {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -252,11 +253,31 @@ html, body, #root {
 }
 .windows-titlebar .development-identity > * { pointer-events: none; }
 .windows-stable-titlebar { justify-content: flex-start; padding-left: 8px; }
-.windows-titlebar-icon { width: 20px; height: 20px; object-fit: contain; }
-.window-controls {
+/* #373: read-only zoom readout; clicks fall through so the titlebar still drags. */
+.zoom-indicator {
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.app-titlebar .zoom-indicator { color: #dce4e9; }
+/* Right-aligned row: the zoom readout sits left of the window buttons by order alone. */
+.titlebar-trailing {
   position: absolute;
   inset: 0 0 0 auto;
   display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-right: 12px;
+  pointer-events: none;
+}
+.windows-titlebar .titlebar-trailing { padding-right: 0; }
+.windows-titlebar-icon { width: 20px; height: 20px; object-fit: contain; }
+.window-controls {
+  display: flex;
+  align-self: stretch;
+  pointer-events: auto;
 }
 .window-controls button {
   display: inline-flex;

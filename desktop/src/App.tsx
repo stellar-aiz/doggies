@@ -20,6 +20,7 @@ import { DevelopmentBadge } from "@/components/development-badge"
 import { isDevelopmentBuild } from "@/lib/build-channel"
 import { invalidateModels } from "@/lib/models"
 import { WindowsWindowControls } from "@/components/windows-window-controls"
+import { ZoomIndicator } from "@/components/zoom-indicator"
 import { WindowFrame } from "@/components/ui/window-frame"
 import { ScrollViewport } from "@/components/ui/pane"
 import windowsAppIcon from "../src-tauri/icons/32x32.png"
@@ -103,7 +104,10 @@ function App() {
                 <span data-tauri-drag-region={draggableTitlebar ? true : undefined}>doggies</span>
                 {isDevelopmentBuild && <DevelopmentBadge />}
               </span>}
-              {usesWindowsTitlebar && <WindowsWindowControls />}
+              <span className="titlebar-trailing">
+                <ZoomIndicator />
+                {usesWindowsTitlebar && <WindowsWindowControls />}
+              </span>
             </div>
           )}
           {languageError && <ScrollViewport className="max-h-24 shrink-0 flex-none break-words" role="alert">{languageError}</ScrollViewport>}

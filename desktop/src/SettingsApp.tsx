@@ -4,6 +4,7 @@ import { useLanguageSync } from "@/hooks/useLanguage"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { getCurrentWindow } from "@tauri-apps/api/window"
+import { ZoomIndicator } from "@/components/zoom-indicator"
 import type { UnlistenFn } from "@tauri-apps/api/event"
 import { Button } from "@/components/ui/button"
 import {
@@ -125,7 +126,7 @@ export default function SettingsApp() {
         <WindowFrame className={`bg-background text-foreground ${isDevelopmentBuild ? "development-chrome" : ""}`} header={<>
           <div className="mx-auto flex max-w-3xl items-center justify-between px-4 pt-4">
             <div className="flex items-center gap-2"><h1 className="text-xl font-semibold">{uiT("設定")}</h1><DevelopmentBadge /></div>
-            <Button type="button" onClick={requestClose}>{uiT("閉じる")}</Button>
+            <div className="flex items-center gap-3"><ZoomIndicator className="text-xs text-muted-foreground" /><Button type="button" onClick={requestClose}>{uiT("閉じる")}</Button></div>
           </div>
           {(error || languageError) && <ScrollViewport className="max-h-24 flex-none break-words">
           {error && (
