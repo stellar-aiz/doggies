@@ -104,8 +104,10 @@ function App() {
                 <span data-tauri-drag-region={draggableTitlebar ? true : undefined}>doggies</span>
                 {isDevelopmentBuild && <DevelopmentBadge />}
               </span>}
-              <ZoomIndicator />
-              {usesWindowsTitlebar && <WindowsWindowControls />}
+              <span className="titlebar-trailing">
+                <ZoomIndicator />
+                {usesWindowsTitlebar && <WindowsWindowControls />}
+              </span>
             </div>
           )}
           {languageError && <ScrollViewport className="max-h-24 shrink-0 flex-none break-words" role="alert">{languageError}</ScrollViewport>}

@@ -261,17 +261,23 @@ html, body, #root {
   white-space: nowrap;
   pointer-events: none;
 }
-.app-titlebar .zoom-indicator {
-  position: absolute;
-  right: 12px;
-  color: #dce4e9;
-}
-.windows-titlebar .zoom-indicator { right: 150px; }
-.windows-titlebar-icon { width: 20px; height: 20px; object-fit: contain; }
-.window-controls {
+.app-titlebar .zoom-indicator { color: #dce4e9; }
+/* Right-aligned row: the zoom readout sits left of the window buttons by order alone. */
+.titlebar-trailing {
   position: absolute;
   inset: 0 0 0 auto;
   display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-right: 12px;
+  pointer-events: none;
+}
+.windows-titlebar .titlebar-trailing { padding-right: 0; }
+.windows-titlebar-icon { width: 20px; height: 20px; object-fit: contain; }
+.window-controls {
+  display: flex;
+  align-self: stretch;
+  pointer-events: auto;
 }
 .window-controls button {
   display: inline-flex;
