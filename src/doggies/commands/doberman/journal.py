@@ -62,7 +62,7 @@ def write_turn(project: Path, run_id: str, fields: dict[str, object], reply: str
 
     前の行は読み書きしない（末尾が改行で終わっているかだけを確かめる）。会話の鍵は行に書かずファイル名で持つ。
     """
-    name = history_name(fields["session_key"])
+    name = history_name(str(fields["session_key"]))
     value = {"run_id": run_id, **{k: v for k, v in fields.items() if k != "session_key"}, "reply": reply}
     with pinned_directory(project, HISTORY_RELDIR, create=True) as (directory, dir_fd):
         fd = _open_file(directory, dir_fd, name, os.O_RDWR | os.O_CREAT, check=check_history_name)
