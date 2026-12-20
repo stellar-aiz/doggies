@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import click
+from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands import conversation_folders, conversation_history, chat_shutdown, chat_title
 from doggies.commands.conversation_host import ConversationHost, LocalReply, Turn
 from doggies.commands.doberman import (
@@ -259,6 +260,11 @@ class Chat(ConversationHost):
                 self.record["title"] = None
 
 
+def _warn_host(message: str) -> None:
+    """host の警告。会話の RunLog は檻の子が開くので標準エラーに出す（desktop は applog に残す）。"""
+    print(f"{MARK_WARN} {message}", file=sys.stderr)
+
+
 def _warn_missing_long_lived_token(chat: Chat, backend_name: str) -> None:
     """長命トークン未設定を、費用の出るターンより前に 1 回だけ予告する（#3107）。**ターンは止めない**。
 
@@ -308,6 +314,7 @@ async def run(
     require_existing: bool = False,
     force=shutdown.unmanaged_force,
     conversation_folder: Path | None = None,
+    client_id: str | None = None,
 ) -> None:
     """Testable confined core. The CLI alone owns OS process-group setup."""
     validate_chat_key(key)
@@ -315,6 +322,9 @@ async def run(
         with acquire_chat_lock(project, key):
             require_current_layout(project)
             record: dict | None = records.read(project, key)
+            # 作成元は新しい会話にだけ付ける。既存の会話（作成元なし）に後から付けない（Issue #383）
+            origin = record.get("client_id") if record is not None else client_id
+            conversation_history.log_origin(log, key=key, client=client_id, origin=origin)
             if record is None:
                 if require_existing:
                     raise ValueError("chat_record_missing")
@@ -326,6 +336,7 @@ async def run(
                     "session_id": None,
                     "title": None,
                     "sent": False,
+                    **({"client_id": origin} if origin is not None else {}),
                 }
                 records.write(project, record, exclusive=True)
             if backend_name != record["backend"]:
@@ -451,6 +462,7 @@ def run_chat(
     owner_pid: int | None = None,
     close_on_eof: bool = False,
     conversation_folder: str | None = None,
+    client_id: str | None = None,
 ) -> None:
     project = _project_dir(dir)
     key = validate_chat_key(chat_key) if chat_key else f"sk1-{uuid4().hex}"
@@ -474,10 +486,15 @@ def run_chat(
     if require_existing:
         argv.append("--require-existing")
     conversation_id = conversation_folders.conversation_id("doberman", project, key)
-    if not confinement.is_confined():
+    if confinement.is_confined():
+        client = conversation_history.checked_client_id(client_id)
+    else:
         # 檻が会話に使うフォルダ（Issue #371）。子はここに続きに使えるセッションの目印を置く。
         if (folder := confinement.conversation_session_tmp(conversation_id)) is not None:
             argv += ["--conversation-folder", str(folder)]
+        # 会話の作成元にするこの端末の ID（Issue #383）。子は個人設定を読まないので値だけを渡す。
+        if (client := conversation_history.host_client_id(_warn_host)) is not None:
+            argv += ["--client-id", client]
     rc = confinement.reexec_confined(
         argv, project_dir=project, backend_name=backend_name, conversation_id=conversation_id
     )
@@ -493,6 +510,7 @@ def run_chat(
             require_existing=require_existing,
             force=lambda: shutdown.kill_tree(owner_pid),
             conversation_folder=Path(conversation_folder) if conversation_folder else None,
+            client_id=client,
         )
     )
     # 会話は例外なく閉じ、後始末も済んだ。標準入力が開いたままでも 0 で終える（#3298）。

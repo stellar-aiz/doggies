@@ -340,6 +340,10 @@ VOCABULARY["data_bury_completed"] = (
 VOCABULARY["maintenance_seed_planned"] = (("target", "outcome"), (), (), False)
 VOCABULARY["maintenance_seeded"] = (("target", "sha256"), (), (), False)
 VOCABULARY["maintenance_seed_skipped"] = (("target", "reason"), (), (), False)
+# 会話の作成元（Issue #383）。client_id はこの端末の ID を受け取れたか（available / unavailable）、
+# origin_client は記録に作成元があるか（recorded / absent。旧会話と ID を用意できなかった新しい会話は absent）。
+# 値は名前で、生の ID は出さない。
+VOCABULARY["chat_origin"] = (("chat_key", "client_id", "origin_client"), (), (), False)
 # 履歴から再構築した会話（Issue #371）。reason は no_session / local_session_missing / local_session_stale。
 # 再構築できなかったら history_rebuild_refused（reason は history_unreadable、rebuild は再構築しようとした理由）。
 # 上限超過は turn_failed の history_too_long。目印を書けなければ次に開くと再構築になる。

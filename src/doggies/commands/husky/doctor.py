@@ -257,6 +257,9 @@ def _inspect_user_stop(records: list[dict]) -> list[dict]:
 _CHAT_STAGE = "chat-host"
 _CHAT_EVENTS = {
     "chat_opened": ("chat_key",),
+    # 会話の作成元（Issue #383）。``client_id``: この端末の ID を受け取れたか（available / unavailable）、
+    # ``origin_client``: 記録に作成元があるか（recorded / absent。旧会話と ID を用意できなかった新しい会話は absent）。
+    "chat_origin": ("chat_key", "client_id", "origin_client"),
     # 履歴から再構築した（Issue #371）。``reason``: no_session / local_session_missing / local_session_stale。
     "history_rebuild": ("chat_key", "reason"),
     # 再構築できず送らなかった。``reason`` は history_unreadable、``rebuild`` は再構築しようとした理由。

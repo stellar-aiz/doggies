@@ -407,7 +407,7 @@ def read(project: Path, key: str) -> dict | None:
         return None
     if record.get("session_key") != key or record.get("version") != 1:
         raise JournalError("invalid_chat_record")
-    for field in ("session_id", "title"):
+    for field in ("session_id", "title", "client_id"):
         if record.get(field) is not None and not isinstance(record[field], str):
             raise JournalError("invalid_chat_record")
     if record.get("backend") not in ("claude", "codex"):
