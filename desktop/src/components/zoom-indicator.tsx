@@ -16,9 +16,14 @@ export function ZoomIndicator({ className = "" }: { className?: string }) {
   const [percent, setPercent] = useState<number | null>(null)
   useEffect(() => {
     let disposed = false
+    let lastRatio: number | undefined
     const refresh = () => {
+      // Plain window resizes keep devicePixelRatio; skip the IPC round trip for them.
+      const ratio = window.devicePixelRatio
+      if (ratio === lastRatio) return
+      lastRatio = ratio
       void getCurrentWindow().scaleFactor().then(scale => {
-        if (!disposed) setPercent(Math.round((window.devicePixelRatio / scale) * 100))
+        if (!disposed) setPercent(Math.round((ratio / scale) * 100))
       }).catch((failure: unknown) => {
         const detail = failure instanceof Error ? failure.message : String(failure)
         void appendAppLog(`[zoom-indicator] scaleFactor: ${detail}`).catch(() => {})
