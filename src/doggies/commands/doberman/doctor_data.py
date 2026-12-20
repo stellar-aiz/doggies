@@ -356,7 +356,7 @@ VOCABULARY["chat_origin"] = (
 # 書きかけのターンは消し、新しい会話の記録は作っていない。discarded は消したターンの数）。
 VOCABULARY["chat_forked"] = (("chat_key", "source_key"), ("turn_count",), (), False)
 VOCABULARY["chat_fork_refused"] = (("chat_key", "source_key", "reason", "kind"), ("discarded",), (), True)
-# fork-chat が分岐の手順の前に止まった（元が使用中・分岐先が既にある・同じ鍵など）
+# fork-chat が分岐の手順の前に止まった（元が使用中・分岐先の記録やターンが既にある・同じ鍵など）
 VOCABULARY["conversation_fork_failed"] = (("reason", "kind"), (), (), True)
 # 履歴から再構築した会話（Issue #371）。reason は no_session / local_session_missing / local_session_stale。
 # 再構築できなかったら history_rebuild_refused（reason は history_unreadable、rebuild は再構築しようとした理由）。

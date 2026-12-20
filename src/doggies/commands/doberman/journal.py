@@ -192,10 +192,11 @@ def history_turns(project: Path, key: str) -> tuple[SourceTurn, ...]:
 def copy_turns(project: Path, key: str, turns: tuple[SourceTurn, ...], written: list[Path]) -> None:
     """分岐（Issue #383）: 別の会話の確定したターンを、新しい鍵で会話 ``key`` のターンとして書く。
 
-    元の時刻を保って並びを変えない。Provider の識別子は持ち込まない。書いたファイルを ``written`` に足す
-    （途中で失敗したら呼び手が消す）。
+    元の時刻を保って並びを変えない。並びは（時刻, run_id）で決まるので、同じ秒のターンも元の順に読めるよう、
+    新しい鍵を昇順にして渡された順に割り当てる。Provider の識別子は持ち込まない。書いたファイルを ``written`` に
+    足す（途中で失敗したら呼び手が消す）。
     """
-    for turn in turns:
+    for turn, run_id in zip(turns, sorted(f"tk1-{uuid4().hex}" for _ in turns), strict=True):
         fields = {
             "at": turn.at,
             "prompt": turn.prompt,
@@ -204,7 +205,7 @@ def copy_turns(project: Path, key: str, turns: tuple[SourceTurn, ...], written: 
             "resume_session_id": None,
             "outcome": "stopped" if turn.stopped else "completed",
         }
-        written.append(write_turn(project, f"tk1-{uuid4().hex}", fields, turn.reply))
+        written.append(write_turn(project, run_id, fields, turn.reply))
 
 
 def _valid_entry(name: str, entry: object) -> bool:

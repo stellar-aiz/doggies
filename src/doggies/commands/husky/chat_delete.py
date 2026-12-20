@@ -134,6 +134,9 @@ def fork_chat(log: RunLog, project: Path, source: str, key: str, *, backend: str
     with acquire_chat_lock(project, key):
         if read_chat_record(project, key) is not None:
             raise ValueError("chat_record_exists")
+        # 記録が無くても同じ鍵のターンが残っていれば（中断した分岐の再試行など）、混ぜずに止める。消さない
+        if files.turn_keys(project, key):
+            raise ValueError("fork_target_has_turns")
         with acquire_chat_lock(project, source):
             conversation_history.fork(
                 log,
@@ -173,6 +176,8 @@ def run_fork_chat(
                 print(message, file=sys.stderr)
             raise SystemExit(1) from exc
         if json_output:
-            write_jsonl_line(sys.stdout, envelope("chat_forked", {"chat_key": key, "source_key": source}))
+            write_jsonl_line(
+                sys.stdout, envelope("chat_forked", {"chat_key": key, "source_key": source, "backend": backend_name})
+            )
         else:
-            print(f"会話を分岐しました。続けるには: doggies husky chat --chat-key {key}")
+            print(f"会話を分岐しました。続けるには: doggies husky chat --chat-key {key} --backend {backend_name}")
