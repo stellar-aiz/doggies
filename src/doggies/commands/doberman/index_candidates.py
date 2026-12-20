@@ -18,10 +18,11 @@ import click
 from jsonschema import Draft202012Validator
 
 from doggies.commands import approval
-from doggies.commands.conversation_folders import RESEARCH_TURNS as TURNS
+from doggies.commands.conversation_folders import RESEARCH_HISTORY as HISTORY
+from doggies.commands.conversation_history import parse_lines
 from doggies.commands.doberman import context_proposals, index_proposal, records
 from doggies.commands.index import database, files
-from doggies.commands.session_lock import SESSION_KEY_RE, SessionLockError, acquire_index_lock, pinned_directory
+from doggies.commands.session_lock import SessionLockError, acquire_index_lock, pinned_directory
 from doggies.domain.doberman.personal_index import CANDIDATE_SCHEMA, Invalid, text
 from doggies.services.runlog import RunLog
 
@@ -84,34 +85,45 @@ def _load(project: Path, owner: str) -> dict:
     return state
 
 
-def _turn(project: Path, name: str, now: datetime) -> dict | None:
+_HISTORY_NAME = re.compile(r"sk1-[0-9a-f]{32}\.jsonl")
+
+
+def _check_name(name: str) -> None:
+    if not _HISTORY_NAME.fullmatch(name):
+        raise records.JournalError("invalid_filename")
+
+
+def _turn(entry: dict, key: str, now: datetime) -> dict | None:
     try:
-        entry = records.read_document(project, TURNS, name)
-        if not entry or entry.get("run_id") != name[:-5] or entry.get("stopped") or entry.get("role", "user") != "user":
+        if entry.get("stopped") or entry.get("role", "user") != "user":
             return None
-        key = entry.get("session_key")
         prompt = entry.get("prompt")
         if isinstance(prompt, str):
             prompt = prompt.split("\n\n対象パス:\n", 1)[0]
         at = datetime.fromisoformat(entry["at"]).astimezone(timezone.utc)
-        if not isinstance(key, str) or not SESSION_KEY_RE.fullmatch(key) or not now - timedelta(days=DAYS) <= at <= now:
+        if not now - timedelta(days=DAYS) <= at <= now:
             return None
         if not isinstance(prompt, str) or not prompt.strip() or _TEMPLATE.fullmatch(prompt.strip()):
             return None
         return {"chat": key, "at": at.isoformat(), "prompt": prompt.strip()[:500]}
-    except (OSError, ValueError, TypeError, KeyError, records.JournalError, OverflowError):
+    except (ValueError, TypeError, KeyError, OverflowError):
         return None
 
 
 def _history(project: Path, now: datetime) -> tuple[list[dict], int]:
+    """Husky の会話の履歴（1 会話 1 JSONL、Issue #384）から、最近の依頼を集める。読めない履歴は飛ばす。"""
+    turns, total = [], 0
     try:
-        with pinned_directory(project, TURNS) as (folder, fd):
-            names = sorted(
-                n for n in os.listdir(folder if os.name == "nt" else fd) if re.fullmatch(r"tk1-[0-9a-f]{32}\.json", n)
-            )
+        with pinned_directory(project, HISTORY) as (folder, fd):
+            for name in sorted(n for n in os.listdir(folder if os.name == "nt" else fd) if _HISTORY_NAME.fullmatch(n)):
+                try:
+                    rows = parse_lines(records.read_optional(folder, fd, name, check=_check_name) or b"")[0]
+                except (OSError, ValueError, records.JournalError):
+                    continue
+                total += len(rows)
+                turns += [row for entry in rows if (row := _turn(entry, name.removesuffix(".jsonl"), now))]
     except FileNotFoundError:
         return [], 0
-    turns = [row for n in names if (row := _turn(project, n, now))]
     turns.sort(key=lambda row: row["at"], reverse=True)
     # 1件の長い会話で他の用途が埋もれないよう、各会話の最新の依頼を優先する。
     first, rest = {}, []
@@ -121,7 +133,7 @@ def _history(project: Path, now: datetime) -> tuple[list[dict], int]:
         else:
             first[row["chat"]] = row
     selected = [*first.values(), *rest][:80]
-    return selected, len(names) - len(selected)
+    return selected, total - len(selected)
 
 
 def _catalog(project: Path) -> tuple[list[dict], int]:

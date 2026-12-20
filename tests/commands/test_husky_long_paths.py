@@ -128,7 +128,7 @@ def test_relative_folders_pointing_elsewhere_are_refused(tmp_path, relative):
 
 
 @windows
-@pytest.mark.parametrize("folder", [journal.SESSIONS_RELDIR, journal.TURNS_RELDIR])
+@pytest.mark.parametrize("folder", [journal.SESSIONS_RELDIR, journal.HISTORY_RELDIR])
 def test_junction_in_a_deep_record_folder_is_refused(tmp_path, folder):
     outside = tmp_path / "outside"
     outside.mkdir()

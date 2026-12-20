@@ -22,10 +22,10 @@ from doggies.commands.doberman.chat_lock import acquire_chat_lock, pinned_direct
 from doggies.services.runlog import RunLog
 
 
-def _unlink(project: Path, relative: Path, name: str) -> None:
+def _unlink(project: Path, relative: Path, name: str, **check) -> None:
     try:
         with pinned_directory(project, relative) as (directory, fd):
-            opened = records._open_file(directory, fd, name, os.O_RDONLY)
+            opened = records._open_file(directory, fd, name, os.O_RDONLY, **check)
             os.close(opened)
             if os.name == "nt":
                 os.unlink(directory / name)
@@ -35,17 +35,13 @@ def _unlink(project: Path, relative: Path, name: str) -> None:
         pass
 
 
-def delete(project: Path, key: str) -> int:
+def delete(project: Path, key: str) -> None:
     validate_chat_key(key)
     with acquire_chat_lock(project, key):
-        # Read all candidates safely before changing anything. Invalid unrelated
-        # records remain untouched, rather than broad directory deletion.
-        turns = journal.turns_of(project, key)
-        for turn in turns:
-            _unlink(project, journal.TURNS_RELDIR, f"{turn['run_id']}.md")
+        # 履歴は会話ごとの 1 ファイル（Issue #384）。読めない・途中で切れた履歴でも消せるよう、中身は読まない。
+        _unlink(project, journal.HISTORY_RELDIR, journal.history_name(key), check=journal.check_history_name)
         _unlink(project, records.SESSIONS_RELDIR, f"{key}.json")
         context_proposals.forget_chat(project, key)
-        return len(turns)
 
 
 def run_delete(dir: str, chat_key: str, *, json_output: bool) -> None:
@@ -54,12 +50,12 @@ def run_delete(dir: str, chat_key: str, *, json_output: bool) -> None:
         raise ValueError("project_directory_missing")
     with RunLog(cwd=project, dog="doberman", run_kind="delete-chat") as log:
         try:
-            count = delete(project, chat_key)
+            delete(project, chat_key)
         except Exception as exc:
             log.event_sync("conversation_delete_failed", stage="journal", reason=type(exc).__name__)
             log.mark_failed(type(exc).__name__)
             raise
-        log.event_sync("conversation_deleted", stage="journal", turns=count)
+        log.event_sync("conversation_deleted", stage="journal")
     if json_output:
         event_handlers.write_jsonl_line(
             sys.stdout, event_handlers.envelope("conversation_deleted", {"chat_key": chat_key})
@@ -79,8 +75,8 @@ def fork(log: RunLog, project: Path, source: str, key: str, *, backend: str, cli
     with acquire_chat_lock(project, key):
         if records.read(project, key) is not None:
             raise ValueError("chat_record_exists")
-        # 記録が無くても同じ鍵のターンが残っていれば（中断した分岐の再試行など）、混ぜずに止める。消さない
-        if journal.turns_of(project, key):
+        # 記録が無くても同じ鍵の履歴が残っていれば（中断した分岐の再試行など）、混ぜずに止める。消さない
+        if journal.has_history(project, key):
             raise ValueError("fork_target_has_turns")
         with acquire_chat_lock(project, source):
             conversation_history.fork(
@@ -88,7 +84,7 @@ def fork(log: RunLog, project: Path, source: str, key: str, *, backend: str, cli
                 key=key,
                 source=source,
                 read_source=lambda: records.read(project, source),
-                load=lambda: journal.history_turns(project, source),
+                load=lambda: journal.history(project, source)[1],
                 copy=lambda turns, written: journal.copy_turns(project, key, turns, written),
                 create=lambda record: records.write(
                     project,

@@ -5,12 +5,12 @@
 記録が残っている会話」から会話用フォルダを引く。フォルダ名からプロジェクトを逆算しない。
 
 犬の名前を持たない ``commands/`` 直下に置くのは、片付ける犬がほかの犬の置き場を名前で知らないため（#3336）。
-種別ごとの事実（記録・ターンの置き場と形、開いた日時の項目、識別子の接頭辞）はデータで持ち、
+種別ごとの事実（記録・履歴の置き場、開いた日時の項目、識別子の接頭辞）はデータで持ち、
 犬のコードは import しない。識別子は会話を始める側（各犬の ``chat``）と同じ文字列でなければならず、
 一致は ``tests/commands/test_conversation_folders.py`` の契約テストで固定する。
 
-- 最後に使った日時: 記録の「開いた日時」と、その会話のターンの ``at`` のうち最も新しいもの。フォルダの更新日時は
-  使わない（同期後はあてにならない）。どれも読めなければ ``None``
+- 最後に使った日時: 記録の「開いた日時」と、その会話の履歴（1 会話 1 JSONL、Issue #384）の各行の ``at`` のうち
+  最も新しいもの。フォルダの更新日時は使わない（同期後はあてにならない）。どれも読めなければ ``None``
 - パスの形: 識別子に入るプロジェクトのパスは、会話を始めた経路で形が違う（Windows の desktop は拡張長の形）。
   同じ会話でも形ごとに会話用フォルダが別になるので、片付ける側は ``project_forms`` の全部の形で引く
 - 消しても失うものは無い。次に開くと、各犬が発言履歴から会話を作り直す（Issue #371）
@@ -27,6 +27,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from doggies.commands import session_lock
+from doggies.commands.conversation_history import parse_lines
 from doggies.paths import long_path
 from doggies.services import confinement
 
@@ -40,8 +41,7 @@ _EXTENDED_UNC = "\\\\?\\UNC\\"
 @dataclass(frozen=True)
 class _Kind:
     records: Path
-    turns: Path
-    turn_suffix: str  # ``.json``（JSON 1 個）か ``.md``（``---`` で囲んだ ``key: <JSON>`` の行）
+    history: Path  # 会話ごとの ``{key}.jsonl``（1 ターン 1 行）
     opened: str  # 記録の「開いた日時」の項目。``updated_at`` は ISO 形式、``run_id`` は RunLog の id
     prefix: str
 
@@ -52,22 +52,20 @@ class _Kind:
 _KINDS: dict[str, _Kind] = {
     "husky": _Kind(
         records=Path(".doggies/chat/husky/sessions"),
-        turns=Path(".doggies/chat/husky/turns"),
-        turn_suffix=".json",
+        history=Path(".doggies/chat/husky/history"),
         opened="updated_at",
         prefix="husky-session",
     ),
     "doberman": _Kind(
         records=Path(".doggies/chat/doberman/sessions"),
-        turns=Path(".doggies/chat/doberman/turns"),
-        turn_suffix=".md",
+        history=Path(".doggies/chat/doberman/history"),
         opened="run_id",
         prefix="doberman-session",
     ),
 }
 
-# 案件の反復調査を判定する依頼の記録。参照側は犬の名前や配置を持たない。
-RESEARCH_TURNS = _KINDS["husky"].turns
+# 案件の反復調査を判定する依頼の記録（会話ごとの履歴）。参照側は犬の名前や配置を持たない。
+RESEARCH_HISTORY = _KINDS["husky"].history
 
 
 @dataclass(frozen=True)
@@ -179,39 +177,17 @@ def _run_stamp(value: object) -> datetime | None:
         return None
 
 
-def _turn_fields(kind: _Kind, raw: bytes) -> dict:
-    text = raw.decode("utf-8")
-    if kind.turn_suffix == ".json":
-        value = json.loads(text)
-        return value if isinstance(value, dict) else {}
-    if not text.startswith("---\n"):
-        return {}
-    head, separator, _reply = text[4:].partition("\n---\n")
-    fields = {}
-    for line in head.splitlines() if separator else ():
-        name, colon, value = line.partition(": ")
-        if colon:
-            fields[name] = json.loads(value)
-    return fields
+def _turn_times(project: Path, kind: _Kind, key: str) -> list[datetime]:
+    """その会話の履歴の各行の ``at``。読めない履歴は数えない（最後に使った日時が古く見えることはない）。"""
+    try:
+        raw = _read(project, kind.history, f"{key}.jsonl")
+        rows = parse_lines(raw)[0] if raw is not None else []
+    except (OSError, ValueError, UnicodeError):
+        return []
+    return [at for row in rows if (at := _iso(row.get("at"))) is not None]
 
 
-def _turns(project: Path, kind: _Kind) -> dict[str, list[tuple[datetime, str]]]:
-    """会話ごとの ``(at, ターンの名前)``。読めないターンは数えない（最後に使った日時が古く見えることはない）。"""
-    found: dict[str, list[tuple[datetime, str]]] = {}
-    for name in _names(project, kind.turns, f"tk1-*{kind.turn_suffix}"):
-        run_id = name[: -len(kind.turn_suffix)]
-        try:
-            raw = _read(project, kind.turns, name)
-            fields = _turn_fields(kind, raw) if raw is not None else {}
-        except (OSError, ValueError, UnicodeError):
-            continue
-        at, key = _iso(fields.get("at")), fields.get("session_key")
-        if at is not None and isinstance(key, str) and fields.get("run_id") == run_id:
-            found.setdefault(key, []).append((at, run_id))
-    return found
-
-
-def _conversation(project: Path, name: str, kind: _Kind, key: str, turns: list[tuple[datetime, str]]) -> Conversation:
+def _conversation(project: Path, name: str, kind: _Kind, key: str) -> Conversation:
     record = (kind.records / f"{key}.json").as_posix()
     try:
         raw = _read(project, kind.records, f"{key}.json")
@@ -221,7 +197,7 @@ def _conversation(project: Path, name: str, kind: _Kind, key: str, turns: list[t
     if not isinstance(value, dict) or value.get("session_key") != key:
         return Conversation(name, key, record, None, "conversation_record_unreadable")
     opened = _iso(value.get(kind.opened)) if kind.opened == "updated_at" else _run_stamp(value.get(kind.opened))
-    stamps = [stamp for stamp in (opened, *(at for at, _ in turns)) if stamp is not None]
+    stamps = [stamp for stamp in (opened, *_turn_times(project, kind, key)) if stamp is not None]
     state = "conversation_deleting" if value.get("deleting") else None
     return Conversation(name, key, record, max(stamps, default=None), state)
 
@@ -230,11 +206,10 @@ def list_conversations(project: Path) -> list[Conversation]:
     """そのプロジェクトに記録が残っている会話（全種別）。記録の名前が会話の鍵の形でないものは数えない。"""
     found = []
     for name, kind in _KINDS.items():
-        turns = _turns(project, kind)
         for filename in _names(project, kind.records, "sk1-*.json"):
             key = filename[: -len(".json")]
             if session_lock.SESSION_KEY_RE.fullmatch(key):
-                found.append(_conversation(project, name, kind, key, turns.get(key, [])))
+                found.append(_conversation(project, name, kind, key))
     return found
 
 
@@ -243,5 +218,4 @@ def read_conversation(project: Path, kind: str, key: str) -> Conversation | None
     spec = _KINDS[kind]
     if _read(project, spec.records, f"{key}.json") is None:
         return None
-    # stellar:debt(perf) 会話の鍵はターンの中にしか無いので、種別のターンを全部読む。upgrade: 会話ごとの索引。
-    return _conversation(project, kind, spec, key, _turns(project, spec).get(key, []))
+    return _conversation(project, kind, spec, key)

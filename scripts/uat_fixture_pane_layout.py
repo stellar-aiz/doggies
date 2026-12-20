@@ -8,7 +8,7 @@ from pathlib import Path
 
 from uat_fixture_paths import fixture_home
 
-from doggies.commands.husky.journal import write_turn
+from doggies.commands.husky.journal import read_history, write_turn
 from doggies.paths import user_config_dir
 
 
@@ -26,8 +26,8 @@ def seed(home: Path) -> Path:
                 target.write_text("# Pane 検証\n\nテスト専用の資料です。\n", encoding="utf-8")
         run_id = "tk1-" + f"{index + 251900:032x}"
         chat_key = "sk1-" + f"{index + 251900:032x}"
-        target = project / ".doggies/chat/husky/turns" / f"{run_id}.json"
-        if not target.exists():
+        # 履歴は 1 会話 1 JSONL への追記（Issue #384）。作り直すたびに重ねない
+        if not read_history(project, chat_key)[0]:
             write_turn(
                 project,
                 run_id=run_id,
@@ -46,12 +46,12 @@ def seed(home: Path) -> Path:
     }
     for index, prompt in enumerate(bubble_prompts.values()):
         run_id = "tk1-" + f"{index + 252500:032x}"
-        target = project / ".doggies/chat/husky/turns" / f"{run_id}.json"
-        if not target.exists():
+        bubbles = "sk1-" + f"{252500:032x}"
+        if run_id not in {turn["run_id"] for turn in read_history(project, bubbles)[0]}:
             write_turn(
                 project,
                 run_id=run_id,
-                chat_key="sk1-" + f"{252500:032x}",
+                chat_key=bubbles,
                 prompt=prompt,
                 reply="吹き出しの幅を確認するための復元済み会話です。",
                 session_id=None,

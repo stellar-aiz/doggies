@@ -15,12 +15,11 @@ name_conflict では手修正と定義を本人に確認する。公開失敗時
 手順の不備は ``invalid_guide``、既存定義との衝突は ``name_conflict``。手順書だけ反映済みなら版を確認して再構築する。
 ``sniff``（``patrol --sniff``。改名前の ``status`` も同じに読む）は、失敗を含む run と時間を計測した直近の 1 件を読む。
 
-会話の一覧（``list-chats``）と 1 会話の本文（``chat-turns``、#183）は ``journal_index_ready`` で索引の状態を出す。
-``mode`` は ``initial``（索引が無かった）・``rebuild``（読めない・形が違うので作り直した。理由は ``rebuild_reason``）・
-``incremental``（差分だけ）で、``read`` は今回ターンの原本を読んだ件数（変更が無ければ 0）、``dropped`` は消えたターン
-の件数。索引を書けなかったら ``journal_index_write_failed`` を失敗に数える（一覧は返す）。``chat_turns_read`` は返した
-ターン数・対象の会話で読んだ件数（``target_read``）・対象の会話で読めなかった件数（``target_unreadable``）・所属が原本と
-合わず外した件数（``mismatched``）と、対象の会話を欠けなく返せたか（``complete``）を出す。
+会話の履歴は 1 会話 1 JSONL（Issue #384）。会話の一覧（``list-chats``）は、改行済みの壊れた行がある会話を
+``journal_unreadable``（``file`` は会話の履歴のファイル名、``reason`` は ``history_unreadable``）で外す。1 会話の本文
+（``chat-turns``、#183）の ``chat_turns_read`` は返したターン数と、末尾に改行の無い断片（書き込みの中断）が無く欠けなく
+返せたか（``complete``）を出す。断片のある会話への保存は ``journal_write_failed``（``history_tail_incomplete``）で
+止める。
 依頼本文・LLM の応答・メモリ本文・再開 token は出力へ複製しない。失敗理由は名前の形をした値だけを出す。
 議事録のファイル名はメモリ操作のパスと同じく長さ制限つきで出す。
 容量の整理（``groom``、#3203）は、消した・消さなかった候補の id と理由、合計サイズを出す。
@@ -286,17 +285,13 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     # 会話記録（#2591）。
     "journal_written": ((), (), ("file",), False),
     "journal_write_failed": (("reason",), (), (), True),
-    "journal_listed": ((), ("turns", "conversations", "invalid", "legacy_skipped"), (), False),
+    "journal_listed": ((), ("turns", "conversations", "invalid"), (), False),
     "journal_unreadable": (("reason",), (), ("file",), True),
-    "conversation_deleted": ((), ("turns",), (), False),
+    "conversation_deleted": ((), (), (), False),
     "conversation_delete_failed": (("reason",), (), (), True),
     "journal_read_failed": (("reason",), (), (), True),
-    # 一覧の索引（#183）。mode は initial / rebuild / incremental、read は今回原本から読んだターン数。
-    "journal_index_ready": (("mode", "rebuild_reason"), ("indexed", "read", "dropped"), (), False),
-    "journal_index_write_failed": (("reason",), (), (), True),
-    # 1 会話の本文の取得（#183）。target_read は索引済みで読んだ対象のターン数、target_unreadable はそのうち
-    # 読めなかった数、mismatched は所属が合わず外した数、complete は対象の会話を欠けなく返せたか。
-    "chat_turns_read": ((), ("turns", "target_read", "target_unreadable", "mismatched"), (), False),
+    # 1 会話の本文の取得（#183）。complete は末尾の断片が無く、対象の会話を欠けなく返せたか。
+    "chat_turns_read": ((), ("turns",), (), False),
     # 容量の整理（#3203）。パスはファイル名だけを写し、会議は session、犬の実行は dog と run で読む（#3227）。
     # 規則 5（#3364）の会話は dog と conversation で読み、path は会話用フォルダの名前（excluded は会話の記録の名前）。
     "groom_candidate": (

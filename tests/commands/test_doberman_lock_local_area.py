@@ -97,7 +97,7 @@ def test_running_conversation_refuses_delete_but_not_another_conversation(tmp_pa
         assert doctor._chat_liveness(project, tmp_path / "run", entries)["result"] == "running"
         with acquire_chat_lock(project, OTHER):
             pass
-    assert conversations.delete(project, KEY) == 0
+    conversations.delete(project, KEY)
     assert _locks(project) == []
 
 

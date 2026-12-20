@@ -35,10 +35,11 @@ def record(project, *, title=None, turn=True):
 def test_list_uses_records_including_zero_turns_and_ignores_legacy(tmp_path):
     first = record(tmp_path, title="title")
     empty = record(tmp_path, turn=False)
-    (tmp_path / journal.TURNS_RELDIR / "20260101-000000-chat.json").write_text('{"prompt":"old"}')
+    legacy = tmp_path / journal.CHAT_RELDIR / "turns" / "20260101-000000-chat.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text('{"prompt":"old"}')
 
-    index = tmp_path / journal.CHAT_RELDIR / journal.INDEX_NAME
-    before = {p: p.read_bytes() for p in tmp_path.rglob("*.json")}
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*.json*")}
     rows = {r["chat_key"]: r for r in journal.list_chats(tmp_path)}
     assert set(rows) == {first, empty}
     assert rows[first]["title"] == "title"
@@ -48,9 +49,8 @@ def test_list_uses_records_including_zero_turns_and_ignores_legacy(tmp_path):
     assert rows[empty]["turn_count"] == 0
     assert journal.chat_turns_for(tmp_path, empty) == []
     assert "session_id" not in rows[first]
-    # 正本は変えない。書くのは再構築できる索引だけ（#173）。
-    assert {p: p.read_bytes() for p in tmp_path.rglob("*.json") if p != index} == before
-    assert index.exists()
+    # 読むだけで何も書かない（索引も作らない、Issue #384）。
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*.json*")} == before
 
 
 def test_broken_and_deleting_records_stay_visible(tmp_path):
@@ -64,7 +64,8 @@ def test_broken_and_deleting_records_stay_visible(tmp_path):
     assert rows[deleting]["error"] == "chat_deleting"
 
 
-@pytest.mark.parametrize("after", [1, 2])
+# 消すのは会話の履歴（1 ファイル、Issue #384）と記録。履歴を消した後に止まっても、記録は削除中のまま残る。
+@pytest.mark.parametrize("after", [1])
 def test_delete_retries_using_record_barrier_and_preserves_other_conversations(tmp_path, monkeypatch, after):
     key, other = record(tmp_path), record(tmp_path)
     journal.write_turn(

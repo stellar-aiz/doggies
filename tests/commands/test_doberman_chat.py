@@ -112,7 +112,7 @@ async def test_connection_reused_identity_saved_before_completion_and_resume(tmp
         saved = records.read(tmp_path, key)
         assert saved is not None
         assert saved["session_id"] == "provider-id"
-        assert not list((tmp_path / journal.TURNS_RELDIR).glob("*.md"))
+        assert not journal.has_history(tmp_path, key)
         be.release.set()
         yield second
 
@@ -792,8 +792,8 @@ async def test_wire_disconnect_interrupts_backend_and_preserves_partial_without_
     report = doctor.inspect_run(tmp_path, run)
     assert any(e["event"] == "wire_closed" for e in report["events"])
     assert any(e.get("outcome") == "stopped" for e in report["events"])
-    saved = list((tmp_path / journal.TURNS_RELDIR).glob("*.md"))
-    assert len(saved) == 1 and "partial" in saved[0].read_text()
+    saved = list((tmp_path / journal.HISTORY_RELDIR).glob("*.jsonl"))
+    assert len(saved) == 1 and "partial" in saved[0].read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio

@@ -281,9 +281,8 @@ export type DobermanConversation = {
 
 export type DobermanHistory = {
   conversations: DobermanConversation[]
+  /** 履歴が読めず一覧から外した会話（file は会話の履歴のファイル名、Issue #384）。 */
   invalid: { file: string; reason: string }[]
-  /** 一覧から外した旧形式（会話の鍵の無い記録）のターン数（#180）。ファイルは残る。 */
-  legacy_skipped?: number
 }
 
 /** 保存済みの会話の一覧と継続可否を読む。本文は含まない（#183）。閲覧時には LLM を起動しない。 */
@@ -294,8 +293,8 @@ export function runDobermanListChats(options: { repoRoot: string; projectDir: st
 }
 
 /**
- * 1 会話の保存済みターン（古い順）。会話を選んだときだけ読む（#183）。complete は、この会話のターンを欠けなく読めたか
- * （対象のターンが読めない・所属が合わないと偽。他の会話の破損では偽にならない）。
+ * 1 会話の保存済みターン（保存した順）。会話を選んだときだけ読む（#183）。complete は、この会話のターンを欠けなく読めたか
+ * （履歴の末尾に書き込みの中断による断片があると偽。他の会話の破損では偽にならない、Issue #384）。
  */
 export function runDobermanChatTurns(options: { repoRoot: string; projectDir: string; chatKey: string }): Promise<{ turns: DobermanSavedTurn[]; complete: boolean }> {
   return runOneShot(options.repoRoot, ['doberman', 'chat-turns', '--chat-key', options.chatKey, '--json', '--', options.projectDir], (envelope) =>

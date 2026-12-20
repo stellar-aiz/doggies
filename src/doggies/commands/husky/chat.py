@@ -114,7 +114,7 @@ PATH_TOO_LONG = "path_too_long"
 #: Windows の通常の綴りで作れるフォルダのフルパスの上限（MAX_PATH の 260 から 8.3 のファイル名の 12 と終端の 1）。
 _WINDOWS_MAX_DIRECTORY = 247
 #: 会話が通常の綴りで固定・作成する記録のフォルダ。
-_RECORD_RELDIRS = (state.SESSIONS_RELDIR, state.TURNS_RELDIR)
+_RECORD_RELDIRS = (state.SESSIONS_RELDIR, state.HISTORY_RELDIR)
 #: desktop はこの文をそのまま辞書のキーとして英語へ引く（``desktop/src/locales``）。変えるなら辞書も揃える。
 _PATH_TOO_LONG_MESSAGE = (
     "会話を始められません。プロジェクトのパスが長すぎます（Windows の 260 文字の上限）。"
@@ -566,9 +566,6 @@ class _Chat(ConversationHost):
         }
         return f"{error}\n{guidance[self.codex_auth]}"
 
-    def has_turn(self, key: str) -> bool:
-        return (self.abs_dir / state.TURNS_RELDIR / f"{key}.json").exists()
-
     def observe_business(self, event: str, payload: dict, turn: Turn) -> None:
         # provider の再試行の知らせ（#3103）。処理中の表示に出すのは Husky だけなので wire へはここで流す。
         if event == EVENT_TURN_RETRYING:
@@ -893,8 +890,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     key=key,
                     backend=backend_name,
                     session_id=record.get("session_id"),
-                    turn_keys=state.turn_keys(abs_dir, key) if record else set(),
-                    load=lambda: state.history_turns(abs_dir, key),
+                    load=lambda: state.history(abs_dir, key),
                     log=runlog,
                 )
                 session_id = opening.session_id

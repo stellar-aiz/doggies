@@ -162,8 +162,8 @@ class ConversationHost:
             self.emit(event, {**payload, "chat_key": self.key, "turn_key": turn.key})
 
     def has_turn(self, key: str) -> bool:
-        """Dog history checks a key from a prior process."""
-        return False
+        """A key saved by a prior process: the conversation's turns when it was opened (Issue #384)."""
+        return key in self.opening.turn_keys
 
     def new_turn_key(self) -> str:
         """A key for a prompt sent without one (#3424). A caller-supplied key is used as is."""

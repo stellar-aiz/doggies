@@ -762,22 +762,14 @@ def test_302_rebuild_without_peer(project, monkeypatch):
 
 
 def _journal(root, now, chat, turn, prompt="売上の推移", **fields):
+    """Husky の会話の履歴（1 会話 1 JSONL、Issue #384）に 1 行足す。"""
     from doggies.commands.doberman import index_candidates as candidates
 
-    key = f"tk1-{turn:032x}"
-    files.records.publish_document(
-        root,
-        candidates.TURNS,
-        key + ".json",
-        dict(
-            run_id=key,
-            session_key=f"sk1-{chat:032x}",
-            at=now.isoformat(),
-            prompt=prompt,
-            reply="犬の返答だけにある秘密",
-            **fields,
-        ),
-    )
+    folder = root / candidates.HISTORY
+    folder.mkdir(parents=True, exist_ok=True)
+    line = dict(run_id=f"tk1-{turn:032x}", at=now.isoformat(), prompt=prompt, reply="犬の返答だけにある秘密", **fields)
+    with (folder / f"sk1-{chat:032x}.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
 def _idea(purpose="売上月報", gap="期間が不足", refs=()):
@@ -820,8 +812,12 @@ def discovery(tmp_path, project, monkeypatch):
 def test_303_distinct_and_filtered(tmp_path, discovery):
     from datetime import timedelta
 
+    from doggies.commands.doberman import index_candidates as candidates
+
     now, calls, ideas, patrol, log = discovery
+    # 準備の会話 1・2 を外し、同じ会話 0 の依頼が 3 件あっても 1 会話と数える
     for i in (1, 2):
+        (tmp_path / candidates.HISTORY / f"sk1-{i:032x}.jsonl").unlink()
         _journal(tmp_path, now, 0, i)
     _journal(tmp_path, now, 3, 3, "よろしくお願いします")
     _journal(tmp_path, now, 4, 4, role="assistant")

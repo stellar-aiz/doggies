@@ -1,7 +1,7 @@
 """Doberman 履歴 UI 用の隔離 project A/B を作る（#2633）。
 
-旧形式（会話の鍵の無い）成功ターンと破損記録に加え、現行形式の会話として、題名つき・無題・
-会話記録（再開情報）の欠けた会話を A に置く（#180）。旧形式は一覧に出ず、ファイルは残る。
+履歴は 1 会話 1 JSONL（Issue #384）。題名つき・無題・会話記録（再開情報）の欠けた会話と、改行済みの壊れた行を
+持つ会話（一覧から外れる）を A に、別の会話を 1 つ B に置く（#180）。
 
 #183 の年月まとめ用に、provision した日を基準に当月・先月・前年・月越しの会話と、先々月に始まって返事待ちの
 整理の提案を置く project（months）と、性能比較用の 300 会話・3,000 ターンの project（large）を足す。
@@ -19,8 +19,13 @@ from datetime import datetime, timedelta
 
 from doggies.commands.doberman import context_proposals
 from doggies.commands.doberman import records as chat_records
-from doggies.commands.doberman.journal import TURNS_RELDIR, write_turn
+from doggies.commands.doberman.journal import HISTORY_RELDIR, history_name, turns_of, write_turn
 from doggies.paths import user_config_dir
+
+
+def _saved(project: Path, key: str, run_id: str) -> bool:
+    """その会話の履歴（1 会話 1 JSONL、Issue #384）に置き済みか。追記なので、作り直すたびに重ねない。"""
+    return any(turn["run_id"] == run_id for turn in turns_of(project, key))
 
 
 def _seed_current(project: Path) -> dict[str, tuple[str, str | None, str]]:
@@ -32,7 +37,7 @@ def _seed_current(project: Path) -> dict[str, tuple[str, str | None, str]]:
     }
     for name, (key, title, at) in current.items():
         run_id = "tk1-" + key[-32:]
-        if not (project / TURNS_RELDIR / f"{run_id}.md").exists():
+        if not _saved(project, key, run_id):
             write_turn(
                 project,
                 run_id,
@@ -71,7 +76,7 @@ def _register(home: Path, registry: Path, name: str) -> Path:
 
 
 def _save(project: Path, key: str, run_id: str, at: datetime, prompt: str, reply: str, *, title: str | None) -> None:
-    if not (project / TURNS_RELDIR / f"{run_id}.md").exists():
+    if not _saved(project, key, run_id):
         fields: dict[str, object] = {"at": at.isoformat(timespec="seconds"), "author": "alice", "prompt": prompt}
         fields["session_key"] = key
         write_turn(project, run_id, fields | {"session_id": f"fixture-{key[-6:]}", "outcome": "completed"}, reply)
@@ -161,89 +166,18 @@ def seed(home: Path) -> Path:
         entries["projects"].append({"path": str(project_b), "name": "doberman-history-b"})
         registry.write_text(json.dumps(entries, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    records = [
-        (
-            project_a,
-            "20261021-100000-reframe",
-            "2026-10-21T10:00:00+09:00",
-            "alice",
-            "a1",
-            None,
-            "最初の文脈確認",
-            "一回目の回答",
-            True,
-        ),
-        (
-            project_a,
-            "20261021-110000-reframe",
-            "2026-10-21T11:00:00+09:00",
-            "alice",
-            "a2",
-            "a1",
-            "続きの確認",
-            "二回目の回答",
-            False,
-        ),
-        (
-            project_a,
-            "20261021-120000-reframe",
-            "2026-10-21T12:00:00+09:00",
-            "alice",
-            "a3",
-            "a2",
-            "最後の確認",
-            "三回目の回答",
-            None,
-        ),
-        (
-            project_a,
-            "20261021-130000-reframe",
-            "2026-10-21T13:00:00+09:00",
-            None,
-            None,
-            None,
-            "別の会話",
-            "別会話の回答",
-            False,
-        ),
-        (
-            project_b,
-            "20261021-140000-reframe",
-            "2026-10-21T14:00:00+09:00",
-            "bob",
-            None,
-            None,
-            "B の会話",
-            "B の回答",
-            False,
-        ),
-    ]
-    for project, run_id, at, author, session, resume, prompt, reply, changed in records:
-        if not (project / TURNS_RELDIR / f"{run_id}.md").exists():
-            write_turn(
-                project,
-                run_id,
-                {
-                    "at": at,
-                    "author": author,
-                    "origin": "manual",
-                    "session_id": session,
-                    "resume_session_id": resume,
-                    "prompt": prompt,
-                    "key_context_changed": changed,
-                    "memory_changed": False,
-                },
-                reply,
-            )
+    b_at = datetime.fromisoformat("2026-10-21T14:00:00+09:00")
+    _save(project_b, "sk1-" + "b" * 32, "tk1-" + "b" * 32, b_at, "B の会話", "B の回答", title="B の会話")
     current = _seed_current(project_a)
     today = datetime.now().astimezone()
     project_months = _register(home, registry, "20260101_doberman-history-months")
     month_keys = _seed_months(project_months, today)
     project_large = _register(home, registry, "20260101_doberman-history-large")
     _seed_large(project_large, today)
-    corrupt = project_a / TURNS_RELDIR / "20261021-150000-reframe.md"
+    # 改行済みの壊れた行を持つ会話（一覧で「一部の記録を読み込めませんでした」、Issue #384）
+    corrupt = project_a / HISTORY_RELDIR / history_name("sk1-" + "9" * 32)
     if not corrupt.exists():
-        corrupt.write_text("broken", encoding="utf-8")
+        corrupt.write_text("broken\n", encoding="utf-8")
     manifest = home / "doberman-history.json"
     manifest.write_text(
         json.dumps(
