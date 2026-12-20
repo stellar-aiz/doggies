@@ -138,3 +138,11 @@ Windows の `remote.wav` は、packet を QPC 時刻で壁時計上に置き、�
     通話が無い）。`session` の `muted` / `volume` を添える。
   - `default_input` が `muted=true` または `volume=0.000` → マイクのミュート・音量 0。`audio_input_device`
     （`shepherd/audio.md`）の機器名と同じ機器かを名前で確かめる（MME の名前は 31 文字で切れる）。
+- 機器名とアプリ名の扱い（#348）: 次の値は、利用者の PC で付いている名前を伏せずにそのまま残す。ヘッドセットで
+  聞いていたか、どの型番の機器かを切り分けるのに名前が要るため。
+  - 機器名: `[systap:device]` の `name`、`[systap:sessions]` の `device`、`[systap:target]` の `name`（wire
+    `audio_capture_target` の `name` と、会議中画面の「PC音声」の横の表示も同じ値）、`audio_input_device` の `device.name`
+  - アプリ名: `[systap:sessions]` の `process`（実行ファイル名。パスは含まない）
+  - Bluetooth のヘッドセットやイヤホンの名前には、ペアリングした端末の持ち主の名前（例: 「〇〇の AirPods」）が入りうる。
+    機器名とアプリ名には、利用者が付けた名前が入りうる。調査結果を外へ出すときは、これらの値を伏せて種類で書く
+    （例: 「Bluetooth のヘッドセット」「会議アプリ」）。切り分けの結論に名前そのものは要らない。

@@ -17,6 +17,9 @@
   `microphone_consent` に、マイクのプライバシー設定の値（`Allow` / `Deny`）を取得元（`hive` と `key`）ごとにそのまま
   載せる（読めなかった取得元は `error` に例外の名前）。値から実際に許可されていたかまでは判定していない。`Deny` が
   あれば事実として書き、Windows の「設定 → プライバシーとセキュリティ → マイク」を案内する。macOS / Linux では `null`。
+  `device.name` は利用者の PC で付いている名前のままで、個人名が入りうる（「〇〇の AirPods」など）。どの機器で録ったかの
+  切り分けに要るので残している。調査結果を外へ出すときは伏せて種類で書く（扱いは `shepherd/windows-audio.md` の
+  「無音だった録音の切り分け」の末尾、#348）。
 - `audio_input_status` の `peak` は、直近約 1 秒の窓に入ったすべての塊の最大振幅（#345 より前の listen は、1 秒に 1 つの
   塊だけを見ていた）。
 - `audio_inputs_silent`（`level=warn`、#345）→ マイクにも PC 音声にも `threshold_s`（60）秒続けて音が無く、会議中の
