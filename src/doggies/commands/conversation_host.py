@@ -13,7 +13,6 @@ import sys
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 from uuid import uuid4
 
 from doggies.commands.turn_control import BeforeSendStopped, TurnControl
@@ -87,12 +86,10 @@ class ConversationHost:
         self.background: set[asyncio.Task] = set()
         self.loop = asyncio.get_running_loop()
         self.max_duration_seconds = max_duration_seconds
-        # 履歴から再構築する会話（Issue #371）。新しいセッションの最初の依頼にだけ確定した発言を添える。
-        self.history: tuple[conversation_history.SourceTurn, ...] | None = None
-        # この端末の会話用フォルダ。続きに使えるセッションの目印を置く。檻の外では ``None``。
-        self.folder: Path | None = None
-        # 保存済みのターンの数。目印に残し、別の端末で会話が進んだかを見分ける。開くときに各犬が入れる。
-        self.turn_count = 0
+        # 開いたときの決定（Issue #371）。各犬が ``conversation_history.open_conversation`` の結果を入れる。
+        self.opening = conversation_history.Opening()
+        # この実行で保存したターンの数。開いた時点の数と合わせて目印に残す。
+        self.saved_turns = 0
 
         def force_with_log() -> None:
             self.log.event_sync("shutdown_forced", stage="chat-host", reason="cleanup_deadline")
@@ -313,16 +310,16 @@ class ConversationHost:
     def after_result(self, turn: Turn, outcome: str) -> None:
         pass
 
-    def remember_session(self, turn: Turn, backend: str) -> None:
+    def _remember_session(self, turn: Turn) -> None:
         """保存したターンまでをこの端末のセッションが知っている、と目印に残す（Issue #371）。"""
+        self.saved_turns += 1
         try:
-            self.turn_count += 1
             conversation_history.remember(
-                self.folder,
-                backend=backend,
+                self.opening.folder,
+                backend=self.opening.backend,
                 session_id=self.session_id,
                 last_turn_key=turn.key,
-                turn_count=self.turn_count,
+                turn_count=self.opening.turn_count + self.saved_turns,
             )
         except OSError as exc:
             # 書けなければ次に開いたとき履歴から再構築するだけ。理由は名前で残す。
@@ -354,14 +351,14 @@ class ConversationHost:
             if isinstance(prompt, LocalReply):
                 outcome, text = "completed", prompt.text
                 return
-            if resume is None and self.history:
-                prompt = conversation_history.prepend(self.history, prompt)
+            if resume is None and self.opening.history:
+                prompt = conversation_history.prepend(self.opening.history, prompt)
                 self.log.event_sync(
                     "history_prepared",
                     stage="chat-host",
                     chat_key=self.key,
                     turn_key=turn.key,
-                    turn_count=len(self.history),
+                    turn_count=len(self.opening.history),
                     input_bytes=len(prompt.encode("utf-8")),
                     limit_bytes=conversation_history.LIMIT_BYTES,
                 )
@@ -465,6 +462,8 @@ class ConversationHost:
                 expiry.cancel()
             await turn.control.settled()
             persisted, extra = self.settle_turn(turn, resume, outcome, text, reason)
+            if persisted and self.session_id:
+                self._remember_session(turn)
             terminal = (
                 "turn_stopped" if outcome == "not_sent" else "turn_failed" if outcome == "failed" else "turn_completed"
             )

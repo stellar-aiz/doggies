@@ -674,8 +674,6 @@ class _Chat(ConversationHost):
                     failure_reason=resume_journal.failure_reason(exc),
                 )
                 _warn("会話の引き継ぎ用記録を保存できませんでした。")
-        if persisted and self.session_id:
-            self.remember_session(turn, self.ctx.backend_name)
         self._title_from_first_prompt(turn, persisted)
         journal_seconds = round(time.monotonic() - started, 3)
         if not self.json_output and outcome != "failed":
@@ -850,33 +848,14 @@ def run_chat(
     shutdown.exit_after_close()
 
 
-def _open_history(
-    abs_dir: Path, key: str, record: dict, backend: str, folder: Path | None, runlog: RunLog
-) -> tuple[tuple[conversation_history.SourceTurn, ...] | None, str | None, int]:
-    """この端末のセッションで続けるか、履歴から再構築するか（Issue #371）。返すのは（添える履歴, 再開, ターン数）。
+def _has_legacy_snapshot(abs_dir: Path, key: str, backend: str, session_id: str) -> bool:
+    """旧方式の全量保存が残っていれば、従来どおり書き戻して続ける（Issue #371）。
 
-    判定は鍵を取った後の最新の記録で行う。再構築するなら記録のセッションは使わず、新しいセッションを始める。
+    stellar:debt(scope) 移行中だけの確認。upgrade: AC-6 の比較の後、全量保存と一緒に撤去する。
     """
-    session_id = record.get("session_id")
-    if not record:
-        return None, None, 0  # 新しい会話。履歴を読みに行かない（#174 AC-1）
-    turn_keys = state.turn_keys(abs_dir, key)
-    reason = conversation_history.rebuild_reason(folder, backend=backend, session_id=session_id, turn_keys=turn_keys)
-    if session_id and reason in (conversation_history.LOCAL_SESSION_MISSING, conversation_history.LOCAL_SESSION_STALE):
-        # stellar:debt(scope) 旧方式の全量保存が残っていれば、従来どおり書き戻して続ける。
-        # upgrade: AC-6 の比較の後、全量保存と一緒にこの分岐を撤去する。
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-            if resume_journal.head(abs_dir, key, backend, session_id)[0] is not None:
-                reason = None
-    if reason is None:
-        return None, session_id, len(turn_keys)
-    try:
-        history = state.history_turns(abs_dir, key)
-    except conversation_history.HistoryError as exc:
-        runlog.event_sync("history_rebuild_refused", stage=STAGE, chat_key=key, reason=exc.reason, rebuild=reason)
-        raise click.ClickException(str(exc)) from exc
-    runlog.event_sync("history_rebuild", stage=STAGE, chat_key=key, reason=reason, turn_count=len(history))
-    return history, None, len(turn_keys)
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        return resume_journal.head(abs_dir, key, backend, session_id)[0] is not None
+    return False
 
 
 async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会話 → 終了理由を 1 本の流れで読めるようにしている
@@ -937,9 +916,18 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                             "error", stage=STAGE, kind=type(exc).__name__, reason="chat_record_write_failed"
                         )
                         raise click.ClickException(f"会話の記録を書けません（sessions/{key}.json: {exc}）") from exc
-                history, session_id, turn_count = _open_history(
-                    abs_dir, key, record, backend_name, conversation_folder, runlog
+                # 判定は鍵を取った後の最新の記録で行う。新しい会話は履歴を読みに行かない（#174 AC-1）
+                opening = conversation_history.open_conversation(
+                    conversation_folder,
+                    key=key,
+                    backend=backend_name,
+                    session_id=record.get("session_id"),
+                    turn_keys=state.turn_keys(abs_dir, key) if record else set(),
+                    load=lambda: state.history_turns(abs_dir, key),
+                    log=runlog,
+                    keeps=lambda sid: _has_legacy_snapshot(abs_dir, key, backend_name, sid),
                 )
+                session_id = opening.session_id
                 # Claude の新しい会話は ID を先に決め、最初の依頼の直前に記録してから送る（#2709）
                 id_preallocated = preallocates_session_id(backend_name)
                 new_session_id = _new_session_id() if id_preallocated and not session_id else None
@@ -967,9 +955,9 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     title=record.get("title"),
                     force=force,
                 )
-                chat.history, chat.folder, chat.turn_count = history, conversation_folder, turn_count
+                chat.opening = opening
                 # 再構築した既存の会話は新規ではない。無題のまま続ける（#174）
-                chat.titles_on_first_prompt = chat.titles_on_first_prompt and history is None
+                chat.titles_on_first_prompt = chat.titles_on_first_prompt and opening.history is None
                 if json_output:
                     write_jsonl_line(sys.stdout, stream_started_envelope(runlog_dir=str(runlog.dir)))
                 else:
@@ -984,7 +972,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     chat_key=key,
                     resumed=chat.session_id is not None,
                     titled=chat.title is not None,
-                    rebuilt=history is not None,
+                    rebuilt=opening.history is not None,
                 )
                 _record_binds(runlog, binds, backend_name=backend_name)
                 preflight_started = time.monotonic()

@@ -7,19 +7,30 @@
 セッションが、どのターンまでを知っているか」で、ターンを保存するたびに子が書く。フォルダが消えれば目印も消える
 （片付け・別の端末）。別の端末で会話が進めば、ターンの数が目印と合わなくなる。
 
-犬に依らない部分（判定・目印・履歴の文面・上限）だけを持つ。確定したターンを集めるのは各犬で、読めないターンを
-飛ばさずに集め、1 件でも読めなければ :class:`HistoryError` で止める（一部だけで送らない）。
+犬に依らない部分（開くときの判定・目印・履歴の文面・上限）を持つ。各犬は開くときに :func:`open_conversation` へ
+自分の記録の読み方（保存済みのターン、確定したターンの集め方）だけを渡す。確定したターンは読めないターンを飛ばさずに
+集め、1 件でも読めなければ :class:`HistoryError` で止める（一部だけで送らない）。目印の更新は会話の土台
+（``ConversationHost``）がターンを保存するたびに行う。
 """
 
 from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
+import click
+
+if TYPE_CHECKING:
+    from doggies.services.runlog import RunLog
+
 MARKER = "doggies-session.json"
+# RunLog の stage。会話の土台（``ConversationHost``）と同じ。
+STAGE = "chat-host"
 
 # 添えた履歴と依頼を合わせた 1 回分の上限（バイト）。超えたら送らずに止める。
 # stellar:debt(scope) 両 Provider 共通の控えめな固定値（約 20 万トークン）。upgrade: AC-6 の計測で Provider 別に。
@@ -99,6 +110,52 @@ def remember(folder: Path | None, *, backend: str, session_id: str | None, last_
     temporary = folder / f".{MARKER}.{uuid4().hex[:8]}"
     temporary.write_text(json.dumps(value), encoding="utf-8")
     os.replace(temporary, folder / MARKER)
+
+
+@dataclass(frozen=True)
+class Opening:
+    """会話を開いたときの決定。``history`` があれば新しいセッションの最初の依頼にだけ添える。
+
+    ``folder`` と ``backend`` は目印の置き場所と中身、``turn_count`` は開いた時点の保存済みのターンの数。
+    """
+
+    folder: Path | None = None
+    backend: str = ""
+    session_id: str | None = None
+    history: tuple[SourceTurn, ...] | None = None
+    turn_count: int = 0
+
+
+def open_conversation(
+    folder: Path | None,
+    *,
+    key: str,
+    backend: str,
+    session_id: str | None,
+    turn_keys: set[str],
+    load: Callable[[], tuple[SourceTurn, ...]],
+    log: RunLog,
+    keeps: Callable[[str], bool] | None = None,
+) -> Opening:
+    """この端末のセッションで続けるか、発言履歴から再構築するかを決める（Issue #371）。
+
+    ``turn_keys`` はその会話の保存済みのターン、``load`` は確定したターンを集める（各犬の記録から）。
+    ``keeps`` は、目印が無い・古いときに旧方式の全量保存で続けられるかの確認（Husky の移行中だけ）。
+    再構築するなら記録のセッションは使わない。履歴を読めなければ記録して止める。
+    """
+    reason = rebuild_reason(folder, backend=backend, session_id=session_id, turn_keys=turn_keys)
+    if keeps is not None and session_id and reason in (LOCAL_SESSION_MISSING, LOCAL_SESSION_STALE):
+        if keeps(session_id):
+            reason = None
+    if reason is None:
+        return Opening(folder, backend, session_id, None, len(turn_keys))
+    try:
+        turns = load()
+    except HistoryError as exc:
+        log.event_sync("history_rebuild_refused", stage=STAGE, chat_key=key, reason=exc.reason, rebuild=reason)
+        raise click.ClickException(str(exc)) from exc
+    log.event_sync("history_rebuild", stage=STAGE, chat_key=key, reason=reason, turn_count=len(turns))
+    return Opening(folder, backend, None, turns, len(turn_keys))
 
 
 def history(turns: tuple[SourceTurn, ...]) -> str:

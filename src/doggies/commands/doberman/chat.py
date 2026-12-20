@@ -193,8 +193,6 @@ class Chat(ConversationHost):
         for change, value in changes.items():
             self.log.event_sync(change, stage="chat-host", turn_key=turn.key, changed=value)
         persisted = self._save_turn_result(turn, resume, outcome, text, changes)
-        if persisted and self.session_id:
-            self.remember_session(turn, self.record["backend"])
         if outcome != "not_sent":
             self._title_from_first_prompt(turn, persisted)
         return persisted, changes
@@ -294,26 +292,6 @@ async def _serve_chat(chat: Chat, ctx: StageContext, backend_name: str, *, manag
         await chat.serve(backend)
 
 
-def _open_history(
-    project: Path, key: str, record: dict, folder: Path | None, log: RunLog
-) -> tuple[tuple[conversation_history.SourceTurn, ...] | None, str | None, int]:
-    """この端末のセッションで続けるか、履歴から再構築するか（Issue #371）。返すのは（添える履歴, 再開, ターン数）。"""
-    session_id = record.get("session_id")
-    turn_keys = {turn["run_id"] for turn in journal.turns_of(project, key)}
-    reason = conversation_history.rebuild_reason(
-        folder, backend=record["backend"], session_id=session_id, turn_keys=turn_keys
-    )
-    if reason is None:
-        return None, session_id, len(turn_keys)
-    try:
-        history = journal.history_turns(project, key)
-    except conversation_history.HistoryError as exc:
-        log.event_sync("history_rebuild_refused", stage="chat-host", chat_key=key, reason=exc.reason, rebuild=reason)
-        raise click.ClickException(str(exc)) from exc
-    log.event_sync("history_rebuild", stage="chat-host", chat_key=key, reason=reason, turn_count=len(history))
-    return history, None, len(turn_keys)
-
-
 async def run(
     project: Path,
     key: str,
@@ -346,13 +324,21 @@ async def run(
                 records.write(project, record, exclusive=True)
             if backend_name != record["backend"]:
                 raise ValueError("chat_backend_mismatch")
-            history, session_id, turn_count = _open_history(project, key, record, conversation_folder, log)
+            opening = conversation_history.open_conversation(
+                conversation_folder,
+                key=key,
+                backend=record["backend"],
+                session_id=record.get("session_id"),
+                turn_keys={turn["run_id"] for turn in journal.turns_of(project, key)},
+                load=lambda: journal.history_turns(project, key),
+                log=log,
+            )
+            session_id = opening.session_id
             record["run_id"] = log.run_id
             records.write(project, record)
             chat = Chat(project, record, log, json_output=json_output, force=force)
             # 再構築するなら記録のセッションは使わず、最初の依頼で新しいセッションを記録する
-            chat.session_id, chat.history, chat.folder = session_id, history, conversation_folder
-            chat.turn_count = turn_count
+            chat.session_id, chat.opening = session_id, opening
             new_session_id = str(uuid4()) if not session_id and preallocates_session_id(backend_name) else None
             chat.announced_session_id = new_session_id
             chat.owner = asyncio.current_task()
