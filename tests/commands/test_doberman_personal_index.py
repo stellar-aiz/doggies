@@ -855,8 +855,9 @@ def test_303_catalog_and_missing_peer(tmp_path, discovery, monkeypatch):
         _idea("捏造", "", [99]),
     ]
     pending = patrol()
-    assert len(pending) == 3 and len(calls[0]["表"]) == 4
+    assert [item["purpose"] for item in pending] == ["部分"] and len(calls[0]["表"]) == 4
     output = invoke(answers="0\n")
+    assert "1. 部分" in output and "2. " not in output
     assert "既存の表" in output and "不足あり" in output and "読めなかった索引 1 件" in output
     assert "other@local" in output and "tester@local" in output and "捏造" not in output
 
@@ -894,7 +895,9 @@ def test_303_edit_and_retry(discovery):
     assert Plan.restore(GUIDE.read_bytes()).purpose == "修正後の用途"
     before = DB.read_bytes()
     assert "公開しました" not in invoke(*ARGS[1:], answers="n\n")
-    assert before == DB.read_bytes() and not patrol()
+    assert before == DB.read_bytes()
+    ideas[:] = [_idea("修正後の用途", "", [0])]
+    assert not patrol() and calls[-1]["過去の用途"] == []
     assert "機密の調査" not in str(log.mock_calls)
 
 
@@ -926,3 +929,30 @@ def test_303_final_decline(discovery):
     assert patrol()
     assert "見送り" in invoke(*ARGS[1:], answers="1\nn\n修正後\nn\n")
     assert not patrol() and not FOLDER.exists()
+
+
+def test_303_guidance_is_read_only_and_does_not_block(tmp_path, discovery):
+    from doggies.commands.doberman import index_candidates as candidates
+
+    now, calls, ideas, patrol, _ = discovery
+    invoke(*ARGS)
+    ideas[:] = [_idea("売上", "", [0])]
+    patrol()
+    ledger = candidates.ROOT / candidates._name(files.owner_name())
+    before = ledger.read_bytes()
+    output = invoke(answers="")
+    assert "既存の表で回答" in output and "確認する番号" not in output and "1. 売上" not in output
+    assert ledger.read_bytes() == before
+    assert not patrol() and len(calls) == 1
+    _journal(tmp_path, now, 3, 3)
+    ideas[:] = [_idea("納期")]
+    assert patrol()[0]["purpose"] == "納期" and len(calls) == 2
+
+
+def test_303_decline_is_limited_to_same_purpose(tmp_path, discovery):
+    now, _, ideas, patrol, _ = discovery
+    assert patrol()
+    invoke(answers="1\ny\n")
+    _journal(tmp_path, now, 0, 4)
+    ideas.append(_idea("納期"))
+    assert [item["purpose"] for item in patrol()] == ["納期"]

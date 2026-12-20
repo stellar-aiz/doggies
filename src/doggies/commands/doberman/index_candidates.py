@@ -52,26 +52,35 @@ def _name(owner: str) -> str:
     return sha256(owner.encode()).hexdigest() + ".json"
 
 
+def _partition(items: list[dict]) -> dict:
+    return {"existing": [item for item in items if not item["gap"]], "pending": [item for item in items if item["gap"]]}
+
+
 def _load(project: Path, owner: str) -> dict:
     state = records.read_document(project, ROOT, _name(owner))
     if state is None:
-        return {"pending": [], "history": {}}
-    if not isinstance(state.get("pending"), list) or not isinstance(state.get("history"), dict):
+        return {"pending": [], "existing": [], "declined": {}}
+    # 旧履歴は採用・案内・見送りを区別できないので、明示された見送りだけを使う。
+    state.setdefault("declined", {})
+    state.setdefault("existing", [])
+    if not all(isinstance(state.get(k), list) for k in ("pending", "existing")) or not isinstance(
+        state["declined"], dict
+    ):
         raise Invalid("invalid_proposal")
     try:
-        for item in state["pending"]:
+        items = state["existing"] + state["pending"]
+        for item in items:
             for key in ("purpose", "start", "end", "example"):
                 text(item[key])
             if item["gap"] != "":
                 text(item["gap"])
             if not isinstance(item["tables"], list) or not isinstance(item["chats"], list):
                 raise Invalid("invalid_proposal")
-        if state["pending"] and (
-            not isinstance(state.get("owners"), list) or type(state.get("unavailable")) is not int
-        ):
+        if items and (not isinstance(state.get("owners"), list) or type(state.get("unavailable")) is not int):
             raise Invalid("invalid_proposal")
     except (TypeError, KeyError) as exc:
         raise Invalid("invalid_proposal") from exc
+    state.update(_partition(items))
     return state
 
 
@@ -144,7 +153,7 @@ def _numbers(values: list, size: int) -> set[int]:
 
 def _check(raw: dict, turns: list[dict], tables: list[dict], history: dict) -> dict | None:
     purpose = text(raw["purpose"]).strip()
-    previous = history.get(purpose, {})
+    previous = history.get(purpose, {}) if raw["gap"] else {}
     numbers = _numbers(raw["turns"], len(turns))
     dates = {
         turns[i]["chat"]: turns[i]["at"]
@@ -152,12 +161,6 @@ def _check(raw: dict, turns: list[dict], tables: list[dict], history: dict) -> d
         if turns[i]["at"] > previous.get("at", "") and turns[i]["chat"] not in previous.get("chats", [])
     }
     if len(dates) < MIN_CHATS:
-        return None
-    # 以前の根拠が3会話以上重なる別名の案にも、新しい3会話を求める。
-    if any(
-        len(set(dates) & set(old["chats"])) >= MIN_CHATS and len(set(dates) - set(old["chats"])) < MIN_CHATS
-        for old in history.values()
-    ):
         return None
     refs = sorted(_numbers(raw["tables"], len(tables)))
     gap = text(raw["gap"]) if raw["gap"] else ""
@@ -196,6 +199,10 @@ def _discover(project: Path, owner: str, backend: str, log: RunLog) -> None:
     if excluded:
         _event(log, "excluded", "filtered_or_limit", count, excluded)
     if count < MIN_CHATS:
+        if state["existing"]:
+            state["existing"] = []
+            state.pop("input", None)
+            records.publish_document(project, ROOT, _name(owner), state)
         _event(log, "skipped", "insufficient", count, excluded)
         return
     tables, unavailable = _catalog(project)
@@ -203,28 +210,28 @@ def _discover(project: Path, owner: str, backend: str, log: RunLog) -> None:
     if state.get("input") == fingerprint:
         _event(log, "skipped", "unchanged", count, excluded)
         return
-    history = {k: v for k, v in state["history"].items() if v["at"] >= (now - timedelta(days=DAYS)).isoformat()}
+    history = {k: v for k, v in state["declined"].items() if v["at"] >= (now - timedelta(days=DAYS)).isoformat()}
     payload = {
         "候補探索": [{"番号": i, "会話": row["chat"], "依頼": row["prompt"]} for i, row in enumerate(turns)],
         "表": [{"番号": i, **row} for i, row in enumerate(tables)],
         "過去の用途": list(history),
     }
     reply = index_proposal.propose(project, backend, database.encode(payload).encode(), log)
-    pending = _select(reply, turns, tables, history)
+    items = _select(reply, turns, tables, history)
     if context_proposals.sniff_status(project).get("waiting"):
         _event(log, "skipped", "waiting")
         return
     state = dict(
-        history=history,
-        pending=pending,
+        declined=history,
+        **_partition(items),
         input=fingerprint,
         unavailable=unavailable,
         owners=sorted({t["owner"] for t in tables}),
     )
     records.publish_document(project, ROOT, _name(owner), state)
-    if not pending:
+    if not items:
         _event(log, "skipped", "no_match", count, excluded)
-    for item in pending:
+    for item in items:
         _event(
             log,
             "suggested" if item["gap"] else "existing",
@@ -256,19 +263,23 @@ def available(project: Path) -> bool:
 def _display(state: dict) -> None:
     click.echo("案件内の調査（本人の発言とは限りません）。カタログ照合のみ、未同期の表は未確認です。")
     click.echo("照合先 " + database.encode(state["owners"]) + f"　読めなかった索引 {int(state['unavailable'])} 件")
-    for number, item in enumerate(state["pending"], 1):
+
+    def show(item: dict, prefix: str) -> None:
         click.echo(
-            f"{number}. {text(item['purpose'])}　{len(item['chats'])}会話　{text(item['start'])}〜{text(item['end'])}"
+            f"{prefix}{text(item['purpose'])}　{len(item['chats'])}会話　{text(item['start'])}〜{text(item['end'])}"
         )
         click.echo("参照候補 " + database.encode(item["tables"]))
         click.echo("不足・未確認 " + text(item["gap"]) if item["gap"] else "既存の表で回答できそうです。")
         click.echo("回答例 " + text(item["example"]))
 
+    for item in state["existing"]:
+        show(item, "案内　")
+    for number, item in enumerate(state["pending"], 1):
+        show(item, f"{number}. ")
+
 
 def _decide(item: dict, build: Callable[[str], str] | None) -> str:
-    if not item["gap"]:
-        result = "existing"
-    elif click.confirm("この用途を見送りますか？", default=False):
+    if click.confirm("この用途を見送りますか？", default=False):
         result = "declined"
     elif not build:
         return "catalog"
@@ -288,10 +299,10 @@ def review(project: Path, owner: str, log: RunLog, build: Callable[[str], str] |
     with acquire_index_lock(project, "candidates:" + owner):
         state = _load(project, owner)
         pending = state["pending"]
-        if not pending or context_proposals.sniff_status(project).get("waiting"):
+        if not (pending or state["existing"]) or context_proposals.sniff_status(project).get("waiting"):
             return None
         _display(state)
-        if not approval.stdin_is_tty():
+        if not pending or not approval.stdin_is_tty():
             return "catalog"
         if not build:
             click.echo("構築には doggies doberman index --source 原本 を使います。")
@@ -305,7 +316,7 @@ def review(project: Path, owner: str, log: RunLog, build: Callable[[str], str] |
             return result
         if result == "declined":
             click.echo("この用途を見送りました。")
-        state["history"][purpose] = {"at": _now().isoformat(), "chats": item["chats"]}
+            state["declined"][purpose] = {"at": _now().isoformat(), "chats": item["chats"]}
         pending.pop(number - 1)
         records.publish_document(project, ROOT, _name(owner), state)
         _event(log, result, "decision", len(item["chats"]))
