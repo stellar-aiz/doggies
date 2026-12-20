@@ -1608,3 +1608,66 @@ it('#189 AC-6: 取り直しても一覧に載らない会話は、タブを戻�
   await flush()
   expect(mock.listCalls).toBe(2)
 })
+
+// Issue #383: 別の端末・作成元不明の会話は読めるが、入力欄の代わりに分岐の操作を出す。分岐は fork-chat を呼び、
+// 一覧を取り直して作った会話を開くだけで、依頼は送らない。
+const forkMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/chat-fork', () => ({ forkChat: (...args: unknown[]) => forkMock(...args) }))
+describe('Issue #383 この会話から新しく始める', () => {
+  beforeEach(() => {
+    forkMock.mockReset()
+    Element.prototype.hasPointerCapture = vi.fn(() => false)
+    Element.prototype.setPointerCapture = vi.fn()
+    Element.prototype.releasePointerCapture = vi.fn()
+  })
+  const other = () => ({ ...saved('sk1-other', '別PCの会話'), backend: 'codex' as const, fork_reason: 'origin_absent',
+    turns: [savedTurn('tk1-o', '前の質問', '前の回答')] })
+
+  it('別の端末の会話は読めるが送れず、キャンセルでは何も作らない', async () => {
+    mock.history.conversations.push(other())
+    const user = userEvent.setup()
+    mount(); await user.click(await screen.findByRole('button', { name: '別PCの会話' }))
+    expect(await screen.findByText('前の回答')).toBeTruthy()
+    expect(screen.getByText(/作成元の記録が無いため/)).toBeTruthy()
+    expect(screen.getByText(/元の接続先: Codex/)).toBeTruthy()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'この会話から新しく始める' }))
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'キャンセル' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(forkMock).not.toHaveBeenCalled()
+    expect(starts()).toHaveLength(0)
+  })
+
+  it('確定すると選んだ接続先で 1 つだけ作り、その会話を開く。送らない', async () => {
+    mock.history.conversations.push(other())
+    forkMock.mockImplementation(async () => {
+      mock.history.conversations.push({ ...saved('sk1-new', '分岐した会話'), backend: 'claude', fork_reason: null,
+        turns: [savedTurn('tk1-n', '前の質問', '引き継いだ回答')] })
+      return 'sk1-new'
+    })
+    const user = userEvent.setup()
+    mount(); await user.click(await screen.findByRole('button', { name: '別PCの会話' }))
+    await user.click(await screen.findByRole('button', { name: 'この会話から新しく始める' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByLabelText('接続先'))
+    await user.click(await screen.findByRole('option', { name: 'Claude' }))
+    await user.click(within(dialog).getByRole('button', { name: '新しく始める' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(forkMock).toHaveBeenCalledTimes(1)
+    expect(forkMock.mock.calls[0][0]).toMatchObject({ projectDir: '/project', dog: 'doberman', source: 'sk1-other', backend: 'claude' })
+    expect(await screen.findByText('引き継いだ回答')).toBeTruthy()
+    expect(screen.getByRole('textbox')).toBeTruthy()
+    expect(starts()).toHaveLength(0)
+    expect(sends()).toHaveLength(0)
+  })
+
+  it('自分の会話は入力でき、メニューからも新しく始められる', async () => {
+    mock.history.conversations.push({ ...saved('sk1-mine', '自分の会話'), backend: 'claude', fork_reason: null })
+    const user = userEvent.setup()
+    mount(); await user.click(await screen.findByRole('button', { name: '自分の会話' }))
+    expect(screen.getByRole('textbox')).toBeTruthy()
+    await user.click(await screen.findByRole('button', { name: '自分の会話のメニュー' }))
+    await user.click(screen.getByRole('menuitem', { name: 'この会話から新しく始める' }))
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+  })
+})
