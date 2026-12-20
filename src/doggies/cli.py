@@ -2276,7 +2276,7 @@ def husky_fork_chat(dir: str, source: str, chat_key: str | None, backend_name: s
     help="Emit a single chats_listed JSON Lines envelope on stdout instead of a human list.",
 )
 def husky_list_chats(dir: str, json_output: bool) -> None:
-    """List past chats bundled from the per-turn journal files (#1954).
+    """List past chats from each chat's history file (#1954, Issue #384).
 
     desktop がプロジェクトを開いた時に読み、過去のチャットをスレッド一覧へ復元する経路。
     """
