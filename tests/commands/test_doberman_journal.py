@@ -70,9 +70,13 @@ def test_doctor_reads_the_list_body_and_delete_of_saved_chats(tmp_path):
     runs = {run["run_kind"]: run for run in json.loads(doctor.output)["runs"]}
     listed = runs["list-chats"]
     assert listed["failures"] == ["chat_unreadable"]
-    assert {"event": "chat_unreadable", "chat_key": B, "reason": "history_unreadable", "kind": "HistoryError"} in (
-        listed["events"]
-    )
+    assert {
+        "event": "chat_unreadable",
+        "dog": "doberman",
+        "chat_key": B,
+        "reason": "history_unreadable",
+        "kind": "HistoryError",
+    } in (listed["events"])
     assert {"event": "chats_listed", "conversations": 2, "unreadable": 1} in listed["events"]
     (read,) = runs["chat-turns"]["events"]
     assert (read["event"], read["chat_key"], read["turns"], read["complete"]) == ("chat_turns_read", A, 1, True)

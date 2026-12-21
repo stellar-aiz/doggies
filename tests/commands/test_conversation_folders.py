@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -14,7 +14,6 @@ from doggies.services import confinement
 from doggies.services.runlog import RunLog
 
 from tests.commands.conversation_folder_fixtures import (
-    doberman_conversation,
     husky_conversation,
     isolate_temp,
     make_folder,
@@ -55,27 +54,6 @@ def test_doberman_identifier_matches_what_doberman_chats_use(tmp_path, monkeypat
         doberman_chat.run_chat(str(project), chat_key=key, backend_name="claude", json_output=True)
     assert seen == [conversation_folders.conversation_id("doberman", project, key)]
     assert seen == [f"doberman-session::{project}::{key}"]  # 既存の会話用フォルダを引ける形（#3461）
-
-
-def test_lists_conversations_with_last_use(tmp_path):
-    now = datetime.now().replace(microsecond=0)
-    project = _project(tmp_path)
-    husky = husky_conversation(project, now, 40)
-    doberman = doberman_conversation(project, now, 31)
-    found = {(c.kind, c.key): c for c in conversation_folders.list_conversations(project)}
-    # 最後に使った日時はターンの日時（記録の日時より新しい）。Doberman のタイムゾーンつきの日時は現地時刻に直す。
-    assert found[("husky", husky)].last_used == now - timedelta(days=40)
-    assert found[("doberman", doberman)].last_used == now - timedelta(days=31)
-    assert all(c.state is None for c in found.values())
-
-
-def test_broken_records_carry_a_state(tmp_path):
-    project = _project(tmp_path)
-    key = husky_conversation(project, datetime.now(), 40)
-    broken = project / ".doggies/chat/husky/sessions" / f"sk1-{'b' * 32}.json"
-    broken.write_text("{", encoding="utf-8")
-    states = {c.key: c.state for c in conversation_folders.list_conversations(project)}
-    assert states == {key: None, broken.stem: "conversation_record_unreadable"}
 
 
 def test_folders_parent_leaves_no_probe_behind(tmp_path, monkeypatch):

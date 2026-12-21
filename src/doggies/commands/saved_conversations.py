@@ -50,7 +50,7 @@ from doggies.commands.session_lock import (
 )
 from doggies.paths import long_path
 from doggies.services.jsonl_envelope import envelope
-from doggies.services.runlog import RunLog
+from doggies.services.runlog import RunLog, current_runlog
 
 # 犬が履歴の行に足し、本文で返す項目。ほかの項目（以前の版が書いた記録者など）は返さない。
 TURN_EXTRAS = {"husky": ("stop_reason",), "doberman": ("key_context_changed", "memory_changed")}
@@ -67,32 +67,41 @@ def _reason(exc: BaseException) -> str:
     return getattr(exc, "reason", None) or type(exc).__name__
 
 
-def list_chats(log: RunLog, project: Path, dog: str) -> list[dict]:
-    """発言のある会話（最後の発言の新しい順。読めない会話は最後）。本文は含めない。"""
-    chats = []
-    # stellar:debt(perf) 一覧のたびに全会話の履歴を全文読む（索引なし、#384）。upgrade: 末尾だけ読む
-    for key in history_keys(project, dog):
-        chat: dict = dict.fromkeys(("title", "backend", "updated_at", "last_run_id", "error"), None) | {"chat_key": key}
-        try:
-            turns = read_turns(project, dog, key)[0]
-            if not turns:
-                continue
-            chat["updated_at"], chat["last_run_id"] = turns[-1]["at"], turns[-1]["run_id"]
-            record = read_record(project, dog, key) or {}
-            chat["title"], chat["backend"] = record.get("title"), record.get("backend")
-        except _FAILURES as exc:
-            # 日時が取れていれば履歴は読めていて、読めなかったのは記録
-            unread = HISTORY_UNREADABLE if chat["updated_at"] is None else "chat_record_unreadable"
-            chat["error"] = unread
+def summary(project: Path, dog: str, key: str) -> dict | None:
+    """1 会話の一覧の 1 行。発言が無ければ ``None``。読めなければ ``error`` に理由の名前を入れる。
+
+    一覧と、Doberman の容量の整理（会話用フォルダの規則）が同じこの行を読む。読めない理由は、いま動いている
+    RunLog に ``chat_unreadable`` で残す。
+    """
+    chat: dict = dict.fromkeys(("title", "backend", "updated_at", "last_run_id", "error"), None) | {"chat_key": key}
+    try:
+        turns = read_turns(project, dog, key)[0]
+        if not turns:
+            return None
+        chat["updated_at"], chat["last_run_id"] = turns[-1]["at"], turns[-1]["run_id"]
+        record = read_record(project, dog, key) or {}
+        chat["title"], chat["backend"] = record.get("title"), record.get("backend")
+    except _FAILURES as exc:
+        # 日時が取れていれば履歴は読めていて、読めなかったのは記録
+        chat["error"] = HISTORY_UNREADABLE if chat["updated_at"] is None else "chat_record_unreadable"
+        log = current_runlog()
+        if log is not None:
             log.event_sync(
                 "chat_unreadable",
-                stage="list-chats",
+                stage=log.run_kind,
                 level="warning",
+                dog=dog,
                 chat_key=key,
-                reason=unread,
+                reason=chat["error"],
                 kind=type(exc).__name__,
             )
-        chats.append(chat)
+    return chat
+
+
+def list_chats(log: RunLog, project: Path, dog: str) -> list[dict]:
+    """発言のある会話（最後の発言の新しい順。読めない会話は最後）。本文は含めない。"""
+    # stellar:debt(perf) 一覧のたびに全会話の履歴を全文読む（索引なし、#384）。upgrade: 末尾だけ読む
+    chats = [chat for key in history_keys(project, dog) if (chat := summary(project, dog, key)) is not None]
     # 読めない会話（日時なし）は最後。日時はタイムゾーンの有無が混ざっても比べられるよう時刻の数値で比べる
     chats.sort(
         key=lambda c: datetime.fromisoformat(c["updated_at"]).timestamp() if c["updated_at"] else -1.0, reverse=True

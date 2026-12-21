@@ -398,7 +398,7 @@ def _inspect_response_stream(records: list[dict]) -> list[dict]:
 # 失敗は ``error``（``kind`` は例外の型、``reason`` は理由の名前。実行中の会話の削除は ``SessionBusy``）。
 _RECORD_EVENTS = {
     "chats_listed": ((), ("conversations", "unreadable")),
-    "chat_unreadable": (("chat_key", "reason", "kind"), ()),
+    "chat_unreadable": (("dog", "chat_key", "reason", "kind"), ()),
     "chat_turns_read": (("chat_key",), ("turns",)),
     "chat_deleted": (("chat_key",), ()),
 }

@@ -14,7 +14,7 @@ from click.testing import CliRunner
 
 from doggies.commands import pinned_files
 from doggies.cli import cli
-from doggies.commands import conversation_folders, session_lock
+from doggies.commands import conversation_folders, saved_conversations, session_lock
 from doggies.commands.doberman import groom, records
 from doggies.paths import LOGS_DIR, long_path
 from doggies.services.runlog import RunLog
@@ -696,6 +696,47 @@ def test_conversations_unused_30_days_are_candidates_with_size_and_loses(tmp_pat
     }
     husky = scanned["husky"]
     assert (husky["conversations"], husky["kept_recent"], husky["candidates"]) == (3, 1, 2)
+
+
+def test_rule5_reads_last_use_from_the_same_row_as_the_chat_list(tmp_path):
+    """Issue #412: 規則 5 の最後に使った日時は、会話一覧の 1 行（最後の発言）と同じ。タイムゾーンは現地時刻に直す。"""
+    now = datetime.now().replace(microsecond=0)
+    project = _project(tmp_path)
+    for dog, make in (("husky", husky_conversation), ("doberman", doberman_conversation)):
+        key = make(project, now, 40)
+        chat = saved_conversations.summary(project, dog, key)
+        assert chat is not None and chat["error"] is None
+        assert groom._last_used(chat) == now - timedelta(days=40)
+        assert groom._conversation_state(chat, now) is None
+    assert groom._conversation_state(saved_conversations.summary(project, "husky", f"sk1-{'e' * 32}"), now) == (
+        "conversation_missing"
+    )
+
+
+def test_rule5_leaves_unreadable_conversations_with_the_list_reason(tmp_path, monkeypatch):
+    """Issue #412: 履歴や記録が読めない会話は、一覧と同じ理由名で外し、その会話の ``chat_unreadable`` を残す。"""
+    isolate_temp(monkeypatch, tmp_path)
+    now = datetime.now()
+    project = _project(tmp_path)
+    broken_record = husky_conversation(project, now, 60)
+    (project / ".doggies/chat/husky/sessions" / f"{broken_record}.json").write_text("{", encoding="utf-8")
+    broken_history = doberman_conversation(project, now, 60)
+    (project / ".doggies/chat/doberman/history" / f"{broken_history}.jsonl").write_text("{\n", encoding="utf-8")
+    code, payload = _groom(project)
+    assert code == 0
+    assert _rule5(payload) == {}
+    events = _events(project)
+    excluded = {e["payload"]["conversation"]: e["payload"]["reason"] for e in events if e["event"] == "groom_excluded"}
+    assert excluded == {broken_record: "chat_record_unreadable", broken_history: "history_unreadable"}
+    unreadable = {
+        (e["payload"]["dog"], e["payload"]["chat_key"], e["payload"]["reason"])
+        for e in events
+        if e["event"] == "chat_unreadable"
+    }
+    assert unreadable == {
+        ("husky", broken_record, "chat_record_unreadable"),
+        ("doberman", broken_history, "history_unreadable"),
+    }
 
 
 def test_unrelated_and_running_conversation_folders_are_not_candidates(tmp_path, monkeypatch):
