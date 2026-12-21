@@ -616,7 +616,7 @@ async def stdin_commands() -> AsyncIterator[dict]:
             continue
         try:
             command = json.loads(text)
-        except json.JSONDecodeError:
+        except ValueError:  # JSONDecodeError と、桁数の上限を超えた整数（読み手を止めずに次の行へ）
             yield {"type": "invalid", "reason": "invalid_json"}
             continue
         yield command if isinstance(command, dict) else {"type": "invalid", "reason": "not_an_object"}

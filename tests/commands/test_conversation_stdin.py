@@ -107,3 +107,17 @@ asyncio.run(main())
     finally:
         process.kill()
         process.wait(timeout=5)
+
+
+def test_integer_over_the_digit_limit_is_invalid_and_reading_continues(monkeypatch):
+    """桁数の上限（既定 4300 桁）を超えた整数の行は invalid_json にして、次の行を読み続ける。"""
+    import io
+    import types
+
+    data = b'{"n": ' + b"9" * 5000 + b"}\n" + b'{"type":"stop"}\n'
+    monkeypatch.setattr(conversation_host.sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(data)))
+
+    async def collect():
+        return [command async for command in conversation_host.stdin_commands()]
+
+    assert asyncio.run(collect()) == [{"type": "invalid", "reason": "invalid_json"}, {"type": "stop"}]
