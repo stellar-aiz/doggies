@@ -54,14 +54,13 @@ def refresh(project: Path, log: RunLog, targets: tuple[str, ...] = ()) -> bool:
             log.event_sync("object_catalog", stage="patrol", level="warning", outcome="held", reason="duplicate_id")
             return True
         scope = kinds if ready and targets else ()
-        if image and ready and database.matches_objects(image, owner, scope, files.object_rows(rows)):
-            log.event_sync("object_catalog", stage="patrol", outcome="unchanged", listed=len(rows))
-            return True
-        files.refresh_objects(project, version, rows, kinds=scope)
+        current = files.refresh_objects(project, version, rows, kinds=scope)
     except shared.READ_ERRORS as exc:
         reason = shared.failure_reason(exc)
         log.event_sync("object_catalog", stage="patrol", level="error", outcome="refused", reason=reason)
         log.mark_failed("object_catalog_failed", cause=reason)
         return False
-    log.event_sync("object_catalog", stage="patrol", outcome="published", listed=len(rows))
+    log.event_sync(
+        "object_catalog", stage="patrol", outcome="unchanged" if version == current else "published", listed=len(rows)
+    )
     return True

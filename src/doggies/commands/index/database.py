@@ -406,21 +406,22 @@ def object_places(image: bytes, owner: str, ids: set[str]) -> dict[str, str] | N
         }
 
 
-def matches_objects(
-    image: bytes, owner: str, kinds: tuple[str, ...], rows: Iterator[tuple[str, str, str, str]]
-) -> bool:
-    """全件をAI用の結果に展開せず、公開済みの行と今回の範囲だけを照合する。"""
-    with _connection(image, owner, check=True) as (db, _, _schema):
-        if not _has_objects(db):
+def _matches_objects(db: sql.Connection, kinds: tuple[str, ...], rows: list[tuple[str, str, str, str]]) -> bool:
+    if not _has_objects(db):
+        return False
+    expected = {row[0]: row for row in rows}
+    if len(expected) != len(rows):
+        return False  # 重複は主キー制約で拒否する
+    statement = "SELECT * FROM _objects"
+    if kinds:
+        statement += " WHERE type IN (" + ",".join("?" for _ in kinds) + ")"
+    for row in db.execute(statement, kinds):
+        if expected.pop(row[0], None) != row:
             return False
-        expected = {key: (kind, path, props) for key, kind, path, props in rows}
-        for key, kind, path, props in db.execute("SELECT * FROM _objects"):
-            if (not kinds or kind in kinds) and expected.pop(key, None) != (kind, path, props):
-                return False
-        return not expected
+    return not expected
 
 
-def _replace_objects(db: sql.Connection, objects: Iterator[tuple[str, str, str, str]], kinds: tuple[str, ...]) -> None:
+def _replace_objects(db: sql.Connection, objects: list[tuple[str, str, str, str]], kinds: tuple[str, ...]) -> None:
     if not _has_objects(db):
         db.execute(_OBJECTS)
     if kinds:
@@ -479,12 +480,24 @@ def prepare_objects(
     objects: Iterator[tuple[str, str, str, str]],
     kinds: tuple[str, ...],
 ) -> tuple[bytes, str]:
+    class Unchanged(Exception):
+        """新版の採番・再公開が不要。"""
+
     def replace(db: sql.Connection, schema: dict[str, str], now: str) -> str | None:
         _ensure_writer(db, before, device)
-        _replace_objects(db, objects, kinds)
+        rows = list(objects)
+        if kinds and (not _has_objects(db) or any(row[1] not in kinds for row in rows)):
+            raise Refused("invalid_object")
+        if _matches_objects(db, kinds, rows):
+            raise Unchanged
+        _replace_objects(db, rows, kinds)
         return _previous_maintenance(db)
 
-    return prepare_update(before, owner, expected, replace)
+    try:
+        return prepare_update(before, owner, expected, replace)
+    except Unchanged:
+        assert before is not None
+        return before, expected
 
 
 def prepare_sql(

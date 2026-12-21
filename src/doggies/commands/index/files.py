@@ -326,7 +326,7 @@ def _publish(
             pass
 
 
-def object_rows(objects: Iterable[tuple[str, str, dict]]) -> Iterator[tuple[str, str, str, str]]:
+def _object_rows(objects: Iterable[tuple[str, str, dict]]) -> Iterator[tuple[str, str, str, str]]:
     types = bundled_object_types()
     for kind, path, values in objects:
         _parts(path)
@@ -343,7 +343,7 @@ def refresh_objects(
     owner = owner_name()
 
     def prepare(before: bytes | None, guide: bytes | None) -> tuple[bytes, str]:
-        return database.prepare_objects(before, owner, expected, device_id(), object_rows(objects), kinds)
+        return database.prepare_objects(before, owner, expected, device_id(), _object_rows(objects), kinds)
 
     return _apply(project, owner, prepare)
 
@@ -400,5 +400,6 @@ def _apply(
         image, version = prepare(before, guide)
         if _read(directory, fd, GUIDE, database.MAX_BYTES) != guide or _snapshot(directory, fd) != before:
             raise Refused("version_conflict")
-        _publish(directory, fd, before, guide, publication, image)
+        if image is not before:
+            _publish(directory, fd, before, guide, publication, image)
         return version
