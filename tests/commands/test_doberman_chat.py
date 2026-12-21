@@ -20,6 +20,7 @@ from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
 from doggies.services.llm import auth
 from doggies.services.runlog import current_runlog
+from tests.commands.conversation_folder_fixtures import save_turn
 from tests.commands.doberman_helpers import _install_fakes
 from tests.commands.test_doberman_minutes_ledger import _minutes, _ledger_files
 from tests.commands.test_husky_chat import drive_real_chat
@@ -128,7 +129,7 @@ async def test_record_is_not_rewritten_for_each_turn(tmp_path, monkeypatch, caps
     untitled = [record for record in written if record["title"] is None]
     assert [record["session_id"] for record in untitled] == [None, "provider-id"]
     assert all(set(record) == {"title", "backend", "session_id", "client_id"} for record in written)
-    assert len(journal.turns_of(tmp_path, key)) == 3
+    assert len(conversation_history.read_turns(tmp_path, "doberman", key)[0]) == 3
 
 
 @pytest.mark.asyncio
@@ -144,7 +145,7 @@ async def test_connection_reused_identity_saved_before_completion_and_resume(tmp
         saved = conversation_history.read_record(tmp_path, "doberman", key)
         assert saved is not None
         assert saved["session_id"] == "provider-id"
-        assert not journal.has_history(tmp_path, key)
+        assert conversation_history.read_turns(tmp_path, "doberman", key) == ([], False)
         be.release.set()
         await finished(1)
         yield second
@@ -582,10 +583,13 @@ async def test_journal_failure_is_not_model_failure_or_retry(tmp_path, monkeypat
     def broken(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(journal, "write_turn", broken)
+    monkeypatch.setattr(conversation_history, "append_turn", broken)
     await chat.run(tmp_path, sk(), backend_name="claude", commands=commands(prompt()))
-    done = next(r["payload"] for r in events(capsys) if r["event"] == "turn_completed")
+    rows = events(capsys)
+    done = next(r["payload"] for r in rows if r["event"] == "turn_completed")
     assert done["outcome"] == "completed" and not done["history_persisted"]
+    failed = next(r["payload"] for r in rows if r["event"] == "journal_write_failed")
+    assert (failed["reason"], failed["kind"]) == ("OSError", "OSError")
     assert len(be.prompts) == 1
 
 
@@ -816,7 +820,7 @@ async def test_provider_record_missing_is_failure_without_new_conversation(tmp_p
     # 処理されなかった依頼は未送信として返し、元の会話の履歴に残さない（Issue #387）
     stopped = next(r for r in events(capsys) if r["event"] == "turn_stopped")
     assert (stopped["payload"]["outcome"], stopped["payload"]["reason"]) == ("not_sent", "resume_state_missing")
-    assert journal.turns_of(tmp_path, key) == []
+    assert conversation_history.read_turns(tmp_path, "doberman", key)[0] == []
 
 
 @pytest.mark.asyncio
@@ -924,10 +928,7 @@ def test_records_reject_symlink_and_hardlink_aliases(tmp_path):
 
 def test_old_history_view_only_and_new_history_requires_metadata(tmp_path):
     key = sk()
-    fields: dict[str, object] = dict(
-        at=journal.now(), author="test", prompt="hello", session_id="provider", session_key=key
-    )
-    journal.write_turn(tmp_path, "tk1-" + uuid4().hex, fields, "partial")
+    save_turn(tmp_path, "doberman", key, prompt="hello", reply="partial")
     rows = journal.list_chats(tmp_path)["conversations"]
     assert not rows[0]["resumable"] and rows[0]["resume_reason"] == "chat_record_missing"
     conversation_history.write_record(

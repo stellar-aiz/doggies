@@ -97,18 +97,20 @@ def _conversations(home: Path, project: Path, now: datetime) -> tuple[Path, dict
     tempfile.tempdir = str(temp)
     os.environ["HOME"] = os.environ["USERPROFILE"] = str(home)
     from doggies.commands import conversation_folders, conversation_history
-    from doggies.commands.doberman import journal as doberman_journal
-    from doggies.commands.husky import journal as husky_journal
 
     def husky(days: float, *, resume: bool) -> str:
         key, turn = f"sk1-{uuid4().hex}", f"tk1-{uuid4().hex}"
         at = now - timedelta(days=days)
         record = {"title": "UAT の会話", "backend": "claude", "session_id": str(uuid4()), "client_id": None}
         conversation_history.write_record(project, "husky", key, record)
-        husky_journal.write_turn(
-            project, run_id=turn, prompt="予算案を", reply="承知しました", session_id=None,
-            resume_session_id=None, now=at, chat_key=key,
-        )  # fmt: skip
+        row = {
+            "run_id": turn,
+            "at": at.astimezone().isoformat(timespec="seconds"),
+            "outcome": "completed",
+            "prompt": "予算案を",
+            "reply": "承知しました",
+        }
+        conversation_history.append_turn(project, "husky", key, row)
         if resume:
             _write(project / ".doggies/chat/husky/resume" / f"{key}-{turn}.json", "{}\n")
         return key
@@ -118,11 +120,14 @@ def _conversations(home: Path, project: Path, now: datetime) -> tuple[Path, dict
         at = now - timedelta(days=days)
         record = {"title": "UAT の会話", "backend": "claude", "session_id": str(uuid4()), "client_id": None}
         conversation_history.write_record(project, "doberman", key, record, exclusive=True)
-        fields = {
-            "at": at.astimezone().isoformat(timespec="seconds"), "author": None, "prompt": "議事録を整理して",
-            "session_key": key, "session_id": record["session_id"], "resume_session_id": None, "outcome": "completed",
-        }  # fmt: skip
-        doberman_journal.write_turn(project, turn, fields, "整理しました")
+        row = {
+            "run_id": turn,
+            "at": at.astimezone().isoformat(timespec="seconds"),
+            "outcome": "completed",
+            "prompt": "議事録を整理して",
+            "reply": "整理しました",
+        }
+        conversation_history.append_turn(project, "doberman", key, row)
         return key
 
     plain, extended = conversation_folders.PLAIN, conversation_folders.EXTENDED

@@ -37,6 +37,7 @@ from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
 from doggies.services.llm.backend import TurnBudgetExhausted
 from doggies.services.runlog import current_runlog
+from tests.commands.conversation_folder_fixtures import save_turn
 from tests.skills.test_desk_research_check import load_script
 
 
@@ -458,7 +459,7 @@ def test_three_prompts_share_one_backend_chat_and_journal(harness):
     assert [c["text"] for c in completed] == ["答え 1", "答え 2", "答え 3"]
     assert all(c["history_persisted"] and not c["stopped"] for c in completed)
     turn_keys = [c["turn_key"] for c in completed]
-    assert len(set(turn_keys)) == 3 and all(state.TURN_KEY_RE.fullmatch(k) for k in turn_keys)
+    assert len(set(turn_keys)) == 3 and all(conversation_history.TURN_KEY.fullmatch(k) for k in turn_keys)
     assert [p["turn_key"] for p in wire.events("prompt_sent")] == turn_keys
     assert [t["turn_key"] for t in wire.events("tool_activity")] == turn_keys
     assert wire.events("chat_ended") == [{"chat_key": key, "reason": "closed", "turns": 3}]
@@ -548,7 +549,7 @@ def test_stop_during_a_turn_interrupts_and_the_next_turn_runs_untouched(harness)
     assert script.interrupts == 1
     # 止めたターンも journal に残る（途中までの答え、stopped 印）。
     stopped_turn = _saved_turn(project, first["turn_key"])
-    assert stopped_turn["stopped"] is True and stopped_turn["reply"] == "途中まで"
+    assert stopped_turn["outcome"] == "stopped" and stopped_turn["reply"] == "途中まで"
     # 止めたターンでも送った最初の依頼から題名を決め、続きでは変わらない（#174 / #182）。
     assert wire.events("chat_titled") == [
         {"chat_key": key, "turn_key": first["turn_key"], "title": "長い答え", "source": "fallback"}
@@ -624,7 +625,8 @@ def test_existing_record_resumes_the_same_conversation(harness):
     assert "プロジェクト文脈" not in script.turns[0]
     assert wire.events("chat_titled") == []
     (turn,) = _saved(project)
-    assert turn["resume_session_id"] == "sess-old" and turn["session_id"] == "sess-old"
+    # セッションは会話の記録だけが持ち、行には書かない（Issue #412）
+    assert set(turn) == set(conversation_history.TURN_FIELDS)
     record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["session_id"] == "sess-old" and record["title"] == "前のタイトル"
 
@@ -670,7 +672,7 @@ def test_turn_failure_ends_the_chat_with_error(harness):
     assert excinfo.value.code == 1
     error = wire.events("error")[0]
     assert error["message"] == "provider down" and error["kind"] == "RuntimeError"
-    assert state.TURN_KEY_RE.fullmatch(error["turn_key"])
+    assert conversation_history.TURN_KEY.fullmatch(error["turn_key"])
     assert wire.events("chat_ended") == [{"chat_key": key, "reason": "error", "turns": 0}]
     assert script.closed == 1
     events = _chat_events(project)
@@ -709,7 +711,8 @@ def test_failed_stream_fragment_is_not_saved_as_a_reply(harness):
     failed = wire.events("turn_failed")[0]
     assert failed["text"] == "未確定の断片"
     turn = _saved_turn(project, failed["turn_key"])
-    assert turn["reply"] == ""
+    # 失敗でも途中までの応答を残し、完了・停止と区別する（Issue #412）
+    assert (turn["outcome"], turn["reply"]) == ("failed", "未確定の断片")
     run = next((project / ".doggies/logs/husky").glob("*-chat"))
     assert doctor.inspect_run(project, run)["response_stream"] == [
         {
@@ -845,7 +848,7 @@ def test_limit_stop_keeps_the_partial_reply_before_ending(harness, partial, limi
     assert wire.events("error")[0]["turn_key"] == completed["turn_key"]
     assert wire.events("chat_ended") == [{"chat_key": key, "reason": "error", "turns": 0}]
     turn = _saved_turn(project, completed["turn_key"])
-    assert turn["prompt"] == "調べて" and turn["reply"] == partial and turn["stopped"] is True
+    assert turn["prompt"] == "調べて" and turn["reply"] == partial and turn["outcome"] == "stopped"
     assert turn["stop_reason"] == limit_name
     assert state.chat_turns_for(project, key)[0]["stop_reason"] == limit_name
     names = [e["event"] for e in _chat_events(project) if e.get("stage") == "chat-host"]
@@ -903,7 +906,7 @@ def test_doctor_reads_the_chat_run(harness):
     assert names[-2:] == ["backend_closed", "chat_ended"]
     # 停止は chat と同じ語彙（``user_stop``）に ``turn_key`` が付いて並ぶ。
     stop = next(step for step in report["user_stop"] if step["event"] == "turn_stop_requested")
-    assert stop["phase"] == "after_dispatch" and state.TURN_KEY_RE.fullmatch(stop["turn_key"])
+    assert stop["phase"] == "after_dispatch" and conversation_history.TURN_KEY.fullmatch(stop["turn_key"])
     assert [s["stop_result"] for s in report["user_stop"] if s["event"] == "turn_stopped"] == ["stopped"]
     assert [s["stopped"] for s in report["chat"] if s["event"] == "turn_completed"] == [True, False]
     assert report["chat"][-1] == {"event": "chat_ended", "reason": "closed", "turns": 2}
@@ -1837,15 +1840,7 @@ def test_listing_and_browsing_never_summarize(tmp_path, title_model):
         tmp_path, "husky", untitled, {"title": None, "backend": "claude", "session_id": "sess-2", "client_id": None}
     )
     for key in (titled, untitled):
-        state.write_turn(
-            tmp_path,
-            chat_key=key,
-            run_id=state.new_turn_key(),
-            prompt="本文",
-            reply="答え",
-            session_id="sess",
-            resume_session_id=None,
-        )
+        save_turn(tmp_path, "husky", key, prompt="本文", reply="答え")
 
     rows = {row["chat_key"]: row["title"] for row in state.list_chats(tmp_path)}
     assert rows == {titled: "保存済みの題名", untitled: None}
@@ -1896,15 +1891,7 @@ def test_list_chats_marks_whether_a_chat_can_be_continued(tmp_path):
     conversation_history.write_record(
         tmp_path, "husky", missing, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
     )
-    state.write_turn(
-        tmp_path,
-        chat_key=missing,
-        run_id=state.new_turn_key(),
-        prompt="読み返すだけの依頼",
-        reply="答え",
-        session_id=None,
-        resume_session_id=None,
-    )
+    save_turn(tmp_path, "husky", missing, prompt="読み返すだけの依頼", reply="答え")
 
     rows = {row["chat_key"]: row for row in state.list_chats(tmp_path)}
     assert rows[resumable]["resumable"] is True
@@ -1918,15 +1905,7 @@ def test_list_chats_text_output_labels_untitled_chats_without_reading_the_body(t
     conversation_history.write_record(
         tmp_path, "husky", key, {"title": None, "backend": "claude", "session_id": "sess-1", "client_id": None}
     )
-    state.write_turn(
-        tmp_path,
-        chat_key=key,
-        run_id=state.new_turn_key(),
-        prompt="本文の先頭",
-        reply="答え",
-        session_id="sess-1",
-        resume_session_id=None,
-    )
+    save_turn(tmp_path, "husky", key, prompt="本文の先頭", reply="答え")
     state.run_list_chats(str(tmp_path))
     out = capsys.readouterr().out
     assert state.UNTITLED_CHAT in out and "本文の先頭" not in out
@@ -1939,15 +1918,7 @@ def test_chat_with_history_but_no_resume_id_is_rebuilt_from_the_history(harness)
     conversation_history.write_record(
         project, "husky", key, {"title": "保存済み", "backend": "claude", "session_id": None, "client_id": THIS_CLIENT}
     )
-    state.write_turn(
-        project,
-        chat_key=key,
-        run_id=state.new_turn_key(),
-        prompt="前の依頼",
-        reply="前の答え",
-        session_id=None,
-        resume_session_id=None,
-    )
+    save_turn(project, "husky", key, prompt="前の依頼", reply="前の答え")
     _run(
         project,
         key,

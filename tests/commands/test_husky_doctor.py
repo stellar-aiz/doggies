@@ -623,7 +623,7 @@ def test_chat_turn_observations_do_not_sum_provider_cumulative_cost(tmp_path, ca
             log.event_sync("turn_started", stage="chat-host", turn_key=key)
             log.event_sync("turn_metrics", stage="chat", cost_usd=cost, num_turns=number)
             log.event_sync("turn_completed", stage="chat-host", turn_key=key, history_persisted=True)
-        log.event_sync("resource", stage="chat", reason="chat_turn_write_failed", turn_key=key, error_type="OSError")
+        log.event_sync("journal_write_failed", stage="chat-host", turn_key=key, reason="OSError", kind="OSError")
     assert doctor.run_doctor(str(tmp_path), json_output=True) == 0
     report = json.loads(capsys.readouterr().out)
     observations = report["runs"][0]["turn_observations"]
@@ -633,7 +633,8 @@ def test_chat_turn_observations_do_not_sum_provider_cumulative_cost(tmp_path, ca
     ]
     assert all(o["cost_scope"] == "session_cumulative" for o in observations)
     assert "turn_distribution" not in report
-    assert report["runs"][0]["chat_records"][0]["reason"] == "chat_turn_write_failed"
+    saved = next(step for step in report["runs"][0]["chat"] if step["event"] == "journal_write_failed")
+    assert (saved["reason"], saved["kind"]) == ("OSError", "OSError")
 
 
 def test_desktop_links_collision_suffixed_chat_run(tmp_path):

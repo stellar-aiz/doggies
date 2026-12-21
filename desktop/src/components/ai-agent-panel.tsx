@@ -266,11 +266,13 @@ function restoreChat(js: JournalChat): Chat {
 
 function restoreTurn(t: JournalTurn): Turn {
   const parsed = splitAttachmentPrompt(t.prompt)
-  return { id: t.run_id ?? nextId(), turnKey: t.run_id ?? undefined,
+  return { id: t.run_id, turnKey: t.run_id,
     origin: { kind: "prompt", text: t.display_prompt ?? parsed.text,
       attachments: t.attachments?.map((a) => a.rel_path) ?? parsed.paths,
       missingAttachments: t.attachments?.filter((a) => a.missing).map((a) => a.rel_path) },
-    blocks: deriveBackendBlocks(undefined, t.reply), stopped: t.stopped, stopReason: t.stop_reason }
+    // 失敗したターンの途中までの応答は、実行中の画面と同じく回答として出さない（Issue #412）
+    blocks: t.outcome === "failed" ? [] : deriveBackendBlocks(undefined, t.reply),
+    stopped: t.outcome === "stopped", stopReason: t.stop_reason }
 }
 
 // 保存済みの本文を、既に画面にあるターン（同じ会話のライブ更新）と turnKey で重ねずに前へ足す。

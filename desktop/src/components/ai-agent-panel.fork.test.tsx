@@ -39,7 +39,7 @@ const Panel = () => <PaneLayoutProvider><WorkspaceFocusProvider><RawPanel /></Wo
 const today = new Date().toISOString().slice(0, 19)
 const row = (chat_key: string, title: string): JournalChat =>
   ({ chat_key, title, started_at: today, turn_count: 1, backend: "codex", error: null, resumable: true })
-const turn = (key: string): JournalTurn => ({ run_id: `tk1-${key}`, at: "x", prompt: `${key}の質問`, reply: `${key}の回答` })
+const turn = (key: string): JournalTurn => ({ run_id: `tk1-${key}`, at: "x", outcome: "completed", prompt: `${key}の質問`, reply: `${key}の回答` })
 
 beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
 beforeEach(() => {

@@ -16,7 +16,6 @@ from doggies.commands import pinned_files
 from doggies.cli import cli
 from doggies.commands import conversation_folders, session_lock
 from doggies.commands.doberman import groom, records
-from doggies.commands.husky import journal as husky_journal
 from doggies.paths import LOGS_DIR, long_path
 from doggies.services.runlog import RunLog
 
@@ -24,6 +23,7 @@ from tests.commands.conversation_folder_fixtures import (
     doberman_conversation,
     exists,
     husky_conversation,
+    save_turn,
     isolate_temp,
     make_folder,
 )
@@ -771,15 +771,7 @@ def test_conversation_conditions_are_checked_again_when_applying(tmp_path, monke
     running_folder = make_folder("doberman", project, running)
     victim = make_folder("husky", project, f"sk1-{'e' * 32}")
     _groom(project)
-    husky_journal.write_turn(
-        project,
-        run_id=f"tk1-{'f' * 32}",
-        prompt="p",
-        reply="r",
-        session_id="sid",
-        resume_session_id=None,
-        chat_key=used,
-    )
+    save_turn(project, "husky", used)
     unknown_form = f"r5:husky:sk1-{'e' * 32}:other"
     with session_lock.acquire_session_lock(project, running, dog="doberman"):
         code, report = _groom(project, _cid("husky", used), _cid("doberman", running), unknown_form)

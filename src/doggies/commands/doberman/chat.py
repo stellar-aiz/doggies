@@ -32,13 +32,11 @@ from doggies.commands.doberman import (
     digest,
     event_handlers as wire,
     index_candidates,
-    journal,
     minutes_ledger,
-    records,
     shutdown,
     stages,
 )
-from doggies.commands.session_lock import acquire_session_lock, SessionLockError, validate_session_key
+from doggies.commands.session_lock import acquire_session_lock, validate_session_key
 from doggies.commands.doberman.stage_context import StageContext
 from doggies.commands.doberman.turn_context import _build_turn_prompt, _select_review_targets, _snapshot
 from doggies.paths import KEY_CONTEXT_DIR
@@ -162,37 +160,11 @@ class Chat(ConversationHost):
         self.event("changes_observed", turn_key=turn.key, exclusive_attribution=False, **changes)
         for change, value in changes.items():
             self.log.event_sync(change, stage="chat-host", turn_key=turn.key, changed=value)
-        persisted = self._save_turn_result(turn, resume, outcome, text, changes)
+        # 基本文脈・共有メモリの変化は Doberman の項目として行に残す（画面の「変わった」表示）
+        persisted = outcome != "not_sent" and self.save_turn(turn, outcome, text, **changes)
         if outcome != "not_sent":
             self._title_from_first_prompt(turn, persisted)
         return persisted, changes
-
-    def _save_turn_result(self, turn: Turn, resume: str | None, outcome: str, text: str, changes: dict) -> bool:
-        if outcome == "not_sent":
-            return False
-        try:
-            journal.write_turn(
-                self.project,
-                turn.key,
-                {
-                    "at": journal.now(),
-                    "author": journal.current_author(),
-                    "prompt": turn.text,
-                    "session_key": self.key,  # 保存されるターンの項目名は変えない（#3461）
-                    "session_id": self.session_id,
-                    "resume_session_id": resume,
-                    "outcome": outcome,
-                    **changes,
-                },
-                text,
-            )
-            self.event("journal_written", turn_key=turn.key)
-        except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
-            # 末尾の断片で追記しなかったときは理由の名前（history_tail_incomplete、Issue #384）
-            reason = exc.reason if isinstance(exc, conversation_history.HistoryError) else type(exc).__name__
-            self.event("journal_write_failed", turn_key=turn.key, reason=reason, level="warning")
-            return False
-        return True
 
     def _title_from_first_prompt(self, turn: Turn, persisted: bool) -> None:
         """最初の依頼から題名を一度だけ決める処理を裏で始める（#180）。回答の表示も次の入力も待たせない。
@@ -279,10 +251,7 @@ async def run(
             if backend_name != record["backend"]:
                 raise ValueError("chat_backend_mismatch")
             opening = conversation_history.open_conversation(
-                key=key,
-                session_id=record.get("session_id"),
-                load=lambda: journal.history(project, key),
-                log=log,
+                log, project, dog="doberman", key=key, session_id=record.get("session_id")
             )
             session_id = record.get("session_id")
             chat = Chat(project, key, record, log, json_output=json_output, force=force)

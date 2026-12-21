@@ -9,7 +9,8 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR, write_turn
+from doggies.commands.conversation_history import append_turn, now
+from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR
 from doggies.paths import user_config_dir
 
 
@@ -56,15 +57,14 @@ def seed(home: Path) -> Path:
         session_id = f"00000000-0000-4000-8000-{index:012x}" if resumable else None
         # 記録と履歴を別々に確かめる（履歴の形が変わる前の env でも、会話の履歴を置き直す、Issue #384）
         if (label == "保存済み会話" or resumable) and not _saved(project, key):
-            write_turn(
-                project,
-                chat_key=key,
-                run_id="tk1-" + f"{index:032x}",
-                prompt="検証用の依頼" if label == "保存済み会話" else f"{label}の本文の先頭",
-                reply=_SAVED_REPLY,
-                session_id=session_id,
-                resume_session_id=None,
-            )
+            row = {
+                "run_id": "tk1-" + f"{index:032x}",
+                "at": now(),
+                "outcome": "completed",
+                "prompt": "検証用の依頼" if label == "保存済み会話" else f"{label}の本文の先頭",
+                "reply": _SAVED_REPLY,
+            }
+            append_turn(project, "husky", key, row)
         if path.exists():
             continue
         conversation_history.write_record(
@@ -141,16 +141,14 @@ def _seed_history_months(project: Path, now: datetime) -> dict[str, str]:
         if _saved(project, key):
             continue
         for number, (at, prompt) in enumerate(turns):
-            write_turn(
-                project,
-                chat_key=key,
-                run_id="tk1-" + f"{index:028x}{number:04x}",
-                prompt=prompt,
-                reply=f"{label}の保存済み応答 {number + 1}",
-                session_id=None,
-                resume_session_id=None,
-                now=at,
-            )
+            row = {
+                "run_id": "tk1-" + f"{index:028x}{number:04x}",
+                "at": at.astimezone().isoformat(timespec="seconds"),
+                "outcome": "completed",
+                "prompt": prompt,
+                "reply": f"{label}の保存済み応答 {number + 1}",
+            }
+            append_turn(project, "husky", key, row)
     return keys
 
 

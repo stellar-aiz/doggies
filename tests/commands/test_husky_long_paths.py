@@ -27,6 +27,7 @@ from doggies.commands.session_lock import SessionLockError
 from doggies.paths import long_path
 from doggies.services.confinement import tool_gate, windows_tool_gate
 
+from tests.commands.conversation_folder_fixtures import save_turn
 from tests.link_fixtures import make_dir_link
 
 windows = pytest.mark.skipif(os.name != "nt", reason="Windows の 260 文字の上限と拡張長の綴り")
@@ -90,10 +91,7 @@ def test_records_are_written_and_read_back_in_a_deep_project(tmp_path, length):
     conversation_history.write_record(
         project, "husky", key, {"title": "題", "backend": "claude", "session_id": "sess-1", "client_id": None}
     )
-    journal.write_turn(
-        project, run_id=journal.new_turn_key(), prompt="q", reply="a", session_id="sess-1",
-        resume_session_id=None, chat_key=key,
-    )  # fmt: skip
+    save_turn(project, "husky", key, prompt="q", reply="a")
     assert (conversation_history.read_record(project, "husky", key) or {}).get("session_id") == "sess-1"
     (row,) = journal.list_chats(project)
     assert row["chat_key"] == key and row["title"] == "題" and row["turn_count"] == 1
@@ -283,6 +281,6 @@ def test_length_check_covers_every_record_folder():
         value
         for module in (journal,)
         for name, value in vars(module).items()
-        if name.endswith("RELDIR") and isinstance(value, Path) and journal.CHAT_RELDIR in value.parents
+        if name.endswith("RELDIR") and isinstance(value, Path) and Path(".doggies/chat/husky") in value.parents
     }
     assert folders == set(chat_module._RECORD_RELDIRS)

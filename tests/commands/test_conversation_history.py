@@ -33,6 +33,7 @@ from tests.commands.doberman_helpers import _install_fakes
 from doggies.services.llm.backend import ResumeStateMissing
 from tests.commands.test_doberman_chat import Backend, commands, prompt, sk
 from tests.commands.test_husky_chat import _commands, harness, title_model  # noqa: F401 — pytest fixtures
+from tests.commands.conversation_folder_fixtures import save_turn
 
 # この端末の ID。会話を作った端末で開き直す既定（別の端末は OTHER で明示する）。
 CLIENT = "0123456789abcdef0123456789abcdef"
@@ -63,26 +64,25 @@ class _Log:
         self.events.append((name, payload))
 
 
-def test_history_is_added_only_when_the_record_has_no_session():
-    turn = history.SourceTurn("tk1-a", "売上は？", "120 億円です")
+def test_history_is_added_only_when_the_record_has_no_session(tmp_path):
+    key, new = "sk1-" + "a" * 32, "sk1-" + "b" * 32
+    at = datetime(2026, 12, 1, 10, 0)
+    done = save_turn(tmp_path, "husky", key, prompt="売上は？", reply="120 億円です", at=at)
+    failed = save_turn(tmp_path, "husky", key, prompt="失敗", reply="途中", outcome="failed", at=at)
     log = _Log()
 
-    def opened(session_id, keys, turns=(turn,)):
-        return history.open_conversation(
-            key="sk1-x",
-            session_id=session_id,
-            load=lambda: (frozenset(keys), turns, False),
-            log=log,  # type: ignore[arg-type]
-        )
+    def opened(session_id, chat=key):
+        return history.open_conversation(log, tmp_path, dog="husky", key=chat, session_id=session_id)  # type: ignore[arg-type]
 
-    assert opened(None, set(), ()) == history.Opening(None, frozenset())  # 新しい会話
-    resumed = opened("s1", {"tk1-a"})  # 既存の会話は Provider の再開に任せる。目印は読まない
-    assert (resumed.history, resumed.turn_keys) == (None, frozenset({"tk1-a"}))
+    assert opened(None, new) == history.Opening(None, frozenset())  # 新しい会話
+    resumed = opened("s1")  # 既存の会話は Provider の再開に任せる
+    assert (resumed.history, resumed.turn_keys) == (None, frozenset({done, failed}))
     assert log.events == []
-    forked = opened(None, {"tk1-a"})  # 分岐した直後の会話
-    assert forked.history == (turn,)
+    forked = opened(None)  # 分岐した直後の会話。失敗したターンは添えない
+    assert forked.history == (history.SourceTurn(done, "売上は？", "120 億円です", False, at.astimezone().isoformat()),)
+    assert forked.turn_keys == frozenset({done, failed})  # 失敗したターンの依頼も二重には受けない
     assert log.events == [
-        ("history_rebuild", {"stage": "chat-host", "chat_key": "sk1-x", "reason": "no_session", "turn_count": 1})
+        ("history_rebuild", {"stage": "chat-host", "chat_key": key, "reason": "no_session", "turn_count": 1})
     ]
 
 
@@ -107,8 +107,12 @@ def test_prepend_refuses_over_the_limit(monkeypatch):
 # --- Husky ------------------------------------------------------------------------------------------
 
 
+def _saved(project: Path, dog: str, key: str) -> list[dict]:
+    return history.read_turns(project, dog, key)[0]
+
+
 def _husky_saved(project: Path, key: str) -> list[dict]:
-    return husky_journal.read_history(project, key)[0]
+    return _saved(project, "husky", key)
 
 
 def _husky_files(project: Path) -> set[str]:
@@ -121,28 +125,23 @@ def _break(path: Path) -> None:
 
 
 def _husky_conversation(project: Path, client_id: str | None = CLIENT) -> tuple[str, list[str]]:
-    """完了・失敗（応答が空）・停止の 3 ターンを持つ、セッション sess-old の会話。``client_id`` は作成元。"""
+    """完了・失敗（途中の応答つき）・停止の 3 ターンを持つ、セッション sess-old の会話。``client_id`` は作成元。"""
     key = husky_journal.new_chat_key()
     history.write_record(
         project, "husky", key, {"title": "元", "backend": "claude", "session_id": "sess-old", "client_id": client_id}
     )
-    turns = []
-    for minute, (text, reply, stopped) in enumerate(
-        [("売上は？", "120 億円です", False), ("失敗した依頼", "", False), ("内訳を", "途中まで", True)]
-    ):
-        turn = husky_journal.new_turn_key()
-        husky_journal.write_turn(
-            project,
-            run_id=turn,
-            prompt=text,
-            reply=reply,
-            session_id="sess-old",
-            resume_session_id="sess-old",
-            chat_key=key,
-            stopped=stopped,
-            now=datetime(2026, 12, 1, 10, minute),
+    turns = [
+        save_turn(
+            project, "husky", key, prompt=text, reply=reply, outcome=outcome, at=datetime(2026, 12, 1, 10, minute)
         )
-        turns.append(turn)
+        for minute, (text, reply, outcome) in enumerate(
+            [
+                ("売上は？", "120 億円です", "completed"),
+                ("失敗した依頼", "失敗前の応答", "failed"),
+                ("内訳を", "途中まで", "stopped"),
+            ]
+        )
+    ]
     return key, turns
 
 
@@ -323,7 +322,7 @@ async def test_doberman_resumes_the_recorded_session_without_adding_the_history(
     await doberman_chat.run(project, key, backend_name="claude", commands=commands(prompt("次は？")))
     assert be.ctx is not None and be.ctx.resume_session_id() == "provider-id"
     assert "これまでの履歴" not in be.prompts[0] and "売上は？" not in be.prompts[0]
-    assert {t["prompt"] for t in doberman_journal.turns_of(project, key)} == {"売上は？", "次は？"}
+    assert {t["prompt"] for t in _saved(project, "doberman", key)} == {"売上は？", "次は？"}
     events = {e["event"] for e in doberman_doctor.inspect_run(project, _last_run(project))["events"]}
     assert "history_rebuild" not in events and "history_prepared" not in events
     assert not list(tmp_path.rglob("doggies-session.json"))
@@ -373,7 +372,7 @@ async def test_doberman_refuses_a_torn_history_before_the_provider_and_it_can_st
     monkeypatch.setattr(history, "host_client_id", lambda warn: CLIENT)
     new = sk()
     conversations.run_fork(str(project), key, new, backend_name="claude", json_output=True)
-    assert [t["prompt"] for t in doberman_journal.turns_of(project, new)] == ["売上は？"]
+    assert [t["prompt"] for t in _saved(project, "doberman", new)] == ["売上は？"]
     assert path.read_bytes() == torn
 
 
@@ -416,7 +415,7 @@ async def test_doberman_points_to_a_fork_when_the_provider_lost_the_session(tmp_
     key = sk()
     _install_fakes(monkeypatch, backend=Backend())
     await doberman_chat.run(project, key, backend_name="claude", commands=commands(prompt("売上は？")))
-    saved = doberman_journal.turns_of(project, key)
+    saved = _saved(project, "doberman", key)
 
     for attempt in range(2):
         lost = _install_fakes(monkeypatch, backend=_MissingSession())
@@ -425,7 +424,7 @@ async def test_doberman_points_to_a_fork_when_the_provider_lost_the_session(tmp_
         assert caught.value.wire_payload == {"fork_reason": "resume_state_missing"}
         assert lost.ctx is not None and lost.ctx.resume_session_id() == "provider-id"
         assert len(lost.prompts) == 1 and "これまでの履歴" not in lost.prompts[0]  # 履歴は添えず、送り直さない
-        assert doberman_journal.turns_of(project, key) == saved, attempt  # 依頼は元の会話に残さない
+        assert _saved(project, "doberman", key) == saved, attempt  # 依頼は元の会話に残さない
         assert _fork_required(project)["fork_reason"] == "resume_state_missing"
 
 
@@ -448,7 +447,7 @@ async def test_doberman_points_to_a_fork_when_the_session_is_lost_on_open(tmp_pa
     with pytest.raises(history.ForkRequired, match="続きが見つからなかった") as caught:
         await doberman_chat.run(project, key, backend_name="claude", commands=commands(prompt("次は？")))
     assert caught.value.fork_reason == "resume_state_missing"
-    assert lost.prompts == [] and [t["prompt"] for t in doberman_journal.turns_of(project, key)] == ["売上は？"]
+    assert lost.prompts == [] and [t["prompt"] for t in _saved(project, "doberman", key)] == ["売上は？"]
     assert _fork_required(project).get("turn_key") is None  # 依頼を受ける前に判明した
 
 
@@ -654,7 +653,8 @@ def test_husky_fork_chain_reopens_without_its_ancestors(harness, tmp_path, monke
     # 開くのは今の chat --chat-key。確定した発言を話者・順序つきで最初の依頼に 1 度だけ添える。失敗したターンは除く
     _husky_open(project, b, wire, "B の依頼", 1)
     first = script.turns[-1]
-    assert first.count("120 億円です") == 1 and "途中で停止した" in first and "失敗した依頼" not in first
+    assert first.count("120 億円です") == 1 and "途中で停止した" in first
+    assert "失敗した依頼" not in first and "失敗前の応答" not in first  # 失敗は成功として分岐に渡さない
     assert script.ctx.resume_session_id() is None
     steps = _husky_report(project)["chat"]
     assert next(s for s in steps if s["event"] == "history_rebuild")["reason"] == history.NO_SESSION
@@ -712,7 +712,7 @@ def test_husky_does_not_append_to_a_conversation_it_would_fork(harness, client, 
             )
         )
     assert not script.turns and history.read_record(project, "husky", a) == before
-    assert husky_journal.history(project, a)[0] == set(turns)
+    assert [t["run_id"] for t in _husky_saved(project, a)] == turns
     assert refused.value.wire_payload == {"fork_reason": reason}  # Desktop はこの名前で分岐の操作を出す
     steps = _husky_report(project)["chat"]
     assert (_origin(steps)["continuation"], _origin(steps)["fork_reason"]) == ("fork", reason)
@@ -828,7 +828,7 @@ async def test_doberman_judges_but_keeps_continuing_and_forks_a_chain(tmp_path, 
     origin = next(e for e in events if e["event"] == "chat_origin")
     assert (origin["continuation"], origin["fork_reason"]) == ("fork", history.OTHER_CLIENT)
     assert OTHER not in json.dumps(events, ensure_ascii=False)
-    a_turns = doberman_journal.turns_of(project, a)
+    a_turns = _saved(project, "doberman", a)
     a_record = history.read_record(project, "doberman", a)
 
     monkeypatch.setattr(history, "host_client_id", lambda warn: OTHER)
@@ -852,7 +852,7 @@ async def test_doberman_judges_but_keeps_continuing_and_forks_a_chain(tmp_path, 
     assert be.prompts[0].count("利用者\n売上は？") == 1 and be.prompts[0].count("利用者\n次は？") == 1
     events = {e["event"]: e for e in doberman_doctor.inspect_run(project, _last_run(project))["events"]}
     assert events["history_rebuild"]["reason"] == history.NO_SESSION
-    assert doberman_journal.turns_of(project, a) == a_turns and history.read_record(project, "doberman", a) == a_record
+    assert _saved(project, "doberman", a) == a_turns and history.read_record(project, "doberman", a) == a_record
 
     conversations.run_fork(str(project), b, c, backend_name="claude", json_output=True)
     _install_fakes(monkeypatch, backend=Backend())
@@ -891,28 +891,26 @@ def _descending_uuid4():
     return lambda: uuid.UUID(int=next(counter))
 
 
-_SAME_SECOND = (
-    history.SourceTurn(key="tk1-a", prompt="訂正前", reply="r1", at="2026-12-20T10:00:00"),
-    history.SourceTurn(key="tk1-b", prompt="訂正後", reply="r2", at="2026-12-20T10:00:00"),
-)
+def _same_second(project: Path, dog: str, key: str) -> None:
+    """同じ秒に保存した 2 ターン（訂正前・訂正後）を持つ会話。"""
+    history.write_record(project, dog, key, {"title": None, "backend": "claude", "session_id": "s", "client_id": None})
+    at = datetime(2026, 12, 20, 10, 0)
+    save_turn(project, dog, key, prompt="訂正前", reply="r1", at=at)
+    save_turn(project, dog, key, prompt="訂正後", reply="r2", at=at)
 
 
-def test_husky_fork_keeps_the_order_of_turns_saved_in_the_same_second(harness, monkeypatch):  # noqa: F811
-    project, _, _ = harness
-    monkeypatch.setattr(husky_journal, "uuid4", _descending_uuid4())
-    key = husky_journal.new_chat_key()
-    husky_journal.copy_turns(project, key, _SAME_SECOND, [])
-    assert [t.prompt for t in husky_journal.history(project, key)[1]] == ["訂正前", "訂正後"]
-    assert [t["prompt"] for t in _husky_saved(project, key)] == ["訂正前", "訂正後"]
-
-
-def test_doberman_fork_keeps_the_order_of_turns_saved_in_the_same_second(tmp_path, monkeypatch):
-    project = tmp_path / "project"
-    project.mkdir()
-    monkeypatch.setattr(doberman_journal, "uuid4", _descending_uuid4())
-    key = sk()
-    doberman_journal.copy_turns(project, key, _SAME_SECOND, [])
-    assert [t.prompt for t in doberman_journal.history(project, key)[1]] == ["訂正前", "訂正後"]
+@pytest.mark.parametrize("dog", ["husky", "doberman"])
+def test_fork_keeps_the_order_of_turns_saved_in_the_same_second(tmp_path, monkeypatch, dog):
+    """分岐のコピーは元の並びのまま。新しい鍵の大小や時刻で並べ替えない。"""
+    a, b = "sk1-" + "a" * 32, "sk1-" + "b" * 32
+    _same_second(tmp_path, dog, a)
+    monkeypatch.setattr(history, "uuid4", _descending_uuid4())
+    history.fork(_Log(), tmp_path, dog=dog, key=b, source=a, backend="claude", client=CLIENT)  # type: ignore[arg-type]
+    copied = _saved(tmp_path, dog, b)
+    assert [t["prompt"] for t in copied] == ["訂正前", "訂正後"]
+    # 共通の項目だけを、新しい鍵で写す（犬の項目・セッションは持ち込まない、Issue #412）
+    assert all(set(t) == set(history.TURN_FIELDS) for t in copied)
+    assert {t["run_id"] for t in copied}.isdisjoint(t["run_id"] for t in _saved(tmp_path, dog, a))
 
 
 def test_husky_fork_refuses_a_target_that_already_has_turns(harness, monkeypatch, capsys):  # noqa: F811
@@ -920,7 +918,7 @@ def test_husky_fork_refuses_a_target_that_already_has_turns(harness, monkeypatch
     project, _, _ = harness
     a, _ = _husky_conversation(project)
     b = husky_journal.new_chat_key()
-    husky_journal.copy_turns(project, b, _SAME_SECOND, [])
+    save_turn(project, "husky", b, prompt="訂正前")
     before = (_husky_saved(project, a), _husky_saved(project, b))
     assert "fork_target_has_turns" in _husky_fork_refused(project, monkeypatch, capsys, a, b)
     assert (_husky_saved(project, a), _husky_saved(project, b)) == before
@@ -932,16 +930,13 @@ def test_doberman_fork_refuses_a_target_that_already_has_turns(tmp_path, monkeyp
     project = tmp_path / "project"
     project.mkdir()
     a, b = sk(), sk()
-    history.write_record(
-        project, "doberman", a, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
-    )
-    doberman_journal.copy_turns(project, a, _SAME_SECOND[:1], [])
-    doberman_journal.copy_turns(project, b, _SAME_SECOND, [])
-    before = (doberman_journal.turns_of(project, a), doberman_journal.turns_of(project, b))
+    _same_second(project, "doberman", a)
+    save_turn(project, "doberman", b, prompt="訂正前")
+    before = (_saved(project, "doberman", a), _saved(project, "doberman", b))
     monkeypatch.setattr(history, "host_client_id", lambda warn: CLIENT)
     with pytest.raises(ValueError, match="fork_target_has_turns"):
         conversations.run_fork(str(project), a, b, backend_name="claude", json_output=True)
-    assert (doberman_journal.turns_of(project, a), doberman_journal.turns_of(project, b)) == before
+    assert (_saved(project, "doberman", a), _saved(project, "doberman", b)) == before
     assert history.read_record(project, "doberman", b) is None
     report = doberman_doctor.inspect_run(project, _fork_run(project, "doberman"))
     failed = next(e for e in report["events"] if e["event"] == "conversation_fork_failed")

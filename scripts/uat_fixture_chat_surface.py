@@ -7,9 +7,7 @@ import json
 from pathlib import Path
 
 from uat_fixture_paths import fixture_home
-from doggies.commands.husky import journal as husky
 from doggies.commands import conversation_history
-from doggies.commands.doberman import journal as doberman
 from doggies.paths import user_config_dir
 
 
@@ -78,28 +76,24 @@ def _seed_conversations(project: Path) -> None:
             reply = "\n\n".join(f"{title} / turn {turn + 1} / line {line + 1}" for line in range(35)) + "\n\nLATEST END"
             prompt = f"{title}: request {turn + 1}"
             # 履歴は 1 会話 1 JSONL への追記（Issue #384）。作り直すたびに重ねない
-            if run_id not in {turn["run_id"] for turn in husky.read_history(project, key)[0]}:
-                husky.write_turn(
-                    project,
-                    run_id=run_id,
-                    chat_key=key,
-                    prompt=prompt,
-                    reply=reply,
-                    session_id=None,
-                    resume_session_id=None,
-                )
-            if run_id not in {turn["run_id"] for turn in doberman.turns_of(project, key)}:
-                doberman.write_turn(
-                    project,
-                    run_id,
-                    {
-                        "session_key": key,
-                        "at": f"2026-10-30T08:{chat}{turn}:00+09:00",
-                        "prompt": prompt,
-                        "outcome": "completed",
-                    },
-                    reply,
-                )
+            if run_id not in {row["run_id"] for row in conversation_history.read_turns(project, "husky", key)[0]}:
+                row = {
+                    "run_id": run_id,
+                    "at": conversation_history.now(),
+                    "outcome": "completed",
+                    "prompt": prompt,
+                    "reply": reply,
+                }
+                conversation_history.append_turn(project, "husky", key, row)
+            if run_id not in {row["run_id"] for row in conversation_history.read_turns(project, "doberman", key)[0]}:
+                row = {
+                    "run_id": run_id,
+                    "at": f"2026-10-30T08:{chat}{turn}:00+09:00",
+                    "outcome": "completed",
+                    "prompt": prompt,
+                    "reply": reply,
+                }
+                conversation_history.append_turn(project, "doberman", key, row)
         for dog in ("husky", "doberman"):
             if conversation_history.read_record(project, dog, key) is None:
                 record = {"title": title, "backend": "claude", "session_id": None, "client_id": None}

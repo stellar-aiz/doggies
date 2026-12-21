@@ -15,6 +15,7 @@ from doggies.commands.husky import journal as files
 from doggies.commands.husky import journal, chat_delete
 from doggies.commands.session_lock import acquire_session_lock, SessionBusy
 
+from tests.commands.conversation_folder_fixtures import save_turn
 from tests.link_fixtures import make_symlink
 
 
@@ -24,22 +25,14 @@ def record(project, *, title=None, turn=True):
         project, "husky", key, {"title": title, "backend": "claude", "session_id": "provider-token", "client_id": None}
     )
     if turn:
-        journal.write_turn(
-            project,
-            chat_key=key,
-            run_id=files.new_turn_key(),
-            prompt="question",
-            reply="answer",
-            session_id="provider-token",
-            resume_session_id=None,
-        )
+        save_turn(project, "husky", key, prompt="question", reply="answer")
     return key
 
 
 def test_list_uses_records_including_zero_turns_and_ignores_legacy(tmp_path):
     first = record(tmp_path, title="title")
     empty = record(tmp_path, turn=False)
-    legacy = tmp_path / journal.CHAT_RELDIR / "turns" / "20260101-000000-chat.json"
+    legacy = tmp_path / ".doggies/chat/husky/turns" / "20260101-000000-chat.json"
     legacy.parent.mkdir(parents=True)
     legacy.write_text('{"prompt":"old"}')
 
@@ -72,15 +65,7 @@ def test_broken_and_deleting_records_stay_visible(tmp_path):
 @pytest.mark.parametrize("after", [1])
 def test_delete_retries_using_record_barrier_and_preserves_other_conversations(tmp_path, monkeypatch, after):
     key, other = record(tmp_path), record(tmp_path)
-    journal.write_turn(
-        tmp_path,
-        chat_key=key,
-        run_id=files.new_turn_key(),
-        prompt="second",
-        reply="answer",
-        session_id="provider-token",
-        resume_session_id=None,
-    )
+    save_turn(tmp_path, "husky", key, prompt="second", reply="answer")
     real = chat_delete._unlink
     count = 0
 

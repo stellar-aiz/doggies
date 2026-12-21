@@ -7,7 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 from doggies.commands import conversation_history
-from doggies.commands.doberman import context_files, context_proposals, journal
+from doggies.commands.doberman import context_files, context_proposals
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.paths import user_config_dir
 
@@ -74,17 +74,17 @@ def _seed_tidy_request(project: Path) -> None:
         tidy,
         {"title": "基本文脈の整理案", "backend": "claude", "session_id": None, "client_id": None},
     )
-    journal.write_turn(
+    conversation_history.append_turn(
         project,
-        f"tk1-{'c' * 32}",
+        "doberman",
+        tidy,
         {
-            "at": journal.now(),
-            "author": "fixture",
-            "prompt": "基本文脈を整理してください。",
-            "session_key": tidy,
+            "run_id": f"tk1-{'c' * 32}",
+            "at": conversation_history.now(),
             "outcome": "completed",
+            "prompt": "基本文脈を整理してください。",
+            "reply": "検証の進捗を履歴に移しますか？",
         },
-        "検証の進捗を履歴に移しますか？",
     )
     state = context_proposals._load(project)
     assert state is not None
@@ -232,20 +232,19 @@ def _seed_legacy_update_request(project: Path, *, with_tidy: bool) -> None:
         key,
         {"title": "議事録からの更新案", "backend": "claude", "session_id": None, "client_id": None},
     )
-    journal.write_turn(
+    conversation_history.append_turn(
         project,
-        turn,
+        "doberman",
+        key,
         {
-            "at": journal.now(),
-            "author": "fixture",
-            "prompt": "未確認の議事録から、基本文脈の更新案を作ってください。",
-            "session_key": key,
+            "run_id": turn,
+            "at": conversation_history.now(),
             "outcome": "completed",
-            "proposal_revision": turn,
+            "prompt": "未確認の議事録から、基本文脈の更新案を作ってください。",
+            "reply": "議事録に基づく更新案です。\n\n## charter.md\n# 方針\n古い更新案の全文（反映しない）。\n",
             "key_context_changed": False,
             "memory_changed": False,
         },
-        "議事録に基づく更新案です。\n\n## charter.md\n# 方針\n古い更新案の全文（反映しない）。\n",
     )
     if with_tidy:
         _seed_tidy_request(project)

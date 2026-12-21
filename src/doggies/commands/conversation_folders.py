@@ -28,7 +28,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from doggies.commands import session_lock
-from doggies.commands.conversation_history import parse_lines, read_record, record_reldir
+from doggies.commands.conversation_history import history_reldir, read_record, read_turns, record_reldir
 from doggies.commands.pinned_files import JournalError
 from doggies.paths import long_path
 from doggies.services import confinement
@@ -53,18 +53,18 @@ class _Kind:
 _KINDS: dict[str, _Kind] = {
     "husky": _Kind(
         records=record_reldir("husky"),
-        history=Path(".doggies/chat/husky/history"),
+        history=history_reldir("husky"),
         prefix="husky-session",
     ),
     "doberman": _Kind(
         records=record_reldir("doberman"),
-        history=Path(".doggies/chat/doberman/history"),
+        history=history_reldir("doberman"),
         prefix="doberman-session",
     ),
 }
 
-# 案件の反復調査を判定する依頼の記録（会話ごとの履歴）。参照側は犬の名前や配置を持たない。
-RESEARCH_HISTORY = _KINDS["husky"].history
+# 案件の反復調査を判定する依頼の記録（会話ごとの履歴）を持つ会話の種別。参照側は犬の名前や配置を持たない。
+RESEARCH_DOG = "husky"
 
 
 @dataclass(frozen=True)
@@ -164,14 +164,13 @@ def _iso(value: object) -> datetime | None:
         return None
 
 
-def _turn_times(project: Path, kind: _Kind, key: str) -> list[datetime]:
+def _turn_times(project: Path, name: str, key: str) -> list[datetime]:
     """その会話の履歴の各行の ``at``。読めない履歴は数えない（最後に使った日時が古く見えることはない）。"""
     try:
-        raw = _read(project, kind.history, f"{key}.jsonl")
-        rows = parse_lines(raw)[0] if raw is not None else []
-    except (OSError, ValueError, UnicodeError):
+        rows = read_turns(project, name, key)[0]
+    except (OSError, ValueError, RuntimeError):
         return []
-    return [at for row in rows if (at := _iso(row.get("at"))) is not None]
+    return [at for row in rows if (at := _iso(row["at"])) is not None]
 
 
 def _conversation(project: Path, name: str, kind: _Kind, key: str) -> Conversation:
@@ -183,7 +182,7 @@ def _conversation(project: Path, name: str, kind: _Kind, key: str) -> Conversati
     if value is None:
         return Conversation(name, key, record, None, "conversation_record_unreadable")
     state = "conversation_deleting" if value.get("deleting") else None
-    return Conversation(name, key, record, max(_turn_times(project, kind, key), default=None), state)
+    return Conversation(name, key, record, max(_turn_times(project, name, key), default=None), state)
 
 
 def list_conversations(project: Path) -> list[Conversation]:

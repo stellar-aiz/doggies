@@ -52,7 +52,6 @@ from doggies.commands.husky import journal as state
 from doggies.commands.husky import stages
 
 from doggies.commands.husky.event_handlers import codex_auth_method, envelope, stream_started_envelope, write_jsonl_line
-from doggies.commands.husky.journal import write_turn_best_effort
 from doggies.commands.husky.preflight import (
     auth_preflight,
     bind_preflight,
@@ -528,18 +527,11 @@ class _Chat(ConversationHost):
             return False, {"stopped": True}
         # journal の書き込みは返答の後に待たせる区間なので、所要を終了イベントへ載せる（#2915）。
         started = time.monotonic()
-        persisted = write_turn_best_effort(
-            self.abs_dir,
-            warn=_warn,
-            run_id=turn.key,
-            prompt=turn.text,
-            reply="" if outcome == "failed" else text,
-            session_id=self.session_id,
-            resume_session_id=resume,
-            chat_key=self.key,
-            stopped=outcome == "stopped",
-            stop_reason=turn.limit_name if outcome == "stopped" else None,
-        )
+        # 上限で止めたときの上限の名前は Husky の項目として行に残す（保存済みの会話で「上限で停止」と出す）
+        limit = {"stop_reason": turn.limit_name} if outcome == "stopped" and turn.limit_name else {}
+        persisted = self.save_turn(turn, outcome, text, **limit)
+        if not persisted:
+            _warn("この依頼の履歴を保存できませんでした")
         self._title_from_first_prompt(turn, persisted)
         journal_seconds = round(time.monotonic() - started, 3)
         if not self.json_output and outcome != "failed":
@@ -760,10 +752,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                         raise click.ClickException(f"会話の記録を書けません（sessions/{key}.json: {exc}）") from exc
                 # 判定は鍵を取った後の最新の記録で行う。新しい会話は履歴を読みに行かない（#174 AC-1）
                 opening = conversation_history.open_conversation(
-                    key=key,
-                    session_id=record.get("session_id"),
-                    load=lambda: state.history(abs_dir, key),
-                    log=runlog,
+                    runlog, abs_dir, dog="husky", key=key, session_id=record.get("session_id")
                 )
                 session_id = record.get("session_id")
                 # Claude の新しい会話は ID を先に決め、最初の依頼の直前に記録してから送る（#2709）

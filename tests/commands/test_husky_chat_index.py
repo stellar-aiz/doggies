@@ -10,6 +10,8 @@ from doggies.cli import cli
 from doggies.commands import conversation_history
 from doggies.commands.husky import chat_delete, journal
 
+from tests.commands.conversation_folder_fixtures import save_turn
+
 
 def _chat(project, *, title=None, prompts=("question",), at=datetime(2026, 12, 1, 9, 0)):
     key = journal.new_chat_key()
@@ -17,16 +19,7 @@ def _chat(project, *, title=None, prompts=("question",), at=datetime(2026, 12, 1
         project, "husky", key, {"title": title, "backend": "claude", "session_id": None, "client_id": None}
     )
     for minute, prompt in enumerate(prompts):
-        journal.write_turn(
-            project,
-            chat_key=key,
-            run_id=journal.new_turn_key(),
-            prompt=prompt,
-            reply=f"answer to {prompt}",
-            session_id=None,
-            resume_session_id=None,
-            now=at.replace(minute=minute),
-        )
+        save_turn(project, "husky", key, prompt=prompt, reply=f"answer to {prompt}", at=at.replace(minute=minute))
     return key
 
 
@@ -65,16 +58,5 @@ def test_doctor_reads_history_diagnostics():
     from doggies.commands.husky.doctor import _RECORD_RUN, _inspect_records
 
     assert _RECORD_RUN.match("20261213-101010-chat-turns")
-    steps = _inspect_records(
-        [
-            {"event": "resource", "payload": {"reason": "chat_history_tail_incomplete", "chat_key": "sk1-a",
-             "turn_count": 4}},
-            {"event": "resource", "payload": {"reason": "chat_turn_write_failed", "chat_key": "sk1-a",
-             "error_type": "HistoryError", "failure_reason": "history_tail_incomplete"}},
-        ]
-    )  # fmt: skip
-    assert steps == [
-        {"reason": "chat_history_tail_incomplete", "chat_key": "sk1-a", "turn_count": 4},
-        {"reason": "chat_turn_write_failed", "chat_key": "sk1-a", "error_type": "HistoryError",
-         "failure_reason": "history_tail_incomplete"},
-    ]  # fmt: skip
+    steps = _inspect_records([{"event": "resource", "payload": {"reason": "history_unreadable", "chat_key": "sk1-a"}}])
+    assert steps == [{"reason": "history_unreadable", "chat_key": "sk1-a"}]
