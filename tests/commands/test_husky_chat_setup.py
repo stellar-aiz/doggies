@@ -59,7 +59,7 @@ def isolated_office_derivation(monkeypatch):
     async def commands():
         yield {"type": "prompt", "text": "/duediligence:prep 読んで"}
 
-    monkeypatch.setattr(chat_module, "_stdin_commands", commands)
+    monkeypatch.setattr(chat_module, "stdin_commands", commands)
 
 
 class TestEnvelope:

@@ -17,15 +17,11 @@ from pathlib import Path
 import click
 
 from doggies.commands import pinned_files
-from doggies.commands import conversation_history
+from doggies.commands import conversation_folders, conversation_history
 from doggies.commands.husky import journal as files
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
 from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR, history_name, read_chat_record
-from doggies.commands.husky.chat_lock import (
-    acquire_chat_lock,
-    pinned_directory,
-    validate_chat_key,
-)
+from doggies.commands.session_lock import acquire_session_lock, pinned_directory, validate_session_key
 from doggies.commands.session_lock import PinnedTreeLinked, PinnedTreeRemoveFailed, remove_pinned_tree
 from doggies.paths import long_path
 from doggies.services import confinement
@@ -40,16 +36,9 @@ def _unlink(project: Path, relative: Path, name: str) -> None:
         pass  # 履歴のフォルダもファイルも無い（ターンを保存する前の会話）
 
 
-def conversation_id(project: Path, key: str) -> str:
-    """会話用フォルダを引く識別子。``chat.run_chat`` が檻へ渡すものと、消すときに引くものを 1 つにする。
-
-    接頭辞 ``husky-session`` は変えると既存の会話の再開状態を見失うので残す（#3461）。
-    """
-    return f"husky-session::{project.resolve()}::{key}"
-
-
 def _conversation_tmp(project: Path, key: str) -> Path | None:
-    return confinement.conversation_session_tmp(conversation_id(project, key))
+    # 会話を始める側（``chat.run_chat``）と同じ識別子で引く。
+    return confinement.conversation_session_tmp(conversation_folders.conversation_id("husky", project.resolve(), key))
 
 
 def _remove_tree(temporary: Path) -> None:
@@ -77,8 +66,8 @@ def _remove_tree(temporary: Path) -> None:
 
 
 def delete_chat(project: Path, key: str) -> None:
-    validate_chat_key(key)
-    with acquire_chat_lock(project, key):
+    validate_session_key(key)
+    with acquire_session_lock(project, key, dog="husky"):
         record = read_chat_record(project, key)
         if record is None:
             raise ValueError("chat_record_missing")
@@ -116,17 +105,17 @@ def fork_chat(log: RunLog, project: Path, source: str, key: str, *, backend: str
     削除と同じく会話を開く経路の外の操作。``key`` の鍵を持って記録が無いことを確かめ、コピーの間は ``source`` の
     鍵も持つ（削除・その会話の実行と重ねない）。題名は元から引き継ぎ、Provider は ``backend``、作成元はこの端末。
     """
-    validate_chat_key(key)
-    validate_chat_key(source)
+    validate_session_key(key)
+    validate_session_key(source)
     if source == key:
         raise ValueError("fork_into_source")
-    with acquire_chat_lock(project, key):
+    with acquire_session_lock(project, key, dog="husky"):
         if read_chat_record(project, key) is not None:
             raise ValueError("chat_record_exists")
         # 記録が無くても同じ鍵の履歴が残っていれば（中断した分岐の再試行など）、混ぜずに止める。消さない
         if files.has_history(project, key):
             raise ValueError("fork_target_has_turns")
-        with acquire_chat_lock(project, source):
+        with acquire_session_lock(project, source, dog="husky"):
             conversation_history.fork(
                 log,
                 key=key,

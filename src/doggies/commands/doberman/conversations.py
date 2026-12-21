@@ -19,7 +19,7 @@ import click
 from doggies.commands import pinned_files
 from doggies.commands import conversation_history
 from doggies.commands.doberman import context_proposals, event_handlers, journal, records
-from doggies.commands.doberman.chat_lock import acquire_chat_lock, pinned_directory, validate_chat_key
+from doggies.commands.session_lock import acquire_session_lock, pinned_directory, validate_session_key
 from doggies.services.runlog import RunLog
 
 
@@ -34,8 +34,8 @@ def _unlink(project: Path, relative: Path, name: str, **check) -> None:
 
 
 def delete(project: Path, key: str) -> None:
-    validate_chat_key(key)
-    with acquire_chat_lock(project, key):
+    validate_session_key(key)
+    with acquire_session_lock(project, key, dog="doberman"):
         # 履歴は会話ごとの 1 ファイル（Issue #384）。読めない・途中で切れた履歴でも消せるよう、中身は読まない。
         _unlink(project, journal.HISTORY_RELDIR, journal.history_name(key), check=journal.check_history_name)
         _unlink(project, records.SESSIONS_RELDIR, f"{key}.json")
@@ -66,17 +66,17 @@ def fork(log: RunLog, project: Path, source: str, key: str, *, backend: str, cli
     削除と同じく会話を開く経路の外の操作。``key`` の鍵を持って記録が無いことを確かめ、コピーの間は ``source`` の
     鍵も持つ（削除・その会話の実行と重ねない）。題名は元から引き継ぎ、Provider は ``backend``、作成元はこの端末。
     """
-    validate_chat_key(key)
-    validate_chat_key(source)
+    validate_session_key(key)
+    validate_session_key(source)
     if source == key:
         raise ValueError("fork_into_source")
-    with acquire_chat_lock(project, key):
+    with acquire_session_lock(project, key, dog="doberman"):
         if records.read(project, key) is not None:
             raise ValueError("chat_record_exists")
         # 記録が無くても同じ鍵の履歴が残っていれば（中断した分岐の再試行など）、混ぜずに止める。消さない
         if journal.has_history(project, key):
             raise ValueError("fork_target_has_turns")
-        with acquire_chat_lock(project, source):
+        with acquire_session_lock(project, source, dog="doberman"):
             conversation_history.fork(
                 log,
                 key=key,

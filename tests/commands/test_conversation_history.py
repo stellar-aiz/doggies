@@ -22,14 +22,13 @@ from doggies.commands import pinned_files
 from doggies.commands import conversation_history as history
 from doggies.commands.doberman import chat as doberman_chat
 from doggies.commands.doberman import conversations
-from doggies.commands.doberman.chat_lock import acquire_chat_lock as doberman_acquire_chat_lock
 from doggies.commands.doberman import doctor as doberman_doctor
 from doggies.commands.doberman import journal as doberman_journal
 from doggies.commands.husky import chat as husky_chat
 from doggies.commands.husky import chat_delete
 from doggies.commands.husky import doctor as husky_doctor
 from doggies.commands.husky import journal as husky_journal
-from doggies.commands.husky.chat_lock import acquire_chat_lock
+from doggies.commands.session_lock import acquire_session_lock
 from tests.commands.doberman_helpers import _install_fakes
 from doggies.services.llm.backend import ResumeStateMissing
 from tests.commands.test_doberman_chat import Backend, commands, prompt, sk
@@ -790,7 +789,7 @@ def test_husky_fork_refuses_an_existing_target_the_source_itself_or_a_busy_sourc
     assert _husky_saved(project, b) == b_turns
     assert "fork_into_source" in _husky_fork_refused(project, monkeypatch, capsys, a, a)
     c = husky_journal.new_chat_key()
-    with acquire_chat_lock(project, a):
+    with acquire_session_lock(project, a, dog="husky"):
         _husky_fork_refused(project, monkeypatch, capsys, a, c)
     assert husky_journal.read_chat_record(project, c) is None
     assert _husky_fork_failure(project)["kind"] == "SessionBusy"
@@ -865,7 +864,7 @@ def test_doberman_fork_refuses_a_busy_source_and_names_why(tmp_path, monkeypatch
         project, {"version": 1, "session_key": a, "backend": "claude", "session_id": None, "sent": False}
     )
     monkeypatch.setattr(history, "host_client_id", lambda warn: CLIENT)
-    with doberman_acquire_chat_lock(project, a), pytest.raises(RuntimeError):
+    with acquire_session_lock(project, a, dog="doberman"), pytest.raises(RuntimeError):
         conversations.run_fork(str(project), a, b, backend_name="claude", json_output=True)
     assert doberman_chat.records.read(project, b) is None
     report = doberman_doctor.inspect_run(project, _fork_run(project, "doberman"))

@@ -30,16 +30,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
-import json
 import os
 import sys
-import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO
 
 import click
 from doggies.paths import own_binary
@@ -48,12 +45,11 @@ from rich.console import Console
 from doggies.assets import install_user_skills, resolve_project_type, sweep_project_skills
 from doggies.commands import chat_shutdown as shutdown
 from doggies.commands import chat_title
-from doggies.commands import conversation_history
-from doggies.commands.conversation_host import ConversationHost, Turn
+from doggies.commands import conversation_folders, conversation_history
+from doggies.commands.conversation_host import ConversationHost, Turn, stdin_commands
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands.tool.plugin_tool import host_relay
 from doggies.commands.husky import journal as state
-from doggies.commands.husky import chat_delete
 from doggies.commands.husky import stages
 
 from doggies.commands.husky.event_handlers import codex_auth_method, envelope, stream_started_envelope, write_jsonl_line
@@ -71,12 +67,7 @@ from doggies.commands.husky.preflight import (
     INJECTION_DOG,
     PreflightWarning,
 )
-from doggies.commands.husky.chat_lock import (
-    SessionBusy,
-    SessionLockError,
-    acquire_chat_lock,
-    validate_chat_key,
-)
+from doggies.commands.session_lock import acquire_session_lock, SessionBusy, SessionLockError, validate_session_key
 from doggies.domain.common.ports import (
     EVENT_TURN_RETRYING,
     EffortLevel,
@@ -136,10 +127,6 @@ def _too_long_path(project_dir: Path) -> tuple[str, int, int] | None:
     root = os.path.abspath(project_dir)
     length = max(len(os.path.join(root, reldir)) for reldir in _RECORD_RELDIRS)
     return ("chat_record", length, _WINDOWS_MAX_DIRECTORY) if length > _WINDOWS_MAX_DIRECTORY else None
-
-
-# 1 行の JSONL（prompt 本文）は asyncio の既定上限（64KiB）を超えうる。
-_STDIN_LINE_LIMIT = 64 * 1024 * 1024
 
 
 # team.md は名簿から取り込んだ、こちら側（自社とパートナー）の人物（#3621）。
@@ -453,54 +440,6 @@ class _ChatStageContext:
         return _with_office_path({"DOGGIES_BIN": own_binary(), "DOGGIES_CHAT_KEY": self._chat_key})
 
 
-def _read_stdin_lines(
-    stream: BinaryIO, loop: asyncio.AbstractEventLoop, queue: asyncio.Queue[bytes | Exception | None]
-) -> None:
-    """Blocking pipe reader. Keep it daemonized so close cannot hold the process open."""
-    try:
-        while line := stream.readline(_STDIN_LINE_LIMIT + 1):
-            loop.call_soon_threadsafe(queue.put_nowait, line)
-            if len(line) > _STDIN_LINE_LIMIT and not line.endswith(b"\n"):
-                while tail := stream.readline(_STDIN_LINE_LIMIT + 1):
-                    if tail.endswith(b"\n"):
-                        break
-    except Exception as exc:
-        with contextlib.suppress(RuntimeError):
-            loop.call_soon_threadsafe(queue.put_nowait, exc)
-    finally:
-        with contextlib.suppress(RuntimeError):
-            loop.call_soon_threadsafe(queue.put_nowait, None)
-
-
-async def _stdin_commands() -> AsyncIterator[dict]:
-    """stdin を daemon thread で読み、Windows の継承 pipe でも event loop を塞がない。
-
-    解釈できない行は ``{"type": "invalid", "reason": ...}`` として渡し、読み手が RunLog に残す。
-    """
-    loop = asyncio.get_running_loop()
-    queue: asyncio.Queue[bytes | Exception | None] = asyncio.Queue()
-    stream = sys.stdin.buffer
-    threading.Thread(target=_read_stdin_lines, args=(stream, loop, queue), daemon=True, name="husky-stdin").start()
-    while True:
-        line = await queue.get()
-        if line is None:
-            return
-        if isinstance(line, Exception):
-            raise line
-        if len(line) > _STDIN_LINE_LIMIT:
-            yield {"type": "invalid", "reason": "line_too_large"}
-            continue
-        text = line.decode("utf-8", errors="replace").strip()
-        if not text:
-            continue
-        try:
-            command = json.loads(text)
-        except json.JSONDecodeError:
-            yield {"type": "invalid", "reason": "invalid_json"}
-            continue
-        yield command if isinstance(command, dict) else {"type": "invalid", "reason": "not_an_object"}
-
-
 class _Chat(ConversationHost):
     """Husky business turn: project context, history and title."""
 
@@ -745,7 +684,7 @@ def run_chat(
         _console = Console(file=sys.stderr, highlight=False)
     dir_path = validate_entry(dir, None)
     try:
-        key = validate_chat_key(chat_key) if chat_key else state.new_chat_key()
+        key = validate_session_key(chat_key) if chat_key else state.new_chat_key()
     except SessionLockError as exc:
         raise click.ClickException(f"--chat-key の形が不正です（{exc}）") from exc
     owner_pid = shutdown.isolate_process(owner_pid if confinement.is_confined() else None)
@@ -768,7 +707,7 @@ def run_chat(
 
     ensure_office_shims()
     # 檻の一時領域は会話ごと（D3）。Claude の記録はこの会話のものだけが同居する。
-    conversation_id = chat_delete.conversation_id(dir_path, key)
+    conversation_id = conversation_folders.conversation_id("husky", dir_path, key)
     with host_relay(dir_path, conversation_id, bound=tuple(binds.opened), warn=lambda m: _warn(f"{MARK_WARN} {m}")):
         rc = confinement.reexec_confined(
             _confined_chat_argv(
@@ -799,7 +738,7 @@ def run_chat(
                 json_output=json_output,
                 plugin_report=plugin_report,
                 binds=binds,
-                commands=_stdin_commands(),
+                commands=stdin_commands(),
                 require_existing=require_existing,
                 force=lambda: shutdown.kill_tree(owner_pid),
                 client_id=client,
@@ -843,7 +782,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     path_limit=limit,
                 )
                 raise click.ClickException(_PATH_TOO_LONG_MESSAGE)
-            with acquire_chat_lock(abs_dir, key):
+            with acquire_session_lock(abs_dir, key, dog="husky"):
                 try:
                     record = read_chat_record(abs_dir, key) or {}
                     if require_existing and not record:

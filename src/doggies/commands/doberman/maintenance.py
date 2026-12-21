@@ -34,7 +34,7 @@ from pathlib import Path
 from doggies.commands import pinned_files
 from doggies.commands.doberman import records
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
-from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
+from doggies.commands.session_lock import pinned_directory, SessionLockError
 from doggies.commands.project_maintenance import config_dir
 from doggies.domain.doberman import definition
 from doggies.domain.doberman import maintenance as rules

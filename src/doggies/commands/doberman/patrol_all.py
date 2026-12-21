@@ -40,7 +40,7 @@ from doggies.commands.doberman import (
     records,
     tagging,
 )
-from doggies.commands.doberman.chat_lock import SessionLockError
+from doggies.commands.session_lock import SessionLockError
 from doggies.commands.doberman.minutes_ledger import _project
 from doggies.commands.index import freshness
 from doggies.commands.session_lock import SessionBusy, acquire_patrol_lock

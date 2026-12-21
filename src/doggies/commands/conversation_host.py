@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import re
 import sys
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TypeVar
+from typing import BinaryIO, TypeVar
 from uuid import uuid4
 
 from doggies.commands.turn_control import BeforeSendStopped, TurnControl
@@ -566,3 +568,55 @@ class ConversationHost:
         self.event("chat_ended", reason=reason, turns=self.turns_completed, level=level)
         self.log.write_summary(ended_reason=reason, turns=self.turns_completed)
         self.deadline.disarm()
+
+
+# 1 行の JSONL（prompt 本文）は asyncio の既定上限（64KiB）を超えうる。
+_STDIN_LINE_LIMIT = 64 * 1024 * 1024
+
+
+def _read_stdin_lines(
+    stream: BinaryIO, loop: asyncio.AbstractEventLoop, queue: asyncio.Queue[bytes | Exception | None]
+) -> None:
+    """Blocking pipe reader. Keep it daemonized so close cannot hold the process open."""
+    try:
+        while line := stream.readline(_STDIN_LINE_LIMIT + 1):
+            loop.call_soon_threadsafe(queue.put_nowait, line)
+            if len(line) > _STDIN_LINE_LIMIT and not line.endswith(b"\n"):
+                while tail := stream.readline(_STDIN_LINE_LIMIT + 1):
+                    if tail.endswith(b"\n"):
+                        break
+    except Exception as exc:
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(queue.put_nowait, exc)
+    finally:
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+
+async def stdin_commands() -> AsyncIterator[dict]:
+    """stdin を daemon thread で読み、Windows の継承 pipe でも event loop を塞がない。
+
+    解釈できない行は ``{"type": "invalid", "reason": ...}`` として渡し、読み手が RunLog に残す。
+    """
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[bytes | Exception | None] = asyncio.Queue()
+    stream = sys.stdin.buffer
+    threading.Thread(target=_read_stdin_lines, args=(stream, loop, queue), daemon=True, name="chat-stdin").start()
+    while True:
+        line = await queue.get()
+        if line is None:
+            return
+        if isinstance(line, Exception):
+            raise line
+        if len(line) > _STDIN_LINE_LIMIT:
+            yield {"type": "invalid", "reason": "line_too_large"}
+            continue
+        text = line.decode("utf-8", errors="replace").strip()
+        if not text:
+            continue
+        try:
+            command = json.loads(text)
+        except json.JSONDecodeError:
+            yield {"type": "invalid", "reason": "invalid_json"}
+            continue
+        yield command if isinstance(command, dict) else {"type": "invalid", "reason": "not_an_object"}

@@ -12,7 +12,7 @@ from doggies.commands import pinned_files
 from doggies.cli import cli
 from doggies.commands.husky import journal as files
 from doggies.commands.husky import journal, chat_delete
-from doggies.commands.husky.chat_lock import SessionBusy, acquire_chat_lock
+from doggies.commands.session_lock import acquire_session_lock, SessionBusy
 
 from tests.link_fixtures import make_symlink
 
@@ -101,7 +101,7 @@ def test_delete_retries_using_record_barrier_and_preserves_other_conversations(t
 
 def test_delete_refuses_active_process_and_unknown_record(tmp_path):
     key = record(tmp_path)
-    with acquire_chat_lock(tmp_path, key), pytest.raises(SessionBusy):
+    with acquire_session_lock(tmp_path, key, dog="husky"), pytest.raises(SessionBusy):
         chat_delete.delete_chat(tmp_path, key)
     intact = journal.read_chat_record(tmp_path, key)
     assert intact is not None and not intact.get("deleting")

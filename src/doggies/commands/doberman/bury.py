@@ -103,7 +103,7 @@ from rich.console import Console
 from doggies.commands import pinned_files
 from doggies.commands.doberman import minutes_bury, records, stages, tagging
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files, minutes_exclusion
-from doggies.commands.doberman.chat_lock import SessionLockError
+from doggies.commands.session_lock import SessionLockError
 from doggies.domain.doberman import data_tag
 from doggies.domain.doberman import maintenance as rules
 from doggies.domain.doberman.maintenance import UNDECIDED, Maintenance

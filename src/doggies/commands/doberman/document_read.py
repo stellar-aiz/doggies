@@ -32,7 +32,7 @@ from typing import TypeVar
 
 from doggies.commands import pinned_files
 from doggies.commands.doberman import excel_cells, excerpt, records
-from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
+from doggies.commands.session_lock import pinned_directory, SessionLockError
 from doggies.commands.doberman.maintenance_files import refusal
 from doggies.domain.doberman import data_tag
 from doggies.services.runlog import current_runlog

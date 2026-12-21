@@ -15,7 +15,6 @@ which drives this process as its ``--json`` child (#3424).
 from __future__ import annotations
 import asyncio
 import contextlib
-import json
 import sys
 import time
 from collections.abc import AsyncIterator
@@ -26,7 +25,7 @@ from uuid import uuid4
 import click
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands import conversation_folders, conversation_history, chat_shutdown, chat_title
-from doggies.commands.conversation_host import ConversationHost, LocalReply, Turn
+from doggies.commands.conversation_host import ConversationHost, LocalReply, Turn, stdin_commands
 from doggies.commands.doberman import (
     context_mcp,
     context_proposals,
@@ -39,7 +38,7 @@ from doggies.commands.doberman import (
     shutdown,
     stages,
 )
-from doggies.commands.doberman.chat_lock import SessionLockError, acquire_chat_lock, validate_chat_key
+from doggies.commands.session_lock import acquire_session_lock, SessionLockError, validate_session_key
 from doggies.commands.doberman.stage_context import StageContext
 from doggies.commands.doberman.turn_context import _build_turn_prompt, _select_review_targets, _snapshot
 from doggies.paths import KEY_CONTEXT_DIR
@@ -59,34 +58,11 @@ if TYPE_CHECKING:
     from doggies.commands.conversation_screen import ScreenDog
 
 
-async def stdin_commands(*, close_on_eof: bool = False) -> AsyncIterator[dict]:
-    """Read UTF-8 lines on all hosts without holding up the async SDK loop."""
-    # A daemon reader also supports Windows pipes (connect_read_pipe does not).
-    import threading
-
-    loop = asyncio.get_running_loop()
-    queue: asyncio.Queue[bytes | None] = asyncio.Queue()
-
-    def read() -> None:
-        try:
-            while line := sys.stdin.buffer.readline(64 * 1024 * 1024 + 1):
-                loop.call_soon_threadsafe(queue.put_nowait, line)
-        finally:
-            with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(queue.put_nowait, None)
-
-    threading.Thread(target=read, daemon=True, name="doberman-stdin").start()
-    while (line := await queue.get()) is not None:
-        try:
-            if len(line) > 64 * 1024 * 1024:
-                raise ValueError("line_too_large")
-            value = json.loads(line)
-            yield value if isinstance(value, dict) else {"type": "invalid", "reason": "not_an_object"}
-        except (ValueError, UnicodeError):
-            yield {"type": "invalid", "reason": "invalid_json"}
-
-    if close_on_eof:
-        yield {"type": "close"}
+async def _close_on_eof(commands: AsyncIterator[dict]) -> AsyncIterator[dict]:
+    """画面から起動した会話（``--close-on-eof``）は、標準入力が閉じたら会話も閉じる。"""
+    async for command in commands:
+        yield command
+    yield {"type": "close"}
 
 
 def _omit_maintenance_text(record: dict) -> dict:
@@ -319,9 +295,9 @@ async def run(
     client_id: str | None = None,
 ) -> None:
     """Testable confined core. The CLI alone owns OS process-group setup."""
-    validate_chat_key(key)
+    validate_session_key(key)
     with RunLog(cwd=project, dog="doberman", run_kind="chat") as log:
-        with acquire_chat_lock(project, key):
+        with acquire_session_lock(project, key, dog="doberman"):
             require_current_layout(project)
             record: dict | None = records.read(project, key)
             origin = conversation_history.conversation_origin(
@@ -460,7 +436,7 @@ def run_chat(
     client_id: str | None = None,
 ) -> None:
     project = _project_dir(dir)
-    key = validate_chat_key(chat_key) if chat_key else f"sk1-{uuid4().hex}"
+    key = validate_session_key(chat_key) if chat_key else f"sk1-{uuid4().hex}"
     owner_pid = shutdown.isolate_process(owner_pid if confinement.is_confined() else None)
     argv = [
         "doberman",
@@ -497,7 +473,7 @@ def run_chat(
             project,
             key,
             backend_name=backend_name,
-            commands=stdin_commands(close_on_eof=close_on_eof),
+            commands=_close_on_eof(stdin_commands()) if close_on_eof else stdin_commands(),
             json_output=json_output,
             require_existing=require_existing,
             force=lambda: shutdown.kill_tree(owner_pid),

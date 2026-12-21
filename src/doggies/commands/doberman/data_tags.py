@@ -29,7 +29,7 @@ from typing import cast
 from doggies.commands import pinned_files
 from doggies.commands.doberman import excerpt, records, stages, tagging, tags
 from doggies.commands.doberman import maintenance as layouts
-from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
+from doggies.commands.session_lock import pinned_directory, SessionLockError
 from doggies.commands.doberman.data_scan import DATA_RELDIR, DOBERMAN_RELDIR, File, Scan, _excerpt, scan
 from doggies.commands.doberman.tagging import Failed
 from doggies.domain.common.ports import ImageStageBackend, TurnImage, TurnResult

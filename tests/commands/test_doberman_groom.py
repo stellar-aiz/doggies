@@ -711,7 +711,7 @@ def test_unrelated_and_running_conversation_folders_are_not_candidates(tmp_path,
     elsewhere = make_folder("husky", other, elsewhere_key)
     running_key = doberman_conversation(project, now, 60)
     running = make_folder("doberman", project, running_key)
-    with conversation_folders.acquire_lock("doberman", project, running_key):
+    with session_lock.acquire_session_lock(project, running_key, dog="doberman"):
         code, payload = _groom(project)
     assert code == 0
     assert _rule5(payload) == {}
@@ -781,7 +781,7 @@ def test_conversation_conditions_are_checked_again_when_applying(tmp_path, monke
         chat_key=used,
     )
     unknown_form = f"r5:husky:sk1-{'e' * 32}:other"
-    with conversation_folders.acquire_lock("doberman", project, running):
+    with session_lock.acquire_session_lock(project, running, dog="doberman"):
         code, report = _groom(project, _cid("husky", used), _cid("doberman", running), unknown_form)
     assert code == 1
     assert report["deleted"] == []
