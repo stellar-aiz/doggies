@@ -10,7 +10,7 @@ import click
 
 from doggies.commands import approval
 from doggies.commands.doberman.records import JournalError
-from doggies.commands.index import database, files, freshness, shared
+from doggies.commands.index import database, files, shared
 from doggies.commands.index.database import Refused
 from doggies.commands.session_lock import SessionBusy, SessionLockError
 from doggies.domain.common import index_evidence
@@ -73,7 +73,7 @@ def _run(
         return files.cite(project, owner, image=image, **options)
     result = database.read(image, owner, operation, argument)
     if image and operation in ("catalog", "query", "schema"):
-        result["tables"] = freshness.describe(project, database.tracking(image, owner), remote=owner != me)
+        result.update(shared.read_status(project, image, owner, remote=owner != me))
     return result
 
 

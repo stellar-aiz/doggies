@@ -405,13 +405,31 @@ def object_digest(rows: Iterator[tuple[str, str, str, str]]) -> str:
     return digest.hexdigest()
 
 
+def _current_digest(db: sql.Connection) -> str:
+    return object_digest(iter(db.execute("SELECT * FROM _objects ORDER BY id")))
+
+
 def published_digest(image: bytes | None, owner: str) -> str | None:
     if image is None:
         return None
     with _connection(image, owner, check=False) as (db, _, _schema):
         if not _has_objects(db):
             return None
-        return object_digest(iter(db.execute("SELECT * FROM _objects ORDER BY id")))
+        return _current_digest(db)
+
+
+@contextmanager
+def object_reader(image: bytes | None, owner: str, observed: str | None) -> Iterator[sql.Connection]:
+    """固定の検索用。確認できた巡回と異なる版は空結果にしない。"""
+    if image is None:
+        raise Refused("absent")
+    with _connection(image, owner, check=False) as (db, _, _schema):
+        db.execute("PRAGMA query_only=ON")
+        if not _has_objects(db):
+            raise Refused("missing_table")
+        if observed and observed != _current_digest(db):
+            raise Refused("unconfirmed_source")
+        yield db
 
 
 def object_places(image: bytes, owner: str, ids: set[str]) -> dict[str, str] | None:

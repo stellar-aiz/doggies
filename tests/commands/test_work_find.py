@@ -4,16 +4,12 @@ from click.testing import CliRunner
 
 from doggies.cli import cli
 from doggies.commands.doberman.context_mcp import DobermanTools
-from doggies.domain.common.index import index_line
-from doggies.domain.common.object_types import bundled_object_types
+from doggies.commands.index import files
 from doggies.utils.object_id import new_id
 
 
-def _row(place: str, **values) -> str:
-    """作業の目次の 1 行（共有の ``index_line`` の JSON の 1 行。Issue #91）。"""
-    work = bundled_object_types().get("work")
-    assert work is not None
-    return index_line(work, place, {"id": new_id("work"), **values})
+def _row(place: str, **values):
+    return "work", place, {"id": new_id("work"), **values}
 
 
 def test_same_name_in_index_and_unindexed_folder(tmp_path, monkeypatch):
@@ -24,11 +20,7 @@ def test_same_name_in_index_and_unindexed_folder(tmp_path, monkeypatch):
         path = tmp_path / place
         path.mkdir(parents=True)
         (path / "TAG.md").write_text("---\nroutine: daily\ncontinues: parent\n---\n", encoding="utf-8")
-    index = tmp_path / ".doggies/index/work"
-    index.mkdir(parents=True)
-    (index / "ALL_INDEX.md").write_text(
-        f"{_row(places[0], topics=['定例報告'])}\n{_row('3_Work/消失')}\n", encoding="utf-8"
-    )
+    files.refresh_objects(tmp_path, "missing", [_row(places[0], topics=["定例報告"]), _row("3_Work/消失")])
     for kind, query in [("name", "分析"), ("routine", "daily")]:
         run = CliRunner().invoke(cli, ["work", "find", kind, "--", query])
         assert run.exit_code == 0, run.output
@@ -42,7 +34,7 @@ def test_same_name_in_index_and_unindexed_folder(tmp_path, monkeypatch):
         }
     result = DobermanTools(tmp_path).call("work_find", {"kind": "text", "query": "定例報告"})
     assert [item["path"] for item in result["candidates"]] == places[:1]
-    (index / "ALL_INDEX.md").unlink()
+    (tmp_path / files.ROOT / files.owner_name() / files.DB_NAME).unlink()
     assert len(DobermanTools(tmp_path).call("work_find", {"kind": "name", "query": "分析"})["candidates"]) == 2
 
 
@@ -101,14 +93,14 @@ def test_ac8_a_work_far_down_one_large_index_is_found_and_old_pages_are_not_read
     rows = [_row(f"3_Work/作業{n:04d}", report_to="埋め草" * 20) for n in range(400)]
     late = "3_Work/遠い/場所/20261001_1200_後ろの作業"
     rows.append(_row(late, topics=["後ろにある目印"]))
-    (index / "ALL_INDEX.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
-    assert len((index / "ALL_INDEX.md").read_bytes()) > 32_000
+    version = files.refresh_objects(tmp_path, "missing", rows)
+    assert len(files.published(tmp_path, files.owner_name()) or b"") > 32000
     (tmp_path / late).mkdir(parents=True)
     (tmp_path / late / "TAG.md").write_text("---\nsummary: x\n---\n", encoding="utf-8")
     found = DobermanTools(tmp_path).call("work_find", {"kind": "text", "query": "後ろにある目印"})
     assert [item["path"] for item in found["candidates"]] == [late]
-    (index / "ALL_INDEX.md").write_text("", encoding="utf-8")
-    (index / "ALL_INDEX_2.md").write_text(_row(late, topics=["後ろにある目印"]) + "\n", encoding="utf-8")
+    files.refresh_objects(tmp_path, version, [])
+    (index / "ALL_INDEX_2.md").write_text("後ろにある目印", encoding="utf-8")
     assert DobermanTools(tmp_path).call("work_find", {"kind": "text", "query": "後ろにある目印"})["candidates"] == []
 
 
@@ -116,10 +108,10 @@ def test_81_find_returns_the_seed_like_work_start(tmp_path, monkeypatch):
     """#81: 読むだけのときも work start と同じ土台の版を指す。"""
     monkeypatch.chdir(tmp_path)
     _work(tmp_path, "20261001_1200_分析")
-    for number, files in ((1, True), (2, True), (3, False)):
+    for number, populated in ((1, True), (2, True), (3, False)):
         outputs = tmp_path / "3_Work/20261001_1200_分析" / f"v{number}" / "outputs"
         outputs.mkdir(parents=True)
-        if files:
+        if populated:
             (outputs / "成果物.md").write_text("納品", encoding="utf-8")
     assert _find("name", "分析")["seed"] == "3_Work/20261001_1200_分析/v2"
     assert "seed" not in _find("text", "分析")

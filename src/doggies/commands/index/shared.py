@@ -38,6 +38,32 @@ def failure_reason(exc: Exception) -> str:
 READ_ERRORS = (Refused, OSError, SessionLockError, JournalError, sqlite3.Error, ValueError, TypeError, RecursionError)
 
 
+def read_status(project: Path, image: bytes, owner: str, *, remote: bool, observation: dict | None = None) -> dict:
+    if observation is None:
+        observation = freshness.load(project)
+    result: dict = {
+        "tables": freshness.describe(project, database.tracking(image, owner), remote=remote, observation=observation)
+    }
+    if not remote and observation:
+        try:
+            with _observed_reader(image, owner, observation):
+                pass
+        except Refused as exc:
+            result["object_status"] = str(exc)
+    return result
+
+
+def _observed_reader(image: bytes | None, owner: str, observation: dict):
+    if observation and not observation.get("ready"):
+        raise Refused("unconfirmed_source")
+    return database.object_reader(image, owner, observation.get("object_digest"))
+
+
+def object_reader(project: Path):
+    owner = files.owner_name()
+    return _observed_reader(files.published(project, owner), owner, freshness.load(project))
+
+
 def listing(project: Path, owner: str) -> dict:
     available, unavailable = [], []
     for name in sorted(files.owners(project), key=lambda n: n != owner):
@@ -102,9 +128,7 @@ def query(
             if remaining < 0:
                 raise Refused("total_size_limit")
             entry.update(database.read(image, name, "check"))
-            entry["tables"] = freshness.describe(
-                project, database.tracking(image, name), remote=name != owner, observation=observation
-            )
+            entry.update(read_status(project, image, name, remote=name != owner, observation=observation))
             images[alias] = image
         except READ_ERRORS as exc:
             entry["reason"] = failure_reason(exc)

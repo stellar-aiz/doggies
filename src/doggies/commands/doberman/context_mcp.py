@@ -26,6 +26,7 @@ from doggies.commands.doberman import (
     procedures,
 )
 from doggies.commands.doberman.maintenance import TARGET_DIRS
+from doggies.commands.index import shared
 from doggies.commands.work.find import KINDS, find_work_candidates
 from doggies.services.project_memory import ProjectMemory, tool_schema, usage
 from doggies.services.llm.ports import InProcessTool
@@ -155,6 +156,18 @@ _TOOLS = {
     # 返事の前の整理の会話では書き込みを断る決まりがあるので、共有メモリの道具を自分で持つ（#3682）。
     # 説明と入力の形は共有のもの
     "memory": _ToolDefinition(MEMORY_SCHEMA, usage(writable=True)),
+    "object_find": _ToolDefinition(
+        {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": list(TARGET_DIRS)},
+                "query": {"type": "string", "minLength": 1},
+            },
+            "required": ["kind", "query"],
+            "additionalProperties": False,
+        },
+        "本人の全件目録で種別と検索語から ID・場所を最大20件探す。根拠は原本で確認する。",
+    ),
     "work_find": _ToolDefinition(WORK_FIND_SCHEMA, _WORK_FIND_DESCRIPTION),
     "document_read": _ToolDefinition(DOCUMENT_READ_SCHEMA, _DOCUMENT_READ_DESCRIPTION),
     "maintenance": _ToolDefinition(MAINTENANCE_SCHEMA, _MAINTENANCE_DESCRIPTION),
@@ -232,7 +245,7 @@ class DobermanTools:
         if mode == "proposal" and (result := self._proposal_operation(name, args)) is not None:
             return result
         readable = REFLECT_TOOL_NAMES if mode == "proposal" else (*TOOL_NAMES,)
-        reads = name in ("work_find", "document_read") or args.get("command") in _READ_ONLY_COMMANDS
+        reads = name in ("object_find", "work_find", "document_read") or args.get("command") in _READ_ONLY_COMMANDS
         if name not in readable or not reads:
             context_proposals.event(f"context_{mode}_write_denied", tool=name)
             return {"ok": False, "reason": f"{mode}_read_only"}
@@ -276,6 +289,8 @@ class DobermanTools:
             or not all(type(value) is _TYPES.get(key, str) for key, value in args.items())
         ):
             return _invalid_params(name)
+        if name == "object_find":
+            return _object_find(self.project, args["kind"], args["query"])
         if name in ("work_find", "minutes_read"):
             return _search(self.project, name, args)
         if name == "context_file":
@@ -288,6 +303,35 @@ class DobermanTools:
             return self.memory.operate(**args)
         except TypeError:
             return _invalid_params(name)
+
+
+def _object_find(project: Path, kind: str, query: str) -> dict:
+    if kind not in TARGET_DIRS or not query.strip():
+        return _invalid_params("object_find")
+    try:
+        with shared.object_reader(project) as db:
+            rows = db.execute(
+                "SELECT id,path FROM _objects WHERE type=? AND (id=? OR instr(path,?) OR instr(properties,?)) "
+                "ORDER BY path LIMIT 21",
+                (kind, query, query, query),
+            ).fetchall()
+        result = {
+            "ok": True,
+            "candidates": [{"id": key, "path": path} for key, path in rows[:20]],
+            "truncated": len(rows) > 20,
+        }
+    except shared.READ_ERRORS as exc:
+        result = {"ok": False, "reason": shared.failure_reason(exc)}
+    if (log := current_runlog()) is not None:
+        log.event_sync(
+            "object_find",
+            stage="reframe",
+            target=kind,
+            count=len(result.get("candidates", [])),
+            reason=result.get("reason"),
+            truncated=result.get("truncated"),
+        )
+    return result
 
 
 def _search(project: Path, name: str, args: dict) -> dict:

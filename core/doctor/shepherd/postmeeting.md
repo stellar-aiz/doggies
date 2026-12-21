@@ -145,9 +145,10 @@ RunLog・desktop の applog・git から決まった計算で出した値）。�
   話題」。議事録・作業・データの目次（他の犬が作る）から集める。値（話題の名前）は残さない。
   「既存の話題と違う名前が付いた」という申告は、`count` が 0 でないか、`sources` が `read` か、`skipped_rows` が 0 かを見る。
   - `count` は依頼に入れた件数（上限 100）。`truncated: true` は上限で止めた（後の目次は `sources` に載らない）
-  - `sources` は目次ごとに `read` / `absent`（目次がまだ無い）/ `linked`（リンクなので読まなかった）/ `unreadable` /
-    `no_topics_property`（型の定義に `topics` が無い）
-  - `skipped_rows` は目次ごとの、形か値が型の定義に合わず使わなかった行の数。0 でなければ目次を作った側を疑う。古い形の行は数えない
+  - 旧ログの `linked` はリンク、`no_topics_property` は話題欄なし。
+  - `sources` は本人の全件目録の種別ごとに read（取得）、empty（0件）、absent（未作成）、missing_table（未移行）、
+    unconfirmed_source（同期未確認）、unsafe_path（リンク等）、SQLite のエラー名等。取得不能なら既存の話題の有無は不明。
+  - `skipped_rows` は型に合わなかった話題の行数。原本を確認する。
 - `post_meeting_minutes_saved`（`path` は project 相対）: 議事録の保存先。利用者が「作られない」と言うのにこれがあれば、
   見ている場所が違う。confined の子で議事録を作った run では、この記録は子の RunLog（`run_kind: post-meeting-minutes`）に残る。
 - `post_meeting_minutes_child`（親の run）: 議事録の子の RunLog の `child_run_id` と子の `exit_code`（子の起動自体が例外なら `null`）。

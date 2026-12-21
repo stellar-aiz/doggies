@@ -8,14 +8,14 @@ minutes turn の tool 呼び出しは skill 読み込みの 1 回のみで、`1_
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
 
-from doggies.domain.common.index import index_path, index_rows
-from doggies.domain.common.object_types import ObjectType
+from doggies.commands.index import shared
+from doggies.domain.common.object_types import check_object
 from doggies.domain.shepherd.minutes import iter_minutes, object_types
-from doggies.paths import is_link
 from doggies.services.project_memory import discovery
 
 # 実プロジェクトは ``Charter.md`` / ``Stakeholders.md`` と大文字始まりなので大小両対応する
@@ -27,7 +27,7 @@ _RECENT_MINUTES_LIMIT = 10
 # が混在しうるので両方を落として slug だけを残す。
 _MINUTES_DATE_PREFIX_RE = re.compile(r"^\d{8}(_\d{4})?_")
 
-#: 話題を集める目次（``.doggies/index/{型}/ALL_INDEX.md``。作るのは Doberman）。型の名前は型の定義の型の名前。
+#: 話題を集める全件目録。型の名前は型の定義の型の名前。
 _TOPIC_INDEX_TYPES = ("minutes", "work", "data")
 #: LLM に渡す既存の話題の上限。目次の並び（議事録・作業は新しい順）の先頭から取る。
 _TOPICS_LIMIT = 100
@@ -72,54 +72,40 @@ def recent_minutes_titles(project_dir: Path, limit: int = _RECENT_MINUTES_LIMIT)
     return [_MINUTES_DATE_PREFIX_RE.sub("", Path(name).stem) for name in names[:limit]]
 
 
-def _read_index(project_dir: Path, object_type: ObjectType) -> tuple[str | None, str]:
-    """目次の本文と、読めたか（``read`` / ``absent`` / ``linked`` / ``unreadable``）。"""
-    path = project_dir / index_path(object_type)
-    if any(is_link(part) for part in (path.parent.parent.parent, path.parent.parent, path.parent, path)):
-        return None, "linked"
-    if not path.is_file():
-        return None, "absent"
-    try:
-        return path.read_text(encoding="utf-8", errors="replace"), "read"
-    except OSError:
-        return None, "unreadable"
-
-
 def existing_topics(project_dir: Path, limit: int = _TOPICS_LIMIT) -> tuple[list[str], dict[str, Any]]:
-    """議事録・作業・データの目次から、案件ですでに使われている話題を集める（Issue #92）。RunLog 用の内訳も返す。
-
-    Doberman のコードは import せず、目次のファイルを共有の ``domain/common/index.py``（``index_path``・
-    ``index_rows``）で読む。目次の 1 行は Object 1 件の JSON（``- {"id": …, "path": …, "topics": [...]}``）で、
-    型の定義に合う行の ``topics`` を拾う（値の無い Property は行に無い）。リンク先の Object は読まない。重複は除き、
-    目次の順（議事録・作業・データの順、各目次の中は行の順）に ``limit`` 件まで集めたら止める（内訳の
-    ``truncated``。残りの目次は ``sources`` に載らない）。
-    目次が無い・読めない・リンクなら飛ばす（議事録は作る）。内訳の ``sources`` は型ごとの
-    ``read`` / ``absent`` / ``linked`` / ``unreadable`` / ``no_topics_property``（型の定義に ``topics`` が無い）。
-    ``skipped_rows`` は読んだ目次ごとの、形か値が合わず使わなかった行の数（``index_rows`` の 2 つ目）。
-    値（話題の名前）は内訳に入れない。
-    """
+    """議事録、作業、データの順で必要な列だけを読み、重複を除いて打ち切る。"""
     types = object_types()
-    topics: dict[str, None] = {}  # 順序つきの重複なし
+    topics: dict[str, None] = {}
     sources: dict[str, str] = {}
-    skipped_rows: dict[str, int] = {}
+    skipped: dict[str, int] = {}
 
     def report(truncated: bool) -> dict[str, Any]:
-        return {"count": len(topics), "truncated": truncated, "sources": sources, "skipped_rows": skipped_rows}
+        return {"count": len(topics), "truncated": truncated, "sources": sources, "skipped_rows": skipped}
 
-    for type_name in _TOPIC_INDEX_TYPES:
-        object_type = types.get(type_name)
-        if object_type is None or object_type.property("topics") is None:
-            sources[type_name] = "no_topics_property"
-            continue
-        text, sources[type_name] = _read_index(project_dir, object_type)
-        if text is None:
-            continue
-        rows, skipped_rows[type_name] = index_rows(text, types, type_name)
-        for _path, values in rows:
-            for name in values.get("topics") or ():
-                if name in topics:
-                    continue
-                if len(topics) >= limit:
-                    return list(topics), report(True)
-                topics[name] = None
+    try:
+        with shared.object_reader(project_dir) as db:
+            for kind in _TOPIC_INDEX_TYPES:
+                sources[kind] = "empty"
+                skipped[kind] = 0
+                for key, raw in db.execute(
+                    "SELECT id,properties -> '$.topics' FROM _objects WHERE type=? "
+                    "ORDER BY properties ->> '$.date' DESC,path",
+                    (kind,),
+                ):
+                    sources[kind] = "read"
+                    if raw is None:
+                        continue
+                    names = json.loads(raw)
+                    if not isinstance(names, list) or check_object(types, kind, {"id": key, "topics": names}):
+                        skipped[kind] += 1
+                        continue
+                    for name in names:
+                        if name not in topics:
+                            if len(topics) >= limit:
+                                return list(topics), report(True)
+                            topics[name] = None
+    except shared.READ_ERRORS as exc:
+        topics.clear()
+        skipped.clear()
+        sources = dict.fromkeys(_TOPIC_INDEX_TYPES, shared.failure_reason(exc))
     return list(topics), report(False)
