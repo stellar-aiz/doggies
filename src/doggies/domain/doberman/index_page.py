@@ -134,6 +134,14 @@ def render(object_type: ObjectType, rows: list[Row], title: str, intro: str) -> 
     return assemble(head(object_type, title, intro), (line for _, line in lines(object_type, rows)))
 
 
+def legacy_bytes(kind: str, rows: list[Row]) -> bytes:
+    """移行時に旧生成物とバイト単位で突き合わせるための再現。"""
+    spec = PAGES[kind]
+    obj = bundled_object_types().get(kind)
+    assert obj is not None
+    return render(obj, rows, spec.title, spec.intro)
+
+
 def previous_places(text: str, types: ObjectTypes, type_name: str) -> dict[str, list[str]]:
     """書き換える前の目次の ID → 場所。生成の印の無い目次（人が書いた物）は読まない。形の合わない行は使わない。"""
     if not is_generated(text):

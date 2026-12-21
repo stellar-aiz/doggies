@@ -121,20 +121,6 @@ class Kind:
         assert found is not None, self.kind
         return found
 
-    @property
-    def page(self) -> index_page.Page:
-        """目次の頭の文（``index_page.PAGES``）。"""
-        return index_page.PAGES[self.kind]
-
-    @property
-    def index_path(self) -> str:
-        """目次の場所（案件からの相対。共有の ``index_path`` を引く ``index_page.page_path``）。"""
-        return index_page.page_path(self.kind)
-
-    @property
-    def index_reldir(self) -> str:
-        return self.index_path.rsplit("/", 1)[0]
-
     def logged(self, location: str) -> str:
         """RunLog に書く場所（``log_root`` からの相対。以前の版のイベントと同じ起点）。"""
         return location.removeprefix(self.log_root)
@@ -406,14 +392,10 @@ def tag_units(project: Path, kind: Kind, found: Found, log: RunLog, *, limit: in
 # ---------------------------------------------------------------------------
 
 
-def index_path(kind: Kind) -> str:
-    return kind.index_path
-
-
 def _legacy_places(project: Path, kind: Kind) -> dict[str, list[str]]:
     """書き換える前の目次の ID → 場所（目次に書いた形）。目次が無い・読めない・生成の印が無ければ空。"""
     try:
-        with pinned_directory(project, Path(kind.index_reldir)) as (directory, dir_fd):
+        with pinned_directory(project, Path(index_page.page_path(kind.kind)).parent) as (directory, dir_fd):
             data = pinned_files.read_optional(directory, dir_fd, index_page.NAME)
     except (OSError, SessionLockError, records.JournalError):
         return {}
@@ -567,10 +549,6 @@ def problem_lists(duplicates: list, broken_links: list) -> dict:
         "broken_links": broken_links[:SHOWN_PROBLEMS],
         "broken_links_total": len(broken_links),
     }
-
-
-def index_bytes(kind: Kind, rows: list[Row]) -> bytes:
-    return index_page.render(kind.type, rows, kind.page.title, kind.page.intro)
 
 
 FAILED = {"reissue_failed": "index_reissue_failed"}

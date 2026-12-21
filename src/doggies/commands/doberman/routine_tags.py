@@ -30,7 +30,6 @@ KIND = tags.Kind(
     spec=None,
     log_root=ROUTINES_PREFIX,
 )
-INDEX_PATH = tags.index_path(KIND)
 
 
 def scan(project: Path) -> tags.Found:

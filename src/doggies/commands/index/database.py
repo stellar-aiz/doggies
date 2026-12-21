@@ -442,7 +442,7 @@ def object_places(image: bytes, owner: str, ids: set[str]) -> dict[str, str] | N
         }
 
 
-def _matches_objects(db: sql.Connection, kinds: tuple[str, ...], rows: list[tuple[str, str, str, str]]) -> bool:
+def matches_objects(db: sql.Connection, kinds: tuple[str, ...], rows: list[tuple[str, str, str, str]]) -> bool:
     if not _has_objects(db):
         return False
     expected = {row[0]: row for row in rows}
@@ -529,7 +529,7 @@ def prepare_objects(
                 raise Refused("unconfirmed_source")
         if kinds and (not _has_objects(db) or any(row[1] not in kinds for row in rows)):
             raise Refused("invalid_object")
-        if _matches_objects(db, kinds, rows):
+        if matches_objects(db, kinds, rows):
             raise Unchanged
         _replace_objects(db, rows, kinds)
         return _previous_maintenance(db)

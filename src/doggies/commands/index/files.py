@@ -7,6 +7,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -334,6 +335,11 @@ def _object_rows(objects: Iterable[tuple[str, str, dict]]) -> Iterator[tuple[str
             raise Refused("invalid_object")
         properties = {k: values[k] for k in sorted(values) if k != "id" and not is_empty(values[k])}
         yield values["id"], kind, path, database.encode(properties)
+
+
+def matches_objects(db: sqlite3.Connection, kind: str, objects: Iterable[tuple[str, str, dict]]) -> bool:
+    """指定種別の全行がタグと一致するかを公開時と同じ形式で判定する。"""
+    return database.matches_objects(db, (kind,), list(_object_rows(objects)))
 
 
 def refresh_objects(

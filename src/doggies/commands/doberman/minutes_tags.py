@@ -57,7 +57,6 @@ KIND = tags.Kind(
     check_name=_minutes_name,
     after_write=_carry_over,
 )
-INDEX_PATH = tags.index_path(KIND)
 
 
 def _machine(path: Path, data: bytes, tag: rules.Tag) -> dict:

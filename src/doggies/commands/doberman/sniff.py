@@ -76,7 +76,7 @@ from doggies.commands.doberman import maintenance as layouts
 from doggies.commands.doberman.context_proposals import sniff_status, unconsidered
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _emit, _project
 from doggies.commands.doberman.context_files import key_context_size, log_size
-from doggies.commands.index import shared, files, database
+from doggies.commands.index import shared, files
 from doggies.services.runlog import RunLog
 
 _STAGE = "sniff"
@@ -90,8 +90,8 @@ def _index_state(project: Path, kind: tags.Kind, found: tags.Found, log: RunLog)
     rows = tags.rows_of(found)
     try:
         with shared.object_reader(project) as db:
-            expected = files._object_rows((kind.kind, row.path, row.values) for row in rows)
-            return "current" if database._matches_objects(db, (kind.kind,), list(expected)) else "stale"
+            expected = ((kind.kind, row.path, row.values) for row in rows)
+            return "current" if files.matches_objects(db, kind.kind, expected) else "stale"
     except shared.READ_ERRORS as exc:
         reason = shared.failure_reason(exc)
         log.event_sync("object_find", stage=_STAGE, target=kind.kind, reason=reason, level="warning")

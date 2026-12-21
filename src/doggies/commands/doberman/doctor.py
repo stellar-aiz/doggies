@@ -230,6 +230,7 @@ _RUN_KINDS = (
     "groom",
     "patrol-all",
     "patrol-index",
+    "object-list",
     "patrol-due",
     "context-proposal-check",
     "context-proposal-dismiss",

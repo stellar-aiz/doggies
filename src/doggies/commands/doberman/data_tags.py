@@ -49,7 +49,6 @@ KIND = tags.Kind(
     resolve=lambda: resolve,  # 呼ぶときに引く（テストが差し替える）
     event="data_folders",
 )
-INDEX_PATH = tags.index_path(KIND)
 #: 画像つきの呼び出しの失敗のうち、画像なしで聞き直すもの（backend の失敗の ``reason``。持たない例外は ``None``）。
 #: 認証・上限・接続・停止など画像と関係ない失敗は聞き直さない（#3560）。
 IMAGE_RETRY_CAUSES = (None, "provider_error")

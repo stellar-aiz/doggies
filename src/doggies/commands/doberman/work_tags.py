@@ -51,7 +51,6 @@ KIND = tags.Kind(
     log_root=f"{WORK_RELDIR.as_posix()}/",
     resolve=lambda: resolve,  # 呼ぶときに引く（テストが差し替える）
 )
-INDEX_PATH = tags.index_path(KIND)
 
 
 def _places(root: Path, unsupported: list[dict], layout: Maintenance | None = None) -> list[str]:
