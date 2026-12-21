@@ -497,6 +497,7 @@ def prepare_objects(
     device: str,
     objects: Iterator[tuple[str, str, str, str]],
     kinds: tuple[str, ...],
+    observed: str | None = None,
 ) -> tuple[bytes, str]:
     class Unchanged(Exception):
         """新版の採番・再公開が不要。"""
@@ -504,6 +505,10 @@ def prepare_objects(
     def replace(db: sql.Connection, schema: dict[str, str], now: str) -> str | None:
         _ensure_writer(db, before, device)
         rows = list(objects)
+        if observed is not None:
+            rows.sort()
+            if kinds or object_digest(iter(rows)) != observed:
+                raise Refused("unconfirmed_source")
         if kinds and (not _has_objects(db) or any(row[1] not in kinds for row in rows)):
             raise Refused("invalid_object")
         if _matches_objects(db, kinds, rows):

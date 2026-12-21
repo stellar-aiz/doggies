@@ -348,13 +348,7 @@ def refresh_objects(
     owner = owner_name()
 
     def prepare(before: bytes | None, guide: bytes | None) -> tuple[bytes, str]:
-        rows = _object_rows(objects)
-        if observed:
-            ordered = sorted(rows)
-            if database.object_digest(iter(ordered)) != observed:
-                raise Refused("unconfirmed_source")
-            rows = iter(ordered)
-        return database.prepare_objects(before, owner, expected, device_id(), rows, kinds)
+        return database.prepare_objects(before, owner, expected, device_id(), _object_rows(objects), kinds, observed)
 
     return _apply(project, owner, prepare)
 
