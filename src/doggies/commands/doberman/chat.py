@@ -24,7 +24,7 @@ from uuid import uuid4
 
 import click
 from doggies.commands.console_encoding import MARK_WARN
-from doggies.commands import conversation_folders, conversation_history, chat_shutdown, chat_title
+from doggies.commands import conversation_folders, conversation_history, chat_shutdown
 from doggies.commands.conversation_host import ConversationHost, LocalReply, Turn, stdin_commands
 from doggies.commands.doberman import (
     context_mcp,
@@ -94,7 +94,6 @@ class Chat(ConversationHost):
             log.disk_event_filter = _omit_maintenance_text
         # 題名は、まだ一度も送っていない会話の最初の依頼から一度だけ決める（#180）。再開した会話では決めない。
         self._titles_first_prompt = not record.get("sent") and record.get("title") is None
-        self.title_task: asyncio.Task | None = None
         self._before: dict = {}
         self._reviewed: list[minutes_ledger.Minutes] = []
         # 整理の会話のこのターンの役割（opening・answer、#3735）
@@ -218,25 +217,17 @@ class Chat(ConversationHost):
         self._titles_first_prompt = False
         if not persisted or self.record.get("title") is not None:
             return
-        self.title_task = chat_title.generate_in_background(
-            turn.text,
-            cwd=self.project,
-            backend_name=self.record["backend"],
-            on_decided=lambda title, source: self._save_title(turn.key, title, source),
-        )
-        self.background.add(self.title_task)
+        self.start_title(turn, cwd=self.project, backend_name=self.record["backend"])
 
-    def _save_title(self, turn_key: str, title: str, source: str) -> None:
-        """決まった題名を保存してから ``chat_titled`` を出す。保存できなければ無題のまま残す。
-
-        画面と記録を食い違わせない。要約の間に題名が先に付いていたら上書きしない。
-        """
-        if self.record.get("title") is None:
-            self.record["title"] = title
-            if self.save():
-                self.event("chat_titled", turn_key=turn_key, title=title, source=source)
-            else:
-                self.record["title"] = None
+    def save_title(self, title: str) -> bool:
+        """決まった題名を記録へ保存する。保存できなければ無題のまま残す。要約の間に題名が先に付いていたら上書きしない。"""
+        if self.record.get("title") is not None:
+            return False
+        self.record["title"] = title
+        if self.save():
+            return True
+        self.record["title"] = None
+        return False
 
 
 def _warn_host(message: str) -> None:
@@ -369,14 +360,7 @@ async def run(
                 reader.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await reader
-                # 会話の終了を題名の要約で待たせない（#187）。打ち切っても代替の題名は
-                # 会話のロックを持つ間に保存される（#180）。
-                if chat.title_task is not None and not chat.title_task.done():
-                    # 一度も動いていないタスクは、中断しても代替の題名を残す処理に入らない。一度だけ譲って動かす
-                    # （根は chat_title.generate_in_background の中断処理。共通側の修正は別 Issue）。
-                    await asyncio.sleep(0)
-                    chat.title_task.cancel()
-                await chat.finish_background()
+                await chat.finish_title()
                 chat.finish(chat.closing or "error")
                 log.observer = None
 

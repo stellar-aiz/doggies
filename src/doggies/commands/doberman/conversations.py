@@ -4,7 +4,8 @@ The same OS lock as the chat process prevents deleting a running conversation. R
 metadata last, so partial failures can be retried. Business files, minutes ledger,
 RunLog and persistent lock entries are never deletion targets.
 
-分岐（Issue #383、:func:`fork`）も、削除と同じく会話を開く経路の外で会話を作る操作としてここに置く。
+分岐（Issue #383）の入口 :func:`run_fork` も、削除と同じく会話を開く経路の外の操作としてここに置く。
+手順は両犬で共通の ``conversation_history.fork`` が持ち、ここは Doberman の記録と履歴の読み書きを渡す。
 """
 
 from __future__ import annotations
@@ -60,46 +61,6 @@ def run_delete(dir: str, chat_key: str, *, json_output: bool) -> None:
         )
 
 
-def fork(log: RunLog, project: Path, source: str, key: str, *, backend: str, client_id: str | None) -> None:
-    """会話 ``source`` の確定した発言をコピーして、新しい会話 ``key`` を作る（Issue #383）。
-
-    削除と同じく会話を開く経路の外の操作。``key`` の鍵を持って記録が無いことを確かめ、コピーの間は ``source`` の
-    鍵も持つ（削除・その会話の実行と重ねない）。題名は元から引き継ぎ、Provider は ``backend``、作成元はこの端末。
-    """
-    validate_session_key(key)
-    validate_session_key(source)
-    if source == key:
-        raise ValueError("fork_into_source")
-    with acquire_session_lock(project, key, dog="doberman"):
-        if records.read(project, key) is not None:
-            raise ValueError("chat_record_exists")
-        # 記録が無くても同じ鍵の履歴が残っていれば（中断した分岐の再試行など）、混ぜずに止める。消さない
-        if journal.has_history(project, key):
-            raise ValueError("fork_target_has_turns")
-        with acquire_session_lock(project, source, dog="doberman"):
-            conversation_history.fork(
-                log,
-                key=key,
-                source=source,
-                read_source=lambda: records.read(project, source),
-                load=lambda: journal.history(project, source)[1],
-                copy=lambda turns, written: journal.copy_turns(project, key, turns, written),
-                create=lambda record: records.write(
-                    project,
-                    {
-                        "version": 1,
-                        "session_key": key,
-                        "backend": backend,
-                        "session_id": None,
-                        "title": record.get("title"),
-                        "sent": False,
-                        **({"client_id": client_id} if client_id is not None else {}),
-                    },
-                    exclusive=True,
-                ),
-            )
-
-
 def run_fork(dir: str, source: str, chat_key: str | None, *, backend_name: str, json_output: bool) -> None:
     """``doberman fork-chat`` のエントリ。分岐した会話の鍵を返す。開くのは ``doberman chat --chat-key``。"""
     project = Path(dir).resolve()
@@ -109,7 +70,30 @@ def run_fork(dir: str, source: str, chat_key: str | None, *, backend_name: str, 
     with RunLog(cwd=project, dog="doberman", run_kind="fork-chat") as log:
         client = conversation_history.host_client_id(lambda m: print(m, file=sys.stderr))
         try:
-            fork(log, project, source, key, backend=backend_name, client_id=client)
+            conversation_history.fork(
+                log,
+                project,
+                dog="doberman",
+                key=key,
+                source=source,
+                read_record=records.read,
+                has_history=journal.has_history,
+                history=journal.history,
+                copy_turns=journal.copy_turns,
+                create=lambda record: records.write(
+                    project,
+                    {
+                        "version": 1,
+                        "session_key": key,
+                        "backend": backend_name,
+                        "session_id": None,
+                        "title": record.get("title"),
+                        "sent": False,
+                        **({"client_id": client} if client is not None else {}),
+                    },
+                    exclusive=True,
+                ),
+            )
         except (click.ClickException, OSError, ValueError, RuntimeError) as exc:
             if not isinstance(exc, click.ClickException):  # 分岐の手順の中の失敗は ``chat_fork_refused`` が残す
                 log.event_sync("conversation_fork_failed", stage="journal", reason=str(exc), kind=type(exc).__name__)

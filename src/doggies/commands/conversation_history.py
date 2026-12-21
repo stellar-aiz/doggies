@@ -41,6 +41,8 @@ from uuid import uuid4
 
 import click
 
+from doggies.commands.session_lock import acquire_session_lock, validate_session_key
+
 if TYPE_CHECKING:
     from doggies.services.runlog import RunLog
 
@@ -327,47 +329,62 @@ def fork_required(reason: str, *, dog: str, key: str, backend: str) -> ForkRequi
 
 def fork(
     log: RunLog,
+    project: Path,
     *,
+    dog: str,
     key: str,
     source: str,
-    read_source: Callable[[], dict | None],
-    load: Callable[[], tuple[SourceTurn, ...]],
-    copy: Callable[[tuple[SourceTurn, ...], list[Path]], None],
+    read_record: Callable[[Path, str], dict | None],
+    has_history: Callable[[Path, str], bool],
+    history: Callable[[Path, str], tuple[frozenset[str], tuple[SourceTurn, ...], bool]],
+    copy_turns: Callable[[Path, str, tuple[SourceTurn, ...], list[Path]], None],
     create: Callable[[dict], object],
 ) -> None:
     """会話 ``source`` の確定した発言を、新しい会話 ``key`` へ独立してコピーし、記録を作る（Issue #383）。
 
-    各犬が渡すのは、元の記録の読み方 ``read_source``、確定したターンの集め方 ``load``
-    （:func:`open_conversation` と同じ）、ターンを ``key`` のものとして書く ``copy``（書いたファイルを ``list`` に
-    足す）、元の記録を受けて新しい記録を作る ``create``。呼び手は ``key`` と ``source`` の鍵を持ち、``key`` の
-    記録が無いことを確かめておく。
+    削除と同じく会話を開く経路の外の操作で、両犬の ``fork-chat`` が呼ぶ。``key`` の鍵を持って記録も履歴も無いことを
+    確かめ、コピーの間は ``source`` の鍵も持つ（削除・その会話の実行と重ねない）。各犬が渡すのは、自分の記録と履歴の
+    読み書き（記録の読み方 ``read_record``、履歴の有無 ``has_history``、確定したターンの集め方 ``history``〈
+    :func:`open_conversation` と同じ〉、ターンを ``key`` のものとして書く ``copy_turns``〈書いたファイルを ``list`` に
+    足す〉）と、元の記録を受けて新しい記録を作る ``create``（題名は元から引き継ぎ、作成元はこの端末）。
     元の会話は読むだけで変えない。読めない・削除中・書けないときは、書いたターンを消して記録を作らずに止める
     （欠けた履歴の会話を残さない）。Provider のセッション・成果物はコピーしない。
     """
-    written: list[Path] = []
-    try:
-        try:
-            record = read_source()
-        except (OSError, ValueError, RuntimeError) as exc:
-            raise HistoryError(FORK_SOURCE_MISSING) from exc  # 元の記録が壊れている・読めない
-        if not record or record.get("deleting"):
-            raise HistoryError(FORK_SOURCE_MISSING)
-        turns = load()
-        copy(turns, written)
-        create(record)
-    except (HistoryError, OSError, ValueError, RuntimeError) as exc:
-        reason = exc.reason if isinstance(exc, HistoryError) else FORK_WRITE_FAILED
-        for path in written:
-            path.unlink(missing_ok=True)
-        log.event_sync(
-            "chat_fork_refused",
-            stage=STAGE,
-            level="error",
-            chat_key=key,
-            source_key=source,
-            reason=reason,
-            kind=type(exc.__cause__ or exc).__name__,
-            discarded=len(written),
-        )
-        raise click.ClickException(_MESSAGES[reason]) from exc
-    log.event_sync("chat_forked", stage=STAGE, chat_key=key, source_key=source, turn_count=len(turns))
+    validate_session_key(key)
+    validate_session_key(source)
+    if source == key:
+        raise ValueError("fork_into_source")
+    with acquire_session_lock(project, key, dog=dog):
+        if read_record(project, key) is not None:
+            raise ValueError("chat_record_exists")
+        # 記録が無くても同じ鍵の履歴が残っていれば（中断した分岐の再試行など）、混ぜずに止める。消さない
+        if has_history(project, key):
+            raise ValueError("fork_target_has_turns")
+        with acquire_session_lock(project, source, dog=dog):
+            written: list[Path] = []
+            try:
+                try:
+                    record = read_record(project, source)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    raise HistoryError(FORK_SOURCE_MISSING) from exc  # 元の記録が壊れている・読めない
+                if not record or record.get("deleting"):
+                    raise HistoryError(FORK_SOURCE_MISSING)
+                _saved, turns, _torn = history(project, source)
+                copy_turns(project, key, turns, written)
+                create(record)
+            except (HistoryError, OSError, ValueError, RuntimeError) as exc:
+                reason = exc.reason if isinstance(exc, HistoryError) else FORK_WRITE_FAILED
+                for path in written:
+                    path.unlink(missing_ok=True)
+                log.event_sync(
+                    "chat_fork_refused",
+                    stage=STAGE,
+                    level="error",
+                    chat_key=key,
+                    source_key=source,
+                    reason=reason,
+                    kind=type(exc.__cause__ or exc).__name__,
+                    discarded=len(written),
+                )
+                raise click.ClickException(_MESSAGES[reason]) from exc
+            log.event_sync("chat_forked", stage=STAGE, chat_key=key, source_key=source, turn_count=len(turns))

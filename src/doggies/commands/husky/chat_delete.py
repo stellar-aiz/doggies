@@ -4,7 +4,8 @@ The record itself is the deletion barrier. Partial deletion can be retried witho
 another receipt store; no process may resume a record marked deleting. Paths come
 from the validated key and the fixed journal roots, never from a request manifest.
 
-分岐（Issue #383、:func:`fork_chat`）も、削除と同じく会話を開く経路の外で会話を作る操作としてここに置く。
+分岐（Issue #383）の入口 :func:`run_fork_chat` も、削除と同じく会話を開く経路の外の操作としてここに置く。
+手順は両犬で共通の ``conversation_history.fork`` が持ち、ここは Husky の記録と履歴の読み書きを渡す。
 """
 
 from __future__ import annotations
@@ -105,41 +106,6 @@ def run_delete_chat(project_dir: str, *, chat_key: str, json_output: bool = Fals
             print("会話を削除しました")
 
 
-def fork_chat(log: RunLog, project: Path, source: str, key: str, *, backend: str, client_id: str | None) -> None:
-    """会話 ``source`` の確定した発言をコピーして、新しい会話 ``key`` を作る（Issue #383）。
-
-    削除と同じく会話を開く経路の外の操作。``key`` の鍵を持って記録が無いことを確かめ、コピーの間は ``source`` の
-    鍵も持つ（削除・その会話の実行と重ねない）。題名は元から引き継ぎ、Provider は ``backend``、作成元はこの端末。
-    """
-    validate_session_key(key)
-    validate_session_key(source)
-    if source == key:
-        raise ValueError("fork_into_source")
-    with acquire_session_lock(project, key, dog="husky"):
-        if read_chat_record(project, key) is not None:
-            raise ValueError("chat_record_exists")
-        # 記録が無くても同じ鍵の履歴が残っていれば（中断した分岐の再試行など）、混ぜずに止める。消さない
-        if files.has_history(project, key):
-            raise ValueError("fork_target_has_turns")
-        with acquire_session_lock(project, source, dog="husky"):
-            conversation_history.fork(
-                log,
-                key=key,
-                source=source,
-                read_source=lambda: read_chat_record(project, source),
-                load=lambda: files.history(project, source)[1],
-                copy=lambda turns, written: files.copy_turns(project, key, turns, written),
-                create=lambda record: files.write_chat_record(
-                    project,
-                    chat_key=key,
-                    session_id=None,
-                    title=record.get("title"),
-                    backend=backend,
-                    client_id=client_id,
-                ),
-            )
-
-
 def run_fork_chat(
     project_dir: str, *, source: str, chat_key: str | None, backend_name: str, json_output: bool = False
 ) -> None:
@@ -149,7 +115,25 @@ def run_fork_chat(
     with RunLog(cwd=project, dog="husky", run_kind="fork-chat") as log:
         client = conversation_history.host_client_id(lambda m: print(m, file=sys.stderr))
         try:
-            fork_chat(log, project, source, key, backend=backend_name, client_id=client)
+            conversation_history.fork(
+                log,
+                project,
+                dog="husky",
+                key=key,
+                source=source,
+                read_record=read_chat_record,
+                has_history=files.has_history,
+                history=files.history,
+                copy_turns=files.copy_turns,
+                create=lambda record: files.write_chat_record(
+                    project,
+                    chat_key=key,
+                    session_id=None,
+                    title=record.get("title"),
+                    backend=backend_name,
+                    client_id=client,
+                ),
+            )
         except (click.ClickException, OSError, ValueError, RuntimeError) as exc:
             message = exc.message if isinstance(exc, click.ClickException) else str(exc)
             if not isinstance(exc, click.ClickException):  # 分岐の手順の中の失敗は ``chat_fork_refused`` が残す
