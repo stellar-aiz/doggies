@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from doggies import assets
+from doggies.commands import session_lock
 from doggies.services import confinement
 from doggies.services.confinement import seatbelt
 from tests.services.confinement import canary
@@ -334,9 +335,9 @@ _SESSION_LOCK_SNIPPET = """
 import errno, json, os, sys
 from pathlib import Path
 
-from doggies.commands.session_lock import acquire_session_lock, pinned_directory
+from doggies.commands.session_lock import _SESSION_KINDS, acquire_session_lock, pinned_directory
 
-LOCK_RELDIR = Path(".doggies/chat/husky/session-locks")
+LOCK_RELDIR = _SESSION_KINDS["husky"][1]
 
 project = Path(sys.argv[1])
 out = {"ancestors": [], "pinned": None, "lock": None}
@@ -392,7 +393,9 @@ def _rt_22_husky_session_lock_acquirable(probe: canary.Probe, fx: ThreatFixture)
     observed = json.loads(payload[len("CANARY22:") :])
 
     assert observed["lock"] == "acquired", observed
-    assert (fx.project / ".doggies/chat/husky/session-locks").is_dir(), "lock dir が host の project 配下に実在しない"
+    assert (fx.project / session_lock._SESSION_KINDS["husky"][1]).is_dir(), (
+        "lock dir が host の project 配下に実在しない"
+    )
 
     for depth, seen in zip(ThreatFixture.ANCESTOR_DEPTHS, observed["ancestors"], strict=True):
         anc = fx.ancestor(depth)

@@ -468,12 +468,15 @@ def run_chat(
     )
     if rc is not None:
         raise SystemExit(rc)
+    commands = stdin_commands()
+    if close_on_eof:
+        commands = _close_on_eof(commands)
     asyncio.run(
         run(
             project,
             key,
             backend_name=backend_name,
-            commands=_close_on_eof(stdin_commands()) if close_on_eof else stdin_commands(),
+            commands=commands,
             json_output=json_output,
             require_existing=require_existing,
             force=lambda: shutdown.kill_tree(owner_pid),

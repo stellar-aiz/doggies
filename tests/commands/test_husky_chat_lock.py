@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from doggies.commands import session_lock
 from doggies.commands.session_lock import acquire_session_lock, SessionBusy, SessionLockError
 
 KEY = "sk1-" + "a" * 32
@@ -33,7 +34,7 @@ def lock_dir(project: Path) -> Path:
     """Husky の会話のロックの置き場。Windows では利用者の端末内の領域（#201）、他では project の中。"""
     if os.name == "nt":
         return local_area() / "doggies" / "session-locks" / identity(project) / "husky"
-    return project / ".doggies/chat/husky/session-locks"
+    return project / session_lock._SESSION_KINDS["husky"][1]
 
 
 def _holder(directory, key, pipe):

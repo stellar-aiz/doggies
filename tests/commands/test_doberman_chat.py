@@ -953,17 +953,23 @@ kill_tree(owner)
 
 
 @pytest.mark.parametrize("close_on_eof", [False, True])
-def test_stdin_eof_closes_only_interactive_host(monkeypatch, close_on_eof):
-    import io
-    import types
+def test_stdin_eof_closes_only_interactive_host(monkeypatch, tmp_path, close_on_eof):
+    """画面から起動した会話（``--close-on-eof``）だけが、標準入力の終わりで close を受け取る。"""
+    seen: list[dict] = []
 
-    monkeypatch.setattr(chat.sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(b'{"type":"stop"}\n')))
+    async def stdin():
+        yield {"type": "stop"}
 
-    async def collect():
-        commands = chat._close_on_eof(chat.stdin_commands()) if close_on_eof else chat.stdin_commands()
-        return [command async for command in commands]
+    async def run(*_args, commands, **_kwargs):
+        seen.extend([command async for command in commands])
 
-    assert asyncio.run(collect()) == [{"type": "stop"}] + ([{"type": "close"}] if close_on_eof else [])
+    monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
+    monkeypatch.setattr(chat, "stdin_commands", stdin)
+    monkeypatch.setattr(chat, "run", run)
+    monkeypatch.setattr(chat.shutdown, "isolate_process", lambda owner_pid=None: 1)
+    monkeypatch.setattr(chat.chat_shutdown, "exit_after_close", lambda: None)
+    chat.run_chat(str(tmp_path), chat_key=sk(), backend_name="claude", json_output=True, close_on_eof=close_on_eof)
+    assert seen == [{"type": "stop"}] + ([{"type": "close"}] if close_on_eof else [])
 
 
 # 本物の会話のプロセス（檻の子の経路）を偽の backend で動かす子（#3298）。LLM も資格情報も使わない。

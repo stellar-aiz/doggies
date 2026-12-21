@@ -21,8 +21,14 @@ from doggies.commands import conversation_folders, conversation_history
 from doggies.commands.husky import journal as files
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
 from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR, history_name, read_chat_record
-from doggies.commands.session_lock import acquire_session_lock, pinned_directory, validate_session_key
-from doggies.commands.session_lock import PinnedTreeLinked, PinnedTreeRemoveFailed, remove_pinned_tree
+from doggies.commands.session_lock import (
+    acquire_session_lock,
+    PinnedTreeLinked,
+    PinnedTreeRemoveFailed,
+    pinned_directory,
+    remove_pinned_tree,
+    validate_session_key,
+)
 from doggies.paths import long_path
 from doggies.services import confinement
 from doggies.services.runlog import RunLog
