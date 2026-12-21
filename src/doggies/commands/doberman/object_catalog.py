@@ -1,5 +1,6 @@
 """巡回で確定したタグを本人の全件目録に反映する。子ではなく親が一度だけ公開する。"""
 
+import json
 from pathlib import Path
 
 from doggies.commands.doberman import data_scan, data_tags, maintenance, minutes_tags, routine_tags, tags, work_tags
@@ -87,27 +88,45 @@ def refresh(project: Path, log: RunLog, targets: tuple[str, ...] = (), *, observ
     return True
 
 
-def browse(project: Path, target: str | None, offset: int) -> dict:
+_PAGE_SIZE = 50
+
+
+def _fields(target: str, props: str) -> dict[str, str]:
+    kind = tags.object_types().get(target)
+    assert kind is not None
+    values = json.loads(props)
+    if not isinstance(values, dict):
+        raise database.Refused("invalid_object")
+    result = {}
+    for prop in kind.properties:
+        if prop.name in values:
+            value = values[prop.name]
+            result[prop.label] = "、".join(value) if isinstance(value, list) else str(value)
+    return result
+
+
+def browse(project: Path, target: str | None, page: int) -> dict:
     """整備パネルで開いた種別だけを50件ずつ表示する。初回は件数だけ。"""
     with RunLog(cwd=project, dog="doberman", run_kind="object-list") as log:
         try:
             with shared.object_reader(project) as db:
                 counts = dict(db.execute("SELECT type,count(*) FROM _objects GROUP BY type"))
+                offset = page * _PAGE_SIZE
                 items = []
                 if target:
                     items = [
-                        {"id": key, "path": path, "properties": props}
+                        {"id": key, "path": path, "fields": _fields(target, props)}
                         for key, path, props in db.execute(
                             "SELECT id,path,properties FROM _objects WHERE type=? "
-                            "ORDER BY properties ->> '$.date' DESC,path,id LIMIT 50 OFFSET ?",
-                            (target, offset),
+                            "ORDER BY properties ->> '$.date' DESC,path,id LIMIT ? OFFSET ?",
+                            (target, _PAGE_SIZE, offset),
                         )
                     ]
                 log.event_sync(
                     "object_find", stage="patrol", target=target, count=len(items) if target else sum(counts.values())
                 )
-                return {"counts": counts, "items": items, "reason": None}
+                return {"counts": counts, "items": items, "reason": None, "offset": offset}
         except shared.READ_ERRORS as exc:
             reason = shared.failure_reason(exc)
             log.event_sync("object_find", stage="patrol", level="warning", target=target, reason=reason)
-            return {"counts": {}, "items": [], "reason": reason}
+            return {"counts": {}, "items": [], "reason": reason, "offset": 0}

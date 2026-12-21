@@ -49,12 +49,13 @@ vi.mock("@/components/markdown-preview-dialog", () => ({ MarkdownPreviewDialog: 
 vi.mock("@/lib/chat-journal", () => ({ loadChats: async () => [] }))
 vi.mock("@/lib/doberman", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/doberman")>(),
-  readObjectPage: vi.fn(async (_repo: string, _dir: string, target?: string, offset = 0) => {
+  readObjectPage: vi.fn(async (_repo: string, _dir: string, target?: string, page = 0) => {
+    const offset = page * 50
     const indexes = mock.homeFixture.indexes
     const counts = Object.fromEntries(indexes.filter(index => index.pages.length).map(index => [index.target, index.pages.length]))
     const items = (indexes.find(index => index.target === target)?.pages ?? []).slice(offset, offset + 50)
-      .map(path => ({ path, id: path, properties: "{}" }))
-    return { counts, items, reason: null }
+      .map(path => ({ path, id: path, fields: {} }))
+    return { counts, items, reason: null, offset }
   }),
   runDobermanContextStatus: async () => {
     mock.statusCalls++
@@ -326,7 +327,7 @@ describe("目次を開く（#3608）", () => {
     const read = vi.mocked(readObjectPage)
     read.mockClear()
     let release!: () => void
-    read.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ counts: { minutes: 1 }, items: [], reason: null }) }))
+    read.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ counts: { minutes: 1 }, items: [], reason: null, offset: 0 }) }))
     mount()
     const toggle = indexToggle()
     expect(read).not.toHaveBeenCalled()

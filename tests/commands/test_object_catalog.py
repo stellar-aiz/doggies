@@ -127,10 +127,10 @@ def test_desktop_pages(project):
 
     assert browse()["reason"] == "absent"
     v = files.refresh_objects(project, "missing", [])
-    assert browse() == {"counts": {}, "items": [], "reason": None}
+    assert browse() == {"counts": {}, "items": [], "reason": None, "offset": 0}
     files.refresh_objects(project, v, [("work", f"3_Work/{i:02}", {"id": new_id("work")}) for i in range(51)])
     assert browse()["counts"] == {"work": 51}
     assert len(browse("--target", "work")["items"]) == 50
-    assert browse("--target", "work", "--offset", "50")["items"][0]["path"] == "3_Work/50"
+    assert browse("--target", "work", "--page", "1")["items"][0]["path"] == "3_Work/50"
     (project / files.ROOT / OWNER / files.DB_NAME).write_bytes(b"broken")
     assert browse()["reason"]

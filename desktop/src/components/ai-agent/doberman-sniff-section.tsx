@@ -91,16 +91,16 @@ const INDEX_ROWS = [...TARGET_ROWS, { target: "routine", label: () => uiT("ル�
 
 type IndexTarget = DobermanIndexRebuild["target"]
 
-function useObjectPage(projectDir: string, target?: IndexTarget, offset = 0) {
+function useObjectPage(projectDir: string, target?: IndexTarget, number = 0) {
   const [page, setPage] = useState<ObjectPage | null>()
   useEffect(() => {
     let cancelled = false
-    readObjectPage(REPO_ROOT, projectDir, target, offset).then(
+    readObjectPage(REPO_ROOT, projectDir, target, number).then(
       result => { if (!cancelled) setPage(result) },
       () => { if (!cancelled) setPage(null) },
     )
     return () => { cancelled = true }
-  }, [projectDir, target, offset])
+  }, [projectDir, target, number])
   return page
 }
 
@@ -111,8 +111,8 @@ function PageStatus({ page }: { page?: ObjectPage | null }) {
   return <p role="status">{uiT("索引はありません")}</p>
 }
 
-function IndexPage({ projectDir, target, offset, move }: { projectDir: string; target: IndexTarget; offset: number; move: (offset: number) => void }) {
-  const page = useObjectPage(projectDir, target, offset)
+function IndexPage({ projectDir, target, number, move }: { projectDir: string; target: IndexTarget; number: number; move: (number: number) => void }) {
+  const page = useObjectPage(projectDir, target, number)
   if (!page || page.reason) return <PageStatus page={page} />
   const total = page.counts[target] ?? 0
   return <>
@@ -120,13 +120,15 @@ function IndexPage({ projectDir, target, offset, move }: { projectDir: string; t
       {page.items.map(item => <li key={item.id} className="py-2 break-all">
         <strong>{item.path}</strong>
         <div className="text-muted-foreground">{item.id}</div>
-        {item.properties !== "{}" && <div>{item.properties}</div>}
+        {Object.entries(item.fields).map(([key, value]) =>
+          <div key={key}><span className="text-muted-foreground">{key}　</span>{value}</div>
+        )}
       </li>)}
     </ol>
     <DialogFooter>
-      <Button variant="outline" disabled={!offset} onClick={() => move(Math.max(0, offset - 50))}>{uiT("前のページ")}</Button>
-      <span className="self-center text-sm">{offset + Number(!!page.items.length)}–{offset + page.items.length} / {total}</span>
-      <Button variant="outline" disabled={offset + page.items.length >= total} onClick={() => move(offset + page.items.length)}>{uiT("次のページ")}</Button>
+      <Button variant="outline" disabled={!number} onClick={() => move(number - 1)}>{uiT("前のページ")}</Button>
+      <span className="self-center text-sm">{page.offset + Number(!!page.items.length)}–{page.offset + page.items.length} / {total}</span>
+      <Button variant="outline" disabled={page.offset + page.items.length >= total} onClick={() => move(number + 1)}>{uiT("次のページ")}</Button>
     </DialogFooter>
   </>
 }
@@ -134,7 +136,7 @@ function IndexPage({ projectDir, target, offset, move }: { projectDir: string; t
 function IndexList({ projectDir }: { projectDir: string }) {
   const page = useObjectPage(projectDir)
   const [open, setOpen] = useState<IndexTarget | null>(null)
-  const [offset, move] = useState(0)
+  const [number, move] = useState(0)
   if (!page || page.reason || !Object.keys(page.counts).length) return <PageStatus page={page} />
   return <>
     <ul>{INDEX_ROWS.map(({ target, label }) => !page.counts[target] ? null :
@@ -149,7 +151,7 @@ function IndexList({ projectDir }: { projectDir: string }) {
           <DialogTitle>{INDEX_ROWS.find(row => row.target === open)?.label()}</DialogTitle>
           <DialogDescription>{uiT("索引を見る")}</DialogDescription>
         </DialogHeader>
-        <IndexPage key={offset} projectDir={projectDir} target={open} offset={offset} move={move} />
+        <IndexPage key={number} projectDir={projectDir} target={open} number={number} move={move} />
       </DialogContent>
     </Dialog>}
   </>
