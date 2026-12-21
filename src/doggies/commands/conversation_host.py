@@ -611,12 +611,12 @@ async def stdin_commands() -> AsyncIterator[dict]:
         if len(line) > _STDIN_LINE_LIMIT:
             yield {"type": "invalid", "reason": "line_too_large"}
             continue
-        text = line.decode("utf-8", errors="replace").strip()
-        if not text:
+        if not line.strip():
             continue
         try:
-            command = json.loads(text)
-        except ValueError:  # JSONDecodeError と、桁数の上限を超えた整数（読み手を止めずに次の行へ）
+            # 不正な UTF-8 は置き換えずに断る（依頼の文面を変えない）。
+            command = json.loads(line.decode("utf-8"))
+        except ValueError:  # UnicodeDecodeError・JSONDecodeError・桁数の上限を超えた整数。読み手は止めずに次の行へ
             yield {"type": "invalid", "reason": "invalid_json"}
             continue
         yield command if isinstance(command, dict) else {"type": "invalid", "reason": "not_an_object"}

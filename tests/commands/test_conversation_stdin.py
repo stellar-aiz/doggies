@@ -121,3 +121,17 @@ def test_integer_over_the_digit_limit_is_invalid_and_reading_continues(monkeypat
         return [command async for command in conversation_host.stdin_commands()]
 
     assert asyncio.run(collect()) == [{"type": "invalid", "reason": "invalid_json"}, {"type": "stop"}]
+
+
+def test_invalid_utf8_is_rejected_without_rewriting_the_prompt(monkeypatch):
+    """不正な UTF-8 を含む行は置き換えて受け付けず invalid_json にし、次の行を読み続ける。"""
+    import io
+    import types
+
+    data = b'{"type":"prompt","text":"\xff"}\n' + b'{"type":"stop"}\n'
+    monkeypatch.setattr(conversation_host.sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(data)))
+
+    async def collect():
+        return [command async for command in conversation_host.stdin_commands()]
+
+    assert asyncio.run(collect()) == [{"type": "invalid", "reason": "invalid_json"}, {"type": "stop"}]
