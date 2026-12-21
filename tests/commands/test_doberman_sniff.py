@@ -204,7 +204,7 @@ def test_ac2_progress_keeps_counted_targets_when_one_target_fails(project, monke
     _write_pages(project, _INDEX / "work", "ALL_INDEX.md")
     monkeypatch.setitem(sniff._TARGETS, "work", broken)
     envelopes = _sniff_progress(project)
-    assert envelopes[0]["payload"]["indexes"] == [{"target": "work", "pages": [".doggies/index/work/ALL_INDEX.md"]}]
+    assert envelopes[0]["payload"]["indexes"] == []
     counted = _accumulate(envelopes)["sniff"]
     assert counted["work"] == {"error": "PermissionError"}
     assert "error" not in counted["minutes"] and "error" not in counted["data"]
@@ -248,21 +248,13 @@ def _events(project: Path, target: str | None = None) -> dict[str, dict]:
 
 
 def test_3608_sniff_returns_the_index_of_each_target_but_not_old_pages(project):
-    """#3608 AC-1・AC-3: 対象ごとに実在する目次を返す。目次の無い対象は空。目次は 1 ファイルなので、以前の続きの
-    ページ（人が書いた物も含む）は開ける目次として返さない（#11）。"""
-    _write_pages(project, _INDEX / "minutes", "ALL_INDEX_10.md", "ALL_INDEX_2.md", "ALL_INDEX.md", "README.md")
-    _write_pages(project, _INDEX / "data", "ALL_INDEX.md")
-    indexes = _sniff(project)["indexes"]
-    minutes = {
-        "target": "minutes",
-        "pages": [".doggies/index/minutes/ALL_INDEX.md"],
-    }
-    assert indexes == [minutes, {"target": "data", "pages": [".doggies/index/data/ALL_INDEX.md"]}]
-    from doggies.commands.doberman import doctor
+    from doggies.commands.index import files
+    from doggies.utils.object_id import new_id
 
-    logged = _events(project, "minutes")["target_index_listed"]
-    assert doctor._vocabulary_entry("target_index_listed", logged)["pages"] == minutes["pages"]
-    assert _sniff(project, "--target", "minutes")["indexes"] == [minutes]
+    _write_pages(project, _INDEX / "minutes", "ALL_INDEX.md", "ALL_INDEX_2.md")
+    files.refresh_objects(project, "missing", [("minutes", "a.md", {"id": new_id("minutes")})])
+    assert _sniff(project, "--target", "minutes")["indexes"] == [{"target": "minutes", "count": 1}]
+    assert _events(project, "minutes")["object_find"]["count"] == 1
 
 
 def test_3608_sniff_lists_pages_even_when_the_target_is_not_counted(project):
@@ -270,7 +262,7 @@ def test_3608_sniff_lists_pages_even_when_the_target_is_not_counted(project):
     _write_pages(project, _INDEX / "work", "ALL_INDEX.md")
     found = _sniff(project, "--target", "work")
     assert found["sniff"]["work"]["index"] == "work_dir_missing"
-    assert found["indexes"] == [{"target": "work", "pages": [".doggies/index/work/ALL_INDEX.md"]}]
+    assert found["indexes"] == []
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX のリンク")
@@ -282,12 +274,8 @@ def test_3608_sniff_does_not_return_links_and_says_so(project, tmp_path_factory)
     (project / _INDEX / "minutes" / "ALL_INDEX.md").symlink_to(outside / "secret.md")
     (project / _INDEX / "data").symlink_to(outside, target_is_directory=True)
     assert _sniff(project)["indexes"] == []
-    from doggies.commands.doberman import doctor
-
-    listed = _events(project, "minutes")["target_index_listed"]
-    assert doctor._vocabulary_entry("target_index_listed", listed)["refused"] == ["ALL_INDEX.md"]
-    failed = _events(project, "data")["target_index_list_failed"]
-    assert doctor._vocabulary_entry("target_index_list_failed", failed)["reason"] in ("OSError", "NotADirectoryError")
+    assert "target_index_listed" not in _events(project)
+    assert (outside / "secret.md").read_text() == "外の物\n"
 
 
 #: Issue #113 で消した探し方の機能が案件に残したファイル。
@@ -306,7 +294,7 @@ def test_113_sniff_neither_lists_nor_touches_the_removed_usecase_files(project):
     _write_pages(project, _INDEX / "minutes", "ALL_INDEX.md")
     payload = _sniff(project)
     progress = _sniff_progress(project)
-    assert payload["indexes"] == [{"target": "minutes", "pages": [".doggies/index/minutes/ALL_INDEX.md"]}]
+    assert payload["indexes"] == []
     for envelope in (payload, *(line["payload"] for line in progress)):
         assert "track" not in envelope
     assert progress[0]["payload"]["indexes"] == payload["indexes"]
@@ -315,19 +303,14 @@ def test_113_sniff_neither_lists_nor_touches_the_removed_usecase_files(project):
 
 
 def test_3608_sniff_reports_an_unreadable_index_folder(project, monkeypatch):
-    """#3608: 目次のフォルダを読めなければ一覧から外し、ログに理由を残す。"""
-    from doggies.commands.doberman import records
+    from doggies.commands.index import files
 
-    def broken(*_args):
+    def broken(*args):
         raise PermissionError("denied")
 
-    monkeypatch.setattr(records, "list_pages", broken)
-    payload = _sniff(project)
-    assert payload["indexes"] == []
-    assert all(
-        _events(project, target)["target_index_list_failed"]["reason"] == "PermissionError"
-        for target in ("minutes", "work", "data")
-    )
+    monkeypatch.setattr(files, "published", broken)
+    assert _sniff(project)["indexes"] == []
+    assert _events(project)["object_find"]["reason"] == "io_error"
 
 
 # ---------------------------------------------------------------------------
@@ -347,8 +330,6 @@ def _work_tag(project: Path, name: str, text: str) -> Path:
 def _tag_problems(project: Path) -> dict[str, str]:
     """古い形の TAG.md 1 件、同じ ID の作業 2 件（目次が無いので元を決められない）、消したルーチンを指す作業 1 件、
     ルーチン 1 件とその目次。"""
-    from doggies.commands.doberman import routine_tags
-    from doggies.services.runlog import RunLog
     from doggies.utils.object_id import new_id
 
     ids = {"dup": new_id("work"), "gone": new_id("routine"), "routine": new_id("routine")}
@@ -361,8 +342,16 @@ def _tag_problems(project: Path) -> dict[str, str]:
     (project / _ROUTINE / "weekly" / "TAG.md").write_text(
         f'---\nid: "{ids["routine"]}"\nname: "weekly"\n---\n', encoding="utf-8"
     )
-    with RunLog(cwd=project, dog="doberman", run_kind="fixture") as log:
-        routine_tags.regenerate_index(project, log)
+    from doggies.commands.index import files, database
+
+    owner = files.owner_name()
+    version, ready = database.object_state(files.published(project, owner), owner)
+    files.refresh_objects(
+        project,
+        version,
+        [("routine", "3_Work/Routine/weekly", {"id": ids["routine"], "name": "weekly"})],
+        kinds=("routine",) if ready else (),
+    )
     return ids
 
 
@@ -380,7 +369,7 @@ def test_94_sniff_lists_what_patrol_cannot_fix_and_writes_nothing(project, monke
     ]
     assert work["broken_links"] == [{"path": "3_Work/20251103_0900_切れた/", "field": "routine", "target": ids["gone"]}]
     assert work["duplicates_total"] == 1 and work["broken_links_total"] == 1
-    assert {"target": "routine", "pages": [".doggies/index/routine/ALL_INDEX.md"]} in payload["indexes"]
+    assert {"target": "routine", "count": 1} in payload["indexes"]
     assert _snapshot(project) == before
     # 総数だけを RunLog の件数に写し、1 件ずつは個別のイベントに残す。どれも doctor の語彙にある。
     from doggies.commands.doberman import doctor

@@ -11,13 +11,9 @@
   キーだけを埋め、先頭の塊を型の定義の順に書き直す。書く直前に読み直し、走査のときのバイト列と違えば書かない
   （``records.replace_if_unchanged``）。形の合わないタグは書き換えず、理由の名前と場所を ``{kind}_tag_mismatched`` に
   残す。ルーチンのタグは書かない（``tag_units`` を呼ばない。書くのは ``work routine-id``）
-- **目次を作り直す**（``regenerate_index``）: 同じ ID を付け直してから目次を書く。目次に載せる ID を決めるのは
-  この段だけなので、目次だけを作り直す ``patrol --index`` もタグの段を通らない（Issue #334）
-  - **ID を付け直す**（``reissue_ids``）: 同じ ID が 2 か所にあれば、書き換える前の目次（``index_rows`` で読んだ
-    ID と場所）と照らして元を決め、ほかに新しい ID を付け直す（``replace_id``。``{kind}_tag_id_reissued``）。
-    ``bury`` だけの実行（``reissues``）・``sniff``・対象のフォルダが無いとき・ルーチンは付け直さない。
-    1 つでも付け直せなければ目次を書かない（``unsettled``。前の目次を残し、次の実行でも元を決められるようにする）
-  - **目次を書く**（``write_index``）: ID を持つ型の定義に合うタグだけを 1 行ずつ載せる。タグは書き換えない。
+- **目録を点検する**（``regenerate_index``）。重複した ID は前版の場所で複製元を照合する。
+  初回移行だけは生成の印がある旧目次も使う。元が確定すれば写しに新しい ID を付ける。
+  ``bury`` 単独・``sniff``・ルーチンでは付け直さない。ホストが点検後にまとめて SQLite に反映する。
   元を決められない同じ ID は ``{kind}_tag_id_duplicate``、値の形 ``id`` の Property（前の作業・使ったルーチン）の
   指す先がその型の目次に無ければ ``{kind}_index_link_broken``
 
@@ -577,15 +573,10 @@ def index_bytes(kind: Kind, rows: list[Row]) -> bytes:
     return index_page.render(kind.type, rows, kind.page.title, kind.page.intro)
 
 
-#: 目次を書けなかった outcome → ``mark_failed`` の名前。
-FAILED = {
-    "refused_unmarked": "index_unmarked",
-    "write_failed": "index_write_failed",
-    "reissue_failed": "index_reissue_failed",
-}
+FAILED = {"reissue_failed": "index_reissue_failed"}
 
 
-def write_index(
+def check_index(
     project: Path,
     kind: Kind,
     found: Found,
@@ -593,10 +584,8 @@ def write_index(
     *,
     known: dict[str, set[str]] | None = None,
 ) -> dict:
-    """目次を作り直し、``--json`` の ``index`` を返す（``{kind}_index_written``）。タグは書き換えない。"""
+    """タグと参照を点検し、公開前の件数を返す。本人のDBはホストが一度だけ公開する。"""
     rows, extra = settle_ids(project, kind, found, log, known=known)
-    data = index_bytes(kind, rows)
-    written = records.write_index(project, Path(kind.index_reldir), data, index_page.NAME)
     numbers = {
         "listed": len(rows),
         "not_listed": len(found.units) - len(rows),
@@ -605,21 +594,8 @@ def write_index(
         "duplicates": len(extra["duplicates"]),
         "broken_links": len(extra["broken_links"]),
     }
-    level = "error" if written.outcome in FAILED else "info"
-    reason = "index_not_generated_by_doggies" if written.outcome == "refused_unmarked" else written.reason
-    log.event_sync(
-        f"{kind.kind}_index_written",
-        stage="patrol",
-        level=level,
-        outcome=written.outcome,
-        reason=reason,
-        bytes=len(data),
-        **numbers,
-        **written.failure,
-    )
-    if written.outcome in FAILED:
-        log.mark_failed(FAILED[written.outcome], path=index_path(kind))
-    return {"path": index_path(kind), "outcome": written.outcome, "reason": reason, **numbers} | {
+    log.event_sync(f"{kind.kind}_index_written", stage="patrol", level="info", outcome="checked", **numbers)
+    return {"outcome": "checked", "reason": None, **numbers} | {
         key: extra[key] for key in ("duplicates", "broken_links")
     }
 
@@ -654,7 +630,7 @@ def regenerate_index(
         return unsettled(kind, log, reissued, failed)
     if reissued:
         found = scan()
-    return write_index(project, kind, found, log, known=known) | {"reissued": reissued}
+    return check_index(project, kind, found, log, known=known) | {"reissued": reissued}
 
 
 def unsettled(kind: Kind, log: RunLog, reissued: list[dict], failed: list[dict]) -> dict:
@@ -667,9 +643,8 @@ def unsettled(kind: Kind, log: RunLog, reissued: list[dict], failed: list[dict])
     log.event_sync(
         f"{kind.kind}_index_written", stage="patrol", level="error", outcome="reissue_failed", reason=reason, listed=0
     )
-    log.mark_failed(FAILED["reissue_failed"], path=index_path(kind), count=len(failed))
+    log.mark_failed(FAILED["reissue_failed"], target=kind.kind, count=len(failed))
     return {
-        "path": index_path(kind),
         "outcome": "reissue_failed",
         "reason": reason,
         "listed": 0,
@@ -678,16 +653,6 @@ def unsettled(kind: Kind, log: RunLog, reissued: list[dict], failed: list[dict])
         "reissued": reissued,
         "reissue_failed": failed,
     }
-
-
-def index_state(project: Path, kind: Kind, found: Found) -> str:
-    """今の目次が ``current``・``stale``・``unmarked`` のどれか（``sniff``。何も書かない）。
-
-    対象が 1 つも無ければ、目次が無いことを古さに数えない。
-    """
-    rows = rows_of(found)
-    data = index_bytes(kind, rows)
-    return records.index_state(project, Path(kind.index_reldir), data, empty_ok=not found.units)
 
 
 def read_file(path: Path) -> tuple[bytes | None, str | None]:
@@ -789,18 +754,12 @@ def print_index(index: dict, console, errors) -> None:  # noqa: ANN001
             console.print("対象のフォルダがありません。目次は作りませんでした。")
         return
     messages = {
-        "written": f"目次を書き込みました: {index['path']}（{index.get('listed', 0)} 件）",
-        "unchanged": f"目次は最新です（変化なし、{index.get('listed', 0)} 件）: {index['path']}",
-        "refused_unmarked": (
-            f"{index['path'].rsplit('/', 1)[0]} に doggies が作ったものではないファイルがあるので、書きませんでした。"
-        ),
-        "write_failed": f"{index['path']} を書き込めませんでした（{index['reason']}）。元の内容は残っています。",
+        "checked": f"目録の対象を確認しました（{index.get('listed', 0)} 件）",
         "reissue_failed": (
-            f"同じ ID のタグに新しい ID を付けられなかったので、{index['path']} は書きませんでした。"
-            "元の内容は残っています。"
+            "同じ ID のタグに新しい ID を付けられなかったので、目録は更新しませんでした。元の内容は残っています。"
         ),
         "no_routines": "ルーチンがありません。目次は作りませんでした。",
-        "error": f"{index['path']} を作り直せませんでした（{index['reason']}）。",
+        "error": f"目録を作り直せませんでした（{index['reason']}）。",
     }
     (errors if outcome in (*FAILED, "error") else console).print(messages[outcome])
     for item in index.get("reissue_failed", []):

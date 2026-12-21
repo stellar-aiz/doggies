@@ -33,7 +33,7 @@ tag seen by maintenance, which properties the LLM is asked (participants only fo
 a new minutes tag, topics whenever empty), dates from names, the H1 title, topic
 normalisation, the answer check and the prompt. Every tag has an id
 (utils/object_id.py) that survives moves and copies of its file. index_page.py
-holds the head of the four indexes .doggies/index/{minutes,work,data,routine}/ALL_INDEX.md
+holds the legacy format for migration of .doggies/index/{minutes,work,data,routine}/ALL_INDEX.md
 (generated mark and reading guide), the order (newest date first, undated last,
 then by path; no latest mark), the duplicate-id decision against the previous
 index and the broken-reference check of id properties (previous work against the

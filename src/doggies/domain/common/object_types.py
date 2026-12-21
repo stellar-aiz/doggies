@@ -4,7 +4,7 @@
 
 - **Object** — 案件にある物 1 件（議事録 1 つ、作業 1 つ、データ 1 つ、ルーチン 1 つ）。すべて ID を持つ
 - **タグ** — Object 1 件の値の正本。読み書きは ``domain/common/tags.py``
-- **目次** — 案件にある Object の一覧。型ごとの ``ALL_INDEX.md`` で、タグを集めて作り直す写し。置き場と 1 行の形は
+- **目録** — タグから本人の SQLite に作る写し。旧形式は
   ``domain/common/index.py``
 - **型の定義** — Object の型ごとの表示名と Property（名前・表示名・値の形・上限）。設定であり、Object の一覧ではない。
   同梱は ``core/object_types.yaml``（``bundled_object_types``）。ここはこの読み方と、値の組の検査と、タグと目次が

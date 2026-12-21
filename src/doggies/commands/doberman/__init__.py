@@ -23,8 +23,8 @@
 - ``context_files.py`` / ``context_mcp.py`` — Claude/Codex 共通の対象限定・版照合済み文脈更新
 - ``patrol.py``          — ``doberman patrol``: しまう（bury）・タグを補う（tag）の段を、工程の指定が無ければ両方、
   ``--tag``・``--bury`` は片方だけ行い、目次を作り直す。``--index`` は目次だけ（#3204、#3399、Issue #336）
-- ``tags.py``           — タグの段の共通の手順（Issue #90）: 走査の結果から欠けたタグを書き、同じ ID を決め、目次
-  ``.doggies/index/{minutes,work,data,routine}/ALL_INDEX.md`` を作る。対象ごとのモジュールは場所の見つけ方と
+- ``tags.py``           — タグの段の共通の手順。タグを補い、同じ ID の複製元と参照を確認する。
+  目録は本人の SQLite にまとめて公開する。対象ごとのモジュールは場所の見つけ方と
   資料だけを持つ
 - ``routine_tags.py``   — ルーチンのタグ ``3_Work/Routine/<名前>/TAG.md`` を集めてルーチンの目次を作る
   （書かない、Issue #90）

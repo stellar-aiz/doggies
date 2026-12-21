@@ -45,7 +45,6 @@ from doggies.commands.session_lock import SessionLockError
 from doggies.commands.doberman.minutes_ledger import _project
 from doggies.commands.index import freshness
 from doggies.commands.session_lock import SessionBusy, acquire_patrol_lock
-from doggies.domain.doberman import index_page
 from doggies.services import confinement
 from doggies.services.config import find_org_settings
 from doggies.services.runlog import RunLog
@@ -420,7 +419,7 @@ def _changed(project: Path, log: RunLog, target: str, current: dict) -> bool:
         )
         return True
     if previous is None:
-        return bool(current) or (project / index_page.page_path(target)).is_file()
+        return bool(current)
     return current != previous
 
 
@@ -457,6 +456,8 @@ def _plan(project: Path, log: RunLog, last: dict | None, observation: _Observati
                 return "stopped_today", []
     pending = last.get("targets", {}) if outcome in ("running", "unfinished", "stopped_by_user") else {}
     resumed = [target for target in TARGETS if pending.get(target, {}).get("state") in ("pending", "running", "halted")]
+    if last.get("reason") == "object_catalog_failed":
+        return "resume", list(pending)
     if observation.recent and not resumed:
         return RECENTLY_CHECKED, []
     changed = [target for target in TARGETS if target in resumed or observation.changed(target)]

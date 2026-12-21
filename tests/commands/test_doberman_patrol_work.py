@@ -92,6 +92,7 @@ def _today(monkeypatch):
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch) -> Path:
+    doberman_index.simulate_host(monkeypatch)
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
     for rel, text in _FILES.items():
         (tmp_path / _WORK / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -149,9 +150,9 @@ def test_works_get_a_tag_and_the_index_lists_them_newest_first(project, monkeypa
         f"3_Work/{_RESEARCH}",
         f"3_Work/{_OLD_PLACE}",
     ]
-    assert payload["index"] | {"outcome": "written", "listed": 4} == payload["index"]
+    assert payload["index"] | {"outcome": "checked", "listed": 4} == payload["index"]
     again_code, again = _patrol(project, again_fake := _Fake(), monkeypatch)
-    assert again_code == 0 and again_fake.prompts == [] and again["index"]["outcome"] == "unchanged"
+    assert again_code == 0 and again_fake.prompts == [] and again["index"]["outcome"] == "checked"
 
 
 def test_report_to_and_links_written_by_husky_are_kept_and_not_asked(project, monkeypatch):
@@ -179,7 +180,7 @@ def test_routine_definitions_are_not_works(project, monkeypatch):
     code, payload = _patrol(project, fake := _Fake(), monkeypatch)
     assert code == 0 and _snapshot(project / _WORK / "Routine") == before
     assert fake.works == _ALL and not any("sample-routine" in prompt for prompt in fake.prompts)
-    assert "Routine" not in (project / _INDEX).read_text(encoding="utf-8")
+    assert "Routine" not in str(_rows(project))
     kept = [e["payload"] for e in _events_of(project, "patrol") if e["event"] == "work_bury_kept"]
     assert [(item["path"], item["reason"]) for item in kept] == [("Routine", "routine_definitions")]
     assert payload["bury"]["moved"] == []
@@ -196,7 +197,7 @@ def test_folders_starting_with_underscore_or_dot_are_not_works_at_any_depth(proj
         "_archive": "reserved_name",
         ".hidden": "hidden",
     }
-    assert "_archive" not in (project / _INDEX).read_text(encoding="utf-8")
+    assert "_archive" not in str(_rows(project))
 
 
 def test_material_is_bounded_and_instructions_in_it_are_not_followed(project, monkeypatch):
@@ -254,7 +255,7 @@ def test_sniff_counts_without_changing_anything(project, monkeypatch):
     before = _snapshot(project / _WORK)
     status = _sniff(project)
     assert {key: status[key] for key in ("incomplete", "absent", "complete", "mismatched", "index", "movable")} == {
-        "incomplete": 2, "absent": 2, "complete": 1, "mismatched": 1, "index": "stale", "movable": 0,
+        "incomplete": 2, "absent": 2, "complete": 1, "mismatched": 1, "index": "absent", "movable": 0,
     }  # fmt: skip
     assert _snapshot(project / _WORK) == before
     assert not (project / ".doggies/doberman").exists()
@@ -280,7 +281,7 @@ def test_human_output_tells_how_to_continue(project, monkeypatch):
     assert result.exit_code == 0
     assert "2 件を処理し、2 件を書きました（残り 2 件）。" in result.output
     assert "続きは同じコマンドをもう一度実行してください。" in result.output
-    assert "目次を書き込みました: .doggies/index/work/ALL_INDEX.md（2 件）" in result.output
+    assert "目録の対象を確認しました（2 件）" in result.output
 
 
 def test_missing_work_folder_writes_nothing(tmp_path, monkeypatch):

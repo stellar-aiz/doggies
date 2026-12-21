@@ -150,7 +150,7 @@ def test_ac3_index_lists_the_moved_paths(tmp_path, monkeypatch):
         head = f"id: {new_id('minutes')}\ntitle: 会議\ndate: {day}\nparticipants: []\ntopics: [会議]"
         path.write_text(f"---\n{head}\n---\n", "utf-8")
     _, payload = _patrol(tmp_path)
-    assert payload["index"]["outcome"] == "written"
+    assert payload["index"]["outcome"] == "checked"
     assert _locations(tmp_path) == [
         "20270110_0900_年始.md",
         "2026/202612/20261205_1000_年末.md",
@@ -252,12 +252,12 @@ def test_ac8_second_run_moves_nothing_and_keeps_the_index(tmp_path, monkeypatch)
     _today(monkeypatch, date(2027, 1, 15))
     _new_year(tmp_path)
     _patrol(tmp_path)
-    before = (tmp_path / _INDEX).read_bytes()
+    before = doberman_index.db(tmp_path).read_bytes()
     code, payload = _patrol(tmp_path)
     assert code == 0
     assert payload["bury"]["moved"] == []
-    assert payload["index"]["outcome"] == "unchanged"
-    assert (tmp_path / _INDEX).read_bytes() == before
+    assert payload["index"]["outcome"] == "checked"
+    assert doberman_index.db(tmp_path).read_bytes() == before
 
 
 def test_ac9_sniff_lists_plans_and_changes_nothing(tmp_path, monkeypatch):
@@ -367,7 +367,7 @@ def test_rename_failure_keeps_the_file_and_the_rest_continue(tmp_path, monkeypat
     assert "202610/20261015_1030_別件.md" in _tree(tmp_path)
     (failed,) = _events(tmp_path, "minutes_bury_failed")
     assert failed | {"reason": "PermissionError", "errno": 13} == failed
-    assert payload["index"]["outcome"] == "written"
+    assert payload["index"]["outcome"] == "checked"
 
 
 def test_still_changing_minutes_wait_for_the_next_run(tmp_path, monkeypatch):
@@ -549,7 +549,7 @@ def test_sniff_moves_nothing_calls_no_llm_and_writes_no_index(tmp_path, monkeypa
     monkeypatch.setattr(confinement, "reexec_confined", lambda *a, **k: pytest.fail("must not start the child"))
     monkeypatch.setattr(minutes_tags, "resolve", lambda *a, **k: pytest.fail("must not call the LLM"))
     payload = _plan(tmp_path)
-    assert payload | {"incomplete": 1, "movable": 1, "index": "stale"} == payload
+    assert payload | {"incomplete": 1, "movable": 1, "index": "absent"} == payload
     assert payload["bury"]["planned"][0]["to"] == "202610/20261014_1030_定例.md"
     assert _tree(tmp_path) == ["20261014_1030_定例.md"]
     assert not (tmp_path / ".doggies/index").exists()
@@ -565,7 +565,7 @@ def test_limit_zero_moves_and_rebuilds_the_index_without_llm(tmp_path, monkeypat
     code, payload = _patrol(tmp_path)
     assert code == 0
     assert payload["tag"]["outcome"] == "limit_zero"
-    assert payload["index"]["outcome"] == "written"
+    assert payload["index"]["outcome"] == "checked"
     assert _tree(tmp_path) == ["202610/20261014_1030_定例.md"]
     (run,) = _runs(tmp_path)
     assert "minutes_bury_carried" not in _event_names(run)
