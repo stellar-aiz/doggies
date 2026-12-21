@@ -25,7 +25,7 @@ vi.mock("@/lib/app-log", () => ({ recordAppDiagnostic: vi.fn(), appendAppLog: ()
 vi.mock("@/lib/binds", () => ({ listBinds: () => Promise.resolve({ pending: [] }), approveBind: vi.fn() }))
 vi.mock("@/lib/project-files", () => ({ readProjectFile: vi.fn(), listMinutes: () => Promise.resolve([]), writeProjectFile: vi.fn() }))
 vi.mock("@/lib/chat-journal", async () => (await import("@/test/husky-history-mock")).huskyHistoryMock(io.history))
-vi.mock("@/lib/chat-delete", () => ({ deleteHuskyChat: io.remove }))
+vi.mock("@/lib/chat-delete", () => ({ deleteChat: io.remove }))
 vi.mock("@/lib/husky-jobs", () => ({
   startHuskyChat: io.start, sendHuskyPrompt: io.send, stopHuskyTurn: io.stop, closeHuskyChat: io.close,
   waitHuskyClosed: io.waitClosed,
@@ -101,7 +101,7 @@ describe("Husky conversation client", () => {
     expect(io.send.mock.calls[1][0].text).toBe("/project-knowledge")
   })
   it("does not start on viewing history or focusing the composer (#174 AC-4)", async () => {
-    io.history.mockResolvedValue([{ chat_key: "sk1-saved", title: null, started_at: "2026-12-01T00:00:00Z", resumable: false,
+    io.history.mockResolvedValue([{ chat_key: "sk1-saved", title: null,
       turns: [{ run_id: "tk1-a", at: "2026-12-01T00:00:00Z", prompt: "読み返す依頼", reply: "保存済みの答え" }] }])
     const { user } = await open()
     await user.click(await screen.findByText("無題の会話"))
@@ -111,21 +111,9 @@ describe("Husky conversation client", () => {
     expect(io.start).not.toHaveBeenCalled()
     expect(io.send).not.toHaveBeenCalled()
   })
-  it("refuses to continue a chat without resume info, keeping the draft and history (#174 AC-5)", async () => {
-    io.history.mockResolvedValue([{ chat_key: "sk1-saved", title: "保存済み会話", started_at: "2026-12-01T00:00:00Z", resumable: false,
-      turns: [{ run_id: "tk1-a", at: "2026-12-01T00:00:00Z", prompt: "読み返す依頼", reply: "保存済みの答え" }] }])
-    const { user } = await open()
-    await user.click(await screen.findByText("保存済み会話"))
-    await user.type(composer(), "続きを")
-    await user.click(screen.getByRole("button", { name: "送信" }))
-    expect(await screen.findByText(/再開用の記録が無いため続けられません/)).toBeTruthy()
-    expect(io.start).not.toHaveBeenCalled()
-    expect((composer() as HTMLTextAreaElement).value).toBe("続きを")
-    expect(screen.getByText("保存済みの答え")).toBeTruthy()
-  })
   it("keeps the draft and shows the reason when the chat refuses before sending (#174 AC-5)", async () => {
-    // 一覧では再開可能だったが、送信時の最新の記録で再開 ID が欠けていた（会話側が送る前に止める）。
-    io.history.mockResolvedValue([{ chat_key: "sk1-saved", title: "保存済み会話", started_at: "2026-12-01T00:00:00Z", resumable: true,
+    // 続けられるかは一覧では判定しない。送信時の最新の記録で再開 ID が欠けていたら会話側が送る前に止める（Issue #412）。
+    io.history.mockResolvedValue([{ chat_key: "sk1-saved", title: "保存済み会話",
       turns: [{ run_id: "tk1-a", at: "2026-12-01T00:00:00Z", prompt: "読み返す依頼", reply: "保存済みの答え" }] }])
     const { user } = await open()
     await user.click(await screen.findByText("保存済み会話"))
@@ -139,8 +127,8 @@ describe("Husky conversation client", () => {
     expect(screen.queryByText("続きを", { selector: "div" })).toBeNull()
     expect(screen.getByText("保存済みの答え")).toBeTruthy()
   })
-  it("continues a resumable saved chat in the same conversation (#174 AC-5)", async () => {
-    io.history.mockResolvedValue([{ chat_key: "sk1-saved", title: "保存済み会話", started_at: "2026-12-01T00:00:00Z", resumable: true,
+  it("continues a saved chat in the same conversation (#174 AC-5)", async () => {
+    io.history.mockResolvedValue([{ chat_key: "sk1-saved", title: "保存済み会話",
       turns: [{ run_id: "tk1-a", at: "2026-12-01T00:00:00Z", prompt: "読み返す依頼", reply: "保存済みの答え" }] }])
     const { user } = await open()
     await user.click(await screen.findByText("保存済み会話"))
@@ -320,7 +308,7 @@ describe("Husky conversation client", () => {
   })
   it("merges history arriving before a live snapshot without duplicate rows or answers", async () => {
     const key = "sk1-history"
-    io.history.mockResolvedValue([{ chat_key: key, title: "saved title", started_at: "now", turns: [
+    io.history.mockResolvedValue([{ chat_key: key, title: "saved title", turns: [
       { run_id: "tk1-old", at: "before", prompt: "old question", reply: "old answer" },
       { run_id: "tk1-current", at: "now", prompt: "current question", reply: "current answer" },
     ] }])
@@ -373,10 +361,9 @@ describe("Husky conversation client", () => {
         "The conversation cannot start because the project path is too long (Windows limits paths to 260 characters). Move the project to a shallower folder.")
     } finally { applyLanguage("ja") }
   })
-  it("restores zero-turn and broken records as separate rows without starting processes", async () => {
+  it("restores a broken record as a row without starting processes", async () => {
     io.history.mockResolvedValue([
-      { chat_key: "sk1-empty", title: "empty history", turns: [], started_at: "now" },
-      { chat_key: "sk1-broken", title: "broken history", turns: [], started_at: "now", error: "chat_record_unreadable" },
+      { chat_key: "sk1-broken", title: "broken history", turns: [], error: "chat_record_unreadable" },
     ])
     const { user } = await open()
     await user.click(await screen.findByRole("button", { name: "broken history" }))
@@ -393,6 +380,7 @@ describe("Husky conversation client", () => {
     const dialog = screen.getByRole("dialog")
     await user.click(within(dialog).getByRole("button", { name: "削除" }))
     await waitFor(() => expect(io.remove).toHaveBeenCalledTimes(1))
+    expect(io.remove.mock.calls[0][0]).toMatchObject({ projectDir: "/proj/a", dog: "husky" })
     expect(io.close.mock.invocationCallOrder[0]).toBeLessThan(io.waitClosed.mock.invocationCallOrder[0])
     expect(io.waitClosed.mock.invocationCallOrder[0]).toBeLessThan(io.remove.mock.invocationCallOrder[0])
   })

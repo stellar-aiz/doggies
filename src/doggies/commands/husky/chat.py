@@ -723,8 +723,6 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     record = conversation_history.read_record(abs_dir, "husky", key) or {}
                     if require_existing and not record:
                         raise ValueError("chat_record_missing")
-                    if record.get("deleting"):
-                        raise ValueError("chat_deleting")
                     # 別の端末・作成元不明・別の Provider の会話は開かずに止め、分岐を案内する（Issue #383）
                     origin = conversation_history.conversation_origin(
                         runlog, dog="husky", key=key, record=record, client=client_id, backend=backend_name
@@ -736,9 +734,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                         "error",
                         stage=STAGE,
                         kind=type(exc).__name__,
-                        reason=str(exc)
-                        if str(exc) in {"chat_record_missing", "chat_deleting"}
-                        else "chat_record_unreadable",
+                        reason=str(exc) if str(exc) == "chat_record_missing" else "chat_record_unreadable",
                     )
                     raise click.ClickException(f"会話の記録を読めません（sessions/{key}.json: {exc}）") from exc
                 if not record:

@@ -10,8 +10,6 @@ Windows の 260 文字の上限と拡張長の綴りに関わるものは Window
 
 from __future__ import annotations
 
-from doggies.commands import conversation_history
-
 import os
 import re
 import uuid
@@ -19,18 +17,24 @@ from pathlib import Path
 
 import pytest
 
-from doggies.commands import pinned_files
+from doggies.commands import conversation_history, pinned_files, saved_conversations
 from doggies import paths
 from doggies.commands.husky import journal
 from doggies.commands.husky import chat as chat_module
 from doggies.commands.session_lock import SessionLockError
 from doggies.paths import long_path
 from doggies.services.confinement import tool_gate, windows_tool_gate
+from doggies.services.runlog import RunLog
 
 from tests.commands.conversation_folder_fixtures import save_turn
 from tests.link_fixtures import make_dir_link
 
 windows = pytest.mark.skipif(os.name != "nt", reason="Windows の 260 文字の上限と拡張長の綴り")
+
+
+def _listed(project: Path) -> list[dict]:
+    with RunLog(cwd=project, dog="husky", run_kind="list-chats") as log:
+        return saved_conversations.list_chats(log, project, "husky")
 
 
 def deep_project(base: Path, length: int) -> Path:
@@ -93,9 +97,9 @@ def test_records_are_written_and_read_back_in_a_deep_project(tmp_path, length):
     )
     save_turn(project, "husky", key, prompt="q", reply="a")
     assert (conversation_history.read_record(project, "husky", key) or {}).get("session_id") == "sess-1"
-    (row,) = journal.list_chats(project)
-    assert row["chat_key"] == key and row["title"] == "題" and row["turn_count"] == 1
-    assert len(journal.chat_turns_for(project, key)) == 1
+    (row,) = _listed(project)
+    assert row["chat_key"] == key and row["title"] == "題" and row["error"] is None
+    assert len(conversation_history.read_turns(project, "husky", key)[0]) == 1
     if os.name == "nt":
         # 置き換えの一時ファイルは、通常の綴りでは開けない長さになっている（直す前は失敗した）。
         chats = project / journal.SESSIONS_RELDIR
@@ -109,11 +113,12 @@ def test_old_temporary_files_do_not_break_the_list(tmp_path):
     conversation_history.write_record(
         project, "husky", key, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
     )
+    save_turn(project, "husky", key, prompt="q", reply="a")
     leftover = project / journal.SESSIONS_RELDIR / f"{key}.json.{uuid.uuid4().hex}.tmp"
     with open(long_path(leftover), "w", encoding="utf-8") as stream:
         stream.write("{")
 
-    assert [row["chat_key"] for row in journal.list_chats(project)] == [key]
+    assert [(row["chat_key"], row["error"]) for row in _listed(project)] == [(key, None)]
 
 
 # --- (3) 外を指す綴り・リンクでは書かない ---------------------------------------------------------------
@@ -124,7 +129,7 @@ def test_old_temporary_files_do_not_break_the_list(tmp_path):
     ["..\\sk1-x.json", "../sk1-x.json", "/sk1-x.json", "\\\\?\\C:\\outside.json", "C:outside.json", "a\\b.json"],
 )
 def test_names_pointing_elsewhere_are_refused_before_opening(tmp_path, name):
-    with pytest.raises(journal.JournalError, match="invalid_filename"):
+    with pytest.raises(pinned_files.JournalError, match="invalid_filename"):
         pinned_files.publish_document(tmp_path, journal.SESSIONS_RELDIR, name, {"x": 1})
 
 
@@ -160,9 +165,9 @@ def test_hard_link_to_an_outside_file_is_neither_read_nor_replaced(tmp_path):
     chats.mkdir(parents=True)
     os.link(long_path(victim), long_path(chats / f"{key}.json"))
 
-    with pytest.raises(journal.JournalError, match="unsafe_file_entry"):
+    with pytest.raises(pinned_files.JournalError, match="unsafe_file_entry"):
         conversation_history.read_record(project, "husky", key)
-    with pytest.raises(journal.JournalError, match="unsafe_file_entry"):
+    with pytest.raises(pinned_files.JournalError, match="unsafe_file_entry"):
         conversation_history.write_record(
             project, "husky", key, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
         )
@@ -240,13 +245,14 @@ def test_extended_spelling_is_used_only_where_files_are_opened():
     # 自動整備の入力の印と作業の一覧（#3667）: patrol_sources と work_sources はフォルダの列挙・stat にだけ使う。
     # 印のキー・RunLog・一覧には起点からの相対パスを出す（拡張長の接頭辞を出さない）。
     # 記録の読み書き（Issue #388）: pinned_files はファイルを開く・置き換える・一時ファイルを消すときだけ使う。
+    # 会話の削除（Issue #412）: saved_conversations は会話用フォルダを固定して消すときだけ使う。
     assert users == [
         "commands/conversation_folders.py",
         "commands/doberman/groom.py",
         "commands/doberman/patrol_sources.py",
         "commands/doberman/work_sources.py",
-        "commands/husky/chat_delete.py",
         "commands/pinned_files.py",
+        "commands/saved_conversations.py",
         "paths.py",
     ]
 

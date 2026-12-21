@@ -1,8 +1,7 @@
-"""Delete only one closed conversation's display and continuation records.
+"""Doberman の会話の削除と分岐の入口。
 
-The same OS lock as the chat process prevents deleting a running conversation. Remove
-metadata last, so partial failures can be retried. Business files, minutes ledger,
-RunLog and persistent lock entries are never deletion targets.
+削除は両犬で共通の ``saved_conversations.delete_chat`` が会話用フォルダ・履歴・記録を消す（Issue #412）。ここは
+続けて、消した会話を基本文脈の整理の台帳から外す（Doberman の業務の記録。``context_proposals.forget_chat``）。
 
 分岐（Issue #383）の入口 :func:`run_fork` も、削除と同じく会話を開く経路の外の操作としてここに置く。
 手順と記録・履歴の読み書きは両犬で共通の ``conversation_history.fork`` が持つ。
@@ -10,60 +9,22 @@ RunLog and persistent lock entries are never deletion targets.
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 from uuid import uuid4
 
 import click
 
-from doggies.commands import pinned_files
-from doggies.commands import conversation_history
+from doggies.commands import conversation_history, saved_conversations
 from doggies.commands.doberman import context_proposals, event_handlers
-from doggies.commands.session_lock import acquire_session_lock, pinned_directory, validate_session_key
 from doggies.services.runlog import RunLog
 
 
-def _unlink(project: Path, relative: Path, name: str, **check) -> None:
-    try:
-        with pinned_directory(project, relative) as (directory, fd):
-            opened = pinned_files.open_file(directory, fd, name, os.O_RDONLY, **check)
-            os.close(opened)
-            pinned_files.unlink(directory, fd, name)
-    except FileNotFoundError:
-        pass
-
-
-def delete(project: Path, key: str) -> None:
-    validate_session_key(key)
-    with acquire_session_lock(project, key, dog="doberman"):
-        # 履歴は会話ごとの 1 ファイル（Issue #384）。読めない・途中で切れた履歴でも消せるよう、中身は読まない。
-        _unlink(
-            project,
-            conversation_history.history_reldir("doberman"),
-            conversation_history.history_name(key),
-            check=conversation_history.check_history_name,
-        )
-        _unlink(project, conversation_history.record_reldir("doberman"), f"{key}.json")
-        context_proposals.forget_chat(project, key)
-
-
 def run_delete(dir: str, chat_key: str, *, json_output: bool) -> None:
-    project = Path(dir).resolve()
-    if not project.is_dir():
-        raise ValueError("project_directory_missing")
-    with RunLog(cwd=project, dog="doberman", run_kind="delete-chat") as log:
-        try:
-            delete(project, chat_key)
-        except Exception as exc:
-            log.event_sync("conversation_delete_failed", stage="journal", reason=type(exc).__name__)
-            log.mark_failed(type(exc).__name__)
-            raise
-        log.event_sync("conversation_deleted", stage="journal")
-    if json_output:
-        event_handlers.write_jsonl_line(
-            sys.stdout, event_handlers.envelope("conversation_deleted", {"chat_key": chat_key})
-        )
+    with saved_conversations.command(dir, "doberman", "delete-chat") as (project, log):
+        saved_conversations.delete_chat(log, project, "doberman", chat_key)
+        context_proposals.forget_chat(project, chat_key)
+    saved_conversations.print_deleted(chat_key, json_output=json_output)
 
 
 def run_fork(dir: str, source: str, chat_key: str | None, *, backend_name: str, json_output: bool) -> None:

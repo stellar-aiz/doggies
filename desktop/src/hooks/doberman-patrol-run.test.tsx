@@ -67,6 +67,7 @@ vi.mock("@/lib/doberman-jobs", async (importOriginal) => {
     closeDobermanChat: async () => {},
   }
 })
+vi.mock("@/lib/chat-journal", () => ({ loadChats: async () => [] }))
 vi.mock("@/lib/doberman", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/doberman")>(),
   runDobermanPatrolDue: ({ projectDir }: { projectDir: string }) => {
@@ -75,7 +76,6 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
     return answer.promise
   },
   runDobermanContextStatus: async () => ({ key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: [] }),
-  runDobermanListChats: async () => ({ conversations: [], invalid: [] }),
   runDobermanAutoPatrol: (options: Omit<Body, "cancel">) => {
     const cancel = vi.fn()
     mock.bodies.push({ ...options, cancel })

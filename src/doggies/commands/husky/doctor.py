@@ -268,7 +268,7 @@ _CHAT_EVENTS = {
     # 会話 ``source_key`` から分岐し、確定した発言をコピーした（``fork-chat``）。
     # 開くと history_rebuild（no_session）。
     "chat_forked": ("chat_key", "source_key"),
-    # 分岐しなかった。``reason``: fork_source_missing（元が無い・読めない・削除中）/ history_unreadable /
+    # 分岐しなかった。``reason``: fork_source_missing（元が無い・読めない）/ history_unreadable /
     # fork_write_failed。書きかけの履歴は消し、新しい会話の記録は作っていない。
     "chat_fork_refused": ("chat_key", "source_key", "reason", "kind"),
     # 分岐した直後の会話（記録にセッションが無く発言がある）で、最初の依頼に履歴を添える（Issue #371・#387）。
@@ -390,18 +390,18 @@ def _inspect_response_stream(records: list[dict]) -> list[dict]:
     return streams
 
 
-_RECORD_DIAGNOSTICS = frozenset(
-    {
-        "chat_record_unreadable",
-        "chat_record_invalid_name",
-        # 会話の履歴（1 会話 1 JSONL、Issue #384）に改行済みの壊れた行があり、その会話を読めなかった。
-        "history_unreadable",
-        "chat_delete_started",
-        "chat_delete_history",
-        "chat_delete_provider",
-        "chat_delete_completed",
-    }
-)
+# 一覧・本文・削除・分岐（両犬で共通の ``saved_conversations``・``conversation_history.fork``、Issue #412）。
+# ``chats_listed`` は一覧に出した会話の数と読めなかった数。``chat_unreadable`` は履歴か記録を読めず
+# ``error`` つきで出した会話（``reason`` は ``history_unreadable`` か ``chat_record_unreadable``、
+# ``kind`` は例外の型）。``chat_turns_read`` は返した本文のターン数と、末尾の断片が無く欠けなく返せたか
+# （``complete``）。``chat_deleted`` は消した会話と、会話用フォルダを消したパスの形（``folders``）。
+# 失敗は ``error``（``kind`` は例外の型、``reason`` は理由の名前。実行中の会話の削除は ``SessionBusy``）。
+_RECORD_EVENTS = {
+    "chats_listed": ((), ("conversations", "unreadable")),
+    "chat_unreadable": (("chat_key", "reason", "kind"), ()),
+    "chat_turns_read": (("chat_key",), ("turns",)),
+    "chat_deleted": (("chat_key",), ()),
+}
 _RECORD_RUN = re.compile(r"^(\d{8}-\d{6})-(?:list-chats|chat-turns|delete-chat|fork-chat)(?:-(\d+))?$")
 
 
@@ -409,11 +409,16 @@ def _inspect_records(records: list[dict]) -> list[dict]:
     steps = []
     for record in records:
         payload = record.get("payload", {})
-        if record.get("event") == "resource" and payload.get("reason") in _RECORD_DIAGNOSTICS:
-            steps.append(
-                _names(payload, ("reason", "chat_key", "turn_key", "error_type")) | _numbers(payload, ("turn_count",))
-            )
-        elif record.get("event") == "error" and record.get("stage") in {"delete-chat", "chat-turns", "fork-chat"}:
+        event = record.get("event")
+        if event in _RECORD_EVENTS:
+            names, numbers = _RECORD_EVENTS[event]
+            step = {"event": event} | _names(payload, names) | _numbers(payload, numbers)
+            if type(payload.get("complete")) is bool:
+                step["complete"] = payload["complete"]
+            if event == "chat_deleted":
+                step["folders"] = _name_list(payload.get("folders"))
+            steps.append(step)
+        elif event == "error" and record.get("stage") in {"list-chats", "delete-chat", "chat-turns", "fork-chat"}:
             steps.append(_names(payload, ("reason", "kind")))
     return steps
 

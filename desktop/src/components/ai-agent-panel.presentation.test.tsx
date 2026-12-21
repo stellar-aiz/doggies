@@ -112,10 +112,10 @@ vi.mock("@/hooks/use-project-type", () => ({
 
 // journal 読み取り（#1159 の履歴復元。#1954 で 1 ターン 1 ファイル + list-chats 経由に移行）。
 // 既定は「履歴なし」で、復元テストのみ上書きする。
-const { loadHuskyChatsMock } = vi.hoisted(() => ({
-  loadHuskyChatsMock: vi.fn(),
+const { loadChatsMock } = vi.hoisted(() => ({
+  loadChatsMock: vi.fn(),
 }))
-vi.mock("@/lib/chat-journal", async () => (await import("@/test/husky-history-mock")).huskyHistoryMock(loadHuskyChatsMock))
+vi.mock("@/lib/chat-journal", async () => (await import("@/test/husky-history-mock")).huskyHistoryMock(loadChatsMock))
 
 vi.mock("@/lib/project-files", async () => {
   const { withEditRead } = await import("@/test/project-file-mock")
@@ -152,7 +152,7 @@ beforeEach(() => {
   chatMockControl.emitChatKey = true
   appLogMock.mockResolvedValue(undefined)
   // 既定は履歴なし。復元を検証するテストだけ上書きする。
-  loadHuskyChatsMock.mockResolvedValue([])
+  loadChatsMock.mockResolvedValue([])
   findLatestRoutineReportMock.mockResolvedValue(null)
   // 既定は中断マーカーなし。バナー表示スコープのテストだけ上書きする（#2033）。
   // 既定は「続けられない」。停止・エラー後の判断を検証するテストだけ上書きする（#2673）。
@@ -195,7 +195,7 @@ async function switchToWork(user: ReturnType<typeof userEvent.setup>) {
 describe("ハスキーの履歴取得状態", () => {
   it("取得中と空の結果を区別する", async () => {
     let finish!: (rows: never[]) => void
-    loadHuskyChatsMock.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    loadChatsMock.mockReturnValue(new Promise((resolve) => { finish = resolve }))
     const user = userEvent.setup()
     render(<AiAgentPanel />)
     await switchToWork(user)
@@ -209,7 +209,7 @@ describe("ハスキーの履歴取得状態", () => {
   })
 
   it("取得失敗を空の結果と区別する", async () => {
-    loadHuskyChatsMock.mockRejectedValue(new Error("failed"))
+    loadChatsMock.mockRejectedValue(new Error("failed"))
     const user = userEvent.setup()
     render(<AiAgentPanel />)
     await switchToWork(user)
@@ -221,7 +221,7 @@ describe("ハスキーの履歴取得状態", () => {
   it("別プロジェクトの遅れた結果が現在の取得状態を変えない", async () => {
     let finishA!: (rows: never[]) => void
     let finishB!: (rows: never[]) => void
-    loadHuskyChatsMock.mockImplementation(({ projectDir }: { projectDir: string }) =>
+    loadChatsMock.mockImplementation(({ projectDir }: { projectDir: string }) =>
       new Promise((resolve) => { if (projectDir === "/proj/a") finishA = resolve; else finishB = resolve }))
     const user = userEvent.setup()
     const view = render(<AiAgentPanel />)
@@ -236,7 +236,7 @@ describe("ハスキーの履歴取得状態", () => {
 
   it("取得中に作った会話を残して履歴を復元する", async () => {
     let finish!: (rows: unknown[]) => void
-    loadHuskyChatsMock.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    loadChatsMock.mockReturnValue(new Promise((resolve) => { finish = resolve }))
     mockTurn("新しい応答")
     const user = userEvent.setup()
     render(<AiAgentPanel />)
@@ -245,7 +245,7 @@ describe("ハスキーの履歴取得状態", () => {
     await user.paste("新しい質問")
     await user.click(screen.getByRole("button", { name: "送信" }))
     await screen.findByText("新しい応答")
-    await act(async () => finish([{ session_id: "old-chat", title: "以前の質問", started_at: thisMonthAt(1, 9), turns: [{ at: thisMonthAt(1, 9), prompt: "以前の質問", reply: "以前の応答" }] }]))
+    await act(async () => finish([{ chat_key: "sk1-old", title: "以前の質問", turns: [{ at: thisMonthAt(1, 9), prompt: "以前の質問", reply: "以前の応答" }] }]))
     expect(screen.getByRole("button", { name: "新しい質問" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "以前の質問" })).toBeTruthy()
     expect(screen.queryByText("履歴を読み込み中…")).toBeNull()
@@ -705,11 +705,11 @@ describe("会話リストの横スクロールとタイトル上限（#1731）",
   it("#174 AC-3: 復元会話名は記録の題名をそのまま使い、無題なら本文から作らず「無題の会話」と出す", async () => {
     // 120 文字の切り詰めは題名を保存する Python 側が持つ（chat_title.fallback_title）。
     const saved = "あ".repeat(120) + "…"
-    loadHuskyChatsMock.mockResolvedValue([
-      { chat_key: "sk1-long", title: saved, started_at: thisMonthAt(1, 9),
-        turns: [{ at: thisMonthAt(1, 9), prompt: "あ".repeat(150), reply: "応答" }] },
-      { chat_key: "sk1-untitled", title: null, started_at: thisMonthAt(1, 10),
+    loadChatsMock.mockResolvedValue([
+      { chat_key: "sk1-untitled", title: null,
         turns: [{ at: thisMonthAt(1, 10), prompt: "本文の先頭", reply: "応答" }] },
+      { chat_key: "sk1-long", title: saved,
+        turns: [{ at: thisMonthAt(1, 9), prompt: "あ".repeat(150), reply: "応答" }] },
     ])
     const user = userEvent.setup()
     render(<AiAgentPanel />)

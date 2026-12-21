@@ -50,6 +50,7 @@ vi.mock("@/lib/project-files", () => ({
 vi.mock("@/hooks/useListenSession", () => ({ useListenSession: () => ({ sessions: {} }) }))
 vi.mock("@/hooks/useMinutesJob", () => ({ useMinutesJob: () => ({ results: {} }) }))
 vi.mock("@/components/markdown-preview-dialog", () => ({ MarkdownPreviewDialog: ({ relPath }: { relPath: string }) => <div role="dialog" aria-label={relPath} /> }))
+vi.mock("@/lib/chat-journal", () => ({ loadChats: async () => [] }))
 vi.mock("@/lib/doberman", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/doberman")>(),
   runDobermanContextStatus: async () => {
@@ -57,7 +58,6 @@ vi.mock("@/lib/doberman", async (importOriginal) => ({
     if (mock.manual) return new Promise(() => {})
     return structuredClone({ key_context: mock.homeFixture.key_context, waiting: mock.homeFixture.waiting })
   },
-  runDobermanListChats: async () => ({ conversations: [], invalid: [] }),
   runDobermanPatrolDue: async ({ projectDir }: { projectDir: string }) => {
     mock.dueCalls.push(projectDir)
     const answer = await (mock.dueFor[projectDir] ?? mock.due)

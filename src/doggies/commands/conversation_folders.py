@@ -73,7 +73,7 @@ class Conversation:
     key: str
     record: str  # 記録のプロジェクトからの相対パス（POSIX）
     last_used: datetime | None  # 現地時刻（タイムゾーンなし）
-    state: str | None  # 片付けてはいけない状態の理由名（``conversation_deleting`` など）。無ければ ``None``
+    state: str | None  # 片付けてはいけない状態の理由名（記録が読めない）。無ければ ``None``
 
 
 def kinds() -> tuple[str, ...]:
@@ -181,8 +181,7 @@ def _conversation(project: Path, name: str, kind: _Kind, key: str) -> Conversati
         value = None
     if value is None:
         return Conversation(name, key, record, None, "conversation_record_unreadable")
-    state = "conversation_deleting" if value.get("deleting") else None
-    return Conversation(name, key, record, max(_turn_times(project, name, key), default=None), state)
+    return Conversation(name, key, record, max(_turn_times(project, name, key), default=None), None)
 
 
 def list_conversations(project: Path) -> list[Conversation]:

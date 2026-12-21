@@ -54,26 +54,34 @@ export type DoggiesPostMeetingExtraStep = {
   default: boolean
 }
 
-// husky list-chats（#1954）が返す過去の会話 1 件。本文は含めない（#173）。started_at は最初の
-// 保存ターンの時刻（ターンが無ければ会話記録の更新時刻、壊れた記録では空文字）。題名の無い会話は
-// 本文から題名を作らず固定表示にするので、最初の依頼の冒頭は返さない（#174）。
-export type DoggiesJournalChat = {
+// `{dog} list-chats` が返す保存済みの会話 1 件（両犬で同じ形、Issue #412）。発言のある会話だけで、本文は含めない。
+// 続けられるかは一覧では判定しない（会話を開いたときに chat が判定する）。
+export type DoggiesSavedChat = {
   chat_key: string
-  backend?: 'claude' | 'codex' | null
-  error?: string | null
-  started_at: string
-  // title は最初の依頼の表示文から一度だけ確定した会話の題名（#174）。無題の会話は null。
+  // 会話の題名（#174）。無題・記録が無い・読めない会話は null。
   title: string | null
-  // 記録が読め、続きを送れるか（#174。セッションが無くても履歴から再構築する #375）。古い CLI は返さない。
-  resumable?: boolean
-  turn_count: number
+  backend: 'claude' | 'codex' | null
+  // 最後の発言の記録日時と、そのターンの鍵（読み込んだ本文が古いかの判定に使う）。読めない会話は null。
+  updated_at: string | null
+  last_run_id: string | null
+  // 履歴か記録を読めなかった理由の名前。読めた会話は null。
+  error: string | null
 }
 
-// husky chat-turns（#173）が返す 1 会話の保存済みターン（古い順）。
-// run_id はそのターンの鍵（wire の turn_key と同じ値）。
-// 保存済みの 1 ターン（Issue #412）。表示文と添付は保存した依頼文から読むときに導いたもの。
-export type DoggiesJournalTurn = { run_id: string; at: string; outcome: "completed" | "stopped" | "failed"; prompt: string; reply: string;
-  stop_reason?: string; display_prompt?: string; attachments?: { rel_path: string; missing: boolean }[] }
+// `{dog} chat-turns` が返す保存済みの 1 ターン（保存した順。Issue #412）。run_id はそのターンの鍵（wire の turn_key と同じ値）。
+// stop_reason は Husky、key_context_changed・memory_changed は Doberman が書く項目。attachments は Husky が依頼文から導いた添付の有無。
+export type DoggiesSavedTurn = {
+  run_id: string
+  at: string
+  /** 完了・停止（途中まで）・失敗（途中までの応答を残す）。 */
+  outcome: 'completed' | 'stopped' | 'failed'
+  prompt: string
+  reply: string
+  stop_reason?: string
+  key_context_changed?: boolean | null
+  memory_changed?: boolean | null
+  attachments?: { rel_path: string; missing: boolean }[]
+}
 
 
 
@@ -243,7 +251,6 @@ export type RosterImport = {
 export type AudioCaptureTarget = { mode: 'process' | 'device'; name: string | null }
 
 export type DoggiesEnvelope =
-  | { event: 'conversation_deleted'; ts: string; level: 'info'; stage: null; payload: { chat_key: string } }
   | {
       event: 'stream_started'
       ts: string
@@ -358,21 +365,6 @@ export type DoggiesEnvelope =
       level: 'info' | 'error'
       stage: null
       payload: { indexes: import('./doberman').DobermanIndexRebuild[] }
-    }
-  | {
-      event: 'turns_listed'
-      ts: string
-      level: 'info'
-      stage: null
-      payload: import('./doberman').DobermanHistory
-    }
-  | {
-      // doberman chat-turns（#183）の静的結果。会話を選んだときだけ読む 1 会話の本文。
-      event: 'saved_turns_listed'
-      ts: string
-      level: 'info'
-      stage: null
-      payload: { chat_key: string; turns: import('./doberman').DobermanSavedTurn[]; complete: boolean }
     }
   | {
       event: 'session_ended'
@@ -671,21 +663,20 @@ export type DoggiesEnvelope =
       payload: { recordings: DoggiesRecording[] }
     }
   | {
-      // husky list-chats（#1954）の静的結果。過去の会話を開始の古い順で返す（本文は含めない。#173）
-      // （プロジェクトを開いた時にスレッド一覧へ復元する材料）。
+      // `{dog} list-chats` の結果（Issue #412）。発言のある会話を最後の発言の新しい順で返す（本文は含めない）。
       event: 'chats_listed'
       ts: string
       level: 'info'
       stage: null
-      payload: { chats: DoggiesJournalChat[] }
+      payload: { chats: DoggiesSavedChat[] }
     }
   | {
-      // husky chat-turns（#173）の静的結果。会話を選んだときだけ読む 1 会話の本文。
+      // `{dog} chat-turns` の結果（Issue #412）。会話を選んだときだけ読む 1 会話の本文。
       event: 'chat_turns_listed'
       ts: string
       level: 'info'
       stage: null
-      payload: { chat_key: string; turns: DoggiesJournalTurn[] }
+      payload: { chat_key: string; turns: DoggiesSavedTurn[]; complete: boolean }
     }
   | {
       event: 'chat_deleted'

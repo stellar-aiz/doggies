@@ -21,7 +21,7 @@ import {
   type SendOptions,
 } from "@/components/ai-agent/response-blocks"
 import { ChatGroup, ChatList, ChatRow } from "@/components/ai-agent/chat-list"
-import { groupByStartMonth, monthKey, type MonthGroup } from "@/components/ai-agent/chat-history-groups"
+import { groupByMonth, monthKey, type MonthGroup } from "@/components/ai-agent/chat-history-groups"
 import { AgentHeading, SuggestionSection } from "@/components/ai-agent/agent-heading"
 import { DraftChatComposer } from "@/components/ai-agent/chat-composer"
 import { useComposerDraft, type ComposerDraft } from "@/components/ai-agent/composer-draft"
@@ -57,14 +57,14 @@ import { useProjectType } from "@/hooks/use-project-type"
 import { useRegisterAgentRuns, type AgentRunInput } from "@/hooks/useAgentRuns"
 import { useWithdrawViewedNotifications } from "@/hooks/useCompletionNotifications"
 import { useWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
-import { loadHuskyChats, loadHuskyChatTurns, type JournalChat, type JournalTurn } from "@/lib/chat-journal"
+import { loadChats, loadChatTurns, type SavedChat, type SavedTurn } from "@/lib/chat-journal"
 import { ChatDeleteDialog } from "@/components/ai-agent/chat-delete-dialog"
 import { ChatDeleteAction } from "@/components/ai-agent/chat-delete-action"
 import { ChatForkAction, ChatForkDialog, ChatForkNotice } from "@/components/ai-agent/chat-fork"
 import { forkChat } from "@/lib/chat-fork"
 import { BindApproveDialog } from "@/components/ai-agent/bind-approve-dialog"
 import { approveBind, listBinds } from "@/lib/binds"
-import { deleteHuskyChat } from "@/lib/chat-delete"
+import { deleteChat } from "@/lib/chat-delete"
 import { startHuskyChat, sendHuskyPrompt, listHuskyJobs, getHuskyJob, stopHuskyTurn, closeHuskyChat, waitHuskyClosed, type HuskyJobSnapshot, type HuskyRetry, type HuskyTurnStatus } from "@/lib/husky-jobs"
 import { parseHuskyJobView, type HuskyJobView } from "@/components/ai-agent/husky-job-view"
 import { appendAppLog } from "@/lib/app-log"
@@ -190,8 +190,6 @@ type Chat = {
   error?: string
   warnings?: HuskyJobSnapshot["warnings"]
   recordError?: string
-  // 履歴から復元した会話が続きを送れるか（記録が読めるか。#174 / #375）。live の会話は undefined。
-  resumable?: boolean
   // 元の会話には続けられない理由（Issue #383。送ったときに子が止めた理由の名前）。あれば入力欄の代わりに分岐の操作を出す。
   forkReason?: string
   draft?: { text: string; attachments?: string[] }
@@ -200,10 +198,10 @@ type Chat = {
   turnStartedAt?: number
   contextUsage?: HuskyJobSnapshot["contextUsage"]
   // 保存済みの会話だけが持つ（#173）。history は本文の取得状態で、一覧には本文が無く選んだときに
-  // 取得する（未取得・取得済み・失敗。取得中の重複は要求の ref で防ぐ）。startedAt は一覧の年月まとめに
-  // 使う開始時刻（壊れた記録では空）。
+  // 取得する（未取得・取得済み・失敗。取得中の重複は要求の ref で防ぐ）。updatedAt は一覧の年月まとめに
+  // 使う最後の発言の日時（読めない会話では空。Issue #412）。
   history?: "unloaded" | "loaded" | "error"
-  startedAt?: string
+  updatedAt?: string
 }
 const isBusy = (chat: Chat | undefined) => chat?.status === "submitted" || chat?.status === "streaming"
 
@@ -248,26 +246,22 @@ function chatTitle(prompt: string): string {
 
 // 題名の無い現行の会話の表示名（`husky list-chats` の UNTITLED_CHAT と同じ語。#174）。
 const UNTITLED_CHAT = "無題の会話"
-// 本文はあるが再開 ID の無い会話へ続きを送ろうとしたときの理由（#174 AC-5。Python 側の拒否と同じ文）。
-const NOT_RESUMABLE = "この会話は再開用の記録が無いため続けられません。本文は読み返せます。続きは新しいチャットで依頼してください。"
-
-// The chat record owns identity; the list carries no turns. Turns arrive when the chat is opened (#173).
-function restoreChat(js: JournalChat): Chat {
+// The list carries no turns; every listed chat has saved turns, which arrive when the chat is opened (#173, Issue #412).
+function restoreChat(js: SavedChat): Chat {
   return {
     id: `work-${js.chat_key}`, chatKey: js.chat_key, backend: js.backend ?? undefined,
     // 題名は記録の値だけを使い、本文から導かない（#174）。
     title: js.title ?? (js.error ? "読み取りできない会話" : UNTITLED_CHAT),
-    status: js.error ? "error" : "ready", recordError: js.error ?? undefined, resumable: js.resumable,
-    error: js.error === "chat_deleting" ? "削除途中の会話です。削除をやり直してください。"
-      : js.error ? "会話の記録を読み取れないため、この会話を続けられません。" : undefined,
-    turns: [], startedAt: js.started_at, history: js.turn_count > 0 ? "unloaded" : "loaded",
+    status: js.error ? "error" : "ready", recordError: js.error ?? undefined,
+    error: js.error ? "会話の記録を読み取れないため、この会話を続けられません。" : undefined,
+    turns: [], updatedAt: js.updated_at ?? "", history: "unloaded",
   }
 }
 
-function restoreTurn(t: JournalTurn): Turn {
+function restoreTurn(t: SavedTurn): Turn {
   const parsed = splitAttachmentPrompt(t.prompt)
   return { id: t.run_id, turnKey: t.run_id,
-    origin: { kind: "prompt", text: t.display_prompt ?? parsed.text,
+    origin: { kind: "prompt", text: parsed.text,
       attachments: t.attachments?.map((a) => a.rel_path) ?? parsed.paths,
       missingAttachments: t.attachments?.filter((a) => a.missing).map((a) => a.rel_path) },
     // 失敗したターンの途中までの応答は、実行中の画面と同じく回答として出さない（Issue #412）
@@ -520,16 +514,14 @@ export function AiAgentPanel() {
   // 作業支援AI（husky）の過去会話を journal（1 ターン 1 ファイル、#1954）から
   // `husky list-chats` 経由で復元する。会話は Python 側が会話単位で書くだけで in-memory state には残らないため、
   // プロジェクトを開いた時に読み戻して threads の一覧へ復元する。空の「新しいチャット」は
-  // 先頭に残し、復元会話はその後ろに新しい順で並べる。既存 id は追記しない
+  // 先頭に残し、復元会話はその後ろに最後の発言の新しい順（CLI の並び、Issue #412）で並べる。既存 id は追記しない
   // （StrictMode 二重実行・ユーザーが復元前に開始した会話を保護する）。
   useEffect(() => {
     if (!projectKey || hydratedProjectsRef.current.has(projectKey)) return
     hydratedProjectsRef.current.add(projectKey)
     void (async () => {
       try {
-        // 新しい会話が先に来るよう降順で並べる（journal 記載順は開始の古い順）。
-        const journal = await loadHuskyChats({ repoRoot: REPO_ROOT, projectDir: projectKey })
-        const restored = journal.reverse().map(restoreChat)
+        const restored = (await loadChats({ repoRoot: REPO_ROOT, projectDir: projectKey, dog: "husky" })).map(restoreChat)
         if (restored.length === 0) {
           setHistoryByProject((prev) => ({ ...prev, [projectKey]: "empty" }))
           return
@@ -568,7 +560,7 @@ export function AiAgentPanel() {
     void (async () => {
       let apply: (chat: Chat) => Chat
       try {
-        const saved = (await loadHuskyChatTurns({ repoRoot: REPO_ROOT, projectDir: project, chatKey })).map(restoreTurn)
+        const saved = (await loadChatTurns({ repoRoot: REPO_ROOT, projectDir: project, dog: "husky", chatKey })).turns.map(restoreTurn)
         apply = (chat) => withSavedTurns(chat, saved)
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error)
@@ -592,13 +584,13 @@ export function AiAgentPanel() {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
   const now = new Date()
   const currentMonth = monthKey(now.getFullYear(), now.getMonth() + 1)
-  // 未保存の会話は見出しの外の先頭。保存済みの会話は開始の年月でまとめる。生成中の差分で描き直すたびに
+  // 未保存の会話は見出しの外の先頭。保存済みの会話は最後の発言の年月でまとめる。生成中の差分で描き直すたびに
   // まとめ直さないよう、会話の並びと当月が変わったときだけ計算する。
   const { unsavedChats, historyGroups } = useMemo(() => {
     const [year, month] = currentMonth.split("-").map(Number)
     return {
       unsavedChats: chats.filter((s) => s.history === undefined),
-      historyGroups: groupByStartMonth(chats.filter((s) => s.history !== undefined), (s) => s.startedAt ?? "", new Date(year, month - 1, 1)),
+      historyGroups: groupByMonth(chats.filter((s) => s.history !== undefined), (s) => s.updatedAt ?? "", new Date(year, month - 1, 1)),
     }
   }, [chats, currentMonth])
   const groupOpen = (key: string) => openGroups[`${projectKey}::${key}`] ?? (key === currentMonth || key === "unknown")
@@ -791,12 +783,6 @@ export function AiAgentPanel() {
       const sid = sess.id
       // 別の端末・作成元不明の会話へは送らない。分岐は入力欄の代わりの操作から明示的に行う（Issue #383）。
       if (target === "work" && sess.forkReason) return false
-      // 閲覧はできても続けられない会話は、会話プロセスを起動せず理由を示し、入力と履歴をそのまま残す（#174 AC-5）。
-      // 本文の有無は、読み込み前でも一覧の件数（history が "loaded" 以外）で分かる。
-      if (target === "work" && sess.resumable === false && (sess.turns.length > 0 || sess.history !== "loaded")) {
-        updateChats((prev) => ({ ...prev, work: prev.work.map((s) => s.id === sid ? { ...s, error: NOT_RESUMABLE } : s) }))
-        return false
-      }
       // 右ツリーの選択パスを添付として同梱する条件は犬ごとに違う。
       // - work（作業支援AI）: 既定 ON。共通ランチャーは選択したパスをそのまま添付する。
       // - dev（開発支援AI = パグ）: 既定 OFF。verb ごとに入力契約が異なり、Issue 番号を送る verb に
@@ -1086,7 +1072,7 @@ export function AiAgentPanel() {
         await waitHuskyClosed(project, snapshot.jobId)
       }
       if (snapshot.chatKey)
-        await deleteHuskyChat({ repoRoot: REPO_ROOT, projectDir: project, chatKey: snapshot.chatKey! })
+        await deleteChat({ repoRoot: REPO_ROOT, projectDir: project, dog: "husky", chatKey: snapshot.chatKey! })
       const attachmentScope = `${project}::${id}`
       attachmentDrafts.discard((key) => key.startsWith(`${attachmentScope}::`))
       setLaunchAttachmentKeys((prev) => { const next = { ...prev }; delete next[attachmentScope]; return next })
@@ -1114,7 +1100,7 @@ export function AiAgentPanel() {
   // 元の会話に送れなかった依頼は、新しい会話の下書きに移す（利用者が確かめて送り直す）。
   const confirmFork = async (target: NonNullable<typeof forkTarget>) => {
     const chatKey = await forkChat({ repoRoot: REPO_ROOT, projectDir: target.project, dog: "husky", source: target.chatKey })
-    const listed = (await loadHuskyChats({ repoRoot: REPO_ROOT, projectDir: target.project })).find((c) => c.chat_key === chatKey)
+    const listed = (await loadChats({ repoRoot: REPO_ROOT, projectDir: target.project, dog: "husky" })).find((c) => c.chat_key === chatKey)
     if (!listed) throw new Error("forked chat is not listed")
     // 元の会話に戻した下書き（送れなかった依頼。未送信のターンは既存の処理が下書きに戻している）を引き継ぐ。
     const draft = latestChats.current[target.project]?.work.find((s) => s.id === target.id)?.draft

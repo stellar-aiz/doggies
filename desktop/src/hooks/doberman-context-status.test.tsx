@@ -31,6 +31,7 @@ vi.mock("@/lib/doberman-jobs", async (importOriginal) => ({
   startDobermanChat: async () => { if (mock.chatGate) await mock.chatGate; throw new Error("chat did not start") },
 }))
 vi.mock("@/lib/app-log", () => ({ appendAppLog: async (line: string) => { mock.log.push(line) } }))
+vi.mock("@/lib/chat-journal", () => ({ loadChats: async () => [] }))
 vi.mock("@/lib/doberman", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/doberman")>()
   const later = <T,>() => {
@@ -56,7 +57,6 @@ vi.mock("@/lib/doberman", async (importOriginal) => {
       mock.statusReads.push({ projectDir, answer })
       return answer.promise
     },
-    runDobermanListChats: async () => ({ conversations: [], invalid: [] }),
     runDobermanAutoPatrol: () => { mock.helpers.push("runDobermanAutoPatrol"); return { cancel: () => {} } },
   }
 })

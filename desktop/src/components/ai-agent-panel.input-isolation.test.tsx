@@ -26,7 +26,7 @@ vi.mock("@/lib/app-log", () => ({ recordAppDiagnostic: vi.fn(), appendAppLog: ()
 vi.mock("@/lib/binds", () => ({ listBinds: () => Promise.resolve({ pending: [] }), approveBind: vi.fn() }))
 vi.mock("@/lib/project-files", () => ({ readProjectFile: vi.fn(), listMinutes: () => Promise.resolve([]), writeProjectFile: vi.fn() }))
 vi.mock("@/lib/chat-journal", async () => (await import("@/test/husky-history-mock")).huskyHistoryMock(io.history))
-vi.mock("@/lib/chat-delete", () => ({ deleteHuskyChat: vi.fn() }))
+vi.mock("@/lib/chat-delete", () => ({ deleteChat: vi.fn() }))
 vi.mock("@/lib/husky-jobs", () => ({
   startHuskyChat: io.start, sendHuskyPrompt: io.send, stopHuskyTurn: io.stop, closeHuskyChat: io.close,
   waitHuskyClosed: io.waitClosed,
@@ -71,7 +71,7 @@ async function open() {
 describe("Issue #166 入力欄の独立", () => {
   it("AC-1: 100 ターンの会話で連続入力しても、履歴は 1 度も描き直されない", async () => {
     const turns = Array.from({ length: 100 }, (_, i) => ({ run_id: `tk-${i}`, at: "now", prompt: `質問${i}`, reply: `回答${i}` }))
-    io.history.mockResolvedValue([{ chat_key: "sk1-long", title: "長い会話", started_at: "now", turns }])
+    io.history.mockResolvedValue([{ chat_key: "sk1-long", title: "長い会話", turns }])
     const user = await open()
     await user.click(await screen.findByRole("button", { name: "長い会話" }))
     await screen.findByText("回答99")
@@ -138,7 +138,7 @@ describe("Issue #166 入力欄の独立", () => {
 describe("Issue #166 会話履歴の描画", () => {
   it("AC-2: 生成中の回答に差分が届くと回答は更新され、確定済みのターンは描き直されない", async () => {
     const turns = Array.from({ length: 3 }, (_, i) => ({ run_id: `tk-${i}`, at: "now", prompt: `質問${i}`, reply: `回答${i}` }))
-    io.history.mockResolvedValue([{ chat_key: "sk1-long", title: "長い会話", started_at: "now", turns }])
+    io.history.mockResolvedValue([{ chat_key: "sk1-long", title: "長い会話", turns }])
     const user = await open()
     await user.click(await screen.findByRole("button", { name: "長い会話" }))
     await screen.findByText("回答2")

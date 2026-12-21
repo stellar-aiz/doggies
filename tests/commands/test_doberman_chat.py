@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from doggies.commands import conversation_history
+from doggies.commands import conversation_history, saved_conversations
 import asyncio
 import json
 import sys
@@ -12,15 +12,14 @@ import click
 import pytest
 from click.testing import CliRunner
 from doggies.cli import cli
-from doggies.commands.doberman import chat, records, journal, doctor, digest
+from doggies.commands.doberman import chat, records, doctor, digest
 from doggies.commands import chat_shutdown as shutdown
 from doggies.commands.session_lock import acquire_session_lock, SessionBusy
 from doggies.commands.doberman.stage_context import StageContext
 from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
 from doggies.services.llm import auth
-from doggies.services.runlog import current_runlog
-from tests.commands.conversation_folder_fixtures import save_turn
+from doggies.services.runlog import RunLog, current_runlog
 from tests.commands.doberman_helpers import _install_fakes
 from tests.commands.test_doberman_minutes_ledger import _minutes, _ledger_files
 from tests.commands.test_husky_chat import drive_real_chat
@@ -29,6 +28,12 @@ from tests.link_fixtures import make_dir_link, make_symlink
 
 def sk():
     return "sk1-" + uuid4().hex
+
+
+def listed(project: Path) -> list[dict]:
+    """Doberman の会話の一覧（共有の ``list-chats``）。"""
+    with RunLog(cwd=project, dog="doberman", run_kind="list-chats") as log:
+        return saved_conversations.list_chats(log, project, "doberman")
 
 
 # この module のテストは、会話を作った端末で開き直す（Issue #383）。別の端末の会話は test_conversation_history が扱う。
@@ -282,7 +287,7 @@ async def test_first_prompt_titles_once_even_when_stopped(tmp_path, monkeypatch,
     assert seen == ["最初の依頼"]
     saved = conversation_history.read_record(tmp_path, "doberman", key)
     assert saved is not None and saved["title"] == title
-    assert journal.list_chats(tmp_path)["conversations"][0]["title"] == title
+    assert listed(tmp_path)[0]["title"] == title
     # RunLog には決め方だけを残し、題名は写さない（Husky と同じ。Issue #388）。
     logged = [
         json.loads(line)["payload"]
@@ -373,7 +378,7 @@ async def test_close_does_not_wait_for_summary_and_saves_fallback_once(
     monkeypatch.setattr(chat_title, "generate", held)
     await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("続き")), require_existing=True)
     assert not [r for r in events(capsys) if r["event"] == "chat_titled"]
-    conversations.delete(tmp_path, key)
+    conversations.run_delete(str(tmp_path), key, json_output=False)
     # 保留していた要約を今さら返しても、中断済みのタスクは書き込まない（削除した会話が戻らない）。
     release.set()
     await asyncio.sleep(0)
@@ -444,7 +449,7 @@ async def test_close_leaves_decided_or_old_untitled_conversations_alone(tmp_path
 
 @pytest.mark.asyncio
 async def test_existing_untitled_conversation_is_not_titled_on_resume(tmp_path, monkeypatch, capsys):
-    """#180 AC-4: 以前の無題の会話は再開しても題名を決めず、一覧では「無題の会話」と出す。"""
+    """#180 AC-4: 以前の無題の会話は再開しても題名を決めず、一覧でも題名は無いまま。"""
     key = sk()
     conversation_history.write_record(
         tmp_path,
@@ -462,7 +467,7 @@ async def test_existing_untitled_conversation_is_not_titled_on_resume(tmp_path, 
     assert not [r for r in events(capsys) if r["event"] == "chat_titled"]
     saved = conversation_history.read_record(tmp_path, "doberman", key)
     assert saved is not None and saved["title"] is None
-    assert journal.list_chats(tmp_path)["conversations"][0]["title"] == journal.UNTITLED_CHAT
+    assert listed(tmp_path)[0]["title"] is None
 
 
 @pytest.mark.asyncio
@@ -841,7 +846,7 @@ async def test_wire_disconnect_interrupts_backend_and_preserves_partial_without_
     report = doctor.inspect_run(tmp_path, run)
     assert any(e["event"] == "wire_closed" for e in report["events"])
     assert any(e.get("outcome") == "stopped" for e in report["events"])
-    saved = list((tmp_path / journal.HISTORY_RELDIR).glob("*.jsonl"))
+    saved = list((tmp_path / conversation_history.history_reldir("doberman")).glob("*.jsonl"))
     assert len(saved) == 1 and "partial" in saved[0].read_text(encoding="utf-8")
 
 
@@ -924,21 +929,6 @@ def test_records_reject_symlink_and_hardlink_aliases(tmp_path):
     make_symlink(path, sibling)
     with pytest.raises(OSError):
         conversation_history.write_record(tmp_path, "doberman", key, record)
-
-
-def test_old_history_view_only_and_new_history_requires_metadata(tmp_path):
-    key = sk()
-    save_turn(tmp_path, "doberman", key, prompt="hello", reply="partial")
-    rows = journal.list_chats(tmp_path)["conversations"]
-    assert not rows[0]["resumable"] and rows[0]["resume_reason"] == "chat_record_missing"
-    conversation_history.write_record(
-        tmp_path,
-        "doberman",
-        key,
-        dict(backend="claude", session_id="provider", title="saved title"),
-    )
-    assert journal.list_chats(tmp_path)["conversations"][0]["resumable"]
-    assert journal.list_chats(tmp_path)["conversations"][0]["title"] == "saved title"
 
 
 def test_snapshot_observes_changes_but_refuses_linked_tree(tmp_path):

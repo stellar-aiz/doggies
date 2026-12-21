@@ -1,26 +1,32 @@
-"""Desktop's new record listing/deletion contract; no provider or legacy authority."""
+"""Husky の会話の記録の安全な読み書き・削除と、診断が Desktop の記録から内容を出さないこと。"""
 
-from doggies.commands import conversation_history
-import json
 import os
 import stat
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
 
-from doggies.commands import pinned_files
-from doggies.cli import cli
-from doggies.commands.husky import journal as files
-from doggies.commands.husky import journal, chat_delete
-from doggies.commands.session_lock import acquire_session_lock, SessionBusy
+from doggies.commands import conversation_history, saved_conversations
+from doggies.commands.husky import journal
+from doggies.services import confinement
+from doggies.services.runlog import RunLog
 
 from tests.commands.conversation_folder_fixtures import save_turn
 from tests.link_fixtures import make_symlink
 
 
+def _listed(project: Path) -> list[dict]:
+    with RunLog(cwd=project, dog="husky", run_kind="list-chats") as log:
+        return saved_conversations.list_chats(log, project, "husky")
+
+
+def _delete(project: Path, key: str) -> None:
+    with RunLog(cwd=project, dog="husky", run_kind="delete-chat") as log:
+        saved_conversations.delete_chat(log, project, "husky", key)
+
+
 def record(project, *, title=None, turn=True):
-    key = files.new_chat_key()
+    key = journal.new_chat_key()
     conversation_history.write_record(
         project, "husky", key, {"title": title, "backend": "claude", "session_id": "provider-token", "client_id": None}
     )
@@ -29,121 +35,28 @@ def record(project, *, title=None, turn=True):
     return key
 
 
-def test_list_uses_records_including_zero_turns_and_ignores_legacy(tmp_path):
-    first = record(tmp_path, title="title")
-    empty = record(tmp_path, turn=False)
-    legacy = tmp_path / ".doggies/chat/husky/turns" / "20260101-000000-chat.json"
-    legacy.parent.mkdir(parents=True)
-    legacy.write_text('{"prompt":"old"}')
-
-    before = {p: p.read_bytes() for p in tmp_path.rglob("*.json*")}
-    rows = {r["chat_key"]: r for r in journal.list_chats(tmp_path)}
-    assert set(rows) == {first, empty}
-    assert rows[first]["title"] == "title"
-    assert rows[first]["turn_count"] == 1 and "preview" not in rows[first]
-    assert "turns" not in rows[first]
-    assert journal.chat_turns_for(tmp_path, first)[0]["reply"] == "answer"
-    assert rows[empty]["turn_count"] == 0
-    assert journal.chat_turns_for(tmp_path, empty) == []
-    assert "session_id" not in rows[first]
-    # 読むだけで何も書かない（索引も作らない、Issue #384）。
-    assert {p: p.read_bytes() for p in tmp_path.rglob("*.json*")} == before
-
-
-def test_broken_and_deleting_records_stay_visible(tmp_path):
-    broken, deleting = record(tmp_path), record(tmp_path)
-    (tmp_path / journal.SESSIONS_RELDIR / f"{broken}.json").write_text("{")
-    value = conversation_history.read_record(tmp_path, "husky", deleting)
-    assert value is not None
-    pinned_files.publish_document(tmp_path, journal.SESSIONS_RELDIR, f"{deleting}.json", {**value, "deleting": True})
-    rows = {r["chat_key"]: r for r in journal.list_chats(tmp_path)}
-    assert rows[broken]["error"] == "chat_record_unreadable"
-    assert rows[deleting]["error"] == "chat_deleting"
-
-
-# 消すのは会話の履歴（1 ファイル、Issue #384）と記録。履歴を消した後に止まっても、記録は削除中のまま残る。
-@pytest.mark.parametrize("after", [1])
-def test_delete_retries_using_record_barrier_and_preserves_other_conversations(tmp_path, monkeypatch, after):
-    key, other = record(tmp_path), record(tmp_path)
-    save_turn(tmp_path, "husky", key, prompt="second", reply="answer")
-    real = chat_delete._unlink
-    count = 0
-
-    def crash(project, relative, name):
-        nonlocal count
-        real(project, relative, name)
-        count += 1
-        if count == after:
-            raise OSError("crash")
-
-    monkeypatch.setattr(chat_delete, "_unlink", crash)
-    with pytest.raises(OSError, match="crash"):
-        chat_delete.delete_chat(tmp_path, key)
-    partial = conversation_history.read_record(tmp_path, "husky", key)
-    assert partial is not None and partial["deleting"] is True
-    monkeypatch.setattr(chat_delete, "_unlink", real)
-    chat_delete.delete_chat(tmp_path, key)
-    assert [r["chat_key"] for r in journal.list_chats(tmp_path)] == [other]
-    assert not (tmp_path / ".doggies/chat/husky/delete-receipts").exists()
-
-
-def test_delete_refuses_active_process_and_unknown_record(tmp_path):
-    key = record(tmp_path)
-    with acquire_session_lock(tmp_path, key, dog="husky"), pytest.raises(SessionBusy):
-        chat_delete.delete_chat(tmp_path, key)
-    intact = conversation_history.read_record(tmp_path, "husky", key)
-    assert intact is not None and not intact.get("deleting")
-    with pytest.raises(ValueError, match="chat_record_missing"):
-        chat_delete.delete_chat(tmp_path, files.new_chat_key())
-
-
 def test_symlinked_record_and_turn_never_read_or_delete_outside_project(tmp_path):
     project = tmp_path / "project"
     project.mkdir()
     outside = tmp_path / "outside.json"
     outside.write_text('{"private":"secret"}')
-    key = record(project, turn=False)
+    key = record(project)
     path = project / journal.SESSIONS_RELDIR / f"{key}.json"
     path.unlink()
     make_symlink(path, outside)
-    assert journal.list_chats(project)[0]["error"] == "chat_record_unreadable"
-    with pytest.raises((OSError, ValueError, RuntimeError)):
-        chat_delete.delete_chat(project, key)
-    assert outside.read_text() == '{"private":"secret"}'
-
-
-def test_cli_list_and_delete_use_single_envelope(tmp_path):
-    key = record(tmp_path)
-    runner = CliRunner()
-    result = runner.invoke(cli, ["husky", "list-chats", "--json", "--", str(tmp_path)])
-    assert result.exit_code == 0, result.output
-    event = json.loads(result.output)
-    assert event["event"] == "chats_listed"
-    result = runner.invoke(cli, ["husky", "delete-chat", "--chat-key", key, "--json", "--", str(tmp_path)])
-    assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["event"] == "chat_deleted"
-    assert journal.list_chats(tmp_path) == []
+    assert _listed(project)[0]["error"] == "chat_record_unreadable"
+    # 削除はリンクだけを外し、リンク先は読まず消さない
+    _delete(project, key)
+    assert not path.is_symlink() and outside.read_text() == '{"private":"secret"}'
 
 
 def test_doctor_explains_delete_and_filters_desktop_content(tmp_path):
     from doggies.commands.husky.doctor import _desktop_chat_diagnostics, _inspect_records
 
-    assert (
-        _inspect_records(
-            [
-                {
-                    "event": "resource",
-                    "payload": {
-                        "reason": "chat_delete_completed",
-                        "turn_count": 2,
-                        "chat_key": "sk1-" + "a" * 32,
-                        "private": "not-public",
-                    },
-                }
-            ]
-        )[0]["turn_count"]
-        == 2
-    )
+    deleted = {"chat_key": "sk1-" + "a" * 32, "folders": ["plain", "extended"], "private": "not-public"}
+    assert _inspect_records([{"event": "chat_deleted", "payload": deleted}]) == [
+        {"event": "chat_deleted", "chat_key": deleted["chat_key"], "folders": ["plain", "extended"]}
+    ]
     # desktop は project を OS のパスの形で書く（Windows では C:\project）。
     project = Path("/project").absolute()
     runlog = project / ".doggies" / "logs" / "husky" / "20261023-224119-chat"
@@ -174,7 +87,7 @@ def _conversation_with_read_only_folders(tmp_path, monkeypatch):
     (sub / "a.txt").write_text("x", encoding="utf-8")
     for folder in (sub, conversation):
         os.chmod(folder, stat.S_IREAD)
-    monkeypatch.setattr(chat_delete.confinement, "conversation_session_tmp", lambda _cid: conversation)
+    monkeypatch.setattr(confinement, "conversation_session_tmp", lambda _cid, **_: conversation)
     return conversation
 
 
@@ -186,7 +99,7 @@ def test_delete_removes_read_only_conversation_folders(tmp_path, monkeypatch):
     conversation = _conversation_with_read_only_folders(tmp_path, monkeypatch)
     key = record(project)
 
-    chat_delete.delete_chat(project, key)
+    _delete(project, key)
 
     assert not conversation.exists()
-    assert journal.list_chats(project) == []
+    assert _listed(project) == []

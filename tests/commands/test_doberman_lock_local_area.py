@@ -18,6 +18,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+import click
 import pytest
 
 from doggies.commands import session_lock
@@ -89,15 +90,16 @@ def test_running_conversation_refuses_delete_but_not_another_conversation(tmp_pa
     """AC-1: 会話の処理中は、削除・会話用フォルダの片付け・doctor が同じ鍵を見て断り、別会話は始められる。"""
     project = _project(tmp_path)
     with acquire_session_lock(project, KEY, dog="doberman"):
-        with pytest.raises(SessionBusy):
-            conversations.delete(project, KEY)
+        with pytest.raises(click.ClickException) as refused:
+            conversations.run_delete(str(project), KEY, json_output=False)
+        assert isinstance(refused.value.__cause__, SessionBusy)
         with pytest.raises(SessionBusy):
             acquire_session_lock(project, KEY, dog="doberman")
         entries = [{"event": "chat_started", "payload": {"chat_key": KEY}}]
         assert doctor._chat_liveness(project, tmp_path / "run", entries)["result"] == "running"
         with acquire_session_lock(project, OTHER, dog="doberman"):
             pass
-    conversations.delete(project, KEY)
+    conversations.run_delete(str(project), KEY, json_output=False)
     assert _locks(project) == []
 
 

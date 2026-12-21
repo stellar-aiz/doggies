@@ -14,7 +14,7 @@ vi.mock("@/components/ai-agent/doberman-pane", () => ({ DobermanPane: () => <spa
 vi.mock("@/hooks/useDobermanChat", async (importOriginal) => ({ ...await importOriginal<typeof import("@/hooks/useDobermanChat")>(), useDobermanTabNotice: () => ({ count: 0, label: "" }) }))
 vi.mock("@/components/ai-agent/agent-avatar-image", () => ({ AgentAvatarImage: () => <span /> }))
 vi.mock("@/hooks/use-project-type", () => ({ useProjectType: () => null }))
-vi.mock("@/lib/chat-journal", () => ({ loadHuskyChats: () => Promise.resolve([]) }))
+vi.mock("@/lib/chat-journal", () => ({ loadChats: () => Promise.resolve([]) }))
 vi.mock("@/lib/project-files", () => ({ readProjectFile: vi.fn(), listMinutes: () => Promise.resolve([]), writeProjectFile: vi.fn() }))
 vi.mock("@/lib/routine-artifacts", () => ({ findInstructionCandidates: vi.fn() }))
 vi.mock("@/lib/app-log", () => ({ recordAppDiagnostic: vi.fn(), appendAppLog: () => Promise.resolve() }))

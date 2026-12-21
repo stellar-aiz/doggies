@@ -6,17 +6,17 @@ import { DobermanChatProvider } from '@/hooks/doberman-chat-provider'
 import { useDobermanChat, useDobermanTabNotice } from '@/hooks/useDobermanChat'
 import { DobermanPane } from './doberman-pane'
 import type { DobermanJob } from '@/lib/doberman-jobs'
-import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanContextStatus, DobermanSavedTurn } from '@/lib/doberman'
+import type { DobermanKeyContextSize, DobermanContextStatus } from '@/lib/doberman'
+import type { SavedChat, SavedTurn } from '@/lib/chat-journal'
 /** 整備欄の読み取り（`doberman context-proposal --status`、#237）に返す中身。unreviewed は古い答えの名残で、読み取りは運ばない。 */
 type PaneStatus = { unreviewed?: unknown[]; key_context?: DobermanKeyContextSize }
-// テストの保存済み会話は本文も持つ。一覧（list-chats）は本文を外し、本文は chat-turns で返す（#183）。
-type SavedConversation = Omit<DobermanConversation, 'started_at' | 'turn_count' | 'last_run_id'> & Partial<DobermanConversation> & { turns: DobermanSavedTurn[] }
-type TestHistory = Omit<DobermanHistory, 'conversations'> & { conversations: SavedConversation[] }
+// テストの保存済み会話は本文も持つ。一覧（list-chats）は本文を外し、本文は chat-turns で返す（#183、Issue #412）。
+type SavedConversation = Partial<SavedChat> & { chat_key: string; turns: SavedTurn[] }
 import type { FocusRequest } from '@/hooks/useWorkspaceFocus'
 import { importedPrompt } from '@/lib/chat-attachments'
 import { i18n } from '@/lib/i18n'
 import { useRegisterViewedWork } from '@/hooks/useCompletionNotifications'
-const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: { conversations: [], invalid: [] } as TestHistory, turnsCalls: [] as string[], turnsGate: undefined as Promise<void> | undefined, turnsError: undefined as Error | undefined, turnsIncomplete: undefined as string | undefined, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as PaneStatus, refreshTree: vi.fn(), patrol: null as null | { manual?: boolean; onClose: () => void }, due: false, statusCalls: 0, ledger: undefined as { waiting: DobermanContextStatus['waiting'] } | undefined, sniffGate: undefined as Promise<void> | undefined, listCalls: 0, listGate: undefined as Promise<void> | undefined, listError: undefined as Error | undefined, listProjects: [] as string[], dueReason: undefined as string | undefined }))
+const mock = vi.hoisted(() => ({ jobs: [] as DobermanJob[], history: [] as SavedConversation[], turnsCalls: [] as string[], turnsGate: undefined as Promise<void> | undefined, turnsError: undefined as Error | undefined, turnsIncomplete: undefined as string | undefined, invoke: vi.fn(), reply: vi.fn(), del: vi.fn(), project: '/project', status: { unreviewed: [] } as PaneStatus, refreshTree: vi.fn(), patrol: null as null | { manual?: boolean; onClose: () => void }, due: false, statusCalls: 0, ledger: undefined as { waiting: DobermanContextStatus['waiting'] } | undefined, sniffGate: undefined as Promise<void> | undefined, listCalls: 0, listGate: undefined as Promise<void> | undefined, listError: undefined as Error | undefined, listProjects: [] as string[], dueReason: undefined as string | undefined }))
 const focus = vi.hoisted(() => ({ request: null as FocusRequest | null, projectPath: null as string | null, contextCheck: vi.fn() }))
 vi.mock('@/hooks/useWorkspaceFocus', () => ({ useOptionalWorkspaceFocus: () => ({ focusRequest: focus.request, projectPath: focus.projectPath }) }))
 vi.mock('@/hooks/useCompletionNotifications', () => ({ useRegisterViewedWork: vi.fn() }))
@@ -47,7 +47,17 @@ vi.mock('@/lib/doberman', () => ({
     if (gate) await gate
     return { key_context: status.key_context as DobermanKeyContextSize, waiting: ledger?.waiting ?? null }
   },
-  runDobermanListChats: async ({ projectDir }: { projectDir: string }) => {
+  runDobermanGroomPlan: async () => ({ candidates: [], excluded: [], total_bytes: 0, failed_units: [], notice: '' }),
+  runDobermanGroomApply: async () => ({ deleted: [], kept: [], failed: [], freed_bytes: 0 }),
+  // 一括整備（自動・手動）。手動の入口は「今すぐ整備する」だけ（#236）。
+  runDobermanAutoPatrol: (options: { manual?: boolean; onClose: () => void }) => { mock.patrol = options; return { cancel: () => {} } },
+  runDobermanPatrolStopped: async () => true,
+}))
+// 保存済みの会話の一覧・本文・削除は両犬で共通の口を dog: 'doberman' で呼ぶ（Issue #412）。
+const doberman = vi.hoisted(() => (dog: string) => { if (dog !== 'doberman') throw new Error(`unexpected dog ${dog}`) })
+vi.mock('@/lib/chat-journal', () => ({
+  loadChats: async ({ projectDir, dog }: { projectDir: string; dog: string }) => {
+    doberman(dog)
     mock.listCalls++
     mock.listProjects.push(projectDir)
     const snapshot = structuredClone(mock.history)
@@ -57,14 +67,15 @@ vi.mock('@/lib/doberman', () => ({
     mock.listError = undefined
     if (gate) await gate
     if (error) throw error
-    return { ...snapshot, conversations: snapshot.conversations.map(({ turns, ...c }) => ({
-      // 年月の分類を問わないテストは当月に置く（分類を見るテストは started_at を明示する）。
-      started_at: new Date().toISOString(), turn_count: turns.length, last_run_id: turns.at(-1)?.run_id ?? '', ...c,
-    })) }
+    return snapshot.map(({ turns, ...c }): SavedChat => ({
+      // 年月の分類を問わないテストは当月に置く（分類を見るテストは updated_at を明示する）。
+      title: null, backend: null, error: null, updated_at: new Date().toISOString(), last_run_id: turns.at(-1)?.run_id ?? null, ...c,
+    }))
   },
-  runDobermanChatTurns: async ({ chatKey }: { chatKey: string }) => {
+  loadChatTurns: async ({ chatKey, dog }: { chatKey: string; dog: string }) => {
+    doberman(dog)
     mock.turnsCalls.push(chatKey)
-    const turns = structuredClone(mock.history.conversations.find(c => c.id === chatKey)?.turns ?? [])
+    const turns = structuredClone(mock.history.find(c => c.chat_key === chatKey)?.turns ?? [])
     const gate = mock.turnsGate
     const error = mock.turnsError
     // turnsIncomplete は、その会話の最新ターンを読めなかった（または所属が合わず外した）とみなす会話の鍵。
@@ -76,32 +87,27 @@ vi.mock('@/lib/doberman', () => ({
     if (error) throw error
     return incomplete ? { turns: turns.slice(0, -1), complete: false } : { turns, complete: true }
   },
-  deleteDobermanChat: (...args: unknown[]) => mock.del(...args),
-  runDobermanGroomPlan: async () => ({ candidates: [], excluded: [], total_bytes: 0, failed_units: [], notice: '' }),
-  runDobermanGroomApply: async () => ({ deleted: [], kept: [], failed: [], freed_bytes: 0 }),
-  // 一括整備（自動・手動）。手動の入口は「今すぐ整備する」だけ（#236）。
-  runDobermanAutoPatrol: (options: { manual?: boolean; onClose: () => void }) => { mock.patrol = options; return { cancel: () => {} } },
-  runDobermanPatrolStopped: async () => true,
 }))
+vi.mock('@/lib/chat-delete', () => ({ deleteChat: (options: { dog: string }) => { doberman(options.dog); return mock.del(options) } }))
 vi.mock('@/lib/project-settings', () => ({ getProjectSetting: async () => null }))
 const makeJob = (key = 'sk1-' + 'a'.repeat(32)): DobermanJob => ({
   jobId: `/project::${key}`, projectDir: '/project', chatKey: key, generation: 1, revision: 1,
   connection: 'ready', canSend: true, ended: false, turns: [], title: '会話A',
 })
-const savedTurn = (run_id: string, prompt: string, reply: string): DobermanSavedTurn => ({
+const savedTurn = (run_id: string, prompt: string, reply: string): SavedTurn => ({
   run_id, at: '2026-12-13T00:00:00Z', outcome: 'completed', prompt, reply, key_context_changed: false, memory_changed: false,
 })
-const saved = (id: string, title: string): SavedConversation => ({ id, chat_key: id, at: '2026-10-24', title, turns: [] })
+const saved = (id: string, title: string): SavedConversation => ({ chat_key: id, title, turns: [] })
 beforeEach(() => {
   window.HTMLElement.prototype.scrollIntoView = vi.fn()
   mock.reply.mockClear()
   mock.refreshTree.mockClear(); mock.patrol = null; mock.due = false
   tree.paths = []; tree.toggle.mockReset(); tree.clear.mockReset(); importAttachmentMock.mockReset()
   mock.del.mockReset().mockImplementation(async ({ chatKey }: { chatKey: string }) => {
-    mock.history.conversations = mock.history.conversations.filter(c => c.id !== chatKey)
+    mock.history = mock.history.filter(c => c.chat_key !== chatKey)
   })
   mock.ledger = undefined; mock.sniffGate = undefined; mock.statusCalls = 0; mock.listCalls = 0; mock.listGate = undefined; mock.listError = undefined; mock.listProjects = []; mock.dueReason = undefined; mock.turnsCalls = []; mock.turnsGate = undefined; mock.turnsError = undefined; mock.turnsIncomplete = undefined
-  mock.jobs = []; mock.history = { conversations: [], invalid: [] }; mock.project = '/project'; mock.status = { unreviewed: [] }; focus.request = null
+  mock.jobs = []; mock.history = []; mock.project = '/project'; mock.status = { unreviewed: [] }; focus.request = null
   // 案件に着いたときの判定（checkArrival）が件数を取る。タブの表示では数え直さない（#221）ので、既定で案件に着いておく。
   focus.projectPath = '/project'; focus.contextCheck.mockReset().mockResolvedValue({ status: 'none' })
   mock.invoke.mockReset().mockImplementation(async (command: string, args?: { request: { chatKey: string; turnKey: string; text: string } }) => {
@@ -220,8 +226,8 @@ it('#3435: home requests for another dog or project are not applied (AC-8)', asy
   }
 })
 it('#3435: entering a project from another one opens home even when a saved conversation was selected there (AC-2)', async () => {
-  mock.history.conversations.push({
-    id: 'sk1-saved', chat_key: 'sk1-saved', at: '2026-10-24', title: '保存済みの会話',
+  mock.history.push({
+    chat_key: 'sk1-saved', title: '保存済みの会話',
     turns: [{ run_id: 'r', at: '2026-10-24', outcome: 'completed', prompt: '前の依頼', reply: '前の回答', key_context_changed: false, memory_changed: false }],
   })
   const view = mount()
@@ -349,12 +355,13 @@ const gateStart = () => {
   })
   return () => release()
 }
-it('#188 AC-3: 一覧で再開できない会話は、本文を読め、理由を示し、送信ボタンでも Enter でも AI を起動しない', async () => {
-  mock.history.conversations.push({
-    id: 'sk1-old', chat_key: 'sk1-old', resumable: false, resume_reason: 'chat_record_missing', at: '2026-10-24', title: '記録の欠けた会話',
+it('#188 AC-3・Issue #412: 一覧で記録を読めなかった会話は、本文を読め、理由を示し、送信ボタンでも Enter でも AI を起動しない', async () => {
+  mock.history.push({
+    // 読めない会話は題名も日時も持たずに一覧の最後に来る（Issue #412）。
+    chat_key: 'sk1-old', title: null, error: 'chat_record_missing', updated_at: null,
     turns: [{ run_id: 'tk1-old', at: '2026-10-24T10:00:00+09:00', outcome: 'completed', prompt: '以前の依頼', reply: '以前の回答', key_context_changed: null, memory_changed: null }],
   })
-  mount(); fireEvent.click(await screen.findByRole('button', { name: '記録の欠けた会話' }))
+  mount(); fireEvent.click(await screen.findByRole('button', { name: '読み取りできない会話' }))
   expect(await screen.findByText('以前の回答')).toBeTruthy()
   expect(screen.getByText('以前の依頼')).toBeTruthy()
   expect(screen.getByText('この会話を再開できません: chat_record_missing', { exact: false })).toBeTruthy()
@@ -365,7 +372,7 @@ it('#188 AC-3: 一覧で再開できない会話は、本文を読め、理由�
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('続きの依頼')
 })
 it('#188 AC-1: 終了済みの会話は、選んで入力欄に下書きを書くだけでは AI を起動せず、手動の再開ボタンも無い', async () => {
-  mock.history.conversations.push({ ...saved('sk1-ok', '続ける会話'), resumable: true, backend: 'codex' })
+  mock.history.push({ ...saved('sk1-ok', '続ける会話'), backend: 'codex' })
   mount(); fireEvent.click(await screen.findByRole('button', { name: '続ける会話' }))
   await waitFor(() => expect(mock.turnsCalls).toEqual(['sk1-ok']))
   fireEvent.focus(screen.getByRole('textbox'))
@@ -375,7 +382,7 @@ it('#188 AC-1: 終了済みの会話は、選んで入力欄に下書きを書�
   expect(starts()).toHaveLength(0)
 })
 it('#188 AC-3: 一覧の後で再開情報が欠けたら、送信は理由を示して下書きを残し、新しい会話へは送らない', async () => {
-  mock.history.conversations.push({ ...saved('sk1-gone', '消えた記録'), resumable: true, backend: 'claude' })
+  mock.history.push({ ...saved('sk1-gone', '消えた記録'), backend: 'claude' })
   const original = mock.invoke.getMockImplementation()!
   mock.invoke.mockImplementation(async (command: string, args?: { request: { requireExisting?: boolean } }) => {
     if (command === 'start_doberman_chat' && args?.request.requireExisting) throw new Error('chat_record_missing')
@@ -409,7 +416,7 @@ it('#188・#189: 今回始めて閉じた会話は、一覧に載って本文が
   expect(starts()).toHaveLength(0)
   expect(screen.queryByRole('button', { name: 'この会話を再開' })).toBeNull()
   // 一覧に載ったら本文を読み、揃ってから設定の接続先で再開して一度だけ送る。
-  mock.history.conversations.push({ ...saved('sk1-new', '新しく始めた会話'), backend: 'codex', resumable: true, turns: [savedTurn('tk1-new', '依頼N', '回答N')] })
+  mock.history.push({ ...saved('sk1-new', '新しく始めた会話'), backend: 'codex', turns: [savedTurn('tk1-new', '依頼N', '回答N')] })
   expect(notice).toBeTruthy()
   await user.click(screen.getByRole('button', { name: '再試行' }))
   await waitFor(() => expect(mock.turnsCalls).toContain('sk1-new'))
@@ -440,7 +447,7 @@ it('#189 AC-6・#188: 一覧の取り直しに失敗したら、送信でも再�
   expect(sendButton().disabled).toBe(true)
   fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
   expect(starts()).toHaveLength(0)
-  mock.history.conversations.push({ ...saved('sk1-new', '新しく始めた会話'), backend: 'codex', resumable: true, turns: [savedTurn('tk1-new', '依頼N', '回答N')] })
+  mock.history.push({ ...saved('sk1-new', '新しく始めた会話'), backend: 'codex', turns: [savedTurn('tk1-new', '依頼N', '回答N')] })
   await user.click(within(alert).getByRole('button', { name: '再試行' }))
   await waitFor(() => expect(sendButton().disabled).toBe(false))
   expect(starts()).toHaveLength(0)
@@ -469,7 +476,7 @@ it('#189 AC-6・#188: 初回の一覧取得が終わる前・失敗した後も�
   await flush()
   expect(mock.listCalls).toBe(1)
   // 手で再試行して一覧に載り、本文の取得が終わってから送れる。
-  mock.history.conversations.push({ ...saved('sk1-new', '保存済みの会話'), backend: 'codex', resumable: true, turns: [savedTurn('tk1-new', '依頼N', '回答N')] })
+  mock.history.push({ ...saved('sk1-new', '保存済みの会話'), backend: 'codex', turns: [savedTurn('tk1-new', '依頼N', '回答N')] })
   let releaseTurns = () => {}
   mock.turnsGate = new Promise<void>(resolve => { releaseTurns = resolve })
   await user.click(within(alert).getByRole('button', { name: '再試行' }))
@@ -506,7 +513,7 @@ it('#189: 初回の一覧取得が失敗していても、保存したことの�
 it('#189・#188: 10 ターンの会話を送信で再開して 3 ターン足し、Rust が job を手放した後の送信による再開でも 13 ターンを保つ', async () => {
   const key = 'sk1-long'
   const old = Array.from({ length: 10 }, (_, i) => savedTurn(`tk1-old${i}`, `質問${i}`, `回答${i}`))
-  mock.history.conversations.push({ ...saved(key, '長い会話'), backend: 'claude', resumable: true, turns: old })
+  mock.history.push({ ...saved(key, '長い会話'), backend: 'claude', turns: old })
   const user = userEvent.setup()
   mount()
   await user.click(await screen.findByRole('button', { name: '長い会話' }))
@@ -520,7 +527,7 @@ it('#189・#188: 10 ターンの会話を送信で再開して 3 ターン足し
   const first = mock.jobs[0]
   first.turns = added; first.revision++
   await screen.findByText('追加の回答2')
-  mock.history.conversations[0].turns.push(...added.map(t => savedTurn(t.turnKey, t.prompt, t.text)))
+  mock.history[0].turns.push(...added.map(t => savedTurn(t.turnKey, t.prompt, t.text)))
   first.connection = 'closed'; first.canSend = false; first.revision++
   // Rust が終えた job を手放した後の再開は、過去のターンを持たない新しい世代になる。
   const original = mock.invoke.getMockImplementation()!
@@ -541,7 +548,7 @@ it('#189・#188: 10 ターンの会話を送信で再開して 3 ターン足し
   for (let i = 0; i < 3; i++) expect(screen.getAllByText(`追加の回答${i}`)).toHaveLength(1)
 })
 it('#188 AC-2: 保存済みの会話は、送信ボタンで同じ鍵と設定の接続先で再開して一度だけ送り、接続中は再起動しない', async () => {
-  mock.history.conversations.push({ ...saved('sk1-ok', '続ける会話'), resumable: true, backend: 'codex' })
+  mock.history.push({ ...saved('sk1-ok', '続ける会話'), backend: 'codex' })
   const finish = gateStart()
   mount(); fireEvent.click(await screen.findByRole('button', { name: '続ける会話' }))
   typeDraft('続き')
@@ -564,7 +571,7 @@ it('#188 AC-2: 保存済みの会話は、送信ボタンで同じ鍵と設定�
   expect(starts()).toHaveLength(1)
 })
 it('#188 AC-5: 再開中に停止すると、依頼は送らず下書きを残す', async () => {
-  mock.history.conversations.push({ ...saved('sk1-ok', '続ける会話'), resumable: true, backend: 'claude' })
+  mock.history.push({ ...saved('sk1-ok', '続ける会話'), backend: 'claude' })
   const finish = gateStart()
   mount(); fireEvent.click(await screen.findByRole('button', { name: '続ける会話' }))
   typeDraft('止める依頼')
@@ -579,9 +586,9 @@ it('#188 AC-5: 再開中に停止すると、依頼は送らず下書きを残�
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('止める依頼')
 })
 it('#188 AC-5: 再開中に別の会話へ切り替えても、依頼は元の会話にだけ一度送り、切替先の下書きと右ツリーの選択を消さない', async () => {
-  mock.history.conversations.push(
-    { ...saved('sk1-a', '会話A'), resumable: true, backend: 'claude' },
-    { ...saved('sk1-b', '会話B'), resumable: true, backend: 'claude' },
+  mock.history.push(
+    { ...saved('sk1-a', '会話A'), backend: 'claude' },
+    { ...saved('sk1-b', '会話B'), backend: 'claude' },
   )
   tree.paths = ['2_Data/a.md']
   const finish = gateStart()
@@ -641,8 +648,8 @@ it('keeps an unjournaled interrupted turn before the resumed saved reply', async
     { turnKey: 'resumed', prompt: '再開後の依頼', text: '再開後の回答', status: 'completed', startedAt: 2000, receivedAt: 0, sent: true, stopRequested: false },
   ]
   mock.jobs = [job]
-  mock.history.conversations.push({
-    id: job.chatKey, chat_key: job.chatKey, at: new Date(2000).toISOString(), title: '会話A',
+  mock.history.push({
+    chat_key: job.chatKey, title: '会話A',
     turns: [{ run_id: 'resumed', at: new Date(3000).toISOString(), outcome: 'completed', prompt: '再開後の依頼', reply: '再開後の回答', key_context_changed: false, memory_changed: false }],
   })
   mount()
@@ -662,7 +669,7 @@ it.each([
     { turnKey: 'failed', prompt: 'ok', text: '', status: 'failed', startedAt: 1000, receivedAt: 0, sent: true, stopRequested: false, result: { reason } },
   ]
   mock.jobs = [job]
-  mock.history.conversations.push({ id: job.chatKey, chat_key: job.chatKey, at: new Date(2000).toISOString(), title: '会話A', turns: [] })
+  mock.history.push({ chat_key: job.chatKey, title: '会話A', turns: [] })
   mount()
   fireEvent.click(await screen.findByRole('button', { name: '会話A' }))
   expect(await screen.findByText(note)).toBeTruthy()
@@ -674,7 +681,7 @@ const openDelete = async (user: ReturnType<typeof userEvent.setup>, title: strin
 }
 
 it('deletes a conversation only from the list menu after confirmation (#2721)', async () => {
-  mock.history.conversations.push(saved('sk1-a', '会話A'), saved('sk1-b', '会話B'))
+  mock.history.push(saved('sk1-a', '会話A'), saved('sk1-b', '会話B'))
   const user = userEvent.setup()
   mount(); await user.click(await screen.findByRole('button', { name: '会話A' }))
   expect(screen.queryByRole('button', { name: '会話を終了して削除' })).toBeNull()
@@ -693,7 +700,7 @@ it('deletes a conversation only from the list menu after confirmation (#2721)', 
 })
 
 it('keeps the conversation on screen when another one is deleted (#2721)', async () => {
-  mock.history.conversations.push(saved('sk1-a', '会話A'), saved('sk1-b', '会話B'))
+  mock.history.push(saved('sk1-a', '会話A'), saved('sk1-b', '会話B'))
   const user = userEvent.setup()
   mount(); await user.click(await screen.findByRole('button', { name: '会話B' }))
   await openDelete(user, '会話A')
@@ -703,7 +710,7 @@ it('keeps the conversation on screen when another one is deleted (#2721)', async
 })
 
 it('keeps the dialog open with an error when deletion fails (#2721)', async () => {
-  mock.history.conversations.push(saved('sk1-a', '会話A'))
+  mock.history.push(saved('sk1-a', '会話A'))
   mock.del.mockRejectedValue(new Error('locked'))
   const user = userEvent.setup()
   mount(); await openDelete(user, '会話A')
@@ -720,7 +727,7 @@ it('disables deletion while running (#2721)', async () => {
   expect(screen.getByText('実行中の会話は削除できません')).toBeTruthy()
 })
 it('#180 AC-2: 削除に成功しても一覧の全件は読み直さず、消した行だけを除く', async () => {
-  mock.history.conversations.push(saved('sk1-a', '会話A'), saved('sk1-b', '会話B'))
+  mock.history.push(saved('sk1-a', '会話A'), saved('sk1-b', '会話B'))
   const user = userEvent.setup()
   mount(); await user.click(await screen.findByRole('button', { name: '会話B' }))
   const calls = mock.listCalls
@@ -735,7 +742,7 @@ it('#180: 削除の前に始まった一覧の読み取りが後から届いて�
     const { refreshHistory } = useDobermanChat()
     return <button onClick={() => refreshHistory('/project')}>履歴を読取</button>
   }
-  mock.history.conversations.push(saved('sk1-a', '会話A'), saved('sk1-b', '会話B'))
+  mock.history.push(saved('sk1-a', '会話A'), saved('sk1-b', '会話B'))
   const user = userEvent.setup()
   render(<DobermanChatProvider><Refresh /><DobermanPane /></DobermanChatProvider>)
   await screen.findByRole('button', { name: '会話A' })
@@ -752,7 +759,7 @@ it('#180: 削除の前に始まった一覧の読み取りが後から届いて�
 })
 it('#180 AC-1・AC-7: 別の会話が終わっても一覧の全件は読み直さず、その会話の結果だけを反映し、開いている会話・下書き・返事待ちを残す', async () => {
   const tidyKey = 'sk1-tidy'
-  mock.history.conversations.push(saved('sk1-a', '開いている会話'), saved(tidyKey, 'キーコンテクストの整理'))
+  mock.history.push(saved('sk1-a', '開いている会話'), saved(tidyKey, 'キーコンテクストの整理'))
   mock.ledger = { waiting: [{ kind: 'tidy', chat_key: tidyKey, consent: 'reply' }] }
   const b = makeJob('sk1-b')
   b.title = '別の会話B'
@@ -830,7 +837,7 @@ it('会話中は固定の段を出さず、「戻る」でホームへ戻って�
   expect(await screen.findByRole('button', { name: '生成を停止' })).toBeTruthy()
 })
 it('保存済みの会話にも「戻る」を出す（#3384）', async () => {
-  mock.history.conversations.push(saved('sk1-old', '古い会話'))
+  mock.history.push(saved('sk1-old', '古い会話'))
   mount(); fireEvent.click(await screen.findByRole('button', { name: '古い会話' }))
   fireEvent.click(screen.getByRole('button', { name: '戻る' }))
   expect(await screen.findByRole('button', { name: 'カード 0_KeyContext/charter.md' })).toBeTruthy()
@@ -1204,30 +1211,34 @@ it('Issue #121: 返事待ちの依頼が無ければ、議事録が残ってい�
   expect(screen.queryByLabelText(/確認待ちの依頼/)).toBeNull()
 })
 
-// #183: 一覧は本文を持たず、開始の年月でまとめる。本文は選んだ会話だけ読み、読込済みなら再利用する。
+// #183: 一覧は本文を持たず、最後の発言の年月でまとめる（Issue #412）。本文は選んだ会話だけ読み、読込済みなら再利用する。
 describe('#183 一覧の年月まとめと本文の遅延読込', () => {
   // 年月の分類を固定するため、日付だけを 2026-06-15 に止める（タイマーは本物）。
   beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-06-15T12:00:00+09:00')) })
   afterEach(() => { vi.useRealTimers() })
-  const conversation = (id: string, title: string, startedAt: string, extra: Partial<DobermanSavedTurn> = {}): SavedConversation => ({
-    ...saved(id, title), started_at: startedAt, at: startedAt,
-    turns: [{ run_id: `${id}-r`, at: startedAt, outcome: 'completed', prompt: `${title}の依頼`, reply: `${title}の回答`, key_context_changed: false, memory_changed: false, ...extra }],
+  const conversation = (id: string, title: string, updatedAt: string, extra: Partial<SavedTurn> = {}): SavedConversation => ({
+    ...saved(id, title), updated_at: updatedAt,
+    turns: [{ run_id: `${id}-r`, at: updatedAt, outcome: 'completed', prompt: `${title}の依頼`, reply: `${title}の回答`, key_context_changed: false, memory_changed: false, ...extra }],
   })
   const groupButton = (label: string) => screen.getByRole('button', { name: new RegExp(`^${label}\\d+$`) })
 
-  it('AC-2: 当月だけを開き、過去月・前年は畳む。月越しの会話は開始月に一度だけ出し、開いても本文は読まない', async () => {
-    mock.history.conversations.push(
+  it('AC-2: 当月だけを開き、過去月・前年は畳む。月越しの会話は最後の発言の月に一度だけ出し、開いても本文は読まない', async () => {
+    // CLI は最後の発言の新しい順で返す。月越しの会話は 5 月に始まり 6 月に最後の発言がある。
+    const cross = conversation('sk1-cross', '月越しの会話', '2026-06-01T09:00:00+09:00')
+    cross.turns.unshift({ ...cross.turns[0], run_id: 'sk1-cross-first', at: '2026-05-31T23:00:00+09:00' })
+    mock.history.push(
       conversation('sk1-now', '今月の会話', '2026-06-03T10:00:00+09:00'),
-      { ...conversation('sk1-cross', '月越しの会話', '2026-05-31T23:00:00+09:00'), at: '2026-06-01T09:00:00+09:00' },
+      cross,
       conversation('sk1-april', '四月の会話', '2026-04-10T10:00:00+09:00'),
       conversation('sk1-last', '昨年の会話', '2025-11-02T10:00:00+09:00'),
     )
     mount()
     expect(await screen.findByRole('button', { name: '今月の会話' })).toBeTruthy()
-    for (const title of ['月越しの会話', '四月の会話', '昨年の会話']) expect(screen.queryByRole('button', { name: title })).toBeNull()
-    expect(groupButton('2026年5月').getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getAllByRole('button', { name: '月越しの会話' })).toHaveLength(1)
+    for (const title of ['四月の会話', '昨年の会話']) expect(screen.queryByRole('button', { name: title })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^2026年5月/ })).toBeNull()
+    expect(groupButton('2026年4月').getAttribute('aria-expanded')).toBe('false')
     expect(groupButton('2025年').getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(groupButton('2026年5月'))
     fireEvent.click(groupButton('2026年4月'))
     fireEvent.click(groupButton('2025年'))
     fireEvent.click(groupButton('2025年11月'))
@@ -1237,9 +1248,9 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     expect(mock.turnsCalls).toEqual([])
   })
 
-  it('AC-3: 過去月の返事待ちは畳んだ月の外に一度だけ出し、解けたら開始月へ戻る', async () => {
+  it('AC-3: 過去月の返事待ちは畳んだ月の外に一度だけ出し、解けたら最後の発言の月へ戻る', async () => {
     mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }] }
-    mock.history.conversations.push(conversation('sk1-tidy', '四月の整理', '2026-04-11T10:00:00+09:00'))
+    mock.history.push(conversation('sk1-tidy', '四月の整理', '2026-04-11T10:00:00+09:00'))
     mountWithTab()
     expect(await screen.findByRole('button', { name: '四月の整理 返事待ち' })).toBeTruthy()
     // 上に出ているので、四月のまとまりは無い（重ねて出さない）。
@@ -1252,7 +1263,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
 
   it('AC-3: 本文が揃うまで再開も送信もできず、揃った後の返信は送信で再開して送る', async () => {
     mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-tidy', consent: 'reply' }] }
-    mock.history.conversations.push({ ...conversation('sk1-tidy', '整理案', '2026-04-10T10:00:00+09:00'), resumable: true, backend: 'claude' })
+    mock.history.push({ ...conversation('sk1-tidy', '整理案', '2026-04-10T10:00:00+09:00'), backend: 'claude' })
     let release!: () => void
     mock.turnsGate = new Promise(resolve => { release = resolve })
     mount()
@@ -1269,7 +1280,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
   })
 
   it('AC-4: A→B→A は選んだ会話の本文だけを読み、読込済みは再利用する。失敗は再試行で読み直す', async () => {
-    mock.history.conversations.push(conversation('sk1-a', '会話A', '2026-06-02T10:00:00+09:00'), conversation('sk1-b', '会話B', '2026-06-03T10:00:00+09:00'), conversation('sk1-c', '会話C', '2026-06-04T10:00:00+09:00'))
+    mock.history.push(conversation('sk1-a', '会話A', '2026-06-02T10:00:00+09:00'), conversation('sk1-b', '会話B', '2026-06-03T10:00:00+09:00'), conversation('sk1-c', '会話C', '2026-06-04T10:00:00+09:00'))
     mount()
     fireEvent.click(await screen.findByRole('button', { name: '会話A' }))
     expect(await screen.findByText('会話Aの回答')).toBeTruthy()
@@ -1287,7 +1298,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
   })
 
   it('AC-4: 遅れて届いた本文は、その後に開いた別の会話に混ざらない', async () => {
-    mock.history.conversations.push(conversation('sk1-a', '会話A', '2026-06-02T10:00:00+09:00'), conversation('sk1-b', '会話B', '2026-06-03T10:00:00+09:00'))
+    mock.history.push(conversation('sk1-a', '会話A', '2026-06-02T10:00:00+09:00'), conversation('sk1-b', '会話B', '2026-06-03T10:00:00+09:00'))
     let release!: () => void
     mock.turnsGate = new Promise(resolve => { release = resolve })
     mount()
@@ -1305,7 +1316,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     const { refreshHistory } = useDobermanChat()
     return <button onClick={() => refreshHistory('/project')}>履歴を読取</button>
   }
-  const turnOf = (runId: string, at: string, reply: string): DobermanSavedTurn => ({
+  const turnOf = (runId: string, at: string, reply: string): SavedTurn => ({
     run_id: runId, at, outcome: 'completed', prompt: '依頼', reply, key_context_changed: false, memory_changed: false,
   })
   const trySend = (text: string) => {
@@ -1316,13 +1327,13 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
 
   it('レビュー 1: 一覧の更新後の読み直し中は、前回の本文が見えていても再開・送信しない。届いた後に送る', async () => {
     mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-p', consent: 'reply' }] }
-    mock.history.conversations.push({ ...saved('sk1-p', '整理案'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude',
+    mock.history.push({ ...saved('sk1-p', '整理案'), updated_at: '2026-06-02T10:00:00+09:00', backend: 'claude',
       turns: [turnOf('r1', '2026-06-02T10:00:00+09:00', '古い案')] })
     render(<DobermanChatProvider><Refresh /><DobermanPane /></DobermanChatProvider>)
     fireEvent.click(await screen.findByRole('button', { name: '整理案 返事待ち' }))
     expect(await screen.findByText('古い案')).toBeTruthy()
     // 再開前の読み直し中: 送信ボタンからもキーボードからも再開しない。
-    mock.history.conversations[0].turns.push(turnOf('r2', '2026-06-03T10:00:00+09:00', '新しい案'))
+    mock.history[0].turns.push(turnOf('r2', '2026-06-03T10:00:00+09:00', '新しい案'))
     let release!: () => void
     mock.turnsGate = new Promise(resolve => { release = resolve })
     fireEvent.click(screen.getByRole('button', { name: '履歴を読取' }))
@@ -1337,7 +1348,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     mock.jobs[0].turns[0].status = 'completed'; mock.jobs[0].revision++
     await screen.findByRole('button', { name: '送信' })
     // 再開後の読み直し中: 送信ボタンからもキーボードからも送らない。
-    mock.history.conversations[0].turns.push(turnOf('r3', '2026-06-04T10:00:00+09:00', '最新の案'))
+    mock.history[0].turns.push(turnOf('r3', '2026-06-04T10:00:00+09:00', '最新の案'))
     mock.turnsGate = new Promise(resolve => { release = resolve })
     fireEvent.click(screen.getByRole('button', { name: '履歴を読取' }))
     await waitFor(() => expect(mock.turnsCalls).toHaveLength(3))
@@ -1350,7 +1361,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
   })
 
   it('レビュー 2: 対象の最新ターンが欠けたら、読めた本文は見せつつ警告し、再試行で揃うまで再開しない', async () => {
-    mock.history.conversations.push({ ...saved('sk1-p', '会話P'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude',
+    mock.history.push({ ...saved('sk1-p', '会話P'), updated_at: '2026-06-02T10:00:00+09:00', backend: 'claude',
       turns: [turnOf('r1', '2026-06-02T10:00:00+09:00', '一つ目'), turnOf('r2', '2026-06-03T10:00:00+09:00', '二つ目')] })
     mock.turnsIncomplete = 'sk1-p'
     mount()
@@ -1370,9 +1381,9 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
   })
 
   it('レビュー 2: 別の会話の欠けは、開いている会話の再開を止めない', async () => {
-    mock.history.conversations.push(
-      { ...saved('sk1-a', '会話A'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude', turns: [turnOf('a1', '2026-06-02T10:00:00+09:00', 'Aの本文')] },
-      { ...saved('sk1-b', '会話B'), started_at: '2026-06-03T10:00:00+09:00', resumable: true, backend: 'claude', turns: [turnOf('b1', '2026-06-03T10:00:00+09:00', 'Bの本文')] },
+    mock.history.push(
+      { ...saved('sk1-a', '会話A'), updated_at: '2026-06-02T10:00:00+09:00', backend: 'claude', turns: [turnOf('a1', '2026-06-02T10:00:00+09:00', 'Aの本文')] },
+      { ...saved('sk1-b', '会話B'), updated_at: '2026-06-03T10:00:00+09:00', backend: 'claude', turns: [turnOf('b1', '2026-06-03T10:00:00+09:00', 'Bの本文')] },
     )
     mock.turnsIncomplete = 'sk1-b'
     mount()
@@ -1385,7 +1396,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
 
   it('#188 AC-4: 再開を待つ間に本文が読み直しに入ったら送らず、読み終えて押し直したときだけ送る', async () => {
     mock.ledger = { waiting: [{ kind: 'tidy', chat_key: 'sk1-p', consent: 'reply' }] }
-    mock.history.conversations.push({ ...saved('sk1-p', '整理案'), started_at: '2026-06-02T10:00:00+09:00', resumable: true, backend: 'claude',
+    mock.history.push({ ...saved('sk1-p', '整理案'), updated_at: '2026-06-02T10:00:00+09:00', backend: 'claude',
       turns: [turnOf('r1', '2026-06-02T10:00:00+09:00', '古い案')] })
     const finish = gateStart()
     render(<DobermanChatProvider><Refresh /><DobermanPane /></DobermanChatProvider>)
@@ -1395,7 +1406,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     fireEvent.click(screen.getByRole('button', { name: '送信' }))
     await waitFor(() => expect(mock.invoke.mock.calls.some(c => c[0] === 'start_doberman_chat')).toBe(true))
     // 再開を待つ間に一覧が更新され、本文の読み直しに入る。
-    mock.history.conversations[0].turns.push(turnOf('r2', '2026-06-03T10:00:00+09:00', '新しい案'))
+    mock.history[0].turns.push(turnOf('r2', '2026-06-03T10:00:00+09:00', '新しい案'))
     let release!: () => void
     mock.turnsGate = new Promise(resolve => { release = resolve })
     fireEvent.click(screen.getByRole('button', { name: '履歴を読取' }))
@@ -1411,7 +1422,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
   })
 
   it('AC-5: 削除の後に遅れて届いた本文で、消した会話は戻らない', async () => {
-    mock.history.conversations.push(conversation('sk1-a', '会話A', '2026-06-02T10:00:00+09:00'), conversation('sk1-b', '会話B', '2026-06-03T10:00:00+09:00'))
+    mock.history.push(conversation('sk1-a', '会話A', '2026-06-02T10:00:00+09:00'), conversation('sk1-b', '会話B', '2026-06-03T10:00:00+09:00'))
     let release!: () => void
     mock.turnsGate = new Promise(resolve => { release = resolve })
     const user = userEvent.setup()
@@ -1442,7 +1453,7 @@ const flush = () => act(async () => { await new Promise(resolve => setTimeout(re
 it('#189 AC-1・#221 AC-1: 最初の表示で 1 回だけ一覧を取り、タブを 3 往復しても取り直さない。空の一覧でも同じ。整備の件数は表示では数え直さない', async () => {
   for (const conversations of [[saved('sk1-a', '会話A')], []]) {
     cleanup(); mock.listCalls = 0; mock.statusCalls = 0
-    mock.history = { conversations, invalid: [] }
+    mock.history = conversations
     const view = mount()
     await waitFor(() => expect(mock.listCalls).toBe(1))
     await waitFor(() => expect(screen.queryByText('履歴を読み込み中…')).toBeNull())
@@ -1513,13 +1524,13 @@ it('#221 AC-3: 数えた案件 A は保持した字数を出し、まだ数え�
 })
 it('#189 AC-2: 取得中にタブを往復しても同じ案件の取得を重ねず、A→B→A でも案件ごとに 1 回で、遅れた結果は混ざらない', async () => {
   const release = holdList()
-  mock.history.conversations.push(saved('sk1-a', '会話A'))
+  mock.history.push(saved('sk1-a', '会話A'))
   const view = mount()
   await waitFor(() => expect(mock.listCalls).toBe(1))
   bounce(view, 3)
   expect(mock.listCalls).toBe(1)
   // 案件 A の取得が遅れている間に B へ移り、B の一覧（空）を受け取ってから A へ戻る。
-  mock.history = { conversations: [], invalid: [] }
+  mock.history = []
   mock.project = '/project-b'
   show(view, true)
   await waitFor(() => expect(mock.listProjects).toEqual(['/project', '/project-b']))
@@ -1547,7 +1558,7 @@ it('#189 AC-2: 再試行ボタンを続けて押しても、取得中は次の�
   await release()
 })
 it('#189 AC-3: 初回の取得に失敗したら再試行で一覧を出し、以後のタブ切替では取り直さない。失敗だけの案件は次の表示で取り直す', async () => {
-  mock.history.conversations.push(saved('sk1-a', '会話A'))
+  mock.history.push(saved('sk1-a', '会話A'))
   mock.listError = new Error('list failed')
   const user = userEvent.setup()
   const view = mount()
@@ -1575,7 +1586,7 @@ it('#189 AC-6: 一覧の取得後に始めて終えた会話を選ぶと一覧�
   const job = makeJob(key); job.title = '後から始めた会話'; job.connection = 'closed'; job.canSend = false
   job.turns = [{ turnKey: 'tk1-n', prompt: '質問N', text: '回答N', status: 'completed', startedAt: 1, receivedAt: 0, sent: true, stopRequested: false, result: { history_persisted: true } }]
   mock.jobs = [job]
-  mock.history.conversations.push({ ...saved(key, '後から始めた会話'), backend: 'claude', turns: [{ run_id: 'tk1-n', at: '2026-12-13T00:00:00Z', prompt: '質問N', reply: '回答N' } as DobermanSavedTurn] })
+  mock.history.push({ ...saved(key, '後から始めた会話'), backend: 'claude', turns: [{ run_id: 'tk1-n', at: '2026-12-13T00:00:00Z', prompt: '質問N', reply: '回答N' } as SavedTurn] })
   await screen.findByRole('button', { name: '後から始めた会話' })
   // 選ぶまでは取り直さない（タブ往復でも）。
   bounce(view)
@@ -1635,7 +1646,7 @@ describe('Issue #383 この会話から新しく始める', () => {
   }
 
   it('一覧では入力でき、送って止められたら案内を出し、キャンセルでは何も作らない', async () => {
-    mock.history.conversations.push(other())
+    mock.history.push(other())
     const user = userEvent.setup()
     mount(); await user.click(await screen.findByRole('button', { name: '別PCの会話' }))
     expect(await screen.findByText('前の回答')).toBeTruthy()
@@ -1652,9 +1663,9 @@ describe('Issue #383 この会話から新しく始める', () => {
   })
 
   it('確定すると 1 つだけ作ってその会話を開き、下書きを移す。送らない', async () => {
-    mock.history.conversations.push(other())
+    mock.history.push(other())
     forkMock.mockImplementation(async () => {
-      mock.history.conversations.push({ ...saved('sk1-new', '分岐した会話'), backend: 'claude', turns: [savedTurn('tk1-n', '前の質問', '引き継いだ回答')] })
+      mock.history.push({ ...saved('sk1-new', '分岐した会話'), backend: 'claude', turns: [savedTurn('tk1-n', '前の質問', '引き継いだ回答')] })
       return 'sk1-new'
     })
     const user = userEvent.setup()
@@ -1670,7 +1681,7 @@ describe('Issue #383 この会話から新しく始める', () => {
   })
 
   it('自分の会話はメニューからも新しく始められる', async () => {
-    mock.history.conversations.push({ ...saved('sk1-mine', '自分の会話'), backend: 'claude' })
+    mock.history.push({ ...saved('sk1-mine', '自分の会話'), backend: 'claude' })
     const user = userEvent.setup()
     mount(); await user.click(await screen.findByRole('button', { name: '自分の会話' }))
     await user.click(await screen.findByRole('button', { name: '自分の会話のメニュー' }))

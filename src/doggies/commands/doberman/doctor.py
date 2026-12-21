@@ -15,11 +15,15 @@ name_conflict では手修正と定義を本人に確認する。公開失敗時
 手順の不備は ``invalid_guide``、既存定義との衝突は ``name_conflict``。手順書だけ反映済みなら版を確認して再構築する。
 ``sniff``（``patrol --sniff``。改名前の ``status`` も同じに読む）は、失敗を含む run と時間を計測した直近の 1 件を読む。
 
-会話の履歴は 1 会話 1 JSONL（Issue #384）。会話の一覧（``list-chats``）は、改行済みの壊れた行がある会話を
-``journal_unreadable``（``file`` は会話の履歴のファイル名、``reason`` は ``history_unreadable``）で外す。1 会話の本文
-（``chat-turns``、#183）の ``chat_turns_read`` は返したターン数と、末尾に改行の無い断片（書き込みの中断）が無く欠けなく
-返せたか（``complete``）を出す。断片のある会話は開くときに ``history_rebuild_refused``（``history_tail_incomplete``）
-で止め、Provider を呼ばない。それでも保存に来たら ``journal_write_failed``（同じ理由）で追記しない。
+会話の履歴は 1 会話 1 JSONL（Issue #384）。会話の一覧・本文・削除は Husky と共有する（Issue #412）。
+一覧（``list-chats``）の ``chats_listed`` は出した会話の数と読めなかった数を出す。``chat_unreadable`` は
+履歴か記録を読めず ``error`` つきで出した会話で、``reason`` は ``history_unreadable`` か
+``chat_record_unreadable``、``kind`` は例外の型。1 会話の本文（``chat-turns``）の ``chat_turns_read`` は
+返したターン数と、末尾に改行の無い断片（書き込みの中断）が無く欠けなく返せたか（``complete``）を出す。
+削除（``delete-chat``）の ``chat_deleted`` は会話用フォルダを消したパスの形（``folders``）を出す。
+実行中の会話の削除は ``error``（``kind`` は ``SessionBusy``）。
+断片のある会話は開くときに ``history_rebuild_refused``（``history_tail_incomplete``）で止め、Provider を呼ばない。
+それでも保存に来たら ``journal_write_failed``（同じ理由）で追記しない。
 依頼本文・LLM の応答・メモリ本文・再開 token は出力へ複製しない。失敗理由は名前の形をした値だけを出す。
 議事録のファイル名はメモリ操作のパスと同じく長さ制限つきで出す。
 容量の整理（``groom``、#3203）は、消した・消さなかった候補の id と理由、合計サイズを出す。
@@ -285,13 +289,13 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     "ledger_write_failed": (("reason",), (), ("file",), True),
     # 会話記録（#2591）。
     "journal_write_failed": (("reason",), (), (), True),
-    "journal_listed": ((), ("turns", "conversations", "invalid"), (), False),
-    "journal_unreadable": (("reason",), (), ("file",), True),
-    "conversation_deleted": ((), (), (), False),
-    "conversation_delete_failed": (("reason",), (), (), True),
-    "journal_read_failed": (("reason",), (), (), True),
-    # 1 会話の本文の取得（#183）。complete は末尾の断片が無く、対象の会話を欠けなく返せたか。
-    "chat_turns_read": ((), ("turns",), (), False),
+    # 一覧・本文・削除（両犬で共通の ``saved_conversations``、Issue #412）。失敗は ``error``（kind・reason）。
+    "chats_listed": ((), ("conversations", "unreadable"), (), False),
+    "chat_unreadable": (("chat_key", "reason", "kind"), (), (), True),
+    # complete は末尾の断片が無く、対象の会話を欠けなく返せたか。
+    "chat_turns_read": (("chat_key",), ("turns",), (), False),
+    "chat_deleted": (("chat_key", "folders"), (), (), False),
+    "error": (("kind", "reason"), (), (), True),
     # 容量の整理（#3203）。パスはファイル名だけを写し、会議は session、犬の実行は dog と run で読む（#3227）。
     # 規則 5（#3364）の会話は dog と conversation で読み、path は会話用フォルダの名前（excluded は会話の記録の名前）。
     "groom_candidate": (
