@@ -70,7 +70,7 @@ export type DoggiesJournalChat = {
 }
 
 // husky chat-turns（#173）が返す 1 会話の保存済みターン（古い順）。
-// run_id は turn 完了時の RunLog run_id（titles/ と突き合わせる鍵。#1963 で additive に追加）。
+// run_id はそのターンの鍵（wire の turn_key と同じ値）。
 export type DoggiesJournalTurn = { run_id: string | null; at: string; prompt: string; reply: string; stopped?: boolean; stop_reason?: string;
   display_prompt?: string; attachments?: { id: string; rel_path: string; name: string; mime: string; bytes: number; missing?: boolean }[] }
 

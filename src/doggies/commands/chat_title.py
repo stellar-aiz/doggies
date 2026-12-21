@@ -11,7 +11,7 @@ desktop はそれを会話の一覧の行名と Agent 稼働一覧の補助表�
 
 題名の保存は呼ぶ犬が自分の会話の記録に行う（ここは保存しない）。
 
-犬名を持たない ``commands/`` 直下に置くのは、``edit_turn.py`` の共有ランナーと husky の両方が
+犬名を持たない ``commands/`` 直下に置くのは、``edit_turn.py`` の共有ランナーと husky・doberman の chat が
 呼ぶため（犬間 import はしない）。
 """
 
