@@ -15,7 +15,7 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
   待たずに ``--only`` で消せる。失敗した単位は ``groom_scan_failed`` と最後の ``groom_planned`` の ``failed_units`` に
   出し、ほかの単位の候補は出す
 
-## 規則（候補になるのはこの 5 つだけ）
+## 規則
 
 1. ``sessions/{ts}/onsite.wav``・``remote.wav`` — 同じ会議フォルダの ``audio.wav`` が WAV として読めて
    フレーム数が 0 より大きい（合成の途中で落ちた ``audio.wav`` はヘッダのフレーム数が 0 のまま残る）
@@ -26,6 +26,9 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
    会話用フォルダ（#3364）。id は ``r5:{種別}:{会話の鍵}:{パスの形}``、``path`` はフォルダの名前だけ。
    識別子に入るプロジェクトのパスは起動した経路で形が違う（desktop は拡張長の形）ので、1 つの会話に形ごとの
    フォルダがありうる。候補はフォルダごと（``conversation_folders.project_forms``）
+6. 旧4目次 — 全員の移行・同期と旧版利用終了を確認し、原本・全員の目録と一致したもの（#397）
+
+6. 旧4目次は全員の移行確認を明示し、生成内容・原本・全公開版が一致した場合だけ。選択後も再照合する。
 
 対象はプロジェクトの中だけで、プロジェクトの外（一時フォルダを含む）は扱わない。例外は規則 5 の会話用フォルダで、
 プロジェクトの会話の履歴から識別子を組み立てて引いたもの（``commands/conversation_folders``）に限る。フォルダ名から
@@ -96,7 +99,7 @@ from rich.console import Console
 
 from doggies.commands import conversation_folders, saved_conversations, session_lock
 from doggies.commands.conversation_history import history_keys, history_name, history_reldir
-from doggies.commands.doberman import event_handlers
+from doggies.commands.doberman import event_handlers, retired_pages
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files
 from doggies.commands.session_lock import pinned_directory
 from doggies.paths import LOGS_DIR, SESSIONS_DIR, is_reparse_point, is_reparse_stat, long_path
@@ -140,6 +143,10 @@ _REASONS = {
 }
 # 規則ごとの（理由, 消すと失うもの）。一覧の表示用で、RunLog には規則の番号と理由名だけを残す。
 _TEXT = {
+    retired_pages.RULE: (
+        "旧目次と目録が一致（削除にも --confirm-migrated が必要）",
+        "同期先全員の旧目次。タグ・個人の目録は残ります",
+    ),
     1: ("合成済みの録音（audio.wav）があります", "なし"),
     2: ("議事録ができています", "文字起こしをやり直すとき、最初からになります"),
     3: ("議事録ができて30日以上経っています", "録音からの議事録の作り直し（文字起こしからの作り直しは残ります）"),
@@ -200,11 +207,6 @@ class _SessionTmpUnavailable(GroomError):
         super().__init__("session_tmp_unavailable")
 
 
-# ---------------------------------------------------------------------------
-# パスと id
-# ---------------------------------------------------------------------------
-
-
 def _ident(rule: int, key: str, name: str) -> str:
     return f"r{rule}:{key}:{name}"
 
@@ -236,6 +238,8 @@ def _target(project: Path, ident: str) -> tuple[int | None, tuple[str, ...] | No
     合い、組み立て直すと同じ id になるものだけで、会議は日時として読める名前だけ。規則 5 は、いまある種別と
     このプロジェクトのパスの形だけ。
     """
+    if match := retired_pages.ID.fullmatch(ident):
+        return retired_pages.RULE, match.groups()
     if ident.startswith(f"r{_CONVERSATION_RULE}:"):
         match = _CONVERSATION_ID.fullmatch(ident)
         if (
@@ -271,11 +275,6 @@ def _size(path: Path) -> int:
     if not stat.S_ISDIR(info.st_mode) or is_reparse_stat(info):
         return info.st_size
     return sum(_size(child) for child in path.iterdir())
-
-
-# ---------------------------------------------------------------------------
-# 条件（候補の調査と適用の両方がここを通る）
-# ---------------------------------------------------------------------------
 
 
 def _archived_minutes(project: Path) -> Counter[str]:
@@ -401,11 +400,6 @@ def _session_busy(project: Path, ts: str) -> str | None:
         return "session_busy"
     except session_lock.SessionLockError:
         return "session_lock_unavailable"
-
-
-# ---------------------------------------------------------------------------
-# 候補の調査
-# ---------------------------------------------------------------------------
 
 
 def _candidate(project: Path, rule: int, key: str, name: str) -> dict:
@@ -595,7 +589,7 @@ def _inspect_conversation(project: Path, kind: str, chat: dict, existing: set[st
 def _scan_conversations(project: Path, now: datetime, log: _Recorder) -> tuple[list[dict], list[dict]]:
     """規則 5。日時の条件で外したもの・フォルダが無いものは数が多いので、種別ごとの件数で残す。
 
-    1 つの会話にパスの形（``conversation_folders.project_forms``）ごとのフォルダがありうるので、候補はフォルダごと。
+    1 つの会話に複数のフォルダがありうるので、候補はフォルダごと。
     """
     candidates: list[dict] = []
     excluded: list[dict] = []
@@ -689,6 +683,7 @@ def scan(
     *,
     log: RunLog,
     now: datetime | None = None,
+    confirmed: bool = False,
     on_scanned: Callable[[str, tuple[int, ...], list[dict]], None] | None = None,
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """候補と、外したもの（名前と理由）と、調べられなかった単位を返し、RunLog に残す。何も消さない。
@@ -751,17 +746,17 @@ def scan(
         )
         candidates += found
         excluded += skipped
+    pages, held = retired_pages.scan(project, confirmed)
+    candidates.extend(pages)
+    excluded.extend(held)
+    if pages and on_scanned:
+        on_scanned("indexes", (retired_pages.RULE,), pages)
     candidates.sort(key=lambda c: (c["rule"], c["path"]))
     for item in candidates:
         log.event_sync("groom_candidate", stage=_STAGE, **item, **_where(item))
     for item in excluded:
         log.event_sync("groom_excluded", stage=_STAGE, **item, **_where(item))
     return candidates, excluded, failed
-
-
-# ---------------------------------------------------------------------------
-# 適用
-# ---------------------------------------------------------------------------
 
 
 def _delete(project: Path, parent: Path, name: str, *, directory: bool) -> int:
@@ -868,14 +863,20 @@ class _RunRanks:
         return all(_live_run(root / run) for run in (*runs[:KEEP_NEWEST_RUNS], name))
 
 
-def _apply_one(project: Path, ident: str, now: datetime, ranks: _RunRanks) -> tuple[str, dict]:
+def _apply_one(project: Path, ident: str, now: datetime, ranks: _RunRanks, confirmed: bool) -> tuple[str, dict]:
     """1 つの id を確かめて消す。``("deleted" | "kept" | "failed", 記録)`` を返す。"""
     rule, target = _target(project, ident)
     entry: dict = {"id": ident} if rule is None else {"id": ident, "rule": rule}
     if rule is None or target is None:
         return "kept", {**entry, "reason": "path_not_allowed"}
+    if rule == retired_pages.RULE:
+        return retired_pages.inspect_page(project, target[0], confirmed, ident)
     if rule == _CONVERSATION_RULE:
         return _apply_conversation(project, entry, target, now)
+    return _apply_local(project, entry, rule, target, now, ranks)
+
+
+def _apply_local(project: Path, entry: dict, rule: int, target: tuple[str, ...], now: datetime, ranks: _RunRanks):
     key, name = target
     path = f"{_parent(rule, key).as_posix()}/{name}"
     try:
@@ -902,14 +903,16 @@ def _apply_one(project: Path, ident: str, now: datetime, ranks: _RunRanks) -> tu
     return "deleted", {**entry, "path": path, "size_bytes": size}
 
 
-def apply(project: Path, only: tuple[str, ...], *, log: RunLog, now: datetime | None = None) -> dict:
+def apply(
+    project: Path, only: tuple[str, ...], *, confirmed: bool = False, log: RunLog, now: datetime | None = None
+) -> dict:
     """選ばれた id だけを、形と条件を調べ直してから消す。同じ id は入力の順で 1 回。``only`` が空なら何も消さない。"""
     now = now or datetime.now()
     report: dict[str, list[dict]] = {"deleted": [], "kept": [], "failed": []}
     events = {"deleted": "groom_deleted", "kept": "groom_kept", "failed": "groom_delete_failed"}
     ranks = _RunRanks(project, (log.dog, log.run_id))
     for ident in dict.fromkeys(only):
-        outcome, record = _apply_one(project, ident, now, ranks)
+        outcome, record = _apply_one(project, ident, now, ranks, confirmed)
         report[outcome].append(record)
         # 会議・犬・実行の名前は RunLog にだけ足す（標準出力の envelope と同じ dict は変えない）。
         log.event_sync(
@@ -919,22 +922,12 @@ def apply(project: Path, only: tuple[str, ...], *, log: RunLog, now: datetime | 
     return {**report, "freed_bytes": freed_bytes, "logs_listed": ranks.listed}
 
 
-# ---------------------------------------------------------------------------
-# CLI の入口
-# ---------------------------------------------------------------------------
-
-
 def _emit(event: str, payload: dict, *, level: str = "info") -> None:
     event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope(event, payload, level=level))
 
 
-def _texts(item: dict) -> tuple[str, str]:
-    """候補の（理由, 消すと失うもの）。"""
-    return _TEXT[item["rule"]]
-
-
 def _with_text(item: dict) -> dict:
-    reason, loses = _texts(item)
+    reason, loses = _TEXT[item["rule"]]
     return {**item, "reason_text": reason, "loses": loses}
 
 
@@ -953,9 +946,9 @@ def _emit_scanned(unit: str, rules: tuple[int, ...], candidates: list[dict]) -> 
     _emit("groom_scanned", payload)
 
 
-def _run_scan(project: Path, log: RunLog, *, json_output: bool, progress: bool = False) -> int:
+def _run_scan(project: Path, log: RunLog, *, confirmed: bool, json_output: bool, progress: bool = False) -> int:
     candidates, excluded, failed = scan(
-        project, log=log, on_scanned=_emit_scanned if json_output and progress else None
+        project, log=log, confirmed=confirmed, on_scanned=_emit_scanned if json_output and progress else None
     )
     total = sum(item["size_bytes"] for item in candidates)
     # 最後の行の名前は今までどおり ``groom_planned``（一覧は保存しないが、desktop と doctor が読む名前）。
@@ -987,6 +980,7 @@ def _run_scan(project: Path, log: RunLog, *, json_output: bool, progress: bool =
         )
     else:
         _print_scanned(candidates, failed, total)
+        retired_pages.print_held(excluded)
     return int(bool(failed))
 
 
@@ -995,8 +989,9 @@ def _print_scanned(candidates: list[dict], failed: list[dict], total: int) -> No
     console = Console(highlight=False)
     console.print(f"消してよい候補: {len(candidates)} 件（合計 {_megabytes(total)}）")
     for item in candidates:
-        reason, loses = _texts(item)
-        console.print(f"- {item['id']}  {_megabytes(item['size_bytes'])}  {item['path']}")
+        reason, loses = _TEXT[item["rule"]]
+        size = f"{item['size_bytes']} バイト" if item["rule"] == retired_pages.RULE else _megabytes(item["size_bytes"])
+        console.print(f"- {item['id']}  {size}  {item['path']}")
         console.print(f"    理由: {reason} / 消すと失うもの: {loses}")
     for item in failed:
         console.print(f"[red]調べられなかった種類: {item['unit']}（{item['reason']}）[/]")
@@ -1004,8 +999,8 @@ def _print_scanned(candidates: list[dict], failed: list[dict], total: int) -> No
     console.print(NOTICE)
 
 
-def _run_apply(project: Path, only: tuple[str, ...], log: RunLog, *, json_output: bool) -> int:
-    report = apply(project, only, log=log)
+def _run_apply(project: Path, only: tuple[str, ...], log: RunLog, *, confirmed: bool, json_output: bool) -> int:
+    report = apply(project, only, log=log, confirmed=confirmed)
     logs_listed = report.pop("logs_listed")  # RunLog にだけ残す（標準出力の envelope の形は変えない）
     counts = {key: len(report[key]) for key in ("deleted", "kept", "failed")}
     log.event_sync(
@@ -1082,7 +1077,13 @@ def _read_selection(only: tuple[str, ...], log: RunLog) -> tuple[str, ...]:
 
 
 def run_groom(
-    dir: str, *, only: tuple[str, ...], only_stdin: bool = False, json_output: bool, progress: bool = False
+    dir: str,
+    *,
+    only: tuple[str, ...],
+    json_output: bool,
+    only_stdin: bool = False,
+    progress: bool = False,
+    confirmed: bool = False,
 ) -> int:
     """``progress``（``--json`` と併せる、#3607）なら、最後の結果の前に走査の単位が終わった順に ``groom_scanned``
     （``unit``・``rules``・その単位の候補・``total_bytes``）を 1 行ずつ出す。付けなければ出力は今までどおり。
@@ -1095,5 +1096,5 @@ def run_groom(
         if only_stdin:
             only = _read_selection(only, log)
         if only:
-            return _run_apply(project, only, log, json_output=json_output)
-        return _run_scan(project, log, json_output=json_output, progress=progress)
+            return _run_apply(project, only, log, confirmed=confirmed, json_output=json_output)
+        return _run_scan(project, log, confirmed=confirmed, json_output=json_output, progress=progress)

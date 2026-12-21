@@ -26,6 +26,7 @@ from pathlib import Path
 
 from openpyxl import Workbook
 from PIL import Image
+from uat_fixture_catalog import prepare_catalog
 from uat_fixture_paths import fixture_home, fresh_project
 
 
@@ -33,7 +34,6 @@ from doggies.commands.doberman import work_tags
 from doggies.commands import conversation_history
 from doggies.domain.doberman import tag as tag_rules
 from doggies.paths import user_config_dir
-from doggies.services.runlog import RunLog
 from doggies.domain.common.object_types import bundled_object_types
 from doggies.domain.common.tags import write_tag
 from doggies.utils.object_id import new_id
@@ -189,10 +189,7 @@ def _current_index(project: Path) -> None:
     """未整備が無いときの目次を、移動をせずに書く（``status`` の目次が ``current`` になる）。"""
     found = work_tags.scan(project)
     assert not found.pending, [unit.location for unit in found.pending]
-    with RunLog(cwd=project, dog="doberman", run_kind="uat-fixture") as log:
-        written = work_tags.regenerate_index(project, log)
-    if written.get("outcome") not in ("written", "unchanged"):  # 失敗は結果で返る
-        raise RuntimeError(f"fixture_index_not_written: {written.get('outcome')} {written.get('reason')}")
+    prepare_catalog(project)
 
 
 def seed(home: Path) -> Path:

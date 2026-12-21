@@ -108,7 +108,6 @@ def _seed_on_demand(home: Path, projects: list[dict]) -> str:
     for path, text in {
         "0_KeyContext/charter.md": "# 相談受付の改善",
         "0_KeyContext/stakeholders.md": "# 関係者",
-        ".doggies/index/work/ALL_INDEX.md": "# 作業の目次",
         ".doggies/memories/report.md": "---\ndescription: 週次報告の形式\n---\n結論から報告する。",
     }.items():
         (project / path).parent.mkdir(parents=True, exist_ok=True)
