@@ -419,11 +419,13 @@ def published_digest(image: bytes | None, owner: str) -> str | None:
 
 
 @contextmanager
-def object_reader(image: bytes | None, owner: str, observed: str | None) -> Iterator[sql.Connection]:
+def object_reader(
+    image: bytes | None, owner: str, observed: str | None, *, check: bool = False
+) -> Iterator[sql.Connection]:
     """固定の検索用。確認できた巡回と異なる版は空結果にしない。"""
     if image is None:
         raise Refused("absent")
-    with _connection(image, owner, check=False) as (db, _, _schema):
+    with _connection(image, owner, check=check) as (db, _, _schema):
         db.execute("PRAGMA query_only=ON")
         if not _has_objects(db):
             raise Refused("missing_table")

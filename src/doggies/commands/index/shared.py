@@ -53,15 +53,19 @@ def read_status(project: Path, image: bytes, owner: str, *, remote: bool, observ
     return result
 
 
-def _observed_reader(image: bytes | None, owner: str, observation: dict):
+def _observed_reader(image: bytes | None, owner: str, observation: dict, *, check: bool = False):
     if observation and not observation.get("ready"):
         raise Refused("unconfirmed_source")
-    return database.object_reader(image, owner, observation.get("object_digest"))
+    return database.object_reader(image, owner, observation.get("object_digest"), check=check)
 
 
-def object_reader(project: Path):
-    owner = files.owner_name()
-    return _observed_reader(files.published(project, owner), owner, freshness.load(project))
+def object_reader(project: Path, *, owner: str | None = None, check: bool = False):
+    """巡回記録は本人の版にだけ適用し、整合性検査も同じ公開版で行う。"""
+    current = files.owner_name()
+    if owner is None:
+        owner = current
+    observation = freshness.load(project) if owner == current else {}
+    return _observed_reader(files.published(project, owner), owner, observation, check=check)
 
 
 def listing(project: Path, owner: str) -> dict:

@@ -5,11 +5,12 @@ import os
 import re
 from pathlib import Path
 
+from rich.console import Console
+
 from doggies.commands import pinned_files
 from doggies.commands.doberman import object_catalog
 from doggies.commands.index import database, files, shared
 from doggies.commands.session_lock import pinned_directory
-from rich.console import Console
 from doggies.domain.doberman import index_page
 
 RULE = 6
@@ -25,17 +26,11 @@ def _verified(project: Path, kind: str, data: bytes) -> None:
     rows = [index_page.Row(path, values) for _, path, values in tags]
     if index_page.legacy_bytes(kind, rows) != data:
         raise database.Refused("edited_or_stale")
-    with shared.object_reader(project):
-        pass
     owners = files.owners(project)
     if files.owner_name() not in owners:
         raise database.Refused("migration_unconfirmed")
     for owner in owners:
-        image = files.published(project, owner)
-        if image is None:
-            raise database.Refused("migration_unconfirmed")
-        database.read(image, owner, "check")
-        with database.object_reader(image, owner, None) as db:
+        with shared.object_reader(project, owner=owner, check=True) as db:
             if not files.matches_objects(db, kind, tags):
                 raise database.Refused("migration_unconfirmed")
     if owners != files.owners(project):

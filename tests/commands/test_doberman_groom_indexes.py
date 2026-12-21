@@ -101,3 +101,24 @@ def test_links(tmp_path, pages, link):
     assert not groom(tmp_path, key)["deleted"]
     assert page.exists() and other.exists()
     assert len(groom(tmp_path)["candidates"]) == 3
+
+
+def test_one_snapshot_per_owner(tmp_path, pages, monkeypatch):
+    from doggies.commands.index import freshness
+
+    run(tmp_path, "patrol", "--index")
+    with monkeypatch.context() as m:
+        m.setattr(files, "owner_name", lambda: "two@local")
+        run(tmp_path, "patrol", "--index")
+    published = files.published
+    calls = []
+
+    def snapshot(project, owner):
+        calls.append(owner)
+        return published(project, owner)
+
+    monkeypatch.setattr(files, "published", snapshot)
+    assert retired_pages.inspect_page(tmp_path, "work", True)[0] == "candidate"
+    assert sorted(calls) == ["one@local", "two@local"]
+    monkeypatch.setattr(freshness, "load", lambda _: {"ready": True, "object_digest": "old"})
+    assert retired_pages.inspect_page(tmp_path, "work", True)[1]["reason"] == "unconfirmed_source"
