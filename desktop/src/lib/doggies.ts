@@ -71,8 +71,9 @@ export type DoggiesJournalChat = {
 
 // husky chat-turns（#173）が返す 1 会話の保存済みターン（古い順）。
 // run_id はそのターンの鍵（wire の turn_key と同じ値）。
-export type DoggiesJournalTurn = { run_id: string | null; at: string; prompt: string; reply: string; stopped?: boolean; stop_reason?: string;
-  display_prompt?: string; attachments?: { id: string; rel_path: string; name: string; mime: string; bytes: number; missing?: boolean }[] }
+// 保存済みの 1 ターン（Issue #412）。表示文と添付は保存した依頼文から読むときに導いたもの。
+export type DoggiesJournalTurn = { run_id: string; at: string; outcome: "completed" | "stopped" | "failed"; prompt: string; reply: string;
+  stop_reason?: string; display_prompt?: string; attachments?: { rel_path: string; missing: boolean }[] }
 
 
 

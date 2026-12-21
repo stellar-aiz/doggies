@@ -40,7 +40,7 @@ const pastMonth = month === 1 ? { year: year - 1, month: 12 } : { year, month: m
 const at = (y: number, m: number, day = 1) => `${y}-${pad(m)}-${pad(day)}T09:00:00`
 const row = (chat_key: string, title: string, started_at: string, turn_count = 1): JournalChat =>
   ({ chat_key, title, started_at, turn_count, backend: null, error: null })
-const turn = (key: string, text: string): JournalTurn => ({ run_id: `tk1-${key}`, at: "x", prompt: text, reply: `${key}の回答` })
+const turn = (key: string, text: string): JournalTurn => ({ run_id: `tk1-${key}`, at: "x", outcome: "completed", prompt: text, reply: `${key}の回答` })
 
 beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
 beforeEach(() => {
@@ -163,5 +163,22 @@ describe("Issue #173 本文の取得", () => {
     await act(async () => finish([turn("a", "削除した会話の質問")]))
     expect(screen.queryByRole("button", { name: "今月の会話" })).toBeNull()
     expect(screen.queryByText("削除した会話の質問")).toBeNull()
+  })
+})
+
+describe("Issue #412 保存済みのターンの終わり方", () => {
+  it("停止は途中の回答と停止の表示で、失敗は途中の応答を回答として出さない", async () => {
+    io.turns.mockResolvedValue([
+      { ...turn("a", "止めた依頼"), outcome: "stopped", reply: "止める前の回答" },
+      { ...turn("b", "上限の依頼"), outcome: "stopped", reply: "上限前の回答", stop_reason: "max_turns" },
+      { ...turn("c", "失敗した依頼"), outcome: "failed", reply: "失敗前の断片" },
+    ])
+    const { user } = await open()
+    await user.click(screen.getByRole("button", { name: "今月の会話" }))
+    expect(await screen.findByText("止める前の回答")).toBeTruthy()
+    expect(screen.getByText("停止しました。途中の回答を保持しています。")).toBeTruthy()
+    expect(screen.getByText("実行回数の上限に達したため停止しました。")).toBeTruthy()
+    expect(screen.getByText("失敗した依頼")).toBeTruthy()
+    expect(screen.queryByText("失敗前の断片")).toBeNull()
   })
 })

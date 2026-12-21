@@ -48,7 +48,6 @@ from uat_fixture_data_index import write_tags
 from uat_fixture_paths import fixture_home, fresh_project
 
 from doggies.commands.doberman.patrol import run_patrol
-from doggies.commands.husky.journal import write_turn
 from doggies.paths import user_config_dir
 
 WORK = "20260101_sniff-work"
@@ -203,15 +202,14 @@ def seed(home: Path) -> Path:
         DATA_LIST_CHAT,
         {"title": "データの棚卸し", "backend": "claude", "session_id": None, "client_id": None},
     )
-    write_turn(
-        one,
-        chat_key=DATA_LIST_CHAT,
-        run_id="tk1-" + f"{3250:032x}",
-        prompt="/data-list",
-        reply="2_Data/INDEX.md を更新しました（以前の版の data-list スキルの応答）。",
-        session_id=None,
-        resume_session_id=None,
-    )
+    row = {
+        "run_id": "tk1-" + f"{3250:032x}",
+        "at": conversation_history.now(),
+        "outcome": "completed",
+        "prompt": "/data-list",
+        "reply": "2_Data/INDEX.md を更新しました（以前の版の data-list スキルの応答）。",
+    }
+    conversation_history.append_turn(one, "husky", DATA_LIST_CHAT, row)
 
     rejected = _project(home, DATA_REJECTED, "Sniff rows: rejected data definition")
     _write(rejected / "1_Communication/Minutes" / f"{last_month:%Y%m}05_1000_定例.md", MINUTES)

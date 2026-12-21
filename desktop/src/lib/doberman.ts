@@ -248,18 +248,16 @@ export function runDobermanPatrolStopped(options: { repoRoot: string; projectDir
   )
 }
 
+/** 保存済みの 1 ターン（両犬で同じ行の項目と、Doberman の基本文脈・共有メモリの変化。Issue #412）。 */
 export type DobermanSavedTurn = {
-  chat_key?: string | null
-  outcome?: string | null
   run_id: string
   at: string
-  author: string | null
-  session_id: string | null
-  resume_session_id: string | null
+  /** 完了・停止（途中まで）・失敗（途中までの応答を残す）。 */
+  outcome: 'completed' | 'stopped' | 'failed'
   prompt: string
   reply: string
-  key_context_changed: boolean | null
-  memory_changed: boolean | null
+  key_context_changed?: boolean | null
+  memory_changed?: boolean | null
 }
 
 export type DobermanConversation = {
@@ -272,7 +270,6 @@ export type DobermanConversation = {
   started_at: string
   /** 最終ターンの記録日時。 */
   at: string
-  author: string | null
   title: string
   /** 保存済みのターン数と最後のターン。本文は含まない。読込済みの本文が古いかの判定に使う（#183）。 */
   turn_count: number

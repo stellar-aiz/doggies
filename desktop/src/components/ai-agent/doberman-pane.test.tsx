@@ -89,9 +89,9 @@ const makeJob = (key = 'sk1-' + 'a'.repeat(32)): DobermanJob => ({
   connection: 'ready', canSend: true, ended: false, turns: [], title: '会話A',
 })
 const savedTurn = (run_id: string, prompt: string, reply: string): DobermanSavedTurn => ({
-  run_id, at: '2026-12-13T00:00:00Z', author: null, session_id: null, resume_session_id: null, prompt, reply, key_context_changed: false, memory_changed: false,
+  run_id, at: '2026-12-13T00:00:00Z', outcome: 'completed', prompt, reply, key_context_changed: false, memory_changed: false,
 })
-const saved = (id: string, title: string): SavedConversation => ({ id, chat_key: id, at: '2026-10-24', author: null, title, turns: [] })
+const saved = (id: string, title: string): SavedConversation => ({ id, chat_key: id, at: '2026-10-24', title, turns: [] })
 beforeEach(() => {
   window.HTMLElement.prototype.scrollIntoView = vi.fn()
   mock.reply.mockClear()
@@ -221,8 +221,8 @@ it('#3435: home requests for another dog or project are not applied (AC-8)', asy
 })
 it('#3435: entering a project from another one opens home even when a saved conversation was selected there (AC-2)', async () => {
   mock.history.conversations.push({
-    id: 'sk1-saved', chat_key: 'sk1-saved', at: '2026-10-24', author: null, title: '保存済みの会話',
-    turns: [{ run_id: 'r', at: '2026-10-24', author: null, session_id: null, resume_session_id: null, prompt: '前の依頼', reply: '前の回答', key_context_changed: false, memory_changed: false }],
+    id: 'sk1-saved', chat_key: 'sk1-saved', at: '2026-10-24', title: '保存済みの会話',
+    turns: [{ run_id: 'r', at: '2026-10-24', outcome: 'completed', prompt: '前の依頼', reply: '前の回答', key_context_changed: false, memory_changed: false }],
   })
   const view = mount()
   fireEvent.click(await screen.findByRole('button', { name: '保存済みの会話' }))
@@ -351,8 +351,8 @@ const gateStart = () => {
 }
 it('#188 AC-3: 一覧で再開できない会話は、本文を読め、理由を示し、送信ボタンでも Enter でも AI を起動しない', async () => {
   mock.history.conversations.push({
-    id: 'sk1-old', chat_key: 'sk1-old', resumable: false, resume_reason: 'chat_record_missing', at: '2026-10-24', author: null, title: '記録の欠けた会話',
-    turns: [{ run_id: 'tk1-old', at: '2026-10-24T10:00:00+09:00', author: null, session_id: null, resume_session_id: null, prompt: '以前の依頼', reply: '以前の回答', key_context_changed: null, memory_changed: null }],
+    id: 'sk1-old', chat_key: 'sk1-old', resumable: false, resume_reason: 'chat_record_missing', at: '2026-10-24', title: '記録の欠けた会話',
+    turns: [{ run_id: 'tk1-old', at: '2026-10-24T10:00:00+09:00', outcome: 'completed', prompt: '以前の依頼', reply: '以前の回答', key_context_changed: null, memory_changed: null }],
   })
   mount(); fireEvent.click(await screen.findByRole('button', { name: '記録の欠けた会話' }))
   expect(await screen.findByText('以前の回答')).toBeTruthy()
@@ -642,8 +642,8 @@ it('keeps an unjournaled interrupted turn before the resumed saved reply', async
   ]
   mock.jobs = [job]
   mock.history.conversations.push({
-    id: job.chatKey, chat_key: job.chatKey, at: new Date(2000).toISOString(), author: null, title: '会話A',
-    turns: [{ run_id: 'resumed', at: new Date(3000).toISOString(), author: null, session_id: null, resume_session_id: null, prompt: '再開後の依頼', reply: '再開後の回答', key_context_changed: false, memory_changed: false }],
+    id: job.chatKey, chat_key: job.chatKey, at: new Date(2000).toISOString(), title: '会話A',
+    turns: [{ run_id: 'resumed', at: new Date(3000).toISOString(), outcome: 'completed', prompt: '再開後の依頼', reply: '再開後の回答', key_context_changed: false, memory_changed: false }],
   })
   mount()
   fireEvent.click(await screen.findByRole('button', { name: '会話A' }))
@@ -662,7 +662,7 @@ it.each([
     { turnKey: 'failed', prompt: 'ok', text: '', status: 'failed', startedAt: 1000, receivedAt: 0, sent: true, stopRequested: false, result: { reason } },
   ]
   mock.jobs = [job]
-  mock.history.conversations.push({ id: job.chatKey, chat_key: job.chatKey, at: new Date(2000).toISOString(), author: null, title: '会話A', turns: [] })
+  mock.history.conversations.push({ id: job.chatKey, chat_key: job.chatKey, at: new Date(2000).toISOString(), title: '会話A', turns: [] })
   mount()
   fireEvent.click(await screen.findByRole('button', { name: '会話A' }))
   expect(await screen.findByText(note)).toBeTruthy()
@@ -1211,7 +1211,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
   afterEach(() => { vi.useRealTimers() })
   const conversation = (id: string, title: string, startedAt: string, extra: Partial<DobermanSavedTurn> = {}): SavedConversation => ({
     ...saved(id, title), started_at: startedAt, at: startedAt,
-    turns: [{ run_id: `${id}-r`, at: startedAt, author: null, session_id: null, resume_session_id: null, prompt: `${title}の依頼`, reply: `${title}の回答`, key_context_changed: false, memory_changed: false, ...extra }],
+    turns: [{ run_id: `${id}-r`, at: startedAt, outcome: 'completed', prompt: `${title}の依頼`, reply: `${title}の回答`, key_context_changed: false, memory_changed: false, ...extra }],
   })
   const groupButton = (label: string) => screen.getByRole('button', { name: new RegExp(`^${label}\\d+$`) })
 
@@ -1306,7 +1306,7 @@ describe('#183 一覧の年月まとめと本文の遅延読込', () => {
     return <button onClick={() => refreshHistory('/project')}>履歴を読取</button>
   }
   const turnOf = (runId: string, at: string, reply: string): DobermanSavedTurn => ({
-    run_id: runId, at, author: null, session_id: null, resume_session_id: null, prompt: '依頼', reply, key_context_changed: false, memory_changed: false,
+    run_id: runId, at, outcome: 'completed', prompt: '依頼', reply, key_context_changed: false, memory_changed: false,
   })
   const trySend = (text: string) => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: text } })

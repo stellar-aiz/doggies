@@ -294,6 +294,9 @@ _CHAT_EVENTS = {
     "turn_rejected": ("turn_key", "reason", "stop_result"),
     "command_rejected": ("reason",),
     "metadata_write_failed": ("turn_key", "reason", "kind"),
+    # ターンを履歴に保存できなかった（Issue #412）。``reason`` が history_tail_incomplete なら、末尾の断片
+    # （書き込みの中断）のため追記しなかった。
+    "journal_write_failed": ("turn_key", "reason", "kind"),
     "provider_session_identified": (),
     "shutdown_escalated": ("reason",),
     "shutdown_forced": ("reason",),
@@ -393,11 +396,6 @@ _RECORD_DIAGNOSTICS = frozenset(
         "chat_record_invalid_name",
         # 会話の履歴（1 会話 1 JSONL、Issue #384）に改行済みの壊れた行があり、その会話を読めなかった。
         "history_unreadable",
-        # 履歴の末尾に改行の無い断片（書き込みの中断）があり、除いて読んだ。``turn_count`` は読めた行の数。
-        "chat_history_tail_incomplete",
-        # ターンを履歴に保存できなかった。``failure_reason`` が history_tail_incomplete なら、末尾の断片のため
-        # 追記しなかった。
-        "chat_turn_write_failed",
         "chat_delete_started",
         "chat_delete_history",
         "chat_delete_provider",
@@ -413,8 +411,7 @@ def _inspect_records(records: list[dict]) -> list[dict]:
         payload = record.get("payload", {})
         if record.get("event") == "resource" and payload.get("reason") in _RECORD_DIAGNOSTICS:
             steps.append(
-                _names(payload, ("reason", "chat_key", "turn_key", "error_type", "failure_reason"))
-                | _numbers(payload, ("turn_count",))
+                _names(payload, ("reason", "chat_key", "turn_key", "error_type")) | _numbers(payload, ("turn_count",))
             )
         elif record.get("event") == "error" and record.get("stage") in {"delete-chat", "chat-turns", "fork-chat"}:
             steps.append(_names(payload, ("reason", "kind")))

@@ -168,8 +168,7 @@ def test_failed_memory_operation_counts_as_failure_on_completed_run(tmp_path):
 
 
 def test_journal_outcome_is_shown_per_run(tmp_path):
-    """#2591 AC-9: 会話記録の成否が run ごとに出る。"""
-    _run(tmp_path, "reframe", events=[("journal_written", {"file": "20261020-100000-reframe.md"})])
+    """#2591 AC-9: 会話記録を書けなかったことが run ごとに出る（書けたことは turn_completed の history_persisted）。"""
     _run(tmp_path, "reframe", events=[("journal_write_failed", {"reason": "PermissionError"})])
     code, runs = _doctor(tmp_path)
     assert code == 1
@@ -179,7 +178,6 @@ def test_journal_outcome_is_shown_per_run(tmp_path):
         [{"event": "journal_write_failed", "reason": "PermissionError"}],
         ["journal_write_failed"],
     ) in by_kind
-    assert ("reframe", [{"event": "journal_written", "file": "20261020-100000-reframe.md"}], []) in by_kind
 
 
 def test_response_stream_diagnostics_distinguish_auxiliary_and_failure_without_body(tmp_path):

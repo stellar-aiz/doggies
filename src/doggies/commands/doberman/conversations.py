@@ -5,7 +5,7 @@ metadata last, so partial failures can be retried. Business files, minutes ledge
 RunLog and persistent lock entries are never deletion targets.
 
 分岐（Issue #383）の入口 :func:`run_fork` も、削除と同じく会話を開く経路の外の操作としてここに置く。
-手順と記録の読み書きは両犬で共通の ``conversation_history.fork`` が持ち、ここは Doberman の履歴の読み書きを渡す。
+手順と記録・履歴の読み書きは両犬で共通の ``conversation_history.fork`` が持つ。
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import click
 
 from doggies.commands import pinned_files
 from doggies.commands import conversation_history
-from doggies.commands.doberman import context_proposals, event_handlers, journal
+from doggies.commands.doberman import context_proposals, event_handlers
 from doggies.commands.session_lock import acquire_session_lock, pinned_directory, validate_session_key
 from doggies.services.runlog import RunLog
 
@@ -38,7 +38,12 @@ def delete(project: Path, key: str) -> None:
     validate_session_key(key)
     with acquire_session_lock(project, key, dog="doberman"):
         # 履歴は会話ごとの 1 ファイル（Issue #384）。読めない・途中で切れた履歴でも消せるよう、中身は読まない。
-        _unlink(project, journal.HISTORY_RELDIR, journal.history_name(key), check=journal.check_history_name)
+        _unlink(
+            project,
+            conversation_history.history_reldir("doberman"),
+            conversation_history.history_name(key),
+            check=conversation_history.check_history_name,
+        )
         _unlink(project, conversation_history.record_reldir("doberman"), f"{key}.json")
         context_proposals.forget_chat(project, key)
 
@@ -78,9 +83,6 @@ def run_fork(dir: str, source: str, chat_key: str | None, *, backend_name: str, 
                 source=source,
                 backend=backend_name,
                 client=client,
-                has_history=journal.has_history,
-                history=journal.history,
-                copy_turns=journal.copy_turns,
             )
         except (click.ClickException, OSError, ValueError, RuntimeError) as exc:
             if not isinstance(exc, click.ClickException):  # 分岐の手順の中の失敗は ``chat_fork_refused`` が残す

@@ -5,7 +5,7 @@ another receipt store; no process may resume a record marked deleting. Paths com
 from the validated key and the fixed journal roots, never from a request manifest.
 
 分岐（Issue #383）の入口 :func:`run_fork_chat` も、削除と同じく会話を開く経路の外の操作としてここに置く。
-手順は両犬で共通の ``conversation_history.fork`` が持ち、ここは Husky の記録と履歴の読み書きを渡す。
+手順と記録・履歴の読み書きは両犬で共通の ``conversation_history.fork`` が持つ。
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from doggies.commands import pinned_files
 from doggies.commands import conversation_folders, conversation_history
 from doggies.commands.husky import journal as files
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
-from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR, history_name
+from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR
 from doggies.commands.session_lock import (
     acquire_session_lock,
     PinnedTreeLinked,
@@ -81,7 +81,7 @@ def delete_chat(project: Path, key: str) -> None:
         # 削除の途中で止まった会話を、開く・分岐する・片付ける側が削除中と分かるようにする（消し終えれば記録ごと消える）
         conversation_history.write_record(project, "husky", key, {**record, "deleting": True})
         files.diagnostic("chat_delete_started", chat_key=key)
-        _unlink(project, HISTORY_RELDIR, history_name(key))
+        _unlink(project, HISTORY_RELDIR, conversation_history.history_name(key))
         files.diagnostic("chat_delete_history", chat_key=key)
         temporary = _conversation_tmp(project, key)
         if temporary is not None:
@@ -124,9 +124,6 @@ def run_fork_chat(
                 source=source,
                 backend=backend_name,
                 client=client,
-                has_history=files.has_history,
-                history=files.history,
-                copy_turns=files.copy_turns,
             )
         except (click.ClickException, OSError, ValueError, RuntimeError) as exc:
             message = exc.message if isinstance(exc, click.ClickException) else str(exc)

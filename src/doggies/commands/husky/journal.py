@@ -1,50 +1,34 @@
-"""ハスキーの会話記録と表示用 journal。
+"""ハスキーの会話の一覧と表示用の本文。
 
-``sessions/{session_key}.json`` が会話の provider 継続情報・タイトルを持ち（読み書きは Doberman と共有する
-``conversation_history.read_record`` / ``write_record``、Issue #412）、
-``history/{session_key}.jsonl`` がその会話の確定したターンを 1 ターン 1 行で持つ（Issue #384）。保存は末尾への追記
-だけで、読むときはファイル内の順に並べる。会話ごとにファイルが分かれるので、並走する別の会話は互いを書き換えない。
-同じ会話は鍵（``acquire_session_lock``）を持つ 1 プロセスだけが書く。旧形式（``turns/`` と ``index.json``）は読まない。
-
-末尾に改行の無い断片（書き込みの中断）は除いて読み、その会話への追記は拒む。改行済みの不正な行があれば、その会話
-だけ読めない（:func:`read_history`）。一覧は会話ごとに履歴を読んで件数と開始時刻を出し、本文は返さない。Desktop 向けの
-``chat_turns_for`` は 1 会話の表示ターンに会話記録の有無と添付の有無を足す。
+``sessions/{session_key}.json`` が会話の記録（Provider・セッション・題名）、``history/{session_key}.jsonl`` が
+その会話のターンを 1 ターン 1 行で持つ。どちらも読み書き・検証は Doberman と共有する（``conversation_history``、
+Issue #384・#412）。ここは Husky の一覧と、1 会話の表示ターンに添付の有無を足す処理（``chat_turns_for``）だけを持つ。
+添付は保存せず、依頼文の対象パスの欄から読むときに導く。
 
 表示記録から継続可否を判断しない。
-会話記録と履歴の形はハスキー固有のため、ここに置く。ファイルを開く・記録を読む・置き換える処理は Doberman と
-共有する（``commands/pinned_files.py``、Issue #388）。
 """
 
 from __future__ import annotations
 
-import os
 from uuid import uuid4
 from doggies.services.runlog import current_runlog
-import mimetypes
 import re
 import sys
-from collections.abc import Callable
-from datetime import datetime
 from pathlib import Path
 
 from doggies.commands.conversation_history import (
-    HISTORY_UNREADABLE,
     HistoryError,
-    SourceTurn,
-    append_line,
-    encode_line,
-    parse_lines,
+    history_reldir,
     read_record,
+    read_turns,
     record_reldir,
 )
 from doggies.commands.session_lock import pinned_directory, SessionLockError, validate_session_key
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
-from doggies.commands.pinned_files import JournalError, open_file, read_optional
+from doggies.commands.pinned_files import JournalError
 
 SESSIONS_RELDIR = record_reldir("husky")
-TURN_KEY_RE = re.compile(r"tk1-[0-9a-f]{32}\Z")
-CHAT_RELDIR = Path(".doggies/chat/husky")
-HISTORY_RELDIR = CHAT_RELDIR / "history"
+HISTORY_RELDIR = history_reldir("husky")
 
 _ATTACHMENT_RE = re.compile(r"^2_Data/ChatAttachments/([0-9a-fA-F-]{36})/([^/\\]+)$")
 
@@ -68,17 +52,6 @@ def new_chat_key() -> str:
     return f"sk1-{uuid4().hex}"
 
 
-def new_turn_key() -> str:
-    """Return a unique turn identity, independent of wall-clock ordering."""
-    return f"tk1-{uuid4().hex}"
-
-
-def validate_turn_key(value: object) -> str:
-    if not isinstance(value, str) or not TURN_KEY_RE.fullmatch(value):
-        raise JournalError("invalid_turn_key")
-    return value
-
-
 def _split_attachment_block(prompt: str) -> tuple[str, list[str]]:
     """依頼文を表示文と添付パスの行（``- <path>``）に分ける。添付欄が無い・形が違えば ``(prompt, [])``。"""
     head, sep, tail = prompt.rpartition("\n\n対象パス:\n")
@@ -90,216 +63,22 @@ def _split_attachment_block(prompt: str) -> tuple[str, list[str]]:
     return head, lines
 
 
-def _attachment_details(project_dir: Path, prompt: str) -> tuple[str, list[dict]]:
-    """Recover host-imported attachment metadata from the prompt's path block.
+def _with_attachments(project_dir: Path, turn: dict) -> dict:
+    """表示ターンに、依頼文の対象パスの欄から読んだ添付（``display_prompt``・``attachments``）を足す。
 
-    This is additive journal data. The complete prompt remains the authority for
-    display. Provider continuation never depends on these fields.
+    添付は Desktop が取り込んだ ``2_Data/ChatAttachments/{id}/{name}`` だけ。``missing`` はいま案件内に無いか。
     """
-    head, lines = _split_attachment_block(prompt)
-    if not lines:
-        return prompt, []
-    attachments: list[dict] = []
+    head, lines = _split_attachment_block(turn["prompt"])
+    root = project_dir.resolve()
+    attachments = []
     for line in lines:
         rel_path = line[2:]
-        match = _ATTACHMENT_RE.fullmatch(rel_path)
-        if not match:
-            continue
-        target = (project_dir / rel_path).resolve()
-        if not target.is_relative_to(project_dir.resolve()) or not target.is_file():
-            continue
-        attachments.append(
-            {
-                "id": match.group(1),
-                "rel_path": rel_path,
-                "name": match.group(2),
-                "mime": mimetypes.guess_type(rel_path)[0] or "application/octet-stream",
-                "bytes": target.stat().st_size,
-            }
-        )
-    return head, attachments
-
-
-def history_name(chat_key: str) -> str:
-    return f"{validate_session_key(chat_key)}.jsonl"
-
-
-def write_turn(
-    project_dir: Path,
-    *,
-    run_id: str,
-    prompt: str,
-    reply: str,
-    session_id: str | None,
-    resume_session_id: str | None,
-    now: datetime | None = None,
-    chat_key: str,
-    stopped: bool = False,
-    stop_reason: str | None = None,
-) -> Path:
-    """完了した 1 ターンを会話の履歴 ``history/{chat_key}.jsonl`` の末尾へ 1 行で足す（Issue #384）。
-
-    前の行は読み書きしない（末尾が改行で終わっているかだけを確かめる）。provider の識別子は監査用。
-    戻り値は書いたパス（テスト・ログ用）。
-    """
-    display_prompt, attachments = _attachment_details(project_dir, prompt)
-    extra: dict[str, object] = {"display_prompt": display_prompt, "attachments": attachments} if attachments else {}
-    if stopped:
-        extra["stopped"] = True  # 利用者の停止（#2673）か上限停止（#2707）で途中まで。reply は途中の応答
-        if stop_reason is not None:
-            # 上限の名前。``subagents.max_depth`` のように区切りの点を含む（#3680）
-            if not re.fullmatch(r"[a-z][a-z_.]{0,63}", stop_reason):
-                raise ValueError("invalid_stop_reason")
-            extra["stop_reason"] = stop_reason
-    name = history_name(chat_key)
-    validate_turn_key(run_id)
-    value = {
-        "run_id": run_id,
-        "at": (now or datetime.now()).isoformat(timespec="seconds"),
-        "prompt": prompt,
-        "reply": reply,
-        "session_id": session_id,
-        "resume_session_id": resume_session_id,
-        **extra,
-    }
-    with pinned_directory(project_dir, HISTORY_RELDIR, create=True) as (directory, dir_fd):
-        fd = open_file(directory, dir_fd, name, os.O_RDWR | os.O_CREAT)
-        try:
-            append_line(fd, value)
-        finally:
-            os.close(fd)
-    return project_dir / HISTORY_RELDIR / name
-
-
-def write_turn_best_effort(
-    project_dir: Path,
-    *,
-    warn: Callable[[str], None],
-    run_id: str,
-    prompt: str,
-    reply: str,
-    session_id: str | None,
-    resume_session_id: str | None,
-    chat_key: str,
-    stopped: bool = False,
-    stop_reason: str | None = None,
-) -> bool:
-    """journal は補助永続化。書き込み失敗を警告に落とし、turn を失敗させない。
-
-    失敗理由は既存RunLogへ残す（末尾の断片で追記しなかったときは ``failure_reason`` に名前）。
-    呼び出し側は警告の表示だけを受け持つ。
-    """
-    try:
-        write_turn(
-            project_dir,
-            run_id=run_id,
-            prompt=prompt,
-            reply=reply,
-            session_id=session_id,
-            resume_session_id=resume_session_id,
-            chat_key=chat_key,
-            stopped=stopped,
-            stop_reason=stop_reason,
-        )
-        return True
-    except Exception as e:  # noqa: BLE001 — 失敗種別を問わず turn の成功を優先する
-        failure = e.reason if isinstance(e, HistoryError) else None
-        diagnostic(
-            "chat_turn_write_failed",
-            chat_key=chat_key,
-            turn_key=run_id,
-            error_type=type(e).__name__,
-            failure_reason=failure,
-        )
-        warn(f"journal write failed: {e}")
-        return False
-
-
-_DISPLAY_FIELDS = ("run_id", "at", "prompt", "reply", "display_prompt", "attachments", "stopped", "stop_reason")
-
-
-def read_history(project_dir: Path, chat_key: str) -> tuple[list[dict], bool]:
-    """会話のターン（保存した順）と、末尾の断片を除いたか。履歴が無ければ空。
-
-    改行済みの行が読めない・ターンの形でなければ ``history_unreadable`` の :class:`HistoryError`（この会話だけ）。
-    末尾の断片は除いて診断に残す。
-    """
-    name = history_name(chat_key)
-    try:
-        with pinned_directory(project_dir, HISTORY_RELDIR) as (directory, dir_fd):
-            data = read_optional(directory, dir_fd, name)
-    except FileNotFoundError:
-        return [], False  # 履歴のフォルダが無い
-    if data is None:
-        return [], False
-    try:
-        turns, torn = parse_lines(data)
-        for turn in turns:
-            validate_turn_key(turn.get("run_id"))
-            if not all(isinstance(turn.get(k), str) for k in ("at", "prompt", "reply")):
-                raise ValueError("invalid_turn_record")
-    except (OSError, ValueError, RuntimeError) as exc:
-        diagnostic(HISTORY_UNREADABLE, chat_key=chat_key, error_type=type(exc).__name__)
-        raise HistoryError(HISTORY_UNREADABLE) from exc
-    if torn:
-        diagnostic("chat_history_tail_incomplete", chat_key=chat_key, turn_count=len(turns))
-    return turns, torn
-
-
-def history(project_dir: Path, chat_key: str) -> tuple[frozenset[str], tuple[SourceTurn, ...], bool]:
-    """その会話の保存済みのターン（成否を問わない）、確定したターン（保存した順。Issue #371）、末尾の断片の有無。
-
-    失敗したターン（応答が空で停止でもない）は除き、停止したターンは途中の応答として渡す。
-    """
-    turns, torn = read_history(project_dir, chat_key)
-    settled = tuple(
-        SourceTurn(
-            key=turn["run_id"],
-            prompt=turn.get("display_prompt") or turn["prompt"],
-            reply=turn["reply"],
-            stopped=bool(turn.get("stopped")),
-            at=turn["at"],
-        )
-        for turn in turns
-        if turn["reply"] or turn.get("stopped")
-    )
-    return frozenset(turn["run_id"] for turn in turns), settled, torn
-
-
-def has_history(project_dir: Path, chat_key: str) -> bool:
-    return (project_dir / HISTORY_RELDIR / history_name(chat_key)).exists()
-
-
-def copy_turns(project_dir: Path, chat_key: str, turns: tuple[SourceTurn, ...], written: list[Path]) -> None:
-    """分岐（Issue #383）: 別の会話の確定したターンを、新しい鍵で会話 ``chat_key`` の履歴として書く。
-
-    元の時刻と並びを保つ。Provider の識別子は持ち込まない。履歴のファイルを排他作成したら ``written`` に足し、
-    全行を 1 度に書く（途中で失敗したら呼び手が消す）。
-    """
-    name = history_name(chat_key)
-    data = b"".join(
-        encode_line(
-            {
-                "run_id": new_turn_key(),
-                "at": turn.at,
-                "prompt": turn.prompt,
-                "reply": turn.reply,
-                "session_id": None,
-                "resume_session_id": None,
-                **({"stopped": True} if turn.stopped else {}),
-            }
-        )
-        for turn in turns
-    )
-    with pinned_directory(project_dir, HISTORY_RELDIR, create=True) as (directory, dir_fd):
-        fd = open_file(directory, dir_fd, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
-        written.append(project_dir / HISTORY_RELDIR / name)
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-
-
-def _display(turn: dict) -> dict:
-    return {k: v for k, v in turn.items() if k in _DISPLAY_FIELDS}
+        if _ATTACHMENT_RE.fullmatch(rel_path):
+            target = (project_dir / rel_path).resolve()
+            attachments.append(
+                {"rel_path": rel_path, "missing": not (target.is_relative_to(root) and target.is_file())}
+            )
+    return {**turn, "display_prompt": head, "attachments": attachments} if attachments else turn
 
 
 def list_chats(project_dir: Path) -> list[dict]:
@@ -330,9 +109,10 @@ def list_chats(project_dir: Path) -> list[dict]:
             diagnostic(error, chat_key=key, error_type=type(exc).__name__)
         # stellar:debt(perf) 一覧のたびに全会話の履歴を全文読む（索引なし、#384）。upgrade: 行数と先頭だけ読む
         try:
-            turns, _torn = read_history(project_dir, key)
+            turns, _torn = read_turns(project_dir, "husky", key)
         except HistoryError:
             turns, error = [], error or "chat_history_unreadable"
+            diagnostic("history_unreadable", chat_key=key)
         rows.append(
             {
                 "chat_key": key,
@@ -363,13 +143,7 @@ def chat_turns_for(project_dir: Path, chat_key: str) -> list[dict]:
         exists = True
     if not exists:
         raise JournalError("chat_record_missing")
-    turns = [_display(turn) for turn in read_history(project_dir, chat_key)[0]]
-    root = project_dir.resolve()
-    for turn in turns:
-        for attachment in turn.get("attachments", []):
-            target = (project_dir / attachment["rel_path"]).resolve()
-            attachment["missing"] = not (target.is_relative_to(root) and target.is_file())
-    return turns
+    return [_with_attachments(project_dir, turn) for turn in read_turns(project_dir, "husky", chat_key)[0]]
 
 
 # 題名の無い現行の会話の表示名。本文から題名を導かない（#174）。desktop の restoreChat と同じ語。

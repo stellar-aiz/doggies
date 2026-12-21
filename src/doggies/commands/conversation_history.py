@@ -5,14 +5,16 @@
 この会話から新しく始める（分岐）よう案内する。開き直しても自動では作り直さない。
 
 履歴を最初の依頼に添えるのは、記録にセッションが無いのに確定した発言がある会話（分岐で作った直後の会話）だけ
-（:func:`open_conversation`）。各犬は開くときに自分の記録の読み方（保存済みのターンと確定したターン）だけを渡す。
-履歴に読めない行があれば :class:`HistoryError` で止める（一部だけで送らない）。
+（:func:`open_conversation`）。履歴に読めない行があれば :class:`HistoryError` で止める（一部だけで送らない）。
 
-履歴の形（Issue #384）: 1 会話 1 JSONL、確定した 1 ターンにつき 1 行。両犬で同じ保存処理（:func:`append_line` /
-:func:`encode_line` / :func:`parse_lines`）だけをここに置き、ファイルの置き場・開き方・行の項目は各犬が持つ。
-保存は末尾への追記だけで、会話の鍵を持つ 1 プロセスだけが書く。末尾に改行の無い断片（書き込みの中断）は読むときに
-除き、その会話は開かずに止め（Provider を呼ばない）、追記も拒む（断片に次のターンを連結しない）。断片までの閲覧と
-分岐はできる。改行済みの不正な行があれば、その会話だけ読めない。
+履歴の形（Issue #384・#412）: 1 会話 1 JSONL ``.doggies/chat/{dog}/history/{key}.jsonl``、保存した 1 ターンにつき
+1 行。両犬で同じ行の項目（:data:`TURN_FIELDS`）と保存・読込・検証・複製をここに置く（:func:`append_turn` /
+:func:`read_turns`）。``outcome`` は completed（完了）・stopped（停止・上限で途中まで）・failed（失敗。途中までの応答を
+残す）で、送らなかった依頼は書かない。分岐と履歴の再投入に使うのは完了と停止だけで、失敗は渡さない。犬が足す項目
+（Husky の上限の名前 ``stop_reason``、Doberman の基本文脈・共有メモリの変化）はそのまま残す。会話の鍵・セッション・
+作成元は行に書かない（ファイル名と会話の記録が持つ）。保存は末尾への追記だけで、会話の鍵を持つ 1 プロセスだけが書く。
+末尾に改行の無い断片（書き込みの中断）は読むときに除き、その会話は開かずに止め（Provider を呼ばない）、追記も拒む
+（断片に次のターンを連結しない）。断片までの閲覧と分岐はできる。改行済みの不正な行があれば、その会話だけ読めない。
 
 会話の作成元（Issue #383）: 端末・OS ユーザーごとのランダムな ID（:func:`client_id`）を個人設定の置き場に一度だけ作り、
 新しい会話の記録に ``client_id`` として残す。host だけが読み、檻の子には起動引数で値だけを渡す。既存の会話に後から
@@ -35,6 +37,7 @@ import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -43,7 +46,7 @@ import click
 
 from doggies.commands import pinned_files
 from doggies.commands.pinned_files import JournalError
-from doggies.commands.session_lock import acquire_session_lock, validate_session_key
+from doggies.commands.session_lock import acquire_session_lock, pinned_directory, validate_session_key
 
 if TYPE_CHECKING:
     from doggies.services.runlog import RunLog
@@ -53,6 +56,12 @@ CLIENT_ID_FILE = "client-id"
 CLIENT_ID = re.compile(r"[0-9a-f]{32}\Z")
 # RunLog の stage。会話の土台（``ConversationHost``）と同じ。
 STAGE = "chat-host"
+
+# 履歴の 1 行の共通の項目と、ターンの終わり方。
+TURN_FIELDS = ("run_id", "at", "outcome", "prompt", "reply")
+OUTCOMES = ("completed", "stopped", "failed")
+TURN_KEY = re.compile(r"tk1-[0-9a-f]{32}\Z")
+HISTORY_NAME = re.compile(r"sk1-[0-9a-f]{32}\.jsonl")
 
 # 添えた履歴と依頼を合わせた 1 回分の上限（バイト）。超えたら送らずに止める。
 # stellar:debt(scope) 両 Provider 共通の控えめな固定値（約 20 万トークン）。upgrade: AC-6 の計測で Provider 別に。
@@ -161,15 +170,86 @@ def write_record(project: Path, dog: str, key: str, record: dict, *, exclusive: 
     pinned_files.publish_document(project, record_reldir(dog), f"{key}.json", record, exclusive=exclusive)
 
 
+def history_reldir(dog: str) -> Path:
+    return Path(".doggies/chat") / dog / "history"
+
+
+def history_name(key: str) -> str:
+    return f"{validate_session_key(key)}.jsonl"
+
+
+def check_history_name(name: str) -> None:
+    if not HISTORY_NAME.fullmatch(name):
+        raise JournalError("invalid_filename")
+
+
+def append_turn(project: Path, dog: str, key: str, row: dict) -> None:
+    """会話 ``key`` の履歴の末尾に 1 ターンを 1 行で足す。前の行は読み書きしない（末尾の改行だけを確かめる）。"""
+    name = history_name(key)
+    with pinned_directory(project, history_reldir(dog), create=True) as (directory, dir_fd):
+        fd = pinned_files.open_file(directory, dir_fd, name, os.O_RDWR | os.O_CREAT, check=check_history_name)
+        try:
+            _append_line(fd, row)
+        finally:
+            os.close(fd)
+
+
+def read_turns(project: Path, dog: str, key: str) -> tuple[list[dict], bool]:
+    """会話のターン（保存した順）と、末尾の断片を除いたか。履歴が無ければ空。
+
+    改行済みの行が読めない・共通の項目の形が違えば ``history_unreadable`` の :class:`HistoryError`（この会話だけ）。
+    """
+    name = history_name(key)
+    try:
+        with pinned_directory(project, history_reldir(dog)) as (directory, dir_fd):
+            data = pinned_files.read_optional(directory, dir_fd, name, check=check_history_name)
+    except FileNotFoundError:
+        data = None
+    if data is None:
+        return [], False
+    try:
+        rows, torn = _parse_lines(data)
+        for row in rows:
+            _validate(row)
+    except ValueError as exc:  # UnicodeDecodeError・JSONDecodeError を含む
+        raise HistoryError(HISTORY_UNREADABLE) from exc
+    return rows, torn
+
+
+def _validate(row: dict) -> None:
+    if not (
+        isinstance(row.get("run_id"), str)
+        and TURN_KEY.fullmatch(row["run_id"])
+        and row.get("outcome") in OUTCOMES
+        and all(isinstance(row.get(field), str) for field in ("at", "prompt", "reply"))
+    ):
+        raise ValueError("invalid_history_line")
+    datetime.fromisoformat(row["at"])
+
+
+def now() -> str:
+    """行に残す時刻（タイムゾーンつき、秒まで）。"""
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
 @dataclass(frozen=True)
 class SourceTurn:
-    """確定した 1 ターン。失敗したターンは各犬が除いてから渡す。``at`` は記録した時刻（分岐のコピーで並びを保つ）。"""
+    """確定した 1 ターン（完了か停止）。``at`` は記録した時刻（分岐のコピーで並びを保つ）。"""
 
     key: str
     prompt: str
     reply: str
     stopped: bool = False
     at: str = ""
+
+
+def _settled(rows: list[dict]) -> tuple[SourceTurn, ...]:
+    """分岐と履歴の再投入に使うターン。失敗したターンは除き、停止したターンは途中の応答として渡す。"""
+    return tuple(
+        SourceTurn(key=r["run_id"], prompt=r["prompt"], reply=r["reply"], stopped=r["outcome"] == "stopped", at=r["at"])
+        for r in rows
+        if r["outcome"] != "failed"
+    )
 
 
 @dataclass(frozen=True)
@@ -183,30 +263,24 @@ class Opening:
     turn_keys: frozenset[str] = frozenset()
 
 
-def open_conversation(
-    *,
-    key: str,
-    session_id: str | None,
-    load: Callable[[], tuple[frozenset[str], tuple[SourceTurn, ...], bool]],
-    log: RunLog,
-) -> Opening:
+def open_conversation(log: RunLog, project: Path, *, dog: str, key: str, session_id: str | None) -> Opening:
     """記録のセッションで続けるか、最初の依頼に履歴を添えるかを決める（Issue #371・#387）。
 
-    ``load`` は会話の履歴ファイルを 1 度読み、保存済みのターン（成否を問わない）と確定したターンを返す（各犬の記録
-    から）と、末尾に断片（書き込みの中断）があるか。記録にセッションがあれば、その再開を Provider に任せる。
-    セッションが無いのに発言があれば（分岐した直後の会話）、確定した発言を最初の依頼に添える。履歴を読めない、
-    または末尾に断片があれば（続きを保存できない、Issue #384）、Provider を呼ぶ前に記録して止める。断片までの閲覧と
-    分岐は各犬の別の経路で続けられる。
+    会話の履歴を 1 度読む。記録にセッションがあれば、その再開を Provider に任せる。セッションが無いのに発言があれば
+    （分岐した直後の会話）、確定した発言を最初の依頼に添える。履歴を読めない、または末尾に断片があれば（続きを
+    保存できない、Issue #384）、Provider を呼ぶ前に記録して止める。断片までの閲覧と分岐は別の経路で続けられる。
     """
     try:
-        turn_keys, turns, torn = load()
+        rows, torn = read_turns(project, dog, key)
         if torn:
             raise HistoryError(HISTORY_TAIL_INCOMPLETE)
     except HistoryError as exc:
         log.event_sync("history_rebuild_refused", stage=STAGE, chat_key=key, reason=exc.reason)
         raise click.ClickException(str(exc)) from exc
+    turn_keys = frozenset(row["run_id"] for row in rows)
     if session_id is not None or not turn_keys:
         return Opening(None, turn_keys)
+    turns = _settled(rows)
     log.event_sync("history_rebuild", stage=STAGE, chat_key=key, reason=NO_SESSION, turn_count=len(turns))
     return Opening(turns, turn_keys)
 
@@ -238,28 +312,24 @@ def prepend(turns: tuple[SourceTurn, ...], prompt: str) -> str:
     return text
 
 
-def append_line(fd: int, value: dict) -> None:
-    """会話の履歴（1 会話 1 JSONL、Issue #384）の末尾に、確定した 1 ターンを 1 行で足す。
-
-    ``fd`` は読み書きで開いた履歴ファイル。会話の鍵を持つ 1 プロセスだけが書くので、末尾を確かめてから足す。
-    末尾が改行で終わっていなければ（書き込み途中で止まった断片）足さない（断片に次のターンを連結しない）。
-    """
+def _append_line(fd: int, value: dict) -> None:
+    """読み書きで開いた履歴ファイルの末尾に 1 行足す。末尾が改行で終わっていなければ（断片）足さない。"""
     end = os.lseek(fd, 0, os.SEEK_END)
     if end:
         os.lseek(fd, end - 1, os.SEEK_SET)
         if os.read(fd, 1) != b"\n":
             raise HistoryError(HISTORY_TAIL_INCOMPLETE)
         os.lseek(fd, end, os.SEEK_SET)
-    data = encode_line(value)
+    data = _encode_line(value)
     while data:
         data = data[os.write(fd, data) :]
 
 
-def encode_line(value: dict) -> bytes:
+def _encode_line(value: dict) -> bytes:
     return (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
 
 
-def parse_lines(data: bytes) -> tuple[list[dict], bool]:
+def _parse_lines(data: bytes) -> tuple[list[dict], bool]:
     """履歴ファイルの中身を行の順に読む。2 つ目は、改行の無い末尾の断片を除いたか。
 
     改行で終わった行が JSON の object でなければ ``ValueError``（途中の破損。その会話だけ読めない）。
@@ -369,38 +439,26 @@ def fork_required(reason: str, *, dog: str, key: str, backend: str) -> ForkRequi
     )
 
 
-def fork(
-    log: RunLog,
-    project: Path,
-    *,
-    dog: str,
-    key: str,
-    source: str,
-    backend: str,
-    client: str | None,
-    has_history: Callable[[Path, str], bool],
-    history: Callable[[Path, str], tuple[frozenset[str], tuple[SourceTurn, ...], bool]],
-    copy_turns: Callable[[Path, str, tuple[SourceTurn, ...], list[Path]], None],
-) -> None:
+def fork(log: RunLog, project: Path, *, dog: str, key: str, source: str, backend: str, client: str | None) -> None:
     """会話 ``source`` の確定した発言を、新しい会話 ``key`` へ独立してコピーし、記録を作る（Issue #383）。
 
     削除と同じく会話を開く経路の外の操作で、両犬の ``fork-chat`` が呼ぶ。``key`` の鍵を持って記録も履歴も無いことを
-    確かめ、コピーの間は ``source`` の鍵も持つ（削除・その会話の実行と重ねない）。各犬が渡すのは、自分の履歴の
-    読み書き（履歴の有無 ``has_history``、確定したターンの集め方 ``history``〈:func:`open_conversation` と同じ〉、
-    ターンを ``key`` のものとして書く ``copy_turns``〈書いたファイルを ``list`` に足す〉）だけ。新しい記録は題名を元から
-    引き継ぎ、Provider は ``backend``、作成元はこの端末（``client``）にする。
-    元の会話は読むだけで変えない。読めない・削除中・書けないときは、書いたターンを消して記録を作らずに止める
-    （欠けた履歴の会話を残さない）。Provider のセッション・成果物はコピーしない。
+    確かめ、コピーの間は ``source`` の鍵も持つ（削除・その会話の実行と重ねない）。コピーするのは完了と停止の
+    ターンの共通の項目だけで、新しい鍵・元の時刻と並びで書く（失敗したターン・犬の項目・Provider のセッションは
+    持ち込まない）。新しい記録は題名を元から引き継ぎ、Provider は ``backend``、作成元はこの端末（``client``）にする。
+    元の会話は読むだけで変えない。読めない・削除中・書けないときは、書いた履歴を消して記録を作らずに止める
+    （欠けた履歴の会話を残さない）。
     """
     validate_session_key(key)
     validate_session_key(source)
     if source == key:
         raise ValueError("fork_into_source")
+    name = history_name(key)
     with acquire_session_lock(project, key, dog=dog):
         if read_record(project, dog, key) is not None:
             raise ValueError("chat_record_exists")
         # 記録が無くても同じ鍵の履歴が残っていれば（中断した分岐の再試行など）、混ぜずに止める。消さない
-        if has_history(project, key):
+        if (project / history_reldir(dog) / name).exists():
             raise ValueError("fork_target_has_turns")
         with acquire_session_lock(project, source, dog=dog):
             written: list[Path] = []
@@ -411,8 +469,26 @@ def fork(
                     raise HistoryError(FORK_SOURCE_MISSING) from exc  # 元の記録が壊れている・読めない
                 if not record or record.get("deleting"):
                     raise HistoryError(FORK_SOURCE_MISSING)
-                _saved, turns, _torn = history(project, source)
-                copy_turns(project, key, turns, written)
+                turns = _settled(read_turns(project, dog, source)[0])
+                data = b"".join(
+                    _encode_line(
+                        {
+                            "run_id": f"tk1-{uuid4().hex}",
+                            "at": turn.at,
+                            "outcome": "stopped" if turn.stopped else "completed",
+                            "prompt": turn.prompt,
+                            "reply": turn.reply,
+                        }
+                    )
+                    for turn in turns
+                )
+                with pinned_directory(project, history_reldir(dog), create=True) as (directory, dir_fd):
+                    fd = pinned_files.open_file(
+                        directory, dir_fd, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, check=check_history_name
+                    )
+                    written.append(project / history_reldir(dog) / name)
+                    with os.fdopen(fd, "wb") as stream:
+                        stream.write(data)
                 write_record(
                     project,
                     dog,

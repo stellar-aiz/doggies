@@ -8,7 +8,7 @@ from pathlib import Path
 
 from uat_fixture_paths import fixture_home
 
-from doggies.commands.husky.journal import read_history, write_turn
+from doggies.commands.conversation_history import append_turn, now, read_turns
 from doggies.paths import user_config_dir
 
 
@@ -27,16 +27,15 @@ def seed(home: Path) -> Path:
         run_id = "tk1-" + f"{index + 251900:032x}"
         chat_key = "sk1-" + f"{index + 251900:032x}"
         # 履歴は 1 会話 1 JSONL への追記（Issue #384）。作り直すたびに重ねない
-        if not read_history(project, chat_key)[0]:
-            write_turn(
-                project,
-                run_id=run_id,
-                chat_key=chat_key,
-                prompt=f"Pane検証 {index:02d} " + "長い名前の会話を横スクロールで確認する。" * 6,
-                reply="検証用の復元済み会話です。",
-                session_id=None,
-                resume_session_id=None,
-            )
+        if not read_turns(project, "husky", chat_key)[0]:
+            row = {
+                "run_id": run_id,
+                "at": now(),
+                "outcome": "completed",
+                "prompt": f"Pane検証 {index:02d} " + "長い名前の会話を横スクロールで確認する。" * 6,
+                "reply": "検証用の復元済み会話です。",
+            }
+            append_turn(project, "husky", chat_key, row)
     # Husky bubble resizing (#2525): restored messages need no backend turn.
     bubble_prompts = {
         "ascii": "a" * 200,
@@ -47,16 +46,15 @@ def seed(home: Path) -> Path:
     for index, prompt in enumerate(bubble_prompts.values()):
         run_id = "tk1-" + f"{index + 252500:032x}"
         bubbles = "sk1-" + f"{252500:032x}"
-        if run_id not in {turn["run_id"] for turn in read_history(project, bubbles)[0]}:
-            write_turn(
-                project,
-                run_id=run_id,
-                chat_key=bubbles,
-                prompt=prompt,
-                reply="吹き出しの幅を確認するための復元済み会話です。",
-                session_id=None,
-                resume_session_id=None,
-            )
+        if run_id not in {turn["run_id"] for turn in read_turns(project, "husky", bubbles)[0]}:
+            row = {
+                "run_id": run_id,
+                "at": now(),
+                "outcome": "completed",
+                "prompt": prompt,
+                "reply": "吹き出しの幅を確認するための復元済み会話です。",
+            }
+            append_turn(project, "husky", bubbles, row)
     manifest = home / "pane-layout.json"
     payload = {
         "project": str(project),

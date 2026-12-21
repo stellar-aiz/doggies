@@ -330,6 +330,30 @@ class ConversationHost:
     ) -> tuple[bool, dict]:
         raise NotImplementedError
 
+    def save_turn(self, turn: Turn, outcome: str, text: str, **fields: object) -> bool:
+        """送ったターンを履歴の末尾に 1 行で足し、書けたかを返す（Issue #384・#412）。
+
+        失敗・停止でも途中までの応答 ``text`` を残す。``fields`` は犬が足す項目。書けなければ理由の名前で
+        ``journal_write_failed`` を出す（末尾の断片で追記しなかったときは ``history_tail_incomplete``）。
+        """
+        row = {
+            "run_id": turn.key,
+            "at": conversation_history.now(),
+            "outcome": outcome,
+            "prompt": turn.text,
+            "reply": text,
+            **fields,
+        }
+        try:
+            conversation_history.append_turn(self.project, self.dog, self.key, row)
+            return True
+        except (OSError, ValueError, RuntimeError) as exc:  # JournalError・HistoryError・SessionLockError を含む
+            reason = getattr(exc, "reason", None) or type(exc).__name__
+            self.event(
+                "journal_write_failed", turn_key=turn.key, reason=reason, kind=type(exc).__name__, level="warning"
+            )
+            return False
+
     def save_title(self, title: str) -> bool:
         """決まった題名を記録へ保存する（#182）。保存できなければ無題のまま。待つ間に題名が付いていたら上書きしない。"""
         return self.record.get("title") is None and self.save_record(title=title)

@@ -10,8 +10,6 @@ from uuid import uuid4
 import pytest
 
 from doggies.commands import conversation_folders, conversation_history
-from doggies.commands.doberman import journal as doberman_journal
-from doggies.commands.husky import journal as husky_journal
 from doggies.paths import long_path
 
 
@@ -38,33 +36,46 @@ def isolate_temp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 RECORD = {"title": None, "backend": "claude", "session_id": "sid", "client_id": None}
 
 
+def save_turn(
+    project: Path,
+    dog: str,
+    key: str,
+    *,
+    prompt: str = "p",
+    reply: str = "r",
+    outcome: str = "completed",
+    at: datetime | None = None,
+    **fields: object,
+) -> str:
+    """両犬で同じ形の履歴の 1 行を本物の書き手で足し、ターンの鍵を返す（Issue #412）。"""
+    turn = f"tk1-{uuid4().hex}"
+    row = {
+        "run_id": turn,
+        "at": (at or datetime.now()).astimezone().isoformat(timespec="seconds"),
+        "outcome": outcome,
+        "prompt": prompt,
+        "reply": reply,
+        **fields,
+    }
+    conversation_history.append_turn(project, dog, key, row)
+    return turn
+
+
+def _conversation(dog: str, project: Path, now: datetime, days: float) -> str:
+    key = f"sk1-{uuid4().hex}"
+    conversation_history.write_record(project, dog, key, RECORD)
+    save_turn(project, dog, key, at=now - timedelta(days=days))
+    return key
+
+
 def husky_conversation(project: Path, now: datetime, days: float) -> str:
     """``days`` 日前に最後のターンがあった会話。"""
-    key, turn = f"sk1-{uuid4().hex}", f"tk1-{uuid4().hex}"
-    at = now - timedelta(days=days)
-    conversation_history.write_record(project, "husky", key, RECORD)
-    husky_journal.write_turn(
-        project, run_id=turn, prompt="p", reply="r", session_id="sid", resume_session_id=None, now=at, chat_key=key
-    )
-    return key
+    return _conversation("husky", project, now, days)
 
 
 def doberman_conversation(project: Path, now: datetime, days: float) -> str:
-    """``days`` 日前に最後のターンがあった会話（ターンの日時はタイムゾーンつき）。"""
-    key, turn = f"sk1-{uuid4().hex}", f"tk1-{uuid4().hex}"
-    at = now - timedelta(days=days)
-    conversation_history.write_record(project, "doberman", key, RECORD, exclusive=True)
-    fields = {
-        "at": at.astimezone().isoformat(timespec="seconds"),
-        "author": None,
-        "prompt": "p",
-        "session_key": key,
-        "session_id": "sid",
-        "resume_session_id": None,
-        "outcome": "completed",
-    }
-    doberman_journal.write_turn(project, turn, fields, "r")
-    return key
+    """``days`` 日前に最後のターンがあった会話。"""
+    return _conversation("doberman", project, now, days)
 
 
 def make_folder(kind: str, project: Path, key: str, form: str = conversation_folders.PLAIN, size: int = 1000) -> Path:

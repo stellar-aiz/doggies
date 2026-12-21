@@ -31,7 +31,6 @@ from uat_fixture_paths import fixture_home, fresh_project
 
 from doggies.commands.doberman import work_tags
 from doggies.commands import conversation_history
-from doggies.commands.husky.journal import write_turn
 from doggies.domain.doberman import tag as tag_rules
 from doggies.paths import user_config_dir
 from doggies.services.runlog import RunLog
@@ -243,20 +242,19 @@ def seed(home: Path) -> Path:
         LINKS_CHAT,
         {"title": "先月の市場調査", "backend": "claude", "session_id": None, "client_id": None},
     )
-    write_turn(
-        links,
-        chat_key=LINKS_CHAT,
-        run_id="tk1-" + f"{3308:032x}",
-        prompt="市場調査をまとめて",
-        reply=(
+    row = {
+        "run_id": "tk1-" + f"{3308:032x}",
+        "at": conversation_history.now(),
+        "outcome": "completed",
+        "prompt": "市場調査をまとめて",
+        "reply": (
             "市場調査をまとめました。\n\n"
             f"![市場規模のグラフ]({old}/chart.png)\n\n"
             f"- 保存先: `{old}/findings.md`\n"
             f"- 下書き: `{old}/draft.md`\n"
         ),
-        session_id=None,
-        resume_session_id=None,
-    )
+    }
+    conversation_history.append_turn(links, "husky", LINKS_CHAT, row)
 
     registry = user_config_dir(home) / "projects.json"
     data = json.loads(registry.read_text(encoding="utf-8"))

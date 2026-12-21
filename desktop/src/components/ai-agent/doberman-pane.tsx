@@ -166,7 +166,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
     for (const item of savedBody.turns ?? []) result.set(item.run_id, {
       turnKey: item.run_id, prompt: item.prompt, text: item.reply,
       startedAt: Date.parse(item.at), receivedAt: 0, sent: true, stopRequested: false,
-      status: (item.outcome ?? 'completed') as DobermanTurn['status'],
+      status: item.outcome,
       result: { history_persisted: true, key_context_changed: item.key_context_changed, memory_changed: item.memory_changed },
     })
     for (const item of job?.turns ?? []) result.set(item.turnKey, item)
@@ -357,7 +357,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         </div>}
         <div hidden={conversing}><AgentHeading agent="plan" /></div>
         {!projectDir && <p>{uiT('左のサイドバーからプロジェクトを選択すると開始できます。')}</p>}
-        {saved && <p className="text-xs text-muted-foreground">{historyDate(saved.at)} · {saved.author ?? uiT('記録者不明')}</p>}
+        {saved && <p className="text-xs text-muted-foreground">{historyDate(saved.at)}</p>}
         {saved && savedBody.loading && <StatusNote tone="muted" role="status">{uiT('会話を読み込み中…')}</StatusNote>}
         {saved && savedBody.error && !savedBody.loading && <div role="alert" className="space-y-1">
           <StatusNote tone="error">{uiT('会話履歴を読み込めませんでした')}: {savedBody.error}</StatusNote>

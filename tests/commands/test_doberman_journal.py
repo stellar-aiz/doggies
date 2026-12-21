@@ -8,13 +8,20 @@ import pytest
 from click.testing import CliRunner
 
 from doggies.cli import cli
-from doggies.commands.conversation_history import HistoryError
+from doggies.commands.conversation_history import HistoryError, append_turn, read_turns
 from doggies.commands.doberman import journal
 
 
-def _write(project, run_id, key, at="2026-10-20T10:00:00+09:00", reply="応答", prompt="依頼", **extra):
-    fields = {"at": at, "author": "me", "session_id": "s1", "session_key": key, "prompt": prompt, **extra}
-    return journal.write_turn(project, run_id, fields, reply)
+def tk(name: str) -> str:
+    return "tk1-" + name.ljust(32, "0")
+
+
+def _write(
+    project, run_id, key, at="2026-10-20T10:00:00+09:00", reply="応答", prompt="依頼", outcome="completed", **extra
+):
+    row = {"run_id": tk(run_id), "at": at, "outcome": outcome, "prompt": prompt, "reply": reply, **extra}
+    append_turn(project, "doberman", key, row)
+    return project / journal.HISTORY_RELDIR / f"{key}.jsonl"
 
 
 A, B = "sk1-" + "a" * 32, "sk1-" + "b" * 32
@@ -24,14 +31,9 @@ def test_markdown_in_reply_and_prompt_round_trips(tmp_path):
     """AC-2: 応答の ``---`` や見出し、依頼の改行が書いたとおりに読み戻せる。"""
     reply = "---\n## 依頼\n本文\r\n---\n末尾"
     prompt = "1 行目\n---\n## 依頼"
-    _write(tmp_path, "20261020-100000-reframe", A, prompt=prompt, reply=reply)
-    (turn,) = journal.turns_of(tmp_path, A)
-    assert (turn["run_id"], turn["prompt"], turn["reply"], turn["chat_key"]) == (
-        "20261020-100000-reframe",
-        prompt,
-        reply,
-        A,
-    )
+    _write(tmp_path, "c0", A, prompt=prompt, reply=reply)
+    (turn,) = read_turns(tmp_path, "doberman", A)[0]
+    assert (turn["run_id"], turn["prompt"], turn["reply"]) == (tk("c0"), prompt, reply)
 
 
 def test_each_conversation_appends_one_line_per_turn_to_its_own_file(tmp_path):
@@ -40,27 +42,33 @@ def test_each_conversation_appends_one_line_per_turn_to_its_own_file(tmp_path):
     before = path.read_bytes()
     _write(tmp_path, "b0", B)
     _write(tmp_path, "a1", A, outcome="stopped")
-    _write(tmp_path, "a2", A, outcome="failed", reply="")
+    _write(tmp_path, "a2", A, outcome="failed", reply="途中")
 
     assert sorted(p.name for p in (tmp_path / journal.HISTORY_RELDIR).iterdir()) == [f"{A}.jsonl", f"{B}.jsonl"]
     data = path.read_bytes()
     assert data.startswith(before) and data.count(b"\n") == 3 and data.endswith(b"\n")
-    assert "session_key" not in json.loads(data.splitlines()[0])  # 会話はファイル名で分かる
-    assert [t["run_id"] for t in journal.turns_of(tmp_path, A)] == ["a0", "a1", "a2"]
+    # 会話・セッション・記録者は行に書かない（ファイル名と会話の記録が持つ、Issue #412）
+    assert set(json.loads(data.splitlines()[0])) == {"run_id", "at", "outcome", "prompt", "reply"}
+    turns = read_turns(tmp_path, "doberman", A)[0]
+    assert [(t["run_id"], t["outcome"], t["reply"]) for t in turns] == [
+        (tk("a0"), "completed", "応答"),
+        (tk("a1"), "stopped", "応答"),
+        (tk("a2"), "failed", "途中"),
+    ]
 
 
 def test_list_chats_and_chat_turns(tmp_path):
     """一覧は本文を含まず（#183）、1 会話の本文は保存した順に返す。"""
 
-    def save(run_id, at, author, key, prompt, reply, changed, session="s1", resume=None):
-        fields = {"at": at, "author": author, "session_id": session, "resume_session_id": resume, "prompt": prompt}
-        fields |= {"key_context_changed": changed, "memory_changed": False, "session_key": key}
-        return journal.write_turn(tmp_path, run_id, fields, reply)
+    def save(run_id, at, key, prompt, reply, changed):
+        _write(
+            tmp_path, run_id, key, at=at, prompt=prompt, reply=reply, key_context_changed=changed, memory_changed=False
+        )
 
-    save("a1", "2026-10-20T10:00:00+09:00", "alice", A, "最初\nの依頼", "---\n応答", True)
-    save("a2", "2026-10-20T11:00:00+09:00", "alice", A, "続き", "二回目", False, session="s2", resume="s1")
-    save("b1", "2026-10-20T12:00:00+09:00", "bob", B, "別の会話", "別応答", None)
-    legacy = tmp_path / journal.CHAT_RELDIR / "turns" / "l1.md"
+    save("a1", "2026-10-20T10:00:00+09:00", A, "最初\nの依頼", "---\n応答", True)
+    save("a2", "2026-10-20T11:00:00+09:00", A, "続き", "二回目", False)
+    save("b1", "2026-10-20T12:00:00+09:00", B, "別の会話", "別応答", None)
+    legacy = tmp_path / ".doggies/chat/doberman/turns/l1.md"
     legacy.parent.mkdir(parents=True)
     legacy.write_text('---\nrun_id: "l1"\n---\n旧', encoding="utf-8")
     result = CliRunner().invoke(cli, ["doberman", "list-chats", "--json", "--", str(tmp_path)])
@@ -71,7 +79,8 @@ def test_list_chats_and_chat_turns(tmp_path):
     alice = payload["conversations"][1]
     assert alice["chat_key"] == A and alice["title"] == journal.UNTITLED_CHAT
     # 一覧は本文を含まない（#183）。開始は先頭ターン、at は最終ターンの記録日時。
-    assert "turns" not in alice and alice["turn_count"] == 2 and alice["last_run_id"] == "a2"
+    assert "turns" not in alice and alice["turn_count"] == 2 and alice["last_run_id"] == tk("a2")
+    assert "author" not in alice  # 記録者は持たない（Issue #412）
     assert (alice["started_at"], alice["at"]) == ("2026-10-20T10:00:00+09:00", "2026-10-20T11:00:00+09:00")
     # 再開情報（会話記録）の欠損は理由つきで出す。
     assert alice["resumable"] is False and alice["resume_reason"] == "chat_record_missing"
@@ -80,7 +89,7 @@ def test_list_chats_and_chat_turns(tmp_path):
     body = json.loads(turns.output)
     assert body["event"] == "saved_turns_listed" and body["payload"]["complete"] is True
     listed_turns = body["payload"]["turns"]
-    assert [turn["run_id"] for turn in listed_turns] == ["a1", "a2"]
+    assert [turn["run_id"] for turn in listed_turns] == [tk("a1"), tk("a2")]
     assert listed_turns[0]["reply"] == "---\n応答"
     assert [turn["key_context_changed"] for turn in listed_turns] == [True, False]
     doctor = CliRunner().invoke(cli, ["doctor", "doberman", str(tmp_path), "--json"])

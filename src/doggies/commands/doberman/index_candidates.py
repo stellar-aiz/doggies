@@ -19,10 +19,9 @@ from jsonschema import Draft202012Validator
 
 from doggies.commands import pinned_files
 from doggies.commands import approval
-from doggies.commands.conversation_folders import RESEARCH_HISTORY as HISTORY
-from doggies.commands.conversation_history import parse_lines
+from doggies.commands.conversation_folders import RESEARCH_DOG
+from doggies.commands.conversation_history import HISTORY_NAME, history_reldir, read_turns
 from doggies.commands.doberman import context_proposals, index_proposal, records
-from doggies.commands.doberman.journal import HISTORY_NAME, check_history_name
 from doggies.commands.index import database, files
 from doggies.commands.session_lock import SessionLockError, acquire_index_lock, pinned_directory
 from doggies.domain.doberman.personal_index import CANDIDATE_SCHEMA, Invalid, text
@@ -89,15 +88,13 @@ def _load(project: Path, owner: str) -> dict:
 
 def _turn(entry: dict, key: str, now: datetime) -> dict | None:
     try:
-        if entry.get("stopped") or entry.get("role", "user") != "user":
+        if entry["outcome"] == "stopped":
             return None
-        prompt = entry.get("prompt")
-        if isinstance(prompt, str):
-            prompt = prompt.split("\n\n対象パス:\n", 1)[0]
+        prompt = entry["prompt"].split("\n\n対象パス:\n", 1)[0]
         at = datetime.fromisoformat(entry["at"]).astimezone(timezone.utc)
         if not now - timedelta(days=DAYS) <= at <= now:
             return None
-        if not isinstance(prompt, str) or not prompt.strip() or _TEMPLATE.fullmatch(prompt.strip()):
+        if not prompt.strip() or _TEMPLATE.fullmatch(prompt.strip()):
             return None
         return {"chat": key, "at": at.isoformat(), "prompt": prompt.strip()[:500]}
     except (ValueError, TypeError, KeyError, OverflowError):
@@ -108,11 +105,11 @@ def _history(project: Path, now: datetime) -> tuple[list[dict], int]:
     """Husky の会話の履歴（1 会話 1 JSONL、Issue #384）から、最近の依頼を集める。読めない履歴は飛ばす。"""
     turns, total = [], 0
     try:
-        with pinned_directory(project, HISTORY) as (folder, fd):
+        with pinned_directory(project, history_reldir(RESEARCH_DOG)) as (folder, fd):
             for name in sorted(n for n in os.listdir(folder if os.name == "nt" else fd) if HISTORY_NAME.fullmatch(n)):
                 try:
-                    rows = parse_lines(pinned_files.read_optional(folder, fd, name, check=check_history_name) or b"")[0]
-                except (OSError, ValueError, records.JournalError):
+                    rows = read_turns(project, RESEARCH_DOG, name.removesuffix(".jsonl"))[0]
+                except (OSError, ValueError, records.JournalError, SessionLockError):
                     continue
                 total += len(rows)
                 turns += [row for entry in rows if (row := _turn(entry, name.removesuffix(".jsonl"), now))]

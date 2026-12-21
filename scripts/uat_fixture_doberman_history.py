@@ -18,14 +18,20 @@ from uat_fixture_paths import fixture_home
 from datetime import datetime, timedelta
 
 from doggies.commands.doberman import context_proposals
-from doggies.commands.conversation_history import read_record, write_record
-from doggies.commands.doberman.journal import HISTORY_RELDIR, history_name, turns_of, write_turn
+from doggies.commands.conversation_history import (
+    append_turn,
+    history_name,
+    read_record,
+    read_turns,
+    write_record,
+)
+from doggies.commands.doberman.journal import HISTORY_RELDIR
 from doggies.paths import user_config_dir
 
 
 def _saved(project: Path, key: str, run_id: str) -> bool:
     """その会話の履歴（1 会話 1 JSONL、Issue #384）に置き済みか。追記なので、作り直すたびに重ねない。"""
-    return any(turn["run_id"] == run_id for turn in turns_of(project, key))
+    return any(turn["run_id"] == run_id for turn in read_turns(project, "doberman", key)[0])
 
 
 def _seed_current(project: Path) -> dict[str, tuple[str, str | None, str]]:
@@ -38,19 +44,14 @@ def _seed_current(project: Path) -> dict[str, tuple[str, str | None, str]]:
     for name, (key, title, at) in current.items():
         run_id = "tk1-" + key[-32:]
         if not _saved(project, key, run_id):
-            write_turn(
-                project,
-                run_id,
-                {
-                    "at": at,
-                    "author": "alice",
-                    "prompt": f"{name} の依頼",
-                    "session_key": key,
-                    "session_id": f"fixture-{name}",
-                    "outcome": "completed",
-                },
-                f"{name} の回答",
-            )
+            row = {
+                "run_id": run_id,
+                "at": at,
+                "outcome": "completed",
+                "prompt": f"{name} の依頼",
+                "reply": f"{name} の回答",
+            }
+            append_turn(project, "doberman", key, row)
         if name != "record_missing" and read_record(project, "doberman", key) is None:
             record = {"title": title, "backend": "claude", "session_id": f"fixture-{name}", "client_id": None}
             write_record(project, "doberman", key, record)
@@ -77,9 +78,14 @@ def _register(home: Path, registry: Path, name: str) -> Path:
 
 def _save(project: Path, key: str, run_id: str, at: datetime, prompt: str, reply: str, *, title: str | None) -> None:
     if not _saved(project, key, run_id):
-        fields: dict[str, object] = {"at": at.isoformat(timespec="seconds"), "author": "alice", "prompt": prompt}
-        fields["session_key"] = key
-        write_turn(project, run_id, fields | {"session_id": f"fixture-{key[-6:]}", "outcome": "completed"}, reply)
+        row = {
+            "run_id": run_id,
+            "at": at.isoformat(timespec="seconds"),
+            "outcome": "completed",
+            "prompt": prompt,
+            "reply": reply,
+        }
+        append_turn(project, "doberman", key, row)
     if title and read_record(project, "doberman", key) is None:
         record = {"title": title, "backend": "claude", "session_id": f"fixture-{key[-6:]}", "client_id": None}
         write_record(project, "doberman", key, record)
@@ -108,10 +114,15 @@ def _seed_waiting_tidy(project: Path, at: datetime) -> str:
     context_proposals.tidy_turn(project, key)
     record = {"title": "基本文脈の整理案", "backend": "claude", "session_id": None, "client_id": None}
     write_record(project, "doberman", key, record)
-    fields: dict[str, object] = {"at": at.isoformat(timespec="seconds"), "author": "fixture"}
-    fields |= {"prompt": context_proposals.TIDY_PROMPT, "session_key": key, "outcome": "completed"}
+    row = {
+        "run_id": "tk1-8" + "1" * 31,
+        "at": at.isoformat(timespec="seconds"),
+        "outcome": "completed",
+        "prompt": context_proposals.TIDY_PROMPT,
+        "reply": "検証の進捗を経緯に移しますか？",
+    }
     # 発言の鍵は Issue #312 より前の版が置いた更新案の発言（tk1-888…）と分ける。古い home に重ねても作れる
-    write_turn(project, "tk1-8" + "1" * 31, fields, "検証の進捗を経緯に移しますか？")
+    append_turn(project, "doberman", key, row)
     context_proposals.tidy_proposed(project, key)
     return key
 
