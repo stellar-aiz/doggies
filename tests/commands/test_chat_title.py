@@ -1,8 +1,7 @@
 """セッションタイトル（``commands/chat_title.py`` / ``chat_stages.py``、#1963）の unit test。
 
 犬非依存の機構そのものを検証する: stage 宣言の不変則（ツール無し・小モデル・codex にも
-モデルがある）、生成の best-effort 契約（timeout / 例外 / 空応答は None）、構造化応答の検証、
-永続化（1 run 1 ファイル）と読み側の join（最新が勝つ・壊れたファイルを飛ばす）。
+モデルがある）、生成の best-effort 契約（timeout / 例外 / 空応答は None）、構造化応答の検証。
 verb からの配線（wire の順序・観測点の非混線）は各犬のテストが持つ。
 """
 
@@ -15,19 +14,9 @@ from pathlib import Path
 import pytest
 
 from doggies.commands import chat_stages, chat_title
-from doggies.commands.chat_title import (
-    announce,
-    attach_titles,
-    declared_model,
-    generate,
-    load_titles,
-    write_title,
-    write_title_best_effort,
-)
+from doggies.commands.chat_title import announce, generate
 from doggies.domain.common.ports import TurnResult
 from doggies.services.llm.factory import IncompatibleBackendError
-
-_RELDIR = Path(".doggies/chat/husky/titles")
 
 
 class _FakeBackend:
@@ -60,8 +49,9 @@ class TestStageSpec:
 
     def test_stage_uses_small_models_on_both_backends(self):
         """codex に null を置くと ``factory.resolve`` が例外になり、codex ターンで生成が壊れる（AC-8）。"""
-        assert declared_model("claude") == "haiku"
-        assert declared_model("codex") is not None
+        models = chat_stages.CHAT_TITLE.models
+        assert models.claude == "haiku"
+        assert models.codex is not None
 
     def test_stage_requires_nothing(self):
         spec = chat_stages.CHAT_TITLE
@@ -215,56 +205,6 @@ class TestAnnounce:
             warn=lambda m: None,
         )
         assert emitted == []
-
-
-class TestPersistence:
-    def test_write_title_is_one_file_per_run(self, tmp_path: Path):
-        path = write_title(tmp_path, _RELDIR, run_id="a", title="資料のレビュー", model="haiku")
-        assert path == tmp_path / _RELDIR / "a.json"
-        assert json.loads(path.read_text(encoding="utf-8")) == {
-            "run_id": "a",
-            "title": "資料のレビュー",
-            "at": json.loads(path.read_text(encoding="utf-8"))["at"],
-            "model": "haiku",
-        }
-
-    def test_best_effort_write_swallows_failure(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-        def boom(*a, **k):
-            raise OSError("disk full")
-
-        monkeypatch.setattr(chat_title, "write_title", boom)
-        warnings: list[str] = []
-        write_title_best_effort(tmp_path, _RELDIR, warn=warnings.append, run_id="a", title="t", model=None)
-        assert len(warnings) == 1
-
-    def test_load_titles_skips_broken_files(self, tmp_path: Path):
-        write_title(tmp_path, _RELDIR, run_id="a", title="A", model="haiku")
-        (tmp_path / _RELDIR / "broken.json").write_text("{not json", encoding="utf-8")
-        (tmp_path / _RELDIR / "shape.json").write_text(json.dumps({"run_id": "x"}), encoding="utf-8")
-        assert [t["run_id"] for t in load_titles(tmp_path, _RELDIR)] == ["a"]
-
-    def test_load_titles_without_dir_is_empty(self, tmp_path: Path):
-        assert load_titles(tmp_path, _RELDIR) == []
-
-
-class TestAttachTitles:
-    def test_latest_record_wins(self):
-        chats = [{"session_id": "B", "turns": [{"run_id": "a"}, {"run_id": "b"}]}]
-        titles = [
-            {"run_id": "a", "title": "古い", "at": "2026-09-04T10:00:00"},
-            {"run_id": "a", "title": "新しい", "at": "2026-09-05T10:00:00"},
-        ]
-        (out,) = attach_titles(chats, titles)
-        assert out["title"] == "新しい"
-
-    def test_chat_without_title_is_null(self):
-        (out,) = attach_titles([{"session_id": "A", "turns": [{"run_id": "z"}]}], [])
-        assert out["title"] is None
-
-    def test_does_not_mutate_input(self):
-        chat = {"session_id": "A", "turns": [{"run_id": "a"}]}
-        attach_titles([chat], [{"run_id": "a", "title": "t", "at": ""}])
-        assert "title" not in chat
 
 
 @pytest.mark.parametrize(
