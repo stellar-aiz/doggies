@@ -1,8 +1,7 @@
 # ruff: noqa: E501  -- 旧形式の索引は 1 ファイル 1 行の表なので、行をそのまま書く。
 """Named UAT fixture for Doberman's data tags and index (#3212, #3501).
 
-The data row of Doberman's "整備" section builds the tags (``2_Data/<folder>/TAG.md``) and the index
-(``.doggies/index/data/ALL_INDEX.md``) and opens the index. Four isolated projects share the same data files
+データのタグと本人の全件目録を確認する4案件に、共通の資料を置く。
 (numeric .xlsx, document .pdf, interview .md):
 
 - ``new``: no tags and no index yet.
@@ -22,8 +21,6 @@ and never overwritten, so a re-provision keeps what a UAT run changed.
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
 import json
 from pathlib import Path
 
@@ -33,11 +30,12 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfgen import canvas
 
+from uat_fixture_catalog import prepare_catalog
 from uat_fixture_paths import fixture_home
 
 
 from doggies.commands.doberman import data_scan
-from doggies.commands.doberman.patrol import run_patrol
+from doggies.commands.index import files
 from doggies.domain.doberman import tag as tag_rules
 from doggies.domain.common.object_types import bundled_object_types
 from doggies.domain.common.tags import write_tag
@@ -220,7 +218,7 @@ def write_tags(project: Path, folders: dict[str, tuple[str, str, str]] | None = 
 def _seed_doberman(project: Path) -> None:
     """データ・タグ・ハッシュのキャッシュ・目次を、patrol と同じ形で置く（既にあれば何もしない）。"""
     data = project / "2_Data"
-    if (project / ".doggies/index/data/ALL_INDEX.md").exists():
+    if files.published(project, files.owner_name()) is not None:
         return
     newer = data / "20261201_社内資料/売上実績.xlsx"
     newer.parent.mkdir(parents=True, exist_ok=True)
@@ -238,9 +236,7 @@ def _seed_doberman(project: Path) -> None:
         (data / "写真" / name).write_bytes(b"\x89PNG " + name.encode())
     _write_text(data / "ChatAttachments/0b6f3c2a/見積.csv", "品目,金額\n保守,30\n")
     write_tags(project, DOBERMAN_FOLDERS)
-    with contextlib.redirect_stdout(io.StringIO()):
-        if run_patrol(str(project), target="data", limit=0) != 0:
-            raise RuntimeError("fixture_data_index_not_written")
+    prepare_catalog(project, "data")
 
 
 def seed(home: Path) -> Path:

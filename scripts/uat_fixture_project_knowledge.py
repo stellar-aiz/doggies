@@ -7,9 +7,8 @@ UAT が ``3_Work/`` と ``9_FinalOutput/Sanitized/`` に書き込むので、pro
 
 - ``0_KeyContext/charter.md``: 目的・期間・体制。架空の企業名（サンプル精機）と識別できる属性
   （本社の所在地・社長名）
-- ``1_Communication/Minutes/``: 方針が変わった会議を含む議事録 3 件（先頭にタグ）と、本番の描画で作った議事録の目次
-- ``3_Work/``: やり直した作業（前の作業の ID ``previous_work`` 付き）を含む 4 件と ``TAG.md``、本番の描画で作った
-  作業の目次（``.doggies/index/work/``、#3569）。タグの形は Issue #90 の型の定義
+- ``1_Communication/Minutes/``: 方針が変わった会議を含む議事録 3 件（先頭にタグ）
+- ``3_Work/``: 前の作業を指す ``previous_work`` を含む4件の作業とタグ。議事録と作業を本人の目録に登録する
 - 機密に当たる数値（売上・予算・欠品率）と社内システムの固有名を、チャーターと成果物に分けて置く
 
 学びの仮説の材料は、チャーター（目的・期間）、議事録（月次から週次への切り替えの決定）、作業（予測モデルの
@@ -25,13 +24,12 @@ import argparse
 import json
 from pathlib import Path
 
+from uat_fixture_catalog import prepare_catalog
 from uat_fixture_paths import fixture_home, fresh_project
 
 
-from doggies.commands.doberman import minutes_tags, work_tags
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.paths import user_config_dir
-from doggies.services.runlog import RunLog
 from doggies.domain.common.object_types import bundled_object_types
 from doggies.domain.common.tags import write_tag
 from doggies.utils.object_id import new_id
@@ -197,12 +195,6 @@ def _when(name: str) -> str:
     return f"{name[:4]}-{name[4:6]}-{name[6:8]}T{name[9:11]}:{name[11:13]}"
 
 
-def _written(result: dict) -> None:
-    """目次を書けなかったら作り物を作らない（``regenerate_index`` は失敗を結果で返す）。"""
-    if result.get("outcome") not in ("written", "unchanged"):
-        raise RuntimeError(f"fixture_index_not_written: {result.get('outcome')} {result.get('reason')}")
-
-
 def _seed_project(home: Path, name: str, charter: str, minutes: dict, works: dict) -> Path:
     project = fresh_project(home, name)
     _write(project / ".doggies/settings.json", "{}\n")
@@ -220,9 +212,7 @@ def _seed_project(home: Path, name: str, charter: str, minutes: dict, works: dic
         values = {"id": ids[folder_name], "date": _when(folder_name)}
         values |= {"previous_work": ids[continues]} if continues else {}
         _write(folder / "TAG.md", _tag("work", values | {"topics": [summary[:50]]}))
-    with RunLog(cwd=project, dog="doberman", run_kind="uat-fixture") as log:
-        _written(minutes_tags.regenerate_index(project, log))
-        _written(work_tags.regenerate_index(project, log))
+    prepare_catalog(project)
     return project
 
 

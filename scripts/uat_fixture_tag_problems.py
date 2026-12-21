@@ -5,8 +5,8 @@
 戻せるよう、provision のたびに作り直す。
 
 - ``20260101_tag-problems``: 新しい形のタグを持つ議事録・作業・データが 1 件ずつ、古い形の ``TAG.md``
-  （``summary``）を持つ作業 1 件、タグごと複製した作業 2 件（作業の目次が無いので元を決められない）、消した
-  ルーチンを指す作業 1 件、ルーチン 1 件とその目次 ``.doggies/index/routine/ALL_INDEX.md``。作業の行に、形の
+  （``summary``）を持つ作業 1 件、タグごと複製した作業 2 件（複製元の履歴が無いので元を決められない）、消した
+  ルーチンを指す作業 1 件、本人の目録にあるルーチン 1 件。作業の行に、形の
   合わないタグ 1 件・決められない重複 1 組・切れた参照 1 件が出て、「ルーチン」の行から目次を開ける
 - ``20260101_tag-problems-none``: 新しい形のタグを持つ作業 1 件だけ（ルーチンも目次も無い）。ルーチンの行は出ない
 - ``20260101_tag-problems-many``: 同じ理由（型の定義に無いキー）で形の合わない ``TAG.md`` を持つ作業 22 件だけ
@@ -19,12 +19,11 @@ import argparse
 import json
 from pathlib import Path
 
+from uat_fixture_catalog import prepare_catalog
 from uat_fixture_paths import fixture_home, fresh_project
 
-from doggies.commands.doberman import routine_tags
 from doggies.domain.common.object_types import bundled_object_types
 from doggies.domain.common.tags import write_tag
-from doggies.services.runlog import RunLog
 from doggies.utils.object_id import new_id
 
 PROBLEMS = "20260101_tag-problems"
@@ -63,13 +62,13 @@ def seed(home: Path) -> Path:
     # フォルダ名に「古い形」を入れない（画面にその言葉が出ないことを、表示された文字の検索で確かめる。Issue #115）
     _work(project, "20261102_1000_検討", "---\nsummary: 前の要約\ncontinues: []\n---\n")
     copied = _tag("work", {"date": "2026-12-02T10:00", "topics": ["価格"]})
-    _work(project, "20261202_1000_元", copied)
-    _work(project, "20261202_1000_写し", copied)
     _work(project, "20261203_1000_ルーチンの結果", _tag("work", {"routine": new_id("routine"), "topics": ["週次"]}))
     _write(project / "3_Work/Routine/weekly/SKILL.md", "# 週次の集計\n")
     _write(project / "3_Work/Routine/weekly/TAG.md", _tag("routine", {"name": "weekly"}))
-    with RunLog(cwd=project, dog="doberman", run_kind="fixture") as log:
-        routine_tags.regenerate_index(project, log)
+    # 目録に複製元の履歴がない状態で同一 ID の作業を置く。
+    prepare_catalog(project)
+    _work(project, "20261202_1000_元", copied)
+    _work(project, "20261202_1000_写し", copied)
 
     none = fresh_project(home, NONE)
     _work(none, "20261201_1000_調査", _tag("work", {"date": "2026-12-01T10:00", "topics": ["価格"]}))

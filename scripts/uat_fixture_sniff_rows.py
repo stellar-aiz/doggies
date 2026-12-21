@@ -37,17 +37,15 @@ from __future__ import annotations
 from doggies.commands import conversation_history
 
 import argparse
-import contextlib
-import io
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from uat_fixture_minutes_sniff import _tagged_minutes
 from uat_fixture_data_index import write_tags
+from uat_fixture_catalog import prepare_catalog
 from uat_fixture_paths import fixture_home, fresh_project
 
-from doggies.commands.doberman.patrol import run_patrol
 from doggies.paths import user_config_dir
 
 WORK = "20260101_sniff-work"
@@ -152,13 +150,6 @@ def _work(project: Path, name: str, tag: str | None = None) -> None:
         _write(folder / "TAG.md", tag)
 
 
-def _quiet_sniff(project: Path, target: str) -> None:
-    """LLM を使わず目次だけを書く（``--limit 0``）。"""
-    with contextlib.redirect_stdout(io.StringIO()):
-        if run_patrol(str(project), target=target, limit=0) != 0:
-            raise RuntimeError(f"fixture_{target}_index_not_written")
-
-
 def _tidy_data(project: Path, tidy: dict[str, tuple[str, str, str]] = TIDY_DATA) -> None:
     """データとフォルダのタグを、patrol と同じ形で置く（#3501・Issue #90）。"""
     data = project / "2_Data"
@@ -190,7 +181,7 @@ def seed(home: Path) -> Path:
     _work(tidy, f"{now:%Y%m}01_0900_整備済み", "---\nsummary: 整備済みの作業\nstatus: 進行中\n---\n")
     _tidy_data(tidy)
     for target in ("minutes", "work", "data"):
-        _quiet_sniff(tidy, target)
+        prepare_catalog(tidy, target)
 
     one = _project(home, ONE, "Sniff rows: one of each")
     _write(one / "1_Communication/Minutes" / f"{last_month:%Y%m}05_1000_定例.md", MINUTES)
@@ -214,17 +205,17 @@ def seed(home: Path) -> Path:
     rejected = _project(home, DATA_REJECTED, "Sniff rows: rejected data definition")
     _write(rejected / "1_Communication/Minutes" / f"{last_month:%Y%m}05_1000_定例.md", MINUTES)
     _tidy_data(rejected)
-    _quiet_sniff(rejected, "data")
+    prepare_catalog(rejected, "data")
     _write(rejected / DATA_DEFINITION, REJECTED_DATA_DEFINITION)
 
     fields = _project(home, DATA_FIELDS, "Sniff rows: data definition fields")
     _tidy_data(fields, FIELDS_DATA)
-    _quiet_sniff(fields, "data")
+    prepare_catalog(fields, "data")
     _write(fields / DATA_DEFINITION, DATA_DEFINITION_TEXT)
 
     work_rejected = _project(home, WORK_REJECTED, "Sniff rows: rejected work definition")
     _work(work_rejected, f"{now:%Y%m}01_0900_整備済み", TIDY_TAG)
-    _quiet_sniff(work_rejected, "work")
+    prepare_catalog(work_rejected, "work")
     _write(work_rejected / "2_Data/20261101_社内資料/売上実績.csv", DATA_FILES["20261101_社内資料/売上実績.csv"])
     _write(work_rejected / WORK_DEFINITION, REJECTED_WORK_DEFINITION)
 
@@ -232,7 +223,7 @@ def seed(home: Path) -> Path:
     _work(work_fields, f"{now:%Y%m}01_0900_市場調査", TIDY_TAG)
     _work(work_fields, f"{now:%Y%m}02_0900_提案書", "---\nsummary: 提案書の作成\nstatus: 進行中\n---\n")
     _work(work_fields, f"{now:%Y%m}03_0900_追加分析")  # 新しく作る TAG.md（#3295）
-    _quiet_sniff(work_fields, "work")
+    prepare_catalog(work_fields, "work")
     _write(work_fields / WORK_DEFINITION, WORK_DEFINITION_TEXT)
 
     empty_fields = _project(home, EMPTY_FIELDS, "Sniff rows: unknown project fields")
@@ -243,7 +234,7 @@ def seed(home: Path) -> Path:
     _work(empty_fields, f"{now:%Y%m}01_0900_価格調査", EMPTY_WORK_TAG)
     _tidy_data(empty_fields)
     for target in ("minutes", "work", "data"):
-        _quiet_sniff(empty_fields, target)  # 定義を置く前の目次（案件の項目の行が無い）
+        prepare_catalog(empty_fields, target)  # 定義を置く前の目次（案件の項目の行が無い）
     _write(empty_fields / MINUTES_DEFINITION, MINUTES_DEFINITION_TEXT)
     _write(empty_fields / WORK_DEFINITION, WORK_DEFINITION_TEXT)
     _write(empty_fields / DATA_DEFINITION, DATA_DEFINITION_TEXT)

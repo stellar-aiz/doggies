@@ -16,15 +16,13 @@
 """
 
 import argparse
-import contextlib
-import io
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from uat_fixture_catalog import prepare_catalog
 from uat_fixture_paths import fixture_home, fresh_project
 
-from doggies.commands.doberman.patrol import run_patrol
 from doggies.domain.shepherd.parsers import parse_minutes_fields
 from doggies.domain.shepherd.session import _write_minutes_md
 from doggies.services import shepherd_session_manifest
@@ -98,9 +96,7 @@ def seed(home: Path) -> Path:
 
     clean = _project(home, CLEAN, "Minutes sniff clean UAT")
     clean_minutes = _tagged_minutes(clean, now)
-    with contextlib.redirect_stdout(io.StringIO()):
-        if run_patrol(str(clean), target="minutes", limit=0) != 0:
-            raise RuntimeError("fixture_index_not_written")
+    prepare_catalog(clean, "minutes")
 
     rejected = _project(home, REJECTED, "Minutes sniff rejected definition UAT")
     _write(rejected / "1_Communication/Minutes" / f"{last_month:%Y%m}05_1000_定例.md", "# 定例\n\n- 予算を確認した\n")
