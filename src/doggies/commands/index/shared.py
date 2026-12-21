@@ -44,22 +44,24 @@ def read_status(project: Path, image: bytes, owner: str, *, remote: bool, observ
     result: dict = {
         "tables": freshness.describe(project, database.tracking(image, owner), remote=remote, observation=observation)
     }
-    if remote:
-        return result
-    expected = observation.get("object_digest")
-    if observation and (
-        not observation.get("ready") or (expected and expected != database.published_digest(image, owner))
-    ):
-        result["object_status"] = "unconfirmed_source"
+    if not remote and observation:
+        try:
+            with _observed_reader(image, owner, observation):
+                pass
+        except Refused as exc:
+            result["object_status"] = str(exc)
     return result
+
+
+def _observed_reader(image: bytes | None, owner: str, observation: dict):
+    if observation and not observation.get("ready"):
+        raise Refused("unconfirmed_source")
+    return database.object_reader(image, owner, observation.get("object_digest"))
 
 
 def object_reader(project: Path):
     owner = files.owner_name()
-    observation = freshness.load(project)
-    if observation and not observation.get("ready"):
-        raise Refused("unconfirmed_source")
-    return database.object_reader(files.published(project, owner), owner, observation.get("object_digest"))
+    return _observed_reader(files.published(project, owner), owner, freshness.load(project))
 
 
 def listing(project: Path, owner: str) -> dict:

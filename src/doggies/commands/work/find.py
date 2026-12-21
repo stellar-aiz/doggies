@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path, PurePosixPath
 
-import json
 from doggies.commands.index import shared
 from doggies.commands.doberman import records
 from doggies.commands.work.folders import is_work_folder, read_tag, seed

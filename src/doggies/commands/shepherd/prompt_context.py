@@ -8,11 +8,11 @@ minutes turn の tool 呼び出しは skill 読み込みの 1 回のみで、`1_
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
 
-import json
 from doggies.commands.index import shared
 from doggies.domain.common.object_types import check_object
 from doggies.domain.shepherd.minutes import iter_minutes, object_types
