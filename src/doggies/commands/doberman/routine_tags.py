@@ -1,8 +1,7 @@
 """ルーチンのタグ ``3_Work/Routine/<名前>/TAG.md`` を集め、ルーチンの目次を作る（LLM 不使用、Issue #90）。
 
 ルーチンのタグ（``id``・``name``）を書くのは ``work routine-id``（Issue #91）で、Doberman は書かない・埋めない・ID を
-付け直さない（``tags.tag_units``・``tags.reissue_ids`` を呼ばない）。ここは走査（``scan``）と、``tags.write_index`` で
-``.doggies/index/routine/ALL_INDEX.md`` を作ることだけを持つ。作業の目次を作るときに一緒に作り（``work_tags``）、
+付け直さない（``tags.tag_units``・``tags.reissue_ids`` を呼ばない）。作業と一緒にタグを点検し、
 ルーチンの目次に載る ID で、作業の「使ったルーチン」の切れた参照を検査する。
 
 - 単位は ``3_Work/Routine/`` の直下のフォルダ 1 つ（定義 ``SKILL.md`` かタグ ``TAG.md`` を持つもの）。ドット・``_`` で
@@ -31,7 +30,6 @@ KIND = tags.Kind(
     spec=None,
     log_root=ROUTINES_PREFIX,
 )
-INDEX_PATH = tags.index_path(KIND)
 
 
 def scan(project: Path) -> tags.Found:
@@ -80,8 +78,8 @@ def regenerate_index(project: Path, log: RunLog) -> tuple[dict, set[str]]:
     ルーチンが 1 つも無く、目次も無ければ作らない（``no_routines``）。
     """
     found, known = scan_known(project, log)
-    if not found.units and not found.unreadable and not (project / INDEX_PATH).is_file():
+    if not found.units and not found.unreadable:
         # ルーチンが 1 つも無い案件に空の目次を作らない（作業の使ったルーチンは、どれも切れた参照になる）。
         log.event_sync("routine_index_written", stage="patrol", outcome="no_routines", listed=0)
-        return {"path": INDEX_PATH, "outcome": "no_routines", "reason": None, "listed": 0}, known
-    return tags.write_index(project, KIND, found, log), known
+        return {"outcome": "no_routines", "reason": None, "listed": 0}, known
+    return tags.check_index(project, KIND, found, log), known

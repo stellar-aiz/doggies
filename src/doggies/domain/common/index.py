@@ -1,11 +1,4 @@
-"""目次（型ごとの ``ALL_INDEX.md``）の置き場と、1 行の形と読み書き（Issue #89）。
-
-目次は案件にある Object の一覧で、型ごとに 1 ファイル（``.doggies/index/{型の名前}/ALL_INDEX.md``）。値の正本は
-各 Object のタグ（``domain/common/tags.py``）で、目次はタグを集めて作り直す写し。人が直すときはタグを直す。
-
-ここが持つのは、書く犬（Doberman）と読む犬（Shepherd・``work find`` など）が同じ形を使うための、置き場と 1 行の
-形だけ。目次の頭（生成の印・読み方の案内）、行の並べ方、既存の目次を上書きするかの判定は、作る側（Doberman、
-Issue #90）が持つ。依存は ``domain/common/object_types.py``（型の定義）だけ。
+"""旧4目次の移行・掃除に使う固定の形式。現行の検索は本人の SQLite の _objects を使う。
 
 行の形（Object 1 件が 1 行。Markdown の箇条書きで、中身は JSON）::
 

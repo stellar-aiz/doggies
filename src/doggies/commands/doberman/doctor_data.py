@@ -276,7 +276,7 @@ VOCABULARY["data_tag_settled"] = (
     (),
     False,
 )
-# 目次 .doggies/index/data/ALL_INDEX.md（1 ファイル、bytes はその大きさ。pages は分けていたころの run だけ、#11）。
+# データの目録の点検。bytes と pages は旧目次の実行だけ。
 # 以前の形の目次は消さず、目次とも扱わない（#20。2_Data の中にあれば普通のデータ）。
 VOCABULARY["data_index_scanned"] = ((), ("listed", "with_summary", "topics"), (), False)
 VOCABULARY["data_index_written"] = (

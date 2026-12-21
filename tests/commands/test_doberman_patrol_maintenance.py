@@ -113,6 +113,7 @@ def _quiet(monkeypatch):
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch) -> Path:
+    doberman_index.simulate_host(monkeypatch)
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
     minutes = tmp_path / _MINUTES
     files = {
@@ -248,7 +249,7 @@ def test_ac3_minutes_go_to_listed_folders_with_their_pdf_and_no_month_folders(pr
     assert all("手で置いた" not in prompt and "メモ.md" not in prompt for prompt in fake.judge_prompts)
     # AC-12: MAINTENANCE.md は動かず、目次に載らず、メタデータも付かない
     assert (minutes / "MAINTENANCE.md").read_text(encoding="utf-8") == _LAYOUT
-    index = (project / Path(".doggies/index/minutes/ALL_INDEX.md")).read_text(encoding="utf-8")
+    index = str(doberman_index.rows(project, "minutes"))
     assert "MAINTENANCE" not in index
     assert "WS1_営業/20251010_0900_営業会議.md" in index
     assert (
@@ -309,7 +310,7 @@ def test_nothing_is_moved_or_indexed_when_a_copy_cannot_get_a_new_id(project, mo
     minutes = project / _MINUTES
     original = (minutes / "20251010_0900_営業会議.md").read_text(encoding="utf-8")
     (minutes / "20251013_0900_営業会議の写し.md").write_text(original, encoding="utf-8")
-    index = (project / ".doggies/index/minutes/ALL_INDEX.md").read_bytes()
+    index = doberman_index.db(project).read_bytes()
 
     with monkeypatch.context() as fault:
         fault.setattr(patrol.tags, "_reissue", lambda *_a, **_k: None)
@@ -319,7 +320,7 @@ def test_nothing_is_moved_or_indexed_when_a_copy_cannot_get_a_new_id(project, mo
     assert (minutes / "20251010_0900_営業会議.md").is_file() and not (
         minutes / "WS1_営業/20251010_0900_営業会議.md"
     ).exists()
-    assert (project / ".doggies/index/minutes/ALL_INDEX.md").read_bytes() == index
+    assert doberman_index.db(project).read_bytes() == index
     code, payload = _patrol(project, _Fake(), monkeypatch, "minutes")
     assert code == 0 and len(payload["index"]["reissued"]) == 1 and payload["index"]["duplicates"] == []
 
@@ -390,8 +391,8 @@ def test_ac2_root_data_files_go_to_listed_folders_and_keep_their_metadata(projec
     # 聞く。MAINTENANCE.md はタグにも目次にも無い。
     assert (data / "WS1_営業/TAG.md").read_text(encoding="utf-8").startswith('---\nid: "data_')
     assert sum("データ: 営業_売上.csv" in p or "データ: WS1_営業/営業_売上.csv" in p for p in fake.tag_prompts) == 1
-    index = (project / ".doggies/index/data/ALL_INDEX.md").read_text(encoding="utf-8")
-    assert '"path": "2_Data/WS1_営業"' in index and "MAINTENANCE" not in index
+    index = str(doberman_index.rows(project, "data"))
+    assert "2_Data/WS1_営業" in index and "MAINTENANCE" not in index
     assert not any("MAINTENANCE" in prompt for prompt in fake.tag_prompts)
     code, _ = _patrol(project, _Forbidden(), monkeypatch, "data")
     assert code == 0
@@ -819,6 +820,7 @@ def _reference_only(prompt: str) -> dict:
 def test_3613_ac6_ac7_data_goes_to_reference_or_month_folders_and_the_index_finds_each(tmp_path, monkeypatch):
     """AC-6: 参考資料は Reference/ へ、同月の一般資料 2 件は同じ年月の下の別々の資料フォルダへ。再実行しても
     二重に格納せず、利用者の束は分けない。AC-7: タグと全件目次から各資料の実在する場所をたどれる。"""
+    doberman_index.simulate_host(monkeypatch)
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
     project = _new_project(tmp_path, "data")
     data = project / _DATA

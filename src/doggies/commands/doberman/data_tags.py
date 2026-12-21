@@ -24,6 +24,7 @@ import os
 import time
 from collections.abc import Callable
 from pathlib import Path
+from doggies.commands.doberman import patrol_sources
 from typing import cast
 
 from doggies.commands import pinned_files
@@ -48,7 +49,6 @@ KIND = tags.Kind(
     resolve=lambda: resolve,  # 呼ぶときに引く（テストが差し替える）
     event="data_folders",
 )
-INDEX_PATH = tags.index_path(KIND)
 #: 画像つきの呼び出しの失敗のうち、画像なしで聞き直すもの（backend の失敗の ``reason``。持たない例外は ``None``）。
 #: 認証・上限・接続・停止など画像と関係ない失敗は聞き直さない（#3560）。
 IMAGE_RETRY_CAUSES = (None, "provider_error")
@@ -312,7 +312,7 @@ def regenerate_index(project: Path, log: RunLog, *, reissue: bool = False) -> di
     if reissued:
         found = scan(project)
         settled = units(project, found)
-    index = tags.write_index(project, KIND, settled, log) | {"reissued": reissued}
+    index = tags.check_index(project, KIND, settled, log) | {"reissued": reissued}
     if tags.index_failed(index):
         return index
     return index | write_states(project, found, settled, log)
@@ -338,7 +338,7 @@ def patrol_data(
     """
     from doggies.commands.doberman import data_bury  # data_bury が data_tags を読み込むので、ここで読み込む
 
-    index: dict = {"path": INDEX_PATH}
+    index: dict = {}
     summary: dict = {}
     layout = layouts.load(project, "data", log)
     if layout.outcome != "absent":
@@ -347,11 +347,9 @@ def patrol_data(
         skipped = {"outcome": "skipped", "reason": "maintenance_rejected", "listed": 0}
         return summary | {"tag": tags.idle("maintenance_rejected", limit, None), "index": index | skipped}
     if not (project / DATA_RELDIR).is_dir():
+        patrol_sources.observe(project, "data")
         missing = {"outcome": "data_dir_missing", "reason": None, "listed": 0}
-        if (project / INDEX_PATH).is_file():
-            missing = regenerate_index(project, log)
-        else:
-            log.event_sync("data_index_written", stage="patrol", outcome="data_dir_missing", listed=0)
+        log.event_sync("data_index_written", stage="patrol", outcome="data_dir_missing", listed=0)
         return summary | {"tag": tags.idle("data_dir_missing", limit, None), "index": index | missing}
     result: dict = dict(summary)
     loose: dict = {"known": {}, "asked": []}

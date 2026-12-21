@@ -83,14 +83,8 @@ def _pages(project: Path) -> list[Path]:
     return sorted((project / _INDEX_DIR).glob("ALL_INDEX*.md"), key=lambda p: (len(p.name), p.name))
 
 
-def _rows(project: Path) -> list[str]:
-    """目次の行（議事録 1 件が 1 行）を順に。"""
-    return [
-        line
-        for page in _pages(project)
-        for line in page.read_text(encoding="utf-8").splitlines()
-        if line.startswith("- ")
-    ]
+def _rows(project: Path):
+    return doberman_index.rows(project, "minutes")
 
 
 def _locations(project: Path) -> list[str]:
@@ -102,36 +96,35 @@ def test_ac1_index_lists_all_minutes_newest_first_with_relative_paths(project):
     assert code == 0
     assert envelope["event"] == "patrol_completed"
     index = envelope["payload"]["index"]
-    expected = {"outcome": "written", "listed": 3, "mismatched": 1, "path": _INDEX.as_posix()}
+    expected = {"outcome": "checked", "listed": 3, "mismatched": 1}
     assert index | expected == index and "pages" not in index
     assert _locations(project) == [
         "20261101_0900_直下の会議.md",
         "202610/20261014_1030_定例会議.md",
         "メモ.md",  # 日時の無いタグは最後
     ]
-    data = (project / _INDEX).read_bytes()
-    assert b"\r" not in data and data.startswith(f"---\ngenerated_by: {MARK}\n---\n".encode())
+    assert not (project / _INDEX).exists()
 
 
 def test_ac2_rows_show_the_tag_values_by_their_names(project):
     _patrol(project, "--target", "minutes")
     tag_id = next(line for line in _WITH_FRONTMATTER.splitlines() if line.startswith("id: ")).removeprefix("id: ")
     assert _rows(project)[1] == (
-        f'- {{"id": "{tag_id}", "path": "1_Communication/Minutes/202610/20261014_1030_定例会議.md", '
-        '"title": "定例会議", "date": "2026-10-14T10:30", "participants": ["山田", "佐藤"], "topics": ["予算"]}'
+        "1_Communication/Minutes/202610/20261014_1030_定例会議.md",
+        dict(id=tag_id, title="定例会議", date="2026-10-14T10:30", participants=["山田", "佐藤"], topics=["予算"]),
     )
 
 
 def test_ac3_second_run_is_unchanged_and_does_not_write(project, monkeypatch):
     _patrol(project, "--target", "minutes")
-    before = (project / _INDEX).read_bytes()
-    stamp = os.stat(project / _INDEX).st_mtime_ns
+    before = doberman_index.db(project).read_bytes()
+    stamp = os.stat(doberman_index.db(project)).st_mtime_ns
     monkeypatch.setattr(pinned_files, "replace_file", lambda *_a, **_k: pytest.fail("must not write"))
     code, envelope = _patrol(project, "--target", "minutes", "--json")
     assert code == 0
-    assert envelope["payload"]["index"]["outcome"] == "unchanged"
-    assert (project / _INDEX).read_bytes() == before
-    assert os.stat(project / _INDEX).st_mtime_ns == stamp
+    assert envelope["payload"]["index"]["outcome"] == "checked"
+    assert doberman_index.db(project).read_bytes() == before
+    assert os.stat(doberman_index.db(project)).st_mtime_ns == stamp
 
 
 def test_ac4_added_and_removed_minutes_follow(project):
@@ -174,9 +167,9 @@ def test_ac2_many_minutes_go_into_one_file(project):
     """#11 AC-2: 32,000 バイトを超えても ALL_INDEX.md 1 ファイルに全件が載る。"""
     _many(project, 300)
     code, envelope = _patrol(project, "--target", "minutes", "--json")
-    assert code == 0 and envelope["payload"]["index"]["outcome"] == "written"
-    assert [page.name for page in _pages(project)] == ["ALL_INDEX.md"]
-    assert len((project / _INDEX).read_bytes()) > 32_000
+    assert code == 0 and envelope["payload"]["index"]["outcome"] == "checked"
+    assert not _pages(project)
+    assert len(doberman_index.db(project).read_bytes()) > 32_000
     assert sorted(_locations(project)) == sorted(set(_locations(project))) and len(_locations(project)) == 300 + 3
 
 
@@ -199,7 +192,7 @@ def test_unchanged_index_is_not_written(project, monkeypatch):
         return real(directory, dir_fd, name, data, **kwargs)
 
     monkeypatch.setattr(pinned_files, "replace_file", counted)
-    assert _patrol(project, "--target", "minutes", "--json")[1]["payload"]["index"]["outcome"] == "unchanged"
+    assert _patrol(project, "--target", "minutes", "--json")[1]["payload"]["index"]["outcome"] == "checked"
     assert written == []
 
 
@@ -211,24 +204,16 @@ def test_ac5_unmarked_index_is_not_overwritten(project, existing):
     (project / _INDEX_DIR).mkdir(parents=True)
     (project / _INDEX).write_bytes(existing)
     code, envelope = _patrol(project, "--target", "minutes", "--json")
-    assert code == 1
-    assert envelope["level"] == "error"
-    index = envelope["payload"]["index"]
-    assert index | {"outcome": "refused_unmarked", "reason": "index_not_generated_by_doggies"} == index
+    assert code == 0 and envelope["payload"]["index"]["outcome"] == "checked"
     assert (project / _INDEX).read_bytes() == existing
-    written = [e for e in _events(project) if e["event"] == "minutes_index_written"]
-    assert written[0]["payload"]["outcome"] == "refused_unmarked"
-    run = sorted((project / ".doggies/logs/doberman").glob("*-patrol*"))[-1]
-    summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
-    assert summary["status"] == "failed"
-    assert summary["failed_reasons"] == [{"reason": "index_unmarked", "path": _INDEX.as_posix()}]
+    assert len(_locations(project)) == 3
 
 
-def test_marked_index_edited_by_hand_is_regenerated(project):
+def test_marked_index_edited_by_hand_is_preserved(project):
     (project / _INDEX_DIR).mkdir(parents=True)
     (project / _INDEX).write_text(f"---\ngenerated_by: {MARK}\n---\n手で直した\n", encoding="utf-8")
-    assert _patrol(project, "--target", "minutes", "--json")[1]["payload"]["index"]["outcome"] == "written"
-    assert "手で直した" not in (project / _INDEX).read_text(encoding="utf-8")
+    assert _patrol(project, "--target", "minutes", "--json")[1]["payload"]["index"]["outcome"] == "checked"
+    assert "手で直した" in (project / _INDEX).read_text(encoding="utf-8")
 
 
 def test_issue20_old_index_files_are_left_alone(project):
@@ -240,9 +225,9 @@ def test_issue20_old_index_files_are_left_alone(project):
     before = page.read_bytes()
     code, envelope = _patrol(project, "--target", "minutes", "--json")
     index = envelope["payload"]["index"]
-    assert code == 0 and index["outcome"] == "written" and "legacy" not in index
+    assert code == 0 and index["outcome"] == "checked" and "legacy" not in index
     assert (project / _MINUTES / "INDEX.md").read_bytes() == legacy and page.read_bytes() == before
-    assert "ALL_INDEX_2" not in (project / _INDEX).read_text(encoding="utf-8")
+    assert not (project / _INDEX).exists()
     assert not [e for e in _events(project) if "legacy" in e["event"] or e["event"].endswith("_page_removed")]
     assert _sniff(project)["index"] == "current"
 
@@ -260,7 +245,7 @@ def test_issue35_generated_files_are_minutes(project, mark):
     paths = [m["path"] for m in _sniff_unreviewed(project)]
     assert {"1_Communication/Minutes/INDEX.md", "1_Communication/Minutes/202610/20261001_目次.md"} <= set(paths)
     code, envelope = _patrol(project, "--target", "minutes", "--json")
-    assert code == 0 and envelope["payload"]["index"]["outcome"] == "written"
+    assert code == 0 and envelope["payload"]["index"]["outcome"] == "checked"
     assert (project / _MINUTES / "INDEX.md").is_file()
     mismatched = {item["path"] for item in envelope["payload"]["tag"]["mismatched_items"]}
     assert {"1_Communication/Minutes/INDEX.md", "1_Communication/Minutes/202610/20261001_目次.md"} <= mismatched
@@ -277,19 +262,19 @@ def test_ac6_broken_frontmatter_is_reported_and_left_alone(project):
     [item] = envelope["payload"]["tag"]["mismatched_items"]
     assert item["path"] == "1_Communication/Minutes/2026/202609/20260930_0900_壊れた.md"
     assert (project / _MINUTES / "2026/202609/20260930_0900_壊れた.md").read_bytes() == before
-    assert "壊れた" not in (project / _INDEX).read_text(encoding="utf-8")
+    assert "壊れた" not in str(_locations(project))
     [event] = [e["payload"] for e in _events(project) if e["event"] == "minutes_tag_mismatched"]
     assert event["file"] == "2026/202609/20260930_0900_壊れた.md" and event["reasons"] == item["reasons"]
 
 
 def test_ac6_no_minutes_writes_an_empty_index_and_sniff_says_current(tmp_path):
     (tmp_path / _MINUTES).mkdir(parents=True)
-    assert _sniff(tmp_path)["index"] == "current"
+    assert _sniff(tmp_path)["index"] == "absent"
     code, envelope = _patrol(tmp_path, "--target", "minutes", "--json")
     assert (
-        code == 0 and envelope["payload"]["index"] | {"outcome": "written", "listed": 0} == envelope["payload"]["index"]
+        code == 0 and envelope["payload"]["index"] | {"outcome": "checked", "listed": 0} == envelope["payload"]["index"]
     )
-    assert _rows(tmp_path) == [] and len(_pages(tmp_path)) == 1
+    assert _rows(tmp_path) == [] and not _pages(tmp_path)
     assert _sniff(tmp_path)["index"] == "current"
 
 
@@ -356,7 +341,7 @@ def test_sniff_compares_only_the_index_under_doggies_index(project):
     _old_page(project, 2)
     assert _sniff(project)["index"] == "current"  # 以前の続きのページは目次ではない（#20）
     (project / _INDEX).write_text("# 人が書いた\n", encoding="utf-8")
-    assert _sniff(project)["index"] == "unmarked"
+    assert _sniff(project)["index"] == "current"
 
 
 def test_sniff_counts_match_what_patrol_does(project):
@@ -369,14 +354,15 @@ def test_sniff_counts_match_what_patrol_does(project):
     assert len(envelope["payload"]["bury"]["moved"]) == before["movable"]
     assert envelope["payload"]["tag"]["incomplete"] == before["incomplete"] == 1
     assert envelope["payload"]["tag"]["mismatched"] == before["mismatched"] == 1
-    assert (before["index"], envelope["payload"]["index"]["outcome"]) == ("stale", "written")
+    assert (before["index"], envelope["payload"]["index"]["outcome"]) == ("absent", "checked")
     after = _sniff(project)
     _, envelope = _patrol(project, "--target", "minutes", "--json")
-    assert (after["index"], after["movable"], envelope["payload"]["index"]["outcome"]) == ("current", 0, "unchanged")
+    assert (after["index"], after["movable"], envelope["payload"]["index"]["outcome"]) == ("current", 0, "checked")
 
 
 def test_ac9_doctor_reads_counts_and_outcome(project):
     _patrol(project, "--target", "minutes")
+    (project / _INDEX_DIR).mkdir(exist_ok=True)
     (project / _INDEX).write_text("人が書いた\n", encoding="utf-8")
     _patrol(project, "--target", "minutes")
     result = CliRunner().invoke(cli, ["doctor", "doberman", str(project), "--json"])
@@ -385,24 +371,24 @@ def test_ac9_doctor_reads_counts_and_outcome(project):
     refused, written = runs
     events = {entry["event"]: entry for entry in written["events"]}
     assert events["minutes_tag_scanned"] | {"complete": 3, "mismatched": 1} == events["minutes_tag_scanned"]
-    assert events["minutes_index_written"] | {"outcome": "written", "listed": 3} == events["minutes_index_written"]
-    assert events["minutes_index_written"]["bytes"] > 0
+    assert events["minutes_index_written"] | {"outcome": "checked", "listed": 3} == events["minutes_index_written"]
+    assert events["object_catalog"]["outcome"] == "published"
     assert events["minutes_tag_mismatched"]["file"] == "1_Communication/Minutes/2026/202609/20260930_0900_壊れた.md"
     assert written["failures"] == []
-    assert "index_unmarked" in refused["failures"]
-    assert result.exit_code == 1
+    assert refused["failures"] == []
+    assert result.exit_code == 0
 
 
 def test_failed_replace_keeps_previous_index_and_logs_os_error(project, monkeypatch):
     """#3019: 同期フォルダで置き換えが WinError 5 になっても、元の目次は残る。"""
     _patrol(project, "--target", "minutes")
-    before = (project / _INDEX).read_bytes()
+    before = doberman_index.db(project).read_bytes()
     (project / _MINUTES / "20261120_1000_追加.md").write_text(_tagged("追加", "2026-11-20"), encoding="utf-8")
 
     real_replace = os.replace
 
     def denied(src, dst, *args, **kwargs):
-        if Path(dst).name != "ALL_INDEX.md":
+        if Path(dst).name != "main.sqlite3":
             return real_replace(src, dst, *args, **kwargs)
         error = PermissionError(13, "Access is denied")
         error.winerror = 5  # type: ignore[attr-defined]
@@ -411,14 +397,11 @@ def test_failed_replace_keeps_previous_index_and_logs_os_error(project, monkeypa
     monkeypatch.setattr(os, "replace", denied)
     code, envelope = _patrol(project, "--target", "minutes", "--json")
     assert code == 1
-    assert (
-        envelope["payload"]["index"] | {"outcome": "write_failed", "reason": "PermissionError"}
-        == envelope["payload"]["index"]
-    )
-    assert (project / _INDEX).read_bytes() == before
-    assert sorted(p.name for p in (project / _INDEX_DIR).iterdir() if p.name.endswith(".tmp")) == []
-    written = next(e["payload"] for e in _events(project) if e["event"] == "minutes_index_written")
-    assert written | {"outcome": "write_failed", "errno": 13, "winerror": 5} == written
+    assert envelope["payload"]["index"]["reason"] == "object_catalog_failed"
+    assert doberman_index.db(project).read_bytes() == before
+    assert not list(doberman_index.db(project).parent.glob("*.tmp"))
+    event = next(e["payload"] for e in _events(project) if e["event"] == "object_catalog")
+    assert event["outcome"] == "refused" and event["reason"] == "io_error"
 
 
 def test_missing_minutes_folder_creates_nothing(tmp_path):
@@ -432,4 +415,4 @@ def test_human_output_without_json(project):
     result = CliRunner().invoke(cli, ["doberman", "patrol", str(project), "--target", "minutes", "--limit", "0"])
     assert result.exit_code == 0
     assert "形の合わないタグ" in result.output and "2026/202609/20260930_0900_壊れた.md" in result.output
-    assert "目次を書き込みました: .doggies/index/minutes/ALL_INDEX.md（3 件）" in result.output
+    assert "目録の対象を確認しました（3 件）" in result.output

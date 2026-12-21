@@ -12,11 +12,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests import doberman_index
 from click.testing import CliRunner
 
 from doggies.cli import cli
 from doggies.commands.doberman import data_tags, doctor, minutes_tags, work_tags
-from doggies.domain.common.index import index_rows
 from doggies.domain.common.object_types import bundled_object_types
 from doggies.domain.common.ports import TurnResult
 from doggies.domain.common.tags import read_tag
@@ -54,6 +54,7 @@ class _Fake:
 
 @pytest.fixture(autouse=True)
 def _confined(monkeypatch) -> None:  # noqa: ANN001
+    doberman_index.simulate_host(monkeypatch)
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
 
 
@@ -77,17 +78,7 @@ def _patrol(project: Path, monkeypatch, target: str, fake: _Fake | None = None, 
     return lines[-1]["payload"] | {"exit_code": result.exit_code}
 
 
-def _index(project: Path, target: str) -> list[str]:
-    text = (project / ".doggies/index" / target / "ALL_INDEX.md").read_text(encoding="utf-8")
-    return [line for line in text.splitlines() if line.startswith("- ")]
-
-
-def _rows(project: Path, target: str) -> list[tuple[str, dict]]:
-    """目次の行を共有の読み方（``index_rows``）で。形の合わない行は無いこと。"""
-    text = (project / ".doggies/index" / target / "ALL_INDEX.md").read_text(encoding="utf-8")
-    rows, skipped = index_rows(text, bundled_object_types(), target)
-    assert skipped == 0
-    return rows
+_rows = doberman_index.rows
 
 
 def _events(project: Path, name: str) -> list[dict]:
@@ -131,13 +122,14 @@ def test_minutes_get_a_new_tag_and_a_row_with_id_and_place(tmp_path: Path, monke
         f'---\nid: "{tag_id}"\ntitle: "定例会議"\ndate: "2026-12-01T10:30"\nparticipants: ["田中"]\n'
         'topics: ["価格"]\n---\n# 定例会議\n本文\n'
     )
-    [row] = _index(tmp_path, "minutes")
-    assert row == (
-        f'- {{"id": "{tag_id}", "path": "1_Communication/Minutes/20261201_1030_定例.md", "title": "定例会議", '
-        '"date": "2026-12-01T10:30", "participants": ["田中"], "topics": ["価格"]}'
-    )
+    assert _rows(tmp_path, "minutes") == [
+        (
+            "1_Communication/Minutes/20261201_1030_定例.md",
+            dict(id=tag_id, title="定例会議", date="2026-12-01T10:30", participants=["田中"], topics=["価格"]),
+        )
+    ]
     again = _patrol(tmp_path, monkeypatch, "minutes")
-    assert again["tag"]["outcome"] == "nothing_to_do" and again["index"]["outcome"] == "unchanged"
+    assert again["tag"]["outcome"] == "nothing_to_do" and again["index"]["outcome"] == "checked"
 
 
 def test_the_common_columns_are_in_the_same_order_in_every_index(tmp_path: Path, monkeypatch) -> None:
@@ -149,10 +141,8 @@ def test_the_common_columns_are_in_the_same_order_in_every_index(tmp_path: Path,
     for target in ("minutes", "work", "data"):
         _patrol(tmp_path, monkeypatch, target)
     for target in ("minutes", "work", "data"):
-        [row] = _index(tmp_path, target)
-        names = list(json.loads(row.removeprefix("- ")))
-        common = [name for name in names if name in ("id", "path", "date", "topics")]
-        assert common == ["id", "path", "date", "topics"], (target, row)
+        [(path, values)] = _rows(tmp_path, target)
+        assert path and {"id", "date", "topics"} <= values.keys()
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +180,7 @@ def test_a_copied_work_gets_a_new_id_and_the_original_keeps_it(tmp_path: Path, m
         {"path": "3_Work/20261201_1000_写し/", "old_id": original, "new_id": copied}
     ]
     assert "reissued" not in payload["tag"]
-    assert len(_index(tmp_path, "work")) == 2
+    assert len(_rows(tmp_path, "work")) == 2
     # 付け直しは目次の段の中で、目次を書く前に済んでいる
     [run] = [
         path for path in (tmp_path / ".doggies").rglob("events.jsonl") if "work_tag_id_reissued" in path.read_text()
@@ -315,7 +305,7 @@ def test_an_old_tag_is_left_alone_and_reported_and_retagged_once_deleted(tmp_pat
     assert payload["tag"]["mismatched"] == 1
     assert payload["tag"]["mismatched_items"][0]["path"] == "2_Data/20261201_受領/"
     assert "unknown_key" in payload["tag"]["mismatched_items"][0]["reasons"]
-    assert _index(tmp_path, "data") == []
+    assert _rows(tmp_path, "data") == []
     (folder / "TAG.md").unlink()
     _patrol(tmp_path, monkeypatch, "data")
     assert _id(folder / "TAG.md").startswith("data_")
@@ -335,7 +325,7 @@ def test_old_eight_key_minutes_stay_byte_for_byte_and_are_reported(tmp_path: Pat
     assert path.read_text(encoding="utf-8") == old and fake.prompts == []
     [item] = payload["tag"]["mismatched_items"]
     assert "unknown_key" in item["reasons"]
-    assert _index(tmp_path, "minutes") == []
+    assert _rows(tmp_path, "minutes") == []
 
 
 @pytest.mark.parametrize(
@@ -389,7 +379,7 @@ def test_rows_are_newest_first_and_undated_last_without_a_latest_mark(tmp_path: 
         "3_Work/日付なしB",
     ]
     assert all(values["topics"] == ["価格"] for _, values in rows)
-    assert all("latest" not in line for line in _index(tmp_path, "work"))
+    assert all("latest" not in line for line in _rows(tmp_path, "work"))
 
 
 def test_a_broken_link_is_listed_and_reported(tmp_path: Path, monkeypatch) -> None:
@@ -434,20 +424,20 @@ def test_a_project_without_routines_gets_no_routine_index(tmp_path: Path, monkey
     assert not (tmp_path / ".doggies/index/routine").exists()
 
 
-def test_an_old_generated_index_is_rewritten_in_the_new_line_shape(tmp_path: Path, monkeypatch) -> None:
+def test_an_old_generated_index_is_preserved(tmp_path: Path, monkeypatch) -> None:
     """生成の印のある古い形の目次（縦棒で区切る行）は作り直され、印の無い目次（人が書いた物）は上書きしない。"""
     _work(tmp_path, "20261202_1000_調査")
     index = tmp_path / ".doggies/index/work/ALL_INDEX.md"
     index.parent.mkdir(parents=True)
     index.write_text("---\ngenerated_by: doggies doberman\n---\n\n- 3_Work/20261202_1000_調査/ | 概要: x\n", "utf-8")
     payload = _patrol(tmp_path, monkeypatch, "work")
-    assert payload["index"]["outcome"] == "written"
+    assert payload["index"]["outcome"] == "checked"
     assert [path for path, _ in _rows(tmp_path, "work")] == ["3_Work/20261202_1000_調査"]
-    assert "| 概要" not in index.read_text(encoding="utf-8")
+    assert "| 概要" in index.read_text(encoding="utf-8")
     index.write_text("# 手書きの一覧\n", encoding="utf-8")
     _work(tmp_path, "20261203_1000_追加")
     payload = _patrol(tmp_path, monkeypatch, "work")
-    assert payload["index"]["outcome"] == "refused_unmarked"
+    assert payload["index"]["outcome"] == "checked"
     assert index.read_text(encoding="utf-8") == "# 手書きの一覧\n"
 
 
@@ -555,7 +545,7 @@ def test_every_event_of_the_tag_steps_is_in_the_doctor_vocabulary(tmp_path: Path
                      "minutes_tag_mismatched", "routine_tag_mismatched", "routine_index_written"):  # fmt: skip
         assert expected in names, expected
     # turn_metrics は共通の計測（domain/common/telemetry.py）で、Doberman の語彙ではない
-    assert names - set(doctor._VOCABULARY) == {"turn_metrics"}
+    assert names - set(doctor._VOCABULARY) - {"resource"} == {"turn_metrics"}
 
 
 def test_a_cp932_file_in_a_folder_reaches_the_llm_as_text(tmp_path: Path, monkeypatch) -> None:

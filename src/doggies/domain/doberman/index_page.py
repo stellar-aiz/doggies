@@ -1,19 +1,7 @@
-"""``.doggies/index/`` の 4 つの目次（議事録・作業・データ・ルーチン）の頭・並び・照合（LLM 不使用、Issue #90）。
+"""旧目次の検証と、タグの重複・参照の判定。
 
-目次は型ごとの ``ALL_INDEX.md`` で、置き場（``index_path``）と 1 行の形（``index_line``）と読み方（``index_rows``）は
-共有の ``domain/common/index.py`` が持つ。行は Object 1 件が 1 行の JSON（``- {"id": …, "path": …, Property…}``）で、
-タグに合う物（ID を持つもの）だけを載せる。ここは目次を作る側（Doberman）が持つことだけを持つ:
-
-- 目次ごとの頭の文（``PAGES``。題・案内）。4 つの目次の違いはこの表だけ
-- 頭（``head``）: 生成の印（``generated_by: doggies doberman``）・題・案内・行の読み方（型の定義の Property の名前と
-  表示名から）。生成の印のある目次だけを機械の物として置き換える（``is_generated``。人が書いた目次は上書きしない、#11）
-- 並び（``ordered``）: 日時の新しい順（日時の無い行は最後、同じなら場所の順）。最新の印は持たない（並びで表す）
-- 同じ ID が 2 か所にあるときの決め方（``duplicates``）と、ID の Property の指す先が無い参照（``broken_links``）
-
-ファイルを読み書きしない純関数だけを持つ。同じタグの集合からは同じバイト列を返す（生成日時を書かない、改行は LF）。
-目次は型ごとに 1 ファイルで、行数に上限を設けない（#11）。犬は目次の全文を読まず、探す言葉で検索して当たった行だけを
-読む（各目次の頭の案内文と、目次を読む犬の宣言が指示する）。以前の形の目次（縦棒で区切る行、``ALL_INDEX_2.md`` などの
-続きのページ）は読まない。生成の印があれば、次に作り直すときに新しい行の形で書き換わる。
+旧目次の形式は移行時の複製元照合と、掃除時の生成物の完全一致判定に限って使う。
+通常の巡回では生成しない。タグが正本であり、本人の SQLite に目録を公開する。
 """
 
 from __future__ import annotations
@@ -144,6 +132,14 @@ def lines(object_type: ObjectType, rows: list[Row]) -> list[tuple[Row, str]]:
 def render(object_type: ObjectType, rows: list[Row], title: str, intro: str) -> bytes:
     """目次のバイト列。行が 1 つも無くても作る。"""
     return assemble(head(object_type, title, intro), (line for _, line in lines(object_type, rows)))
+
+
+def legacy_bytes(kind: str, rows: list[Row]) -> bytes:
+    """移行時に旧生成物とバイト単位で突き合わせるための再現。"""
+    spec = PAGES[kind]
+    obj = bundled_object_types().get(kind)
+    assert obj is not None
+    return render(obj, rows, spec.title, spec.intro)
 
 
 def previous_places(text: str, types: ObjectTypes, type_name: str) -> dict[str, list[str]]:

@@ -99,6 +99,7 @@ def _write(root: Path, files: dict[str, str]) -> None:
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch) -> Path:
+    doberman_index.simulate_host(monkeypatch)
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
     _write(
         tmp_path / _WORK,

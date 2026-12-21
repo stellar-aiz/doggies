@@ -46,8 +46,7 @@ Issue #336 で無くした。開始のイベントの ``mode`` は ``apply`` だ
 日付の移動と同じ「移動 → 補完 → 目次」で、移動は議事録と同じく判断をしたプロセスで行う。
 ``MAINTENANCE.md`` が無い議事録は今までと同じに動き、``--json`` のキーも変わらない。
 
-議事録の目次 ``.doggies/index/minutes/ALL_INDEX.md``（#3493、``tags.write_index``）は派生物で、生成の印がある既存の
-目次だけを置き換える（1 ファイル、#11）。内容が同じなら書かない。置き換えに失敗しても元の目次は残る（#3019）。
+目録はホストがタグの点検後に本人の SQLite にまとめて公開する。旧目次を生成・更新しない。
 1 実行 = 1 RunLog（``run_kind`` は工程の名前 ``patrol``・``tag``・``bury``。入口が ``patrol`` の指定になっても
 変えない）。RunLog の最初に ``{工程}_started``（対象・host か子か・``mode``・件数・backend・host の run_id）を残し、
 途中で止められた実行も ``doctor`` で
@@ -100,15 +99,14 @@ from doggies.services import confinement
 from doggies.services.runlog import RunLog
 
 
-def _write_index(project: Path, log: RunLog, reissue: bool = False) -> dict:
+def _check_index(project: Path, log: RunLog, reissue: bool = False) -> dict:
     """移動・タグの後の場所で議事録を走査し、目次を作り直す。``--json`` の ``index`` に足す値。"""
     patrol_sources.observe(project, "minutes")
     return minutes_tags.regenerate_index(project, log, reissue=reissue)
 
 
 def _missing_minutes_index(project: Path, log: RunLog) -> dict:
-    if (project / minutes_tags.INDEX_PATH).is_file():
-        return _write_index(project, log)
+    patrol_sources.observe(project, "minutes")
     log.event_sync("minutes_index_written", stage="patrol", outcome="minutes_dir_missing", listed=0)
     return {"outcome": "minutes_dir_missing", "reason": None, "listed": 0}
 
@@ -137,7 +135,7 @@ def _patrol_minutes(
     bury_run: str | None = None,
     steps: frozenset[str] = _BOTH,
 ) -> dict:
-    index: dict = {"path": minutes_tags.INDEX_PATH}
+    index: dict = {}
     # フォルダ構成（#3393）は移動より前に読む。拒否されたら何もしない。無ければ載せない。
     layout = layouts.load(project, "minutes", log)
     summary = {"maintenance": layout.summary()} if layout.outcome != "absent" else {}
@@ -166,7 +164,7 @@ def _patrol_minutes(
             result["bury"] = minutes_bury.carried(project, log, bury_run)
     if "tag" in steps:
         result["tag"] = minutes_tags.run_tags(project, log, limit=limit, backend_name=backend_name)
-    index |= _write_index(project, log, tags.reissues(steps))
+    index |= _check_index(project, log, tags.reissues(steps))
     return result | {"index": index}
 
 
@@ -184,7 +182,7 @@ def _bury_by_layout(
 
     タグは ``limit`` 件まで、しまう先の判断は ``judge_limit`` 件まで（#3433）。
     """
-    index: dict = {"path": minutes_tags.INDEX_PATH}
+    index: dict = {}
     result = dict(summary)
     # タグを判断より前に書く（判断の資料はタグを書いた後の議事録）。``--json`` のキーの並びは日付の整理とそろえる。
     tag = minutes_tags.run_tags(project, log, limit=limit, backend_name=backend_name) if "tag" in steps else None
@@ -203,7 +201,7 @@ def _bury_by_layout(
         result["tag"] = tag
     if unsettled:
         return result | {"index": index | tags.unsettled(minutes_tags.KIND, log, reissued, unsettled)}
-    index |= _write_index(project, log, tags.reissues(steps))
+    index |= _check_index(project, log, tags.reissues(steps))
     return result | {"index": index | {"reissued": reissued + index["reissued"]}}
 
 
@@ -428,7 +426,10 @@ def run_patrol(
         finally:
             if gate_token is not None:
                 tagging.CALL_GATE.reset(gate_token)
-        failed = _failed(result) or not object_catalog.refresh(project, log, (target,))
+        failed = _failed(result)
+        if not failed and not object_catalog.refresh(project, log, (target,)):
+            failed = True
+            result["index"].update(outcome="error", reason="object_catalog_failed")
     result = _only(result, steps)
     if json_output:
         level = "error" if failed else "info"
@@ -452,13 +453,7 @@ INDEX_DIAGNOSTICS = {
     "patrol_index_target_failed": (("target", "reason"), (), (), True),
     "patrol_index_completed": (("failed", "outcomes"), (), (), False),
 }
-#: 目次（``patrol --index`` が返す順）と、その場所・人向けの呼び名。``sniff`` が開ける目次を並べるときも読む。
-INDEXES: dict[str, tuple[str, str]] = {
-    "minutes": (minutes_tags.INDEX_PATH, "議事録"),
-    "work": (work_tags.INDEX_PATH, "作業"),
-    "routine": (routine_tags.INDEX_PATH, "ルーチン"),
-    "data": (data_tags.INDEX_PATH, "データ"),
-}
+INDEXES = {"minutes": "議事録", "work": "作業", "routine": "ルーチン", "data": "データ"}
 
 
 def _index_only(project: Path, log: RunLog, name: str, regenerate: Callable[[], dict]) -> dict:
@@ -469,7 +464,7 @@ def _index_only(project: Path, log: RunLog, name: str, regenerate: Callable[[], 
         reason = type(exc).__name__
         log.event_sync("patrol_index_target_failed", stage="patrol", level="error", target=name, reason=reason)
         log.mark_failed("patrol_index_target_failed", target=name)
-        return {"path": INDEXES[name][0], "outcome": "error", "reason": reason}
+        return {"outcome": "error", "reason": reason}
 
 
 def run_index(dir: str, *, json_output: bool = False) -> int:
@@ -501,18 +496,20 @@ def run_index(dir: str, *, json_output: bool = False) -> int:
         for target in ("minutes", "work", "data"):
             made[target] = _index_only(project, log, target, lambda target=target: of(target))
         indexes = [
-            {"target": name, "path": path}
+            {"target": name}
             | made[name]
             | {
                 "failed": tags.index_failed(made[name])
                 or made[name]["outcome"] == "error"
                 or made[name].get("reason") == "maintenance_rejected"
             }
-            for name, (path, _) in INDEXES.items()
+            for name in INDEXES
         ]
         failed = [item["target"] for item in indexes if item["failed"]]
         if not failed and not object_catalog.refresh(project, log):
-            failed.append("objects")
+            for item in indexes:
+                item.update(failed=True, outcome="error", reason="object_catalog_failed")
+                failed.append(item["target"])
         level = "error" if failed else "info"
         log.event_sync(
             "patrol_index_completed",
@@ -527,7 +524,7 @@ def run_index(dir: str, *, json_output: bool = False) -> int:
         return int(bool(failed))
     console = Console(highlight=False, markup=False, soft_wrap=True)
     errors = Console(stderr=True, highlight=False, markup=False, soft_wrap=True)
-    for item, (_, label) in zip(indexes, INDEXES.values(), strict=True):
+    for item, label in zip(indexes, INDEXES.values(), strict=True):
         console.print(f"{label}の目次:")
         if item["outcome"] == "skipped":
             errors.print("フォルダ構成（MAINTENANCE.md）を読めなかったので、作り直しませんでした。")

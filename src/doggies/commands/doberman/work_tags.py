@@ -51,7 +51,6 @@ KIND = tags.Kind(
     log_root=f"{WORK_RELDIR.as_posix()}/",
     resolve=lambda: resolve,  # 呼ぶときに引く（テストが差し替える）
 )
-INDEX_PATH = tags.index_path(KIND)
 
 
 def _places(root: Path, unsupported: list[dict], layout: Maintenance | None = None) -> list[str]:
@@ -252,7 +251,7 @@ def patrol_work(
     ``limit``）、走査は一覧のフォルダの中も読む。同じ ID のタグは目次の段が付け直す（``bury`` だけの実行は
     付け直さない、``tags.reissues``）。``routine_ids`` は ``regenerate_index`` へ渡す。
     """
-    index: dict = {"path": INDEX_PATH}
+    index: dict = {}
     summary: dict = {}
     found_layout = layouts.load(project, "work", log)
     if found_layout.outcome != "absent":
@@ -273,11 +272,9 @@ def patrol_work(
     )
     result = summary | ({"bury": moved} if moved is not None else {})
     if not (project / WORK_RELDIR).is_dir():
+        patrol_sources.observe(project, "work")
         missing = {"outcome": "work_dir_missing", "reason": None, "listed": 0}
-        if (project / INDEX_PATH).is_file():
-            missing = regenerate_index(project, log, layout, routine_ids=routine_ids)
-        else:
-            log.event_sync("work_index_written", stage="patrol", outcome="work_dir_missing", listed=0)
+        log.event_sync("work_index_written", stage="patrol", outcome="work_dir_missing", listed=0)
         return result | {"tag": tags.idle("work_dir_missing", limit, None), "index": index | missing}
     if "tag" in steps:
         result["tag"] = run_tags(project, log, limit=limit, backend_name=backend_name, layout=layout)

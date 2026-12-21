@@ -48,14 +48,15 @@ Issue #90 より前の形の ``data_folder_*`` と分ける）、ルーチンが
 ``{頭}_tagged`` は ID・新しく書いたか書き足したか（``mode``）・足したキーと聞いた Property の名前、``{頭}_tag_failed``
 は理由、``{頭}_tag_mismatched`` は形の合わないタグ（古い形は ``unknown_key``。書き換えない）の場所と理由の名前、
 ``{頭}_tag_unreadable`` は読めなかったタグ、``{頭}_tag_id_reissued`` は写したタグに目次の段で付け直した新旧の ID、
-``{頭}_tag_id_duplicate`` は決められない同じ ID の場所の一覧を出す（値は出さない）。目次（``{対象}_index_written``。
-議事録・作業・データ・ルーチン）は載せた数・載せなかった数と、切れた参照（``{対象}_index_link_broken``。前の作業と
-使ったルーチン）を出す。データの管理用の値は ``data_folders_state_written``・``_removed``・``_failed``。案件の整備定義
+``{頭}_tag_id_duplicate`` は重複した場所を出す。 ``{対象}_index_written`` の checked は公開前の点検。
+公開結果は object_catalog の published・unchanged・held・refused と reason で調べる。
+object_find は取得種別・件数・理由を記録する。切れた参照は ``{対象}_index_link_broken``。
+データの管理用の値は ``data_folders_state_written``・``_removed``・``_failed``。案件の整備定義
 （#3207）は Issue #90 から読まないので、``definition_*`` は古い実行にだけ残る。
 ``sniff`` が数える対象ごとの未整備の件数（#3208）は、``{対象}_sniffed`` の件数と目次の状態、数えられなかった
 ``{対象}_sniff_failed`` の理由の名前を出す。整備では直らない物（Issue #94）は総数 ``mismatched``・
 ``duplicates_total``・``broken_links_total`` だけを写し、場所は ``{頭}_tag_mismatched``・``{頭}_tag_id_duplicate``・
-``{対象}_index_link_broken`` に出る（作業を調べるとルーチンも読む。目次は ``target_index_listed`` の ``routine``）。
+``{対象}_index_link_broken`` に出る（作業を調べるとルーチンも読む）。
 対象別の目次は *_index_listed にページと除外名、*_index_list_failed に失敗理由が残る（#3608）。
 しまう予定は ``*_bury_planned`` で出る。Outlook メールの抜粋は本文の出どころ ``body`` と失敗の内訳 ``error`` を出す。
 画像を渡せなかった理由は ``image_unsupported``・``image_rejected``。詳細は ``doctor_data``。
@@ -229,6 +230,7 @@ _RUN_KINDS = (
     "groom",
     "patrol-all",
     "patrol-index",
+    "object-list",
     "patrol-due",
     "context-proposal-check",
     "context-proposal-dismiss",
@@ -515,12 +517,9 @@ _VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doct
 #   （共有の write_tag が書かなかった。detail は理由の名前）・verify_mismatch（読み直すと型に合わない・ID が違う）・
 #   invalid_output（LLM の応答が形に合わない。detail は規則の名前）・tag_changed・write_failed など
 # - {頭}_tag_id_reissued: 前回の目録と同じ場所を元とし、複製先に新しい ID を付け直した（old_id → new_id）
-# - {頭}_tag_id_duplicate: 同じ ID が 2 か所以上にあり、元を決められない（前回の目次に無い・前回も重なっていた・
-#   どれも動いた。ルーチンは常にこれ）。どれも書き換えず、目次には両方載る
-# - {対象}_index_link_broken: id の Property（field。previous_work・routine）の指す ID（target）が指す先の目次に無い
-# - {対象}_index_written: listed は載せた行、not_listed は ID の無いタグ・形の合わないタグなど、duplicates・
-#   broken_links は件数。outcome no_routines はルーチンも目次も無い、reissue_failed は ID を付け直せず未記入。行は JSON
-#   （- {"id": …, "path": …}）で日時の新しい順、最新の印・切り詰めは無い。_index_line_truncated・reissued は以前の版だけ
+# - {頭}_tag_id_duplicate: 元を決められない重複。付け直しと公開は保留する
+# - {対象}_index_link_broken: previous_work・routine の参照先がない
+# - {対象}_index_written: listed・not_listed・duplicates・broken_links は点検件数。bytes は旧版だけ
 # - data_folders_state_written / _removed / _failed: データのフォルダの管理用の値
 #   .doggies/doberman/tag-state/{ID}.json（指紋・件数・実行番号）を書いた・どのタグにも無い ID の物を消した・失敗した
 for _prefix in ("minutes", "work", "data_folders", "routine"):

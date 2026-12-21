@@ -15,6 +15,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from tests import doberman_index
 from click.testing import CliRunner
 
 from doggies.cli import cli
@@ -74,6 +75,7 @@ class _Turn:
 def _fixed(monkeypatch):
     monkeypatch.setattr(minutes_bury, "_today", lambda: date(2026, 2, 15))
     monkeypatch.setattr(minutes_bury, "_sleep", lambda _seconds: None)
+    doberman_index.simulate_host(monkeypatch)
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
 
 
@@ -169,9 +171,7 @@ def test_ac4_bury_minutes_moves_and_rebuilds_the_index_without_metadata(tmp_path
     assert {item["to"] for item in payload["bury"]["moved"]} == {f"202601/{_SALES}", f"202601/{_EFFICIENCY}"}
     for name in (_SALES, _EFFICIENCY):
         assert not _has_frontmatter(project / _MINUTES / "202601" / name)  # メタデータは書かない
-    assert (
-        payload["index"]["outcome"] == "written" and (project / Path(".doggies/index/minutes/ALL_INDEX.md")).is_file()
-    )
+    assert payload["index"]["outcome"] == "checked" and doberman_index.db(project).is_file()
     names = _names(project, "bury")
     assert {"bury_started", "minutes_buried", "minutes_index_written"} <= names
     assert not {name for name in names if name.startswith("minutes_tag")}
@@ -187,7 +187,7 @@ def test_ac5_tag_minutes_fills_metadata_and_rebuilds_the_index_without_moving(tm
     for name in (_SALES, _EFFICIENCY, _THIS_MONTH):
         assert _has_frontmatter(project / _MINUTES / name)  # 移動しない
     assert not (project / _MINUTES / "202601").exists()
-    assert payload["index"]["outcome"] == "written"
+    assert payload["index"]["outcome"] == "checked"
     names = _names(project, "tag")
     assert {"tag_started", "minutes_tag_settled", "minutes_index_written"} <= names
     assert not {name for name in names if "bury" in name or name == "minutes_buried"}
@@ -201,7 +201,7 @@ def test_ac4_bury_work_moves_and_rebuilds_the_index_without_tag_md(tmp_path, mon
     assert set(payload) == {"target", "bury", "index"}
     assert (project / _WORK / "202601" / _LAST_WORK).is_dir() and (project / _WORK / _THIS_WORK).is_dir()
     assert not list((project / _WORK).rglob("TAG.md"))
-    assert payload["index"]["outcome"] == "written"
+    assert payload["index"]["outcome"] == "checked"
     assert not {name for name in _names(project, "bury") if name.startswith("work_tag")}
 
 
@@ -254,7 +254,7 @@ def test_ac5_tag_data_tags_folders_without_moving_loose_files(tmp_path, monkeypa
     assert set(payload) == {"target", "maintenance", "tag", "index"}
     assert payload["tag"]["outcome"] == "nothing_to_do"
     assert (project / _DATA / "営業_売上.csv").is_file() and (project / _DATA / "効率化_工数.txt").is_file()
-    assert payload["index"]["outcome"] == "written"
+    assert payload["index"]["outcome"] == "checked"
 
 
 def test_manual_data_429_preserves_loose_metadata_before_classification(tmp_path, monkeypatch):
@@ -497,7 +497,7 @@ def test_human_output_shows_only_the_step_done(tmp_path, monkeypatch, verb, targ
         cli, ["doberman", "patrol", str(project), *([] if verb == "patrol" else [f"--{verb}"]), "--target", target]
     )
     assert result.exit_code == 0, result.output
-    assert "目次を書き込みました" in result.output
+    assert "目録の対象を確認しました" in result.output
     assert ("移動しました" in result.output) == (verb == "bury" and target != "data")
 
 

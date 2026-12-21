@@ -14,8 +14,7 @@
   そのうちタグの無い物、``complete``・``mismatched``（形の合わないタグ。書き換えない）
   ・``unreadable``（タグを読めない物）。Issue #90 より前の desktop が読んだ ``unsupported``・``broken``・
   ``unexamined`` は、desktop が今の欄を読むようになったので出さない（Issue #94。doctor は古い実行の件数として読む）
-- 目次: タグから作り直した目次と今の ``.doggies/index/<対象>/ALL_INDEX.md`` を比べる（``tags.index_state``。ID の付け
-  直しはしない）
+- 目録はタグと本人の SQLite を照合する。未作成・未同期・破損は取得成功と分ける。
 - 整備では直らない物（Issue #94）: 形の合わないタグ ``mismatched_items``（``[{path, reasons}]``、
   ``Found.mismatched``）、元を決められない同じ ID ``duplicates``（``[{id, paths}]``）、指す先の無い参照
   ``broken_links``（``[{path, field, target}]``）。どれも ``patrol --json`` と同じ名前と形で、同じ関数
@@ -39,11 +38,7 @@ RunLog（``run_kind`` は ``sniff``）: 台帳を読んだ後に ``minutes_statu
 ``{対象}_sniff_failed`` を残す。整備の始まりの ``patrol_started`` と、改名前の整備の ``sniff_started`` は決して
 出さない（``doctor`` は、改名前の整備の実行フォルダ ``{時刻}-sniff`` を ``sniff_started`` で見分ける、#3399）。
 
-目次の一覧（#3608）: 件数を数える前に対象別の目次を列挙し、途中経過と完了結果の
-``indexes`` に載せる。ルーチンの目次（``target`` が ``routine``、Issue #94）は作業の整備が作るので、作業を調べるときに
-並べる。各項目は ``target`` と、実在する通常ファイルの相対パス
-``pages``（目次は 1 ファイルなので 0〜1 件。以前の続きのページは並べない、#11）を持つ。列挙の失敗と除外した名前は
-RunLog に残す。
+一覧は種別ごとの件数を返す（作業にはルーチンを併記）。取得失敗は object_find に残す。
 
 基本文脈の字数（#3677）: ``key_context`` に、会話の前置と同じ関数（``context_files.key_context_size``）で数えた
 ファイル別の字数 ``files``・合計 ``total``・文字数上限 ``limit``・文字数上限を超えたか ``over``・読めなかったファイルの
@@ -59,7 +54,6 @@ RunLog に残す。
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from pathlib import Path
 from time import perf_counter
@@ -73,8 +67,6 @@ from doggies.commands.doberman import (
     data_tags,
     minutes_bury,
     minutes_tags,
-    patrol,
-    records,
     routine_tags,
     tags,
     work_bury,
@@ -84,8 +76,7 @@ from doggies.commands.doberman import maintenance as layouts
 from doggies.commands.doberman.context_proposals import sniff_status, unconsidered
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _emit, _project
 from doggies.commands.doberman.context_files import key_context_size, log_size
-from doggies.commands.session_lock import SessionLockError
-from doggies.domain.doberman import index_page
+from doggies.commands.index import shared, files
 from doggies.services.runlog import RunLog
 
 _STAGE = "sniff"
@@ -93,6 +84,18 @@ _STAGE = "sniff"
 _SHOWN_MOVES = 5
 #: 対象ごとの対象フォルダ。
 _TARGET_DIRS = {"minutes": MINUTES_RELDIR, "work": work_bury.WORK_RELDIR, "data": data_scan.DATA_RELDIR}
+
+
+def _index_state(project: Path, kind: tags.Kind, found: tags.Found, log: RunLog) -> str:
+    rows = tags.rows_of(found)
+    try:
+        with shared.object_reader(project) as db:
+            expected = ((kind.kind, row.path, row.values) for row in rows)
+            return "current" if files.matches_objects(db, kind.kind, expected) else "stale"
+    except shared.READ_ERRORS as exc:
+        reason = shared.failure_reason(exc)
+        log.event_sync("object_find", stage=_STAGE, target=kind.kind, reason=reason, level="warning")
+        return reason
 
 
 def _counted(
@@ -104,7 +107,7 @@ def _counted(
     problems = {"mismatched_items": found.mismatched[: tags.SHOWN_PROBLEMS]} | tags.problem_lists(
         extra["duplicates"], extra["broken_links"]
     )
-    return counts | problems | {"index": tags.index_state(project, kind, found)}
+    return counts | problems | {"index": _index_state(project, kind, found, log)}
 
 
 _ZERO = dict.fromkeys(("incomplete", "absent", "complete", "tagged", "mismatched", "unreadable", "movable"), 0)
@@ -172,25 +175,19 @@ _TARGETS = {"minutes": _minutes, "work": _work, "data": _data}
 
 
 #: 対象ごとの目次の名前（1 ファイル、#11）。以前の続きのページは並べない（patrol が消し、残っていれば ``stale``）。
-_INDEX_NAME = re.compile(re.escape(index_page.NAME))
-
-
 def list_indexes(project: Path, targets: tuple[str, ...], log: RunLog) -> list[dict]:
-    """件数の集計と独立して、開ける対象別の目次を列挙する。``pages`` は 0〜1 件（形は desktop と共有）。"""
+    """本人の目録で確認できる種別と件数だけを返す。"""
+    try:
+        with shared.object_reader(project) as db:
+            counts = dict(db.execute("SELECT type,count(*) FROM _objects GROUP BY type"))
+    except shared.READ_ERRORS as exc:
+        log.event_sync("object_find", stage=_STAGE, level="warning", reason=shared.failure_reason(exc))
+        return []
     indexes = []
-    # ルーチンの目次は作業の整備が作る（``work_tags.write_index``）ので、作業を調べるときに並べる（Issue #94）。
     for target in (*targets, "routine") if "work" in targets else targets:
-        try:
-            found, refused = records.list_pages(project, Path(patrol.INDEXES[target][0]).parent, _INDEX_NAME)
-        except (OSError, SessionLockError, records.JournalError) as exc:
-            log.event_sync(
-                "target_index_list_failed", stage=_STAGE, level="error", target=target, reason=type(exc).__name__
-            )
-            continue
-        pages = [path for _, path in found]
-        log.event_sync("target_index_listed", stage=_STAGE, target=target, pages=pages, refused=refused)
-        if pages:
-            indexes.append({"target": target, "pages": pages})
+        count = counts.get(target, 0)
+        log.event_sync("object_find", stage=_STAGE, target=target, count=count)
+        indexes.append({"target": target, "count": count})
     return indexes
 
 
@@ -322,7 +319,9 @@ def _print_counts(console: Console, label: str, counts: dict, target: str) -> No
     if counts.get("broken_links_total"):
         console.print(f"指す先が見つからない参照: {counts['broken_links_total']} 件")
     if counts["index"] == "stale":
-        console.print(f"目次は古くなっています（doggies doberman patrol --target {target} で作り直せます）")
+        console.print(f"目録は古くなっています（doggies doberman patrol --target {target} で作り直せます）")
+    elif counts["index"] != "current":
+        console.print(f"目録を確認できません（{counts['index']}）。同期と原本を確認してください。")
 
 
 def _print_minutes(console: Console, minutes: dict) -> None:

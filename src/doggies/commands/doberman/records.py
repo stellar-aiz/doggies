@@ -1,4 +1,4 @@
-"""Doberman が書く目次とタグのファイルの置き方（生成の印・読み直しての確認・パスの長さ）。
+"""Doberman が書くタグのファイルの置き方（読み直しての確認・パスの長さ）。
 
 会話の記録の読み書きは Husky と共有する（``conversation_history.read_record`` / ``write_record``、Issue #412）。
 ファイルを開く・記録を読む・置き換える処理は Husky と共有する（``commands/pinned_files.py``、Issue #388）。
@@ -9,13 +9,10 @@ from __future__ import annotations
 import re
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
-from doggies.commands.session_lock import pinned_directory, SessionLockError
+from doggies.commands.session_lock import pinned_directory
 from doggies.commands import pinned_files
 from doggies.commands.pinned_files import JournalError, check_name
-from doggies.domain.doberman import index_page
-from doggies.domain.doberman.index_page import is_generated
 
 
 class Mismatch(JournalError):
@@ -47,109 +44,6 @@ def fits(directory: Path, name: str) -> bool:
         return True
     folder = os.path.abspath(directory)
     return len(folder) + 1 + max(len(name), pinned_files.TEMPORARY_CHARS) <= WINDOWS_MAX_PATH
-
-
-@dataclass(frozen=True)
-class IndexWritten:
-    """``write_index`` の結果。``outcome`` は ``written``・``unchanged``・``refused_unmarked``・``write_failed``。
-
-    ``write_failed`` の ``reason`` は、``OSError`` なら例外の型の名前（``errno``・``winerror`` も持つ）、フォルダを
-    掴めない・安全でないファイルなら例外の文（``unsafe_file_entry`` など）。それ以外の ``reason`` は ``None``。
-    """
-
-    outcome: str
-    reason: str | None = None
-    errno: int | None = None
-    winerror: int | None = None
-    os_error: bool = False  # ``OSError`` で書けなかった（ログに ``errno``・``winerror`` を足す）
-
-    @property
-    def failure(self) -> dict:
-        """``*_index_written`` のログに足す値（``OSError`` のときだけ ``errno``・``winerror``）。"""
-        return {"errno": self.errno, "winerror": self.winerror} if self.os_error else {}
-
-
-def write_index(project: Path, reldir: Path, data: bytes, name: str) -> IndexWritten:
-    """目次 ``name`` を書く。印の無い同じ名前のファイルは置き換えない（``refused_unmarked``）。
-
-    目次は対象ごとに ``.doggies/index/`` の下の 1 ファイル（#11）。ほかの名前のファイルには触らない（以前の形の目次を
-    消す処理は持たない、#20）。データ（#3501）・議事録（#3493）・作業（#3569）の目次が使う。
-    書けなかったことも例外ではなく結果（``write_failed``）で返すので、呼ぶ側は必ず結果を見る（捨てると失敗に
-    気づけない）。
-    """
-    try:
-        return IndexWritten(_write_index(project, reldir, data, name))
-    except OSError as exc:
-        winerror = getattr(exc, "winerror", None)
-        return IndexWritten("write_failed", type(exc).__name__, exc.errno, winerror, os_error=True)
-    except (SessionLockError, JournalError) as exc:
-        return IndexWritten("write_failed", str(exc))
-
-
-def _write_index(project: Path, reldir: Path, data: bytes, name: str) -> str:
-    with pinned_directory(project, reldir, create=True) as (directory, dir_fd):
-        current = pinned_files.read_optional(directory, dir_fd, name)
-        if current == data:
-            return "unchanged"
-        if current is not None and not has_generated_mark(current):
-            return "refused_unmarked"
-        pinned_files.replace_file(directory, dir_fd, name, data)
-    return "written"
-
-
-def list_pages(
-    project: Path, reldir: Path, pattern: re.Pattern[str]
-) -> tuple[list[tuple[re.Match[str], str]], list[str]]:
-    """``reldir`` の直下で ``pattern`` に当たる目次のページと、project からの相対パス（#3608）。
-
-    フォルダはリンクを辿らずに掴み、ページは普通のファイル（リンク・ハードリンク・FIFO などでない）だけを返す。
-    当たる名前でも普通のファイルでないものは、2 つ目の値に名前で返す（黙って落とさない）。フォルダが無ければ空。
-    並びはファイル名順。
-    """
-    found: list[tuple[re.Match[str], str]] = []
-    refused: list[str] = []
-    try:
-        with pinned_directory(project, reldir) as (directory, dir_fd):
-            for name in sorted(os.listdir(directory)):
-                if (match := pattern.fullmatch(name)) is None:
-                    continue
-                try:
-                    os.close(
-                        pinned_files.open_file(directory, dir_fd, name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-                    )
-                except FileNotFoundError:
-                    continue  # 数えている間に消えた
-                except (OSError, JournalError):
-                    refused.append(name)
-                    continue
-                found.append((match, (reldir / name).as_posix()))
-    except FileNotFoundError:
-        return [], []
-    return found, refused
-
-
-def has_generated_mark(data: bytes) -> bool:
-    """バイト列の先頭に Doberman の生成の印があるか（``.doggies/index/`` の目次の上書き判定、#11）。"""
-    return is_generated(data.decode("utf-8", errors="replace"))
-
-
-def index_state(project: Path, reldir: Path, data: bytes, *, empty_ok: bool) -> str:
-    """``.doggies/index/`` の目次が ``current``・``stale``（作り直せば変わる）・``unmarked``（作り直すと変わる目次が、
-    人が書いた物）か（議事録・データ・作業の目次、#3569・#11）。
-
-    見るのは ``reldir`` の目次 1 ファイルだけ（以前の形の目次が残っていても古さに数えない、#20）。``empty_ok`` なら、
-    目次が無いことを古さに数えない（行が 1 件も無いとき）。
-    """
-    directory = project / reldir
-    try:
-        current = (directory / index_page.NAME).read_bytes()
-    except OSError:
-        current = None
-    if current is None and not empty_ok:
-        return "stale"
-    if current is not None and current != data:
-        return "stale" if has_generated_mark(current) else "unmarked"
-    return "current"
 
 
 def _keep(project: Path, relative: Path, name: str, data: bytes, *, check: Callable[[str], None] = check_name) -> None:

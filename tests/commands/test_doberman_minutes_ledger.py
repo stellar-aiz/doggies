@@ -157,7 +157,7 @@ def test_sniff_counts_minutes_to_tidy_without_llm(tmp_path, monkeypatch, today_2
     assert minutes == {
         "incomplete": 3, "absent": 3, "complete": 1, "tagged": 1, "mismatched": 0, "unreadable": 0,
         "mismatched_items": [], "duplicates": [], "duplicates_total": 0, "broken_links": [], "broken_links_total": 0,
-        "index": "stale", "movable": 3,
+        "index": "absent", "movable": 3,
     }  # fmt: skip
     assert sorted(p.name for p in (tmp_path / _MINUTES).iterdir()) == [
         "20261001_1000_a.md",
@@ -169,7 +169,7 @@ def test_sniff_counts_minutes_to_tidy_without_llm(tmp_path, monkeypatch, today_2
     assert {key: event["payload"][key] for key in ("target", "incomplete", "index", "movable")} == {
         "target": "minutes",
         "incomplete": 3,
-        "index": "stale",
+        "index": "absent",
         "movable": 3,
     }
 
@@ -187,14 +187,10 @@ def test_sniff_reports_current_index_and_missing_minutes_folder(tmp_path, today_
         "mismatched_items": [], "duplicates": [], "duplicates_total": 0, "broken_links": [], "broken_links_total": 0,
         "index": "current", "movable": 0,
     }  # fmt: skip
-    # #3407: 改名前の印の目次は機械が作ったもの（作り直せば印が変わるので stale）。人が書いた目次とは扱わない
-    index = tmp_path / Path(".doggies/index/minutes/ALL_INDEX.md")
-    index.write_bytes(
-        index.read_bytes().replace(b"generated_by: doggies doberman\n", b"generated_by: doggies doberman sniff\n", 1)
-    )
-    assert _sniff(tmp_path)["sniff"]["minutes"]["index"] == "stale"
-    index.write_text("# 人が書いた目次\n", encoding="utf-8")
-    assert _sniff(tmp_path)["sniff"]["minutes"]["index"] == "unmarked"
+    index = tmp_path / ".doggies/index/minutes/ALL_INDEX.md"
+    index.parent.mkdir(exist_ok=True)
+    index.write_text("# 手書き", encoding="utf-8")
+    assert _sniff(tmp_path)["sniff"]["minutes"]["index"] == "current"
 
 
 def test_sniff_keeps_unreviewed_when_counting_fails(tmp_path, monkeypatch):

@@ -16,13 +16,10 @@ def _scan(project: Path, kind: str) -> tags.Found:
     root = project / maintenance.TARGET_DIRS[kind]
     if any(is_link(path) for path in (root, *root.parents) if path.is_relative_to(project) and path != project):
         raise database.Refused("unsafe_path")
-    layout = maintenance.read(project, kind)
-    if layout.rejection:
-        raise database.Refused("maintenance_rejected")
     if kind == "minutes":
         return minutes_tags.scan(project)
     if kind == "work":
-        return work_tags.scan(project, layout=layout.classifier, tags_only=True)
+        return work_tags.scan(project, layout=maintenance.read(project, kind).classifier, tags_only=True)
     scanned = data_scan.scan(project)
     if not scanned.complete:
         raise database.Refused("unreadable")

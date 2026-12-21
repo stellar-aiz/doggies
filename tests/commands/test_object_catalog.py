@@ -51,14 +51,13 @@ def query(project):
 
 def test_legacy_copy_then_move_with_reference(project):
     from doggies.domain.doberman import index_page
-    from doggies.commands.doberman import tags, work_tags
 
     key = new_id("work")
     old = work(project, "元", key)
     row = index_page.Row("3_Work/元/", {"id": key})
-    legacy = project / work_tags.INDEX_PATH
+    legacy = project / index_page.page_path("work")
     legacy.parent.mkdir(parents=True)
-    legacy.write_bytes(tags.index_bytes(work_tags.KIND, [row]))
+    legacy.write_bytes(index_page.legacy_bytes("work", [row]))
     copy = shutil.copytree(old, old.with_name("写し"))
     work(project, "後", new_id("work"), key)
     patrol(project)

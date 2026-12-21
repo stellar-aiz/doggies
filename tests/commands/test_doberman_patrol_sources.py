@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from tests import doberman_index
 
 from doggies.commands.doberman import maintenance, patrol, patrol_sources, work_sources, work_tags
 from doggies.commands.doberman.doctor import run_doctor
@@ -117,14 +118,16 @@ def test_render_checkpoints_sources_and_clears_deleted_root(tmp_path, target):
 
         def render():
             result = patrol.patrol_target(tmp_path, log, target, limit=0, judge_limit=0, backend_name="claude")
-            assert result["index"]["outcome"] == "written"
-            assert observed[target] == patrol_sources.snapshot(tmp_path, target)
-            return (tmp_path / result["index"]["path"]).read_text(encoding="utf-8")
+            from doggies.commands.doberman import object_catalog
 
-        linked = f'/{relative}"' if target == "minutes" else f'/{relative.split("/")[0]}"'  # 目次の行の path の終わり
-        assert linked in render()
+            assert result["index"]["outcome"] in ("checked", target + "_dir_missing")
+            assert observed[target] == patrol_sources.snapshot(tmp_path, target)
+            assert object_catalog.refresh(tmp_path, log, (target,))
+            return doberman_index.paths(tmp_path, target)
+
+        assert len(render()) == 1
         shutil.rmtree(root)
-        assert linked not in render()
+        assert not render()
         assert not root.exists()
 
 
@@ -161,7 +164,6 @@ def test_reopen_reindexes_only_changed_target(tmp_path, target, monkeypatch, chi
     monkeypatch.setattr(suite.patrol_all, "_now", lambda: suite._NOW)
     monkeypatch.setattr(suite.minutes_bury, "_sleep", lambda _: None)
     suite._seed(tmp_path, minutes=1, works=1, data=1)
-    indexes = {kind: tmp_path / ".doggies/index" / kind / "ALL_INDEX.md" for kind in _INPUTS}
 
     def reopen():
         assert suite._invoke(tmp_path, "--due")[1]["due"]
@@ -170,7 +172,7 @@ def test_reopen_reindexes_only_changed_target(tmp_path, target, monkeypatch, chi
 
     reopen()
     fake.asked.clear()
-    others = {path: path.stat().st_mtime_ns for kind, path in indexes.items() if kind != target}
+    others = {k: doberman_index.rows(tmp_path, k) for k in _INPUTS if k != target}
     root = tmp_path / maintenance.TARGET_DIRS[target]
     place = root / ("added.md" if target == "minutes" else "added")
     sources = {"minutes": place, "work": place / "v1/outputs/new.md", "data": place / "new.txt"}
@@ -179,8 +181,8 @@ def test_reopen_reindexes_only_changed_target(tmp_path, target, monkeypatch, chi
     reopen()
     assert fake.asked and all("added" in item for item in fake.asked)
     assert source.is_file()
-    index = indexes[target]
-    assert place.relative_to(tmp_path).as_posix() in index.read_text()
+
+    assert place.relative_to(tmp_path).as_posix() in str(doberman_index.rows(tmp_path, target))
     fake.asked.clear()
 
     if target == "minutes":
@@ -198,19 +200,19 @@ def test_reopen_reindexes_only_changed_target(tmp_path, target, monkeypatch, chi
         assert fake.asked == ["added 改訂"]
     else:  # タグは作業・フォルダに付くので、中のファイルが変わっても聞き直さない（Issue #90）
         assert fake.asked == []
-        assert revised not in index.read_text()
+        assert revised not in str(doberman_index.rows(tmp_path, target))
 
     moved = place.rename(place.with_name("moved.md" if target == "minutes" else "moved"))
     reopen()
-    assert moved.relative_to(tmp_path).as_posix() in index.read_text()
-    assert place.relative_to(tmp_path).as_posix() not in index.read_text()
+    assert moved.relative_to(tmp_path).as_posix() in str(doberman_index.rows(tmp_path, target))
+    assert place.relative_to(tmp_path).as_posix() not in str(doberman_index.rows(tmp_path, target))
     if moved.is_dir():
         shutil.rmtree(moved)
     else:
         moved.unlink()
     reopen()
-    assert moved.relative_to(tmp_path).as_posix() not in index.read_text()
-    assert {path: path.stat().st_mtime_ns for path in others} == others
+    assert moved.relative_to(tmp_path).as_posix() not in str(doberman_index.rows(tmp_path, target))
+    assert {k: doberman_index.rows(tmp_path, k) for k in others} == others
     assert all("added" in item or "moved" in item for item in fake.asked)
     before = len(children)
     assert not suite._invoke(tmp_path, "--due")[1]["due"]

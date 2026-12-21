@@ -1892,7 +1892,7 @@ def doberman_patrol(
     all_target: str | None,
     check_id: str | None,
 ) -> None:
-    """議事録を月別・年別のフォルダへ移し、タグを補い、目次 .doggies/index/minutes/ALL_INDEX.md を作り直す
+    """議事録を月別・年別のフォルダへ移し、タグを補い、本人の全件目録 を作り直す
     （#3204、#3205、#3206、#3493）。
 
     移動は LLM を使わない。先月までの議事録を Minutes/YYYYMM/ へ、去年までの分を Minutes/YYYY/YYYYMM/ へ移す。
@@ -1902,11 +1902,11 @@ def doberman_patrol(
 
     --target work は、先月以前の作業フォルダを同じ名前のまま 3_Work/YYYYMM/（今年）・3_Work/YYYY/YYYYMM/
     （去年以前）へ移し（LLM なし、#3308）、作業フォルダごとにタグ（直下の TAG.md。概要・前の作業）の欠けた項目を
-    埋め、目次 .doggies/index/work/ALL_INDEX.md を作り直す（#3210、#3569）。タグが無い・欠けている・
+    埋め、本人の全件目録 を作り直す（#3210、#3569）。タグが無い・欠けている・
     読めない作業だけを新しい順に --limit 件まで LLM に読ませる。値のある項目は書き換えない。
 
     --target data は、2_Data/ 直下のファイルをフォルダへ移し、ファイルを直接持つフォルダごとにタグ（TAG.md。概要・
-    話題・受領元と、中のファイルの 1 件 1 行）を作り、目次 .doggies/index/data/ALL_INDEX.md を作り直す（#3501）。
+    話題・受領元と、中のファイルの 1 件 1 行）を作り、本人の全件目録 を作り直す（#3501）。
     まだ調べていないデータを 1 件ずつ調べ（中身を読む）、行の無いファイルとフォルダを、合わせて --limit 回まで LLM に
     聞く。--limit 0 は中身を読まない。
 
@@ -1926,7 +1926,7 @@ def doberman_patrol(
     --sniff は調べるだけ（何も書き換えず、LLM も呼ばない。--target を付けなければ全対象）。
     --bury --target <対象> はしまう工程だけ、--tag --target <対象> はタグを補う工程だけを行い、目次を作り直す。
     --index は全対象（議事録・作業・ルーチン・データ）の目次だけを作り直す。移動もタグの補完もせず、LLM も
-    呼ばない（写しに残った同じ ID の付け直しだけは行う）。1 つ書けなくても残りを続け、目次ごとの結果を返す。
+    呼ばない（写しに残った同じ ID の付け直しだけは行う）。各対象の検査結果を返し、検査・公開の失敗時は前版を保つ。
 
     --all・--sniff・--bury・--tag・--index・--auto・--due・--stopped は 1 つだけ使う。--target は --sniff・--bury・
     --tag、--limit は --bury・--tag、--progress は --sniff とだけ併せられ、--judge-limit とは併せられない。

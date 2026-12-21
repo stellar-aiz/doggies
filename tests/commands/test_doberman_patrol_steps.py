@@ -14,6 +14,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from tests import doberman_index
 from click.testing import CliRunner
 
 from doggies.cli import cli
@@ -32,6 +33,7 @@ _ORDER = ["minutes", "work", "routine", "data"]
 def _fixed(monkeypatch):
     monkeypatch.setattr(minutes_bury, "_today", lambda: date(2026, 2, 15))
     monkeypatch.setattr(minutes_bury, "_sleep", lambda _seconds: None)
+    doberman_index.simulate_host(monkeypatch)
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
 
 
@@ -74,7 +76,7 @@ def _index(project: Path) -> tuple[int, dict[str, dict]]:
     assert envelope["event"] == "patrol_index_completed"
     indexes = envelope["payload"]["indexes"]
     assert [item["target"] for item in indexes] == _ORDER
-    assert all({"target", "path", "outcome", "reason", "failed"} <= set(item) for item in indexes)
+    assert all({"target", "outcome", "reason", "failed"} <= set(item) for item in indexes)
     assert envelope["level"] == ("error" if code else "info")
     return code, {item["target"]: item for item in indexes}
 
@@ -187,7 +189,6 @@ def test_ac2_removed_verbs_are_refused_before_anything_is_written(tmp_path, monk
 def test_ac2_sniff_option_reports_plans_and_problems_and_writes_nothing(tmp_path, monkeypatch, extra):
     project = _build(tmp_path)
     ids = _tag_problems(project)
-    shutil.rmtree(project / ".doggies/logs")
     before = _files(project)
     monkeypatch.delenv(confinement.IN_CONTAINER_ENV)
     _forbid_child(monkeypatch)
@@ -241,7 +242,7 @@ def test_ac3_bury_moves_without_tags_and_tag_tags_without_moving(tmp_path, monke
     fake = _with_llm(monkeypatch)
     code, envelope = _patrol(project, "--bury", "--target", "minutes")
     assert code == 0 and fake.specs == []
-    assert len(envelope["payload"]["bury"]["moved"]) == 2 and envelope["payload"]["index"]["outcome"] == "written"
+    assert len(envelope["payload"]["bury"]["moved"]) == 2 and envelope["payload"]["index"]["outcome"] == "checked"
     moved = sorted(path.name for path in (project / _MINUTES / "202601").iterdir())
     assert len(moved) == 2 and not any(
         path.read_text(encoding="utf-8").startswith("---") for path in (project / _MINUTES).rglob("*.md")
@@ -280,10 +281,10 @@ def test_ac3_index_rebuilds_every_index_and_nothing_else(tmp_path, monkeypatch):
     code, indexes = _index(project)
 
     assert code == 0 and not any(item["failed"] for item in indexes.values())
-    assert indexes["work"]["outcome"] == "written"
-    assert {item["outcome"] for item in indexes.values()} <= {"written", "unchanged"}
+    assert indexes["work"]["outcome"] == "checked"
+    assert {item["outcome"] for item in indexes.values()} <= {"checked"}
     for target, item in indexes.items():
-        assert item["path"] == f".doggies/index/{target}/ALL_INDEX.md" and (project / item["path"]).is_file()
+        assert "path" not in item and not (project / _INDEX / target / "ALL_INDEX.md").exists()
     assert indexes["work"]["broken_links"] and "routines" not in indexes["work"]
     # 移動もタグの補完もしない。書くのは、写しに残った同じ ID の付け直しだけ（元を決められる状態を保つ）。
     assert [item["path"] for item in indexes["work"]["reissued"]] == [copied]
@@ -298,7 +299,7 @@ def test_ac3_index_rebuilds_every_index_and_nothing_else(tmp_path, monkeypatch):
     assert len(_runs(project, "patrol-index")) == 1  # 1 回の依頼 = 1 つの実行
 
     code, indexes = _index(project)
-    assert code == 0 and {item["outcome"] for item in indexes.values()} == {"unchanged"}
+    assert code == 0 and {item["outcome"] for item in indexes.values()} == {"checked"}
     assert indexes["work"]["reissued"] == []
 
 
@@ -310,7 +311,7 @@ def test_ac3_index_keeps_the_old_index_when_an_id_cannot_be_reissued(tmp_path, m
         assert _patrol(project, "--tag", "--target", target)[0] == 0
     copy = _copied_work(project)
     copied = f"{_WORK.as_posix()}/{copy.name}/"
-    index = project / _INDEX / "work/ALL_INDEX.md"
+    index = doberman_index.db(project)
     before, tag = index.read_bytes(), (copy / "TAG.md").read_bytes()
     monkeypatch.delenv(confinement.IN_CONTAINER_ENV)
 
@@ -341,14 +342,14 @@ def test_a_failed_reissue_fails_the_tag_step_too(tmp_path, monkeypatch):
     _with_llm(monkeypatch)
     assert _patrol(project, "--tag", "--target", "work")[0] == 0
     _copied_work(project)
-    before = (project / _INDEX / "work/ALL_INDEX.md").read_bytes()
+    before = (doberman_index.db(project)).read_bytes()
     original = work_tags.tags._reissue
     monkeypatch.setattr(work_tags.tags, "_reissue", lambda *_a, **_k: None)
 
     code, envelope = _patrol(project, "--tag", "--target", "work")
 
     assert code == 1 and envelope["payload"]["index"]["outcome"] == "reissue_failed"
-    assert (project / _INDEX / "work/ALL_INDEX.md").read_bytes() == before
+    assert (doberman_index.db(project)).read_bytes() == before
     monkeypatch.setattr(work_tags.tags, "_reissue", original)
     assert _patrol(project, "--tag", "--target", "work")[0] == 0
 
@@ -361,23 +362,19 @@ def test_ac3_index_keeps_going_when_one_index_cannot_be_written(tmp_path):
 
     code, indexes = _index(project)
 
-    assert code == 1
-    assert indexes["minutes"] | {"outcome": "refused_unmarked", "failed": True} == indexes["minutes"]
-    assert indexes["minutes"]["reason"] == "index_not_generated_by_doggies"
+    assert code == 0 and not indexes["minutes"]["failed"]
     assert mine.read_text(encoding="utf-8") == "# 人が書いた目次\n"
-    assert indexes["work"]["outcome"] == indexes["data"]["outcome"] == "written"
+    assert indexes["work"]["outcome"] == indexes["data"]["outcome"] == "checked"
     assert indexes["routine"]["outcome"] == "no_routines" and not indexes["routine"]["failed"]
     completed = next(e["payload"] for e in _events(project, "patrol-index") if e["event"] == "patrol_index_completed")
-    assert completed["failed"] == ["minutes"] and "minutes:refused_unmarked" in completed["outcomes"]
-
+    assert completed["failed"] == []
     code, _, output = _invoke(project, "patrol", "--index")
-    assert code == 1 and "doggies が作ったものではない" in output and "作業の目次:" in output
+    assert code == 0 and "作業の目次:" in output
 
 
 def test_ac3_index_returns_the_routine_index_when_work_raises(tmp_path, monkeypatch):
     project = _build(tmp_path)
     _tag_problems(project)
-    (project / _INDEX / "routine/ALL_INDEX.md").unlink()
 
     def broken(*_args, **_kwargs):
         raise PermissionError("denied")
@@ -388,15 +385,14 @@ def test_ac3_index_returns_the_routine_index_when_work_raises(tmp_path, monkeypa
     assert code == 1
     assert indexes["work"] == {
         "target": "work",
-        "path": ".doggies/index/work/ALL_INDEX.md",
         "outcome": "error",
         "reason": "PermissionError",
         "failed": True,
     }  # 例外で止まった対象は、目次の件数も付け直しも持たない
     # ルーチンの目次は作業より先に書かれ、単独の作り直しがそれを確かめる。
-    assert indexes["routine"]["outcome"] in ("written", "unchanged") and not indexes["routine"]["failed"]
-    assert (project / _INDEX / "routine/ALL_INDEX.md").is_file()
-    assert indexes["minutes"]["outcome"] == indexes["data"]["outcome"] == "written"
+    assert indexes["routine"]["outcome"] == "checked" and not indexes["routine"]["failed"]
+    assert not (project / _INDEX / "routine/ALL_INDEX.md").exists()
+    assert indexes["minutes"]["outcome"] == indexes["data"]["outcome"] == "checked"
     failed = [e["payload"] for e in _events(project, "patrol-index") if e["event"] == "patrol_index_target_failed"]
     assert failed and failed[0] | {"target": "work", "reason": "PermissionError"} == failed[0]
 
@@ -404,7 +400,6 @@ def test_ac3_index_returns_the_routine_index_when_work_raises(tmp_path, monkeypa
 def test_ac3_index_returns_the_routine_index_when_the_work_layout_is_rejected(tmp_path):
     project = _build(tmp_path)
     _tag_problems(project)
-    (project / _INDEX / "routine/ALL_INDEX.md").unlink()
     (project / _WORK / "MAINTENANCE.md").write_text("---\nfolders: [\n---\n", encoding="utf-8")
 
     code, indexes = _index(project)
@@ -412,7 +407,7 @@ def test_ac3_index_returns_the_routine_index_when_the_work_layout_is_rejected(tm
     assert code == 1
     assert indexes["work"] | {"outcome": "skipped", "reason": "maintenance_rejected", "failed": True} == indexes["work"]
     assert not (project / _INDEX / "work").exists()
-    assert indexes["routine"]["outcome"] == "written" and indexes["minutes"]["outcome"] == "written"
+    assert indexes["routine"]["outcome"] == "checked" and indexes["minutes"]["outcome"] == "checked"
     code, _, output = _invoke(project, "patrol", "--index")
     assert code == 1 and "MAINTENANCE.md" in output
 
@@ -425,7 +420,7 @@ def test_ac3_index_reports_missing_folders_without_failing(tmp_path):
 
     assert code == 0
     assert {target: item["outcome"] for target, item in indexes.items()} == {
-        "minutes": "written",
+        "minutes": "checked",
         "work": "work_dir_missing",
         "routine": "no_routines",
         "data": "data_dir_missing",
@@ -484,7 +479,7 @@ def test_ac4_index_does_not_take_the_patrol_lock(tmp_path):
     project = _build(tmp_path)
     with acquire_patrol_lock(project):
         code, indexes = _index(project)
-    assert code == 0 and indexes["minutes"]["outcome"] == "written"
+    assert code == 0 and indexes["minutes"]["outcome"] == "checked"
 
 
 def test_ac4_doctor_reads_index_runs(tmp_path, monkeypatch):

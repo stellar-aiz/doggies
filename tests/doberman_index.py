@@ -1,23 +1,19 @@
-"""Doberman の目次（``.doggies/index/{型}/ALL_INDEX.md``）をテストで読む部品（Issue #90）。
+"""公開された本人の全件目録をテストで読み取る。"""
 
-行の形の正本は共有の ``domain/common/index.py``。テストは同じ ``index_rows`` で読み、
-形の合わない行が無いことも確かめる。
-"""
-
-from __future__ import annotations
-
+import json
 from pathlib import Path
-
-from doggies.domain.common.index import index_rows
-from doggies.domain.common.object_types import bundled_object_types
+from doggies.commands.index import shared
 
 
 def rows(project: Path, type_name: str) -> list[tuple[str, dict]]:
-    """目次の行を ``(path, values)`` の並びで。目次の形の合わない行があれば失敗にする。"""
-    text = (project / ".doggies/index" / type_name / "ALL_INDEX.md").read_text(encoding="utf-8")
-    found, skipped = index_rows(text, bundled_object_types(), type_name)
-    assert skipped == 0, text
-    return found
+    with shared.object_reader(project) as db:
+        return [
+            (path, dict(json.loads(props), id=key))
+            for key, path, props in db.execute(
+                "SELECT id,path,properties FROM _objects WHERE type=? ORDER BY properties ->> '$.date' DESC,path",
+                (type_name,),
+            )
+        ]
 
 
 def paths(project: Path, type_name: str) -> list[str]:
@@ -29,3 +25,24 @@ def row(project: Path, type_name: str, path: str) -> dict:
     """場所 ``path`` の行の値（``id`` と Property）。"""
     (found,) = [values for place, values in rows(project, type_name) if place == path]
     return found
+
+
+def db(project: Path) -> Path:
+    from doggies.commands.index import files
+
+    return project / files.ROOT / files.owner_name() / files.DB_NAME
+
+
+def simulate_host(monkeypatch):
+    """偽の子だけを直接走らせるテストでも、子の完了時に親の公開処理を実行する。"""
+    from doggies.commands.doberman import object_catalog
+    from doggies.services import confinement
+
+    refresh = object_catalog.refresh
+
+    def publish(*args, **kwargs):
+        with monkeypatch.context() as host:
+            host.delenv(confinement.IN_CONTAINER_ENV, raising=False)
+            return refresh(*args, **kwargs)
+
+    monkeypatch.setattr(object_catalog, "refresh", publish)

@@ -703,9 +703,9 @@ def test_write_failure_retries_index_without_retagging(tmp_path, monkeypatch, ch
     _seed(tmp_path, minutes=1)
     _use(fake := _Fake(), monkeypatch)
     with monkeypatch.context() as fault:
-        fault.setattr(patrol.minutes_tags, "regenerate_index", lambda *args, **kwargs: {"outcome": "write_failed"})
+        fault.setattr(patrol.object_catalog, "refresh", lambda *a, **kw: False)
         code, last = _invoke(tmp_path, "--auto")
-        assert code == 1 and last["reason"] == "index_failed"
+        assert code == 1 and last["reason"] == "object_catalog_failed"
     assert _invoke(tmp_path, "--due")[1]["reason"] == "resume"
     assert _invoke(tmp_path, "--auto")[0] == 0
     assert fake.asked == ["0"]
@@ -736,7 +736,7 @@ def test_113_patrol_leaves_the_removed_usecase_files_alone(tmp_path, monkeypatch
         assert (tmp_path / rel).read_bytes() == text.encode("utf-8")
     index = tmp_path / ".doggies/index"
     assert sorted(p.name for p in index.glob("*_INDEX.md")) == ["sales_INDEX.md"]
-    assert all((index / target / "ALL_INDEX.md").is_file() for target in patrol_all.TARGETS)
+    assert all(not (index / target / "ALL_INDEX.md").exists() for target in patrol_all.TARGETS)
     assert fake.asked
 
 
