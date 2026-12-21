@@ -71,7 +71,6 @@ from doggies.services import bind_consent, confinement, plugin_skills
 from doggies.services.llm.effort import effort_cli_args
 from doggies.services.llm.factory import (
     INJECTED_SKILL_ROOTS,
-    preallocates_session_id,
     resolve as resolve_backend,
     supports_injected_skill_roots,
 )
@@ -337,15 +336,14 @@ class _ChatStageContext:
         opened_dirs: tuple[str, ...],
         chat_key: str,
         new_session_id: str | None = None,
-        id_preallocated: bool = False,
         injected_skill_roots: tuple[Path, ...] = (),
     ) -> None:
         self._cwd = cwd
         self._spec = spec
         self.backend_name = backend_name
         self._resume_session_id = resume_session_id
-        self.new_session_id = new_session_id  # Claude の新しい会話に先に決めた ID（最初の依頼の直前に記録する）
-        self._id_preallocated = id_preallocated
+        # 新しい会話に先に決めた ID（``conversation_history.Opening.new_session_id``。最初の依頼の直前に記録する）
+        self._new_session_id = new_session_id
         self._opened_dirs = opened_dirs
         self._injected_skill_roots = injected_skill_roots
         self._chat_key = chat_key
@@ -412,12 +410,7 @@ class _ChatStageContext:
         return self._resume_session_id
 
     def requested_session_id(self) -> str | None:
-        return self.new_session_id
-
-    @property
-    def id_given_by_caller(self) -> bool:
-        """会話 ID を呼ぶ側が渡している（Claude の ``--session-id`` / ``--resume``）。違う ID の答えは不一致。"""
-        return self._id_preallocated and bool(self.new_session_id or self._resume_session_id)
+        return self._new_session_id
 
     def output_schema(self) -> dict | None:
         return None
@@ -735,7 +728,6 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     opened_dirs=tuple(binds.opened),
                     chat_key=key,
                     new_session_id=opening.new_session_id,
-                    id_preallocated=preallocates_session_id(backend_name),
                     injected_skill_roots=_injected_roots(plugin_report, backend_name),
                 )
                 chat = _Chat(
