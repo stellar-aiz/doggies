@@ -41,6 +41,8 @@ from uuid import uuid4
 
 import click
 
+from doggies.commands import pinned_files
+from doggies.commands.pinned_files import JournalError
 from doggies.commands.session_lock import acquire_session_lock, validate_session_key
 
 if TYPE_CHECKING:
@@ -117,6 +119,46 @@ class HistoryError(ValueError):
     def __init__(self, reason: str) -> None:
         super().__init__(_MESSAGES[reason])
         self.reason = reason
+
+
+def record_reldir(dog: str) -> Path:
+    """会話の記録の置き場。保存先の名前 ``sessions/`` は変えない（#3461。過去の会話をそのまま開くため）。"""
+    return Path(".doggies/chat") / dog / "sessions"
+
+
+def read_record(project: Path, dog: str, key: str) -> dict | None:
+    """会話の記録 ``sessions/{key}.json`` を読む（Issue #412）。無ければ ``None``、形が違えば :class:`JournalError`。
+
+    両犬で同じ形: 題名 ``title``・Provider ``backend``・セッション ``session_id``（最初の送信で 1 度だけ書く）・
+    作成元 ``client_id``。会話 ID はファイル名。犬が足す項目（Husky の削除中 ``deleting``、Doberman の整理ルールを
+    読んだ印 ``maintenance_consulted``）はそのまま返す。ほかの項目は見ない（以前の版が書いた項目が残っていてもよい）。
+    """
+    validate_session_key(key)
+    record = pinned_files.read_document(project, record_reldir(dog), f"{key}.json")
+    if record is None:
+        return None
+    if (
+        # セッションの項目は必ずある。null は「まだ送っていない・分岐した直後」、項目ごと無い記録は壊れている
+        # （履歴を貼り直して始める分岐の扱いにしない。Issue #412）
+        "session_id" not in record
+        or record.get("backend") not in ("claude", "codex")
+        or record.get("deleting") not in (None, True)
+        or any(
+            record.get(field) is not None and not isinstance(record[field], str)
+            for field in ("title", "session_id", "client_id")
+        )
+    ):
+        raise JournalError("invalid_chat_record")
+    return record
+
+
+def write_record(project: Path, dog: str, key: str, record: dict, *, exclusive: bool = False) -> None:
+    """会話の記録を丸ごと置き換える（``exclusive`` なら新しく作る）。書くのは会話の鍵を持つ 1 プロセスだけ。
+
+    書くのは作るとき・最初の送信のセッション・題名・犬の印を変えるときだけで、ターンごとには書かない。
+    """
+    validate_session_key(key)
+    pinned_files.publish_document(project, record_reldir(dog), f"{key}.json", record, exclusive=exclusive)
 
 
 @dataclass(frozen=True)
@@ -334,19 +376,19 @@ def fork(
     dog: str,
     key: str,
     source: str,
-    read_record: Callable[[Path, str], dict | None],
+    backend: str,
+    client: str | None,
     has_history: Callable[[Path, str], bool],
     history: Callable[[Path, str], tuple[frozenset[str], tuple[SourceTurn, ...], bool]],
     copy_turns: Callable[[Path, str, tuple[SourceTurn, ...], list[Path]], None],
-    create: Callable[[dict], object],
 ) -> None:
     """会話 ``source`` の確定した発言を、新しい会話 ``key`` へ独立してコピーし、記録を作る（Issue #383）。
 
     削除と同じく会話を開く経路の外の操作で、両犬の ``fork-chat`` が呼ぶ。``key`` の鍵を持って記録も履歴も無いことを
-    確かめ、コピーの間は ``source`` の鍵も持つ（削除・その会話の実行と重ねない）。各犬が渡すのは、自分の記録と履歴の
-    読み書き（記録の読み方 ``read_record``、履歴の有無 ``has_history``、確定したターンの集め方 ``history``〈
-    :func:`open_conversation` と同じ〉、ターンを ``key`` のものとして書く ``copy_turns``〈書いたファイルを ``list`` に
-    足す〉）と、元の記録を受けて新しい記録を作る ``create``（題名は元から引き継ぎ、作成元はこの端末）。
+    確かめ、コピーの間は ``source`` の鍵も持つ（削除・その会話の実行と重ねない）。各犬が渡すのは、自分の履歴の
+    読み書き（履歴の有無 ``has_history``、確定したターンの集め方 ``history``〈:func:`open_conversation` と同じ〉、
+    ターンを ``key`` のものとして書く ``copy_turns``〈書いたファイルを ``list`` に足す〉）だけ。新しい記録は題名を元から
+    引き継ぎ、Provider は ``backend``、作成元はこの端末（``client``）にする。
     元の会話は読むだけで変えない。読めない・削除中・書けないときは、書いたターンを消して記録を作らずに止める
     （欠けた履歴の会話を残さない）。Provider のセッション・成果物はコピーしない。
     """
@@ -355,7 +397,7 @@ def fork(
     if source == key:
         raise ValueError("fork_into_source")
     with acquire_session_lock(project, key, dog=dog):
-        if read_record(project, key) is not None:
+        if read_record(project, dog, key) is not None:
             raise ValueError("chat_record_exists")
         # 記録が無くても同じ鍵の履歴が残っていれば（中断した分岐の再試行など）、混ぜずに止める。消さない
         if has_history(project, key):
@@ -364,14 +406,20 @@ def fork(
             written: list[Path] = []
             try:
                 try:
-                    record = read_record(project, source)
+                    record = read_record(project, dog, source)
                 except (OSError, ValueError, RuntimeError) as exc:
                     raise HistoryError(FORK_SOURCE_MISSING) from exc  # 元の記録が壊れている・読めない
                 if not record or record.get("deleting"):
                     raise HistoryError(FORK_SOURCE_MISSING)
                 _saved, turns, _torn = history(project, source)
                 copy_turns(project, key, turns, written)
-                create(record)
+                write_record(
+                    project,
+                    dog,
+                    key,
+                    {"title": record.get("title"), "backend": backend, "session_id": None, "client_id": client},
+                    exclusive=True,
+                )
             except (HistoryError, OSError, ValueError, RuntimeError) as exc:
                 reason = exc.reason if isinstance(exc, HistoryError) else FORK_WRITE_FAILED
                 for path in written:

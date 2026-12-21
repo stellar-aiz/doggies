@@ -896,3 +896,19 @@ def test_chat_titled_keeps_how_the_title_was_decided_but_not_the_title():
     payload = {"turn_key": "tk1-a", "title": "依頼の要約", "source": "fallback"}
     (event,) = doctor._inspect_events([{"event": "chat_titled", "payload": payload}])["events"]
     assert (event["source"], event["turn_key"], "title" in event) == ("fallback", "tk1-a", False)
+
+
+def test_interrupted_chat_reports_a_newer_run_of_the_same_conversation_from_the_logs(tmp_path):
+    """Issue #412: 会話の記録に実行の名前を残さない。同じ会話を後から開いた実行は RunLog から見つける。"""
+    from doggies.commands.session_lock import acquire_session_lock
+
+    key, other = "sk1-" + "a" * 32, "sk1-" + "b" * 32
+    old = _run(tmp_path, "chat", events=[("chat_started", {"chat_key": key})])
+    _run(tmp_path, "chat", events=[("chat_started", {"chat_key": other})])
+    entries = [{"event": "chat_started", "payload": {"chat_key": key}}]
+    # 後の実行が別の会話なら、鍵を持つ処理が無いことで中断と分かる
+    assert doctor._chat_liveness(tmp_path, old, entries)["evidence"] == "chat_lock_released_without_terminal"
+    _run(tmp_path, "chat", events=[("chat_started", {"chat_key": key})])
+    # 同じ会話を後の実行が開いている（鍵を持っている）ときも、古い実行を実行中と取り違えない
+    with acquire_session_lock(tmp_path, key, dog="doberman"):
+        assert doctor._chat_liveness(tmp_path, old, entries) == {"result": "interrupted", "evidence": "newer_chat_run"}

@@ -4,7 +4,7 @@
 stopped/failed replies. Saving only appends a line; the conversation lock means one process writes it. A trailing
 fragment without a newline (an interrupted write) is left out when reading and blocks appending; a newline-terminated
 invalid line makes only that conversation unreadable. The old per-turn files (``turns/``) and ``index.json`` are not
-read. Provider continuation is read exclusively from records.py.
+read. Provider continuation is read exclusively from the conversation record (``conversation_history.read_record``).
 
 The list and the turns of one conversation are separate reads (#183). The list reads each conversation's history for
 its count and times and does not return bodies.
@@ -28,6 +28,7 @@ from doggies.commands.conversation_history import (
     append_line,
     encode_line,
     parse_lines,
+    read_record,
 )
 from doggies.commands.doberman import event_handlers, records
 from doggies.commands.pinned_files import open_file
@@ -225,7 +226,7 @@ def list_chats(project: Path) -> dict:
         }
         # stellar:debt(perf) 題名・再開可否のため一覧のたびに会話の記録を 1 件ずつ読む。upgrade: 記録の更新時刻で持つ
         try:
-            metadata = records.read(project, key)
+            metadata = read_record(project, "doberman", key)
             conversation["resumable"] = metadata is not None
             conversation["resume_reason"] = None if metadata else "chat_record_missing"
             conversation["backend"] = metadata["backend"] if metadata else None

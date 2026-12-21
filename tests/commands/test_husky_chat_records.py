@@ -1,5 +1,6 @@
 """Desktop's new record listing/deletion contract; no provider or legacy authority."""
 
+from doggies.commands import conversation_history
 import json
 import os
 import stat
@@ -19,7 +20,9 @@ from tests.link_fixtures import make_symlink
 
 def record(project, *, title=None, turn=True):
     key = files.new_chat_key()
-    journal.write_chat_record(project, chat_key=key, session_id="provider-token", title=title)
+    conversation_history.write_record(
+        project, "husky", key, {"title": title, "backend": "claude", "session_id": "provider-token", "client_id": None}
+    )
     if turn:
         journal.write_turn(
             project,
@@ -57,7 +60,7 @@ def test_list_uses_records_including_zero_turns_and_ignores_legacy(tmp_path):
 def test_broken_and_deleting_records_stay_visible(tmp_path):
     broken, deleting = record(tmp_path), record(tmp_path)
     (tmp_path / journal.SESSIONS_RELDIR / f"{broken}.json").write_text("{")
-    value = journal.read_chat_record(tmp_path, deleting)
+    value = conversation_history.read_record(tmp_path, "husky", deleting)
     assert value is not None
     pinned_files.publish_document(tmp_path, journal.SESSIONS_RELDIR, f"{deleting}.json", {**value, "deleting": True})
     rows = {r["chat_key"]: r for r in journal.list_chats(tmp_path)}
@@ -91,7 +94,7 @@ def test_delete_retries_using_record_barrier_and_preserves_other_conversations(t
     monkeypatch.setattr(chat_delete, "_unlink", crash)
     with pytest.raises(OSError, match="crash"):
         chat_delete.delete_chat(tmp_path, key)
-    partial = journal.read_chat_record(tmp_path, key)
+    partial = conversation_history.read_record(tmp_path, "husky", key)
     assert partial is not None and partial["deleting"] is True
     monkeypatch.setattr(chat_delete, "_unlink", real)
     chat_delete.delete_chat(tmp_path, key)
@@ -103,7 +106,7 @@ def test_delete_refuses_active_process_and_unknown_record(tmp_path):
     key = record(tmp_path)
     with acquire_session_lock(tmp_path, key, dog="husky"), pytest.raises(SessionBusy):
         chat_delete.delete_chat(tmp_path, key)
-    intact = journal.read_chat_record(tmp_path, key)
+    intact = conversation_history.read_record(tmp_path, "husky", key)
     assert intact is not None and not intact.get("deleting")
     with pytest.raises(ValueError, match="chat_record_missing"):
         chat_delete.delete_chat(tmp_path, files.new_chat_key())

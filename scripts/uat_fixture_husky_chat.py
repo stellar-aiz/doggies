@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from doggies.commands import conversation_history
+
 import argparse
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR, write_chat_record, write_turn
+from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR, write_turn
 from doggies.paths import user_config_dir
 
 
@@ -65,7 +67,17 @@ def seed(home: Path) -> Path:
             )
         if path.exists():
             continue
-        write_chat_record(project, chat_key=key, session_id=session_id, title=None if label == "無題の会話" else label)
+        conversation_history.write_record(
+            project,
+            "husky",
+            key,
+            {
+                "title": None if label == "無題の会話" else label,
+                "backend": "claude",
+                "session_id": session_id,
+                "client_id": None,
+            },
+        )
         if label == "壊れた会話":
             path.write_text("{broken\n")
         if label == "削除中の会話":
@@ -123,7 +135,9 @@ def _seed_history_months(project: Path, now: datetime) -> dict[str, str]:
         key = "sk1-" + f"{index:032x}"
         keys[label] = key
         if not (project / SESSIONS_RELDIR / f"{key}.json").exists():
-            write_chat_record(project, chat_key=key, session_id=None, title=title)
+            conversation_history.write_record(
+                project, "husky", key, {"title": title, "backend": "claude", "session_id": None, "client_id": None}
+            )
         if _saved(project, key):
             continue
         for number, (at, prompt) in enumerate(turns):

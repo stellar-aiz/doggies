@@ -6,6 +6,8 @@ journal・会話 1 件の記録・鍵の挙動を決定論で検証する。実 
 
 from __future__ import annotations
 
+from doggies.commands import conversation_history
+
 import asyncio
 import contextlib
 import dataclasses
@@ -29,7 +31,7 @@ from doggies.commands.husky import journal as journal_module
 from doggies.commands.husky import chat as chat_module
 from doggies.commands.husky import chat_delete
 from doggies.commands.husky import preflight
-from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR, read_chat_record, write_chat_record
+from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR
 from doggies.commands.session_lock import acquire_session_lock, SessionBusy
 from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
@@ -156,7 +158,7 @@ def test_closed_chat_process_exits_zero_without_fatal(tmp_path, keep_stdin_open)
     run = next((project / ".doggies/logs/husky").glob("*-chat"))
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     assert summary["status"] == "completed" and summary["ended_reason"] == "closed"
-    assert read_chat_record(project, key) is not None
+    assert conversation_history.read_record(project, "husky", key) is not None
     # 鍵のファイルは設計上残る（``session_lock``）。解放されていれば、同じ鍵をすぐに取り直せる。
     with acquire_session_lock(project, key, dog="husky"):
         pass
@@ -466,7 +468,7 @@ def test_three_prompts_share_one_backend_chat_and_journal(harness):
     # 記録 1 件: session_id は backend が名乗った瞬間、タイトルは最初の依頼から一度だけ書かれる（#174 / #182）。
     titled = wire.events("chat_titled")
     assert titled == [{"chat_key": key, "turn_key": turn_keys[0], "title": "一つ目", "source": "fallback"}]
-    record = read_chat_record(project, key)
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["session_id"] == "sess-1" and record["title"] == "一つ目"
     # 履歴は 1 会話 1 ファイル、確定したターン 1 つにつき 1 行（Issue #384）。
     assert [path.name for path in (project / HISTORY_RELDIR).iterdir()] == [f"{key}.jsonl"]
@@ -600,8 +602,11 @@ def test_stop_while_idle_and_bad_lines_are_recorded_not_fatal(harness):
 def test_existing_record_resumes_the_same_conversation(harness):
     project, script, wire = harness
     key = state.new_chat_key()
-    write_chat_record(
-        project, chat_key=key, session_id="sess-old", title="前のタイトル", backend="claude", client_id=THIS_CLIENT
+    conversation_history.write_record(
+        project,
+        "husky",
+        key,
+        {"title": "前のタイトル", "backend": "claude", "session_id": "sess-old", "client_id": THIS_CLIENT},
     )
     _run(
         project,
@@ -620,7 +625,7 @@ def test_existing_record_resumes_the_same_conversation(harness):
     assert wire.events("chat_titled") == []
     (turn,) = _saved(project)
     assert turn["resume_session_id"] == "sess-old" and turn["session_id"] == "sess-old"
-    record = read_chat_record(project, key)
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["session_id"] == "sess-old" and record["title"] == "前のタイトル"
 
 
@@ -962,21 +967,31 @@ def test_doctor_names_a_chat_killed_before_close(tmp_path):
 class TestRecord:
     def test_roundtrip_and_validation(self, tmp_path):
         key = state.new_chat_key()
-        assert read_chat_record(tmp_path, key) is None
-        path = write_chat_record(tmp_path, chat_key=key, session_id=None, title=None)
-        assert path == tmp_path / SESSIONS_RELDIR / f"{key}.json"
-        write_chat_record(tmp_path, chat_key=key, session_id="s", title="t")
-        record = read_chat_record(tmp_path, key)
+        assert conversation_history.read_record(tmp_path, "husky", key) is None
+        path = tmp_path / SESSIONS_RELDIR / f"{key}.json"
+        conversation_history.write_record(
+            tmp_path, "husky", key, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
+        )
+        assert path.is_file()
+        conversation_history.write_record(
+            tmp_path, "husky", key, {"title": "t", "backend": "claude", "session_id": "s", "client_id": None}
+        )
+        record = conversation_history.read_record(tmp_path, "husky", key)
         assert record is not None and (record["session_id"], record["title"]) == ("s", "t")
-        path.write_text(json.dumps({"session_key": "other"}))
-        with pytest.raises(ValueError):
-            read_chat_record(tmp_path, key)
+        path.write_text(json.dumps({"title": "t", "session_id": "s"}))  # Provider が無い
+        with pytest.raises(RuntimeError, match="invalid_chat_record"):
+            conversation_history.read_record(tmp_path, "husky", key)
 
     def test_record_keys_are_validated(self, tmp_path):
         from doggies.commands.session_lock import SessionLockError
 
         with pytest.raises(SessionLockError):
-            write_chat_record(tmp_path, chat_key="../escape", session_id=None, title=None)
+            conversation_history.write_record(
+                tmp_path,
+                "husky",
+                "../escape",
+                {"title": None, "backend": "claude", "session_id": None, "client_id": None},
+            )
 
 
 class TestEntry:
@@ -1155,7 +1170,10 @@ def test_existing_record_failure_never_starts_a_fresh_backend(harness, failure):
     project, script, wire = harness
     key = state.new_chat_key()
     if failure != "missing":
-        path = chat_module.write_chat_record(project, chat_key=key, session_id="token", title=None)
+        path = project / SESSIONS_RELDIR / f"{key}.json"
+        conversation_history.write_record(
+            project, "husky", key, {"title": None, "backend": "claude", "session_id": "token", "client_id": None}
+        )
         if failure == "broken":
             path.write_text("{")
         elif failure == "duplicate_fields":
@@ -1245,16 +1263,16 @@ def test_delayed_interrupt_cannot_reach_the_following_turn(harness, monkeypatch)
 
 def _fail_record_writes(monkeypatch, *, after: int = 0) -> None:
     """会話の記録の書き込みを ``after`` 回成功させた後は ``PermissionError`` にする（読み取り専用の sessions/）。"""
-    real = chat_module.write_chat_record
+    real = conversation_history.write_record
     calls: list[object] = []
 
     def write(*args, **kwargs):
-        calls.append(kwargs.get("session_id"))
+        calls.append(args[3].get("session_id"))
         if len(calls) > after:
             raise PermissionError(13, "Permission denied")
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(chat_module, "write_chat_record", write)
+    monkeypatch.setattr(conversation_history, "write_record", write)
 
 
 def _chat_steps(project: Path) -> list[dict]:
@@ -1281,7 +1299,9 @@ def test_claude_records_the_chosen_id_before_the_first_prompt(harness):
     (project / "0_KeyContext" / "charter.md").write_text("# 憲章", encoding="utf-8")
     key = state.new_chat_key()
     recorded_at_turn: list[str | None] = []
-    script.on_turn = lambda: recorded_at_turn.append((read_chat_record(project, key) or {}).get("session_id"))
+    script.on_turn = lambda: recorded_at_turn.append(
+        (conversation_history.read_record(project, "husky", key) or {}).get("session_id")
+    )
     _run(
         project,
         key,
@@ -1317,9 +1337,9 @@ def test_claude_does_not_send_the_first_prompt_when_the_id_cannot_be_recorded(ha
 
     assert script.turns == [] and wire.events("prompt_sent") == []
     error = wire.events("error")[0]
-    assert error["kind"] == "ChatRecordError" and "会話の記録を書けません" in error["message"]
+    assert error["kind"] == "ValueError" and "chat_record_write_failed" in error["message"]
     assert wire.events("chat_ended") == [{"chat_key": key, "reason": "error", "turns": 0}]
-    record = read_chat_record(project, key)
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["session_id"] is None
     failed = next(step for step in _chat_steps(project) if step["event"] == "turn_failed")
     assert failed["reason"] == "chat_record_write_failed"
@@ -1330,7 +1350,7 @@ def test_closing_before_any_prompt_starts_fresh_next_time(harness):
     project, script, wire = harness
     key = state.new_chat_key()
     _run(project, key, _commands(wire.seen("ready"), {"type": "close"}))
-    record = read_chat_record(project, key)
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["session_id"] is None
 
     _run(
@@ -1351,7 +1371,7 @@ def test_codex_closed_before_any_prompt_keeps_no_id_and_starts_fresh(harness):
     script.announce_on_open = True
     key = state.new_chat_key()
     _run(project, key, _commands(wire.seen("ready"), {"type": "close"}), backend_name="codex")
-    record = read_chat_record(project, key)
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["session_id"] is None
 
     _run(
@@ -1375,7 +1395,9 @@ def test_codex_records_the_announced_id_just_before_the_first_prompt(harness):
     (project / "0_KeyContext" / "charter.md").write_text("# 憲章", encoding="utf-8")
     key = state.new_chat_key()
     recorded_at_turn: list[str | None] = []
-    script.on_turn = lambda: recorded_at_turn.append((read_chat_record(project, key) or {}).get("session_id"))
+    script.on_turn = lambda: recorded_at_turn.append(
+        (conversation_history.read_record(project, "husky", key) or {}).get("session_id")
+    )
     _run(
         project,
         key,
@@ -1412,8 +1434,8 @@ def test_codex_does_not_send_the_first_prompt_when_the_id_cannot_be_recorded(har
 
     assert script.turns == [] and wire.events("prompt_sent") == []
     assert wire.events("ready") == [{"session_id": None, "resumed": False}]
-    assert wire.events("error")[0]["kind"] == "ChatRecordError"
-    record = read_chat_record(project, key)
+    assert wire.events("error")[0]["kind"] == "ValueError"
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["session_id"] is None
     failed = next(step for step in _chat_steps(project) if step["event"] == "turn_failed")
     assert failed["reason"] == "chat_record_write_failed"
@@ -1434,7 +1456,7 @@ def test_claude_answering_under_another_id_keeps_the_reply_and_stops(harness):
     completed = wire.events("turn_completed")
     assert [c["text"] for c in completed] == ["答え 1"]
     assert len(_saved(project)) == 1
-    record = read_chat_record(project, key)
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["session_id"] == "sess-1"
     assert wire.events("error")[0]["kind"] == "ChatRecordError"
     assert wire.events("chat_ended") == [{"chat_key": key, "reason": "error", "turns": 1}]
@@ -1497,7 +1519,7 @@ def test_chat_answers_one_turn_in_a_deep_project(harness, tmp_path):
     )
 
     assert script.opened == 1 and script.turns
-    assert (read_chat_record(project, key) or {}).get("session_id") == "sess-1"
+    assert (conversation_history.read_record(project, "husky", key) or {}).get("session_id") == "sess-1"
     (row,) = state.list_chats(project)
     assert row["turn_count"] == 1
     assert [turn["prompt"] for turn in state.chat_turns_for(project, key)] == ["Hello"]
@@ -1581,7 +1603,9 @@ def test_existing_untitled_chat_stays_untitled_when_continued(harness):
     """#174 AC-3: 現行形式で無題の会話は、続きを送っても本文から題名を作らず、記録も無題のまま。"""
     project, _script, wire = harness
     key = state.new_chat_key()
-    write_chat_record(project, chat_key=key, session_id="sess-old", title=None, backend="claude", client_id=THIS_CLIENT)
+    conversation_history.write_record(
+        project, "husky", key, {"title": None, "backend": "claude", "session_id": "sess-old", "client_id": THIS_CLIENT}
+    )
     _run(
         project,
         key,
@@ -1591,7 +1615,7 @@ def test_existing_untitled_chat_stays_untitled_when_continued(harness):
     )
 
     assert wire.events("chat_titled") == []
-    record = read_chat_record(project, key)
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["title"] is None
 
 
@@ -1633,7 +1657,7 @@ def test_first_prompt_is_summarized_once_and_kept_across_turns_and_resume(harnes
     assert wire.events("chat_titled") == [
         {"chat_key": key, "turn_key": first_key, "title": "競合の価格比較", "source": "generated"}
     ]
-    record = read_chat_record(project, key)
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["title"] == "競合の価格比較"
     assert [row["title"] for row in state.list_chats(project)] == ["競合の価格比較"]
     # RunLog には決め方だけを残し、依頼文も題名も複製しない。
@@ -1673,7 +1697,7 @@ def test_reply_and_next_prompt_do_not_wait_for_the_title(harness, title_model):
     assert names.index("chat_titled") > [i for i, n in enumerate(names) if n == "turn_completed"][1]
     assert [t["title"] for t in wire.events("chat_titled")] == ["市場規模の推計"]
     assert len(title_model.calls) == 1
-    record = read_chat_record(project, key)
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["title"] == "市場規模の推計"
 
 
@@ -1700,7 +1724,7 @@ def test_failed_summary_saves_the_display_text_head_without_retrying(harness, ti
 
     expected = "あ" * chat_title.FALLBACK_MAX + "…"
     assert [(t["title"], t["source"]) for t in wire.events("chat_titled")] == [(expected, "fallback")]
-    record = read_chat_record(project, key)
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["title"] == expected
     assert len(title_model.calls) == 1
     assert [c["stopped"] for c in wire.events("turn_completed")] == [False, False]
@@ -1732,7 +1756,7 @@ def test_attachment_only_title_excludes_internal_instructions(harness, title_mod
     assert [(t["title"], t["source"]) for t in wire.events("chat_titled")] == [
         (chat_title.ATTACHMENT_ONLY_PROMPT, "attachment_only")
     ]
-    record = read_chat_record(project, key)
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["title"] == chat_title.ATTACHMENT_ONLY_PROMPT
 
 
@@ -1755,26 +1779,29 @@ def test_closing_while_summarizing_saves_the_fallback_and_allows_delete(harness,
 
     assert [ended["reason"] for ended in wire.events("chat_ended")] == ["closed"]
     assert [(t["title"], t["source"]) for t in wire.events("chat_titled")] == [("閉じる前の依頼", "cancelled")]
-    record = read_chat_record(project, key)
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["title"] == "閉じる前の依頼"
     title_model.hold = False
     chat_delete.delete_chat(project, key)
-    assert read_chat_record(project, key) is None
+    assert conversation_history.read_record(project, "husky", key) is None
     assert not (project / SESSIONS_RELDIR / f"{key}.json").exists()
 
 
 def test_title_write_failure_does_not_announce_an_unsaved_title(harness, title_model, monkeypatch):
-    """#182 AC-4: 題名を保存できなければ ``chat_titled`` を出さず、記録も無題のまま。"""
+    """#182 AC-4: 題名を保存できなければ ``chat_titled`` を出さず、記録も無題のまま。
+
+    記録を書けなくなった会話は、Doberman と同じく以後の依頼を受けない（Issue #412。記録の保存は 1 か所）。
+    """
     project, _script, wire = harness
     title_model.result = "保存できない題名"
-    original = chat_module.write_chat_record
+    original = conversation_history.write_record
 
-    def failing(project_dir, *, chat_key, session_id, title, backend=None, client_id=None):
-        if title is not None:
+    def failing(project_dir, dog, key, record, **kwargs):
+        if record["title"] is not None:
             raise OSError("disk full")
-        return original(project_dir, chat_key=chat_key, session_id=session_id, title=title, backend=backend)
+        return original(project_dir, dog, key, record, **kwargs)
 
-    monkeypatch.setattr(chat_module, "write_chat_record", failing)
+    monkeypatch.setattr(conversation_history, "write_record", failing)
     key = state.new_chat_key()
     _run(
         project,
@@ -1783,12 +1810,16 @@ def test_title_write_failure_does_not_announce_an_unsaved_title(harness, title_m
             wire.seen("ready"),
             {"type": "prompt", "text": "依頼"},
             wire.seen("metadata_write_failed"),
+            {"type": "prompt", "text": "次の依頼", "turn_key": "tk1-" + "2" * 32},
+            wire.seen("command_rejected"),
             {"type": "close"},
         ),
     )
 
     assert wire.events("chat_titled") == []
-    record = read_chat_record(project, key)
+    assert wire.events("metadata_write_failed")[0]["reason"] == "chat_record_write_failed"
+    assert wire.events("command_rejected")[0]["reason"] == "metadata_unavailable"
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["title"] is None
     assert len(title_model.calls) == 1
 
@@ -1796,8 +1827,15 @@ def test_title_write_failure_does_not_announce_an_unsaved_title(harness, title_m
 def test_listing_and_browsing_never_summarize(tmp_path, title_model):
     """#182 AC-5: 一覧と閲覧は題名を作らず、既存の題名と無題をそのまま返す。"""
     titled, untitled = state.new_chat_key(), state.new_chat_key()
-    write_chat_record(tmp_path, chat_key=titled, session_id="sess-1", title="保存済みの題名")
-    write_chat_record(tmp_path, chat_key=untitled, session_id="sess-2", title=None)
+    conversation_history.write_record(
+        tmp_path,
+        "husky",
+        titled,
+        {"title": "保存済みの題名", "backend": "claude", "session_id": "sess-1", "client_id": None},
+    )
+    conversation_history.write_record(
+        tmp_path, "husky", untitled, {"title": None, "backend": "claude", "session_id": "sess-2", "client_id": None}
+    )
     for key in (titled, untitled):
         state.write_turn(
             tmp_path,
@@ -1849,8 +1887,15 @@ def test_plain_turn_does_not_read_history_to_track_skills(harness, monkeypatch):
 def test_list_chats_marks_whether_a_chat_can_be_continued(tmp_path):
     """#174 / #375: 再開 ID の無い会話も本文付きで残り、履歴から続けられる（判定は開くとき。Issue #383）。"""
     resumable, missing = state.new_chat_key(), state.new_chat_key()
-    write_chat_record(tmp_path, chat_key=resumable, session_id="sess-1", title="続けられる")
-    write_chat_record(tmp_path, chat_key=missing, session_id=None, title=None)
+    conversation_history.write_record(
+        tmp_path,
+        "husky",
+        resumable,
+        {"title": "続けられる", "backend": "claude", "session_id": "sess-1", "client_id": None},
+    )
+    conversation_history.write_record(
+        tmp_path, "husky", missing, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
+    )
     state.write_turn(
         tmp_path,
         chat_key=missing,
@@ -1870,7 +1915,9 @@ def test_list_chats_marks_whether_a_chat_can_be_continued(tmp_path):
 
 def test_list_chats_text_output_labels_untitled_chats_without_reading_the_body(tmp_path, capsys):
     key = state.new_chat_key()
-    write_chat_record(tmp_path, chat_key=key, session_id="sess-1", title=None)
+    conversation_history.write_record(
+        tmp_path, "husky", key, {"title": None, "backend": "claude", "session_id": "sess-1", "client_id": None}
+    )
     state.write_turn(
         tmp_path,
         chat_key=key,
@@ -1889,7 +1936,9 @@ def test_chat_with_history_but_no_resume_id_is_rebuilt_from_the_history(harness)
     """Issue #371: 記録に再開 ID が無くても本文があれば、確定した発言を最初の依頼にだけ添えて続ける。"""
     project, script, wire = harness
     key = state.new_chat_key()
-    write_chat_record(project, chat_key=key, session_id=None, title="保存済み", backend="claude", client_id=THIS_CLIENT)
+    conversation_history.write_record(
+        project, "husky", key, {"title": "保存済み", "backend": "claude", "session_id": None, "client_id": THIS_CLIENT}
+    )
     state.write_turn(
         project,
         chat_key=key,
@@ -1915,7 +1964,7 @@ def test_chat_with_history_but_no_resume_id_is_rebuilt_from_the_history(harness)
     first, second = script.turns
     assert "## 1. 利用者\n前の依頼" in first and "## 1. アシスタント\n前の答え" in first
     assert "前の答え" not in second
-    record = read_chat_record(project, key)
+    record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["session_id"] == "sess-1" and record["title"] == "保存済み"
     assert [t["prompt"] for t in state.chat_turns_for(project, key)] == ["前の依頼", "続きを", "もう一つ"]
     events = _chat_events(project)
@@ -1929,7 +1978,9 @@ def test_new_empty_chat_record_without_resume_id_still_sends(harness):
     """#174 AC-5: 本文の無い会話（初回送信前に閉じた新規会話）は再開 ID が無くても初回を送れる。"""
     project, script, wire = harness
     key = state.new_chat_key()
-    write_chat_record(project, chat_key=key, session_id=None, title=None, backend="claude", client_id=THIS_CLIENT)
+    conversation_history.write_record(
+        project, "husky", key, {"title": None, "backend": "claude", "session_id": None, "client_id": THIS_CLIENT}
+    )
     _run(
         project,
         key,

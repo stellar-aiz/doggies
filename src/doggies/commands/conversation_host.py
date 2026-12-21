@@ -60,10 +60,11 @@ class ConversationHost:
         self,
         *,
         dog: str,
+        project: Path,
         key: str,
+        record: dict,
         log: RunLog,
         json_output: bool,
-        session_id: str | None,
         backend_stage: str,
         envelope: Callable[..., dict],
         write_wire: Callable,
@@ -71,10 +72,12 @@ class ConversationHost:
         max_duration_seconds: int | None = None,
     ) -> None:
         self.dog = dog
+        self.project = project
         self.key = key
+        # 会話の記録（題名・Provider・セッション・作成元と犬の印。Issue #412）。書くのは :meth:`save_record` だけ
+        self.record = record
         self.log = log
         self.json_output = json_output
-        self.session_id = session_id
         self.announced_session_id: str | None = None
         self.backend_stage = backend_stage
         self.envelope = envelope
@@ -102,6 +105,31 @@ class ConversationHost:
             force()
 
         self.deadline = shutdown.Deadline(self.schedule_expiry, force_with_log)
+
+    @property
+    def session_id(self) -> str | None:
+        """記録にあるセッション。最初の送信で :meth:`save_record` が 1 度だけ書く。"""
+        return self.record.get("session_id")
+
+    def save_record(self, **changes: object) -> bool:
+        """記録の項目を変えて書き、書けたかを返す。書けなければ元に戻し、この実行では以後の依頼を受けない。"""
+        before = dict(self.record)
+        self.record.update(changes)
+        try:
+            conversation_history.write_record(self.project, self.dog, self.key, self.record)
+            return True
+        except (OSError, ValueError, conversation_history.JournalError) as exc:
+            self.record.clear()
+            self.record.update(before)
+            self.metadata_failed = True
+            self.event(
+                "metadata_write_failed",
+                reason="chat_record_write_failed",
+                kind=type(exc).__name__,
+                can_send=False,
+                level="error",
+            )
+            return False
 
     def event(self, name: str, *, level: str = "info", **payload: object) -> None:
         payload = {"chat_key": self.key, **payload}
@@ -165,10 +193,6 @@ class ConversationHost:
         if event in ("context_compacted", "context_usage"):
             self.emit(event, {**payload, "chat_key": self.key, "turn_key": turn.key})
 
-    def has_turn(self, key: str) -> bool:
-        """A key saved by a prior process: the conversation's turns when it was opened (Issue #384)."""
-        return key in self.opening.turn_keys
-
     def new_turn_key(self) -> str:
         """A key for a prompt sent without one (#3424). A caller-supplied key is used as is."""
         return f"tk1-{uuid4().hex}"
@@ -183,7 +207,9 @@ class ConversationHost:
             reason = "chat_closing"
         elif not isinstance(key, str) or not TURN_KEY.fullmatch(key):
             reason = "invalid_turn_key"
-        elif key in self.seen or self.has_turn(key):
+        # この実行で受けた依頼か、開いた時点で履歴に保存済みの依頼（Issue #384）。送ったが保存する前に止まった依頼は
+        # 再起動後に拒めない（Issue #412。そのための記録は書かない）
+        elif key in self.seen or key in self.opening.turn_keys:
             reason = "duplicate_turn"
         elif self.pending is not None or self.active is not None:
             reason = "turn_in_progress"
@@ -299,19 +325,16 @@ class ConversationHost:
     async def prepare_turn(self, turn: Turn, resume: str | None) -> str | LocalReply:
         raise NotImplementedError
 
-    def persist_send_intent(self, turn: Turn, session_id: str) -> bool:
-        raise NotImplementedError
-
     def settle_turn(
         self, turn: Turn, resume: str | None, outcome: str, text: str, reason: str | None
     ) -> tuple[bool, dict]:
         raise NotImplementedError
 
     def save_title(self, title: str) -> bool:
-        """決まった題名を会話の記録へ保存し、保存できたかを返す（記録は犬が持つ）。"""
-        raise NotImplementedError
+        """決まった題名を記録へ保存する（#182）。保存できなければ無題のまま。待つ間に題名が付いていたら上書きしない。"""
+        return self.record.get("title") is None and self.save_record(title=title)
 
-    def start_title(self, turn: Turn, *, cwd: Path, backend_name: str) -> None:
+    def start_title(self, turn: Turn) -> None:
         """最初の依頼から題名を一度だけ決める処理を裏で始める（#180・#182）。回答の表示も次の入力も待たせない。
 
         いつ始めるかは犬が決める。決まった題名は :meth:`save_title` で保存できたときだけ ``chat_titled`` を出す
@@ -324,7 +347,7 @@ class ConversationHost:
                 self.emit("chat_titled", {"chat_key": self.key, "turn_key": turn.key, "title": title, "source": source})
 
         self.title_task = chat_title.generate_in_background(
-            turn.text, cwd=cwd, backend_name=backend_name, on_decided=decided
+            turn.text, cwd=self.project, backend_name=self.record["backend"], on_decided=decided
         )
 
     def after_result(self, turn: Turn, outcome: str) -> None:
@@ -361,7 +384,7 @@ class ConversationHost:
         if self.max_duration_seconds is not None:
             expiry = self.loop.call_later(self.max_duration_seconds, self._expire_turn, turn, started)
         outcome, text, reason = "failed", "", None
-        intent_committed = False
+        dispatched = False
         shutdown_unverified = False
         try:
             turn.control.check()
@@ -387,11 +410,10 @@ class ConversationHost:
             sid = self.session_id or self.announced_session_id
             if not sid:
                 raise ValueError("provider_identity_missing")
-            if not self.persist_send_intent(turn, sid):
-                self.metadata_failed = True
-                raise ValueError("metadata_unavailable")
-            intent_committed = True
-            self.session_id = sid
+            # 記録に無いセッションだけを保存する。ターンごとには書かない（Issue #412）
+            if sid != self.session_id and not self.save_record(session_id=sid):
+                raise ValueError("chat_record_write_failed")
+            dispatched = True
             turn.control.backends.add(backend)
             try:
                 result = await backend.turn(prompt)
@@ -454,7 +476,7 @@ class ConversationHost:
             if shutdown_unverified:
                 self.deadline.arm()
             # Provider が再開先を見つけられなかった依頼は処理されていない。元の会話に残さない（Issue #387）
-            outcome = "failed" if intent_committed and not conversation_history.session_lost(exc) else "not_sent"
+            outcome = "failed" if dispatched and not conversation_history.session_lost(exc) else "not_sent"
             text = turn.partial
             reason = (
                 turn.control.reason
@@ -466,7 +488,7 @@ class ConversationHost:
             self.closing = "turn_failed"
             self.failed_turn_key = turn.key
             self.last_error = exc
-            if not intent_committed:
+            if not dispatched:
                 self.log.event_sync(
                     "turn_failed",
                     stage="chat-host",

@@ -10,6 +10,8 @@ Windows の 260 文字の上限と拡張長の綴りに関わるものは Window
 
 from __future__ import annotations
 
+from doggies.commands import conversation_history
+
 import os
 import re
 import uuid
@@ -82,13 +84,17 @@ def test_records_are_written_and_read_back_in_a_deep_project(tmp_path, length):
     project = deep_project(tmp_path, length)
     key = journal.new_chat_key()
 
-    journal.write_chat_record(project, chat_key=key, session_id=None, title=None, backend="claude")
-    journal.write_chat_record(project, chat_key=key, session_id="sess-1", title="題", backend="claude")
+    conversation_history.write_record(
+        project, "husky", key, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
+    )
+    conversation_history.write_record(
+        project, "husky", key, {"title": "題", "backend": "claude", "session_id": "sess-1", "client_id": None}
+    )
     journal.write_turn(
         project, run_id=journal.new_turn_key(), prompt="q", reply="a", session_id="sess-1",
         resume_session_id=None, chat_key=key,
     )  # fmt: skip
-    assert (journal.read_chat_record(project, key) or {}).get("session_id") == "sess-1"
+    assert (conversation_history.read_record(project, "husky", key) or {}).get("session_id") == "sess-1"
     (row,) = journal.list_chats(project)
     assert row["chat_key"] == key and row["title"] == "題" and row["turn_count"] == 1
     assert len(journal.chat_turns_for(project, key)) == 1
@@ -102,7 +108,9 @@ def test_old_temporary_files_do_not_break_the_list(tmp_path):
     """AC-6: 中断で残った置き換えの一時ファイルは、一覧に出ず、一覧を壊さない。"""
     project = deep_project(tmp_path, 160)
     key = journal.new_chat_key()
-    journal.write_chat_record(project, chat_key=key, session_id=None, title=None)
+    conversation_history.write_record(
+        project, "husky", key, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
+    )
     leftover = project / journal.SESSIONS_RELDIR / f"{key}.json.{uuid.uuid4().hex}.tmp"
     with open(long_path(leftover), "w", encoding="utf-8") as stream:
         stream.write("{")
@@ -155,9 +163,11 @@ def test_hard_link_to_an_outside_file_is_neither_read_nor_replaced(tmp_path):
     os.link(long_path(victim), long_path(chats / f"{key}.json"))
 
     with pytest.raises(journal.JournalError, match="unsafe_file_entry"):
-        journal.read_chat_record(project, key)
+        conversation_history.read_record(project, "husky", key)
     with pytest.raises(journal.JournalError, match="unsafe_file_entry"):
-        journal.write_chat_record(project, chat_key=key, session_id=None, title=None)
+        conversation_history.write_record(
+            project, "husky", key, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
+        )
     assert victim.read_text(encoding="utf-8") == '{"secret": true}'
 
 
@@ -169,7 +179,12 @@ def test_linked_deep_project_root_is_refused(tmp_path, spelling):
     make_dir_link(link, project)
 
     with pytest.raises(SessionLockError, match="reparse_entry"):
-        journal.write_chat_record(Path(spelling(link)), chat_key=journal.new_chat_key(), session_id=None, title=None)
+        conversation_history.write_record(
+            Path(spelling(link)),
+            "husky",
+            journal.new_chat_key(),
+            {"title": None, "backend": "claude", "session_id": None, "client_id": None},
+        )
     assert not (project / ".doggies").exists()
 
 

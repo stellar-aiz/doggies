@@ -8,7 +8,8 @@ from pathlib import Path
 
 from uat_fixture_paths import fixture_home
 from doggies.commands.husky import journal as husky
-from doggies.commands.doberman import journal as doberman, records
+from doggies.commands import conversation_history
+from doggies.commands.doberman import journal as doberman
 from doggies.paths import user_config_dir
 
 
@@ -99,20 +100,10 @@ def _seed_conversations(project: Path) -> None:
                     },
                     reply,
                 )
-        if not (project / husky.SESSIONS_RELDIR / f"{key}.json").exists():
-            husky.write_chat_record(project, chat_key=key, session_id=None, title=title)
-        if not (project / records.SESSIONS_RELDIR / f"{key}.json").exists():
-            records.write(
-                project,
-                {
-                    "version": 1,
-                    "session_key": key,
-                    "backend": "claude",
-                    "session_id": None,
-                    "sent": False,
-                    "title": title,
-                },
-            )
+        for dog in ("husky", "doberman"):
+            if conversation_history.read_record(project, dog, key) is None:
+                record = {"title": title, "backend": "claude", "session_id": None, "client_id": None}
+                conversation_history.write_record(project, dog, key, record)
 
 
 if __name__ == "__main__":

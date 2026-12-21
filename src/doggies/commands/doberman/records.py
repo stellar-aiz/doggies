@@ -1,7 +1,6 @@
-"""Doberman continuation metadata. Display history never reconstructs provider context.
+"""Doberman が書く目次とタグのファイルの置き方（生成の印・読み直しての確認・パスの長さ）。
 
-Safe pinned handles protect project boundaries. Metadata replacement is atomic;
-initial creation is exclusive. Only genuine absence means a new conversation.
+会話の記録の読み書きは Husky と共有する（``conversation_history.read_record`` / ``write_record``、Issue #412）。
 ファイルを開く・記録を読む・置き換える処理は Husky と共有する（``commands/pinned_files.py``、Issue #388）。
 利用者が別のアプリで開くファイルのパスが上限に収まるかは ``fits`` で、LLM を呼ぶ前に確かめる（#3255）。
 """
@@ -12,14 +11,11 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from doggies.commands.session_lock import pinned_directory, SessionLockError, validate_session_key
+from doggies.commands.session_lock import pinned_directory, SessionLockError
 from doggies.commands import pinned_files
 from doggies.commands.pinned_files import JournalError, check_name
 from doggies.domain.doberman import index_page
 from doggies.domain.doberman.index_page import is_generated
-
-# 保存先の ``sessions/`` と記録の項目 ``session_key`` は変えない（#3461。過去の会話をそのまま開くため）。
-SESSIONS_RELDIR = Path(".doggies/chat/doberman/sessions")
 
 
 class Mismatch(JournalError):
@@ -199,27 +195,3 @@ def replace_if_unchanged(
     if pinned_files.read_optional(directory, dir_fd, name, check=check) != data:
         raise Mismatch("verify_mismatch")
     return None
-
-
-def read(project: Path, key: str) -> dict | None:
-    validate_session_key(key)
-    record = pinned_files.read_document(project, SESSIONS_RELDIR, f"{key}.json")
-    if record is None:
-        return None
-    if record.get("session_key") != key or record.get("version") != 1:
-        raise JournalError("invalid_chat_record")
-    for field in ("session_id", "title", "client_id"):
-        if record.get(field) is not None and not isinstance(record[field], str):
-            raise JournalError("invalid_chat_record")
-    if record.get("backend") not in ("claude", "codex"):
-        raise JournalError("unsupported_chat_backend")
-    if type(record.get("sent")) is not bool:
-        raise JournalError("invalid_chat_record")
-    if record["sent"] and not record.get("session_id"):
-        raise JournalError("provider_identity_missing")
-    return record
-
-
-def write(project: Path, record: dict, *, exclusive: bool = False) -> None:
-    key = validate_session_key(record["session_key"])
-    pinned_files.publish_document(project, SESSIONS_RELDIR, f"{key}.json", record, exclusive=exclusive)

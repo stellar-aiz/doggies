@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from collections.abc import Callable
 
 import pytest
@@ -30,10 +31,11 @@ class _Host(ConversationHost):
     def __init__(self, log, preparation=None):
         super().__init__(
             dog="husky",
+            project=Path("."),
             key="session",
+            record={"title": "t", "backend": "claude", "session_id": "sid", "client_id": None},
             log=log,
             json_output=False,
-            session_id="sid",
             backend_stage="chat",
             envelope=lambda *_a, **_k: {},
             write_wire=lambda *_a: None,
@@ -46,9 +48,6 @@ class _Host(ConversationHost):
         if self.preparation is not None:
             await self.preparation.wait()
         return turn.text
-
-    def persist_send_intent(self, turn, session_id):
-        return True
 
     def settle_turn(self, turn, resume, outcome, text, reason):
         self.settled.append((outcome, text, reason))

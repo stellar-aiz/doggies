@@ -5,12 +5,13 @@
 記録が残っている会話」から会話用フォルダを引く。フォルダ名からプロジェクトを逆算しない。
 
 犬の名前を持たない ``commands/`` 直下に置くのは、片付ける犬がほかの犬の置き場を名前で知らないため（#3336）。
-種別ごとの事実（記録・履歴の置き場、開いた日時の項目、識別子の接頭辞）はデータで持ち、
+種別ごとの事実（記録・履歴の置き場、識別子の接頭辞）はデータで持ち、
 犬のコードは import しない。識別子は、両犬の会話を始める側と消す側もここの ``conversation_id`` で組む（Issue #388）。
 一致は ``tests/commands/test_conversation_folders.py`` の契約テストで固定する。
 
-- 最後に使った日時: 記録の「開いた日時」と、その会話の履歴（1 会話 1 JSONL、Issue #384）の各行の ``at`` のうち
-  最も新しいもの。フォルダの更新日時は使わない（同期後はあてにならない）。どれも読めなければ ``None``
+- 最後に使った日時: その会話の履歴（1 会話 1 JSONL、Issue #384）の各行の ``at`` のうち最も新しいもの。記録には
+  日時を書かない（Issue #412）。フォルダ・ファイルの更新日時は使わない（同期後はあてにならない）。発言が無い・
+  読めなければ ``None``（片付けない）
 - パスの形: 識別子に入るプロジェクトのパスは、会話を始めた経路で形が違う（Windows の desktop は拡張長の形）。
   同じ会話でも形ごとに会話用フォルダが別になるので、片付ける側は ``project_forms`` の全部の形で引く
 - 消すと、Provider が覚えている会話の続き（再開データ）も消える。発言履歴は残り、続けるにはその会話から
@@ -19,7 +20,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import stat
 from dataclasses import dataclass
@@ -28,7 +28,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from doggies.commands import session_lock
-from doggies.commands.conversation_history import parse_lines
+from doggies.commands.conversation_history import parse_lines, read_record, record_reldir
+from doggies.commands.pinned_files import JournalError
 from doggies.paths import long_path
 from doggies.services import confinement
 
@@ -43,7 +44,6 @@ _EXTENDED_UNC = "\\\\?\\UNC\\"
 class _Kind:
     records: Path
     history: Path  # 会話ごとの ``{key}.jsonl``（1 ターン 1 行）
-    opened: str  # 記録の「開いた日時」の項目。``updated_at`` は ISO 形式、``run_id`` は RunLog の id
     prefix: str
 
 
@@ -52,15 +52,13 @@ class _Kind:
 # 種別の名前は ``session_lock`` の会話の種別と同じ。会話を持つ犬を足したら 1 行足す。
 _KINDS: dict[str, _Kind] = {
     "husky": _Kind(
-        records=Path(".doggies/chat/husky/sessions"),
+        records=record_reldir("husky"),
         history=Path(".doggies/chat/husky/history"),
-        opened="updated_at",
         prefix="husky-session",
     ),
     "doberman": _Kind(
-        records=Path(".doggies/chat/doberman/sessions"),
+        records=record_reldir("doberman"),
         history=Path(".doggies/chat/doberman/history"),
-        opened="run_id",
         prefix="doberman-session",
     ),
 }
@@ -166,13 +164,6 @@ def _iso(value: object) -> datetime | None:
         return None
 
 
-def _run_stamp(value: object) -> datetime | None:
-    try:
-        return datetime.strptime(value[:15], "%Y%m%d-%H%M%S") if isinstance(value, str) else None
-    except ValueError:
-        return None
-
-
 def _turn_times(project: Path, kind: _Kind, key: str) -> list[datetime]:
     """その会話の履歴の各行の ``at``。読めない履歴は数えない（最後に使った日時が古く見えることはない）。"""
     try:
@@ -186,16 +177,13 @@ def _turn_times(project: Path, kind: _Kind, key: str) -> list[datetime]:
 def _conversation(project: Path, name: str, kind: _Kind, key: str) -> Conversation:
     record = (kind.records / f"{key}.json").as_posix()
     try:
-        raw = _read(project, kind.records, f"{key}.json")
-        value = json.loads(raw.decode("utf-8")) if raw is not None else None
-    except (OSError, ValueError, UnicodeError):
+        value = read_record(project, name, key)
+    except (OSError, ValueError, UnicodeError, JournalError, session_lock.SessionLockError):
         value = None
-    if not isinstance(value, dict) or value.get("session_key") != key:
+    if value is None:
         return Conversation(name, key, record, None, "conversation_record_unreadable")
-    opened = _iso(value.get(kind.opened)) if kind.opened == "updated_at" else _run_stamp(value.get(kind.opened))
-    stamps = [stamp for stamp in (opened, *_turn_times(project, kind, key)) if stamp is not None]
     state = "conversation_deleting" if value.get("deleting") else None
-    return Conversation(name, key, record, max(stamps, default=None), state)
+    return Conversation(name, key, record, max(_turn_times(project, kind, key), default=None), state)
 
 
 def list_conversations(project: Path) -> list[Conversation]:

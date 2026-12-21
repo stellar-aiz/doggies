@@ -21,7 +21,7 @@ from doggies.commands import pinned_files
 from doggies.commands import conversation_folders, conversation_history
 from doggies.commands.husky import journal as files
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
-from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR, history_name, read_chat_record
+from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR, history_name
 from doggies.commands.session_lock import (
     acquire_session_lock,
     PinnedTreeLinked,
@@ -75,10 +75,11 @@ def _remove_tree(temporary: Path) -> None:
 def delete_chat(project: Path, key: str) -> None:
     validate_session_key(key)
     with acquire_session_lock(project, key, dog="husky"):
-        record = read_chat_record(project, key)
+        record = conversation_history.read_record(project, "husky", key)
         if record is None:
             raise ValueError("chat_record_missing")
-        pinned_files.publish_document(project, SESSIONS_RELDIR, f"{key}.json", {**record, "deleting": True})
+        # 削除の途中で止まった会話を、開く・分岐する・片付ける側が削除中と分かるようにする（消し終えれば記録ごと消える）
+        conversation_history.write_record(project, "husky", key, {**record, "deleting": True})
         files.diagnostic("chat_delete_started", chat_key=key)
         _unlink(project, HISTORY_RELDIR, history_name(key))
         files.diagnostic("chat_delete_history", chat_key=key)
@@ -121,18 +122,11 @@ def run_fork_chat(
                 dog="husky",
                 key=key,
                 source=source,
-                read_record=read_chat_record,
+                backend=backend_name,
+                client=client,
                 has_history=files.has_history,
                 history=files.history,
                 copy_turns=files.copy_turns,
-                create=lambda record: files.write_chat_record(
-                    project,
-                    chat_key=key,
-                    session_id=None,
-                    title=record.get("title"),
-                    backend=backend_name,
-                    client_id=client,
-                ),
             )
         except (click.ClickException, OSError, ValueError, RuntimeError) as exc:
             message = exc.message if isinstance(exc, click.ClickException) else str(exc)

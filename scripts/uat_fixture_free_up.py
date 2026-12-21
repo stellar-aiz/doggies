@@ -96,17 +96,15 @@ def _conversations(home: Path, project: Path, now: datetime) -> tuple[Path, dict
     # 置き場を fixture の中へ向ける（Windows・Linux は一時領域、macOS は HOME の下）。この処理の中だけで効く。
     tempfile.tempdir = str(temp)
     os.environ["HOME"] = os.environ["USERPROFILE"] = str(home)
-    from doggies.commands import conversation_folders
+    from doggies.commands import conversation_folders, conversation_history
     from doggies.commands.doberman import journal as doberman_journal
-    from doggies.commands.doberman import records as doberman_records
     from doggies.commands.husky import journal as husky_journal
 
     def husky(days: float, *, resume: bool) -> str:
         key, turn = f"sk1-{uuid4().hex}", f"tk1-{uuid4().hex}"
         at = now - timedelta(days=days)
-        husky_journal.write_chat_record(
-            project, chat_key=key, session_id=str(uuid4()), title="UAT の会話", backend="claude", now=at
-        )
+        record = {"title": "UAT の会話", "backend": "claude", "session_id": str(uuid4()), "client_id": None}
+        conversation_history.write_record(project, "husky", key, record)
         husky_journal.write_turn(
             project, run_id=turn, prompt="予算案を", reply="承知しました", session_id=None,
             resume_session_id=None, now=at, chat_key=key,
@@ -118,11 +116,8 @@ def _conversations(home: Path, project: Path, now: datetime) -> tuple[Path, dict
     def doberman(days: float) -> str:
         key, turn = f"sk1-{uuid4().hex}", f"tk1-{uuid4().hex}"
         at = now - timedelta(days=days)
-        record = {
-            "version": 1, "session_key": key, "backend": "claude", "session_id": str(uuid4()), "title": "UAT の会話",
-            "sent": True, "run_id": at.strftime("%Y%m%d-%H%M%S") + "-chat",
-        }  # fmt: skip
-        doberman_records.write(project, record, exclusive=True)
+        record = {"title": "UAT の会話", "backend": "claude", "session_id": str(uuid4()), "client_id": None}
+        conversation_history.write_record(project, "doberman", key, record, exclusive=True)
         fields = {
             "at": at.astimezone().isoformat(timespec="seconds"), "author": None, "prompt": "議事録を整理して",
             "session_key": key, "session_id": record["session_id"], "resume_session_id": None, "outcome": "completed",
