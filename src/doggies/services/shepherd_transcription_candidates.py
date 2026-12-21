@@ -124,14 +124,13 @@ def source_identity(directory: Path, timing: dict) -> dict:
 
     失敗して始まらなかった音源は ``{"absent": True}``、失敗はしていないがまだ始まっていない音源は
     ``{"not_started": True}``（その時点では無い音源として扱う。#3505）。
-    途中で欠測した音源・未知の音源・構成の欠けは :class:`SourceStateError`。
+    途中で欠測した開始済みの音源も、欠けの位置は分からないので他の音源と同じに扱い、
+    採否は区間・波形などの照合に任せる（#413）。未知の音源・構成の欠けは :class:`SourceStateError`。
     """
     result = {}
     for name, info in timing.items():
         if name not in ("onsite", "remote"):
             raise SourceStateError("unknown_source", "未知の音源")
-        if info.get("incomplete") and info.get("started_at") is not None:
-            raise SourceStateError("source_dropped", "途中で欠測した音源")
         if info.get("started_at") is None:
             result[name] = {"absent": True} if info.get("incomplete") else {"not_started": True}
             continue
