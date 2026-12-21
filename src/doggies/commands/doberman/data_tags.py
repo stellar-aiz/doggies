@@ -26,6 +26,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import excerpt, records, stages, tagging, tags
 from doggies.commands.doberman import maintenance as layouts
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
@@ -273,10 +274,10 @@ def write_states(project: Path, found: Scan, settled: tags.Found, log: RunLog) -
         value = {"format": 1, "type": KIND.kind, "fingerprint": _fingerprint(folder.files), "files": len(folder.files)}
         name = f"{row.id}.json"
         try:
-            before = records.read_document(project, STATE_RELDIR, name)
+            before = pinned_files.read_document(project, STATE_RELDIR, name)
             if before is not None and {key: before.get(key) for key in value} == value:
                 continue
-            records.publish_document(project, STATE_RELDIR, name, value | {"run_id": log.run_id})
+            pinned_files.publish_document(project, STATE_RELDIR, name, value | {"run_id": log.run_id})
         except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
             _state_failed(log, "write", exc, row.id)
             continue

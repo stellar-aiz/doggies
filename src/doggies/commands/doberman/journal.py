@@ -29,7 +29,7 @@ from doggies.commands.conversation_history import (
     parse_lines,
 )
 from doggies.commands.doberman import event_handlers, records
-from doggies.commands.doberman.records import _open_file
+from doggies.commands.pinned_files import open_file
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory, validate_chat_key
 import os
 from doggies.services.runlog import RunLog
@@ -65,7 +65,7 @@ def write_turn(project: Path, run_id: str, fields: dict[str, object], reply: str
     name = history_name(str(fields["session_key"]))
     value = {"run_id": run_id, **{k: v for k, v in fields.items() if k != "session_key"}, "reply": reply}
     with pinned_directory(project, HISTORY_RELDIR, create=True) as (directory, dir_fd):
-        fd = _open_file(directory, dir_fd, name, os.O_RDWR | os.O_CREAT, check=check_history_name)
+        fd = open_file(directory, dir_fd, name, os.O_RDWR | os.O_CREAT, check=check_history_name)
         try:
             append_line(fd, value)
         finally:
@@ -175,7 +175,7 @@ def copy_turns(project: Path, key: str, turns: tuple[SourceTurn, ...], written: 
         for turn in turns
     )
     with pinned_directory(project, HISTORY_RELDIR, create=True) as (directory, dir_fd):
-        fd = _open_file(directory, dir_fd, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, check=check_history_name)
+        fd = open_file(directory, dir_fd, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, check=check_history_name)
         written.append(project / HISTORY_RELDIR / name)
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)

@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import excerpt, records, tagging
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.commands.doberman.tagging import Failed
@@ -242,7 +243,7 @@ def log_found(kind: Kind, found: Found, log: RunLog) -> None:
 
 def _write(project: Path, kind: Kind, unit: Unit, new: bytes) -> str | None:
     """読んだときのままなら置き換える。書けば ``None``、書かなければ ``unchanged``・``tag_changed``。"""
-    check = kind.check_name or records._filename
+    check = kind.check_name or pinned_files.check_name
     with pinned_directory(project, Path(unit.reldir)) as (directory, dir_fd):
         return records.replace_if_unchanged(directory, dir_fd, unit.name, unit.data, new, check=check)
 

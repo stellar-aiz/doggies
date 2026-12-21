@@ -17,6 +17,7 @@ from pathlib import Path
 import click
 from jsonschema import Draft202012Validator
 
+from doggies.commands import pinned_files
 from doggies.commands import approval
 from doggies.commands.conversation_folders import RESEARCH_HISTORY as HISTORY
 from doggies.commands.conversation_history import parse_lines
@@ -59,7 +60,7 @@ def _partition(items: list[dict]) -> dict:
 
 
 def _load(project: Path, owner: str) -> dict:
-    state = records.read_document(project, ROOT, _name(owner))
+    state = pinned_files.read_document(project, ROOT, _name(owner))
     if state is None:
         return {"pending": [], "existing": [], "declined": {}}
     # 旧履歴は採用・案内・見送りを区別できないので、明示された見送りだけを使う。
@@ -207,7 +208,7 @@ def _discover(project: Path, owner: str, backend: str, log: RunLog) -> None:
         if state["existing"]:
             state["existing"] = []
             state.pop("input", None)
-            records.publish_document(project, ROOT, _name(owner), state)
+            pinned_files.publish_document(project, ROOT, _name(owner), state)
         _event(log, "skipped", "insufficient", count, excluded)
         return
     tables, unavailable = _catalog(project)
@@ -233,7 +234,7 @@ def _discover(project: Path, owner: str, backend: str, log: RunLog) -> None:
         unavailable=unavailable,
         owners=sorted({t["owner"] for t in tables}),
     )
-    records.publish_document(project, ROOT, _name(owner), state)
+    pinned_files.publish_document(project, ROOT, _name(owner), state)
     if not items:
         _event(log, "skipped", "no_match", count, excluded)
     for item in items:
@@ -323,6 +324,6 @@ def review(project: Path, owner: str, log: RunLog, build: Callable[[str], str] |
             click.echo("この用途を見送りました。")
             state["declined"][purpose] = {"at": _now().isoformat(), "chats": item["chats"]}
         pending.pop(number - 1)
-        records.publish_document(project, ROOT, _name(owner), state)
+        pinned_files.publish_document(project, ROOT, _name(owner), state)
         _event(log, result, "decision", len(item["chats"]))
         return result

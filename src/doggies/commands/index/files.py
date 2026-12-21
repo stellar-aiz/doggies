@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path, PureWindowsPath
 
+from doggies.commands import pinned_files
 from doggies.commands import session_lock
 from doggies.commands.doberman import records
 from doggies.commands.index import database
@@ -78,13 +79,13 @@ def device_id() -> str:
     base = session_lock._local_area_root() if os.name == "nt" else Path.home()
     folder = Path(".doggies/config")
     name = "index-device.json"
-    data = records.read_document(base, folder, name)
+    data = pinned_files.read_document(base, folder, name)
     if data is None:
         try:
-            records.publish_document(base, folder, name, {"id": uuid.uuid4().hex}, exclusive=True)
+            pinned_files.publish_document(base, folder, name, {"id": uuid.uuid4().hex}, exclusive=True)
         except FileExistsError:
             pass
-        data = records.read_document(base, folder, name)
+        data = pinned_files.read_document(base, folder, name)
     value = (data or {}).get("id")
     if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{32}", value):
         raise Refused("invalid_writer")
@@ -93,7 +94,7 @@ def device_id() -> str:
 
 def _open(directory: Path, fd: int, name: str):
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
-    return os.fdopen(records._open_file(directory, fd, name, flags, check=_component), "rb")
+    return os.fdopen(pinned_files.open_file(directory, fd, name, flags, check=_component), "rb")
 
 
 def _read(directory: Path, fd: int, name: str, limit: int) -> bytes | None:

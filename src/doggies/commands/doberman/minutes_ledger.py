@@ -32,6 +32,7 @@ from uuid import uuid4
 
 from rich.console import Console
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import event_handlers, records
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.domain.doberman.maintenance import is_file_name as is_maintenance_file
@@ -187,7 +188,7 @@ def read_source(project: Path, relative: str) -> dict:
             # Existing minutes names may be Japanese. The filename is a single
             # component and the opened file must be regular with no links.
             with os.fdopen(
-                records._open_file(directory, fd, path.name, os.O_RDONLY, check=lambda _: None), "rb"
+                pinned_files.open_file(directory, fd, path.name, os.O_RDONLY, check=lambda _: None), "rb"
             ) as stream:
                 data = stream.read(128 * 1024 + 1)
         if len(data) > 128 * 1024:

@@ -773,7 +773,7 @@ def test_checkpoint_failure_retries_without_reporting_completion(tmp_path, monke
     if needs_child:
         _seed(tmp_path, minutes=1)
     _use(fake := _Fake(), monkeypatch)
-    publish = patrol_all.records.publish_document
+    publish = patrol_all.pinned_files.publish_document
 
     def fail_checkpoint(project, reldir, name, document):
         if reldir == patrol_all.LEDGER_RELDIR / "patrol-sources":
@@ -781,7 +781,7 @@ def test_checkpoint_failure_retries_without_reporting_completion(tmp_path, monke
         return publish(project, reldir, name, document)
 
     with monkeypatch.context() as fault:
-        fault.setattr(patrol_all.records, "publish_document", fail_checkpoint)
+        fault.setattr(patrol_all.pinned_files, "publish_document", fail_checkpoint)
         result = CliRunner().invoke(cli, ["doberman", "patrol", "--auto", "--json", str(tmp_path)])
         assert result.exit_code != 0
     assert children == (["minutes"] if needs_child else [])
@@ -1453,19 +1453,19 @@ def test_238_ac8_a_failed_write_does_not_settle_and_settling_scans_nothing(tmp_p
         during.append(len(scans) - before)
 
     monkeypatch.setattr(patrol_all, "_settle_check", counted)
-    publish = patrol_all.records.publish_document
+    publish = patrol_all.pinned_files.publish_document
 
     def refuse(project, reldir, name, document):
         if name == patrol_all.CHECK_NAME:
             raise OSError("disk full")
         return publish(project, reldir, name, document)
 
-    monkeypatch.setattr(patrol_all.records, "publish_document", refuse)
+    monkeypatch.setattr(patrol_all.pinned_files, "publish_document", refuse)
     _at(monkeypatch, minutes=10)
     assert _auto(tmp_path, check_id)[1]["outcome"] == "done"
     assert during == [0]
     assert "settled_by" not in _check(tmp_path) and _settles(tmp_path)[-1]["reason"] == "write_failed"
-    monkeypatch.setattr(patrol_all.records, "publish_document", publish)
+    monkeypatch.setattr(patrol_all.pinned_files, "publish_document", publish)
     _at(monkeypatch, minutes=20)
     scans.clear()
     assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet" and scans

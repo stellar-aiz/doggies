@@ -18,6 +18,7 @@ from pathlib import Path
 import click
 import pytest
 
+from doggies.commands import pinned_files
 from doggies.commands import conversation_history as history
 from doggies.commands.doberman import chat as doberman_chat
 from doggies.commands.doberman import conversations
@@ -771,7 +772,7 @@ def test_husky_fork_refuses_a_missing_or_deleting_source(harness, monkeypatch, c
     a, _ = _husky_conversation(project)
     record = husky_journal.read_chat_record(project, a)
     assert record is not None
-    husky_journal.publish_document(project, husky_journal.SESSIONS_RELDIR, f"{a}.json", {**record, "deleting": True})
+    pinned_files.publish_document(project, husky_journal.SESSIONS_RELDIR, f"{a}.json", {**record, "deleting": True})
     for source in (a, husky_journal.new_chat_key()):
         b = husky_journal.new_chat_key()
         assert "分岐元" in _husky_fork_refused(project, monkeypatch, capsys, source, b)

@@ -7,8 +7,8 @@ Word・Excel・PowerPoint・PDF は Read では読めないので、巡回のタ
 場所の検査: 起動したプロジェクト（cwd）からの相対パスで、フォルダの名前も深さも問わない（直下・隠しフォルダ・入れ子の
 ``8_SubProject/`` も読める。子のプロジェクトで起動していれば、その子の下だけ）。絶対パス・ドライブの指定・空の成分・
 ``.``・``..`` は拒む。親のフォルダは ``pinned_directory`` で固定し（途中のリンクを拒む）、ファイルはリンクを辿らずに
-開いて通常ファイル・リンク数 1 を確かめる（``records._open_file``）。読む処理は同じファイルを何度も開き直すので、開いた
-実体を一時フォルダへ写してその写しを読む（検査の後に差し替えられても、檻の外や別のファイルを読まない）。入力の
+開いて通常ファイル・リンク数 1 を確かめる（``pinned_files.open_file``）。読む処理は同じファイルを何度も開き直す
+ので、開いた実体を一時フォルダへ写してその写しを読む（検査の後に差し替えられても、檻の外や別のファイルを読まない）。入力の
 ファイルは変えない。
 
 読み方（抜粋・シートの一覧・範囲）はどれも、写しを受け取って同じ形（``Outcome``）を返す。ここは読み方を選び、
@@ -30,6 +30,7 @@ from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from typing import TypeVar
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import excel_cells, excerpt, records
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.commands.doberman.maintenance_files import refusal
@@ -142,7 +143,7 @@ def _on_copy(project: Path, target: Path, max_bytes: int, read_copy: Callable[[P
         with pinned_directory(project, target.parent) as (directory, fd):
             try:
                 source = os.fdopen(
-                    records._open_file(directory, fd, target.name, os.O_RDONLY, check=lambda _: None), "rb"
+                    pinned_files.open_file(directory, fd, target.name, os.O_RDONLY, check=lambda _: None), "rb"
                 )
             except (records.JournalError, OSError):
                 # フォルダを指した指定は、リンクなどの危ない入口と分けて伝える（理由の名前を選ぶだけで、開かない）

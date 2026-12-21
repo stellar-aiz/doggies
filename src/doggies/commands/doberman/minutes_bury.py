@@ -75,8 +75,8 @@ from pathlib import Path
 
 from rich.console import Console
 
+from doggies.commands import pinned_files
 from doggies.commands import session_lock
-from doggies.commands.doberman import records
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files, minutes_exclusion
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.domain.common.object_types import bundled_object_types
@@ -543,7 +543,7 @@ def hand_off(project: Path, log: RunLog, data: dict, *, name: str = HANDOFF_NAME
 
     ``name`` は置き場のファイル名。作業の移動（#3308）は議事録と別の名前を使う。
     """
-    records.publish_document(project, HANDOFF_RELDIR, name, {"version": 1, "run_id": log.run_id, "bury": data})
+    pinned_files.publish_document(project, HANDOFF_RELDIR, name, {"version": 1, "run_id": log.run_id, "bury": data})
 
 
 def _remove_handoff(project: Path, name: str) -> str:
@@ -564,7 +564,7 @@ def carried(
 ) -> dict:
     """子の側: host が渡した移動の結果。読めない・別の実行のものなら、空の結果に ``unavailable`` を付ける。"""
     try:
-        document = records.read_document(project, HANDOFF_RELDIR, name)
+        document = pinned_files.read_document(project, HANDOFF_RELDIR, name)
     except (OSError, ValueError, RuntimeError):
         document = None
     valid = isinstance(document, dict) and document.get("run_id") == host_run_id

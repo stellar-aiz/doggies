@@ -432,7 +432,7 @@ def observe() -> dict:
 
     stamps = patrol_sources.snapshot(Path.cwd(), "minutes") | patrol_sources.snapshot(Path.cwd(), "data")
     document = dict(checked_at="2026-12-18T11:00:00+09:00", files=stamps)
-    files.records.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, document)
+    files.pinned_files.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, document)
     return document
 
 
@@ -454,7 +454,7 @@ def test_301_ac1_recent(project, monkeypatch, tmp_path):
         other = files.ROOT / "other@local" / files.DB_NAME
         write_book(NEW, 151)
         for target in patrol_all.TARGETS:
-            files.records.publish_document(
+            files.pinned_files.publish_document(
                 tmp_path,
                 patrol_all.LEDGER_RELDIR / "patrol-sources",
                 target + ".json",
@@ -513,10 +513,10 @@ def test_301_ac3(project, monkeypatch):
     monkeypatch.setattr(files, "read_source", lambda *a: pytest.fail("原本の読み直し"))
     for stamp in ([], [-1]):
         doc["files"][OLD] = stamp
-        files.records.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
+        files.pinned_files.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
         assert tables()["personal_evidence"]["freshness"] == "unknown"
     doc["files"][NEW][1] += 1
-    files.records.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
+    files.pinned_files.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
     assert tables()["personal_evidence"] == dict(
         freshness="stale", checked_at=doc["checked_at"], updated_at=old, pending=[NEW], unconfirmed=[OLD]
     )
@@ -639,7 +639,7 @@ def test_301_ac3_independent_tables(project):
     doc = observe()
     doc["files"][NEW][1] += 1
     doc["files"][OLD] = [-1]
-    files.records.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
+    files.pinned_files.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
     result = tables()
     assert [result[n]["freshness"] for n in sources] == ["fresh", "unknown", "stale"]
 
@@ -670,14 +670,14 @@ def test_301_observation_write_failure(project, tmp_path, monkeypatch):
     invoke(*ARGS, *SCOPE)
     observe()
     before = DB.read_bytes()
-    original = files.records.publish_document
+    original = files.pinned_files.publish_document
 
     def fail(root, folder, name, value, **kwargs):
         if name == freshness.OBSERVATION:
             raise PermissionError()
         original(root, folder, name, value, **kwargs)
 
-    monkeypatch.setattr(files.records, "publish_document", fail)
+    monkeypatch.setattr(files.pinned_files, "publish_document", fail)
     monkeypatch.setattr(patrol_all, "_changed", lambda *a: False)
     assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
     assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
@@ -903,7 +903,7 @@ def test_303_due_and_chat(discovery, tmp_path, monkeypatch):
 
     _, calls, _, _, _ = discovery
     for target in patrol_all.TARGETS:
-        files.records.publish_document(
+        files.pinned_files.publish_document(
             tmp_path,
             patrol_all.LEDGER_RELDIR / "patrol-sources",
             target + ".json",

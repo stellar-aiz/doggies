@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import records
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
@@ -139,7 +140,7 @@ def _read_at(project: Path, target: str, relative: Path, directory: Path | None)
             if entry.is_dir() or is_link(entry):
                 return _rejected(target, "unsafe_entry", name, directory)
             flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
-            fd = records._open_file(folder, dir_fd, name, flags, check=check_filename)
+            fd = pinned_files.open_file(folder, dir_fd, name, flags, check=check_filename)
             with os.fdopen(fd, "rb") as stream:
                 data = stream.read(definition.MAX_FILE_BYTES + 1)
     except (SessionLockError, records.JournalError):

@@ -10,16 +10,14 @@
 ``chat_turns_for`` は 1 会話の表示ターンに会話記録の有無と添付の有無を足す。
 
 表示記録から継続可否を判断しない。
-journal はハスキー固有のため、犬スコープ分離に従い共有 services へは出さない。
+journal はハスキー固有のため、犬スコープ分離に従い共有 services へは出さない。ファイルを開く・記録を読む・置き換える
+処理は Doberman と共有する（``commands/pinned_files.py``、Issue #388）。
 """
 
 from __future__ import annotations
 
-import json
 import os
-import stat
 from uuid import uuid4
-from doggies.paths import long_path
 from doggies.services.runlog import current_runlog
 import mimetypes
 import re
@@ -38,6 +36,7 @@ from doggies.commands.conversation_history import (
 )
 from doggies.commands.husky.chat_lock import SessionLockError, pinned_directory, validate_chat_key
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
+from doggies.commands.pinned_files import JournalError, open_file, publish_document, read_document
 
 # 保存先の ``sessions/`` と記録の項目 ``session_key`` は、会話の名前を chat にした後も変えない（#3461。過去の会話を
 # そのまま開くため）。wire と RunLog へ出す出口（``list_chats`` の行など）で ``chat_key`` に読み替える。
@@ -47,10 +46,6 @@ CHAT_RELDIR = Path(".doggies/chat/husky")
 HISTORY_RELDIR = CHAT_RELDIR / "history"
 
 _ATTACHMENT_RE = re.compile(r"^2_Data/ChatAttachments/([0-9a-fA-F-]{36})/([^/\\]+)$")
-
-
-class JournalError(RuntimeError):
-    """A conversation record could not be read or written safely."""
 
 
 def diagnostic(reason: str, *, chat_key: str | None = None, **fields: object) -> None:
@@ -81,113 +76,6 @@ def validate_turn_key(value: object) -> str:
     if not isinstance(value, str) or not TURN_KEY_RE.fullmatch(value):
         raise JournalError("invalid_turn_key")
     return value
-
-
-def _filename(name: str) -> None:
-    if not re.fullmatch(r"[a-zA-Z0-9_-]+\.jsonl?(?:\.[0-9a-f]{32}\.tmp)?", name):
-        raise JournalError("invalid_filename")
-
-
-def _open_file(directory: Path, dir_fd: int, name: str, flags: int) -> int:
-    _filename(name)
-    if os.name == "nt":
-        # OPEN_REPARSE_POINT prevents following the *opened entry*, not merely
-        # a path inspected before open. Ancestors are pinned by the caller.
-        import ctypes
-        import msvcrt
-        from ctypes import wintypes
-
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        create = kernel.CreateFileW
-        create.argtypes = [
-            wintypes.LPCWSTR,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            ctypes.c_void_p,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.HANDLE,
-        ]
-        create.restype = wintypes.HANDLE
-        writing = bool(flags & (os.O_WRONLY | os.O_RDWR))
-        handle = create(
-            # 拡張長の綴りで開く（#3296）。260 文字を超える記録（一時ファイル、再開の記録）も書ける。
-            # 指すファイルは通常の綴りと同じで、下の OPEN_REPARSE_POINT と属性の検査もそのまま効く。
-            long_path(directory / name),
-            0xC0000000 if writing else 0x80000000,
-            3,
-            None,
-            # CREATE_NEW / OPEN_ALWAYS（履歴への追記は無ければ作る） / OPEN_EXISTING
-            1 if flags & os.O_EXCL else 4 if flags & os.O_CREAT else 3,
-            0x00200000,
-            None,
-        )
-        if handle == ctypes.c_void_p(-1).value:
-            raise ctypes.WinError(ctypes.get_last_error())
-        try:
-            fd = msvcrt.open_osfhandle(handle, (os.O_RDWR if writing else os.O_RDONLY) | os.O_BINARY)
-        except BaseException:
-            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel.CloseHandle(handle)
-            raise
-    else:
-        fd = os.open(name, flags | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, "st_file_attributes", 0) & 0x400:
-            raise JournalError("unsafe_file_entry")
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
-
-
-def read_document(project: Path, relative: Path, name: str) -> dict | None:
-    """Strict JSON read; only actual absence is None, all other failures raise."""
-    try:
-        with pinned_directory(project, relative) as (directory, dir_fd):
-            with os.fdopen(_open_file(directory, dir_fd, name, os.O_RDONLY), "rb") as stream:
-                data = json.loads(stream.read().decode("utf-8"), object_pairs_hook=_unique_fields)
-    except FileNotFoundError:
-        return None
-    if not isinstance(data, dict):
-        raise JournalError("invalid_document")
-    return data
-
-
-def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
-    value = {}
-    for key, item in pairs:
-        if key in value:
-            raise JournalError("duplicate_document_field")
-        value[key] = item
-    return value
-
-
-def publish_document(project: Path, relative: Path, name: str, value: dict, *, exclusive: bool = False) -> None:
-    """Strict O_EXCL reservation or atomic replacement under the caller's lock.
-
-    A crash during initial O_EXCL publication can leave corrupt data. Readers
-    refuse it rather than treating it as fresh. Replacement uses a distinct
-    exclusive temporary file; orphan temporary files never grant authority.
-    """
-    encoded = (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-    with pinned_directory(project, relative, create=True) as (directory, dir_fd):
-        target = name if exclusive else f"{name}.{uuid4().hex}.tmp"
-        with os.fdopen(_open_file(directory, dir_fd, target, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "wb") as stream:
-            stream.write(encoded)
-        if not exclusive:
-            # Validate any existing destination, including its actual handle.
-            try:
-                fd = _open_file(directory, dir_fd, name, os.O_RDONLY)
-            except FileNotFoundError:
-                pass
-            else:
-                os.close(fd)
-            if os.name == "nt":
-                os.replace(long_path(directory / target), long_path(directory / name))
-            else:
-                os.replace(target, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
 
 
 def _chat_record_path(project_dir: Path, chat_key: str) -> Path:
@@ -336,7 +224,7 @@ def write_turn(
         **extra,
     }
     with pinned_directory(project_dir, HISTORY_RELDIR, create=True) as (directory, dir_fd):
-        fd = _open_file(directory, dir_fd, name, os.O_RDWR | os.O_CREAT)
+        fd = open_file(directory, dir_fd, name, os.O_RDWR | os.O_CREAT)
         try:
             append_line(fd, value)
         finally:
@@ -400,7 +288,7 @@ def read_history(project_dir: Path, chat_key: str) -> tuple[list[dict], bool]:
     name = history_name(chat_key)
     try:
         with pinned_directory(project_dir, HISTORY_RELDIR) as (directory, dir_fd):
-            with os.fdopen(_open_file(directory, dir_fd, name, os.O_RDONLY), "rb") as stream:
+            with os.fdopen(open_file(directory, dir_fd, name, os.O_RDONLY), "rb") as stream:
                 data = stream.read()
     except FileNotFoundError:
         return [], False
@@ -464,7 +352,7 @@ def copy_turns(project_dir: Path, chat_key: str, turns: tuple[SourceTurn, ...], 
         for turn in turns
     )
     with pinned_directory(project_dir, HISTORY_RELDIR, create=True) as (directory, dir_fd):
-        fd = _open_file(directory, dir_fd, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        fd = open_file(directory, dir_fd, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
         written.append(project_dir / HISTORY_RELDIR / name)
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)

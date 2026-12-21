@@ -30,7 +30,8 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 
-from doggies.commands.doberman.records import JournalError, _open_file, replace_file
+from doggies.commands.doberman.records import JournalError, replace_file
+from doggies.commands.pinned_files import open_file
 from doggies.commands.doberman.chat_lock import SessionLockError, acquire_context_lock, pinned_directory
 from doggies.paths import KEY_CONTEXT_DIR
 from doggies.services.runlog import RunLog, current_runlog
@@ -231,7 +232,7 @@ def _read_current(directory: Path, dir_fd: int, name: str, limit: int) -> bytes 
     # The root and 0_KeyContext directory are pinned by the caller; the file handle
     # rejects symlinks, reparse points, hardlinks and nonregular entries.
     try:
-        with os.fdopen(_open_file(directory, dir_fd, name, os.O_RDONLY), "rb") as stream:
+        with os.fdopen(open_file(directory, dir_fd, name, os.O_RDONLY), "rb") as stream:
             return stream.read(limit + 1)
     except FileNotFoundError:
         return None

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import excerpt, records, tagging
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.domain.doberman import data_tag
@@ -173,7 +174,7 @@ def _walk(root: Path) -> tuple[list[tuple[str, list[File]]], list[File], list[di
 
 def read_cache(project: Path, log: RunLog | None) -> dict[str, dict]:
     try:
-        document = records.read_document(project, DOBERMAN_RELDIR, CACHE_NAME)
+        document = pinned_files.read_document(project, DOBERMAN_RELDIR, CACHE_NAME)
     except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
         if log is not None:
             log.event_sync("data_hash_cache_unreadable", stage="patrol", level="warning", reason=type(exc).__name__)
@@ -194,7 +195,7 @@ def write_cache(project: Path, cache: dict, before: dict, log: RunLog) -> None:
     if cache == before:
         return
     try:
-        records.publish_document(project, DOBERMAN_RELDIR, CACHE_NAME, {"format": 1, "units": cache})
+        pinned_files.publish_document(project, DOBERMAN_RELDIR, CACHE_NAME, {"format": 1, "units": cache})
     except (OSError, SessionLockError, records.JournalError) as exc:
         log.event_sync("data_hash_cache_write_failed", stage="patrol", level="warning", reason=type(exc).__name__)
 

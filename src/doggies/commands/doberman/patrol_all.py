@@ -29,6 +29,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import (
     context_proposals,
     context_reflect,
@@ -124,7 +125,7 @@ def _read(project: Path, log: RunLog) -> dict | None:
 def _read_state(project: Path, log: RunLog) -> tuple[dict | None, bool]:
     """台帳の ``last`` と、台帳が無いか読めたか（読めないときは ``False``）。"""
     try:
-        document = records.read_document(project, LEDGER_RELDIR, LEDGER_NAME)
+        document = pinned_files.read_document(project, LEDGER_RELDIR, LEDGER_NAME)
     except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
         log.event_sync("patrol_ledger_unreadable", stage=_STAGE, level="warning", reason=type(exc).__name__)
         return None, False
@@ -156,7 +157,7 @@ class _Check(NamedTuple):
 def _read_check(project: Path, log: RunLog, now: datetime) -> _Check | None:
     """直近の正常な確認。無い・読めない・形が違う・時刻帯が無い・未来なら ``None``（未確認）。"""
     try:
-        document = records.read_document(project, LEDGER_RELDIR, CHECK_NAME)
+        document = pinned_files.read_document(project, LEDGER_RELDIR, CHECK_NAME)
     except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
         log.event_sync("patrol_check_unreadable", stage=_STAGE, level="warning", reason=type(exc).__name__)
         return None
@@ -230,8 +231,8 @@ class _Observation:
     def save_files(self, when: str, *, ready: bool) -> bool:
         """変更検知用の前回成功分とは別に、読取不能も含む今回の観測を共有する。"""
         try:
-            check = records.read_document(self.project, LEDGER_RELDIR, CHECK_NAME) or {}
-            records.publish_document(
+            check = pinned_files.read_document(self.project, LEDGER_RELDIR, CHECK_NAME) or {}
+            pinned_files.publish_document(
                 self.project,
                 LEDGER_RELDIR,
                 freshness.OBSERVATION,
@@ -324,7 +325,7 @@ def _publish_check(project: Path, log: RunLog, check: _Check) -> bool:
     document = {"format": 1, "checked_at": check.checked_at, "reason": check.reason, "observation_id": uuid.uuid4().hex}
     document |= {key: value for key in ("check_id", "settled_by") if (value := getattr(check, key)) is not None}
     try:
-        records.publish_document(project, LEDGER_RELDIR, CHECK_NAME, document)
+        pinned_files.publish_document(project, LEDGER_RELDIR, CHECK_NAME, document)
     except (OSError, SessionLockError, records.JournalError) as exc:
         log.event_sync("patrol_check_write_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
         return False
@@ -381,7 +382,7 @@ def _settle_reason(project: Path, log: RunLog, last: dict, check_id: str | None)
 
 def _write(project: Path, log: RunLog, last: dict) -> None:
     try:
-        records.publish_document(project, LEDGER_RELDIR, LEDGER_NAME, {"format": 1, "last": last})
+        pinned_files.publish_document(project, LEDGER_RELDIR, LEDGER_NAME, {"format": 1, "last": last})
     except (OSError, SessionLockError, records.JournalError) as exc:
         log.event_sync("patrol_ledger_write_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
         log.mark_failed("patrol_ledger_write_failed")
@@ -397,7 +398,7 @@ def _enabled(project: Path) -> bool:
 def _changed(project: Path, log: RunLog, target: str, current: dict) -> bool:
     """``current`` は :func:`patrol_sources.snapshot` の結果。"""
     try:
-        previous = records.read_document(project, LEDGER_RELDIR / "patrol-sources", target + ".json")
+        previous = pinned_files.read_document(project, LEDGER_RELDIR / "patrol-sources", target + ".json")
     except (ValueError, records.JournalError) as exc:
         log.event_sync(
             "patrol_ledger_unreadable", stage=_STAGE, level="warning", target=target, reason=type(exc).__name__
@@ -699,7 +700,7 @@ def _settle_target(
     if state in ("done", "rejected"):
         _finish(entry, state)
         if target in observed:
-            records.publish_document(project, LEDGER_RELDIR / "patrol-sources", target + ".json", observed[target])
+            pinned_files.publish_document(project, LEDGER_RELDIR / "patrol-sources", target + ".json", observed[target])
     else:
         entry["state"], last["reason"] = "halted", state
     _write(project, log, last)
@@ -740,7 +741,9 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
             if auto and clean:
                 for target in targets:
                     try:
-                        snapshot = records.read_document(project, LEDGER_RELDIR / "patrol-sources", target + ".json")
+                        snapshot = pinned_files.read_document(
+                            project, LEDGER_RELDIR / "patrol-sources", target + ".json"
+                        )
                     except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
                         log.event_sync("index_finished", stage="index", outcome="refused", reason=type(exc).__name__)
                         return result

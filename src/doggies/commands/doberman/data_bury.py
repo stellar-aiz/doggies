@@ -26,6 +26,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import bury, minutes_bury, records, tagging
 from doggies.commands.doberman.chat_lock import SessionLockError
 from doggies.commands.doberman.data_scan import (
@@ -50,8 +51,6 @@ from doggies.services.runlog import RunLog
 _DATED = 9
 #: ``{YYYYMM}/`` の長さ（``organize: month``、#3613）。
 _MONTH = 7
-#: 置き換えの一時ファイルの名前の長さ（``records._TEMPORARY_CHARS``）。
-_TEMPORARY_CHARS = 13
 _KEYS: tuple[str, ...] = ("kind", "summary", "short_name")
 _PENDING_TAG = "pending_loose_tag"
 
@@ -61,7 +60,7 @@ def _room(root: Path, name: str, monthly: bool = False) -> int:
 
     移したファイルと ``TAG.md`` のフルパスを 259 字以内にする。
     """
-    longest = max(len(name), len(data_tag.TAG_NAME), _TEMPORARY_CHARS)
+    longest = max(len(name), len(data_tag.TAG_NAME), pinned_files.TEMPORARY_CHARS)
     parent = _MONTH if monthly else 0
     return records.WINDOWS_MAX_PATH - len(os.path.abspath(root)) - 1 - parent - _DATED - 1 - longest
 

@@ -9,7 +9,7 @@
 
 - **``dir_fd`` 無しの ``os.open``。** 絶対 path を直接開く形は、どの祖先を開くかを呼び出し側が
   決められてしまう。project 配下のディレクトリは ``pinned_directory`` が project root から pin し、
-  その ``dir_fd`` に対する相対 open だけを許す（``conversation_state._open_file`` が現にこの形）
+  その ``dir_fd`` に対する相対 open だけを許す（``pinned_files.open_file`` が現にこの形）
 - **``Path.anchor`` の参照。** ``/``（Windows では ``C:\\``）起点の走査の入口になる
 
 射程は**今回と同じ形**だけである。#1640 の ``Path.exists()`` EPERM や #1897 の grant 漏れは

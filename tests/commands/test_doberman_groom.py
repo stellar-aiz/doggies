@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.commands import pinned_files
 from doggies.cli import cli
 from doggies.commands import conversation_folders, session_lock
 from doggies.commands.doberman import groom, records
@@ -817,7 +818,7 @@ def test_extended_path_folder_with_long_paths_and_read_only_files_is_removed(tmp
     assert list(temp.iterdir()) == []
 
 
-# 記録の置き換え（``records.publish_document``、#3455）。groom は使わなくなったが、ほかの記録が使う。
+# 記録の置き換え（``pinned_files.publish_document``、#3455）。groom は使わなくなったが、ほかの記録が使う。
 _RELDIR = Path(".doggies") / "doberman" / "records-test"
 _NAME = "document.json"
 
@@ -843,7 +844,7 @@ def test_failed_replacement_removes_only_its_temporary_and_keeps_the_original(tm
 
     monkeypatch.setattr(records.os, "replace", refuse)
     with pytest.raises(PermissionError) as raised:
-        records.publish_document(project, _RELDIR, _NAME, {"version": 2})
+        pinned_files.publish_document(project, _RELDIR, _NAME, {"version": 2})
     assert raised.value is failure
     assert (folder / _NAME).read_bytes() == original
     assert list(folder.glob("*.tmp")) == [foreign]
@@ -854,9 +855,9 @@ def test_temporary_that_could_not_be_created_is_not_removed(tmp_path, monkeypatc
     project, folder, original = _publish_fixture(tmp_path)
     foreign = folder / ".0badc0de.tmp"
     foreign.write_bytes(b"other")
-    monkeypatch.setattr(records, "_temporary_name", lambda: foreign.name)
+    monkeypatch.setattr(pinned_files, "temporary_name", lambda: foreign.name)
     with pytest.raises(FileExistsError):
-        records.publish_document(project, _RELDIR, _NAME, {"version": 2})
+        pinned_files.publish_document(project, _RELDIR, _NAME, {"version": 2})
     assert foreign.read_bytes() == b"other"
     assert (folder / _NAME).read_bytes() == original
 
@@ -865,7 +866,7 @@ def test_exclusive_publication_keeps_an_existing_reservation(tmp_path):
     """#3455: 初回の排他作成は、既にある名前を消さずに失敗する（予約を守る）。"""
     project, folder, original = _publish_fixture(tmp_path)
     with pytest.raises(FileExistsError):
-        records.publish_document(project, _RELDIR, _NAME, {"version": 2}, exclusive=True)
+        pinned_files.publish_document(project, _RELDIR, _NAME, {"version": 2}, exclusive=True)
     assert (folder / _NAME).read_bytes() == original
     assert list(folder.glob("*.tmp")) == []
 

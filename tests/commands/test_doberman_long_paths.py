@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.commands import pinned_files
 from doggies.cli import cli
 from doggies.commands.doberman import data_tags, minutes_bury, minutes_tags, records, tags, work_tags
 from doggies.commands.doberman.chat_lock import pinned_directory
@@ -56,11 +57,11 @@ def test_replace_file_works_when_the_target_path_is_near_the_limit(tmp_path, len
 
 
 def test_temporary_names_are_short_and_hidden():
-    name = records._temporary_name()
+    name = pinned_files.temporary_name()
     assert len(name) == 13 and name.startswith(".") and name.endswith(".tmp")
-    records._temporary(name)
+    pinned_files.check_temporary(name)
     with pytest.raises(records.JournalError):
-        records._temporary(f"{'a' * 64}.md.{'0' * 32}.tmp")  # 以前の長い一時ファイルの名前は通さない
+        pinned_files.check_temporary(f"{'a' * 64}.md.{'0' * 32}.tmp")  # 以前の長い一時ファイルの名前は通さない
 
 
 @windows_only
