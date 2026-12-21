@@ -830,6 +830,7 @@ def _desktop_chat_diagnostics(project: Path, directory: Path | None = None) -> l
                 "spawned",
                 "spawn_failed",
                 "capacity_refused",
+                "backend_changed",
                 "stdin_queued",
                 "stdin",
                 "state",
@@ -863,8 +864,13 @@ def _desktop_chat_step(project: Path, match: re.Match[str]) -> dict:
             "stop_timeout",
             "stdin_failed",
             "wait_failed",
+            "backend_changed",
         },
         "command": {"prompt", "stop", "close"},
+        # 会話のジョブが別の接続先で残っていたときの Desktop の判断（Issue #435）
+        "from": {"claude", "codex"},
+        "to": {"claude", "codex"},
+        "action": {"replace", "close", "refused_busy"},
         "ok": {"true", "false"},
     }.items():
         value = re.search(r"(?:^| )" + field + r'="?([a-z_]+)', body)

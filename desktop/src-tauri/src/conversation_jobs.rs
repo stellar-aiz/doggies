@@ -340,6 +340,36 @@ fn eviction_candidate(jobs: &HashMap<JobKey, Job>) -> Option<JobKey> {
         .min_by_key(|(_, j)| j.last_used)
         .map(|(key, _)| key.clone())
 }
+/// 同じ会話のジョブが別の接続先で残っているとき（Issue #435）。元の会話に続けてよいかは子が判定し
+/// 分岐を案内する（Issue #383）ので、ここでは同じ会話を 2 つの接続先で同時に動かさないことだけを守る。
+/// 終了済みは置き換え、待機中は閉じて閉じ終わりを待ち、実行中だけ断る。
+fn yield_to_backend(job: &mut Job, backend: &str) -> Result<(), String> {
+    if job.backend == backend || job.connection == "closing" {
+        return Ok(());
+    }
+    let action = if job.connection == "closed" {
+        "replace"
+    } else if job.busy() {
+        "refused_busy"
+    } else {
+        "close"
+    };
+    log::warn!(
+        "conversation backend_changed dog={} job_id={} from={} to={backend} connection={} action={action}",
+        job.dog.name(),
+        job.job_id,
+        job.backend,
+        job.connection
+    );
+    match action {
+        "refused_busy" => Err("この会話は実行中です。終わってから送ってください。".into()),
+        "close" => {
+            request_close(job, "backend_changed");
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
 fn start(
     app: tauri::AppHandle,
     mut request: Start,
@@ -356,16 +386,14 @@ fn start(
             job.closed_at
                 .is_none_or(|at| now_ms().saturating_sub(at) < CLOSED_RETENTION_MS)
         });
-        if let Some(job) = jobs.get(&key) {
-            if job.backend != request.backend {
-                return Err("chat_backend_mismatch".into());
-            }
+        if let Some(job) = jobs.get_mut(&key) {
             if request.chat_key.is_none() {
                 request.chat_key = job.chat_key.clone();
             }
             if job.chat_key != request.chat_key {
                 return Err("chat belongs to another project".into());
             }
+            yield_to_backend(job, &request.backend)?;
             if job.connection != "closed" {
                 if job.connection != "closing" {
                     return Ok(job.snapshot());
@@ -379,15 +407,13 @@ fn start(
             }
         }
         if let Some(chat_key) = &request.chat_key {
-            if let Some(job) = jobs.values().find(|j| {
+            if let Some(job) = jobs.values_mut().find(|j| {
                 j.dog == request.dog
                     && j.project_dir == project
                     && j.chat_key.as_ref() == Some(chat_key)
                     && j.connection != "closed"
             }) {
-                if job.backend != request.backend {
-                    return Err("chat_backend_mismatch".into());
-                }
+                yield_to_backend(job, &request.backend)?;
                 if job.connection != "closing" {
                     return Ok(job.snapshot());
                 }
@@ -438,9 +464,9 @@ fn start(
         );
         e.to_string()
     })?;
+    // 接続先を変えて置き換えたジョブのターンも引き継ぎ、会話の表示を欠かさない（Issue #435）。
     let prior_turns = jobs
         .get(&key)
-        .filter(|job| job.backend == request.backend)
         .map(|job| job.turns.clone())
         .unwrap_or_default();
     let requests = prior_turns.iter().map(|t| t.request_id.clone()).collect();
@@ -1473,6 +1499,36 @@ mod tests {
             event(&mut j, "error", json!({"message": "別の失敗"}));
             assert!(j.snapshot()["forkReason"].is_null());
         }
+    }
+    #[test]
+    fn another_backend_replaces_or_closes_the_job_and_refuses_only_while_running() {
+        // Issue #435: 接続先が違っても断らずに子を起動し、分岐の判定を子（Issue #383）に任せる。
+        let mut same = job(Dog::Husky, "row");
+        assert!(yield_to_backend(&mut same, "claude").is_ok());
+        assert_eq!(same.connection, "ready");
+
+        let mut closed = job(Dog::Husky, "row");
+        closed.connection = "closed".into();
+        assert!(yield_to_backend(&mut closed, "codex").is_ok());
+        assert_eq!(closed.connection, "closed");
+
+        for dog in [Dog::Husky, Dog::Doberman] {
+            let mut idle = job(dog, "row");
+            assert!(yield_to_backend(&mut idle, "codex").is_ok());
+            assert_eq!(idle.connection, "closing");
+            assert!(idle.closing_at.is_some());
+            assert!(yield_to_backend(&mut idle, "codex").is_ok()); // 閉じ終わりを待つ
+        }
+
+        let mut running = job(Dog::Husky, "row");
+        running.turns.push(turn());
+        let refused = yield_to_backend(&mut running, "codex").unwrap_err();
+        assert_eq!(
+            refused,
+            "この会話は実行中です。終わってから送ってください。"
+        );
+        assert_eq!(running.connection, "ready");
+        assert!(running.closing_at.is_none());
     }
     #[test]
     fn retry_shows_until_the_next_response_or_turn_end() {
