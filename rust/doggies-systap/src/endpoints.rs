@@ -13,8 +13,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use wasapi::DeviceEnumerator;
-use windows::core::{Interface, PWSTR};
+use windows::core::{Interface, HSTRING, PWSTR};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
@@ -84,13 +83,10 @@ struct Names {
 }
 
 impl Names {
-    fn device(&mut self, names: Option<&DeviceEnumerator>, id: &str) -> Result<String, String> {
+    fn device(&mut self, device: &IMMDevice, id: &str) -> Result<String, String> {
         self.devices
             .entry(id.to_string())
-            .or_insert_with(|| match names {
-                Some(names) => friendly_name(names, id),
-                None => Err("no device enumerator".into()),
-            })
+            .or_insert_with(|| device_name(device))
             .clone()
     }
 
@@ -117,17 +113,16 @@ fn run(stop: &AtomicBool) {
             return;
         }
     };
-    let names = DeviceEnumerator::new().ok();
     let mut cache = Names::default();
     let mut filter = ChangeFilter::default();
     let mut window = PeakWindow::default();
     let mut last_snapshot: Option<Instant> = None;
     loop {
         let stopping = stop.load(Ordering::Acquire);
-        let sessions = sessions(&enumerator, names.as_ref(), &mut cache, &mut window);
+        let sessions = sessions(&enumerator, &mut cache, &mut window);
         let due = last_snapshot.is_none_or(|at| at.elapsed() >= SNAPSHOT_EVERY);
         if due || stopping {
-            let (sessions, mut errors) = sessions;
+            let (sessions, errors) = sessions;
             let sessions = sessions
                 .into_iter()
                 .map(|mut s| {
@@ -137,7 +132,7 @@ fn run(stop: &AtomicBool) {
                     s
                 })
                 .collect();
-            let defaults = defaults(&enumerator, names.as_ref(), &mut errors);
+            let defaults = defaults(&enumerator);
             let snapshot = Snapshot {
                 defaults,
                 sessions,
@@ -161,28 +156,18 @@ fn run(stop: &AtomicBool) {
     }
 }
 
-fn defaults(
-    enumerator: &IMMDeviceEnumerator,
-    names: Option<&DeviceEnumerator>,
-    errors: &mut Vec<String>,
-) -> Vec<Endpoint> {
+fn defaults(enumerator: &IMMDeviceEnumerator) -> Vec<Endpoint> {
     let mut out = Vec::new();
     for (flow, flow_name) in [(eRender, "render"), (eCapture, "capture")] {
         for (role, role_name) in [(eConsole, "Console"), (eCommunications, "Communications")] {
-            out.push(endpoint(
-                enumerator, names, flow, flow_name, role, role_name,
-            ));
+            out.push(endpoint(enumerator, flow, flow_name, role, role_name));
         }
-    }
-    if names.is_none() {
-        errors.push("device names unavailable: DeviceEnumerator::new failed".into());
     }
     out
 }
 
 fn endpoint(
     enumerator: &IMMDeviceEnumerator,
-    names: Option<&DeviceEnumerator>,
     flow: EDataFlow,
     flow_name: &'static str,
     role: ERole,
@@ -191,11 +176,7 @@ fn endpoint(
     let device =
         unsafe { enumerator.GetDefaultAudioEndpoint(flow, role) }.map_err(|e| e.to_string());
     let id = device.as_ref().map_err(Clone::clone).and_then(device_id);
-    let name = match (&id, names) {
-        (Ok(id), Some(names)) => friendly_name(names, id),
-        (Ok(_), None) => Err("no device enumerator".into()),
-        (Err(e), _) => Err(e.clone()),
-    };
+    let name = device.as_ref().map_err(Clone::clone).and_then(device_name);
     let volume = device.as_ref().map_err(Clone::clone).and_then(|d| {
         unsafe { d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }.map_err(|e| e.to_string())
     });
@@ -305,7 +286,6 @@ pub fn device_enumerator() -> Result<IMMDeviceEnumerator, String> {
 /// added to `window`. Devices whose sessions could not be listed are errors.
 fn sessions(
     enumerator: &IMMDeviceEnumerator,
-    names: Option<&DeviceEnumerator>,
     cache: &mut Names,
     window: &mut PeakWindow,
 ) -> (Vec<Session>, Vec<String>) {
@@ -314,7 +294,7 @@ fn sessions(
     let mut failed = Vec::new();
     each_playback_device(enumerator, &mut errors, |index, device, id| {
         let label = match id {
-            Ok(id) => cache.device(names, &id).unwrap_or(id),
+            Ok(id) => cache.device(device, &id).unwrap_or(id),
             Err(e) => format!("device {index} ({e})"),
         };
         match session_controls(device) {
@@ -375,11 +355,21 @@ fn device_id(device: &IMMDevice) -> Result<String, String> {
     text
 }
 
-fn friendly_name(names: &DeviceEnumerator, id: &str) -> Result<String, String> {
-    names
-        .get_device(id)
+fn device_name(device: &IMMDevice) -> Result<String, String> {
+    wasapi::Device::from_immdevice(device.clone())
         .and_then(|device| device.get_friendlyname())
         .map_err(|e| e.to_string())
+}
+
+/// The device with this id. Not `wasapi::DeviceEnumerator::get_device`: in
+/// 0.23 it hands `GetDevice` a pointer into a temporary `HSTRING` freed
+/// before the call reads it, and opening by id failed at random with
+/// 0x80070002 (#408). The id is kept alive here for the call.
+pub fn device_by_id(id: &str) -> Result<wasapi::Device, String> {
+    let enumerator = device_enumerator()?;
+    let wide = HSTRING::from(id);
+    let device = unsafe { enumerator.GetDevice(&wide) }.map_err(|e| e.to_string())?;
+    wasapi::Device::from_immdevice(device).map_err(|e| e.to_string())
 }
 
 /// The executable's file name. Session 0 (system sounds) has no process.

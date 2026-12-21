@@ -136,7 +136,7 @@ fn capture_packets(
             if let Some((target, changed_at)) = target {
                 let now = wall_now();
                 if let Some(id) = follow.device_to_open(&target, changed_at, now) {
-                    match Loopback::open_id(&enumerator, &id, stream_rate) {
+                    match Loopback::open_id(&id, stream_rate) {
                         Ok((next, name_field)) => {
                             eprintln!(
                                 "{}",
@@ -339,6 +339,7 @@ fn capture_packets(
             continue;
         }
         let wait_started = Instant::now();
+        // stellar:debt(perf) a silent recorded device keeps this wait for up to 2 s, so a move the monitor asked for waits for it (missed_secs ≈ 1 s in #408's sweep). upgrade: wake the loop when the target changes.
         let waited = loopback.client.event.wait_for_event(EVENT_TIMEOUT_MS);
         let wait_returned = Instant::now();
         // Not fatal: a silent stretch or a device period longer than the budget
@@ -877,8 +878,7 @@ fn setup(saving: bool) -> Result<Started, String> {
                 console_id.clone().err().unwrap_or_default()
             )
         })?;
-        let device = enumerator
-            .get_device(&id)
+        let device = endpoints::device_by_id(&id)
             .map_err(|e| format!("playback device {id:?} could not be opened: {e}"))?;
         (
             device,
@@ -902,7 +902,7 @@ fn setup(saving: bool) -> Result<Started, String> {
     if saving {
         eprintln!("{}", target_line(&name_field));
     }
-    log_defaults(&enumerator, &console_id, &communications_id);
+    log_defaults(&console_id, &communications_id);
     let loopback = Loopback::open(&device, None)?;
     if let Some(line) = &loopback.client.buffer_fallback {
         eprintln!("{line}");
@@ -918,20 +918,14 @@ fn setup(saving: bool) -> Result<Started, String> {
 
 /// Windows' console and communications defaults at start, for the log, with
 /// their names (#345: an id alone cannot tell a headset from the speakers).
-fn log_defaults(
-    enumerator: &DeviceEnumerator,
-    console_id: &Result<String, String>,
-    communications_id: &Result<String, String>,
-) {
+fn log_defaults(console_id: &Result<String, String>, communications_id: &Result<String, String>) {
     for (role, id) in [
         (Role::Console, console_id),
         (Role::Communications, communications_id),
     ] {
         let name = id.clone().and_then(|id| {
-            enumerator
-                .get_device(&id)
-                .and_then(|device| device.get_friendlyname())
-                .map_err(|e| e.to_string())
+            endpoints::device_by_id(&id)
+                .and_then(|device| device.get_friendlyname().map_err(|e| e.to_string()))
         });
         eprintln!(
             "[systap:device] default role={role} {} {}",
@@ -968,14 +962,9 @@ impl Loopback {
 
     /// Open the device with this id mid-recording. Returns its name field for
     /// the log.
-    fn open_id(
-        enumerator: &DeviceEnumerator,
-        id: &str,
-        stream_rate: u32,
-    ) -> Result<(Loopback, String), String> {
-        let device = enumerator
-            .get_device(id)
-            .map_err(|e| format!("device lookup failed: {e}"))?;
+    fn open_id(id: &str, stream_rate: u32) -> Result<(Loopback, String), String> {
+        let device =
+            endpoints::device_by_id(id).map_err(|e| format!("device lookup failed: {e}"))?;
         let name = device.get_friendlyname().map_err(|e| e.to_string());
         let loopback = Loopback::open(&device, Some(stream_rate))?;
         Ok((loopback, diagnostic_field("name", &name)))
