@@ -240,12 +240,12 @@ _RUN = re.compile(r"(\d{8}-\d{6})-(" + "|".join((*_RUN_KINDS, *_LEGACY_RUN_KINDS
 _NAME = re.compile(r"[A-Za-z0-9_.:-]{1,100}\Z")
 # 例外 message は ``snake_case`` の理由名のときだけ写す（``SystemExit(1)`` の "1" や本文を除く）。
 _REASON = re.compile(r"[a-z]+(?:_[a-z]+)+\Z")
-# Claude CLI が無い名前の道具の呼び出しに返す文言（#3556）。
 _TOOL_NOT_FOUND = re.compile(r"Error: No such tool available: ([^\s<]+)")
 
-# event → (写す名前のフィールド, 写す数値のフィールド, 写すファイル名のフィールド, 失敗に数えるか)。
 # ``turn_error_result.result`` / ``turn_process_error.errors`` は本文や任意の文字列になりうるので写さない。
 _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool]] = {
+    "object_catalog": (("outcome", "reason"), ("listed",), (), False),
+    "object_history": (("reason",), ("count",), (), False),
     "index_candidates": (("outcome", "reason"), ("conversations", "excluded", "days"), (), False),
     "index_error": (("error_type",), ("errno",), (), False),
     "index_proposed": ((), ("sources", "rows", "input_bytes"), (), False),

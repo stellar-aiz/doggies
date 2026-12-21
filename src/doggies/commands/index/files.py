@@ -326,7 +326,7 @@ def _publish(
             pass
 
 
-def _object_rows(objects: Iterable[tuple[str, str, dict]]) -> Iterator[tuple[str, str, str, str]]:
+def object_rows(objects: Iterable[tuple[str, str, dict]]) -> Iterator[tuple[str, str, str, str]]:
     types = bundled_object_types()
     for kind, path, values in objects:
         _parts(path)
@@ -336,12 +336,14 @@ def _object_rows(objects: Iterable[tuple[str, str, dict]]) -> Iterator[tuple[str
         yield values["id"], kind, path, database.encode(properties)
 
 
-def refresh_objects(project: Path, expected: str, objects: Iterable[tuple[str, str, dict]]) -> str:
-    """本人の全件目録を（種別、案件相対パス、タグの値）の全件で置き換える。"""
+def refresh_objects(
+    project: Path, expected: str, objects: Iterable[tuple[str, str, dict]], *, kinds: tuple[str, ...] = ()
+) -> str:
+    """本人の全件目録を（種別、案件相対パス、タグの値）の全件で置き換える。kinds 指定時は当該種別だけ。"""
     owner = owner_name()
 
     def prepare(before: bytes | None, guide: bytes | None) -> tuple[bytes, str]:
-        return database.prepare_objects(before, owner, expected, device_id(), _object_rows(objects))
+        return database.prepare_objects(before, owner, expected, device_id(), object_rows(objects), kinds)
 
     return _apply(project, owner, prepare)
 

@@ -145,7 +145,9 @@ def _entry_is_link(entry: os.DirEntry) -> bool:
         return is_link(Path(entry.path))
 
 
-def scan(project: Path, log: RunLog | None = None, layout: Maintenance | None = None) -> tags.Found:
+def scan(
+    project: Path, log: RunLog | None = None, layout: Maintenance | None = None, *, tags_only: bool = False
+) -> tags.Found:
     """作業のタグの状態（LLM 不使用）。``layout`` は ``3_Work/MAINTENANCE.md``（#3574、``_places``）。"""
     root = project / WORK_RELDIR
     units: list[tags.Unit] = []
@@ -156,7 +158,7 @@ def scan(project: Path, log: RunLog | None = None, layout: Maintenance | None = 
         location = f"{WORK_RELDIR.as_posix()}/{place}/"
         data, reason = tags.read_file(folder / TAG_NAME)
         try:
-            names = _listing(folder)
+            names = [] if tags_only else _listing(folder)
         except OSError:
             reason = reason or "unreadable"
             names = []
