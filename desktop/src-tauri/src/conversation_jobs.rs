@@ -340,35 +340,49 @@ fn eviction_candidate(jobs: &HashMap<JobKey, Job>) -> Option<JobKey> {
         .min_by_key(|(_, j)| j.last_used)
         .map(|(key, _)| key.clone())
 }
-/// 同じ会話のジョブが別の接続先で残っているとき（Issue #435）。元の会話に続けてよいかは子が判定し
-/// 分岐を案内する（Issue #383）ので、ここでは同じ会話を 2 つの接続先で同時に動かさないことだけを守る。
+/// 同じ会話のジョブが見つかったときの扱い。
+#[derive(Debug)]
+enum Reuse {
+    /// 生きているジョブをそのまま使う。
+    Snapshot(Value),
+    /// 閉じ終わるのを待ってから決め直す。
+    Wait,
+    /// 終了済みなので新しく起動する。
+    Spawn,
+}
+/// 見つかった同じ会話のジョブをどう扱うか。両方の検索経路がこの 1 か所で決める。
+/// 接続先が違うとき（Issue #435）、元の会話に続けてよいかは子が判定し分岐を案内する（Issue #383）ので、
+/// ここでは同じ会話を 2 つの接続先で同時に動かさないことだけを守る。
 /// 終了済みは置き換え、待機中は閉じて閉じ終わりを待ち、実行中だけ断る。
-fn yield_to_backend(job: &mut Job, backend: &str) -> Result<(), String> {
-    if job.backend == backend || job.connection == "closing" {
-        return Ok(());
-    }
-    let action = if job.connection == "closed" {
-        "replace"
-    } else if job.busy() {
-        "refused_busy"
-    } else {
-        "close"
-    };
-    log::warn!(
-        "conversation backend_changed dog={} job_id={} from={} to={backend} connection={} action={action}",
-        job.dog.name(),
-        job.job_id,
-        job.backend,
-        job.connection
-    );
-    match action {
-        "refused_busy" => Err("この会話は実行中です。終わってから送ってください。".into()),
-        "close" => {
-            request_close(job, "backend_changed");
-            Ok(())
+fn reuse(job: &mut Job, backend: &str) -> Result<Reuse, String> {
+    if job.backend != backend && job.connection != "closing" {
+        let action = if job.connection == "closed" {
+            "replace"
+        } else if job.busy() {
+            "refused_busy"
+        } else {
+            "close"
+        };
+        log::warn!(
+            "conversation backend_changed dog={} job_id={} from={} to={backend} connection={} action={action}",
+            job.dog.name(),
+            job.job_id,
+            job.backend,
+            job.connection
+        );
+        match action {
+            "refused_busy" => {
+                return Err("この会話は実行中です。終わってから送ってください。".into())
+            }
+            "close" => request_close(job, "backend_changed"),
+            _ => {}
         }
-        _ => Ok(()),
     }
+    Ok(match job.connection.as_str() {
+        "closed" => Reuse::Spawn,
+        "closing" => Reuse::Wait,
+        _ => Reuse::Snapshot(job.snapshot()),
+    })
 }
 fn start(
     app: tauri::AppHandle,
@@ -386,59 +400,47 @@ fn start(
             job.closed_at
                 .is_none_or(|at| now_ms().saturating_sub(at) < CLOSED_RETENTION_MS)
         });
-        if let Some(job) = jobs.get_mut(&key) {
-            if request.chat_key.is_none() {
-                request.chat_key = job.chat_key.clone();
-            }
-            if job.chat_key != request.chat_key {
-                return Err("chat belongs to another project".into());
-            }
-            yield_to_backend(job, &request.backend)?;
-            if job.connection != "closed" {
-                if job.connection != "closing" {
-                    return Ok(job.snapshot());
+        let mut found = match jobs.get_mut(&key) {
+            Some(job) => {
+                if request.chat_key.is_none() {
+                    request.chat_key = job.chat_key.clone();
                 }
-                if Instant::now() >= deadline {
-                    return Err("会話の終了を待っています".into());
+                if job.chat_key != request.chat_key {
+                    return Err("chat belongs to another project".into());
                 }
-                drop(jobs);
-                std::thread::sleep(Duration::from_millis(50));
-                continue;
+                reuse(job, &request.backend)?
             }
-        }
-        if let Some(chat_key) = &request.chat_key {
+            None => Reuse::Spawn,
+        };
+        if let (Reuse::Spawn, Some(chat_key)) = (&found, &request.chat_key) {
             if let Some(job) = jobs.values_mut().find(|j| {
                 j.dog == request.dog
                     && j.project_dir == project
                     && j.chat_key.as_ref() == Some(chat_key)
                     && j.connection != "closed"
             }) {
-                yield_to_backend(job, &request.backend)?;
-                if job.connection != "closing" {
-                    return Ok(job.snapshot());
-                }
-                if Instant::now() >= deadline {
-                    return Err("会話の終了を待っています".into());
-                }
-                drop(jobs);
-                std::thread::sleep(Duration::from_millis(50));
-                continue;
+                found = reuse(job, &request.backend)?;
             }
         }
-        if active_count(&jobs) < MAX_CHATS {
-            break jobs;
-        }
-        if let Some(id) = eviction_candidate(&jobs) {
-            request_close(jobs.get_mut(&id).expect("idle candidate"), "capacity");
-        } else if !jobs.values().any(|j| j.connection == "closing") {
-            log::warn!(
-                "conversation capacity_refused dog={} job_id={} limit={MAX_CHATS}",
-                request.dog.name(),
-                request.job_id
-            );
-            return Err(
-                "4つの会話が使用中です。いずれかの作業を停止してから送信してください。".into(),
-            );
+        match found {
+            Reuse::Snapshot(snapshot) => return Ok(snapshot),
+            Reuse::Wait => {}
+            Reuse::Spawn if active_count(&jobs) < MAX_CHATS => break jobs,
+            Reuse::Spawn => {
+                if let Some(id) = eviction_candidate(&jobs) {
+                    request_close(jobs.get_mut(&id).expect("idle candidate"), "capacity");
+                } else if !jobs.values().any(|j| j.connection == "closing") {
+                    log::warn!(
+                        "conversation capacity_refused dog={} job_id={} limit={MAX_CHATS}",
+                        request.dog.name(),
+                        request.job_id
+                    );
+                    return Err(
+                        "4つの会話が使用中です。いずれかの作業を停止してから送信してください。"
+                            .into(),
+                    );
+                }
+            }
         }
         if Instant::now() >= deadline {
             return Err("会話の終了を待っています".into());
@@ -1501,28 +1503,32 @@ mod tests {
         }
     }
     #[test]
-    fn another_backend_replaces_or_closes_the_job_and_refuses_only_while_running() {
-        // Issue #435: 接続先が違っても断らずに子を起動し、分岐の判定を子（Issue #383）に任せる。
+    fn one_decision_reuses_waits_or_spawns_and_refuses_only_while_running() {
+        // 両方の検索経路が同じ判断を通る。Issue #435: 接続先が違っても断らずに子を起動し、
+        // 分岐の判定を子（Issue #383）に任せる。
         let mut same = job(Dog::Husky, "row");
-        assert!(yield_to_backend(&mut same, "claude").is_ok());
+        assert!(matches!(reuse(&mut same, "claude"), Ok(Reuse::Snapshot(_))));
         assert_eq!(same.connection, "ready");
+        same.connection = "closing".into();
+        assert!(matches!(reuse(&mut same, "claude"), Ok(Reuse::Wait)));
+        same.connection = "closed".into();
+        assert!(matches!(reuse(&mut same, "claude"), Ok(Reuse::Spawn)));
 
         let mut closed = job(Dog::Husky, "row");
         closed.connection = "closed".into();
-        assert!(yield_to_backend(&mut closed, "codex").is_ok());
-        assert_eq!(closed.connection, "closed");
+        assert!(matches!(reuse(&mut closed, "codex"), Ok(Reuse::Spawn)));
 
         for dog in [Dog::Husky, Dog::Doberman] {
             let mut idle = job(dog, "row");
-            assert!(yield_to_backend(&mut idle, "codex").is_ok());
+            assert!(matches!(reuse(&mut idle, "codex"), Ok(Reuse::Wait)));
             assert_eq!(idle.connection, "closing");
             assert!(idle.closing_at.is_some());
-            assert!(yield_to_backend(&mut idle, "codex").is_ok()); // 閉じ終わりを待つ
+            assert!(matches!(reuse(&mut idle, "codex"), Ok(Reuse::Wait))); // 閉じ終わりを待つ
         }
 
         let mut running = job(Dog::Husky, "row");
         running.turns.push(turn());
-        let refused = yield_to_backend(&mut running, "codex").unwrap_err();
+        let refused = reuse(&mut running, "codex").unwrap_err();
         assert_eq!(
             refused,
             "この会話は実行中です。終わってから送ってください。"
