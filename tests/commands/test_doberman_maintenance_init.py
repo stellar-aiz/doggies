@@ -6,9 +6,10 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.commands import pinned_files
 from doggies.cli import cli
 from doggies.commands import session_lock
-from doggies.commands.doberman import maintenance, maintenance_init, records
+from doggies.commands.doberman import maintenance, maintenance_init
 from doggies.commands.project_maintenance import config_dir
 from doggies.domain.doberman import maintenance as rules
 
@@ -144,14 +145,14 @@ def test_lock_busy_writes_nothing(tmp_path):
 
 def test_write_failure_leaves_no_partial_file(tmp_path, monkeypatch):
     project = existing_project(tmp_path)
-    real = records.replace_file
+    real = pinned_files.replace_file
 
     def failing(directory, dir_fd, name, data, **kwargs):
         if directory.name == "data":
             raise OSError("disk full")
         return real(directory, dir_fd, name, data, **kwargs)
 
-    monkeypatch.setattr(records, "replace_file", failing)
+    monkeypatch.setattr(pinned_files, "replace_file", failing)
     code, report = run(project)
     assert code == 1
     assert skipped(report) == {"data": "io_error"}

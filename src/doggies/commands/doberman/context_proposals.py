@@ -154,7 +154,7 @@ def _load(project: Path) -> dict | None:
 
 def _save(project: Path, state: dict) -> None:
     with pinned_directory(project, DIRECTORY, create=True) as (directory, fd):
-        records.replace_file(directory, fd, NAME, (json.dumps(state, ensure_ascii=False) + "\n").encode("utf-8"))
+        pinned_files.replace_file(directory, fd, NAME, (json.dumps(state, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 def event(name: str, **fields: Any) -> None:

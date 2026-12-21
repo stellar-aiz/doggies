@@ -30,8 +30,8 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 
-from doggies.commands.doberman.records import JournalError, replace_file
-from doggies.commands.pinned_files import open_file
+from doggies.commands.doberman.records import JournalError
+from doggies.commands.pinned_files import open_file, replace_file
 from doggies.commands.doberman.chat_lock import SessionLockError, acquire_context_lock, pinned_directory
 from doggies.paths import KEY_CONTEXT_DIR
 from doggies.services.runlog import RunLog, current_runlog

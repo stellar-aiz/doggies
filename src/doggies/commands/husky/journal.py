@@ -10,8 +10,8 @@
 ``chat_turns_for`` は 1 会話の表示ターンに会話記録の有無と添付の有無を足す。
 
 表示記録から継続可否を判断しない。
-journal はハスキー固有のため、犬スコープ分離に従い共有 services へは出さない。ファイルを開く・記録を読む・置き換える
-処理は Doberman と共有する（``commands/pinned_files.py``、Issue #388）。
+会話記録と履歴の形はハスキー固有のため、ここに置く。ファイルを開く・記録を読む・置き換える処理は Doberman と
+共有する（``commands/pinned_files.py``、Issue #388）。
 """
 
 from __future__ import annotations

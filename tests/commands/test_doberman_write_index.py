@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import records
 from doggies.domain.doberman.index_page import NAME
 
@@ -38,7 +39,7 @@ def test_os_error_is_returned_with_errno(tmp_path, monkeypatch):
     def denied(*_args, **_kwargs):
         raise PermissionError(13, "Access is denied")
 
-    monkeypatch.setattr(records, "replace_file", denied)
+    monkeypatch.setattr(pinned_files, "replace_file", denied)
     result = _write(tmp_path)
     assert (result.outcome, result.reason, result.errno) == ("write_failed", "PermissionError", 13)
     assert result.failure == {"errno": 13, "winerror": None}

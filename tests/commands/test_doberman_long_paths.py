@@ -51,7 +51,7 @@ def test_replace_file_works_when_the_target_path_is_near_the_limit(tmp_path, len
     (directory / name).write_bytes(b"old\n")
     assert len(os.path.abspath(directory / name)) == length and records.fits(directory, name)
     with pinned_directory(directory.parent, Path(directory.name)) as (pinned, dir_fd):
-        records.replace_file(pinned, dir_fd, name, b"new\n")
+        pinned_files.replace_file(pinned, dir_fd, name, b"new\n")
     assert (directory / name).read_bytes() == b"new\n"
     assert sorted(path.name for path in directory.iterdir()) == [name]  # 一時ファイルは残らない
 

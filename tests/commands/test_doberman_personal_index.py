@@ -256,7 +256,7 @@ def test_handwritten_guide_and_failed_database_replacement(project, monkeypatch)
     GUIDE.write_bytes(edited)
     assert "見送り" in invoke(*ARGS, answers="y\nn\n")
     assert GUIDE.read_bytes() == edited and DB.read_bytes() == old
-    replace = files.records.replace_file
+    replace = files.pinned_files.replace_file
 
     def fail(directory, fd, name, data, **kwargs):
         if name == files.DB_NAME:
@@ -265,7 +265,7 @@ def test_handwritten_guide_and_failed_database_replacement(project, monkeypatch)
 
     project["rule"] = "承認と訂正を別々にたどる"
     with monkeypatch.context() as patch:
-        patch.setattr(files.records, "replace_file", fail)
+        patch.setattr(files.pinned_files, "replace_file", fail)
         assert "index_failed" in invoke(*ARGS, answers="y\ny\ny\n", ok=False)
     assert DB.read_bytes() == old
     assert "未反映" in invoke()
@@ -368,7 +368,7 @@ def test_recover_interrupted_change_of_definition(project, monkeypatch):
     invoke(*ARGS)
     old = DB.read_bytes()
     project.update(location_proposal())
-    replace = files.records.replace_file
+    replace = files.pinned_files.replace_file
 
     def fail(directory, fd, name, data, **kwargs):
         if name == files.DB_NAME:
@@ -376,7 +376,7 @@ def test_recover_interrupted_change_of_definition(project, monkeypatch):
         replace(directory, fd, name, data, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(files.records, "replace_file", fail)
+        patch.setattr(files.pinned_files, "replace_file", fail)
         assert "index_failed" in invoke("資料の所在", "--source", MINUTES, answers="y\ny\ny\n", ok=False)
     assert DB.read_bytes() == old and "未反映" in invoke()
     invoke("--rebuild")
@@ -527,7 +527,7 @@ def test_301_ac4(project, monkeypatch):
     before = DB.read_bytes(), GUIDE.read_bytes()
     write_book(NEW, 111)
     doc = observe()
-    original = files.records.replace_file
+    original = files.pinned_files.replace_file
 
     def fail(directory, fd, name, data, **kwargs):
         if name == files.DB_NAME:
@@ -535,7 +535,7 @@ def test_301_ac4(project, monkeypatch):
         original(directory, fd, name, data, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(files.records, "replace_file", fail)
+        patch.setattr(files.pinned_files, "replace_file", fail)
         assert "index_failed" in invoke("--refresh", ok=False)
     assert (DB.read_bytes(), GUIDE.read_bytes()) == before
     assert tables()["personal_evidence"]["pending"] == [NEW]
@@ -720,7 +720,7 @@ def test_301_interrupted_guide(project, monkeypatch, manual):
     old = DB.read_bytes()
     write_book(NEW, 188)
     observe()
-    original = files.records.replace_file
+    original = files.pinned_files.replace_file
 
     def crash(directory, fd, name, data, **kwargs):
         if name == files.DB_NAME:
@@ -728,7 +728,7 @@ def test_301_interrupted_guide(project, monkeypatch, manual):
         original(directory, fd, name, data, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(files.records, "replace_file", crash)
+        patch.setattr(files.pinned_files, "replace_file", crash)
         result = CliRunner().invoke(cli, ["doberman", "index", "--refresh"])
         assert result.exit_code == 77
     assert DB.read_bytes() == old and "未反映" in invoke()

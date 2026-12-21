@@ -3,10 +3,7 @@
 Safe pinned handles protect project boundaries. Metadata replacement is atomic;
 initial creation is exclusive. Only genuine absence means a new conversation.
 ファイルを開く・記録を読む・置き換える処理は Husky と共有する（``commands/pinned_files.py``、Issue #388）。
-
-置き換えの一時ファイルは短い名前（``pinned_files.TEMPORARY``）にする（#3255）。ドットで始まるので、フォルダを走査する側
-（データ・作業・議事録）は拾わない。利用者が別のアプリで開くファイルのパスが上限に収まるかは ``fits`` で、LLM を
-呼ぶ前に確かめる。
+利用者が別のアプリで開くファイルのパスが上限に収まるかは ``fits`` で、LLM を呼ぶ前に確かめる（#3255）。
 """
 
 from __future__ import annotations
@@ -16,17 +13,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory, validate_chat_key
-from doggies.commands.pinned_files import (
-    TEMPORARY,
-    TEMPORARY_CHARS,
-    JournalError,
-    check_name,
-    check_temporary,
-    open_file,
-    publish_document,
-    read_document,
-    temporary_name,
-)
+from doggies.commands import pinned_files
+from doggies.commands.pinned_files import JournalError, check_name
 from doggies.domain.doberman import index_page
 from doggies.domain.doberman.index_page import is_generated
 
@@ -51,7 +39,7 @@ _LEGACY_TEMPORARY = re.compile(r".+\.(?:md|json)\.[0-9a-f]{32}\.tmp")
 
 def is_temporary(name: str) -> bool:
     """置き換えの一時ファイルの名前か（今の短い形と、以前の形）。フォルダを走査する側が対象から除く。"""
-    return bool(TEMPORARY.fullmatch(name) or _LEGACY_TEMPORARY.fullmatch(name))
+    return bool(pinned_files.TEMPORARY.fullmatch(name) or _LEGACY_TEMPORARY.fullmatch(name))
 
 
 def fits(directory: Path, name: str) -> bool:
@@ -62,7 +50,7 @@ def fits(directory: Path, name: str) -> bool:
     if os.name != "nt":
         return True
     folder = os.path.abspath(directory)
-    return len(folder) + 1 + max(len(name), TEMPORARY_CHARS) <= WINDOWS_MAX_PATH
+    return len(folder) + 1 + max(len(name), pinned_files.TEMPORARY_CHARS) <= WINDOWS_MAX_PATH
 
 
 def read_optional(
@@ -70,40 +58,10 @@ def read_optional(
 ) -> bytes | None:
     """固定済みのフォルダ内でリンクを辿らずに読む。ファイルが無ければ ``None``。"""
     try:
-        with os.fdopen(open_file(directory, dir_fd, name, os.O_RDONLY, check=check), "rb") as stream:
+        with os.fdopen(pinned_files.open_file(directory, dir_fd, name, os.O_RDONLY, check=check), "rb") as stream:
             return stream.read()
     except FileNotFoundError:
         return None
-
-
-def replace_file(
-    directory: Path, dir_fd: int, name: str, data: bytes, *, check: Callable[[str], None] = check_name
-) -> None:
-    """Atomically replace one file in a pinned directory; the temporary never survives.
-
-    A failed replacement leaves the previous content in place (#3019). ``check`` validates the
-    destination name; the temporary uses the short internal name (``pinned_files.temporary_name``, #3255).
-    """
-    check(name)
-    temporary = temporary_name()
-    try:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        with os.fdopen(open_file(directory, dir_fd, temporary, flags, check=check_temporary), "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if os.name == "nt":
-            os.replace(directory / temporary, directory / name)
-        else:
-            os.replace(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-    finally:
-        try:
-            if os.name == "nt":
-                (directory / temporary).unlink(missing_ok=True)
-            else:
-                os.unlink(temporary, dir_fd=dir_fd)
-        except FileNotFoundError:
-            pass
 
 
 def unlink(directory: Path, dir_fd: int, name: str) -> None:
@@ -157,7 +115,7 @@ def _write_index(project: Path, reldir: Path, data: bytes, name: str) -> str:
             return "unchanged"
         if current is not None and not has_generated_mark(current):
             return "refused_unmarked"
-        replace_file(directory, dir_fd, name, data)
+        pinned_files.replace_file(directory, dir_fd, name, data)
     return "written"
 
 
@@ -178,7 +136,9 @@ def list_pages(
                 if (match := pattern.fullmatch(name)) is None:
                     continue
                 try:
-                    os.close(open_file(directory, dir_fd, name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)))
+                    os.close(
+                        pinned_files.open_file(directory, dir_fd, name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+                    )
                 except FileNotFoundError:
                     continue  # 数えている間に消えた
                 except (OSError, JournalError):
@@ -221,7 +181,7 @@ def _keep(project: Path, relative: Path, name: str, data: bytes, *, check: Calla
     """
     with pinned_directory(project, relative, create=True) as (directory, dir_fd):
         try:
-            fd = open_file(directory, dir_fd, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, check=check)
+            fd = pinned_files.open_file(directory, dir_fd, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, check=check)
         except FileExistsError:
             pass
         else:
@@ -253,7 +213,7 @@ def replace_if_unchanged(
         return "unchanged"
     if current != before:
         return "tag_changed"
-    replace_file(directory, dir_fd, name, data, check=check)
+    pinned_files.replace_file(directory, dir_fd, name, data, check=check)
     if read_optional(directory, dir_fd, name, check=check) != data:
         raise Mismatch("verify_mismatch")
     return None
@@ -261,7 +221,7 @@ def replace_if_unchanged(
 
 def read(project: Path, key: str) -> dict | None:
     validate_chat_key(key)
-    record = read_document(project, SESSIONS_RELDIR, f"{key}.json")
+    record = pinned_files.read_document(project, SESSIONS_RELDIR, f"{key}.json")
     if record is None:
         return None
     if record.get("session_key") != key or record.get("version") != 1:
@@ -280,4 +240,4 @@ def read(project: Path, key: str) -> dict | None:
 
 def write(project: Path, record: dict, *, exclusive: bool = False) -> None:
     key = validate_chat_key(record["session_key"])
-    publish_document(project, SESSIONS_RELDIR, f"{key}.json", record, exclusive=exclusive)
+    pinned_files.publish_document(project, SESSIONS_RELDIR, f"{key}.json", record, exclusive=exclusive)

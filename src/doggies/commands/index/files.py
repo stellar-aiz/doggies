@@ -288,7 +288,7 @@ def recover_guide(project: Path, owner: str, image: bytes, approved: str) -> byt
             return guide
         if _snapshot(directory, fd) != image or _read(directory, fd, GUIDE, database.MAX_BYTES) != guide:
             raise Refused("version_conflict")
-        records.replace_file(directory, fd, GUIDE, previous)
+        pinned_files.replace_file(directory, fd, GUIDE, previous)
         records.unlink(directory, fd, _RECOVERY)
         return previous
 
@@ -299,16 +299,16 @@ def _publish(
     # 自動更新では DB が確定するまで旧手順を残す。手動提案では従来どおり新手順から再構築できる。
     automatic = publication is not None and publication.expected_image is not None
     if not publication or publication.guide == guide:
-        records.replace_file(directory, fd, DB_NAME, image, check=_component)
+        pinned_files.replace_file(directory, fd, DB_NAME, image, check=_component)
         return
     if automatic and guide is not None and before is not None:
         journal = database.encode(
             {"image": _digest(before), "previous": guide.decode(), "next": _digest(publication.guide)}
         ).encode()
-        records.replace_file(directory, fd, _RECOVERY, journal)
-    records.replace_file(directory, fd, GUIDE, publication.guide)
+        pinned_files.replace_file(directory, fd, _RECOVERY, journal)
+    pinned_files.replace_file(directory, fd, GUIDE, publication.guide)
     try:
-        records.replace_file(directory, fd, DB_NAME, image, check=_component)
+        pinned_files.replace_file(directory, fd, DB_NAME, image, check=_component)
     except Exception:
         if (
             automatic
@@ -316,7 +316,7 @@ def _publish(
             and _snapshot(directory, fd) == before
             and _read(directory, fd, GUIDE, database.MAX_BYTES) == publication.guide
         ):
-            records.replace_file(directory, fd, GUIDE, guide)
+            pinned_files.replace_file(directory, fd, GUIDE, guide)
             records.unlink(directory, fd, _RECOVERY)
         raise
     if automatic and guide is not None:

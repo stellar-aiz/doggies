@@ -3,7 +3,7 @@
 フォルダは呼ぶ側が ``session_lock.pinned_directory`` で固定する。ここでは、その中の 1 ファイルを開いたハンドルで
 通常ファイル・リンク数 1（Windows では再解析点でない）を確かめる（:func:`open_file`）。JSON の記録は厳密に読み
 （:func:`read_document`。無いときだけ ``None``）、書くときは新規の排他作成か、一時ファイルからの原子的な置き換え
-（:func:`publish_document`）にする。Husky と Doberman の記録が同じ処理を使う。
+（:func:`publish_document`・:func:`replace_file`）にする。Husky と Doberman の記録が同じ処理を使う。
 
 Windows では拡張長の綴り（``paths.long_path``、#3296）で開き・置き換えるので、260 文字を超える記録も扱える。
 置き換えの一時ファイルは、同じフォルダの中の短い名前（``.<16 進 8 桁>.tmp``、13 文字）にする。元の名前に接尾辞を
@@ -128,36 +128,44 @@ def publish_document(project: Path, relative: Path, name: str, value: dict, *, e
     """Strict O_EXCL reservation or atomic replacement under the caller's lock.
 
     A crash during initial O_EXCL publication can leave corrupt data. Readers
-    refuse it rather than treating it as fresh. Replacement uses a distinct
-    exclusive temporary file; orphan temporary files never grant authority.
-
-    A failed replacement cleans up its own temporary file. An exclusive reservation stays in place.
+    refuse it rather than treating it as fresh. An existing destination is validated
+    through its actual handle before :func:`replace_file` replaces it.
     """
     encoded = (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
     with pinned_directory(project, relative, create=True) as (directory, dir_fd):
-        target = name if exclusive else temporary_name()
-        check = check_name if exclusive else check_temporary
-        fd = open_file(directory, dir_fd, target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, check=check)
-        try:
-            with os.fdopen(fd, "wb") as stream:
+        if exclusive:
+            with os.fdopen(open_file(directory, dir_fd, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "wb") as stream:
                 stream.write(encoded)
-            if exclusive:
-                return
-            # Validate any existing destination, including its actual handle.
-            try:
-                existing = open_file(directory, dir_fd, name, os.O_RDONLY)
-            except FileNotFoundError:
-                pass
-            else:
-                os.close(existing)
-            if os.name == "nt":
-                os.replace(long_path(directory / target), long_path(directory / name))
-            else:
-                os.replace(target, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-        except BaseException:
-            if not exclusive:
-                _discard_temporary(directory, dir_fd, target)
-            raise
+            return
+        try:
+            os.close(open_file(directory, dir_fd, name, os.O_RDONLY))
+        except FileNotFoundError:
+            pass
+        replace_file(directory, dir_fd, name, encoded)
+
+
+def replace_file(
+    directory: Path, dir_fd: int, name: str, data: bytes, *, check: Callable[[str], None] = check_name
+) -> None:
+    """固定済みのフォルダの 1 ファイルを、一時ファイルから原子的に置き換える。
+
+    失敗したら元の中身が残り（#3019）、自分の一時ファイルを消す。``check`` は置き換える先の名前の検査。
+    """
+    check(name)
+    temporary = temporary_name()
+    fd = open_file(directory, dir_fd, temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, check=check_temporary)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.name == "nt":
+            os.replace(long_path(directory / temporary), long_path(directory / name))
+        else:
+            os.replace(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        _discard_temporary(directory, dir_fd, temporary)
+        raise
 
 
 def _discard_temporary(directory: Path, dir_fd: int, temporary: str) -> None:
