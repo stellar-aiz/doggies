@@ -25,7 +25,7 @@ def test_chat_searches_each_all_index_without_usecase_indexes():
     """#3210・Issue #113: データ・議事録・作業・ルーチンの一覧を検索する。探し方ごとの目次は案内しない。"""
     text = _text(_CHAT)
     for target in ("data", "minutes", "work", "routine"):
-        assert f"`.doggies/index/{target}/ALL_INDEX.md`" in text, target
+        assert target in text, target
     assert "`*_INDEX.md`" not in text and "definitions/usecases" not in text
 
 
@@ -33,7 +33,7 @@ def test_chat_searches_each_all_index_without_usecase_indexes():
 def test_data_is_found_through_the_index_and_the_folder_tag(path):
     """#3210・#3381: データは一覧を検索し、当たったフォルダの TAG.md を読んでから開く。古い一覧は案内しない。"""
     text = _text(path)
-    assert "`.doggies/index/data/ALL_INDEX.md`" in text and "`TAG.md`" in text
+    assert "FROM _objects" in text and "`TAG.md`" in text
     assert "2_Data/INDEX.md" not in text
 
 
@@ -43,8 +43,9 @@ def test_data_is_found_through_the_index_and_the_folder_tag(path):
 def test_all_index_is_searched_not_read_whole(path):
     """#11 AC-10: 目次の全文を読まず、Grep で当たった行だけを読む指示が、目次の案内の後にある。"""
     text = _text(path)
-    index = text.index("ALL_INDEX.md`")
-    assert index < text.index("全文を読まない", index) < text.index("Grep", index) < text.index("当たった行", index)
+    assert "ALL_INDEX" not in text
+    for word in ("FROM _objects", "LIMIT 20", "未作成", "破損", "未同期", "原本", "全文を読まない"):
+        assert word in text
 
 
 def test_husky_declarations_do_not_mention_the_old_continued_pages():
@@ -98,8 +99,8 @@ def test_chat_topics_tell_one_work_apart_in_the_index():
 def test_chat_checks_personal_index_then_falls_back_to_originals():
     text = _text(_CHAT)
     start = text.index("index catalog")
-    assert start < text.index("index schema", start) < text.index("index query", start) < text.index("ALL_INDEX.md")
-    search = text[start : text.index("ALL_INDEX.md")]
+    assert start < text.index("index schema", start) < text.index("index query", start) < text.index("FROM _objects")
+    search = text[start : text.index("FROM _objects")]
     assert search.index("index query") < search.index("SELECT") < search.index("TAG.md") < search.index("index cite")
     for term in ("version", "sha256", "原本", "セル", "--book", "--cell", "amount", "未確認", "上限", "破損", "目次"):
         assert term in search

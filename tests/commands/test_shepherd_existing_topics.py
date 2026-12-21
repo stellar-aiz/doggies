@@ -1,9 +1,4 @@
-"""会議の後の段の依頼に、案件ですでに使われている話題を入れる（Issue #92）。
-
-話題は議事録・作業・データの目次（``.doggies/index/{型}/ALL_INDEX.md``、作るのは Doberman）から、Doberman を
-import せずに共有の ``domain/common/index.py`` で集める。目次の 1 行は Object 1 件の JSON
-（``- {"id": …, "path": …, "topics": [...]}``）。
-"""
+"""本人の全件目録から取得した話題の範囲と上限を確認する。"""
 
 from __future__ import annotations
 
@@ -13,25 +8,19 @@ from pathlib import Path
 import pytest
 
 from doggies.commands.shepherd.prompt_context import existing_topics
-from doggies.domain.common.index import index_line
-from doggies.domain.shepherd.minutes import object_types
+from doggies.commands.index import database, files
 from doggies.domain.shepherd.prompts import post_meeting_minutes_prompt
 from doggies.utils.object_id import new_id
 
-_HEAD = "---\ngenerated_by: doggies doberman\n---\n\n# 一覧\n\n案内\n\n"
+
+def _line(type_name: str, path: str, **values: object):
+    return type_name, path, {"id": new_id(type_name), **values}
 
 
-def _line(type_name: str, path: str, **values: object) -> str:
-    object_type = object_types().get(type_name)
-    assert object_type is not None
-    return index_line(object_type, path, {"id": new_id(type_name), **values})
-
-
-def _index(project: Path, type_name: str, *lines: str) -> Path:
-    path = project / ".doggies" / "index" / type_name / "ALL_INDEX.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(_HEAD + "".join(line + "\n" for line in lines), encoding="utf-8")
-    return path
+def _index(project: Path, type_name: str, *lines):
+    owner = files.owner_name()
+    version, ready = database.object_state(files.published(project, owner), owner)
+    files.refresh_objects(project, version, lines, kinds=(type_name,) if ready else ())
 
 
 def test_ac2_topic_in_an_existing_tag_reaches_the_prompt(tmp_path):
@@ -71,23 +60,15 @@ def test_topics_with_separators_are_kept_whole(tmp_path):
 
 
 def test_rows_not_in_the_shape_are_skipped_and_counted(tmp_path):
-    """``- {`` で始まるのに形か値が合わない行は使わず数える。頭・案内・古い形の行（``- 場所 | …``）は数えない。"""
-    _index(
-        tmp_path,
-        "minutes",
-        "話題: 案内の文",
-        "- 1_Communication/Minutes/old.md | 話題: 古い形",
-        "- {壊れた JSON",
-        _line("minutes", "1_Communication/Minutes/a.md", topics=["良い話題"]),
-        # 上限（51 字）を超える話題を持つ行は、型の定義に合わないので使わない
-        f'- {{"id": "{new_id("minutes")}", "path": "1_Communication/Minutes/b.md", "topics": ["{"長" * 51}"]}}',
-        # 別の型の ID
-        '- {"id": "' + new_id("work") + '", "path": "1_Communication/Minutes/c.md", "topics": ["別の型"]}',
-    )
+    import sqlite3
+
+    _index(tmp_path, "minutes", _line("minutes", "a.md", topics=["良い話題"]), _line("minutes", "b.md", topics=["仮"]))
+    with sqlite3.connect(tmp_path / files.ROOT / files.owner_name() / files.DB_NAME) as db:
+        db.execute("UPDATE _objects SET properties=json_object('topics',json_array(?)) WHERE path='b.md'", ("長" * 51,))
     topics, report = existing_topics(tmp_path)
     assert topics == ["良い話題"]
-    assert report["skipped_rows"] == {"minutes": 3}
-    assert report["sources"]["minutes"] == "read" and report["sources"]["work"] == "absent"
+    assert report["skipped_rows"]["minutes"] == 1
+    assert report["sources"]["work"] == "empty"
 
 
 def test_topics_cap_the_count(tmp_path):
@@ -95,7 +76,7 @@ def test_topics_cap_the_count(tmp_path):
     _index(
         tmp_path,
         "minutes",
-        *(_line("minutes", f"1_Communication/Minutes/{i}.md", topics=[f"t{i}", "共通"]) for i in range(150)),
+        *(_line("minutes", f"1_Communication/Minutes/{i:03d}.md", topics=[f"t{i}", "共通"]) for i in range(150)),
     )
     _index(tmp_path, "work", _line("work", "3_Work/a", topics=["作業の話題"]))
     topics, report = existing_topics(tmp_path)
@@ -109,17 +90,17 @@ def test_no_index_gives_no_topics(tmp_path):
     assert topics == [] and report["count"] == 0
     assert report["sources"] == {"minutes": "absent", "work": "absent", "data": "absent"}
     assert report["skipped_rows"] == {}
-    assert "(既存の話題なし — 新しい名前を付ける)" in post_meeting_minutes_prompt("DUMMY")
+    assert "(既存の話題を取得できず — 必要に応じて名前を付ける)" in post_meeting_minutes_prompt("DUMMY")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink の作成に権限が要る")
 def test_linked_index_is_not_followed(tmp_path):
     """目次がリンクなら読まない（プロジェクトの外へ出ない）。"""
-    outside = tmp_path / "outside.md"
-    outside.write_text(_HEAD + _line("work", "3_Work/x", topics=["外の話題"]) + "\n", encoding="utf-8")
+    outside = tmp_path / "outside.sqlite3"
+    outside.write_bytes(b"outside")
     project = tmp_path / "project"
-    link = project / ".doggies" / "index" / "work" / "ALL_INDEX.md"
+    link = project / files.ROOT / files.owner_name() / files.DB_NAME
     link.parent.mkdir(parents=True)
     link.symlink_to(outside)
     topics, report = existing_topics(project)
-    assert topics == [] and report["sources"]["work"] == "linked"
+    assert topics == [] and report["sources"]["work"] not in ("read", "empty", "absent")

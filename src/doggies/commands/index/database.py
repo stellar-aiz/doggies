@@ -414,6 +414,20 @@ def published_digest(image: bytes | None, owner: str) -> str | None:
         return object_digest(iter(db.execute("SELECT * FROM _objects ORDER BY id")))
 
 
+@contextmanager
+def object_reader(image: bytes | None, owner: str, observed: str | None) -> Iterator[sql.Connection]:
+    """固定の検索用。確認できた巡回と異なる版は空結果にしない。"""
+    if image is None:
+        raise Refused("absent")
+    with _connection(image, owner, check=False) as (db, _, _schema):
+        db.execute("PRAGMA query_only=ON")
+        if not _has_objects(db):
+            raise Refused("missing_table")
+        if observed and observed != object_digest(iter(db.execute("SELECT * FROM _objects ORDER BY id"))):
+            raise Refused("unconfirmed_source")
+        yield db
+
+
 def object_places(image: bytes, owner: str, ids: set[str]) -> dict[str, str] | None:
     """実際に重複した ID だけを主キーで照合する。旧版は履歴なし。"""
     with _connection(image, owner, check=True) as (db, _, _schema):

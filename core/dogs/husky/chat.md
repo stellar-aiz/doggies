@@ -51,7 +51,7 @@ requires:
 3. TAG.md 優先。全出典を index cite 表 version パス 位置 で原本照合。採用額は --book パス --cell シート!セル の amount のみ。使用明記なしは未確認
 4. 欠落・破損・上限・失敗・不適合・単位違い・版違い・矛盾は目次や原本へ。断定せず範囲・鮮度・双方の相対パス・版名（sha256 不要）・位置・提案/承認/実施の時点と理由を示す
 
-- 目次は `.doggies/index/data/ALL_INDEX.md`・`.doggies/index/minutes/ALL_INDEX.md`・`.doggies/index/work/ALL_INDEX.md`・`.doggies/index/routine/ALL_INDEX.md`。全文を読まない。Grep で当たった行と前後のみ。外れたら語を変える
+- 本人の全件目録を `"${DOGGIES_BIN:-doggies}" index query "SELECT id,path FROM _objects WHERE type='data' AND (instr(path,'売上') OR instr(properties,'売上')) ORDER BY path LIMIT 20"` で絞る。種別・語を替え、ID は id で照合。全文を読まない。未作成・破損・未同期（unconfirmed_source）や0件なら不存在と断定せず、TAG.md と原本を確認し、必要なら同期・再整備を案内する。対象は data・minutes・work・routine。
 
 ## 作業の置き場と版
 

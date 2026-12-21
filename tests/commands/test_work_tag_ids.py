@@ -10,7 +10,7 @@ import pytest
 from click.testing import CliRunner
 
 from doggies.cli import cli
-from doggies.domain.common.index import index_line, index_path
+from doggies.commands.index import files
 from doggies.domain.common.object_types import bundled_object_types, check_object
 from doggies.domain.common.tags import read_tag
 
@@ -191,10 +191,11 @@ def test_find_reads_the_work_index_rows_by_the_shared_reader(project):
     types = bundled_object_types()
     work = types.get("work")
     assert work is not None
-    index = project / index_path(work)
-    index.parent.mkdir(parents=True)
-    row = index_line(work, "3_Work/2026-11/定例集計", {"id": "work_01m9cgx2a5ewv9ms7rcc2p2p6g", "routine": routine})
-    index.write_text(f"# 作業の目次\n\n{row}\n", encoding="utf-8")
+    files.refresh_objects(
+        project,
+        "missing",
+        [("work", "3_Work/2026-11/定例集計", {"id": "work_01m9cgx2a5ewv9ms7rcc2p2p6g", "routine": routine})],
+    )
     run = CliRunner().invoke(cli, ["work", "find", "routine", "--", "weekly"])
     assert [c["path"] for c in json.loads(run.output)["candidates"]] == ["3_Work/2026-11/定例集計"]
 

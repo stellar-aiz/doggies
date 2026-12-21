@@ -761,3 +761,33 @@ def test_claim_changes_only_writer_and_version(project, objects, monkeypatch):
     assert rows("select maintenance_sha256 from _meta") == previous
     assert guide.read_bytes() == b"pending"
     assert contents() == before
+
+
+def test_catalog_readers(project, objects, monkeypatch):
+    from doggies.commands.doberman.context_mcp import DobermanTools
+    from doggies.commands.index import freshness
+    from doggies.commands.shepherd.prompt_context import existing_topics
+
+    def search():
+        return DobermanTools(Path.cwd()).call("object_find", {"kind": "work", "query": "予算"})
+
+    assert search()["reason"] == "absent"
+    v = files.refresh_objects(Path.cwd(), "missing", [])
+    assert search() == {"ok": True, "candidates": [], "truncated": False}
+    files.refresh_objects(Path.cwd(), v, objects)
+    for kind, path, values in objects:
+        assert rows(f"SELECT id,path FROM _objects WHERE type='{kind}' AND instr(path,'{path}') LIMIT 20") == [
+            [values["id"], path]
+        ]
+    assert rows("SELECT json_extract(properties,'$.routine') FROM _objects WHERE type='work'") == [
+        [objects[-1][2]["id"]]
+    ]
+    assert search()["candidates"] == [{"id": objects[1][2]["id"], "path": objects[1][1]}]
+    assert existing_topics(Path.cwd())[0] == ["予算"]
+    monkeypatch.setattr(freshness, "load", lambda _: {"ready": True, "object_digest": "old", "files": {}})
+    assert search()["reason"] == "unconfirmed_source"
+    assert existing_topics(Path.cwd())[1]["sources"]["work"] == "unconfirmed_source"
+    assert invoke("query", "SELECT path FROM _objects")["object_status"] == "unconfirmed_source"
+    project.write_bytes(b"broken")
+    assert not search()["ok"]
+    assert existing_topics(Path.cwd())[1]["sources"]["work"] not in ("empty", "read", "absent")

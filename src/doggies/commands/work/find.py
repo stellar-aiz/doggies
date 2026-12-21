@@ -5,13 +5,13 @@ from __future__ import annotations
 import re
 from pathlib import Path, PurePosixPath
 
-from doggies.commands import pinned_files
+import json
+from doggies.commands.index import shared
 from doggies.commands.doberman import records
 from doggies.commands.work.folders import is_work_folder, read_tag, seed
-from doggies.commands.session_lock import SessionLockError, pinned_directory
+from doggies.commands.session_lock import SessionLockError
 from doggies.commands.work.tag import TAG_NAME, read, routine_id
-from doggies.domain.common.index import INDEX_NAME, index_path, index_rows
-from doggies.domain.common.object_types import bundled_object_types
+from doggies.domain.common.object_types import bundled_object_types, check_object
 from doggies.paths import is_link
 
 KINDS = ("name", "routine", "text")
@@ -19,20 +19,20 @@ _DATE_PREFIX = re.compile(r"^\d{8}_(?:\d{4}_)?")
 
 
 def _index_rows(project: Path) -> dict[str, dict]:
-    """作業の目次 ``.doggies/index/work/ALL_INDEX.md`` の行（場所 → タグの値）。読み方は共有の ``index_rows``。
-
-    目次は手掛かり（下の階層へ降りる・言葉とルーチンの照合）にだけ使い、場所はタグの値の正本ではない。
-    """
+    """本人の目録の作業だけを照合する。パスを直接開かず、実在するフォルダを別途確認する。"""
     types = bundled_object_types()
-    work = types.get("work")
-    assert work is not None
+    rows = {}
     try:
-        with pinned_directory(project, Path(index_path(work)).parent) as (parent, fd):
-            raw = pinned_files.read_optional(parent, fd, INDEX_NAME)
-    except (OSError, records.JournalError, SessionLockError):
+        with shared.object_reader(project) as db:
+            for key, place, raw in db.execute("SELECT id,path,properties FROM _objects WHERE type='work'"):
+                values = json.loads(raw)
+                if isinstance(values, dict) and isinstance(place, str) and place.startswith("3_Work/"):
+                    values["id"] = key
+                    if not check_object(types, "work", values):
+                        rows[place] = values
+    except shared.READ_ERRORS:
         return {}
-    rows, _skipped = index_rows((raw or b"").decode("utf-8", errors="replace"), types, "work")
-    return {place: values for place, values in rows if place.startswith("3_Work/")}
+    return rows
 
 
 def find_work_candidates(project: Path, kind: str, query: str) -> list[dict[str, str | None]]:

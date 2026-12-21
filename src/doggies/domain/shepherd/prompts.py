@@ -46,7 +46,7 @@ def pre_meeting_repair_prompt(invalid_response: str) -> str:
 
 _CHARTER_ABSENT_MARKER = "(背景資料なし — トランスクリプトのみで作成)"
 _MINUTES_ABSENT_MARKER = "(既存議事録なし — スキルのデフォルト規則で命名する)"
-_TOPICS_ABSENT_MARKER = "(既存の話題なし — 新しい名前を付ける)"
+_TOPICS_ABSENT_MARKER = "(既存の話題を取得できず — 必要に応じて名前を付ける)"
 
 
 def _topic_limits() -> dict[str, int | None]:

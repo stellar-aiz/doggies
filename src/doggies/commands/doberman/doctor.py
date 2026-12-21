@@ -244,6 +244,7 @@ _TOOL_NOT_FOUND = re.compile(r"Error: No such tool available: ([^\s<]+)")
 
 # ``turn_error_result.result`` / ``turn_process_error.errors`` は本文や任意の文字列になりうるので写さない。
 _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool]] = {
+    "object_find": (("target", "reason"), ("count",), (), False),
     "object_catalog": (("outcome", "reason"), ("listed",), (), False),
     "object_history": (("reason",), ("count",), (), False),
     "index_candidates": (("outcome", "reason"), ("conversations", "excluded", "days"), (), False),
@@ -513,7 +514,6 @@ _VOCABULARY.update(doctor_data.VOCABULARY)  # データのタグと目次（doct
 #   （new は新しいタグ、fill は空のキーの書き足し）、ID、確認台帳の引き継ぎ（ledger）。失敗の理由は tag_refused
 #   （共有の write_tag が書かなかった。detail は理由の名前）・verify_mismatch（読み直すと型に合わない・ID が違う）・
 #   invalid_output（LLM の応答が形に合わない。detail は規則の名前）・tag_changed・write_failed など
-# - {頭}_tag_id_reissued: 同じ ID が 2 か所にあり、前回の目次（書き換える前の ALL_INDEX.md）と同じ場所の側を元として、
 #   ほかの場所（file）に新しい ID を付け直した（old_id → new_id。共有の replace_id）。_reissue_failed は理由の名前
 # - {頭}_tag_id_duplicate: 同じ ID が 2 か所以上にあり、元を決められない（前回の目次に無い・前回も重なっていた・
 #   どれも動いた。ルーチンは常にこれ）。どれも書き換えず、目次には両方載る
