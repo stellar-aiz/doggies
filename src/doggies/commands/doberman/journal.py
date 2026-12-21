@@ -12,14 +12,15 @@ from datetime import datetime
 from pathlib import Path
 
 from doggies.commands.conversation_history import (
-    HISTORY_NAME,
     HistoryError,
+    history_keys,
+    history_name,
     history_reldir,
     read_record,
     read_turns,
 )
 from doggies.commands.doberman import event_handlers, records
-from doggies.commands.session_lock import pinned_directory, SessionLockError
+from doggies.commands.session_lock import SessionLockError
 from doggies.services.runlog import RunLog
 
 HISTORY_RELDIR = history_reldir("doberman")
@@ -27,14 +28,6 @@ HISTORY_RELDIR = history_reldir("doberman")
 
 # 題名の無い会話の一覧での表示名（Husky と同じ語。#180）。
 UNTITLED_CHAT = "無題の会話"
-
-
-def _history_names(project: Path) -> list[str]:
-    try:
-        with pinned_directory(project, HISTORY_RELDIR) as (directory, _fd):
-            return sorted(path.name for path in directory.glob("sk1-*.jsonl") if HISTORY_NAME.fullmatch(path.name))
-    except FileNotFoundError:
-        return []
 
 
 def list_chats(project: Path) -> dict:
@@ -46,13 +39,12 @@ def list_chats(project: Path) -> dict:
     conversations = []
     invalid = []
     # stellar:debt(perf) 一覧のたびに全会話の履歴を全文読む（索引なし、#384）。upgrade: 行数と先頭・末尾だけ読む
-    for name in _history_names(project):
-        key = name.removesuffix(".jsonl")
+    for key in history_keys(project, "doberman"):
         try:
             turns = read_turns(project, "doberman", key)[0]
         except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
             reason = exc.reason if isinstance(exc, HistoryError) else type(exc).__name__
-            invalid.append({"file": name, "reason": reason})
+            invalid.append({"file": history_name(key), "reason": reason})
             continue
         if not turns:
             continue

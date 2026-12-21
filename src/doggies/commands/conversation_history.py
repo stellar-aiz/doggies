@@ -183,6 +183,16 @@ def check_history_name(name: str) -> None:
         raise JournalError("invalid_filename")
 
 
+def history_keys(project: Path, dog: str) -> list[str]:
+    """履歴がある会話の鍵（名前順）。履歴の置き場が無ければ空。名前の形が違うファイルは数えない。"""
+    try:
+        with pinned_directory(project, history_reldir(dog)) as (directory, dir_fd):
+            names = os.listdir(directory if os.name == "nt" else dir_fd)
+    except FileNotFoundError:
+        return []
+    return sorted(name.removesuffix(".jsonl") for name in names if HISTORY_NAME.fullmatch(name))
+
+
 def append_turn(project: Path, dog: str, key: str, row: dict) -> None:
     """会話 ``key`` の履歴の末尾に 1 ターンを 1 行で足す。前の行は読み書きしない（末尾の改行だけを確かめる）。"""
     name = history_name(key)

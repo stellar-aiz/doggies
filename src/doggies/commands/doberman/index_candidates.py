@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import sqlite3
 from collections.abc import Callable
@@ -20,10 +19,10 @@ from jsonschema import Draft202012Validator
 from doggies.commands import pinned_files
 from doggies.commands import approval
 from doggies.commands.conversation_folders import RESEARCH_DOG
-from doggies.commands.conversation_history import HISTORY_NAME, history_reldir, read_turns
+from doggies.commands.conversation_history import history_keys, read_turns
 from doggies.commands.doberman import context_proposals, index_proposal, records
 from doggies.commands.index import database, files
-from doggies.commands.session_lock import SessionLockError, acquire_index_lock, pinned_directory
+from doggies.commands.session_lock import SessionLockError, acquire_index_lock
 from doggies.domain.doberman.personal_index import CANDIDATE_SCHEMA, Invalid, text
 from doggies.services.runlog import RunLog
 
@@ -104,17 +103,13 @@ def _turn(entry: dict, key: str, now: datetime) -> dict | None:
 def _history(project: Path, now: datetime) -> tuple[list[dict], int]:
     """Husky の会話の履歴（1 会話 1 JSONL、Issue #384）から、最近の依頼を集める。読めない履歴は飛ばす。"""
     turns, total = [], 0
-    try:
-        with pinned_directory(project, history_reldir(RESEARCH_DOG)) as (folder, fd):
-            for name in sorted(n for n in os.listdir(folder if os.name == "nt" else fd) if HISTORY_NAME.fullmatch(n)):
-                try:
-                    rows = read_turns(project, RESEARCH_DOG, name.removesuffix(".jsonl"))[0]
-                except (OSError, ValueError, records.JournalError, SessionLockError):
-                    continue
-                total += len(rows)
-                turns += [row for entry in rows if (row := _turn(entry, name.removesuffix(".jsonl"), now))]
-    except FileNotFoundError:
-        return [], 0
+    for key in history_keys(project, RESEARCH_DOG):
+        try:
+            rows = read_turns(project, RESEARCH_DOG, key)[0]
+        except (OSError, ValueError, records.JournalError, SessionLockError):
+            continue
+        total += len(rows)
+        turns += [row for entry in rows if (row := _turn(entry, key, now))]
     turns.sort(key=lambda row: row["at"], reverse=True)
     # 1件の長い会話で他の用途が埋もれないよう、各会話の最新の依頼を優先する。
     first, rest = {}, []
