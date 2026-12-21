@@ -121,7 +121,7 @@ function IndexPage({ projectDir, target, number, move }: { projectDir: string; t
         <strong>{item.path}</strong>
         <div className="text-muted-foreground">{item.id}</div>
         {Object.entries(item.fields).map(([key, value]) =>
-          <div key={key}><span className="text-muted-foreground">{key}　</span>{value}</div>
+          <div key={key}><span className="mr-2 text-muted-foreground">{key}</span>{value}</div>
         )}
       </li>)}
     </ol>
