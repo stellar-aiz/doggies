@@ -65,10 +65,9 @@ const REASON_LABELS: Record<string, string> = {
   path_not_allowed: "削除してよい場所ではないため",
   conversation_busy: "その会話を使っているため",
   conversation_lock_unavailable: "会話のロックを確かめられなかったため",
-  conversation_record_missing: "会話の記録が見つからなくなったため",
-  conversation_record_unreadable: "会話の記録を読めなかったため",
-  conversation_deleting: "会話を削除している途中のため",
-  last_used_unknown: "最後に使った日時が分からないため",
+  conversation_missing: "会話が見つからなくなったため",
+  history_unreadable: "会話の履歴を読めなかったため",
+  chat_record_unreadable: "会話の記録を読めなかったため",
   session_tmp_unavailable: "会話用フォルダの置き場を確かめられなかったため",
   // OS が削除を拒んだ理由（同期フォルダでは、同期中やほかのアプリの使用中に出る）。
   access_denied: "アクセスが拒否されたため（同期中、またはほかのアプリで使用中の可能性があります）",

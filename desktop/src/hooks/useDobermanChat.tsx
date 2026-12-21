@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect } from 'react'
 import { translate as uiT } from '@/lib/i18n'
-import type { DobermanConversation, DobermanHistory, DobermanKeyContextSize, DobermanSavedTurn, DobermanPatrolRun, DobermanWaiting } from '@/lib/doberman'
+import type { DobermanKeyContextSize, DobermanPatrolRun, DobermanWaiting } from '@/lib/doberman'
+import type { SavedChat, SavedTurn } from '@/lib/chat-journal'
 import type { DobermanJob } from '@/lib/doberman-jobs'
 /**
  * 案件の 1 回の整備（`patrol --auto`・`--all`、#3489）。本体（フォルダの整備と、議事録で確定した内容の自動反映、Issue #312）だけでなく、裏で起動した整理の
@@ -62,15 +63,15 @@ export type DobermanChatContextType = {
   errors: Record<string, string>
   /** 処理中（送信準備・再開・削除）の会話 key → projectDir。job が現れる前の会話も一覧に残すのに使う（#3384）。 */
   pending: Record<string, string>
-  histories: Record<string, { loading: boolean; data?: DobermanHistory; error?: string }>
+  histories: Record<string, { loading: boolean; data?: SavedChat[]; error?: string }>
   /**
    * 一覧の 1 行に対応する保存済みの本文（#183）。fresh は、読んだときの一覧の行（ターン数と最後のターン）が今の行と同じか。
    * complete は、最後に読めた本文がこの会話のターンを欠けなく含むか。読み直し中は前回の本文と complete を残す。
    * 画面は直接使わず `useSavedTurns` を通す。
    */
-  savedTurnsOf: (projectDir: string, conversation: DobermanConversation) => DobermanSavedTurnsEntry | undefined
+  savedTurnsOf: (projectDir: string, conversation: SavedChat) => DobermanSavedTurnsEntry | undefined
   /** 一覧の 1 行の本文を読む。`useSavedTurns` が呼ぶ。 */
-  loadSavedTurns: (projectDir: string, conversation: DobermanConversation) => void
+  loadSavedTurns: (projectDir: string, conversation: SavedChat) => void
   /**
    * 案件ごとの基本文脈の字数（#224）。整備欄の読み取りと開いたときの判定のうち、後に始まった方の値（#237。古い応答は
    * 採らない）。
@@ -120,7 +121,7 @@ export type DobermanChatContextType = {
   lastPatrols: Record<string, DobermanLastPatrol>
 }
 /** 保存済みの本文の 1 件（#183）。 */
-export type DobermanSavedTurnsEntry = { fresh: boolean; loading: boolean; turns?: DobermanSavedTurn[]; complete: boolean; error?: string }
+export type DobermanSavedTurnsEntry = { fresh: boolean; loading: boolean; turns?: SavedTurn[]; complete: boolean; error?: string }
 /** 本文が今の一覧の行に欠けなく揃ったか。画面の表示（useSavedTurns）と送信直前の確認（#188）で共有する。 */
 export const savedBodyReady = (entry: DobermanSavedTurnsEntry | undefined) => !!entry?.turns && entry.fresh && entry.complete && !entry.loading
 
@@ -139,7 +140,7 @@ export function useDobermanChat() {
  * 送らせない（前回の本文は表示用に残す）。incomplete は読めた本文に欠けがあることで、画面は警告と再試行を出す。
  * conversation が無い（保存前の会話）ときは読まず、ready は true。
  */
-export function useSavedTurns(projectDir: string | undefined, conversation: DobermanConversation | undefined) {
+export function useSavedTurns(projectDir: string | undefined, conversation: SavedChat | undefined) {
   const { savedTurnsOf, loadSavedTurns } = useDobermanChat()
   const entry = projectDir && conversation ? savedTurnsOf(projectDir, conversation) : undefined
   const loading = !!entry?.loading

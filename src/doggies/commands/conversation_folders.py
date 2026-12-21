@@ -2,16 +2,15 @@
 
 会話のたびに、檻は会話ごとの一時フォルダ（会話用フォルダ、``confinement.conversation_session_tmp``）を使い、
 次のターンのために残す。会話の終わりを doggies は知らないので、片付ける側（容量の整理）は「そのプロジェクトに
-記録が残っている会話」から会話用フォルダを引く。フォルダ名からプロジェクトを逆算しない。
+発言の履歴が残っている会話」から会話用フォルダを引く。フォルダ名からプロジェクトを逆算しない。
 
 犬の名前を持たない ``commands/`` 直下に置くのは、片付ける犬がほかの犬の置き場を名前で知らないため（#3336）。
-種別ごとの事実（記録・履歴の置き場、識別子の接頭辞）はデータで持ち、
+種別ごとの事実（識別子の接頭辞）はデータで持ち、
 犬のコードは import しない。識別子は、両犬の会話を始める側と消す側もここの ``conversation_id`` で組む（Issue #388）。
 一致は ``tests/commands/test_conversation_folders.py`` の契約テストで固定する。
 
-- 最後に使った日時: その会話の履歴（1 会話 1 JSONL、Issue #384）の各行の ``at`` のうち最も新しいもの。記録には
-  日時を書かない（Issue #412）。フォルダ・ファイルの更新日時は使わない（同期後はあてにならない）。発言が無い・
-  読めなければ ``None``（片付けない）
+- 最後に使った日時: 片付ける側は、会話一覧と同じ 1 行（``saved_conversations.summary``）の最後の発言の日時で
+  数える（Issue #412）。ここでは会話を読まない。フォルダ・ファイルの更新日時は使わない（同期後はあてにならない）
 - パスの形: 識別子に入るプロジェクトのパスは、会話を始めた経路で形が違う（Windows の desktop は拡張長の形）。
   同じ会話でも形ごとに会話用フォルダが別になるので、片付ける側は ``project_forms`` の全部の形で引く
 - 消すと、Provider が覚えている会話の続き（再開データ）も消える。発言履歴は残り、続けるにはその会話から
@@ -21,16 +20,9 @@
 from __future__ import annotations
 
 import os
-import stat
-from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-from doggies.commands import session_lock
-from doggies.commands.conversation_history import history_reldir, read_record, read_turns, record_reldir
-from doggies.commands.pinned_files import JournalError
-from doggies.paths import long_path
 from doggies.services import confinement
 
 # 識別子に入るプロジェクトのパスの形（``project_forms``）。
@@ -40,49 +32,22 @@ _EXTENDED = "\\\\?\\"
 _EXTENDED_UNC = "\\\\?\\UNC\\"
 
 
-@dataclass(frozen=True)
-class _Kind:
-    records: Path
-    history: Path  # 会話ごとの ``{key}.jsonl``（1 ターン 1 行）
-    prefix: str
-
-
-# ``prefix`` は会話用フォルダを引く識別子の一部。変えると既存の会話の再開状態を見失うので、
+# 会話の種別ごとの、会話用フォルダを引く識別子の接頭辞。変えると既存の会話の再開状態を見失うので、
 # `husky-session`・`doberman-session` のまま残す（#3461）。
 # 種別の名前は ``session_lock`` の会話の種別と同じ。会話を持つ犬を足したら 1 行足す。
-_KINDS: dict[str, _Kind] = {
-    "husky": _Kind(
-        records=record_reldir("husky"),
-        history=history_reldir("husky"),
-        prefix="husky-session",
-    ),
-    "doberman": _Kind(
-        records=record_reldir("doberman"),
-        history=history_reldir("doberman"),
-        prefix="doberman-session",
-    ),
-}
+_PREFIXES = {"husky": "husky-session", "doberman": "doberman-session"}
 
 # 案件の反復調査を判定する依頼の記録（会話ごとの履歴）を持つ会話の種別。参照側は犬の名前や配置を持たない。
 RESEARCH_DOG = "husky"
 
 
-@dataclass(frozen=True)
-class Conversation:
-    kind: str
-    key: str
-    record: str  # 記録のプロジェクトからの相対パス（POSIX）
-    last_used: datetime | None  # 現地時刻（タイムゾーンなし）
-    state: str | None  # 片付けてはいけない状態の理由名（``conversation_deleting`` など）。無ければ ``None``
-
-
 def kinds() -> tuple[str, ...]:
-    return tuple(_KINDS)
+    return tuple(_PREFIXES)
 
 
 def conversation_id(kind: str, project: Path, key: str) -> str:
     """会話用フォルダを引く識別子。``project`` は ``Path.resolve()`` 済みのもの（会話を始める側と同じ）。"""
-    return f"{_KINDS[kind].prefix}::{project}::{key}"
+    return f"{_PREFIXES[kind]}::{project}::{key}"
 
 
 def project_forms(project: Path) -> dict[str, Path]:
@@ -124,81 +89,3 @@ def folders_parent() -> Path | None:
         return None
     probe.rmdir()
     return probe.parent
-
-
-# ---------------------------------------------------------------------------
-# 記録を読む
-# ---------------------------------------------------------------------------
-
-
-def _read(project: Path, relative: Path, name: str) -> bytes | None:
-    """プロジェクトの中のファイルを読む。無ければ ``None``。リンクはたどらず ``ValueError``。"""
-    with session_lock.pinned_directory(project, relative) as (folder, _fd):
-        path = folder / name
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            return None
-        if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise ValueError("linked_entry")
-        with open(long_path(path), "rb") as stream:
-            return stream.read()
-
-
-def _names(project: Path, relative: Path, pattern: str) -> list[str]:
-    try:
-        with session_lock.pinned_directory(project, relative) as (folder, _fd):
-            return sorted(path.name for path in folder.glob(pattern))
-    except FileNotFoundError:
-        return []
-
-
-def _local(value: datetime) -> datetime:
-    return value.astimezone().replace(tzinfo=None) if value.tzinfo is not None else value
-
-
-def _iso(value: object) -> datetime | None:
-    try:
-        return _local(datetime.fromisoformat(value)) if isinstance(value, str) else None
-    except ValueError:
-        return None
-
-
-def _turn_times(project: Path, name: str, key: str) -> list[datetime]:
-    """その会話の履歴の各行の ``at``。読めない履歴は数えない（最後に使った日時が古く見えることはない）。"""
-    try:
-        rows = read_turns(project, name, key)[0]
-    except (OSError, ValueError, RuntimeError):
-        return []
-    return [at for row in rows if (at := _iso(row["at"])) is not None]
-
-
-def _conversation(project: Path, name: str, kind: _Kind, key: str) -> Conversation:
-    record = (kind.records / f"{key}.json").as_posix()
-    try:
-        value = read_record(project, name, key)
-    except (OSError, ValueError, UnicodeError, JournalError, session_lock.SessionLockError):
-        value = None
-    if value is None:
-        return Conversation(name, key, record, None, "conversation_record_unreadable")
-    state = "conversation_deleting" if value.get("deleting") else None
-    return Conversation(name, key, record, max(_turn_times(project, name, key), default=None), state)
-
-
-def list_conversations(project: Path) -> list[Conversation]:
-    """そのプロジェクトに記録が残っている会話（全種別）。記録の名前が会話の鍵の形でないものは数えない。"""
-    found = []
-    for name, kind in _KINDS.items():
-        for filename in _names(project, kind.records, "sk1-*.json"):
-            key = filename[: -len(".json")]
-            if session_lock.SESSION_KEY_RE.fullmatch(key):
-                found.append(_conversation(project, name, kind, key))
-    return found
-
-
-def read_conversation(project: Path, kind: str, key: str) -> Conversation | None:
-    """1 つの会話を読み直す。記録が無ければ ``None``。"""
-    spec = _KINDS[kind]
-    if _read(project, spec.records, f"{key}.json") is None:
-        return None
-    return _conversation(project, kind, spec, key)

@@ -1701,10 +1701,10 @@ def doberman_context_proposal(dir: str, status: bool) -> None:
 @click.argument("dir", default=".")
 @click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
 def doberman_list_chats(dir: str, json_output: bool) -> None:
-    """List saved Doberman conversations without running an LLM (#2633)."""
-    from doggies.commands.doberman.journal import run_list_chats
+    """List Doberman chats that have saved turns, newest update first, without running an LLM (Issue #412)."""
+    from doggies.commands.saved_conversations import run_list_chats
 
-    run_list_chats(dir, json_output=json_output)
+    run_list_chats(dir, "doberman", json_output=json_output)
 
 
 @doberman.command("chat-turns", cls=WireErrorCommand)
@@ -1716,9 +1716,9 @@ def doberman_chat_turns(dir: str, chat_key: str, json_output: bool) -> None:
 
     desktop は一覧（``list-chats``）を先に出し、会話を選んだときだけこの経路で本文を読む。
     """
-    from doggies.commands.doberman.journal import run_chat_turns
+    from doggies.commands.saved_conversations import run_chat_turns
 
-    run_chat_turns(dir, chat_key=chat_key, json_output=json_output)
+    run_chat_turns(dir, "doberman", chat_key=chat_key, json_output=json_output)
 
 
 @doberman.command("delete-chat", cls=WireErrorCommand)
@@ -1726,7 +1726,7 @@ def doberman_chat_turns(dir: str, chat_key: str, json_output: bool) -> None:
 @click.option("--chat-key", "chat_key", required=True)
 @click.option("--json", "json_output", is_flag=True)
 def doberman_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
-    """Delete a closed Doberman conversation, preserving business files and logs."""
+    """Delete one closed Doberman chat and its conversation folder, preserving business files and logs (Issue #412)."""
     from doggies.commands.doberman.conversations import run_delete
 
     run_delete(dir, chat_key, json_output=json_output)
@@ -2237,10 +2237,10 @@ def husky_chat(
 @click.option("--chat-key", "chat_key", required=True)
 @click.option("--json", "json_output", is_flag=True)
 def husky_delete_chat(dir: str, chat_key: str, json_output: bool) -> None:
-    """Delete exactly one canonical Husky chat through its durable receipt."""
-    from doggies.commands.husky.chat_delete import run_delete_chat
+    """Delete one Husky chat and its conversation folder. A running chat is refused (Issue #412)."""
+    from doggies.commands.saved_conversations import run_delete_chat
 
-    run_delete_chat(dir, chat_key=chat_key, json_output=json_output)
+    run_delete_chat(dir, "husky", chat_key=chat_key, json_output=json_output)
 
 
 @husky.command("fork-chat", cls=WireErrorCommand)
@@ -2254,13 +2254,13 @@ def husky_fork_chat(dir: str, source: str, chat_key: str | None, backend_name: s
 
     開くのは husky chat --chat-key <新しい鍵>。最初の依頼にだけ、コピーした発言を添える。
     """
-    from doggies.commands.husky.chat_delete import run_fork_chat
+    from doggies.commands.husky.chat_fork import run_fork_chat
 
     resolved_backend = _resolve_backend(backend_name, dir, stages=("husky-chat",))
     run_fork_chat(dir, source=source, chat_key=chat_key, backend_name=resolved_backend, json_output=json_output)
 
 
-@husky.command("list-chats")
+@husky.command("list-chats", cls=WireErrorCommand)
 @click.argument("dir", default=".")
 @click.option(
     "--json",
@@ -2270,13 +2270,13 @@ def husky_fork_chat(dir: str, source: str, chat_key: str | None, backend_name: s
     help="Emit a single chats_listed JSON Lines envelope on stdout instead of a human list.",
 )
 def husky_list_chats(dir: str, json_output: bool) -> None:
-    """List past chats from each chat's history file (#1954, Issue #384).
+    """List chats that have saved turns, newest update first (Issue #412).
 
     desktop がプロジェクトを開いた時に読み、過去のチャットをスレッド一覧へ復元する経路。
     """
-    from doggies.commands.husky.journal import run_list_chats
+    from doggies.commands.saved_conversations import run_list_chats
 
-    run_list_chats(dir, json_output=json_output)
+    run_list_chats(dir, "husky", json_output=json_output)
 
 
 @husky.command("chat-turns", cls=WireErrorCommand)

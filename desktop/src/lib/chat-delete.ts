@@ -1,10 +1,12 @@
 import { UiError } from "@/lib/ui-message"
-// Husky deletion resolves only after one matching terminal and clean close.
+// 会話の削除（両犬で共通の `{dog} delete-chat`、Issue #412）。一致する終端 1 つときれいな終了の後にだけ解決する。
+// 実行中の会話は CLI が断る（error）。
 import { spawnDoggies } from './doggies'
 import { appendAppLog } from './app-log'
+import type { ChatDog } from './chat-journal'
 
-export function deleteHuskyChat(options: {
-  repoRoot: string; projectDir: string; chatKey: string
+export function deleteChat(options: {
+  repoRoot: string; projectDir: string; dog: ChatDog; chatKey: string
 }): Promise<void> {
   return new Promise((resolve, reject) => {
     let terminals = 0
@@ -13,14 +15,14 @@ export function deleteHuskyChat(options: {
     const fail = (kind: string) => {
       if (failed) return
       failed = true
-      void appendAppLog(`husky delete-chat invocation=${invocation} phase=terminal reason=${kind}`).catch(() => {})
+      void appendAppLog(`${options.dog} delete-chat invocation=${invocation} phase=terminal reason=${kind}`).catch(() => {})
       reject(new UiError('会話を削除できませんでした。もう一度お試しください。'))
     }
     if (!options.chatKey.trim()) { fail('missing-key'); return }
     spawnDoggies({
       secretCapabilities: [],
       repoRoot: options.repoRoot,
-      args: ['husky', 'delete-chat', '--chat-key', options.chatKey, '--json', '--', options.projectDir],
+      args: [options.dog, 'delete-chat', '--chat-key', options.chatKey, '--json', '--', options.projectDir],
       onEvent: (event) => {
         if (event.event === 'chat_deleted') {
           terminals++

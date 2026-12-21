@@ -1,7 +1,7 @@
 """Doberman 履歴 UI 用の隔離 project A/B を作る（#2633）。
 
 履歴は 1 会話 1 JSONL（Issue #384）。題名つき・無題・会話記録（再開情報）の欠けた会話と、改行済みの壊れた行を
-持つ会話（一覧から外れる）を A に、別の会話を 1 つ B に置く（#180）。
+持つ会話（一覧に error つきで出る、Issue #412）を A に、別の会話を 1 つ B に置く（#180）。
 
 #183 の年月まとめ用に、provision した日を基準に当月・先月・前年・月越しの会話と、先々月に始まって返事待ちの
 整理の提案を置く project（months）と、性能比較用の 300 会話・3,000 ターンの project（large）を足す。
@@ -21,12 +21,14 @@ from doggies.commands.doberman import context_proposals
 from doggies.commands.conversation_history import (
     append_turn,
     history_name,
+    history_reldir,
     read_record,
     read_turns,
     write_record,
 )
-from doggies.commands.doberman.journal import HISTORY_RELDIR
 from doggies.paths import user_config_dir
+
+HISTORY_RELDIR = history_reldir("doberman")
 
 
 def _saved(project: Path, key: str, run_id: str) -> bool:

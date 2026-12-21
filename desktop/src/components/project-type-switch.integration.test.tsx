@@ -53,7 +53,7 @@ vi.mock("@/lib/connectors", async (importOriginal) => ({
 }))
 
 // ペイン側の外部 I/O は本テストの関心外。
-vi.mock("@/lib/chat-journal", () => ({ loadHuskyChats: vi.fn().mockResolvedValue([]) }))
+vi.mock("@/lib/chat-journal", () => ({ loadChats: vi.fn().mockResolvedValue([]) }))
 vi.mock("@/lib/project-files", () => ({
   readProjectFile: vi.fn(),
   listMinutes: vi.fn().mockResolvedValue([]),

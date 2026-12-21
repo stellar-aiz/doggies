@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-// Issue #173: 会話一覧は本文なしで先に出し、開始の年月でまとめる。本文は会話を選んだときだけ取得する。
+// Issue #173: 会話一覧は本文なしで先に出し、最後の発言の年月でまとめる（Issue #412）。本文は会話を選んだときだけ取得する。
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { PaneLayoutProvider } from "@/hooks/pane-layout-provider"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { AiAgentPanel as RawPanel } from "./ai-agent-panel"
-import type { JournalChat, JournalTurn } from "@/lib/chat-journal"
+import type { SavedChat, SavedTurn } from "@/lib/chat-journal"
 
 const io = vi.hoisted(() => ({
   list: vi.fn(), turns: vi.fn(), remove: vi.fn(), project: { path: "/proj/a", name: "A" },
@@ -23,8 +23,9 @@ vi.mock("@/components/markdown-text", () => ({ MarkdownText: ({ children }: { ch
 vi.mock("@/lib/app-log", () => ({ recordAppDiagnostic: vi.fn(), appendAppLog: () => Promise.resolve() }))
 vi.mock("@/lib/binds", () => ({ listBinds: () => Promise.resolve({ pending: [] }), approveBind: vi.fn() }))
 vi.mock("@/lib/project-files", () => ({ readProjectFile: vi.fn(), listMinutes: () => Promise.resolve([]), writeProjectFile: vi.fn() }))
-vi.mock("@/lib/chat-journal", () => ({ loadHuskyChats: io.list, loadHuskyChatTurns: io.turns }))
-vi.mock("@/lib/chat-delete", () => ({ deleteHuskyChat: io.remove }))
+// io.turns は本文だけを返し、欠けの無い結果として包む。
+vi.mock("@/lib/chat-journal", () => ({ loadChats: io.list, loadChatTurns: async (o: unknown) => ({ turns: await io.turns(o), complete: true }) }))
+vi.mock("@/lib/chat-delete", () => ({ deleteChat: io.remove }))
 vi.mock("@/lib/husky-jobs", () => ({
   startHuskyChat: vi.fn(), sendHuskyPrompt: vi.fn(), stopHuskyTurn: vi.fn(), closeHuskyChat: vi.fn(),
   waitHuskyClosed: vi.fn(), listHuskyJobs: async () => [],
@@ -38,19 +39,20 @@ const month = now.getMonth() + 1
 // 当月・当年の別の月（1 月なら前年 12 月になるので、その場合は年の見出しの下に入る）・前年。
 const pastMonth = month === 1 ? { year: year - 1, month: 12 } : { year, month: month - 1 }
 const at = (y: number, m: number, day = 1) => `${y}-${pad(m)}-${pad(day)}T09:00:00`
-const row = (chat_key: string, title: string, started_at: string, turn_count = 1): JournalChat =>
-  ({ chat_key, title, started_at, turn_count, backend: null, error: null })
-const turn = (key: string, text: string): JournalTurn => ({ run_id: `tk1-${key}`, at: "x", outcome: "completed", prompt: text, reply: `${key}の回答` })
+const row = (chat_key: string, title: string, updated_at: string): SavedChat =>
+  ({ chat_key, title, updated_at, last_run_id: `tk1-${chat_key}`, backend: null, error: null })
+const turn = (key: string, text: string): SavedTurn => ({ run_id: `tk1-${key}`, at: "x", outcome: "completed", prompt: text, reply: `${key}の回答` })
 
 beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
 beforeEach(() => {
   io.project = { path: "/proj/a", name: "A" }
+  // CLI は最後の発言の新しい順で返す（Issue #412）。
   io.list.mockResolvedValue([
-    row("sk1-prev", "前年の会話", at(year - 1, 6)),
-    row("sk1-past", "先月の会話", at(pastMonth.year, pastMonth.month, 28)),
-    row("sk1-now", "今月の会話", at(year, month, 2)),
     row("sk1-now2", "今月の別の会話", at(year, month, 3)),
-  ].reverse())
+    row("sk1-now", "今月の会話", at(year, month, 2)),
+    row("sk1-past", "先月の会話", at(pastMonth.year, pastMonth.month, 28)),
+    row("sk1-prev", "前年の会話", at(year - 1, 6)),
+  ])
   io.turns.mockImplementation(async ({ chatKey }: { chatKey: string }) => [turn(chatKey, `${chatKey}の質問`)])
   io.remove.mockResolvedValue(undefined)
 })
@@ -84,7 +86,7 @@ describe("Issue #173 会話一覧の年月まとめ", () => {
     expect(io.turns).not.toHaveBeenCalled()
   })
 
-  it("AC-2: 月をまたいだ会話は開始月に 1 度だけ出る", async () => {
+  it("AC-2: 月をまたいだ会話は最後の発言の月に 1 度だけ出る", async () => {
     io.list.mockResolvedValue([row("sk1-cross", "月越しの会話", at(year, month, 1))])
     await open("月越しの会話")
     expect(screen.getAllByRole("button", { name: "月越しの会話" })).toHaveLength(1)
@@ -106,7 +108,7 @@ describe("Issue #173 本文の取得", () => {
   })
 
   it("AC-3: 読み込み中は入力欄を出さず、連続して選んでも別の会話の本文が混ざらない", async () => {
-    const pending = new Map<string, (turns: JournalTurn[]) => void>()
+    const pending = new Map<string, (turns: SavedTurn[]) => void>()
     io.turns.mockImplementation(({ chatKey }: { chatKey: string }) => new Promise((resolve) => pending.set(chatKey, resolve)))
     const { user } = await open()
     await user.click(screen.getByRole("button", { name: "今月の会話" }))
@@ -124,7 +126,7 @@ describe("Issue #173 本文の取得", () => {
   })
 
   it("AC-3: 案件を切り替えても前の案件の本文が混ざらない", async () => {
-    let finish!: (turns: JournalTurn[]) => void
+    let finish!: (turns: SavedTurn[]) => void
     io.turns.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
     const { user, rerender } = await open()
     await user.click(screen.getByRole("button", { name: "今月の会話" }))
@@ -151,7 +153,7 @@ describe("Issue #173 本文の取得", () => {
   })
 
   it("AC-4: 本文の取得中に削除した会話は、遅れて届いた本文で復活しない", async () => {
-    let finish!: (turns: JournalTurn[]) => void
+    let finish!: (turns: SavedTurn[]) => void
     io.turns.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
     const { user } = await open()
     await user.click(screen.getByRole("button", { name: "今月の会話" }))

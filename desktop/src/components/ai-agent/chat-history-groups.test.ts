@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest"
-import { groupByStartMonth, monthKey } from "@/components/ai-agent/chat-history-groups"
+import { groupByMonth, monthKey } from "@/components/ai-agent/chat-history-groups"
 
 const now = new Date(2026, 11, 13)
-const group = (rows: [string, string][]) => groupByStartMonth(rows, ([, at]) => at, now)
+const group = (rows: [string, string][]) => groupByMonth(rows, ([, at]) => at, now)
 
-describe("groupByStartMonth（#173）", () => {
+describe("groupByMonth（#173）", () => {
   it("当年は月ごと、前年以前は年の下に月ごと、日付の無い会話は日付不明にまとめ、新しい順に並べる", () => {
     const groups = group([
       ["dec-2", "2026-12-10T09:00:00"],

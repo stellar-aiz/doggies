@@ -8,7 +8,7 @@ import userEvent from "@testing-library/user-event"
 import { PaneLayoutProvider } from "@/hooks/pane-layout-provider"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { AiAgentPanel as RawPanel } from "./ai-agent-panel"
-import type { JournalChat, JournalTurn } from "@/lib/chat-journal"
+import type { SavedChat, SavedTurn } from "@/lib/chat-journal"
 import type { HuskyJobSnapshot } from "@/lib/husky-jobs"
 
 const io = vi.hoisted(() => ({
@@ -27,8 +27,8 @@ vi.mock("@/components/markdown-text", () => ({ MarkdownText: ({ children }: { ch
 vi.mock("@/lib/app-log", () => ({ recordAppDiagnostic: vi.fn(), appendAppLog: () => Promise.resolve() }))
 vi.mock("@/lib/binds", () => ({ listBinds: () => Promise.resolve({ pending: [] }), approveBind: vi.fn() }))
 vi.mock("@/lib/project-files", () => ({ readProjectFile: vi.fn(), listMinutes: () => Promise.resolve([]), writeProjectFile: vi.fn() }))
-vi.mock("@/lib/chat-journal", () => ({ loadHuskyChats: io.list, loadHuskyChatTurns: io.turns }))
-vi.mock("@/lib/chat-delete", () => ({ deleteHuskyChat: vi.fn() }))
+vi.mock("@/lib/chat-journal", () => ({ loadChats: io.list, loadChatTurns: async (o: unknown) => ({ turns: await io.turns(o), complete: true }) }))
+vi.mock("@/lib/chat-delete", () => ({ deleteChat: vi.fn() }))
 vi.mock("@/lib/chat-fork", () => ({ forkChat: io.fork }))
 vi.mock("@/lib/husky-jobs", () => ({
   startHuskyChat: io.start, sendHuskyPrompt: io.send, stopHuskyTurn: vi.fn(), closeHuskyChat: vi.fn(),
@@ -37,9 +37,9 @@ vi.mock("@/lib/husky-jobs", () => ({
 
 const Panel = () => <PaneLayoutProvider><WorkspaceFocusProvider><RawPanel /></WorkspaceFocusProvider></PaneLayoutProvider>
 const today = new Date().toISOString().slice(0, 19)
-const row = (chat_key: string, title: string): JournalChat =>
-  ({ chat_key, title, started_at: today, turn_count: 1, backend: "codex", error: null, resumable: true })
-const turn = (key: string): JournalTurn => ({ run_id: `tk1-${key}`, at: "x", outcome: "completed", prompt: `${key}の質問`, reply: `${key}の回答` })
+const row = (chat_key: string, title: string): SavedChat =>
+  ({ chat_key, title, updated_at: today, last_run_id: `tk1-${chat_key}`, backend: "codex", error: null })
+const turn = (key: string): SavedTurn => ({ run_id: `tk1-${key}`, at: "x", outcome: "completed", prompt: `${key}の質問`, reply: `${key}の回答` })
 
 beforeAll(() => { Element.prototype.scrollIntoView = vi.fn() })
 beforeEach(() => {
@@ -119,7 +119,7 @@ it("確定すると新しい会話を 1 つ作って開き、送れなかった�
   io.fork.mockResolvedValue("sk1-new")
   const user = await openChat("別PCの会話")
   await user.click(await sendRefused(user))
-  io.list.mockResolvedValue([row("sk1-other", "別PCの会話"), row("sk1-mine", "自分の会話"), row("sk1-new", "別PCの会話")])
+  io.list.mockResolvedValue([row("sk1-new", "別PCの会話"), row("sk1-other", "別PCの会話"), row("sk1-mine", "自分の会話")])
   await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "新しく始める" }))
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   expect(io.fork).toHaveBeenCalledTimes(1)

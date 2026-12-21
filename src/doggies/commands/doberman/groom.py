@@ -22,15 +22,16 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
 2. ``sessions/{ts}/transcription/`` — 議事録ができている
 3. ``sessions/{ts}/audio.*`` — 議事録ができていて、会議の日時から 30 日以上経ち、``transcript.txt`` が空でない
 4. ``logs/{dog}/{run}/`` — 実行から 30 日以上経ち、その犬の新しい 20 件に入らない（今回の実行自身は数えない）
-5. 会話用フォルダ — そのプロジェクトに記録が残っている会話のうち、最後に使ってから 30 日以上経ったものの
+5. 会話用フォルダ — そのプロジェクトに発言の履歴が残っている会話のうち、最後に使ってから 30 日以上経ったものの
    会話用フォルダ（#3364）。id は ``r5:{種別}:{会話の鍵}:{パスの形}``、``path`` はフォルダの名前だけ。
    識別子に入るプロジェクトのパスは起動した経路で形が違う（desktop は拡張長の形）ので、1 つの会話に形ごとの
    フォルダがありうる。候補はフォルダごと（``conversation_folders.project_forms``）
 
 対象はプロジェクトの中だけで、プロジェクトの外（一時フォルダを含む）は扱わない。例外は規則 5 の会話用フォルダで、
-プロジェクトの会話の記録から識別子を組み立てて引いたもの（``commands/conversation_folders``）に限る。フォルダ名から
-プロジェクトを逆算しないので、記録の無いフォルダ・ほかのプロジェクトの会話のフォルダは候補にならない。
-「最後に使った日時」は会話の記録とターンの日時で数え、日時が取れない会話は候補にしない。消しても会話は続けられる
+プロジェクトの会話の履歴から識別子を組み立てて引いたもの（``commands/conversation_folders``）に限る。フォルダ名から
+プロジェクトを逆算しないので、履歴の無いフォルダ・ほかのプロジェクトの会話のフォルダは候補にならない。
+会話は会話一覧と同じ 1 行（``saved_conversations.summary``）で読み、「最後に使った日時」は最後の発言の日時で数える。
+履歴や記録が読めない会話は、その理由名で候補から外す（Issue #412）。消しても会話は続けられる
 （次に開くと発言履歴から作り直す。Issue #371）。
 走査で会話用フォルダを引くと無ければ作られるので、引く前に無かったフォルダは空のまま消し、候補にしない。
 
@@ -93,7 +94,8 @@ from pathlib import Path
 import click
 from rich.console import Console
 
-from doggies.commands import conversation_folders, session_lock
+from doggies.commands import conversation_folders, saved_conversations, session_lock
+from doggies.commands.conversation_history import history_keys, history_name, history_reldir
 from doggies.commands.doberman import event_handlers
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files
 from doggies.commands.session_lock import pinned_directory
@@ -149,7 +151,7 @@ _TEXT = {
     ),
 }
 # 規則 5 で外したもののうち、数が多いので種別ごとの件数で残すもの（理由名 → 件数の項目）。
-_COUNTED = {"too_recent": "kept_recent", "last_used_unknown": "last_used_unknown"}
+_COUNTED = {"too_recent": "kept_recent"}
 _REASON_NAME = re.compile(r"[a-z]+(?:_[a-z]+)*\Z")
 #: 走査の単位と、その単位が調べる規則（#3607）。会議フォルダは 1 回たどって規則 1〜3 を調べる。並びが結果の順になる。
 _UNITS: tuple[tuple[str, tuple[int, ...]], ...] = (("sessions", (1, 2, 3)), ("logs", (4,)), ("conversations", (5,)))
@@ -516,15 +518,19 @@ def _scan_logs(project: Path, now: datetime, log: _Recorder) -> tuple[list[dict]
     return candidates, excluded
 
 
-def _conversation_state(conversation: conversation_folders.Conversation | None, now: datetime) -> str | None:
-    """会話が規則 5 の候補になれるか（記録・日時の条件だけ）。なれなければ理由名。"""
-    if conversation is None:
-        return "conversation_record_missing"
-    if conversation.state is not None:
-        return conversation.state
-    if conversation.last_used is None:
-        return "last_used_unknown"
-    return "too_recent" if now - conversation.last_used < MIN_AGE else None
+def _last_used(chat: dict) -> datetime:
+    """最後に使った日時。会話一覧と同じ最後の発言の日時を、``now`` と比べられる現地時刻（タイムゾーンなし）にする。"""
+    at = datetime.fromisoformat(chat["updated_at"])
+    return at.astimezone().replace(tzinfo=None) if at.tzinfo is not None else at
+
+
+def _conversation_state(chat: dict | None, now: datetime) -> str | None:
+    """会話一覧と同じ 1 行の会話が規則 5 の候補になれるか。なれなければ理由名（読めなければ一覧と同じ理由名）。"""
+    if chat is None:
+        return "conversation_missing"
+    if chat["error"] is not None:
+        return chat["error"]
+    return "too_recent" if now - _last_used(chat) < MIN_AGE else None
 
 
 def _folders_before() -> tuple[Path, set[str]] | str:
@@ -553,31 +559,28 @@ def _conversation_ident(kind: str, key: str, form: str) -> str:
     return f"r{_CONVERSATION_RULE}:{kind}:{key}:{form}"
 
 
-def _conversation_candidate(conversation: conversation_folders.Conversation, form: str, folder: Path) -> dict:
-    assert conversation.last_used is not None
+def _conversation_candidate(kind: str, chat: dict, form: str, folder: Path) -> dict:
     return {
-        "id": _conversation_ident(conversation.kind, conversation.key, form),
+        "id": _conversation_ident(kind, chat["chat_key"], form),
         "rule": _CONVERSATION_RULE,
         "path": folder.name,
         "kind": "directory",
         "size_bytes": _size(Path(long_path(folder))),
         "reason": _REASONS[_CONVERSATION_RULE],
-        "last_used": conversation.last_used.isoformat(timespec="seconds"),
+        "last_used": _last_used(chat).isoformat(timespec="seconds"),
     }
 
 
-def _inspect_conversation(
-    project: Path, conversation: conversation_folders.Conversation, existing: set[str]
-) -> list[dict] | str:
+def _inspect_conversation(project: Path, kind: str, chat: dict, existing: set[str]) -> list[dict] | str:
     """30 日以上使っていない会話のフォルダをロックを持って調べる。パスの形ごとの候補（無ければ空）か、外した理由名。"""
-    kind, key = conversation.kind, conversation.key
+    key = chat["chat_key"]
     try:
         with session_lock.acquire_session_lock(project, key, dog=kind):
             found = []
             for form in conversation_folders.project_forms(project):
                 folder = _locate(kind, project, key, form, existing)
                 if folder is not None:
-                    found.append(_conversation_candidate(conversation, form, folder))
+                    found.append(_conversation_candidate(kind, chat, form, folder))
             return found
     except session_lock.SessionBusy:
         return "conversation_busy"
@@ -597,32 +600,34 @@ def _scan_conversations(project: Path, now: datetime, log: _Recorder) -> tuple[l
     candidates: list[dict] = []
     excluded: list[dict] = []
     folders: tuple[Path, set[str]] | str | None = None
-    counts = {
-        kind: {"conversations": 0, "kept_recent": 0, "last_used_unknown": 0, "no_folder": 0, "candidates": 0}
-        for kind in conversation_folders.kinds()
-    }
-    for conversation in conversation_folders.list_conversations(project):
-        count = counts[conversation.kind]
-        count["conversations"] += 1
-        state = _conversation_state(conversation, now)
-        if state in _COUNTED:
-            count[_COUNTED[state]] += 1
-            continue
-        found: list[dict] | str
-        if state is not None:
-            found = state
-        else:
-            # 置き場は 30 日以上使っていない会話があるときだけ引く（引くと使い捨てのフォルダを 1 つ作って消すため）。
-            folders = folders if folders is not None else _folders_before()
-            found = folders if isinstance(folders, str) else _inspect_conversation(project, conversation, folders[1])
-        if isinstance(found, str):
-            ident = f"r{_CONVERSATION_RULE}:{conversation.kind}:{conversation.key}"
-            excluded.append({"id": ident, "rule": _CONVERSATION_RULE, "path": conversation.record, "reason": found})
-        elif not found:
-            count["no_folder"] += 1
-        else:
-            count["candidates"] += len(found)
-            candidates += found
+    zero = {"conversations": 0, "kept_recent": 0, "no_folder": 0, "candidates": 0}
+    counts = {kind: dict(zero) for kind in conversation_folders.kinds()}
+    for kind, count in counts.items():
+        for key in history_keys(project, kind):
+            chat = saved_conversations.summary(project, kind, key)
+            if chat is None:
+                continue
+            count["conversations"] += 1
+            state = _conversation_state(chat, now)
+            if state in _COUNTED:
+                count[_COUNTED[state]] += 1
+                continue
+            found: list[dict] | str
+            if state is not None:
+                found = state
+            else:
+                # 置き場は 30 日以上使っていない会話があるときだけ引く（引くと使い捨てのフォルダを作って消すため）
+                folders = folders if folders is not None else _folders_before()
+                found = folders if isinstance(folders, str) else _inspect_conversation(project, kind, chat, folders[1])
+            if isinstance(found, str):
+                path = (history_reldir(kind) / history_name(key)).as_posix()
+                ident = f"r{_CONVERSATION_RULE}:{kind}:{key}"
+                excluded.append({"id": ident, "rule": _CONVERSATION_RULE, "path": path, "reason": found})
+            elif not found:
+                count["no_folder"] += 1
+            else:
+                count["candidates"] += len(found)
+                candidates += found
     for kind, count in counts.items():
         log.event_sync(
             "groom_conversations_scanned",
@@ -630,7 +635,6 @@ def _scan_conversations(project: Path, now: datetime, log: _Recorder) -> tuple[l
             dog=kind,
             conversations=count["conversations"],
             kept_recent=count["kept_recent"],
-            last_used_unknown=count["last_used_unknown"],
             no_folder=count["no_folder"],
             candidates=count["candidates"],
         )
@@ -797,7 +801,7 @@ def _apply_conversation(project: Path, entry: dict, target: tuple[str, ...], now
     path = ""
     try:
         with session_lock.acquire_session_lock(project, key, dog=kind):
-            state = _conversation_state(conversation_folders.read_conversation(project, kind, key), now)
+            state = _conversation_state(saved_conversations.summary(project, kind, key), now)
             if state is not None:
                 return "kept", {**entry, "reason": state}
             folder = _locate(kind, project, key, form, existing)

@@ -47,8 +47,9 @@ def seed(home: Path) -> Path:
         report.write_text("# 根拠の確認\n検証用の成果物です。\n")
     keys = {}
     # 「保存済み会話」は本文があり再開 ID の無い会話、「再開可能な会話」「無題の会話」は再開 ID を持つ現行形式の
-    # 会話（後者は題名なし）。閲覧と再開の分離（#174）の検証に使う。
-    labels = ("保存済み会話", "未送信の会話", "壊れた会話", "削除中の会話", "再開可能な会話", "無題の会話")
+    # 会話（後者は題名なし）。閲覧と再開の分離（#174）の検証に使う。「未送信の会話」は発言が無く一覧に出ない。
+    # 「壊れた会話」は発言があり記録が読めない会話（一覧に error つきで出る、Issue #412）。
+    labels = ("保存済み会話", "未送信の会話", "壊れた会話", "再開可能な会話", "無題の会話")
     for index, label in enumerate(labels, 268600):
         key = "sk1-" + f"{index:032x}"
         keys[label] = key
@@ -56,12 +57,12 @@ def seed(home: Path) -> Path:
         resumable = label in ("再開可能な会話", "無題の会話")
         session_id = f"00000000-0000-4000-8000-{index:012x}" if resumable else None
         # 記録と履歴を別々に確かめる（履歴の形が変わる前の env でも、会話の履歴を置き直す、Issue #384）
-        if (label == "保存済み会話" or resumable) and not _saved(project, key):
+        if label != "未送信の会話" and not _saved(project, key):
             row = {
                 "run_id": "tk1-" + f"{index:032x}",
                 "at": now(),
                 "outcome": "completed",
-                "prompt": "検証用の依頼" if label == "保存済み会話" else f"{label}の本文の先頭",
+                "prompt": f"{label}の本文の先頭" if resumable else "検証用の依頼",
                 "reply": _SAVED_REPLY,
             }
             append_turn(project, "husky", key, row)
@@ -80,9 +81,6 @@ def seed(home: Path) -> Path:
         )
         if label == "壊れた会話":
             path.write_text("{broken\n")
-        if label == "削除中の会話":
-            value = json.loads(path.read_text())
-            path.write_text(json.dumps({**value, "deleting": True}) + "\n")
     keys.update(_seed_history_months(project, datetime.now()))
     _seed_old_artifacts(project)
     registry.write_text(json.dumps(data, ensure_ascii=False) + "\n")

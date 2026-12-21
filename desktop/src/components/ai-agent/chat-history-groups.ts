@@ -1,4 +1,4 @@
-// 過去の会話を開始の年月でまとめる（#173）。当年は月ごと、前年以前は年の下に月ごと、
+// 過去の会話を最後の発言の年月でまとめる（#173、Issue #412）。当年は月ごと、前年以前は年の下に月ごと、
 // 日付の読めない会話（壊れた記録など）は「日付不明」にまとめる。並びは新しい順で、
 // 各まとまりの中は渡された順（新しい順）を保つ。画面の開閉は呼び出し側が持つ。
 
@@ -13,11 +13,11 @@ const MONTH = /^(\d{4})-(\d{2})/
 /** `YYYY-MM` のキー。開いた状態の既定（当月）を決めるのに使う。 */
 export const monthKey = (year: number, month: number) => `${year}-${String(month).padStart(2, "0")}`
 
-export function groupByStartMonth<T>(items: T[], startedAt: (item: T) => string, now: Date): HistoryGroup<T>[] {
+export function groupByMonth<T>(items: T[], dateOf: (item: T) => string, now: Date): HistoryGroup<T>[] {
   const months = new Map<string, MonthGroup<T>>()
   const unknown: T[] = []
   for (const item of items) {
-    const match = MONTH.exec(startedAt(item))
+    const match = MONTH.exec(dateOf(item))
     const year = match ? Number(match[1]) : NaN
     const month = match ? Number(match[2]) : NaN
     if (!match || month < 1 || month > 12) {

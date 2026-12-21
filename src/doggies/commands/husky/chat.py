@@ -49,6 +49,7 @@ from doggies.commands.conversation_host import ConversationHost, Turn, stdin_com
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands.tool.plugin_tool import host_relay
 from doggies.commands.husky import journal as state
+from doggies.commands.pinned_files import JournalError
 from doggies.commands.husky import stages
 
 from doggies.commands.husky.event_handlers import codex_auth_method, envelope, stream_started_envelope, write_jsonl_line
@@ -723,22 +724,18 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     record = conversation_history.read_record(abs_dir, "husky", key) or {}
                     if require_existing and not record:
                         raise ValueError("chat_record_missing")
-                    if record.get("deleting"):
-                        raise ValueError("chat_deleting")
                     # 別の端末・作成元不明・別の Provider の会話は開かずに止め、分岐を案内する（Issue #383）
                     origin = conversation_history.conversation_origin(
                         runlog, dog="husky", key=key, record=record, client=client_id, backend=backend_name
                     )
                     if record.get("backend") is not None and record["backend"] != backend_name:
                         raise ValueError("chat_backend_mismatch")
-                except (ValueError, OSError, state.JournalError) as exc:
+                except (ValueError, OSError, JournalError) as exc:
                     runlog.event_sync(
                         "error",
                         stage=STAGE,
                         kind=type(exc).__name__,
-                        reason=str(exc)
-                        if str(exc) in {"chat_record_missing", "chat_deleting"}
-                        else "chat_record_unreadable",
+                        reason=str(exc) if str(exc) == "chat_record_missing" else "chat_record_unreadable",
                     )
                     raise click.ClickException(f"会話の記録を読めません（sessions/{key}.json: {exc}）") from exc
                 if not record:

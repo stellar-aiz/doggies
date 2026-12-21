@@ -26,13 +26,13 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }))
 vi.mock("@/hooks/useListenSession", () => ({ useListenSession: () => ({ sessions: {} }) }))
 vi.mock("@/hooks/useMinutesJob", () => ({ useMinutesJob: () => ({ results: {} }) }))
 vi.mock("@/lib/app-log", () => ({ appendAppLog: async (line: string) => { mock.log.push(line) } }))
+vi.mock("@/lib/chat-journal", () => ({ loadChats: async () => [] }))
 vi.mock("@/lib/doberman", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/doberman")>(),
   runDobermanContextStatus: async ({ projectDir }: { projectDir: string }) => {
     mock.reads.push(projectDir)
     return { key_context: { files: {}, total: 0, limit: 5000, over: false, unreadable: [] }, waiting: [] }
   },
-  runDobermanListChats: async () => ({ conversations: [], invalid: [] }),
   runDobermanPatrolDue: async ({ projectDir }: { projectDir: string }) => {
     mock.dueCalls.push(projectDir)
     if (mock.dueGate) await mock.dueGate

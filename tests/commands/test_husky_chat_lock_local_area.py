@@ -23,8 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from doggies.commands import session_lock
-from doggies.commands.husky import chat_delete
+from doggies.commands import saved_conversations, session_lock
 from doggies.commands.session_lock import acquire_session_lock, SessionBusy, SessionLockError
 from doggies.services.runlog import RunLog
 from tests.commands.conftest import read_runlog_events
@@ -92,8 +91,9 @@ def test_every_husky_acquisition_path_leaves_the_project_untouched(tmp_path, loc
     project = _project(tmp_path)
     with acquire_session_lock(project, KEY, dog="husky"):
         assert _files(project) == []
-        with pytest.raises(SessionBusy):
-            chat_delete.delete_chat(project, KEY)
+        # RunLog は project の外に置く（project に何も作らないことを見る）
+        with RunLog(cwd=tmp_path, dog="husky", run_kind="delete-chat") as log, pytest.raises(SessionBusy):
+            saved_conversations.delete_chat(log, project, "husky", KEY)
     assert _files(project) == []
     identity = _identity(project)
     assert (local / LOCAL_RELDIR / identity / "husky" / f"{KEY}.lock").is_file()
