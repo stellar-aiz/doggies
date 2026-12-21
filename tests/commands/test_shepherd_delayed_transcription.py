@@ -371,15 +371,28 @@ def test_a_draft_that_ends_after_the_pc_audio_started_is_not_reused(tmp_path):
     assert texts == ["先行 0-320000", None]
 
 
+def test_drafts_with_a_dropped_pc_audio_are_reused_when_they_match(tmp_path):
+    """#413 AC-1: 開始済みの PC 音声が途中で欠けても会議中の処理は進み、照合に通る先行結果は採用する。"""
+    snapshot = make_recording(tmp_path)
+    snapshot["sources"]["remote"]["incomplete"] = True
+    manifest.update(tmp_path, sources=snapshot["sources"])
+    plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[0],), (), ())
+    run_id = "7" * 32
+    interval = delayed.next_interval(tmp_path, snapshot, plan, 0, 8)
+    assert interval is not None
+    _save_draft(tmp_path, plan, run_id, (0, *interval), snapshot["sources"], "先行")
+    manifest.update(tmp_path, delayed_transcription={"run_id": run_id, "reaped": True, "normal": True})
+    assert mix_recordings(tmp_path, snapshot["sources"]) is not None
+    texts, reasons = _checked(tmp_path, plan, [(0, interval[0])])
+    assert texts == ["先行"] and reasons == ["matched"]
+
+
 @pytest.mark.parametrize(
     ("change", "reason"),
-    [
-        ({"remote": {"started_at": 1000, "incomplete": True}}, "source_dropped"),
-        ({"desktop": {"started_at": 1000, "incomplete": False}}, "unknown_source"),
-    ],
+    [({"desktop": {"started_at": 1000, "incomplete": False}}, "unknown_source")],
 )
 def test_broken_sources_stay_rejected_with_a_named_reason(tmp_path, change, reason):
-    """#3505 AC-4/5: 途中で欠測した音源・未知の音源は従来どおり進めず採用しない。理由は名前で残る。"""
+    """#3505 AC-4/5: 未知の音源は従来どおり進めず採用しない。理由は名前で残る。"""
     snapshot = make_recording(tmp_path)
     plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[0],), (), ())
     broken = {**snapshot["sources"], **{k: {**snapshot["sources"].get(k, {}), **v} for k, v in change.items()}}
@@ -398,10 +411,10 @@ def test_broken_sources_stay_rejected_with_a_named_reason(tmp_path, change, reas
 
 
 @pytest.mark.asyncio
-async def test_waiting_on_a_dropped_source_names_the_state(tmp_path, monkeypatch):
+async def test_waiting_on_an_unknown_source_names_the_state(tmp_path, monkeypatch):
     """#3505 AC-5: 子が音源の状態で待つとき、例外の型名ではなく状態の名前を残す。"""
     snapshot = make_recording(tmp_path)
-    snapshot["sources"]["remote"]["incomplete"] = True
+    snapshot["sources"]["desktop"] = {"started_at": 1000, "incomplete": False}
     plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[0],), (), ())
     monkeypatch.setattr(delayed.file_transcription, "plan", lambda _: plan)
     stop = asyncio.Event()
@@ -420,4 +433,4 @@ async def test_waiting_on_a_dropped_source_names_the_state(tmp_path, monkeypatch
         await asyncio.wait_for(task, 5)
     events = [json.loads(line) for line in (runlog.dir / "events.jsonl").read_text().splitlines()]
     waiting = [e["payload"]["reason"] for e in events if e["event"] == "delayed_waiting"]
-    assert waiting and set(waiting) == {"source_dropped"}
+    assert waiting and set(waiting) == {"unknown_source"}
