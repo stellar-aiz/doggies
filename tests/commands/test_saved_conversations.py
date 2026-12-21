@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -27,7 +28,7 @@ def _project(tmp_path: Path) -> Path:
     return project.resolve()
 
 
-def _conversation(project: Path, dog: str, *ats: datetime, title: str | None = None, **fields: object) -> str:
+def _conversation(project: Path, dog: str, *ats: datetime, title: str | None = None, **fields: Any) -> str:
     key = f"sk1-{uuid4().hex}"
     conversation_history.write_record(project, dog, key, {**RECORD, "title": title})
     for at in ats:
