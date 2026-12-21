@@ -137,9 +137,13 @@ def read_record(project: Path, dog: str, key: str) -> dict | None:
     record = pinned_files.read_document(project, record_reldir(dog), f"{key}.json")
     if record is None:
         return None
-    if record.get("backend") not in ("claude", "codex") or any(
-        record.get(field) is not None and not isinstance(record[field], str)
-        for field in ("title", "session_id", "client_id")
+    if (
+        record.get("backend") not in ("claude", "codex")
+        or record.get("deleting") not in (None, True)
+        or any(
+            record.get(field) is not None and not isinstance(record[field], str)
+            for field in ("title", "session_id", "client_id")
+        )
     ):
         raise JournalError("invalid_chat_record")
     return record

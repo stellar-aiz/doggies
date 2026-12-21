@@ -360,7 +360,7 @@ class ConversationHost:
         if self.max_duration_seconds is not None:
             expiry = self.loop.call_later(self.max_duration_seconds, self._expire_turn, turn, started)
         outcome, text, reason = "failed", "", None
-        intent_committed = False
+        dispatched = False
         shutdown_unverified = False
         try:
             turn.control.check()
@@ -390,7 +390,7 @@ class ConversationHost:
             if sid != self.session_id and not self.save_session_id(sid):
                 self.metadata_failed = True
                 raise ValueError("metadata_unavailable")
-            intent_committed = True
+            dispatched = True
             self.session_id = sid
             turn.control.backends.add(backend)
             try:
@@ -454,7 +454,7 @@ class ConversationHost:
             if shutdown_unverified:
                 self.deadline.arm()
             # Provider が再開先を見つけられなかった依頼は処理されていない。元の会話に残さない（Issue #387）
-            outcome = "failed" if intent_committed and not conversation_history.session_lost(exc) else "not_sent"
+            outcome = "failed" if dispatched and not conversation_history.session_lost(exc) else "not_sent"
             text = turn.partial
             reason = (
                 turn.control.reason
@@ -466,7 +466,7 @@ class ConversationHost:
             self.closing = "turn_failed"
             self.failed_turn_key = turn.key
             self.last_error = exc
-            if not intent_committed:
+            if not dispatched:
                 self.log.event_sync(
                     "turn_failed",
                     stage="chat-host",

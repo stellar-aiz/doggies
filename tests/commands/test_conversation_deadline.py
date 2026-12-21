@@ -47,7 +47,7 @@ class _Host(ConversationHost):
             await self.preparation.wait()
         return turn.text
 
-    def persist_send_intent(self, turn, session_id):
+    def save_session_id(self, session_id):
         return True
 
     def settle_turn(self, turn, resume, outcome, text, reason):

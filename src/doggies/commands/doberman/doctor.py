@@ -1085,7 +1085,7 @@ def _chat_liveness(project: Path, run: Path, entries: list[dict]) -> dict:
         return {"result": "unconfirmed", "evidence": "chat_identity_unavailable"}
     try:
         # 同じ会話を後から開いた実行は RunLog から探す。会話の記録に実行の名前を残さない（Issue #412）
-        later = [e for o in run.parent.glob("*-chat*") if o.name > run.name for e in _load_events(project, o)[0] or ()]
+        later = (e for o in run.parent.glob("*-chat*") if o.name > run.name for e in _load_events(project, o)[0] or ())
         if any(e.get("event") == "chat_started" and e["payload"].get("chat_key") == key for e in later):
             return {"result": "interrupted", "evidence": "newer_chat_run"}
         with acquire_session_lock(project, key, dog="doberman"):
