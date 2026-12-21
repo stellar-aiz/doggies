@@ -232,7 +232,7 @@ class TestChild:
         project = tmp_path / "project"
         project.mkdir()
         with RunLog(cwd=project, dog="doberman", run_kind="chat") as conversation_log:
-            conversation = chat.Chat(project, {"session_key": CHAT_KEY}, conversation_log, json_output=False)
+            conversation = chat.Chat(project, CHAT_KEY, {}, conversation_log, json_output=False)
             for record in sent:
                 conversation.accept(record)
                 conversation.pending = None  # 画面は前のターンの終わりを待って次を送る（一度に 1 件。Issue #386）

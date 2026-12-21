@@ -77,10 +77,12 @@ def _omit_maintenance_text(record: dict) -> dict:
 class Chat(ConversationHost):
     """Doberman business turn: minutes, context changes, journal and title."""
 
-    def __init__(self, project: Path, record: dict, log: RunLog, *, json_output: bool, force=shutdown.unmanaged_force):
+    def __init__(
+        self, project: Path, key: str, record: dict, log: RunLog, *, json_output: bool, force=shutdown.unmanaged_force
+    ):
         super().__init__(
             dog="doberman",
-            key=record["session_key"],
+            key=key,
             log=log,
             json_output=json_output,
             session_id=record.get("session_id"),
@@ -92,8 +94,9 @@ class Chat(ConversationHost):
         self.project, self.record = project, record
         if record.get("maintenance_consulted"):
             log.disk_event_filter = _omit_maintenance_text
-        # 題名は、まだ一度も送っていない会話の最初の依頼から一度だけ決める（#180）。再開した会話では決めない。
-        self._titles_first_prompt = not record.get("sent") and record.get("title") is None
+        # 題名は、まだ一度も送っていない（記録にセッションが無い）会話の最初の依頼から一度だけ決める（#180）。
+        # 再開した会話では決めない。
+        self._titles_first_prompt = record.get("session_id") is None and record.get("title") is None
         self._before: dict = {}
         self._reviewed: list[minutes_ledger.Minutes] = []
         # 整理の会話のこのターンの役割（opening・answer、#3735）
@@ -113,15 +116,12 @@ class Chat(ConversationHost):
 
     def save(self) -> bool:
         try:
-            records.write(self.project, self.record)
+            conversation_history.write_record(self.project, "doberman", self.key, self.record)
             return True
         except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
             self.metadata_failed = True
             self.event("metadata_write_failed", reason=type(exc).__name__, can_send=False, level="error")
             return False
-
-    def has_turn(self, key: str) -> bool:
-        return key == self.record.get("last_turn_key") or super().has_turn(key)
 
     def validate_business(self, command: dict) -> str | None:
         if command.get("context_proposal", False) is not False:
@@ -155,8 +155,8 @@ class Chat(ConversationHost):
             )
         return prompt
 
-    def persist_send_intent(self, turn: Turn, session_id: str) -> bool:
-        self.record.update(session_id=session_id, sent=True, last_turn_key=turn.key)
+    def save_session_id(self, session_id: str) -> bool:
+        self.record["session_id"] = session_id
         return self.save()
 
     def after_result(self, turn: Turn, outcome: str) -> None:
@@ -290,24 +290,15 @@ async def run(
     with RunLog(cwd=project, dog="doberman", run_kind="chat") as log:
         with acquire_session_lock(project, key, dog="doberman"):
             require_current_layout(project)
-            record: dict | None = records.read(project, key)
+            record = conversation_history.read_record(project, "doberman", key)
             origin = conversation_history.conversation_origin(
                 log, dog="doberman", key=key, record=record, client=client_id, backend=backend_name
             )
             if record is None:
                 if require_existing:
                     raise ValueError("chat_record_missing")
-                # 保存される記録の項目名 ``session_key`` は変えない（#3461。過去の会話をそのまま開く）。
-                record = {
-                    "version": 1,
-                    "session_key": key,
-                    "backend": backend_name,
-                    "session_id": None,
-                    "title": None,
-                    "sent": False,
-                    **({"client_id": origin} if origin is not None else {}),
-                }
-                records.write(project, record, exclusive=True)
+                record = {"title": None, "backend": backend_name, "session_id": None, "client_id": origin}
+                conversation_history.write_record(project, "doberman", key, record, exclusive=True)
             if backend_name != record["backend"]:
                 raise ValueError("chat_backend_mismatch")
             opening = conversation_history.open_conversation(
@@ -317,9 +308,7 @@ async def run(
                 log=log,
             )
             session_id = record.get("session_id")
-            record["run_id"] = log.run_id
-            records.write(project, record)
-            chat = Chat(project, record, log, json_output=json_output, force=force)
+            chat = Chat(project, key, record, log, json_output=json_output, force=force)
             # 記録にセッションが無ければ（新しい会話・分岐した直後）、最初の依頼で新しいセッションを記録する
             chat.session_id, chat.opening = session_id, opening
             new_session_id = str(uuid4()) if not session_id and preallocates_session_id(backend_name) else None

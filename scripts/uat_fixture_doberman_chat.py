@@ -6,7 +6,8 @@ from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-from doggies.commands.doberman import context_files, context_proposals, journal, records
+from doggies.commands import conversation_history
+from doggies.commands.doberman import context_files, context_proposals, journal
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.paths import user_config_dir
 
@@ -67,16 +68,11 @@ def _seed_patrol_failure(project: Path) -> None:
 def _seed_tidy_request(project: Path) -> None:
     # 整理案が返事待ちになった案件を再現する（#317）。
     tidy = f"sk1-{'b' * 32}"
-    records.write(
+    conversation_history.write_record(
         project,
-        {
-            "version": 1,
-            "session_key": tidy,
-            "backend": "claude",
-            "session_id": None,
-            "sent": False,
-            "title": "基本文脈の整理案",
-        },
+        "doberman",
+        tidy,
+        {"title": "基本文脈の整理案", "backend": "claude", "session_id": None, "client_id": None},
     )
     journal.write_turn(
         project,
@@ -230,16 +226,11 @@ def _seed_legacy_update_request(project: Path, *, with_tidy: bool) -> None:
     path = project / context_proposals.DIRECTORY / context_proposals.NAME
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state, ensure_ascii=False) + "\n", encoding="utf-8")
-    records.write(
+    conversation_history.write_record(
         project,
-        {
-            "version": 1,
-            "session_key": key,
-            "backend": "claude",
-            "session_id": None,
-            "sent": False,
-            "title": "議事録からの更新案",
-        },
+        "doberman",
+        key,
+        {"title": "議事録からの更新案", "backend": "claude", "session_id": None, "client_id": None},
     )
     journal.write_turn(
         project,
@@ -292,17 +283,12 @@ def seed(home: Path) -> Path:
             data["projects"].append({"path": str(project), "name": f"doberman-chat-{suffix}"})
         for index in (1, 2):
             key = f"sk1-{suffix * 30}{index:02d}"
-            if not (project / records.SESSIONS_RELDIR / f"{key}.json").exists():
-                records.write(
+            if conversation_history.read_record(project, "doberman", key) is None:
+                conversation_history.write_record(
                     project,
-                    dict(
-                        version=1,
-                        session_key=key,
-                        backend="claude",
-                        session_id=None,
-                        sent=False,
-                        title=f"Empty fixture {index}",
-                    ),
+                    "doberman",
+                    key,
+                    {"title": f"Empty fixture {index}", "backend": "claude", "session_id": None, "client_id": None},
                 )
         _seed_context_corpus(project, suffix)
         if suffix == "a":

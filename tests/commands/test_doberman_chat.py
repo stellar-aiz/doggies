@@ -1,6 +1,8 @@
 """Session acceptance: ordered boundaries, durable identity, failures and isolation."""
 
 from __future__ import annotations
+
+from doggies.commands import conversation_history
 import asyncio
 import json
 import sys
@@ -104,6 +106,32 @@ async def commands(*items):
 
 
 @pytest.mark.asyncio
+async def test_record_is_not_rewritten_for_each_turn(tmp_path, monkeypatch, capsys, finished):
+    """Issue #412: 記録を書くのは作るときと最初の送信のセッションだけ。送信済みの印や依頼の鍵は書かない。"""
+    _install_fakes(monkeypatch, backend=Backend())
+    original = conversation_history.write_record
+    written: list[dict] = []
+
+    def counted(project, dog, key, record, **kwargs):
+        written.append(dict(record))
+        return original(project, dog, key, record, **kwargs)
+
+    monkeypatch.setattr(conversation_history, "write_record", counted)
+    key = sk()
+
+    async def inputs():
+        for number in range(3):
+            yield prompt(f"依頼 {number}")
+            await finished(number + 1)
+
+    await chat.run(tmp_path, key, backend_name="claude", commands=inputs())
+    untitled = [record for record in written if record["title"] is None]
+    assert [record["session_id"] for record in untitled] == [None, "provider-id"]
+    assert all(set(record) == {"title", "backend", "session_id", "client_id"} for record in written)
+    assert len(journal.turns_of(tmp_path, key)) == 3
+
+
+@pytest.mark.asyncio
 async def test_connection_reused_identity_saved_before_completion_and_resume(tmp_path, monkeypatch, capsys, finished):
     be = Backend(waiting=True)
     _install_fakes(monkeypatch, backend=be)
@@ -113,7 +141,7 @@ async def test_connection_reused_identity_saved_before_completion_and_resume(tmp
     async def inputs():
         yield first
         await be.entered.wait()
-        saved = records.read(tmp_path, key)
+        saved = conversation_history.read_record(tmp_path, "doberman", key)
         assert saved is not None
         assert saved["session_id"] == "provider-id"
         assert not journal.has_history(tmp_path, key)
@@ -251,7 +279,7 @@ async def test_first_prompt_titles_once_even_when_stopped(tmp_path, monkeypatch,
     titled = [r["payload"] for r in rows if r["event"] == "chat_titled"]
     assert [(t["turn_key"], t["title"], t["source"]) for t in titled] == [(first["turn_key"], title, source)]
     assert seen == ["最初の依頼"]
-    saved = records.read(tmp_path, key)
+    saved = conversation_history.read_record(tmp_path, "doberman", key)
     assert saved is not None and saved["title"] == title
     assert journal.list_chats(tmp_path)["conversations"][0]["title"] == title
     # RunLog には決め方だけを残し、題名は写さない（Husky と同じ。Issue #388）。
@@ -290,7 +318,7 @@ async def test_title_generation_cut_off_by_cancellation_still_saves_the_fallback
         await running
     titled = [r["payload"] for r in events(capsys) if r["event"] == "chat_titled"]
     assert [(t["title"], t["source"]) for t in titled] == [("打ち切られる依頼", "cancelled")]
-    saved = records.read(tmp_path, key)
+    saved = conversation_history.read_record(tmp_path, "doberman", key)
     assert saved is not None and saved["title"] == "打ち切られる依頼"
 
 
@@ -337,7 +365,7 @@ async def test_close_does_not_wait_for_summary_and_saves_fallback_once(
     # 外側の 5 秒の打ち切りは終了待ちの中で握りつぶされうるので、時間そのもので待っていないことを見る。
     assert not release.is_set() and elapsed < 1
     assert len(calls) <= 1
-    saved = records.read(tmp_path, key)
+    saved = conversation_history.read_record(tmp_path, "doberman", key)
     assert saved is not None and saved["title"] == "閉じる前の依頼"
 
     _install_fakes(monkeypatch, backend=Backend())
@@ -348,7 +376,7 @@ async def test_close_does_not_wait_for_summary_and_saves_fallback_once(
     # 保留していた要約を今さら返しても、中断済みのタスクは書き込まない（削除した会話が戻らない）。
     release.set()
     await asyncio.sleep(0)
-    assert records.read(tmp_path, key) is None
+    assert conversation_history.read_record(tmp_path, "doberman", key) is None
 
 
 @pytest.mark.asyncio
@@ -364,14 +392,14 @@ async def test_close_while_summarizing_does_not_announce_an_unsaved_fallback(tmp
         await asyncio.Event().wait()
 
     monkeypatch.setattr(chat_title, "generate", held)
-    original = records.write
+    original = conversation_history.write_record
 
-    def failing(project, record, **kwargs):
+    def failing(project, dog, key, record, **kwargs):
         if record.get("title") is not None:
             raise OSError("disk full")
-        return original(project, record, **kwargs)
+        return original(project, dog, key, record, **kwargs)
 
-    monkeypatch.setattr(records, "write", failing)
+    monkeypatch.setattr(conversation_history, "write_record", failing)
     key = sk()
 
     async def inputs():
@@ -381,7 +409,7 @@ async def test_close_while_summarizing_does_not_announce_an_unsaved_fallback(tmp
 
     await asyncio.wait_for(chat.run(tmp_path, key, backend_name="claude", commands=inputs()), timeout=5)
     assert not [r for r in events(capsys) if r["event"] == "chat_titled"]
-    saved = records.read(tmp_path, key)
+    saved = conversation_history.read_record(tmp_path, "doberman", key)
     assert saved is not None and saved["title"] is None
 
 
@@ -393,15 +421,12 @@ async def test_close_leaves_decided_or_old_untitled_conversations_alone(tmp_path
 
     key = sk()
     record = dict(
-        version=1,
-        session_key=key,
         backend="claude",
         session_id="provider-id",
         title=existing,
-        sent=True,
         client_id=THIS_CLIENT,
     )
-    records.write(tmp_path, record)
+    conversation_history.write_record(tmp_path, "doberman", key, record)
     _install_fakes(monkeypatch, backend=Backend())
     calls = []
 
@@ -412,7 +437,7 @@ async def test_close_leaves_decided_or_old_untitled_conversations_alone(tmp_path
     monkeypatch.setattr(chat_title, "generate", counted)
     await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("続き")), require_existing=True)
     assert not [r for r in events(capsys) if r["event"] == "chat_titled"] and not calls
-    saved = records.read(tmp_path, key)
+    saved = conversation_history.read_record(tmp_path, "doberman", key)
     assert saved is not None and saved["title"] == existing
 
 
@@ -420,22 +445,21 @@ async def test_close_leaves_decided_or_old_untitled_conversations_alone(tmp_path
 async def test_existing_untitled_conversation_is_not_titled_on_resume(tmp_path, monkeypatch, capsys):
     """#180 AC-4: 以前の無題の会話は再開しても題名を決めず、一覧では「無題の会話」と出す。"""
     key = sk()
-    records.write(
+    conversation_history.write_record(
         tmp_path,
+        "doberman",
+        key,
         dict(
-            version=1,
-            session_key=key,
             backend="claude",
             session_id="provider-id",
             title=None,
-            sent=True,
             client_id=THIS_CLIENT,
         ),
     )
     _install_fakes(monkeypatch, backend=Backend())
     await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt("続き")), require_existing=True)
     assert not [r for r in events(capsys) if r["event"] == "chat_titled"]
-    saved = records.read(tmp_path, key)
+    saved = conversation_history.read_record(tmp_path, "doberman", key)
     assert saved is not None and saved["title"] is None
     assert journal.list_chats(tmp_path)["conversations"][0]["title"] == journal.UNTITLED_CHAT
 
@@ -569,14 +593,14 @@ async def test_journal_failure_is_not_model_failure_or_retry(tmp_path, monkeypat
 async def test_metadata_failure_blocks_next_send(tmp_path, monkeypatch, capsys):
     be = Backend()
     _install_fakes(monkeypatch, backend=be)
-    original = records.write
+    original = conversation_history.write_record
 
-    def broken(project, record, **kwargs):
+    def broken(project, dog, key, record, **kwargs):
         if record.get("session_id"):
             raise OSError("disk full")
-        original(project, record, **kwargs)
+        original(project, dog, key, record, **kwargs)
 
-    monkeypatch.setattr(records, "write", broken)
+    monkeypatch.setattr(conversation_history, "write_record", broken)
     with pytest.raises(click.ClickException, match="turn_failed"):
         await chat.run(tmp_path, sk(), backend_name="claude", commands=commands(prompt(), prompt()))
     assert len(be.prompts) == 0
@@ -586,15 +610,13 @@ async def test_metadata_failure_blocks_next_send(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.asyncio
-async def test_corrupt_metadata_and_missing_provider_identity_refuse_new_conversation(tmp_path, monkeypatch):
+async def test_corrupt_metadata_refuses_new_conversation(tmp_path, monkeypatch):
     be = Backend()
     _install_fakes(monkeypatch, backend=be)
     key = sk()
-    record = dict(version=1, session_key=key, backend="claude", session_id=None, title=None, sent=True)
-    records.write(tmp_path, record)
-    with pytest.raises(records.JournalError, match="provider_identity_missing"):
-        await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt()))
-    (tmp_path / records.SESSIONS_RELDIR / f"{key}.json").write_text("{")
+    record = dict(backend="claude", session_id=None, title=None)
+    conversation_history.write_record(tmp_path, "doberman", key, record)
+    (tmp_path / conversation_history.record_reldir("doberman") / f"{key}.json").write_text("{")
     with pytest.raises(ValueError):
         await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt()))
     assert be.opened == 0
@@ -771,15 +793,14 @@ async def test_provider_record_missing_is_failure_without_new_conversation(tmp_p
     be = Backend()
     _install_fakes(monkeypatch, backend=be)
     key = sk()
-    records.write(
+    conversation_history.write_record(
         tmp_path,
+        "doberman",
+        key,
         dict(
-            version=1,
-            session_key=key,
             backend="claude",
             session_id="missing",
             title=None,
-            sent=True,
             client_id=THIS_CLIENT,
         ),
     )
@@ -790,7 +811,7 @@ async def test_provider_record_missing_is_failure_without_new_conversation(tmp_p
     monkeypatch.setattr(be, "turn", missing)
     with pytest.raises(click.ClickException):
         await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt()), require_existing=True)
-    record = records.read(tmp_path, key)
+    record = conversation_history.read_record(tmp_path, "doberman", key)
     assert record and record["session_id"] == "missing"
     # 処理されなかった依頼は未送信として返し、元の会話の履歴に残さない（Issue #387）
     stopped = next(r for r in events(capsys) if r["event"] == "turn_stopped")
@@ -879,7 +900,7 @@ async def test_sdk_compaction_keeps_identity_and_next_turn_on_same_backend(tmp_p
     assert len(compacted_rows) == 2
     assert all(r["chat_key"] == key and r["turn_key"].startswith("tk1-") for r in compacted_rows)
     assert be.opened == be.closed == 1 and len(be.prompts) == 2
-    saved = records.read(tmp_path, key)
+    saved = conversation_history.read_record(tmp_path, "doberman", key)
     assert saved is not None and saved["session_id"] == "provider-id"
 
 
@@ -887,18 +908,18 @@ def test_records_reject_symlink_and_hardlink_aliases(tmp_path):
     import os
 
     key = sk()
-    record = dict(version=1, session_key=key, backend="claude", session_id=None, title=None, sent=False)
-    records.write(tmp_path, record)
-    path = tmp_path / records.SESSIONS_RELDIR / f"{key}.json"
+    record = dict(backend="claude", session_id=None, title=None)
+    conversation_history.write_record(tmp_path, "doberman", key, record)
+    path = tmp_path / conversation_history.record_reldir("doberman") / f"{key}.json"
     sibling = tmp_path / "alias.json"
     os.link(path, sibling)
     with pytest.raises(records.JournalError, match="unsafe_file_entry"):
-        records.read(tmp_path, key)
+        conversation_history.read_record(tmp_path, "doberman", key)
     sibling.unlink()
     path.unlink()
     make_symlink(path, sibling)
     with pytest.raises(OSError):
-        records.write(tmp_path, record)
+        conversation_history.write_record(tmp_path, "doberman", key, record)
 
 
 def test_old_history_view_only_and_new_history_requires_metadata(tmp_path):
@@ -909,9 +930,11 @@ def test_old_history_view_only_and_new_history_requires_metadata(tmp_path):
     journal.write_turn(tmp_path, "tk1-" + uuid4().hex, fields, "partial")
     rows = journal.list_chats(tmp_path)["conversations"]
     assert not rows[0]["resumable"] and rows[0]["resume_reason"] == "chat_record_missing"
-    records.write(
+    conversation_history.write_record(
         tmp_path,
-        dict(version=1, session_key=key, backend="claude", session_id="provider", title="saved title", sent=True),
+        "doberman",
+        key,
+        dict(backend="claude", session_id="provider", title="saved title"),
     )
     assert journal.list_chats(tmp_path)["conversations"][0]["resumable"]
     assert journal.list_chats(tmp_path)["conversations"][0]["title"] == "saved title"
@@ -1035,7 +1058,7 @@ def test_closed_chat_process_exits_zero_without_fatal(tmp_path, keep_stdin_open)
     run = next((project / ".doggies/logs/doberman").glob("*-chat"))
     summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     assert summary["status"] == "completed" and summary["ended_reason"] == "closed"
-    assert records.read(project, key) is not None
+    assert conversation_history.read_record(project, "doberman", key) is not None
     # 鍵のファイルは設計上残る（``session_lock``）。解放されていれば、同じ鍵をすぐに取り直せる。
     with acquire_session_lock(project, key, dog="doberman"):
         pass

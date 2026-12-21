@@ -52,11 +52,7 @@ from doggies.commands.husky import journal as state
 from doggies.commands.husky import stages
 
 from doggies.commands.husky.event_handlers import codex_auth_method, envelope, stream_started_envelope, write_jsonl_line
-from doggies.commands.husky.journal import (
-    read_chat_record,
-    write_chat_record,
-    write_turn_best_effort,
-)
+from doggies.commands.husky.journal import write_turn_best_effort
 from doggies.commands.husky.preflight import (
     auth_preflight,
     bind_preflight,
@@ -519,13 +515,16 @@ class _Chat(ConversationHost):
 
     def write_record(self, session_id: str | None = None) -> OSError | None:
         try:
-            write_chat_record(
+            conversation_history.write_record(
                 self.abs_dir,
-                chat_key=self.key,
-                session_id=session_id or self.session_id,
-                title=self.title,
-                backend=self.ctx.backend_name,
-                client_id=self.origin_client,
+                "husky",
+                self.key,
+                {
+                    "title": self.title,
+                    "backend": self.ctx.backend_name,
+                    "session_id": session_id or self.session_id,
+                    "client_id": self.origin_client,
+                },
             )
         except OSError as exc:
             _warn(f"chat record write failed: {exc}")
@@ -548,13 +547,12 @@ class _Chat(ConversationHost):
             opened_dirs=self.ctx.extra_dirs(),
         )
 
-    def persist_send_intent(self, turn: Turn, session_id: str) -> bool:
-        if self.session_id is None:
-            if (exc := self.write_record(session_id)) is not None:
-                raise ChatRecordError(
-                    f"会話の記録を書けません（sessions/{self.key}.json: {exc}）",
-                    reason="chat_record_write_failed",
-                ) from exc
+    def save_session_id(self, session_id: str) -> bool:
+        if (exc := self.write_record(session_id)) is not None:
+            raise ChatRecordError(
+                f"会話の記録を書けません（sessions/{self.key}.json: {exc}）",
+                reason="chat_record_write_failed",
+            ) from exc
         return True
 
     def settle_turn(
@@ -772,7 +770,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                 raise click.ClickException(_PATH_TOO_LONG_MESSAGE)
             with acquire_session_lock(abs_dir, key, dog="husky"):
                 try:
-                    record = read_chat_record(abs_dir, key) or {}
+                    record = conversation_history.read_record(abs_dir, "husky", key) or {}
                     if require_existing and not record:
                         raise ValueError("chat_record_missing")
                     if record.get("deleting"):
@@ -795,8 +793,12 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     raise click.ClickException(f"会話の記録を読めません（sessions/{key}.json: {exc}）") from exc
                 if not record:
                     try:
-                        write_chat_record(
-                            abs_dir, chat_key=key, session_id=None, title=None, backend=backend_name, client_id=origin
+                        conversation_history.write_record(
+                            abs_dir,
+                            "husky",
+                            key,
+                            {"title": None, "backend": backend_name, "session_id": None, "client_id": origin},
+                            exclusive=True,
                         )
                     except OSError as exc:
                         runlog.event_sync(

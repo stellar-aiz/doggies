@@ -18,7 +18,7 @@ from uat_fixture_paths import fixture_home
 from datetime import datetime, timedelta
 
 from doggies.commands.doberman import context_proposals
-from doggies.commands.doberman import records as chat_records
+from doggies.commands.conversation_history import read_record, write_record
 from doggies.commands.doberman.journal import HISTORY_RELDIR, history_name, turns_of, write_turn
 from doggies.paths import user_config_dir
 
@@ -51,9 +51,9 @@ def _seed_current(project: Path) -> dict[str, tuple[str, str | None, str]]:
                 },
                 f"{name} の回答",
             )
-        if name != "record_missing" and chat_records.read(project, key) is None:
-            record = {"version": 1, "session_key": key, "backend": "claude", "session_id": f"fixture-{name}"}
-            chat_records.write(project, record | {"title": title, "sent": True})
+        if name != "record_missing" and read_record(project, "doberman", key) is None:
+            record = {"title": title, "backend": "claude", "session_id": f"fixture-{name}", "client_id": None}
+            write_record(project, "doberman", key, record)
     return current
 
 
@@ -80,9 +80,9 @@ def _save(project: Path, key: str, run_id: str, at: datetime, prompt: str, reply
         fields: dict[str, object] = {"at": at.isoformat(timespec="seconds"), "author": "alice", "prompt": prompt}
         fields["session_key"] = key
         write_turn(project, run_id, fields | {"session_id": f"fixture-{key[-6:]}", "outcome": "completed"}, reply)
-    if title and chat_records.read(project, key) is None:
-        record = {"version": 1, "session_key": key, "backend": "claude", "session_id": f"fixture-{key[-6:]}"}
-        chat_records.write(project, record | {"title": title, "sent": True})
+    if title and read_record(project, "doberman", key) is None:
+        record = {"title": title, "backend": "claude", "session_id": f"fixture-{key[-6:]}", "client_id": None}
+        write_record(project, "doberman", key, record)
 
 
 def _month_start(today: datetime, back: int) -> datetime:
@@ -106,8 +106,8 @@ def _seed_waiting_tidy(project: Path, at: datetime) -> str:
     (context / "stakeholders.md").write_text("# 関係者\n- 窓口: 架空の担当者\n", encoding="utf-8")
     key = context_proposals.plan(project)["tidy_start"]["chat_key"]
     context_proposals.tidy_turn(project, key)
-    record = {"version": 1, "session_key": key, "backend": "claude", "session_id": None, "sent": False}
-    chat_records.write(project, record | {"title": "基本文脈の整理案"})
+    record = {"title": "基本文脈の整理案", "backend": "claude", "session_id": None, "client_id": None}
+    write_record(project, "doberman", key, record)
     fields: dict[str, object] = {"at": at.isoformat(timespec="seconds"), "author": "fixture"}
     fields |= {"prompt": context_proposals.TIDY_PROMPT, "session_key": key, "outcome": "completed"}
     # 発言の鍵は Issue #312 より前の版が置いた更新案の発言（tk1-888…）と分ける。古い home に重ねても作れる

@@ -5,7 +5,7 @@ metadata last, so partial failures can be retried. Business files, minutes ledge
 RunLog and persistent lock entries are never deletion targets.
 
 分岐（Issue #383）の入口 :func:`run_fork` も、削除と同じく会話を開く経路の外の操作としてここに置く。
-手順は両犬で共通の ``conversation_history.fork`` が持ち、ここは Doberman の記録と履歴の読み書きを渡す。
+手順と記録の読み書きは両犬で共通の ``conversation_history.fork`` が持ち、ここは Doberman の履歴の読み書きを渡す。
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import click
 
 from doggies.commands import pinned_files
 from doggies.commands import conversation_history
-from doggies.commands.doberman import context_proposals, event_handlers, journal, records
+from doggies.commands.doberman import context_proposals, event_handlers, journal
 from doggies.commands.session_lock import acquire_session_lock, pinned_directory, validate_session_key
 from doggies.services.runlog import RunLog
 
@@ -39,7 +39,7 @@ def delete(project: Path, key: str) -> None:
     with acquire_session_lock(project, key, dog="doberman"):
         # 履歴は会話ごとの 1 ファイル（Issue #384）。読めない・途中で切れた履歴でも消せるよう、中身は読まない。
         _unlink(project, journal.HISTORY_RELDIR, journal.history_name(key), check=journal.check_history_name)
-        _unlink(project, records.SESSIONS_RELDIR, f"{key}.json")
+        _unlink(project, conversation_history.record_reldir("doberman"), f"{key}.json")
         context_proposals.forget_chat(project, key)
 
 
@@ -76,23 +76,11 @@ def run_fork(dir: str, source: str, chat_key: str | None, *, backend_name: str, 
                 dog="doberman",
                 key=key,
                 source=source,
-                read_record=records.read,
+                backend=backend_name,
+                client=client,
                 has_history=journal.has_history,
                 history=journal.history,
                 copy_turns=journal.copy_turns,
-                create=lambda record: records.write(
-                    project,
-                    {
-                        "version": 1,
-                        "session_key": key,
-                        "backend": backend_name,
-                        "session_id": None,
-                        "title": record.get("title"),
-                        "sent": False,
-                        **({"client_id": client} if client is not None else {}),
-                    },
-                    exclusive=True,
-                ),
             )
         except (click.ClickException, OSError, ValueError, RuntimeError) as exc:
             if not isinstance(exc, click.ClickException):  # 分岐の手順の中の失敗は ``chat_fork_refused`` が残す

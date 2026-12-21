@@ -165,10 +165,6 @@ class ConversationHost:
         if event in ("context_compacted", "context_usage"):
             self.emit(event, {**payload, "chat_key": self.key, "turn_key": turn.key})
 
-    def has_turn(self, key: str) -> bool:
-        """A key saved by a prior process: the conversation's turns when it was opened (Issue #384)."""
-        return key in self.opening.turn_keys
-
     def new_turn_key(self) -> str:
         """A key for a prompt sent without one (#3424). A caller-supplied key is used as is."""
         return f"tk1-{uuid4().hex}"
@@ -183,7 +179,9 @@ class ConversationHost:
             reason = "chat_closing"
         elif not isinstance(key, str) or not TURN_KEY.fullmatch(key):
             reason = "invalid_turn_key"
-        elif key in self.seen or self.has_turn(key):
+        # この実行で受けた依頼か、開いた時点で履歴に保存済みの依頼（Issue #384）。送ったが保存する前に止まった依頼は
+        # 再起動後に拒めない（Issue #412。そのための記録は書かない）
+        elif key in self.seen or key in self.opening.turn_keys:
             reason = "duplicate_turn"
         elif self.pending is not None or self.active is not None:
             reason = "turn_in_progress"
@@ -299,7 +297,8 @@ class ConversationHost:
     async def prepare_turn(self, turn: Turn, resume: str | None) -> str | LocalReply:
         raise NotImplementedError
 
-    def persist_send_intent(self, turn: Turn, session_id: str) -> bool:
+    def save_session_id(self, session_id: str) -> bool:
+        """最初の送信の前に、セッションを会話の記録へ 1 度だけ保存し、保存できたかを返す（記録は犬が持つ）。"""
         raise NotImplementedError
 
     def settle_turn(
@@ -387,7 +386,8 @@ class ConversationHost:
             sid = self.session_id or self.announced_session_id
             if not sid:
                 raise ValueError("provider_identity_missing")
-            if not self.persist_send_intent(turn, sid):
+            # 記録に無いセッションだけを保存する。ターンごとには書かない（Issue #412）
+            if sid != self.session_id and not self.save_session_id(sid):
                 self.metadata_failed = True
                 raise ValueError("metadata_unavailable")
             intent_committed = True

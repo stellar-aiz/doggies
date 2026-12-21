@@ -7,12 +7,15 @@ import pytest
 from click.testing import CliRunner
 
 from doggies.cli import cli
+from doggies.commands import conversation_history
 from doggies.commands.husky import chat_delete, journal
 
 
 def _chat(project, *, title=None, prompts=("question",), at=datetime(2026, 12, 1, 9, 0)):
     key = journal.new_chat_key()
-    journal.write_chat_record(project, chat_key=key, session_id=None, title=title)
+    conversation_history.write_record(
+        project, "husky", key, {"title": title, "backend": "claude", "session_id": None, "client_id": None}
+    )
     for minute, prompt in enumerate(prompts):
         journal.write_turn(
             project,

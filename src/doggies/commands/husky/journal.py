@@ -1,6 +1,7 @@
 """ハスキーの会話記録と表示用 journal。
 
-``sessions/{session_key}.json`` が会話の識別子・provider 継続情報・タイトルを持ち、
+``sessions/{session_key}.json`` が会話の provider 継続情報・タイトルを持ち（読み書きは Doberman と共有する
+``conversation_history.read_record`` / ``write_record``、Issue #412）、
 ``history/{session_key}.jsonl`` がその会話の確定したターンを 1 ターン 1 行で持つ（Issue #384）。保存は末尾への追記
 だけで、読むときはファイル内の順に並べる。会話ごとにファイルが分かれるので、並走する別の会話は互いを書き換えない。
 同じ会話は鍵（``acquire_session_lock``）を持つ 1 プロセスだけが書く。旧形式（``turns/`` と ``index.json``）は読まない。
@@ -33,14 +34,14 @@ from doggies.commands.conversation_history import (
     append_line,
     encode_line,
     parse_lines,
+    read_record,
+    record_reldir,
 )
 from doggies.commands.session_lock import pinned_directory, SessionLockError, validate_session_key
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
-from doggies.commands.pinned_files import JournalError, open_file, publish_document, read_document, read_optional
+from doggies.commands.pinned_files import JournalError, open_file, read_optional
 
-# 保存先の ``sessions/`` と記録の項目 ``session_key`` は、会話の名前を chat にした後も変えない（#3461。過去の会話を
-# そのまま開くため）。wire と RunLog へ出す出口（``list_chats`` の行など）で ``chat_key`` に読み替える。
-SESSIONS_RELDIR = Path(".doggies/chat/husky/sessions")
+SESSIONS_RELDIR = record_reldir("husky")
 TURN_KEY_RE = re.compile(r"tk1-[0-9a-f]{32}\Z")
 CHAT_RELDIR = Path(".doggies/chat/husky")
 HISTORY_RELDIR = CHAT_RELDIR / "history"
@@ -76,68 +77,6 @@ def validate_turn_key(value: object) -> str:
     if not isinstance(value, str) or not TURN_KEY_RE.fullmatch(value):
         raise JournalError("invalid_turn_key")
     return value
-
-
-def _chat_record_path(project_dir: Path, chat_key: str) -> Path:
-    return project_dir / SESSIONS_RELDIR / f"{validate_session_key(chat_key)}.json"
-
-
-def read_chat_record(project_dir: Path, chat_key: str) -> dict | None:
-    """``sessions/{session_key}.json`` を読む。無ければ ``None``。壊れていれば例外（黙って新規にしない）。"""
-    validate_session_key(chat_key)
-    data = read_document(project_dir, SESSIONS_RELDIR, f"{chat_key}.json")
-    if data is None:
-        return None
-    if (
-        not {"session_key", "session_id", "title", "updated_at"}.issubset(data)
-        or data.get("session_key") != chat_key
-        or not isinstance(data.get("updated_at"), str)
-        or data.get("session_id") is not None
-        and not isinstance(data["session_id"], str)
-        or data.get("title") is not None
-        and not isinstance(data["title"], str)
-        or "deleting" in data
-        and data["deleting"] is not True
-        or data.get("backend") is not None
-        and data["backend"] not in ("claude", "codex")
-        or data.get("client_id") is not None
-        and not isinstance(data["client_id"], str)
-    ):
-        raise ValueError("invalid_chat_record")
-    return data
-
-
-def write_chat_record(
-    project_dir: Path,
-    *,
-    chat_key: str,
-    session_id: str | None,
-    title: str | None,
-    backend: str | None = None,
-    client_id: str | None = None,
-    now: datetime | None = None,
-) -> Path:
-    """会話 1 件の記録を丸ごと原子的に書き直す。
-
-    書く主体は鍵（``acquire_session_lock``）を持つセッションプロセス 1 本だけなので、
-    read-modify-write の競合は起きない。戻り値は書いたパス。``client_id`` は会話の作成元（Issue #383）で、
-    記録済みの値を毎回渡し直す（無い会話には付けない）。
-    """
-    path = _chat_record_path(project_dir, chat_key)
-    publish_document(
-        project_dir,
-        SESSIONS_RELDIR,
-        path.name,
-        {
-            "session_key": chat_key,
-            "session_id": session_id,
-            "title": title,
-            "updated_at": (now or datetime.now()).isoformat(timespec="seconds"),
-            **({"backend": backend} if backend is not None else {}),
-            **({"client_id": client_id} if client_id is not None else {}),
-        },
-    )
-    return path
 
 
 def _split_attachment_block(prompt: str) -> tuple[str, list[str]]:
@@ -382,7 +321,7 @@ def list_chats(project_dir: Path) -> list[dict]:
             diagnostic("chat_record_invalid_name", filename=key)
             continue
         try:
-            record = read_chat_record(project_dir, key)
+            record = read_record(project_dir, "husky", key)
             if record is None:
                 continue
             error = "chat_deleting" if record.get("deleting") else None
@@ -402,7 +341,8 @@ def list_chats(project_dir: Path) -> list[dict]:
                 # 読める記録なら続きを送れる。セッションが無くても発言履歴から再構築する（#375）。
                 # この端末・接続先で元のまま続けられるかは、開いたときに chat が判定する（Issue #383）。
                 "resumable": error is None,
-                "started_at": turns[0]["at"] if turns else record.get("updated_at", ""),
+                # 発言の無い会話は開始日時を持たない（記録に更新日時を書かない、Issue #412）
+                "started_at": turns[0]["at"] if turns else "",
                 "error": error,
                 "turn_count": len(turns),
             }
@@ -416,7 +356,7 @@ def chat_turns_for(project_dir: Path, chat_key: str) -> list[dict]:
     記録が壊れていても表示ターンは返す（続けられないことは一覧の ``error`` が示す）。履歴が壊れていれば例外。
     """
     try:
-        exists = read_chat_record(project_dir, chat_key) is not None
+        exists = read_record(project_dir, "husky", chat_key) is not None
     except SessionLockError:
         raise
     except (OSError, ValueError, RuntimeError):

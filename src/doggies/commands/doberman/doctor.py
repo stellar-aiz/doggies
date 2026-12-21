@@ -1077,7 +1077,6 @@ def run_doctor(dir: str, *, limit: int = 5, json_output: bool = False) -> int:
 
 
 def _chat_liveness(project: Path, run: Path, entries: list[dict]) -> dict:
-    from doggies.commands.doberman import records
     from doggies.commands.session_lock import acquire_session_lock, SessionBusy, SessionLockError
 
     opened = next((e["payload"] for e in entries if e.get("event") == "chat_started"), {})
@@ -1085,12 +1084,13 @@ def _chat_liveness(project: Path, run: Path, entries: list[dict]) -> dict:
     if not key:
         return {"result": "unconfirmed", "evidence": "chat_identity_unavailable"}
     try:
-        record = pinned_files.read_document(project, records.SESSIONS_RELDIR, f"{key}.json")
-        if record and record.get("run_id") != run.name:
+        # 同じ会話を後から開いた実行は RunLog から探す。会話の記録に実行の名前を残さない（Issue #412）
+        later = [e for o in run.parent.glob("*-chat*") if o.name > run.name for e in _load_events(project, o)[0] or ()]
+        if any(e.get("event") == "chat_started" and e["payload"].get("chat_key") == key for e in later):
             return {"result": "interrupted", "evidence": "newer_chat_run"}
         with acquire_session_lock(project, key, dog="doberman"):
             return {"result": "interrupted", "evidence": "chat_lock_released_without_terminal"}
     except SessionBusy:
         return {"result": "running", "evidence": "chat_lock_held"}
-    except (OSError, ValueError, SessionLockError, records.JournalError):
+    except (OSError, ValueError, SessionLockError, pinned_files.JournalError):
         return {"result": "unconfirmed", "evidence": "chat_liveness_unreadable"}

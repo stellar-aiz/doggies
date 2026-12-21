@@ -1,4 +1,4 @@
-"""会話の記録と会話用フォルダを作るテストの部品（#3364）。記録は各犬の書き手で書き、形を本物に揃える。"""
+"""会話の記録と会話用フォルダを作るテストの部品（#3364）。記録と履歴は本物の書き手で書き、形を本物に揃える。"""
 
 from __future__ import annotations
 
@@ -9,9 +9,8 @@ from uuid import uuid4
 
 import pytest
 
-from doggies.commands import conversation_folders
+from doggies.commands import conversation_folders, conversation_history
 from doggies.commands.doberman import journal as doberman_journal
-from doggies.commands.doberman import records as doberman_records
 from doggies.commands.husky import journal as husky_journal
 from doggies.paths import long_path
 
@@ -35,13 +34,15 @@ def isolate_temp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return parent
 
 
+# 両犬で同じ形の会話の記録（Issue #412）。最後に使った日時はターンの日時から決まる。
+RECORD = {"title": None, "backend": "claude", "session_id": "sid", "client_id": None}
+
+
 def husky_conversation(project: Path, now: datetime, days: float) -> str:
     """``days`` 日前に最後のターンがあった会話。"""
     key, turn = f"sk1-{uuid4().hex}", f"tk1-{uuid4().hex}"
     at = now - timedelta(days=days)
-    husky_journal.write_chat_record(
-        project, chat_key=key, session_id="sid", title=None, backend="claude", now=at - timedelta(hours=1)
-    )
+    conversation_history.write_record(project, "husky", key, RECORD)
     husky_journal.write_turn(
         project, run_id=turn, prompt="p", reply="r", session_id="sid", resume_session_id=None, now=at, chat_key=key
     )
@@ -52,16 +53,7 @@ def doberman_conversation(project: Path, now: datetime, days: float) -> str:
     """``days`` 日前に最後のターンがあった会話（ターンの日時はタイムゾーンつき）。"""
     key, turn = f"sk1-{uuid4().hex}", f"tk1-{uuid4().hex}"
     at = now - timedelta(days=days)
-    record = {
-        "version": 1,
-        "session_key": key,
-        "backend": "claude",
-        "session_id": "sid",
-        "title": None,
-        "sent": True,
-        "run_id": (at - timedelta(hours=1)).strftime("%Y%m%d-%H%M%S") + "-chat",
-    }
-    doberman_records.write(project, record, exclusive=True)
+    conversation_history.write_record(project, "doberman", key, RECORD, exclusive=True)
     fields = {
         "at": at.astimezone().isoformat(timespec="seconds"),
         "author": None,

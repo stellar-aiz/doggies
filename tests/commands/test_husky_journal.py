@@ -1,5 +1,6 @@
 """Current journal records, attachments and safe file operations."""
 
+from doggies.commands import conversation_history
 from pathlib import Path
 import pytest
 from doggies.commands.husky.journal import write_turn, list_chats, chat_turns_for
@@ -29,9 +30,10 @@ def test_imported_attachment_metadata_survives_journal_listing(tmp_path: Path):
         session_id="s",
         resume_session_id=None,
     )
-    from doggies.commands.husky.journal import write_chat_record
 
-    write_chat_record(tmp_path, chat_key=key, session_id="s", title=None)
+    conversation_history.write_record(
+        tmp_path, "husky", key, {"title": None, "backend": "claude", "session_id": "s", "client_id": None}
+    )
     assert list_chats(tmp_path)[0]["title"] is None  # #174: 無題は本文から題名を作らない
     turn = chat_turns_for(tmp_path, key)[0]
     assert turn["display_prompt"] == "図の色を教えて"
@@ -56,15 +58,17 @@ def test_record_io_rejects_duplicate_fields_and_links(tmp_path):
     path = root / f"{key}.json"
     path.write_text('{"session_key":"one","session_key":"two"}')
     with pytest.raises(journal.JournalError, match="duplicate_document_field"):
-        journal.read_chat_record(tmp_path, key)
+        conversation_history.read_record(tmp_path, "husky", key)
     path.unlink()
     outside = tmp_path / "outside.json"
     outside.write_text('{"secret":"unchanged"}')
     make_symlink(path, outside)
     with pytest.raises((OSError, journal.JournalError)):
-        journal.read_chat_record(tmp_path, key)
+        conversation_history.read_record(tmp_path, "husky", key)
     with pytest.raises((OSError, journal.JournalError)):
-        journal.write_chat_record(tmp_path, chat_key=key, session_id=None, title=None)
+        conversation_history.write_record(
+            tmp_path, "husky", key, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
+        )
     assert outside.read_text() == '{"secret":"unchanged"}'
 
 
@@ -85,7 +89,9 @@ def test_each_conversation_appends_one_line_per_turn_to_its_own_file(tmp_path):
     """Issue #384 AC-1: 1 会話 1 ファイル、確定したターン数と行数が一致し、追記前の内容は変わらない。"""
     keys = [journal.new_chat_key(), journal.new_chat_key()]
     for key in keys:
-        journal.write_chat_record(tmp_path, chat_key=key, session_id=None, title=None)
+        conversation_history.write_record(
+            tmp_path, "husky", key, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
+        )
     path = _turn(tmp_path, keys[0], "1")
     before = path.read_bytes()
     _turn(tmp_path, keys[1], "other")
@@ -101,7 +107,9 @@ def test_each_conversation_appends_one_line_per_turn_to_its_own_file(tmp_path):
 
 def test_turns_are_read_in_the_order_saved_not_by_time(tmp_path):
     key = journal.new_chat_key()
-    journal.write_chat_record(tmp_path, chat_key=key, session_id=None, title=None)
+    conversation_history.write_record(
+        tmp_path, "husky", key, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
+    )
     from datetime import datetime
 
     for i in (2, 1):
@@ -112,7 +120,9 @@ def test_turns_are_read_in_the_order_saved_not_by_time(tmp_path):
 def test_a_torn_tail_is_left_out_and_blocks_appending(tmp_path):
     """Issue #384 AC-3: 末尾に改行の無い断片は除いて読み・分岐でき、元の会話への追記は止める。"""
     key = journal.new_chat_key()
-    journal.write_chat_record(tmp_path, chat_key=key, session_id=None, title=None)
+    conversation_history.write_record(
+        tmp_path, "husky", key, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
+    )
     path = _turn(tmp_path, key, "kept")
     with path.open("ab") as stream:
         stream.write(b'{"run_id": "tk1-')
@@ -142,7 +152,9 @@ def test_a_broken_line_makes_only_that_conversation_unreadable(tmp_path):
     """Issue #384 AC-3: 改行済みの不正な行はその会話だけエラーにし、他の会話は使える。"""
     broken, other = journal.new_chat_key(), journal.new_chat_key()
     for key in (broken, other):
-        journal.write_chat_record(tmp_path, chat_key=key, session_id=None, title=None)
+        conversation_history.write_record(
+            tmp_path, "husky", key, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
+        )
         _turn(tmp_path, key, key)
     path = tmp_path / journal.HISTORY_RELDIR / f"{broken}.jsonl"
     path.write_bytes(b"not json\n" + path.read_bytes())
@@ -158,7 +170,9 @@ def test_a_broken_line_makes_only_that_conversation_unreadable(tmp_path):
 
 def test_legacy_turn_files_are_not_read(tmp_path, monkeypatch):
     key = journal.new_chat_key()
-    journal.write_chat_record(tmp_path, chat_key=key, session_id=None, title=None)
+    conversation_history.write_record(
+        tmp_path, "husky", key, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
+    )
     _turn(tmp_path, key, "current")
     old = []
     for directory in ("conversations", "titles", "in-flight", "stop", "delete-ops", "turns"):
@@ -179,6 +193,8 @@ def test_legacy_turn_files_are_not_read(tmp_path, monkeypatch):
 
 def test_invalid_record_names_do_not_hide_valid_conversations(tmp_path):
     key = journal.new_chat_key()
-    journal.write_chat_record(tmp_path, chat_key=key, session_id=None, title="kept")
+    conversation_history.write_record(
+        tmp_path, "husky", key, {"title": "kept", "backend": "claude", "session_id": None, "client_id": None}
+    )
     (tmp_path / journal.SESSIONS_RELDIR / "sk1-invalid.json").write_text("{}")
     assert [row["chat_key"] for row in journal.list_chats(tmp_path)] == [key]

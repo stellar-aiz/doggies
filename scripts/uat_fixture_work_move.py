@@ -30,7 +30,8 @@ from uat_fixture_paths import fixture_home, fresh_project
 
 
 from doggies.commands.doberman import work_tags
-from doggies.commands.husky.journal import write_chat_record, write_turn
+from doggies.commands import conversation_history
+from doggies.commands.husky.journal import write_turn
 from doggies.domain.doberman import tag as tag_rules
 from doggies.paths import user_config_dir
 from doggies.services.runlog import RunLog
@@ -236,7 +237,12 @@ def seed(home: Path) -> Path:
     Image.new("RGB", (240, 120), (40, 110, 200)).save(image)
     _current_index(links)
     old = f"3_Work/{moved_name}/v1/outputs"
-    write_chat_record(links, chat_key=LINKS_CHAT, session_id=None, title="先月の市場調査")
+    conversation_history.write_record(
+        links,
+        "husky",
+        LINKS_CHAT,
+        {"title": "先月の市場調査", "backend": "claude", "session_id": None, "client_id": None},
+    )
     write_turn(
         links,
         chat_key=LINKS_CHAT,

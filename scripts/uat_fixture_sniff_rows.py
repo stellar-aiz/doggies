@@ -34,6 +34,8 @@
 
 from __future__ import annotations
 
+from doggies.commands import conversation_history
+
 import argparse
 import contextlib
 import io
@@ -46,7 +48,7 @@ from uat_fixture_data_index import write_tags
 from uat_fixture_paths import fixture_home, fresh_project
 
 from doggies.commands.doberman.patrol import run_patrol
-from doggies.commands.husky.journal import write_chat_record, write_turn
+from doggies.commands.husky.journal import write_turn
 from doggies.paths import user_config_dir
 
 WORK = "20260101_sniff-work"
@@ -195,7 +197,12 @@ def seed(home: Path) -> Path:
     _write(one / "1_Communication/Minutes" / f"{last_month:%Y%m}05_1000_定例.md", MINUTES)
     _work(one, f"{last_month:%Y%m}01_0900_調査")
     _write(one / "2_Data/20261101_社内資料/売上実績.csv", DATA_FILES["20261101_社内資料/売上実績.csv"])
-    write_chat_record(one, chat_key=DATA_LIST_CHAT, session_id=None, title="データの棚卸し")
+    conversation_history.write_record(
+        one,
+        "husky",
+        DATA_LIST_CHAT,
+        {"title": "データの棚卸し", "backend": "claude", "session_id": None, "client_id": None},
+    )
     write_turn(
         one,
         chat_key=DATA_LIST_CHAT,
