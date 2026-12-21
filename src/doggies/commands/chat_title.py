@@ -1,4 +1,4 @@
-"""継続対話の会話の題名（#1963）。生成と永続化の犬非依存な機構。
+"""継続対話の会話の題名（#1963）。生成の犬非依存な機構。
 
 継続対話 verb（shepherd correct）は、初回ターンの前にここで LLM（``chat-title`` stage、小モデル）を
 1 回だけ回し、題名を wire に流す（``announce`` の ``session_titled``。#3461）。
@@ -9,20 +9,16 @@ desktop はそれを会話の一覧の行名と Agent 稼働一覧の補助表�
 生成は best-effort で、timeout・
 例外・不正な構造化応答はすべて ``None`` に落として本体ターンを止めない。
 
-永続化（``write_title`` / ``load_titles`` / ``attach_titles``）は journal を持つ犬だけが使う。
-置き場は犬が ``reldir`` で渡す（``services/inflight.py`` と同じ受け方）。1 run = 1 ファイル・
-追記のみ・最新が勝つ形にし、read-modify-write の競合を持ち込まない（#1954 の不変則）。
+題名の保存は呼ぶ犬が自分の会話の記録に行う（ここは保存しない）。
 
-犬名を持たない ``commands/`` 直下に置くのは、``edit_turn.py`` の共有ランナーと husky の両方が
+犬名を持たない ``commands/`` 直下に置くのは、``edit_turn.py`` の共有ランナーと husky・doberman の chat が
 呼ぶため（犬間 import はしない）。
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable
-from datetime import datetime
 from pathlib import Path
 
 import jsonschema
@@ -268,96 +264,3 @@ async def announce(
     if resolved:
         emit("session_titled", {"run_id": run_id, "title": resolved})
     return resolved or None
-
-
-def _title_path(project_dir: Path, reldir: Path, run_id: str) -> Path:
-    return project_dir / reldir / f"{run_id}.json"
-
-
-def write_title(
-    project_dir: Path,
-    reldir: Path,
-    *,
-    run_id: str,
-    title: str,
-    model: str | None,
-    now: datetime | None = None,
-) -> Path:
-    """タイトルを ``{run_id}.json`` に 1 回書く。戻り値は書いたパス。
-
-    ``run_id`` はタイトルを付けたターン（＝会話の初回ターン）の RunLog run_id で、
-    journal の turn ファイル・in-flight マーカーと同じキー。
-    """
-    path = _title_path(project_dir, reldir, run_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.tmp")
-    tmp.write_text(
-        json.dumps(
-            {
-                "run_id": run_id,
-                "title": title,
-                "at": (now or datetime.now()).isoformat(timespec="seconds"),
-                "model": model,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    tmp.replace(path)
-    return path
-
-
-def write_title_best_effort(
-    project_dir: Path,
-    reldir: Path,
-    *,
-    warn: Warn,
-    run_id: str,
-    title: str,
-    model: str | None,
-) -> None:
-    """タイトルの永続化は補助。書き込み失敗を警告に落とし、turn を失敗させない。"""
-    try:
-        write_title(project_dir, reldir, run_id=run_id, title=title, model=model)
-    except Exception as e:  # noqa: BLE001 — 失敗種別を問わず turn の成功を優先する
-        warn(f"chat title write failed: {e}")
-
-
-def load_titles(project_dir: Path, reldir: Path) -> list[dict]:
-    """``reldir`` の全タイトルレコードを ``at`` 昇順で返す。壊れた JSON は黙って飛ばす。"""
-    titles_dir = project_dir / reldir
-    if not titles_dir.is_dir():
-        return []
-    records: list[dict] = []
-    for f in titles_dir.glob("*.json"):
-        try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if isinstance(data, dict) and isinstance(data.get("run_id"), str) and isinstance(data.get("title"), str):
-            records.append(data)
-    records.sort(key=lambda t: (str(t.get("at", "")), t["run_id"]))
-    return records
-
-
-def attach_titles(chats: list[dict], titles: list[dict]) -> list[dict]:
-    """束ねたセッション列に ``title: str | None`` を付ける純関数。
-
-    セッション内の turn の ``run_id`` を持つタイトルレコードのうち、``at`` が最新のものが
-    勝つ（``titles`` は ``load_titles`` の昇順なので後勝ちで上書きすればよい）。該当が無い
-    セッション（この機構より前の履歴・生成に失敗した会話）は ``None``。
-    """
-    out: list[dict] = []
-    for chat in chats:
-        run_ids = {turn.get("run_id") for turn in chat.get("turns", [])}
-        matched = [t for t in titles if t["run_id"] in run_ids]
-        out.append({**chat, "title": matched[-1]["title"] if matched else None})
-    return out
-
-
-def declared_model(backend_name: str) -> str | None:
-    """``chat-title`` stage が backend に宣言しているモデル名（永続化の ``model`` に書く）。"""
-    models = chat_stages.CHAT_TITLE.models
-    return getattr(models, backend_name)
