@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from doggies.commands.doberman import data_scan, data_tags, maintenance, minutes_tags, routine_tags, tags, work_tags
-from doggies.commands.index import database, files, shared
+from doggies.commands.index import database, files, freshness, shared
 from doggies.paths import is_link
 from doggies.services import confinement
 from doggies.services.runlog import RunLog
@@ -38,7 +38,28 @@ def collect(project: Path, kinds: tuple[str, ...]) -> list[tuple[str, str, dict]
     return rows
 
 
-def refresh(project: Path, log: RunLog, targets: tuple[str, ...] = ()) -> bool:
+def fingerprint(project: Path, log: RunLog) -> str | None:
+    try:
+        owner = files.owner_name()
+        return database.published_digest(files.published(project, owner), owner)
+    except shared.READ_ERRORS as exc:
+        log.event_sync(
+            "object_catalog", stage="patrol", level="warning", outcome="held", reason=shared.failure_reason(exc)
+        )
+        return None
+
+
+def catch_up(project: Path, log: RunLog) -> None:
+    """他端末が済ませた確認を再利用するとき、同じタグが届いている場合だけ本人の目録を更新する。"""
+    observation = freshness.load(project)
+    observed = observation.get("object_digest")
+    if not observation.get("ready") or not observed:
+        log.event_sync("object_catalog", stage="patrol", level="warning", outcome="held", reason="unconfirmed_source")
+    elif observed != fingerprint(project, log):
+        refresh(project, log, observed=observed)
+
+
+def refresh(project: Path, log: RunLog, targets: tuple[str, ...] = (), *, observed: str | None = None) -> bool:
     """初回は全種別、以後は巡回対象を一括更新。未解決の重複があれば前版を保留する。"""
     if confinement.is_confined():
         return True
@@ -54,7 +75,7 @@ def refresh(project: Path, log: RunLog, targets: tuple[str, ...] = ()) -> bool:
             log.event_sync("object_catalog", stage="patrol", level="warning", outcome="held", reason="duplicate_id")
             return True
         scope = kinds if ready and targets else ()
-        current = files.refresh_objects(project, version, rows, kinds=scope)
+        current = files.refresh_objects(project, version, rows, kinds=scope, observed=observed)
     except shared.READ_ERRORS as exc:
         reason = shared.failure_reason(exc)
         log.event_sync("object_catalog", stage="patrol", level="error", outcome="refused", reason=reason)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3 as sql
@@ -396,6 +397,23 @@ def _has_objects(db: sql.Connection) -> bool:
     return bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='_objects'").fetchone())
 
 
+def object_digest(rows: Iterator[tuple[str, str, str, str]]) -> str:
+    """ID 順の全件目録の指紋。目録外の変更や公開端末の違いには依存しない。"""
+    digest = hashlib.sha256()
+    for row in rows:
+        digest.update(encode(row).encode())
+    return digest.hexdigest()
+
+
+def published_digest(image: bytes | None, owner: str) -> str | None:
+    if image is None:
+        return None
+    with _connection(image, owner, check=False) as (db, _, _schema):
+        if not _has_objects(db):
+            return None
+        return object_digest(iter(db.execute("SELECT * FROM _objects ORDER BY id")))
+
+
 def object_places(image: bytes, owner: str, ids: set[str]) -> dict[str, str] | None:
     """実際に重複した ID だけを主キーで照合する。旧版は履歴なし。"""
     with _connection(image, owner, check=True) as (db, _, _schema):
@@ -479,6 +497,7 @@ def prepare_objects(
     device: str,
     objects: Iterator[tuple[str, str, str, str]],
     kinds: tuple[str, ...],
+    observed: str | None = None,
 ) -> tuple[bytes, str]:
     class Unchanged(Exception):
         """新版の採番・再公開が不要。"""
@@ -486,6 +505,10 @@ def prepare_objects(
     def replace(db: sql.Connection, schema: dict[str, str], now: str) -> str | None:
         _ensure_writer(db, before, device)
         rows = list(objects)
+        if observed is not None:
+            rows.sort()
+            if kinds or object_digest(iter(rows)) != observed:
+                raise Refused("unconfirmed_source")
         if kinds and (not _has_objects(db) or any(row[1] not in kinds for row in rows)):
             raise Refused("invalid_object")
         if _matches_objects(db, kinds, rows):

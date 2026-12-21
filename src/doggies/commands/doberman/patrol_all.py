@@ -240,6 +240,7 @@ class _Observation:
                 {
                     "observation_id": check.get("observation_id"),
                     "ready": ready,
+                    "object_digest": object_catalog.fingerprint(self.project, self.log) if ready else None,
                     "checked_at": when,
                     "files": {
                         p: v
@@ -253,6 +254,19 @@ class _Observation:
         except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
             self.log.event_sync("index_finished", stage="index", outcome="refused", reason=type(exc).__name__)
             return False
+
+    def finish(self, now: datetime, reason: str, recorded: _Check | None, last: dict | None) -> bool:
+        """他の利用者の正常な巡回を再利用できても、目録だけは各自で用意する。"""
+        if reason == RECENTLY_CHECKED:
+            if last and _clean(last):
+                object_catalog.catch_up(self.project, self.log)
+            return True
+        if reason not in CHECKED_REASONS:
+            return False
+        ready = bool(recorded and reason == "not_yet")
+        if ready and last and _clean(last):
+            ready = object_catalog.refresh(self.project, self.log)
+        return self.save_files(_stamp(now), ready=ready)
 
     def record(self, now: datetime, reason: str) -> _Check | None:
         """入力を調べ終え、読めないものが無かった判定だけを記録し、記録した確認を返す（しなければ ``None``）。
@@ -473,13 +487,11 @@ def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
                 last, readable = _read_state(project, log)
                 observation = _Observation.load(project, log, now, ledger_readable=readable)
                 reason, _ = _plan(project, log, last, observation)
-                saved = reason == RECENTLY_CHECKED
                 if reason in CHECKED_REASONS:
                     context = _check_context(project, log)
                 if context is None or context["status"] != "failed":
                     recorded = observation.record(now, reason)
-                if reason in CHECKED_REASONS:
-                    saved = observation.save_files(_stamp(now), ready=bool(recorded and reason == "not_yet"))
+                saved = observation.finish(now, reason, recorded, last)
         except SessionBusy:
             last = _read(project, log)
             observation = _Observation.load(project, log, now, ledger_readable=False)
@@ -737,7 +749,7 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
                 clean = bool(last and _clean(last))
             else:
                 result = _skip("not_yet", json_output)
-                clean = not previous or _clean(previous)
+                clean = (not previous or _clean(previous)) and object_catalog.refresh(project, log)
             _reflect_context(project, log, backend_name, auto=auto)
             if auto and clean:
                 for target in targets:
@@ -805,7 +817,7 @@ def _run(
         if last["targets"][target]["state"] == "halted" and last["reason"] != FAILURES_LEFT:
             break
     finished = all(entry["state"] in SETTLED for entry in last["targets"].values())
-    if finished and not object_catalog.refresh(project, log, tuple(targets)):
+    if finished and not object_catalog.refresh(project, log):
         finished = False
         last["reason"] = "object_catalog_failed"
     last |= {"outcome": "done" if finished else "unfinished", "finished_at": _stamp(_now())}
