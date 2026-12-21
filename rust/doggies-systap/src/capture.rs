@@ -23,8 +23,9 @@ use wasapi::{DeviceEnumerator, Direction, Role, SampleType, StreamMode, WaveForm
 use crate::audio::{decode_to_mono, Encoding, RateConverter};
 use crate::endpoints::{self, Inspector};
 use crate::follow::{
-    decision_line, device_peaks, invalidated_line, is_device_invalidated, position_at_rate,
-    start_device, switched_line, target_line, Chooser, Follow, Switch,
+    decision_line, device_peaks, follow_query_failed_line, invalidated_line, is_device_invalidated,
+    position_at_rate, start_device, switched_line, target_line, Chooser, Follow, StartReason,
+    Switch,
 };
 use crate::inspect::{PacketKinds, PeakWindow};
 use crate::pcm_out::{self, placement_outs, Finished, OutLimits, Outbox};
@@ -702,9 +703,7 @@ impl EndpointMonitor {
                 };
                 // Without it the recording stays on the device it started on.
                 let sessions = endpoints::device_enumerator()
-                    .inspect_err(|e| {
-                        eprintln!("[systap:device] follow_query_failed reason={e:?}")
-                    })
+                    .inspect_err(|e| eprintln!("{}", follow_query_failed_line(e, None)))
                     .ok();
                 let mut chooser = Chooser::new(current);
                 let mut meters = PeakWindow::default();
@@ -726,10 +725,7 @@ impl EndpointMonitor {
                         // left out cannot be chosen.
                         if failed != meter_errors {
                             for reason in &failed {
-                                eprintln!(
-                                    "[systap:device] follow_query_failed reason={reason:?} at_unix={:.3}",
-                                    wall_now()
-                                );
+                                eprintln!("{}", follow_query_failed_line(reason, Some(wall_now())));
                             }
                             meter_errors = failed;
                         }
@@ -857,13 +853,13 @@ fn setup(saving: bool) -> Result<Started, String> {
         DeviceEnumerator::new().map_err(|e| format!("device enumeration failed: {e}"))?;
     let console_id = default_id(&enumerator, &Role::Console);
     let communications_id = default_id(&enumerator, &Role::Communications);
-    let (device, selected_id, selection) = if saving {
+    let (device, selected_id, selection, loopback) = if saving {
         let (readings, failed) = match endpoints::device_enumerator() {
             Ok(sessions) => endpoints::session_peaks(&sessions),
             Err(e) => (Vec::new(), vec![e]),
         };
         for reason in &failed {
-            eprintln!("[systap:device] follow_query_failed reason={reason:?}");
+            eprintln!("{}", follow_query_failed_line(reason, None));
         }
         let peaks = device_peaks(
             readings
@@ -871,27 +867,53 @@ fn setup(saving: bool) -> Result<Started, String> {
                 .map(|(device, pid, peak)| (device.as_str(), *pid, *peak)),
             std::process::id(),
         );
-        let (id, reason) = start_device(&peaks, console_id.as_ref().ok().map(String::as_str));
-        let id = id.ok_or_else(|| {
-            format!(
-                "no default Console playback device: {}",
-                console_id.clone().err().unwrap_or_default()
-            )
-        })?;
-        let device = endpoints::device_by_id(&id)
-            .map_err(|e| format!("playback device {id:?} could not be opened: {e}"))?;
-        (
-            device,
-            Ok(id),
-            format!("follow=sessions reason={}", reason.name()),
-        )
+        let console = console_id.as_ref().ok().map(String::as_str);
+        let (id, reason) = start_device(&peaks, console);
+        // A device chosen for its sound that cannot be opened leaves the
+        // recording on the console default rather than without PC audio.
+        let mut candidates: Vec<(String, StartReason)> =
+            id.into_iter().map(|id| (id, reason)).collect();
+        if let Some(console) = console.filter(|c| candidates.iter().all(|(id, _)| id != c)) {
+            candidates.push((console.to_string(), StartReason::ConsoleDefault));
+        }
+        let mut open_failed = Vec::new();
+        let mut opened = None;
+        for (id, reason) in candidates {
+            match endpoints::device_by_id(&id)
+                .and_then(|device| Loopback::open(&device, None).map(|loopback| (device, loopback)))
+            {
+                Ok((device, loopback)) => {
+                    opened = Some((device, id, reason, loopback));
+                    break;
+                }
+                Err(e) => open_failed.push(format!("{id}: {e}")),
+            }
+        }
+        let Some((device, id, reason, loopback)) = opened else {
+            return Err(format!(
+                "no playback device could be opened: {}",
+                if open_failed.is_empty() {
+                    format!(
+                        "no default Console playback device ({})",
+                        console_id.clone().err().unwrap_or_default()
+                    )
+                } else {
+                    open_failed.join("; ")
+                }
+            ));
+        };
+        let mut selection = format!("follow=sessions reason={}", reason.name());
+        if !open_failed.is_empty() {
+            selection.push_str(&format!(" open_failed={:?}", open_failed.join("; ")));
+        }
+        (device, Ok(id), selection, Some(loopback))
     } else {
         let role = Role::Console;
         let device = enumerator
             .get_default_device_for_role(&Direction::Render, &role)
             .map_err(|e| format!("no default {role} playback device: {e}"))?;
         let id = device.get_id().map_err(|e| e.to_string());
-        (device, id, format!("role={role}"))
+        (device, id, format!("role={role}"), None)
     };
     let selected_name = device.get_friendlyname().map_err(|e| e.to_string());
     let name_field = diagnostic_field("name", &selected_name);
@@ -903,7 +925,10 @@ fn setup(saving: bool) -> Result<Started, String> {
         eprintln!("{}", target_line(&name_field));
     }
     log_defaults(&console_id, &communications_id);
-    let loopback = Loopback::open(&device, None)?;
+    let loopback = match loopback {
+        Some(loopback) => loopback,
+        None => Loopback::open(&device, None)?,
+    };
     if let Some(line) = &loopback.client.buffer_fallback {
         eprintln!("{line}");
     }

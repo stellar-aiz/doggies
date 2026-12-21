@@ -246,7 +246,7 @@ fn session_peak(control: &IAudioSessionControl) -> Result<f32, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Every session's meter right now, as `(device id, pid, peak)`, for choosing
+/// Every audible session's meter right now, as `(device id, pid, peak)`, for choosing
 /// the device to record (#408). What could not be read is an error, with the
 /// reason; a session whose meter could not be read is left out.
 pub fn session_peaks(enumerator: &IMMDeviceEnumerator) -> (Vec<(String, u32, f32)>, Vec<String>) {
@@ -263,9 +263,13 @@ pub fn session_peaks(enumerator: &IMMDeviceEnumerator) -> (Vec<(String, u32, f32
         };
         match session_controls(device) {
             Ok(controls) => {
+                // Read four times a second: an inaudible session is left
+                // before its process id is asked for.
                 for control in controls {
                     if let Ok(peak) = session_peak(&control) {
-                        out.push((id.clone(), session_pid(&control), peak));
+                        if peak >= crate::inspect::AUDIBLE_PEAK {
+                            out.push((id.clone(), session_pid(&control), peak));
+                        }
                     }
                 }
             }

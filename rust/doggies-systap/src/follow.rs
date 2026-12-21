@@ -157,6 +157,16 @@ impl Chooser {
     }
 }
 
+/// The line for a query of the sessions that failed: the devices it left out
+/// cannot be chosen (#408). `at_unix` is `None` at start.
+pub fn follow_query_failed_line(reason: &str, at_unix: Option<f64>) -> String {
+    let mut line = format!("[systap:device] follow_query_failed reason={reason:?}");
+    if let Some(at) = at_unix {
+        line.push_str(&format!(" at_unix={at:.3}"));
+    }
+    line
+}
+
 /// The line for a move [`Chooser::decide`] asked for, before the capture opens
 /// the device (its `switched` or `switch_failed` line follows).
 pub fn decision_line(old_id: Option<&str>, decision: &Decision, at_unix: f64) -> String {
@@ -601,6 +611,26 @@ mod tests {
         for _ in 0..5 {
             assert_eq!(chooser.decide(&tie), None);
         }
+    }
+
+    // The same string is in tests/commands/test_shepherd_pcm_capture.py: not a
+    // loss (it does not start with `[systap]`).
+    #[test]
+    fn a_failed_session_query_is_named_with_its_reason() {
+        let line = follow_query_failed_line(
+            "session enumeration failed on \"speaker-a\": Windows error 0x88890004",
+            Some(5.0),
+        );
+        assert_eq!(
+            line,
+            "[systap:device] follow_query_failed reason=\"session enumeration failed on \
+             \\\"speaker-a\\\": Windows error 0x88890004\" at_unix=5.000"
+        );
+        assert!(!line.starts_with("[systap]"));
+        assert_eq!(
+            follow_query_failed_line("device enumeration failed: x", None),
+            "[systap:device] follow_query_failed reason=\"device enumeration failed: x\""
+        );
     }
 
     // An unknown recorded device takes the loudest one.

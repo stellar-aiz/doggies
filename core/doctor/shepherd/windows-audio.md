@@ -38,7 +38,8 @@ Windows の `remote.wav` は、packet を QPC 時刻で壁時計上に置き、�
   - `[systap:target]` を出さない systap（macOS や #45 より前）では見張らないので出ない。
 - `audio_capture_diagnostic`（`source=remote`）の `[systap:device] selected follow=sessions reason=audible|console_default id=… name=…`
   は、この収音で最初に開いた再生先（#408）。`reason=audible` は開始時に音の出ていた再生先、`console_default` は
-  どこにも音が無く通常用の既定先を選んだ。#408 より前は `selected role=Communications`（通話用の既定先、#3509）、
+  どこにも音が無く通常用の既定先を選んだ。`open_failed="<ID>: <理由>; …"` が付いていれば、先に選んだ機器を開けず
+  次の候補（通常用の既定先）で録っている。#408 より前は `selected role=Communications`（通話用の既定先、#3509）、
   さらに前は `role=Console`。文字起こし用の収音（`systap` の STT）は今も `selected role=Console` で通常用の既定先を録る。
   `id_error` / `name_error` は取得失敗で、録音の失敗を意味しない。
   #408 より前の run で、ID から機器を引いたところ（`name_error`、`switch_failed` の `reason`、`capture setup failed`）に
