@@ -359,6 +359,13 @@ export type DoggiesEnvelope =
       payload: import('./doberman').DobermanMaintenanceInitReport
     }
   | {
+      event: 'object_listed'
+      ts: string
+      level: 'info'
+      stage: null
+      payload: import('./doberman').ObjectPage
+    }
+  | {
       // doberman patrol --index の結果（Issue #335。索引だけを作り直す）。作り直せなかった索引があれば level は error・終了コードは 1。
       event: 'patrol_index_completed'
       ts: string

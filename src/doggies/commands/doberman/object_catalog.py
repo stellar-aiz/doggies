@@ -85,3 +85,29 @@ def refresh(project: Path, log: RunLog, targets: tuple[str, ...] = (), *, observ
         "object_catalog", stage="patrol", outcome="unchanged" if version == current else "published", listed=len(rows)
     )
     return True
+
+
+def browse(project: Path, target: str | None, offset: int) -> dict:
+    """整備パネルで開いた種別だけを50件ずつ表示する。初回は件数だけ。"""
+    with RunLog(cwd=project, dog="doberman", run_kind="object-list") as log:
+        try:
+            with shared.object_reader(project) as db:
+                counts = dict(db.execute("SELECT type,count(*) FROM _objects GROUP BY type"))
+                items = []
+                if target:
+                    items = [
+                        {"id": key, "path": path, "properties": props}
+                        for key, path, props in db.execute(
+                            "SELECT id,path,properties FROM _objects WHERE type=? "
+                            "ORDER BY properties ->> '$.date' DESC,path,id LIMIT 50 OFFSET ?",
+                            (target, offset),
+                        )
+                    ]
+                log.event_sync(
+                    "object_find", stage="patrol", target=target, count=len(items) if target else sum(counts.values())
+                )
+                return {"counts": counts, "items": items, "reason": None}
+        except shared.READ_ERRORS as exc:
+            reason = shared.failure_reason(exc)
+            log.event_sync("object_find", stage="patrol", level="warning", target=target, reason=reason)
+            return {"counts": {}, "items": [], "reason": reason}

@@ -1,5 +1,5 @@
 import { HomeDisclosure } from "./home-disclosure"
-import { readProjectFileForEdit, type EditRead } from "@/lib/project-files"
+import { readObjectPage, type ObjectPage } from "@/lib/doberman"
 import { REPO_ROOT } from "@/lib/repoRoot"
 import { RefreshCw, Wrench } from "lucide-react"
 import { SkillLaunchButton } from "@/components/ai-agent/skill-launch-button"
@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { StatusNote } from "@/components/ai-agent/status-note"
 import { ThinkingIndicator } from "@/components/ai-agent/thinking-indicator"
-import { MarkdownPreviewDialog } from "@/components/markdown-preview-dialog"
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog"
 import { DobermanMaintenanceInitDialog } from "@/components/ai-agent/doberman-maintenance-init-dialog"
 
 // ホームの 4 つのセクションに置く部品（Issue #329）。セクションの並びは doberman-pane.tsx が決め、ここは中身だけを出す:
@@ -87,40 +87,76 @@ function reasonText(reason: string): string {
   }
 }
 
-const INDEX_ROWS = [...TARGET_ROWS, { target: "routine", label: () => uiT("ルーチン") }]
-  .map(({ target, label }) => ({ target, label, path: `.doggies/index/${target}/ALL_INDEX.md` }))
+const INDEX_ROWS = [...TARGET_ROWS, { target: "routine", label: () => uiT("ルーチン") }] as const
 
-function IndexList({ projectDir }: { projectDir: string }) {
-  const [pages, setPages] = useState<Record<string, EditRead | null>>({})
-  const [open, setOpen] = useState<{ path: string; text: string } | null>(null)
+type IndexTarget = DobermanIndexRebuild["target"]
+
+function useObjectPage(projectDir: string, target?: IndexTarget, offset = 0) {
+  const [page, setPage] = useState<ObjectPage | null>()
   useEffect(() => {
     let cancelled = false
-    for (const { path } of INDEX_ROWS) {
-      const put = (value: EditRead | null) => {
-        if (!cancelled) setPages(prev => ({ ...prev, [path]: value }))
-      }
-      readProjectFileForEdit(projectDir, path).then(put, () => put(null))
-    }
+    readObjectPage(REPO_ROOT, projectDir, target, offset).then(
+      result => { if (!cancelled) setPage(result) },
+      () => { if (!cancelled) setPage(null) },
+    )
     return () => { cancelled = true }
-  }, [projectDir])
-  const values = Object.values(pages)
-  if (values.length === INDEX_ROWS.length && values.every(page => page?.status === "missing")) return <p role="status">{uiT("索引はありません")}</p>
+  }, [projectDir, target, offset])
+  return page
+}
+
+function PageStatus({ page }: { page?: ObjectPage | null }) {
+  if (page === undefined) return <p role="status">{uiT("読み込み中…")}</p>
+  if (page?.reason === "absent" || page?.reason === "missing_table") return <p role="status">{uiT("索引は未作成です")}</p>
+  if (!page || page.reason) return <p role="alert">{uiT("索引を読み込めませんでした")} {page?.reason}</p>
+  return <p role="status">{uiT("索引はありません")}</p>
+}
+
+function IndexPage({ projectDir, target, offset, move }: { projectDir: string; target: IndexTarget; offset: number; move: (offset: number) => void }) {
+  const page = useObjectPage(projectDir, target, offset)
+  if (!page || page.reason) return <PageStatus page={page} />
+  const total = page.counts[target] ?? 0
   return <>
-    {values.length < INDEX_ROWS.length && <p role="status">{uiT("読み込み中…")}</p>}
-    <ul>{INDEX_ROWS.map(({ target, label, path }) => {
-      const page = pages[path]
-      if (page === undefined || page?.status === "missing") return null
-      return <li key={target} aria-label={label()} className="flex items-center gap-2 text-sm">
-        {label()}
-        {page === null ? <span role="alert">{uiT("索引を読み込めませんでした")}</span> :
-          <Button variant="link" size="sm" onClick={() => setOpen({ path, text: page.text })}>{uiT("索引を開く")}</Button>}
+    <ol className="max-h-[55vh] overflow-auto divide-y text-sm">
+      {page.items.map(item => <li key={item.id} className="py-2 break-all">
+        <strong>{item.path}</strong>
+        <div className="text-muted-foreground">{item.id}</div>
+        {item.properties !== "{}" && <div>{item.properties}</div>}
+      </li>)}
+    </ol>
+    <DialogFooter>
+      <Button variant="outline" disabled={!offset} onClick={() => move(Math.max(0, offset - 50))}>{uiT("前のページ")}</Button>
+      <span className="self-center text-sm">{offset + Number(!!page.items.length)}–{offset + page.items.length} / {total}</span>
+      <Button variant="outline" disabled={offset + page.items.length >= total} onClick={() => move(offset + page.items.length)}>{uiT("次のページ")}</Button>
+    </DialogFooter>
+  </>
+}
+
+function IndexList({ projectDir }: { projectDir: string }) {
+  const page = useObjectPage(projectDir)
+  const [open, setOpen] = useState<IndexTarget | null>(null)
+  const [offset, move] = useState(0)
+  if (!page || page.reason || !Object.keys(page.counts).length) return <PageStatus page={page} />
+  return <>
+    <ul>{INDEX_ROWS.map(({ target, label }) => !page.counts[target] ? null :
+      <li key={target} aria-label={label()} className="flex items-center gap-2 text-sm">
+        {label()} ({page.counts[target]})
+        <Button variant="link" size="sm" onClick={() => { move(0); setOpen(target) }}>{uiT("索引を開く")}</Button>
       </li>
-    })}</ul>
-    {open && <MarkdownPreviewDialog projectDir={projectDir} relPath={open.path} content={open.text} open onOpenChange={next => { if (!next) setOpen(null) }} readOnly source="document-card" />}
+    )}</ul>
+    {open && <Dialog open onOpenChange={next => { if (!next) setOpen(null) }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{INDEX_ROWS.find(row => row.target === open)?.label()}</DialogTitle>
+          <DialogDescription>{uiT("索引を見る")}</DialogDescription>
+        </DialogHeader>
+        <IndexPage key={offset} projectDir={projectDir} target={open} offset={offset} move={move} />
+      </DialogContent>
+    </Dialog>}
   </>
 }
 
 /**
+ * MAINTENANCE/**
  * MAINTENANCE.md の読み方の共通の理由（CLI の `domain/doberman/definition.py` の `read_document`。整備定義そのものは
  * Issue #90 から読まない）。対応の無い名前はそのまま出す。
  */
@@ -543,7 +579,7 @@ export function DobermanIndexes({ projectDir }: { projectDir: string }) {
   const [rebuilds, setRebuilds] = useState(0)
   return <>
     <HomeDisclosure label={uiT("索引を見る")} summary={INDEX_ROWS.map(row => row.label()).join(uiT("、"))}>
-      <IndexList key={`${last?.run?.run_id}:${rebuilds}`} projectDir={projectDir} />
+      <IndexList key={`${projectDir}:${last?.run?.run_id}:${rebuilds}`} projectDir={projectDir} />
     </HomeDisclosure>
     <IndexRebuild projectDir={projectDir} disabled={busy} onDone={() => setRebuilds(n => n + 1)} />
   </>

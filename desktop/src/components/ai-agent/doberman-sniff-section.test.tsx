@@ -10,7 +10,7 @@ import { DobermanChatProvider } from "@/hooks/doberman-chat-provider"
 import { useWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { useDobermanChat } from "@/hooks/useDobermanChat"
-import { readProjectFileForEdit } from "@/lib/project-files"
+import { readObjectPage } from "@/lib/doberman"
 import { applyLanguage, translate as uiT } from "@/lib/i18n"
 import { dobermanPatrolAllResult } from "@/lib/doberman"
 import type {
@@ -43,16 +43,19 @@ const mock = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/app-log", () => ({ appendAppLog: async (line: string) => { mock.log.push(line) } }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }))
-vi.mock("@/lib/project-files", () => ({
-  readProjectFileForEdit: vi.fn(async (_dir: string, path: string) =>
-    mock.homeFixture.indexes.some(index => index.pages.includes(path)) ? { status: "ready", text: "index" } : { status: "missing" }),
-}))
 vi.mock("@/hooks/useListenSession", () => ({ useListenSession: () => ({ sessions: {} }) }))
 vi.mock("@/hooks/useMinutesJob", () => ({ useMinutesJob: () => ({ results: {} }) }))
 vi.mock("@/components/markdown-preview-dialog", () => ({ MarkdownPreviewDialog: ({ relPath }: { relPath: string }) => <div role="dialog" aria-label={relPath} /> }))
 vi.mock("@/lib/chat-journal", () => ({ loadChats: async () => [] }))
 vi.mock("@/lib/doberman", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/doberman")>(),
+  readObjectPage: vi.fn(async (_repo: string, _dir: string, target?: string, offset = 0) => {
+    const indexes = mock.homeFixture.indexes
+    const counts = Object.fromEntries(indexes.filter(index => index.pages.length).map(index => [index.target, index.pages.length]))
+    const items = (indexes.find(index => index.target === target)?.pages ?? []).slice(offset, offset + 50)
+      .map(path => ({ path, id: path, properties: "{}" }))
+    return { counts, items, reason: null }
+  }),
   runDobermanContextStatus: async () => {
     mock.statusCalls++
     if (mock.manual) return new Promise(() => {})
@@ -197,7 +200,7 @@ afterEach(() => {
 
 describe("整備の欄（#3208）。手動の入口は「今すぐ整備する」1 つ（#236）", () => {
   it.each([
-    ["整理ルールの無い・目次のある案件", () => homeFixtureOf({ rules: { minutes: null, work: null }, indexes: [{ target: "work", pages: [".doggies/index/work/ALL_INDEX.md"] }] })],
+    ["整理ルールの無い・目次のある案件", () => homeFixtureOf({ rules: { minutes: null, work: null }, indexes: [{ target: "work", pages: ["月次"] }] })],
     ["整備済みの案件", () => homeFixtureOf()],
   ])("#236 AC-1: %sでも手動の起動は「今すぐ整備する」1 つで、対象別の「整備する」・件数の選択・対象ごとの案内を出さない", async (_name, homeFixture) => {
     mock.homeFixture = homeFixture()
@@ -215,7 +218,7 @@ describe("整備の欄（#3208）。手動の入口は「今すぐ整備する�
   })
 
   it("Issue #329 AC-4・AC-5: 対象は 1 行ずつ並び、開閉する項目は最初すべて閉じていて、開くまで整理ルールも索引も読まない", async () => {
-    const read = vi.mocked(readProjectFileForEdit)
+    const read = vi.mocked(readObjectPage)
     read.mockClear()
     mount()
     await waitFor(() => expect(mock.statusCalls).toBe(1))
@@ -311,19 +314,19 @@ describe("MAINTENANCE.md による振り分けの表示（#3601、#3393 AC-18）
 })
 
 // 目次を開く（#3608）。対象ごとに 1 ファイルを開く。
-const MINUTES_ALL_INDEX = ".doggies/index/minutes/ALL_INDEX.md"
-const WORK_INDEX = ".doggies/index/work/ALL_INDEX.md"
-const DATA_INDEX = ".doggies/index/data/ALL_INDEX.md"
+const MINUTES_ALL_INDEX = "会議.md"
+const WORK_INDEX = "月次"
+const DATA_INDEX = "価格"
 const withPages = (minutes: string[], work: string[], data: string[]): HomeFixture => homeFixtureOf({
   indexes: [{ target: "minutes", pages: minutes }, { target: "work", pages: work }, { target: "data", pages: data }],
 })
 
 describe("目次を開く（#3608）", () => {
   it("#321 閉じる前の応答は再展開後の結果を上書きせず、整理ルールの展開は目次を止めない", async () => {
-    const read = vi.mocked(readProjectFileForEdit)
+    const read = vi.mocked(readObjectPage)
     read.mockClear()
     let release!: () => void
-    read.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ status: "ready", text: "古い目次" }) }))
+    read.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ counts: { minutes: 1 }, items: [], reason: null }) }))
     mount()
     const toggle = indexToggle()
     expect(read).not.toHaveBeenCalled()
@@ -336,7 +339,7 @@ describe("目次を開く（#3608）", () => {
     await screen.findByRole("button", { name: "索引を開く" })
     await act(async () => release())
     expect(screen.getAllByRole("button", { name: "索引を開く" })).toHaveLength(1)
-    expect(read).toHaveBeenCalledTimes(8)
+    expect(read).toHaveBeenCalledTimes(2)
   })
 
   it("AC-1: 目次があれば、整備をしていなくても 3 つの対象の行に「目次を開く」があり、押すと目次を表示専用で開く", async () => {
@@ -347,9 +350,31 @@ describe("目次を開く（#3608）", () => {
       const row = await within(indexes()).findByRole("listitem", { name: label })
       expect(within(row).queryByRole("button", { name: "整備する" })).toBeNull()
       fireEvent.click(within(row).getByRole("button", { name: "索引を開く" }))
-      expect(screen.getByRole("dialog", { name: path })).toBeTruthy()
+      expect(screen.getByRole("dialog", { name: label })).toBeTruthy()
+      expect((await screen.findAllByText(path)).length).toBeGreaterThan(0)
+      fireEvent.keyDown(document, { key: "Escape" })
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     }
     expect(mock.autoPatrols).toEqual([])
+  })
+
+  it("51件目と前のページを表示できる", async () => {
+    mock.homeFixture = withPages(Array.from({ length: 51 }, (_, i) => "会議" + i), [], [])
+    mount()
+    fireEvent.click(indexToggle())
+    fireEvent.click(await screen.findByRole("button", { name: "索引を開く" }))
+    fireEvent.click(await screen.findByRole("button", { name: "次のページ" }))
+    expect((await screen.findAllByText("会議50")).length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole("button", { name: "前のページ" }))
+    expect((await screen.findAllByText("会議0")).length).toBeGreaterThan(0)
+  })
+
+  it("取得失敗を空の一覧と区別する", async () => {
+    vi.mocked(readObjectPage).mockRejectedValueOnce(new Error())
+    mount()
+    fireEvent.click(indexToggle())
+    expect(await within(indexes()).findByRole("alert")).toBeTruthy()
+    expect(within(indexes()).queryByText("索引はありません")).toBeNull()
   })
 
   it("AC-2・#237: 自動整備が終わると整備欄を読み直し、手動の整備をしなくても「目次を開く」が出る", async () => {
@@ -377,7 +402,7 @@ describe("目次を開く（#3608）", () => {
     fireEvent.click(indexToggle())
     const row = await within(indexes()).findByRole("listitem", { name: "議事録" })
     fireEvent.click(within(row).getByRole("button", { name: "索引を開く" }))
-    expect(screen.getByRole("dialog", { name: MINUTES_ALL_INDEX })).toBeTruthy()
+    expect(screen.getByRole("dialog", { name: "議事録" })).toBeTruthy()
   })
 
   it("目次が無い・読めなかったときは、対象の行を出さない", async () => {
@@ -445,7 +470,7 @@ describe("索引を作り直す（Issue #329）", () => {
   const press = async () => fireEvent.click(await screen.findByRole("button", { name: "今すぐ作り直す" }))
 
   it("AC-10: 「今すぐ作り直す」は索引の作り直しを 1 回だけ頼み、終わったら開いている索引の一覧を読み直す。整備は始めない", async () => {
-    const read = vi.mocked(readProjectFileForEdit)
+    const read = vi.mocked(readObjectPage)
     mock.homeFixture = withPages([MINUTES_ALL_INDEX], [], [])
     mount()
     expect(within(indexes()).getByText("索引を作り直します。ファイルは移動せず、AI も使いません。")).toBeTruthy()
@@ -457,7 +482,7 @@ describe("索引を作り直す（Issue #329）", () => {
     expect(await screen.findByText("索引を作り直しました")).toBeTruthy()
     expect(mock.rebuildCalls).toBe(1)
     expect(await within(indexes()).findByRole("listitem", { name: "作業" })).toBeTruthy()
-    expect(read).toHaveBeenCalledTimes(4)
+    expect(read).toHaveBeenCalledTimes(1)
     expect(mock.autoPatrols).toEqual([])
   })
 
@@ -511,7 +536,7 @@ describe("索引を作り直す（Issue #329）", () => {
 // Issue #94: 整備では直らない物（形の合わないタグ・決められない重複・切れた参照）と、ルーチンの目次。問題は直近の
 // 一括整備の記録が運ぶ（#237。表示のために数え直さない）。
 describe("整備では直らない物とルーチンの目次（Issue #94）", () => {
-  const ROUTINE_INDEX = ".doggies/index/routine/ALL_INDEX.md"
+  const ROUTINE_INDEX = "定例"
   const problems = (over: Partial<DobermanTagProblems> = {}): DobermanTagProblems => ({
     unreadable: 0,
     duplicates: [{ id: "work_01", paths: ["3_Work/20261202_元/", "3_Work/20261202_写し/"] }], duplicates_total: 1,
@@ -614,7 +639,7 @@ describe("整備では直らない物とルーチンの目次（Issue #94）", (
     const row = await within(indexes()).findByRole("listitem", { name: "ルーチン" })
     expect(within(row).queryByRole("button", { name: "整備する" })).toBeNull()
     fireEvent.click(within(row).getByRole("button", { name: "索引を開く" }))
-    expect(screen.getByRole("dialog", { name: ROUTINE_INDEX })).toBeTruthy()
+    expect(screen.getByRole("dialog", { name: "ルーチン" })).toBeTruthy()
     cleanup()
     mock.homeFixture = homeFixtureOf()
     mountWithProblems({ work: problems() })

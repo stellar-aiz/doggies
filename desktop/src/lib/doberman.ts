@@ -393,6 +393,19 @@ export function runDobermanRebuildIndexes(options: { repoRoot: string; projectDi
   )
 }
 
+export type ObjectPage = {
+  counts: Partial<Record<DobermanIndexRebuild['target'], number>>
+  items: { id: string; path: string; properties: string }[]
+  reason: string | null
+}
+
+export function readObjectPage(repoRoot: string, projectDir: string, target?: DobermanIndexRebuild['target'], offset = 0): Promise<ObjectPage> {
+  const page = target ? ['--target', target, '--offset', String(offset)] : []
+  return runOneShot(repoRoot, ['doberman', 'objects', '--json', ...page, '--', projectDir], (envelope) =>
+    envelope.event === 'object_listed' ? envelope.payload : undefined
+  )
+}
+
 function runOneShot<T>(
   repoRoot: string,
   args: string[],
