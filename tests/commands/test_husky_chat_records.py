@@ -66,6 +66,9 @@ def test_doctor_explains_delete_and_filters_desktop_content(tmp_path):
         f"conversation stderr dog=husky job_id={project}:row customer-content\n"
         f"conversation spawned dog=husky job_id={Path('/other').absolute()}:row pid=1\n"
         f"conversation capacity_refused dog=husky job_id={project}:row limit=4\n"
+        f"conversation backend_changed dog=husky job_id={project}:row"
+        " from=claude to=codex connection=ready action=close\n"
+        f"conversation close_requested dog=husky job_id={project}:row reason=backend_changed\n"
         f"conversation exited dog=husky job_id={project}:row status=signal: 9 (SIGKILL)\n"
         f"conversation state dog=husky job_id={project}:row runlog={runlog}\n",
         encoding="utf-8",
@@ -74,6 +77,8 @@ def test_doctor_explains_delete_and_filters_desktop_content(tmp_path):
         {"event": "stdin", "command": "stop", "ok": "true"},
         {"event": "state", "connection": "ready", "turn_status": "ready"},
         {"event": "capacity_refused", "limit": 4},
+        {"event": "backend_changed", "connection": "ready", "from": "claude", "to": "codex", "action": "close"},
+        {"event": "close_requested", "reason": "backend_changed"},
         {"event": "exited", "status": "signal: 9 (SIGKILL)"},
         {"event": "state", "runlog": "20261023-224119-chat"},
     ]
