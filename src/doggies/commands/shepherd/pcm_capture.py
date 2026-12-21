@@ -247,8 +247,9 @@ _INCOMPLETE_WORDS = (("error", "error"), ("overran", "warn"), ("dropped", "warn"
 
 
 # Windows の systap が録っている対象を名乗る行（#45、``rust/doggies-systap/src/follow.rs`` の ``target_line``）。
-# 例: ``[systap:target] mode=process scope=all_apps exclude_pid=1234`` /
-# ``[systap:target] mode=device role=Communications name="LG ULTRAWIDE" fallback_reason="..."``。
+# 例: ``[systap:target] mode=device follow=sessions name="LG ULTRAWIDE"``（#408 から。音の出ている再生先を追う）。
+# #45〜#408 の systap は ``mode=process scope=all_apps exclude_pid=1234`` /
+# ``mode=device role=Communications name="..." fallback_reason="..."`` を出していた。
 # ``name`` は Rust の Debug 表記（``"`` と ``\`` と制御文字だけがエスケープされる）。
 _TARGET_PREFIX = "[systap:target] "
 _TARGET_MODE = re.compile(r"\bmode=(process|device)\b")

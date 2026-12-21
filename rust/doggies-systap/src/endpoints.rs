@@ -13,14 +13,14 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use wasapi::DeviceEnumerator;
-use windows::core::{Interface, PWSTR};
+use windows::core::{Interface, HSTRING, PWSTR};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eRender, AudioSessionStateActive,
-    AudioSessionStateExpired, EDataFlow, ERole, IAudioSessionControl2, IAudioSessionManager2,
-    IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    AudioSessionStateExpired, EDataFlow, ERole, IAudioSessionControl, IAudioSessionControl2,
+    IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+    DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 use windows::Win32::System::Threading::{
@@ -83,13 +83,10 @@ struct Names {
 }
 
 impl Names {
-    fn device(&mut self, names: Option<&DeviceEnumerator>, id: &str) -> Result<String, String> {
+    fn device(&mut self, device: &IMMDevice, id: &str) -> Result<String, String> {
         self.devices
             .entry(id.to_string())
-            .or_insert_with(|| match names {
-                Some(names) => friendly_name(names, id),
-                None => Err("no device enumerator".into()),
-            })
+            .or_insert_with(|| device_name(device))
             .clone()
     }
 
@@ -109,28 +106,23 @@ fn run(stop: &AtomicBool) {
         );
         return;
     }
-    let enumerator: IMMDeviceEnumerator =
-        match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
-            Ok(enumerator) => enumerator,
-            Err(e) => {
-                eprintln!(
-                    "[systap:sessions] error={:?}",
-                    format!("device enumeration failed: {e}")
-                );
-                return;
-            }
-        };
-    let names = DeviceEnumerator::new().ok();
+    let enumerator = match device_enumerator() {
+        Ok(enumerator) => enumerator,
+        Err(e) => {
+            eprintln!("[systap:sessions] error={e:?}");
+            return;
+        }
+    };
     let mut cache = Names::default();
     let mut filter = ChangeFilter::default();
     let mut window = PeakWindow::default();
     let mut last_snapshot: Option<Instant> = None;
     loop {
         let stopping = stop.load(Ordering::Acquire);
-        let sessions = sessions(&enumerator, names.as_ref(), &mut cache, &mut window);
+        let sessions = sessions(&enumerator, &mut cache, &mut window);
         let due = last_snapshot.is_none_or(|at| at.elapsed() >= SNAPSHOT_EVERY);
         if due || stopping {
-            let (sessions, mut errors) = sessions;
+            let (sessions, errors) = sessions;
             let sessions = sessions
                 .into_iter()
                 .map(|mut s| {
@@ -140,7 +132,7 @@ fn run(stop: &AtomicBool) {
                     s
                 })
                 .collect();
-            let defaults = defaults(&enumerator, names.as_ref(), &mut errors);
+            let defaults = defaults(&enumerator);
             let snapshot = Snapshot {
                 defaults,
                 sessions,
@@ -164,28 +156,18 @@ fn run(stop: &AtomicBool) {
     }
 }
 
-fn defaults(
-    enumerator: &IMMDeviceEnumerator,
-    names: Option<&DeviceEnumerator>,
-    errors: &mut Vec<String>,
-) -> Vec<Endpoint> {
+fn defaults(enumerator: &IMMDeviceEnumerator) -> Vec<Endpoint> {
     let mut out = Vec::new();
     for (flow, flow_name) in [(eRender, "render"), (eCapture, "capture")] {
         for (role, role_name) in [(eConsole, "Console"), (eCommunications, "Communications")] {
-            out.push(endpoint(
-                enumerator, names, flow, flow_name, role, role_name,
-            ));
+            out.push(endpoint(enumerator, flow, flow_name, role, role_name));
         }
-    }
-    if names.is_none() {
-        errors.push("device names unavailable: DeviceEnumerator::new failed".into());
     }
     out
 }
 
 fn endpoint(
     enumerator: &IMMDeviceEnumerator,
-    names: Option<&DeviceEnumerator>,
     flow: EDataFlow,
     flow_name: &'static str,
     role: ERole,
@@ -194,11 +176,7 @@ fn endpoint(
     let device =
         unsafe { enumerator.GetDefaultAudioEndpoint(flow, role) }.map_err(|e| e.to_string());
     let id = device.as_ref().map_err(Clone::clone).and_then(device_id);
-    let name = match (&id, names) {
-        (Ok(id), Some(names)) => friendly_name(names, id),
-        (Ok(_), None) => Err("no device enumerator".into()),
-        (Err(e), _) => Err(e.clone()),
-    };
+    let name = device.as_ref().map_err(Clone::clone).and_then(device_name);
     let volume = device.as_ref().map_err(Clone::clone).and_then(|d| {
         unsafe { d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) }.map_err(|e| e.to_string())
     });
@@ -219,21 +197,18 @@ fn endpoint(
     }
 }
 
-/// Every session on every active playback device, with the meter read now
-/// added to `window`. Devices whose sessions could not be listed are errors.
-fn sessions(
+/// Calls `f` with each active playback device, its index and its id. A device
+/// that could not be listed or opened is an error.
+fn each_playback_device(
     enumerator: &IMMDeviceEnumerator,
-    names: Option<&DeviceEnumerator>,
-    cache: &mut Names,
-    window: &mut PeakWindow,
-) -> (Vec<Session>, Vec<String>) {
-    let mut out = Vec::new();
-    let mut errors = Vec::new();
+    errors: &mut Vec<String>,
+    mut f: impl FnMut(u32, &IMMDevice, Result<String, String>),
+) {
     let collection = match unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) } {
         Ok(collection) => collection,
         Err(e) => {
             errors.push(format!("playback device enumeration failed: {e}"));
-            return (out, errors);
+            return;
         }
     };
     let count = unsafe { collection.GetCount() }.unwrap_or(0);
@@ -242,68 +217,139 @@ fn sessions(
             errors.push(format!("playback device {index} could not be opened"));
             continue;
         };
-        let label = match device_id(&device) {
-            Ok(id) => cache.device(names, &id).unwrap_or(id),
-            Err(e) => format!("device {index} ({e})"),
-        };
-        if let Err(e) = device_sessions(&device, &label, cache, window, &mut out) {
-            errors.push(format!("session enumeration failed on {label:?}: {e}"));
-        }
+        let id = device_id(&device);
+        f(index, &device, id);
     }
+}
+
+/// The audio sessions on `device`.
+fn session_controls(device: &IMMDevice) -> windows::core::Result<Vec<IAudioSessionControl>> {
+    let manager = unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) }?;
+    let sessions = unsafe { manager.GetSessionEnumerator() }?;
+    let count = unsafe { sessions.GetCount() }?;
+    Ok((0..count)
+        .filter_map(|index| unsafe { sessions.GetSession(index) }.ok())
+        .collect())
+}
+
+fn session_pid(control: &IAudioSessionControl) -> u32 {
+    control
+        .cast::<IAudioSessionControl2>()
+        .and_then(|c| unsafe { c.GetProcessId() })
+        .unwrap_or(0)
+}
+
+fn session_peak(control: &IAudioSessionControl) -> Result<f32, String> {
+    control
+        .cast::<IAudioMeterInformation>()
+        .and_then(|m| unsafe { m.GetPeakValue() })
+        .map_err(|e| e.to_string())
+}
+
+/// Every audible session's meter right now, as `(device id, pid, peak)`, for choosing
+/// the device to record (#408). What could not be read is an error, with the
+/// reason; a session whose meter could not be read is left out.
+pub fn session_peaks(enumerator: &IMMDeviceEnumerator) -> (Vec<(String, u32, f32)>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut errors = Vec::new();
+    let mut failed = Vec::new();
+    each_playback_device(enumerator, &mut errors, |index, device, id| {
+        let id = match id {
+            Ok(id) => id,
+            Err(e) => {
+                failed.push(format!("playback device {index} has no id: {e}"));
+                return;
+            }
+        };
+        match session_controls(device) {
+            Ok(controls) => {
+                // Read four times a second: an inaudible session is left
+                // before its process id is asked for.
+                for control in controls {
+                    if let Ok(peak) = session_peak(&control) {
+                        if peak >= crate::inspect::AUDIBLE_PEAK {
+                            out.push((id.clone(), session_pid(&control), peak));
+                        }
+                    }
+                }
+            }
+            Err(e) => failed.push(format!("session enumeration failed on {id:?}: {e}")),
+        }
+    });
+    errors.extend(failed);
     (out, errors)
 }
 
-fn device_sessions(
-    device: &IMMDevice,
+/// A COM device enumerator for [`session_peaks`], on the calling thread.
+pub fn device_enumerator() -> Result<IMMDeviceEnumerator, String> {
+    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
+        .map_err(|e| format!("device enumeration failed: {e}"))
+}
+
+/// Every session on every active playback device, with the meter read now
+/// added to `window`. Devices whose sessions could not be listed are errors.
+fn sessions(
+    enumerator: &IMMDeviceEnumerator,
+    cache: &mut Names,
+    window: &mut PeakWindow,
+) -> (Vec<Session>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut errors = Vec::new();
+    let mut failed = Vec::new();
+    each_playback_device(enumerator, &mut errors, |index, device, id| {
+        let label = match id {
+            Ok(id) => cache.device(device, &id).unwrap_or(id),
+            Err(e) => format!("device {index} ({e})"),
+        };
+        match session_controls(device) {
+            Ok(controls) => {
+                for control in controls {
+                    out.push(session(&control, &label, cache, window));
+                }
+            }
+            Err(e) => failed.push(format!("session enumeration failed on {label:?}: {e}")),
+        }
+    });
+    errors.extend(failed);
+    (out, errors)
+}
+
+fn session(
+    control: &IAudioSessionControl,
     label: &str,
     cache: &mut Names,
     window: &mut PeakWindow,
-    out: &mut Vec<Session>,
-) -> windows::core::Result<()> {
-    let manager = unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) }?;
-    let sessions = unsafe { manager.GetSessionEnumerator() }?;
-    for index in 0..unsafe { sessions.GetCount() }? {
-        let Ok(control) = (unsafe { sessions.GetSession(index) }) else {
-            continue;
-        };
-        let state = match unsafe { control.GetState() } {
-            Ok(s) if s == AudioSessionStateActive => "active",
-            Ok(s) if s == AudioSessionStateExpired => "expired",
-            Ok(_) => "inactive",
-            Err(_) => "unknown",
-        };
-        let pid = control
-            .cast::<IAudioSessionControl2>()
-            .and_then(|c| unsafe { c.GetProcessId() })
-            .unwrap_or(0);
-        let volume = control
-            .cast::<ISimpleAudioVolume>()
-            .map_err(|e| e.to_string());
-        let peak = control
-            .cast::<IAudioMeterInformation>()
-            .and_then(|m| unsafe { m.GetPeakValue() })
-            .map_err(|e| e.to_string());
-        if let Ok(peak) = peak {
-            window.observe(label, pid, peak);
-        }
-        out.push(Session {
-            process: cache.process(pid),
-            pid,
-            state,
-            device: label.to_string(),
-            muted: volume.as_ref().map_err(Clone::clone).and_then(|v| {
-                unsafe { v.GetMute() }
-                    .map(|b| b.as_bool())
-                    .map_err(|e| e.to_string())
-            }),
-            volume: volume
-                .as_ref()
-                .map_err(Clone::clone)
-                .and_then(|v| unsafe { v.GetMasterVolume() }.map_err(|e| e.to_string())),
-            peak,
-        });
+) -> Session {
+    let state = match unsafe { control.GetState() } {
+        Ok(s) if s == AudioSessionStateActive => "active",
+        Ok(s) if s == AudioSessionStateExpired => "expired",
+        Ok(_) => "inactive",
+        Err(_) => "unknown",
+    };
+    let pid = session_pid(control);
+    let volume = control
+        .cast::<ISimpleAudioVolume>()
+        .map_err(|e| e.to_string());
+    let peak = session_peak(control);
+    if let Ok(peak) = peak {
+        window.observe(label, pid, peak);
     }
-    Ok(())
+    Session {
+        process: cache.process(pid),
+        pid,
+        state,
+        device: label.to_string(),
+        muted: volume.as_ref().map_err(Clone::clone).and_then(|v| {
+            unsafe { v.GetMute() }
+                .map(|b| b.as_bool())
+                .map_err(|e| e.to_string())
+        }),
+        volume: volume
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|v| unsafe { v.GetMasterVolume() }.map_err(|e| e.to_string())),
+        peak,
+    }
 }
 
 fn device_id(device: &IMMDevice) -> Result<String, String> {
@@ -313,11 +359,21 @@ fn device_id(device: &IMMDevice) -> Result<String, String> {
     text
 }
 
-fn friendly_name(names: &DeviceEnumerator, id: &str) -> Result<String, String> {
-    names
-        .get_device(id)
+fn device_name(device: &IMMDevice) -> Result<String, String> {
+    wasapi::Device::from_immdevice(device.clone())
         .and_then(|device| device.get_friendlyname())
         .map_err(|e| e.to_string())
+}
+
+/// The device with this id. Not `wasapi::DeviceEnumerator::get_device`: in
+/// 0.23 it hands `GetDevice` a pointer into a temporary `HSTRING` freed
+/// before the call reads it, and opening by id failed at random with
+/// 0x80070002 (#408). The id is kept alive here for the call.
+pub fn device_by_id(id: &str) -> Result<wasapi::Device, String> {
+    let enumerator = device_enumerator()?;
+    let wide = HSTRING::from(id);
+    let device = unsafe { enumerator.GetDevice(&wide) }.map_err(|e| e.to_string())?;
+    wasapi::Device::from_immdevice(device).map_err(|e| e.to_string())
 }
 
 /// The executable's file name. Session 0 (system sounds) has no process.

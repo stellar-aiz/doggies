@@ -1,14 +1,12 @@
-//! WASAPI loopback capture. The saving path records every app's audio but its
-//! own through process loopback, whichever device each app plays to (#45);
-//! where that cannot be opened it records the communications default and moves
-//! with it when it changes mid-recording (#3509). The STT path records the
-//! console default.
+//! WASAPI loopback capture. The saving path records the playback device the
+//! apps' sound is on and moves with it when it moves mid-recording (#408,
+//! [`crate::follow::Chooser`]); process loopback (#45) is not used because it
+//! hands back zeros for a call's voice. The STT path records the console
+//! default.
 //!
 //! A render endpoint's own mix format is requested verbatim (no
 //! `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`), which is guaranteed to be accepted in
 //! shared mode; downmix and resampling are done in [`crate::audio`] instead.
-//! Process loopback has no mix format, so a fixed format is requested with
-//! conversion ([`PROCESS_RATE`]).
 //! Event-driven capture keeps firing during silence on Windows 10 1703+, so no
 //! silent-render-stream workaround is needed (see PortAudio issue #935).
 
@@ -23,12 +21,12 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use wasapi::{DeviceEnumerator, Direction, Role, SampleType, StreamMode, WaveFormat};
 
 use crate::audio::{decode_to_mono, Encoding, RateConverter};
-use crate::endpoints::Inspector;
+use crate::endpoints::{self, Inspector};
 use crate::follow::{
-    invalidated_line, is_device_invalidated, position_at_rate, switched_line, target_line, Follow,
-    Switch, Target,
+    decision_line, device_peaks, follow_query_failed_line, invalidated_line, is_device_invalidated,
+    position_at_rate, switched_line, target_line, Chooser, Switch,
 };
-use crate::inspect::PacketKinds;
+use crate::inspect::{PacketKinds, PeakWindow};
 use crate::pcm_out::{self, placement_outs, Finished, OutLimits, Outbox};
 use crate::timeline::{stats_line, verdict_line, Calibration, Limits, Packet, Timeline};
 
@@ -58,15 +56,14 @@ fn capture_packets(
     stop: Arc<AtomicBool>,
 ) {
     // The saving path places packets on the wall clock (#2493) and follows the
-    // communications default from device to device (#3509); the STT path
+    // apps' sound from device to device (#3509, #408); the STT path
     // (`sink`) keeps appending samples from the console default as before.
     let saving = sink.is_none();
     let Started {
         enumerator,
         mut loopback,
-        current_id,
+        mut chooser,
         defaults,
-        follows_device,
     } = match setup(saving) {
         Ok(c) => c,
         Err(e) => {
@@ -79,11 +76,12 @@ fn capture_packets(
     let stream_rate = loopback.client.sample_rate;
     let _ = ready.send(Ok(stream_rate));
 
-    // Process loopback has no device to follow (#45).
+    let follows_device = chooser.is_some();
     let endpoint_monitor = follows_device
         .then(|| EndpointMonitor::start(defaults))
         .flatten();
-    let mut follow = Follow::new(current_id);
+    // The last meters the chooser decided on.
+    let mut peaks_seen = 0u64;
     // The next packet placed is the first from a device moved to mid-recording.
     let mut new_device = false;
     // Only the saving path reads the clocks, so the STT path starts as before.
@@ -119,59 +117,70 @@ fn capture_packets(
         let stopping = stop.load(Ordering::Acquire);
         if stopping {
             let _ = loopback.client._audio_client.stop_stream();
-        } else if let Some(monitor) = &endpoint_monitor {
-            // Open the new device before closing the old one: a device that
-            // cannot be opened leaves the recording where it was (#3509).
-            // When the recorded device went away, ask Windows at once rather
-            // than wait for the monitor's next poll (#3520).
+        } else if let (Some(monitor), Some(chooser)) = (&endpoint_monitor, chooser.as_mut()) {
+            // The chooser decides on the meters the monitor read; this thread
+            // only opens what it asks for and tells it what happened. Open the
+            // new device before closing the old one: a device that cannot be
+            // opened leaves the recording where it was (#3509). When the
+            // recorded device went away, move at once rather than wait for the
+            // next meters (#3520).
+            let now = wall_now();
             let target = if let Some(gone_at) = loopback.invalidated {
-                default_id(&enumerator, &Role::Communications)
-                    .ok()
-                    .filter(|id| id != follow.current())
+                let latest = monitor.peaks_after(0);
+                if let Some(p) = &latest {
+                    peaks_seen = p.seq;
+                }
+                chooser
+                    .lost(
+                        latest.as_ref().map_or(&[][..], |p| &p.devices),
+                        || default_id(&enumerator, &Role::Console).ok(),
+                        now,
+                    )
                     .map(|id| (id, gone_at))
-            } else {
-                monitor.target_unless(follow.current())
-            };
-            if let Some((target, changed_at)) = target {
-                let now = wall_now();
-                if let Some(id) = follow.device_to_open(&target, changed_at, now) {
-                    match Loopback::open_id(&enumerator, &id, stream_rate) {
-                        Ok((next, name_field)) => {
-                            eprintln!(
-                                "{}",
-                                switched_line(&Switch {
-                                    old_id: follow.current(),
-                                    new_id: &id,
-                                    name_field: &name_field,
-                                    rate: next.client.sample_rate,
-                                    stream_rate,
-                                    changed_at_unix: changed_at,
-                                    opened_at_unix: wall_now(),
-                                })
-                            );
-                            eprintln!(
-                                "{}",
-                                target_line(&Target::Device {
-                                    name_field: &name_field,
-                                    fallback_reason: None,
-                                })
-                            );
-                            eprintln!("{}", next.client.buffer_stats());
-                            if let Some(line) = &next.client.buffer_fallback {
-                                eprintln!("{line}");
-                            }
-                            let old = std::mem::replace(&mut loopback, next);
-                            let _ = old.client._audio_client.stop_stream();
-                            if old.invalidated.is_none() {
-                                retiring = Some((old, follow.current().to_string()));
-                            }
-                            new_device = true;
-                            follow.opened(id, wall_now());
+            } else if let Some(peaks) = monitor.peaks_after(peaks_seen) {
+                peaks_seen = peaks.seq;
+                chooser
+                    .decide(&peaks.devices, peaks.from, now)
+                    .map(|decision| {
+                        if !decision.retry {
+                            eprintln!("{}", decision_line(chooser.current(), &decision, peaks.at));
                         }
-                        Err(reason) => {
-                            if let Some(line) = follow.failed(&id, &reason, now) {
-                                eprintln!("{line}");
-                            }
+                        (decision.target, peaks.at)
+                    })
+            } else {
+                None
+            };
+            if let Some((id, changed_at)) = target {
+                match Loopback::open_id(&id, stream_rate) {
+                    Ok((next, name_field)) => {
+                        eprintln!(
+                            "{}",
+                            switched_line(&Switch {
+                                old_id: chooser.current(),
+                                new_id: &id,
+                                name_field: &name_field,
+                                rate: next.client.sample_rate,
+                                stream_rate,
+                                changed_at_unix: changed_at,
+                                opened_at_unix: wall_now(),
+                            })
+                        );
+                        eprintln!("{}", target_line(&name_field));
+                        eprintln!("{}", next.client.buffer_stats());
+                        if let Some(line) = &next.client.buffer_fallback {
+                            eprintln!("{line}");
+                        }
+                        let old = std::mem::replace(&mut loopback, next);
+                        let _ = old.client._audio_client.stop_stream();
+                        if old.invalidated.is_none() {
+                            retiring = Some((old, chooser.current().to_string()));
+                        }
+                        new_device = true;
+                        chooser.opened(id, wall_now());
+                    }
+                    Err(reason) => {
+                        if let Some(line) = chooser.failed(&id, &reason, now) {
+                            eprintln!("{line}");
                         }
                     }
                 }
@@ -188,7 +197,11 @@ fn capture_packets(
             .as_mut()
             .map(|(old, id)| (false, old, id.as_str()))
             .into_iter()
-            .chain(std::iter::once((true, &mut loopback, follow.current())));
+            .chain(std::iter::once((
+                true,
+                &mut loopback,
+                chooser.as_ref().map_or("", Chooser::current),
+            )));
         for (is_current, source, source_id) in sources {
             while source.invalidated.is_none() && !writer_gone {
                 match source.client.capture.get_next_packet_size() {
@@ -344,6 +357,7 @@ fn capture_packets(
             continue;
         }
         let wait_started = Instant::now();
+        // stellar:debt(perf) a silent recorded device keeps this wait for up to 2 s, so a move the monitor asked for waits for it (missed_secs ≈ 1 s in #408's sweep). upgrade: wake the loop when the target changes.
         let waited = loopback.client.event.wait_for_event(EVENT_TIMEOUT_MS);
         let wait_returned = Instant::now();
         // Not fatal: a silent stretch or a device period longer than the budget
@@ -665,22 +679,40 @@ fn buffer_fallback_line(requested_hns: i64, reason: &str) -> String {
     )
 }
 
-/// Observes the role defaults on another COM thread so device queries cannot
-/// delay PCM reads, logs every change, and shares the communications default
-/// with the capture loop as the device to record (#3509).
+/// How often the monitor reads the sessions' meters, and how many readings
+/// (their highest) make one decision of the device to record (#408). A meter
+/// read once a second could land in a pause between words.
+const METER_EVERY: Duration = Duration::from_millis(250);
+const METERS_PER_DECISION: u32 = 4;
+
+/// The loudest audible session per playback device over one decision's
+/// meters ([`device_peaks`]), read from `from` to `at`.
+#[derive(Clone)]
+struct Peaks {
+    /// Counts up from 1 with each decision's meters.
+    seq: u64,
+    from: f64,
+    at: f64,
+    devices: Vec<(String, f32)>,
+}
+
+/// Observes the role defaults and the apps' sessions on another COM thread so
+/// device queries cannot delay PCM reads, logs every change, and shares how
+/// loud each device plays with the capture loop, whose [`Chooser`] decides
+/// what to record (#3509, #408).
 struct EndpointMonitor {
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
-    /// The communications default and when it was seen to become so.
-    target: Arc<Mutex<Option<(String, f64)>>>,
+    peaks: Arc<Mutex<Option<Peaks>>>,
 }
 
 impl EndpointMonitor {
     fn start(defaults: [Option<String>; 2]) -> Option<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
-        let target = Arc::new(Mutex::new(defaults[1].clone().map(|id| (id, wall_now()))));
-        let thread_target = Arc::clone(&target);
+        let peaks = Arc::new(Mutex::new(None));
+        let thread_peaks = Arc::clone(&peaks);
+        let exclude_pid = std::process::id();
         let thread = thread::Builder::new()
             .name("systap-device-monitor".into())
             .spawn(move || {
@@ -695,25 +727,58 @@ impl EndpointMonitor {
                         return;
                     }
                 };
+                // Without it the recording stays on the device it started on.
+                let sessions = endpoints::device_enumerator()
+                    .inspect_err(|e| eprintln!("{}", follow_query_failed_line(e, None)))
+                    .ok();
+                let mut meters = PeakWindow::default();
+                let mut meters_from = wall_now();
+                let mut seq = 0u64;
+                let mut meter_errors = Vec::new();
                 let mut previous = defaults;
                 let mut errors = [None, None];
+                let mut tick = 0u32;
                 while !thread_stop.load(Ordering::Acquire) {
-                    thread::park_timeout(Duration::from_secs(1));
+                    thread::park_timeout(METER_EVERY);
                     if thread_stop.load(Ordering::Acquire) {
                         break;
+                    }
+                    if let Some(sessions) = &sessions {
+                        let (readings, failed) = endpoints::session_peaks(sessions);
+                        for (device, pid, peak) in &readings {
+                            meters.observe(device, *pid, *peak);
+                        }
+                        // What could not be read, once per change: a device
+                        // left out cannot be chosen.
+                        if failed != meter_errors {
+                            for reason in &failed {
+                                eprintln!("{}", follow_query_failed_line(reason, Some(wall_now())));
+                            }
+                            meter_errors = failed;
+                        }
+                    }
+                    tick = tick.wrapping_add(1);
+                    if !tick.is_multiple_of(METERS_PER_DECISION) {
+                        continue;
+                    }
+                    let now = wall_now();
+                    seq += 1;
+                    let read = Peaks {
+                        seq,
+                        from: meters_from,
+                        at: now,
+                        devices: device_peaks(meters.readings(), exclude_pid),
+                    };
+                    meters.clear();
+                    meters_from = now;
+                    if let Ok(mut peaks) = thread_peaks.lock() {
+                        *peaks = Some(read);
                     }
                     for (index, role) in [Role::Console, Role::Communications].iter().enumerate() {
                         let result = enumerator
                             .get_default_device_for_role(&Direction::Render, role)
                             .and_then(|device| device.get_id())
                             .map_err(|e| e.to_string());
-                        if let (Role::Communications, Ok(id)) = (role, &result) {
-                            if let Ok(mut target) = thread_target.lock() {
-                                if target.as_ref().is_none_or(|(current, _)| current != id) {
-                                    *target = Some((id.clone(), wall_now()));
-                                }
-                            }
-                        }
                         if let Some(line) = default_change_line(
                             *role,
                             &mut previous[index],
@@ -736,15 +801,15 @@ impl EndpointMonitor {
         Some(Self {
             stop,
             thread: Some(thread),
-            target,
+            peaks,
         })
     }
 
-    /// The communications default and when it became so, when it is not
-    /// `current` (the loop asks on every wake; only a change is cloned).
-    fn target_unless(&self, current: &str) -> Option<(String, f64)> {
-        let target = self.target.lock().ok()?;
-        target.as_ref().filter(|(id, _)| id != current).cloned()
+    /// The latest meters when newer than `seq` (the loop asks on every wake;
+    /// only new meters are cloned). `0` asks for the latest.
+    fn peaks_after(&self, seq: u64) -> Option<Peaks> {
+        let peaks = self.peaks.lock().ok()?;
+        peaks.as_ref().filter(|p| p.seq > seq).cloned()
     }
 }
 
@@ -796,20 +861,16 @@ fn default_change_line(
 struct Started {
     enumerator: DeviceEnumerator,
     loopback: Loopback,
-    /// The recorded device's id, as the monitor names it (`None` when it could
-    /// not be read).
-    current_id: Option<String>,
+    /// What the saving path records next, as it follows the apps' sound from
+    /// device to device; `None` for the STT path.
+    chooser: Option<Chooser>,
     /// The default ids for the monitor (console, communications).
     defaults: [Option<String>; 2],
-    /// The saving path records one device and follows the communications
-    /// default; false for process loopback (#45) and for the STT path.
-    follows_device: bool,
 }
 
 /// COM, the device enumerator, and what is recorded first. The saving path
-/// records every app but systap through process loopback (#45), or the
-/// communications default when that cannot be opened (#3509); the STT path
-/// keeps the console default.
+/// records the device the apps' sound is on, else the console default (#408);
+/// the STT path keeps the console default.
 fn setup(saving: bool) -> Result<Started, String> {
     wasapi::initialize_mta()
         .ok()
@@ -819,88 +880,95 @@ fn setup(saving: bool) -> Result<Started, String> {
         DeviceEnumerator::new().map_err(|e| format!("device enumeration failed: {e}"))?;
     let console_id = default_id(&enumerator, &Role::Console);
     let communications_id = default_id(&enumerator, &Role::Communications);
-    let mut fallback_reason = None;
-    if saving {
-        // Only systap's own tree is left out: nothing else of doggies plays
-        // audio while listening (#45 D2).
-        let exclude_pid = std::process::id();
-        match Loopback::open_process(exclude_pid) {
-            Ok(loopback) => {
-                eprintln!("{}", target_line(&Target::Process { exclude_pid }));
-                log_defaults(&enumerator, &console_id, &communications_id);
-                if let Some(line) = &loopback.client.buffer_fallback {
-                    eprintln!("{line}");
-                }
-                return Ok(Started {
-                    enumerator,
-                    loopback,
-                    current_id: None,
-                    defaults: [console_id.ok(), communications_id.ok()],
-                    follows_device: false,
-                });
-            }
-            Err(reason) => fallback_reason = Some(reason),
+    let (device, selected_id, selection, loopback) = if saving {
+        let (readings, failed) = match endpoints::device_enumerator() {
+            Ok(sessions) => endpoints::session_peaks(&sessions),
+            Err(e) => (Vec::new(), vec![e]),
+        };
+        for reason in &failed {
+            eprintln!("{}", follow_query_failed_line(reason, None));
         }
-    }
-    let role = if saving {
-        Role::Communications
+        let peaks = device_peaks(
+            readings
+                .iter()
+                .map(|(device, pid, peak)| (device.as_str(), *pid, *peak)),
+            std::process::id(),
+        );
+        let console = console_id.as_ref().ok().map(String::as_str);
+        let mut open_failed = Vec::new();
+        let mut opened = None;
+        for (id, reason) in Chooser::start(&peaks, console) {
+            match endpoints::device_by_id(&id)
+                .and_then(|device| Loopback::open(&device, None).map(|loopback| (device, loopback)))
+            {
+                Ok((device, loopback)) => {
+                    opened = Some((device, id, reason, loopback));
+                    break;
+                }
+                Err(e) => open_failed.push(format!("{id}: {e}")),
+            }
+        }
+        let Some((device, id, reason, loopback)) = opened else {
+            return Err(format!(
+                "no playback device could be opened: {}",
+                if open_failed.is_empty() {
+                    format!(
+                        "no default Console playback device ({})",
+                        console_id.clone().err().unwrap_or_default()
+                    )
+                } else {
+                    open_failed.join("; ")
+                }
+            ));
+        };
+        let mut selection = format!("follow=sessions reason={}", reason.name());
+        if !open_failed.is_empty() {
+            selection.push_str(&format!(" open_failed={:?}", open_failed.join("; ")));
+        }
+        (device, Ok(id), selection, Some(loopback))
     } else {
-        Role::Console
+        let role = Role::Console;
+        let device = enumerator
+            .get_default_device_for_role(&Direction::Render, &role)
+            .map_err(|e| format!("no default {role} playback device: {e}"))?;
+        let id = device.get_id().map_err(|e| e.to_string());
+        (device, id, format!("role={role}"), None)
     };
-    let device = enumerator
-        .get_default_device_for_role(&Direction::Render, &role)
-        .map_err(|e| format!("no default {role} playback device: {e}"))?;
-    let selected_id = device.get_id().map_err(|e| e.to_string());
     let selected_name = device.get_friendlyname().map_err(|e| e.to_string());
     let name_field = diagnostic_field("name", &selected_name);
     eprintln!(
-        "[systap:device] selected role={role} {} {name_field}",
+        "[systap:device] selected {selection} {} {name_field}",
         diagnostic_field("id", &selected_id),
     );
     if saving {
-        eprintln!(
-            "{}",
-            target_line(&Target::Device {
-                name_field: &name_field,
-                fallback_reason: fallback_reason.as_deref(),
-            })
-        );
+        eprintln!("{}", target_line(&name_field));
     }
-    log_defaults(&enumerator, &console_id, &communications_id);
-    let loopback = Loopback::open(&device, None)?;
+    log_defaults(&console_id, &communications_id);
+    let loopback = match loopback {
+        Some(loopback) => loopback,
+        None => Loopback::open(&device, None)?,
+    };
     if let Some(line) = &loopback.client.buffer_fallback {
         eprintln!("{line}");
     }
-    // The device recorded, as the monitor names it; for the saving path the
-    // selected device is the communications default.
-    let current_id = selected_id
-        .ok()
-        .or_else(|| communications_id.clone().ok().filter(|_| saving));
     Ok(Started {
         enumerator,
         loopback,
-        current_id,
+        chooser: saving.then(|| Chooser::new(selected_id.unwrap_or_default())),
         defaults: [console_id.ok(), communications_id.ok()],
-        follows_device: saving,
     })
 }
 
 /// Windows' console and communications defaults at start, for the log, with
 /// their names (#345: an id alone cannot tell a headset from the speakers).
-fn log_defaults(
-    enumerator: &DeviceEnumerator,
-    console_id: &Result<String, String>,
-    communications_id: &Result<String, String>,
-) {
+fn log_defaults(console_id: &Result<String, String>, communications_id: &Result<String, String>) {
     for (role, id) in [
         (Role::Console, console_id),
         (Role::Communications, communications_id),
     ] {
         let name = id.clone().and_then(|id| {
-            enumerator
-                .get_device(&id)
-                .and_then(|device| device.get_friendlyname())
-                .map_err(|e| e.to_string())
+            endpoints::device_by_id(&id)
+                .and_then(|device| device.get_friendlyname().map_err(|e| e.to_string()))
         });
         eprintln!(
             "[systap:device] default role={role} {} {}",
@@ -917,7 +985,7 @@ struct Loopback {
     client: Client,
     converter: RateConverter,
     /// When the endpoint went away (a headset was unplugged): not read again,
-    /// and the capture moves to the communications default (#3520).
+    /// and the capture moves to another device (#3520, #408).
     invalidated: Option<f64>,
 }
 
@@ -935,27 +1003,11 @@ impl Loopback {
         })
     }
 
-    /// Every app's audio except `exclude_pid`'s process tree (#45). Its rate is
-    /// the one asked for, so the recording takes it as is.
-    fn open_process(exclude_pid: u32) -> Result<Loopback, String> {
-        let client = open_process_client(exclude_pid)?;
-        Ok(Loopback {
-            converter: RateConverter::new(client.sample_rate, client.sample_rate),
-            client,
-            invalidated: None,
-        })
-    }
-
     /// Open the device with this id mid-recording. Returns its name field for
     /// the log.
-    fn open_id(
-        enumerator: &DeviceEnumerator,
-        id: &str,
-        stream_rate: u32,
-    ) -> Result<(Loopback, String), String> {
-        let device = enumerator
-            .get_device(id)
-            .map_err(|e| format!("device lookup failed: {e}"))?;
+    fn open_id(id: &str, stream_rate: u32) -> Result<(Loopback, String), String> {
+        let device =
+            endpoints::device_by_id(id).map_err(|e| format!("device lookup failed: {e}"))?;
         let name = device.get_friendlyname().map_err(|e| e.to_string());
         let loopback = Loopback::open(&device, Some(stream_rate))?;
         Ok((loopback, diagnostic_field("name", &name)))
@@ -998,54 +1050,11 @@ fn open_client(device: &wasapi::Device) -> Result<Client, String> {
         new_client,
         Opening {
             format,
-            autoconvert: false,
             encoding,
             channels,
             sample_rate,
             default_period_hns: default_period,
             min_period_hns: min_period,
-            reports_buffer_size: true,
-        },
-    )
-}
-
-/// Rate asked of process loopback (#45). It has no mix format of its own
-/// (`GetMixFormat` is not implemented), so a format is requested with
-/// conversion: 48 kHz float stereo, which the downmix handles like any device.
-const PROCESS_RATE: u32 = 48_000;
-const PROCESS_CHANNELS: u16 = 2;
-
-/// Open process loopback of every app except `exclude_pid`'s process tree
-/// (`PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE`, Windows 10 build
-/// 20348 and later) and start it (#45). An error means it is not available
-/// here and the caller records a device instead.
-fn open_process_client(exclude_pid: u32) -> Result<Client, String> {
-    let new_client = || {
-        wasapi::AudioClient::new_application_loopback_client(exclude_pid, false)
-            .map_err(|e| format!("process loopback activation failed: {e}"))
-    };
-    let audio_client = new_client()?;
-    start_client(
-        audio_client,
-        new_client,
-        Opening {
-            format: WaveFormat::new(
-                32,
-                32,
-                &SampleType::Float,
-                PROCESS_RATE as usize,
-                PROCESS_CHANNELS as usize,
-                None,
-            ),
-            autoconvert: true,
-            encoding: Encoding::F32,
-            channels: PROCESS_CHANNELS,
-            sample_rate: PROCESS_RATE,
-            // GetDevicePeriod is not implemented for process loopback, and
-            // GetBufferSize returns nonsense (wasapi docs).
-            default_period_hns: 0,
-            min_period_hns: 0,
-            reports_buffer_size: false,
         },
     )
 }
@@ -1053,14 +1062,11 @@ fn open_process_client(exclude_pid: u32) -> Result<Client, String> {
 /// How [`start_client`] initializes a loopback client.
 struct Opening {
     format: WaveFormat,
-    autoconvert: bool,
     encoding: Encoding,
     channels: u16,
     sample_rate: u32,
     default_period_hns: i64,
     min_period_hns: i64,
-    /// Whether GetBufferSize means anything for this client.
-    reports_buffer_size: bool,
 }
 
 /// Initialize `audio_client` for event-driven shared loopback capture and
@@ -1077,7 +1083,7 @@ fn start_client(
                 &opening.format,
                 &Direction::Capture,
                 &StreamMode::EventsShared {
-                    autoconvert: opening.autoconvert,
+                    autoconvert: false,
                     buffer_duration_hns,
                 },
             )
@@ -1106,10 +1112,7 @@ fn start_client(
     let capture = audio_client
         .get_audiocaptureclient()
         .map_err(|e| format!("could not open capture client: {e}"))?;
-    let buffer_frames = opening
-        .reports_buffer_size
-        .then(|| audio_client.get_buffer_size().ok())
-        .flatten();
+    let buffer_frames = audio_client.get_buffer_size().ok();
     audio_client
         .start_stream()
         .map_err(|e| format!("could not start loopback stream: {e}"))?;
@@ -1130,7 +1133,7 @@ fn start_client(
 }
 
 /// A read from `source` failed. When the capture follows a device (the saving
-/// path recording one, #45), the endpoint going away is recorded once under the
+/// path, #3509), the endpoint going away is recorded once under the
 /// device prefix and the capture moves on (#3520);
 /// anything else is a loss: "dropped" is what the reader counts as incomplete
 /// capture (SystemPCMCapture._diagnostic), whatever the error says.

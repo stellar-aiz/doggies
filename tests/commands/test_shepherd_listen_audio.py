@@ -291,7 +291,7 @@ async def test_remote_missing_is_reported_once_per_silent_stretch_and_logged(tmp
     remote = source._captures["remote"]
     clock = {"now": 1000.0}
     monkeypatch.setattr(la.time, "monotonic", lambda: clock["now"])
-    remote._diagnostic('[systap:target] mode=device role=Communications name="LG ULTRAWIDE"', None)
+    remote._diagnostic('[systap:target] mode=device follow=sessions name="LG ULTRAWIDE"', None)
     target = events.get_nowait()
     assert target == ev.AudioCaptureTarget(source="remote", mode="device", name="LG ULTRAWIDE")
     remote.target_at = 1000.0

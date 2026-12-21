@@ -351,8 +351,9 @@ class AudioInputStatus:
 class AudioCaptureTarget:
     """PC 音声の収音が録っている対象（#45）。Windows の systap が開始時と機器を移ったときに出す。
 
-    ``mode`` は ``process``（doggies 以外のすべてのアプリの音。出力先の機器に依らない）か
-    ``device``（再生先 1 台。``name`` はその機器名で、取れなければ ``None``）。
+    ``mode`` は ``device``（再生先 1 台。``name`` はその機器名で、取れなければ ``None``。#408 からはアプリの音が
+    出ている再生先を追う）か ``process``（#45〜#408 の systap。doggies 以外のすべてのアプリの音を出力先の機器に
+    依らず録っていた）。
     """
 
     source: str  # remote
