@@ -78,7 +78,8 @@ type ProjectGroup = { key: string; title: string; runs: AgentRun[]; running: num
  * 案件を往来するたびに走るので、案件ごとに出すと依頼した作業が埋もれる。行の補助行が案件名を出すので、
  * まとめても対象は分かる。グループ内は provider の並び順を保つ。グループは最も早い
  * 開始時刻の順（同時刻は初出順）。provider の並びは終了行を末尾へ送るので、初出順だと作業が
- * 終わるたびに見出しの位置が入れ替わり、閉じたまま件数を追えなくなる。
+ * 終わるたびに見出しの位置が入れ替わり、閉じたまま件数を追えなくなる。ただし自動整備は
+ * 開始時刻によらず最後に置く（Issue #421）。依頼した作業より関心が低く、先に始まっても上に出さない。
  */
 function groupByProject(runs: AgentRun[]): ProjectGroup[] {
   const groups = new Map<string, ProjectGroup>()
@@ -95,7 +96,8 @@ function groupByProject(runs: AgentRun[]): ProjectGroup[] {
     if (run.status === "finished") group.finished += 1
     else group.running += 1
   }
-  return [...groups.values()].sort((a, b) => a.startedAt - b.startedAt)
+  const last = (group: ProjectGroup) => (group.key === AUTO_TIDY_KEY ? 1 : 0)
+  return [...groups.values()].sort((a, b) => last(a) - last(b) || a.startedAt - b.startedAt)
 }
 
 /**

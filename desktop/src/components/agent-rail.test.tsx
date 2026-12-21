@@ -387,6 +387,83 @@ describe("AgentRail 自動整備の見出し（Issue #369）", () => {
   })
 })
 
+describe("AgentRail 自動整備は最後の見出し（Issue #421）", () => {
+  const A = { projectPath: "/proj/a", projectName: "ProjA" }
+  const B = { projectPath: "/proj/b", projectName: "ProjB" }
+  const header = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}\\s*実行中`) })
+  const groupKeys = () => [...document.querySelectorAll("[data-group-key]")].map((el) => el.getAttribute("data-group-key"))
+  const autoTidy = (p: typeof A, overrides: Partial<AgentRun> = {}) =>
+    run({ ...p, id: `${p.projectPath}::plan::auto-patrol`, agent: "plan", activity: "tidying-all", target: { kind: "home" }, automatic: true, ...overrides })
+  const rerenderWith = (rerender: (ui: ReactNode) => void, runs: AgentRun[]) => {
+    runsMock.current = runs
+    rerender(<SidebarProvider><AgentRail onSelect={vi.fn()} /></SidebarProvider>)
+  }
+
+  it("AC-1: 自動整備の後から通常作業を足しても、閉じて開き直しても自動整備は全案件の下", async () => {
+    runsMock.current = [autoTidy(A, { startedAt: STARTED_AT })]
+    const { rerender } = wrap(<AgentRail onSelect={vi.fn()} />)
+
+    rerenderWith(rerender, [
+      autoTidy(A, { startedAt: STARTED_AT }),
+      run({ ...A, id: "/proj/a::work::s1", startedAt: STARTED_AT + 1 }),
+      run({ ...B, id: "/proj/b::work::s1", startedAt: STARTED_AT + 2 }),
+    ])
+    expect(groupKeys()).toEqual(["/proj/a", "/proj/b", "auto-tidy"])
+
+    await userEvent.click(header("自動整備"))
+    expect(groupKeys()).toEqual(["/proj/a", "/proj/b", "auto-tidy"])
+    await userEvent.click(header("自動整備"))
+    expect(groupKeys()).toEqual(["/proj/a", "/proj/b", "auto-tidy"])
+  })
+
+  it.each([
+    ["早い", STARTED_AT - 10],
+    ["同時", STARTED_AT],
+    ["遅い", STARTED_AT + 10],
+  ])("AC-2: 自動整備の開始が通常案件より%s場合も、終了行への更新前後で自動整備が最後", (_, tidyAt) => {
+    // A は後から始めた行が先に並ぶが、案件は最早開始（B → A）の順。
+    runsMock.current = [
+      autoTidy(A, { startedAt: tidyAt }),
+      run({ ...A, id: "/proj/a::work::s2", startedAt: STARTED_AT + 5 }),
+      run({ ...B, id: "/proj/b::work::s1", startedAt: STARTED_AT }),
+      run({ ...A, id: "/proj/a::work::s1", startedAt: STARTED_AT + 1 }),
+    ]
+    const { rerender } = wrap(<AgentRail onSelect={vi.fn()} />)
+    expect(groupKeys()).toEqual(["/proj/b", "/proj/a", "auto-tidy"])
+
+    // provider は終了行を末尾へ送る。
+    rerenderWith(rerender, [
+      run({ ...A, id: "/proj/a::work::s2", startedAt: STARTED_AT + 5 }),
+      finishedRun({ ...B, id: "/proj/b::work::s1", startedAt: STARTED_AT }),
+      finishedRun({ ...A, id: "/proj/a::work::s1", startedAt: STARTED_AT + 1 }),
+      autoTidy(A, { startedAt: tidyAt, status: "finished", finishedAt: FINISHED_AT }),
+    ])
+    expect(groupKeys()).toEqual(["/proj/b", "/proj/a", "auto-tidy"])
+  })
+
+  it("AC-2: 通常案件が同時刻なら初出順で、自動整備はその後", () => {
+    runsMock.current = [
+      autoTidy(A, { startedAt: STARTED_AT }),
+      run({ ...B, id: "/proj/b::work::s1", startedAt: STARTED_AT }),
+      run({ ...A, id: "/proj/a::work::s1", startedAt: STARTED_AT }),
+    ]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+    expect(groupKeys()).toEqual(["/proj/b", "/proj/a", "auto-tidy"])
+  })
+
+  it("AC-3: 自動整備のみから最後の終了行を消すと見出しが 0。手動整備のみなら案件見出しだけ", () => {
+    runsMock.current = [autoTidy(A, { status: "finished", finishedAt: FINISHED_AT })]
+    const { rerender } = wrap(<AgentRail onSelect={vi.fn()} />)
+    expect(groupKeys()).toEqual(["auto-tidy"])
+
+    rerenderWith(rerender, [])
+    expect(groupKeys()).toEqual([])
+
+    rerenderWith(rerender, [run({ ...B, id: "/proj/b::plan::auto-patrol", agent: "plan", activity: "tidying-all" })])
+    expect(groupKeys()).toEqual(["/proj/b"])
+  })
+})
+
 describe("AgentRail 行末の状態の枠（Issue #197）", () => {
   // jsdom はレイアウトを計算しないので、中心位置が揃うことは UAT のスクリーンショットで確かめる。
   // ここでは「行頭に点が無く、行末の同じ枠に点か × のどちらかだけが入る」構造を固定する。
