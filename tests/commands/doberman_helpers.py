@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from uuid import uuid4
+from doggies.commands import chat_title
 from doggies.commands.doberman import chat
 from doggies.domain.common.ports import TurnResult
 
@@ -73,7 +74,7 @@ def _install_fakes(monkeypatch, *, backend=None):
     async def title(*args, **kwargs):
         return "検証会話"
 
-    monkeypatch.setattr(chat.chat_title, "generate", title)
+    monkeypatch.setattr(chat_title, "generate", title)
     return be
 
 

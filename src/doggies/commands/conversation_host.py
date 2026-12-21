@@ -18,11 +18,12 @@ import sys
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import BinaryIO, TypeVar
 from uuid import uuid4
 
 from doggies.commands.turn_control import BeforeSendStopped, TurnControl
-from doggies.commands import conversation_history
+from doggies.commands import chat_title, conversation_history
 from doggies.commands import chat_shutdown as shutdown
 from doggies.domain.common.ports import EVENT_PROMPT_SENT, EVENT_SESSION_ID, StageBackend
 from doggies.domain.common.telemetry import record_turn_metrics
@@ -91,6 +92,7 @@ class ConversationHost:
         self.last_error: BaseException | None = None
         self.owner: asyncio.Task | None = None
         self.background: set[asyncio.Task] = set()
+        self.title_task: asyncio.Task | None = None
         self.loop = asyncio.get_running_loop()
         self.max_duration_seconds = max_duration_seconds
         # 開いたときの決定（Issue #371）。各犬が ``conversation_history.open_conversation`` の結果を入れる。
@@ -305,6 +307,27 @@ class ConversationHost:
         self, turn: Turn, resume: str | None, outcome: str, text: str, reason: str | None
     ) -> tuple[bool, dict]:
         raise NotImplementedError
+
+    def save_title(self, title: str) -> bool:
+        """決まった題名を会話の記録へ保存し、保存できたかを返す（記録は犬が持つ）。"""
+        raise NotImplementedError
+
+    def start_title(self, turn: Turn, *, cwd: Path, backend_name: str) -> None:
+        """最初の依頼から題名を一度だけ決める処理を裏で始める（#180・#182）。回答の表示も次の入力も待たせない。
+
+        いつ始めるかは犬が決める。決まった題名は :meth:`save_title` で保存できたときだけ ``chat_titled`` を出す
+        （画面と記録を食い違わせない）。RunLog には決め方 ``source`` だけを残し、題名は写さない。
+        """
+
+        def decided(title: str, source: str) -> None:
+            if self.save_title(title):
+                self.log.event_sync("chat_titled", stage="chat-host", turn_key=turn.key, source=source)
+                self.emit("chat_titled", {"chat_key": self.key, "turn_key": turn.key, "title": title, "source": source})
+
+        self.title_task = chat_title.generate_in_background(
+            turn.text, cwd=cwd, backend_name=backend_name, on_decided=decided
+        )
+        self.background.add(self.title_task)
 
     def after_result(self, turn: Turn, outcome: str) -> None:
         pass
@@ -533,6 +556,11 @@ class ConversationHost:
         self.deadline.arm()
 
     async def finish_background(self) -> None:
+        # 会話の終了を題名の要約で待たせない（#182・#187）。打ち切っても代替の題名は会話の鍵を持つ間に保存される。
+        if self.title_task is not None and not self.title_task.done():
+            # 一度も動いていないタスクは、中断しても代替の題名を残す処理に入らない。一度だけ譲って動かす
+            await asyncio.sleep(0)
+            self.title_task.cancel()
         for task in tuple(self.background):
             if task.done():
                 continue

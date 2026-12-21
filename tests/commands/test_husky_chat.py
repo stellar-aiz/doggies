@@ -465,7 +465,7 @@ def test_three_prompts_share_one_backend_chat_and_journal(harness):
     assert script.turns[0].endswith("# 依頼\n一つ目") and "# 依頼\n三つ目" in script.turns[2]
     # 記録 1 件: session_id は backend が名乗った瞬間、タイトルは最初の依頼から一度だけ書かれる（#174 / #182）。
     titled = wire.events("chat_titled")
-    assert titled == [{"run_id": turn_keys[0], "turn_key": turn_keys[0], "title": "一つ目", "source": "fallback"}]
+    assert titled == [{"chat_key": key, "turn_key": turn_keys[0], "title": "一つ目", "source": "fallback"}]
     record = read_chat_record(project, key)
     assert record is not None and record["session_id"] == "sess-1" and record["title"] == "一つ目"
     # 履歴は 1 会話 1 ファイル、確定したターン 1 つにつき 1 行（Issue #384）。
@@ -549,7 +549,7 @@ def test_stop_during_a_turn_interrupts_and_the_next_turn_runs_untouched(harness)
     assert stopped_turn["stopped"] is True and stopped_turn["reply"] == "途中まで"
     # 止めたターンでも送った最初の依頼から題名を決め、続きでは変わらない（#174 / #182）。
     assert wire.events("chat_titled") == [
-        {"run_id": first["turn_key"], "turn_key": first["turn_key"], "title": "長い答え", "source": "fallback"}
+        {"chat_key": key, "turn_key": first["turn_key"], "title": "長い答え", "source": "fallback"}
     ]
     events = _chat_events(project)
     assert [e["payload"]["phase"] for e in events if e["event"] == "turn_stop_requested"] == ["after_dispatch"]
@@ -1631,7 +1631,7 @@ def test_first_prompt_is_summarized_once_and_kept_across_turns_and_resume(harnes
 
     assert title_model.calls == ["前提の説明。競合の価格を比較して"]
     assert wire.events("chat_titled") == [
-        {"run_id": first_key, "turn_key": first_key, "title": "競合の価格比較", "source": "generated"}
+        {"chat_key": key, "turn_key": first_key, "title": "競合の価格比較", "source": "generated"}
     ]
     record = read_chat_record(project, key)
     assert record is not None and record["title"] == "競合の価格比較"

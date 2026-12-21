@@ -254,6 +254,14 @@ async def test_first_prompt_titles_once_even_when_stopped(tmp_path, monkeypatch,
     saved = records.read(tmp_path, key)
     assert saved is not None and saved["title"] == title
     assert journal.list_chats(tmp_path)["conversations"][0]["title"] == title
+    # RunLog には決め方だけを残し、題名は写さない（Husky と同じ。Issue #388）。
+    logged = [
+        json.loads(line)["payload"]
+        for path in (tmp_path / ".doggies/logs/doberman").glob("*-chat*/events.jsonl")
+        for line in path.read_text("utf-8").splitlines()
+        if json.loads(line).get("event") == "chat_titled"
+    ]
+    assert logged == [{"turn_key": first["turn_key"], "source": source}]
 
 
 @pytest.mark.asyncio
@@ -977,6 +985,7 @@ def test_stdin_eof_closes_only_interactive_host(monkeypatch, tmp_path, close_on_
 REAL_CHAT_CHILD = r"""
 import os, sys
 os.environ["DOGGIES_IN_CONTAINER"] = "1"
+from doggies.commands import chat_title
 from doggies.commands.doberman import chat as m
 from doggies.domain.common.ports import TurnResult
 
@@ -1000,7 +1009,7 @@ async def no_title(*args, **kwargs):
 m.resolve = lambda spec, *, ctx, backend_name: Backend()
 m.preallocates_session_id = lambda _: False
 m.long_lived_token_warning = lambda *, backend_name: None
-m.chat_title.generate = no_title
+chat_title.generate = no_title
 m.run_chat(project, chat_key=key, backend_name="claude", json_output=True)
 """
 

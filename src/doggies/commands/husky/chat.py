@@ -44,7 +44,6 @@ from rich.console import Console
 
 from doggies.assets import install_user_skills, resolve_project_type, sweep_project_skills
 from doggies.commands import chat_shutdown as shutdown
-from doggies.commands import chat_title
 from doggies.commands import conversation_folders, conversation_history
 from doggies.commands.conversation_host import ConversationHost, Turn, stdin_commands
 from doggies.commands.console_encoding import MARK_WARN
@@ -473,7 +472,6 @@ class _Chat(ConversationHost):
         self.announced_session_id = ctx.new_session_id
         # 題名を付けるのは開いた時点で再開 ID も題名も無い新規会話だけ。既存の無題会話は無題のまま（#174）。
         self.titles_on_first_prompt = title is None and session_id is None
-        self.title_task: asyncio.Task | None = None
         self.codex_auth = "unknown"
         self.codex_quota_stopped = False
 
@@ -595,25 +593,15 @@ class _Chat(ConversationHost):
         self.titles_on_first_prompt = False
         if not persisted or self.closing not in (None, "stdin_closed"):
             return
-        self.title_task = chat_title.generate_in_background(
-            turn.text,
-            cwd=self.abs_dir,
-            backend_name=self.ctx.backend_name,
-            on_decided=lambda title, source: self._save_title(turn.key, title, source),
-        )
-        self.background.add(self.title_task)
+        self.start_title(turn, cwd=self.abs_dir, backend_name=self.ctx.backend_name)
 
-    def _save_title(self, turn_key: str, title: str, source: str) -> None:
-        """決まった題名を保存してから ``chat_titled`` を出す（#182）。保存できなければ無題のまま残す。
-
-        画面と記録を食い違わせない。RunLog には決め方（``source``）だけを残し、依頼文・題名は複製しない。
-        """
+    def save_title(self, title: str) -> bool:
+        """決まった題名を記録へ保存する（#182）。保存できなければ無題のまま残す。"""
         self.title = title
         if self.write_record() is None:
-            self.runlog.event_sync("chat_titled", stage=STAGE, turn_key=turn_key, source=source)
-            self.emit("chat_titled", {"run_id": turn_key, "turn_key": turn_key, "title": title, "source": source})
-        else:
-            self.title = None
+            return True
+        self.title = None
+        return False
 
 
 def _confined_chat_argv(
@@ -918,9 +906,6 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     reader.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await reader
-                    # 会話の終了を題名の要約で待たせない。打ち切っても代替の題名は保存される（#182 AC-4）。
-                    if chat.title_task is not None and not chat.title_task.done():
-                        chat.title_task.cancel()
                     await chat.finish_background()
                 assert chat.closing is not None
                 chat.finish(chat.closing)
