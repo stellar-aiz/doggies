@@ -53,24 +53,6 @@ def fits(directory: Path, name: str) -> bool:
     return len(folder) + 1 + max(len(name), pinned_files.TEMPORARY_CHARS) <= WINDOWS_MAX_PATH
 
 
-def read_optional(
-    directory: Path, dir_fd: int, name: str, *, check: Callable[[str], None] = check_name
-) -> bytes | None:
-    """固定済みのフォルダ内でリンクを辿らずに読む。ファイルが無ければ ``None``。"""
-    try:
-        with os.fdopen(pinned_files.open_file(directory, dir_fd, name, os.O_RDONLY, check=check), "rb") as stream:
-            return stream.read()
-    except FileNotFoundError:
-        return None
-
-
-def unlink(directory: Path, dir_fd: int, name: str) -> None:
-    if os.name == "nt":
-        (directory / name).unlink()
-    else:
-        os.unlink(name, dir_fd=dir_fd)
-
-
 @dataclass(frozen=True)
 class IndexWritten:
     """``write_index`` の結果。``outcome`` は ``written``・``unchanged``・``refused_unmarked``・``write_failed``。
@@ -110,7 +92,7 @@ def write_index(project: Path, reldir: Path, data: bytes, name: str) -> IndexWri
 
 def _write_index(project: Path, reldir: Path, data: bytes, name: str) -> str:
     with pinned_directory(project, reldir, create=True) as (directory, dir_fd):
-        current = read_optional(directory, dir_fd, name)
+        current = pinned_files.read_optional(directory, dir_fd, name)
         if current == data:
             return "unchanged"
         if current is not None and not has_generated_mark(current):
@@ -189,7 +171,7 @@ def _keep(project: Path, relative: Path, name: str, data: bytes, *, check: Calla
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-        if read_optional(directory, dir_fd, name, check=check) != data:
+        if pinned_files.read_optional(directory, dir_fd, name, check=check) != data:
             raise Mismatch("backup_mismatch")
 
 
@@ -208,13 +190,13 @@ def replace_if_unchanged(
     ``tag_changed``（読んだ後に誰かが書き換えた。利用者が直した中身を上書きしない）。置き換えた後に読み直して
     違えば ``Mismatch("verify_mismatch")``。
     """
-    current = read_optional(directory, dir_fd, name, check=check)
+    current = pinned_files.read_optional(directory, dir_fd, name, check=check)
     if current == data:
         return "unchanged"
     if current != before:
         return "tag_changed"
     pinned_files.replace_file(directory, dir_fd, name, data, check=check)
-    if read_optional(directory, dir_fd, name, check=check) != data:
+    if pinned_files.read_optional(directory, dir_fd, name, check=check) != data:
         raise Mismatch("verify_mismatch")
     return None
 

@@ -28,10 +28,7 @@ def _unlink(project: Path, relative: Path, name: str, **check) -> None:
         with pinned_directory(project, relative) as (directory, fd):
             opened = pinned_files.open_file(directory, fd, name, os.O_RDONLY, **check)
             os.close(opened)
-            if os.name == "nt":
-                os.unlink(directory / name)
-            else:
-                os.unlink(name, dir_fd=fd)
+            pinned_files.unlink(directory, fd, name)
     except FileNotFoundError:
         pass
 

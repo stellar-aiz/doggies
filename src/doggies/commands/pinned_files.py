@@ -1,11 +1,12 @@
-"""固定したフォルダの中のファイルを、リンクを辿らずに開く・読む・書く（Issue #388）。
+"""固定したフォルダの中のファイルを、リンクを辿らずに開く・読む・書く・消す（Issue #388）。
 
 フォルダは呼ぶ側が ``session_lock.pinned_directory`` で固定する。ここでは、その中の 1 ファイルを開いたハンドルで
 通常ファイル・リンク数 1（Windows では再解析点でない）を確かめる（:func:`open_file`）。JSON の記録は厳密に読み
 （:func:`read_document`。無いときだけ ``None``）、書くときは新規の排他作成か、一時ファイルからの原子的な置き換え
-（:func:`publish_document`・:func:`replace_file`）にする。Husky と Doberman の記録が同じ処理を使う。
+（:func:`publish_document`・:func:`replace_file`）にする。バイト列のまま読む :func:`read_optional` と、消す
+:func:`unlink` も持つ。Husky と Doberman の記録、犬名を持たない ``index``・``work`` が同じ処理を使う。
 
-Windows では拡張長の綴り（``paths.long_path``、#3296）で開き・置き換えるので、260 文字を超える記録も扱える。
+Windows では拡張長の綴り（``paths.long_path``、#3296）で開き・置き換え・消すので、260 文字を超える記録も扱える。
 置き換えの一時ファイルは、同じフォルダの中の短い名前（``.<16 進 8 桁>.tmp``、13 文字）にする。元の名前に接尾辞を
 足す形だと、通常の綴りで扱う呼び出し側でフルパスが上限を超えた（#3255）。ドットで始まるので、フォルダを走査する
 側は拾わない。置き換えに失敗したら、一時ファイルを消す。
@@ -100,6 +101,25 @@ def open_file(directory: Path, dir_fd: int, name: str, flags: int, *, check: Cal
         os.close(fd)
         raise
     return fd
+
+
+def read_optional(
+    directory: Path, dir_fd: int, name: str, *, check: Callable[[str], None] = check_name
+) -> bytes | None:
+    """固定済みのフォルダ内でリンクを辿らずに読む。ファイルが無ければ ``None``。"""
+    try:
+        with os.fdopen(open_file(directory, dir_fd, name, os.O_RDONLY, check=check), "rb") as stream:
+            return stream.read()
+    except FileNotFoundError:
+        return None
+
+
+def unlink(directory: Path, dir_fd: int, name: str) -> None:
+    """固定済みのフォルダ内の ``name`` を消す（リンクなら、リンクそのものを消す）。無ければ ``FileNotFoundError``。"""
+    if os.name == "nt":
+        os.unlink(long_path(directory / name))
+    else:
+        os.unlink(name, dir_fd=dir_fd)
 
 
 def read_document(project: Path, relative: Path, name: str) -> dict | None:

@@ -35,11 +35,7 @@ from doggies.services.runlog import RunLog
 def _unlink(project: Path, relative: Path, name: str) -> None:
     try:
         with pinned_directory(project, relative) as (directory, fd):
-            if os.name == "nt":
-                # 再開の記録は 260 文字を超えうるので、拡張長の綴りで消す（#3296。指すファイルは同じ）。
-                Path(long_path(directory / name)).unlink(missing_ok=True)
-            else:
-                os.unlink(name, dir_fd=fd)
+            pinned_files.unlink(directory, fd, name)  # 260 文字を超えうる記録も消せる（#3296）
     except FileNotFoundError:
         pass  # 履歴のフォルダもファイルも無い（ターンを保存する前の会話）
 

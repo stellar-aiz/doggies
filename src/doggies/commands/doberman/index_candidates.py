@@ -111,7 +111,7 @@ def _history(project: Path, now: datetime) -> tuple[list[dict], int]:
         with pinned_directory(project, HISTORY) as (folder, fd):
             for name in sorted(n for n in os.listdir(folder if os.name == "nt" else fd) if HISTORY_NAME.fullmatch(n)):
                 try:
-                    rows = parse_lines(records.read_optional(folder, fd, name, check=check_history_name) or b"")[0]
+                    rows = parse_lines(pinned_files.read_optional(folder, fd, name, check=check_history_name) or b"")[0]
                 except (OSError, ValueError, records.JournalError):
                     continue
                 total += len(rows)

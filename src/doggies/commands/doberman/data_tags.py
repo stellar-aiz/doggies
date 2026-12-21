@@ -293,7 +293,7 @@ def write_states(project: Path, found: Scan, settled: tags.Found, log: RunLog) -
                         continue
                     if not entry.startswith(f"{KIND.kind}_"):
                         continue
-                    records.unlink(directory, dir_fd, entry)
+                    pinned_files.unlink(directory, dir_fd, entry)
                     removed += 1
                     log.event_sync("data_folders_state_removed", stage="patrol", id=entry.removesuffix(".json"))
         except (OSError, SessionLockError, records.JournalError) as exc:

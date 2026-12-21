@@ -417,7 +417,7 @@ def previous_places(project: Path, kind: Kind) -> dict[str, list[str]]:
     """書き換える前の目次の ID → 場所（目次に書いた形）。目次が無い・読めない・生成の印が無ければ空。"""
     try:
         with pinned_directory(project, Path(kind.index_reldir)) as (directory, dir_fd):
-            data = records.read_optional(directory, dir_fd, index_page.NAME)
+            data = pinned_files.read_optional(directory, dir_fd, index_page.NAME)
     except (OSError, SessionLockError, records.JournalError):
         return {}
     return index_page.previous_places((data or b"").decode("utf-8", "replace"), object_types(), kind.kind)

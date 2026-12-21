@@ -36,7 +36,7 @@ from doggies.commands.conversation_history import (
 )
 from doggies.commands.husky.chat_lock import SessionLockError, pinned_directory, validate_chat_key
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
-from doggies.commands.pinned_files import JournalError, open_file, publish_document, read_document
+from doggies.commands.pinned_files import JournalError, open_file, publish_document, read_document, read_optional
 
 # 保存先の ``sessions/`` と記録の項目 ``session_key`` は、会話の名前を chat にした後も変えない（#3461。過去の会話を
 # そのまま開くため）。wire と RunLog へ出す出口（``list_chats`` の行など）で ``chat_key`` に読み替える。
@@ -288,9 +288,10 @@ def read_history(project_dir: Path, chat_key: str) -> tuple[list[dict], bool]:
     name = history_name(chat_key)
     try:
         with pinned_directory(project_dir, HISTORY_RELDIR) as (directory, dir_fd):
-            with os.fdopen(open_file(directory, dir_fd, name, os.O_RDONLY), "rb") as stream:
-                data = stream.read()
+            data = read_optional(directory, dir_fd, name)
     except FileNotFoundError:
+        return [], False  # 履歴のフォルダが無い
+    if data is None:
         return [], False
     try:
         turns, torn = parse_lines(data)

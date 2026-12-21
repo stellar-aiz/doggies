@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path, PurePosixPath
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import records
 from doggies.commands.work.folders import is_work_folder, read_tag, seed
 from doggies.commands.session_lock import SessionLockError, pinned_directory
@@ -27,7 +28,7 @@ def _index_rows(project: Path) -> dict[str, dict]:
     assert work is not None
     try:
         with pinned_directory(project, Path(index_path(work)).parent) as (parent, fd):
-            raw = records.read_optional(parent, fd, INDEX_NAME)
+            raw = pinned_files.read_optional(parent, fd, INDEX_NAME)
     except (OSError, records.JournalError, SessionLockError):
         return {}
     rows, _skipped = index_rows((raw or b"").decode("utf-8", errors="replace"), types, "work")

@@ -15,7 +15,6 @@ from pathlib import Path, PureWindowsPath
 
 from doggies.commands import pinned_files
 from doggies.commands import session_lock
-from doggies.commands.doberman import records
 from doggies.commands.index import database
 from doggies.commands.index.database import Refused
 from doggies.commands.session_lock import acquire_index_lock, pinned_directory
@@ -289,7 +288,7 @@ def recover_guide(project: Path, owner: str, image: bytes, approved: str) -> byt
         if _snapshot(directory, fd) != image or _read(directory, fd, GUIDE, database.MAX_BYTES) != guide:
             raise Refused("version_conflict")
         pinned_files.replace_file(directory, fd, GUIDE, previous)
-        records.unlink(directory, fd, _RECOVERY)
+        pinned_files.unlink(directory, fd, _RECOVERY)
         return previous
 
 
@@ -317,12 +316,12 @@ def _publish(
             and _read(directory, fd, GUIDE, database.MAX_BYTES) == publication.guide
         ):
             pinned_files.replace_file(directory, fd, GUIDE, guide)
-            records.unlink(directory, fd, _RECOVERY)
+            pinned_files.unlink(directory, fd, _RECOVERY)
         raise
     if automatic and guide is not None:
         # すでに公開済み。掃除の失敗で公開失敗とはしない。
         try:
-            records.unlink(directory, fd, _RECOVERY)
+            pinned_files.unlink(directory, fd, _RECOVERY)
         except OSError:
             pass
 

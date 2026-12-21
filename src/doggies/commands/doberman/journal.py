@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
+from doggies.commands import pinned_files
 from doggies.commands.conversation_history import (
     HISTORY_UNREADABLE,
     HistoryError,
@@ -104,7 +105,7 @@ def read_history(project: Path, key: str) -> tuple[list[dict], bool]:
     name = history_name(key)
     try:
         with pinned_directory(project, HISTORY_RELDIR) as (directory, fd):
-            data = records.read_optional(directory, fd, name, check=check_history_name)
+            data = pinned_files.read_optional(directory, fd, name, check=check_history_name)
     except FileNotFoundError:
         data = None
     if data is None:
