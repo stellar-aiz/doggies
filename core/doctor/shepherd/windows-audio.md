@@ -41,6 +41,9 @@ Windows の `remote.wav` は、packet を QPC 時刻で壁時計上に置き、�
   どこにも音が無く通常用の既定先を選んだ。#408 より前は `selected role=Communications`（通話用の既定先、#3509）、
   さらに前は `role=Console`。文字起こし用の収音（`systap` の STT）は今も `selected role=Console` で通常用の既定先を録る。
   `id_error` / `name_error` は取得失敗で、録音の失敗を意味しない。
+  #408 より前の run で、ID から機器を引いたところ（`name_error`、`switch_failed` の `reason`、`capture setup failed`）に
+  `0x80070002`（ファイルが見つからない）が出ていたら、使っていたライブラリ（wasapi 0.23）が解放済みの ID を読んでいた
+  不具合で、機器が無かったのではない。#408 で直した。
   起動時の `default role=Console|Communications id=…` は Windows の通常用・通話用の既定先。
   `default_query_failed` と `monitor_error` は既定先の監視に失敗したことを示す。
   起動時に ID を取得できず、その後取得できた場合は `default_observed` に現在の ID が載る。
