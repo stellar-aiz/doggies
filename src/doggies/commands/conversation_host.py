@@ -270,8 +270,9 @@ class ConversationHost:
         """会話の間、標準入力を読む（backend を開いている間も読む）。抜けるときは読むのをやめ、題名の要約を打ち切る。"""
         reader = asyncio.create_task(self.read(commands), name="stdin")
         reader.add_done_callback(self.reader_done)
-        await asyncio.sleep(0)  # 先に読み始める（開く前に届いた依頼と停止を受ける）
         try:
+            # 先に読み始める（開く前に届いた依頼と停止を受ける）。ここで止められても読み取りは下で止める
+            await asyncio.sleep(0)
             yield
         finally:
             reader.cancel()
