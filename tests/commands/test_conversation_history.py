@@ -202,6 +202,19 @@ def test_husky_refuses_an_unreadable_history_before_opening_the_backend(harness,
     assert record is not None and record["session_id"] == "sess-old"
 
 
+@pytest.mark.parametrize("dog", ["husky", "doberman"])
+def test_a_record_without_the_session_field_is_refused_instead_of_replaying_the_history(tmp_path, dog):
+    """session_id が null の記録は分岐の直後、項目ごと無い記録は壊れている（履歴を貼り直さない。Issue #412）。"""
+    key = husky_journal.new_chat_key()
+    path = tmp_path / history.record_reldir(dog) / f"{key}.json"
+    record = {"title": None, "backend": "claude", "session_id": None, "client_id": None}
+    history.write_record(tmp_path, dog, key, record)
+    assert history.read_record(tmp_path, dog, key)["session_id"] is None  # type: ignore[index]
+    path.write_text(json.dumps({"title": "元", "backend": "claude", "client_id": None}))
+    with pytest.raises(RuntimeError, match="invalid_chat_record"):
+        history.read_record(tmp_path, dog, key)
+
+
 def _tear(path: Path) -> bytes:
     """会話の履歴の末尾に改行の無い断片を足す（書き込みの中断。Issue #384）。足した後の中身を返す。"""
     path.write_bytes(path.read_bytes() + b'{"run_id": "tk1-')

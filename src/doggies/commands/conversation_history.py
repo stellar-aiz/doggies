@@ -138,7 +138,10 @@ def read_record(project: Path, dog: str, key: str) -> dict | None:
     if record is None:
         return None
     if (
-        record.get("backend") not in ("claude", "codex")
+        # セッションの項目は必ずある。null は「まだ送っていない・分岐した直後」、項目ごと無い記録は壊れている
+        # （履歴を貼り直して始める分岐の扱いにしない。Issue #412）
+        "session_id" not in record
+        or record.get("backend") not in ("claude", "codex")
         or record.get("deleting") not in (None, True)
         or any(
             record.get(field) is not None and not isinstance(record[field], str)
