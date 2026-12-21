@@ -186,27 +186,21 @@ const AUDIO_ACTIVE_MS = 2000
 const AUDIO_STALL_MS = 5000
 type AudioIndicatorState = 'active' | 'silent' | 'waiting' | 'stalled' | 'missing' | 'failed'
 const WARNING_TONE = 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400'
+const MUTED_TONE = 'bg-muted text-muted-foreground'
 const AUDIO_INDICATOR: Record<AudioIndicatorState, { label: string; tone: string }> = {
   active: { label: '入力あり', tone: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' },
-  silent: { label: '静か', tone: 'bg-muted text-muted-foreground' },
+  silent: { label: '静か', tone: MUTED_TONE },
   waiting: { label: '入力待ち', tone: WARNING_TONE },
   stalled: { label: '入力が途切れています', tone: WARNING_TONE },
-  // マイクに音があるのに PC 音声が届かない（remote_audio_missing、#45）。下に直し方の案内を出す。
-  missing: { label: '届いていません', tone: WARNING_TONE },
+  // マイクに音があるのに PC 音声が届かない（remote_audio_missing、#45）。対面会議では正常なので、
+  // 警告色も直し方の案内も出さず、入力が無いことだけを示す（#417）。
+  missing: { label: '入力なし', tone: MUTED_TONE },
   failed: { label: '取得失敗', tone: 'border-destructive/40 bg-destructive/5 text-destructive' },
 }
 
 // PC 音声で録っている対象の表示名（#45）。process は出力先によらずすべてのアプリの音を録る。
 function audioTargetLabel(target: AudioCaptureTarget): string {
   return target.mode === 'process' ? uiT('すべてのアプリ') : (target.name ?? uiT('Windows の既定の出力先'))
-}
-
-// 音が届いていないときの案内（#45）。機器 1 台を録っているなら出力先の食い違いが第一の疑い。
-// 文言は Core の remote_audio_missing_message（domain/shepherd/events.py）と同じ内容に揃える。
-function audioMissingMessage(target: AudioCaptureTarget): UiMessage {
-  return target.mode === 'device'
-    ? uiMessage("PC音声が届いていません。会議アプリのスピーカーと Windows の出力先（{{value0}}）が違う可能性があります。Teams の設定 → デバイス → スピーカーを {{value0}} にそろえてください", { value0: audioTargetLabel(target) })
-    : uiMessage("PC音声が届いていません。会議アプリの音が出ているか（ミュート・音量）を確認してください")
 }
 
 function audioIndicatorState(state: string, lastInput: number | undefined, now: number): AudioIndicatorState {
@@ -1567,11 +1561,6 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
               <Notice role="alert">{uiT("マイクにもPC音声にも音が届いていません。マイクのミュートと、会議の音がこの PC から出ているか（ヘッドセットで聞いていないか）を確認してください")}</Notice>
             </div>
           )}
-          {audioIndicators.filter(({ state }) => state === 'missing').map(({ source }) => (
-            <div key={`missing-${source}`} data-testid={`audio-missing-${source}`}>
-              <Notice role="alert">{renderUiMessage(audioMissingMessage(session.audioTargets?.[source] ?? { mode: 'process', name: null }))}</Notice>
-            </div>
-          ))}
         </div>
       </div>
 
