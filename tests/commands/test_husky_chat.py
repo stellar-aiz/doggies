@@ -27,9 +27,10 @@ from doggies.commands.husky import journal as state
 from doggies.commands.husky import doctor
 from doggies.commands.husky import journal as journal_module
 from doggies.commands.husky import chat as chat_module
+from doggies.commands.husky import chat_delete
 from doggies.commands.husky import preflight
 from doggies.commands.husky.journal import HISTORY_RELDIR, SESSIONS_RELDIR, read_chat_record, write_chat_record
-from doggies.commands.husky.chat_lock import SessionBusy, acquire_chat_lock
+from doggies.commands.session_lock import acquire_session_lock, SessionBusy
 from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
 from doggies.services.llm.backend import TurnBudgetExhausted
@@ -48,104 +49,6 @@ def _saved(project: Path) -> list[dict]:
 
 def _saved_turn(project: Path, turn_key: str) -> dict:
     return next(turn for turn in _saved(project) if turn["run_id"] == turn_key)
-
-
-def test_stdin_commands_reads_real_subprocess_pipe():
-    """Windows の匿名 pipe も通す。SDK や資格情報を使わない。"""
-    script = """
-import asyncio, json
-from doggies.commands.husky import chat as session
-session._STDIN_LINE_LIMIT = 64
-async def main():
-    commands = [command async for command in session._stdin_commands()]
-    print(json.dumps(commands))
-asyncio.run(main())
-"""
-    lines = [
-        {"type": "prompt", "text": "こんにちは"},
-        {"type": "stop"},
-        {"type": "close"},
-    ]
-    data = b"\n".join(json.dumps(line, ensure_ascii=False).encode() for line in lines)
-    data += b"\n\nnot-json\n[]\n" + b"x" * 70 + b"\n" + b'{"type":"stop"}\n'
-    result = subprocess.run([sys.executable, "-c", script], input=data, capture_output=True, timeout=10)
-    assert result.returncode == 0, result.stderr.decode(errors="replace")
-    assert json.loads(result.stdout) == [
-        *lines,
-        {"type": "invalid", "reason": "invalid_json"},
-        {"type": "invalid", "reason": "not_an_object"},
-        {"type": "invalid", "reason": "line_too_large"},
-        {"type": "stop"},
-    ]
-
-
-@pytest.mark.parametrize("fail_after_line", [False, True])
-def test_stdin_commands_propagates_pipe_error(monkeypatch, fail_after_line):
-    class BrokenPipe:
-        def __init__(self):
-            self.buffer = self
-            self.lines = [b'{"type":"prompt","text":"hello"}\n'] if fail_after_line else []
-
-        def readline(self, _limit):
-            if self.lines:
-                return self.lines.pop(0)
-            raise OSError("read failed")
-
-    monkeypatch.setattr(chat_module.sys, "stdin", BrokenPipe())
-
-    async def read():
-        commands = chat_module._stdin_commands()
-        if fail_after_line:
-            assert await commands.__anext__() == {"type": "prompt", "text": "hello"}
-        with pytest.raises(OSError, match="read failed"):
-            await asyncio.wait_for(commands.__anext__(), timeout=1)
-
-    asyncio.run(read())
-
-
-def test_stdin_commands_reports_startup_error(monkeypatch):
-    class BrokenInput:
-        @property
-        def buffer(self):
-            raise OSError("pipe unavailable")
-
-    monkeypatch.setattr(chat_module.sys, "stdin", BrokenInput())
-
-    async def read():
-        with pytest.raises(OSError, match="pipe unavailable"):
-            await chat_module._stdin_commands().__anext__()
-
-    asyncio.run(read())
-
-
-def test_oversized_open_pipe_reports_invalid_without_waiting_for_eof():
-    script = """
-import asyncio, json
-from doggies.commands.husky import chat as session
-session._STDIN_LINE_LIMIT = 64
-async def main():
-    async for command in session._stdin_commands():
-        print(json.dumps(command), flush=True)
-        break
-asyncio.run(main())
-"""
-    process = subprocess.Popen(
-        [sys.executable, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    )
-    try:
-        assert process.stdin is not None and process.stdout is not None
-        process.stdin.write(b"x" * 70)
-        process.stdin.flush()
-        output: list[bytes] = []
-        stdout = process.stdout
-        reader = threading.Thread(target=lambda: output.append(stdout.readline()), daemon=True)
-        reader.start()
-        reader.join(timeout=10)
-        assert not reader.is_alive(), "reader waited for EOF after the size limit"
-        assert json.loads(output[0]) == {"type": "invalid", "reason": "line_too_large"}
-    finally:
-        process.kill()
-        process.wait(timeout=5)
 
 
 # 本物の会話のプロセス（檻の子の経路）を偽の backend で動かす子（#3298）。LLM も資格情報も使わない。
@@ -255,7 +158,7 @@ def test_closed_chat_process_exits_zero_without_fatal(tmp_path, keep_stdin_open)
     assert summary["status"] == "completed" and summary["ended_reason"] == "closed"
     assert read_chat_record(project, key) is not None
     # 鍵のファイルは設計上残る（``session_lock``）。解放されていれば、同じ鍵をすぐに取り直せる。
-    with acquire_chat_lock(project, key):
+    with acquire_session_lock(project, key, dog="husky"):
         pass
 
 
@@ -950,7 +853,7 @@ def test_limit_stop_keeps_the_partial_reply_before_ending(harness, partial, limi
 def test_second_process_on_the_same_key_is_refused(harness):
     project, _script, wire = harness
     key = state.new_chat_key()
-    with acquire_chat_lock(project, key):
+    with acquire_session_lock(project, key, dog="husky"):
         with pytest.raises(SessionBusy):
             _run(project, key, _commands({"type": "close"}))
     assert wire.records == []  # 鍵を取る前なので wire には何も出ない（WireErrorCommand が error を流す）
@@ -1070,7 +973,7 @@ class TestRecord:
             read_chat_record(tmp_path, key)
 
     def test_record_keys_are_validated(self, tmp_path):
-        from doggies.commands.husky.chat_lock import SessionLockError
+        from doggies.commands.session_lock import SessionLockError
 
         with pytest.raises(SessionLockError):
             write_chat_record(tmp_path, chat_key="../escape", session_id=None, title=None)
@@ -1223,7 +1126,7 @@ def test_driver_death_on_windows_oserror_ends_the_chat_and_releases_the_lock(har
         next((project / ".doggies/logs/husky").glob("*-chat/summary.json")).read_text(encoding="utf-8")
     )
     assert summary["status"] == "completed" and summary["ended_reason"] == "stdin_closed"
-    with acquire_chat_lock(project, key):
+    with acquire_session_lock(project, key, dog="husky"):
         pass
     step = next(s for s in _chat_steps(project) if s["event"] == "wire_closed")
     assert step["kind"] == "OSError" and step["errno"] == 22
@@ -1610,7 +1513,7 @@ def test_chat_stops_before_the_lock_when_the_project_is_too_deep(harness, tmp_pa
 
     _project, script, wire = harness
     project = deep_project(tmp_path / "deep", 219)
-    monkeypatch.setattr(chat_module, "acquire_chat_lock", lambda *_a: pytest.fail("鍵を取りに行った"))
+    monkeypatch.setattr(chat_module, "acquire_session_lock", lambda *_a, **_k: pytest.fail("鍵を取りに行った"))
     seen = []
     real_event = chat_module.RunLog.event_sync
 
@@ -1648,7 +1551,7 @@ def test_path_too_long_message_is_a_desktop_dictionary_key():
 
 def _run_child_chat(project: Path, monkeypatch, *steps) -> None:
     """檻の子として本物の ``run_chat`` を在プロセスで回す。stdin の代わりに ``steps`` を読む。"""
-    monkeypatch.setattr(chat_module, "_stdin_commands", lambda: _commands(*steps))
+    monkeypatch.setattr(chat_module, "stdin_commands", lambda: _commands(*steps))
     monkeypatch.setattr(chat_module.shutdown, "isolate_process", lambda owner_pid=None: 1)
     chat_module.run_chat(str(project), chat_key=state.new_chat_key(), backend_name="claude", json_output=True)
 
@@ -1855,7 +1758,7 @@ def test_closing_while_summarizing_saves_the_fallback_and_allows_delete(harness,
     record = read_chat_record(project, key)
     assert record is not None and record["title"] == "閉じる前の依頼"
     title_model.hold = False
-    chat_module.chat_delete.delete_chat(project, key)
+    chat_delete.delete_chat(project, key)
     assert read_chat_record(project, key) is None
     assert not (project / SESSIONS_RELDIR / f"{key}.json").exists()
 

@@ -25,7 +25,7 @@ from pathlib import Path
 from rich.console import Console
 
 from doggies.commands.doberman import event_handlers, maintenance, maintenance_files, records
-from doggies.commands.doberman.chat_lock import SessionBusy, SessionLockError, acquire_context_lock
+from doggies.commands.session_lock import acquire_context_lock, SessionBusy, SessionLockError
 from doggies.commands.project_maintenance import config_dir
 from doggies.domain.doberman import maintenance as rules
 from doggies.services.runlog import RunLog

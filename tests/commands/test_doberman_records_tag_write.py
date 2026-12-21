@@ -8,7 +8,7 @@ import pytest
 
 from doggies.commands import pinned_files
 from doggies.commands.doberman import records
-from doggies.commands.doberman.chat_lock import pinned_directory
+from doggies.commands.session_lock import pinned_directory
 
 
 def _replace(project: Path, before: bytes | None, data: bytes) -> str | None:

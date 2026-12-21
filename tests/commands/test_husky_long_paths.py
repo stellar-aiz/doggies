@@ -21,7 +21,7 @@ from doggies.commands import pinned_files
 from doggies import paths
 from doggies.commands.husky import journal
 from doggies.commands.husky import chat as chat_module
-from doggies.commands.husky.chat_lock import SessionLockError
+from doggies.commands.session_lock import SessionLockError
 from doggies.paths import long_path
 from doggies.services.confinement import tool_gate, windows_tool_gate
 

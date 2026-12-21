@@ -21,7 +21,7 @@ from click.testing import CliRunner
 from doggies.commands import pinned_files
 from doggies.cli import cli
 from doggies.commands.doberman import data_tags, minutes_bury, minutes_tags, records, tags, work_tags
-from doggies.commands.doberman.chat_lock import pinned_directory
+from doggies.commands.session_lock import pinned_directory
 from doggies.domain.common.ports import TurnResult
 from doggies.services import confinement
 from doggies.utils.object_id import new_id

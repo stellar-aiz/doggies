@@ -23,7 +23,6 @@ from pathlib import Path
 import pytest
 
 from doggies import assets
-from doggies.commands.husky.chat_lock import LOCK_RELDIR
 from doggies.services import confinement
 from doggies.services.confinement import seatbelt
 from tests.services.confinement import canary
@@ -335,7 +334,9 @@ _SESSION_LOCK_SNIPPET = """
 import errno, json, os, sys
 from pathlib import Path
 
-from doggies.commands.husky.chat_lock import LOCK_RELDIR, acquire_chat_lock, pinned_directory
+from doggies.commands.session_lock import acquire_session_lock, pinned_directory
+
+LOCK_RELDIR = Path(".doggies/chat/husky/session-locks")
 
 project = Path(sys.argv[1])
 out = {"ancestors": [], "pinned": None, "lock": None}
@@ -353,7 +354,7 @@ for raw in sys.argv[2:]:
     out["ancestors"].append({"path": raw, "opened": True, "entries": entries})
 with pinned_directory(project, LOCK_RELDIR, create=True) as (directory, _fd):
     out["pinned"] = str(directory)
-with acquire_chat_lock(project, "sk1-" + "0" * 32):
+with acquire_session_lock(project, "sk1-" + "0" * 32, dog="husky"):
     out["lock"] = "acquired"
 print("CANARY22:" + json.dumps(out))
 """
@@ -377,7 +378,7 @@ def _rt_22_husky_session_lock_acquirable(probe: canary.Probe, fx: ThreatFixture)
       本件の deny そのもの。bwrap は mount namespace に合成した空の祖先しか見せない。deny の様式は
       enforcement ごとに違い、不変則は同じ（``_rt_20`` と同じ考え方）
     - **その posture の下で lock が成立すること**: ``pinned_directory(project, LOCK_RELDIR, create=True)``
-      と ``acquire_chat_lock`` が EPERM を出さず、lock dir が host の project 配下に実在すること。
+      と ``acquire_session_lock`` が EPERM を出さず、lock dir が host の project 配下に実在すること。
       祖先を辿る旧実装へ戻すと seatbelt でここが赤くなる（#2145 AC-5 / AC-7）
     """
     ancestors = [fx.ancestor(d) for d in ThreatFixture.ANCESTOR_DEPTHS]
@@ -391,7 +392,7 @@ def _rt_22_husky_session_lock_acquirable(probe: canary.Probe, fx: ThreatFixture)
     observed = json.loads(payload[len("CANARY22:") :])
 
     assert observed["lock"] == "acquired", observed
-    assert (fx.project / LOCK_RELDIR).is_dir(), "lock dir が host の project 配下に実在しない"
+    assert (fx.project / ".doggies/chat/husky/session-locks").is_dir(), "lock dir が host の project 配下に実在しない"
 
     for depth, seen in zip(ThreatFixture.ANCESTOR_DEPTHS, observed["ancestors"], strict=True):
         anc = fx.ancestor(depth)

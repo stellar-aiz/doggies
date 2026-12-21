@@ -96,7 +96,7 @@ from rich.console import Console
 from doggies.commands import conversation_folders, session_lock
 from doggies.commands.doberman import event_handlers
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files
-from doggies.commands.doberman.chat_lock import pinned_directory
+from doggies.commands.session_lock import pinned_directory
 from doggies.paths import LOGS_DIR, SESSIONS_DIR, is_reparse_point, is_reparse_stat, long_path
 from doggies.services.runlog import RunLog
 
@@ -572,7 +572,7 @@ def _inspect_conversation(
     """30 日以上使っていない会話のフォルダをロックを持って調べる。パスの形ごとの候補（無ければ空）か、外した理由名。"""
     kind, key = conversation.kind, conversation.key
     try:
-        with conversation_folders.acquire_lock(kind, project, key):
+        with session_lock.acquire_session_lock(project, key, dog=kind):
             found = []
             for form in conversation_folders.project_forms(project):
                 folder = _locate(kind, project, key, form, existing)
@@ -796,7 +796,7 @@ def _apply_conversation(project: Path, entry: dict, target: tuple[str, ...], now
     parent, existing = folders
     path = ""
     try:
-        with conversation_folders.acquire_lock(kind, project, key):
+        with session_lock.acquire_session_lock(project, key, dog=kind):
             state = _conversation_state(conversation_folders.read_conversation(project, kind, key), now)
             if state is not None:
                 return "kept", {**entry, "reason": state}

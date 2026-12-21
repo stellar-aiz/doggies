@@ -3,7 +3,7 @@
 from pathlib import Path
 import pytest
 from doggies.commands.doberman import conversations, journal, records
-from doggies.commands.doberman.chat_lock import acquire_chat_lock, SessionLockError
+from doggies.commands.session_lock import acquire_session_lock, SessionLockError
 
 from tests.link_fixtures import make_symlink
 
@@ -44,7 +44,7 @@ def test_a_broken_history_can_still_be_deleted(tmp_path):
 def test_running_conversation_cannot_be_deleted(tmp_path):
     key = "sk1-" + "a" * 32
     seed(tmp_path, key, "tk1-" + "a" * 32)
-    with acquire_chat_lock(tmp_path, key):
+    with acquire_session_lock(tmp_path, key, dog="doberman"):
         with pytest.raises(SessionLockError):
             conversations.delete(tmp_path, key)
     assert records.read(tmp_path, key) is not None

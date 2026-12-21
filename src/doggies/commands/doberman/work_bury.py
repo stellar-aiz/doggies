@@ -82,7 +82,7 @@ from rich.console import Console
 from doggies.commands.doberman import bury, minutes_bury, records, work_sources
 from doggies.commands.work.folders import is_work_folder
 from doggies.commands.doberman.minutes_bury import _Move, _Report
-from doggies.commands.doberman.chat_lock import SessionLockError
+from doggies.commands.session_lock import SessionLockError
 from doggies.domain.doberman import maintenance as rules
 from doggies.domain.doberman.maintenance import Maintenance
 from doggies.domain.doberman.tag import TAG_NAME

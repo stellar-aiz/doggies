@@ -20,9 +20,9 @@ from pathlib import Path
 
 import pytest
 
-from doggies.commands import conversation_folders, session_lock
+from doggies.commands import session_lock
 from doggies.commands.doberman import context_files, conversations, doctor, patrol_all
-from doggies.commands.doberman.chat_lock import SessionBusy, SessionLockError, acquire_chat_lock
+from doggies.commands.session_lock import acquire_session_lock, SessionBusy, SessionLockError
 from doggies.services.runlog import RunLog
 from tests.commands.conftest import read_runlog_events
 
@@ -76,7 +76,7 @@ def test_every_lock_sits_in_the_local_area(tmp_path, local):
     """AC-7 の機械の部分: 会話・context・Patrol のどれを持っても project にロックを作らない。"""
     project = _project(tmp_path)
     with (
-        acquire_chat_lock(project, KEY),
+        acquire_session_lock(project, KEY, dog="doberman"),
         session_lock.acquire_context_lock(project),
         session_lock.acquire_patrol_lock(project),
     ):
@@ -88,14 +88,14 @@ def test_every_lock_sits_in_the_local_area(tmp_path, local):
 def test_running_conversation_refuses_delete_but_not_another_conversation(tmp_path, local):
     """AC-1: 会話の処理中は、削除・会話用フォルダの片付け・doctor が同じ鍵を見て断り、別会話は始められる。"""
     project = _project(tmp_path)
-    with acquire_chat_lock(project, KEY):
+    with acquire_session_lock(project, KEY, dog="doberman"):
         with pytest.raises(SessionBusy):
             conversations.delete(project, KEY)
         with pytest.raises(SessionBusy):
-            conversation_folders.acquire_lock("doberman", project, KEY)
+            acquire_session_lock(project, KEY, dog="doberman")
         entries = [{"event": "chat_started", "payload": {"chat_key": KEY}}]
         assert doctor._chat_liveness(project, tmp_path / "run", entries)["result"] == "running"
-        with acquire_chat_lock(project, OTHER):
+        with acquire_session_lock(project, OTHER, dog="doberman"):
             pass
     conversations.delete(project, KEY)
     assert _locks(project) == []
@@ -170,7 +170,7 @@ def test_killed_holder_releases_without_manual_cleanup(tmp_path, local, kind):
                 return session_lock.acquire_patrol_lock(project)
             if kind == "context":
                 return session_lock.acquire_context_lock(project)
-            return acquire_chat_lock(project, kind)
+            return acquire_session_lock(project, kind, dog="doberman")
 
         with pytest.raises(SessionBusy):
             take()
@@ -195,7 +195,7 @@ def test_denied_local_area_refuses_without_touching_the_project(tmp_path, local,
 
     monkeypatch.setattr(session_lock, "_mkdir_pinned", deny)
     take = {
-        "chat": lambda: acquire_chat_lock(project, KEY),
+        "chat": lambda: acquire_session_lock(project, KEY, dog="doberman"),
         "context": lambda: session_lock.acquire_context_lock(project),
         "patrol": lambda: session_lock.acquire_patrol_lock(project),
     }[kind]

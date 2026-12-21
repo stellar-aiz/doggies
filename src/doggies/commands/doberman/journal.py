@@ -31,7 +31,7 @@ from doggies.commands.conversation_history import (
 )
 from doggies.commands.doberman import event_handlers, records
 from doggies.commands.pinned_files import open_file
-from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory, validate_chat_key
+from doggies.commands.session_lock import pinned_directory, SessionLockError, validate_session_key
 import os
 from doggies.services.runlog import RunLog
 
@@ -55,7 +55,7 @@ def check_history_name(name: str) -> None:
 
 
 def history_name(key: str) -> str:
-    return f"{validate_chat_key(key)}.jsonl"
+    return f"{validate_session_key(key)}.jsonl"
 
 
 def write_turn(project: Path, run_id: str, fields: dict[str, object], reply: str) -> Path:

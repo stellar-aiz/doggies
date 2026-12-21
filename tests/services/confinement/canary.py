@@ -43,13 +43,13 @@
 ===  ==========================================================  ===================
 
 #22 は #2145 の項目である。#20 と同じ「製品コードを実 sandbox で走らせる」形で、母集合を
-**犬側の file 操作**（``commands/husky/chat_lock.pinned_directory``）へ広げる。2026-09-14、
+**犬側の file 操作**（``commands/session_lock.pinned_directory``）へ広げる。2026-09-14、
 #2114 が持ち込んだ session lock が project root **より上**の祖先を ``open(O_DIRECTORY)`` で辿り、
 祖先に metadata しか渡さない profile（#1544 の ``path-ancestors``）に EPERM で拒まれて
 ``husky chat`` が全 project で起動しなくなった。profile は正しく、壊れたのは犬側のコードなので
 #1〜#21 のどれも捕まえられない（#7 / #11 は profile の姿勢を、#20 は設定層の読み込みだけを見る）。
 #22 は (a) 祖先 dir の ``open(O_DIRECTORY)`` が中身を渡さないこと（seatbelt では EPERM そのもの。
-#1544 の姿勢の固定）と、(b) その姿勢の下で ``pinned_directory`` と ``acquire_chat_lock`` が
+#1544 の姿勢の固定）と、(b) その姿勢の下で ``pinned_directory`` と ``acquire_session_lock`` が
 成立することを、同じ 1 プロセスで見る。祖先を辿る旧実装へ戻すと (b) が赤くなる。
 
 #23 は #2145 A-1 の項目である。#22 が ``session_lock`` の 1 関数を走らせるのに対し、#23 は **verb の入口

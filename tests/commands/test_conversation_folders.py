@@ -36,6 +36,7 @@ def test_husky_identifier_matches_what_husky_uses(tmp_path, monkeypatch):
     monkeypatch.setattr(confinement, "conversation_session_tmp", lambda ident, **_: seen.append(ident))
     husky_chat_delete.delete_chat(project, key)
     assert seen == [conversation_folders.conversation_id("husky", project, key)]
+    assert seen == [f"husky-session::{project}::{key}"]  # 既存の会話用フォルダを引ける形（#3461）
 
 
 def test_doberman_identifier_matches_what_doberman_chats_use(tmp_path, monkeypatch):
@@ -53,6 +54,7 @@ def test_doberman_identifier_matches_what_doberman_chats_use(tmp_path, monkeypat
     with pytest.raises(SystemExit):
         doberman_chat.run_chat(str(project), chat_key=key, backend_name="claude", json_output=True)
     assert seen == [conversation_folders.conversation_id("doberman", project, key)]
+    assert seen == [f"doberman-session::{project}::{key}"]  # 既存の会話用フォルダを引ける形（#3461）
 
 
 def test_lists_conversations_with_last_use(tmp_path):

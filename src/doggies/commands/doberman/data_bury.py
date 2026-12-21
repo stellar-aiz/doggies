@@ -28,7 +28,7 @@ from typing import Any
 
 from doggies.commands import pinned_files
 from doggies.commands.doberman import bury, minutes_bury, records, tagging
-from doggies.commands.doberman.chat_lock import SessionLockError
+from doggies.commands.session_lock import SessionLockError
 from doggies.commands.doberman.data_scan import (
     DATA_RELDIR,
     Examiner,

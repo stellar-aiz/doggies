@@ -34,7 +34,7 @@ from rich.console import Console
 
 from doggies.commands import pinned_files
 from doggies.commands.doberman import event_handlers, records
-from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
+from doggies.commands.session_lock import pinned_directory, SessionLockError
 from doggies.domain.doberman.maintenance import is_file_name as is_maintenance_file
 from doggies.domain.common.object_types import bundled_object_types
 from doggies.domain.common.tags import read_tag

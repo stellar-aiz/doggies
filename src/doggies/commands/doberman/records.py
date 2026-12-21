@@ -12,7 +12,7 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory, validate_chat_key
+from doggies.commands.session_lock import pinned_directory, SessionLockError, validate_session_key
 from doggies.commands import pinned_files
 from doggies.commands.pinned_files import JournalError, check_name
 from doggies.domain.doberman import index_page
@@ -202,7 +202,7 @@ def replace_if_unchanged(
 
 
 def read(project: Path, key: str) -> dict | None:
-    validate_chat_key(key)
+    validate_session_key(key)
     record = pinned_files.read_document(project, SESSIONS_RELDIR, f"{key}.json")
     if record is None:
         return None
@@ -221,5 +221,5 @@ def read(project: Path, key: str) -> dict | None:
 
 
 def write(project: Path, record: dict, *, exclusive: bool = False) -> None:
-    key = validate_chat_key(record["session_key"])
+    key = validate_session_key(record["session_key"])
     pinned_files.publish_document(project, SESSIONS_RELDIR, f"{key}.json", record, exclusive=exclusive)

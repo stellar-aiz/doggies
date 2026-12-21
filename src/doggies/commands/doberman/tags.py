@@ -37,7 +37,7 @@ from typing import Any
 
 from doggies.commands import pinned_files
 from doggies.commands.doberman import excerpt, records, tagging
-from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
+from doggies.commands.session_lock import pinned_directory, SessionLockError
 from doggies.commands.doberman.tagging import Failed
 from doggies.domain.common.object_types import ObjectType, ObjectTypes, Rejection, bundled_object_types
 from doggies.domain.common.tags import read_tag, replace_id, write_tag

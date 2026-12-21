@@ -32,7 +32,7 @@ from pathlib import Path
 
 from doggies.commands.doberman.records import JournalError
 from doggies.commands.pinned_files import open_file, replace_file
-from doggies.commands.doberman.chat_lock import SessionLockError, acquire_context_lock, pinned_directory
+from doggies.commands.session_lock import acquire_context_lock, pinned_directory, SessionLockError
 from doggies.paths import KEY_CONTEXT_DIR
 from doggies.services.runlog import RunLog, current_runlog
 

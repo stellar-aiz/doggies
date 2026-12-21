@@ -23,9 +23,9 @@ from pathlib import Path
 
 import pytest
 
-from doggies.commands import conversation_folders, session_lock
+from doggies.commands import session_lock
 from doggies.commands.husky import chat_delete
-from doggies.commands.husky.chat_lock import SessionBusy, SessionLockError, acquire_chat_lock
+from doggies.commands.session_lock import acquire_session_lock, SessionBusy, SessionLockError
 from doggies.services.runlog import RunLog
 from tests.commands.conftest import read_runlog_events
 
@@ -90,12 +90,10 @@ def _lock_events(log_dir: Path) -> list[dict]:
 def test_every_husky_acquisition_path_leaves_the_project_untouched(tmp_path, local):
     """AC-1: 会話・会話用フォルダの片付け・削除のどの経路でも、project にロックを作らない。"""
     project = _project(tmp_path)
-    with acquire_chat_lock(project, KEY):
+    with acquire_session_lock(project, KEY, dog="husky"):
         assert _files(project) == []
         with pytest.raises(SessionBusy):
-            conversation_folders.acquire_lock("husky", project, KEY)
-        with pytest.raises(SessionBusy):
-            chat_delete.acquire_chat_lock(project, KEY)
+            chat_delete.delete_chat(project, KEY)
     assert _files(project) == []
     identity = _identity(project)
     assert (local / LOCAL_RELDIR / identity / "husky" / f"{KEY}.lock").is_file()
@@ -104,18 +102,22 @@ def test_every_husky_acquisition_path_leaves_the_project_untouched(tmp_path, loc
 def test_release_lets_the_next_owner_take_it(tmp_path, local):
     """AC-2 / AC-4: 持ち主が手放せば、手動で消さずに取り直せる（ファイルは残る）。"""
     project = _project(tmp_path)
-    lock = acquire_chat_lock(project, KEY)
+    lock = acquire_session_lock(project, KEY, dog="husky")
     with pytest.raises(SessionBusy):
-        acquire_chat_lock(project, KEY)
+        acquire_session_lock(project, KEY, dog="husky")
     lock.release()
-    with acquire_chat_lock(project, KEY):
+    with acquire_session_lock(project, KEY, dog="husky"):
         pass
 
 
 def test_other_conversation_and_other_project_do_not_block(tmp_path, local):
     """AC-3: 別会話・別 project の同じ鍵は互いに妨げない。"""
     a, b = _project(tmp_path, "a"), _project(tmp_path, "b")
-    with acquire_chat_lock(a, KEY), acquire_chat_lock(a, OTHER), acquire_chat_lock(b, KEY):
+    with (
+        acquire_session_lock(a, KEY, dog="husky"),
+        acquire_session_lock(a, OTHER, dog="husky"),
+        acquire_session_lock(b, KEY, dog="husky"),
+    ):
         pass
     assert len(list((local / LOCAL_RELDIR).iterdir())) == 2
 
@@ -136,7 +138,7 @@ def test_unusable_local_area_is_refused_without_a_project_fallback(tmp_path, loc
     monkeypatch.setattr(session_lock, "_local_app_data", known_folder)
     with RunLog(cwd=tmp_path / "logs", dog="husky", run_kind="lock-test") as log:
         with pytest.raises(SessionLockError, match="local_area_unavailable"):
-            acquire_chat_lock(project, KEY)
+            acquire_session_lock(project, KEY, dog="husky")
     assert _files(project) == []
     refused = [e for e in _lock_events(log.dir) if e.get("reason") == "lock_refused"]
     assert refused and refused[0]["location"] == "local_area"
@@ -162,7 +164,7 @@ def test_denied_local_area_is_refused_without_a_project_fallback(tmp_path, local
     monkeypatch.setattr(session_lock, "_mkdir_pinned", deny)
     with RunLog(cwd=tmp_path / "logs", dog="husky", run_kind="lock-test") as log:
         with pytest.raises(SessionLockError, match="lock_io_failure:PermissionError"):
-            acquire_chat_lock(project, KEY)
+            acquire_session_lock(project, KEY, dog="husky")
     assert _files(project) == []
     refused = [e for e in _lock_events(log.dir) if e.get("reason") == "lock_refused"]
     assert refused and refused[0]["location"] == "local_area"
@@ -179,7 +181,7 @@ def test_unresolvable_project_identity_is_refused(tmp_path, local, monkeypatch):
     monkeypatch.setattr(session_lock, "_project_identity", fail)
     with RunLog(cwd=tmp_path / "logs", dog="husky", run_kind="lock-test") as log:
         with pytest.raises(SessionLockError, match="project_identity_unavailable"):
-            acquire_chat_lock(project, KEY)
+            acquire_session_lock(project, KEY, dog="husky")
     assert _files(project) == [] and _files(local) == []
     refused = [e for e in _lock_events(log.dir) if e.get("reason") == "lock_refused"]
     assert refused[0]["cause"] == "project_identity_unavailable" and refused[0]["error_type"] == "OSError"
@@ -191,11 +193,11 @@ def test_project_handle_is_held_until_release(tmp_path, local):
         pytest.skip("Windows では実際の名前の変更で確かめる（下の AC-11）")
     project = _project(tmp_path)
     _opened.clear()
-    lock = acquire_chat_lock(project, KEY)
+    lock = acquire_session_lock(project, KEY, dog="husky")
     held = _opened[-1]
     assert _is_open(held)
     with pytest.raises(SessionBusy):
-        acquire_chat_lock(project, KEY)
+        acquire_session_lock(project, KEY, dog="husky")
     assert not _is_open(_opened[-1]) and _is_open(held)
     lock.release()
     assert not _is_open(held)
@@ -233,11 +235,11 @@ def test_project_and_its_parent_cannot_be_renamed_while_held(tmp_path, renamed):
     """AC-11: ロックを持つ間は project もその親も名前を変えられず、同じ会話は取れないまま。"""
     project = _project(_project(tmp_path, "parent"))
     target = project if renamed == "project" else project.parent
-    with acquire_chat_lock(project, KEY):
+    with acquire_session_lock(project, KEY, dog="husky"):
         with pytest.raises(OSError):
             target.rename(target.with_name(target.name + "-renamed"))
         with pytest.raises(SessionBusy):
-            acquire_chat_lock(project, KEY)
+            acquire_session_lock(project, KEY, dog="husky")
     target.rename(target.with_name(target.name + "-renamed"))
 
 
@@ -276,7 +278,7 @@ def substituted(tmp_path):
 
 def _holder(directory, key, pipe):
     try:
-        with acquire_chat_lock(Path(directory), key):
+        with acquire_session_lock(Path(directory), key, dog="husky"):
             pipe.send("acquired")
             pipe.recv()
     except Exception as exc:
@@ -299,7 +301,7 @@ def test_alias_drive_is_the_same_conversation(tmp_path, substituted):
     try:
         assert parent.poll(15) and parent.recv() == "acquired"
         with pytest.raises(SessionBusy):
-            acquire_chat_lock(aliased, KEY)
+            acquire_session_lock(aliased, KEY, dog="husky")
     finally:
         parent.send("release")
         process.join(15)
@@ -307,6 +309,6 @@ def test_alias_drive_is_the_same_conversation(tmp_path, substituted):
             process.terminate()
             process.join(15)
         parent.close()
-    with acquire_chat_lock(aliased, KEY):
+    with acquire_session_lock(aliased, KEY, dog="husky"):
         pass
     assert _files(project) == []

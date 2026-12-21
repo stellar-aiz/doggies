@@ -8,12 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from doggies.commands.husky.chat_lock import (
-    LOCK_RELDIR,
-    SessionBusy,
-    SessionLockError,
-    acquire_chat_lock,
-)
+from doggies.commands.session_lock import acquire_session_lock, SessionBusy, SessionLockError
 
 KEY = "sk1-" + "a" * 32
 OTHER = "sk1-" + "b" * 32
@@ -38,12 +33,12 @@ def lock_dir(project: Path) -> Path:
     """Husky の会話のロックの置き場。Windows では利用者の端末内の領域（#201）、他では project の中。"""
     if os.name == "nt":
         return local_area() / "doggies" / "session-locks" / identity(project) / "husky"
-    return project / LOCK_RELDIR
+    return project / ".doggies/chat/husky/session-locks"  # 保存先なので変えない（#3461）
 
 
 def _holder(directory, key, pipe):
     try:
-        lock = acquire_chat_lock(Path(directory), key)
+        lock = acquire_session_lock(Path(directory), key, dog="husky")
         with lock:
             pipe.send("acquired")
             pipe.recv()
@@ -81,14 +76,14 @@ def test_real_process_same_key_busy_different_key_parallel(tmp_path, holder):
     process, pipe, result = holder()
     assert result == "acquired"
     with pytest.raises(SessionBusy):
-        acquire_chat_lock(tmp_path, KEY)
-    with acquire_chat_lock(tmp_path, OTHER):
+        acquire_session_lock(tmp_path, KEY, dog="husky")
+    with acquire_session_lock(tmp_path, OTHER, dog="husky"):
         pass
     pipe.send("release")
     assert pipe.poll(15)
     assert pipe.recv() == "released"
     process.join(15)
-    with acquire_chat_lock(tmp_path, KEY):
+    with acquire_session_lock(tmp_path, KEY, dog="husky"):
         pass
 
 
@@ -100,15 +95,15 @@ def test_holder_crash_releases_os_lock_without_removing_file(tmp_path, holder):
     process.terminate()
     process.join(15)
     assert not process.is_alive()
-    with acquire_chat_lock(tmp_path, KEY):
+    with acquire_session_lock(tmp_path, KEY, dog="husky"):
         assert entry.stat().st_ino == before
     assert entry.exists()
 
 
 def test_old_handle_double_release_does_not_release_new_owner(tmp_path, holder):
-    old = acquire_chat_lock(tmp_path, KEY)
+    old = acquire_session_lock(tmp_path, KEY, dog="husky")
     old.release()
-    new = acquire_chat_lock(tmp_path, KEY)
+    new = acquire_session_lock(tmp_path, KEY, dog="husky")
     try:
         old.release()
         _, _, result = holder()
@@ -120,17 +115,17 @@ def test_old_handle_double_release_does_not_release_new_owner(tmp_path, holder):
 @pytest.mark.parametrize("key", ["", "../x", KEY.upper(), KEY + ".", KEY + " ", KEY + ":stream", "sk1-0"])
 def test_alias_or_invalid_key_has_no_filesystem_side_effect(tmp_path, key):
     with pytest.raises(SessionLockError, match="invalid_session_key"):
-        acquire_chat_lock(tmp_path, key)
+        acquire_session_lock(tmp_path, key, dog="husky")
     assert list(tmp_path.iterdir()) == []
 
 
 def test_lock_hardlink_refused(tmp_path):
-    with acquire_chat_lock(tmp_path, KEY):
+    with acquire_session_lock(tmp_path, KEY, dog="husky"):
         pass
     path = lock_dir(tmp_path) / f"{KEY}.lock"
     os.link(path, path.parent / "alias")
     with pytest.raises(SessionLockError, match="aliased_lock_entry"):
-        acquire_chat_lock(tmp_path, KEY)
+        acquire_session_lock(tmp_path, KEY, dog="husky")
 
 
 def test_directory_as_lock_refused(tmp_path):
@@ -138,7 +133,7 @@ def test_directory_as_lock_refused(tmp_path):
     directory.mkdir(parents=True)
     (directory / f"{KEY}.lock").mkdir()
     with pytest.raises(SessionLockError):
-        acquire_chat_lock(tmp_path, KEY)
+        acquire_session_lock(tmp_path, KEY, dog="husky")
 
 
 def test_reparse_directory_refused(tmp_path, monkeypatch):
@@ -160,7 +155,7 @@ def test_reparse_directory_refused(tmp_path, monkeypatch):
     else:
         link.symlink_to(outside, target_is_directory=True)
     with pytest.raises(SessionLockError):
-        acquire_chat_lock(tmp_path, KEY)
+        acquire_session_lock(tmp_path, KEY, dog="husky")
     assert list(outside.iterdir()) == []
 
 
@@ -172,12 +167,12 @@ def test_open_io_failure_is_fail_closed(tmp_path, monkeypatch):
 
     monkeypatch.setattr(session_lock, "_windows_open" if os.name == "nt" else "pinned_directory", deny)
     with pytest.raises(SessionLockError):
-        acquire_chat_lock(tmp_path, KEY)
+        acquire_session_lock(tmp_path, KEY, dog="husky")
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows directory handle sharing contract")
 def test_windows_directory_cannot_be_replaced_while_lock_is_owned(tmp_path):
-    with acquire_chat_lock(tmp_path, KEY):
+    with acquire_session_lock(tmp_path, KEY, dog="husky"):
         with pytest.raises(PermissionError):
             lock_dir(tmp_path).rename(lock_dir(tmp_path).parent / "moved-locks")
 
@@ -194,7 +189,7 @@ def test_failure_diagnostics_distinguish_open_denied_from_contention(tmp_path, m
         # Windows は先に project の実体を引くので、その名前で断る（#201）。
         expected = "project_identity_unavailable" if os.name == "nt" else "lock_io_failure"
         with pytest.raises(SessionLockError, match=expected):
-            acquire_chat_lock(tmp_path, KEY)
+            acquire_session_lock(tmp_path, KEY, dog="husky")
     events = (log.dir / "events.jsonl").read_text(encoding="utf-8")
     assert "lock_refused" in events and "PermissionError" in events
 
@@ -230,7 +225,7 @@ def test_pinned_directory_never_opens_above_project_root(tmp_path, monkeypatch):
 
         monkeypatch.setattr(os, "open", record)
 
-    with acquire_chat_lock(tmp_path, KEY):
+    with acquire_session_lock(tmp_path, KEY, dog="husky"):
         pass
     root = Path(os.path.abspath(tmp_path))
     # Windows の置き場は端末内の領域（#201）。その下だけを開く。
@@ -251,7 +246,7 @@ def test_symlinked_project_root_refused(tmp_path):
     else:
         link.symlink_to(real, target_is_directory=True)
     with pytest.raises(SessionLockError):
-        acquire_chat_lock(link, KEY)
+        acquire_session_lock(link, KEY, dog="husky")
     assert list(real.iterdir()) == []
 
 
@@ -281,7 +276,7 @@ def test_directory_pin_refusal_names_path_and_operation(tmp_path, monkeypatch):
 
     with RunLog(cwd=tmp_path, dog="husky", run_kind="lock-test") as log:
         with pytest.raises(SessionLockError, match="lock_io_failure:PermissionError"):
-            acquire_chat_lock(tmp_path, KEY)
+            acquire_session_lock(tmp_path, KEY, dog="husky")
     refused = _pin_events(log.dir)
     assert len(refused) == 1, refused
     assert refused[0]["operation"] == "open_directory"

@@ -3,7 +3,7 @@
 ``sessions/{session_key}.json`` が会話の識別子・provider 継続情報・タイトルを持ち、
 ``history/{session_key}.jsonl`` がその会話の確定したターンを 1 ターン 1 行で持つ（Issue #384）。保存は末尾への追記
 だけで、読むときはファイル内の順に並べる。会話ごとにファイルが分かれるので、並走する別の会話は互いを書き換えない。
-同じ会話は鍵（``acquire_chat_lock``）を持つ 1 プロセスだけが書く。旧形式（``turns/`` と ``index.json``）は読まない。
+同じ会話は鍵（``acquire_session_lock``）を持つ 1 プロセスだけが書く。旧形式（``turns/`` と ``index.json``）は読まない。
 
 末尾に改行の無い断片（書き込みの中断）は除いて読み、その会話への追記は拒む。改行済みの不正な行があれば、その会話
 だけ読めない（:func:`read_history`）。一覧は会話ごとに履歴を読んで件数と開始時刻を出し、本文は返さない。Desktop 向けの
@@ -34,7 +34,7 @@ from doggies.commands.conversation_history import (
     encode_line,
     parse_lines,
 )
-from doggies.commands.husky.chat_lock import SessionLockError, pinned_directory, validate_chat_key
+from doggies.commands.session_lock import pinned_directory, SessionLockError, validate_session_key
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
 from doggies.commands.pinned_files import JournalError, open_file, publish_document, read_document, read_optional
 
@@ -79,12 +79,12 @@ def validate_turn_key(value: object) -> str:
 
 
 def _chat_record_path(project_dir: Path, chat_key: str) -> Path:
-    return project_dir / SESSIONS_RELDIR / f"{validate_chat_key(chat_key)}.json"
+    return project_dir / SESSIONS_RELDIR / f"{validate_session_key(chat_key)}.json"
 
 
 def read_chat_record(project_dir: Path, chat_key: str) -> dict | None:
     """``sessions/{session_key}.json`` を読む。無ければ ``None``。壊れていれば例外（黙って新規にしない）。"""
-    validate_chat_key(chat_key)
+    validate_session_key(chat_key)
     data = read_document(project_dir, SESSIONS_RELDIR, f"{chat_key}.json")
     if data is None:
         return None
@@ -182,7 +182,7 @@ def _attachment_details(project_dir: Path, prompt: str) -> tuple[str, list[dict]
 
 
 def history_name(chat_key: str) -> str:
-    return f"{validate_chat_key(chat_key)}.jsonl"
+    return f"{validate_session_key(chat_key)}.jsonl"
 
 
 def write_turn(
@@ -377,7 +377,7 @@ def list_chats(project_dir: Path) -> list[dict]:
     rows = []
     for key in keys:
         try:
-            validate_chat_key(key)
+            validate_session_key(key)
         except SessionLockError:
             diagnostic("chat_record_invalid_name", filename=key)
             continue

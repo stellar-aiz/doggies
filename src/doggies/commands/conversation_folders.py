@@ -6,7 +6,7 @@
 
 犬の名前を持たない ``commands/`` 直下に置くのは、片付ける犬がほかの犬の置き場を名前で知らないため（#3336）。
 種別ごとの事実（記録・履歴の置き場、開いた日時の項目、識別子の接頭辞）はデータで持ち、
-犬のコードは import しない。識別子は会話を始める側（各犬の ``chat``）と同じ文字列でなければならず、
+犬のコードは import しない。識別子は、両犬の会話を始める側と消す側もここの ``conversation_id`` で組む（Issue #388）。
 一致は ``tests/commands/test_conversation_folders.py`` の契約テストで固定する。
 
 - 最後に使った日時: 記録の「開いた日時」と、その会話の履歴（1 会話 1 JSONL、Issue #384）の各行の ``at`` のうち
@@ -85,11 +85,6 @@ def kinds() -> tuple[str, ...]:
 def conversation_id(kind: str, project: Path, key: str) -> str:
     """会話用フォルダを引く識別子。``project`` は ``Path.resolve()`` 済みのもの（会話を始める側と同じ）。"""
     return f"{_KINDS[kind].prefix}::{project}::{key}"
-
-
-def acquire_lock(kind: str, project: Path, key: str) -> session_lock.SessionLock:
-    """その会話のロック（会話のプロセスが動いている間は持たれている）。``SessionBusy`` / ``SessionLockError``。"""
-    return session_lock.acquire_session_lock(project, key, dog=kind)
 
 
 def project_forms(project: Path) -> dict[str, Path]:

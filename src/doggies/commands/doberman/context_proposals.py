@@ -41,7 +41,7 @@ from uuid import uuid4
 
 from doggies.commands import pinned_files
 from doggies.commands.doberman import context_files, minutes_ledger, records
-from doggies.commands.doberman.chat_lock import acquire_context_lock, pinned_directory
+from doggies.commands.session_lock import acquire_context_lock, pinned_directory
 from doggies.services.runlog import current_runlog
 
 DIRECTORY = Path(".doggies/doberman")
