@@ -69,21 +69,6 @@ impl StartReason {
     }
 }
 
-/// The device to record first: the loudest audible one, else the console
-/// default (`None` when that could not be read either).
-pub fn start_device(
-    peaks: &[(String, f32)],
-    console_default: Option<&str>,
-) -> (Option<String>, StartReason) {
-    match loudest(peaks) {
-        Some((id, _)) => (Some(id.clone()), StartReason::Audible),
-        None => (
-            console_default.map(str::to_string),
-            StartReason::ConsoleDefault,
-        ),
-    }
-}
-
 /// A move [`Chooser::decide`] asks for, with what it saw, for the log.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Decision {
@@ -92,48 +77,86 @@ pub struct Decision {
     /// The recorded device's loudest session; `None` when nothing on it was
     /// audible.
     pub current_peak: Option<f32>,
+    /// The target is the device that last failed to open: its move was logged
+    /// already, so it is not logged again.
+    pub retry: bool,
 }
 
-/// Picks the device to record from the sessions' meters, about once a second
-/// (#408):
+/// The one place that decides which playback device the saving capture
+/// records (#3509, #3520, #408). It knows the device being recorded — the
+/// capture tells it what it opened and what failed — and from the sessions'
+/// meters, about once a second, picks the device to open:
 /// - the recorded device has no audible session → the loudest audible device;
 /// - it has one, and another device is louder [`LOUDER_DECISIONS`] times in a
 ///   row → that device;
-/// - nothing is audible anywhere → stay.
-#[derive(Default)]
+/// - nothing is audible anywhere → stay;
+/// - the recorded device went away → the loudest other device, else the
+///   console default, the same id included should the device come back.
+///
+/// A device that failed to open is not tried again before its wait is over.
 pub struct Chooser {
-    /// The device last asked for (the capture follows it unless opening it
-    /// fails, which [`Follow`] retries).
-    current: Option<String>,
+    /// The device being recorded. The saving capture opens it by id, so the
+    /// id is always known.
+    current: String,
     /// A louder device, and in how many decisions in a row it was.
     louder: Option<(String, u32)>,
+    /// Device, when it last failed, and the wait before trying it again.
+    failed: Option<(String, f64, f64)>,
+    /// When the capture last moved. Meters read before then are stale (#3520:
+    /// a device that went away is still in them).
+    moved_at: f64,
 }
 
 impl Chooser {
-    pub fn new(current: Option<String>) -> Chooser {
+    pub fn new(current: String) -> Chooser {
         Chooser {
             current,
             louder: None,
+            failed: None,
+            moved_at: f64::NEG_INFINITY,
         }
     }
 
-    pub fn current(&self) -> Option<&str> {
-        self.current.as_deref()
+    /// The devices to try first, in order: the loudest audible one, then the
+    /// console default (so a device chosen for its sound that cannot be opened
+    /// leaves the recording on the console default).
+    pub fn start(
+        peaks: &[(String, f32)],
+        console_default: Option<&str>,
+    ) -> Vec<(String, StartReason)> {
+        let mut candidates: Vec<(String, StartReason)> = loudest(peaks)
+            .map(|(id, _)| (id.clone(), StartReason::Audible))
+            .into_iter()
+            .collect();
+        if let Some(console) = console_default.filter(|c| candidates.iter().all(|(id, _)| id != c))
+        {
+            candidates.push((console.to_string(), StartReason::ConsoleDefault));
+        }
+        candidates
     }
 
-    /// The device to move to, given this decision's [`device_peaks`].
-    pub fn decide(&mut self, peaks: &[(String, f32)]) -> Option<Decision> {
+    pub fn current(&self) -> &str {
+        &self.current
+    }
+
+    /// The device to move to, given [`device_peaks`] read from `read_from` on.
+    pub fn decide(
+        &mut self,
+        peaks: &[(String, f32)],
+        read_from: f64,
+        now: f64,
+    ) -> Option<Decision> {
+        if read_from < self.moved_at {
+            return None;
+        }
         let (best, best_peak) = loudest(peaks)?.clone();
-        let current_peak = self
-            .current
-            .as_deref()
-            .and_then(|current| peaks.iter().find(|(id, _)| id == current))
+        let current_peak = peaks
+            .iter()
+            .find(|(id, _)| *id == self.current)
             .map(|(_, peak)| *peak);
         // A device only as loud as the recorded one is not louder (`loudest`
         // breaks ties by id, not in the recorded device's favour).
-        if self.current.as_deref() == Some(best.as_str())
-            || current_peak.is_some_and(|current| current >= best_peak)
-        {
+        if best == self.current || current_peak.is_some_and(|current| current >= best_peak) {
             self.louder = None;
             return None;
         }
@@ -142,17 +165,67 @@ impl Chooser {
                 Some((id, n)) if *id == best => n + 1,
                 _ => 1,
             };
+            // Kept after a move that failed: the retry needs no new streak.
+            self.louder = Some((best.clone(), streak));
             if streak < LOUDER_DECISIONS {
-                self.louder = Some((best, streak));
                 return None;
             }
         }
-        self.louder = None;
-        self.current = Some(best.clone());
+        if self.waiting(&best, now) {
+            return None;
+        }
         Some(Decision {
+            retry: self.failed.as_ref().is_some_and(|(id, _, _)| *id == best),
             target: best,
             peak: best_peak,
             current_peak,
+        })
+    }
+
+    /// The device to move to now that the recorded one went away: the loudest
+    /// other device in `peaks`, else `console_default()` (asked only then).
+    pub fn lost(
+        &self,
+        peaks: &[(String, f32)],
+        console_default: impl FnOnce() -> Option<String>,
+        now: f64,
+    ) -> Option<String> {
+        let others: Vec<(String, f32)> = peaks
+            .iter()
+            .filter(|(id, _)| *id != self.current)
+            .cloned()
+            .collect();
+        let target = loudest(&others)
+            .map(|(id, _)| id.clone())
+            .or_else(console_default)?;
+        (!self.waiting(&target, now)).then_some(target)
+    }
+
+    fn waiting(&self, id: &str, now: f64) -> bool {
+        matches!(&self.failed, Some((f, at, wait)) if f == id && now - at < *wait)
+    }
+
+    pub fn opened(&mut self, id: String, at_unix: f64) {
+        self.current = id;
+        self.louder = None;
+        self.failed = None;
+        self.moved_at = at_unix;
+    }
+
+    /// Record a failed open. Returns the line to log the first time a device
+    /// fails, so retries do not repeat it.
+    pub fn failed(&mut self, id: &str, reason: &str, at_unix: f64) -> Option<String> {
+        let (first, wait) = match &self.failed {
+            Some((f, _, wait)) if f == id => (false, (wait * 2.0).min(RETRY_MAX_SECS)),
+            _ => (true, RETRY_SECS),
+        };
+        self.failed = Some((id.to_string(), at_unix, wait));
+        first.then(|| {
+            format!(
+                "[systap:device] switch_failed follow=sessions current_id={:?} target_id={id:?} \
+                 reason={reason:?} at_unix={at_unix:.3}",
+                self.current
+            )
         })
     }
 }
@@ -168,8 +241,9 @@ pub fn follow_query_failed_line(reason: &str, at_unix: Option<f64>) -> String {
 }
 
 /// The line for a move [`Chooser::decide`] asked for, before the capture opens
-/// the device (its `switched` or `switch_failed` line follows).
-pub fn decision_line(old_id: Option<&str>, decision: &Decision, at_unix: f64) -> String {
+/// the device (its `switched` or `switch_failed` line follows). `at_unix` is
+/// when the meters it decided on were last read.
+pub fn decision_line(old_id: &str, decision: &Decision, at_unix: f64) -> String {
     let current_peak = decision
         .current_peak
         .map_or_else(|| "none".to_string(), |p| format!("{p:.3}"));
@@ -181,9 +255,7 @@ pub fn decision_line(old_id: Option<&str>, decision: &Decision, at_unix: f64) ->
     format!(
         "[systap:device] follow_target follow=sessions reason={reason} old_id={:?} new_id={:?} \
          peak={:.3} old_peak={current_peak} at_unix={at_unix:.3}",
-        old_id.unwrap_or(""),
-        decision.target,
-        decision.peak,
+        old_id, decision.target, decision.peak,
     )
 }
 
@@ -201,87 +273,6 @@ const DEVICE_INVALIDATED: u32 = 0x8889_0004;
 /// Whether a failed read is the recorded device going away.
 pub fn is_device_invalidated(hresult: Option<i32>) -> bool {
     hresult.is_some_and(|code| code as u32 == DEVICE_INVALIDATED)
-}
-
-/// The device being recorded, and the last one that failed to open.
-pub struct Follow {
-    /// `None` when the recorded device's id could not be read at start: the
-    /// first id the monitor reports is then taken as it (#3520).
-    current: Option<String>,
-    /// Device, when it last failed, and the wait before trying it again.
-    failed: Option<(String, f64, f64)>,
-    /// When the capture last moved. A target the monitor saw before then is
-    /// stale (#3520: after the recorded device went away the capture asks
-    /// Windows directly, ahead of the monitor's next poll).
-    moved_at: f64,
-    /// The recorded device went away: the same id may be opened again when it
-    /// comes back (#408).
-    gone: bool,
-}
-
-impl Follow {
-    pub fn new(current: Option<String>) -> Follow {
-        Follow {
-            current,
-            failed: None,
-            moved_at: f64::NEG_INFINITY,
-            gone: false,
-        }
-    }
-
-    pub fn current(&self) -> &str {
-        self.current.as_deref().unwrap_or("")
-    }
-
-    /// The device to open now: the target (seen to become the default at
-    /// `changed_at`), when it is not the one recorded, was not seen before the
-    /// last move, and is not waiting out a retry after failing to open.
-    pub fn device_to_open(&mut self, target: &str, changed_at: f64, now: f64) -> Option<String> {
-        if changed_at < self.moved_at {
-            return None;
-        }
-        let Some(current) = &self.current else {
-            self.current = Some(target.to_string());
-            return None;
-        };
-        if target == current && !self.gone {
-            return None;
-        }
-        match &self.failed {
-            Some((id, at, wait)) if id == target && now - at < *wait => None,
-            _ => Some(target.to_string()),
-        }
-    }
-
-    pub fn opened(&mut self, id: String, at_unix: f64) {
-        self.current = Some(id);
-        self.failed = None;
-        self.moved_at = at_unix;
-        self.gone = false;
-    }
-
-    /// The recorded device went away (#3520): any device may be opened next,
-    /// the same id included (#408).
-    pub fn lost(&mut self) {
-        self.gone = true;
-    }
-
-    /// Record a failed open. Returns the line to log the first time a device
-    /// fails, so retries do not repeat it.
-    pub fn failed(&mut self, id: &str, reason: &str, at_unix: f64) -> Option<String> {
-        let (first, wait) = match &self.failed {
-            Some((f, _, wait)) if f == id => (false, (wait * 2.0).min(RETRY_MAX_SECS)),
-            _ => (true, RETRY_SECS),
-        };
-        self.failed = Some((id.to_string(), at_unix, wait));
-        first.then(|| {
-            format!(
-                "[systap:device] switch_failed follow=sessions current_id={:?} target_id={id:?} \
-                 reason={reason:?} at_unix={at_unix:.3}",
-                self.current()
-            )
-        })
-    }
 }
 
 /// The line naming what the saving capture records — one playback device,
@@ -316,7 +307,8 @@ pub struct Switch<'a> {
     pub name_field: &'a str,
     pub rate: u32,
     pub stream_rate: u32,
-    /// When the monitor saw the default change (it polls about every second).
+    /// When the meters the move was decided on were last read (about once a
+    /// second), or when the recorded device went away.
     pub changed_at_unix: f64,
     pub opened_at_unix: f64,
 }
@@ -344,107 +336,137 @@ pub fn switched_line(switch: &Switch) -> String {
 mod tests {
     use super::*;
 
-    fn following(id: &str) -> Follow {
-        Follow::new(Some(id.to_string()))
+    fn recording(id: &str) -> Chooser {
+        Chooser::new(id.to_string())
     }
 
-    // #3509 AC-2: the device to record moved to another device → open it.
+    fn target(decision: Option<Decision>) -> Option<String> {
+        decision.map(|d| d.target)
+    }
+
+    // #3509 AC-2 / AC-5: the sound moved to another device → open it; while
+    // it stays on the recorded one, nothing moves.
     #[test]
-    fn a_new_target_is_opened() {
-        let mut follow = following("speaker-a");
+    fn the_recorded_device_is_what_the_capture_opened() {
+        let mut chooser = recording("speaker-a");
         assert_eq!(
-            follow.device_to_open("headset-b", 0.0, 10.0),
+            chooser.decide(&peaks(&[("speaker-a", 0.5)]), 0.0, 1.0),
+            None
+        );
+        let b = peaks(&[("headset-b", 0.5)]);
+        assert_eq!(
+            target(chooser.decide(&b, 0.0, 1.0)),
             Some("headset-b".into())
         );
-    }
-
-    // #3509 AC-5: while the device to record stays the recorded one, nothing
-    // moves.
-    #[test]
-    fn the_same_target_stays() {
-        let mut follow = following("speaker-a");
-        assert_eq!(follow.device_to_open("speaker-a", 0.0, 10.0), None);
-    }
-
-    #[test]
-    fn after_opening_the_new_device_is_current() {
-        let mut follow = following("speaker-a");
-        follow.opened("headset-b".into(), 0.0);
-        assert_eq!(follow.current(), "headset-b");
-        assert_eq!(follow.device_to_open("headset-b", 0.0, 10.0), None);
+        // Not opened yet: still recording speaker-a, so it asks again.
+        assert_eq!(chooser.current(), "speaker-a");
         assert_eq!(
-            follow.device_to_open("speaker-a", 0.0, 10.0),
-            Some("speaker-a".into())
+            target(chooser.decide(&b, 0.0, 2.0)),
+            Some("headset-b".into())
         );
+        chooser.opened("headset-b".into(), 2.0);
+        assert_eq!(chooser.current(), "headset-b");
+        assert_eq!(chooser.decide(&b, 3.0, 4.0), None);
     }
 
-    // #3520 AC-2: after moving because the recorded device went away, a target
-    // the monitor saw before the move is stale and is not opened.
+    // #3520 AC-2: meters read before the last move are stale (a device that
+    // went away is still in them) and move nothing.
     #[test]
-    fn a_target_seen_before_the_last_move_is_stale() {
-        let mut follow = following("headset-b");
-        follow.opened("speaker-a".into(), 50.0);
-        assert_eq!(follow.device_to_open("headset-b", 49.5, 50.2), None);
+    fn meters_read_before_the_last_move_are_stale() {
+        let mut chooser = recording("headset-b");
+        chooser.opened("speaker-a".into(), 50.0);
+        let gone = peaks(&[("headset-b", 0.5)]);
+        assert_eq!(chooser.decide(&gone, 49.5, 50.2), None);
+        let c = peaks(&[("headset-c", 0.5)]);
         assert_eq!(
-            follow.device_to_open("headset-c", 51.0, 51.0),
+            target(chooser.decide(&c, 51.0, 52.0)),
             Some("headset-c".into())
         );
     }
 
-    // #3520 AC-4: an id unknown at start is not a move. The first id reported
-    // becomes the recorded one.
-    #[test]
-    fn an_unknown_start_takes_the_first_target_without_moving() {
-        let mut follow = Follow::new(None);
-        assert_eq!(follow.current(), "");
-        assert_eq!(follow.device_to_open("speaker-a", 0.0, 10.0), None);
-        assert_eq!(follow.current(), "speaker-a");
-        assert_eq!(
-            follow.device_to_open("headset-b", 0.0, 11.0),
-            Some("headset-b".into())
-        );
-    }
-
     // #3520 AC-3: a failure is logged once with its reason, and the wait before
-    // the next try doubles from 2 s up to 60 s; opening resets it.
+    // the next try doubles from 2 s up to 60 s; opening resets it. The retried
+    // move is not logged again.
     #[test]
     fn a_failed_open_is_logged_once_and_retried_less_often() {
-        let mut follow = following("speaker-a");
-        let line = follow.failed("headset-b", "0x88890004", 10.0).unwrap();
+        let mut chooser = recording("speaker-a");
+        let b = peaks(&[("headset-b", 0.5)]);
+        assert!(!chooser.decide(&b, 0.0, 10.0).unwrap().retry);
+        let line = chooser.failed("headset-b", "0x88890004", 10.0).unwrap();
         assert_eq!(
             line,
             "[systap:device] switch_failed follow=sessions current_id=\"speaker-a\" \
              target_id=\"headset-b\" reason=\"0x88890004\" at_unix=10.000"
         );
-        assert_eq!(follow.device_to_open("headset-b", 0.0, 11.9), None);
-        assert_eq!(
-            follow.device_to_open("headset-b", 0.0, 12.0),
-            Some("headset-b".into())
-        );
-        assert!(follow.failed("headset-b", "0x88890004", 12.0).is_none());
-        assert_eq!(follow.device_to_open("headset-b", 0.0, 15.9), None);
-        assert_eq!(
-            follow.device_to_open("headset-b", 0.0, 16.0),
-            Some("headset-b".into())
-        );
+        assert_eq!(chooser.decide(&b, 0.0, 11.9), None);
+        assert!(chooser.decide(&b, 0.0, 12.0).unwrap().retry);
+        assert!(chooser.failed("headset-b", "0x88890004", 12.0).is_none());
+        assert_eq!(chooser.decide(&b, 0.0, 15.9), None);
+        assert!(chooser.decide(&b, 0.0, 16.0).is_some());
         let mut at = 16.0;
         for _ in 0..10 {
-            assert!(follow.failed("headset-b", "0x88890004", at).is_none());
+            assert!(chooser.failed("headset-b", "0x88890004", at).is_none());
             at += 60.0;
         }
-        assert_eq!(follow.device_to_open("headset-b", 0.0, at - 0.1), None);
-        assert_eq!(
-            follow.device_to_open("headset-b", 0.0, at),
-            Some("headset-b".into())
-        );
+        assert_eq!(chooser.decide(&b, 0.0, at - 0.1), None);
+        assert!(chooser.decide(&b, 0.0, at).is_some());
         // Another device is tried at once, and its failure is logged.
+        let c = peaks(&[("headset-c", 0.5)]);
+        let decision = chooser.decide(&c, 0.0, at).unwrap();
+        assert!(!decision.retry);
+        assert!(chooser.failed("headset-c", "gone", at).is_some());
+        chooser.opened("headset-c".into(), 0.0);
+        assert!(chooser
+            .failed("headset-b", "0x88890004", at + 1.0)
+            .is_some());
+    }
+
+    // #408 AC-8 (b): a louder device that failed to open is retried after its
+    // wait without three more decisions.
+    #[test]
+    fn a_failed_louder_move_keeps_its_streak() {
+        let mut chooser = recording("speaker-a");
+        let both = peaks(&[("headset-b", 0.4), ("speaker-a", 0.01)]);
+        assert_eq!(chooser.decide(&both, 0.0, 1.0), None);
+        assert_eq!(chooser.decide(&both, 0.0, 2.0), None);
+        assert!(chooser.decide(&both, 0.0, 3.0).is_some());
+        chooser.failed("headset-b", "x", 3.0);
+        assert_eq!(chooser.decide(&both, 0.0, 4.0), None);
+        assert!(chooser.decide(&both, 0.0, 5.0).unwrap().retry);
+    }
+
+    // #3520 / #408: the recorded device went away → the loudest other device,
+    // else the console default, asked only then.
+    #[test]
+    fn a_lost_device_moves_to_the_loudest_other_or_the_console_default() {
+        let chooser = recording("headset-b");
+        let sound = peaks(&[("headset-b", 0.9), ("speaker-a", 0.1)]);
         assert_eq!(
-            follow.device_to_open("headset-c", 0.0, at),
-            Some("headset-c".into())
+            chooser.lost(&sound, || panic!("not asked"), 1.0),
+            Some("speaker-a".into())
         );
-        assert!(follow.failed("headset-c", "gone", at).is_some());
-        follow.opened("headset-c".into(), 0.0);
-        assert!(follow.failed("headset-b", "0x88890004", at + 1.0).is_some());
+        assert_eq!(
+            chooser.lost(
+                &peaks(&[("headset-b", 0.9)]),
+                || Some("speaker-a".into()),
+                1.0
+            ),
+            Some("speaker-a".into())
+        );
+        assert_eq!(chooser.lost(&[], || None, 1.0), None);
+    }
+
+    // #3520 AC-3: a device that failed is not tried again while it waits, also
+    // after the recorded one went away.
+    #[test]
+    fn a_lost_device_waits_out_a_failed_target() {
+        let mut chooser = recording("headset-b");
+        chooser.failed("speaker-a", "x", 10.0);
+        assert_eq!(chooser.lost(&[], || Some("speaker-a".into()), 11.0), None);
+        assert_eq!(
+            chooser.lost(&[], || Some("speaker-a".into()), 12.0),
+            Some("speaker-a".into())
+        );
     }
 
     // #3520 AC-2: only the endpoint going away is a move; other read errors
@@ -515,14 +537,16 @@ mod tests {
     // same id → it is opened again.
     #[test]
     fn a_device_that_went_away_can_be_opened_again_under_the_same_id() {
-        let mut follow = following("speaker-a");
-        follow.lost();
+        let mut chooser = recording("speaker-a");
         assert_eq!(
-            follow.device_to_open("speaker-a", 0.0, 10.0),
+            chooser.lost(&[], || Some("speaker-a".into()), 10.0),
             Some("speaker-a".into())
         );
-        follow.opened("speaker-a".into(), 10.0);
-        assert_eq!(follow.device_to_open("speaker-a", 11.0, 11.0), None);
+        chooser.opened("speaker-a".into(), 10.0);
+        assert_eq!(
+            chooser.decide(&peaks(&[("speaker-a", 0.5)]), 11.0, 12.0),
+            None
+        );
     }
 
     fn peaks(entries: &[(&str, f32)]) -> Vec<(String, f32)> {
@@ -550,36 +574,46 @@ mod tests {
     #[test]
     fn the_start_is_the_loudest_device_or_the_console_default() {
         assert_eq!(
-            start_device(&peaks(&[("a", 0.1), ("b", 0.4)]), Some("c")),
-            (Some("b".into()), StartReason::Audible)
+            Chooser::start(&peaks(&[("a", 0.1), ("b", 0.4)]), Some("c")),
+            vec![
+                ("b".to_string(), StartReason::Audible),
+                ("c".to_string(), StartReason::ConsoleDefault)
+            ]
         );
         assert_eq!(
-            start_device(&[], Some("c")),
-            (Some("c".into()), StartReason::ConsoleDefault)
+            Chooser::start(&peaks(&[("c", 0.4)]), Some("c")),
+            vec![("c".to_string(), StartReason::Audible)]
         );
-        assert_eq!(start_device(&[], None), (None, StartReason::ConsoleDefault));
+        assert_eq!(
+            Chooser::start(&[], Some("c")),
+            vec![("c".to_string(), StartReason::ConsoleDefault)]
+        );
+        assert!(Chooser::start(&[], None).is_empty());
     }
 
     // #408 AC-8 (a) / (c): the recorded device is silent and another plays →
     // move at once; nothing plays anywhere → stay.
     #[test]
     fn a_silent_device_is_left_at_once_for_one_that_plays() {
-        let mut chooser = Chooser::new(Some("monitor-c".into()));
-        assert_eq!(chooser.decide(&[]), None);
-        let decision = chooser.decide(&peaks(&[("speaker-a", 0.5)])).unwrap();
+        let mut chooser = recording("monitor-c");
+        assert_eq!(chooser.decide(&[], 0.0, 1.0), None);
+        let decision = chooser
+            .decide(&peaks(&[("speaker-a", 0.5)]), 0.0, 1.0)
+            .unwrap();
         assert_eq!(
             decision,
             Decision {
                 target: "speaker-a".into(),
                 peak: 0.5,
-                current_peak: None
+                current_peak: None,
+                retry: false,
             }
         );
-        assert_eq!(chooser.current(), Some("speaker-a"));
-        assert_eq!(chooser.decide(&[]), None);
-        assert_eq!(chooser.current(), Some("speaker-a"));
+        chooser.opened("speaker-a".into(), 1.0);
+        assert_eq!(chooser.decide(&[], 2.0, 3.0), None);
+        assert_eq!(chooser.current(), "speaker-a");
         assert_eq!(
-            decision_line(Some("monitor-c"), &decision, 5.0),
+            decision_line("monitor-c", &decision, 5.0),
             "[systap:device] follow_target follow=sessions reason=current_silent \
              old_id=\"monitor-c\" new_id=\"speaker-a\" peak=0.500 old_peak=none at_unix=5.000"
         );
@@ -590,26 +624,27 @@ mod tests {
     // decisions in a row, not two; an equal or quieter device never moves it.
     #[test]
     fn a_louder_device_wins_after_three_decisions_in_a_row() {
-        let mut chooser = Chooser::new(Some("speaker-a".into()));
+        let mut chooser = recording("speaker-a");
         let both = peaks(&[("headset-b", 0.4), ("speaker-a", 0.003)]);
-        assert_eq!(chooser.decide(&both), None);
-        assert_eq!(chooser.decide(&both), None);
+        assert_eq!(chooser.decide(&both, 0.0, 1.0), None);
+        assert_eq!(chooser.decide(&both, 0.0, 1.0), None);
         // A decision where the recorded device is the loudest starts over.
         assert_eq!(
-            chooser.decide(&peaks(&[("headset-b", 0.1), ("speaker-a", 0.3)])),
+            chooser.decide(&peaks(&[("headset-b", 0.1), ("speaker-a", 0.3)]), 0.0, 1.0),
             None
         );
-        assert_eq!(chooser.decide(&both), None);
-        assert_eq!(chooser.decide(&both), None);
-        let decision = chooser.decide(&both).unwrap();
+        assert_eq!(chooser.decide(&both, 0.0, 1.0), None);
+        assert_eq!(chooser.decide(&both, 0.0, 1.0), None);
+        let decision = chooser.decide(&both, 0.0, 1.0).unwrap();
         assert_eq!(decision.target, "headset-b");
         assert_eq!(decision.current_peak, Some(0.003));
-        assert!(decision_line(Some("speaker-a"), &decision, 1.0).contains(
+        assert!(decision_line("speaker-a", &decision, 1.0).contains(
             "reason=louder old_id=\"speaker-a\" new_id=\"headset-b\" peak=0.400 old_peak=0.003"
         ));
+        chooser.opened("headset-b".into(), 1.0);
         let tie = peaks(&[("a-first", 0.4), ("headset-b", 0.4)]);
         for _ in 0..5 {
-            assert_eq!(chooser.decide(&tie), None);
+            assert_eq!(chooser.decide(&tie, 2.0, 3.0), None);
         }
     }
 
@@ -630,16 +665,6 @@ mod tests {
         assert_eq!(
             follow_query_failed_line("device enumeration failed: x", None),
             "[systap:device] follow_query_failed reason=\"device enumeration failed: x\""
-        );
-    }
-
-    // An unknown recorded device takes the loudest one.
-    #[test]
-    fn an_unknown_current_takes_the_loudest() {
-        let mut chooser = Chooser::new(None);
-        assert_eq!(
-            chooser.decide(&peaks(&[("a", 0.1)])).map(|d| d.target),
-            Some("a".into())
         );
     }
 }

@@ -54,7 +54,9 @@ Windows の `remote.wav` は、packet を QPC 時刻で壁時計上に置き、�
 - `[systap:device] follow_target follow=sessions reason=current_silent|louder old_id=… new_id=… peak=… old_peak=… at_unix=…`
   → 録る機器を移すと決めた（#408）。`current_silent` は録っている機器に音が無く `new_id` に音があった、`louder` は
   `new_id` のほうが大きい状態が 3 回続いた。`peak` / `old_peak` はその判断の約 1 秒ぶんの最大値（`none` は音が無かった）。
-  続けて `switched`（移れた）か `switch_failed`（開けなかった）が出る。
+  `at_unix` はその音量を読み終えた時刻。続けて `switched`（移れた）か `switch_failed`（開けなかった）が出る。
+  開けなかった機器を待ってから開き直すときは、`follow_target` を繰り返さない。移る前から読み始めた音量では判断しない
+  （無くなった機器がまだ含まれるため）。
 - `default_changed role=… old_id=… new_id=… at_unix=…` は収音中に Windows の既定先が変わった
   記録。`at_unix` は変更を観測した時刻（照会間隔は約1秒）。同じ役割・同じ ID のままなら繰り返し記録しない。
   #408 以降は既定先が変わっても録る機器は移らない（移るのはアプリの音が移ったとき）。#408 より前の run では
@@ -72,8 +74,8 @@ Windows の `remote.wav` は、packet を QPC 時刻で壁時計上に置き、�
   `buffer fallback` の行は、移った先の機器が大きい buffer を断ったときに `switched` の後に 1 回だけ出る。
 - `[systap:device] invalidated id=… reason=… at_unix=…`
   → 録っていた機器が無くなった（ヘッドセットを外した等。`AUDCLNT_E_DEVICE_INVALIDATED`、#3520）。音を失ったのではない
-  ので録音を不完全にしない。その場で（約 0.2 秒おき）移る先を決める。監視が別の機器を選んでいればそこへ、無ければ
-  通常用の既定先へ `switched` で移る（#408。同じ ID の機器が戻った場合も開き直す）。このときの `changed_at_unix` は
+  ので録音を不完全にしない。その場で（約 0.2 秒おき）移る先を決める。最後に読んだ音量で無くなった機器以外に音の
+  ある機器があればそこへ、無ければ通常用の既定先へ `switched` で移る（#408。同じ ID の機器が戻った場合も開き直す）。このときの `changed_at_unix` は
   機器が無くなった時刻で、`missed_secs` は無くなってから移るまでの秒数。
 - `[systap:device] switch_failed follow=sessions current_id=… target_id=… reason=… at_unix=…`
   → 移る先の機器を開けず、元の機器を録り続けている。同じ機器への失敗は 1 回だけ記録し、開き直す間隔は

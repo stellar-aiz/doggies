@@ -24,8 +24,7 @@ use crate::audio::{decode_to_mono, Encoding, RateConverter};
 use crate::endpoints::{self, Inspector};
 use crate::follow::{
     decision_line, device_peaks, follow_query_failed_line, invalidated_line, is_device_invalidated,
-    position_at_rate, start_device, switched_line, target_line, Chooser, Follow, StartReason,
-    Switch,
+    position_at_rate, switched_line, target_line, Chooser, Switch,
 };
 use crate::inspect::{PacketKinds, PeakWindow};
 use crate::pcm_out::{self, placement_outs, Finished, OutLimits, Outbox};
@@ -63,9 +62,8 @@ fn capture_packets(
     let Started {
         enumerator,
         mut loopback,
-        current_id,
+        mut chooser,
         defaults,
-        follows_device,
     } = match setup(saving) {
         Ok(c) => c,
         Err(e) => {
@@ -78,10 +76,12 @@ fn capture_packets(
     let stream_rate = loopback.client.sample_rate;
     let _ = ready.send(Ok(stream_rate));
 
+    let follows_device = chooser.is_some();
     let endpoint_monitor = follows_device
-        .then(|| EndpointMonitor::start(defaults, current_id.clone()))
+        .then(|| EndpointMonitor::start(defaults))
         .flatten();
-    let mut follow = Follow::new(current_id);
+    // The last meters the chooser decided on.
+    let mut peaks_seen = 0u64;
     // The next packet placed is the first from a device moved to mid-recording.
     let mut new_device = false;
     // Only the saving path reads the clocks, so the STT path starts as before.
@@ -117,57 +117,70 @@ fn capture_packets(
         let stopping = stop.load(Ordering::Acquire);
         if stopping {
             let _ = loopback.client._audio_client.stop_stream();
-        } else if let Some(monitor) = &endpoint_monitor {
-            // Open the new device before closing the old one: a device that
-            // cannot be opened leaves the recording where it was (#3509).
-            // When the recorded device went away, move at once rather than
-            // wait for the monitor's next decision (#3520): to the device it
-            // chose if another, else the console default — the same id
-            // included, should the device come back (#408).
+        } else if let (Some(monitor), Some(chooser)) = (&endpoint_monitor, chooser.as_mut()) {
+            // The chooser decides on the meters the monitor read; this thread
+            // only opens what it asks for and tells it what happened. Open the
+            // new device before closing the old one: a device that cannot be
+            // opened leaves the recording where it was (#3509). When the
+            // recorded device went away, move at once rather than wait for the
+            // next meters (#3520).
+            let now = wall_now();
             let target = if let Some(gone_at) = loopback.invalidated {
-                follow.lost();
-                monitor
-                    .target_unless(follow.current())
-                    .map(|(id, _)| id)
-                    .or_else(|| default_id(&enumerator, &Role::Console).ok())
+                let latest = monitor.peaks_after(0);
+                if let Some(p) = &latest {
+                    peaks_seen = p.seq;
+                }
+                chooser
+                    .lost(
+                        latest.as_ref().map_or(&[][..], |p| &p.devices),
+                        || default_id(&enumerator, &Role::Console).ok(),
+                        now,
+                    )
                     .map(|id| (id, gone_at))
-            } else {
-                monitor.target_unless(follow.current())
-            };
-            if let Some((target, changed_at)) = target {
-                let now = wall_now();
-                if let Some(id) = follow.device_to_open(&target, changed_at, now) {
-                    match Loopback::open_id(&id, stream_rate) {
-                        Ok((next, name_field)) => {
-                            eprintln!(
-                                "{}",
-                                switched_line(&Switch {
-                                    old_id: follow.current(),
-                                    new_id: &id,
-                                    name_field: &name_field,
-                                    rate: next.client.sample_rate,
-                                    stream_rate,
-                                    changed_at_unix: changed_at,
-                                    opened_at_unix: wall_now(),
-                                })
-                            );
-                            eprintln!("{}", target_line(&name_field));
-                            eprintln!("{}", next.client.buffer_stats());
-                            if let Some(line) = &next.client.buffer_fallback {
-                                eprintln!("{line}");
-                            }
-                            let old = std::mem::replace(&mut loopback, next);
-                            let _ = old.client._audio_client.stop_stream();
-                            if old.invalidated.is_none() {
-                                retiring = Some((old, follow.current().to_string()));
-                            }
-                            new_device = true;
-                            follow.opened(id, wall_now());
+            } else if let Some(peaks) = monitor.peaks_after(peaks_seen) {
+                peaks_seen = peaks.seq;
+                chooser
+                    .decide(&peaks.devices, peaks.from, now)
+                    .map(|decision| {
+                        if !decision.retry {
+                            eprintln!("{}", decision_line(chooser.current(), &decision, peaks.at));
                         }
-                        Err(reason) => {
-                            if let Some(line) = follow.failed(&id, &reason, now) {
-                                eprintln!("{line}");
-                            }
+                        (decision.target, peaks.at)
+                    })
+            } else {
+                None
+            };
+            if let Some((id, changed_at)) = target {
+                match Loopback::open_id(&id, stream_rate) {
+                    Ok((next, name_field)) => {
+                        eprintln!(
+                            "{}",
+                            switched_line(&Switch {
+                                old_id: chooser.current(),
+                                new_id: &id,
+                                name_field: &name_field,
+                                rate: next.client.sample_rate,
+                                stream_rate,
+                                changed_at_unix: changed_at,
+                                opened_at_unix: wall_now(),
+                            })
+                        );
+                        eprintln!("{}", target_line(&name_field));
+                        eprintln!("{}", next.client.buffer_stats());
+                        if let Some(line) = &next.client.buffer_fallback {
+                            eprintln!("{line}");
+                        }
+                        let old = std::mem::replace(&mut loopback, next);
+                        let _ = old.client._audio_client.stop_stream();
+                        if old.invalidated.is_none() {
+                            retiring = Some((old, chooser.current().to_string()));
+                        }
+                        new_device = true;
+                        chooser.opened(id, wall_now());
+                    }
+                    Err(reason) => {
+                        if let Some(line) = chooser.failed(&id, &reason, now) {
+                            eprintln!("{line}");
                         }
                     }
                 }
@@ -184,7 +197,11 @@ fn capture_packets(
             .as_mut()
             .map(|(old, id)| (false, old, id.as_str()))
             .into_iter()
-            .chain(std::iter::once((true, &mut loopback, follow.current())));
+            .chain(std::iter::once((
+                true,
+                &mut loopback,
+                chooser.as_ref().map_or("", Chooser::current),
+            )));
         for (is_current, source, source_id) in sources {
             while source.invalidated.is_none() && !writer_gone {
                 match source.client.capture.get_next_packet_size() {
@@ -668,24 +685,33 @@ fn buffer_fallback_line(requested_hns: i64, reason: &str) -> String {
 const METER_EVERY: Duration = Duration::from_millis(250);
 const METERS_PER_DECISION: u32 = 4;
 
+/// The loudest audible session per playback device over one decision's
+/// meters ([`device_peaks`]), read from `from` to `at`.
+#[derive(Clone)]
+struct Peaks {
+    /// Counts up from 1 with each decision's meters.
+    seq: u64,
+    from: f64,
+    at: f64,
+    devices: Vec<(String, f32)>,
+}
+
 /// Observes the role defaults and the apps' sessions on another COM thread so
-/// device queries cannot delay PCM reads, logs every change, and shares the
-/// device the apps' sound is on ([`Chooser`]) with the capture loop as the
-/// device to record (#3509, #408).
+/// device queries cannot delay PCM reads, logs every change, and shares how
+/// loud each device plays with the capture loop, whose [`Chooser`] decides
+/// what to record (#3509, #408).
 struct EndpointMonitor {
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
-    /// The device to record and when it was chosen.
-    target: Arc<Mutex<Option<(String, f64)>>>,
+    peaks: Arc<Mutex<Option<Peaks>>>,
 }
 
 impl EndpointMonitor {
-    /// `current` is the device the capture started on.
-    fn start(defaults: [Option<String>; 2], current: Option<String>) -> Option<Self> {
+    fn start(defaults: [Option<String>; 2]) -> Option<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
-        let target = Arc::new(Mutex::new(None));
-        let thread_target = Arc::clone(&target);
+        let peaks = Arc::new(Mutex::new(None));
+        let thread_peaks = Arc::clone(&peaks);
         let exclude_pid = std::process::id();
         let thread = thread::Builder::new()
             .name("systap-device-monitor".into())
@@ -705,8 +731,9 @@ impl EndpointMonitor {
                 let sessions = endpoints::device_enumerator()
                     .inspect_err(|e| eprintln!("{}", follow_query_failed_line(e, None)))
                     .ok();
-                let mut chooser = Chooser::new(current);
                 let mut meters = PeakWindow::default();
+                let mut meters_from = wall_now();
+                let mut seq = 0u64;
                 let mut meter_errors = Vec::new();
                 let mut previous = defaults;
                 let mut errors = [None, None];
@@ -734,15 +761,18 @@ impl EndpointMonitor {
                     if !tick.is_multiple_of(METERS_PER_DECISION) {
                         continue;
                     }
-                    let peaks = device_peaks(meters.readings(), exclude_pid);
+                    let now = wall_now();
+                    seq += 1;
+                    let read = Peaks {
+                        seq,
+                        from: meters_from,
+                        at: now,
+                        devices: device_peaks(meters.readings(), exclude_pid),
+                    };
                     meters.clear();
-                    let old = chooser.current().map(str::to_string);
-                    if let Some(decision) = chooser.decide(&peaks) {
-                        let now = wall_now();
-                        eprintln!("{}", decision_line(old.as_deref(), &decision, now));
-                        if let Ok(mut target) = thread_target.lock() {
-                            *target = Some((decision.target, now));
-                        }
+                    meters_from = now;
+                    if let Ok(mut peaks) = thread_peaks.lock() {
+                        *peaks = Some(read);
                     }
                     for (index, role) in [Role::Console, Role::Communications].iter().enumerate() {
                         let result = enumerator
@@ -771,15 +801,15 @@ impl EndpointMonitor {
         Some(Self {
             stop,
             thread: Some(thread),
-            target,
+            peaks,
         })
     }
 
-    /// The device to record and when it was chosen, when it is not `current`
-    /// (the loop asks on every wake; only a change is cloned).
-    fn target_unless(&self, current: &str) -> Option<(String, f64)> {
-        let target = self.target.lock().ok()?;
-        target.as_ref().filter(|(id, _)| id != current).cloned()
+    /// The latest meters when newer than `seq` (the loop asks on every wake;
+    /// only new meters are cloned). `0` asks for the latest.
+    fn peaks_after(&self, seq: u64) -> Option<Peaks> {
+        let peaks = self.peaks.lock().ok()?;
+        peaks.as_ref().filter(|p| p.seq > seq).cloned()
     }
 }
 
@@ -831,14 +861,11 @@ fn default_change_line(
 struct Started {
     enumerator: DeviceEnumerator,
     loopback: Loopback,
-    /// The recorded device's id, as the monitor names it (`None` when it could
-    /// not be read).
-    current_id: Option<String>,
+    /// What the saving path records next, as it follows the apps' sound from
+    /// device to device; `None` for the STT path.
+    chooser: Option<Chooser>,
     /// The default ids for the monitor (console, communications).
     defaults: [Option<String>; 2],
-    /// The saving path follows the apps' sound from device to device; false
-    /// for the STT path.
-    follows_device: bool,
 }
 
 /// COM, the device enumerator, and what is recorded first. The saving path
@@ -868,17 +895,9 @@ fn setup(saving: bool) -> Result<Started, String> {
             std::process::id(),
         );
         let console = console_id.as_ref().ok().map(String::as_str);
-        let (id, reason) = start_device(&peaks, console);
-        // A device chosen for its sound that cannot be opened leaves the
-        // recording on the console default rather than without PC audio.
-        let mut candidates: Vec<(String, StartReason)> =
-            id.into_iter().map(|id| (id, reason)).collect();
-        if let Some(console) = console.filter(|c| candidates.iter().all(|(id, _)| id != c)) {
-            candidates.push((console.to_string(), StartReason::ConsoleDefault));
-        }
         let mut open_failed = Vec::new();
         let mut opened = None;
-        for (id, reason) in candidates {
+        for (id, reason) in Chooser::start(&peaks, console) {
             match endpoints::device_by_id(&id)
                 .and_then(|device| Loopback::open(&device, None).map(|loopback| (device, loopback)))
             {
@@ -935,9 +954,8 @@ fn setup(saving: bool) -> Result<Started, String> {
     Ok(Started {
         enumerator,
         loopback,
-        current_id: selected_id.ok(),
+        chooser: saving.then(|| Chooser::new(selected_id.unwrap_or_default())),
         defaults: [console_id.ok(), communications_id.ok()],
-        follows_device: saving,
     })
 }
 
