@@ -266,6 +266,14 @@ impl PeakWindow {
     pub fn clear(&mut self) {
         self.peaks.clear();
     }
+
+    /// Every session's highest reading since the last `clear`, as `(device,
+    /// pid, peak)`.
+    pub fn readings(&self) -> impl Iterator<Item = (&str, u32, f32)> {
+        self.peaks
+            .iter()
+            .map(|((device, pid), peak)| (device.as_str(), *pid, *peak))
+    }
 }
 
 #[cfg(test)]

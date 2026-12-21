@@ -169,11 +169,11 @@ _SYSTAP_BUFFER_STATS = (
 _SYSTAP_BUFFER_FALLBACK = (
     "[systap:stats] buffer fallback requested_ms=100.0 retried_ms=0.0 reason=Windows error 0x88890019"
 )
-_SYSTAP_DEVICE_SELECTED = '[systap:device] selected role=Communications id="speaker-a" name="Speakers A"'
+_SYSTAP_DEVICE_SELECTED = '[systap:device] selected follow=sessions reason=audible id="speaker-a" name="Speakers A"'
 # 収音先を移した・移せなかった（follow.rs の ``the_switch_line_says_what_was_missed`` /
-# ``a_failed_open_is_logged_once_and_retried_later`` と同じ文字列。#3509）。
+# ``a_failed_open_is_logged_once_and_retried_later`` と同じ文字列。#3509、#408）。
 _SYSTAP_DEVICE_SWITCHED = (
-    '[systap:device] switched role=Communications old_id="speaker-a" new_id="headset-b" name="Jabra" '
+    '[systap:device] switched follow=sessions old_id="speaker-a" new_id="headset-b" name="Jabra" '
     "rate=16000 stream_rate=48000 changed_at_unix=100.000 opened_at_unix=100.250 missed_secs=0.250"
 )
 # 録っていた機器が無くなった（follow.rs の ``only_an_invalidated_device_is_a_move`` と同じ形。#3520）。
@@ -182,11 +182,21 @@ _SYSTAP_DEVICE_INVALIDATED = (
     'Windows returned an error: 0x88890004" at_unix=30.000'
 )
 _SYSTAP_DEVICE_SWITCH_FAILED = (
-    '[systap:device] switch_failed role=Communications current_id="speaker-a" target_id="headset-b" '
+    '[systap:device] switch_failed follow=sessions current_id="speaker-a" target_id="headset-b" '
     'reason="0x88890004" at_unix=10.000'
 )
 _SYSTAP_DEVICE_CHANGED = (
     '[systap:device] default_changed role=Communications old_id="speaker-a" new_id="headset-b" at_unix=1793190000.000'
+)
+# 追う先を決めた・セッションを読めなかった（follow.rs の ``a_silent_device_is_left_at_once_for_one_that_plays``
+# と同じ文字列。#408）。
+_SYSTAP_FOLLOW_TARGET = (
+    '[systap:device] follow_target follow=sessions reason=current_silent old_id="monitor-c" '
+    'new_id="speaker-a" peak=0.500 old_peak=none at_unix=5.000'
+)
+_SYSTAP_FOLLOW_QUERY_FAILED = (
+    '[systap:device] follow_query_failed reason="session enumeration failed on "speaker-a": '
+    'Windows error 0x88890004" at_unix=5.000'
 )
 
 
@@ -294,6 +304,8 @@ def test_systap_lines_get_the_level_of_other_loss_events(tmp_path, line, level):
         _SYSTAP_DEVICE_SWITCHED,
         _SYSTAP_DEVICE_SWITCH_FAILED,
         _SYSTAP_DEVICE_INVALIDATED,
+        _SYSTAP_FOLLOW_TARGET,
+        _SYSTAP_FOLLOW_QUERY_FAILED,
     ],
 )
 def test_device_diagnostics_use_existing_remote_runlog_event(tmp_path, line):
@@ -331,7 +343,9 @@ def test_remote_capture_ends_with_the_same_summary_as_the_microphone(tmp_path):
     }
 
 
-# #45: Windows の systap が録っている対象を名乗る行（rust/doggies-systap/src/follow.rs の target_line と同じ文字列）。
+# #45 / #408: Windows の systap が録っている対象を名乗る行（rust/doggies-systap/src/follow.rs の target_line と
+# 同じ文字列）。#408 からは ``mode=device follow=sessions``。process と ``role=Communications`` は #45〜#408 の systap。
+_TARGET_SESSIONS = '[systap:target] mode=device follow=sessions name="Speakers (Realtek(R) Audio)"'
 _TARGET_PROCESS = "[systap:target] mode=process scope=all_apps exclude_pid=4242"
 _TARGET_FALLBACK = (
     '[systap:target] mode=device role=Communications name="LG ULTRAWIDE" '
@@ -342,6 +356,8 @@ _TARGET_FALLBACK = (
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
+        (_TARGET_SESSIONS, ("device", "Speakers (Realtek(R) Audio)")),
+        ('[systap:target] mode=device follow=sessions name_error="not found"', ("device", None)),
         (_TARGET_PROCESS, ("process", None)),
         (_TARGET_FALLBACK, ("device", "LG ULTRAWIDE")),
         (
@@ -351,6 +367,7 @@ _TARGET_FALLBACK = (
         ('[systap:target] mode=device role=Communications name_error="not found"', ("device", None)),
         ("[systap:target] mode=unknown", None),
         ('[systap:device] selected role=Communications name="LG"', None),
+        ('[systap:device] selected follow=sessions reason=console_default name="LG"', None),
     ],
 )
 def test_target_line_is_read_for_mode_and_name(line, expected):

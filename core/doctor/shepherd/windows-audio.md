@@ -3,54 +3,81 @@
 Windows の `remote.wav` は、packet を QPC 時刻で壁時計上に置き、何も届かなかった間を無音で埋めて保存する。
 「音が無かった」と「音を失った」は別の行で残り、`remote` の `incomplete=true` は後者だけで立つ。
 
-- `audio_capture_diagnostic`（`source=remote`）の `[systap:target] …` は、PC 音声の保存が何を録っているか（#45）。
+- `audio_capture_diagnostic`（`source=remote`）の `[systap:target] …` は、PC 音声の保存が何を録っているか（#45、#408）。
   収音の開始時に 1 行、機器を移ったとき（下の `switched`）にもう 1 行出る。同じ内容が wire `audio_capture_target`
   （`mode` / `name`）で会議中画面の「PC音声」の横に出る。
-  - `mode=process scope=all_apps exclude_pid=N` → プロセス単位のループバック。systap 自身（PID N）以外の
-    すべてのアプリの音を、どの再生先に出ていても録る。機器を録らないので、下の `selected` / `switched` /
-    `invalidated` / `switch_failed` / `default_changed` は出ない（既定先の監視はこの方式では動かない）。
-    既定先の変化は、下の `[systap:sessions]` のまとまりに残る（#345）。
+  - `mode=device follow=sessions name=…` → 再生先 1 台のループバックで録り、録る機器は「アプリの音が出ている再生先」
+    から選んで追う（#408）。`name` が今録っている機器。選び方:
+    - 約 0.25 秒ごとに全再生先のアプリのセッションのメーターを読み、約 1 秒ぶんの最大値で決める。`peak` が 0.002
+      以上（`[systap:sessions]` の `audible` と同じ閾値）のセッションを「音が出ている」とし、systap 自身は数えない。
+    - 録っている機器に音が無く、別の再生先に音がある → いちばん大きい再生先へすぐ移る。どこにも音が無ければ留まる。
+    - 録っている機器にも音があり、別の再生先のほうが大きい状態が 3 回（約 3 秒）続いた → そちらへ移る。
+    - 開始時は音の出ている再生先（いちばん大きいもの）、無ければ Windows の通常用の既定先。
+    - 録るのは 1 台だけなので、複数の再生先で同時に音が出ていると、録っていない再生先の音は `remote.wav` に入らない。
+      どちらで鳴っていたかは `[systap:sessions]` の `device` で分かる。
+  - `mode=process scope=all_apps exclude_pid=N` → #45〜#408 の run。プロセス単位のループバックで、systap 自身以外の
+    すべてのアプリの音を録る方式だった。この方式では、通話用（`AudioCategory_Communications`）として再生された音
+    （Teams デスクトップの通話の声など）が全標本 0 で届く（#408、下の「無音だった録音の切り分け」）。
+    `selected` / `switched` / `invalidated` / `switch_failed` / `default_changed` は出ず、
     `[systap:stats] buffer` の `actual_frames=unknown` と `default_period_ms=0.0` はこの方式では取れない値で、異常ではない。
-  - `mode=device role=Communications name=… fallback_reason=…` → プロセス単位を開けず（Windows 10 build 20348 より
-    前など）、通話用の既定先 1 台を録る方式に戻した。`fallback_reason` が開けなかった理由。この方式では会議アプリが
-    既定と別の機器へ出した音は録れない。`fallback_reason` の無い `mode=device` 行は、機器を移ったときの行。
+  - `mode=device role=Communications name=… fallback_reason=…` → #45〜#408 の run で、プロセス単位を開けずに通話用の
+    既定先 1 台を録った。`fallback_reason` の無い行は機器を移ったときの行。
   - この行が無い run は #45 より前の systap で、通話用の既定先だけを録っている。
 - RunLog `remote_audio_missing`（`level=warn`、`source=remote`）→ マイクに直近 `threshold_s`（30）秒以内の音があるのに、
   PC 音声の packet が `silent_for_s` 秒届かなかった（#45）。会議中画面に案内を出した記録で、届かない間ごとに 1 回。
   `mic_active_ago_s` はマイクに最後に音があってからの秒数、`mode` / `name` はその時に録っていた対象。
-  - `mode=device` → 会議アプリのスピーカーが Windows の通話用の既定先（`name`）と違う可能性が高い。案内は Teams の
-    スピーカーを `name` にそろえるよう促す。直ったかは、この後に `remote` の `audio_input_status` が来たかで判断する。
+  - `mode=device` で `follow=sessions` の run（#408 以降）→ 録っている機器（`name`）で何も再生されていなかった。
+    アプリの音がどこにも出ていなければ機器は移らないので、まず `[systap:sessions]` で会議アプリの `session` が
+    `audible=true` だったかを見る。`audible=true` で別の `device` なら、その後の `follow_target` / `switched` /
+    `switch_failed` を見る。案内の文面（Teams のスピーカーを `name` にそろえる）は #45 のままで、この方式では
+    そろえなくても会議アプリの再生先へ移る。
+  - `mode=device` で `role=Communications` の run（#408 より前）→ 会議アプリのスピーカーが Windows の通話用の
+    既定先（`name`）と違う可能性が高い。
   - `mode=process` → 出力先の違いは原因にならない。会議アプリが音を出していない（ミュート・音量 0・通話が無い）か、
     録れないアプリ（systap と同じプロセスツリー）から出ている。
   - `[systap:target]` を出さない systap（macOS や #45 より前）では見張らないので出ない。
-- `audio_capture_diagnostic`（`source=remote`）の `[systap:device] selected role=Communications id=… name=…` は、
-  この収音で最初に開いた再生先（`mode=device` のときだけ出る）。機器を録る方式では Windows の通話用の既定先を録る（#3509。それより前の run は
-  `role=Console` で通常用の既定先を録っていた）。`id_error` / `name_error` は取得失敗で、録音の失敗を意味しない。
+- `audio_capture_diagnostic`（`source=remote`）の `[systap:device] selected follow=sessions reason=audible|console_default id=… name=…`
+  は、この収音で最初に開いた再生先（#408）。`reason=audible` は開始時に音の出ていた再生先、`console_default` は
+  どこにも音が無く通常用の既定先を選んだ。#408 より前は `selected role=Communications`（通話用の既定先、#3509）、
+  さらに前は `role=Console`。文字起こし用の収音（`systap` の STT）は今も `selected role=Console` で通常用の既定先を録る。
+  `id_error` / `name_error` は取得失敗で、録音の失敗を意味しない。
   起動時の `default role=Console|Communications id=…` は Windows の通常用・通話用の既定先。
   `default_query_failed` と `monitor_error` は既定先の監視に失敗したことを示す。
   起動時に ID を取得できず、その後取得できた場合は `default_observed` に現在の ID が載る。
+- `[systap:device] follow_query_failed reason=… [at_unix=…]` → 録る機器を選ぶためのセッションの読み取りに失敗した
+  （#408）。読めなかった再生先は選ばれない。同じ失敗が続く間は繰り返さず、失敗の内容が変わったときに出る。
+  監視の開始時に出た（`at_unix` の無い行）なら、その run は開始時の機器から移らない。
+- `[systap:device] follow_target follow=sessions reason=current_silent|louder old_id=… new_id=… peak=… old_peak=… at_unix=…`
+  → 録る機器を移すと決めた（#408）。`current_silent` は録っている機器に音が無く `new_id` に音があった、`louder` は
+  `new_id` のほうが大きい状態が 3 回続いた。`peak` / `old_peak` はその判断の約 1 秒ぶんの最大値（`none` は音が無かった）。
+  続けて `switched`（移れた）か `switch_failed`（開けなかった）が出る。
 - `default_changed role=… old_id=… new_id=… at_unix=…` は収音中に Windows の既定先が変わった
   記録。`at_unix` は変更を観測した時刻（照会間隔は約1秒）。同じ役割・同じ ID のままなら繰り返し記録しない。
-  `role=Communications` の変更なら、収音先はその機器へ移る（次の `switched`）。`role=Console` だけの変更では移らない。
-- `[systap:device] switched role=Communications old_id=… new_id=… name=… rate=R stream_rate=S changed_at_unix=… opened_at_unix=… missed_secs=…`
-  → 収音先を通話用の新しい既定先へ移した（#3509）。新しい機器を開いてから古い機器を止め、古い機器に溜まっていた
+  #408 以降は既定先が変わっても録る機器は移らない（移るのはアプリの音が移ったとき）。#408 より前の run では
+  `role=Communications` の変更で収音先がその機器へ移った。
+- `[systap:device] switched follow=sessions old_id=… new_id=… name=… rate=R stream_rate=S changed_at_unix=… opened_at_unix=… missed_secs=…`
+  → 収音先を新しい機器へ移した（#3509、#408。#408 より前は `role=Communications` で通話用の新しい既定先へ移った）。
+  新しい機器を開いてから古い機器を止め、古い機器に溜まっていた
   音を読み切ってから閉じる（#3520）。古い機器は約 100 ms ぶん溜められるので、開くのがそれ以内なら古い機器の音は
   失わない。超えた分は古い機器の行（`[systap] dropped` や discontinuity）に出る。`rate` は新しい機器の
   サンプルレートで、`stream_rate`（録り始めのレート）と違えば変換して同じ `remote.wav` に続ける
   （隙間の行の `device_position` / `device_skip_frames` も録り始めのレートで数える）。
-  `missed_secs` は変更を観測してから新しい機器を開くまでの秒数で、その間に新しい機器から出た音は録れていない
-  （実際の変更は観測より最大約1秒前なので、その分長いことがある）。移った直後の隙間は
-  `[systap:idle]`（音が無かった）として無音で埋まり、録音を不完全にしない。
+  `missed_secs` は移ると決めて（`follow_target` の `at_unix`）から新しい機器を開くまでの秒数で、その間に新しい機器から
+  出た音は録れていない。音が出始めてから決めるまでの時間（最大約 1 秒、`louder` なら約 3 秒）は含まない。
+  移った直後の隙間は `[systap:idle]`（音が無かった）として無音で埋まり、録音を不完全にしない。
   `buffer fallback` の行は、移った先の機器が大きい buffer を断ったときに `switched` の後に 1 回だけ出る。
 - `[systap:device] invalidated id=… reason=… at_unix=…`
   → 録っていた機器が無くなった（ヘッドセットを外した等。`AUDCLNT_E_DEVICE_INVALIDATED`、#3520）。音を失ったのではない
-  ので録音を不完全にしない。その場で通話用の既定先を問い直し（約 0.2 秒おき）、別の機器になっていれば `switched`
-  で移る。このときの `changed_at_unix` は機器が無くなった時刻で、`missed_secs` は無くなってから移るまでの秒数。
-- `[systap:device] switch_failed role=Communications current_id=… target_id=… reason=… at_unix=…`
-  → 通話用の新しい既定先を開けず、元の機器を録り続けている。同じ機器への失敗は 1 回だけ記録し、開き直す間隔は
+  ので録音を不完全にしない。その場で（約 0.2 秒おき）移る先を決める。監視が別の機器を選んでいればそこへ、無ければ
+  通常用の既定先へ `switched` で移る（#408。同じ ID の機器が戻った場合も開き直す）。このときの `changed_at_unix` は
+  機器が無くなった時刻で、`missed_secs` は無くなってから移るまでの秒数。
+- `[systap:device] switch_failed follow=sessions current_id=… target_id=… reason=… at_unix=…`
+  → 移る先の機器を開けず、元の機器を録り続けている。同じ機器への失敗は 1 回だけ記録し、開き直す間隔は
   2 秒から失敗のたびに倍になり最大 60 秒（#3520。開く処理は録音の読み取りと同じスレッドで動くため）。
   後に `switched` が出れば移れた。出ないまま終わった run では、その機器から出た音は録れていない。
-- `mode=device` で収音先が移らないまま `remote` の `audio_input_status` が来ない（画面の「入力待ち」）なら、会議アプリが
+- `mode=device` で収音先が移らないまま `remote` の `audio_input_status` が来ない（画面の「入力待ち」）なら、
+  `follow=sessions` の run では、どの再生先にもアプリの音が出ていなかったか（`[systap:sessions]` の `audible`）、
+  セッションを読めなかった（`follow_query_failed`）可能性がある。`role=Communications` の run（#408 より前）では、会議アプリが
   通話用の既定先と別の機器へ出している可能性がある。マイクに音があれば `remote_audio_missing` が残り、画面は「届いていません」に変わる。Teams 側の
   スピーカー設定はログに残らないので、それが無い run では経路と原因は未確定として報告する。
 
@@ -129,11 +156,16 @@ Windows の `remote.wav` は、packet を QPC 時刻で壁時計上に置き、�
   分けた数。`silent_flag` は `AUDCLNT_BUFFERFLAGS_SILENT` 付き、`zero` はフラグなしで全標本が 0、`nonzero` はそれ以外。
 - 切り分けの読み方（`shepherd/audio.md` の `audio_recording_all_silent` から来たときもここを使う）:
   - 会議アプリ（`ms-teams.exe` など）の `session` が `audible=true` で、その `device` が `default` と違う名前（例:
-    ヘッドセット）→ 会議の音はその機器から出ていた。`mode=process` なら PC 音声に入るはずなので、次の項目を見る。
+    ヘッドセット）→ 会議の音はその機器から出ていた。`follow=sessions` なら録る機器はそこへ移る（`follow_target` /
+    `switched`）。`mode=process` なら PC 音声に入るはずなので、次の項目を見る。
     マイクが無音なのは、スピーカーの音をマイクが拾えない状態（ヘッドセットで聞いていた）と読める。
   - 会議アプリの `session` が `audible=true` なのに `packets` が `zero` と `silent_flag` だけ（`nonzero=0`）→ アプリは音を
-    出していたが、プロセス単位のループバックには 0 で届いた。Windows 側の制約やセキュリティ製品による遮断の疑いが
-    あるが、ログだけでは原因を断定しない。事実として書き、別の Issue で扱う。
+    出していたが、ループバックには 0 で届いた。`mode=process`（#45〜#408 の run）なら、通話用
+    （`AudioCategory_Communications`）として再生された音がプロセス単位のループバックで 0 になる Windows の挙動に当たる
+    （#408。Windows 11 で再現。microsoft/Windows-classic-samples#414）。Teams デスクトップの通話の声がこれで録れなかった。
+    `follow=sessions`（#408 以降）は機器単位で録るのでこの挙動の影響を受けない。それでも 0 なら、録っていた機器（`name`）と
+    会議アプリの `device` が同じかを見る。同じなら Windows 側の制約やセキュリティ製品による遮断の疑いがあるが、
+    ログだけでは原因を断定しない。
   - 会議アプリの `session` が無い、または `audible=false` のまま → 会議アプリが音を出していなかった（ミュート・音量 0・
     通話が無い）。`session` の `muted` / `volume` を添える。
   - `default_input` が `muted=true` または `volume=0.000` → マイクのミュート・音量 0。`audio_input_device`
