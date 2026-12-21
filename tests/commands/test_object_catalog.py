@@ -117,3 +117,20 @@ def test_target_keeps_other_kinds_and_publication_failure(project, monkeypatch):
     monkeypatch.setattr(pinned_files, "replace_file", fail)
     patrol(project, success=False)
     assert files.published(project, OWNER) == image
+
+
+def test_desktop_pages(project):
+    def browse(*args):
+        r = CliRunner().invoke(cli, ["doberman", "objects", "--json", *args, "--", str(project)])
+        assert r.exit_code == 0, (r.output, r.exception)
+        return json.loads(r.output)["payload"]
+
+    assert browse()["reason"] == "absent"
+    v = files.refresh_objects(project, "missing", [])
+    assert browse() == {"counts": {}, "items": [], "reason": None, "offset": 0}
+    files.refresh_objects(project, v, [("work", f"3_Work/{i:02}", {"id": new_id("work")}) for i in range(51)])
+    assert browse()["counts"] == {"work": 51}
+    assert len(browse("--target", "work")["items"]) == 50
+    assert browse("--target", "work", "--page", "1")["items"][0]["path"] == "3_Work/50"
+    (project / files.ROOT / OWNER / files.DB_NAME).write_bytes(b"broken")
+    assert browse()["reason"]

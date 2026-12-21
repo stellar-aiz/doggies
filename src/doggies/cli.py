@@ -2057,6 +2057,19 @@ def doberman_groom(dir: str, only: tuple[str, ...], only_stdin: bool, json_outpu
     raise SystemExit(run_groom(dir, only=only, only_stdin=only_stdin, json_output=json_output, progress=progress))
 
 
+@doberman.command("objects", cls=WireErrorCommand, hidden=True)
+@click.argument("dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--target", type=click.Choice(["minutes", "work", "routine", "data"]))
+@click.option("--page", type=click.IntRange(min=0, max=2147483647), default=0)
+@click.option("--json", "json_output", is_flag=True, required=True)
+def doberman_objects(dir: str, target: str | None, page: int, json_output: bool) -> None:
+    """整備パネル用に全件目録の件数または一部を返す。"""
+    from doggies.commands.doberman.minutes_ledger import _emit, _project
+    from doggies.commands.doberman.object_catalog import browse
+
+    _emit("object_listed", browse(_project(dir, json_output), target, page), json_output=json_output)
+
+
 @doberman.command("maintenance-init", cls=WireErrorCommand)
 @click.argument("dir", type=click.Path(exists=True, file_okay=False))
 @click.option(

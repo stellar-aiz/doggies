@@ -66,7 +66,7 @@ export const AGENTS: AgentDescriptor[] = [
     // 「ルーチン業務の実行」は files 型で 3_Work/Routine/*/SKILL.md を
     // 実走査して一覧し、選択 → インプット収集（#1139）→ /run-routine 実行まで通しで動く
     // （#1160 = #1132 J7・#3381。backend は run-routine スキル）。実行の結果は完了報告の末尾のパスから開く。
-    // データの一覧（.doggies/index/data/ALL_INDEX.md）を作る・見る入口は Doberman のパネルの「整備」にある（#3250・#3501）。
+    // 全件目録を作る・見る入口は Doberman のパネルの「整備」にある（#3250・#3501）。
     suggestions: [
       { title: "ルーチン業務の実行", hint: "定型作業をまとめて片付けたいとき", prompt: "ルーチン業務を実行して", icon: Repeat2,
         block: { type: "files-launcher", title: "ルーチン業務の実行", prompt: "/run-routine", source: { kind: "routine" }, localizeCopy: true }, silent: true },
