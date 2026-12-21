@@ -85,6 +85,7 @@ from doggies.commands.doberman import (
     event_handlers,
     minutes_bury,
     minutes_tags,
+    object_catalog,
     patrol_sources,
     routine_tags,
     tagging,
@@ -391,6 +392,9 @@ def run_patrol(
             hydrate_globs=HYDRATE[target],
         )
         if rc is not None:
+            if rc == 0:
+                with RunLog(cwd=project, dog="doberman", run_kind="index") as log:
+                    return int(not object_catalog.refresh(project, log, (target,)))
             return rc
     with RunLog(cwd=project, dog="doberman", run_kind=verb) as log:
         # 何の実行かを最初に残す。途中で止められても doctor で読める（#3257）。
@@ -424,8 +428,8 @@ def run_patrol(
         finally:
             if gate_token is not None:
                 tagging.CALL_GATE.reset(gate_token)
+        failed = _failed(result) or not object_catalog.refresh(project, log, (target,))
     result = _only(result, steps)
-    failed = _failed(result)
     if json_output:
         level = "error" if failed else "info"
         envelope = event_handlers.envelope(f"{verb}_completed", {"target": target, **result}, level=level)
@@ -507,6 +511,8 @@ def run_index(dir: str, *, json_output: bool = False) -> int:
             for name, (path, _) in INDEXES.items()
         ]
         failed = [item["target"] for item in indexes if item["failed"]]
+        if not failed and not object_catalog.refresh(project, log):
+            failed.append("objects")
         level = "error" if failed else "info"
         log.event_sync(
             "patrol_index_completed",

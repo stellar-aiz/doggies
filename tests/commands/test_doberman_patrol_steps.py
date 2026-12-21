@@ -448,7 +448,9 @@ def test_ac4_the_step_option_starts_a_confined_child_with_the_same_option(tmp_pa
         ["doberman", "patrol", confinement.PROJECT_PLACEHOLDER, "--tag"]
         + ["--target", "minutes", "--limit", "5", "--backend", "codex", "--json"]
     ]
-    assert _files(project) == before
+    from tests.commands.test_doberman_tag_bury import _only_catalog_added
+
+    _only_catalog_added(project, before)
 
 
 def test_ac4_the_child_started_by_the_option_runs_the_tag_step(tmp_path, monkeypatch):

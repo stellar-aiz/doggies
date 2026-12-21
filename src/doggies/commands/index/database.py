@@ -384,10 +384,50 @@ def _claim_writer(db: sql.Connection, device: str) -> None:
     db.execute("INSERT INTO _writer VALUES (?)", (device,))
 
 
-def _replace_objects(db: sql.Connection, objects: Iterator[tuple[str, str, str, str]]) -> None:
-    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='_objects'").fetchone():
+def object_state(image: bytes | None, owner: str) -> tuple[str, bool]:
+    """未作成・用途別表だけの旧版・整備済み（0件を含む）を区別する。"""
+    if image is None:
+        return "missing", False
+    with _connection(image, owner, check=False) as (db, version, _):
+        return version, _has_objects(db)
+
+
+def _has_objects(db: sql.Connection) -> bool:
+    return bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='_objects'").fetchone())
+
+
+def object_places(image: bytes, owner: str, ids: set[str]) -> dict[str, str] | None:
+    """実際に重複した ID だけを主キーで照合する。旧版は履歴なし。"""
+    with _connection(image, owner, check=True) as (db, _, _schema):
+        if not _has_objects(db):
+            return None
+        return {
+            key: row[0] for key in ids if (row := db.execute("SELECT path FROM _objects WHERE id=?", (key,)).fetchone())
+        }
+
+
+def _matches_objects(db: sql.Connection, kinds: tuple[str, ...], rows: list[tuple[str, str, str, str]]) -> bool:
+    if not _has_objects(db):
+        return False
+    expected = {row[0]: row for row in rows}
+    if len(expected) != len(rows):
+        return False  # 重複は主キー制約で拒否する
+    statement = "SELECT * FROM _objects"
+    if kinds:
+        statement += " WHERE type IN (" + ",".join("?" for _ in kinds) + ")"
+    for row in db.execute(statement, kinds):
+        if expected.pop(row[0], None) != row:
+            return False
+    return not expected
+
+
+def _replace_objects(db: sql.Connection, objects: list[tuple[str, str, str, str]], kinds: tuple[str, ...]) -> None:
+    if not _has_objects(db):
         db.execute(_OBJECTS)
-    db.execute("DELETE FROM _objects")
+    if kinds:
+        db.executemany("DELETE FROM _objects WHERE type=?", ((kind,) for kind in kinds))
+    else:
+        db.execute("DELETE FROM _objects")
     db.executemany("INSERT INTO _objects VALUES (?,?,?,?)", objects)
 
 
@@ -433,14 +473,31 @@ def _ensure_writer(db: sql.Connection, before: bytes | None, device: str) -> Non
 
 
 def prepare_objects(
-    before: bytes | None, owner: str, expected: str, device: str, objects: Iterator[tuple[str, str, str, str]]
+    before: bytes | None,
+    owner: str,
+    expected: str,
+    device: str,
+    objects: Iterator[tuple[str, str, str, str]],
+    kinds: tuple[str, ...],
 ) -> tuple[bytes, str]:
+    class Unchanged(Exception):
+        """新版の採番・再公開が不要。"""
+
     def replace(db: sql.Connection, schema: dict[str, str], now: str) -> str | None:
         _ensure_writer(db, before, device)
-        _replace_objects(db, objects)
+        rows = list(objects)
+        if kinds and (not _has_objects(db) or any(row[1] not in kinds for row in rows)):
+            raise Refused("invalid_object")
+        if _matches_objects(db, kinds, rows):
+            raise Unchanged
+        _replace_objects(db, rows, kinds)
         return _previous_maintenance(db)
 
-    return prepare_update(before, owner, expected, replace)
+    try:
+        return prepare_update(before, owner, expected, replace)
+    except Unchanged:
+        assert before is not None
+        return before, expected
 
 
 def prepare_sql(

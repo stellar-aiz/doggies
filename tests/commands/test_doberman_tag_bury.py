@@ -367,6 +367,16 @@ def _host(monkeypatch) -> list[list[str]]:
     return calls
 
 
+def _only_catalog_added(project, before):
+    from doggies.commands.index import files, database
+
+    owner = files.owner_name()
+    after = _files(project)
+    image = after.pop((files.ROOT / owner / files.DB_NAME).as_posix())
+    assert after == before
+    assert database.object_state(image, owner)[1]
+
+
 def test_tag_on_host_neither_moves_nor_hands_off(tmp_path, monkeypatch):
     project = _build(tmp_path)
     before = _files(project)
@@ -375,8 +385,8 @@ def test_tag_on_host_neither_moves_nor_hands_off(tmp_path, monkeypatch):
     assert code == 0 and len(calls) == 1
     # 子は新入口 patrol --tag で起こす（旧動詞から始めても同じ、Issue #334）。
     assert calls[0][:2] == ["doberman", "patrol"] and calls[0][3] == "--tag" and "--bury-run" not in calls[0]
-    assert _files(project) == before  # host は何も動かさず、受け渡しのファイルも作らない
-    assert not (project / _HANDOFF).exists() and not (project / ".doggies/logs").exists()
+    _only_catalog_added(project, before)
+    assert not (project / _HANDOFF).exists() and len(_runs(project, "index")) == 1
 
 
 def test_tag_child_run_kind_is_tag(tmp_path, monkeypatch):
@@ -405,7 +415,8 @@ def test_bury_by_layout_on_host_reexecs_bury_without_moving(tmp_path, monkeypatc
     code, _ = _run(project, "bury", "minutes", monkeypatch, _Fake())
     assert code == 0 and len(calls) == 1
     assert calls[0][:2] == ["doberman", "patrol"] and calls[0][3] == "--bury" and "--bury-run" not in calls[0]
-    assert _files(project) == before and not (project / _HANDOFF).exists()
+    _only_catalog_added(project, before)
+    assert not (project / _HANDOFF).exists()
 
 
 def test_bury_child_run_kind_is_bury(tmp_path, monkeypatch):

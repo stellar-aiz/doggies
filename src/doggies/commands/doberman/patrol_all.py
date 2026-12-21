@@ -35,6 +35,7 @@ from doggies.commands.doberman import (
     context_reflect,
     event_handlers,
     index_refresh,
+    object_catalog,
     patrol,
     patrol_sources,
     records,
@@ -804,6 +805,9 @@ def _run(
         if last["targets"][target]["state"] == "halted" and last["reason"] != FAILURES_LEFT:
             break
     finished = all(entry["state"] in SETTLED for entry in last["targets"].values())
+    if finished and not object_catalog.refresh(project, log, tuple(targets)):
+        finished = False
+        last["reason"] = "object_catalog_failed"
     last |= {"outcome": "done" if finished else "unfinished", "finished_at": _stamp(_now())}
     if finished:
         last["reason"] = None

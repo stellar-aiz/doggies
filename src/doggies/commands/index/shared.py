@@ -21,7 +21,7 @@ class Incomplete(Refused):
         self.databases = databases
 
 
-def _reason(exc: Exception) -> str:
+def failure_reason(exc: Exception) -> str:
     if isinstance(exc, Refused):
         return str(exc)
     if isinstance(exc, (SessionLockError, JournalError)):
@@ -35,7 +35,7 @@ def _reason(exc: Exception) -> str:
     return "invalid_database"
 
 
-_ERRORS = (Refused, OSError, SessionLockError, JournalError, sqlite3.Error, ValueError, TypeError, RecursionError)
+READ_ERRORS = (Refused, OSError, SessionLockError, JournalError, sqlite3.Error, ValueError, TypeError, RecursionError)
 
 
 def listing(project: Path, owner: str) -> dict:
@@ -44,8 +44,8 @@ def listing(project: Path, owner: str) -> dict:
         try:
             image = files.published(project, name)
             available.append(database.read(image, name, "check"))
-        except _ERRORS as exc:
-            unavailable.append({"owner": name, "reason": _reason(exc)})
+        except READ_ERRORS as exc:
+            unavailable.append({"owner": name, "reason": failure_reason(exc)})
     if not available and unavailable and unavailable[0]["owner"] == owner:
         raise Refused(unavailable[0]["reason"])
     return {"owner": owner, "databases": available, "unavailable": unavailable}
@@ -106,12 +106,29 @@ def query(
                 project, database.tracking(image, name), remote=name != owner, observation=observation
             )
             images[alias] = image
-        except _ERRORS as exc:
-            entry["reason"] = _reason(exc)
+        except READ_ERRORS as exc:
+            entry["reason"] = failure_reason(exc)
     if any("reason" in item for item in databases):
         raise Incomplete("incomplete", databases)
     try:
         result = database.cross_query(images, owner, request)
-    except _ERRORS as exc:
-        raise Incomplete(_reason(exc), databases) from exc
+    except READ_ERRORS as exc:
+        raise Incomplete(failure_reason(exc), databases) from exc
     return {"databases": databases, **result}
+
+
+def object_history(project: Path, ids: set[str]) -> tuple[bool, dict[str, list[str]]]:
+    """本人の移行状況と各公開版に残る場所を返す。確認できない版を無視しない。"""
+    places: dict[str, list[str]] = {}
+    me = files.owner_name()
+    migrated = False
+    for owner in files.owners(project):
+        image = files.published(project, owner)
+        if image is None:
+            raise Refused("missing")
+        previous = database.object_places(image, owner, ids)
+        if previous is not None:
+            migrated |= owner == me
+            for key, path in previous.items():
+                places.setdefault(key, []).append(path)
+    return migrated, places

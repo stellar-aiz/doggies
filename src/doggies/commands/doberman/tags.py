@@ -36,6 +36,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from doggies.commands import pinned_files
+from doggies.commands.index import shared
 from doggies.commands.doberman import excerpt, records, tagging
 from doggies.commands.session_lock import pinned_directory, SessionLockError
 from doggies.commands.doberman.tagging import Failed
@@ -413,7 +414,7 @@ def index_path(kind: Kind) -> str:
     return kind.index_path
 
 
-def previous_places(project: Path, kind: Kind) -> dict[str, list[str]]:
+def _legacy_places(project: Path, kind: Kind) -> dict[str, list[str]]:
     """書き換える前の目次の ID → 場所（目次に書いた形）。目次が無い・読めない・生成の印が無ければ空。"""
     try:
         with pinned_directory(project, Path(kind.index_reldir)) as (directory, dir_fd):
@@ -421,6 +422,35 @@ def previous_places(project: Path, kind: Kind) -> dict[str, list[str]]:
     except (OSError, SessionLockError, records.JournalError):
         return {}
     return index_page.previous_places((data or b"").decode("utf-8", "replace"), object_types(), kind.kind)
+
+
+def previous_places(project: Path, kind: Kind, rows: list[Row], log: RunLog) -> dict[str, list[str]]:
+    """重複があるときだけ全員の前版を照合する。履歴が割れたらどちらも元と決めない。"""
+    ids = {key for key, count in Counter(row.id for row in rows).items() if count > 1}
+    if not ids:
+        return {}
+    try:
+        migrated, places = shared.object_history(project, ids)
+        if not migrated:
+            for key, paths in _legacy_places(project, kind).items():
+                if key in ids:
+                    places.setdefault(key, []).extend(paths)
+    except shared.READ_ERRORS as exc:
+        log.event_sync(
+            "object_history", stage="patrol", level="warning", reason=shared.failure_reason(exc), count=len(ids)
+        )
+        return {}
+    for key in ids:
+        count = len(set(places.get(key, ())))
+        if count != 1:
+            log.event_sync(
+                "object_history",
+                stage="patrol",
+                level="warning",
+                reason="conflict" if count else "no_history",
+                count=count,
+            )
+    return places
 
 
 def rows_of(found: Found) -> list[Row]:
@@ -476,7 +506,8 @@ def reissue_ids(project: Path, kind: Kind, found: Found, log: RunLog) -> tuple[l
     （``previous_places``）と照らして
     決める（``index_page.duplicates``）。決められない重複は書き換えず、目次の段が ``{kind}_tag_id_duplicate`` で残す。
     """
-    to_reissue, _ = index_page.duplicates(rows_of(found), previous_places(project, kind))
+    rows = rows_of(found)
+    to_reissue, _ = index_page.duplicates(rows, previous_places(project, kind, rows, log))
     by_place = {unit.location: unit for unit in found.units}
     reissued: list[dict] = []
     failed: list[dict] = []
@@ -496,7 +527,7 @@ def settle_ids(
     ``known`` はほかの型の目次に載る ID（作業の使ったルーチンを照らすルーチンの ID）。自分の型の ID は行から足す。
     """
     rows = rows_of(found)
-    _, undecided = index_page.duplicates(rows, previous_places(project, kind))
+    _, undecided = index_page.duplicates(rows, previous_places(project, kind, rows, log))
     for object_id, places in undecided:
         log.event_sync(
             f"{kind.prefix}_tag_id_duplicate",
