@@ -49,6 +49,7 @@ from doggies.commands.conversation_host import ConversationHost, Turn, stdin_com
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands.tool.plugin_tool import host_relay
 from doggies.commands.husky import journal as state
+from doggies.commands.pinned_files import JournalError
 from doggies.commands.husky import stages
 
 from doggies.commands.husky.event_handlers import codex_auth_method, envelope, stream_started_envelope, write_jsonl_line
@@ -729,7 +730,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     )
                     if record.get("backend") is not None and record["backend"] != backend_name:
                         raise ValueError("chat_backend_mismatch")
-                except (ValueError, OSError, state.JournalError) as exc:
+                except (ValueError, OSError, JournalError) as exc:
                     runlog.event_sync(
                         "error",
                         stage=STAGE,
