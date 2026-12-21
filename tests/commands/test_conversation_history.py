@@ -30,6 +30,7 @@ from doggies.commands.husky import journal as husky_journal
 from doggies.commands.session_lock import acquire_session_lock
 from tests.commands.doberman_helpers import _install_fakes
 from doggies.services.llm.backend import ResumeStateMissing
+from doggies.services.runlog import RunLog
 from tests.commands.test_doberman_chat import Backend, commands, prompt, sk
 from tests.commands.test_husky_chat import _commands, harness, title_model  # noqa: F401 — pytest fixtures
 from tests.commands.conversation_folder_fixtures import save_turn
@@ -786,6 +787,29 @@ def test_husky_fork_refuses_a_missing_source(harness, monkeypatch, capsys):  # n
     assert script.opened == 0
 
 
+@pytest.mark.parametrize("dog", ["husky", "doberman"])
+def test_fork_refuses_a_source_with_only_failed_turns(dog, tmp_path, monkeypatch):
+    """Issue #412: 確定した発言が無い会話からは、一覧に出ない会話を作らずに止める。元の会話は変えない。"""
+    project = tmp_path / "project"
+    project.mkdir()
+    source = f"sk1-{'a' * 32}"
+    key = f"sk1-{'b' * 32}"
+    record = {"title": None, "backend": "claude", "session_id": "s", "client_id": None}
+    history.write_record(project, dog, source, record)
+    row = {"run_id": f"tk1-{'c' * 32}", "at": "2026-01-01T00:00:00+09:00", "outcome": "failed", "prompt": "p"}
+    row["reply"] = ""
+    history.append_turn(project, dog, source, row)
+    before = sorted(p.name for p in (project / history.history_reldir(dog)).iterdir())
+    with RunLog(cwd=project, dog=dog, run_kind="fork-chat") as log:
+        with pytest.raises(click.ClickException, match="引き継げる発言が無い"):
+            history.fork(log, project, dog=dog, key=key, source=source, backend="claude", client=CLIENT)
+    assert history.read_record(project, dog, key) is None
+    assert sorted(p.name for p in (project / history.history_reldir(dog)).iterdir()) == before
+    events = [json.loads(line) for line in (_fork_run(project, dog) / "events.jsonl").read_text().splitlines()]
+    refused = next(e["payload"] for e in events if e["event"] == "chat_fork_refused")
+    assert (refused["reason"], refused["discarded"]) == (history.FORK_SOURCE_EMPTY, 0)
+
+
 def test_husky_fork_refuses_an_existing_target_the_source_itself_or_a_busy_source(harness, monkeypatch, capsys):  # noqa: F811
     """分岐先は新しい会話だけ。元の会話が使用中（実行中・削除中）なら、部分的なコピーを避けて止める。"""
     project, _, _ = harness
@@ -952,6 +976,8 @@ def test_fork_chat_tells_the_provider_to_open_with(harness, tmp_path, monkeypatc
     history.write_record(
         dproject, "doberman", c, {"title": None, "backend": "claude", "session_id": None, "client_id": None}
     )
+    turn = {"run_id": f"tk1-{'d' * 32}", "at": "2026-01-01T00:00:00+09:00", "outcome": "completed", "prompt": "p"}
+    history.append_turn(dproject, "doberman", c, turn | {"reply": "r"})
     conversations.run_fork(str(dproject), c, d, backend_name="codex", json_output=False)
     assert f"doggies doberman chat --chat-key {d} --backend codex" in capsys.readouterr().out
     record = history.read_record(dproject, "doberman", d)

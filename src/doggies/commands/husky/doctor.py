@@ -268,7 +268,8 @@ _CHAT_EVENTS = {
     # 会話 ``source_key`` から分岐し、確定した発言をコピーした（``fork-chat``）。
     # 開くと history_rebuild（no_session）。
     "chat_forked": ("chat_key", "source_key"),
-    # 分岐しなかった。``reason``: fork_source_missing（元が無い・読めない）/ history_unreadable /
+    # 分岐しなかった。``reason``: fork_source_missing（元が無い・読めない）/ fork_source_empty（確定した発言が無い）/
+    # history_unreadable /
     # fork_write_failed。書きかけの履歴は消し、新しい会話の記録は作っていない。
     "chat_fork_refused": ("chat_key", "source_key", "reason", "kind"),
     # 分岐した直後の会話（記録にセッションが無く発言がある）で、最初の依頼に履歴を添える（Issue #371・#387）。

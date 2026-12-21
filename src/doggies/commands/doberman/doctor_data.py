@@ -352,7 +352,8 @@ VOCABULARY["chat_origin"] = (
     False,
 )
 # 会話 source_key から分岐し、確定した発言をコピーした（fork-chat）。開くと history_rebuild（no_session）。
-# 分岐しなかったら chat_fork_refused（reason は fork_source_missing / history_unreadable / fork_write_failed。
+# 分岐しなかったら chat_fork_refused（reason は fork_source_missing / fork_source_empty（確定した発言が無い）/
+# history_unreadable / fork_write_failed。
 # 書きかけの履歴は消し、新しい会話の記録は作っていない。discarded は消した履歴のファイル数）。
 VOCABULARY["chat_forked"] = (("chat_key", "source_key"), ("turn_count",), (), False)
 VOCABULARY["chat_fork_refused"] = (("chat_key", "source_key", "reason", "kind"), ("discarded",), (), True)

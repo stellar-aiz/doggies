@@ -78,6 +78,7 @@ HISTORY_TOO_LONG = "history_too_long"
 HISTORY_TAIL_INCOMPLETE = "history_tail_incomplete"
 # 分岐しなかった理由（``chat_fork_refused``）。
 FORK_SOURCE_MISSING = "fork_source_missing"  # 分岐元の記録が無い・読めない
+FORK_SOURCE_EMPTY = "fork_source_empty"  # 分岐元に確定した発言が無い（失敗したターンだけ・発言が無い）
 FORK_WRITE_FAILED = "fork_write_failed"  # 新しい会話のターンか記録を書けなかった
 
 # 元のまま続けられない理由（``chat_origin`` の ``fork_reason``）。
@@ -109,6 +110,9 @@ _MESSAGES = {
         "この会話の履歴の末尾が途中で切れているため、続きを保存できません。この会話から新しく始めてください。"
     ),
     FORK_SOURCE_MISSING: "分岐元の会話が見つからない・読めないため、新しい会話を作りませんでした。",
+    FORK_SOURCE_EMPTY: (
+        "分岐元の会話に引き継げる発言が無いため、新しい会話を作りませんでした。新しい会話から始めてください。"
+    ),
     FORK_WRITE_FAILED: "新しい会話を作れませんでした。元の会話は変わっていません。",
 }
 
@@ -454,7 +458,8 @@ def fork(log: RunLog, project: Path, *, dog: str, key: str, source: str, backend
     削除と同じく会話を開く経路の外の操作で、両犬の ``fork-chat`` が呼ぶ。``key`` の鍵を持って記録も履歴も無いことを
     確かめ、コピーの間は ``source`` の鍵も持つ（削除・その会話の実行と重ねない）。コピーするのは完了と停止の
     ターンの共通の項目だけで、新しい鍵・元の時刻と並びで書く（失敗したターン・犬の項目・Provider のセッションは
-    持ち込まない）。新しい記録は題名を元から引き継ぎ、Provider は ``backend``、作成元はこの端末（``client``）にする。
+    持ち込まない）。確定した発言が無ければ作らない（一覧に出ない会話を残さない）。新しい記録は題名を元から
+    引き継ぎ、Provider は ``backend``、作成元はこの端末（``client``）にする。
     元の会話は読むだけで変えない。読めない・書けないときは、書いた履歴を消して記録を作らずに止める
     （欠けた履歴の会話を残さない）。
     """
@@ -479,6 +484,8 @@ def fork(log: RunLog, project: Path, *, dog: str, key: str, source: str, backend
                 if not record:
                     raise HistoryError(FORK_SOURCE_MISSING)
                 turns = _settled(read_turns(project, dog, source)[0])
+                if not turns:  # 発言の無い会話は一覧に出ないので、作らずに止める（Issue #412）
+                    raise HistoryError(FORK_SOURCE_EMPTY)
                 data = b"".join(
                     _encode_line(
                         {
