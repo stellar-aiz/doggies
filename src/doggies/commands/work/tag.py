@@ -17,6 +17,7 @@ import stat
 from datetime import datetime
 from pathlib import Path
 
+from doggies.commands import pinned_files
 from doggies.assets import SKILL_LEAF_RE
 from doggies.commands.doberman import records
 from doggies.commands.session_lock import SessionLockError, pinned_directory
@@ -61,7 +62,7 @@ def routine_id(project: Path, name: str, *, issue: bool) -> tuple[str | None, st
         with pinned_directory(project, ROUTINE_DIR / name) as (directory, dir_fd):
             if not _has_definition(dir_fd):
                 return None, "missing"
-            data = records.read_optional(directory, dir_fd, TAG_NAME)
+            data = pinned_files.read_optional(directory, dir_fd, TAG_NAME)
             tag = read(data, "routine")
             if tag.state == "rejected":
                 return None, tag.problems[0].reason

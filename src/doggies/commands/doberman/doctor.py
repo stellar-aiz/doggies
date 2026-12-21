@@ -164,6 +164,7 @@ from pathlib import Path
 
 from rich.console import Console
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman.context_proposals import PROPOSAL_DIAGNOSTICS
 from doggies.commands.doberman.patrol import INDEX_DIAGNOSTICS
 from doggies.commands.doberman.patrol_all import CHECK_DIAGNOSTICS
@@ -1084,7 +1085,7 @@ def _chat_liveness(project: Path, run: Path, entries: list[dict]) -> dict:
     if not key:
         return {"result": "unconfirmed", "evidence": "chat_identity_unavailable"}
     try:
-        record = records.read_document(project, records.SESSIONS_RELDIR, f"{key}.json")
+        record = pinned_files.read_document(project, records.SESSIONS_RELDIR, f"{key}.json")
         if record and record.get("run_id") != run.name:
             return {"result": "interrupted", "evidence": "newer_chat_run"}
         with acquire_chat_lock(project, key):

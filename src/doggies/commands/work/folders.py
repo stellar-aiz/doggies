@@ -13,7 +13,7 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from doggies.commands.doberman import records
+from doggies.commands import pinned_files
 from doggies.commands.session_lock import pinned_directory
 from doggies.commands.work.tag import TAG_NAME
 from doggies.paths import WORK_DIR, WORK_VERSION, is_link_stat, is_reparse_point, warn_link_check_failed
@@ -124,4 +124,4 @@ def is_work_folder(folder: Path) -> bool:
 def read_tag(project: Path, place: str) -> bytes | None:
     """``TAG.md`` をリンクを辿らずに読む。無ければ ``None``。"""
     with pinned_directory(project, WORK_DIR / place) as (directory, dir_fd):
-        return records.read_optional(directory, dir_fd, TAG_NAME)
+        return pinned_files.read_optional(directory, dir_fd, TAG_NAME)

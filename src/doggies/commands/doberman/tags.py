@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import excerpt, records, tagging
 from doggies.commands.doberman.chat_lock import SessionLockError, pinned_directory
 from doggies.commands.doberman.tagging import Failed
@@ -242,7 +243,7 @@ def log_found(kind: Kind, found: Found, log: RunLog) -> None:
 
 def _write(project: Path, kind: Kind, unit: Unit, new: bytes) -> str | None:
     """読んだときのままなら置き換える。書けば ``None``、書かなければ ``unchanged``・``tag_changed``。"""
-    check = kind.check_name or records._filename
+    check = kind.check_name or pinned_files.check_name
     with pinned_directory(project, Path(unit.reldir)) as (directory, dir_fd):
         return records.replace_if_unchanged(directory, dir_fd, unit.name, unit.data, new, check=check)
 
@@ -416,7 +417,7 @@ def previous_places(project: Path, kind: Kind) -> dict[str, list[str]]:
     """書き換える前の目次の ID → 場所（目次に書いた形）。目次が無い・読めない・生成の印が無ければ空。"""
     try:
         with pinned_directory(project, Path(kind.index_reldir)) as (directory, dir_fd):
-            data = records.read_optional(directory, dir_fd, index_page.NAME)
+            data = pinned_files.read_optional(directory, dir_fd, index_page.NAME)
     except (OSError, SessionLockError, records.JournalError):
         return {}
     return index_page.previous_places((data or b"").decode("utf-8", "replace"), object_types(), kind.kind)

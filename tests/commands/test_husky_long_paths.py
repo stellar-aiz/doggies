@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from doggies.commands import pinned_files
 from doggies import paths
 from doggies.commands.husky import journal
 from doggies.commands.husky import chat as chat_module
@@ -118,13 +119,13 @@ def test_old_temporary_files_do_not_break_the_list(tmp_path):
 )
 def test_names_pointing_elsewhere_are_refused_before_opening(tmp_path, name):
     with pytest.raises(journal.JournalError, match="invalid_filename"):
-        journal.publish_document(tmp_path, journal.SESSIONS_RELDIR, name, {"x": 1})
+        pinned_files.publish_document(tmp_path, journal.SESSIONS_RELDIR, name, {"x": 1})
 
 
 @pytest.mark.parametrize("relative", [Path(".."), Path("..") / "outside", Path(".doggies") / ".." / ".."])
 def test_relative_folders_pointing_elsewhere_are_refused(tmp_path, relative):
     with pytest.raises(SessionLockError, match="invalid_relative_root"):
-        journal.publish_document(tmp_path, relative, "sk1-x.json", {"x": 1})
+        pinned_files.publish_document(tmp_path, relative, "sk1-x.json", {"x": 1})
 
 
 @windows
@@ -137,7 +138,7 @@ def test_junction_in_a_deep_record_folder_is_refused(tmp_path, folder):
     make_dir_link(project / folder, outside)
 
     with pytest.raises(SessionLockError, match="reparse_entry"):
-        journal.publish_document(project, folder, f"{journal.new_chat_key()}.json", {"x": 1})
+        pinned_files.publish_document(project, folder, f"{journal.new_chat_key()}.json", {"x": 1})
     assert list(outside.iterdir()) == []
 
 
@@ -225,13 +226,14 @@ def test_extended_spelling_is_used_only_where_files_are_opened():
     # 消すときだけ使う（プラン・RunLog にはフォルダの名前だけを残し、識別子の拡張長の形は綴りを自分で組む）。
     # 自動整備の入力の印と作業の一覧（#3667）: patrol_sources と work_sources はフォルダの列挙・stat にだけ使う。
     # 印のキー・RunLog・一覧には起点からの相対パスを出す（拡張長の接頭辞を出さない）。
+    # 記録の読み書き（Issue #388）: pinned_files はファイルを開く・置き換える・一時ファイルを消すときだけ使う。
     assert users == [
         "commands/conversation_folders.py",
         "commands/doberman/groom.py",
         "commands/doberman/patrol_sources.py",
         "commands/doberman/work_sources.py",
         "commands/husky/chat_delete.py",
-        "commands/husky/journal.py",
+        "commands/pinned_files.py",
         "paths.py",
     ]
 

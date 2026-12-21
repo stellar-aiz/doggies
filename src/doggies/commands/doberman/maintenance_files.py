@@ -14,6 +14,7 @@ from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import maintenance, records
 from doggies.commands.doberman.chat_lock import SessionBusy, SessionLockError, acquire_context_lock, pinned_directory
 from doggies.commands.project_maintenance import config_dir
@@ -170,7 +171,7 @@ def write_rule(project: Path, target: str, expected: str, data: bytes) -> tuple[
         # 本文の生成・検証中に外部のエディタが保存した可能性も確認する。
         _snapshot(project, target, expected=expected)
         try:
-            records.replace_file(directory, fd, rel.name, data, check=maintenance.check_filename)
+            pinned_files.replace_file(directory, fd, rel.name, data, check=maintenance.check_filename)
         except OSError as exc:
             raise Refused(Rejection("io_error"), path) from exc
     return path, version, True

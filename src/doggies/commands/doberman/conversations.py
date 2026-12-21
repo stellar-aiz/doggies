@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import click
 
+from doggies.commands import pinned_files
 from doggies.commands import conversation_history
 from doggies.commands.doberman import context_proposals, event_handlers, journal, records
 from doggies.commands.doberman.chat_lock import acquire_chat_lock, pinned_directory, validate_chat_key
@@ -25,12 +26,9 @@ from doggies.services.runlog import RunLog
 def _unlink(project: Path, relative: Path, name: str, **check) -> None:
     try:
         with pinned_directory(project, relative) as (directory, fd):
-            opened = records._open_file(directory, fd, name, os.O_RDONLY, **check)
+            opened = pinned_files.open_file(directory, fd, name, os.O_RDONLY, **check)
             os.close(opened)
-            if os.name == "nt":
-                os.unlink(directory / name)
-            else:
-                os.unlink(name, dir_fd=fd)
+            pinned_files.unlink(directory, fd, name)
     except FileNotFoundError:
         pass
 

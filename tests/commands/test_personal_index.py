@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.commands import pinned_files
 from doggies.cli import cli
 from doggies.commands.index import database, files
 from doggies.commands.session_lock import acquire_index_lock
@@ -551,11 +552,10 @@ def test_302_recheck_integrity_and_snapshot(project, peers, monkeypatch):
 
 def test_302_remote_attribute_uncertainty(project, peers):
     from doggies.commands.index import freshness
-    from doggies.commands.doberman import records
 
     stat = Path(SOURCE).stat()
     for size, status in [(stat.st_size, "unknown"), (stat.st_size + 1, "stale")]:
-        records.publish_document(
+        pinned_files.publish_document(
             Path.cwd(),
             freshness.DIRECTORY,
             freshness.OBSERVATION,

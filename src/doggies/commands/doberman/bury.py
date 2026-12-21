@@ -100,6 +100,7 @@ from pathlib import Path
 
 from rich.console import Console
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import minutes_bury, records, stages, tagging
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files, minutes_exclusion
 from doggies.commands.doberman.chat_lock import SessionLockError
@@ -188,7 +189,7 @@ def read_store(project: Path, target: str, maintenance: Maintenance, log: RunLog
             log.event_sync(event, stage=_STAGE, level="warning", target=target, **fields)
 
     try:
-        document = records.read_document(project, STORE_RELDIR, f"{target}.json")
+        document = pinned_files.read_document(project, STORE_RELDIR, f"{target}.json")
     except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
         note("bury_store_unreadable", reason=type(exc).__name__)
         return {}
@@ -216,7 +217,7 @@ def read_store(project: Path, target: str, maintenance: Maintenance, log: RunLog
 def _write_store(project: Path, target: str, maintenance: Maintenance, items: dict[str, str], log: RunLog) -> None:
     document = {"format": STORE_FORMAT, "maintenance_sha256": maintenance.sha256, "items": items}
     try:
-        records.publish_document(project, STORE_RELDIR, f"{target}.json", document)
+        pinned_files.publish_document(project, STORE_RELDIR, f"{target}.json", document)
     except (OSError, SessionLockError, records.JournalError) as exc:
         # 書けなくても、この実行の判断で移すのは正しい。次の実行は判断し直す。
         log.event_sync(

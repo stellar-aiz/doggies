@@ -16,6 +16,7 @@ from pathlib import Path
 
 import click
 
+from doggies.commands import pinned_files
 from doggies.commands import conversation_history
 from doggies.commands.husky import journal as files
 from doggies.commands.husky.event_handlers import envelope, write_jsonl_line
@@ -34,11 +35,7 @@ from doggies.services.runlog import RunLog
 def _unlink(project: Path, relative: Path, name: str) -> None:
     try:
         with pinned_directory(project, relative) as (directory, fd):
-            if os.name == "nt":
-                # 再開の記録は 260 文字を超えうるので、拡張長の綴りで消す（#3296。指すファイルは同じ）。
-                Path(long_path(directory / name)).unlink(missing_ok=True)
-            else:
-                os.unlink(name, dir_fd=fd)
+            pinned_files.unlink(directory, fd, name)  # 260 文字を超えうる記録も消せる（#3296）
     except FileNotFoundError:
         pass  # 履歴のフォルダもファイルも無い（ターンを保存する前の会話）
 
@@ -85,7 +82,7 @@ def delete_chat(project: Path, key: str) -> None:
         record = read_chat_record(project, key)
         if record is None:
             raise ValueError("chat_record_missing")
-        files.publish_document(project, SESSIONS_RELDIR, f"{key}.json", {**record, "deleting": True})
+        pinned_files.publish_document(project, SESSIONS_RELDIR, f"{key}.json", {**record, "deleting": True})
         files.diagnostic("chat_delete_started", chat_key=key)
         _unlink(project, HISTORY_RELDIR, history_name(key))
         files.diagnostic("chat_delete_history", chat_key=key)

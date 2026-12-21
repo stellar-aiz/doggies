@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import context_files, minutes_ledger, records
 from doggies.commands.doberman.chat_lock import acquire_context_lock, pinned_directory
 from doggies.services.runlog import current_runlog
@@ -145,7 +146,7 @@ def _draft(state: dict, chat_key: str) -> dict:
 def _load(project: Path) -> dict | None:
     try:
         with pinned_directory(project, DIRECTORY) as (directory, fd):
-            with os.fdopen(records._open_file(directory, fd, NAME, os.O_RDONLY), encoding="utf-8") as stream:
+            with os.fdopen(pinned_files.open_file(directory, fd, NAME, os.O_RDONLY), encoding="utf-8") as stream:
                 return json.load(stream)
     except FileNotFoundError:
         return None
@@ -153,7 +154,7 @@ def _load(project: Path) -> dict | None:
 
 def _save(project: Path, state: dict) -> None:
     with pinned_directory(project, DIRECTORY, create=True) as (directory, fd):
-        records.replace_file(directory, fd, NAME, (json.dumps(state, ensure_ascii=False) + "\n").encode("utf-8"))
+        pinned_files.replace_file(directory, fd, NAME, (json.dumps(state, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 def event(name: str, **fields: Any) -> None:

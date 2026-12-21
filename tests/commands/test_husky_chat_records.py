@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.commands import pinned_files
 from doggies.cli import cli
 from doggies.commands.husky import journal as files
 from doggies.commands.husky import journal, chat_delete
@@ -58,7 +59,7 @@ def test_broken_and_deleting_records_stay_visible(tmp_path):
     (tmp_path / journal.SESSIONS_RELDIR / f"{broken}.json").write_text("{")
     value = journal.read_chat_record(tmp_path, deleting)
     assert value is not None
-    files.publish_document(tmp_path, journal.SESSIONS_RELDIR, f"{deleting}.json", {**value, "deleting": True})
+    pinned_files.publish_document(tmp_path, journal.SESSIONS_RELDIR, f"{deleting}.json", {**value, "deleting": True})
     rows = {r["chat_key"]: r for r in journal.list_chats(tmp_path)}
     assert rows[broken]["error"] == "chat_record_unreadable"
     assert rows[deleting]["error"] == "chat_deleting"

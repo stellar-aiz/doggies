@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import records
 from doggies.commands.doberman.chat_lock import pinned_directory
 
@@ -26,7 +27,7 @@ def test_replaces_only_while_the_content_is_as_read(tmp_path):
 
 
 def test_a_write_that_does_not_read_back_is_a_verify_mismatch(tmp_path, monkeypatch):
-    monkeypatch.setattr(records, "replace_file", lambda *args, **kwargs: None)  # 書いたつもりで書けていない
+    monkeypatch.setattr(pinned_files, "replace_file", lambda *args, **kwargs: None)  # 書いたつもりで書けていない
     with pytest.raises(records.Mismatch, match="verify_mismatch"):
         _replace(tmp_path, None, b"new")
 

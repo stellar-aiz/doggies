@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from doggies.commands import pinned_files
 from doggies.cli import cli
-from doggies.commands.doberman import records
 from tests import doberman_index
 from doggies.domain.doberman.index_page import MARK
 from doggies.utils.object_id import new_id
@@ -126,7 +126,7 @@ def test_ac3_second_run_is_unchanged_and_does_not_write(project, monkeypatch):
     _patrol(project, "--target", "minutes")
     before = (project / _INDEX).read_bytes()
     stamp = os.stat(project / _INDEX).st_mtime_ns
-    monkeypatch.setattr(records, "replace_file", lambda *_a, **_k: pytest.fail("must not write"))
+    monkeypatch.setattr(pinned_files, "replace_file", lambda *_a, **_k: pytest.fail("must not write"))
     code, envelope = _patrol(project, "--target", "minutes", "--json")
     assert code == 0
     assert envelope["payload"]["index"]["outcome"] == "unchanged"
@@ -192,13 +192,13 @@ def test_unchanged_index_is_not_written(project, monkeypatch):
     """内容が同じ目次はバイトで比べて書かない（#3493）。"""
     _patrol(project, "--target", "minutes")
     written: list[str] = []
-    real = records.replace_file
+    real = pinned_files.replace_file
 
     def counted(directory, dir_fd, name, data, **kwargs):
         written.append(name)
         return real(directory, dir_fd, name, data, **kwargs)
 
-    monkeypatch.setattr(records, "replace_file", counted)
+    monkeypatch.setattr(pinned_files, "replace_file", counted)
     assert _patrol(project, "--target", "minutes", "--json")[1]["payload"]["index"]["outcome"] == "unchanged"
     assert written == []
 

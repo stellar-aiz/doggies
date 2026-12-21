@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import records
 from doggies.commands.work.find import find_work_candidates, previous_work, seed_of
 from doggies.commands.work.folders import delivered, seed, versions
@@ -204,7 +205,7 @@ def _write_tag(project: Path, decision: Decision, now: str, values: dict) -> str
     info = decision.tag_info
     types = bundled_object_types()
     with pinned_directory(project, Path(decision.folder or "")) as (directory, dir_fd):
-        data = records.read_optional(directory, dir_fd, work_tag.TAG_NAME)
+        data = pinned_files.read_optional(directory, dir_fd, work_tag.TAG_NAME)
         tag = work_tag.read(data, "work")
         if tag.state == "rejected":
             info["tag_problem"] = tag.problems[0].reason

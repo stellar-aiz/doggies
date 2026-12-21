@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from doggies.commands import pinned_files
 from doggies.commands.doberman import records
 from doggies.commands.session_lock import SessionLockError
 
@@ -15,9 +16,9 @@ OBSERVATION = "index-observation.json"
 
 def load(project: Path) -> dict:
     try:
-        data = records.read_document(project, DIRECTORY, OBSERVATION)
+        data = pinned_files.read_document(project, DIRECTORY, OBSERVATION)
         if data and isinstance(data.get("checked_at"), str) and isinstance(data.get("files"), dict):
-            check = records.read_document(project, DIRECTORY, CHECK) or {}
+            check = pinned_files.read_document(project, DIRECTORY, CHECK) or {}
             if check and not check.get("observation_id"):
                 return {}
             if data.get("observation_id") == check.get("observation_id"):

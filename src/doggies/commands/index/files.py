@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path, PureWindowsPath
 
+from doggies.commands import pinned_files
 from doggies.commands import session_lock
-from doggies.commands.doberman import records
 from doggies.commands.index import database
 from doggies.commands.index.database import Refused
 from doggies.commands.session_lock import acquire_index_lock, pinned_directory
@@ -78,13 +78,13 @@ def device_id() -> str:
     base = session_lock._local_area_root() if os.name == "nt" else Path.home()
     folder = Path(".doggies/config")
     name = "index-device.json"
-    data = records.read_document(base, folder, name)
+    data = pinned_files.read_document(base, folder, name)
     if data is None:
         try:
-            records.publish_document(base, folder, name, {"id": uuid.uuid4().hex}, exclusive=True)
+            pinned_files.publish_document(base, folder, name, {"id": uuid.uuid4().hex}, exclusive=True)
         except FileExistsError:
             pass
-        data = records.read_document(base, folder, name)
+        data = pinned_files.read_document(base, folder, name)
     value = (data or {}).get("id")
     if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{32}", value):
         raise Refused("invalid_writer")
@@ -93,7 +93,7 @@ def device_id() -> str:
 
 def _open(directory: Path, fd: int, name: str):
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
-    return os.fdopen(records._open_file(directory, fd, name, flags, check=_component), "rb")
+    return os.fdopen(pinned_files.open_file(directory, fd, name, flags, check=_component), "rb")
 
 
 def _read(directory: Path, fd: int, name: str, limit: int) -> bytes | None:
@@ -287,8 +287,8 @@ def recover_guide(project: Path, owner: str, image: bytes, approved: str) -> byt
             return guide
         if _snapshot(directory, fd) != image or _read(directory, fd, GUIDE, database.MAX_BYTES) != guide:
             raise Refused("version_conflict")
-        records.replace_file(directory, fd, GUIDE, previous)
-        records.unlink(directory, fd, _RECOVERY)
+        pinned_files.replace_file(directory, fd, GUIDE, previous)
+        pinned_files.unlink(directory, fd, _RECOVERY)
         return previous
 
 
@@ -298,16 +298,16 @@ def _publish(
     # 自動更新では DB が確定するまで旧手順を残す。手動提案では従来どおり新手順から再構築できる。
     automatic = publication is not None and publication.expected_image is not None
     if not publication or publication.guide == guide:
-        records.replace_file(directory, fd, DB_NAME, image, check=_component)
+        pinned_files.replace_file(directory, fd, DB_NAME, image, check=_component)
         return
     if automatic and guide is not None and before is not None:
         journal = database.encode(
             {"image": _digest(before), "previous": guide.decode(), "next": _digest(publication.guide)}
         ).encode()
-        records.replace_file(directory, fd, _RECOVERY, journal)
-    records.replace_file(directory, fd, GUIDE, publication.guide)
+        pinned_files.replace_file(directory, fd, _RECOVERY, journal)
+    pinned_files.replace_file(directory, fd, GUIDE, publication.guide)
     try:
-        records.replace_file(directory, fd, DB_NAME, image, check=_component)
+        pinned_files.replace_file(directory, fd, DB_NAME, image, check=_component)
     except Exception:
         if (
             automatic
@@ -315,13 +315,13 @@ def _publish(
             and _snapshot(directory, fd) == before
             and _read(directory, fd, GUIDE, database.MAX_BYTES) == publication.guide
         ):
-            records.replace_file(directory, fd, GUIDE, guide)
-            records.unlink(directory, fd, _RECOVERY)
+            pinned_files.replace_file(directory, fd, GUIDE, guide)
+            pinned_files.unlink(directory, fd, _RECOVERY)
         raise
     if automatic and guide is not None:
         # すでに公開済み。掃除の失敗で公開失敗とはしない。
         try:
-            records.unlink(directory, fd, _RECOVERY)
+            pinned_files.unlink(directory, fd, _RECOVERY)
         except OSError:
             pass
 

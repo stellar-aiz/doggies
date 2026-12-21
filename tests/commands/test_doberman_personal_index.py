@@ -256,7 +256,7 @@ def test_handwritten_guide_and_failed_database_replacement(project, monkeypatch)
     GUIDE.write_bytes(edited)
     assert "見送り" in invoke(*ARGS, answers="y\nn\n")
     assert GUIDE.read_bytes() == edited and DB.read_bytes() == old
-    replace = files.records.replace_file
+    replace = files.pinned_files.replace_file
 
     def fail(directory, fd, name, data, **kwargs):
         if name == files.DB_NAME:
@@ -265,7 +265,7 @@ def test_handwritten_guide_and_failed_database_replacement(project, monkeypatch)
 
     project["rule"] = "承認と訂正を別々にたどる"
     with monkeypatch.context() as patch:
-        patch.setattr(files.records, "replace_file", fail)
+        patch.setattr(files.pinned_files, "replace_file", fail)
         assert "index_failed" in invoke(*ARGS, answers="y\ny\ny\n", ok=False)
     assert DB.read_bytes() == old
     assert "未反映" in invoke()
@@ -368,7 +368,7 @@ def test_recover_interrupted_change_of_definition(project, monkeypatch):
     invoke(*ARGS)
     old = DB.read_bytes()
     project.update(location_proposal())
-    replace = files.records.replace_file
+    replace = files.pinned_files.replace_file
 
     def fail(directory, fd, name, data, **kwargs):
         if name == files.DB_NAME:
@@ -376,7 +376,7 @@ def test_recover_interrupted_change_of_definition(project, monkeypatch):
         replace(directory, fd, name, data, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(files.records, "replace_file", fail)
+        patch.setattr(files.pinned_files, "replace_file", fail)
         assert "index_failed" in invoke("資料の所在", "--source", MINUTES, answers="y\ny\ny\n", ok=False)
     assert DB.read_bytes() == old and "未反映" in invoke()
     invoke("--rebuild")
@@ -432,7 +432,7 @@ def observe() -> dict:
 
     stamps = patrol_sources.snapshot(Path.cwd(), "minutes") | patrol_sources.snapshot(Path.cwd(), "data")
     document = dict(checked_at="2026-12-18T11:00:00+09:00", files=stamps)
-    files.records.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, document)
+    files.pinned_files.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, document)
     return document
 
 
@@ -454,7 +454,7 @@ def test_301_ac1_recent(project, monkeypatch, tmp_path):
         other = files.ROOT / "other@local" / files.DB_NAME
         write_book(NEW, 151)
         for target in patrol_all.TARGETS:
-            files.records.publish_document(
+            files.pinned_files.publish_document(
                 tmp_path,
                 patrol_all.LEDGER_RELDIR / "patrol-sources",
                 target + ".json",
@@ -513,10 +513,10 @@ def test_301_ac3(project, monkeypatch):
     monkeypatch.setattr(files, "read_source", lambda *a: pytest.fail("原本の読み直し"))
     for stamp in ([], [-1]):
         doc["files"][OLD] = stamp
-        files.records.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
+        files.pinned_files.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
         assert tables()["personal_evidence"]["freshness"] == "unknown"
     doc["files"][NEW][1] += 1
-    files.records.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
+    files.pinned_files.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
     assert tables()["personal_evidence"] == dict(
         freshness="stale", checked_at=doc["checked_at"], updated_at=old, pending=[NEW], unconfirmed=[OLD]
     )
@@ -527,7 +527,7 @@ def test_301_ac4(project, monkeypatch):
     before = DB.read_bytes(), GUIDE.read_bytes()
     write_book(NEW, 111)
     doc = observe()
-    original = files.records.replace_file
+    original = files.pinned_files.replace_file
 
     def fail(directory, fd, name, data, **kwargs):
         if name == files.DB_NAME:
@@ -535,7 +535,7 @@ def test_301_ac4(project, monkeypatch):
         original(directory, fd, name, data, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(files.records, "replace_file", fail)
+        patch.setattr(files.pinned_files, "replace_file", fail)
         assert "index_failed" in invoke("--refresh", ok=False)
     assert (DB.read_bytes(), GUIDE.read_bytes()) == before
     assert tables()["personal_evidence"]["pending"] == [NEW]
@@ -639,7 +639,7 @@ def test_301_ac3_independent_tables(project):
     doc = observe()
     doc["files"][NEW][1] += 1
     doc["files"][OLD] = [-1]
-    files.records.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
+    files.pinned_files.publish_document(Path.cwd(), freshness.DIRECTORY, freshness.OBSERVATION, doc)
     result = tables()
     assert [result[n]["freshness"] for n in sources] == ["fresh", "unknown", "stale"]
 
@@ -670,14 +670,14 @@ def test_301_observation_write_failure(project, tmp_path, monkeypatch):
     invoke(*ARGS, *SCOPE)
     observe()
     before = DB.read_bytes()
-    original = files.records.publish_document
+    original = files.pinned_files.publish_document
 
     def fail(root, folder, name, value, **kwargs):
         if name == freshness.OBSERVATION:
             raise PermissionError()
         original(root, folder, name, value, **kwargs)
 
-    monkeypatch.setattr(files.records, "publish_document", fail)
+    monkeypatch.setattr(files.pinned_files, "publish_document", fail)
     monkeypatch.setattr(patrol_all, "_changed", lambda *a: False)
     assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
     assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
@@ -720,7 +720,7 @@ def test_301_interrupted_guide(project, monkeypatch, manual):
     old = DB.read_bytes()
     write_book(NEW, 188)
     observe()
-    original = files.records.replace_file
+    original = files.pinned_files.replace_file
 
     def crash(directory, fd, name, data, **kwargs):
         if name == files.DB_NAME:
@@ -728,7 +728,7 @@ def test_301_interrupted_guide(project, monkeypatch, manual):
         original(directory, fd, name, data, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(files.records, "replace_file", crash)
+        patch.setattr(files.pinned_files, "replace_file", crash)
         result = CliRunner().invoke(cli, ["doberman", "index", "--refresh"])
         assert result.exit_code == 77
     assert DB.read_bytes() == old and "未反映" in invoke()
@@ -903,7 +903,7 @@ def test_303_due_and_chat(discovery, tmp_path, monkeypatch):
 
     _, calls, _, _, _ = discovery
     for target in patrol_all.TARGETS:
-        files.records.publish_document(
+        files.pinned_files.publish_document(
             tmp_path,
             patrol_all.LEDGER_RELDIR / "patrol-sources",
             target + ".json",
