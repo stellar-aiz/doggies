@@ -360,7 +360,7 @@ async def run(
                 reader.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await reader
-                await chat.finish_background()
+                await chat.finish_title()
                 chat.finish(chat.closing or "error")
                 log.observer = None
 

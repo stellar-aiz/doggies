@@ -369,7 +369,7 @@ def fork(
                     raise HistoryError(FORK_SOURCE_MISSING) from exc  # 元の記録が壊れている・読めない
                 if not record or record.get("deleting"):
                     raise HistoryError(FORK_SOURCE_MISSING)
-                turns = history(project, source)[1]
+                _saved, turns, _torn = history(project, source)
                 copy_turns(project, key, turns, written)
                 create(record)
             except (HistoryError, OSError, ValueError, RuntimeError) as exc:

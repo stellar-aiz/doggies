@@ -906,7 +906,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     reader.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await reader
-                    await chat.finish_background()
+                    await chat.finish_title()
                 assert chat.closing is not None
                 chat.finish(chat.closing)
         except BaseException as exc:

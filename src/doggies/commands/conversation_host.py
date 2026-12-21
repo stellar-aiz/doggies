@@ -91,7 +91,6 @@ class ConversationHost:
         self.failed_turn_key: str | None = None
         self.last_error: BaseException | None = None
         self.owner: asyncio.Task | None = None
-        self.background: set[asyncio.Task] = set()
         self.title_task: asyncio.Task | None = None
         self.loop = asyncio.get_running_loop()
         self.max_duration_seconds = max_duration_seconds
@@ -327,7 +326,6 @@ class ConversationHost:
         self.title_task = chat_title.generate_in_background(
             turn.text, cwd=cwd, backend_name=backend_name, on_decided=decided
         )
-        self.background.add(self.title_task)
 
     def after_result(self, turn: Turn, outcome: str) -> None:
         pass
@@ -555,17 +553,16 @@ class ConversationHost:
         )
         self.deadline.arm()
 
-    async def finish_background(self) -> None:
-        # 会話の終了を題名の要約で待たせない（#182・#187）。打ち切っても代替の題名は会話の鍵を持つ間に保存される。
-        if self.title_task is not None and not self.title_task.done():
-            # 一度も動いていないタスクは、中断しても代替の題名を残す処理に入らない。一度だけ譲って動かす
-            await asyncio.sleep(0)
-            self.title_task.cancel()
-        for task in tuple(self.background):
-            if task.done():
-                continue
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+    async def finish_title(self) -> None:
+        """会話の終了を題名の要約で待たせない（#182・#187）。打ち切っても代替の題名は会話の鍵を持つ間に保存される。"""
+        task = self.title_task
+        if task is None or task.done():
+            return
+        # 一度も動いていないタスクは、中断しても代替の題名を残す処理に入らない。一度だけ譲って動かす
+        await asyncio.sleep(0)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
 
     def finish(self, reason: str, *, error: BaseException | None = None, error_message: str | None = None) -> None:
         if self.ended:
