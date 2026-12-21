@@ -290,7 +290,7 @@ _VOCABULARY: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     "ledger_write_failed": (("reason",), (), ("file",), True),
     # 会話記録（#2591）。
     "journal_write_failed": (("reason",), (), (), True),
-    # 一覧・本文・削除（両犬で共通の ``saved_conversations``、Issue #412）。失敗は ``error``（kind・reason）。
+    # 一覧・本文・削除（``saved_conversations``、Issue #412）。失敗と、会話を開けない理由は ``error``（kind・reason）。
     "chats_listed": ((), ("conversations", "unreadable"), (), False),
     "chat_unreadable": (("dog", "chat_key", "reason", "kind"), (), (), True),
     # complete は末尾の断片が無く、対象の会話を欠けなく返せたか。

@@ -22,6 +22,7 @@ from click.testing import CliRunner
 from doggies import cli as cli_module
 from doggies.cli import cli
 from doggies.commands import conversation_screen as screen
+from doggies.commands.conversation_history import Opening
 from doggies.commands.conversation_host import TURN_KEY
 from doggies.commands.conversation_screen import InteractiveHost, spawn_child
 from doggies.commands.doberman import chat
@@ -232,7 +233,7 @@ class TestChild:
         project = tmp_path / "project"
         project.mkdir()
         with RunLog(cwd=project, dog="doberman", run_kind="chat") as conversation_log:
-            conversation = chat.Chat(project, CHAT_KEY, {}, conversation_log, json_output=False)
+            conversation = chat.Chat(project, CHAT_KEY, {}, Opening(), conversation_log, json_output=False)
             for record in sent:
                 conversation.accept(record)
                 conversation.pending = None  # 画面は前のターンの終わりを待って次を送る（一度に 1 件。Issue #386）

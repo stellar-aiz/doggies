@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 import pytest
 
+from doggies.commands.conversation_history import Opening
 from doggies.commands.conversation_host import ConversationHost, Turn
 from doggies.domain.common.ports import TurnResult
 from doggies.services.llm.backend import TurnBudgetExhausted
@@ -34,6 +35,7 @@ class _Host(ConversationHost):
             project=Path("."),
             key="session",
             record={"title": "t", "backend": "claude", "session_id": "sid", "client_id": None},
+            opening=Opening(),
             log=log,
             json_output=False,
             backend_stage="chat",

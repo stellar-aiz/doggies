@@ -626,7 +626,8 @@ async def test_corrupt_metadata_refuses_new_conversation(tmp_path, monkeypatch):
     record = dict(backend="claude", session_id=None, title=None)
     conversation_history.write_record(tmp_path, "doberman", key, record)
     (tmp_path / conversation_history.record_reldir("doberman") / f"{key}.json").write_text("{")
-    with pytest.raises(ValueError):
+    # Husky と同じく、読めない理由を残して Provider を呼ぶ前に止める（Issue #412）
+    with pytest.raises(click.ClickException, match="会話の記録を読めません"):
         await chat.run(tmp_path, key, backend_name="claude", commands=commands(prompt()))
     assert be.opened == 0
 
@@ -999,7 +1000,7 @@ def test_stdin_eof_closes_only_interactive_host(monkeypatch, tmp_path, close_on_
 REAL_CHAT_CHILD = r"""
 import os, sys
 os.environ["DOGGIES_IN_CONTAINER"] = "1"
-from doggies.commands import chat_title
+from doggies.commands import chat_title, conversation_history
 from doggies.commands.doberman import chat as m
 from doggies.domain.common.ports import TurnResult
 
@@ -1021,7 +1022,7 @@ async def no_title(*args, **kwargs):
     return None
 
 m.resolve = lambda spec, *, ctx, backend_name: Backend()
-m.preallocates_session_id = lambda _: False
+conversation_history.preallocates_session_id = lambda _: False
 m.long_lived_token_warning = lambda *, backend_name: None
 chat_title.generate = no_title
 m.run_chat(project, chat_key=key, backend_name="claude", json_output=True)

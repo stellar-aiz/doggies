@@ -48,7 +48,7 @@ from doggies.services.llm.auth import (
     long_lived_token_warning,
 )
 from doggies.services.llm.effort import effort_cli_args
-from doggies.services.llm.factory import preallocates_session_id, resolve
+from doggies.services.llm.factory import resolve
 from doggies.services.project_memory import MEMORY_DIR, require_current_layout
 from doggies.services.runlog import RunLog
 
@@ -76,13 +76,22 @@ class Chat(ConversationHost):
     """Doberman business turn: minutes, context changes, journal and title."""
 
     def __init__(
-        self, project: Path, key: str, record: dict, log: RunLog, *, json_output: bool, force=shutdown.unmanaged_force
+        self,
+        project: Path,
+        key: str,
+        record: dict,
+        opening: conversation_history.Opening,
+        log: RunLog,
+        *,
+        json_output: bool,
+        force=shutdown.unmanaged_force,
     ):
         super().__init__(
             dog="doberman",
             project=project,
             key=key,
             record=record,
+            opening=opening,
             log=log,
             json_output=json_output,
             backend_stage="reframe",
@@ -239,26 +248,17 @@ async def run(
     with RunLog(cwd=project, dog="doberman", run_kind="chat") as log:
         with acquire_session_lock(project, key, dog="doberman"):
             require_current_layout(project)
-            record = conversation_history.read_record(project, "doberman", key)
-            origin = conversation_history.conversation_origin(
-                log, dog="doberman", key=key, record=record, client=client_id, backend=backend_name
+            record, opening = conversation_history.open_conversation(
+                log,
+                project,
+                dog="doberman",
+                key=key,
+                backend=backend_name,
+                client=client_id,
+                require_existing=require_existing,
             )
-            if record is None:
-                if require_existing:
-                    raise ValueError("chat_record_missing")
-                record = {"title": None, "backend": backend_name, "session_id": None, "client_id": origin}
-                conversation_history.write_record(project, "doberman", key, record, exclusive=True)
-            if backend_name != record["backend"]:
-                raise ValueError("chat_backend_mismatch")
-            opening = conversation_history.open_conversation(
-                log, project, dog="doberman", key=key, session_id=record.get("session_id")
-            )
-            session_id = record.get("session_id")
-            chat = Chat(project, key, record, log, json_output=json_output, force=force)
-            # 記録にセッションが無ければ（新しい会話・分岐した直後）、最初の依頼で新しいセッションを記録する
-            chat.opening = opening
-            new_session_id = str(uuid4()) if not session_id and preallocates_session_id(backend_name) else None
-            chat.announced_session_id = new_session_id
+            session_id = record["session_id"]
+            chat = Chat(project, key, record, opening, log, json_output=json_output, force=force)
             chat.owner = asyncio.current_task()
             log.observer = chat.observe
             if json_output:
@@ -272,15 +272,14 @@ async def run(
                 spec=stages.DOBERMAN_REFRAME,
                 backend_name=backend_name,
                 resume_session_id=session_id,
-                requested_session_id=new_session_id,
+                requested_session_id=opening.new_session_id,
                 custom_tools=context_mcp.build_tools(project, key),
                 codex_mcp_config=context_mcp.codex_config(project, key),
                 without_execution_environment=managed,
             )
-            reader = asyncio.create_task(chat.read(commands))
-            reader.add_done_callback(chat.reader_done)
             try:
-                await _serve_chat(chat, ctx, backend_name, managed=managed)
+                async with chat.reading(commands):
+                    await _serve_chat(chat, ctx, backend_name, managed=managed)
                 if chat.closing in ("turn_failed", "stdin_failed", "stop_timeout"):
                     log.mark_failed(chat.closing)
                     raise click.ClickException(chat.closing)
@@ -292,10 +291,6 @@ async def run(
                     raise fork from exc
                 raise
             finally:
-                reader.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await reader
-                await chat.finish_title()
                 chat.finish(chat.closing or "error")
                 log.observer = None
 

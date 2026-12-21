@@ -14,6 +14,7 @@ import json
 import uuid
 from datetime import datetime
 from pathlib import Path
+from typing import cast
 
 import click
 import pytest
@@ -72,18 +73,97 @@ def test_history_is_added_only_when_the_record_has_no_session(tmp_path):
     log = _Log()
 
     def opened(session_id, chat=key):
-        return history.open_conversation(log, tmp_path, dog="husky", key=chat, session_id=session_id)  # type: ignore[arg-type]
+        if chat == key:
+            record = {"title": None, "backend": "codex", "session_id": session_id, "client_id": CLIENT}
+            history.write_record(tmp_path, "husky", chat, record)
+        _, opening = history.open_conversation(
+            cast(RunLog, log),
+            tmp_path,
+            dog="husky",
+            key=chat,
+            backend="codex",
+            client=CLIENT,
+            require_existing=False,
+        )
+        return opening
+
+    def rebuilds():
+        return [event for event in log.events if event[0] == "history_rebuild"]
 
     assert opened(None, new) == history.Opening(None, frozenset())  # 新しい会話
     resumed = opened("s1")  # 既存の会話は Provider の再開に任せる
     assert (resumed.history, resumed.turn_keys) == (None, frozenset({done, failed}))
-    assert log.events == []
+    assert rebuilds() == []
     forked = opened(None)  # 分岐した直後の会話。失敗したターンは添えない
     assert forked.history == (history.SourceTurn(done, "売上は？", "120 億円です", False, at.astimezone().isoformat()),)
     assert forked.turn_keys == frozenset({done, failed})  # 失敗したターンの依頼も二重には受けない
-    assert log.events == [
+    assert rebuilds() == [
         ("history_rebuild", {"stage": "chat-host", "chat_key": key, "reason": "no_session", "turn_count": 1})
     ]
+
+
+@pytest.mark.parametrize("dog", ["husky", "doberman"])
+def test_opening_a_new_conversation_records_its_origin_and_prepares_a_claude_session(tmp_path, dog):
+    """両犬は同じ手順で会話を開く（Issue #412）。
+
+    新しい会話はこの端末を作成元に記録を作り、Claude なら ID を先に用意する。
+    """
+    key = "sk1-" + "c" * 32
+    log = _Log()
+    record, opening = history.open_conversation(
+        cast(RunLog, log),
+        tmp_path,
+        dog=dog,
+        key=key,
+        backend="claude",
+        client=CLIENT,
+        require_existing=False,
+    )
+    assert record == {"title": None, "backend": "claude", "session_id": None, "client_id": CLIENT}
+    assert history.read_record(tmp_path, dog, key) == record
+    assert opening.history is None and uuid.UUID(opening.new_session_id or "")
+    # 記録にセッションがあれば ID は用意しない（Provider の再開に任せる）
+    history.write_record(tmp_path, dog, key, {**record, "session_id": "s1"})
+    _, resumed = history.open_conversation(
+        cast(RunLog, log),
+        tmp_path,
+        dog=dog,
+        key=key,
+        backend="claude",
+        client=CLIENT,
+        require_existing=True,
+    )
+    assert resumed.new_session_id is None
+
+
+@pytest.mark.parametrize("dog", ["husky", "doberman"])
+def test_opening_refuses_a_missing_or_unreadable_record_before_the_provider(tmp_path, dog):
+    key = "sk1-" + "d" * 32
+    log = _Log()
+
+    def opened():
+        history.open_conversation(
+            cast(RunLog, log),
+            tmp_path,
+            dog=dog,
+            key=key,
+            backend="claude",
+            client=CLIENT,
+            require_existing=True,
+        )
+
+    with pytest.raises(click.ClickException, match="chat_record_missing"):
+        opened()
+    path = tmp_path / history.record_reldir(dog) / f"{key}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{broken", encoding="utf-8")
+    with pytest.raises(click.ClickException, match="会話の記録を読めません"):
+        opened()
+    assert [event[1]["reason"] for event in log.events if event[0] == "error"] == [
+        "chat_record_missing",
+        "chat_record_unreadable",
+    ]
+    assert not (tmp_path / history.history_reldir(dog)).exists()
 
 
 def test_history_keeps_speakers_order_and_marks_stopped_replies():
