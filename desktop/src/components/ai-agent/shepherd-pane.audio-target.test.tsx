@@ -1,6 +1,6 @@
 import { PaneLayoutProvider } from "@/hooks/pane-layout-provider"
 // @vitest-environment jsdom
-// #45: PC音声で録っている対象をインジケータの横に出し、届いていないときは出力先をそろえる案内を出す。
+// #45: PC音声で録っている対象をインジケータの横に出す。届いていないときも案内は出さない（#417）。
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, render, screen } from "@testing-library/react"
 import { AgentRunsProvider } from "@/hooks/agent-runs-provider"
@@ -121,24 +121,19 @@ describe("ShepherdPane の PC音声の録音対象と案内（#45）", () => {
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
-  it("機器 1 台を録っていて届かないとき、機器名と出力先をそろえる案内を出す", () => {
-    const target = { mode: "device" as const, name: "LG ULTRAWIDE (HD Audio Driver for Display Audio)" }
+  // #417: 対面会議ではマイクだけに音が入るのが正常。Teams の設定変更を促さず、入力が無いことだけを通常色で示す。
+  it.each([
+    ["機器 1 台", { mode: "device" as const, name: "LG ULTRAWIDE (HD Audio Driver for Display Audio)" }, "LG ULTRAWIDE (HD Audio Driver for Display Audio)"],
+    ["すべてのアプリ", { mode: "process" as const, name: null }, "すべてのアプリ"],
+  ])("%sを録っていて届かないとき、録音対象を残して「入力なし」を通常色で出し、案内は出さない", (_, target, label) => {
     sessionMock.current = liveSession({ audioTargets: { remote: target }, audioInputs: { onsite: "active", remote: "missing" } })
     renderPane()
-    expect(screen.getByTestId("audio-target-remote").textContent).toBe("· LG ULTRAWIDE (HD Audio Driver for Display Audio)")
-    expect(screen.getByLabelText("PC音声: 届いていません (録音対象: LG ULTRAWIDE (HD Audio Driver for Display Audio))")).toBeTruthy()
-    const alert = screen.getByRole("alert")
-    expect(alert.textContent).toBe(
-      "PC音声が届いていません。会議アプリのスピーカーと Windows の出力先（LG ULTRAWIDE (HD Audio Driver for Display Audio)）が違う可能性があります。" +
-      "Teams の設定 → デバイス → スピーカーを LG ULTRAWIDE (HD Audio Driver for Display Audio) にそろえてください"
-    )
-  })
-
-  it("すべてのアプリを録っていて届かないとき、音が出ているかを確かめる案内を出す", () => {
-    const target = { mode: "process" as const, name: null }
-    sessionMock.current = liveSession({ audioTargets: { remote: target }, audioInputs: { onsite: "active", remote: "missing" } })
-    renderPane()
-    expect(screen.getByRole("alert").textContent).toBe("PC音声が届いていません。会議アプリの音が出ているか（ミュート・音量）を確認してください")
+    expect(screen.getByTestId("audio-target-remote").textContent).toBe(`· ${label}`)
+    const badge = screen.getByLabelText(`PC音声: 入力なし (録音対象: ${label})`)
+    expect(badge.className).toContain("text-muted-foreground")
+    expect(badge.className).not.toContain("amber")
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(document.body.textContent).not.toContain("Teams")
   })
 
   it("届いていない間は、最後の入力から時間が経っても「途切れ」に変えない", () => {
@@ -149,8 +144,7 @@ describe("ShepherdPane の PC音声の録音対象と案内（#45）", () => {
       audioInputAt: { onsite: Date.now(), remote: Date.now() - 60_000 },
     })
     renderPane()
-    expect(screen.getByLabelText("PC音声: 届いていません (録音対象: LG ULTRAWIDE)")).toBeTruthy()
-    expect(screen.getByRole("alert")).toBeTruthy()
+    expect(screen.getByLabelText("PC音声: 入力なし (録音対象: LG ULTRAWIDE)")).toBeTruthy()
   })
 
   it("対象が届かない収音（macOS）では何も足さない", () => {
