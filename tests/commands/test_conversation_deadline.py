@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 import pytest
 
+from doggies.commands.conversation_history import Opening
 from doggies.commands.conversation_host import ConversationHost, Turn
 from doggies.domain.common.ports import TurnResult
 from doggies.services.llm.backend import TurnBudgetExhausted
@@ -34,6 +35,7 @@ class _Host(ConversationHost):
             project=Path("."),
             key="session",
             record={"title": "t", "backend": "claude", "session_id": "sid", "client_id": None},
+            opening=Opening(),
             log=log,
             json_output=False,
             backend_stage="chat",
@@ -117,3 +119,31 @@ async def test_deadline_stops_active_turn_and_preserves_first_reason():
     assert requested[0]["observed"] >= 1800
     terminal = [e for e in log.events if e["name"] == "turn_completed"][0]
     assert terminal["stop_result"] == "limit"
+
+
+@pytest.mark.asyncio
+async def test_reading_stops_the_reader_when_cancelled_before_the_body_starts():
+    """読み始めた直後（本体に入る前）に会話が止められても、標準入力の読み取りは残らない（Issue #412）。"""
+    closed = asyncio.Event()
+
+    async def commands():
+        try:
+            await asyncio.Event().wait()
+            yield {}
+        finally:
+            closed.set()
+
+    host = _Host(_Log())
+    entered = False
+
+    async def conversation():
+        nonlocal entered
+        async with host.reading(commands()):
+            entered = True
+
+    task = asyncio.create_task(conversation())
+    await asyncio.sleep(0)  # 会話が読み取りを作り、先に読ませるために譲ったところで止める
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not entered and closed.is_set()

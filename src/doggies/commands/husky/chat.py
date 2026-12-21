@@ -28,12 +28,10 @@ stdout は既存の wire（``event_handlers``）に ``turn_key`` を足し、``r
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses
 import os
 import sys
 import time
-import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 from pathlib import Path
@@ -49,7 +47,6 @@ from doggies.commands.conversation_host import ConversationHost, Turn, stdin_com
 from doggies.commands.console_encoding import MARK_WARN
 from doggies.commands.tool.plugin_tool import host_relay
 from doggies.commands.husky import journal as state
-from doggies.commands.pinned_files import JournalError
 from doggies.commands.husky import stages
 
 from doggies.commands.husky.event_handlers import codex_auth_method, envelope, stream_started_envelope, write_jsonl_line
@@ -74,7 +71,6 @@ from doggies.services import bind_consent, confinement, plugin_skills
 from doggies.services.llm.effort import effort_cli_args
 from doggies.services.llm.factory import (
     INJECTED_SKILL_ROOTS,
-    preallocates_session_id,
     resolve as resolve_backend,
     supports_injected_skill_roots,
 )
@@ -313,11 +309,6 @@ class ChatRecordError(RuntimeError):
         self.reason = reason
 
 
-def _new_session_id() -> str:
-    """Claude の CLI（``--session-id``）は UUID だけを受け付ける。"""
-    return str(uuid.uuid4())
-
-
 def _warn(message: str) -> None:
     _console.print(f"[yellow]{message}[/]")
 
@@ -345,15 +336,14 @@ class _ChatStageContext:
         opened_dirs: tuple[str, ...],
         chat_key: str,
         new_session_id: str | None = None,
-        id_preallocated: bool = False,
         injected_skill_roots: tuple[Path, ...] = (),
     ) -> None:
         self._cwd = cwd
         self._spec = spec
         self.backend_name = backend_name
         self._resume_session_id = resume_session_id
-        self.new_session_id = new_session_id  # Claude の新しい会話に先に決めた ID（最初の依頼の直前に記録する）
-        self._id_preallocated = id_preallocated
+        # 新しい会話に先に決めた ID（``conversation_history.Opening.new_session_id``。最初の依頼の直前に記録する）
+        self._new_session_id = new_session_id
         self._opened_dirs = opened_dirs
         self._injected_skill_roots = injected_skill_roots
         self._chat_key = chat_key
@@ -420,12 +410,7 @@ class _ChatStageContext:
         return self._resume_session_id
 
     def requested_session_id(self) -> str | None:
-        return self.new_session_id
-
-    @property
-    def id_given_by_caller(self) -> bool:
-        """会話 ID を呼ぶ側が渡している（Claude の ``--session-id`` / ``--resume``）。違う ID の答えは不一致。"""
-        return self._id_preallocated and bool(self.new_session_id or self._resume_session_id)
+        return self._new_session_id
 
     def output_schema(self) -> dict | None:
         return None
@@ -448,6 +433,7 @@ class _Chat(ConversationHost):
         spec: StageSpec,
         ctx: _ChatStageContext,
         record: dict,
+        opening: conversation_history.Opening,
         force: Callable = shutdown.unmanaged_force,
     ) -> None:
         super().__init__(
@@ -455,6 +441,7 @@ class _Chat(ConversationHost):
             project=abs_dir,
             key=key,
             record=record,
+            opening=opening,
             log=runlog,
             json_output=json_output,
             backend_stage=_BACKEND_STAGE,
@@ -464,9 +451,11 @@ class _Chat(ConversationHost):
             max_duration_seconds=spec.execution_limits.max_duration_seconds if spec.execution_limits else None,
         )
         self.abs_dir, self.runlog, self.spec, self.ctx = abs_dir, runlog, spec, ctx
-        self.announced_session_id = ctx.new_session_id
-        # 題名を付けるのは開いた時点で再開 ID も題名も無い新規会話だけ。既存の無題会話は無題のまま（#174）。
-        self.titles_on_first_prompt = record.get("title") is None and record.get("session_id") is None
+        # 題名を付けるのは開いた時点で再開 ID も題名も無い新規会話だけ。既存の無題会話と、履歴を添えて始める
+        # 分岐した直後の会話は無題のまま（#174）。
+        self.titles_on_first_prompt = (
+            record.get("title") is None and record.get("session_id") is None and opening.history is None
+        )
         self.codex_auth = "unknown"
         self.codex_quota_stopped = False
 
@@ -720,52 +709,25 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                 )
                 raise click.ClickException(_PATH_TOO_LONG_MESSAGE)
             with acquire_session_lock(abs_dir, key, dog="husky"):
-                try:
-                    record = conversation_history.read_record(abs_dir, "husky", key) or {}
-                    if require_existing and not record:
-                        raise ValueError("chat_record_missing")
-                    # 別の端末・作成元不明・別の Provider の会話は開かずに止め、分岐を案内する（Issue #383）
-                    origin = conversation_history.conversation_origin(
-                        runlog, dog="husky", key=key, record=record, client=client_id, backend=backend_name
-                    )
-                    if record.get("backend") is not None and record["backend"] != backend_name:
-                        raise ValueError("chat_backend_mismatch")
-                except (ValueError, OSError, JournalError) as exc:
-                    runlog.event_sync(
-                        "error",
-                        stage=STAGE,
-                        kind=type(exc).__name__,
-                        reason=str(exc) if str(exc) == "chat_record_missing" else "chat_record_unreadable",
-                    )
-                    raise click.ClickException(f"会話の記録を読めません（sessions/{key}.json: {exc}）") from exc
-                if not record:
-                    record = {"title": None, "backend": backend_name, "session_id": None, "client_id": origin}
-                    try:
-                        conversation_history.write_record(abs_dir, "husky", key, record, exclusive=True)
-                    except OSError as exc:
-                        runlog.event_sync(
-                            "error", stage=STAGE, kind=type(exc).__name__, reason="chat_record_write_failed"
-                        )
-                        raise click.ClickException(f"会話の記録を書けません（sessions/{key}.json: {exc}）") from exc
-                # 判定は鍵を取った後の最新の記録で行う。新しい会話は履歴を読みに行かない（#174 AC-1）
-                opening = conversation_history.open_conversation(
-                    runlog, abs_dir, dog="husky", key=key, session_id=record.get("session_id")
+                record, opening = conversation_history.open_conversation(
+                    runlog,
+                    abs_dir,
+                    dog="husky",
+                    key=key,
+                    backend=backend_name,
+                    client=client_id,
+                    require_existing=require_existing,
                 )
-                session_id = record.get("session_id")
-                # Claude の新しい会話は ID を先に決め、最初の依頼の直前に記録してから送る（#2709）
-                id_preallocated = preallocates_session_id(backend_name)
-                new_session_id = _new_session_id() if id_preallocated and not session_id else None
                 spec = _with_plugin_skills(runlog, plugin_report, backend_name=backend_name)
                 binds = binds if binds is not None else bind_consent.decode(None, project_dir=abs_dir)
                 ctx = _ChatStageContext(
                     cwd=abs_dir,
                     spec=spec,
                     backend_name=backend_name,
-                    resume_session_id=session_id,
+                    resume_session_id=record["session_id"],
                     opened_dirs=tuple(binds.opened),
                     chat_key=key,
-                    new_session_id=new_session_id,
-                    id_preallocated=id_preallocated,
+                    new_session_id=opening.new_session_id,
                     injected_skill_roots=_injected_roots(plugin_report, backend_name),
                 )
                 chat = _Chat(
@@ -776,11 +738,9 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     spec=spec,
                     ctx=ctx,
                     record=record,
+                    opening=opening,
                     force=force,
                 )
-                chat.opening = opening
-                # 履歴を添えて始める既存の会話（分岐した直後）は新規ではない。無題のまま続ける（#174）
-                chat.titles_on_first_prompt = chat.titles_on_first_prompt and opening.history is None
                 if json_output:
                     write_jsonl_line(sys.stdout, stream_started_envelope(runlog_dir=str(runlog.dir)))
                 else:
@@ -813,39 +773,36 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                 runlog.observer = chat.observe
 
                 # stdin は backend を開いている間も読む（``ready`` 前の prompt + stop は送らずに止める。AC-2）。
-                reader = asyncio.create_task(chat.read(commands), name="stdin")
-                reader.add_done_callback(chat.reader_done)
-                await asyncio.sleep(0)
-                opened_at = time.monotonic()
-                try:
-                    async with resolve_backend(spec, ctx=ctx, backend_name=backend_name) as backend:
+                async with chat.reading(commands):
+                    opened_at = time.monotonic()
+                    try:
+                        async with resolve_backend(spec, ctx=ctx, backend_name=backend_name) as backend:
+                            runlog.event_sync(
+                                "backend_opened",
+                                stage=STAGE,
+                                seconds=round(time.monotonic() - opened_at, 3),
+                                resumed=chat.session_id is not None,
+                            )
+                            await asyncio.sleep(0)
+                            if not chat.closing:
+                                chat.emit(
+                                    "ready", {"session_id": chat.session_id, "resumed": chat.session_id is not None}
+                                )
+                            await chat.serve(backend)
+                            if chat.closing == "turn_failed":
+                                raise chat.last_error or RuntimeError("turn_failed")
+                            closing_at = time.monotonic()
+                        # SDK の ``close()`` は 5 秒待ちが起きうる（AC-6 で回数を測る）。
                         runlog.event_sync(
-                            "backend_opened",
-                            stage=STAGE,
-                            seconds=round(time.monotonic() - opened_at, 3),
-                            resumed=chat.session_id is not None,
+                            "backend_closed", stage=STAGE, seconds=round(time.monotonic() - closing_at, 3)
                         )
-                        await asyncio.sleep(0)
-                        if not chat.closing:
-                            chat.emit("ready", {"session_id": chat.session_id, "resumed": chat.session_id is not None})
-                        await chat.serve(backend)
-                        if chat.closing == "turn_failed":
-                            raise chat.last_error or RuntimeError("turn_failed")
-                        closing_at = time.monotonic()
-                    # SDK の ``close()`` は 5 秒待ちが起きうる（AC-6 で回数を測る）。
-                    runlog.event_sync("backend_closed", stage=STAGE, seconds=round(time.monotonic() - closing_at, 3))
-                except Exception as exc:  # noqa: BLE001 — 失敗種別を問わず wire に error を流して終える
-                    # Provider が再開先を見つけられなかった。元の会話には送らず、分岐を案内する（Issue #387）
-                    exc = chat.fork_if_lost(exc, backend=backend_name)
-                    message = chat.user_error_message(exc)
-                    chat.finish("error", error=exc, error_message=message)
-                    _console.print(f"[red]error: {message}[/]")
-                    raise SystemExit(1) from exc
-                finally:
-                    reader.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await reader
-                    await chat.finish_title()
+                    except Exception as exc:  # noqa: BLE001 — 失敗種別を問わず wire に error を流して終える
+                        # Provider が再開先を見つけられなかった。元の会話には送らず、分岐を案内する（Issue #387）
+                        exc = chat.fork_if_lost(exc, backend=backend_name)
+                        message = chat.user_error_message(exc)
+                        chat.finish("error", error=exc, error_message=message)
+                        _console.print(f"[red]error: {message}[/]")
+                        raise SystemExit(1) from exc
                 assert chat.closing is not None
                 chat.finish(chat.closing)
         except BaseException as exc:

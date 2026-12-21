@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from uuid import uuid4
-from doggies.commands import chat_title
+from doggies.commands import chat_title, conversation_history
 from doggies.commands.doberman import chat
 from doggies.domain.common.ports import TurnResult
 
@@ -67,7 +67,7 @@ def _install_fakes(monkeypatch, *, backend=None):
         return be
 
     monkeypatch.setattr(chat, "resolve", resolve)
-    monkeypatch.setattr(chat, "preallocates_session_id", lambda _: False)
+    monkeypatch.setattr(conversation_history, "preallocates_session_id", lambda _: False)
     # 開発機の長命トークンの有無で wire が変わらないようにする（#3107。予告そのものは専用のテストが見る）。
     monkeypatch.setattr(chat, "long_lived_token_warning", lambda *, backend_name: None)
 

@@ -63,6 +63,7 @@ class ConversationHost:
         project: Path,
         key: str,
         record: dict,
+        opening: conversation_history.Opening,
         log: RunLog,
         json_output: bool,
         backend_stage: str,
@@ -78,7 +79,10 @@ class ConversationHost:
         self.record = record
         self.log = log
         self.json_output = json_output
-        self.announced_session_id: str | None = None
+        # 開いたときの決定（Issue #371・#412。``conversation_history.open_conversation`` の結果）
+        self.opening = opening
+        # 最初の送信で記録するセッション。Provider が ID を先に受け取るなら開いたときに用意済み、ほかは応答で知る
+        self.announced_session_id: str | None = opening.new_session_id
         self.backend_stage = backend_stage
         self.envelope = envelope
         self.write_wire = write_wire
@@ -97,8 +101,6 @@ class ConversationHost:
         self.title_task: asyncio.Task | None = None
         self.loop = asyncio.get_running_loop()
         self.max_duration_seconds = max_duration_seconds
-        # 開いたときの決定（Issue #371）。各犬が ``conversation_history.open_conversation`` の結果を入れる。
-        self.opening = conversation_history.Opening()
 
         def force_with_log() -> None:
             self.log.event_sync("shutdown_forced", stage="chat-host", reason="cleanup_deadline")
@@ -262,6 +264,21 @@ class ConversationHost:
             return
         if not self.closing:
             self.close("stdin_failed")
+
+    @contextlib.asynccontextmanager
+    async def reading(self, commands: AsyncIterator[dict]) -> AsyncIterator[None]:
+        """会話の間、標準入力を読む（backend を開いている間も読む）。抜けるときは読むのをやめ、題名の要約を打ち切る。"""
+        reader = asyncio.create_task(self.read(commands), name="stdin")
+        reader.add_done_callback(self.reader_done)
+        try:
+            # 先に読み始める（開く前に届いた依頼と停止を受ける）。ここで止められても読み取りは下で止める
+            await asyncio.sleep(0)
+            yield
+        finally:
+            reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await reader
+            await self.finish_title()
 
     def schedule_expiry(self) -> None:
         self.loop.call_soon_threadsafe(self.expire)

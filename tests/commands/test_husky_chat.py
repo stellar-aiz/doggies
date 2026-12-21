@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from doggies.commands import conversation_history
 
+import uuid
 import asyncio
 import contextlib
 import dataclasses
@@ -107,6 +108,16 @@ class ClosedProcess:
     returncode: int
     events: list[str]
     stderr: str
+
+
+class _SessionId(uuid.UUID):
+    """会話を開くときに用意する新しいセッションの ID を ``sess-1`` に固定する（ほかの用途の ``hex`` はそのまま）。"""
+
+    def __init__(self) -> None:
+        super().__init__(int=1)
+
+    def __str__(self) -> str:
+        return "sess-1"
 
 
 def drive_real_chat(argv: list[str], *, keep_stdin_open: bool) -> ClosedProcess:
@@ -337,7 +348,7 @@ def harness(tmp_path, monkeypatch, title_model):
         monkeypatch.setattr(chat_module, name, lambda *_a, **_k: [])
     monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
     script = _Script()
-    monkeypatch.setattr(chat_module, "_new_session_id", lambda: "sess-1")
+    monkeypatch.setattr(conversation_history, "uuid4", _SessionId)
     monkeypatch.setattr(
         chat_module, "resolve_backend", lambda spec, *, ctx, backend_name: _FakeChatBackend(script, ctx)
     )

@@ -47,6 +47,7 @@ import click
 from doggies.commands import pinned_files
 from doggies.commands.pinned_files import JournalError
 from doggies.commands.session_lock import acquire_session_lock, pinned_directory, validate_session_key
+from doggies.services.llm.factory import preallocates_session_id
 
 if TYPE_CHECKING:
     from doggies.services.runlog import RunLog
@@ -269,20 +270,46 @@ def _settled(rows: list[dict]) -> tuple[SourceTurn, ...]:
 class Opening:
     """会話を開いたときの決定。``history`` があれば新しいセッションの最初の依頼にだけ添える。
 
-    ``turn_keys`` は開いた時点の保存済みのターン（同じ依頼を二度保存しないため）。
+    ``turn_keys`` は開いた時点の保存済みのターン（同じ依頼を二度保存しないため）。``new_session_id`` は記録に
+    セッションが無く、Provider が ID を先に受け取る（Claude の ``--session-id``）ときに用意した ID で、最初の送信の
+    直前に記録へ書く（#2709）。
     """
 
     history: tuple[SourceTurn, ...] | None = None
     turn_keys: frozenset[str] = frozenset()
+    new_session_id: str | None = None
 
 
-def open_conversation(log: RunLog, project: Path, *, dog: str, key: str, session_id: str | None) -> Opening:
-    """記録のセッションで続けるか、最初の依頼に履歴を添えるかを決める（Issue #371・#387）。
+def open_conversation(
+    log: RunLog, project: Path, *, dog: str, key: str, backend: str, client: str | None, require_existing: bool
+) -> tuple[dict, Opening]:
+    """会話の鍵を持った両犬の会話が、開くときに 1 度だけ呼ぶ（Issue #412）。会話の記録と開いたときの決定を返す。
 
-    会話の履歴を 1 度読む。記録にセッションがあれば、その再開を Provider に任せる。セッションが無いのに発言があれば
-    （分岐した直後の会話）、確定した発言を最初の依頼に添える。履歴を読めない、または末尾に断片があれば（続きを
-    保存できない、Issue #384）、Provider を呼ぶ前に記録して止める。断片までの閲覧と分岐は別の経路で続けられる。
+    1. 記録を読む。無ければ ``require_existing`` のときは止め、それ以外はこの端末を作成元にして新しく作る。
+       読めない・作れないときは理由を ``error`` に残し、Provider を呼ぶ前に止める。
+    2. 別の端末・作成元不明・別の Provider の会話は開かずに止め、分岐を案内する（:func:`conversation_origin`）。
+    3. 履歴を 1 度読み、記録のセッションで Provider の再開に任せるか、最初の依頼に履歴を添えるか（分岐した直後の
+       会話）を決める（Issue #371・#387）。履歴を読めない、または末尾に断片があれば（続きを保存できない、
+       Issue #384）、Provider を呼ぶ前に記録して止める。断片までの閲覧と分岐は別の経路で続けられる。
     """
+    try:
+        record = read_record(project, dog, key)
+        if record is None and require_existing:
+            raise ValueError("chat_record_missing")
+    except (ValueError, OSError, JournalError) as exc:
+        reason = "chat_record_missing" if str(exc) == "chat_record_missing" else "chat_record_unreadable"
+        log.event_sync("error", stage=STAGE, kind=type(exc).__name__, reason=reason)
+        raise click.ClickException(f"会話の記録を読めません（sessions/{key}.json: {exc}）") from exc
+    origin = conversation_origin(log, dog=dog, key=key, record=record, client=client, backend=backend)
+    if record is None:
+        record = {"title": None, "backend": backend, "session_id": None, "client_id": origin}
+        try:
+            write_record(project, dog, key, record, exclusive=True)
+        except OSError as exc:
+            log.event_sync("error", stage=STAGE, kind=type(exc).__name__, reason="chat_record_write_failed")
+            raise click.ClickException(f"会話の記録を書けません（sessions/{key}.json: {exc}）") from exc
+    session_id = record["session_id"]
+    new_session_id = str(uuid4()) if session_id is None and preallocates_session_id(backend) else None
     try:
         rows, torn = read_turns(project, dog, key)
         if torn:
@@ -292,10 +319,10 @@ def open_conversation(log: RunLog, project: Path, *, dog: str, key: str, session
         raise click.ClickException(str(exc)) from exc
     turn_keys = frozenset(row["run_id"] for row in rows)
     if session_id is not None or not turn_keys:
-        return Opening(None, turn_keys)
+        return record, Opening(None, turn_keys, new_session_id)
     turns = _settled(rows)
     log.event_sync("history_rebuild", stage=STAGE, chat_key=key, reason=NO_SESSION, turn_count=len(turns))
-    return Opening(turns, turn_keys)
+    return record, Opening(turns, turn_keys, new_session_id)
 
 
 def session_lost(exc: BaseException | None) -> bool:
