@@ -1747,3 +1747,54 @@ def test_249_unlaunched_records_do_not_keep_forcing_rechecks(tmp_path, monkeypat
     assert context_proposals.unlaunched(tmp_path) == []
     _at(monkeypatch, minutes=10)
     assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
+
+
+def test_425_personal_catalog_follows_shared_check(tmp_path, monkeypatch, children):
+    from doggies.commands.index import database, files
+
+    owner = "a@local"
+    monkeypatch.setattr(files, "owner_name", lambda: owner)
+    monkeypatch.setattr(files, "device_id", lambda: "b" * 32)
+    _indexed(tmp_path, monkeypatch)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
+    a = files.published(tmp_path, owner)
+    assert a
+    owner = "b@local"
+    assert files.published(tmp_path, owner) is None
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
+    b = files.published(tmp_path, owner)
+    assert b and files.published(tmp_path, "a@local") == a
+    assert database.read(b, owner, "query", "select count(*) from _objects")["rows"] == [(1,)]
+    owner = "a@local"
+    _at(monkeypatch, minutes=61)
+    _seed(tmp_path, minutes=2)
+    due = _invoke(tmp_path, "--due")[1]
+    assert due["due"]
+    assert _invoke(tmp_path, "--auto", "--check-id", due["check_id"])[0] == 0
+    owner = "b@local"
+    missing = next((tmp_path / _MINUTES).rglob("*001.md"))
+    data = missing.read_bytes()
+    missing.unlink()
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
+    assert files.published(tmp_path, owner) == b
+    missing.write_bytes(data)
+    _invoke(tmp_path, "--due")
+    updated = files.published(tmp_path, owner)
+    assert database.read(updated, owner, "query", "select count(*) from _objects")["rows"] == [(2,)]
+    _invoke(tmp_path, "--due")
+    assert files.published(tmp_path, owner) == updated
+
+
+def test_425_personal_catalog_honors_disabled_and_stopped(tmp_path, monkeypatch, children):
+    from doggies.commands.index import files
+
+    monkeypatch.setattr(files, "owner_name", lambda: "a@local")
+    _indexed(tmp_path, monkeypatch)
+    _invoke(tmp_path, "--due")
+    monkeypatch.setattr(files, "owner_name", lambda: "b@local")
+    with monkeypatch.context() as patch:
+        patch.setattr(patrol_all, "_enabled", lambda project: False)
+        assert _invoke(tmp_path, "--due")[1]["reason"] == "disabled"
+    _put_ledger(tmp_path, outcome="stopped_by_user", stopped_at=_NOW.isoformat())
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "stopped_today"
+    assert files.published(tmp_path, "b@local") is None

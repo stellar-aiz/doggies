@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3 as sql
@@ -394,6 +395,23 @@ def object_state(image: bytes | None, owner: str) -> tuple[str, bool]:
 
 def _has_objects(db: sql.Connection) -> bool:
     return bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='_objects'").fetchone())
+
+
+def object_digest(rows: Iterator[tuple[str, str, str, str]]) -> str:
+    """ID 順の全件目録の指紋。目録外の変更や公開端末の違いには依存しない。"""
+    digest = hashlib.sha256()
+    for row in rows:
+        digest.update(encode(row).encode())
+    return digest.hexdigest()
+
+
+def published_digest(image: bytes | None, owner: str) -> str | None:
+    if image is None:
+        return None
+    with _connection(image, owner, check=False) as (db, _, _schema):
+        if not _has_objects(db):
+            return None
+        return object_digest(iter(db.execute("SELECT * FROM _objects ORDER BY id")))
 
 
 def object_places(image: bytes, owner: str, ids: set[str]) -> dict[str, str] | None:

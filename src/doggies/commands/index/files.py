@@ -337,13 +337,24 @@ def _object_rows(objects: Iterable[tuple[str, str, dict]]) -> Iterator[tuple[str
 
 
 def refresh_objects(
-    project: Path, expected: str, objects: Iterable[tuple[str, str, dict]], *, kinds: tuple[str, ...] = ()
+    project: Path,
+    expected: str,
+    objects: Iterable[tuple[str, str, dict]],
+    *,
+    kinds: tuple[str, ...] = (),
+    observed: str | None = None,
 ) -> str:
     """本人の全件目録を（種別、案件相対パス、タグの値）の全件で置き換える。kinds 指定時は当該種別だけ。"""
     owner = owner_name()
 
     def prepare(before: bytes | None, guide: bytes | None) -> tuple[bytes, str]:
-        return database.prepare_objects(before, owner, expected, device_id(), _object_rows(objects), kinds)
+        rows = _object_rows(objects)
+        if observed:
+            ordered = sorted(rows)
+            if database.object_digest(iter(ordered)) != observed:
+                raise Refused("unconfirmed_source")
+            rows = iter(ordered)
+        return database.prepare_objects(before, owner, expected, device_id(), rows, kinds)
 
     return _apply(project, owner, prepare)
 
