@@ -1337,7 +1337,7 @@ def test_claude_does_not_send_the_first_prompt_when_the_id_cannot_be_recorded(ha
 
     assert script.turns == [] and wire.events("prompt_sent") == []
     error = wire.events("error")[0]
-    assert error["kind"] == "ChatRecordError" and "会話の記録を書けません" in error["message"]
+    assert error["kind"] == "ValueError" and "chat_record_write_failed" in error["message"]
     assert wire.events("chat_ended") == [{"chat_key": key, "reason": "error", "turns": 0}]
     record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["session_id"] is None
@@ -1434,7 +1434,7 @@ def test_codex_does_not_send_the_first_prompt_when_the_id_cannot_be_recorded(har
 
     assert script.turns == [] and wire.events("prompt_sent") == []
     assert wire.events("ready") == [{"session_id": None, "resumed": False}]
-    assert wire.events("error")[0]["kind"] == "ChatRecordError"
+    assert wire.events("error")[0]["kind"] == "ValueError"
     record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["session_id"] is None
     failed = next(step for step in _chat_steps(project) if step["event"] == "turn_failed")
@@ -1788,7 +1788,10 @@ def test_closing_while_summarizing_saves_the_fallback_and_allows_delete(harness,
 
 
 def test_title_write_failure_does_not_announce_an_unsaved_title(harness, title_model, monkeypatch):
-    """#182 AC-4: 題名を保存できなければ ``chat_titled`` を出さず、記録も無題のまま。"""
+    """#182 AC-4: 題名を保存できなければ ``chat_titled`` を出さず、記録も無題のまま。
+
+    記録を書けなくなった会話は、Doberman と同じく以後の依頼を受けない（Issue #412。記録の保存は 1 か所）。
+    """
     project, _script, wire = harness
     title_model.result = "保存できない題名"
     original = conversation_history.write_record
@@ -1807,11 +1810,15 @@ def test_title_write_failure_does_not_announce_an_unsaved_title(harness, title_m
             wire.seen("ready"),
             {"type": "prompt", "text": "依頼"},
             wire.seen("metadata_write_failed"),
+            {"type": "prompt", "text": "次の依頼", "turn_key": "tk1-" + "2" * 32},
+            wire.seen("command_rejected"),
             {"type": "close"},
         ),
     )
 
     assert wire.events("chat_titled") == []
+    assert wire.events("metadata_write_failed")[0]["reason"] == "chat_record_write_failed"
+    assert wire.events("command_rejected")[0]["reason"] == "metadata_unavailable"
     record = conversation_history.read_record(project, "husky", key)
     assert record is not None and record["title"] is None
     assert len(title_model.calls) == 1

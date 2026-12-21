@@ -82,16 +82,16 @@ class Chat(ConversationHost):
     ):
         super().__init__(
             dog="doberman",
+            project=project,
             key=key,
+            record=record,
             log=log,
             json_output=json_output,
-            session_id=record.get("session_id"),
             backend_stage="reframe",
             envelope=wire.envelope,
             write_wire=wire.write_jsonl_line,
             force=force,
         )
-        self.project, self.record = project, record
         if record.get("maintenance_consulted"):
             log.disk_event_filter = _omit_maintenance_text
         # 題名は、まだ一度も送っていない（記録にセッションが無い）会話の最初の依頼から一度だけ決める（#180）。
@@ -110,18 +110,9 @@ class Chat(ConversationHost):
             ):
                 if not self.record.get("maintenance_consulted"):
                     self.log.disk_event_filter = _omit_maintenance_text
-                    self.record["maintenance_consulted"] = True
-                    self.save()  # 再開した会話も、前のターンで読んだルールを引用しうる。
+                    # 再開した会話も、前のターンで読んだルールを引用しうる。
+                    self.save_record(maintenance_consulted=True)
         super().observe(record)
-
-    def save(self) -> bool:
-        try:
-            conversation_history.write_record(self.project, "doberman", self.key, self.record)
-            return True
-        except (OSError, ValueError, records.JournalError, SessionLockError) as exc:
-            self.metadata_failed = True
-            self.event("metadata_write_failed", reason=type(exc).__name__, can_send=False, level="error")
-            return False
 
     def validate_business(self, command: dict) -> str | None:
         if command.get("context_proposal", False) is not False:
@@ -154,10 +145,6 @@ class Chat(ConversationHost):
                 "minutes_review_prompt", input_bytes=size, reviewed=len(digests.reviewed), failed=len(digests.failed)
             )
         return prompt
-
-    def save_session_id(self, session_id: str) -> bool:
-        self.record["session_id"] = session_id
-        return self.save()
 
     def after_result(self, turn: Turn, outcome: str) -> None:
         if outcome == "completed" and self._tidy_role == "opening":
@@ -217,17 +204,7 @@ class Chat(ConversationHost):
         self._titles_first_prompt = False
         if not persisted or self.record.get("title") is not None:
             return
-        self.start_title(turn, cwd=self.project, backend_name=self.record["backend"])
-
-    def save_title(self, title: str) -> bool:
-        """決まった題名を記録へ保存する。保存できなければ無題のまま残す。要約の間に題名が先に付いていたら上書きしない。"""
-        if self.record.get("title") is not None:
-            return False
-        self.record["title"] = title
-        if self.save():
-            return True
-        self.record["title"] = None
-        return False
+        self.start_title(turn)
 
 
 def _warn_host(message: str) -> None:
@@ -310,7 +287,7 @@ async def run(
             session_id = record.get("session_id")
             chat = Chat(project, key, record, log, json_output=json_output, force=force)
             # 記録にセッションが無ければ（新しい会話・分岐した直後）、最初の依頼で新しいセッションを記録する
-            chat.session_id, chat.opening = session_id, opening
+            chat.opening = opening
             new_session_id = str(uuid4()) if not session_id and preallocates_session_id(backend_name) else None
             chat.announced_session_id = new_session_id
             chat.owner = asyncio.current_task()

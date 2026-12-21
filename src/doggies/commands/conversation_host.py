@@ -60,10 +60,11 @@ class ConversationHost:
         self,
         *,
         dog: str,
+        project: Path,
         key: str,
+        record: dict,
         log: RunLog,
         json_output: bool,
-        session_id: str | None,
         backend_stage: str,
         envelope: Callable[..., dict],
         write_wire: Callable,
@@ -71,10 +72,12 @@ class ConversationHost:
         max_duration_seconds: int | None = None,
     ) -> None:
         self.dog = dog
+        self.project = project
         self.key = key
+        # 会話の記録（題名・Provider・セッション・作成元と犬の印。Issue #412）。書くのは :meth:`save_record` だけ
+        self.record = record
         self.log = log
         self.json_output = json_output
-        self.session_id = session_id
         self.announced_session_id: str | None = None
         self.backend_stage = backend_stage
         self.envelope = envelope
@@ -102,6 +105,31 @@ class ConversationHost:
             force()
 
         self.deadline = shutdown.Deadline(self.schedule_expiry, force_with_log)
+
+    @property
+    def session_id(self) -> str | None:
+        """記録にあるセッション。最初の送信で :meth:`save_record` が 1 度だけ書く。"""
+        return self.record.get("session_id")
+
+    def save_record(self, **changes: object) -> bool:
+        """記録の項目を変えて書き、書けたかを返す。書けなければ元に戻し、この実行では以後の依頼を受けない。"""
+        before = dict(self.record)
+        self.record.update(changes)
+        try:
+            conversation_history.write_record(self.project, self.dog, self.key, self.record)
+            return True
+        except (OSError, ValueError, conversation_history.JournalError) as exc:
+            self.record.clear()
+            self.record.update(before)
+            self.metadata_failed = True
+            self.event(
+                "metadata_write_failed",
+                reason="chat_record_write_failed",
+                kind=type(exc).__name__,
+                can_send=False,
+                level="error",
+            )
+            return False
 
     def event(self, name: str, *, level: str = "info", **payload: object) -> None:
         payload = {"chat_key": self.key, **payload}
@@ -297,20 +325,16 @@ class ConversationHost:
     async def prepare_turn(self, turn: Turn, resume: str | None) -> str | LocalReply:
         raise NotImplementedError
 
-    def save_session_id(self, session_id: str) -> bool:
-        """最初の送信の前に、セッションを会話の記録へ 1 度だけ保存し、保存できたかを返す（記録は犬が持つ）。"""
-        raise NotImplementedError
-
     def settle_turn(
         self, turn: Turn, resume: str | None, outcome: str, text: str, reason: str | None
     ) -> tuple[bool, dict]:
         raise NotImplementedError
 
     def save_title(self, title: str) -> bool:
-        """決まった題名を会話の記録へ保存し、保存できたかを返す（記録は犬が持つ）。"""
-        raise NotImplementedError
+        """決まった題名を記録へ保存する（#182）。保存できなければ無題のまま。待つ間に題名が付いていたら上書きしない。"""
+        return self.record.get("title") is None and self.save_record(title=title)
 
-    def start_title(self, turn: Turn, *, cwd: Path, backend_name: str) -> None:
+    def start_title(self, turn: Turn) -> None:
         """最初の依頼から題名を一度だけ決める処理を裏で始める（#180・#182）。回答の表示も次の入力も待たせない。
 
         いつ始めるかは犬が決める。決まった題名は :meth:`save_title` で保存できたときだけ ``chat_titled`` を出す
@@ -323,7 +347,7 @@ class ConversationHost:
                 self.emit("chat_titled", {"chat_key": self.key, "turn_key": turn.key, "title": title, "source": source})
 
         self.title_task = chat_title.generate_in_background(
-            turn.text, cwd=cwd, backend_name=backend_name, on_decided=decided
+            turn.text, cwd=self.project, backend_name=self.record["backend"], on_decided=decided
         )
 
     def after_result(self, turn: Turn, outcome: str) -> None:
@@ -387,11 +411,9 @@ class ConversationHost:
             if not sid:
                 raise ValueError("provider_identity_missing")
             # 記録に無いセッションだけを保存する。ターンごとには書かない（Issue #412）
-            if sid != self.session_id and not self.save_session_id(sid):
-                self.metadata_failed = True
-                raise ValueError("metadata_unavailable")
+            if sid != self.session_id and not self.save_record(session_id=sid):
+                raise ValueError("chat_record_write_failed")
             dispatched = True
-            self.session_id = sid
             turn.control.backends.add(backend)
             try:
                 result = await backend.turn(prompt)

@@ -447,27 +447,26 @@ class _Chat(ConversationHost):
         runlog: RunLog,
         spec: StageSpec,
         ctx: _ChatStageContext,
-        session_id: str | None,
-        title: str | None,
+        record: dict,
         force: Callable = shutdown.unmanaged_force,
     ) -> None:
         super().__init__(
             dog="husky",
+            project=abs_dir,
             key=key,
+            record=record,
             log=runlog,
             json_output=json_output,
-            session_id=session_id,
             backend_stage=_BACKEND_STAGE,
             envelope=envelope,
             write_wire=write_jsonl_line,
             force=force,
             max_duration_seconds=spec.execution_limits.max_duration_seconds if spec.execution_limits else None,
         )
-        self.abs_dir, self.runlog, self.spec, self.ctx, self.title = abs_dir, runlog, spec, ctx, title
-        self.origin_client: str | None = None  # 記録の作成元（Issue #383）。書き直すたびに保つ
+        self.abs_dir, self.runlog, self.spec, self.ctx = abs_dir, runlog, spec, ctx
         self.announced_session_id = ctx.new_session_id
         # 題名を付けるのは開いた時点で再開 ID も題名も無い新規会話だけ。既存の無題会話は無題のまま（#174）。
-        self.titles_on_first_prompt = title is None and session_id is None
+        self.titles_on_first_prompt = record.get("title") is None and record.get("session_id") is None
         self.codex_auth = "unknown"
         self.codex_quota_stopped = False
 
@@ -513,31 +512,6 @@ class _Chat(ConversationHost):
             reason="session_id_mismatch",
         )
 
-    def write_record(self, session_id: str | None = None) -> OSError | None:
-        try:
-            conversation_history.write_record(
-                self.abs_dir,
-                "husky",
-                self.key,
-                {
-                    "title": self.title,
-                    "backend": self.ctx.backend_name,
-                    "session_id": session_id or self.session_id,
-                    "client_id": self.origin_client,
-                },
-            )
-        except OSError as exc:
-            _warn(f"chat record write failed: {exc}")
-            self.event(
-                "metadata_write_failed",
-                reason="chat_record_write_failed",
-                kind=type(exc).__name__,
-                can_send=False,
-                level="error",
-            )
-            return exc
-        return None
-
     async def prepare_turn(self, turn: Turn, resume: str | None) -> str:
         return _build_turn_prompt(
             turn.text,
@@ -546,14 +520,6 @@ class _Chat(ConversationHost):
             stamp=folder_stamp(datetime.now()),
             opened_dirs=self.ctx.extra_dirs(),
         )
-
-    def save_session_id(self, session_id: str) -> bool:
-        if (exc := self.write_record(session_id)) is not None:
-            raise ChatRecordError(
-                f"会話の記録を書けません（sessions/{self.key}.json: {exc}）",
-                reason="chat_record_write_failed",
-            ) from exc
-        return True
 
     def settle_turn(
         self, turn: Turn, resume: str | None, outcome: str, text: str, reason: str | None
@@ -591,15 +557,7 @@ class _Chat(ConversationHost):
         self.titles_on_first_prompt = False
         if not persisted or self.closing not in (None, "stdin_closed"):
             return
-        self.start_title(turn, cwd=self.abs_dir, backend_name=self.ctx.backend_name)
-
-    def save_title(self, title: str) -> bool:
-        """決まった題名を記録へ保存する（#182）。保存できなければ無題のまま残す。"""
-        self.title = title
-        if self.write_record() is None:
-            return True
-        self.title = None
-        return False
+        self.start_title(turn)
 
 
 def _confined_chat_argv(
@@ -792,14 +750,9 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     )
                     raise click.ClickException(f"会話の記録を読めません（sessions/{key}.json: {exc}）") from exc
                 if not record:
+                    record = {"title": None, "backend": backend_name, "session_id": None, "client_id": origin}
                     try:
-                        conversation_history.write_record(
-                            abs_dir,
-                            "husky",
-                            key,
-                            {"title": None, "backend": backend_name, "session_id": None, "client_id": origin},
-                            exclusive=True,
-                        )
+                        conversation_history.write_record(abs_dir, "husky", key, record, exclusive=True)
                     except OSError as exc:
                         runlog.event_sync(
                             "error", stage=STAGE, kind=type(exc).__name__, reason="chat_record_write_failed"
@@ -836,12 +789,10 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     runlog=runlog,
                     spec=spec,
                     ctx=ctx,
-                    session_id=session_id,
-                    title=record.get("title"),
+                    record=record,
                     force=force,
                 )
                 chat.opening = opening
-                chat.origin_client = origin
                 # 履歴を添えて始める既存の会話（分岐した直後）は新規ではない。無題のまま続ける（#174）
                 chat.titles_on_first_prompt = chat.titles_on_first_prompt and opening.history is None
                 if json_output:
@@ -857,7 +808,7 @@ async def _chat(  # noqa: C901 — 起動（鍵・記録・preflight）→ 会�
                     stage=STAGE,
                     chat_key=key,
                     resumed=chat.session_id is not None,
-                    titled=chat.title is not None,
+                    titled=record.get("title") is not None,
                     rebuilt=opening.history is not None,
                 )
                 _record_binds(runlog, binds, backend_name=backend_name)
