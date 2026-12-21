@@ -356,7 +356,7 @@ export function DobermanPane({ avatarActive = true }: { avatarActive?: boolean }
         </div>}
         <div hidden={conversing}><AgentHeading agent="plan" /></div>
         {!projectDir && <p>{uiT('左のサイドバーからプロジェクトを選択すると開始できます。')}</p>}
-        {saved && <p className="text-xs text-muted-foreground">{historyDate(saved.at)}</p>}
+        {saved?.updated_at && <p className="text-xs text-muted-foreground">{historyDate(saved.updated_at)}</p>}
         {saved && savedBody.loading && <StatusNote tone="muted" role="status">{uiT('会話を読み込み中…')}</StatusNote>}
         {saved && savedBody.error && !savedBody.loading && <div role="alert" className="space-y-1">
           <StatusNote tone="error">{uiT('会話履歴を読み込めませんでした')}: {savedBody.error}</StatusNote>
