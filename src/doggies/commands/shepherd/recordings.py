@@ -284,8 +284,13 @@ def run_active(project_dirs: "tuple[str, ...]", *, json_output: bool = False) ->
 
     projects = []
     for project_dir in project_dirs:
-        abs_dir = Path(project_dir).resolve()
-        recordings = active_recordings(abs_dir) if abs_dir.is_dir() else []
+        try:
+            abs_dir = Path(project_dir).resolve()
+            recordings = active_recordings(abs_dir) if abs_dir.is_dir() else []
+        except OSError as exc:
+            # 読めない案件が 1 つあっても、他の案件の録音は見つけ直す。理由名だけを stderr（applog）に残す。
+            print(f"doggies: shepherd active: 案件を確かめられません（{type(exc).__name__}）", file=sys.stderr)
+            recordings = []
         projects.append({"project_dir": project_dir, "recordings": recordings})
 
     if json_output:

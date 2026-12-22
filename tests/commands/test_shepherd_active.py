@@ -30,7 +30,9 @@ def _session(project: Path, ts: str = TS, *, marker: bool = True) -> Path:
 def _active(*projects: Path) -> list[dict]:
     result = CliRunner().invoke(cli, ["shepherd", "active", "--json", "--", *map(str, projects)])
     assert result.exit_code == 0, result.output
-    envelope = json.loads(result.output.strip().splitlines()[-1])
+    # stderr（確かめられなかった理由）も混ざるので、envelope の行だけを読む。
+    (line,) = [ln for ln in result.output.splitlines() if ln.startswith("{")]
+    envelope = json.loads(line)
     assert envelope["event"] == "active_recordings"
     return envelope["payload"]["projects"]
 
@@ -88,3 +90,15 @@ def test_many_projects_in_one_call_including_missing(tmp_path: Path) -> None:
         holder.wait()
     assert [p["project_dir"] for p in projects] == [str(a), str(b), str(missing)]
     assert [len(p["recordings"]) for p in projects] == [1, 0, 0]
+
+
+def test_unreadable_project_does_not_hide_other_projects(tmp_path: Path) -> None:
+    """登録パスが読めない（名前が長すぎる等）案件があっても、他の案件の録音は返す。"""
+    _session(tmp_path)
+    holder = _start_holder(tmp_path, TS)
+    try:
+        projects = _active(tmp_path / ("x" * 300), tmp_path)
+    finally:
+        holder.kill()
+        holder.wait()
+    assert [len(p["recordings"]) for p in projects] == [0, 1]
