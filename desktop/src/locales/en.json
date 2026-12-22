@@ -1220,5 +1220,8 @@
   "この会話は、設定で選んでいる接続先とは別の接続先で作られたため、続けられません。": "This chat was created with a different provider from the one selected in settings, so it cannot be continued.",
   "この会話の続きが接続先に見つからなかったため、続けられません。": "The provider could not find the rest of this chat, so it cannot be continued.",
   "この会話は別の端末・別の OS ユーザーで作られたか、作成元の記録が無いため、ここからは続けられません。": "This chat was created on another computer or by another OS user, or has no record of where it was created, so it cannot be continued here.",
-  "続けるには、この会話から新しく始めてください。元の会話は変更されません。": "To continue, start a new chat from this one. The original chat is not changed."
+  "続けるには、この会話から新しく始めてください。元の会話は変更されません。": "To continue, start a new chat from this one. The original chat is not changed.",
+  "画面を開き直す前から続いている録音です。終了すると議事録を作成します。": "Recording that continued from before the screen reloaded. Ending it will create minutes.",
+  "停止を要求できませんでした: {{value0}}": "Could not request stop: {{value0}}",
+  "停止を要求できませんでした。もう一度お試しください。": "Could not request stop. Please try again."
 }

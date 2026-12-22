@@ -664,6 +664,15 @@ export type DoggiesEnvelope =
       payload: { tree: DoggiesTreeNode[] }
     }
   | {
+      // `shepherd active` の結果（Issue #306）。案件ごとの、今この端末で録音中の会議。
+      event: 'active_recordings'
+      ts: string
+      level: 'info'
+      stage: null
+      // checked=false は「録音が無い」ではなく「確かめられなかった」（一時的に読めない案件等）。
+      payload: { projects: { project_dir: string; checked: boolean; recordings: { session_ts: string; stop_requested: boolean }[] }[] }
+    }
+  | {
       event: 'recordings_listed'
       ts: string
       level: 'info'
@@ -886,7 +895,7 @@ export type PostMeetingTranscriptionProgress = {
 export async function spawnDoggies(options: SpawnDoggiesOptions): Promise<DoggiesHandle> {
   const { repoRoot, args, onEvent, onUnparseableLine, onClose, onError } = options
   const invocation = describeInvocation(args)
-  const observed = args[0] === 'shepherd' && ['listen', 'join', 'stop', 'regenerate-minutes'].includes(args[1])
+  const observed = args[0] === 'shepherd' && ['listen', 'join', 'stop', 'active', 'regenerate-minutes'].includes(args[1])
   const childId = options.diagnosticId ?? crypto.randomUUID()
   let childPid: number | undefined = undefined
   const commandArgs = import.meta.env.DEV ? ['run', '--project', options.cwd ? await absoluteRepoRoot(repoRoot) : repoRoot, 'doggies', ...args] : args

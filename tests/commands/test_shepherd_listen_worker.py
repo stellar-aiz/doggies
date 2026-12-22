@@ -1675,3 +1675,65 @@ def test_legacy_tool_activity_is_ignored():
     """過去ログは残るが送り手のないtool IPCは再生しない。"""
     with pytest.raises(ValueError, match="unknown event kind"):
         event_from_json_line('{"event":"tool","tool":"Read","summary":"old"}')
+
+
+@pytest.mark.asyncio
+async def test_recording_marker_exists_only_while_recording(tmp_path, monkeypatch):
+    """録音中の目印（Issue #306）は録音中だけ置かれ、会議後処理に入る前に消え、終了後も残らない。"""
+    from doggies.commands.shepherd.listen_ipc import LISTEN_RECORDING_FILENAME
+
+    seen: dict[str, bool] = {}
+
+    def _marker_exists() -> bool:
+        return any((tmp_path / ".doggies" / "sessions").glob(f"*/{LISTEN_RECORDING_FILENAME}"))
+
+    async def _broker(*_a, **_k):
+        seen["recording"] = _marker_exists()
+
+    _patch_listen_host(monkeypatch, broker=_broker, post_meeting_calls=[], marked=[])
+
+    async def _post_meeting(*_a, **_k):
+        seen["post_meeting"] = _marker_exists()
+
+    monkeypatch.setattr(listen, "_run_post_meeting_confined", _post_meeting)
+
+    await _run_host_listen(tmp_path)
+    assert seen == {"recording": True, "post_meeting": False}
+    assert not _marker_exists()
+
+
+@pytest.mark.asyncio
+async def test_recording_marker_removed_on_abnormal_exit(tmp_path, monkeypatch):
+    from doggies.commands.shepherd.listen_ipc import LISTEN_RECORDING_FILENAME
+
+    async def _broker(*_a, **_k):
+        raise RuntimeError("boom")
+
+    _patch_listen_host(monkeypatch, broker=_broker, post_meeting_calls=[], marked=[])
+    with pytest.raises(RuntimeError):
+        await _run_host_listen(tmp_path)
+    assert not any((tmp_path / ".doggies" / "sessions").glob(f"*/{LISTEN_RECORDING_FILENAME}"))
+
+
+@pytest.mark.asyncio
+async def test_unremovable_recording_marker_does_not_block_post_meeting(tmp_path, monkeypatch):
+    """目印を消せなくても（アクセス拒否等）会議後処理へ進む。目印は見つけ直しの補助にすぎない（Issue #306）。"""
+    from doggies.commands.shepherd.listen_ipc import LISTEN_RECORDING_FILENAME
+
+    async def _broker(*_a, **_k):
+        # 目印をファイルでなく中身のあるディレクトリに差し替える（unlink が OSError になる）。
+        (marker,) = (tmp_path / ".doggies" / "sessions").glob(f"*/{LISTEN_RECORDING_FILENAME}")
+        marker.unlink()
+        marker.mkdir()
+        (marker / "keep").touch()
+
+    _patch_listen_host(monkeypatch, broker=_broker, post_meeting_calls=[], marked=[])
+    reached: list[bool] = []
+
+    async def _post_meeting(*_a, **_k):
+        reached.append(True)
+
+    monkeypatch.setattr(listen, "_run_post_meeting_confined", _post_meeting)
+
+    await _run_host_listen(tmp_path)
+    assert reached == [True]

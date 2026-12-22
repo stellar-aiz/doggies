@@ -12,6 +12,7 @@ import click
 from doggies import __version__, build_info
 from doggies.commands.approval import yes_option
 from doggies.commands.console_encoding import harden_console_streams
+from doggies.commands.shepherd.active import active_cmd
 from doggies.commands.shepherd.recordings import (
     ingest_cmd,
     list_recordings_cmd,
@@ -1488,6 +1489,7 @@ def join(
 shepherd.add_command(post_meeting_minutes_cmd)
 shepherd.add_command(post_meeting_diagram_cmd)
 shepherd.add_command(post_meeting_extras_cmd)
+shepherd.add_command(active_cmd)
 shepherd.add_command(list_recordings_cmd)
 shepherd.add_command(regenerate_minutes_cmd)
 shepherd.add_command(ingest_cmd)
