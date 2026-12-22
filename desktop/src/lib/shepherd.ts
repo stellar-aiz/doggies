@@ -158,7 +158,8 @@ export function runShepherdListen(options: RunShepherdListenOptions): ListenRun 
         void handle?.terminate().catch(() => {})
         return
       }
-      requestListenStop(options.repoRoot, options.projectDir, sessionTs)
+      // 送れなくても待つだけ（fire-and-forget）。会議は畳まれないので、ユーザーが「強制終了」を押す経路に委ねる（#1728）。
+      requestRecordingStop({ repoRoot: options.repoRoot, projectDir: options.projectDir, sessionTs }).catch(() => {})
     },
     kill: (reason = 'programmatic') => {
       killRequested = true
@@ -183,12 +184,6 @@ function unregisterListenSession(childId: string, sessionTs: string): void {
   })
 }
 
-/**
- * `doggies shepherd stop`（#1699）で host 停止センチネルを書かせ、listen セッションの
- * graceful 停止（会議を畳んで議事録生成まで完走）を要求する。desktop はファイルを直接
- * 書かず CLI subprocess に一本化する既存契約に沿わせる。fire-and-forget（失敗したら
- * 会議は畳まれないので、ユーザーが「強制終了」を押す経路に委ねる。#1728）。
- */
 /** 中断要求から kill までの猶予。host と子がスタックを書き、子を止めて終わるのに要る時間（#2892）。 */
 export const FORCE_STOP_GRACE_MS = 15_000
 
@@ -217,18 +212,6 @@ function requestPostMeetingAbort(repoRoot: string, projectDir: string, sessionTs
     args: ['shepherd', 'abort', '--session-ts', sessionTs, '--', projectDir],
     diagnosticSession: sessionTs,
     onEvent: () => {},
-  }).catch(() => {})
-}
-
-function requestListenStop(repoRoot: string, projectDir: string, sessionTs: string): void {
-  void spawnDoggies({
-    secretCapabilities: [],
-    repoRoot,
-    args: ['shepherd', 'stop', '--session-ts', sessionTs, '--', projectDir],
-    diagnosticSession: sessionTs,
-    onEvent: () => {
-      // stop は wire イベントを出さない（人間向けメッセージは stderr）。
-    },
   }).catch(() => {})
 }
 
@@ -261,9 +244,10 @@ export function listActiveRecordings(options: { repoRoot: string; projectDirs: s
 }
 
 /**
- * 見つけ直した録音の停止要求（Issue #306）。`requestListenStop` と同じ `shepherd stop` を使うが、
- * 送れたかを返す（送れなければ録音は続くので、画面は録音の表示を残して再試行させる）。
- * 送れたことは録音の終了ではない。終了は `listActiveRecordings` から消えたことで確かめる。
+ * 録音の停止要求。`doggies shepherd stop`（#1699）で host 停止センチネルを書かせ、会議を畳んで
+ * 議事録生成まで完走させる。desktop はファイルを直接書かず CLI subprocess に一本化する既存契約に沿う。
+ * 送れたかを返し、失敗の扱いは呼ぶ側が決める（画面で起動した録音は待つだけ、見つけ直した録音は
+ * 表示を残して再試行させる。Issue #306）。送れたことは録音の終了ではない。
  */
 export function requestRecordingStop(options: { repoRoot: string; projectDir: string; sessionTs: string }): Promise<void> {
   return new Promise((resolve, reject) => {
