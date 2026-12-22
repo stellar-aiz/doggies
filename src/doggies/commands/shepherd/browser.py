@@ -731,20 +731,44 @@ def _silence_playwright_teardown_noise(loop: asyncio.AbstractEventLoop) -> None:
     loop.set_exception_handler(handler)
 
 
+class JoinDependencyUnavailable(AudioSourceUnavailable):
+    """参加準備を始める前に特定できる欠落。診断に探索先のパスは不要。"""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+def _edge_available() -> bool:
+    """Playwright の msedge チャネルが探索するユーザー別・端末共通の配置。"""
+    roots = [
+        Path(os.environ[key]) for key in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)") if os.environ.get(key)
+    ]
+    if drive := os.environ.get("HOMEDRIVE"):
+        roots.extend(Path(drive + "/") / folder for folder in ("Program Files", "Program Files (x86)"))
+    return any((root / "Microsoft/Edge/Application/msedge.exe").is_file() for root in roots)
+
+
 def require_playwright() -> Callable[[], Any]:
     """会議の準備を始める前とブラウザの起動時に同じ依存を解決する。"""
     try:
         from playwright.async_api import async_playwright
     except ImportError as exc:
-        raise AudioSourceUnavailable(
+        raise JoinDependencyUnavailable(
+            "playwright_unavailable",
             "会議 URL からの参加に必要な Playwright を読み込めません。"
-            "ご自身で会議に参加し、「この場の会議を聴く」を選んでください。"
+            "ご自身で会議に参加し、「この場の会議を聴く」を選んでください。",
         ) from exc
     if uses_system_edge():
         driver = Path(getattr(sys, "_MEIPASS", "")) / "playwright" / "driver"
         if not all(path.is_file() for path in (driver / "node.exe", driver / "package" / "cli.js")):
-            raise AudioSourceUnavailable(
-                "会議参加用のドライバーが見つかりません。「この場の会議を聴く」を選んでください。"
+            raise JoinDependencyUnavailable(
+                "driver_unavailable", "会議参加用のドライバーが見つかりません。「この場の会議を聴く」を選んでください。"
+            )
+        if not _edge_available():
+            raise JoinDependencyUnavailable(
+                "edge_unavailable",
+                "Microsoft Edge が見つかりません。管理者に確認するか、「この場の会議を聴く」を選んでください。",
             )
     return async_playwright
 

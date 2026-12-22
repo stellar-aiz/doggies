@@ -39,7 +39,8 @@
 
 - `launching` は起動開始。`control_failed` はブラウザの起動・操作に失敗。
   Windows 配布版では Edge と同梱ドライバーの実行制限を確認する。
-  参加前の `playwright_unavailable` は部品の欠落。Chromium の追加取得は不要。
+  開始前の欠落は `playwright_unavailable`（ライブラリ）、`driver_unavailable`（同梱ドライバー）、
+  `edge_unavailable`（端末の Edge）を区別する。配布物の欠損と端末の導入状況をそれぞれ確認する。Chromium の追加取得は不要。
 - `controlled` は操作可能、`page_ready` は会議ページの表示。
   この間に失敗したら、会議へのアクセス可否と参加前画面の判定を調べる。
 - `lobby` は主催者の許可待ち。`declined` は拒否。`join_cancelled` は入室前の中止。

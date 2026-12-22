@@ -35,7 +35,12 @@ from doggies.commands.shepherd.adapters import (
     _FileTranscriptStore,
     build_audio_source,
 )
-from doggies.commands.shepherd.browser import meeting_joiner_class, require_playwright, unsupported_meeting_url_message
+from doggies.commands.shepherd.browser import (
+    JoinDependencyUnavailable,
+    meeting_joiner_class,
+    require_playwright,
+    unsupported_meeting_url_message,
+)
 from doggies.commands.shepherd.join_lifecycle import redact_meeting_url
 from doggies.commands.shepherd.stop_log import _LEAVE_GRACE, WorkerStopLog
 from doggies.commands.shepherd.broadcast import (
@@ -76,7 +81,6 @@ from doggies.commands.shepherd.post_meeting import (
     _write_minutes_failure_sidecar,
     _write_minutes_sidecar,
 )
-from doggies.domain.shepherd.ports import AudioSourceUnavailable
 from doggies.domain.shepherd.events import (
     ChatReply,
     ChatMessage,
@@ -160,8 +164,8 @@ def _preflight_join(
     else:
         try:
             require_playwright()
-        except AudioSourceUnavailable as exc:
-            reason, message = "playwright_unavailable", exc.message
+        except JoinDependencyUnavailable as exc:
+            reason, message = exc.reason, exc.message
         else:
             return
 

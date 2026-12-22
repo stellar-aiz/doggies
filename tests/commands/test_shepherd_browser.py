@@ -1071,6 +1071,10 @@ def edge_driver(tmp_path, monkeypatch):
     (driver / "node.exe").touch()
     (driver / "package" / "cli.js").touch()
     monkeypatch.setattr(browser, "sys", MagicMock(platform="win32", frozen=True, _MEIPASS=tmp_path))
+    edge = tmp_path / "Microsoft/Edge/Application/msedge.exe"
+    edge.parent.mkdir(parents=True)
+    edge.touch()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     return driver
 
 
