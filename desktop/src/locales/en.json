@@ -1225,6 +1225,7 @@
   "停止を要求できませんでした: {{value0}}": "Could not request stop: {{value0}}",
   "停止を要求できませんでした。もう一度お試しください。": "Could not request stop. Please try again.",
   "未測定": "Not measured",
+  "機器の音量（一覧取得時）": "Device level at last check",
   "機器の音量": "Device level",
   "（既定）": "(Default)",
   "候補がありません": "No devices found",
@@ -1233,7 +1234,7 @@
   "実収音": "Captured audio",
   "無音": "Silent",
   "音源を変更できませんでした": "Could not change the audio source",
-  "録音する機器を変更": "Change recording devices",
+  "自動に戻す": "Switch to automatic",
   "選択はこの会議だけに適用されます。Windows の既定の機器は変更しません。": "Selections apply to this meeting only. Windows defaults stay unchanged.",
   "機器一覧を更新": "Refresh devices",
   "固定した機器": "Pinned device",
@@ -1246,6 +1247,6 @@
   "機器を確認中…": "Checking devices…",
   "収音を確認中…": "Checking audio…",
   "音源を確認できませんでした。機器の接続を確認してください。": "Could not check audio. Check your device connections.",
-  "機器の音量は確認開始時の値です。録音経路の最大音量は「実収音」で確認してください。": "Device levels reflect the start of this check. See Captured audio for the peak recording signal.",
+  "チップには実収音を表示します。機器の音量はチップを開いて確認できます。": "Each chip shows captured audio. Open it to see device levels.",
   "音源を使用中です": "Audio is in use"
 }

@@ -1,7 +1,7 @@
 import { usePaneAvailability } from "@/hooks/pane-layout-provider"
 import { PaneFrame, PaneViewport, PaneToggle, ScrollViewport } from "@/components/ui/pane"
-import { AudioCheckPanel } from "./shepherd-audio-check"
-import { peakLabel, type AudioSelection } from "@/lib/shepherd-audio"
+import { AudioCheckPanel, AudioSourceChip, type AudioIndicatorState } from "./shepherd-audio-check"
+import type { AudioSelection } from "@/lib/shepherd-audio"
 import { renderUiMessage, translate as uiT } from "@/lib/i18n"
 import { errorUiMessage, uiMessage, type UiMessage } from "@/lib/ui-message"
 import type { AudioCaptureTarget } from "@/lib/doggies"
@@ -33,13 +33,11 @@ import {
   Link2,
   Loader2,
   Mic,
-  MonitorSpeaker,
   RefreshCw,
   Sparkles,
   Square,
   X,
 } from "lucide-react"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -178,28 +176,10 @@ function MinutesRailDir({ tree, relPath, selectedRelPath, onOpen, depth = 0 }: {
 // 音声が .wav だけなのは #1557（ローカル STT が無変換で読める形式に絞った）。
 const IMPORT_EXTS = [".txt", ".md", ".vtt", ".srt", ".wav"]
 
-// 音源名 → 利用者向けの名前。Core の AUDIO_SOURCE_LABELS（domain/shepherd/events.py）と同じ語に揃える。
-const AUDIO_SOURCE_LABELS: Record<string, string> = { onsite: 'マイク', remote: 'PC音声', meeting: '会議音声' }
-const audioSourceLabel = (source: string) => AUDIO_SOURCE_LABELS[source] ?? '会議音声'
-
 // 会議中画面の音源インジケータ（#2601）。Core は音源ごとに約 1 秒おきに active|silent を送るので、
 // active は最新報告から 2 秒以内だけ光らせ、5 秒超の無報告は途切れとして扱う。
 const AUDIO_ACTIVE_MS = 2000
 const AUDIO_STALL_MS = 5000
-type AudioIndicatorState = 'active' | 'silent' | 'waiting' | 'stalled' | 'missing' | 'failed'
-const WARNING_TONE = 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400'
-const MUTED_TONE = 'bg-muted text-muted-foreground'
-const AUDIO_INDICATOR: Record<AudioIndicatorState, { label: string; tone: string }> = {
-  active: { label: '入力あり', tone: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' },
-  silent: { label: '静か', tone: MUTED_TONE },
-  waiting: { label: '入力待ち', tone: WARNING_TONE },
-  stalled: { label: '入力が途切れています', tone: WARNING_TONE },
-  // マイクに音があるのに PC 音声が届かない（remote_audio_missing、#45）。対面会議では正常なので、
-  // 警告色も直し方の案内も出さず、入力が無いことだけを示す（#417）。
-  missing: { label: '入力なし', tone: MUTED_TONE },
-  failed: { label: '取得失敗', tone: 'border-destructive/40 bg-destructive/5 text-destructive' },
-}
-
 // PC 音声で録っている対象の表示名（#45）。process は出力先によらずすべてのアプリの音を録る。
 function audioTargetLabel(target: AudioCaptureTarget): string {
   return target.mode === 'process' ? uiT('すべてのアプリ') : (target.name ?? uiT('Windows の既定の出力先'))
@@ -1495,6 +1475,9 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   const audioIndicators = Object.entries(session.audioInputs ?? {}).map(([source, state]) => ({
     source,
     state: audioIndicatorState(state, session.audioInputAt?.[source], inputClock),
+    peak: session.audioPeaks?.[source],
+    target: session.audioTargets?.[source] && audioTargetLabel(session.audioTargets[source]),
+    failure: session.audioFailures?.[source],
   }))
 
   return (
@@ -1540,46 +1523,13 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
       <ScrollViewport className="max-h-[50%] shrink-0 border-b border-border bg-muted/20 px-4 py-2 text-xs" aria-label={uiT('会議の状態')}>
         <p className="font-medium">{uiT('録音')} <span className="font-normal text-muted-foreground">{uiT('音声入力の状態です。発話内容の正確さは終了後の文字起こしで確認してください。')}</span></p>
         <div className="mt-1.5 flex flex-wrap gap-2">
-          {audioIndicators.map(({ source, state }) => {
-            const name = uiT(audioSourceLabel(source))
-            const label = uiT(AUDIO_INDICATOR[state].label)
-            const Icon = source === 'onsite' ? Mic : MonitorSpeaker
-            const target = session.audioTargets?.[source]
-            const targetLabel = target ? audioTargetLabel(target) : null
-            const targetText = targetLabel ? `${uiT('録音対象')}: ${targetLabel}` : undefined
-            return (
-              <Badge key={source} variant="outline" role="img" data-state={state}
-                aria-label={targetText ? `${name}: ${label} (${targetText})` : `${name}: ${label}`}
-                title={targetText}
-                className={cn("h-6 gap-1.5 font-normal [&>svg]:size-3.5", AUDIO_INDICATOR[state].tone)}>
-                <Icon />
-                <span className="font-medium">{name}</span>
-                <span className="flex h-3 items-end gap-px">
-                  {[0, 1, 2].map((bar) => (
-                    <span key={bar}
-                      className={cn("h-full w-0.5 origin-bottom rounded-full bg-current", state === 'active' ? "motion-safe:animate-audio-bar" : "scale-y-[0.3] opacity-50")}
-                      style={state === 'active' ? { animationDelay: `${bar * 0.18}s` } : undefined} />
-                  ))}
-                </span>
-                <span>{label}</span>
-                {(state === 'active' || state === 'silent') && <span className="tabular-nums">{peakLabel(session.audioPeaks?.[source])}</span>}
-                {targetLabel && <span data-testid={`audio-target-${source}`} className="max-w-48 truncate opacity-80">· {targetLabel}</span>}
-              </Badge>
-            )
-          })}
+          {session.audioSelection && !session.joinUrl && !session.rediscovered && !session.stopRequested &&
+            session.sessionTs && checkAudio && selectAudio ? (
+              <AudioCheckPanel key={session.id} check={checkAudio} busy={checkingAudio} selection={session.audioSelection}
+                select={(source, id) => selectAudio(session.id, source, id)} live={audioIndicators} />
+            ) : audioIndicators.map(input => <AudioSourceChip key={input.source} input={input} />)}
         </div>
         <div className="mt-1 space-y-1">
-          {Object.entries(session.audioFailures ?? {}).map(([source, reason]) => (
-            <Notice key={source} role="alert">
-              {renderUiMessage(uiMessage("{{value0}}を取得できていません: {{value1}}", { value0: uiT(audioSourceLabel(source)), value1: reason }))}
-            </Notice>
-          ))}
-          {session.audioSelection && !session.joinUrl && !session.rediscovered && !session.stopRequested &&
-            session.sessionTs && checkAudio && selectAudio && (
-              <AudioCheckPanel key={session.id} check={checkAudio} busy={checkingAudio} selection={session.audioSelection}
-                select={(source, id) => selectAudio(session.id, source, id)}
-                live={{ targets: session.audioTargets, failures: session.audioFailures }} />
-            )}
           {/* マイクにも PC 音声にも続けて音が無い（#345）。文言は Core の AUDIO_INPUTS_SILENT_MESSAGE と同じ。 */}
           {session.audioInputsSilent && (
             <div data-testid="audio-inputs-silent">
