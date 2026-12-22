@@ -1713,3 +1713,27 @@ async def test_recording_marker_removed_on_abnormal_exit(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         await _run_host_listen(tmp_path)
     assert not any((tmp_path / ".doggies" / "sessions").glob(f"*/{LISTEN_RECORDING_FILENAME}"))
+
+
+@pytest.mark.asyncio
+async def test_unremovable_recording_marker_does_not_block_post_meeting(tmp_path, monkeypatch):
+    """目印を消せなくても（アクセス拒否等）会議後処理へ進む。目印は見つけ直しの補助にすぎない（Issue #306）。"""
+    from doggies.commands.shepherd.listen_ipc import LISTEN_RECORDING_FILENAME
+
+    async def _broker(*_a, **_k):
+        # 目印をファイルでなく中身のあるディレクトリに差し替える（unlink が OSError になる）。
+        (marker,) = (tmp_path / ".doggies" / "sessions").glob(f"*/{LISTEN_RECORDING_FILENAME}")
+        marker.unlink()
+        marker.mkdir()
+        (marker / "keep").touch()
+
+    _patch_listen_host(monkeypatch, broker=_broker, post_meeting_calls=[], marked=[])
+    reached: list[bool] = []
+
+    async def _post_meeting(*_a, **_k):
+        reached.append(True)
+
+    monkeypatch.setattr(listen, "_run_post_meeting_confined", _post_meeting)
+
+    await _run_host_listen(tmp_path)
+    assert reached == [True]

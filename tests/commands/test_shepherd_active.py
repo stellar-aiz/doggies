@@ -1,13 +1,16 @@
 """``shepherd active``（Issue #306）のテスト。
 
 画面を失った desktop が、続いている録音を見つけ直すための読み取り経路。録音中 = 録音中の目印があり、
-かつセッションのロックを生きた処理が持っている。会議後処理・作り直し・取り込み（ロックだけ）や、
-異常終了の残骸（目印だけ）は録音中に数えない。生きている持ち主には実プロセスを使う。
+目印に書かれた録音の pid が生きていて、かつセッションのロックが持たれている。会議後処理（ロックだけ）や、
+異常終了の残骸（死んだ pid の目印）は、作り直し・取り込みがロックしていても録音中に数えない。
+生きている持ち主には実プロセスを使う。
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -19,11 +22,18 @@ from tests.commands.test_shepherd_session_guard import _start_holder
 TS = "20261222-100000"
 
 
-def _session(project: Path, ts: str = TS, *, marker: bool = True) -> Path:
+def _dead_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def _session(project: Path, ts: str = TS, *, pid: int | None = None) -> Path:
+    """セッションを作る。``pid`` を渡せば、その pid の録音中の目印を置く。"""
     session = project / ".doggies" / "sessions" / ts
     session.mkdir(parents=True, exist_ok=True)
-    if marker:
-        (session / LISTEN_RECORDING_FILENAME).write_text("12345", encoding="utf-8")
+    if pid is not None:
+        (session / LISTEN_RECORDING_FILENAME).write_text(str(pid), encoding="utf-8")
     return session
 
 
@@ -38,20 +48,22 @@ def _active(*projects: Path) -> list[dict]:
 
 
 def test_marker_and_live_lock_is_recording(tmp_path: Path) -> None:
-    _session(tmp_path)
     holder = _start_holder(tmp_path, TS)
+    _session(tmp_path, pid=holder.pid)
     try:
         projects = _active(tmp_path)
     finally:
         holder.kill()
         holder.wait()
-    assert projects == [{"project_dir": str(tmp_path), "recordings": [{"session_ts": TS, "stop_requested": False}]}]
+    assert projects == [
+        {"project_dir": str(tmp_path), "checked": True, "recordings": [{"session_ts": TS, "stop_requested": False}]}
+    ]
 
 
 def test_stop_requested_is_reported_until_recording_ends(tmp_path: Path) -> None:
-    session = _session(tmp_path)
-    (session / HOST_STOP_SENTINEL_FILENAME).touch()
     holder = _start_holder(tmp_path, TS)
+    session = _session(tmp_path, pid=holder.pid)
+    (session / HOST_STOP_SENTINEL_FILENAME).touch()
     try:
         projects = _active(tmp_path)
     finally:
@@ -62,13 +74,24 @@ def test_stop_requested_is_reported_until_recording_ends(tmp_path: Path) -> None
 
 def test_leftover_marker_without_live_owner_is_not_recording(tmp_path: Path) -> None:
     """異常終了で目印だけ残ったセッション（ロックは OS が外している）。"""
-    _session(tmp_path)
+    _session(tmp_path, pid=_dead_pid())
     assert _active(tmp_path)[0]["recordings"] == []
+
+
+def test_leftover_marker_while_regenerating_is_not_recording(tmp_path: Path) -> None:
+    """異常終了の残骸を作り直し・取り込みがロックしている間も、録音の pid は死んでいるので録音中にしない。"""
+    _session(tmp_path, pid=_dead_pid())
+    regenerating = _start_holder(tmp_path, TS)
+    try:
+        assert _active(tmp_path)[0]["recordings"] == []
+    finally:
+        regenerating.kill()
+        regenerating.wait()
 
 
 def test_lock_without_marker_is_not_recording(tmp_path: Path) -> None:
     """会議後処理・作り直し・取り込みはロックを持つが目印を置かない。"""
-    _session(tmp_path, marker=False)
+    _session(tmp_path)
     holder = _start_holder(tmp_path, TS)
     try:
         assert _active(tmp_path)[0]["recordings"] == []
@@ -81,8 +104,8 @@ def test_many_projects_in_one_call_including_missing(tmp_path: Path) -> None:
     a, b, missing = tmp_path / "a", tmp_path / "b", tmp_path / "gone"
     a.mkdir()
     b.mkdir()
-    _session(a)
     holder = _start_holder(a, TS)
+    _session(a, pid=holder.pid)
     try:
         projects = _active(a, b, missing)
     finally:
@@ -94,11 +117,22 @@ def test_many_projects_in_one_call_including_missing(tmp_path: Path) -> None:
 
 def test_unreadable_project_does_not_hide_other_projects(tmp_path: Path) -> None:
     """登録パスが読めない（名前が長すぎる等）案件があっても、他の案件の録音は返す。"""
-    _session(tmp_path)
     holder = _start_holder(tmp_path, TS)
+    _session(tmp_path, pid=holder.pid)
     try:
         projects = _active(tmp_path / ("x" * 300), tmp_path)
     finally:
         holder.kill()
         holder.wait()
     assert [len(p["recordings"]) for p in projects] == [0, 1]
+    # 読めなかった案件は「録音が無い」ではなく「確かめられなかった」として返す。
+    assert [p["checked"] for p in projects] == [False, True]
+
+
+def test_unreadable_marker_is_reported_as_unchecked(tmp_path: Path) -> None:
+    """目印を読めないセッションは録音中にせず、案件を確かめられなかったとして返す。"""
+    session = _session(tmp_path)
+    (session / LISTEN_RECORDING_FILENAME).mkdir()  # 読めば IsADirectoryError（OSError）
+    (project,) = _active(tmp_path)
+    assert project["recordings"] == []
+    assert project["checked"] is False

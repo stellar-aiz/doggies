@@ -141,9 +141,9 @@ def request_listen_stop(dir: str, session_ts: str) -> Path:
 CHAT_READY_FILENAME = "chat.ready"
 
 # 録音中だけ置く目印（Issue #306）。host ``_listen`` が録音の開始時に書き、会議後処理に入る前と終了時に消す。
-# 「今録音中か」は、この目印と、セッションのロックを生きた処理が持っていることの両方で判定する
-# （``recordings.active_recordings``）。目印だけでは異常終了の残骸を、ロックだけでは会議後処理・作り直し・
-# 取り込みを区別できない。中身の pid は診断用で、生死の判定には使わない。
+# 中身は録音の pid。「今録音中か」は、この目印があり、その pid が生きていて、セッションのロックが持たれている
+# ことで判定する（``active.active_recordings``）。ロックだけでは会議後処理・作り直し・取り込みを、
+# 目印だけでは異常終了の残骸を区別できず、残骸を作り直しがロックしている間は pid で区別する。
 LISTEN_RECORDING_FILENAME = "listen.recording"
 
 

@@ -1686,7 +1686,15 @@ async def _listen(
                 )
         (transcript_path.parent / CHAT_READY_FILENAME).unlink(missing_ok=True)
         # 録音はここで終わり。会議後処理を録音中と取り違えさせない（Issue #306）。
-        recording_marker.unlink(missing_ok=True)
+        # 消せなくても会議後処理へ進む（目印は見つけ直しの補助。残っても書いた pid が死ねば録音中に数えない）。
+        try:
+            recording_marker.unlink(missing_ok=True)
+        except OSError as exc:
+            runlog = current_runlog()
+            if runlog is not None:
+                runlog.event_sync(
+                    "recording_marker_unremovable", stage="listen", level="warning", error_type=type(exc).__name__
+                )
         # Live を抜けた後、TUI consumer を止めて post-meeting は通常コンソール
         # に出す（``screen=True`` で alt screen を使っているため、Live の中で
         # 議事録を出しても終了時に消えてしまう）。
