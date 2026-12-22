@@ -236,6 +236,10 @@ class TestClassifyCaptureFailure:
         assert detail == "RuntimeError: goto failed"
         assert phase is None
 
+    async def test_browser_exception_hides_invite(self):
+        task = await self._make_done_task(RuntimeError("https://teams.microsoft.com/meet/id?p=SECRET"))
+        assert _classify_capture_failure(task, timed_out=False, is_join=True) == ("unknown", "RuntimeError", None)
+
     async def test_clean_finish_returns_ended(self):
         """例外なし終了 → ('ended', ..., None)。 # [LOGIC]"""
         task = await self._make_done_task(None)

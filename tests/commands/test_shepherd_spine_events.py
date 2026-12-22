@@ -53,7 +53,7 @@ class TestWireMapping:
         record = self._wire(BotJoining(url="https://teams.microsoft.com/meet/123?p=TESTPASSCODE"))
         assert record["event"] == "info"
         assert "TESTPASSCODE" not in record["payload"]["message"]
-        assert "p=<redacted>" in record["payload"]["message"]
+        assert "teams_meet" in record["payload"]["message"]
 
     def test_bot_joining_tui_also_redacts_before_truncation(self):
         """TUI ハンドラも 50 文字切り詰めの前に passcode を redact する。 # [LOGIC] AC-5
@@ -71,7 +71,7 @@ class TestWireMapping:
         _HANDLERS[BotJoining](BotJoining(url="https://teams.microsoft.com/meet/123?p=TESTPASSCODE"), _FakeTui())
         assert lines, "TUI ハンドラが 1 行出す"
         assert "TESTPASSCODE" not in lines[0]
-        assert "<redacted>" in lines[0]
+        assert "teams_meet" in lines[0]
 
 
 class TestIpcRoundTrip:

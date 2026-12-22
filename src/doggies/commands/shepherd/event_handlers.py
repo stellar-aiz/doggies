@@ -182,13 +182,8 @@ def _error(message: str) -> dict:
 # PostMeetingStarted は post_meeting.py が eager に emit するためここでは skip する
 # （domain の queue は post task 完了後にまとめて drain されるので liveness にならない）。
 def _bot_joining_line(event) -> str:
-    """``BotJoining`` の 1 行を wire と TUI で共有する (#2237 意思決定 7)。
-
-    passcode の redact は**切り詰めの前**に行う（先頭 50 文字に収まりうる）。wire と TUI で
-    別々に組むと、片方だけ直したときに同じ画面の 2 行で passcode が出たり出なかったりする。
-    文言ごと 1 箇所に寄せて、その状態を構造的に作れないようにする。
-    """
-    return f"bot: joining {redact_meeting_url(event.url)[:50]}..."
+    """画面にも wire にも会議 URL を出さない。"""
+    return f"会議に参加しています（{redact_meeting_url(event.url)}）"
 
 
 _WIRE_HANDLERS: dict[type, Callable[..., dict | None]] = {

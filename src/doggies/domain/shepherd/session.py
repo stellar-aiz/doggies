@@ -818,6 +818,7 @@ def _classify_capture_failure(
     task: asyncio.Task,
     *,
     timed_out: bool,
+    is_join: bool = False,
 ) -> tuple[JoinFailureReason, str, JoinPhase | None]:
     """ready に至らなかった mic_task を join 失敗理由 + 到達 phase に分類する (#651, #689)。
 
@@ -836,7 +837,8 @@ def _classify_capture_failure(
     if isinstance(exc, JoinFailed):
         return exc.reason, exc.detail, exc.phase
     if exc is not None:
-        return "unknown", f"{type(exc).__name__}: {exc}", None
+        # ブラウザ例外の本文には認証付き招待 URL が含まれうる。
+        return "unknown", type(exc).__name__ if is_join else f"{type(exc).__name__}: {exc}", None
     return "ended", "audio source ended before ready", None
 
 
@@ -906,7 +908,7 @@ async def _start_audio_capture(
             await _emit(events, AudioSourceFailed(capture_exc.message))
             return None, capture_exc.message
 
-        reason, detail, phase = _classify_capture_failure(mic_task, timed_out=timed_out)
+        reason, detail, phase = _classify_capture_failure(mic_task, timed_out=timed_out, is_join=is_join)
         await _cancel(mic_task)
         _record_runlog(
             "audio_source_not_ready",

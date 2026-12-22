@@ -705,3 +705,31 @@ def test_microphone_consent_is_not_read_off_windows(monkeypatch):
 
     monkeypatch.setattr(pcm_capture.sys, "platform", "darwin")
     assert pcm_capture.microphone_consent() is None
+
+
+@pytest.mark.asyncio
+async def test_diagnose_selection_loss_and_recovery(tmp_path):
+    """自動選択と録音信号は別々に記録し、再選択後の回復を時系列で追える。"""
+    from doggies.commands.shepherd.listen_audio import ListenAudioSource
+
+    source = ListenAudioSource(tmp_path)
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
+        source._remote._diagnostic(_SYSTAP_DEVICE_SELECTED, None)
+        await source._report("remote", "silent", 0.0)
+        source._remote._diagnostic(_SYSTAP_DEVICE_INVALIDATED, None)
+        source._remote._diagnostic(_SYSTAP_DEVICE_SWITCHED, None)
+        await source._report("remote", "active", 0.1)
+        await source._report("onsite", "failed")
+    records = [json.loads(line) for line in runlog.events_path.read_text().splitlines()]
+    timeline = [r["payload"] for r in records if r["event"] in {"audio_capture_diagnostic", "audio_input_status"}]
+    assert [p.get("state", p.get("detail")) for p in timeline] == [
+        _SYSTAP_DEVICE_SELECTED,
+        "silent",
+        _SYSTAP_DEVICE_INVALIDATED,
+        _SYSTAP_DEVICE_SWITCHED,
+        "active",
+        "failed",
+    ]
+    assert timeline[1] == {"source": "remote", "state": "silent", "peak": 0.0}
+    assert timeline[4] == {"source": "remote", "state": "active", "peak": 0.1}
+    assert timeline[5]["source"] == "onsite"

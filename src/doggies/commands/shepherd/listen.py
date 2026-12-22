@@ -840,8 +840,7 @@ def _build_listen_ports(
     )
     if config.join_url:
         system_src = None
-        # TUI にも passcode を出さない（#2237 意思決定 7）。切り詰めの前に redact する。
-        tui.append_status(f"audio: browser bot → {redact_meeting_url(config.join_url)[:60]}...")
+        tui.append_status("会議用ブラウザで参加します")
         tui.set_audio_sources(("meeting",))
     else:
         system_src = None  # 2原音は ListenAudioSource が一緒に開始・確定する。

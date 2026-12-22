@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import re
+from urllib.parse import urlsplit
 import time
 from datetime import datetime
 from typing import TYPE_CHECKING, cast, overload
@@ -233,13 +233,6 @@ def page_url(page) -> str:
     return ""
 
 
-# 会議 URL に載る passcode 相当のクエリ値。Teams の招待 URL (`p=`)、パスコードを `pwd=` で運ぶ
-# 会議 URL（対応外の URL を断るときの記録にも載りうる）、Teams 直行 URL (`coords=`。base64(JSON) で
-# 招待 URL と passcode をそのまま持つ #2230) の 3 キー。値だけを ``<redacted>`` へ完全置換する（部分残しはしない）。
-_MEETING_URL_SECRET_PARAM_RE = re.compile(r"(?<=[?&])(p|pwd|coords)=[^&]*")
-_REDACTED = "<redacted>"
-
-
 @overload
 def redact_meeting_url(url: str) -> str: ...
 @overload
@@ -247,21 +240,28 @@ def redact_meeting_url(url: None) -> None: ...
 
 
 def redact_meeting_url(url: str | None) -> str | None:
-    """会議 URL から passcode 相当のクエリ値を ``<redacted>`` に落とす純関数 (#2237)。
-
-    RunLog・log・wire に載る会議 URL は診断に「どの URL 形式・どの段まで進んだか」だけが
-    要り、値そのもの（会議の鍵）は要らない。``p`` / ``pwd`` / ``coords`` はキーを残し値だけ
-    ``<redacted>`` に完全置換する（末尾数文字残し等の部分マスクはしない。「一部でも残すと
-    "漏れていない" と言えない」— grill 意思決定 #2）。``coords`` は Teams の直行 URL
-    （``_to_light_meetings_url``）が持つ base64(JSON) で、中に招待 URL と passcode を丸ごと
-    含む（#2230）が、decode / re-encode はせず値ごと置換する（Teams の内部形式に結合させない。
-    診断に要るのは「coords が載っていたか」だけで、meetingCode は同じ URL の path にもある
-    ― grill 意思決定 #3）。該当パラメータを持たない URL（Google Meet 等）は不変で返し、
-    ``None`` は ``None`` のまま返す（呼び元の分岐を増やさない）。
-    """
+    """URL の代わりに既知の画面種別だけを返す。会議 ID、転送先、認証値は残さない。"""
     if url is None:
         return None
-    return _MEETING_URL_SECRET_PARAM_RE.sub(lambda m: f"{m.group(1)}={_REDACTED}", url)
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return "invalid"
+    if host == "meet.google.com":
+        return "google_meet"
+    if host in {"teams.microsoft.com", "teams.live.com"}:
+        for prefix, stage in (
+            ("/light-meetings/", "teams_direct"),
+            ("/v2/", "teams_v2"),
+            ("/dl/launcher/", "teams_launcher"),
+            ("/l/meetup-join/", "teams_invite"),
+            ("/meet/", "teams_meet"),
+        ):
+            if parts.path.startswith(prefix):
+                return stage
+        return "teams_other"
+    return "other"
 
 
 async def _pre_click_failure(
@@ -374,7 +374,7 @@ async def fail_pre_click_exception(page, *, provider: str, exc: BaseException) -
     ``("unknown", "TimeoutError: …", None)`` に丸められ、screenshot も DOM も最終 URL も
     残らなかった（2026-08 以降 4 run が同一 detail で全滅）。ここで evidence を採り
     ``phase="pre_click"`` を明示することで、doctor が RunLog だけで「launcher のどの段で
-    止まったか」を言えるようにする。``detail`` には元例外の型名と本文を載せる（#887 の続き）。
+    止まったか」を言えるようにする。``detail`` には会議情報を含みうる例外本文を除き、型名を載せる（#887 の続き）。
 
     click 前なので冪等 ＝ retry 規律（#689）は従来どおり retry 可のまま変わらない。
     """
@@ -383,7 +383,7 @@ async def fail_pre_click_exception(page, *, provider: str, exc: BaseException) -
         provider=provider,
         prefix=f"{provider}-pre-click-failure",
         reason="unknown",
-        detail=f"{type(exc).__name__}: {exc}",
+        detail=f"{type(exc).__name__}: pre_click",
     )
 
 

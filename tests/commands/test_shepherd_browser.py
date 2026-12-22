@@ -611,7 +611,7 @@ async def test_join_page_pre_click_timeout_leaves_evidence_and_phase(tmp_path):
     assert payload["phase"] == "pre_click"
     assert payload["reason"] == "unknown"
     assert payload["detail"].startswith("TimeoutError:")
-    assert payload["url"] == stall_url, "止まった段（launcher 2 段目）が URL で読める"
+    assert payload["url"] == "teams_launcher"
     assert payload["evidence"].endswith(".png") and "teams-pre-click-failure" in payload["evidence"]
     # screenshot は Playwright 側がファイルを書く（モックなので実体は出ない）。撮影要求と
     # DOM ダンプの実ファイルの両方が残ることを見る。
@@ -647,7 +647,7 @@ async def test_join_page_emits_prejoin_race_winner(tmp_path):
         race = _event(runlog, "prejoin_race_resolved")
 
     assert race["payload"]["winner"] == "continue_browser"
-    assert race["payload"]["url"] == url
+    assert race["payload"]["url"] == "teams_launcher"
     assert isinstance(race["payload"]["elapsed_ms"], int)
     assert race["payload"]["platform"] == "teams"
 
@@ -793,7 +793,7 @@ async def test_join_page_direct_url_skips_race_and_continue_click(tmp_path, monk
     from doggies.commands.shepherd.join_lifecycle import redact_meeting_url
 
     assert direct["payload"]["url"] == redact_meeting_url(goto_url)
-    assert "p=<redacted>" in direct["payload"]["url"] and "coords=<redacted>" in direct["payload"]["url"]
+    assert direct["payload"]["url"] == "teams_direct"
     assert "prejoin_race_resolved" not in names
     assert "bot_joined" in names and joined == [True]
 
@@ -818,7 +818,7 @@ async def test_join_page_falls_back_to_launcher_when_direct_prejoin_absent(tmp_p
         names = [e.get("event") for e in _events(runlog)]
 
     assert direct["payload"]["reason"] == "fallback_prejoin_absent"
-    assert direct["payload"]["url"].startswith("https://teams.microsoft.com/light-meetings/launch?")
+    assert direct["payload"]["url"] == "teams_direct"
     goto_urls = [c.args[0] for c in page.goto.await_args_list]
     assert len(goto_urls) == 2 and goto_urls[1] == _MEET_URL, "2 回目は元の招待 URL"
     assert race["payload"]["winner"] == "continue_browser"
@@ -945,7 +945,7 @@ async def test_google_meet_join_page_pre_click_bare_exception_leaves_evidence_an
     payload = failed["payload"]
     assert payload["phase"] == "pre_click"
     assert payload["platform"] == "google_meet"
-    assert payload["url"] == _GOOGLE_MEET_URL
+    assert payload["url"] == "google_meet"
     assert payload["evidence"].endswith(".png") and "google_meet-pre-click-failure" in payload["evidence"]
     assert len(list(evidence_dir.glob("google_meet-pre-click-failure-*.html"))) == 1
 

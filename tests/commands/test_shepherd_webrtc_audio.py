@@ -620,7 +620,7 @@ def test_sink_records_only_allowed_hook_events(tmp_path):
                     "error": "boom",
                     "stage": "evil",
                     "hook": "h1",
-                    "at": "t1",
+                    "at": "2026-12-22T00:00:00.000Z",
                 }
             )
         )
@@ -653,9 +653,15 @@ def test_sink_records_only_allowed_hook_events(tmp_path):
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
         asyncio.run(run())
         first, second = _events(runlog, "audio_hook_error")
-        assert first["payload"] == {"source": "webrtc", "hook": "h1", "at": "t1", "where": "send", "error": "boom"}
+        assert first["payload"] == {
+            "source": "webrtc",
+            "hook": b._diagnostic_id("h1"),
+            "at": "2026-12-22T00:00:00.000Z",
+            "where": "send",
+            "error": "other",
+        }
         assert first["level"] == "warning"
-        assert second["payload"] == {"source": "webrtc", "hook": None, "at": None, "where": "unknown", "error": "42"}
+        assert second["payload"] == {"source": "webrtc", "hook": None, "at": None, "where": "unknown", "error": "other"}
         (dropped,) = _events(runlog, "audio_chunk_dropped")
         assert dropped["payload"] == {
             "source": "webrtc",
@@ -663,17 +669,17 @@ def test_sink_records_only_allowed_hook_events(tmp_path):
             "at": None,
             "dropped": 30,
             "dropped_seconds": 3.0,
-            "first_at": "a",
-            "last_at": "b",
+            "first_at": None,
+            "last_at": None,
         }
         (attached,) = _events(runlog, "audio_track_attached")
         assert attached["level"] == "info"  # 正常時の状態。警告ではない（#3104）
         assert attached["payload"] == {
             "source": "webrtc",
-            "hook": "h1",
-            "at": "t2",
+            "hook": b._diagnostic_id("h1"),
+            "at": None,
             "tracks": 2,
-            "track_id": "abc",
+            "track_id": b._diagnostic_id("abc"),
             "method": None,
         }
         assert _events(runlog, "listen_start") == []
@@ -720,7 +726,7 @@ def test_flush_reports_error_text_and_seconds(tmp_path):
     assert event["payload"] == {
         "source": "webrtc",
         "reason": "flush_failed",
-        "error": "Error: transport closed",
+        "error": "Error",
         "unsent_seconds": 1.5,
         "dropped_seconds": 0,
     }
@@ -764,3 +770,34 @@ def test_flush_complete_when_nothing_was_lost(tmp_path):
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
         assert asyncio.run(b._flush_webrtc_audio(page)) is True
         assert _events(runlog, "audio_recording_incomplete") == []
+
+
+async def test_diagnostic_excludes_meeting_credentials_and_audio(tmp_path):
+    from doggies.commands.shepherd.join_lifecycle import emit_direct_url_outcome, fail_pre_click_exception
+    from unittest.mock import AsyncMock
+
+    sink = b._WebRTCAudioSink(asyncio.Queue(), on_started=lambda _: None)
+    url = "https://teams.microsoft.com/meet/PRIVATE-ID?token=PRIVATE-TOKEN"
+    page = AsyncMock()
+    page.url = url
+    page.content.return_value = "<p>会議</p>"
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as runlog:
+        emit_direct_url_outcome("teams", reason="prejoin_visible", url=url, elapsed_ms=10)
+        exc = await fail_pre_click_exception(page, provider="teams", exc=RuntimeError(url))
+        await sink.on_event(
+            json.dumps(
+                {
+                    "event": "audio_hook_error",
+                    "where": "send",
+                    "error": "Error: " + url,
+                    "pcm": "PRIVATE-AUDIO",
+                    "hook": url,
+                }
+            )
+        )
+        await sink.on_event(
+            json.dumps({"event": "audio_hook_recovered", "attempts": 1, "seconds": 2, "token": "PRIVATE-TOKEN"})
+        )
+        text = runlog.events_path.read_text()
+    assert "teams_meet" in text and "audio_hook_recovered" in text
+    assert "PRIVATE" not in text + exc.detail and "https://" not in text
