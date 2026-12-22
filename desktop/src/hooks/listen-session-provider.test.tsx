@@ -415,3 +415,56 @@ it("確認音が終わるまで、別プロジェクトからも会議を開始�
   expect(captured.runs).toHaveLength(1)
   await expect(result.current.checkAudio!("tone")).rejects.toThrow()
 })
+
+it("固定先が切れた後も片側だけを再指定し、実収音まで入力待ちにする", async () => {
+  const { result } = renderHook(() => useListenSession(), { wrapper })
+  const audioSelection = { onsite: "A", remote: "B" }
+  act(() => result.current.start({ ...startOptions, audioSelection }))
+  expect(captured.options?.audioSelection).toEqual(audioSelection)
+  const event = (name: string, payload: object) => captured.options!.onEvent({
+    event: name, payload, ts: "now", level: "info", stage: null,
+  } as DoggiesEnvelope)
+  const live = () => result.current.liveSession!
+  act(() => {
+    event("audio_input_status", { source: "onsite", state: "active", peak: 0.3 })
+    event("audio_capture_target", { source: "remote", mode: "device", name: "ヘッドセット" })
+    event("audio_input_status", { source: "remote", state: "active", peak: 0.7 })
+    event("audio_capture_failed", { source: "remote", reason: "切断" })
+  })
+  expect(live().audioInputs?.remote).toBe("failed")
+  expect(live().audioTargets?.remote.name).toBe("ヘッドセット")
+  expect(live().audioSelection).toEqual(audioSelection)
+  act(() => event("audio_device_selected", { source: "remote", device_id: null }))
+  expect(live().audioTargets?.remote).toBeUndefined()
+  expect(live().audioFailures?.remote).toBeUndefined()
+  expect(live().audioPeaks).toEqual({ onsite: 0.3, remote: null })
+  expect(live().audioSelection).toEqual({ onsite: "A", remote: null })
+  act(() => {
+    event("audio_input_status", { source: "remote", state: "waiting" })
+    event("audio_capture_target", { source: "remote", mode: "device", name: "内蔵" })
+  })
+  expect(live().audioInputs).toEqual({ onsite: "active", remote: "waiting" })
+  act(() => event("audio_input_status", { source: "remote", state: "active", peak: 0.2 }))
+  expect(live().audioInputs?.remote).toBe("active")
+  await expect(result.current.checkAudio!("test")).rejects.toThrow()
+  vi.mocked(runAudioCheck).mockResolvedValueOnce({ devices: [], inputs: {}, errors: {} })
+  await act(async () => { await result.current.checkAudio!("devices") })
+  expect(runAudioCheck).toHaveBeenLastCalledWith(expect.any(String), "devices", undefined)
+})
+
+it.each(["同名の再生先", "別の再生先"])("自動追従で %s に変わっても前のピークを引き継がない", (name) => {
+  const { result } = renderHook(() => useListenSession(), { wrapper })
+  act(() => result.current.start(startOptions))
+  const event = (kind: string, payload: object) => captured.options!.onEvent({
+    event: kind, payload, ts: "now", level: "info", stage: null,
+  } as DoggiesEnvelope)
+  act(() => {
+    event("audio_capture_target", { source: "remote", mode: "device", name: "同名の再生先" })
+    event("audio_input_status", { source: "remote", state: "active", peak: 0.6 })
+  })
+  expect(result.current.liveSession?.audioPeaks?.remote).toBe(0.6)
+  act(() => event("audio_capture_target", { source: "remote", mode: "device", name }))
+  expect(result.current.liveSession?.audioInputs?.remote).toBe("waiting")
+  expect(result.current.liveSession?.audioPeaks?.remote).toBeNull()
+  expect(result.current.liveSession?.audioTargets?.remote.name).toBe(name)
+})

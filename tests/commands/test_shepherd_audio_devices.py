@@ -84,6 +84,21 @@ async def test_tone_is_explicit_and_failed_source_stays_distinct(devices, monkey
     assert "private" not in str(snap)
 
 
+async def test_probe_uses_each_selection_independently(devices, monkeypatch):
+    opened = {}
+
+    async def mic(self, *args, **kwargs):
+        opened["onsite"] = self.device_id
+
+    async def pc(self, *args, **kwargs):
+        opened["remote"] = self.device_id
+
+    monkeypatch.setattr(audio.MicrophoneCapture, "stream", mic)
+    monkeypatch.setattr(audio.SystemPCMCapture, "stream", pc)
+    await audio.inspect_audio(test=True, devices={"remote": "外部"})
+    assert opened == {"onsite": None, "remote": "外部"}
+
+
 async def test_tone_after_ready_and_no_peak_across_devices(devices, monkeypatch):
     async def switching(self, queue, stop, ready):
         devices.assert_not_called()

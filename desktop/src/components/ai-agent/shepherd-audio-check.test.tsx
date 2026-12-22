@@ -22,7 +22,7 @@ const snapshot: AudioCheck = {
 
 it("機器側に音があっても実収音が無音なら入力ありと表示しない", async () => {
   const check = vi.fn(async () => snapshot)
-  render(<AudioCheckPanel check={check} />)
+  render(<AudioCheckPanel check={check} selection={{}} select={vi.fn()} />)
   fireEvent.click(screen.getByText("音源を確認"))
   expect(check).not.toHaveBeenCalled()
   fireEvent.click(screen.getByText("発声を確認"))
@@ -32,7 +32,7 @@ it("機器側に音があっても実収音が無音なら入力ありと表示�
   expect(screen.getByText("取得失敗")).toBeTruthy()
   expect(screen.getByText("未測定")).toBeTruthy()
   expect(screen.queryByText("入力あり")).toBeNull()
-  expect(check).toHaveBeenCalledWith("test")
+  expect(check).toHaveBeenCalledWith("test", {})
 })
 
 it.each(["devices", "test", "tone"] as const)("確認は資格情報も案件も渡さず、テスト音は明示したときだけ鳴らす %s", async mode => {
@@ -43,4 +43,29 @@ it.each(["devices", "test", "tone"] as const)("確認は資格情報も案件も
   expect(options.args).toEqual(["shepherd", "audio-check", "--json", ...flags])
   options.onEvent(snapshot as unknown as Parameters<typeof options.onEvent>[0])
   expect(await result).toEqual(snapshot)
+})
+
+it("会議中は機器一覧だけを更新し、切断した機器を再試行するか自動に戻せる", async () => {
+  const check = vi.fn(async () => ({ ...snapshot, devices: snapshot.devices.slice(0, 1) }))
+  const select = vi.fn()
+  render(<AudioCheckPanel check={check} selection={{ remote: "phones" }} select={select}
+    live={{ targets: { remote: { name: "ヘッドセット" } }, failures: { remote: "切断" } }} />)
+  fireEvent.click(screen.getByText("録音する機器を変更"))
+  expect(screen.queryByText("テスト音を鳴らす")).toBeNull()
+  expect(screen.queryByText("発声を確認")).toBeNull()
+  fireEvent.click(screen.getByText("機器一覧を更新"))
+  expect(await screen.findByText(/選択した機器が一覧にありません/)).toBeTruthy()
+  expect(screen.getByText("ヘッドセット")).toBeTruthy()
+  fireEvent.click(screen.getByText("再試行"))
+  expect(select).toHaveBeenCalledWith("remote", "phones")
+  fireEvent.change(screen.getByLabelText("PC音声"), { target: { value: "" } })
+  expect(select).toHaveBeenLastCalledWith("remote", null)
+})
+
+it("確認時も指定した機器のみを渡す", async () => {
+  const result = runAudioCheck("/repo", "test", { onsite: "A", remote: null })
+  const [options] = vi.mocked(spawnDoggies).mock.calls[0]
+  expect(options.args).toEqual(["shepherd", "audio-check", "--json", "--test", "--microphone-id", "A"])
+  options.onEvent(snapshot as unknown as Parameters<typeof options.onEvent>[0])
+  await result
 })

@@ -3,42 +3,35 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import math
 import subprocess
 import sys
-from typing import Any
 
 import numpy as np
 
-from doggies.commands.shepherd.pcm_capture import MicrophoneCapture, SystemPCMCapture, microphone_label
+from doggies.commands.shepherd.pcm_capture import (
+    MicrophoneCapture,
+    SystemPCMCapture,
+    microphone_devices,
+    microphone_id,
+    microphone_label,
+)
 from doggies.domain.shepherd.events import input_state_of
 from doggies.services import systap
 
 _TEST_SECONDS = 4.0
 
 
-def _mic_id(device: dict[str, Any]) -> str:
-    """番号の再利用によって別の機器が開かれないよう、API と名前も照合する。"""
-    key = f"{device['index']}:{device['hostapi']}:{device['name']}"
-    return hashlib.sha256(key.encode()).hexdigest()[:24]
-
-
 def _microphones() -> list[dict]:
     import sounddevice as sd
 
-    raw = sd.query_devices()
     default = sd.default.device[0]
-    apis = sd.query_hostapis()
     devices = []
-    for item in raw:
-        if item["max_input_channels"] <= 0:
-            continue
-        device = {**item, "hostapi": apis[item["hostapi"]]["name"]}
+    for device in microphone_devices(sd):
         devices.append(
             {
                 "source": "onsite",
-                "id": _mic_id(device),
+                "id": microphone_id(device),
                 "name": microphone_label(device),
                 "default": device["index"] == default,
                 # PortAudio は機器のメーターを提供しない。未測定をゼロで埋めない。
@@ -93,7 +86,7 @@ async def _play_when_ready(ready: asyncio.Event, task: asyncio.Task, errors: dic
         errors["tone"] = "確認音を再生できません。既定の出力先を確認してください。"
 
 
-async def _probe(inputs: dict, errors: dict, tone: bool) -> None:
+async def _probe(inputs: dict, errors: dict, tone: bool, devices: dict[str, str]) -> None:
     mic = MicrophoneCapture()
     ready = asyncio.Event()
     targets = set()
@@ -103,6 +96,8 @@ async def _probe(inputs: dict, errors: dict, tone: bool) -> None:
 
     pc = SystemPCMCapture(on_target=remember_target)
     captures = {"onsite": mic, "remote": pc}
+    for source, capture in captures.items():
+        capture.device_id = devices.get(source) or None
     stop = asyncio.Event()
     tasks = {
         "onsite": asyncio.create_task(mic.stream(_Discard(), stop)),
@@ -116,7 +111,7 @@ async def _probe(inputs: dict, errors: dict, tone: bool) -> None:
         stop.set()
         await asyncio.gather(*tasks.values(), return_exceptions=True)
     if "index" in mic.device:
-        inputs["onsite"].update(name=microphone_label(mic.device), id=_mic_id(mic.device))
+        inputs["onsite"].update(name=microphone_label(mic.device), id=microphone_id(mic.device))
     if pc.target:
         inputs["remote"].update(name=pc.target[1], id=pc.target_id)
     for source, task in tasks.items():
@@ -131,16 +126,16 @@ async def _probe(inputs: dict, errors: dict, tone: bool) -> None:
             inputs[source].update(state=input_state_of(peak), peak=peak)
 
 
-async def inspect_audio(*, test: bool = False, tone: bool = False) -> dict:
+async def inspect_audio(*, test: bool = False, tone: bool = False, devices: dict[str, str] | None = None) -> dict:
     """列挙だけでは収音を開始しない。機器側のピークは実収音の判定に使わない。"""
-    devices = []
+    candidates = []
     errors: dict[str, str] = {}
     inputs = {source: dict(state="waiting", peak=None, name=None, id=None) for source in ("onsite", "remote")}
     for source, enumerate_devices in (("onsite", _microphones), ("remote", _outputs)):
         try:
-            devices.extend(await asyncio.to_thread(enumerate_devices))
+            candidates.extend(await asyncio.to_thread(enumerate_devices))
         except Exception:
             errors[source] = "機器の一覧を取得できませんでした。"
     if test or tone:
-        await _probe(inputs, errors, tone)
-    return {"devices": devices, "inputs": inputs, "errors": errors}
+        await _probe(inputs, errors, tone, devices or {})
+    return {"devices": candidates, "inputs": inputs, "errors": errors}

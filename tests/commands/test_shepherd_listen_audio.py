@@ -509,3 +509,92 @@ def test_recording_all_silent_is_logged_only_when_no_source_ever_had_audio(tmp_p
         "onsite": {"max_peak": 9e-05, "frames": 48000, "incomplete": False, "failed": False},
         "remote": {"max_peak": 0.0, "frames": 48000, "incomplete": True, "failed": True},
     }
+
+
+@pytest.mark.asyncio
+async def test_select_during_listen_keeps_wav_and_waits_after_disconnect(tmp_path, monkeypatch):
+    """#441 AC-1: 固定先を失っても、自動復帰の明示まで機器を開かない。# [LOGIC]"""
+    from doggies.domain.shepherd import events as ev
+
+    opened = []
+    disconnect = asyncio.Event()
+
+    async def capture(self, queue, stop, ready_event=None):
+        opened.append(self.device_id)
+        self.started_at = 100.0
+        self.frames += 4800
+        self.ended_at = 100.0 + self.frames / 48000
+        self._diagnostic(f'[systap:target] mode=device name="{self.device_id or "既定"}"', None)
+        packet = struct.pack("<4800f", *([0.25] * 4800))
+        await queue.put(packet)
+        self._meter.reset_window()
+        await self._meter.add(packet)
+        if self.device_id:
+            await disconnect.wait()
+            self.last_error = "[systap] error: fixed_device_lost"
+            raise RuntimeError
+        await stop.wait()
+
+    monkeypatch.setattr(la.SystemPCMCapture, "stream", capture)
+    monkeypatch.setattr(la, "MicrophoneCapture", _FiniteCapture)
+    _FiniteCapture.produced = []
+    events = asyncio.Queue()
+    source = la.ListenAudioSource(tmp_path, events=events, devices={"onsite": "mic"})
+    source.enable_device_selection()
+
+    def active(event):
+        return isinstance(event, ev.AudioInputStatus) and event.source == "remote" and event.state == "active"
+
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
+        task = asyncio.create_task(source.stream(asyncio.Queue()))
+        try:
+            await _collect_until(events, active)
+            source.select_device("remote", "古い指定")
+            source.select_device("remote", "外部")
+            seen = await _collect_until(events, active)
+            assert seen[:3] == [
+                ev.AudioDeviceSelected("remote", "外部"),
+                ev.AudioInputStatus("remote", "waiting"),
+                ev.AudioCaptureTarget("remote", "device", "外部"),
+            ]
+            disconnect.set()
+            failure = (await _collect_until(events, lambda e: isinstance(e, ev.AudioCaptureFailed)))[-1]
+            assert "fixed_device_lost" in failure.reason and "自動" in failure.reason
+            assert opened == [None, "外部"]
+            source.select_device("remote", None)
+            seen = await _collect_until(events, active)
+            assert seen[0] == ev.AudioDeviceSelected("remote", None)
+            assert opened == [None, "外部", None]
+            assert _FiniteCapture.produced == [True]
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    with wave.open(str(tmp_path / "remote.wav")) as recording:
+        assert recording.getnframes() == 4800
+    log = read_runlog_events(runlog.dir)
+    assert [
+        e["payload"]["reason"]
+        for e in log
+        if e["event"] == "audio_device_selected" and e["payload"]["source"] == "remote"
+    ] == ["user_selection", "auto_restored"]
+    assert sum(e["event"] == "audio_recording_incomplete" for e in log) == 1
+
+
+@pytest.mark.parametrize(("selectable", "started"), [(True, False), (False, True)])
+async def test_both_sources_failing_without_recovery_never_wait_for_a_device_change(
+    tmp_path, monkeypatch, selectable, started
+):
+    async def unavailable(self, *args, **kwargs):
+        if started:
+            self.started_at = 100.0
+        raise RuntimeError("収音先なし")
+
+    monkeypatch.setattr(la.SystemPCMCapture, "stream", unavailable)
+    monkeypatch.setattr(la.MicrophoneCapture, "stream", unavailable)
+    source = la.ListenAudioSource(tmp_path)
+    if selectable:
+        source.enable_device_selection()
+    async with asyncio.timeout(3):
+        with pytest.raises(RuntimeError, match="両方"):
+            await source.stream(asyncio.Queue())

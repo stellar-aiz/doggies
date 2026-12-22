@@ -733,3 +733,100 @@ async def test_diagnose_selection_loss_and_recovery(tmp_path):
     assert timeline[1] == {"source": "remote", "state": "silent", "peak": 0.0}
     assert timeline[4] == {"source": "remote", "state": "active", "peak": 0.1}
     assert timeline[5]["source"] == "onsite"
+
+
+async def test_switch_padding_preserves_timeline_without_counting_as_input():
+    """#441: 切替の空白を同じ時間軸に置き、再開する収音の連番は 0 から受け取る。"""
+    capture = SystemPCMCapture()
+    out = asyncio.Queue()
+    for end in (100.0, 101.1):
+        reader = asyncio.StreamReader()
+        reader.feed_data(
+            b"PCM1" + struct.pack("<IIQd", 48000, 4800, 0, end) + struct.pack("<4800f", *([0.25] * 4800)) + b"END1"
+        )
+        await capture._read(reader, out)
+    assert capture.started_at == 99.9 and capture.ended_at == 101.1
+    assert capture.frames == 57600
+    assert len(out.get_nowait()) == 4800 * 4
+    assert out.get_nowait() == bytes(48000 * 4)
+    assert len(out.get_nowait()) == 4800 * 4
+
+
+async def test_mic_selection_checks_device_identity_and_detects_disconnect(monkeypatch):
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    from doggies.commands.shepherd import audio_devices, pcm_capture
+
+    info = dict(index=4, hostapi=0, name="外部", default_samplerate=48000, max_input_channels=1)
+    opened = []
+
+    def stream(**kwargs):
+        opened.append(kwargs["device"])
+        return nullcontext(SimpleNamespace(active=False))
+
+    sd = SimpleNamespace(
+        default=SimpleNamespace(device=(2, 1)),
+        query_devices=lambda index=None, kind=None: [info] if index is None else info,
+        query_hostapis=lambda index=None: [dict(name="WASAPI")] if index is None else dict(name="WASAPI"),
+        RawInputStream=stream,
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    mic = pcm_capture.MicrophoneCapture()
+    mic.device_id = audio_devices._microphones()[0]["id"]
+    with pytest.raises(RuntimeError, match="停止"):
+        await mic.stream(asyncio.Queue(), asyncio.Event())
+    info["name"] = "別の機器"
+    with pytest.raises(RuntimeError, match="見つかりません"):
+        await mic.stream(asyncio.Queue(), asyncio.Event())
+    assert opened == [4]
+
+
+@pytest.mark.parametrize("device_id", [None, "spk-1"])
+async def test_system_only_passes_device_id_when_fixed(monkeypatch, device_id):
+    from doggies.commands.shepherd import pcm_capture
+
+    async def launch(*args, **kwargs):
+        assert args[1:] == (
+            "--stt-backend",
+            "pcm",
+            "--source",
+            "system",
+            *(["--device-id", "spk-1"] if device_id else []),
+        )
+        raise RuntimeError("起動を確認")
+
+    monkeypatch.setattr(pcm_capture.systap, "binary_path", lambda: "test")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    capture = SystemPCMCapture()
+    capture.device_id = device_id
+    with pytest.raises(RuntimeError, match="起動を確認"):
+        await capture.stream(asyncio.Queue(), asyncio.Event())
+
+
+async def test_follow_resets_peak_on_same_name_different_id():
+    """#441: 自動追従で同名の別機器に移っても前の発声を次の機器で報告しない。"""
+    states = []
+
+    async def report(state, peak):
+        states.append((state, peak))
+
+    pc = SystemPCMCapture(report)
+    target = '[systap:target] mode=device follow=sessions name="出力"'
+    pc._diagnostic(target + ' id="one"', None)
+    await pc._meter.add(bytes(4))
+    await pc._meter.add(struct.pack("<f", 0.5))
+    pc._diagnostic(target + ' id="two"', None)
+    await pc._meter.add(bytes(4))
+    assert states == [("silent", 0.0), ("silent", 0.0)]
+    assert pc.max_peak == 0.5
+
+
+async def test_switch_never_fills_clock_jump_over_three_hours(tmp_path):
+    from doggies.commands.shepherd.pcm_capture import _pad_switch
+
+    out = asyncio.Queue(maxsize=1)
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as log:
+        async with asyncio.timeout(1):
+            assert await _pad_switch(out, "remote", 100, 100 + 10801) == 0
+    assert out.empty()
+    assert _runlog_events(log.dir, "audio_switch_gap")[0]["payload"]["too_long"] is True

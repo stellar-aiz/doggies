@@ -317,7 +317,7 @@ class AudioCaptureStarted:
     source: str  # "systap-native" / "systap-whisper" / "webrtc"
 
 
-AudioInputState = Literal["active", "silent", "failed"]
+AudioInputState = Literal["active", "silent", "failed", "waiting"]
 
 #: PC 音声の収音が録っている対象の種類（#45）。``process`` はすべてのアプリ、``device`` は再生先 1 台。
 AudioCaptureMode = Literal["process", "device"]
@@ -353,6 +353,14 @@ class AudioInputStatus:
     source: str  # onsite / remote / meeting
     state: AudioInputState
     peak: float | None = None
+
+
+@dataclass
+class AudioDeviceSelected:
+    """取得の指定。自動は None。実際に開いた機器は AudioCaptureTarget で示す。"""
+
+    source: str
+    device_id: str | None
 
 
 @dataclass
@@ -520,6 +528,7 @@ ShepherdEvent = Union[
     BotJoinFailed,
     AudioCaptureStarted,
     AudioInputStatus,
+    AudioDeviceSelected,
     AudioCaptureFailed,
     AudioCaptureTarget,
     RemoteAudioMissing,

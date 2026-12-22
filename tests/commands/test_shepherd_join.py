@@ -117,6 +117,9 @@ def test_listen_help_lists_only_the_options_that_work():
     assert names == sorted(
         [
             "--audio-check",
+            "--audio-control",
+            "--microphone-id",
+            "--playback-id",
             "--agent",
             "--verbose",
             "--system-audio",

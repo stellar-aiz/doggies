@@ -2,7 +2,7 @@ import { UiError, errorUiMessage, uiMessage } from "@/lib/ui-message"
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { listActiveRecordings, requestRecordingStop, runShepherdListen, type ActiveRecording, type ListenRun } from "@/lib/shepherd"
 import { recordAppDiagnostic } from "@/lib/app-log"
-import { runAudioCheck, type AudioCheckMode } from "@/lib/shepherd-audio"
+import { runAudioCheck, type AudioCheckMode, type AudioSelection, type AudioSource } from "@/lib/shepherd-audio"
 import { REPO_ROOT } from "@/lib/repoRoot"
 import { ProjectsContext } from "@/hooks/useProjects"
 import type { DoggiesEnvelope, PostMeetingTranscriptionProgress } from "@/lib/doggies"
@@ -12,6 +12,14 @@ import {
   type ListenSessionContextType,
   type StartListenOptions,
 } from "@/hooks/useListenSession"
+
+function waitingForInput(cur: ListenSession, source: string) {
+  return {
+    audioInputs: { ...cur.audioInputs, [source]: 'waiting' as const },
+    audioPeaks: { ...cur.audioPeaks, [source]: null },
+    audioInputAt: { ...cur.audioInputAt, [source]: Date.now() },
+  }
+}
 
 // 会議セッション（shepherd listen/join）を会議 1 本ごとに走らせ、状態をアプリ全体へ配る
 // provider（#1212）。セッションの寿命をシェパードペインのローカル state から切り離すことで、
@@ -64,6 +72,22 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
         case "listen_started":
           patch(id, { startedAt: Date.now(), sessionTs: envelope.payload.session_ts ?? null })
           break
+        case "audio_device_selected": {
+          // 選択と収音は別。新しいフレームが届くまで、前の機器の値を表示しない。
+          const { source, device_id } = envelope.payload
+          patch(id, cur => {
+            const audioFailures = { ...cur.audioFailures }
+            const audioTargets = { ...cur.audioTargets }
+            delete audioFailures[source]
+            delete audioTargets[source]
+            return {
+              audioFailures, audioTargets,
+              audioSelection: { ...cur.audioSelection, [source]: device_id },
+              ...waitingForInput(cur, source),
+            }
+          })
+          break
+        }
         case "audio_capture_started":
           patch(id, (cur) => ({
             liveStatus: cur.liveStatus === "starting" ? "listening" : cur.liveStatus,
@@ -85,7 +109,11 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
           break
         case "audio_capture_target": {
           const { source, mode, name } = envelope.payload
-          patch(id, (cur) => ({ audioTargets: { ...cur.audioTargets, [source]: { mode, name } } }))
+          patch(id, (cur) => ({
+            audioTargets: { ...cur.audioTargets, [source]: { mode, name } },
+            // 自動追従で取得先が変わる場合にも、前の機器のピークを持ち越さない。
+            ...(cur.audioTargets?.[source] && cur.audioInputs?.[source] !== 'failed' ? waitingForInput(cur, source) : {}),
+          }))
           break
         }
         case "remote_audio_missing": {
@@ -104,7 +132,7 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
           patch(id, { audioInputsSilent: true })
           break
         case "audio_capture_failed":
-          // statusLine は後続の info に上書きされるので使わない。専用の欄に会議終了まで残す（#2570）。
+          // statusLine は後続の info に上書きされるので使わない。専用の欄に再指定または会議終了まで残す（#2570）。
           patch(id, (cur) => ({
             audioInputs: { ...cur.audioInputs, [envelope.payload.source]: 'failed' as const },
             audioFailures: { ...cur.audioFailures, [envelope.payload.source]: envelope.payload.reason },
@@ -221,14 +249,14 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
   // ペインが切り替わっても、確認音が会議に混ざらないように起動を排他する。
   const [checkingAudio, setCheckingAudio] = useState<AudioCheckMode | null>(null)
   const checkingRef = useRef(false)
-  const checkAudio = useCallback(async (mode: AudioCheckMode) => {
-    if (checkingRef.current || liveIdRef.current || Object.values(sessions).some(s => s.phase === "live")) {
+  const checkAudio = useCallback(async (mode: AudioCheckMode, selection?: AudioSelection) => {
+    if (checkingRef.current || (mode !== "devices" && (liveIdRef.current || Object.values(sessions).some(s => s.phase === "live")))) {
       throw new UiError("音源を使用中です")
     }
     checkingRef.current = true
     setCheckingAudio(mode)
     try {
-      return await runAudioCheck(REPO_ROOT, mode)
+      return await runAudioCheck(REPO_ROOT, mode, selection)
     } finally {
       checkingRef.current = false
       setCheckingAudio(null)
@@ -247,6 +275,7 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
         [id]: newSession(id, projectDir, projectName, {
           liveStatus: "starting",
           joinUrl: joinUrl ?? null,
+          audioSelection: options.audioSelection,
           audioInputs: (joinUrl ? { meeting: 'waiting' } : { onsite: 'waiting', remote: 'waiting' }) as Record<string, 'waiting'>,
           statusLine: uiMessage("起動中…"),
           startedAt: Date.now(),
@@ -256,6 +285,7 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
         repoRoot,
         projectDir,
         joinUrl,
+        audioSelection: options.audioSelection,
         language,
         onBackendResolved: (backend) => patch(id, { backend }),
         onEvent: (envelope) => handleEvent(id, envelope),
@@ -395,6 +425,12 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
     } finally { chatSendingRef.current.delete(id) }
   }, [sessions, patch])
 
+  const selectAudio = useCallback(async (id: string, source: AudioSource, deviceId: string | null) => {
+    const select = runsRef.current[id]?.selectAudio
+    if (!select || liveIdRef.current !== id) throw new UiError("音源を変更できませんでした")
+    await select(source, deviceId)
+  }, [])
+
   const liveSession = useMemo(
     () => Object.values(sessions).find((s) => s.phase === "live" && !s.stopRequested) ?? null,
     [sessions]
@@ -409,8 +445,8 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo<ListenSessionContextType>(
-    () => ({ sessions, liveSession, generatingSessions, start, stop, kill, background, clear, sendChat, checkingAudio, checkAudio }),
-    [sessions, liveSession, generatingSessions, start, stop, kill, background, clear, sendChat, checkingAudio, checkAudio]
+    () => ({ sessions, liveSession, generatingSessions, start, stop, kill, background, clear, sendChat, checkingAudio, checkAudio, selectAudio }),
+    [sessions, liveSession, generatingSessions, start, stop, kill, background, clear, sendChat, checkingAudio, checkAudio, selectAudio]
   )
 
   return <ListenSessionContext.Provider value={value}>{children}</ListenSessionContext.Provider>

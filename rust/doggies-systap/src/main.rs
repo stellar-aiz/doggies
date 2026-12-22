@@ -79,6 +79,7 @@ Options:
                           'native' is macOS-only; Windows support is tracked separately.
   --source <name>         Audio source: system (default: system)
                           system: WASAPI loopback of the default playback device.
+  --device-id <id>        PCM 保存時に再生先を固定（省略時は自動追従）
   --model <path>          Path to whisper GGML model (required)
   --whisper-cli <path>    Path to whisper-cli.exe (required)
   --language <code>       Language code (default: ja)
@@ -248,6 +249,23 @@ fn sweep_temp_residue() {
     }
 }
 
+/// PCM の引数は決まった順序で受け取る。固定先の指定漏れを自動追従にしない。
+fn pcm_device(args: &[String]) -> Result<Option<&str>, ()> {
+    match args {
+        [] => Ok(None),
+        [flag, id]
+            if flag == "--device-id"
+                && !id.trim().is_empty()
+                && !id.starts_with('-')
+                && !id.contains(':')
+                && !id.chars().any(char::is_control) =>
+        {
+            Ok(Some(id))
+        }
+        _ => Err(()),
+    }
+}
+
 #[cfg(windows)]
 fn main() {
     use std::io::Write;
@@ -263,8 +281,15 @@ fn main() {
         }
         return;
     }
-    if args == ["--stt-backend", "pcm", "--source", "system"] {
-        run_pcm();
+    if args
+        .get(..4)
+        .is_some_and(|a| a == ["--stt-backend", "pcm", "--source", "system"])
+    {
+        let Ok(device) = pcm_device(&args[4..]) else {
+            usage();
+            std::process::exit(2);
+        };
+        run_pcm(device.map(str::to_owned));
         return;
     }
     let config = match parse_args(&args) {
@@ -386,6 +411,17 @@ mod tests {
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn pcm_requires_an_explicit_valid_fixed_device_or_no_option() {
+        assert_eq!(pcm_device(&[]), Ok(None));
+        assert_eq!(pcm_device(&args(&["--device-id", "X"])), Ok(Some("X")));
+        for id in ["", " ", "bad\nline", "--help", "https://invalid.test"] {
+            assert!(pcm_device(&args(&["--device-id", id])).is_err());
+        }
+        assert!(pcm_device(&args(&["--device-id"])).is_err());
+        assert!(pcm_device(&args(&["--other", "X"])).is_err());
     }
 
     fn minimal() -> Vec<String> {
@@ -528,7 +564,7 @@ mod tests {
 }
 
 #[cfg(windows)]
-fn run_pcm() {
+fn run_pcm(device: Option<String>) {
     use std::io::Read;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc::sync_channel, Arc};
@@ -540,15 +576,16 @@ fn run_pcm() {
         input_stop.store(true, Ordering::Release);
     });
     let (ready_tx, ready_rx) = sync_channel(1);
-    let capture = std::thread::spawn(move || capture::capture_pcm(ready_tx, stop));
+    let capture =
+        std::thread::spawn(move || capture::capture_pcm(ready_tx, stop, device.as_deref()));
     match ready_rx.recv() {
         Ok(Ok(_)) => eprintln!("{READY_SIGNAL}"),
         result => {
-            eprintln!("[systap] capture setup failed: {result:?}");
+            eprintln!("[systap] error: capture setup failed: {result:?}");
             std::process::exit(4);
         }
     }
-    if capture.join().is_err() {
+    if !matches!(capture.join(), Ok(Ok(()))) {
         std::process::exit(4);
     }
 }

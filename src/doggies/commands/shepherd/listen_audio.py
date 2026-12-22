@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from doggies.commands.shepherd.pcm_capture import MicrophoneCapture, SystemPCMCa
 from doggies.services.runlog import current_runlog
 from doggies.domain.shepherd.events import (
     AudioCaptureFailed,
+    AudioDeviceSelected,
     AudioCaptureMode,
     AudioCaptureTarget,
     AudioInputState,
@@ -64,12 +66,56 @@ def remote_missing_for(
     return silent_for if silent_for >= after_s else None
 
 
+class _SelectableCapture:
+    """1 本の WAV の内側で、前の機器の排出を待ってから最後の指定だけを開く。"""
+
+    def __init__(self, owner: ListenAudioSource, source: str, device_id: str | None):
+        self.owner = owner
+        self.source = source
+        self.device_id = device_id
+        self.changed = asyncio.Event()
+
+    def select(self, device_id: str | None) -> None:
+        self.device_id = device_id or None
+        self.changed.set()
+
+    async def _stop(self, stop: asyncio.Event) -> None:
+        await stop.wait()
+        self.changed.set()
+
+    async def stream(self, queue, stop, ready_event=None):
+        capture = self.owner._captures[self.source]
+        stopping = asyncio.create_task(self._stop(stop))
+        try:
+            while not stop.is_set() and not self.owner._startup_failed:
+                selected = self.changed.is_set() or self.device_id is not None
+                self.changed.clear()
+                capture.device_id = self.device_id
+                if selected:
+                    await self.owner._selected(self.source, self.device_id)
+                try:
+                    await capture.stream(queue, self.changed, ready_event=ready_event)
+                except Exception as exc:
+                    if stop.is_set() or not self.owner._selection_enabled:
+                        # 停止・再指定不能時は保存側に失敗を伝えて残量を記録させる。
+                        raise
+                    await self.owner._capture_failed(self.source, exc)
+                    # 切断後、他の機器には移らない。再指定または会議終了まで待機する。
+                    await self.changed.wait()
+                if not self.changed.is_set():
+                    return
+        finally:
+            stopping.cancel()
+            await asyncio.gather(stopping, return_exceptions=True)
+
+
 class ListenAudioSource:
     def __init__(
         self,
         directory: Path,
         *,
         events: asyncio.Queue[ShepherdEvent] | None = None,
+        devices: dict[str, str] | None = None,
     ):
         self._directory = directory
         self._events = events
@@ -84,6 +130,8 @@ class ListenAudioSource:
         # どれかの音源に最後に音があった時刻（#345。両方の無音の案内に使う）と、取得に失敗した音源。
         self._any_active_at: float | None = None
         self._failed: set[str] = set()
+        self._startup_failed = False
+        self._selection_enabled = False
 
         async def report(source: str, state: AudioInputState, peak: float | None = None) -> None:
             if state == "active":
@@ -108,9 +156,66 @@ class ListenAudioSource:
             "remote": self._remote,
         }
         self._pipelines = {}
-        for name, capture in self._captures.items():
+        self._choices = {
+            name: _SelectableCapture(self, name, (devices or {}).get(name) or None) for name in self._captures
+        }
+        for name, capture in self._choices.items():
             self._pipelines[name] = AudioPipeline(capture, directory / f"{name}.wav")
             self._pipelines[name].readable_recording = self._delayed_minutes > 0
+
+    def enable_device_selection(self) -> None:
+        """再指定できる画面が接続されたときに限り、切断時に再指定を待つ。"""
+        self._selection_enabled = True
+
+    def select_device(self, source: str, device_id: str | None) -> None:
+        """指定した音源だけを開き直す。同じ指定でも切断後に再試行できる。"""
+        self._choices[source].select(device_id)
+
+    async def _selected(self, source: str, device_id: str | None) -> None:
+        self._failed.discard(source)
+        if self._events is not None:
+            await self._events.put(AudioDeviceSelected(source, device_id))
+        runlog = current_runlog()
+        if runlog is not None:
+            runlog.event_sync(
+                "audio_device_selected",
+                stage="listen",
+                source=source,
+                mode="manual" if device_id else "auto",
+                reason="user_selection" if device_id else "auto_restored",
+                device_hash=hashlib.sha256(device_id.encode()).hexdigest()[:12] if device_id else None,
+            )
+        await self._report(source, "waiting")
+
+    async def _capture_failed(self, name: str, exc: Exception) -> None:
+        capture = self._captures[name]
+        capture.incomplete = True
+        self._failed.add(name)
+        # 片方だけの失敗では止めずに続ける（#2570 の決定）。代わりに理由つきで 1 回知らせる。
+        reason = capture.last_error or f"{type(exc).__name__}: {exc}".rstrip(": ")
+        if self._selection_enabled and capture.device_id:
+            reason += "。機器を選び直すか、自動に戻してください。"
+        at_startup = capture.started_at is None
+        await self._report(name, "failed")
+        if self._events is not None:
+            await self._events.put(AudioCaptureFailed(source=name, reason=reason, at_startup=at_startup))
+        runlog = current_runlog()
+        if runlog is not None:
+            runlog.event_sync(
+                "audio_recording_incomplete",
+                stage="listen",
+                level="error",
+                source=name,
+                error_type=type(exc).__name__,
+                reason=reason,
+                at_startup=at_startup,
+            )
+
+        # 初期状態で両方とも起動不能なら旧来どおり終了。片方の失敗は再指定で復旧できる。
+        if len(self._failed) == len(self._captures) and all(c.started_at is None for c in self._captures.values()):
+            self._startup_failed = True
+            for choice in self._choices.values():
+                choice.changed.set()
 
     def _target_changed(self, mode: AudioCaptureMode, name: str | None, *, source: str = "remote") -> None:
         """マイクの開始時と PC 音声の取得先が決まった時に表示を更新する。"""
@@ -127,7 +232,7 @@ class ListenAudioSource:
         while True:
             await asyncio.sleep(interval_s)
             since = remote.silent_since()
-            if since is None or remote.target is None or since == reported_since:
+            if "remote" in self._failed or since is None or remote.target is None or since == reported_since:
                 continue
             now = time.monotonic()
             silent_for = remote_missing_for(now, since, self._mic_active_at)
@@ -241,34 +346,13 @@ class ListenAudioSource:
         return delayed
 
     async def stream(self, queue, ready_event=None, on_audio=None):
-        failures = []
         delayed = self._delayed()
 
         async def run(name, pipeline):
             try:
                 await pipeline.stream(queue, ready_event=ready_event, on_audio=on_audio)
             except Exception as exc:
-                capture = self._captures[name]
-                capture.incomplete = True
-                failures.append(name)
-                self._failed.add(name)
-                # 片方だけの失敗では止めずに続ける（#2570 の決定）。代わりに理由つきで 1 回知らせる。
-                reason = capture.last_error or f"{type(exc).__name__}: {exc}".rstrip(": ")
-                at_startup = capture.started_at is None
-                await self._report(name, "failed")
-                if self._events is not None:
-                    await self._events.put(AudioCaptureFailed(source=name, reason=reason, at_startup=at_startup))
-                runlog = current_runlog()
-                if runlog is not None:
-                    runlog.event_sync(
-                        "audio_recording_incomplete",
-                        stage="listen",
-                        level="error",
-                        source=name,
-                        error_type=type(exc).__name__,
-                        reason=reason,
-                        at_startup=at_startup,
-                    )
+                await self._capture_failed(name, exc)
 
         tasks = []
         watcher = asyncio.create_task(self._watch_remote())
@@ -278,7 +362,7 @@ class ListenAudioSource:
                 await delayed.start()
             tasks = [asyncio.create_task(run(name, pipeline)) for name, pipeline in self._pipelines.items()]
             await asyncio.gather(*tasks)
-            if len(failures) == len(tasks):
+            if len(self._failed) == len(tasks):
                 raise RuntimeError("マイクとシステム音声の両方を取得できませんでした")
         finally:
             # 見張りは待たずに止める（ここで待つと、二度目の取消で下の回収を飛ばしてしまう）。

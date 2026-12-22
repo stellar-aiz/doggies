@@ -434,7 +434,9 @@ export type DoggiesEnvelope =
       }
     }
   | { event: 'audio_capture_started'; ts: string; level: 'info'; stage: null; payload: { source: string } }
-  | { event: 'audio_input_status'; ts: string; level: 'info'; stage: null; payload: { source: string; state: 'active' | 'silent' | 'failed'; peak?: number | null } }
+  // #441（PROTOCOL_VERSION 11）: 選択と実収音を区別する。null は自動。
+  | { event: 'audio_device_selected'; ts: string; level: 'info'; stage: null; payload: { source: 'onsite' | 'remote'; device_id: string | null } }
+  | { event: 'audio_input_status'; ts: string; level: 'info'; stage: null; payload: { source: string; state: 'waiting' | 'active' | 'silent' | 'failed'; peak?: number | null } }
   // #2570（PROTOCOL_VERSION 6）: listen の音源 1 つが取れなくなった。録音は残りの音源で続く。
   | { event: 'audio_capture_failed'; ts: string; level: 'error'; stage: null; payload: { source: string; reason: string; at_startup: boolean } }
   // #45（PROTOCOL_VERSION 8）: PC 音声で録っている対象（すべてのアプリ／再生先 1 台）と、
@@ -751,6 +753,7 @@ export type DoggiesEnvelope =
  * 配線するだけでよく、犬固有ファイルに kill ロジックを持たない。
  */
 export interface DoggiesHandle {
+  writeJson?: (message: Record<string, unknown>) => Promise<void>
   /**
    * doggies プロセスツリー（doggies 自身 + spawn した `claude` CLI 孫プロセス）を
    * まとめて強制終了する。Rust 側 `kill_process_tree` に pid を渡し、孫まで確実に
@@ -998,6 +1001,10 @@ export async function spawnDoggies(options: SpawnDoggiesOptions): Promise<Doggie
   // 落とす。plugin-shell の child.kill() は単一 pid にしか SIGKILL を送らず孫の
   // claude CLI が孤児化するため使わない（capabilities に shell:allow-kill も足さない）。
   return {
+    writeJson: async message => {
+      try { await child.write(JSON.stringify(message) + '\n') }
+      catch (error) { diagnoseInputFailure('stdin_write', error); throw error }
+    },
     kill: () => { diagnose('child_kill'); return invoke('kill_process_tree', { pid: child.pid }) },
     terminate: () => { diagnose('child_terminate'); return invoke('terminate_process', { pid: child.pid }) },
   }

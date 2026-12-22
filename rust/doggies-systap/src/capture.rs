@@ -42,19 +42,24 @@ const INVALIDATED_POLL: Duration = Duration::from_millis(200);
 /// `ready` receives the capture sample rate once the stream is running (or the
 /// setup error), so the caller can emit the ready signal without racing.
 pub fn capture_loop(sink: Arc<Mutex<Vec<f32>>>, ready: SyncSender<Result<u32, String>>) {
-    capture_packets(Some(sink), ready, Arc::new(AtomicBool::new(false)));
+    let _ = capture_packets(Some(sink), ready, Arc::new(AtomicBool::new(false)), None);
 }
 
 /// 保存専用のPCM protocol。認識器とはキューもプロセスも共有しない。
-pub fn capture_pcm(ready: SyncSender<Result<u32, String>>, stop: Arc<AtomicBool>) {
-    capture_packets(None, ready, stop);
+pub fn capture_pcm(
+    ready: SyncSender<Result<u32, String>>,
+    stop: Arc<AtomicBool>,
+    fixed: Option<&str>,
+) -> Result<(), ()> {
+    capture_packets(None, ready, stop, fixed)
 }
 
 fn capture_packets(
     sink: Option<Arc<Mutex<Vec<f32>>>>,
     ready: SyncSender<Result<u32, String>>,
     stop: Arc<AtomicBool>,
-) {
+    fixed: Option<&str>,
+) -> Result<(), ()> {
     // The saving path places packets on the wall clock (#2493) and follows the
     // apps' sound from device to device (#3509, #408); the STT path
     // (`sink`) keeps appending samples from the console default as before.
@@ -64,11 +69,11 @@ fn capture_packets(
         mut loopback,
         mut chooser,
         defaults,
-    } = match setup(saving) {
+    } = match setup(saving, fixed) {
         Ok(c) => c,
         Err(e) => {
             let _ = ready.send(Err(e));
-            return;
+            return Err(());
         }
     };
     // The recording keeps the rate it starts with; a device at another rate is
@@ -165,7 +170,7 @@ fn capture_packets(
                                 opened_at_unix: wall_now(),
                             })
                         );
-                        eprintln!("{}", target_line(&name_field, &id));
+                        eprintln!("{}", target_line(&name_field, &id, false));
                         eprintln!("{}", next.client.buffer_stats());
                         if let Some(line) = &next.client.buffer_fallback {
                             eprintln!("{line}");
@@ -200,7 +205,9 @@ fn capture_packets(
             .chain(std::iter::once((
                 true,
                 &mut loopback,
-                chooser.as_ref().map_or("", Chooser::current),
+                chooser
+                    .as_ref()
+                    .map_or(fixed.unwrap_or_default(), Chooser::current),
             )));
         for (is_current, source, source_id) in sources {
             while source.invalidated.is_none() && !writer_gone {
@@ -208,13 +215,7 @@ fn capture_packets(
                     Ok(Some(0)) | Ok(None) => break,
                     Ok(Some(_)) => {}
                     Err(e) => {
-                        read_failed(
-                            follows_device,
-                            source,
-                            source_id,
-                            "could not read packet size",
-                            &e,
-                        );
+                        read_failed(saving, source, source_id, "could not read packet size", &e);
                         break;
                     }
                 }
@@ -222,7 +223,7 @@ fn capture_packets(
                 let info = match source.client.capture.read_from_device_to_deque(&mut queue) {
                     Ok(info) => info,
                     Err(e) => {
-                        read_failed(follows_device, source, source_id, "capture read failed", &e);
+                        read_failed(saving, source, source_id, "capture read failed", &e);
                         break;
                     }
                 };
@@ -337,9 +338,10 @@ fn capture_packets(
                 eprintln!("{}", kinds.line());
                 finish_outbox(outbox);
             }
-            return;
+            return Err(());
         }
-        if stopping {
+        let lost = fixed.is_some() && loopback.invalidated.is_some();
+        if stopping || lost {
             if let Some(outbox) = outbox.take() {
                 // Placed frames, not written ones: the writer line below says
                 // what reached the reader.
@@ -349,7 +351,11 @@ fn capture_packets(
                 eprintln!("{}", waits.line());
                 finish_outbox(outbox);
             }
-            return;
+            if lost {
+                eprintln!("[systap] error: fixed_device_lost");
+                return Err(());
+            }
+            return Ok(());
         }
         if loopback.invalidated.is_some() {
             // Its event will not fire again: look for the new default soon.
@@ -871,7 +877,7 @@ struct Started {
 /// COM, the device enumerator, and what is recorded first. The saving path
 /// records the device the apps' sound is on, else the console default (#408);
 /// the STT path keeps the console default.
-fn setup(saving: bool) -> Result<Started, String> {
+fn setup(saving: bool, fixed: Option<&str>) -> Result<Started, String> {
     wasapi::initialize_mta()
         .ok()
         .map_err(|e| format!("COM initialization failed: {e}"))?;
@@ -880,7 +886,20 @@ fn setup(saving: bool) -> Result<Started, String> {
         DeviceEnumerator::new().map_err(|e| format!("device enumeration failed: {e}"))?;
     let console_id = default_id(&enumerator, &Role::Console);
     let communications_id = default_id(&enumerator, &Role::Communications);
-    let (device, selected_id, selection, loopback) = if saving {
+    let (device, selected_id, selection, loopback) = if let Some(id) = fixed {
+        let device = endpoints::device_by_id(id).map_err(|e| format!("fixed_device_lost: {e}"))?;
+        if device.get_direction() != Direction::Render {
+            return Err("fixed_device_lost: not a playback device".into());
+        }
+        let stream =
+            Loopback::open(&device, None).map_err(|e| format!("fixed_device_lost: {e}"))?;
+        (
+            device,
+            Ok(id.to_owned()),
+            "follow=fixed reason=user".into(),
+            Some(stream),
+        )
+    } else if saving {
         let (readings, failed) = match endpoints::device_enumerator() {
             Ok(sessions) => endpoints::session_peaks(&sessions),
             Err(e) => (Vec::new(), vec![e]),
@@ -943,7 +962,11 @@ fn setup(saving: bool) -> Result<Started, String> {
     if saving {
         eprintln!(
             "{}",
-            target_line(&name_field, selected_id.as_deref().unwrap_or_default())
+            target_line(
+                &name_field,
+                selected_id.as_deref().unwrap_or_default(),
+                fixed.is_some()
+            )
         );
     }
     log_defaults(&console_id, &communications_id);
@@ -957,7 +980,7 @@ fn setup(saving: bool) -> Result<Started, String> {
     Ok(Started {
         enumerator,
         loopback,
-        chooser: saving.then(|| Chooser::new(selected_id.unwrap_or_default())),
+        chooser: (saving && fixed.is_none()).then(|| Chooser::new(selected_id.unwrap_or_default())),
         defaults: [console_id.ok(), communications_id.ok()],
     })
 }
@@ -1141,7 +1164,7 @@ fn start_client(
 /// anything else is a loss: "dropped" is what the reader counts as incomplete
 /// capture (SystemPCMCapture._diagnostic), whatever the error says.
 fn read_failed(
-    follows_device: bool,
+    saving: bool,
     source: &mut Loopback,
     id: &str,
     what: &str,
@@ -1151,7 +1174,7 @@ fn read_failed(
         wasapi::WasapiError::Windows(e) => Some(e.code().0),
         _ => None,
     };
-    if follows_device && is_device_invalidated(code) {
+    if saving && is_device_invalidated(code) {
         let at = wall_now();
         source.invalidated = Some(at);
         eprintln!("{}", invalidated_line(id, &format!("{what}: {error}"), at));

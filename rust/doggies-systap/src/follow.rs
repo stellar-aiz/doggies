@@ -280,8 +280,9 @@ pub fn is_device_invalidated(hresult: Option<i32>) -> bool {
 /// when it moves to another device. `name_field` is `name=…` or
 /// `name_error=…`. The reader shows the name next to the PC audio indicator
 /// and logs it (#45, #408).
-pub fn target_line(name_field: &str, id: &str) -> String {
-    format!("[systap:target] mode=device follow=sessions {name_field} id={id:?}")
+pub fn target_line(name_field: &str, id: &str, fixed: bool) -> String {
+    let follow = if fixed { "fixed" } else { "sessions" };
+    format!("[systap:target] mode=device follow={follow} {name_field} id={id:?}")
 }
 
 /// The line for the recorded device going away. Its own prefix: the reader
@@ -518,15 +519,15 @@ mod tests {
     // not a loss.
     #[test]
     fn the_target_line_names_what_is_recorded() {
-        let named = target_line("name=\"LG ULTRAWIDE\"", "A");
+        let named = target_line("name=\"LG ULTRAWIDE\"", "A", false);
         assert_eq!(
             named,
             "[systap:target] mode=device follow=sessions name=\"LG ULTRAWIDE\" id=\"A\""
         );
-        let unnamed = target_line("name_error=\"not found\"", "B");
+        let unnamed = target_line("name_error=\"not found\"", "B", true);
         assert_eq!(
             unnamed,
-            "[systap:target] mode=device follow=sessions name_error=\"not found\" id=\"B\""
+            "[systap:target] mode=device follow=fixed name_error=\"not found\" id=\"B\""
         );
         for line in [named, unnamed] {
             assert!(!line.starts_with("[systap]"));

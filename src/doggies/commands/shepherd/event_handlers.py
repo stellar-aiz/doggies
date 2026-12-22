@@ -66,7 +66,8 @@ if TYPE_CHECKING:
 # v9: #345 で audio_inputs_silent（silent_for_s、level=warning）を追加（additive）。マイクにも PC 音声にも
 #     音が続けて無いときの案内。
 # v10: 会議への参加段階を join_progress で示す（#439）。
-PROTOCOL_VERSION = 10
+# v11: 収音先の指定 audio_device_selected と、切替中の入力待ち waiting（#441）。
+PROTOCOL_VERSION = 11
 
 
 def envelope(event: str, payload: dict, *, level: str = "info") -> dict:
@@ -215,6 +216,7 @@ _WIRE_HANDLERS: dict[type, Callable[..., dict | None]] = {
     ev.SystapReady: lambda _e: _info("system audio: active"),
     ev.SystapUnavailable: lambda e: _warning(f"system audio: {e.reason}"),
     ev.AudioCaptureStarted: lambda e: envelope("audio_capture_started", {"source": e.source}),
+    ev.AudioDeviceSelected: lambda e: envelope("audio_device_selected", {"source": e.source, "device_id": e.device_id}),
     ev.AudioInputStatus: lambda e: envelope(
         "audio_input_status", {"source": e.source, "state": e.state, "peak": e.peak}
     ),
@@ -326,6 +328,7 @@ _HANDLERS: dict = {
     ev.BotJoinFailed: lambda e, tui: tui.append_status(f"bot: join failed — {e.error}", style="red"),
     ev.AudioCaptureStarted: lambda e, tui: tui.append_status(f"audio capture: active ({e.source})"),
     # 音源ごとの入力状態は Transcript ヘッダに常設する（#2569）。
+    ev.AudioDeviceSelected: lambda e, tui: tui.set_audio_selection(e.source, e.device_id),
     ev.AudioInputStatus: lambda e, tui: tui.set_audio_input(e.source, e.state, e.peak),
     ev.AudioCaptureFailed: lambda e, tui: tui.set_audio_failure(e.source, e.reason),
     ev.AudioCaptureTarget: lambda e, tui: tui.set_audio_target(

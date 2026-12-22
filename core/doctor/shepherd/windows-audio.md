@@ -213,3 +213,20 @@ Windows の `remote.wav` は、packet を QPC 時刻で壁時計上に置き、�
   区別する。会議中の `audio_input_status` は約 1 秒ごとの振幅で更新する。
 - 事前確認の音声は保存せず、会議セッションや議事録は作らない。
   結果を共有する際には機器名と ID を伏せ、機器ごとの仮名で照合する。
+
+### 収音先の指定と復旧（#441）
+
+- `audio_device_selected` は音源別の指定。手動は `mode=manual`・`reason=user_selection`、
+  自動へ戻すと `mode=auto`・`reason=auto_restored`。初期の自動では出ない。
+  `device_hash` は同じ指定の再試行を照合するための値。共有時はこれも伏せる。
+- 指定直後の `audio_input_status` は `waiting`。実際の機器はマイクなら
+  `audio_input_device`、PC 音声なら `[systap:target]`（固定中は `follow=fixed`）で確認する。
+  `active` が届いてから信号ありと判断する。
+- `[systap] error: fixed_device_lost` は固定した再生先が使えなくなった場合。
+  マイクの停止や照合失敗も `audio_recording_incomplete` に理由を残す。
+  再指定できる画面では機器を選び直すか、自動へ戻すまで、失敗した音源は再開しない。
+- `audio_switch_gap` の `padded_frames` は取得再開までの空白に補った無音の数（48 kHz）。
+  3 時間を超える時計の飛びは `too_long=true` で補填を省く。
+  音源別の WAV と `audio_capture_finished` の累積フレームには含み、実収音の振幅には含めない。
+- `audio_control_rejected` は Desktop の指定を受け取れなかった記録。
+  `reason` から形式・行長・パイプのエラーを区別する。指定の原文は記録しない。

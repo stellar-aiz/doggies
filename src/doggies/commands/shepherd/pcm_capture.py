@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import queue as threadqueue
 import re
 import struct
@@ -41,6 +42,11 @@ class _SignalMeter:
         self._reported_at: float | None = None
         self._window = 0.0
         self.max_peak = 0.0
+
+    def reset_window(self) -> None:
+        """切り替え前の最大値は次の機器のレベルに混ぜない。録音全体の最大値は維持する。"""
+        self._window = 0.0
+        self._reported_at = None
 
     async def add(self, pcm: bytes) -> None:
         peak = peak_level(pcm)
@@ -133,10 +139,54 @@ def microphone_consent() -> list[dict[str, str]] | None:
     return entries
 
 
-def describe_input_device(sd: Any) -> dict[str, Any]:
-    """``sounddevice`` が開く入力機器（既定の入力）の名前・番号・ホスト API・既定の標本化周波数（#345）。"""
+def microphone_id(device: dict[str, Any]) -> str:
+    """番号の再利用によって別の機器が開かれないよう、API と名前も照合する。"""
+    key = f"{device['index']}:{device['hostapi']}:{device['name']}"
+    return hashlib.sha256(key.encode()).hexdigest()[:24]
+
+
+def microphone_devices(sd: Any) -> list[dict[str, Any]]:
+    """候補表示と収音直前の照合で、同じ機器番号とホスト API 名を使う。"""
+    apis = sd.query_hostapis()
+    return [
+        {**item, "hostapi": apis[item["hostapi"]]["name"]}
+        for item in sd.query_devices()
+        if item["max_input_channels"] > 0
+    ]
+
+
+def _input_index(sd: Any, device_id: str) -> int:
+    for device in microphone_devices(sd):
+        if microphone_id(device) == device_id:
+            return device["index"]
+    raise RuntimeError("指定したマイクが見つかりません")
+
+
+async def _pad_switch(output, source: str, previous_end: float, next_start: float) -> int:
+    """機器を開き直した間の欠測を両原音の時間軸に残す。補填分は振幅計に流さない。"""
+    # systap の Timeline と同じ上限。時計の飛びで巨大な無音を生成しない。
+    gap = next_start - previous_end
+    too_long = gap > 3 * 60 * 60
+    frames = 0 if too_long else max(0, round(gap * 48000))
+    if runlog := current_runlog():
+        runlog.event_sync(
+            "audio_switch_gap",
+            stage="listen",
+            source=source,
+            previous_end=previous_end,
+            next_start=next_start,
+            padded_frames=frames,
+            too_long=too_long,
+        )
+    for start in range(0, frames, 48000):
+        await output.put(bytes(min(48000, frames - start) * 4))
+    return frames
+
+
+def describe_input_device(sd: Any, index: int | None = None) -> dict[str, Any]:
+    """``sounddevice`` が開く入力機器（指定または既定の入力）の名前・番号・ホスト API・既定の標本化周波数（#345）。"""
     try:
-        device = sd.query_devices(kind="input")
+        device = sd.query_devices(kind="input") if index is None else sd.query_devices(index, kind="input")
         hostapi = sd.query_hostapis(device["hostapi"])["name"]
         return {
             "name": device["name"],
@@ -154,9 +204,9 @@ def microphone_label(device: dict[str, Any]) -> str:
     return f"{device['name']}（{device['hostapi']}）"
 
 
-def _record_input_device(sd: Any) -> dict[str, Any]:
+def _record_input_device(sd: Any, index: int | None = None) -> dict[str, Any]:
     """マイクとして開く機器と、Windows のマイク許可の値を RunLog に 1 件残す（#345）。"""
-    device = describe_input_device(sd)
+    device = describe_input_device(sd, index)
     runlog = current_runlog()
     if runlog is None:
         return device
@@ -184,6 +234,7 @@ class MicrophoneCapture:
     ) -> None:
         self._on_target = on_target
         self.device: dict[str, Any] = {}
+        self.device_id: str | None = None
         self._meter = _SignalMeter(on_status)
         self.started_at: float | None = None
         self.ended_at: float | None = None
@@ -195,7 +246,12 @@ class MicrophoneCapture:
     async def stream(self, queue, stop, ready_event=None):
         import sounddevice as sd
 
-        self.device = _record_input_device(sd)
+        self._meter.reset_window()
+        self._previous_end = self.ended_at
+        index = _input_index(sd, self.device_id) if self.device_id else None
+        self.device = _record_input_device(sd, index)
+        if self.device_id and ("index" not in self.device or microphone_id(self.device) != self.device_id):
+            raise RuntimeError("指定したマイクを確認できません")
         pending: threadqueue.Queue[tuple[bytes, float]] = threadqueue.Queue(maxsize=50)
         problems: set[str] = set()
 
@@ -210,18 +266,22 @@ class MicrophoneCapture:
                 problems.add("保存待ちが5秒を超過")
 
         try:
-            with sd.RawInputStream(samplerate=48000, channels=1, dtype="float32", blocksize=4800, callback=callback):
+            with sd.RawInputStream(
+                device=index, samplerate=48000, channels=1, dtype="float32", blocksize=4800, callback=callback
+            ) as stream:
                 if self._on_target and self.device.get("name"):
                     self._on_target("device", microphone_label(self.device))
                 if ready_event is not None:
                     ready_event.set()
                 while not stop.is_set():
                     await self._drain(pending, queue)
+                    if not stream.active:
+                        raise RuntimeError("マイクの入力が停止しました")
                     await asyncio.sleep(0.01)
             await self._drain(pending, queue)
         finally:
             self._captured.flush()
-        self.incomplete = bool(problems)
+        self.incomplete |= bool(problems)
         runlog = current_runlog()
         if runlog is not None:
             runlog.event_sync(
@@ -243,6 +303,9 @@ class MicrophoneCapture:
             count = len(pcm) // 4
             if self.started_at is None:
                 self.started_at = ended_at - count / 48000
+            if self._previous_end is not None:
+                self.frames += await _pad_switch(output, "onsite", self._previous_end, ended_at - count / 48000)
+                self._previous_end = None
             self.ended_at = ended_at
             self._captured.add(self.frames, count, ended_at)
             self.frames += count
@@ -297,6 +360,7 @@ class SystemPCMCapture:
         on_status: Callable[[AudioInputState, float], Awaitable[None]] | None = None,
         on_target: Callable[[AudioCaptureMode, str | None], None] | None = None,
     ) -> None:
+        self.device_id: str | None = None
         self._meter = _SignalMeter(on_status)
         self._on_target = on_target
         self.started_at: float | None = None
@@ -317,12 +381,16 @@ class SystemPCMCapture:
         self._captured = _CapturedLog("remote")
 
     async def stream(self, queue, stop, ready_event=None):
+        self._meter.reset_window()
+        self.target = self.target_id = self.target_at = self.last_packet_at = None
+        self.last_error = None
         process = await asyncio.create_subprocess_exec(
             str(systap.binary_path()),
             "--stt-backend",
             "pcm",
             "--source",
             "system",
+            *(["--device-id", self.device_id] if self.device_id else []),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -384,10 +452,11 @@ class SystemPCMCapture:
         elif detail:
             target = parse_target_line(detail)
             if target is not None:
-                self.target = target
-                self.target_id = _target_field(_TARGET_ID, detail)
-                if self.target_at is None:
+                target_id = _target_field(_TARGET_ID, detail)
+                if (self.target, self.target_id) != (target, target_id):
+                    self._meter.reset_window()
                     self.target_at = time.monotonic()
+                self.target, self.target_id = target, target_id
                 if self._on_target is not None:
                     self._on_target(*target)
             level = "info"
@@ -423,6 +492,8 @@ class SystemPCMCapture:
                 self.last_packet_at = time.monotonic()
                 if self.started_at is None:
                     self.started_at = timestamp - count / rate
+                if seq == 0 and self.ended_at is not None:
+                    self.frames += await _pad_switch(output, "remote", self.ended_at, timestamp - count / rate)
                 self.ended_at = timestamp
                 await self._meter.add(data)
                 if rate != 48000:
