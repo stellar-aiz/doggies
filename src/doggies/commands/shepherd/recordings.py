@@ -3,6 +3,8 @@
 エラー等で議事録化できなかった録音を、desktop 左レール / CLI から選び直して post-meeting を
 やり直すためのリカバリ経路。ライブ会議ループ（``listen.py``）とは別の関心事なので分離する。
 
+- ``active``: 今この端末で録音中の会議を返す（Issue #306）。画面を失った desktop が録音を見つけ直して止めるための
+  読み取り経路。会議後処理・作り直し・取り込み・異常終了の残骸は録音中に数えない
 - ``list-recordings``: 各 session の transcript / 音声の有無と ``.post-meeting-result.json`` sidecar
   （+ 指す ``.md`` 実在）から議事録化ステータスを判定し、``recordings_listed`` を 1 度だけ出す
 - ``regenerate-minutes``: 保存済み transcript / 音声から post-meeting だけを再実行する。listen の post
@@ -226,6 +228,80 @@ def run_list_recordings(project_dir: str, *, json_output: bool = False) -> None:
     for rec in recordings:
         status = "処理中" if rec["busy"] else ("議事録あり" if rec["minutes_rel"] else "未議事録")
         print(f"{rec['session_ts']}  [{status}]  {rec['transcript_bytes']} bytes")
+
+
+def active_recordings(project_dir: "Path") -> list[dict]:
+    """``project_dir`` で今録音中の会議を新しい順で返す（Issue #306）。
+
+    録音中 = 録音中の目印（``listen.recording``）があり、かつそのセッションのロック（#2893）を生きた処理が持っている。
+    目印は録音中だけ置かれるので会議後処理・作り直し・取り込みを除け、ロックは持ち主が死ねば OS が外すので
+    異常終了の残骸を除ける。ロックは目印のあるセッションだけ確かめる（作り直しを一瞬断る範囲を狭める。#2931）。
+    ``stop_requested`` は停止の目印が書かれた後、録音を畳み終えるまでの間。
+    """
+    import sys
+
+    from doggies.commands.shepherd.listen_ipc import HOST_STOP_SENTINEL_FILENAME, LISTEN_RECORDING_FILENAME
+    from doggies.commands.shepherd.session_guard import session_busy
+    from doggies.paths import SESSIONS_DIR
+
+    sessions_root = project_dir / SESSIONS_DIR
+    if not sessions_root.is_dir():
+        return []
+    active: list[dict] = []
+    for session_dir in sorted(sessions_root.iterdir(), key=lambda d: d.name, reverse=True):
+        if not (session_dir / LISTEN_RECORDING_FILENAME).is_file():
+            continue
+        busy, cause = session_busy(project_dir, session_dir.name)
+        if busy is None:
+            # 確かめられなければ録音中と言わない。理由は stderr（desktop 経由なら applog）に残す。
+            print(
+                f"doggies: shepherd active: セッション {session_dir.name} の録音中を確かめられません（{cause}）",
+                file=sys.stderr,
+            )
+        if not busy:
+            continue
+        active.append(
+            {
+                "session_ts": session_dir.name,
+                "stop_requested": (session_dir / HOST_STOP_SENTINEL_FILENAME).exists(),
+            }
+        )
+    return active
+
+
+def run_active(project_dirs: "tuple[str, ...]", *, json_output: bool = False) -> None:
+    """``shepherd active`` の本体（Issue #306）。案件ごとの録音中の会議を 1 度だけ出す。
+
+    desktop は起動時に登録済みの全案件を 1 回で問い合わせる（案件の数だけ Python を起動しない）。
+    存在しない案件は空として返す（登録済みの案件が消えていても、他の案件の発見を止めない）。
+    """
+    import json
+    import sys
+    from datetime import datetime
+    from pathlib import Path
+
+    from doggies.commands.jsonl_wire import write_utf8_line
+
+    projects = []
+    for project_dir in project_dirs:
+        abs_dir = Path(project_dir).resolve()
+        recordings = active_recordings(abs_dir) if abs_dir.is_dir() else []
+        projects.append({"project_dir": project_dir, "recordings": recordings})
+
+    if json_output:
+        envelope = {
+            "ts": datetime.now().isoformat(timespec="milliseconds"),
+            "level": "info",
+            "stage": None,
+            "event": "active_recordings",
+            "payload": {"projects": projects},
+        }
+        write_utf8_line(sys.stdout, json.dumps(envelope, ensure_ascii=False))
+        return
+    for project in projects:
+        for rec in project["recordings"]:
+            state = "停止要求済み" if rec["stop_requested"] else "録音中"
+            print(f"{project['project_dir']}  {rec['session_ts']}  [{state}]")
 
 
 def run_regenerate_minutes(
@@ -867,6 +943,24 @@ def post_meeting_extras_cmd(
             dir, session_ts=session_ts, minutes_rel=minutes_rel, steps=steps, backend_name=backend, wire_out=wire_out
         )
     )
+
+
+@click.command("active")
+@click.argument("dirs", nargs=-1, required=True)
+@click.option(
+    "--json",
+    "json_output",
+    is_flag=True,
+    default=False,
+    help="Emit a single active_recordings JSON Lines envelope on stdout instead of a human list.",
+)
+def active_cmd(dirs: tuple[str, ...], json_output: bool) -> None:
+    """今この端末で録音中の会議を案件ごとに返す（Issue #306）。
+
+    画面が読み込み直された desktop が、続いている録音を見つけ直して止めるための読み取り経路。
+    会議後処理・作り直し・取り込み中や、異常終了で残ったセッションは含めない。
+    """
+    run_active(dirs, json_output=json_output)
 
 
 @click.command("list-recordings")

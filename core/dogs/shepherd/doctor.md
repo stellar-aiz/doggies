@@ -44,6 +44,7 @@ doggies 側の不具合や観測性の穴が疑われるときだけ、報告の
 - [未議事録表示・移動済み議事録・minutes_lookup](shepherd/minutes-lookup.md)
 - [会議後処理の中断・post_meeting_aborted](shepherd/postmeeting-abort.md)
 - [終了処理中の戻る・listen_back](shepherd/desktop-back.md)
+- [続いている録音の見つけ直し・shepherd_rediscover / recording_marker_unwritable](shepherd/desktop-rediscover.md)
 - [左の議事録一覧・list_project_dir](shepherd/desktop-minutes-list.md)
 - [議事録の旧形式・prompt_sent / skill_unresolved](shepherd/minutes-format.md)
 - [会議中の個人チャット・chat_available / chat_message](shepherd/private-chat.md)

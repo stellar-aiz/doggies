@@ -1,0 +1,12 @@
+### desktop が続いている録音を見つけ直した・止めた（Issue #306）
+
+desktop の画面が読み込み直されると（WebKit の画面プロセスの復旧、開発版の再読み込み等）、録音の子のハンドルと wire を失い、録音だけが裏で続く。desktop は起動時と画面の再生成時に登録済みの全案件で `doggies shepherd active --json` を 1 回実行し、見つけた録音を会議画面に「録音中」として載せる。止めると既存の `shepherd stop` が停止の目印（`listen-host.stop`）を書き、録音は通常どおり畳まれて会議後処理（議事録生成）に進む。
+
+- **録音中の判定**: セッションに `listen.recording`（録音中だけ host の `_listen` が置き、会議後処理の前と終了時に消す）があり、かつそのセッションのロック（`shepherd/session-lock.md`）を生きた処理が持っていること。目印だけ（異常終了の残骸）、ロックだけ（会議後処理・作り直し・取り込み）は録音中に数えない。ロックを確かめられなかったセッションは録音中にせず、`shepherd active` の stderr（desktop 経由なら applog）に `録音中を確かめられません（理由名）` を残す。
+- **desktop の applog**（`doggies doctor env` の host 診断 `desktop_lifecycle`）:
+  - `listen_session` の `operation=shepherd_rediscover`: 見つけ直した録音（`session`）。1 録音につき起動ごとに 1 行。
+  - `listen_session` の `operation=shepherd_rediscover_failed`: 問い合わせ自体が失敗した。理由は同じ時刻の `shepherd active` の `child_close`（終了コード）と stderr。
+  - `listen_stop` の `operation=shepherd_rediscover`: 見つけ直した録音で「終了」を押した。送れたかは同じ `session` の `shepherd stop` の `child_close`（`code=0` なら停止の目印を書けた）。送れなければ画面は録音の表示を残し、理由を出して押し直させる。
+  - `listen_session` の `operation=shepherd_rediscover_ended`: 停止要求の後、`shepherd active` から録音が消えた（録音の終了を確かめた）。画面から録音の表示を下ろす。議事録はこの後も同じ listen プロセスが作るので、結果はその `session_ts` の listen run（`post_meeting_*`・`minutes_written`）を読む。
+- **見つけ直した録音で出来ないこと**: 音声入力の状態・文字起こし・会議チャット・強制終了は画面に出ない（元の子の wire が届かないため）。止まらないときは、その listen run の `worker_stop_phase` 等で畳めずにいる段階を見る。
+- RunLog の `recording_marker_unwritable`（`level=warning`、`error_type`）: 録音中の目印を書けなかった。録音は続けるが、その録音は画面が読み込み直されると見つけ直せない。

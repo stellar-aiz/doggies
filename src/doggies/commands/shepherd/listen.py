@@ -55,6 +55,7 @@ from doggies.commands.shepherd.sleep_inhibit import SleepInhibitor
 from doggies.commands.shepherd.listen_ipc import (
     HOST_STOP_SENTINEL_FILENAME,
     CHAT_READY_FILENAME,
+    LISTEN_RECORDING_FILENAME,
     LineAppender,
     OffsetTailReader,
     chat_question_from_json_line,
@@ -1575,6 +1576,17 @@ async def _listen(
     host_sentinel_task = asyncio.create_task(
         watch_stop_sentinel(abs_dir / SESSIONS_DIR / session_ts, stop, sentinel_name=HOST_STOP_SENTINEL_FILENAME)
     )
+    # 録音中の目印（Issue #306）。画面を失った desktop が `shepherd active` で録音を見つけ直すのに使う。
+    recording_marker = abs_dir / SESSIONS_DIR / session_ts / LISTEN_RECORDING_FILENAME
+    # 書けなくても録音は止めない（録り直せないため）。desktop が見つけ直せなくなることだけを RunLog に残す。
+    try:
+        recording_marker.write_text(str(os.getpid()), encoding="utf-8")
+    except OSError as exc:
+        runlog = current_runlog()
+        if runlog is not None:
+            runlog.event_sync(
+                "recording_marker_unwritable", stage="listen", level="warning", error_type=type(exc).__name__
+            )
 
     tui = ListenTUI(project_name=abs_dir.name, session_ts=session_ts)
     # 実行メタデータを左下 meta ペインへ常設表示する（#1352 AC-2。pre-meeting 到着で消えない）。
@@ -1673,6 +1685,8 @@ async def _listen(
                     chat_inbound=chat_inbound,
                 )
         (transcript_path.parent / CHAT_READY_FILENAME).unlink(missing_ok=True)
+        # 録音はここで終わり。会議後処理を録音中と取り違えさせない（Issue #306）。
+        recording_marker.unlink(missing_ok=True)
         # Live を抜けた後、TUI consumer を止めて post-meeting は通常コンソール
         # に出す（``screen=True`` で alt screen を使っているため、Live の中で
         # 議事録を出しても終了時に消えてしまう）。
@@ -1702,6 +1716,8 @@ async def _listen(
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
         _cleanup_chat_files(transcript_path.parent)
+        with contextlib.suppress(OSError):
+            recording_marker.unlink(missing_ok=True)
         # loop close 直前に 1 tick 回し、subprocess transport の connection_lost（call_soon 経由）を
         # 消化する。残したまま閉じると GC 時に "Event loop is closed" が stderr へ出る（#1939）。
         with contextlib.suppress(Exception):
