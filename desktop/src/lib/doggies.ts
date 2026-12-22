@@ -664,6 +664,14 @@ export type DoggiesEnvelope =
       payload: { tree: DoggiesTreeNode[] }
     }
   | {
+      // `shepherd active` の結果（Issue #306）。案件ごとの、今この端末で録音中の会議。
+      event: 'active_recordings'
+      ts: string
+      level: 'info'
+      stage: null
+      payload: { projects: { project_dir: string; recordings: { session_ts: string; stop_requested: boolean }[] }[] }
+    }
+  | {
       event: 'recordings_listed'
       ts: string
       level: 'info'

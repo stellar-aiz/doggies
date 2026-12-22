@@ -45,7 +45,9 @@ vi.mock("@/components/markdown-text", () => ({
   MarkdownText: ({ children }: { children?: string }) => <div>{children}</div>,
 }))
 vi.mock("@/hooks/useDobermanChat", () => ({ useDobermanChat: () => ({ jobs: {} }) }))
-vi.mock("@/hooks/useProjects", () => ({
+// ListenSessionProvider が読む ProjectsContext は本物を使う（Provider が無ければ録音を見つけ直さない。Issue #306）。
+vi.mock("@/hooks/useProjects", async (importOriginal) => ({
+  ProjectsContext: (await importOriginal<typeof import("@/hooks/useProjects")>()).ProjectsContext,
   useProjects: () => ({ projects: [{ name: "ProjA", path: "/proj/a" }, { name: "ProjB", path: "/proj/b" }] }),
 }))
 vi.mock("@/lib/chat", () => ({ runShepherdCorrect: vi.fn() }))

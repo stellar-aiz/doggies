@@ -39,7 +39,9 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: backendSync.listen }))
 vi.mock("@/lib/app-log", () => ({ recordAppDiagnostic: vi.fn(), appendAppLog: backendSync.appLog }))
 vi.mock("@/lib/models", () => ({ invalidateModels: backendSync.invalidate }))
 
-vi.mock("@/hooks/useProjects", () => ({
+// ListenSessionProvider が読む ProjectsContext は本物を使う（Provider が無ければ録音を見つけ直さない。Issue #306）。
+vi.mock("@/hooks/useProjects", async (importOriginal) => ({
+  ProjectsContext: (await importOriginal<typeof import("@/hooks/useProjects")>()).ProjectsContext,
   useProjects: vi.fn(),
 }))
 

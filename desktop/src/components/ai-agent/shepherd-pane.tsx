@@ -1469,8 +1469,11 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   }
 
   // --- live ------------------------------------------------------------------
+  // 見つけ直した録音（Issue #306）は音声入力の状態が届かないので、録音中であることだけを示す。
   const statusBadge =
-    session.liveStatus === "starting"
+    session.rediscovered
+      ? { label: "録音中", dot: "bg-emerald-500" }
+      : session.liveStatus === "starting"
       ? { label: "起動中", dot: "bg-amber-500" }
       : Object.entries(session.audioInputs ?? {}).some(([source, state]) =>
           (state === 'active' || state === 'silent') &&
@@ -1503,8 +1506,11 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             <Button variant="outline" size="sm" onClick={() => backFromMeeting(session)} className="h-7 gap-1 text-xs">
               <ArrowLeft className="size-3.5" />
               {uiT("戻る")}</Button>
-            <Button variant="destructive" size="sm" onClick={() => killListen(session.id, "force_button")} className="h-7 gap-1 text-xs">
-              {uiT("強制終了")}</Button>
+            {/* 見つけ直した録音は子のハンドルを持たないので強制終了できない（Issue #306）。 */}
+            {!session.rediscovered && (
+              <Button variant="destructive" size="sm" onClick={() => killListen(session.id, "force_button")} className="h-7 gap-1 text-xs">
+                {uiT("強制終了")}</Button>
+            )}
           </>
         ) : (
           <Button variant="destructive" size="sm" onClick={() => stopListen(session.id, "end_button")} className="h-7 gap-1 text-xs">

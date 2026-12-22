@@ -232,6 +232,57 @@ function requestListenStop(repoRoot: string, projectDir: string, sessionTs: stri
   }).catch(() => {})
 }
 
+/** 今この端末で録音中の会議 1 件（`shepherd active`。Issue #306）。 */
+export type ActiveRecording = { projectDir: string; sessionTs: string; stopRequested: boolean }
+
+/**
+ * 案件群で今録音中の会議を返す（Issue #306）。画面が読み込み直されて録音の子のハンドルを失っても、
+ * 続いている録音を見つけ直すための経路。全案件を 1 回の起動で問い合わせる。
+ */
+export function listActiveRecordings(options: { repoRoot: string; projectDirs: string[] }): Promise<ActiveRecording[]> {
+  return new Promise((resolve, reject) => {
+    const fail = (error: unknown) => reject(error instanceof Error ? error : new Error(String(error)))
+    spawnDoggies({
+      secretCapabilities: [],
+      repoRoot: options.repoRoot,
+      args: ['shepherd', 'active', '--json', '--', ...options.projectDirs],
+      onEvent: (envelope) => {
+        if (envelope.event !== 'active_recordings') return
+        resolve(envelope.payload.projects.flatMap((p) => p.recordings.map((r) => ({
+          projectDir: p.project_dir,
+          sessionTs: r.session_ts,
+          stopRequested: r.stop_requested,
+        }))))
+      },
+      onClose: () => reject(new Error('doggies shepherd active closed without emitting a result')),
+      onError: fail,
+    }).catch(fail)
+  })
+}
+
+/**
+ * 見つけ直した録音の停止要求（Issue #306）。`requestListenStop` と同じ `shepherd stop` を使うが、
+ * 送れたかを返す（送れなければ録音は続くので、画面は録音の表示を残して再試行させる）。
+ * 送れたことは録音の終了ではない。終了は `listActiveRecordings` から消えたことで確かめる。
+ */
+export function requestRecordingStop(options: { repoRoot: string; projectDir: string; sessionTs: string }): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let detail = ''
+    spawnDoggies({
+      secretCapabilities: [],
+      repoRoot: options.repoRoot,
+      args: ['shepherd', 'stop', '--session-ts', options.sessionTs, '--', options.projectDir],
+      diagnosticSession: options.sessionTs,
+      onEvent: () => {},
+      onStderrLine: (line) => { if (line.startsWith('Error:')) detail = line },
+      onClose: ({ code }) => code === 0
+        ? resolve()
+        : reject(detail ? new Error(detail) : new UiError('停止を要求できませんでした。もう一度お試しください。')),
+      onError: reject,
+    }).catch(reject)
+  })
+}
+
 export interface RunShepherdLeadOptions {
   repoRoot: string
   projectDir: string
