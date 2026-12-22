@@ -1,10 +1,8 @@
 # PyInstaller spec — doggies core（browser extra 抜き）の
 # **onedir** ビルド（epic #937 S3, #947 → #1657）。
 #
-# ビルドは repo root で `browser` extra を入れない
-# 環境（`uv sync --locked --extra build` のみ）から行う。この extra が
-# 入った状態でビルドすると、静的解析（modulegraph）が到達可能なコードとして
-# 巻き込んでしまう可能性があるため、コア専用の venv でビルドすることが必須。
+# build extra が Windows だけに会議参加用の Playwright を含める。
+# Chromium は取得せず、端末の Edge を利用する（#438）。
 #
 # 使い方: repo root から
 #   uv sync --locked --extra build
@@ -265,12 +263,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # browser extra の非混入は、ビルド環境（`uv sync --extra
-    # build`）が構造的にこれらを install しないことと、tests/test_core_import_boundary.py
-    # の回帰テストで担保する。ここに excludes を書いても modulegraph 上到達不能な
-    # パッケージには効果が無いため、非混入の担保にはこれを使わない。
-    #
-    # **一方、到達してしまったものには効く。** #2159 の `gen_sbom.py --diff-bundle` が
+    # ビルドツールの除外。 #2159 の `gen_sbom.py --diff-bundle` が
     # 「同梱しているのに SBOM の出荷集合に無い」ものを sidecar CI の両レッグで測るように
     # なり、`uv sync --extra build` の venv から **ビルドツールが 4 件** 紛れ込んでいたことが
     # 分かった（run 35046616809 の macOS レッグ: altgraph / macholib / pyinstaller /
@@ -337,3 +330,23 @@ coll = COLLECT(
     upx_exclude=[],
     name="doggies",
 )
+
+# Playwright 同梱の公式 PyInstaller フックが収集するドライバーを検証する。
+# 初回ダウンロードや .local-browsers の巻き込みは許さない。
+if platform.system() == "Windows":
+    import subprocess
+
+    PLAYWRIGHT_NODE = "24.15.0"
+    driver = Path(DISTPATH) / "doggies" / "_internal" / "playwright" / "driver"
+    if (driver / "package" / ".local-browsers").exists():
+        raise SystemExit("Windows 配布物にブラウザ本体が含まれています")
+    node_version = subprocess.check_output([driver / "node.exe", "--version"], text=True, timeout=30).strip()
+    if node_version != "v" + PLAYWRIGHT_NODE or not (driver / "LICENSE").is_file():
+        raise SystemExit(f"会議参加用 Node.js の版またはライセンスを確認してください: {node_version}")
+    subprocess.run([driver / "node.exe", driver / "package" / "cli.js", "--version"], check=True, timeout=30)
+    size = sum(
+        f.stat().st_size for root in driver.parent.parent.iterdir()
+        if root.name.split("-")[0] in {"playwright", "pyee", "greenlet"}
+        for f in root.rglob("*") if f.is_file()
+    )
+    print(f"windows_join_files_bytes={size}")

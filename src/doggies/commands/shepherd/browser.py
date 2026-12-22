@@ -23,6 +23,7 @@ import asyncio
 import time
 import base64
 import contextlib
+import sys
 import json
 import logging
 import os
@@ -656,10 +657,14 @@ def _make_chrome_user_data_dir() -> str:
     return tmp
 
 
+def uses_system_edge() -> bool:
+    """Windows 配布版だけは Chromium を取得せず、端末の Edge を使う。"""
+    return sys.platform == "win32" and getattr(sys, "frozen", False)
+
+
 def _chromium_args(avatar_video: Path | None, user_data_dir: str | None = None) -> list[str]:
     args = [
         "--disable-blink-features=AutomationControlled",
-        "--no-sandbox",
         "--disable-dev-shm-usage",
         "--use-fake-ui-for-media-stream",
         "--use-fake-device-for-media-stream",
@@ -744,9 +749,17 @@ async def _browser_context(*, headless: bool = True, avatar_png: Path | None = N
     # traceback を抑制する。全 capture 経路がこの context manager を通る (#807)。
     _silence_playwright_teardown_noise(asyncio.get_running_loop())
 
-    async with _avatar_video(avatar_png) as avatar_video, async_playwright() as pw:
+    # launch は専用一時プロファイルを所有する。利用者の Edge には接続しない。
+    edge = uses_system_edge()
+    async with (
+        _avatar_video(avatar_png) as avatar_video,
+        contextlib.AsyncExitStack() as opened,
+    ):
         try:
+            pw = await opened.enter_async_context(async_playwright())
             browser = await pw.chromium.launch(
+                channel="msedge" if edge else None,
+                chromium_sandbox=edge,
                 headless=headless,
                 # Ctrl+Cはhostが停止要求へ変換する。Playwrightが先に閉じるとPCM末尾を失う。
                 handle_sigint=False,
@@ -756,6 +769,11 @@ async def _browser_context(*, headless: bool = True, avatar_png: Path | None = N
                 # ignore_default_args に含めないことでホストのスピーカーに音が出ない。
             )
         except Exception as e:
+            if edge:
+                raise AudioSourceUnavailable(
+                    "Microsoft Edge を起動・制御できません。Edge の利用可否を管理者に確認するか、"
+                    "「この場の会議を聴く」を選んでください。"
+                ) from e
             # ブラウザ本体（Playwright chromium）未インストール。Playwright 更新で browser revision が変わると
             # 以前入れたブラウザが orphan 化し、ここが "Executable doesn't exist ... playwright install" で落ちる。
             # 決定論的な依存欠落で retry 不能なので、STT の未DLモデル(#799/#898)と同様に取得導線付きの
@@ -767,11 +785,14 @@ async def _browser_context(*, headless: bool = True, avatar_png: Path | None = N
                     "→ uv run playwright install chromium （または make install）を実行してください。"
                 ) from e
             raise
+        opened.push_async_callback(browser.close)
         # storage_state（Playwright 標準の cookie + origin storage の JSON）を渡すと
         # signed-in セッションを注入できる。Google Meet の signed-in join で使う (#1066)。
         # None（既定）なら従来どおりまっさらな context（Teams は無変更）。
         context = await browser.new_context(
-            user_agent=(
+            user_agent=None
+            if edge
+            else (
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             ),
@@ -781,6 +802,7 @@ async def _browser_context(*, headless: bool = True, avatar_png: Path | None = N
             timezone_id="Asia/Tokyo",
             storage_state=str(storage_state) if storage_state else None,
         )
+        opened.push_async_callback(context.close)
         await context.add_init_script(_STEALTH_SCRIPT)
         for origin in (
             "https://teams.microsoft.com",
@@ -790,11 +812,7 @@ async def _browser_context(*, headless: bool = True, avatar_png: Path | None = N
             with contextlib.suppress(Exception):
                 await context.grant_permissions(["microphone", "camera"], origin=origin)
         page = await context.new_page()
-        try:
-            yield context, page
-        finally:
-            await context.close()
-            await browser.close()
+        yield context, page
 
 
 # ---------------------------------------------------------------------------

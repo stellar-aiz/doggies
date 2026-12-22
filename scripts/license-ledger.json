@@ -73,6 +73,10 @@
       "license": "MIT",
       "source": "importlib.metadata"
     },
+    "greenlet@3.5.1": {
+      "license": "MIT AND PSF-2.0",
+      "source": "importlib.metadata"
+    },
     "h11@0.16.0": {
       "license": "MIT",
       "source": "importlib.metadata"
@@ -201,6 +205,10 @@
       "license": "MIT",
       "source": "importlib.metadata"
     },
+    "playwright@1.60.0": {
+      "license": "Apache-2.0",
+      "source": "importlib.metadata"
+    },
     "protobuf@7.35.0": {
       "license": "3-Clause BSD License",
       "source": "importlib.metadata"
@@ -218,6 +226,10 @@
       "source": "importlib.metadata"
     },
     "pydantic@2.12.5": {
+      "license": "MIT",
+      "source": "importlib.metadata"
+    },
+    "pyee@13.0.1": {
       "license": "MIT",
       "source": "importlib.metadata"
     },

@@ -1060,3 +1060,62 @@ async def test_consent_post_failure_does_not_fail_the_join(monkeypatch, tmp_path
 
     boom.assert_awaited_once()
     assert joiner._page is page  # 参加中として扱われ、以降の投稿（無音退出の予告など）も受け付ける
+
+
+@pytest.mark.parametrize(
+    "platform,frozen,edge",
+    [("win32", True, True), ("win32", False, False), ("darwin", True, False), ("linux", False, False)],
+)
+async def test_join_browser_channel(monkeypatch, platform, frozen, edge):
+    import playwright.async_api as api
+    from doggies.commands.shepherd import browser
+
+    monkeypatch.setattr(browser, "sys", MagicMock(platform=platform, frozen=frozen))
+    launch = AsyncMock()
+    monkeypatch.setattr(api, "async_playwright", lambda: _FakePlaywright(launch))
+    async with browser._browser_context():
+        pass
+    assert launch.await_args is not None
+    kwargs = launch.await_args.kwargs
+    assert kwargs["channel"] == ("msedge" if edge else None)
+    assert kwargs["chromium_sandbox"] is edge
+    assert not any(a.startswith(("--user-data-dir", "--no-sandbox")) for a in kwargs["args"])
+    assert (launch.return_value.new_context.await_args.kwargs["user_agent"] is None) is edge
+    launch.return_value.new_context.return_value.close.assert_awaited_once()
+    launch.return_value.close.assert_awaited_once()
+
+
+async def test_join_edge_launch_and_page_failure(monkeypatch):
+    import playwright.async_api as api
+    from doggies.commands.shepherd import browser
+    from doggies.domain.shepherd.ports import AudioSourceUnavailable
+
+    monkeypatch.setattr(browser, "sys", MagicMock(platform="win32", frozen=True))
+    launch = AsyncMock(side_effect=RuntimeError("secret"))
+    monkeypatch.setattr(api, "async_playwright", lambda: _FakePlaywright(launch))
+    with pytest.raises(AudioSourceUnavailable, match="Edge.*この場の会議を聴く") as caught:
+        async with browser._browser_context():
+            pytest.fail()
+    assert "secret" not in str(caught.value)
+    launch.side_effect = None
+    context = launch.return_value.new_context.return_value
+    context.new_page.side_effect = RuntimeError("page")
+    with pytest.raises(RuntimeError, match="page"):
+        async with browser._browser_context():
+            pytest.fail()
+    context.close.assert_awaited_once()
+    launch.return_value.close.assert_awaited_once()
+
+
+async def test_edge_driver_blocked(monkeypatch):
+    import playwright.async_api as api
+    from doggies.commands.shepherd import browser
+    from doggies.domain.shepherd.ports import AudioSourceUnavailable
+
+    monkeypatch.setattr(browser, "uses_system_edge", lambda: True)
+    driver = MagicMock()
+    driver.__aenter__.side_effect = PermissionError()
+    monkeypatch.setattr(api, "async_playwright", lambda: driver)
+    with pytest.raises(AudioSourceUnavailable, match="この場の会議を聴く"):
+        async with browser._browser_context():
+            pytest.fail()
