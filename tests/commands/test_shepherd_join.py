@@ -245,19 +245,23 @@ def test_missing_playwright_refuses_join_before_session(tmp_path, monkeypatch):
     assert "SECRET" not in result.output + json.dumps(envelopes) + json.dumps(events)
 
 
-def test_missing_edge_refuses_join_before_session(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("has_driver", "reason"), [(False, "driver_unavailable"), (True, "edge_unavailable")])
+def test_missing_windows_dependency_refuses_join_before_session(tmp_path, monkeypatch, has_driver, reason):
+    import sys
     from unittest.mock import MagicMock
     from doggies.commands.shepherd import browser
 
     _forbid_meeting_start(monkeypatch)
+    monkeypatch.setitem(sys.modules, "playwright.async_api", MagicMock())
     driver = tmp_path / "playwright/driver"
     (driver / "package").mkdir(parents=True)
-    (driver / "node.exe").touch()
+    if has_driver:
+        (driver / "node.exe").touch()
     (driver / "package/cli.js").touch()
     monkeypatch.setattr(browser, "sys", MagicMock(platform="win32", frozen=True, _MEIPASS=tmp_path))
     for key in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "HOMEDRIVE"):
         monkeypatch.setenv(key, str(tmp_path))
     result, envelopes = _join_json(tmp_path, "https://teams.microsoft.com/meet/123?p=SECRET")
     assert result.exit_code == 1
-    assert envelopes[-2]["payload"]["reason"] == "edge_unavailable"
+    assert envelopes[-2]["payload"]["reason"] == reason
     assert "この場の会議を聴く" in envelopes[-2]["payload"]["message"]
