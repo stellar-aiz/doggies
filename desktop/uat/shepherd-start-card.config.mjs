@@ -2,7 +2,7 @@
 // 実 ShepherdPane と実 provider を描画し、外部 I/O だけを置き換える（LLM・CLI は起動しない）。
 //
 // 起動: npm run dev -- --config uat/shepherd-start-card.config.mjs --port <endpoints.desktop_dev の port>
-// 画面: /uat/shepherd-start-card.html?scenario=ready|no-project|preparing|setup-failed|meeting-recording|loading|settings-error|saving&lang=ja|en&theme=light|dark
+// 画面: /uat/shepherd-start-card.html?scenario=ready|no-project|preparing|setup-failed|meeting-recording|audio-selection|loading|settings-error|saving&lang=ja|en&theme=light|dark
 import path from 'node:path'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -13,7 +13,49 @@ const params=new URLSearchParams(location.search);
 const scenario=params.get('scenario')||'ready';
 export const DEFAULT_SHEPHERD_LANGUAGE='ja';
 const never=()=>new Promise(()=>{});
-export function runShepherdListen({onEvent}){
+const devices=[
+  {source:'onsite',id:'mic',name:'内蔵マイク',default:true,peak:null},
+  {source:'onsite',id:'usb',name:'USB マイク',default:false,peak:null},
+  {source:'remote',id:'speaker',name:'スピーカー',default:true,peak:0.4},
+  {source:'remote',id:'phones',name:'ヘッドセット',default:false,peak:0.1},
+];
+let disconnected=false;
+export async function spawnOneShot(_repo,args){
+  if(args[1]!=='audio-check')throw new Error('音源確認専用');
+  const inputs={};
+  if(args.includes('--test')){
+    for(const source of ['onsite','remote']){
+      const flag=source==='onsite'?'--microphone-id':'--playback-id';
+      const device=devices.find(d=>d.source===source&&(args.includes(flag)?d.id===args[args.indexOf(flag)+1]:d.default));
+      inputs[source]={id:device.id,name:device.name,state:'active',peak:0.2};
+    }
+  }
+  return {devices:devices.filter(d=>!disconnected||d.id!=='phones'),inputs,errors:{}};
+}
+export function runShepherdListen({onEvent,audioSelection}){
+  if(scenario==='audio-selection'){
+    const send=(event,payload)=>onEvent({event,payload});
+    const active=new Set();
+    const tick=()=>active.forEach(source=>send('audio_input_status',{source,state:'active',peak:0.2}));
+    const timer=setInterval(tick,900);
+    function selectAudio(source,device_id){
+      active.delete(source);
+      send('audio_device_selected',{source,device_id});
+      send('audio_input_status',{source,state:'waiting'});
+      const device=devices.find(d=>d.source===source&&(device_id?d.id===device_id:d.default));
+      send('audio_capture_target',{source,mode:'device',name:device.name});
+      if(device_id==='phones'){
+        disconnected=true;
+        send('audio_capture_failed',{source,reason:'ヘッドセットが切断されました。機器を選び直すか、自動に戻してください。'});
+      }else setTimeout(()=>{active.add(source);tick()},1000);
+    }
+    setTimeout(()=>{
+      send('listen_started',{session_ts:'20260101-120000'});
+      send('audio_capture_started',{source:'onsite'});
+      for(const source of ['onsite','remote'])selectAudio(source,audioSelection[source]??null);
+    },50);
+    return {selectAudio,stop(){clearInterval(timer)},kill(){clearInterval(timer)}};
+  }
   if(scenario==='meeting-recording'){
     const status=()=>onEvent({event:'audio_input_status',payload:{source:'meeting',state:'active',peak:0.5}});
     setTimeout(status,50);
@@ -24,6 +66,8 @@ export function runShepherdListen({onEvent}){
 }
 export function runRegenerateMinutes(){return {cancel(){}}}
 export function runIngest(){return {cancel(){}}}
+export async function listActiveRecordings(){return []}
+export async function requestRecordingStop(){}
 export async function listRecordings(){return []}
 export function runShepherdLead(){return {promise:never(),cancel(){}}}
 export function listPostMeetingExtras(){return Promise.resolve([])}
@@ -32,7 +76,10 @@ export async function appendAppLog(){}
 export async function getAppLogDir(){return '/tmp/shepherd-start-card-uat'}
 export function recordAppDiagnostic(){}
 export function installRendererDiagnostics(){return ()=>{}}
-export function useActiveProject(){return scenario==='no-project'?null:{name:'dev_aiz_branding',path:'/tmp/shepherd-start-card-uat/dev_aiz_branding'}}
+export function useActiveProject(){
+  if(scenario==='audio-selection')return {name:'sample',path:'/tmp/shepherd-start-card-uat/sample'};
+  return scenario==='no-project'?null:{name:'dev_aiz_branding',path:'/tmp/shepherd-start-card-uat/dev_aiz_branding'};
+}
 export function useSelectedPaths(){return {paths:[],toggle(){},clear(){},openTree(){}}}
 const phase=scenario==='preparing'?'downloading':scenario==='setup-failed'?'failed':'completed';
 export function useSetupState(){return {states:{shepherd:{phase,assets:{}},husky:{phase:'completed',assets:{}}},consentGiven:true,giveConsent(){}}}
@@ -88,11 +135,14 @@ const modules = new Set([
 ])
 
 export default defineConfig({
+  // 音源選択の検証では TAURI_ENV_PLATFORM=windows を指定する。
+  envPrefix: ['VITE_', 'TAURI_ENV_'],
   plugins: [
     {
       name: 'shepherd-start-card-fixture',
       enforce: 'pre',
-      resolveId(id) {
+      resolveId(id, importer) {
+        if (id === './doggies-oneshot' && importer?.endsWith('/shepherd-audio.ts')) return '\0shepherd-start-card-bridge'
         const alias = id.replace(path.resolve('src') + '/', '@/').replace(/\.(tsx?|jsx?)$/, '')
         if (modules.has(id) || modules.has(alias)) return '\0shepherd-start-card-bridge'
       },
