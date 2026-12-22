@@ -222,3 +222,26 @@ async def test_normal_stop_with_queued_chunks_and_slow_writer_loses_nothing(tmp_
     names = [e["event"] for e in read_runlog_events(runlog.dir)]
     assert "audio_wav_saved" in names
     assert "audio_queue_dropped" not in names
+
+
+async def test_stop_pending_join_through_pipeline(tmp_path, monkeypatch):
+    from doggies.commands.shepherd.browser import WebRTCBrowserCapture
+
+    entered, closed, ready = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    capture = WebRTCBrowserCapture("https://teams.microsoft.com/meet/1")
+
+    async def pending(*args):
+        try:
+            entered.set()
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(capture, "_capture", pending)
+    pipeline = adapters.AudioPipeline(capture, tmp_path / "audio.wav")
+    task = asyncio.create_task(pipeline.stream(asyncio.Queue(), ready))
+    await asyncio.wait_for(entered.wait(), 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    assert closed.is_set() and not ready.is_set()

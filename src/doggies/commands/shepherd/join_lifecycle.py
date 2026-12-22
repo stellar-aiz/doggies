@@ -58,24 +58,17 @@ _TEAMS_JOINED_MARKERS = {
 # Teams lobby 検出: 実機 [UI][MANUAL] で aria-label/role/text を確定する (#664)。
 _TEAMS_LOBBY_MARKERS = {
     "lobby_waiting": (
-        'text="ホストが間もなく参加をお知らせします", '
-        'text="Someone will let you in soon", '
-        'text="ロビーにいます", '
-        'text="You\'re in the lobby"'
+        "text=/ホストが間もなく参加をお知らせします|Someone will let you in soon|ロビーにいます|You're in the lobby/i"
     ),
 }
 
 # Teams post-click terminal 分類: 実機 [UI][MANUAL] で selector を確定する (#664)。
 _TEAMS_TERMINAL_MARKERS: dict[str, str] = {
-    "declined": (
-        'text="このリクエストは拒否されました", text="request was declined", text="request to join was denied"'
-    ),
-    "removed": ('text="通話から削除されました", text="removed from the meeting", text="removed from the call"'),
-    "ended": ('text="この通話は終了されました", text="meeting has ended", text="call has ended"'),
+    "declined": "text=/このリクエストは拒否されました|request was declined|request to join was denied/i",
+    "removed": "text=/通話から削除されました|removed from the meeting|removed from the call/i",
+    "ended": "text=/この通話は終了されました|meeting has ended|call has ended/i",
     "meeting_not_found": (
-        'text="IDとパスコードに一致する会議が見つかりませんでした", '
-        'text="couldn\'t find your meeting", '
-        'text="no meeting found"'
+        "text=/IDとパスコードに一致する会議が見つかりませんでした|couldn't find your meeting|no meeting found/i"
     ),
 }
 
@@ -94,7 +87,7 @@ _GOOGLE_MEET_PREJOIN_MARKERS = {
 
 # pre_click blocking page（無効な会議コード等）。実機確認後に selector を確定する (#630)。
 _GOOGLE_MEET_PREJOIN_TERMINAL_MARKERS: dict[str, str] = {
-    "meeting_not_found": ('text="このビデオ通話に参加できません", text="You can\'t join this video call"'),
+    "meeting_not_found": "text=/このビデオ通話に参加できません|You can't join this video call/i",
 }
 
 _GOOGLE_MEET_JOINED_MARKERS = {
@@ -105,7 +98,7 @@ _GOOGLE_MEET_JOINED_MARKERS = {
 
 # 「参加をリクエストしています」待機画面。実機 [UI][MANUAL] で selector を確定する (#630)。
 _GOOGLE_MEET_LOBBY_MARKERS = {
-    "lobby_waiting": ('text="参加をリクエストしています", text="Asking to be let in", text="Asking to join"'),
+    "lobby_waiting": "text=/参加をリクエストしています|Asking to be let in|Asking to join/i",
 }
 
 # post-click terminal 分類。匿名ゲスト参加は anti-bot に拒否されるケースが実機知見（memory）で
@@ -116,13 +109,12 @@ _GOOGLE_MEET_LOBBY_MARKERS = {
 # LP を捉えてしまう。
 _GOOGLE_MEET_TERMINAL_MARKERS: dict[str, str] = {
     "anti_bot": (
-        'text="あなたはこのビデオハングアウトに参加できません", '
-        'text="You can\'t join this video hangout", '
-        'text="このビデオ通話に参加できません", text="You can\'t join this video call"'
+        "text=/あなたはこのビデオハングアウトに参加できません|You can't join this video hangout|"
+        "このビデオ通話に参加できません|You can't join this video call/i"
     ),
-    "declined": ('text="このリクエストは拒否されました", text="Your request to join was denied"'),
-    "removed": ('text="通話から削除されました", text="removed from the call"'),
-    "ended": ('text="この通話は終了されました", text="meeting has ended"'),
+    "declined": "text=/このリクエストは拒否されました|Your request to join was denied/i",
+    "removed": "text=/通話から削除されました|removed from the call/i",
+    "ended": "text=/この通話は終了されました|meeting has ended/i",
 }
 
 
@@ -134,20 +126,19 @@ _GOOGLE_MEET_TERMINAL_MARKERS: dict[str, str] = {
 _PREJOIN_RACE_CEILING_MS = 30_000
 _POSTCLICK_RACE_CEILING_MS = 60_000
 
-# lobby 検出後の admit 待機上限。session net timeout (120s) が先に発火するため
-# 実質的に net が上限になる。ceiling 超過なら JoinFailed("lobby_waiting", post_click)。
+# lobby 検出後の許可待ち。外側の安全網より前に理由を返す。
 _LOBBY_ADMIT_CEILING_MS = 300_000
 
 # post-race terminal probe の短縮 timeout。race 終了直後に failure marker が visible に
 # なっているはずなので 3s で十分（ページロード待ちではない）。
 _PROBE_CEILING_MS = 3_000
 
-# joiner 内部予算 = prejoin 40s + post-click 60s。PUBLIC（先頭 underscore なし）。
+# joiner 内部予算 = prejoin 40s + post-click 60s + 許可待ち 300s。PUBLIC（先頭 underscore なし）。
 # prejoin は #2230 で 2 段になった: light-meetings 直行 10s（``browser._TEAMS_DIRECT_PREJOIN_TIMEOUT_MS``）
 # が空振りしたあと launcher 経路の race 30s（``_PREJOIN_RACE_CEILING_MS``）を丸々使うのが最悪形。
 # session.py 側のテストがこれを import し、
 # ``session._JOIN_CONFIRM_TIMEOUT_S > JOINER_JOIN_BUDGET_S`` を assert する (#689 A4)。
-JOINER_JOIN_BUDGET_S = 100.0
+JOINER_JOIN_BUDGET_S = 100.0 + _LOBBY_ADMIT_CEILING_MS / 1000
 
 
 async def _race_markers(page, markers: dict[str, str], *, timeout_ms: int) -> str | None:  # noqa: C901
@@ -448,6 +439,7 @@ async def confirm_join(
     provider: str,
     joined_markers: dict[str, str],
     on_joined: Callable[[], None] | None,
+    on_progress: Callable[[str], None] | None = None,
     ceiling_ms: int = _POSTCLICK_RACE_CEILING_MS,
     lobby_markers: dict[str, str] | None = None,
     terminal_markers: dict[str, str] | None = None,
@@ -461,8 +453,7 @@ async def confirm_join(
     ``_join_page`` を再実行せず joined を延長 race（admit 待機）する (#688 ②)。
     admit されたら ``on_joined``、ceiling 超過なら ``JoinFailed("lobby_waiting", post_click)``。
 
-    joined も lobby も出なかった（None）ときは ``terminal_markers`` を quick probe して
-    reason を分類する。分類できなければ従来通り ``"unknown"``。
+    入室拒否などの終端マーカーを参加直後と許可待ちのどちらでも監視する。
 
     post_click は非冪等のため session は ``_join_page`` を再実行してはならない (#688 ②)。
     """
@@ -470,50 +461,30 @@ async def confirm_join(
         raise AssertionError(f"joined/lobby marker key collision: {overlap}")
 
     started = time.monotonic()
-    # joined + lobby を同時 race（lobby は joined と同列で race するが成功判定には使わない）。
-    combined = {**joined_markers, **(lobby_markers or {})}
-    winner = await _race_markers(page, combined, timeout_ms=ceiling_ms)
-    elapsed_ms = int((time.monotonic() - started) * 1_000)
-    emit_join_phase(provider, "post_click", elapsed_ms)
-
+    # 入室拒否はロビーに移る前にも、許可を待つ間にも起こる。
+    outcomes = {**joined_markers, **(terminal_markers or {})}
+    winner = await _race_markers(page, {**outcomes, **(lobby_markers or {})}, timeout_ms=ceiling_ms)
+    emit_join_phase(provider, "post_click", int((time.monotonic() - started) * 1_000))
     runlog = current_runlog()
-    assert runlog is not None  # listen は常に with RunLog(...) 内で動く
+    assert runlog is not None
+    waiting = winner is not None and winner in (lobby_markers or {})
+    if waiting:
+        runlog.event_sync("lobby_detected", stage="listen", platform=provider, marker=winner)
+        if on_progress:
+            on_progress("lobby")
+        winner = await _race_markers(page, outcomes, timeout_ms=_LOBBY_ADMIT_CEILING_MS)
 
-    # Case 1: joined marker が勝った → 参加確定（ground truth gate #689）
     if winner is not None and winner in joined_markers:
         runlog.event_sync("bot_joined", stage="listen", platform=provider, marker=winner)
         if on_joined is not None:
             on_joined()
         return
 
-    # Case 2: lobby marker が勝った → admit 待機（_join_page 再実行禁止 #688）
-    if winner is not None:  # winner ∈ lobby（joined_markers と lobby キーは非重複）
-        runlog.event_sync("lobby_detected", stage="listen", platform=provider, marker=winner)
-        admit_winner = await _race_markers(page, joined_markers, timeout_ms=_LOBBY_ADMIT_CEILING_MS)
-        if admit_winner is not None:
-            runlog.event_sync("bot_joined", stage="listen", platform=provider, marker=admit_winner)
-            if on_joined is not None:
-                on_joined()
-            return
-        evidence = await save_dom_evidence(page, prefix=f"{provider}-join-failure")
-        runlog.event_sync(
-            "join_failed",
-            stage="listen",
-            level="warning",
-            platform=provider,
-            reason="lobby_waiting",
-            evidence=evidence,
-        )
-        raise JoinFailed("lobby_waiting", "admit timeout exceeded", phase="post_click")
-
-    # Case 3: race が None → terminal probe で reason を分類
-    reason: JoinFailureReason = "unknown"
-    detail = "joined markers absent after Join click"
-    if terminal_markers:
-        failure_key = await _race_markers(page, terminal_markers, timeout_ms=_PROBE_CEILING_MS)
-        if failure_key is not None:
-            reason = cast(JoinFailureReason, failure_key)
-            detail = f"failure marker: {failure_key}"
+    reason: JoinFailureReason = "lobby_waiting" if waiting else "unknown"
+    detail = "admit timeout exceeded" if waiting else "joined markers absent after Join click"
+    if winner is not None:
+        reason = cast(JoinFailureReason, winner)
+        detail = f"failure marker: {winner}"
 
     missed = list(joined_markers)
     evidence = await save_dom_evidence(page, prefix=f"{provider}-join-failure")

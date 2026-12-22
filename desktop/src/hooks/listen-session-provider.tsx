@@ -68,6 +68,7 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
           patch(id, (cur) => ({
             liveStatus: cur.liveStatus === 'starting' ? 'listening' : cur.liveStatus,
             audioInputs: { ...cur.audioInputs, [envelope.payload.source]: envelope.payload.state },
+            joinProgress: undefined,
             audioInputAt: { ...cur.audioInputAt, [envelope.payload.source]: Date.now() },
             // どれかの音源に音が戻ったら、両方の無音の案内（#345）を下げる。
             audioInputsSilent: envelope.payload.state === 'active' ? false : cur.audioInputsSilent,
@@ -103,6 +104,14 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
         case "spine_failed":
           if (envelope.payload.spine === 'capture' || envelope.payload.spine === 'transcription')
             patch(id, { liveRecognition: 'failed', liveRecognitionFailedSource: envelope.payload.spine })
+          break
+        case "join_progress":
+          // 入室は収音の開始を保証しない。最初の音声が届くまで、他の通知で案内を消さない。
+          patch(id, (cur) => ({
+            joinProgress: cur.audioInputAt?.meeting === undefined ? envelope.payload.message : undefined,
+            ...(envelope.payload.phase === "joined" && cur.audioInputAt?.meeting === undefined
+              ? { audioInputs: { ...cur.audioInputs, meeting: "waiting" as const } } : {}),
+          }))
           break
         case "bot_joined":
           patch(id, { statusLine: uiMessage("会議に参加しました（{{value0}}）", { value0: envelope.payload.provider }) })

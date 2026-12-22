@@ -296,3 +296,10 @@ describe("ShepherdPane の音源インジケータ（#2601）", () => {
     expect(headerDot()?.className).toContain("animate-pulse")
   })
 })
+
+it.each(["入室許可を待っています。主催者に承認を依頼してください", "入室しました。音声は未受信です。相手に発話を依頼してください"])("参加中の案内と終了操作を両立する %s", (joinProgress) => {
+  sessionMock.current = liveSession({ liveStatus: "starting", joinProgress, audioInputs: { meeting: "waiting" } })
+  renderPane()
+  expect(screen.getByRole("heading", { name: joinProgress })).toBeTruthy()
+  expect(screen.getByRole("button", { name: "終了" }).closest("[data-meeting-progress-overlay]")).toBeNull()
+})

@@ -444,6 +444,7 @@ export type DoggiesEnvelope =
   // #345（PROTOCOL_VERSION 9）: マイクにも PC 音声にも、続けて音が無い。
   | { event: 'audio_inputs_silent'; ts: string; level: 'warning'; stage: null; payload: { silent_for_s: number } }
   | { event: 'spine_failed'; ts: string; level: 'warning'; stage: null; payload: { spine: string; error: string } }
+  | { event: 'join_progress'; ts: string; level: 'info'; stage: null; payload: { phase: string; message: string } }
   | { event: 'bot_joined'; ts: string; level: 'info'; stage: null; payload: { provider: string } }
   // session_ts は議事録のあとに post-meeting-extras を起動するときの鍵（#2544）。
   | { event: 'post_meeting_started'; ts: string; level: 'info'; stage: null; payload: { steps: string[]; session_ts?: string } }

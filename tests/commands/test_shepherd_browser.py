@@ -1062,15 +1062,27 @@ async def test_consent_post_failure_does_not_fail_the_join(monkeypatch, tmp_path
     assert joiner._page is page  # 参加中として扱われ、以降の投稿（無音退出の予告など）も受け付ける
 
 
+@pytest.fixture
+def edge_driver(tmp_path, monkeypatch):
+    from doggies.commands.shepherd import browser
+
+    driver = tmp_path / "playwright" / "driver"
+    (driver / "package").mkdir(parents=True)
+    (driver / "node.exe").touch()
+    (driver / "package" / "cli.js").touch()
+    monkeypatch.setattr(browser, "sys", MagicMock(platform="win32", frozen=True, _MEIPASS=tmp_path))
+    return driver
+
+
 @pytest.mark.parametrize(
     "platform,frozen,edge",
     [("win32", True, True), ("win32", False, False), ("darwin", True, False), ("linux", False, False)],
 )
-async def test_join_browser_channel(monkeypatch, platform, frozen, edge):
+async def test_join_browser_channel(monkeypatch, edge_driver, platform, frozen, edge):
     import playwright.async_api as api
     from doggies.commands.shepherd import browser
 
-    monkeypatch.setattr(browser, "sys", MagicMock(platform=platform, frozen=frozen))
+    monkeypatch.setattr(browser, "sys", MagicMock(platform=platform, frozen=frozen, _MEIPASS=edge_driver.parents[1]))
     launch = AsyncMock()
     monkeypatch.setattr(api, "async_playwright", lambda: _FakePlaywright(launch))
     async with browser._browser_context():
@@ -1085,12 +1097,11 @@ async def test_join_browser_channel(monkeypatch, platform, frozen, edge):
     launch.return_value.close.assert_awaited_once()
 
 
-async def test_join_edge_launch_and_page_failure(monkeypatch):
+async def test_join_edge_launch_and_page_failure(monkeypatch, edge_driver):
     import playwright.async_api as api
     from doggies.commands.shepherd import browser
     from doggies.domain.shepherd.ports import AudioSourceUnavailable
 
-    monkeypatch.setattr(browser, "sys", MagicMock(platform="win32", frozen=True))
     launch = AsyncMock(side_effect=RuntimeError("secret"))
     monkeypatch.setattr(api, "async_playwright", lambda: _FakePlaywright(launch))
     with pytest.raises(AudioSourceUnavailable, match="Edge.*この場の会議を聴く") as caught:
@@ -1100,14 +1111,16 @@ async def test_join_edge_launch_and_page_failure(monkeypatch):
     launch.side_effect = None
     context = launch.return_value.new_context.return_value
     context.new_page.side_effect = RuntimeError("page")
-    with pytest.raises(RuntimeError, match="page"):
-        async with browser._browser_context():
+    phases = []
+    with pytest.raises(AudioSourceUnavailable, match="Edge"):
+        async with browser._browser_context(on_progress=phases.append):
             pytest.fail()
+    assert phases == ["controlled", "control_failed"]
     context.close.assert_awaited_once()
     launch.return_value.close.assert_awaited_once()
 
 
-async def test_edge_driver_blocked(monkeypatch):
+async def test_edge_driver_blocked(monkeypatch, edge_driver):
     import playwright.async_api as api
     from doggies.commands.shepherd import browser
     from doggies.domain.shepherd.ports import AudioSourceUnavailable
@@ -1119,3 +1132,12 @@ async def test_edge_driver_blocked(monkeypatch):
     with pytest.raises(AudioSourceUnavailable, match="この場の会議を聴く"):
         async with browser._browser_context():
             pytest.fail()
+
+
+def test_edge_driver_missing_before_launch(edge_driver):
+    from doggies.commands.shepherd import browser
+    from doggies.domain.shepherd.ports import AudioSourceUnavailable
+
+    (edge_driver / "node.exe").unlink()
+    with pytest.raises(AudioSourceUnavailable, match="ドライバー.*この場の会議を聴く"):
+        browser.require_playwright()

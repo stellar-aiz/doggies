@@ -282,6 +282,14 @@ class Error:
 
 
 @dataclass
+class JoinProgress:
+    """入室と収音を区別するための参加段階。"""
+
+    phase: str
+    message: str
+
+
+@dataclass
 class BotJoining:
     """ブラウザBot が会議への参加を開始した。"""
 
@@ -506,6 +514,7 @@ ShepherdEvent = Union[
     Info,
     Warning,
     Error,
+    JoinProgress,
     BotJoining,
     BotJoined,
     BotJoinFailed,

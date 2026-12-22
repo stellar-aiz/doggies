@@ -1601,3 +1601,16 @@ class TestAudioActivityCallback:
         on_audio = session_mod._audio_activity_callback(False, activity, asyncio.Queue())
         on_audio(0.5)
         assert activity.is_set() and recorded == []
+
+
+async def test_stop_while_join_pending(tmp_path):
+    events: asyncio.Queue[ShepherdEvent] = asyncio.Queue()
+    stop = asyncio.Event()
+    mic = _NeverReadyMic()
+    rt = _rt(tmp_path, mic=mic, join_url="https://teams.microsoft.com/meet/1")
+    task = asyncio.create_task(_start_audio_capture(rt, asyncio.Queue(), events, stop=stop))
+    await asyncio.sleep(0)
+    stop.set()
+    assert await asyncio.wait_for(task, 1) == (None, None)
+    assert mic.starts == 1
+    assert not any(isinstance(e, (ev.AudioSourceRetrying, ev.AudioSourceFailed)) for e in _collect(events))
