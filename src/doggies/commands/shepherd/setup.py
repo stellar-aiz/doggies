@@ -319,9 +319,9 @@ def _legacy_models_present(keys: list[str]) -> bool:
 
 def _build_assets() -> list[Asset]:
     assets: list[Asset] = [model_asset(key) for key in resolve_model_keys()]
-    # 配布 sidecar は browser extra を同梱しない（#947）。runtime が
-    # 無い環境ではブラウザを取得しても使えないため、候補にも載せない（#1636）。
-    if _runtime_available("playwright"):
+    from doggies.commands.shepherd.browser import uses_system_edge
+
+    if not uses_system_edge() and _runtime_available("playwright"):
         assets.append(Asset(name="chromium", is_ready=_chromium_ready, fetch=_chromium_fetch))
     return assets
 

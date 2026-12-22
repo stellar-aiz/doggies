@@ -521,12 +521,12 @@ function RailDivider({ label }: { label: string }) {
 // 上下左右の中央に見出しで状態を示す。スクロールの外に重ねるのでスクロールしても中央に
 // 留まり、pointer-events-none で下の進捗・終了・強制終了・チャットの操作は奪わない。
 // 見出しは不透明に近い札に載せて、下の文字と重なっても読めるようにする。親は relative であること。
-function MeetingProgressOverlay({ label }: { label: "会議の開始処理中です" | "会議の終了処理中です" }) {
+function MeetingProgressOverlay({ label, progress }: { label: "会議の開始処理中です" | "会議の終了処理中です"; progress?: string }) {
   return (
     <div data-meeting-progress-overlay className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
       <div role="status" className="flex max-w-full flex-col items-center gap-3 rounded-lg border border-border bg-background/95 px-8 py-6 text-center shadow-lg backdrop-blur-sm">
         <Loader2 className="size-8 animate-spin text-muted-foreground" />
-        <h2 className="text-sm font-semibold">{uiT(label)}</h2>
+        <h2 className="text-sm font-semibold">{progress ?? uiT(label)}</h2>
       </div>
     </div>
   )
@@ -1581,8 +1581,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
           失敗の欄を隠して出しっぱなしにしないよう、失敗があれば出さない。 */}
       {!session.errorMsg && (session.stopRequested
         ? <MeetingProgressOverlay label="会議の終了処理中です" />
-        : session.liveStatus === "starting" && Object.keys(session.audioFailures ?? {}).length === 0 &&
-          <MeetingProgressOverlay label="会議の開始処理中です" />)}
+        : (session.joinProgress || session.liveStatus === "starting") && Object.keys(session.audioFailures ?? {}).length === 0 &&
+          <MeetingProgressOverlay label="会議の開始処理中です" progress={session.joinProgress} />)}
     </div>
   )
   })()

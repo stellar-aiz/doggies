@@ -24,6 +24,7 @@ import time
 import base64
 import contextlib
 import hashlib
+import sys
 import json
 import logging
 import os
@@ -35,6 +36,7 @@ from typing import Any
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
+from doggies.domain.shepherd.events import JoinProgress
 from doggies.domain.shepherd.ports import AudioSourceUnavailable
 from doggies.commands.shepherd.meeting_session import SESSION_PATH_ENV
 from doggies.services.connector_meeting_session import SETUP_HINT
@@ -657,10 +659,14 @@ def _make_chrome_user_data_dir() -> str:
     return tmp
 
 
+def uses_system_edge() -> bool:
+    """Windows 配布版だけは Chromium を取得せず、端末の Edge を使う。"""
+    return sys.platform == "win32" and getattr(sys, "frozen", False)
+
+
 def _chromium_args(avatar_video: Path | None, user_data_dir: str | None = None) -> list[str]:
     args = [
         "--disable-blink-features=AutomationControlled",
-        "--no-sandbox",
         "--disable-dev-shm-usage",
         "--use-fake-ui-for-media-stream",
         "--use-fake-device-for-media-stream",
@@ -734,20 +740,40 @@ def require_playwright() -> Callable[[], Any]:
             "会議 URL からの参加に必要な Playwright を読み込めません。"
             "ご自身で会議に参加し、「この場の会議を聴く」を選んでください。"
         ) from exc
+    if uses_system_edge():
+        driver = Path(getattr(sys, "_MEIPASS", "")) / "playwright" / "driver"
+        if not all(path.is_file() for path in (driver / "node.exe", driver / "package" / "cli.js")):
+            raise AudioSourceUnavailable(
+                "会議参加用のドライバーが見つかりません。「この場の会議を聴く」を選んでください。"
+            )
     return async_playwright
 
 
 @contextlib.asynccontextmanager
-async def _browser_context(*, headless: bool = True, avatar_png: Path | None = None, storage_state: Path | None = None):
+async def _browser_context(
+    *,
+    on_progress: Callable[[str], None] | None = None,
+    headless: bool = True,
+    avatar_png: Path | None = None,
+    storage_state: Path | None = None,
+):
     async_playwright = require_playwright()
 
     # ブラウザクローズ後に取り残される Playwright タスクの TargetClosedError 系
     # traceback を抑制する。全 capture 経路がこの context manager を通る (#807)。
     _silence_playwright_teardown_noise(asyncio.get_running_loop())
 
-    async with _avatar_video(avatar_png) as avatar_video, async_playwright() as pw:
+    # launch は専用一時プロファイルを所有する。利用者の Edge には接続しない。
+    edge = uses_system_edge()
+    async with (
+        _avatar_video(avatar_png) as avatar_video,
+        contextlib.AsyncExitStack() as opened,
+    ):
         try:
+            pw = await opened.enter_async_context(async_playwright())
             browser = await pw.chromium.launch(
+                channel="msedge" if edge else None,
+                chromium_sandbox=edge,
                 headless=headless,
                 # Ctrl+Cはhostが停止要求へ変換する。Playwrightが先に閉じるとPCM末尾を失う。
                 handle_sigint=False,
@@ -756,7 +782,43 @@ async def _browser_context(*, headless: bool = True, avatar_png: Path | None = N
                 # WebRTC の音声受信・処理は --mute-audio があっても動作する。
                 # ignore_default_args に含めないことでホストのスピーカーに音が出ない。
             )
+            opened.push_async_callback(browser.close)
+            if on_progress:
+                on_progress("controlled")
+            # storage_state（Playwright 標準の cookie + origin storage の JSON）を渡すと
+            # signed-in セッションを注入できる。Google Meet の signed-in join で使う (#1066)。
+            # None（既定）なら従来どおりまっさらな context（Teams は無変更）。
+            context = await browser.new_context(
+                user_agent=None
+                if edge
+                else (
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
+                viewport={"width": 1280, "height": 800},
+                permissions=["microphone", "camera"],
+                locale="ja-JP",
+                timezone_id="Asia/Tokyo",
+                storage_state=str(storage_state) if storage_state else None,
+            )
+            opened.push_async_callback(context.close)
+            await context.add_init_script(_STEALTH_SCRIPT)
+            for origin in (
+                "https://teams.microsoft.com",
+                "https://teams.live.com",
+                "https://meet.google.com",
+            ):
+                with contextlib.suppress(Exception):
+                    await context.grant_permissions(["microphone", "camera"], origin=origin)
+            page = await context.new_page()
         except Exception as e:
+            if on_progress:
+                on_progress("control_failed")
+            if edge:
+                raise AudioSourceUnavailable(
+                    "Microsoft Edge を起動・制御できません。Edge の利用可否を管理者に確認するか、"
+                    "「この場の会議を聴く」を選んでください。"
+                ) from e
             # ブラウザ本体（Playwright chromium）未インストール。Playwright 更新で browser revision が変わると
             # 以前入れたブラウザが orphan 化し、ここが "Executable doesn't exist ... playwright install" で落ちる。
             # 決定論的な依存欠落で retry 不能なので、STT の未DLモデル(#799/#898)と同様に取得導線付きの
@@ -768,34 +830,7 @@ async def _browser_context(*, headless: bool = True, avatar_png: Path | None = N
                     "→ uv run playwright install chromium （または make install）を実行してください。"
                 ) from e
             raise
-        # storage_state（Playwright 標準の cookie + origin storage の JSON）を渡すと
-        # signed-in セッションを注入できる。Google Meet の signed-in join で使う (#1066)。
-        # None（既定）なら従来どおりまっさらな context（Teams は無変更）。
-        context = await browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            ),
-            viewport={"width": 1280, "height": 800},
-            permissions=["microphone", "camera"],
-            locale="ja-JP",
-            timezone_id="Asia/Tokyo",
-            storage_state=str(storage_state) if storage_state else None,
-        )
-        await context.add_init_script(_STEALTH_SCRIPT)
-        for origin in (
-            "https://teams.microsoft.com",
-            "https://teams.live.com",
-            "https://meet.google.com",
-        ):
-            with contextlib.suppress(Exception):
-                await context.grant_permissions(["microphone", "camera"], origin=origin)
-        page = await context.new_page()
-        try:
-            yield context, page
-        finally:
-            await context.close()
-            await browser.close()
+        yield context, page
 
 
 # ---------------------------------------------------------------------------
@@ -876,12 +911,14 @@ class TeamsSession:
         *,
         display_name: str = _DEFAULT_DISPLAY_NAME,
         consent_message: str = _CONSENT_MESSAGE,
+        on_progress: Callable[[str], None] | None = None,
         headless: bool = True,
         avatar_png: Path | None = _DEFAULT_AVATAR,
     ) -> None:
         self._url = url
         self._display_name = display_name
         self._consent_message = consent_message
+        self._on_progress = on_progress
         self._headless = headless
         self._avatar_png = avatar_png
         self._page = None  # _join_page() 完了後〜退出までの間だけ有効
@@ -1063,6 +1100,8 @@ class TeamsSession:
                     applied=display_name,
                 )
         await name_input.fill(display_name)
+        if self._on_progress:
+            self._on_progress("page_ready")
         emit_join_phase("teams", "prejoin", int((time.monotonic() - prejoin_started) * 1_000))
 
         # マイクを OFF にしてから参加する (#581)。トグルが見つからない・操作に
@@ -1137,6 +1176,7 @@ class TeamsSession:
             lobby_markers=_TEAMS_LOBBY_MARKERS,
             terminal_markers=_TEAMS_TERMINAL_MARKERS,
             on_joined=on_joined,
+            on_progress=self._on_progress,
         )
         log.info("Teams: joined (marker confirmed)")
         self._page = page
@@ -1329,6 +1369,7 @@ class GoogleMeetSession:
         *,
         display_name: str = _DEFAULT_DISPLAY_NAME,
         consent_message: str = _CONSENT_MESSAGE,
+        on_progress: Callable[[str], None] | None = None,
         headless: bool = True,
         avatar_png: Path | None = _DEFAULT_AVATAR,
         storage_state: Path | None = None,
@@ -1338,6 +1379,7 @@ class GoogleMeetSession:
         # では表示名を上書きできない（Google プロフィール名が支配）ため join では使わない (#1066 D5)。
         self._display_name = display_name
         self._consent_message = consent_message
+        self._on_progress = on_progress
         self._headless = headless
         self._avatar_png = avatar_png
         # storage_state は明示指定 > env（本体が connector から受け取った一時ファイル。meeting_session.py）。
@@ -1424,6 +1466,8 @@ class GoogleMeetSession:
             raise await fail_prejoin(
                 page, provider="google_meet", terminal_markers=_GOOGLE_MEET_PREJOIN_TERMINAL_MARKERS
             )
+        if self._on_progress:
+            self._on_progress("page_ready")
         emit_join_phase("google_meet", "prejoin", int((time.monotonic() - prejoin_started) * 1_000))
 
         # マイクを OFF にしてから参加する (#581 と同じ方針)。トグルが見つからない・操作に
@@ -1453,6 +1497,7 @@ class GoogleMeetSession:
             lobby_markers=_GOOGLE_MEET_LOBBY_MARKERS,
             terminal_markers=_GOOGLE_MEET_TERMINAL_MARKERS,
             on_joined=on_joined,
+            on_progress=self._on_progress,
         )
         log.info("Google Meet: joined (marker confirmed)")
         self._page = page
@@ -1523,7 +1568,11 @@ def unsupported_meeting_url_message() -> str:
 
 
 def resolve_meeting_joiner(
-    url: str, *, headless: bool = True, display_name: str = _DEFAULT_DISPLAY_NAME
+    url: str,
+    *,
+    headless: bool = True,
+    display_name: str = _DEFAULT_DISPLAY_NAME,
+    on_progress: Callable[[str], None] | None = None,
 ) -> TeamsSession | GoogleMeetSession:
     """URL から参加処理を選んで作る。
 
@@ -1532,15 +1581,25 @@ def resolve_meeting_joiner(
     """
     cls = meeting_joiner_class(url)
     if cls is GoogleMeetSession:
-        return GoogleMeetSession(url, headless=headless)
+        return GoogleMeetSession(url, headless=headless, on_progress=on_progress)
     if cls is not None:
-        return cls(url, headless=headless, display_name=display_name)
+        return cls(url, headless=headless, display_name=display_name, on_progress=on_progress)
     raise ValueError(unsupported_meeting_url_message())
 
 
 # ---------------------------------------------------------------------------
 # ブラウザの収音（AudioCapture の実装）
 # ---------------------------------------------------------------------------
+
+
+_JOIN_STEPS = {
+    "launching": "会議用ブラウザを起動しています",
+    "controlled": "ブラウザに接続しました。会議ページを開いています",
+    "page_ready": "会議ページを表示しました。参加をリクエストしています",
+    "lobby": "入室許可を待っています。主催者に承認を依頼してください",
+    "joined": "入室しました。音声は未受信です。相手に発話を依頼してください",
+    "control_failed": "ブラウザを制御できません。「この場の会議を聴く」を選んでください。",
+}
 
 
 class WebRTCBrowserCapture:
@@ -1557,12 +1616,20 @@ class WebRTCBrowserCapture:
         headless: bool = True,
         avatar_png: Path | None = _DEFAULT_AVATAR,
         display_name: str = _DEFAULT_DISPLAY_NAME,
+        on_progress: Callable[[JoinProgress], None] | None = None,
     ) -> None:
         self._url = url
         self._headless = headless
         self._avatar_png = avatar_png
         self._display_name = display_name  # 参加処理へそのまま渡す（#3665）
+        self._on_progress = on_progress
         self._joiner: TeamsSession | GoogleMeetSession | None = None  # stream() 実行中のみ有効
+
+    def _progress(self, phase: str) -> None:
+        if runlog := current_runlog():
+            runlog.event_sync("join_progress", stage="listen", phase=phase)
+        if self._on_progress:
+            self._on_progress(JoinProgress(phase, _JOIN_STEPS[phase]))
 
     async def post_chat(self, text: str, html: str | None = None) -> None:
         """Meeting Chat へ任意テキストを投稿する。stream() で参加中のみ有効、それ以外は no-op。"""
@@ -1581,8 +1648,27 @@ class WebRTCBrowserCapture:
         self.started_at = None
         self.ended_at = None
         self.incomplete = False
+        ready = ready_event or asyncio.Event()
+        # 音声パイプラインは取消を stop に変換する。入室前の長いブラウザ待ちは
+        # 直接中断し、入室後は通常どおり末尾の保存と退出を待つ。
+        capture = asyncio.create_task(self._capture(queue, stop, ready))
+        stopping = asyncio.create_task(stop.wait())
+        try:
+            await asyncio.wait({capture, stopping}, return_when=asyncio.FIRST_COMPLETED)
+            if stop.is_set() and not ready.is_set() and not capture.done():
+                capture.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await capture
+                return
+            await capture
+        finally:
+            stopping.cancel()
+            if not capture.done():
+                capture.cancel()
+            await asyncio.gather(capture, stopping, return_exceptions=True)
 
-        joiner = resolve_meeting_joiner(self._url, display_name=self._display_name)
+    async def _capture(self, queue: asyncio.Queue[bytes], stop: asyncio.Event, ready_event: asyncio.Event) -> None:
+        joiner = resolve_meeting_joiner(self._url, display_name=self._display_name, on_progress=self._progress)
         # Google Meet の signed-in join は storage_state を context へ注入する必要がある (#1066)。
         # WebRTC hook を積む本経路が全 provider の context を開くため、joiner が持つ
         # storage_state をここで拾って渡す（Teams は属性を持たず None ＝ 従来どおり）。
@@ -1594,11 +1680,15 @@ class WebRTCBrowserCapture:
         sink = _WebRTCAudioSink(queue, on_started=_on_started)
 
         def _mark_ready() -> None:
-            if ready_event is not None and not ready_event.is_set():
-                ready_event.set()
+            self._progress("joined")
+            ready_event.set()
 
+        self._progress("launching")
         async with _browser_context(
-            headless=self._headless, avatar_png=self._avatar_png, storage_state=storage_state
+            on_progress=self._progress,
+            headless=self._headless,
+            avatar_png=self._avatar_png,
+            storage_state=storage_state,
         ) as (context, page):
             # context.expose_function: 全フレームに登録。PNA/CSP を完全に回避。
             # 穴は 2 つ: 音声（__shepherdAudioChunk）と報告（__shepherdAudioEvent、#2693）。

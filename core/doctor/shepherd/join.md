@@ -32,3 +32,17 @@
   - `avatar_video_ready`（info、`avatar` / `video`）→ アバター画像から映像ファイルを作り、ブラウザの起動引数に指定した。入室や映像の送出が成功したことまでは示さない
   - `avatar_fallback`（warn）→ 作れずに既定の映像で参加を続けた。`reason="avatar_missing"` は `avatar` のパスに画像が無い（checkout が欠けている）。`reason="convert_failed"` は `step`（`read`=画像を読めない・壊れている / `write`=OS の一時ディレクトリに書けない）と `error_type` / `error` で読む
   - どちらも無い run は #2171 より前の版で、`ffmpeg` が PATH に無いと無言で既定の映像になっていた。今の版は `ffmpeg` を使わない
+
+## 会議参加の進捗と収音の区別（#439）
+
+画面と同じ順序で `join_progress.phase` を追う。
+
+- `launching` は起動開始。`control_failed` はブラウザの起動・操作に失敗。
+  Windows 配布版では Edge と同梱ドライバーの実行制限を確認する。
+  参加前の `playwright_unavailable` は部品の欠落。Chromium の追加取得は不要。
+- `controlled` は操作可能、`page_ready` は会議ページの表示。
+  この間に失敗したら、会議へのアクセス可否と参加前画面の判定を調べる。
+- `lobby` は主催者の許可待ち。`declined` は拒否。`join_cancelled` は入室前の中止。
+- `joined` は入室確定。会議音声の受信は `audio_input_status` の
+  `source=meeting` で別に確かめる。記録なしは未受信、`silent` は無音の
+  データを受信、`active` は信号あり。受信しないときは相手に発話を依頼する。

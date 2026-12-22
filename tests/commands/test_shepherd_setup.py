@@ -253,6 +253,13 @@ class TestRuntimeGatedAssets:
             names = [a.name for a in shepherd_setup_mod._build_assets()]
         assert names == ["gguf:qwen3-asr-0.6b"]
 
+    def test_edge_never_downloads_chromium(self):
+        with (
+            patch("doggies.commands.shepherd.browser.uses_system_edge", return_value=True),
+            patch.object(shepherd_setup_mod, "_runtime_available", return_value=True),
+        ):
+            assert "chromium" not in [a.name for a in shepherd_setup_mod._build_assets()]
+
     def test_assets_present_with_runtime(self):
         """#1636-AC-2 / #47 AC-5: extras 導入済み環境の候補は、文字起こしのモデルと chromium だけ。 # [LOGIC]"""
         with patch.object(shepherd_setup_mod, "_runtime_available", return_value=True):

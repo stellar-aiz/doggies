@@ -51,6 +51,7 @@ export type ListenSession = {
   postStep?: 'recording' | 'transcription' | 'minutes' | 'done'
   /** 文字起こしの区間ごとの進み具合（#2954）。届くまでは無い。 */
   postProgress?: PostMeetingTranscriptionProgress | null
+  joinProgress?: string
   statusLine: UiText | null
   errorMsg: UiText | null
   transcript: TranscriptLine[]
