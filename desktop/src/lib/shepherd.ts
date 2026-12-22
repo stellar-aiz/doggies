@@ -217,12 +217,14 @@ function requestPostMeetingAbort(repoRoot: string, projectDir: string, sessionTs
 
 /** 今この端末で録音中の会議 1 件（`shepherd active`。Issue #306）。 */
 export type ActiveRecording = { projectDir: string; sessionTs: string; stopRequested: boolean }
+export type ActiveRecordings = { recordings: ActiveRecording[]; uncheckedProjectDirs: string[] }
 
 /**
  * 案件群で今録音中の会議を返す（Issue #306）。画面が読み込み直されて録音の子のハンドルを失っても、
  * 続いている録音を見つけ直すための経路。全案件を 1 回の起動で問い合わせる。
+ * `uncheckedProjectDirs` は確かめられなかった案件（読めない等）。そこに録音が無いとは言えない。
  */
-export function listActiveRecordings(options: { repoRoot: string; projectDirs: string[] }): Promise<ActiveRecording[]> {
+export function listActiveRecordings(options: { repoRoot: string; projectDirs: string[] }): Promise<ActiveRecordings> {
   return new Promise((resolve, reject) => {
     const fail = (error: unknown) => reject(error instanceof Error ? error : new Error(String(error)))
     spawnDoggies({
@@ -231,11 +233,15 @@ export function listActiveRecordings(options: { repoRoot: string; projectDirs: s
       args: ['shepherd', 'active', '--json', '--', ...options.projectDirs],
       onEvent: (envelope) => {
         if (envelope.event !== 'active_recordings') return
-        resolve(envelope.payload.projects.flatMap((p) => p.recordings.map((r) => ({
-          projectDir: p.project_dir,
-          sessionTs: r.session_ts,
-          stopRequested: r.stop_requested,
-        }))))
+        const { projects } = envelope.payload
+        resolve({
+          recordings: projects.flatMap((p) => p.recordings.map((r) => ({
+            projectDir: p.project_dir,
+            sessionTs: r.session_ts,
+            stopRequested: r.stop_requested,
+          }))),
+          uncheckedProjectDirs: projects.filter((p) => !p.checked).map((p) => p.project_dir),
+        })
       },
       onClose: () => reject(new Error('doggies shepherd active closed without emitting a result')),
       onError: fail,

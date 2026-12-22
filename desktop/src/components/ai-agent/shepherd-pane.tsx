@@ -1579,7 +1579,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
         )}
       </ScrollViewport>
 
-      <ShepherdLiveChat key={session.id} session={session} />
+      {/* 見つけ直した録音は会議チャットに繋がらない（元の子の wire が届かない。Issue #306）。 */}
+      {!session.rediscovered && <ShepherdLiveChat key={session.id} session={session} />}
 
       <MinutesDialog open={minutesOpen} onOpenChange={setMinutesOpen} projectDir={activeProject?.path} />
       {/* ヘッダの終了・強制終了・議事録・チャットは重ねた見出しの下でも押せる（#3361）。

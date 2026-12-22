@@ -276,8 +276,10 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
     const check = () => {
       endWatchRef.current[id] = window.setTimeout(() => {
         listActiveRecordings({ repoRoot: REPO_ROOT, projectDirs: [target.projectDir] })
-          .then((active) => {
-            if (active.some((r) => r.sessionTs === target.sessionTs)) return check()
+          .then(({ recordings, uncheckedProjectDirs }) => {
+            // 確かめられなかった（一時的に読めない等）ときは、録音が終わったとは言えない。表示を残して確かめ直す。
+            if (uncheckedProjectDirs.includes(target.projectDir)) return check()
+            if (recordings.some((r) => r.sessionTs === target.sessionTs)) return check()
             delete endWatchRef.current[id]
             delete rediscoveredRef.current[id]
             if (liveIdRef.current === id) liveIdRef.current = null
@@ -327,14 +329,15 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
     const projects = projectsContext.projects
     if (projects.length === 0) return
     listActiveRecordings({ repoRoot: REPO_ROOT, projectDirs: projects.map((p) => p.path) })
-      .then((found) => {
+      .then(({ recordings: found }) => {
         // 見つからなかったことも残す（問い合わせ自体は child_spawn / child_close の operation=shepherd_active）。
         if (found.length === 0) recordAppDiagnostic({ event: "listen_session", operation: "shepherd_rediscover_none" })
         for (const rec of found) adopt(rec, projects.find((p) => p.path === rec.projectDir)?.name ?? rec.projectDir)
       })
       .catch(() => recordAppDiagnostic({ event: "listen_session", operation: "shepherd_rediscover_failed" }))
     function adopt(rec: ActiveRecording, projectName: string) {
-      const id = `rediscovered-${rec.sessionTs}`
+      // 別の案件が同じ秒に録音を始めても取り違えないよう、案件も id に含める。
+      const id = `rediscovered-${rec.projectDir}-${rec.sessionTs}`
       recordAppDiagnostic({ event: "listen_session", operation: "shepherd_rediscover", session: rec.sessionTs })
       rediscoveredRef.current[id] = { projectDir: rec.projectDir, sessionTs: rec.sessionTs }
       if (!rec.stopRequested && liveIdRef.current == null) liveIdRef.current = id

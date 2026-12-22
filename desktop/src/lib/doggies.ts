@@ -669,7 +669,8 @@ export type DoggiesEnvelope =
       ts: string
       level: 'info'
       stage: null
-      payload: { projects: { project_dir: string; recordings: { session_ts: string; stop_requested: boolean }[] }[] }
+      // checked=false は「録音が無い」ではなく「確かめられなかった」（一時的に読めない案件等）。
+      payload: { projects: { project_dir: string; checked: boolean; recordings: { session_ts: string; stop_requested: boolean }[] }[] }
     }
   | {
       event: 'recordings_listed'
