@@ -5,6 +5,7 @@ import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { cn } from "@/lib/utils"
 import { detailLabel, dogName, dogProject, primaryLabel } from "@/components/agent-run-label"
 import { RunningDot } from "@/components/running-dot"
+import { TREE_GUIDE_CLASS } from "@/components/tree-guide"
 import {
   SidebarGroup,
   SidebarGroupContent,
@@ -197,7 +198,7 @@ export function AgentRail({ onSelect }: { onSelect: (run: AgentRun) => void }) {
                 </SidebarMenu>
                 {/* 配下の行は右ペインのツリーと同じ縦線で所属を見せる（#171 → #456）。ml + 線 + pl の合計を旧 pl-3 の 12px に揃え、ペイン最小幅で読める文字数を減らさない。 */}
                 {open && (
-                  <SidebarMenu className="ml-[6px] border-l border-muted-foreground/40 pl-[5px]">
+                  <SidebarMenu className={cn("ml-[6px] pl-[5px]", TREE_GUIDE_CLASS)}>
                     {group.runs.map((run) => <RunRow key={run.id} run={run} onSelect={onSelect} onDismiss={dismiss} />)}
                   </SidebarMenu>
                 )}

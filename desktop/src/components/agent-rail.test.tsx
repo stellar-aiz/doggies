@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event"
 import type { ReactNode } from "react"
 import { AgentRail, secondaryLabel } from "./agent-rail"
 import { primaryLabel } from "./agent-run-label"
+import { TREE_GUIDE_CLASS } from "./tree-guide"
 import { SidebarProvider as PaneTestSidebarProvider } from "@/components/ui/sidebar"
 import { applyLanguage } from "@/lib/i18n"
 import type { AgentRun } from "@/hooks/useAgentRuns"
@@ -531,8 +532,8 @@ describe("AgentRail 配下の行の字下げと文字サイズ（Issue #171）",
 
     const [headerList, runList] = document.querySelectorAll("[data-group-key] > ul")
     expect(headerList.className).not.toContain("border-l")
-    // 右ペインのツリー（project-tree.tsx の CHILDREN_CLASS）と同じ太さ・色の線。
-    expect(runList.className.split(" ")).toEqual(expect.arrayContaining(["border-l", "border-muted-foreground/40"]))
+    // 右ペインのツリーと同じ線（tree-guide.ts の定義を共有する）。
+    expect(runList.className.split(" ")).toEqual(expect.arrayContaining(TREE_GUIDE_CLASS.split(" ")))
     expect(runList.textContent).toContain("長い日本語の作業名")
   })
 

@@ -35,6 +35,7 @@ import { fileKindOf } from "@/lib/project-paths"
 import { REPO_ROOT } from "@/lib/repoRoot"
 import type { ProjectEntry } from "@/lib/projects"
 import { cn } from "@/lib/utils"
+import { TREE_GUIDE_CLASS } from "@/components/tree-guide"
 
 // 読み込みがこの秒数を超えたら「時間がかかっています」と経過時間に切り替える（#1656 AC-1）。
 // 読み込み自体は打ち切らない（OneDrive の未取得フォルダの列挙は正当に遅い）。
@@ -301,7 +302,7 @@ function TreeRow({
 }
 
 // ml+border+pl の合計を旧 14px/depth に揃え、境界に縦のガイド線を通す。
-const CHILDREN_CLASS = "ml-[6px] border-l border-muted-foreground/40 pl-[8px]"
+const CHILDREN_CLASS = `ml-[6px] ${TREE_GUIDE_CLASS} pl-[8px]`
 // CHILDREN_CLASS の 1 階層ぶんの字下げ（6 + 1 + 8）。お知らせの最大幅から引く。
 const TREE_INDENT_PX = 15
 
