@@ -207,31 +207,15 @@ def cite(
     version: str,
     source: str,
     position: str,
-    book: str,
-    cell: str,
     image: bytes | None = None,
 ) -> dict:
     """表の出典と指定位置を原本で照合する。業務列や索引の値から採用額を推定しない。"""
-    if cell and not book:
-        raise Refused("invalid_input")
     sources = database.source_versions(image if image is not None else published(project, owner), owner, table, version)
 
     value = _verified_positions(project, source, sources).get(position)
     if value is None:
         raise Refused("invalid_location")
-    result = dict(owner=owner, version=version, table=table, source=source, position=position, value=value)
-    if book:
-        if source.lower().endswith(".xlsx") or not book.lower().endswith(".xlsx"):
-            raise Refused("invalid_location")
-        if not index_evidence.explicit_use(value, book, cell, sources):
-            raise Refused("unconfirmed_link")
-        cells = _verified_positions(project, book, sources)
-        result["book"] = book
-        if cell:
-            if cell not in cells:
-                raise Refused("invalid_location")
-            result.update(cell=cell, amount=cells[cell])
-    return result
+    return dict(owner=owner, version=version, table=table, source=source, position=position, value=value)
 
 
 def read_guide(project: Path, owner: str) -> bytes | None:
@@ -251,7 +235,7 @@ class Publication:
     digests: dict[str, str]
     scope: tuple[str, ...] = ()
     expected_stamps: dict | None = None
-    rows_hash: str | None = None
+    design: database.Design | None = None
     expected_image: bytes | None = None
     versions: dict | None = None
 
@@ -296,7 +280,7 @@ def recover_guide(project: Path, owner: str, image: bytes, approved: str) -> byt
 def _publish(
     directory: Path, fd: int, before: bytes | None, guide: bytes | None, publication: Publication | None, image: bytes
 ) -> None:
-    # 自動更新では DB が確定するまで旧手順を残す。手動提案では従来どおり新手順から再構築できる。
+    # 既存の手順は手動更新でも DB 置換失敗時に戻す。初回だけは残した新手順から復元できる。
     automatic = publication is not None and publication.expected_image is not None
     if not publication or publication.guide == guide:
         pinned_files.replace_file(directory, fd, DB_NAME, image, check=_component)
@@ -311,13 +295,13 @@ def _publish(
         pinned_files.replace_file(directory, fd, DB_NAME, image, check=_component)
     except Exception:
         if (
-            automatic
-            and guide is not None
+            guide is not None
             and _snapshot(directory, fd) == before
             and _read(directory, fd, GUIDE, database.MAX_BYTES) == publication.guide
         ):
             pinned_files.replace_file(directory, fd, GUIDE, guide)
-            pinned_files.unlink(directory, fd, _RECOVERY)
+            if automatic:
+                pinned_files.unlink(directory, fd, _RECOVERY)
         raise
     if automatic and guide is not None:
         # すでに公開済み。掃除の失敗で公開失敗とはしない。
@@ -385,11 +369,20 @@ def apply(project: Path, owner: str, request: dict, *, publication: Publication 
 
         def tracking_state(name: str) -> dict:
             state: dict = {"stamps": {p: stamps[p] for p in request["catalog"][name]["sources"]}}
-            if publication and publication.scope:
-                state.update(scope=publication.scope, approved=maintenance, rows_hash=publication.rows_hash)
+            if publication:
+                state.update(scope=publication.scope, approved=maintenance)
             return state
 
-        result = database.prepare_sql(before, owner, request, device_id(), source, maintenance, tracking_state)
+        result = database.prepare_sql(
+            before,
+            owner,
+            request,
+            device_id(),
+            source,
+            maintenance,
+            tracking_state,
+            publication.design if publication else None,
+        )
         if publication:
             publication.verify(project, stamps, source)
         return result

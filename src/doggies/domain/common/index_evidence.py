@@ -1,11 +1,8 @@
-"""個人索引の作成と引用で共通の、原本内の位置と使用記載の判定。"""
+"""個人索引の作成と引用で共通の、原本内の位置の読み取り。"""
 
 from __future__ import annotations
 
-import re
-from collections.abc import Collection
 from io import BytesIO
-from pathlib import PurePosixPath
 from zipfile import ZipFile
 
 MAX_SOURCE = 8 * 1024 * 1024
@@ -61,13 +58,3 @@ def positions(path: str, data: bytes) -> dict[str, str]:
     except Exception as exc:
         raise Invalid("invalid_source") from exc
     raise Invalid("unsupported_source")
-
-
-def explicit_use(line: str, book: str, cell: str, paths: Collection[str]) -> bool:
-    """ファイルの使用とセルの使用は区別し、同名ファイルや別セルを推測で結ばない。"""
-    name = PurePosixPath(book).name
-    if sum(PurePosixPath(path).name == name for path in paths) != 1:
-        return False
-    locator = rf"[（(]{re.escape(cell)}[）)]" if cell else r"(?:[（(][^（）()]+![A-Z]+[1-9][0-9]*[）)])?"
-    pattern = rf"(?:^|[\s「、。:：]){re.escape(name)}[」]?{locator}\s*を(使用|採用|参照)"
-    return bool(re.search(pattern + r"(?:した|しました)?\s*(?:[。、]|$)", line))

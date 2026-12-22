@@ -171,16 +171,124 @@ class _SharedReads:
         return True
 
 
+def _execute_all(db: sql.Connection, statements: list[str]) -> None:
+    for statement in statements:
+        if not isinstance(statement, str) or not statement.strip():
+            raise Refused("invalid_input")
+        if db.execute(statement).description:
+            raise Refused("unexpected_result")
+
+
+@dataclass(frozen=True)
+class Design:
+    """承認する構造と、再投入する範囲。通常の手動 SQL からは指定できない。"""
+
+    ddl: list[str]
+    replace: bool
+    checks: tuple[str, ...]
+
+    def apply(self, db: sql.Connection, before: dict[str, str], catalog: dict, statements: list[str]) -> str:
+        names = set(catalog)
+        if not names or any(not n or n.lower().startswith(("_", "sqlite_", "pragma_")) for n in names):
+            raise Refused("invalid_declaration")
+        if len(self.ddl) + len(statements) > 1000:
+            raise Refused("input_limit")
+        db.execute("PRAGMA defer_foreign_keys=ON")
+        if self.replace:
+            self._clear(db, names, before)
+        else:
+            self._create(db, names, before)
+        with _restricted(db, set(), allowed=names, phase="fill"):
+            _execute_all(db, statements)
+        with _restricted(db, allowed=names):
+            for check in self.checks:
+                if db.execute(check).fetchmany(2) != [(1,)]:
+                    raise Refused("correction_conflict")
+        return self.signature(db, names)
+
+    def _clear(self, db: sql.Connection, names: set[str], before: dict[str, str]) -> None:
+        if not names <= before.keys():
+            raise Refused("name_conflict")
+        old = self.signature(db, names)
+        saved = dict(db.execute("SELECT name,state FROM _tracking"))
+        if any(json.loads(saved.get(n, "{}")).get("snapshot") != old for n in names):
+            raise Refused("name_conflict")
+        with _restricted(db, set(), allowed=names, phase="clear"):
+            for n in names:
+                if before[n].startswith("CREATE TABLE "):
+                    db.execute('DELETE FROM "' + n.replace('"', '""') + '"')
+
+    def _create(self, db: sql.Connection, names: set[str], before: dict[str, str]) -> None:
+        if names & before.keys():
+            raise Refused("name_conflict")
+        with _restricted(db, set(), allowed=names, phase="create"):
+            _execute_all(db, self.ddl)
+        if _objects(db).keys() - before.keys() != names:
+            raise Refused("catalog_mismatch")
+
+    def signature(self, db: sql.Connection, names: set[str]) -> str:
+        """対象の構造（索引を含む）と保存行を照合。ビューも参照の範囲を検査する。"""
+        digest = hashlib.sha256(encode(self.ddl).encode())
+        size = count = 0
+        for kind, n, table, ddl in db.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name"):
+            if table not in names or ddl is None:
+                continue
+            digest.update(encode([n, ddl]).encode())
+            if kind == "index":
+                continue
+            quoted = '"' + n.replace('"', '""') + '"'
+            if any(r[2] not in names for r in db.execute("PRAGMA foreign_key_list(" + quoted + ")")):
+                raise Refused("sql_denied")
+            with _restricted(db, allowed=names):
+                cursor = db.execute("SELECT * FROM " + quoted + (" LIMIT 0" if kind == "view" else ""))
+                rows = []
+                for row in cursor:
+                    raw = encode(row).encode()
+                    size += len(raw)
+                    count += 1
+                    if size > MAX_BYTES or count > MAX_ROWS:
+                        raise Refused("result_limit")
+                    rows.append(raw)
+                for raw in sorted(rows):
+                    digest.update(raw)
+        return digest.hexdigest()
+
+
+def _within_design(action: int, first: str | None, second: str | None, names: set[str], phase: str) -> bool:
+    if phase == "create" and first in ("sqlite_master", "sqlite_schema"):
+        return True
+    if action == sql.SQLITE_READ:
+        return first in names
+    if action == sql.SQLITE_REINDEX:
+        return phase == "create"
+    if action not in _CHANGES:
+        return True
+    target = second if action in _SECOND_ARG else first
+    permissions = {
+        "create": (sql.SQLITE_CREATE_TABLE, sql.SQLITE_CREATE_VIEW, sql.SQLITE_CREATE_INDEX),
+        "fill": (sql.SQLITE_INSERT,),
+        "clear": (sql.SQLITE_DELETE,),
+    }
+    return target in names and action in permissions.get(phase, ())
+
+
 @contextmanager
 def _restricted(
-    db: sql.Connection, changed: set[str] | None = None, *, shared: _SharedReads | None = None
+    db: sql.Connection,
+    changed: set[str] | None = None,
+    *,
+    shared: _SharedReads | None = None,
+    allowed: set[str] | None = None,
+    phase: str = "",
 ) -> Iterator[None]:
     """既定は拒否。SQL 本文の文字列判定に依存しない。"""
     denied = False
 
     def authorize(action: int, first: str | None, second: str | None, schema: str | None, via: str | None) -> int:
         nonlocal denied
-        if shared and not shared.observe(action, first, second, schema):
+        if (allowed is not None and not _within_design(action, first, second, allowed, phase)) or (
+            shared and not shared.observe(action, first, second, schema)
+        ):
             denied = True
             return sql.SQLITE_DENY
         if action in _READ or (changed is not None and action == sql.SQLITE_REINDEX):
@@ -326,17 +434,27 @@ def _update(
     request: dict,
     source: Callable[[str], tuple],
     tracking_state: Callable[[str], dict],
+    design: Design | None = None,
 ) -> None:
     catalog, statements = request["catalog"], request["sql"]
     if not isinstance(catalog, dict) or not isinstance(statements, list) or len(statements) > 1000:
         raise Refused("invalid_input")
     changed: set[str] = set()
-    with _restricted(db, changed):
-        for statement in statements:
-            if not isinstance(statement, str) or not statement.strip():
-                raise Refused("invalid_input")
-            if db.execute(statement).description:
-                raise Refused("unexpected_result")
+    if design:
+        signature = design.apply(db, before, catalog, statements)
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='_tracking'").fetchone():
+            # 手順書は本人につき一つ。前の用途は出典と観測値を保ち、巡回から外す。
+            db.execute(
+                "UPDATE _tracking SET state=json_remove(state,'$.scope','$.approved','$.snapshot','$.rows_hash') "
+                "WHERE json_extract(state,'$.approved') IS NOT NULL"
+            )
+
+        def state(name: str, /) -> dict:
+            return dict(tracking_state(name), snapshot=signature)
+    else:
+        state = tracking_state
+        with _restricted(db, changed):
+            _execute_all(db, statements)
     after = _objects(db)
     _check_references(db, after)
     needed = {name for name in after if name in changed or before.get(name) != after[name]}
@@ -344,7 +462,7 @@ def _update(
         raise Refused("catalog_mismatch")
     for name in before.keys() - after.keys():
         db.execute("DELETE FROM _catalog WHERE name=?", (name,))
-    _declare_tables(db, catalog, now, source, tracking_state)
+    _declare_tables(db, catalog, now, source, state)
     db.execute("DELETE FROM _sources WHERE id NOT IN (SELECT source_id FROM _dependencies)")
 
 
@@ -551,10 +669,11 @@ def prepare_sql(
     source: Callable[[str], tuple],
     maintenance: str | None,
     tracking_state: Callable[[str], dict],
+    design: Design | None = None,
 ) -> tuple[bytes, str]:
     def write(db: sql.Connection, schema: dict[str, str], now: str) -> str | None:
         _ensure_writer(db, before, device)
-        _update(db, schema, now, request, source, tracking_state)
+        _update(db, schema, now, request, source, tracking_state, design)
         return maintenance
 
     return prepare_update(before, owner, request["expected"], write)

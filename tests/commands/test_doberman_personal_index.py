@@ -1,7 +1,6 @@
 """手動の個人索引。AI の回答だけを固定して目的の採否から再構築まで確認する。"""
 
 import json
-from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -63,33 +62,41 @@ def project(tmp_path, monkeypatch):
     Path(OLD).parent.mkdir()
     write_book(OLD, 120)
     write_book(NEW, 135)
-    proposal = dict(
-        example="5月の承認では旧版の120円を使用",
-        rule="原本の行と試算の対象セルを選び、訂正は別に扱う",
-        definition=dict(
-            grain="議事録の記述または試算の訂正",
-            columns=[
-                dict(kind=k, name=k, meaning=m)
-                for k, m in [
-                    ("label", "判断"),
-                    ("unit", "単位"),
-                    ("value", "原文"),
-                    ("book", "試算表"),
-                    ("cell", "使用したセル"),
-                    ("amount", "採用金額"),
-                ]
-            ],
-            key=["source", "position"],
-            view="cell",
-        ),
-        rows=[
-            dict(source=MINUTES, position="L1", label="提案", unit="なし", book="", cell=""),
-            dict(source=MINUTES, position="L2", label="承認", unit="円", book=OLD, cell="試算!B2"),
-            dict(source=MINUTES, position="L3", label="延期", unit="なし", book="", cell=""),
-            dict(source=NEW, position="試算!B2", label="訂正", unit="円", book="", cell=""),
+    proposal: dict = dict(
+        example="5月の承認",
+        rule="延期・訂正は別に記録",
+        conflict="",
+        ddl=[
+            "CREATE TABLE personal_evidence(source TEXT,position TEXT,label TEXT,value TEXT,"
+            "PRIMARY KEY(source,position))",
+            "CREATE INDEX by_label ON personal_evidence(label)",
+            "CREATE VIEW personal_links AS SELECT value AS amount FROM personal_evidence WHERE label='旧版'",
         ],
+        catalog=[
+            dict(name=name, description="承認", documentation="原本の行またはセル", sources=[MINUTES, OLD, NEW])
+            for name in ["personal_evidence", "personal_links"]
+        ],
+        inserts=[],
     )
-    monkeypatch.setattr(index_proposal, "propose", lambda *a: proposal)
+
+    def generate(*args):
+        sources = json.loads(args[2])["資料"]
+        for entry in proposal["catalog"]:
+            entry["sources"] = list(sources)
+        result = []
+        for path, values in sources.items():
+            for pos, value in values.items():
+                if pos == "試算!C3":
+                    continue
+                label = {"L1": "提案", "L2": "承認", "L3": "延期"}.get(
+                    pos, {"旧版.xlsx": "旧版", "訂正版.xlsx": "訂正"}.get(Path(path).name, "実績")
+                )
+                items = ",".join("'" + v.replace("'", "''") + "'" for v in [path, pos, label, value])
+                result.append(f"INSERT INTO personal_evidence VALUES ({items})")
+        proposal["inserts"] = result
+        return proposal
+
+    monkeypatch.setattr(index_proposal, "propose", generate)
     return proposal
 
 
@@ -110,32 +117,11 @@ def test_ac2_adopt_only_after_review(project, monkeypatch):
     assert not FOLDER.exists()
     assert "公開しました" in invoke(*ARGS)
     assert set(FOLDER.iterdir()) == {DB, GUIDE}
-    assert query("select label,book,cell,amount,book_sha256 from personal_links") == [
-        ["承認", OLD, "試算!B2", "120", sha256(Path(OLD).read_bytes()).hexdigest()]
-    ]
+    assert query("select amount from personal_links") == [["120"]]
     assert query("select value from personal_evidence where label='提案'") == [["4月 提案 A's"]]
     monkeypatch.setattr(index_proposal, "propose", lambda *a: pytest.fail("再提案した"))
     assert "personal_evidence" in invoke("承認の根拠")
     assert "見送り" in invoke(*ARGS, answers="n\n")
-
-
-@pytest.mark.parametrize(
-    "field,value,reason",
-    [
-        ("position", "L4", "invalid_location"),
-        ("cell", "不存在!B2", "invalid_location"),
-        ("cell", "試算!B3", "invalid_location"),
-        ("cell", "試算!C3", "unconfirmed_link"),
-        ("book", NEW, "unconfirmed_link"),
-        ("position", "L3", "unconfirmed_link"),
-    ],
-)
-def test_ac3_invalid_evidence(project, field, value, reason):
-    invoke(*ARGS)
-    before = DB.read_bytes(), GUIDE.read_bytes()
-    project["rows"][1][field] = value
-    assert reason in invoke(*ARGS, ok=False)
-    assert before == (DB.read_bytes(), GUIDE.read_bytes())
 
 
 def test_ac3_changed_source(project, monkeypatch):
@@ -164,57 +150,37 @@ def cite(table, source, position, *options, reason=None):
     return response
 
 
-def test_cite_confirms_the_original_cell_and_ignores_other_books(project, monkeypatch):
-    # 列名は用途ごとに異なる。検索結果の値は引用に使わない。
-    project["definition"]["columns"][-1]["name"] = "price"
+@pytest.mark.parametrize(
+    "line",
+    ["参照した。ただし採用しなかった。", "採用を見送った。", "使用したが撤回。", "使用した。\n後日訂正", "", "を確認"],
+)
+def test_cite_only_one_position(project, line):
+    Path(MINUTES).write_text("会議\n旧版.xlsx（試算!B2）" + line)
     invoke(*ARGS)
-    before = DB.read_bytes(), GUIDE.read_bytes()
-    monkeypatch.setenv(confinement.IN_CONTAINER_ENV, "1")
-    direct = cite("personal_evidence", NEW, "試算!B2")
-    assert direct["value"] == "135" and "amount" not in direct
-    Path(NEW).unlink()
-    args = ("personal_links", MINUTES, "L2", "--book", OLD, "--cell")
-    response = cite(*args, "試算!B2")
-    assert response["amount"] == "120" and response["book"] == OLD
-    assert "承認" in response["value"]
-    cite(*args, "試算!C3", reason="unconfirmed_link")
-    cite("personal_links", MINUTES, "L2", "--cell", "試算!B2", reason="invalid_input")
-    write_book(Path(OLD), 999)
-    cite(*args, "試算!B2", reason="source_changed")
-    Path(OLD).unlink()
-    cite(*args, "試算!B2", reason="source_missing")
-    assert before == (DB.read_bytes(), GUIDE.read_bytes())
+    row = cite("personal_links", MINUTES, "L2")
+    assert row["value"] == Path(MINUTES).read_text().splitlines()[1]
+    cell = cite("personal_links", OLD, "試算!B2")
+    assert cell["value"] == "120" and "amount" not in row and "amount" not in cell
+    cite("personal_links", OLD, "試算!Z9", reason="invalid_location")
+    result = CliRunner().invoke(cli, ["index", "cite", "personal_links", row["version"], MINUTES, "L2", "--book", OLD])
+    assert result.exit_code == 2 and "--book" in result.output
 
 
-def test_cite_book_without_cell_never_confirms_amount(project):
-    Path(MINUTES).write_text("提案\n承認 旧版.xlsx を使用した。\n延期\n", encoding="utf8")
-    project["rows"][1]["cell"] = ""
+def test_ac4_rebuild(project):
     invoke(*ARGS)
-    args = ("personal_evidence", MINUTES, "L2", "--book", OLD)
-    book_only = cite(*args)
-    assert book_only["book"] == OLD and "amount" not in book_only
-    cite(*args, "--cell", "試算!B2", reason="unconfirmed_link")
-    cite("personal_evidence", MINUTES, "L1", "--book", OLD, reason="unconfirmed_link")
-    Path(MINUTES).write_text("提案\n承認\n延期\n", encoding="utf8")
-    cite(*args, reason="source_changed")
-
-
-def test_ac4_rebuild(project, monkeypatch):
-    invoke(*ARGS)
-    rows = query("select * from personal_links")
-    edited = GUIDE.read_bytes() + "補足は共有メモリを参照\n".encode()
-    GUIDE.write_bytes(edited)
-    assert "未反映" in invoke("承認の根拠")
-    monkeypatch.setattr(index_proposal, "propose", lambda *a: pytest.fail("再推論した"))
+    original = (
+        GUIDE.read_text() + "訂正を残す\n```sql\nSELECT count(*)=1 FROM personal_evidence WHERE label='訂正'\n```\n"
+    )
+    GUIDE.write_text(original)
     DB.unlink()
     invoke("--rebuild")
-    assert GUIDE.read_bytes() == edited
-    assert query("select * from personal_links") == rows
-    assert query("select maintenance_sha256 from _meta") == [[sha256(edited).hexdigest()]]
-    Path(OLD).unlink()
+    assert GUIDE.read_text() == original
     before = DB.read_bytes()
-    assert "unrecoverable" in invoke("--rebuild", ok=False)
+    GUIDE.write_text(original.replace("count(*)=1", "count(*)=2"))
+    assert "correction_conflict" in invoke("--rebuild", ok=False)
     assert DB.read_bytes() == before
+    write_book(OLD, 700)
+    assert "unrecoverable" in invoke("--rebuild", ok=False)
 
 
 def test_ac5_limits(tmp_path, monkeypatch):
@@ -264,11 +230,11 @@ def test_handwritten_guide_and_failed_database_replacement(project, monkeypatch)
             raise PermissionError()
         replace(directory, fd, name, data, **kwargs)
 
-    project["rule"] = "承認と訂正を別々にたどる"
+    revised = ["新用途", *ARGS[1:]]
     with monkeypatch.context() as patch:
         patch.setattr(files.pinned_files, "replace_file", fail)
-        assert "index_failed" in invoke(*ARGS, answers="y\ny\ny\n", ok=False)
-    assert DB.read_bytes() == old
+        assert "index_failed" in invoke(*revised, answers="y\ny\ny\n", ok=False)
+    assert DB.read_bytes() == old and GUIDE.read_bytes() == edited
     assert "未反映" in invoke()
     invoke("--rebuild")
     assert "未反映" not in invoke()
@@ -294,134 +260,78 @@ def test_reject_outside_and_hidden_worker(project):
     assert not FOLDER.exists()
 
 
-def location_proposal():
-    return dict(
-        example="提案資料は会議.md にあります",
-        rule="資料ごとに提案の最初の記述を採ります",
-        definition=dict(
-            grain="提案資料1件",
-            columns=[dict(kind="value", name="title", meaning="提案の見出し")],
-            key=["source"],
-            view="all",
-        ),
-        rows=[dict(source=MINUTES, position="L1", label="", unit="")],
-    )
-
-
-def test_ac2_ac4_location_definition_and_rebuild(project, monkeypatch):
-    project.update(location_proposal())
-    preview = invoke("資料の所在", "--source", MINUTES)
-    assert "提案の見出し" in preview and "title" in preview
-    assert "試算" not in preview and "book" not in preview
-    guide = GUIDE.read_bytes()
-    assert "試算" not in guide.decode() and "提案の見出し" in guide.decode()
-    ddl = query("SELECT sql FROM sqlite_schema WHERE name='personal_evidence'")
-    assert "PRIMARY KEY" in ddl[0][0] and "book" not in ddl[0][0]
-    expected = [[MINUTES, "L1", sha256(Path(MINUTES).read_bytes()).hexdigest(), "4月 提案 A's"]]
-    assert query("SELECT * FROM personal_links") == expected
-    assert "提案の見出し" in query("SELECT documentation FROM _catalog WHERE name='personal_links'")[0][0]
-    DB.unlink()
-    monkeypatch.setattr(index_proposal, "propose", lambda *a: pytest.fail("再推論した"))
-    invoke("--rebuild")
-    assert GUIDE.read_bytes() == guide
-    assert query("SELECT sql FROM sqlite_schema WHERE name='personal_evidence'") == ddl
-    assert query("SELECT * FROM personal_links") == expected
-
-
-def test_ac3_book_is_not_evidence_of_a_cell(project):
-    Path(MINUTES).write_text("提案\n5月 承認 旧版.xlsx を使用した。\n延期", encoding="utf8")
-    for cell in ["試算!B2", "試算!C3"]:
-        project["rows"][1]["cell"] = cell
-        assert "unconfirmed_link" in invoke(*ARGS, ok=False)
-        assert not FOLDER.exists()
-    project["rows"][1]["cell"] = ""
-    project["rows"][1]["unit"] = "なし"
-    project["example"] = "旧版を使用、金額は未確認"
-    project["definition"]["columns"] = project["definition"]["columns"][:4]
-    project["definition"]["view"] = "book"
-    invoke(*ARGS)
-    assert query("SELECT book,book_sha256 FROM personal_links") == [[OLD, sha256(Path(OLD).read_bytes()).hexdigest()]]
-    assert "amount" not in query("SELECT sql FROM sqlite_schema WHERE name='personal_evidence'")[0][0]
-
-
-def test_approved_switch_of_definition(project):
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DELETE FROM personal_evidence",
+        "DROP TABLE personal_evidence",
+        "INSERT INTO _meta VALUES(1,1,1,1,1)",
+        "ATTACH ':memory:' AS x",
+        "CREATE TABLE bad(a)",
+        "INSERT INTO personal_evidence SELECT * FROM _catalog",
+        "INSERT INTO missing VALUES (1)",
+    ],
+)
+def test_design_denies_other_operations(project, monkeypatch, sql):
     invoke(*ARGS)
     before = DB.read_bytes(), GUIDE.read_bytes()
-    project.update(location_proposal())
-    args = ["資料の所在", "--source", MINUTES]
-    assert "見送り" in invoke(*args, answers="y\ny\nn\n")
-    assert before == (DB.read_bytes(), GUIDE.read_bytes())
-    invoke(*args, answers="y\ny\ny\n")
-    assert query("SELECT title FROM personal_links") == [["4月 提案 A's"]]
+    project["inserts"].append(sql)
+    monkeypatch.setattr(index_proposal, "propose", lambda *a: project)
+    invoke("--rebuild", ok=False)
+    assert (DB.read_bytes(), GUIDE.read_bytes()) == before
+
+
+@pytest.mark.parametrize("fields", ["旧価格,新価格,承認日", "部門,役職,発令日", "要件,決定,依存先"])
+def test_relations(project, monkeypatch, fields):
+    project.update(
+        ddl=[
+            f"CREATE TABLE facts(id PRIMARY KEY,{fields})",
+            "CREATE TABLE links(id REFERENCES facts, ref, PRIMARY KEY(id,ref))",
+            "CREATE INDEX lookup ON links(ref)",
+            "CREATE VIEW related AS SELECT * FROM links JOIN facts USING(id)",
+        ],
+        inserts=["INSERT INTO links VALUES(1,2)", "INSERT INTO facts VALUES(1,2,3,4)"],
+        catalog=[
+            dict(name=n, description=n, documentation=fields, sources=[MINUTES, OLD, NEW])
+            for n in ["facts", "links", "related"]
+        ],
+    )
+    monkeypatch.setattr(index_proposal, "propose", lambda *a: project)
+    invoke(*ARGS)
+    assert query("SELECT * FROM related") == [[1, 2, 2, 3, 4]]
+    assert len(query("SELECT * FROM _dependencies")) == 9
     invoke("--rebuild")
-    assert query("SELECT title FROM personal_links") == [["4月 提案 A's"]]
+    project["catalog"][2]["sources"] = []
+    assert "invalid_proposal" in invoke("--rebuild", ok=False)
 
 
-@pytest.mark.parametrize("name", ["source", "sha256", "bad name", "x); DROP TABLE data", "book", "rowid"])
-def test_invalid_column_is_never_sql(project, name):
-    project.update(location_proposal())
-    project["definition"]["columns"][0]["name"] = name
-    assert "invalid_proposal" in invoke(*ARGS, ok=False)
-    assert not FOLDER.exists()
-
-
-def test_recover_interrupted_change_of_definition(project, monkeypatch):
-    invoke(*ARGS)
-    old = DB.read_bytes()
-    project.update(location_proposal())
-    replace = files.pinned_files.replace_file
-
-    def fail(directory, fd, name, data, **kwargs):
-        if name == files.DB_NAME:
-            raise PermissionError()
-        replace(directory, fd, name, data, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(files.pinned_files, "replace_file", fail)
-        assert "index_failed" in invoke("資料の所在", "--source", MINUTES, answers="y\ny\ny\n", ok=False)
-    assert DB.read_bytes() == old and "未反映" in invoke()
-    invoke("--rebuild")
-    assert "未反映" not in invoke()
-    assert query("SELECT title FROM personal_links") == [["4月 提案 A's"]]
-
-
-@pytest.mark.parametrize(
-    "key,view", [(["source"], "all"), (["source", "unknown"], "all"), (["source", "position"], "other")]
-)
-def test_reject_duplicate_key_and_unknown_definition(project, key, view):
-    project["definition"].update(key=key, view=view)
-    invoke(*ARGS, ok=False)
-    assert not FOLDER.exists()
-
-
-def test_revalidate_saved_definition_before_rebuild(project):
-    invoke(*ARGS)
-    old = DB.read_bytes()
-    data = GUIDE.read_bytes().replace(b'"name":"label"', b'"name":"source"')
-    assert data != GUIDE.read_bytes()
-    GUIDE.write_bytes(data)
-    assert "invalid_guide" in invoke("--rebuild", ok=False)
-    assert DB.read_bytes() == old and GUIDE.read_bytes() == data
-
-
-def test_view_uses_the_approved_column_names(project):
-    for column in project["definition"]["columns"]:
-        column["name"] = "approved_" + column["kind"]
-    invoke(*ARGS)
-    assert query("SELECT approved_book, approved_cell, approved_amount FROM personal_links") == [
-        [OLD, "試算!B2", "120"]
-    ]
-    assert query("SELECT count(*) FROM personal_evidence") == [[4]]
-
-
-def test_guide_cannot_replace_an_unrelated_schema(project):
-    invoke(*ARGS)
+def test_legacy(project):
+    FOLDER.mkdir(parents=True)
+    old = b"# title\n\n<!-- doggies:index:2 -->\n# manual"
+    GUIDE.write_bytes(old)
+    assert "legacy_guide" in invoke("--rebuild", ok=False)
+    files.apply(
+        Path.cwd(),
+        files.owner_name(),
+        dict(
+            expected="missing",
+            sql=["CREATE TABLE personal_evidence(v)", "INSERT INTO personal_evidence VALUES (7)"],
+            catalog=dict(personal_evidence=dict(description="旧版", documentation="旧版", sources=[OLD])),
+        ),
+    )
     before = DB.read_bytes()
-    changed = GUIDE.read_bytes().replace(b'"name":"amount"', b'"name":"price"')
-    assert changed != GUIDE.read_bytes()
-    GUIDE.write_bytes(changed)
-    assert "name_conflict" in invoke("--rebuild", ok=False)
-    assert DB.read_bytes() == before and GUIDE.read_bytes() == changed
+    assert "legacy_guide" in invoke("--refresh", ok=False)
+    assert "name_conflict" in invoke(*ARGS, answers="y\n", ok=False)
+    assert query("SELECT * FROM personal_evidence") == [[7]]
+    assert (DB.read_bytes(), GUIDE.read_bytes()) == (before, old)
+    from doggies.utils.object_id import new_id
+
+    tag = dict(id=new_id("minutes"), title="定例")
+    version = query("SELECT version FROM _meta")[0][0]
+    for title in ("定例", "改訂"):
+        version = files.refresh_objects(Path.cwd(), version, [("minutes", MINUTES, dict(tag, title=title))])
+    assert query("SELECT json_extract(properties,'$.title') FROM _objects") == [["改訂"]]
+    assert query("SELECT * FROM personal_evidence") == [[7]] and GUIDE.read_bytes() == old
 
 
 SCOPE = ["--scope", "1_Communication/Minutes", "--scope", "2_Data"]
@@ -464,12 +374,13 @@ def test_301_ac1_recent(project, monkeypatch, tmp_path):
         assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
         assert query("SELECT value FROM personal_evidence WHERE label='訂正'") == [["151"]]
         before = other.read_bytes()
+    generate = index_proposal.propose
     calls = []
 
     def propose(*args):
         with acquire_patrol_lock(tmp_path):
             calls.append(1)
-            return project
+            return generate(*args)
 
     monkeypatch.setattr(index_proposal, "propose", propose)
     monkeypatch.setattr(patrol_sources, "snapshot", lambda *args: pytest.fail("再走査"))
@@ -488,7 +399,7 @@ def test_301_ac2_ac6(project, monkeypatch):
     write_book(new, 222)
     write_book(NEW, 160)
     Path("2_Data/外部.txt").write_text("対象外")
-    project["rows"].append(dict(source=new, position="試算!B2", label="実績", unit="円"))
+
     observe()
     invoke("--refresh")
     assert query("SELECT value FROM personal_evidence WHERE label='実績'") == [["222"]]
@@ -555,7 +466,7 @@ def test_301_ac5_ac6_ac7(project, case):
     invoke(*ARGS, *([] if case == "手動" else SCOPE))
     write_book(NEW, 999)
     if case == "定義":
-        project["definition"]["grain"] = "勝手な変更"
+        project["ddl"].append("CREATE TABLE extra(v)")
     if case == "追記":
         GUIDE.write_text(GUIDE.read_text() + "追記")
     if case == "表":
@@ -567,6 +478,7 @@ def test_301_ac5_ac6_ac7(project, case):
             Path(f"2_Data/{n}.xlsx").touch()
     if case == "旧版":
         write_book(OLD, 200)
+        project["conflict"] = "版が不明"
     if case == "削除":
         Path(OLD).unlink()
     before = DB.read_bytes(), GUIDE.read_bytes()
@@ -685,34 +597,6 @@ def test_301_observation_write_failure(project, tmp_path, monkeypatch):
     assert tables()["personal_evidence"]["freshness"] == "unknown"
     assert "unconfirmed_source" in invoke("--refresh", ok=False)
     assert DB.read_bytes() == before
-
-
-def test_301_incremental_after_32_sources(project, monkeypatch):
-    project.update(location_proposal())
-    args = ["資料の所在", "--scope", "1_Communication/Minutes", "--source", MINUTES]
-    for n in range(31):
-        path = f"1_Communication/Minutes/{n}.md"
-        Path(path).write_text(f"提案 {n}")
-        project["rows"].append(dict(source=path, position="L1", label="", unit=""))
-        args.extend(["--source", path])
-    invoke(*args)
-    new = "1_Communication/Minutes/追加.md"
-    Path(new).write_text("追加の提案")
-    observe()
-    calls = []
-
-    def propose(root, backend, prompt, log):
-        calls.append(json.loads(prompt))
-        return {**project, "rows": [dict(source=new, position="L1", label="", unit="")]}
-
-    monkeypatch.setattr(index_proposal, "propose", propose)
-    invoke("--refresh")
-    assert len(calls) == 1 and list(calls[0]["資料"]) == [new] and "前回" not in calls[0]
-    rows = query("SELECT * FROM personal_evidence ORDER BY source")
-    assert len(rows) == 33
-    DB.unlink()
-    invoke("--rebuild")
-    assert query("SELECT * FROM personal_evidence ORDER BY source") == rows
 
 
 @pytest.mark.parametrize("manual", [True, False])
@@ -960,3 +844,29 @@ def test_303_decline_is_limited_to_same_purpose(tmp_path, discovery):
     _journal(tmp_path, now, 0, 4)
     ideas.append(_idea("納期"))
     assert [item["purpose"] for item in patrol()] == ["納期"]
+
+
+def test_switch_scope(project, monkeypatch):
+    invoke(*ARGS, *SCOPE)
+    original = DB.read_bytes(), GUIDE.read_bytes()
+    new = dict(
+        example="新",
+        rule="記録",
+        conflict="",
+        ddl=["CREATE TABLE updates(v)"],
+        catalog=[dict(name="updates", description="新", documentation="行", sources=[MINUTES, OLD, NEW])],
+        inserts=["INSERT INTO missing VALUES (1)"],
+    )
+    monkeypatch.setattr(index_proposal, "propose", lambda *args: new)
+    assert "見送り" in invoke(*ARGS, *SCOPE, answers="y\nn\n")
+    invoke(*ARGS, *SCOPE, answers="y\ny\ny\n", ok=False)
+    assert original == (DB.read_bytes(), GUIDE.read_bytes())
+    new["inserts"] = ["INSERT INTO updates VALUES (1)"]
+    invoke(*ARGS, *SCOPE, answers="y\ny\ny\n")
+    assert query("SELECT name FROM _tracking WHERE json_extract(state,'$.scope') IS NOT NULL") == [["updates"]]
+    new["inserts"] = ["INSERT INTO updates VALUES (2)"]
+    write_book(NEW, 155)
+    observe()
+    invoke("--refresh")
+    assert query("SELECT * FROM updates") == [[2]]
+    assert query("SELECT value FROM personal_evidence WHERE label='訂正'") == [["135"]]

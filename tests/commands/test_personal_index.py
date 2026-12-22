@@ -129,8 +129,9 @@ def test_cite_does_not_guess_when_book_names_collide(project):
     req = request()
     req["catalog"]["sales"]["sources"].extend(books)
     version = invoke("apply", data=req)["version"]
-    args = ("cite", "sales", version, SOURCE, "L1", "--book", books[0], "--cell", "試算!B2")
-    assert invoke(*args, ok=False)["reason"] == "unconfirmed_link"
+    result = invoke("cite", "sales", version, SOURCE, "L1")
+    assert result["value"] == Path(SOURCE).read_text()
+    assert "amount" not in result and "book" not in result
 
 
 def test_ac1_publication_and_provenance(project):

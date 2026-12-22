@@ -884,19 +884,15 @@ def index_query_cmd(
 @click.argument("version")
 @click.argument("source")
 @click.argument("position")
-@click.option("--book", default="", help="原文に使用が明記された試算表の案件相対パス。")
-@click.option("--cell", default="", help="原文に使用が明記されたシート!セル。--book と一緒に指定。")
 @click.option("--owner", help="検索で使用した書き手（利用者名@端末名）。省略時は本人。")
-def index_cite_cmd(
-    table: str, version: str, source: str, position: str, book: str, cell: str, owner: str | None
-) -> None:
+def index_cite_cmd(table: str, version: str, source: str, position: str, owner: str | None) -> None:
     """検索した表・公開版・案件相対パス・位置（L2 や 試算!B2）を原本で照合する。
 
-    議事録の行を指定し、--book と --cell の両方を照合できたときだけ amount を返す。
+    議事録の行と試算表のセルは別々に指定する。value はその位置の原文または保存値。
     """
     from doggies.commands.index import run
 
-    run("cite", owner=owner, table=table, version=version, source=source, position=position, book=book, cell=cell)
+    run("cite", owner=owner, table=table, version=version, source=source, position=position)
 
 
 @index_group.command("claim")
