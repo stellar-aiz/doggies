@@ -101,7 +101,10 @@ class ListenAudioSource:
             lambda state, peak=None: report("remote", state, peak), on_target=self._target_changed
         )
         self._captures = {
-            "onsite": MicrophoneCapture(lambda state, peak=None: report("onsite", state, peak)),
+            "onsite": MicrophoneCapture(
+                lambda state, peak=None: report("onsite", state, peak),
+                on_target=lambda mode, name: self._target_changed(mode, name, source="onsite"),
+            ),
             "remote": self._remote,
         }
         self._pipelines = {}
@@ -109,11 +112,10 @@ class ListenAudioSource:
             self._pipelines[name] = AudioPipeline(capture, directory / f"{name}.wav")
             self._pipelines[name].readable_recording = self._delayed_minutes > 0
 
-    def _target_changed(self, mode: AudioCaptureMode, name: str | None) -> None:
-        """systap が録っている対象を名乗った（開始時と機器を移ったとき、#45）。行そのものは RunLog の
-        ``audio_capture_diagnostic`` に残るので、ここでは画面へ渡すだけ。"""
+    def _target_changed(self, mode: AudioCaptureMode, name: str | None, *, source: str = "remote") -> None:
+        """マイクの開始時と PC 音声の取得先が決まった時に表示を更新する。"""
         if self._events is not None:
-            self._events.put_nowait(AudioCaptureTarget(source="remote", mode=mode, name=name))
+            self._events.put_nowait(AudioCaptureTarget(source=source, mode=mode, name=name))
 
     async def _watch_remote(self, interval_s: float = 1.0) -> None:
         """PC 音声が届かないまま、マイクには音がある状態を見張り、案内を出す（#45）。

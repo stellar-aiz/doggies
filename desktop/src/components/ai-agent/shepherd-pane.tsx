@@ -1,5 +1,7 @@
 import { usePaneAvailability } from "@/hooks/pane-layout-provider"
 import { PaneFrame, PaneViewport, PaneToggle, ScrollViewport } from "@/components/ui/pane"
+import { AudioCheckPanel } from "./shepherd-audio-check"
+import { peakLabel } from "@/lib/shepherd-audio"
 import { renderUiMessage, translate as uiT } from "@/lib/i18n"
 import { errorUiMessage, uiMessage, type UiMessage } from "@/lib/ui-message"
 import type { AudioCaptureTarget } from "@/lib/doggies"
@@ -604,6 +606,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   const {
     sessions,
     liveSession,
+    checkingAudio, checkAudio,
     start: startListen,
     stop: stopListen,
     kill: killListen,
@@ -965,7 +968,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     if (projectPath) dismissMinutesJob(projectPath)
   }, [projectPath, dismissMinutesJob])
 
-  const canStart = setupReady && !!activeProject?.path && !delayedSettingBusy
+  const canStart = !checkingAudio && setupReady && !!activeProject?.path && !delayedSettingBusy
   const languageOption = LANGUAGE_OPTIONS.find((o) => o.value === language)
   const joinTarget = joinUrl.trim()
   const joinUnsupported = joinTarget !== "" && !isSupportedMeetingUrl(joinTarget)
@@ -1229,6 +1232,10 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                   disabled={!canStart}
                   className="min-h-16 px-4"
                 />
+                {import.meta.env.TAURI_ENV_PLATFORM === "windows" && checkAudio &&
+                  !Object.values(sessions).some(s => s.phase === "live") && (
+                    <AudioCheckPanel check={checkAudio} busy={checkingAudio} />
+                  )}
                 <div className="flex items-center gap-2">
                   <div className="h-px flex-1 bg-border" />
                   <span className="text-[10px] text-muted-foreground">{uiT("または")}</span>
@@ -1550,6 +1557,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                   ))}
                 </span>
                 <span>{label}</span>
+                {(state === 'active' || state === 'silent') && <span className="tabular-nums">{peakLabel(session.audioPeaks?.[source])}</span>}
                 {targetLabel && <span data-testid={`audio-target-${source}`} className="max-w-48 truncate opacity-80">· {targetLabel}</span>}
               </Badge>
             )

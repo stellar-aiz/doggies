@@ -102,7 +102,8 @@ class ListenTUI:
         self._clock = clock
         self._started = False
         self._audio_sources: list[str] = ["onsite", "remote"]
-        self._audio_inputs: dict[str, tuple[AudioInputState | Literal["missing"], float]] = {}
+        self._audio_inputs: dict[str, tuple[AudioInputState | Literal["missing"], float, float | None]] = {}
+        self._audio_targets: dict[str, str] = {}
         # 音源の取得失敗（#2570）。status 行は後続に押し出されるため、meta の固定領域に会議終了まで残す。
         self._audio_failures: dict[str, str] = {}
         # 開始時の注意（#1751: 古い Swift バイナリ等）。失敗と同じく固定領域に会議終了まで残す。
@@ -147,13 +148,14 @@ class ListenTUI:
         return Group(*fixed, *tail)
 
     def render_transcript(self, height: int | None = None) -> RenderableType:
-        """1 行目に入力状態ヘッダを常設し、残り高さに transcript 行を下詰めする（#2569）。"""
+        """取得先があるときは音源ごとに行を分け、残り高さに transcript 行を下詰めする（#2569）。"""
+        header = self._transcript_header()
         body = _bottom_anchored(
             self._transcript_lines,
-            None if height is None else height - 1,
+            None if height is None else height - 1 - header.plain.count("\n"),
             placeholder=self._transcript_placeholder(),
         )
-        return Group(self._transcript_header(), body)
+        return Group(header, body)
 
     def _transcript_placeholder(self) -> str:
         if not self._started:
@@ -166,14 +168,20 @@ class ListenTUI:
         for i, source in enumerate(self._audio_sources):
             label, style = _AUDIO_WAITING
             if source in self._audio_inputs:
-                state, at = self._audio_inputs[source]
+                state, at, peak = self._audio_inputs[source]
                 label, style = _AUDIO_STATE_LABELS[state]
                 # 取得失敗は終端状態なので「途切れ」に変えない（Desktop と同じ）。届いていない間は報告も
                 # 来ないので、同じく変えない（#45）。
                 if state not in ("failed", "missing") and now - at > AUDIO_STALL_AFTER_S:
                     label, style = _AUDIO_STALLED
-            header.append(f"{'   ' if i else ''}{audio_source_label(source)}: ", style="dim")
+                elif peak is not None and state in ("active", "silent"):
+                    label += f" ({peak:.3g})"
+            if i:
+                header.append("\n" if self._audio_targets else "   ")
+            header.append(f"{audio_source_label(source)}: ", style="dim")
             header.append(label, style=style)
+            if target := self._audio_targets.get(source):
+                header.append(" " + (target if len(target) <= 16 else target[:15] + "…"), style="dim")
         return header
 
     def render_activity(self, height: int | None = None) -> RenderableType:
@@ -223,11 +231,17 @@ class ListenTUI:
         """入力状態を表示する音源（listen = onsite/remote、join = meeting）。未報告の音源は「入力待ち」。"""
         self._audio_sources = list(sources)
 
-    def set_audio_input(self, source: str, state: AudioInputState) -> None:
+    def set_audio_target(self, source: str, label: str) -> None:
+        # 変更前の音量を新しい機器の状態として示さない。
+        self._audio_inputs.pop(source, None)
+        self._audio_targets[source] = " ".join(label.split())
+        self.append_status(f"{audio_source_label(source)}の収音: {self._audio_targets[source]}")
+
+    def set_audio_input(self, source: str, state: AudioInputState, peak: float | None = None) -> None:
         """原音フレームから観測した入力状態（``AudioInputStatus``）。信号の有無であり認識成功ではない。"""
         if source not in self._audio_sources:
             self._audio_sources.append(source)
-        self._audio_inputs[source] = (state, self._clock())
+        self._audio_inputs[source] = (state, self._clock(), peak)
         if state == "active":
             self._pinned_warnings.pop(_INPUTS_SILENT_KEY, None)  # 音が戻ったら無音の警告を下げる（#345）
 
@@ -240,11 +254,11 @@ class ListenTUI:
         """PC 音声が届いていない（``RemoteAudioMissing``、#45）。status 行は後続に押し出されるので、
         入力状態ヘッダも「届いていません」にする。次の ``set_audio_input`` が上書きするまで残る。
         取得失敗は終端状態なので、その後に届いても書き換えず、案内も出さない（理由は常設済み）。"""
-        if self._audio_inputs.get(source, ("", 0.0))[0] == "failed":
+        if self._audio_inputs.get(source, ("", 0.0, None))[0] == "failed":
             return
         if source not in self._audio_sources:
             self._audio_sources.append(source)
-        self._audio_inputs[source] = ("missing", self._clock())
+        self._audio_inputs[source] = ("missing", self._clock(), None)
         self.append_status(message, style="yellow")
 
     def pin_warning(self, key: str, message: str) -> None:

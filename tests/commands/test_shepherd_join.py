@@ -115,7 +115,17 @@ def test_listen_help_lists_only_the_options_that_work():
     listen = shepherd.commands["listen"]
     names = sorted(opt for param in listen.params if isinstance(param, click.Option) for opt in param.opts)
     assert names == sorted(
-        ["--agent", "--verbose", "--system-audio", "--backend", "--effort", "--lang", "--json", "--backyard-chat"]
+        [
+            "--audio-check",
+            "--agent",
+            "--verbose",
+            "--system-audio",
+            "--backend",
+            "--effort",
+            "--lang",
+            "--json",
+            "--backyard-chat",
+        ]
     )
     result = CliRunner().invoke(cli, ["shepherd", "listen", "--help"])
     assert result.exit_code == 0, result.output

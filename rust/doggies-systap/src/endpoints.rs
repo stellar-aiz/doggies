@@ -211,7 +211,13 @@ fn each_playback_device(
             return;
         }
     };
-    let count = unsafe { collection.GetCount() }.unwrap_or(0);
+    let count = match unsafe { collection.GetCount() } {
+        Ok(count) => count,
+        Err(e) => {
+            errors.push(format!("playback device count failed: {e}"));
+            return;
+        }
+    };
     for index in 0..count {
         let Ok(device) = (unsafe { collection.Item(index) }) else {
             errors.push(format!("playback device {index} could not be opened"));
@@ -220,6 +226,49 @@ fn each_playback_device(
         let id = device_id(&device);
         f(index, &device, id);
     }
+}
+
+/// Windows の既定（Console）は候補の目印。アプリの音を追う実際の取得先は
+/// 収音開始後の [systap:target] で別に知らせる。
+pub fn list_playback_devices() -> Result<(), String> {
+    wasapi::initialize_mta()
+        .ok()
+        .map_err(|e| format!("COM initialization failed: {e}"))?;
+    let enumerator = device_enumerator()?;
+    let default = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
+        .ok()
+        .and_then(|d| device_id(&d).ok());
+    let mut errors = Vec::new();
+    let mut listed = 0;
+    let mut skipped = 0;
+    each_playback_device(&enumerator, &mut errors, |_, device, id| {
+        let Ok(id) = id else {
+            skipped += 1;
+            return;
+        };
+        let peak = unsafe { device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) }
+            .and_then(|meter| unsafe { meter.GetPeakValue() })
+            .ok();
+        let name = device_name(device).unwrap_or_else(|_| id.clone());
+        if let Some(row) =
+            crate::inspect::playback_row(&id, &name, default.as_ref() == Some(&id), peak)
+        {
+            println!("{row}");
+            listed += 1;
+        } else {
+            skipped += 1;
+        }
+    });
+    if skipped > 0 {
+        errors.push(format!("playback devices without usable IDs: {skipped}"));
+    }
+    if listed == 0 && !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
+    for error in errors {
+        eprintln!("[systap:device] {error}");
+    }
+    Ok(())
 }
 
 /// The audio sessions on `device`.

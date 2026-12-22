@@ -2,6 +2,7 @@ import { UiError, errorUiMessage, uiMessage } from "@/lib/ui-message"
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { listActiveRecordings, requestRecordingStop, runShepherdListen, type ActiveRecording, type ListenRun } from "@/lib/shepherd"
 import { recordAppDiagnostic } from "@/lib/app-log"
+import { runAudioCheck, type AudioCheckMode } from "@/lib/shepherd-audio"
 import { REPO_ROOT } from "@/lib/repoRoot"
 import { ProjectsContext } from "@/hooks/useProjects"
 import type { DoggiesEnvelope, PostMeetingTranscriptionProgress } from "@/lib/doggies"
@@ -76,6 +77,7 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
             liveStatus: cur.liveStatus === 'starting' ? 'listening' : cur.liveStatus,
             audioInputs: { ...cur.audioInputs, [envelope.payload.source]: envelope.payload.state },
             joinProgress: undefined,
+            audioPeaks: { ...cur.audioPeaks, [envelope.payload.source]: envelope.payload.peak ?? null },
             audioInputAt: { ...cur.audioInputAt, [envelope.payload.source]: Date.now() },
             // どれかの音源に音が戻ったら、両方の無音の案内（#345）を下げる。
             audioInputsSilent: envelope.payload.state === 'active' ? false : cur.audioInputsSilent,
@@ -216,11 +218,28 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
+  // ペインが切り替わっても、確認音が会議に混ざらないように起動を排他する。
+  const [checkingAudio, setCheckingAudio] = useState<AudioCheckMode | null>(null)
+  const checkingRef = useRef(false)
+  const checkAudio = useCallback(async (mode: AudioCheckMode) => {
+    if (checkingRef.current || liveIdRef.current || Object.values(sessions).some(s => s.phase === "live")) {
+      throw new UiError("音源を使用中です")
+    }
+    checkingRef.current = true
+    setCheckingAudio(mode)
+    try {
+      return await runAudioCheck(REPO_ROOT, mode)
+    } finally {
+      checkingRef.current = false
+      setCheckingAudio(null)
+    }
+  }, [sessions])
+
   const start = useCallback(
     (options: StartListenOptions) => {
       const { repoRoot, projectDir, projectName, joinUrl, language } = options
       // 聞き取り中は 1 本のみ。UI 側もシングルトン案内で guard するが二重防御。
-      if (liveIdRef.current) return
+      if (liveIdRef.current || checkingRef.current) return
       const id = `listen-${++meetingSeqRef.current}`
       liveIdRef.current = id
       setSessions((prev) => ({
@@ -390,8 +409,8 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo<ListenSessionContextType>(
-    () => ({ sessions, liveSession, generatingSessions, start, stop, kill, background, clear, sendChat }),
-    [sessions, liveSession, generatingSessions, start, stop, kill, background, clear, sendChat]
+    () => ({ sessions, liveSession, generatingSessions, start, stop, kill, background, clear, sendChat, checkingAudio, checkAudio }),
+    [sessions, liveSession, generatingSessions, start, stop, kill, background, clear, sendChat, checkingAudio, checkAudio]
   )
 
   return <ListenSessionContext.Provider value={value}>{children}</ListenSessionContext.Provider>

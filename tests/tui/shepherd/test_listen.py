@@ -767,3 +767,18 @@ def test_inputs_silent_stays_pinned_until_a_source_has_audio():
     assert "マイクにもPC音声にも音が届いていません" in "\n".join(_rendered_lines(tui.render_meta()))
     _dispatch(ev.AudioInputStatus("onsite", "active"), tui)
     assert "マイクにもPC音声にも音が届いていません" not in "\n".join(_rendered_lines(tui.render_meta()))
+
+
+def test_audio_peak_expires_but_device_name_remains():
+    clock = _Clock()
+    tui = ListenTUI(project_name="doggies", session_ts="20261019_1200", clock=clock)
+    tui.set_audio_sources(("onsite", "remote"))
+    _dispatch(ev.AudioCaptureTarget("remote", "device", "機器A"), tui)
+    _dispatch(ev.AudioInputStatus("remote", "active", 0.125), tui)
+    assert "入力あり (0.125) 機器A" in tui._transcript_header().plain
+    assert "PC音声" in _rendered_lines(tui.render_transcript(5))[1]
+    clock.now += 6
+    assert "0.125" not in tui._transcript_header().plain
+    assert "入力が途切れています 機器A" in tui._transcript_header().plain
+    _dispatch(ev.AudioCaptureTarget("remote", "device", "機器B"), tui)
+    assert "入力待ち 機器B" in tui._transcript_header().plain

@@ -149,11 +149,17 @@ def describe_input_device(sd: Any) -> dict[str, Any]:
         return {"error": f"{type(exc).__name__}: {exc}".rstrip(": ")}
 
 
-def _record_input_device(sd: Any) -> None:
+def microphone_label(device: dict[str, Any]) -> str:
+    """同じ実機でも経路が異なる候補を識別する。"""
+    return f"{device['name']}（{device['hostapi']}）"
+
+
+def _record_input_device(sd: Any) -> dict[str, Any]:
     """マイクとして開く機器と、Windows のマイク許可の値を RunLog に 1 件残す（#345）。"""
+    device = describe_input_device(sd)
     runlog = current_runlog()
     if runlog is None:
-        return
+        return device
     try:
         consent: Any = microphone_consent()
     except Exception as exc:  # winreg の想定外の失敗も録音は止めない
@@ -162,15 +168,22 @@ def _record_input_device(sd: Any) -> None:
         "audio_input_device",
         stage="listen",
         source="onsite",
-        device=describe_input_device(sd),
+        device=device,
         microphone_consent=consent,
     )
+    return device
 
 
 class MicrophoneCapture:
     """PortAudio callback は小さな有界キューだけに書き、モデルの処理を待たない。"""
 
-    def __init__(self, on_status: Callable[[AudioInputState, float], Awaitable[None]] | None = None) -> None:
+    def __init__(
+        self,
+        on_status: Callable[[AudioInputState, float], Awaitable[None]] | None = None,
+        on_target: Callable[[AudioCaptureMode, str | None], None] | None = None,
+    ) -> None:
+        self._on_target = on_target
+        self.device: dict[str, Any] = {}
         self._meter = _SignalMeter(on_status)
         self.started_at: float | None = None
         self.ended_at: float | None = None
@@ -182,7 +195,7 @@ class MicrophoneCapture:
     async def stream(self, queue, stop, ready_event=None):
         import sounddevice as sd
 
-        _record_input_device(sd)
+        self.device = _record_input_device(sd)
         pending: threadqueue.Queue[tuple[bytes, float]] = threadqueue.Queue(maxsize=50)
         problems: set[str] = set()
 
@@ -198,6 +211,8 @@ class MicrophoneCapture:
 
         try:
             with sd.RawInputStream(samplerate=48000, channels=1, dtype="float32", blocksize=4800, callback=callback):
+                if self._on_target and self.device.get("name"):
+                    self._on_target("device", microphone_label(self.device))
                 if ready_event is not None:
                     ready_event.set()
                 while not stop.is_set():
@@ -254,7 +269,14 @@ _INCOMPLETE_WORDS = (("error", "error"), ("overran", "warn"), ("dropped", "warn"
 _TARGET_PREFIX = "[systap:target] "
 _TARGET_MODE = re.compile(r"\bmode=(process|device)\b")
 _TARGET_NAME = re.compile(r'\bname="((?:[^"\\]|\\.)*)"')
+_TARGET_ID = re.compile(r' id="((?:[^"\\]|\\.)*)"$')
 _DEBUG_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", '"': '"', "'": "'", "\\": "\\"}
+
+
+def _target_field(pattern: re.Pattern[str], detail: str) -> str | None:
+    if match := pattern.search(detail):
+        return re.sub(r"\\(.)", lambda m: _DEBUG_ESCAPES.get(m.group(1), m.group(1)), match.group(1))
+    return None
 
 
 def parse_target_line(detail: str) -> tuple[AudioCaptureMode, str | None] | None:
@@ -264,11 +286,7 @@ def parse_target_line(detail: str) -> tuple[AudioCaptureMode, str | None] | None
     mode = _TARGET_MODE.search(detail)
     if mode is None:
         return None
-    name = _TARGET_NAME.search(detail)
-    value = None
-    if name is not None:
-        value = re.sub(r"\\(.)", lambda m: _DEBUG_ESCAPES.get(m.group(1), m.group(1)), name.group(1))
-    return cast(AudioCaptureMode, mode.group(1)), value
+    return cast(AudioCaptureMode, mode.group(1)), _target_field(_TARGET_NAME, detail)
 
 
 class SystemPCMCapture:
@@ -288,6 +306,7 @@ class SystemPCMCapture:
         # 録っている対象（``[systap:target]`` 行。Windows の systap だけが出す、#45）と、それを受けた時刻、
         # 最後に packet が届いた時刻（どちらも ``time.monotonic()``）。PC 音声が届かない案内の判定に使う。
         self.target: tuple[AudioCaptureMode, str | None] | None = None
+        self.target_id: str | None = None
         self.target_at: float | None = None
         self.last_packet_at: float | None = None
         # 最後の ``[systap] error`` 行。stdout が先に EOF になると例外は IncompleteReadError で
@@ -366,6 +385,7 @@ class SystemPCMCapture:
             target = parse_target_line(detail)
             if target is not None:
                 self.target = target
+                self.target_id = _target_field(_TARGET_ID, detail)
                 if self.target_at is None:
                     self.target_at = time.monotonic()
                 if self._on_target is not None:

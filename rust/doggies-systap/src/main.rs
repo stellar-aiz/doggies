@@ -256,6 +256,13 @@ fn main() {
     use std::time::Instant;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--list-devices"] {
+        if let Err(reason) = endpoints::list_playback_devices() {
+            eprintln!("[systap] error: {reason}");
+            std::process::exit(4);
+        }
+        return;
+    }
     if args == ["--stt-backend", "pcm", "--source", "system"] {
         run_pcm();
         return;
