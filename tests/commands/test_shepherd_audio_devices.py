@@ -45,7 +45,7 @@ async def test_device_meter_never_counts_as_recording(devices, monkeypatch, tmp_
     assert snap["inputs"]["remote"]["state"] == "waiting"
     assert snap["inputs"]["remote"]["peak"] is None
 
-    async def silent(self, queue, stop):
+    async def silent(self, queue, stop, ready):
         self.frames = 1
         self.target = ("device", "再生")
         self.target_id = "a"
@@ -67,7 +67,8 @@ async def test_device_meter_never_counts_as_recording(devices, monkeypatch, tmp_
 
 
 async def test_tone_is_explicit_and_failed_source_stays_distinct(devices, monkeypatch):
-    async def failed(*args):
+    async def failed(self, queue, stop, ready):
+        ready.set()
         raise OSError("private")
 
     async def empty(*args):
@@ -76,7 +77,29 @@ async def test_tone_is_explicit_and_failed_source_stays_distinct(devices, monkey
     monkeypatch.setattr(audio.SystemPCMCapture, "stream", failed)
     monkeypatch.setattr(audio.MicrophoneCapture, "stream", empty)
     snap = await audio.inspect_audio(tone=True)
-    devices.assert_called_once()
+    devices.assert_not_called()
+    assert "tone" in snap["errors"]
     assert snap["inputs"]["onsite"]["state"] == "waiting"
     assert snap["inputs"]["remote"]["state"] == "failed"
     assert "private" not in str(snap)
+
+
+async def test_tone_after_ready_and_no_peak_across_devices(devices, monkeypatch):
+    async def switching(self, queue, stop, ready):
+        devices.assert_not_called()
+        self.frames = 2
+        self._diagnostic('[systap:target] mode=device follow=sessions name="A" id="a"', ready)
+        await self._meter.add(audio.np.array([0.25], dtype="float32").tobytes())
+        ready.set()
+        await stop.wait()
+        self._diagnostic('[systap:target] mode=device follow=sessions name="B" id="b"', ready)
+
+    async def empty(*args):
+        pass
+
+    monkeypatch.setattr(audio.SystemPCMCapture, "stream", switching)
+    monkeypatch.setattr(audio.MicrophoneCapture, "stream", empty)
+    snap = await audio.inspect_audio(tone=True)
+    devices.assert_called_once()
+    assert snap["inputs"]["remote"] == dict(state="waiting", peak=None, name="B", id="b")
+    assert "もう一度" in snap["errors"]["remote"]

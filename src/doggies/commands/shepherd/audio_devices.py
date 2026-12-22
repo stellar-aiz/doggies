@@ -80,19 +80,37 @@ class _Discard:
         pass
 
 
+async def _play_when_ready(ready: asyncio.Event, task: asyncio.Task, errors: dict) -> None:
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=5)
+        if not task.done():
+            await asyncio.to_thread(_test_tone)
+        else:
+            errors["tone"] = "PC 音声の取得が終了したため確認音を再生しませんでした。"
+    except TimeoutError:
+        errors["tone"] = "PC 音声の準備が間に合わなかったため確認音を再生しませんでした。"
+    except Exception:
+        errors["tone"] = "確認音を再生できません。既定の出力先を確認してください。"
+
+
 async def _probe(inputs: dict, errors: dict, tone: bool) -> None:
     mic = MicrophoneCapture()
-    pc = SystemPCMCapture()
+    ready = asyncio.Event()
+    targets = set()
+
+    def remember_target(mode, name):
+        targets.add((mode, name, pc.target_id))
+
+    pc = SystemPCMCapture(on_target=remember_target)
     captures = {"onsite": mic, "remote": pc}
     stop = asyncio.Event()
-    tasks = {source: asyncio.create_task(capture.stream(_Discard(), stop)) for source, capture in captures.items()}
+    tasks = {
+        "onsite": asyncio.create_task(mic.stream(_Discard(), stop)),
+        "remote": asyncio.create_task(pc.stream(_Discard(), stop, ready)),
+    }
     try:
         if tone:
-            await asyncio.sleep(1)
-            try:
-                await asyncio.to_thread(_test_tone)
-            except Exception:
-                errors["tone"] = "確認音を再生できません。既定の出力先を確認してください。"
+            await _play_when_ready(ready, tasks["remote"], errors)
         await asyncio.sleep(_TEST_SECONDS)
     finally:
         stop.set()
@@ -106,6 +124,8 @@ async def _probe(inputs: dict, errors: dict, tone: bool) -> None:
         if task.cancelled() or task.exception() or capture.incomplete:
             inputs[source]["state"] = "failed"
             errors[source] = "取得できません。機器の接続とアクセス許可を確認してください。"
+        elif source == "remote" and len(targets) > 1:
+            errors[source] = "確認中に取得先が変わりました。もう一度確認してください。"
         elif capture.frames:
             peak = capture.max_peak
             inputs[source].update(state=input_state_of(peak), peak=peak)

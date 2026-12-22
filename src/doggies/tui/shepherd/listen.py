@@ -148,13 +148,14 @@ class ListenTUI:
         return Group(*fixed, *tail)
 
     def render_transcript(self, height: int | None = None) -> RenderableType:
-        """1 行目に入力状態ヘッダを常設し、残り高さに transcript 行を下詰めする（#2569）。"""
+        """取得先があるときは音源ごとに行を分け、残り高さに transcript 行を下詰めする（#2569）。"""
+        header = self._transcript_header()
         body = _bottom_anchored(
             self._transcript_lines,
-            None if height is None else height - 1,
+            None if height is None else height - 1 - header.plain.count("\n"),
             placeholder=self._transcript_placeholder(),
         )
-        return Group(self._transcript_header(), body)
+        return Group(header, body)
 
     def _transcript_placeholder(self) -> str:
         if not self._started:
@@ -175,7 +176,9 @@ class ListenTUI:
                     label, style = _AUDIO_STALLED
                 elif peak is not None and state in ("active", "silent"):
                     label += f" ({peak:.3g})"
-            header.append(f"{'   ' if i else ''}{audio_source_label(source)}: ", style="dim")
+            if i:
+                header.append("\n" if self._audio_targets else "   ")
+            header.append(f"{audio_source_label(source)}: ", style="dim")
             header.append(label, style=style)
             if target := self._audio_targets.get(source):
                 header.append(" " + (target if len(target) <= 16 else target[:15] + "…"), style="dim")

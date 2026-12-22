@@ -776,6 +776,7 @@ def test_audio_peak_expires_but_device_name_remains():
     _dispatch(ev.AudioCaptureTarget("remote", "device", "機器A"), tui)
     _dispatch(ev.AudioInputStatus("remote", "active", 0.125), tui)
     assert "入力あり (0.125) 機器A" in tui._transcript_header().plain
+    assert "PC音声" in _rendered_lines(tui.render_transcript(5))[1]
     clock.now += 6
     assert "0.125" not in tui._transcript_header().plain
     assert "入力が途切れています 機器A" in tui._transcript_header().plain
