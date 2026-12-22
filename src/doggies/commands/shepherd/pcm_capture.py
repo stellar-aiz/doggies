@@ -20,6 +20,22 @@ from doggies.services.runlog import current_runlog
 from doggies.services.subprocess_stderr import StderrTap
 
 
+class CaptureError(RuntimeError):
+    """収音側が組み立てた、診断に残してよい理由。外部例外の本文は渡さない。"""
+
+
+def capture_error_reason(exc: Exception) -> str:
+    """機器や OS の例外本文を転記せず、例外の種類と数値コードを残す。"""
+    if isinstance(exc, CaptureError):
+        return str(exc)
+    kind = type(exc).__name__
+    code = getattr(exc, "winerror", None) or getattr(exc, "errno", None)
+    if kind == "PortAudioError" and len(exc.args) > 1:
+        # sounddevice.PortAudioError の第2引数は PortAudio のエラー番号。
+        code = exc.args[1]
+    return f"{kind} (code={code})" if type(code) is int else kind
+
+
 def peak_level(pcm: bytes) -> float:
     """Float32 PCM のフレームの最大振幅（絶対値）。全サンプルを見る（間引かない、#3104）。空なら 0.0。
     ``active`` / ``silent`` の判定は domain の ``input_state_of``（閾値は 1 か所）。"""
@@ -159,7 +175,7 @@ def _input_index(sd: Any, device_id: str) -> int:
     for device in microphone_devices(sd):
         if microphone_id(device) == device_id:
             return device["index"]
-    raise RuntimeError("指定したマイクが見つかりません")
+    raise CaptureError("指定したマイクが見つかりません")
 
 
 async def _pad_switch(output, source: str, previous_end: float, next_start: float) -> int:
@@ -196,7 +212,7 @@ def describe_input_device(sd: Any, index: int | None = None) -> dict[str, Any]:
             "max_input_channels": device["max_input_channels"],
         }
     except Exception as exc:  # 観測が録音を止めない。取れなかったことと理由を残す
-        return {"error": f"{type(exc).__name__}: {exc}".rstrip(": ")}
+        return {"error": capture_error_reason(exc)}
 
 
 def microphone_label(device: dict[str, Any]) -> str:
@@ -213,7 +229,7 @@ def _record_input_device(sd: Any, index: int | None = None) -> dict[str, Any]:
     try:
         consent: Any = microphone_consent()
     except Exception as exc:  # winreg の想定外の失敗も録音は止めない
-        consent = {"error": f"{type(exc).__name__}: {exc}".rstrip(": ")}
+        consent = {"error": capture_error_reason(exc)}
     runlog.event_sync(
         "audio_input_device",
         stage="listen",
@@ -240,7 +256,7 @@ class MicrophoneCapture:
         self.ended_at: float | None = None
         self.frames = 0
         self.incomplete = False
-        self.last_error: str | None = None  # 例外の文言で足りるため、マイクでは使わない（SystemPCMCapture と同じ形）
+        self.last_error: str | None = None  # マイクは CaptureError で通知する。
         self._captured = _CapturedLog("onsite")
 
     async def stream(self, queue, stop, ready_event=None):
@@ -251,7 +267,7 @@ class MicrophoneCapture:
         index = _input_index(sd, self.device_id) if self.device_id else None
         self.device = _record_input_device(sd, index)
         if self.device_id and ("index" not in self.device or microphone_id(self.device) != self.device_id):
-            raise RuntimeError("指定したマイクを確認できません")
+            raise CaptureError("指定したマイクを確認できません")
         pending: threadqueue.Queue[tuple[bytes, float]] = threadqueue.Queue(maxsize=50)
         problems: set[str] = set()
 
@@ -276,7 +292,7 @@ class MicrophoneCapture:
                 while not stop.is_set():
                     await self._drain(pending, queue)
                     if not stream.active:
-                        raise RuntimeError("マイクの入力が停止しました")
+                        raise CaptureError("マイクの入力が停止しました")
                     await asyncio.sleep(0.01)
             await self._drain(pending, queue)
         finally:
@@ -318,9 +334,6 @@ class MicrophoneCapture:
         return self._meter.max_peak
 
 
-# ``[systap]`` の行のうち録音を不完全にする語と、その行の RunLog の level。欠落・失敗を表す他の
-# イベント（``audio_chunk_dropped`` / ``audio_recording_incomplete`` 等）と同じく info にしない（#2493）。
-# 先に一致した語で分類する（overran の行は "dropped" も含むので overran を先に置く）。
 _INCOMPLETE_WORDS = (("error", "error"), ("overran", "warn"), ("dropped", "warn"))
 
 
@@ -352,6 +365,31 @@ def parse_target_line(detail: str) -> tuple[AudioCaptureMode, str | None] | None
     return cast(AudioCaptureMode, mode.group(1)), _target_field(_TARGET_NAME, detail)
 
 
+_PRIVATE_DETAIL = re.compile(
+    r"://|\bbearer\s+|(?:authorization|cookie|token|password|secret|api[_-]?key)[\s\"']*[:=]",
+    re.IGNORECASE,
+)
+
+
+def _diagnostic_detail(line: str) -> str:
+    """固定先の失敗や機密を含みうる行は、外部の自由記述を診断・画面に渡さない。"""
+    if line.startswith("[systap] error:") and "fixed_device_lost" in line:
+        stage = "capture setup failed: " if "capture setup failed:" in line else ""
+        return f"[systap] error: {stage}fixed_device_lost"
+    if _PRIVATE_DETAIL.search(line):
+        if target := parse_target_line(line):
+            return f'{_TARGET_PREFIX}mode={target[0]} name_error="redacted"'
+        if line.startswith("[systap]"):
+            for word, _ in _INCOMPLETE_WORDS:
+                if word in line:
+                    return f"[systap] {word}: 詳細を非表示"
+        return "詳細を非表示"
+    return line
+
+
+# ``[systap]`` の行のうち録音を不完全にする語と、その行の RunLog の level。欠落・失敗を表す他の
+# イベント（``audio_chunk_dropped`` / ``audio_recording_incomplete`` 等）と同じく info にしない（#2493）。
+# 先に一致した語で分類する（overran の行は "dropped" も含むので overran を先に置く）。
 class SystemPCMCapture:
     """Swift/Rust共通のPCM1 packetを読み、停止完了END1まで排出する。"""
 
@@ -406,7 +444,7 @@ class SystemPCMCapture:
             await asyncio.wait_for(asyncio.shield(reader), timeout=10)
             await asyncio.wait_for(process.wait(), timeout=10)
             if process.returncode:
-                raise RuntimeError(f"システム音声取得が終了しました: {process.returncode}")
+                raise CaptureError(f"システム音声取得が終了しました: {process.returncode}")
         except BaseException:
             self.incomplete = True
             raise
@@ -450,6 +488,7 @@ class SystemPCMCapture:
         if detail == "[systap:ready]" and ready is not None:
             ready.set()
         elif detail:
+            detail = _diagnostic_detail(detail)
             target = parse_target_line(detail)
             if target is not None:
                 target_id = _target_field(_TARGET_ID, detail)

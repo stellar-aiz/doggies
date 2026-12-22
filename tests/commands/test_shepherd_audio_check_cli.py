@@ -163,4 +163,4 @@ def test_fixed_device_setup_error_reaches_python():
     capture = SystemPCMCapture()
     line = '[systap] error: capture setup failed: Ok(Err("fixed_device_lost: disconnected"))'
     capture._diagnostic(line, None)
-    assert capture.last_error == line
+    assert capture.last_error == "[systap] error: capture setup failed: fixed_device_lost"

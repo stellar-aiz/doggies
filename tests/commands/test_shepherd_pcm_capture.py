@@ -644,7 +644,7 @@ def _runlog_events(run_dir, name):
                 "max_input_channels": 2,
             },
         ),
-        (_BrokenSoundDevice(), {"error": "RuntimeError: Error querying device -1"}),
+        (_BrokenSoundDevice(), {"error": "RuntimeError"}),
     ],
 )
 def test_input_device_is_recorded_or_why_it_could_not_be(tmp_path, monkeypatch, sd, expected):
@@ -830,3 +830,13 @@ async def test_switch_never_fills_clock_jump_over_three_hours(tmp_path):
             assert await _pad_switch(out, "remote", 100, 100 + 10801) == 0
     assert out.empty()
     assert _runlog_events(log.dir, "audio_switch_gap")[0]["payload"]["too_long"] is True
+
+
+def test_private_target_replaces_the_previous_label_and_id(tmp_path):
+    capture = SystemPCMCapture()
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as log:
+        capture._diagnostic('[systap:target] mode=device name="A" id="a"', None)
+        capture._diagnostic('[systap:target] mode=device name="https://invalid/?token=secret" id="b"', None)
+    assert capture.target == ("device", None)
+    assert capture.target_id is None
+    assert "secret" not in log.events_path.read_text(encoding="utf-8")

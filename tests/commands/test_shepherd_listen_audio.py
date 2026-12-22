@@ -598,3 +598,60 @@ async def test_both_sources_failing_without_recovery_never_wait_for_a_device_cha
     async with asyncio.timeout(3):
         with pytest.raises(RuntimeError, match="両方"):
             await source.stream(asyncio.Queue())
+
+
+async def test_device_signal_does_not_hide_silent_recording(tmp_path):
+    """#442 AC-1 再生側に信号があっても、録音側の全編無音を確認できる。"""
+    source = la.ListenAudioSource(tmp_path)
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as log:
+        source._remote._diagnostic('[systap:sessions] session device="A" peak=0.4 audible=true', None)
+        await source._remote._meter.add(bytes(400))
+        await source._captures["onsite"]._meter.add(bytes(400))
+        source._record_all_silent()
+    silent = read_runlog_events(log.dir)
+    assert any("audible=true" in row["payload"].get("detail", "") for row in silent)
+    assert [row["payload"]["state"] for row in silent if row["event"] == "audio_input_status"] == ["silent", "silent"]
+    assert any(row["event"] == "audio_recording_all_silent" for row in silent)
+
+
+async def test_diagnose_recording_after_selection_and_failure(tmp_path):
+    """#442 AC-3 外部例外の本文や指定値を残さずに、復帰を記録する。"""
+    device_id = "private-mic-id"
+    secret = "https://example.invalid/meeting?token=private-token"
+    source = la.ListenAudioSource(tmp_path)
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as log:
+        await source._selected("onsite", device_id)
+        await source._capture_failed("onsite", OSError(13, secret))
+        await source._selected("onsite", None)
+        await source._captures["onsite"]._meter.add(struct.pack("<f", 0.25))
+        source._record_all_silent()
+    records = read_runlog_events(log.dir)
+    status = [e["payload"] for e in records if e["event"] == "audio_input_status"]
+    assert [p["state"] for p in status] == ["waiting", "failed", "waiting", "active"]
+    assert status[-1]["peak"] == 0.25
+    selected = [e["payload"] for e in records if e["event"] == "audio_device_selected"]
+    assert [p["reason"] for p in selected] == ["user_selection", "auto_restored"]
+    assert selected[0]["device_hash"] and selected[1]["device_hash"] is None
+    [failure] = [e["payload"] for e in records if e["event"] == "audio_recording_incomplete"]
+    assert "code=13" in failure["reason"]
+    assert not any(e["event"] == "audio_recording_all_silent" for e in records)
+    assert not any(value in str(records) for value in (device_id, "example.invalid", "private-token"))
+
+
+async def test_fixed_device_error_keeps_reason_without_private_text(tmp_path):
+    from doggies.domain.shepherd.events import AudioCaptureFailed
+
+    events = asyncio.Queue()
+    source = la.ListenAudioSource(tmp_path, events=events)
+    source._remote.device_id = "speaker"
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as log:
+        source._remote._diagnostic(
+            "[systap] error: capture setup failed: fixed_device_lost: https://invalid/?token=abc", None
+        )
+        source._remote._diagnostic("[systap:stats] authorization: Bearer secret", None)
+        await source._capture_failed("remote", RuntimeError("private"))
+    seen = await _collect_until(events, lambda e: isinstance(e, AudioCaptureFailed))
+    records = read_runlog_events(log.dir)
+    [failure] = [e["payload"] for e in records if e["event"] == "audio_recording_incomplete"]
+    assert "fixed_device_lost" in failure["reason"] == seen[-1].reason
+    assert not any(text in str(records) for text in ("https://", "token=abc", "secret", "private"))
