@@ -341,3 +341,26 @@ describe("#2892 議事録の作り直しの中止", () => {
     expect(kill).toHaveBeenCalledTimes(1)
   })
 })
+
+it("Windows の listen のみ機器を指定し、切替は該当する音源だけに送る", async () => {
+  vi.stubEnv("TAURI_ENV_PLATFORM", "windows")
+  const writeJson = vi.fn(async () => {})
+  try {
+    const handle = { kill: vi.fn(), terminate: vi.fn(), writeJson }
+    spawnDoggiesMock.mockResolvedValueOnce(handle)
+    const options = { ...base, audioSelection: { onsite: "A", remote: "B" } }
+    const run = runShepherdListen(options)
+    await flush()
+    await flush()
+    expect(argsOf().slice(-7)).toEqual(["--audio-control", "--microphone-id", "A", "--playback-id", "B", "--", "/proj/a"])
+    await run.selectAudio!("remote", "C")
+    await run.selectAudio!("onsite", null)
+    expect(writeJson.mock.calls).toEqual([[{ source: "remote", device_id: "C" }], [{ source: "onsite", device_id: null }]])
+    spawnDoggiesMock.mockClear()
+    const join = runShepherdListen({ ...options, joinUrl: "https://example.com/meet" })
+    await flush()
+    expect(argsOf()).not.toContain("--audio-control")
+    expect(argsOf()).not.toContain("--microphone-id")
+    expect(join.selectAudio).toBeUndefined()
+  } finally { vi.unstubAllEnvs() }
+})

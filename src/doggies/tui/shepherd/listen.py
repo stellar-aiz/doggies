@@ -31,7 +31,7 @@ from __future__ import annotations
 import os
 import signal
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
 
@@ -54,13 +54,14 @@ CHAT_PLACEHOLDER = "シェパードに質問（Enter で送信）"
 
 # 入力状態の表示語彙。Desktop（shepherd-pane.tsx の「会議の状態」）と同じ語に揃える（#2569）。
 _AUDIO_STATE_LABELS = {
+    "waiting": ("入力待ち", "dim"),
     "active": ("入力あり", "green"),
     "silent": ("無信号", "yellow"),
     "failed": ("取得失敗", "bold red"),
     # マイクに音があるのに PC 音声が届かない（``RemoteAudioMissing``、#45）。
     "missing": ("届いていません", "bold yellow"),
 }
-_AUDIO_WAITING = ("入力待ち", "dim")
+_AUDIO_WAITING = _AUDIO_STATE_LABELS["waiting"]
 _AUDIO_STALLED = ("入力が途切れています", "bold yellow")
 # 最後の報告からこの秒数を超えたら「途切れ」とみなす（Desktop と同じ 5 秒）。
 AUDIO_STALL_AFTER_S = 5.0
@@ -104,6 +105,7 @@ class ListenTUI:
         self._audio_sources: list[str] = ["onsite", "remote"]
         self._audio_inputs: dict[str, tuple[AudioInputState | Literal["missing"], float, float | None]] = {}
         self._audio_targets: dict[str, str] = {}
+        self.audio_selection: dict[str, str] = {}
         # 音源の取得失敗（#2570）。status 行は後続に押し出されるため、meta の固定領域に会議終了まで残す。
         self._audio_failures: dict[str, str] = {}
         # 開始時の注意（#1751: 古い Swift バイナリ等）。失敗と同じく固定領域に会議終了まで残す。
@@ -180,6 +182,8 @@ class ListenTUI:
                 header.append("\n" if self._audio_targets else "   ")
             header.append(f"{audio_source_label(source)}: ", style="dim")
             header.append(label, style=style)
+            if source in self.audio_selection:
+                header.append(" 固定", style="dim")
             if target := self._audio_targets.get(source):
                 header.append(" " + (target if len(target) <= 16 else target[:15] + "…"), style="dim")
         return header
@@ -231,6 +235,14 @@ class ListenTUI:
         """入力状態を表示する音源（listen = onsite/remote、join = meeting）。未報告の音源は「入力待ち」。"""
         self._audio_sources = list(sources)
 
+    def set_audio_selection(self, source: str, device_id: str | None) -> None:
+        if device_id is None:
+            self.audio_selection.pop(source, None)
+        else:
+            self.audio_selection[source] = device_id
+        self._audio_targets.pop(source, None)
+        self.set_audio_input(source, "waiting")
+
     def set_audio_target(self, source: str, label: str) -> None:
         # 変更前の音量を新しい機器の状態として示さない。
         self._audio_inputs.pop(source, None)
@@ -241,6 +253,8 @@ class ListenTUI:
         """原音フレームから観測した入力状態（``AudioInputStatus``）。信号の有無であり認識成功ではない。"""
         if source not in self._audio_sources:
             self._audio_sources.append(source)
+        if state != "failed":
+            self._audio_failures.pop(source, None)
         self._audio_inputs[source] = (state, self._clock(), peak)
         if state == "active":
             self._pinned_warnings.pop(_INPUTS_SILENT_KEY, None)  # 音が戻ったら無音の警告を下げる（#345）
@@ -444,6 +458,7 @@ class ListenApp(App[None]):
         # フォーカスは常に chat Input が持つので、activity ペインの scroll binding
         # （VerticalScroll 自前の pageup/pagedown）は発火しない。Input は pageup/pagedown を
         # bind していないためキーは App まで素直にバブリングする（#1444）。
+        Binding("f6", "choose_audio", "音源選択", show=False),
         Binding("pageup", "activity_page_up", "scroll activity up", show=False),
         Binding("pagedown", "activity_page_down", "scroll activity down", show=False),
     ]
@@ -461,6 +476,26 @@ class ListenApp(App[None]):
         self._tui = tui
         self._chat_inbound = chat_inbound
         self._chat_disabled_hint = chat_disabled_hint
+        self._audio_controls: tuple[Callable[[], Awaitable[dict]], Callable[[str, str | None], None]] | None = None
+
+    def enable_audio_selection(
+        self, inspect: Callable[[], Awaitable[dict]], select: Callable[[str, str | None], None]
+    ) -> None:
+        self._audio_controls = (inspect, select)
+
+    async def action_choose_audio(self) -> None:
+        if not self._audio_controls or len(self.screen_stack) > 1:
+            return
+        from doggies.tui.shepherd.audio_check import AudioPicker
+
+        inspect, select = self._audio_controls
+        result = await inspect()
+
+        def apply(choice: tuple[str, str | None] | None) -> None:
+            if choice:
+                select(*choice)
+
+        self.push_screen(AudioPicker(result, self._tui.audio_selection), apply)
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="main"):
@@ -492,7 +527,8 @@ class ListenApp(App[None]):
             ("chat", "Backyard Chat (only visible to you)"),
         ):
             self.query_one(f"#{widget_id}").border_title = title
-        self.query_one("#footer", Static).update(Text("Ctrl+C to stop", style="dim", justify="right"))
+        footer = "F6 音源選択　Ctrl+C 終了" if self._audio_controls else "Ctrl+C to stop"
+        self.query_one("#footer", Static).update(Text(footer, style="dim", justify="right"))
         self.query_one("#chat", Input).focus()
         # widget は compose 後不変なので、250ms ごとのセレクタ解決を避けて一度だけ引く。
         self._context_pane = self.query_one("#context-body", Static)

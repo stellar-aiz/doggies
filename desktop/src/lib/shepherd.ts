@@ -25,6 +25,7 @@ import {
   type SpawnDoggiesOptions,
 } from './doggies'
 import { recordAppDiagnostic, type AppDiagnostic } from './app-log'
+import { audioDeviceArgs, type AudioSelection, type SelectAudio } from './shepherd-audio'
 import { readProjectFile } from './project-files'
 import { resolveLlmBackend, spawnLlmDoggies } from './llm-backend'
 
@@ -40,6 +41,7 @@ function recordBackend(operation: string, backend: ShepherdBackend, secretsReque
 export type ListenRun = {
   stop: (reason?: AppDiagnostic['reason']) => void
   kill: (reason?: AppDiagnostic['reason']) => void
+  selectAudio?: SelectAudio
   chat?: (question: string) => Promise<void>
 }
 
@@ -54,6 +56,7 @@ export interface RunShepherdListenOptions extends Pick<SpawnDoggiesOptions, 'rep
   projectDir: string
   /** オンライン会議の URL。指定時は `shepherd join`、省略時は `shepherd listen`（ローカルマイク）。 */
   joinUrl?: string
+  audioSelection?: AudioSelection
   /** 文字起こし言語（`--lang`）。省略時は CLI 既定と同じ `ja`（#1732）。 */
   language?: ShepherdLanguage
   /** 起動時に確定した backend。会議直後の別 spawn に同じ値を渡す。 */
@@ -79,9 +82,11 @@ export function runShepherdListen(options: RunShepherdListenOptions): ListenRun 
   // 同値なので挙動は変わらず、引数構築が分岐なしの 1 形になる）。会議中の助言の `--advice` は
   // #3185 で CLI から無くなった。
   const langFlag = ['--lang', options.language ?? DEFAULT_SHEPHERD_LANGUAGE]
+  const control = !options.joinUrl && import.meta.env.TAURI_ENV_PLATFORM === 'windows'
+  const audioFlags = control ? ['--audio-control', ...audioDeviceArgs(options.audioSelection)] : []
   const args = options.joinUrl
     ? ['shepherd', 'join', '--json', '--backyard-chat', ...langFlag, '--dir', options.projectDir, '--', options.joinUrl]
-    : ['shepherd', 'listen', '--json', '--backyard-chat', ...langFlag, '--', options.projectDir]
+    : ['shepherd', 'listen', '--json', '--backyard-chat', ...langFlag, ...audioFlags, '--', options.projectDir]
 
   void selectedBackend(options.repoRoot, options.projectDir).then((backend) => {
     if (stopRequested || killRequested) {
@@ -128,6 +133,12 @@ export function runShepherdListen(options: RunShepherdListenOptions): ListenRun 
     })
 
   return {
+    selectAudio: control ? async (source, device_id) => {
+      if (!handle?.writeJson || stopRequested || killRequested || postMeeting || closed) {
+        throw new UiError('音源を変更できませんでした')
+      }
+      await handle.writeJson({ source, device_id })
+    } : undefined,
     chat: (question: string) => {
       if (!sessionTs || stopRequested || killRequested) return Promise.reject(new UiError('会議チャットは利用できません'))
       return new Promise<void>((resolve, reject) => {

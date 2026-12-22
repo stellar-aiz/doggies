@@ -782,3 +782,34 @@ def test_audio_peak_expires_but_device_name_remains():
     assert "入力が途切れています 機器A" in tui._transcript_header().plain
     _dispatch(ev.AudioCaptureTarget("remote", "device", "機器B"), tui)
     assert "入力待ち 機器B" in tui._transcript_header().plain
+
+
+async def test_f6_changes_only_one_source_and_allows_returning_to_auto():
+    from unittest.mock import AsyncMock, Mock, call
+
+    tui = _make_tui()
+    app = ListenApp(tui)
+    inspect = AsyncMock(
+        return_value={
+            "devices": [dict(source="remote", id="x", name="再生先", peak=0.5, default=True)],
+            "errors": {},
+        }
+    )
+    select = Mock()
+    app.enable_audio_selection(inspect, select)
+    async with app.run_test(size=(130, 40)) as pilot:
+        await pilot.press("f6", "down", "down", "enter")
+        select.assert_called_once_with("remote", "x")
+        _dispatch(ev.AudioDeviceSelected("remote", "x"), tui)
+        tui.set_audio_target("remote", "再生先")
+        tui.set_audio_input("remote", "active", 0.5)
+        tui.set_audio_failure("remote", "切断")
+        await pilot.press("f6", "escape")
+        select.assert_called_once()
+        await pilot.press("f6", "down", "enter")
+        assert select.call_args_list == [call("remote", "x"), call("remote", None)]
+        _dispatch(ev.AudioDeviceSelected("remote", None), tui)
+        assert "入力待ち" in tui._transcript_header().plain
+        assert "再生先" not in tui._transcript_header().plain
+        assert "remote" not in tui._audio_failures
+        assert "入力あり" not in tui._transcript_header().plain

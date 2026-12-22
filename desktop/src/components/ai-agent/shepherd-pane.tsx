@@ -1,7 +1,7 @@
 import { usePaneAvailability } from "@/hooks/pane-layout-provider"
 import { PaneFrame, PaneViewport, PaneToggle, ScrollViewport } from "@/components/ui/pane"
 import { AudioCheckPanel } from "./shepherd-audio-check"
-import { peakLabel } from "@/lib/shepherd-audio"
+import { peakLabel, type AudioSelection } from "@/lib/shepherd-audio"
 import { renderUiMessage, translate as uiT } from "@/lib/i18n"
 import { errorUiMessage, uiMessage, type UiMessage } from "@/lib/ui-message"
 import type { AudioCaptureTarget } from "@/lib/doggies"
@@ -606,7 +606,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   const {
     sessions,
     liveSession,
-    checkingAudio, checkAudio,
+    checkingAudio, checkAudio, selectAudio,
     start: startListen,
     stop: stopListen,
     kill: killListen,
@@ -617,6 +617,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   const [openedMeetingId, setOpenedMeetingId] = useState<string | null>(null)
   // 値は録音の session_ts。プロジェクト切替で外すので、探す先は常に表示中のプロジェクト。
 
+  const [audioSelection, setAudioSelection] = useState<AudioSelection>({})
   const [joinUrl, setJoinUrl] = useState("")
   // 聴取言語（`--lang`、#1732）。既定は CLI と同じ ja で、何も触らなければ従来挙動。
   // セッション限りで、プロジェクト設定への永続化は持たない。
@@ -690,6 +691,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
         projectDir: activeProject.path,
         projectName: activeProject.name,
         joinUrl: url,
+        ...(!url && import.meta.env.TAURI_ENV_PLATFORM === "windows" ? { audioSelection } : {}),
         language,
       },
       liveId: liveSession?.id,
@@ -700,6 +702,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     if (!confirmStart || !startIsCurrent) return
     if (confirmStart.liveId) stopListen(confirmStart.liveId, "stop_and_start")
     startListen(confirmStart.options)
+    setAudioSelection({})
     setConfirmStart(null)
   }
 
@@ -811,6 +814,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   const [lastMinutesDir, setLastMinutesDir] = useState(projectPath)
   if (projectPath !== lastMinutesDir) {
     setLastMinutesDir(projectPath)
+    setAudioSelection({})
     setOpenedMeetingId(null)
     clear()
     // 未議事録レールも前プロジェクトを持ち越さない（regenerate プロセス自体の停止は下の effect で行う）。
@@ -1234,7 +1238,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                 />
                 {import.meta.env.TAURI_ENV_PLATFORM === "windows" && checkAudio &&
                   !Object.values(sessions).some(s => s.phase === "live") && (
-                    <AudioCheckPanel check={checkAudio} busy={checkingAudio} />
+                    <AudioCheckPanel key={projectPath} check={checkAudio} busy={checkingAudio} selection={audioSelection}
+                      select={(source, id) => setAudioSelection(prev => ({ ...prev, [source]: id }))} />
                   )}
                 <div className="flex items-center gap-2">
                   <div className="h-px flex-1 bg-border" />
@@ -1532,7 +1537,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
         </div>
       )}
 
-      <div className="shrink-0 border-b border-border bg-muted/20 px-4 py-2 text-xs" aria-label={uiT('会議の状態')}>
+      <ScrollViewport className="max-h-[50%] shrink-0 border-b border-border bg-muted/20 px-4 py-2 text-xs" aria-label={uiT('会議の状態')}>
         <p className="font-medium">{uiT('録音')} <span className="font-normal text-muted-foreground">{uiT('音声入力の状態です。発話内容の正確さは終了後の文字起こしで確認してください。')}</span></p>
         <div className="mt-1.5 flex flex-wrap gap-2">
           {audioIndicators.map(({ source, state }) => {
@@ -1569,6 +1574,12 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
               {renderUiMessage(uiMessage("{{value0}}を取得できていません: {{value1}}", { value0: uiT(audioSourceLabel(source)), value1: reason }))}
             </Notice>
           ))}
+          {session.audioSelection && !session.joinUrl && !session.rediscovered && !session.stopRequested &&
+            session.sessionTs && checkAudio && selectAudio && (
+              <AudioCheckPanel key={session.id} check={checkAudio} busy={checkingAudio} selection={session.audioSelection}
+                select={(source, id) => selectAudio(session.id, source, id)}
+                live={{ targets: session.audioTargets, failures: session.audioFailures }} />
+            )}
           {/* マイクにも PC 音声にも続けて音が無い（#345）。文言は Core の AUDIO_INPUTS_SILENT_MESSAGE と同じ。 */}
           {session.audioInputsSilent && (
             <div data-testid="audio-inputs-silent">
@@ -1576,7 +1587,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             </div>
           )}
         </div>
-      </div>
+      </ScrollViewport>
 
       {/* 会議の論点（pre-meeting）。会議中の助言は #3185 で無くなり、下はバックヤードチャットだけ。 */}
       <ScrollViewport className="min-h-0 flex-1 px-4 py-3">

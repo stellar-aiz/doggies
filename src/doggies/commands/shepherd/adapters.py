@@ -232,6 +232,7 @@ def build_audio_source(
     record_path: Path,
     events: asyncio.Queue[ShepherdEvent] | None = None,
     headless: bool = True,
+    devices: dict[str, str] | None = None,
 ) -> tuple[AudioSource, MeetingChatPoster | None]:
     """会議中の音声の組み立てと、会議チャットへの投稿の口を返す。
 
@@ -245,7 +246,7 @@ def build_audio_source(
     from doggies.commands.shepherd.listen_audio import ListenAudioSource
 
     if not join_url:
-        return ListenAudioSource(record_path.parent, events=events), None
+        return ListenAudioSource(record_path.parent, events=events, devices=devices), None
     capture = WebRTCBrowserCapture(
         join_url,
         headless=headless,

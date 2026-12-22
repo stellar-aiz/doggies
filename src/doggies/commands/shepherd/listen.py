@@ -189,6 +189,8 @@ def run_listen(
     language: str = DEFAULT_LANGUAGE,
     wire_out: "TextIO | None" = None,
     backyard_chat: bool = False,
+    devices: dict[str, str] | None = None,
+    audio_control: bool = False,
 ) -> None:
     """``shepherd listen`` / ``shepherd join`` の同期エントリポイント。
 
@@ -272,6 +274,8 @@ def run_listen(
                     language=language,
                     wire_out=wire_out,
                     backyard_chat=backyard_chat,
+                    devices=devices,
+                    audio_control=audio_control,
                     sleep_inhibitor=sleep_inhibitor,
                 )
             )
@@ -826,6 +830,7 @@ def _build_listen_ports(
     tui: ListenTUI,
     events: asyncio.Queue | None = None,
     headless: bool = True,
+    devices: dict[str, str] | None = None,
 ) -> tuple:
     """listen 用の port 具体実装と付随ヘルパをまとめて生成する。
 
@@ -842,6 +847,7 @@ def _build_listen_ports(
         events=events,
         headless=headless,
         record_path=transcript_path.parent / "audio.wav",
+        devices=devices,
     )
     if config.join_url:
         system_src = None
@@ -1531,6 +1537,23 @@ def record_ignored_settings(runlog: RunLog, *, stage: str) -> None:
         runlog.event_sync("settings_ignored", stage=stage, keys=ignored)
 
 
+def _audio_controls(
+    app: ListenApp | None, mic: Any, stop: asyncio.Event, *, enabled: bool
+) -> asyncio.Task[None] | None:
+    """端末と Desktop の排他的な操作口。join の音源には接続しない。"""
+    if sys.platform != "win32" or (app is None and not enabled):
+        return None
+    mic.enable_device_selection()
+    if app is not None:
+        from doggies.commands.shepherd.audio_devices import inspect_audio
+
+        app.enable_audio_selection(inspect_audio, mic.select_device)
+        return None
+    from doggies.commands.shepherd.audio_control import read_audio_control
+
+    return asyncio.create_task(read_audio_control(mic.select_device, stop))
+
+
 async def _listen(
     abs_dir: Path,
     agent: str = "shepherd",
@@ -1546,6 +1569,8 @@ async def _listen(
     language: str = DEFAULT_LANGUAGE,
     wire_out: TextIO | None = None,
     backyard_chat: bool = False,
+    devices: dict[str, str] | None = None,
+    audio_control: bool = False,
     sleep_inhibitor: SleepInhibitor | None = None,
 ) -> str | None:
     dual_mode = _listen_capture_setting(join_url, system_audio)
@@ -1611,7 +1636,7 @@ async def _listen(
     _show_notification_status(tui, plan)
     events: asyncio.Queue[ShepherdEvent] = asyncio.Queue()
     mic, system_src, transcript_store, post_chat = _build_listen_ports(
-        config, transcript_path, tui, events, headless=headless
+        config, transcript_path, tui, events, headless=headless, devices=devices
     )
     _warn_stale_swift_binaries(config, tui, wire_out)
     # Slack / Meeting Chat 配信（初投稿・無音退出の予告・議事録など）は driver に閉じる（#624 設計哲学）。
@@ -1638,6 +1663,7 @@ async def _listen(
     headless = wire_out is not None
     chat_inbound, chat_disabled_hint = _resolve_chat_channel(headless=headless and not backyard_chat)
     app = None if headless else ListenApp(tui, chat_inbound=chat_inbound, chat_disabled_hint=chat_disabled_hint)
+    control_task = None if config.join_url else _audio_controls(app, mic, stop, enabled=audio_control)
     chat_input_task = None
     if backyard_chat and wire_out is not None and not use_broker and chat_inbound is not None:
         _open_desktop_chat_channel(transcript_path.parent, True, wire_out)
@@ -1718,7 +1744,7 @@ async def _listen(
         raise
     finally:
         await _stop_tui_consumer(consumer_done, consumer_task)
-        for task in (chat_input_task, host_sentinel_task):
+        for task in (control_task, chat_input_task, host_sentinel_task):
             if task is not None and not task.done():
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):

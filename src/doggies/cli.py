@@ -1296,28 +1296,48 @@ def shepherd_setup(json_output: bool) -> None:
     _sys.exit(run_setup(json_output=json_output))
 
 
+_MICROPHONE_ID = click.option("--microphone-id", help="audio-check --json のマイク ID に固定します。")
+_PLAYBACK_ID = click.option("--playback-id", help="Windows の PC 音声を指定の再生機器 ID に固定します。")
+
+
+def _audio_devices(microphone_id: str | None, playback_id: str | None) -> dict[str, str]:
+    import sys
+    from doggies.commands.shepherd.audio_control import valid_device_id
+
+    if playback_id is not None and sys.platform != "win32":
+        raise click.UsageError("--playback-id は Windows でのみ利用できます。")
+    ids = {"onsite": microphone_id, "remote": playback_id}
+    devices = {k: v for k, v in ids.items() if v is not None}
+    if not all(map(valid_device_id, devices.values())):
+        raise click.UsageError("audio-check --json に表示された機器 ID を指定してください。")
+    return devices
+
+
 @shepherd.command("audio-check")
+@_MICROPHONE_ID
+@_PLAYBACK_ID
 @click.option("--test", is_flag=True, help="マイクと PC 音声の実収音を確認します。音声は保存しません。")
 @click.option("--tone", is_flag=True, help="--test と併用し、既定の再生先で短い確認音を鳴らします。")
 @click.option("--json", "json_output", is_flag=True, help="確認結果を JSON 1 行で出力します。")
-def audio_check(test: bool, tone: bool, json_output: bool) -> None:
+def audio_check(test: bool, tone: bool, json_output: bool, microphone_id: str | None, playback_id: str | None) -> None:
     """音源一覧と機器側の音量を表示し、必要に応じて実収音を確認します。"""
     import asyncio
     import sys
     from doggies.commands.shepherd.audio_devices import inspect_audio
     from doggies.commands.shepherd.event_handlers import write_jsonl_line
 
+    devices = _audio_devices(microphone_id, playback_id)
     if tone and not test:
         raise click.UsageError("--tone には --test が必要です。")
     if test and not json_output:
         click.echo("マイクに向かって話してください。")
-    result = asyncio.run(inspect_audio(test=test, tone=tone))
+    result = asyncio.run(inspect_audio(test=test, tone=tone, devices=devices))
     if json_output:
         write_jsonl_line(sys.stdout, result)
     else:
         from doggies.tui.shepherd.audio_check import show_audio_check
 
-        show_audio_check(result)
+        show_audio_check(result, devices)
 
 
 @shepherd.command()
@@ -1354,6 +1374,9 @@ def audio_check(test: bool, tone: bool, json_output: bool) -> None:
     is_flag=True,
     help="録音前に音源一覧を表示し、発声と PC のテスト音を確認します（対話用）。",
 )
+@_MICROPHONE_ID
+@_PLAYBACK_ID
+@click.option("--audio-control", is_flag=True, help="Windows の --json で標準入力から音源の変更を受け付けます。")
 def listen(
     dir: str,
     agent: str,
@@ -1364,6 +1387,9 @@ def listen(
     json_output: bool,
     backyard_chat: bool,
     check_audio: bool,
+    microphone_id: str | None,
+    playback_id: str | None,
+    audio_control: bool,
 ) -> None:
     """Listen to local audio (mic / system) and invoke shepherd periodically.
 
@@ -1372,13 +1398,18 @@ def listen(
     from doggies.commands.shepherd.event_handlers import claim_jsonl_stdout
     from doggies.commands.shepherd.listen import run_listen
 
+    import sys
+
+    devices = _audio_devices(microphone_id, playback_id)
+    if audio_control and (sys.platform != "win32" or not json_output):
+        raise click.UsageError("--audio-control は Windows の --json でのみ利用できます。")
     if check_audio:
         if json_output:
             raise click.UsageError("--json では shepherd audio-check --json を先に実行してください。")
         from doggies.commands.shepherd.audio_devices import inspect_audio
         from doggies.tui.shepherd.audio_check import confirm_audio
 
-        if not confirm_audio(inspect_audio):
+        if not confirm_audio(inspect_audio, devices):
             return
 
     # --json: 何かを print する前に stdout を wire 専用に確保する（rich / print は stderr へ）。
@@ -1393,6 +1424,8 @@ def listen(
         language=language,
         wire_out=wire_out,
         backyard_chat=backyard_chat,
+        devices=devices,
+        audio_control=audio_control,
     )
 
 
