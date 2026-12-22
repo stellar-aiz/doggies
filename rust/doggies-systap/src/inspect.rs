@@ -15,6 +15,20 @@ use crate::audio::Encoding;
 /// as the Python side's `input_state_of` (`domain/shepherd/events.py`).
 pub const AUDIBLE_PEAK: f32 = 0.002;
 
+/// 一覧用の TSV。機器のピークは録音結果とは別で、測れなければ空欄。
+pub fn playback_row(id: &str, name: &str, default: bool, peak: Option<f32>) -> Option<String> {
+    // ID は固定選択時にそのまま渡す。書き換えが必要なものは候補にしない。
+    if id.is_empty() || id.chars().any(char::is_control) {
+        return None;
+    }
+    let name = name.replace(char::is_control, " ");
+    let peak = peak
+        .filter(|v| (0.0..=1.0).contains(v))
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    Some(format!("{id}\t{name}\t{}\t{peak}", u8::from(default)))
+}
+
 /// Packets read from WASAPI, sorted by what they held, before any downmix
 /// (#345). `AUDCLNT_BUFFERFLAGS_SILENT` packets are counted apart: their bytes
 /// are not guaranteed to be zero, so they are neither "zero" nor "nonzero".
@@ -279,6 +293,23 @@ impl PeakWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_rows_keep_ids_and_distinguish_zero_from_unmeasured() {
+        assert_eq!(
+            playback_row("A", "機器\t名\n", true, Some(0.0)).unwrap(),
+            "A\t機器 名 \t1\t0"
+        );
+        assert_eq!(
+            playback_row("B", "同名", false, None).unwrap(),
+            "B\t同名\t0\t"
+        );
+        assert_eq!(
+            playback_row("C", "同名", false, Some(0.5)).unwrap(),
+            "C\t同名\t0\t0.5"
+        );
+        assert!(playback_row("X\tY", "機器", false, None).is_none());
+    }
 
     fn f32_bytes(samples: &[f32]) -> Vec<u8> {
         samples.iter().flat_map(|s| s.to_le_bytes()).collect()

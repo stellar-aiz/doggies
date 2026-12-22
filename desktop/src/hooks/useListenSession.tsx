@@ -2,6 +2,7 @@ import type { UiText } from "@/lib/ui-message"
 import { createContext, useContext } from "react"
 
 import type { ShepherdBackend, ShepherdLanguage } from "@/lib/shepherd"
+import type { AudioCheck, AudioCheckMode } from "@/lib/shepherd-audio"
 import type { AudioCaptureTarget, PostMeetingTranscriptionProgress } from "@/lib/doggies"
 
 // 会議セッション（shepherd listen/join）の共有 state 型（#1212）。人間向けの描画は
@@ -46,6 +47,7 @@ export type ListenSession = {
   /** 取得が止まった音源と理由（#2570）。会議が終わるまで消さない。 */
   audioFailures?: Record<string, string>
   /** 音源ごとに録っている対象（#45。Windows の PC 音声だけが届く）。 */
+  audioPeaks?: Record<string, number | null>
   audioTargets?: Record<string, AudioCaptureTarget>
   /** マイクにも PC 音声にも続けて音が無い（#345）。どれかの音源に音が戻るまで出す。 */
   audioInputsSilent?: boolean
@@ -95,6 +97,8 @@ export type ListenSessionContextType = {
   /** 議事録生成中（post かつ未完了）のセッション。live を止めて別プロジェクトで開始した際に
    *  並存しうる。サイドバーが live の聞き取り中ドットと区別して表示するために参照する（#1274）。 */
   generatingSessions: ListenSession[]
+  checkingAudio?: AudioCheckMode | null
+  checkAudio?: (mode: AudioCheckMode) => Promise<AudioCheck>
   start: (options: StartListenOptions) => void
   /** graceful 停止（host センチネル → 議事録生成まで走って自然終了）。 */
   stop: (id: string, reason?: "end_button" | "stop_and_start") => void

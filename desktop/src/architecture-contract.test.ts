@@ -104,6 +104,7 @@ const SPAWN_HELPERS = [
 ]
 
 const ONE_SHOT_HELPERS = [
+  "runAudioCheck", // Promise<AudioCheck>（音源の単発確認、#440）
   "runActivationImport", // Promise<ActivationStatus>（利用の許諾のファイルを読み込んで確かめ直す。fat だけ。LLM 不使用）
   "runActivationStatus", // Promise<ActivationStatus>（利用の許諾を確かめる。fat だけ。LLM 不使用）
   "runDobermanGroomApply", // Promise<DobermanGroomReport>（選んだ候補だけを消す。LLM 不使用。#3209）

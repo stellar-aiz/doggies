@@ -326,10 +326,10 @@ _HANDLERS: dict = {
     ev.BotJoinFailed: lambda e, tui: tui.append_status(f"bot: join failed — {e.error}", style="red"),
     ev.AudioCaptureStarted: lambda e, tui: tui.append_status(f"audio capture: active ({e.source})"),
     # 音源ごとの入力状態は Transcript ヘッダに常設する（#2569）。
-    ev.AudioInputStatus: lambda e, tui: tui.set_audio_input(e.source, e.state),
+    ev.AudioInputStatus: lambda e, tui: tui.set_audio_input(e.source, e.state, e.peak),
     ev.AudioCaptureFailed: lambda e, tui: tui.set_audio_failure(e.source, e.reason),
-    ev.AudioCaptureTarget: lambda e, tui: tui.append_status(
-        f"PC音声の収音: {ev.audio_capture_target_label(e.mode, e.name)}"
+    ev.AudioCaptureTarget: lambda e, tui: tui.set_audio_target(
+        e.source, (e.name or "既定の入力先") if e.source == "onsite" else ev.audio_capture_target_label(e.mode, e.name)
     ),
     ev.RemoteAudioMissing: lambda e, tui: tui.set_audio_missing(
         e.source, ev.remote_audio_missing_message(e.mode, e.name)

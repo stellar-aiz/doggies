@@ -10,11 +10,13 @@ import { act, cleanup, renderHook } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { ListenSessionProvider } from "./listen-session-provider"
 import { useListenSession } from "@/hooks/useListenSession"
+import { runAudioCheck, type AudioCheck } from "@/lib/shepherd-audio"
 import type { DoggiesEnvelope } from "@/lib/doggies"
 import type { RunShepherdListenOptions } from "@/lib/shepherd"
 
 type CapturedRun = { options: RunShepherdListenOptions; stop: ReturnType<typeof vi.fn>; kill: ReturnType<typeof vi.fn> }
 // options は直近の起動。runs は起動した順のすべて（同じプロジェクトで 2 本走る #3474 の検証用）。
+vi.mock("@/lib/shepherd-audio", () => ({ runAudioCheck: vi.fn() }))
 const captured: { options: RunShepherdListenOptions | null; runs: CapturedRun[] } = { options: null, runs: [] }
 vi.mock("@/lib/shepherd", () => ({
   runShepherdListen: (options: RunShepherdListenOptions) => {
@@ -381,4 +383,35 @@ it("入室後は最初の音声が届くまで未受信。無音と信号あり�
     expect(session().joinProgress).toBeUndefined()
     expect(session().audioInputs?.meeting).toBe(state)
   }
+})
+
+it("マイクの取得先と実収音ピークを個別に保持する", () => {
+  const { result } = renderHook(() => useListenSession(), { wrapper })
+  act(() => result.current.start(startOptions))
+  const event = (kind: string, payload: object) => captured.options!.onEvent({
+    event: kind, payload, ts: "now", level: "info", stage: null,
+  } as DoggiesEnvelope)
+  act(() => event("audio_capture_target", { source: "onsite", mode: "device", name: "マイク A" }))
+  act(() => event("audio_input_status", { source: "onsite", state: "active", peak: 0.38 }))
+  act(() => event("audio_input_status", { source: "remote", state: "silent", peak: 0 }))
+  const session = result.current.sessions["listen-1"]
+  expect(session.audioTargets?.onsite.name).toBe("マイク A")
+  expect(session.audioPeaks).toEqual({ onsite: 0.38, remote: 0 })
+})
+
+it("確認音が終わるまで、別プロジェクトからも会議を開始しない", async () => {
+  const { result } = renderHook(() => useListenSession(), { wrapper })
+  let finish!: (check: AudioCheck) => void
+  const pending = new Promise<AudioCheck>(resolve => { finish = resolve })
+  vi.mocked(runAudioCheck).mockReturnValueOnce(pending)
+  act(() => {
+    void result.current.checkAudio!("tone")
+    result.current.start({ ...startOptions, projectDir: "/proj/b" })
+  })
+  expect(result.current.checkingAudio).toBe("tone")
+  expect(captured.runs).toHaveLength(0)
+  await act(async () => { finish({ devices: [], inputs: {}, errors: {} }); await pending })
+  act(() => result.current.start(startOptions))
+  expect(captured.runs).toHaveLength(1)
+  await expect(result.current.checkAudio!("tone")).rejects.toThrow()
 })

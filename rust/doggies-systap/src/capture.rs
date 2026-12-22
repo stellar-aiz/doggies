@@ -165,7 +165,7 @@ fn capture_packets(
                                 opened_at_unix: wall_now(),
                             })
                         );
-                        eprintln!("{}", target_line(&name_field));
+                        eprintln!("{}", target_line(&name_field, &id));
                         eprintln!("{}", next.client.buffer_stats());
                         if let Some(line) = &next.client.buffer_fallback {
                             eprintln!("{line}");
@@ -941,7 +941,10 @@ fn setup(saving: bool) -> Result<Started, String> {
         diagnostic_field("id", &selected_id),
     );
     if saving {
-        eprintln!("{}", target_line(&name_field));
+        eprintln!(
+            "{}",
+            target_line(&name_field, selected_id.as_deref().unwrap_or_default())
+        );
     }
     log_defaults(&console_id, &communications_id);
     let loopback = match loopback {
