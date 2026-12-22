@@ -60,16 +60,29 @@ Doberman が1行の意味、列、キー、ビューの条件、出典を提案�
 
 ```sh
 doggies doberman index "承認時の試算を調べたい" --source 1_Communication/Minutes/会議.md --source 2_Data/旧版.xlsx
-doggies index schema personal_evidence
-doggies index query "SELECT * FROM personal_links LIMIT 10"
+doggies index catalog
+doggies index schema
+doggies index query "SELECT * FROM decisions LIMIT 10"
 doggies doberman index --rebuild
 ```
 
 手動で整備するのは1用途です。UTF-8 の md・txt・csv と xlsx の保存済みの値を扱います。
 1回の抽出は資料32件・合計8 MiB、抽出入力は180,000バイトまでです。
 `--rebuild` は個人の `MAINTENANCE.md` の宣言と同じ版の原本から読み直します。
-手書きの追記は残り、抽出条件には自動で入りません。
-別の用途を採用すると確認後に表・ビューと手順書を置き換えます。
+表名は採用した提案に合わせてください。上の例では decisions です。
+Doberman が表・ビュー・索引と投入内容を提案し、確認後にホストが公開します。
+手順書末尾の追記も再抽出に渡します。確実に守る訂正は次のように
+一つの SQL ブロックに一文ずつ記し、再構築して確認してください。
+検査結果が 1 の一行一列にならない場合は公開を止めます。
+
+```sql
+SELECT count(*) = 1 FROM decisions WHERE id = 7 AND status = '延期'
+```
+
+別の用途を採用すると更新手順が切り替わります。旧形式の専用更新・復元は終了しました。
+以前の表は query で参照できます。別名で提案し、既存の手順は末尾に残します。
+旧索引の値は原本で確認してください。議事録とセルの照合はそれぞれ
+`doggies index cite 表 公開版 パス 位置` を使います。
 未反映の表示や失敗があれば
 `doggies doctor doberman` で確認してください。
 
@@ -77,9 +90,8 @@ doggies doberman index --rebuild
 
 上の作成例に `--scope 1_Communication/Minutes --scope 2_Data` を加え、
 範囲と抽出条件を確認して採用すると、各フォルダ配下で指定原本と同じ拡張子の
-新規資料・訂正も対象になります。試算表の参照列がなく新規追加だけなら、
-AI に渡すのは追加分だけです。既存資料も公開時に版を照合します。
-訂正や参照関係の再集計では全件が抽出上限に収まる必要があります。
+新規資料・訂正も対象になります。関連表を含む用途全体を再抽出し、公開時に版を照合します。
+全件が抽出上限を超える場合は公開を保留します。範囲を絞って再提案してください。
 指定のない手順は引き続き手動です。
 
 案件を開いたときに、保存済みの巡回結果と本人の公開版を比較します。

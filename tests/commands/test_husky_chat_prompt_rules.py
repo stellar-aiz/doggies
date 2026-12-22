@@ -102,6 +102,6 @@ def test_chat_checks_personal_index_then_falls_back_to_originals():
     assert start < text.index("index schema", start) < text.index("index query", start) < text.index("FROM _objects")
     search = text[start : text.index("FROM _objects")]
     assert search.index("index query") < search.index("SELECT") < search.index("TAG.md") < search.index("index cite")
-    for term in ("version", "sha256", "原本", "セル", "--book", "--cell", "amount", "未確認", "上限", "破損", "目次"):
+    for term in ("version", "sha256", "原本", "セル", "不採用", "訂正", "保存値", "未確認", "上限", "破損", "目次"):
         assert term in search
     assert "index apply" not in text and "doberman index" not in text

@@ -30,12 +30,11 @@
 `VERSION` は検索結果の公開版に置き換える。データを開く前にフォルダの `TAG.md` を確認する。
 
 ```sh
-doggies index cite personal_evidence VERSION 1_Communication/Minutes/会議.md L2 \
-  --book 2_Data/初版.xlsx --cell '試算!B2'
+doggies index cite decisions VERSION 1_Communication/Minutes/会議.md L2
+doggies index cite decisions VERSION 2_Data/初版.xlsx '試算!B2'
 ```
 
-議事録と試算表の両方の版、使用記載、セルを確認できた場合にだけ `amount` を返す。
-ファイルだけを確認する場合は `--book` のみ指定する。セル単独の値は採用額の根拠にならない。
+value は指定位置の原文または保存値。採否は前後の記述・訂正と併せて確認する。
 試算表の数式は再計算しない。照合できなければ目次や原本に戻り、未確認の範囲を示す。
 
 ### 更新例
@@ -72,7 +71,7 @@ SQL 本文、入力値、検索結果をログに残さない。
 |---|---|
 | `host_only` | 犬の隔離環境からの `apply` は入力を読む前に拒否します。検索は目次や原資料に戻り、更新が必要なら利用者が案件の端末で行います。 |
 | `undeclared_source`・`source_changed` | 指定した表に出典がないか、公開時の原本と版が異なる。候補を選び直し、古い値を採用しない。 |
-| `invalid_location`・`unconfirmed_link` | 原本の行・セル、ファイル名の重複、使用の明記を確認する。ファイル名だけではセルの使用は未確認。 |
+| `invalid_location`・`invalid_location` | 原本の行・セル、ファイル名の重複、使用の明記を確認する。ファイル名だけではセルの使用は未確認。 |
 | `unsupported_source`・`invalid_source`・`input_limit` | UTF-8 の md・txt・csv か xlsx に限る。破損、大きさ、展開後の容量や行列数を確認する。 |
 | `missing` | 作成前。原資料と整備手順を確かめる。 |
 | `busy`・`version_conflict` | 先の処理が終わってから公開版と手順を読み直し、変更を作り直す。版だけを差し替えない。 |

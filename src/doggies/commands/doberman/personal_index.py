@@ -9,10 +9,10 @@ from pathlib import Path
 import click
 
 from doggies.commands import approval
-from doggies.commands.doberman import index_candidates, index_proposal, index_refresh, records, tagging
+from doggies.commands.doberman import index_candidates, index_refresh, records, tagging
 from doggies.commands.index import database, files
 from doggies.commands.session_lock import SessionBusy, SessionLockError
-from doggies.domain.doberman.personal_index import Definition, Invalid, Plan, TABLE, VIEW, text
+from doggies.domain.doberman.personal_index import Invalid, Plan, text
 from doggies.services import confinement
 from doggies.services.runlog import RunLog
 
@@ -23,8 +23,9 @@ _MESSAGES = {
     "unconfirmed_source": "原本の移動・未同期・削除を確認できません。巡回後に再試行するか、対象を再指定してください。",
     "invalid_sources": "対象を --source で1〜32件指定してください。",
     "unsupported_source": "UTF-8 の md・txt・csv または xlsx を指定してください。",
-    "invalid_location": "根拠の位置が原本にないか、提案のキーが重複しています。",
-    "unconfirmed_link": "原文にファイルまたは指定セルの使用が明記されていません。対応は未確認です。",
+    "legacy_guide": "旧手順は query で参照のみ。目的と --source を指定し別名で提案してください。",
+    "correction_conflict": "訂正条件と抽出結果を確認し、手順書と原本を照合してください。",
+    "sql_denied": "提案が許可された操作を超えました。新しい表への作成と投入だけを提案してください。",
     "invalid_proposal": "提案の定義または根拠が不正です。用途と原本を確認してください。",
     "unrecoverable": "指定した版の原本がなく、復元できません。",
     "invalid_guide": "再構築の宣言を読み取れません。手順書を確認してください。",
@@ -51,70 +52,20 @@ def _catalog(image: bytes | None, owner: str, guide: bytes | None) -> tuple[str,
     return catalog["version"], {row[0] for row in catalog["rows"]}
 
 
-def _restore(project: Path, guide: bytes | None) -> tuple[Plan, dict]:
-    if guide is None:
-        raise Invalid("invalid_guide")
-    plan = Plan.restore(guide)
-    try:
-        if plan.scope and "book" not in plan.definition.names:
-            # 差分追加を重ねた用途は原本ごとに指定位置だけを復元する。
-            positions: dict = {path: set() for path in plan.digests}
-            for row in plan.proposal["rows"]:
-                if row["source"] not in positions:
-                    raise Invalid("invalid_location")
-                positions[row["source"]].add(row["position"])
-            sources, digests = {}, {}
-            for path, selected in positions.items():
-                values, hashes = index_proposal.collect(project, (path,))
-                digests.update(hashes)
-                sources[path] = {k: v for k, v in values[path].items() if k in selected}
-        else:
-            sources, digests = index_proposal.collect(project, tuple(plan.digests))
-    except database.Refused as exc:
-        if str(exc) == "source_missing":
-            raise Invalid("unrecoverable") from exc
-        raise
-    if digests != plan.digests:
-        raise Invalid("unrecoverable")
-    return plan, sources
-
-
-def _design(project: Path, purpose: str, paths: tuple[str, ...], backend: str, log: RunLog) -> tuple[Plan, dict]:
-    purpose = text(purpose)
-    sources, digests = index_proposal.collect(project, paths)
-    prompt = database.encode({"目的": purpose, "資料": sources}).encode()
-    proposal = index_proposal.propose(project, backend, prompt, log)
-    return Plan(purpose, digests, proposal), sources
-
-
-def _confirm(plan: Plan, rows: list[dict[str, str]], guide: bytes | None, *, replace: bool, rebuild: bool) -> None:
-    click.echo(f"目的　{plan.purpose}\n回答例　{plan.proposal['example']}\n抽出　{plan.proposal['rule']}")
-    click.echo("対象と版　" + database.encode(plan.digests))
-    click.echo(plan.scope_text())
-    click.echo(plan.definition.describe())
-    for row in rows:
-        click.echo(database.encode(row))
-    if replace:
-        click.echo(f"{TABLE} と {VIEW} を作り直します。表の手修正は原本や共有メモリにも残してください。")
-    if guide is not None and not rebuild:
-        click.echo("現在の手順書を置き換えます。手修正を保つには見送り、--rebuild を使ってください。")
-        click.echo(database.encode(guide.decode()))
-        approval.obtain_approval("現在の手順書を新しい定義で置き換えますか？", yes=False)
+def _instructions(guide: bytes | None, rebuild: bool) -> tuple[Plan | None, str]:
+    if guide and guide.startswith(b"<!-- doggies:index:3 -->"):
+        plan = Plan.restore(guide)
+        return plan, plan.notes(guide)
     if rebuild:
-        click.echo("追記はそのまま残します。再構築に適用するのは手順書の宣言部分です。")
-    approval.obtain_approval("この範囲と定義を採用して公開しますか？", yes=False)
+        raise Invalid("legacy_guide" if guide and b"doggies:index:2" in guide else "invalid_guide")
+    if guide:
+        click.echo("既存の手順を末尾に保存します。既存表は残し、新しい名前を使用します。")
+    return None, guide.decode() if guide else ""
 
 
-def _can_replace(image: bytes | None, owner: str, names: set[str], guide: bytes | None) -> Definition | None:
-    if not {TABLE, VIEW} & names:
-        return None
-    snapshot = database.read(image, owner, "schema")
-    if guide is None:
+def _check_names(replace: bool, previous: Plan | None, plan: Plan, names: set[str]) -> None:
+    if replace and (not previous or previous.fixed() != plan.fixed() or not plan.catalog.keys() <= names):
         raise Invalid("name_conflict")
-    previous = Plan.restore(guide).published_definition(snapshot["version"])
-    if any(snapshot["schema"].get(name) != ddl for name, ddl in previous.schema().items()):
-        raise Invalid("name_conflict")
-    return previous
 
 
 def _execute(
@@ -139,27 +90,43 @@ def _execute(
             if not paths:
                 return "catalog"
             approval.obtain_approval("不足分について新しい提案を受け取りますか？", yes=False)
-        previous = _can_replace(image, owner, names, guide)
-
-        if rebuild:
-            plan, sources = _restore(project, guide)
-        else:
-            if not purpose:
-                raise Invalid("invalid_purpose")
-            plan, sources = _design(project, purpose, paths, backend, log)
-            plan = Plan(plan.purpose, plan.digests, plan.proposal, scope=scope)
-        index_refresh.validate_scope(plan)
-        rows = plan.evidence(sources)
-        log.event_sync(
-            "index_proposed",
-            stage="index",
-            sources=len(sources),
-            rows=len(rows),
-            input_bytes=len(database.encode(sources).encode()),
+        previous, notes = _instructions(guide, rebuild)
+        fixed = previous if rebuild else None
+        plan, inserts, example = index_refresh.propose(
+            project,
+            backend,
+            log,
+            fixed.purpose if fixed else text(purpose),
+            tuple(fixed.digests) if fixed else paths,
+            fixed.scope if fixed else scope,
+            fixed,
+            notes,
+            rebuild=rebuild,
         )
-        _confirm(plan, rows, guide, replace=previous is not None, rebuild=rebuild)
-        new = index_refresh.publish(project, owner, plan, version, rows, previous, guide, rebuild=rebuild)
-        click.echo(f"公開しました。版 {new}。doggies index schema {TABLE} で定義を確認できます。")
+        replace = bool(names & plan.catalog.keys())
+        _check_names(replace, previous, plan, names)
+        click.echo(
+            database.encode(
+                {
+                    "目的": plan.purpose,
+                    "回答例": example,
+                    "抽出": plan.rule,
+                    "対象と版": plan.digests,
+                    "巡回範囲": plan.scope,
+                    "定義": plan.ddl,
+                    "用途と出典": plan.catalog,
+                    "投入": inserts,
+                    "追記": notes,
+                }
+            )
+        )
+        if guide and not rebuild:
+            approval.obtain_approval("現在の更新手順を切り替えますか？ 追記と別名の既存表は残します。", yes=False)
+        if replace:
+            click.echo("表示した表の全行を再抽出した内容で置き換えます。")
+        approval.obtain_approval("この範囲と定義を採用して公開しますか？", yes=False)
+        new = index_refresh.publish(project, owner, version, guide, plan, notes, inserts, replace=replace)
+        click.echo(f"公開しました。版 {new}。doggies index schema で定義を確認できます。")
         return "published"
 
     if purpose is None and not rebuild:

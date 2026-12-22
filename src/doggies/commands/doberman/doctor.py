@@ -6,7 +6,7 @@ summary_status_running と summary_missing は interrupted 扱い。last_event �
 直置きのデータは ``layout`` が ``folder`` の移動と見送り理由を出す（#3501）。
 個人索引の writer_conflict は旧版または端末の不一致。更新を停止し、旧端末と公開版を確認して index claim で引き継ぐ。
 個人索引は ``index_finished`` に結果と理由を出す。入力上限は ``input_limit``、AI 上限は ``ai_limit``。
-提案の不備は ``invalid_proposal``、位置不正・キー重複は ``invalid_location``、使用の根拠不足は ``unconfirmed_link``。
+invalid_proposal は提案不備、sql_denied は許可外。legacy_guide は旧形式で参照のみ。correction_conflict は訂正を確認。
 巡回時は manual が範囲未設定、unchanged が差分なし、published が公開済み。
 index_candidates は候補ごとの判定・除外理由・会話数を示す。waiting は回答待ち、partial は照合先の一部が未確認。
 refused は旧版を維持。unconfirmed_source は移動・未同期・削除または観測不足で原本を要確認。
