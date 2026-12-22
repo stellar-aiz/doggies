@@ -1101,7 +1101,9 @@ async def test_join_browser_channel(monkeypatch, edge_driver, platform, frozen, 
     launch.return_value.close.assert_awaited_once()
 
 
-async def test_join_edge_launch_and_page_failure(monkeypatch, edge_driver):
+async def test_join_edge_launch_and_page_failure(monkeypatch, edge_driver, tmp_path):
+    from doggies.services.runlog import RunLog
+    from .conftest import read_runlog_events
     import playwright.async_api as api
     from doggies.commands.shepherd import browser
     from doggies.domain.shepherd.ports import AudioSourceUnavailable
@@ -1114,12 +1116,18 @@ async def test_join_edge_launch_and_page_failure(monkeypatch, edge_driver):
     assert "secret" not in str(caught.value)
     launch.side_effect = None
     context = launch.return_value.new_context.return_value
-    context.new_page.side_effect = RuntimeError("page")
+    url = "https://example.invalid/meeting?token=private-token"
+    context.new_page.side_effect = RuntimeError(url)
     phases = []
-    with pytest.raises(AudioSourceUnavailable, match="Edge"):
-        async with browser._browser_context(on_progress=phases.append):
-            pytest.fail()
-    assert phases == ["controlled", "control_failed"]
+    capture = browser.WebRTCBrowserCapture(url, on_progress=phases.append)
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="listen") as log:
+        with pytest.raises(AudioSourceUnavailable, match="Edge"):
+            async with browser._browser_context(on_progress=capture._progress):
+                pytest.fail()
+    records = read_runlog_events(log.dir)
+    assert [e["payload"]["phase"] for e in records if e["event"] == "join_progress"] == ["controlled", "control_failed"]
+    assert "example.invalid" not in str(records) and "private-token" not in str(records)
+    assert "この場の会議を聴く" in str(phases[-1])
     context.close.assert_awaited_once()
     launch.return_value.close.assert_awaited_once()
 

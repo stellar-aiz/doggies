@@ -13,7 +13,7 @@ from doggies.commands.shepherd.delayed_transcription import DelayedProcess
 from doggies.models.settings import Settings
 from doggies.services.shepherd_transcription_candidates import event as delayed_event
 from doggies.services import shepherd_session_manifest
-from doggies.commands.shepherd.pcm_capture import MicrophoneCapture, SystemPCMCapture
+from doggies.commands.shepherd.pcm_capture import MicrophoneCapture, SystemPCMCapture, capture_error_reason
 from doggies.services.runlog import current_runlog
 from doggies.domain.shepherd.events import (
     AudioCaptureFailed,
@@ -192,7 +192,7 @@ class ListenAudioSource:
         capture.incomplete = True
         self._failed.add(name)
         # 片方だけの失敗では止めずに続ける（#2570 の決定）。代わりに理由つきで 1 回知らせる。
-        reason = capture.last_error or f"{type(exc).__name__}: {exc}".rstrip(": ")
+        reason = capture.last_error or capture_error_reason(exc)
         if self._selection_enabled and capture.device_id:
             reason += "。機器を選び直すか、自動に戻してください。"
         at_startup = capture.started_at is None
