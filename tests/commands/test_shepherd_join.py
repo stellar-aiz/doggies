@@ -205,6 +205,7 @@ def test_supported_meeting_urls_pass_the_entry_check(tmp_path, monkeypatch, url)
         reached.append("meeting_session_env")
         raise KeyboardInterrupt
 
+    monkeypatch.setattr(listen, "require_playwright", lambda: object)
     monkeypatch.setattr(listen, "meeting_session_env", stop_here)
     result, envelopes = _join_json(tmp_path, url)
 
@@ -221,3 +222,24 @@ def test_meeting_joiner_class_keeps_teams_and_google_meet():
     assert meeting_joiner_class("https://teams.live.com/meet/1") is TeamsSession
     assert meeting_joiner_class("https://meet.google.com/abc-defg-hij") is GoogleMeetSession
     assert meeting_joiner_class("https://example.com/meeting") is None
+
+
+def test_missing_playwright_refuses_join_before_session(tmp_path, monkeypatch):
+    """依存欠落時は会議準備・LLM 呼び出し・再試行を行わず終了する。"""
+    import sys
+
+    _forbid_meeting_start(monkeypatch)
+    monkeypatch.setitem(sys.modules, "playwright.async_api", None)
+    result, envelopes = _join_json(tmp_path, "https://teams.microsoft.com/meet/123?p=SECRET")
+
+    assert result.exit_code == 1
+    assert [e["event"] for e in envelopes][-2:] == ["error", "session_ended"]
+    error = envelopes[-2]["payload"]
+    assert error["reason"] == "playwright_unavailable"
+    assert "この場の会議を聴く" in error["message"]
+    assert "タイムアウト" not in error["message"]
+    (run,) = (tmp_path / ".doggies" / "logs" / "shepherd").iterdir()
+    events = read_runlog_events(run)
+    assert [e["payload"]["reason"] for e in events if e["event"] == "listen_failed"] == ["playwright_unavailable"]
+    assert not any(e["event"] == "audio_source_not_ready" for e in events)
+    assert "SECRET" not in result.output + json.dumps(envelopes) + json.dumps(events)

@@ -1,4 +1,7 @@
 ### 会議に入れない（join）
+- `listen_failed`（`reason="playwright_unavailable"`）は参加に必要な Playwright を読み込めず、
+  会議の準備前に終了した記録。入室待ちや通信障害の調査は不要。利用者自身で会議に参加して
+  「この場の会議を聴く」を選ぶ。配布版では同梱物を、開発環境では browser extra を確認する。
 - `listen_failed`（`reason="unsupported_meeting_url"`）→ `shepherd join` に、対応していない会議 URL を渡した run。対応は Teams（`teams.microsoft.com`、`teams.live.com`）と Google Meet（`meet.google.com`）。入口で断ったので、session のフォルダは作られず、ブラウザも起動せず、録音も議事録も無い。wire には `error`（`payload.reason` が `unsupported_meeting_url`）と `session_ended`（`reason="error"`）が出て、終了コードは 0 以外。断る文言（「サポートされていない会議 URL です（対応: teams.microsoft.com / teams.live.com / meet.google.com）」）は URL を含まない。どの URL だったかは、同じ run の `listen_start` の `join_url`（パスコードは伏せてある）で読む。対処: 対応している会議サービスの URL を使うか、利用者が自分で会議に入って「この場の会議を聴く」（`shepherd listen`）を使う。
 - `audio_source_not_ready` の `reason` が join 失敗系（`lobby_waiting`=ホスト承認待ち / 終端理由 / `post_click`）→ Bot が入室できていない。Google Meet の「参加できません」系は anti-bot ブロック（署名済み専用アカウント推奨）。
 - **Google Meet のログイン済みセッション（#3506）**: Google Meet に入る run は、会議参加のセッションを提供する connector からセッションを受け取る。受け取りの記録 `meeting_session{status}`（`stage="connector"`）の読み方は共有の手引きの connector の節。`no_provider` なら続く `audio_source_unavailable` の「ログイン済みのセッションが必要です」で止まる（`doggies connector add` と `doggies connector setup <名前>` が要る）。`ambiguous` / `failed` / `invalid` は参加を始めずに `listen_failed`（`code` / `connectors` つき）で止まる。受け取ったセッションは案件フォルダと会話の session tmp の外の一時ファイル（本人だけが読める）に置き、参加が終わると消す。`meeting_session_removed{removed}`（`stage="join"`）が消せたかを示す（`false` なら OS の一時ディレクトリの `doggies-meeting-session-*` が残っている）。
