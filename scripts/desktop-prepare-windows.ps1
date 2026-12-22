@@ -54,11 +54,6 @@ Push-Location $repoRoot
 try {
     Invoke-Checked "uv" @("sync", "--locked", "--extra", "build")
     Invoke-Checked "uv" @("run", "--no-sync", "python", "scripts/report_python_environment.py", "--extras", "build")
-    Invoke-Checked "uv" @(
-        "run", "--no-sync", "python", "-c",
-        "import importlib.util as u; assert u.find_spec('playwright') is None"
-    )
-
     # PyInstallerは既存onedirへの上書きを拒否する。生成物に限定して消し、同じ入口を再実行可能にする。
     Assert-ChildPath $distTree (Join-Path $repoRoot "dist")
     if (Test-Path -LiteralPath $distTree) {

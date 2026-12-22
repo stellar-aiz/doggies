@@ -529,6 +529,7 @@ browser = [
     { name = "websockets" },
 ]
 build = [
+    { name = "playwright", marker = "sys_platform == 'win32'" },
     { name = "pyinstaller" },
 ]
 dev = [
@@ -541,6 +542,9 @@ dev = [
     { name = "pytest-xdist" },
     { name = "ruff" },
 ]
+windows-join = [
+    { name = "playwright", marker = "sys_platform == 'win32'" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -548,6 +552,7 @@ requires-dist = [
     { name = "claude-agent-sdk", specifier = ">=0.2.139" },
     { name = "click", specifier = ">=8.1" },
     { name = "cryptography", specifier = ">=46" },
+    { name = "doggies", extras = ["windows-join"], marker = "extra == 'build'" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "jpholiday", specifier = ">=0.7" },
     { name = "jsonschema", specifier = ">=4.18" },
@@ -561,6 +566,7 @@ requires-dist = [
     { name = "openpyxl", specifier = ">=3.1" },
     { name = "pandas", specifier = ">=2.2" },
     { name = "pillow", specifier = ">=10.0" },
+    { name = "playwright", marker = "sys_platform == 'win32' and extra == 'windows-join'", specifier = ">=1.40" },
     { name = "playwright", marker = "extra == 'browser'", specifier = ">=1.40" },
     { name = "pyinstaller", marker = "extra == 'build'", specifier = ">=6.0" },
     { name = "pylint", marker = "extra == 'dev'", specifier = ">=3.0" },
@@ -582,7 +588,7 @@ requires-dist = [
     { name = "transcribe-cpp", marker = "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32') or sys_platform == 'darwin'", specifier = "==0.4.2" },
     { name = "websockets", marker = "extra == 'browser'", specifier = ">=12.0" },
 ]
-provides-extras = ["dev", "browser", "build"]
+provides-extras = ["dev", "browser", "windows-join", "build"]
 
 [[package]]
 name = "et-xmlfile"

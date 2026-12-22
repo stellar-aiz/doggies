@@ -87,11 +87,13 @@ browser = [
     "playwright>=1.40",
     "websockets>=12.0",
 ]
-# desktop app（./desktop/、epic #937 S3）向け単一実行物ビルド専用。browser を
-# 含めない環境でビルドすることで、資料作成系のコアだけの self-contained
-# バイナリを作る（#947）。
+# Windows の配布版は既存の Edge を使う。ビルド用ツールと区別して SBOM に含める。
+windows-join = [
+    "playwright>=1.40; sys_platform == 'win32'",
+]
 build = [
     "pyinstaller>=6.0",
+    "doggies[windows-join]",
 ]
 
 [tool.pytest.ini_options]

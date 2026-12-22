@@ -340,8 +340,8 @@ class TestItDoesNotOverstateWhatShips:
         assert any(c["scope"] == "excluded" for c in npm), "dev 依存が 1 件も excluded になっていない"
         assert any(c["scope"] == "required" for c in npm)
 
-    def test_shipped_python_excludes_every_extra(self, gen_sbom):
-        """**extras は 1 つも出荷集合に入らない**（``build`` を含む）。 # [LOGIC]
+    def test_shipped_python_includes_only_runtime_extras(self, gen_sbom):
+        """出荷する windows-join とその実行時依存だけを追加する。 # [LOGIC]
 
         ``uv sync --extra build`` は「どうビルドするか」であって「何が出荷されるか」では
         ない。``build`` の中身（``pyinstaller`` と依存）はビルドツールで成果物に同梱され
@@ -349,6 +349,11 @@ class TestItDoesNotOverstateWhatShips:
         """
         _, stats = gen_sbom._python_components()
         assert stats["shipped"] < stats["locked_total"]
+        shipped, _ = gen_sbom._shipped_python_packages()
+        names = {package["name"] for package in shipped.values()}
+        assert {"playwright", "pyee", "greenlet"} <= names
+        assert "pyinstaller" not in names
+        assert "windows-join" not in stats["excluded_extras"]
         for extra in ("browser", "build", "dev"):
             assert extra in stats["excluded_extras"], extra
 

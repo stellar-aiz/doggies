@@ -21,7 +21,7 @@ git ビルドを含む依存ツリー全部）を払わずに走れるように�
 
 | エコシステム | 出荷集合 | 根拠 |
 |---|---|---|
-| Python | root の ``dependencies`` の推移閉包（依存の extra は辿る） | root の extra（``build`` 等）はビルドツール |
+| Python | 通常依存と ``windows-join`` の推移閉包 | 配布版に載る実行時依存だけを数える |
 | npm（desktop） | ``dev`` でないもの | vite が ``dist/`` へ載せるのは prod のみ。dev は ``scope: excluded`` |
 | Cargo | 全部 | ``Cargo.lock`` は dev-dependencies を区別しないうえ、tauri の build がリンクする |
 
@@ -867,7 +867,7 @@ def _shipped_python_packages() -> tuple[dict[str, dict[str, Any]], dict[str, Any
         return {}, {"error": "uv.lock に editable な root package が無い"}
     root = roots[0]
 
-    # **extra は 1 つも入れない。** 初版は `build` を入れていたが、これは誤りだった ——
+    # 出荷する windows-join だけを辿る。初版は `build` を入れていたが、これは誤りだった ——
     # `uv sync --extra build` は「どうビルドするか」で、`build` の中身（pyinstaller と
     # その依存）は**ビルドツールであって成果物には同梱されない**。出荷集合に入れると
     # pyinstaller（GPLv2 + 例外条項）が「配布物に入っている」と嘘の申告になる。
@@ -882,7 +882,8 @@ def _shipped_python_packages() -> tuple[dict[str, dict[str, Any]], dict[str, Any
 
     markers: dict[tuple[str, str], set[str]] = {}
     visited: set[tuple[tuple[str, str], tuple[str, ...]]] = set()
-    queue = edges(root.get("dependencies", []))
+    optional = root.get("optional-dependencies", {})
+    queue = edges(root.get("dependencies", [])) + edges(optional.get("windows-join", []))
     while queue:
         name, extras, marker = queue.pop()
         # **同名の全エントリを辿る。** fork のどれが効くかは install 先の platform と
@@ -910,7 +911,7 @@ def _shipped_python_packages() -> tuple[dict[str, dict[str, Any]], dict[str, Any
         "locked_total": len(entries),
         "shipped": len(markers),
         "forked": forked,
-        "excluded_extras": sorted(root.get("optional-dependencies", {})),
+        "excluded_extras": sorted(optional.keys() - {"windows-join"}),
     }
     shipped = {
         f"{name}@{version}": {**entries[(name, version)], MARKERS_KEY: sorted(markers[(name, version)])}
