@@ -29,3 +29,11 @@
   議事録は作られるが中身は無い。`sources` の音源ごとに `max_peak` / `frames` / `incomplete` / `failed` がある。
   `frames` があり `failed=false` なら「無音で録れた」、`failed=true` か `frames=0` なら「録れなかった」で、別の原因。
   Windows では `shepherd/windows-audio.md` の「無音だった録音の切り分け」で、機器・アプリ・packet の記録から原因を読む。
+
+会議参加の診断では、ブラウザから届くエラーは例外種別で記録する。
+`other` は分類対象外。本文を求めず、`where`、切り替え理由、回復と欠落量を照合する。
+会議画面の種別は `teams_meet`、`teams_invite`（招待）、`teams_launcher`（転送）、`teams_v2`（中継）、
+`teams_direct`（直行）、`teams_other`、`google_meet`、`invalid`（解析不能）、
+`other`（その他）。共有前の確認は windows-audio.md を参照する。
+
+`hook` と `track_id` は照合用のダイジェスト。参加ボタンが無効なら画面の警告件数、説明件数、名前の入力有無を確認する。

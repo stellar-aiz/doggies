@@ -173,4 +173,4 @@ def test_listen_start_redacts_join_url_passcode(tmp_path, monkeypatch):
 
     records = [json.loads(line) for line in text.splitlines() if line.strip()]
     (start,) = [r for r in records if r["event"] == "listen_start"]
-    assert start["payload"]["join_url"] == "https://teams.microsoft.com/meet/123456789012345?p=<redacted>"
+    assert start["payload"]["join_url"] == "teams_meet"

@@ -31,39 +31,22 @@ from doggies.domain.shepherd import session as session_mod  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
-# redact_meeting_url: 会議 URL から passcode 相当のクエリ値を落とす純関数 (#2237)
-# ---------------------------------------------------------------------------
-
-
+# 会議の段階だけを残す。URL の本体・クエリ・認証情報は記録しない。
 class TestRedactMeetingUrl:
-    def test_teams_meet_url_redacts_p(self):
-        """Teams の招待 URL ``/meet/<code>?p=<passcode>`` は ``p=`` の値だけ落ちる。 # [LOGIC] AC-1"""
-        assert (
-            redact_meeting_url("https://teams.microsoft.com/meet/123?p=SECRET")
-            == "https://teams.microsoft.com/meet/123?p=<redacted>"
-        )
-
-    def test_teams_light_meetings_url_redacts_p_and_coords(self):
-        """直行 URL は ``p=`` と ``coords=``（base64 JSON。招待 URL と passcode を丸ごと持つ
-        #2230）の両方を落とす。``coords`` は decode / re-encode せず値ごと置換する。 # [LOGIC] AC-1"""
-        url = "https://teams.microsoft.com/light-meetings/launch?p=SECRET&coords=eyJwYXNzY29kZSI6IlNFQ1JFVCJ9"
-        assert (
-            redact_meeting_url(url)
-            == "https://teams.microsoft.com/light-meetings/launch?p=<redacted>&coords=<redacted>"
-        )
-
-    def test_pwd_query_is_redacted(self):
-        """``pwd=`` でパスコードを運ぶ URL（対応外の URL を断るときにも記録に載る）は値だけ落ちる。 # [LOGIC] AC-1"""
-        assert redact_meeting_url("https://example.com/j/123?pwd=SECRET") == "https://example.com/j/123?pwd=<redacted>"
-
-    def test_google_meet_url_is_unchanged(self):
-        """passcode 相当のクエリを持たない URL（Google Meet 等）は不変で返す。 # [LOGIC] AC-1"""
-        url = "https://meet.google.com/abc-defg-hij"
-        assert redact_meeting_url(url) == url
-
-    def test_none_stays_none(self):
-        """``None`` は ``None`` のまま返す（呼び元の分岐を増やさない）。 # [LOGIC] AC-1"""
-        assert redact_meeting_url(None) is None
+    @pytest.mark.parametrize(
+        ("url", "stage"),
+        [
+            ("https://teams.microsoft.com/meet/123?p=SECRET", "teams_meet"),
+            ("https://teams.microsoft.com/light-meetings/launch?coords=SECRET", "teams_direct"),
+            ("https://teams.live.com/l/meetup-join/SECRET", "teams_invite"),
+            ("https://user:SECRET@meet.google.com/private#key", "google_meet"),
+            ("https://other.invalid/?pwd=SECRET", "other"),
+            ("https://[broken", "invalid"),
+            (None, None),
+        ],
+    )
+    def test_only_stage_is_kept(self, url, stage):
+        assert redact_meeting_url(url) == stage
 
     def test_every_url_truncation_redacts_first(self):
         """会議 URL を切り詰めて表示する箇所は必ず redact を通す。 # [LOGIC] AC-5
@@ -83,16 +66,6 @@ class TestRedactMeetingUrl:
                 if truncation.search(line) and "redact_meeting_url" not in line:
                     offenders.append(f"{path.name}:{lineno}: {line.strip()}")
         assert not offenders, "URL の切り詰めは redact_meeting_url を通してから行う:\n" + "\n".join(offenders)
-
-    def test_other_query_params_are_preserved(self):
-        """``p`` / ``pwd`` / ``coords`` 以外のクエリはそのまま残る（診断に要る情報は落とさない）。
-
-        # [LOGIC] AC-1
-        """
-        url = "https://teams.microsoft.com/light-meetings/launch?p=SECRET&anon=true&lightExperience=true"
-        assert redact_meeting_url(url) == (
-            "https://teams.microsoft.com/light-meetings/launch?p=<redacted>&anon=true&lightExperience=true"
-        )
 
 
 # ---------------------------------------------------------------------------

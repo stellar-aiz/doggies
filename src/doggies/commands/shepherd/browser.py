@@ -23,6 +23,7 @@ import asyncio
 import time
 import base64
 import contextlib
+import hashlib
 import sys
 import json
 import logging
@@ -102,9 +103,9 @@ _TEAMS_JOIN_DISABLED_DETAIL_JS = """() => {
     const name = document.querySelector('[data-tid="prejoin-display-name-input"]');
     return {
         disabled: btn ? btn.disabled : null,
-        alerts,
-        describedby,
-        display_name_value: name ? name.value : null,
+        alert_count: alerts.length,
+        description_count: describedby.length,
+        name_present: !!(name && name.value),
     };
 }"""
 
@@ -730,20 +731,44 @@ def _silence_playwright_teardown_noise(loop: asyncio.AbstractEventLoop) -> None:
     loop.set_exception_handler(handler)
 
 
+class JoinDependencyUnavailable(AudioSourceUnavailable):
+    """参加準備を始める前に特定できる欠落。診断に探索先のパスは不要。"""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+def _edge_available() -> bool:
+    """Playwright の msedge チャネルが探索するユーザー別・端末共通の配置。"""
+    roots = [
+        Path(os.environ[key]) for key in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)") if os.environ.get(key)
+    ]
+    if drive := os.environ.get("HOMEDRIVE"):
+        roots.extend(Path(drive + "/") / folder for folder in ("Program Files", "Program Files (x86)"))
+    return any((root / "Microsoft/Edge/Application/msedge.exe").is_file() for root in roots)
+
+
 def require_playwright() -> Callable[[], Any]:
     """会議の準備を始める前とブラウザの起動時に同じ依存を解決する。"""
     try:
         from playwright.async_api import async_playwright
     except ImportError as exc:
-        raise AudioSourceUnavailable(
+        raise JoinDependencyUnavailable(
+            "playwright_unavailable",
             "会議 URL からの参加に必要な Playwright を読み込めません。"
-            "ご自身で会議に参加し、「この場の会議を聴く」を選んでください。"
+            "ご自身で会議に参加し、「この場の会議を聴く」を選んでください。",
         ) from exc
     if uses_system_edge():
         driver = Path(getattr(sys, "_MEIPASS", "")) / "playwright" / "driver"
         if not all(path.is_file() for path in (driver / "node.exe", driver / "package" / "cli.js")):
-            raise AudioSourceUnavailable(
-                "会議参加用のドライバーが見つかりません。「この場の会議を聴く」を選んでください。"
+            raise JoinDependencyUnavailable(
+                "driver_unavailable", "会議参加用のドライバーが見つかりません。「この場の会議を聴く」を選んでください。"
+            )
+        if not _edge_available():
+            raise JoinDependencyUnavailable(
+                "edge_unavailable",
+                "Microsoft Edge が見つかりません。管理者に確認するか、「この場の会議を聴く」を選んでください。",
             )
     return async_playwright
 
@@ -1132,7 +1157,15 @@ class TeamsSession:
             with contextlib.suppress(Exception):
                 detail = await page.evaluate(_TEAMS_JOIN_DISABLED_DETAIL_JS)
             raise await fail_join_button_disabled(
-                page, provider="teams", detail=json.dumps(detail, ensure_ascii=False)
+                page,
+                provider="teams",
+                detail=json.dumps(
+                    {
+                        k: detail.get(k)
+                        for k in ("disabled", "alert_count", "description_count", "name_present")
+                        if type(detail.get(k)) in (int, bool)
+                    }
+                ),
             ) from e
 
     async def _post_click(self, page, on_joined: Callable[[], None] | None) -> None:
@@ -1438,7 +1471,7 @@ class GoogleMeetSession:
         # 未整備なら匿名を試さず terminal に落とす。
         self._require_signed_in()
 
-        log.info("Google Meet: navigating to %s", self._url)
+        log.info("Google Meet: navigating to %s", redact_meeting_url(self._url))
         # goto 失敗は click 前 ＝ pre_click（冪等）。例外はそのまま送出され retry 対象。
         await page.goto(self._url, wait_until="domcontentloaded", timeout=30_000)
 
@@ -1711,8 +1744,38 @@ _WEBRTC_METHODS = frozenset({"mstp", "script_processor"})
 _WEBRTC_SWITCH_REASONS = frozenset({"two_live_tracks", "unsupported", "sample_rate", "reader_error"})
 
 
-def _clip(n: int) -> Callable[[Any], str]:
-    return lambda v: str(v)[:n]
+def _hook_error(value: object) -> str:
+    """ページから来るエラー本文は保存せず、ブラウザの例外種別だけを残す。"""
+    name = str(value).partition(":")[0]
+    return (
+        name
+        if name
+        in {
+            "Error",
+            "TypeError",
+            "NotAllowedError",
+            "InvalidStateError",
+            "AbortError",
+            "NotSupportedError",
+            "SecurityError",
+            "RangeError",
+        }
+        else "other"
+    )
+
+
+def _diagnostic_id(value: str) -> str | None:
+    """同じトラックを照合できるよう、識別子を短いダイジェストにする。"""
+    return hashlib.sha256(value.encode()).hexdigest()[:16] if isinstance(value, str) and value else None
+
+
+def _hook_time(value: str) -> str | None:
+    return (
+        value
+        if isinstance(value, str)
+        and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z", value)
+        else None
+    )
 
 
 def _enum(allowed: frozenset[str]) -> Callable[[Any], str]:
@@ -1721,21 +1784,24 @@ def _enum(allowed: frozenset[str]) -> Callable[[Any], str]:
 
 
 # 全報告に付く共通キー: どのフック（frame）の・いつ（JS 側の発生時刻）の出来事か。
-_WEBRTC_HOOK_COMMON: dict[str, Callable[[Any], object]] = {"hook": _clip(16), "at": _clip(40)}
+_WEBRTC_HOOK_COMMON: dict[str, Callable[[Any], object]] = {"hook": _diagnostic_id, "at": _hook_time}
 # 音声トラックの接続・切断。``tracks`` はそのフックで**いま接続中**の本数（接続後 / 切断後）。正常時の状態も残す。
 # ``method`` はそのとき音声を取り出している方式（``mstp`` / ``script_processor``、#2264）。
 _WEBRTC_TRACK_SCHEMA: dict[str, Callable[[Any], object]] = {
     "tracks": int,
-    "track_id": _clip(80),
+    "track_id": _diagnostic_id,
     "method": _enum(_WEBRTC_METHODS),
 }
 _WEBRTC_HOOK_EVENTS: dict[str, tuple[str, dict[str, Callable[[Any], object]]]] = {
     name: (level, {**_WEBRTC_HOOK_COMMON, **schema})
     for name, (level, schema) in {
-        "audio_chunk_dropped": ("warning", {"dropped": int, "dropped_seconds": float, "first_at": str, "last_at": str}),
+        "audio_chunk_dropped": (
+            "warning",
+            {"dropped": int, "dropped_seconds": float, "first_at": _hook_time, "last_at": _hook_time},
+        ),
         "audio_hook_error": (
             "warning",
-            {"where": _enum(_WEBRTC_HOOK_WHERE), "error": _clip(500)},
+            {"where": _enum(_WEBRTC_HOOK_WHERE), "error": _hook_error},
         ),
         "audio_hook_recovered": ("warning", {"attempts": int, "seconds": float}),
         "audio_track_attached": ("info", _WEBRTC_TRACK_SCHEMA),
@@ -1746,7 +1812,7 @@ _WEBRTC_HOOK_EVENTS: dict[str, tuple[str, dict[str, Callable[[Any], object]]]] =
                 "from": _enum(_WEBRTC_METHODS),
                 "to": _enum(_WEBRTC_METHODS),
                 "reason": _enum(_WEBRTC_SWITCH_REASONS),
-                "error": _clip(500),
+                "error": _hook_error,
                 "tracks": int,
             },
         ),
@@ -1759,7 +1825,7 @@ _WEBRTC_HOOK_EVENTS: dict[str, tuple[str, dict[str, Callable[[Any], object]]]] =
         "audio_rtp_stats": (
             "info",
             {
-                "track_id": _clip(80),
+                "track_id": _diagnostic_id,
                 "total_samples_received": int,
                 "concealed_samples": int,
                 "packets_lost": int,
@@ -1812,11 +1878,11 @@ class _WebRTCAudioSink:
         try:
             data = json.loads(payload)
         except ValueError:
-            log.warning("WebRTCBrowserCapture: unreadable hook event ignored: %r", payload[:200])
+            log.warning("WebRTCBrowserCapture: unreadable hook event ignored")
             return
         event = data.get("event") if isinstance(data, dict) else None
-        if event not in _WEBRTC_HOOK_EVENTS:
-            log.warning("WebRTCBrowserCapture: unknown hook event ignored: %r", event)
+        if not isinstance(event, str) or event not in _WEBRTC_HOOK_EVENTS:
+            log.warning("WebRTCBrowserCapture: unknown hook event ignored")
             return
         level, schema = _WEBRTC_HOOK_EVENTS[event]
         fields = {}
@@ -1859,14 +1925,8 @@ async def _flush_webrtc_audio(page) -> bool:
             continue
         complete = False
         fields = status if isinstance(status, dict) else {}
-        error = (
-            f"{type(exc).__name__}: {exc}"
-            if exc and str(exc)
-            else type(exc).__name__
-            if exc
-            else fields.get("last_error")
-        )
-        log.error("WebRTC audio %s: %s %s", reason, error, fields)
+        error = type(exc).__name__ if exc else _hook_error(fields["last_error"]) if fields.get("last_error") else None
+        log.error("WebRTC audio %s: %s", reason, error)
         _record_listen_event(
             "audio_recording_incomplete",
             level="error",
@@ -1874,7 +1934,11 @@ async def _flush_webrtc_audio(page) -> bool:
             reason=reason,
             error=error,
             **({"error_type": type(exc).__name__} if exc else {}),
-            **{k: fields.get(k) for k in ("unsent_seconds", "dropped_seconds") if k in fields},
+            **{
+                k: fields.get(k)
+                for k in ("unsent_seconds", "dropped_seconds")
+                if isinstance(fields.get(k), (int, float))
+            },
         )
     return complete
 
@@ -1901,7 +1965,7 @@ async def _webrtc_audio_status(frame) -> dict:
             timeout=_WEBRTC_STATUS_TIMEOUT_S,
         )
     except Exception as exc:  # noqa: BLE001 — 診断の回収失敗で退出を止めない
-        log.warning("WebRTC audio status unavailable: %s", exc)
+        log.warning("WebRTC audio status unavailable: %s", type(exc).__name__)
         return {}
     if not isinstance(status, dict):
         return {}

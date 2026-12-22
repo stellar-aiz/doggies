@@ -35,7 +35,12 @@ from doggies.commands.shepherd.adapters import (
     _FileTranscriptStore,
     build_audio_source,
 )
-from doggies.commands.shepherd.browser import meeting_joiner_class, require_playwright, unsupported_meeting_url_message
+from doggies.commands.shepherd.browser import (
+    JoinDependencyUnavailable,
+    meeting_joiner_class,
+    require_playwright,
+    unsupported_meeting_url_message,
+)
 from doggies.commands.shepherd.join_lifecycle import redact_meeting_url
 from doggies.commands.shepherd.stop_log import _LEAVE_GRACE, WorkerStopLog
 from doggies.commands.shepherd.broadcast import (
@@ -76,7 +81,6 @@ from doggies.commands.shepherd.post_meeting import (
     _write_minutes_failure_sidecar,
     _write_minutes_sidecar,
 )
-from doggies.domain.shepherd.ports import AudioSourceUnavailable
 from doggies.domain.shepherd.events import (
     ChatReply,
     ChatMessage,
@@ -160,8 +164,8 @@ def _preflight_join(
     else:
         try:
             require_playwright()
-        except AudioSourceUnavailable as exc:
-            reason, message = "playwright_unavailable", exc.message
+        except JoinDependencyUnavailable as exc:
+            reason, message = exc.reason, exc.message
         else:
             return
 
@@ -840,8 +844,7 @@ def _build_listen_ports(
     )
     if config.join_url:
         system_src = None
-        # TUI にも passcode を出さない（#2237 意思決定 7）。切り詰めの前に redact する。
-        tui.append_status(f"audio: browser bot → {redact_meeting_url(config.join_url)[:60]}...")
+        tui.append_status("会議用ブラウザで参加します")
         tui.set_audio_sources(("meeting",))
     else:
         system_src = None  # 2原音は ListenAudioSource が一緒に開始・確定する。
