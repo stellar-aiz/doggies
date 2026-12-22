@@ -746,10 +746,10 @@ async def _browser_context(*, headless: bool = True, avatar_png: Path | None = N
     edge = uses_system_edge()
     async with (
         _avatar_video(avatar_png) as avatar_video,
-        async_playwright() as pw,
         contextlib.AsyncExitStack() as opened,
     ):
         try:
+            pw = await opened.enter_async_context(async_playwright())
             browser = await pw.chromium.launch(
                 channel="msedge" if edge else None,
                 chromium_sandbox=edge,

@@ -336,9 +336,17 @@ coll = COLLECT(
 if platform.system() == "Windows":
     import subprocess
 
+    PLAYWRIGHT_NODE = "24.15.0"
     driver = Path(DISTPATH) / "doggies" / "_internal" / "playwright" / "driver"
     if (driver / "package" / ".local-browsers").exists():
         raise SystemExit("Windows 配布物にブラウザ本体が含まれています")
+    node_version = subprocess.check_output([driver / "node.exe", "--version"], text=True, timeout=30).strip()
+    if node_version != "v" + PLAYWRIGHT_NODE or not (driver / "LICENSE").is_file():
+        raise SystemExit(f"会議参加用 Node.js の版またはライセンスを確認してください: {node_version}")
     subprocess.run([driver / "node.exe", driver / "package" / "cli.js", "--version"], check=True, timeout=30)
-    size = sum(f.stat().st_size for f in driver.rglob("*") if f.is_file())
-    print(f"Windows の会議参加用ドライバーの展開サイズ: {size} bytes")
+    size = sum(
+        f.stat().st_size for root in driver.parent.parent.iterdir()
+        if root.name.split("-")[0] in {"playwright", "pyee", "greenlet"}
+        for f in root.rglob("*") if f.is_file()
+    )
+    print(f"Windows の会議参加用追加ファイルの展開サイズ（実行ファイル内の Python コードを除く）: {size} bytes")

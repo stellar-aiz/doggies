@@ -1075,6 +1075,7 @@ async def test_join_browser_channel(monkeypatch, platform, frozen, edge):
     monkeypatch.setattr(api, "async_playwright", lambda: _FakePlaywright(launch))
     async with browser._browser_context():
         pass
+    assert launch.await_args is not None
     kwargs = launch.await_args.kwargs
     assert kwargs["channel"] == ("msedge" if edge else None)
     assert kwargs["chromium_sandbox"] is edge
@@ -1104,3 +1105,17 @@ async def test_join_edge_launch_and_page_failure(monkeypatch):
             pytest.fail()
     context.close.assert_awaited_once()
     launch.return_value.close.assert_awaited_once()
+
+
+async def test_edge_driver_blocked(monkeypatch):
+    import playwright.async_api as api
+    from doggies.commands.shepherd import browser
+    from doggies.domain.shepherd.ports import AudioSourceUnavailable
+
+    monkeypatch.setattr(browser, "uses_system_edge", lambda: True)
+    driver = MagicMock()
+    driver.__aenter__.side_effect = PermissionError()
+    monkeypatch.setattr(api, "async_playwright", lambda: driver)
+    with pytest.raises(AudioSourceUnavailable, match="この場の会議を聴く"):
+        async with browser._browser_context():
+            pytest.fail()
