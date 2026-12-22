@@ -171,6 +171,14 @@ class _SharedReads:
         return True
 
 
+def _execute_all(db: sql.Connection, statements: list[str]) -> None:
+    for statement in statements:
+        if not isinstance(statement, str) or not statement.strip():
+            raise Refused("invalid_input")
+        if db.execute(statement).description:
+            raise Refused("unexpected_result")
+
+
 @dataclass(frozen=True)
 class Design:
     """承認する構造と、再投入する範囲。通常の手動 SQL からは指定できない。"""
@@ -191,9 +199,7 @@ class Design:
         else:
             self._create(db, names, before)
         with _restricted(db, set(), allowed=names, phase="fill"):
-            for statement in statements:
-                if db.execute(statement).description:
-                    raise Refused("unexpected_result")
+            _execute_all(db, statements)
         with _restricted(db, allowed=names):
             for check in self.checks:
                 if db.execute(check).fetchmany(2) != [(1,)]:
@@ -216,9 +222,7 @@ class Design:
         if names & before.keys():
             raise Refused("name_conflict")
         with _restricted(db, set(), allowed=names, phase="create"):
-            for statement in self.ddl:
-                if db.execute(statement).description:
-                    raise Refused("unexpected_result")
+            _execute_all(db, self.ddl)
         if _objects(db).keys() - before.keys() != names:
             raise Refused("catalog_mismatch")
 
@@ -450,11 +454,7 @@ def _update(
     else:
         state = tracking_state
         with _restricted(db, changed):
-            for statement in statements:
-                if not isinstance(statement, str) or not statement.strip():
-                    raise Refused("invalid_input")
-                if db.execute(statement).description:
-                    raise Refused("unexpected_result")
+            _execute_all(db, statements)
     after = _objects(db)
     _check_references(db, after)
     needed = {name for name in after if name in changed or before.get(name) != after[name]}

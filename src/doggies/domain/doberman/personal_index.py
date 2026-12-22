@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, asdict
+import re
+from dataclasses import asdict, dataclass
+
 from jsonschema import Draft202012Validator
+
 from doggies.domain.common.index_evidence import Invalid
 
 _MARK = "<!-- doggies:index:3 -->"
@@ -82,11 +85,27 @@ class Plan:
             f"```json\n{raw}\n```\n" + notes
         ).encode()
 
+    @staticmethod
+    def format_of(guide: bytes | None) -> str:
+        if guide and guide.startswith(_MARK.encode()):
+            return "current"
+        if guide and _LEGACY.encode() in guide:
+            return "legacy"
+        return "other"
+
+    @staticmethod
+    def checks(notes: str) -> tuple[str, ...]:
+        lines = notes.replace("\r\n", "\n")
+        checks = tuple(re.findall(r"^```sql\n(.*?)^```[ \t]*$", lines, re.M | re.S))
+        if len(checks) != lines.count("```sql"):
+            raise Invalid("invalid_guide")
+        return checks
+
     @classmethod
     def restore(cls, guide: bytes) -> Plan:
         content = guide.decode()
-        if not content.startswith(_MARK):
-            raise Invalid("legacy_guide" if _LEGACY in content else "invalid_guide")
+        if cls.format_of(guide) != "current":
+            raise Invalid("legacy_guide" if cls.format_of(guide) == "legacy" else "invalid_guide")
         try:
             data = json.loads(content.split("```json\n", 1)[1].split("\n```\n", 1)[0])
             data["scope"] = tuple(data["scope"])
@@ -97,6 +116,21 @@ class Plan:
                 or not all(isinstance(p, str) for p in plan.scope)
             ):
                 raise Invalid("invalid_guide")
+            if not all(isinstance(e, dict) for e in plan.catalog.values()):
+                raise Invalid("invalid_guide")
+            cls.parse(
+                plan.purpose,
+                plan.digests,
+                plan.scope,
+                dict(
+                    ddl=plan.ddl,
+                    rule=plan.rule,
+                    example="",
+                    inserts=[],
+                    conflict="",
+                    catalog=[dict(e, name=n) for n, e in plan.catalog.items()],
+                ),
+            )
             if not content.startswith(plan.guide("").decode()):
                 raise Invalid("invalid_guide")
             return plan

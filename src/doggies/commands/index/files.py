@@ -280,7 +280,7 @@ def recover_guide(project: Path, owner: str, image: bytes, approved: str) -> byt
 def _publish(
     directory: Path, fd: int, before: bytes | None, guide: bytes | None, publication: Publication | None, image: bytes
 ) -> None:
-    # 自動更新では DB が確定するまで旧手順を残す。手動提案では従来どおり新手順から再構築できる。
+    # 既存の手順は手動更新でも DB 置換失敗時に戻す。初回だけは残した新手順から復元できる。
     automatic = publication is not None and publication.expected_image is not None
     if not publication or publication.guide == guide:
         pinned_files.replace_file(directory, fd, DB_NAME, image, check=_component)
@@ -295,13 +295,13 @@ def _publish(
         pinned_files.replace_file(directory, fd, DB_NAME, image, check=_component)
     except Exception:
         if (
-            automatic
-            and guide is not None
+            guide is not None
             and _snapshot(directory, fd) == before
             and _read(directory, fd, GUIDE, database.MAX_BYTES) == publication.guide
         ):
             pinned_files.replace_file(directory, fd, GUIDE, guide)
-            pinned_files.unlink(directory, fd, _RECOVERY)
+            if automatic:
+                pinned_files.unlink(directory, fd, _RECOVERY)
         raise
     if automatic and guide is not None:
         # すでに公開済み。掃除の失敗で公開失敗とはしない。

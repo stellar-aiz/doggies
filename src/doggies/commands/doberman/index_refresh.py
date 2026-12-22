@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from hashlib import sha256
 from pathlib import Path
 
@@ -75,15 +74,12 @@ def publish(
     request = dict(expected=version, sql=inserts, catalog=plan.catalog)
     if len(database.encode(request).encode()) > database.MAX_BYTES:
         raise Invalid("input_limit")
-    checks = tuple(re.findall(r"^```sql\n(.*?)^```[ \t]*$", notes, re.M | re.S))
-    if len(checks) != notes.count("```sql"):
-        raise Invalid("invalid_guide")
     publication = files.Publication(
         guide,
         plan.guide(notes),
         plan.digests,
         plan.scope,
-        design=database.Design(plan.ddl, replace, checks),
+        design=database.Design(plan.ddl, replace, plan.checks(notes)),
         **verification,
     )
     return files.apply(project, owner, request, publication=publication)
@@ -147,7 +143,7 @@ def refresh(project: Path, backend: str, log: RunLog) -> str:
     owner = files.owner_name()
     image = files.published(project, owner)
     guide = files.read_guide(project, owner)
-    if guide and guide.startswith(b"<!-- doggies:index:2 -->"):
+    if Plan.format_of(guide) == "legacy":
         raise Invalid("legacy_guide")
     if image is None:
         return "manual"

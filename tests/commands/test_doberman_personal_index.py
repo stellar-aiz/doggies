@@ -230,11 +230,11 @@ def test_handwritten_guide_and_failed_database_replacement(project, monkeypatch)
             raise PermissionError()
         replace(directory, fd, name, data, **kwargs)
 
-    write_book(NEW, 170)
+    revised = ["新用途", *ARGS[1:]]
     with monkeypatch.context() as patch:
         patch.setattr(files.pinned_files, "replace_file", fail)
-        assert "index_failed" in invoke(*ARGS, answers="y\ny\ny\n", ok=False)
-    assert DB.read_bytes() == old
+        assert "index_failed" in invoke(*revised, answers="y\ny\ny\n", ok=False)
+    assert DB.read_bytes() == old and GUIDE.read_bytes() == edited
     assert "未反映" in invoke()
     invoke("--rebuild")
     assert "未反映" not in invoke()
@@ -307,7 +307,7 @@ def test_relations(project, monkeypatch, fields):
 
 def test_legacy(project):
     FOLDER.mkdir(parents=True)
-    old = b"<!-- doggies:index:2 -->\n# manual"
+    old = b"# title\n\n<!-- doggies:index:2 -->\n# manual"
     GUIDE.write_bytes(old)
     assert "legacy_guide" in invoke("--rebuild", ok=False)
     files.apply(

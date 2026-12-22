@@ -53,11 +53,11 @@ def _catalog(image: bytes | None, owner: str, guide: bytes | None) -> tuple[str,
 
 
 def _instructions(guide: bytes | None, rebuild: bool) -> tuple[Plan | None, str]:
-    if guide and guide.startswith(b"<!-- doggies:index:3 -->"):
+    if guide and (rebuild or Plan.format_of(guide) == "current"):
         plan = Plan.restore(guide)
         return plan, plan.notes(guide)
     if rebuild:
-        raise Invalid("legacy_guide" if guide and b"doggies:index:2" in guide else "invalid_guide")
+        raise Invalid("invalid_guide")
     if guide:
         click.echo("既存の手順を末尾に保存します。既存表は残し、新しい名前を使用します。")
     return None, guide.decode() if guide else ""
