@@ -4,7 +4,9 @@ desktop の画面が読み込み直されると（WebKit の画面プロセス�
 
 - **録音中の判定**: セッションに `listen.recording`（録音中だけ host の `_listen` が置き、会議後処理の前と終了時に消す）があり、かつそのセッションのロック（`shepherd/session-lock.md`）を生きた処理が持っていること。目印だけ（異常終了の残骸）、ロックだけ（会議後処理・作り直し・取り込み）は録音中に数えない。ロックを確かめられなかったセッションは録音中にせず、`shepherd active` の stderr（desktop 経由なら applog）に `録音中を確かめられません（理由名）` を残す。
 - **desktop の applog**（`doggies doctor env` の host 診断 `desktop_lifecycle`）:
+  - `child_spawn` / `child_close` の `operation=shepherd_active`: 問い合わせの子。起動・画面の再生成ごとに 1 組、止めた後は録音が消えるまで約 3 秒ごとに 1 組。`code` が 0 以外なら問い合わせが失敗した。
   - `listen_session` の `operation=shepherd_rediscover`: 見つけ直した録音（`session`）。1 録音につき起動ごとに 1 行。
+  - `listen_session` の `operation=shepherd_rediscover_none`: 問い合わせは成功し、録音中の会議は無かった。登録済みの案件が 0 件のときは問い合わせ自体をせず、この行も出ない。
   - `listen_session` の `operation=shepherd_rediscover_failed`: 問い合わせ自体が失敗した。理由は同じ時刻の `shepherd active` の `child_close`（終了コード）と stderr。
   - `listen_stop` の `operation=shepherd_rediscover`: 見つけ直した録音で「終了」を押した。送れたかは同じ `session` の `shepherd stop` の `child_close`（`code=0` なら停止の目印を書けた）。送れなければ画面は録音の表示を残し、理由を出して押し直させる。
   - `listen_session` の `operation=shepherd_rediscover_ended`: 停止要求の後、`shepherd active` から録音が消えた（録音の終了を確かめた）。画面から録音の表示を下ろす。議事録はこの後も同じ listen プロセスが作るので、結果はその `session_ts` の listen run（`post_meeting_*`・`minutes_written`）を読む。

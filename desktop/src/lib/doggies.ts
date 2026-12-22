@@ -894,7 +894,7 @@ export type PostMeetingTranscriptionProgress = {
 export async function spawnDoggies(options: SpawnDoggiesOptions): Promise<DoggiesHandle> {
   const { repoRoot, args, onEvent, onUnparseableLine, onClose, onError } = options
   const invocation = describeInvocation(args)
-  const observed = args[0] === 'shepherd' && ['listen', 'join', 'stop', 'regenerate-minutes'].includes(args[1])
+  const observed = args[0] === 'shepherd' && ['listen', 'join', 'stop', 'active', 'regenerate-minutes'].includes(args[1])
   const childId = options.diagnosticId ?? crypto.randomUUID()
   let childPid: number | undefined = undefined
   const commandArgs = import.meta.env.DEV ? ['run', '--project', options.cwd ? await absoluteRepoRoot(repoRoot) : repoRoot, 'doggies', ...args] : args

@@ -328,6 +328,8 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
     if (projects.length === 0) return
     listActiveRecordings({ repoRoot: REPO_ROOT, projectDirs: projects.map((p) => p.path) })
       .then((found) => {
+        // 見つからなかったことも残す（問い合わせ自体は child_spawn / child_close の operation=shepherd_active）。
+        if (found.length === 0) recordAppDiagnostic({ event: "listen_session", operation: "shepherd_rediscover_none" })
         for (const rec of found) adopt(rec, projects.find((p) => p.path === rec.projectDir)?.name ?? rec.projectDir)
       })
       .catch(() => recordAppDiagnostic({ event: "listen_session", operation: "shepherd_rediscover_failed" }))

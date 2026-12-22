@@ -317,6 +317,12 @@ pub fn renderer_fields(raw: Value) -> Option<Value> {
                         | "shepherd_regenerate_minutes"
                         | "shepherd_ingest"
                         | "shepherd_post_meeting_extras"
+                        // 続いている録音の見つけ直し（Issue #306）。問い合わせ・発見・不在・失敗・終了の確認。
+                        | "shepherd_active"
+                        | "shepherd_rediscover"
+                        | "shepherd_rediscover_none"
+                        | "shepherd_rediscover_failed"
+                        | "shepherd_rediscover_ended"
                         | "doberman_groom"
                 )
             }),
@@ -494,6 +500,10 @@ mod tests {
         assert_eq!(
             renderer_fields(json!({"event":"shepherd_backend", "operation":"shepherd_ingest", "llm_backend":"codex", "secrets_requested":false, "project":"/client", "secret":"token"})).unwrap(),
             json!({"event":"shepherd_backend", "operation":"shepherd_ingest", "llm_backend":"codex", "secrets_requested":false})
+        );
+        assert_eq!(
+            renderer_fields(json!({"event":"listen_session", "operation":"shepherd_rediscover", "session":"20261217-140004", "project":"/client"})).unwrap(),
+            json!({"event":"listen_session", "operation":"shepherd_rediscover", "session":"20261217-140004"})
         );
         assert_eq!(
             renderer_fields(json!({"event":"child_error", "operation":"doberman_groom", "failure_stage":"spawn", "selected_count":1062, "argv_chars":40000, "os_error":206, "ids":["selected"]})).unwrap(),
