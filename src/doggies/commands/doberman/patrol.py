@@ -106,7 +106,7 @@ def _missing_minutes_index(project: Path, log: RunLog) -> dict:
 
 #: 工程の名前（``run_patrol`` の ``verb``）→ 行う段（#3399）。``patrol`` は両方を決まった順に、``tag``・``bury`` は
 #: 片方だけを行う。
-#: ``index`` はどちらも行わず、目次の段だけを行う（``patrol --index``、Issue #334）。
+#: ``index`` はどちらも行わず、点検だけを行う（``patrol --index``、Issue #334）。
 STEPS: dict[str, frozenset[str]] = {
     "patrol": frozenset({"bury", "tag"}),
     "tag": frozenset({"tag"}),
