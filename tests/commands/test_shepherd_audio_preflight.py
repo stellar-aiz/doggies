@@ -18,6 +18,7 @@ def _run(tmp_path, monkeypatch, *, sounddevice: bool, join_url: str | None = Non
     async def noop(*_args, **_kwargs):
         return None
 
+    monkeypatch.setattr(listen, "require_playwright", lambda: object)
     monkeypatch.setattr(listen, "_listen", noop)
     monkeypatch.setattr(listen, "sounddevice_available", lambda: sounddevice)
 
@@ -124,6 +125,7 @@ def test_stale_live_setting_is_ignored_and_recorded_once(tmp_path, monkeypatch, 
         seen.update(kwargs)
         return None
 
+    monkeypatch.setattr(listen, "require_playwright", lambda: object)
     monkeypatch.setattr(listen, "_listen", capture)
     monkeypatch.setattr(listen, "sounddevice_available", lambda: True)
     listen.run_listen(str(project), join_url=join_url)
@@ -158,6 +160,7 @@ def test_listen_start_redacts_join_url_passcode(tmp_path, monkeypatch):
     async def noop(*_args, **_kwargs):
         return None
 
+    monkeypatch.setattr(listen, "require_playwright", lambda: object)
     monkeypatch.setattr(listen, "_listen", noop)
     monkeypatch.setattr(listen, "sounddevice_available", lambda: True)
 
