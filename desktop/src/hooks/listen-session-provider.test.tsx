@@ -364,3 +364,21 @@ describe("同じプロジェクトで後処理中に次の聴取を始める（#
     expect(Object.keys(result.current.sessions)).toHaveLength(2)
   })
 })
+
+it("入室後は最初の音声が届くまで未受信。無音と信号ありは別々に示す", () => {
+  const { result } = renderHook(() => useListenSession(), { wrapper })
+  act(() => result.current.start(startOptions))
+  const event = (kind: string, payload: object) => captured.options!.onEvent({
+    event: kind, payload, ts: 'now', level: 'info', stage: null,
+  } as DoggiesEnvelope)
+  const session = () => result.current.sessions["listen-1"]
+  act(() => event("join_progress", { phase: "joined", message: "音声は未受信です" }))
+  act(() => event("info", { message: "準備完了" }))
+  expect(session().joinProgress).toBe("音声は未受信です")
+  expect(session().audioInputs?.meeting).toBe("waiting")
+  for (const state of ["silent", "active"]) {
+    act(() => event("audio_input_status", { source: "meeting", state }))
+    expect(session().joinProgress).toBeUndefined()
+    expect(session().audioInputs?.meeting).toBe(state)
+  }
+})

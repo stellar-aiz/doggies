@@ -247,7 +247,10 @@ def build_audio_source(
     if not join_url:
         return ListenAudioSource(record_path.parent, events=events), None
     capture = WebRTCBrowserCapture(
-        join_url, headless=headless, display_name=host_display_name(join_url, stage="listen")
+        join_url,
+        headless=headless,
+        display_name=host_display_name(join_url, stage="listen"),
+        on_progress=events.put_nowait if events is not None else None,
     )
     return AudioPipeline(capture, record_path), capture.post_chat
 

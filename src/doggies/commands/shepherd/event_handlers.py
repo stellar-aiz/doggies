@@ -65,7 +65,8 @@ if TYPE_CHECKING:
 #     語彙の削除だが、消費者の desktop を同じ変更で直したので、バージョンは据え置く。
 # v9: #345 で audio_inputs_silent（silent_for_s、level=warning）を追加（additive）。マイクにも PC 音声にも
 #     音が続けて無いときの案内。
-PROTOCOL_VERSION = 9
+# v10: 会議への参加段階を join_progress で示す（#439）。
+PROTOCOL_VERSION = 10
 
 
 def envelope(event: str, payload: dict, *, level: str = "info") -> dict:
@@ -239,6 +240,7 @@ _WIRE_HANDLERS: dict[type, Callable[..., dict | None]] = {
     ev.IdleExitWarning: lambda e: _warning(f"無音が続いています。あと {int(e.remaining_s)}s で自動退出します"),
     ev.AutoExitIdle: lambda e: _warning(f"会議に音声が {int(e.idle_s)}s 来ないため自動退出します"),
     ev.AutoExitMaxDuration: lambda e: _warning(f"会議時間が上限に達したため自動退出します ({int(e.elapsed_s)}s)"),
+    ev.JoinProgress: lambda e: envelope("join_progress", {"phase": e.phase, "message": e.message}),
     ev.BotJoining: lambda e: _info(_bot_joining_line(e)),
     ev.BotJoined: lambda e: envelope("bot_joined", {"provider": e.provider}),
     ev.BotJoinFailed: lambda e: _error(f"bot: join failed — {e.error}"),
@@ -323,6 +325,7 @@ _HANDLERS: dict = {
     ev.PostMeetingCompleted: _on_post_meeting_completed,
     ev.PostMeetingFailed: lambda e, tui: tui.set_error(f"post-meeting: {e.error}"),
     ev.PostMeetingCancelled: lambda _e, tui: tui.append_status("post-meeting: cancelled by user", style="yellow"),
+    ev.JoinProgress: lambda e, tui: tui.append_status(e.message),
     ev.BotJoining: lambda e, tui: tui.append_status(_bot_joining_line(e)),
     ev.BotJoined: lambda e, tui: tui.append_status(f"bot: joined ({e.provider})", style="green"),
     ev.BotJoinFailed: lambda e, tui: tui.append_status(f"bot: join failed — {e.error}", style="red"),

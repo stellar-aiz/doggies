@@ -108,14 +108,14 @@ _REMOTE_PREFIX = "[remote] "
 #   参加確定後は無音でセッションを殺さない（idle 自動退出が別途畳む）。
 _AUDIO_READY_TIMEOUT_S = 60.0
 # join モードの session 層 timeout は一次的な参加確定機構**ではない**（#689 A4）。
-# joiner（``join_lifecycle``）は自前の内部予算 ``JOINER_JOIN_BUDGET_S = 90s`` 内で
+# joiner（``join_lifecycle``）は自前の内部予算 ``JOINER_JOIN_BUDGET_S = 400s`` 内で
 # marker race を回し、確定すれば ready を立てる。正常だが遅い join はこの内部予算内で
 # ready を立てるため、本 net には到達しない。本 net は「joiner が予算を超えても応答しない」
 # 完全ハング時にだけ発火する**安全網**で、joiner 内部予算より十分に上に置く。
 # 不変則: ``_JOIN_CONFIRM_TIMEOUT_S > join_lifecycle.JOINER_JOIN_BUDGET_S``。
 # domain は commands を import できないため runtime assert は置かず、両定数を import する
 # テスト側で固定する（#689 A4 の回帰 fake）。
-_JOIN_CONFIRM_TIMEOUT_S = 120.0
+_JOIN_CONFIRM_TIMEOUT_S = 480.0
 _JOIN_MAX_ATTEMPTS = 2  # 初回 + 1 回リトライ（参加確定が取れない transient 失敗のみ）
 
 # join モードの idle 自動退出 (#651)。参加確定後、音声チャンクが一切来ない
@@ -785,7 +785,7 @@ _TERMINAL_JOIN_FAILURES: frozenset[JoinFailureReason] = frozenset(
 
 _JOIN_FAILURE_MESSAGES: dict[JoinFailureReason, str] = {
     "lobby_waiting": "ホストの参加許可（Admit）が得られませんでした",
-    "declined": "ホストに参加を拒否されました",
+    "declined": "ホストに参加を拒否されました。主催者に参加方法を確認してください",
     "removed": "会議から退出させられました",
     "ended": "会議が終了している、またはまだ開始されていません",
     "anti_bot": "会議システムにブラウザ参加を拒否されました（anti-bot）",
@@ -845,6 +845,7 @@ async def _start_audio_capture(
     transcript_queue: asyncio.Queue[str],
     events: asyncio.Queue[ShepherdEvent],
     on_audio: "Callable[[float], None] | None" = None,
+    stop: asyncio.Event | None = None,
 ) -> "tuple[asyncio.Task | None, str | None]":
     """音声ソースを起動し、**生存とみなせる状態**になるまで待つ。
 
@@ -875,7 +876,19 @@ async def _start_audio_capture(
             _stream_audio(runtime, _ONSITE_PREFIX, transcript_queue, mic_ready, on_audio)
         )
         ready_waiter: asyncio.Task = asyncio.create_task(mic_ready.wait())
-        done, _ = await asyncio.wait({ready_waiter, mic_task}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        stopping = asyncio.create_task(stop.wait()) if is_join and stop is not None else None
+        waiters = {ready_waiter, mic_task}
+        if stopping:
+            waiters.add(stopping)
+        try:
+            done, _ = await asyncio.wait(waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            await _cancel(stopping)
+            await _cancel(ready_waiter)
+        if stopping in done:
+            await _cancel(mic_task)
+            _record_runlog("join_cancelled", stage="listen", attempt=attempt)
+            return None, None
 
         if ready_waiter in done:
             # 参加確定（join）/ モデルロード完了（listen）。mic_task はそのまま生かす。
@@ -884,10 +897,6 @@ async def _start_audio_capture(
 
         # ready に至らなかった: mic_task が失敗で終了したか、timeout した。
         timed_out = mic_task not in done
-        ready_waiter.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await ready_waiter
-
         # 音源依存の欠落（STT バイナリ / モデル未取得）は terminal (#799, #898)。adapter が
         # 組み立てた実行可能メッセージ（原因＋取得導線）をそのまま提示して即終了する（retry しても
         # 解消しない）。domain は message を不透明に運ぶだけで、whisper 固有の導線文字列は知らない。
@@ -1156,9 +1165,12 @@ async def run_listen_session(
         runtime,
         transcript_queue,
         events,
+        stop=stop,
         on_audio=_audio_activity_callback(runtime.is_join, audio_activity, events),
     )
     if mic_task is None:
+        if stop.is_set() and audio_failure is None:
+            return None
         # 音源が terminal に準備不能（#925/#929/#1267）。真因を summary.status="failed" へ運ぶ（or は防御的既定）。
         return audio_failure or "音声ソースの準備に失敗しました"
 

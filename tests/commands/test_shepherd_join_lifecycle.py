@@ -635,3 +635,74 @@ def test_every_join_failure_reason_has_join_message():
     for reason in get_args(JoinFailureReason):
         assert reason in session_mod._JOIN_FAILURE_MESSAGES, reason
     assert "参加ボタン" in session_mod._JOIN_FAILURE_MESSAGES["join_button_disabled"]
+
+
+async def test_lobby_decline_is_terminal_and_visible(tmp_path, monkeypatch):
+    from doggies.commands.shepherd import join_lifecycle as lifecycle
+    from doggies.commands.shepherd.browser import WebRTCBrowserCapture
+    import io
+    import json
+    from doggies.commands.shepherd.event_handlers import emit_wire_event
+    from doggies.domain.shepherd.ports import JoinFailed
+    from doggies.services.runlog import RunLog
+
+    events = []
+    capture = WebRTCBrowserCapture("https://teams.microsoft.com/meet/1", on_progress=events.append)
+    race = AsyncMock(side_effect=["lobby_waiting", "declined"])
+    monkeypatch.setattr(lifecycle, "_race_markers", race)
+    monkeypatch.setattr(lifecycle, "save_dom_evidence", AsyncMock(return_value=""))
+    with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test") as runlog:
+        with pytest.raises(JoinFailed) as caught:
+            await confirm_join(
+                None,
+                provider="teams",
+                joined_markers={"joined": "button"},
+                lobby_markers={"lobby_waiting": "wait"},
+                terminal_markers={"declined": "denied"},
+                on_progress=capture._progress,
+                on_joined=lambda: pytest.fail(),
+            )
+        log = runlog.events_path.read_text()
+    assert caught.value.reason == "declined"
+    assert "declined" in race.await_args_list[1].args[1]
+    assert events[0].phase == "lobby"
+    out = io.StringIO()
+    emit_wire_event(events[0], out)
+    assert "主催者" in json.loads(out.getvalue())["payload"]["message"]
+    assert "join_progress" in log and "declined" in log
+
+
+async def test_real_lobby_and_decline_markers(tmp_path):
+    from playwright.async_api import async_playwright, Error
+    from doggies.commands.shepherd import join_lifecycle as lifecycle
+    from doggies.domain.shepherd.ports import JoinFailed
+    from doggies.services.runlog import RunLog
+
+    async with async_playwright() as pw:
+        try:
+            browser = await pw.chromium.launch()
+        except Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("ローカル検証用の Chromium が未導入")
+            raise
+        page = await browser.new_page()
+        await page.set_content("<p>ロビーにいます</p>")
+        waiting = asyncio.Event()
+        with RunLog(cwd=tmp_path, dog="shepherd", run_kind="test"):
+            task = asyncio.create_task(
+                confirm_join(
+                    page,
+                    provider="teams",
+                    joined_markers=lifecycle._TEAMS_JOINED_MARKERS,
+                    lobby_markers=lifecycle._TEAMS_LOBBY_MARKERS,
+                    terminal_markers=lifecycle._TEAMS_TERMINAL_MARKERS,
+                    on_joined=None,
+                    on_progress=lambda _: waiting.set(),
+                )
+            )
+            await asyncio.wait_for(waiting.wait(), 3)
+            await page.set_content("<p>Your request to join was denied.</p>")
+            with pytest.raises(JoinFailed) as caught:
+                await asyncio.wait_for(task, 3)
+            assert caught.value.reason == "declined"
+        await browser.close()
