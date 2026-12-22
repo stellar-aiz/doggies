@@ -38,6 +38,10 @@ import { useAgentRuns, type AgentRun } from "@/hooks/useAgentRuns"
 // Issue #197 で状態の印を行頭から行末の 1 か所に寄せた。行末は稼働中なら点滅する点、終了なら「×」で、
 // 右端を縦に見るだけで作業中の行と片付けられる行を見分けられる。行頭の点と行末の「×」の 2 か所に
 // 分かれていると、点が動くのを待つか反対側を見ないと状態が読めなかった。
+//
+// Issue #456 で配下の行に右ペインのツリーと同じ縦線を引き、見出しの下のどこまでが同じグループかを
+// 線でたどれるようにした。あわせて稼働中の主表示を青にし、作業名を読む位置でも稼働中が分かる。
+// 終了すると既定の文字色に戻る。行末の印と読み上げは従来どおり残す。
 
 /** 時刻を "HH:MM" で。経過秒のライブ更新はしない（タイマーを持たない）。 */
 const clock = (at: number) => (at > 0 ? new Date(at).toTimeString().slice(0, 5) : null)
@@ -127,7 +131,7 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
           {finished ? uiT("{{value0}} 終了", { value0: dogName(run) }) : uiT("{{value0}} 稼働中", { value0: dogName(run) })}
         </span>
         <span className="min-w-0 flex-1 text-[11px] leading-4">
-          <span className="block truncate">{primary}</span>
+          <span className={cn("block truncate", !finished && "text-sky-700 dark:text-sky-300")}>{primary}</span>
           {secondary && <span className="block truncate text-muted-foreground">{secondary}</span>}
         </span>
       </SidebarMenuButton>
@@ -191,9 +195,9 @@ export function AgentRail({ onSelect }: { onSelect: (run: AgentRun) => void }) {
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 </SidebarMenu>
-                {/* 配下の行は一段字下げして所属を見せる（#171、上のコメント）。 */}
+                {/* 配下の行は右ペインのツリーと同じ縦線で所属を見せる（#171 → #456）。ml + 線 + pl の合計を旧 pl-3 の 12px に揃え、ペイン最小幅で読める文字数を減らさない。 */}
                 {open && (
-                  <SidebarMenu className="pl-3">
+                  <SidebarMenu className="ml-[6px] border-l border-muted-foreground/40 pl-[5px]">
                     {group.runs.map((run) => <RunRow key={run.id} run={run} onSelect={onSelect} onDismiss={dismiss} />)}
                   </SidebarMenu>
                 )}

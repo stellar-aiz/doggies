@@ -174,6 +174,21 @@ describe("AgentRail 終了行（#1400）", () => {
     expect(screen.queryByText("完了")).toBeNull()
   })
 
+  it("稼働中の主表示だけを青にし、終了すると既定の色に戻る（Issue #456）", () => {
+    runsMock.current = [run({ detail: "稼働中の作業" }), finishedRun({ id: "/proj/a::work::s2", detail: "終了した作業" })]
+    const { rerender } = wrap(<AgentRail onSelect={vi.fn()} />)
+
+    expect(screen.getByText("稼働中の作業").className).toContain("text-sky-700")
+    expect(screen.getByText("終了した作業").className).not.toContain("text-sky-700")
+    // 補足行は稼働中でも青にしない。
+    for (const secondary of screen.getAllByText(/^ProjA · ハスキー/)) expect(secondary.className).not.toContain("text-sky-700")
+
+    // 再読み込みせずに状態が変わると色も戻る。
+    runsMock.current = [finishedRun({ detail: "稼働中の作業" }), finishedRun({ id: "/proj/a::work::s2", detail: "終了した作業" })]
+    rerender(<SidebarProvider><AgentRail onSelect={vi.fn()} /></SidebarProvider>)
+    expect(screen.getByText("稼働中の作業").className).not.toContain("text-sky-700")
+  })
+
   it("終了行のクリックは遷移だけを通知し、一覧から消さない（#1634）", async () => {
     const onSelect = vi.fn()
     const target = finishedRun()
@@ -510,13 +525,14 @@ describe("AgentRail 行末の状態の枠（Issue #197）", () => {
 describe("AgentRail 配下の行の字下げと文字サイズ（Issue #171）", () => {
   // jsdom はレイアウトを計算しないので、位置関係は UAT のスクリーンショットで確かめる。
   // ここでは「配下のリストだけが字下げされ、行の文字だけが一段小さい」というクラスの割り当てを固定する。
-  it("展開時のリストだけを字下げし、見出しは字下げしない", () => {
+  it("展開時のリストだけに縦線を引いて字下げし、見出しには引かない（Issue #456）", () => {
     runsMock.current = [run({ detail: "長い日本語の作業名" })]
     wrap(<AgentRail onSelect={vi.fn()} />)
 
     const [headerList, runList] = document.querySelectorAll("[data-group-key] > ul")
-    expect(headerList.className).not.toContain("pl-3")
-    expect(runList.className).toContain("pl-3")
+    expect(headerList.className).not.toContain("border-l")
+    // 右ペインのツリー（project-tree.tsx の CHILDREN_CLASS）と同じ太さ・色の線。
+    expect(runList.className.split(" ")).toEqual(expect.arrayContaining(["border-l", "border-muted-foreground/40"]))
     expect(runList.textContent).toContain("長い日本語の作業名")
   })
 
