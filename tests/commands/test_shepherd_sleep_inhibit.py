@@ -47,6 +47,7 @@ def test_session_releases_on_completion_or_error(tmp_path, monkeypatch, join_url
             raise RuntimeError("capture failed")
 
     monkeypatch.setattr(listen, "SleepInhibitor", Inhibitor)
+    monkeypatch.setattr(listen, "require_playwright", lambda: object)
     monkeypatch.setattr(listen, "_listen", fake_listen)
     if fails:
         with pytest.raises(RuntimeError, match="capture failed"):

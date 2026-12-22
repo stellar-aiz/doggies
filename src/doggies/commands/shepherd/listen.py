@@ -35,7 +35,7 @@ from doggies.commands.shepherd.adapters import (
     _FileTranscriptStore,
     build_audio_source,
 )
-from doggies.commands.shepherd.browser import meeting_joiner_class, unsupported_meeting_url_message
+from doggies.commands.shepherd.browser import meeting_joiner_class, require_playwright, unsupported_meeting_url_message
 from doggies.commands.shepherd.join_lifecycle import redact_meeting_url
 from doggies.commands.shepherd.stop_log import _LEAVE_GRACE, WorkerStopLog
 from doggies.commands.shepherd.broadcast import (
@@ -76,6 +76,7 @@ from doggies.commands.shepherd.post_meeting import (
     _write_minutes_failure_sidecar,
     _write_minutes_sidecar,
 )
+from doggies.domain.shepherd.ports import AudioSourceUnavailable
 from doggies.domain.shepherd.events import (
     ChatReply,
     ChatMessage,
@@ -144,7 +145,8 @@ def _hold_meeting_session(
         held.enter_context(meeting_session_env(abs_dir, join_url, runlog=runlog, wire_out=wire_out))
 
 
-def _refuse_unsupported_meeting_url(
+def _preflight_join(
+    join_url: str,
     runlog: RunLog,
     telemetry: ShepherdTelemetry,
     *,
@@ -152,13 +154,17 @@ def _refuse_unsupported_meeting_url(
     backend_name: str,
     wire_out: "TextIO | None",
 ) -> None:
-    """対応していない会議 URL を、セッションもブラウザも作る前に断る。
+    """セッション作成前に、URL や例外の原文を含めずに失敗を返す。"""
+    if meeting_joiner_class(join_url) is None:
+        reason, message = "unsupported_meeting_url", unsupported_meeting_url_message()
+    else:
+        try:
+            require_playwright()
+        except AudioSourceUnavailable as exc:
+            reason, message = "playwright_unavailable", exc.message
+        else:
+            return
 
-    文言に URL を入れない（パスコードを画面・wire・RunLog に出さない）。どの URL だったかは
-    ``listen_start`` の ``join_url``（伏せ字済み）で読める。
-    """
-    message = unsupported_meeting_url_message()
-    reason = "unsupported_meeting_url"
     runlog.event_sync("listen_failed", stage="listen", level="error", reason=reason, error=message)
     telemetry.flush(agent=agent, backend=backend_name, status="failed", error=message)
     console.print(f"[yellow]{MARK_WARN} {message}[/]")
@@ -212,10 +218,8 @@ def run_listen(
             join_url=redact_meeting_url(join_url),
             language=language,
         )
-        if join_url is not None and meeting_joiner_class(join_url) is None:
-            _refuse_unsupported_meeting_url(
-                runlog, telemetry, agent=agent, backend_name=backend_name, wire_out=wire_out
-            )
+        if join_url is not None:
+            _preflight_join(join_url, runlog, telemetry, agent=agent, backend_name=backend_name, wire_out=wire_out)
         record_ignored_settings(runlog, stage="listen")
         # 長命トークン未設定の予告（#1976）。listen は数時間走り続け、その間ずっと
         # ``listen-worker`` が LLM ターンを回すため、回転レースに最も当たりやすい。

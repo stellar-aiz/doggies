@@ -729,14 +729,21 @@ def _silence_playwright_teardown_noise(loop: asyncio.AbstractEventLoop) -> None:
     loop.set_exception_handler(handler)
 
 
-@contextlib.asynccontextmanager
-async def _browser_context(*, headless: bool = True, avatar_png: Path | None = None, storage_state: Path | None = None):
+def require_playwright() -> Callable[[], Any]:
+    """会議の準備を始める前とブラウザの起動時に同じ依存を解決する。"""
     try:
         from playwright.async_api import async_playwright
-    except ImportError as e:
-        raise RuntimeError(
-            "BrowserCapture には playwright が必要です。`uv sync --extra browser` を実行してください。"
-        ) from e
+    except ImportError as exc:
+        raise AudioSourceUnavailable(
+            "会議 URL からの参加に必要な Playwright を読み込めません。"
+            "ご自身で会議に参加し、「この場の会議を聴く」を選んでください。"
+        ) from exc
+    return async_playwright
+
+
+@contextlib.asynccontextmanager
+async def _browser_context(*, headless: bool = True, avatar_png: Path | None = None, storage_state: Path | None = None):
+    async_playwright = require_playwright()
 
     # ブラウザクローズ後に取り残される Playwright タスクの TargetClosedError 系
     # traceback を抑制する。全 capture 経路がこの context manager を通る (#807)。
