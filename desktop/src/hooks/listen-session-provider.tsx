@@ -30,9 +30,7 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
   const liveIdRef = useRef<string | null>(null)
   const seqRef = useRef(0)
   const meetingSeqRef = useRef(0)
-  // 見つけ直した録音（Issue #306。会議 id → 停止の宛先）。録音の子のハンドルを持たないので、停止は
-  // 案件とセッション ID で `shepherd stop` を送り、終了は `shepherd active` から消えたことで確かめる。
-  const rediscoveredRef = useRef<Record<string, { projectDir: string; sessionTs: string }>>({})
+  // 見つけ直した録音の終了確認のタイマー（Issue #306。会議 id → timer）。二重に確かめないためと、外すときに止めるため。
   const endWatchRef = useRef<Record<string, number>>({})
   // 登録済み案件。ProjectsProvider の外（単体テスト等）では見つけ直しを行わない。
   const projectsContext = useContext(ProjectsContext)
@@ -227,32 +225,13 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
       liveIdRef.current = id
       setSessions((prev) => ({
         ...prev,
-        [id]: {
-          id,
-          projectDir,
-          projectName,
-          phase: "live",
+        [id]: newSession(id, projectDir, projectName, {
           liveStatus: "starting",
           joinUrl: joinUrl ?? null,
           audioInputs: (joinUrl ? { meeting: 'waiting' } : { onsite: 'waiting', remote: 'waiting' }) as Record<string, 'waiting'>,
-          audioInputAt: {},
-          liveRecognition: 'waiting',
-          liveRecognitionFailedSource: null,
-          postStep: 'recording',
           statusLine: uiMessage("起動中…"),
-          errorMsg: null,
-          transcript: [],
-          chatMessages: [],
-          chatAvailable: false,
-          chatPending: false,
-          chatError: null,
-          rootQuestion: null,
           startedAt: Date.now(),
-          stopRequested: false,
-          minutes: null,
-          processExited: false,
-          warnings: [],
-        },
+        }),
       }))
       runsRef.current[id] = runShepherdListen({
         repoRoot,
@@ -270,9 +249,8 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
 
   // 見つけ直した録音が終わるまで `shepherd active` で確かめ、終わったら画面から下ろす（Issue #306）。
   // 停止を送れたことは録音の終了ではない。議事録はこの後も同じプロセスが作り、既存の一覧に出る。
-  const watchUntilEnded = useCallback((id: string) => {
-    const target = rediscoveredRef.current[id]
-    if (!target || endWatchRef.current[id] != null) return
+  const watchUntilEnded = useCallback((id: string, target: RecordingTarget) => {
+    if (endWatchRef.current[id] != null) return
     const check = () => {
       endWatchRef.current[id] = window.setTimeout(() => {
         listActiveRecordings({ repoRoot: REPO_ROOT, projectDirs: [target.projectDir] })
@@ -281,7 +259,6 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
             if (uncheckedProjectDirs.includes(target.projectDir)) return check()
             if (recordings.some((r) => r.sessionTs === target.sessionTs)) return check()
             delete endWatchRef.current[id]
-            delete rediscoveredRef.current[id]
             if (liveIdRef.current === id) liveIdRef.current = null
             recordAppDiagnostic({ event: "listen_session", operation: "shepherd_rediscover_ended", session: target.sessionTs })
             setSessions((prev) => {
@@ -298,15 +275,14 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
     check()
   }, [])
 
+  // 見つけ直した録音は子のハンドルを持たないので、会議に載っている案件とセッション ID へ `shepherd stop` を送る（Issue #306）。
   const stopRediscovered = useCallback(
-    (id: string, reason: "end_button" | "stop_and_start") => {
-      const target = rediscoveredRef.current[id]
-      if (!target) return
+    (id: string, target: RecordingTarget, reason: "end_button" | "stop_and_start") => {
       if (liveIdRef.current === id) liveIdRef.current = null
       recordAppDiagnostic({ event: "listen_stop", operation: "shepherd_rediscover", session: target.sessionTs, reason })
       patch(id, { stopRequested: true, statusLine: uiMessage("終了処理中…（議事録を生成します）") })
       requestRecordingStop({ repoRoot: REPO_ROOT, ...target })
-        .then(() => watchUntilEnded(id))
+        .then(() => watchUntilEnded(id, target))
         .catch((e: unknown) => {
           // 送れなければ録音は続いている。表示を残し、理由を出して「終了」を押し直せるようにする。
           if (liveIdRef.current == null) liveIdRef.current = id
@@ -339,13 +315,12 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
       // 別の案件が同じ秒に録音を始めても取り違えないよう、案件も id に含める。
       const id = `rediscovered-${rec.projectDir}-${rec.sessionTs}`
       recordAppDiagnostic({ event: "listen_session", operation: "shepherd_rediscover", session: rec.sessionTs })
-      rediscoveredRef.current[id] = { projectDir: rec.projectDir, sessionTs: rec.sessionTs }
       if (!rec.stopRequested && liveIdRef.current == null) liveIdRef.current = id
       setSessions((prev) => {
         if (id in prev || Object.values(prev).some((s) => s.projectDir === rec.projectDir && s.sessionTs === rec.sessionTs)) return prev
         return { ...prev, [id]: rediscoveredSession(id, rec, projectName) }
       })
-      if (rec.stopRequested) watchUntilEnded(id)
+      if (rec.stopRequested) watchUntilEnded(id, { projectDir: rec.projectDir, sessionTs: rec.sessionTs })
     }
   }, [projectsLoaded, projectsContext, watchUntilEnded])
 
@@ -355,14 +330,15 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
 
   const stop = useCallback(
     (id: string, reason: "end_button" | "stop_and_start" = "end_button") => {
-      if (rediscoveredRef.current[id]) return stopRediscovered(id, reason)
+      const cur = sessions[id]
+      if (cur?.rediscovered && cur.sessionTs) return stopRediscovered(id, { projectDir: cur.projectDir, sessionTs: cur.sessionTs }, reason)
       // host 停止センチネルを送ると、listen は次の polling（最大 0.5 秒）で音声を畳む。
       // UI 上は停止要求と同時に聞き取り中扱いを外し、別プロジェクトの start を許可する。
       if (liveIdRef.current === id) liveIdRef.current = null
       patch(id, { chatAvailable: false, chatPending: false, stopRequested: true, statusLine: uiMessage("終了処理中…（議事録を生成します）") })
       runsRef.current[id]?.stop(reason)
     },
-    [patch, stopRediscovered]
+    [sessions, patch, stopRediscovered]
   )
 
   const kill = useCallback((id: string, reason: "force_button" = "force_button") => {
@@ -432,23 +408,25 @@ function sessionStartedAt(sessionTs: string): number | null {
   return new Date(y, mo - 1, d, h, mi, se).getTime()
 }
 
-/** 見つけ直した録音の会議（Issue #306）。音声入力・文字起こし・チャットの状態は持たない（元の子の wire が届かないため）。 */
-function rediscoveredSession(id: string, rec: ActiveRecording, projectName: string): ListenSession {
+/** 停止と終了確認の宛先（Issue #306）。見つけ直した録音の会議が持つ案件とセッション ID。 */
+type RecordingTarget = { projectDir: string; sessionTs: string }
+
+/** 聞き取りを始めたばかりの会議。開始の仕方で違う項目だけを `diff` で渡す。配列・オブジェクトは会議ごとに作る。 */
+function newSession(
+  id: string,
+  projectDir: string,
+  projectName: string,
+  diff: Pick<ListenSession, "liveStatus" | "audioInputs" | "statusLine" | "startedAt"> & Partial<ListenSession>,
+): ListenSession {
   return {
     id,
-    projectDir: rec.projectDir,
+    projectDir,
     projectName,
-    rediscovered: true,
     phase: "live",
-    liveStatus: "listening",
-    audioInputs: {},
     audioInputAt: {},
     liveRecognition: "waiting",
     liveRecognitionFailedSource: null,
     postStep: "recording",
-    statusLine: rec.stopRequested
-      ? uiMessage("終了処理中…（議事録を生成します）")
-      : uiMessage("画面を開き直す前から続いている録音です。終了すると議事録を作成します。"),
     errorMsg: null,
     transcript: [],
     chatMessages: [],
@@ -456,11 +434,25 @@ function rediscoveredSession(id: string, rec: ActiveRecording, projectName: stri
     chatPending: false,
     chatError: null,
     rootQuestion: null,
-    startedAt: sessionStartedAt(rec.sessionTs),
-    stopRequested: rec.stopRequested,
+    stopRequested: false,
     minutes: null,
-    sessionTs: rec.sessionTs,
     processExited: false,
     warnings: [],
+    ...diff,
   }
+}
+
+/** 見つけ直した録音の会議（Issue #306）。音声入力・文字起こし・チャットの状態は持たない（元の子の wire が届かないため）。 */
+function rediscoveredSession(id: string, rec: ActiveRecording, projectName: string): ListenSession {
+  return newSession(id, rec.projectDir, projectName, {
+    rediscovered: true,
+    liveStatus: "listening",
+    audioInputs: {},
+    statusLine: rec.stopRequested
+      ? uiMessage("終了処理中…（議事録を生成します）")
+      : uiMessage("画面を開き直す前から続いている録音です。終了すると議事録を作成します。"),
+    startedAt: sessionStartedAt(rec.sessionTs),
+    stopRequested: rec.stopRequested,
+    sessionTs: rec.sessionTs,
+  })
 }
