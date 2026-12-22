@@ -349,4 +349,4 @@ if platform.system() == "Windows":
         if root.name.split("-")[0] in {"playwright", "pyee", "greenlet"}
         for f in root.rglob("*") if f.is_file()
     )
-    print(f"Windows の会議参加用追加ファイルの展開サイズ（実行ファイル内の Python コードを除く）: {size} bytes")
+    print(f"windows_join_files_bytes={size}")
