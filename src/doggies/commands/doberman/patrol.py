@@ -1,34 +1,30 @@
 """``doberman patrol``: 蓄積した情報を整備する（#3204、#3206、#3399、Issue #336）。
 
-``patrol`` は bury（しまう）と tag（タグを補う）を決まった順に行い、目次を作り直す。工程の指定 ``--tag`` と
-``--bury``（以下 ``tag``・``bury``。#3399 の動詞を Issue #336 で ``patrol`` の指定にした）
-は、同じ関数・同じ順で段を 1 つだけ行い（``STEPS``。合成の関数に ``steps`` を渡す）、目次を作り直す。``tag`` は移動
-しない。``bury`` はタグを書かず、LLM を呼ぶのは ``MAINTENANCE.md`` でしまう先を選ぶときだけ（日付の整理は
+通常の ``patrol`` は bury（しまう）と tag（タグを補う）を行う。
+``--tag``・``--bury`` は ``STEPS`` で片方だけを選ぶ。
+``tag`` は移動しない。``bury`` はタグを書かず、LLM を呼ぶのは
+``MAINTENANCE.md`` でしまう先を選ぶときだけ（日付の整理は
 host で動き、子を起こさない）。host が子の前に移して ``--bury-run`` で渡すのは、両方の段を行う ``patrol`` だけ。
 ``--json`` は ``patrol`` と同じキーのうち、行った段の ``bury``・``tag`` だけを持つ。``bury --target data`` は、
 記録済みの判断で決まる直置きのファイルだけを移す（ファイルの値を LLM に聞くのは ``tag`` も行う
 実行だけ、#3501）。以下の「段」の説明は ``patrol`` のもので、``tag``・``bury`` はそのうち自分の段だけを行う。
 
-利用者が実行したときと、``--all``（#3489）が繰り返すときだけ動く。対象（``--target``）は本体で固定し、``minutes``
-と ``work``（#3210、``work_tags.py``）と
-``data``（#3212、``data_tags.py``）。``minutes`` の段は「bury（月・年のフォルダへの移動、``minutes_bury.py``、
-#3205）→ 走査 → タグの補完 → 目次の再生成」。``work`` も同じ形で、移動は ``work_bury.py``（#3308）。``work`` の
-目次の段は、ルーチンの目次 ``.doggies/index/routine/`` も作り直す（``routine_tags.py``。ルーチンのタグは書かない）。
-``data`` は「直置きのファイルをフォルダへしまう → フォルダのタグ ``TAG.md`` → 目次 ``.doggies/index/data/``」（#3501）。
+対象（``--target``）は議事録（``minutes``）、作業（``work``）、データ（``data``）。
+作業の点検ではルーチンの ID も照合する。データのタグはフォルダの ``TAG.md`` に置く。
 
 タグの段（``minutes_tags.py``、手順は ``tags.py``）は既定で LLM を使い、タグの無い・欠けた議事録を古い順に
-``--limit`` 件（既定 20）まで埋める。``--limit 0`` なら LLM を使わず、移動と目次の作り直しだけをする。
+``--limit`` 件（既定 20）まで埋める。``--limit 0`` ならタグの補完を省く。
 ``MAINTENANCE.md`` で
 しまう先を LLM に判断させる件数は ``--judge-limit``（省略すると ``--limit`` と同じ）で別に決められる。Desktop は
 補完を 20 件か 50 件にし、判断は 20 件までにする（#3433）。LLM を呼ぶときだけ
 自分を confined で再実行し、未整備が無い・``--limit 0`` なら檻も LLM も起こさない
 （``project_restructure.run_plan`` と同じ形）。
-補完に失敗した議事録があっても目次の再生成まで進む。
+補完に失敗した議事録があっても点検まで進む。失敗があれば目録の公開は見送る。
 
 移動は host で、子を起こす前に 1 回だけ行う。子を起こすときは、host が自分の RunLog で移動し、結果を
 ``minutes_bury.hand_off``（作業は ``work_bury.hand_off``）で渡してから ``--bury-run <host の run_id>`` を付けて
 再実行する。子は移動せず、渡された結果を
-``--json`` の ``bury`` に載せる。子を起こさないときは、1 つの RunLog の中で移動から目次まで行う。
+``--json`` の ``bury`` に載せる。子を起こさないときは、1 つの RunLog の中で移動から点検まで行う。
 何も変更せずに予定の一覧を見るのは ``patrol --sniff``（``sniff.py``）で、この経路は必ず書き込む（``--dry-run`` は
 Issue #336 で無くした。開始のイベントの ``mode`` は ``apply`` だけ。旧い RunLog の ``dry_run`` は ``doctor`` が読む）。
 
@@ -37,13 +33,13 @@ Issue #336 で無くした。開始のイベントの ``mode`` は ``apply`` だ
 
 案件のフォルダ構成 ``MAINTENANCE.md``（#3393、``maintenance.py``）が ``Minutes/`` の直下にあれば、段の最初に読む。
 拒否されたら何もせずに終了コード 1 で終える（日付の整理へ黙って切り替えない）。読めたら日付の
-移動をせず、「補完 → bury（``bury.py``: LLM の判断 → 機械の移動）→ 目次」の順に動く。**移動は host で 1 回だけ、
+移動をせず、「補完 → bury（``bury.py``: LLM の判断 → 機械の移動）→ 点検」の順に動く。**移動は host で 1 回だけ、
 の例外**: 振り分けの移動は判断の後に、判断をしたプロセスで行う。LLM を呼ぶ実行では confined の子の中で移す（判断が子の
 中で決まるため。host が子の後に移すと、子の ``--json`` に移動の結果を載せられない）。host は移動せず、``--bury-run`` も
 渡さない。移動に使う操作と関門（上書きしない・同期の途中は見送る・Shepherd の処理中は動かさない）は日付の移動と同じ。
 ``data`` も同じく ``2_Data/MAINTENANCE.md`` を読み、直下のデータを振り分ける（``data_tags.patrol_data``）。
 ``work`` は ``3_Work/MAINTENANCE.md`` を読み、作業フォルダごと振り分ける（#3574、``work_tags.patrol_work``）。段の順は
-日付の移動と同じ「移動 → 補完 → 目次」で、移動は議事録と同じく判断をしたプロセスで行う。
+日付の移動と同じ「移動 → 補完 → 点検」で、移動は議事録と同じく判断をしたプロセスで行う。
 ``MAINTENANCE.md`` が無い議事録は今までと同じに動き、``--json`` のキーも変わらない。
 
 目録はホストがタグの点検後に本人の SQLite にまとめて公開する。旧目次を生成・更新しない。
@@ -57,14 +53,11 @@ Issue #336 で無くした。開始のイベントの ``mode`` は ``apply`` だ
 （独立した動詞 ``bury``・``tag`` は Issue #336 で無くした）。LLM のために自分を confined で再実行するときの子も
 ``patrol --bury``・``patrol --tag`` で起こす（``_STEP_FLAG``）。
 
-``patrol --index``（``run_index``、Issue #334）は全対象の目次だけを作り直す。移動の段もタグの段も行わない
-``patrol_target``（``STEPS["index"]``）を目次ごとに呼ぶので、移動もタグの補完もせず、LLM も子も起こさない。タグに
-書くのは、目次の段が行う、写しに残った同じ ID の付け直し（``tags.regenerate_index``）だけ。``MAINTENANCE.md`` の
-拒否・対象フォルダが無いときの扱いは整備と同じ。1 つの目次を書けなくても、例外が出ても残りを続け、目次ごとの結果
-（``failed`` 付き）を 1 行の ``patrol_index_completed`` で返す。ルーチンの目次は先に単独で作り直し、その ID を作業の
-目次に渡すので、作業の目次を作れなくてもルーチンの結果は返る。``--all`` の案件のロックは取らない
-（1 対象の ``patrol``・``tag``・``bury`` と同じ。目次は派生物で、置き換えは 1 ファイルずつ）。run_kind は
-``patrol-index`` で、``patrol_index_started``・``patrol_index_target_failed``・``patrol_index_completed`` を残す。
+``patrol --index``（``run_index``）は移動・タグ補完・LLM 呼び出しをせずに全対象を点検する。
+複製されたタグの ID は付け直す。先にルーチンを点検し、その ID を作業の点検に渡す。
+途中で例外が起きても残りの対象を点検し、全対象が成功したときだけ
+``object_catalog.refresh`` で本人の SQLite 目録を更新する。公開失敗は全対象の失敗として返す。
+run_kind は ``patrol-index``。診断イベントは ``INDEX_DIAGNOSTICS`` を参照。
 """
 
 from __future__ import annotations
@@ -100,7 +93,7 @@ from doggies.services.runlog import RunLog
 
 
 def _check_index(project: Path, log: RunLog, reissue: bool = False) -> dict:
-    """移動・タグの後の場所で議事録を走査し、目次を作り直す。``--json`` の ``index`` に足す値。"""
+    """移動・タグの後の場所で議事録を走査し、タグを点検する。``--json`` の ``index`` に足す値。"""
     patrol_sources.observe(project, "minutes")
     return minutes_tags.regenerate_index(project, log, reissue=reissue)
 
@@ -113,7 +106,7 @@ def _missing_minutes_index(project: Path, log: RunLog) -> dict:
 
 #: 工程の名前（``run_patrol`` の ``verb``）→ 行う段（#3399）。``patrol`` は両方を決まった順に、``tag``・``bury`` は
 #: 片方だけを行う。
-#: ``index`` はどちらも行わず、目次の段だけを行う（``patrol --index``、Issue #334）。
+#: ``index`` はどちらも行わず、点検だけを行う（``patrol --index``、Issue #334）。
 STEPS: dict[str, frozenset[str]] = {
     "patrol": frozenset({"bury", "tag"}),
     "tag": frozenset({"tag"}),
@@ -154,7 +147,7 @@ def _patrol_minutes(
             "tag": tags.idle("minutes_dir_missing", limit, None),
             "index": index | missing,
         }
-    # 移動は走査より前（目次とタグは移動後の場所で動く）。host が済ませていれば、その結果を載せる。
+    # 移動は走査より前（点検とタグ補完は移動後の場所で動く）。host が済ませていれば、その結果を載せる。
     # 一覧の無い organize: month（#3613）も日付の整理で、読んだフォルダ構成の要約は載せる。
     result: dict = dict(summary)
     if "bury" in steps:
@@ -178,7 +171,7 @@ def _bury_by_layout(
     backend_name: str,
     steps: frozenset[str] = _BOTH,
 ) -> dict:
-    """``MAINTENANCE.md`` のある議事録の段: タグ → bury（判断と移動）→ 目次。日付の規則では移さない（#3393）。
+    """``MAINTENANCE.md`` のある議事録の段: タグ → bury（判断と移動）→ 点検。日付の規則では移さない（#3393）。
 
     タグは ``limit`` 件まで、しまう先の判断は ``judge_limit`` 件まで（#3433）。
     """
@@ -186,8 +179,8 @@ def _bury_by_layout(
     result = dict(summary)
     # タグを判断より前に書く（判断の資料はタグを書いた後の議事録）。``--json`` のキーの並びは日付の整理とそろえる。
     tag = minutes_tags.run_tags(project, log, limit=limit, backend_name=backend_name) if "tag" in steps else None
-    # 振り分けで場所が変わると、前の目次の場所と照らして元を決められなくなるので、同じ ID は移動の前にも付け直す。
-    # 付け直せなかったら、移動も目次の書き直しもしない（前の目次と場所を残し、次の実行で元を決められるようにする）。
+    # 元の場所と照合できるように、振り分けの前に複製されたタグの ID を付け直す。
+    # 解消できない場合は移動と目録の更新を見送り、次回も元の場所を参照できるようにする。
     reissued, unsettled = (
         tags.reissue_ids(project, minutes_tags.KIND, minutes_tags.scan(project), log) if steps == _BOTH else ([], [])
     )
@@ -273,7 +266,7 @@ def bury_on_host(project: Path, target: str) -> str:
 
 
 def _failed(result: dict) -> bool:
-    """動かせなかった・タグや判断に失敗した・目次を書けなかった・フォルダ構成を拒否した。
+    """動かせなかった・タグや判断に失敗した・点検に失敗した・フォルダ構成を拒否した。
 
     拒否は ``maintenance`` の要約から読む（``tag`` の無い ``bury`` だけの実行でも同じに効く）。
     """
@@ -302,9 +295,9 @@ def patrol_target(
 ) -> dict:
     """1 対象の段を今のプロセスで行い、``--json`` と同じ形の結果を返す（``patrol --all`` も使う、#3489）。
 
-    ``routine_ids`` は作業の目次が照らすルーチンの ID（``work_tags.regenerate_index``。作業だけが使う）。
+    ``routine_ids`` は作業の点検で照合するルーチンの ID（``work_tags.regenerate_index``。作業だけが使う）。
     """
-    patrol_sources.observe(project, target)  # 定義の拒否で目次の走査に入らない場合の印
+    patrol_sources.observe(project, target)  # 定義の拒否で点検のための走査に入らない場合の印
     return _patrol_one(
         project, log, target, limit=limit, judge_limit=judge_limit, backend_name=backend_name,
         bury_run=bury_run, steps=steps, routine_ids=routine_ids,
@@ -361,11 +354,11 @@ def run_patrol(
     bury_run: str | None = None,
     verb: str = "patrol",
 ) -> int:
-    """対象を整備し、終了コードを返す（0 = 問題なし、1 = 動かせなかった・補完に失敗した・目次を書けなかった）。
+    """対象を整備し、終了コードを返す（0 = 問題なし、1 = 動かせなかった・補完に失敗した・点検に失敗した）。
 
     ``verb`` は工程の名前（``patrol``・``tag``・``bury``、#3399。CLI の ``patrol``・``patrol --tag``・
     ``patrol --bury``）で、行う段（``STEPS``）と run_kind・開始と完了の
-    イベントの名前を決める。``tag``・``bury`` は ``patrol`` の段を 1 つだけ、同じ順・同じ関数で行い、目次を作り直す。
+    イベントの名前を決める。``tag``・``bury`` は ``patrol`` の段を 1 つだけ、同じ順・同じ関数で行い、タグを点検する。
     ``judge_limit`` は ``MAINTENANCE.md`` の判断の上限で、``None`` なら ``limit`` と同じ（#3433）。
     """
     steps = STEPS[verb]
@@ -444,10 +437,9 @@ def run_patrol(
 
 
 #: ``patrol --index``（run_kind ``patrol-index``、Issue #334）の診断の語彙（``doberman doctor`` が読む。形は
-#: ``(名前の欄, 数の欄, パスの欄, 失敗か)``）。始まりは作り直す目次の名前 ``targets``。例外で作れなかった目次は
-#: ``target`` と例外の型の名前 ``reason``（失敗に数える。残りの目次は続ける）。終わりは、作れなかった目次の名前
-#: ``failed`` と、目次ごとの結果 ``outcomes``（「名前:結果」）。書けなかった目次の理由は、各対象の
-#: ``{対象}_index_written`` に出る。同じ ID を付け直したタグは ``{頭}_tag_id_reissued`` に出る。
+#: ``(名前の欄, 数の欄, パスの欄, 失敗か)``）。開始時は点検対象 ``targets``、
+#: 例外時は ``target`` と例外の型名 ``reason``、終了時は失敗した対象 ``failed`` と
+#: 対象別の結果 ``outcomes``（「名前:結果」）を残す。
 INDEX_DIAGNOSTICS = {
     "patrol_index_started": (("targets",), (), (), False),
     "patrol_index_target_failed": (("target", "reason"), (), (), True),
@@ -457,10 +449,10 @@ INDEXES = {"minutes": "議事録", "work": "作業", "routine": "ルーチン", 
 
 
 def _index_only(project: Path, log: RunLog, name: str, regenerate: Callable[[], dict]) -> dict:
-    """目次を 1 つ作り直す。例外は残りの目次を止めず、``outcome`` を ``error``（``reason`` は型の名前）にする。"""
+    """1 対象を点検し、例外は型名を添えた ``error`` として返す。"""
     try:
         return regenerate()
-    except Exception as exc:  # 1 つの失敗で残りの目次の結果まで失わない
+    except Exception as exc:  # 1 つの失敗で残りの対象の結果まで失わない
         reason = type(exc).__name__
         log.event_sync("patrol_index_target_failed", stage="patrol", level="error", target=name, reason=reason)
         log.mark_failed("patrol_index_target_failed", target=name)
@@ -468,17 +460,17 @@ def _index_only(project: Path, log: RunLog, name: str, regenerate: Callable[[], 
 
 
 def run_index(dir: str, *, json_output: bool = False) -> int:
-    """全対象の目次だけを作り直し、終了コードを返す（0 = どれも問題なし、1 = 作れなかった目次がある。Issue #334）。
+    """全対象を点検して目録を更新する。点検または公開に失敗すると 1、成功すると 0 を返す。
 
-    ``--json`` の ``patrol_index_completed`` は ``indexes`` に、議事録・作業・ルーチン・データの順で目次ごとの
+    ``--json`` の ``patrol_index_completed`` は ``indexes`` に、議事録・作業・ルーチン・データの順で対象別の
     ``target``・``path``・``outcome``・``reason``・``failed`` と、``patrol --json`` の ``index`` と同じ件数を持つ。
     議事録・作業・データは、同じ ID を付け直したタグ ``reissued`` も持つ。
-    ``failed`` は、書けなかった（``tags.index_failed``）・例外（``error``）・``MAINTENANCE.md`` の拒否のどれか。
+    点検に失敗した対象には ``failed`` が立つ。目録の公開に失敗すると全対象が ``object_catalog_failed`` になる。
     """
     project = _project(dir, json_output)
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-index") as log:
         log.event_sync("patrol_index_started", stage="patrol", targets=list(INDEXES))
-        routine_ids: set[str] | None = None  # ルーチンの目次を作れなかったら、作業の回が作り直す
+        routine_ids: set[str] | None = None  # 点検に失敗した場合は作業の点検時に再取得する
 
         def routines() -> dict:
             nonlocal routine_ids
