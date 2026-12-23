@@ -4,6 +4,9 @@ import { recordAppDiagnostic } from '@/lib/app-log'
 import { calculatePaneLayout, clampPaneWidth, defaultPaneOpen, defaultPaneWidths, paneMaximum, parsePaneWidths, serializePaneWidths, PANE_IDS, PANE_STORAGE_KEY, type PaneId, type PaneVisibility, type PaneWidths } from '@/lib/pane-layout'
 
 const PaneLayoutContext = createContext<ReturnType<typeof usePaneLayoutState> | null>(null)
+// 会話側は表示可否の登録関数と一覧の開閉だけを使う。幅の変化で会話全体を描き直さない。
+const AvailabilityContext = createContext<ReturnType<typeof usePaneLayoutState>['availability'] | null>(null)
+const SessionListOpenContext = createContext<boolean | null>(null)
 function usePaneLayoutState() {
   const [restored] = useState(() => {
     try { return { ...parsePaneWidths(window.localStorage.getItem(PANE_STORAGE_KEY)), failed: false } }
@@ -68,7 +71,19 @@ function usePaneLayoutState() {
 }
 export function PaneLayoutProvider({ children }: { children: ReactNode }) {
   const value = usePaneLayoutState()
-  return <PaneLayoutContext.Provider value={value}>{children}</PaneLayoutContext.Provider>
+  return (
+    <PaneLayoutContext.Provider value={value}>
+      <AvailabilityContext.Provider value={value.availability}>
+        <SessionListOpenContext.Provider value={value.opened['session-list']}>{children}</SessionListOpenContext.Provider>
+      </AvailabilityContext.Provider>
+    </PaneLayoutContext.Provider>
+  )
+}
+// eslint-disable-next-line react-refresh/only-export-components
+export function useSessionListOpen() {
+  const open = useContext(SessionListOpenContext)
+  if (open === null) throw new Error('PaneLayoutProvider is required')
+  return open
 }
 // eslint-disable-next-line react-refresh/only-export-components
 export function usePaneLayout() {
@@ -94,6 +109,7 @@ export function usePaneContainer() {
 }
 // eslint-disable-next-line react-refresh/only-export-components
 export function usePaneAvailability(id: PaneId, available: boolean) {
-  const { availability } = usePaneLayout()
+  const availability = useContext(AvailabilityContext)
+  if (!availability) throw new Error('PaneLayoutProvider is required')
   useEffect(() => { availability(id, available); return () => availability(id, false) }, [id, available, availability])
 }

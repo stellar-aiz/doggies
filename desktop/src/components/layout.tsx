@@ -2,12 +2,12 @@ import { minimumCenterWidth } from "@/lib/pane-layout"
 import { usePaneLayout } from "@/hooks/pane-layout-provider"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
-import { createContext, useCallback, useContext, useMemo, useState } from "react"
+import { createContext, memo, useCallback, useContext, useMemo, useState } from "react"
 import type { WorkspaceAgentKind } from "@/components/ai-agent/agents"
 import { SidebarProvider, SidebarInset, SidebarTrigger, useSidebar } from "@/components/ui/sidebar"
-import { AppSidebar } from "@/components/app-sidebar"
+import { AppSidebar as ProjectSidebar } from "@/components/app-sidebar"
 import { ProjectMissingNotice } from "@/components/project-missing-notice"
-import { ProjectTree } from "@/components/project-tree"
+import { ProjectTree as ProjectFiles } from "@/components/project-tree"
 import { RosterImportDialog } from "@/components/roster-import-dialog"
 import { Button } from "@/components/ui/button"
 import { Users } from "lucide-react"
@@ -17,6 +17,10 @@ import { useWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
 import type { AgentRunTarget } from "@/hooks/useAgentRuns"
 import { cn } from "@/lib/utils"
 import { type ProjectEntry } from "@/lib/projects"
+
+// 犬タブの変更だけでは左右の案件一覧・ファイルツリーを描き直さない。
+const AppSidebar = memo(ProjectSidebar)
+const ProjectTree = memo(ProjectFiles)
 
 // 選択中プロジェクトを 左ペイン（選択）→ 中央 AI / 右ツリー で共有する。
 // #950: name だけでなく絶対 path も保持する（doggies 実行の project_dir として渡すため、
@@ -96,6 +100,7 @@ export function Layout({ children, title, headerActions }: LayoutProps) {
   }, [])
   const clearSelectedPaths = useCallback(() => setSelectedPaths([]), [])
   const openTree = useCallback(() => setTreeOpen(true), [setTreeOpen])
+  const closeTree = useCallback(() => setTreeOpen(false), [setTreeOpen])
   // 右ツリーの読み直しの合図（#3258）。値を上げると ProjectTree が表示を消さずに読み直す。
   const [treeRefresh, setTreeRefresh] = useState(0)
   const refreshTree = useCallback(() => setTreeRefresh((n) => n + 1), [])
@@ -165,7 +170,7 @@ export function Layout({ children, title, headerActions }: LayoutProps) {
             描かず（読み直しもしない）、開き直す帯だけを残す。決めるのは PaneFrame（Issue #354） */}
         {/* missing のプロジェクトはツリーに渡さない（存在しないパスの list-tree は空を返し、
             「空のプロジェクト」に見えてしまうため未選択と同じ表示に倒す・#1315） */}
-        <ProjectTree project={activeProject?.missing ? null : activeProject} refreshSignal={treeRefresh} onClose={() => setTreeOpen(false)} />
+        <ProjectTree project={activeProject?.missing ? null : activeProject} refreshSignal={treeRefresh} onClose={closeTree} />
       </SidebarProvider>
      </SelectedPathsContext.Provider>
     </ActiveProjectContext.Provider>
