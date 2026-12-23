@@ -322,6 +322,7 @@ class TestPostMeetingConfinedFailurePropagation:
         session_ts = "20260101-120000"
         session_dir = tmp_path / SESSIONS_DIR / session_ts
         session_dir.mkdir(parents=True)
+        (session_dir / "transcript.txt").write_text("発言", encoding="utf-8")
 
         def _fake_run_confined(_argv, **_kwargs):
             if sidecar is not None:

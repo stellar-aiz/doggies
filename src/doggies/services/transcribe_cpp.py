@@ -167,9 +167,10 @@ class _LogSink:
 
     def close(self) -> None:
         with self._lock:
-            if self.file is not None:
-                self.file.close()
-                self.file = None
+            # 閉じるのに失敗しても、以降の native のログを閉じたファイルへ書かないよう先に外す。
+            file, self.file = self.file, None
+            if file is not None:
+                file.close()
 
 
 def _lower_priority() -> tuple[str, Callable[[], None]]:
@@ -189,6 +190,25 @@ def _lower_priority() -> tuple[str, Callable[[], None]]:
         log.debug("transcribe.cpp の優先度を下げられませんでした: %s", ctypes.get_last_error())  # pyright: ignore[reportAttributeAccessIssue]
         return "lower_failed", lambda: None
     return "below_normal", lambda: kernel32.SetPriorityClass(process, previous)
+
+
+def _clean_up(target: str, action: Callable[[], object]) -> None:
+    """後片付けを 1 つ行う。失敗は上げずに RunLog に残す（例外の文面はパスを含みうるので残さない）。"""
+    try:
+        action()
+    except Exception as exc:  # noqa: BLE001 — 後片付けの失敗で、できあがった本文を捨てない
+        runlog = current_runlog()
+        if runlog is None:
+            log.warning("transcribe.cpp の後片付けに失敗しました（%s）: %s", target, type(exc).__name__)
+            return
+        runlog.event_sync(
+            "file_transcription_cleanup_failed",
+            stage="post_meeting",
+            level="warn",
+            target=target,
+            error_type=type(exc).__name__,
+            errno=getattr(exc, "errno", None),
+        )
 
 
 class Loaded:
@@ -253,17 +273,22 @@ class Loaded:
             self._session.cancel()
 
     def close(self) -> None:
-        """セッションとモデルを閉じ、優先度・ログの書き先・faulthandler を元に戻す。2 回呼んでもよい。"""
-        for item in (self._session, self._model):
-            if item is not None:
-                item.close()
+        """セッションとモデルを閉じ、優先度・ログの書き先・faulthandler を元に戻す。2 回呼んでもよい。
+
+        1 つの失敗で残りの後片付けを止めず、例外も上げない。呼び出し側は ``finally`` で呼ぶので、ここで上げると
+        できあがった本文が捨てられる（同期フォルダのログを閉じるときの時間切れで起きた。Issue #504）。
+        """
+        if self._session is not None:
+            _clean_up("session", self._session.close)
+        if self._model is not None:
+            _clean_up("model", self._model.close)
         self._session = self._model = None
-        self._restore_priority()
+        _clean_up("priority", self._restore_priority)
         self._restore_priority = lambda: None
         if self._fault:
-            faulthandler.disable()
+            _clean_up("faulthandler", faulthandler.disable)
             self._fault = False
-        self._sink.close()
+        _clean_up("log", self._sink.close)
 
 
 async def transcribe(loaded: Loaded, pcm: Any, language: str, *, timeout: float) -> tuple[str, dict[str, float], float]:

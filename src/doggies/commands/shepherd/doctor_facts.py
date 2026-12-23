@@ -35,6 +35,7 @@ _POST_MEETING_EVENTS = frozenset(
         "file_transcription_attempt",
         "file_transcription_unfinished",
         "file_transcription_mark_failed",
+        "file_transcription_cleanup_failed",
         "post_meeting_stage",
         "post_meeting_parent",
         "delayed_setting",
@@ -630,9 +631,16 @@ def outcome_lines(run: RunFacts, child: RunFacts | None = None) -> list[str]:
         ("post_meeting_no_input", "文字起こしが空で議事録を作れなかった"),
         ("post_meeting_partial_input", "文字起こしが未完のまま、認識できた区間で議事録へ進んだ"),
         ("post_meeting_transcription_failed", "文字起こしの途中で例外が起きた"),
+        ("file_transcription_cleanup_failed", "文字起こしの後片付けに失敗した（これが原因で本文が失われることはない）"),
     ):
-        if run.named(name):
-            lines.append(f"  - {label}（`{name}`）")
+        for event in run.named(name):
+            payload = event.get("payload") or {}
+            detail = "".join(
+                f"、{key}: {payload[key]}"
+                for key in ("target", "error_type", "errno", "where")
+                if payload.get(key) is not None
+            )
+            lines.append(f"  - {label}（`{name}`{detail}）")
     lines.append(f"  - 議事録の保存先: {_saved_minutes(run, child)}")
     return lines
 
