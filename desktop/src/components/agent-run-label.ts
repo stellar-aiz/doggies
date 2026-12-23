@@ -20,9 +20,15 @@ const ACTIVITY_LABELS = {
   "tidying-all": "自動で整備中",
 } satisfies Record<AgentRunActivity, import("@/lib/ui-message").UiMessageKey>
 
-export const detailLabel = (run: AgentRun) =>
-  run.detail ?? (run.status === "failed" && run.activity === "generating-minutes" ? uiT("議事録の生成") :
-    run.activity ? uiT(ACTIVITY_LABELS[run.activity]) : undefined)
+export const detailLabel = (run: AgentRun) => {
+  if (run.minutesOutcome === "partial") return uiT("議事録を保存しました（一部未認識）")
+  if (run.minutesOutcome === "saved") return uiT("議事録ができました")
+  if (run.minutesOutcome === "failed") return uiT("議事録化が完了しませんでした")
+  if (run.transcriptionPercent !== undefined && run.status === "running")
+    return uiT("文字起こし中") + (run.transcriptionPercent === null ? "" : " " + run.transcriptionPercent + "%")
+  if (!run.detail && run.status !== "running" && run.activity === "generating-minutes") return uiT("議事録の生成")
+  return run.detail ?? (run.activity ? uiT(ACTIVITY_LABELS[run.activity]) : undefined)
+}
 
 export const dogName = (run: AgentRun) => uiT(AGENT_DOG[run.agent])
 

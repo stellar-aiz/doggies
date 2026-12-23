@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useId } from "react"
+import type { MeetingStatus } from "./meeting-status"
 import type { WorkspaceAgentKind } from "@/components/ai-agent/agents"
 
 // 「いま誰がどこで走っているか」の共有 state 型（#1395）。犬ごとの実行ロジックは各ペインが
@@ -42,6 +43,8 @@ export type AgentRun = {
   detail?: string
   /** Fallback activity when no external chat title has arrived. */
   activity?: AgentRunActivity
+  transcriptionPercent?: number | null
+  minutesOutcome?: MeetingStatus["outcome"]
   /** 経過表示の基点（Date.now()）。不明な実行は 0。 */
   startedAt: number
   /** The view to open. Omitted for work whose destination is its dog tab. */

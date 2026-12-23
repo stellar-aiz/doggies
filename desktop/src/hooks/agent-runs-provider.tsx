@@ -1,6 +1,7 @@
 import { jobRunning } from "@/lib/doberman-jobs"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useListenSession } from "@/hooks/useListenSession"
+import { meetingStatus } from "./meeting-status"
 import { useMinutesJob } from "@/hooks/useMinutesJob"
 import { usePostMeetingExtras } from "@/hooks/usePostMeetingExtras"
 import { useDobermanChat, type DobermanChatContextType } from "@/hooks/useDobermanChat"
@@ -31,7 +32,7 @@ const MAX_FINISHED = 20
 
 /** 終了台帳に積む run（live から消えた瞬間の最終スナップショット + 終了時刻）。 */
 type FinishedRun = AgentRunInput & { finishedAt: number; status: "finished" | "failed" }
-type Outcome = Pick<FinishedRun, "status" | "target">
+type Outcome = Pick<FinishedRun, "status" | "target" | "minutesOutcome">
 
 type Ledger = {
   /** 直前に観測した live 集合（id → 最終スナップショット）。終了の差分を取るために保持する。 */
@@ -131,22 +132,24 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
     const outcomes = new Map<string, Outcome>()
     for (const s of Object.values(sessions)) {
       const id = `${s.projectDir}::meeting::${s.id}`
-      if (s.minutes) {
-        const minutesRelPath = minutesRelPathIn(s.projectDir, s.minutes.path)
-        if (minutesRelPath) outcomes.set(id, { status: "finished", target: { kind: "meeting", meetingId: s.id, minutesRelPath } })
+      const { step, outcome, transcriptionPercent } = meetingStatus(s)
+      if (outcome) {
+        const minutesRelPath = minutesRelPathIn(s.projectDir, s.minutes?.path)
+        outcomes.set(id, {
+          status: outcome === "failed" ? "failed" : "finished",
+          minutesOutcome: outcome,
+          target: { kind: "meeting", meetingId: s.id, minutesRelPath },
+        })
         continue
       }
-      if (s.errorMsg != null || s.phase === "failed") {
-        outcomes.set(id, { status: "failed", target: { kind: "meeting", meetingId: s.id } })
-        continue
-      }
-      const post = s.phase === "post"
+      const post = step !== "listening" && step !== "stopping"
       out.push({
         id,
         projectPath: s.projectDir,
         agent: "meeting",
         ...(post && { target: { kind: "meeting", meetingId: s.id } }),
-        activity: post ? "generating-minutes" : s.stopRequested ? "stopping" : "listening",
+        activity: post ? "generating-minutes" : step,
+        transcriptionPercent,
         startedAt: s.startedAt ?? 0,
       })
     }

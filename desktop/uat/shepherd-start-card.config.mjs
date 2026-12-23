@@ -4,11 +4,29 @@
 // 起動: npm run dev -- --config uat/shepherd-start-card.config.mjs --port <endpoints.desktop_dev の port>
 // 画面: /uat/shepherd-start-card.html?scenario=ready|no-project|preparing|setup-failed|meeting-recording|audio-selection|loading|settings-error|saving&lang=ja|en&theme=light|dark
 import path from 'node:path'
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
+// fixture: shepherd-post-meeting — provision 済みの desktop_home からダミー案件だけを渡す。
+const home = process.env.VITE_DOGGIES_FIXTURE_HOME
+const project = home && JSON.parse(readFileSync(path.join(home, '.doggies/config/projects.json'), 'utf8'))
+  .projects.find(p => p.name === 'uat-dummy')
 const bridge = `
+export const fixtureProject = ${JSON.stringify(project || null)};
+export function useDobermanChat(){return {jobs:{}}}
+export function useCompletionNotifications(){return {enabled:false}}
+export function sendCompletionNotification(){}
+const ts=sessionStorage.getItem('meetingTs') || new Date().toLocaleString('sv-SE').replaceAll('-','').replaceAll(':','').replace(' ','-');
+sessionStorage.setItem('meetingTs',ts);
+const name=ts.slice(0,13).replace('-','_')+'_週次定例.md';
+const relPath='1_Communication/Minutes/'+name;
+const progress={done:13,total:20,audio_position_s:390,audio_total_s:600,eta_s:100};
+const state=()=>sessionStorage.getItem('meeting');
+const setState=value=>sessionStorage.setItem('meeting',value);
+const minutes=()=>({minutes_path:fixtureProject.path+'/'+relPath,text:'# 週次定例'});
+
 const params=new URLSearchParams(location.search);
 const scenario=params.get('scenario')||'ready';
 export const DEFAULT_SHEPHERD_LANGUAGE='ja';
@@ -32,7 +50,32 @@ export async function spawnOneShot(_repo,args){
   }
   return {devices:devices.filter(d=>!disconnected||d.id!=='phones'),inputs,errors:{}};
 }
-export function runShepherdListen({onEvent,audioSelection}){
+export function runShepherdListen({onEvent,onClose,audioSelection}){
+  if(scenario==='shepherd-post-meeting'){
+    const send=(event,payload)=>onEvent({event,payload});
+    setState('live');
+    setTimeout(()=>{
+      send('listen_started',{session_ts:ts,project_name:fixtureProject.name});
+      send('audio_input_status',{source:'onsite',state:'active'});
+    },50);
+    return {stop(){
+      setState('transcription');
+      send('post_meeting_started',{session_ts:ts,steps:['minutes']});
+      send('post_meeting_progress',{step:'transcription',...progress});
+      const timer=setInterval(()=>{
+        const step=state();
+        if(step==='transcription')return;
+        if(step==='minutes'){send('post_meeting_progress',{step});return}
+        clearInterval(timer);
+        if(step==='failed')send('post_meeting_failed',{error:'議事録生成サービスに接続できませんでした'});
+        else {
+          send('post_meeting_progress',{step:'transcription',...progress,done:20,failed:step==='partial'?1:0});
+          send('minutes_written',minutes());
+        }
+        onClose({code:step==='failed'?1:0,signal:null});
+      },300);
+    }};
+  }
   if(scenario==='audio-selection'){
     const send=(event,payload)=>onEvent({event,payload});
     const active=new Set();
@@ -66,8 +109,13 @@ export function runShepherdListen({onEvent,audioSelection}){
 }
 export function runRegenerateMinutes(){return {cancel(){}}}
 export function runIngest(){return {cancel(){}}}
-export async function listActiveRecordings(){return []}
-export async function requestRecordingStop(){}
+export async function listActiveRecordings(){
+  const step=state();
+  const active=['live','transcription','minutes'].includes(step);
+  const post=step==='live'?undefined:{step,...progress};
+  return {recordings:active?[{projectDir:fixtureProject.path,sessionTs:ts,stopRequested:!!post,post}]:[],uncheckedProjectDirs:[]};
+}
+export async function requestRecordingStop(){setState('transcription')}
 export async function listRecordings(){return []}
 export function runShepherdLead(){return {promise:never(),cancel(){}}}
 export function listPostMeetingExtras(){return Promise.resolve([])}
@@ -77,21 +125,27 @@ export async function getAppLogDir(){return '/tmp/shepherd-start-card-uat'}
 export function recordAppDiagnostic(){}
 export function installRendererDiagnostics(){return ()=>{}}
 export function useActiveProject(){
+  if(scenario==='shepherd-post-meeting')return fixtureProject;
   if(scenario==='audio-selection')return {name:'sample',path:'/tmp/shepherd-start-card-uat/sample'};
   return scenario==='no-project'?null:{name:'dev_aiz_branding',path:'/tmp/shepherd-start-card-uat/dev_aiz_branding'};
 }
 export function useSelectedPaths(){return {paths:[],toggle(){},clear(){},openTree(){}}}
 const phase=scenario==='preparing'?'downloading':scenario==='setup-failed'?'failed':'completed';
 export function useSetupState(){return {states:{shepherd:{phase,assets:{}},husky:{phase:'completed',assets:{}}},consentGiven:true,giveConsent(){}}}
-export function useRegisterAgentRuns(){}
+export function useRegisterViewedWork(){}
 export async function listMinutes(){return []}
 export async function findMinutesByName(){return []}
 export class MinutesSearchIncompleteError extends Error {}
-export async function listMinutesDir(){return {folders:[],minutes:[]}}
-export async function readProjectFile(){return ''}
+export async function listMinutesDir(){return {folders:[],minutes:['saved','partial'].includes(state())?[{name,relPath}]:[]}}
+export async function readProjectFile(_,file){
+  if(!['saved','partial'].includes(state()))return '';
+  return file===relPath?minutes().text:JSON.stringify({minutes_rel:relPath});
+}
 export async function tryWorkPlaces(path,attempt){return {path,value:await attempt(path)}}
 export async function writeProjectFile(){}
-export async function readProjectFileForEdit(){return {status:'missing'}}
+export async function readProjectFileForEdit(dir,file){
+  return file===relPath?{status:'ready',text:await readProjectFile(dir,file)}:{status:'missing'};
+}
 export async function readProjectPreview(){return new ArrayBuffer(0)}
 export async function resolveWorkFile(_project,path){return path}
 export async function readProjectImage(){return new Blob()}
@@ -130,13 +184,15 @@ if(scenario==='chat-context'){
 `
 
 const modules = new Set([
-  '@/lib/shepherd', '@/lib/app-log', '@/components/layout', '@/hooks/useSetupState', '@/hooks/useAgentRuns',
+  '@/lib/shepherd', '@/lib/app-log', '@/components/layout', '@/hooks/useSetupState',
+  '@/hooks/useCompletionNotifications', '@/hooks/useDobermanChat',
   '@/lib/project-files', '@/lib/chat', '@/lib/user-settings', '@tauri-apps/api/core', '@tauri-apps/api/event',
 ])
 
 export default defineConfig({
   // 音源選択の検証では TAURI_ENV_PLATFORM=windows を指定する。
   envPrefix: ['VITE_', 'TAURI_ENV_'],
+  optimizeDeps: { entries: ['uat/shepherd-start-card.html'] },
   plugins: [
     {
       name: 'shepherd-start-card-fixture',
@@ -144,6 +200,7 @@ export default defineConfig({
       resolveId(id, importer) {
         if (id === './doggies-oneshot' && importer?.endsWith('/shepherd-audio.ts')) return '\0shepherd-start-card-bridge'
         const alias = id.replace(path.resolve('src') + '/', '@/').replace(/\.(tsx?|jsx?)$/, '')
+        if (id === './project-files' && importer?.endsWith('/recording-result.ts')) return '\0shepherd-start-card-bridge'
         if (modules.has(id) || modules.has(alias)) return '\0shepherd-start-card-bridge'
       },
       load(id) {

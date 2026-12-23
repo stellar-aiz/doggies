@@ -562,7 +562,7 @@ def _report_progress(tally: _Tally, session: str, progress: ProgressCallback | N
     payload = _progress_payload(tally)
     _event("file_transcription_progress", session=session, **payload)
     if progress is not None:
-        progress(payload)
+        progress({**payload, "failed": tally.failed})
 
 
 async def transcribe_session_audio(audio: Path, *, progress: ProgressCallback | None = None) -> TranscriptionResult:
