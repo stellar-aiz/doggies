@@ -31,7 +31,7 @@ import { useAgentRuns, type AgentRun } from "@/hooks/useAgentRuns"
 // Issue #153 で行をプロジェクト（projectPath）ごとの見出しの下にまとめ、見出しごとに開閉できる
 // ようにした。閉じても見出しに実行中 / 終了の件数が残るので、複数案件を並行しても「どこに
 // 何が残っているか」を開かずに読める。同名の別フォルダは projectPath で分ける。開閉状態は
-// 画面内だけに持ち、保存しない（既定は開く）。
+// 画面内だけに持ち、保存しない（既定は開く。自動整備だけは閉じる、Issue #500）。
 //
 // Issue #171 で配下の行を一段字下げした（pl-3 + 行内 gap-1.5）。主表示・補足は text-xs（12px）
 // から 11px に下げ、ペイン最小幅 160px でも省略前に読める文字数が字下げ前を下回らない。
@@ -169,8 +169,9 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
 export function AgentRail({ onSelect }: { onSelect: (run: AgentRun) => void }) {
   useUiTranslation()
   const { runs, dismiss } = useAgentRuns()
-  // 閉じた見出しのキー（案件は projectPath、自動整備は AUTO_TIDY_KEY）。既定は開く（初めて現れた案件の作業を見落とさない）。
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
+  // 閉じた見出しのキー（案件は projectPath、自動整備は AUTO_TIDY_KEY）。案件の既定は開く（初めて現れた案件の作業を見落とさない）。
+  // 自動整備は利用者が普段見ないので、閉じて始める（Issue #500）。
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set([AUTO_TIDY_KEY]))
   const toggle = (key: string) =>
     setCollapsed((prev) => {
       const next = new Set(prev)
