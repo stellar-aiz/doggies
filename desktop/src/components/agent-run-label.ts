@@ -21,7 +21,8 @@ const ACTIVITY_LABELS = {
 } satisfies Record<AgentRunActivity, import("@/lib/ui-message").UiMessageKey>
 
 export const detailLabel = (run: AgentRun) =>
-  run.detail ?? (run.activity ? uiT(ACTIVITY_LABELS[run.activity]) : undefined)
+  run.detail ?? (run.status === "failed" && run.activity === "generating-minutes" ? uiT("議事録の生成") :
+    run.activity ? uiT(ACTIVITY_LABELS[run.activity]) : undefined)
 
 export const dogName = (run: AgentRun) => uiT(AGENT_DOG[run.agent])
 
@@ -33,7 +34,7 @@ export function primaryLabel(run: AgentRun): string {
   return detailLabel(run) ?? dogProject(run)
 }
 
-/** 作業終了の OS 通知の文面。成否は持っていないので「終了」と書き、成功を断定しない（#2531）。 */
+/** 作業終了の OS 通知の文面。成否不明の場合もあるので「終了」と書き、成功を断定しない（#2531）。 */
 export function completionCopy(run: AgentRun): { title: string; body: string } {
   return { title: primaryLabel(run), body: uiT("{{value0}} の作業が終了しました", { value0: run.projectName }) }
 }

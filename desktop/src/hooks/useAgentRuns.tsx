@@ -8,7 +8,7 @@ import type { WorkspaceAgentKind } from "@/components/ai-agent/agents"
 // 型だけを取り込む（実行時依存は持たない）。
 
 /** エージェント 1 本の状態。終了は「終わったが未確認」を意味し、「終了」ボタンで消える（#1400 / #1634）。 */
-export type AgentRunStatus = "running" | "finished"
+export type AgentRunStatus = "running" | "finished" | "failed"
 
 /** Work facts, independent of UI language. The rail owns their display labels. */
 export type AgentRunActivity = "listening" | "stopping" | "generating-minutes" |
@@ -53,7 +53,7 @@ export type AgentRun = {
   automatic?: true
   /** 稼働中か、終了して未確認か。provider が live 集合との差分から決める（#1400）。 */
   status: AgentRunStatus
-  /** 終了を観測した時刻（Date.now()）。status が finished のときだけ入る。 */
+  /** 終了を観測した時刻（Date.now()）。status が finished または failed のときだけ入る。 */
   finishedAt?: number
 }
 

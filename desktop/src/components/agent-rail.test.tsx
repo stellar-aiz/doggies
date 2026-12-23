@@ -55,6 +55,19 @@ const finishedRun = (overrides: Partial<AgentRun> = {}): AgentRun =>
   run({ status: "finished", finishedAt: FINISHED_AT, ...overrides })
 
 describe("AgentRail（#1395）", () => {
+  it("失敗行の選択と確認済み操作を分ける", async () => {
+    const failed = finishedRun({ agent: "meeting", status: "failed", activity: "generating-minutes" })
+    runsMock.current = [failed]
+    const select = vi.fn()
+    wrap(<AgentRail onSelect={select} />)
+    await userEvent.click(screen.getByRole("button", { name: /議事録の生成.*失敗しました/ }))
+    expect(select).toHaveBeenCalledWith(failed)
+    expect(dismissMock).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole("button", { name: /確認済みにして一覧から消す/ }))
+    expect(dismissMock).toHaveBeenCalledWith(failed.id)
+    expect(select).toHaveBeenCalledTimes(1)
+  })
+
   it("稼働 0 件なら空状態を出す", () => {
     runsMock.current = []
     wrap(<AgentRail onSelect={vi.fn()} />)
