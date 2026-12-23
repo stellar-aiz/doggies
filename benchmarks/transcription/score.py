@@ -6,6 +6,7 @@ import re
 import unicodedata
 from collections import Counter
 from functools import lru_cache
+from math import isfinite
 from pathlib import Path
 
 import pykakasi
@@ -55,6 +56,14 @@ def summarize(path):
     info, load, *attempts, end = [json.loads(s) for s in path.read_text(encoding="utf-8").splitlines()]
     if "total_s" not in end or len(rows) != info["count"]:
         raise ValueError("未完了の試行です")
+    if info["engine"] not in ("apple", "qwen", "qwen17", "kanaria", "haas") or type(info["trial"]) is not int:
+        raise ValueError("認識方式または試行番号が不明です")
+    metrics = {"load_s": load["load_s"], "total_s": end["total_s"], "peak_rss": end["peak_rss"]}
+    for key, value in metrics.items():
+        if key == "load_s" and value is None:
+            continue
+        if type(value) not in (float, int) or not isfinite(value) or value < 0:
+            raise ValueError("計測値が不正です")
     c = Counter()
     for row, attempt in zip(rows, attempts, strict=True):
         if row["id"] != attempt["id"]:
@@ -65,7 +74,7 @@ def summarize(path):
         if c[key + "_n"]:
             c[key + "_cer"] = round(100 * c[key + "_errors"] / c[key + "_n"], 3)
     return dict(
-        engine=info["engine"], trial=info["trial"], **load, **end, **c, rtf=round(c["inference_s"] / c["audio_s"], 5)
+        engine=info["engine"], trial=info["trial"], **metrics, **c, rtf=round(c["inference_s"] / c["audio_s"], 5)
     )
 
 

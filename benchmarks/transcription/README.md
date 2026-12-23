@@ -103,3 +103,15 @@ OS の別サービスや端末全体の通信までは制限しない。
 ```sh
 .venv/bin/python benchmarks/transcription/plot.py docs/history/asr-466/public.csv .venv/asr/再描画.png
 ```
+
+## 受け取った実機結果の確認
+
+```sh
+python3 benchmarks/transcription/verify_summary.py docs/history/asr-466/mac.json --os macOS
+python3 benchmarks/transcription/verify_summary.py summary.json --os Windows
+```
+
+固定標本の長さと正解文字数、認識方式、区間数、試行番号、完了状態を確認し、
+処理時間の中央値と最大常駐メモリを再計算する。OS 名の異なる試行は拒否する。
+集計ファイル単独では端末の実在やオフライン実行は確認できないため、
+担当者の報告と対応づける。欠落や空出力は試行別の件数も確認する。

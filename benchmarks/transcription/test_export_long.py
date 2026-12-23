@@ -25,3 +25,33 @@ class IntervalTest(unittest.TestCase):
             check_intervals([interval(0, 4)], 10)
         with self.assertRaises(ValueError):
             check_intervals([{**interval(0, 10), "ok": False}], 10)
+
+
+class SummaryTest(unittest.TestCase):
+    def setUp(self):
+        import json
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parents[2] / "docs/history/asr-466/mac.json"
+        self.report = json.loads(path.read_text(encoding="utf-8"))
+
+    def test_os(self):
+        from verify_summary import verify
+
+        verify(self.report, "macOS")
+        with self.assertRaises(ValueError):
+            verify(self.report, "Windows")
+
+    def test_median(self):
+        from verify_summary import verify
+
+        self.report["current"]["median_s"] += 1
+        with self.assertRaises(ValueError):
+            verify(self.report, "macOS")
+
+    def test_mixed(self):
+        from verify_summary import verify
+
+        self.report["kanaria"]["trials"][1]["routes"] = {"haas": 181}
+        with self.assertRaises(ValueError):
+            verify(self.report, "macOS")

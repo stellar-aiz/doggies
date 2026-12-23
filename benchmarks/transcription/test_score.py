@@ -39,15 +39,16 @@ class ScoreTest(unittest.TestCase):
             path = root / "apple-1.jsonl"
             records = [
                 {"count": 1, "engine": "apple", "trial": 1},
-                {"load_s": None},
+                {"load_s": None, "private": "abc"},
                 {"id": "1", "text": "", "error": "TimeoutExpired", "elapsed": 1, "seconds": 2},
             ]
             path.write_text("".join(json.dumps(r) + "\n" for r in records))
             with self.assertRaises(ValueError):
                 summarize(path)
             with path.open("a") as stream:
-                print(json.dumps({"total_s": 1, "peak_rss": 500}), file=stream)
+                print(json.dumps({"total_s": 1, "peak_rss": 500, "text": "secret"}), file=stream)
             result = summarize(path)
             self.assertEqual(result["failed"], 1)
             self.assertEqual(result["norm_cer"], 100)
             self.assertNotIn("abc", json.dumps(result))
+            self.assertNotIn("secret", json.dumps(result))
