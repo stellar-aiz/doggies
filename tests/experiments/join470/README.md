@@ -14,6 +14,8 @@ out=$(mktemp -d)
 diff "$out/a/result.json" "$out/b/result.json"
 ```
 
+比較では fixture_sha256、各試験の expected、status、受信した音声と trace を照合します。
+未送信の末尾を直前の送信にまとめる場合があるため、attempts の差だけでは不合格にしません。
 既存の出力先は拒否します。各実行はループバック上の別ポートを2つ使い、
 試験ごとに新しいブラウザを開きます。実際の会議には接続しません。
 模擬したのは参加画面、招待先、チャット送信、ログイン情報、音声トラックの入力です。
@@ -28,7 +30,11 @@ diff "$out/a/result.json" "$out/b/result.json"
 指定した1案だけを読み込むため、共通部分には他案の依存を追加しません。
 
 ```python
-async def run(provider: str, case: str, url: str, work: Path) -> dict:
+async def run(provider: str, scenario, url: str, work: Path) -> dict:
+    # ページの受信関数として登録する前に、非同期の受理処理を包みます。
+    deliver = scenario.wrap(accept)
+    # 入室が確定したら、ブラウザ操作を共通シナリオに渡します。
+    await scenario.play(feed, navigate)
     # 自案のブラウザで url を開いて操作し、受信した順の生データを保存します。
     # 次は通常入室時の返却例です。各値は実測から求めます。
     (work / "audio.f32").write_bytes(received_pcm)
@@ -42,6 +48,20 @@ async def run(provider: str, case: str, url: str, work: Path) -> dict:
 ```
 
 `provider` は `teams` と `google_meet`。ローカルの `url` はそのまま開きます。
+候補が担当するのは次の非同期操作です。試験 ID ごとの分岐は共通側に置きます。
+
+- `accept(payload)` は音声の一括受理後に戻ります。ページには
+  `scenario.wrap(accept)` を登録し、例外を送信元へ返します。
+- `feed(role, ids)` は main（主）または child（speaker）で
+  `window.feed(ids)` の完了を待ちます。
+- `navigate(path)` は speaker を同じ子オリジンの指定パスに遷移させます。
+- 許可待ち検出時に `scenario.cancel_on_lobby` が真なら参加処理を中止します。
+
+模擬ページは音声を流す前に、各文書の読み込み時のパスと連番を自身のサーバーへ
+送ります。共通側はサーバー別の記録を実行順に照合します。例えば child で
+主フレームから同じ波形が届いても、trace が異なるため不合格です。
+trace、attempts（送信回数）、fault（拒否の有無）、audio は共通側が算出します。
+
 入室後の例では、退出ボタン操作後に「退出済み」を確認します。
 `incomplete` は終了時の未回収、`reported` は不完全の診断記録、
 `recovered` は再送成功の記録です。実測の追加項目は判定に影響しません。

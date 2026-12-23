@@ -1,6 +1,7 @@
 """試験対象を入れずに、保存音声の判定と結果の分類を確認する。"""
 
 import struct
+from urllib.request import Request, urlopen
 from types import SimpleNamespace
 
 import pytest
@@ -44,16 +45,68 @@ async def test_status(tmp_path, error, status):
     async def fail(*args):
         raise error
 
-    row = await run.measure(SimpleNamespace(run=fail), "teams", "main", "", tmp_path)
+    row = await run.measure(SimpleNamespace(run=fail), "teams", "main", b"", tmp_path)
     assert row["status"] == status
     assert row["reasons"]
 
 
 async def test_adapter_cannot_hide_missing_tail(tmp_path):
-    async def fake(provider, case, url, work):
+    async def fake(provider, scenario, url, work):
         (work / "audio.f32").write_bytes(pcm([1, 2]))
-        return run.expected(case)
+        return run.expected("child")
 
-    row = await run.measure(SimpleNamespace(run=fake), "teams", "child", "", tmp_path)
+    row = await run.measure(SimpleNamespace(run=fake), "teams", "child", b"", tmp_path)
     assert row["status"] == "失敗"
     assert "欠落" in row["reasons"]
+
+
+async def test_wrong_frame_fails_even_with_identical_audio(tmp_path):
+    async def wrong_frame(provider, scenario, url, work):
+        async def accept(payload):
+            (work / "audio.f32").write_bytes(payload)
+
+        # 子を指示されても主のサーバーだけに記録し、同じ音声と成功の自己申告を返す。
+        with urlopen(Request(url, data=b"1,2,3"), timeout=3) as response:
+            assert response.status == 204
+        await scenario.wrap(accept)(pcm([1, 2, 3]))
+        return run.expected("child")
+
+    row = await run.measure(SimpleNamespace(run=wrong_frame), "teams", "child", b"", tmp_path)
+    assert row["actual"]["audio"] == row["expected"]["audio"]
+    assert row["actual"]["trace"] == ["main/ 1,2,3"]
+    assert row["status"] == "失敗"
+    assert row["reasons"] == ["trace"]
+
+
+async def test_retry_is_rejected_before_acceptance():
+    scenario = run.Scenario("retry")
+    received = []
+
+    async def accept(data):
+        received.append(data)
+
+    deliver = scenario.wrap(accept)
+    with pytest.raises(RuntimeError, match="模擬送信失敗"):
+        await deliver(1)
+    assert not scenario.received.is_set()
+    await deliver(1)
+    assert received == [1]
+    assert scenario.rejected == 1
+
+
+async def test_navigation_requires_ack():
+    scenario = run.Scenario("navigate")
+    history = []
+
+    async def accept(data):
+        history.append(data)
+
+    async def feed(role, ids):
+        history.append((role, ids))
+        await scenario.wrap(accept)("受信")
+
+    async def navigate(path):
+        history.append(path)
+
+    await scenario.play(feed, navigate)
+    assert history == [("child", [1]), "受信", "/second", ("child", [2, 3]), "受信"]

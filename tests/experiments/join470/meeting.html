@@ -8,7 +8,13 @@ const scenario = params.get("case");
 const teams = params.get("provider") === "teams";
 
 // 音声入力だけを置換する。ブラウザ側の収音処理、非同期の送信と再送は候補が担う。
-window.feed = (ids) => {
+const loadedPath = location.pathname;
+window.feed = async (ids) => {
+    // 文書の遷移を履歴 API による URL 変更と区別する。記録の応答後に音声を流す。
+    if (window !== top && location.origin === location.ancestorOrigins[0]) throw new Error("別オリジンが必要です");
+    if ((window === top) !== (loadedPath === "/")) throw new Error("フレームが一致しません");
+    const response = await fetch(loadedPath, {method: "POST", body: ids.join(",")});
+    if (!response.ok) throw new Error("入力記録失敗");
     window.MediaStreamTrackProcessor = class {
         readable = new ReadableStream({
             start(controller) {
