@@ -420,6 +420,49 @@ describe("AgentRail 自動整備の見出し（Issue #369）", () => {
     expect(sectionOf("auto-tidy")).toBeNull()
     expect(screen.queryByText("自動整備")).toBeNull()
   })
+
+  it("Issue #500 AC-1/AC-3: 案件は開き、自動整備は見出しと件数だけを出す。閉じたまま終了しても件数だけが変わる", () => {
+    const request = run({ ...A, id: "/proj/a::work::s1", detail: "A の依頼" })
+    runsMock.current = [request, autoTidy(A), autoTidy(B)]
+    const { rerender } = wrap(<AgentRail onSelect={vi.fn()} />)
+
+    expect(header("ProjA").getAttribute("aria-expanded")).toBe("true")
+    expect(screen.getByText("A の依頼")).toBeTruthy()
+    expect(header("自動整備").getAttribute("aria-expanded")).toBe("false")
+    expect(screen.queryByText("自動で整備中")).toBeNull()
+    expect(sectionOf("auto-tidy").textContent).toContain("実行中 2・終了 0")
+
+    runsMock.current = [request, autoTidy(A), autoTidy(B, { status: "finished", finishedAt: FINISHED_AT })]
+    rerender(<SidebarProvider><AgentRail onSelect={vi.fn()} /></SidebarProvider>)
+    expect(header("自動整備").getAttribute("aria-expanded")).toBe("false")
+    expect(sectionOf("auto-tidy").textContent).toContain("実行中 1・終了 1")
+  })
+
+  it("Issue #500 AC-4: 開いた後は、行の追加・終了・いったん 0 件になっても開いたまま", async () => {
+    runsMock.current = [autoTidy(A)]
+    const { rerender } = wrap(<AgentRail onSelect={vi.fn()} />)
+    await userEvent.click(header("自動整備"))
+
+    const show = (runs: AgentRun[]) => {
+      runsMock.current = runs
+      rerender(<SidebarProvider><AgentRail onSelect={vi.fn()} /></SidebarProvider>)
+    }
+    show([autoTidy(A), autoTidy(B)])
+    expect(header("自動整備").getAttribute("aria-expanded")).toBe("true")
+    show([autoTidy(B), autoTidy(A, { status: "finished", finishedAt: FINISHED_AT })])
+    expect(header("自動整備").getAttribute("aria-expanded")).toBe("true")
+    show([])
+    show([autoTidy(B)])
+    expect(header("自動整備").getAttribute("aria-expanded")).toBe("true")
+  })
+
+  it("Issue #500 AC-5: 手動の整備だけなら案件の見出しの下に開いて出る", () => {
+    runsMock.current = [run({ ...B, id: "/proj/b::plan::auto-patrol", agent: "plan", activity: "tidying-all" })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+    expect(header("ProjB").getAttribute("aria-expanded")).toBe("true")
+    expect(screen.getByText("自動で整備中")).toBeTruthy()
+    expect(sectionOf("auto-tidy")).toBeNull()
+  })
 })
 
 describe("AgentRail 自動整備は最後の見出し（Issue #421）", () => {
@@ -496,54 +539,6 @@ describe("AgentRail 自動整備は最後の見出し（Issue #421）", () => {
 
     rerenderWith(rerender, [run({ ...B, id: "/proj/b::plan::auto-patrol", agent: "plan", activity: "tidying-all" })])
     expect(groupKeys()).toEqual(["/proj/b"])
-  })
-})
-
-describe("AgentRail 自動整備は閉じて始める（Issue #500）", () => {
-  const A = { projectPath: "/proj/a", projectName: "ProjA" }
-  const B = { projectPath: "/proj/b", projectName: "ProjB" }
-  const header = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}\\s*実行中`) })
-  const expanded = (name: string) => header(name).getAttribute("aria-expanded")
-  const sectionOf = (key: string) => document.querySelector(`[data-group-key="${key}"]`) as HTMLElement
-  const autoTidy = (p: typeof A, overrides: Partial<AgentRun> = {}) =>
-    run({ ...p, id: `${p.projectPath}::plan::auto-patrol`, agent: "plan", activity: "tidying-all", target: { kind: "home" }, automatic: true, ...overrides })
-  const finished = { status: "finished", finishedAt: FINISHED_AT } as const
-
-  it("AC-1/AC-3: 案件は開き、自動整備は見出しと件数だけを出す。閉じたまま終了しても件数だけが変わる", () => {
-    const request = run({ ...A, id: "/proj/a::work::s1", detail: "A の依頼" })
-    runsMock.current = [request, autoTidy(A), autoTidy(B)]
-    const { rerender } = wrap(<AgentRail onSelect={vi.fn()} />)
-
-    expect(expanded("ProjA")).toBe("true")
-    expect(screen.getByText("A の依頼")).toBeTruthy()
-    expect(expanded("自動整備")).toBe("false")
-    expect(screen.queryByText("自動で整備中")).toBeNull()
-    expect(sectionOf("auto-tidy").textContent).toContain("実行中 2・終了 0")
-
-    runsMock.current = [request, autoTidy(A), autoTidy(B, finished)]
-    rerender(<SidebarProvider><AgentRail onSelect={vi.fn()} /></SidebarProvider>)
-    expect(expanded("自動整備")).toBe("false")
-    expect(sectionOf("auto-tidy").textContent).toContain("実行中 1・終了 1")
-  })
-
-  it("AC-4: 開いた後は、行の追加・終了・いったん 0 件になっても開いたまま", async () => {
-    runsMock.current = [autoTidy(A)]
-    const { rerender } = wrap(<AgentRail onSelect={vi.fn()} />)
-    await userEvent.click(header("自動整備"))
-
-    for (const runs of [[autoTidy(A), autoTidy(B)], [autoTidy(B), autoTidy(A, finished)], [], [autoTidy(B)]]) {
-      runsMock.current = runs
-      rerender(<SidebarProvider><AgentRail onSelect={vi.fn()} /></SidebarProvider>)
-      if (runs.length > 0) expect(expanded("自動整備")).toBe("true")
-    }
-  })
-
-  it("AC-5: 手動の整備だけなら案件の見出しの下に開いて出る", () => {
-    runsMock.current = [run({ ...B, id: "/proj/b::plan::auto-patrol", agent: "plan", activity: "tidying-all" })]
-    wrap(<AgentRail onSelect={vi.fn()} />)
-    expect(expanded("ProjB")).toBe("true")
-    expect(screen.getByText("自動で整備中")).toBeTruthy()
-    expect(sectionOf("auto-tidy")).toBeNull()
   })
 })
 
