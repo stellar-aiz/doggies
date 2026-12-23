@@ -20,9 +20,12 @@ const ACTIVITY_LABELS = {
   "tidying-all": "自動で整備中",
 } satisfies Record<AgentRunActivity, import("@/lib/ui-message").UiMessageKey>
 
-export const detailLabel = (run: AgentRun) =>
-  run.detail ?? (run.status === "failed" && run.activity === "generating-minutes" ? uiT("議事録の生成") :
-    run.activity ? uiT(ACTIVITY_LABELS[run.activity]) : undefined)
+export function detailLabel(run: AgentRun) {
+  if (run.detail != null) return run.detail
+  // 作業一覧で結果を確認する時点では「生成中」と表示しない。成否は行の状態で示す。
+  if (run.status !== "running" && run.activity === "generating-minutes") return uiT("議事録の生成")
+  return run.activity ? uiT(ACTIVITY_LABELS[run.activity]) : undefined
+}
 
 export const dogName = (run: AgentRun) => uiT(AGENT_DOG[run.agent])
 
