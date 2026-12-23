@@ -1,0 +1,248 @@
+{
+  "current": {
+    "trials": [
+      {
+        "engine": "current",
+        "trial": 1,
+        "os": "macOS-27.3-arm64-arm-64bit",
+        "logical_processors": 18,
+        "ram": 51539607552,
+        "split": "fixed",
+        "limit_s": 20,
+        "threads": [],
+        "audio_s": 3605.58,
+        "load_s": null,
+        "total_s": 50.46402512502391,
+        "peak_rss": 58081280,
+        "system_cpu_pct": 10.8,
+        "routes": {
+          "doggies-speech": 181
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 1136
+      },
+      {
+        "engine": "current",
+        "trial": 2,
+        "os": "macOS-27.3-arm64-arm-64bit",
+        "logical_processors": 18,
+        "ram": 51539607552,
+        "split": "fixed",
+        "limit_s": 20,
+        "threads": [],
+        "audio_s": 3605.58,
+        "load_s": null,
+        "total_s": 49.61557475000154,
+        "peak_rss": 57884672,
+        "system_cpu_pct": 17.6,
+        "routes": {
+          "doggies-speech": 181
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 1136
+      },
+      {
+        "engine": "current",
+        "trial": 3,
+        "os": "macOS-27.3-arm64-arm-64bit",
+        "logical_processors": 18,
+        "ram": 51539607552,
+        "split": "fixed",
+        "limit_s": 20,
+        "threads": [],
+        "audio_s": 3605.58,
+        "load_s": null,
+        "total_s": 50.12288570799865,
+        "peak_rss": 58802176,
+        "system_cpu_pct": 10.0,
+        "routes": {
+          "doggies-speech": 181
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 1136
+      }
+    ],
+    "median_s": 50.12288570799865,
+    "maximum_rss": 58802176
+  },
+  "kanaria": {
+    "trials": [
+      {
+        "engine": "kanaria",
+        "trial": 1,
+        "os": "macOS-27.3-arm64-arm-64bit",
+        "logical_processors": 18,
+        "ram": 51539607552,
+        "split": "fixed",
+        "limit_s": 20,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 0.3312220420339145,
+        "total_s": 42.937295917014126,
+        "peak_rss": 937263104,
+        "system_cpu_pct": 22.8,
+        "routes": {
+          "kanaria": 181
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 1367
+      },
+      {
+        "engine": "kanaria",
+        "trial": 2,
+        "os": "macOS-27.3-arm64-arm-64bit",
+        "logical_processors": 18,
+        "ram": 51539607552,
+        "split": "fixed",
+        "limit_s": 20,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 0.28313491598237306,
+        "total_s": 42.82730545796221,
+        "peak_rss": 936493056,
+        "system_cpu_pct": 23.6,
+        "routes": {
+          "kanaria": 181
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 1367
+      },
+      {
+        "engine": "kanaria",
+        "trial": 3,
+        "os": "macOS-27.3-arm64-arm-64bit",
+        "logical_processors": 18,
+        "ram": 51539607552,
+        "split": "fixed",
+        "limit_s": 20,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 0.2869882080121897,
+        "total_s": 42.56983891699929,
+        "peak_rss": 937213952,
+        "system_cpu_pct": 25.7,
+        "routes": {
+          "kanaria": 181
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 1367
+      }
+    ],
+    "median_s": 42.82730545796221,
+    "maximum_rss": 937263104
+  },
+  "haas": {
+    "trials": [
+      {
+        "engine": "haas",
+        "trial": 1,
+        "os": "macOS-27.3-arm64-arm-64bit",
+        "logical_processors": 18,
+        "ram": 51539607552,
+        "split": "fixed",
+        "limit_s": 20,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 0.827149584016297,
+        "total_s": 43.51164816698292,
+        "peak_rss": 1049198592,
+        "system_cpu_pct": 29.3,
+        "routes": {
+          "haas": 181
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 910
+      },
+      {
+        "engine": "haas",
+        "trial": 2,
+        "os": "macOS-27.3-arm64-arm-64bit",
+        "logical_processors": 18,
+        "ram": 51539607552,
+        "split": "fixed",
+        "limit_s": 20,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 0.7932832919759676,
+        "total_s": 42.69822075002594,
+        "peak_rss": 1049034752,
+        "system_cpu_pct": 24.6,
+        "routes": {
+          "haas": 181
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 910
+      },
+      {
+        "engine": "haas",
+        "trial": 3,
+        "os": "macOS-27.3-arm64-arm-64bit",
+        "logical_processors": 18,
+        "ram": 51539607552,
+        "split": "fixed",
+        "limit_s": 20,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 0.7832495410111733,
+        "total_s": 42.09647925000172,
+        "peak_rss": 1049591808,
+        "system_cpu_pct": 24.0,
+        "routes": {
+          "haas": 181
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 910
+      }
+    ],
+    "median_s": 42.69822075002594,
+    "maximum_rss": 1049591808
+  }
+}
