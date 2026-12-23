@@ -33,7 +33,7 @@ export type ListenSession = {
   /** 画面の読み込み直し等で録音の子のハンドルを失った後、`shepherd active` で見つけ直した録音（Issue #306）。
    *  止める（`shepherd stop`）ことだけができ、音声入力・文字起こし・チャット・強制終了は持たない。 */
   rediscovered?: boolean
-  /** 利用者が終了処理中に「戻る」を押し、画面の主役から外した会議（#3474）。処理は続く。 */
+  /** 「終了」または詳細の「戻る」で画面から外した会議。処理は続く。 */
   backgrounded?: boolean
   /** 起動時に確定した backend。会議直後の追加成果物へ渡す。 */
   backend?: ShepherdBackend

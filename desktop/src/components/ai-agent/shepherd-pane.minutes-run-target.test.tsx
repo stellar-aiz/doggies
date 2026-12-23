@@ -142,8 +142,8 @@ const body = (title: string) => `本文: ${minutesRel(title)}`
 // 議事録のダイアログ（モーダル）が開いている間も、通知のクリックは同じ遷移を通る（#2605）ので hidden も拾う。
 const row = (meetingId: string) => screen.getByRole("button", { name: `作業行 ${meetingId}`, hidden: true })
 
-/** A で会議を 1 本聴き、議事録の生成まで終える。back=true なら後処理の画面から「戻る」で札に回す。 */
-async function meeting(user: ReturnType<typeof userEvent.setup>, sessionTs: string, title: string, { back = false } = {}) {
+/** A で会議を 1 本聴き、議事録の生成まで終える。 */
+async function meeting(user: ReturnType<typeof userEvent.setup>, sessionTs: string, title: string) {
   const index = runs.length
   await user.click(screen.getByRole("button", { name: /この場の会議を聴く/ }))
   await user.click(screen.getByRole("button", { name: "聞き取りを開始" }))
@@ -153,7 +153,7 @@ async function meeting(user: ReturnType<typeof userEvent.setup>, sessionTs: stri
   emit(index, "post_meeting_started", { steps: ["minutes"], session_ts: sessionTs })
   // 生成中の行は、その会議を遷移先に持つ。
   expect(row(`listen-${index + 1}`).getAttribute("data-status")).toBe("running")
-  if (back) await user.click(screen.getByRole("button", { name: "戻る" }))
+  expect(screen.getByRole("button", { name: /この場の会議を聴く/ })).toBeTruthy()
   emit(index, "minutes_written", { minutes_path: `${A}/${minutesRel(title)}`, text: `# ${title}` })
   close(index)
   expect(row(`listen-${index + 1}`).getAttribute("data-status")).toBe("finished")
@@ -164,12 +164,12 @@ describe("議事録生成の完了行から、その会議の議事録を開く�
     const user = userEvent.setup()
     render(tree())
     await user.click(screen.getByRole("button", { name: "Aを表示" }))
-    await meeting(user, "20261130-090000", "20261130_0900_定例", { back: true })
+    await meeting(user, "20261130-090000", "20261130_0900_定例")
     await meeting(user, "20261130-100000", "20261130_1000_顧客")
-    // 2 本目の会議後の画面を見ている。
-    expect(screen.getByText("20261130_1000_顧客.md")).toBeTruthy()
+    await user.click(row("listen-2"))
+    expect(await screen.findByText(body("20261130_1000_顧客"))).toBeTruthy()
 
-    await user.click(row("listen-1"))
+    fireEvent.click(row("listen-1"))
 
     expect(await screen.findByText(body("20261130_0900_定例"))).toBeTruthy()
     expect(screen.getByRole("dialog").textContent).toContain("20261130_0900_定例.md")
@@ -185,7 +185,7 @@ describe("議事録生成の完了行から、その会議の議事録を開く�
     const user = userEvent.setup()
     render(tree())
     await user.click(screen.getByRole("button", { name: "Aを表示" }))
-    await meeting(user, "20261130-090000", "20261130_0900_定例", { back: true })
+    await meeting(user, "20261130-090000", "20261130_0900_定例")
     // スタンバイの議事録レールから別の議事録を開いている。
     await user.click(await screen.findByRole("button", { name: /20261101_旧い定例/ }))
     expect(await screen.findByText(`本文: ${MINUTES_DIR}/20261101_旧い定例.md`)).toBeTruthy()
@@ -200,7 +200,7 @@ describe("議事録生成の完了行から、その会議の議事録を開く�
     const user = userEvent.setup()
     render(tree())
     await user.click(screen.getByRole("button", { name: "Aを表示" }))
-    await meeting(user, "20261130-090000", "20261130_0900_定例", { back: true })
+    await meeting(user, "20261130-090000", "20261130_0900_定例")
     await meeting(user, "20261130-100000", "20261130_1000_顧客")
     await user.click(screen.getByRole("button", { name: "Bを表示" }))
     expect(screen.queryByText(body("20261130_1000_顧客"))).toBeNull()
@@ -216,6 +216,9 @@ describe("議事録生成の完了行から、その会議の議事録を開く�
     render(tree())
     await user.click(screen.getByRole("button", { name: "Aを表示" }))
     await meeting(user, "20261130-090000", "20261130_0900_定例")
+    await user.click(row("listen-1"))
+    await screen.findByRole("dialog")
+    await user.keyboard("{Escape}")
     await user.click(screen.getByRole("button", { name: "スタンバイに戻る" }))
     await user.click(screen.getByRole("button", { name: "Bを表示" }))
 

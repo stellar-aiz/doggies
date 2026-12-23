@@ -145,7 +145,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
         id,
         projectPath: s.projectDir,
         agent: "meeting",
-        ...(post && { target: { kind: "meeting", meetingId: s.id } }),
+        target: { kind: "meeting", meetingId: s.id },
         activity: post ? "generating-minutes" : s.stopRequested ? "stopping" : "listening",
         startedAt: s.startedAt ?? 0,
       })

@@ -516,52 +516,6 @@ function MeetingProgressOverlay({ label, progress }: { label: "会議の開始�
 
 const POST_STEP_LABELS = { recording: '録音を確定', transcription: '録音全体を文字起こし', minutes: '議事録を生成' } as const
 
-// 「戻る」で札に回した、同じプロジェクトの会議（#3474）。後処理が続いていること・終わったこと・
-// 失敗したことをここで見せ、押すとその会議の画面（進み具合・強制終了・議事録）を開き直す。
-// 札は利用者が開き直して「スタンバイに戻る」で畳むまで残る。
-function BackgroundMeetings({ meetings, onOpen }: { meetings: ListenSession[]; onOpen: (id: string) => void }) {
-  useUiTranslation()
-  if (meetings.length === 0) return null
-  return (
-    <ul aria-label={uiT("前の会議")} className="flex flex-col gap-1">
-      {meetings.map((m) => {
-        const failed = m.phase === "failed" || m.errorMsg != null
-        const done = !failed && m.minutes != null
-        const time = m.sessionTs
-          ? formatSessionTs(m.sessionTs)
-          : m.startedAt != null ? new Date(m.startedAt).toTimeString().slice(0, 5) : ""
-        const status = failed
-          ? uiT("失敗しました")
-          : done
-            ? uiT("議事録ができました")
-            : m.phase === "post" && m.postStep && m.postStep !== "done"
-              ? uiT("処理中（{{step}}）", { step: uiT(POST_STEP_LABELS[m.postStep]) })
-              : uiT("会議の終了処理中です")
-        return (
-          <li key={m.id}>
-            <button
-              type="button"
-              onClick={() => onOpen(m.id)}
-              data-meeting-state={failed ? "failed" : done ? "done" : "processing"}
-              className="flex w-full items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-left text-xs hover:bg-accent"
-            >
-              {failed ? (
-                <AlertTriangle className="size-4 shrink-0 text-destructive" />
-              ) : done ? (
-                <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
-              ) : (
-                <Loader2 className="size-4 shrink-0 animate-spin text-muted-foreground" />
-              )}
-              <span className="font-medium">{uiT("前の会議（{{time}} 開始）", { time })}</span>
-              <span className="min-w-0 flex-1 truncate text-muted-foreground">{status}</span>
-            </button>
-          </li>
-        )
-      })}
-    </ul>
-  )
-}
-
 export function ShepherdPane({ avatarActive = true }: { avatarActive?: boolean }) {
   const activeProject = useActiveProject()
   return (
@@ -593,7 +547,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     background: backgroundListen,
     clear: clearListen,
   } = useListenSession()
-  // 札から開き直した会議（#3474）。閲覧中の選択なので、プロジェクト切替で外す。
+  // 作業一覧から開き直した会議（#3474）。閲覧中の選択なので、プロジェクト切替で外す。
   const [openedMeetingId, setOpenedMeetingId] = useState<string | null>(null)
   // 値は録音の session_ts。プロジェクト切替で外すので、探す先は常に表示中のプロジェクト。
 
@@ -646,14 +600,12 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     () => Object.values(sessions).filter((s) => s.projectDir === activeProject?.path),
     [sessions, activeProject?.path]
   )
-  // 画面に出す会議: 札から開き直した会議 → 聞き取り中の会議 → 「戻る」を押していない最新の会議。
+  // 画面に出す会議: 作業一覧から開き直した会議 → 聞き取り中の会議 → 背景に移していない最新の会議。
   // どれも無ければ standby（議事録閲覧 + 開始導線）を描画する。
   const session =
     projectSessions.find((s) => s.id === openedMeetingId) ??
     projectSessions.find((s) => s.phase === "live" && !s.stopRequested) ??
     projectSessions.filter((s) => !s.backgrounded).at(-1)
-  // 画面に出していない同じプロジェクトの会議。札として standby と会議中の画面に並べる。
-  const otherSessions = projectSessions.filter((s) => s !== session)
   const isStandby = session == null
   const [inputClock, setInputClock] = useState(() => Date.now())
   useEffect(() => {
@@ -686,7 +638,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     setConfirmStart(null)
   }
 
-  // 終了処理中の「戻る」（#3474）。プロセスは止めず、この会議を札に回して聴取を始める画面へ戻す。
+  // 終了処理中の「戻る」（#3474）。プロセスは止めず、この会議を背景に移して聴取を始める画面へ戻す。
   // 押した事実を先に残す（#2931 の regenerate_requested と同じ）。
   const backFromMeeting = (meeting: ListenSession) => {
     recordAppDiagnostic({
@@ -1184,8 +1136,6 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                 <ModelBadge agent="meeting" />
               </div>
 
-              <BackgroundMeetings meetings={otherSessions} onOpen={setOpenedMeetingId} />
-
               {!activeProject?.path && (
                 <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
                   {uiT("左のサイドバーからプロジェクトを選択すると開始できます。")}</p>
@@ -1415,7 +1365,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             </>
           )}
           <div className="flex items-center gap-2">
-            {/* 処理中は「戻る」で聴取を始める画面へ戻れる（#3474）。後処理は止めずに札へ回す。
+            {/* 処理中は「戻る」で聴取を始める画面へ戻れる（#3474）。後処理は止めずに背景に移す。
                 処理が終わったら従来どおり「スタンバイに戻る」で畳む。 */}
             {session.processExited ? (
               <Button variant="outline" size="sm" onClick={() => clearMeeting(session)} className="text-xs">
@@ -1497,7 +1447,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
           {uiT("議事録")}</Button>
         {session.stopRequested ? (
           <>
-            {/* 「終了」直後から戻れる（#3474）。録音の確定と後処理は止めずに札へ回す。 */}
+            {/* 「終了」直後から戻れる（#3474）。録音の確定と後処理は止めずに背景に移す。 */}
             <Button variant="outline" size="sm" onClick={() => backFromMeeting(session)} className="h-7 gap-1 text-xs">
               <ArrowLeft className="size-3.5" />
               {uiT("戻る")}</Button>
@@ -1508,17 +1458,14 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             )}
           </>
         ) : (
-          <Button variant="destructive" size="sm" onClick={() => stopListen(session.id, "end_button")} className="h-7 gap-1 text-xs">
+          <Button variant="destructive" size="sm" onClick={() => {
+            stopListen(session.id, "end_button")
+            setOpenedMeetingId(null)
+          }} className="h-7 gap-1 text-xs">
             <Square className="size-3 fill-current" />
             {uiT("終了")}</Button>
         )}
       </div>
-
-      {otherSessions.length > 0 && (
-        <div className="shrink-0 border-b border-border px-4 py-2">
-          <BackgroundMeetings meetings={otherSessions} onOpen={setOpenedMeetingId} />
-        </div>
-      )}
 
       <ScrollViewport className="max-h-[50%] shrink-0 border-b border-border bg-muted/20 px-4 py-2 text-xs" aria-label={uiT('会議の状態')}>
         <p className="font-medium">{uiT('録音')} <span className="font-normal text-muted-foreground">{uiT('音声入力の状態です。発話内容の正確さは終了後の文字起こしで確認してください。')}</span></p>
