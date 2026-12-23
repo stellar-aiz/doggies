@@ -517,9 +517,7 @@ function MeetingProgressOverlay({ label, progress }: { label: "会議の開始�
 
 const POST_STEP_LABELS = { recording: '録音を確定', transcription: '録音全体を文字起こし', minutes: '議事録を生成' } as const
 
-// 「戻る」で札に回した、同じプロジェクトの会議（#3474）。後処理が続いていること・終わったこと・
-// 失敗したことをここで見せ、押すとその会議の画面（進み具合・強制終了・議事録）を開き直す。
-// 札は利用者が開き直して「スタンバイに戻る」で畳むまで残る。
+// 議事録一覧の進捗行（#481）。中央のスタンバイ画面や聞き取り中の画面には重ねない。
 function BackgroundMeetings({ meetings, onOpen }: { meetings: ListenSession[]; onOpen: (id: string) => void }) {
   useUiTranslation()
   if (meetings.length === 0) return null
@@ -600,10 +598,9 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     stop: stopListen,
     kill: killListen,
     background: backgroundListen,
-    clear: clearListen,
   } = useListenSession()
-  // 札から開き直した会議（#3474）。閲覧中の選択なので、プロジェクト切替で外す。
-  const [openedMeetingId, setOpenedMeetingId] = useState<string | null>(null)
+  // 作業一覧から開き直した会議（#3474）。閲覧中の選択なので、プロジェクト切替で外す。
+  const [openedMeeting, setOpenedMeeting] = useState<{ id: string; result?: ListenSession } | null>(null)
   // 値は録音の session_ts。プロジェクト切替で外すので、探す先は常に表示中のプロジェクト。
 
   const [audioSelection, setAudioSelection] = useState<AudioSelection>({})
@@ -655,14 +652,19 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     () => Object.values(sessions).filter((s) => s.projectDir === activeProject?.path),
     [sessions, activeProject?.path]
   )
-  // 画面に出す会議: 札から開き直した会議 → 聞き取り中の会議 → 「戻る」を押していない最新の会議。
+  // 履歴から消しても、開いている詳細だけは閉じるまで最後の状態を表示する。
+  // 実行中は常に最新の状態を使い、結果なしで消えた録音を画面に残さない。
+  const currentMeeting = projectSessions.find((s) => s.id === openedMeeting?.id)
+  if (currentMeeting?.processExited && !openedMeeting?.result) {
+    setOpenedMeeting({ id: currentMeeting.id, result: currentMeeting })
+  }
+  const viewedResult = openedMeeting?.result?.projectDir === activeProject?.path ? openedMeeting?.result : null
+  // 画面に出す会議: 作業一覧から開き直した会議 → 聞き取り中の会議 → 背景に移していない最新の会議。
   // どれも無ければ standby（議事録閲覧 + 開始導線）を描画する。
   const session =
-    projectSessions.find((s) => s.id === openedMeetingId) ??
+    currentMeeting ?? viewedResult ??
     projectSessions.find((s) => s.phase === "live" && !s.stopRequested) ??
     projectSessions.filter((s) => !s.backgrounded).at(-1)
-  // 画面に出していない同じプロジェクトの会議。札として standby と会議中の画面に並べる。
-  const otherSessions = projectSessions.filter((s) => s !== session)
   const isStandby = session == null
   const [inputClock, setInputClock] = useState(() => Date.now())
   useEffect(() => {
@@ -695,7 +697,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     setConfirmStart(null)
   }
 
-  // 終了処理中の「戻る」（#3474）。プロセスは止めず、この会議を札に回して聴取を始める画面へ戻す。
+  // 終了処理中の「戻る」（#3474）。プロセスは止めず、この会議を背景に移して聴取を始める画面へ戻す。
   // 押した事実を先に残す（#2931 の regenerate_requested と同じ）。
   const backFromMeeting = (meeting: ListenSession) => {
     recordAppDiagnostic({
@@ -703,16 +705,13 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
       session: meeting.sessionTs ?? null,
       reason: meeting.phase === "post" ? "back_while_post" : "back_while_stopping",
     })
-    backgroundListen(meeting.id)
-    setOpenedMeetingId(null)
+    closeMeeting(meeting)
   }
 
-  // 終わった会議を畳む（「スタンバイに戻る」）。開き直していた会議なら、その選択も外す。
-  const clearMeeting = (meeting: ListenSession) => {
-    // 失敗行は会議 ID からエラーを開き直す。画面を閉じても参照先を残す。
-    if (meetingStatus(meeting).outcome === "failed") backgroundListen(meeting.id)
-    else clearListen(meeting.id)
-    setOpenedMeetingId(null)
+  // 詳細を閉じる操作は履歴の確認済み操作と独立させる。
+  const closeMeeting = (meeting: ListenSession) => {
+    if (!meeting.backgrounded) backgroundListen(meeting.id)
+    setOpenedMeeting(null)
   }
 
   const leadRunning = leadStartedAt != null
@@ -803,7 +802,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   }, paneStandby)
   // 一覧に保存済みファイルが現れたら処理中の行と入れ替える。警告は詳細を開けるよう残す。
   const rootListing = minutesTree.dirs.get(MINUTES_ROOT)
-  const railMeetings = otherSessions.filter((s) => {
+  const railMeetings = projectSessions.filter((s) => {
+    if (s === session || s.phase === "live") return false
     if (!s.minutes || meetingStatus(s).outcome !== "saved" || s.errorMsg || s.warnings.length || rootListing?.status !== "ready") return true
     const path = minutesRelPathIn(s.projectDir, s.minutes.path)
     return !rootListing.minutes.some((entry) => entry.relPath === path)
@@ -816,7 +816,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   if (projectPath !== lastMinutesDir) {
     setLastMinutesDir(projectPath)
     setAudioSelection({})
-    setOpenedMeetingId(null)
+    setOpenedMeeting(null)
     clear()
     // 未議事録レールも前プロジェクトを持ち越さない（regenerate プロセス自体の停止は下の effect で行う）。
     setSelectedRecording(null)
@@ -886,7 +886,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
       setSelectedRecording(null)
       setImportOpen(false)
       const meeting = projectSessions.find((s) => s.id === target.meetingId)
-      setOpenedMeetingId(meeting ? meeting.id : null)
+      setOpenedMeeting(meeting ? { id: meeting.id } : null)
       if (target.minutesRelPath) resume(target.minutesRelPath, false)
       else close()
     }
@@ -1030,7 +1030,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                 レール幅を超える名称を truncate で諦めず、レール内の横スクロールで全文まで読む。 */}
               {railMeetings.length > 0 && (
                 <div className="sticky left-0 w-[100cqw] pb-1">
-                  <BackgroundMeetings meetings={railMeetings} onOpen={setOpenedMeetingId} />
+                  <BackgroundMeetings meetings={railMeetings} onOpen={(id) => setOpenedMeeting({ id })} />
                 </div>
               )}
               <MinutesRailDir
@@ -1384,7 +1384,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             {renderUiMessage(session.errorMsg ?? "")}
           </Notice>
           <div>
-            <Button variant="outline" size="sm" onClick={() => clearMeeting(session)} className="text-xs">
+            <Button variant="outline" size="sm" onClick={() => closeMeeting(session)} className="text-xs">
               {uiT("スタンバイに戻る")}</Button>
           </div>
         </div>
@@ -1450,10 +1450,10 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             </>
           )}
           <div className="flex items-center gap-2">
-            {/* 処理中は「戻る」で聴取を始める画面へ戻れる（#3474）。後処理は止めずに札へ回す。
+            {/* 処理中は「戻る」で聴取を始める画面へ戻れる（#3474）。後処理は止めずに背景に移す。
                 処理が終わったら従来どおり「スタンバイに戻る」で畳む。 */}
             {session.processExited ? (
-              <Button variant="outline" size="sm" onClick={() => clearMeeting(session)} className="text-xs">
+              <Button variant="outline" size="sm" onClick={() => closeMeeting(session)} className="text-xs">
                 {uiT("スタンバイに戻る")}</Button>
             ) : (
               <Button variant="outline" size="sm" onClick={() => backFromMeeting(session)} className="gap-1 text-xs">
@@ -1532,7 +1532,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
           {uiT("議事録")}</Button>
         {session.stopRequested ? (
           <>
-            {/* 「終了」直後から戻れる（#3474）。録音の確定と後処理は止めずに札へ回す。 */}
+            {/* 「終了」直後から戻れる（#3474）。録音の確定と後処理は止めずに背景に移す。 */}
             <Button variant="outline" size="sm" onClick={() => backFromMeeting(session)} className="h-7 gap-1 text-xs">
               <ArrowLeft className="size-3.5" />
               {uiT("戻る")}</Button>
@@ -1543,17 +1543,14 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             )}
           </>
         ) : (
-          <Button variant="destructive" size="sm" onClick={() => stopListen(session.id, "end_button")} className="h-7 gap-1 text-xs">
+          <Button variant="destructive" size="sm" onClick={() => {
+            stopListen(session.id, "end_button")
+            setOpenedMeeting(null)
+          }} className="h-7 gap-1 text-xs">
             <Square className="size-3 fill-current" />
             {uiT("終了")}</Button>
         )}
       </div>
-
-      {otherSessions.length > 0 && (
-        <div className="shrink-0 border-b border-border px-4 py-2">
-          <BackgroundMeetings meetings={otherSessions} onOpen={setOpenedMeetingId} />
-        </div>
-      )}
 
       <ScrollViewport className="max-h-[50%] shrink-0 border-b border-border bg-muted/20 px-4 py-2 text-xs" aria-label={uiT('会議の状態')}>
         <p className="font-medium">{uiT('録音')} <span className="font-normal text-muted-foreground">{uiT('音声入力の状態です。発話内容の正確さは終了後の文字起こしで確認してください。')}</span></p>

@@ -332,14 +332,14 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
     (id: string, target: RecordingTarget, reason: "end_button" | "stop_and_start") => {
       if (liveIdRef.current === id) liveIdRef.current = null
       recordAppDiagnostic({ event: "listen_stop", operation: "shepherd_rediscover", session: target.sessionTs, reason })
-      patch(id, { stopRequested: true, statusLine: uiMessage("終了処理中…（議事録を生成します）") })
+      patch(id, { stopRequested: true, backgrounded: true, statusLine: uiMessage("終了処理中…（議事録を生成します）") })
       requestRecordingStop({ repoRoot: REPO_ROOT, ...target })
         .then(() => watchUntilEnded(id, target))
         .catch((e: unknown) => {
           // 送れなければ録音は続いている。表示を残し、理由を出して「終了」を押し直せるようにする。
           if (liveIdRef.current == null) liveIdRef.current = id
           patch(id, {
-            stopRequested: false,
+            stopRequested: false, backgrounded: false,
             statusLine: uiMessage("停止を要求できませんでした: {{value0}}", { value0: e instanceof Error ? e.message : String(e) }),
           })
         })
@@ -385,9 +385,9 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
       const cur = sessions[id]
       if (cur?.rediscovered && cur.sessionTs) return stopRediscovered(id, { projectDir: cur.projectDir, sessionTs: cur.sessionTs }, reason)
       // host 停止センチネルを送ると、listen は次の polling（最大 0.5 秒）で音声を畳む。
-      // UI 上は停止要求と同時に聞き取り中扱いを外し、別プロジェクトの start を許可する。
+      // UI 上は停止要求と同時に聞き取り中扱いを外し、同じ案件でも次の聞き取りを許可する。
       if (liveIdRef.current === id) liveIdRef.current = null
-      patch(id, { chatAvailable: false, chatPending: false, stopRequested: true, statusLine: uiMessage("終了処理中…（議事録を生成します）") })
+      patch(id, { chatAvailable: false, chatPending: false, stopRequested: true, backgrounded: true, statusLine: uiMessage("終了処理中…（議事録を生成します）") })
       runsRef.current[id]?.stop(reason)
     },
     [sessions, patch, stopRediscovered]
@@ -400,12 +400,12 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
   }, [patch])
 
   // 終了処理中の「戻る」（#3474）。プロセスもハンドルも残すので、後処理の進み具合・完了・失敗は
-  // この会議の状態に届き続け、札から開き直せば強制終了もできる（#1728 の出口を失わない）。
+  // この会議の状態に届き続け、作業一覧から開き直せば強制終了もできる（#1728 の出口を失わない）。
   const background = useCallback((id: string) => patch(id, { backgrounded: true }), [patch])
 
   const clear = useCallback((id: string) => {
     setSessions((prev) => {
-      if (!(id in prev)) return prev
+      if (!prev[id]?.processExited || !prev[id].backgrounded) return prev
       const next = { ...prev }
       delete next[id]
       return next
@@ -511,7 +511,7 @@ function recoveredProgress({ step, ...detail }: NonNullable<ActiveRecording["pos
 function rediscoveredSession(id: string, rec: ActiveRecording, projectName: string): ListenSession {
   return newSession(id, rec.projectDir, projectName, {
     rediscovered: true,
-    ...(rec.post && { ...recoveredProgress(rec.post), backgrounded: true }),
+    ...(rec.post && recoveredProgress(rec.post)),
     liveStatus: "listening",
     audioInputs: {},
     statusLine: rec.stopRequested
@@ -519,6 +519,7 @@ function rediscoveredSession(id: string, rec: ActiveRecording, projectName: stri
       : uiMessage("画面を開き直す前から続いている録音です。終了すると議事録を作成します。"),
     startedAt: sessionStartedAt(rec.sessionTs),
     stopRequested: rec.stopRequested,
+    backgrounded: rec.stopRequested || !!rec.post,
     sessionTs: rec.sessionTs,
   })
 }

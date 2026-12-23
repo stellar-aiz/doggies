@@ -55,6 +55,10 @@ const finishedRun = (overrides: Partial<AgentRun> = {}): AgentRun =>
   run({ status: "finished", finishedAt: FINISHED_AT, ...overrides })
 
 describe("AgentRail（#1395）", () => {
+  it("議事録の終了行では生成中と表示しない", () => {
+    expect(primaryLabel(finishedRun({ activity: "generating-minutes" }))).toBe("議事録の生成")
+  })
+
   it("失敗行の選択と確認済み操作を分ける", async () => {
     const failed = finishedRun({ agent: "meeting", status: "failed", activity: "generating-minutes" })
     runsMock.current = [failed]

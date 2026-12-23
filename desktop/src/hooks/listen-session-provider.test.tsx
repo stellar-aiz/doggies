@@ -307,7 +307,7 @@ describe("同じプロジェクトで後処理中に次の聴取を始める（#
     const first = captured.runs[0]
     act(() => first.options.onEvent(envelope("listen_started", { project_name: "ProjA", session_ts: "20261125-100000" })))
     act(() => hook.result.current.stop("listen-1"))
-    act(() => hook.result.current.background("listen-1"))
+    expect(hook.result.current.sessions["listen-1"].backgrounded).toBe(true)
     act(() => first.options.onEvent(envelope("post_meeting_started", { steps: ["minutes"] })))
     act(() => hook.result.current.start(startOptions))
     const second = captured.runs[1]

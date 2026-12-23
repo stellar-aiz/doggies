@@ -19,7 +19,7 @@ import type { MinutesCorrectChat } from "@/hooks/useMinutesCorrectChat"
 import type { DobermanAutoPatrolJob } from "@/hooks/useDobermanChat"
 
 // 既存 provider は state だけを差し替えたいので、hook 単位でモックする。
-const listenMock = { current: {} as Record<string, ListenSession> }
+const listenMock = { clear: vi.fn(), current: {} as Record<string, ListenSession> }
 const notification = vi.hoisted(() => ({ enabled: false, send: vi.fn() }))
 vi.mock("@/hooks/useCompletionNotifications", () => ({
   useCompletionNotifications: () => ({ enabled: notification.enabled }),
@@ -27,7 +27,7 @@ vi.mock("@/hooks/useCompletionNotifications", () => ({
 }))
 const minutesJobsMock = { current: {} as Record<string, MinutesJob> }
 vi.mock("@/hooks/useListenSession", () => ({
-  useListenSession: () => ({ sessions: listenMock.current }),
+  useListenSession: () => ({ sessions: listenMock.current, clear: listenMock.clear }),
 }))
 vi.mock("@/hooks/useMinutesJob", () => ({
   useMinutesJob: () => ({ jobs: minutesJobsMock.current }),
@@ -54,6 +54,7 @@ vi.mock("@/hooks/useProjects", () => ({
 
 afterEach(() => {
   cleanup()
+  listenMock.clear.mockClear()
   listenMock.current = {}
   minutesJobsMock.current = {}
   dobermanMock.current = {}
@@ -172,6 +173,21 @@ describe("AgentRunsProvider（#1395）", () => {
       "/proj/b::meeting::listen-2|b|meeting|generating-minutes|running",
       "/proj/a::meeting::listen-3|ProjA|meeting|generating-minutes|failed",
     ])
+  })
+
+  it("履歴の上限を超えたら最古の会議だけを解放する", () => {
+    const meetings: ListenSession[] = Array.from({ length: 21 }, (_, index) => ({
+      id: `listen-${index}`, projectDir: "/proj/a", projectName: "ProjA", startedAt: index,
+      phase: "post", liveStatus: "listening", statusLine: null, errorMsg: null, transcript: [],
+      rootQuestion: null, stopRequested: true, backgrounded: true, minutes: null, processExited: false, warnings: [],
+    }))
+    listenMock.current = Object.fromEntries(meetings.map(s => [s.id, s]))
+    const view = render(<AgentRunsProvider><Observer /></AgentRunsProvider>)
+    listenMock.current = Object.fromEntries(meetings.map(s =>
+      [s.id, { ...s, processExited: true, errorMsg: "生成失敗" }]))
+    view.rerender(<AgentRunsProvider><Observer /></AgentRunsProvider>)
+    expect(observed()).toHaveLength(20)
+    expect(listenMock.clear).toHaveBeenCalledExactlyOnceWith("listen-0")
   })
 
   it("議事録化ジョブを情報収集AI の稼働として出す（失敗して残っているジョブは出さない・#1655）", () => {

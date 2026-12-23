@@ -76,7 +76,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
   // 登録元（useId）→ その登録元が今抱えている run 集合。
   const [sources, setSources] = useState<Record<string, AgentRunInput[]>>({})
   const [ledger, setLedger] = useState<Ledger>(EMPTY_LEDGER)
-  const { sessions } = useListenSession()
+  const { sessions, clear: clearListen } = useListenSession()
   const { jobs: minutesJobs } = useMinutesJob()
   const { extras: meetingExtras } = usePostMeetingExtras()
   const { jobs: dobermanChats, autoPatrols: dobermanAutoPatrols = NO_AUTO_PATROLS } = useDobermanChat()
@@ -147,7 +147,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
         id,
         projectPath: s.projectDir,
         agent: "meeting",
-        ...(post && { target: { kind: "meeting", meetingId: s.id } }),
+        target: { kind: "meeting", meetingId: s.id },
         activity: post ? "generating-minutes" : step,
         transcriptionPercent,
         startedAt: s.startedAt ?? 0,
@@ -247,6 +247,19 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
   if (signature(live) !== signature(ledger.live)) {
     setLedger((prev) => reconcile(prev, live, outcomes))
   }
+
+  // × と上限超過のどちらでも、履歴が参照しなくなった会議だけを片付ける。
+  // 議事録やエラーはプロセス終了前にも届くので、後処理中は履歴から消えても待つ。
+  const retainedMeetings = useMemo(() => new Set(ledger.finished.flatMap(({ target }) =>
+    target?.kind === "meeting" ? [target.meetingId] : []
+  )), [ledger.finished])
+  useEffect(() => {
+    for (const session of Object.values(sessions)) {
+      if (session.backgrounded && session.processExited && !retainedMeetings.has(session.id)) {
+        clearListen(session.id)
+      }
+    }
+  }, [sessions, retainedMeetings, clearListen])
 
   useEffect(() => {
     latest.current = { live, finished: ledger.finished, enabled: notificationsEnabled, nameOf }
