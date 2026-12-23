@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { ChevronDown, ChevronRight, X } from "lucide-react"
+import { AlertTriangle, ChevronDown, ChevronRight, X } from "lucide-react"
 import { translate as uiT } from "@/lib/i18n"
 import { useUiTranslation } from "@/hooks/useUiTranslation"
 import { cn } from "@/lib/utils"
@@ -50,7 +50,7 @@ const clock = (at: number) => (at > 0 ? new Date(at).toTimeString().slice(0, 5) 
 /** 開始 / 終了時刻の静的表記。稼働中 "HH:MM 開始"・終了 "HH:MM〜HH:MM"。不明（0）は出さない。 */
 function timeLabel(run: AgentRun): string | null {
   const started = clock(run.startedAt)
-  const finished = run.status === "finished" ? clock(run.finishedAt ?? 0) : null
+  const finished = run.status !== "running" ? clock(run.finishedAt ?? 0) : null
   if (started && finished) return `${started}〜${finished}`
   if (started) return uiT("{{value0}} 開始", { value0: started })
   if (finished) return `〜${finished}`
@@ -98,7 +98,7 @@ function groupByProject(runs: AgentRun[]): ProjectGroup[] {
     }
     group.runs.push(run)
     group.startedAt = Math.min(group.startedAt, run.startedAt)
-    if (run.status === "finished") group.finished += 1
+    if (run.status !== "running") group.finished += 1
     else group.running += 1
   }
   const last = (group: ProjectGroup) => (group.key === AUTO_TIDY_KEY ? 1 : 0)
@@ -113,7 +113,7 @@ const STATUS_SLOT = "mt-1.5 flex size-5 shrink-0 items-center justify-center"
 
 function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: AgentRun) => void; onDismiss: (id: string) => void }) {
   const tooltip = tooltipOf(run)
-  const finished = run.status === "finished"
+  const finished = run.status !== "running"
   const primary = primaryLabel(run)
   const secondary = secondaryLabel(run)
   return (
@@ -133,14 +133,19 @@ function RunRow({ run, onSelect, onDismiss }: { run: AgentRun; onSelect: (run: A
         </span>
         <span className="min-w-0 flex-1 text-[11px] leading-4">
           <span className={cn("block truncate", !finished && "text-sky-700 dark:text-sky-300")}>{primary}</span>
+          {run.status === "failed" && (
+            <span className="flex items-center gap-1 text-destructive">
+              <AlertTriangle className="size-3" aria-hidden="true" />
+              {uiT("失敗しました")}
+            </span>
+          )}
           {secondary && <span className="block truncate text-muted-foreground">{secondary}</span>}
         </span>
       </SidebarMenuButton>
       {/* 消すボタンは状態表示ではなく操作（確認済みにして一覧から消す）。button は行の
           sibling なので、押しても行の遷移は発火しない。hover 表示にすると消す手段自体が
           見つからないため常時出す。印は通知を閉じるのと同じ ×（#171）: 言語を問わず通じ、
-          文言の長さで作業名の幅を奪わない。✓ は成功と読めるので使わない（成功 / 失敗の区別を
-          持っていない）。意味は title（ツールチップ）と aria-label が言葉で補う。
+          文言の長さで作業名の幅を奪わない。✓ は成功と読めるので使わない（成否不明の終了もある）。意味は title（ツールチップ）と aria-label が言葉で補う。
           稼働中は同じ枠に点滅する点だけを置き、押せるものを置かない（停止と誤解させない）。 */}
       {finished ? (
         <button

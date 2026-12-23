@@ -26,6 +26,7 @@ export const detailLabel = (run: AgentRun) => {
   if (run.minutesOutcome === "failed") return uiT("議事録化が完了しませんでした")
   if (run.transcriptionPercent !== undefined && run.status === "running")
     return uiT("文字起こし中") + (run.transcriptionPercent === null ? "" : " " + run.transcriptionPercent + "%")
+  if (!run.detail && run.status !== "running" && run.activity === "generating-minutes") return uiT("議事録の生成")
   return run.detail ?? (run.activity ? uiT(ACTIVITY_LABELS[run.activity]) : undefined)
 }
 
@@ -39,7 +40,7 @@ export function primaryLabel(run: AgentRun): string {
   return detailLabel(run) ?? dogProject(run)
 }
 
-/** 作業終了の OS 通知の文面。成否は持っていないので「終了」と書き、成功を断定しない（#2531）。 */
+/** 作業終了の OS 通知の文面。成否不明の場合もあるので「終了」と書き、成功を断定しない（#2531）。 */
 export function completionCopy(run: AgentRun): { title: string; body: string } {
   return { title: primaryLabel(run), body: uiT("{{value0}} の作業が終了しました", { value0: run.projectName }) }
 }

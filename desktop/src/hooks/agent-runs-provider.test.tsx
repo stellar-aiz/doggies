@@ -154,17 +154,23 @@ describe("AgentRunsProvider（#1395）", () => {
       // 同じプロジェクトで後処理中の前の会議（#3474）は、会議ごとに別の行になる。
       "listen-3": { ...base, id: "listen-3", projectDir: "/proj/a", phase: "post", startedAt: 50 },
     }
-    render(
-      <AgentRunsProvider>
-        <Observer />
-      </AgentRunsProvider>
-    )
+    const view = render(<AgentRunsProvider><Observer /></AgentRunsProvider>)
 
     expect(observed()).toEqual([
       "/proj/a::meeting::listen-3|ProjA|meeting|generating-minutes|running",
       "/proj/a::meeting::listen-1|ProjA|meeting|listening|running",
       // レジストリに無いプロジェクトはフォルダ名へフォールバックする
       "/proj/b::meeting::listen-2|b|meeting|generating-minutes|running",
+    ])
+    listenMock.current = {
+      ...listenMock.current,
+      "listen-3": { ...listenMock.current["listen-3"], errorMsg: "生成エラー" },
+    }
+    view.rerender(<AgentRunsProvider><Observer /></AgentRunsProvider>)
+    expect(observed()).toEqual([
+      "/proj/a::meeting::listen-1|ProjA|meeting|listening|running",
+      "/proj/b::meeting::listen-2|b|meeting|generating-minutes|running",
+      "/proj/a::meeting::listen-3|ProjA|meeting|generating-minutes|failed",
     ])
   })
 

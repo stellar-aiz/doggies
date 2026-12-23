@@ -237,7 +237,7 @@ describe("終了処理中の「戻る」（#3474）", () => {
     close(0, { code: null, signal: 9 })
     await user.click(screen.getByRole("button", { name: "スタンバイに戻る" }))
     expect(screen.getByRole("button", { name: "終了" })).toBeTruthy()
-    expect(cards()).toBeNull()
+    expect(card().getAttribute("data-meeting-state")).toBe("failed")
   })
 
   it("札は、処理が終わったあと開き直して「スタンバイに戻る」で片付く", async () => {

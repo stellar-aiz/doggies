@@ -31,7 +31,8 @@ import { sendCompletionNotification, useCompletionNotifications } from "@/hooks/
 const MAX_FINISHED = 20
 
 /** 終了台帳に積む run（live から消えた瞬間の最終スナップショット + 終了時刻）。 */
-type FinishedRun = AgentRunInput & { finishedAt: number }
+type FinishedRun = AgentRunInput & { finishedAt: number; status: "finished" | "failed" }
+type Outcome = Pick<FinishedRun, "status" | "target" | "minutesOutcome">
 
 type Ledger = {
   /** 直前に観測した live 集合（id → 最終スナップショット）。終了の差分を取るために保持する。 */
@@ -60,12 +61,12 @@ const signature = (runs: Record<string, AgentRunInput>) =>
  * 台帳は常に新しい順で持つので、上限超過は末尾（台帳に入るのが最も古い run）から落ちる。
  * 複数 run が同じ描画で消えた場合の新旧は、live へ載った順（＝ live の挿入順）で決める。
  */
-function reconcile(prev: Ledger, live: Record<string, AgentRunInput>, completedTargets: Map<string, Partial<AgentRunInput>>): Ledger {
+function reconcile(prev: Ledger, live: Record<string, AgentRunInput>, outcomes: Map<string, Outcome>): Ledger {
   // 終了時刻はここで打つ（描画本体を純粋に保つため、時刻取得はコンポーネント外に置く）。
   const now = Date.now()
   const vanished = Object.values(prev.live)
     .filter((run) => !(run.id in live))
-    .map((run): FinishedRun => ({ ...run, ...completedTargets.get(run.id), finishedAt: now }))
+    .map((run): FinishedRun => ({ ...run, status: "finished", ...outcomes.get(run.id), finishedAt: now }))
     .reverse()
   const finished = [...vanished, ...prev.finished.filter((run) => !(run.id in live))]
   return { live, finished: finished.slice(0, MAX_FINISHED) }
@@ -126,15 +127,16 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
   // 止めた瞬間に「終了した listen 行」と「議事録生成中の post 行」が並び、まだ終わっていない
   // 作業に終了表示が付く。停止要求中（stopRequested）も live のままにして、議事録が出る
   // （または失敗する）まで 1 行が生き続けるようにする。
-  const { derived, completedTargets } = useMemo(() => {
+  const { derived, outcomes } = useMemo(() => {
     const out: AgentRunInput[] = []
-    const completedTargets = new Map<string, Partial<AgentRunInput>>()
+    const outcomes = new Map<string, Outcome>()
     for (const s of Object.values(sessions)) {
       const id = `${s.projectDir}::meeting::${s.id}`
       const { step, outcome, transcriptionPercent } = meetingStatus(s)
       if (outcome) {
         const minutesRelPath = minutesRelPathIn(s.projectDir, s.minutes?.path)
-        completedTargets.set(id, {
+        outcomes.set(id, {
+          status: outcome === "failed" ? "failed" : "finished",
           minutesOutcome: outcome,
           target: { kind: "meeting", meetingId: s.id, minutesRelPath },
         })
@@ -224,7 +226,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
         startedAt: chat.turnStartedAt ?? 0,
       })
     }
-    return { derived: out, completedTargets }
+    return { derived: out, outcomes }
   }, [sessions, minutesJobs, meetingExtras, dobermanChats, dobermanAutoPatrols, correctChats])
 
   // 導出 + 登録をマージした「いま走っている集合」。id 衝突（同じ実行を 2 系統から拾う等）は
@@ -243,7 +245,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
   // 新たに持ち込まない。台帳が持つ
   // 直前の live と一致したら止まるので収束する。
   if (signature(live) !== signature(ledger.live)) {
-    setLedger((prev) => reconcile(prev, live, completedTargets))
+    setLedger((prev) => reconcile(prev, live, outcomes))
   }
 
   useEffect(() => {
@@ -261,7 +263,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
         const current = latest.current
         if (!mounted.current || !current.enabled || finished.id in current.live ||
             !current.finished.includes(finished)) return
-        void sendCompletionNotification({ ...finished, projectName: current.nameOf(finished.projectPath), status: "finished" })
+        void sendCompletionNotification({ ...finished, projectName: current.nameOf(finished.projectPath) })
       }, 0)
     }
   }, [ledger.finished, notificationsEnabled])
@@ -275,7 +277,7 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
     // 台帳は常に新しい順で持っているので並べ替えは不要。
     const finished = ledger.finished
       .filter((run) => !(run.id in live))
-      .map((run): AgentRun => ({ ...run, projectName: nameOf(run.projectPath), status: "finished" }))
+      .map((run): AgentRun => ({ ...run, projectName: nameOf(run.projectPath) }))
     return [...running, ...finished]
   }, [live, ledger, nameOf])
 

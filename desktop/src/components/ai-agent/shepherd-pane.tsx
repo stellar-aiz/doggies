@@ -709,7 +709,9 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
 
   // 終わった会議を畳む（「スタンバイに戻る」）。開き直していた会議なら、その選択も外す。
   const clearMeeting = (meeting: ListenSession) => {
-    clearListen(meeting.id)
+    // 失敗行は会議 ID からエラーを開き直す。画面を閉じても参照先を残す。
+    if (meetingStatus(meeting).outcome === "failed") backgroundListen(meeting.id)
+    else clearListen(meeting.id)
     setOpenedMeetingId(null)
   }
 
