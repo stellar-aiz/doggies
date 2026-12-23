@@ -38,22 +38,33 @@ node node_modules/vite/bin/vite.js --port $url.Port --strictPort
 
 ## 実行と判定
 
-別の PowerShell で対象版のルートから実行する。スクリプトは全試行で同じものを使う。
-下の版名と順番を各回更新し、空いている専用デバッグポートを指定する。
-結果は新しい一連の試験ごとに空の専用ディレクトリへ保存する。
+別の PowerShell で対象版のルートから実行する。9649 は空いている専用ポートに置き換える。
+各試行の終了後にアプリを閉じ、次の試行では以下を再実行する。
 
 ```powershell
-$version = git rev-parse HEAD
-uv run --isolated --no-project --with playwright --with psutil python scripts/desktop_tab_perf.py perf-env.json $version 1 "$env:TEMP/tab-perf-run1" --port 9649 --identifier com.stellar-aiz.tab-perf
+$env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:TEMP ("tab-perf-" + [guid]::NewGuid())
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9649"
+$app = Start-Process .\desktop\src-tauri\target\debug\doggies-desktop.exe -PassThru
+$app.Id
+git rev-parse HEAD
 ```
 
-chat-scroll-0 の Husky「Scroll conversation 1」から Shepherd → Doberman → Husky →
-Doberman → Shepherd → Husky を繰り返す。ログ上は順に meeting、plan、work が各犬に対応する。
-毎回 2 フレームと 100 ms 待ち選択を確認する。準備 12 回後と各 36 回の区間末に GC を行い、
-JS ヒープ、DOM ノード、リスナー、PerformanceMeasure の件数、描画プロセスの Private Bytes を記録する。
+以下は Playwright で操作を再現するための仕様。実行用スクリプトは同梱しない。
 
-順番ごとの PNG と JSON を確認する。samples[0] が準備後、以降は区間 1〜8。
-rows は準備を除く 288 操作。summary は全体・方向別中央値、p95（昇順 274 番目）、
-最初と最後の 72 回の中央値と後者÷前者、最終と準備後の Private Bytes の差。
-欠測・重複・順序違い、プロセス特定不能は無効。画面照合に失敗したら撮影せず停止する。
-無効なら原因を解消して新規起動から再試行する。速度とメモリの合否は #495 で判定する。
+1. Playwright の `connect_over_cdp` で `http://127.0.0.1:9649` に接続し、provision が返した desktop_dev の画面を前面に出す。
+2. 操作前と撮影の都度、表示全案件の名前とパスを fixture HOME の `.doggies/config/projects.json` と照合する。全パスの実体が同 HOME 内にあることを確認できない場合や一覧が一致しない場合は、撮影せず `BLOCKED[ENV]` で停止する。
+3. chat-scroll-0 の Husky で「Scroll conversation 1」を開き、3ターン目の末尾まで読み込まれたことを確認する。ここまでの操作ログは除外する。
+4. Shepherd → Doberman → Husky → Doberman → Shepherd → Husky の順にタブをクリックする。毎回 requestAnimationFrame を2回待ち、さらに100 ms後に対象タブの aria-selected が true であることを確認する。準備は2周、続けて6周ずつ8区間を測る。
+5. 準備後と各区間末に CDP の `HeapProfiler.collectGarbage` を実行する。`Runtime.getHeapUsage` の usedSize、`Memory.getDOMCounters` の nodes と jsEventListeners、`performance.getEntriesByType('measure').length`、アプリ配下の WebView2 描画プロセスの Private Bytes を記録する。
+6. 終了画面を保存する。記録には試行順、版、アプリと描画プロセスの PID、区間、操作番号、方向、所要時間を残す。実案件の本文やパスは出力しない。
+
+## ログ照合と集計
+
+`%LOCALAPPDATA%\com.stellar-aiz.tab-perf\logs` の doggies-desktop_*.log を時刻順に読み、最後に doggies-desktop.log を読む。
+対象 PID と同じ起動インスタンスの `desktop_lifecycle` の `agent_tab` だけを抽出する。
+Shepherd、Doberman、Husky は順に meeting、plan、work に対応する。
+準備を含む300回の from と to を操作列と照合し、欠測・重複・順序違い、選択失敗、プロセス特定不能なら試行を無効にする。
+
+準備12回を除く288回の duration_ms から、全体と方向別の中央値、p95（昇順274番目）、
+最初と最後の各72回の中央値と後者÷前者を求める。Private Bytes は最終値から準備後の値を引く。
+各組の比較と速度目標は #495 を参照する。
