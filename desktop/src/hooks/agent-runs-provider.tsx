@@ -1,6 +1,7 @@
 import { jobRunning } from "@/lib/doberman-jobs"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useListenSession } from "@/hooks/useListenSession"
+import { meetingStatus } from "./meeting-status"
 import { useMinutesJob } from "@/hooks/useMinutesJob"
 import { usePostMeetingExtras } from "@/hooks/usePostMeetingExtras"
 import { useDobermanChat, type DobermanChatContextType } from "@/hooks/useDobermanChat"
@@ -130,28 +131,23 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
     const completedTargets = new Map<string, Partial<AgentRunInput>>()
     for (const s of Object.values(sessions)) {
       const id = `${s.projectDir}::meeting::${s.id}`
-      if (s.minutes) {
-        const minutesRelPath = minutesRelPathIn(s.projectDir, s.minutes.path)
+      const { step, outcome, transcriptionPercent } = meetingStatus(s)
+      if (outcome) {
+        const minutesRelPath = minutesRelPathIn(s.projectDir, s.minutes?.path)
         completedTargets.set(id, {
-          minutesOutcome: s.postProgress?.failed ? "partial" : "saved",
-          ...(minutesRelPath && { target: { kind: "meeting", meetingId: s.id, minutesRelPath } }),
+          minutesOutcome: outcome,
+          target: { kind: "meeting", meetingId: s.id, minutesRelPath },
         })
         continue
       }
-      if (s.errorMsg != null) {
-        completedTargets.set(id, { minutesOutcome: "failed", target: { kind: "meeting", meetingId: s.id } })
-        continue
-      }
-      const post = s.phase === "post"
+      const post = step !== "listening" && step !== "stopping"
       out.push({
         id,
         projectPath: s.projectDir,
         agent: "meeting",
         ...(post && { target: { kind: "meeting", meetingId: s.id } }),
-        activity: post ? "generating-minutes" : s.stopRequested ? "stopping" : "listening",
-        ...(post && s.postStep === "transcription" && {
-          transcriptionPercent: s.postProgress?.total ? Math.floor(100 * s.postProgress.done / s.postProgress.total) : null,
-        }),
+        activity: post ? "generating-minutes" : step,
+        transcriptionPercent,
         startedAt: s.startedAt ?? 0,
       })
     }

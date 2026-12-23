@@ -120,6 +120,21 @@ async function stopFirstMeeting(user: ReturnType<typeof userEvent.setup>, { post
 }
 
 describe("終了処理中の「戻る」（#3474）", () => {
+  it("保存後にエラーが届いても一覧と詳細に保存結果を残し、再実行は案内しない", async () => {
+    const user = userEvent.setup()
+    await stopFirstMeeting(user, { post: true })
+    await user.click(backButton())
+    emit(0, "post_meeting_progress", { step: "transcription", done: 3, total: 3, failed: 1 })
+    emit(0, "minutes_written", { minutes_path: "/proj/a/1_Communication/Minutes/m.md", text: "# 議事録" })
+    emit(0, "error", { message: "保存後の処理でエラー" })
+    const label = "議事録を保存しました（一部未認識）"
+    expect(card().textContent).toContain(label)
+    await user.click(card())
+    expect(screen.getByText(label)).toBeTruthy()
+    expect(screen.getByText("保存後の処理でエラー")).toBeTruthy()
+    expect(screen.queryByText(/議事録化を再実行/)).toBeNull()
+  })
+
   it("保存済みファイルが一覧に現れたら進捗行と入れ替える", async () => {
     const user = userEvent.setup()
     await stopFirstMeeting(user, { post: true })

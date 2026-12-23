@@ -69,6 +69,7 @@ import { isSupportedMeetingUrl } from "@/lib/meeting-url"
 import { MINUTES_ROOT } from "@/lib/project-paths"
 import { useMinutesTree, type MinutesDirState } from "@/hooks/use-minutes-tree"
 import { recordingHasMinutes } from "@/lib/recording-result"
+import { meetingStatus } from "@/hooks/meeting-status"
 import { useListenSession, type ListenSession, type StartListenOptions, type PostMeetingStepWarning } from "@/hooks/useListenSession"
 import { recordAppDiagnostic } from "@/lib/app-log"
 import { useMinutesJob } from "@/hooks/useMinutesJob"
@@ -525,16 +526,17 @@ function BackgroundMeetings({ meetings, onOpen }: { meetings: ListenSession[]; o
   return (
     <ul aria-label={uiT("前の会議")} className="flex flex-col gap-1">
       {meetings.map((m) => {
-        const failed = m.phase === "failed" || m.errorMsg != null
-        const done = !failed && m.minutes != null
+        const { step, outcome, transcriptionPercent } = meetingStatus(m)
+        const failed = outcome === "failed"
+        const done = outcome === "saved" || outcome === "partial"
         const time = m.sessionTs
           ? formatSessionTs(m.sessionTs)
           : m.startedAt != null ? new Date(m.startedAt).toTimeString().slice(0, 5) : ""
         let status = uiT("会議の終了処理中です")
         if (failed) status = uiT("失敗しました")
-        else if (done) status = m.postProgress?.failed ? uiT("議事録を保存しました（一部未認識）") : uiT("議事録ができました")
-        else if (m.postStep === "transcription") status = uiT("文字起こし中")
-        else if (m.postStep === "minutes") status = uiT("議事録を生成中")
+        else if (done) status = outcome === "partial" ? uiT("議事録を保存しました（一部未認識）") : uiT("議事録ができました")
+        else if (step === "transcription") status = uiT("文字起こし中")
+        else if (step === "minutes") status = uiT("議事録を生成中")
         return (
           <li key={m.id}>
             <button
@@ -553,10 +555,10 @@ function BackgroundMeetings({ meetings, onOpen }: { meetings: ListenSession[]; o
               <span className="min-w-0 flex-1">
                 <span className="block font-medium tabular-nums" title={uiT("前の会議（{{time}} 開始）", { time })}>{time}</span>
                 <span className="text-muted-foreground">{status}</span>
-                {!failed && m.postStep === "transcription" && m.postProgress && m.postProgress.total > 0 && (
+                {transcriptionPercent != null && m.postProgress && (
                   <span className="mt-1 block text-[11px] tabular-nums">
                     <progress aria-label={uiT("文字起こし中")} className="block h-1.5 w-full accent-sky-600" value={m.postProgress.done} max={m.postProgress.total} />
-                    {Math.floor(100 * m.postProgress.done / m.postProgress.total)}%
+                    {transcriptionPercent}%
                     {m.postProgress.eta_s != null && m.postProgress.eta_s > 0 && " · " + uiT("残り約 {{minutes}} 分", { minutes: Math.ceil(m.postProgress.eta_s / 60) })}
                   </span>
                 )}
@@ -800,7 +802,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   // 一覧に保存済みファイルが現れたら処理中の行と入れ替える。警告は詳細を開けるよう残す。
   const rootListing = minutesTree.dirs.get(MINUTES_ROOT)
   const railMeetings = otherSessions.filter((s) => {
-    if (!s.minutes || s.postProgress?.failed || s.warnings.length || rootListing?.status !== "ready") return true
+    if (!s.minutes || meetingStatus(s).outcome !== "saved" || s.errorMsg || s.warnings.length || rootListing?.status !== "ready") return true
     const path = minutesRelPathIn(s.projectDir, s.minutes.path)
     return !rootListing.minutes.some((entry) => entry.relPath === path)
   })
@@ -1370,7 +1372,9 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   }
 
   // --- failed ---------------------------------------------------------------
-  if (session.phase === "failed") {
+  const { step: currentStep, outcome, failedIntervals } = meetingStatus(session)
+  const activeStep = outcome ? null : currentStep
+  if (session.phase === "failed" && outcome === "failed") {
     return (
       <ScrollViewport className="flex h-full min-h-0 w-full flex-col items-center px-6 py-6">
         <div className="flex w-full max-w-2xl flex-col gap-4">
@@ -1387,7 +1391,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   }
 
   // --- post-meeting ----------------------------------------------------------
-  if (session.phase === "post") {
+  if (session.phase === "post" || session.minutes) {
     return (
       <div className="relative h-full min-h-0 w-full">
       <ScrollViewport className="flex h-full min-h-0 w-full flex-col items-center px-6 py-6">
@@ -1395,19 +1399,20 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
           <div className="rounded-md border border-border bg-muted/40 px-3 py-3 text-sm">
             <p className="font-medium">{uiT('会議後の処理')}</p>
             {session.sessionTs && <p className="text-xs text-muted-foreground">{formatSessionTs(session.sessionTs)}</p>}
-            {session.minutes && <p role="status">{uiT("議事録ができました")}</p>}
-            {!!session.postProgress?.failed && (
-              <Notice>{uiT("文字起こしで {{count}} 区間を完全に認識できませんでした。", { count: session.postProgress.failed })}</Notice>
+            {outcome === "saved" && <p role="status">{uiT("議事録ができました")}</p>}
+            {outcome === "partial" && <p role="status">{uiT("議事録を保存しました（一部未認識）")}</p>}
+            {failedIntervals > 0 && (
+              <Notice>{uiT("文字起こしで {{count}} 区間を完全に認識できませんでした。", { count: failedIntervals })}</Notice>
             )}
             <ol className="mt-2 space-y-1 text-xs text-muted-foreground">
               {(['recording', 'transcription', 'minutes'] as const).map((step, index) => (
-                <li key={step} className={cn(session.postStep === step && !session.errorMsg && 'font-medium text-foreground')}>
-                  {session.minutes || (session.postStep === "minutes" && step !== "minutes") || (session.postStep === "transcription" && step === "recording")
+                <li key={step} className={cn(activeStep === step && 'font-medium text-foreground')}>
+                  {session.minutes || (currentStep === "minutes" && step !== "minutes") || (currentStep === "transcription" && step === "recording")
                     ? <CheckCircle2 className="mr-1 inline size-3 text-emerald-600" />
                     : (index + 1) + ". "}
                   {uiT(POST_STEP_LABELS[step])}
-                  {session.postStep === step && !session.errorMsg && <Loader2 className="ml-2 inline size-3 animate-spin" />}
-                  {step === 'transcription' && session.postStep === 'transcription' && !session.errorMsg && session.postProgress && (
+                  {activeStep === step && <Loader2 className="ml-2 inline size-3 animate-spin" />}
+                  {step === 'transcription' && activeStep === step && session.postProgress && (
                     <TranscriptionProgress progress={session.postProgress} />
                   )}
                 </li>
@@ -1419,7 +1424,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
               {renderUiMessage(session.errorMsg ?? "")}
             </Notice>
           )}
-          {session.errorMsg && <p className="text-xs text-muted-foreground">{uiT('録音が残っている場合は、スタンバイの「未議事録の記録」から議事録化を再実行できます。')}</p>}
+          {outcome === "failed" && <p className="text-xs text-muted-foreground">{uiT('録音が残っている場合は、スタンバイの「未議事録の記録」から議事録化を再実行できます。')}</p>}
           {/* 成果物ステップ（slack/pdf）の soft-fail（#2204）。議事録の完了表示とは独立に見せる
               — run 自体は失敗扱いにしていないので、上の errorMsg（失敗終端）とは別の行に出す。 */}
           <PostMeetingWarnings warnings={session.warnings} />
@@ -1483,7 +1488,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
         </AlertDialog>
       </ScrollViewport>
       {/* 議事録が書けた後もプロセスが畳み終わるまでは終了処理中（#3361）。 */}
-      {!session.processExited && !session.errorMsg && !session.minutes && !session.postProgress && session.postStep !== "minutes" && <MeetingProgressOverlay label="会議の終了処理中です" />}
+      {!session.processExited && !outcome && !session.postProgress && currentStep !== "minutes" && <MeetingProgressOverlay label="会議の終了処理中です" />}
       </div>
     )
   }
