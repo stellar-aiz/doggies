@@ -785,6 +785,7 @@ def test_doctor_persona_declares_the_in_process_transcription_vocabulary():
         "file_transcription_runtime_loaded",
         "file_transcription_unfinished",
         "file_transcription_mark_failed",
+        "file_transcription_cleanup_failed",
     ):
         assert event in prompt, f"doctor.md に {event} が無い"
         assert event in doctor_facts._POST_MEETING_EVENTS

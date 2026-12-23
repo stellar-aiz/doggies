@@ -795,12 +795,15 @@ def confined_failure_message(abs_dir: Path, *, session_ts: str, rc: int, result:
             # rc == 0 で議事録が無いだけ（transcript 空・step 未選択）のときは添えない。
             # クラッシュしていないので、無関係な警告行を真因に見せてしまう。
             cause += f"\n--- confined 子の stderr（末尾）---\n{confinement.confined_stderr_tail()}"
-    transcript_path = abs_dir / SESSIONS_DIR / session_ts / "transcript.txt"
-    return (
-        f"{cause}\n"
-        f"文字起こしは残っています: {transcript_path}\n"
-        f'再実行: doggies shepherd regenerate-minutes "{abs_dir}" --session-ts {session_ts}'
-    )
+    session_dir = abs_dir / SESSIONS_DIR / session_ts
+    transcript_path = session_dir / "transcript.txt"
+    # 実在するものだけを案内する（文字起こしが確定しなかった会議には transcript.txt が無い。Issue #504）。
+    remains = ""
+    if transcript_path.is_file():
+        remains = f"文字起こしは残っています: {transcript_path}\n"
+    elif (audio_path := session_audio_path(session_dir)) is not None:
+        remains = f"録音は残っています: {audio_path}\n"
+    return f'{cause}\n{remains}再実行: doggies shepherd regenerate-minutes "{abs_dir}" --session-ts {session_ts}'
 
 
 def _mark_post_meeting_failed(error: str) -> None:

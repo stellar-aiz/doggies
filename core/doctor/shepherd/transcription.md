@@ -28,7 +28,16 @@
   faulthandler の Python のスタックが残る。印はその区間の結果保存時か、代替も失敗した後の次回再試行準備で消える。
 - `file_transcription_mark_failed{action, file, error_type, error}`（level warn）: 印の書き込み（`write`）・削除（`clear`）・
   読み取り（`read`）に失敗した。処理は止めない。
-- `post_meeting_transcription_failed` / `post_meeting_partial_input`: 全文認識が未完了。
-  議事録を停止せず、取得済み区間またはライブ転写を使用する。`origin` が入力由来。
-  過去の確定稿は `transcripts/` に保持される。
+- `post_meeting_partial_input`: 全文認識が未完了。議事録を停止せず、取得済み区間またはライブ転写を使用する。
+  `origin` が入力由来。過去の確定稿は `transcripts/` に保持される。
+- `post_meeting_transcription_failed{error_type, errno, where}`（level error）: 全文認識が例外で終わり、この回の本文は
+  使えなかった。文字起こしを始める前からあった稿があればそれで続け（`post_meeting_partial_input`）、無ければ議事録は
+  作られない（子の run に `post_meeting_no_input`）。`where` は発生箇所（ファイル名:行、右が最も深い）。
+  認識済みの区間は `transcription/<identity>/` に残り、`regenerate-minutes` で再利用される。
+- `file_transcription_cleanup_failed{target, error_type, errno}`（level warn、Issue #504）: 文字起こしの後の片付けに失敗した。
+  これが原因で本文が失われることはない。`target` は `session` / `model` / `priority` / `faulthandler` / `log`。
+  `log` は RunLog の debug ログを閉じる処理で、同期フォルダ（OneDrive 等）の時間切れなら `TimeoutError`
+  （`errno` は macOS で 60、Linux で 110）。debug ログの末尾が欠けていることがある。
+  この記録が無い古い版では、`file_transcription_finalized` の直後の `post_meeting_transcription_failed`
+  （`TimeoutError`）が同じ失敗で、本文ごと捨てられていた。`regenerate-minutes` で作り直せる。
 - WebRTC の `audio_recording_incomplete`（`source=webrtc`、#2693）は payload で読む。`reason=flush_failed` は退出時に未送信を送り切れなかった（`error` に理由の文面、`unsent_seconds` が欠けた末尾の長さ）。`error_type` があれば flush 自体が返らず Python 側で打ち切った（`TimeoutError` 等）ことを示し、そのときの `unsent_seconds` / `dropped_seconds` は送信口に依存しない `__shepherdAudioStatus` で回収した値（回収もできなければ無い）。`reason=chunks_dropped` は送り切れたが会議中に上限超過で捨てた分がある（`dropped_seconds`。区間は `audio_chunk_dropped` 側）。どちらも `audio-capture.json` の `incomplete` が true になる。

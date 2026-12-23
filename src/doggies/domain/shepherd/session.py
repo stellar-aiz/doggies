@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import re
 import time
+import traceback
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -596,6 +597,12 @@ def _split_minutes_fields(response: str) -> tuple[str, str | None]:
     return response[:idx] + tail[summary_at:], tail[:summary_at]
 
 
+def _raised_at(exc: BaseException) -> str:
+    """例外の発生箇所（呼び出しの深い方から 3 つ）。案件のパスを残さないよう、ファイル名と行だけにする。"""
+    frames = traceback.extract_tb(exc.__traceback__, limit=-3)
+    return " > ".join(f"{Path(frame.filename).name}:{frame.lineno}" for frame in frames)
+
+
 async def _final_transcript(
     audio_path: Path,
     fallback: str,
@@ -613,7 +620,12 @@ async def _final_transcript(
         result = await transcribe_session_audio(audio_path, progress=on_interval)
     except Exception as exc:
         _record_runlog(
-            "post_meeting_transcription_failed", stage="post_meeting", level="error", error_type=type(exc).__name__
+            "post_meeting_transcription_failed",
+            stage="post_meeting",
+            level="error",
+            error_type=type(exc).__name__,
+            errno=getattr(exc, "errno", None),
+            where=_raised_at(exc),
         )
         result = None
     if result is not None and result.complete and result.text.strip():

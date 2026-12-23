@@ -220,7 +220,35 @@ def test_confined_failure_message_carries_the_child_stderr_tail(tmp_path):
     assert "_prompts/post-meeting/base.md" in message, "真因が本文に載っていない"
     # 復旧導線は従来どおり残る（#1700）。
     assert "regenerate-minutes" in message
-    assert "transcript.txt" in message
+
+
+@pytest.mark.parametrize(
+    ("present", "expected"),
+    [
+        (("transcript.txt", "audio.wav"), "文字起こしは残っています"),
+        (("audio.wav",), "録音は残っています"),
+        ((), None),
+    ],
+)
+def test_confined_failure_message_points_only_to_files_that_exist(tmp_path, present, expected):
+    """[LOGIC] 残っているファイルだけを案内し、再実行の方法はいつも示す（Issue #504 AC-8）。"""
+    from doggies.commands.shepherd.post_meeting import PostMeetingResult, confined_failure_message
+
+    ts = "20260911-105930"
+    session = tmp_path / ".doggies/sessions" / ts
+    session.mkdir(parents=True)
+    for name in present:
+        (session / name).write_bytes(b"x")
+    message = confined_failure_message(
+        tmp_path, session_ts=ts, rc=1, result=PostMeetingResult(error_message="文字起こしを取得できませんでした")
+    )
+
+    assert "regenerate-minutes" in message and ts in message
+    if expected is None:
+        assert "残っています" not in message
+    else:
+        assert f"{expected}: {session / present[0]}" in message
+        assert message.count("残っています") == 1
 
 
 def test_confined_failure_message_prefers_the_sidecar_reason(tmp_path):
