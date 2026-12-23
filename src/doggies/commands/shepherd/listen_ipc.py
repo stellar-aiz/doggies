@@ -145,6 +145,7 @@ CHAT_READY_FILENAME = "chat.ready"
 # ことで判定する（``active.active_recordings``）。ロックだけでは会議後処理・作り直し・取り込みを、
 # 目印だけでは異常終了の残骸を区別できず、残骸を作り直しがロックしている間は pid で区別する。
 LISTEN_RECORDING_FILENAME = "listen.recording"
+LISTEN_POST_FILENAME = "listen.post"
 
 
 def request_listen_chat(dir: str, session_ts: str, question: str) -> None:

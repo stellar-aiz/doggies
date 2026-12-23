@@ -18,6 +18,8 @@ import json
 import os
 import signal
 import sys
+import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Callable, Iterator
@@ -272,7 +274,7 @@ def _container_post_meeting_argv(*, session_ts: str, backend_name: str, agent: s
     return argv
 
 
-def post_meeting_progress(wire_out: "TextIO | None") -> Callable[..., None]:
+def post_meeting_progress(wire_out: "TextIO | None", marker: Path | None = None) -> Callable[..., None]:
     """会議後の処理の段階と進み具合を、RunLog と desktop（wire）へ出す受け口（#2954）。
 
     段階が変わったとき（``detail`` なし）は RunLog に ``post_meeting_stage`` を残す。止まったとき、
@@ -282,13 +284,31 @@ def post_meeting_progress(wire_out: "TextIO | None") -> Callable[..., None]:
     からの区間にスリープが含まれたかを doctor が出せるようにする（#2986）。
     """
 
+    latest: dict[str, object] = {}
+    updated_at = 0.0
+
     def report(step: str, **detail: object) -> None:
+        nonlocal updated_at
         if not detail:
             awake, clock = awake_clock()
             _record_runlog(
                 "post_meeting_stage", stage="post_meeting", step=step, awake_clock_s=round(awake, 3), clock=clock
             )
         wire_emit(wire_out, "post_meeting_progress", {"step": step, **detail})
+        if marker is not None:
+            # 再接続時も同じ進捗を読めるようにする。議事録生成中も最終区間の失敗数を残す。
+            latest.update(detail, step=step, pid=os.getpid())
+            now = time.monotonic()
+            if detail and now - updated_at < 3 and detail.get("done") != detail.get("total"):
+                return
+            updated_at = now
+            try:
+                with tempfile.NamedTemporaryFile(dir=marker.parent, delete_on_close=False) as tmp:
+                    tmp.write(json.dumps(latest).encode())
+                    tmp.close()
+                    os.replace(tmp.name, marker)
+            except OSError as exc:
+                _record_runlog("post_marker_unwritable", stage="post_meeting", error_type=type(exc).__name__)
 
     return report
 
@@ -681,6 +701,7 @@ async def _run_post_meeting_confined(
     backend_name: str = "claude",
     interactive: bool = True,
     wire_out: "TextIO | None" = None,
+    post_marker: Path | None = None,
 ) -> None:
     """会議後の post-meeting を **confined プロセス**で実行する、全入口共通の host 側の処理
     （#1438 / #3352 / #3368）。
@@ -716,7 +737,7 @@ async def _run_post_meeting_confined(
                 session_ts=config.session_ts,
                 agent=config.agent,
                 backend_name=backend_name,
-                progress=post_meeting_progress(wire_out),
+                progress=post_meeting_progress(wire_out, post_marker),
             )
         # 議事録が無い結末は **rc に関わらず失敗**（#1700）。以前は rc==0 なら
         # ``PostMeetingCompleted(minutes_path=None)`` を捏造しており、機械可読な最終 outcome が

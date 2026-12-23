@@ -2,11 +2,12 @@
 
 desktop の画面が読み込み直されると、録音の子のハンドルを失い、録音だけが裏で続く。desktop が続いている録音を
 見つけ直して止めるための読み取り経路。会議後処理・作り直し・取り込み・異常終了の残骸は録音中に数えない。
-保存済みの録音をやり直す ``recordings.py`` とは関心が別（こちらは今動いている録音だけを見る）。
+JSON では録音から続く会議後処理を processing に分けて返す。
 """
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import click
@@ -15,8 +16,24 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def active_recordings(project_dir: "Path") -> tuple[list[dict], bool]:
-    """``project_dir`` で今録音中の会議を新しい順で返す（Issue #306）。2 つ目は全セッションを確かめられたか。
+def _read_marker(session_dir: "Path") -> tuple[str, dict | None]:
+    from doggies.commands.shepherd.listen_ipc import LISTEN_POST_FILENAME, LISTEN_RECORDING_FILENAME
+
+    try:
+        return (session_dir / LISTEN_RECORDING_FILENAME).read_text(encoding="utf-8"), None
+    except FileNotFoundError:
+        raw = (session_dir / LISTEN_POST_FILENAME).read_text(encoding="utf-8")
+    # 録音終了時の rename 直後はまだ pid だけ。
+    post = {"pid": raw, "step": "recording"} if raw.isdigit() else json.loads(raw)
+    if not isinstance(post, dict) or post.get("step") not in ("recording", "transcription", "minutes"):
+        raise ValueError("invalid listen.post")
+    fields = ("done", "total", "audio_position_s", "audio_total_s", "seconds_per_audio_second", "eta_s", "failed")
+    progress = {k: v for k, v in post.items() if k in fields and isinstance(v, (int, float))}
+    return str(post.get("pid")), {"session_ts": session_dir.name, "step": post["step"], **progress}
+
+
+def active_recordings(project_dir: "Path") -> tuple[list[dict], list[dict], bool]:
+    """録音中、会議後処理中の会議を新しい順で返す。3 つ目は全セッションを確かめられたか。
 
     録音中 = 録音中の目印（``listen.recording``）があり、目印に書かれた録音の pid が生きていて、かつその
     セッションのロック（#2893）が持たれている。目印は録音中だけ置かれるので会議後処理を除け、pid は異常終了の
@@ -27,7 +44,7 @@ def active_recordings(project_dir: "Path") -> tuple[list[dict], bool]:
     """
     import sys
 
-    from doggies.commands.shepherd.listen_ipc import HOST_STOP_SENTINEL_FILENAME, LISTEN_RECORDING_FILENAME
+    from doggies.commands.shepherd.listen_ipc import HOST_STOP_SENTINEL_FILENAME
     from doggies.commands.shepherd.session_guard import session_busy
     from doggies.paths import SESSIONS_DIR
     from doggies.services.scope_lock import process_alive
@@ -41,16 +58,16 @@ def active_recordings(project_dir: "Path") -> tuple[list[dict], bool]:
 
     sessions_root = project_dir / SESSIONS_DIR
     if not sessions_root.is_dir():
-        return [], True
+        return [], [], True
     active: list[dict] = []
+    processing: list[dict] = []
     checked = True
     for session_dir in sorted(sessions_root.iterdir(), key=lambda d: d.name, reverse=True):
-        marker = session_dir / LISTEN_RECORDING_FILENAME
         try:
-            pid_text = marker.read_text(encoding="utf-8")
+            pid_text, post = _read_marker(session_dir)
         except FileNotFoundError:
             continue
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             unknown(session_dir.name, type(exc).__name__)
             checked = False
             continue
@@ -62,13 +79,16 @@ def active_recordings(project_dir: "Path") -> tuple[list[dict], bool]:
             checked = False
         if not busy:
             continue
+        if post is not None:
+            processing.append(post)
+            continue
         active.append(
             {
                 "session_ts": session_dir.name,
                 "stop_requested": (session_dir / HOST_STOP_SENTINEL_FILENAME).exists(),
             }
         )
-    return active, checked
+    return active, processing, checked
 
 
 def run_active(project_dirs: "tuple[str, ...]", *, json_output: bool = False) -> None:
@@ -78,7 +98,6 @@ def run_active(project_dirs: "tuple[str, ...]", *, json_output: bool = False) ->
     存在しない案件は空として返す（登録済みの案件が消えていても、他の案件の発見を止めない）。
     読めなかった案件は ``checked: false`` で返す。
     """
-    import json
     import sys
     from datetime import datetime
     from pathlib import Path
@@ -89,13 +108,15 @@ def run_active(project_dirs: "tuple[str, ...]", *, json_output: bool = False) ->
     for project_dir in project_dirs:
         try:
             abs_dir = Path(project_dir).resolve()
-            recordings, checked = active_recordings(abs_dir) if abs_dir.is_dir() else ([], True)
+            recordings, processing, checked = active_recordings(abs_dir) if abs_dir.is_dir() else ([], [], True)
         except OSError as exc:
             # 読めない案件が 1 つあっても、他の案件の録音は見つけ直す。理由名だけを stderr（applog）に残す。
             print(f"doggies: shepherd active: 案件を確かめられません（{type(exc).__name__}）", file=sys.stderr)
-            recordings, checked = [], False
+            recordings, processing, checked = [], [], False
         # checked=false は「録音が無い」ではなく「確かめられなかった」（一時的に読めない OneDrive 等）。
         projects.append({"project_dir": project_dir, "checked": checked, "recordings": recordings})
+        if processing:
+            projects[-1]["processing"] = processing
 
     if json_output:
         envelope = {

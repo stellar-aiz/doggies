@@ -227,7 +227,7 @@ function requestPostMeetingAbort(repoRoot: string, projectDir: string, sessionTs
 }
 
 /** 今この端末で録音中の会議 1 件（`shepherd active`。Issue #306）。 */
-export type ActiveRecording = { projectDir: string; sessionTs: string; stopRequested: boolean }
+export type ActiveRecording = { projectDir: string; sessionTs: string; stopRequested: boolean; post?: import('./doggies').RecoveredPost }
 export type ActiveRecordings = { recordings: ActiveRecording[]; uncheckedProjectDirs: string[] }
 
 /**
@@ -246,11 +246,14 @@ export function listActiveRecordings(options: { repoRoot: string; projectDirs: s
         if (envelope.event !== 'active_recordings') return
         const { projects } = envelope.payload
         resolve({
-          recordings: projects.flatMap((p) => p.recordings.map((r) => ({
-            projectDir: p.project_dir,
-            sessionTs: r.session_ts,
-            stopRequested: r.stop_requested,
-          }))),
+          recordings: projects.flatMap((p) => [
+            ...p.recordings.map((r) => ({
+              projectDir: p.project_dir, sessionTs: r.session_ts, stopRequested: r.stop_requested,
+            })),
+            ...(p.processing ?? []).map(({ session_ts, ...post }) => ({
+              projectDir: p.project_dir, sessionTs: session_ts, stopRequested: true, post,
+            })),
+          ]),
           uncheckedProjectDirs: projects.filter((p) => !p.checked).map((p) => p.project_dir),
         })
       },
