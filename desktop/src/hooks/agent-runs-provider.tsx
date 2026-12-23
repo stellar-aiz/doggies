@@ -1,12 +1,13 @@
 import { jobRunning } from "@/lib/doberman-jobs"
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useListenSession } from "@/hooks/useListenSession"
+import { meetingStatus } from "./meeting-status"
 import { useMinutesJob } from "@/hooks/useMinutesJob"
 import { usePostMeetingExtras } from "@/hooks/usePostMeetingExtras"
 import { useDobermanChat, type DobermanChatContextType } from "@/hooks/useDobermanChat"
 import { useMinutesCorrectChat } from "@/hooks/useMinutesCorrectChat"
 import { useProjects } from "@/hooks/useProjects"
-import { AgentRunsContext, type AgentRun, type AgentRunInput, type AgentRunTarget, type AgentRunsContextType } from "@/hooks/useAgentRuns"
+import { AgentRunsContext, type AgentRun, type AgentRunInput, type AgentRunsContextType } from "@/hooks/useAgentRuns"
 import { basename, minutesRelPathIn } from "@/lib/utils"
 import { sendCompletionNotification, useCompletionNotifications } from "@/hooks/useCompletionNotifications"
 
@@ -59,12 +60,12 @@ const signature = (runs: Record<string, AgentRunInput>) =>
  * 台帳は常に新しい順で持つので、上限超過は末尾（台帳に入るのが最も古い run）から落ちる。
  * 複数 run が同じ描画で消えた場合の新旧は、live へ載った順（＝ live の挿入順）で決める。
  */
-function reconcile(prev: Ledger, live: Record<string, AgentRunInput>, completedTargets: Map<string, AgentRunTarget>): Ledger {
+function reconcile(prev: Ledger, live: Record<string, AgentRunInput>, completedTargets: Map<string, Partial<AgentRunInput>>): Ledger {
   // 終了時刻はここで打つ（描画本体を純粋に保つため、時刻取得はコンポーネント外に置く）。
   const now = Date.now()
   const vanished = Object.values(prev.live)
     .filter((run) => !(run.id in live))
-    .map((run): FinishedRun => ({ ...run, target: completedTargets.get(run.id) ?? run.target, finishedAt: now }))
+    .map((run): FinishedRun => ({ ...run, ...completedTargets.get(run.id), finishedAt: now }))
     .reverse()
   const finished = [...vanished, ...prev.finished.filter((run) => !(run.id in live))]
   return { live, finished: finished.slice(0, MAX_FINISHED) }
@@ -127,22 +128,26 @@ export function AgentRunsProvider({ children }: { children: ReactNode }) {
   // （または失敗する）まで 1 行が生き続けるようにする。
   const { derived, completedTargets } = useMemo(() => {
     const out: AgentRunInput[] = []
-    const completedTargets = new Map<string, AgentRunTarget>()
+    const completedTargets = new Map<string, Partial<AgentRunInput>>()
     for (const s of Object.values(sessions)) {
       const id = `${s.projectDir}::meeting::${s.id}`
-      if (s.minutes) {
-        const minutesRelPath = minutesRelPathIn(s.projectDir, s.minutes.path)
-        if (minutesRelPath) completedTargets.set(id, { kind: "meeting", meetingId: s.id, minutesRelPath })
+      const { step, outcome, transcriptionPercent } = meetingStatus(s)
+      if (outcome) {
+        const minutesRelPath = minutesRelPathIn(s.projectDir, s.minutes?.path)
+        completedTargets.set(id, {
+          minutesOutcome: outcome,
+          target: { kind: "meeting", meetingId: s.id, minutesRelPath },
+        })
         continue
       }
-      if (s.errorMsg != null) continue
-      const post = s.phase === "post"
+      const post = step !== "listening" && step !== "stopping"
       out.push({
         id,
         projectPath: s.projectDir,
         agent: "meeting",
         ...(post && { target: { kind: "meeting", meetingId: s.id } }),
-        activity: post ? "generating-minutes" : s.stopRequested ? "stopping" : "listening",
+        activity: post ? "generating-minutes" : step,
+        transcriptionPercent,
         startedAt: s.startedAt ?? 0,
       })
     }

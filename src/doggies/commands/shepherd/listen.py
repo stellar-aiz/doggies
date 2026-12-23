@@ -55,6 +55,7 @@ from doggies.commands.shepherd.sleep_inhibit import SleepInhibitor
 from doggies.commands.shepherd.listen_ipc import (
     HOST_STOP_SENTINEL_FILENAME,
     CHAT_READY_FILENAME,
+    LISTEN_POST_FILENAME,
     LISTEN_RECORDING_FILENAME,
     LineAppender,
     OffsetTailReader,
@@ -1603,6 +1604,7 @@ async def _listen(
     )
     # 録音中の目印（Issue #306）。画面を失った desktop が `shepherd active` で録音を見つけ直すのに使う。
     recording_marker = abs_dir / SESSIONS_DIR / session_ts / LISTEN_RECORDING_FILENAME
+    post_marker = recording_marker.with_name(LISTEN_POST_FILENAME)
     # 書けなくても録音は止めない（録り直せないため）。desktop が見つけ直せなくなることだけを RunLog に残す。
     try:
         recording_marker.write_text(str(os.getpid()), encoding="utf-8")
@@ -1714,7 +1716,7 @@ async def _listen(
         # 録音はここで終わり。会議後処理を録音中と取り違えさせない（Issue #306）。
         # 消せなくても会議後処理へ進む（目印は見つけ直しの補助。残っても書いた pid が死ねば録音中に数えない）。
         try:
-            recording_marker.unlink(missing_ok=True)
+            recording_marker.replace(post_marker)
         except OSError as exc:
             runlog = current_runlog()
             if runlog is not None:
@@ -1737,6 +1739,7 @@ async def _listen(
             backend_name=config.backend_name,
             interactive=wire_out is None,
             wire_out=wire_out,
+            post_marker=post_marker,
         )
     except BaseException as exc:
         # 中断・異常終了で初投稿を「起動した」表示のまま残さない（#2196）。例外はそのまま上へ返す。
@@ -1750,6 +1753,8 @@ async def _listen(
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
         _cleanup_chat_files(transcript_path.parent)
+        with contextlib.suppress(OSError):
+            post_marker.unlink(missing_ok=True)
         with contextlib.suppress(OSError):
             recording_marker.unlink(missing_ok=True)
         # loop close 直前に 1 tick 回し、subprocess transport の connection_lost（call_soon 経由）を

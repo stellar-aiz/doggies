@@ -47,6 +47,26 @@ def _active(*projects: Path) -> list[dict]:
     return envelope["payload"]["projects"]
 
 
+def test_post_progress_is_separate_from_recording(tmp_path: Path) -> None:
+    from doggies.commands.shepherd.post_meeting import post_meeting_progress
+
+    holder = _start_holder(tmp_path, TS)
+    marker = _session(tmp_path) / "listen.post"
+    try:
+        marker.write_text(str(holder.pid), encoding="utf-8")
+        assert _active(tmp_path)[0]["processing"][0]["step"] == "recording"
+        report = post_meeting_progress(None, marker)
+        report("transcription", done=3, total=4, failed=1)
+        project = _active(tmp_path)[0]
+        assert not project["recordings"]
+        assert project["processing"][0]["done"] == 3
+        report("minutes")
+        assert _active(tmp_path)[0]["processing"][0]["failed"] == 1
+    finally:
+        holder.communicate(input="", timeout=30)
+    assert "processing" not in _active(tmp_path)[0]
+
+
 def test_marker_and_live_lock_is_recording(tmp_path: Path) -> None:
     holder = _start_holder(tmp_path, TS)
     _session(tmp_path, pid=holder.pid)
@@ -116,11 +136,23 @@ def test_many_projects_in_one_call_including_missing(tmp_path: Path) -> None:
 
 
 def test_unreadable_project_does_not_hide_other_projects(tmp_path: Path) -> None:
-    """登録パスが読めない（名前が長すぎる等）案件があっても、他の案件の録音は返す。"""
+    """読み取り拒否を直接再現する。長い名前は Windows で単なる不存在になることがある。"""
+    from unittest.mock import patch
+
+    denied = tmp_path / "denied"
+    denied.mkdir()
+    original = Path.is_dir
+
+    def is_dir(path: Path) -> bool:
+        if path == denied:
+            raise PermissionError
+        return original(path)
+
     holder = _start_holder(tmp_path, TS)
     _session(tmp_path, pid=holder.pid)
     try:
-        projects = _active(tmp_path / ("x" * 300), tmp_path)
+        with patch.object(Path, "is_dir", is_dir):
+            projects = _active(denied, tmp_path)
     finally:
         holder.kill()
         holder.wait()

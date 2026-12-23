@@ -4,6 +4,7 @@ import { listActiveRecordings, requestRecordingStop, runShepherdListen, type Act
 import { recordAppDiagnostic } from "@/lib/app-log"
 import { runAudioCheck, type AudioCheckMode, type AudioSelection, type AudioSource } from "@/lib/shepherd-audio"
 import { REPO_ROOT } from "@/lib/repoRoot"
+import { readRecordingMinutes } from "@/lib/recording-result"
 import { ProjectsContext } from "@/hooks/useProjects"
 import type { DoggiesEnvelope, PostMeetingTranscriptionProgress } from "@/lib/doggies"
 import {
@@ -296,33 +297,35 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
     [handleEvent, handleClose, patch]
   )
 
-  // 見つけ直した録音が終わるまで `shepherd active` で確かめ、終わったら画面から下ろす（Issue #306）。
+  // 再接続後は wire がないので、録音から会議後処理まで同じ会議を追う。
   // 停止を送れたことは録音の終了ではない。議事録はこの後も同じプロセスが作り、既存の一覧に出る。
   const watchUntilEnded = useCallback((id: string, target: RecordingTarget) => {
     if (endWatchRef.current[id] != null) return
     const check = () => {
       endWatchRef.current[id] = window.setTimeout(() => {
         listActiveRecordings({ repoRoot: REPO_ROOT, projectDirs: [target.projectDir] })
-          .then(({ recordings, uncheckedProjectDirs }) => {
+          .then(async ({ recordings, uncheckedProjectDirs }) => {
             // 確かめられなかった（一時的に読めない等）ときは、録音が終わったとは言えない。表示を残して確かめ直す。
             if (uncheckedProjectDirs.includes(target.projectDir)) return check()
-            if (recordings.some((r) => r.sessionTs === target.sessionTs)) return check()
+            const current = recordings.find((r) => r.sessionTs === target.sessionTs)
+            if (current) {
+              if (current.post) patch(id, recoveredProgress(current.post))
+              return check()
+            }
+            const minutes = await readRecordingMinutes(target.projectDir, target.sessionTs)
             delete endWatchRef.current[id]
             if (liveIdRef.current === id) liveIdRef.current = null
             recordAppDiagnostic({ event: "listen_session", operation: "shepherd_rediscover_ended", session: target.sessionTs })
-            setSessions((prev) => {
-              if (!(id in prev)) return prev
-              const next = { ...prev }
-              delete next[id]
-              return next
-            })
+            patch(id, minutes
+              ? { phase: "post", postStep: "done", minutes, processExited: true }
+              : { phase: "post", processExited: true, errorMsg: uiMessage("議事録の生成が完了する前にシェパードが終了しました。1_Communication/Minutes を確認してください。") })
           })
           // 問い合わせの失敗（理由は CLI の stderr → applog）は録音の終了ではない。表示を残して確かめ直す。
           .catch(() => check())
       }, REDISCOVERED_END_POLL_MS)
     }
     check()
-  }, [])
+  }, [patch])
 
   // 見つけ直した録音は子のハンドルを持たないので、会議に載っている案件とセッション ID へ `shepherd stop` を送る（Issue #306）。
   const stopRediscovered = useCallback(
@@ -497,10 +500,18 @@ function newSession(
   }
 }
 
-/** 見つけ直した録音の会議（Issue #306）。音声入力・文字起こし・チャットの状態は持たない（元の子の wire が届かないため）。 */
+function recoveredProgress({ step, ...detail }: NonNullable<ActiveRecording["post"]>): Partial<ListenSession> {
+  return {
+    phase: "post", postStep: step,
+    postProgress: typeof detail.total === "number" && typeof detail.done === "number"
+      ? detail as PostMeetingTranscriptionProgress : null,
+  }
+}
+
 function rediscoveredSession(id: string, rec: ActiveRecording, projectName: string): ListenSession {
   return newSession(id, rec.projectDir, projectName, {
     rediscovered: true,
+    ...(rec.post && { ...recoveredProgress(rec.post), backgrounded: true }),
     liveStatus: "listening",
     audioInputs: {},
     statusLine: rec.stopRequested

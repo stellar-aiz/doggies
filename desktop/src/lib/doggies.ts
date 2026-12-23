@@ -672,7 +672,12 @@ export type DoggiesEnvelope =
       level: 'info'
       stage: null
       // checked=false は「録音が無い」ではなく「確かめられなかった」（一時的に読めない案件等）。
-      payload: { projects: { project_dir: string; checked: boolean; recordings: { session_ts: string; stop_requested: boolean }[] }[] }
+      payload: { projects: {
+        project_dir: string
+        checked: boolean
+        recordings: { session_ts: string; stop_requested: boolean }[]
+        processing?: (RecoveredPost & { session_ts: string })[]
+      }[] }
     }
   | {
       event: 'recordings_listed'
@@ -871,7 +876,10 @@ export async function resolveFixtureHomeEnv(): Promise<Record<string, string>> {
 export const BUNDLED_CORE_COMMAND = 'doggies-core'
 
 /** 会議後の文字起こしの進み具合（#2954）。`eta_s` は直近の速さからの目安で、止まったかの判断には使わない。 */
+export type RecoveredPost = { step: 'recording' | 'transcription' | 'minutes' } & Partial<PostMeetingTranscriptionProgress>
+
 export type PostMeetingTranscriptionProgress = {
+  failed?: number
   done: number
   total: number
   audio_position_s: number
