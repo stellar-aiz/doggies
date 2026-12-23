@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>模擬会議</title>
+<body>
+<script>
+const params = new URLSearchParams(location.search);
+const scenario = params.get("case");
+const teams = params.get("provider") === "teams";
+
+// 音声入力だけを置換する。ブラウザ側の収音処理、非同期の送信と再送は候補が担う。
+window.feed = (ids) => {
+    window.MediaStreamTrackProcessor = class {
+        readable = new ReadableStream({
+            start(controller) {
+                for (const id of ids) {
+                    const n = id === 3 ? 137 : 4800;
+                    controller.enqueue(new AudioData({
+                        format: "f32-planar", sampleRate: 48000, numberOfChannels: 1,
+                        numberOfFrames: n, timestamp: id * 100000,
+                        data: new Float32Array(n).fill(id / 8)
+                    }));
+                }
+                controller.close();
+            }
+        });
+    };
+    const pc = new RTCPeerConnection();
+    const track = Object.assign(new EventTarget(), {kind: "audio", id: "synthetic"});
+    pc.dispatchEvent(Object.assign(new Event("track"), {track}));
+};
+
+// 別オリジンの子には親から直接アクセスしない。
+if (window === top) {
+    const child = document.createElement("iframe");
+    child.name = "speaker";
+    child.src = "CHILD_ORIGIN/first";
+    document.body.append(child);
+    const panel = document.createElement("main");
+    document.body.append(panel);
+    panel.innerHTML = teams
+        ? '<input data-tid="prejoin-display-name-input"><button data-tid="toggle-mute">マイク</button>'
+        : '<button aria-label="マイクをオフにする">マイク</button>';
+    const enter = document.createElement("button");
+    enter.dataset.tid = "prejoin-join-button";
+    enter.textContent = "今すぐ参加";
+    panel.append(enter);
+    function decide() {
+        if (scenario === "declined") panel.textContent = "このリクエストは拒否されました";
+        else if (scenario === "cancel") panel.textContent = teams ? "ロビーにいます" : "参加をリクエストしています";
+        else {
+            panel.innerHTML = teams ? '<button id="hangup-button">退出</button>'
+                                    : '<button aria-label="退出">退出</button>';
+            panel.firstChild.onclick = () => { panel.textContent = "退出済み"; };
+        }
+    }
+    enter.onclick = () => {
+        if (!teams) return decide();
+        if (!panel.querySelector("input").value) return;
+        panel.innerHTML = '<input type="radio" aria-label="コンピューターの音声"><button>今すぐ参加</button>';
+        panel.lastChild.onclick = decide;
+    };
+}
+</script>
