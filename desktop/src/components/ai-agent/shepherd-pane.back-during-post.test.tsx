@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // #472: 会議終了後は自動でスタンバイに戻り、左下の作業一覧から詳細を開く。
 import { useWorkspaceFocus } from "@/hooks/useWorkspaceFocus"
+import { useListenSession } from "@/hooks/useListenSession"
 import { useAgentRuns } from "@/hooks/useAgentRuns"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -81,7 +82,8 @@ afterEach(() => {
 })
 
 function MeetingView() {
-  const { runs } = useAgentRuns()
+  const { runs, dismiss } = useAgentRuns()
+  const { sessions } = useListenSession()
   const { focus } = useWorkspaceFocus()
   return (
     <>
@@ -89,6 +91,10 @@ function MeetingView() {
         <button key={run.id} onClick={() => void focus(run.projectPath, run.agent, run.target)}>
           {run.target.meetingId} {run.status}
         </button>
+      ))}
+      <output data-testid="sessions">{Object.keys(sessions).join(",")}</output>
+      {runs.filter(run => run.status !== "running").map(run => (
+        <button key={run.id} onClick={() => dismiss(run.id)}>確認済み</button>
       ))}
       <ShepherdPane />
     </>
@@ -196,6 +202,35 @@ describe("会議の終了と作業一覧（#472）", () => {
     await user.click(screen.getByRole("button", { name: "スタンバイに戻る" }))
     expect(screen.getByRole("button", { name: "終了" })).toBeTruthy()
     expect(cards()).toBeNull()
+  })
+
+  it("失敗行を消しても表示中の詳細は閉じず、処理終了後に共有記録を解放する", async () => {
+    const user = userEvent.setup()
+    await stopFirstMeeting(user, { post: true })
+    await user.click(first())
+    emit(0, "post_meeting_failed", { error: "定例の生成失敗" })
+    await user.click(screen.getByRole("button", { name: "確認済み" }))
+    expect(screen.getByTestId("sessions").textContent).toBe("listen-1")
+    close(0, { code: 1, signal: null })
+    expect(screen.getByTestId("sessions").textContent).toBe("")
+    expect(screen.getByText("定例の生成失敗")).toBeTruthy()
+    await user.click(screen.getByRole("button", { name: "スタンバイに戻る" }))
+    expect(startButton()).toBeTruthy()
+    expect(screen.queryByText("定例の生成失敗")).toBeNull()
+    expect(runs[0].kill).not.toHaveBeenCalled()
+  })
+
+  it("開かなかった成功行を消すとその会議だけ解放し、次の聞き取りを維持する", async () => {
+    const user = userEvent.setup()
+    await stopFirstMeeting(user, { post: true })
+    await user.click(startButton())
+    await user.click(screen.getByRole("button", { name: "聞き取りを開始" }))
+    emit(0, "minutes_written", { minutes_path: "/proj/a/1_Communication/Minutes/定例.md", text: "# 定例" })
+    close(0, { code: 0, signal: null })
+    expect(screen.getByTestId("sessions").textContent).toBe("listen-1,listen-2")
+    await user.click(screen.getByRole("button", { name: "確認済み" }))
+    expect(screen.getByTestId("sessions").textContent).toBe("listen-2")
+    expect(runs[1].stop).not.toHaveBeenCalled()
   })
 
   it("AC-9: 別のプロジェクトで聞き取り中なら、従来どおり確認を挟む", async () => {

@@ -110,7 +110,7 @@ export type ListenSessionContextType = {
   kill: (id: string, reason?: "force_button") => void
   /** 終了処理中の「戻る」（#3474）。プロセスも状態も残し、画面の主役から外すだけ。 */
   background: (id: string) => void
-  /** post 完了後「スタンバイに戻る」でセッションを破棄する。 */
+  /** 作業履歴から外れた終了済みの会議を解放する。 */
   clear: (id: string) => void
   sendChat?: (id: string, question: string) => Promise<void>
 }

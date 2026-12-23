@@ -402,7 +402,7 @@ export function ListenSessionProvider({ children }: { children: ReactNode }) {
 
   const clear = useCallback((id: string) => {
     setSessions((prev) => {
-      if (!(id in prev)) return prev
+      if (!prev[id]?.processExited || !prev[id].backgrounded) return prev
       const next = { ...prev }
       delete next[id]
       return next
