@@ -2,13 +2,14 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { PaneLayoutProvider } from "@/hooks/pane-layout-provider"
+import { PaneLayoutProvider, usePaneLayout } from "@/hooks/pane-layout-provider"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { AiAgentPanel as RawPanel } from "./ai-agent-panel"
 import { applyLanguage } from "@/lib/i18n"
 import type { HuskyJobSnapshot } from "@/lib/husky-jobs"
 
 const io = vi.hoisted(() => ({
+  renderPane: vi.fn(),
   start: vi.fn(), send: vi.fn(), stop: vi.fn(), close: vi.fn(), waitClosed: vi.fn(), history: vi.fn(), remove: vi.fn(),
   jobs: new Map<string, HuskyJobSnapshot>(), project: { path: "/proj/a", name: "A" }, paths: [] as string[],
 }))
@@ -17,7 +18,7 @@ vi.mock("@/components/layout", () => ({
   useSelectedPaths: () => ({ paths: io.paths, toggle: vi.fn(), clear: () => { io.paths = [] }, openTree: vi.fn() }),
 }))
 vi.mock("@/hooks/use-project-type", () => ({ useProjectType: () => null }))
-vi.mock("@/components/ai-agent/shepherd-pane", () => ({ ShepherdPane: () => <div /> }))
+vi.mock("@/components/ai-agent/shepherd-pane", () => ({ ShepherdPane: () => { io.renderPane(); return <div /> } }))
 vi.mock("@/components/ai-agent/doberman-pane", () => ({ DobermanPane: () => <div /> }))
 vi.mock("@/hooks/useDobermanChat", async (importOriginal) => ({ ...await importOriginal<typeof import("@/hooks/useDobermanChat")>(), useDobermanTabNotice: () => ({ count: 0, label: "" }) }))
 vi.mock("@/components/markdown-text", () => ({ MarkdownText: ({ children }: { children?: string }) => <div>{children}</div> }))
@@ -54,6 +55,29 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 const composer = () => screen.getByPlaceholderText(/メッセージを入力/)
+
+it("Shepherd から Doberman へ切り替えると保持中のペインは1回だけ描画される", async () => {
+  const user = userEvent.setup()
+  render(<Panel />)
+  const tab = await screen.findByRole("tab", { name: /ドーベルマン/ })
+  io.renderPane.mockClear()
+  await user.click(tab)
+  expect(tab.getAttribute("aria-selected")).toBe("true")
+  expect(io.renderPane).toHaveBeenCalledTimes(1)
+})
+
+it("コンテナの幅だけが変わっても保持中のペインを描き直さない", () => {
+  function Resize() {
+    const { setContainer } = usePaneLayout()
+    return <button onClick={() => setContainer(900)}>resize</button>
+  }
+  render(<PaneLayoutProvider><WorkspaceFocusProvider><Resize /><RawPanel /></WorkspaceFocusProvider></PaneLayoutProvider>)
+  expect(io.renderPane).toHaveBeenCalled()
+  io.renderPane.mockClear()
+  fireEvent.click(screen.getByText("resize"))
+  expect(io.renderPane).not.toHaveBeenCalled()
+})
+
 async function open() {
   const user = userEvent.setup()
   const mounted = render(<Panel />)

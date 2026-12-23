@@ -1,5 +1,5 @@
 import { ChatAttachmentDropZone } from "@/components/ai-agent/chat-attachment-drop-zone"
-import { usePaneLayout, usePaneAvailability } from "@/hooks/pane-layout-provider"
+import { useSessionListOpen, usePaneAvailability } from "@/hooks/pane-layout-provider"
 import { ScrollViewport } from "@/components/ui/pane"
 import { translate as uiT } from "@/lib/i18n"
 import { uiMessage } from "@/lib/ui-message"
@@ -297,8 +297,7 @@ export function AiAgentPanel() {
   const [historyByProject, setHistoryByProject] = useState<Record<string, "loaded" | "empty" | "error">>({})
   const [activeIdByProject, setActiveIdByProject] = useState<Record<string, Record<AgentKind, string>>>({})
   // 会話リストの開閉。犬とのチャット領域を広く使いたい時に折りたためる（#1047）。
-  const paneLayout = usePaneLayout()
-  const chatListOpen = paneLayout.opened["session-list"]
+  const chatListOpen = useSessionListOpen()
   const [openChatMenu, setOpenChatMenu] = useState<{
     project: string; id: string; kind: "dropdown" | "context"
   } | null>(null)

@@ -8,7 +8,8 @@ vi.mock("@/components/app-sidebar", async () => {
     "@/components/ui/sidebar"
   )
   return {
-    AppSidebar: () => {
+    AppSidebar: ({ activeProject }: { activeProject: { path: string } | null }) => {
+      workspace.sidebarRender(activeProject?.path)
       const { toggleSidebar } = useSidebar()
       return <button onClick={toggleSidebar}>collapse sidebar</button>
     },
@@ -17,6 +18,7 @@ vi.mock("@/components/app-sidebar", async () => {
 
 // 選択中の案件（#3467 の取り込みボタンの出し分けを確かめるため、テストごとに差し替える）。
 const workspace = vi.hoisted(() => ({
+  sidebarRender: vi.fn(), selectProject: vi.fn(), focus: vi.fn(),
   projects: [] as Array<{ path: string; name: string; missing?: boolean }>,
   projectPath: null as string | null,
 }))
@@ -25,7 +27,7 @@ vi.mock("@/hooks/useProjects", () => ({
   useProjects: () => ({ projects: workspace.projects }),
 }))
 vi.mock("@/hooks/useWorkspaceFocus", () => ({
-  useWorkspaceFocus: () => ({ projectPath: workspace.projectPath, selectProject: vi.fn(), focus: vi.fn() }),
+  useWorkspaceFocus: () => ({ projectPath: workspace.projectPath, selectProject: workspace.selectProject, focus: workspace.focus }),
 }))
 vi.mock("@/lib/roster", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/roster")>(),
@@ -65,6 +67,21 @@ afterEach(() => {
 })
 
 describe("Layout sidebar toggle（#1920 → Issue #354）", () => {
+  it("中央の更新だけでは左右を描き直さず、案件変更には追随する", () => {
+    workspace.projects = [{ path: "/a", name: "A" }, { path: "/b", name: "B" }]
+    workspace.projectPath = "/a"
+    const view = render(<Layout title="プロジェクト">first</Layout>)
+    workspace.sidebarRender.mockClear()
+    tree.renders = []
+    view.rerender(<Layout title="プロジェクト">second</Layout>)
+    expect(screen.getByText("second")).toBeTruthy()
+    expect(workspace.sidebarRender).not.toHaveBeenCalled()
+    expect(tree.renders).toHaveLength(0)
+    workspace.projectPath = "/b"
+    view.rerender(<Layout title="プロジェクト">second</Layout>)
+    expect(workspace.sidebarRender.mock.calls).toEqual([["/b"]])
+    expect(tree.renders).toMatchObject([{ project: { path: "/b" } }])
+  })
   it("[AC-11] デスクトップ幅では、案件一覧・ツリーを閉じてもヘッダーに開く入口を出さず、帯から開く", () => {
     const view = render(<Layout title="プロジェクト">content</Layout>)
     const mainHeader = view.container.querySelector("header") as HTMLElement
