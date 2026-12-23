@@ -115,3 +115,35 @@ python3 benchmarks/transcription/verify_summary.py summary.json --os Windows
 処理時間の中央値と最大常駐メモリを再計算する。OS 名の異なる試行は拒否する。
 集計ファイル単独では端末の実在やオフライン実行は確認できないため、
 担当者の報告と対応づける。欠落や空出力は試行別の件数も確認する。
+
+## 字幕付きの会議録音を評価する場合
+
+評価利用が許可された録音を用いる。原本、派生した音声、字幕、各方式の出力は
+すべて録音元のプロジェクト内だけで保持する。認識モデルをあらかじめ準備し、
+認識中はネットワークを制限する。以下は Mac の作業場所 `.venv/asr` からの例。
+`MEETING` は許可された録音フォルダ、`DOGGIES_SPEECH` は実行ファイルの絶対パス。
+音声は 16 kHz 16 bit モノラル WAV とし、時刻が同じ基準の WebVTT を用意する。
+
+```sh
+B=../../benchmarks/transcription
+umask 077
+env/bin/python "$B/meeting_prepare.py" "$MEETING/audio.wav" "$MEETING/captions.vtt"
+for engine in apple qwen kanaria haas; do
+  sandbox-exec -p '(version 1)(allow default)(deny network*)' env/bin/python \
+    "$B/run.py" "$MEETING/.asr-466" "$engine" --trial 1 --threads 4
+done
+env/bin/python "$B/meeting_score.py" "$MEETING/.asr-466"
+```
+
+字幕開始の2秒前から音声末までを最長20秒ずつに分ける。末尾5秒に字幕間の隙間が
+あれば最長の隙間の中央に境界を寄せる。各字幕は中央時刻を含む区間へ割り当てる。
+この方法は全方式に共通の境界を与えるためのもので、字幕を参照できない本番時の
+分割とは異なる。`.asr-466` は新規に作り、既存データを上書きしない。
+
+報告に使用するのは `meeting_score.py` の集計値のみ。字幕との相違率は
+区間を連結した後の編集距離を正規化済み字幕の文字数で割る。
+話者の重なり、発話の省略、字幕側の誤りも影響する。方式間の距離は長い方の
+文字数で割る。人手で確認した正解がない場合、正答率や認識精度とは呼ばない。
+同一区間の文字列照合では、敬称直前の漢字・カタカナ、数字と一部の単位、
+英字2文字以上の連続を抽出する。数字は認識結果内の簡単な漢数字を変換した
+場合も集計する。語の意味や人物の同一性までは検証しない。
