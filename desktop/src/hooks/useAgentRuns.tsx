@@ -42,6 +42,8 @@ export type AgentRun = {
   detail?: string
   /** Fallback activity when no external chat title has arrived. */
   activity?: AgentRunActivity
+  transcriptionPercent?: number | null
+  minutesOutcome?: "saved" | "partial" | "failed"
   /** 経過表示の基点（Date.now()）。不明な実行は 0。 */
   startedAt: number
   /** The view to open. Omitted for work whose destination is its dog tab. */

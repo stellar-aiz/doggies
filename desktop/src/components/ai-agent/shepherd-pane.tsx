@@ -530,20 +530,18 @@ function BackgroundMeetings({ meetings, onOpen }: { meetings: ListenSession[]; o
         const time = m.sessionTs
           ? formatSessionTs(m.sessionTs)
           : m.startedAt != null ? new Date(m.startedAt).toTimeString().slice(0, 5) : ""
-        const status = failed
-          ? uiT("失敗しました")
-          : done
-            ? uiT("議事録ができました")
-            : m.phase === "post" && m.postStep && m.postStep !== "done"
-              ? uiT("処理中（{{step}}）", { step: uiT(POST_STEP_LABELS[m.postStep]) })
-              : uiT("会議の終了処理中です")
+        let status = uiT("会議の終了処理中です")
+        if (failed) status = uiT("失敗しました")
+        else if (done) status = m.postProgress?.failed ? uiT("議事録を保存しました（一部未認識）") : uiT("議事録ができました")
+        else if (m.postStep === "transcription") status = uiT("文字起こし中")
+        else if (m.postStep === "minutes") status = uiT("議事録を生成中")
         return (
           <li key={m.id}>
             <button
               type="button"
               onClick={() => onOpen(m.id)}
               data-meeting-state={failed ? "failed" : done ? "done" : "processing"}
-              className="flex w-full items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-left text-xs hover:bg-accent"
+              className="flex w-full items-start gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-2 text-left text-xs hover:bg-accent"
             >
               {failed ? (
                 <AlertTriangle className="size-4 shrink-0 text-destructive" />
@@ -552,8 +550,17 @@ function BackgroundMeetings({ meetings, onOpen }: { meetings: ListenSession[]; o
               ) : (
                 <Loader2 className="size-4 shrink-0 animate-spin text-muted-foreground" />
               )}
-              <span className="font-medium">{uiT("前の会議（{{time}} 開始）", { time })}</span>
-              <span className="min-w-0 flex-1 truncate text-muted-foreground">{status}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium tabular-nums" title={uiT("前の会議（{{time}} 開始）", { time })}>{time}</span>
+                <span className="text-muted-foreground">{status}</span>
+                {!failed && m.postStep === "transcription" && m.postProgress && m.postProgress.total > 0 && (
+                  <span className="mt-1 block text-[11px] tabular-nums">
+                    <progress aria-label={uiT("文字起こし中")} className="block h-1.5 w-full accent-sky-600" value={m.postProgress.done} max={m.postProgress.total} />
+                    {Math.floor(100 * m.postProgress.done / m.postProgress.total)}%
+                    {m.postProgress.eta_s != null && m.postProgress.eta_s > 0 && " · " + uiT("残り約 {{minutes}} 分", { minutes: Math.ceil(m.postProgress.eta_s / 60) })}
+                  </span>
+                )}
+              </span>
             </button>
           </li>
         )
@@ -778,6 +785,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   usePaneAvailability("minutes-list", avatarActive && paneStandby)
   const minutesJobStatus = minutesJob?.status ?? null
   const minutesResultVersion = minutesResult?.version ?? 0
+  const savedMeetings = projectSessions.filter((s) => s.minutes).length
+  const untrackedRecordings = recordings?.filter((r) => !projectSessions.some((s) => s.sessionTs === r.sessionTs))
   // 議事録一覧（#3636）は表示中の階層だけを読み、整備などで議事録が動いた合図（右ツリーと共有する
   // refreshSignal）・画面への復帰・議事録化の結末で読み直す。フォーカス復帰は hook が見る。
   const minutesTree = useMinutesTree(projectPath, {
@@ -785,8 +794,16 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     active: avatarActive,
     job: minutesJobStatus,
     result: minutesResultVersion,
+    savedMeetings,
     files: selectedPathsCtx.refreshSignal ?? 0,
   }, paneStandby)
+  // 一覧に保存済みファイルが現れたら処理中の行と入れ替える。警告は詳細を開けるよう残す。
+  const rootListing = minutesTree.dirs.get(MINUTES_ROOT)
+  const railMeetings = otherSessions.filter((s) => {
+    if (!s.minutes || s.postProgress?.failed || s.warnings.length || rootListing?.status !== "ready") return true
+    const path = minutesRelPathIn(s.projectDir, s.minutes.path)
+    return !rootListing.minutes.some((entry) => entry.relPath === path)
+  })
   const refreshMinutesTree = minutesTree.refresh
   const { selectedMinutes, preview, openedChat, openMinutes, resume, close, clear, selectGenerated } = useSelectedMinutes(projectPath, refreshMinutesTree)
   // プロジェクト切替時は前プロジェクトの議事録選択・一覧を持ち越さない。effect ではなく
@@ -827,7 +844,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     return () => {
       cancelled = true
     }
-  }, [paneStandby, projectPath, minutesJobStatus, minutesResultVersion, fetchRecordings])
+  }, [paneStandby, projectPath, minutesJobStatus, minutesResultVersion, savedMeetings, fetchRecordings])
 
   // Only check success records for recordings already known to be busy. No lock is taken while waiting.
   const busySessions = (recordings ?? []).filter((r) => r.busy === true).map((r) => r.sessionTs).sort().join(",")
@@ -1004,9 +1021,14 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                 title={uiT("議事録リストを折りたたむ")}
              />
             </div>
-            <PaneViewport as="nav" paneId="minutes-list" aria-label={uiT("議事録・記録一覧")} className="px-2 pb-2">
+            <PaneViewport as="nav" paneId="minutes-list" aria-label={uiT("議事録・記録一覧")} className="@container px-2 pb-2">
               {/* 横スクロール（#1731）: 右ペインツリー（#1039）と同じ overflow-auto + min-w-max。
                 レール幅を超える名称を truncate で諦めず、レール内の横スクロールで全文まで読む。 */}
+              {railMeetings.length > 0 && (
+                <div className="sticky left-0 w-[100cqw] pb-1">
+                  <BackgroundMeetings meetings={railMeetings} onOpen={setOpenedMeetingId} />
+                </div>
+              )}
               <MinutesRailDir
                 tree={minutesTree}
                 relPath={MINUTES_ROOT}
@@ -1021,10 +1043,10 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                   <RailDivider label={uiT("未議事録の記録")} />
                   <p className="px-2 py-2 text-xs text-destructive">{renderUiMessage(recordingsError)}</p>
                 </>
-              ) : recordings && recordings.length > 0 ? (
+              ) : untrackedRecordings && untrackedRecordings.length > 0 ? (
                 <>
-                  <RailDivider label={uiT("未議事録の記録 ({{value0}})", { value0: recordings.length })} />
-                  {recordings.map((rec) => (
+                  <RailDivider label={uiT("未議事録の記録 ({{value0}})", { value0: untrackedRecordings.length })} />
+                  {untrackedRecordings.map((rec) => (
                     <button
                       key={rec.sessionTs}
                       type="button"
@@ -1183,8 +1205,6 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                 </h2>
                 <ModelBadge agent="meeting" />
               </div>
-
-              <BackgroundMeetings meetings={otherSessions} onOpen={setOpenedMeetingId} />
 
               {!activeProject?.path && (
                 <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
@@ -1374,12 +1394,20 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
         <div className="flex w-full max-w-2xl flex-col gap-4">
           <div className="rounded-md border border-border bg-muted/40 px-3 py-3 text-sm">
             <p className="font-medium">{uiT('会議後の処理')}</p>
+            {session.sessionTs && <p className="text-xs text-muted-foreground">{formatSessionTs(session.sessionTs)}</p>}
+            {session.minutes && <p role="status">{uiT("議事録ができました")}</p>}
+            {!!session.postProgress?.failed && (
+              <Notice>{uiT("文字起こしで {{count}} 区間を完全に認識できませんでした。", { count: session.postProgress.failed })}</Notice>
+            )}
             <ol className="mt-2 space-y-1 text-xs text-muted-foreground">
               {(['recording', 'transcription', 'minutes'] as const).map((step, index) => (
                 <li key={step} className={cn(session.postStep === step && !session.errorMsg && 'font-medium text-foreground')}>
-                  {index + 1}. {uiT(POST_STEP_LABELS[step])}
+                  {session.minutes || (session.postStep === "minutes" && step !== "minutes") || (session.postStep === "transcription" && step === "recording")
+                    ? <CheckCircle2 className="mr-1 inline size-3 text-emerald-600" />
+                    : (index + 1) + ". "}
+                  {uiT(POST_STEP_LABELS[step])}
                   {session.postStep === step && !session.errorMsg && <Loader2 className="ml-2 inline size-3 animate-spin" />}
-                  {step === 'transcription' && session.postStep === 'transcription' && session.postProgress && (
+                  {step === 'transcription' && session.postStep === 'transcription' && !session.errorMsg && session.postProgress && (
                     <TranscriptionProgress progress={session.postProgress} />
                   )}
                 </li>
@@ -1427,7 +1455,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
             )}
             {/* 議事録生成が畳めないまま止まったときの唯一の出口（#1728）。停止は時間ベースの
                 自動 kill を持たないので、押せる場所を必ず出す。 */}
-            {!session.processExited && (
+            {!session.processExited && !session.rediscovered && (
               <Button variant="destructive" size="sm" onClick={() => setConfirmKillPost(true)} className="text-xs">
                 {uiT("強制終了")}</Button>
             )}
@@ -1455,7 +1483,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
         </AlertDialog>
       </ScrollViewport>
       {/* 議事録が書けた後もプロセスが畳み終わるまでは終了処理中（#3361）。 */}
-      {!session.processExited && !session.errorMsg && <MeetingProgressOverlay label="会議の終了処理中です" />}
+      {!session.processExited && !session.errorMsg && !session.minutes && !session.postProgress && session.postStep !== "minutes" && <MeetingProgressOverlay label="会議の終了処理中です" />}
       </div>
     )
   }

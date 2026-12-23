@@ -20,6 +20,8 @@ vi.mock("@/lib/shepherd", () => ({
   requestRecordingStop: (o: { repoRoot: string; projectDir: string; sessionTs: string }) => requestRecordingStop(o),
   runShepherdListen: vi.fn(),
 }))
+const readMinutes = vi.fn()
+vi.mock("@/lib/recording-result", () => ({ readRecordingMinutes: (...args: unknown[]) => readMinutes(...args) }))
 const diagnostics: unknown[] = []
 vi.mock("@/lib/app-log", () => ({ recordAppDiagnostic: (f: unknown) => diagnostics.push(f) }))
 
@@ -46,6 +48,7 @@ afterEach(() => {
   listActiveRecordings.mockReset()
   requestRecordingStop.mockReset()
   diagnostics.length = 0
+  readMinutes.mockReset()
 })
 
 it("起動時に全案件を 1 回で問い合わせ、見つけた録音を聞き取り中の会議として 1 件だけ載せる", async () => {
@@ -79,7 +82,7 @@ it("停止要求を送れなければ録音の表示を残し、理由を出し�
   expect(result.current.sessions[id].stopRequested).toBe(true)
 })
 
-it("停止要求の後、録音が一覧から消えるまでは表示を残し、消えたら下ろす", async () => {
+it("停止後の一時エラー・確認不能から復旧し、保存結果なしで終了したら失敗を表示する", async () => {
   requestRecordingStop.mockResolvedValue()
   const { result } = renderHook(() => useListenSession(), { wrapper })
   await waitFor(() => expect(result.current.liveSession).not.toBeNull())
@@ -87,7 +90,10 @@ it("停止要求の後、録音が一覧から消えるまでは表示を残し�
   vi.useFakeTimers()
 
   await act(async () => { result.current.stop(id, "end_button") })
-  // 1 回目の確認: まだ録音を畳んでいる。
+  listActiveRecordings.mockRejectedValueOnce(new Error("temporarily unavailable"))
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+  expect(result.current.sessions[id].processExited).toBe(false)
+  // まだ録音を畳んでいる。
   listActiveRecordings.mockResolvedValueOnce(found([{ projectDir: "/proj/a", sessionTs: TS, stopRequested: true }]))
   await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
   expect(result.current.sessions[id]).toMatchObject({ stopRequested: true })
@@ -95,12 +101,38 @@ it("停止要求の後、録音が一覧から消えるまでは表示を残し�
   listActiveRecordings.mockResolvedValueOnce(found([], ["/proj/a"]))
   await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
   expect(result.current.sessions[id]).toMatchObject({ stopRequested: true })
-  // 3 回目の確認: 録音が終わった。
+  listActiveRecordings.mockResolvedValueOnce(found([{ projectDir: "/proj/a", sessionTs: TS, stopRequested: true, post: { step: "minutes" } }]))
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+  expect(result.current.generatingSessions.map(s => s.id)).toEqual([id])
+  // 会議後処理が異常終了し、保存の記録がない。
   listActiveRecordings.mockResolvedValueOnce(found([]))
   await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
-  expect(result.current.sessions[id]).toBeUndefined()
+  expect(result.current.sessions[id].errorMsg).toBeTruthy()
+  expect(result.current.sessions[id].processExited).toBe(true)
+  expect(result.current.generatingSessions).toHaveLength(0)
   expect(listActiveRecordings.mock.calls.at(-1)![0].projectDirs).toEqual(["/proj/a"])
   expect(diagnostics).toContainEqual({ event: "listen_session", operation: "shepherd_rediscover_ended", session: TS })
+})
+
+it("再接続した会議を停止後も同じ ID で追い、文字起こし・生成・保存を反映する", async () => {
+  requestRecordingStop.mockResolvedValue()
+  const { result } = renderHook(() => useListenSession(), { wrapper })
+  await waitFor(() => expect(result.current.liveSession).not.toBeNull())
+  const id = result.current.liveSession!.id
+  const rec = { projectDir: "/proj/a", sessionTs: TS, stopRequested: true }
+  vi.useFakeTimers()
+  await act(async () => { result.current.stop(id, "end_button") })
+  listActiveRecordings.mockResolvedValueOnce(found([{ ...rec, post: { step: "transcription", done: 2, total: 3 } }]))
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+  expect(result.current.sessions[id]).toMatchObject({ phase: "post", postProgress: { done: 2 } })
+  listActiveRecordings.mockResolvedValueOnce(found([{ ...rec, post: { step: "minutes", done: 3, total: 3, failed: 1 } }]))
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+  expect(result.current.sessions[id].postStep).toBe("minutes")
+  listActiveRecordings.mockResolvedValueOnce(found([]))
+  const minutes = { path: "/proj/a/1_Communication/Minutes/test.md", text: "ok" }
+  readMinutes.mockResolvedValueOnce(minutes)
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+  expect(result.current.sessions[id]).toMatchObject({ postStep: "done", minutes, processExited: true, postProgress: { failed: 1 } })
 })
 
 it("問い合わせに失敗しても画面は壊れず、失敗を残す", async () => {

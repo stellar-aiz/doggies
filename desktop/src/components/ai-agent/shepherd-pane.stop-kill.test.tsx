@@ -188,10 +188,11 @@ describe("ShepherdPane の終了処理中の見出し（#3361）", () => {
     expect(screen.getByRole("alertdialog")).toBeTruthy()
   })
 
-  it("議事録が書けてもプロセスが終わるまでは出し続ける", () => {
+  it("議事録を書いた後は保存済みと表示する", () => {
     sessionMock.current = generatingSession({ postStep: "done", minutes: { path: "", text: "# 議事録" } })
     renderPane()
-    expect(heading()).toBeTruthy()
+    expect(heading()).toBeNull()
+    expect(screen.getByText("議事録ができました")).toBeTruthy()
   })
 
   it("正常に終わったら消えて完了画面に進む", () => {

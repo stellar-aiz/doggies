@@ -68,7 +68,7 @@ vi.mock("@/lib/shepherd", () => ({
 vi.mock("@/lib/project-files", async () => {
   const { withEditRead } = await import("@/test/project-file-mock")
   return withEditRead({
-    listMinutes: vi.fn(async () => []),
+    listMinutesDir: vi.fn(async () => ({ folders: [], minutes: [] })),
     readProjectFile: vi.fn(async () => ""),
     writeProjectFile: vi.fn(async () => {}),
   })
@@ -120,6 +120,31 @@ async function stopFirstMeeting(user: ReturnType<typeof userEvent.setup>, { post
 }
 
 describe("終了処理中の「戻る」（#3474）", () => {
+  it("保存済みファイルが一覧に現れたら進捗行と入れ替える", async () => {
+    const user = userEvent.setup()
+    await stopFirstMeeting(user, { post: true })
+    await user.click(backButton())
+    const { listMinutesDir } = await import("@/lib/project-files")
+    const name = "20261125_1000_定例.md"
+    const relPath = "1_Communication/Minutes/" + name
+    vi.mocked(listMinutesDir).mockResolvedValueOnce({ folders: [], minutes: [{ name, relPath }] })
+    emit(0, "minutes_written", { minutes_path: "/proj/a/" + relPath, text: "# 議事録" })
+    expect(await screen.findByTitle(name)).toBeTruthy()
+    expect(cards()).toBeNull()
+  })
+
+  it("議事録一覧の進捗から詳細を開くと未認識区間がわかる", async () => {
+    const user = userEvent.setup()
+    await stopFirstMeeting(user, { post: true })
+    await user.click(backButton())
+    emit(0, "post_meeting_progress", { step: "transcription", done: 2, total: 4, audio_position_s: 50, audio_total_s: 100, eta_s: 71, failed: 1 })
+    const rail = screen.getByRole("navigation", { name: "議事録・記録一覧" })
+    expect(within(rail).getByRole("progressbar").getAttribute("value")).toBe("2")
+    expect(card().textContent).toContain("50%")
+    await user.click(card())
+    expect(screen.getByText(/1 区間を完全に認識/)).toBeTruthy()
+  })
+
   it("AC-1・AC-2・AC-11: 「終了」直後の画面で戻ると、聴取を始める画面に戻り、札が出て、記録が 1 行残る", async () => {
     const user = userEvent.setup()
     await stopFirstMeeting(user)
@@ -129,7 +154,7 @@ describe("終了処理中の「戻る」（#3474）", () => {
     await user.click(backButton())
 
     expect((startButton() as HTMLButtonElement).disabled).toBe(false)
-    expect(card().textContent).toContain("前の会議（11/25 10:00 開始）")
+    expect(card().textContent).toContain("11/25 10:00")
     expect(card().getAttribute("data-meeting-state")).toBe("processing")
     expect(runs[0].kill).not.toHaveBeenCalled()
     const backs = vi.mocked(recordAppDiagnostic).mock.calls.filter(([f]) => f.event === "listen_back")
@@ -145,7 +170,7 @@ describe("終了処理中の「戻る」（#3474）", () => {
     await user.click(backButton())
 
     expect(startButton()).toBeTruthy()
-    expect(card().textContent).toContain("処理中（録音全体を文字起こし）")
+    expect(card().textContent).toContain("文字起こし中")
     expect(vi.mocked(recordAppDiagnostic)).toHaveBeenCalledWith({ event: "listen_back", session: "20261125-100000", reason: "back_while_post" })
   })
 
