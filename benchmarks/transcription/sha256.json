@@ -1,0 +1,82 @@
+[
+  {
+    "sha256": "e39cb416d004bded34e90db7aea9155fe5055f5a0018466c2eadea51bd3b4e60",
+    "path": "data/fleurs/samples.jsonl"
+  },
+  {
+    "sha256": "e3a8d6f212769b309982ef7d2107d7c58439bb50a2aff668401d1016d732d010",
+    "path": "data/jvnv/samples.jsonl"
+  },
+  {
+    "sha256": "5dd9643511437414681ad3f23508596c621cdf78978724a09f1f06fefe9d300b",
+    "path": "fleurs/test.tsv"
+  },
+  {
+    "sha256": "5de465fa7aaafc4e2c13aba44771550b8cd2dd29bb9b265daeb6d92ca8e0c136",
+    "path": "fleurs/audio/test.tar.gz"
+  },
+  {
+    "sha256": "462b7554baad4a64ec9272cfe5126904c296c5be7e6ca6ada9aa4709d33af115",
+    "path": "kanaria/encoder.q8.onnx"
+  },
+  {
+    "sha256": "591d1ef10411dda0bda1d01c3d7f17d3e6b9bdf4127b617186fae724fd1ba254",
+    "path": "kanaria/tokens.txt"
+  },
+  {
+    "sha256": "c707b1ec5a984187731492ffe7fdcf71d07c3100d00994df95407dd0814b456b",
+    "path": "kanaria/decoder.onnx"
+  },
+  {
+    "sha256": "d5adbd7cc44de800307c89b55dfc3f6aa7888b071c553e367618c563d5f9071e",
+    "path": "kanaria/joiner.onnx"
+  },
+  {
+    "sha256": "5e3a9e0a4844cd766e5494948716eea51bfeaaf4aeeb7befc33bcc0bbad20fec",
+    "path": "kanaria/model.json"
+  },
+  {
+    "sha256": "5bdc29727071800d5164282b04024703d8bda5e4eeae5b8d5db9a57f3fc9072d",
+    "path": "haas/encoder_weights.bin"
+  },
+  {
+    "sha256": "b273cdd8d185dfcac1814fde5bf7065af3f0f98fd699ddc6eb796c31fbbd80a1",
+    "path": "haas/encoder.onnx"
+  },
+  {
+    "sha256": "4b3e45d2570df3050f403e4394738910d6ee91c252701e2c87ff82712adfa871",
+    "path": "haas/decoder_joint.onnx"
+  },
+  {
+    "sha256": "37b3ee9e7b6b122ec78921d335aac36974c71e1d189db7bc16bc3fc5013581ea",
+    "path": "haas/decoder_step.onnx"
+  },
+  {
+    "sha256": "eb5cf9eb93b8038062ebc849b14ec85098abe1c915bc22262be8ad336bcf563a",
+    "path": "haas/mel_filterbank.f32"
+  },
+  {
+    "sha256": "6a66c2c694505b41b8987c4885a618e1a32612b43a4935a208a3c9c956b22d02",
+    "path": "haas/mel_window.f32"
+  },
+  {
+    "sha256": "e3ccbbed7eb0e69088bfe80bf33a5daa1784875af8fda99095614c22bcd5c7b9",
+    "path": "haas/config.json"
+  },
+  {
+    "sha256": "84b89b105a1fad5df41331da14326f3edb80ecb9970a9bda5f1892b5c278a832",
+    "path": "haas/tokenizer.json"
+  },
+  {
+    "sha256": "156c91933e9297a962ace483cf6a82af744e973c68ed6087b9b283ea0ed5c0d0",
+    "path": "haas/vocab.json"
+  },
+  {
+    "sha256": "062a7bcb18675c2fe5ffd0e8b354eac6a1ceada9b2af9ef7168746ae16b54358",
+    "path": "qwen.gguf"
+  },
+  {
+    "sha256": "034c557fe92ff8fcd9a9c041cbdaad347be0a86a58d3a348f63cf3f0180879d0",
+    "path": "qwen17.gguf"
+  }
+]
