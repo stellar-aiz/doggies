@@ -11,6 +11,7 @@ import json
 import os
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -328,6 +329,61 @@ def test_ac3_the_run_uses_the_conversation_stage_without_its_file_permissions(tm
     assert tuple(tool.name for tool in ctx.custom_tools()) == REFLECT_TOOL_NAMES
     assert ctx.codex_mcp_config()["mcp_servers"]["doberman_context"]["enabled_tools"] == list(REFLECT_TOOL_NAMES)
     assert ctx.memory_access() == "none" and ctx.resume_session_id() is None
+
+
+@pytest.mark.parametrize("missing", [None, *REFLECT_TOOL_NAMES])
+def test_codex_reflects_with_the_three_tools_and_saves_nothing_when_one_is_missing(
+    tmp_path, monkeypatch, missing
+) -> None:
+    """Codex の接続確認を通して反映する。渡した道具が 1 つでも欠けたら、保存も反映済みの記録もしない（Issue #507）。"""
+    from doggies.services.llm.backend import codex
+
+    _minutes(tmp_path, "20261101_0900_kickoff.md")
+    _context(tmp_path, charter=_CHARTER, stakeholders=_PEOPLE)
+    assert _plan(tmp_path)["status"] == "none"  # 既存の議事録を基準にする
+    _minutes(tmp_path, "20261201_0900_new.md", "納期は4月末に決定\n")
+    updated = _CHARTER.replace("3月末", "4月末")
+    turns: list[str] = []
+
+    async def status(*_args):
+        tools = {name: {} for name in REFLECT_TOOL_NAMES if name != missing}
+        return SimpleNamespace(runtime_status=SimpleNamespace(value="connected"), tools_error=None, tools=tools)
+
+    class Backend:
+        def __init__(self, ctx) -> None:
+            self.config = ctx.codex_mcp_config()
+
+        async def __aenter__(self):
+            await codex._check_doberman_context_mcp(None, "thread", "reframe", self.config)
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def turn(self, prompt):
+            turns.append(prompt)
+            tools = DobermanTools(tmp_path, self.config["mcp_servers"]["doberman_context"]["args"][-1])
+            for command in ({"command": "read"}, {"command": "create", "path": "a.md", "text": "x"}):
+                assert tools.call("memory", command) == {"ok": False, "reason": "proposal_read_only"}
+            assert _propose(tools, "charter.md", updated)["ok"]
+            return SimpleNamespace(metrics=None, stopped=False)
+
+    monkeypatch.setattr(codex, "_mcp_server_status", status)
+    monkeypatch.setattr(context_reflect, "resolve", lambda spec, *, ctx, backend_name: Backend(ctx))
+    monkeypatch.setattr(context_reflect, "record_turn_metrics", lambda *args, **kwargs: None)
+    rc = context_reflect.run_child(str(tmp_path), backend_name="codex")
+
+    if missing is None:
+        assert rc == 0 and len(turns) == 1
+        assert _read(tmp_path, "charter.md") == updated
+        assert _considered(tmp_path)["20261201_0900_new.md"] == "reflected"
+        assert _plan(tmp_path)["status"] == "none"
+    else:
+        assert rc == 1 and turns == []
+        assert _read(tmp_path, "charter.md") == _CHARTER
+        assert "20261201_0900_new.md" not in _considered(tmp_path)
+        assert _plan(tmp_path)["status"] == "due"  # 次の巡回で調べ直す
+    assert _read(tmp_path, "stakeholders.md") == _PEOPLE
 
 
 def test_ac3_text_in_a_conversation_or_the_minutes_cannot_turn_on_unapproved_saving(tmp_path) -> None:

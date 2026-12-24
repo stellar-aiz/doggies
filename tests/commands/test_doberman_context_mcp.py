@@ -13,7 +13,15 @@ import pytest
 
 from doggies.commands.doberman import stages
 from doggies.commands.doberman.context_files import operate
-from doggies.commands.doberman.context_mcp import DobermanTools, _dispatch, build_tools, codex_config, main
+from doggies.commands.doberman.context_mcp import (
+    REFLECT_TOOL_NAMES,
+    TOOL_NAMES,
+    DobermanTools,
+    _dispatch,
+    build_tools,
+    codex_config,
+    main,
+)
 from doggies.commands.doberman.doctor import inspect_run
 from doggies.services.llm.backend.codex import _scoped_mcp_client_config
 from doggies.services.llm.backend.codex import _check_doberman_context_mcp
@@ -266,25 +274,31 @@ async def test_context_mcp_failure_is_logged_and_reported(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_codex_refuses_a_server_missing_maintenance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("names", [TOOL_NAMES, REFLECT_TOOL_NAMES], ids=["chat", "reflect"])
+async def test_codex_requires_exactly_the_tools_given_to_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...]
+) -> None:
+    """会話は共有メモリを含む全部、自動反映は渡した 3 つだけが必須。どれか 1 つでも欠ければ始めない（Issue #507）。"""
     from types import SimpleNamespace
     from doggies.services.llm.backend import codex
 
-    config = codex_config(tmp_path)
-    expected = config["mcp_servers"]["doberman_context"]["enabled_tools"]
+    available = set(names)
 
     async def status(*_args):
         return SimpleNamespace(
-            runtime_status=SimpleNamespace(value="connected"),
-            tools_error=None,
-            tools={name: {} for name in expected if name != "maintenance"},
+            runtime_status=SimpleNamespace(value="connected"), tools_error=None, tools=dict.fromkeys(available, {})
         )
 
     monkeypatch.setattr(codex, "_mcp_server_status", status)
-    with pytest.raises(BackendFailure, match="tools_missing"):
-        await _check_doberman_context_mcp(None, "thread", "reframe", config)
-    # 許可リストを渡さない既存の呼び出しは、以前からの必須の道具だけで接続できる。
+    config = codex_config(tmp_path, names=names)
+    await _check_doberman_context_mcp(None, "thread", "reframe", config)
+    for missing in names:
+        available = set(names) - {missing}
+        with pytest.raises(BackendFailure, match="tools_missing"):
+            await _check_doberman_context_mcp(None, "thread", "reframe", config)
+    # 許可リストを渡さない呼び出しは、以前からの必須の道具だけで接続できる。
     del config["mcp_servers"]["doberman_context"]["enabled_tools"]
+    available = {"context_file", "memory"}
     await _check_doberman_context_mcp(None, "thread", "reframe", config)
 
 
@@ -331,10 +345,13 @@ async def test_bundled_codex_connects_to_utf8_context_mcp(tmp_path: Path) -> Non
     home = tmp_path / "codex"
     home.mkdir()
     env = {"CODEX_HOME": str(home), "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp932"}
-    config = codex_config(project)
     async with AsyncCodex(config=CodexConfig(env=env)) as client:
-        thread = await client.thread_start(cwd=str(project), sandbox=Sandbox.read_only, config=config, ephemeral=True)
-        await _check_doberman_context_mcp(client, thread.id, "reframe", config)
+        for names in (TOOL_NAMES, REFLECT_TOOL_NAMES):  # 会話と自動反映（Issue #507）
+            config = codex_config(project, names=names)
+            thread = await client.thread_start(
+                cwd=str(project), sandbox=Sandbox.read_only, config=config, ephemeral=True
+            )
+            await _check_doberman_context_mcp(client, thread.id, "reframe", config)
         config["mcp_servers"]["doberman_context"]["command"] = "missing-doggies-mcp-program"
         broken = await client.thread_start(cwd=str(project), sandbox=Sandbox.read_only, config=config, ephemeral=True)
 

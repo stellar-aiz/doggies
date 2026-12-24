@@ -578,7 +578,8 @@ async def _check_doberman_context_mcp(codex: Any, thread_id: str, stage: str, co
         stage,
         settings,
         name="doberman_context",
-        required_tools={"context_file", "memory", *settings.get("enabled_tools", ())},
+        # 渡した許可リストがその処理の必須の道具。自動反映は共有メモリを持たない（Issue #507）
+        required_tools=set(settings.get("enabled_tools", ("context_file", "memory"))),
         event="codex_context_mcp_status",
         label="Doberman の文脈ツール",
     )
