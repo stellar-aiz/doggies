@@ -10,6 +10,7 @@ Existing sniff/list-chats envelopes remain independent of conversation.
 groom emits one groom_planned or groom_applied envelope (#3203).
 maintenance-init emits one maintenance_initialized envelope (#9).
 patrol --due, --all and --stopped emit one patrol_due, patrol_all_completed or patrol_stopped envelope (#3489).
+patrol --auto may add one context_tidy_assigned {chat_key,text} after the reflection of the minutes (Issue #506).
 """
 
 from __future__ import annotations

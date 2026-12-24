@@ -24,9 +24,14 @@
 台帳 ``.doggies/doberman/context-proposals.json`` の形（名前は Issue #312 より前の更新案の台帳のまま）::
 
     {"considered": {<本文の sha256>: {"path", "outcome"}}, "empty": {<文書>: <印>}, "chats": {<鍵>: <作業中の案>},
-     "arrivals": {"reflect": {"launched", "run_id"?}, "tidy": {...}}, "applying": {...}?}
+     "arrivals": {"reflect": {"launched", "run_id"?}, "tidy": {"key", "chat_key", "proposed"}},
+     "tidy_chats": {<鍵>: <始まったターンの数>}, "applying": {...}?}
 
-文字数上限を超えたときの整理の提案（#3735）は、開いたときの会話のまま残す（:func:`_tidy_start`）。
+文字数上限を超えたときの整理の提案（#3735）は、会話のまま残す（:func:`_tidy_start`）。割り当てるのは、開いたとき
+（:func:`plan`）と、自動反映が済んだ直後（:func:`tidy_after_reflect`、Issue #506）。``arrivals.tidy`` は最新の版の
+提案がどの会話かだけを持ち、書いてよいか（利用者が返事をしたか）は会話ごとに ``tidy_chats`` が持つ。提案を差し替えても
+外しても、案を作っている会話の書き込みの制限（:func:`restriction`）は残る。案を作り終えた会話は、最新の提案でなくなれば
+通常の会話に戻す（``tidy_chats`` から外す）。
 """
 
 from __future__ import annotations
@@ -41,7 +46,7 @@ from uuid import uuid4
 
 from doggies.commands import pinned_files
 from doggies.commands.doberman import context_files, minutes_ledger, records
-from doggies.commands.session_lock import acquire_context_lock, pinned_directory
+from doggies.commands.session_lock import acquire_context_lock, acquire_session_lock, pinned_directory, SessionBusy
 from doggies.services.runlog import current_runlog
 
 DIRECTORY = Path(".doggies/doberman")
@@ -88,13 +93,16 @@ PROPOSAL_DIAGNOSTICS = {
     "context_proposal_write_skipped": (("reason",), (), ("path",), False),
     # 以前の形の作業中の案を捨てた（#3732）。値は残さない。
     "context_proposal_draft_discarded": (("reason", "chat_key", "fields"), (), (), False),
-    # 開いたときの整理の提案（#3735）。outcome は assigned（会話を割り当てた）・within（文字数上限以下）・
-    # reflect_due（自動反映が先。反映した後の版で判定し直す、Issue #312）・already_proposed（同じ版に出し終えた）。
+    # 整理の提案（#3735）。trigger は due（案件に着いたとき）・reflected（自動反映の直後、Issue #506）。outcome は
+    # assigned（会話を割り当てた）・within（文字数上限以下）・reflect_due（自動反映が先。反映した後の版で判定し直す、
+    # Issue #312）・already_proposed（同じ版に出し終えた）。reflected だけの見送りは、reflect_failed（反映に失敗した。
+    # 次の確認でやり直す）・unreadable（読めない文書がある）・opening（前の整理の会話が、案を出さずに開いている）。
     # 同じ版の試行回数の上限は持たない（#249。失敗したら次の確認で割り当て直す）。
     # role は opening（無人の最初のターン）・answer（利用者の返事）。返事の前の書く命令は context_tidy_write_denied。
-    "context_tidy_check": (("outcome", "chat_key"), ("total", "limit"), (), False),
+    "context_tidy_check": (("outcome", "trigger", "chat_key"), ("total", "limit"), (), False),
     "context_tidy_turn": (("role", "chat_key"), (), (), False),
-    # 整理の会話の最初のターンを終え、返事待ちにした。
+    # 整理の会話の最初のターンを終えた。outcome は proposed（返事待ちにした）・superseded（作っている間に提案が
+    # 差し替わったので出さず、通常の会話に戻した。Issue #506）。
     "context_tidy_proposed": (("outcome", "chat_key"), (), (), False),
     "context_tidy_write_denied": (("tool",), (), (), False),
     # Issue #312 より前の run が残した更新案の語彙（今は出さない。古い run を読むために残す）。
@@ -147,9 +155,16 @@ def _load(project: Path) -> dict | None:
     try:
         with pinned_directory(project, DIRECTORY) as (directory, fd):
             with os.fdopen(pinned_files.open_file(directory, fd, NAME, os.O_RDONLY), encoding="utf-8") as stream:
-                return json.load(stream)
+                state = json.load(stream)
     except FileNotFoundError:
         return None
+    # ターンの数を提案の側に持っていた台帳（Issue #506 より前）を、会話ごとの記録に直す。次に書くときに残る
+    tidy = state.get("arrivals", {}).get("tidy")
+    if tidy and "turns" in tidy:
+        turns = tidy.pop("turns")
+        if tidy["chat_key"] is not None:
+            state.setdefault("tidy_chats", {})[tidy["chat_key"]] = turns
+    return state
 
 
 def _save(project: Path, state: dict) -> None:
@@ -339,7 +354,7 @@ def unlaunched(project: Path) -> list[str]:
     if reflect and not reflect["launched"]:
         kinds.append("reflect")
     tidy = arrivals.get("tidy")
-    if tidy and tidy["chat_key"] is not None and tidy["turns"] == 0:
+    if tidy and tidy["chat_key"] is not None and _turns(state, tidy["chat_key"]) == 0:
         kinds.append("tidy")
     return kinds
 
@@ -359,7 +374,7 @@ def plan(project: Path) -> dict:
 
     LLM は呼ばない。``status`` が ``due`` なら、呼び出し側（Desktop）が ``patrol --auto`` を起動し、その実行が反映する
     （フォルダの整備が要らなくても起動する）。返事待ちの整理案は自動反映を止めない。自動反映が要るときは整理の会話を
-    割り当てず、反映した後の版で次の判定が決める（古い版の整理案を作らない）。
+    割り当てず、反映した後の版で決める（古い版の整理案を作らない。:func:`tidy_after_reflect`）。
     """
     with acquire_context_lock(project):
         state = _load(project)
@@ -374,11 +389,49 @@ def plan(project: Path) -> dict:
             arrivals["reflect"] = {"launched": False}
         else:
             arrivals.pop("reflect", None)
-        result = {"status": "due" if due else "none"}
-        result |= _tidy_start(state, measured, version, reflect_due=due) | {"waiting": _waiting(state, version)}
+        result: dict = {"status": "due" if due else "none"}
+        result |= _tidy_start(state, measured, version, hold="reflect_due" if due else None, trigger="due")
+        result["waiting"] = _waiting(state, version)
         if json.dumps(state) != saved:
             _save(project, state)
         return result
+
+
+def tidy_after_reflect(project: Path, *, failed: bool) -> dict | None:
+    """自動反映の直後の判定（``patrol --auto``、Issue #506）: 反映した後の版に整理の会話を割り当て、鍵と依頼を返す。
+
+    LLM は呼ばない。着いたときの判定は自動反映を待って見送るので、済んだらここで決める（反映することが無かったときも
+    同じ）。割り当てなければ ``None`` を返し、台帳を書かない。Desktop が着いたときの判定で割り当てた会話を起動している
+    途中かもしれず、提案から外すと、同じ版に次の会話を割り当ててしまう。
+    """
+    with acquire_context_lock(project):
+        measured, version = _key_context(project)
+        state = _load(project) or {}
+        hold = _hold_after_reflect(project, state, failed=failed)
+        tidy = _tidy_start(state, measured, version, hold=hold, trigger="reflected").get("tidy_start")
+        if tidy is not None:
+            _save(project, state)
+        return tidy
+
+
+def _hold_after_reflect(project: Path, state: dict, *, failed: bool) -> str | None:
+    """自動反映の直後に、文字数上限を超えていても整理の会話を割り当てない理由。無ければ ``None``。"""
+    if failed:
+        return "reflect_failed"
+    selection = _select(project, state)
+    if state.get("applying") or selection.reason is None:
+        return "reflect_due"
+    if selection.reason == "unreadable":
+        return "unreadable"
+    tidy = state["arrivals"].get("tidy")
+    if tidy and tidy["chat_key"] is not None and _turns(state, tidy["chat_key"]) == 1 and not tidy["proposed"]:
+        # 作っている途中か、出し終えずに終わった残りかは、台帳では分からない。会話のプロセスが開いている間だけ取れない
+        # ロックで見る（止めた後も開いたままの会話は、閉じるまで途中とみなす）
+        try:
+            acquire_session_lock(project, tidy["chat_key"], dog="doberman").release()
+        except SessionBusy:
+            return "opening"
+    return None
 
 
 def _key_context(project: Path) -> tuple[dict, str]:
@@ -397,27 +450,29 @@ def _tidy_waiting(state: dict, version: str | Callable[[], str]) -> str | None:
     文書の版が変われば（自動反映・手編集）返事待ちではなくなり、次の判定が最新の版で要否を決め直す。
     """
     tidy = state.get("arrivals", {}).get("tidy")
-    if not (tidy and tidy["proposed"] and tidy["chat_key"] is not None and tidy["turns"] < 2):
+    if not (tidy and tidy["proposed"] and tidy["chat_key"] is not None):
+        return None
+    if (turns := _turns(state, tidy["chat_key"])) is None or turns >= 2:
         return None
     return tidy["chat_key"] if tidy["key"] == (version() if callable(version) else version) else None
 
 
-def _tidy_start(state: dict, measured: dict, version: str, *, reflect_due: bool) -> dict:
-    """文字数上限を超えた版に、整理の会話を割り当てる（#3735）。自動反映が要る判定では作らない。
+def _tidy_start(state: dict, measured: dict, version: str, *, hold: str | None, trigger: str) -> dict:
+    """文字数上限を超えた版に、整理の会話を割り当てる（#3735）。``hold`` は見送る理由で、あれば作らない。
 
     記録は ``state["arrivals"]["tidy"]`` で、最新の版だけを覚える: 版（``key``）・会話の鍵（会話を
-    消したら None）・始まったターンの数（``turns``。1 つ目は無人、2 つ目からは利用者の返事）・最初のターンを
-    終えたか（``proposed``）。同じ版でも、出し終えず会話も残っていれば次の判定で割り当て直す（回数の上限なし、
-    #249）。返すのは判定の結果に足す値で、数えた字数 ``key_context`` を、``sniff --json`` と同じ形で必ず載せる。
-    案件に戻っただけで全件を数え直さずに字数を出すため（#224）。
+    消したら None）・最初のターンを終えたか（``proposed``）。割り当てた会話は ``state["tidy_chats"]`` にも載せる。
+    同じ版でも、出し終えず会話も残っていれば次の判定で割り当て直す（回数の上限なし、#249）。返すのは判定の結果に足す
+    値で、数えた字数 ``key_context`` を、``sniff --json`` と同じ形で必ず載せる。案件に戻っただけで全件を数え直さずに
+    字数を出すため（#224）。
     """
     arrivals = state.setdefault("arrivals", {})
     tidy = arrivals.get("tidy")
     current = tidy if tidy and tidy["key"] == version else None
-    sizes = {"total": measured["total"], "limit": measured["limit"]}
+    sizes = {"trigger": trigger, "total": measured["total"], "limit": measured["limit"]}
     measured_result = {"key_context": measured}
     reserved = None
-    if tidy and tidy["chat_key"] is not None and tidy["turns"] == 0 and not tidy["proposed"]:
+    if tidy and tidy["chat_key"] is not None and _turns(state, tidy["chat_key"]) == 0 and not tidy["proposed"]:
         # まだ始まっていない割り当ては外す（残すと調べ直しが続く、#249）。割り当て直すなら下で同じ会話を答え直す
         # （Issue #315。判定が重なっても起動の途中の会話を失わない）
         reserved = tidy["chat_key"]
@@ -425,37 +480,25 @@ def _tidy_start(state: dict, measured: dict, version: str, *, reflect_due: bool)
         tidy = current = None
     if not measured["over"]:
         outcome = "within"
-    elif reflect_due:
-        outcome = "reflect_due"
+    elif hold is not None:
+        outcome = hold
     elif current and (current["proposed"] or current["chat_key"] is None):
         outcome = "already_proposed"
     else:
         chat_key = reserved or f"sk1-{uuid4().hex}"
-        arrivals["tidy"] = {"key": version, "chat_key": chat_key, "turns": 0, "proposed": False}
+        if tidy and tidy["proposed"]:
+            state.get("tidy_chats", {}).pop(tidy["chat_key"], None)
+        arrivals["tidy"] = {"key": version, "chat_key": chat_key, "proposed": False}
+        state.setdefault("tidy_chats", {}).setdefault(chat_key, 0)
         event("context_tidy_check", outcome="assigned", chat_key=chat_key, **sizes)
         return measured_result | {"tidy_start": {"chat_key": chat_key, "text": TIDY_PROMPT}}
     event("context_tidy_check", outcome=outcome, **sizes)
     return measured_result
 
 
-def _tidy_chat(state: dict | None, chat_key: str | None) -> dict | None:
-    tidy = state.get("arrivals", {}).get("tidy") if state is not None else None
-    return tidy if tidy and chat_key is not None and tidy["chat_key"] == chat_key else None
-
-
-def _update_tidy(project: Path, chat_key: str, change: Callable[[dict, dict], bool]) -> dict | None:
-    """整理の会話の記録を、台帳の鍵を取って書き換える。整理の会話でなければ何もしない。
-
-    ``change(state, tidy)`` が False を返したら書き戻さない。
-    """
-    with acquire_context_lock(project):
-        state = _load(project)
-        tidy = _tidy_chat(state, chat_key)
-        if state is None or tidy is None:
-            return None
-        if change(state, tidy):
-            _save(project, state)
-        return tidy
+def _turns(state: dict, chat_key: str) -> int | None:
+    """整理の会話で始まったターンの数（1 つ目は無人、2 つ目からは利用者の返事）。整理の会話でなければ ``None``。"""
+    return state.get("tidy_chats", {}).get(chat_key)
 
 
 def restriction(project: Path, chat_key: str | None) -> str | None:
@@ -470,35 +513,40 @@ def restriction(project: Path, chat_key: str | None) -> str | None:
     # Issue #312 より前の台帳（``empty`` が無い）に残る更新案の会話は、通常の会話として扱う
     if "empty" in state and chat_key in state["chats"]:
         return "proposal"
-    tidy = _tidy_chat(state, chat_key)
-    return "tidy" if tidy is not None and tidy["turns"] < 2 else None
+    turns = _turns(state, chat_key)
+    return "tidy" if turns is not None and turns < 2 else None
 
 
 def tidy_turn(project: Path, chat_key: str) -> str | None:
     """整理の会話のターンを数え、その役割を返す。最初に始まったターンは無人の ``opening``、以降は ``answer``。
-    整理の会話でなければ None。"""
-
-    def count(_state: dict, tidy: dict) -> bool:
-        tidy["turns"] += 1
-        return True
-
-    tidy = _update_tidy(project, chat_key, count)
-    if tidy is None:
-        return None
-    role = "opening" if tidy["turns"] == 1 else "answer"
+    整理の会話でなければ None。提案が差し替わった後の会話も、同じように数える。"""
+    with acquire_context_lock(project):
+        state = _load(project)
+        if state is None or (turns := _turns(state, chat_key)) is None:
+            return None
+        state["tidy_chats"][chat_key] = turns + 1
+        _save(project, state)
+    role = "opening" if turns == 0 else "answer"
     event("context_tidy_turn", role=role, chat_key=chat_key)
     return role
 
 
 def tidy_proposed(project: Path, chat_key: str) -> None:
-    """整理の会話の最初のターンを終えた。ホームに「整理の提案があります」を出す。"""
-
-    def mark(_state: dict, tidy: dict) -> bool:
-        tidy["proposed"] = True
-        return True
-
-    if _update_tidy(project, chat_key, mark) is not None:
-        event("context_tidy_proposed", outcome="proposed", chat_key=chat_key)
+    """整理の会話の最初のターンを終えた。ホームに「整理の提案があります」を出す。作っている間に
+    提案が差し替わっていたら（``superseded``）、出さずに通常の会話へ戻す。"""
+    with acquire_context_lock(project):
+        state = _load(project)
+        if state is None or _turns(state, chat_key) is None:
+            return
+        tidy = state.get("arrivals", {}).get("tidy")
+        if tidy and tidy["chat_key"] == chat_key:
+            tidy["proposed"] = True
+            outcome = "proposed"
+        else:
+            del state["tidy_chats"][chat_key]
+            outcome = "superseded"
+        _save(project, state)
+    event("context_tidy_proposed", outcome=outcome, chat_key=chat_key)
 
 
 def stage(project: Path, chat_key: str, path: str, expected: str, text: str) -> dict:
@@ -769,10 +817,11 @@ def forget_chat(project: Path, chat_key: str) -> None:
     """消した会話を台帳から外す。整理の会話は鍵だけ外し、版は残す（同じ版では作り直さない、#3735）。"""
     with acquire_context_lock(project):
         state = _load(project)
-        tidy = _tidy_chat(state, chat_key)
-        if state is None or tidy is None:
+        if state is None or state.get("tidy_chats", {}).pop(chat_key, None) is None:
             return
-        tidy["chat_key"] = None
+        tidy = state.get("arrivals", {}).get("tidy")
+        if tidy and tidy["chat_key"] == chat_key:
+            tidy["chat_key"] = None
         _save(project, state)
 
 

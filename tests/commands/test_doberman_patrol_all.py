@@ -151,13 +151,18 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _invoke(project: Path, *args: str) -> tuple[int, dict]:
+def _invoke_lines(project: Path, *args: str) -> tuple[int, list[dict]]:
     result = CliRunner().invoke(
         cli, ["doberman", "patrol", str(project), "--json", "--backend", "claude", *(args or ("--all",))]
     )
     lines = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
     assert lines, result.output
-    return result.exit_code, lines[-1]["payload"]
+    return result.exit_code, lines
+
+
+def _invoke(project: Path, *args: str) -> tuple[int, dict]:
+    code, lines = _invoke_lines(project, *args)
+    return code, lines[-1]["payload"]
 
 
 def _ledger(project: Path) -> dict:
@@ -1798,3 +1803,141 @@ def test_425_personal_catalog_honors_disabled_and_stopped(tmp_path, monkeypatch,
     _put_ledger(tmp_path, outcome="stopped_by_user", stopped_at=_NOW.isoformat())
     assert _invoke(tmp_path, "--due")[1]["reason"] == "stopped_today"
     assert files.published(tmp_path, "b@local") is None
+
+
+# --- Issue #506: 自動反映の直後に、反映した後の版で整理の会話を割り当てて知らせる ---
+
+
+def _auto_lines(project: Path, *args: str) -> list[dict]:
+    code, lines = _invoke_lines(project, *(args or ("--auto",)))
+    assert code == 0
+    return lines
+
+
+def _assigned(lines: list[dict]) -> list[dict]:
+    return [line["payload"] for line in lines if line["event"] == "context_tidy_assigned"]
+
+
+def _tidy_checks(project: Path) -> list[tuple[str, int]]:
+    """反映の直後の判定（``trigger`` が ``reflected``）の結果と字数を、``doctor`` が読む形から。"""
+    root = project / ".doggies/logs/doberman"
+    return [
+        (entry["outcome"], entry["total"])
+        for run in sorted(root.glob("*-patrol-all*"))
+        for entry in doctor.inspect_run(project, run)["events"]
+        if entry["event"] == "context_tidy_check" and entry["trigger"] == "reflected"
+    ]
+
+
+def _new_minutes_due(project: Path, monkeypatch, chars: int) -> str | None:
+    """整備済みの案件に新しい議事録を 1 件足し、60 分後に着く。反映前の判定では整理を割り当てない。"""
+    _indexed(project, monkeypatch)
+    assert _invoke(project, "--due")[1]["context"]["status"] == "none"  # いまある議事録を基準にする
+    _write(project / "0_KeyContext" / "stakeholders.md", "関")
+    _key_context(project, chars - 1)
+    _seed(project, minutes=2)
+    _at(monkeypatch, minutes=60)
+    payload = _invoke(project, "--due")[1]
+    assert payload["context"]["status"] == "due" and "tidy_start" not in payload["context"]
+    return payload.get("check_id")
+
+
+@pytest.mark.parametrize(("before", "after"), [(100, 5000), (100, 5001), (5901, 6986)])
+def test_506_ac1_ac2_reflected_version_is_judged_at_once(tmp_path, monkeypatch, children, before, after):
+    from doggies.commands.doberman import context_proposals
+
+    check_id = _new_minutes_due(tmp_path, monkeypatch, before)
+    _reflector(monkeypatch, "い" * (after - 1))
+    lines = _auto_lines(tmp_path, "--auto", "--check-id", str(check_id))
+    tidy = _proposals(tmp_path)["arrivals"].get("tidy")
+    if after <= 5000:
+        assert _assigned(lines) == [] and tidy is None
+        assert _tidy_checks(tmp_path) == [("within", after)]
+        return
+    [assigned] = _assigned(lines)
+    assert assigned["text"] == context_proposals.TIDY_PROMPT and tidy["chat_key"] == assigned["chat_key"]
+    assert tidy["key"] == context_proposals._key_context(tmp_path)[1]  # 反映した後の版
+    assert _tidy_checks(tmp_path) == [("assigned", after)]
+
+    # AC-11: 会話が始まっていれば、60 分以内の再訪は調べ直さない。始まっていなければ調べ直し、同じ会話を答える
+    _at(monkeypatch, minutes=61)
+    assert _invoke(tmp_path, "--due")[1]["context"]["tidy_start"]["chat_key"] == assigned["chat_key"]
+    context_proposals.tidy_turn(tmp_path, assigned["chat_key"])
+    context_proposals.tidy_proposed(tmp_path, assigned["chat_key"])
+    _at(monkeypatch, minutes=62)
+    assert _invoke(tmp_path, "--due")[1]["reason"] == "recently_checked"
+
+
+def test_506_ac6_no_change_also_assigns(tmp_path, monkeypatch, children):
+    _new_minutes_due(tmp_path, monkeypatch, 5901)
+    _reflector(monkeypatch, None)
+    assert len(_assigned(_auto_lines(tmp_path))) == 1
+    assert _tidy_checks(tmp_path) == [("assigned", 5901)]
+
+
+def test_506_ac7_failed_reflection_assigns_nothing(tmp_path, monkeypatch, children):
+    _new_minutes_due(tmp_path, monkeypatch, 5901)
+    _reflector(monkeypatch, error=RuntimeError("provider"))
+    before = _proposals(tmp_path)["arrivals"].get("tidy")
+    assert _assigned(_auto_lines(tmp_path)) == []
+    assert _tidy_checks(tmp_path) == [("reflect_failed", 5901)]
+    assert _proposals(tmp_path)["arrivals"].get("tidy") == before
+
+
+def test_506_ac7_minutes_left_after_the_reflection_assign_nothing(tmp_path, monkeypatch, children):
+    from doggies.commands.doberman import context_reflect
+
+    _new_minutes_due(tmp_path, monkeypatch, 5901)
+    _reflector(monkeypatch, None)
+    original = context_reflect.run_child
+
+    def then_more_minutes(*args, **kwargs):
+        code = original(*args, **kwargs)
+        _seed(tmp_path, minutes=3)  # 反映の後に届いた
+        return code
+
+    monkeypatch.setattr(context_reflect, "run_child", then_more_minutes)
+    assert _assigned(_auto_lines(tmp_path)) == []
+    assert _tidy_checks(tmp_path) == [("reflect_due", 5901)]
+    assert "reflect" not in _proposals(tmp_path)["arrivals"]  # 60 分の省略を解かない（AC-11）
+
+
+def test_506_ac9_the_notice_comes_before_the_personal_index(tmp_path, monkeypatch, children):
+    from doggies.commands.doberman import event_handlers
+
+    check_id = _new_minutes_due(tmp_path, monkeypatch, 5901)
+    _reflector(monkeypatch, None)
+    order: list[str] = []
+    write = event_handlers.write_jsonl_line
+    monkeypatch.setattr(
+        event_handlers, "write_jsonl_line", lambda out, record: (order.append(record["event"]), write(out, record))[1]
+    )
+    monkeypatch.setattr(patrol_all.index_refresh, "automatic", lambda *_: order.append("index"))
+    _auto_lines(tmp_path, "--auto", "--check-id", str(check_id))
+    assert order == ["patrol_all_completed", "context_tidy_assigned", "index"]
+
+
+def test_506_ac10_manual_and_unneeded_reflection_judge_nothing(tmp_path, monkeypatch, children):
+    _indexed(tmp_path, monkeypatch)
+    _key_context(tmp_path, 6000)
+    assert _assigned(_auto_lines(tmp_path, "--auto")) == []  # 反映することが無い
+    _seed(tmp_path, minutes=2)
+    assert _assigned(_auto_lines(tmp_path, "--all")) == []
+    assert _tidy_checks(tmp_path) == []
+
+
+def test_506_failed_judgement_keeps_the_patrol_result_and_is_a_failure_in_doctor(tmp_path, monkeypatch, children):
+    from doggies.commands.doberman import context_proposals
+
+    _new_minutes_due(tmp_path, monkeypatch, 5901)
+    _reflector(monkeypatch, None)
+
+    def busy(*_args, **_kwargs):
+        raise OSError("busy")
+
+    monkeypatch.setattr(context_proposals, "tidy_after_reflect", busy)
+    lines = _auto_lines(tmp_path)
+    assert _assigned(lines) == [] and lines[-1]["payload"]["outcome"] == "done"
+    [event] = _events_named(tmp_path, "patrol_context_tidy_failed")
+    assert event["reason"] == "OSError"
+    assert doctor._vocabulary_entry("patrol_context_tidy_failed", event)["reason"] == "OSError"

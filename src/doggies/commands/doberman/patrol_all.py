@@ -17,7 +17,9 @@ asked for has not started, so the next arrival checks again.
 
 The automatic run (``--auto``) reflects the confirmed facts of the minutes into the key context after the folder
 targets, in a confined child (``context_reflect``, Issue #312). It runs even when no folder target is due. The manual
-``--all`` never does.
+``--all`` never does. Right after the reflection it assigns the tidy conversation for the reflected version
+(``context_proposals.tidy_after_reflect``, Issue #506) and announces it as ``context_tidy_assigned``, without waiting
+for the personal index.
 """
 
 from __future__ import annotations
@@ -97,6 +99,9 @@ CHECK_DIAGNOSTICS = {
     # context_reflect_*）・not_due（することが無い）・failed（要否を確かめられない・檻を起こせない）。
     # reason は型の名前。rc は子の終了コードで、1 は判断済みにできなかった（次の確認で調べ直す）。
     "patrol_context_reflect": (("outcome", "reason"), ("rc",), (), False),
+    # 自動反映の直後の整理の判定の失敗（Issue #506。reason は例外の型）。次の確認で判定し直す。判定の結果は
+    # context_tidy_check（trigger が reflected）。
+    "patrol_context_tidy_failed": (("reason",), (), (), True),
 }
 _STAGE = "patrol"
 #: 子が止まったときの終了コード（台帳に理由がある）。
@@ -304,14 +309,14 @@ def _check_context(project: Path, log: RunLog) -> dict:
         return {"status": "failed", "reason": type(exc).__name__}
 
 
-def _reflect_context(project: Path, log: RunLog, backend_name: str, *, auto: bool) -> None:
+def _reflect_context(project: Path, log: RunLog, backend_name: str, *, auto: bool) -> bool | None:
     """自動整備の中で、議事録で確定した事実をキーコンテクストへ反映する（Issue #312）。整備のロックの中で呼ぶ。
 
     手動の ``--all`` では何もしない。することがあるときだけ檻の子を起こす（LLM を呼ぶのは子）。失敗しても整備の結果は
-    変えない。
+    変えない。返すのは反映に失敗したかで、反映を試みていなければ ``None``。
     """
     if not auto:
-        return
+        return None
     rc = reason = None
     try:
         if not context_proposals.reflect_due(project):
@@ -331,6 +336,25 @@ def _reflect_context(project: Path, log: RunLog, backend_name: str, *, auto: boo
         outcome, reason = "failed", type(exc).__name__
     level = "error" if outcome == "failed" else "info"
     log.event_sync("patrol_context_reflect", stage=_STAGE, level=level, outcome=outcome, reason=reason, rc=rc)
+    return None if outcome == "not_due" else rc != 0
+
+
+def _assign_tidy(project: Path, log: RunLog, *, reflect_failed: bool | None, json_output: bool) -> None:
+    """自動反映の直後に、反映した後の版で整理の会話を割り当て、Desktop に知らせる（Issue #506）。
+
+    ``reflect_failed`` は :func:`_reflect_context` の答えで、反映を試みていなければ（``None``）何もしない。
+    起動は Desktop が行う。知らせを受け取る相手がいなければ始まっていない割り当てとして残り、次の到達で判定し直す
+    （:func:`_unlaunched`）。
+    """
+    if reflect_failed is None:
+        return
+    try:
+        tidy = context_proposals.tidy_after_reflect(project, failed=reflect_failed)
+    except Exception as exc:
+        log.event_sync("patrol_context_tidy_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
+        return
+    if tidy is not None and json_output:
+        event_handlers.write_jsonl_line(sys.stdout, event_handlers.envelope("context_tidy_assigned", tidy))
 
 
 def _publish_check(project: Path, log: RunLog, check: _Check) -> bool:
@@ -751,7 +775,8 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
             else:
                 result = _skip("not_yet", json_output)
                 clean = (not previous or _clean(previous)) and object_catalog.refresh(project, log)
-            _reflect_context(project, log, backend_name, auto=auto)
+            reflect_failed = _reflect_context(project, log, backend_name, auto=auto)
+            _assign_tidy(project, log, reflect_failed=reflect_failed, json_output=json_output)
             if auto and clean:
                 for target in targets:
                     try:

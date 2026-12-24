@@ -157,7 +157,7 @@ started gen=…、completed gen=… duration_ms=…、failed gen=… detail=…�
 - 結果は子（``target`` が ``context``）の ``context_reflect_finished`` と文書ごとの ``context_reflect_file``（行数だけ）
 - ``context_reflect_failed``・``conflict``・``minutes_changed`` は議事録を判断済みにせず、次の確認が調べ直す
 - 「反映されない」は、AI の見送り（``no_change``。会話で相談する）か、当日停止・無効・60 分以内で未判定かを見る
-- ``context_proposal_retired`` は Issue #312 より前の返事待ちの案を捨てた記録（反映しない。会話の履歴は残る）
+- 直後の整理の判定は host の ``context_tidy_check``（``trigger`` が ``reflected``）、起動は applog（Issue #506）
 
 語彙を足したら ``_VOCABULARY`` に行を足す（憲章 5）。
 """

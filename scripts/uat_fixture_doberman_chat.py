@@ -91,9 +91,9 @@ def _seed_tidy_request(project: Path) -> None:
     state.setdefault("arrivals", {})["tidy"] = {
         "key": context_proposals._key_context(project)[1],
         "chat_key": tidy,
-        "turns": 1,
         "proposed": True,
     }
+    state["tidy_chats"] = {tidy: 1}
     context_proposals._save(project, state)
 
 

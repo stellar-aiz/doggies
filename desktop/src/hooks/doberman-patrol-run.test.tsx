@@ -11,11 +11,11 @@ import { useDobermanChat, type DobermanChatContextType } from "@/hooks/useDoberm
 import { DobermanKeyContextNotes, DobermanOrganizeStatus, DobermanPendingRequests } from "@/components/ai-agent/doberman-sniff-section"
 import { useWorkspaceFocus, type WorkspaceFocusContextType } from "@/hooks/useWorkspaceFocus"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
-import { dobermanPatrolAllResult, type DobermanPatrolAllResult, type DobermanContextCheck, type DobermanPatrolDue, type DobermanPatrolRun } from "@/lib/doberman"
+import { dobermanPatrolAllResult, type DobermanPatrolAllResult, type DobermanContextCheck, type DobermanPatrolDue, type DobermanPatrolRun, type DobermanTidyStart } from "@/lib/doberman"
 import type { DobermanJob, DobermanTurn } from "@/lib/doberman-jobs"
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void }
-type Body = { projectDir: string; manual?: boolean; onResult: (result: DobermanPatrolAllResult) => void; onClose: () => void; onError: (e: unknown) => void; cancel: ReturnType<typeof vi.fn> }
+type Body = { projectDir: string; manual?: boolean; onResult: (result: DobermanPatrolAllResult) => void; onTidyAssigned?: (tidy: DobermanTidyStart) => void; onClose: () => void; onError: (e: unknown) => void; cancel: ReturnType<typeof vi.fn> }
 const mock = vi.hoisted(() => ({
   due: [] as { projectDir: string; answer: Deferred<DobermanPatrolDue> }[],
   bodies: [] as Body[],
@@ -205,6 +205,59 @@ describe("整備の完了（#257 AC-1）", () => {
     expect(doberman().autoPatrols["/b"]).toBeUndefined()
     expect(runFinished("/a")).toEqual(["[doberman-auto-patrol] run_finished trigger=auto outcome=done tasks=body project=/a"])
     expect(runFinished("/b")).toEqual(["[doberman-auto-patrol] run_finished trigger=auto outcome=idle tasks=- project=/b"])
+  })
+})
+
+describe("自動反映の直後の整理（Issue #506）", () => {
+  const assign = (tidy = TIDY) => act(async () => { lastOf(mock.bodies, "/a").onTidyAssigned?.(tidy) })
+
+  it("AC-1・AC-9: 本体の終わりを待たずに会話を起動し、両方が終わるまで 1 回の整備として扱う", async () => {
+    mount()
+    arrive("/a")
+    await answerDue("/a", false, REFLECT)
+    await assign()
+    await generating("sk1-tidy")
+    expect(mock.sends).toEqual(["sk1-tidy"])
+    expect(doberman().tidyStatus["/a"]).toEqual({ status: "checking" })
+    expect(mock.log).toContain("[doberman-auto-patrol] context_tidy_assigned chat=sk1-tidy project=/a")
+    await finishBody("/a")
+    expect(runFinished("/a")).toEqual([])
+    await finishChat("sk1-tidy")
+    expect(runFinished("/a")).toEqual(["[doberman-auto-patrol] run_finished trigger=auto outcome=done tasks=body,chat:sk1-tidy project=/a"])
+  })
+
+  it("AC-3: 知らせと案件の再表示が重なっても、最初の依頼は 1 回だけ送る", async () => {
+    mount()
+    arrive("/a")
+    await answerDue("/a", false, REFLECT)
+    await assign()
+    arrive("/b")
+    arrive("/a")
+    await assign()
+    await generating("sk1-tidy")
+    await settle()
+    expect(mock.due.filter(row => row.projectDir === "/a")).toHaveLength(1)
+    expect(mock.starts).toEqual(["sk1-tidy"])
+    expect(mock.sends).toEqual(["sk1-tidy"])
+  })
+
+  it("止めた整備では起動しない", async () => {
+    mount()
+    arrive("/a")
+    await answerDue("/a", false, REFLECT)
+    act(() => doberman().stopAutoPatrol("/a"))
+    await assign()
+    await settle()
+    expect(mock.starts).toEqual([])
+    expect(doberman().tidyStatus["/a"]).toEqual({ status: "stopped" })
+  })
+
+  it("AC-10: 手動の整備では起動しない", async () => {
+    mount()
+    act(() => { doberman().startManualPatrol("/a") })
+    await assign()
+    await settle()
+    expect(mock.starts).toEqual([])
   })
 })
 
