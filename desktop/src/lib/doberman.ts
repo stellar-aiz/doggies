@@ -105,7 +105,7 @@ export type DobermanWaiting = {
 }
 export type DobermanProposalLedger = { waiting: DobermanWaiting[] }
 
-/** tidy_start は、開いたときに割り当てた整理の会話。裏で起動して text を送る（#3735）。 */
+/** 割り当てた整理の会話（開いたときの判定の tidy_start と、自動反映の直後の知らせ）。裏で起動して text を送る（#3735、Issue #506）。 */
 export type DobermanTidyStart = { chat_key: string; text: string }
 /**
  * キーコンテクストの判定（Issue #312）。due は、議事録で確定した事実の自動反映が要る（フォルダの整備が要らなくても
@@ -201,7 +201,8 @@ export function dobermanPatrolAllResult(payload: DobermanPatrolAllPayload): Dobe
  * 手動の一括整備（`--all`、#226）で全対象を整備する。未整備が無くなるまで CLI が繰り返す。onResult は最後の
  * `patrol_all_completed` を {@link DobermanPatrolAllResult} に直したもの（#233）。`cancel()` は patrol と同じくプロセスツリーごと落とす。
  * checkId は自動整備を起こした `--due` の確認の識別子で、`--check-id` で CLI に返す。全対象を正常に終えたかと、それが
- * 最新の確認かの判定は CLI が持つ（#238）。手動の整備には渡さない。
+ * 最新の確認かの判定は CLI が持つ（#238）。手動の整備には渡さない。onTidyAssigned は、議事録の自動反映の直後に割り当てた
+ * 整理の会話で、プロセスの終了を待たずに届く（Issue #506）。
  */
 export function runDobermanAutoPatrol(options: {
   repoRoot: string
@@ -209,6 +210,7 @@ export function runDobermanAutoPatrol(options: {
   manual?: boolean
   checkId?: string
   onResult: (result: DobermanPatrolAllResult) => void
+  onTidyAssigned?: (tidy: DobermanTidyStart) => void
   onClose: () => void
   onError: (error: unknown) => void
 }): { cancel: () => void } {
@@ -223,6 +225,7 @@ export function runDobermanAutoPatrol(options: {
     ],
     onEvent: (envelope) => {
       if (envelope.event === 'patrol_all_completed') options.onResult(dobermanPatrolAllResult(envelope.payload))
+      if (envelope.event === 'context_tidy_assigned') options.onTidyAssigned?.(envelope.payload)
       if (envelope.event === 'error') options.onError(new Error(envelope.payload.message))
     },
     onClose: options.onClose,

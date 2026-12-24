@@ -13,6 +13,7 @@ import pytest
 from doggies.commands.doberman import chat, context_proposals, doctor, procedures
 from doggies.commands.doberman.context_mcp import DobermanTools
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
+from doggies.commands.session_lock import acquire_session_lock
 from doggies.services.runlog import RunLog
 from tests.commands.doberman_helpers import waiting_key, _install_fakes
 from tests.commands.test_doberman_chat import Backend, commands, prompt
@@ -227,3 +228,61 @@ def test_waiting_lists_each_kind_with_its_consent(tmp_path: Path):
     assert status["waiting"] == [{"kind": "tidy", "chat_key": key, "consent": "reply"}]
     state = json.loads((tmp_path / context_proposals.DIRECTORY / context_proposals.NAME).read_text(encoding="utf-8"))
     assert set(state["arrivals"]) == {"tidy"} and "tidy" not in state and "attempts" not in state
+
+
+def test_reflection_during_the_opening_turn_leaves_the_conversation_restricted(tmp_path: Path):
+    """Issue #506 AC-8: 最初の案を作っている会話は差し替えない。動いていない残りは割り当て直す。"""
+    _context(tmp_path, 6000, 10)
+    key = _assigned(context_proposals.plan(tmp_path))
+    ledger = tmp_path / context_proposals.DIRECTORY / context_proposals.NAME
+    with acquire_session_lock(tmp_path, key, dog="doberman"):
+        context_proposals.tidy_turn(tmp_path, key)
+        _context(tmp_path, 7000, 10)  # 自動反映が書いた
+        before = ledger.read_bytes()
+        with RunLog(cwd=tmp_path, dog="doberman", run_kind="patrol-all") as log:
+            assert context_proposals.tidy_after_reflect(tmp_path, failed=False) is None
+        assert ledger.read_bytes() == before
+        denied = DobermanTools(tmp_path, key).call(
+            "context_file", {"command": "write", "path": "charter.md", "expected": "0" * 64, "text": "x"}
+        )
+        assert denied["reason"] == "tidy_read_only"
+        [check] = [e for e in doctor.inspect_run(tmp_path, log.dir)["events"] if e["event"] == "context_tidy_check"]
+        assert (check["outcome"], check["trigger"]) == ("opening", "reflected")
+        context_proposals.tidy_proposed(tmp_path, key)
+    # 終わった後の着いたときの判定が、最新の版に割り当てる
+    assert _assigned(context_proposals.plan(tmp_path)) != key
+
+
+def test_reflection_within_the_limit_keeps_a_conversation_that_is_starting(tmp_path: Path):
+    """Issue #506: 起動している途中（最初のターンの前）に上限以下になっても、割り当てを外さない（外すと書ける）。"""
+    _context(tmp_path, 6000, 10)
+    key = _assigned(context_proposals.plan(tmp_path))
+    _context(tmp_path, 100, 10)
+    assert context_proposals.tidy_after_reflect(tmp_path, failed=False) is None
+    assert context_proposals.restriction(tmp_path, key) == "tidy"
+
+
+def test_reflection_replaces_a_stopped_or_waiting_conversation(tmp_path: Path):
+    """Issue #506: 出し終えずに終わった会話と、古い版の返事待ちは、反映した後の版の会話に替える。"""
+    _context(tmp_path, 6000, 10)
+    stopped = _assigned(context_proposals.plan(tmp_path))
+    context_proposals.tidy_turn(tmp_path, stopped)
+    replaced = context_proposals.tidy_after_reflect(tmp_path, failed=False)
+    assert replaced and replaced["chat_key"] != stopped
+    context_proposals.tidy_turn(tmp_path, replaced["chat_key"])
+    context_proposals.tidy_proposed(tmp_path, replaced["chat_key"])
+    assert context_proposals.tidy_after_reflect(tmp_path, failed=False) is None  # AC-3: 同じ版には出し直さない
+    _context(tmp_path, 7000, 10)
+    latest = context_proposals.tidy_after_reflect(tmp_path, failed=False)
+    assert latest and latest["chat_key"] != replaced["chat_key"]
+
+
+def test_unreadable_document_holds_the_tidy_after_reflection(tmp_path: Path):
+    """Issue #506 AC-7: 読めない文書があれば見送り、理由を残す。"""
+    _context(tmp_path, 6000, 10)
+    context_proposals.plan(tmp_path)
+    (tmp_path / "0_KeyContext" / "stakeholders.md").write_bytes(b"\xff\xfe broken")
+    with RunLog(cwd=tmp_path, dog="doberman", run_kind="patrol-all") as log:
+        assert context_proposals.tidy_after_reflect(tmp_path, failed=False) is None
+    [check] = [e for e in doctor.inspect_run(tmp_path, log.dir)["events"] if e["event"] == "context_tidy_check"]
+    assert check["outcome"] == "unreadable"

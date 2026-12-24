@@ -123,6 +123,16 @@ describe("整備の helper（#3208）", () => {
     expect(spawnMock.mock.calls[0][0].args).toEqual(["doberman", "patrol", "--backend", "codex", "--auto", "--json", "--", "/project"])
   })
 
+  it("Issue #506: 自動反映の直後に割り当てた整理の会話を、終わりを待たずに渡す", async () => {
+    const tidy = { chat_key: "sk1-tidy", text: "整理して" }
+    emits(envelope("patrol_all_completed", { outcome: "done" }), envelope("context_tidy_assigned", tidy))
+    const calls: string[] = []
+    const onTidyAssigned = vi.fn(() => calls.push("tidy"))
+    runDobermanAutoPatrol({ repoRoot: "/repo", projectDir: "/project", onResult: vi.fn(), onTidyAssigned, onClose: () => calls.push("close"), onError: vi.fn() })
+    await vi.waitFor(() => expect(calls).toEqual(["tidy", "close"]))
+    expect(onTidyAssigned).toHaveBeenCalledWith(tidy)
+  })
+
   it("#238 AC-8: 判定の確認の識別子を --check-id で自動整備に返し、手動の --all には付けない", async () => {
     emits(envelope("patrol_due", { due: true, reason: "changed", check_id: "0f1e", last: null }))
     expect(await runDobermanPatrolDue({ repoRoot: "/repo", projectDir: "/project" })).toMatchObject({ due: true, checkId: "0f1e" })

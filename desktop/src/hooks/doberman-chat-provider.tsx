@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   runDobermanAutoPatrol, runDobermanContextStatus, runDobermanPatrolDue, runDobermanPatrolStopped,
-  type DobermanPatrolAllResult, type DobermanPatrolRun, type DobermanContextCheck, type DobermanProposalLedger,
+  type DobermanPatrolAllResult, type DobermanPatrolRun, type DobermanContextCheck, type DobermanProposalLedger, type DobermanTidyStart,
 } from "@/lib/doberman"
 import { loadChats, loadChatTurns, type SavedChat, type SavedTurn } from "@/lib/chat-journal"
 import { deleteChat } from "@/lib/chat-delete"
@@ -197,8 +197,9 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
    * 整備の本体を起動する。manual は「今すぐ整備する」（#226。`--all`）、それ以外は到達時の自動整備（`--auto`。フォルダの
    * 整備の後に、議事録で確定した事実をキーコンテクストへ反映する。Issue #312）。
    * 重ねないかは呼び出し元の整備（run）が決める。checkId は自動整備を起こした確認の識別子で、CLI へそのまま渡す（#238）。
+   * onTidyAssigned は、自動反映の直後に割り当てた整理の会話の起動（Issue #506）。本体の終わりを待たずに呼ぶ。
    */
-  const startBody = useCallback((run: PatrolRun, checkId?: string) => {
+  const startBody = useCallback((run: PatrolRun, checkId?: string, onTidyAssigned?: (tidy: DobermanTidyStart) => void) => {
     const { projectDir, manual } = run
     const log = autoPatrolLog(projectDir)
     // 本体はプロセスを落として止める。片付けを始めた後は落とさない（終わった後の停止は本体の記録を変えない、#257）。
@@ -240,6 +241,10 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       onResult: next => {
         result = next
         outcome = next.reason ? `${next.outcome} reason=${next.reason}` : next.outcome
+      },
+      onTidyAssigned: tidy => {
+        log(`context_tidy_assigned chat=${tidy.chat_key}`)
+        onTidyAssigned?.(tidy)
       },
       onClose: finish,
       onError: failure => { error = errorText(failure); outcome = `failed detail=${error}`; finish() },
@@ -382,7 +387,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
    * 割り当てられた整理の会話を裏で起動する。同じ案件で生成中なら起動しない（重ねない・予約しない）。
    * その整備の処理として最初のターンの終わりまで追い、止められた整備では起動しない（#257）。
    */
-  const launchTidy = useCallback((projectDir: string, chatKey: string, sendFirst: (job: DobermanJob) => Promise<DobermanJob>, run: PatrolRun) => {
+  const launchTidy = useCallback((projectDir: string, { chat_key: chatKey, text }: DobermanTidyStart, run: PatrolRun) => {
     const log = autoPatrolLog(projectDir)
     if (generatingRef.current[projectDir]?.tidy) { log(`context_tidy_start skipped=running chat=${chatKey}`); return }
     if (run.stopRequested) {
@@ -397,7 +402,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       const job = jobsRef.current[chatKey]
       if (job && jobRunning(job)) stopDobermanTurn(job).catch(error => log(`stop_chat_failed chat=${chatKey} detail=${errorText(error)}`))
     })
-    void launchBackground(projectDir, chatKey, sendFirst).then(launched => {
+    void launchBackground(projectDir, chatKey, job => sendDobermanPrompt(job, text)).then(launched => {
       if (launched) return
       log(`context_tidy_start_failed chat=${chatKey}`)
       if (!putGenerating(projectDir, chatKey, false)) return // ターンの終わりとして処理済み
@@ -419,7 +424,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     checkFinished(projectPath, startGen, { waiting: context.waiting ?? [] }, context.key_context)
     const tidy = context.tidy_start
     // 文字数上限を超えた版の整理の提案（#3735）。裏で起動し、最初のターンは CLI が読むだけにする
-    if (tidy) launchTidy(projectPath, tidy.chat_key, job => sendDobermanPrompt(job, tidy.text), run)
+    if (tidy) launchTidy(projectPath, tidy, run)
     return false
   }, [launchTidy, setCheck, checkFinished])
   /**
@@ -461,7 +466,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       // 判定から起こす自動整備へ同じ確認の識別子を渡す。正常に終えたかの判定は CLI が持つ（#238）。止められていたら起動しない
       const start = due || context?.status === "due"
       if (start && run.stopRequested) log("due skipped=stopped")
-      else if (start) startBody(run, checkId)
+      else if (start) startBody(run, checkId, tidy => launchTidy(projectDir, tidy, run))
       release(run, "due", context ? applyContext(projectDir, context, startGen, run) : false)
     }, (error: unknown) => {
       const detail = errorText(error)
@@ -470,7 +475,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       putLastPatrol(projectDir, prev => ({ run: prev?.run, ended: prev?.ended, failed: detail }))
       release(run, "due", true)
     })
-  }, [release, startBody, putLastPatrol, applyContext, checkStarted])
+  }, [release, startBody, launchTidy, putLastPatrol, applyContext, checkStarted])
   // 案件に着いたとき。時期の問い合わせ（キーコンテクストの判定を含む、#249）の後に、整備欄の読み取りを 1 回だけ行う（#237。表示の
   // ために資料を数えない）。判定を省いた到達でも、返事待ちと字数はこの読み取りで出る。
   const onArrival = useCallback((projectPath: string) => {

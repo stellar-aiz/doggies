@@ -26,7 +26,8 @@
     {"considered": {<本文の sha256>: {"path", "outcome"}}, "empty": {<文書>: <印>}, "chats": {<鍵>: <作業中の案>},
      "arrivals": {"reflect": {"launched", "run_id"?}, "tidy": {...}}, "applying": {...}?}
 
-文字数上限を超えたときの整理の提案（#3735）は、開いたときの会話のまま残す（:func:`_tidy_start`）。
+文字数上限を超えたときの整理の提案（#3735）は、会話のまま残す（:func:`_tidy_start`）。割り当てるのは、開いたとき
+（:func:`plan`）と、自動反映が済んだ直後（:func:`tidy_after_reflect`、Issue #506）。
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ from uuid import uuid4
 
 from doggies.commands import pinned_files
 from doggies.commands.doberman import context_files, minutes_ledger, records
-from doggies.commands.session_lock import acquire_context_lock, pinned_directory
+from doggies.commands.session_lock import acquire_context_lock, acquire_session_lock, pinned_directory, SessionBusy
 from doggies.services.runlog import current_runlog
 
 DIRECTORY = Path(".doggies/doberman")
@@ -88,11 +89,13 @@ PROPOSAL_DIAGNOSTICS = {
     "context_proposal_write_skipped": (("reason",), (), ("path",), False),
     # 以前の形の作業中の案を捨てた（#3732）。値は残さない。
     "context_proposal_draft_discarded": (("reason", "chat_key", "fields"), (), (), False),
-    # 開いたときの整理の提案（#3735）。outcome は assigned（会話を割り当てた）・within（文字数上限以下）・
-    # reflect_due（自動反映が先。反映した後の版で判定し直す、Issue #312）・already_proposed（同じ版に出し終えた）。
+    # 整理の提案（#3735）。trigger は due（案件に着いたとき）・reflected（自動反映の直後、Issue #506）。outcome は
+    # assigned（会話を割り当てた）・within（文字数上限以下）・reflect_due（自動反映が先。反映した後の版で判定し直す、
+    # Issue #312）・already_proposed（同じ版に出し終えた）。reflected だけの見送りは、reflect_failed（反映に失敗した。
+    # 次の確認でやり直す）・unreadable（読めない文書がある）・opening（前の整理の会話が最初の案を作っている）。
     # 同じ版の試行回数の上限は持たない（#249。失敗したら次の確認で割り当て直す）。
     # role は opening（無人の最初のターン）・answer（利用者の返事）。返事の前の書く命令は context_tidy_write_denied。
-    "context_tidy_check": (("outcome", "chat_key"), ("total", "limit"), (), False),
+    "context_tidy_check": (("outcome", "trigger", "chat_key"), ("total", "limit"), (), False),
     "context_tidy_turn": (("role", "chat_key"), (), (), False),
     # 整理の会話の最初のターンを終え、返事待ちにした。
     "context_tidy_proposed": (("outcome", "chat_key"), (), (), False),
@@ -359,7 +362,7 @@ def plan(project: Path) -> dict:
 
     LLM は呼ばない。``status`` が ``due`` なら、呼び出し側（Desktop）が ``patrol --auto`` を起動し、その実行が反映する
     （フォルダの整備が要らなくても起動する）。返事待ちの整理案は自動反映を止めない。自動反映が要るときは整理の会話を
-    割り当てず、反映した後の版で次の判定が決める（古い版の整理案を作らない）。
+    割り当てず、反映した後の版で決める（古い版の整理案を作らない。:func:`tidy_after_reflect`）。
     """
     with acquire_context_lock(project):
         state = _load(project)
@@ -375,10 +378,60 @@ def plan(project: Path) -> dict:
         else:
             arrivals.pop("reflect", None)
         result = {"status": "due" if due else "none"}
-        result |= _tidy_start(state, measured, version, reflect_due=due) | {"waiting": _waiting(state, version)}
+        result |= _tidy_start(state, measured, version, reflect_due=due, trigger="due") | {
+            "waiting": _waiting(state, version)
+        }
         if json.dumps(state) != saved:
             _save(project, state)
         return result
+
+
+def tidy_after_reflect(project: Path, *, failed: bool) -> dict | None:
+    """自動反映の直後の判定（``patrol --auto``、Issue #506）: 反映した後の版に整理の会話を割り当て、鍵と依頼を返す。
+
+    LLM は呼ばない。着いたときの判定は自動反映を待って見送るので、済んだらここで決める（反映することが無かったときも
+    同じ）。見送るなら台帳に触らず、``None`` を返す。Desktop が着いたときの判定で割り当てた会話を起動している途中かも
+    しれず、割り当てを外す・替えると、その会話の書き込みの制限（:func:`restriction`）が外れる。
+    """
+    with acquire_context_lock(project):
+        measured, version = _key_context(project)
+        state = _load(project)
+        if (held := _tidy_held(project, state, measured, failed=failed)) is not None:
+            event(
+                "context_tidy_check",
+                outcome=held,
+                trigger="reflected",
+                total=measured["total"],
+                limit=measured["limit"],
+            )
+            return None
+        assert state is not None
+        saved = json.dumps(state)
+        result = _tidy_start(state, measured, version, reflect_due=False, trigger="reflected")
+        if json.dumps(state) != saved:
+            _save(project, state)
+        return result.get("tidy_start")
+
+
+def _tidy_held(project: Path, state: dict | None, measured: dict, *, failed: bool) -> str | None:
+    """自動反映の直後に、整理の会話の割り当てを見送る理由。見送らなければ ``None``。"""
+    if failed or state is None:
+        return "reflect_failed"
+    selection = _select(project, state)
+    if state.get("applying") or selection.reason is None:
+        return "reflect_due"
+    if selection.reason == "unreadable":
+        return "unreadable"
+    if not measured["over"]:
+        return "within"
+    tidy = state["arrivals"].get("tidy")
+    if tidy and tidy["chat_key"] is not None and tidy["turns"] == 1 and not tidy["proposed"]:
+        # 作っている途中か、出し終えずに終わった残りかは、台帳では分からない。会話が動いている間だけ取れないロックで見る
+        try:
+            acquire_session_lock(project, tidy["chat_key"], dog="doberman").release()
+        except SessionBusy:
+            return "opening"
+    return None
 
 
 def _key_context(project: Path) -> tuple[dict, str]:
@@ -402,7 +455,7 @@ def _tidy_waiting(state: dict, version: str | Callable[[], str]) -> str | None:
     return tidy["chat_key"] if tidy["key"] == (version() if callable(version) else version) else None
 
 
-def _tidy_start(state: dict, measured: dict, version: str, *, reflect_due: bool) -> dict:
+def _tidy_start(state: dict, measured: dict, version: str, *, reflect_due: bool, trigger: str) -> dict:
     """文字数上限を超えた版に、整理の会話を割り当てる（#3735）。自動反映が要る判定では作らない。
 
     記録は ``state["arrivals"]["tidy"]`` で、最新の版だけを覚える: 版（``key``）・会話の鍵（会話を
@@ -414,7 +467,7 @@ def _tidy_start(state: dict, measured: dict, version: str, *, reflect_due: bool)
     arrivals = state.setdefault("arrivals", {})
     tidy = arrivals.get("tidy")
     current = tidy if tidy and tidy["key"] == version else None
-    sizes = {"total": measured["total"], "limit": measured["limit"]}
+    sizes = {"trigger": trigger, "total": measured["total"], "limit": measured["limit"]}
     measured_result = {"key_context": measured}
     reserved = None
     if tidy and tidy["chat_key"] is not None and tidy["turns"] == 0 and not tidy["proposed"]:
