@@ -29,7 +29,7 @@ from doggies.commands.doberman.maintenance import TARGET_DIRS
 from doggies.commands.index import shared
 from doggies.commands.work.find import KINDS, find_work_candidates
 from doggies.services.project_memory import ProjectMemory, tool_schema, usage
-from doggies.services.llm.ports import InProcessTool
+from doggies.services.llm.ports import ExternalTool, InProcessTool
 from doggies.services.runlog import RunLog, current_runlog
 
 CONTEXT_SCHEMA = {
@@ -174,14 +174,15 @@ _TOOLS = {
 }
 #: 自動反映と、返事の前の整理の会話でも使える読むだけの命令。
 _READ_ONLY_COMMANDS = ("read", "list", "search")
-#: 会話に出す道具の名前（Claude の許可ツールと Codex の enabled_tools の正）。
+#: 会話に出す道具の名前（Claude の許可ツールと Codex に渡す ``ExternalTool`` の正）。
 TOOL_NAMES: tuple[str, ...] = tuple(_TOOLS)
 #: 利用者の居ない自動反映に出す道具（Issue #312）。基本文脈・経緯・議事録だけで、データや共有メモリは渡さない。
 REFLECT_TOOL_NAMES: tuple[str, ...] = ("context_file", "history", "minutes_read")
 _TYPES: dict[str, type] = {"limit": int, "offset": int}
 
 
-def codex_config(project: Path, chat_key: str | None = None, names: tuple[str, ...] = TOOL_NAMES) -> dict:
+def external_tool(project: Path, chat_key: str | None = None, names: tuple[str, ...] = TOOL_NAMES) -> ExternalTool:
+    """プロセスの外で動かす道具の宣言。渡した道具が 1 つでも欠けたら始めない（Issue #507）。"""
     args = (
         ["tool", "doberman-context-mcp"]
         if getattr(sys, "frozen", False)
@@ -189,16 +190,14 @@ def codex_config(project: Path, chat_key: str | None = None, names: tuple[str, .
     )
     if chat_key:
         args.append(chat_key)
-    return {
-        "mcp_servers": {
-            "doberman_context": {
-                "command": sys.executable,
-                "args": args,
-                "cwd": str(project.resolve()),
-                "enabled_tools": list(names),
-            }
-        }
-    }
+    return ExternalTool(
+        name="doberman_context",
+        command=sys.executable,
+        args=tuple(args),
+        cwd=str(project.resolve()),
+        enabled_tools=names,
+        required=True,
+    )
 
 
 def _required(name: str) -> list[str]:

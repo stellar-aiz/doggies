@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from doggies.commands.doberman import context_files, context_proposals, context_reflect, digest
-from doggies.commands.doberman.context_mcp import REFLECT_TOOL_NAMES, DobermanTools, build_tools, codex_config
+from doggies.commands.doberman.context_mcp import REFLECT_TOOL_NAMES, DobermanTools, build_tools, external_tool
 from doggies.commands.doberman.doctor import inspect_run
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR
 from doggies.services.runlog import RunLog
@@ -292,8 +292,7 @@ def test_ac3_the_ai_gets_only_the_three_tools(tmp_path) -> None:
     names = ("context_file", "history", "minutes_read")
     assert REFLECT_TOOL_NAMES == names
     assert tuple(tool.name for tool in build_tools(tmp_path, "sk1-" + "0" * 32, REFLECT_TOOL_NAMES)) == names
-    config = codex_config(tmp_path, "sk1-" + "0" * 32, REFLECT_TOOL_NAMES)
-    assert config["mcp_servers"]["doberman_context"]["enabled_tools"] == list(names)
+    assert external_tool(tmp_path, "sk1-" + "0" * 32, REFLECT_TOOL_NAMES).enabled_tools == names
 
 
 def test_ac3_the_run_uses_the_conversation_stage_without_its_file_permissions(tmp_path, monkeypatch) -> None:
@@ -327,7 +326,7 @@ def test_ac3_the_run_uses_the_conversation_stage_without_its_file_permissions(tm
     assert spec.permission_mode == "default" and not spec.requires_file_write
     assert not spec.requires_persistent_conversation and not spec.requires_response_stream
     assert tuple(tool.name for tool in ctx.custom_tools()) == REFLECT_TOOL_NAMES
-    assert ctx.codex_mcp_config()["mcp_servers"]["doberman_context"]["enabled_tools"] == list(REFLECT_TOOL_NAMES)
+    assert ctx.external_tool().enabled_tools == REFLECT_TOOL_NAMES
     assert ctx.memory_access() == "none" and ctx.resume_session_id() is None
 
 
@@ -351,10 +350,10 @@ def test_codex_reflects_with_the_three_tools_and_saves_nothing_when_one_is_missi
 
     class Backend:
         def __init__(self, ctx) -> None:
-            self.config = ctx.codex_mcp_config()
+            self.tool = ctx.external_tool()
 
         async def __aenter__(self):
-            await codex._check_doberman_context_mcp(None, "thread", "reframe", self.config)
+            await codex._check_required_tool(None, "thread", "reframe", self.tool)
             return self
 
         async def __aexit__(self, *exc):
@@ -362,7 +361,7 @@ def test_codex_reflects_with_the_three_tools_and_saves_nothing_when_one_is_missi
 
         async def turn(self, prompt):
             turns.append(prompt)
-            tools = DobermanTools(tmp_path, self.config["mcp_servers"]["doberman_context"]["args"][-1])
+            tools = DobermanTools(tmp_path, self.tool.args[-1])
             for command in ({"command": "read"}, {"command": "create", "path": "a.md", "text": "x"}):
                 assert tools.call("memory", command) == {"ok": False, "reason": "proposal_read_only"}
             assert _propose(tools, "charter.md", updated)["ok"]

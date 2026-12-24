@@ -3,8 +3,7 @@
 from __future__ import annotations
 from pathlib import Path
 from doggies.domain.common.ports import EffortLevel, PermissionPolicy, current_effort_hint
-from doggies.services.llm.ports import StageSpec
-from doggies.services.llm.ports import InProcessTool
+from doggies.services.llm.ports import ExternalTool, InProcessTool, StageSpec
 
 
 class StageContext:
@@ -19,7 +18,7 @@ class StageContext:
         resume_session_id: str | None,
         requested_session_id: str | None = None,
         mcp_servers: dict[str, object] | None = None,
-        codex_mcp_config: dict | None = None,
+        external_tool: ExternalTool | None = None,
         custom_tools: list[InProcessTool] | None = None,
         memory_access: str = "none",
         without_execution_environment: bool = False,
@@ -30,7 +29,7 @@ class StageContext:
         self._resume_session_id = resume_session_id
         self._requested_session_id = requested_session_id
         self._mcp_servers = mcp_servers or {}
-        self._codex_mcp_config = codex_mcp_config
+        self._external_tool = external_tool
         self._custom_tools = custom_tools or []
         self._memory_access = memory_access
         self._without_execution_environment = without_execution_environment
@@ -57,8 +56,8 @@ class StageContext:
     def mcp_servers(self) -> dict[str, object]:
         return dict(self._mcp_servers)
 
-    def codex_mcp_config(self) -> dict | None:
-        return self._codex_mcp_config
+    def external_tool(self) -> ExternalTool | None:
+        return self._external_tool
 
     def custom_tools(self) -> list[InProcessTool]:
         return self._custom_tools

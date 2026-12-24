@@ -359,7 +359,7 @@ def _build_codex(spec: StageSpec, ctx: StageContext, selection: ModelSelection) 
        — its sandbox is OS-level (seatbelt) and has no equivalent hook
        point.
     3. ``requires_custom_tools=True`` — Claude hosts in-process MCP tools;
-       Codex must receive an explicit stdio MCP config from the stage context.
+       Codex must receive an ``ExternalTool`` from the stage context.
     4. ``permission_policy`` type not in ``CODEX_SUPPORTED_POLICIES``.
 
     ``requires_skill_discovery`` is **not** gated here: both backends
@@ -401,13 +401,11 @@ def _build_codex(spec: StageSpec, ctx: StageContext, selection: ModelSelection) 
             ),
         )
 
-    if spec.requires_custom_tools and not (
-        getattr(ctx, "external_tool", lambda: None)() or getattr(ctx, "codex_mcp_config", lambda: None)()
-    ):
+    if spec.requires_custom_tools and not getattr(ctx, "external_tool", lambda: None)():
         raise IncompatibleBackendError(
             stage=spec.name,
             backend="codex",
-            reason=("requires_custom_tools=True — Codex requires an external tool or stdio MCP config"),
+            reason=("requires_custom_tools=True — Codex requires an external tool"),
         )
 
     if type(spec.permission_policy) not in CODEX_SUPPORTED_POLICIES:

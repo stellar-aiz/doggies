@@ -274,7 +274,7 @@ async def run(
                 resume_session_id=session_id,
                 requested_session_id=opening.new_session_id,
                 custom_tools=context_mcp.build_tools(project, key),
-                codex_mcp_config=context_mcp.codex_config(project, key),
+                external_tool=context_mcp.external_tool(project, key),
                 without_execution_environment=managed,
             )
             try:

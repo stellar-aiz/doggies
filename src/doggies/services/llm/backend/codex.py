@@ -568,20 +568,19 @@ async def _check_scoped_mcp(
         )
 
 
-async def _check_doberman_context_mcp(codex: Any, thread_id: str, stage: str, config: dict | None) -> None:
-    if not config or "doberman_context" not in config.get("mcp_servers", {}):
+async def _check_required_tool(codex: Any, thread_id: str, stage: str, tool: ExternalTool | None) -> None:
+    """``required`` の道具は、宣言した一覧が 1 つでも欠けたら始めない（Issue #507）。"""
+    if tool is None or not tool.required:
         return
-    settings = config["mcp_servers"]["doberman_context"]
     await _check_scoped_mcp(
         codex,
         thread_id,
         stage,
-        settings,
-        name="doberman_context",
-        # 渡した許可リストがその処理の必須の道具。自動反映は共有メモリを持たない（Issue #507）
-        required_tools=set(settings.get("enabled_tools", ("context_file", "memory"))),
+        {"command": tool.command},
+        name=tool.name,
+        required_tools=set(tool.enabled_tools),
         event="codex_context_mcp_status",
-        label="Doberman の文脈ツール",
+        label=f"{tool.name} の道具",
     )
 
 
@@ -720,12 +719,10 @@ def _new_codex_client(ctx: Any, stage: str) -> tuple[Any, dict | None]:
         runlog.event_sync("codex_features_disabled", stage=stage, features=list(_DISABLED_FEATURES))
     turn_env = ctx.env() or {}
     tool = getattr(ctx, "external_tool", lambda: None)()
-    custom_config = (
-        _external_tool_config(tool) if tool is not None else getattr(ctx, "codex_mcp_config", lambda: None)()
-    )
+    custom_config = _external_tool_config(tool) if tool is not None else None
     # Read-only tools augment the original thread, including existing Husky conversations.
     without_environment = getattr(ctx, "without_execution_environment", lambda: False)()
-    if not without_environment and (not custom_config or (tool is not None and tool.read_only)):
+    if not without_environment and (tool is None or tool.read_only):
         return AsyncCodex(config=CodexConfig(env=turn_env or None, config_overrides=_launch_overrides())), custom_config
     config = _scoped_mcp_client_config(turn_env)
     config.config_overrides = _launch_overrides()
@@ -1693,7 +1690,8 @@ class CodexBackend:
             if thread is None:
                 raise BackendFailure("Codex thread start returned no thread", reason=REASON_CONNECT_FAILED, phase=phase)
             session_id = str(getattr(thread, "id", ""))
-            await _check_doberman_context_mcp(codex, session_id, self._spec.name, custom_config)
+            external_tool = getattr(self._ctx, "external_tool", lambda: None)()
+            await _check_required_tool(codex, session_id, self._spec.name, external_tool)
             # 書く stage だけ確かめる。読むだけの stage は今までどおり確かめずに始める
             writer_config = memory_config if memory_access == "write" else None
             await _check_memory_mcp(codex, session_id, self._spec.name, writer_config)

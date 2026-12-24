@@ -42,6 +42,8 @@ class ExternalTool:
     cwd: str
     enabled_tools: tuple[str, ...]
     read_only: bool = False
+    # Refuse to start the run unless every ``enabled_tools`` entry is available.
+    required: bool = False
     env_vars: tuple[str, ...] = ()
     # Opt in to a declared tool's structured reply after successful provider completion.
     on_success: Callable[[str, dict], None] | None = None
