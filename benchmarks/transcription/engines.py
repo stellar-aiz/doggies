@@ -55,22 +55,12 @@ def load(name, root, threads):
         def decode(samples):
             return recognizer.transcribe(samples, mode="verbatim")
 
-    elif name in ("qwen", "qwen17"):
-        os.environ["TRANSCRIBE_BACKENDS"] = "cpu"
-        import transcribe_cpp
+    elif name == "moon":
+        from moonshine import decoder
 
-        default = root / "qwen.gguf"
-        path = (
-            os.environ.get("QWEN_MODEL", str(default))
-            if name == "qwen"
-            else os.environ.get("QWEN17_MODEL", str(root / "qwen17.gguf"))
-        )
-        model = transcribe_cpp.Model(path, backend="cpu")
-        session = model.session(n_threads=threads)
-
-        def decode(samples):
-            return session.run(samples, language="ja", timestamps="none").text
-
+        decode = decoder(root / "moon-en", threads)
+    elif name in ("qwen", "qwen17", "qwen-en"):
+        decode = qwen_decoder(root, name, threads)
     else:
         raise ValueError(name)
 
@@ -81,3 +71,22 @@ def load(name, root, threads):
         return decode(samples).strip()
 
     return recognize
+
+
+def qwen_decoder(root, name, threads):
+    os.environ["TRANSCRIBE_BACKENDS"] = "cpu"
+    import transcribe_cpp
+
+    default = root / "qwen.gguf"
+    path = (
+        os.environ.get("QWEN_MODEL", str(default))
+        if name != "qwen17"
+        else os.environ.get("QWEN17_MODEL", str(root / "qwen17.gguf"))
+    )
+    model = transcribe_cpp.Model(path, backend="cpu")
+    session = model.session(n_threads=threads)
+
+    def decode(samples):
+        return session.run(samples, language="en" if name == "qwen-en" else "ja", timestamps="none").text
+
+    return decode

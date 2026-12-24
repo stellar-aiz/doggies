@@ -94,7 +94,7 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
-    parser.add_argument("engine", choices=["apple", "qwen", "qwen17", "kanaria", "haas"])
+    parser.add_argument("engine", choices=["apple", "qwen", "qwen17", "kanaria", "haas", "moon", "qwen-en"])
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--trial", type=int, default=1)
     run(parser.parse_args())
