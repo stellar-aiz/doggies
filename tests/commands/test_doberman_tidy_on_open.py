@@ -286,3 +286,69 @@ def test_unreadable_document_holds_the_tidy_after_reflection(tmp_path: Path):
         assert context_proposals.tidy_after_reflect(tmp_path, failed=False) is None
     [check] = [e for e in doctor.inspect_run(tmp_path, log.dir)["events"] if e["event"] == "context_tidy_check"]
     assert check["outcome"] == "unreadable"
+
+
+@pytest.mark.parametrize(("started", "after"), [(True, 7000), (True, 100), (False, 100)])
+def test_reopening_never_lifts_the_restriction_before_the_answer(tmp_path: Path, started: bool, after: int):
+    """Issue #506: 案件を開いたときの判定が提案を差し替えても外しても、その会話は返事の前には書けない。"""
+    _context(tmp_path, 6000)
+    key = _assigned(context_proposals.plan(tmp_path))
+    if started:
+        assert context_proposals.tidy_turn(tmp_path, key) == "opening"
+    _context(tmp_path, after)
+    context_proposals.plan(tmp_path)
+    assert context_proposals.restriction(tmp_path, key) == "tidy"
+    if not started:  # 起動の途中だった会話の最初のターンも、無人のターンとして扱う
+        assert context_proposals.tidy_turn(tmp_path, key) == "opening"
+    write = {"command": "write", "path": "charter.md", "expected": "0" * 64, "text": "x"}
+    assert DobermanTools(tmp_path, key).call("context_file", write)["reason"] == "tidy_read_only"
+    assert context_proposals.tidy_turn(tmp_path, key) == "answer"
+    assert context_proposals.restriction(tmp_path, key) is None
+
+
+def test_superseded_conversation_becomes_an_ordinary_one_when_the_draft_ends(tmp_path: Path):
+    """Issue #506: 作っている間に差し替わった会話は、作り終えたら通常の会話に戻り、最新の提案には触らない。"""
+    _context(tmp_path, 6000)
+    old = _assigned(context_proposals.plan(tmp_path))
+    context_proposals.tidy_turn(tmp_path, old)
+    _context(tmp_path, 7000)
+    new = _assigned(context_proposals.plan(tmp_path))
+    assert new != old and context_proposals.restriction(tmp_path, old) == "tidy"
+    with RunLog(cwd=tmp_path, dog="doberman", run_kind="chat") as log:
+        context_proposals.tidy_proposed(tmp_path, old)
+    [event] = [e for e in doctor.inspect_run(tmp_path, log.dir)["events"] if e["event"] == "context_tidy_proposed"]
+    assert event["outcome"] == "superseded"
+    assert context_proposals.restriction(tmp_path, old) is None
+    assert context_proposals.restriction(tmp_path, new) == "tidy"
+    assert waiting_key(context_proposals.sniff_status(tmp_path), "tidy") is None
+
+
+def test_ledger_with_turns_in_the_proposal_keeps_its_meaning(tmp_path: Path):
+    """会話ごとの記録に分ける前の台帳（``turns`` が提案の側）でも、制限・返事待ち・返事の数え方は変わらない。"""
+    _context(tmp_path, 6000)
+    key = _assigned(context_proposals.plan(tmp_path))
+    context_proposals.tidy_turn(tmp_path, key)
+    context_proposals.tidy_proposed(tmp_path, key)
+    ledger = tmp_path / context_proposals.DIRECTORY / context_proposals.NAME
+    state = json.loads(ledger.read_text(encoding="utf-8"))
+    state["arrivals"]["tidy"]["turns"] = state.pop("tidy_chats")[key]
+    ledger.write_text(json.dumps(state), encoding="utf-8")
+
+    assert context_proposals.restriction(tmp_path, key) == "tidy"
+    assert waiting_key(context_proposals.sniff_status(tmp_path), "tidy") == key
+    assert context_proposals.tidy_turn(tmp_path, key) == "answer"
+    assert context_proposals.restriction(tmp_path, key) is None
+    state = json.loads(ledger.read_text(encoding="utf-8"))
+    assert state["tidy_chats"] == {key: 2} and "turns" not in state["arrivals"]["tidy"]
+
+
+def test_forgotten_chat_leaves_no_record(tmp_path: Path):
+    """差し替えられた後に消した会話も、台帳に残さない。"""
+    _context(tmp_path, 6000)
+    old = _assigned(context_proposals.plan(tmp_path))
+    context_proposals.tidy_turn(tmp_path, old)
+    _context(tmp_path, 7000)
+    new = _assigned(context_proposals.plan(tmp_path))
+    context_proposals.forget_chat(tmp_path, old)
+    state = json.loads((tmp_path / context_proposals.DIRECTORY / context_proposals.NAME).read_text(encoding="utf-8"))
+    assert state["tidy_chats"] == {new: 0} and state["arrivals"]["tidy"]["chat_key"] == new
