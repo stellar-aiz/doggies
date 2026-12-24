@@ -98,6 +98,7 @@ CHECK_DIAGNOSTICS = {
     # 自動整備がキーコンテクストの自動反映を行ったか（Issue #312）。outcome は ran（檻の子を起こした。結果は子の run の
     # context_reflect_*）・not_due（することが無い）・failed（要否を確かめられない・檻を起こせない）。
     # reason は型の名前。rc は子の終了コードで、1 は判断済みにできなかった（次の確認で調べ直す）。
+    # ログのレベルは failed なら error、ran でも rc が 0 以外なら warning（Issue #508）。
     "patrol_context_reflect": (("outcome", "reason"), ("rc",), (), False),
     # 自動反映の直後の整理の判定の失敗（Issue #506。reason は例外の型）。次の確認で判定し直す。判定の結果は
     # context_tidy_check（trigger が reflected）。
@@ -334,7 +335,7 @@ def _reflect_context(project: Path, log: RunLog, backend_name: str, *, auto: boo
             outcome = "ran"
     except Exception as exc:
         outcome, reason = "failed", type(exc).__name__
-    level = "error" if outcome == "failed" else "info"
+    level = "error" if outcome == "failed" else "warning" if rc else "info"
     log.event_sync("patrol_context_reflect", stage=_STAGE, level=level, outcome=outcome, reason=reason, rc=rc)
     return None if outcome == "not_due" else rc != 0
 

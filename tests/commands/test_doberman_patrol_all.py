@@ -1655,6 +1655,47 @@ def test_312_failed_reflection_keeps_the_patrol_result_and_retries_at_the_next_c
     assert (tmp_path / _CHARTER).read_text(encoding="utf-8") == "# 既存\n- 反映した決定\n"
 
 
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("child_failed", ("warning", "ran", None, 1)),
+        ("reflected", ("info", "ran", None, 0)),
+        ("not_due", ("info", "not_due", None, None)),
+        ("check_error", ("error", "failed", "OSError", None)),
+        ("launch_error", ("error", "failed", "OSError", None)),
+    ],
+)
+def test_508_reflection_failure_is_a_warning_in_the_host_log(tmp_path, monkeypatch, children, case, expected):
+    """Issue #508: 反映できなかった回を親のログのレベルで見分ける。整備の結果と、後の索引の判定は変えない。"""
+    from doggies.commands.doberman import context_proposals
+
+    def busy(*_args, **_kwargs):
+        raise OSError("busy")
+
+    _indexed(tmp_path, monkeypatch)
+    if case != "not_due":
+        _write(tmp_path / _CHARTER, "")
+    _reflector(monkeypatch, error=RuntimeError("provider") if case == "child_failed" else None)
+    if case == "check_error":
+        monkeypatch.setattr(context_proposals, "reflect_due", busy)
+    if case == "launch_error":
+        monkeypatch.setattr(confinement, "reexec_confined", busy)
+    refreshed: list[Path] = []
+    monkeypatch.setattr(patrol_all.index_refresh, "automatic", lambda project, *_: refreshed.append(project))
+    logs = tmp_path / ".doggies/logs/doberman"
+    before = set(logs.iterdir())
+    code, result = _invoke(tmp_path, "--auto")
+    events = [
+        json.loads(line)
+        for run in set(logs.iterdir()) - before
+        for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    [event] = [event for event in events if event["event"] == "patrol_context_reflect"]
+    payload = event["payload"]
+    assert (event["level"], payload["outcome"], payload["reason"], payload["rc"]) == expected
+    assert (code, result["outcome"]) == (0, "done") and len(refreshed) == 1
+
+
 def test_312_stop_during_the_reflection_is_a_stop_for_the_day(tmp_path, monkeypatch, children):
     """Issue #312: フォルダの対象を終えた後の自動反映の途中で止めても、当日は自動で始めない。"""
     from doggies.commands.doberman import context_proposals
