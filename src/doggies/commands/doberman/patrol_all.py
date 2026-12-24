@@ -309,14 +309,14 @@ def _check_context(project: Path, log: RunLog) -> dict:
         return {"status": "failed", "reason": type(exc).__name__}
 
 
-def _reflect_context(project: Path, log: RunLog, backend_name: str, *, auto: bool, json_output: bool) -> None:
+def _reflect_context(project: Path, log: RunLog, backend_name: str, *, auto: bool) -> bool | None:
     """自動整備の中で、議事録で確定した事実をキーコンテクストへ反映する（Issue #312）。整備のロックの中で呼ぶ。
 
-    手動の ``--all`` では何もしない。することがあるときだけ檻の子を起こす（LLM を呼ぶのは子）。反映を試みたら、続けて
-    整理の会話が要るかを決める（:func:`_assign_tidy`）。失敗しても整備の結果は変えない。
+    手動の ``--all`` では何もしない。することがあるときだけ檻の子を起こす（LLM を呼ぶのは子）。失敗しても整備の結果は
+    変えない。返すのは反映に失敗したかで、反映を試みていなければ ``None``。
     """
     if not auto:
-        return
+        return None
     rc = reason = None
     try:
         if not context_proposals.reflect_due(project):
@@ -336,18 +336,20 @@ def _reflect_context(project: Path, log: RunLog, backend_name: str, *, auto: boo
         outcome, reason = "failed", type(exc).__name__
     level = "error" if outcome == "failed" else "info"
     log.event_sync("patrol_context_reflect", stage=_STAGE, level=level, outcome=outcome, reason=reason, rc=rc)
-    if outcome != "not_due":
-        _assign_tidy(project, log, failed=rc != 0, json_output=json_output)
+    return None if outcome == "not_due" else rc != 0
 
 
-def _assign_tidy(project: Path, log: RunLog, *, failed: bool, json_output: bool) -> None:
+def _assign_tidy(project: Path, log: RunLog, *, reflect_failed: bool | None, json_output: bool) -> None:
     """自動反映の直後に、反映した後の版で整理の会話を割り当て、Desktop に知らせる（Issue #506）。
 
+    ``reflect_failed`` は :func:`_reflect_context` の答えで、反映を試みていなければ（``None``）何もしない。
     起動は Desktop が行う。知らせを受け取る相手がいなければ始まっていない割り当てとして残り、次の到達で判定し直す
     （:func:`_unlaunched`）。
     """
+    if reflect_failed is None:
+        return
     try:
-        tidy = context_proposals.tidy_after_reflect(project, failed=failed)
+        tidy = context_proposals.tidy_after_reflect(project, failed=reflect_failed)
     except Exception as exc:
         log.event_sync("patrol_context_tidy_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
         return
@@ -773,7 +775,8 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
             else:
                 result = _skip("not_yet", json_output)
                 clean = (not previous or _clean(previous)) and object_catalog.refresh(project, log)
-            _reflect_context(project, log, backend_name, auto=auto, json_output=json_output)
+            reflect_failed = _reflect_context(project, log, backend_name, auto=auto)
+            _assign_tidy(project, log, reflect_failed=reflect_failed, json_output=json_output)
             if auto and clean:
                 for target in targets:
                     try:

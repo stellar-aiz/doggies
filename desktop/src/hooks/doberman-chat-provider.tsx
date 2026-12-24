@@ -372,14 +372,14 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
     if (cancelled.current.has(key)) await stopDobermanTurn(sent)
   }), [perform, accept, setDraft])
   // 開いたときに裏で起動する整理の会話。最初のターンを送り、送った後に止められていたら止める。
-  const launchBackground = useCallback((projectDir: string, chatKey: string, sendFirst: (job: DobermanJob) => Promise<DobermanJob>) =>
+  const launchBackground = useCallback((projectDir: string, chatKey: string, text: string) =>
     perform(projectDir, chatKey, async () => {
       // 起動できなかった割り当ては、次の判定が同じ鍵で答え直す（Issue #315）。開いたことのある鍵は記録の backend で開く
       const backend = jobsRef.current[chatKey]?.backend ?? historiesRef.current[projectDir]?.data?.find(c => c.chat_key === chatKey)?.backend
       const job = await startDobermanChat(projectDir, chatKey, false, REPO_ROOT, backend)
       accept([job])
       if (cancelled.current.has(chatKey)) throw new Error('cancelled before sending')
-      const sent = await sendFirst(job)
+      const sent = await sendDobermanPrompt(job, text)
       accept([sent])
       if (cancelled.current.has(chatKey)) await stopDobermanTurn(sent)
     }), [perform, accept])
@@ -402,7 +402,7 @@ export function DobermanChatProvider({ children }: { children: ReactNode }) {
       const job = jobsRef.current[chatKey]
       if (job && jobRunning(job)) stopDobermanTurn(job).catch(error => log(`stop_chat_failed chat=${chatKey} detail=${errorText(error)}`))
     })
-    void launchBackground(projectDir, chatKey, job => sendDobermanPrompt(job, text)).then(launched => {
+    void launchBackground(projectDir, chatKey, text).then(launched => {
       if (launched) return
       log(`context_tidy_start_failed chat=${chatKey}`)
       if (!putGenerating(projectDir, chatKey, false)) return // ターンの終わりとして処理済み

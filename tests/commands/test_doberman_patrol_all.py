@@ -151,13 +151,18 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _invoke(project: Path, *args: str) -> tuple[int, dict]:
+def _invoke_lines(project: Path, *args: str) -> tuple[int, list[dict]]:
     result = CliRunner().invoke(
         cli, ["doberman", "patrol", str(project), "--json", "--backend", "claude", *(args or ("--all",))]
     )
     lines = [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
     assert lines, result.output
-    return result.exit_code, lines[-1]["payload"]
+    return result.exit_code, lines
+
+
+def _invoke(project: Path, *args: str) -> tuple[int, dict]:
+    code, lines = _invoke_lines(project, *args)
+    return code, lines[-1]["payload"]
 
 
 def _ledger(project: Path) -> dict:
@@ -1804,11 +1809,9 @@ def test_425_personal_catalog_honors_disabled_and_stopped(tmp_path, monkeypatch,
 
 
 def _auto_lines(project: Path, *args: str) -> list[dict]:
-    result = CliRunner().invoke(
-        cli, ["doberman", "patrol", str(project), "--json", "--backend", "claude", *(args or ("--auto",))]
-    )
-    assert result.exit_code == 0, result.output
-    return [json.loads(line) for line in result.output.splitlines() if line.startswith("{")]
+    code, lines = _invoke_lines(project, *(args or ("--auto",)))
+    assert code == 0
+    return lines
 
 
 def _assigned(lines: list[dict]) -> list[dict]:
