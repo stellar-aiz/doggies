@@ -27,24 +27,7 @@ def load(name, root, threads):
     if name == "apple":
         return apple_engine()
     if name == "kanaria":
-        import sherpa_onnx
-
-        model = root / "kanaria"
-        recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
-            encoder=str(model / "encoder.q8.onnx"),
-            decoder=str(model / "decoder.onnx"),
-            joiner=str(model / "joiner.onnx"),
-            tokens=str(model / "tokens.txt"),
-            num_threads=threads,
-            provider="cpu",
-        )
-
-        def decode(samples):
-            stream = recognizer.create_stream()
-            stream.accept_waveform(16000, samples)
-            recognizer.decode_stream(stream)
-            return stream.result.text
-
+        decode = kanaria_decoder(root, threads)
     elif name == "haas":
         sys.path.insert(0, str(root / "haas-src"))
         from ondevice.onnx.run import OnnxTranscriber
@@ -55,6 +38,10 @@ def load(name, root, threads):
         def decode(samples):
             return recognizer.transcribe(samples, mode="verbatim")
 
+    elif name in ("parakeet", "distil"):
+        from english_engines import decoder
+
+        decode = decoder(root / name, threads)
     elif name == "moon":
         from moonshine import decoder
 
@@ -88,5 +75,27 @@ def qwen_decoder(root, name, threads):
 
     def decode(samples):
         return session.run(samples, language="en" if name == "qwen-en" else "ja", timestamps="none").text
+
+    return decode
+
+
+def kanaria_decoder(root, threads):
+    import sherpa_onnx
+
+    model = root / "kanaria"
+    recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+        encoder=str(model / "encoder.q8.onnx"),
+        decoder=str(model / "decoder.onnx"),
+        joiner=str(model / "joiner.onnx"),
+        tokens=str(model / "tokens.txt"),
+        num_threads=threads,
+        provider="cpu",
+    )
+
+    def decode(samples):
+        stream = recognizer.create_stream()
+        stream.accept_waveform(16000, samples)
+        recognizer.decode_stream(stream)
+        return stream.result.text
 
     return decode

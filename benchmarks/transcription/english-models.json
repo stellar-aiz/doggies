@@ -1,0 +1,46 @@
+{
+  "distil/config.json": {
+    "url": "https://huggingface.co/distil-whisper/distil-small.en/resolve/9e4a67ca4569c30be43a3fe7fba1621e504f0093/config.json",
+    "sha256": "077f053cb2c0f7163dd04048546a3588d55c2abce3055d5d119f5b2e2ef7bd73"
+  },
+  "distil/generation_config.json": {
+    "url": "https://huggingface.co/distil-whisper/distil-small.en/resolve/9e4a67ca4569c30be43a3fe7fba1621e504f0093/generation_config.json",
+    "sha256": "dbb04007611af5ae0a7557f4392e8d9c37f149e33685f457765f6a522249f3db"
+  },
+  "distil/preprocessor_config.json": {
+    "url": "https://huggingface.co/distil-whisper/distil-small.en/resolve/9e4a67ca4569c30be43a3fe7fba1621e504f0093/preprocessor_config.json",
+    "sha256": "a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d"
+  },
+  "distil/tokenizer.json": {
+    "url": "https://huggingface.co/distil-whisper/distil-small.en/resolve/9e4a67ca4569c30be43a3fe7fba1621e504f0093/tokenizer.json",
+    "sha256": "c9c77688528c0509abbd41873edab16384b8f041531b1d3092ab4d1d83a02a50"
+  },
+  "distil/decoder_model_merged_quantized.onnx": {
+    "url": "https://huggingface.co/distil-whisper/distil-small.en/resolve/9e4a67ca4569c30be43a3fe7fba1621e504f0093/onnx/decoder_model_merged_quantized.onnx",
+    "sha256": "c9b2f6ad89dfded7c52f2744accb15a413c425ba339ca560fd88d1c6187d6b43"
+  },
+  "distil/encoder_model_quantized.onnx": {
+    "url": "https://huggingface.co/distil-whisper/distil-small.en/resolve/9e4a67ca4569c30be43a3fe7fba1621e504f0093/onnx/encoder_model_quantized.onnx",
+    "sha256": "3b5945b90be2ae313f688f5f8b2ccc28626961a423adcc1dabc0c3c5dcdaac99"
+  },
+  "parakeet/config.json": {
+    "url": "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45/config.json",
+    "sha256": "eaab520009b972fb278a2ecdadb80661031aac7d14cda8b23b6a89eefe1ddd1c"
+  },
+  "parakeet/vocab.txt": {
+    "url": "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45/vocab.txt",
+    "sha256": "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d"
+  },
+  "parakeet/nemo128.onnx": {
+    "url": "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45/nemo128.onnx",
+    "sha256": "52a876971ab68a567d3654ae5790234601146ca2808381204e00fdc5b99a3c07"
+  },
+  "parakeet/decoder_joint-model.int8.onnx": {
+    "url": "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45/decoder_joint-model.int8.onnx",
+    "sha256": "097d6c656ab40d266b8030c369a4d836934cb7f3aaea7b8827a37784a1b6ee19"
+  },
+  "parakeet/encoder-model.int8.onnx": {
+    "url": "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45/encoder-model.int8.onnx",
+    "sha256": "4aa078000b297e76b2620d1d07becfb1fd612971845fd3e27fcca35e9114d89d"
+  }
+}

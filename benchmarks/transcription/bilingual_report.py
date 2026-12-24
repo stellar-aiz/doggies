@@ -6,7 +6,7 @@ import re
 from collections import Counter, defaultdict
 
 from rapidfuzz.distance import Levenshtein, LCSseq
-from bilingual import hashes, NAMES, NUMBERS, ROOT, words
+from bilingual import DEFAULT_TRIALS, NAMES, NUMBERS, ROOT, hashes, words
 
 
 def japanese(text):
@@ -67,12 +67,9 @@ def fingerprint(path):
     return h.hexdigest()
 
 
-def export():
+def export(trials=DEFAULT_TRIALS, filename="bilingual-summary.json"):
     report = {}
-    for folder, names, count in [
-        ("english", ["moon", "qwen-en"], 3),
-        ("switch", ["moon", "haas", "qwen", "qwen-en"], 1),
-    ]:
+    for folder, names, count in trials:
         stamp = fingerprint(ROOT / folder)
         expected = hashes()[folder]
         if stamp != expected:
@@ -80,7 +77,7 @@ def export():
         report[folder] = dict(
             input_sha256=stamp, trials=[trial(folder, name, n) for name in names for n in range(1, count + 1)]
         )
-    with (ROOT / "bilingual-summary.json").open("x", encoding="utf-8") as f:
+    with (ROOT / filename).open("x", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
         f.write("\n")
 

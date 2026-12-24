@@ -132,27 +132,30 @@ def check_inputs():
         raise ValueError("Haas の版が違います")
 
 
-def shared():
+def shared(name="moon"):
     from engines import load
     import onnxruntime
 
     haas = load("haas", Path.cwd(), 4)
-    moon = load("moon", Path.cwd(), 4)
+    candidate = load(name, Path.cwd(), 4)
     jp = json.loads(Path("public/samples.json").read_text(encoding="utf-8"))[0]
     audio = Path("public") / jp["file"]
     before = haas(audio)
-    english = moon(ROOT / "english" / "sample-0.wav")
+    english = candidate(ROOT / "english" / "sample-0.wav")
     after = haas(audio)
     if not before or not english or before != after:
         raise ValueError("同一プロセスでの交互認識を確認できません")
-    print("交互認識成功", onnxruntime.__version__)
+    print("交互認識成功", name, onnxruntime.__version__)
 
 
-def measure():
-    for folder, engines, count in [
-        ("english", ["moon", "qwen-en"], 3),
-        ("switch", ["moon", "haas", "qwen", "qwen-en"], 1),
-    ]:
+DEFAULT_TRIALS = [
+    ("english", ["moon", "qwen-en"], 3),
+    ("switch", ["moon", "haas", "qwen", "qwen-en"], 1),
+]
+
+
+def measure(trials=DEFAULT_TRIALS):
+    for folder, engines, count in trials:
         dest = ROOT / folder
         for trial in range(1, count + 1):
             for name in engines if trial % 2 else reversed(engines):
