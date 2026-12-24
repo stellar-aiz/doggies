@@ -7,16 +7,24 @@ import io
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from doggies.commands.doberman import stages
 from doggies.commands.doberman.context_files import operate
-from doggies.commands.doberman.context_mcp import DobermanTools, _dispatch, build_tools, codex_config, main
+from doggies.commands.doberman.context_mcp import (
+    REFLECT_TOOL_NAMES,
+    TOOL_NAMES,
+    DobermanTools,
+    _dispatch,
+    build_tools,
+    external_tool,
+    main,
+)
 from doggies.commands.doberman.doctor import inspect_run
-from doggies.services.llm.backend.codex import _scoped_mcp_client_config
-from doggies.services.llm.backend.codex import _check_doberman_context_mcp
+from doggies.services.llm.backend.codex import _check_required_tool, _external_tool_config, _scoped_mcp_client_config
 from doggies.services.llm.backend import BackendFailure
 from doggies.services.project_memory import usage
 from doggies.services.runlog import RunLog
@@ -90,8 +98,7 @@ def test_stdio_mcp_and_inprocess_operations_share_scope(tmp_path: Path) -> None:
     assert json.loads(denied["result"]["content"][0]["text"])["reason"] == "path_outside_context"
     assert not (tmp_path / "outside.md").exists()
     assert {"Write", "Edit", "Skill"}.isdisjoint(stages.DOBERMAN_REFRAME.allowed_tools)
-    config = codex_config(tmp_path)
-    assert config["mcp_servers"]["doberman_context"]["enabled_tools"] == [
+    assert list(external_tool(tmp_path).enabled_tools) == [
         "context_file",
         "history",
         "minutes_read",
@@ -257,35 +264,38 @@ async def test_context_mcp_failure_is_logged_and_reported(tmp_path: Path) -> Non
 
     with RunLog(cwd=tmp_path, dog="doberman", run_kind="chat"):
         with pytest.raises(BackendFailure, match="tools_list_timeout"):
-            await _check_doberman_context_mcp(
-                SimpleNamespace(_client=Client()), "thread", "reframe", {"mcp_servers": {"doberman_context": {}}}
-            )
+            await _check_required_tool(SimpleNamespace(_client=Client()), "thread", "reframe", external_tool(tmp_path))
     run = next((tmp_path / ".doggies/logs/doberman").glob("*-chat"))
     report = inspect_run(tmp_path, run)
     assert any(event.get("reason") == "tools_list_timeout" for event in report["events"])
 
 
 @pytest.mark.asyncio
-async def test_codex_refuses_a_server_missing_maintenance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("names", [TOOL_NAMES, REFLECT_TOOL_NAMES], ids=["chat", "reflect"])
+async def test_codex_requires_exactly_the_tools_given_to_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...]
+) -> None:
+    """会話は共有メモリを含む全部、自動反映は渡した 3 つだけが必須。どれか 1 つでも欠ければ始めない（Issue #507）。"""
     from types import SimpleNamespace
     from doggies.services.llm.backend import codex
 
-    config = codex_config(tmp_path)
-    expected = config["mcp_servers"]["doberman_context"]["enabled_tools"]
+    available = set(names)
 
     async def status(*_args):
         return SimpleNamespace(
-            runtime_status=SimpleNamespace(value="connected"),
-            tools_error=None,
-            tools={name: {} for name in expected if name != "maintenance"},
+            runtime_status=SimpleNamespace(value="connected"), tools_error=None, tools=dict.fromkeys(available, {})
         )
 
     monkeypatch.setattr(codex, "_mcp_server_status", status)
-    with pytest.raises(BackendFailure, match="tools_missing"):
-        await _check_doberman_context_mcp(None, "thread", "reframe", config)
-    # 許可リストを渡さない既存の呼び出しは、以前からの必須の道具だけで接続できる。
-    del config["mcp_servers"]["doberman_context"]["enabled_tools"]
-    await _check_doberman_context_mcp(None, "thread", "reframe", config)
+    tool = external_tool(tmp_path, names=names)
+    await _check_required_tool(None, "thread", "reframe", tool)
+    for missing in names:
+        available = set(names) - {missing}
+        with pytest.raises(BackendFailure, match="tools_missing"):
+            await _check_required_tool(None, "thread", "reframe", tool)
+    # 必須と宣言していない道具（Husky・Shepherd）は、欠けても止めない。
+    available = set()
+    await _check_required_tool(None, "thread", "reframe", replace(tool, required=False))
 
 
 @pytest.mark.asyncio
@@ -308,10 +318,10 @@ async def test_missing_program_is_detected_without_provider_wording(tmp_path: Pa
                 ]
             )
 
-    config = {"mcp_servers": {"doberman_context": {"command": "missing-doggies-mcp-program"}}}
+    tool = replace(external_tool(tmp_path), command="missing-doggies-mcp-program")
     with RunLog(cwd=tmp_path, dog="doberman", run_kind="chat"):
         with pytest.raises(BackendFailure, match="program_not_found"):
-            await _check_doberman_context_mcp(SimpleNamespace(_client=Client()), "thread", "reframe", config)
+            await _check_required_tool(SimpleNamespace(_client=Client()), "thread", "reframe", tool)
     run = next((tmp_path / ".doggies/logs/doberman").glob("*-chat"))
     events = [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
     status = next(event for event in events if event.get("event") == "codex_context_mcp_status")
@@ -331,16 +341,21 @@ async def test_bundled_codex_connects_to_utf8_context_mcp(tmp_path: Path) -> Non
     home = tmp_path / "codex"
     home.mkdir()
     env = {"CODEX_HOME": str(home), "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp932"}
-    config = codex_config(project)
     async with AsyncCodex(config=CodexConfig(env=env)) as client:
-        thread = await client.thread_start(cwd=str(project), sandbox=Sandbox.read_only, config=config, ephemeral=True)
-        await _check_doberman_context_mcp(client, thread.id, "reframe", config)
-        config["mcp_servers"]["doberman_context"]["command"] = "missing-doggies-mcp-program"
-        broken = await client.thread_start(cwd=str(project), sandbox=Sandbox.read_only, config=config, ephemeral=True)
+        for names in (TOOL_NAMES, REFLECT_TOOL_NAMES):  # 会話と自動反映（Issue #507）
+            tool = external_tool(project, names=names)
+            thread = await client.thread_start(
+                cwd=str(project), sandbox=Sandbox.read_only, config=_external_tool_config(tool), ephemeral=True
+            )
+            await _check_required_tool(client, thread.id, "reframe", tool)
+        tool = replace(tool, command="missing-doggies-mcp-program")
+        broken = await client.thread_start(
+            cwd=str(project), sandbox=Sandbox.read_only, config=_external_tool_config(tool), ephemeral=True
+        )
 
         with RunLog(cwd=project, dog="doberman", run_kind="chat"):
             with pytest.raises(BackendFailure, match="program_not_found"):
-                await _check_doberman_context_mcp(client, broken.id, "reframe", config)
+                await _check_required_tool(client, broken.id, "reframe", tool)
         run = next((project / ".doggies/logs/doberman").glob("*-chat"))
         assert any(event.get("reason") == "program_not_found" for event in inspect_run(project, run)["events"])
 

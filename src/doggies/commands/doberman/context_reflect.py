@@ -99,7 +99,7 @@ async def _ask(project: Path, backend_name: str, chat_key: str, prompt: str, log
         backend_name=backend_name,
         resume_session_id=None,
         custom_tools=context_mcp.build_tools(project, chat_key, names),
-        codex_mcp_config=context_mcp.codex_config(project, chat_key, names),
+        external_tool=context_mcp.external_tool(project, chat_key, names),
         without_execution_environment=True,
     )
     async with resolve(_SPEC, ctx=ctx, backend_name=backend_name) as backend:

@@ -7,10 +7,13 @@ import pytest
 
 from doggies.services.llm.backend import BackendFailure, TurnAuthenticationRequired
 from doggies.services.llm.backend.codex import CodexBackend, _new_codex_client
+from doggies.services.llm.ports import ExternalTool
 from tests.services.llm.backend.test_codex import _FakeRunLog, _StubContext, _spec
 
 #: 起動時に切る Codex の機能（#3325）。どの分岐でも渡る。
 _FEATURES_OFF = ("features.plugins=false", "features.remote_plugin=false")
+#: 専用 CODEX_HOME を使う（読むだけではない）道具。
+_TOOL = ExternalTool(name="x", command="x", args=(), cwd=".", enabled_tools=("t",))
 
 
 @pytest.mark.parametrize(
@@ -40,8 +43,7 @@ def test_every_branch_launches_with_plugins_off(monkeypatch, tmp_path, api_key, 
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(openai_codex, "AsyncCodex", lambda **kwargs: kwargs["config"])
-    mcp = {"mcp_servers": {"x": {}}} if scoped else None
-    ctx = SimpleNamespace(codex_mcp_config=lambda: mcp, env=lambda: dict(turn_env))
+    ctx = SimpleNamespace(external_tool=lambda: _TOOL if scoped else None, env=lambda: dict(turn_env))
     config, _ = _new_codex_client(ctx, "test")
     assert config.config_overrides == expected
     (event,) = [event for event in runlog.events if event["name"] == "codex_features_disabled"]
@@ -133,7 +135,7 @@ def test_scoped_mcp_uses_ephemeral_store_with_api_key(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENAI_API_KEY", "dummy-secret")
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(openai_codex, "AsyncCodex", lambda **kwargs: kwargs["config"])
-    ctx = SimpleNamespace(codex_mcp_config=lambda: {"mcp_servers": {"x": {}}}, env=dict)
+    ctx = SimpleNamespace(external_tool=lambda: _TOOL, env=dict)
     config, _ = _new_codex_client(ctx, "test")
     assert config.config_overrides == _FEATURES_OFF + ('cli_auth_credentials_store="ephemeral"',)
     assert config.env["OPENAI_API_KEY"] == "dummy-secret"
@@ -148,7 +150,7 @@ def test_scoped_mcp_keeps_its_codex_home_over_the_turn_env(monkeypatch, tmp_path
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(openai_codex, "AsyncCodex", lambda **kwargs: kwargs["config"])
     turn_env = {**os.environ, "DOGGIES_BIN": "/x/doggies"}
-    ctx = SimpleNamespace(codex_mcp_config=lambda: {"mcp_servers": {"x": {}}}, env=lambda: turn_env)
+    ctx = SimpleNamespace(external_tool=lambda: _TOOL, env=lambda: turn_env)
     config, _ = _new_codex_client(ctx, "test")
     assert config.env["CODEX_HOME"] == str(tmp_path / "doggies-scoped-mcp")
     assert config.env["DOGGIES_BIN"] == "/x/doggies"
