@@ -185,33 +185,52 @@ async def test_disconnect_during_evaluate(executable):
                     await asyncio.gather(pending, return_exceptions=True)
 
 
-@pytest.mark.parametrize("mode", ["通常", "描画", "最小", "画面あり", "標準出力"])
+@pytest.mark.parametrize("mode", ["直接", "接続", "制御", "時刻", "言語", "画面"])
 async def test_edge_idle(executable, mode, tmp_path, monkeypatch):
     original = asyncio.create_subprocess_exec
     processes = []
+    logfile = tmp_path / "edge.log"
 
     async def observe(*args, **kwargs):
-        if mode == "最小":
-            args = [
-                args[0],
-                "--headless=new",
-                *(a for a in args[1:] if a.startswith(("--user-data-dir", "--remote-debugging"))),
-            ]
-        if mode == "標準出力":
-            kwargs.update(stdout=None, stderr=None)
-        process = await original(*args, **kwargs)
+        process = await original(*args, "--enable-logging", f"--log-file={logfile}", **kwargs)
         processes.append(process)
         return process
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", observe)
-    args = [*_chromium_args(None), "--mute-audio", "--lang=ja-JP", "--window-size=1280,800"]
-    if mode != "画面あり":
-        args.append("--headless=new")
-    if mode == "描画":
-        args.append("--disable-gpu")
+    args = ["--headless=new"]
     try:
-        async with edge.edge_context(executable, args, None, None) as (_, page):
-            await asyncio.sleep(12)
-            assert await page.evaluate("() => 1") == 1
+        if mode == "直接":
+            proc = await observe(
+                str(executable), *args, f"--user-data-dir={tmp_path / 'profile'}", "--no-first-run", "about:blank"
+            )
+            await asyncio.sleep(9)
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+                return
+            pytest.fail("単独起動に失敗")
+        async with edge._launch(executable, args) as client:
+            if mode != "接続":
+                target, session = await edge._new_tab(client)
+                context = edge._Context(client, target, session)
+                await context.install(session)
+                if mode == "時刻":
+                    await client.send.Emulation.setTimezoneOverride({"timezoneId": "Asia/Tokyo"}, session_id=session)
+                if mode == "言語":
+                    await client.send.Emulation.setLocaleOverride({"locale": "ja-JP"}, session_id=session)
+                if mode == "画面":
+                    await client.send.Emulation.setDeviceMetricsOverride(
+                        {"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": False}, session_id=session
+                    )
+            await asyncio.sleep(9)
+            assert processes[0].returncode is None
     finally:
         print(mode, [process.returncode for process in processes])
+        _show_failure(logfile)
+
+
+def _show_failure(logfile):
+    if logfile.exists():
+        for line in logfile.read_text(errors="replace").splitlines():
+            if "FATAL" in line:
+                print(line[:240])
