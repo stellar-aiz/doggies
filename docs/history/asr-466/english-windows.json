@@ -1,0 +1,380 @@
+{
+  "english": {
+    "input_sha256": "6ac91025f2adb3c8f7c6c26ea47efa20491976f1623d6b3ee8bca5ca4fdde0ec",
+    "trials": [
+      {
+        "engine": "parakeet",
+        "trial": 1,
+        "load_s": 1.7077061999880243,
+        "total_s": 41.5928116000141,
+        "peak_rss": 982589440,
+        "groups": {
+          "sample": {
+            "clips": 100,
+            "failed": 0,
+            "empty": 3,
+            "words": 969,
+            "matched": 849,
+            "replace": 66,
+            "names": 1,
+            "names_hit": 1,
+            "numbers": 1,
+            "numbers_hit": 1,
+            "delete": 55,
+            "insert": 16
+          },
+          "names": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 225,
+            "matched": 198,
+            "names": 15,
+            "names_hit": 15,
+            "numbers": 0,
+            "numbers_hit": 0,
+            "insert": 4,
+            "replace": 17,
+            "delete": 11
+          },
+          "numbers": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 201,
+            "matched": 163,
+            "names": 0,
+            "names_hit": 0,
+            "numbers": 23,
+            "numbers_hit": 14,
+            "replace": 10,
+            "delete": 28,
+            "insert": 2
+          }
+        }
+      },
+      {
+        "engine": "parakeet",
+        "trial": 2,
+        "load_s": 1.332932899997104,
+        "total_s": 39.41825109999627,
+        "peak_rss": 981307392,
+        "groups": {
+          "sample": {
+            "clips": 100,
+            "failed": 0,
+            "empty": 3,
+            "words": 969,
+            "matched": 849,
+            "replace": 66,
+            "names": 1,
+            "names_hit": 1,
+            "numbers": 1,
+            "numbers_hit": 1,
+            "delete": 55,
+            "insert": 16
+          },
+          "names": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 225,
+            "matched": 198,
+            "names": 15,
+            "names_hit": 15,
+            "numbers": 0,
+            "numbers_hit": 0,
+            "insert": 4,
+            "replace": 17,
+            "delete": 11
+          },
+          "numbers": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 201,
+            "matched": 163,
+            "names": 0,
+            "names_hit": 0,
+            "numbers": 23,
+            "numbers_hit": 14,
+            "replace": 10,
+            "delete": 28,
+            "insert": 2
+          }
+        }
+      },
+      {
+        "engine": "parakeet",
+        "trial": 3,
+        "load_s": 1.4042205000005197,
+        "total_s": 39.5397176000115,
+        "peak_rss": 979996672,
+        "groups": {
+          "sample": {
+            "clips": 100,
+            "failed": 0,
+            "empty": 3,
+            "words": 969,
+            "matched": 849,
+            "replace": 66,
+            "names": 1,
+            "names_hit": 1,
+            "numbers": 1,
+            "numbers_hit": 1,
+            "delete": 55,
+            "insert": 16
+          },
+          "names": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 225,
+            "matched": 198,
+            "names": 15,
+            "names_hit": 15,
+            "numbers": 0,
+            "numbers_hit": 0,
+            "insert": 4,
+            "replace": 17,
+            "delete": 11
+          },
+          "numbers": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 201,
+            "matched": 163,
+            "names": 0,
+            "names_hit": 0,
+            "numbers": 23,
+            "numbers_hit": 14,
+            "replace": 10,
+            "delete": 28,
+            "insert": 2
+          }
+        }
+      },
+      {
+        "engine": "distil",
+        "trial": 1,
+        "load_s": 1.0848709999991115,
+        "total_s": 188.83462660000077,
+        "peak_rss": 2230341632,
+        "groups": {
+          "sample": {
+            "clips": 100,
+            "failed": 0,
+            "empty": 0,
+            "words": 969,
+            "matched": 779,
+            "delete": 97,
+            "replace": 93,
+            "names": 1,
+            "names_hit": 1,
+            "numbers": 1,
+            "numbers_hit": 1,
+            "insert": 22
+          },
+          "names": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 225,
+            "matched": 185,
+            "replace": 25,
+            "delete": 15,
+            "names": 15,
+            "names_hit": 12,
+            "numbers": 0,
+            "numbers_hit": 0,
+            "insert": 14
+          },
+          "numbers": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 201,
+            "matched": 146,
+            "names": 0,
+            "names_hit": 0,
+            "numbers": 23,
+            "numbers_hit": 15,
+            "delete": 37,
+            "replace": 18,
+            "insert": 4
+          }
+        }
+      },
+      {
+        "engine": "distil",
+        "trial": 2,
+        "load_s": 1.0126457999867853,
+        "total_s": 190.49486729997443,
+        "peak_rss": 2228740096,
+        "groups": {
+          "sample": {
+            "clips": 100,
+            "failed": 0,
+            "empty": 0,
+            "words": 969,
+            "matched": 779,
+            "delete": 97,
+            "replace": 93,
+            "names": 1,
+            "names_hit": 1,
+            "numbers": 1,
+            "numbers_hit": 1,
+            "insert": 22
+          },
+          "names": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 225,
+            "matched": 185,
+            "replace": 25,
+            "delete": 15,
+            "names": 15,
+            "names_hit": 12,
+            "numbers": 0,
+            "numbers_hit": 0,
+            "insert": 14
+          },
+          "numbers": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 201,
+            "matched": 146,
+            "names": 0,
+            "names_hit": 0,
+            "numbers": 23,
+            "numbers_hit": 15,
+            "delete": 37,
+            "replace": 18,
+            "insert": 4
+          }
+        }
+      },
+      {
+        "engine": "distil",
+        "trial": 3,
+        "load_s": 1.0949826000141911,
+        "total_s": 186.77527640000335,
+        "peak_rss": 2230575104,
+        "groups": {
+          "sample": {
+            "clips": 100,
+            "failed": 0,
+            "empty": 0,
+            "words": 969,
+            "matched": 779,
+            "delete": 97,
+            "replace": 93,
+            "names": 1,
+            "names_hit": 1,
+            "numbers": 1,
+            "numbers_hit": 1,
+            "insert": 22
+          },
+          "names": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 225,
+            "matched": 185,
+            "replace": 25,
+            "delete": 15,
+            "names": 15,
+            "names_hit": 12,
+            "numbers": 0,
+            "numbers_hit": 0,
+            "insert": 14
+          },
+          "numbers": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 201,
+            "matched": 146,
+            "names": 0,
+            "names_hit": 0,
+            "numbers": 23,
+            "numbers_hit": 15,
+            "delete": 37,
+            "replace": 18,
+            "insert": 4
+          }
+        }
+      }
+    ]
+  },
+  "switch": {
+    "input_sha256": "26d0c02846fa63b0679e326af5f6ab792b4f86440d04aa104640720c8f753cfa",
+    "trials": [
+      {
+        "engine": "parakeet",
+        "trial": 1,
+        "load_s": 1.2953376999939792,
+        "total_s": 20.710854600009043,
+        "peak_rss": 1260331008,
+        "groups": {
+          "ja-en": {
+            "clips": 10,
+            "failed": 0,
+            "empty": 1,
+            "words": 122,
+            "matched": 99,
+            "jp": 442,
+            "jp_matched": 0,
+            "no_en": 2,
+            "no_ja": 10
+          },
+          "en-ja": {
+            "clips": 10,
+            "failed": 0,
+            "empty": 0,
+            "words": 122,
+            "matched": 113,
+            "jp": 442,
+            "jp_matched": 0,
+            "no_en": 1,
+            "no_ja": 10
+          }
+        }
+      },
+      {
+        "engine": "distil",
+        "trial": 1,
+        "load_s": 0.991744099999778,
+        "total_s": 37.66683830000693,
+        "peak_rss": 2216235008,
+        "groups": {
+          "ja-en": {
+            "clips": 10,
+            "failed": 0,
+            "empty": 0,
+            "words": 122,
+            "matched": 77,
+            "jp": 442,
+            "jp_matched": 0,
+            "no_en": 1,
+            "no_ja": 10
+          },
+          "en-ja": {
+            "clips": 10,
+            "failed": 0,
+            "empty": 0,
+            "words": 122,
+            "matched": 97,
+            "jp": 442,
+            "jp_matched": 0,
+            "no_en": 1,
+            "no_ja": 10
+          }
+        }
+      }
+    ]
+  }
+}
