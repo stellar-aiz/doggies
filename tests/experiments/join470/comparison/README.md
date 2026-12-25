@@ -116,3 +116,8 @@ macOS・Linux の任意依存 browser とセットアップを保つ。
 connector_runtime の任意の Playwright 利用、connector_meeting_session の
 storage_state 互換、listen の事前検査、build_identity と doctor の診断を
 別途確認する。コネクターが Playwright を要するなら除去効果は再計測する。
+
+## 判断記録
+
+[本番の方式と次の検証対象を決めた理由](../../../../docs/history/20261225_join_control.md)
+に、未確認項目と切り替え前の条件を整理した。
