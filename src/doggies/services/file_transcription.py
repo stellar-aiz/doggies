@@ -33,7 +33,6 @@ from doggies.domain.shepherd.ports import AudioSourceUnavailable
 from doggies.domain.shepherd.types import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES, to_bcp47
 from doggies.models.transcription import (
     MODELS,
-    STANDARD_FILES,
     FileRun,
     Plan,
     Purpose,
@@ -41,6 +40,7 @@ from doggies.models.transcription import (
     Unready,
     model_path_for_key,
     resolve,
+    resolve_model_bundle,
 )
 from doggies.services import speech_analyzer, onnx_speech
 from doggies.services.runlog import current_runlog
@@ -211,6 +211,7 @@ async def _run_onnx_speech(audio_path: Path, language: str, rec: Recognizer, hel
     try:
         if rec.model is None:
             raise ValueError
+        bundle = resolve_model_bundle(rec.model)
         path = model_path_for_key(rec.model)
         pcm, converted = await asyncio.to_thread(onnx_speech.read_pcm, audio_path)
 
@@ -219,7 +220,7 @@ async def _run_onnx_speech(audio_path: Path, language: str, rec: Recognizer, hel
             if missing:
                 _record("file_transcription_unready", model=rec.model, reason=missing.reason)
                 raise AudioSourceUnavailable(missing.reason)
-            loaded = onnx_speech.Loaded(path, threads)
+            loaded = onnx_speech.Loaded(path, threads, loader=bundle.loader)
             _record(
                 "file_transcription_runtime_loaded",
                 runtime=rec.runtime,
@@ -269,9 +270,8 @@ def _onnx_speech_unready(language: str, rec: Recognizer) -> Unready | None:
     if rec.model is None:
         return Unready(f"{rec.id} にモデルの指定がありません", fetchable=False)
     try:
-        # 取得方法の案内は固定の文（#3191）。既定の取得（deps ensure --stt-models）で入るモデルなので、
-        # 設定の書き方は案内しない。
-        for key in STANDARD_FILES[rec.model]:
+        # 実行に必要なファイルは配布対象と独立に決める。
+        for key in resolve_model_bundle(rec.model).files:
             require_model(
                 model_path_for_key(key), MODELS[key], language=language, model_key=key, recovery=STT_MODELS_RECOVERY
             )
@@ -304,7 +304,7 @@ def required_paths(rec: Recognizer) -> list[Path | None]:
     """行が要るファイル（実行ファイル、モデル）の置き場。実行ファイルが見つからなければ ``None``。"""
     paths = [_RUNTIMES[rec.runtime].binary()]
     if rec.model is not None:
-        paths.extend(model_path_for_key(k) for k in STANDARD_FILES.get(rec.model, [rec.model]))
+        paths.extend(model_path_for_key(k) for k in resolve_model_bundle(rec.model).files)
     return paths
 
 

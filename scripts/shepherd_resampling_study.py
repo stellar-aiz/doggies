@@ -203,13 +203,15 @@ def main() -> None:
     if args.count <= 0:
         parser.error("count は正の整数")
     sources = inputs(args.data, args.count)
-    from doggies.models.transcription import MODELS, Purpose, resolve
+    from doggies.models.transcription import MODELS, Purpose, resolve, resolve_model_bundle
 
     paths = {}
+    loaders = {}
     for lang in ("ja", "en"):
         key = resolve(Purpose.POST_MEETING, lang).model
         if not key:
             parser.error("言語別の標準モデルが必要です")
+        loaders[lang] = resolve_model_bundle(key).loader
         paths[lang] = args.model / MODELS[key].file
     protocol = {
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -238,7 +240,7 @@ def main() -> None:
             json.dumps({"provider": "CPUExecutionProvider", "models": {k: v.parent.name for k, v in paths.items()}})
         )
         for lang, path in paths.items():
-            model = Loaded(path, threads=2)
+            model = Loaded(path, threads=2, loader=loaders[lang])
             try:
                 directory = args.output / lang
                 directory.mkdir()

@@ -2390,3 +2390,18 @@ class TestHuskyFontInventory:
         assert f"asset=src/doggies/fonts/husky/{filename}" in str(exc.value)
         assert f"expected_sha256={expected}" in str(exc.value)
         assert f"actual_sha256={hashlib.sha256(b'tampered').hexdigest()}" in str(exc.value)
+
+
+def test_default_files_match_setup_and_exclude_other_bundles(gen_sbom, tmp_path, monkeypatch):
+    from doggies.models.transcription import STANDARD_FILES
+
+    assert gen_sbom._default_model_keys() == {key for group in STANDARD_FILES.values() for key in group}
+    source = tmp_path / "src/doggies/models/transcription.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        'STANDARD_MODEL_IDS = ("a",)\n'
+        'MODEL_BUNDLES = {"a": ModelBundle(files=("a", "b")), "extra": ModelBundle(files=("extra",))}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(gen_sbom, "REPO_ROOT", tmp_path)
+    assert gen_sbom._default_model_keys() == {"a", "b"}

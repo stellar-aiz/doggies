@@ -35,7 +35,7 @@ async def test_split_only_once_then_rescue_missing_half(tmp_path, monkeypatch, e
     events = []
     monkeypatch.setattr(ft, "_record", lambda name, **kwargs: events.append((name, kwargs)))
     pcm = np.arange(1601, dtype=np.float32) / 1601
-    result = await ft._recognize_pcm(tmp_path / "0-1601.wav", "en", fake.load(tmp_path, 4), pcm)
+    result = await ft._recognize_pcm(tmp_path / "0-1601.wav", "en", fake.load(tmp_path, 4, loader="parakeet"), pcm)
     assert [len(p) for p in fake.pcms] == [1601, 800, 801]
     assert np.array_equal(np.concatenate(fake.pcms[1:]), pcm)
     assert calls == ([("en-US", 801)] if rescue else [])
@@ -51,7 +51,7 @@ async def test_split_only_once_then_rescue_missing_half(tmp_path, monkeypatch, e
 
 async def test_silent_half_needs_no_retry(tmp_path):
     fake = FakeOnnx(text=lambda n: "" if n == 1 else "発言")
-    model = fake.load(tmp_path, 4)
+    model = fake.load(tmp_path, 4, loader="haas")
     assert await ft._recognize_pcm(tmp_path / "audio.wav", "ja", model, np.zeros(1000)) == ("", None)
     assert fake.runs == []
     assert await ft._recognize_pcm(tmp_path / "audio.wav", "ja", model, np.r_[np.ones(500), np.zeros(500)]) == (

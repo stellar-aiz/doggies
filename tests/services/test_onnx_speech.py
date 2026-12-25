@@ -183,3 +183,43 @@ class TestHeld:
                 await held.get("k", load)
         assert len(loads) == 1
         held.close()
+
+
+def test_optional_bundle_is_checked_without_adding_it_to_setup(monkeypatch, onnx_row):
+    from doggies.models import transcription as tr
+    from doggies.commands.shepherd import setup
+
+    extra = "extra-test"
+    monkeypatch.setitem(tr.MODELS, extra, tr.MODELS["onnx-test"])
+    monkeypatch.setitem(tr.MODEL_BUNDLES, "onnx-test", tr.ModelBundle("parakeet", ("onnx-test", extra)))
+    monkeypatch.setattr(onnx_speech, "installed", lambda: True)
+    monkeypatch.setattr(ft, "model_path_for_key", Path)
+    checked = []
+    monkeypatch.setattr(ft, "require_model", lambda path, model, **kwargs: checked.append(path))
+    assert ft._onnx_speech_unready("en", onnx_row) is None
+    assert checked == [Path("onnx-test"), Path(extra)] == ft.required_paths(onnx_row)[1:]
+    assert not {"onnx-test", extra}.intersection(setup.resolve_model_keys())
+    assert len(setup.resolve_model_keys()) == 13
+
+
+def test_loader_uses_declared_format_even_for_encoder_onnx(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    load = Mock()
+    monkeypatch.setitem(sys.modules, "onnx_asr", SimpleNamespace(load_model=load))
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(SessionOptions=SimpleNamespace))
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    model = onnx_speech.Loaded(tmp_path / "encoder.onnx", 2, loader="parakeet")
+    assert load.call_args.args == ("nemo-conformer-tdt",)
+    assert load.call_args.kwargs["path"] == tmp_path
+    model.close()
+
+
+def test_unknown_loader_does_not_guess_from_path(tmp_path):
+    from typing import Any
+
+    unknown: Any = "unsupported"
+    with pytest.raises(ValueError, match="未対応"):
+        onnx_speech.Loaded(tmp_path / "encoder.onnx", 2, loader=unknown)

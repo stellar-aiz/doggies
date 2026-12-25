@@ -30,7 +30,7 @@ REPO = Path(__file__).resolve().parents[2]
 _JA = frozenset({"ja"})
 _POST = frozenset({Purpose.POST_MEETING})
 ONE_SECOND = Chunking("fixed", 1)
-TCPP = Recognizer("onnxruntime", "kotoba-v2", _JA, _POST, ONE_SECOND)
+TCPP = Recognizer("onnxruntime", "haas-ja-v1.5-int8", _JA, _POST, ONE_SECOND)
 #: 次に試す手段（OS 内蔵の認識。#3176 で whisper-cli の行を外したので、表に残る次の手段の形で試す）。
 NEXT = Recognizer("doggies-speech", None, None, _POST, ONE_SECOND)
 INTERVALS = ["0-16000", "16000-32000", "32000-48000"]
@@ -97,12 +97,12 @@ async def test_model_loads_once_and_each_interval_records_runtime_and_breakdown(
     result, runlog = await _transcribe(tmp_path, audio)
 
     assert result.complete and cli == []
-    assert fake.loads == [(MODELS["kotoba-v2"].file, "cpu")]
+    assert fake.loads == [(Path(MODELS["haas-ja-v1.5-int8"].file).name, "haas")]
     assert len(fake.runs) == 3 and fake.sessions[0].n_threads == min(4, whisper.file_threads())
     assert fake.closed == 1, "録音が終わったらモデルを閉じる"
     events = _events(runlog)
     (loaded,) = _named(events, "file_transcription_runtime_loaded")
-    assert loaded["runtime"] == "onnxruntime" and loaded["recognizer"] == "onnxruntime:kotoba-v2"
+    assert loaded["runtime"] == "onnxruntime" and loaded["recognizer"] == "onnxruntime:haas-ja-v1.5-int8"
     assert loaded["backends"] == ["CPU"] and loaded["load_s"] >= 0
     intervals = _named(events, "file_transcription_interval_done")
     assert len(intervals) == 3
@@ -160,7 +160,7 @@ _HARD_EXIT = textwrap.dedent(
     post = frozenset({Purpose.POST_MEETING})
     ONE_SECOND = Chunking("fixed", 1)
     rows = (
-        Recognizer("onnxruntime", "kotoba-v2", frozenset({"ja"}), post, ONE_SECOND),
+        Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), post, ONE_SECOND),
         Recognizer("doggies-speech", None, None, post, ONE_SECOND),
     )
     plan = Plan(Purpose.POST_MEETING, "ja", rows, (), ())
@@ -194,7 +194,7 @@ async def test_interval_left_by_a_hard_exit_goes_to_the_next_recognizer(tmp_path
     work = _work(audio)
     assert (work / "0-16000.txt").exists()
     (mark,) = work.glob("*.started")
-    assert mark.name == "16000-32000.onnxruntime_kotoba-v2.started"
+    assert mark.name == "16000-32000.onnxruntime_haas-ja-v1.5-int8.started"
 
     fake = FakeOnnx()
     install(monkeypatch, fake)
@@ -209,17 +209,17 @@ async def test_interval_left_by_a_hard_exit_goes_to_the_next_recognizer(tmp_path
     events = _events(runlog)
     (unfinished,) = _named(events, "file_transcription_unfinished")
     assert unfinished["interval"] == "16000-32000"
-    assert unfinished["recognizer"] == "onnxruntime:kotoba-v2"
+    assert unfinished["recognizer"] == "onnxruntime:haas-ja-v1.5-int8"
     assert unfinished["run_id"] == crashed_run
     by_interval = {
         f"{i['start_frame']}-{i['end_frame']}": i for i in _named(events, "file_transcription_interval_done")
     }
-    assert by_interval["16000-32000"]["skipped"] == ["onnxruntime:kotoba-v2"]
+    assert by_interval["16000-32000"]["skipped"] == ["onnxruntime:haas-ja-v1.5-int8"]
     assert by_interval["16000-32000"]["engine"] == "doggies-speech"
     assert by_interval["32000-48000"]["skipped"] == []
 
     report = doctor_facts.render(tmp_path, limit=1, applog=None, repo=None)
-    assert "前回終わらなかった手段**: onnxruntime:kotoba-v2（区間 16000-32000" in report
+    assert "前回終わらなかった手段**: onnxruntime:haas-ja-v1.5-int8（区間 16000-32000" in report
     assert "始めた run に中断の記録は無い" in report
 
 
@@ -237,14 +237,14 @@ async def test_unreadable_mark_with_a_candidate_name_still_skips_that_recognizer
     _plan(monkeypatch, TCPP, NEXT)
     cli = _next(monkeypatch)
     audio = _audio(tmp_path / "20261113-123000" / "audio.wav")
-    (_marked_work(audio) / "0-16000.onnxruntime_kotoba-v2.started").write_bytes(b"\xff not json")
+    (_marked_work(audio) / "0-16000.onnxruntime_haas-ja-v1.5-int8.started").write_bytes(b"\xff not json")
 
     result, runlog = await _transcribe(tmp_path, audio)
 
     assert result.complete and cli == ["0-16000"] and len(fake.runs) == 2
     events = _events(runlog)
     (unfinished,) = _named(events, "file_transcription_unfinished")
-    assert unfinished["recognizer"] == "onnxruntime:kotoba-v2" and unfinished["decision"] == "skipped"
+    assert unfinished["recognizer"] == "onnxruntime:haas-ja-v1.5-int8" and unfinished["decision"] == "skipped"
     assert unfinished["run_id"] is None
     assert [f["action"] for f in _named(events, "file_transcription_mark_failed")] == ["read"]
     assert not list(_work(audio).glob("*.started"))
@@ -286,8 +286,8 @@ async def test_marked_recognizer_is_retried_when_no_ready_alternative_remains(tm
     _plan(monkeypatch, TCPP, *others, unready=others)
     cli = _next(monkeypatch)
     audio = _audio(tmp_path / "20261113-124000" / "audio.wav")
-    mark = _marked_work(audio) / "16000-32000.onnxruntime_kotoba-v2.started"
-    mark.write_text(json.dumps({"recognizer": "onnxruntime:kotoba-v2"}), encoding="utf-8")
+    mark = _marked_work(audio) / "16000-32000.onnxruntime_haas-ja-v1.5-int8.started"
+    mark.write_text(json.dumps({"recognizer": "onnxruntime:haas-ja-v1.5-int8"}), encoding="utf-8")
 
     result, runlog = await _transcribe(tmp_path, audio)
 
@@ -341,7 +341,7 @@ async def test_normal_run_leaves_no_mark_and_starts_no_process(tmp_path, monkeyp
     result, runlog = await _transcribe(tmp_path, audio)
 
     assert result.complete and len(fake.runs) == 3
-    assert marks_seen == [[f"{i}.onnxruntime_kotoba-v2.started"] for i in INTERVALS], "試す間は印がある"
+    assert marks_seen == [[f"{i}.onnxruntime_haas-ja-v1.5-int8.started"] for i in INTERVALS], "試す間は印がある"
     assert not list(_work(audio).glob("*.started"))
     assert {i["child_usage_source"] for i in _named(_events(runlog), "file_transcription_interval_done")} == {
         "in_process_process_time"
@@ -401,8 +401,8 @@ async def test_whole_file_path_marks_and_skips_like_an_interval(tmp_path, monkey
     audio.write_bytes(b"not a wav")
     work = audio.parent / "transcription" / st._identity(audio, st.file_transcription.plan("ja"))
     work.mkdir(parents=True)
-    (work / "whole.onnxruntime_kotoba-v2.started").write_text(
-        json.dumps({"recognizer": "onnxruntime:kotoba-v2"}), encoding="utf-8"
+    (work / "whole.onnxruntime_haas-ja-v1.5-int8.started").write_text(
+        json.dumps({"recognizer": "onnxruntime:haas-ja-v1.5-int8"}), encoding="utf-8"
     )
 
     result, runlog = await _transcribe(tmp_path, audio)
@@ -433,8 +433,8 @@ async def test_reused_interval_clears_a_mark_left_after_its_result_was_saved(tmp
     work = audio.parent / "transcription" / st._identity(audio, st.file_transcription.plan("ja"))
     work.mkdir(parents=True)
     (work / (f"{interval}.txt" if wav else "whole.txt")).write_text("保存済みの結果", encoding="utf-8")
-    mark = work / f"{interval}.onnxruntime_kotoba-v2.started"
-    mark.write_text(json.dumps({"recognizer": "onnxruntime:kotoba-v2"}), encoding="utf-8")
+    mark = work / f"{interval}.onnxruntime_haas-ja-v1.5-int8.started"
+    mark.write_text(json.dumps({"recognizer": "onnxruntime:haas-ja-v1.5-int8"}), encoding="utf-8")
 
     result, runlog = await _transcribe(tmp_path, audio)
 

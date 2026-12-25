@@ -142,6 +142,7 @@ def onnx_row(monkeypatch: pytest.MonkeyPatch):
     )
     row = tr.Recognizer("onnxruntime", "onnx-test", None, frozenset({tr.Purpose.POST_MEETING}), tr.FIXED_20)
     monkeypatch.setitem(tr.MODELS, "onnx-test", model)
+    monkeypatch.setitem(tr.MODEL_BUNDLES, "onnx-test", tr.ModelBundle("haas", ("onnx-test",)))
     monkeypatch.setattr(tr, "RECOGNIZERS", (row, *tr.RECOGNIZERS))
     return row
 

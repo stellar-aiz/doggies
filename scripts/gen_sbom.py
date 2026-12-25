@@ -816,10 +816,22 @@ def _module_value(path: Path, name: str) -> ast.expr | None:
 
 def _default_model_keys() -> set[str]:
     """取得対象の宣言を本体の import なしで読む。"""
-    files = _module_value(REPO_ROOT / "src/doggies/models/transcription.py", "STANDARD_FILES")
-    if not isinstance(files, ast.Dict):
+    path = REPO_ROOT / "src/doggies/models/transcription.py"
+    ids = _module_value(path, "STANDARD_MODEL_IDS")
+    bundles = _module_value(path, "MODEL_BUNDLES")
+    if not isinstance(ids, ast.Tuple) or not isinstance(bundles, ast.Dict):
         return set()
-    return {key for group in ast.literal_eval(files).values() for key in group}
+    groups = {ast.literal_eval(k): v for k, v in zip(bundles.keys, bundles.values, strict=True) if k}
+    keys: set[str] = set()
+    for name in ast.literal_eval(ids):
+        bundle = groups.get(name)
+        if not isinstance(bundle, ast.Call):
+            return set()
+        files = next((kw.value for kw in bundle.keywords if kw.arg == "files"), None)
+        if not isinstance(files, ast.Tuple) or not files.elts:
+            return set()
+        keys.update(ast.literal_eval(files))
+    return keys
 
 
 #: 出荷集合のエントリへ合成して足す鍵（``uv.lock`` の schema には無い。``:`` で衝突しない）。
@@ -1316,7 +1328,7 @@ def _pinned_components() -> tuple[list[dict[str, Any]], list[str]]:
 
     default_keys = _default_model_keys()
     if not default_keys:
-        unresolved.append("既定モデル集合（src/doggies/models/transcription.py の RECOGNIZERS を読めなかった）")
+        unresolved.append("既定モデル集合（transcription.py の STANDARD_MODEL_IDS または MODEL_BUNDLES が不明）")
     for model in _ggml_models():
         is_default = model["key"] in default_keys
         components.append(

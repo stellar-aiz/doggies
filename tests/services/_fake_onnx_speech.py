@@ -44,8 +44,8 @@ class FakeOnnx:
         self.runs = []
         self.closed = 0
 
-    def load(self, path, threads):
-        self.loads.append((path.name, "cpu"))
+    def load(self, path, threads, *, loader):
+        self.loads.append((path.name, loader))
         if self.load_error:
             raise self.load_error
         item = FakeModel(self, threads)

@@ -11,6 +11,8 @@ import wave
 from pathlib import Path
 from typing import Any
 
+from doggies.models.transcription import ModelLoader
+
 RUNTIME = "onnxruntime"
 SAMPLE_RATE = 16000
 MAX_SOURCE_RATE = 384000
@@ -79,7 +81,9 @@ def _to_16k_mono(frames: bytes, rate: int, channels: int) -> Any:
 class Loaded:
     """Haas と Parakeet の TDT。ラベルと継続時間を貪欲に選び、状態は区間ごとに初期化する。"""
 
-    def __init__(self, path: Path, threads: int):
+    def __init__(self, path: Path, threads: int, *, loader: ModelLoader):
+        if loader not in ("haas", "parakeet"):
+            raise ValueError("未対応のモデル読み込み方式です")
         import numpy as np
         import onnxruntime as ort
 
@@ -92,8 +96,8 @@ class Loaded:
             return ort.InferenceSession(str(root / name), sess_options=options, providers=["CPUExecutionProvider"])
 
         self.config = json.loads((root / "config.json").read_text(encoding="utf-8"))
-        self.japanese = path.name == "encoder.onnx"
-        if self.japanese:
+        self.loader = loader
+        if self.loader == "haas":
             self.encoder = session(path.name)
             self.step = session("decoder_step.onnx")
             self.joint = session("decoder_joint.onnx")
@@ -107,7 +111,7 @@ class Loaded:
             import onnx_asr
 
             # #518 と同じ CPU 用 NumPy 前処理。ローカルの固定ディレクトリだけを指定。
-            self.english = onnx_asr.load_model(
+            self.parakeet = onnx_asr.load_model(
                 "nemo-conformer-tdt",
                 path=root,
                 quantization="int8",
@@ -117,17 +121,17 @@ class Loaded:
 
     def close(self) -> None:
         # ORT セッションは最後の参照を解放した時点で閉じる。
-        if self.japanese:
+        if self.loader == "haas":
             del self.encoder, self.joint, self.step
         else:
-            del self.english
+            del self.parakeet
 
     def run(self, samples: Any) -> str:
         import numpy as np
 
         if len(samples) < 320:
             return ""
-        if self.japanese:
+        if self.loader == "haas":
             cfg = self.config["mel"]
             pre = samples.copy()
             pre[1:] -= cfg["preemph"] * samples[:-1]
@@ -145,7 +149,7 @@ class Loaded:
                 },
             )
             return self._haas(encoded[0, : int(length[0])])
-        return self.english.recognize(samples, sample_rate=SAMPLE_RATE)
+        return self.parakeet.recognize(samples, sample_rate=SAMPLE_RATE)
 
     def _haas(self, frames: Any) -> str:
         """発言どおりのモードを使い、空白ラベルでは予測器を進めない。"""

@@ -1,6 +1,6 @@
 """保存済み音声のファイル転写 seam（#1557）のテスト。
 
-優先順位「OS ネイティブ STT > Haas-ja」と、転写手段が無い環境の判定（``unavailable_reason``）が
+優先順位「Haas-ja > OS ネイティブ STT」と、転写手段が無い環境の判定（``unavailable_reason``）が
 本体。実バイナリや native は呼ばず、``speech_analyzer`` と ONNX Runtime の差し込みを monkeypatch する。
 """
 

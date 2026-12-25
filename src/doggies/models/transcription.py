@@ -270,26 +270,52 @@ MODELS: dict[str, Model] = {
     ),
 }
 
-# 配布対象のモデルと必須ファイル。実行候補を追加しても取得対象は増えない。
-STANDARD_FILES = {
-    "haas-ja-v1.5-int8": [
-        "haas-ja-v1.5-int8-config.json",
-        "haas-ja-v1.5-int8-decoder_joint.onnx",
-        "haas-ja-v1.5-int8-decoder_step.onnx",
-        "haas-ja-v1.5-int8",
-        "haas-ja-v1.5-int8-encoder_weights.bin",
-        "haas-ja-v1.5-int8-mel_filterbank.f32",
-        "haas-ja-v1.5-int8-mel_window.f32",
-        "haas-ja-v1.5-int8-tokenizer.json",
-        "haas-ja-v1.5-int8-vocab.json",
-    ],
-    "parakeet-tdt-0.6b-v2-int8": [
-        "parakeet-tdt-0.6b-v2-int8-config.json",
-        "parakeet-tdt-0.6b-v2-int8-decoder_joint-model.int8.onnx",
-        "parakeet-tdt-0.6b-v2-int8",
-        "parakeet-tdt-0.6b-v2-int8-vocab.txt",
-    ],
+ModelLoader = Literal["haas", "parakeet"]
+
+
+@dataclass(frozen=True)
+class ModelBundle:
+    """認識時に使う読み込み方式と必須ファイル。登録だけでは配布・取得しない。"""
+
+    loader: ModelLoader
+    files: tuple[str, ...]
+
+
+MODEL_BUNDLES = {
+    "haas-ja-v1.5-int8": ModelBundle(
+        loader="haas",
+        files=(
+            "haas-ja-v1.5-int8-config.json",
+            "haas-ja-v1.5-int8-decoder_joint.onnx",
+            "haas-ja-v1.5-int8-decoder_step.onnx",
+            "haas-ja-v1.5-int8",
+            "haas-ja-v1.5-int8-encoder_weights.bin",
+            "haas-ja-v1.5-int8-mel_filterbank.f32",
+            "haas-ja-v1.5-int8-mel_window.f32",
+            "haas-ja-v1.5-int8-tokenizer.json",
+            "haas-ja-v1.5-int8-vocab.json",
+        ),
+    ),
+    "parakeet-tdt-0.6b-v2-int8": ModelBundle(
+        loader="parakeet",
+        files=(
+            "parakeet-tdt-0.6b-v2-int8-config.json",
+            "parakeet-tdt-0.6b-v2-int8-decoder_joint-model.int8.onnx",
+            "parakeet-tdt-0.6b-v2-int8",
+            "parakeet-tdt-0.6b-v2-int8-vocab.txt",
+        ),
+    ),
 }
+
+
+def resolve_model_bundle(key: str) -> ModelBundle:
+    """モデル ID（主ファイルのキー）に対応する実行定義を返す。未知の ID は推測しない。"""
+    return MODEL_BUNDLES[key]
+
+
+# 標準配布の対象だけを明示する。部品表もこの宣言と MODEL_BUNDLES を静的に読む。
+STANDARD_MODEL_IDS = ("haas-ja-v1.5-int8", "parakeet-tdt-0.6b-v2-int8")
+STANDARD_FILES = {key: resolve_model_bundle(key).files for key in STANDARD_MODEL_IDS}
 
 
 def model_dir() -> Path:
@@ -473,6 +499,9 @@ class Recognizer:
     chunking: Chunking
     """区間の切り方。録音 1 本に使うのは、そろっている先頭の行の切り方（:attr:`Plan.chunking`）。"""
 
+    required: bool = False
+    """先頭候補が準備できないとき、後続の救済手段だけで準備済みと判定しない。"""
+
     @property
     def id(self) -> str:
         return self.runtime if self.model is None else f"{self.runtime}:{self.model}"
@@ -480,8 +509,8 @@ class Recognizer:
 
 _POST = frozenset({Purpose.POST_MEETING})
 RECOGNIZERS: tuple[Recognizer, ...] = (
-    Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), _POST, SNAP_25),
-    Recognizer("onnxruntime", "parakeet-tdt-0.6b-v2-int8", frozenset({"en"}), _POST, SNAP_25),
+    Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), _POST, SNAP_25, required=True),
+    Recognizer("onnxruntime", "parakeet-tdt-0.6b-v2-int8", frozenset({"en"}), _POST, SNAP_25, required=True),
     Recognizer("doggies-speech", None, frozenset({"ja", "en"}), _POST, FIXED_20),
 )
 
@@ -553,7 +582,7 @@ class Plan:
     def chosen(self) -> Recognizer | None:
         """そろっている先頭の手段。1 つもそろっていなければ ``None``。"""
         missing = {rec for rec, _ in self.unready}
-        if self.candidates and self.candidates[0].model in STANDARD_FILES and self.candidates[0] in missing:
+        if self.candidates and self.candidates[0].required and self.candidates[0] in missing:
             return None
         return next((rec for rec in self.candidates if rec not in missing), None)
 
