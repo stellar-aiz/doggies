@@ -1,0 +1,442 @@
+{
+  "english": {
+    "input_sha256": "6ac91025f2adb3c8f7c6c26ea47efa20491976f1623d6b3ee8bca5ca4fdde0ec",
+    "trials": [
+      {
+        "engine": "moon",
+        "trial": 1,
+        "load_s": 0.805926900007762,
+        "total_s": 27.871691500011366,
+        "peak_rss": 276545536,
+        "groups": {
+          "sample": {
+            "clips": 100,
+            "failed": 0,
+            "empty": 6,
+            "words": 969,
+            "matched": 740,
+            "delete": 75,
+            "replace": 154,
+            "names": 1,
+            "names_hit": 1,
+            "numbers": 1,
+            "numbers_hit": 0,
+            "insert": 38
+          },
+          "names": {
+            "clips": 15,
+            "failed": 1,
+            "empty": 1,
+            "words": 225,
+            "matched": 164,
+            "replace": 48,
+            "delete": 15,
+            "names": 15,
+            "names_hit": 11,
+            "numbers": 0,
+            "numbers_hit": 0,
+            "insert": 11
+          },
+          "numbers": {
+            "clips": 15,
+            "failed": 1,
+            "empty": 1,
+            "words": 201,
+            "matched": 146,
+            "replace": 33,
+            "names": 0,
+            "names_hit": 0,
+            "numbers": 23,
+            "numbers_hit": 14,
+            "insert": 4,
+            "delete": 24
+          }
+        }
+      },
+      {
+        "engine": "moon",
+        "trial": 2,
+        "load_s": 0.9090962999907788,
+        "total_s": 28.470018699998036,
+        "peak_rss": 275697664,
+        "groups": {
+          "sample": {
+            "clips": 100,
+            "failed": 0,
+            "empty": 6,
+            "words": 969,
+            "matched": 740,
+            "delete": 75,
+            "replace": 154,
+            "names": 1,
+            "names_hit": 1,
+            "numbers": 1,
+            "numbers_hit": 0,
+            "insert": 38
+          },
+          "names": {
+            "clips": 15,
+            "failed": 1,
+            "empty": 1,
+            "words": 225,
+            "matched": 164,
+            "replace": 48,
+            "delete": 15,
+            "names": 15,
+            "names_hit": 11,
+            "numbers": 0,
+            "numbers_hit": 0,
+            "insert": 11
+          },
+          "numbers": {
+            "clips": 15,
+            "failed": 1,
+            "empty": 1,
+            "words": 201,
+            "matched": 146,
+            "replace": 33,
+            "names": 0,
+            "names_hit": 0,
+            "numbers": 23,
+            "numbers_hit": 14,
+            "insert": 4,
+            "delete": 24
+          }
+        }
+      },
+      {
+        "engine": "moon",
+        "trial": 3,
+        "load_s": 0.8389914999715984,
+        "total_s": 27.91721049998887,
+        "peak_rss": 276021248,
+        "groups": {
+          "sample": {
+            "clips": 100,
+            "failed": 0,
+            "empty": 6,
+            "words": 969,
+            "matched": 740,
+            "delete": 75,
+            "replace": 154,
+            "names": 1,
+            "names_hit": 1,
+            "numbers": 1,
+            "numbers_hit": 0,
+            "insert": 38
+          },
+          "names": {
+            "clips": 15,
+            "failed": 1,
+            "empty": 1,
+            "words": 225,
+            "matched": 164,
+            "replace": 48,
+            "delete": 15,
+            "names": 15,
+            "names_hit": 11,
+            "numbers": 0,
+            "numbers_hit": 0,
+            "insert": 11
+          },
+          "numbers": {
+            "clips": 15,
+            "failed": 1,
+            "empty": 1,
+            "words": 201,
+            "matched": 146,
+            "replace": 33,
+            "names": 0,
+            "names_hit": 0,
+            "numbers": 23,
+            "numbers_hit": 14,
+            "insert": 4,
+            "delete": 24
+          }
+        }
+      },
+      {
+        "engine": "qwen-en",
+        "trial": 1,
+        "load_s": 0.5412901999952737,
+        "total_s": 103.5386373999936,
+        "peak_rss": 1205424128,
+        "groups": {
+          "sample": {
+            "clips": 100,
+            "failed": 0,
+            "empty": 0,
+            "words": 969,
+            "matched": 819,
+            "delete": 78,
+            "replace": 73,
+            "names": 1,
+            "names_hit": 1,
+            "numbers": 1,
+            "numbers_hit": 1,
+            "insert": 8
+          },
+          "names": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 225,
+            "matched": 195,
+            "replace": 19,
+            "names": 15,
+            "names_hit": 13,
+            "numbers": 0,
+            "numbers_hit": 0,
+            "delete": 11,
+            "insert": 6
+          },
+          "numbers": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 201,
+            "matched": 167,
+            "names": 0,
+            "names_hit": 0,
+            "numbers": 23,
+            "numbers_hit": 19,
+            "delete": 22,
+            "insert": 4,
+            "replace": 12
+          }
+        }
+      },
+      {
+        "engine": "qwen-en",
+        "trial": 2,
+        "load_s": 0.25954269999056123,
+        "total_s": 106.07553339999868,
+        "peak_rss": 1206059008,
+        "groups": {
+          "sample": {
+            "clips": 100,
+            "failed": 0,
+            "empty": 0,
+            "words": 969,
+            "matched": 819,
+            "delete": 78,
+            "replace": 73,
+            "names": 1,
+            "names_hit": 1,
+            "numbers": 1,
+            "numbers_hit": 1,
+            "insert": 8
+          },
+          "names": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 225,
+            "matched": 195,
+            "replace": 19,
+            "names": 15,
+            "names_hit": 13,
+            "numbers": 0,
+            "numbers_hit": 0,
+            "delete": 11,
+            "insert": 6
+          },
+          "numbers": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 201,
+            "matched": 167,
+            "names": 0,
+            "names_hit": 0,
+            "numbers": 23,
+            "numbers_hit": 19,
+            "delete": 22,
+            "insert": 4,
+            "replace": 12
+          }
+        }
+      },
+      {
+        "engine": "qwen-en",
+        "trial": 3,
+        "load_s": 0.2605104999965988,
+        "total_s": 108.2831937999872,
+        "peak_rss": 1207152640,
+        "groups": {
+          "sample": {
+            "clips": 100,
+            "failed": 0,
+            "empty": 0,
+            "words": 969,
+            "matched": 819,
+            "delete": 78,
+            "replace": 73,
+            "names": 1,
+            "names_hit": 1,
+            "numbers": 1,
+            "numbers_hit": 1,
+            "insert": 8
+          },
+          "names": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 225,
+            "matched": 195,
+            "replace": 19,
+            "names": 15,
+            "names_hit": 13,
+            "numbers": 0,
+            "numbers_hit": 0,
+            "delete": 11,
+            "insert": 6
+          },
+          "numbers": {
+            "clips": 15,
+            "failed": 0,
+            "empty": 0,
+            "words": 201,
+            "matched": 167,
+            "names": 0,
+            "names_hit": 0,
+            "numbers": 23,
+            "numbers_hit": 19,
+            "delete": 22,
+            "insert": 4,
+            "replace": 12
+          }
+        }
+      }
+    ]
+  },
+  "switch": {
+    "input_sha256": "26d0c02846fa63b0679e326af5f6ab792b4f86440d04aa104640720c8f753cfa",
+    "trials": [
+      {
+        "engine": "moon",
+        "trial": 1,
+        "load_s": 0.8460811999975704,
+        "total_s": 11.39132399999653,
+        "peak_rss": 349351936,
+        "groups": {
+          "ja-en": {
+            "clips": 10,
+            "failed": 0,
+            "empty": 7,
+            "words": 122,
+            "matched": 36,
+            "jp": 442,
+            "jp_matched": 0,
+            "no_en": 7,
+            "no_ja": 10
+          },
+          "en-ja": {
+            "clips": 10,
+            "failed": 2,
+            "empty": 6,
+            "words": 122,
+            "matched": 31,
+            "jp": 442,
+            "jp_matched": 0,
+            "no_en": 6,
+            "no_ja": 10
+          }
+        }
+      },
+      {
+        "engine": "haas",
+        "trial": 1,
+        "load_s": 1.6793302999867592,
+        "total_s": 26.453503600001568,
+        "peak_rss": 933085184,
+        "groups": {
+          "ja-en": {
+            "clips": 10,
+            "failed": 0,
+            "empty": 0,
+            "words": 122,
+            "matched": 0,
+            "jp": 442,
+            "jp_matched": 425,
+            "no_en": 10,
+            "no_ja": 0
+          },
+          "en-ja": {
+            "clips": 10,
+            "failed": 0,
+            "empty": 0,
+            "words": 122,
+            "matched": 0,
+            "jp": 442,
+            "jp_matched": 424,
+            "no_en": 10,
+            "no_ja": 0
+          }
+        }
+      },
+      {
+        "engine": "qwen",
+        "trial": 1,
+        "load_s": 0.30046470000525005,
+        "total_s": 61.50868100000662,
+        "peak_rss": 1286082560,
+        "groups": {
+          "ja-en": {
+            "clips": 10,
+            "failed": 0,
+            "empty": 0,
+            "words": 122,
+            "matched": 30,
+            "jp": 442,
+            "jp_matched": 381,
+            "no_en": 8,
+            "no_ja": 0
+          },
+          "en-ja": {
+            "clips": 10,
+            "failed": 0,
+            "empty": 0,
+            "words": 122,
+            "matched": 43,
+            "jp": 442,
+            "jp_matched": 398,
+            "no_en": 7,
+            "no_ja": 0
+          }
+        }
+      },
+      {
+        "engine": "qwen-en",
+        "trial": 1,
+        "load_s": 0.25901430001249537,
+        "total_s": 62.51235239999369,
+        "peak_rss": 1285910528,
+        "groups": {
+          "ja-en": {
+            "clips": 10,
+            "failed": 0,
+            "empty": 0,
+            "words": 122,
+            "matched": 30,
+            "jp": 442,
+            "jp_matched": 270,
+            "no_en": 8,
+            "no_ja": 3
+          },
+          "en-ja": {
+            "clips": 10,
+            "failed": 0,
+            "empty": 0,
+            "words": 122,
+            "matched": 75,
+            "jp": 442,
+            "jp_matched": 299,
+            "no_en": 4,
+            "no_ja": 3
+          }
+        }
+      }
+    ]
+  }
+}

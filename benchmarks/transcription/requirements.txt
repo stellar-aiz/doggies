@@ -1,0 +1,9 @@
+numpy==2.5.5
+onnxruntime==1.32.0
+psutil==7.2.2
+pykakasi==2.3.0
+rapidfuzz==4.0.1
+sherpa-onnx==2.0.4
+soundfile==0.14.0
+soxr==1.2.0
+transcribe-cpp==0.4.2

@@ -1,0 +1,254 @@
+{
+  "current": {
+    "trials": [
+      {
+        "engine": "current",
+        "trial": 1,
+        "os": "Windows-11-10.0.26300-SP0",
+        "logical_processors": 6,
+        "ram": 16727437312,
+        "split": "snap_to_silence",
+        "limit_s": 25,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 0.937,
+        "total_s": 793.4975725999975,
+        "peak_rss": 1293471744,
+        "system_cpu_pct": 79.3,
+        "routes": {
+          "transcribe-cpp": 196
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 1408
+      },
+      {
+        "engine": "current",
+        "trial": 2,
+        "os": "Windows-11-10.0.26300-SP0",
+        "logical_processors": 6,
+        "ram": 16727437312,
+        "split": "snap_to_silence",
+        "limit_s": 25,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 0.687,
+        "total_s": 769.2556727000047,
+        "peak_rss": 1294872576,
+        "system_cpu_pct": 81.6,
+        "routes": {
+          "transcribe-cpp": 196
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 1408
+      },
+      {
+        "engine": "current",
+        "trial": 3,
+        "os": "Windows-11-10.0.26300-SP0",
+        "logical_processors": 6,
+        "ram": 16727437312,
+        "split": "snap_to_silence",
+        "limit_s": 25,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 0.735,
+        "total_s": 790.1540916999802,
+        "peak_rss": 1294192640,
+        "system_cpu_pct": 83.2,
+        "routes": {
+          "transcribe-cpp": 196
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 1408
+      }
+    ],
+    "median_s": 790.1540916999802,
+    "maximum_rss": 1294872576
+  },
+  "kanaria": {
+    "trials": [
+      {
+        "engine": "kanaria",
+        "trial": 1,
+        "os": "Windows-11-10.0.26300-SP0",
+        "logical_processors": 6,
+        "ram": 16727437312,
+        "split": "snap_to_silence",
+        "limit_s": 25,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 2.0205179000040516,
+        "total_s": 524.8855134000187,
+        "peak_rss": 671145984,
+        "system_cpu_pct": 76.7,
+        "routes": {
+          "kanaria": 196
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 1214
+      },
+      {
+        "engine": "kanaria",
+        "trial": 2,
+        "os": "Windows-11-10.0.26300-SP0",
+        "logical_processors": 6,
+        "ram": 16727437312,
+        "split": "snap_to_silence",
+        "limit_s": 25,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 1.6759190000011586,
+        "total_s": 496.00353200000245,
+        "peak_rss": 670666752,
+        "system_cpu_pct": 71.8,
+        "routes": {
+          "kanaria": 196
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 1214
+      },
+      {
+        "engine": "kanaria",
+        "trial": 3,
+        "os": "Windows-11-10.0.26300-SP0",
+        "logical_processors": 6,
+        "ram": 16727437312,
+        "split": "snap_to_silence",
+        "limit_s": 25,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 1.0800836999842431,
+        "total_s": 582.5153937000141,
+        "peak_rss": 669765632,
+        "system_cpu_pct": 85.6,
+        "routes": {
+          "kanaria": 196
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 1214
+      }
+    ],
+    "median_s": 524.8855134000187,
+    "maximum_rss": 671145984
+  },
+  "haas": {
+    "trials": [
+      {
+        "engine": "haas",
+        "trial": 1,
+        "os": "Windows-11-10.0.26300-SP0",
+        "logical_processors": 6,
+        "ram": 16727437312,
+        "split": "snap_to_silence",
+        "limit_s": 25,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 5.313656500016805,
+        "total_s": 547.3092362000025,
+        "peak_rss": 1011093504,
+        "system_cpu_pct": 76.0,
+        "routes": {
+          "haas": 196
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 708
+      },
+      {
+        "engine": "haas",
+        "trial": 2,
+        "os": "Windows-11-10.0.26300-SP0",
+        "logical_processors": 6,
+        "ram": 16727437312,
+        "split": "snap_to_silence",
+        "limit_s": 25,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 3.7964436000038404,
+        "total_s": 580.0864636999904,
+        "peak_rss": 1003847680,
+        "system_cpu_pct": 78.1,
+        "routes": {
+          "haas": 196
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 708
+      },
+      {
+        "engine": "haas",
+        "trial": 3,
+        "os": "Windows-11-10.0.26300-SP0",
+        "logical_processors": 6,
+        "ram": 16727437312,
+        "split": "snap_to_silence",
+        "limit_s": 25,
+        "threads": [
+          4
+        ],
+        "audio_s": 3605.58,
+        "load_s": 3.7339820000051986,
+        "total_s": 293.139225299994,
+        "peak_rss": 1010835456,
+        "system_cpu_pct": 96.8,
+        "routes": {
+          "haas": 196
+        },
+        "failed": 0,
+        "empty": 0,
+        "reused": 0,
+        "complete": true,
+        "norm_n": 13319,
+        "norm_errors": 708
+      }
+    ],
+    "median_s": 547.3092362000025,
+    "maximum_rss": 1011093504
+  }
+}
