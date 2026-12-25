@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from doggies.commands.shepherd.recordings import run_ingest
-from doggies.services.transcribe_cpp import MAX_SOURCE_RATE
+from doggies.services.onnx_speech import MAX_SOURCE_RATE
 
 
 def wav_bytes(
@@ -31,7 +31,7 @@ def wav_bytes(
 
 
 @pytest.fixture
-def qwen_only(monkeypatch):
+def standard_only(monkeypatch):
     monkeypatch.setattr("doggies.services.file_transcription.unavailable_reason", lambda: None)
     monkeypatch.setattr("doggies.services.speech_analyzer.is_available", lambda: False)
     monkeypatch.setattr("doggies.commands.shepherd.recordings.run_regenerate_minutes", lambda *a, **kw: 0)
@@ -59,7 +59,7 @@ def ingest(project: Path, src: Path, *, move=False) -> tuple[int, list[dict]]:
         (wav_bytes(channels=0), "読めません"),
     ],
 )
-def test_qwen_refuses_unsupported_before_copy_move_or_session(tmp_path, qwen_only, data, reason, move):
+def test_standard_refuses_unsupported_before_copy_move_or_session(tmp_path, standard_only, data, reason, move):
     """AC-1/2/4: 理由と対応形式を返し、移動指定でも原本もセッションも変更しない。"""
     project = tmp_path / "project"
     project.mkdir()
@@ -80,7 +80,7 @@ def test_qwen_refuses_unsupported_before_copy_move_or_session(tmp_path, qwen_onl
 
 
 @pytest.mark.parametrize(("rate", "channels", "extended"), [(16_000, 1, False), (48_000, 2, False), (48_000, 2, True)])
-def test_qwen_accepts_16bit_pcm_without_changing_source(tmp_path, qwen_only, rate, channels, extended):
+def test_standard_accepts_16bit_pcm_without_changing_source(tmp_path, standard_only, rate, channels, extended):
     """AC-3: 対応PCMを元のレート・チャンネル数・内容のまま取り込む。"""
     src = tmp_path / "source.wav"
     data = wav_bytes(rate=rate, channels=channels, extended=extended)
@@ -95,19 +95,19 @@ def test_qwen_accepts_16bit_pcm_without_changing_source(tmp_path, qwen_only, rat
 
 
 @pytest.mark.parametrize("data", [wav_bytes(width=3), wav_bytes(width=4, floating=True), b"broken WAV"])
-def test_native_recognition_preserves_existing_ingest(tmp_path, qwen_only, monkeypatch, data):
-    """AC-4: 内蔵認識が使えるときは対応形式を推測せず従来どおり渡す。"""
+def test_native_rescue_does_not_bypass_format_check(tmp_path, standard_only, monkeypatch, data):
+    """AC-4: 内蔵認識の有無に関わらず標準モデルの入力形式を要求する。"""
     monkeypatch.setattr("doggies.services.speech_analyzer.is_available", lambda: True)
     src = tmp_path / "source.wav"
     src.write_bytes(data)
 
     code, _ = ingest(tmp_path, src)
 
-    assert code == 0
-    assert next((tmp_path / ".doggies" / "sessions").glob("*/audio.wav")).read_bytes() == data
+    assert code != 0
+    assert not list((tmp_path / ".doggies" / "sessions").glob("*/audio.wav"))
 
 
-def test_text_ingest_needs_no_audio_runtime(tmp_path, qwen_only, monkeypatch):
+def test_text_ingest_needs_no_audio_runtime(tmp_path, standard_only, monkeypatch):
     """AC-3: 文字起こしテキストは音声の利用可否・形式検証を通らない。"""
 
     def unexpected():

@@ -115,7 +115,7 @@ def _download_file(
     ``sha256`` を渡すと、rename の前にダイジェストを検証する（#1478）。不一致なら一時
     ファイルを捨てて送出するので、検証に落ちた中身が ``dest`` に置かれることはない。
     pin した実行ファイル配布物（whisper.cpp のリリース zip）と、``Model.sha256`` を宣言した文字起こしの
-    モデル（取得元の commit を固定した Qwen3-ASR。#3172）で使う。取得元を固定していない whisper.cpp 用の
+    モデル（日英の標準ファイル。#519）で使う。取得元を固定していない whisper.cpp 用の
     ggml モデルでは省略する。
 
     一過性エラー（``_is_retryable_download_error``）は ``max_retries`` 回まで再試行する
@@ -135,7 +135,7 @@ def _download_file(
         # メモリ上の digest を使い回す最適化も検討したが、「サーバが Range を無視して
         # 200 で全量を返す」フォールバック直後に例外が起きると、その reset を呼び出し元へ
         # 伝え損ねて digest が dest の実バイトとズレる恐れがある。SHA256 検証対象は
-        # whisper.cpp zip（数十MB）と、sha256 を宣言したモデル（Qwen3-ASR、約 645 MB。#3172）で、
+        # whisper.cpp zip（数十MB）と、sha256 を宣言したモデル（日英の標準ファイル。#519）で、
         # 再読み込みは再試行のときだけ（数秒）なので（grill 決定 #4）、正しさを優先してディスク起点のまま単純に保つ。
         resume_from, mode, digest = _resume_state(tmp_dest, sha256)
         try:

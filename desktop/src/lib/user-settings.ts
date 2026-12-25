@@ -70,7 +70,7 @@ const TRANSCRIPTION_MODEL_KEY = 'whisper.model'
 /** 会議の言語ごとに、この PC の会議後の文字起こしでいま使われる手段（#3172。Core の `in_use`）。 */
 export type TranscriptionInUse = {
   language: string
-  /** 手段の id（例: `transcribe-cpp:qwen3-asr-0.6b`、`doggies-speech`）。そろっている手段が無ければ null。 */
+  /** 手段の id（例: `onnxruntime:haas-ja-v1.5-int8`、`doggies-speech`）。そろっている手段が無ければ null。 */
   recognizer: string | null
   /** モデルの名前。モデルを持たない手段（OS 内蔵の認識）は null。 */
   modelName: string | null

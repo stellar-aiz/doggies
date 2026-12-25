@@ -181,11 +181,12 @@ func runFile(url: URL, localeID: String) async {
     let analyzer = SpeechAnalyzer(modules: [transcriber])
 
     do {
-        // locale の GeneralASR アセット未DL時に転写直後に死ぬのを防ぐ (#1103)。
-        // streaming 経路と同じく、初回のみ asset を取得しておく（既存 catch で exit(3)）。
-        if let install = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-            fputs("downloading speech assets (first run)...\n", stderr)
-            try await install.downloadAndInstall()
+        // 会議後の救済では、同じ言語の導入済み資産だけを使う。
+        guard await SpeechTranscriber.installedLocales.contains(where: {
+            $0.language == Locale(identifier: localeID).language
+        }) else {
+            fputs("speech locale unavailable\n", stderr)
+            exit(3)
         }
         let audioFile = try AVAudioFile(forReading: url)
 

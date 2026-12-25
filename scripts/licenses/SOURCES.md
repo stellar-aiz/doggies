@@ -16,6 +16,7 @@
 | `BSD-2-Clause.txt` | <https://raw.githubusercontent.com/spdx/license-list-data/main/text/BSD-2-Clause.txt> | 2026-09-17 | `f32fb3b417a194167cfad068223fc975ba96c5960513a10f66a3c28720aec1df` |
 | `BSD-3-Clause.txt` | <https://raw.githubusercontent.com/spdx/license-list-data/main/text/BSD-3-Clause.txt> | 2026-09-17 | `5a93d5831e1297ab10fe643e1a631e83be392896da14ee2951285a79012df69d` |
 | `BSL-1.0.txt` | <https://raw.githubusercontent.com/spdx/license-list-data/main/text/BSL-1.0.txt> | 2026-11-01 | `84c6ef3ea9e3254a54d0acf5d3e0c61ae011b8fef7dd6940591cf060e6380a8f` |
+| `CC-BY-4.0.txt` | <https://raw.githubusercontent.com/spdx/license-list-data/main/text/CC-BY-4.0.txt> | 2026-12-25 | `d557539df68e771cc1eedcc91d13f70fca930e508d11eedcafa4b15db49e3744` |
 | `CC0-1.0.txt` | <https://raw.githubusercontent.com/spdx/license-list-data/main/text/CC0-1.0.txt> | 2026-09-17 | `a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499` |
 | `GCC-exception-3.1.txt` | <https://raw.githubusercontent.com/spdx/license-list-data/main/text/GCC-exception-3.1.txt> | 2026-09-17 | `7103d4f7f7e2f8ce10d282a05e0689637f8d6d9ef7b399d808d1da313e69b960` |
 | `GFDL-1.3-or-later.txt` | <https://raw.githubusercontent.com/spdx/license-list-data/main/text/GFDL-1.3-or-later.txt> | 2026-09-17 | `d024962f1f4966c102b40d9fd9cc834a3f0b3c1397b41444b7cd7925640dc929` |

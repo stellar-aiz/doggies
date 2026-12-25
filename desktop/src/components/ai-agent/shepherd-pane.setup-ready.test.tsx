@@ -88,7 +88,7 @@ describe("ShepherdPane の準備状況と依存パックの plugin（#59）", ()
     setupMock.current = {
       phase: "failed",
       assets: {
-        "gguf:qwen3-asr-0.6b": { status: "completed" },
+        "onnx:haas-ja-v1.5-int8": { status: "completed" },
         "plugin:foo@1.0": { status: "failed", error: "pack_name_mismatch" },
       },
     }
@@ -101,7 +101,7 @@ describe("ShepherdPane の準備状況と依存パックの plugin（#59）", ()
     setupMock.current = {
       phase: "failed",
       assets: {
-        "gguf:qwen3-asr-0.6b": { status: "failed", error: "依存パックにモデルのファイルがありません" },
+        "onnx:haas-ja-v1.5-int8": { status: "failed", error: "依存パックにモデルのファイルがありません" },
         "plugin:foo@1.0": { status: "completed" },
       },
     }

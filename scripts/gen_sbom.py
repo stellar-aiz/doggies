@@ -815,27 +815,22 @@ def _module_value(path: Path, name: str) -> ast.expr | None:
 
 
 def _default_model_keys() -> set[str]:
-    """既定セットアップが取得するモデルキー。
-
-    カタログ（``MODELS``）には選択可能なモデルが複数あるが、**既定で取得されるのは一部だけ**である
-    （#2050 で ``large-v3-turbo`` を既定から撤去した）。SBOM がすべてを ``required`` として出すと
-    **成果物の中身を過大に申告する**ので、既定集合だけを ``required``、残りは ``optional``
-    （カタログに在るが出荷されない）にする。
-
-    既定集合は、取得の処理（``commands/shepherd/setup.resolve_model_keys``）が既定の設定で取るものと同じで、
-    会議後の文字起こしの表（``models/transcription.py`` の ``RECOGNIZERS``）の行のモデル（#3176。Qwen3-ASR だけ）。
-    whisper.cpp 用のモデルは既定では取らない（会議中の文字起こしは #3185 で外した）ので既定集合に入らない。
-
-    この script は doggies を import できない（標準ライブラリだけで動く）ので ast で読む。取得の処理と
-    ずれていないことは ``tests/scripts/test_gen_sbom.py`` が突き合わせる。
-    """
+    """取得対象の宣言を本体の import なしで読む。"""
+    path = REPO_ROOT / "src/doggies/models/transcription.py"
+    ids = _module_value(path, "STANDARD_MODEL_IDS")
+    bundles = _module_value(path, "MODEL_BUNDLES")
+    if not isinstance(ids, ast.Tuple) or not isinstance(bundles, ast.Dict):
+        return set()
+    groups = {ast.literal_eval(k): v for k, v in zip(bundles.keys, bundles.values, strict=True) if k}
     keys: set[str] = set()
-    rows = _module_value(REPO_ROOT / "src/doggies/models/transcription.py", "RECOGNIZERS")
-    for row in rows.elts if isinstance(rows, ast.Tuple) else []:
-        # ``Recognizer(runtime, model, ...)`` の 2 つ目の定数（モデルを持たない行は ``None``）。
-        model = row.args[1] if isinstance(row, ast.Call) and len(row.args) > 1 else None
-        if isinstance(model, ast.Constant) and isinstance(model.value, str):
-            keys.add(model.value)
+    for name in ast.literal_eval(ids):
+        bundle = groups.get(name)
+        if not isinstance(bundle, ast.Call):
+            return set()
+        files = next((kw.value for kw in bundle.keywords if kw.arg == "files"), None)
+        if not isinstance(files, ast.Tuple) or not files.elts:
+            return set()
+        keys.update(ast.literal_eval(files))
     return keys
 
 
@@ -1333,13 +1328,13 @@ def _pinned_components() -> tuple[list[dict[str, Any]], list[str]]:
 
     default_keys = _default_model_keys()
     if not default_keys:
-        unresolved.append("既定モデル集合（src/doggies/models/transcription.py の RECOGNIZERS を読めなかった）")
+        unresolved.append("既定モデル集合（transcription.py の STANDARD_MODEL_IDS または MODEL_BUNDLES が不明）")
     for model in _ggml_models():
         is_default = model["key"] in default_keys
         components.append(
             {
                 "type": "machine-learning-model",
-                # 取得物の名前と同じ ``{形式}:{キー}``（#3172。whisper.cpp 用は ggml、Qwen3-ASR は gguf）。
+                # 取得物の名前と同じ ``{形式}:{キー}``（#3172。whisper.cpp 用は ggml、標準は onnx）。
                 "name": f"{model['format']}:{model['key']}",
                 "version": model.get("file", ""),
                 # 既定セットアップが取得するものだけ required。残りはカタログに在るが
@@ -2071,6 +2066,14 @@ def build_notices(sbom: dict[str, Any], rows: list[dict[str, Any]] | None = None
         "",
         f"doggies desktop {version} は以下の第三者ソフトウェアを含む。各 license の本文は",
         f"このファイルと同じ場所の `{LICENSE_TEXTS_DIRNAME}/` に同梱してある。",
+        "",
+        "## 会議後の文字起こし",
+        "",
+        "- 日本語 [Haas-ja v1.5](https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX) "
+        "（Third Intelligence、Apache-2.0）。ONNX INT8 版の必要ファイルを無改変で利用。",
+        "- 英語 [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) "
+        "（NVIDIA、[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。"
+        "[ONNX INT8 変換版](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx)を無改変で利用。",
         "",
         "この告知は配布物の SBOM（`sbom.cdx.json`）から機械生成している。**手で書き換えない** ——",
         "同梱物が変われば次のビルドで追随し、本文を持たない license が現れれば生成が落ちる。",

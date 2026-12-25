@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from doggies.services.runlog import RunLog
-from doggies.services.transcribe_cpp import read_pcm
+from doggies.services.onnx_speech import read_pcm
 
 SPEC = importlib.util.spec_from_file_location(
     "resampling_study", Path(__file__).parents[2] / "scripts/shepherd_resampling_study.py"
@@ -61,21 +61,10 @@ def test_high_band_noise_aliases_only_in_current_writer(tmp_path):
     assert residual["bandlimited"] < 0.00004
 
 
-def test_repetition_is_an_observed_failure_but_other_errors_are_not_hidden():
-    class RepetitionError(Exception):
-        pass
-
+def test_runtime_failure_is_not_hidden():
     class Model:
-        repetition_error = RepetitionError
+        def run(self, pcm):
+            raise RuntimeError("環境故障")
 
-        def __init__(self, failure):
-            self.failure = failure
-
-        def run(self, _pcm, _lang):
-            raise self.failure
-
-    raw, timings, cpu, failure = study.recognize(Model(RepetitionError("繰り返し")), np.zeros(16000), "ja")
-    assert raw == "" and timings == {} and cpu is None
-    assert failure == "RepetitionError: 繰り返し"
     with pytest.raises(RuntimeError, match="環境故障"):
-        study.recognize(Model(RuntimeError("環境故障")), np.zeros(16000), "ja")
+        study.recognize(Model(), np.zeros(16000), "ja")

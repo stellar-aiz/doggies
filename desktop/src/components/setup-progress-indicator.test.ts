@@ -54,14 +54,14 @@ describe('toAssetRows', () => {
     const rows = toAssetRows({
       'ggml:kotoba-v2': { status: 'completed' },
       'ggml:large-v3-turbo': { status: 'downloading' },
-      'gguf:qwen3-asr-0.6b': { status: 'queued' },
+      'onnx:haas-ja-v1.5-int8': { status: 'queued' },
       chromium: { status: 'failed', error: 'network down' },
     })
 
     expect(rows).toEqual([
       { asset: 'ggml:kotoba-v2', status: 'completed', error: undefined },
       { asset: 'ggml:large-v3-turbo', status: 'downloading', error: undefined },
-      { asset: 'gguf:qwen3-asr-0.6b', status: 'queued', error: undefined },
+      { asset: 'onnx:haas-ja-v1.5-int8', status: 'queued', error: undefined },
       { asset: 'chromium', status: 'failed', error: 'network down' },
     ])
   })
@@ -189,7 +189,7 @@ describe('依存パックから入れた plugin の完了表示（#59）', () =>
     renderWith({
       phase: 'completed',
       assets: {
-        'gguf:qwen3-asr-0.6b': { status: 'completed' },
+        'onnx:haas-ja-v1.5-int8': { status: 'completed' },
         'plugin:duediligence@0.3.0': { status: 'completed' },
       },
     })
@@ -217,7 +217,7 @@ describe('依存パックから入れた plugin の完了表示（#59）', () =>
   })
 
   it('plugin を入れていない完了（通常のセットアップ）では何も出さない', () => {
-    const { container } = renderWith({ phase: 'completed', assets: { 'gguf:qwen3-asr-0.6b': { status: 'completed' } } })
+    const { container } = renderWith({ phase: 'completed', assets: { 'onnx:haas-ja-v1.5-int8': { status: 'completed' } } })
     expect(container.innerHTML).toBe('')
   })
 })

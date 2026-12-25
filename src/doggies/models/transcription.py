@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import hashlib
+from functools import lru_cache
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -23,7 +25,7 @@ from typing import Any, Literal
 from doggies import paths
 
 
-ModelFormat = Literal["ggml", "gguf"]
+ModelFormat = Literal["ggml", "onnx"]
 
 
 @dataclass(frozen=True)
@@ -136,23 +138,184 @@ MODELS: dict[str, Model] = {
         size=3095033483,
         format="ggml",
     ),
-    # 会議後の文字起こしの既定（#3172）。日本語も英語もこれ 1 つで扱う。transcribe.cpp で読む。
-    # 変換したのは transcribe.cpp の開発元（元は Qwen/Qwen3-ASR-0.6B。repo の NOTICE に記載）。
-    "qwen3-asr-0.6b": Model(
-        name="Qwen3-ASR 0.6B Q5_K_M",
-        # 取得元の commit に固定する。既定のモデルは更新後に自動で取得され、処理の中で読み込むため（#3172）。
-        url=(
-            "https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf/resolve/"
-            "7e7c69a577fa2725dfedbe34b5e999336e30a19b/Qwen3-ASR-0.6B-Q5_K_M.gguf"
-        ),
-        file="Qwen3-ASR-0.6B-Q5_K_M.gguf",
+    "haas-ja-v1.5-int8-config.json": Model(
+        name="Haas-ja v1.5 INT8 / config.json",
+        url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/config.json",
+        file="haas-ja-v1.5-int8/config.json",
         license="Apache-2.0",
-        desc="日本語・英語ほか多言語、速さ優先、量子化版（約 645 MB）",
-        size=645356192,
-        format="gguf",
-        sha256="062a7bcb18675c2fe5ffd0e8b354eac6a1ceada9b2af9ef7168746ae16b54358",
+        desc="Haas-ja v1.5 INT8 の必須ファイル",
+        size=829,
+        format="onnx",
+        sha256="e3ccbbed7eb0e69088bfe80bf33a5daa1784875af8fda99095614c22bcd5c7b9",
+    ),
+    "haas-ja-v1.5-int8-decoder_joint.onnx": Model(
+        name="Haas-ja v1.5 INT8 / decoder_joint.onnx",
+        url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/decoder_joint.onnx",
+        file="haas-ja-v1.5-int8/decoder_joint.onnx",
+        license="Apache-2.0",
+        desc="Haas-ja v1.5 INT8 の必須ファイル",
+        size=7893705,
+        format="onnx",
+        sha256="4b3e45d2570df3050f403e4394738910d6ee91c252701e2c87ff82712adfa871",
+    ),
+    "haas-ja-v1.5-int8-decoder_step.onnx": Model(
+        name="Haas-ja v1.5 INT8 / decoder_step.onnx",
+        url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/decoder_step.onnx",
+        file="haas-ja-v1.5-int8/decoder_step.onnx",
+        license="Apache-2.0",
+        desc="Haas-ja v1.5 INT8 の必須ファイル",
+        size=25046229,
+        format="onnx",
+        sha256="37b3ee9e7b6b122ec78921d335aac36974c71e1d189db7bc16bc3fc5013581ea",
+    ),
+    "haas-ja-v1.5-int8": Model(
+        name="Haas-ja v1.5 INT8",
+        url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/encoder.onnx",
+        file="haas-ja-v1.5-int8/encoder.onnx",
+        license="Apache-2.0",
+        desc="Haas-ja v1.5 INT8 の必須ファイル",
+        size=1046376,
+        format="onnx",
+        sha256="b273cdd8d185dfcac1814fde5bf7065af3f0f98fd699ddc6eb796c31fbbd80a1",
+    ),
+    "haas-ja-v1.5-int8-encoder_weights.bin": Model(
+        name="Haas-ja v1.5 INT8 / encoder_weights.bin",
+        url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/encoder_weights.bin",
+        file="haas-ja-v1.5-int8/encoder_weights.bin",
+        license="Apache-2.0",
+        desc="Haas-ja v1.5 INT8 の必須ファイル",
+        size=655100928,
+        format="onnx",
+        sha256="5bdc29727071800d5164282b04024703d8bda5e4eeae5b8d5db9a57f3fc9072d",
+    ),
+    "haas-ja-v1.5-int8-mel_filterbank.f32": Model(
+        name="Haas-ja v1.5 INT8 / mel_filterbank.f32",
+        url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/mel_filterbank.f32",
+        file="haas-ja-v1.5-int8/mel_filterbank.f32",
+        license="Apache-2.0",
+        desc="Haas-ja v1.5 INT8 の必須ファイル",
+        size=131584,
+        format="onnx",
+        sha256="eb5cf9eb93b8038062ebc849b14ec85098abe1c915bc22262be8ad336bcf563a",
+    ),
+    "haas-ja-v1.5-int8-mel_window.f32": Model(
+        name="Haas-ja v1.5 INT8 / mel_window.f32",
+        url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/mel_window.f32",
+        file="haas-ja-v1.5-int8/mel_window.f32",
+        license="Apache-2.0",
+        desc="Haas-ja v1.5 INT8 の必須ファイル",
+        size=1600,
+        format="onnx",
+        sha256="6a66c2c694505b41b8987c4885a618e1a32612b43a4935a208a3c9c956b22d02",
+    ),
+    "haas-ja-v1.5-int8-tokenizer.json": Model(
+        name="Haas-ja v1.5 INT8 / tokenizer.json",
+        url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/tokenizer.json",
+        file="haas-ja-v1.5-int8/tokenizer.json",
+        license="Apache-2.0",
+        desc="Haas-ja v1.5 INT8 の必須ファイル",
+        size=405686,
+        format="onnx",
+        sha256="84b89b105a1fad5df41331da14326f3edb80ecb9970a9bda5f1892b5c278a832",
+    ),
+    "haas-ja-v1.5-int8-vocab.json": Model(
+        name="Haas-ja v1.5 INT8 / vocab.json",
+        url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/vocab.json",
+        file="haas-ja-v1.5-int8/vocab.json",
+        license="Apache-2.0",
+        desc="Haas-ja v1.5 INT8 の必須ファイル",
+        size=23661,
+        format="onnx",
+        sha256="156c91933e9297a962ace483cf6a82af744e973c68ed6087b9b283ea0ed5c0d0",
+    ),
+    "parakeet-tdt-0.6b-v2-int8-config.json": Model(
+        name="Parakeet TDT 0.6B v2 INT8 / config.json",
+        url="https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45/config.json",
+        file="parakeet-tdt-0.6b-v2-int8/config.json",
+        license="CC-BY-4.0",
+        desc="Parakeet TDT 0.6B v2 INT8 の必須ファイル",
+        size=221,
+        format="onnx",
+        sha256="eaab520009b972fb278a2ecdadb80661031aac7d14cda8b23b6a89eefe1ddd1c",
+    ),
+    "parakeet-tdt-0.6b-v2-int8-decoder_joint-model.int8.onnx": Model(
+        name="Parakeet TDT 0.6B v2 INT8 / decoder_joint-model.int8.onnx",
+        url="https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45/decoder_joint-model.int8.onnx",
+        file="parakeet-tdt-0.6b-v2-int8/decoder_joint-model.int8.onnx",
+        license="CC-BY-4.0",
+        desc="Parakeet TDT 0.6B v2 INT8 の必須ファイル",
+        size=9716793,
+        format="onnx",
+        sha256="097d6c656ab40d266b8030c369a4d836934cb7f3aaea7b8827a37784a1b6ee19",
+    ),
+    "parakeet-tdt-0.6b-v2-int8": Model(
+        name="Parakeet TDT 0.6B v2 INT8",
+        url="https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45/encoder-model.int8.onnx",
+        file="parakeet-tdt-0.6b-v2-int8/encoder-model.int8.onnx",
+        license="CC-BY-4.0",
+        desc="Parakeet TDT 0.6B v2 INT8 の必須ファイル",
+        size=636386400,
+        format="onnx",
+        sha256="4aa078000b297e76b2620d1d07becfb1fd612971845fd3e27fcca35e9114d89d",
+    ),
+    "parakeet-tdt-0.6b-v2-int8-vocab.txt": Model(
+        name="Parakeet TDT 0.6B v2 INT8 / vocab.txt",
+        url="https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45/vocab.txt",
+        file="parakeet-tdt-0.6b-v2-int8/vocab.txt",
+        license="CC-BY-4.0",
+        desc="Parakeet TDT 0.6B v2 INT8 の必須ファイル",
+        size=9384,
+        format="onnx",
+        sha256="ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d",
     ),
 }
+
+ModelLoader = Literal["haas", "parakeet"]
+
+
+@dataclass(frozen=True)
+class ModelBundle:
+    """認識時に使う読み込み方式と必須ファイル。登録だけでは配布・取得しない。"""
+
+    loader: ModelLoader
+    files: tuple[str, ...]
+
+
+MODEL_BUNDLES = {
+    "haas-ja-v1.5-int8": ModelBundle(
+        loader="haas",
+        files=(
+            "haas-ja-v1.5-int8-config.json",
+            "haas-ja-v1.5-int8-decoder_joint.onnx",
+            "haas-ja-v1.5-int8-decoder_step.onnx",
+            "haas-ja-v1.5-int8",
+            "haas-ja-v1.5-int8-encoder_weights.bin",
+            "haas-ja-v1.5-int8-mel_filterbank.f32",
+            "haas-ja-v1.5-int8-mel_window.f32",
+            "haas-ja-v1.5-int8-tokenizer.json",
+            "haas-ja-v1.5-int8-vocab.json",
+        ),
+    ),
+    "parakeet-tdt-0.6b-v2-int8": ModelBundle(
+        loader="parakeet",
+        files=(
+            "parakeet-tdt-0.6b-v2-int8-config.json",
+            "parakeet-tdt-0.6b-v2-int8-decoder_joint-model.int8.onnx",
+            "parakeet-tdt-0.6b-v2-int8",
+            "parakeet-tdt-0.6b-v2-int8-vocab.txt",
+        ),
+    ),
+}
+
+
+def resolve_model_bundle(key: str) -> ModelBundle:
+    """モデル ID（主ファイルのキー）に対応する実行定義を返す。未知の ID は推測しない。"""
+    return MODEL_BUNDLES[key]
+
+
+# 標準配布の対象だけを明示する。部品表もこの宣言と MODEL_BUNDLES を静的に読む。
+STANDARD_MODEL_IDS = ("haas-ja-v1.5-int8", "parakeet-tdt-0.6b-v2-int8")
+STANDARD_FILES = {key: resolve_model_bundle(key).files for key in STANDARD_MODEL_IDS}
 
 
 def model_dir() -> Path:
@@ -182,20 +345,27 @@ class ModelState(StrEnum):
     INCOMPLETE = "incomplete"
 
 
+@lru_cache(maxsize=64)
+def _digest(path: Path, stat_key: tuple[int, ...]) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def model_state(model: Model, path: Path) -> ModelState:
-    """「取得済み」を存在ではなく **存在＋サイズ一致** で判定する単一の述語（#1755）。
-
-    中断した DL が残した不完全ファイルを ``exists()`` だけで「取得済み」と誤判定すると、
-    ``shepherd setup``（``deps ensure --stt-models`` も同じアセットを使う）が取り直さず、実行時
-    preflight も素通りして whisper-stream が ``not all tensors loaded`` で abort する（自力で抜け出せない）。
-    2 経路（実行時 preflight / shepherd setup）がこの述語を共有し、それぞれで判定を書かない。
-
-    サイズ照合は ``stat()`` 1 回なので毎起動でも無コスト（sha256 は 1.6GB で数秒かかる上、
-    HuggingFace が公開していない。:attr:`Model.size` 参照）。
-    """
-    if not path.exists():
+    """標準モデルはサイズと内容を照合。更新されていないファイルの再読込を避ける。"""
+    try:
+        info = path.stat()
+        if not path.is_file() or info.st_size != model.size:
+            return ModelState.INCOMPLETE
+        if (
+            model.format == "onnx"
+            and model.sha256
+            and _digest(path, (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)) != model.sha256
+        ):
+            return ModelState.INCOMPLETE
+    except FileNotFoundError:
         return ModelState.MISSING
-    if path.stat().st_size != model.size:
+    except OSError:
         return ModelState.INCOMPLETE
     return ModelState.READY
 
@@ -329,23 +499,19 @@ class Recognizer:
     chunking: Chunking
     """区間の切り方。録音 1 本に使うのは、そろっている先頭の行の切り方（:attr:`Plan.chunking`）。"""
 
+    required: bool = False
+    """先頭候補が準備できないとき、後続の救済手段だけで準備済みと判定しない。"""
+
     @property
     def id(self) -> str:
         return self.runtime if self.model is None else f"{self.runtime}:{self.model}"
 
 
 _POST = frozenset({Purpose.POST_MEETING})
-_JA_EN = frozenset({"ja", "en"})
-
-#: 並びが順位。OS 内蔵の認識（doggies-speech）を先に試し、空・失敗なら Qwen3-ASR（#1557、#3172）。
-#: whisper-cli × Whisper 系のモデルの行は #3176 で外した（Windows の whisper.cpp の取得も外した。
-#: ``MODELS`` の ggml の宣言は、依存の整理で外すまで残る。#3185）。
-#: ``scripts/gen_sbom.py`` が行の先頭 2 つの位置引数（実行基盤・モデル）を定数として ast で読むので、
-#: 位置引数のまま書く。
 RECOGNIZERS: tuple[Recognizer, ...] = (
-    Recognizer("doggies-speech", None, None, _POST, FIXED_20),
-    # 切る位置をいちばん静かな所に寄せるのは Qwen3-ASR の行だけ（CTO 決定 2026-11-14。#3175）。
-    Recognizer("transcribe-cpp", "qwen3-asr-0.6b", _JA_EN, _POST, SNAP_25),
+    Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), _POST, SNAP_25, required=True),
+    Recognizer("onnxruntime", "parakeet-tdt-0.6b-v2-int8", frozenset({"en"}), _POST, SNAP_25, required=True),
+    Recognizer("doggies-speech", None, frozenset({"ja", "en"}), _POST, FIXED_20),
 )
 
 
@@ -366,7 +532,7 @@ class FileRun:
     priority: str = "default"
     returncode: int | None = None
     stderr: bytes = b""
-    #: 計算時間の内訳（``<name>_ms``）を結果として返す実行基盤の値（transcribe.cpp。#3170）。whisper-cli は
+    #: 計算時間の内訳（``<name>_ms``）を結果として返す実行基盤の値（ONNX Runtime）。whisper-cli は
     #: stderr から読むので ``None``。
     timings_ms: dict[str, float] | None = None
     #: doggies の処理の中で動かした実行基盤が、その転写に使った CPU 時間（プロセス全体の差。#3170）。
@@ -375,7 +541,7 @@ class FileRun:
     #: その転写をした行のモデルのキー（:attr:`Recognizer.model`。OS 内蔵の認識は ``None``）。区間の記録が、録音 1 本を
     #: 代表する行ではなく、実際に処理した手段のモデルを残すために使う（#3217）。
     model: str | None = None
-    #: 区間の一部だけを認識できた本文（#3507）。Qwen の反復の救済で片側だけ成功したときに限り、``text`` は ``None`` の
+    #: 区間の一部だけを認識できた本文（#3507）。分割再試行で片側だけ成功したときに限り、``text`` は ``None`` の
     #: まま、ここに成功した側の本文を入れる。``text`` は「区間全体を認識できた本文」だけを表すので、``text`` を読む
     #: 所（次の手段へ進むか・遅延文字起こしの候補・区間の保存）は、これを失敗として扱う。読むのは会議後の議事録の
     #: 材料を作る所だけ。
@@ -416,6 +582,8 @@ class Plan:
     def chosen(self) -> Recognizer | None:
         """そろっている先頭の手段。1 つもそろっていなければ ``None``。"""
         missing = {rec for rec, _ in self.unready}
+        if self.candidates and self.candidates[0].required and self.candidates[0] in missing:
+            return None
         return next((rec for rec in self.candidates if rec not in missing), None)
 
     @property

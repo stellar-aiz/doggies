@@ -9,7 +9,7 @@ import {
   setDelayedTranscription,
 } from './user-settings'
 
-// `doggies settings get --json whisper.model` の本物の出力（Qwen3-ASR がそろった PC、#3172）。
+// `doggies settings get --json whisper.model` の本物の出力（標準モデル がそろった PC、#3172）。
 // tests/commands/test_project_settings.py が、Core が今もこれと同じ payload を出すことを確かめる。
 import inUseFixture from './user-settings.in-use.fixture.json'
 
@@ -112,8 +112,8 @@ describe('user whisper.model adapter（#3172）', () => {
     const promise = getTranscriptionInUse('/repo')
     options().onEvent(inUseFixture as DoggiesEnvelope)
     await expect(promise).resolves.toEqual([
-      { language: 'ja', recognizer: 'transcribe-cpp:qwen3-asr-0.6b', modelName: 'Qwen3-ASR 0.6B Q5_K_M' },
-      { language: 'en', recognizer: 'transcribe-cpp:qwen3-asr-0.6b', modelName: 'Qwen3-ASR 0.6B Q5_K_M' },
+      { language: 'ja', recognizer: 'onnxruntime:haas-ja-v1.5-int8', modelName: 'Haas-ja v1.5 INT8' },
+      { language: 'en', recognizer: 'onnxruntime:parakeet-tdt-0.6b-v2-int8', modelName: 'Parakeet TDT 0.6B v2 INT8' },
     ])
   })
 

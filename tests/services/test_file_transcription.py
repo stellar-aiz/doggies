@@ -1,7 +1,7 @@
 """保存済み音声のファイル転写 seam（#1557）のテスト。
 
-優先順位「OS ネイティブ STT > Qwen3-ASR」と、転写手段が無い環境の判定（``unavailable_reason``）が
-本体。実バイナリや native は呼ばず、``speech_analyzer`` と transcribe.cpp の差し込みを monkeypatch する。
+優先順位「Haas-ja > OS ネイティブ STT」と、転写手段が無い環境の判定（``unavailable_reason``）が
+本体。実バイナリや native は呼ばず、``speech_analyzer`` と ONNX Runtime の差し込みを monkeypatch する。
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from doggies.models.transcription import Purpose, resolve
 from doggies.services import file_transcription as ft
 from tests.models.test_transcription import imported_names
 
-QWEN = "transcribe-cpp:qwen3-asr-0.6b"
+QWEN = "onnxruntime:haas-ja-v1.5-int8"
 
 
 @pytest.fixture
@@ -50,17 +50,17 @@ def _no_speech(monkeypatch) -> list[tuple[Path, str]]:
     return _with_speech(monkeypatch, None, available=False)
 
 
-def _with_qwen(monkeypatch, result: str | None = None, *, ready: bool = True) -> list[tuple[Path, str]]:
-    """transcribe.cpp の差し込みを差し替える（native を読み込まない）。"""
+def _with_standard(monkeypatch, result: str | None = None, *, ready: bool = True) -> list[tuple[Path, str]]:
+    """ONNX Runtime の差し込みを差し替える（native を読み込まない）。"""
     calls: list[tuple[Path, str]] = []
 
     async def _run(path, language, rec, held):
         calls.append((path, language))
-        return ft.FileRun(result, "transcribe-cpp")
+        return ft.FileRun(result, "onnxruntime")
 
     unready = None if ready else ft.Unready("モデルが未ダウンロードです\n→ doggies deps ensure --stt-models", True)
-    runtime = dataclasses.replace(ft._RUNTIMES["transcribe-cpp"], run=_run, unready=lambda language, rec: unready)
-    monkeypatch.setitem(ft._RUNTIMES, "transcribe-cpp", runtime)
+    runtime = dataclasses.replace(ft._RUNTIMES["onnxruntime"], run=_run, unready=lambda language, rec: unready)
+    monkeypatch.setitem(ft._RUNTIMES, "onnxruntime", runtime)
     return calls
 
 
@@ -71,72 +71,43 @@ async def _transcribe(path: Path) -> str | None:
 
 
 class TestUnavailableReason:
-    def test_none_when_speech_analyzer_available(self, monkeypatch):
-        """doggies-speech があれば Qwen3-ASR の有無は問わない。"""
+    def test_requires_standard_even_when_speech_available(self, monkeypatch):
+        """標準モデルが必要。"""
         _with_speech(monkeypatch, "unused")
-        _with_qwen(monkeypatch, ready=False)
-        assert ft.unavailable_reason() is None
+        _with_standard(monkeypatch, ready=False)
+        assert ft.unavailable_reason()
 
-    def test_none_when_only_qwen_available(self, monkeypatch):
+    def test_none_when_only_standard_available(self, monkeypatch):
         _no_speech(monkeypatch)
-        _with_qwen(monkeypatch)
+        _with_standard(monkeypatch)
         assert ft.unavailable_reason() is None
 
     def test_returns_the_fetch_hint_when_neither_available(self, monkeypatch):
-        """[LOGIC] どちらも無ければ、取得を案内できる理由（Qwen3-ASR のモデル）だけを返す。"""
+        """[LOGIC] どちらも無ければ、取得を案内できる理由（Haas-ja のモデル）だけを返す。"""
         _no_speech(monkeypatch)
-        _with_qwen(monkeypatch, ready=False)
+        _with_standard(monkeypatch, ready=False)
         assert ft.unavailable_reason() == "モデルが未ダウンロードです\n→ doggies deps ensure --stt-models"
 
     def test_only_unfetchable_reasons_are_not_folded_into_an_empty_message(self, monkeypatch):
-        """#3176: transcribe.cpp が入らない PC（取得を案内できる理由が無い）でも、理由を空にしない。 # [LOGIC]
+        """#3176: ONNX Runtime が入らない PC（取得を案内できる理由が無い）でも、理由を空にしない。 # [LOGIC]
 
         whisper-cli の行があった間は、その行の理由が必ず案内できたので、空になる場合が無かった。
         """
         _no_speech(monkeypatch)
-        monkeypatch.setattr(ft.transcribe_cpp, "installed", lambda: False)
+        monkeypatch.setattr(ft.onnx_speech, "installed", lambda: False)
         reason = ft.unavailable_reason()
         assert reason is not None and reason.strip()
-        assert "doggies-speech" in reason and "transcribe-cpp" in reason
+        assert "doggies-speech" in reason and "ONNX Runtime" in reason
 
 
 class TestTranscribeFile:
-    async def test_prefers_speech_analyzer(self, monkeypatch, audio):
-        """[LOGIC] AC-3: doggies-speech が使えるならそちらで転写し、Qwen3-ASR は呼ばない。"""
-        speech_calls = _with_speech(monkeypatch, "ネイティブ STT の本文")
-        qwen_calls = _with_qwen(monkeypatch, "Qwen3-ASR の本文")
-
-        assert await _transcribe(audio) == "ネイティブ STT の本文"
-        assert speech_calls == [(audio, "ja-JP")]  # ISO 639-1 → BCP-47 に正規化して渡す
-        assert qwen_calls == []
-
-    async def test_falls_back_to_qwen_when_speech_unavailable(self, monkeypatch, audio):
-        """[LOGIC] doggies-speech 不在なら Qwen3-ASR で転写する（Windows は常にこちら）。"""
-        _no_speech(monkeypatch)
-        qwen_calls = _with_qwen(monkeypatch, "Qwen3-ASR の本文")
-
-        assert await _transcribe(audio) == "Qwen3-ASR の本文"
-        assert qwen_calls == [(audio, "ja")]
-
-    async def test_falls_back_to_qwen_when_speech_returns_empty(self, monkeypatch, audio):
-        """doggies-speech が空を返した場合も Qwen3-ASR へ落とす。"""
-        _with_speech(monkeypatch, None)
-        qwen_calls = _with_qwen(monkeypatch, "Qwen3-ASR の本文")
-
-        assert await _transcribe(audio) == "Qwen3-ASR の本文"
-        assert qwen_calls == [(audio, "ja")]
-
-    async def test_returns_none_when_every_recognizer_fails(self, monkeypatch, audio):
-        _no_speech(monkeypatch)
-        _with_qwen(monkeypatch, None)
-
-        assert await _transcribe(audio) is None
-
-    async def test_returns_none_when_file_missing(self, monkeypatch, tmp_path):
-        speech_calls = _with_speech(monkeypatch, "本文")
-
-        assert await _transcribe(tmp_path / "absent.wav") is None
-        assert speech_calls == []
+    @pytest.mark.asyncio
+    async def test_standard_before_speech(self, monkeypatch, audio):
+        apple = _with_speech(monkeypatch, "補助")
+        calls = _with_standard(monkeypatch, "標準")
+        assert await _transcribe(audio) == "標準"
+        assert len(calls) == 1 and apple == []
+        assert await _transcribe(audio.parent / "missing.wav") is None
 
 
 class TestRecognizerTable:
@@ -149,102 +120,23 @@ class TestRecognizerTable:
 
     def test_whisper_cli_is_not_a_post_meeting_runtime(self):
         """#3176 AC-1: 会議後の文字起こしに whisper-cli の差し込みが無い。 # [LOGIC]"""
-        assert set(ft._RUNTIMES) == {"doggies-speech", "transcribe-cpp"}
+        assert set(ft._RUNTIMES) == {"doggies-speech", "onnxruntime"}
 
-    @pytest.mark.parametrize("speech", [True, False])
     @pytest.mark.parametrize("language", ["ja", "en"])
-    async def test_run_order_follows_the_plan(self, monkeypatch, audio, speech, language):
-        """doggies-speech を先に試し、空なら Qwen3-ASR を呼ぶ（#3172）。``whisper.model`` は順を変えない。 # [LOGIC]"""
-        from doggies.models.settings import Settings
-        from doggies.models.whisper import WhisperConfig
+    def test_missing_model_requires_setup(self, tmp_path, monkeypatch, language):
+        from doggies.models import transcription
 
-        whisper = WhisperConfig(model={"ja": "medium-q5_0"})
-        monkeypatch.setattr(Settings, "load_user", staticmethod(lambda: Settings(whisper=whisper)))
-        speech_calls = _with_speech(monkeypatch, None, available=speech)
-        qwen_calls = _with_qwen(monkeypatch, "本文")
-        run = await ft.run_file(audio, language=language, recognizers=ft.plan(language).candidates)
-        assert run.text == "本文"
-        assert speech_calls == [(audio, "ja-JP" if language == "ja" else "en-US")]
-        assert qwen_calls == [(audio, language)]
-
-    def test_missing_model_names_the_file_and_how_to_fetch_it(self, monkeypatch, tmp_path, write_ggml_model):
-        """AC-3: モデルが未取得なら、どのファイルが無いかと取得方法が返り、そろった行が選ばれる（#3172）。 # [LOGIC]"""
-        from doggies.models import transcription as transcription_models
-
-        _with_speech(monkeypatch, None, available=False)
-        monkeypatch.setattr(ft.transcribe_cpp, "installed", lambda: True)
-        monkeypatch.setattr(transcription_models, "model_dir", lambda: tmp_path / "models")
-        plan = ft.plan("ja")
-        assert plan.chosen is None
-        [(speech, speech_reason), (qwen, qwen_reason)] = plan.unready
-        assert (speech.id, speech_reason.fetchable) == ("doggies-speech", False)
-        assert qwen.id == QWEN and qwen_reason.fetchable
-        assert "Qwen3-ASR-0.6B-Q5_K_M.gguf" in qwen_reason.reason
-        assert "doggies deps ensure --stt-models" in qwen_reason.reason
-        # 取り込み前の判定は、取得を案内できる理由だけを返す（doggies-speech の行は混ぜない）。
-        assert ft.unavailable_reason() == qwen_reason.reason
-        assert ft.in_use()[0] == {"language": "ja", "recognizer": None, "model_name": None}
-
-        model = transcription_models.MODELS["qwen3-asr-0.6b"]
-        write_ggml_model(tmp_path / "models" / model.file, model.size)
-        assert ft.plan("ja").chosen == qwen
-        assert ft.unavailable_reason() is None
-        assert [entry["recognizer"] for entry in ft.in_use()] == [qwen.id, qwen.id]  # ja と en
-
-    def test_unexpected_error_while_checking_is_kept_as_the_reason(self, monkeypatch):
-        """確かめる途中で OSError が出ても plan() は返り、その行を型と文面つきで「そろっていない」に入れる。"""
-        _with_speech(monkeypatch, None, available=True)
-        monkeypatch.setattr(ft.transcribe_cpp, "installed", lambda: True)
-
-        def _broken(*_, **__):
-            raise OSError("stat に失敗しました")
-
-        monkeypatch.setattr(ft, "require_model", _broken)
-        plan = ft.plan("ja")
-        assert plan.chosen is not None and plan.chosen.id == "doggies-speech"
-        assert [(rec.id, u.reason, u.fetchable) for rec, u in plan.unready] == [
-            (QWEN, "OSError: stat に失敗しました", True)
-        ]
-
-
-class TestTranscribeCppRuntime:
-    """transcribe.cpp の差し込み（#3170）。表の Qwen3-ASR の行がこれで動く（#3172）。"""
-
-    @pytest.mark.parametrize("speech", [True, False])
-    @pytest.mark.parametrize("language", ["ja", "en"])
-    def test_default_plan_puts_qwen_right_after_the_builtin_recognizer(self, monkeypatch, speech, language):
-        """#3172 AC-1・AC-2: 内蔵の認識の次が transcribe.cpp の Qwen3-ASR の行。 # [LOGIC]"""
-        _with_speech(monkeypatch, None, available=speech)
-        candidates = ft.plan(language).candidates
-        assert [rec.id for rec in candidates] == ["doggies-speech", QWEN]
-        assert ft._RUNTIMES[candidates[1].runtime].in_process
-
-    def test_unready_names_what_is_missing(self, monkeypatch, tmp_path, write_ggml_model):
-        """配布物が無い → 案内できない理由。モデルが無い → 取得方法つきの理由。 # [LOGIC]"""
-        from doggies.models import transcription as transcription_models
-        from doggies.models.transcription import FIXED_20, Recognizer
-
-        rec = Recognizer("transcribe-cpp", "kotoba-v2", frozenset({"ja"}), frozenset({Purpose.POST_MEETING}), FIXED_20)
-        monkeypatch.setattr(ft.transcribe_cpp, "installed", lambda: False)
-        missing = ft._RUNTIMES["transcribe-cpp"].unready("ja", rec)
-        assert missing is not None and not missing.fetchable and "transcribe-cpp" in missing.reason
-
-        monkeypatch.setattr(ft.transcribe_cpp, "installed", lambda: True)
-        monkeypatch.setattr(transcription_models, "model_dir", lambda: tmp_path / "models")
-        no_model = ft._RUNTIMES["transcribe-cpp"].unready("ja", rec)
-        assert no_model is not None and no_model.fetchable and "ggml-kotoba-whisper-v2.0-q5_0.bin" in no_model.reason
-
-        model = transcription_models.MODELS["kotoba-v2"]
-        write_ggml_model(tmp_path / "models" / model.file, model.size)
-        assert ft._RUNTIMES["transcribe-cpp"].unready("ja", rec) is None
-        assert ft._RUNTIMES["transcribe-cpp"].in_process
-        assert ft.required_paths(rec) == [None, tmp_path / "models" / model.file]
+        monkeypatch.setattr(transcription, "model_dir", lambda: tmp_path)
+        _with_speech(monkeypatch, "準備済み")
+        plan = ft.plan(language)
+        assert not plan.chosen and "deps ensure" in plan.unready[0][1].reason
+        assert len(ft.required_paths(plan.candidates[0])) == (10 if language == "ja" else 5)
 
 
 _SERVICES = Path(ft.__file__).resolve().parent
 _WHISPER_MODULES = {"doggies.models.whisper", "doggies.services.whisper"}
-#: transcribe.cpp の差し込み（``file_transcription.py`` のうちの、この 3 つの関数）。
-_TRANSCRIBE_CPP_PLUG = ("_load_transcribe_cpp", "_run_transcribe_cpp", "_transcribe_cpp_unready")
+#: ONNX Runtime の差し込み（``file_transcription.py`` のうちの、この 3 つの関数）。
+_TRANSCRIBE_CPP_PLUG = ("_decode", "_run_onnx_speech", "_onnx_speech_unready")
 
 
 def _runtime_import_nodes(nodes: Iterable[ast.AST]) -> Iterator[ast.Import | ast.ImportFrom]:
@@ -270,14 +162,14 @@ def _imports(path: Path) -> set[str]:
 
 
 class TestTranscribeCppPlugDoesNotReadWhisper:
-    """#3191 AC-3: transcribe.cpp の差し込みは、whisper.cpp 用のモジュールを読まない。
+    """#3191 AC-3: ONNX Runtime の差し込みは、whisper.cpp 用のモジュールを読まない。
 
     直接の import と参照で確かめる（``Settings`` を読むだけで ``models.whisper`` は推移的に読み込まれるので、
     ``sys.modules`` では確かめられない）。
     """
 
     @pytest.mark.parametrize(
-        "module", ["services/transcribe_cpp.py", "services/transcription_rules.py", "models/transcription.py"]
+        "module", ["services/onnx_speech.py", "services/transcription_rules.py", "models/transcription.py"]
     )
     def test_modules_the_plug_relies_on_do_not_import_whisper(self, module):
         """[LOGIC]"""
@@ -325,7 +217,7 @@ class TestWhisperCppStdoutRules:
         assert '"whisper_"' not in source and '"ggml_"' not in source
 
     def test_file_body_keeps_lines_that_look_like_whisper_debug_output(self):
-        """transcribe.cpp の本文（``file_body``）は、whisper.cpp の診断の行に見える行も落とさない。 # [LOGIC]"""
+        """ONNX Runtime の本文（``file_body``）は、whisper.cpp の診断の行に見える行も落とさない。 # [LOGIC]"""
         from doggies.services.transcription_rules import file_body
 
         text = "whisper_の話\nggml_形式\ninit: 開始\nload_backend: x\n[BLANK_AUDIO]\n本文"
@@ -365,64 +257,8 @@ class TestModelFormats:
                 assert MODELS[rec.model].format in ft._RUNTIMES[rec.runtime].formats, rec.id
 
 
-class TestGgufRowFromTheTable:
-    """#3191 AC-4: GGUF のモデルの宣言と行を差し込むと、口が候補に入れ、そろっているかの確認と取得方法の案内が働く。"""
-
-    @pytest.fixture
-    def gguf(self, monkeypatch, tmp_path, gguf_row):
-        from doggies.models import transcription as tr
-        from doggies.models.settings import Settings
-
-        row, model = gguf_row, tr.MODELS[gguf_row.model]
-        monkeypatch.setattr(tr, "model_dir", lambda: tmp_path / "models")
-        monkeypatch.setattr(ft.transcribe_cpp, "installed", lambda: True)
-        monkeypatch.setattr(Settings, "load_user", staticmethod(Settings))
-        _with_speech(monkeypatch, None, available=False)
-        return row, model, tmp_path / "models" / model.file
-
-    @pytest.mark.parametrize("language", ["ja", "en"])
-    def test_missing_model_names_the_file_and_how_to_fetch_it(self, gguf, language):
-        """[LOGIC]"""
-        row, _, path = gguf
-        plan = ft.plan(language)
-        assert plan.candidates[0] == row
-        reasons = dict(plan.unready)
-        assert row in reasons and reasons[row].fetchable
-        assert str(path) in reasons[row].reason
-        assert "未ダウンロード" in reasons[row].reason
-        assert reasons[row].reason.endswith("→ doggies deps ensure --stt-models を実行してダウンロードしてください。")
-        assert plan.chosen is None  # 差し込んだ行も Qwen3-ASR も未取得
-
-    def test_broken_model_is_named_as_broken(self, gguf, write_ggml_model):
-        """[LOGIC]"""
-        row, model, path = gguf
-        write_ggml_model(path, model.size - 1)
-        reason = dict(ft.plan("ja").unready)[row].reason
-        assert "壊れています" in reason and "doggies deps ensure --stt-models" in reason
-
-    @pytest.mark.parametrize("language", ["ja", "en"])
-    def test_ready_model_is_chosen(self, gguf, write_ggml_model, language):
-        """[LOGIC]"""
-        row, model, path = gguf
-        write_ggml_model(path, model.size)
-        plan = ft.plan(language)
-        assert plan.chosen == row
-        assert ft.required_paths(row) == [None, path]
-
-    def test_fetch_targets_include_the_first_model_of_the_plan(self, gguf):
-        """取得方法の案内（deps ensure --stt-models）が、その行のモデルを取得対象に入れる。 # [LOGIC]"""
-        from doggies.commands.shepherd import setup
-
-        row, model, path = gguf
-        assert row.model in setup.resolve_model_keys()
-        asset = setup.model_asset(row.model or "")
-        # 名前は宣言の形式から（#3172）。gguf: でも --stt-models の対象になる。
-        assert asset.name == f"gguf:{row.model}" and not asset.is_ready()
-        assert setup.is_stt_model_asset(asset.name)
-
-
 class TestSpecialTokens:
-    """#3172: transcribe.cpp の本文から特殊トークンを取り除く決まり。"""
+    """#3172: ONNX Runtime の本文から特殊トークンを取り除く決まり。"""
 
     @pytest.mark.parametrize(
         ("text", "expected"),

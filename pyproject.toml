@@ -43,11 +43,9 @@ dependencies = [
     # 既に同梱されていたが、偶然に頼らないよう direct に昇格する（SBOM の出荷集合は変わらない）。
     # 同梱の宣言は scripts/doggies-desktop.spec の CONNECTOR_RUNTIME_MODULES。
     "cryptography>=46",
-    # 会議後の文字起こしの実行基盤（#3170）。doggies の処理の中に読み込む。extra に置くと配布物から
-    # 欠ける（#2638 と同じ）。native の部品（ggml / miniz / silero_vad）はすべて MIT。pre-1.0 で
-    # native 側と版が一致しないと読み込めないので完全に固定する。wheel が無い環境（Windows ARM 等）で
-    # sdist のビルドに落ちて install 全体が壊れないよう、wheel のある組み合わせに限る。
-    "transcribe-cpp==0.4.2; sys_platform == 'darwin' or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64'))",
+    # 日英の会議後認識で共用する CPU 実行基盤。
+    "onnx-asr==0.13.0",
+    "onnxruntime==1.32.0",
     # openai-codex は core dependency。pin 当時の cli-bin 0.131.0a4 は manylinux(glibc)
     # wheel を持たず glibc Linux に install できなかったため marker で除外していたが、
     # upstream は cli-bin 0.133.0 以降 manylinux_2_17 (x86_64/aarch64) wheel を提供する（#857）。

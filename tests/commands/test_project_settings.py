@@ -445,20 +445,24 @@ class TestWhisperModel:
 
         # [LOGIC]
         """
-        from doggies.models.transcription import MODELS, model_path_for_key
-        from doggies.services import speech_analyzer, transcribe_cpp
+        from doggies.services import speech_analyzer, onnx_speech
 
         monkeypatch.setattr(speech_analyzer, "is_available", lambda: speech)
-        monkeypatch.setattr(transcribe_cpp, "installed", lambda: True)
-        write_ggml_model(model_path_for_key("qwen3-asr-0.6b"), MODELS["qwen3-asr-0.6b"].size)
+        monkeypatch.setattr(onnx_speech, "installed", lambda: True)
+        from doggies.services import file_transcription
+
+        monkeypatch.setattr(file_transcription, "require_model", lambda *a, **kw: None)
         assert ps.run_get(_make_project(tmp_path, "p"), "whisper.model", json_output=True) == 0
         payload = _payload(capsys)["payload"]
         assert "in_effect" not in payload
-        if speech:
-            expected = {"recognizer": "doggies-speech", "model_name": None}
-        else:
-            expected = {"recognizer": "transcribe-cpp:qwen3-asr-0.6b", "model_name": "Qwen3-ASR 0.6B Q5_K_M"}
-        assert payload["in_use"] == [{"language": lang, **expected} for lang in ("ja", "en")]
+        assert payload["in_use"] == [
+            {"language": "ja", "recognizer": "onnxruntime:haas-ja-v1.5-int8", "model_name": "Haas-ja v1.5 INT8"},
+            {
+                "language": "en",
+                "recognizer": "onnxruntime:parakeet-tdt-0.6b-v2-int8",
+                "model_name": "Parakeet TDT 0.6B v2 INT8",
+            },
+        ]
         if not speech:
             # desktop の読み取りのテストが入力にしている本物の出力と、同じ payload を出し続ける（形がずれたら落ちる）。
             fixture = Path(__file__).resolve().parents[2] / "desktop/src/lib/user-settings.in-use.fixture.json"

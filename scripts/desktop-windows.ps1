@@ -61,11 +61,12 @@ try {
                 throw "fat のビルドには DOGGIES_ACTIVATION_PUBLIC_KEY（P-256 の公開鍵の PEM）が要ります。"
             }
             Invoke-Checked "make" @("-C", $repoRoot, "desktop-prepare-windows")
-            # 依存パックは作り済みならそのまま使う（中身のサイズと SHA256 は、入れるときに本体が照合する）。
+            # 既存パックの再利用時も配布前に全モデルの版・内容と余分なファイルを検査する。
             $pack = Join-Path $desktopDir "src-tauri\binaries\deps-pack"
             if (-not (Test-Path -LiteralPath (Join-Path $pack "models") -PathType Container)) {
                 Invoke-Checked "uv" @("run", "--project", $repoRoot, "python", (Join-Path $repoRoot "scripts/build_deps_pack.py"), "--out", $pack)
             }
+            Invoke-Checked "uv" @("run", "--project", $repoRoot, "python", (Join-Path $repoRoot "scripts/build_deps_pack.py"), "--out", $pack, "--verify")
             Invoke-Checked "npm.cmd" @("run", "tauri", "build", "--", "--config", "src-tauri/tauri.fat.conf.json")
         } finally {
             $env:DOGGIES_BUILD_KIND = $previousBuildKind

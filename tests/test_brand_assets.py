@@ -29,6 +29,8 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".icns"}
 
 # 参照がコード上に現れないが使っているもの。足すときは理由を書く
 ALLOWED_UNREFERENCED = {
+    # 製品には同梱しない移行画面の検証記録。下のテストで報告書からの参照と画像を検査する。
+    "docs/history/20261225_asr_consent.png",
     # 原本。README の表から派生先を辿る（shepherd.png だけは browser.py が直接読む）
     "assets/brand/doggies.png",
     "assets/brand/shepherd.png",
@@ -75,6 +77,14 @@ def test_every_tracked_image_is_referenced() -> None:
         "どこからも参照されていない画像がある。不要なら削除し、ツールが暗黙に読むものなら "
         f"ALLOWED_UNREFERENCED に理由付きで足す: {unreferenced}"
     )
+
+
+def test_asr_consent_evidence_is_linked_and_readable() -> None:
+    report = REPO_ROOT / "docs/history/20261225_asr_defaults.md"
+    screenshot = report.with_name("20261225_asr_consent.png")
+    assert f"]({screenshot.name})" in report.read_text(encoding="utf-8")
+    with Image.open(screenshot) as image:
+        image.verify()
 
 
 def test_desktop_public_paths_exist() -> None:

@@ -630,6 +630,16 @@ async def _final_transcript(
         result = None
     if result is not None and result.complete and result.text.strip():
         return result.text
+    if result is not None and result.incomplete_ranges:
+        ranges = "、".join(result.incomplete_ranges[:5])
+        count = len(result.incomplete_ranges)
+        await _emit(
+            events,
+            Info(
+                f"認識が未完の区間が{count}件あります（{ranges}）。"
+                "設定でモデルを確認し、録音一覧から議事録作成を再実行してください。"
+            ),
+        )
     remaining = result.text if result is not None and result.text.strip() else fallback
     if not remaining.strip():
         return ""

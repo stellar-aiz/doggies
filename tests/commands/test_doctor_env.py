@@ -111,10 +111,11 @@ class TestSttProbe:
         """会議後の文字起こしのモデルだけを出し、whisper.cpp の実行ファイルと ggml モデルは見ない。 # [LOGIC]"""
         result = doctor_env._probe_stt("ja")
         assert result["language"] == "ja"
-        assert list(result["models"]) == ["qwen3-asr-0.6b"]
-        assert result["models"]["qwen3-asr-0.6b"]["name"] == "Qwen3-ASR-0.6B-Q5_K_M.gguf"
-        dumped = json.dumps(result)
-        assert "whisper-cli" not in dumped and "kotoba" not in dumped
+        from doggies.commands.shepherd.setup import resolve_model_keys
+
+        assert "whisper-cli" not in json.dumps(result) and "kotoba" not in json.dumps(result)
+        assert sorted(result["models"]) == resolve_model_keys()
+        assert result["models"]["haas-ja-v1.5-int8"]["name"].endswith("encoder.onnx")
 
 
 class TestOfficeProbe:
@@ -343,7 +344,7 @@ class TestSpinePrediction:
                 "persistent_launch": launch,
                 "one_shot_run": one_shot,
             },
-            "stt": {"models": {"qwen3-asr-0.6b": {"state": "ready" if mic else "missing"}}},
+            "stt": {"models": {"haas-ja-v1.5-int8": {"state": "ready" if mic else "missing"}}},
             "audio": {"local_recording": True},
             "llm": {"auth_ok": auth},
         }
@@ -585,7 +586,7 @@ class TestRecentPack:
                     {
                         "pack": "/media/pack",
                         "pack_exists": True,
-                        "files": [{"key": "qwen3-asr-0.6b", "path": "/media/pack/models/q.gguf", "exists": False}],
+                        "files": [{"key": "test-model", "path": "/media/pack/models/encoder.onnx", "exists": False}],
                         "plugins": [],
                     },
                 ),
@@ -602,7 +603,7 @@ class TestRecentPack:
             {
                 "pack": "/media/pack",
                 "succeeded_assets": ["plugin:alpha@0.3.0"],
-                "failed_assets": ["gguf:qwen3-asr-0.6b", "plugin:beta@1.0.0"],
+                "failed_assets": ["onnx:haas-ja-v1.5-int8", "plugin:beta@1.0.0"],
                 "failed_reasons": [{"reason": "setup_pack_failed"}],
             },
         )
@@ -616,7 +617,7 @@ class TestRecentPack:
         assert result["checked"] is True and result["run_id"] == "20261207-101010-pack"
         assert result["ok"] is False
         assert result["pack"] == "/media/pack" and result["pack_exists"] is True
-        assert result["missing_files"] == ["/media/pack/models/q.gguf"]
+        assert result["missing_files"] == ["/media/pack/models/encoder.onnx"]
         assert result["failed_reasons"] == ["setup_pack_failed"]
         assert result["asset_errors"] == [{"asset": "plugin:beta@1.0.0", "error": "上書きしません"}]
         assert [(p["name"], p["outcome"]) for p in result["plugins"]] == [("alpha", "replaced"), ("beta", "refused")]
@@ -662,7 +663,7 @@ class TestRecentPack:
     def test_success_and_unfinished_runs(self):
         """失敗が無ければ成功、``succeeded_assets`` が無ければ途中で終わった（判定しない）。 # [LOGIC]"""
         home = Path.home()
-        self._write_run(home, "20261207-000000-pack", [], {"succeeded_assets": ["gguf:x"], "failed_assets": []})
+        self._write_run(home, "20261207-000000-pack", [], {"succeeded_assets": ["onnx:x"], "failed_assets": []})
         assert doctor_env._probe_recent_pack()["ok"] is True
         self._write_run(home, "20261207-000001-pack", [], {"pack": "/p"})
         result = doctor_env._probe_recent_pack()

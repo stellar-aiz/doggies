@@ -21,7 +21,7 @@ from doggies.commands.shepherd import setup as shepherd_setup_mod
 from doggies.models.transcription import MODELS
 from tests.plugin_fixtures import V2_MANIFEST, write_manifest, write_plugin_v2
 
-KEY = "qwen3-asr-0.6b"
+KEY = next(name for name, model in MODELS.items() if model.file.endswith("/encoder.onnx"))
 
 
 def _runs() -> list[Path]:
@@ -41,10 +41,11 @@ class TestInstallFromPack:
 
     @pytest.fixture
     def fake_model(self, tmp_path, monkeypatch):
-        """Qwen3-ASR の宣言を、小さな中身・正しい SHA256 のものへ差し替える。置き場は tmp。"""
+        """Haas-ja の宣言を、小さな中身・正しい SHA256 のものへ差し替える。置き場は tmp。"""
         model = dataclasses.replace(
-            MODELS[KEY], size=len(self.CONTENT), sha256=hashlib.sha256(self.CONTENT).hexdigest()
+            MODELS[KEY], file="encoder.onnx", size=len(self.CONTENT), sha256=hashlib.sha256(self.CONTENT).hexdigest()
         )
+        monkeypatch.setattr(shepherd_setup_mod, "resolve_model_keys", lambda: [KEY])
         monkeypatch.setitem(MODELS, KEY, model)
         dest_dir = tmp_path / "models-dir"
         monkeypatch.setattr(shepherd_setup_mod, "model_dir", lambda: dest_dir)
@@ -55,7 +56,7 @@ class TestInstallFromPack:
         pack = tmp_path / "pack"
         (pack / "models").mkdir(parents=True)
         if content is not None:
-            (pack / "models" / "Qwen3-ASR-0.6B-Q5_K_M.gguf").write_bytes(content)
+            (pack / "models" / MODELS[KEY].file).write_bytes(content)
         return pack
 
     def _events(self, capsys) -> list[dict]:
@@ -67,7 +68,7 @@ class TestInstallFromPack:
         code = run_pack(json_output=True, pack=self._pack(tmp_path, self.CONTENT))
         assert code == 0
         assert (dest_dir / model.file).read_bytes() == self.CONTENT
-        assert shepherd_setup_mod.model_asset("qwen3-asr-0.6b", tmp_path / "pack").is_ready()
+        assert shepherd_setup_mod.model_asset("haas-ja-v1.5-int8", tmp_path / "pack").is_ready()
         names = [e["event"] for e in self._events(capsys)]
         assert names[0] == "stream_started" and names[-1] == "setup_completed"
         assert "asset_download_completed" in names
@@ -115,9 +116,10 @@ class TestInstallFromPack:
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("USERPROFILE", str(tmp_path))
         model = dataclasses.replace(
-            MODELS[KEY], size=len(self.CONTENT), sha256=hashlib.sha256(self.CONTENT).hexdigest()
+            MODELS[KEY], file="encoder.onnx", size=len(self.CONTENT), sha256=hashlib.sha256(self.CONTENT).hexdigest()
         )
         monkeypatch.setitem(MODELS, KEY, model)
+        monkeypatch.setattr(shepherd_setup_mod, "resolve_model_keys", lambda: [KEY])
         monkeypatch.setattr(shepherd_setup_mod, "_download_file", Mock(side_effect=AssertionError("通信した")))
         pack = Path.home() / "pack"
         (pack / "models").mkdir(parents=True)
@@ -141,7 +143,7 @@ class TestInstallFromPack:
         assert (dest_dir / model.file).read_bytes() == self.CONTENT
         completed = self._events(capsys)[-1]
         assert completed["event"] == "setup_completed"
-        assert completed["payload"] == {"succeeded": [f"gguf:{KEY}"], "failed": ["plugins"]}
+        assert completed["payload"] == {"succeeded": [f"onnx:{KEY}"], "failed": ["plugins"]}
         events = _runlog_events()
         started = next(e for e in events if e["event"] == "setup_pack_started")["payload"]
         assert started["plugins"] == [] and "PermissionError" in started["plugins_error"]

@@ -22,7 +22,7 @@ import numpy as np
 
 from doggies.commands.shepherd.audio_recording import FloatWavWriter
 from doggies.services.runlog import RunLog
-from doggies.services.transcribe_cpp import Loaded, read_pcm
+from doggies.services.onnx_speech import Loaded, read_pcm
 from doggies.services.transcription_rules import file_body, strip_special_tokens
 
 CONDITIONS = {
@@ -139,12 +139,12 @@ def summary(rows: list[dict]) -> list[dict]:
 
 
 def recognize(model: Loaded, pcm: np.ndarray, lang: str) -> tuple[str, dict, float | None, str | None]:
-    """認識が反復で停止した区間も捨てず、本文なしとして比較に含める。他の例外は停止。"""
-    try:
-        raw, timings, cpu_s = model.run(pcm, lang)
-        return raw, timings, cpu_s, None
-    except model.repetition_error as exc:
-        return "", {}, None, f"{type(exc).__name__}: {exc}"
+    """現行の言語別認識器で処理。環境故障を空出力に丸めない。"""
+    import time
+
+    start = time.process_time()
+    raw = model.run(pcm)
+    return raw, {}, time.process_time() - start, None
 
 
 def measure(model: Loaded, data: Path, output: Path, sources: list[dict]) -> list[dict]:
@@ -196,18 +196,28 @@ def measure(model: Loaded, data: Path, output: Path, sources: list[dict]) -> lis
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", required=True, type=Path)
-    parser.add_argument("--model", required=True, type=Path)
+    parser.add_argument("--model", required=True, type=Path, help="日英の標準モデルを格納した models フォルダ")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--count", default=8, type=int)
     args = parser.parse_args()
     if args.count <= 0:
         parser.error("count は正の整数")
     sources = inputs(args.data, args.count)
+    from doggies.models.transcription import MODELS, Purpose, resolve, resolve_model_bundle
+
+    paths = {}
+    loaders = {}
+    for lang in ("ja", "en"):
+        key = resolve(Purpose.POST_MEETING, lang).model
+        if not key:
+            parser.error("言語別の標準モデルが必要です")
+        loaders[lang] = resolve_model_bundle(key).loader
+        paths[lang] = args.model / MODELS[key].file
     protocol = {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "platform": platform.platform(),
         "model": args.model.name,
-        "model_sha256": digest(args.model),
+        "model_sha256": {lang: digest(path) for lang, path in paths.items()},
         "sources": sources,
         "script_sha256": digest(Path(__file__)),
         "conditions": CONDITIONS,
@@ -220,21 +230,23 @@ def main() -> None:
         "backend": "cpu",
         "decision": "各言語・条件で誤り率差が1ポイント以上、かつ同一方式の反復差を超え、両反復で同方向なら差あり。",
         "coverage": "出力単位数/正解単位数。100%超も許す。内容の保持率ではない。",
-        "recognition_failure": "OutputRepetitionは失敗として記録、空出力で誤り率100%・残る量0%。他例外は停止。",
+        "recognition_failure": "空出力は誤り率100%・残る量0%。実行時例外は停止。",
     }
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / "protocol.json").write_text(json.dumps(protocol, ensure_ascii=False, indent=2) + "\n")
     with RunLog(args.output, dog="shepherd", run_kind="resampling-study"):
-        model = Loaded(args.model, threads=2)
-        try:
-            (args.output / "runtime.json").write_text(
-                json.dumps(
-                    {"version": model.version, "arch": model.arch, "variant": model.variant, "provider": model.provider}
-                )
-            )
-            rows = measure(model, args.data, args.output, sources)
-        finally:
-            model.close()
+        rows = []
+        (args.output / "runtime.json").write_text(
+            json.dumps({"provider": "CPUExecutionProvider", "models": {k: v.parent.name for k, v in paths.items()}})
+        )
+        for lang, path in paths.items():
+            model = Loaded(path, threads=2, loader=loaders[lang])
+            try:
+                directory = args.output / lang
+                directory.mkdir()
+                rows.extend(measure(model, args.data, directory, [x for x in sources if x["lang"] == lang]))
+            finally:
+                model.close()
     (args.output / "summary.json").write_text(json.dumps(summary(rows), ensure_ascii=False, indent=2) + "\n")
 
 

@@ -82,10 +82,10 @@ describe('applySetupEvent', () => {
   it('setup_completed（failed 有り）で phase が failed になり失敗アセットとエラーメッセージを保持する', () => {
     let state: SetupState = initialSetupState
     state = applySetupEvent(state, stream())
-    state = applySetupEvent(state, failed('gguf:qwen3-asr-0.6b', 'network down'))
-    state = applySetupEvent(state, setupCompleted(['chromium'], ['gguf:qwen3-asr-0.6b']))
+    state = applySetupEvent(state, failed('onnx:haas-ja-v1.5-int8', 'network down'))
+    state = applySetupEvent(state, setupCompleted(['chromium'], ['onnx:haas-ja-v1.5-int8']))
     expect(state.phase).toBe('failed')
-    expect(state.assets['gguf:qwen3-asr-0.6b']).toEqual({ status: 'failed', error: 'network down' })
+    expect(state.assets['onnx:haas-ja-v1.5-int8']).toEqual({ status: 'failed', error: 'network down' })
     expect(state.assets.chromium).toEqual({ status: 'completed' })
   })
 
@@ -216,18 +216,18 @@ describe('依存パックの plugin のアセット（#59）', () => {
   it('plugin:<name>@<version> を名前と版に分ける', () => {
     expect(parsePluginAsset('plugin:duediligence@0.3.0')).toEqual({ name: 'duediligence', version: '0.3.0' })
     expect(parsePluginAsset('plugin:duediligence')).toEqual({ name: 'duediligence', version: null })
-    expect(parsePluginAsset('gguf:qwen3-asr-0.6b')).toBeNull()
+    expect(parsePluginAsset('onnx:haas-ja-v1.5-int8')).toBeNull()
   })
 
   it('表示名は plugin だけ読みやすくする', () => {
     expect(assetLabel('plugin:duediligence@0.3.0')).toBe('duediligence 0.3.0')
-    expect(assetLabel('gguf:qwen3-asr-0.6b')).toBe('gguf:qwen3-asr-0.6b')
+    expect(assetLabel('onnx:haas-ja-v1.5-int8')).toBe('onnx:haas-ja-v1.5-int8')
   })
 
   it('入れ終えた plugin だけを拾う', () => {
     expect(
       installedPlugins({
-        'gguf:qwen3-asr-0.6b': { status: 'completed' },
+        'onnx:haas-ja-v1.5-int8': { status: 'completed' },
         'plugin:a@1.0.0': { status: 'completed' },
         'plugin:b@2.0.0': { status: 'failed', error: 'x' },
       }),
@@ -244,7 +244,7 @@ describe('shepherdSetupPhase（#59: 依存パックの plugin の失敗で会議
 
   it('モデルは入り plugin だけ失敗した run は completed（会議を始められる）', () => {
     const state = run({
-      'gguf:qwen3-asr-0.6b': { status: 'completed' },
+      'onnx:haas-ja-v1.5-int8': { status: 'completed' },
       'plugin:foo@1.0': { status: 'failed', error: 'pack_name_mismatch' },
       plugins: { status: 'failed', error: 'PermissionError' },
     })
@@ -253,7 +253,7 @@ describe('shepherdSetupPhase（#59: 依存パックの plugin の失敗で会議
 
   it('モデルが失敗したら failed のまま', () => {
     const state = run({
-      'gguf:qwen3-asr-0.6b': { status: 'failed', error: 'missing' },
+      'onnx:haas-ja-v1.5-int8': { status: 'failed', error: 'missing' },
       'plugin:foo@1.0': { status: 'failed' },
     })
     expect(shepherdSetupPhase(state)).toBe('failed')
@@ -280,8 +280,8 @@ describe('shepherdSetupPhase（#59: 依存パックの plugin の失敗で会議
   it('アセットの種類の判定', () => {
     expect(isPackPluginAsset('plugin:foo@1.0')).toBe(true)
     expect(isPackPluginAsset('plugins')).toBe(true)
-    expect(isPackPluginAsset('gguf:qwen3-asr-0.6b')).toBe(false)
-    expect(isModelAsset('gguf:qwen3-asr-0.6b')).toBe(true)
+    expect(isPackPluginAsset('onnx:haas-ja-v1.5-int8')).toBe(false)
+    expect(isModelAsset('onnx:haas-ja-v1.5-int8')).toBe(true)
     expect(isModelAsset('ggml:kotoba-v2')).toBe(true)
     expect(isModelAsset('plugin:gguf')).toBe(false)
     expect(isModelAsset('chromium')).toBe(false)
