@@ -27,10 +27,15 @@ from doggies.commands.shepherd import browser
 REPO_ROOT = Path(__file__).resolve().parents[1]
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".icns"}
 
+# 製品に同梱しない音声認識の検証記録。Markdown の参照と画像の読み込みを別途検査する。
+ASR_EVIDENCE = {
+    "20261225_asr_defaults.md": ("20261225_asr_consent.png",),
+    "20261225_asr_models.md": ("20261225_asr_preview.png", "20261225_asr_selected.png", "20261225_asr_delete.png"),
+}
+
 # 参照がコード上に現れないが使っているもの。足すときは理由を書く
 ALLOWED_UNREFERENCED = {
-    # 製品には同梱しない移行画面の検証記録。下のテストで報告書からの参照と画像を検査する。
-    "docs/history/20261225_asr_consent.png",
+    *(f"docs/history/{name}" for names in ASR_EVIDENCE.values() for name in names),
     # 原本。README の表から派生先を辿る（shepherd.png だけは browser.py が直接読む）
     "assets/brand/doggies.png",
     "assets/brand/shepherd.png",
@@ -79,12 +84,14 @@ def test_every_tracked_image_is_referenced() -> None:
     )
 
 
-def test_asr_consent_evidence_is_linked_and_readable() -> None:
-    report = REPO_ROOT / "docs/history/20261225_asr_defaults.md"
-    screenshot = report.with_name("20261225_asr_consent.png")
-    assert f"]({screenshot.name})" in report.read_text(encoding="utf-8")
-    with Image.open(screenshot) as image:
-        image.verify()
+def test_asr_evidence_is_linked_and_readable() -> None:
+    for filename, screenshots in ASR_EVIDENCE.items():
+        report = REPO_ROOT / "docs/history" / filename
+        text = report.read_text(encoding="utf-8")
+        for name in screenshots:
+            assert f"]({name})" in text
+            with Image.open(report.with_name(name)) as image:
+                image.verify()
 
 
 def test_desktop_public_paths_exist() -> None:
