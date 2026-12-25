@@ -185,52 +185,46 @@ async def test_disconnect_during_evaluate(executable):
                     await asyncio.gather(pending, return_exceptions=True)
 
 
-@pytest.mark.parametrize("mode", ["直接", "接続", "制御", "時刻", "言語", "画面"])
+@pytest.mark.parametrize("mode", ["ポート", "設定", "出力", "グループ", "設定なし", "グループなし", "接続", "自動"])
 async def test_edge_idle(executable, mode, tmp_path, monkeypatch):
     original = asyncio.create_subprocess_exec
-    processes = []
-    logfile = tmp_path / "edge.log"
 
     async def observe(*args, **kwargs):
-        process = await original(*args, "--enable-logging", f"--log-file={logfile}", **kwargs)
-        processes.append(process)
-        return process
+        if mode == "設定なし":
+            profile = next(Path(a.split("=", 1)[1]) for a in args if a.startswith("--user-data-dir="))
+            (profile / "Default" / "Preferences").unlink()
+            (profile / "Default").rmdir()
+        if mode == "グループなし":
+            kwargs["creationflags"] = 0
+        return await original(*args, **kwargs)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", observe)
-    args = ["--headless=new"]
-    try:
-        if mode == "直接":
-            proc = await observe(
-                str(executable), *args, f"--user-data-dir={tmp_path / 'profile'}", "--no-first-run", "about:blank"
-            )
+    if mode in {"設定なし", "グループなし", "自動"}:
+        args = ["--headless=new"]
+        if mode == "自動":
+            args.append("--enable-automation")
+        async with edge._launch(executable, args) as client:
             await asyncio.sleep(9)
+            await client.send.Browser.getVersion()
+        return
+    async with edge._profile() as profile:
+        if mode != "設定":
+            profile = tmp_path / "profile"
+        args = [str(executable), "--headless=new", f"--user-data-dir={profile}", "--no-first-run", "about:blank"]
+        if mode in {"ポート", "接続"}:
+            args.append("--remote-debugging-port=0")
+        proc = await original(
+            *args,
+            creationflags=512 if mode == "グループ" else 0,
+            stderr=asyncio.subprocess.DEVNULL if mode == "出力" else None,
+        )
+        try:
+            if mode == "接続":
+                client = edge.CDPClient(await edge._endpoint(profile, proc))
+                await client.start()
+            await asyncio.sleep(9)
+            assert proc.returncode is None
+        finally:
             if proc.returncode is None:
                 proc.kill()
                 await proc.wait()
-                return
-            pytest.fail("単独起動に失敗")
-        async with edge._launch(executable, args) as client:
-            if mode != "接続":
-                target, session = await edge._new_tab(client)
-                context = edge._Context(client, target, session)
-                await context.install(session)
-                if mode == "時刻":
-                    await client.send.Emulation.setTimezoneOverride({"timezoneId": "Asia/Tokyo"}, session_id=session)
-                if mode == "言語":
-                    await client.send.Emulation.setLocaleOverride({"locale": "ja-JP"}, session_id=session)
-                if mode == "画面":
-                    await client.send.Emulation.setDeviceMetricsOverride(
-                        {"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": False}, session_id=session
-                    )
-            await asyncio.sleep(9)
-            assert processes[0].returncode is None
-    finally:
-        print(mode, [process.returncode for process in processes])
-        _show_failure(logfile)
-
-
-def _show_failure(logfile):
-    if logfile.exists():
-        for line in logfile.read_text(errors="replace").splitlines():
-            if "FATAL" in line:
-                print(line[:240])
