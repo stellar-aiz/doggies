@@ -783,7 +783,13 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   const minutesJobStatus = minutesJob?.status ?? null
   const minutesResultVersion = minutesResult?.version ?? 0
   const savedMeetings = projectSessions.filter((s) => s.minutes).length
-  const untrackedRecordings = recordings?.filter((r) => !projectSessions.some((s) => s.sessionTs === r.sessionTs))
+  // 失敗で処理が終わった会議（Issue #526）はホームのカードに出さず、録音を「未議事録の記録」へ返す。
+  // 失敗の事実と理由は作業一覧の行と詳細が持つ。エラーの通知後もプロセスが動いている間はカードのまま。
+  const endedInFailure = (s: ListenSession) => s.processExited && meetingStatus(s).outcome === "failed"
+  // 録音一覧を読み直す契機。件数ではなく ID で持ち、同数の入れ替わりも拾う。
+  const failedMeetings = projectSessions.filter(endedInFailure).map((s) => s.id).sort().join(",")
+  const untrackedRecordings = recordings?.filter((r) =>
+    !projectSessions.some((s) => s.sessionTs === r.sessionTs && !endedInFailure(s)))
   // 議事録一覧（#3636）は表示中の階層だけを読み、整備などで議事録が動いた合図（右ツリーと共有する
   // refreshSignal）・画面への復帰・議事録化の結末で読み直す。フォーカス復帰は hook が見る。
   const minutesTree = useMinutesTree(projectPath, {
@@ -797,7 +803,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   // 一覧に保存済みファイルが現れたら処理中の行と入れ替える。警告は詳細を開けるよう残す。
   const rootListing = minutesTree.dirs.get(MINUTES_ROOT)
   const railMeetings = projectSessions.filter((s) => {
-    if (s === session || isListening(s)) return false
+    if (s === session || isListening(s) || endedInFailure(s)) return false
     if (!s.minutes || meetingStatus(s).outcome !== "saved" || s.errorMsg || s.warnings.length || rootListing?.status !== "ready") return true
     const path = minutesRelPathIn(s.projectDir, s.minutes.path)
     return !rootListing.minutes.some((entry) => entry.relPath === path)
@@ -842,7 +848,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
     return () => {
       cancelled = true
     }
-  }, [paneStandby, projectPath, minutesJobStatus, minutesResultVersion, savedMeetings, fetchRecordings])
+  }, [paneStandby, projectPath, minutesJobStatus, minutesResultVersion, savedMeetings, failedMeetings, fetchRecordings])
 
   // Only check success records for recordings already known to be busy. No lock is taken while waiting.
   const busySessions = (recordings ?? []).filter((r) => r.busy === true).map((r) => r.sessionTs).sort().join(",")
