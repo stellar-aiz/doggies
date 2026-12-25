@@ -90,7 +90,8 @@ def test_listen_records_the_meeting_language_before_recording(tmp_path, monkeypa
     else:
         listen.run_listen(str(tmp_path), language="en")
     # 会議の種別も録音の前に残す（#3202。議事録の frontmatter の source_type）
-    assert seen["at_start"] == {"schema": 1, "language": "en", "source_type": "live_meeting"}
+    # 標準選択も明示的に固定し、録音中に追加モデルを選んでも先行認識と最終認識を揃える。
+    assert seen["at_start"] == {"schema": 1, "language": "en", "source_type": "live_meeting", "speech_model": ""}
     # 言語のためだけのファイルは増やさない（manifest の 1 節）
     assert seen["files"] == ["manifest.json"]
     (session,) = (tmp_path / SESSIONS_DIR).iterdir()

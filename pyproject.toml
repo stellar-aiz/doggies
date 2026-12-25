@@ -44,6 +44,8 @@ dependencies = [
     # 同梱の宣言は scripts/doggies-desktop.spec の CONNECTOR_RUNTIME_MODULES。
     "cryptography>=46",
     # 日英の会議後認識で共用する CPU 実行基盤。
+    # 追加モデルの外部重み参照と入出力を実行前に検査する。既存の protobuf で読める版。
+    "onnx==1.18.0",
     "onnx-asr==0.13.0",
     "onnxruntime==1.32.0",
     # openai-codex は core dependency。pin 当時の cli-bin 0.131.0a4 は manylinux(glibc)

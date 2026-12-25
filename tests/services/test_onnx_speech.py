@@ -193,11 +193,19 @@ def test_optional_bundle_is_checked_without_adding_it_to_setup(monkeypatch, onnx
     monkeypatch.setitem(tr.MODELS, extra, tr.MODELS["onnx-test"])
     monkeypatch.setitem(tr.MODEL_BUNDLES, "onnx-test", tr.ModelBundle("parakeet", ("onnx-test", extra)))
     monkeypatch.setattr(onnx_speech, "installed", lambda: True)
-    monkeypatch.setattr(ft, "model_path_for_key", Path)
+    monkeypatch.setattr(tr, "model_path_for_key", Path)
     checked = []
-    monkeypatch.setattr(ft, "require_model", lambda path, model, **kwargs: checked.append(path))
-    assert ft._onnx_speech_unready("en", onnx_row) is None
-    assert checked == [Path("onnx-test"), Path(extra)] == ft.required_paths(onnx_row)[1:]
+
+    def check(model, path):
+        checked.append(path)
+        return tr.ModelState.READY
+
+    monkeypatch.setattr(tr, "model_state", check)
+    row = ft.plan("en").candidates[0]
+    assert row.id == onnx_row.id
+    checked.clear()
+    assert ft._onnx_speech_unready("en", row) is None
+    assert checked == [Path("onnx-test"), Path(extra)] == ft.required_paths(row)[1:]
     assert not {"onnx-test", extra}.intersection(setup.resolve_model_keys())
     assert len(setup.resolve_model_keys()) == 13
 

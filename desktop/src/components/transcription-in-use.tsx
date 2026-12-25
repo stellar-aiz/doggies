@@ -1,6 +1,7 @@
-// 会議後の文字起こしに、この PC でいま使われる手段を表示する（#3172）。選択はさせない（何もしなければ既定が動く）。
+// 会議後の文字起こしに、この PC でいま使われる手段を表示する（#3172）。追加と選択は高度な設定にまとめる。
 // どの手段を使うかは Core の文字起こしの手段の表が決め、ここは `settings get --json whisper.model` の `in_use` を読むだけ。
 // 会議ごとに変わるものではないので、シェパードの開始画面ではなくアプリの設定画面に置く（#3159）。
+import { SpeechModels } from "./speech-models"
 import { useCallback, useEffect, useState } from "react"
 import { Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -87,6 +88,7 @@ export function TranscriptionInUseCard() {
               {renderUiMessage(uiMessage("ファイルから入れられませんでした: {{value0}}", { value0: pack.failure }))}</p>
           )}
         </div>
+        <SpeechModels reload={reload} />
       </CardContent>
     </Card>
   )

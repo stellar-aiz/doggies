@@ -23,7 +23,7 @@ import logging
 import time
 import tempfile
 import wave
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,24 +32,19 @@ from typing import Any, TypeVar
 from doggies.domain.shepherd.ports import AudioSourceUnavailable
 from doggies.domain.shepherd.types import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES, to_bcp47
 from doggies.models.transcription import (
-    MODELS,
     FileRun,
     Plan,
     Purpose,
     Recognizer,
     Unready,
-    model_path_for_key,
     resolve,
-    resolve_model_bundle,
 )
-from doggies.services import speech_analyzer, onnx_speech
+from doggies.services import speech_analyzer, onnx_speech, speech_models, shepherd_session_manifest
 from doggies.services.runlog import current_runlog
 from doggies.services.transcription_rules import (
     FILE_TRANSCRIBE_TIMEOUT_SEC,
-    STT_MODELS_RECOVERY,
     file_body,
     file_threads,
-    require_model,
 )
 
 log = logging.getLogger(__name__)
@@ -118,7 +113,7 @@ class _Runtime:
     in_process: bool = False
     """doggies の処理の中に読み込むか。落ちると doggies ごと落ちるので、試す間を「始めた印」で囲む。"""
     formats: frozenset[str] = frozenset()
-    """読めるモデルのファイルの形式（``Model.format``）。表の行の組み合わせが成り立つかを、表の不変則のテストが読む。"""
+    """読めるモデルのファイルの形式（``ModelAsset.format``）。表の行の組み合わせが成り立つかを、表の不変則のテストが読む。"""
 
 
 async def _run_speech(audio_path: Path, language: str, rec: Recognizer, held: Held) -> FileRun:
@@ -209,10 +204,9 @@ async def _run_onnx_speech(audio_path: Path, language: str, rec: Recognizer, hel
     cpu = time.process_time()
     phase = "read_audio"
     try:
-        if rec.model is None:
-            raise ValueError
-        bundle = resolve_model_bundle(rec.model)
-        path = model_path_for_key(rec.model)
+        model = rec.resolved
+        if model is None:
+            raise AudioSourceUnavailable(speech_models.RECOVERY)
         pcm, converted = await asyncio.to_thread(onnx_speech.read_pcm, audio_path)
 
         def load() -> Any:
@@ -220,7 +214,7 @@ async def _run_onnx_speech(audio_path: Path, language: str, rec: Recognizer, hel
             if missing:
                 _record("file_transcription_unready", model=rec.model, reason=missing.reason)
                 raise AudioSourceUnavailable(missing.reason)
-            loaded = onnx_speech.Loaded(path, threads, loader=bundle.loader)
+            loaded = onnx_speech.Loaded(model.primary, threads, loader=model.loader)
             _record(
                 "file_transcription_runtime_loaded",
                 runtime=rec.runtime,
@@ -269,17 +263,9 @@ def _onnx_speech_unready(language: str, rec: Recognizer) -> Unready | None:
         return Unready("ONNX Runtimeがこの環境に入っていません", fetchable=False)
     if rec.model is None:
         return Unready(f"{rec.id} にモデルの指定がありません", fetchable=False)
-    try:
-        # 実行に必要なファイルは配布対象と独立に決める。
-        for key in resolve_model_bundle(rec.model).files:
-            require_model(
-                model_path_for_key(key), MODELS[key], language=language, model_key=key, recovery=STT_MODELS_RECOVERY
-            )
-    except AudioSourceUnavailable as e:
-        return Unready(str(e), fetchable=True)
-    except Exception as e:  # noqa: BLE001 — 開始時の確認。理由を残して、実行の側の失敗の記録に任せる
-        return Unready(f"{type(e).__name__}: {e}", fetchable=True)
-    return None
+    if rec.resolved is None:
+        return Unready(speech_models.RECOVERY, fetchable=False)
+    return rec.resolved.unready(language)
 
 
 _RUNTIMES: dict[str, _Runtime] = {
@@ -295,16 +281,38 @@ _RUNTIMES: dict[str, _Runtime] = {
 }
 
 
-def plan(language: str) -> Plan:
-    """会議後の文字起こしの手段を、この PC でそろっているかから決める（#3169）。"""
-    return resolve(Purpose.POST_MEETING, language, lambda rec: _RUNTIMES[rec.runtime].unready(language, rec))
+@contextlib.asynccontextmanager
+async def session_plan(directory: Path, language: str) -> AsyncIterator[Plan]:
+    """先行認識と会議後の認識で、準備判定から認識終了まで同じ版を保護する。"""
+    recorded = shepherd_session_manifest.read(directory).get("speech_model")
+    with contextlib.ExitStack() as held:
+        try:
+            selected = held.enter_context(speech_models.reserve_model(language, recorded))
+        except speech_models.Refused as exc:
+            raise AudioSourceUnavailable(str(exc)) from exc
+        yield await asyncio.to_thread(plan, language, selected)
+
+
+def plan(language: str, selected: speech_models.ModelSelection | None = None) -> Plan:
+    """設定表示は現在の選択、認識時は確保済みの選択と同じ台帳から計画を作る。"""
+    try:
+        selected = selected or speech_models.model_selection(language)
+    except speech_models.Refused as exc:
+        raise AudioSourceUnavailable(str(exc)) from exc
+    return resolve(
+        Purpose.POST_MEETING,
+        language,
+        lambda rec: _RUNTIMES[rec.runtime].unready(language, rec),
+        selected=selected.key,
+        resolve_model=selected.resolve,
+    )
 
 
 def required_paths(rec: Recognizer) -> list[Path | None]:
     """行が要るファイル（実行ファイル、モデル）の置き場。実行ファイルが見つからなければ ``None``。"""
     paths = [_RUNTIMES[rec.runtime].binary()]
-    if rec.model is not None:
-        paths.extend(model_path_for_key(k) for k in resolve_model_bundle(rec.model).files)
+    if rec.resolved:
+        paths.extend(rec.resolved.paths)
     return paths
 
 
@@ -319,13 +327,13 @@ def timings(run: FileRun) -> tuple[dict[str, float], list[str]]:
 def in_use() -> list[dict[str, str | None]]:
     """会議の言語ごとに、この PC でいま使われる手段（そろっている先頭）とそのモデルの名前（#3172）。
 
-    desktop の設定画面が表示する（選択はさせない）。そろっている手段が無ければ ``recognizer`` は ``None``。
+    desktop の設定画面が表示する。そろっている手段が無ければ ``recognizer`` は ``None``。
     モデルを持たない手段（OS 内蔵の認識）は ``model_name`` が ``None``。
     """
     found: list[dict[str, str | None]] = []
     for language in SUPPORTED_LANGUAGES:
         chosen = plan(language).chosen
-        model = MODELS[chosen.model].name if chosen is not None and chosen.model is not None else None
+        model = chosen.resolved.name if chosen and chosen.resolved else None
         found.append({"language": language, "recognizer": chosen.id if chosen else None, "model_name": model})
     return found
 

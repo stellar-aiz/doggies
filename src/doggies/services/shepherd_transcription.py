@@ -26,7 +26,6 @@ from typing import Any
 
 from doggies.domain.shepherd.events import audio_source_label
 from doggies.models.transcription import (
-    MODELS,
     QUIET_RULE,
     FileRun,
     Plan,
@@ -96,8 +95,11 @@ def _identity(audio: Path, plan: Plan) -> str:
 
 def _record_plan(plan: Plan) -> None:
     """試す手段と、外した手段・そろっていない手段とその理由を残す（#3169）。doctor が読む。"""
+    model = plan.resolved
+    extra = {"revision": model.revision, "loader": model.loader} if model else {}
     _event(
         "file_transcription_recognizers",
+        **extra,
         purpose=plan.purpose.value,
         language=plan.language,
         model=plan.model,
@@ -583,7 +585,14 @@ async def transcribe_session_audio(audio: Path, *, progress: ProgressCallback | 
         level = "info" if fallback_reason in ("no_manifest", "imported") else "warn"
         _event("session_language", level=level, language=language, source="default", reason=fallback_reason)
     # 1 つの録音は始めた時点の手段とモデルで最後まで文字起こしする（途中で設定を変えても混ぜない。#2993）。
-    plan = await asyncio.to_thread(file_transcription.plan, language)
+    async with file_transcription.session_plan(audio.parent, language) as plan:
+        return await _transcribe_plan(audio, progress, plan, began)
+
+
+async def _transcribe_plan(
+    audio: Path, progress: ProgressCallback | None, plan: Plan, began: float
+) -> TranscriptionResult:
+    language = plan.language
     _record_plan(plan)
     model = plan.model
     identity = await asyncio.to_thread(_identity, audio, plan)
@@ -616,7 +625,7 @@ async def transcribe_session_audio(audio: Path, *, progress: ProgressCallback | 
                 identity_s=identity_s,
                 language=language,
                 model=model,
-                model_file=MODELS[model].file if model else None,
+                model_file=plan.resolved.primary_file if plan.resolved else None,
                 intervals=len(bounds),
                 already_done=sum(1 for start, end in bounds if (work / f"{start}-{end}.txt").exists()),
                 audio_s=round(tally.audio_total_s, 1),
@@ -688,7 +697,7 @@ async def transcribe_session_audio(audio: Path, *, progress: ProgressCallback | 
             identity=identity,
             language=language,
             model=model,
-            model_file=MODELS[model].file if model else None,
+            model_file=plan.resolved.primary_file if plan.resolved else None,
             chars=len(text),
             session=session,
             elapsed_s=round(time.time() - began, 3),

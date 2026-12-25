@@ -256,7 +256,11 @@ def run_listen(
             # 録音開始から会議後処理の終了までこのセッションを持つ（#2893）。取れなければ SessionRefused。
             held.enter_context(acquire_session(abs_dir, session_ts))
             # 会議の言語は録音の属性として session に残す。会議後の処理はここから読む（#3098）。
+            from doggies.services import speech_models
+
+            selected = held.enter_context(speech_models.reserve_model(language))
             shepherd_session_manifest.record_language(abs_dir / SESSIONS_DIR / session_ts, language)
+            shepherd_session_manifest.update(abs_dir / SESSIONS_DIR / session_ts, speech_model=selected.key)
             # 会議の種別を session に残す（#3202。議事録には書かない、Issue #92）。
             shepherd_session_manifest.record_source_type(abs_dir / SESSIONS_DIR / session_ts, SOURCE_LIVE_MEETING)
             sleep_inhibitor.start()

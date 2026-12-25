@@ -449,9 +449,9 @@ class TestWhisperModel:
 
         monkeypatch.setattr(speech_analyzer, "is_available", lambda: speech)
         monkeypatch.setattr(onnx_speech, "installed", lambda: True)
-        from doggies.services import file_transcription
+        from doggies.models import transcription
 
-        monkeypatch.setattr(file_transcription, "require_model", lambda *a, **kw: None)
+        monkeypatch.setattr(transcription, "model_state", lambda *args: transcription.ModelState.READY)
         assert ps.run_get(_make_project(tmp_path, "p"), "whisper.model", json_output=True) == 0
         payload = _payload(capsys)["payload"]
         assert "in_effect" not in payload

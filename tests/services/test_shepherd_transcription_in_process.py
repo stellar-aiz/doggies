@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from doggies.models.transcription import MODELS, Chunking, Plan, Purpose, Recognizer, Unready
-from doggies.services import shepherd_transcription as st, whisper
+from doggies.services import shepherd_transcription as st, speech_models, whisper
 from doggies.services.runlog import RunLog
 from doggies.commands.shepherd import doctor_facts
 from tests.services._fake_onnx_speech import FakeOnnx, ModelLoadError, install
@@ -30,7 +30,8 @@ REPO = Path(__file__).resolve().parents[2]
 _JA = frozenset({"ja"})
 _POST = frozenset({Purpose.POST_MEETING})
 ONE_SECOND = Chunking("fixed", 1)
-TCPP = Recognizer("onnxruntime", "haas-ja-v1.5-int8", _JA, _POST, ONE_SECOND)
+_HAAS_ID = "haas-ja-v1.5-int8"
+TCPP = Recognizer("onnxruntime", _HAAS_ID, _JA, _POST, ONE_SECOND, resolved=speech_models.resolve_model(_HAAS_ID))
 #: 次に試す手段（OS 内蔵の認識。#3176 で whisper-cli の行を外したので、表に残る次の手段の形で試す）。
 NEXT = Recognizer("doggies-speech", None, None, _POST, ONE_SECOND)
 INTERVALS = ["0-16000", "16000-32000", "32000-48000"]
@@ -39,7 +40,7 @@ INTERVALS = ["0-16000", "16000-32000", "32000-48000"]
 def _plan(monkeypatch, *candidates: Recognizer, unready: tuple[Recognizer, ...] = ()) -> None:
     missing = tuple((rec, Unready("テストでそろっていないことにした", False)) for rec in unready)
     plan = Plan(Purpose.POST_MEETING, "ja", tuple(candidates), missing, ())
-    monkeypatch.setattr(st.file_transcription, "plan", lambda language: plan)
+    monkeypatch.setattr(st.file_transcription, "plan", lambda language, selected=None: plan)
 
 
 def _audio(path: Path, *, seconds: int = 3, rate: int = 16_000) -> Path:
@@ -150,7 +151,7 @@ _HARD_EXIT = textwrap.dedent(
     import asyncio, os, sys
     from pathlib import Path
     from doggies.models.transcription import MODELS, Chunking, Plan, Purpose, Recognizer, Unready
-    from doggies.services import shepherd_transcription as st, onnx_speech
+    from doggies.services import shepherd_transcription as st, onnx_speech, speech_models
     from doggies.services.runlog import RunLog
     from tests.services._fake_onnx_speech import FakeOnnx
 
@@ -160,11 +161,12 @@ _HARD_EXIT = textwrap.dedent(
     post = frozenset({Purpose.POST_MEETING})
     ONE_SECOND = Chunking("fixed", 1)
     rows = (
-        Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), post, ONE_SECOND),
+        Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), post, ONE_SECOND,
+                   resolved=speech_models.resolve_model("haas-ja-v1.5-int8")),
         Recognizer("doggies-speech", None, None, post, ONE_SECOND),
     )
     plan = Plan(Purpose.POST_MEETING, "ja", rows, (), ())
-    st.file_transcription.plan = lambda language: plan
+    st.file_transcription.plan = lambda language, selected=None: plan
     st.metrics.running_transcribers = lambda: (0, "test")
     with RunLog(cwd=Path(sys.argv[2]), dog="shepherd", run_kind="post-meeting") as runlog:
         print(runlog.run_id, flush=True)
@@ -508,7 +510,7 @@ _QWEN_RETRY_CRASH = textwrap.dedent(
     import asyncio, os, sys
     from pathlib import Path
     from doggies.models.transcription import Chunking, Plan, Purpose, Recognizer
-    from doggies.services import shepherd_transcription as st, onnx_speech
+    from doggies.services import shepherd_transcription as st, onnx_speech, speech_models
     from doggies.services.runlog import RunLog
     from tests.services._fake_onnx_speech import FakeOnnx
     fake = FakeOnnx(on_run=lambda n: os._exit(3) if n == int(sys.argv[3]) else None)
@@ -518,9 +520,10 @@ _QWEN_RETRY_CRASH = textwrap.dedent(
     chunk = Chunking("fixed", 1)
     rows = (
         Recognizer("doggies-speech", None, None, post, chunk),
-        Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), post, chunk),
+        Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), post, chunk,
+                   resolved=speech_models.resolve_model("haas-ja-v1.5-int8")),
     )
-    st.file_transcription.plan = lambda language: Plan(Purpose.POST_MEETING, "ja", rows, (), ())
+    st.file_transcription.plan = lambda language, selected=None: Plan(Purpose.POST_MEETING, "ja", rows, (), ())
     st.metrics.running_transcribers = lambda: (0, "test")
     async def empty(*args, **kwargs): return ""
     st.file_transcription.speech_analyzer.transcribe_audio = empty

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from doggies import paths
-from doggies.models.transcription import MODELS, Model, legacy_model_dir, model_path_for_key
+from doggies.models.transcription import MODELS, ModelAsset, legacy_model_dir, model_path_for_key
 
 
 REPO_ROOT = paths.resolve_repo_root()
@@ -77,7 +77,7 @@ class WhisperConfig:
         key = key or LANGUAGE_DEFAULT_MODELS.get(language) or FALLBACK_MODEL
         return key if key in MODEL_KEYS else FALLBACK_MODEL
 
-    def model_for_language(self, language: str) -> Model:
+    def model_for_language(self, language: str) -> ModelAsset:
         return MODELS[self.resolve_model_key(language)]
 
     def model_path(self, language: str) -> Path:

@@ -83,7 +83,7 @@ def test_rejects_unproven_or_changed_candidate(recorded, change, normal):
 async def test_promotes_candidate_without_running_asr_and_resumes_checkpoint(recorded, monkeypatch, normal):
     directory, _, plan, run_id = recorded
     manifest.update(directory, delayed_transcription={"run_id": run_id, "reaped": True, "normal": normal})
-    monkeypatch.setattr(transcription.file_transcription, "plan", lambda _: plan)
+    monkeypatch.setattr(transcription.file_transcription, "plan", lambda _, selected=None: plan)
 
     async def forbidden(*args, **kwargs):
         raise AssertionError("照合済みの区間を再認識した")

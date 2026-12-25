@@ -619,6 +619,16 @@ def settings_get_cmd(key: str, json_output: bool) -> None:
     _sys.exit(run_get(Path.cwd(), key, layer="user", json_output=json_output))
 
 
+@settings_group.command("speech-models")
+@click.argument("action", type=click.Choice(["list", "inspect", "install", "cancel", "choose", "remove"]))
+@click.option("--json", "json_output", is_flag=True, required=True, help="結果を JSON で返す。")
+def speech_models_cmd(action: str, json_output: bool) -> None:
+    """高度な設定から端末の音声モデルを管理する。引数は標準入力の JSON 1 行。"""
+    from doggies.commands.speech_models import run
+
+    raise SystemExit(run(action))
+
+
 @settings_group.command("list")
 @click.option("--json", "json_output", is_flag=True, default=False, help="Emit a single JSON envelope line.")
 def settings_list_cmd(json_output: bool) -> None:

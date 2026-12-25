@@ -50,13 +50,27 @@ doggies project import /path/to/folder --restructure --only 決算書.pdf
 文字起こし設定の注意:
 
 - `whisper.model` は旧 whisper.cpp 用の日本語モデルの設定として残るが、
-  会議後認識には録音開始時の言語で日本語は Haas-ja v1.5、英語は Parakeet TDT 0.6B v2 を使う。
+  会議後認識の標準は録音開始時の言語により、日本語は Haas-ja v1.5、英語は Parakeet TDT 0.6B v2 を使う。
   標準モデルが不足している場合は、設定から依存パックを入れるか、
   通信できる環境で `doggies deps ensure --stt-models` を実行する。
   旧 Qwen のファイルは自動削除しない。
   desktop はこの旧モデルを選ばせない。`get --json` の `in_use` が会議の言語ごとの
   実際の手段（`language`・`recognizer`・`model_name`）を示す。
   手段が無ければ `recognizer` は `null`、OS 内蔵なら `model_name` は `null`。
+- 設定の「文字起こしの手段」→「高度な設定」で、端末の利用者ごとに会議後認識を変更できる。
+  Hugging Face の公開モデルのページ URL または `所有者/モデル名` を入力し、
+  版・容量・ライセンスを確認して取得する。取得と選択は別操作。
+  言語別に選択した版は次の録音から GUI と CLI に共通で適用される。
+  標準に戻してから追加版を削除できる。標準資産は保護される。
+  旧 Qwen は既知の配置と内容が一致するものだけ確認後に削除できる。
+  `doggies settings speech-models list --json` で端末の台帳を照会できる。
+- 対応するのは Haas-ja v1.5 または Parakeet TDT v2 と同じ CPU 版の
+  ONNX INT8 ファイル構成・入出力・特徴量・復号仕様を持つモデル。
+  日本語または英語の配布元の言語情報が必要。実際の認識品質は保証しない。
+  取得時の照合は配布元のファイルとの一致を確かめる。信頼できる配布元だけを使う。
+  追加版は `~/.doggies/models/additional`、選択と照合情報は
+  `~/.doggies/config/speech-models.json` に置く。
+  [動作例と復旧試験](history/20261225_asr_models.md)も参照。
 - `whisper.realtime_transcription` は廃止済み。`get` / `set` は未知キーとして断る。
   保存済みの値は効かず、listen / join は `settings_ignored` を記録する。
   読み取りでは設定を書き換えず、別の設定を保存したときに旧キーを除く。
