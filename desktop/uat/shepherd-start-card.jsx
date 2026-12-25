@@ -12,6 +12,8 @@ import { ProjectsContext } from '../src/hooks/useProjects'
 import { AgentRunsProvider } from '../src/hooks/agent-runs-provider'
 import { AgentRail } from '../src/components/agent-rail'
 import { SidebarProvider } from '../src/components/ui/sidebar'
+import { WorkspaceFocusProvider } from '../src/hooks/workspace-focus-provider'
+import { useWorkspaceFocus } from '../src/hooks/useWorkspaceFocus'
 import { fixtureProject } from '@/lib/shepherd'
 import '../src/globals.css'
 
@@ -19,6 +21,11 @@ const params = new URLSearchParams(location.search)
 applyLanguage(params.get('lang') === 'en' ? 'en' : 'ja')
 if (params.get('theme') === 'dark') document.documentElement.classList.add('dark')
 const post = params.get('scenario') === 'shepherd-post-meeting'
+// 作業一覧の行から会議の詳細を開く（Issue #526）。本体のサイドバーと同じ遷移の要求を出す。
+function Rail() {
+  const { focus } = useWorkspaceFocus()
+  return <AgentRail onSelect={(run) => void focus(run.projectPath, run.agent, run.target)} />
+}
 if (post && !fixtureProject) throw Error('provision desktop_home first')
 createRoot(document.getElementById('root')).render(
   <ProjectsContext.Provider value={post ? { initialLoaded: true, projects: [fixtureProject] } : null}>
@@ -28,15 +35,15 @@ createRoot(document.getElementById('root')).render(
         <MinutesJobProvider>
           <PostMeetingExtrasProvider>
             <MinutesCorrectChatProvider>
-              {post ? <AgentRunsProvider>
+              {post ? <WorkspaceFocusProvider><AgentRunsProvider>
                 <div className="flex h-full">
                   <aside className="w-64 border-r p-3" data-project={fixtureProject.path}>
                     {fixtureProject.name}
-                    <SidebarProvider className="min-h-0 flex-col"><AgentRail onSelect={() => {}} /></SidebarProvider>
+                    <SidebarProvider className="min-h-0 flex-col"><Rail /></SidebarProvider>
                   </aside>
                   <main className="min-w-0 flex-1"><ShepherdPane /></main>
                 </div>
-              </AgentRunsProvider> : <ShepherdPane />}
+              </AgentRunsProvider></WorkspaceFocusProvider> : <ShepherdPane />}
             </MinutesCorrectChatProvider>
           </PostMeetingExtrasProvider>
         </MinutesJobProvider>

@@ -5,7 +5,7 @@ import { useListenSession } from "@/hooks/useListenSession"
 import { useAgentRuns } from "@/hooks/useAgentRuns"
 import { WorkspaceFocusProvider } from "@/hooks/workspace-focus-provider"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { act, cleanup, render, screen, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { PaneLayoutProvider } from "@/hooks/pane-layout-provider"
 import { ListenSessionProvider } from "@/hooks/listen-session-provider"
@@ -79,6 +79,9 @@ afterEach(() => {
   runs.length = 0
   project.current = { name: "ProjA", path: "/proj/a" }
   vi.clearAllMocks()
+})
+afterEach(async () => {
+  vi.mocked((await import("@/lib/shepherd")).listRecordings).mockResolvedValue([])
 })
 
 function MeetingView() {
@@ -257,6 +260,46 @@ describe("会議の終了と作業一覧（#472）", () => {
     expect(startButton()).toBeTruthy()
     expect(screen.queryByText("定例の生成失敗")).toBeNull()
     expect(runs[0].kill).not.toHaveBeenCalled()
+  })
+
+  // Issue #526: 失敗で処理が終わった会議はホームのカードに出さず、録音を「未議事録の記録」へ返す。
+  const pendingRows = () => screen.queryAllByTitle("議事録化できていない録音（クリックで議事録化を実行）")
+  const recording = (busy: boolean) =>
+    ({ sessionTs: "20261125-100000", transcriptBytes: 12, preview: "冒頭", audioFile: null, minutesRel: null, busy })
+
+  it("失敗で処理が終わるとカードが消え、録音が未議事録の記録に並ぶ", async () => {
+    const user = userEvent.setup()
+    const { listRecordings } = await import("@/lib/shepherd")
+    vi.mocked(listRecordings).mockResolvedValue([recording(true)])
+    await stopFirstMeeting(user, { post: true })
+    emit(0, "post_meeting_failed", { error: "定例の生成失敗" })
+    // エラーの通知後もプロセスが動いている間はカードのまま。録音はまだ並べない。
+    expect(card().textContent).toContain("議事録化が完了しませんでした")
+    expect(pendingRows()).toHaveLength(0)
+
+    vi.mocked(listRecordings).mockResolvedValue([recording(false)])
+    close(0, { code: 1, signal: null })
+    expect(cards()).toBeNull()
+    await waitFor(() => expect(pendingRows()).toHaveLength(1))
+    expect(pendingRows()[0].querySelector(".animate-spin")).toBeNull()
+
+    // 失敗の理由は作業一覧の行から読める。閉じてもカードは戻らない。
+    await user.click(screen.getByRole("button", { name: "listen-1 failed" }))
+    expect(screen.getByText("定例の生成失敗")).toBeTruthy()
+    await user.click(screen.getByRole("button", { name: "スタンバイに戻る" }))
+    expect(cards()).toBeNull()
+    expect(pendingRows()).toHaveLength(1)
+  })
+
+  it("録音が残らない失敗は、ホームに何も出さず作業一覧の行だけを残す", async () => {
+    const user = userEvent.setup()
+    await stopFirstMeeting(user, { post: true })
+    emit(0, "post_meeting_failed", { error: "定例の生成失敗" })
+    close(0, { code: 1, signal: null })
+    expect(cards()).toBeNull()
+    expect(pendingRows()).toHaveLength(0)
+    expect(screen.queryByText(/未議事録の記録/)).toBeNull()
+    expect(screen.getByRole("button", { name: "listen-1 failed" })).toBeTruthy()
   })
 
   it("開かなかった成功行を消すとその会議だけ解放し、次の聞き取りを維持する", async () => {
