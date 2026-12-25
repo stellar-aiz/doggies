@@ -17,6 +17,7 @@ from typing import Any
 
 from doggies.commands.shepherd.audio_mix import mix_extent, read_mixed_interval
 from doggies.models.transcription import (
+    Plan,
     QUIET_SMOOTH_FRAMES,
     frame_loudness,
     quiet_frame_samples,
@@ -381,7 +382,14 @@ def next_interval(directory: Path, snapshot: dict, plan, start: int, minutes: in
 
 async def _work(directory: Path, run_id: str, minutes: int, inbox: asyncio.Queue, stop: asyncio.Event) -> None:
     language, _ = shepherd_session_manifest.session_language(directory)
-    plan = await asyncio.to_thread(file_transcription.session_plan, directory, language)
+    async with file_transcription.session_plan(directory, language) as plan:
+        await _work_plan(directory, run_id, minutes, inbox, stop, plan)
+
+
+async def _work_plan(
+    directory: Path, run_id: str, minutes: int, inbox: asyncio.Queue, stop: asyncio.Event, plan: Plan
+) -> None:
+    language = plan.language
     signature = candidates.fingerprint(plan)
     held = file_transcription.Held()
     start, processed = 0, 0

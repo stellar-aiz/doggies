@@ -36,7 +36,6 @@ from doggies.models.transcription import (
 )
 from doggies.services import (
     file_transcription,
-    speech_models,
     shepherd_host_metrics as metrics,
     shepherd_session_manifest,
     shepherd_transcription_candidates,
@@ -586,8 +585,7 @@ async def transcribe_session_audio(audio: Path, *, progress: ProgressCallback | 
         level = "info" if fallback_reason in ("no_manifest", "imported") else "warn"
         _event("session_language", level=level, language=language, source="default", reason=fallback_reason)
     # 1 つの録音は始めた時点の手段とモデルで最後まで文字起こしする（途中で設定を変えても混ぜない。#2993）。
-    plan = await asyncio.to_thread(file_transcription.session_plan, audio.parent, language)
-    with speech_models.lease(plan.model or ""):
+    async with file_transcription.session_plan(audio.parent, language) as plan:
         return await _transcribe_plan(audio, progress, plan, began)
 
 

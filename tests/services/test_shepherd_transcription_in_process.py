@@ -40,7 +40,7 @@ INTERVALS = ["0-16000", "16000-32000", "32000-48000"]
 def _plan(monkeypatch, *candidates: Recognizer, unready: tuple[Recognizer, ...] = ()) -> None:
     missing = tuple((rec, Unready("テストでそろっていないことにした", False)) for rec in unready)
     plan = Plan(Purpose.POST_MEETING, "ja", tuple(candidates), missing, ())
-    monkeypatch.setattr(st.file_transcription, "plan", lambda language: plan)
+    monkeypatch.setattr(st.file_transcription, "plan", lambda language, selected=None: plan)
 
 
 def _audio(path: Path, *, seconds: int = 3, rate: int = 16_000) -> Path:
@@ -166,7 +166,7 @@ _HARD_EXIT = textwrap.dedent(
         Recognizer("doggies-speech", None, None, post, ONE_SECOND),
     )
     plan = Plan(Purpose.POST_MEETING, "ja", rows, (), ())
-    st.file_transcription.plan = lambda language: plan
+    st.file_transcription.plan = lambda language, selected=None: plan
     st.metrics.running_transcribers = lambda: (0, "test")
     with RunLog(cwd=Path(sys.argv[2]), dog="shepherd", run_kind="post-meeting") as runlog:
         print(runlog.run_id, flush=True)
@@ -523,7 +523,7 @@ _QWEN_RETRY_CRASH = textwrap.dedent(
         Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), post, chunk,
                    resolved=speech_models.resolve_model("haas-ja-v1.5-int8")),
     )
-    st.file_transcription.plan = lambda language: Plan(Purpose.POST_MEETING, "ja", rows, (), ())
+    st.file_transcription.plan = lambda language, selected=None: Plan(Purpose.POST_MEETING, "ja", rows, (), ())
     st.metrics.running_transcribers = lambda: (0, "test")
     async def empty(*args, **kwargs): return ""
     st.file_transcription.speech_analyzer.transcribe_audio = empty

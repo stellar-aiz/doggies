@@ -23,7 +23,7 @@ import logging
 import time
 import tempfile
 import wave
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -281,26 +281,30 @@ _RUNTIMES: dict[str, _Runtime] = {
 }
 
 
-def session_plan(directory: Path, language: str) -> Plan:
-    key = shepherd_session_manifest.read(directory).get("speech_model")
-    if key is None:
-        return plan(language)
-    return plan(language, key)
+@contextlib.asynccontextmanager
+async def session_plan(directory: Path, language: str) -> AsyncIterator[Plan]:
+    """先行認識と会議後の認識で、準備判定から認識終了まで同じ版を保護する。"""
+    recorded = shepherd_session_manifest.read(directory).get("speech_model")
+    with contextlib.ExitStack() as held:
+        try:
+            selected = held.enter_context(speech_models.reserve_model(language, recorded))
+        except speech_models.Refused as exc:
+            raise AudioSourceUnavailable(str(exc)) from exc
+        yield await asyncio.to_thread(plan, language, selected)
 
 
-def plan(language: str, selected: str | None = None) -> Plan:
-    """選択とその版の定義を同じ台帳から一度だけ読み、候補に固定する。"""
-    data = speech_models.registry()
+def plan(language: str, selected: speech_models.ModelSelection | None = None) -> Plan:
+    """設定表示は現在の選択、認識時は確保済みの選択と同じ台帳から計画を作る。"""
     try:
-        key = speech_models.session_selection(selected, language, data)
+        selected = selected or speech_models.model_selection(language)
     except speech_models.Refused as exc:
         raise AudioSourceUnavailable(str(exc)) from exc
     return resolve(
         Purpose.POST_MEETING,
         language,
         lambda rec: _RUNTIMES[rec.runtime].unready(language, rec),
-        selected=key,
-        resolve_model=lambda model_id: speech_models.resolve_model(model_id, data),
+        selected=selected.key,
+        resolve_model=selected.resolve,
     )
 
 

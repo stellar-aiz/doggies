@@ -51,7 +51,8 @@ def install():
     return item["id"]
 
 
-def test_language_choice_pinning_and_release(catalog, tmp_path, monkeypatch):
+@pytest.mark.asyncio
+async def test_language_choice_pinning_and_release(catalog, tmp_path, monkeypatch):
     original = stt.MODELS.copy()
     key = install()
     assert install() == key
@@ -70,15 +71,17 @@ def test_language_choice_pinning_and_release(catalog, tmp_path, monkeypatch):
     with pytest.raises(source.Refused):
         models.remove(key)
     manifest.update(tmp_path, speech_model=key)
-    with models.lease(key), models.lease(key):
+    with models.reserve_model("en"), models.reserve_model("en"):
         models.choose("en", "")
-        assert ft.session_plan(tmp_path, "en").model == key
+        async with ft.session_plan(tmp_path, "en") as pinned:
+            assert pinned.model == key
         assert ft.plan("en").model == stt.STANDARD_MODEL_IDS[1]
         with pytest.raises(source.Refused, match="認識中"):
             models.remove(key)
     models.remove(key)
     assert not models.root(key).exists()
-    assert ft.session_plan(tmp_path, "en").model == stt.STANDARD_MODEL_IDS[1]
+    async with ft.session_plan(tmp_path, "en") as recovered:
+        assert recovered.model == stt.STANDARD_MODEL_IDS[1]
 
 
 def test_shared(catalog):
@@ -244,3 +247,94 @@ def test_plan_pins_definition_but_rechecks_files(catalog, monkeypatch):
     assert model.is_ready("en")
     model.primary.unlink()
     assert ft._onnx_speech_unready("en", plan.chosen) == model.recovery
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["record", "resume"])
+def test_selection_and_deletion_protection_are_atomic(catalog, tmp_path, monkeypatch, resume):
+    """台帳を読んだ瞬間に別操作を差し込み、録音と再開が同じ版を保護することを確かめる。"""
+    import asyncio
+
+    from doggies.commands.shepherd import listen
+    from doggies.services import shepherd_transcription as shepherd
+
+    key = install()
+    if resume:
+        manifest.update(tmp_path, language="en", speech_model=key)
+    else:
+        models.choose("en", key)
+
+    read = models.registry
+    attempts = []
+
+    def racing_read():
+        data = read()
+        monkeypatch.setattr(models, "registry", read)
+        try:
+            if not resume:
+                models.choose("en", "")
+            models.remove(key)
+        except source.Refused as exc:
+            attempts.append(str(exc))
+        else:
+            attempts.append("削除成功")
+        return data
+
+    def check_protection():
+        assert len(attempts) == 1 and "別の操作中" in attempts[0]
+        models.choose("en", "")
+        with pytest.raises(source.Refused, match="認識中"):
+            models.remove(key)
+        raise RuntimeError("試験終了")
+
+    async def recording(*args, **kwargs):
+        from doggies.paths import SESSIONS_DIR
+
+        assert manifest.read(tmp_path / SESSIONS_DIR / kwargs["session_ts"])["speech_model"] == key
+        check_protection()
+
+    async def transcribing(audio, progress, plan, began):
+        assert plan.model == key
+        check_protection()
+
+    monkeypatch.setattr(listen, "_listen", recording)
+    monkeypatch.setattr(shepherd, "_transcribe_plan", transcribing)
+    monkeypatch.setattr(models, "registry", racing_read)
+    with pytest.raises(RuntimeError, match="試験終了"):
+        if resume:
+            asyncio.run(shepherd.transcribe_session_audio(tmp_path / "audio.wav"))
+        else:
+            listen.run_listen(str(tmp_path), language="en")
+    models.remove(key)
+    assert not models.root(key).exists()
+
+
+@pytest.mark.asyncio
+async def test_session_protects_model_before_file_checks_and_releases_on_cancel(catalog, tmp_path, monkeypatch):
+    """準備判定で台帳を読み直さず、他の設定操作を妨げず、使用中の版だけを保護する。"""
+    import asyncio
+
+    key = install()
+    manifest.update(tmp_path, language="en", speech_model=key)
+    read = models.registry
+    snapshots = iter([read()])
+    monkeypatch.setattr(models, "registry", lambda: next(snapshots))
+    original = ft.plan
+    checked = []
+
+    def during_plan(language, selected):
+        result = original(language, selected)
+        assert result.model == key
+        monkeypatch.setattr(models, "registry", read)
+        models.choose("ja", "")
+        with pytest.raises(source.Refused, match="認識中"):
+            models.remove(key)
+        checked.append(key)
+        return result
+
+    monkeypatch.setattr(ft, "plan", during_plan)
+    with pytest.raises(asyncio.CancelledError):
+        async with ft.session_plan(tmp_path, "en"):
+            raise asyncio.CancelledError
+    assert checked == [key]
+    models.remove(key)
+    assert not models.root(key).exists()

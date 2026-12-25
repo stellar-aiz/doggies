@@ -23,8 +23,8 @@ def _use(monkeypatch, transcribe, *, fixed_chunks=True):
 
         original = st.file_transcription.plan
 
-        def fixed(language):
-            plan = original(language)
+        def fixed(language, selected=None):
+            plan = original(language, selected)
             return dataclasses.replace(
                 plan, candidates=tuple(dataclasses.replace(r, chunking=FIXED_20) for r in plan.candidates)
             )
@@ -292,7 +292,9 @@ async def test_model_is_fixed_when_transcription_starts(tmp_path, monkeypatch):
     speech = Recognizer("doggies-speech", None, None, post, FIXED_20)
     haas = _haas_row(post)
     plans = iter([_fixed_row_plan(speech, haas, unready=(speech,))])
-    monkeypatch.setattr(st.file_transcription, "plan", lambda language: next(plans))  # 2 回目を読めば落ちる
+    monkeypatch.setattr(
+        st.file_transcription, "plan", lambda language, selected=None: next(plans)
+    )  # 2 回目を読めば落ちる
     used: list[list[str]] = []
 
     async def run_file(audio, language="ja", *, recognizers, **_):
@@ -328,7 +330,7 @@ async def test_os_speech_chosen_records_no_model_and_doctor_renders_it(tmp_path,
     post = frozenset({Purpose.POST_MEETING})
     speech = Recognizer("doggies-speech", None, None, post, FIXED_20)
     haas = _haas_row(post)
-    monkeypatch.setattr(st.file_transcription, "plan", lambda language: _fixed_row_plan(speech, haas))
+    monkeypatch.setattr(st.file_transcription, "plan", lambda language, selected=None: _fixed_row_plan(speech, haas))
     _use(monkeypatch, lambda chunk: _text(chunk.stem))
     audio = tmp_path / "20261105-110000" / "audio.wav"
     audio.parent.mkdir()
@@ -364,7 +366,7 @@ async def test_interval_record_names_the_model_of_the_recognizer_that_processed_
     post = frozenset({Purpose.POST_MEETING})
     speech = Recognizer("doggies-speech", None, None, post, FIXED_20)
     haas = _haas_row(post)
-    monkeypatch.setattr(ft, "plan", lambda language: _fixed_row_plan(speech, haas))
+    monkeypatch.setattr(ft, "plan", lambda language, selected=None: _fixed_row_plan(speech, haas))
 
     async def os_speech(path, locale="ja-JP", *, timeout=None):
         return None if path.stem == "20-40" else f"内蔵{path.stem}"  # 2 区間目だけ空 → 次の手段へ
@@ -616,7 +618,7 @@ def _fixed_plan():
 
 
 def _use_plan(monkeypatch, plan):
-    monkeypatch.setattr(st.file_transcription, "plan", lambda language: plan)
+    monkeypatch.setattr(st.file_transcription, "plan", lambda language, selected=None: plan)
 
 
 def _samples(path, values, *, width=2):

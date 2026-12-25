@@ -152,7 +152,7 @@ from doggies.models.transcription import FileRun, Plan, Purpose, RECOGNIZERS
 ending = sys.argv[1]
 args = dict(zip(sys.argv[2::2], sys.argv[3::2]))
 directory = Path(args['--session-dir'])
-delayed.file_transcription.plan = lambda _: Plan(Purpose.POST_MEETING, 'ja', (RECOGNIZERS[-1],), (), ())
+delayed.file_transcription.plan = lambda _, selected=None: Plan(Purpose.POST_MEETING, 'ja', (RECOGNIZERS[-1],), (), ())
 
 async def recognize(path, **kwargs):
     if path.stem == '0-320000':
@@ -168,7 +168,7 @@ delayed.run_child(directory, args['--run-id'], int(args['--minutes']), args['--p
     monkeypatch.setattr(delayed, "worker_command", lambda: [sys.executable, "-c", script, ending])
     monkeypatch.setattr(delayed, "GRACE_SECONDS", 0.1)
     monkeypatch.setattr(delayed, "REAP_SECONDS", 2)
-    monkeypatch.setattr(transcription.file_transcription, "plan", lambda _: plan)
+    monkeypatch.setattr(transcription.file_transcription, "plan", lambda _, selected=None: plan)
     recognized = []
 
     async def recognize(chunk, *_args, **_kwargs):
@@ -231,7 +231,7 @@ async def test_management_setup_failure_does_not_send_start_or_load_asr(tmp_path
 async def test_worker_retains_one_model_and_persists_complete_candidates(tmp_path, monkeypatch):
     snapshot = make_recording(tmp_path)
     plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[-1],), (), ())
-    monkeypatch.setattr(delayed.file_transcription, "plan", lambda _: plan)
+    monkeypatch.setattr(delayed.file_transcription, "plan", lambda _, selected=None: plan)
     stop = asyncio.Event()
     calls, loads, closed = [], [], []
 
@@ -274,7 +274,7 @@ async def test_a_partly_recognized_interval_is_not_a_candidate(tmp_path, monkeyp
     """#3507 AC-6: 救済で片側だけ認識できた区間（``text`` なし、``partial`` あり）は候補にしない。"""
     snapshot = make_recording(tmp_path)
     plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[-1],), (), ())
-    monkeypatch.setattr(delayed.file_transcription, "plan", lambda _: plan)
+    monkeypatch.setattr(delayed.file_transcription, "plan", lambda _, selected=None: plan)
     stop = asyncio.Event()
 
     async def recognize(path, **_kwargs):
@@ -416,7 +416,7 @@ async def test_waiting_on_an_unknown_source_names_the_state(tmp_path, monkeypatc
     snapshot = make_recording(tmp_path)
     snapshot["sources"]["desktop"] = {"started_at": 1000, "incomplete": False}
     plan = Plan(Purpose.POST_MEETING, "ja", (RECOGNIZERS[-1],), (), ())
-    monkeypatch.setattr(delayed.file_transcription, "plan", lambda _: plan)
+    monkeypatch.setattr(delayed.file_transcription, "plan", lambda _, selected=None: plan)
     stop = asyncio.Event()
     inbox = asyncio.Queue(maxsize=1)
     inbox.put_nowait(snapshot)

@@ -10,6 +10,7 @@ import tempfile
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 
 from doggies import paths
@@ -127,13 +128,25 @@ def _ready(data: dict, key: str, language: str) -> bool:
     return model is not None and model.is_ready(language)
 
 
-def session_selection(key: str | None, language: str, data: dict) -> str:
+@dataclass(frozen=True)
+class ModelSelection:
+    """録音に残す選択と、その判断に使った台帳。使用期間は reserve_model が管理する。"""
+
+    key: str
+    _data: dict
+
+    def resolve(self, key: str) -> stt.TranscriptionModel | None:
+        return resolve_model(key, self._data)
+
+
+def model_selection(language: str, recorded: str | None = None) -> ModelSelection:
     """空文字は標準を固定。古い録音・削除済みの版は現在の選択で再計算する。"""
-    if key is None or (custom(key) and key not in data["items"]):
-        return selection(language, data)
-    if key != "" and not custom(key):
+    data = registry()
+    if recorded is None or (custom(recorded) and recorded not in data["items"]):
+        return ModelSelection(selection(language, data), data)
+    if recorded != "" and not custom(recorded):
         raise Refused(RECOVERY)
-    return key
+    return ModelSelection(recorded, data)
 
 
 @contextmanager
@@ -146,21 +159,27 @@ def _guard() -> Iterator[None]:
 
 
 @contextmanager
-def lease(key: str) -> Iterator[None]:
-    """録音・再開ごとの OS ロック。複数会議で同じモデルを使用できる。"""
-    if not custom(key):
-        yield
-        return
+def _lease(key: str) -> Iterator[None]:
+    """台帳ロック中に取得する。会議ごとに別のトークンを持ち、同じ版を並行利用できる。"""
     token = _config().parent / "speech-active" / f"{key}.{uuid.uuid4().hex}"
     try:
-        with ExitStack() as stack:
-            with _guard():
-                if key not in registry()["items"]:
-                    raise Refused(RECOVERY)
-                stack.enter_context(exclusive_lock(token))
+        with exclusive_lock(token):
             yield
     finally:
         token.unlink(missing_ok=True)
+
+
+@contextmanager
+def reserve_model(language: str, recorded: str | None = None) -> Iterator[ModelSelection]:
+    """選択から使用開始まで削除と排他にし、ファイル検査・認識中は使用権だけを保つ。"""
+    with ExitStack() as held:
+        with _guard():
+            selected = model_selection(language, recorded)
+            if selected.key:
+                if selected.key not in selected._data["items"]:
+                    raise Refused(RECOVERY)
+                held.enter_context(_lease(selected.key))
+        yield selected
 
 
 def _idle(key: str) -> None:

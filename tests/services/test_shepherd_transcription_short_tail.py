@@ -87,7 +87,7 @@ def save_prefix(directory, pcm, plan, timing, run_id, prefix):
 async def test_final_intervals_only_reuse_matching_candidates_and_current_checkpoints(tmp_path, monkeypatch, old_rule):
     pcm, plan, timing, run_id, prefix, final = prepare(tmp_path)
     audio = tmp_path / "audio.wav"
-    monkeypatch.setattr(transcription.file_transcription, "plan", lambda _: plan)
+    monkeypatch.setattr(transcription.file_transcription, "plan", lambda _, selected=None: plan)
     # 古い版の途中結果は、境界が同じ先頭部分でも使わない。
     with monkeypatch.context() as old:
         old.setattr(transcription, "QUIET_RULE", "quietest-int-v1")
