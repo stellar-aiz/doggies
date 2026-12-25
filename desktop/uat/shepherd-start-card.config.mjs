@@ -107,7 +107,11 @@ export function runShepherdListen({onEvent,onClose,audioSelection}){
   }
   return {stop(){},kill(){}};
 }
-export function runRegenerateMinutes(){return {cancel(){}}}
+// Issue #526: 失敗した会議の録音を「未議事録の記録」からやり直す。成功として議事録を保存する。
+export function runRegenerateMinutes({onEvent}){
+  setTimeout(()=>{setState('saved');onEvent({event:'minutes_written',payload:minutes()})},300);
+  return {cancel(){}};
+}
 export function runIngest(){return {cancel(){}}}
 export async function listActiveRecordings(){
   const step=state();
@@ -116,7 +120,12 @@ export async function listActiveRecordings(){
   return {recordings:active?[{projectDir:fixtureProject.path,sessionTs:ts,stopRequested:!!post,post}]:[],uncheckedProjectDirs:[]};
 }
 export async function requestRecordingStop(){setState('transcription')}
-export async function listRecordings(){return []}
+// Issue #526: sessionStorage の recording=kept のときだけ録音を残す。失敗で終わるまでは処理中として返す。
+export async function listRecordings(){
+  const step=state();
+  if(sessionStorage.getItem('recording')!=='kept'||!['transcription','minutes','failed'].includes(step))return [];
+  return [{sessionTs:ts,transcriptBytes:12,preview:'（録音の冒頭）',audioFile:null,minutesRel:null,busy:step!=='failed'}];
+}
 export function runShepherdLead(){return {promise:never(),cancel(){}}}
 export function listPostMeetingExtras(){return Promise.resolve([])}
 export function runPostMeetingExtras(){return {cancel(){}}}
