@@ -136,7 +136,8 @@ export function ProjectSettingsDialog({
         const values = "error" in loaded ? {} : initialConnectorSettings(loaded.connectors, loaded.listing.settings)
         setNotify(loaded)
         const autoPatrol = rawAutoPatrol !== "false"
-        const settings = { autoPatrol, deleteRecordings: recordingPermission === "true", notify: values }
+        const deleteRecordings = recordingPermission === null || recordingPermission === "true"
+        const settings = { autoPatrol, deleteRecordings, notify: values }
         setInitial({ type, ...settings })
         setForm({ type: type ?? DEFAULT_PROJECT_TYPE, ...settings })
       })

@@ -134,10 +134,12 @@ def test_automatic_keeps_new_rules_manual_by_default(tmp_path, monkeypatch):
 
 
 def test_patrol_groom_protects_originals_and_reports_partial_failure(tmp_path, monkeypatch):
+    from doggies.commands import project_settings
 
     isolate_temp(monkeypatch, tmp_path)
     now = datetime.now()
     project, ts = _fixture(tmp_path, now)
+    project_settings.set_value(project, "doberman.auto_delete_recordings", "false")
     expired = make_folder("husky", project, husky_conversation(project, now, 45))
     recent = make_folder("doberman", project, doberman_conversation(project, now, 1))
     sessions = project / ".doggies/sessions"

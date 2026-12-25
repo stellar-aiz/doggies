@@ -971,7 +971,7 @@ def automatic(
     """案件ロック下で自動整理の対象があるかを返す。execute_if 省略時は走査だけで終える。"""
     try:
         candidates, _, _ = scan(project, log=log, now=clock().replace(tzinfo=None))
-        allowed = project_settings.get_value(project, "doberman.auto_delete_recordings") == "true"
+        allowed = project_settings.get_value(project, "doberman.auto_delete_recordings") in (None, "true")
         selected = []
         for item in candidates:
             policy = RULES[item["rule"]].auto_policy

@@ -843,13 +843,14 @@ def test_patrol_groom_keeps_recording_when_stop_ledger_is_unreadable(tmp_path, m
     assert old.exists()
 
 
-def test_patrol_groom_rechecks_age_and_permission(tmp_path, monkeypatch, children):
+@pytest.mark.parametrize("revoke", [False, True])
+def test_patrol_groom_rechecks_age_and_permission(tmp_path, monkeypatch, children, revoke):
     from doggies.commands import project_settings
     from tests.commands.test_doberman_groom import _session, _ts
 
     _indexed(tmp_path, monkeypatch)
     key = "doberman.auto_delete_recordings"
-    project_settings.set_value(tmp_path, key, "true")
+    assert project_settings.get_value(tmp_path, key) is None
     old = _session(tmp_path, _ts(_NOW, 30, -3600), minutes=False) / "audio.wav"
     young = _session(tmp_path, _ts(_NOW, 29), minutes=False) / "audio.wav"
     assert _invoke(tmp_path, "--due")[1]["reason"] == "not_yet"
@@ -858,9 +859,10 @@ def test_patrol_groom_rechecks_age_and_permission(tmp_path, monkeypatch, childre
     _at(monkeypatch, minutes=60)
     due = _invoke(tmp_path, "--due")[1]
     assert due["due"] and due["reason"] == "groom" and old.exists()
-    project_settings.set_value(tmp_path, key, "false")
-    assert _invoke(tmp_path, "--auto")[0] == 0 and old.exists()
-    project_settings.set_value(tmp_path, key, "true")
+    if revoke:
+        project_settings.set_value(tmp_path, key, "false")
+        assert _invoke(tmp_path, "--auto")[0] == 0 and old.exists()
+        project_settings.set_value(tmp_path, key, "true")
     assert _invoke(tmp_path, "--auto")[0] == 0 and not old.exists()
     assert _invoke(tmp_path, "--auto")[0] == 0 and young.exists()
 
