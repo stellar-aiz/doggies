@@ -131,7 +131,7 @@ def onnx_row(monkeypatch: pytest.MonkeyPatch):
     """ONNX のモデルの宣言 1 件と、その ONNX Runtime の行を表の先頭に差し込む（#3191 AC-4。本体に足すのは #3172）。"""
     from doggies.models import transcription as tr
 
-    model = tr.Model(
+    model = tr.ModelAsset(
         name="ONNX のモデル（テスト用）",
         url="https://example.invalid/onnx-test.onnx",
         file="onnx-test.onnx",

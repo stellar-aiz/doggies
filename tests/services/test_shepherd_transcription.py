@@ -262,6 +262,16 @@ async def test_resumed_intervals_are_counted_with_their_audio_length(tmp_path, m
     assert (final["reused"], final["recognized"], final["failed"]) == (2, 1, 0)
 
 
+def _haas_row(post):
+    from doggies.models.transcription import FIXED_20, Recognizer
+    from doggies.services import speech_models
+
+    model_id = "haas-ja-v1.5-int8"
+    return Recognizer(
+        "onnxruntime", model_id, frozenset({"ja"}), post, FIXED_20, resolved=speech_models.resolve_model(model_id)
+    )
+
+
 def _fixed_row_plan(*rows, unready=()):
     from doggies.models.transcription import Plan, Purpose, Unready
 
@@ -280,8 +290,8 @@ async def test_model_is_fixed_when_transcription_starts(tmp_path, monkeypatch):
 
     post = frozenset({Purpose.POST_MEETING})
     speech = Recognizer("doggies-speech", None, None, post, FIXED_20)
-    qwen = Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), post, FIXED_20)
-    plans = iter([_fixed_row_plan(speech, qwen, unready=(speech,))])
+    haas = _haas_row(post)
+    plans = iter([_fixed_row_plan(speech, haas, unready=(speech,))])
     monkeypatch.setattr(st.file_transcription, "plan", lambda language: next(plans))  # 2 回目を読めば落ちる
     used: list[list[str]] = []
 
@@ -297,11 +307,11 @@ async def test_model_is_fixed_when_transcription_starts(tmp_path, monkeypatch):
     with RunLog(cwd=tmp_path, dog="shepherd", run_kind="post-meeting") as runlog:
         assert (await st.transcribe_session_audio(audio)).complete
     events = _events(runlog)
-    assert used == [[speech.id, qwen.id]] * 3
+    assert used == [[speech.id, haas.id]] * 3
     recognizers = next(e["payload"] for e in events if e["event"] == "file_transcription_recognizers")
     started = next(e["payload"] for e in events if e["event"] == "file_transcription_started")
     finalized = next(e["payload"] for e in events if e["event"] == "file_transcription_finalized")
-    assert recognizers["chosen"] == qwen.id and recognizers["model"] == "haas-ja-v1.5-int8"
+    assert recognizers["chosen"] == haas.id and recognizers["model"] == "haas-ja-v1.5-int8"
     for payload in (started, finalized):
         assert payload["model"] == "haas-ja-v1.5-int8" and payload["model_file"] == "haas-ja-v1.5-int8/encoder.onnx"
     done = [e["payload"]["model"] for e in events if e["event"] == "file_transcription_interval_done"]
@@ -317,8 +327,8 @@ async def test_os_speech_chosen_records_no_model_and_doctor_renders_it(tmp_path,
 
     post = frozenset({Purpose.POST_MEETING})
     speech = Recognizer("doggies-speech", None, None, post, FIXED_20)
-    qwen = Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), post, FIXED_20)
-    monkeypatch.setattr(st.file_transcription, "plan", lambda language: _fixed_row_plan(speech, qwen))
+    haas = _haas_row(post)
+    monkeypatch.setattr(st.file_transcription, "plan", lambda language: _fixed_row_plan(speech, haas))
     _use(monkeypatch, lambda chunk: _text(chunk.stem))
     audio = tmp_path / "20261105-110000" / "audio.wav"
     audio.parent.mkdir()
@@ -353,8 +363,8 @@ async def test_interval_record_names_the_model_of_the_recognizer_that_processed_
 
     post = frozenset({Purpose.POST_MEETING})
     speech = Recognizer("doggies-speech", None, None, post, FIXED_20)
-    qwen = Recognizer("onnxruntime", "haas-ja-v1.5-int8", frozenset({"ja"}), post, FIXED_20)
-    monkeypatch.setattr(ft, "plan", lambda language: _fixed_row_plan(speech, qwen))
+    haas = _haas_row(post)
+    monkeypatch.setattr(ft, "plan", lambda language: _fixed_row_plan(speech, haas))
 
     async def os_speech(path, locale="ja-JP", *, timeout=None):
         return None if path.stem == "20-40" else f"内蔵{path.stem}"  # 2 区間目だけ空 → 次の手段へ
@@ -504,7 +514,7 @@ def _resources(monkeypatch, tmp_path, *, speech: bool, qwen: bool):
     monkeypatch.setattr(onnx_speech, "installed", lambda: True)
     monkeypatch.setattr(transcription_models, "model_dir", lambda: tmp_path / "models")
     if qwen:
-        monkeypatch.setattr(st.file_transcription, "require_model", lambda *args, **kwargs: None)
+        monkeypatch.setattr(transcription_models, "model_state", lambda *args: transcription_models.ModelState.READY)
 
 
 @pytest.mark.parametrize("speech", [True, False])

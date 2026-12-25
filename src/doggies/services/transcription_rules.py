@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 
 from doggies.domain.shepherd.ports import AudioSourceUnavailable
-from doggies.models.transcription import Model, ModelState, model_state
+from doggies.models.transcription import ModelAsset, asset_problem
 
 
 ANSI_RE = re.compile(r"\033\[[0-9;]*[a-zA-Z]")
@@ -99,7 +99,7 @@ def file_threads() -> int:
 STT_MODELS_RECOVERY = "→ doggies deps ensure --stt-models を実行してダウンロードしてください。"
 
 
-def require_model(model_path: Path, model: Model, *, language: str, model_key: str, recovery: str) -> None:
+def require_model(model_path: Path, model: ModelAsset, *, language: str, model_key: str, recovery: str) -> None:
     """モデルのファイルがそろっているかを、使う前に確かめる (#799, #898, #901, #1755)。
 
     欠落していれば source-neutral な :class:`AudioSourceUnavailable` を、ユーザー向けの
@@ -112,18 +112,6 @@ def require_model(model_path: Path, model: Model, *, language: str, model_key: s
     いる旨を書く: 対処（取り直し）は同じでも、ユーザーが目にするのは「在るのに動かない」
     状態なので、文言が合っていないと自分のファイルが疑わしいと気付けない。
     """
-    state = model_state(model, model_path)
-    if state is ModelState.READY:
-        return
-    context = f"  解決言語: {language}\n  モデルキー: {model_key}\n  状態: {state}"
-    if state is ModelState.MISSING:
-        raise AudioSourceUnavailable(
-            f"音声認識モデルが未ダウンロードです: {model.name}\n{context}\n  期待パス: {model_path}\n{recovery}"
-        )
-    raise AudioSourceUnavailable(
-        f"音声認識モデルのファイルが壊れています（ダウンロードが途中で切れています）: {model.name}\n"
-        f"{context}\n"
-        f"  パス: {model_path}\n"
-        f"  期待サイズ: {model.size:,} バイト / 実際: {model_path.stat().st_size:,} バイト\n"
-        f"{recovery}（手動での削除は不要です）。"
-    )
+    reason = asset_problem(model_path, model, language=language, model_key=model_key, recovery=recovery)
+    if reason:
+        raise AudioSourceUnavailable(reason)

@@ -18,6 +18,7 @@ from doggies.services import speech_sources as source
 from doggies.services.json_store import write_json_atomic
 from doggies.services.project_memory import MemoryOperationError, exclusive_lock
 from doggies.services.speech_sources import Refused
+from doggies.services.transcription_rules import STT_MODELS_RECOVERY
 
 RECOVERY = "追加モデルを使用できません。高度な設定で同じ版を再取得するか、標準に戻してください。"
 OLD = "Qwen3-ASR-0.6B-Q5_K_M.gguf"
@@ -45,19 +46,15 @@ def registry() -> dict:
     raise Refused("音声モデルの台帳を読み取れません。")
 
 
-def selection(language: str) -> str:
-    key = registry()["selected"].get(language, "")
+def selection(language: str, data: dict | None = None) -> str:
+    key = (data if data is not None else registry())["selected"].get(language, "")
     if key and not custom(key):
         raise Refused(RECOVERY)
     return key
 
 
 def _safe(path: Path) -> Path:
-    if any(
-        p.is_symlink() or p.is_junction()
-        for p in (path, *path.parents)
-        if p != Path.home() and Path.home() in p.parents
-    ):
+    if stt.has_link(path):
         raise Refused("リンク先は操作できません。")
     return path
 
@@ -72,39 +69,71 @@ def root(key: str) -> Path:
     return _safe(_store() / key)
 
 
-def entry(key: str) -> dict:
-    row = registry()["items"].get(key)
-    if not row or row["loader"] not in source.FORMATS:
-        raise Refused(RECOVERY)
-    return row
-
-
-def files(key: str) -> list[Path]:
-    folder = root(key)
-    return [_safe(folder / name) for name in source.names(entry(key)["loader"])]
-
-
-def ready(key: str, language: str) -> bool:
+def resolve_model(key: str, data: dict | None = None) -> stt.TranscriptionModel | None:
+    """製品の静的宣言と、利用者が検証済みの版を実行時の同じ形で返す。"""
+    if not custom(key):
+        bundle = stt.resolve_model_bundle(key)
+        primary = stt.MODELS[key]
+        languages = next(r.languages for r in stt.RECOGNIZERS if r.model == key)
+        return stt.TranscriptionModel(
+            id=key,
+            name=primary.name,
+            revision=primary.url.partition("/resolve/")[2].partition("/")[0],
+            loader=bundle.loader,
+            languages=languages,
+            primary=stt.model_path_for_key(key),
+            assets=tuple((stt.model_path_for_key(k), stt.MODELS[k]) for k in bundle.files),
+            recovery=stt.Unready(STT_MODELS_RECOVERY, fetchable=True),
+        )
     try:
-        row = entry(key)
-        if language not in row["languages"]:
-            return False
-        for path in files(key):
-            model = stt.Model(
-                row["repo"],
-                "",
-                path.name,
-                "",
-                row["files"][path.name][0],
-                row["license"],
-                "onnx",
-                row["hashes"][path.name],
+        row = (data if data is not None else registry())["items"][key]
+        loader = row["loader"]
+        folder = root(key)
+        assets = tuple(
+            (
+                _safe(folder / name),
+                stt.ModelAsset(
+                    name=row["repo"],
+                    url="",
+                    file=name,
+                    desc="",
+                    size=row["files"][name][0],
+                    license=row["license"],
+                    format="onnx",
+                    sha256=row["hashes"][name],
+                ),
             )
-            if stt.model_state(model, path) != stt.ModelState.READY or path.stat().st_nlink != 1:
-                return False
-        return True
-    except (OSError, ValueError, KeyError):
-        return False
+            for name in source.names(loader)
+        )
+        if not all(asset.sha256 for _, asset in assets):
+            return None
+        return stt.TranscriptionModel(
+            id=key,
+            name=f"{row['repo']} · {row['revision'][:8]}",
+            revision=row["revision"],
+            loader=loader,
+            languages=frozenset(row["languages"]),
+            primary=folder / source.main_file(loader),
+            assets=assets,
+            recovery=stt.Unready(RECOVERY, fetchable=False),
+            exclusive_files=True,
+        )
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
+def _ready(data: dict, key: str, language: str) -> bool:
+    model = resolve_model(key, data)
+    return model is not None and model.is_ready(language)
+
+
+def session_selection(key: str | None, language: str, data: dict) -> str:
+    """空文字は標準を固定。古い録音・削除済みの版は現在の選択で再計算する。"""
+    if key is None or (custom(key) and key not in data["items"]):
+        return selection(language, data)
+    if key != "" and not custom(key):
+        raise Refused(RECOVERY)
+    return key
 
 
 @contextmanager
@@ -146,7 +175,7 @@ def _idle(key: str) -> None:
 def choose(language: str, key: str) -> None:
     with _guard():
         data = registry()
-        if language not in ("ja", "en") or (key and (not custom(key) or not ready(key, language))):
+        if language not in ("ja", "en") or (key and (not custom(key) or not _ready(data, key, language))):
             raise Refused(RECOVERY)
         data["selected"][language] = key
         write_json_atomic(_config(), data)
@@ -169,26 +198,27 @@ def _known(path: Path) -> bool:
 def inventory() -> dict:
     data = registry()
     rows = []
-    for key in stt.STANDARD_MODEL_IDS:
-        assets = [(stt.MODELS[k], stt.model_path_for_key(k)) for k in stt.STANDARD_FILES[key]]
-        model = stt.MODELS[key]
-        rows.append(
-            dict(
+    for key in (*stt.STANDARD_MODEL_IDS, *data["items"]):
+        model = resolve_model(key, data)
+        if key in data["items"]:
+            row = {**data["items"][key], "kind": "added"}
+        else:
+            assert model is not None
+            row = dict(
                 id=key,
                 kind="standard",
                 repo=model.name,
-                revision=model.url.split("/resolve/")[1].split("/")[0],
-                languages=sorted(next(r.languages or () for r in stt.RECOGNIZERS if r.model == key)),
-                size=sum(p.stat().st_size for _, p in assets if p.is_file()),
-                ready=all(stt.model_state(m, p) == stt.ModelState.READY for m, p in assets),
+                revision=model.revision,
+                languages=sorted(model.languages or ()),
             )
+        size = 0
+        if model:
+            for path in model.paths:
+                if path.is_file() and (not model.exclusive_files or path.stat().st_nlink == 1):
+                    size += path.stat().st_size
+        rows.append(
+            {**row, "size": size, "ready": bool(model and row["languages"] and model.is_ready(row["languages"][0]))}
         )
-    for key, item in data["items"].items():
-        try:
-            size = sum(p.stat().st_size for p in files(key) if p.is_file() and p.stat().st_nlink == 1)
-        except (OSError, Refused):
-            size = 0
-        rows.append({**item, "kind": "added", "size": size, "ready": ready(key, item["languages"][0])})
     for key, path in old_paths().items():
         if _known(path):
             rows.append(
@@ -254,8 +284,9 @@ def install(repo: str, revision: str, key: str, progress: Callable[[int, int], N
 def _install(repo: str, revision: str, key: str, progress: Callable[[int, int], None]) -> None:
     from doggies.services.speech_validation import validate
 
-    existing = registry()["items"].get(key)
-    if existing and ready(key, existing["languages"][0]):
+    data = registry()
+    existing = data["items"].get(key)
+    if existing and _ready(data, key, existing["languages"][0]):
         return
     item = next((x for x in source.inspect(repo, revision) if x["id"] == key), None)
     if not item:
@@ -278,7 +309,7 @@ def _install(repo: str, revision: str, key: str, progress: Callable[[int, int], 
 def _publish(key: str, item: dict, stage: Path) -> None:
     with _guard():
         data = registry()
-        if key in data["items"] and ready(key, item["languages"][0]):
+        if key in data["items"] and _ready(data, key, item["languages"][0]):
             return
         _idle(key)
         dest = _owned(key, item["loader"])

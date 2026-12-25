@@ -44,7 +44,7 @@ from doggies.domain.shepherd.events import (
 from doggies.models import transcription
 from doggies.models.transcription import (
     MODELS,
-    Model,
+    ModelAsset,
     ModelState,
     legacy_model_dir,
     model_dir,
@@ -179,7 +179,7 @@ def _runtime_available(module: str) -> bool:
 STT_MODEL_ASSET_PREFIXES = ("ggml:", "onnx:")
 """STT（文字起こし）モデルのアセット名の接頭辞。``_build_assets`` の命名と同じ場所で持つ。
 
-モデルのファイルは ``{形式}:{キー}``（``Model.format``。whisper.cpp 用は ``ggml``、標準モデル は ``onnx``。#3172）。
+モデルのファイルは ``{形式}:{キー}``（``ModelAsset.format``。whisper.cpp 用は ``ggml``、標準は ``onnx``。#3172）。
 """
 
 
@@ -213,7 +213,7 @@ def model_asset(key: str, pack: Path | None = None) -> Asset:
 
 
 #: 依存パック（利用者が選ぶフォルダ）の中で、モデルのファイルを置くサブフォルダの名前。
-#: ``<フォルダ>/models/<Model.file>`` の形で置く。照合はコードに固定した SHA256 で行うので、目録は持たない。
+#: ``<フォルダ>/models/<ModelAsset.file>`` の形で置く。照合はコードに固定した SHA256 で行うので、目録は持たない。
 PACK_MODELS_DIR = "models"
 
 _COPY_CHUNK = 1024 * 1024
@@ -224,7 +224,7 @@ def pack_model_path(pack: Path, key: str) -> Path:
     return pack / PACK_MODELS_DIR / MODELS[key].file
 
 
-def copy_from_pack(src: Path, dest: Path, model: Model) -> None:
+def copy_from_pack(src: Path, dest: Path, model: ModelAsset) -> None:
     """依存パックのモデルを照合しながら置き場へ写す。通信はしない。
 
     ``_download_file`` と同じく ``.part`` へ書き、サイズと SHA256 が合ったときだけ ``os.replace`` する。

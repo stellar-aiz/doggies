@@ -96,7 +96,9 @@ def test_shared(catalog):
 def test_corruption_repair_and_failures(catalog, monkeypatch):
     key = install()
     models.choose("en", key)
-    path = models.files(key)[-1]
+    model = models.resolve_model(key)
+    assert model is not None
+    path = model.paths[-1]
     original = path.read_bytes()
     path.write_bytes(b"!" * len(original))
     plan = ft.plan("en")
@@ -149,13 +151,15 @@ def test_delete_scope(catalog, tmp_path):
     unrelated.unlink()
     target = tmp_path / "external"
     target.write_text("keep")
-    path = models.files(key)[0]
+    model = models.resolve_model(key)
+    assert model is not None
+    path = model.paths[0]
     path.unlink()
     try:
         path.symlink_to(target)
     except OSError:
         pytest.skip("リンク作成権限なし")
-    assert not models.ready(key, "en")
+    assert not model.is_ready("en")
     with pytest.raises(source.Refused):
         models.remove(key)
     assert target.read_text() == "keep"
@@ -212,3 +216,31 @@ def test_unsafe_tensor_before_loading(tmp_path):
     path.write_bytes(onnx.ModelProto().SerializeToString())
     with pytest.raises(source.Refused, match="入出力"):
         validation._graph(path, 10)
+
+
+def test_plan_pins_definition_but_rechecks_files(catalog, monkeypatch):
+    """台帳は計画時に一度だけ読む。利用直前の実ファイル検査は省かない。"""
+    from doggies.services import shepherd_transcription as shepherd
+
+    key = install()
+    models.choose("en", key)
+    standard = ft.plan("ja").resolved
+    assert isinstance(standard, stt.TranscriptionModel)
+    assert standard.primary_file == "haas-ja-v1.5-int8/encoder.onnx"
+    assert standard.primary == stt.model_path_for_key(standard.id)
+
+    snapshots = iter([models.registry()])
+    monkeypatch.setattr(models, "registry", lambda: next(snapshots))
+    plan = ft.plan("en")
+    model = plan.resolved
+    assert isinstance(model, stt.TranscriptionModel)
+    assert plan.chosen and plan.chosen.resolved is model
+    assert (model.id, model.revision, model.loader) == (key, REV, "parakeet")
+    assert tuple(ft.required_paths(plan.chosen)[1:]) == model.paths
+    events = []
+    monkeypatch.setattr(shepherd, "_event", lambda event, **fields: events.append(fields))
+    shepherd._record_plan(plan)
+    assert events[0]["revision"] == REV and events[0]["loader"] == model.loader
+    assert model.is_ready("en")
+    model.primary.unlink()
+    assert ft._onnx_speech_unready("en", plan.chosen) == model.recovery

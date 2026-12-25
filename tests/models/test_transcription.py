@@ -108,7 +108,7 @@ class TestModelDeclarations:
 
     def test_moved_names_are_read_from_one_place(self):
         """本体は、移した宣言を ``models/whisper.py`` から読まない（置き場が 2 つに見えない）。 # [LOGIC]"""
-        moved = {"Model", "MODELS", "model_dir", "model_path_for_key", "ModelState", "model_state"}
+        moved = {"ModelAsset", "MODELS", "model_dir", "model_path_for_key", "ModelState", "model_state"}
         offenders = {
             path: names & moved for path, names in imported_names("doggies.models.whisper").items() if names & moved
         }

@@ -16,7 +16,7 @@ from typing import Any
 
 from doggies.domain.shepherd.ports import AudioSourceUnavailable
 from doggies.models.settings import Settings
-from doggies.models.transcription import MODELS, FileRun, Model, model_path_for_key
+from doggies.models.transcription import MODELS, FileRun, ModelAsset, model_path_for_key
 from doggies.models.whisper import LANGUAGE_DEFAULT_MODELS, whisper_bin_dir
 from doggies.services.subprocess_stderr import StderrTap
 from doggies.services.transcription_rules import (
@@ -156,7 +156,7 @@ def dedup_within_line(line: str) -> str:
     return " ".join(out)
 
 
-def _require_model(model_path: Path, model: Model, *, language: str, model_key: str) -> None:
+def _require_model(model_path: Path, model: ModelAsset, *, language: str, model_key: str) -> None:
     """ggml モデルが揃っているかを subprocess 起動前に確認する (#799, #898, #901, #1755)。
 
     whisper-stream 経路（``_preflight``）と doggies-systap の whisper-cli 経路（``services/systap.py``）と
@@ -225,7 +225,7 @@ def require_whisper_binary(name: str) -> Path:
     return binary
 
 
-def _preflight(model_path: Path, model: Model, *, language: str, model_key: str) -> Path:
+def _preflight(model_path: Path, model: ModelAsset, *, language: str, model_key: str) -> Path:
     """whisper-stream バイナリと ggml モデルが揃っているかを subprocess 起動前に確認する (#799, #898)。
 
     欠落していれば source-neutral な :class:`AudioSourceUnavailable` を、ユーザー向けの

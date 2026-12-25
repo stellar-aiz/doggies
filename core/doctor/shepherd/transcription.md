@@ -48,7 +48,8 @@
   `speech_model_action` の `action`、`ok`、失敗時の `error_type` と `reason` を見る。
   配布元の確認、取得、中止、選択、削除は独立した操作。取得だけでは選択は変わらない。
 - `file_transcription_recognizers` の `model` が `hf-` で始まる場合は追加版。
-  準備済みなら `loader` と `revision` を照合する。録音の `manifest.json` の
+  標準版・追加版とも定義を解決できた場合は `loader` と `revision` を照合する。
+  準備状態は `unready` で確認する。録音の `manifest.json` の
   `speech_model` が空文字なら録音時に標準を選択。古い録音にこの節はない。
   `unready` が追加版の欠損なら高度な設定で同じ版を再取得するか標準へ戻す。
   標準の依存パックで追加モデルは復元されない。録音に固定した版が残っていて

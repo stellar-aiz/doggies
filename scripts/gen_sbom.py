@@ -188,7 +188,7 @@ def _resolve_pin(spec: dict[str, Any]) -> str | None:
 def _ggml_models() -> list[dict[str, Any]]:
     """``MODELS`` の各エントリ（name / url / file / size / license）を ast で読む。
 
-    ``models/transcription.py`` の ``MODELS`` は ``Model(...)`` の dict リテラルなので、
+    ``models/transcription.py`` の ``MODELS`` は ``ModelAsset(...)`` の dict リテラルなので、
     キーワード引数から欲しい値だけ取り出す。
     """
     path = REPO_ROOT / "src/doggies/models/transcription.py"

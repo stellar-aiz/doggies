@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 from functools import lru_cache
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
@@ -29,7 +29,7 @@ ModelFormat = Literal["ggml", "onnx"]
 
 
 @dataclass(frozen=True)
-class Model:
+class ModelAsset:
     """モデルのファイル 1 つの宣言（#3191）。どの実行基盤で読むかは表の行が決める。"""
 
     name: str
@@ -70,9 +70,9 @@ class Model:
     """
 
 
-#: モデルのファイルの宣言（#3191）。``scripts/gen_sbom.py`` が ``Model(...)`` の dict リテラルとして ast で読む。
-MODELS: dict[str, Model] = {
-    "kotoba-v2": Model(
+#: モデルのファイルの宣言（#3191）。``scripts/gen_sbom.py`` が ``ModelAsset(...)`` の dict リテラルとして ast で読む。
+MODELS: dict[str, ModelAsset] = {
+    "kotoba-v2": ModelAsset(
         name="Kotoba-Whisper V2.0 Q5",
         url="https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-ggml/resolve/main/ggml-kotoba-whisper-v2.0-q5_0.bin",
         file="ggml-kotoba-whisper-v2.0-q5_0.bin",
@@ -81,7 +81,7 @@ MODELS: dict[str, Model] = {
         size=537819875,
         format="ggml",
     ),
-    "kotoba-v2-full": Model(
+    "kotoba-v2-full": ModelAsset(
         name="Kotoba-Whisper V2.0",
         url="https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-ggml/resolve/main/ggml-kotoba-whisper-v2.0.bin",
         file="ggml-kotoba-whisper-v2.0.bin",
@@ -90,7 +90,7 @@ MODELS: dict[str, Model] = {
         size=1519521155,
         format="ggml",
     ),
-    "large-v3-turbo": Model(
+    "large-v3-turbo": ModelAsset(
         name="Whisper Large V3 Turbo",
         url="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
         file="ggml-large-v3-turbo.bin",
@@ -99,7 +99,7 @@ MODELS: dict[str, Model] = {
         size=1624555275,
         format="ggml",
     ),
-    "small": Model(
+    "small": ModelAsset(
         name="Whisper Small",
         url="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
         file="ggml-small.bin",
@@ -108,7 +108,7 @@ MODELS: dict[str, Model] = {
         size=487601967,
         format="ggml",
     ),
-    "medium": Model(
+    "medium": ModelAsset(
         name="Whisper Medium",
         url="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
         file="ggml-medium.bin",
@@ -120,7 +120,7 @@ MODELS: dict[str, Model] = {
     # 速さを優先する PC 向けの選択肢（#2993。会議後の文字起こしの行は #3176 で、
     # 会議中の文字起こしは #3185 で外した）。音声を読む部分が kotoba-v2 より小さく、
     # ファイルの大きさは kotoba-v2 と同じくらい。
-    "medium-q5_0": Model(
+    "medium-q5_0": ModelAsset(
         name="Whisper Medium Q5",
         url="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin",
         file="ggml-medium-q5_0.bin",
@@ -129,7 +129,7 @@ MODELS: dict[str, Model] = {
         size=539212467,
         format="ggml",
     ),
-    "large-v3": Model(
+    "large-v3": ModelAsset(
         name="Whisper Large V3",
         url="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin",
         file="ggml-large-v3.bin",
@@ -138,7 +138,7 @@ MODELS: dict[str, Model] = {
         size=3095033483,
         format="ggml",
     ),
-    "haas-ja-v1.5-int8-config.json": Model(
+    "haas-ja-v1.5-int8-config.json": ModelAsset(
         name="Haas-ja v1.5 INT8 / config.json",
         url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/config.json",
         file="haas-ja-v1.5-int8/config.json",
@@ -148,7 +148,7 @@ MODELS: dict[str, Model] = {
         format="onnx",
         sha256="e3ccbbed7eb0e69088bfe80bf33a5daa1784875af8fda99095614c22bcd5c7b9",
     ),
-    "haas-ja-v1.5-int8-decoder_joint.onnx": Model(
+    "haas-ja-v1.5-int8-decoder_joint.onnx": ModelAsset(
         name="Haas-ja v1.5 INT8 / decoder_joint.onnx",
         url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/decoder_joint.onnx",
         file="haas-ja-v1.5-int8/decoder_joint.onnx",
@@ -158,7 +158,7 @@ MODELS: dict[str, Model] = {
         format="onnx",
         sha256="4b3e45d2570df3050f403e4394738910d6ee91c252701e2c87ff82712adfa871",
     ),
-    "haas-ja-v1.5-int8-decoder_step.onnx": Model(
+    "haas-ja-v1.5-int8-decoder_step.onnx": ModelAsset(
         name="Haas-ja v1.5 INT8 / decoder_step.onnx",
         url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/decoder_step.onnx",
         file="haas-ja-v1.5-int8/decoder_step.onnx",
@@ -168,7 +168,7 @@ MODELS: dict[str, Model] = {
         format="onnx",
         sha256="37b3ee9e7b6b122ec78921d335aac36974c71e1d189db7bc16bc3fc5013581ea",
     ),
-    "haas-ja-v1.5-int8": Model(
+    "haas-ja-v1.5-int8": ModelAsset(
         name="Haas-ja v1.5 INT8",
         url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/encoder.onnx",
         file="haas-ja-v1.5-int8/encoder.onnx",
@@ -178,7 +178,7 @@ MODELS: dict[str, Model] = {
         format="onnx",
         sha256="b273cdd8d185dfcac1814fde5bf7065af3f0f98fd699ddc6eb796c31fbbd80a1",
     ),
-    "haas-ja-v1.5-int8-encoder_weights.bin": Model(
+    "haas-ja-v1.5-int8-encoder_weights.bin": ModelAsset(
         name="Haas-ja v1.5 INT8 / encoder_weights.bin",
         url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/encoder_weights.bin",
         file="haas-ja-v1.5-int8/encoder_weights.bin",
@@ -188,7 +188,7 @@ MODELS: dict[str, Model] = {
         format="onnx",
         sha256="5bdc29727071800d5164282b04024703d8bda5e4eeae5b8d5db9a57f3fc9072d",
     ),
-    "haas-ja-v1.5-int8-mel_filterbank.f32": Model(
+    "haas-ja-v1.5-int8-mel_filterbank.f32": ModelAsset(
         name="Haas-ja v1.5 INT8 / mel_filterbank.f32",
         url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/mel_filterbank.f32",
         file="haas-ja-v1.5-int8/mel_filterbank.f32",
@@ -198,7 +198,7 @@ MODELS: dict[str, Model] = {
         format="onnx",
         sha256="eb5cf9eb93b8038062ebc849b14ec85098abe1c915bc22262be8ad336bcf563a",
     ),
-    "haas-ja-v1.5-int8-mel_window.f32": Model(
+    "haas-ja-v1.5-int8-mel_window.f32": ModelAsset(
         name="Haas-ja v1.5 INT8 / mel_window.f32",
         url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/mel_window.f32",
         file="haas-ja-v1.5-int8/mel_window.f32",
@@ -208,7 +208,7 @@ MODELS: dict[str, Model] = {
         format="onnx",
         sha256="6a66c2c694505b41b8987c4885a618e1a32612b43a4935a208a3c9c956b22d02",
     ),
-    "haas-ja-v1.5-int8-tokenizer.json": Model(
+    "haas-ja-v1.5-int8-tokenizer.json": ModelAsset(
         name="Haas-ja v1.5 INT8 / tokenizer.json",
         url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/tokenizer.json",
         file="haas-ja-v1.5-int8/tokenizer.json",
@@ -218,7 +218,7 @@ MODELS: dict[str, Model] = {
         format="onnx",
         sha256="84b89b105a1fad5df41331da14326f3edb80ecb9970a9bda5f1892b5c278a832",
     ),
-    "haas-ja-v1.5-int8-vocab.json": Model(
+    "haas-ja-v1.5-int8-vocab.json": ModelAsset(
         name="Haas-ja v1.5 INT8 / vocab.json",
         url="https://huggingface.co/third-intelligence/Haas-ja-v1.5-ONNX/resolve/c456bae7792f550169e40c6141ce311f112795c7/Haas-ja-v1.5-int8/vocab.json",
         file="haas-ja-v1.5-int8/vocab.json",
@@ -228,7 +228,7 @@ MODELS: dict[str, Model] = {
         format="onnx",
         sha256="156c91933e9297a962ace483cf6a82af744e973c68ed6087b9b283ea0ed5c0d0",
     ),
-    "parakeet-tdt-0.6b-v2-int8-config.json": Model(
+    "parakeet-tdt-0.6b-v2-int8-config.json": ModelAsset(
         name="Parakeet TDT 0.6B v2 INT8 / config.json",
         url="https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45/config.json",
         file="parakeet-tdt-0.6b-v2-int8/config.json",
@@ -238,7 +238,7 @@ MODELS: dict[str, Model] = {
         format="onnx",
         sha256="eaab520009b972fb278a2ecdadb80661031aac7d14cda8b23b6a89eefe1ddd1c",
     ),
-    "parakeet-tdt-0.6b-v2-int8-decoder_joint-model.int8.onnx": Model(
+    "parakeet-tdt-0.6b-v2-int8-decoder_joint-model.int8.onnx": ModelAsset(
         name="Parakeet TDT 0.6B v2 INT8 / decoder_joint-model.int8.onnx",
         url="https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45/decoder_joint-model.int8.onnx",
         file="parakeet-tdt-0.6b-v2-int8/decoder_joint-model.int8.onnx",
@@ -248,7 +248,7 @@ MODELS: dict[str, Model] = {
         format="onnx",
         sha256="097d6c656ab40d266b8030c369a4d836934cb7f3aaea7b8827a37784a1b6ee19",
     ),
-    "parakeet-tdt-0.6b-v2-int8": Model(
+    "parakeet-tdt-0.6b-v2-int8": ModelAsset(
         name="Parakeet TDT 0.6B v2 INT8",
         url="https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45/encoder-model.int8.onnx",
         file="parakeet-tdt-0.6b-v2-int8/encoder-model.int8.onnx",
@@ -258,7 +258,7 @@ MODELS: dict[str, Model] = {
         format="onnx",
         sha256="4aa078000b297e76b2620d1d07becfb1fd612971845fd3e27fcca35e9114d89d",
     ),
-    "parakeet-tdt-0.6b-v2-int8-vocab.txt": Model(
+    "parakeet-tdt-0.6b-v2-int8-vocab.txt": ModelAsset(
         name="Parakeet TDT 0.6B v2 INT8 / vocab.txt",
         url="https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx/resolve/13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45/vocab.txt",
         file="parakeet-tdt-0.6b-v2-int8/vocab.txt",
@@ -275,7 +275,7 @@ ModelLoader = Literal["haas", "parakeet"]
 
 @dataclass(frozen=True)
 class ModelBundle:
-    """認識時に使う読み込み方式と必須ファイル。登録だけでは配布・取得しない。"""
+    """製品が知る読み込み方式とファイルキーの静的な宣言。配布対象と端末上の配置は含めない。"""
 
     loader: ModelLoader
     files: tuple[str, ...]
@@ -351,7 +351,7 @@ def _digest(path: Path, stat_key: tuple[int, ...]) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def model_state(model: Model, path: Path) -> ModelState:
+def model_state(model: ModelAsset, path: Path) -> ModelState:
     """標準モデルはサイズと内容を照合。更新されていないファイルの再読込を避ける。"""
     try:
         info = path.stat()
@@ -368,6 +368,23 @@ def model_state(model: Model, path: Path) -> ModelState:
     except OSError:
         return ModelState.INCOMPLETE
     return ModelState.READY
+
+
+def asset_problem(model_path: Path, model: ModelAsset, *, language: str, model_key: str, recovery: str) -> str | None:
+    """会議後認識とライブ認識の両方で、欠損と破損に同じ根拠を添える。"""
+    state = model_state(model, model_path)
+    if state is ModelState.READY:
+        return None
+    context = f"  解決言語: {language}\n  モデルキー: {model_key}\n  状態: {state}"
+    if state is ModelState.MISSING:
+        return f"音声認識モデルが未ダウンロードです: {model.name}\n{context}\n  期待パス: {model_path}\n{recovery}"
+    return (
+        f"音声認識モデルのファイルが壊れています（ダウンロードが途中で切れています）: {model.name}\n"
+        f"{context}\n"
+        f"  パス: {model_path}\n"
+        f"  期待サイズ: {model.size:,} バイト / 実際: {model_path.stat().st_size:,} バイト\n"
+        f"{recovery}（手動での削除は不要です）。"
+    )
 
 
 class Purpose(StrEnum):
@@ -485,6 +502,59 @@ def quietest_bounds(frames: int, rate: int, chunking: Chunking, loudness: Any | 
     return bounds
 
 
+def has_link(path: Path) -> bool:
+    """追加資産はホーム配下の中間リンクも許可しない。"""
+    home = Path.home()
+    return any(p.is_symlink() or p.is_junction() for p in (path, *path.parents) if home in p.parents)
+
+
+@dataclass(frozen=True)
+class TranscriptionModel:
+    """1 回の認識計画で確定した版。ファイルの状態は読み込み直前にも調べる。"""
+
+    id: str
+    name: str
+    revision: str
+    loader: ModelLoader
+    languages: frozenset[str] | None
+    primary: Path
+    assets: tuple[tuple[Path, ModelAsset], ...]
+    recovery: Unready
+    exclusive_files: bool = False
+
+    def __post_init__(self) -> None:
+        if not any(path == self.primary for path, _ in self.assets):
+            raise ValueError("必須資産に主ファイルが含まれていません。")
+
+    @property
+    def primary_file(self) -> str:
+        """記録にはホームディレクトリを含まない資産名を使う。"""
+        return next(asset.file for path, asset in self.assets if path == self.primary)
+
+    @property
+    def paths(self) -> tuple[Path, ...]:
+        return tuple(path for path, _ in self.assets)
+
+    def unready(self, language: str) -> Unready | None:
+        if self.languages is not None and language not in self.languages:
+            return Unready("会議の言語に対応していません。" + self.recovery.reason, fetchable=False)
+        try:
+            for path, asset in self.assets:
+                if self.exclusive_files and (has_link(path) or path.stat().st_nlink != 1):
+                    return self.recovery
+                problem = asset_problem(
+                    path, asset, language=language, model_key=self.id, recovery=self.recovery.reason
+                )
+                if problem:
+                    return self.recovery if self.exclusive_files else Unready(problem, self.recovery.fetchable)
+        except OSError:
+            return self.recovery
+        return None
+
+    def is_ready(self, language: str) -> bool:
+        return self.unready(language) is None
+
+
 @dataclass(frozen=True)
 class Recognizer:
     """文字起こしの手段 1 つ（表の 1 行）。"""
@@ -492,7 +562,7 @@ class Recognizer:
     runtime: str
     """実行基盤。実行ファイルの名前で、services 側の差し込み（``file_transcription._RUNTIMES``）のキー。"""
     model: str | None
-    """:data:`MODELS` のキー。OS 内蔵の認識はモデルファイルを持たないので ``None``。"""
+    """標準または追加の文字起こしモデルの ID。OS 内蔵の認識はモデルファイルを持たないので ``None``。"""
     languages: frozenset[str] | None
     """扱える言語（ISO 639-1）。``None`` は言語を問わない。"""
     purposes: frozenset[Purpose]
@@ -501,6 +571,13 @@ class Recognizer:
 
     required: bool = False
     """先頭候補が準備できないとき、後続の救済手段だけで準備済みと判定しない。"""
+
+    resolved: TranscriptionModel | None = field(default=None, compare=False)
+    """実行計画で確定する。表の宣言と OS の内蔵認識には紐づけない。"""
+
+    def __post_init__(self) -> None:
+        if self.resolved and self.model != self.resolved.id:
+            raise ValueError("認識器と文字起こしモデルの ID が一致しません。")
 
     @property
     def id(self) -> str:
@@ -596,6 +673,10 @@ class Plan:
         return (self.chosen or self.candidates[0]).model
 
     @property
+    def resolved(self) -> TranscriptionModel | None:
+        return (self.chosen or self.candidates[0]).resolved
+
+    @property
     def chunking(self) -> Chunking:
         """録音 1 本の切り方。そろっている先頭の行（:attr:`chosen`）のもの（#3175）。
 
@@ -611,6 +692,7 @@ def resolve(
     unready: Callable[[Recognizer], Unready | None] = lambda _: None,
     *,
     selected: str = "",
+    resolve_model: Callable[[str], TranscriptionModel | None] | None = None,
 ) -> Plan:
     """用途と言語から、試す手段の順と、外した手段・その理由を返す。
 
@@ -623,8 +705,11 @@ def resolve(
     dropped: list[Dropped] = []
     for rec in rows:
         if rec.languages is None or language in rec.languages:
-            if selected and rec.required:
-                rec = replace(rec, model=selected)
+            key = selected if selected and rec.required else rec.model
+            if key and resolve_model:
+                rec = replace(rec, model=key, resolved=resolve_model(key))
+            elif key != rec.model:
+                rec = replace(rec, model=key)
             candidates.append(rec)
         else:
             dropped.append(Dropped(rec, "language"))
