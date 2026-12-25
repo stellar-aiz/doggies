@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from doggies.commands.shepherd.browser import _chromium_args
 from doggies.services.runlog import RunLog
 from tests.experiments.join470.run import origin
 
@@ -78,7 +79,15 @@ async def test_reply_loss_does_not_repeat_acceptance():
         await asyncio.gather(worker, return_exceptions=True)
 
 
-_ARGS = ["--headless=new", "--site-per-process", "--use-fake-device-for-media-stream", "--enable-automation"]
+_ARGS = [
+    *_chromium_args(None),
+    "--mute-audio",
+    "--lang=ja-JP",
+    "--window-size=1280,800",
+    "--headless=new",
+    "--site-per-process",
+    "--enable-automation",
+]
 
 
 async def test_storage_permissions_profile_and_cancel(executable, tmp_path, caplog):
@@ -95,8 +104,12 @@ async def test_storage_permissions_profile_and_cancel(executable, tmp_path, capl
                 }
             )
         )
-        async with edge.edge_context(executable, _ARGS, None, None) as (other, _):
-            with pytest.raises(asyncio.CancelledError):
+        async with edge.edge_context(executable, _ARGS, None, None) as (other, other_page):
+            await other_page.goto(url, wait_until="domcontentloaded", timeout=5000)
+
+            # 本番と同じく会議ごとに停止要求の宛先を分ける。
+            async def second_meeting():
+                nonlocal profile
                 async with edge.edge_context(executable, _ARGS, state, None) as (context, page):
                     assert other.client.url != context.client.url
                     args = (await context.client.send.Browser.getBrowserCommandLine())["arguments"]
@@ -114,8 +127,13 @@ async def test_storage_permissions_profile_and_cancel(executable, tmp_path, capl
                             )
                             == "granted"
                         )
-                    raise asyncio.CancelledError
-            assert not profile.exists()
+                    assert await other_page.evaluate("() => document.cookie") == ""
+                    raise asyncio.CancelledError("会議の停止")
+
+            profile: Path | None = None
+            with pytest.raises(asyncio.CancelledError, match="会議の停止"):
+                await asyncio.create_task(second_meeting())
+            assert profile is not None and not profile.exists()
             assert all(c["name"] != "test" for c in (await other.client.send.Storage.getCookies())["cookies"])
     assert "private_cookie" not in caplog.text and "private_storage" not in caplog.text
 
