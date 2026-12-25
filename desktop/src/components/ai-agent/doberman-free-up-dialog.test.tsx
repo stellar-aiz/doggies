@@ -99,6 +99,23 @@ describe("候補の段（#3209 AC-1 / AC-2 / AC-6）", () => {
     expect(screen.getByRole("dialog").getAttribute("aria-describedby")).toBeNull()
   })
 
+  it.each([
+    { lang: "ja" as const, name: "30日以上前の録音です（議事録が無い、文字起こしが空、または合成済みの録音がそろっていません）", loses: "消すと失うもの: この会議の録音（文字起こしも無ければ、議事録を作れなくなります）" },
+    { lang: "en" as const, name: "Recordings older than 30 days (minutes missing, transcript empty, or mixed recording missing or incomplete)",
+      loses: /This meeting's recording \(without a transcript, minutes can no longer be created\)/ },
+  ])("Issue #532 AC-9: 議事録の無い古い録音を別の見出しに分け、失うものを出し、最初は選ばない（$lang）", async ({ lang, name, loses }) => {
+    applyLanguage(lang)
+    const old = candidate(7, ".doggies/sessions/20261004-100000/audio.wav", 640_000)
+    planMock.mockResolvedValue({ ...PLAN, candidates: [...PLAN.candidates, old] })
+    render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
+    const group = await screen.findByRole("group", { name })
+    expect(within(group).getByText(loses)).toBeTruthy()
+    await expandAll(user())
+    expect(group.textContent).toContain(old.path)
+    expect(group.textContent).not.toContain(AUDIO.path)
+    for (const box of screen.getAllByRole("checkbox")) expect(box.getAttribute("aria-checked")).toBe("false")
+  })
+
   it("削除が終われば onApplied を呼ぶ（#3258 AC-1）", async () => {
     const onApplied = vi.fn()
     const u = user()
@@ -484,7 +501,7 @@ describe("調べ終えた種類から出す・規則ごとのアコーディオ�
     planMock.mockResolvedValueOnce({
       ...PLAN, candidates: [], total_bytes: 0,
       failed_units: [
-        { unit: "sessions", rules: [1, 2, 3], reason: "RuntimeError" },
+        { unit: "sessions", rules: [1, 2, 3, 7], reason: "RuntimeError" },
         { unit: "logs", rules: [4], reason: "OSError" },
         { unit: "conversations", rules: [5], reason: "RuntimeError" },
       ],
@@ -581,7 +598,7 @@ describe("調べ終えた種類から出す・規則ごとのアコーディオ�
     render(<DobermanFreeUpDialog projectDir={DIR} onClose={vi.fn()} />)
     await vi.waitFor(() => expect(runs).toHaveLength(1))
     await act(async () => runs[0].progress({ scannedRules: [4], candidates: [LOG] }))
-    expect(screen.getAllByText("Scanning")).toHaveLength(4)
+    expect(screen.getAllByText("Scanning")).toHaveLength(5)
     expect(screen.getByText("1 item · 2.0 KB")).toBeTruthy()
     await act(async () => runs[0].resolve({ ...PLAN, candidates: [LOG], failed_units: [{ unit: "conversations", rules: [5], reason: "OSError" }] }))
     expect(screen.getByText("Could not be checked")).toBeTruthy()

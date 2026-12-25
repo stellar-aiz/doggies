@@ -1,6 +1,6 @@
 """Projects with and without free-up candidates for desktop UAT (#3209).
 
-``doggies doberman groom`` の規則 1〜4 の候補が並ぶプロジェクトと、候補が 1 件も無いプロジェクトを作る。
+``doggies doberman groom`` の規則 1〜4・7 の候補が並ぶプロジェクトと、候補が 1 件も無いプロジェクトを作る。
 日時は「今」からの相対で、UAT が実際にファイルを消すので、provision のたびにこの fixture のフォルダだけを作り直す。
 LLM は使わない。
 
@@ -168,6 +168,14 @@ def seed(home: Path) -> Path:
     folder_e = _session(project, e, minutes=False, audio_seconds=2, transcription=False)  # 規則 1
     _wav(folder_e / "onsite.wav", 5)
     _wav(folder_e / "remote.wav", 5)
+    # 規則 7: 議事録の無い会議、文字起こしも無い会議、合成前の録音だけの会議（Issue #532）
+    c, d, f = _ts(now, 42), _ts(now, 43), _ts(now, 44)
+    _session(project, c, minutes=False, audio_seconds=20, transcription=False)
+    (_session(project, d, minutes=False, audio_seconds=15, transcription=False) / "transcript.txt").unlink()
+    folder_f = _session(project, f, minutes=False, audio_seconds=1, transcription=False)
+    (folder_f / "audio.wav").unlink()
+    _wav(folder_f / "onsite.wav", 5)
+    _wav(folder_f / "remote.wav", 5)
     runs = _runs(project, (now - timedelta(days=day) for day in range(31, 53)))  # 規則 4 の候補 2 件
     conversation_temp, conversations = _conversations(home, project.resolve(), now)  # 規則 5
 
@@ -201,6 +209,10 @@ def seed(home: Path) -> Path:
                 f"r2:{b}:transcription",
                 f"r3:{a}:audio.wav",
                 f"r3:{b}:audio.wav",
+                f"r7:{c}:audio.wav",
+                f"r7:{d}:audio.wav",
+                f"r7:{f}:onsite.wav",
+                f"r7:{f}:remote.wav",
                 *(f"r4:husky:{name}" for name in runs[20:]),
                 *(ident for name, ident in conversations.items() if name != "husky_29_days"),
             ]

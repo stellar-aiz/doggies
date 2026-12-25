@@ -17,18 +17,9 @@ LLM は使わない。host の Python だけで動き、1 回の実行で 1 つ�
 
 ## 規則
 
-1. ``sessions/{ts}/onsite.wav``・``remote.wav`` — 同じ会議フォルダの ``audio.wav`` が WAV として読めて
-   フレーム数が 0 より大きい（合成の途中で落ちた ``audio.wav`` はヘッダのフレーム数が 0 のまま残る）
-2. ``sessions/{ts}/transcription/`` — 議事録ができている
-3. ``sessions/{ts}/audio.*`` — 議事録ができていて、会議の日時から 30 日以上経ち、``transcript.txt`` が空でない
-4. ``logs/{dog}/{run}/`` — 実行から 30 日以上経ち、その犬の新しい 20 件に入らない（今回の実行自身は数えない）
-5. 会話用フォルダ — そのプロジェクトに発言の履歴が残っている会話のうち、最後に使ってから 30 日以上経ったものの
-   会話用フォルダ（#3364）。id は ``r5:{種別}:{会話の鍵}:{パスの形}``、``path`` はフォルダの名前だけ。
-   識別子に入るプロジェクトのパスは起動した経路で形が違う（desktop は拡張長の形）ので、1 つの会話に形ごとの
-   フォルダがありうる。候補はフォルダごと（``conversation_folders.project_forms``）
-6. 旧4目次 — 全員の移行・同期と旧版利用終了を確認し、原本・全員の目録と一致したもの（#397）
+規則の一覧（対象・条件・文言）は ``groom_rules`` が正本。
 
-6. 旧4目次は全員の移行確認を明示し、生成内容・原本・全公開版が一致した場合だけ。選択後も再照合する。
+規則 6 の旧4目次は全員の移行確認を明示し、生成内容・原本・全公開版が一致した場合だけ。選択後も再照合する。
 
 対象はプロジェクトの中だけで、プロジェクトの外（一時フォルダを含む）は扱わない。例外は規則 5 の会話用フォルダで、
 プロジェクトの会話の履歴から識別子を組み立てて引いたもの（``commands/conversation_folders``）に限る。フォルダ名から
@@ -49,7 +40,7 @@ Shepherd のコードは import せず、このファイルを自分で読む（
 - 処理中の会議（Shepherd のセッションロックを別の処理が持っている）は候補にしない。確かめるロックは犬に依らない
   ``commands/session_lock`` のもので、適用中はそのロックを持ったまま消す。動いている会話（会話のロックを別の処理が
   持っている）も同じく候補にせず、適用中はその会話のロックを持ったまま消す
-- 適用は規則 1〜4 の id（``r{規則}:{会議 or 犬}:{名前}``）からパスを組み立て、規則ごとの形（``_GRAMMAR``）に
+- 適用は規則 1〜4・7 の id（``r{規則}:{会議 or 犬}:{名前}``）からパスを組み立て、規則ごとの形（``Rule.shape``）に
   合い、組み立て直した id が一致し、会議の名前が日時として読め、条件を調べ直して通ったものだけを消す。形に合わない
   id は ``path_not_allowed`` で消さない。一度一覧に出た id かは確かめない（一覧に出ていなくても、形と条件を満たす
   ものはもともと消してよいもの）。規則 5 は id から会話を読み直して条件を調べ直し、識別子から引き直したフォルダが
@@ -100,6 +91,7 @@ from rich.console import Console
 from doggies.commands import conversation_folders, saved_conversations, session_lock
 from doggies.commands.conversation_history import history_keys, history_name, history_reldir
 from doggies.commands.doberman import event_handlers, retired_pages
+from doggies.commands.doberman.groom_rules import CONVERSATION, OLD_RECORDING, RULES, SAFE, TS
 from doggies.commands.doberman.minutes_ledger import MINUTES_RELDIR, _minutes_files
 from doggies.commands.session_lock import pinned_directory
 from doggies.paths import LOGS_DIR, SESSIONS_DIR, is_reparse_point, is_reparse_stat, long_path
@@ -114,54 +106,21 @@ NOTICE = (
 )
 
 _STAGE = "groom"
-_TS = r"\d{8}-\d{6}"
-_SAFE = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
-_SESSION_NAME = re.compile(rf"{_TS}\Z")
-_DOG_NAME = re.compile(rf"{_SAFE}\Z")
-_RUN_NAME = re.compile(rf"({_TS})-{_SAFE}\Z")
-_SESSIONS = re.escape(SESSIONS_DIR.as_posix())
-_LOGS = re.escape(LOGS_DIR.as_posix())
-# 規則ごとの「消してよいパスの形」。適用は id から組み立てたパスがこの形に合うときしか消さない（唯一の関門）。
-_GRAMMAR = (
-    (1, re.compile(rf"{_SESSIONS}/({_TS})/((?:onsite|remote)\.wav)\Z")),
-    (2, re.compile(rf"{_SESSIONS}/({_TS})/(transcription)\Z")),
-    (3, re.compile(rf"{_SESSIONS}/({_TS})/(audio\.[A-Za-z0-9]{{1,10}})\Z")),
-    (4, re.compile(rf"{_LOGS}/({_SAFE})/({_TS}-{_SAFE})\Z")),
-)
-_DIRECTORY_RULES = frozenset({2, 4})
-# 規則 1〜4 の id。会議・犬・名前は ``:`` を含まない（``_GRAMMAR`` の形）。形は ``_GRAMMAR`` で確かめる。
-_PATH_ID = re.compile(r"r([1-4]):([^:]+):([^:]+)\Z")
-_CONVERSATION_RULE = 5
+_SESSION_NAME = re.compile(rf"{TS}\Z")
+_DOG_NAME = re.compile(rf"{SAFE}\Z")
+_RUN_NAME = re.compile(rf"({TS})-{SAFE}\Z")
+# パスを組み立てる規則の id。会議・犬・名前は ``:`` を含まない。番号と形は ``RULES`` で確かめる。
+_PATH_ID = re.compile(r"r([1-9]):([^:]+):([^:]+)\Z")
 # 規則 5 の id。候補は ``r5:{種別}:{会話の鍵}:{パスの形}``、会話ごとに外したものはパスの形を持たない。
 _CONVERSATION_ID = re.compile(r"r5:([a-z]+):(sk1-[0-9a-f]{32})(?::([a-z]+))?\Z")
-_REASONS = {
-    1: "mixed_audio_present",
-    2: "minutes_done",
-    3: "minutes_done_over_30_days",
-    4: "old_beyond_newest_20",
-    5: "conversation_unused_30_days",
-}
-# 規則ごとの（理由, 消すと失うもの）。一覧の表示用で、RunLog には規則の番号と理由名だけを残す。
-_TEXT = {
-    retired_pages.RULE: (
-        "旧目次と目録が一致（削除にも --confirm-migrated が必要）",
-        "同期先全員の旧目次。タグ・個人の目録は残ります",
-    ),
-    1: ("合成済みの録音（audio.wav）があります", "なし"),
-    2: ("議事録ができています", "文字起こしをやり直すとき、最初からになります"),
-    3: ("議事録ができて30日以上経っています", "録音からの議事録の作り直し（文字起こしからの作り直しは残ります）"),
-    4: ("30日以上前の実行で、新しい20件に入りません", "doctor が遡れる履歴"),
-    # 会話用フォルダには Provider の再開データがある。消すと続けられず、分岐で続ける（Issue #387）。
-    5: (
-        "30日以上使っていない会話の会話用フォルダです",
-        "接続先が覚えている会話の続き（続けるには、この会話から新しく始めます）",
-    ),
-}
 # 規則 5 で外したもののうち、数が多いので種別ごとの件数で残すもの（理由名 → 件数の項目）。
 _COUNTED = {"too_recent": "kept_recent"}
 _REASON_NAME = re.compile(r"[a-z]+(?:_[a-z]+)*\Z")
-#: 走査の単位と、その単位が調べる規則（#3607）。会議フォルダは 1 回たどって規則 1〜3 を調べる。並びが結果の順になる。
-_UNITS: tuple[tuple[str, tuple[int, ...]], ...] = (("sessions", (1, 2, 3)), ("logs", (4,)), ("conversations", (5,)))
+#: 走査の単位と、その単位が調べる規則（#3607）。会議フォルダは 1 回たどって全部の規則を調べる。並びが結果の順になる。
+_UNITS: tuple[tuple[str, tuple[int, ...]], ...] = tuple(
+    (unit, tuple(number for number, rule in RULES.items() if rule.unit == unit))
+    for unit in ("sessions", "logs", "conversations")
+)
 
 
 class GroomError(RuntimeError):
@@ -212,10 +171,10 @@ def _ident(rule: int, key: str, name: str) -> str:
 
 
 def _parse(path: str) -> tuple[int, str, str] | None:
-    """``path`` が 4 つの形のどれかなら ``(規則, 会議 or 犬, 名前)``。どれでもなければ ``None``。"""
-    for rule, pattern in _GRAMMAR:
-        if match := pattern.fullmatch(path):
-            return rule, match[1], match[2]
+    """``path`` が形のどれかなら ``(最初に合った規則, 会議 or 犬, 名前)``。どれでもなければ ``None``。"""
+    for number, rule in RULES.items():
+        if rule.shape is not None and (match := rule.shape.fullmatch(path)):
+            return number, match[1], match[2]
     return None
 
 
@@ -233,27 +192,29 @@ def _where(item: dict) -> dict:
 def _target(project: Path, ident: str) -> tuple[int | None, tuple[str, ...] | None]:
     """id を（規則, 場所を組み立てる部分）に読む。調査が出す id と削除が受け取る id はここだけで決める（Issue #350）。
 
-    部分は、規則 1〜4 が（会議 or 犬, 名前）、規則 5 が（種別, 会話の鍵, パスの形）。規則が読めなければ
-    ``(None, None)``、規則は読めても形に合わなければ部分は ``None``。規則 1〜4 は、組み立てたパスが ``_GRAMMAR`` に
+    部分は、規則 1〜4・7 が（会議 or 犬, 名前）、規則 5 が（種別, 会話の鍵, パスの形）。規則が読めなければ
+    ``(None, None)``、規則は読めても形に合わなければ部分は ``None``。規則 1〜4・7 は、組み立てたパスが ``Rule.shape`` に
     合い、組み立て直すと同じ id になるものだけで、会議は日時として読める名前だけ。規則 5 は、いまある種別と
     このプロジェクトのパスの形だけ。
     """
     if match := retired_pages.ID.fullmatch(ident):
         return retired_pages.RULE, match.groups()
-    if ident.startswith(f"r{_CONVERSATION_RULE}:"):
+    if ident.startswith(f"r{CONVERSATION}:"):
         match = _CONVERSATION_ID.fullmatch(ident)
         if (
             match is None
             or match[1] not in conversation_folders.kinds()
             or match[3] not in conversation_folders.project_forms(project)
         ):
-            return _CONVERSATION_RULE, None
-        return _CONVERSATION_RULE, (match[1], match[2], match[3])
+            return CONVERSATION, None
+        return CONVERSATION, (match[1], match[2], match[3])
     match = _PATH_ID.fullmatch(ident)
-    if match is None:
+    defined = RULES.get(int(match[1])) if match is not None else None
+    if match is None or defined is None or defined.shape is None:
         return None, None
     rule, key, name = int(match[1]), match[2], match[3]
-    if _parse(f"{_parent(rule, key).as_posix()}/{name}") != (rule, key, name) or (rule != 4 and _stamp(key) is None):
+    formed = defined.shape.fullmatch(f"{_parent(rule, key).as_posix()}/{name}")
+    if formed is None or formed.groups() != (key, name) or (rule != 4 and _stamp(key) is None):
         return rule, None
     return rule, (key, name)
 
@@ -341,21 +302,23 @@ class _SessionChecks:
             return False
 
     def state(self, rule: int, name: str, now: datetime) -> str | None:
-        """会議フォルダの 1 エントリが規則 ``rule`` の候補になれるか。なれなければ理由名。規則 3 は日数を先に見る。"""
+        """会議フォルダの 1 エントリが規則 ``rule`` の候補になれるか。なれなければ理由名。規則 3・7 は日数が先。"""
         session = self._session
         target = session / name
         if is_reparse_point(session) or is_reparse_point(target):
             return "linked_entry"
         if not target.exists():
             return "missing"
-        if target.is_dir() != (rule in _DIRECTORY_RULES):
+        if target.is_dir() != RULES[rule].directory:
             return "unexpected_entry_type"
         if rule == 1:
             return self.mixed_audio
-        if rule == 3:
+        if rule in (3, OLD_RECORDING):
             stamp = _stamp(session.name)
             if stamp is None or now - stamp < MIN_AGE:
                 return "too_recent"
+        if rule == OLD_RECORDING:
+            return None
         if not self.minutes_done:
             return "minutes_missing"
         if rule == 3 and not self.transcript_present:
@@ -408,9 +371,9 @@ def _candidate(project: Path, rule: int, key: str, name: str) -> dict:
         "id": _ident(rule, key, name),
         "rule": rule,
         "path": path,
-        "kind": "directory" if rule in _DIRECTORY_RULES else "file",
+        "kind": "directory" if RULES[rule].directory else "file",
         "size_bytes": _size(project / path),
-        "reason": _REASONS[rule],
+        "reason": RULES[rule].reason,
     }
 
 
@@ -466,6 +429,9 @@ def _scan_session(
             excluded.append({"rule": rule, "path": path, "reason": "unrecognized_name"})
             continue
         state = checks.state(rule, name, now)
+        # 規則 1・3 から外れた録音も、30 日以上経っていれば規則 7 の候補にする（Issue #532）。
+        if state is not None and rule in (1, 3) and checks.state(OLD_RECORDING, name, now) is None:
+            rule, state = OLD_RECORDING, None
         if state is None:
             found.append(_candidate(project, rule, session.name, name))
         else:
@@ -550,17 +516,17 @@ def _locate(kind: str, project: Path, key: str, form: str, existing: set[str]) -
 
 
 def _conversation_ident(kind: str, key: str, form: str) -> str:
-    return f"r{_CONVERSATION_RULE}:{kind}:{key}:{form}"
+    return f"r{CONVERSATION}:{kind}:{key}:{form}"
 
 
 def _conversation_candidate(kind: str, chat: dict, form: str, folder: Path) -> dict:
     return {
         "id": _conversation_ident(kind, chat["chat_key"], form),
-        "rule": _CONVERSATION_RULE,
+        "rule": CONVERSATION,
         "path": folder.name,
         "kind": "directory",
         "size_bytes": _size(Path(long_path(folder))),
-        "reason": _REASONS[_CONVERSATION_RULE],
+        "reason": RULES[CONVERSATION].reason,
         "last_used": _last_used(chat).isoformat(timespec="seconds"),
     }
 
@@ -615,8 +581,8 @@ def _scan_conversations(project: Path, now: datetime, log: _Recorder) -> tuple[l
                 found = folders if isinstance(folders, str) else _inspect_conversation(project, kind, chat, folders[1])
             if isinstance(found, str):
                 path = (history_reldir(kind) / history_name(key)).as_posix()
-                ident = f"r{_CONVERSATION_RULE}:{kind}:{key}"
-                excluded.append({"id": ident, "rule": _CONVERSATION_RULE, "path": path, "reason": found})
+                ident = f"r{CONVERSATION}:{kind}:{key}"
+                excluded.append({"id": ident, "rule": CONVERSATION, "path": path, "reason": found})
             elif not found:
                 count["no_folder"] += 1
             else:
@@ -688,7 +654,7 @@ def scan(
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """候補と、外したもの（名前と理由）と、調べられなかった単位を返し、RunLog に残す。何も消さない。
 
-    走査は 3 つの単位（``_UNITS``。会議フォルダは規則 1〜3 で 1 回だけたどる）を並行に進める（#3607）。
+    走査は 3 つの単位（``_UNITS``。会議フォルダは規則 1〜3・7 で 1 回だけたどる）を並行に進める（#3607）。
     ``on_scanned`` は単位が終わった順に、呼び手のスレッドで（単位の名前, 規則, その単位の候補）で呼ぶ。
     失敗した単位は ``groom_scan_failed`` に残して ``{unit, rules, reason}`` で返し、ほかの単位の候補は返す
     （Issue #350）。
@@ -871,7 +837,7 @@ def _apply_one(project: Path, ident: str, now: datetime, ranks: _RunRanks, confi
         return "kept", {**entry, "reason": "path_not_allowed"}
     if rule == retired_pages.RULE:
         return retired_pages.inspect_page(project, target[0], confirmed, ident)
-    if rule == _CONVERSATION_RULE:
+    if rule == CONVERSATION:
         return _apply_conversation(project, entry, target, now)
     return _apply_local(project, entry, rule, target, now, ranks)
 
@@ -895,7 +861,7 @@ def _apply_local(project: Path, entry: dict, rule: int, target: tuple[str, ...],
                 state = _SessionChecks(project, project / _parent(rule, key)).state(rule, name, now)
                 if state is not None:
                     return "kept", {**entry, "reason": state}
-                size = _delete(project, _parent(rule, key), name, directory=rule in _DIRECTORY_RULES)
+                size = _delete(project, _parent(rule, key), name, directory=RULES[rule].directory)
     except session_lock.SessionBusy:
         return "kept", {**entry, "reason": "session_busy"}
     except (OSError, ValueError, RuntimeError) as exc:
@@ -927,8 +893,8 @@ def _emit(event: str, payload: dict, *, level: str = "info") -> None:
 
 
 def _with_text(item: dict) -> dict:
-    reason, loses = _TEXT[item["rule"]]
-    return {**item, "reason_text": reason, "loses": loses}
+    rule = RULES[item["rule"]]
+    return {**item, "reason_text": rule.text, "loses": rule.loses}
 
 
 def _megabytes(size: int) -> str:
@@ -989,10 +955,10 @@ def _print_scanned(candidates: list[dict], failed: list[dict], total: int) -> No
     console = Console(highlight=False)
     console.print(f"消してよい候補: {len(candidates)} 件（合計 {_megabytes(total)}）")
     for item in candidates:
-        reason, loses = _TEXT[item["rule"]]
+        rule = RULES[item["rule"]]
         size = f"{item['size_bytes']} バイト" if item["rule"] == retired_pages.RULE else _megabytes(item["size_bytes"])
         console.print(f"- {item['id']}  {size}  {item['path']}")
-        console.print(f"    理由: {reason} / 消すと失うもの: {loses}")
+        console.print(f"    理由: {rule.text} / 消すと失うもの: {rule.loses}")
     for item in failed:
         console.print(f"[red]調べられなかった種類: {item['unit']}（{item['reason']}）[/]")
     console.print("消すには --only <id> で候補を選んでください（繰り返し可）。")

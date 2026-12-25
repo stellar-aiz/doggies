@@ -32,8 +32,8 @@ name_conflict では手修正と定義を本人に確認する。公開失敗時
 規則 5 の会話用フォルダ（#3364）は、会話の種別（``dog``）と鍵（``conversation``）、最後に使った日時（``last_used``）、
 フォルダの名前（``path``）を出す。会話は一覧と同じ発言のある会話で数え、30 日経っていない・フォルダが無い会話は
 ``groom_conversations_scanned`` の件数、読めない会話は ``groom_excluded`` と ``chat_unreadable`` で出す（Issue #412）。
-``groom_applied`` の ``logs_listed`` は実行ログを消すとき犬の全件を数えた回数（Issue #353）。
-候補の走査は単位（``sessions`` は規則 1〜3、``logs`` は規則 4、``conversations`` は規則 5）ごとに並行に進み
+``groom_applied`` の ``logs_listed`` は実行ログを消すとき犬の全件を数えた回数（Issue #353）。規則 7 は古い録音。
+候補の走査は単位（``sessions`` は規則 1〜3・7、``logs`` は規則 4、``conversations`` は規則 5）ごとに並行に進み
 （#3607）、単位ごとの件数とかかった時間（``groom_scanned`` の ``elapsed_ms``）を出す。失敗した単位は
 ``groom_scan_failed`` の ``unit`` と例外の型の名前（``reason``）で、``groom_planned`` の ``failed_units`` にも出す。
 ほかの単位の候補は出す。一覧は保存せず、形に合わない id は ``path_not_allowed``（Issue #350）。以前の版だけが出す

@@ -828,6 +828,8 @@
   "文字起こしをやり直すとき、最初からになります": "Redoing the transcription starts from the beginning",
   "議事録ができて30日以上経っています": "Minutes were written and 30+ days have passed",
   "録音からの議事録の作り直し（文字起こしからの作り直しは残ります）": "Regenerating minutes from the recording (regenerating from the transcript remains possible)",
+  "30日以上前の録音です（議事録が無い、文字起こしが空、または合成済みの録音がそろっていません）": "Recordings older than 30 days (minutes missing, transcript empty, or mixed recording missing or incomplete)",
+  "この会議の録音（文字起こしも無ければ、議事録を作れなくなります）": "This meeting's recording (without a transcript, minutes can no longer be created)",
   "30日以上前の実行で、新しい20件に入りません": "Runs older than 30 days, outside the newest 20",
   "doctor が遡れる履歴": "History that doctor can look back on",
   "ファイルが見つからなかったため": "The file was not found",

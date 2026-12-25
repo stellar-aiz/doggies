@@ -18,6 +18,7 @@
 - ``journal.py``        — 文脈メンテの会話記録（#2591）
 - ``doctor.py``         — ``doctor doberman`` の診断（既存 RunLog だけを読む、LLM 不使用。#2590）
 - ``groom.py``          — ``doberman groom`` の容量の整理（規則で候補を出し、選んだものだけ消す。LLM 不使用。#3203）
+- ``groom_rules.py``    — ``groom`` の規則の一覧（対象のパスの形・理由・消すと失うもの）
 - ``stages.py``         — ``core/dogs/doberman/*.md`` 由来の ``StageSpec`` カタログ
 - ``event_handlers.py`` — JSONL wire 契約（envelope 形状・``PROTOCOL_VERSION``）
 - ``context_files.py`` / ``context_mcp.py`` — Claude/Codex 共通の対象限定・版照合済み文脈更新
