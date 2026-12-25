@@ -151,6 +151,8 @@ async def _restore_origins(client: CDPClient, origins: list[dict]) -> None:
             requests.put_nowait(event) if sid == session and event["resourceType"] == "Document" else None
         )
     )
+    page = EdgePage(client, session, lambda: [])
+    await client.send.Page.enable(session_id=session)
     await client.send.Fetch.enable(session_id=session)
     try:
         for entry in origins:
@@ -159,7 +161,8 @@ async def _restore_origins(client: CDPClient, origins: list[dict]) -> None:
             if url.scheme not in {"http", "https"} or not url.hostname or origin != f"{url.scheme}://{url.netloc}":
                 raise ValueError("保存元が不正です")
             async with asyncio.TaskGroup() as tasks:
-                tasks.create_task(client.send.Page.navigate({"url": origin}, session_id=session))
+                # navigate の応答だけでは旧文書が残りうる。復元先の文書の読み込みを待つ。
+                tasks.create_task(page.goto(origin, wait_until="domcontentloaded", timeout=5000))
                 request = await requests.get()
                 await client.send.Fetch.fulfillRequest(
                     {
@@ -198,7 +201,7 @@ async def _restore(client: CDPClient, path: Path) -> None:
         _record("storage")
     except Exception as error:
         _record("storage", error, level="error")
-        raise ValueError("会議用の保存状態を復元できません") from None
+        raise ValueError(f"会議用の保存状態を復元できません（{type(error).__name__}）") from None
 
 
 # binding の戻り値を Promise に変換する。呼び出し番号の有効範囲は同一文書だけ。
