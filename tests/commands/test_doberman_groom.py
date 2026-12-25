@@ -138,15 +138,17 @@ def test_plan_lists_candidates_and_deletes_nothing(tmp_path):
     assert _files(project) == before
 
 
-def test_recording_is_a_candidate_only_after_minutes_30_days_and_transcript(tmp_path):
-    """AC-2"""
+def test_recording_without_minutes_or_transcript_is_listed_apart_after_30_days(tmp_path):
+    """AC-2。Issue #532 AC-1・AC-4: 議事録が無い・文字起こしが空の古い録音は、規則 3 と分けて規則 7 に 1 回だけ出す。"""
     project, ts = _fixture(tmp_path, datetime.now())
     _, payload = _groom(project)
     assert _ids(payload, 3) == {f"r3:{ts['a']}:audio.wav"}
+    assert _ids(payload, 7) == {f"r7:{ts['c']}:audio.wav", f"r7:{ts['d']}:audio.wav"}
     reasons = {item.get("id"): item["reason"] for item in payload["excluded"]}
     assert reasons[f"r3:{ts['b']}:audio.wav"] == "too_recent"
-    assert reasons[f"r3:{ts['c']}:audio.wav"] == "minutes_missing"
-    assert reasons[f"r3:{ts['d']}:audio.wav"] == "transcript_empty"
+    assert not [ident for ident in reasons if ident and (ts["c"] in ident or ts["d"] in ident)]
+    paths = [item["path"] for item in payload["candidates"]]
+    assert len(paths) == len(set(paths))
 
 
 def test_split_recordings_need_a_complete_mixed_audio(tmp_path):
@@ -161,6 +163,109 @@ def test_split_recordings_need_a_complete_mixed_audio(tmp_path):
     reasons = {item.get("id"): item["reason"] for item in payload["excluded"]}
     assert reasons[f"r1:{ts['g']}:onsite.wav"] == "mixed_audio_missing"
     assert reasons[f"r1:{broken.name}:onsite.wav"] == "mixed_audio_incomplete"
+
+
+@pytest.mark.parametrize("mixed", ["missing", "incomplete"])
+@pytest.mark.parametrize(("days", "offered"), [(40, True), (29, False)])
+def test_split_recordings_without_mixed_audio_are_candidates_after_30_days(tmp_path, mixed, days, offered):
+    """Issue #532 AC-2・AC-3"""
+    now = datetime.now()
+    project = tmp_path / "project"
+    folder = _session(project, _ts(now, days), minutes=False, audio=False)
+    names = {"onsite.wav", "remote.wav"}
+    for name in names:
+        _wav(folder / name)
+    if mixed == "incomplete":
+        (folder / "audio.wav").write_bytes(b"RIFF")
+        names.add("audio.wav")
+    _, payload = _groom(project)
+    expected = {f"r7:{folder.name}:{name}" for name in names}
+    assert _ids(payload, 7) == (expected if offered else set())
+    if not offered:
+        reasons = {item["path"].rsplit("/", 1)[1]: item["reason"] for item in payload["excluded"]}
+        assert reasons.keys() == names
+        assert reasons["onsite.wav"] == f"mixed_audio_{mixed}"
+
+
+def test_old_recording_deletion_keeps_the_rest_and_the_recordings_list_works(tmp_path):
+    """Issue #532 AC-5・AC-8・AC-11"""
+    now = datetime.now()
+    project = tmp_path / "project"
+    kept = _session(project, _ts(now, 40), minutes=False)
+    lost = _session(project, _ts(now, 41), minutes=False, transcript="")
+    before = _files(project)
+    ids = [f"r7:{folder.name}:audio.wav" for folder in (kept, lost)]
+    code, report = _groom(project, *ids)
+    assert code == 0 and [item["id"] for item in report["deleted"]] == ids
+    removed = {f".doggies/sessions/{folder.name}/audio.wav" for folder in (kept, lost)}
+    assert before - _files(project) == removed
+    deleted = [e["payload"] for e in _events(project) if e["event"] == "groom_deleted"]
+    assert [(e["rule"], e["session"]) for e in deleted] == [(7, kept.name), (7, lost.name)]
+    assert all(e["size_bytes"] > 0 for e in deleted)
+    result = CliRunner().invoke(cli, ["shepherd", "list-recordings", str(project), "--json"])
+    assert result.exit_code == 0
+    recordings = json.loads(result.stdout.strip().splitlines()[-1])["payload"]["recordings"]
+    assert [(item["session_ts"], item["minutes_rel"]) for item in recordings] == [(kept.name, None)]
+    doctor = CliRunner().invoke(cli, ["doctor", "doberman", str(project)])
+    assert ids[0] in doctor.output and ids[1] in doctor.output
+
+
+def test_split_recordings_stay_deletable_after_the_mixed_audio_is_gone(tmp_path):
+    """Issue #532 AC-6"""
+    now = datetime.now()
+    project = tmp_path / "project"
+    folder = _session(project, _ts(now, 40), minutes=True)
+    names = ("onsite.wav", "remote.wav")
+    for name in names:
+        _wav(folder / name)
+    _, payload = _groom(project)
+    assert _ids(payload, 1) == {f"r1:{folder.name}:{name}" for name in names}
+    assert _ids(payload, 7) == set()
+    assert _groom(project, f"r3:{folder.name}:audio.wav")[0] == 0
+    _, payload = _groom(project)
+    ids = {f"r7:{folder.name}:{name}" for name in names}
+    assert _ids(payload, 7) == ids
+    code, _ = _groom(project, *sorted(ids))
+    assert code == 0 and not list(folder.glob("*.wav"))
+
+
+def test_old_recording_conditions_are_checked_again_when_applying(tmp_path):
+    """Issue #532 AC-7・AC-11"""
+    now = datetime.now()
+    project = tmp_path / "project"
+    busy = _session(project, _ts(now, 40), minutes=False)
+    recent = _session(project, _ts(now, 29), minutes=False)
+    outside = _session(tmp_path / "other", _ts(now, 50), minutes=False)
+    linked = project / ".doggies/sessions" / outside.name
+    make_dir_link(linked, outside)
+    reasons = {
+        f"r7:{busy.name}:audio.wav": "session_busy",
+        f"r7:{recent.name}:audio.wav": "too_recent",
+        f"r7:{linked.name}:audio.wav": "linked_entry",
+        f"r7:{busy.name}:transcript.txt": "path_not_allowed",
+    }
+    with session_lock.acquire_session_lock(project, busy.name, dog="shepherd"):
+        code, report = _groom(project, *reasons)
+    assert code == 1 and report["deleted"] == []
+    assert {item["id"]: item["reason"] for item in report["kept"] + report["failed"]} == reasons
+    assert all((folder / "audio.wav").is_file() for folder in (busy, recent, outside))
+    doctor = CliRunner().invoke(cli, ["doctor", "doberman", str(project)])
+    for ident, reason in reasons.items():
+        assert ident in doctor.output and reason in doctor.output
+
+
+def test_imported_audio_without_minutes_is_a_candidate(tmp_path):
+    """Issue #532 AC-12"""
+    from doggies.domain.shepherd.types import SOURCE_AUDIO_IMPORT
+    from doggies.services import shepherd_session_manifest
+
+    project = tmp_path / "project"
+    folder = project / ".doggies/sessions" / _ts(datetime.now(), 40)
+    folder.mkdir(parents=True)
+    shepherd_session_manifest.record_source_type(folder, SOURCE_AUDIO_IMPORT)
+    _wav(folder / "audio.wav")
+    _, payload = _groom(project)
+    assert _ids(payload, 7) == {f"r7:{folder.name}:audio.wav"}
 
 
 def test_logs_keep_the_newest_20_per_dog(tmp_path):
@@ -300,7 +405,7 @@ def test_ids_delete_without_a_prior_scan(tmp_path):
 
 
 def test_every_scanned_id_is_one_that_apply_accepts(tmp_path, monkeypatch):
-    """Issue #350: 調査が出す id と削除が受け取る id は同じ ``_target`` で決まる。規則 1〜5 のどの候補も読める。"""
+    """Issue #350: 調査が出す id と削除が受け取る id は同じ ``_target`` で決まる。規則 1〜5・7 のどの候補も読める。"""
     isolate_temp(monkeypatch, tmp_path)
     now = datetime.now()
     project, _ = _fixture(tmp_path, now)
@@ -309,7 +414,7 @@ def test_every_scanned_id_is_one_that_apply_accepts(tmp_path, monkeypatch):
     make_folder("husky", project, key)
     code, payload = _groom(project)
     assert code == 0
-    assert {item["rule"] for item in payload["candidates"]} == {1, 2, 3, 4, 5}
+    assert {item["rule"] for item in payload["candidates"]} == {1, 2, 3, 4, 5, 7}
     for item in payload["candidates"]:
         assert groom._target(project, item["id"]) == (item["rule"], tuple(item["id"].split(":")[1:]))
 
@@ -620,9 +725,9 @@ def test_shared_archive_count_tells_one_moved_minutes_from_several(tmp_path):
     (tmp_path / "1_Communication/Minutes/メモ").mkdir()
     (tmp_path / f"1_Communication/Minutes/メモ/{two}_会議.md").write_text("同名", encoding="utf-8")
     found, excluded = groom._scan_sessions(tmp_path, now)
-    assert {item["id"] for item in found} == {f"r3:{one}:audio.wav"}
-    assert {"id": f"r3:{two}:audio.wav", "rule": 3, "path": f".doggies/sessions/{two}/audio.wav",
-            "reason": "minutes_missing"} in excluded  # fmt: skip
+    # 同名が複数なら議事録ありとみなさないので、議事録の無い古い録音（規則 7）になる（Issue #532）。
+    assert {item["id"] for item in found} == {f"r3:{one}:audio.wav", f"r7:{two}:audio.wav"}
+    assert excluded == []
 
 
 def test_lost_mixed_audio_after_scan_keeps_split_recordings(tmp_path):
@@ -924,7 +1029,7 @@ def test_progress_streams_each_unit_then_the_final_result(tmp_path):
     assert final["event"] == "groom_planned"
     by_unit = {line["payload"]["unit"]: line["payload"] for line in scanned}
     assert {unit: payload["rules"] for unit, payload in by_unit.items()} == {
-        "sessions": [1, 2, 3],
+        "sessions": [1, 2, 3, 7],
         "logs": [4],
         "conversations": [5],
     }
@@ -1036,7 +1141,7 @@ def test_a_failed_unit_keeps_the_other_units_candidates(tmp_path, monkeypatch):
     final = lines[-1]
     assert final["level"] == "error"
     assert final["payload"]["failed_units"] == [{"unit": "conversations", "rules": [5], "reason": "RuntimeError"}]
-    assert {item["rule"] for item in final["payload"]["candidates"]} == {1, 2, 3, 4}
+    assert {item["rule"] for item in final["payload"]["candidates"]} == {1, 2, 3, 4, 7}
     summary = _summary(project)
     assert summary["status"] == "failed"
     assert summary["failed_reasons"] == [{"reason": "groom_scan_failed", "count": 1}]
