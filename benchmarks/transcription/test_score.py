@@ -52,3 +52,16 @@ class ScoreTest(unittest.TestCase):
             self.assertEqual(result["norm_cer"], 100)
             self.assertNotIn("abc", json.dumps(result))
             self.assertNotIn("secret", json.dumps(result))
+
+
+class PublicReportTest(unittest.TestCase):
+    def test_report_links_comparison_chart(self):
+        """公開標本の比較図とレポートからの参照を一緒に検査する。"""
+        from pathlib import Path
+
+        history = Path(__file__).resolve().parents[2] / "docs/history"
+        report = (history / "20261223_asr.md").read_text(encoding="utf-8")
+        chart = "asr-466/public.png"
+        self.assertIn(f"]({chart})", report)
+        with (history / chart).open("rb") as stream:
+            self.assertEqual(stream.read(16), b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
