@@ -830,6 +830,19 @@ def _indexed(project: Path, monkeypatch) -> None:
     assert _invoke(project, "--auto")[0] == 0
 
 
+def test_patrol_groom_keeps_recording_when_stop_ledger_is_unreadable(tmp_path, monkeypatch, children):
+    from doggies.commands import project_settings
+    from tests.commands.test_doberman_groom import _session, _ts
+
+    _indexed(tmp_path, monkeypatch)
+    old = _session(tmp_path, _ts(_NOW, 40), minutes=False) / "audio.wav"
+    project_settings.set_value(tmp_path, "doberman.auto_delete_recordings", "true")
+    (tmp_path / _LEDGER).write_text("{", encoding="utf-8")
+    assert not _invoke(tmp_path, "--due")[1]["due"]
+    assert _invoke(tmp_path, "--auto")[0] == 0
+    assert old.exists()
+
+
 def test_patrol_groom_rechecks_age_and_permission(tmp_path, monkeypatch, children):
     from doggies.commands import project_settings
     from tests.commands.test_doberman_groom import _session, _ts

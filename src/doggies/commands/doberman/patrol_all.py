@@ -31,7 +31,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-from doggies.commands import pinned_files, project_settings
+from doggies.commands import pinned_files
 from doggies.commands.doberman import (
     context_proposals,
     context_reflect,
@@ -235,6 +235,18 @@ class _Observation:
         if patrol_sources.UNREADABLE in current.values():
             self.unreadable.add(target)
         return _changed(self.project, self.log, target, current)
+
+    def load_snapshots(self, targets: list[str]) -> bool:
+        """自動整備を終えた対象の入力を観測に反映する。"""
+        for target in targets:
+            try:
+                snapshot = pinned_files.read_document(self.project, LEDGER_RELDIR / "patrol-sources", target + ".json")
+            except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
+                self.log.event_sync("index_finished", stage="index", outcome="refused", reason=type(exc).__name__)
+                return False
+            if snapshot is not None:
+                self.snapshots[target] = snapshot
+        return True
 
     def save_files(self, when: str, *, ready: bool) -> bool:
         """変更検知用の前回成功分とは別に、読取不能も含む今回の観測を共有する。"""
@@ -495,35 +507,6 @@ def _plan(project: Path, log: RunLog, last: dict | None, observation: _Observati
     return "first" if not last else "changed", changed
 
 
-def _groom(project: Path, log: RunLog, *, readable: bool, execute: bool) -> bool:
-    """案件ロック下で毎回選び直す。旧目次の移行確認は手動に限る。"""
-    if not readable:  # 当日停止を確認できない
-        return False
-    try:
-        candidates, _, _ = groom.scan(project, log=log, now=_now().replace(tzinfo=None))
-        allowed = project_settings.get_value(project, "doberman.auto_delete_recordings") == "true"
-        selected = []
-        for item in candidates:
-            rule = item["rule"]
-            if rule in (1, 2, 3, 4, 5) or (rule == 7 and allowed):
-                selected.append(item["id"])
-            else:
-                log.event_sync(
-                    "groom_kept",
-                    stage="groom",
-                    id=item["id"],
-                    rule=rule,
-                    reason="permission_required" if rule == 7 else "manual_only",
-                )
-        if execute and selected and _enabled(project):
-            report = groom.apply(project, tuple(selected), log=log, now=_now().replace(tzinfo=None))
-            groom.log_applied(log, report)
-        return bool(selected)
-    except (OSError, ValueError, SessionLockError, groom.GroomError) as exc:
-        log.event_sync("patrol_groom_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
-        return False
-
-
 def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
     """Check for maintenance, and decide on new key-context proposals when the sources are checked (#249).
 
@@ -545,8 +528,8 @@ def run_due(dir: str, *, json_output: bool, backend_name: str) -> int:
                 last, readable = _read_state(project, log)
                 observation = _Observation.load(project, log, now, ledger_readable=readable)
                 reason, _ = _plan(project, log, last, observation)
-                if reason == "not_yet":
-                    groom_due = _groom(project, log, readable=readable, execute=False)
+                if readable and reason == "not_yet":
+                    groom_due = groom.automatic(project, log, clock=_now)
                 if reason in CHECKED_REASONS:
                     context = _check_context(project, log)
                 if context is None or context["status"] != "failed":
@@ -804,7 +787,8 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
                 reason, targets = _plan(project, log, previous, observation)
                 if reason not in DUE_REASONS and reason != "not_yet":
                     return _skip(reason, json_output)
-                _groom(project, log, readable=readable, execute=True)
+                if readable:  # 台帳を読めなければ当日停止を確認できない
+                    groom.automatic(project, log, clock=_now, execute_if=_enabled)
             if targets:
                 result = _run(
                     project, log, targets, backend_name, json_output, auto=auto, previous=previous, check_id=check_id
@@ -817,16 +801,8 @@ def run_all(dir: str, *, backend_name: str, json_output: bool, auto: bool = Fals
             reflect_failed = _reflect_context(project, log, backend_name, auto=auto)
             _assign_tidy(project, log, reflect_failed=reflect_failed, json_output=json_output)
             if auto and clean:
-                for target in targets:
-                    try:
-                        snapshot = pinned_files.read_document(
-                            project, LEDGER_RELDIR / "patrol-sources", target + ".json"
-                        )
-                    except (OSError, ValueError, SessionLockError, records.JournalError) as exc:
-                        log.event_sync("index_finished", stage="index", outcome="refused", reason=type(exc).__name__)
-                        return result
-                    if snapshot is not None:
-                        observation.snapshots[target] = snapshot
+                if not observation.load_snapshots(targets):
+                    return result
                 clean = (
                     readable
                     and not observation.unreadable

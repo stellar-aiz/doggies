@@ -123,8 +123,17 @@ def _ids(payload: dict, rule: int) -> set[str]:
     return {item["id"] for item in payload["candidates"] if item["rule"] == rule}
 
 
+def test_automatic_keeps_new_rules_manual_by_default(tmp_path, monkeypatch):
+    from doggies.commands.doberman.groom_rules import Rule
+
+    project, _ = _fixture(tmp_path, datetime.now())
+    monkeypatch.setitem(groom.RULES, 8, Rule(unit="sessions", reason="new", text="", loses=""))
+    monkeypatch.setattr(groom, "scan", lambda *a, **kw: ([{"id": "new", "rule": 8}], [], []))
+    with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
+        assert not groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: True)
+
+
 def test_patrol_groom_protects_originals_and_reports_partial_failure(tmp_path, monkeypatch):
-    from doggies.commands.doberman import patrol_all
 
     isolate_temp(monkeypatch, tmp_path)
     now = datetime.now()
@@ -141,8 +150,9 @@ def test_patrol_groom_protects_originals_and_reports_partial_failure(tmp_path, m
 
     monkeypatch.setattr(groom, "_delete", fail_one)
     with RunLog(cwd=project, dog="doberman", run_kind="patrol-all") as log:
-        assert not patrol_all._groom(project, log, readable=False, execute=True)
-        assert patrol_all._groom(project, log, readable=True, execute=True)
+        assert groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: False)
+        assert (sessions / ts["a"] / "audio.wav").exists()
+        assert groom.automatic(project, log, clock=datetime.now, execute_if=lambda _: True)
     assert not (sessions / ts["a"] / "audio.wav").exists()
     assert not (sessions / ts["a"] / "transcription").exists()
     assert (sessions / ts["a"] / "transcript.txt").exists()

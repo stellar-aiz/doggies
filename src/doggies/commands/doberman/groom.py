@@ -88,7 +88,7 @@ from pathlib import Path
 import click
 from rich.console import Console
 
-from doggies.commands import conversation_folders, saved_conversations, session_lock
+from doggies.commands import conversation_folders, project_settings, saved_conversations, session_lock
 from doggies.commands.conversation_history import history_keys, history_name, history_reldir
 from doggies.commands.doberman import event_handlers, retired_pages
 from doggies.commands.doberman.groom_rules import CONVERSATION, OLD_RECORDING, RULES, SAFE, TS
@@ -965,7 +965,31 @@ def _print_scanned(candidates: list[dict], failed: list[dict], total: int) -> No
     console.print(NOTICE)
 
 
-def log_applied(log: RunLog, report: dict) -> dict[str, int]:
+def automatic(
+    project: Path, log: RunLog, *, clock: Callable[[], datetime], execute_if: Callable[[Path], bool] | None = None
+) -> bool:
+    """案件ロック下で自動整理の対象があるかを返す。execute_if 省略時は走査だけで終える。"""
+    try:
+        candidates, _, _ = scan(project, log=log, now=clock().replace(tzinfo=None))
+        allowed = project_settings.get_value(project, "doberman.auto_delete_recordings") == "true"
+        selected = []
+        for item in candidates:
+            policy = RULES[item["rule"]].auto_policy
+            if policy == "automatic" or (policy == "recording_permission" and allowed):
+                selected.append(item["id"])
+            else:
+                reason = "permission_required" if policy == "recording_permission" else "manual_only"
+                log.event_sync("groom_kept", stage=_STAGE, id=item["id"], rule=item["rule"], reason=reason)
+        if selected and execute_if is not None and execute_if(project):
+            report = apply(project, tuple(selected), log=log, now=clock().replace(tzinfo=None))
+            _log_applied(log, report)
+        return bool(selected)
+    except (OSError, ValueError, session_lock.SessionLockError, GroomError) as exc:
+        log.event_sync("patrol_groom_failed", stage=_STAGE, level="error", reason=type(exc).__name__)
+        return False
+
+
+def _log_applied(log: RunLog, report: dict) -> dict[str, int]:
     """手動・自動ともに同じ指標でローカルの削除結果を残す。"""
     counts = {key: len(report[key]) for key in ("deleted", "kept", "failed")}
     log.event_sync(
@@ -982,7 +1006,7 @@ def log_applied(log: RunLog, report: dict) -> dict[str, int]:
 
 def _run_apply(project: Path, only: tuple[str, ...], log: RunLog, *, confirmed: bool, json_output: bool) -> int:
     report = apply(project, only, log=log, confirmed=confirmed)
-    counts = log_applied(log, report)
+    counts = _log_applied(log, report)
     report.pop("logs_listed")  # RunLog にだけ残す
     log.write_summary(check_type="groom", mode="apply", freed_bytes=report["freed_bytes"], **counts)
     # 選んだものが 1 件でも消えなければ、終了コードと summary を失敗にする（#3256）。

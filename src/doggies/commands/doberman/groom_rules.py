@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 from doggies.commands.doberman import retired_pages
 from doggies.paths import LOGS_DIR, SESSIONS_DIR
@@ -49,10 +50,12 @@ class Rule:
     # 規則 7 の形は規則 1・3 と重なるので、規則はパスからではなく id から決める。id の形が違う規則 5・6 は持たない。
     shape: re.Pattern[str] | None = None
     directory: bool = False
+    auto_policy: Literal["manual", "automatic", "recording_permission"] = "manual"
 
 
 RULES: dict[int, Rule] = {
     1: Rule(
+        auto_policy="automatic",
         unit="sessions",
         reason="mixed_audio_present",
         text="合成済みの録音（audio.wav）があります",
@@ -60,6 +63,7 @@ RULES: dict[int, Rule] = {
         shape=re.compile(rf"{_SESSION}/({_TRACKS})\Z"),
     ),
     2: Rule(
+        auto_policy="automatic",
         unit="sessions",
         reason="minutes_done",
         text="議事録ができています",
@@ -68,6 +72,7 @@ RULES: dict[int, Rule] = {
         directory=True,
     ),
     3: Rule(
+        auto_policy="automatic",
         unit="sessions",
         reason="minutes_done_over_30_days",
         text="議事録ができて30日以上経っています",
@@ -75,6 +80,7 @@ RULES: dict[int, Rule] = {
         shape=re.compile(rf"{_SESSION}/({_AUDIO})\Z"),
     ),
     4: Rule(
+        auto_policy="automatic",
         unit="logs",
         reason="old_beyond_newest_20",
         text="30日以上前の実行で、新しい20件に入りません",
@@ -84,6 +90,7 @@ RULES: dict[int, Rule] = {
     ),
     # 会話用フォルダには Provider の再開データがある。消すと続けられず、分岐で続ける（Issue #387）。
     CONVERSATION: Rule(
+        auto_policy="automatic",
         unit="conversations",
         reason="conversation_unused_30_days",
         text="30日以上使っていない会話の会話用フォルダです",
@@ -97,6 +104,7 @@ RULES: dict[int, Rule] = {
         loses="同期先全員の旧目次。タグ・個人の目録は残ります",
     ),
     OLD_RECORDING: Rule(
+        auto_policy="recording_permission",
         unit="sessions",
         reason="recording_over_30_days",
         text="30日以上前の録音です（議事録が無い、文字起こしが空、または合成済みの録音がそろっていません）",
