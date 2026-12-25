@@ -69,7 +69,8 @@ import { isSupportedMeetingUrl } from "@/lib/meeting-url"
 import { MINUTES_ROOT } from "@/lib/project-paths"
 import { useMinutesTree, type MinutesDirState } from "@/hooks/use-minutes-tree"
 import { recordingHasMinutes } from "@/lib/recording-result"
-import { meetingStatus, meetingOutcomeLabels, meetingStepLabels } from "@/hooks/meeting-status"
+import { meetingStatusLabel } from "@/components/meeting-status-label"
+import { isListening, meetingStatus } from "@/hooks/meeting-status"
 import { useListenSession, type ListenSession, type StartListenOptions, type PostMeetingStepWarning } from "@/hooks/useListenSession"
 import { recordAppDiagnostic } from "@/lib/app-log"
 import { useMinutesJob } from "@/hooks/useMinutesJob"
@@ -521,14 +522,13 @@ function BackgroundMeetings({ meetings, onOpen }: { meetings: ListenSession[]; o
   return (
     <ul aria-label={uiT("前の会議")} className="flex flex-col gap-1">
       {meetings.map((m) => {
-        const { step, outcome, transcriptionPercent } = meetingStatus(m)
+        const meeting = meetingStatus(m)
+        const { outcome, transcriptionPercent } = meeting
         const failed = outcome === "failed"
         const done = outcome === "saved" || outcome === "partial"
         const time = m.sessionTs
           ? formatSessionTs(m.sessionTs)
           : m.startedAt != null ? new Date(m.startedAt).toTimeString().slice(0, 5) : ""
-        const status = outcome ? uiT(meetingOutcomeLabels[outcome])
-          : step === "listening" || step === "done" ? null : uiT(meetingStepLabels[step])
         return (
           <li key={m.id}>
             <button
@@ -546,7 +546,7 @@ function BackgroundMeetings({ meetings, onOpen }: { meetings: ListenSession[]; o
               )}
               <span className="min-w-0 flex-1">
                 <span className="block font-medium tabular-nums" title={uiT("前の会議（{{time}} 開始）", { time })}>{time}</span>
-                <span className="text-muted-foreground">{status}</span>
+                <span className="text-muted-foreground">{meetingStatusLabel(meeting)}</span>
                 {transcriptionPercent != null && m.postProgress && (
                   <span className="mt-1 block text-[11px] tabular-nums">
                     <progress aria-label={uiT("文字起こし中")} className="block h-1.5 w-full accent-sky-600" value={m.postProgress.done} max={m.postProgress.total} />
@@ -657,7 +657,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   // どれも無ければ standby（議事録閲覧 + 開始導線）を描画する。
   const session =
     currentMeeting ?? viewedResult ??
-    projectSessions.find((s) => s.phase === "live" && !s.stopRequested) ??
+    projectSessions.find(isListening) ??
     projectSessions.filter((s) => !s.backgrounded).at(-1)
   const isStandby = session == null
   const [inputClock, setInputClock] = useState(() => Date.now())
@@ -797,7 +797,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   // 一覧に保存済みファイルが現れたら処理中の行と入れ替える。警告は詳細を開けるよう残す。
   const rootListing = minutesTree.dirs.get(MINUTES_ROOT)
   const railMeetings = projectSessions.filter((s) => {
-    if (s === session || (s.phase === "live" && !s.stopRequested)) return false
+    if (s === session || isListening(s)) return false
     if (!s.minutes || meetingStatus(s).outcome !== "saved" || s.errorMsg || s.warnings.length || rootListing?.status !== "ready") return true
     const path = minutesRelPathIn(s.projectDir, s.minutes.path)
     return !rootListing.minutes.some((entry) => entry.relPath === path)
@@ -1368,7 +1368,8 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
   }
 
   // --- failed ---------------------------------------------------------------
-  const { step: currentStep, outcome, failedIntervals } = meetingStatus(session)
+  const meeting = meetingStatus(session)
+  const { step: currentStep, outcome, failedIntervals } = meeting
   const activeStep = outcome ? null : currentStep
   if (session.phase === "failed" && outcome === "failed" && !session.stopRequested) {
     return (
@@ -1395,7 +1396,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
           <div className="rounded-md border border-border bg-muted/40 px-3 py-3 text-sm">
             <p className="font-medium">{uiT('会議後の処理')}</p>
             {session.sessionTs && <p className="text-xs text-muted-foreground">{formatSessionTs(session.sessionTs)}</p>}
-            {outcome && <p role="status">{uiT(meetingOutcomeLabels[outcome])}</p>}
+            {outcome && <p role="status">{meetingStatusLabel(meeting)}</p>}
             {failedIntervals > 0 && (
               <Notice>{uiT("文字起こしで {{count}} 区間を完全に認識できませんでした。", { count: failedIntervals })}</Notice>
             )}
@@ -1405,7 +1406,7 @@ function ShepherdPaneBody({ avatarActive }: { avatarActive: boolean }) {
                   {session.minutes || index < currentIndex
                     ? <CheckCircle2 className="mr-1 inline size-3 text-emerald-600" />
                     : (index + 1) + ". "}
-                  <span>{uiT(activeStep === step ? meetingStepLabels[step] : POST_STEP_LABELS[step])}</span>
+                  <span>{activeStep === step ? meetingStatusLabel(meeting) : uiT(POST_STEP_LABELS[step])}</span>
                   {activeStep === step && <Loader2 className="ml-2 inline size-3 animate-spin" />}
                   {step === 'transcription' && activeStep === step && session.postProgress && (
                     <TranscriptionProgress progress={session.postProgress} />

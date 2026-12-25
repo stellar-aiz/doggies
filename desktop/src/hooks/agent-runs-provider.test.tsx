@@ -86,7 +86,7 @@ function Observer() {
     <ul data-testid="runs">
       {runs.map((r) => (
         <li key={r.id}>
-          <span>{`${r.id}|${r.projectName}|${r.agent}|${r.detail ?? r.activity ?? ""}|${r.status}`}</span>
+          <span>{`${r.id}|${r.projectName}|${r.agent}|${r.meeting?.step ?? r.detail ?? r.activity ?? ""}|${r.status}`}</span>
           <button onClick={() => dismiss(r.id)}>{`dismiss ${r.id}`}</button>
         </li>
       ))}
@@ -171,7 +171,7 @@ describe("AgentRunsProvider（#1395）", () => {
     expect(observed()).toEqual([
       "/proj/a::meeting::listen-1|ProjA|meeting|listening|running",
       "/proj/b::meeting::listen-2|b|meeting|recording|running",
-      "/proj/a::meeting::listen-3|ProjA|meeting|recording|failed",
+      "/proj/a::meeting::listen-3|ProjA|meeting|done|failed",
     ])
   })
 
@@ -524,7 +524,7 @@ describe("AgentRunsProvider 終了の保持（#1400）", () => {
     rerender({ ...base, phase: "post", stopRequested: true })
     expect(observed()).toEqual(["/proj/a::meeting::listen-1|ProjA|meeting|recording|running"])
     rerender({ ...base, phase: "post", stopRequested: true, postStep: "minutes" })
-    expect(observed()).toEqual(["/proj/a::meeting::listen-1|ProjA|meeting|generating-minutes|running"])
+    expect(observed()).toEqual(["/proj/a::meeting::listen-1|ProjA|meeting|minutes|running"])
     expect(notification.send).not.toHaveBeenCalled()
 
     // 議事録が出たら終了（未確認）へ。
@@ -533,11 +533,11 @@ describe("AgentRunsProvider 終了の保持（#1400）", () => {
       errorMsg: "保存後の処理でエラー",
       postProgress: { done: 3, total: 3, failed: 1, audio_position_s: 30, audio_total_s: 30, eta_s: 0, seconds_per_audio_second: null },
     })
-    expect(observed()).toEqual(["/proj/a::meeting::listen-1|ProjA|meeting|generating-minutes|finished"])
+    expect(observed()).toEqual(["/proj/a::meeting::listen-1|ProjA|meeting|done|finished"])
     // 通知には一覧の行と同じ表示名の材料（プロジェクト名・作業内容）を渡す（#2605）。
     await waitFor(() => expect(notification.send).toHaveBeenCalledOnce())
     const sent = notification.send.mock.calls[0][0]
-    expect(sent).toMatchObject({ id: "/proj/a::meeting::listen-1", agent: "meeting", projectName: "ProjA", activity: "generating-minutes", status: "finished" })
+    expect(sent).toMatchObject({ id: "/proj/a::meeting::listen-1", agent: "meeting", projectName: "ProjA", meeting: { step: "done", outcome: "partial", failedIntervals: 1 }, status: "finished" })
     expect(primaryLabel(sent)).toBe("議事録を保存しました（一部未認識）")
     expect(completionCopy(sent)).toEqual({ title: primaryLabel(sent), body: "ProjA の作業が終了しました" })
   })

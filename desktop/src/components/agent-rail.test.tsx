@@ -56,11 +56,11 @@ const finishedRun = (overrides: Partial<AgentRun> = {}): AgentRun =>
 
 describe("AgentRail（#1395）", () => {
   it("議事録の終了行では生成中と表示しない", () => {
-    expect(primaryLabel(finishedRun({ activity: "generating-minutes" }))).toBe("議事録の生成")
+    expect(primaryLabel(finishedRun({ meeting: { step: "minutes", failedIntervals: 0 } }))).toBe("議事録の生成")
   })
 
   it("失敗行の選択と確認済み操作を分ける", async () => {
-    const failed = finishedRun({ agent: "meeting", status: "failed", activity: "generating-minutes" })
+    const failed = finishedRun({ agent: "meeting", status: "failed", meeting: { step: "minutes", failedIntervals: 0 } })
     runsMock.current = [failed]
     const select = vi.fn()
     wrap(<AgentRail onSelect={select} />)
@@ -254,7 +254,23 @@ describe("稼働事実と表示文言の分離", () => {
     ["listening", "聞き取り中", "Recording"],
     ["stopping", "会議を終了中", "Ending meeting"],
     ["recording", "録音を確定中", "Finalizing recording"],
-    ["generating-minutes", "議事録を生成中", "Generating minutes"],
+    ["minutes", "議事録を生成中", "Generating minutes"],
+    ["transcription", "文字起こし中", "Transcribing"],
+  ] as const)("会議の %s を表示言語に合わせる", (step, ja, en) => {
+    runsMock.current = [run({ meeting: { step, failedIntervals: 0 } })]
+    wrap(<AgentRail onSelect={vi.fn()} />)
+    expect(screen.getByText(ja)).toBeTruthy()
+    act(() => applyLanguage("en"))
+    expect(screen.getByText(en)).toBeTruthy()
+  })
+
+  it("文字起こしの 0% を表示し、結果が届いたら結果を優先する", () => {
+    const meeting = { step: "transcription", failedIntervals: 0, transcriptionPercent: 0 } as const
+    expect(primaryLabel(run({ meeting }))).toBe("文字起こし中 0%")
+    expect(primaryLabel(finishedRun({ meeting: { ...meeting, outcome: "failed" } }))).toBe("議事録化が完了しませんでした")
+  })
+
+  it.each([
     ["importing-minutes", "外部の記録を議事録化中", "Generating minutes from external recordings"],
     ["regenerating-minutes", "議事録を再生成中", "Regenerating minutes"],
     ["maintaining-context", "文脈をメンテ中", "Maintaining context"],
@@ -272,7 +288,7 @@ describe("稼働事実と表示文言の分離", () => {
   })
 
   it("固定文言と同じ外部タイトルも原文のまま表示する", () => {
-    runsMock.current = [run({ detail: "聞き取り中", activity: "listening" })]
+    runsMock.current = [run({ detail: "聞き取り中", activity: "preparing-meeting" })]
     wrap(<AgentRail onSelect={vi.fn()} />)
     act(() => applyLanguage("en"))
     expect(screen.getByText("聞き取り中")).toBeTruthy()
