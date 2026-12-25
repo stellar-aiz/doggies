@@ -183,3 +183,35 @@ async def test_disconnect_during_evaluate(executable):
                 finally:
                     pending.cancel()
                     await asyncio.gather(pending, return_exceptions=True)
+
+
+@pytest.mark.parametrize("mode", ["通常", "描画", "最小", "画面あり", "標準出力"])
+async def test_edge_idle(executable, mode, tmp_path, monkeypatch):
+    original = asyncio.create_subprocess_exec
+    processes = []
+
+    async def observe(*args, **kwargs):
+        if mode == "最小":
+            args = [
+                args[0],
+                "--headless=new",
+                *(a for a in args[1:] if a.startswith(("--user-data-dir", "--remote-debugging"))),
+            ]
+        if mode == "標準出力":
+            kwargs.update(stdout=None, stderr=None)
+        process = await original(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", observe)
+    args = [*_chromium_args(None), "--mute-audio", "--lang=ja-JP", "--window-size=1280,800"]
+    if mode != "画面あり":
+        args.append("--headless=new")
+    if mode == "描画":
+        args.append("--disable-gpu")
+    try:
+        async with edge.edge_context(executable, args, None, None) as (_, page):
+            await asyncio.sleep(12)
+            assert await page.evaluate("() => 1") == 1
+    finally:
+        print(mode, [process.returncode for process in processes])

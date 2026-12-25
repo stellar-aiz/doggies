@@ -56,19 +56,9 @@ async def _shutdown(client: CDPClient | None, process: asyncio.subprocess.Proces
     try:
         if client and client.ws:
             with suppress(Exception):
-                # Windows の Edge では Browser.close が並行する会議まで終了させうる。
-                # 専用プロファイルのページだけを閉じ、残った場合も起動した PID に限る。
-                async with asyncio.timeout(2):
-                    targets = await client.send.Target.getTargets()
-                    for target in targets["targetInfos"]:
-                        if target["type"] == "page":
-                            await client.send.Target.closeTarget({"targetId": target["targetId"]})
+                await asyncio.wait_for(client.send.Browser.close(), 2)
             with suppress(Exception):
                 await asyncio.wait_for(client.stop(), 2)
-            # ヘッドレスでは全ページを閉じてもプロセスは残る。
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.terminate()
     finally:
         try:
             await asyncio.wait_for(process.wait(), 3)
